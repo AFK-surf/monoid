@@ -2233,7 +2233,7 @@ test("W16B.10a: Per-workspace Drive isolation (joined workspace own root 200, un
   assert.equal(await wd.waitExit(), 0, wd.stderr());
 });
 
-test("W16B.10b: Drive upload atomic protection rejects over-length/under-length uploads with 400", { skip: "blocked: host_connects Drive PUT /drive/upload accepts body.length > total with 200 and overwrites existing file" }, async () => {
+test("W16B.10b: Drive upload atomic protection rejects over-length/under-length uploads with 400", async () => {
   const addon = resolveMeshAddon();
   const { grantKeys, signMemberJwt } = makeGrantKeysAndSigner();
   const data = freshDir("drive-up-data");

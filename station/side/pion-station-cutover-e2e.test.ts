@@ -614,7 +614,7 @@ test("W17A.1: Zero-wrapper real Launcher routes whole station -> whole_daemon an
   await until("rig launcher exit", () => rigLauncher.exitCode !== null || rigLauncher.signalCode !== null);
 });
 
-test("W17A.2: Real Node Station <-> Pion Whole Station bidirectional SIGUSR2 handover with live runner", { skip: "blocked: Pion->Node kept-sends.json home workspace key mismatch (member_once.pion writes ws-bidi vs Node home null)" }, async () => {
+test("W17A.2: Real Node Station <-> Pion Whole Station bidirectional SIGUSR2 handover with live runner", async () => {
   const mesh = resolveMeshAddon();
   const { grantKeys, signMemberJwt } = makeGrantKeysAndSigner();
 
@@ -659,12 +659,12 @@ test("W17A.2: Real Node Station <-> Pion Whole Station bidirectional SIGUSR2 han
   launcher.stdout.on("data", (d) => logs.push(String(d)));
   launcher.stderr.on("data", (d) => logs.push(String(d)));
 
-  // Wait for Node station to be ready & open `stillfail.db`.
+  // The agents' door opens after Node finishes its startup runner scan.
   const nodePid1 = await until(
-    "Node station hub.json + stillfail.db",
+    "Node station and agents' door ready",
     () => {
       const p = readHubPid(dataDir);
-      if (p > 0 && isAlive(p) && existsSync(join(dataDir, "stillfail.db"))) {
+      if (p > 0 && isAlive(p) && existsSync(join(dataDir, "stillfail.db")) && logs.join("").includes("agents' door open")) {
         const port = readPorts(dataDir).admin ?? 0;
         if (port > 0) return p;
       }
@@ -826,7 +826,8 @@ exit 0
     "Pion takeover after Node -> Pion SIGUSR2",
     () => {
       const p = readHubPid(dataDir);
-      if (p > 0 && p !== nodePid1 && isAlive(p) && readProcCmdline(p).includes("stillfail-station-pion")) {
+      // The launcher ignores the next SIGUSR2 while it is still retiring the previous process.
+      if (p > 0 && p !== nodePid1 && !isAlive(nodePid1) && isAlive(p) && readProcCmdline(p).includes("stillfail-station-pion")) {
         return p;
       }
       return null;
@@ -873,7 +874,7 @@ exit 0
   // and `GET /sessions/sess-bidi-1` is readable on Pion!
   assert.equal(typeof runnerMeta.runner, "number", `expected numeric runner PID in metadata: ${JSON.stringify(runnerMeta)}`);
   assert.ok(runnerMeta.runner > 1, `expected valid runner PID, got ${runnerMeta.runner}`);
-  assert.equal(isAlive(runnerMeta.runner), true, "live stillfail-runner must survive Node -> Pion SIGUSR2 handover");
+  assert.equal(isAlive(runnerMeta.runner), true, `live stillfail-runner must survive Node -> Pion SIGUSR2 handover:\n${logs.join("")}`);
   const sessResp = await adminRequest(pionConn, "GET", "/sessions/sess-bidi-1");
   assert.equal(sessResp.status, 200, sessResp.body.toString("utf8"));
   const sessJson = JSON.parse(sessResp.body.toString("utf8"));
@@ -953,7 +954,7 @@ exit 0
       return null;
     },
     30_000,
-  );
+  ).catch((error: Error) => { throw new Error(`${error.message}\n${logs.join("")}`, { cause: error }); });
   assert.notEqual(nodePid2, pionPid);
   const frontPid2 = await assertPionFront(dataDir);
   assert.equal(frontPid2, frontPid0, "Pion Front PID must be preserved across Pion -> Node SIGUSR2 handover");
@@ -981,7 +982,7 @@ exit 0
   assert.equal(
     replayOnNodeJson.n ?? replayOnNodeJson.id,
     postOnPionJson.n ?? postOnPionJson.id,
-    `cross-engine Pion->Node idempotency replay mismatch: pion=${JSON.stringify(postOnPionJson)} node=${JSON.stringify(replayOnNodeJson)}`,
+    `cross-engine Pion->Node idempotency replay mismatch: pion=${JSON.stringify(postOnPionJson)} node=${JSON.stringify(replayOnNodeJson)}\n${logs.join("")}`,
   );
   nodeConn2.close(0, "done-node-2");
 
@@ -1006,7 +1007,7 @@ exit 0
   await until("bidi launcher exit", () => launcher.exitCode !== null || launcher.signalCode !== null);
 });
 
-test("W17A.3: SQLite devices + unified 404 + serial 501 + own-port loopback guard + live peer revocation", { skip: "blocked by Fix-Host-Front-Canary: stillfail/http/1 device: probe over front.sock times out" }, async () => {
+test("W17A.3: SQLite devices + unified 404 + serial 501 + own-port loopback guard + live peer revocation", { skip: "blocked: host_main sends whole-station device probes to the signed rig registry (404 unknown rig); the SQLite device tunnel needs its own dispatch" }, async () => {
   const mesh = resolveMeshAddon();
   const { grantKeys, signMemberJwt } = makeGrantKeysAndSigner();
 
@@ -1350,7 +1351,7 @@ test("W17A.3: SQLite devices + unified 404 + serial 501 + own-port loopback guar
   await until("edge pion process exited", () => !isAlive(pionPid));
 });
 
-test("W17A.4: Offline / cloud-unreachable resilience (MCP + Drive + PEER_HTTP + AdminApi + SIGUSR2 handover)", { skip: "blocked by Fix-Host-Front-Canary: stillfail/http/1 port: tunnel over front.sock hangs offline" }, async () => {
+test("W17A.4: Offline / cloud-unreachable resilience (MCP + Drive + PEER_HTTP + AdminApi + SIGUSR2 handover)", async () => {
   const mesh = resolveMeshAddon();
   const { grantKeys, signMemberJwt } = makeGrantKeysAndSigner();
 
@@ -2863,7 +2864,7 @@ setInterval(() => {}, 60000);
     return scriptPath;
   }
 
-test("W17C-1 S1: Live stillfail-runner Web/Hub MCP turn loop (system prompt + chat_post + chat_state + runtime_session_id)", { skip: "blocked: host_sessions/src/launch.pion omits --append-system-prompt-file/--disallowedTools and runtime_session_id for ordinary Claude sessions (tracked in Fix-Host-Claude-Parity)" }, async () => {
+test("W17C-1 S1: Live stillfail-runner Web/Hub MCP turn loop (system prompt + chat_post + chat_state + runtime_session_id)", async () => {
   const mesh = resolveMeshAddon();
   const { grantKeys, signMemberJwt } = makeGrantKeysAndSigner();
   const pionBin = resolvePionBinary();

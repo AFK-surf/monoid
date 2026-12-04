@@ -24,17 +24,17 @@ test("handOver carries keptSends and takeUp restores them: a retried keyed messa
   const config = hubConfig({ profiles: [{ id: "cc", runtime: "claude", home: "homes/cc", models: ["opus"] }] }, data);
   const store = Store.open(join(data, "stillfail.db"), join(data, "archive"));
   const readers = new Readers(data, 1);
-  const station = () => {
+  const station = (takenUp: Promise<void> = Promise.resolve()) => {
     const hub = new Hub({ config: () => config, store, chats: () => undefined, drivers: [new FakeDriver("claude")], mcpUrl: "http://127.0.0.1:1/mcp", internal: new InternalChat(), runners: () => [] });
     const jobs = new Jobs({ store, data, notify: () => {}, link: () => null });
     hub.setJobs(jobs);
-    const admin = new Admin(readers, { store, agents: { hub, jobs } as any });
+    const admin = new Admin(readers, { store, agents: { hub, jobs, takenUp } as any });
     hub.attachKeptSends(() => admin.keptSendsAll(), (sends) => admin.keepSends(sends));
     const ask = (method: string, path: string, body?: unknown, headers: Record<string, string> = {}) => {
       const r: Request = { method, path, query: [], headers, body: Buffer.from(body === undefined ? "" : JSON.stringify(body)), viewer, lang: "en" };
       return admin.handle(r);
     };
-    return { hub, jobs, ask };
+    return { hub, jobs, ask, admin };
   };
   const rows = (thread: number) => (store.db.prepare("SELECT COUNT(*) AS n FROM entries WHERE thread = ? AND kind = 'message'").get(thread) as { n: number }).n;
   const first = station();
@@ -55,12 +55,22 @@ test("handOver carries keptSends and takeUp restores them: a retried keyed messa
     assert.equal(onDisk.keptSends?.[0]?.thread, thread, "under the thread's own id here");
     await first.jobs.shutdown();
 
-    second = station();
-    await second.hub.takeUp();
+    const takenUp = Promise.withResolvers<void>();
+    second = station(takenUp.promise);
+    const replay = second.ask("POST", `/threads/${thread}/messages`, { text: "only once" }, key);
+    const claim = second.admin.claimSay(viewer, `/threads/${thread}/messages`, key["Idempotency-Key"], "en");
+    try {
+      await second.hub.takeUp();
+    } finally {
+      takenUp.resolve();
+    }
     assert.ok(!existsSync(handoverFile(data)), "taken");
-    const again = await second.ask("POST", `/threads/${thread}/messages`, { text: "only once" }, key);
+    const again = await replay;
     assert.equal(again.status, sent.status);
     assert.deepEqual(Buffer.from(again.body as Buffer), Buffer.from(sent.body as Buffer), "the first answer given again");
+    const fromReader = await claim;
+    assert.ok("kept" in fromReader, "the reader gets the first answer too");
+    assert.deepEqual(fromReader.kept.body, sent.body);
     assert.equal(rows(thread), before + 1, "not written a second time after the handover");
 
     // A different key is a new write.
