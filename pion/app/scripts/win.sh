@@ -47,10 +47,10 @@ esac
 case ${STILLFAIL_UI:-pion} in pion) ;; *) echo "win.sh: the UI is pion's alone, not $STILLFAIL_UI" >&2; exit 1 ;; esac
 # (sourced with MBUI_IN_WIN_SH=1, test/app-nomoon-fallbacks.test.ts: its functions alone, nothing fetched or built)
 if [ -z "${MBUI_IN_WIN_SH:-}" ]; then
-  case ${1:-build} in
-    build | run | core | put | collate | engine-sync | sealed | hello | setup | setup-bare) ;;
-    *) echo "win.sh: build, run, core, put, collate, engine-sync, sealed, hello, setup or setup-bare, not $1" >&2; exit 1 ;;
-  esac
+  # (its commands, the dispatch's at its end: a word not among them refused before anything is fetched;
+  # test/win-commands.test.ts holds the two to one list)
+  WIN_COMMANDS="build run core put collate engine-sync sealed hello setup setup-bare reports-build"
+  case "${1:-build}" in *[!a-z-]*) false ;; *) case " $WIN_COMMANDS " in *" ${1:-build} "*) ;; *) false ;; esac ;; esac || { echo "win.sh: one of $WIN_COMMANDS, not $1" >&2; exit 1; }
   engine=$(cd "$SF_SRC" && node scripts/native.ts path engine win32-$ARCH) || exit 1
   shell=$(cd "$SF_SRC" && node scripts/native.ts path shell win32-$ARCH) || exit 1
   # (the core's compiler: x64's, which this machine runs, whichever app it is for)
@@ -518,4 +518,5 @@ case ${1:-build} in
   setup) setup ;;
   setup-bare) setup_bare ;;
   reports-build) reports_build ;;
+  *) echo "win.sh: no command $1" >&2; exit 1 ;;
 esac
