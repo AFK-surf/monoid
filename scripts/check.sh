@@ -566,6 +566,11 @@ if part ts; then
   if touches '^client/core-ts/src/shapes/|^pion/client-core/scripts/gen-pion-shapes\.mjs$|^pion/client-core/packages/present/src/shapes_gen\.pion$'; then
     step "pion client core shapes generated from client/core-ts's schema" node pion/client-core/scripts/gen-pion-shapes.mjs --check
   fi
+  # A mermaid chart's words are measured by the TypeScript core's table of Inter's advances
+  # (pion/client-core/scripts/gen-mermaid-widths.mjs).
+  if touches '^client/core-ts/src/mermaid-widths\.ts$|^pion/client-core/scripts/gen-mermaid-widths\.mjs$|^pion/client-core/packages/present/src/mermaid_widths_gen\.pion$'; then
+    step "pion client core mermaid widths generated from client/core-ts's table" node pion/client-core/scripts/gen-mermaid-widths.mjs --check
+  fi
   # The password manager package's parity data is the TypeScript core's answers
   # (pion/client-core/scripts/gen-passwords-parity.mjs, with client/core-ts's packages).
   if touches '^client/core-ts/src/passwords/|^pion/client-core/scripts/gen-passwords-parity\.mjs$|^pion/client-core/packages/passwords/'; then

@@ -400,5 +400,9 @@ fn drain_and_emit(sess : RuntimeSession) -> Option[Int64] {
     emit_topic_refresh(sess, "adbShare")
     emit_topic_refresh(sess, "adbCard")
   }
+  // a station's cloud moved: the lock's `monoidHint` (`cc_lock_brands.pion`)
+  if sess.core.take_lock_brands_touched() {
+    emit_topic_refresh(sess, "lock")
+  }
   next_due
 }

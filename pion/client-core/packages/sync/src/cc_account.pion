@@ -140,6 +140,7 @@ pub fn ClientCore::clear_account_scoped_runtime_state(self : ClientCore) -> Unit
   self.drive_folders.clear()
   self.browse_held.clear()
   self.reader_books.clear()
+  self.station_origins.clear()
   // (the chat lists' windows and the threads ticked to copy to are the account's)
   self.chats_windows.clear()
   self.chat_cc.clear()

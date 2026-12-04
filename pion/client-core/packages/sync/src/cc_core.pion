@@ -112,6 +112,12 @@ pub struct ClientCore {
   use_counts : UseCounts
   /// The books a reader asked of lately (`reader.*`), the account's.
   reader_books : ReaderBooks
+  /// The charts made lately and the refusals (`mermaid.chart`, `cc_calls_mermaid.pion`): the core's, of no account.
+  mermaid_kept : MermaidKept
+  /// Each station's cloud as its overview said it last, and whether one moved since the `lock` topic was told
+  /// (`cc_lock_brands.pion`: its `monoidHint` reads them).
+  station_origins : Map[String, String]
+  mut lock_brands_touched : Bool
   /// How many rows of each chat list go out (`chats.window`), by the list, and its turns of being let go of
   /// (`cc_chats_window.pion`): the account's.
   chats_windows : ChatsWindows
@@ -387,6 +393,9 @@ pub fn ClientCore::new(
     client_reports: ClientReports::new(rt.now()),
     use_counts: UseCounts::new(),
     reader_books: ReaderBooks::new(),
+    mermaid_kept: MermaidKept::new(),
+    station_origins: Map::new(),
+    lock_brands_touched: false,
     chats_windows: ChatsWindows::new(),
     chat_cc: [],
     profile_models: ProfileModels::new(),

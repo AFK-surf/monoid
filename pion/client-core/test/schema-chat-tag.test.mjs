@@ -16,7 +16,7 @@ import { fileURLToPath } from "node:url";
 
 import { CHAT_READS } from "../../../client/core-ts/src/db/chat-reads.ts";
 import { CLOSED_JOBS_KEPT, JobsStore } from "../../../client/core-ts/src/db/jobs.ts";
-import { MIGRATIONS, ensureChatColumns, ensureLogBytes, ensureSlackSaid, ensureSlackWho, migrate } from "../../../client/core-ts/src/db/schema.ts";
+import { MIGRATIONS, ensureChatColumns, ensureMdKept, ensureLogBytes, ensureSlackSaid, ensureSlackWho, migrate } from "../../../client/core-ts/src/db/schema.ts";
 import { makeRng, slackItem } from "./slack-fuzz.mjs";
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../..");
@@ -158,6 +158,24 @@ test("chat_tag, its indexes and triggers, and chat_project are the same whicheve
   assert.deepEqual(madeOf(pn), tsMade);
   ts.close();
   pn.close();
+});
+
+test("which Markdown trees are kept, many at once: store's md.pion asks what kept-cache.ts hasMdMany asks, a statement each MD_MANY, of the keys alone", () => {
+  const ts = fs.readFileSync(path.join(repoRoot, "client/core-ts/src/db/kept-cache.ts"), "utf8");
+  const pn = fs.readFileSync(path.join(repoRoot, "pion/client-core/packages/store/src/md.pion"), "utf8");
+  const tsSql = /hasMdMany[\s\S]*?sql\.all\("([^"]+)"/.exec(ts)?.[1];
+  const pnSql = /fn sql_md_has_many\(\) -> String \{\s*"([^"]+)"/.exec(pn)?.[1];
+  assert.ok(tsSql && pnSql, "both statements found");
+  assert.equal(pnSql, tsSql);
+  assert.equal(/const MD_MANY = (\d+);/.exec(ts)?.[1], /pub let MD_MANY : Int = (\d+)/.exec(pn)?.[1], "MD_MANY");
+  const db = nodeSql(path.join(dir, "md-many.db"));
+  ensureMdKept(db);
+  for (const [station, key] of [["s1", "15.a"], ["s1", "15.b"], ["s2", "15.c"]]) db.run("INSERT INTO md_kept (station, key, of, size, used, json) VALUES (?, ?, 't:1', 2, 1, '[]')", [station, key]);
+  const found = db.all(pnSql, [JSON.stringify(["15.a", "15.c", "15.x", "15.b"]), "s1"]).map((r) => r[0]).sort();
+  assert.deepEqual(found, ["15.a", "15.b"]);
+  const plan = db.all(`EXPLAIN QUERY PLAN ${pnSql}`, [JSON.stringify(["15.a"]), "s1"]).map((r) => r[3]).join(" | ");
+  assert.match(plan, /SEARCH m USING PRIMARY KEY \(station=\? AND key=\?\)/, `a lookup by its key, not a scan: ${plan}`);
+  db.close();
 });
 
 test("an old Pion database migrates once: columns added, rows derived, chat_tag filled; the next open writes nothing", async () => {

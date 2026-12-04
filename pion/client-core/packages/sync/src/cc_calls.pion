@@ -198,6 +198,8 @@ fn ClientCore::handle_call(self : ClientCore, req : protocol::CoreRequest, id : 
     "notice.bring" => return self.call_notice_bring(id, params)
     "station.updateNotice" => return self.call_station_update_notice(id, params)
     "chat.dismissMoveFailed" => return self.call_chat_dismiss_move_failed(id, params)
+    "mermaid.chart" => return self.call_mermaid_chart(id, params)
+    "mermaid.load" => return self.call_mermaid_load(id, bytes)
     _ => ()
   }
   if is_picker_call(call_name) {

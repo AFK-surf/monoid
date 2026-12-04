@@ -361,6 +361,20 @@ fn FakeDb::answer(self : FakeDb, op : String, args : base_codec::Json) -> shell:
       }
       None => ()
     }
+  } else if stmt == sql_md_has_many() {
+    match base_codec::json_parse(param_str(p, 0)) {
+      base_codec::JsonParseResult::Ok(base_codec::Json::Arr(keys)) => {
+        for k in keys {
+          match k {
+            base_codec::Json::Str(key) => if self.md.get(param_str(p, 1) + " " + key).is_some() {
+              rows.push(base_codec::json_arr([base_codec::json_str(key)]))
+            }
+            _ => ()
+          }
+        }
+      }
+      _ => ()
+    }
   } else if stmt == sql_opened() {
     match self.log_use.get(param_str(p, 0) + " " + param_str(p, 1) + " " + param_str(p, 2)) {
       Some(at) => {
