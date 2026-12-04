@@ -1,0 +1,160 @@
+import "base_codec"
+import "host_runtime"
+import "js_json"
+import "parse_dsh"
+import "pieces"
+import "proc"
+import "station_drivers"
+import "station_jobs"
+import "station_sys"
+
+// DeepSeek Harness (`dsh`) host driver over `dsh-bridge.mjs` NDJSON protocol.
+// Reuses `station_drivers::build_dsh_launch` / `encode_dsh_*` and `parse_dsh::Session`.
+
+fn dsh_session_dir_exists(profile_home : String, sid : String) -> Bool {
+  if !is_valid_bridge_session_id(sid) { return false }
+  let root = station_drivers::dsh_sessions_root(profile_home, "/")
+  for d in station_sys::read_dir(root).unwrap_or([]) {
+    let dir = root + "/" + d + "/" + sid
+    match station_sys::lstat_raw(dir) {
+      Some(raw) => match station_jobs::parse_lstat_str(raw) {
+        Some(st) if st.kind == "dir" => return true
+        _ => ()
+      }
+      None => ()
+    }
+  }
+  false
+}
+
+fn dsh_prepare_launch(
+  profile_home : String,
+  skey : String,
+  spec : station_drivers::DriverLaunchSpec,
+) -> Result[Unit, String] {
+  let _ = station_sys::mkdir_p(profile_home)
+  let _ = station_sys::mkdir_p(profile_home + "/stillfail")
+  let _ = station_sys::mkdir_p(station_drivers::dsh_sessions_root(profile_home, "/"))
+  match spec.patch_yaml {
+    Some(yaml) => {
+      let patch_path = station_drivers::dsh_patch_file_path(profile_home, skey, "/")
+      if !station_sys::write_file_atomic(patch_path, yaml.to_bytes()) {
+        return Err("cannot write dsh patch file")
+      }
+    }
+    None => ()
+  }
+  Ok(())
+}
+
+fn run_dsh_turn(
+  w : World,
+  spec : station_drivers::DriverLaunchSpec,
+  prompt : String,
+  stop : host_runtime::CancelToken,
+  input : RunnerInput,
+) -> Result[Unit, String] {
+  let initial_text = bridge_prompt_text(prompt)?
+  let setup_json = spec.setup_json.unwrap_or("{}")
+  let redact = bridge_redact_tokens(spec)
+  let max_nudges = bridge_max_nudges(w, input.data)
+  bridge_spawn_and_run(w, spec, stop, fn(child : proc::Child) -> Result[Unit, String] {
+    write_line(w, child, station_drivers::encode_dsh_open(setup_json))?
+    let parts = pieces::Pieces::new()
+    let session = parse_dsh::Session::new(
+      parse_dsh::Turn::{ busy: false, prompted: false, aborting: false },
+      parse_dsh::Live::new(),
+    )
+    let deadline = clock_monotonic_us() + BRIDGE_HANDSHAKE_TIMEOUT_US
+    let mut opened = false
+    let mut seq = 0
+    let mut nudges = 0
+    while !host_runtime::cancelled(stop) {
+      if !opened && clock_monotonic_us() >= deadline {
+        return Err("dsh did not open the session in time")
+      }
+      if opened {
+        match input.inbox.receive() {
+          Some(raw_steer) => {
+            let steer_text = match bridge_prompt_text(raw_steer) {
+              Ok(t) => t
+              Err(_) => raw_steer
+            }
+            seq = seq + 1
+            write_line(w, child, station_drivers::encode_dsh_steer(seq, steer_text))?
+            if !input.report(Request::Written(input.key, input.turn)) {
+              return Err("station stopped")
+            }
+            let _ = input.report(Request::Read(input.key, input.turn))
+          }
+          None => ()
+        }
+      }
+      let err = proc::child_read_stderr_timeout(w, child, 65536, 0)?
+      match proc::child_read_stdout_timeout(w, child, 16384, match err { Data(_) => 0; _ => 50 })? {
+        Data(bytes) => {
+          for raw in parts.lines(bytes) {
+            if raw.length() > BRIDGE_MAX_FRAME_BYTES {
+              return Err("oversized dsh frame")
+            }
+            let line = raw.to_string()
+            if !opened {
+              match parse_direct_open_reply(station_drivers::RuntimeKind::Dsh, line) {
+                Some(Ok(sid)) => {
+                  opened = true
+                  if !input.report(Request::RuntimeId(input.key, input.turn, sid)) {
+                    return Err("station stopped")
+                  }
+                  seq = seq + 1
+                  let prompted_evs = session.prompted()
+                  let _ = bridge_emit_events(input, prompted_evs, redact)?
+                  write_line(w, child, station_drivers::encode_dsh_prompt(seq, initial_text))?
+                  if !input.report(Request::Written(input.key, input.turn)) {
+                    return Err("station stopped")
+                  }
+                  continue
+                }
+                Some(Err(emsg)) => return Err(emsg)
+                None => continue
+              }
+            }
+            match js_json::parse(line) {
+              Ok(parsed) => {
+                let said = session.line(parsed)
+                match bridge_emit_events(input, said.events, redact)? {
+                  Some(BridgeTurnOutcome::Completed) => {
+                    match bridge_nudge_if_undeclared(input, nudges, max_nudges)? {
+                      Some(nudge_text) => {
+                        nudges = nudges + 1
+                        seq = seq + 1
+                        let prompted_evs = session.prompted()
+                        let _ = bridge_emit_events(input, prompted_evs, redact)?
+                        write_line(w, child, station_drivers::encode_dsh_prompt(seq, nudge_text))?
+                      }
+                      None => return Ok(())
+                    }
+                  }
+                  Some(other) => return bridge_outcome_to_result(other, "DeepSeek Harness")
+                  None => ()
+                }
+              }
+              Err(_) => ()
+            }
+          }
+          if parts.size > BRIDGE_MAX_FRAME_BYTES {
+            return Err("oversized dsh frame")
+          }
+        }
+        Eof => {
+          let _ = bridge_emit_events(input, session.cut_short(), redact)
+          if !opened {
+            return Err("dsh disconnected before opening session")
+          }
+          return Err("dsh disconnected before the turn ended")
+        }
+        Timeout => ()
+      }
+    }
+    Err("agent stopped")
+  })
+}

@@ -1,5 +1,6 @@
 import "base_codec"
 import "host_connects"
+import "sql_db"
 import "station_drivers"
 
 import "station_sys"
@@ -70,7 +71,7 @@ fn profile_config(w : World, data : String, id : String, runtime : String) -> Re
       _ => return Err("invalid withheld workspaces")
     }
     let cap = match prop(j,"maxConcurrentSessions") { Num(n,_) if n>=0.0 => Some(n.to_int()); _ => None }
-    return Ok(station_drivers::Profile::{..base,models:string_items(prop(j,"models")),disabled_models:string_items(prop(j,"disabledModels")),max_concurrent_sessions:cap,machine:prop(j,"machine") is Bool(true),withheld:withheld,access_kind:station_drivers::access_kind_from_str(field(access,"kind")),access_key:field(access,"key"),access_provider:optional(field(access,"provider")),access_endpoint:optional(field(access,"endpoint")),access_protocol:optional(field(access,"protocol")),model:optional(field(j,"model")),env:env})
+    return Ok(station_drivers::Profile::{..base,models:string_items(prop(j,"models")),disabled_models:string_items(prop(j,"disabledModels")),max_concurrent_sessions:cap,machine:prop(j,"machine") is Bool(true),borrowed:prop(prop(j,"share"),"borrowed") is Bool(true),withheld:withheld,access_kind:station_drivers::access_kind_from_str(field(access,"kind")),access_key:field(access,"key"),access_provider:optional(field(access,"provider")),access_endpoint:optional(field(access,"endpoint")),access_protocol:optional(field(access,"protocol")),model:optional(field(j,"model")),env:env})
   }
   Err("unknown session profile")
 }
@@ -121,12 +122,17 @@ fn missing_runtime_error(runtime : String, prog : String) -> String {
     "claude" => "Claude Code"
     "codex" => "Codex"
     "agy" => "Antigravity"
+    "dsh" => "DeepSeek Harness"
+    "cursor" => "Cursor"
+    "copilot" => "GitHub Copilot"
+    "pi" => "Pi"
+    "grok" => "Grok Build"
     _ => prog
   }
   "⚠️ 无法启动 agent：此 station 尚未安装 " + label
 }
 
-fn plan(w : World, data : String, assets : String, port : Int, row : Map[String,base_codec::Json], lent : Option[String]) -> Result[(station_drivers::DriverLaunchSpec,String),String] {
+fn plan(w : World, db : sql_db::Db, data : String, assets : String, port : Int, row : Map[String,base_codec::Json], lent : Option[String]) -> Result[(station_drivers::DriverLaunchSpec,String),String] {
   let runtime = text_column(row,"runtime")
   let profile = profile_config(w,data,text_column(row,"profile"),runtime)?
   let home = home_workspace(w,data)
@@ -134,7 +140,7 @@ fn plan(w : World, data : String, assets : String, port : Int, row : Map[String,
   if !station_drivers::allowed_in(profile,optional(text_column(row,"ws")),home) || !borrowed_serves(w,data,profile.id,optional(text_column(row,"ws")),home) { return Err("profile unavailable in this workspace") }
   let kind = match profile.runtime { Some(k) => k; None => return Err("unknown agent runtime") }
   let external = if lent.is_some() { lent } else if runtime == "claude" { claude_token(w,profile)? } else { None }
-  let cwd = optional(text_column(row,"cwd")).unwrap_or(text_column(row,"workspace"))
+  let cwd = resolve_session_cwd(db,data,row,home)?
   let skey = text_column(row,"key")
   let opts = station_drivers::OpenOptions::new(skey,profile,cwd,"http://127.0.0.1:"+port.to_string()+"/mcp",text_column(row,"token"),env_get(w,"HOME").unwrap_or(""),fn(p : String) -> Bool { fs_exists(w,p) },fn() -> String { new_id(w) })
   let instr = match host_connects::comma_memory_by_session(data + "/comma-tasks.json", skey) {
@@ -171,8 +177,31 @@ fn plan(w : World, data : String, assets : String, port : Int, row : Map[String,
       return Err("cannot write claude instructions file")
     }
   }
-  let spec = station_drivers::build_driver_launch(kind,station_drivers::OpenOptions::{..opts,instructions:instr,assets_dir:assets,data_dir:data,station_env:station_environment(),model:optional(text_column(row,"model")),effort:optional(text_column(row,"effort")),fast:fast,speed:optional(text_column(row,"speed")),resume:optional(text_column(row,"runtime_session_id")),external_token:external})?
+  let node_exec = match env_get(w, "STILLFAIL_NODE") { Some(p) if p.trim() != "" => p.trim(); _ => "node" }
+  let sdk_dir = match runtime {
+    "cursor" => find_cursor_sdk(w, data)
+    "copilot" => find_copilot_sdk(w, data)
+    _ => None
+  }
+  let ckey = if runtime == "cursor" { read_cursor_key(profile.home) } else { None }
+  let ctok = if runtime == "copilot" { read_copilot_token(profile) } else { None }
+  let raw_resume = optional(text_column(row,"runtime_session_id"))
+  let resume_opt = match (runtime, raw_resume) {
+    ("dsh", Some(sid)) => if dsh_session_dir_exists(profile.home, sid) { Some(sid) } else { None }
+    ("cursor", Some(sid)) => if cursor_session_exists(w, profile.home, sid) { Some(sid) } else { None }
+    ("copilot", Some(sid)) => if copilot_session_exists(w, profile.home, sid) { Some(sid) } else { None }
+    ("pi", Some(sid)) => if pi_session_exists(w, profile.home, sid) { Some(sid) } else { None }
+    (_, r) => r
+  }
+  let spec = station_drivers::build_driver_launch(kind,station_drivers::OpenOptions::{..opts,instructions:instr,assets_dir:assets,data_dir:data,station_env:station_environment(),node_exec:node_exec,sdk_dir:sdk_dir,cursor_key:ckey,copilot_token:ctok,model:optional(text_column(row,"model")),effort:optional(text_column(row,"effort")),fast:fast,speed:optional(text_column(row,"speed")),resume:resume_opt,external_token:external})?
   if !program_on_path(w, spec.program) { return Err(missing_runtime_error(runtime, spec.program)) }
+  match kind {
+    station_drivers::RuntimeKind::Dsh => dsh_prepare_launch(profile.home, skey, spec)?
+    station_drivers::RuntimeKind::Cursor => cursor_prepare_launch(profile.home, skey, instr, None)?
+    station_drivers::RuntimeKind::Copilot => copilot_prepare_launch(profile.home)?
+    station_drivers::RuntimeKind::Pi => pi_prepare_launch(profile.home, skey, instr)?
+    _ => ()
+  }
   Ok((spec,profile.home))
 }
 
