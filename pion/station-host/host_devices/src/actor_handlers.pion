@@ -3,6 +3,7 @@ import "grant_proto"
 import "rig_proto"
 import "rig_use_proto"
 import "host_runtime"
+import "station_rig"
 
 fn handle_command(
   w : World,
@@ -18,6 +19,8 @@ fn handle_command(
   sends : Map[String, ActiveSend],
   rigs : Map[String, RigState],
   rig_tunnels : Map[Int64, ActiveRigTunnel],
+  rig_mod : station_rig::Rig,
+  rig_reqs : RigReqHostState,
   event_subs : Array[DeviceEventsQueue],
   seq : Int64,
   cmd : DeviceCommand,
@@ -254,9 +257,11 @@ fn handle_command(
     }
     DeviceCommand::ReloadRigGrants(ws_opt, rig_id, reply) => {
       handle_reload_rig_grants(w, cfg, store, rigs, rig_tunnels, now_secs, ws_opt, rig_id, reply)
+      rig_mod.grants.reload()
     }
     DeviceCommand::SyncRigsFromCloud(data_dir, reply) => {
       handle_sync_rigs_from_cloud(w, cfg, store, rigs, rig_tunnels, now_secs, data_dir, reply)
+      rig_mod.grants.reload()
     }
     DeviceCommand::ClearRigWorkspace(workspace, reply) => {
       handle_clear_rig_workspace(rigs, rig_tunnels, workspace, reply)
@@ -267,17 +272,23 @@ fn handle_command(
     DeviceCommand::AskStationUse(req, owner, reply) => {
       handle_ask_station_use(store, seq, now_secs, req, owner, "fixed", reply)
     }
-    DeviceCommand::AskStationUseForMcp(session, workspace, station, device, reason, timeout_kind, timeout_secs, reply) => {
-      handle_ask_station_use_for_mcp(store, rigs, seq, now_secs, session, workspace, station, device, reason, timeout_kind, timeout_secs, reply)
+    DeviceCommand::AskStationUseForMcp(session, workspace, station, device, reason, timeout_kind, timeout_secs, resolved, reply) => {
+      handle_ask_station_use_for_mcp(store, rigs, rig_reqs, seq, now_secs, session, workspace, station, device, reason, timeout_kind, timeout_secs, resolved, reply)
+    }
+    DeviceCommand::ReleaseStationUseMcp(session, rig_id_opt, device_opt, reply) => {
+      handle_release_station_use_mcp(store, rig_reqs, session, rig_id_opt, device_opt, reply)
     }
     DeviceCommand::DecideStationUse(dec_json, owner, reply) => {
       match rig_use_proto::StationUseDecision::from_json(dec_json) {
-        Ok(dec) => handle_decide_station_use(store, rigs, now_ms, now_secs, dec, owner, reply)
+        Ok(dec) => handle_decide_station_use(store, rigs, rig_reqs, now_ms, now_secs, dec, owner, reply)
         Err(e) => { let _ = reply.send(Err("invalid station_use decision: " + e)) }
       }
     }
     DeviceCommand::RevokeStationUse(request_id, workspace, owner, reply) => {
       handle_revoke_station_use(store, rigs, rig_tunnels, now_secs, request_id, workspace, owner, reply)
+    }
+    DeviceCommand::RevokeStationUseRemote(request_id, workspace, owner, signed_opt, chain_opt, reply) => {
+      handle_revoke_station_use_remote(store, rig_reqs, request_id, workspace, owner, signed_opt, chain_opt, reply)
     }
     DeviceCommand::ProbeRigTunnel(workspace, rig_id, station, session, device_id, reply) => {
       handle_probe_rig_tunnel(rigs, now_secs, workspace, rig_id, station, session, device_id, reply)
@@ -290,6 +301,28 @@ fn handle_command(
     }
     DeviceCommand::PostMode(req, reply) => {
       handle_post_mode(rigs, rig_tunnels, req, reply)
+    }
+    DeviceCommand::HandleRigPeerRpc(workspace, peer, req_json, require_person_trust, reply) => {
+      handle_rig_peer_rpc(w, cfg, store, rigs, rig_tunnels, rig_mod, event_subs, now_ms, now_secs, workspace, peer, req_json, require_person_trust, reply)
+    }
+    DeviceCommand::CheckRigSessionAccess(workspace, rig_id, station, session, touch, reply) => {
+      handle_check_rig_session_access(w, cfg, store, rigs, rig_mod, now_secs, workspace, rig_id, station, session, touch, reply)
+    }
+    DeviceCommand::RecordRigCommand(workspace, station, session, key, name, command) => {
+      handle_record_rig_command(rig_mod, now_ms, workspace, station, session, key, name, command)
+    }
+    DeviceCommand::SetRigHostBridge(bridge) => {
+      store.rig_host_bridge = Some(bridge)
+      install_rig_host_bridge(rig_mod, bridge)
+    }
+    DeviceCommand::RigHeard(ws, rig_id, describe_json) => {
+      handle_rig_heard_and_flush(store, rig_reqs, rig_reqs.outbox, ws, rig_id, describe_json, now_ms)
+    }
+    DeviceCommand::RigOutboxEnqueue(ws, rig_id, kind, body_json, reply) => {
+      handle_rig_outbox_enqueue_and_flush(store, rig_reqs, rig_reqs.outbox, ws, rig_id, kind, body_json, now_ms, reply)
+    }
+    DeviceCommand::RigWorkspaceSnapshot(ws, rig_ids, reply) => {
+      handle_rig_workspace_snapshot(store, rig_reqs, rig_reqs.outbox, ws, rig_ids, now_ms, reply)
     }
   }
 }

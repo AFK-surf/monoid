@@ -185,6 +185,21 @@ fn run_slack_worker(
                 bind_profile: cfg.bind_profile,
               }
               let _ = inbound.send(move ev_item)
+            } else if etype == "message" && subtype == "message_changed" {
+              // (a person's message changed on Slack: kept as its edit, never sent on to the agent; surface.ts)
+              let changed = base_codec::json_get(ev, "message").unwrap_or(base_codec::json_null())
+              let ts = j_str(changed, "ts")
+              if ts != "" && j_str(changed, "user") != bot_uid {
+                let tts = j_str(changed, "thread_ts")
+                let ev_team = j_str(payload, "team_id")
+                let edit = ConnectInboundEvent::{
+                  kind: "slack-edit", connect_id: cfg.id, workspace: cfg.workspace,
+                  surface: "slack:" + (if ev_team != "" { ev_team } else { team_id }), channel: j_str(ev, "channel"),
+                  thread_ts: if tts != "" { tts } else { ts }, message_ts: ts, author: j_str(changed, "user"), text: j_str(changed, "text"),
+                  is_mention: false, bind_runtime: cfg.bind_runtime, bind_profile: cfg.bind_profile,
+                }
+                let _ = inbound.send(move edit)
+              }
             }
           }
         }

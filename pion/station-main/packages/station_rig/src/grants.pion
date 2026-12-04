@@ -854,11 +854,22 @@ pub fn RigGrants::join(
   Ok(s)
 }
 
+fn RigGrants::add_is_stale(self : RigGrants, workspace : String, self_ws : RigWs, s : Signed[AddBody], raw : form::Json) -> Bool {
+  if self.person_has_key(self_ws, s.sig.key) { return false }
+  match self.verify_add {
+    Some(vf) => match vf(workspace, raw) {
+      Some(false) => true
+      _ => false
+    }
+    None => true
+  }
+}
+
 pub fn RigGrants::has_stale_person_records(self : RigGrants, ws : String) -> Bool {
   let self_ws = match (self.deps.self_for)(ws) { Some(s) => s; None => return false }
   if self.kept.ws_persons.get(ws) is Some(bound) && bound != self_ws.person { return true }
   match self.kept.settings.get(ws) { Some((s, _)) if !self.person_has_key(self_ws, s.sig.key) => return true; _ => () }
-  match self.kept.adds.get(ws) { Some((s, _)) if !self.person_has_key(self_ws, s.sig.key) => return true; _ => () }
+  match self.kept.adds.get(ws) { Some((s, raw)) if self.add_is_stale(ws, self_ws, s, raw) => return true; _ => () }
   match self.kept.grants.get(ws) {
     Some(gs) => {
       let vals = gs.values()
@@ -961,7 +972,7 @@ fn RigGrants::purge_stale_person_state_tracked(self : RigGrants, workspace : Str
     _ => ()
   }
   match self.kept.adds.get(workspace) {
-    Some((s, _)) if !self.person_has_key(self_ws, s.sig.key) => { self.kept.adds.remove(workspace); changed = true }
+    Some((s, raw)) if self.add_is_stale(workspace, self_ws, s, raw) => { self.kept.adds.remove(workspace); changed = true }
     _ => ()
   }
   match self.kept.grants.get(workspace) {

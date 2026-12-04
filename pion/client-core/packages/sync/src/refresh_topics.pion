@@ -74,6 +74,8 @@ pub fn topics_for_refresh(cause : RefreshCause) -> Array[String] {
       out.push("drivePlace")
       // (a place's folders are its stations' as this account reads them: `cc_drive_browse.pion`)
       out.push("driveBrowse")
+      // (where the account is signed in is the account's: `core_runtime`'s login_sessions.pion)
+      out.push("loginSessions")
       out
     }
     ReleaseOut => ["releases"]

@@ -36,6 +36,8 @@ fn runtime_cloud_opened(sess : RuntimeSession) -> Unit {
   sess.core.changelog_cloud_opened()
   // (the team's replies on the workspaces' bug reports: what changed while it was closed, `cloudSync.onOpen`)
   sess.core.feedback_cloud_opened()
+  // (the account's sign-ins: what changed while it was closed, `#account`'s `#loginSessions`)
+  login_sessions_account_read(sess)
   runtime_release_out(sess)
   let _ = drain_and_emit(sess)
 }

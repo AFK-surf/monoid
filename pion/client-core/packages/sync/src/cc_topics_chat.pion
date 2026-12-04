@@ -139,7 +139,7 @@ pub fn ClientCore::answer_chats_topic(
     lang=host.lang,
     syncing=self.history_syncing(brief_addresses(briefs)),
   ) {
-    sql::SqlResult::Ok(j) => return Some(protocol::CoreEvent::Value(id, j, None))
+    sql::SqlResult::Ok(j) => return Some(protocol::CoreEvent::Value(id, self.with_chats_projects(j, ws_scope, briefs), None))
     sql::SqlResult::Err(e) => return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "sql_error", message: e.to_string() }))
   }
 }
@@ -241,7 +241,12 @@ fn ClientCore::answer_chat_view(self : ClientCore, id : Int64, topic : protocol:
       // (its messages' vault cards answered as this device can: `views.ts` `#vaultCards`)
       // (and its password cards: `views.ts` `#passwordCard`)
       let carded = self.with_password_cards(self.with_vault_cards(shown, final_st), final_st)
-      return Some(protocol::CoreEvent::Value(id, self.with_xshare(carded, final_st, host.viewer_email, host.lang), None))
+      let shared = self.with_xshare(carded, final_st, host.viewer_email, host.lang)
+      // (what it says of its station: its link, update, screens, projects, a move, its agent's cache: `compute`)
+      let asked_by = if th_opt.is_none() { sess_opt } else { None }
+      let kept = self.chat_outbox_kept(final_st, eff_th)
+      let row_agents = self.chat_row_agents(final_st, eff_th, final_sess)
+      return Some(protocol::CoreEvent::Value(id, self.with_chat_station(shared, final_st, asked_by, kept, row_agents, host), None))
     }
     sql::SqlResult::Err(e) => return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "sql_error", message: e.to_string() }))
   }
@@ -365,7 +370,7 @@ fn ClientCore::answer_pending_chat_topic(
         lang=host.lang,
         online=host_online(host, st),
       )
-      Some(protocol::CoreEvent::Value(id, view, None))
+      Some(protocol::CoreEvent::Value(id, self.with_chat_station(view, st, Some(key), outbox_kept_of(op.queue), [], host), None))
     }
   }
 }

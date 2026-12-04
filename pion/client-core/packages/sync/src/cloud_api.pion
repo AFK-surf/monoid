@@ -6,10 +6,42 @@ import "shell"
 import "sql"
 import "store"
 
-fn cloud_auth_headers(token : String, json_body : Bool = false) -> Array[(String, String)] {
+/// Whether this app runs on the test channel (`client/core-ts/src/cloud.ts` `channelHeader`, of `host.beta()`): the
+/// host's, one a process as the app is, set as the runtime starts (`set_cloud_channel_beta`).
+let cloud_channel_beta : Array[Bool] = [false]
+
+/// Say the app's channel: a beta app's calls say `x-stillfail-channel: beta` (`cloud_channel_header`).
+pub fn set_cloud_channel_beta(beta : Bool) -> Unit {
+  cloud_channel_beta[0] = beta
+}
+
+/// Whether the app runs on the test channel (`brand.ts` `isTestChannel`, the host's `testChannel()`).
+pub fn cloud_channel_is_beta() -> Bool {
+  cloud_channel_beta[0]
+}
+
+/// What every call as an account says of the app's channel (`cloud.ts` `request`'s `channelHeader`): a beta app's
+/// `x-stillfail-channel: beta`, a released app's nothing.
+pub fn cloud_channel_header() -> Option[(String, String)] {
+  if cloud_channel_beta[0] {
+    Some(("x-stillfail-channel", "beta"))
+  } else {
+    None
+  }
+}
+
+/// A call's headers: the bearer, the app's channel where it is a call as an account (`cloud.ts` `request`; a token's
+/// own calls, `accounts.ts` `#post`, say none: `channel=false`) and the body's type.
+fn cloud_auth_headers(token : String, json_body : Bool = false, channel : Bool = true) -> Array[(String, String)] {
   let headers : Array[(String, String)] = []
   if token.length() > 0 {
     headers.push(("authorization", "Bearer " + token))
+  }
+  if channel {
+    match cloud_channel_header() {
+      Some(h) => headers.push(h)
+      None => ()
+    }
   }
   if json_body {
     headers.push(("content-type", "application/json"))
@@ -633,7 +665,7 @@ pub fn refresh_token_k(
     ("request_id", base_codec::json_str(req_id)),
     ("refresh_token", base_codec::json_str(refresh_token)),
   ])).to_bytes()
-  sh.fetch_k("POST", url, cloud_auth_headers(refresh_token, json_body=true), Some(body), fn(ex : effect::Exit[shell::FetchResponse]) -> Unit {
+  sh.fetch_k("POST", url, cloud_auth_headers(refresh_token, json_body=true, channel=false), Some(body), fn(ex : effect::Exit[shell::FetchResponse]) -> Unit {
     match ex {
       effect::Exit::Interrupted => k(effect::Exit::Interrupted)
       effect::Exit::Failed(e) => k(effect::Exit::Failed(e))
@@ -799,7 +831,34 @@ pub fn exchange_auth_code_k(
   })
 }
 
-/// Request a signed member credential (`POST <origin>/v1/workspaces/<ws_id>/credential`).
+/// What a device says of itself as it asks for its credential (`client/core-ts/src/cloud.ts` `DeviceSaid`): its base
+/// key, that key's proof the endpoint is its own (`EndpointClaim`, `lock.ts` `claimBy`), its kind and the name its
+/// person gave it, kept by the cloud for the owner to check as safe mode is turned on (`cloud/src/api.ts`).
+pub struct DeviceSaid {
+  pub base : String
+  pub proof : String
+  pub kind : String
+  pub label : String
+}
+
+/// The credential's ask: `{device}`, and what the device says of itself after it where it says it (`{ device, ...said }`).
+pub fn member_credential_body(device : String, said : Option[DeviceSaid]) -> base_codec::Json {
+  let fields : Array[(String, base_codec::Json)] = [("device", base_codec::json_str(device))]
+  match said {
+    Some(d) => {
+      fields.push(("base", base_codec::json_str(d.base)))
+      fields.push(("proof", base_codec::json_str(d.proof)))
+      fields.push(("kind", base_codec::json_str(d.kind)))
+      fields.push(("label", base_codec::json_str(d.label)))
+    }
+    None => ()
+  }
+  base_codec::json_obj(fields)
+}
+
+/// Request a signed member credential (`POST <origin>/v1/workspaces/<ws_id>/credential`), with what the device says
+/// of itself where it can say it (`said`; a device that cannot sign for the endpoint names it alone, as an older
+/// client does).
 pub fn fetch_member_credential_k(
   sh : shell::Shell,
   origin : String,
@@ -807,9 +866,10 @@ pub fn fetch_member_credential_k(
   ws_id : String,
   device : String,
   k : (effect::Exit[MemberCredential]) -> Unit,
+  said : Option[DeviceSaid] = None,
 ) -> Unit {
   let url = join_base_url(origin, "/v1/workspaces/" + ws_id + "/credential")
-  let body = base_codec::json_stringify(base_codec::json_obj([("device", base_codec::json_str(device))])).to_bytes()
+  let body = base_codec::json_stringify(member_credential_body(device, said)).to_bytes()
   sh.fetch_k("POST", url, cloud_auth_headers(token, json_body=true), Some(body), fn(ex : effect::Exit[shell::FetchResponse]) -> Unit {
     match ex {
       effect::Exit::Interrupted => k(effect::Exit::Interrupted)

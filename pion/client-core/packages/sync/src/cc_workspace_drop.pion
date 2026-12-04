@@ -115,6 +115,7 @@ fn ClientCore::purge_workspace_memory(self : ClientCore, ws : String, stations :
         Some(ev) => {
           ev.stop()
           ev.reset_state()
+          ev.dispose()
         }
         None => ()
       }

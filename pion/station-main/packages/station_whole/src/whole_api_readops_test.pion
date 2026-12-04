@@ -770,13 +770,13 @@ test "w17g2: /admin/api routes through WholeApi with read-only changed/* and cro
 
 test "w17g2 review: ro_said_state_triggers_ddl, ro_names_pairs, ro_client_keys_pairs, RoStepBudget" {
   // 1. P1-1: both modern and legacy said-state DDL include all 4 triggers and version markers
-  let modern = ro_said_state_triggers_ddl(false)
+  let modern = station_store::said_state_triggers_ddl(false)
   if !modern.contains("CREATE TRIGGER thread_state_add") || !modern.contains("CREATE TRIGGER said_state_before_insert") ||
   !modern.contains("CREATE TRIGGER said_state_before_delete") || !modern.contains("CREATE TRIGGER said_state_before_update") ||
   !modern.contains("said_after_insert_v2") || !modern.contains("said_rowid_v2") || !modern.contains("entries_said") {
     panic("modern said-state DDL missing required triggers/markers")
   }
-  let legacy = ro_said_state_triggers_ddl(true)
+  let legacy = station_store::said_state_triggers_ddl(true)
   if !legacy.contains("said_write_probe") || !legacy.contains("legacy_said_meta") ||
   !legacy.contains("said_after_insert_v2") || !legacy.contains("said_rowid_v2") {
     panic("legacy said-state DDL missing required legacy_said / said_write_probe markers")

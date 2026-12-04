@@ -40,7 +40,11 @@ fn ClientCore::call_auth_begin(self : ClientCore, req : protocol::CoreRequest, i
     None =>
     match proto_str(params, "name") {
       Some(s) => s
-      None => "still.fail"
+      // (as `execute.ts` `authBegin` names it: the device's name, else the product's, `brand.name()`)
+      None => match self.prefs_device_name() {
+        Some(n) => n
+        None => self.brand_name_now()
+      }
     }
   }
   // Each 32 bytes the host drew, as `accounts.ts` `#secret`: still.fail cloud takes no other `state` or verifier

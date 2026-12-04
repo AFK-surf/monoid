@@ -1,7 +1,9 @@
 // A screen's view as it runs (`screens.ts` `view`'s `runBody`, `attempt` and the frames each stream brings): the
 // station's screens confirmed in this authorization first, a tab this device is opening waited for, then one stream at
 // a time, opened again after `REOPEN_MS` as it drops, the next opened before the one it takes the place of is let go of
-// (another mode or size asked), until the view is done (its phase said, the call answered `null`).
+// (another mode or size asked), until the view is done (its phase said, the call answered `null`). Each step is a call
+// of its own over the view's `ScreenRun` and the stream's `ScreenStream`, never a closure kept where it reads itself
+// back (`run_ref[0] = fn …`), which would keep the view and all it reached after it ended.
 
 import "base_codec"
 import "i18n"
@@ -23,389 +25,457 @@ fn run_control(r : ScreenRun) -> Bool {
   }
 }
 
-fn ClientCore::screen_view_run(self : ClientCore, c : OpenCall, p : ScreenViewParams, st : String, may : Bool, device : String, r : ScreenRun) -> Unit {
-  let lang = self.lang
-  let confirmed = fn() -> Bool { self.station_memory_now("screens", st).is_some() }
-  let outdated_now = fn() -> Bool {
-    match self.station_memory_now("screens", st) {
-      Some(h) => h.outdated
-      None => false
-    }
-  }
-  let item_now = fn() -> Option[base_codec::Json] { self.screen_confirmed_item(st, p.screen) }
-  let misses : Array[Int] = [0]
-  // (the next stream, opened before the one it takes the place of was let go of: its stream and what it asked)
-  let ready : Array[Option[(StationDuplex, ScreenAsk)]] = [None]
-  let run_ref : Array[(ScreenOutcome) -> Unit] = [fn(_o : ScreenOutcome) -> Unit { () }]
-  let attempt_ref : Array[() -> Unit] = [fn() -> Unit { () }]
-  // (the station's screens read; `k` told its status, only while this view stands as it was)
-  let read = fn(k : (Int) -> Unit) -> Unit {
-    let my = r.turn[0]
-    self.read_station_memory("screens", st, then=fn(status : Int) -> Unit {
-      if c.over || my != r.turn[0] {
-        return
-      }
-      k(status)
-    })
-  }
-  let check_target = fn() -> Option[ScreenOutcome] {
-    if (r.view_denied)() {
-      return Some(ScreenOutcome::Denied)
-    }
-    if !confirmed() {
-      return Some(ScreenOutcome::Dropped(false))
-    }
-    if outdated_now() {
-      return Some(ScreenOutcome::Outdated)
-    }
-    match item_now() {
-      None => Some(ScreenOutcome::Ended(Some(i18n::tr(lang, "core-views.screen.gone")), true))
-      Some(cur) => if p.ask.peek && !sj_true(cur, "peek") { Some(ScreenOutcome::Denied) } else { None }
-    }
-  }
-  let duplex_words = (i18n::tr(lang, "core-misc.screen.noWire"), i18n::tr(lang, "core-misc.screen.timeout"))
-  let open_stream = fn(sent : ScreenAsk, k : (DuplexOpen) -> Unit) -> () -> Unit {
-    self.station_duplex_k(st, "/screens/" + encode_uri_component(p.screen) + "/view", [("screen", sent.json(sent.control, device))], duplex_words.0, duplex_words.1, k)
-  }
-  // One stream opened (`attempt` once it has its socket): read until it ends, is to be opened again, or fails.
-  let opened = fn(d : StationDuplex, sent : ScreenAsk) -> Unit {
-    let my = r.turn[0]
-    let control = sent.control
-    let done : Array[Bool] = [false]
-    let readers : Array[() -> Unit] = []
-    // (this stream and what it opened beside it let go of)
-    let close_all = fn() -> Unit {
-      done[0] = true
-      for i in 0..<readers.length() {
-        (readers[i])()
-      }
-      (d.close)()
-    }
-    let end_stream = fn(o : ScreenOutcome) -> Unit {
-      if done[0] || c.over || my != r.turn[0] {
-        return
-      }
-      close_all()
-      r.reopen[0] = None
-      r.w.set(None)
-      (run_ref[0])(o)
-    }
-    r.holding.push(close_all)
-    r.w.set(Some(d))
-    // A new stream frames the whole screen: the part looked at, asked of it at once.
-    r.asked[0] = r.whole
-    (r.ask)()
-    if !r.sound_on[0] {
-      r.w.write(screen_sound_frame(false))
-    }
-    if r.mic_on[0] && control {
-      r.w.write(screen_mic_on_frame(true))
-    }
-    // (its virtual microphone and gamepad status said by this stream anew)
-    obj_del(r.state, "mic")
-    obj_del(r.state, "gamepad")
-    let reopening : Array[Bool] = [false]
-    // Another mode or size asked: the next stream opened while this one stays.
-    let again = fn() -> Unit {
-      if done[0] || reopening[0] {
-        return
-      }
-      reopening[0] = true
-      match check_target() {
-        Some(o) => {
-          end_stream(o)
-          return
-        }
-        None => ()
-      }
-      let next = r.bounds[0].copy()
-      next.control = r.wanted[0]
-      let stop = open_stream(next, fn(got : DuplexOpen) -> Unit {
-        if done[0] || c.over || my != r.turn[0] {
-          match got {
-            DuplexOpen::Open(nd) => (nd.close)()
-            _ => ()
-          }
-          return
-        }
-        if (r.view_denied)() {
-          match got {
-            DuplexOpen::Open(nd) => (nd.close)()
-            _ => ()
-          }
-          end_stream(ScreenOutcome::Denied)
-          return
-        }
-        match got {
-          DuplexOpen::Open(nd) => {
-            ready[0] = Some((nd, next))
-            r.holding.push(fn() -> Unit { (nd.close)() })
-            end_stream(ScreenOutcome::Reopen)
-          }
-          other => end_stream(ScreenOutcome::Failed(other))
-        }
-      })
-      readers.push(stop)
-    }
-    r.reopen[0] = Some(again)
-    run_set(r, "control", base_codec::json_bool(control))
-    let phase = match base_codec::json_obj_get(r.state, "phase") { Some(base_codec::Json::Str(s)) => s; _ => "" }
-    if phase != "live" || run_has(r, "message") {
-      run_set(r, "phase", base_codec::json_str(if run_has(r, "width") { "live" } else { "connecting" }))
-      obj_del(r.state, "message")
-    }
-    if !(r.tell)() {
-      return
-    }
-    if r.wanted[0] != control || !same_ask(r.bounds[0], sent) {
-      again()
-    }
-    if done[0] {
-      return
-    }
-    let frames = ScreenFrames::new()
-    let seen : Array[Bool] = [false]
-    let pcm : Array[Bool] = [false]
-    let reading = self.duplex_read(d, "screen:" + st, fn(piece : Bytes) -> Unit {
-      if done[0] || c.over || my != r.turn[0] {
-        return
-      }
-      if (r.view_denied)() {
-        end_stream(ScreenOutcome::Denied)
-        return
-      }
-      frames.push(piece)
-      while !done[0] && !c.over {
-        let f = match frames.next() {
-          Ok(Some(f)) => f
-          Ok(None) => break
-          Err(_) => {
-            end_stream(ScreenOutcome::Failed(DuplexOpen::Failed(protocol::CoreError::{ code: "screen", message: i18n::tr(lang, "core-misc.screen.garbled") })))
-            return
-          }
-        }
-        match self.screen_frame_came(c, p, r, f, control, seen, pcm) {
-          Some(o) => {
-            end_stream(o)
-            return
-          }
-          None => ()
-        }
-      }
-    }, fn() -> Unit { end_stream(ScreenOutcome::Dropped(seen[0])) })
-    readers.push(reading)
-  }
-  // One stream (`attempt`): the next one opened already, else opened now once the screen is confirmed listed.
-  let attempt = fn() -> Unit {
-    if c.over {
-      return
-    }
-    r.holding.clear()
-    match ready[0] {
-      Some((d, sent)) => {
-        ready[0] = None
-        opened(d, sent)
-        return
-      }
-      None => ()
-    }
-    if (r.view_denied)() {
-      (run_ref[0])(ScreenOutcome::Denied)
-      return
-    }
-    let my = r.turn[0]
-    let go = fn() -> Unit {
-      match check_target() {
-        Some(o) => {
-          (run_ref[0])(o)
-          return
-        }
-        None => ()
-      }
-      if r.auto[0] {
-        r.wanted[0] = may && (r.controlled_by_mine)()
-      }
-      let sent = r.bounds[0].copy()
-      sent.control = r.wanted[0]
-      let stop = open_stream(sent, fn(got : DuplexOpen) -> Unit {
-        if c.over || my != r.turn[0] {
-          match got {
-            DuplexOpen::Open(d) => (d.close)()
-            _ => ()
-          }
-          return
-        }
-        if (r.view_denied)() {
-          match got {
-            DuplexOpen::Open(d) => (d.close)()
-            _ => ()
-          }
-          (run_ref[0])(ScreenOutcome::Denied)
-          return
-        }
-        match got {
-          DuplexOpen::Open(d) => opened(d, sent)
-          other => (run_ref[0])(ScreenOutcome::Failed(other))
-        }
-      })
-      r.holding.push(stop)
-    }
-    // Its station's screens confirmed in this authorization before a stream is asked for.
-    if confirmed() {
-      go()
-      return
-    }
-    read(fn(status : Int) -> Unit {
-      if (r.view_denied)() {
-        (run_ref[0])(ScreenOutcome::Denied)
-      } else if status >= 500 && status != 501 {
-        (run_ref[0])(ScreenOutcome::Dropped(false))
-      } else if status >= 400 && status != 404 {
-        (run_ref[0])(ScreenOutcome::Failed(DuplexOpen::Refused(status, protocol::CoreError::{ code: "http_" + status.to_string(), message: i18n::tr(lang, "station.core.requestFailed", [("status", status.to_string())]) }, false, base_codec::json_null())))
-      } else if status < 0 {
-        (run_ref[0])(ScreenOutcome::Failed(DuplexOpen::Failed(protocol::CoreError::{ code: "mesh", message: i18n::tr(lang, "core-views.station.offline", [("name", self.station_display_name(st))]) })))
-      } else {
-        go()
-      }
-    })
-  }
-  attempt_ref[0] = attempt
-  run_ref[0] = fn(o : ScreenOutcome) -> Unit {
-    if c.over {
-      return
-    }
-    if !self.open_call_stands(c) {
-      self.open_call_stale(c)
-      return
-    }
-    let retry = fn(failed : Option[String]) -> Unit {
-      if misses[0] >= REOPEN_MS.length() {
-        (r.let_go)()
-        run_set(r, "phase", base_codec::json_str("failed"))
-        run_set(r, "message", base_codec::json_str(failed.unwrap_or(i18n::tr(lang, "core-views.screen.lost"))))
-        if (r.tell)() {
-          self.open_call_answer(c, protocol::CoreEvent::Ok(c.id, base_codec::json_null(), None))
-        }
-        return
-      }
-      run_set(r, "phase", base_codec::json_str("reconnecting"))
-      run_set(r, "message", base_codec::json_str(i18n::tr(lang, "core-views.screen.reconnecting")))
-      if !(r.tell)() {
-        return
-      }
-      let n = misses[0]
-      let my = r.turn[0]
-      // timer: a view's stream that dropped or was not opened is opened again after a backoff (`REOPEN_MS`)
-      self.rt.after_with(REOPEN_MS[n], fn() -> Unit {
-        if !c.over && my == r.turn[0] {
-          misses[0] = misses[0] + 1
-          (attempt_ref[0])()
-        }
-      }, true, "screen:again")
-    }
-    match o {
-      ScreenOutcome::Reopen => if (r.view_denied)() { (r.mark_denied)() } else { (attempt_ref[0])() }
-      ScreenOutcome::Denied => (r.mark_denied)()
-      ScreenOutcome::Outdated => (r.finish)("outdated", i18n::tr(lang, "core-views.screen.outdated"))
-      // Its screen gone (a tab closed) is over for good, as one no longer listed: nothing to open again.
-      ScreenOutcome::Ended(words, gone) => (r.finish)(if gone { "gone" } else { "ended" }, words.unwrap_or(i18n::tr(lang, "core-views.screen.ended")))
-      ScreenOutcome::Failed(f) =>
-      match screen_verdict(lang, f, outdated_now()) {
-        Some((phase, message)) => {
-          match f {
-            DuplexOpen::Refused(_, _, _, said) =>
-            match views::screen_access_of(base_codec::json_get(said, "access")) {
-              Some(a) => run_set(r, "access", a)
-              None => ()
-            }
-            _ => ()
-          }
-          (r.finish)(phase, message)
-        }
-        None => retry(Some(match f { DuplexOpen::Refused(_, e, _, _) | DuplexOpen::Failed(e) => e.message; DuplexOpen::Open(_) => "" }))
-      }
-      ScreenOutcome::Dropped(seen) => {
-        if seen {
-          misses[0] = 0
-        }
-        retry(None)
-      }
-    }
-  }
-  // A view is opened only of a screen the station listed in this authorization (`runBody`'s start).
-  let after_opening = fn() -> Unit {
-    if c.over {
-      return
-    }
-    if confirmed() && outdated_now() {
-      (r.finish)("outdated", i18n::tr(lang, "core-views.screen.outdated"))
-      return
-    }
-    if confirmed() {
-      match item_now() {
-        None => {
-          (r.finish)("gone", i18n::tr(lang, "core-views.screen.gone"))
-          return
-        }
-        Some(cur) =>
-        // A preview only of a screen its station says can be previewed.
-        if p.ask.peek && !sj_true(cur, "peek") {
-          (r.mark_denied)()
-          return
-        }
-      }
-      // Opened with no mode asked: only looking while someone else drives it, else driving.
-      if r.auto[0] {
-        r.wanted[0] = may && (r.controlled_by_mine)()
-      }
-    }
-    if !(r.tell)() {
-      return
-    }
-    attempt()
-  }
-  // A tab this device is opening: the view is there at once, connecting, while its station makes it.
-  let waiting_ref : Array[() -> Unit] = [fn() -> Unit { () }]
-  waiting_ref[0] = fn() -> Unit {
-    if c.over {
-      return
-    }
-    if sj_true(self.screen_listed_item(st, p.screen), "opening") {
-      if !(r.tell)() {
-        return
-      }
-      r.relisted[0] = Some(fn() -> Unit {
-        r.relisted[0] = None
-        (waiting_ref[0])()
-      })
-      return
-    }
-    r.relisted[0] = None
-    if confirmed() && item_now().is_none() {
-      read(fn(_s : Int) -> Unit { after_opening() })
-    } else {
-      after_opening()
-    }
-  }
-  let first = fn() -> Unit {
-    if c.over {
-      return
-    }
-    if (r.view_denied)() {
-      (r.mark_denied)()
-      return
-    }
-    if confirmed() && outdated_now() {
-      (r.finish)("outdated", i18n::tr(lang, "core-views.screen.outdated"))
-      return
-    }
-    (waiting_ref[0])()
-  }
-  if confirmed() {
-    first()
+/// One stream of a view (`attempt` once it has its socket): what it was asked, and what it opened beside it.
+struct ScreenStream {
+  d : StationDuplex
+  sent : ScreenAsk
+  my : Int
+  mut done : Bool
+  mut reopening : Bool
+  readers : Array[() -> Unit]
+}
+
+fn ClientCore::screen_view_run(self : ClientCore, r : ScreenRun) -> Unit {
+  if self.screen_confirmed(r) {
+    self.screen_first(r)
   } else {
-    read(fn(_s : Int) -> Unit { first() })
+    self.screen_read(r, fn(_s : Int) -> Unit { self.screen_first(r) })
   }
+}
+
+fn ClientCore::screen_confirmed(self : ClientCore, r : ScreenRun) -> Bool {
+  self.station_memory_now("screens", r.st).is_some()
+}
+
+fn ClientCore::screen_outdated_now(self : ClientCore, r : ScreenRun) -> Bool {
+  match self.station_memory_now("screens", r.st) {
+    Some(h) => h.outdated
+    None => false
+  }
+}
+
+fn ClientCore::screen_item_now(self : ClientCore, r : ScreenRun) -> Option[base_codec::Json] {
+  self.screen_confirmed_item(r.st, r.p.screen)
+}
+
+/// The station's screens read; `k` told its status, only while this view stands as it was.
+fn ClientCore::screen_read(self : ClientCore, r : ScreenRun, k : (Int) -> Unit) -> Unit {
+  let my = r.turn[0]
+  let c = r.c
+  self.read_station_memory("screens", r.st, then=fn(status : Int) -> Unit {
+    if c.over || my != r.turn[0] {
+      return
+    }
+    k(status)
+  })
+}
+
+fn ClientCore::screen_check_target(self : ClientCore, r : ScreenRun) -> Option[ScreenOutcome] {
+  if (r.view_denied)() {
+    return Some(ScreenOutcome::Denied)
+  }
+  if !self.screen_confirmed(r) {
+    return Some(ScreenOutcome::Dropped(false))
+  }
+  if self.screen_outdated_now(r) {
+    return Some(ScreenOutcome::Outdated)
+  }
+  match self.screen_item_now(r) {
+    None => Some(ScreenOutcome::Ended(Some(i18n::tr(r.lang, "core-views.screen.gone")), true))
+    Some(cur) => if r.p.ask.peek && !sj_true(cur, "peek") { Some(ScreenOutcome::Denied) } else { None }
+  }
+}
+
+fn ClientCore::screen_open_stream(self : ClientCore, r : ScreenRun, sent : ScreenAsk, k : (DuplexOpen) -> Unit) -> () -> Unit {
+  self.station_duplex_k(r.st, "/screens/" + encode_uri_component(r.p.screen) + "/view", [("screen", sent.json(sent.control, r.device))], i18n::tr(r.lang, "core-misc.screen.noWire"), i18n::tr(r.lang, "core-misc.screen.timeout"), k)
+}
+
+/// This stream and what it opened beside it let go of.
+fn screen_stream_close(s : ScreenStream) -> Unit {
+  s.done = true
+  for i in 0..<s.readers.length() {
+    (s.readers[i])()
+  }
+  (s.d.close)()
+}
+
+fn ClientCore::screen_end_stream(self : ClientCore, r : ScreenRun, s : ScreenStream, o : ScreenOutcome) -> Unit {
+  if s.done || r.c.over || s.my != r.turn[0] {
+    return
+  }
+  screen_stream_close(s)
+  r.reopen[0] = None
+  r.w.set(None)
+  self.screen_run(r, o)
+}
+
+/// Another mode or size asked of the stream the view holds, if any (`reopen`).
+fn ClientCore::screen_reopen(self : ClientCore, r : ScreenRun) -> Unit {
+  match r.reopen[0] {
+    Some(s) => self.screen_again(r, s)
+    None => ()
+  }
+}
+
+/// Another mode or size asked: the next stream opened while this one stays.
+fn ClientCore::screen_again(self : ClientCore, r : ScreenRun, s : ScreenStream) -> Unit {
+  if s.done || s.reopening {
+    return
+  }
+  s.reopening = true
+  match self.screen_check_target(r) {
+    Some(o) => {
+      self.screen_end_stream(r, s, o)
+      return
+    }
+    None => ()
+  }
+  let c = r.c
+  let my = s.my
+  let next = r.bounds[0].copy()
+  next.control = r.wanted[0]
+  let stop = self.screen_open_stream(r, next, fn(got : DuplexOpen) -> Unit {
+    if s.done || c.over || my != r.turn[0] {
+      match got {
+        DuplexOpen::Open(nd) => (nd.close)()
+        _ => ()
+      }
+      return
+    }
+    if (r.view_denied)() {
+      match got {
+        DuplexOpen::Open(nd) => (nd.close)()
+        _ => ()
+      }
+      self.screen_end_stream(r, s, ScreenOutcome::Denied)
+      return
+    }
+    match got {
+      DuplexOpen::Open(nd) => {
+        r.ready = Some((nd, next))
+        r.holding.push(fn() -> Unit { (nd.close)() })
+        self.screen_end_stream(r, s, ScreenOutcome::Reopen)
+      }
+      other => self.screen_end_stream(r, s, ScreenOutcome::Failed(other))
+    }
+  })
+  s.readers.push(stop)
+}
+
+/// One stream opened (`attempt` once it has its socket): read until it ends, is to be opened again, or fails.
+fn ClientCore::screen_opened(self : ClientCore, r : ScreenRun, d : StationDuplex, sent : ScreenAsk) -> Unit {
+  let c = r.c
+  let p = r.p
+  let lang = r.lang
+  let control = sent.control
+  let s = ScreenStream::{ d, sent, my: r.turn[0], done: false, reopening: false, readers: [] }
+  let my = s.my
+  r.holding.push(fn() -> Unit { screen_stream_close(s) })
+  r.w.set(Some(d))
+  // A new stream frames the whole screen: the part looked at, asked of it at once.
+  r.asked[0] = r.whole
+  (r.ask)()
+  if !r.sound_on[0] {
+    r.w.write(screen_sound_frame(false))
+  }
+  if r.mic_on[0] && control {
+    r.w.write(screen_mic_on_frame(true))
+  }
+  // (its virtual microphone and gamepad status said by this stream anew)
+  obj_del(r.state, "mic")
+  obj_del(r.state, "gamepad")
+  r.reopen[0] = Some(s)
+  run_set(r, "control", base_codec::json_bool(control))
+  let phase = match base_codec::json_obj_get(r.state, "phase") { Some(base_codec::Json::Str(ph)) => ph; _ => "" }
+  if phase != "live" || run_has(r, "message") {
+    run_set(r, "phase", base_codec::json_str(if run_has(r, "width") { "live" } else { "connecting" }))
+    obj_del(r.state, "message")
+  }
+  if !(r.tell)() {
+    return
+  }
+  if r.wanted[0] != control || !same_ask(r.bounds[0], sent) {
+    self.screen_again(r, s)
+  }
+  if s.done {
+    return
+  }
+  let frames = ScreenFrames::new()
+  let seen : Array[Bool] = [false]
+  let pcm : Array[Bool] = [false]
+  let reading = self.duplex_read(d, "screen:" + r.st, fn(piece : Bytes) -> Unit {
+    if s.done || c.over || my != r.turn[0] {
+      return
+    }
+    if (r.view_denied)() {
+      self.screen_end_stream(r, s, ScreenOutcome::Denied)
+      return
+    }
+    frames.push(piece)
+    while !s.done && !c.over {
+      let f = match frames.next() {
+        Ok(Some(f)) => f
+        Ok(None) => break
+        Err(_) => {
+          self.screen_end_stream(r, s, ScreenOutcome::Failed(DuplexOpen::Failed(protocol::CoreError::{ code: "screen", message: i18n::tr(lang, "core-misc.screen.garbled") })))
+          return
+        }
+      }
+      match self.screen_frame_came(c, p, r, f, control, seen, pcm) {
+        Some(o) => {
+          self.screen_end_stream(r, s, o)
+          return
+        }
+        None => ()
+      }
+    }
+  }, fn() -> Unit { self.screen_end_stream(r, s, ScreenOutcome::Dropped(seen[0])) })
+  s.readers.push(reading)
+}
+
+/// One stream (`attempt`): the next one opened already, else opened now once the screen is confirmed listed.
+fn ClientCore::screen_attempt(self : ClientCore, r : ScreenRun) -> Unit {
+  let c = r.c
+  let lang = r.lang
+  if c.over {
+    return
+  }
+  r.holding.clear()
+  match r.ready {
+    Some((d, sent)) => {
+      r.ready = None
+      self.screen_opened(r, d, sent)
+      return
+    }
+    None => ()
+  }
+  if (r.view_denied)() {
+    self.screen_run(r, ScreenOutcome::Denied)
+    return
+  }
+  let my = r.turn[0]
+  // Its station's screens confirmed in this authorization before a stream is asked for.
+  if self.screen_confirmed(r) {
+    self.screen_go(r, my)
+    return
+  }
+  self.screen_read(r, fn(status : Int) -> Unit {
+    if (r.view_denied)() {
+      self.screen_run(r, ScreenOutcome::Denied)
+    } else if status >= 500 && status != 501 {
+      self.screen_run(r, ScreenOutcome::Dropped(false))
+    } else if status >= 400 && status != 404 {
+      self.screen_run(r, ScreenOutcome::Failed(DuplexOpen::Refused(status, protocol::CoreError::{ code: "http_" + status.to_string(), message: i18n::tr(lang, "station.core.requestFailed", [("status", status.to_string())]) }, false, base_codec::json_null())))
+    } else if status < 0 {
+      self.screen_run(r, ScreenOutcome::Failed(DuplexOpen::Failed(protocol::CoreError::{ code: "mesh", message: i18n::tr(lang, "core-views.station.offline", [("name", self.station_display_name(r.st))]) })))
+    } else {
+      self.screen_go(r, my)
+    }
+  })
+}
+
+/// `attempt`'s stream asked for, of the screen as it is listed now (`my`: the turn it was asked in).
+fn ClientCore::screen_go(self : ClientCore, r : ScreenRun, my : Int) -> Unit {
+  let c = r.c
+  match self.screen_check_target(r) {
+    Some(o) => {
+      self.screen_run(r, o)
+      return
+    }
+    None => ()
+  }
+  if r.auto[0] {
+    r.wanted[0] = r.may && (r.controlled_by_mine)()
+  }
+  let sent = r.bounds[0].copy()
+  sent.control = r.wanted[0]
+  let stop = self.screen_open_stream(r, sent, fn(got : DuplexOpen) -> Unit {
+    if c.over || my != r.turn[0] {
+      match got {
+        DuplexOpen::Open(d) => (d.close)()
+        _ => ()
+      }
+      return
+    }
+    if (r.view_denied)() {
+      match got {
+        DuplexOpen::Open(d) => (d.close)()
+        _ => ()
+      }
+      self.screen_run(r, ScreenOutcome::Denied)
+      return
+    }
+    match got {
+      DuplexOpen::Open(d) => self.screen_opened(r, d, sent)
+      other => self.screen_run(r, ScreenOutcome::Failed(other))
+    }
+  })
+  r.holding.push(stop)
+}
+
+/// What became of a stream (`run`): opened again after its wait, or the view done.
+fn ClientCore::screen_run(self : ClientCore, r : ScreenRun, o : ScreenOutcome) -> Unit {
+  let c = r.c
+  let lang = r.lang
+  if c.over {
+    return
+  }
+  if !self.open_call_stands(c) {
+    self.open_call_stale(c)
+    return
+  }
+  match o {
+    ScreenOutcome::Reopen => if (r.view_denied)() { (r.mark_denied)() } else { self.screen_attempt(r) }
+    ScreenOutcome::Denied => (r.mark_denied)()
+    ScreenOutcome::Outdated => (r.finish)("outdated", i18n::tr(lang, "core-views.screen.outdated"))
+    // Its screen gone (a tab closed) is over for good, as one no longer listed: nothing to open again.
+    ScreenOutcome::Ended(words, gone) => (r.finish)(if gone { "gone" } else { "ended" }, words.unwrap_or(i18n::tr(lang, "core-views.screen.ended")))
+    ScreenOutcome::Failed(f) =>
+    match screen_verdict(lang, f, self.screen_outdated_now(r)) {
+      Some((phase, message)) => {
+        match f {
+          DuplexOpen::Refused(_, _, _, said) =>
+          match views::screen_access_of(base_codec::json_get(said, "access")) {
+            Some(a) => run_set(r, "access", a)
+            None => ()
+          }
+          _ => ()
+        }
+        (r.finish)(phase, message)
+      }
+      None => self.screen_retry(r, Some(match f { DuplexOpen::Refused(_, e, _, _) | DuplexOpen::Failed(e) => e.message; DuplexOpen::Open(_) => "" }))
+    }
+    ScreenOutcome::Dropped(seen) => {
+      if seen {
+        r.misses = 0
+      }
+      self.screen_retry(r, None)
+    }
+  }
+}
+
+/// Dropped or not opened: opened again after its wait, or failed once `REOPEN_MS` is used up.
+fn ClientCore::screen_retry(self : ClientCore, r : ScreenRun, failed : Option[String]) -> Unit {
+  let c = r.c
+  let lang = r.lang
+  if r.misses >= REOPEN_MS.length() {
+    (r.let_go)()
+    run_set(r, "phase", base_codec::json_str("failed"))
+    run_set(r, "message", base_codec::json_str(failed.unwrap_or(i18n::tr(lang, "core-views.screen.lost"))))
+    if (r.tell)() {
+      self.open_call_answer(c, protocol::CoreEvent::Ok(c.id, base_codec::json_null(), None))
+    }
+    return
+  }
+  run_set(r, "phase", base_codec::json_str("reconnecting"))
+  run_set(r, "message", base_codec::json_str(i18n::tr(lang, "core-views.screen.reconnecting")))
+  if !(r.tell)() {
+    return
+  }
+  let n = r.misses
+  let my = r.turn[0]
+  // timer: a view's stream that dropped or was not opened is opened again after a backoff (`REOPEN_MS`)
+  self.rt.after_with(REOPEN_MS[n], fn() -> Unit {
+    if !c.over && my == r.turn[0] {
+      r.misses = r.misses + 1
+      self.screen_attempt(r)
+    }
+  }, true, "screen:again")
+}
+
+/// A view is opened only of a screen the station listed in this authorization (`runBody`'s start).
+fn ClientCore::screen_after_opening(self : ClientCore, r : ScreenRun) -> Unit {
+  let lang = r.lang
+  if r.c.over {
+    return
+  }
+  if self.screen_confirmed(r) && self.screen_outdated_now(r) {
+    (r.finish)("outdated", i18n::tr(lang, "core-views.screen.outdated"))
+    return
+  }
+  if self.screen_confirmed(r) {
+    match self.screen_item_now(r) {
+      None => {
+        (r.finish)("gone", i18n::tr(lang, "core-views.screen.gone"))
+        return
+      }
+      Some(cur) =>
+      // A preview only of a screen its station says can be previewed.
+      if r.p.ask.peek && !sj_true(cur, "peek") {
+        (r.mark_denied)()
+        return
+      }
+    }
+    // Opened with no mode asked: only looking while someone else drives it, else driving.
+    if r.auto[0] {
+      r.wanted[0] = r.may && (r.controlled_by_mine)()
+    }
+  }
+  if !(r.tell)() {
+    return
+  }
+  self.screen_attempt(r)
+}
+
+/// A tab this device is opening: the view is there at once, connecting, while its station makes it (`relisted`: looked
+/// at again as the station's list changes).
+fn ClientCore::screen_waiting(self : ClientCore, r : ScreenRun) -> Unit {
+  if r.c.over {
+    return
+  }
+  if sj_true(self.screen_listed_item(r.st, r.p.screen), "opening") {
+    if !(r.tell)() {
+      return
+    }
+    r.relisted[0] = true
+    return
+  }
+  r.relisted[0] = false
+  if self.screen_confirmed(r) && self.screen_item_now(r).is_none() {
+    self.screen_read(r, fn(_s : Int) -> Unit { self.screen_after_opening(r) })
+  } else {
+    self.screen_after_opening(r)
+  }
+}
+
+/// The station's list changed while the view waits for its tab to be listed.
+fn ClientCore::screen_relisted(self : ClientCore, r : ScreenRun) -> Unit {
+  if r.relisted[0] {
+    r.relisted[0] = false
+    self.screen_waiting(r)
+  }
+}
+
+/// Given way as it opened, and nobody else drives it now: driving, the stream opened again so (`resume`).
+fn ClientCore::screen_resume(self : ClientCore, r : ScreenRun) -> Unit {
+  let lacks_control = match base_codec::json_obj_get(r.state, "access") {
+    Some(a) => match base_codec::json_get(a, "control") { Some(base_codec::Json::Bool(false)) => true; _ => false }
+    None => false
+  }
+  if !r.auto[0] || r.wanted[0] || !r.may || lacks_control {
+    return
+  }
+  let names = match r.driving[0] { Some(n) => n; None => screen_names(base_codec::json_get(self.screen_listed_item(r.st, r.p.screen), "controlledBy")) }
+  if screen_others_of(names, r.mine).length() > 0 {
+    return
+  }
+  r.wanted[0] = true
+  self.screen_reopen(r)
+}
+
+fn ClientCore::screen_first(self : ClientCore, r : ScreenRun) -> Unit {
+  if r.c.over {
+    return
+  }
+  if (r.view_denied)() {
+    (r.mark_denied)()
+    return
+  }
+  if self.screen_confirmed(r) && self.screen_outdated_now(r) {
+    (r.finish)("outdated", i18n::tr(r.lang, "core-views.screen.outdated"))
+    return
+  }
+  self.screen_waiting(r)
 }
 
 /// A frame of the view's stream taken (`attempt`'s loop): told to the page as it is, the state changed by it; what ends

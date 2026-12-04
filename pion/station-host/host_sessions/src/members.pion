@@ -16,27 +16,31 @@ fn in_workspace(db : sql_db::Db, viewer : host_mesh::Viewer, key : String) -> Bo
   match db.first("SELECT 1 FROM sessions WHERE key=?1 AND COALESCE(ws,?2)=?3",[base_codec::json_str(key),base_codec::json_str(home),base_codec::json_str(viewer.workspace)]) { Ok(Some(_)) => true; _ => false }
 }
 
-// A thread of a chat of the viewer's workspace.
-fn thread_in_workspace(db : sql_db::Db, viewer : host_mesh::Viewer, id : String) -> Bool {
-  let n = match sql_db::parse_int64_strict(id) { Some(n) if n > 0L => n; _ => return false }
-  let home = if viewer.home { viewer.workspace } else { "" }
-  // (one handed from here is still the viewer's to be told where it went: 409 `moved`, not unknown)
-  match db.first("SELECT 1 FROM thread_sessions t JOIN sessions s ON s.key=t.session WHERE t.thread=?1 AND (COALESCE(s.ws,?2)=?3 OR s.ws='handed:'||?3) LIMIT 1",[sql_db::int64_to_json(n),base_codec::json_str(home),base_codec::json_str(viewer.workspace)]) { Ok(Some(_)) => true; _ => false }
-}
-
 fn said(status : Int, error : String) -> host_http::Reply {
   reply(status,base_codec::json_stringify(base_codec::json_obj([("error",base_codec::json_str(error))])))
 }
 
-// None: answered later, by `pool` (the short waits', never the grants' commands').
-fn member_request(w : World, s : Scope, engine : SessionEngine, db : sql_db::Db, jobs : station_jobs::JobManager, owner : TurnOwner, pool : WaitPool, remoting : Remoting, devices : Option[host_devices::DevicesService], connects : Option[host_connects::ConnectsHandle], moves : Option[MoveHandle], ask : host_mesh::MemberAsk) -> Option[host_http::Reply] {
-  let viewer = ask.viewer
-  let at = ask.path.index_of("?")
-  let path = if at >= 0 { ask.path.slice(0,at) } else { ask.path }
-  // (a read-only member changes nothing here, the vault included: admin.ts `readOnlyMay`)
+// What a member may not ask at all, before any part serves it or a kept answer is looked for (admin.ts `handle`): a
+// read-only member changes nothing here, the vault included (`readOnlyMay`); a session, thread or job of another
+// workspace is none for them (`unseen`).
+fn member_refused(w : World, data : String, db : sql_db::Db, ask : host_mesh::MemberAsk) -> Option[host_http::Reply] {
   if ask.method != "GET" && ask.method != "HEAD" && ask.viewer.read_only() { return Some(said(403,"read-only members cannot change this station")) }
+  unseen(w,data,db,ask.viewer,ask.method,path_of(ask))
+}
+
+fn path_of(ask : host_mesh::MemberAsk) -> String {
+  let at = ask.path.index_of("?")
+  if at >= 0 { ask.path.slice(0,at) } else { ask.path }
+}
+
+// None: answered later, by `pool` (the short waits', never the grants' commands'). A keyed write's answer is kept by
+// `member_once.pion` as it is given, whichever.
+fn member_request(w : World, s : Scope, engine : SessionEngine, db : sql_db::Db, jobs : station_jobs::JobManager, owner : TurnOwner, pool : WaitPool, remoting : Remoting, devices : Option[host_devices::DevicesService], connects : Option[host_connects::ConnectsHandle], moves : Option[MoveHandle], ask : host_mesh::MemberAsk) -> Option[host_http::Reply] {
+  let at = ask.path.index_of("?")
+  let path = path_of(ask)
+  let query = if at >= 0 { ask.path.slice(at+1,ask.path.length()) } else { "" }
   if path.starts_with("/vault/") {
-    let job = Grant(Member(ask,path.slice(6,path.length()),if at >= 0 { ask.path.slice(at+1,ask.path.length()) } else { "" }))
+    let job = Grant(Member(ask,path.slice(6,path.length()),query))
     return if pool.submit(job) { None } else { Some(said(503,"the station is busy with the vault; try again shortly")) }
   }
   match remoting.login_route(ask,path) { Some(r) => return Some(r); None => () }
@@ -46,29 +50,29 @@ fn member_request(w : World, s : Scope, engine : SessionEngine, db : sql_db::Db,
     // (what retiring would move, and retiring: the workspace's owners and admins alone, copies.ts)
     if path.starts_with("/retire") && ask.viewer.role != "owner" && ask.viewer.role != "admin" { return Some(said(403,"only the workspace's owners and admins retire a station")) }
     if ask.method == "POST" && ask.viewer.role != "owner" && ask.viewer.role != "admin" { return Some(said(403,host_upkeep::config_lang(w,owner.data).tr("station.move.managersOnly",[]))) }
-    let job = MoveAsked(MemberMove::{moves:m,ask:ask,path:path,query:if at >= 0 { ask.path.slice(at+1,ask.path.length()) } else { "" }})
+    let job = MoveAsked(MemberMove::{moves:m,ask:ask,path:path,query:query})
     return if pool.submit(job) { None } else { Some(said(503,"the station is busy; try again shortly")) }
   }
-  match rig_route(devices,ask,path) { Some(r) => return Some(r); None => () }
+  if path == "/rigs" || path.starts_with("/rigs/") { return rig_route(db, devices, pool, remoting.plane, ask, path, query) }
   match terminal_route(connects,ask,path) { Some(r) => return Some(r); None => () }
-  Some(member_route(w,s,engine,db,jobs,owner,ask,path))
+  Some(member_route(w,s,engine,db,jobs,owner,connects,ask,path,query))
 }
 
-fn member_route(w : World, s : Scope, engine : SessionEngine, db : sql_db::Db, jobs : station_jobs::JobManager, owner : TurnOwner, ask : host_mesh::MemberAsk, path : String) -> host_http::Reply {
+fn member_route(w : World, s : Scope, engine : SessionEngine, db : sql_db::Db, jobs : station_jobs::JobManager, owner : TurnOwner, connects : Option[host_connects::ConnectsHandle], ask : host_mesh::MemberAsk, path : String, query : String) -> host_http::Reply {
   let viewer = ask.viewer
   let parts = path.split("/")
   let n = parts.length()
+  // (of the viewer's workspace, as `unseen` said before this was asked)
   let key = if n >= 3 && parts[1] == "sessions" { http::url_decode(parts[2].replace("+","%2B")) } else { "" }
   let thread = if n >= 3 && parts[1] == "threads" { parts[2] } else { "" }
-  if key != "" && !in_workspace(db,viewer,key) { return said(404,"no such chat in this workspace") }
-  if thread != "" && !thread_in_workspace(db,viewer,thread) { return said(404,"no such thread in this workspace") }
   let author = if viewer.email != "" { viewer.email } else { viewer.sub }
   match (ask.method,n) {
     ("POST",2) if parts[1] == "sessions" => open_local(w,db,owner,ask.body,author,Some(viewer.workspace))
     ("POST",4) if key != "" && parts[3] == "archive" => match archive_chat(w,db,jobs,owner,None,key) { Ok(_) => reply(200,"{}"); Err(e) => said(409,e.message) }
     ("POST",4) if key != "" && parts[3] == "compact" => match compact_chat(w,s,engine,db,owner,key) { Ok(_) => reply(200,"{}"); Err(e) => said(409,e) }
     ("POST",4) if key != "" && parts[3] == "settings" => match configure(w,db,key,None,ask.json(),owner) { Ok(v) => reply(200,base_codec::json_stringify(v)); Err(e) => said(400,e.message) }
-    ("GET",4) if thread != "" && parts[3] == "entries" => { record_owner_active(owner,author,clock_now_ms(w),ws=viewer.workspace); entries(db,thread) }
+    // (read by the reader's own readops, its window as asked: `member_read`)
+    ("GET",4) if thread != "" && parts[3] == "entries" => { record_owner_active(owner,author,clock_now_ms(w),ws=viewer.workspace); match member_read(w,db,owner.data,ask,path,query) { Some(r) => r; None => said(404,"this station does not serve GET /admin/api" + path + " yet") } }
     ("POST",4) if thread != "" && parts[3] == "messages" => { record_owner_active(owner,author,clock_now_ms(w),ws=viewer.workspace); message(w,db,owner.data,thread,ask.body,author) }
     ("PUT",4) if thread != "" && parts[3] == "closed-card" => close_card(w,db,thread,ask.body,author,owner=Some(owner))
     ("GET",3) if parts[1] == "tools" && parts[2] == "access" => {
@@ -77,32 +81,47 @@ fn member_route(w : World, s : Scope, engine : SessionEngine, db : sql_db::Db, j
       let access = match field(prop(cfg,"tools"),"access") { "read" => "read"; "full" => "full"; _ => "off" }
       reply(200,base_codec::json_stringify(base_codec::json_obj([("access",base_codec::json_str(access)),("levels",base_codec::json_arr([base_codec::json_str("off"),base_codec::json_str("read"),base_codec::json_str("full")]))])))
     }
-    _ => said(404,"this station does not serve " + ask.method + " /admin/api" + path + " yet")
+    ("GET",2) if parts[1] == "status" => member_status(w,db,owner.data,viewer,connects,!engine.app.host.exited && !engine.app.host.flags.failed)
+    _ => match member_read(w,db,owner.data,ask,path,query) {
+      Some(r) => r
+      None => said(404,"this station does not serve " + ask.method + " /admin/api" + path + " yet")
+    }
   }
+}
+
+fn list_pending_rig_requests_json(db : sql_db::Db, ws : String) -> String {
+  let out : Array[base_codec::Json] = []
+  match db.all("SELECT body FROM rig_requests WHERE ws=?1 AND status='pending' ORDER BY rowid ASC", [base_codec::json_str(ws)]) {
+    Ok(rows) => {
+      for row in rows {
+        match sql_db::row_val(row, "body") {
+          Str(raw) => match base_codec::json_parse(raw) { Ok(j) => out.push(j); Err(_) => () }
+          _ => ()
+        }
+      }
+    }
+    Err(_) => ()
+  }
+  base_codec::json_stringify(base_codec::json_obj([("requests", base_codec::json_arr(out))]))
 }
 
 // The rigs of the viewer's workspace, and a chat's request of one decided by its person (rigs/module.ts): what their
 // device signed with their own lock, checked by the rig's grants (host_devices `rig_auth`), never a word alone.
-fn rig_route(devices : Option[host_devices::DevicesService], ask : host_mesh::MemberAsk, path : String) -> Option[host_http::Reply] {
-  if path != "/rigs" && !path.starts_with("/rigs/") { return None }
-  let svc = match devices { Some(d) => d; None => return Some(said(404,"no rigs on this station")) }
+fn rig_route(db : sql_db::Db, devices : Option[host_devices::DevicesService], pool : WaitPool, plane : Option[host_mesh::PlaneInbox], ask : host_mesh::MemberAsk, path : String, query : String) -> Option[host_http::Reply] {
+  let _ = match devices { Some(d) => d; None => return Some(said(404,"no rigs on this station")) }
   let viewer = ask.viewer
   let parts : Array[String] = []
   for p in path.split("/") { if p != "" { parts.push(p) } }
+  let submit_rig = fn() -> Option[host_http::Reply] {
+    let job = RigAsked(MemberRig::{ plane: plane, ask: ask, path: path, query: query })
+    if pool.submit(job) { None } else { Some(said(503, "the station is busy; try again shortly")) }
+  }
   match (ask.method,parts.length()) {
-    ("GET",1) => Some(match svc.get_rigs(viewer.workspace) { Ok(body) => reply(200,body); Err(e) => said(500,e) })
-    ("POST",4) if parts[1] == "requests" && parts[3] == "decide" => {
-      let op = ask.json()
-      let allow = prop(op,"allow") is Bool(true)
-      let chain = match prop(op,"chain") { Null => None; c => Some(base_codec::json_stringify(c)) }
-      let fields = [("requestId",base_codec::json_str(parts[2])),("workspace",base_codec::json_str(viewer.workspace)),("approve",base_codec::json_bool(allow)),("viewer",base_codec::json_str(viewer.sub))]
-      if allow { fields.push(("signedGrant",prop(op,"signed"))) }
-      match chain { Some(c) => fields.push(("chainJson",base_codec::json_str(c))); None => () }
-      Some(match svc.decide_station_use_json(base_codec::json_stringify(base_codec::json_obj(fields)),viewer.sub) {
-        Ok(r) => reply(200,"{\"request\":" + r + "}")
-        Err(e) => said(422,e)
-      })
-    }
+    ("GET",2) if parts[1] == "requests" => Some(reply(200, list_pending_rig_requests_json(db, viewer.workspace)))
+    ("GET",1) => submit_rig()
+    ("GET",3) if parts[2] == "log" => submit_rig()
+    ("POST",3) if parts[2] == "add" || parts[2] == "settings" || parts[2] == "devices" || parts[2] == "full" || parts[2] == "join" => submit_rig()
+    ("POST",4) if parts[1] == "requests" && (parts[3] == "decide" || parts[3] == "revoke") => submit_rig()
     _ => Some(said(404,"this station does not serve " + ask.method + " /admin/api" + path + " yet"))
   }
 }

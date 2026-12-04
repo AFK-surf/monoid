@@ -45,8 +45,7 @@ fn ClientCore::personal_deliver(self : ClientCore, fence : PersonalFence) -> Uni
   rd.delivering = true
   rd.deliver_again = true
   let passes : Map[String, Int] = Map::new()
-  let round = [fn() -> Unit { () }]
-  round[0] = fn() -> Unit {
+  let round = fn(round_again : () -> Unit) -> Unit {
     if !rd.deliver_again || self.personal_fence_broken(fence).is_some() {
       rd.delivering = false
       return
@@ -55,11 +54,11 @@ fn ClientCore::personal_deliver(self : ClientCore, fence : PersonalFence) -> Uni
     self.in_personal_turn(fn(done : () -> Unit) -> Unit {
       self.personal_deliver_once_k(fence, passes, fn() -> Unit {
         done()
-        (round[0])()
+        round_again()
       })
     })
   }
-  (round[0])()
+  loop_unit(round)
 }
 
 /// The rows waiting brought now, in the turn (`#deliverOnce`).

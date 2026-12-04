@@ -13,11 +13,14 @@ import "shell"
 /// account's `/v1/me` read again (a workspace made or joined, the account's own writes, a workspace or the
 /// account's own membership deleted); the view of the workspace its path names, where the write answered with
 /// it, held at once with no request (`took`, `#took`); and the workspaces still the account's read again (one
-/// made or joined whose view it answered with, read whole; one written inside that answered otherwise).
+/// made or joined whose view it answered with, read whole; one written inside that answered otherwise); and where the
+/// account's sign-ins were written (`/v1/auth/`, `loginSession.revoke` among them), its `loginSessions` read again
+/// (`sessions`, `#loginSessions`).
 pub struct CloudOpRereads {
   pub me : Bool
   pub workspaces : Array[String]
   pub took : Option[(String, base_codec::Json)]
+  pub sessions : Bool
 }
 
 /// One cloud operation as an account, without the session around it: `token_k` hands the account's access
@@ -135,6 +138,10 @@ fn cloud_op_send_k(
   k : (effect::Exit[shell::FetchResponse]) -> Unit,
 ) -> Unit {
   let headers : Array[(String, String)] = [("authorization", "Bearer " + token)]
+  match cloud_channel_header() {
+    Some(h) => headers.push(h)
+    None => ()
+  }
   let bytes = match body {
     Some(b) => {
       headers.push(("content-type", "application/json"))
@@ -351,7 +358,7 @@ pub fn cloud_op_rereads(
   owner_of : (String) -> String,
 ) -> CloudOpRereads {
   if method == "GET" {
-    return CloudOpRereads::{ me: false, workspaces: [], took: None }
+    return CloudOpRereads::{ me: false, workspaces: [], took: None, sessions: false }
   }
   let p = cloud_path_parts(path)
   let at = {
@@ -394,5 +401,5 @@ pub fn cloud_op_rereads(
   if in_ws && p.length() > 3 && p[3] != "feedback" && view.is_none() && !reaches && owner_of(id) == sub {
     workspaces.push(id)
   }
-  CloudOpRereads::{ me: reaches, workspaces: workspaces, took: took }
+  CloudOpRereads::{ me: reaches, workspaces: workspaces, took: took, sessions: at.starts_with("/v1/auth/") }
 }

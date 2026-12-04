@@ -405,7 +405,7 @@ fn handle_auth_password_call(sess : RuntimeSession, id : Int64, params : base_co
     Some(n) => n
     None => match password_device_name(sess) {
       Some(n) => n
-      None => i18n::product_of(req_origin).name
+      None => sync::brand_name(i18n::product_of(req_origin), sync::cloud_channel_is_beta(), sess.core.asks_own_app())
     }
   }
   let req_login_gen = sess.login_gen

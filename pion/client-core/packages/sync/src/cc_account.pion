@@ -105,6 +105,10 @@ pub fn ClientCore::clear_account_scoped_runtime_state(self : ClientCore) -> Unit
   // (what waits its turn in the vaults is the account's: told it is stale, its turns' slots let go of)
   self.vault_turns_let_go()
   self.account_epoch += 1L
+  // (the update notices a page held open, and a chat's wait for its agent's cache to run out, are the account's)
+  self.device_pages.notices_open.clear()
+  self.device_pages.cold_at = None
+  self.device_pages.cold_turn += 1
   // (what the password manager unlocked wiped, its timer stopped, the stations' requests forgotten)
   self.passwords_let_go()
   self.lock_writes.reset_account()
@@ -225,6 +229,7 @@ pub fn ClientCore::rebind_default_station(
   new_ws : String,
 ) -> Unit {
   let off = core_offline_transport()
+  let prev_events = self.events
   self.events.stop()
   self.events.reset_state()
   self.events.set_transport(off)
@@ -248,6 +253,8 @@ pub fn ClientCore::rebind_default_station(
   let next_sync = SyncScheduler::new(eff_ws, eff_st, next_events, off)
   self.events = next_events
   self.sync = next_sync
+  // (the one it replaces let go of for good)
+  prev_events.dispose()
   self.wire_station_hooks(eff_st, next_events, next_sync)
   self.auth.ensure_workspace(eff_ws)
   if eff_ws != prev_ws {
@@ -307,6 +314,8 @@ pub fn ClientCore::switch_account_db(
       Some(ev) => {
         ev.stop()
         ev.reset_state()
+        // (let go of for good: the map is cleared below)
+        ev.dispose()
       }
       None => ()
     }
@@ -388,6 +397,8 @@ pub fn ClientCore::switch_to_unauthenticated_db(self : ClientCore, new_mem_db : 
       Some(ev) => {
         ev.stop()
         ev.reset_state()
+        // (let go of for good: the map is cleared below)
+        ev.dispose()
       }
       None => ()
     }

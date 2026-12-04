@@ -347,13 +347,12 @@ pub fn SyncScheduler::fetch_chat_peek_k(
     lane_key,
     priority,
     fn(_preempt : effect::Preempt, tk : (effect::Exit[Option[base_codec::Json]]) -> Unit) -> Unit {
-      let mut run_attempt : (Int64, Int) -> Unit = fn(_ep : Int64, _left : Int) -> Unit {}
-      run_attempt = fn(enqueue_cred_epoch : Int64, retries_left : Int) -> Unit {
+      let run_attempt = fn(enqueue_cred_epoch : Int64, retries_left : Int, again : (Int64, Int) -> Unit) -> Unit {
         let on_attempt_done = fn(ex : effect::Exit[Option[base_codec::Json]]) -> Unit {
           match ex {
             effect::Exit::Failed(effect::EffectError::Custom("cred_epoch_changed")) => {
               if retries_left > 0 && self.transport_epoch == enqueue_epoch {
-                run_attempt(self.current_cred_epoch(), retries_left - 1)
+                again(self.current_cred_epoch(), retries_left - 1)
                 return
               }
               tk(ex)
@@ -540,7 +539,7 @@ pub fn SyncScheduler::fetch_chat_peek_k(
           })
         }
       }
-      run_attempt(initial_cred_epoch, if allow_cred_retry { 1 } else { 0 })
+      cred_attempt(run_attempt, initial_cred_epoch, if allow_cred_retry { 1 } else { 0 })
     },
     fn(ex : effect::Exit[Option[base_codec::Json]]) -> Unit {
       match ex {
@@ -585,13 +584,12 @@ pub fn SyncScheduler::fetch_thread_k(
     lane_key,
     priority,
     fn(_preempt : effect::Preempt, tk : (effect::Exit[Int]) -> Unit) -> Unit {
-      let mut run_attempt : (Int64, Int) -> Unit = fn(_ep : Int64, _left : Int) -> Unit {}
-      run_attempt = fn(enqueue_cred_epoch : Int64, retries_left : Int) -> Unit {
+      let run_attempt = fn(enqueue_cred_epoch : Int64, retries_left : Int, again : (Int64, Int) -> Unit) -> Unit {
         let on_attempt_done = fn(ex : effect::Exit[Int]) -> Unit {
           match ex {
             effect::Exit::Failed(effect::EffectError::Custom("cred_epoch_changed")) => {
               if retries_left > 0 && self.transport_epoch == enqueue_epoch {
-                run_attempt(self.current_cred_epoch(), retries_left - 1)
+                again(self.current_cred_epoch(), retries_left - 1)
                 return
               }
               tk(ex)
@@ -707,7 +705,7 @@ pub fn SyncScheduler::fetch_thread_k(
           })
         }
       }
-      run_attempt(initial_cred_epoch, if allow_cred_retry { 1 } else { 0 })
+      cred_attempt(run_attempt, initial_cred_epoch, if allow_cred_retry { 1 } else { 0 })
     },
     fn(ex : effect::Exit[Int]) -> Unit {
       match end_fg {

@@ -251,6 +251,20 @@ pub fn mesh_lock_carry_for_core(
   MeshLockCarry::{ entries: entries, person: person_opt }
 }
 
+/// The device's claim for an endpoint (`client/core-ts/src/lock.ts` `LockClaim`): its base key and that key's
+/// signature that the endpoint is its own in a workspace.
+pub struct EndpointClaim {
+  pub device : String
+  pub proof : String
+}
+
+/// The device's claim for `endpoint` in `workspace` (`lock.ts` `claimBy`), signed by what holds its base key (the
+/// mesh, `Mesh::sign`, so its seed never leaves the mesh) over `stillfail-lock-endpoint/1\0<workspace>\0<endpoint>`.
+pub fn endpoint_claim(m : mesh::Mesh, workspace : String, endpoint : String) -> EndpointClaim {
+  let (pk, sig) = m.sign(endpoint_signed_bytes(workspace, endpoint))
+  EndpointClaim::{ device: base_codec::hex_encode(pk), proof: base_codec::hex_encode(sig) }
+}
+
 /// Build the device's endpoint lock claim (`client/core-ts/src/lock.ts:58-72` `claimBy` + `cloud.ts:624-631`),
 /// signed with the mesh's Ed25519 device base key (`Mesh::sign`) over
 /// `stillfail-lock-endpoint/1\0<workspace>\0<endpoint>`.
@@ -264,11 +278,10 @@ pub fn build_lock_claim(
   entries : Array[base_codec::Json] = [],
   person : Option[base_codec::Json] = None,
 ) -> base_codec::Json {
-  let msg = endpoint_signed_bytes(workspace, endpoint)
-  let (pk, sig) = m.sign(msg)
+  let claim = endpoint_claim(m, workspace, endpoint)
   let fields : Array[(String, base_codec::Json)] = [
-    ("device", base_codec::json_str(base_codec::hex_encode(pk))),
-    ("proof", base_codec::json_str(base_codec::hex_encode(sig))),
+    ("device", base_codec::json_str(claim.device)),
+    ("proof", base_codec::json_str(claim.proof)),
   ]
   if kind.length() > 0 {
     fields.push(("kind", base_codec::json_str(kind)))
@@ -446,7 +459,7 @@ pub struct MeshStationConfig {
   pub link_scope : String
   pub theirs : Option[Array[String]]
   pub off : Option[Array[String]]
-  pub get_credential_k : (String, Bool, (effect::Exit[String]) -> Unit) -> Unit
+  pub get_credential_k : (String, Bool, EndpointClaim, (effect::Exit[String]) -> Unit) -> Unit
   pub on_admission : Option[(MeshAdmission) -> Unit]
   pub get_cred_epoch : Option[() -> Int64]
   pub on_admitted_epoch : Option[(Int64) -> Unit]
@@ -459,7 +472,7 @@ pub fn MeshStationConfig::new(
   workspace : String,
   peer_id : String,
   relays : Array[String],
-  get_credential_k : (String, Bool, (effect::Exit[String]) -> Unit) -> Unit,
+  get_credential_k : (String, Bool, EndpointClaim, (effect::Exit[String]) -> Unit) -> Unit,
   relay_only : Bool = false,
   device_kind : String = "app",
   device_label : String = "",
@@ -778,122 +791,131 @@ pub fn MeshStationTransport::ensure_admitted_for_epoch(
   }
   self.admission_drive_gen += 1L
   let drive_gen = self.admission_drive_gen
-  let mut step : (Int, (effect::Exit[Unit]) -> Unit) -> Unit = fn(_d : Int, _fk : (effect::Exit[Unit]) -> Unit) -> Unit {}
-  step = fn(delay_ms : Int, fk : (effect::Exit[Unit]) -> Unit) -> Unit {
-    if self.closed || self.admission_blocked_by_lock || effect::is_interrupted() || self.admission_drive_gen != drive_gen || !can_continue() {
-      if self.admission_drive_gen == drive_gen {
-        self.admission_drive_fiber = None
-        self.admission_drive_sleeping = false
-      }
-      fk(effect::Exit::Succeeded(()))
-      return
-    }
-    let target = self.admission_drive_target
-    if target <= 0L || self.live_admitted_cred_epoch() >= target {
-      if self.admission_drive_gen == drive_gen {
-        self.admission_drive_fiber = None
-        self.admission_drive_sleeping = false
-      }
-      fk(effect::Exit::Succeeded(()))
-      return
-    }
-    if self.active_link.is_some() && self.live_admitted_cred_epoch() < target {
-      self.drop_link(reason="admission_stale")
-    }
-    let dial_lock_gen = self.lock_gen
-    self.connect_k(fn(cex : effect::Exit[mesh::Link]) -> Unit {
-      if self.closed || effect::is_interrupted() || self.admission_drive_gen != drive_gen || !can_continue() {
-        if self.admission_drive_gen == drive_gen {
-          self.admission_drive_fiber = None
-          self.admission_drive_sleeping = false
-        }
-        fk(effect::Exit::Succeeded(()))
-        return
-      }
-      let cur_target = self.admission_drive_target
-      if cur_target <= 0L || self.live_admitted_cred_epoch() >= cur_target {
-        if self.admission_drive_gen == drive_gen {
-          self.admission_drive_fiber = None
-          self.admission_drive_sleeping = false
-        }
-        fk(effect::Exit::Succeeded(()))
-        return
-      }
-      if self.lock_gen != dial_lock_gen {
-        // Lock advanced while dial was in-flight (or via `on_admission` signed evidence):
-        // NEVER block — immediately redial with the updated lock state!
-        self.lock_catchup_tries = 0
-        self.admission_blocked_by_lock = false
-        step(500, fk)
-        return
-      }
-      if self.is_lock_refusal() {
-        if self.lock_catchup_tries < LOCK_BEHIND_TRIES {
-          self.lock_catchup_tries += 1
-          let catchup_ms = 1500 * self.lock_catchup_tries
-          self.admission_drive_sleeping = true
-          // timer: retry after a failure (lock refusal), bounded at most 4 tries
-          effect::sleep_k(catchup_ms, fn(sex : effect::Exit[Unit]) -> Unit {
-            if self.admission_drive_gen == drive_gen {
-              self.admission_drive_sleeping = false
-            }
-            match sex {
-              effect::Exit::Interrupted => {
-                if self.admission_drive_gen == drive_gen {
-                  self.admission_drive_fiber = None
-                }
-                fk(effect::Exit::Interrupted)
-              }
-              _ => step(500, fk)
-            }
-          })
-          return
-        }
-        // Exhausted 4 bounded catchup retries under the same `lock_gen`: stop until lock changes.
-        self.admission_blocked_by_lock = true
-        if self.admission_drive_gen == drive_gen {
-          self.admission_drive_fiber = None
-          self.admission_drive_sleeping = false
-        }
-        fk(effect::Exit::Succeeded(()))
-        return
-      }
-      match cex {
-        effect::Exit::Interrupted => {
-          if self.admission_drive_gen == drive_gen {
-            self.admission_drive_fiber = None
-            self.admission_drive_sleeping = false
-          }
-          fk(effect::Exit::Interrupted)
-        }
-        _ => {
-          let next_delay = if delay_ms * 2 > 15000 { 15000 } else { delay_ms * 2 }
-          self.admission_drive_sleeping = true
-          // timer: retry after a failure, with a backoff
-          effect::sleep_k(delay_ms, fn(sex : effect::Exit[Unit]) -> Unit {
-            if self.admission_drive_gen == drive_gen {
-              self.admission_drive_sleeping = false
-            }
-            match sex {
-              effect::Exit::Interrupted => {
-                if self.admission_drive_gen == drive_gen {
-                  self.admission_drive_fiber = None
-                }
-                fk(effect::Exit::Interrupted)
-              }
-              _ => step(next_delay, fk)
-            }
-          })
-        }
-      }
-    })
-  }
   let f = rt.fork_quiet_named("mesh-admit-drive:" + self.config.peer_id, fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
-    step(500, fk)
+    self.admission_step(drive_gen, can_continue, 500, fk)
   })
   if self.admission_drive_gen == drive_gen && !self.closed && !self.admission_blocked_by_lock && self.live_admitted_cred_epoch() < self.admission_drive_target {
     self.admission_drive_fiber = Some(f)
   }
+}
+
+/// One dial of `ensure_admitted_for_epoch`'s driver (`drive_gen`: the drive it is of), then its next after its wait, a
+/// call of its own each (never a closure kept where it reads itself back, which would keep the transport and what it
+/// captured for good).
+fn MeshStationTransport::admission_step(
+  self : MeshStationTransport,
+  drive_gen : Int64,
+  can_continue : () -> Bool,
+  delay_ms : Int,
+  fk : (effect::Exit[Unit]) -> Unit,
+) -> Unit {
+  if self.closed || self.admission_blocked_by_lock || effect::is_interrupted() || self.admission_drive_gen != drive_gen || !can_continue() {
+    if self.admission_drive_gen == drive_gen {
+      self.admission_drive_fiber = None
+      self.admission_drive_sleeping = false
+    }
+    fk(effect::Exit::Succeeded(()))
+    return
+  }
+  let target = self.admission_drive_target
+  if target <= 0L || self.live_admitted_cred_epoch() >= target {
+    if self.admission_drive_gen == drive_gen {
+      self.admission_drive_fiber = None
+      self.admission_drive_sleeping = false
+    }
+    fk(effect::Exit::Succeeded(()))
+    return
+  }
+  if self.active_link.is_some() && self.live_admitted_cred_epoch() < target {
+    self.drop_link(reason="admission_stale")
+  }
+  let dial_lock_gen = self.lock_gen
+  self.connect_k(fn(cex : effect::Exit[mesh::Link]) -> Unit {
+    if self.closed || effect::is_interrupted() || self.admission_drive_gen != drive_gen || !can_continue() {
+      if self.admission_drive_gen == drive_gen {
+        self.admission_drive_fiber = None
+        self.admission_drive_sleeping = false
+      }
+      fk(effect::Exit::Succeeded(()))
+      return
+    }
+    let cur_target = self.admission_drive_target
+    if cur_target <= 0L || self.live_admitted_cred_epoch() >= cur_target {
+      if self.admission_drive_gen == drive_gen {
+        self.admission_drive_fiber = None
+        self.admission_drive_sleeping = false
+      }
+      fk(effect::Exit::Succeeded(()))
+      return
+    }
+    if self.lock_gen != dial_lock_gen {
+      // Lock advanced while dial was in-flight (or via `on_admission` signed evidence):
+      // NEVER block — immediately redial with the updated lock state!
+      self.lock_catchup_tries = 0
+      self.admission_blocked_by_lock = false
+      self.admission_step(drive_gen, can_continue, 500, fk)
+      return
+    }
+    if self.is_lock_refusal() {
+      if self.lock_catchup_tries < LOCK_BEHIND_TRIES {
+        self.lock_catchup_tries += 1
+        let catchup_ms = 1500 * self.lock_catchup_tries
+        self.admission_drive_sleeping = true
+        // timer: retry after a failure (lock refusal), bounded at most 4 tries
+        effect::sleep_k(catchup_ms, fn(sex : effect::Exit[Unit]) -> Unit {
+          if self.admission_drive_gen == drive_gen {
+            self.admission_drive_sleeping = false
+          }
+          match sex {
+            effect::Exit::Interrupted => {
+              if self.admission_drive_gen == drive_gen {
+                self.admission_drive_fiber = None
+              }
+              fk(effect::Exit::Interrupted)
+            }
+            _ => self.admission_step(drive_gen, can_continue, 500, fk)
+          }
+        })
+        return
+      }
+      // Exhausted 4 bounded catchup retries under the same `lock_gen`: stop until lock changes.
+      self.admission_blocked_by_lock = true
+      if self.admission_drive_gen == drive_gen {
+        self.admission_drive_fiber = None
+        self.admission_drive_sleeping = false
+      }
+      fk(effect::Exit::Succeeded(()))
+      return
+    }
+    match cex {
+      effect::Exit::Interrupted => {
+        if self.admission_drive_gen == drive_gen {
+          self.admission_drive_fiber = None
+          self.admission_drive_sleeping = false
+        }
+        fk(effect::Exit::Interrupted)
+      }
+      _ => {
+        let next_delay = if delay_ms * 2 > 15000 { 15000 } else { delay_ms * 2 }
+        self.admission_drive_sleeping = true
+        // timer: retry after a failure, with a backoff
+        effect::sleep_k(delay_ms, fn(sex : effect::Exit[Unit]) -> Unit {
+          if self.admission_drive_gen == drive_gen {
+            self.admission_drive_sleeping = false
+          }
+          match sex {
+            effect::Exit::Interrupted => {
+              if self.admission_drive_gen == drive_gen {
+                self.admission_drive_fiber = None
+              }
+              fk(effect::Exit::Interrupted)
+            }
+            _ => self.admission_step(drive_gen, can_continue, next_delay, fk)
+          }
+        })
+      }
+    }
+  })
 }
 
 pub fn MeshStationTransport::admission(self : MeshStationTransport) -> Option[MeshAdmission] {
@@ -910,6 +932,15 @@ pub fn MeshStationTransport::is_lock_unconfirmed(self : MeshStationTransport) ->
 pub fn MeshStationTransport::device_id(self : MeshStationTransport) -> Option[String] {
   match self.mesh_inst {
     Some(m) => Some(m.device_id())
+    None => None
+  }
+}
+
+/// This device's claim for its endpoint in the transport's workspace (`endpoint_claim`), signed by its mesh: none
+/// before the mesh is up.
+pub fn MeshStationTransport::endpoint_claim(self : MeshStationTransport) -> Option[EndpointClaim] {
+  match self.mesh_inst {
+    Some(m) => Some(endpoint_claim(m, self.config.workspace, m.device_id()))
     None => None
   }
 }
@@ -1064,7 +1095,7 @@ pub fn MeshStationTransport::connect_k(
             let presented_epoch_box : Array[Int64] = [0L]
             let cred_source = fn(device_id : String, fresh : Bool, ck : (effect::Exit[mesh::Presented]) -> Unit) -> Unit {
               let captured_ep = self.current_cred_epoch()
-              get_cred(device_id, fresh, fn(cex : effect::Exit[String]) -> Unit {
+              get_cred(device_id, fresh, endpoint_claim(m, ws, device_id), fn(cex : effect::Exit[String]) -> Unit {
                 match cex {
                   effect::Exit::Interrupted => ck(effect::Exit::Interrupted)
                   effect::Exit::Failed(e) => ck(effect::Exit::Failed(e))

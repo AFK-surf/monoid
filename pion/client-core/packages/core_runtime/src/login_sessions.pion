@@ -1,0 +1,244 @@
+// The account's sign-ins (the `loginSessions` topic of the account mounted), 1:1 with
+// `client/core-ts/src/sync/cloud.ts` `#loginSessions` and `client/core-ts/src/core/routing.ts`' answer of it:
+// `GET /v1/auth/sessions` as a page first shows it in the account's sign-in (and again where the last read failed),
+// as still.fail cloud's events socket opens and as `cloud.sync` reads the account (`#account`, `refreshAccount`),
+// never of the console's account nor before the account's `/v1/me` says it is not one (`#isConsole`), and after a
+// write of the account's sign-ins (`loginSession.revoke`: `afterWrite`'s `/v1/auth/`, `sync::cloud_op_rereads`'
+// `sessions`), kept as the TypeScript core keeps it (`account_doc("login_sessions")` of the database mounted, nothing
+// written to one a newer core wrote, `account.ts`' read-only). Another account signed in here but not mounted waits:
+// this runtime holds one account's database at a time. Each sign-in's reads are its own (`LoginSessionsRead`, by
+// account and session id), an answer taken only while that account is still mounted with that sign-in.
+
+import "base_codec"
+import "protocol"
+import "sql"
+import "store"
+import "sync"
+
+/// What this run read of one sign-in's sign-ins beside what its database keeps.
+struct LoginSessionsRead {
+  /// Read in this sign-in and not failed since.
+  mut asked : Bool
+  /// A read on its way, and one more asked meanwhile (`again`), run after it so it reads after what asked it.
+  mut out : Bool
+  mut again : Bool
+  /// A read held back until the account's `/v1/me` is kept and says it is no console's (`login_sessions_me_came`).
+  mut owed : Bool
+  /// Who waits for the end of the next read.
+  waiters : Array[() -> Unit]
+  /// The last read's refusal (or the failed write of its answer): said only where nothing is kept (`cloud.ts`
+  /// `errors`).
+  mut refused : Option[protocol::CoreError]
+}
+
+/// The sign-in `sub` is mounted with now (its session id), none where it is not the account mounted.
+fn login_sessions_sign_in(sess : RuntimeSession, sub : String) -> Option[String] {
+  if sub.length() == 0 || sub != sess.core.membership.effective_sub() || sess.core.db_account_sub != Some(sub) {
+    return None
+  }
+  for a in sess.accounts {
+    if a.sub == sub {
+      return Some(a.session)
+    }
+  }
+  None
+}
+
+fn login_sessions_signed_in(sess : RuntimeSession, sub : String) -> Bool {
+  for a in sess.accounts {
+    if a.sub == sub {
+      return sub.length() > 0
+    }
+  }
+  false
+}
+
+/// The reads of `sub`'s sign-in `sign_in`.
+fn login_sessions_of(sess : RuntimeSession, sub : String, sign_in : String) -> LoginSessionsRead {
+  let key = sub + "\u{0}" + sign_in
+  match sess.login_sessions.get(key) {
+    Some(ls) => ls
+    None => {
+      let ls = LoginSessionsRead::{ asked: false, out: false, again: false, owed: false, waiters: [], refused: None }
+      sess.login_sessions.set(key, ls)
+      ls
+    }
+  }
+}
+
+fn login_sessions_doc(sess : RuntimeSession, name : String) -> Option[base_codec::Json] {
+  match store::get_account_doc(sess.core.db, name) {
+    sql::SqlResult::Ok(Some(t)) =>
+    match base_codec::json_parse(t) {
+      base_codec::JsonParseResult::Ok(v) => Some(v)
+      base_codec::JsonParseResult::Err(_) => None
+    }
+    _ => None
+  }
+}
+
+/// `sub`'s sign-ins read again (`#loginSessions`), of the account mounted alone; `done` once read or let be. A read
+/// asked while one of the same sign-in is on its way goes after it.
+fn read_login_sessions_k(sess : RuntimeSession, sub : String, done : () -> Unit) -> Unit {
+  let sign_in = match login_sessions_sign_in(sess, sub) {
+    Some(s) => s
+    None => {
+      done()
+      return
+    }
+  }
+  if sess.stopped {
+    done()
+    return
+  }
+  let ls = login_sessions_of(sess, sub, sign_in)
+  ls.waiters.push(done)
+  if ls.out {
+    ls.again = true
+    return
+  }
+  login_sessions_go(sess, sub, sign_in)
+}
+
+/// The mounted account's sign-ins read again where its events socket opened or `cloud.sync` read it again; `done`
+/// once that read ended (`refreshAccount` waits on it).
+fn login_sessions_account_read(sess : RuntimeSession, done : () -> Unit = fn() -> Unit { () }) -> Unit {
+  read_login_sessions_k(sess, sess.core.membership.effective_sub(), done)
+}
+
+/// The mounted account's `/v1/me` committed: a read held back for want of it goes now.
+fn login_sessions_me_came(sess : RuntimeSession) -> Unit {
+  let sub = sess.core.membership.effective_sub()
+  match login_sessions_sign_in(sess, sub) {
+    Some(sign_in) => {
+      let ls = login_sessions_of(sess, sub, sign_in)
+      if ls.owed {
+        ls.owed = false
+        read_login_sessions_k(sess, sub, fn() -> Unit { () })
+      }
+    }
+    None => ()
+  }
+}
+
+fn login_sessions_tell(waiting : Array[() -> Unit]) -> Unit {
+  for w in waiting {
+    w()
+  }
+}
+
+fn login_sessions_go(sess : RuntimeSession, sub : String, sign_in : String) -> Unit {
+  let ls = login_sessions_of(sess, sub, sign_in)
+  let told : Array[() -> Unit] = []
+  for w in ls.waiters {
+    told.push(w)
+  }
+  ls.waiters.clear()
+  ls.again = false
+  // (the console's origin serves none: not asked of an account whose `/v1/me` says it is the console's, nor before
+  // it says it is not, `#account` reading `/v1/me` first)
+  match login_sessions_doc(sess, "me") {
+    None => {
+      ls.owed = true
+      login_sessions_tell(told)
+      return
+    }
+    Some(me) =>
+    match base_codec::json_get(me, "console") {
+      Some(base_codec::Json::Bool(true)) => {
+        ls.asked = true
+        login_sessions_tell(told)
+        return
+      }
+      _ => ()
+    }
+  }
+  ls.out = true
+  ls.asked = true
+  runtime_cloud_op_k(sess, sub, "GET", "/v1/auth/sessions", None, after_write=false, fn(res : Result[base_codec::Json, protocol::CoreError]) -> Unit {
+    ls.out = false
+    if !sess.stopped && login_sessions_sign_in(sess, sub) == Some(sign_in) {
+      match res {
+        Ok(answer) => {
+          // (`isObject(answer) ? answer.sessions : undefined`, none kept as [])
+          let sessions = match answer {
+            base_codec::Json::Obj(_) =>
+            match base_codec::json_get(answer, "sessions") {
+              Some(v) => v
+              None => base_codec::json_arr([])
+            }
+            _ => base_codec::json_arr([])
+          }
+          // (a newer core's database is let be, as it is read-only to this one: `open_account_db`'s read-only)
+          let kept = match store::version_of(sess.core.db) {
+            sql::SqlResult::Ok(v) => if v > store::schema_version() {
+              sql::SqlResult::Ok(())
+            } else {
+              store::put_account_doc(sess.core.db, "login_sessions", base_codec::json_stringify(sessions), confirmed=Some(pion_core_wall_now_ms()))
+            }
+            sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+          }
+          match kept {
+            sql::SqlResult::Ok(_) => ls.refused = None
+            // (what was read could not be kept: said in place of an older refusal, and read again as it is shown)
+            sql::SqlResult::Err(e) => {
+              ls.refused = Some(protocol::CoreError::{ code: "storage", message: e.to_string() })
+              ls.asked = false
+            }
+          }
+        }
+        Err(e) => {
+          ls.asked = false
+          if login_sessions_doc(sess, "login_sessions").is_none() {
+            ls.refused = Some(e)
+          }
+        }
+      }
+      emit_topic_refresh(sess, "loginSessions")
+    }
+    login_sessions_tell(told)
+    // (one asked meanwhile reads after this one, while the sign-in stands)
+    if ls.again {
+      if !sess.stopped && login_sessions_sign_in(sess, sub) == Some(sign_in) {
+        login_sessions_go(sess, sub, sign_in)
+      } else {
+        ls.again = false
+        let rest : Array[() -> Unit] = []
+        for w in ls.waiters {
+          rest.push(w)
+        }
+        ls.waiters.clear()
+        login_sessions_tell(rest)
+      }
+    }
+  })
+}
+
+/// The `loginSessions` topic of `topic`'s `account`: one not signed in here is signed out (`routing.ts`); one signed
+/// in but not mounted waits; the mounted one's as kept, else its read's refusal, else waiting. A page showing it
+/// (`shown`) reads it where it was not read in this sign-in or its last read failed.
+fn login_sessions_topic(sess : RuntimeSession, id : Int64, topic : protocol::Topic, shown : Bool = false) -> protocol::CoreEvent {
+  let account = match topic.param("account") {
+    Some(base_codec::Json::Str(a)) => a
+    _ => ""
+  }
+  if !login_sessions_signed_in(sess, account) {
+    return protocol::CoreEvent::Err(id, sync::signed_out_error(sess_lang(sess)))
+  }
+  let sign_in = match login_sessions_sign_in(sess, account) {
+    Some(s) => s
+    None => return protocol::CoreEvent::Waiting(id)
+  }
+  let ls = login_sessions_of(sess, account, sign_in)
+  if shown && !ls.out && !ls.asked {
+    read_login_sessions_k(sess, account, fn() -> Unit { () })
+  }
+  match login_sessions_doc(sess, "login_sessions") {
+    Some(v) => protocol::CoreEvent::Value(id, v, None)
+    None =>
+    match ls.refused {
+      Some(err) => protocol::CoreEvent::Err(id, err)
+      None => protocol::CoreEvent::Waiting(id)
+    }
+  }
+}

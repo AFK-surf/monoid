@@ -1,9 +1,11 @@
+import "builders_replica"
 import "net"
 import "host_native"
 import "host_vault"
 import "host_http"
 import "host_mesh"
 import "station_cloud"
+import "station_ops"
 import "host_sessions"
 import "host_upkeep"
 import "host_runtime"
@@ -29,7 +31,12 @@ fn opt(args : Array[String], key : String) -> Option[String] {
 
 fn error(w : World, msg : String) -> Int { io_eprintln(w, msg); 1 }
 
+let g_process_start_ms : Mutex[Int64] = Mutex::new(0L)
+
 pub fn main(w : World) -> Int {
+  let _ = g_process_start_ms.lock()
+  g_process_start_ms.set(clock_now_ms(w))
+  g_process_start_ms.unlock()
   let args = world_args(w)
   // (a sandbox's bridge, which is not the station: what it brings back is made under the umask it was given, as the
   // bridge's Node makes it; the station's own files are this host's alone)
@@ -39,22 +46,56 @@ pub fn main(w : World) -> Int {
       return host_sessions::run_sandbox_bridge(w, args[1], args[3])
     }
   }
-  let _ = host_local_mode()
-  if args.length()==2 && args[1]=="--version" {
-    io_println(w,"stillfail-station-pion "+version(w,args)+" roles:whole commands:admin,channel,enroll,heap,id,lock,status")
+  if args.length() >= 2 {
+    match classify_hooks_tui_command(args[1]) {
+      Some(cmd) => return run_hooks_tui_command(cmd, args)
+      None => ()
+    }
+  }
+  if args.length() == 2 && args[1] == "--version" {
+    io_println(w, "stillfail-station-pion " + version(w, args) + " roles:rig,whole commands:id,status,lock,channel,enroll,update,heap,admin,worktree")
     return 0
   }
+  if args.length() >= 2 && args[1] == "--internal-replica-restore" {
+    let _ = host_local_mode()
+    return run_internal_replica_restore(w, args)
+  }
+  if args.length() >= 2 && args[1] == "--internal-replica-export" {
+    let _ = host_local_mode()
+    return run_internal_replica_export(args)
+  }
+  if args.length() >= 2 && args[1] == "--internal-replica-chat" {
+    let _ = host_local_mode()
+    return builders_replica::run_replica_chat(args)
+  }
   if args.length() >= 2 && args[1] == "--builder" { return run_builder(w, args) }
-  if args.length() >= 2 && args[1] == "admin" { return admin(w, args) }
-  if args.length() < 2 { return error(w,"Usage: stillfail-station-host COMMAND --data DIR") }
-  let data = opt(args,"--data-dir").unwrap_or(opt(args,"--data").unwrap_or(""))
-  if data == "" { return error(w,"missing station data directory") }
-  if args[1] != "run" { return cli(w,args,data) }
-  let dir = data + "/run"
-  if !fs_mkdir_p(w,dir) { return error(w,"cannot create run directory") }
-  match run(w,args,data,dir) {
-    Ok(code) => code
-    Err(e) => error(w,e)
+  if args.length() < 2 {
+    io_eprintln(w, "usage: stillfail-station-pion --version | run [--app DIR] [--port N] [--data DIR] | id | status | lock | channel | enroll | update | heap | [-C <repo>] worktree <args> | admin ...")
+    return 2
+  }
+  let raw_cli_args : Array[String] = []
+  for i in 1..<args.length() { raw_cli_args.push(args[i]) }
+  let cli_args = normalize_cli_args(raw_cli_args)
+  match find_main_subcommand(cli_args) {
+    Some("run") => {
+      if env_get(w, "STILLFAIL_PION_SESSIONS_HOST") == Some("0") {
+        return error(w, "STILLFAIL_PION_SESSIONS_HOST=0 is no longer supported; in-process sessions host is required")
+      }
+      let _ = host_local_mode()
+      let env = collect_full_env()
+      let data = station_ops::data_dir(cli_args, env.get("STILLFAIL_DATA"), env.get("HOME").unwrap_or(""), sep="/")
+      let dir = data + "/run"
+      if !fs_mkdir_p(w, dir) { return error(w, "cannot create run directory") }
+      match run(w, args, data, dir) {
+        Ok(code) => code
+        Err(e) => error(w, e)
+      }
+    }
+    Some(cmd) if is_cli_command(cmd) => run_station_cli(w, args, cmd, cli_args)
+    _ => {
+      io_eprintln(w, "unknown station command: " + args[1])
+      2
+    }
   }
 }
 
@@ -70,6 +111,7 @@ fn version(w : World, args : Array[String]) -> String {
 
 fn run(w : World, args : Array[String], data : String, dir : String) -> Result[Int, String] {
   let launch = opt(args, "--launcher-fds")
+  let ctrl_opt = opt(args, "--control-fd")
   let fds = match launch { Some(v) => v.split(","); None => [] }
   if launch != None && fds.length() != 3 { return Err("expected three launcher descriptors") }
   let inherited = fds.length() == 3
@@ -84,6 +126,13 @@ fn run(w : World, args : Array[String], data : String, dir : String) -> Result[I
   } else {
     mcp = tcp_listen(w, "127.0.0.1", 0)
     api = tcp_listen(w, "127.0.0.1", 0)
+    match ctrl_opt {
+      Some(v) => {
+        control = decimal_fd(v)
+        if control < 3 { return Err("invalid control descriptor") }
+      }
+      None => ()
+    }
   }
   let signals = host_signal_fd()
   let watch = host_watch_dir(dir.as_cstr())
@@ -97,7 +146,11 @@ fn run(w : World, args : Array[String], data : String, dir : String) -> Result[I
         let status = host_status_listener(path.as_cstr())
         let app_dir = opt(args,"--app").unwrap_or(".")
         let reader = export_program(w,reader_of(w,app_dir),args[0])
-        let served = if status < 0 { Err("cannot open status socket") } else {
+        let served = if status < 0 {
+          Err("cannot open status socket")
+        } else if should_run_rig(w, args, data) {
+          serve_rig(w, data, dir, ver, mcp, api, status, channel, signals, watch)
+        } else {
           serve_station(w,data,dir,ver,mcp,api,status,channel,signals,watch,reader,app_dir+"/station",app_dir)
         }
         if status >= 0 { tcp_close(w,status); let _ = fs_remove(w,path) }
@@ -196,6 +249,7 @@ fn serve_doors(w : World, data : String, dir : String, ver : String, mcp : Int, 
       }
     })
     let moves = host_sessions::MoveHandle::start(w,owners,data,plane,sessions,share=Some(share))
+    let rig_bridge_ch = spawn_rig_host_bridge(w,owners,data,ver,plane,devices)
     let sess_devices = devices.clone()
     let sess_connects = connects.clone()
     spawn(owners, fn() -> Unit {
@@ -249,7 +303,7 @@ fn serve_doors(w : World, data : String, dir : String, ver : String, mcp : Int, 
               register_loopback(w,routes,data)
             }
             if i == 1 || (i == 0 && local_admin) {
-              register_devices_connects(w,routes,data,move door_devices,move door_connects,local_admin)
+              register_devices_connects(w,routes,data,move door_devices,move door_connects,local_admin,plane=Some(plane))
             }
             let result = host_http::serve_routes(w,carry,token,fd,door,box,report,ready,routes)
             match result { Err(e) => { io_eprintln(w,e); failed.store(1); host_runtime::cancel(token) }; Ok(_) => () }
@@ -275,6 +329,7 @@ fn serve_doors(w : World, data : String, dir : String, ver : String, mcp : Int, 
       })
     } else { failed.store(1) }
     plane.input.close()
+    rig_bridge_ch.close()
     share.stop()
     copies.stop()
     resources.stop()
