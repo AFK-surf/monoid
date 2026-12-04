@@ -55,7 +55,14 @@ between stations, forwarded ports, and the PeerAuth, Joined-Lock, `stationFile` 
 - `src/forward_plane.pion` serves multi-stream `stillfail/http/1` connections (station/src/mesh/peer-http.ts): `serve_forwarded` keeps an `acceptBi` loop per control connection (`Forwards.conns`) so single-stream reclamation never closes the parent connection. `head.device` + `tcp: true` streams are admitted across both full and rig workspaces (`eligible_peer_http`) and handed non-blockingly via `DuplexQueue::try_reserve` into `MemberDuplexKind::PeerRig` (`member_duplex_plane.pion`), cut immediately on workspace leave or peer eviction (`peer_duplex_check`). `port` forwards (`tcp: true`) carry bytes a chunk at a time each way: `istream.pipe` frames what it writes for the mesh front, so it cannot carry a plain TCP socket.
 - `src/front_link.pion` speaks the launcher's mesh front (`STILLFAIL_MESH_FRONT`, station/src/mesh/front.ts) in
   place of the shell's iroh, connection and stream calls. Its answers are queued and given after the call that
-  made them returns (`front_drain`): the plane registers a call only once `issue` returned its id.
+  made them returns (`front_drain`): the plane registers a call only once `issue` returned its id. Its streams' socket
+  is named as Node's (`mesh-<pid>-<n>.sock`) so either engine sweeps one a dead process left; a listen, link or bind
+  that fails is said in the log and tried again with a backoff, never left silent.
+- `src/bind_options.pion` binds the endpoint with Node's options exactly (front.ts `FrontEndpoint.bind`: Node's six
+  ALPNs in its order, `dht` only when false, no `relayOnly`, `bindAddr`/`dscp` only when set, a DSCP not 1 to 63 refusing the bind as Node's, config.json's congestion
+  controller). The front keeps one endpoint for both engines by those options (front `identity_of`): any other word
+  of them makes it bind the station anew at each handover, cutting every connection. The ALPNs only Node serves
+  (`stillfail/station/1`, Comma's tools, enrollment) are closed as they come (`unserved_alpn`).
 - `src/member.pion` is the member door (`stillfail/admin/1`, station/src/mesh/serve.ts): `mesh_door::DoorConn` runs the
   hello, renewals and one request a stream; `credential_member` checks the credential as credential.ts `verifyMember`
   does, `lock::admit` the device where the workspace's lock is pinned; an app device of a member the lock binds by a
