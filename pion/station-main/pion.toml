@@ -12,7 +12,6 @@ members = [
   "packages/station_mesh",
   "packages/station_jobs",
   "packages/station_vault",
-  "packages/station_passwords",
   "packages/station_rig",
   "packages/station_hooks_tui",
   "packages/station_cli",
@@ -21,12 +20,8 @@ members = [
   "packages/station_replica",
   "packages/station_devices",
   "packages/station_sessions",
-  "packages/station_api",
-  "packages/station_browser",
   "packages/station_drivers",
-  "packages/station_screens",
   "packages/station_sessions_host",
-  "packages/station_whole",
   "packages/station_common",
 ]
 
@@ -43,7 +38,6 @@ mesh_accept = { path = "packages/mesh_accept" }
 station_mesh = { path = "packages/station_mesh" }
 station_jobs = { path = "packages/station_jobs" }
 station_vault = { path = "packages/station_vault" }
-station_passwords = { path = "packages/station_passwords" }
 station_rig = { path = "packages/station_rig" }
 station_hooks_tui = { path = "packages/station_hooks_tui" }
 station_cli = { path = "packages/station_cli" }
@@ -52,12 +46,8 @@ station_connects = { path = "packages/station_connects" }
 station_replica = { path = "packages/station_replica" }
 station_devices = { path = "packages/station_devices" }
 station_sessions = { path = "packages/station_sessions" }
-station_api = { path = "packages/station_api" }
-station_browser = { path = "packages/station_browser" }
 station_drivers = { path = "packages/station_drivers" }
-station_screens = { path = "packages/station_screens" }
 station_sessions_host = { path = "packages/station_sessions_host" }
-station_whole = { path = "packages/station_whole" }
 station_common = { path = "packages/station_common" }
 base64 = { git = "https://github.com/AFK-surf/pion-packages.git", tag = "base64-v0.1.0", subdir = "packages/base64" }
 crypto = { git = "https://github.com/AFK-surf/pion-packages.git", tag = "crypto-v0.4.1", subdir = "packages/crypto" }
