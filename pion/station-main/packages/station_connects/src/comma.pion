@@ -2583,16 +2583,19 @@ pub fn CommaOwnerActivity::get(self : CommaOwnerActivity, owner : Option[String]
   }
 }
 
-/// Canonical `stats.index` row key matching `station/src/comma/stats.ts:104`:
-/// `[SOURCE, "usage", ...("@" + station), day, session, person, account, runtime, model].join("\0")`.
+/// Canonical `stats.index` row key matching `station/src/comma/stats.ts` `statsRowsOf`:
+/// `[SOURCE, "usage", ...("@" + station), day, session, thread, person, account, runtime, model, fast ? "1" : "0"].join("\0")`,
+/// as the station groups its usage (`usagegroups.pion`), so one session's chats and its Fast calls on one day stay apart.
 pub fn comma_stats_row_key(
   station_id : Option[String],
   day : String,
   session : String,
+  thread : String,
   person : String,
   account : String,
   runtime : String,
   model : String,
+  fast : Bool,
 ) -> String {
   let st_seg = match station_id {
     Some(sid) => if sid != "" { "\u{0000}@" + sid } else { "" }
@@ -2606,6 +2609,8 @@ pub fn comma_stats_row_key(
   + "\u{0000}"
   + session
   + "\u{0000}"
+  + thread
+  + "\u{0000}"
   + person
   + "\u{0000}"
   + account
@@ -2613,6 +2618,8 @@ pub fn comma_stats_row_key(
   + runtime
   + "\u{0000}"
   + model
+  + "\u{0000}"
+  + (if fast { "1" } else { "0" })
 }
 
 /// Validates an `outflowMessages` JSON response 1:1 with `station/src/comma/chats.ts:69-90`:

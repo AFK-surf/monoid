@@ -16,6 +16,8 @@ import type { Args } from "../sessions/args.ts";
 import { chatList, chatRead, elsewhere, linkedSession, readAfar, scopeOf, sessionHistory } from "../sessions/others.ts";
 import { suggestArchive } from "../sessions/review.ts";
 import { STILLFAIL_SURFACE } from "../store/store.ts";
+import { sessionUsage } from "../read/usage.ts";
+import type { UsageGroup } from "../store/usage.ts";
 import type { Tool } from "./mcp.ts";
 import { slackTools } from "./slack.ts";
 
@@ -579,6 +581,26 @@ function stagedRun(hub: Hub, key: string, args: Args, links: boolean, run: (args
 }
 
 /// The hub's tools, in the Rust station's order (slack_api, second, is slack.ts's).
+export const SESSION_USAGE = {
+  name: "session_usage",
+  description:
+    "This session's own model usage so far: tokens, calls and estimated cost in all and by the person each turn worked for. Read-only; costs are API list-price estimates, not a bill. How usage is attributed: skill stillfail-chats.",
+  inputSchema: { type: "object", properties: {}, additionalProperties: false },
+};
+
+/// What `session_usage` says of the calls behind it: estimated at the models' API list prices, never what was paid.
+export const USAGE_ESTIMATE =
+  "cost: estimated at the models' API list prices (a Fast call twice its model's), not a bill; a subscription account pays none of it per call. unpricedCalls: calls of a model with no list price, counted in tokens only.";
+
+/// Session `key`'s usage (`session_usage`): its calls in all and by whom each turn worked for (`person`; null: no one's
+/// turn, a background one before any person wrote), as the usage page counts them. Only this session's.
+export function sessionUsageOf(hub: Hub, key: string): string {
+  const byPerson = new Map<string | null, UsageGroup[]>();
+  for (const g of hub.store.usageOfSessionByPerson(key)) byPerson.set(g.person, [...(byPerson.get(g.person) ?? []), g]);
+  const people = [...byPerson].map(([person, groups]) => ({ person, ...sessionUsage(groups) })).sort((a, b) => b.cost - a.cost || b.modelCalls - a.modelCalls);
+  return JSON.stringify({ session: key, total: sessionUsage(hub.store.usageOfSession(key)), byPerson: people, note: USAGE_ESTIMATE });
+}
+
 export function chatTools(hub: Hub): Tool[] {
   return [
     {
@@ -615,5 +637,6 @@ export function chatTools(hub: Hub): Tool[] {
       const args = aliased(given, HISTORY_ALIASES);
       return afar(hub, key, "session_history", args) ?? sessionHistory(hub, args, scopeOf(hub, key));
     } },
+    { ...SESSION_USAGE, run: async (key) => sessionUsageOf(hub, key) },
   ];
 }

@@ -194,20 +194,70 @@ test "control_plane: CMFT v2 preview extraction, usage delta, non-monotonic cont
     }
     _ => panic("ask missing only array")
   }
-  match cmft_parse_bulk_usage_result("{\"input\":1200,\"output\":340,\"cache_read\":500,\"cache_write\":200,\"model\":\"claude-sonnet-4-5\"}") {
-    Some((i, o, cr, cw, mdl)) => {
-      cp_t_assert(i == 1200L && o == 340L && cr == 500L && cw == 200L && mdl == "claude-sonnet-4-5", "bulk usage parse exact")
+  let snap = CmftUsageSnapshot::{
+    input: 1200L,
+    output: 340L,
+    cache_read: 500L,
+    cache_write: 200L,
+    cache_write_long: 50L,
+    buckets: [
+      CmftUsageBucket::{ key: cmft_bucket_key("claude", "claude-opus-5-5", false), model: "claude-opus-5-5", fast: false, tokens: 40L },
+      CmftUsageBucket::{ key: cmft_bucket_key("claude", "claude-sonnet-4-5", false), model: "claude-sonnet-4-5", fast: false, tokens: 2200L },
+    ],
+  }
+  match cmft_parse_bulk_usage_result(cmft_usage_snapshot_json(snap)) {
+    Some(u) => {
+      cp_t_assert(
+        u.input == 1200L && u.output == 340L && u.cache_read == 500L && u.cache_write == 200L && u.cache_write_long == 50L,
+        "bulk usage parse exact",
+      )
+      cp_t_assert(u.buckets.length() == 2 && u.buckets[1].model == "claude-sonnet-4-5" && u.buckets[1].tokens == 2200L, "bulk usage buckets")
     }
     None => panic("bulk usage parse failed")
   }
   cp_t_assert(cmft_parse_bulk_usage_result("not-json").is_none(), "invalid bulk usage json returns None")
+  // A turn's model is what it spent most on, not the session's last model by name (cmft.ts `turnMost`): the session
+  // ran Sonnet before; this turn added to Opus (Fast) alone.
+  let after_turn = [
+    CmftUsageBucket::{ key: cmft_bucket_key("claude", "claude-opus-5-5", true), model: "claude-opus-5-5", fast: true, tokens: 30L },
+    CmftUsageBucket::{ key: cmft_bucket_key("claude", "claude-opus-5-5", false), model: "claude-opus-5-5", fast: false, tokens: 40L },
+    CmftUsageBucket::{ key: cmft_bucket_key("claude", "claude-sonnet-4-5", false), model: "claude-sonnet-4-5", fast: false, tokens: 2200L },
+  ]
+  match cmft_turn_most(snap.buckets, after_turn) {
+    Some((m, f)) => cp_t_assert(m == "claude-opus-5-5" && f, "turn model is the one it spent on: " + m)
+    None => panic("a turn that spent has a model")
+  }
+  cp_t_assert(cmft_turn_most(snap.buckets, snap.buckets).is_none(), "a turn that spent nothing names none")
+
+  // A report its socket could not take is kept, sent again first, under the same id, and the outbox empties.
+  let outbox = CmftUsageOutbox::new()
+  let sent : Array[String] = []
+  let mut up = false
+  let send = fn(p : CmftPendingUsage) -> Bool {
+    if up { sent.push(p.station_frame) }
+    up
+  }
+  let entry = fn(id : String) -> CmftPendingUsage {
+    CmftPendingUsage::{
+      transport: "station",
+      connect_id: "",
+      station_frame: id,
+      params: base_codec::json_obj([("id", base_codec::json_str(id))]),
+    }
+  }
+  cp_send_cmft_usage(send, outbox, entry("u-1"), 1000L)
+  cp_t_assert(outbox.pending.length() == 1 && outbox.retry_at_ms == 6000L && sent.length() == 0, "kept while down")
+  up = true
+  cp_send_cmft_usage(send, outbox, entry("u-2"), 2000L)
+  cp_t_assert(sent.length() == 2 && sent[0] == "u-1" && sent[1] == "u-2", "kept report goes first, same id")
+  cp_t_assert(outbox.pending.length() == 0 && outbox.retry_at_ms == 0L, "outbox empty once sent")
 
   // `builders_usage::calls_of` collapses multi-block Claude JSONL sharing message.id into 1 deduplicated call with grown output_tokens
   let claude_jsonl =
   "{\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":\"check status\"},\"timestamp\":\"2026-12-02T05:00:00.000Z\"}\n" +
   "{\"type\":\"assistant\",\"timestamp\":\"2026-12-02T05:00:01.000Z\",\"message\":{\"id\":\"msg_turn1_dup\",\"model\":\"claude-sonnet-4-5\",\"content\":[{\"type\":\"text\",\"text\":\"Checking...\"}],\"usage\":{\"input_tokens\":1200,\"cache_read_input_tokens\":500,\"cache_creation_input_tokens\":200,\"output_tokens\":110}}}\n" +
   "{\"type\":\"assistant\",\"timestamp\":\"2026-12-02T05:00:02.000Z\",\"message\":{\"id\":\"msg_turn1_dup\",\"model\":\"claude-sonnet-4-5\",\"content\":[{\"type\":\"tool_use\",\"id\":\"tu_1\",\"name\":\"cft__im_api_send\",\"input\":{}}],\"usage\":{\"input_tokens\":1200,\"cache_read_input_tokens\":500,\"cache_creation_input_tokens\":200,\"output_tokens\":340}}}\n"
-  let st_c = builders_usage::CallState::{ model: None, codex_id: None, window: None, speed: builders_usage::no_speed() }
+  let st_c = builders_usage::CallState::{ model: None, codex_id: None, window: None, speed: builders_usage::no_speed(), codex_fast: false }
   let cs = builders_usage::calls_of("claude", claude_jsonl.to_bytes(), false, st_c)
   cp_t_assert(cs.length() == 1 && cs[0].id == "msg_turn1_dup", "multi-block Claude deduplicates by message.id to 1 call")
   cp_t_assert(cs[0].input == 1200.0 && cs[0].output == 340.0 && cs[0].cache_read == 500.0 && cs[0].cache_write == 200.0, "deduplicated call carries final grown output tokens without double-counting")
