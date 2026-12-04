@@ -512,3 +512,78 @@ test "7H-1 file.open parts: a part that brings nothing short of the file's end i
   ch_must(bc_s(got).contains("\"code\":\"io\""), "unreadable: " + bc_s(got))
   ch_must(st1.asked.length() == 1, "not asked again: " + sa_asked(st1))
 }
+
+test "7H-1 R2 machineLogin.open: refused for a station not the account's, while its permissions are confirmed again, and once its workspace is gone" {
+  let rt = effect::Runtime::new()
+  let st1 = ChStation::new()
+  let (core, _) = sa_core(rt, st1)
+  let st = ch_st("st1")
+  core.hold_machine_logins(st, present::logins_put_list(base_codec::json_obj([("logins", base_codec::json_arr([
+    base_codec::json_obj([("id", base_codec::json_str("l1")), ("url", base_codec::json_str("https://accounts.example.com/o"))]),
+  ]))])))
+  let p = "{\"station\":\"" + st + "\",\"id\":\"l1\"}"
+  let _ = ch_ok(core, 1, "machineLogin.open", p)
+  let (other, _) = ch_refused(core, 2, "machineLogin.open", "{\"station\":\"OTHERWS/st9\",\"id\":\"l1\"}")
+  ch_must(other != "http_404", "not the account's station, not said gone: " + other)
+  let gen = core.auth.workspace_auth_gen(CH_WS).to_int64()
+  let _ = core.membership.install_pending_auth_confirm(CH_WS, gen, 2L)
+  let (pending, _) = ch_refused(core, 3, "machineLogin.open", p)
+  ch_must(pending == ClientCore::pending_confirm_err().code, "confirmed again: " + pending)
+  let rt2 = effect::Runtime::new()
+  let (core2, _) = sa_core(rt2, ChStation::new())
+  core2.hold_machine_logins(st, present::logins_put_list(base_codec::json_obj([("logins", base_codec::json_arr([
+    base_codec::json_obj([("id", base_codec::json_str("l1")), ("url", base_codec::json_str("https://accounts.example.com/o"))]),
+  ]))])))
+  let _ = core2.db.run("DELETE FROM workspace WHERE id = ?", params=[base_codec::json_str(CH_WS)])
+  let (gone, _) = ch_refused(core2, 4, "machineLogin.open", p)
+  ch_must(gone == core2.gate_err().code, "its workspace gone, no url said: " + gone)
+}
+
+test "7H-1 R2 drive.refresh: refused for a station not the account's, nothing asked; its workspace gone on the way, the gate's word" {
+  let rt = effect::Runtime::new()
+  let st1 = ChStation::new()
+  let (core, _) = sa_core(rt, st1)
+  let (other, _) = ch_refused(core, 1, "drive.refresh", "{\"station\":\"OTHERWS/st9\",\"root\":\"/\"}")
+  ch_must(other == core.gate_err().code && st1.asked.length() == 0, "refused unasked: " + other)
+  let _ = ch_call(core, 2, "drive.refresh", sa_drive("src"))
+  let _ = rt.run_ready()
+  let _ = core.db.run("DELETE FROM workspace WHERE id = ?", params=[base_codec::json_str(CH_WS)])
+  st1.answer("GET", "/drive/list?root=%2F&path=src", 200, "{\"entries\":[]}")
+  let _ = rt.run_ready()
+  let got = bc_s(ch_later(core, 2))
+  ch_must(!got.contains("\"ok\"") && got.contains("\"error\""), "not answered as done: " + got)
+}
+
+test "7H-1 R2 station.measure: its workspace gone while it measures, the gate's word" {
+  let rt = effect::Runtime::new()
+  let st1 = ChStation::new()
+  let (core, _) = sa_core(rt, st1)
+  let st = ch_st("st1")
+  let held : Array[(effect::Exit[Unit]) -> Unit] = []
+  core.set_station_measurer(st, fn(k : (effect::Exit[Unit]) -> Unit) -> Unit { held.push(k) })
+  let _ = ch_call(core, 1, "station.measure", "{\"station\":\"" + st + "\"}")
+  let _ = core.db.run("DELETE FROM workspace WHERE id = ?", params=[base_codec::json_str(CH_WS)])
+  (held[0])(effect::Exit::Succeeded(()))
+  let got = bc_s(ch_later(core, 1))
+  ch_must(!got.contains("\"ok\"") && got.contains(core.gate_err().code), "the gate's word: " + got)
+}
+
+test "7H-1 R2 link cards: a file's refusal frees its place in its kind's order; a station let go of takes its reads' numbers with it" {
+  let rt = effect::Runtime::new()
+  let st1 = ChStation::new()
+  let (core, _) = sa_core(rt, st1)
+  let st = ch_st("st1")
+  let _ = ch_topic(core, 1, sa_peek(""))
+  let _ = rt.run_ready()
+  st1.answer("GET", "/sessions/s1/peek?path=shot.png", 200, "{\"kind\":\"text\",\"path\":\"/w/shot.png\",\"name\":\"shot.png\",\"size\":1,\"mtime\":1,\"type\":\"text/plain\"}")
+  let _ = rt.run_ready()
+  ch_must(core.link_cards.order.get(st + "\nfilePeek").unwrap_or([]).length() == 1, "kept in order")
+  let _ = ch_topic(core, 2, sa_peek(""))
+  let _ = rt.run_ready()
+  st1.answer("GET", "/sessions/s1/peek?path=shot.png", 404, "{\"error\":\"gone\"}")
+  let _ = rt.run_ready()
+  ch_must(core.link_cards.order.get(st + "\nfilePeek").unwrap_or(["x"]).length() == 0, "its place freed")
+  ch_must(core.link_cards.seqs.length() > 0, "its read numbered")
+  core.link_cards.drop_stations([st])
+  ch_must(core.link_cards.seqs.length() == 0, "numbers let go of with the station")
+}

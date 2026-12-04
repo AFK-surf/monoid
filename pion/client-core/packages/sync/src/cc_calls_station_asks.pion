@@ -27,6 +27,10 @@ fn ClientCore::call_drive_refresh(self : ClientCore, id : Int64, params : base_c
     Some(e) => return client_params_err(id, e)
     None => ()
   }
+  // (a station not the account's: refused, nothing asked; one of it with no link up is read of nothing, answered null)
+  if !self.station_is_accounts(st) {
+    return Some(protocol::CoreEvent::Err(id, self.gate_err()))
+  }
   let topic = protocol::Topic::{
     name: "drive",
     params: [
@@ -42,7 +46,7 @@ fn ClientCore::call_drive_refresh(self : ClientCore, id : Int64, params : base_c
       return
     }
     answered[0] = true
-    self.reply_later(if self.account_epoch == epoch {
+    self.reply_later(if self.account_epoch == epoch && self.station_is_accounts(st) {
       protocol::CoreEvent::Ok(id, base_codec::Json::Null, None)
     } else {
       protocol::CoreEvent::Err(id, self.gate_err())
@@ -64,6 +68,11 @@ fn ClientCore::call_machine_login_open(self : ClientCore, id : Int64, params : b
   }
   let st = param_str(p, "station")
   match station_addr_error(self.lang, st) {
+    Some(e) => return client_params_err(id, e)
+    None => ()
+  }
+  // (what is held of its logins only of a station the account may read now, its permissions not confirmed again)
+  match self.file_read_refused(st) {
     Some(e) => return client_params_err(id, e)
     None => ()
   }
@@ -125,7 +134,7 @@ fn ClientCore::call_station_measure(self : ClientCore, id : Int64, params : base
   }
   let epoch = self.account_epoch
   measure(fn(ex : effect::Exit[Unit]) -> Unit {
-    let ev = if self.account_epoch != epoch {
+    let ev = if self.account_epoch != epoch || !self.station_is_accounts(st) {
       protocol::CoreEvent::Err(id, self.gate_err())
     } else {
       match ex {

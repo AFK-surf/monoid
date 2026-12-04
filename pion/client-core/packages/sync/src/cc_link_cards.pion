@@ -71,12 +71,22 @@ fn LinkCards::drop_stations(self : LinkCards, stations : Array[String]) -> Unit 
       self.order.remove(k)
     }
   }
-  for k in self.errors.keys() {
+  let of_topic = fn(k : String) -> Bool {
     for st in stations {
       if k.contains("\"station\":" + base_codec::json_stringify(base_codec::json_str(st))) {
-        self.errors.remove(k)
-        break
+        return true
       }
+    }
+    false
+  }
+  for k in self.errors.keys() {
+    if of_topic(k) {
+      self.errors.remove(k)
+    }
+  }
+  for k in self.seqs.keys() {
+    if of_topic(k) {
+      self.seqs.remove(k)
     }
   }
 }
@@ -116,6 +126,25 @@ fn LinkCards::put(self : LinkCards, st : String, kept : String, said : base_code
     }
   }
   self.order.set(st + "\n" + kind, kept_order)
+}
+
+/// Station `st`'s card `kept` let go of (`memory.delete`), its place in its kind's order with it.
+fn LinkCards::forget(self : LinkCards, st : String, kept : String) -> Unit {
+  let at = st + "\n" + kept
+  self.held.remove(at)
+  let kind = st + "\n" + if kept.starts_with("linkPreview\n") { "linkPreview" } else { "filePeek" }
+  match self.order.get(kind) {
+    Some(was) => {
+      let now : Array[String] = []
+      for k in was {
+        if k != at {
+          now.push(k)
+        }
+      }
+      self.order.set(kind, now)
+    }
+    None => ()
+  }
 }
 
 /// Station `st`'s card `kept` as said in its workspace's current authorization; else none.
@@ -179,7 +208,7 @@ fn ClientCore::card_shown(self : ClientCore, topic : protocol::Topic) -> Unit {
       } else if topic.name == "filePeek" || self.card_now(st, kept).is_none() {
         // (a path may no longer be there, or readable: what it said before must not hide what it says now)
         if topic.name == "filePeek" {
-          self.link_cards.held.remove(st + "\n" + kept)
+          self.link_cards.forget(st, kept)
         }
         self.link_cards.errors.set(key, (self.station_refusal(status, said), gen))
       } else {
