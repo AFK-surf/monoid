@@ -23,6 +23,7 @@ let STEP_SYSTEM : Int = 3
 let STEP_REQUEST : Int = 4
 let STEP_SHELL : Int = 5
 let STEP_STOPPING : Int = 6
+let STEP_STARTING : Int = 7
 
 let STALL_MS : Int64 = 10000L
 let WATCH_LOOK_MS : Int64 = 1000L
@@ -36,17 +37,18 @@ let STOP_MOST_MS : Int64 = 20000L
 let SAMPLES_KEPT : Int = 5
 
 fn step_name(step : Int) -> String {
-  if step == STEP_ROUND { "its round (store, remote programs, timers, connects)" }
+  if step == STEP_STARTING { "starting (taking up runners, linking transcripts)" }
+  else if step == STEP_ROUND { "its round (store, remote programs, timers, connects)" }
   else if step == STEP_MESH { "what the mesh handed it (members' asks, peers)" }
   else if step == STEP_SYSTEM { "a system event (a job's process, a login)" }
   else if step == STEP_REQUEST { "a request from a door or another actor" }
   else if step == STEP_SHELL { "a shell completion" }
-  else if step == STEP_STOPPING { "stopping (settling turns, writing the handover)" }
+  else if step == STEP_STOPPING { "stopping (settling turns, writing the handover, joining workers)" }
   else { "waiting" }
 }
 
 fn ActorWatch::new() -> ActorWatch {
-  ActorWatch::{ rounds: AtomicInt::new(0), step: AtomicInt::new(STEP_ROUND), quit: Channel::new(1) }
+  ActorWatch::{ rounds: AtomicInt::new(0), step: AtomicInt::new(STEP_STARTING), quit: Channel::new(1) }
 }
 
 fn ActorWatch::at(self : ActorWatch, step : Int) -> Unit {
@@ -54,14 +56,22 @@ fn ActorWatch::at(self : ActorWatch, step : Int) -> Unit {
   self.step.store(step)
 }
 
-// Test-only: how long the actor stands still on its first round (`STILLFAIL_TEST_SESSIONS_STALL_MS`, 0: not at all), a
-// stall made where a test can see the mesh and the watch go on without it.
-fn test_stall_ms(w : World) -> Int64 {
-  match env_get(w, "STILLFAIL_TEST_SESSIONS_STALL_MS") {
+fn test_env_ms(w : World, name : String) -> Int64 {
+  match env_get(w, name) {
     Some(s) => match base_codec::parse_int64_str(s.trim()) { Some(v) if v > 0L => v; _ => 0L }
     None => 0L
   }
 }
+
+// Test-only: how long the actor stands still on its first round (`STILLFAIL_TEST_SESSIONS_STALL_MS`, 0: not at all), a
+// stall made where a test can see the mesh and the watch go on without it.
+fn test_stall_ms(w : World) -> Int64 { test_env_ms(w, "STILLFAIL_TEST_SESSIONS_STALL_MS") }
+
+// Test-only: how long the actor stands still during startup recovery (before `take_up_left`).
+fn test_startup_stall_ms(w : World) -> Int64 { test_env_ms(w, "STILLFAIL_TEST_SESSIONS_STARTUP_STALL_MS") }
+
+// Test-only: how long a worker in the inner scope hangs on shutdown join after `stop` is cancelled.
+fn test_join_stall_ms(w : World) -> Int64 { test_env_ms(w, "STILLFAIL_TEST_SESSIONS_JOIN_STALL_MS") }
 
 fn ActorWatch::stop(self : ActorWatch) -> Unit {
   self.quit.close()
@@ -72,12 +82,14 @@ fn stalled(step : Int, still_ms : Int64) -> Bool {
   step != STEP_WAITING && still_ms >= STALL_MS
 }
 
-// Told to stop `since_ms` ago, on `step` for `on_ms` of its stop: why the process is to end without the actor, if it is.
-fn stop_overdue(step : Int, since_ms : Int64, on_ms : Int64) -> Option[String] {
+// Told to stop `since_ms` ago, on `step`: why the process is to end without the actor, if it is.
+// Uses a single total deadline (`STOP_MOST_MS`) from when `stop` was signalled across both pre-stopping,
+// stopping body, and inner-scope worker join so the process always exits well before the launcher's 30 s SIGKILL.
+fn stop_overdue(step : Int, since_ms : Int64) -> Option[String] {
   if step != STEP_STOPPING {
     if since_ms >= STOP_BEGIN_MS { Some("not begun stopping " + (since_ms / 1000L).to_string() + " s after it was told to") } else { None }
-  } else if on_ms >= STOP_MOST_MS {
-    Some("still stopping after " + (on_ms / 1000L).to_string() + " s")
+  } else if since_ms >= STOP_MOST_MS {
+    Some("still stopping after " + (since_ms / 1000L).to_string() + " s")
   } else {
     None
   }
@@ -97,6 +109,16 @@ fn samples_past(names : Array[String], keep : Int) -> Array[String] {
   out
 }
 
+fn sample_written(file : String) -> Bool {
+  match station_sys::lstat_raw(file) {
+    Some(raw) => {
+      let parts = raw.split("|")
+      parts.length() >= 2 && parts[0] == "file" && match base_codec::parse_int64_str(parts[1]) { Some(sz) => sz > 0L; None => false }
+    }
+    None => false
+  }
+}
+
 // On macOS, every thread's stack sampled into a file of `<data>/run/` (0600, the newest few kept) by a `sample` the
 // watch looks at only as it goes round, ended when the watch stops.
 fn start_sample(w : World, data : String, pid : Int) -> Option[(proc::Child, String)] {
@@ -105,10 +127,10 @@ fn start_sample(w : World, data : String, pid : Int) -> Option[(proc::Child, Str
   for old in samples_past(station_sys::read_dir(dir).unwrap_or([]), SAMPLES_KEPT - 1) { let _ = station_sys::unlink(dir + "/" + old) }
   // (named by the time first, so the newest sort last)
   let file = dir + "/sessions-stall-" + clock_now_ms(w).to_string() + "-" + pid.to_string() + ".txt"
-  let _ = station_sys::write_file_mode(file, Bytes::new(0), mode=384)
+  if !station_sys::write_file_mode(file, Bytes::new(0), mode=384) { return None }
   match proc::child_spawn(w, ["/usr/bin/sample", pid.to_string(), "3", "-file", file], proc::spawn_options()) {
     Ok(child) => Some((child, file))
-    Err(_) => None
+    Err(_) => { let _ = station_sys::unlink(file); None }
   }
 }
 
@@ -130,7 +152,6 @@ fn ActorWatch::run(self : ActorWatch, w : World, data : String, stop : host_runt
   let mut since = clock_monotonic_us() / 1000L
   let mut said = false
   let mut stop_at = -1L
-  let mut stopping_at = -1L
   let mut sampling : Option[(proc::Child, String)] = None
   while true {
     match self.quit.recv_timeout(WATCH_LOOK_MS) {
@@ -140,21 +161,32 @@ fn ActorWatch::run(self : ActorWatch, w : World, data : String, stop : host_runt
     let now = clock_monotonic_us() / 1000L
     match sampling {
       Some((child, file)) => match proc::child_try_wait(w, child) {
-        Ok(Some(_)) => {
+        Ok(Some(st)) => {
           proc::child_close(w, child)
-          let _ = station_sys::chmod(file, 384)
-          io_eprintln(w, "sessions actor: every thread's stack in " + file)
+          let ok = match st { proc::ExitStatus::Exited(0) => true; _ => false }
+          if ok && sample_written(file) {
+            let _ = station_sys::chmod(file, 384)
+            io_eprintln(w, "sessions actor: every thread's stack in " + file)
+          } else {
+            let _ = station_sys::unlink(file)
+          }
           sampling = None
         }
-        _ => ()
+        Err(_) => {
+          let _ = proc::child_kill_tree(w, child)
+          let _ = proc::child_wait(w, child)
+          proc::child_close(w, child)
+          let _ = station_sys::unlink(file)
+          sampling = None
+        }
+        Ok(None) => ()
       }
       None => ()
     }
     let step = self.step.load()
     if stop_at < 0L && host_runtime::cancelled(stop) { stop_at = now }
-    if stopping_at < 0L && step == STEP_STOPPING { stopping_at = now }
     if stop_at >= 0L {
-      match stop_overdue(step, now - stop_at, if stopping_at >= 0L { now - stopping_at } else { 0L }) {
+      match stop_overdue(step, now - stop_at) {
         Some(why) => {
           io_eprintln(w, "sessions actor: " + why + ", on " + step_name(step) + "; the process ends without it, the next station taking over")
           end_sample(w, sampling)

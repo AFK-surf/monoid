@@ -85,6 +85,9 @@ pub struct PeerRequest {
   pub bootstrap_peer : Bool
   token : Int64
   inbox : PlaneInbox
+  // Set to 1 by the plane when this request times out or the station stops while queued, so a stalled consumer
+  // skips stale work on recovery instead of executing an already-timed-out request.
+  cancelled : AtomicInt
 }
 
 pub fn PeerRequest::method(self : PeerRequest) -> String {
@@ -93,9 +96,84 @@ pub fn PeerRequest::method(self : PeerRequest) -> String {
 
 pub fn PeerRequest::bytes(self : PeerRequest) -> Option[Bytes] { match self.raw { Some(s) => Some(s.to_bytes()); None => None } }
 
+pub fn PeerRequest::is_cancelled(self : PeerRequest) -> Bool {
+  self.cancelled.load() != 0
+}
+
+// Removes any spooled file owned by an expired or dropped request.
+pub fn PeerRequest::discard_spool(self : PeerRequest) -> Unit {
+  match self.spool {
+    Some(sp) if sp.path != "" => { let _ = station_sys::unlink(sp.path) }
+    _ => ()
+  }
+}
+
 pub fn PeerRequest::answer(self : PeerRequest, result : Result[PeerAnswer,String]) -> Unit {
   let message = PlaneMessage::Answered(self.token, result)
   let _ = self.inbox.input.send(move message)
+}
+
+// Bounded, strictly non-blocking queue for admitted peer requests handed from `Plane` to a serving actor:
+// never blocks `Plane`, and rejects new requests with busy once `PEER_QUEUED_MOST` wait untaken (preventing
+// unbounded backlog across repeated timeouts when a consumer stalls).
+pub let PEER_QUEUED_MOST : Int = 128
+
+pub struct PeerQueue {
+  requests : Channel[PeerRequest]
+  queued : AtomicInt
+}
+
+pub fn PeerQueue::new() -> PeerQueue {
+  PeerQueue::{ requests: Channel::new(0), queued: AtomicInt::new(0) }
+}
+
+pub fn PeerQueue::try_take(self : PeerQueue) -> Option[PeerRequest] {
+  match self.requests.try_recv() {
+    Ok(Some(r)) => { let _ = self.queued.fetch_add(-1); Some(r) }
+    _ => None
+  }
+}
+
+pub fn PeerQueue::recv(self : PeerQueue) -> Option[PeerRequest] {
+  match self.requests.recv() {
+    Some(r) => { let _ = self.queued.fetch_add(-1); Some(r) }
+    None => None
+  }
+}
+
+pub fn PeerQueue::recv_timeout(self : PeerQueue, ms : Int64) -> Result[Option[PeerRequest], Unit] {
+  let res = self.requests.recv_timeout(ms)
+  match res {
+    Ok(Some(_)) => { let _ = self.queued.fetch_add(-1) }
+    _ => ()
+  }
+  res
+}
+
+pub fn PeerQueue::close(self : PeerQueue) -> Unit {
+  self.requests.close()
+}
+
+pub fn PeerQueue::full(self : PeerQueue) -> Bool {
+  self.queued.load() >= PEER_QUEUED_MOST
+}
+
+pub fn PeerQueue::len(self : PeerQueue) -> Int {
+  self.queued.load()
+}
+
+// Returns `Some(true)` if enqueued, `Some(false)` if closed, or `None` if full (non-blocking).
+fn PeerQueue::try_put(self : PeerQueue, req : PeerRequest) -> Option[Bool] {
+  if self.queued.fetch_add(1) >= PEER_QUEUED_MOST {
+    let _ = self.queued.fetch_add(-1)
+    return None
+  }
+  if self.requests.send(move req) {
+    Some(true)
+  } else {
+    let _ = self.queued.fetch_add(-1)
+    Some(false)
+  }
 }
 
 // Who serves which methods (an entry ending in `.` is a prefix), and what `describe` says of it.
@@ -107,7 +185,7 @@ struct Sink {
   spool_dir : String
   gate : Option[SpoolGate]
   describe : base_codec::Json
-  queue : Channel[PeerRequest]
+  queue : PeerQueue
   wake : Int64
 }
 
@@ -133,17 +211,24 @@ fn select_sink(sinks : Array[Sink], method : String) -> Option[Sink] {
   best
 }
 
-fn dispatch_peer_request(sinks : Array[Sink], method : String, asked : PeerRequest) -> Option[Bool] {
+enum DispatchPeer {
+  Queued
+  Busy
+  Closed
+  Unsupported
+}
+
+fn dispatch_peer_request(sinks : Array[Sink], method : String, asked : PeerRequest) -> DispatchPeer {
   match select_sink(sinks, method) {
-    Some(s) => {
-      if s.queue.send(move asked) {
+    Some(s) => match s.queue.try_put(move asked) {
+      Some(true) => {
         if s.wake != 0L { sth_push_sys(s.wake, ptr_null(), 0L) }
-        Some(true)
-      } else {
-        Some(false)
+        Queued
       }
+      Some(false) => Closed
+      None => Busy
     }
-    None => None
+    None => Unsupported
   }
 }
 
@@ -226,6 +311,7 @@ struct Exchange {
   mut allow_rig : Bool
   mut bootstrap_peer : Bool
   mut outsider : Bool // of a station no workspace here admits: each request refused, nothing else of it served
+  mut req_cancelled : Option[AtomicInt]
 }
 
 // A bind that failed is tried again a second after, then after twice as long each time, at most 30 s apart.
@@ -277,7 +363,7 @@ fn exchange_for(peer : String, ws : String, head : Bytes, body : Option[Bytes], 
   Exchange::{
     deadline:deadline,peer:peer,workspace:ws,head:head,body:body,listed:listed,answer:answer,connection:connection,stream:-1L,stage:stage,call_id:0L,
     read_call_id:0L,write_call_id:0L,write_done:false,source_err:"",
-    cancel:host_runtime::CancelToken::new(),cancel_reason:"",spool_gate:None,spool_watch:0L,frame:Frame::new(),source:None,source_at:0L,allow_lock_off:false,allow_rig:false,bootstrap_peer:false,outsider:false,
+    cancel:host_runtime::CancelToken::new(),cancel_reason:"",spool_gate:None,spool_watch:0L,frame:Frame::new(),source:None,source_at:0L,allow_lock_off:false,allow_rig:false,bootstrap_peer:false,outsider:false,req_cancelled:None,
   }
 }
 
@@ -346,11 +432,17 @@ fn Plane::mesh_tick(self : Plane,w : World,now : Int64) -> Unit {
   self.forwards_tick(now)
   self.members_tick(now,clock_now_ms(w)/1000L)
   self.front_tick(now)
+  self.waiting_tick(now)
+}
+
+fn Plane::waiting_tick(self : Plane, now : Int64) -> Unit {
+  let net = self.net
   for token in net.waiting.keys() {
-    let q=net.waiting[token]
-    if q.deadline>now { continue }
-    let _=net.waiting.remove(token)
-    self.reply(q,station_mesh::encode_peer_answer_timeout("peer request timed out",true),None)
+    let q = net.waiting[token]
+    if q.deadline > now { continue }
+    let _ = net.waiting.remove(token)
+    match q.req_cancelled { Some(c) => c.store(1); None => () }
+    self.reply(q, station_mesh::encode_peer_answer_timeout("peer request timed out", true), None)
   }
 }
 
@@ -495,7 +587,7 @@ fn Plane::rosters(self : Plane,secs : Int64) -> base_codec::Json {
   ])
 }
 
-fn Plane::serve(self : Plane,methods : Array[String],describe : base_codec::Json,queue : Channel[PeerRequest],wake : Int64,spooled : Array[String],spool_dir : String,gate : Option[SpoolGate]) -> Unit {
+fn Plane::serve(self : Plane,methods : Array[String],describe : base_codec::Json,queue : PeerQueue,wake : Int64,spooled : Array[String],spool_dir : String,gate : Option[SpoolGate]) -> Unit {
   // (what a run of this station before left in its spool, let go as its part registers: none of it is coming any more)
   if spooled.length() > 0 { spool_clear(self.net.data,spool_dir) }
   self.net.sinks.push(Sink::{methods:methods,spooled:spooled,spool_dir:spool_dir,gate:gate,describe:describe,queue:queue,wake:wake})
@@ -860,20 +952,28 @@ fn Plane::request_head(self : Plane,q : Exchange,head : base_codec::Json,now : I
     (true,None) => (Some(q.frame.body().to_string()),None)
   }
   q.detach_gate()
-  let asked = PeerRequest::{workspace:env.workspace,peer:q.peer,request:base_codec::json_stringify(env.request),raw:raw,spool:spool,allow_rig:req_is_rig,bootstrap_peer:req_bootstrap,token:token,inbox:self.inbox}
+  let req_cancelled = AtomicInt::new(0)
+  let asked = PeerRequest::{workspace:env.workspace,peer:q.peer,request:base_codec::json_stringify(env.request),raw:raw,spool:spool,allow_rig:req_is_rig,bootstrap_peer:req_bootstrap,token:token,inbox:self.inbox,cancelled:req_cancelled}
   match dispatch_peer_request(self.net.sinks, method, move asked) {
-    Some(true) => {
+    Queued => {
       self.serial = token
       q.stage = Handle
       q.deadline = now + HANDLE_MS
+      q.req_cancelled = Some(req_cancelled)
       self.net.waiting.set(token, q)
       return
     }
-    Some(false) => {
+    Busy => {
+      req_cancelled.store(1)
+      self.reply(q, station_mesh::encode_peer_answer_err("the station is busy; try again shortly", true), None)
+      return
+    }
+    Closed => {
+      req_cancelled.store(1)
       self.reply(q, station_mesh::encode_peer_answer_err("station stopping", true), None)
       return
     }
-    None => ()
+    Unsupported => ()
   }
   self.reply(q,station_mesh::encode_peer_answer_err("unsupported peer request",true),None)
 }

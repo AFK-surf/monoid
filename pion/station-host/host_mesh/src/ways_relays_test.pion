@@ -326,3 +326,24 @@ test "the members' queue refuses a member's request busy once as many wait untak
   let _ = q.try_take()
   debug_assert(!q.full(), "room again once taken")
 }
+
+test "R3 P2-1: MemberQueue coalesces duplicate Told events by key while untaken" {
+  let q = MemberQueue::new()
+  for _i in 0..<20 {
+    debug_assert(q.put(MemberNote::Told("ways", "{\"workspace\":\"w1\"}", "w1", "ways\u{0}w1")), "w1 told")
+  }
+  debug_assert(q.put(MemberNote::Told("ways", "{\"workspace\":\"w2\"}", "w2", "ways\u{0}w2")), "w2 told")
+  debug_assert(q.queued.load() == 2, "duplicate w1 coalesced to 1; w2 kept apart")
+  match q.try_take() {
+    Some(Told(name, _, ws, _)) => debug_assert(name == "ways" && ws == "w1", "first w1")
+    _ => debug_assert(false, "expected w1")
+  }
+  match q.try_take() {
+    Some(Told(name, _, ws, _)) => debug_assert(name == "ways" && ws == "w2", "second w2")
+    _ => debug_assert(false, "expected w2")
+  }
+  debug_assert(q.try_take() is None, "nothing else queued")
+  // After being taken, a subsequent w1 event is enqueued again.
+  debug_assert(q.put(MemberNote::Told("ways", "{\"workspace\":\"w1\"}", "w1", "ways\u{0}w1")), "w1 told again after drain")
+  debug_assert(q.queued.load() == 1 && q.try_take() is Some(Told(_, _, _, _)), "re-enqueued after take")
+}

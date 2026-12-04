@@ -50,9 +50,8 @@ struct Remoting {
   box : host_runtime::Mailbox[Request]
   job_sandboxes : Map[String,base_codec::Json]
   // Other stations' requests, and their answers to this station's asks, as the mesh hands them over.
-  // (unbounded: the plane hands other stations' requests here and never waits on this actor; each is answered
-  // timed out by the plane when it waits too long)
-  peer_in : Channel[host_mesh::PeerRequest]
+  // Bounded and non-blocking on the plane (`PeerQueue`, cap `PEER_QUEUED_MOST`).
+  peer_in : host_mesh::PeerQueue
   peer_out : Channel[host_mesh::PeerReply]
   // Members' requests over the mesh, checked there (members.pion).
   members_in : host_mesh::MemberQueue
@@ -87,7 +86,7 @@ fn remote_now() -> Int64 { host_shim::wall_ms() }
 fn open_remoting(w : World, engine : SessionEngine, data : String, assets : String, door : Int, db : sql_db::Db, jobs : station_jobs::JobManager, plane : Option[host_mesh::PlaneInbox], box : host_runtime::Mailbox[Request], admin : host_runtime::Mailbox[host_http::Publication], copies : Option[host_upkeep::CopiesHandle], comma : host_connects::CommaBridge, devices : Option[host_devices::DevicesService] = None) -> Remoting {
   let argv = world_args(w)
   let exe = if argv.length() > 0 { argv[0] } else { "" }
-  let r = Remoting::{w:w,data:data,assets:assets,exe:exe,door:door,root:data+"/remote",db:db,jobs:jobs,fs:station_jobs::sys_fs(),plane:plane,box:box,job_sandboxes:Map::new(),peer_in:Channel::new(0),peer_out:Channel::new(128),members_in:host_mesh::MemberQueue::new(),asks:Map::new(),next_ask:0L,procs:Map::new(),next_proc:0L,seen_at:Map::new(),seen_written:Map::new(),timers:Map::new(),landed:0,notified:false,hosts:None,vault:None,logins:open_logins(data),events:open_member_events(data,db,previous_pid(data)),outflow_reads:[],devices:devices,spool_check:None}
+  let r = Remoting::{w:w,data:data,assets:assets,exe:exe,door:door,root:data+"/remote",db:db,jobs:jobs,fs:station_jobs::sys_fs(),plane:plane,box:box,job_sandboxes:Map::new(),peer_in:host_mesh::PeerQueue::new(),peer_out:Channel::new(128),members_in:host_mesh::MemberQueue::new(),asks:Map::new(),next_ask:0L,procs:Map::new(),next_proc:0L,seen_at:Map::new(),seen_written:Map::new(),timers:Map::new(),landed:0,notified:false,hosts:None,vault:None,logins:open_logins(data),events:open_member_events(data,db,previous_pid(data)),outflow_reads:[],devices:devices,spool_check:None}
   hydrate_job_sandboxes(db, r.job_sandboxes)
   let transport = engine.tr.as_transport()
   let actors = station_sessions_host::ActorsHost::new(transport,remote_now)
@@ -242,7 +241,10 @@ fn Remoting::drain(self : Remoting, w : World, s : Scope, engine : SessionEngine
     }
   }
   while true {
-    match self.peer_in.try_recv() { Ok(Some(req)) => self.serve(w,s,engine,owner,req); _ => break }
+    match self.peer_in.try_take() {
+      Some(req) => if req.is_cancelled() { req.discard_spool() } else { self.serve(w,s,engine,owner,req) }
+      None => break
+    }
   }
   if self.outflow_reads.length() > 0 {
     let waiting : Array[(host_mesh::PeerRequest, Channel[Result[String,String]])] = []
@@ -476,7 +478,13 @@ fn Remoting::close(self : Remoting) -> Unit {
   self.hosts = None
   for token in self.asks.keys() { match self.asks.get(token) { Some(done) => done(Err("station stopping")); None => () } }
   self.asks.clear()
-  while true { match self.peer_in.try_recv() { Ok(Some(req)) => req.answer(Err("station stopping")); _ => break } }
+  self.peer_in.close()
+  while true {
+    match self.peer_in.try_take() {
+      Some(req) => { req.discard_spool(); if !req.is_cancelled() { req.answer(Err("station stopping")) } }
+      None => break
+    }
+  }
   while true { match self.members_in.try_take() { Some(Asked(ask)) => ask.answer(503,"application/json","{\"error\":\"the station is stopping\"}"); Some(Gone(t)) => self.events.gone(t); Some(_) => (); None => break } }
   self.events.hand_over()
   // Tasks' processes go on across a restart, their exits read from their files by the next station.

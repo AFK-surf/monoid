@@ -293,7 +293,7 @@ test "receiver early rejection skips EOF drain and sender full-duplex receives e
   let root = spool_scratch("early-err")
   let peer_id = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
   let plane = stream_test_plane(root, peer_id, true)
-  let sink_q : Channel[PeerRequest] = Channel::new(4)
+  let sink_q = PeerQueue::new()
   let gate = SpoolGate::new()
   plane.serve(["handover."], base_codec::json_obj([]), sink_q, 0L, ["handover.put"], TEST_SPOOL, Some(gate))
 
@@ -360,7 +360,7 @@ test "in-flight streams abort immediately on handover drop (SpoolGate) and peer 
   let root = spool_scratch("cancel-live")
   let peer_id = "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
   let plane = stream_test_plane(root, peer_id, true)
-  let sink_q : Channel[PeerRequest] = Channel::new(4)
+  let sink_q = PeerQueue::new()
   let gate = SpoolGate::new()
   plane.serve(["handover."], base_codec::json_obj([]), sink_q, 0L, ["handover.put"], TEST_SPOOL, Some(gate))
 
@@ -432,7 +432,7 @@ test "cancelled inbound exchange replies once across ticks and completes Reply -
   let root = spool_scratch("cancel-tick-once")
   let peer_id = "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
   let plane = stream_test_plane(root, peer_id, true)
-  let sink_q : Channel[PeerRequest] = Channel::new(4)
+  let sink_q = PeerQueue::new()
   let gate = SpoolGate::new()
   plane.serve(["handover."], base_codec::json_obj([]), sink_q, 0L, ["handover.put"], TEST_SPOOL, Some(gate))
   gate.set(peer_id, "w1", "h-loop", true)
@@ -471,7 +471,7 @@ test "waiting request when peer is revoked is answered once as refusal without t
   let root = spool_scratch("wait-revoke-once")
   let peer_id = "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
   let plane = stream_test_plane(root, peer_id, true)
-  let sink_q : Channel[PeerRequest] = Channel::new(4)
+  let sink_q = PeerQueue::new()
   plane.serve(["thing."], base_codec::json_obj([]), sink_q, 0L, [], TEST_SPOOL, None)
   let q = exchange_for(peer_id, "", Bytes::new(0), None, None, None, 30L, Read, 90000L)
   q.stream = 500L

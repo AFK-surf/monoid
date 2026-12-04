@@ -2,15 +2,30 @@ test "a stall is a step not gone on from for ten seconds, never a wait" {
   debug_assert(!stalled(STEP_WAITING, 3600000L), "a wait for the next event is no stall")
   debug_assert(!stalled(STEP_REQUEST, 9999L), "under ten seconds is no stall")
   debug_assert(stalled(STEP_REQUEST, 10000L), "ten seconds on a request is one")
+  debug_assert(stalled(STEP_STARTING, 10000L), "ten seconds during startup is a stall")
+  debug_assert(step_name(STEP_STARTING).starts_with("starting"), "startup step is named")
   debug_assert(step_name(STEP_STOPPING).starts_with("stopping"), "the step is named")
 }
 
-test "told to stop, an actor that does not begin stopping in 8 s, or stops for 20 s, has the process end without it" {
-  debug_assert(stop_overdue(STEP_ROUND, 7999L, 0L) is None, "under 8 s it may still begin")
-  debug_assert(stop_overdue(STEP_ROUND, 8000L, 0L) is Some(_), "a round it never left, 8 s after the stop")
-  debug_assert(stop_overdue(STEP_WAITING, 8000L, 0L) is Some(_), "a wait it was never woken from")
-  debug_assert(stop_overdue(STEP_STOPPING, 60000L, 19999L) is None, "stopping, its own waits bounded, under 20 s")
-  debug_assert(stop_overdue(STEP_STOPPING, 60000L, 20000L) is Some(_), "stopping 20 s")
+test "told to stop, an actor shares one 20 s total deadline from stop trigger across pre-stop, stopping, and worker join" {
+  debug_assert(stop_overdue(STEP_ROUND, 7999L) is None, "under 8 s it may still begin")
+  debug_assert(stop_overdue(STEP_ROUND, 8000L) is Some(_), "a round it never left, 8 s after the stop")
+  debug_assert(stop_overdue(STEP_STARTING, 8000L) is Some(_), "startup it never left, 8 s after the stop")
+  debug_assert(stop_overdue(STEP_WAITING, 8000L) is Some(_), "a wait it was never woken from")
+  debug_assert(stop_overdue(STEP_STOPPING, 19999L) is None, "stopping under 20 s total from stop trigger")
+  debug_assert(stop_overdue(STEP_STOPPING, 20000L) is Some(_), "stopping at 20 s total from stop trigger")
+}
+
+test "sample_written checks non-empty regular file via lstat_raw" {
+  let empty = "/tmp/stillfail-sample-empty-" + host_shim::pid().to_string() + ".txt"
+  let full = "/tmp/stillfail-sample-full-" + host_shim::pid().to_string() + ".txt"
+  debug_assert(station_sys::write_file_mode(empty, Bytes::new(0), 384, false), "create empty")
+  debug_assert(station_sys::write_file_mode(full, "Call graph:\n".to_bytes(), 384, false), "create full")
+  debug_assert(!sample_written(empty), "empty sample file rejected")
+  debug_assert(sample_written(full), "non-empty sample file accepted")
+  debug_assert(!sample_written("/tmp/stillfail-sample-nonexistent-999999.txt"), "missing file rejected")
+  let _ = station_sys::unlink(empty)
+  let _ = station_sys::unlink(full)
 }
 
 test "the newest five stacks sampled are kept, nothing else in the run directory removed" {

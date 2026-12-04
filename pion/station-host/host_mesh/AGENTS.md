@@ -21,8 +21,9 @@ between stations, forwarded ports, and the PeerAuth, Joined-Lock, `stationFile` 
   stations. Other actors reach it through `PlaneInbox` messages that are `Send`: closures and `Bytes` never cross
   threads (a request's or an answer's bytes travel as a `String`, which keeps every byte). Its shell calls use
   negative ids (`PLANE_SHELL_LO` to -1), answered in the shell's side lane and handed here at once by
-  `run_shell_side` (`src/shell_side.pion`, a thread of its own; the lane opened by `open_shell_side` before the
-  sessions actor says it is ready, since the presence binds on that and the thread starts later), never through the sessions actor, which takes the main
+  `run_shell_side` (`src/shell_side.pion`, a thread of its own; both the lane via `open_shell_side` and the
+  consumer thread start in the outer scope before the sessions actor says it is ready, and stay alive until inner-scope
+  workers join on shutdown), never through the sessions actor, which takes the main
   queue: a sessions actor that stalls never keeps the station off the mesh.
 - `PlaneInbox::stop` closes the endpoint and waits (bounded) for its close while `run_shell_side` still
   hands it the shell's answers: the main package stops the plane before the sessions actor, so peers and devices are told at

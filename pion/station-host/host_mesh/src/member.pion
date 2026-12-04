@@ -108,25 +108,65 @@ pub enum MemberNote {
 pub struct MemberQueue {
   notes : Channel[MemberNote]
   queued : AtomicInt
+  // Coalesce duplicate `Told` events by key (e.g. `ways\0<ws>`) while one is already queued untaken,
+  // avoiding unbounded queue growth if the sessions actor stalls.
+  told_keys : Mutex[Map[String, Bool]]
 }
 
 pub let MEMBER_QUEUED_MOST : Int = 64
 
 pub fn MemberQueue::new() -> MemberQueue {
-  MemberQueue::{ notes: Channel::new(0), queued: AtomicInt::new(0) }
+  MemberQueue::{ notes: Channel::new(0), queued: AtomicInt::new(0), told_keys: Mutex::new(Map::new()) }
 }
 
 // The next note handed, if one waits.
 pub fn MemberQueue::try_take(self : MemberQueue) -> Option[MemberNote] {
   match self.notes.try_recv() {
-    Ok(Some(n)) => { let _ = self.queued.fetch_add(-1); Some(n) }
+    Ok(Some(n)) => {
+      let _ = self.queued.fetch_add(-1)
+      match n {
+        Told(_, _, _, key) => {
+          let keys = self.told_keys.lock()
+          let _ = keys.remove(key)
+          self.told_keys.unlock()
+        }
+        _ => ()
+      }
+      Some(n)
+    }
     _ => None
   }
 }
 
 fn MemberQueue::put(self : MemberQueue, note : MemberNote) -> Bool {
+  let told_key : Option[String] = match note {
+    Told(_, _, _, key) => {
+      let keys = self.told_keys.lock()
+      if keys.contains(key) {
+        self.told_keys.unlock()
+        return true
+      }
+      keys.set(key, true)
+      self.told_keys.unlock()
+      Some(key)
+    }
+    _ => None
+  }
   let _ = self.queued.fetch_add(1)
-  if self.notes.send(move note) { true } else { let _ = self.queued.fetch_add(-1); false }
+  if self.notes.send(move note) {
+    true
+  } else {
+    let _ = self.queued.fetch_add(-1)
+    match told_key {
+      Some(key) => {
+        let keys = self.told_keys.lock()
+        let _ = keys.remove(key)
+        self.told_keys.unlock()
+      }
+      None => ()
+    }
+    false
+  }
 }
 
 // Whether a member's request is to be refused busy: as many wait untaken as it holds.

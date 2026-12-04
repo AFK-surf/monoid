@@ -653,7 +653,8 @@ jobs:
           engines pion/station-host/tests/e2e/waiting-timers-handover.test.ts > "$RUNNER_TEMP/waiting.tap" 2>&1 & p_wait=$!
           engines pion/station-host/tests/e2e/warm-runners-handover.test.ts > "$RUNNER_TEMP/warm.tap" 2>&1 & p_warm=$!
           engines pion/station-host/tests/e2e/cross-engine-front.test.ts > "$RUNNER_TEMP/front.tap" 2>&1 & p_front=$!
-          engines pion/station-host/tests/e2e/cross-engine-front-stall.test.ts > "$RUNNER_TEMP/stall.tap" 2>&1 & p_stall=$!
+          engines --test-name-pattern='keeps neither|stands still is gone' pion/station-host/tests/e2e/cross-engine-front-stall.test.ts > "$RUNNER_TEMP/stall.tap" 2>&1 & p_stall=$!
+          engines --test-name-pattern='startup recovery|worker join hangs' pion/station-host/tests/e2e/cross-engine-front-stall.test.ts > "$RUNNER_TEMP/stall2.tap" 2>&1 & p_stall2=$!
           rc=0
           wait "$p_hops" || { cat "$RUNNER_TEMP/hops.tap"; rc=1; }
           wait "$p_ret" || { cat "$RUNNER_TEMP/retired.tap"; rc=1; }
@@ -664,6 +665,7 @@ jobs:
           wait "$p_warm" || { cat "$RUNNER_TEMP/warm.tap"; rc=1; }
           wait "$p_front" || { cat "$RUNNER_TEMP/front.tap"; rc=1; }
           wait "$p_stall" || { cat "$RUNNER_TEMP/stall.tap"; rc=1; }
+          wait "$p_stall2" || { cat "$RUNNER_TEMP/stall2.tap"; rc=1; }
           at "engines ended"
           if [ "$rc" -ne 0 ]; then exit "$rc"; fi
           grep -Fx '# pass 2' "$RUNNER_TEMP/hops.tap"
@@ -675,7 +677,8 @@ jobs:
           grep -Fx '# pass 5' "$RUNNER_TEMP/warm.tap"
           grep -Fx '# pass 1' "$RUNNER_TEMP/front.tap"
           grep -Fx '# pass 2' "$RUNNER_TEMP/stall.tap"
-          for f in hops retired turns moves workspaces waiting warm front stall; do grep -Fx '# fail 0' "$RUNNER_TEMP/$f.tap"; done
+          grep -Fx '# pass 2' "$RUNNER_TEMP/stall2.tap"
+          for f in hops retired turns moves workspaces waiting warm front stall stall2; do grep -Fx '# fail 0' "$RUNNER_TEMP/$f.tap"; done
       - if: always() && !cancelled()
         uses: ./.github/actions/pion-cas
         timeout-minutes: 1
