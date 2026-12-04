@@ -6,7 +6,7 @@ export const PREF_SHAPES: Record<string, Shape> = {
   RowPictureSetting: words(["auto","agents","people"], { doc: "Whose pictures lead a chat's row: by how many people the scope has (the default), or always the agents', or the\npeople's.", default: "auto" }),
   ListFilter: words(["all","mine","watching","hidden","archive"], { doc: "What a workspace's chat list shows: all, the viewer's (我参与的), the watching ones (监控中), the viewer's hidden chats (已隐藏), or archived chats (已归档).", default: "all" }),
   ListGroup: words(["project"], { doc: "How a workspace's chat list is grouped on this device: by project (`project`), or none (default `time`)." }),
-  BoardGroup: words(["state","station","person"], { doc: "How a workspace's board columns are grouped: by where each chat stands, by its station, or by who is in it." }),
+  BoardGroup: words(["state","station","person","project"], { doc: "How a workspace's board columns are grouped: by where each chat stands, by its station, by who is in it, or by project." }),
   BoardFile: struct([
     ["id", "String"],
     ["name", "String"],

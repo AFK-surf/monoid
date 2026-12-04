@@ -1607,7 +1607,7 @@ let zh : Map[String, String] = {
   "web-pages.devices.whose": "所有者",
   "web-pages.drive.pinnedFolders": "可访问的文件夹",
   "web-pages.drive.viewAll": "查看所有文件",
-  "web-pages.experimental.board.description": "在主页按状态、机器或成员分列查看对话并管理待派发事项；关闭后自动退回普通对话列表",
+  "web-pages.experimental.board.description": "在主页按状态、机器、成员或项目分列查看对话并管理待派发事项；关闭后自动退回普通对话列表",
   "web-pages.experimental.board.title": "对话列表看板视图",
   "web-pages.experimental.cmdQuote.description": "按住 ⌘（Windows/Linux 为 Ctrl）悬停消息文本时高亮并显示下划线，点击直接加入输入框引用",
   "web-pages.experimental.cmdQuote.title": "按住 ⌘/Ctrl 点击引用文本",

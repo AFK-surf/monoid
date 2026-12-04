@@ -27,7 +27,7 @@ const GROUP_COLLAPSED_BYTES_MAX = 16384;
 const UTF8 = new TextEncoder();
 /// The drafts a workspace's 待派发 keeps on this device: the newest of them.
 const BOARD_DRAFTS_KEPT = 200;
-const BOARD_GROUPS = ["state", "station", "person"];
+const BOARD_GROUPS = ["state", "station", "person", "project"];
 const LIST_GROUPS = ["project"];
 
 /// Validated serialized `groupCollapsed` entry per workspace: JSON `{"d":bool,"x":string[]}`.
