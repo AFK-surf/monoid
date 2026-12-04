@@ -3,6 +3,7 @@
 
 import "base_codec"
 import "effect"
+import "mesh"
 import "protocol"
 import "sync"
 
@@ -42,25 +43,68 @@ fn runtime_mesh_admitted(sess : RuntimeSession, target_ws : String, target_st : 
   }
 }
 
-/// The relay token a credential for `dev_id` brought, given every station's mesh of that device key and the pairing
-/// endpoint's (`client/core-ts/src/station/mesh-wire.ts` `credentialsFor`).
+/// The relay token a credential for `dev_id` brought, given the stations' one mesh once, whichever station's credential
+/// brought it, kept for a mesh still coming up, and the pairing endpoint's (`client/core-ts/src/station/mesh-wire.ts`
+/// `credentialsFor`).
 fn give_relay_token(sess : RuntimeSession, dev_id : String, mc : sync::MemberCredential) -> Unit {
   if mc.relay_token.length() == 0 {
     return
   }
-  let keys = sess.mesh_transports.keys()
-  for i in 0..<keys.length() {
-    match sess.mesh_transports.get(keys[i]) {
-      Some(ctrl) => ctrl.relay_token(dev_id, mc.relay_token, mc.relay_token_expires_at)
-      None => ()
-    }
-  }
+  station_mesh_of(sess).relay_token(dev_id, mc.relay_token, mc.relay_token_expires_at)
   // (the pairing endpoint is of the same device key: a new device's first credential reaches it too, kept for it
   // where it is being made: `pair_mesh.pion`)
   sess.pair_mesh.token = (dev_id, mc.relay_token, mc.relay_token_expires_at)
   match sess.pair_mesh.mesh {
     Some(m) => m.relay_token(dev_id, mc.relay_token, mc.relay_token_expires_at)
     None => ()
+  }
+}
+
+fn relay_among(relays : Array[String], r : String) -> Bool {
+  for m in relays {
+    if sync::same_relay(m, r) {
+      return true
+    }
+  }
+  false
+}
+
+/// The session's one mesh to its stations (`mesh-wire.ts` `meshWire`), made as it is first needed (and again after it
+/// was closed with the account it was made under).
+fn station_mesh_of(sess : RuntimeSession) -> sync::StationMesh {
+  match sess.station_mesh {
+    Some(sm) => if !sm.is_closed() {
+      return sm
+    }
+    None => ()
+  }
+  let sm = sync::StationMesh::new(sess.sh, runtime_mesh_store(sess))
+  sess.station_mesh = Some(sm)
+  sm
+}
+
+/// The stations' one mesh closed (the session stopping, its account let go of): its links with it, made again by the
+/// next station attached.
+fn close_station_mesh(sess : RuntimeSession) -> Unit {
+  match sess.station_mesh {
+    Some(sm) => {
+      sess.station_mesh = None
+      sm.close_k(fn(_ : effect::Exit[Unit]) -> Unit {})
+    }
+    None => ()
+  }
+}
+
+/// The stations' one mesh told the relays and relay entries the mounted account's `/v1/me` names now (`cloud.ts`
+/// `onRelays` -> `Mesh.retune`: fewer or others as well as more); where none is kept yet, the relays a host connected a
+/// station with (`fallback`) until it is.
+fn retune_station_mesh(sess : RuntimeSession, fallback : Array[String] = []) -> Unit {
+  let (relays, entries) = sess.core.station_mesh_ways()
+  let sm = station_mesh_of(sess)
+  if relays.length() > 0 {
+    sm.retune(relays, entries)
+  } else if sm.relays().length() == 0 && fallback.length() > 0 {
+    sm.retune(fallback, [])
   }
 }
 
@@ -116,7 +160,21 @@ fn runtime_attach_mesh_station(
       None => ck(effect::Exit::Failed(effect::EffectError::Custom("missing cloud client for credential")))
     }
   }
-  let (theirs, off) = workspace_ways(sess, target_ws)
+  // (on the session's one mesh, its links to this workspace's stations kept apart from another workspace's: `mesh.link`
+  // by the station's address)
+  retune_station_mesh(sess, fallback=relays)
+  let sm = station_mesh_of(sess)
+  let (ws_theirs, off) = workspace_ways(sess, target_ws)
+  // (relays it was connected with that the mesh is not on: dialled as the station's own)
+  let theirs : Array[String] = []
+  for r in ws_theirs {
+    theirs.push(r)
+  }
+  for r in relays {
+    if !relay_among(sm.relays(), r) && !theirs.contains(r) {
+      theirs.push(r)
+    }
+  }
   let cfg = sync::MeshStationConfig::new(
     target_ws,
     peer_id,
@@ -136,6 +194,8 @@ fn runtime_attach_mesh_station(
     }),
     // (one base key for every endpoint of this device: drawn once, never by each link on a first start)
     store=Some(runtime_mesh_store(sess)),
+    link_scope=target_ws,
+    get_mesh_k=Some(fn(k : (effect::Exit[mesh::Mesh]) -> Unit) -> Unit { sm.get_k(k) }),
   )
   match sess.mesh_transports.get(target_st) {
     Some(old_ctrl) => {
@@ -159,6 +219,8 @@ fn runtime_attach_mesh_station(
   sess.core.set_station_way_reader(target_st, fn() -> Option[(Option[String], Option[String])] { ctrl.way() })
   // (its figures, sampled while its connection's card is shown: `#sampleNet`'s `net`)
   sess.core.set_station_net_reader(target_st, fn() -> Option[base_codec::Json] { ctrl.net() })
+  // (its ways dialled and pinged again as a person asks, `station.measure`: `mesh.ts` `remeasure`)
+  sess.core.set_station_measurer(target_st, fn(k : (effect::Exit[Unit]) -> Unit) -> Unit { ctrl.measure_k(k) })
   sess.core.host_wants_again_all()
 }
 

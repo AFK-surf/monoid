@@ -26,7 +26,7 @@ pub fn branded_products() -> Array[BrandedProduct] {
   ]
 }
 
-pub let CATALOG_COUNT : Int = 2965
+pub let CATALOG_COUNT : Int = 2966
 
 pub fn catalog_entries(key : String) -> Option[LangEntries] {
   match key {
@@ -628,6 +628,7 @@ pub fn catalog_entries(key : String) -> Option[LangEntries] {
     "core-misc.call.no_option" => Some(LangEntries::{ zh: CatalogEntry::Plain("选项不存在"), zh_tw: CatalogEntry::Plain("選項不存在"), en: CatalogEntry::Plain("No such option"), ja: CatalogEntry::Plain("該当する選択肢がありません"), ko: CatalogEntry::Plain("옵션이 존재하지 않습니다") })
     "core-misc.call.no_outbox" => Some(LangEntries::{ zh: CatalogEntry::Plain("待发消息不存在"), zh_tw: CatalogEntry::Plain("待發訊息不存在"), en: CatalogEntry::Plain("No such pending message"), ja: CatalogEntry::Plain("送信待ちのメッセージが見つかりません"), ko: CatalogEntry::Plain("대기 중인 메시지가 없습니다") })
     "core-misc.call.no_picture" => Some(LangEntries::{ zh: CatalogEntry::Plain("没有这张图片"), zh_tw: CatalogEntry::Plain("沒有這張圖片"), en: CatalogEntry::Plain("No such picture"), ja: CatalogEntry::Plain("画像が見つかりません"), ko: CatalogEntry::Plain("해당 이미지가 없습니다") })
+    "core-misc.call.push_unavailable" => Some(LangEntries::{ zh: CatalogEntry::Plain("{brand} cloud 尚不支持推送"), zh_tw: CatalogEntry::Plain("{brand} cloud 尚不支援推播"), en: CatalogEntry::Plain("{brand} cloud can't push yet"), ja: CatalogEntry::Plain("{brand} cloud はまだプッシュ通知に対応していません"), ko: CatalogEntry::Plain("{brand} 클라우드는 아직 푸시 알림을 지원하지 않습니다") })
     "core-misc.call.refused_for_good" => Some(LangEntries::{ zh: CatalogEntry::Plain("station 拒收了这条消息，原样重发还会被拒"), zh_tw: CatalogEntry::Plain("station 拒收了這則訊息，原樣重發還會被拒"), en: CatalogEntry::Plain("The station refused this message as it is; sending it again won't change that"), ja: CatalogEntry::Plain("station がこのメッセージを拒否しました。このまま再送信しても受け付けられません"), ko: CatalogEntry::Plain("station이 이 메시지를 거부했습니다. 그대로 다시 보내도 거부됩니다") })
     "core-misc.call.reply_in_chat" => Some(LangEntries::{ zh: CatalogEntry::Plain("请在对话中回复此卡片"), zh_tw: CatalogEntry::Plain("請在對話中回覆此卡片"), en: CatalogEntry::Plain("Reply to this card in the chat"), ja: CatalogEntry::Plain("チャット内でこのカードに回答してください"), ko: CatalogEntry::Plain("대화에서 이 카드에 응답하세요") })
     "core-misc.call.socket_closed" => Some(LangEntries::{ zh: CatalogEntry::Plain("此 WebSocket 已关闭"), zh_tw: CatalogEntry::Plain("此 WebSocket 已關閉"), en: CatalogEntry::Plain("WebSocket already closed"), ja: CatalogEntry::Plain("この WebSocket はすでに閉じられています"), ko: CatalogEntry::Plain("WebSocket이 이미 닫혀 있습니다") })
@@ -1429,7 +1430,6 @@ pub fn catalog_entries(key : String) -> Option[LangEntries] {
     "core-views.rates.unavailable" => Some(LangEntries::{ zh: CatalogEntry::Plain("暂时无法读取输出速度"), zh_tw: CatalogEntry::Plain("暫時無法讀取輸出速度"), en: CatalogEntry::Plain("Output speed is unavailable right now"), ja: CatalogEntry::Plain("現在、出力速度を取得できません"), ko: CatalogEntry::Plain("현재 출력 속도를 불러올 수 없습니다") })
     "core-views.rates.untitled" => Some(LangEntries::{ zh: CatalogEntry::Plain("未命名的对话"), zh_tw: CatalogEntry::Plain("未命名的對話"), en: CatalogEntry::Plain("Untitled chat"), ja: CatalogEntry::Plain("無題のチャット"), ko: CatalogEntry::Plain("제목 없는 대화") })
     "core-views.rates.value" => Some(LangEntries::{ zh: CatalogEntry::Plain("≈ {n} token/s"), zh_tw: CatalogEntry::Plain("≈ {n} token/s"), en: CatalogEntry::Plain("≈ {n} token/s"), ja: CatalogEntry::Plain("≈ {n} token/s"), ko: CatalogEntry::Plain("≈ {n} token/s") })
-    "core-views.screen.agent" => Some(LangEntries::{ zh: CatalogEntry::Plain("Agent「{title}」"), zh_tw: CatalogEntry::Plain("Agent「{title}」"), en: CatalogEntry::Plain("Agent “{title}”"), ja: CatalogEntry::Plain("Agent「{title}」"), ko: CatalogEntry::Plain("Agent “{title}”") })
     _ => catalog_entries_2(key)
   }
 }

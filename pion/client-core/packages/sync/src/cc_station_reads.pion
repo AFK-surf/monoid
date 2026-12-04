@@ -341,10 +341,10 @@ pub fn ClientCore::station_memory_told(self : ClientCore, st : String, name : St
   }
 }
 
-/// A topic no longer subscribed to (`topics.ts` `stop`): what was read for it let go.
-fn ClientCore::topic_hidden(self : ClientCore, topic : protocol::Topic) -> Unit {
+/// A topic no longer subscribed to (`topics.ts` `stop`), the core's own or a runtime's: what was read for it let go.
+pub fn ClientCore::topic_hidden(self : ClientCore, topic : protocol::Topic) -> Unit {
   self.host_topics_moved(topic)
-  self.transcript_topic_hidden(topic)
+  self.transcripts_hidden(topic)
   if topic.name == "stationSearch" {
     self.search_hidden(topic)
   } else if topic.name == "driveBrowse" {

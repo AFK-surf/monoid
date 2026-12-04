@@ -3,14 +3,15 @@
 // (`/v1/workspaces/<ws>`) is read after it (`sync/cloud.ts` `refreshAccount`); after each such commit, at
 // start from the cached lists, after a sign-in, and as `prefs.otherWorkspaces` or the workspace in view
 // changes, every station of `sess.core.autodial_targets()` not linked yet is dialled once over the mesh, one
-// dialled with other ways than it now has is dialled again, and every station this dialled that is no longer
+// dialled at another endpoint than it now has is dialled again, and every station this dialled that is no longer
 // listed (taken out, its workspace left or revoked) is let go. What this dialled is `sess.autodialed`;
 // stations a host connected itself (`station.connect`, `sess.desired_mesh_stations`) are never let go here.
 // The stations of a workspace not in view, where the device follows the others too, wait OTHER_WORKSPACE_DELAY_MS
 // behind those of the one in view before they are dialed (`link.ts` `Links.reconcile`'s `#waiting`, `sync.ts`
 // `#later`); switched to, a workspace's wait ends at once. A link whose station's own relays or ways turned off
 // changed, as its stations keep them (`views/ways-stations.ts` `keep`, else the workspace's view), is told them at once
-// (`mesh.setWays`), not dialled again (`retune_station_ways`).
+// (`mesh.setWays`), not dialled again (`retune_station_ways`); the relays and entries `/v1/me` names retune the
+// stations' one mesh (`retune_station_mesh`, `Mesh.retune`), never dial a station again.
 // Off on a loopback test cloud (no mesh there).
 
 import "base_codec"
@@ -63,6 +64,8 @@ fn reconcile_station_autodial(sess : RuntimeSession) -> Int {
   let targets = sess.core.autodial_targets()
   // (the endpoint new devices are approved through, bound as the account's stations are known: pair_mesh.pion)
   keep_pair_mesh(sess)
+  // (the stations' one mesh on the relays and entries `/v1/me` names now, fewer or others too: `cloud.ts` `onRelays`)
+  retune_station_mesh(sess)
   let wanted : Map[String, Bool] = Map::new()
   for i in 0..<targets.length() {
     wanted.set(targets[i].address, true)
@@ -132,12 +135,12 @@ fn reconcile_station_autodial(sess : RuntimeSession) -> Int {
   dialled
 }
 
-/// Whether two of what stations are dialled with name the same link (its endpoint and the mesh's relays), only its own
-/// relays or the ways turned off for it differing.
+/// Whether two of what stations are dialled with name the same link (its endpoint), only the mesh's relays (which the
+/// stations' one mesh is retuned to, `retune_station_mesh`), its own relays or the ways turned off for it differing.
 fn autodial_same_link(was : String, now : String) -> Bool {
   let a = was.split("\n")
   let b = now.split("\n")
-  a.length() >= 2 && b.length() >= 2 && a[0] == b[0] && a[1] == b[1]
+  a.length() >= 2 && b.length() >= 2 && a[0] == b[0]
 }
 
 /// Whether `ws`'s stations wait behind the workspace in view (`sync.ts` `#later`): the device follows the others too

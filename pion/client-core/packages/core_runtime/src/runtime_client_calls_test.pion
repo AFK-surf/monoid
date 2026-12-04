@@ -1,0 +1,221 @@
+// `auth.deleteAccount`, `client.syncAuth` and `push.key` through a whole `RuntimeSession` on the stood-in shell
+// (`runtime_integration_test.pion`'s harness, `client_calls.pion`). Every check panics, so it holds in debug and release
+// builds alike.
+
+import "base_codec"
+import "sync"
+
+fn rcc_must(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("runtime client calls: " + msg)
+  }
+}
+
+fn rcc_method(c : HeldCall) -> String {
+  match base_codec::json_get(c.args, "method") {
+    Some(base_codec::Json::Str(m)) => m
+    _ => ""
+  }
+}
+
+/// The held `fetch` of `method` `url`, taken out of the held calls.
+fn rcc_take(h : Harness, method : String, url : String) -> Option[HeldCall] {
+  for c in h.held {
+    if !c.taken && c.op == "fetch" && call_url(c) == url && rcc_method(c) == method {
+      c.taken = true
+      return Some(c)
+    }
+  }
+  None
+}
+
+fn rcc_two_accounts(sess : RuntimeSession) -> Unit {
+  let sids : Map[String, String] = Map::new()
+  sids.set("u-a", "s-a")
+  sids.set("u-b", "s-b")
+  set_accounts_file(base_codec::json_stringify(sync::serialize_stored_accounts([so_stored("u-a", "ref-a"), so_stored("u-b", "ref-b")], sessions=Some(sids))))
+  sync_mem_accounts_from_list(sess, [so_stored("u-a", "ref-a"), so_stored("u-b", "ref-b")], sids)
+}
+
+fn rcc_mount_reads(h : Harness, sub : String) -> Unit {
+  reply_storage(h, sync::host_pending_purges_key_for_sub(sub), None)
+  reply_storage(h, sync::HOST_PENDING_PURGES_KEY, None)
+  reply_storage(h, sync::person_lock_storage_key(sub), None)
+}
+
+test "runtime client calls: auth.deleteAccount of the only account deletes it at the cloud, then forgets it here and its database" {
+  let h = Harness::new()
+  let sess = signed_in_session(h)
+  let deletes = so_deletes(h)
+  send(h, sess, "{\"id\":61,\"call\":\"auth.deleteAccount\",\"params\":{\"account\":\"u-a\"}}")
+  let del = match rcc_take(h, "DELETE", IT_ORIGIN + "/v1/me") {
+    Some(c) => c
+    None => panic("runtime client calls: no DELETE /v1/me held")
+  }
+  rcc_must(call_header(del, "authorization") == "Bearer acc-a", "deleted as the account: " + call_header(del, "authorization"))
+  rcc_must(h.fetches_of(IT_ORIGIN + "/v1/auth/logout") == 0 && sess.accounts.length() == 1, "nothing forgotten before the cloud answers")
+  h.reply(del, 204, "")
+  // signed out as `auth.signOut` signs out, at the cloud and here
+  h.reply(so_logout(h), 200, "{}")
+  rcc_must(!so_disk_text().contains("u-a"), "gone from <dir>/accounts: " + so_disk_text())
+  rcc_must(sess.accounts.length() == 0 && sess.core.auth_store.accounts.length() == 0, "gone from memory")
+  rcc_must(sess.core.db_account_sub.is_none() && sess.core.membership.is_unauthenticated(), "nothing mounted: the signed-out database")
+  rcc_must(so_deletes(h) == deletes + 1, "its database deleted")
+  rcc_must(emitted("{\"id\":61,\"ok\":null") == 1, "answered null: " + emitted_text())
+}
+
+test "runtime client calls: auth.deleteAccount of the account mounted mounts the one left; of another, the mount stays" {
+  // the mounted one deleted: the other mounted in its place
+  let h = Harness::new()
+  let sess = signed_in_session(h)
+  rcc_two_accounts(sess)
+  send(h, sess, "{\"id\":62,\"call\":\"auth.deleteAccount\",\"params\":{\"account\":\"u-a\"}}")
+  match rcc_take(h, "DELETE", IT_ORIGIN + "/v1/me") {
+    Some(c) => h.reply(c, 200, "{\"ok\":true}")
+    None => panic("runtime client calls: no DELETE /v1/me held")
+  }
+  h.reply(so_logout(h), 204, "")
+  rcc_mount_reads(h, "u-b")
+  rcc_must(sess.core.db_account_sub == Some("u-b"), "u-b mounted in its place")
+  rcc_must(sess.accounts.length() == 1 && sess.accounts[0].sub == "u-b" && !so_disk_text().contains("u-a"), "u-a forgotten: " + so_disk_text())
+  rcc_must(so_deletes(h) == 1 && emitted("{\"id\":62,\"ok\":null") == 1, "its database deleted, answered")
+
+  // another account deleted: deleted as it, the mounted one untouched
+  let h2 = Harness::new()
+  let sess2 = signed_in_session(h2)
+  rcc_two_accounts(sess2)
+  send(h2, sess2, "{\"id\":63,\"call\":\"auth.deleteAccount\",\"params\":{\"account\":\"u-b\"}}")
+  let del = match rcc_take(h2, "DELETE", IT_ORIGIN + "/v1/me") {
+    Some(c) => c
+    None => panic("runtime client calls: no DELETE /v1/me of u-b held")
+  }
+  rcc_must(call_header(del, "authorization") == "Bearer acc-ref-b", "as u-b: " + call_header(del, "authorization"))
+  h2.reply(del, 204, "")
+  let out = so_logout(h2)
+  rcc_must(call_header(out, "authorization") == "Bearer ref-b", "u-b signed out at the cloud")
+  h2.reply(out, 200, "{}")
+  rcc_must(sess2.core.db_account_sub == Some("u-a") && !sess2.core.membership.is_unauthenticated(), "u-a still mounted")
+  rcc_must(sess2.accounts.length() == 1 && sess2.accounts[0].sub == "u-a", "u-b forgotten")
+  rcc_must(so_disk_text().contains("u-a") && !so_disk_text().contains("u-b"), "u-b gone from disk alone: " + so_disk_text())
+  rcc_must(emitted("{\"id\":63,\"ok\":null") == 1, "answered")
+}
+
+test "runtime client calls: auth.deleteAccount the cloud refuses or does not answer keeps everything here" {
+  for status in [403, 500] {
+    let h = Harness::new()
+    let sess = signed_in_session(h)
+    let deletes = so_deletes(h)
+    let before = so_disk_text()
+    send(h, sess, "{\"id\":64,\"call\":\"auth.deleteAccount\",\"params\":{\"account\":\"u-a\"}}")
+    match rcc_take(h, "DELETE", IT_ORIGIN + "/v1/me") {
+      Some(c) => h.reply(c, status, "{\"error\":\"no\"}")
+      None => panic("runtime client calls: no DELETE /v1/me held")
+    }
+    rcc_must(emitted("{\"id\":64,\"error\"") == 1 && emitted("{\"id\":64,\"ok\"") == 0, "refused: " + emitted_text())
+    rcc_must(h.fetches_of(IT_ORIGIN + "/v1/auth/logout") == 0, "not signed out at the cloud")
+    rcc_must(so_disk_text() == before && sess.accounts.length() == 1 && sess.core.db_account_sub == Some("u-a"), "kept on disk, in memory and mounted")
+    rcc_must(so_deletes(h) == deletes, "no database deleted")
+    // its pre-registration no longer held back
+    rcc_must(!sess.core.prereg_blocked("u-a"), "its pre-registration let be again")
+  }
+  // not reached at all
+  let h = Harness::new()
+  let sess = signed_in_session(h)
+  send(h, sess, "{\"id\":65,\"call\":\"auth.deleteAccount\",\"params\":{\"account\":\"u-a\"}}")
+  match rcc_take(h, "DELETE", IT_ORIGIN + "/v1/me") {
+    Some(c) => h.sh.refuse(c.id, "network unreachable")
+    None => panic("runtime client calls: no DELETE /v1/me held")
+  }
+  let _ = h.rt.run_ready()
+  rcc_must(emitted("{\"id\":65,\"error\"") == 1 && sess.accounts.length() == 1 && sess.core.db_account_sub == Some("u-a"), "kept: " + emitted_text())
+}
+
+test "runtime client calls: auth.deleteAccount fenced by the sign-in it was asked under; named nobody, or nobody signed in, sends nothing" {
+  // signed in again while the DELETE was out: the new session is not the one deleted for, nothing of it forgotten
+  let h = Harness::new()
+  let sess = signed_in_session(h)
+  send(h, sess, "{\"id\":66,\"call\":\"auth.deleteAccount\",\"params\":{\"account\":\"u-a\"}}")
+  let del = match rcc_take(h, "DELETE", IT_ORIGIN + "/v1/me") {
+    Some(c) => c
+    None => panic("runtime client calls: no DELETE /v1/me held")
+  }
+  so_set_disk("u-a", "s-a2", "ref-new")
+  so_set_memory(sess, "u-a", "s-a2", "ref-new")
+  let deletes = so_deletes(h)
+  h.reply(del, 204, "")
+  rcc_must(h.fetches_of(IT_ORIGIN + "/v1/auth/logout") == 0, "the new session not signed out")
+  rcc_must(sess.accounts.length() == 1 && sess.accounts[0].session == "s-a2" && sess.core.db_account_sub == Some("u-a"), "the new session kept and mounted")
+  rcc_must(so_deletes(h) == deletes && emitted("{\"id\":66,\"ok\":null") == 1, "nothing deleted, answered: " + emitted_text())
+  // another account mounted meanwhile: the deletion of u-b goes on as u-b
+  let h2 = Harness::new()
+  let sess2 = signed_in_session(h2)
+  rcc_two_accounts(sess2)
+  send(h2, sess2, "{\"id\":67,\"call\":\"auth.deleteAccount\",\"params\":{\"account\":\"u-b\"}}")
+  let del2 = match rcc_take(h2, "DELETE", IT_ORIGIN + "/v1/me") {
+    Some(c) => c
+    None => panic("runtime client calls: no DELETE /v1/me of u-b held")
+  }
+  let _ = bump_runtime_session_gen(sess2)
+  h2.reply(del2, 204, "")
+  h2.reply(so_logout(h2), 200, "{}")
+  rcc_must(sess2.accounts.length() == 1 && sess2.accounts[0].sub == "u-a" && emitted("{\"id\":67,\"ok\":null") == 1, "u-b deleted whatever was mounted meanwhile")
+  // named nobody / nobody of that name
+  let h3 = Harness::new()
+  let sess3 = signed_in_session(h3)
+  send(h3, sess3, "{\"id\":68,\"call\":\"auth.deleteAccount\",\"params\":{}}")
+  send(h3, sess3, "{\"id\":69,\"call\":\"auth.deleteAccount\",\"params\":{\"account\":\"u-x\"}}")
+  rcc_must(emitted("{\"id\":68,\"error\":{\"code\":\"invalid_params\"") == 1, "no account named: " + emitted_text())
+  rcc_must(emitted("{\"id\":69,\"error\":{\"code\":\"signed_out\"") == 1, "not signed in here: " + emitted_text())
+  rcc_must(rcc_take(h3, "DELETE", IT_ORIGIN + "/v1/me").is_none(), "nothing sent")
+}
+
+test "runtime client calls: client.syncAuth says the connection's auth again and holds its protected writes to it" {
+  let h = Harness::new()
+  let sess = signed_in_session(h)
+  rcc_must(!sess.core.call_auth_enforced(), "not held before")
+  pion_rt_test_emitted_clear()
+  send(h, sess, "{\"id\":70,\"call\":\"client.syncAuth\"}")
+  rcc_must(emitted("{\"id\":0,\"auth\":") == 1, "its auth said again: " + emitted_text())
+  rcc_must(emitted("{\"id\":70,\"ok\":null") == 1, "answered null")
+  rcc_must(emitted_text().index_of("{\"id\":0,\"auth\":") < emitted_text().index_of("{\"id\":70,"), "the auth first")
+  rcc_must(sess.core.call_auth_enforced(), "held from now on")
+  // with no id (a message, not a call): said again, answered nothing
+  pion_rt_test_emitted_clear()
+  send(h, sess, "{\"id\":0,\"call\":\"client.syncAuth\"}")
+  rcc_must(emitted("{\"id\":0,\"auth\":") == 1 && emitted("\"ok\"") == 0, "no answer to id 0: " + emitted_text())
+}
+
+test "runtime client calls: push.key asks the cloud as nobody, its vapid answered; anything else push_unavailable or the host's failure" {
+  let h = Harness::new()
+  let sess = signed_in_session(h)
+  send(h, sess, "{\"id\":75,\"call\":\"push.key\"}")
+  let c = match rcc_take(h, "GET", IT_ORIGIN + "/v1/push/key") {
+    Some(c) => c
+    None => panic("runtime client calls: no GET /v1/push/key held")
+  }
+  rcc_must(call_header(c, "authorization") == "", "asked as nobody")
+  h.reply(c, 200, "{\"vapid\":\"BPk3y\"}")
+  rcc_must(emitted("{\"id\":75,\"ok\":{\"vapid\":\"BPk3y\"}") == 1, "its key: " + emitted_text())
+  // a 401, a 200 with no key, a 503: push_unavailable in the person's words, named after the product
+  // (a key said beside any status but 200 is not taken: `response.status === 200`)
+  let cases : Array[(Int, String)] = [(401, "{\"error\":\"unauthorized\"}"), (200, "{}"), (503, ""), (404, "{\"vapid\":\"BPk3y\",\"error\":\"push_not_configured\"}")]
+  for i in 0..<cases.length() {
+    let (status, body) = cases[i]
+    let id = 81 + i
+    send(h, sess, "{\"id\":" + id.to_string() + ",\"call\":\"push.key\"}")
+    match rcc_take(h, "GET", IT_ORIGIN + "/v1/push/key") {
+      Some(c) => h.reply(c, status, body)
+      None => panic("runtime client calls: no GET /v1/push/key held")
+    }
+    rcc_must(emitted("{\"id\":" + id.to_string() + ",\"error\":{\"code\":\"push_unavailable\"") == 1, "unavailable: " + emitted_text())
+  }
+  rcc_must(emitted(" cloud ") == 4, "its words, the product named: " + emitted(" cloud ").to_string())
+  // not reached: the host's failure
+  send(h, sess, "{\"id\":80,\"call\":\"push.key\"}")
+  match rcc_take(h, "GET", IT_ORIGIN + "/v1/push/key") {
+    Some(c) => h.sh.refuse(c.id, "network unreachable")
+    None => panic("runtime client calls: no GET /v1/push/key held")
+  }
+  let _ = h.rt.run_ready()
+  rcc_must(emitted("{\"id\":80,\"error\"") == 1 && emitted("{\"id\":80,\"error\":{\"code\":\"push_unavailable\"") == 0, "the host's failure: " + emitted_text())
+}

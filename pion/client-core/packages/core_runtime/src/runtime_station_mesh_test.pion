@@ -1,0 +1,200 @@
+// The stations' one mesh in a whole `RuntimeSession` (`runtime_integration_test.pion`'s stood-in shell,
+// `mesh_attach.pion`): three listed stations bound on one endpoint with `lookup` and `/v1/me`'s relay entries,
+// retuned as `/v1/me` names fewer or other relays, a station let go of leaving it up, one wake and one relay token
+// for all, and `station.measure` reaching a station's mesh. Every check panics, so it holds in debug and release builds
+// alike.
+
+import "base_codec"
+import "effect"
+import "sync"
+
+fn rsm_must(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("runtime station mesh: " + msg)
+  }
+}
+
+/// `/v1/me` of `u-a` in `ws` naming `relays`, `entries` and where each entry leads.
+fn rsm_me(ws : Array[String], relays : Array[String], entries : Array[String], targets : Array[(String, String)]) -> String {
+  let items : Array[String] = []
+  for i in 0..<ws.length() {
+    items.push("{\"id\":\"" + ws[i] + "\",\"name\":\"W" + i.to_string() + "\",\"role\":\"owner\",\"created_at\":1700000000,\"stations\":3,\"members\":1}")
+  }
+  let quoted = fn(xs : Array[String]) -> String {
+    let out : Array[String] = []
+    for x in xs {
+      out.push("\"" + x + "\"")
+    }
+    "[" + out.join(",") + "]"
+  }
+  let ts : Array[String] = []
+  for i in 0..<targets.length() {
+    let (e, r) = targets[i]
+    ts.push("\"" + e + "\":\"" + r + "\"")
+  }
+  "{\"user\":{\"sub\":\"u-a\",\"email\":\"alice@example.com\",\"name\":\"Alice\"},\"workspaces\":[" + items.join(",") +
+  "],\"relay_urls\":" + quoted(relays) + ",\"relay_entries\":" + quoted(entries) + ",\"relay_entry_targets\":{" + ts.join(",") + "}}"
+}
+
+fn rsm_answer_me(h : Harness, body : String) -> Unit {
+  match h.take_fetch(IT_ORIGIN + "/v1/me") {
+    Some(c) => h.reply(c, 200, body)
+    None => panic("runtime station mesh: no GET /v1/me held")
+  }
+}
+
+/// The stations' endpoint's binds (the pairing endpoint's take `alpns`).
+fn rsm_station_binds(h : Harness) -> Array[String] {
+  let out : Array[String] = []
+  for c in h.held {
+    if c.op == "iroh.bind" {
+      let s = base_codec::json_stringify(c.args)
+      if !s.contains("alpns") {
+        out.push(s)
+      }
+    }
+  }
+  out
+}
+
+fn rsm_ops(h : Harness, op : String) -> Int {
+  let mut n = 0
+  for c in h.held {
+    if c.op == op {
+      n += 1
+    }
+  }
+  n
+}
+
+/// Three stations of `IT_WS1` linked, `/v1/me` naming two relays and an entry into the second.
+fn rsm_three(h : Harness, sess : RuntimeSession) -> Unit {
+  read_me(h, sess)
+  rsm_answer_me(h, rsm_me([IT_WS1], ["https://r1.example", "https://r2.example"], ["https://e1.example:8443"], [("https://e1.example:8443", "https://r2.example")]))
+  answer_workspace(h, IT_WS1, [IT_ST1, IT_ST2, IT_ST3])
+  rsm_must(linked(sess, IT_WS1, IT_ST1) && linked(sess, IT_WS1, IT_ST2) && linked(sess, IT_WS1, IT_ST3), "three linked")
+  pr_answer_store_and_binds(h)
+}
+
+test "runtime station mesh: three stations share one endpoint bound with lookup and /v1/me's relay entries" {
+  let h = Harness::new()
+  let sess = signed_in_session(h)
+  rsm_three(h, sess)
+  let binds = rsm_station_binds(h)
+  rsm_must(binds.length() == 1, "one endpoint for three stations: " + binds.length().to_string())
+  rsm_must(binds[0].contains("\"lookup\":true"), "looked up: " + binds[0])
+  rsm_must(binds[0].contains("\"relayUrls\":[\"https://r1.example\",\"https://r2.example\"]"), "on /v1/me's relays: " + binds[0])
+  rsm_must(binds[0].contains("\"relayEntries\":[{\"entry\":\"https://e1.example:8443\",\"relay\":\"https://r2.example\"}]"), "its entries: " + binds[0])
+  match sess.station_mesh {
+    Some(sm) => rsm_must(sm.made() == 1 && sm.now().is_some(), "made once")
+    None => panic("runtime station mesh: none held")
+  }
+  // each station dialled on it, each its own link (by its workspace and endpoint)
+  rsm_must(rsm_ops(h, "iroh.connect") == 3, "three dials: " + rsm_ops(h, "iroh.connect").to_string())
+  for st in [IT_ST1, IT_ST2, IT_ST3] {
+    match sess.mesh_transports.get(IT_WS1 + "/" + st) {
+      Some(ctrl) => rsm_must(ctrl.shares_mesh(), "on the shared mesh")
+      None => panic("runtime station mesh: a transport missing")
+    }
+  }
+}
+
+test "runtime station mesh: /v1/me's relays and entries retune the one mesh, fewer or others; no station dialled again" {
+  let h = Harness::new()
+  let sess = signed_in_session(h)
+  rsm_three(h, sess)
+  let sm = match sess.station_mesh {
+    Some(sm) => sm
+    None => panic("runtime station mesh: none held")
+  }
+  let dialled = sess.autodialed.get(IT_WS1 + "/" + IT_ST1).unwrap_or("")
+  let ctrl1 = sess.mesh_transports.get(IT_WS1 + "/" + IT_ST1)
+  // the entries alone moved: set on the endpoint, not bound again
+  read_me(h, sess)
+  rsm_answer_me(h, rsm_me([IT_WS1], ["https://r1.example", "https://r2.example"], [], []))
+  answer_workspace(h, IT_WS1, [IT_ST1, IT_ST2, IT_ST3])
+  let _ = h.rt.run_ready()
+  rsm_must(sm.entries().length() == 0 && rsm_ops(h, "iroh.setRelayEntries") == 1, "entries set: " + rsm_ops(h, "iroh.setRelayEntries").to_string())
+  rsm_must(rsm_station_binds(h).length() == 1, "not bound again")
+  // fewer relays: bound anew on them alone
+  read_me(h, sess)
+  rsm_answer_me(h, rsm_me([IT_WS1], ["https://r2.example"], [], []))
+  answer_workspace(h, IT_WS1, [IT_ST1, IT_ST2, IT_ST3])
+  pr_answer_store_and_binds(h)
+  rsm_must(sm.relays() == ["https://r2.example"], "the relays as told now")
+  let binds = rsm_station_binds(h)
+  rsm_must(binds.length() == 2 && binds[1].contains("\"relayUrls\":[\"https://r2.example\"]"), "bound anew on fewer: " + binds.length().to_string())
+  // another in its place
+  read_me(h, sess)
+  rsm_answer_me(h, rsm_me([IT_WS1], ["https://r3.example"], [], []))
+  answer_workspace(h, IT_WS1, [IT_ST1, IT_ST2, IT_ST3])
+  pr_answer_store_and_binds(h)
+  let third = rsm_station_binds(h)
+  rsm_must(third.length() == 3 && third[2].contains("https://r3.example") && !third[2].contains("r2.example"), "replaced, not added to")
+  // the stations kept as they were: retuned beneath them, never let go and dialled again
+  let same = match (ctrl1, sess.mesh_transports.get(IT_WS1 + "/" + IT_ST1)) {
+    (Some(a), Some(b)) => physical_equal(a, b)
+    _ => false
+  }
+  rsm_must(same && sess.autodialed.get(IT_WS1 + "/" + IT_ST1).unwrap_or("") != dialled, "the same transport, noted with the relays now")
+  rsm_must(sm.made() == 1, "the same mesh")
+}
+
+test "runtime station mesh: a station let go of leaves the one mesh up; a wake and a relay token told once for three" {
+  let h = Harness::new()
+  let sess = signed_in_session(h)
+  rsm_three(h, sess)
+  let sm = match sess.station_mesh {
+    Some(sm) => sm
+    None => panic("runtime station mesh: none held")
+  }
+  // a wake that suspects the links: the mesh told once, each station's stream told
+  let told = rsm_ops(h, "iroh.networkChange")
+  send(h, sess, "{\"id\":40,\"call\":\"client.wake\",\"params\":{\"away\":60000}}")
+  rsm_must(rsm_ops(h, "iroh.networkChange") == told + 1 && sm.wakes() == 1, "one Mesh::wake for three stations: " + (rsm_ops(h, "iroh.networkChange") - told).to_string())
+  // the relay token each station's credential brings: one insertRelay a relay, once
+  let dev = match sm.now() {
+    Some(m) => m.device_id()
+    None => panic("runtime station mesh: not up")
+  }
+  let mc = sync::MemberCredential::{ credential: "cred", issued_at: 0L, expires_at: 4102444800L, relay_url: "", relay_token: "tok-1", relay_token_expires_at: 4102444800L }
+  // (each as a credential's answer gives it, in a task)
+  for _ in 0..<3 {
+    let _ = h.rt.fork_quiet(fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
+      give_relay_token(sess, dev, mc)
+      fk(effect::Exit::Succeeded(()))
+    })
+    let _ = h.rt.run_ready()
+  }
+  // (once a relay for the stations' one endpoint, and once for the pairing endpoint of the same key: never once a
+  // station)
+  rsm_must(sess.pair_mesh.mesh.is_some(), "the pairing endpoint up beside it")
+  rsm_must(rsm_ops(h, "iroh.insertRelay") == 4, "one round of insertRelay on two relays, two endpoints: " + rsm_ops(h, "iroh.insertRelay").to_string())
+  // one station let go of: its link alone, the endpoint kept
+  let closes = rsm_ops(h, "iroh.close")
+  send(h, sess, "{\"id\":41,\"call\":\"station.disconnect\",\"params\":{\"station\":\"" + IT_WS1 + "/" + IT_ST1 + "\"}}")
+  let _ = h.rt.run_ready()
+  rsm_must(emitted("\"id\":41,\"ok\"") == 1, "disconnected")
+  rsm_must(sess.mesh_transports.get(IT_WS1 + "/" + IT_ST1).is_none(), "its transport gone")
+  rsm_must(rsm_ops(h, "iroh.close") == closes && !sm.is_closed() && sm.now().is_some(), "the endpoint kept for the others")
+  // the session stopping closes it
+  clear_runtime_ephemeral_caches(sess)
+  let _ = h.rt.run_ready()
+  rsm_must(sm.is_closed() && sess.station_mesh.is_none(), "closed with the session's caches")
+}
+
+test "runtime station mesh: station.measure reaches the station's mesh through the RuntimeSession" {
+  let h = Harness::new()
+  let sess = signed_in_session(h)
+  rsm_three(h, sess)
+  pion_rt_test_emitted_clear()
+  // no link up yet: measured on its mesh, which says so (`mesh`), never `unsupported` (one way only)
+  send(h, sess, "{\"id\":50,\"call\":\"station.measure\",\"params\":{\"station\":\"" + IT_WS1 + "/" + IT_ST2 + "\"}}")
+  let _ = h.rt.run_ready()
+  rsm_must(emitted("\"id\":50,\"error\":{\"code\":\"mesh\"") == 1, "asked of its mesh: " + emitted_text())
+  rsm_must(emitted("\"code\":\"unsupported\"") == 0, "not one way only")
+  // a station not on the mesh at all: one way only
+  sess.core.attach_station_transport(IT_WS2 + "/" + IT_ST3, offline_transport(), workspace=IT_WS2)
+  send(h, sess, "{\"id\":51,\"call\":\"station.measure\",\"params\":{\"station\":\"" + IT_WS2 + "/" + IT_ST3 + "\"}}")
+  rsm_must(emitted("\"id\":51,\"error\":{\"code\":\"unsupported\"") == 1 || emitted("\"id\":51,\"error\"") == 1, "no mesh, no measurer: " + emitted_text())
+}

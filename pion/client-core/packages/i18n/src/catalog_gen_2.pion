@@ -3,6 +3,7 @@
 
 pub fn catalog_entries_2(key : String) -> Option[LangEntries] {
   match key {
+    "core-views.screen.agent" => Some(LangEntries::{ zh: CatalogEntry::Plain("Agent「{title}」"), zh_tw: CatalogEntry::Plain("Agent「{title}」"), en: CatalogEntry::Plain("Agent “{title}”"), ja: CatalogEntry::Plain("Agent「{title}」"), ko: CatalogEntry::Plain("Agent “{title}”") })
     "core-views.screen.alsoDriving" => Some(LangEntries::{ zh: CatalogEntry::Plain("{names} 也在控制"), zh_tw: CatalogEntry::Plain("{names} 也在控制"), en: CatalogEntry::Plain("{names} also controlling"), ja: CatalogEntry::Plain("{names} も操作中"), ko: CatalogEntry::Plain("{names}도 제어 중") })
     "core-views.screen.alsoOn" => Some(LangEntries::{ zh: CatalogEntry::Plain("{names} 也在查看"), zh_tw: CatalogEntry::Plain("{names} 也在查看"), en: CatalogEntry::Plain("{names} also viewing"), ja: CatalogEntry::Plain("{names} も閲覧中"), ko: CatalogEntry::Plain("{names}도 보는 중") })
     "core-views.screen.and" => Some(LangEntries::{ zh: CatalogEntry::Plain("、"), zh_tw: CatalogEntry::Plain("、"), en: CatalogEntry::Plain(", "), ja: CatalogEntry::Plain("、"), ko: CatalogEntry::Plain(", ") })
@@ -1402,7 +1403,6 @@ pub fn catalog_entries_2(key : String) -> Option[LangEntries] {
     "web-main.keymap.chat.said.next" => Some(LangEntries::{ zh: CatalogEntry::Plain("下一条发言"), zh_tw: CatalogEntry::Plain("下一則發言"), en: CatalogEntry::Plain("Next message from a person"), ja: CatalogEntry::Plain("次の発言"), ko: CatalogEntry::Plain("다음 사용자 메시지") })
     "web-main.keymap.chat.said.prev" => Some(LangEntries::{ zh: CatalogEntry::Plain("上一条发言"), zh_tw: CatalogEntry::Plain("上一則發言"), en: CatalogEntry::Plain("Previous message from a person"), ja: CatalogEntry::Plain("前の発言"), ko: CatalogEntry::Plain("이전 사용자 메시지") })
     "web-main.keymap.chat.screen" => Some(LangEntries::{ zh: CatalogEntry::Plain("Station 屏幕"), zh_tw: CatalogEntry::Plain("Station 螢幕"), en: CatalogEntry::Plain("Station screen"), ja: CatalogEntry::Plain("Station 画面"), ko: CatalogEntry::Plain("Station 화면") })
-    "web-main.keymap.chat.stop" => Some(LangEntries::{ zh: CatalogEntry::Plain("停止当前任务"), zh_tw: CatalogEntry::Plain("停止目前任務"), en: CatalogEntry::Plain("Stop current turn"), ja: CatalogEntry::Plain("現在の処理を停止"), ko: CatalogEntry::Plain("현재 작업 중지") })
     _ => catalog_entries_3(key)
   }
 }
