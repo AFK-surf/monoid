@@ -6,6 +6,7 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle | Android idle PSS |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [ebc8dc2fb](https://github.com/AFK-surf/monoid/commit/ebc8dc2fb62b65e6ae8c06840dbf572e98a42b62) fix(pion-ui): bump AFK-surf/invar pin to 0c2802fee | 0 | 0 | 0 | 32.1 |  | 30.91 | 59.37 | 124.99 | 133.48 |
 | [10179fb26](https://github.com/AFK-surf/monoid/commit/10179fb2632ffb5cd12f36e7aac97b2969a7091c) ci(ios): gate pure-Pion TestFlight on pion-ui and  | 0 | 0 | 0 | 32.1 |  | 30.91 | 59.37 | 125.08 | 151.82 |
 | [8642d92a1](https://github.com/AFK-surf/monoid/commit/8642d92a1a2247166304d4ede31792ffb3a8c3f6) feat(pion/client-core): answer every device and ri | 0 | 0 | 0 | 32.1 |  | 30.91 | 59.37 | 125.08 | 151.82 |
 | [f76cc3ed7](https://github.com/AFK-surf/monoid/commit/f76cc3ed7f9c65321b85d57be777a3cfddb9205f) fix(mbui): fix touch multi-line selection bubble,  | 0 | 0 | 0 | 32.1 |  | 30.91 | 59.37 | 125.08 | 151.82 |
@@ -45,12 +46,12 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [ce47ea68a](https://github.com/AFK-surf/monoid/commit/ce47ea68a7cc5891d834bf67d3e6f9b93237efda) perf(core): use O(1) UTF-8 byte length in weights( | 0 | 0 | 0 | 31.99 |  | 30.79 | 59.07 | 125.98 | 137.76 |
 | [b169d83aa](https://github.com/AFK-surf/monoid/commit/b169d83aacc6aabae6dac19d4a9b26b8085bf46e) fix(pion/station-host): match macOS behavior for s | 0 | 0 | 0 | 31.99 |  | 30.79 | 59.07 | 133.47 | 137.76 |
 | [0d16105ee](https://github.com/AFK-surf/monoid/commit/0d16105eeff28295dcfd5f693766aa36aac38ad4) feat(pion-core): key vaults anew without a removed | 0 | 0 | 0 | 31.99 |  | 30.79 | 59.07 | 125.76 | 125.98 |
-| [15355fa45](https://github.com/AFK-surf/monoid/commit/15355fa45db9ef7fac8742d4ccf85544c8e2bcec) test(station): move the clock in agy stall tests o | 0 | 0 | 0 | 31.99 |  | 30.79 | 59.07 | 125.76 | 125.98 |
 
 ## Minimal framework baseline (`libs/ui` `demo`)
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [ebc8dc2fb](https://github.com/AFK-surf/monoid/commit/ebc8dc2fb62b65e6ae8c06840dbf572e98a42b62) fix(pion-ui): bump AFK-surf/invar pin to 0c2802fee | 0.63 | 0.82 | 3.18 | 4.18 | 7.79 | 2.36 | 6.58 | 58.12 |
 | [10179fb26](https://github.com/AFK-surf/monoid/commit/10179fb2632ffb5cd12f36e7aac97b2969a7091c) ci(ios): gate pure-Pion TestFlight on pion-ui and  | 0.63 | 0.82 | 3.18 | 4.18 | 7.79 | 2.36 | 6.58 | 57.93 |
 | [8642d92a1](https://github.com/AFK-surf/monoid/commit/8642d92a1a2247166304d4ede31792ffb3a8c3f6) feat(pion/client-core): answer every device and ri | 0.63 | 0.82 | 3.18 | 4.18 | 7.79 | 2.36 | 6.58 | 58.07 |
 | [f76cc3ed7](https://github.com/AFK-surf/monoid/commit/f76cc3ed7f9c65321b85d57be777a3cfddb9205f) fix(mbui): fix touch multi-line selection bubble,  | 0.63 | 0.82 | 3.18 | 4.18 | 7.79 | 2.36 | 6.58 | 57.95 |
@@ -90,4 +91,3 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [ce47ea68a](https://github.com/AFK-surf/monoid/commit/ce47ea68a7cc5891d834bf67d3e6f9b93237efda) perf(core): use O(1) UTF-8 byte length in weights( | 0.63 | 0.82 | 3.17 | 4.17 | 7.78 | 2.35 | 6.56 | 59.07 |
 | [b169d83aa](https://github.com/AFK-surf/monoid/commit/b169d83aacc6aabae6dac19d4a9b26b8085bf46e) fix(pion/station-host): match macOS behavior for s | 0.63 | 0.82 | 3.17 | 4.17 | 7.78 | 2.35 | 6.56 | 58.9 |
 | [0d16105ee](https://github.com/AFK-surf/monoid/commit/0d16105eeff28295dcfd5f693766aa36aac38ad4) feat(pion-core): key vaults anew without a removed | 0.63 | 0.82 | 3.17 | 4.17 | 7.78 | 2.35 | 6.56 | 58.98 |
-| [15355fa45](https://github.com/AFK-surf/monoid/commit/15355fa45db9ef7fac8742d4ccf85544c8e2bcec) test(station): move the clock in agy stall tests o | 0.63 | 0.82 | 3.17 | 4.17 | 7.78 | 2.35 | 6.56 | 59.1 |
