@@ -158,9 +158,17 @@ echo "Successfully logged in"
 /// its data.sqlite3) once `approval` is written. Signed in already (a data.sqlite3 there), it says so and fails, as
 /// the real one. `takes`: the way it says it took and links to whatever was chosen; `menu: false`: it asks nothing and
 /// goes to AWS Builder ID, as with no terminal.
-export const fakeKiro = (approval: string, o: { takes?: string; menu?: boolean } = {}) => `#!/usr/bin/env node
+export const fakeKiro = (approval: string, o: { takes?: string; menu?: boolean; email?: string } = {}) => `#!/usr/bin/env node
 const fs = require("node:fs"), path = require("node:path");
 const db = path.join(process.env.KIRO_DATA_DIR, "data.sqlite3");
+if (process.argv[2] === "whoami") {
+  const email = ${JSON.stringify(o.email ?? null)};
+  if (!fs.existsSync(db) || email === null) { console.log(JSON.stringify({ account: null })); process.exit(0); }
+  const took = fs.readFileSync(db, "utf8");
+  const accountType = took.includes("Google") ? "SocialGoogle" : took.includes("GitHub") ? "SocialGitHub" : "BuilderId";
+  console.log(JSON.stringify({ accountType, email }));
+  process.exit(0);
+}
 if (fs.existsSync(db)) { console.error("error: Already logged in, please logout with kiro-cli logout first"); process.exit(1); }
 const WAYS = ["Builder ID", "Google", "GitHub", "Your Organization"];
 let at = 0, keys = "";

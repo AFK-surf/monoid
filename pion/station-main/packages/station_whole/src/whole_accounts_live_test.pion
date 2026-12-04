@@ -1218,6 +1218,38 @@ test "wave17e4c: borrowed profile 409, role gates 403, overview cache role parti
     panic("subscription profile must include loginCommand: " + ov_built)
   }
 
+  // Kiro account.json email resolution and untouched default placeholder name upgrade (custom names stay intact).
+  let kiro_fs = MemFs::new()
+  let _ = kiro_fs.put_text(
+    "/cfg/config.json",
+    "{\"profiles\":[{\"id\":\"kiro-sub\",\"name\":\"Kiro 账号\",\"runtime\":\"kiro\",\"access\":{\"kind\":\"subscription\"},\"home\":\"homes/kiro-sub\"},{\"id\":\"kiro-custom\",\"name\":\"Work Kiro\",\"runtime\":\"kiro\",\"access\":{\"kind\":\"subscription\"},\"home\":\"homes/kiro-custom\"}]}",
+    384,
+  )
+  let _ = kiro_fs.put_text("/cfg/homes/kiro-sub/kiro/account.json", "{\"email\":\"alice@example.com\",\"method\":\"google\"}\n", 384)
+  let _ = kiro_fs.put_text("/cfg/homes/kiro-custom/kiro/account.json", "{\"email\":\"bob@example.com\",\"method\":\"github\"}\n", 384)
+  let kiro_cfg = match station_ops::ConfigFile::open(kiro_fs.ops(), "/cfg", sep="/") {
+    Ok(c) => c
+    Err(e) => panic("ConfigFile::open failed: " + station_ops::config_err_msg(e))
+  }
+  let ov_kiro = base_codec::json_stringify(
+    build_overview_with_counts("st-1", "ws-1", [], Some(kiro_cfg), [], 0, 0, 0, owner, station_api::Lang::En),
+  )
+  if !ov_kiro.contains("\"id\":\"kiro-sub\",\"name\":\"alice@example.com\"") || !ov_kiro.contains("\"email\":\"alice@example.com\"") {
+    panic("expected Kiro placeholder profile to display email in overview: " + ov_kiro)
+  }
+  if !ov_kiro.contains("\"id\":\"kiro-custom\",\"name\":\"Work Kiro\"") || !ov_kiro.contains("\"email\":\"bob@example.com\"") {
+    panic("expected custom Kiro profile name to be preserved alongside email: " + ov_kiro)
+  }
+  if kiro_whoami("{\"accountType\":\"SocialGoogle\",\"email\":\"a@b.co\"}") != (true, Some("a@b.co"), Some("google")) {
+    panic("kiro_whoami failed to parse SocialGoogle email")
+  }
+  if kiro_merge_account_json("{\"method\":\"google\"}\n", Some("a@b.co"), None) != Some("{\"email\":\"a@b.co\",\"method\":\"google\"}\n") {
+    panic("kiro_merge_account_json must preserve existing method when adding email")
+  }
+  if !is_default_subscription_name("kiro", "Kiro account") || is_default_subscription_name("kiro", "Work Kiro") {
+    panic("is_default_subscription_name mismatch")
+  }
+
 }
 
 test "sample_host_json_from_parts emits full Host schema with cache and cpuBusy delta" {
