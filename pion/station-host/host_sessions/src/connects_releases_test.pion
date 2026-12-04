@@ -11,6 +11,8 @@ import "station_jobs"
 import "station_store"
 import "station_sys"
 
+extern "C" fn system(cmd : Ptr) -> Int
+
 test "P1-5: release feed requires valid Ed25519 signature and extracts only verified inner payload" {
   let seed = Bytes::new(32)
   for i in 0..<32 { seed[i] = (i + 7) as Byte }
@@ -450,17 +452,56 @@ test "P1-1/P1-2/P1-3: rig downgrade kills real warm/left runner without leave, r
   let _ = unlink(nopid_path.as_cstr())
   let _ = unlink(zeropid_path.as_cstr())
   let _ = unlink(fracpid_path.as_cstr())
-  // External short socket path (used when <dir>/<id>.sock exceeds SUN_LEN) is unlinked on dead-runner cleanup.
-  let ext_sock = runners_dir + "/../sf-short-ext.sock"
-  let _ = station_sys::write_file_atomic(ext_sock, "x".to_bytes())
-  let dead_ext_id = "claude-dead-ext"
-  let _ = station_sys::write_file_atomic(
-    runners_dir + "/" + dead_ext_id + ".json",
-    ("{\"runner\":99999999,\"startedAt\":1,\"socket\":\"" + ext_sock + "\"}").to_bytes(),
-  )
-  debug_assert(end_left_runner_hard(runners_dir, dead_ext_id).is_ok(), "dead runner with external short socket cleans up")
-  debug_assert(station_sys::read_file_strict(ext_sock).is_err(), "external short socket must be unlinked")
-  debug_assert(station_sys::read_file_strict(runners_dir + "/" + dead_ext_id + ".json").is_err(), "dead runner json must be unlinked")
+  // Adversarial short-socket cleanup assertions:
+  // 1) Real S_IFSOCK bound at legitimate derived short path IS removed;
+  // 2) Out-of-dir regular file named in info.socket MUST be preserved;
+  // 3) Real S_IFSOCK of another data dir in /tmp/sf-r-<euid> named in info.socket MUST be preserved.
+  let long_data = runners_dir + "/a_very_long_data_dir_segment_exceeding_macos_sun_len_104_bytes_0123456789"
+  let other_data = runners_dir + "/b_other_long_data_dir_segment_exceeding_macos_sun_len_104_bytes_9876543210"
+  let long_rdir = long_data + "/run/runners"
+  let other_rdir = other_data + "/run/runners"
+  let _ = station_sys::mkdir_p(long_rdir)
+  let _ = station_sys::mkdir_p(other_rdir)
+  let euid = station_sys::geteuid()
+  let long_canon = station_sys::realpath(long_rdir).unwrap_or(long_rdir)
+  let other_canon = station_sys::realpath(other_rdir).unwrap_or(other_rdir)
+  let dead_ext_id = "claude-dead-ext-0123456789abcdef0123456789"
+  let spoof_file_id = "claude-spoof-file-0123456789abcdef01234567"
+  let spoof_other_id = "claude-spoof-other-0123456789abcdef0123456"
+  let (sdir_own, own_sock) = match station_drivers::derive_short_runner_socket(long_rdir, long_canon, dead_ext_id, euid, "/") {
+    Some(p) => p
+    None => { debug_assert(false, "expected derived short socket for long_rdir"); ("", "") }
+  }
+  let (_, other_sock) = match station_drivers::derive_short_runner_socket(other_rdir, other_canon, "claude-other-0123456789abcdef0123456789ab", euid, "/") {
+    Some(p) => p
+    None => { debug_assert(false, "expected derived short socket for other_rdir"); ("", "") }
+  }
+  let _ = station_sys::mkdir_mode(sdir_own, 448)
+  let _ = chmod(sdir_own.as_cstr(), 448)
+  let _ = unlink(own_sock.as_cstr())
+  let _ = unlink(other_sock.as_cstr())
+  let bind_sock = fn(path : String) -> Unit {
+    let cmd = "python3 -c \"import socket,sys; s=socket.socket(socket.AF_UNIX); s.bind(sys.argv[1]); s.close()\" '" + path + "'"
+    let rc = system(cmd.as_cstr())
+    let _ = cmd.length()
+    debug_assert(rc == 0, "bind test unix socket: " + path)
+  }
+  bind_sock(own_sock)
+  bind_sock(other_sock)
+  let outside_reg = runners_dir + "/do-not-delete-regular.txt"
+  let _ = station_sys::write_file_atomic(outside_reg, "keep".to_bytes())
+  let _ = station_sys::write_file_atomic(long_rdir + "/" + dead_ext_id + ".json", ("{\"runner\":99999999,\"startedAt\":1,\"socket\":\"" + own_sock + "\"}").to_bytes())
+  let _ = station_sys::write_file_atomic(long_rdir + "/" + spoof_file_id + ".json", ("{\"runner\":99999999,\"startedAt\":1,\"socket\":\"" + outside_reg + "\"}").to_bytes())
+  let _ = station_sys::write_file_atomic(long_rdir + "/" + spoof_other_id + ".json", ("{\"runner\":99999999,\"startedAt\":1,\"socket\":\"" + other_sock + "\"}").to_bytes())
+  debug_assert(end_left_runner_hard(long_rdir, dead_ext_id).is_ok(), "1. dead runner with derived S_IFSOCK cleans up")
+  debug_assert(station_sys::lstat_raw(own_sock).is_none(), "1. legitimate derived S_IFSOCK must be unlinked")
+  debug_assert(station_sys::read_file_strict(long_rdir + "/" + dead_ext_id + ".json").is_err(), "1. dead runner json must be unlinked")
+  debug_assert(end_left_runner_hard(long_rdir, spoof_file_id).is_ok(), "2. dead runner with spoofed regular file cleans up its own json")
+  debug_assert(station_sys::read_file_strict(outside_reg).is_ok(), "2. outside regular file referenced in info.socket MUST be preserved")
+  debug_assert(end_left_runner_hard(long_rdir, spoof_other_id).is_ok(), "3. dead runner with spoofed other-data-dir socket cleans up its own json")
+  debug_assert(station_sys::lstat_raw(other_sock).is_some(), "3. other data dir's real S_IFSOCK MUST be preserved")
+  let _ = unlink(other_sock.as_cstr())
+  let _ = unlink(outside_reg.as_cstr())
   // Once the external runner actually exits, tracking entry is cleaned on retry (still blocked by unexited warm_joined -> P1-5).
   let _ = station_sys::proc_kill(rpid, station_sys::SIG_KILL, true)
   let _ = waitpid(rpid, ptr_null(), 0)

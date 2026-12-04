@@ -1,5 +1,6 @@
 #include <errno.h>
 #include <fcntl.h>
+#include <signal.h>
 #include <sys/socket.h>
 #include <unistd.h>
 
@@ -51,4 +52,18 @@ int host_keep_from_children(int fd) {
     int flags = fcntl(fd, F_GETFD);
     if (flags < 0) return -1;
     return fcntl(fd, F_SETFD, flags | FD_CLOEXEC);
+}
+
+// Returns 1 ONLY on macOS when process group `pgid` has no remaining members
+// (`kill(-pgid, 0) == -1 && errno == ESRCH`). Returns 0 on non-macOS platforms
+// or whenever any member remains / signaling fails with a non-ESRCH error.
+int host_macos_pgrp_is_empty(int pgid) {
+#ifdef __APPLE__
+    if (pgid <= 0) return 0;
+    if (kill(-pgid, 0) != 0 && errno == ESRCH) return 1;
+    return 0;
+#else
+    (void)pgid;
+    return 0;
+#endif
 }

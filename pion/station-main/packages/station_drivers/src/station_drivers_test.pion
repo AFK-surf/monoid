@@ -1429,14 +1429,17 @@ test "wave17b3: runner json sentinel removed last (#8954)" {
   expect(order[2].0 == "agy-chat1.sock" && order[2].1, "3rd: .sock (socket)")
   expect(order[3].0 == "agy-chat1.json" && !order[3].1, "4th (LAST): .json sentinel")
 
-  let ext = RunnerPaths::for_id_with_socket("/data/station", "claude-long", "/", "/tmp/sf-r-501/0123456789abcdef01234567.sock")
-  let ext_paths : Array[(String, Bool)] = []
-  ext.remove_with(fn(p : String, is_sock : Bool) -> Unit {
-    ext_paths.push((p, is_sock))
-  })
-  expect(ext_paths.length() == 4, "must remove 4 files for external socket")
-  expect(ext_paths[2].0 == "/tmp/sf-r-501/0123456789abcdef01234567.sock" && ext_paths[2].1, "3rd: external short .sock")
-  expect(ext_paths[3].0 == "/data/station/run/runners/claude-long.json" && !ext_paths[3].1, "4th (LAST): .json sentinel")
+  expect(derive_short_runner_socket("/tmp/short", "/tmp/short", "claude-1", 501, "/").is_none(), "short direct socket returns None")
+  expect(derive_short_runner_socket("C:\\very_long_dir_012345678901234567890123456789012345678901234567890123456789", "C:\\x", "claude-1", 501, "\\").is_none(), "windows returns None")
+  let long_dir = "/tmp/a_very_long_data_dir_segment_exceeding_macos_sun_len_104_bytes_0123456789/run/runners"
+  let long_id = "claude-chat_c-0123456789abcdef0123456789abcdef"
+  match derive_short_runner_socket(long_dir, long_dir, long_id, 501, "/") {
+    Some((sdir, spath)) => {
+      expect(sdir == "/tmp/sf-r-501", "short dir uses euid")
+      expect(spath.starts_with("/tmp/sf-r-501/") && spath.ends_with(".sock") && spath.length() == 14 + 24 + 5, "derived short socket format")
+    }
+    None => panic("expected Some for >96 byte direct socket")
+  }
 }
 
 test "wave17b3: stuck process stop-grace and ACP silent-turn stall guard (#9057)" {

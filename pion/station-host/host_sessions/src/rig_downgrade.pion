@@ -115,6 +115,20 @@ fn wait_pid_exited(pid : Int, timeout_ms : Int64) -> Result[Unit, String] {
   Ok(())
 }
 
+// Unlinks only the deterministically derived out-of-dir short socket for `(runners, id)`
+// after verifying `/tmp/sf-r-<euid>` is a non-symlink `0700` dir owned by `euid` and the
+// target is a Unix socket (`S_IFSOCK`). Never trusts the `socket` field from `.json`.
+fn unlink_derived_short_socket(runners : String, id : String) -> Unit {
+  let euid = station_sys::geteuid()
+  let canonical = station_sys::realpath(runners).unwrap_or(runners)
+  match station_drivers::derive_short_runner_socket(runners, canonical, id, euid, "/") {
+    Some((short_dir, sock_path)) => {
+      let _ = station_sys::unlink_private_short_socket(short_dir, sock_path)
+    }
+    None => ()
+  }
+}
+
 // Gracefully stops a left-over runner via its runner socket (`signal(KILL, group=true)` then `done` + exit wait).
 // Fails closed (retaining tracking & metadata) on unreadable/corrupt metadata, unreachable socket with a live
 // runner, or inability to verify OS process start time. Cleans metadata only when confirmed dead or PID-reused.
@@ -123,6 +137,7 @@ fn end_left_runner_hard(runners : String, id : String) -> Result[Unit, String] {
   let raw = match station_sys::read_file_strict(info_path) {
     Ok(b) => b.to_string()
     Err(NotFound) => {
+      unlink_derived_short_socket(runners, id)
       let _ = unlink((runners + "/" + id + ".sock").as_cstr())
       forget_who(runners, id)
       return Ok(())
@@ -164,11 +179,8 @@ fn end_left_runner_hard(runners : String, id : String) -> Result[Unit, String] {
           wait_pid_exited(pid, 3000L)
         },
       )?
-      let direct_sock = runners + "/" + id + ".sock"
-      let _ = unlink(direct_sock.as_cstr())
-      if socket != "" && socket != direct_sock {
-        let _ = unlink(socket.as_cstr())
-      }
+      unlink_derived_short_socket(runners, id)
+      let _ = unlink((runners + "/" + id + ".sock").as_cstr())
       let _ = unlink(info_path.as_cstr())
       forget_who(runners, id)
       return Ok(())
@@ -178,11 +190,8 @@ fn end_left_runner_hard(runners : String, id : String) -> Result[Unit, String] {
   let _ = waitpid(pid, ptr_null(), 1)
   let alive = !station_sys::proc_kill_is_esrch(station_sys::proc_kill(pid, station_sys::SIG_PROBE, false))
   decide_unreachable_runner_cleanup(id, pid, alive, started_at, station_sys::proc_start_time_ms(pid))?
-  let direct_sock = runners + "/" + id + ".sock"
-  let _ = unlink(direct_sock.as_cstr())
-  if socket != "" && socket != direct_sock {
-    let _ = unlink(socket.as_cstr())
-  }
+  unlink_derived_short_socket(runners, id)
+  let _ = unlink((runners + "/" + id + ".sock").as_cstr())
   let _ = unlink(info_path.as_cstr())
   forget_who(runners, id)
   Ok(())

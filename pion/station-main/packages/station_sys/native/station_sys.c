@@ -8021,6 +8021,25 @@ int32_t sts_resolve_host_all_async(uint64_t event_id, const char *host) {
 #endif
 }
 
+int32_t sts_unlink_private_short_socket(const char *short_dir, const char *sock_path) {
+#ifdef _WIN32
+    (void)short_dir;
+    (void)sock_path;
+    return 0;
+#else
+    if (!short_dir || !sock_path || !short_dir[0] || !sock_path[0]) return 0;
+    struct stat dst;
+    if (lstat(short_dir, &dst) != 0) return 0;
+    if (!S_ISDIR(dst.st_mode)) return 0;
+    if (dst.st_uid != geteuid()) return 0;
+    if ((dst.st_mode & 0777) != 0700) return 0;
+    struct stat sst;
+    if (lstat(sock_path, &sst) != 0) return 0;
+    if (!S_ISSOCK(sst.st_mode)) return 0;
+    return unlink(sock_path) == 0 ? 1 : 0;
+#endif
+}
+
 const void *sts_sys_fs_hooks(void) {
     static void *hooks[3];
     hooks[0] = (void *)(uintptr_t)&sth_push_sys;
