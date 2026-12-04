@@ -6,6 +6,7 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle | Android idle PSS |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [49eaa5a7a](https://github.com/AFK-surf/monoid/commit/49eaa5a7a326a233dbfb3571584ecfd8cf7611ba) fix(station-host): serve member reads, status and  | 0 | 0 | 0 | 32.1 |  | 30.92 | 59.37 | 125.19 | 123.86 |
 | [989b587da](https://github.com/AFK-surf/monoid/commit/989b587da4cee07ced45bea62f456dcecf99d181) feat(pion/client-core): send the device's claim, t | 0 | 0 | 0 | 32.1 |  | 30.92 | 59.37 | 125.19 | 123.86 |
 | [b21d383a2](https://github.com/AFK-surf/monoid/commit/b21d383a24d07fd8103243959c2386d064b8dea8) feat(station-host): wire production CLI ports, hoo | 0 | 0 | 0 | 32.1 |  | 30.92 | 59.37 | 125.19 | 123.86 |
 | [430e2f3b8](https://github.com/AFK-surf/monoid/commit/430e2f3b85a96af49d46696e283945e27cb1daaa) feat: graduate projects and terminal from beta to  | 0 | 0 | 0 | 32.1 |  | 30.92 | 59.37 | 125.19 | 123.86 |
@@ -45,12 +46,12 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [c0e7b0f34](https://github.com/AFK-surf/monoid/commit/c0e7b0f3416ba1aad6cb530945783ff053964fb0) refactor(station): remove the station-wide turn qu | 0 | 0 | 0 | 32.08 |  | 30.89 | 59.33 | 125.96 | 125.95 |
 | [4dd37e585](https://github.com/AFK-surf/monoid/commit/4dd37e5856b1e912f51c9052753eb12fa7700ccd) feat(pion/client-core): carry the person's Git com | 0 | 0 | 0 | 32.08 |  | 30.89 | 59.33 | 122.39 | 117.96 |
 | [d0e7b7e17](https://github.com/AFK-surf/monoid/commit/d0e7b7e177415dc61fada7f46ec538d4ed3fb615) feat(station,mbui): give a Comma connect's Workers | 0 | 0 | 0 | 32.08 |  | 30.89 | 59.33 | 122.39 | 117.96 |
-| [5a6534115](https://github.com/AFK-surf/monoid/commit/5a653411543202a255a168afebb2122c99806167) feat(station): ask before station_move carries ove | 0 | 0 | 0 | 32.08 |  | 30.89 | 59.33 | 125.91 | 125.83 |
 
 ## Minimal framework baseline (`libs/ui` `demo`)
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [49eaa5a7a](https://github.com/AFK-surf/monoid/commit/49eaa5a7a326a233dbfb3571584ecfd8cf7611ba) fix(station-host): serve member reads, status and  | 0.63 | 0.82 | 3.18 | 4.18 | 7.79 | 2.36 | 6.58 | 58.12 |
 | [989b587da](https://github.com/AFK-surf/monoid/commit/989b587da4cee07ced45bea62f456dcecf99d181) feat(pion/client-core): send the device's claim, t | 0.63 | 0.82 | 3.18 | 4.18 | 7.79 | 2.36 | 6.58 | 57.79 |
 | [b21d383a2](https://github.com/AFK-surf/monoid/commit/b21d383a24d07fd8103243959c2386d064b8dea8) feat(station-host): wire production CLI ports, hoo | 0.63 | 0.82 | 3.18 | 4.18 | 7.79 | 2.36 | 6.58 | 58.08 |
 | [430e2f3b8](https://github.com/AFK-surf/monoid/commit/430e2f3b85a96af49d46696e283945e27cb1daaa) feat: graduate projects and terminal from beta to  | 0.63 | 0.82 | 3.18 | 4.18 | 7.79 | 2.36 | 6.58 | 57.79 |
@@ -90,4 +91,3 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [c0e7b0f34](https://github.com/AFK-surf/monoid/commit/c0e7b0f3416ba1aad6cb530945783ff053964fb0) refactor(station): remove the station-wide turn qu | 0.63 | 0.82 | 3.17 | 4.17 | 7.78 | 2.35 | 6.56 | 59.02 |
 | [4dd37e585](https://github.com/AFK-surf/monoid/commit/4dd37e5856b1e912f51c9052753eb12fa7700ccd) feat(pion/client-core): carry the person's Git com | 0.63 | 0.82 | 3.17 | 4.17 | 7.78 | 2.35 | 6.56 | 59.03 |
 | [d0e7b7e17](https://github.com/AFK-surf/monoid/commit/d0e7b7e177415dc61fada7f46ec538d4ed3fb615) feat(station,mbui): give a Comma connect's Workers | 0.63 | 0.82 | 3.17 | 4.17 | 7.78 | 2.35 | 6.56 | 59.72 |
-| [5a6534115](https://github.com/AFK-surf/monoid/commit/5a653411543202a255a168afebb2122c99806167) feat(station): ask before station_move carries ove | 0.63 | 0.82 | 3.17 | 4.17 | 7.78 | 2.35 | 6.56 | 58.98 |
