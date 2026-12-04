@@ -527,6 +527,34 @@ test "runtime: a workspace not in view waits OTHER_WORKSPACE_DELAY_MS, switched 
   runtime_integration_must(sess.autodialed.keys().length() == 2, "dialed once each")
 }
 
+test "runtime: a workspace confirmed of the cloud while its stations' confirmation waits is read with the others after /v1/me" {
+  let h = Harness::new()
+  let sess = signed_in_session(h)
+  read_me(h, sess)
+  answer_me(h, [IT_WS1, IT_WS2])
+  answer_workspace(h, IT_WS1, [IT_ST1])
+  answer_workspace(h, IT_WS2, [IT_ST2])
+  // IT_WS2's permissions confirmed again of the cloud (`workspace:` and `stations:`), its stations' still to come:
+  // no confirmation of the cloud reads it, so the reads after each /v1/me must.
+  let gen = sess.core.auth.workspace_auth_gen(IT_WS2).to_int64()
+  let _ = sess.core.membership.install_pending_auth_confirm(IT_WS2, gen, 0L, preconfirm_keys=["workspace:" + IT_WS2, "stations:" + IT_WS2])
+  runtime_integration_must(sess.core.membership.has_pending_auth_confirm(IT_WS2), "its stations' confirmation waits")
+  runtime_integration_must(!needs_workspace_cloud_confirm(sess, IT_WS2), "nothing of the cloud left to confirm")
+  send(h, sess, "{\"id\":9,\"call\":\"cloud.sync\",\"params\":{\"workspace\":\"" + IT_WS1 + "\"}}")
+  answer_me(h, [IT_WS1, IT_WS2])
+  runtime_integration_must(h.fetches_of(IT_ORIGIN + "/v1/workspaces/" + IT_WS1) == 1, "the workspace cloud.sync reads, read once")
+  runtime_integration_must(h.fetches_of(IT_ORIGIN + "/v1/workspaces/" + IT_WS2) == 1, "the other read once beside it")
+  answer_workspace(h, IT_WS1, [IT_ST1])
+  answer_workspace(h, IT_WS2, [IT_ST2, IT_ST3])
+  runtime_integration_must(emitted("\"id\":9,\"ok\"") == 1, "cloud.sync answered")
+  runtime_integration_must(h.fetches_of(IT_ORIGIN + "/v1/workspaces/" + IT_WS2) == 0, "and not again")
+  runtime_integration_must(h.workspaces.get(IT_WS2).is_some(), "its view committed")
+  match h.workspaces.get(IT_WS2) {
+    Some(v) => runtime_integration_must(v.contains(IT_ST3), "the station it added kept")
+    None => ()
+  }
+}
+
 test "runtime: a station of a workspace left while it waits is dialed by nothing" {
   let h = Harness::new()
   let sess = signed_in_session(h)

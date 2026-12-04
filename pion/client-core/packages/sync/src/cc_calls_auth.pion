@@ -1,6 +1,7 @@
 // Sign-in, vault approvals, presets and account switching calls.
 
 import "base_codec"
+import "i18n"
 import "protocol"
 import "sql"
 import "store"
@@ -45,8 +46,14 @@ fn ClientCore::call_auth_begin(self : ClientCore, req : protocol::CoreRequest, i
   // Each 32 bytes the host drew, as `accounts.ts` `#secret`: still.fail cloud takes no other `state` or verifier
   // (`cloud/src/auth.ts` `validSecret`).
   let draw = fn() -> Bytes { self.db.shell.random(32) }
-  let state_tok = views::login_secret(draw)
-  let verifier = views::login_secret(draw)
+  let (state_tok, verifier) = match (views::login_secret(draw), views::login_secret(draw)) {
+    (Some(st), Some(v)) => (st, v)
+    _ =>
+    return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{
+      code: "login_failed",
+      message: i18n::tr(self.lang, "core-logic.accounts.login.failed"),
+    }))
+  }
   let url = self.login_flow.begin_oauth(origin, state_tok, verifier, redirect_uri, return_to, device_name)
   // NEVER expose PKCE `verifier`!
   return Some(protocol::CoreEvent::Ok(id, base_codec::json_obj([

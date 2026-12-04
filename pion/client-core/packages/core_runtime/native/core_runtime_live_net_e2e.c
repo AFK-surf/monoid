@@ -1459,6 +1459,9 @@ int main(void) {
         send_json("{\"id\":6042,\"call\":\"draft.get\",\"params\":{\"key\":\"new:" WS1_ID "\"}}");
         char *m_bob_draft = wait_for_matching_msg(&g_host, "\"id\":6042,", NULL, 10);
         assert(strstr(m_bob_draft, "persisted-alice-draft") == NULL);
+        // Bob's own database is the one mounted, and readable at once (not after a restart).
+        send_json("{\"id\":6043,\"call\":\"settings.get\",\"params\":{\"key\":\"bob_marker\"}}");
+        wait_for_matching_msg(&g_host, "\"id\":6043,", "\"value\":\"bob-private-marker-phase9\"", 10);
 
         // Verify disk `accounts` ALREADY has ONLY `u-bob` (`u-live` synchronously CAS-removed)!
         af = fopen(accts_path, "r");

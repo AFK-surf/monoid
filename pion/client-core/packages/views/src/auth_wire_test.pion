@@ -8,7 +8,7 @@ fn aw_must(ok : Bool, what : String) -> Unit {
 
 test "auth wire: a login secret is 43 base64url characters, never one beginning with -" {
   let draws = [0]
-  let s = login_secret(fn() -> Bytes {
+  let s = match login_secret(fn() -> Bytes {
     draws[0] += 1
     let b = Bytes::new(32)
     // (the first draw begins with `-` in base64url: 0b111110 is index 62)
@@ -16,7 +16,10 @@ test "auth wire: a login secret is 43 base64url characters, never one beginning 
       b[0] = 248 as Byte
     }
     b
-  })
+  }) {
+    Some(x) => x
+    None => panic("auth_wire: no secret made")
+  }
   aw_must(draws[0] == 2, "a secret beginning with - is drawn again")
   aw_must(s == "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA", "the second draw's secret: " + s)
   aw_must(valid_login_secret(s), "validSecret takes it")
@@ -36,4 +39,21 @@ test "auth wire: google/start's parameters are each percent-encoded, in accounts
   aw_must(valid_login_secret(pkce_s256_challenge(verifier)), "the challenge is a secret cloud takes")
   aw_must(login_encode_component("a-b_c.d~e/f?g=h") == "a-b_c.d~e%2Ff%3Fg%3Dh", "unreserved kept, the rest encoded")
   aw_must(login_encode_component("名") == "%E5%90%8D", "UTF-8 bytes encoded")
+}
+
+test "auth wire: a host whose draws make no secret makes none, never asked forever" {
+  let draws = [0]
+  let short = login_secret(fn() -> Bytes {
+    draws[0] += 1
+    Bytes::new(16)
+  })
+  aw_must(short.is_none() && draws[0] == 1, "16 bytes are no secret's")
+  draws[0] = 0
+  let dashed = login_secret(fn() -> Bytes {
+    draws[0] += 1
+    let b = Bytes::new(32)
+    b[0] = 248 as Byte
+    b
+  })
+  aw_must(dashed.is_none() && draws[0] == LOGIN_SECRET_DRAWS, "given up after LOGIN_SECRET_DRAWS draws")
 }

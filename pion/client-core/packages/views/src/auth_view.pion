@@ -250,15 +250,26 @@ fn sanitize_return_to_av(return_to : String) -> String {
   }
 }
 
+/// How many draws a login's secret is made of at most: one begins with `-` once in 64 draws, so a host whose draws
+/// never make one is broken, never unlucky.
+pub let LOGIN_SECRET_DRAWS : Int = 16
+
 /// A login's secret (`state`, the PKCE verifier) of 32 bytes the host drew, as `accounts.ts` `#secret` makes it:
 /// base64url, 43 characters, what still.fail cloud's `validSecret` (`cloud/src/auth.ts`) takes and nothing else.
-/// One beginning with `-` is never made (as `auth.ts` `pastedSecret`): `draw` is asked again.
-pub fn login_secret(draw : () -> Bytes) -> String {
-  let mut s = base_codec::base64url_encode(draw())
-  while s.length() != 43 || s.starts_with("-") {
-    s = base_codec::base64url_encode(draw())
+/// One beginning with `-` is never made (as `auth.ts` `pastedSecret`): `draw` is asked again, `LOGIN_SECRET_DRAWS`
+/// times at most. None where the host gave no 32 bytes or never one that makes a secret.
+pub fn login_secret(draw : () -> Bytes) -> Option[String] {
+  for _i in 0..<LOGIN_SECRET_DRAWS {
+    let b = draw()
+    if b.length() != 32 {
+      return None
+    }
+    let s = base_codec::base64url_encode(b)
+    if valid_login_secret(s) && !s.starts_with("-") {
+      return Some(s)
+    }
   }
-  s
+  None
 }
 
 /// Whether `s` is a secret still.fail cloud takes as a login's `state`, `code_challenge` or `code_verifier`

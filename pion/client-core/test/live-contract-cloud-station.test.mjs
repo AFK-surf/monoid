@@ -77,9 +77,9 @@ const OLDEST_STATION = numberOf(read("client/core-ts/src/station/oldest.ts"), "c
 // What each route of the real cloud reads, as its source reads it: a route whose source no longer says so fails here
 // rather than passing against a contract of the past.
 const SAID = [
-  ["cloud/src/login.ts", loginTs, ['url.searchParams.get("state")', 'url.searchParams.get("code_challenge")', 'url.searchParams.get("redirect_uri")', 'url.searchParams.get("code_challenge_method") !== "S256"', 'url.searchParams.get("name")', "(await digest(verifier)) !== attempt.challenge", "redirectUri !== attempt.redirect", 'finish.searchParams.set("code", `${id}.${secret}`)']],
+  ["cloud/src/login.ts", loginTs, ['url.searchParams.get("state")', 'url.searchParams.get("code_challenge")', 'url.searchParams.get("redirect_uri")', 'url.searchParams.get("code_challenge_method") !== "S256"', '(url.searchParams.get("name") ?? cloudProduct().name).slice(0, 80)', "(await digest(verifier)) !== attempt.challenge", "redirectUri !== attempt.redirect", 'finish.searchParams.set("code", `${id}.${secret}`)']],
   ["cloud/src/index.ts", indexTs, ['const [id, secret, extra] = body.code.split(".")', "!validSecret(body.code_verifier)", 'typeof body.redirect_uri !== "string"', "const requestId = body.request_id", "if (!validId(requestId))", 'typeof body.all !== "boolean"', 'verifyToken(env, token, "refresh")']],
-  ["cloud/src/auth.ts", authTs, ['request.headers.get("content-type")?.split(";")[0] !== "application/json"']],
+  ["cloud/src/auth.ts", authTs, ['request.headers.get("content-type")?.split(";")[0] !== "application/json"', 'value === `${origin}/auth/callback`', 'url.protocol === "http:" && url.hostname === "127.0.0.1" && Number(url.port) > 0 && url.pathname === "/oauth/callback" && !url.username && !url.password && !url.search && !url.hash']],
 ];
 for (const [file, source, lines] of SAID) {
   for (const l of lines) assert.ok(source.includes(l), `${file} no longer says ${l}: update this contract`);
@@ -173,7 +173,12 @@ class Core {
         this.waiters = this.waiters.filter((w) => (w.pred(msg) ? (w.resolve(msg), false) : true));
       }
     });
-    this.exited = new Promise((resolve) => this.proc.once("exit", resolve));
+    this.exited = new Promise((resolve) => this.proc.once("exit", (code, signal) => {
+      // (a core that ended answers nothing more: whoever waits is told so at once, with what it said last)
+      const ended = new Error(`core_runtime_stdio ended (${code ?? signal}) waiting for ${this.waiting}: ${this.stderr.slice(-2000)}`);
+      for (const w of this.waiters.splice(0)) w.reject(ended);
+      resolve();
+    }));
   }
   send(obj) {
     this.proc.stdin.write(`${JSON.stringify(obj)}\n`);
@@ -183,7 +188,7 @@ class Core {
     this.waiting = what;
     const found = this.messages.find(pred);
     if (found) return Promise.resolve(found);
-    return new Promise((resolve) => this.waiters.push({ pred, resolve }));
+    return new Promise((resolve, reject) => this.waiters.push({ pred, resolve, reject }));
   }
   reply(id) {
     return this.waitFor((m) => m.id === id && ("ok" in m || "error" in m));
@@ -213,7 +218,9 @@ class Loopback {
     this.logins = new Map(); // id -> attempt (`login.ts` `Attempt`)
     this.sessions = new Map(); // access -> account; refresh -> account
     this.rotations = 0;
-    this.expireAccess = false;
+    this.expired = new Set(); // access tokens past their time: 401 `token_expired`, as a JWT past `exp` is
+    this.inflight = 0;
+    this.idleWaiters = [];
     this.cloudDown = false;
     this.stationBuild = "0.1.9999";
     this.sse = new Set();
@@ -237,6 +244,10 @@ class Loopback {
     for (const socket of this.sockets) socket.destroy();
     return closed;
   }
+  /// Once no request is open (SSE and sockets are not requests held open here but `/events`, counted as open).
+  idle() {
+    return this.inflight === 0 ? Promise.resolve() : new Promise((r) => this.idleWaiters.push(r));
+  }
   /// The request `METHOD path` once it came (or at once where it did).
   heard(pred) {
     const found = this.seen.find(pred);
@@ -257,6 +268,17 @@ class Loopback {
     res.writeHead(status, { "content-type": "application/json", ...headers });
     res.end(JSON.stringify(body));
   }
+  /// `validRedirect` of `cloud/src/auth.ts`: the web app's callback on this cloud's origin, an app's, or a loopback
+  /// listener of a command-line client.
+  validRedirect(value) {
+    if (value === `${this.origin}/auth/callback` || validRedirect(value)) return true;
+    try {
+      const url = new URL(value);
+      return url.protocol === "http:" && url.hostname === "127.0.0.1" && Number(url.port) > 0 && url.pathname === "/oauth/callback" && !url.username && !url.password && !url.search && !url.hash;
+    } catch {
+      return false;
+    }
+  }
   /// `bearerToken` of `cloud/src/auth.ts`.
   #bearer(req) {
     const m = CLOUD.bearer.exec(req.headers.authorization ?? "");
@@ -274,12 +296,18 @@ class Loopback {
     const refresh = jwtLike("refresh");
     this.sessions.set(access, { ...account, kind: "access" });
     this.sessions.set(refresh, { ...account, kind: "refresh" });
+    this.lastAccess = access;
     const now = Math.floor(Date.now() / 1000);
     // `auth.ts` `Tokens`
     return { access_token: access, refresh_token: refresh, token_type: "Bearer", subject: account.sub, email: account.email, name: account.name, session_id: account.sid, expires_at: now + 3600, session_expires_at: now + 86400 * 30, refresh_expires_at: now + 86400 * 30 };
   }
   #take(req, res) {
     const chunks = [];
+    this.inflight += 1;
+    res.on("close", () => {
+      this.inflight -= 1;
+      if (this.inflight === 0) for (const w of this.idleWaiters.splice(0)) w();
+    });
     req.on("data", (c) => chunks.push(c));
     req.on("end", () => {
       const raw = Buffer.concat(chunks).toString("utf8");
@@ -299,8 +327,9 @@ class Loopback {
       const state = url.searchParams.get("state") ?? "";
       const challenge = url.searchParams.get("code_challenge") ?? "";
       const callback = url.searchParams.get("redirect_uri") ?? "";
-      const name = url.searchParams.get("name") ?? "";
-      if (!validRedirect(callback) || !validSecret(state) || !validSecret(challenge) || url.searchParams.get("code_challenge_method") !== "S256" || name.length > 80) {
+      // (`googleStart`: the name cut to 80 UTF-16 units, never refused for its length)
+      const name = (url.searchParams.get("name") ?? "").slice(0, 80);
+      if (!this.validRedirect(callback) || !validSecret(state) || !validSecret(challenge) || url.searchParams.get("code_challenge_method") !== "S256") {
         return this.#refuse(res, `google/start refused: state=${state} challenge=${challenge} redirect_uri=${callback}`, 400, "invalid_login");
       }
       // signed in at the provider: back to the app with `code=<id>.<secret>` (`login.ts` `callback`'s `finish`)
@@ -346,9 +375,9 @@ class Loopback {
       }
       if (p === "/v1/auth/refresh") {
         if (!validId(body.request_id)) return this.#refuse(res, `/v1/auth/refresh: request_id ${body.request_id} is no ULID`, 400, "invalid_request");
+        // (the refresh token rotates: the old one is gone, its access token stays expired)
         this.sessions.delete(token);
         this.rotations += 1;
-        this.expireAccess = false;
         return this.#json(res, 200, this.#tokens(account));
       }
       if (typeof body.all !== "boolean") return this.#refuse(res, "/v1/auth/logout: all is no boolean", 400, "invalid_request");
@@ -361,7 +390,7 @@ class Loopback {
     const token = this.#bearer(req);
     const account = token ? this.sessions.get(token) : null;
     if (!account || account.kind !== "access") return this.#refuse(res, `${method} ${p}: no access token as its bearer`, 401, "unauthorized");
-    if (this.expireAccess) return this.#json(res, 401, { error: "token_expired" });
+    if (this.expired.has(token)) return this.#json(res, 401, { error: "token_expired" });
     // (the cloud down: chats go on over the stations all the same, the root AGENTS.md)
     if (this.cloudDown) return this.#json(res, 503, { error: "unavailable" });
     if (method === "GET" && p === "/v1/me") {
@@ -439,6 +468,21 @@ class Loopback {
   }
 }
 
+let settleIds = 9000;
+/// Until the core asks the cloud nothing more of itself: no request open, and none begun across two round trips to
+/// the core (what it was about to send by then is sent).
+async function settle(core, server) {
+  for (;;) {
+    await server.idle();
+    const before = server.seen.length;
+    await core.call(settleIds++, "prefs.get", {});
+    await core.call(settleIds++, "prefs.get", {});
+    if (server.seen.length === before && server.inflight === 0) return;
+  }
+}
+
+const bearerOf = (e) => /^Bearer (.+)$/.exec(e.headers?.authorization ?? "")?.[1] ?? null;
+
 /// The browser's part of a sign-in: open the URL the core gave, follow still.fail cloud to the app's callback.
 async function browse(url) {
   const res = await fetch(url, { redirect: "manual" });
@@ -483,20 +527,35 @@ test("live contract: sign-in, /v1/me, a workspace, refresh, /v1/events and sign-
     assert.equal(synced.ok?.email, "lin@example.com", JSON.stringify(synced));
     // the account's events socket: `stillfail-events` beside `stillfail-token.<access>`
     await cloud.heard((e) => e.upgrade && e.path === "/v1/events");
-    // a 401 on the workspace: refreshed with the refresh token and a ULID request_id, then read again with the new one
-    cloud.expireAccess = true;
-    const expired = await core.call(4, "cloud.sync", { workspace: WS });
-    assert.ok(expired.error, JSON.stringify(expired));
+    // what the socket's opening reads (`/v1/me`, the workspaces linked) done with, the access token expires
+    await settle(core, cloud);
+    const first = cloud.lastAccess;
+    cloud.expired.add(first);
+    const rotated = cloud.rotations;
+    // a 401: refreshed with the refresh token as bearer and a ULID request_id (checked as `index.ts` does)
+    await core.call(4, "cloud.sync", { workspace: WS });
     await cloud.heard((e) => e.path === "/v1/auth/refresh");
-    await core.waitFor(() => cloud.rotations === 1 && !cloud.expireAccess);
+    assert.equal(cloud.rotations, rotated + 1, `refreshed once: ${cloud.broken.join("; ")}`);
+    const fresh = cloud.lastAccess;
+    assert.notEqual(fresh, first);
+    // the core takes the new token: everything it asks after says it
+    await settle(core, cloud);
+    const from = cloud.seen.length;
     const again = await core.call(5, "cloud.sync", { workspace: WS });
-    assert.equal(again.ok?.stations ?? (again.ok?.stale ? 1 : 0), 1, JSON.stringify(again));
+    assert.equal(again.ok?.stations, 1, `the workspace read with the new token and committed: ${JSON.stringify(again)}`);
+    const read = cloud.seen.slice(from).filter((e) => e.path === "/v1/me" || e.path === `/v1/workspaces/${WS}`);
+    assert.ok(read.some((e) => e.path === "/v1/me") && read.some((e) => e.path === `/v1/workspaces/${WS}`), "both read");
+    for (const e of read) assert.equal(bearerOf(e), fresh, `${e.path} with the token the refresh gave`);
+    // the expired token stays refused (an old bearer answered 401 `token_expired`, never taken)
+    const old = await fetch(`${cloud.origin}/v1/me`, { headers: { authorization: `Bearer ${first}` } });
+    assert.equal(old.status, 401);
     const refreshed = await core.call(6, "auth.refresh", {});
     assert.ok(refreshed.ok !== undefined, JSON.stringify(refreshed));
     // sign-out: /v1/auth/logout with the refresh token, `{ all: false }`
     const out = await core.call(7, "auth.signOut", { account: "u-live" });
     assert.ok(out.ok !== undefined, JSON.stringify(out));
-    await cloud.heard((e) => e.path === "/v1/auth/logout");
+    const logout = await cloud.heard((e) => e.path === "/v1/auth/logout");
+    assert.equal(JSON.parse(logout.raw).all, false, "one session signed out, not all");
     assert.deepEqual(cloud.broken, [], "every request is one still.fail cloud takes");
   } finally {
     await core.stop();
@@ -504,6 +563,9 @@ test("live contract: sign-in, /v1/me, a workspace, refresh, /v1/events and sign-
     fs.rmSync(dataDir, { recursive: true, force: true });
   }
 });
+
+/// A release's build, counted and over every floor (`oldest.ts` `COUNTED_FROM`, `OLDEST_CORE`).
+const BUILD = "0.1.99999";
 
 /// A device signed in already, its tokens ones the loopback cloud gave.
 function signedIn(dataDir, server) {
@@ -523,6 +585,9 @@ test("live contract: a station's stream, chats, lock and a message sent, each sa
   const core = new Core(dataDir, station.origin);
   try {
     await core.waitFor((m) => m.id === 0 && m.auth);
+    // the host says the app's build (`client.device`), which every station request says on
+    const device = await core.call(9, "client.device", { app: "desktop", build: BUILD });
+    assert.ok(!device.error, JSON.stringify(device));
     const connect = await core.call(1, "station.connect", { station: STATION_ID });
     assert.equal(connect.ok?.connecting, true, JSON.stringify(connect));
     // its stream, then what a stream opening reads: the chats and the lock (`GET /lock?after=`)
@@ -539,7 +604,8 @@ test("live contract: a station's stream, chats, lock and a message sent, each sa
     // every station request said this core's build (`stillfail-build`), and none was under OLDEST_CORE
     const stationAsks = station.seen.filter((e) => !e.path.startsWith("/v1/"));
     assert.ok(stationAsks.length >= 4);
-    for (const e of stationAsks) assert.ok(e.headers["stillfail-build"], `${e.method} ${e.path} said its build`);
+    for (const e of stationAsks) assert.equal(e.headers["stillfail-build"], BUILD, `${e.method} ${e.path} said the app's build`);
+    assert.ok(stationAsks.some((e) => e.path === "/events") && stationAsks.some((e) => e.method === "POST"), "the stream, reads and a write each said it");
     assert.deepEqual(station.broken, [], "every request is one still.fail cloud and the station take");
   } finally {
     await core.stop();
