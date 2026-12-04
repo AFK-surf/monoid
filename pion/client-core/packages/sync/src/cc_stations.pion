@@ -652,6 +652,8 @@ pub fn ClientCore::stop(self : ClientCore) -> Unit {
   self.jobs_kept.count.on_full = fn() -> Unit { () }
   // (what the password manager unlocked wiped as the session stops)
   self.passwords_let_go()
+  // (a preview's WebSockets let go of as the session stops, nothing said)
+  self.preview_sockets_let_go()
   self.local_outbox.set_online(false)
   self.sync.bump_epoch()
   self.events.stop()
