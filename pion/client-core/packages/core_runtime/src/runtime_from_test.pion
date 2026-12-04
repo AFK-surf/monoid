@@ -227,14 +227,21 @@ test "runtime: kept only under the generations its value went under; a first val
   pion_rt_test_emitted_clear()
   emit_topic_refresh(sess, "chats")
   rf_must(rf_is_value(rf_first(72)), "across a boundary whole: " + emitted_text())
-  // a refusal as its first value lets what it was asked with go (`#first` takes it whatever goes first)
-  let _ = rf_chats(h, sess, 73, ",\"groupBy\":\"project\"", true, 0)
+  // a refusal as its first value lets what it was asked with go (`#first` takes it whatever goes first): a chat
+  // whose thread and session name two chats (`chat_selector_mismatch`: thread 42 is session `c-42`'s)
+  rsl_canned_chat(h, IT_WS1 + "/" + IT_ST1)
+  pion_rt_test_emitted_clear()
+  send(h, sess, "{\"id\":73,\"subscribe\":{\"topic\":\"chat\",\"station\":\"" + IT_WS1 + "/" + IT_ST1 + "\",\"thread\":42,\"session\":\"no-such-session\"},\"keyed\":true}")
+  let _ = drain_and_emit(sess)
+  rf_must(rf_first(73).contains("\"error\""), "a refusal: " + rf_first(73))
   let s73 = rf_sub_of(sess, 73L)
   s73.last_err = None
   s73.asked = Some((None, Some(71L)))
-  emit_topic_refresh(sess, "chats")
+  pion_rt_test_emitted_clear()
+  emit_topic_refresh(sess, "chat")
+  rf_must(rf_first(73).contains("\"error\""), "refused again: " + emitted_text())
   rf_must(rf_sub_of(sess, 73L).asked.is_none(), "a refusal lets it go")
-    // an authorization boundary lets what it was asked with go
+  // an authorization boundary lets what it was asked with go
   s72.asked = Some((None, Some(71L)))
   let _ = sess.core.auth.bump_workspace(IT_WS1)
   let _ = drain_and_emit(sess)
@@ -256,4 +263,36 @@ test "runtime: a runtime topic answered Waiting keeps what it was asked with for
     Some((Some(h1), Some(f))) => rf_must(h1 == "t1" && f == 79L, "have and from kept")
     _ => rf_must(false, "what it was asked with kept while waiting")
   }
+}
+
+test "runtime: an id taken up by a chat keeps that chat's window; a chat's id taken by another topic lets its window go" {
+  let h = Harness::new()
+  let sess = signed_in_session(h)
+  read_me(h, sess)
+  answer_me(h, [IT_WS1])
+  answer_workspace(h, IT_WS1, [IT_ST1])
+  let station = IT_WS1 + "/" + IT_ST1
+  let projects = "{\"topic\":\"projects\",\"scope\":\"" + IT_WS1 + "\"}"
+  let chat = "{\"topic\":\"chat\",\"station\":\"" + station + "\",\"thread\":42}"
+  // the page sets the chat's window, its id the router's first
+  send(h, sess, "{\"id\":89,\"call\":\"chat.window\",\"params\":{\"station\":\"" + station + "\",\"thread\":42,\"rows\":80}}")
+  send(h, sess, "{\"id\":90,\"subscribe\":" + projects + ",\"keyed\":true}")
+  let _ = drain_and_emit(sess)
+  rf_must(sess.core.chat_window_for(station, Some(42), None) == 80, "window set")
+  // the same id taken up by the chat: its window kept from its first value on
+  pion_rt_test_emitted_clear()
+  send(h, sess, "{\"id\":90,\"subscribe\":" + chat + ",\"keyed\":true}")
+  let _ = drain_and_emit(sess)
+  rf_must(rf_first(90).contains("\"value\""), "the chat: " + rf_first(90))
+  rf_must(sess.core.chat_window_for(station, Some(42), None) == 80, "window kept as the id is taken up")
+  emit_topic_refresh(sess, "chat")
+  rf_must(sess.core.chat_sub_window_rows_for(90L, station, Some(42), None) == 80, "its snapshot of 80 rows kept through a refresh")
+  // the other way: the chat's id taken by the router's topic, the chat's window and snapshot let go of
+  pion_rt_test_emitted_clear()
+  send(h, sess, "{\"id\":90,\"subscribe\":" + projects + ",\"keyed\":true}")
+  let _ = drain_and_emit(sess)
+  for s in sess.runtime_subs {
+    rf_must(s.id != 90L, "90 no longer the runtime's")
+  }
+  rf_must(sess.core.chat_window_for(station, Some(42), None) != 80, "the chat's window let go of")
 }

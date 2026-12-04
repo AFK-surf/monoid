@@ -171,11 +171,11 @@ fn runtime_subscribe(
   have : Option[String],
   from_id : Option[Int64],
 ) -> Bool {
-  sess.core.drop_chat_sub_snapshot(id)
+  // (what `id` held before let go of first, saying nothing, before its new topic is made: `store.ts` `subscribe`'s
+  // `unsubscribe(client, id)`; a `from` naming another id is left as it is)
+  release_sub_id(sess, id)
   match evaluate_runtime_topic(sess, id, topic, shown=true) {
     Some(ev) => {
-      // (`id` the runtime's now: one the router held under it let go of, saying nothing, `store.ts` `subscribe`)
-      sess.core.drop_router_sub(id)
       let val_opt : Option[base_codec::Json] = match ev {
         protocol::CoreEvent::Value(_, v, _) => Some(v)
         _ => None
@@ -228,20 +228,23 @@ fn runtime_subscribe(
       flush_session_md_stores(sess)
       return true
     }
-    None => {
-      // Falling back to `sess.core`: a runtime subscription with the same `id` let go of, saying nothing, as
-      // `runtime_unsubscribe` lets one go
-      match remove_runtime_sub(sess, id) {
-        Some(removed) => {
-          sess.core.close_chat_sub_snapshot(id)
-          sess.core.host_topics_moved(removed.topic)
-          sess.core.transcript_topic_hidden(removed.topic)
-        }
-        None => ()
-      }
-    }
+    None => ()
   }
   false
+}
+
+/// Let go of what subscription `id` held, the runtime's or the router's, saying nothing: as `runtime_unsubscribe`
+/// lets the runtime's go (its chat's window and pages, what its stations' streams are asked for, its transcripts),
+/// else as `ClientCore::drop_router_sub` lets the router's go.
+fn release_sub_id(sess : RuntimeSession, id : Int64) -> Unit {
+  match remove_runtime_sub(sess, id) {
+    Some(removed) => {
+      sess.core.close_chat_sub_snapshot(id)
+      sess.core.host_topics_moved(removed.topic)
+      sess.core.transcript_topic_hidden(removed.topic)
+    }
+    None => sess.core.drop_router_sub(id)
+  }
 }
 
 /// Unsubscribe a runtime subscription (keeping its last value under a token when `keep` allows it)
