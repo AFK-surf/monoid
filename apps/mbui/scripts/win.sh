@@ -173,9 +173,9 @@ MBUI_BUILD=$n"
   [ -z "$schemes" ] || env_lines="$env_lines
 MBUI_SCHEMES=$schemes"
   env_lines="$env_lines
-MBUI_URL_SCHEMES=${MBUI_URL_SCHEMES:-comma,comma-staging,comma-dev,slack}"
-  env_lines="$env_lines
 $extra"
+  env_lines="$env_lines
+MBUI_URL_SCHEMES=${MBUI_URL_SCHEMES:-comma,comma-staging,comma-dev,slack}"
   if [ -n "${STILLFAIL_POSTHOG:-}" ] && { [ "${MBUI_VARIANT:-preview}" = stable ] || [ "${MBUI_VARIANT:-preview}" = beta ]; }; then
     local ph_path ph_host ph_key
     ph_path=$(cygpath -w "$STILLFAIL_POSTHOG" 2>/dev/null || printf '%s' "$STILLFAIL_POSTHOG")
