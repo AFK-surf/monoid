@@ -74,5 +74,8 @@ export function addonIroh(addon: Addon): Iroh {
         ...(o.relayToken ? { relayToken: o.relayToken } : {}),
       }) as Promise<BoundEndpoint>,
     (bytes) => Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength),
+    // (its `insertRelay` gives the relays a relay token as it comes: `Mesh.relayToken`; with no `setDisabledRelays`
+    // of the shell's shape it keeps no hot relays, `Mesh` asking all three)
+    { relayControls: true },
   );
 }

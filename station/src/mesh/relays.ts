@@ -238,11 +238,13 @@ export const keepRelays = (endpoint: Endpoint, net?: Net, bound?: string[], watc
     yield* Effect.promise(() => tokens.load());
     const timeNow = yield* Clock.Clock;
     const token = () => tokens.current(timeNow.currentTimeMillisUnsafe())?.token;
+    // (the token the relays were given as it started; one come meanwhile is given them once its listener is on, below)
+    const startToken = token();
     for (const url of ours.filter((u) => !among(was, u))) {
-      yield* Effect.promise(() => endpoint.insertRelay(url, token()).catch((e) => log.warn("mesh", "a workspace's relay was not added", { relay: url, error: (e as Error).message })));
+      yield* Effect.promise(() => endpoint.insertRelay(url, startToken).catch((e) => log.warn("mesh", "a workspace's relay was not added", { relay: url, error: (e as Error).message })));
     }
     // (an endpoint the front kept across a handover may hold the relays it was bound with without the token: given it)
-    const given = token();
+    const given = startToken;
     if (given !== undefined) {
       for (const url of ours.filter((u) => among(was, u))) {
         yield* Effect.promise(() => endpoint.insertRelay(url, given).catch((e) => log.warn("mesh", "the relay token was not given a relay", { relay: url, error: (e as Error).message })));
@@ -291,10 +293,16 @@ export const keepRelays = (endpoint: Endpoint, net?: Net, bound?: string[], watc
     const follow = cloud.changes.pipe(Stream.runForEach(() => Effect.promise(changed)));
     const stopWays = ways.listen(() => void changed());
     // A new relay token: every relay the endpoint is on put in again with it, in turn with the changes above.
+    // Each relay apart: one refusing it leaves the others given it.
     const retoken = (given: RelayToken) => void (changing = changing.then(async () => {
-      for (const url of ours) await endpoint.insertRelay(url, given.token);
-    }).catch((e) => log.warn("mesh", "the relay token was not given the relays", { error: (e as Error).message })));
+      for (const url of ours) {
+        await endpoint.insertRelay(url, given.token).catch((e) => log.warn("mesh", "the relay token was not given a relay", { relay: url, error: (e as Error).message }));
+      }
+    }));
     const stopTokens = tokens.listen(retoken);
+    // A token come while the relays were put in above, before anyone listened for it.
+    const now = tokens.current(timeNow.currentTimeMillisUnsafe());
+    if (now !== null && now.token !== startToken) retoken(now);
 
     // The endpoint's watch (`PROBE`).
     const p: ProbeParams = { ...PROBE, ...watch?.params };

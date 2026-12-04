@@ -22,11 +22,14 @@ const THEIRS = "https://relay.workspace.example";
 
 /// keepRelays run on an endpoint that says what it is asked; `answering` whether still.fail's relays answer a ping.
 /// `bound`: what the endpoint was bound with; `off`: the ways the workspace turned off as the cloud kept them.
-function keeping(t: TestContext, answering: { now: boolean }, o: { bound?: string[]; off?: string[]; data?: string } = {}) {
+function keeping(t: TestContext, answering: { now: boolean }, o: { bound?: string[]; off?: string[]; data?: string; onInsert?: (url: string, token: string | undefined, cloud: { data: string }) => void } = {}) {
   const asked: string[] = [];
   const endpoint = {
     home: () => null,
-    insertRelay: async (url: string, token?: string) => void asked.push(`insert ${url}${token === undefined ? "" : ` with ${token}`}`),
+    insertRelay: async (url: string, token?: string) => {
+      asked.push(`insert ${url}${token === undefined ? "" : ` with ${token}`}`);
+      o.onInsert?.(url, token, cloud);
+    },
     removeRelay: async (url: string) => void asked.push(`remove ${url}`),
     publicRelays: async (on: boolean) => void asked.push(`public ${on}`),
     keep: (urls: string[]) => void asked.push(`keep ${urls.join(" ")}`),
@@ -87,6 +90,42 @@ test("a relay token the cloud gives goes to every relay the endpoint is on, and 
   await next.load();
   assert.equal(next.current(0)?.token, "fresh");
   assert.equal(next.current(4_102_444_800_000), null, "an expired one is none");
+});
+
+test("a relay token come while the relays are first put in is given them all once its listener is on", async (t) => {
+  const data = mkdtempSync(join(tmpdir(), "keep-relays-"));
+  t.after(() => rmSync(data, { recursive: true, force: true }));
+  let told = false;
+  const { asked } = keeping(t, { now: true }, {
+    data,
+    // (the presence socket's first frame lands as the first relay is put in, before keepRelays listens)
+    onInsert: (_url, _token, cloud) => {
+      if (told) return;
+      told = true;
+      applyState(cloud as never, JSON.stringify({ type: "relay_token", token: "early", expires_at: 4_102_444_800 }));
+    },
+  });
+  await settle(10);
+  assert.deepEqual(asked.filter((a) => a.endsWith("with early")).sort(), [`insert ${OURS} with early`, `insert ${THEIRS} with early`]);
+});
+
+test("a relay refusing the token leaves the others given it", async (t) => {
+  const data = mkdtempSync(join(tmpdir(), "keep-relays-"));
+  t.after(() => rmSync(data, { recursive: true, force: true }));
+  const { asked, cloud } = keeping(t, { now: true }, {
+    data,
+    onInsert: (url, token) => {
+      if (token === "fresh" && url === OURS) throw new Error("refused");
+    },
+  });
+  await settle(10);
+  applyState(cloud as never, JSON.stringify({ type: "relay_token", token: "fresh", expires_at: 4_102_444_800 }));
+  await settle(10);
+  assert.deepEqual(asked.filter((a) => a.endsWith("with fresh")).sort(), [`insert ${OURS} with fresh`, `insert ${THEIRS} with fresh`]);
+  // (and the next token goes on as it comes)
+  applyState(cloud as never, JSON.stringify({ type: "relay_token", token: "next", expires_at: 4_102_444_800 }));
+  await settle(10);
+  assert.equal(asked.filter((a) => a.endsWith("with next")).length, 2);
 });
 
 test("a workspace's own relays are put in before the endpoint is kept on them", async (t) => {
