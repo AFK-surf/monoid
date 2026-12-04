@@ -65,42 +65,61 @@ fn resolve_device_tunnel(
   device : String,
   workspace_is_rig : () -> Result[Bool, RigTunnelError],
 ) -> Result[Option[(String, Int)], RigTunnelError] {
-  let rig = rigs.get(rig_map_key(workspace, station))
-  let tasks = match rig {
-    Some(r) if r.mode is rig_proto::StationMode::Tasks => {
-      if r.held || r.devices.contains(device) { return Ok(None) }
-      true
-    }
-    _ => false
+  match rigs.get(rig_map_key(workspace, station)) {
+    Some(rig) if rig.mode is rig_proto::StationMode::Tasks => return Ok(None)
+    _ => ()
   }
   let body = match store.whole_device_body(workspace, device)? {
     Some(s) => s
-    None => {
-      if tasks { return Ok(None) }
-      return Err(device_tunnel_error(404, "no such device on this station"))
-    }
+    None => return Err(device_tunnel_error(404, "no such device on this station"))
   }
-  if tasks || workspace_is_rig()? {
+  if workspace_is_rig()? {
     return Err(device_tunnel_error(403, "rig device requires owner approval"))
   }
   Ok(Some(sqlite_device_target(body)?))
 }
 
-// The rig watcher may not have loaded the signed registry yet after a role change.
-fn sqlite_workspace_is_rig(db_path : String, workspace : String) -> Result[Bool, RigTunnelError] {
-  let cloud_path = parent_dir_of(db_path) + "/mesh/cloud.json"
+fn has_rig_marker(membership : base_codec::Json) -> Bool {
+  match base_codec::json_get(membership, "rig") {
+    None | Some(base_codec::Json::Null) => false
+    _ => true
+  }
+}
+
+// Node's rigIn uses the role marker even if the owner's signing metadata is
+// incomplete. Signature validation is the signed rig route's own check.
+fn sqlite_role_in(raw : String, workspace : String) -> Result[Bool, RigTunnelError] {
   let failed = Err(device_tunnel_error(503, "cannot read the station's workspace roles"))
-  let entries = match read_optional_file_strict(cloud_path) {
-    Ok(Some(raw)) => match parse_cloud_json_rigs(raw) {
-      Ok(rigs) => rigs
-      Err(_) => return failed
-    }
+  let cloud = match base_codec::json_parse(raw) {
+    base_codec::JsonParseResult::Ok(doc) => doc
     _ => return failed
   }
-  for rig in entries {
-    if rig.workspace == workspace { return Ok(true) }
+  match base_codec::json_get(cloud, "removed_at") {
+    None | Some(base_codec::Json::Null) => ()
+    _ => return failed
   }
-  Ok(false)
+  if (base_codec::json_get(cloud, "workspace") is Some(base_codec::Json::Str(ws))) && ws == workspace {
+    return Ok(has_rig_marker(cloud))
+  }
+  match base_codec::json_get(cloud, "joined") {
+    Some(base_codec::Json::Arr(joined)) => {
+      for membership in joined {
+        if (base_codec::json_get(membership, "workspace") is Some(base_codec::Json::Str(ws))) && ws == workspace {
+          return Ok(has_rig_marker(membership))
+        }
+      }
+    }
+    _ => ()
+  }
+  failed
+}
+
+// The rig watcher may not have loaded the signed registry yet after a role change.
+fn sqlite_workspace_is_rig(db_path : String, workspace : String) -> Result[Bool, RigTunnelError] {
+  match read_optional_file_strict(parent_dir_of(db_path) + "/mesh/cloud.json") {
+    Ok(Some(raw)) => sqlite_role_in(raw, workspace)
+    _ => Err(device_tunnel_error(503, "cannot read the station's workspace roles"))
+  }
 }
 
 fn DevicesService::resolve_device_tunnel(
@@ -169,6 +188,10 @@ pub fn DevicesService::open_peer_device(
   let fd = match connect_cancellable(w, ip, port, cancel, 10000) {
     Ok(fd) => fd
     Err(_) => return Err(device_tunnel_error(502, "cannot connect to the device target"))
+  }
+  if check_literal(ip, port) is Err(e) {
+    tcp_close(w, fd)
+    return Err(e)
   }
   // The device or its workspace role may have changed during DNS or connect.
   match self.resolve_device_tunnel(workspace, station, device) {

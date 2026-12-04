@@ -266,7 +266,7 @@ fn handle_peer_rig_duplex_open(
   station_id : String,
   devices : host_devices::DevicesService,
   open : host_mesh::MemberDuplexOpen,
-  whole_ports : Option[Array[Int]] = None,
+  whole_plane : Option[host_mesh::PlaneInbox] = None,
 ) -> Unit {
   if host_runtime::cancelled(open.cancel) {
     open.release_aborted(w)
@@ -297,12 +297,22 @@ fn handle_peer_rig_duplex_open(
     open.reply_peer_text(w, 400, "missing device id")
     return
   }
-  if whole_ports is Some(ports) {
+  if whole_plane is Some(plane) {
+    let mut revision : Option[Int64] = None
     let checked = fn(host : String, port : Int) -> Result[Option[String], host_devices::RigTunnelError] {
-      match station_sys::resolve_host_for_tunnel(host, ports.contains(port)) {
+      match station_sys::resolve_host_for_tunnel(host, true) {
         station_sys::TunnelResolveResult::Allowed(ip) => Ok(Some(ip))
         station_sys::TunnelResolveResult::NeedsAsyncDns => Ok(None)
-        station_sys::TunnelResolveResult::BlockedLoopback => Err(host_devices::RigTunnelError::{ status: 403, message: "device target port is the station's own" })
+        station_sys::TunnelResolveResult::BlockedLoopback => {
+          match plane.device_port_revision(port, revision) {
+            Ok(now) => revision = Some(now)
+            Err(e) => return Err(host_devices::RigTunnelError::{ status: 403, message: e })
+          }
+          match station_sys::resolve_host_for_tunnel(host, false) {
+            station_sys::TunnelResolveResult::Allowed(ip) => Ok(Some(ip))
+            _ => Err(host_devices::RigTunnelError::{ status: 502, message: "invalid loopback address" })
+          }
+        }
         station_sys::TunnelResolveResult::Failed => Err(host_devices::RigTunnelError::{ status: 502, message: "invalid device target address" })
       }
     }
@@ -577,14 +587,12 @@ fn handle_member_duplex_open(
   station_id : String,
   devices : host_devices::DevicesService,
   connects : host_connects::ConnectsHandle,
-  ports : Mutex[Array[Int]],
+  plane : host_mesh::PlaneInbox,
   open : host_mesh::MemberDuplexOpen,
 ) -> Unit {
   match open.kind {
     host_mesh::MemberDuplexKind::PeerRig => {
-      let owned = ports.lock().copy()
-      ports.unlock()
-      handle_peer_rig_duplex_open(w, station_id, devices, move open, whole_ports=Some(owned))
+      handle_peer_rig_duplex_open(w, station_id, devices, move open, whole_plane=Some(plane))
     }
     host_mesh::MemberDuplexKind::Terminal => {
       if host_runtime::cancelled(open.cancel) {
@@ -679,7 +687,7 @@ fn run_member_duplex_dispatcher(
   devices : host_devices::DevicesService,
   connects : host_connects::ConnectsHandle,
   queue : host_mesh::DuplexQueue[host_mesh::MemberDuplexOpen],
-  ports : Mutex[Array[Int]],
+  plane : host_mesh::PlaneInbox,
 ) -> Unit {
   scope(w, fn(s : Scope) -> Unit {
     while true {
@@ -690,7 +698,7 @@ fn run_member_duplex_dispatcher(
           let d = devices.clone()
           let q = queue
           spawn(s, fn() -> Unit {
-            handle_member_duplex_open(w, data, app, station_id, move d, move c, ports, move open)
+            handle_member_duplex_open(w, data, app, station_id, move d, move c, plane, move open)
             q.done_worker()
           })
         }

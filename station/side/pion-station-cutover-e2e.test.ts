@@ -28,6 +28,7 @@ import {
   mkdtempSync,
   readdirSync,
   readFileSync,
+  readlinkSync,
   rmSync,
   statSync,
   symlinkSync,
@@ -283,10 +284,10 @@ function makeGrantKeysAndSigner() {
   return { grantKeys, signMemberJwt };
 }
 
-async function bindClientEp(mesh: ReturnType<typeof loadMesh>): Promise<Endpoint> {
+async function bindClientEp(mesh: ReturnType<typeof loadMesh>, alpns: Buffer[] = []): Promise<Endpoint> {
   const ep = await mesh.bind({
     secretKey: randomBytes(32),
-    alpns: [],
+    alpns,
     relayUrls: [],
     discovery: false,
     dht: false,
@@ -380,6 +381,29 @@ function readPorts(data: string): { admin?: number; mcp?: number } {
   } catch {
     return {};
   }
+}
+
+function loopbackListenerPorts(pid: number): number[] {
+  if (process.platform === "darwin") {
+    const lsof = spawnSync("lsof", ["-nP", "-a", "-p", String(pid), "-iTCP", "-sTCP:LISTEN", "-Fn"], { encoding: "utf8" });
+    assert.equal(lsof.status, 0, lsof.stderr);
+    return Array.from(lsof.stdout.matchAll(/^n127\.0\.0\.1:(\d+)$/gm), (row) => Number(row[1]));
+  }
+  const inodes = new Set<string>();
+  for (const fd of readdirSync(`/proc/${pid}/fd`)) {
+    try {
+      const match = /^socket:\[(\d+)\]$/.exec(readlinkSync(`/proc/${pid}/fd/${fd}`));
+      if (match) inodes.add(match[1]);
+    } catch (e) {
+      if ((e as NodeJS.ErrnoException).code !== "ENOENT") throw e;
+    }
+  }
+  return readFileSync(`/proc/${pid}/net/tcp`, "utf8").trim().split("\n").slice(1).flatMap((line) => {
+    const [, addr, , state, , , , , , inode] = line.trim().split(/\s+/);
+    return state === "0A" && addr.startsWith("0100007F:") && inodes.has(inode)
+      ? [parseInt(addr.split(":")[1], 16)]
+      : [];
+  });
 }
 
 function readMcpPort(data: string): number {
@@ -1035,8 +1059,9 @@ test("W17A.3: SQLite devices + unified 404 + serial 501 + own-port loopback guar
   const stationId = idRes.stdout.trim();
 
   // Create peer station identity so `stillfail/http/1` authorizes our test peer.
-  const peerEp = await bindClientEp(mesh);
+  const peerEp = await bindClientEp(mesh, [PEER_HTTP_ALPN]);
   const peerId = peerEp.id();
+  const peerIps = peerEp.sockets();
 
   // Controllable mock cloud presence server so we can push live peer revocation!
   let cloudConnected = false;
@@ -1059,7 +1084,7 @@ test("W17A.3: SQLite devices + unified 404 + serial 501 + own-port loopback guar
           workspace: "ws-edge",
           workspace_name: "EdgeWS",
           name: "edge-station",
-          peers: [{ id: peerId, name: "peer-caller", ips: ["127.0.0.1"] }],
+          peers: [{ id: peerId, name: "peer-caller", ips: peerIps }],
           relay_urls: [],
           grant_keys: grantKeys,
         }),
@@ -1084,7 +1109,7 @@ test("W17A.3: SQLite devices + unified 404 + serial 501 + own-port loopback guar
       workspace_name: "EdgeWS",
       station: stationId,
       name: "edge-station",
-      peers: [{ id: peerId, name: "peer-caller", ips: ["127.0.0.1"] }],
+      peers: [{ id: peerId, name: "peer-caller", ips: peerIps }],
       relay_urls: [],
       grant_keys: grantKeys,
     }),
@@ -1142,7 +1167,13 @@ test("W17A.3: SQLite devices + unified 404 + serial 501 + own-port loopback guar
   assert.equal(stJson.edge.devices.registered, 2);
   assert.equal(stJson.edge.browser.running, 0);
   assert.equal(stJson.edge.connects.stopped, false);
-  adminConn.close(0, "done");
+  const created = await adminRequest(
+    adminConn, "POST", "/sessions", [["content-type", "application/json"]],
+    JSON.stringify({ key: "sess-edge-forward", title: "Device forward fixture", runtime: "claude", cwd: dir }),
+  );
+  assert.equal(created.status, 200, created.body.toString("utf8"));
+  const sessionKey = JSON.parse(created.body.toString("utf8")).key;
+    adminConn.close(0, "done");
 
   // Dynamically add 2 own-port loopback alias devices (`127.0.0.2:<adminPort>` & `0.0.0.0:<adminPort>`)
   // into live SQLite `stillfail.db` without restarting Pion!
@@ -1226,6 +1257,62 @@ test("W17A.3: SQLite devices + unified 404 + serial 501 + own-port loopback guar
     }
   });
 
+  await t.test("SQLite device probes and connections refuse the peer gateway and active forward", async () => {
+    const mcpPort = await until("edge MCP port", () => readMcpPort(dataDir) || null);
+    const gateway = await until("edge peer gateway listener", () => {
+      const extra = loopbackListenerPorts(pionPid).filter((p) => p !== adminPort && p !== mcpPort);
+      return extra.length === 1 ? extra[0] : null;
+    });
+    const db = new DatabaseSync(join(dataDir, "stillfail.db"));
+    const reg = new DeviceRegistry(db);
+    try {
+      const row = db.prepare("SELECT token FROM sessions WHERE key = ?").get(sessionKey);
+      assert.ok(typeof row?.token === "string");
+      const mcp = async (args: Record<string, unknown>): Promise<string> => {
+        const response = await httpCall(mcpPort, "POST", "/mcp", {
+          authorization: `Bearer ${row.token}`,
+          "content-type": "application/json",
+        }, JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "peer_forward", arguments: args } }));
+        assert.equal(response.status, 200, response.body);
+        const message = JSON.parse(response.body);
+        assert.ok(!message.result?.isError, response.body);
+        return message.result.content[0].text;
+      };
+      // The peer answers only the setup probe for this test's forward.
+      const remoteProbe = (async () => {
+        const conn = await peerEp.accept();
+        assert.ok(conn);
+        const stream = await conn.acceptBi();
+        assert.ok(stream);
+        const head = await new Reader(stream, 65536).line();
+        assert.deepEqual(head, { workspace: "ws-edge", port: echoPort, tcp: true, probe: true });
+        await writeLine(stream, { status: 200 });
+        await stream.finish();
+      })();
+      void remoteProbe.catch(() => {});
+      const forwarded = JSON.parse(await mcp({ station: peerId, port: echoPort })) as { local: string };
+      await remoteProbe;
+      const forwardedPort = Number(forwarded.local.split(":").at(-1));
+      try {
+        for (const [name, port] of [["peer-gateway", gateway], ["peer-forward", forwardedPort]] as const) {
+          const device = reg.add("ws-edge", by, { name, kind: "tcp", target: `127.0.0.1:${port}` }, liveAt);
+          assert.ok(typeof device === "object");
+          for (const probe of [true, false]) {
+            const stream = await httpConn.openBi();
+            await writeLine(stream, { workspace: "ws-edge", device: device.id, session: "s1", tcp: true, probe });
+            await stream.finish();
+            const head = await new Reader(stream, 65536).line() as { status: number };
+            assert.equal(head.status, 403, `${name} probe=${probe} must be refused`);
+          }
+        }
+      } finally {
+        await mcp({ close: forwardedPort });
+      }
+    } finally {
+      db.close();
+    }
+  });
+
   // 2e. Authorized device full-duplex TCP tunnel (256 KiB payload) -> exact echo!
   {
     const s = await httpConn.openBi();
@@ -1303,7 +1390,7 @@ test("W17A.3: SQLite devices + unified 404 + serial 501 + own-port loopback guar
           workspace: "ws-edge",
           workspace_name: "EdgeWS",
           name: "edge-station",
-          peers: [{ id: peerId, name: "peer-caller", ips: ["127.0.0.1"] }],
+          peers: [{ id: peerId, name: "peer-caller", ips: peerIps }],
           relay_urls: [],
           grant_keys: grantKeys,
         }),
