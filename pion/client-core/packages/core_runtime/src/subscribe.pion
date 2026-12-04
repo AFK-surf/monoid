@@ -53,6 +53,37 @@ fn kept_purge_where(sess : RuntimeSession, pred : (protocol::Topic) -> Bool) -> 
   }
 }
 
+/// A topic's `authGen` and `vaultGen` now.
+fn runtime_gens(sess : RuntimeSession, topic : protocol::Topic) -> (Int64, Int64) {
+  (sess.core.auth.auth_gen_of(topic).to_int64(), sess.core.auth.vault_gen_of(topic).to_int64())
+}
+
+/// Note `v` as what went to `sub` last (none: nothing, or a refusal), under the generations now.
+fn note_runtime_sent(sess : RuntimeSession, sub : RuntimeSub, v : Option[base_codec::Json]) -> Unit {
+  sub.last_val = v
+  let (ag, vg) = runtime_gens(sess, sub.topic)
+  sub.auth_gen = ag
+  sub.vault_gen = vg
+}
+
+/// What runtime subscription `fid` holds for one asked `from` it (`store.ts` `#firstFrom`'s `other`); none where
+/// `fid` is not the runtime's.
+fn runtime_from_base(sess : RuntimeSession, fid : Int64) -> Option[protocol::FromBase] {
+  for i in 0..<sess.runtime_subs.length() {
+    let s = sess.runtime_subs[i]
+    if s.id == fid {
+      return Some(protocol::FromBase::{
+        topic: s.topic,
+        keyed: s.keyed,
+        value: s.last_val,
+        auth_gen: s.auth_gen,
+        vault_gen: s.vault_gen,
+      })
+    }
+  }
+  None
+}
+
 fn handle_runtime_auth_boundary(sess : RuntimeSession, ev : sync::AuthBoundaryEvent) -> Unit {
   kept_purge_where(sess, fn(t : protocol::Topic) -> Bool {
     sess.core.auth.matches_topic(t, ev)
@@ -60,13 +91,13 @@ fn handle_runtime_auth_boundary(sess : RuntimeSession, ev : sync::AuthBoundaryEv
   for i in 0..<sess.runtime_subs.length() {
     let sub = sess.runtime_subs[i]
     if sess.core.auth.matches_topic(sub.topic, ev) {
-      sub.last_val = None
+      note_runtime_sent(sess, sub, None)
       sub.last_err = None
       match evaluate_runtime_topic(sess, sub.id, sub.topic) {
         Some(sev) => {
           match sev {
             protocol::CoreEvent::Value(_, new_val, _) => {
-              sub.last_val = Some(new_val)
+              note_runtime_sent(sess, sub, Some(new_val))
               sub.last_err = None
             }
             // (said under the new authorization: not again by a refresh after it, `emit_topic_refresh`)
@@ -108,16 +139,23 @@ fn remove_runtime_sub(sess : RuntimeSession, id : Int64) -> Option[RuntimeSub] {
 }
 
 /// Subscribe to a topic the runtime answers itself (`evaluate_runtime_topic`): register it in
-/// `sess.runtime_subs`, answer `same`/`delta` against a kept value, and say `true`. Says `false`,
-/// dropping any stale runtime subscription with the same `id`, when `sess.core` answers the topic.
+/// `sess.runtime_subs`, answer its first message as `store.ts` `#first` does (`protocol::first_event`: `same` or
+/// what changed from a kept value, or a keyed one's `from` another runtime subscription), and say `true`. Says
+/// `false`, dropping any stale runtime subscription with the same `id`, when `sess.core` answers the topic.
 fn runtime_subscribe(
   sess : RuntimeSession,
   id : Int64,
   topic : protocol::Topic,
   keyed : Bool,
   have : Option[String],
+  from_id : Option[Int64],
 ) -> Bool {
   sess.core.drop_chat_sub_snapshot(id)
+  // (what `from` holds read before `id` is put in its place: `id` itself is never its own `from`)
+  let from = match from_id {
+    Some(fid) => Some((fid, runtime_from_base(sess, fid)))
+    None => None
+  }
   match evaluate_runtime_topic(sess, id, topic, shown=true) {
     Some(ev) => {
       let val_opt : Option[base_codec::Json] = match ev {
@@ -129,40 +167,42 @@ fn runtime_subscribe(
         protocol::CoreEvent::Err(_, err) => Some(err.code + "\n" + err.message)
         _ => None
       }
+      let (ag, vg) = runtime_gens(sess, topic)
+      let sub = RuntimeSub::{
+        id: id,
+        topic: topic,
+        keyed: keyed,
+        last_val: val_opt,
+        last_err: err_opt,
+        auth_gen: ag,
+        vault_gen: vg,
+      }
       // Register live subscription in `sess.runtime_subs` (replacing any prior entry with same `id`).
       let mut replaced = false
       for i in 0..<sess.runtime_subs.length() {
         if sess.runtime_subs[i].id == id {
-          sess.runtime_subs[i] = RuntimeSub::{ id: id, topic: topic, keyed: keyed, last_val: val_opt, last_err: err_opt }
+          sess.runtime_subs[i] = sub
           replaced = true
           break
         }
       }
       if !replaced {
-        sess.runtime_subs.push(RuntimeSub::{ id: id, topic: topic, keyed: keyed, last_val: val_opt, last_err: err_opt })
+        sess.runtime_subs.push(sub)
       }
       // (what the stations' streams and ways are asked for follows what is shown: `stations` reads their machines)
       sess.core.host_topics_moved(topic)
-      let allow_kept = !protocol::is_sensitive_topic(topic) && !sync::is_vault_topic(topic.name)
-      let out_ev = if allow_kept {
-        match (have, val_opt) {
-          (Some(tok), Some(cur_val)) => match sess.kept_vals.get(runtime_kept_key(topic, tok)) {
-            Some(prev_val) => {
-              if protocol::json_equal(prev_val, cur_val) {
-                protocol::CoreEvent::Same(id)
-              } else if keyed {
-                let ops = protocol::diff_keyed(prev_val, cur_val, protocol::spec_for_topic(topic.name))
-                protocol::CoreEvent::Delta(id, ops, None, true)
-              } else {
-                ev
-              }
-            }
+      let out_ev = match val_opt {
+        Some(cur_val) => {
+          let had = match have {
+            Some(tok) => sess.kept_vals.get(runtime_kept_key(topic, tok))
+            None => None
+          }
+          match protocol::first_event(id, topic, keyed, cur_val, have, had, from, ag, vg) {
+            Some(first) => first
             None => ev
           }
-          _ => ev
         }
-      } else {
-        ev
+        None => ev
       }
       let (out_j, out_b) = sess.core.encode_sub_event(topic, out_ev)
       emit_wire(out_j, payload=out_b)
@@ -188,7 +228,8 @@ fn runtime_unsubscribe(sess : RuntimeSession, id : Int64, keep : Bool) -> Bool {
       // (what it read let go of, as the core's own subscriptions are: a chat's agents' transcripts, `cc_elsewhere.pion`)
       sess.core.transcript_topic_hidden(removed.topic)
       if keep {
-        let allow_keep = !protocol::is_sensitive_topic(removed.topic) && !sync::is_vault_topic(removed.topic.name)
+        // (a topic that keeps nothing, `sensitive` or `live`, is let go of with no token: `store.ts` `unsubscribe`)
+        let allow_keep = protocol::topic_allows_keep(removed.topic)
         if allow_keep {
           match removed.last_val {
             Some(v) => {

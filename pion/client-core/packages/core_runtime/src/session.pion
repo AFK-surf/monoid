@@ -19,6 +19,10 @@ struct RuntimeSub {
   mut last_val : Option[base_codec::Json]
   // the refusal last said of it (its code and words), so one that did not change is not said again
   mut last_err : Option[String]
+  // the `authGen` / `vaultGen` its `last_val` went under (`store.ts` `Entry.authGen` / `vaultGen`), so a `from` of
+  // it held under others is not taken (`#firstFrom`)
+  mut auth_gen : Int64
+  mut vault_gen : Int64
 }
 
 struct DesiredMeshStation {
