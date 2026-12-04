@@ -156,7 +156,7 @@ function resolvePionBinary(): string {
   const target = resolveTarget();
   const out = join(root, "pion/station-main/_build", `stillfail-station-pion-${target}`);
   if (!existsSync(out)) {
-    execFileSync("bash", [join(root, "pion/station-main/scripts/build.sh"), target, out], {
+    execFileSync("bash", [join(root, "pion/station-host/scripts/build.sh"), target, out], {
       cwd: root,
       stdio: "inherit",
     });

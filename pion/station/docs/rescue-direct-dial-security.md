@@ -1,7 +1,7 @@
 # `stillfail-rescue` Initiator Direct-Dial Fallback — Security Threat Model & Design
 
 > Status: Wave 1.5 (`W1-C2`, R2) · Baseline: `AFK-surf/monoid` `origin/main` (post-`W1-C1` #9376 & `W2-A'` #9388)  
-> Scope: `station/native/rescue` (Rust), `station/src/rescue/{trust,client}.ts` + `station/src/jobs/remote.ts` (Node), `pion/station-main/packages/{station_cloud/src/rescue_trust.pion,station_main/src/{daemon_rescue,daemon_rescue_dial,daemon_core_outbound,daemon_core_front_ctrl,daemon_core_mesh_done,whole_daemon_mcp_rs}.pion}` (Pion)
+> Scope: `station/native/rescue` (Rust), `station/src/rescue/{trust,client}.ts` + `station/src/jobs/remote.ts` (Node), `pion/station-main/packages/station_cloud/src/{rescue_trust,rescue_wire}.pion` + `pion/station-host/` (Pion)
 
 ## 1. Purpose & Non-Goals
 

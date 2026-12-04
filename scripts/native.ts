@@ -253,8 +253,8 @@ const PION_HARNESS_INPUTS = [
   ":(exclude,glob)pion/station-test-harness/**/CLAUDE.md",
   ":(exclude,glob)pion/station-test-harness/**/README.md",
 ];
-/// The station's SQLite cases in Pion (`stillfail-station-test-harness`, `--sessions-host` and the rest): the full
-/// station's packages, every pion/station package it links and its own.
+/// The station's SQLite and OS-disk cases in Pion (`stillfail-station-test-harness`): the shared station-main
+/// packages, every pion/station package it links and its own.
 const STATION_TEST_HARNESS_INPUTS = [
   ...STATION_PION_INPUTS,
   "pion/station/packages",
