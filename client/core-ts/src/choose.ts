@@ -671,7 +671,7 @@ export class Choose implements Owner {
   /// 2026-11-14: 「我一个 argon 的预设，切到其它 station，模型不是 argon，这他妈对吗？」), so a station that does not run
   /// it is neither offered nor started on, never one the station's own first model stands in for.
   #runsBound(addr: string, pm: J): boolean {
-    const entry = optionOf(this.#onStation(addr)[0], text(get(pm, "model")));
+    const entry = optionOf(this.#stationOptions(addr), text(get(pm, "model")));
     if (entry === undefined) return false;
     const overview = this.#env.store.get({ topic: "overview", station: addr });
     const rt = text(get(pm, "runtime"));
@@ -770,7 +770,7 @@ export class Choose implements Owner {
     const shownProfiles = this.#profilesShown(addr);
     if (!Array.isArray(shownProfiles)) return station;
     const served = servingIn(raw, scope, station.joined === true);
-    const options = models(served, this.#env.now());
+    const options = stationModels(served, this.#env.now()) as J[];
     const r = resolve(options, this.#choice(scope, station.id), get(raw, "accountSubsets") === true);
     const wanted = typeof r.runtime === "string" && r.runtime !== "" ? r.runtime : null;
     if (wanted === null || runtimeInstalled(raw, wanted)) return station;
@@ -865,7 +865,7 @@ export class Choose implements Owner {
     let overview = Array.isArray(shownProfiles) ? { profiles: shownProfiles } : null;
     let raw: J = this.#env.store.get({ topic: "overview", station: addr });
     let served = servingIn(raw, scope, station.joined === true);
-    let options = overview !== null ? models(served, this.#env.now()) : [];
+    let options = overview !== null ? stationModels(served, this.#env.now()) as J[] : [];
     let r = resolve(options, this.#choice(scope, id), raw !== undefined ? get(raw, "accountSubsets") === true : true);
     if (autoMode && typeof r.runtime === "string" && r.runtime !== "" && !runtimeInstalled(raw, r.runtime)) {
       const wanted = r.runtime;
@@ -884,7 +884,7 @@ export class Choose implements Owner {
         overview = Array.isArray(shownProfiles) ? { profiles: shownProfiles } : null;
         raw = this.#env.store.get({ topic: "overview", station: addr });
         served = servingIn(raw, scope, station.joined === true);
-        options = overview !== null ? models(served, this.#env.now()) : [];
+        options = overview !== null ? stationModels(served, this.#env.now()) as J[] : [];
         r = resolve(options, this.#choice(scope, id), raw !== undefined ? get(raw, "accountSubsets") === true : true);
       }
     }
@@ -1000,15 +1000,22 @@ export class Choose implements Owner {
 
   #onStation(addr: string): [J[], Resolved] {
     const overview = this.#env.store.get({ topic: "overview", station: addr });
+    const options = this.#stationOptions(addr);
+    const subsets = overview === undefined || get(overview, "accountSubsets") === true;
+    return [options, resolve(options, this.#choice(ofAddress(addr), stationId(addr)), subsets)];
+  }
+
+  /// The models station `addr` runs for its workspace's chats (`#onStation`'s, without what is picked there), the same
+  /// list while its overview and the minute are (`servingIn`, `stationModels`).
+  #stationOptions(addr: string): J[] {
+    const overview = this.#env.store.get({ topic: "overview", station: addr });
     const scope = ofAddress(addr);
     const ws = this.#env.store.value({ topic: "workspace", workspace: scope });
     const row = ws !== undefined && "ok" in ws ? arr(get(ws.ok, "stations")).find((s) => get(s, "id") === stationId(addr)) : undefined;
     const joined = get(row, "joined") === true;
     const unserved = arr(get(overview, "profiles")).some((p) => get(p, "enabled") !== false && !profileServes(p, scope, joined));
     const available = unserved ? servingIn(overview, scope, joined) : overview;
-    const options = stationModels(available, this.#env.now()) as J[];
-    const subsets = overview === undefined || get(overview, "accountSubsets") === true;
-    return [options, resolve(options, this.#choice(scope, stationId(addr)), subsets)];
+    return stationModels(available, this.#env.now()) as J[];
   }
 
   /// Where the pick of board draft `id` on station `addr` is kept: the workspace's, by the station and the draft, so a

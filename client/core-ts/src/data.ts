@@ -1485,6 +1485,11 @@ export class Data {
     const topic: Topic = { topic: "overview", station };
     const prev = this.#rawOverview(topic);
     if (!isObject(prev)) return false;
+    // (a station tells its machine's, disk's, processes' and copies' raw values with every patch, `OVERVIEW_REFRESH_KEYS`:
+    // where they and the rest are as held, nothing is written, rather than the whole overview made into text, written,
+    // its parts made again by SQLite's triggers and parsed back on the core's thread)
+    if ((set === null || Object.entries(set).every(([k, v]) => Object.prototype.hasOwnProperty.call(prev, k) && equal(prev[k], v)))
+      && (del === null || del.every((k) => !Object.prototype.hasOwnProperty.call(prev, k)))) return true;
     const next: Record<string, unknown> = { ...prev };
     if (set !== null) for (const [k, v] of Object.entries(set)) next[k] = v;
     if (del !== null) for (const k of del) delete next[k];
