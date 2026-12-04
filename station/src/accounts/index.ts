@@ -440,13 +440,14 @@ export class Accounts {
   private homes = new Map<string, { asked: string; says: HomeSays }>();
   private homesRead = 0;
   private homesReading = false;
-  /// The reads of a home under way, by profile and what it is read for: begun at `since` (`homesChanged`), and whether
-  /// what it finds is to be told (one asked by a view that showed nothing yet).
+  /// The reads of a home under way, by profile and what it is read for: begun at `since` (`homeVersion(id)`), and
+  /// whether what it finds is to be told (one asked by a view that showed nothing yet).
   private readonly homeReads = new Map<string, { since: number; tell: boolean; read: Promise<void> }>();
   /// Closed: nothing read after is told.
   private closed = false;
-  /// Bumped as a sign-in changes what a home says: a reading begun before is not kept.
-  private homesChanged = 0;
+  /// Per-profile counter bumped when a sign-in or check changes what that profile's home says, so a reading of that
+  /// profile begun before is not kept without invalidating concurrent reads of other profiles.
+  private readonly homesChanged = new Map<string, number>();
   private listeners = new Set<() => void>();
   private background: Fibers;
   private stops: (() => void)[] = [];
@@ -530,8 +531,7 @@ export class Accounts {
     this.stops.push(
       this.logins.changes((id) => {
         // What its home says, read anew at the next view.
-        this.homes.delete(id);
-        this.homesChanged++;
+        this.invalidateHome(id);
         const pending = this.pending.has(id);
         const job = this.logins.get(id);
         this.changed();
@@ -1436,8 +1436,7 @@ export class Accounts {
     this.quotas.set(id, notTold);
     this.#keepQuota(id, notTold);
     this.quotaUnanswered.delete(id);
-    this.homes.delete(id);
-    this.homesChanged++;
+    this.invalidateHome(id);
     this.changed();
     this.afterSignIn(id);
   }
@@ -2279,8 +2278,7 @@ export class Accounts {
     // Checks for Kiro, Devin and Agy note `<home>/<runtime>/account.json`: refresh the cached home email now
     // (and upgrade an untouched default placeholder name to that email) instead of waiting for HOMES_EVERY_MS.
     if (kind === "subscription" && !borrowed(profile) && (profile.runtime === "kiro" || profile.runtime === "devin" || profile.runtime === "agy")) {
-      this.homes.delete(id);
-      this.homesChanged++;
+      this.invalidateHome(id);
       await this.homeRead(profile, true);
     }
     // One never asked yet (just made, however): its allowance now, not at the next round.
@@ -3526,12 +3524,21 @@ export class Accounts {
     await Promise.all(profiles.map((p) => this.homeRead(p, false)));
   }
 
-  /// Profile `p`'s home read off the thread and kept, unless a sign-in changed it meanwhile (read again at the next
-  /// view); `tell`: what it found told, as the view that asked showed nothing yet.
+  private homeVersion(id: string): number {
+    return this.homesChanged.get(id) ?? 0;
+  }
+
+  private invalidateHome(id: string): void {
+    this.homes.delete(id);
+    this.homesChanged.set(id, this.homeVersion(id) + 1);
+  }
+
+  /// Profile `p`'s home read off the thread and kept, unless a sign-in or check changed it meanwhile (read again at the
+  /// next view); `tell`: what it found told, as the view that asked showed nothing yet.
   private homeRead(p: Profile, tell: boolean): Promise<void> {
     const asked = JSON.stringify(homeAsked(p));
     const key = `${p.id}\n${asked}`;
-    const since = this.homesChanged;
+    const since = this.homeVersion(p.id);
     const under = this.homeReads.get(key);
     // One begun before a sign-in changed the home finds what is let go: a new one is begun, not waited for.
     if (under && under.since === since) {
@@ -3541,7 +3548,7 @@ export class Accounts {
     const entry = { since, tell, read: Promise.resolve() };
     entry.read = homeSaysSoon(p, this.services)
       .then((says) => {
-        if (this.homesChanged !== since) return;
+        if (this.homeVersion(p.id) !== since) return;
         this.homes.set(p.id, { asked, says });
         this.upgradeDefaultName(p.id, says.email);
         if (entry.tell && !this.closed) this.changed();
@@ -3565,11 +3572,11 @@ export class Accounts {
       let changed = false;
       for (const p of profiles) {
         const asked = JSON.stringify(homeAsked(p));
-        const since = this.homesChanged;
+        const since = this.homeVersion(p.id);
         const says = await homeSaysSoon(p, this.services).catch(() => null);
         const kept = this.homes.get(p.id);
         // Not shown yet (read as it is), or changed meanwhile: left as it is.
-        if (says === null || kept === undefined || kept.asked !== asked || this.homesChanged !== since) continue;
+        if (says === null || kept === undefined || kept.asked !== asked || this.homeVersion(p.id) !== since) continue;
         this.upgradeDefaultName(p.id, says.email);
         if (kept.says.exists === says.exists && kept.says.email === says.email) continue;
         this.homes.set(p.id, { asked, says });
