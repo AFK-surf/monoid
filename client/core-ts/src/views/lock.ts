@@ -34,6 +34,7 @@ import type { Owner } from "../core/routing.ts";
 import { CoreError } from "../error.ts";
 import { t } from "../i18n.ts";
 import { CARRY_BYTES, type Entry, type Head, type LockResetReceipt, Signer, WEB_DEVICE_SECS, entryHash, next, readHead, shortCode, signedBytes, verifyLockResetReceipt } from "../lock.ts";
+import * as brand from "../brand.ts";
 import * as format from "../format.ts";
 import * as prefs from "../prefs.ts";
 import type { Topic } from "../protocol.ts";
@@ -3860,6 +3861,51 @@ export function lockView(inner: Inner, ws: string): J {
   const legacyOrigin = locked && root !== null && root.sub === sub && signs && force.said === "on"
     ? legacyLockOrigin(force.settings?.origins)
     : null;
+  const activeOrigins = force.said === "on"
+    ? force.settings?.origins
+    : force.said === "chain" && locked && h?.entries[0]?.kind === "genesis"
+      ? arr(get(h.entries[0].body, "origins")).filter((x): x is string => typeof x === "string")
+      : undefined;
+  const youDevices = locked ? members.flatMap((m) => (m.you ? m.groups.flatMap((g) => g.devices) : [])) : [];
+  let hasMonoidDev = false;
+  let hasStillFailDev = false;
+  for (const d of youDevices) {
+    const b = prefs.deviceBrand(str(d.label) ?? "") ?? (d.mine ? (brand.current().name === "monoid" ? "monoid" : "still.fail") : null);
+    if (b === "monoid") hasMonoidDev = true;
+    else if (b === "still.fail") hasStillFailDev = true;
+  }
+  const mixedBrands = locked && youDevices.length >= 2 && hasMonoidDev && hasStillFailDev;
+  let monoidHint: "mixed" | "workspace" | null = null;
+  if (brand.current().name !== "monoid") {
+    let personalMonoid = hasMonoidDev;
+    if (!personalMonoid && sub !== null) {
+      const personal = inner.adb.personal();
+      const ownChain = typeof personal?.chain === "function" ? personal.chain(sub) : null;
+      if (ownChain !== null) {
+        for (const d of ownChain.devices.values()) {
+          const said = told(d);
+          if (prefs.deviceBrand(str(said?.label) || d.label || "") === "monoid") {
+            personalMonoid = true;
+            break;
+          }
+        }
+      }
+    }
+    if (personalMonoid) {
+      monoidHint = "mixed";
+    } else if (monoidLockOrigin(activeOrigins)) {
+      monoidHint = "workspace";
+    } else {
+      for (const s of arr(get(v, "stations"))) {
+        if (typeof s?.id !== "string") continue;
+        const origin = str(inner.data.overviewOrigin(`${ws}/${s.id}`))?.replace(/\/+$/, "") ?? null;
+        if (origin !== null && PUBLIC_ORIGINS[origin] === MONOID_ORIGIN) {
+          monoidHint = "workspace";
+          break;
+        }
+      }
+    }
+  }
   return {
     available: true,
     locked,
@@ -3912,6 +3958,8 @@ export function lockView(inner: Inner, ws: string): J {
     ...(rootText !== null ? { rootText } : {}),
     ...(onAgain ? { onAgainText: t("core-misc.lock.reason.enable") } : {}),
     ...(legacyOrigin !== null ? { legacyOrigin } : {}),
+    ...(mixedBrands ? { mixedBrands: true } : {}),
+    ...(monoidHint !== null ? { monoidHint } : {}),
     ...(replacedGenesis !== null ? { replacedGenesis } : {}),
   };
 }
@@ -5943,6 +5991,17 @@ function legacyLockOrigin(origins: readonly string[] | undefined): string | null
     if (mapped !== undefined) return mapped === "https://app.still.fail" ? norm : null;
   }
   return null;
+}
+
+/// Returns true when the first public origin pinned by a workspace's safe mode is monoid (`app.monoid.build` / `app.monoid.zone`).
+function monoidLockOrigin(origins: readonly string[] | undefined): boolean {
+  if (!origins) return false;
+  for (const raw of origins) {
+    const norm = raw.replace(/\/+$/, "");
+    const mapped = PUBLIC_ORIGINS[norm];
+    if (mapped !== undefined) return mapped === MONOID_ORIGIN;
+  }
+  return false;
 }
 
 /// A moved workspace turned off (`off`) or on again (`open`, with the settings in force and the root's person's email),

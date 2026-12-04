@@ -640,6 +640,7 @@ export class AccountDb {
   overviewProfiled(station: string): J { return this.#docs.overviewProfiled(station); }
   overviewConnects(station: string): J { return this.#docs.overviewConnects(station); }
   overviewSettings(station: string): J { return this.#docs.overviewSettings(station); }
+  overviewOrigin(station: string): J { return this.#docs.overviewOrigin(station); }
   overviewProfile(station: string, id: string): J { return this.#docs.overviewProfile(station, id); }
   overviewHeld(station: string): boolean { return this.#docs.overviewHeld(station); }
   boundStationDocs(station: string, prefix: string, most: number): void { this.#docs.boundStationDocs(station, prefix, most); }

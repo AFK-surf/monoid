@@ -69,6 +69,9 @@ pub fn security_node(
           upgrade_keys(l, out)
           // (what was just done and is not in effect: after the state and the upgrade)
           pending_keys(l, out)
+          if flag(l, "mixedBrands") {
+            out.push("mixed-brands")
+          }
           mine_keys(l, out)
           others_keys(l, out)
           station_keys(l, out)
@@ -127,6 +130,7 @@ pub fn security_node(
           upgrade_line_node(b, core, lock, @string.parse_int(k[upgrade_key.length():]) catch { _ => 0 })
         "pending" => @sf.section_heading_node(b, fn() { text(lock(), "pendingText") })
         k if k.has_prefix(pending_key) => pending_node(b, core, ws, lock, k.unsafe_substring(start=pending_key.length(), end=k.length()))
+        "mixed-brands" => mixed_brands_node(b)
         "mine" => @sf.section_heading_node(b, fn() { @sf.t("web-pages.security.myDevices") })
         k if k.has_prefix(mine_key) =>
           // (wide, the section's room under their card where it is its foot, but where the web's note is under it, which
@@ -630,6 +634,34 @@ fn sec_tap_do_node(parent : @view.View, label : () -> String, press : () -> Unit
     } else {
       @sf.tap_text_node(p, label, press)
     }
+  })
+}
+
+///|
+/// Mixed-brand warning card over 我的设备 when the viewer's own devices in safe mode include both still.fail and
+/// monoid devices: warns against mixing, guides removal of old still.fail devices below, and on still.fail offers the
+/// migration guide dialog at the card's foot.
+fn mixed_brands_node(parent : @view.View) -> Unit {
+  let legacy = [("legacy", "still.fail")]
+  @sf.page_card_node(parent, fn(k) {
+    @sf.words_node(k, fn() { @sf.t("web-pages.security.mixedBrandsTitle", args=legacy) }, fn() { sec_state_lines }) |> ignore
+    @sf.words_node(
+      k,
+      fn() {
+        let key = if @sf.product() == "monoid" {
+          "web-pages.security.mixedBrandsBodyMonoid"
+        } else {
+          "web-pages.security.mixedBrandsBodyStillfail"
+        }
+        @sf.t(key, args=legacy)
+      },
+      fn() { sec_said },
+    )
+    |> ignore
+    k.show(at_once=true, fn() { @sf.product() != "monoid" }, fn(a) {
+      @sf.style_node(a, fn() { sec_actions.then(@sf.foot_reach(@sf.button_height())) })
+      @sf.button_node(a, fn() { @sf.t("web-pages.security.mixedBrandsGuide") }, monoid_hint_dialog, tone=Primary) |> ignore
+    })
   })
 }
 

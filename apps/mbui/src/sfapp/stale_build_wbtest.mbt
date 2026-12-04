@@ -142,3 +142,75 @@ test "stale station over 7 days shows detail in stationUpdates dialog with zero 
   let faults = t.audit().filter(fn(f) { !known.contains(f) && !f.contains("panel_centred_node.mbt:147") })
   assert_true(faults.is_empty(), msg=faults.join(" | "))
 }
+
+///|
+test "monoid migration hint card appears on Small and Large with zero new audit faults, opens guide dialog, and dismisses via close button" {
+  for win in [(390.0, 844.0, 2, "下载 monoid", "https://app.monoid.build/releases/latest/android"), (1280.0, 800.0, 0, "下载 monoid", "https://app.monoid.build/releases/latest/mac"), (1280.0, 800.0, 4, "打开 app.monoid.build", "https://app.monoid.build"), (390.0, 844.0, 1, "前往 monoid.build", "https://monoid.build/")] {
+    let (w, h, platform, action_label, expected_url) = win
+    let at = "\{w} platform \{platform}"
+    let base = wide_tester([], mode="home", w~, h~, platform~)
+    base.run_for(@ui.move_most_ms)
+    let known = base.audit()
+    let added = fn(faults : Array[String]) {
+      faults.filter(fn(f) {
+        !known.contains(f) && !(f.contains("sfapp/bar.mbt:") && f.contains("drawn over each other"))
+      })
+    }
+
+    let t = wide_tester([], mode="home-monoid-hint", w~, h~, platform~)
+    t.run_for(@ui.move_most_ms)
+    assert_true(t.query(Button, label="迁移至 monoid") is Some(_), msg=at)
+    assert_true(t.find("密钥与授权已在 monoid，在新客户端用当前设备批准一次即可。点击查看指引。") is Some(_), msg=at)
+    assert_true(t.query(Button, label="暂不提示") is Some(_), msg=at)
+    let faults = added(t.audit())
+    assert_true(faults.is_empty(), msg=at + ": " + faults.join(" | "))
+
+    // Pressing the card opens the migration guide dialog with all 3 points and platform-adaptive primary button
+    t.click(Button, label="迁移至 monoid")
+    t.run_for(@ui.move_most_ms)
+    assert_true(@sf.presenting(), msg=at)
+    assert_true(t.find("无需迁移数据") is Some(_), msg=at)
+    assert_true(t.find("批准一次即完成") is Some(_), msg=at)
+    assert_true(t.find("不要混用两个客户端") is Some(_), msg=at)
+    assert_true(t.query(Button, label=action_label) is Some(_), msg=at)
+    t.click(Button, label=action_label)
+    t.run_for(@ui.move_most_ms)
+    assert_true(t.opened().contains(expected_url), msg=at + ": " + t.opened().join(","))
+    assert_false(@sf.presenting(), msg=at)
+
+    // Dismissing the workspace hint card removes it immediately
+    t.click(Button, label="暂不提示")
+    t.run_for(@ui.move_most_ms)
+    assert_true(t.query(Button, label="迁移至 monoid") is None, msg=at)
+  }
+}
+
+///|
+test "monoid mixed-brand hint card stays non-dismissible on still.fail and is suppressed on monoid" {
+  for win in [(390.0, 844.0, 2), (1280.0, 800.0, 0)] {
+    let (w, h, platform) = win
+    let at = "\{w} platform \{platform}"
+    let base = wide_tester([], mode="home", w~, h~, platform~)
+    base.run_for(@ui.move_most_ms)
+    let known = base.audit()
+    let added = fn(faults : Array[String]) {
+      faults.filter(fn(f) {
+        !known.contains(f) && !(f.contains("sfapp/bar.mbt:") && f.contains("drawn over each other"))
+      })
+    }
+
+    let t = wide_tester([], mode="home-monoid-mixed", w~, h~, platform~)
+    t.run_for(@ui.move_most_ms)
+    assert_true(t.query(Button, label="请勿混用两个客户端") is Some(_), msg=at)
+    assert_true(t.find("检测到你已有 monoid 设备，混用 still.fail 与 monoid 会导致审批发错应用。确认正常后请停用 still.fail。") is Some(_), msg=at)
+    assert_true(t.query(Button, label="暂不提示") is None, msg=at + ": mixed hint must not be dismissible")
+    let faults = added(t.audit())
+    assert_true(faults.is_empty(), msg=at + ": " + faults.join(" | "))
+
+    // Never shown on monoid builds
+    let on_monoid = wide_tester([], mode="home-monoid-mixed", w~, h~, platform~, env=[("MBUI_PRODUCT", "monoid")])
+    on_monoid.run_for(@ui.move_most_ms)
+    assert_true(on_monoid.query(Button, label="请勿混用两个客户端") is None, msg=at + ": suppressed on monoid")
+    assert_true(on_monoid.query(Button, label="迁移至 monoid") is None, msg=at + ": suppressed on monoid")
+  }
+}

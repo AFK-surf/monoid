@@ -8,9 +8,15 @@
 let news_gone : @signals.Signal[Json?] = @signals.signal(None)
 
 ///|
+/// The dismissible monoid migration hint let go here (before prefs catches up): hides `"workspace"` at once; never
+/// hides `"mixed"`.
+let monoid_hint_gone : @signals.Signal[Bool] = @signals.signal(false)
+
+///|
 /// As at the start (tests).
 fn news_reset() -> Unit {
   news_gone.set(None)
+  monoid_hint_gone.set(false)
 }
 
 ///|
@@ -45,5 +51,25 @@ pub fn stale_build_card_shown() -> Bool {
 /// stale_build_card_shown is already offering the same action over the list.
 pub fn update_card_shown() -> Bool {
   !stale_build_card_shown() && @sfbase.update_now() is Allow(_)
+}
+
+///|
+/// Whether the list-top monoid migration hint shows on a legacy (still.fail / youdid.wtf) client for workspace `ws`:
+/// `"mixed"` (viewer already has a monoid device; never dismissed), `"workspace"` (workspace or a station already uses
+/// monoid; dismissed via `monoidHintDismissed`), or `""` (never on monoid builds).
+pub fn monoid_hint_of(src : Source, ws : String) -> String {
+  if @sf.product() == "monoid" || ws == "" {
+    return ""
+  }
+  match text(src.topic("lock", { "workspace": Json::string(ws) }).get().value, "monoidHint") {
+    "mixed" => "mixed"
+    "workspace" =>
+      if !monoid_hint_gone.get() && !flag(src.topic("prefs", {}).get().value, "monoidHintDismissed") {
+        "workspace"
+      } else {
+        ""
+      }
+    _ => ""
+  }
 }
 

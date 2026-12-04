@@ -75,6 +75,15 @@ fn home_node(
       if @sfpages.stale_build_card_shown() {
         parts.push({ key: "stale-build-card", make: fn(p) { @sfpages.stale_build_card_node(p, src) } })
       }
+      match workspace() {
+        Some(w) =>
+          match @sfpages.monoid_hint_of(src, w.id) {
+            "mixed" => parts.push({ key: "monoid-hint-mixed", make: fn(p) { @sfpages.monoid_hint_card_node(p, src, tips, true) } })
+            "workspace" => parts.push({ key: "monoid-hint-workspace", make: fn(p) { @sfpages.monoid_hint_card_node(p, src, tips, false) } })
+            _ => ()
+          }
+        None => ()
+      }
       if @sfpages.update_card_shown() {
         parts.push({ key: "update-card", make: fn(p) { @sfpages.update_card_node(p, src) } })
       }
