@@ -99,6 +99,8 @@ struct DaemonLoop {
   mut bound_relay_entries : Array[(String, String)]
   /// The station's relay token (empty: none), given every relay the endpoint is on (`daemon_relay_token.pion`).
   mut relay_token : String
+  /// The relay token the endpoint was last bound with (`relay_token_owed`).
+  mut relay_token_bound : String
   mut next_ask_id : Int64
   rescue_dials : RescueDialManager
   v2_bytes_uploads : Map[Int64, ActiveV2BytesUpload]

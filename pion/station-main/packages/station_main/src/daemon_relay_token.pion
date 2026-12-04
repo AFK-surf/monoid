@@ -31,6 +31,12 @@ pub fn load_relay_token(sep : String, data : String, now_wall_ms : Int64) -> Str
   }
 }
 
+/// Whether the endpoint bound with `bound` is owed the token held now (`now`): one came while it was bound, which
+/// `give_relay_token` did not give it, the endpoint not bound yet.
+pub fn relay_token_owed(bound : String, now : String) -> Bool {
+  now.length() > 0 && now != bound
+}
+
 /// `{"token":...,"expires_at":...}` as Node writes it.
 pub fn relay_token_file_text(token : String, expires_at : Int64) -> String {
   base_codec::json_stringify(

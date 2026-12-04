@@ -52,6 +52,7 @@ fn DaemonLoop::start_mesh_bind(self : DaemonLoop) -> Unit {
         bind_addr=bind_addr,
         relay_token=self.relay_token,
       )
+      self.relay_token_bound = self.relay_token
       call_envelope(mux_mesh, 0, MESH_TOK_BIND, 0L, bind_env)
     }
   }
@@ -166,6 +167,10 @@ fn DaemonLoop::on_mesh_bind_done(self : DaemonLoop, owner_id : Int, kind : Int, 
     Some(ep) => {
       self.mesh_ep_id = Some(ep)
       self.mesh_bound = true
+      // (a token come while it was bound was not given it: given now)
+      if relay_token_owed(self.relay_token_bound, self.relay_token) {
+        self.give_relay_token()
+      }
       let id_arg = base_codec::json_obj([("id", base_codec::json_int64(ep))])
       // sync: read bound local iroh sockets once after bind
       let sockets_str = match shell_client.shell_sync_json("iroh.sockets", id_arg) {
