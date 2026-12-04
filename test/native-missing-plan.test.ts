@@ -344,10 +344,11 @@ test("native.ts status uses GraphQL publishedNames with zero REST calls when GH_
 test("acquire-shell-station.sh skips /artifacts while queued and restores once in_progress", { skip: process.platform === "win32" }, (t) => {
   const dir = mkdtempSync(join(tmpdir(), "acquire-shell-test-"));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
-  const bin = join(dir, "bin"), inbox = join(dir, "runner-temp"), calls = join(dir, "calls.log"), tickFile = join(dir, "tick");
+  const bin = join(dir, "bin"), inbox = join(dir, "runner-temp"), calls = join(dir, "calls.log"), tickFile = join(dir, "tick"), githubEnv = join(dir, "github-env");
   mkdirSync(bin, { recursive: true });
   mkdirSync(inbox, { recursive: true });
   writeFileSync(tickFile, "0");
+  writeFileSync(githubEnv, "");
   const realNode = process.execPath;
   const assetName = `shell-station-linux-x64-${key("shell-station", "linux-x64")}.tar.gz`;
   writeFileSync(join(bin, "node"), `#!/usr/bin/env bash
@@ -397,6 +398,7 @@ exit 1
       PATH: `${bin}:${process.env.PATH}`,
       JOB_END: String(Math.floor(Date.now() / 1000) + 120),
       RUNNER_TEMP: inbox,
+      GITHUB_ENV: githubEnv,
       GITHUB_REPOSITORY: "AFK-surf/monoid",
       GITHUB_REF: "refs/heads/feat/test",
       GITHUB_SHA: "deadbeef",
@@ -405,6 +407,7 @@ exit 1
     },
   });
   assert.equal(run.status, 0, run.stderr + run.stdout);
+  assert.equal(readFileSync(githubEnv, "utf8").trim(), `STILLFAIL_NATIVE_INBOX=${inbox}/natives`);
   const log = readFileSync(calls, "utf8").split("\n").filter(Boolean);
   // First tick was queued -> /artifacts must NOT be polled until tick 2 (in_progress).
   assert.equal(log.filter((l) => l.includes("/jobs")).length, 2, log.join("\n"));
