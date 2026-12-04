@@ -251,6 +251,20 @@ pub fn mesh_lock_carry_for_core(
   MeshLockCarry::{ entries: entries, person: person_opt }
 }
 
+/// The device's claim for an endpoint (`client/core-ts/src/lock.ts` `LockClaim`): its base key and that key's
+/// signature that the endpoint is its own in a workspace.
+pub struct EndpointClaim {
+  pub device : String
+  pub proof : String
+}
+
+/// The device's claim for `endpoint` in `workspace` (`lock.ts` `claimBy`), signed by what holds its base key (the
+/// mesh, `Mesh::sign`, so its seed never leaves the mesh) over `stillfail-lock-endpoint/1\0<workspace>\0<endpoint>`.
+pub fn endpoint_claim(m : mesh::Mesh, workspace : String, endpoint : String) -> EndpointClaim {
+  let (pk, sig) = m.sign(endpoint_signed_bytes(workspace, endpoint))
+  EndpointClaim::{ device: base_codec::hex_encode(pk), proof: base_codec::hex_encode(sig) }
+}
+
 /// Build the device's endpoint lock claim (`client/core-ts/src/lock.ts:58-72` `claimBy` + `cloud.ts:624-631`),
 /// signed with the mesh's Ed25519 device base key (`Mesh::sign`) over
 /// `stillfail-lock-endpoint/1\0<workspace>\0<endpoint>`.
@@ -264,11 +278,10 @@ pub fn build_lock_claim(
   entries : Array[base_codec::Json] = [],
   person : Option[base_codec::Json] = None,
 ) -> base_codec::Json {
-  let msg = endpoint_signed_bytes(workspace, endpoint)
-  let (pk, sig) = m.sign(msg)
+  let claim = endpoint_claim(m, workspace, endpoint)
   let fields : Array[(String, base_codec::Json)] = [
-    ("device", base_codec::json_str(base_codec::hex_encode(pk))),
-    ("proof", base_codec::json_str(base_codec::hex_encode(sig))),
+    ("device", base_codec::json_str(claim.device)),
+    ("proof", base_codec::json_str(claim.proof)),
   ]
   if kind.length() > 0 {
     fields.push(("kind", base_codec::json_str(kind)))
@@ -446,7 +459,7 @@ pub struct MeshStationConfig {
   pub link_scope : String
   pub theirs : Option[Array[String]]
   pub off : Option[Array[String]]
-  pub get_credential_k : (String, Bool, (effect::Exit[String]) -> Unit) -> Unit
+  pub get_credential_k : (String, Bool, EndpointClaim, (effect::Exit[String]) -> Unit) -> Unit
   pub on_admission : Option[(MeshAdmission) -> Unit]
   pub get_cred_epoch : Option[() -> Int64]
   pub on_admitted_epoch : Option[(Int64) -> Unit]
@@ -459,7 +472,7 @@ pub fn MeshStationConfig::new(
   workspace : String,
   peer_id : String,
   relays : Array[String],
-  get_credential_k : (String, Bool, (effect::Exit[String]) -> Unit) -> Unit,
+  get_credential_k : (String, Bool, EndpointClaim, (effect::Exit[String]) -> Unit) -> Unit,
   relay_only : Bool = false,
   device_kind : String = "app",
   device_label : String = "",
@@ -914,6 +927,15 @@ pub fn MeshStationTransport::device_id(self : MeshStationTransport) -> Option[St
   }
 }
 
+/// This device's claim for its endpoint in the transport's workspace (`endpoint_claim`), signed by its mesh: none
+/// before the mesh is up.
+pub fn MeshStationTransport::endpoint_claim(self : MeshStationTransport) -> Option[EndpointClaim] {
+  match self.mesh_inst {
+    Some(m) => Some(endpoint_claim(m, self.config.workspace, m.device_id()))
+    None => None
+  }
+}
+
 pub fn MeshStationTransport::link(self : MeshStationTransport) -> Option[mesh::Link] {
   self.active_link
 }
@@ -1064,7 +1086,7 @@ pub fn MeshStationTransport::connect_k(
             let presented_epoch_box : Array[Int64] = [0L]
             let cred_source = fn(device_id : String, fresh : Bool, ck : (effect::Exit[mesh::Presented]) -> Unit) -> Unit {
               let captured_ep = self.current_cred_epoch()
-              get_cred(device_id, fresh, fn(cex : effect::Exit[String]) -> Unit {
+              get_cred(device_id, fresh, endpoint_claim(m, ws, device_id), fn(cex : effect::Exit[String]) -> Unit {
                 match cex {
                   effect::Exit::Interrupted => ck(effect::Exit::Interrupted)
                   effect::Exit::Failed(e) => ck(effect::Exit::Failed(e))

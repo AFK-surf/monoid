@@ -46,7 +46,19 @@ fn emit_topic_refresh(
       continue
     }
     match evaluate_runtime_topic(sess, sub.id, sub.topic, changed_keys=changed_keys) {
+      // (a refusal said once as it comes, the value let go of so the next is said whole: `routing.ts`' `err`, an
+      // account signed out among them)
+      Some(protocol::CoreEvent::Err(eid, err)) => {
+        let said = err.code + "\n" + err.message
+        if sub.last_err != Some(said) {
+          sub.last_err = Some(said)
+          sub.last_val = None
+          let (ej, eb) = sess.core.encode_sub_event(sub.topic, protocol::CoreEvent::Err(eid, err))
+          emit_wire(ej, payload=eb)
+        }
+      }
       Some(protocol::CoreEvent::Value(_, new_val, _)) => {
+        sub.last_err = None
         match sub.last_val {
           Some(prev_val) => {
             if !protocol::json_equal(prev_val, new_val) {
@@ -89,18 +101,20 @@ fn runtime_topic_host(sess : RuntimeSession) -> sync::TopicHost {
 }
 
 /// The value of a subscription the runtime answers itself (`chats`, `chat`, `stations`, by `sess.core` with the
-/// runtime's `TopicHost`, then the static topics of `handle_runtime_subscribe`); `None` when `sess.core` answers the
-/// topic.
+/// runtime's `TopicHost`; `loginSessions`, login_sessions.pion; then the static topics of `handle_runtime_subscribe`);
+/// `None` when `sess.core` answers the topic. `shown`: a page subscribing to it now, not a refresh.
 fn evaluate_runtime_topic(
   sess : RuntimeSession,
   id : Int64,
   topic : protocol::Topic,
   changed_keys : Option[Array[(String, String)]] = None,
+  shown : Bool = false,
 ) -> Option[protocol::CoreEvent] {
   match topic.name {
     "chats" => sess.core.answer_chats_topic(id, topic, runtime_topic_host(sess), changed_keys=changed_keys)
     "chat" => sess.core.answer_chat_topic(id, topic, runtime_topic_host(sess))
     "stations" => sess.core.answer_stations_topic(id, topic, runtime_topic_host(sess))
+    "loginSessions" => Some(login_sessions_topic(sess, id, topic, shown=shown))
     _ => handle_runtime_subscribe(sess, id, topic)
   }
 }

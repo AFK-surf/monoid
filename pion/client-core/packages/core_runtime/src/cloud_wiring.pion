@@ -55,6 +55,7 @@ fn wire_live_cloud_sync(
           emit_refresh_for(sess, sync::RefreshCause::CloudCommit)
           let _ = reconcile_station_autodial(sess)
           read_linked_workspaces(sess)
+          login_sessions_me_came(sess)
         }
         Err(msg) => if msg == "reentrant_membership_commit" {
           schedule_deferred_me_reconcile(sess, cs)
@@ -238,6 +239,8 @@ fn runtime_make_refresh_host(
       } else if invalidated {
         persist_accounts_doc(sess.db, sess.core)
         emit_topic_refresh(sess, "accounts")
+        // (its sign-ins' page told it is signed out, `routing.ts`)
+        emit_topic_refresh(sess, "loginSessions")
       }
     },
     now_ms: fn() -> Int64 { pion_core_wall_now_ms() },
@@ -407,6 +410,31 @@ fn handle_cloud_sync_call(sess : RuntimeSession, id : Int64, params : base_codec
               }
               Ok(true) => ()
             }
+            // (the account read again whole, its sign-ins with it, answered once they are read: `refreshAccount`)
+            let sessions_read = [false]
+            let held_ok : Array[Option[protocol::CoreEvent]] = [None]
+            login_sessions_account_read(sess, done=fn() -> Unit {
+              sessions_read[0] = true
+              match held_ok[0] {
+                Some(ev) => {
+                  held_ok[0] = None
+                  // (said only while the session it was asked in stands, as every answer of cloud.sync is)
+                  if sess.stopped || sess.session_gen != req_session_gen || sess.core.membership.is_session_invalidated() {
+                    emit_call_err(id, "session_invalidated", "session invalidated during cloud.sync")
+                  } else {
+                    emit_reply(ev)
+                  }
+                }
+                None => ()
+              }
+            })
+            let reply_ok = fn(ev : protocol::CoreEvent) -> Unit {
+              if sessions_read[0] {
+                emit_reply(ev)
+              } else {
+                held_ok[0] = Some(ev)
+              }
+            }
             // Verified `me.sub == db_account_sub`: bind live `sess.cloud` without overwriting a newer
             // live bearer rotated by `AccountRefreshCoordinator` or `auth.complete` while in flight!
             let sess_sid = match sess.core.account_sessions.get(me.sub) { Some(s) => s; None => "" }
@@ -475,7 +503,7 @@ fn handle_cloud_sync_call(sess : RuntimeSession, id : Int64, params : base_codec
                   ("workspaces", base_codec::json_int(me.workspaces.length())),
                   ("relays", base_codec::json_int(me.relays.length())),
                 ]), None)
-                emit_reply(ok_ev)
+                reply_ok(ok_ev)
                 emit_topic_refresh(sess, "workspaces")
                 let _ = reconcile_station_autodial(sess)
                 fk(effect::Exit::Succeeded(()))
@@ -528,7 +556,7 @@ fn handle_cloud_sync_call(sess : RuntimeSession, id : Int64, params : base_codec
                               ("workspace", base_codec::json_str(ws.id)),
                               ("stale", base_codec::json_bool(true)),
                             ]), None)
-                            emit_reply(ok_ev)
+                            reply_ok(ok_ev)
                             emit_topic_refresh(sess, "workspaces")
                           }
                           Ok(true) => {
@@ -543,7 +571,7 @@ fn handle_cloud_sync_call(sess : RuntimeSession, id : Int64, params : base_codec
                               ("members", base_codec::json_int(ws.members.length())),
                               ("stations", base_codec::json_int(ws.stations.length())),
                             ]), None)
-                            emit_reply(ok_ev)
+                            reply_ok(ok_ev)
                             emit_refresh_for(sess, sync::RefreshCause::CloudCommit)
                             let _ = reconcile_station_autodial(sess)
                           }

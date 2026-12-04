@@ -407,6 +407,7 @@ pub fn CloudSync::fetch_member_credential_k(
   now_sec : Int64,
   k : (effect::Exit[MemberCredential]) -> Unit,
   fresh : Bool = false,
+  said : Option[DeviceSaid] = None,
 ) -> Unit {
   let cache_key = ws_id + "/" + device
   let captured_epoch = self.current_cred_epoch(ws_id)
@@ -443,7 +444,7 @@ pub fn CloudSync::fetch_member_credential_k(
       effect::Exit::Failed(e) => k(effect::Exit::Failed(e))
       effect::Exit::Interrupted => k(effect::Exit::Interrupted)
     }
-  })
+  }, said=said)
 }
 
 /// Reconcile `/v1/me` through the single atomic commit hook, capturing `(orig_sub, orig_session, orig_gen, req_seq)`

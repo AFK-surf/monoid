@@ -181,6 +181,19 @@ fn answer_after_reread(
   fence : sync::CloudWriteFence,
   k : (Result[base_codec::Json, protocol::CoreError]) -> Unit,
 ) -> Unit {
+  answer_within_reread(sess, answer, k, fn(done : () -> Unit) -> Unit {
+    reread_after_write_k(sess, sub, method, path, answer, fence, done)
+  })
+}
+
+/// Answer `k` with `answer` once `reread` says it is done, or after `REREAD_WAIT_MS`, whichever is first
+/// (`execute.ts` `rereadAfterWrite`); the reading goes on after.
+fn answer_within_reread(
+  sess : RuntimeSession,
+  answer : base_codec::Json,
+  k : (Result[base_codec::Json, protocol::CoreError]) -> Unit,
+  reread : (() -> Unit) -> Unit,
+) -> Unit {
   let answered = [false]
   let deadline : Array[Option[effect::Fiber[Unit]]] = [None]
   let answer_once = fn() -> Unit {
@@ -205,7 +218,7 @@ fn answer_after_reread(
       dk(effect::Exit::Succeeded(()))
     })
   }))
-  reread_after_write_k(sess, sub, method, path, answer, fence, answer_once)
+  reread(answer_once)
 }
 
 /// The account a workspace is, as the mounted account's `/v1/me` lists it (`core.workspaces.owner`): the
@@ -221,7 +234,8 @@ fn workspace_owner_of(sess : RuntimeSession, ws : String) -> String {
 /// What a cloud write as `sub` changed (`sync/cloud.ts` `afterWrite`): its `/v1/me` read first when the write
 /// reaches the account, then the view of the workspace written in that it answered with held at once under `fence`
 /// (`#took`: no request, so a read that fails after it, or none, leaves it held), then the workspaces still the
-/// account's that it changed otherwise read again; `done` once all ended, held, read or not.
+/// account's that it changed otherwise and, a write of its sign-ins, its `loginSessions` read again; `done` once all
+/// ended, held, read or not.
 fn reread_after_write_k(
   sess : RuntimeSession,
   sub : String,
@@ -260,18 +274,23 @@ fn reread_after_write_k(
       }
       None => ()
     }
-    let left = [plan.workspaces.length()]
+    let left = [plan.workspaces.length() + (if plan.sessions { 1 } else { 0 })]
     if left[0] == 0 {
       done()
       return
     }
+    let one_done = fn() -> Unit {
+      left[0] = left[0] - 1
+      if left[0] == 0 {
+        done()
+      }
+    }
     for i in 0..<plan.workspaces.length() {
-      runtime_reread_workspace_k(sess, plan.workspaces[i], fn() -> Unit {
-        left[0] = left[0] - 1
-        if left[0] == 0 {
-          done()
-        }
-      })
+      runtime_reread_workspace_k(sess, plan.workspaces[i], one_done)
+    }
+    // (the account's sign-ins, where the write was of them: `afterWrite`'s `/v1/auth/`)
+    if plan.sessions {
+      read_login_sessions_k(sess, sub, one_done)
     }
   }
   if first.me {
@@ -301,6 +320,7 @@ fn runtime_reread_me_k(sess : RuntimeSession, done : () -> Unit) -> Unit {
             emit_refresh_for(sess, sync::RefreshCause::MeReread)
             let _ = reconcile_station_autodial(sess)
             read_linked_workspaces(sess)
+            login_sessions_me_came(sess)
           }
           Err(msg) => if msg == "reentrant_membership_commit" {
             schedule_deferred_me_reconcile(sess, cs)

@@ -168,7 +168,6 @@ fn pair_cred_final(message : String) -> Bool {
 
 /// The new device's member credential for workspace `ws`, for its main endpoint (`credential(ws, base, …)`).
 fn pair_credential_k(sess : RuntimeSession, ws : String, k : (Result[String, sync::PairCredError]) -> Unit) -> Unit {
-  let device = sess.core.device_id
   let cs = match sess.cloud {
     Some(c) => c
     None => {
@@ -176,30 +175,75 @@ fn pair_credential_k(sess : RuntimeSession, ws : String, k : (Result[String, syn
       return
     }
   }
-  if device.length() == 0 || !sess.core.can_read_workspace(ws) {
+  if !sess.core.can_read_workspace(ws) {
     k(Err(sync::PairCredError::{ message: "workspace access revoked", final_: true }))
     return
   }
   // (in a task of its own: asked from a call answered as it comes, outside any)
   let gen = sess.session_gen
   let _ = sess.core.rt.fork_quiet_named("pair credential", fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
-    cs.fetch_member_credential_k(ws, device, pion_core_wall_now_ms() / 1000L, fn(ex : effect::Exit[sync::MemberCredential]) -> Unit {
-      fk(effect::Exit::Succeeded(()))
-      if sess.stopped || sess.session_gen != gen {
+    // (with this device's claim for its endpoint, signed by the pairing endpoint's mesh, made first where it is not
+    // up yet: `pair.ts` `claimBy(mesh, ws, base)`)
+    pair_mesh_k(sess, fn(r : Result[mesh::Mesh, String]) -> Unit {
+      if sess.stopped || sess.session_gen != gen || !sess.core.can_read_workspace(ws) {
+        fk(effect::Exit::Succeeded(()))
         k(Err(sync::PairCredError::{ message: "account_context_changed", final_: true }))
         return
       }
-      match ex {
-        effect::Exit::Succeeded(mc) => k(Ok(mc.credential))
-        effect::Exit::Failed(e) => {
-          let message = effect::effect_error_to_string(e)
-          k(Err(sync::PairCredError::{ message: message, final_: pair_cred_final(message) }))
+      match r {
+        // (the endpoint and its proof of the same mesh's key: `credential(ws, base, …, claimBy(mesh, ws, base))`, a
+        // cold start's key the one the endpoint was just made with)
+        Ok(m) => {
+          let device = m.device_id()
+          if device.length() == 0 {
+            fk(effect::Exit::Succeeded(()))
+            k(Err(sync::PairCredError::{ message: "pair endpoint has no key", final_: false }))
+            return
+          }
+          let said = sess.core.credential_said(sync::endpoint_claim(m, ws, device))
+          // (asked in a task of its own: an endpoint made just now answers in the task that made it, which ends, and a
+          // shell call's answer reaches only a task still waiting on it)
+          fk(effect::Exit::Succeeded(()))
+          let _ = sess.core.rt.fork_quiet_named("pair credential ask", fn(ak : (effect::Exit[Unit]) -> Unit) -> Unit {
+            pair_credential_ask_k(sess, cs, ws, device, said, gen, k, ak)
+          })
         }
-        effect::Exit::Interrupted => k(Err(sync::PairCredError::{ message: "interrupted", final_: false }))
+        Err(e) => {
+          fk(effect::Exit::Succeeded(()))
+          k(Err(sync::PairCredError::{ message: "pair endpoint: " + e, final_: false }))
+        }
       }
-      let _ = drain_and_emit(sess)
     })
   })
+}
+
+/// The credential's ask with what this device says of itself (`said`), answered to `k` while the session stands.
+fn pair_credential_ask_k(
+  sess : RuntimeSession,
+  cs : sync::CloudSync,
+  ws : String,
+  device : String,
+  said : sync::DeviceSaid,
+  gen : Int64,
+  k : (Result[String, sync::PairCredError]) -> Unit,
+  fk : (effect::Exit[Unit]) -> Unit,
+) -> Unit {
+  cs.fetch_member_credential_k(ws, device, pion_core_wall_now_ms() / 1000L, fn(ex : effect::Exit[sync::MemberCredential]) -> Unit {
+    fk(effect::Exit::Succeeded(()))
+    if sess.stopped || sess.session_gen != gen {
+      k(Err(sync::PairCredError::{ message: "account_context_changed", final_: true }))
+      return
+    }
+    match ex {
+      effect::Exit::Succeeded(mc) => k(Ok(mc.credential))
+      effect::Exit::Failed(e) => {
+        let message = effect::effect_error_to_string(e)
+        k(Err(sync::PairCredError::{ message: message, final_: pair_cred_final(message) }))
+      }
+      effect::Exit::Interrupted => k(Err(sync::PairCredError::{ message: "interrupted", final_: false }))
+    }
+    let _ = drain_and_emit(sess)
+  }, said=Some(said))
 }
 
 /// The core's pairing hooks: randomness, credentials and the dialer.
@@ -208,6 +252,18 @@ fn wire_pair_hooks(sess : RuntimeSession) -> Unit {
   sess.core.set_pair_host(sync::PairHost::new(
     fn(ws : String, k : (Result[String, sync::PairCredError]) -> Unit) -> Unit { pair_credential_k(sess, ws, k) },
     fn(id : String, wss : Array[String], k : (Result[sync::PairDuplex, String]) -> Unit) -> Unit { pair_dial_k(sess, id, wss, k) },
+    // (a cold start's key: the pairing endpoint made, its id this device's, `pair.ts`'s `mesh` up before `base`)
+    key=Some(fn(k : (Result[String, String]) -> Unit) -> Unit {
+      pair_mesh_k(sess, fn(r : Result[mesh::Mesh, String]) -> Unit {
+        match r {
+          Ok(m) => {
+            publish_mesh_device_id(sess, m.device_id())
+            k(Ok(m.device_id()))
+          }
+          Err(e) => k(Err(e))
+        }
+      })
+    }),
   ))
 }
 
