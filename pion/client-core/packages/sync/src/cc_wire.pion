@@ -207,6 +207,10 @@ fn ClientCore::handle_auth_boundary(self : ClientCore, ev : AuthBoundaryEvent) -
       self.station_memory_forget_kept(None)
     }
     AuthBoundaryEvent::Workspace(ws, _) | AuthBoundaryEvent::WorkspaceAndVault(ws, _, _) => {
+      // (its permissions to be confirmed again: nothing heard or shown of its chats kept, nothing noticed meanwhile)
+      if self.membership.has_pending_auth_confirm(ws) {
+        self.notices_drop_workspace(ws)
+      }
       self.drop_lock_drafts(Some(ws))
       self.station_presets_forget(Some(ws))
       // (the screens and terminals kept of its stations: off the disk, as `clearProtectedMemory` takes them)

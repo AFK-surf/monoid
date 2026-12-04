@@ -406,18 +406,15 @@ fn ClientCore::call_notify_set(self : ClientCore, req : protocol::CoreRequest, i
     ("muted", base_codec::json_arr(muted_j)),
   ])
   let _ = store::put_account_doc(self.db, "notify", base_codec::json_stringify(persist_j))
-  let filt_notices : Array[views::NoticeItemInput] = []
-  for i in 0..<self.notices_held.length() {
-    if self.can_read_workspace(self.notices_held[i].workspace) {
-      filt_notices.push(self.notices_held[i])
-    }
-  }
+  // (`attend.ts` `set`: turned off, nothing shown; else nothing shown of a workspace not heard of now)
+  self.notify_set_shown()
   match views::project_notify(
     self.db,
     self.current_notify_state(),
-    filt_notices,
+    self.notify_shown(),
     lang=self.lang,
     allow_workspace=Some(fn(w : String) -> Bool { self.can_read_workspace(w) }),
+    as_given=true,
   ) {
     sql::SqlResult::Ok(j) => return Some(protocol::CoreEvent::Ok(id, j, None))
     sql::SqlResult::Err(e) => return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "sql_error", message: e.to_string() }))
