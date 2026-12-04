@@ -9,6 +9,7 @@ import { AGY_FILE_TOKENS, agyCompany, agyHome, agyPlan, agyTakeBack, agyToken, g
 import { type Env, platform } from "../platform/index.ts";
 import { profileFetch } from "../ops/agent-env.ts";
 import { type Lang, Said, stationLang, tr } from "../ops/i18n.ts";
+import { code as noticeCode } from "../ops/notice-code.ts";
 import { withShellCommand } from "../ops/shell-path.ts";
 import { RenewRefused } from "./console.ts";
 import type { ProfileQuota, QuotaWindow, QuotaWindowKind, Urls } from "./profiles.ts";
@@ -404,7 +405,7 @@ export async function agyQuota(home: string, sourceEnv: Env, urls: Urls, lang: L
   // Before sign-in (no token file in the profile's, none to take back from the keychain: agents/agy.ts `agyTakeBack`),
   // return signed out immediately without spawning `agy`.
   if (!(await agyTakeBack(home))) {
-    throw new Said(tr(lang, "station.quota.signInExpired"));
+    throw new Said(noticeCode("station.quota.signInExpired"), lang);
   }
   const baseEnv: Record<string, string> = {};
   for (const [k, v] of Object.entries(sourceEnv)) {
@@ -421,7 +422,7 @@ export async function agyQuota(home: string, sourceEnv: Env, urls: Urls, lang: L
   await mkdir(home, { recursive: true });
   const { code, stdout, stderr, authPrompted } = await runAgyUsage(command, runEnv, home);
   if (authPrompted) {
-    throw new RenewRefused(401, tr(lang, "station.quota.signInExpired"));
+    throw new RenewRefused(401, noticeCode("station.quota.signInExpired"), lang);
   }
   const parsed = parseJsonLine(stdout);
   if (parsed !== null && parsed.status === "SUCCESS") {
@@ -464,10 +465,10 @@ export async function agyQuota(home: string, sourceEnv: Env, urls: Urls, lang: L
   }
   // Google's words are of the account's free tier alone and come for paid accounts too, so they would send people
   // to the wrong cause: said as what they mean and where to look.
-  if (location) throw new Said(tr(lang, "station.quota.agyLocation"));
+  if (location) throw new Said(noticeCode("station.quota.agyLocation"), lang);
   const detail = clipKeepingLinks(said, 300);
   if (authFailure(detail)) {
-    throw new RenewRefused(401, tr(lang, "station.quota.signInExpired"));
+    throw new RenewRefused(401, noticeCode("station.quota.signInExpired"), lang);
   }
   if (networkFailure(detail)) {
     const err: NodeJS.ErrnoException = new Error(detail || "agy /usage network error");

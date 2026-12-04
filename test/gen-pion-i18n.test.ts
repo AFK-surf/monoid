@@ -8,6 +8,8 @@ import { dirname, join } from "node:path";
 import { after, test } from "node:test";
 import {
   CLIENT_CORE_OUT,
+  CLIENT_CORE_STATION_CODES_OUT,
+  clientCoreSources,
   generateClientCore,
   loadCatalog,
   parseBrand,
@@ -85,15 +87,16 @@ fn word(kind : String) -> String {
 }
 `;
 
-test("the keys said are the literals under a part's name in production sources, comments and tests left out", () => {
+test("the keys said are the literals under a part's name in production sources, comments and tests left out, and every station key", () => {
   const root = repo({
     [VIEW]: SAYS,
     "pion/client-core/packages/views/src/view_test.pion": `test "t" { i18n::tr("zh", "core-views.offline") + "core-views.new_chat" }\n`,
   });
   const out = generateClientCore(root);
   const keys = [...out.matchAll(/^ {4}"([^"]+)" => Some/gm)].map((m) => m[1]);
-  assert.deepEqual(keys, ["core-views.in_table", "core-views.offline", "core-views.plain.link"]);
-  assert.match(out, /pub let CATALOG_COUNT : Int = 3\n/);
+  // (a station's notice code may be of any station key: `client/i18n/notice-code.ts`)
+  assert.deepEqual(keys, ["core-views.in_table", "core-views.offline", "core-views.plain.link", "station.ok"]);
+  assert.match(out, /pub let CATALOG_COUNT : Int = 4\n/);
   assert.match(out, /"core-views.offline" => Some\(LangEntries::\{ zh: CatalogEntry::Plain\("\{name\} 离线"\), zh_tw: /);
   assert.match(out, /pub fn stillfail_product\(\) -> Product \{/);
 });
@@ -135,7 +138,36 @@ test("a key whose words name still.fail is said only with tr_branded in producti
     [VIEW]: `fn f() -> String {\n  i18n::tr_branded(lang, "core-views.reset", origin) + i18n::tr_branded(lang, "core-views.site", origin)\n}\n`,
     "pion/client-core/packages/views/src/view_test.pion": `test "t" {\n  same(tr_branded("zh", "core-views.reset", ""), tr("zh", "core-views.reset"))\n}\n`,
   });
-  assert.match(generateClientCore(branded), /pub let CATALOG_COUNT : Int = 2\n/);
+  assert.match(generateClientCore(branded), /pub let CATALOG_COUNT : Int = 3\n/);
+});
+
+test("the client core says every station key, and the pills' words and classes of notice-codes.json", () => {
+  const codes = "client/i18n/notice-codes.json";
+  const root = repo({ [VIEW]: SAYS }, (_lang, p) => {
+    part(p, "station")["station.notice.x"] = "出错了：{why}";
+    part(p, "core-views")["core-views.notice.pill"] = "坏了";
+  });
+  writeFileSync(join(root, codes), JSON.stringify({ "station.notice.x": { external: "startReason", software: { runtime: "codex", preferRepair: true }, pill: "core-views.notice.pill" } }));
+  const core = generateClientCore(root);
+  const keys = [...core.matchAll(/^ {4}"([^"]+)" => Some\(LangEntries/gm)].map((m) => m[1]);
+  assert.deepEqual(keys, ["core-views.in_table", "core-views.notice.pill", "core-views.offline", "core-views.plain.link", "station.notice.x", "station.ok"]);
+  assert.match(
+    core,
+    /"station\.notice\.x" => Some\(NoticeCodeClass::\{ external: "startReason", profile_action: "", software: "codex", prefer_repair: true, pill: "core-views\.notice\.pill", short: "", mark: "" \}\)/,
+  );
+  writeFileSync(join(root, codes), JSON.stringify({ "station.notice.gone": {} }));
+  assert.throws(() => generateClientCore(root), /station\.notice\.gone is not a key of station\.json/);
+  writeFileSync(join(root, codes), JSON.stringify({ "station.notice.x": { pill: "core-views.nope" } }));
+  assert.throws(() => generateClientCore(root), /its pill core-views\.nope is not in/);
+  writeFileSync(join(root, codes), JSON.stringify({ "station.notice.x": { colour: "red" } }));
+  assert.throws(() => generateClientCore(root), /colour is read by no client/);
+});
+
+test("the client core's sources are its own files, not the catalog's or the notice classes the generator writes", () => {
+  const root = repo({ [VIEW]: SAYS, "client/i18n/notice-codes.json": JSON.stringify({ "station.ok": {} }) });
+  assert.deepEqual(run({ targets: ["client-core"], check: false, root }), []);
+  assert.match(readFileSync(join(root, CLIENT_CORE_STATION_CODES_OUT), "utf8"), /"station\.ok" => Some\(NoticeCodeClass/);
+  assert.deepEqual(clientCoreSources(root).map((s: { path: string }) => s.path), [VIEW]);
 });
 
 test("the parity harness names no keys", () => {
@@ -198,6 +230,7 @@ test("--check finds a missing or changed target and passes once written", () => 
   assert.deepEqual(run({ targets, check: true, root }), [
     `${STATION_OUT} is missing; run \`node scripts/gen-pion-i18n.mjs --station\``,
     `${CLIENT_CORE_OUT} is missing; run \`node scripts/gen-pion-i18n.mjs --client-core\``,
+    `${CLIENT_CORE_STATION_CODES_OUT} is missing; run \`node scripts/gen-pion-i18n.mjs --client-core\``,
   ]);
   assert.deepEqual(run({ targets, check: false, root }), []);
   assert.deepEqual(run({ targets, check: true, root }), []);

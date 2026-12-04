@@ -283,6 +283,61 @@ pub fn ActorsGen::said_last_k(
   })
 }
 
+/// Third-party words as a code's value: at most 4,000 UTF-16 units of them, a surrogate pair never cut (Node
+/// `ops/notice-code.ts` `quote`).
+pub fn quote_arg(s : String) -> String {
+  if js_json::utf16_len(s) <= 4000 {
+    return s
+  }
+  let u = js_json::utf16_units(s)
+  let end = if u[3999] >= 0xD800 && u[3999] <= 0xDBFF { 3999 } else { 4000 }
+  js_json::utf16_slice(s, 0, end)
+}
+
+/// A station notice's code (`client/i18n/notice-code.ts` `NoticeCode`): the catalog key it was worded from with `t`,
+/// and that key's args (none where `args` is null).
+pub fn notice_code(key : String, args : base_codec::Json) -> base_codec::Json {
+  match args {
+    base_codec::Json::Null => base_codec::json_obj([("key", sessions_core::jstr(key))])
+    _ => base_codec::json_obj([("key", sessions_core::jstr(key)), ("args", args)])
+  }
+}
+
+/// `code` as `node.notice` sends it beside `text`: in the contract's order (`key`, `args`, `failed`, `restAt`), with
+/// `failed` exactly when the text begins with ⚠️ (whoever added it); null where there is no code (none with a string
+/// `key`: an older Node's words, a notice not worded by the station).
+pub fn notice_code_for(text : String, code : base_codec::Json) -> base_codec::Json {
+  let key = match sessions_core::jget(code, "key") {
+    Some(base_codec::Json::Str(k)) => k
+    _ => return base_codec::json_null()
+  }
+  let out : Array[(String, base_codec::Json)] = [("key", sessions_core::jstr(key))]
+  match sessions_core::jget(code, "args") {
+    Some(v) => {
+      match v {
+        base_codec::Json::Obj(_) => out.push(("args", v))
+        _ => ()
+      }
+    }
+    None => ()
+  }
+  if text.starts_with("⚠️ ") {
+    out.push(("failed", sessions_core::jbool(true)))
+  }
+  match sessions_core::jget(code, "restAt") {
+    Some(v) => {
+      match v {
+        base_codec::Json::Num(_, _) => out.push(("restAt", v))
+        _ => ()
+      }
+    }
+    None => ()
+  }
+  base_codec::json_obj(out)
+}
+
+/// Posts a station notice: `node.notice [text, profile, runtime, change, about, quiet, code]`. An older Node reads
+/// the first six only, and words it as before.
 pub fn ActorsGen::notice_k(
   self : ActorsGen,
   a : Actor,
@@ -292,6 +347,7 @@ pub fn ActorsGen::notice_k(
   change : base_codec::Json,
   about : Option[String],
   quiet : Bool,
+  code : base_codec::Json,
   k : (effect::Exit[Unit]) -> Unit,
 ) -> Unit {
   let about_v = match about {
@@ -301,7 +357,15 @@ pub fn ActorsGen::notice_k(
   self.rpc_k(
     a.key,
     "node.notice",
-    [sessions_core::jstr(text), profile, runtime, change, about_v, sessions_core::jbool(quiet)],
+    [
+      sessions_core::jstr(text),
+      profile,
+      runtime,
+      change,
+      about_v,
+      sessions_core::jbool(quiet),
+      notice_code_for(text, code),
+    ],
     fn(ex : effect::Exit[base_codec::Json]) -> Unit {
       match ex {
         effect::Exit::Succeeded(_) => k(effect::Exit::Succeeded(()))
@@ -312,41 +376,85 @@ pub fn ActorsGen::notice_k(
   )
 }
 
+/// The station's words for `key` in its language with their code (`t_k`, `notice_code`).
+pub fn ActorsGen::t_coded_k(
+  self : ActorsGen,
+  a : Actor,
+  key : String,
+  args : base_codec::Json,
+  k : (effect::Exit[(String, base_codec::Json)]) -> Unit,
+) -> Unit {
+  self.t_k(a, key, args, fn(ex : effect::Exit[String]) -> Unit {
+    match ex {
+      effect::Exit::Succeeded(s) => k(effect::Exit::Succeeded((s, notice_code(key, args))))
+      effect::Exit::Failed(e) => k(effect::Exit::Failed(e))
+      effect::Exit::Interrupted => k(effect::Exit::Interrupted)
+    }
+  })
+}
+
+/// Node's notice words by `name` with their code: `node.words ["coded", name, ...args]` answers `{text, code}`. A host
+/// from before codes refuses `coded` as a name it has no words for ("no words named coded"; or a test answers it
+/// otherwise): the words are asked by their name as before, with no code, so the notice is still posted in the
+/// station's words. Any other failure is the failure.
+pub fn ActorsGen::coded_words_k(
+  self : ActorsGen,
+  a : Actor,
+  name : String,
+  args : Array[base_codec::Json],
+  k : (effect::Exit[(String, base_codec::Json)]) -> Unit,
+) -> Unit {
+  let coded : Array[base_codec::Json] = [sessions_core::jstr("coded"), sessions_core::jstr(name)]
+  let plain : Array[base_codec::Json] = [sessions_core::jstr(name)]
+  for i in 0..<args.length() {
+    coded.push(args[i])
+    plain.push(args[i])
+  }
+  let uncoded = fn() -> Unit {
+    self.rpc_k(a.key, "node.words", plain, fn(ex : effect::Exit[base_codec::Json]) -> Unit {
+      match ex {
+        effect::Exit::Succeeded(v) => {
+          k(effect::Exit::Succeeded((str_or(sessions_core::str_of(Some(v)), ""), base_codec::json_null())))
+        }
+        effect::Exit::Failed(e) => k(effect::Exit::Failed(e))
+        effect::Exit::Interrupted => k(effect::Exit::Interrupted)
+      }
+    })
+  }
+  self.rpc_k(a.key, "node.words", coded, fn(ex : effect::Exit[base_codec::Json]) -> Unit {
+    match ex {
+      effect::Exit::Interrupted => k(effect::Exit::Interrupted)
+      effect::Exit::Failed(e) => if sessions_core::error_message(e).contains("no words named coded") { uncoded() } else { k(effect::Exit::Failed(e)) }
+      effect::Exit::Succeeded(v) => {
+        match sessions_core::jget(v, "text") {
+          Some(base_codec::Json::Str(text)) => k(effect::Exit::Succeeded((text, sessions_core::field_of(v, "code"))))
+          _ => uncoded()
+        }
+      }
+    }
+  })
+}
+
+/// Why something failed, in Node's words (`compactFailed`, `cannotStartWords`) with their code: the error as Node told
+/// it (its `code` with it where it is the station's own, `Said`) goes back whole.
 pub fn ActorsGen::failed_words_k(
   self : ActorsGen,
   a : Actor,
   how : String,
   e : effect::EffectError,
-  k : (effect::Exit[String]) -> Unit,
+  k : (effect::Exit[(String, base_codec::Json)]) -> Unit,
 ) -> Unit {
   let err = (asked_cause(e)).unwrap_or(base_codec::json_obj([("message", sessions_core::jstr(sessions_core::error_message(e)))]))
-  self.rpc_k(a.key, "node.words", [sessions_core::jstr(how), err], fn(
-    ex : effect::Exit[base_codec::Json],
-  ) -> Unit {
-    match ex {
-      effect::Exit::Succeeded(base_codec::Json::Str(s)) => k(effect::Exit::Succeeded(s))
-      effect::Exit::Succeeded(_) => k(effect::Exit::Succeeded(""))
-      effect::Exit::Failed(e2) => k(effect::Exit::Failed(e2))
-      effect::Exit::Interrupted => k(effect::Exit::Interrupted)
-    }
-  })
+  self.coded_words_k(a, how, [err], k)
 }
 
 pub fn ActorsGen::failure_notice_k(
   self : ActorsGen,
   a : Actor,
   outcome : base_codec::Json,
-  k : (effect::Exit[String]) -> Unit,
+  k : (effect::Exit[(String, base_codec::Json)]) -> Unit,
 ) -> Unit {
-  self.rpc_k(a.key, "node.words", [sessions_core::jstr("failureNotice"), outcome], fn(
-    ex : effect::Exit[base_codec::Json],
-  ) -> Unit {
-    match ex {
-      effect::Exit::Succeeded(v) => k(effect::Exit::Succeeded(str_or(sessions_core::str_of(Some(v)), "")))
-      effect::Exit::Failed(e) => k(effect::Exit::Failed(e))
-      effect::Exit::Interrupted => k(effect::Exit::Interrupted)
-    }
-  })
+  self.coded_words_k(a, "failureNotice", [outcome], k)
 }
 
 pub fn ActorsGen::asked_now_k(
@@ -1152,14 +1260,20 @@ pub fn ActorsGen::pump_k(
               effect::Exit::Failed(e) => k(effect::Exit::Failed(e))
               effect::Exit::Succeeded(false) => after_stopped_notice(effect::Exit::Succeeded(()))
               effect::Exit::Succeeded(true) => {
-                self.deps_k(a, "stoppedNotice", [sessions_core::jstr(a.key)], fn(
+                // `true`: this program takes `{text, code}`; a host from before codes ignores it and answers words
+                self.deps_k(a, "stoppedNotice", [sessions_core::jstr(a.key), sessions_core::jbool(true)], fn(
                   ex_w : effect::Exit[base_codec::Json],
                 ) -> Unit {
                   match ex_w {
                     effect::Exit::Interrupted => k(effect::Exit::Interrupted)
                     effect::Exit::Failed(e) => k(effect::Exit::Failed(e))
                     effect::Exit::Succeeded(v) => {
-                      match sessions_core::str_of(Some(v)) {
+                      // (its words, or `{text, code}` from a Node that codes them: hub.ts `stoppedNotice`)
+                      let (stopped_words, stopped_code) = match v {
+                        base_codec::Json::Str(t) => (Some(t), base_codec::json_null())
+                        _ => (sessions_core::str_of(sessions_core::jget(v, "text")), sessions_core::field_of(v, "code"))
+                      }
+                      match stopped_words {
                         Some(words) => {
                           self.notice_k(
                             a,
@@ -1169,6 +1283,7 @@ pub fn ActorsGen::pump_k(
                             base_codec::json_null(),
                             None,
                             false,
+                            stopped_code,
                             after_stopped_notice,
                           )
                         }
@@ -1891,12 +2006,12 @@ pub fn ActorsGen::warm_waited_on_k(
                               effect::Exit::Failed(err) => k(effect::Exit::Failed(err))
                               effect::Exit::Succeeded(_) => {
                                 self.failed_words_k(a, "cannotStartWords", e, fn(
-                                  ex_fw : effect::Exit[String],
+                                  ex_fw : effect::Exit[(String, base_codec::Json)],
                                 ) -> Unit {
                                   match ex_fw {
                                     effect::Exit::Interrupted => k(effect::Exit::Interrupted)
                                     effect::Exit::Failed(err) => k(effect::Exit::Failed(err))
-                                    effect::Exit::Succeeded(fw) => {
+                                    effect::Exit::Succeeded((fw, said_code)) => {
                                       let said = "⚠️ " + fw
                                       self.t_k(
                                         a,
@@ -1923,6 +2038,7 @@ pub fn ActorsGen::warm_waited_on_k(
                                                           base_codec::json_null(),
                                                           None,
                                                           false,
+                                                          said_code,
                                                           fn(ex_n : effect::Exit[Unit]) -> Unit {
                                                             match ex_n {
                                                               effect::Exit::Interrupted => k(effect::Exit::Interrupted)
@@ -1948,11 +2064,11 @@ pub fn ActorsGen::warm_waited_on_k(
                                                         if l == said {
                                                           post_if_not_dup(true)
                                                         } else if l.starts_with(cannot_start) {
-                                                          self.missing_said_k(a, fn(ex_ms : effect::Exit[String]) -> Unit {
+                                                          self.missing_said_k(a, fn(ex_ms : effect::Exit[(String, base_codec::Json)]) -> Unit {
                                                             match ex_ms {
                                                               effect::Exit::Interrupted => k(effect::Exit::Interrupted)
                                                               effect::Exit::Failed(err) => k(effect::Exit::Failed(err))
-                                                              effect::Exit::Succeeded(ms) => post_if_not_dup(l != ms)
+                                                              effect::Exit::Succeeded((ms, _)) => post_if_not_dup(l != ms)
                                                             }
                                                           })
                                                         } else {
@@ -1991,7 +2107,7 @@ pub fn ActorsGen::warm_waited_on_k(
 fn ActorsGen::missing_said_k(
   self : ActorsGen,
   a : Actor,
-  k : (effect::Exit[String]) -> Unit,
+  k : (effect::Exit[(String, base_codec::Json)]) -> Unit,
 ) -> Unit {
   self.rpc_k(a.key, "node.words", [sessions_core::jstr("runtimeLabel"), sessions_core::jstr(a.runtime)], fn(
     ex_lbl : effect::Exit[base_codec::Json],
@@ -2000,13 +2116,13 @@ fn ActorsGen::missing_said_k(
       effect::Exit::Interrupted => k(effect::Exit::Interrupted)
       effect::Exit::Failed(e) => k(effect::Exit::Failed(e))
       effect::Exit::Succeeded(lbl) => {
-        self.t_k(a, "station.notice.runtimeMissing", base_codec::json_obj([("name", lbl)]), fn(
-          ex_t : effect::Exit[String],
+        self.t_coded_k(a, "station.notice.runtimeMissing", base_codec::json_obj([("name", lbl)]), fn(
+          ex_t : effect::Exit[(String, base_codec::Json)],
         ) -> Unit {
           match ex_t {
             effect::Exit::Interrupted => k(effect::Exit::Interrupted)
             effect::Exit::Failed(e) => k(effect::Exit::Failed(e))
-            effect::Exit::Succeeded(s) => k(effect::Exit::Succeeded("⚠️ " + s))
+            effect::Exit::Succeeded((s, code)) => k(effect::Exit::Succeeded(("⚠️ " + s, code)))
           }
         })
       }
@@ -2089,14 +2205,15 @@ pub fn ActorsGen::pause_for_session_cap_k(
               } else {
                 "station.notice.accountCapPaused"
               }
+              let cap_args = base_codec::json_obj([
+                ("profile", sessions_core::jstr(profile)),
+                ("active", sessions_core::jint(active)),
+                ("cap", sessions_core::jint(cap)),
+              ])
               self.t_k(
                 a,
                 notice_key,
-                base_codec::json_obj([
-                  ("profile", sessions_core::jstr(profile)),
-                  ("active", sessions_core::jint(active)),
-                  ("cap", sessions_core::jint(cap)),
-                ]),
+                cap_args,
                 fn(ex_t : effect::Exit[String]) -> Unit {
                   match ex_t {
                     effect::Exit::Interrupted => k(effect::Exit::Interrupted)
@@ -2110,6 +2227,7 @@ pub fn ActorsGen::pause_for_session_cap_k(
                         base_codec::json_null(),
                         Some(tid),
                         false,
+                        notice_code(notice_key, cap_args),
                         fn(ex_n : effect::Exit[Unit]) -> Unit {
                           match ex_n {
                             effect::Exit::Interrupted => k(effect::Exit::Interrupted)
@@ -2489,11 +2607,11 @@ fn ActorsGen::start_turn_handle_error_k(
                         effect::Exit::Interrupted => finish(effect::Exit::Interrupted)
                         effect::Exit::Failed(e2) => finish(effect::Exit::Failed(e2))
                         effect::Exit::Succeeded(_) => {
-                          let with_said = fn(ex_s : effect::Exit[String]) -> Unit {
+                          let with_said = fn(ex_s : effect::Exit[(String, base_codec::Json)]) -> Unit {
                             match ex_s {
                               effect::Exit::Interrupted => finish(effect::Exit::Interrupted)
                               effect::Exit::Failed(e2) => finish(effect::Exit::Failed(e2))
-                              effect::Exit::Succeeded(said) => {
+                              effect::Exit::Succeeded((said, said_code)) => {
                                 self.t_k(
                                   a,
                                   "station.notice.cannotStart",
@@ -2523,6 +2641,7 @@ fn ActorsGen::start_turn_handle_error_k(
                                                     base_codec::json_null(),
                                                     about_id,
                                                     false,
+                                                    said_code,
                                                     fn(ex_n : effect::Exit[Unit]) -> Unit {
                                                       match ex_n {
                                                         effect::Exit::Interrupted => finish(effect::Exit::Interrupted)
@@ -2547,11 +2666,11 @@ fn ActorsGen::start_turn_handle_error_k(
                                                   if l == said {
                                                     post_if_not_dup(true)
                                                   } else if !missing && l.starts_with(cannot_start) {
-                                                    self.missing_said_k(a, fn(ex_ms : effect::Exit[String]) -> Unit {
+                                                    self.missing_said_k(a, fn(ex_ms : effect::Exit[(String, base_codec::Json)]) -> Unit {
                                                       match ex_ms {
                                                         effect::Exit::Interrupted => finish(effect::Exit::Interrupted)
                                                         effect::Exit::Failed(e2) => finish(effect::Exit::Failed(e2))
-                                                        effect::Exit::Succeeded(ms) => post_if_not_dup(l != ms)
+                                                        effect::Exit::Succeeded((ms, _)) => post_if_not_dup(l != ms)
                                                       }
                                                     })
                                                   } else {
@@ -2573,9 +2692,9 @@ fn ActorsGen::start_turn_handle_error_k(
                           if missing {
                             self.missing_said_k(a, with_said)
                           } else {
-                            self.failed_words_k(a, "cannotStartWords", e, fn(ex_fw : effect::Exit[String]) -> Unit {
+                            self.failed_words_k(a, "cannotStartWords", e, fn(ex_fw : effect::Exit[(String, base_codec::Json)]) -> Unit {
                               match ex_fw {
-                                effect::Exit::Succeeded(fw) => with_said(effect::Exit::Succeeded("⚠️ " + fw))
+                                effect::Exit::Succeeded((fw, fw_code)) => with_said(effect::Exit::Succeeded(("⚠️ " + fw, fw_code)))
                                 effect::Exit::Failed(e2) => with_said(effect::Exit::Failed(e2))
                                 effect::Exit::Interrupted => with_said(effect::Exit::Interrupted)
                               }
@@ -2797,7 +2916,7 @@ pub fn ActorsGen::start_turn_body_k(
                           "station.notice.afreshCold",
                           "as its cache is over",
                           true,
-                          fn(ex_cl : effect::Exit[Option[String]]) -> Unit {
+                          fn(ex_cl : effect::Exit[Option[(String, base_codec::Json)]]) -> Unit {
                             match ex_cl {
                               effect::Exit::Succeeded(_) => after_cold_afresh(effect::Exit::Succeeded(()))
                               effect::Exit::Failed(e) => after_cold_afresh(effect::Exit::Failed(e))
@@ -4296,6 +4415,7 @@ pub fn ActorsGen::give_up_k(
             base_codec::json_null(),
             turn,
             false,
+            notice_code("station.notice.noResult", base_codec::json_null()),
             fn(ex_n : effect::Exit[Unit]) -> Unit {
               match ex_n {
                 effect::Exit::Interrupted => k(effect::Exit::Interrupted)
@@ -4325,7 +4445,13 @@ pub fn ActorsGen::give_up_k(
             effect::Exit::Interrupted => k(effect::Exit::Interrupted)
             effect::Exit::Failed(e) => k(effect::Exit::Failed(e))
             effect::Exit::Succeeded(msg) => {
-              let words = "⚠️ " + msg + "\n\n" + quoted
+              let head = "⚠️ " + msg + "\n\n"
+              let words = head + quoted
+              // (the agent's own last words follow the station's: verbatim, never worded again)
+              let rest_code = base_codec::json_obj([
+                ("key", sessions_core::jstr("station.notice.noResultSaid")),
+                ("restAt", sessions_core::jint(js_json::utf16_len(head))),
+              ])
               self.notice_k(
                 a,
                 words,
@@ -4334,6 +4460,7 @@ pub fn ActorsGen::give_up_k(
                 base_codec::json_null(),
                 turn,
                 false,
+                rest_code,
                 fn(ex_n : effect::Exit[Unit]) -> Unit {
                   match ex_n {
                     effect::Exit::Interrupted => k(effect::Exit::Interrupted)
@@ -5928,6 +6055,7 @@ fn ActorsGen::on_turn_ended_codex_auth_k(
                                 base_codec::json_null(),
                                 Some(t.id),
                                 false,
+                                notice_code("station.notice.codexUpdating", base_codec::json_null()),
                                 fn(ex_n : effect::Exit[Unit]) -> Unit {
                                   match ex_n {
                                     effect::Exit::Interrupted => finish(effect::Exit::Interrupted)
@@ -6300,11 +6428,11 @@ fn ActorsGen::on_turn_ended_notices_k(
                         }
                         _ => ()
                       }
-                      self.failure_notice_k(a, outcome, fn(ex_fn : effect::Exit[String]) -> Unit {
+                      self.failure_notice_k(a, outcome, fn(ex_fn : effect::Exit[(String, base_codec::Json)]) -> Unit {
                         match ex_fn {
                           effect::Exit::Interrupted => finish(effect::Exit::Interrupted)
                           effect::Exit::Failed(e) => finish(effect::Exit::Failed(e))
-                          effect::Exit::Succeeded(notice) => {
+                          effect::Exit::Succeeded((notice, notice_code_v)) => {
                             self.rpc_k(a.key, "node.words", [sessions_core::jstr("spentBefore")], fn(
                               ex_sb : effect::Exit[base_codec::Json],
                             ) -> Unit {
@@ -6370,6 +6498,7 @@ fn ActorsGen::on_turn_ended_notices_k(
                                             base_codec::json_null(),
                                             recorded,
                                             false,
+                                            notice_code_v,
                                             after_spent_notice,
                                           )
                                         } else {
@@ -6485,6 +6614,7 @@ fn ActorsGen::on_turn_ended_notices_k(
                               base_codec::json_null(),
                               recorded,
                               true,
+                              notice_code("station.notice.overloaded", base_codec::json_null()),
                               fn(ex_n : effect::Exit[Unit]) -> Unit {
                                 match ex_n {
                                   effect::Exit::Interrupted => after_outcome_notice(effect::Exit::Interrupted)
@@ -6545,30 +6675,19 @@ fn ActorsGen::on_turn_ended_notices_k(
     }
     if kind == "failed" {
       a.nudges = 0
-      let post_failed = fn(ex_s : effect::Exit[String]) -> Unit {
+      let post_failed = fn(ex_s : effect::Exit[(String, base_codec::Json)]) -> Unit {
         match ex_s {
           effect::Exit::Interrupted => finish(effect::Exit::Interrupted)
           effect::Exit::Failed(e) => finish(effect::Exit::Failed(e))
-          effect::Exit::Succeeded(said) => {
+          effect::Exit::Succeeded((said, said_code)) => {
             let prof = if reason == "auth" || reason == "refused" { a.profile } else { base_codec::json_null() }
-            self.notice_k(a, said, prof, base_codec::json_null(), base_codec::json_null(), recorded, false, after_outcome_notice)
+            self.notice_k(a, said, prof, base_codec::json_null(), base_codec::json_null(), recorded, false, said_code, after_outcome_notice)
           }
         }
       }
       match limit {
         Some(l) => {
-          self.rpc_k(
-            a.key,
-            "node.words",
-            [sessions_core::jstr("limitShownNotice"), l, sessions_core::jstr(message)],
-            fn(ex_w : effect::Exit[base_codec::Json]) -> Unit {
-              match ex_w {
-                effect::Exit::Succeeded(v) => post_failed(effect::Exit::Succeeded(str_or(sessions_core::str_of(Some(v)), "")))
-                effect::Exit::Failed(e) => post_failed(effect::Exit::Failed(e))
-                effect::Exit::Interrupted => post_failed(effect::Exit::Interrupted)
-              }
-            },
-          )
+          self.coded_words_k(a, "limitShownNotice", [l, sessions_core::jstr(message)], post_failed)
         }
         None => {
           let is_codex_retried = match turn {
@@ -6576,18 +6695,7 @@ fn ActorsGen::on_turn_ended_notices_k(
             None => false
           }
           if a.runtime == "codex" && is_codex_retried && too_old {
-            self.rpc_k(
-              a.key,
-              "node.words",
-              [sessions_core::jstr("codexStillOld"), sessions_core::jstr(message)],
-              fn(ex_w : effect::Exit[base_codec::Json]) -> Unit {
-                match ex_w {
-                  effect::Exit::Succeeded(v) => post_failed(effect::Exit::Succeeded(str_or(sessions_core::str_of(Some(v)), "")))
-                  effect::Exit::Failed(e) => post_failed(effect::Exit::Failed(e))
-                  effect::Exit::Interrupted => post_failed(effect::Exit::Interrupted)
-                }
-              },
-            )
+            self.coded_words_k(a, "codexStillOld", [sessions_core::jstr(message)], post_failed)
           } else {
             self.failure_notice_k(a, outcome, post_failed)
           }
@@ -6618,6 +6726,7 @@ fn ActorsGen::on_turn_ended_notices_k(
                       base_codec::json_null(),
                       None,
                       false,
+                      notice_code("station.notice.stopped", base_codec::json_null()),
                       after_outcome_notice,
                     )
                   }

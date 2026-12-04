@@ -9,6 +9,7 @@ import { Refused as HttpError } from "../api/request.ts";
 import { entryJson } from "../store/archive.ts";
 import * as titles from "../../../client/core-ts/src/titles.ts";
 import { CMFT_CHANNEL_PREFIX, cmftChannelAuthorName, extractLegacyCmftDisplay, isGenericChannelAuthor } from "../../../client/core-ts/src/cmft-display.ts";
+import type { NoticeCode } from "../ops/notice-code.ts";
 import type { KnownNames, Person } from "./slack-known.ts";
 import { type AuthorKind, type EntryRow, type Json, type SessionRow, type Store, type ThreadRow, STILLFAIL_SURFACE } from "./store.ts";
 import { STATION_AUTHOR, STILLFAIL_CONNECT } from "../store/rows.ts";
@@ -77,6 +78,18 @@ export function given(thread: ThreadRow): string | null {
 export function titleOf(thread: ThreadRow, firstText: string | null, channelName: string | null): string {
   return titles.chatTitle(thread, firstText, channelName, { untitled: untitled(), directMessage: tr("station.chat.directMessage") });
 }
+
+/// `titleOf` as a value of a notice's code (ops/notice-code.ts): a title as it is; one with none the station's word for
+/// an untitled chat or a direct message, as a code, said in each reader's language.
+export function titleArg(thread: ThreadRow, firstText: string | null, channelName: string | null): string | NoticeCode {
+  const t = titles.chatTitle(thread, firstText, channelName, { untitled: NO_TITLE, directMessage: NO_TITLE_DM });
+  return t === NO_TITLE ? { key: "station.chat.untitled" } : t === NO_TITLE_DM ? { key: "station.chat.directMessage" } : t;
+}
+// (asked of `chatTitle` as its words for none: it gives either back whole, never in a title of its own
+// (client/core-ts/src/titles.ts `chatTitle` returns `words.untitled` or `words.directMessage` as they are), and a NUL
+// is in no chat's title, so the answer is one of these exactly or the chat's own)
+const NO_TITLE = "\u0000untitled";
+const NO_TITLE_DM = "\u0000directMessage";
 
 /// An author's name; `picture`, where given, their picture's address (a Slack person's own, as their Slack shows it).
 export type Names = ((kind: AuthorKind, author: string) => string | null) & { picture?: (kind: AuthorKind, author: string) => string | null };

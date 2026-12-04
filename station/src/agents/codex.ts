@@ -23,7 +23,8 @@ import { REPO_RULES_COMMAND } from "./repo-rules.ts";
 import { Fibers, wall } from "../ops/fibers.ts";
 import { codexGitIdentityConfig } from "../ops/git-identity.ts";
 import type { Clock } from "effect";
-import { Said, stationLang, tr } from "../ops/i18n.ts";
+import { Said } from "../ops/i18n.ts";
+import { code } from "../ops/notice-code.ts";
 import { findCommandSoon, run } from "../updates/runtimes.ts";
 import { withShellCommand } from "../ops/shell-path.ts";
 import { versionIn } from "../updates/versions.ts";
@@ -1194,7 +1195,7 @@ export class CodexDriver implements AgentDriver {
       const missing = await (this.options.missingHost ?? findMissingCodexHost)(this.command, env);
       if (missing) {
         this.options.incompleteInstallation?.();
-        throw new Said(tr(stationLang(), "station.updates.codexMissingHostChat"));
+        throw new Said(code("station.updates.codexMissingHostChat"));
       }
     }
     return this.lease(options.profile, (host) => this.openOn(host, options, events), options.key, options.cwd, options.mcpUrl);
@@ -1641,7 +1642,7 @@ export class CodexSession implements AgentSession {
     const fast = this.driver.options.fast?.(this.threadId);
     const speed = this.driver.options.speed?.(this.threadId);
     const p = this.driver.options.currentProfile ? this.driver.options.currentProfile(this.host.profile) : this.profile;
-    if (speed === "ultrafast" && (!p || accessKind(p) !== "subscription")) throw new Said(tr(stationLang(), "station.speed.ultrafast_unavailable"));
+    if (speed === "ultrafast" && (!p || accessKind(p) !== "subscription")) throw new Said(code("station.speed.ultrafast_unavailable"));
     // Codex was updated under its app-server, whose tools would all fail, or it runs with what its profile said before:
     // opened again on a new one, unless another turn runs on it yet.
     const outdated = this.host.loginStale || this.host.runtimeStale || (this.host.turns.size === 0 && (await this.driver.outdated(this.host, p)));

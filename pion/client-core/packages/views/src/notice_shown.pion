@@ -10,21 +10,23 @@ import "i18n"
 import "store"
 
 /// What a chat's notices are said with beyond its entries: its station's overview (`feedback`, `continueFailed`,
-/// `updates`, `profiles`), whether the viewer manages its workspace (an owner or an admin), and the product's name.
+/// `updates`, `profiles`), whether the viewer manages its workspace (an owner or an admin), the product's name, and
+/// its cloud (`origin`: a coded notice's words said as that product says them).
 pub struct NoticeContext {
   overview : base_codec::Json
   manages : Bool
   brand : String
+  origin : String
 }
 
-pub fn NoticeContext::new(overview : base_codec::Json, manages : Bool, brand : String) -> NoticeContext {
-  NoticeContext::{ overview: overview, manages: manages, brand: brand }
+pub fn NoticeContext::new(overview : base_codec::Json, manages : Bool, brand : String, origin : String = "") -> NoticeContext {
+  NoticeContext::{ overview: overview, manages: manages, brand: brand, origin: origin }
 }
 
 /// None read of the station: still.fail's name, nothing offered.
 pub fn NoticeContext::none(brand : String = "") -> NoticeContext {
   let b = if brand != "" { brand } else { i18n::product_of("").name }
-  NoticeContext::{ overview: base_codec::json_null(), manages: false, brand: b }
+  NoticeContext::{ overview: base_codec::json_null(), manages: false, brand: b, origin: "" }
 }
 
 /// The reasons a failed turn's notice offers 重试 for (station actor.ts `AGAIN`).
@@ -268,13 +270,15 @@ fn notice_profile_name(overview : base_codec::Json, id : String) -> Option[Strin
 }
 
 /// still.fail's own message's fields as its chat shows it, put on `mf` (`shownMessage`'s station branch, then
-/// `#shown`'s): who said it, its `profile` and `runtime`, the notice, installing a runtime it names, and `reportable`.
+/// `#shown`'s): who said it, its `profile` and `runtime`, the notice (in the reader's language from the station's code
+/// of it, `code`, where it gave a valid one, else from its text), installing a runtime it names, and `reportable`.
 pub fn put_notice_fields(
   mf : Array[(String, base_codec::Json)],
   raw : base_codec::Json,
   text : String,
   ctx : NoticeContext,
   lang : String,
+  code : Option[base_codec::Json] = None,
 ) -> Unit {
   base_codec::json_obj_set(mf, "by", base_codec::json_obj([("name", base_codec::json_str(ctx.brand))]))
   let profile = j_opt_str(raw, "profile")
@@ -285,7 +289,12 @@ pub fn put_notice_fields(
     Some(p) => if p != "" { notice_profile_name(ctx.overview, p) } else { None }
     None => None
   }
-  let mut notice = notice_of(text, profile.is_some(), profile_name=name)
+  let mut notice = notice_shown(text, code, profile.is_some(), name, lang, ctx.origin)
+  // (a coded notice as `notice-codes.json` says of its key; one without a valid code as its text reads)
+  let coded = match code {
+    Some(c) => notice_code_says(c, profile.is_some())
+    None => None
+  }
   let updates = j_arr(ctx.overview, "updates")
   let install = match runtime {
     Some(rt) => install_view(rt, updates, ctx.manages, lang)
@@ -299,27 +308,32 @@ pub fn put_notice_fields(
     }
     None => ()
   }
-  if j_bool(notice, "failed") && profile.is_none() {
-    match software_notice_target(j_str(notice, "words")) {
-      Some(t) => {
-        let (sw, sw_detail) = software_notice_view(t.runtime, t.prefer_repair, updates, ctx.manages, lang)
-        notice = nv_set(notice, "software", sw)
-        let detail = match j_opt_str(notice, "detail") {
-          Some(d) => Some(d)
-          None => sw_detail
-        }
-        match detail {
-          Some(d) => if d != "" { notice = nv_set(notice, "detail", base_codec::json_str(d)) }
-          None => ()
-        }
+  let target = match coded {
+    Some(c) => c.software
+    None => if j_bool(notice, "failed") && profile.is_none() { software_notice_target(j_str(notice, "words")) } else { None }
+  }
+  match target {
+    Some(t) => {
+      let (sw, sw_detail) = software_notice_view(t.runtime, t.prefer_repair, updates, ctx.manages, lang)
+      notice = nv_set(notice, "software", sw)
+      let detail = match j_opt_str(notice, "detail") {
+        Some(d) => Some(d)
+        None => sw_detail
       }
-      None => ()
+      match detail {
+        Some(d) => if d != "" { notice = nv_set(notice, "detail", base_codec::json_str(d)) }
+        None => ()
+      }
     }
+    None => ()
   }
   mf.push(("notice", notice))
   if j_bool(ctx.overview, "feedback") &&
   text.starts_with("⚠️") &&
-  !is_external_failure(j_str(notice, "words"), profile_action=j_opt_str(notice, "profileAction")) {
+  !(match coded {
+    Some(c) => c.external
+    None => is_external_failure(j_str(notice, "words"), profile_action=j_opt_str(notice, "profileAction"))
+  }) {
     mf.push(("reportable", base_codec::json_bool(true)))
   }
 }
