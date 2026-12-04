@@ -898,7 +898,8 @@ impl Inner {
             }
             "iroh.networkChange" => {
                 let Some((endpoint, kept, permit)) = self.endpoint_op(id_of(a)?)? else { return Ok(Answer::json(json!({}))) };
-                let _ = kept.guarded_with(permit, async move { Ok(endpoint.network_change().await) }).await;
+                let reconnect_relays = a.get("reconnectRelays").and_then(Value::as_bool).unwrap_or(false);
+                let _ = kept.guarded_with(permit, async move { Ok(endpoint.wake(reconnect_relays).await) }).await;
                 Ok(Answer::json(json!({})))
             }
             "iroh.close" => {

@@ -734,11 +734,14 @@ export function bridgeIroh(bridge: Bridge, now?: () => number): Iroh {
         if (endpointClosed) return;
         void bridge.sync("iroh.addAddr", { id, addr });
       },
-      networkChange: () =>
+      networkChange: (reconnectRelays?: boolean) =>
         Effect.suspend(() =>
           endpointClosed
             ? Effect.void
-            : Effect.ensuring(Effect.ignore(bridge.call("iroh.networkChange", { id }), { log: "Unhandled", message: "network change told" }), Effect.sync(access.clear)),
+            : Effect.ensuring(
+                Effect.ignore(bridge.call("iroh.networkChange", reconnectRelays ? { id, reconnectRelays: true } : { id }), { log: "Unhandled", message: "network change told" }),
+                Effect.sync(access.clear),
+              ),
         ),
       relayStatus: () => (endpointClosed ? [] : access.readStatus()),
       dhtSaid: (keep) => (bridge.sync("dht.said", { keep }) as ReturnType<NonNullable<IrohEndpoint["dhtSaid"]>> | null) ?? { lines: [], dropped: 0 },

@@ -192,7 +192,7 @@ export class NodeShell implements Native {
         return done({ id: this.#keep(c) });
       }
       case "iroh.networkChange":
-        await this.#handles.get(a.id).networkChange();
+        await this.#handles.get(a.id).networkChange(a.reconnectRelays === true ? true : undefined);
         return done({});
       case "iroh.close":
         await this.#handles.get(a.id).close();

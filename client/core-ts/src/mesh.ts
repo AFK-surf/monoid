@@ -61,6 +61,9 @@ export const WOKEN_ANSWER_MIN_MS = 300;
 export const WOKEN_ANSWER_MAX_MS = 1_000;
 export const RETIRE_MS = 10_000;
 export const REBIND_MS = 5_000;
+/// Away duration at or above which pre-sleep QUIC links exceed `max_idle_timeout` (10 min) and relay
+/// sockets are proactively broken-and-reconnected on wake instead of waiting for a ping check.
+export const LONG_SLEEP_RECONNECT_RELAYS_MS = 10 * 60_000;
 /// How often each way to a station is pinged (its credential presented again on it, answered by the station itself).
 export const TICK_MS = 5_000;
 /// How often a settled idle station's healthy main link is pinged while no UI views it (`MeshEnv.idle`).
@@ -1161,14 +1164,14 @@ export class Mesh {
   readonly #checking = new Set<string>();
   #serials = 0;
   readonly #pinned = new Map<string, Deferred.Deferred<IrohEndpoint | null>>();
-  readonly #pinnedNotifying = new WeakSet<Deferred.Deferred<IrohEndpoint | null>>();
+  readonly #pinnedNotifying = new WeakMap<Deferred.Deferred<IrohEndpoint | null>, { reconnectRelays: boolean }>();
   /// Monotonic wake generation bumped on UI-back / network wakes (immune to same-ms wakes and wall-clock jumps).
   #wakeGen = 0;
   /// Last wake timestamp (`checksConnections()` or `suspectsConnections()`), for `WAKE_HEDGE_WINDOW_MS`.
   #lastWakeAt = -Infinity;
   /// Last `#wakeGen` for which `networkChange()` was already dispatched (dedups multi-station `#checkWoken` timeouts).
   #notifiedWakeGen = -1;
-  /// Monotonic network-reset generation bumped whenever `#deadRelays` is cleared (`wake.network || wake.retry`).
+  /// Monotonic network-reset generation bumped whenever `#deadRelays` is cleared (`wake.suspectsConnections()`).
   #netGen = 0;
   /// The relays of each fence a station was dialled in (`#fence`), by the fence.
   readonly #fences = new Map<string, string[]>();
@@ -3415,7 +3418,7 @@ export class Mesh {
     fresh: boolean,
     ctx: SpanContext | undefined,
     control?: DialControl,
-    opts?: { wake?: boolean; suspectRelay?: string | null },
+    opts?: { wake?: boolean; suspectRelay?: string | null; onMainUnansweredTimeout?: () => void },
   ): Effect.Effect<Link, CoreError> {
     return Effect.suspend(() => {
       if (control?.cancelled) return Effect.fail(unreached({ message: "dial cancelled" }));
@@ -3543,6 +3546,7 @@ export class Mesh {
                     !r.failure.inPrepare &&
                     !control?.cancelled
                   ) {
+                    opts?.onMainUnansweredTimeout?.();
                     self.#markStuck(endpoint, dialWakeGen);
                   }
                   Deferred.doneUnsafe(hedgeAbort, Effect.void);
@@ -3770,6 +3774,7 @@ export class Mesh {
                 !r.failure.inPrepare &&
                 !control?.cancelled
               ) {
+                opts?.onMainUnansweredTimeout?.();
                 self.#markStuck(endpoint, dialWakeGen);
               }
             }
@@ -3951,6 +3956,7 @@ export class Mesh {
       const singleRelay = relay !== LAN && relay !== TAILNET && !isFenced(relay);
       const startNetGen = this.#netGen;
       const inFlightKey = `${addr}\0${pinnedIdentity(relay)}\0${startNetGen}`;
+      let failedUnanswered = false;
       this.#dialing++;
       this.#inFlightPinned.set(inFlightKey, (this.#inFlightPinned.get(inFlightKey) ?? 0) + 1);
       return Effect.flatMap(this.#pinnedEndpoint(relay), (endpoint) => {
@@ -3967,6 +3973,9 @@ export class Mesh {
           ),
           Effect.tapError((e) =>
             Effect.sync(() => {
+              if (e instanceof OpeningTimeout && !e.connected && !e.frozen && !e.inPrepare) {
+                failedUnanswered = true;
+              }
               if (!singleRelay || !(e instanceof OpeningTimeout) || e.connected || e.frozen || e.inPrepare || this.#netGen !== startNetGen) return;
               const k = relayKey(relay);
               this.#noteRelayFailure(relay);
@@ -3993,6 +4002,9 @@ export class Mesh {
             const left = (this.#inFlightPinned.get(inFlightKey) ?? 1) - 1;
             if (left <= 0) this.#inFlightPinned.delete(inFlightKey);
             else this.#inFlightPinned.set(inFlightKey, left);
+            if (failedUnanswered && this.#dialing === 0 && !this.#closed) {
+              this.#env.runner.fork(this.#letGo());
+            }
           }),
         ),
       );
@@ -4934,19 +4946,24 @@ export class Mesh {
   }
 
   /// Notifies the main endpoint and all active pinned endpoints of a network/wake change, coalescing pending binds.
-  #notifyNetworkChange(): number {
-    this.#env.runner.fork(this.#endpoint.networkChange());
+  #notifyNetworkChange(reconnectRelays = false): number {
+    this.#env.runner.fork(this.#endpoint.networkChange(reconnectRelays));
     const pinnedEntries = [...this.#pinned.entries()];
     let pinnedTold = 0;
     for (const [relay, d] of pinnedEntries) {
-      if (this.#pinnedNotifying.has(d)) continue;
-      this.#pinnedNotifying.add(d);
+      const existing = this.#pinnedNotifying.get(d);
+      if (existing !== undefined) {
+        if (reconnectRelays) existing.reconnectRelays = true;
+        continue;
+      }
+      const pending = { reconnectRelays };
+      this.#pinnedNotifying.set(d, pending);
       pinnedTold++;
       this.#env.runner.fork(
         Effect.ensuring(
           Effect.ignore(
             Effect.flatMap(Deferred.await(d), (ep) =>
-              ep !== null && !this.#closed && this.#pinned.get(relay) === d ? ep.networkChange() : Effect.void,
+              ep !== null && !this.#closed && this.#pinned.get(relay) === d ? ep.networkChange(pending.reconnectRelays) : Effect.void,
             ),
             { log: "Unhandled", message: "pinned networkChange" },
           ),
@@ -4966,8 +4983,16 @@ export class Mesh {
       for (;;) {
         const wake = yield* this.#env.wakes.next;
         if (wake.checksConnections() || wake.suspectsConnections()) {
+          const preserveStuck =
+            wake.suspectsConnections() &&
+            this.#stuck !== null &&
+            this.#stuck.endpoint === this.#endpoint &&
+            !this.#anyOpen();
           this.#wakeGen++;
           this.#lastWakeAt = this.now();
+          if (preserveStuck) {
+            this.#stuck = { endpoint: this.#endpoint, wakeGen: this.#wakeGen };
+          }
         }
         if (wake.checksConnections()) {
           const wakeGen = this.#wakeGen;
@@ -4979,21 +5004,26 @@ export class Mesh {
         this.#relaxAllState();
         for (const addr of [...this.#steerWakes.keys()]) this.#wakeSteer(addr);
         this.#notifiedWakeGen = this.#wakeGen;
-        const pinnedTold = this.#notifyNetworkChange();
+        const reconnectRelays =
+          wake.network || wake.retry || !this.#anyOpen() || wake.away >= LONG_SLEEP_RECONNECT_RELAYS_MS;
+        const pinnedTold = this.#notifyNetworkChange(reconnectRelays);
         recordDht(this.#env.host, this.#endpoint);
-        record(this.#env.host, "conn network-change", () => `told the main endpoint (${wake.network ? "the network changed" : wake.retry ? "retry" : `the UI back after ${Math.round(wake.away / 1000)}s`}), ${this.#openMainLinks().length}/${this.#openLinks().length} main/total link(s) open, ${pinnedTold} relay endpoint(s) told`);
+        record(this.#env.host, "conn network-change", () => `told the main endpoint (${wake.network ? "the network changed" : wake.retry ? "retry" : `the UI back after ${Math.round(wake.away / 1000)}s`}${reconnectRelays ? ", reconnect relays" : ""}), ${this.#openMainLinks().length}/${this.#openLinks().length} main/total link(s) open, ${pinnedTold} relay endpoint(s) told`);
         // On another network, the speeds seen on the last say nothing of how fast each way is from here (a laptop taken
         // from home would keep the relay it was fast through there, however slowly it brings replies now): found anew.
         if (wake.network) {
           this.#forgetSpeeds();
           this.#forgetQuality();
         }
+        // Any suspect wake (including long background sleep on the same network) may follow OS Doze / firewall
+        // drops that poisoned relay caches; reset them and bump #netGen so in-flight pre-sleep dials cannot
+        // re-blacklist relays or suppress Happy Eyeballs hedges on foreground return.
+        this.#netGen++;
+        this.#deadRelays.clear();
+        this.#deadRelayFails.clear();
+        this.#handshakeRescueCooldown.clear();
         if (wake.network || wake.retry) {
-          this.#netGen++;
-          this.#deadRelays.clear();
-          this.#deadRelayFails.clear();
           this.#unansweredAt.clear();
-          this.#handshakeRescueCooldown.clear();
         }
         // On another network now, perhaps the station's: its LAN addresses are worth a try again.
         this.#tried.clear();
@@ -5127,13 +5157,19 @@ export class Mesh {
       const span = this.#env.tracer.span("mesh.race", Kind.Internal);
       span.own("station", endpointId(addr));
       const raceControl = makeDialControl(false);
+      const raceEndpoint = this.#endpoint;
+      const raceWakeGen = this.#wakeGen;
+      let mainTimedOut = false;
       const suspectRelay =
         old.via() ??
         (old.pinned !== null && old.pinned !== LAN && old.pinned !== TAILNET && !isFenced(old.pinned) ? old.pinned : null);
       const fresh = Effect.result(
-        this.#dialAll(addr, this.#endpoint, old.credentials, false, span.context, raceControl, {
+        this.#dialAll(addr, raceEndpoint, old.credentials, false, span.context, raceControl, {
           wake: wakeTriggered,
           suspectRelay,
+          onMainUnansweredTimeout: () => {
+            mainTimedOut = true;
+          },
         }),
       );
       // (the core's, not this race's: a link it opens after the race is over is still had, to be let go)
@@ -5209,8 +5245,13 @@ export class Mesh {
       this.#racing.delete(addr);
       span.own("race", won === "old" || won === "cancelled" ? "old" : won === "neither" ? "neither" : "new");
       span.end();
-      if (won === "neither") this.#dropIf(addr, old);
-      else if (won !== "old" && won !== "cancelled") this.#switch(addr, old, won, raceControl);
+      if (won === "neither") {
+        this.#dropIf(addr, old);
+        if (mainTimedOut) this.#markStuck(raceEndpoint, raceWakeGen);
+      } else if (won !== "old" && won !== "cancelled") {
+        this.#switch(addr, old, won, raceControl);
+        if (mainTimedOut) this.#markStuck(raceEndpoint, raceWakeGen);
+      }
     });
   }
 

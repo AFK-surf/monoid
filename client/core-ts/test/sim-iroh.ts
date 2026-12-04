@@ -1038,7 +1038,7 @@ export class SimEndpoint {
         this.net.note(`${this.id().slice(0, 8)} to ${addr.id.slice(0, 8)} direct at its addresses`);
       }
   }
-  async networkChange(): Promise<void> {}
+  async networkChange(_reconnectRelays?: boolean): Promise<void> {}
   async setRelayEntries(entries: { entry: string; relay: string }[]): Promise<void> {
     this.#entriesCfg = [...entries];
     for (const relay of this.relays) {

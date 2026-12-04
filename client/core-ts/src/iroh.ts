@@ -93,7 +93,7 @@ export interface IrohEndpoint {
   /// Where an endpoint is, without looking it up (tests, a LAN with no relay).
   addAddr(addr: IrohAddr): void;
   /// The network changed: its sockets and relay connection looked at anew.
-  networkChange(): Effect.Effect<void>;
+  networkChange(reconnectRelays?: boolean): Effect.Effect<void>;
   /// Its home relays, and whether it is connected to each now.
   relayStatus(): { url: string; connected: boolean; access?: string }[];
   /// What the DHT lookup's socket and lookups went through since the last take (each line with when, ms since the Unix

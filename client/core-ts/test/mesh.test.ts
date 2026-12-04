@@ -6900,6 +6900,223 @@ sim("a pinned endpoint carries the relay token handed on to its own key", async 
   await s.run(mesh.close());
 });
 
+sim("long_same_network_wake_clears_dead_relays_and_restores_wake_hedges", async (s) => {
+  const r1 = s.relay("https://r1.longwake.test/", { device: { ms: 20 }, station: { ms: 20 } });
+  const r2 = s.relay("https://r2.longwake.test/", { device: { ms: 30 }, station: { ms: 30 } });
+  const st1 = await s.stationBound({ alpns: [Buffer.from(ALPN)], relayUrls: [r1, r2], discovery: false, bindAddr: "127.0.0.1:0" });
+  const st2 = await s.stationBound({ alpns: [Buffer.from(ALPN)], relayUrls: [r1, r2], discovery: false, bindAddr: "127.0.0.1:0" });
+  await s.settle(st1.endpoint.online());
+  await s.settle(st2.endpoint.online());
+
+  const base = s.net.iroh({ relayControls: true });
+  let blackholeSt2 = false;
+  let blackholeSt1MainAndR1 = false;
+  const r2DialStarts: number[] = [];
+  s.iroh = {
+    bind: (o) =>
+      Effect.map(base.bind(o), (ep) => {
+        const isMain = !o.relayOnly;
+        const isR1 = o.relayOnly && o.relayUrls.length === 1 && o.relayUrls[0] === r1;
+        const isR2 = o.relayOnly && o.relayUrls.length === 1 && o.relayUrls[0] === r2;
+        const origConnect = ep.connect.bind(ep);
+        return {
+          ...ep,
+          connect: (addr, alpn, extra, givenUp) => {
+            if (isR2) r2DialStarts.push(s.time.now());
+            const isSt2 = addr.id === st2.id();
+            const isSt1 = addr.id === st1.id();
+            if (isSt2 && blackholeSt2) return Effect.never;
+            if (isSt1 && blackholeSt1MainAndR1 && (isMain || isR1)) return Effect.never;
+            return Effect.map(origConnect(addr, alpn, extra, givenUp), (conn) =>
+              isMain && isSt1
+                ? {
+                    ...conn,
+                    openBi: () =>
+                      blackholeSt1MainAndR1
+                        ? Effect.never
+                        : Effect.map(conn.openBi(), (bi) => ({
+                            ...bi,
+                            write: (data) => (blackholeSt1MainAndR1 ? Effect.void : bi.write(data)),
+                            read: () => (blackholeSt1MainAndR1 ? Effect.never : bi.read()),
+                          })),
+                  }
+                : conn,
+            );
+          },
+        };
+      }),
+  };
+
+  const mesh = await s.run(Mesh.make(env(s), [r1, r2]));
+  const link1 = await s.run(mesh.link(st1.id(), grants("ok", { n: 0 }), [r1, r2]));
+  await s.run(link1.admitted());
+
+  // Simulate background Doze blackholing dials to st2 so pinned r1/r2 dials time out twice
+  // and poison `#deadRelays` (4 min TTL) while st1 remains established on main.
+  blackholeSt2 = true;
+  const fail1 = s.run(Effect.result(mesh.link(st2.id(), grants("ok", { n: 0 }), [r1, r2], [DIRECT])));
+  await s.time.pass(15_000);
+  await fail1;
+  const fail2 = s.run(Effect.result(mesh.link(st2.id(), grants("ok", { n: 0 }), [r1, r2], [DIRECT])));
+  await s.time.pass(15_000);
+  await fail2;
+  assert.ok(mesh.current(st1.id()) !== null, "st1 should still have its pre-sleep link before wake");
+
+  // Foreground returns after 60s on the SAME network (network=false, retry=false):
+  // main and r1 are half-open/blackholed after sleep, while previously-poisoned r2 is reachable.
+  blackholeSt1MainAndR1 = true;
+  const beforeWakeR2 = r2DialStarts.length;
+  s.wakes.wake(new Wake(s.time.now(), 60_000, false, false));
+  await s.time.pass(6_000);
+
+  // Because the same-network long wake cleared `#deadRelays`, Happy Eyeballs pinned wake hedge
+  // MUST dial r2 and recover st1 instead of skipping r2 for 4 minutes.
+  assert.ok(r2DialStarts.length > beforeWakeR2, "same-network long wake must clear #deadRelays so wake hedges dial r2");
+  const cur1 = mesh.current(st1.id());
+  assert.ok(cur1 !== null && cur1.usable() && cur1.pinned === r2, `expected st1 to recover via pinned r2 hedge, got cur1=${cur1 ? `usable=${cur1.usable()} pinned=${cur1.pinned}` : "null"}`);
+  await s.run(mesh.close());
+});
+
+sim("long_wake_marks_wedged_main_stuck_after_dead_races_drop_and_rebinds", async (s) => {
+  const r1 = s.relay("https://r1.stuckrace.test/", { device: { ms: 20 }, station: { ms: 20 } });
+  const st1 = await s.stationBound({ alpns: [Buffer.from(ALPN)], relayUrls: [r1], discovery: false, bindAddr: "127.0.0.1:0" });
+  const st2 = await s.stationBound({ alpns: [Buffer.from(ALPN)], relayUrls: [r1], discovery: false, bindAddr: "127.0.0.1:0" });
+  await s.settle(st1.endpoint.online());
+  await s.settle(st2.endpoint.online());
+
+  const base = s.net.iroh({ relayControls: true });
+  let mainBindCount = 0;
+  let wedgeFirstMain = false;
+  const netChangeArgs: (boolean | undefined)[] = [];
+  s.iroh = {
+    bind: (o) =>
+      Effect.map(base.bind(o), (ep) => {
+        const idx = !o.relayOnly ? ++mainBindCount : 0;
+        const origConnect = ep.connect.bind(ep);
+        const origNetChange = ep.networkChange.bind(ep);
+        return {
+          ...ep,
+          networkChange: (reconnectRelays?: boolean) => {
+            if (idx === 1) netChangeArgs.push(reconnectRelays);
+            return origNetChange(reconnectRelays);
+          },
+          connect: (addr, alpn, extra, givenUp) => {
+            if (idx === 1 && wedgeFirstMain) return Effect.never;
+            return Effect.map(origConnect(addr, alpn, extra, givenUp), (conn) =>
+              idx === 1
+                ? {
+                    ...conn,
+                    openBi: () =>
+                      wedgeFirstMain
+                        ? Effect.never
+                        : Effect.map(conn.openBi(), (bi) => ({
+                            ...bi,
+                            write: (data) => (wedgeFirstMain ? Effect.void : bi.write(data)),
+                            read: () => (wedgeFirstMain ? Effect.never : bi.read()),
+                          })),
+                  }
+                : conn,
+            );
+          },
+        };
+      }),
+  };
+
+  const mesh = await s.run(Mesh.make(env(s), [r1]));
+  const l1 = await s.run(mesh.link(st1.id(), grants("ok", { n: 0 })));
+  const l2 = await s.run(mesh.link(st2.id(), grants("ok", { n: 0 })));
+  await s.run(l1.admitted());
+  await s.run(l2.admitted());
+  assert.equal(mainBindCount, 1);
+
+  // First check: a 60s wake with open main links uses reconnectRelays=false (preserves healthy relays).
+  s.wakes.wake(new Wake(s.time.now(), 60_000, false, false));
+  await s.time.pass(500);
+  assert.equal(netChangeArgs.at(-1), false, "60s wake with open links should pass reconnectRelays=false");
+
+  // Now simulate long deep sleep (>= 10 min) where both pre-sleep links are dead AND main endpoint #1 is wedged.
+  wedgeFirstMain = true;
+  s.wakes.wake(new Wake(s.time.now(), 15 * 60_000, false, false));
+  await s.time.pass(50);
+  assert.equal(netChangeArgs.at(-1), true, ">=10 min long wake must pass reconnectRelays=true");
+
+  // Wait for both `#race` calls to fail (`won = "neither"` -> `#dropIf` drops both dead links -> `#markStuck` fires).
+  await s.time.pass(15_000);
+  assert.equal(mesh.current(st1.id()), null, "dead st1 link must be dropped after failed race");
+  assert.equal(mesh.current(st2.id()), null, "dead st2 link must be dropped after failed race");
+
+  // Relay is reachable again, but main endpoint #1 itself remains permanently wedged (`wedgeFirstMain=true`).
+  // Next `mesh.link()` MUST see `#stuck` and immediately `#rebind()` to main endpoint #2!
+  const recovered = await s.run(mesh.link(st1.id(), grants("ok", { n: 0 })));
+  await s.run(recovered.admitted());
+  assert.equal(mainBindCount, 2, "main endpoint must rebind after all dead racing links drop with unanswered main timeout");
+  await s.run(mesh.close());
+});
+
+sim("suspect_wake_with_zero_open_links_preserves_stuck_and_requests_relay_reconnect", async (s) => {
+  const r1 = s.relay("https://r1.zerolinks.test/", { device: { ms: 20 }, station: { ms: 20 } });
+  const st1 = await s.stationBound({ alpns: [Buffer.from(ALPN)], relayUrls: [r1], discovery: false, bindAddr: "127.0.0.1:0" });
+  await s.settle(st1.endpoint.online());
+
+  const base = s.net.iroh({ relayControls: true });
+  let mainBindCount = 0;
+  let wedgeFirstMain = true;
+  const netChangeArgs: (boolean | undefined)[] = [];
+  s.iroh = {
+    bind: (o) =>
+      Effect.map(base.bind(o), (ep) => {
+        const idx = !o.relayOnly ? ++mainBindCount : 0;
+        const origConnect = ep.connect.bind(ep);
+        const origNetChange = ep.networkChange.bind(ep);
+        return {
+          ...ep,
+          networkChange: (reconnectRelays?: boolean) => {
+            if (idx === 1) netChangeArgs.push(reconnectRelays);
+            return origNetChange(reconnectRelays);
+          },
+          connect: (addr, alpn, extra, givenUp) => {
+            if (idx === 1 && wedgeFirstMain) return Effect.never;
+            return Effect.map(origConnect(addr, alpn, extra, givenUp), (conn) =>
+              idx === 1
+                ? {
+                    ...conn,
+                    openBi: () =>
+                      wedgeFirstMain
+                        ? Effect.never
+                        : Effect.map(conn.openBi(), (bi) => ({
+                            ...bi,
+                            write: (data) => (wedgeFirstMain ? Effect.void : bi.write(data)),
+                            read: () => (wedgeFirstMain ? Effect.never : bi.read()),
+                          })),
+                  }
+                : conn,
+            );
+          },
+        };
+      }),
+  };
+
+  const mesh = await s.run(Mesh.make(env(s), [r1]));
+  // Initial dial fails with OpeningTimeout while 0 links are open -> marks main endpoint #1 `#stuck`.
+  const firstFail = s.run(Effect.result(mesh.link(st1.id(), grants("ok", { n: 0 }))));
+  await s.time.pass(15_000);
+  const res = await firstFail;
+  assert.equal(res._tag, "Failure");
+  assert.equal(mainBindCount, 1);
+
+  // Now a same-network long wake arrives while still 0 links are open:
+  // 1) must call `networkChange(true)` because `!#anyOpen()`,
+  // 2) must preserve `#stuck` across `#wakeGen++` so the very next `mesh.link()` immediately rebinds!
+  s.wakes.wake(new Wake(s.time.now(), 60_000, false, false));
+  await s.time.pass(50);
+  assert.equal(netChangeArgs.at(-1), true, "suspect wake with 0 open main links must pass reconnectRelays=true");
+
+  const recovered = await s.run(mesh.link(st1.id(), grants("ok", { n: 0 })));
+  await s.run(recovered.admitted());
+  assert.equal(mainBindCount, 2, "preserved #stuck must immediately trigger #rebind on next link()");
+  await s.run(mesh.close());
+});
+
 suite("mesh", { concurrency: true }, () => {
   for (const [name, options, body] of tests) register(name, options, body);
 });
