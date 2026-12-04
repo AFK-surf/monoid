@@ -71,6 +71,13 @@ fn member_route(w : World, s : Scope, engine : SessionEngine, db : sql_db::Db, j
   // (of the viewer's workspace, as `unseen` said before this was asked)
   let key = if n >= 3 && parts[1] == "sessions" { http::url_decode(parts[2].replace("+","%2B")) } else { "" }
   let thread = if n >= 3 && parts[1] == "threads" { parts[2] } else { "" }
+  if ask.method == "GET" && path == "/copies/settings" {
+    if !viewer.manages() { return said(403,"only the workspace's owners and admins manage backup settings") }
+    return match owner.copies {
+      Some(copies) => reply(200,base_codec::json_stringify(copies.s3_settings(w,owner.data,viewer.workspace)))
+      None => said(404,"backup settings are not available on this station")
+    }
+  }
   let author = if viewer.email != "" { viewer.email } else { viewer.sub }
   match (ask.method,n) {
     ("POST",2) if parts[1] == "sessions" => open_local(w,db,owner,ask.body,author,Some(viewer.workspace))

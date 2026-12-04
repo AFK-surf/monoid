@@ -150,8 +150,11 @@ checked: what may go the export alone says, path_guard.pion `export_attachment_a
 thread alone answers `replica.*` and writes `<data>/replicas` (`copies_serve.pion`, `copies_place.pion`: Node's
 `FolderPlace` layout through descriptors opened from the root without following a link, a head only over batches and
 chunks there and never older, files by hash, a fold only by the station a copy is of, a corrupt head or manifest keeping
-every batch and file, no copy taken while the disk is low). Copies are not handed over between keepers, read back for
-a handoff or sent to S3 here yet.
+every batch and file, no copy taken while the disk is low). A separate worker sends this station's own copies to
+`backup.s3` with SigV4 and SFB1. It lists each target on startup and after a failed request, then sends missing objects.
+It publishes a chat head before sending transcripts. Changes to `config.json` wake the worker and cancel any old request.
+The backup settings read shows target progress without credentials. Copies are not handed over between keepers or read
+back for a handoff here yet.
 
 Moving chats between stations (station/src/move/, station/src/replica/handover.ts) is host_sessions' mover
 (`move.pion`, three threads: the front pages `GET /move` and checks `POST /move`, `/move/back`; one turn at a time;

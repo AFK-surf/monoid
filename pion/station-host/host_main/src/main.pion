@@ -283,6 +283,7 @@ fn serve_doors(w : World, data : String, dir : String, ver : String, mcp : Int, 
       sessions.stop()
     })
     if session_ready.recv() == Some(true) {
+      spawn(owners, fn() -> Unit { watch_backup_config(w, data, token, copies) })
       let duplex_queue : host_mesh::DuplexQueue[host_mesh::MemberDuplexOpen] = host_mesh::DuplexQueue::new(64, 32)
       let _ = plane.member_duplex(duplex_queue)
       let duplex_connects = connects.clone()
@@ -311,6 +312,7 @@ fn serve_doors(w : World, data : String, dir : String, ver : String, mcp : Int, 
               host_sessions::register(routes,sessions,local_admin,share=Some(share),moves=Some(moves),data=data)
               host_mesh::register_peer_door(routes,plane)
               register_preview(w,routes,data,local_admin)
+              if local_admin { register_backup_settings(w, routes, data, copies) }
               register_host_routes(w,routes,data,local_admin,parts,resources)
               register_updates_check(routes,app,admin_pool,local_admin)
               register_admin_parts(w,routes,data,assets,sessions,token,admin_pool,local_admin,parts,share=Some(share))
@@ -339,7 +341,7 @@ fn serve_doors(w : World, data : String, dir : String, ver : String, mcp : Int, 
         for i in 0..<3 { if ready.recv() != Some(true) { ok = false } }
         if ok {
           if sessions.send(host_sessions::Request::Serving) { host_sessions::wake() }
-          match service_loop(w,data,dir,ver,mcp,api,control,signals,watch,token,boxes[1],reader,exporter) {
+          match service_loop(w,data,dir,ver,mcp,api,control,signals,watch,token,boxes[1],reader,exporter,copies) {
             Err(e) => { io_eprintln(w, e); failed.store(1) }
             Ok(_) => ()
           }
