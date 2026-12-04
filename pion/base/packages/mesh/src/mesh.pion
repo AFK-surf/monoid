@@ -1137,6 +1137,7 @@ fn Mesh::open_in_k(
                                     fibers: self.fibers,
                                     accepting: Accepting::new(),
                                     opened_at: began,
+                                    endpoint: endpoint,
                                   }
                                   rk(effect::Exit::Succeeded(link))
                                 }
@@ -1719,12 +1720,18 @@ fn Mesh::follow_linked(self : Mesh, place : Place, link : Link) -> Unit {
     Some(f) => f
     None => return
   }
-  if link.pin.is_some() || self.linked_ended.contains(link.uid) || link.ended().is_some() {
+  // (a link on the main endpoint, or, where the station's workspace turned the main endpoint off, one on a relay's own
+  // endpoint: this mesh's stand-in for `mesh.ts`' fenced endpoint (`isFenced`), whose ingress follows its own endpoint)
+  let fenced = match link.pin {
+    None => true
+    Some(p) => p != lan_name && p != tailnet_name && !self.main_on(place)
+  }
+  if !fenced || self.linked_ended.contains(link.uid) || link.ended().is_some() {
     return
   }
   let ended : effect::Deferred[Unit] = effect::Deferred::new()
   self.linked_ended.set(link.uid, ended)
-  let endpoint = self.endpoint
+  let endpoint = link.endpoint
   let address = place.key()
   let _ = self.fibers.fork_named("mesh linked", fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
     effect::race_first_k(

@@ -646,7 +646,7 @@ struct ScreenRun {
   /// Streams dropped or not opened in a row (`REOPEN_MS`'s step).
   mut misses : Int
   /// The next stream, opened before the one it takes the place of was let go of: its stream and what it asked.
-  mut ready : Option[(StationDuplex, ScreenAsk, Option[(Int64, Bool, (mesh::Tapped) -> Unit) -> Unit])]
+  mut ready : Option[(StationDuplex, ScreenAsk, Option[ScreenSocket])]
 }
 
 /// `screen.ack`, `screen.keyframe`, `screen.sound`, `screen.micOn`, `screen.mic`, `screen.input`, `screen.control`,

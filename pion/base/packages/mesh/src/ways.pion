@@ -1517,6 +1517,7 @@ fn Mesh::turn_off(self : Mesh, place : Place, off : Array[String]) -> Unit {
     None => ()
   }
   self.release_pinned()
+  self.schedule_hot_sync()
   self.steer_if(place)
 }
 

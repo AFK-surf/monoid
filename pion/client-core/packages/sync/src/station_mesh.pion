@@ -77,11 +77,11 @@ pub fn StationMesh::set_shown(self : StationMesh, f : (String) -> Bool) -> Unit 
 
 /// Whether nothing keeps station `addr` (`link_scope/peer`) active now (`isStationIdle`).
 pub fn StationMesh::station_idle(self : StationMesh, addr : String) -> Bool {
-  station_idle_of(self.activity, self.shown_cell, addr)
+  station_idle_of(self.activity, self.shown_cell, addr, self.sh.rt.now())
 }
 
-fn station_idle_of(activity : StationActivity, shown : Array[Option[(String) -> Bool]], addr : String) -> Bool {
-  if activity.is_active(addr, effect::now()) {
+fn station_idle_of(activity : StationActivity, shown : Array[Option[(String) -> Bool]], addr : String, now : Int64) -> Bool {
+  if activity.is_active(addr, now) {
     return false
   }
   match shown[0] {
@@ -184,6 +184,8 @@ fn StationMesh::begin_make(self : StationMesh) -> effect::Deferred[mesh::Mesh] {
   let app = self.takes.length() > 0
   let activity = self.activity
   let shown = self.shown_cell
+  // (the clock of the session's runtime: `idle` is asked outside any task too, as `client.focus` comes)
+  let rt = self.sh.rt
   let _ = self.sh.rt.fork_quiet_named("station-mesh", fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
     let opts = mesh::Options::new(
       station_mesh_alpn(),
@@ -201,7 +203,7 @@ fn StationMesh::begin_make(self : StationMesh) -> effect::Deferred[mesh::Mesh] {
       }),
       hot_relays=mesh::hot_relays_default,
       idle_hot_relays=if app { mesh::idle_hot_relays_default } else { 0 },
-      idle=if app { Some(fn(addr : String) -> Bool { station_idle_of(activity, shown, addr) }) } else { None },
+      idle=if app { Some(fn(addr : String) -> Bool { station_idle_of(activity, shown, addr, rt.now()) }) } else { None },
     )
     mesh::Mesh::make_k(
       self.sh,

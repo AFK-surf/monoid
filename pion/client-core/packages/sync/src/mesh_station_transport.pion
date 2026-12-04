@@ -995,7 +995,7 @@ pub fn MeshStationTransport::transport(self : MeshStationTransport) -> StationTr
                 t
               }
             }
-            (tr.request_k)(method_name, path, headers, body, k)
+            (tr.request_k)(method_name, path, wire_only_stripped(headers), body, k)
           }
         }
       })

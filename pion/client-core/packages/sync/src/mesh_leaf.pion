@@ -451,20 +451,39 @@ fn leaf_ended(state : LeafState) -> Bool {
 
 // ── the endpoint's ops ──
 
-fn LeafLinks::native_k(self : LeafLinks, op : String, args : Array[(String, base_codec::Json)], endpoint : base_codec::Json, k : (effect::Exit[base_codec::Json]) -> Unit) -> Unit {
+/// An op of the endpoint's leaf scopes, waited for whole however its dial ends: once sent it may take effect, so what
+/// it did is put on the slot as it answers (`commit`), even where the dial was cut short meanwhile, and the slot never
+/// parts from what the endpoint holds.
+fn LeafLinks::native_k(
+  self : LeafLinks,
+  op : String,
+  args : Array[(String, base_codec::Json)],
+  endpoint : base_codec::Json,
+  k : (effect::Exit[base_codec::Json]) -> Unit,
+  commit : (base_codec::Json) -> Unit = fn(_j : base_codec::Json) -> Unit { () },
+) -> Unit {
   let fields : Array[(String, base_codec::Json)] = [("id", endpoint)]
   for a in args {
     fields.push(a)
   }
-  self.sh.call_k(op, base_codec::json_obj(fields), fn(ex : effect::Exit[shell::Answer]) -> Unit {
-    match ex {
-      effect::Exit::Succeeded(ans) => k(effect::Exit::Succeeded(ans.json))
-      effect::Exit::Failed(e) => k(effect::Exit::Failed(leaf_error(effect_error_text(e))))
-      effect::Exit::Interrupted => k(effect::Exit::Interrupted)
-    }
-  })
+  effect::uninterruptible_k(
+    fn(uk : (effect::Exit[base_codec::Json]) -> Unit) -> Unit {
+      self.sh.call_k(op, base_codec::json_obj(fields), fn(ex : effect::Exit[shell::Answer]) -> Unit {
+        match ex {
+          effect::Exit::Succeeded(ans) => {
+            commit(ans.json)
+            uk(effect::Exit::Succeeded(ans.json))
+          }
+          effect::Exit::Failed(e) => uk(effect::Exit::Failed(leaf_error(effect_error_text(e))))
+          effect::Exit::Interrupted => uk(effect::Exit::Interrupted)
+        }
+      })
+    },
+    k,
+  )
 }
 
+/// The workspace's policy configured on the endpoint, the slot holding its scope and descriptor as it answers.
 fn LeafLinks::configure_k(self : LeafLinks, slot : LeafSlot, config : base_codec::Json, k : (effect::Exit[base_codec::Json]) -> Unit) -> Unit {
   let fields : Array[(String, base_codec::Json)] = []
   match leaf_untransited(config) {
@@ -477,11 +496,24 @@ fn LeafLinks::configure_k(self : LeafLinks, slot : LeafSlot, config : base_codec
     }
     _ => ()
   }
-  self.native_k("iroh.meshConfigure", fields, slot.endpoint, k)
+  let sc = leaf_scope_of(config)
+  self.native_k("iroh.meshConfigure", fields, slot.endpoint, k, commit=fn(d : base_codec::Json) -> Unit {
+    slot.descriptor = Some(d)
+    slot.sc = Some(sc)
+  })
 }
 
-fn LeafLinks::remove_k(self : LeafLinks, slot : LeafSlot, sc : String, k : (effect::Exit[base_codec::Json]) -> Unit) -> Unit {
-  self.native_k("iroh.meshRemove", [("scope", base_codec::json_str(sc))], slot.endpoint, k)
+/// A scope removed from the endpoint, the slot let go of what it held of it as it answers (`clear`: the scope taken
+/// off for another or the last link gone; else the slot left as it is, for the caller to say).
+fn LeafLinks::remove_k(self : LeafLinks, slot : LeafSlot, sc : String, k : (effect::Exit[base_codec::Json]) -> Unit, clear : Bool = true) -> Unit {
+  self.native_k("iroh.meshRemove", [("scope", base_codec::json_str(sc))], slot.endpoint, k, commit=fn(_j : base_codec::Json) -> Unit {
+    if clear && slot.sc == Some(sc) {
+      slot.descriptor = None
+      slot.sc = None
+      slot.attachments.clear()
+      slot.pending_detach.clear()
+    }
+  })
 }
 
 fn leaf_unit[X](ex : effect::Exit[X], k : (effect::Exit[Unit]) -> Unit) -> Unit {
@@ -523,13 +555,11 @@ fn LeafLinks::drain_from(self : LeafLinks, slot : LeafSlot, keys : Array[String]
     slot.endpoint,
     fn(ex : effect::Exit[base_codec::Json]) -> Unit {
       match ex {
-        effect::Exit::Succeeded(_) => {
-          slot.pending_detach.remove(key)
-          self.drain_from(slot, keys, i + 1, k)
-        }
+        effect::Exit::Succeeded(_) => self.drain_from(slot, keys, i + 1, k)
         other => leaf_unit(other, k)
       }
     },
+    commit=fn(_j : base_codec::Json) -> Unit { slot.pending_detach.remove(key) },
   )
 }
 

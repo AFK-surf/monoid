@@ -1072,7 +1072,7 @@ test "downloads R2: a range of no bytes is asked of the station all the same, as
   let held : Array[(Result[PartHead, FileFail]) -> Unit] = []
   let got : Array[Result[PartGot, FileFail]] = []
   let fetch = RangeFetch::{
-    run: fn(at : Int64, n : Int64, _take : (Bytes) -> Unit, _said : (PartHead) -> Unit, k : (Result[PartHead, FileFail]) -> Unit) -> (() -> Unit) {
+    run: fn(at : Int64, n : Int64, _no_hedge : Bool, _take : (Bytes) -> Unit, _said : (PartHead) -> Unit, k : (Result[PartHead, FileFail]) -> Unit) -> (() -> Unit) {
       asked.push((at, n))
       held.push(k)
       fn() -> Unit { () }

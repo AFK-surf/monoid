@@ -88,8 +88,8 @@ fn ClientCore::screen_check_target(self : ClientCore, r : ScreenRun) -> Option[S
 
 /// A stream of the view asked for (`requests.ts` `screenView`, `mesh-wire.ts` `screen`): `k` told what it came to, the
 /// shell's tap of it (none where nothing here taps it) handed beside one opened.
-fn ClientCore::screen_open_stream(self : ClientCore, r : ScreenRun, sent : ScreenAsk, k : (DuplexOpen, Option[(Int64, Bool, (mesh::Tapped) -> Unit) -> Unit]) -> Unit) -> () -> Unit {
-  let tap : Array[Option[(Int64, Bool, (mesh::Tapped) -> Unit) -> Unit]] = [None]
+fn ClientCore::screen_open_stream(self : ClientCore, r : ScreenRun, sent : ScreenAsk, k : (DuplexOpen, Option[ScreenSocket]) -> Unit) -> () -> Unit {
+  let tap : Array[Option[ScreenSocket]] = [None]
   self.station_screen_k(
     r.st,
     "/screens/" + encode_uri_component(r.p.screen) + "/view",
@@ -102,15 +102,18 @@ fn ClientCore::screen_open_stream(self : ClientCore, r : ScreenRun, sent : Scree
       tap[0] = None
       k(got, t)
     },
-    fn(sock : ScreenSocket) -> Unit { tap[0] = sock.tap_k },
+    fn(sock : ScreenSocket) -> Unit { tap[0] = Some(sock) },
   )
 }
 
 /// This stream and what it opened beside it let go of.
 fn screen_stream_close(s : ScreenStream) -> Unit {
   s.done = true
-  for i in 0..<s.readers.length() {
-    (s.readers[i])()
+  let readers = s.readers.copy()
+  // (let go of once told: what they hold of this stream, its watchers' fibers among it, is held no more)
+  s.readers.clear()
+  for i in 0..<readers.length() {
+    (readers[i])()
   }
   (s.d.close)()
 }
@@ -150,7 +153,7 @@ fn ClientCore::screen_again(self : ClientCore, r : ScreenRun, s : ScreenStream) 
   let my = s.my
   let next = r.bounds[0].copy()
   next.control = r.wanted[0]
-  let stop = self.screen_open_stream(r, next, fn(got : DuplexOpen, tap : Option[(Int64, Bool, (mesh::Tapped) -> Unit) -> Unit]) -> Unit {
+  let stop = self.screen_open_stream(r, next, fn(got : DuplexOpen, tap : Option[ScreenSocket]) -> Unit {
     if s.done || c.over || my != r.turn[0] {
       match got {
         DuplexOpen::Open(nd) => (nd.close)()
@@ -179,7 +182,7 @@ fn ClientCore::screen_again(self : ClientCore, r : ScreenRun, s : ScreenStream) 
 }
 
 /// One stream opened (`attempt` once it has its socket): read until it ends, is to be opened again, or fails.
-fn ClientCore::screen_opened(self : ClientCore, r : ScreenRun, d : StationDuplex, sent : ScreenAsk, tap : Option[(Int64, Bool, (mesh::Tapped) -> Unit) -> Unit]) -> Unit {
+fn ClientCore::screen_opened(self : ClientCore, r : ScreenRun, d : StationDuplex, sent : ScreenAsk, sock : Option[ScreenSocket]) -> Unit {
   let c = r.c
   let p = r.p
   let lang = r.lang
@@ -220,6 +223,34 @@ fn ClientCore::screen_opened(self : ClientCore, r : ScreenRun, d : StationDuplex
   // shell: no frame through here), what it leaves here the config (its size, for the state) and a video frame's head
   // after it. A page that takes the pointer alone has it said by the shell too where it taps the view (`cursor`), the
   // core given only the newest before whatever comes next for it.
+  // The way to the station replaced (its pings went unanswered, a new link answered beside it: `mesh.ts` `#suspect`):
+  // opened again on the new one, this one kept meanwhile.
+  match sock {
+    Some(so) =>
+    match so.replaced_k {
+      Some(rep) => {
+        let watch = self.rt.fork_quiet_named("screen:replaced", fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
+          rep(fn(ex : effect::Exit[Unit]) -> Unit {
+            match ex {
+              effect::Exit::Succeeded(_) =>
+              if !s.done && !c.over && my == r.turn[0] {
+                self.screen_again(r, s)
+              }
+              _ => ()
+            }
+            fk(effect::Exit::Succeeded(()))
+          })
+        })
+        s.readers.push(fn() -> Unit { watch.interrupt() })
+      }
+      None => ()
+    }
+    None => ()
+  }
+  let tap = match sock {
+    Some(so) => so.tap_k
+    None => None
+  }
   match tap {
     None => self.screen_read_stream(r, s, mesh::Tapped::NotTapped)
     Some(t) =>
@@ -329,7 +360,7 @@ fn ClientCore::screen_go(self : ClientCore, r : ScreenRun, my : Int) -> Unit {
   }
   let sent = r.bounds[0].copy()
   sent.control = r.wanted[0]
-  let stop = self.screen_open_stream(r, sent, fn(got : DuplexOpen, tap : Option[(Int64, Bool, (mesh::Tapped) -> Unit) -> Unit]) -> Unit {
+  let stop = self.screen_open_stream(r, sent, fn(got : DuplexOpen, tap : Option[ScreenSocket]) -> Unit {
     if c.over || my != r.turn[0] {
       match got {
         DuplexOpen::Open(d) => (d.close)()

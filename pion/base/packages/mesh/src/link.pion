@@ -356,6 +356,8 @@ pub struct Link {
   accepting : Accepting
   // when its dial began (`Link.openedAt`: how long it has stood, `hot_settle_ms`)
   opened_at : Int64
+  // the endpoint it was dialled from (the main one, or a pinned way's own: `Link.endpoint`)
+  pub endpoint : base_codec::Json
 }
 
 pub fn Link::admitted_k(self : Link, k : (effect::Exit[base_codec::Json]) -> Unit) -> Unit {

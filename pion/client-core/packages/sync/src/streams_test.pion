@@ -17,6 +17,7 @@ fn sx_must(cond : Bool, msg : String) -> Unit {
 /// A streamed request held by the test: its path, its head and pieces given as the test says, its end.
 struct SxRead {
   path : String
+  headers : Array[(String, String)]
   on_head : (Int, Array[(String, String)]) -> Unit
   on_piece : (Bytes) -> Unit
   k : (effect::Exit[Unit]) -> Unit
@@ -65,10 +66,12 @@ struct SxStation {
   taps : Array[String]
   /// Each screen open's `peek`.
   peeks : Array[Bool]
+  /// The replacement each screen stream waits on (`replaced_k`), by the order they opened.
+  replaced : Array[(effect::Exit[Unit]) -> Unit]
 }
 
 fn SxStation::new() -> SxStation {
-  SxStation::{ reads: [], opens: [], open_ks: [], duplex: true, screen: None, tap_says: None, tap_held: false, tap_ks: [], taps: [], peeks: [] }
+  SxStation::{ reads: [], opens: [], open_ks: [], duplex: true, screen: None, tap_says: None, tap_held: false, tap_ks: [], taps: [], peeks: [], replaced: [] }
 }
 
 fn SxStation::streams(self : SxStation) -> StationStreams {
@@ -76,13 +79,13 @@ fn SxStation::streams(self : SxStation) -> StationStreams {
     read_k: fn(
       _m : String,
       path : String,
-      _h : Array[(String, String)],
+      h : Array[(String, String)],
       _b : Bytes,
       on_head : (Int, Array[(String, String)]) -> Unit,
       on_piece : (Bytes) -> Unit,
       k : (effect::Exit[Unit]) -> Unit,
     ) -> Unit {
-      self.reads.push(SxRead::{ path, on_head, on_piece, k })
+      self.reads.push(SxRead::{ path, headers: h, on_head, on_piece, k })
     },
     duplex_k: if self.duplex {
       Some(fn(
@@ -129,6 +132,8 @@ fn SxStation::streams(self : SxStation) -> StationStreams {
                 })
               },
               datagrams: taken > 0L,
+              replaced_k: Some(fn(rk : (effect::Exit[Unit]) -> Unit) -> Unit { self.replaced.push(rk) }),
+              link: None,
             }))
             effect::Exit::Failed(e) => k(effect::Exit::Failed(e))
             effect::Exit::Interrupted => k(effect::Exit::Interrupted)

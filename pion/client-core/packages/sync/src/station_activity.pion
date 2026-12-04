@@ -43,6 +43,21 @@ pub fn StationActivity::note_active(self : StationActivity, addr : String, now :
   self.told(addr)
 }
 
+/// A read kept up in the background (`requests.ts` `NO_HEDGE`): said to the wire alone, stripped before it is sent.
+pub let NO_HEDGE_HEADER : String = "stillfail-no-hedge"
+
+/// What a request says to the wire alone taken off before it goes to the station (`mesh-wire.ts` `request`'s `sent`).
+pub fn wire_only_stripped(headers : Array[(String, String)]) -> Array[(String, String)] {
+  let out : Array[(String, String)] = []
+  for h in headers {
+    let k = ascii_lower(h.0)
+    if k != NO_HEDGE_HEADER && k != "stillfail-bulk" && k != "stillfail-bulk-lane" {
+      out.push(h)
+    }
+  }
+  out
+}
+
 /// A request's head as the wire sees it: active unless kept current in the background (`stillfail-no-hedge`) and only
 /// read (`mesh-wire.ts` `request`'s `!noHedge || write`).
 pub fn request_keeps_active(method_name : String, headers : Array[(String, String)]) -> Bool {
@@ -107,14 +122,14 @@ pub fn ClientCore::station_shown(self : ClientCore, addr : String) -> Bool {
 }
 
 /// What the runtime's own subscriptions say of a station's topics in use (`core_runtime`'s, beside the router's).
-pub fn ClientCore::set_runtime_topics(self : ClientCore, f : (String) -> Bool) -> Unit {
-  self.runtime_topics = Some(f)
+pub fn ClientCore::set_runtime_topics(self : ClientCore, f : Option[(String) -> Bool]) -> Unit {
+  self.runtime_topics = f
 }
 
 /// Told a station as something shows it (none: the focus moved, every station looked at again): the mesh's
 /// `refresh_idle` (`topics.ts` `start` / `resume`, `sync.ts` `focusMoved`).
-pub fn ClientCore::set_on_station_shown(self : ClientCore, f : (Option[String]) -> Unit) -> Unit {
-  self.on_station_shown = Some(f)
+pub fn ClientCore::set_on_station_shown(self : ClientCore, f : Option[(Option[String]) -> Unit]) -> Unit {
+  self.on_station_shown = f
 }
 
 fn ClientCore::station_shown_now(self : ClientCore, station : Option[String]) -> Unit {
@@ -125,9 +140,15 @@ fn ClientCore::station_shown_now(self : ClientCore, station : Option[String]) ->
 }
 
 /// A topic shown: its station, where it names one, active again at once.
-fn ClientCore::station_topic_shown(self : ClientCore, topic : protocol::Topic) -> Unit {
+pub fn ClientCore::station_topic_shown(self : ClientCore, topic : protocol::Topic) -> Unit {
   let st = topic_text(topic, "station")
   if st.length() > 0 {
     self.station_shown_now(Some(st))
   }
+}
+
+/// Whether the runtime's hooks are held (`set_runtime_topics`, `set_on_station_shown`): let go of as its mesh closes
+/// and as the core stops, so the core never keeps the session that holds it.
+pub fn ClientCore::station_hooks_held(self : ClientCore) -> Bool {
+  self.runtime_topics.is_some() || self.on_station_shown.is_some()
 }

@@ -549,16 +549,20 @@ fn LeafLinks::post_and_commit_k(
                 done(effect::Exit::Succeeded(PostEnd::Scope(job.sc)))
                 return
               }
-              self.native_k("iroh.meshUseLeaf", [("scope", base_codec::json_str(job.sc)), ("attachment", att)], slot.endpoint, fn(uex : effect::Exit[base_codec::Json]) -> Unit {
-                match uex {
-                  effect::Exit::Succeeded(_) => {
-                    slot.attachments.set(target, att)
-                    done(effect::Exit::Succeeded(PostEnd::Scope(job.sc)))
+              self.native_k(
+                "iroh.meshUseLeaf",
+                [("scope", base_codec::json_str(job.sc)), ("attachment", att)],
+                slot.endpoint,
+                fn(uex : effect::Exit[base_codec::Json]) -> Unit {
+                  match uex {
+                    effect::Exit::Succeeded(_) => done(effect::Exit::Succeeded(PostEnd::Scope(job.sc)))
+                    effect::Exit::Failed(e) => done(effect::Exit::Failed(e))
+                    effect::Exit::Interrupted => done(effect::Exit::Interrupted)
                   }
-                  effect::Exit::Failed(e) => done(effect::Exit::Failed(e))
-                  effect::Exit::Interrupted => done(effect::Exit::Interrupted)
-                }
-              })
+                },
+                // (held as the endpoint took it, the dial cut short meanwhile or not)
+                commit=fn(_j : base_codec::Json) -> Unit { slot.attachments.set(target, att) },
+              )
             },
             fn(cex : effect::Exit[PostEnd]) -> Unit {
               match cex {

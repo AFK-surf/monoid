@@ -89,13 +89,14 @@ fn station_mesh_of(sess : RuntimeSession) -> sync::StationMesh {
   })
   // (an idle station: nothing the pages hold shows it, the router's subscriptions or this runtime's own)
   sm.set_shown(fn(addr : String) -> Bool { sess.core.station_shown(addr) })
-  sess.core.set_runtime_topics(fn(addr : String) -> Bool { runtime_station_topics_in_use(sess, addr) })
-  sess.core.set_on_station_shown(fn(addr : Option[String]) -> Unit {
+  // (let go of as the mesh is closed, `close_station_mesh`: nothing of the session held by its core then)
+  sess.core.set_runtime_topics(Some(fn(addr : String) -> Bool { runtime_station_topics_in_use(sess, addr) }))
+  sess.core.set_on_station_shown(Some(fn(addr : Option[String]) -> Unit {
     match sess.station_mesh {
       Some(m) => m.refresh_idle(addr)
       None => ()
     }
-  })
+  }))
   sess.station_mesh = Some(sm)
   sm
 }
@@ -117,6 +118,8 @@ fn runtime_station_topics_in_use(sess : RuntimeSession, addr : String) -> Bool {
 /// The stations' one mesh closed (the session stopping, its account let go of): its links with it, made again by the
 /// next station attached.
 fn close_station_mesh(sess : RuntimeSession) -> Unit {
+  sess.core.set_runtime_topics(None)
+  sess.core.set_on_station_shown(None)
   match sess.station_mesh {
     Some(sm) => {
       sess.station_mesh = None

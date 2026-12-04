@@ -257,7 +257,7 @@ fn ClientCore::station_duplex_k(
     Some(fn(ok_k : (effect::Exit[ScreenSocket]) -> Unit) -> Unit {
       d(method_name, path, headers, more, fn(ex : effect::Exit[StationDuplex]) -> Unit {
         match ex {
-          effect::Exit::Succeeded(sd) => ok_k(effect::Exit::Succeeded(ScreenSocket::{ d: sd, tap_k: None, datagrams: false }))
+          effect::Exit::Succeeded(sd) => ok_k(effect::Exit::Succeeded(ScreenSocket::{ d: sd, tap_k: None, datagrams: false, replaced_k: None, link: None }))
           effect::Exit::Failed(e) => ok_k(effect::Exit::Failed(e))
           effect::Exit::Interrupted => ok_k(effect::Exit::Interrupted)
         }
@@ -294,7 +294,7 @@ fn ClientCore::station_screen_k(
         Some(fn(ok_k : (effect::Exit[ScreenSocket]) -> Unit) -> Unit {
           d("POST", path, [], [("screen", ask_of(false, 0L))], fn(ex : effect::Exit[StationDuplex]) -> Unit {
             match ex {
-              effect::Exit::Succeeded(sd) => ok_k(effect::Exit::Succeeded(ScreenSocket::{ d: sd, tap_k: None, datagrams: false }))
+              effect::Exit::Succeeded(sd) => ok_k(effect::Exit::Succeeded(ScreenSocket::{ d: sd, tap_k: None, datagrams: false, replaced_k: None, link: None }))
               effect::Exit::Failed(e) => ok_k(effect::Exit::Failed(e))
               effect::Exit::Interrupted => ok_k(effect::Exit::Interrupted)
             }

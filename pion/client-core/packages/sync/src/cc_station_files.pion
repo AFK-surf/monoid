@@ -161,6 +161,7 @@ fn ClientCore::station_file_request(
   label : String,
   k : (Result[HttpReply, FileFail]) -> Unit,
   quiet : Bool = false,
+  no_hedge : Bool = false,
 ) -> () -> Unit {
   let none = fn() -> Unit { () }
   if !self.station_is_accounts(st) {
@@ -301,6 +302,7 @@ fn ClientCore::part_fetch(
   take : (Bytes) -> Unit,
   said : (PartHead) -> Unit,
   done : (Result[PartHead, FileFail]) -> Unit,
+  no_hedge : Bool = false,
 ) -> () -> Unit {
   let received : Array[Int64] = [0L]
   self.station_file_stream(
@@ -320,6 +322,7 @@ fn ClientCore::part_fetch(
     },
     fn(r : Result[HttpReply, FileFail]) -> Unit { done(answer(received[0], r)) },
     quiet=quiet,
+    no_hedge=no_hedge,
   )
 }
 
@@ -337,6 +340,7 @@ fn ClientCore::station_file_stream(
   take : (Bytes) -> Unit,
   k : (Result[HttpReply, FileFail]) -> Unit,
   quiet : Bool = false,
+  no_hedge : Bool = false,
 ) -> () -> Unit {
   let none = fn() -> Unit { () }
   if !self.station_is_accounts(st) {
@@ -363,6 +367,10 @@ fn ClientCore::station_file_stream(
   let epoch = self.account_epoch
   let over : Array[Bool] = [false]
   let headers : Array[(String, String)] = if method_name == "GET" { [] } else { [("content-type", "application/json")] }
+  // (one kept up in the background keeps its station no more active: said to the wire alone, never sent)
+  if no_hedge {
+    headers.push((NO_HEDGE_HEADER, "1"))
+  }
   let waiting : Array[StatusWaiting] = []
   if !quiet {
     waiting.push(self.status_begin(st, method_name, path))
@@ -473,11 +481,11 @@ fn ClientCore::file_part_k(
 ) -> RangeRead {
   let rkey = base_codec::json_stringify(base_codec::json_arr([base_codec::json_str(st), base_codec::json_str(key), base_codec::json_str(name)]))
   let fetch = RangeFetch::{
-    run: fn(at : Int64, count : Int64, take : (Bytes) -> Unit, said : (PartHead) -> Unit, done : (Result[PartHead, FileFail]) -> Unit) -> (() -> Unit) {
+    run: fn(at : Int64, count : Int64, no_hedge : Bool, take : (Bytes) -> Unit, said : (PartHead) -> Unit, done : (Result[PartHead, FileFail]) -> Unit) -> (() -> Unit) {
       let path = "/sessions/" + encode_uri_component(key) + "/parts?name=" + encode_uri_component(name) + "&offset=" + at.to_string() + "&length=" + count.to_string()
       self.part_fetch(st, path, "file.part", false, quiet, fn(received : Int64, r : Result[HttpReply, FileFail]) -> Result[PartHead, FileFail] {
         self.chat_part_answer(at, received, r)
-      }, take, said, done)
+      }, take, said, done, no_hedge=no_hedge)
     },
   }
   self.station_files.chat_parts.read(rkey, offset, length, fetch, no_hedge, self.lang, k, heard=heard, sink=sink, said=said)
@@ -506,11 +514,11 @@ fn ClientCore::drive_read_k(
   }
   let rkey = base_codec::json_stringify(base_codec::json_arr([base_codec::json_str(st), base_codec::json_str(root), base_codec::json_str(path), v]))
   let fetch = RangeFetch::{
-    run: fn(at : Int64, count : Int64, take : (Bytes) -> Unit, said : (PartHead) -> Unit, done : (Result[PartHead, FileFail]) -> Unit) -> (() -> Unit) {
+    run: fn(at : Int64, count : Int64, no_hedge : Bool, take : (Bytes) -> Unit, said : (PartHead) -> Unit, done : (Result[PartHead, FileFail]) -> Unit) -> (() -> Unit) {
       let asked = "/drive/read?root=" + encode_uri_component(root) + "&path=" + encode_uri_component(path) + "&offset=" + at.to_string() + "&length=" + count.to_string()
       self.part_fetch(st, asked, "drive.read", true, quiet, fn(received : Int64, r : Result[HttpReply, FileFail]) -> Result[PartHead, FileFail] {
         self.drive_part_answer(at, received, r)
-      }, take, said, done)
+      }, take, said, done, no_hedge=no_hedge)
     },
   }
   self.station_files.drive_parts.read(rkey, offset, length, fetch, no_hedge, self.lang, k, heard=heard, sink=sink, said=said)

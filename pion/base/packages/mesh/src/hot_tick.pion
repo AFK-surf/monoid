@@ -483,6 +483,8 @@ fn Mesh::steer_sleep_ms(self : Mesh, place : Place, link : Link) -> Int {
     Some(at) => now - at < soon
     None => false
   }
+  // (`#steerSleepMs` holds both, `&&`: a link just opened on a station just relaxed is ticked until it may narrow; a
+  // station never relaxed, `relaxedAt` none, is `-Infinity` there, so not lately)
   if budget > 0 && !self.hot.hot.contains(id) && now - link.opened_at < soon && relaxed_lately {
     return tick_ms
   }

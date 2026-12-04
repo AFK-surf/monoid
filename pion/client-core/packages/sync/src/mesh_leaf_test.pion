@@ -52,6 +52,13 @@ struct LfNet {
   conn_of : Map[Int, Int]
   closing : Map[Int, Int64]
   conns : Map[Int, String]
+  /// Ops the test answers itself (`answer_held`), held as they come.
+  hold_ops : Array[String]
+  held_ops : Array[(Int64, String)]
+  /// Connections whose control stream answers nothing more (its pings go unanswered).
+  muted : Map[Int, Bool]
+  /// Connections closed, their reason said as the shell says it.
+  gone : Map[Int, Bool]
 }
 
 fn lf_int(j : base_codec::Json, key : String) -> Int {
@@ -145,6 +152,10 @@ fn lf_net() -> LfNet {
       let n = holder[0]
       let s = n.sh
       n.calls.push((op, args))
+      if n.hold_ops.contains(op) {
+        n.held_ops.push((id, op))
+        return
+      }
       if op == "iroh.bind" {
         s.answer(id, base_codec::json_obj([("id", base_codec::json_int(1))]))
       } else if op == "iroh.connect" {
@@ -167,7 +178,9 @@ fn lf_net() -> LfNet {
       } else if op == "istream.write" {
         let sid = lf_int(args, "id")
         let peer = n.conns.get(n.conn_of.get(sid).unwrap_or(0)).unwrap_or("")
-        if ctrl.contains(sid) {
+        if ctrl.contains(sid) && n.muted.contains(n.conn_of.get(sid).unwrap_or(0)) {
+          ()
+        } else if ctrl.contains(sid) {
           let line = match n.admits.get(peer) { Some(r) => r; None => "{\"ok\":true}" }
           n.give(sid, (line + "\n").to_bytes())
         } else {
@@ -226,6 +239,13 @@ fn lf_net() -> LfNet {
         n.closing.set(lf_int(args, "id"), id)
       } else if op == "conn.close" {
         let cid = lf_int(args, "id")
+        // (its streams end with it, as the shell's do)
+        n.gone.set(cid, true)
+        for sid in n.conn_of.keys() {
+          if n.conn_of.get(sid) == Some(cid) && !n.ended.contains(sid) {
+            n.end(sid)
+          }
+        }
         match n.closing.get(cid) {
           Some(w) => {
             n.closing.remove(cid)
@@ -244,7 +264,7 @@ fn lf_net() -> LfNet {
         s.answer(id, base_codec::json_obj([]))
       }
     },
-    fn(op : String, _args : base_codec::Json) -> shell::AskResult {
+    fn(op : String, args : base_codec::Json) -> shell::AskResult {
       if op == "iroh.endpointId" {
         return shell::AskResult::Ok(base_codec::json_str(LF_D))
       }
@@ -255,6 +275,9 @@ fn lf_net() -> LfNet {
         return shell::AskResult::Ok(base_codec::json_obj([]))
       }
       if op == "conn.closeReason" {
+        if holder[0].gone.contains(lf_int(args, "id")) {
+          return shell::AskResult::Ok(base_codec::json_obj([("kind", base_codec::json_str("local")), ("reason", base_codec::json_str("closed"))]))
+        }
         return shell::AskResult::Ok(base_codec::json_null())
       }
       shell::AskResult::Err(shell::ShellError::{ message: "pure pion" })
@@ -276,6 +299,10 @@ fn lf_net() -> LfNet {
     conn_of: Map::new(),
     closing: Map::new(),
     conns: Map::new(),
+    hold_ops: [],
+    held_ops: [],
+    muted: Map::new(),
+    gone: Map::new(),
   }
   holder.push(net)
   net.admits.set(LF_A, "{\"ok\":true,\"meshLeaf\":true}")
@@ -617,4 +644,163 @@ fn lf_is(j : base_codec::Json, key : String, v : base_codec::Json) -> Bool {
     Some(x) => base_codec::json_eq(x, v)
     None => false
   }
+}
+
+/// The held `op` answered as the shell answers it.
+fn LfNet::answer_held(self : LfNet, op : String) -> Unit {
+  let keep : Array[(Int64, String)] = []
+  for h in self.held_ops {
+    if h.1 == op {
+      let body = if op == "iroh.meshConfigure" {
+        base_codec::json_obj([("binding", base_codec::json_obj([("policy", lf_policy(7))]))])
+      } else {
+        base_codec::json_obj([])
+      }
+      self.sh.answer(h.0, body)
+    } else {
+      keep.push(h)
+    }
+  }
+  self.held_ops.clear()
+  for h in keep {
+    self.held_ops.push(h)
+  }
+}
+
+test "leaf: a dial cut short while the endpoint configures its scope or takes its leaf up keeps what the endpoint did" {
+  for op in ["iroh.meshConfigure", "iroh.meshUseLeaf"] {
+    let net = lf_net()
+    let (sm, _) = lf_linked(net, lf_config(LF_SCOPE1))
+    net.hold_ops.push(op)
+    let out : Array[effect::Exit[Option[String]]] = []
+    let f = net.rt.fork_quiet(fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
+      sm.leaf().prepare_k(LF_WS + "/" + LF_B, base_codec::json_int(1), fn(ex : effect::Exit[Option[String]]) -> Unit {
+        out.push(ex)
+        fk(effect::Exit::Succeeded(()))
+      })
+    })
+    net.settle()
+    lf_must(net.held_ops.length() == 1, op + " asked and held")
+    f.interrupt()
+    net.settle()
+    net.hold_ops.clear()
+    net.answer_held(op)
+    net.settle()
+    let configures = net.count("iroh.meshConfigure")
+    let uses = net.count("iroh.meshUseLeaf")
+    let posts = net.posts().length()
+    // the next dial finds what the endpoint holds: neither configured nor attached again
+    lf_must(lf_scope_is(lf_prepare(net, sm, LF_B), Some(LF_SCOPE1)), op + ": dialled in the scope")
+    if op == "iroh.meshUseLeaf" {
+      lf_must(net.count("iroh.meshUseLeaf") == uses && net.posts().length() == posts, op + ": the attachment the endpoint took kept, not asked again")
+    }
+    lf_must(net.count("iroh.meshConfigure") == configures, op + ": the scope the endpoint holds kept, not configured again")
+  }
+}
+
+fn lf_screen_asks(net : LfNet) -> Int {
+  let mut n = 0
+  for r in net.reqs {
+    if r.path.contains("/screens/") {
+      n += 1
+    }
+  }
+  n
+}
+
+test "screen over the mesh: a view whose link is lost while it opens is asked again on the next link at once" {
+  let net = lf_net()
+  let (sm, _) = lf_linked(net, lf_config(LF_SCOPE1))
+  let c = lf_station(net, sm, LF_C)
+  match lf_connect(net, c) {
+    Some(effect::Exit::Succeeded(_)) => ()
+    _ => panic("leaf: C linked")
+  }
+  let out : Array[effect::Exit[ScreenSocket]] = []
+  let open = match c.streams().screen_k {
+    Some(o) => o
+    None => panic("leaf: a mesh station's streams open screens")
+  }
+  let _ = net.rt.fork_quiet(fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
+    open("/screens/s1/view", [], false, fn(_d : Bool, _t : Int64) -> base_codec::Json { base_codec::json_obj([]) }, fn(ex : effect::Exit[ScreenSocket]) -> Unit {
+      out.push(ex)
+      fk(effect::Exit::Succeeded(()))
+    })
+  })
+  net.settle()
+  lf_must(lf_screen_asks(net) == 1 && out.length() == 0, "asked once, not answered: " + lf_screen_asks(net).to_string())
+  let dials = net.count("iroh.connect")
+  // its link let go of while the view opens: asked again on the next link (`LOST_TRIES`), never failed at once
+  match sm.now() {
+    Some(m) => m.drop_link(LF_C, link_scope=LF_WS)
+    None => panic("leaf: the mesh up")
+  }
+  net.settle()
+  let said = if out.length() > 0 { match out[0] { effect::Exit::Failed(e) => "failed " + effect_error_text(e); effect::Exit::Succeeded(_) => "ok"; _ => "int" } } else { "none" }
+  lf_must(net.count("iroh.connect") > dials, "a new link dialled: " + said + " asks " + lf_screen_asks(net).to_string() + " connects " + net.count("iroh.connect").to_string())
+  lf_must(lf_screen_asks(net) == 2 && out.length() == 0, "asked again on the new link, waiting on it: " + lf_screen_asks(net).to_string())
+  // lost again on the next: asked once more, up to LOST_TRIES, then its failure said
+  for i in 0..<3 {
+    match sm.now() {
+      Some(m) => m.drop_link(LF_C, link_scope=LF_WS)
+      None => panic("leaf: the mesh up")
+    }
+    net.settle()
+    if i < 2 {
+      lf_must(lf_screen_asks(net) == 3 + i && out.length() == 0, "asked again after loss " + (i + 2).to_string() + ": " + lf_screen_asks(net).to_string())
+    }
+  }
+  lf_must(lf_screen_asks(net) == 4 && out.length() == 1, "given up after LOST_TRIES: " + lf_screen_asks(net).to_string() + " " + out.length().to_string())
+}
+
+fn lf_current_uid(m : mesh::Mesh) -> Int {
+  match m.current(LF_C, link_scope=LF_WS) {
+    Some(l) => l.uid
+    None => -1
+  }
+}
+
+test "screen over the mesh: the link replaced while a view opens has it asked again on the new link at once" {
+  let net = lf_net()
+  let (sm, _) = lf_linked(net, lf_config(LF_SCOPE1))
+  let c = lf_station(net, sm, LF_C)
+  let first = match lf_connect(net, c) {
+    Some(effect::Exit::Succeeded(l)) => l
+    _ => panic("leaf: C linked")
+  }
+  let out : Array[effect::Exit[ScreenSocket]] = []
+  let open = match c.streams().screen_k {
+    Some(o) => o
+    None => panic("leaf: a mesh station's streams open screens")
+  }
+  let _ = net.rt.fork_quiet(fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
+    open("/screens/s1/view", [], false, fn(_d : Bool, _t : Int64) -> base_codec::Json { base_codec::json_obj([]) }, fn(ex : effect::Exit[ScreenSocket]) -> Unit {
+      out.push(ex)
+      fk(effect::Exit::Succeeded(()))
+    })
+  })
+  net.settle()
+  lf_must(lf_screen_asks(net) == 1, "asked once")
+  let m = match sm.now() {
+    Some(m) => m
+    None => panic("leaf: the mesh up")
+  }
+  // its pings unanswered from now and a wake suspecting it: a new link raced beside it and put in its place while the
+  // old stays open (retired `retire_ms` later), the view never failing on it
+  for cid in net.conns.keys() {
+    if net.conns.get(cid) == Some(LF_C) {
+      net.muted.set(cid, true)
+    }
+  }
+  m.wake(network=true)
+  let mut waited = 0
+  while waited < 20000 && lf_current_uid(m) == first.uid {
+    net.settle(ms=20)
+    waited += 20
+  }
+  let now_uid = lf_current_uid(m)
+  lf_must(now_uid >= 0 && now_uid != first.uid, "replaced after " + waited.to_string() + "ms")
+  lf_must(first.ended().is_none() && lf_screen_asks(net) == 2, "asked on the new link at once, the old one still open (retired later)")
+  net.settle()
+  lf_must(lf_screen_asks(net) == 2 && out.length() == 0, "asked again on the new link, waiting on it: " + lf_screen_asks(net).to_string())
 }

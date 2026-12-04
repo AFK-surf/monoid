@@ -1,0 +1,83 @@
+// A program's `linked` over the links the mesh admits (`mesh.ts` `#adopt`'s `env.linked`, `isFenced`): a link on the
+// main endpoint followed; where the station's workspace turned the main endpoint off, a link on a relay's own endpoint
+// followed with that endpoint; a hedge on a relay beside a main endpoint still on never. Every check panics, kept in
+// `--release`.
+
+fn lfx_must(ok : Bool, what : String) -> Unit {
+  if !ok {
+    panic("linked fenced: " + what)
+  }
+}
+
+fn lfx_link(net : SimNet, client : Mesh, peer : String, tag : String, off : Option[Array[String]]) -> Link {
+  let box : Array[Option[Link]] = [None]
+  let _ = net.rt.fork_quiet(fn(k : (effect::Exit[Unit]) -> Unit) -> Unit {
+    client.link_k(
+      peer,
+      sim_creds(tag),
+      fn(ex : effect::Exit[Link]) -> Unit {
+        match ex {
+          effect::Exit::Succeeded(l) => box[0] = Some(l)
+          _ => ()
+        }
+        k(effect::Exit::Succeeded(()))
+      },
+      off=off,
+    )
+  })
+  net.rt.advance(300)
+  match box[0] {
+    Some(l) => l
+    None => panic("linked fenced: no link " + tag)
+  }
+}
+
+test "linked fenced: a link on the main endpoint followed; one on a relay's own endpoint followed where the main one is off, with that endpoint" {
+  let net = SimNet::new()
+  let _ = net.relay(sim_r1, 40)
+  let _ = net.relay(sim_r2, 20)
+  let (c_store, _) = make_mem_store()
+  let (s_store, _) = make_mem_store()
+  let server = match run_sync(net.rt, fn(k : (effect::Exit[Mesh]) -> Unit) -> Unit {
+    Mesh::make_k(net.shells[1], s_store, Options::new(sim_alpn, [sim_r1, sim_r2]), k, binding=Binding::{ lookup: false, takes: [sim_alpn], entries: [] })
+  }) {
+    effect::Exit::Succeeded(m) => m
+    _ => panic()
+  }
+  let seen : Array[(Int, String)] = []
+  let opts = Options::new(
+    sim_alpn,
+    [sim_r1, sim_r2],
+    linked=Some(fn(_a : String, l : Link, ep : base_codec::Json, _ans : base_codec::Json, k : (effect::Exit[Unit]) -> Unit) -> Unit {
+      seen.push((l.uid, base_codec::json_stringify(ep)))
+      k(effect::Exit::Succeeded(()))
+    }),
+  )
+  let client = match run_sync(net.rt, fn(k : (effect::Exit[Mesh]) -> Unit) -> Unit { Mesh::make_k(net.shells[0], c_store, opts, k) }) {
+    effect::Exit::Succeeded(m) => m
+    _ => panic()
+  }
+  let door = SimDoor::new(server)
+  let _ = door.start(net.rt)
+  let _ = net.rt.run_ready()
+  let peer = server.device_id()
+  let main = lfx_link(net, client, peer, "main", None)
+  lfx_must(seen.length() == 1 && seen[0].0 == main.uid, "the main link followed: " + seen.length().to_string())
+  let main_ep = seen[0].1
+  client.drop_link(peer)
+  net.rt.advance(300)
+  // the main endpoint off for this station (direct and r1): its link on r2's own endpoint, followed
+  let pinned = lfx_link(net, client, peer, "fenced", Some(["direct", sim_r1]))
+  lfx_must(opt_str_is(pinned.via(), sim_r2), "dialled on r2's endpoint")
+  let mut found = false
+  for s in seen {
+    if s.0 == pinned.uid {
+      found = true
+      lfx_must(s.1 != main_ep, "followed with its own endpoint, not the main one: " + s.1)
+    }
+  }
+  lfx_must(found, "the fenced link followed")
+  let _ = net.rt.fork_quiet(fn(k : (effect::Exit[Unit]) -> Unit) -> Unit { client.close_k(k) })
+  let _ = net.rt.fork_quiet(fn(k : (effect::Exit[Unit]) -> Unit) -> Unit { server.close_k(k) })
+  net.rt.advance(300)
+}

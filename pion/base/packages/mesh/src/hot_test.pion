@@ -207,3 +207,27 @@ test "hot: loss penalty as libs/mesh-transport's selection" {
   ht_must(loss_penalty_ms(0.035) == 150 && loss_penalty_ms(0.05) == 300, "to 300 ms by 5%")
   ht_must(loss_penalty_ms(0.1) == 1050 && loss_penalty_ms(1.0) == 5000, "steeply past it, at most 5 s")
 }
+
+test "hot: a wake and a way turned off put every relay back at once, never a tick later" {
+  for case in 0..<2 {
+    let net = SimNet::new()
+    net.paths = Some(ht_paths(100, 0))
+    let opts = Options::new(sim_alpn, [sim_r1, sim_r2, ht_r3], hot_relays=hot_relays_default)
+    let (client, server, link) = ht_pair(net, opts)
+    let peer = link.peer
+    ht_advance(net, 35000)
+    ht_must(ht_has(net, "iroh.removeRelay " + ht_r3), "narrowed")
+    let inserts = ht_count(net, "iroh.insertRelay " + ht_r3)
+    if case == 0 {
+      client.wake(network=true)
+    } else {
+      client.set_ways(peer, off=Some(["https://gone.sim/"]))
+    }
+    ht_must(!client.hot.hot.contains(peer), "relaxed at once")
+    let _ = net.rt.run_ready()
+    ht_must(ht_count(net, "iroh.insertRelay " + ht_r3) == inserts + 1, "r3 put back in the same turn")
+    net.rt.advance(100)
+    ht_must(ht_count(net, "iroh.insertRelay " + ht_r3) == inserts + 1, "r3 put back within 100 ms (" + (if case == 0 { "wake" } else { "turned off" }) + ")")
+    ht_close(net, client, server)
+  }
+}

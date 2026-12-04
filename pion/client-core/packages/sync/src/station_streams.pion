@@ -29,6 +29,11 @@ pub struct ScreenSocket {
   pub d : StationDuplex
   pub tap_k : Option[(Int64, Bool, (mesh::Tapped) -> Unit) -> Unit]
   pub datagrams : Bool
+  /// Ends once the way to the station it opened on is replaced by another (`WireSocket.replaced`, `mesh.replaced`):
+  /// the view opens its next stream on the new one then; none where nothing here says it.
+  pub replaced_k : Option[((effect::Exit[Unit]) -> Unit) -> Unit]
+  /// The mesh link it opened on (`from_link`'s).
+  pub link : Option[mesh::Link]
 }
 
 /// The header a station's reply to a screen's view says the token its frames go as datagrams under with
@@ -224,6 +229,8 @@ pub fn StationStreams::from_link(link : mesh::Link) -> StationStreams {
                   })
                 }),
                 datagrams,
+                replaced_k: None,
+                link: Some(link),
               }))
             }
           }
@@ -303,7 +310,8 @@ pub fn MeshStationTransport::streams(self : MeshStationTransport) -> StationStre
       k : (effect::Exit[Unit]) -> Unit,
     ) -> Unit {
       self.note_request(method_name, headers)
-      over(fn(s : StationStreams) -> Unit { (s.read_k)(method_name, path, headers, body, on_head, on_piece, k) }, k)
+      let sent = wire_only_stripped(headers)
+      over(fn(s : StationStreams) -> Unit { (s.read_k)(method_name, path, sent, body, on_head, on_piece, k) }, k)
     },
     duplex_k: Some(fn(
       method_name : String,
@@ -334,25 +342,13 @@ pub fn MeshStationTransport::streams(self : MeshStationTransport) -> StationStre
       k0 : (effect::Exit[ScreenSocket]) -> Unit,
     ) -> Unit {
       let release = self.hold_socket()
-      let k = fn(ex : effect::Exit[ScreenSocket]) -> Unit {
+      self.screen_open_k(path, headers, peek, ask_of, 0, fn(ex : effect::Exit[ScreenSocket]) -> Unit {
         match ex {
           effect::Exit::Succeeded(sock) => k0(effect::Exit::Succeeded(ScreenSocket::{ ..sock, d: held_duplex(release, sock.d) }))
           other => {
             release()
             k0(other)
           }
-        }
-      }
-      over(fn(s : StationStreams) -> Unit {
-        match s.screen_k {
-          Some(d) => d(path, headers, peek, ask_of, k)
-          None => k(effect::Exit::Failed(effect::EffectError::Custom("no duplex")))
-        }
-      }, fn(ex : effect::Exit[Unit]) -> Unit {
-        match ex {
-          effect::Exit::Interrupted => k(effect::Exit::Interrupted)
-          effect::Exit::Failed(e) => k(effect::Exit::Failed(e))
-          effect::Exit::Succeeded(_) => k(effect::Exit::Failed(effect::EffectError::Custom("no link")))
         }
       })
     }),
@@ -380,4 +376,111 @@ fn held_duplex_k(release : () -> Unit, k : (effect::Exit[StationDuplex]) -> Unit
       }
     }
   }
+}
+
+/// How many times a screen's view is asked again on the next link where the one it went on was lost (`mesh-wire.ts`
+/// `LOST_TRIES`).
+let SCREEN_LOST_TRIES : Int = 3
+
+/// Whether a screen's ask failed as its link did (the mesh's own error, `mesh-wire.ts`' `failure.code === "mesh"`).
+fn screen_lost(e : effect::EffectError) -> Bool {
+  match mesh::mesh_error_of(e) {
+    Some(me) => me.code == "mesh"
+    None => false
+  }
+}
+
+/// A screen's view's stream opened on the station's current link (`mesh-wire.ts` `screen`): raced against that link's
+/// replacement (its pings went unanswered and another answered beside it), the ask then sent again on the new one
+/// rather than waiting out `SOCKET_OPEN_MS` on the old; one lost with its link asked again on the next, up to
+/// `SCREEN_LOST_TRIES` times while the link it went on was closed; the stream it opened told of its link's replacement
+/// (`replaced_k`).
+fn MeshStationTransport::screen_open_k(
+  self : MeshStationTransport,
+  path : String,
+  headers : Array[(String, String)],
+  peek : Bool,
+  ask_of : (Bool, Int64) -> base_codec::Json,
+  tries : Int,
+  k : (effect::Exit[ScreenSocket]) -> Unit,
+) -> Unit {
+  self.connect_k(fn(cex : effect::Exit[mesh::Link]) -> Unit {
+    let link = match cex {
+      effect::Exit::Succeeded(l) => l
+      effect::Exit::Failed(e) => {
+        k(effect::Exit::Failed(e))
+        return
+      }
+      effect::Exit::Interrupted => {
+        k(effect::Exit::Interrupted)
+        return
+      }
+    }
+    let open = match StationStreams::from_link(link).screen_k {
+      Some(o) => o
+      None => {
+        k(effect::Exit::Failed(effect::EffectError::Custom("no duplex")))
+        return
+      }
+    }
+    let m = match self.mesh_inst {
+      Some(m) => m
+      None => {
+        open(path, headers, peek, ask_of, k)
+        return
+      }
+    }
+    let with_replaced = fn(sock : ScreenSocket) -> ScreenSocket {
+      ScreenSocket::{ ..sock, replaced_k: Some(fn(rk : (effect::Exit[Unit]) -> Unit) -> Unit { m.replaced_k(link, rk) }) }
+    }
+    if tries > 0 {
+      // (asked again on the next link: its own loss asks once more while its link was closed)
+      open(path, headers, peek, ask_of, fn(ex : effect::Exit[ScreenSocket]) -> Unit {
+        match ex {
+          effect::Exit::Succeeded(sock) => k(effect::Exit::Succeeded(with_replaced(sock)))
+          effect::Exit::Failed(e) =>
+          if screen_lost(e) && link.ended().is_some() && tries < SCREEN_LOST_TRIES {
+            self.screen_open_k(path, headers, peek, ask_of, tries + 1, k)
+          } else {
+            k(effect::Exit::Failed(e))
+          }
+          effect::Exit::Interrupted => k(effect::Exit::Interrupted)
+        }
+      })
+      return
+    }
+    effect::race_first_k(
+      fn(rk : (effect::Exit[Option[ScreenSocket]]) -> Unit) -> Unit {
+        open(path, headers, peek, ask_of, fn(ex : effect::Exit[ScreenSocket]) -> Unit {
+          match ex {
+            effect::Exit::Succeeded(sock) => rk(effect::Exit::Succeeded(Some(sock)))
+            effect::Exit::Failed(e) => rk(effect::Exit::Failed(e))
+            effect::Exit::Interrupted => rk(effect::Exit::Interrupted)
+          }
+        })
+      },
+      fn(rk : (effect::Exit[Option[ScreenSocket]]) -> Unit) -> Unit {
+        m.replaced_k(link, fn(ex : effect::Exit[Unit]) -> Unit {
+          match ex {
+            effect::Exit::Interrupted => rk(effect::Exit::Interrupted)
+            _ => rk(effect::Exit::Succeeded(None))
+          }
+        })
+      },
+      fn(ex : effect::Exit[Option[ScreenSocket]]) -> Unit {
+        match ex {
+          effect::Exit::Succeeded(Some(sock)) => k(effect::Exit::Succeeded(with_replaced(sock)))
+          // (replaced while it opened, or lost with its link: asked on the next link at once)
+          effect::Exit::Succeeded(None) => self.screen_open_k(path, headers, peek, ask_of, 1, k)
+          effect::Exit::Failed(e) =>
+          if screen_lost(e) {
+            self.screen_open_k(path, headers, peek, ask_of, 1, k)
+          } else {
+            k(effect::Exit::Failed(e))
+          }
+          effect::Exit::Interrupted => k(effect::Exit::Interrupted)
+        }
+      },
+    )
+  })
 }

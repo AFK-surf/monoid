@@ -152,3 +152,27 @@ test "screen tap: datagrams only where a token was drawn and taken and the stati
   sx_must(!screen_datagrams_taken(77L, false, [("x-screen-dgram", "77")]), "not taken by the shell")
   sx_must(!screen_datagrams_taken(0L, true, [("x-screen-dgram", "0")]), "no token")
 }
+
+test "screen tap: the way replaced while it is watched opens the next stream on the new one, the first let go of once it opened" {
+  let rt = effect::Runtime::new()
+  let sx = SxStation::new()
+  sx.screen = Some((false, 0L))
+  sx.tap_says = Some(mesh::Tapped::NotTapped)
+  let core = stap_core(rt, sx)
+  sv_open(core, 77, "")
+  let _ = rt.run_ready()
+  let d1 = sx.answer_open(200, "")
+  let _ = rt.run_ready()
+  sx_must(sx.replaced.length() == 1, "its replacement waited on")
+  (sx.replaced[0])(effect::Exit::Succeeded(()))
+  let _ = rt.run_ready()
+  sx_must(sx.opens.length() == 2 && !d1.closed, "the next asked, the first kept meanwhile")
+  let d2 = sx.answer_open(200, "")
+  let _ = rt.run_ready()
+  sx_must(d1.closed && !d2.closed, "the first let go of once the next opened")
+  sx_must(sx.replaced.length() == 2, "the next's replacement waited on in turn")
+  // a replacement said of a stream already let go of opens nothing more
+  (sx.replaced[0])(effect::Exit::Succeeded(()))
+  let _ = rt.run_ready()
+  sx_must(sx.opens.length() == 2, "nothing more opened")
+}

@@ -293,12 +293,17 @@ fn LeafLinks::link_left(self : LeafLinks, slot : LeafSlot, endpoint : base_codec
       }
       match (slot.sc, slot.descriptor) {
         (Some(sc), Some(_)) =>
-        self.remove_k(slot, sc, fn(rex : effect::Exit[base_codec::Json]) -> Unit {
-          match rex {
-            effect::Exit::Succeeded(_) => removed(true)
-            _ => removed(false)
-          }
-        })
+        self.remove_k(
+          slot,
+          sc,
+          fn(rex : effect::Exit[base_codec::Json]) -> Unit {
+            match rex {
+              effect::Exit::Succeeded(_) => removed(true)
+              _ => removed(false)
+            }
+          },
+          clear=false,
+        )
         _ => removed(true)
       }
     },

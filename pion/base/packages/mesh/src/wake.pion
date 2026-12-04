@@ -46,7 +46,7 @@ pub fn Mesh::wake(
   }
   self.woke.told = gen
   // (what each station was narrowed to taken back: the connections are suspected)
-  self.relax_all_state()
+  self.relax_all()
   self.wake_all_steers()
   let why = if network {
     "the network changed"
