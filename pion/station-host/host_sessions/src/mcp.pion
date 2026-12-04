@@ -279,7 +279,7 @@ fn mcp(w : World, workers : Scope, stop : host_runtime::CancelToken, db : sql_db
               Some(m) => { m.tool_later(base_codec::json_stringify(coerced),session,workspace.unwrap_or(""),base_codec::json_stringify(id),done); return None }
               None => text_result("moving chats is not available on this station",true)
             }
-            _ => match call_devices_or_connects_tool(w,workers,stop,connect_pool,db,owner.data,session,workspace,id,call_name,coerced,devices,connects,done) {
+            _ => match call_devices_or_connects_tool(w,workers,stop,connect_pool,db,owner.data,session,workspace,id,call_name,coerced,plane,devices,connects,done) {
               Some(Some(res)) => res
               Some(None) => return None
               None => return Some(failure(id, -32602, "unknown tool: " + call_name))

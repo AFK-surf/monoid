@@ -1,0 +1,78 @@
+import "base_codec"
+import "station_rig"
+
+test "R16 P1-3: rig_snapshot_order_accept drops stale rev and retired boot" {
+  let ob = RigOutboxState::new()
+  let j1 = base_codec::json_obj([("boot", base_codec::json_str("b1")), ("rev", base_codec::json_int(5))])
+  let j_stale = base_codec::json_obj([("boot", base_codec::json_str("b1")), ("rev", base_codec::json_int(4))])
+  let j_same = base_codec::json_obj([("boot", base_codec::json_str("b1")), ("rev", base_codec::json_int(5))])
+  let j_next = base_codec::json_obj([("boot", base_codec::json_str("b1")), ("rev", base_codec::json_int(6))])
+  let j_boot2 = base_codec::json_obj([("boot", base_codec::json_str("b2")), ("rev", base_codec::json_int(1))])
+  let j_retired = base_codec::json_obj([("boot", base_codec::json_str("b1")), ("rev", base_codec::json_int(99))])
+  if !rig_snapshot_order_accept(ob, "ws1", "rig1", j1) { panic("first snapshot must be accepted") }
+  if rig_snapshot_order_accept(ob, "ws1", "rig1", j_stale) { panic("stale rev < cur.rev must be dropped") }
+  if !rig_snapshot_order_accept(ob, "ws1", "rig1", j_same) { panic("equal rev must be accepted") }
+  if !rig_snapshot_order_accept(ob, "ws1", "rig1", j_next) { panic("higher rev must be accepted") }
+  if !rig_snapshot_order_accept(ob, "ws1", "rig1", j_boot2) { panic("new boot must be accepted") }
+  if rig_snapshot_order_accept(ob, "ws1", "rig1", j_retired) { panic("retired boot must be dropped") }
+}
+
+test "R16 P1-3: reconcile_rig_snapshot rejects cross-rig and cross-workspace forged ended" {
+  let store = match DevicesStore::open(":memory:", "ws-a", station_id="st-self") {
+    Ok(s) => s
+    Err(e) => panic("open failed: " + e)
+  }
+  let state = build_host_rig_requests(store, fn() -> Int64 { 1700000000000L }, [0L])
+  let req = station_rig::RigRequest::{
+    id: "rq_forged_1",
+    ws: "ws-a",
+    session: "s1",
+    chat: "CHAT/s1",
+    rig: "rig-real",
+    rig_name: "Real Rig",
+    owner: "u1",
+    owner_email: "u1@example.com",
+    reason: "test",
+    timeout: station_rig::timeout_default(),
+    at: 1700000000L,
+    status: station_rig::RequestStatus::Granted,
+    why: None,
+    title: "T",
+    by: "u1@example.com",
+    signed: None,
+    signed_json: None,
+    chain: None,
+    delivered: true,
+    until: Some(1700003600L),
+    told_away: false,
+    device: None,
+    device_name: None,
+  }
+  state.reqs.restore(req)
+  let forged_ended = base_codec::json_obj([
+    ("ended", base_codec::json_obj([
+      ("request", base_codec::json_str("rq_forged_1")),
+      ("station", base_codec::json_str("st-self")),
+      ("why", base_codec::json_str("revoked")),
+    ])),
+  ])
+  // Cross-rig forged `ended` (sender = "rig-evil" != "rig-real"): MUST NOT end the grant!
+  reconcile_rig_snapshot(store, state, "ws-a", "rig-evil", forged_ended)
+  match state.reqs.get("rq_forged_1") {
+    Some(r) if r.status is station_rig::RequestStatus::Granted => ()
+    _ => panic("cross-rig forged ended must not end grant")
+  }
+  // Cross-workspace forged `ended` (ws = "ws-b" != "ws-a"): MUST NOT end the grant!
+  reconcile_rig_snapshot(store, state, "ws-b", "rig-real", forged_ended)
+  match state.reqs.get("rq_forged_1") {
+    Some(r) if r.status is station_rig::RequestStatus::Granted => ()
+    _ => panic("cross-workspace forged ended must not end grant")
+  }
+  // Legitimate `ended` from authenticated `rig-real` in `ws-a`: MUST end the grant!
+  reconcile_rig_snapshot(store, state, "ws-a", "rig-real", forged_ended)
+  match state.reqs.get("rq_forged_1") {
+    Some(r) if r.status is station_rig::RequestStatus::Ended => ()
+    _ => panic("legitimate ended from r.rig in r.ws must end grant")
+  }
+  store.close()
+}

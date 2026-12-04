@@ -49,7 +49,10 @@ fn member_request(w : World, s : Scope, engine : SessionEngine, db : sql_db::Db,
     let job = MoveAsked(MemberMove::{moves:m,ask:ask,path:path,query:if at >= 0 { ask.path.slice(at+1,ask.path.length()) } else { "" }})
     return if pool.submit(job) { None } else { Some(said(503,"the station is busy; try again shortly")) }
   }
-  match rig_route(devices,ask,path) { Some(r) => return Some(r); None => () }
+  if path == "/rigs" || path.starts_with("/rigs/") {
+    let query = if at >= 0 { ask.path.slice(at + 1, ask.path.length()) } else { "" }
+    return rig_route(db, devices, pool, remoting.plane, ask, path, query)
+  }
   match terminal_route(connects,ask,path) { Some(r) => return Some(r); None => () }
   Some(member_route(w,s,engine,db,jobs,owner,ask,path))
 }
@@ -81,28 +84,39 @@ fn member_route(w : World, s : Scope, engine : SessionEngine, db : sql_db::Db, j
   }
 }
 
+fn list_pending_rig_requests_json(db : sql_db::Db, ws : String) -> String {
+  let out : Array[base_codec::Json] = []
+  match db.all("SELECT body FROM rig_requests WHERE ws=?1 AND status='pending' ORDER BY rowid ASC", [base_codec::json_str(ws)]) {
+    Ok(rows) => {
+      for row in rows {
+        match sql_db::row_val(row, "body") {
+          Str(raw) => match base_codec::json_parse(raw) { Ok(j) => out.push(j); Err(_) => () }
+          _ => ()
+        }
+      }
+    }
+    Err(_) => ()
+  }
+  base_codec::json_stringify(base_codec::json_obj([("requests", base_codec::json_arr(out))]))
+}
+
 // The rigs of the viewer's workspace, and a chat's request of one decided by its person (rigs/module.ts): what their
 // device signed with their own lock, checked by the rig's grants (host_devices `rig_auth`), never a word alone.
-fn rig_route(devices : Option[host_devices::DevicesService], ask : host_mesh::MemberAsk, path : String) -> Option[host_http::Reply] {
-  if path != "/rigs" && !path.starts_with("/rigs/") { return None }
-  let svc = match devices { Some(d) => d; None => return Some(said(404,"no rigs on this station")) }
+fn rig_route(db : sql_db::Db, devices : Option[host_devices::DevicesService], pool : WaitPool, plane : Option[host_mesh::PlaneInbox], ask : host_mesh::MemberAsk, path : String, query : String) -> Option[host_http::Reply] {
+  let _ = match devices { Some(d) => d; None => return Some(said(404,"no rigs on this station")) }
   let viewer = ask.viewer
   let parts : Array[String] = []
   for p in path.split("/") { if p != "" { parts.push(p) } }
+  let submit_rig = fn() -> Option[host_http::Reply] {
+    let job = RigAsked(MemberRig::{ plane: plane, ask: ask, path: path, query: query })
+    if pool.submit(job) { None } else { Some(said(503, "the station is busy; try again shortly")) }
+  }
   match (ask.method,parts.length()) {
-    ("GET",1) => Some(match svc.get_rigs(viewer.workspace) { Ok(body) => reply(200,body); Err(e) => said(500,e) })
-    ("POST",4) if parts[1] == "requests" && parts[3] == "decide" => {
-      let op = ask.json()
-      let allow = prop(op,"allow") is Bool(true)
-      let chain = match prop(op,"chain") { Null => None; c => Some(base_codec::json_stringify(c)) }
-      let fields = [("requestId",base_codec::json_str(parts[2])),("workspace",base_codec::json_str(viewer.workspace)),("approve",base_codec::json_bool(allow)),("viewer",base_codec::json_str(viewer.sub))]
-      if allow { fields.push(("signedGrant",prop(op,"signed"))) }
-      match chain { Some(c) => fields.push(("chainJson",base_codec::json_str(c))); None => () }
-      Some(match svc.decide_station_use_json(base_codec::json_stringify(base_codec::json_obj(fields)),viewer.sub) {
-        Ok(r) => reply(200,"{\"request\":" + r + "}")
-        Err(e) => said(422,e)
-      })
-    }
+    ("GET",2) if parts[1] == "requests" => Some(reply(200, list_pending_rig_requests_json(db, viewer.workspace)))
+    ("GET",1) => submit_rig()
+    ("GET",3) if parts[2] == "log" => submit_rig()
+    ("POST",3) if parts[2] == "add" || parts[2] == "settings" || parts[2] == "devices" || parts[2] == "full" || parts[2] == "join" => submit_rig()
+    ("POST",4) if parts[1] == "requests" && (parts[3] == "decide" || parts[3] == "revoke") => submit_rig()
     _ => Some(said(404,"this station does not serve " + ask.method + " /admin/api" + path + " yet"))
   }
 }

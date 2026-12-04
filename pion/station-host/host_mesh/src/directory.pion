@@ -71,6 +71,22 @@ fn directory(store : station_cloud::CloudStore,id : String,wanted : Option[Strin
       if query!="" && (query==station_common::ascii_lower(self_id) || query==station_common::ascii_lower(state.name)) { return Ok(base_codec::json_stringify(row)) }
       stations.push(row)
     }
+    let (admitted_rigs, waiting_rigs) = rigs_info_of(store, ws, secs)
+    for r in admitted_rigs {
+      let row = rig_directory_row(r, false)
+      if query != "" && (query == station_common::ascii_lower(r.id) || query == station_common::ascii_lower(r.name)) {
+        return Ok(base_codec::json_stringify(row))
+      }
+      stations.push(row)
+    }
+    for r in waiting_rigs {
+      if query != "" && (query == station_common::ascii_lower(r.id) || query == station_common::ascii_lower(r.name)) {
+        let rname = if r.name != "" { r.name } else { name }
+        let owner = if r.owner_email != "" { r.owner_email } else { r.owner }
+        return Err("the station " + rname + " is not taken into this workspace yet: its owner " + owner + " has to check its security code in still.fail first")
+      }
+      stations.push(rig_directory_row(r, true))
+    }
   }
   if query == "" {
     for sb in config_sandboxes(store.data, store.fs) { stations.push(sb) }

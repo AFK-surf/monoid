@@ -105,6 +105,7 @@ enum Job {
   ConnectPost(ConnectPostJob)
   ConnectFetch(ConnectFetchJob)
   MoveAsked(MemberMove)
+  RigAsked(MemberRig)
   Profile(ProfileJob)
 }
 
@@ -206,11 +207,13 @@ struct WaitPool {
 // `threads` taking at most `most` calls at once (those past `threads` wait for one of them).
 fn WaitPool::new(threads : Int, most : Int) -> WaitPool { WaitPool::{queue:Channel::new(most),held:AtomicInt::new(0),threads:threads,most:most} }
 
-fn WaitPool::start(self : WaitPool, w : World, s : Scope, grants : Option[VaultRuns]) -> Unit {
+fn WaitPool::start(self : WaitPool, w : World, s : Scope, grants : Option[VaultRuns], devices : Option[host_devices::DevicesService] = None) -> Unit {
   for _ in 0..<self.threads {
     let queue = self.queue
     let held = self.held
+    let dev_clone = match devices { Some(d) => Some(d.clone()); None => None }
     spawn(s,fn() -> Unit {
+      let dev_worker = move dev_clone
       while true {
         match queue.recv() {
           None => break
@@ -228,6 +231,7 @@ fn WaitPool::start(self : WaitPool, w : World, s : Scope, grants : Option[VaultR
           Some(ConnectPost(job)) => run_connect_post_job(w, job)
           Some(ConnectFetch(job)) => run_connect_fetch_job(w, job)
           Some(MoveAsked(job)) => job.run()
+          Some(RigAsked(job)) => job.run(dev_worker)
           Some(Profile(job)) => job.run(w)
         }
         let _ = held.fetch_add(-1)

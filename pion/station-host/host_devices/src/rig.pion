@@ -23,6 +23,7 @@ pub struct RigState {
   pub owner : String
   pub person : String
   pub mut open : Bool
+  pub mut settings_seq : Int64
   pub mut held : Bool
   pub mut mode : rig_proto::StationMode
   pub mut rev : Int64
@@ -54,6 +55,7 @@ pub fn RigState::new(
     owner: owner,
     person: person,
     open: false,
+    settings_seq: 0L,
     held: held,
     mode: mode,
     rev: 1L,

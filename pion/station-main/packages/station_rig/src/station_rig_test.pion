@@ -3666,3 +3666,64 @@ test "RigRetries: backoff 5s->60s while it fails, due at once when wanted, given
   rr.done("r1")
   assert_true(rr.begin("r1"), "begins again once done")
 }
+
+test "R17 P1-1: dual-key workspace add + personal pin survives grant() person-state purge" {
+  let ws = "ws-r17-dual"
+  let rig_id = hex_repeat("aa", 32)
+  let st_id = hex_repeat("bb", 32)
+  let ws_lock_hash = hex_repeat("cc", 32)
+  let owner = make_person("pat", 91, default_rig_crypto().lock_crypto)
+  let ws_key = make_key(92)
+  let now_s = 1796000000L
+  let stored : Array[Option[String]] = [None]
+  let ws_key_valid : Array[Bool] = [true]
+  let grants = RigGrants::new(GrantsDeps::{
+    read_text: fn() -> Option[String] { stored[0] },
+    write_text: fn(t : String) -> Result[Unit, String] { stored[0] = Some(t); Ok(()) },
+    now_ms: fn() -> Int64 { now_s * 1000L },
+    self_for: fn(w : String) -> Option[RigWs] {
+      if w == ws { Some(RigWs::{ id: rig_id, workspace: w, owner: "pat", person: owner.genesis }) } else { None }
+    },
+    workspaces: fn() -> Array[RigWs] { [RigWs::{ id: rig_id, workspace: ws, owner: "pat", person: owner.genesis }] },
+    busy: fn(_w : String, _st : String, _s : String) -> Bool { false },
+    stop: fn(_w : String, _st : String, _s : String) -> Unit {},
+    running: fn() -> Array[RunningChat] { [] },
+    ended: fn(_e : Ended) -> Unit {},
+    cut: fn(_w : String, _d : String, _st : Option[String], _s : Option[String]) -> Unit {},
+    changed: fn(_w : String) -> Unit {},
+    held: false,
+    crypto: default_rig_crypto(),
+  })
+  grants.set_verify_add(fn(_w : String, raw : form::Json) -> Option[Bool] {
+    match parse_signed_add(raw) {
+      Some(sa) if sa.sig.key == ws_key.id && ws_key_valid[0] => Some(true)
+      _ => Some(false)
+    }
+  })
+  let outer_add = sign_rig_stmt(Kind::Add, make_add_body("pat", ws, rig_id, now_s, Some(ws_lock_hash)), ws_key)
+  let personal_pin = sign_rig_stmt(Kind::Add, make_add_body("pat", ws, rig_id, now_s, Some(ws_lock_hash)), owner.first)
+  match grants.added(ws, outer_add, Some(personal_pin), Some(owner.chain)) {
+    Ok(Some(h)) => assert_str_eq(h, ws_lock_hash, "dual-key pin names workspace lock")
+    _ => panic("dual-key added must succeed")
+  }
+  assert_true(grants.proof(ws) is Some(_), "outer add stored after dual-key added")
+  assert_true(!grants.has_stale_person_records(ws), "valid workspace-key outer add is not stale")
+
+  let t = Timeout::{ kind: TimeoutKind::Fixed, seconds: 600L }
+  let g1 = sign_rig_stmt(Kind::Grant, make_grant_body("pat", ws, rig_id, st_id, "s1", "req-1", t, now_s, latest(now_s, t), None), owner.first)
+  match grants.grant(ws, st_id, g1, Some(owner.chain)) {
+    Ok(_) => ()
+    Err(r) => panic("first grant failed: " + r.message)
+  }
+  assert_true(grants.proof(ws) is Some(_), "grant() must NOT purge valid workspace-lock outer add")
+
+  // Once workspace-lock key is revoked (verify_add -> Some(false)), purge drops the invalid outer add.
+  ws_key_valid[0] = false
+  assert_true(grants.has_stale_person_records(ws), "revoked workspace-key outer add is detected stale")
+  let g2 = sign_rig_stmt(Kind::Grant, make_grant_body("pat", ws, rig_id, st_id, "s2", "req-2", t, now_s + 1L, latest(now_s + 1L, t), None), owner.first)
+  match grants.grant(ws, st_id, g2, Some(owner.chain)) {
+    Ok(_) => ()
+    Err(r) => panic("second grant failed: " + r.message)
+  }
+  assert_true(grants.proof(ws) is None, "revoked outer add must be purged")
+}
