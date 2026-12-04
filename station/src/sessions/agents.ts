@@ -79,7 +79,7 @@ import { MemorySync } from "../share/memory.ts";
 import { ChatShares } from "../xshare/index.ts";
 import { ChatShareIndexBuilder } from "../xshare/index-builder.ts";
 import { overview, type OverviewRound } from "../api/overview.ts";
-import { builtAt } from "../ops/version.ts";
+import { builtAt, version } from "../ops/version.ts";
 import type { ConnectKind } from "../connects/connections.ts";
 import { agentsRoutes } from "../api/admin.ts";
 import type { ChatEvent, ChatSurface } from "./chat.ts";
@@ -114,6 +114,10 @@ import { reviewUndecided, startReview } from "./review.ts";
 import { readAgentEnvFrom } from "../ops/agent-env.ts";
 import { CardOutcomeWorker } from "../store/card-outbox-worker.ts";
 import { type PageBase, pageOrigin, sessionPage } from "./page.ts";
+import { GuestApi } from "../guest/api.ts";
+import { guestHost } from "../guest/host.ts";
+import { GuestServer } from "../guest/server.ts";
+import { GuestTokenCache, GuestTokenDb } from "../guest/tokens.ts";
 
 /// server.rs `encode` (encodeURIComponent).
 const encode = encodeURIComponent;
@@ -797,6 +801,7 @@ export const AgentsLive = (control: Control) =>
           traces: () => meshSide.traces ?? null,
           runtimeOf: (session) => store.getSession(session)?.runtime ?? undefined,
           dynamicTools: (session) => managedMcp.exposedFor(store.sessionWs(session) ?? cloud.home()),
+          guest: (session) => store.startedByGuest(session),
         },
       );
 
@@ -1121,6 +1126,8 @@ export const AgentsLive = (control: Control) =>
       );
 
       let door: AgentsDoor | null = null;
+      // The local guest API (guest/server.ts): opened as config.json says once this process serves, closed with the door.
+      const guests = new GuestServer(data, config, new GuestApi(guestHost({ hub, cloud, version })), new GuestTokenCache(new GuestTokenDb(data, 0)), previous);
       const peerRoute = () => peers.route;
       parts.door(copilotDoor((key, id) => {
         const row = store.getSession(key);
@@ -1184,6 +1191,7 @@ export const AgentsLive = (control: Control) =>
         // Processes taken up that were told another address start again (the port could not be had again).
         hub.toolsAt(opened.url);
         parts.doorOpen(opened.url);
+        await guests.start().catch((error) => log.warn("guest", "the local guest API did not start", { error: (error as Error).message }));
         taken = true;
         // What was cut off is found while turns are still held (as `follow` does), so that releasing them starts each
         // session's once: its recovery, or what waits for it.
@@ -1376,6 +1384,7 @@ export const AgentsLive = (control: Control) =>
           const closeDoor = async () => {
             if (doorClosed) return;
             doorClosed = true;
+            await step("guests", () => guests.close());
             if (door) await step("door", () => door!.close(DOOR_CLOSE_MS));
             await step("managedMcp", () => managedMcp.close());
             await step("forwards", () => forwards.close());

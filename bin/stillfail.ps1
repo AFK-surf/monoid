@@ -26,7 +26,7 @@ if ($release -and $userDir -and (Split-Path -Leaf $release) -eq 'app') {
 }
 $data = if ($env:STILLFAIL_DATA) { $env:STILLFAIL_DATA } else { $own }
 $station = if ($env:STILLFAIL_STATION_BIN) { $env:STILLFAIL_STATION_BIN } else { Join-Path $here 'mesh\target\release\stillfail-station.exe' }
-$usage = 'usage: stillfail start [--port N] | stillfail status | stillfail update [--beta|--stable] | stillfail station enroll <cloud-origin> <token> [--provider comma] | stillfail station id | stillfail lock status | stillfail lock reset [--workspace <id>] | stillfail screen-service install|uninstall|status | stillfail uninstall [--purge] | stillfail [-C <repo>] worktree <args> | stillfail admin <command>'
+$usage = 'usage: stillfail start [--port N] | stillfail status | stillfail update [--beta|--stable] | stillfail station enroll <cloud-origin> <token> [--provider comma] | stillfail station id | stillfail lock status | stillfail lock reset [--workspace <id>] | stillfail screen-service install|uninstall|status | stillfail uninstall [--purge] | stillfail [-C <repo>] worktree <args> | stillfail guest <status|enable|disable|token ...> | stillfail admin <command>'
 $a = @($args)
 
 function Run([string[]] $more) {
@@ -375,6 +375,23 @@ switch ("$($a[0]) $($a[1])".Trim()) {
     $child = [System.Diagnostics.Process]::Start($start)
     $child.WaitForExit()
     exit $child.ExitCode
+  }
+  { $a[0] -eq 'guest' } {
+    # As bin/stillfail's: the local guest API's switch and tokens, by the station's own engine, told its data.
+    $rest = @(if ($a.Count -gt 1) { $a[1..($a.Count - 1)] }) + @('--data', $data)
+    $pionBin = if ($env:STILLFAIL_STATION_PION) { $env:STILLFAIL_STATION_PION } else { Join-Path $here 'station\stillfail-station-pion.exe' }
+    if ($env:STILLFAIL_STATION_ENGINE -cne 'node' -and (Test-Path -LiteralPath $pionBin -PathType Leaf)) {
+      & $pionBin guest @rest
+      exit $LASTEXITCODE
+    }
+    $node = @($env:STILLFAIL_NODE, (Join-Path $here 'node\node.exe')) | Where-Object { $_ -and (Test-Path -LiteralPath $_ -PathType Leaf) } | Select-Object -First 1
+    if (-not $node) { $found = Get-Command node -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1; $node = if ($found) { $found.Source } else { $null } }
+    $built = Join-Path $here 'station\main.js'
+    $src = Join-Path $here 'station\src\main.ts'
+    $entry = if (Test-Path -LiteralPath $built) { $built } elseif (Test-Path -LiteralPath $src) { $src } else { $null }
+    if (-not $node -or -not $entry) { [Console]::Error.WriteLine("stillfail guest: neither $pionBin nor Node with station entry in $here\station is available; reinstall still.fail"); exit 1 }
+    & $node $entry guest @rest
+    exit $LASTEXITCODE
   }
   { $a[0] -eq 'admin' } {
     # As bin/stillfail's: Node's admin CLI (station\admin-cli.js in a release, bin\admin-cli.ts in a clone), told the

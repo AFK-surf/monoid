@@ -8,6 +8,7 @@ import "host_http"
 import "host_runtime"
 import "host_vault"
 import "sql_db"
+import "station_ops"
 import "station_tools"
 
 fn field(j : base_codec::Json, name : String) -> String {
@@ -56,6 +57,8 @@ fn mcp(w : World, workers : Scope, stop : host_runtime::CancelToken, db : sql_db
     Ok(None) => return Some(unauthorized)
     Err(e) => return Some(reply(500,e.message))
   }
+  // A chat a local guest started (`guest:<token id>`) runs and is told only its own few tools (station_ops::GUEST_ALLOWED_TOOLS).
+  let guest = station_ops::is_guest_name(session_created_by(db, session))
   let req = match RpcRequest::from_json(raw) {
     Ok(req) if req.jsonrpc == "2.0" => req
     _ => return Some(failure(base_codec::json_null(),-32600,"invalid request"))
@@ -73,7 +76,10 @@ fn mcp(w : World, workers : Scope, stop : host_runtime::CancelToken, db : sql_db
       ])
     }
     "tools/list" => {
-      let visible = mcp_visible_decls(upkeep, vault, plane, devices, connects)
+      let visible : Array[station_tools::ToolDecl] = []
+      for d in mcp_visible_decls(upkeep, vault, plane, devices, connects) {
+        if !guest || station_ops::guest_may_use(d.name) { visible.push(d) }
+      }
       let loaded_meta : Option[base_codec::Json] = if runtime == "claude" {
         Some(base_codec::json_obj([("anthropic/alwaysLoad", base_codec::json_bool(true))]))
       } else { None }
@@ -85,7 +91,7 @@ fn mcp(w : World, workers : Scope, stop : host_runtime::CancelToken, db : sql_db
         }
       }
       let tools : Array[base_codec::Json] = []
-      if runtime == "agy" {
+      if runtime == "agy" && !guest {
         let fit = station_tools::fitted(visible, station_tools::AGY_TOOL_BUDGET)
         for d in fit.declared { tools.push(say(d)) }
         if fit.indirect.length() > 0 { tools.push(say(station_tools::indirect_tool(fit.indirect))) }
@@ -98,6 +104,9 @@ fn mcp(w : World, workers : Scope, stop : host_runtime::CancelToken, db : sql_db
       Err(e) => return Some(failure(id,-32602,e))
       Ok(raw_call) => {
         let mut call_name = raw_call.name
+        if guest && !station_ops::guest_may_use(call_name) {
+          return Some(reply(200, RpcResult::{ jsonrpc: "2.0", id: id, result: text_result(station_ops::GUEST_STARTER_REFUSED, true) }.to_json()))
+        }
         let mut call_args = raw_call.arguments.unwrap_or(base_codec::json_obj([]))
         if call_name == "station_tool" {
           let target = field(call_args, "name").trim()
@@ -122,8 +131,14 @@ fn mcp(w : World, workers : Scope, stop : host_runtime::CancelToken, db : sql_db
         }
         let coerced = station_tools::typed_args(call_args, decl.input_schema)
         if call_name=="session_send" || call_name=="chat_create" { owner.inbox_changed=true }
-        let ctx = station_tools::CallContext::{session:session,unbound_reason:if !session_member(w,owner.data,workspace) { Some(station_tools::UNBOUND_REFUSAL) } else { None }}
-        match station_tools::check_call_guard(ctx,call_name,false,coerced) {
+        let ctx = station_tools::CallContext::{session:session,unbound_reason:if !session_member(w,owner.data,workspace) { Some(station_tools::UNBOUND_REFUSAL) } else { None },guest:guest}
+        // (a guest's chat posts and reads only in its own chat, before any of it is posted or read: guest_chat.pion)
+        let refused = match station_tools::check_call_guard(ctx,call_name,false,coerced) {
+          Some(why) => Some(why)
+          None if guest && (call_name == "chat_post" || call_name == "chat_history") => guest_chat_refusal(db,session,coerced,call_name == "chat_post")
+          None => None
+        }
+        match refused {
           Some(why) => text_result(why,true)
           None => match call_name {
             "chat_read" if moves.is_some() && handed_to(db,session,home_workspace(w,owner.data).unwrap_or(""),field(coerced,"chat").trim()).is_some() => {

@@ -1,0 +1,214 @@
+// The local guest API's settings and tokens (Node `station/test/guest-api.test.ts` counterparts).
+
+import "base_codec"
+import "station_common"
+
+fn guest_rep(s : String, n : Int) -> String {
+  let sb = StringBuilder::new()
+  for _ in 0..<n {
+    sb.write_string(s)
+  }
+  sb.to_string()
+}
+
+fn guest_cfg(text : String) -> base_codec::Json {
+  match base_codec::json_parse(text) {
+    base_codec::JsonParseResult::Ok(j) => j
+    _ => panic("bad test json")
+  }
+}
+
+test "guestApi takes no address and only a port of 0 or 1024..65535" {
+  let refused = fn(t : String, want : String) -> Unit {
+    match check_guest_api(base_codec::json_get(guest_cfg(t), "guestApi")) {
+      Some(e) => assert_true(e.contains(want), "refusal says " + want + ": " + e)
+      None => panic("expected a refusal for " + t)
+    }
+  }
+  refused("{\"guestApi\":{\"enabled\":true,\"host\":\"0.0.0.0\"}}", "127.0.0.1 only")
+  refused("{\"guestApi\":{\"enabled\":true,\"bind\":\"::\"}}", "127.0.0.1 only")
+  refused("{\"guestApi\":{\"address\":\"10.0.0.1\"}}", "127.0.0.1 only")
+  refused("{\"guestApi\":{\"port\":80}}", "0 or 1024")
+  refused("{\"guestApi\":{\"port\":70000}}", "0 or 1024")
+  refused("{\"guestApi\":{\"port\":4800.5}}", "0 or 1024")
+  refused("{\"guestApi\":{\"enabled\":\"yes\"}}", "boolean")
+  refused("{\"guestApi\":{\"tunnel\":true}}", "unknown field")
+  refused("{\"guestApi\":[]}", "an object")
+  assert_true(check_guest_api(base_codec::json_get(guest_cfg("{\"guestApi\":{\"enabled\":true,\"port\":0}}"), "guestApi")).is_none(), "port 0")
+  assert_true(check_guest_api(base_codec::json_get(guest_cfg("{\"guestApi\":{\"enabled\":false,\"port\":4800}}"), "guestApi")).is_none(), "port 4800")
+  assert_true(check_guest_api(None).is_none(), "none")
+  let (on, port) = guest_api_of(guest_cfg("{\"guestApi\":{\"enabled\":true,\"port\":4800}}"))
+  assert_true(on && port == 4800, "taken")
+  let (off, _) = guest_api_of(guest_cfg("{\"guestApi\":{\"enabled\":true,\"host\":\"0.0.0.0\"}}"))
+  assert_true(!off, "a bad guestApi is off")
+  let (none, _) = guest_api_of(guest_cfg("{}"))
+  assert_true(!none, "off unless enabled")
+}
+
+test "the default config check refuses a guestApi with an address" {
+  let check = fn(raw : base_codec::Json, _d : String) -> Option[String] { check_guest_api(base_codec::json_get(raw, "guestApi")) }
+  assert_true(check(guest_cfg("{\"guestApi\":{\"host\":\"0.0.0.0\"}}"), "/d").is_some(), "refused")
+  match guest_api_edited(guest_cfg("{\"guestApi\":{\"enabled\":false}}"), [("enabled", base_codec::json_bool(true)), ("port", base_codec::json_int(4801))]) {
+    Ok(next) => assert_eq_str(base_codec::json_stringify(next), "{\"enabled\":true,\"port\":4801}", "edited")
+    Err(e) => panic(e)
+  }
+  assert_true(guest_api_edited(guest_cfg("{}"), [("host", base_codec::json_str("0.0.0.0"))]).is_err(), "no host")
+  assert_true(guest_api_edited(guest_cfg("{}"), [("port", base_codec::json_int(22))]).is_err(), "no low port")
+}
+
+test "labels never look like an email, hold no control characters and stay short" {
+  let label = fn(s : String) -> Result[String, String] { clean_guest_label(Some(base_codec::json_str(s))) }
+  assert_true(label("ada@example.com").is_err(), "email")
+  assert_true(label("a\u{7}b").is_err(), "control")
+  assert_true(label("a\u{85}b").is_err(), "C1 control")
+  assert_true(label(guest_rep("x", 41)).is_err(), "too long")
+  assert_eq_str(label(guest_rep("x", 40)).unwrap_or(""), guest_rep("x", 40), "40 is fine")
+  assert_eq_str(label("  ").unwrap_or(""), "guest", "blank")
+  assert_eq_str(clean_guest_label(None).unwrap_or(""), "guest", "none")
+  assert_true(guest_scope_of(Some(base_codec::json_str("admin"))).is_err(), "no admin scope")
+  assert_eq_str(guest_scope_of(None).unwrap_or(""), "guest", "default scope")
+}
+
+/// `guest-tokens.db` as a test has it: its rows, its `data_version`, and whether another process holds it now.
+struct FakeGuestDb {
+  rows : Array[GuestToken]
+  mut version : Int
+  mut busy : Bool
+}
+
+fn fake_guest_store(db : FakeGuestDb) -> GuestStore {
+  GuestStore::{
+    rows: fn() -> Result[Array[GuestToken], String] { if db.busy { Err("database is locked") } else { Ok(db.rows.copy()) } },
+    stamp: fn() -> Result[String, String] { if db.busy { Err("database is locked") } else { Ok(db.version.to_string()) } },
+    insert: fn(row : GuestToken, most : Int) -> Result[GuestInsert, String] {
+      if db.busy {
+        return Err("database is locked")
+      }
+      if db.rows.length() >= most {
+        return Ok(GuestInsert::Full)
+      }
+      if guest_token_of(db.rows, row.id).is_some() {
+        return Ok(GuestInsert::Taken)
+      }
+      db.rows.push(row)
+      db.version = db.version + 1
+      Ok(GuestInsert::Kept)
+    },
+    delete: fn(id : String) -> Result[Bool, String] {
+      if db.busy {
+        return Err("database is locked")
+      }
+      for i in 0..<db.rows.length() {
+        if db.rows[i].id == id {
+          let last = db.rows.length() - 1
+          if i < last {
+            db.rows[i] = db.rows[last]
+          }
+          let _ = db.rows.pop()
+          db.version = db.version + 1
+          return Ok(true)
+        }
+      }
+      Ok(false)
+    },
+    read_run: fn() -> Option[String] { None },
+  }
+}
+
+test "tokens are matched by their SHA-256 in constant time and a malformed table is refused whole" {
+  let token = "sfg_" + guest_rep("A", 43)
+  let row = GuestToken::{ id: "g_0123abcd", label: "probe", level: "read", hash: hash_guest_token(token), created_at: 5L, workspace: "ws" }
+  let db = FakeGuestDb::{ rows: [row], version: 1, busy: false }
+  let store = fake_guest_store(db)
+  match read_guest_tokens(store) {
+    Ok(ts) => {
+      assert_true(ts.length() == 1, "one")
+      assert_eq_str(ts[0].level, "read", "scope kept")
+      match match_guest_token(ts, token) {
+        Some(t) => assert_eq_str(t.id, "g_0123abcd", "matched")
+        None => panic("expected a match")
+      }
+      assert_true(match_guest_token(ts, "sfg_" + guest_rep("B", 43)).is_none(), "another token")
+      assert_true(match_guest_token(ts, "nonsense").is_none(), "not a token")
+      assert_true(match_guest_token(ts, row.hash).is_none(), "the hash is no token")
+    }
+    Err(e) => panic(e)
+  }
+  // a token with no home workspace, or a malformed id, counts for no one: the whole table is refused
+  db.rows.push(GuestToken::{ ..row, id: "g_00000001", workspace: "" })
+  assert_true(read_guest_tokens(store).is_err(), "no workspace")
+  db.rows[1] = GuestToken::{ ..row, id: "x" }
+  assert_true(read_guest_tokens(store).is_err(), "malformed id")
+  db.version = 2
+  let cache = GuestTokenCache::new(store)
+  assert_true(cache.match_authorization(Some("Bearer " + token), Some("ws")).unwrap_or(Some(row)).is_none(), "a malformed table lets no one in")
+  assert_true(is_guest_name("guest:g_0123abcd") && is_guest_name(" Guest:x") && !is_guest_name("ada@example.com"), "guest names")
+}
+
+test "tokens made and revoked keep no token, a busy table is answered as not read, and a full one makes none" {
+  let mut n = 0
+  let random = fn(k : Int) -> Result[Bytes, String] {
+    n = n + 1
+    let sb = StringBuilder::new()
+    for i in 0..<k {
+      // (the first two ids asked for are the same: the second is asked again)
+      let v = if k == 4 && n <= 3 { i } else { (i * 7 + n) & 0xFF }
+      let digits = "0123456789abcdef"
+      sb.write_string(digits.slice(v / 16, v / 16 + 1))
+      sb.write_string(digits.slice(v % 16, v % 16 + 1))
+    }
+    match base_codec::hex_decode(sb.to_string()) {
+      Some(b) => Ok(b)
+      None => Err("hex")
+    }
+  }
+  let db = FakeGuestDb::{ rows: [], version: 0, busy: false }
+  let store = fake_guest_store(db)
+  assert_true(create_guest_token(store, None, None, 9L, random, "").is_err(), "none made outside a workspace")
+  let made = match create_guest_token(store, Some(base_codec::json_str("cli")), Some(base_codec::json_str("workspace")), 9L, random, "ws") {
+    Ok(j) => j
+    Err(e) => panic(e)
+  }
+  let other = match create_guest_token(store, None, None, 9L, random, "ws") {
+    Ok(j) => j
+    Err(e) => panic(e)
+  }
+  let token = station_common::json_str_field(made, "token").unwrap_or("")
+  let id = station_common::json_str_field(made, "id").unwrap_or("")
+  assert_true(token.starts_with("sfg_") && token.length() == 47, "token shape: " + token)
+  assert_true(station_common::json_str_field(other, "id").unwrap_or(id) != id, "a taken id is asked again")
+  for t in db.rows {
+    assert_true(t.hash != token && t.hash.length() == 64, "the token is never kept")
+  }
+  let cache = GuestTokenCache::new(store)
+  match cache.match_authorization(Some("Bearer " + token), Some("ws")) {
+    Ok(Some(t)) => assert_eq_str(t.level, "workspace", "matched by its hash")
+    _ => panic("expected the token to count")
+  }
+  assert_true(cache.match_authorization(Some("Bearer " + token), Some("ws-b")).unwrap_or(None).is_none(), "not for another home")
+  assert_true(cache.match_authorization(Some("Bearer " + token), None).unwrap_or(None).is_none(), "not outside a workspace")
+  assert_true(cache.match_authorization(Some("Basic " + token), Some("ws")).unwrap_or(None).is_none(), "bearer only")
+  // another process writing now: the station's loop does not wait, and says it read nothing
+  db.busy = true
+  assert_true(revoke_guest_token(store, id).is_err(), "a busy table is refused")
+  assert_true(cache.current(id, Some("ws")).is_err(), "not read now")
+  db.busy = false
+  assert_true(cache.current(id, Some("ws")).unwrap_or(None).is_some(), "nothing changed")
+  assert_true(revoke_guest_token(store, id).unwrap_or(false), "revoked")
+  assert_true(cache.match_authorization(Some("Bearer " + token), Some("ws")).unwrap_or(Some(db.rows[0])).is_none(), "a revoked token counts no more")
+  assert_true(!revoke_guest_token(store, id).unwrap_or(true), "nothing to revoke twice")
+  for _ in 0..<(GUEST_TOKENS_MOST - 1) {
+    db.rows.push(GuestToken::{ ..db.rows[0], id: "g_" + crypto_hex8(db.rows.length()) })
+  }
+  assert_true(create_guest_token(store, None, None, 9L, random, "ws").is_err(), "at most 64")
+}
+
+fn crypto_hex8(n : Int) -> String {
+  let digits = "0123456789abcdef"
+  let sb = StringBuilder::new()
+  for i in 0..<8 {
+    let v = (n >> ((7 - i) * 4)) & 15
+    sb.write_string(digits.slice(v, v + 1))
+  }
+  sb.to_string()
+}

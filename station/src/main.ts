@@ -127,7 +127,7 @@ try {
 } catch {}
 
 function usage(): never {
-  console.error("usage: stillfail-station run --app DIR [--port N] [--data DIR] | enroll <cloud> <token> [--provider stillfail|comma] [--lock HASH] [--rig HASH] [--join | --stay] | status | id | channel [stable|beta] | update [--beta|--stable] --app DIR | lock status | lock reset [--workspace ID | --person ACCOUNT] | heap | cpu-profile [seconds]");
+  console.error("usage: stillfail-station run --app DIR [--port N] [--data DIR] | enroll <cloud> <token> [--provider stillfail|comma] [--lock HASH] [--rig HASH] [--join | --stay] | status | id | channel [stable|beta] | update [--beta|--stable] --app DIR | lock status | lock reset [--workspace ID | --person ACCOUNT] | heap | cpu-profile [seconds] | guest <status|enable|disable|token …>");
   process.exit(2);
 }
 
@@ -693,6 +693,17 @@ switch (command) {
     const seconds = parseCpuProfileSeconds(args, [...VALUED, "--app"]);
     if (seconds === null) usage();
     process.exitCode = await cpuProfileCommand(data, seconds, { json: args.includes("--json") });
+    break;
+  }
+  // The local guest API's switch and tokens (guest/cli.ts).
+  case "guest": {
+    const { guestCommand, GUEST_USAGE } = await import("./guest/cli.ts");
+    const code = await guestCommand(args.slice(args.indexOf("guest") + 1), data);
+    if (code === 2) {
+      console.error(GUEST_USAGE);
+      process.exit(2);
+    }
+    process.exitCode = code;
     break;
   }
   // Lockless CoW git worktree helper (sessions/worktree-cow.ts).

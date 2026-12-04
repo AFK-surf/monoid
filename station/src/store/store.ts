@@ -1172,6 +1172,20 @@ export class Store {
   }
   readonly #wsOf = new Map<string, string | null>();
 
+  /// Whether session `key` was started by a local guest (createdBy `guest:…`, sessions/starter.ts `isGuestName`): asked
+  /// by every `chat_post` and `chat_history` and each MCP call, so kept in memory once read, as a session's createdBy is
+  /// given as it is made and never changed; forgotten wherever its workspace is (a session deleted, handed over).
+  startedByGuest(key: string): boolean {
+    const kept = this.#guestOf.get(key);
+    if (kept !== undefined) return kept;
+    const r = this.#one("SELECT created_by FROM sessions WHERE key = ?", key);
+    if (r === undefined) return false;
+    const guest = typeof r.created_by === "string" && r.created_by.trim().toLowerCase().startsWith("guest:");
+    if (!this.db.isTransaction) this.#guestOf.set(key, guest);
+    return guest;
+  }
+  readonly #guestOf = new Map<string, boolean>();
+
   /// The session a tool call's bearer token names (each MCP call asks): kept in memory once read, as a session's token
   /// is given as it is made and never changed; forgotten as the session is deleted.
   sessionKeyByToken(token: string): string | null {
@@ -2881,6 +2895,7 @@ export class Store {
         this.#run("DELETE FROM session_creators WHERE session_key = ?", key);
         this.#run("DELETE FROM sessions WHERE key = ?", key);
         this.#wsOf.delete(key);
+        this.#guestOf.delete(key);
         for (const [token, of] of this.#tokenKey) if (of === key) this.#tokenKey.delete(token);
         for (const thread of threads) {
           if (this.#one("SELECT 1 FROM thread_sessions WHERE thread = ? LIMIT 1", thread) !== undefined) {
@@ -2949,6 +2964,7 @@ export class Store {
         if (id !== undefined) this.#run("INSERT INTO handover_in (id, ctx) VALUES (?1, ?2) ON CONFLICT (id) DO UPDATE SET ctx = ?2", id, JSON.stringify(ctx));
       });
       for (const key of touched.sessions) this.#wsOf.delete(key);
+      for (const key of touched.sessions) this.#guestOf.delete(key);
       for (const key of touched.sessions) changes.push({ type: "session", key });
       for (const id of touched.threads) changes.push({ type: "thread", id, entries: [] });
       for (const c of touched.marks ?? []) {
@@ -2978,6 +2994,7 @@ export class Store {
       const fresh = this.#tx(() => handover.dropImport(this.db, ctx));
       for (const s of ctx.made.sessions) {
         this.#wsOf.delete(s.key);
+        this.#guestOf.delete(s.key);
         changes.push({ type: "session", key: s.key });
       }
       return fresh;
@@ -3011,6 +3028,7 @@ export class Store {
       });
       for (const key of keys) {
         this.#wsOf.delete(key);
+        this.#guestOf.delete(key);
         this.#handed.delete(key);
         changes.push({ type: "session", key });
         for (const t of this.sessionThreads(key)) changes.push({ type: "thread", id: t.thread.id, entries: [] });
@@ -3039,6 +3057,7 @@ export class Store {
       for (const key of back) {
         this.#handed.delete(key);
         this.#wsOf.delete(key);
+        this.#guestOf.delete(key);
         changes.push({ type: "session", key });
       }
       if (back.length > 0) this.#sessionWorkspaceChanged();
@@ -3091,6 +3110,7 @@ export class Store {
       });
       for (const key of keys) {
         this.#wsOf.delete(key);
+        this.#guestOf.delete(key);
         this.#handed.delete(key);
         changes.push({ type: "session", key });
       }
@@ -4585,6 +4605,25 @@ export class Store {
         .filter((row) => row.running || this.hasPending(row.key))
         .sort((a, b) => b.lastActiveAt - a.lastActiveAt);
     } finally { this.db.exec("RELEASE returning_workspace"); }
+  }
+
+  /// The local guest API's chats (guest/host.ts): the keys of the sessions `by` started (sessions_by_creator), newest
+  /// first, archived or not; at most `limit`.
+  sessionsStartedBy(by: string, archived: boolean, limit: number): string[] {
+    return this.#all(
+      `SELECT key FROM sessions INDEXED BY sessions_by_creator WHERE created_by = ? AND (archived_at IS NOT NULL) = ? ORDER BY created_at DESC LIMIT ?`,
+      by, archived ? 1 : 0, limit,
+    ).map((r) => r.key as string);
+  }
+
+  /// The keys of the home workspace's sessions (`ws` the home's, or none: the home one's), the latest first: unarchived
+  /// by when they were last active (sessions_live), archived by when they were archived (sessions_put_away); at most
+  /// `limit`, the workspace filtered before the limit.
+  sessionsOfWorkspace(ws: string | null, archived: boolean, limit: number): string[] {
+    const rows = archived
+      ? this.#all("SELECT key FROM sessions INDEXED BY sessions_put_away WHERE archived_at IS NOT NULL AND (ws IS NULL OR ws = '' OR ws = ?) ORDER BY archived_at DESC LIMIT ?", ws ?? "", limit)
+      : this.#all("SELECT key FROM sessions INDEXED BY sessions_live WHERE archived_at IS NULL AND (ws IS NULL OR ws = '' OR ws = ?) ORDER BY last_active_at DESC LIMIT ?", ws ?? "", limit);
+    return rows.map((r) => r.key as string);
   }
 
   /// The person session `key` works for, as a creator reference (lowercased): whoever its chat was started for, its

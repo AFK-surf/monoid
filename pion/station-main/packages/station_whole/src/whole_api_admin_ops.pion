@@ -3045,6 +3045,10 @@ pub fn dispatch_admin_ops(
   port : WholeApiRuntimePort,
   now_ms : Int64,
 ) -> Option[Result[base_codec::Json, station_api::ApiError]] {
+  match dispatch_guest_api_op(op, req, params, body, cfg_opt, hooks, agents.random_bytes_fn, now_ms) {
+    Some(r) => return Some(r)
+    None => ()
+  }
   match dispatch_mcp_servers_op(op, req, params, body, cfg_opt, cfg_open_err, hooks) {
     Some(r) => return Some(r)
     None => ()

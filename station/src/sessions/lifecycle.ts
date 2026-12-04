@@ -198,11 +198,16 @@ export async function newSession(hub: Hub, options: NewChat, lang: Lang = statio
   const client = trimmed(checkedOptions.clientKey);
   // A reply can be lost when the station restarts. The same request must find the rows already made, including when
   // the process stopped between inserting the session, the thread and its membership.
-  const key = client === null ? newChatKey() : chatKey(`c-${createHash("sha256").update(JSON.stringify([checkedOptions.ws ?? null, checkedOptions.createdBy, client])).digest("hex").slice(0, 32)}`, (k) => hub.store.getSession(k) !== null);
+  const key = client === null ? newChatKey() : clientSessionKey(hub, checkedOptions.ws ?? null, checkedOptions.createdBy, client);
   // The same request again while this one waits on the disk (a retry): it waits for this one, then finds what it made,
   // picking no account and writing nothing.
   return client === null ? sessionMade(hub, key, client, checkedOptions, lang) : oneByKey(hub, key, () => sessionMade(hub, key, client, checkedOptions, lang));
 }
+
+/// The key `newSession` gives the chat a client asks for by its own key (`clientKey`): the same each time, so asking again
+/// finds the one made (guest/host.ts tells a new chat from one made before by it).
+export const clientSessionKey = (hub: Hub, ws: string | null, createdBy: string, client: string): string =>
+  chatKey(`c-${createHash("sha256").update(JSON.stringify([ws, createdBy, client])).digest("hex").slice(0, 32)}`, (k) => hub.store.getSession(k) !== null);
 
 /// The new sessions being made by their keys, of each hub (`newSession`).
 const making = new WeakMap<Hub, Map<string, Promise<unknown>>>();

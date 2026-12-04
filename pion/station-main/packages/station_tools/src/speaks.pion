@@ -3,6 +3,7 @@
 
 import "base_codec"
 import "station_common"
+import "station_ops"
 
 /// Tools that reach outside the station, refused while unbound from a workspace.
 pub fn outward_tools() -> Array[String] {
@@ -187,6 +188,8 @@ pub fn is_slack_write(method : String) -> Bool {
 pub struct CallContext {
   pub session : String
   pub unbound_reason : Option[String]
+  /// The session's chat was started by a local guest (`station_ops::is_guest_name`).
+  pub guest : Bool
 }
 
 /// Returns `Some(refusal_text)` when an outward tool call is blocked while the station is unbound
@@ -197,6 +200,9 @@ pub fn check_call_guard(
   tool_outward : Bool,
   _args : base_codec::Json,
 ) -> Option[String] {
+  if ctx.guest && !station_ops::guest_may_use(tool_name) {
+    return Some(station_ops::GUEST_STARTER_REFUSED)
+  }
   if is_outward(tool_name, tool_outward) {
     match ctx.unbound_reason {
       Some(why) => return Some(why)
@@ -207,8 +213,8 @@ pub fn check_call_guard(
 }
 
 /// Whether `tool_name` is included in `tools/list` (`!HIDDEN`, 1:1 with `mcp.ts:231`).
-pub fn is_visible_in_context(_ctx : CallContext, tool_name : String) -> Bool {
-  !is_hidden(tool_name)
+pub fn is_visible_in_context(ctx : CallContext, tool_name : String) -> Bool {
+  !is_hidden(tool_name) && (!ctx.guest || station_ops::guest_may_use(tool_name))
 }
 
 /// Claude Code `_meta` marking EVERY_TURN tools always loaded.

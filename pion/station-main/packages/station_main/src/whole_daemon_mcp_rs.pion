@@ -22,6 +22,7 @@ import "station_store"
 import "station_sys"
 import "station_tools"
 import "station_whole"
+import "station_ops"
 
 fn dm_bytes_to_hex(b : Bytes) -> String {
   crypto::bytes_to_hex(b)
@@ -525,6 +526,38 @@ pub fn wire_daemon_mcp_remote_system(
     fs: core.agents.jobs.fs,
   }
   core.agents.remote_system_port = Some(port)
+  core.agents.is_guest_session = Some(fn(session : String) -> Bool {
+    match core.store.require_open() {
+      Ok(st) => station_ops::is_guest_name(station_whole::cs_starter_of(st, session))
+      Err(_) => false
+    }
+  })
+  core.agents.guest_files = Some(station_whole::GuestFileIo::{
+    read_under: fn(root : String, rel : String) -> Result[Bytes, String] {
+      match station_sys::read_file_under_nofollow_capped(root, rel, 52428800L) {
+        Ok(b) => Ok(b)
+        Err(-5) => Err("not a plain file of this chat's workspace (a link is never followed)")
+        Err(-6) => Err("too large (over 50 MB)")
+        Err(rc) => Err("not read (" + rc.to_string() + ")")
+      }
+    },
+    write_new_under: fn(root : String, name : String, bytes : Bytes) -> Result[Bool, String] {
+      let h = match station_sys::create_excl_open_under_nofollow(root, name, mode=384) {
+        Ok(h) => h
+        Err(-7) => return Ok(false)
+        Err(rc) => return Err("not made (" + rc.to_string() + ")")
+      }
+      let wrote = station_sys::file_pwrite(h, 0L, bytes)
+      let _ = station_sys::file_rw_close(h)
+      match wrote {
+        Ok(_) => Ok(true)
+        Err(rc) => {
+          let _ = station_sys::unlink_under_nofollow(root, name)
+          Err("not written (" + rc.to_string() + ")")
+        }
+      }
+    },
+  })
   core.agents.is_workspace_bound = Some(fn(session : String) -> Bool {
     if ctx.cloud.removed() {
       return false

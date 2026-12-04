@@ -1,0 +1,195 @@
+// The local guest API's requests over a fake station (Node `station/test/guest-api.test.ts` counterparts).
+
+import "base_codec"
+
+fn guest_rep_w(s : String, n : Int) -> String {
+  let sb = StringBuilder::new()
+  for _ in 0..<n {
+    sb.write_string(s)
+  }
+  sb.to_string()
+}
+import "station_common"
+import "station_ops"
+
+struct FakeGuestStation {
+  chats : Array[GuestChat]
+  said : Array[(String, String, String)]
+  stopped : Array[String]
+  mut refused : Option[String]
+}
+
+fn fake_chat(key : String, by : String) -> GuestChat {
+  GuestChat::{
+    session: key, thread: Some(1L), title: None, runtime: "claude", model: None, state: "idle", running: false,
+    archived: false, created_by: Some(by), updated_at: 0L, need: None, done: None,
+  }
+}
+
+fn fake_guest_host(f : FakeGuestStation) -> GuestHost {
+  let find = fn(key : String) -> Option[GuestChat] {
+    for c in f.chats {
+      if c.session == key {
+        return Some(c)
+      }
+    }
+    None
+  }
+  GuestHost::{
+    info: fn() -> base_codec::Json { base_codec::json_obj([("version", base_codec::json_str("1"))]) },
+    writes_refused: fn() -> Option[String] { f.refused },
+    chats: fn(by : Option[String], _a : Bool, _n : Int) -> Array[GuestChat] {
+      let out : Array[GuestChat] = []
+      for c in f.chats {
+        match by {
+          Some(b) => if c.created_by == Some(b) { out.push(c) }
+          None => out.push(c)
+        }
+      }
+      out
+    },
+    chat: find,
+    messages: fn(_k : String, _a : Option[Int64], _b : Option[Int64], _n : Int) -> Array[base_codec::Json] { [] },
+    create: fn(actor : String, _t : Option[String], _r : Option[String], _m : Option[String], key : Option[String]) -> Result[(String, Int64, Bool), String] {
+      let k = "chat:c-" + key.unwrap_or("new" + f.chats.length().to_string())
+      match find(k) {
+        Some(_) => Ok((k, 1L, false))
+        None => {
+          f.chats.push(fake_chat(k, actor))
+          Ok((k, 1L, true))
+        }
+      }
+    },
+    say: fn(key : String, actor : String, text : String) -> Result[Int64, String] {
+      if text == "fails" {
+        return Err("store busy")
+      }
+      f.said.push((key, actor, text))
+      Ok(f.said.length().to_int64())
+    },
+    stop: fn(key : String) -> Result[Unit, String] {
+      f.stopped.push(key)
+      Ok(())
+    },
+    archive: fn(_k : String, _a : Bool) -> Result[Unit, String] { Ok(()) },
+  }
+}
+
+fn tok(id : String, level : String) -> station_ops::GuestToken {
+  station_ops::GuestToken::{ id: id, label: "t", level: level, hash: guest_rep_w("0", 64), created_at: 0L, workspace: "ws" }
+}
+
+fn no_query(_k : String) -> Option[String] {
+  None
+}
+
+fn status_of(a : GuestAnswer) -> Int {
+  a.status
+}
+
+test "a guest starts a chat as itself, the same key gives the same chat, and any field naming a person is refused" {
+  let f = FakeGuestStation::{ chats: [], said: [], stopped: [], refused: None }
+  let host = fake_guest_host(f)
+  let g = tok("g_00000001", "guest")
+  let first = guest_handle(host, g, "POST", "/v1/guest/chats", no_query, "{\"text\":\"hello\",\"key\":\"k1\"}", None)
+  assert_true(first.status == 201, "made")
+  assert_true(f.said.length() == 1, "its first message said")
+  let (_, actor, _) = f.said[0]
+  assert_true(actor == "guest:g_00000001", "said as the guest")
+  let again = guest_handle(host, g, "POST", "/v1/guest/chats", no_query, "{\"text\":\"hello\"}", Some("k1"))
+  assert_true(again.status == 200, "same key: same chat")
+  assert_true(f.said.length() == 1, "not said again")
+  for k in GUEST_IDENTITY_FIELDS {
+    let a = guest_handle(host, g, "POST", "/v1/guest/chats", no_query, "{\"text\":\"x\",\"" + k + "\":\"ada@example.com\"}", None)
+    assert_true(a.status == 400, "refused " + k)
+    let b = guest_handle(host, g, "POST", "/v1/guest/chats/chat%3Ac-k1/messages", no_query, "{\"text\":\"x\",\"" + k + "\":\"ada@example.com\"}", None)
+    assert_true(b.status == 400, "refused in a message " + k)
+  }
+}
+
+test "no scope writes, stops or archives a member's chat or another guest's, and the guest scope reads only its own" {
+  let f = FakeGuestStation::{ chats: [fake_chat("chat:member", "ada@example.com"), fake_chat("chat:mine", "guest:g_00000001")], said: [], stopped: [], refused: None }
+  let host = fake_guest_host(f)
+  let g = tok("g_00000001", "guest")
+  let wide = tok("g_00000002", "workspace")
+  let reader = tok("g_00000003", "read")
+  for t in [g, wide, reader] {
+    for tail in ["/messages", "/stop", "/archive"] {
+      let a = guest_handle(host, t, "POST", "/v1/guest/chats/chat%3Amember" + tail, no_query, "{\"text\":\"injected\"}", None)
+      assert_true(a.status == 403, t.level + tail)
+    }
+  }
+  assert_true(status_of(guest_handle(host, wide, "POST", "/v1/guest/chats/chat%3Amine/messages", no_query, "{\"text\":\"x\"}", None)) == 403, "another guest's")
+  assert_true(f.said.length() == 0 && f.stopped.length() == 0, "nothing reached a chat")
+  assert_true(status_of(guest_handle(host, g, "GET", "/v1/guest/chats/chat%3Amember", no_query, "", None)) == 403, "guest reads only its own")
+  assert_true(status_of(guest_handle(host, wide, "GET", "/v1/guest/chats/chat%3Amember", no_query, "", None)) == 200, "workspace reads")
+  assert_true(status_of(guest_handle(host, reader, "POST", "/v1/guest/chats", no_query, "{}", None)) == 403, "read writes nothing")
+  match guest_handle(host, g, "GET", "/v1/guest/chats", no_query, "", None).body {
+    Some(b) => assert_true(!base_codec::json_stringify(b).contains("chat:member"), "lists only its own")
+    None => panic("a list")
+  }
+  assert_true(status_of(guest_handle(host, g, "POST", "/v1/guest/chats/chat%3Amine/stop", no_query, "", None)) == 200, "stops its own")
+  assert_true(f.stopped.length() == 1, "stopped")
+  f.refused = Some("this machine is a rig: it runs tasks only, no chats")
+  assert_true(status_of(guest_handle(host, g, "POST", "/v1/guest/chats", no_query, "{}", None)) == 403, "a rig makes no chats")
+}
+
+test "event streams follow only what the token reads" {
+  let f = FakeGuestStation::{ chats: [fake_chat("chat:member", "ada@example.com"), fake_chat("chat:mine", "guest:g_00000001")], said: [], stopped: [], refused: None }
+  let host = fake_guest_host(f)
+  let g = tok("g_00000001", "guest")
+  assert_true(guest_follow(host, g, ["chat:member"]).is_err(), "a member's chat is not followed")
+  match guest_follow(host, g, []) {
+    Ok(fl) => {
+      assert_true(guest_told(fl, "chat:member", 1L, Some([]), (host.chat)("chat:member")).is_none(), "a member's message is not told")
+      assert_true(guest_told(fl, "chat:mine", 1L, Some([]), (host.chat)("chat:mine")).is_some(), "its own is")
+      assert_true(guest_told(fl, "chat:mine", 2L, Some([]), (host.chat)("chat:mine")).is_none(), "nor another chat its session is in")
+    }
+    Err(_) => panic("follow")
+  }
+}
+
+test "MCP lists the writing tools only to tokens that write and calls them as the guest" {
+  let f = FakeGuestStation::{ chats: [], said: [], stopped: [], refused: None }
+  let host = fake_guest_host(f)
+  let reader = tok("g_00000003", "read")
+  let g = tok("g_00000001", "guest")
+  assert_true(guest_tools_for(reader).length() == 4, "read tools")
+  assert_true(guest_tools_for(g).length() == 8, "all tools")
+  let call = fn(t : station_ops::GuestToken, name : String, args : String) -> String {
+    match guest_mcp(host, t, "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"" + name + "\",\"arguments\":" + args + "}}").body {
+      Some(b) => base_codec::json_stringify(b)
+      None => ""
+    }
+  }
+  assert_true(call(reader, "guest_chat_create", "{}").contains("\"isError\":true"), "read cannot create")
+  let made = call(g, "guest_chat_create", "{\"title\":\"x\"}")
+  assert_true(made.contains("guest:g_00000001"), "made as the guest")
+  assert_true(call(g, "guest_chat_send", "{\"chat\":\"chat:c-new0\",\"text\":\"x\",\"from\":\"ada@example.com\"}").contains(GUEST_IDENTITY_REFUSED), "identity refused")
+  assert_true(guest_mcp(host, g, "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}").status == 202, "notification")
+}
+
+test "a malformed chat key is a 400, as Node's decodeURIComponent refuses it" {
+  let f = FakeGuestStation::{ chats: [fake_chat("chat:mine", "guest:g_00000001")], said: [], stopped: [], refused: None }
+  let host = fake_guest_host(f)
+  let g = tok("g_00000001", "guest")
+  assert_true(status_of(guest_handle(host, g, "GET", "/v1/guest/chats/%ZZ", no_query, "", None)) == 400, "%ZZ")
+  assert_true(status_of(guest_handle(host, g, "POST", "/v1/guest/chats/%E0%A4%A/messages", no_query, "{\"text\":\"x\"}", None)) == 400, "cut short")
+  assert_true(status_of(guest_handle(host, g, "GET", "/v1/guest/chats/%E0%A4", no_query, "", None)) == 400, "not UTF-8")
+  assert_true(status_of(guest_handle(host, g, "GET", "/v1/guest/chats/chat%3Amine", no_query, "", None)) == 200, "a good key")
+  assert_true(guest_decode_key("chat%3Ac-%E4%BD%A0") == Some("chat:c-你"), "UTF-8 decoded") // non-ui: a test's key
+}
+
+test "a guest chat's effort and preset are refused, and a first message not said is no 201" {
+  let f = FakeGuestStation::{ chats: [], said: [], stopped: [], refused: None }
+  let host = fake_guest_host(f)
+  let g = tok("g_00000001", "guest")
+  assert_true(status_of(guest_handle(host, g, "POST", "/v1/guest/chats", no_query, "{\"effort\":\"high\"}", None)) == 400, "effort")
+  assert_true(status_of(guest_handle(host, g, "POST", "/v1/guest/chats", no_query, "{\"preset\":\"p\"}", None)) == 400, "preset")
+  let a = guest_handle(host, g, "POST", "/v1/guest/chats", no_query, "{\"text\":\"fails\",\"key\":\"k9\"}", None)
+  assert_true(a.status == 502, "not a 201")
+  match a.body {
+    Some(b) => assert_true(station_common::json_str_field(b, "session").is_some(), "names the chat made")
+    None => panic("a body")
+  }
+}

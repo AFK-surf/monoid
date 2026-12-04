@@ -28,6 +28,7 @@ import { PostBlocksUnavailable } from "../store/post-blocks.ts";
 import { WidgetSourcesUnavailable } from "../store/widget-sources.ts";
 import { STATION_AUTHOR, STILLFAIL_SURFACE } from "../store/rows.ts";
 import { INTERNAL_CONNECT } from "./internal.ts";
+import { isGuestName } from "./starter.ts";
 
 /// How an agent ended its turn (chat_post / chat_state `kind`).
 export type DeclaredState = { kind: "all_done" } | { kind: "need_help" } | { kind: "waiting"; seconds: number };
@@ -826,6 +827,8 @@ export async function linkSkills(row: any, deps: Pick<SessionDeps, "memoryPath" 
 /// is known or the platform does not say: a session is never kept from opening by it.
 export async function personOf(row: any, deps: Pick<SessionDeps, "starterEmail">): Promise<string> {
   const by = typeof row?.createdBy === "string" ? row.createdBy.trim() : "";
+  // A local guest is no member: no one's memory is theirs.
+  if (isGuestName(by)) return "";
   if (by.startsWith("slack:")) {
     const asked = deps.starterEmail === undefined ? null : await Promise.resolve().then(() => deps.starterEmail!(row.key)).catch(() => null);
     const email = typeof asked === "string" ? asked.trim().toLowerCase() : "";

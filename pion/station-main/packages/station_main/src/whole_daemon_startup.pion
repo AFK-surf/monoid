@@ -163,6 +163,8 @@ struct WholeRuntimeState {
   device_builds : DeviceBuildsCache
   local_profile_checks : Map[Int64, (Int, Int64)]
   local_events : Map[Int, (Int, Int64)]
+  /// The local guest API's loopback door (`whole_daemon_guest_door.pion`).
+  guest : GuestDoor
   local_previews : LocalPreviewState
   mcp_pending : station_whole::McpPendingTable
   remote_outbox : station_whole::RemoteTaskOutbox

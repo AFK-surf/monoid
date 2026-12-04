@@ -192,6 +192,12 @@ pub struct WholeAgents {
   pub mut managed_mcp_view_fn : Option[() -> Array[base_codec::Json]]
   pub mut on_mcp_card_posted : Option[(Int64) -> Unit]
   pub mut is_workspace_bound : Option[(String) -> Bool]
+  /// Whether a session's chat was started by a local guest (`station_ops::is_guest_name`): it is never declared or run
+  /// a tool outside `station_ops::GUEST_ALLOWED_TOOLS` (Node `tools/mcp.ts` `guest`).
+  pub mut is_guest_session : Option[(String) -> Bool]
+  /// How a guest's chat's files are read and copied, on descriptors opened under a root with no link followed
+  /// (`station_main` gives `station_sys`'s); `None`: a guest's chat attaches no file.
+  pub mut guest_files : Option[GuestFileIo]
   pub adopted_session_by_runner_id : Map[String, String]
   pub adopted_runner_exits : Map[String, (Option[Int], Option[String])]
   pub active_adopted_instances : Map[String, Bool]
@@ -286,6 +292,8 @@ pub fn WholeAgents::new_with_deps(
     managed_mcp_view_fn: None,
     on_mcp_card_posted: None,
     is_workspace_bound: None,
+    is_guest_session: None,
+    guest_files: None,
     adopted_session_by_runner_id: Map::new(),
     adopted_runner_exits: Map::new(),
     active_adopted_instances: Map::new(),
@@ -2610,6 +2618,60 @@ fn WholeAgents::resolve_caller_ws(
   }
 }
 
+/// Why a chat a local guest started may not post or read this (`None`: it may): `station_ops::guest_chat_refusal` over
+/// this station's threads and files.
+fn WholeAgents::guest_chat_refusal(
+  self : WholeAgents,
+  st : station_store::Store,
+  session : String,
+  args : base_codec::Json,
+  posting : Bool,
+  caller_ws : String,
+  home_ws : String,
+) -> Option[String] {
+  let guest = match self.is_guest_session {
+    Some(f) => f(session)
+    None => false
+  }
+  if !guest {
+    return None
+  }
+  let fs = self.jobs.fs
+  station_ops::guest_chat_refusal(
+    args,
+    posting,
+    fn() -> Result[Bool, String] {
+      let tid = resolve_owned_thread_id(st, session, station_common::json_str_field(args, "to"), caller_ws, home_ws)?
+      match st.db.all("SELECT id FROM threads WHERE home = ?1 LIMIT 1", [base_codec::json_str(session)]) {
+        Ok(rows) if rows.length() > 0 => match rows[0].get("id") {
+          Some(base_codec::Json::Num(n, _)) => Ok(n.to_int64() == tid)
+          _ => Ok(false)
+        }
+        _ => Ok(false)
+      }
+    },
+    fn() -> Option[String] {
+      match st.get_session(session) {
+        Ok(Some(row)) => Some(row.workspace)
+        _ => None
+      }
+    },
+    fn(text : String, given : Array[String], room : String) -> Result[Array[String], String] {
+      let (_, paths) = prepare_local_links(fs, text, given, room)?
+      // (the links its text names, apart from the files it gave)
+      let out : Array[String] = []
+      for p in paths {
+        if !given.contains(p) {
+          out.push(p)
+        }
+      }
+      Ok(out)
+    },
+    fs.sep,
+    fn(p : String) -> Option[String] { (fs.realpath)(p) },
+  )
+}
+
 pub fn WholeAgents::build_domain_handlers(
   self : WholeAgents,
   whole_store : WholeStore,
@@ -2631,6 +2693,12 @@ pub fn WholeAgents::build_domain_handlers(
     let caller_ws = match self.resolve_caller_ws(st, session) {
       Ok(w) => w
       Err(e) => return station_tools::error_reply(e)
+    }
+    if tool == "chat_post" || tool == "chat_history" {
+      match self.guest_chat_refusal(st, session, args, tool == "chat_post", caller_ws, home_ws) {
+        Some(why) => return station_tools::error_reply(why)
+        None => ()
+      }
     }
     if tool == "chat_post" {
       // 1) `withdraw` path: withdraw one exact answer card without posting or ending the turn.
@@ -2719,6 +2787,14 @@ pub fn WholeAgents::build_domain_handlers(
           }
           held_id_opt = Some(sid)
           merge_held_with_state(held_post, args)
+        }
+      }
+
+      // (a held post sent as it was written is held to what a guest's chat may post, as this call's arguments were)
+      if held_id_opt.is_some() {
+        match self.guest_chat_refusal(st, session, eff_args, true, caller_ws, home_ws) {
+          Some(why) => return station_tools::error_reply(why)
+          None => ()
         }
       }
 
@@ -3022,7 +3098,21 @@ pub fn WholeAgents::build_domain_handlers(
         if sess_workspace.length() == 0 {
           return station_tools::error_reply("unknown session")
         }
-        match attach_agent_files(self.jobs.fs, self.random_bytes_fn, sess_workspace, sess_workspace, resolved_paths, now_ms) {
+        let guest = match self.is_guest_session {
+          Some(f) => f(session)
+          None => false
+        }
+        let attached = if guest {
+          // (a guest's chat's files read under its workspace with no link followed: one swapped for a link after it
+          // was checked is never what goes)
+          match self.guest_files {
+            Some(io) => attach_guest_files(self.jobs.fs, self.random_bytes_fn, sess_workspace, resolved_paths, now_ms, io)
+            None => Err("a chat a local guest started attaches no files here")
+          }
+        } else {
+          attach_agent_files(self.jobs.fs, self.random_bytes_fn, sess_workspace, sess_workspace, resolved_paths, now_ms)
+        }
+        match attached {
           Ok(items) => items
           Err(e) => return station_tools::error_reply(e)
         }
@@ -4850,6 +4940,10 @@ pub fn WholeAgents::handle_mcp_http_with_handlers_or_defer(
           None
         } else {
           Some(station_tools::UNBOUND_REFUSAL)
+        },
+        guest: match self.is_guest_session {
+          Some(f) => f(session)
+          None => false
         },
       }
     },

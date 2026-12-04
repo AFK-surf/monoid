@@ -585,7 +585,9 @@ fn WholeDaemonRuntime::on_extra_host_event(self : WholeDaemonRuntime, ctx : Daem
       match ev {
         DaemonExtraEvent::SysEvent(_, _) => ()
         DaemonExtraEvent::DoorDone(tok, d) => {
-          if st.status_srv.handle_done(tok, d, st.status_cb) {
+          if guest_door_done(st, tok, d) {
+            ()
+          } else if st.status_srv.handle_done(tok, d, st.status_cb) {
             flush_status_watchers(ctx, st, host_shim::now_ms())
           } else {
             let _ = st.mcp_srv.handle_done(tok, d, st.mcp_cb)
@@ -630,6 +632,7 @@ fn WholeDaemonRuntime::on_loop_step(self : WholeDaemonRuntime, ctx : DaemonCtx, 
         }
       }
       copilot_start_queued(ctx, st)
+      guest_door_step(ctx, st)
       let _ = st.mcp_srv.tick(st.mcp_cb)
       let _ = st.managed_mcp.cancel_disconnected_calls(fn(cid : Int) -> Bool { st.mcp_srv.is_deferred_open(cid) })
     }
@@ -867,6 +870,7 @@ fn WholeDaemonRuntime::on_tick(self : WholeDaemonRuntime, ctx : DaemonCtx, now :
       }
 
       flush_local_events(st, now)
+      guest_door_tick(ctx, st, now)
       // Push live `EventsHub` broadcasts and periodic SSE keepalives to open `stillfail/admin/1` SSE streams.
       let as_keys = st.admin_streams.keys()
       for asi in 0..<as_keys.length() {
@@ -966,6 +970,8 @@ fn WholeDaemonRuntime::on_cloud_changed(self : WholeDaemonRuntime, ctx : DaemonC
   match self.state_opt {
     Some(st) => {
       copilot_recheck_recipients(ctx, st)
+      // A guest token counts only for the home workspace it was made for: a new home (or removal) ends its streams.
+      guest_door_recheck(ctx, st)
       profile_share_reconcile_on_cloud_changed(ctx, st)
       replica_daemon_on_cloud_changed(st, host_shim::now_ms())
       // Immediately re-check every live `stillfail/admin/1` connection on cloud state/revocation/lock update!
@@ -1128,6 +1134,7 @@ fn WholeDaemonRuntime::on_shutdown(self : WholeDaemonRuntime, ctx : DaemonCtx) -
       st.kiro_refreshes.stop_all()
       st.admin_conns.clear()
       st.drive_rpc_puts.clear()
+      guest_door_close(ctx, st)
       st.status_srv.close_with_callbacks(st.status_cb)
       st.mcp_srv.close_with_callbacks(st.mcp_cb)
       st.sessions_host.shutdown(ctx.shutdown_reason(), log=fn(m : String) -> Unit { ctx.log(m) })

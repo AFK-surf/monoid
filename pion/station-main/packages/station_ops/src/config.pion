@@ -162,7 +162,8 @@ pub fn ConfigFile::open(
     fs: fs,
     i18n: i18n,
     pid: pid,
-    check: fn(_raw : base_codec::Json, _data : String) -> Option[String] { None },
+    // (what Node's `checkConfig` refuses of config.json that this engine checks too: `guestApi`, src/guest/config.ts)
+    check: fn(raw : base_codec::Json, _data : String) -> Option[String] { check_guest_api(base_codec::json_get(raw, "guestApi")) },
     seen: "",
     value: base_codec::json_obj([]),
     invalid: None,

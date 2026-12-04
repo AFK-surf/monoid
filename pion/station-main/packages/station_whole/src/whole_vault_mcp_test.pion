@@ -122,7 +122,7 @@ test "w17e1 R2: McpServer::handle_or_defer returns 202 for notification without 
       if tok == "tok-1" { Some("s-1") } else { None }
     },
     call_context: fn(s : String) -> station_tools::CallContext {
-      station_tools::CallContext::{ session: s, unbound_reason: None }
+      station_tools::CallContext::{ session: s, unbound_reason: None, guest: false }
     },
     static_tools: fn() -> Array[station_tools::ToolDecl] { wired_station_tools() },
     dynamic_tools: fn(_s : String) -> Array[station_tools::ToolDecl] { [] },

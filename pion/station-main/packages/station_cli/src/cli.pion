@@ -189,7 +189,7 @@ pub fn key_fs_from_ops(
 pub let CLI_VALUED_FLAGS : Array[String] = ["--data", "--provider", "--lock", "--rig", "--workspace", "--person"]
 
 pub fn cli_usage() -> String {
-  "usage: stillfail-station run --app DIR [--port N] [--data DIR] | enroll <cloud> <token> [--provider stillfail|comma] [--lock HASH] [--rig HASH] [--join | --stay] | status | id | channel [stable|beta] | update [--beta|--stable] --app DIR | lock status | lock reset [--workspace ID | --person ACCOUNT] | heap | [-C <repo>] worktree <args> | admin ..."
+  "usage: stillfail-station run --app DIR [--port N] [--data DIR] | enroll <cloud> <token> [--provider stillfail|comma] [--lock HASH] [--rig HASH] [--join | --stay] | status | id | channel [stable|beta] | update [--beta|--stable] --app DIR | lock status | lock reset [--workspace ID | --person ACCOUNT] | heap | [-C <repo>] worktree <args> | admin ... | guest <status|enable|disable|token …>"
 }
 
 pub fn cli_ascii_lower(s : String) -> String {
@@ -544,6 +544,9 @@ pub fn dispatch_cli(
         run_update_command(clean_argv, data, env, i18n, as_json, ports)
       } else if cmd == "heap" {
         run_heap_command(data, as_json, ports)
+      } else if cmd == "guest" {
+        // (its tokens are a SQLite file only the station's binary opens: `cli_main.pion` runs it before this)
+        CliResult::err(1, "stillfail guest is run by stillfail-station-pion\n")
       } else {
         CliResult::err(2, cli_usage() + "\n")
       }
