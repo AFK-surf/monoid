@@ -198,6 +198,9 @@ export class Link {
   down: number | null = null;
   /// When the station last answered a request (2xx); null until one is.
   answered: number | null = null;
+  /// When (monotonic ms) its latest stream opened, handed over from one still heard or not: what it tells again was
+  /// told before then, and a read sent since hears it (views/lock.ts `personReadSince`). Null until one opens.
+  streamOpened: number | null = null;
   /// Where it is in the station's log of events: what its next stream goes on from (cursor.ts).
   cursor = new Cursor();
   /// The app's last return, while it is followed (back.ts).
@@ -604,9 +607,31 @@ export class Links {
   }
 
   /// Behind the workspace in view having its first round (`Told.inViewFirst`), at most `most` ms: past it, on as if it
-  /// had (never waiting on it for good).
-  #behindInView(most: number): Effect.Effect<void> {
-    return Effect.asVoid(Effect.timeoutOption(this.#told.inViewFirst(), most)); // timer: a deadline, behind the workspace in view
+  /// had (never waiting on it for good). `workspace`: the one that waits, whose wait ends at once as it is switched to
+  /// (`focusChanged`), not counted then among those it waits for.
+  #behindInView(most: number, workspace?: string): Effect.Effect<void> {
+    const first = this.#told.inViewFirst();
+    const wait = workspace === undefined ? first : Effect.raceFirst(first, this.#untilInView(workspace));
+    return Effect.asVoid(Effect.timeoutOption(wait, most)); // timer: a deadline, behind the workspace in view
+  }
+
+  /// Done as the workspaces in view change (`focusChanged`).
+  #focusNow: Deferred.Deferred<void> | null = null;
+
+  /// The workspaces in view changed (sync.ts `focusMoved`): a link waiting behind them looks again whether it still does.
+  focusChanged(): void {
+    const d = this.#focusNow;
+    this.#focusNow = null;
+    if (d !== null) Deferred.doneUnsafe(d, Effect.void);
+  }
+
+  /// Until `workspace`'s stations no longer wait behind another workspace (`Told.later`): it is switched to.
+  #untilInView(workspace: string): Effect.Effect<void> {
+    return Effect.suspend(() => {
+      if (!this.#told.later(workspace)) return Effect.void;
+      if (this.#focusNow === null) this.#focusNow = Deferred.makeUnsafe<void>();
+      return Effect.andThen(Deferred.await(this.#focusNow), this.#untilInView(workspace));
+    });
   }
 
   /// Discard the in-memory event position and row projections of a failed transaction. The new link starts from
@@ -995,6 +1020,7 @@ export class Links {
             link.back?.opened(resumed);
             if (link.cursor.restored) span.set("stillfail.restored", true);
             span.end();
+            link.streamOpened = core.host.monotonicMs();
             let snapshotted = !handing && !resumed;
             const sinceBefore = link.cursor.since;
             if (snapshotted) self.#told.afresh(address, span.context);
@@ -1165,7 +1191,7 @@ export class Links {
           if (ended.again) {
             // Dropped by a wake (the app back, the network changed): one of a workspace not in view opens again behind
             // those of the one in view, as it was first dialed (`reconcile`), not with them all at once.
-            if ((ended.why === GONE || ended.why === NETWORK) && self.#told.later(ofAddress(address))) yield* self.#behindInView(OTHER_WORKSPACE_MOST_MS);
+            if ((ended.why === GONE || ended.why === NETWORK) && self.#told.later(ofAddress(address))) yield* self.#behindInView(OTHER_WORKSPACE_MOST_MS, ofAddress(address));
             continue;
           }
           if ("hurry" in ended && ended.hurry && mayHurry) {
@@ -1210,7 +1236,7 @@ export class Links {
         if (byWake) brief = costly = 0;
         if (woken !== null) self.#retrying(address);
         // (woken with the others: of a workspace not in view, behind those of the one in view, as above)
-        if (byWake && self.#told.later(ofAddress(address))) yield* self.#behindInView(OTHER_WORKSPACE_MOST_MS);
+        if (byWake && self.#told.later(ofAddress(address))) yield* self.#behindInView(OTHER_WORKSPACE_MOST_MS, ofAddress(address));
       }
     });
   }

@@ -558,6 +558,11 @@ export class StationsSync {
   /// Done as any station's link changes (`#inViewFirst`).
   #anyLinkChange: Deferred.Deferred<void> | null = null;
 
+  /// When (monotonic ms) the station's latest stream opened, handed over or not (link.ts `streamOpened`).
+  streamOpenedAt(address: string): number | null {
+    return this.#links.get(address)?.streamOpened ?? null;
+  }
+
   /// Whether a station of `workspace` waits to be dialed behind the workspace in view (link.ts `reconcile`).
   dialsLaterIn(workspace: string): boolean {
     return this.#links.waitsIn(workspace);
@@ -576,6 +581,8 @@ export class StationsSync {
   /// switched to are linked and those of one left let go.
   focusMoved(): void {
     this.#core.meshNow()?.refreshIdle?.();
+    // (a link of a workspace switched to, waiting behind the one in view after a wake: no longer)
+    this.#links.focusChanged();
     this.#idleFollowsFocus();
     if (prefs.otherWorkspacesOn(this.#core.data)) {
       this.#linkedFor = "";

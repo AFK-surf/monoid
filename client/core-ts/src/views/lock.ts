@@ -870,19 +870,13 @@ export function install(inner: Inner): void {
     return Effect.asVoid(readLockOf(inner, ws, [address.slice(ws.length + 1)]));
   };
   inner.stations.also.push({
-    read: (address) => {
-      linkOpened(inner, address);
-      return readAt(address);
-    },
+    read: readAt,
     // Its stream went on from where the device was: what changed of its locks meanwhile it tells again (its `lock` and
     // `person` events are kept, the latest of each, for a device coming back: station/src/mesh/lock-events.ts), so
     // nothing is read again where this run's read of it went well. Read again as it opened, every station each time
     // the app came back, a phone asked each station's /lock and /lock/heads at every return (55 times each in 65
     // minutes, 2026-12-04).
-    resumed: (address) => {
-      linkOpened(inner, address);
-      return Effect.suspend(() => (readOfStationStands(inner, address) ? Effect.void : readAt(address)));
-    },
+    resumed: (address) => Effect.suspend(() => (readOfStationStands(inner, address) ? Effect.void : readAt(address))),
     event: (address, name, data, _readGen, again) => {
       if (inner.provider.kind !== "stillfail") return;
       const ws = ofAddress(address);
@@ -901,16 +895,19 @@ export function install(inner: Inner): void {
   });
 }
 
-/// When each station's stream last opened (`also` `read`, `resumed`; monotonic ms): a read of it sent since then hears
-/// all that was told before it opened.
-const linkOpenedAt = new WeakMap<Inner, Map<string, number>>();
-function linkOpened(inner: Inner, address: string): void {
-  let m = linkOpenedAt.get(inner);
-  if (m === undefined) linkOpenedAt.set(inner, (m = new Map()));
-  m.set(address, inner.host.monotonicMs());
-}
+/// When the station's latest stream opened, handed over from one still heard or not (monotonic ms; link.ts
+/// `streamOpened`): a read of it sent since then hears all that stream tells again.
 function openedAt(inner: Inner, address: string): number | undefined {
-  return linkOpenedAt.get(inner)?.get(address);
+  return inner.stations?.streamOpenedAt?.(address) ?? undefined;
+}
+
+/// The stations (`ws/id`) whose last read of the lock this run was whole and taken (`readLockOnce`): its chain, and
+/// on a moved workspace the logs and bodies it gives (`givenOf` `complete`). Let go of as another read of it begins.
+const stoods = new WeakMap<Inner, Set<string>>();
+function stoodOf(inner: Inner): Set<string> {
+  let s = stoods.get(inner);
+  if (s === undefined) stoods.set(inner, (s = new Set()));
+  return s;
 }
 
 /// Whether this run's last read of the station's lock went well, nothing of it to be read again as its stream goes on:
@@ -920,7 +917,7 @@ function readOfStationStands(inner: Inner, address: string): boolean {
   const ws = ofAddress(address);
   const id = address.slice(ws.length + 1);
   const p = part(inner, ws);
-  if (!p.heads.has(id) || !sameHead(p.heads.get(id)!, held(inner, ws)?.head ?? null)) return false;
+  if (!stoodOf(inner).has(address) || !p.heads.has(id) || !sameHead(p.heads.get(id)!, held(inner, ws)?.head ?? null)) return false;
   return !p.unreachable.has(id) && !p.refused.has(id) && !p.behind.has(id) && !p.left.has(id) && !p.leftApps.has(id) && !p.waitingAt.has(id) && !p.leftFirst.has(id) && p.probes.get(id) !== "old";
 }
 
@@ -1153,6 +1150,8 @@ function readLockOnce(inner: Inner, ws: string, stations: string[], said?: { ref
       stations.map((id) =>
         Effect.gen(function* () {
           const leftAtStart = p.leftSeq.get(id) ?? 0;
+          // (read again: it stands only once this read of it is whole and taken, `readOfStationStands`)
+          stoodOf(inner).delete(`${ws}/${id}`);
           const r = yield* ask(id, `/lock?after=${was?.head && !off ? was.head.seq : -1}`);
           if (r._tag === "Success") {
             if (p.unreachable.delete(id)) headsMoved = true;
@@ -1226,7 +1225,7 @@ function readLockOnce(inner: Inner, ws: string, stations: string[], said?: { ref
               }
             }
             if (verifiedReset === null) return null;
-            return { id, head: null, entries: [], parts: false, known: [], bodies: [], lacking: [], logs: [], reset: verifiedReset, receiptOnly: true };
+            return { id, head: null, entries: [], parts: false, known: [], bodies: [], lacking: [], logs: [], reset: verifiedReset, receiptOnly: true, whole: false };
           }
           const head = classified.kind === "empty" ? null : classified.head;
           if (!p.heads.has(id) || !sameHead(p.heads.get(id)!, head)) headsMoved = true;
@@ -1264,9 +1263,10 @@ function readLockOnce(inner: Inner, ws: string, stations: string[], said?: { ref
           // comes and before its `moved`, `movedBySelf`; read whoever's turn it is yet, since 14 days pass on the clock
           // alone, `mayHandOver`)
           const owns = handsOver(inner) && (entries ?? was?.entries ?? []).length > 0 && fold(entries ?? was!.entries).members.get(sub)?.role === "owner";
-          const { bodies, lacking, logs } = yield* givenOf(inner, ws, id, { heads: serves.includes("heads"), bodies: serves.includes("bodies"), logs: serves.includes("logs"), always: moves || owns });
+          const { bodies, lacking, logs, complete } = yield* givenOf(inner, ws, id, { heads: serves.includes("heads"), bodies: serves.includes("bodies"), logs: serves.includes("logs"), always: moves || owns });
           const reset = head === null ? get(r.success, "reset") : null;
-          return { id, head: named, entries: shown, parts, known, bodies, lacking, logs, reset, receiptOnly: false };
+          // (whole: what the moved state is made of given in full, where it gives it)
+          return { id, head: named, entries: shown, parts, known, bodies, lacking, logs, reset, receiptOnly: false, whole: complete };
         }),
       ),
       () => OTHERS_MS,
@@ -1511,6 +1511,8 @@ function readLockOnce(inner: Inner, ws: string, stations: string[], said?: { ref
     bringMoved(inner, ws, served);
     // A station of the lock answered: what is pending here is brought to them now.
     deliver(inner, ws);
+    // What each station gave whole is taken now: its read stands, nothing of it read again as its stream goes on.
+    for (const a of served) if (a.whole) stoodOf(inner).add(`${ws}/${a.id}`);
     return true;
   });
 }
@@ -3009,19 +3011,17 @@ const wordNos = new WeakMap<Inner, { last: number; by: Map<string, Map<string, n
 /// (`personLanded`, `openedAt`): told again as the stream came back, a `person` event read it first, and the
 /// read as the link opened asked the station again (each station twice at every return of a phone, 2026-12-04).
 type PersonAsked = { answer: unknown; n: number };
-const personAsks = new WeakMap<Inner, Map<string, { out: Deferred.Deferred<PersonAsked, CoreError> | null; outAt: number; next: Deferred.Deferred<PersonAsked, CoreError> | null }>>();
+const personAsks = new WeakMap<Inner, Map<string, { out: Deferred.Deferred<PersonAsked, CoreError> | null; next: Deferred.Deferred<PersonAsked, CoreError> | null }>>();
 /// The last answer of each station to a read of a person's lock, and when (monotonic ms) its read was sent.
 const personLanded = new WeakMap<Inner, Map<string, { at: number; asked: PersonAsked }>>();
 
-/// Whether a read of `sub`'s lock of station `address` was sent since its stream last opened (out, or landed): what a
-/// `person` event told again as the stream came back (a change from before it opened) is heard by it.
+/// Whether a read of `sub`'s lock of station `address` sent since its latest stream opened was answered (landed, not
+/// one still out, which may yet fail): what a `person` event told again on that stream (a change from before it
+/// opened) is heard by it, and taken as that read was.
 function personReadSince(inner: Inner, sub: string, address: string): boolean {
   const since = openedAt(inner, address);
   if (since === undefined) return false;
-  const k = `${sub}\0${address}`;
-  const q = personAsks.get(inner)?.get(k);
-  if (q !== undefined && q.out !== null && q.outAt >= since) return true;
-  const landed = personLanded.get(inner)?.get(k);
+  const landed = personLanded.get(inner)?.get(`${sub}\0${address}`);
   return landed !== undefined && landed.at >= since;
 }
 const personHeld = new WeakMap<Inner, Map<string, { n: number; tag: string | null; answer: unknown }>>();
@@ -3033,7 +3033,7 @@ function personAsk(inner: Inner, sub: string, at: StationAddr, join = false): Ef
     if (tags === undefined) personHeld.set(inner, (tags = new Map()));
     const k = `${sub}\0${at.toString()}`;
     let q = all.get(k);
-    if (q === undefined) all.set(k, (q = { out: null, outAt: 0, next: null }));
+    if (q === undefined) all.set(k, (q = { out: null, next: null }));
     const asks = all, held = tags, turn = q;
     // (a read as the stations are first reached takes the answer of one out; where that one fails, it asks as any)
     const out = turn.out;
@@ -3049,7 +3049,6 @@ function personAsk(inner: Inner, sub: string, at: StationAddr, join = false): Ef
       turn.next = null;
       turn.out = d;
       const sentAt = inner.host.monotonicMs();
-      turn.outAt = sentAt;
       inner.runner.fork(Effect.ensuring(
         Effect.flatMap(Effect.exit(Effect.suspend(() => {
           const n = nextWord(inner);
@@ -3554,13 +3553,26 @@ export function personalStations(inner: Inner): NonNullable<PersonalEnv["station
   };
   // A read of them all as the account is known (`join`, the app starting): behind the first screen (`answered`), and, of
   // a workspace whose stations wait to be dialed behind the one in view, once they are: asked as before, every station
-  // that may keep the lock (`heardNone` goes by them all), only not dialing them itself first.
+  // that may keep the lock (`heardNone` goes by them all), only not dialing them itself first. Meanwhile the stations
+  // not waiting are each read at once (a read of one station: what it keeps taken now, `heardNone` left to the read of
+  // them all, which then takes their answers, `personAsk` `join`), so the lock in view is not held behind the others'
+  // dial (up to `OTHER_WORKSPACE_MOST_MS`).
   const readNow = env.read;
   env.read = (sub, only, join) => {
     if (join !== true || only !== undefined) return readNow(sub, only, join);
     const waits = inner.workspaces.owned().filter(([ws, owner]) => owner === sub && inner.stations?.dialsLaterIn?.(ws) === true).map(([ws]) => ws);
+    const answered = inner.store?.answered?.() ?? Effect.void;
+    if (waits.length === 0) return Effect.andThen(answered, Effect.suspend(() => readNow(sub, only, join)));
+    const readEach = Effect.sync(() => {
+      const personal = inner.adb?.personal?.();
+      if (personal === undefined) return;
+      for (const at of personStations(inner, sub)) {
+        if (waits.includes(at.workspace)) continue;
+        inner.runner.fork(Effect.ignore(personal.refresh(sub, at.toString(), undefined, true), { log: "Unhandled", message: "personal lock of a station in view read" }));
+      }
+    });
     return Effect.andThen(
-      Effect.andThen(Effect.forEach(waits, (ws) => inner.stations.dialed(ws), { discard: true }), inner.store?.answered?.() ?? Effect.void),
+      Effect.andThen(Effect.andThen(answered, readEach), Effect.forEach(waits, (ws) => inner.stations.dialed(ws), { discard: true })),
       Effect.suspend(() => readNow(sub, only, join)),
     );
   };
