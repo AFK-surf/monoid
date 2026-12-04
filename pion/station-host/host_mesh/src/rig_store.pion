@@ -52,7 +52,14 @@ fn read_persisted_rig_add_pin(store : station_cloud::CloudStore, ws : String, ri
   res
 }
 
-fn write_persisted_rig_add(store : station_cloud::CloudStore, ws : String, rig : String, body : form::Json, pin_opt : Option[form::Json]) -> Result[Unit, String] {
+fn write_persisted_rig_add(
+  store : station_cloud::CloudStore,
+  ws : String,
+  rig : String,
+  rig_owner : String,
+  body : form::Json,
+  pin_opt : Option[form::Json],
+) -> Result[Unit, String] {
   let db_path = store.data + store.sep + "stillfail.db"
   let db = match sql_db::Db::attach(db_path, 250) {
     Ok(d) => d
@@ -65,8 +72,12 @@ fn write_persisted_rig_add(store : station_cloud::CloudStore, ws : String, rig :
       // Forward-only migration for DBs created before `pin` was stored alongside `body` (1:1 with Node `adds.ts:58`).
       let _ = db.exec("ALTER TABLE rig_adds ADD COLUMN pin TEXT")
       let pin_val = match pin_opt {
-        Some(p) if station_rig::parse_signed_add(p).is_some() => base_codec::json_str(form::json_stringify(p))
-        _ => base_codec::json_null()
+        Some(p) => match station_rig::parse_signed_add(p) {
+          Some(sa) if sa.body.ws == ws && sa.body.rig == rig && sa.body.sub == rig_owner =>
+          base_codec::json_str(form::json_stringify(p))
+          _ => base_codec::json_null()
+        }
+        None => base_codec::json_null()
       }
       match db.run(
         "INSERT INTO rig_adds (ws, rig, body, pin) VALUES (?1, ?2, ?3, ?4) ON CONFLICT (ws, rig) DO UPDATE SET body = excluded.body, pin = COALESCE(excluded.pin, rig_adds.pin)",
@@ -81,7 +92,13 @@ fn write_persisted_rig_add(store : station_cloud::CloudStore, ws : String, rig :
   res
 }
 
-fn make_mesh_rig_adds(store : station_cloud::CloudStore, now_secs : Int64, writable : Bool = false, pin_opt : Option[form::Json] = None) -> station_rig::RigAdds {
+fn make_mesh_rig_adds(
+  store : station_cloud::CloudStore,
+  now_secs : Int64,
+  writable : Bool = false,
+  rig_owner : String = "",
+  pin_opt : Option[form::Json] = None,
+) -> station_rig::RigAdds {
   station_rig::RigAdds::new(station_rig::RigAddsDeps::{
     lock_for: fn(ws : String) -> Option[(lock::LockState, Option[String])] {
       let ws_opt : Option[String] = if store.is_home(Some(ws)) { None } else { Some(ws) }
@@ -104,7 +121,7 @@ fn make_mesh_rig_adds(store : station_cloud::CloudStore, now_secs : Int64, writa
     }),
     put_persisted: if writable {
       Some(fn(ws : String, rig : String, body : form::Json) -> Result[Unit, String] {
-        write_persisted_rig_add(store, ws, rig, body, pin_opt)
+        write_persisted_rig_add(store, ws, rig, rig_owner, body, pin_opt)
       })
     } else {
       None
@@ -132,7 +149,7 @@ pub fn take_rig_add_in_store(
     }
     _ => None
   }
-  let adds = make_mesh_rig_adds(store, now_secs, writable=true, pin_opt=pin_parsed)
+  let adds = make_mesh_rig_adds(store, now_secs, writable=true, rig_owner=rig_owner, pin_opt=pin_parsed)
   match adds.take_result(ws, rig_id, rig_owner, signed_json) {
     Ok(()) => Ok(read_persisted_rig_add_pin(store, ws, rig_id))
     Err(station_rig::RigAddTakeError::Validation(w)) => Err((422, w))

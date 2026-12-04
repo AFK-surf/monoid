@@ -698,17 +698,37 @@ fn run_rig_cloud_sync_watcher(
   if !plane.watch_rosters_latch(latch) { return }
   scope(w, fn(s : Scope) -> Unit {
     let waiting_flag = AtomicInt::new(1)
+    let meet_in_flight = AtomicInt::new(0)
+    let meet_rerun = AtomicInt::new(0)
+    let fire_meet = fn() -> Unit {
+      if meet_in_flight.load() != 0 {
+        meet_rerun.store(1)
+        return
+      }
+      meet_in_flight.store(1)
+      let data_m = data
+      spawn(s, fn() -> Unit {
+        while !host_runtime::cancelled(stop) {
+          meet_rerun.store(0)
+          let still = meet_waiting_rigs_from_cloud(w, data_m, plane)
+          waiting_flag.store(if still { 1 } else { 0 })
+          if meet_rerun.load() == 0 { break }
+        }
+        meet_in_flight.store(0)
+      })
+    }
     let fire_sync = fn() -> Unit {
       waiting_flag.store(1)
       let dev_h = devices.clone()
       let data_h = data
       spawn(s, fn() -> Unit {
         announce_rig_hello_from_cloud(w, data_h, move dev_h, plane)
-        if !meet_waiting_rigs_from_cloud(w, data_h, plane) { waiting_flag.store(0) }
       })
+      fire_meet()
     }
     fire_sync()
     let mut ticks = 0
+    let mut backoff_ticks = 5
     while !host_runtime::cancelled(stop) {
       let mut need_sync = latch.wait_timeout(200L)
       if host_runtime::cancelled(stop) { break }
@@ -721,16 +741,16 @@ fn run_rig_cloud_sync_watcher(
       }
       if need_sync {
         ticks = 0
+        backoff_ticks = 5
         let _ = devices.sync_rigs_from_cloud_json(data)
         fire_sync()
-      } else if waiting_flag.load() != 0 {
+      } else if waiting_flag.load() != 0 && meet_in_flight.load() == 0 {
         ticks = ticks + 1
-        if ticks >= 5 {
+        if ticks >= backoff_ticks {
           ticks = 0
-          let data_m = data
-          spawn(s, fn() -> Unit {
-            if !meet_waiting_rigs_from_cloud(w, data_m, plane) { waiting_flag.store(0) }
-          })
+          let next_bt = backoff_ticks * 2
+          backoff_ticks = if next_bt > 150 { 150 } else { next_bt }
+          fire_meet()
         }
       }
     }
