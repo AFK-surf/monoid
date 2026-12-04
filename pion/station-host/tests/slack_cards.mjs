@@ -87,7 +87,7 @@ function webApi() {
     const ok = (o) => { res.writeHead(200, { "content-type": "application/json" }); res.end(JSON.stringify({ ok: true, ...o })); };
     if (method === "auth.test") return ok({ team_id: "T1", user_id: "UBOT", bot_id: "B1", team: "Team", user: "bot" });
     if (method === "apps.connections.open") return ok({ url: `ws://127.0.0.1:${port}/socket` });
-    if (method === "chat.postMessage") return ok({ ts: `200.00000${++n}`, channel: form.channel });
+    if (method === "chat.postMessage") return ok({ ts: `200.${String(++n).padStart(6, "0")}`, channel: form.channel });
     if (method === "users.info") return ok({ user: { id: form.user, real_name: "Lin Real", profile: { display_name: "Lin" } } });
     return ok({});
   });
@@ -228,4 +228,32 @@ test("a Slack card goes out as Block Kit and a press answers it, acknowledged, s
   await slack.until("the old press refused", () => ephemerals() > before);
   assert.equal(api.calls.filter((c) => c.method === "chat.postEphemeral").at(-1).form.text, "This question was already answered");
   assert.equal(db.prepare("SELECT count(*) AS n FROM entries WHERE thread=? AND author='U1' AND text='Yes'").get(bound.thread).n, 0);
+
+  // A card whose words are too long for one message (surface.ts `post`): the words before it go in parts, the card is
+  // its buttons' message, and its entry names that one, so a press, a withdrawal and its close all find it.
+  const long = "y".repeat(8001);
+  const postsBefore = api.calls.filter((c) => c.method === "chat.postMessage").length;
+  assert.ok(!(await tool({ text: long, card: options })).isError);
+  const posts = api.calls.filter((c) => c.method === "chat.postMessage").slice(postsBefore);
+  assert.equal(posts.length, 3, "two parts, then the card");
+  assert.ok(posts.slice(0, 2).every((p) => p.form.blocks === undefined) && posts[2].form.blocks !== undefined, "the buttons on the last");
+  const buttonsTs = "200.000007";
+  assert.equal(db.prepare("SELECT ts FROM entries WHERE thread=? AND text=?").get(bound.thread, long).ts, buttonsTs);
+  const longBlocks = JSON.parse(posts[2].form.blocks);
+  const longSend = longBlocks.at(-1).elements[1];
+  slack.send({ type: "interactive", envelope_id: "e-long", payload: {
+    type: "block_actions", team: { id: "T1" }, user: { id: "U1" }, channel: { id: "C1" },
+    container: { channel_id: "C1", message_ts: buttonsTs, thread_ts: "100.000001" },
+    message: { ts: buttonsTs, thread_ts: "100.000001", text: posts[2].form.text, blocks: longBlocks },
+    state: { values: { b1: { sf_pick: { selected_option: longBlocks.at(-1).elements[0].options[1] } } } },
+    actions: [{ action_id: "sf_answer", value: longSend.value, action_ts: "300.000010" }],
+  } });
+  await slack.until("the long card's answer said", () => db.prepare("SELECT 1 FROM entries WHERE thread=? AND author='U1' AND text='No'").get(bound.thread));
+  const longUpdate = await updated(buttonsTs);
+  assert.equal(JSON.parse(longUpdate.form.blocks).at(-1).elements[0].text, "✓ Lin answered: No");
+  // withdrawn by the ts its entry has: the buttons' message changed
+  assert.ok(!(await tool({ text: long, card: options })).isError);
+  assert.equal(db.prepare("SELECT ts FROM entries WHERE thread=? AND text=? ORDER BY n DESC").get(bound.thread, long).ts, "200.000010");
+  assert.ok(!(await tool({ withdraw: "200.000010" })).isError);
+  await closedSaying("200.000010", "Withdrawn");
 });

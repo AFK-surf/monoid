@@ -1,6 +1,8 @@
 import "base_codec"
 
 extern "C" fn hc_path_mkdir(path : Ptr, mode : Int) -> Int
+extern "C" fn hc_path_private_dir(path : Ptr) -> Int
+extern "C" fn hc_euid() -> Int64
 
 // Pure-Pion PK ZIP (Store Method 0 + IEEE CRC32) with symlink & protected-dir confinement.
 
@@ -31,12 +33,45 @@ fn push_bytes(out : Array[Byte], b : Bytes) -> Unit {
   for i in 0..<b.length() { out.push(b[i]) }
 }
 
+// What a zip may hold (zip.ts): no zip64, so a few files' bytes read in all (here, made in memory: 64 MiB), at most
+// 65,535 entries, folders no deeper than 64.
+let ZIP_MOST : Int64 = 67108864L
+let ZIP_ENTRIES : Int = 65535
+let ZIP_DEPTH : Int = 64
+
+struct ZipBudget {
+  mut read : Int64
+}
+
+fn zip_too_big() -> DriveErr { d_err(413, "too_large", "too big to send") }
+
+// Names in the order of their bytes, as zip.ts sorts them.
+fn zip_sorted(names : Array[String]) -> Array[String] {
+  let out : Array[String] = []
+  for n in names {
+    out.push(n)
+    let mut at = out.length() - 1
+    while at > 0 && out[at] < out[at - 1] {
+      let t = out[at - 1]
+      out[at - 1] = out[at]
+      out[at] = t
+      at = at - 1
+    }
+  }
+  out
+}
+
+// What of `full` goes in the zip under `prefix` (zip.ts `zipFolder`): each folder an entry of its own (`name/`, empty
+// ones kept), each file whole (its bytes as many as it says it has, else the zip is refused, never cut short), within
+// `ZIP_MOST`; a link refused, never followed out of its root.
 fn collect_zip_files_safe(
   full : String,
   prefix : String,
   root_real : String,
   prot : Array[String],
   acc : Array[(String, Bytes)],
+  budget : ZipBudget = ZipBudget::{ read: 0L },
+  depth : Int = 0,
 ) -> Result[Unit, DriveErr] {
   let lst = match stat_nofollow(full) {
     Ok(s) => s
@@ -55,40 +90,46 @@ fn collect_zip_files_safe(
   if !path_within(real, root_real) {
     return Err(d_err(403, "path_escape", "path escapes root while zipping"))
   }
+  if acc.length() >= ZIP_ENTRIES || depth > ZIP_DEPTH { return Err(zip_too_big()) }
   if lst.is_dir {
     let xs = match read_dir_names(full) {
       Some(entries) => entries
       None => return Err(d_err(500, "io_error", "cannot read directory while zipping"))
     }
-    for name in xs {
+    acc.push((prefix + "/", Bytes::new(0)))
+    for name in zip_sorted(xs) {
       if name.starts_with(".stillfail-up-") { continue }
-      let next_p = if prefix == "" { name } else { prefix + "/" + name }
-      collect_zip_files_safe(full + "/" + name, next_p, root_real, prot, acc)?
+      collect_zip_files_safe(full + "/" + name, prefix + "/" + name, root_real, prot, acc, budget=budget, depth=depth + 1)?
     }
   } else {
-    match read_file_bytes(full) {
-      Ok(b) => acc.push((prefix, b))
-      Err(_) => return Err(d_err(500, "io_error", "cannot read file while zipping"))
-    }
+    if budget.read + lst.size > ZIP_MOST { return Err(zip_too_big()) }
+    let (b, total, _) = match read_range_path(full, 0L, -1L) { Ok(r) => r; Err(_) => return Err(d_err(500, "io_error", "cannot read file while zipping")) }
+    // (one read gives all of a file within the zip's bounds: anything less is the file changing, never cut short)
+    if b.length().to_int64() != total || total != lst.size { return Err(d_err(409, "io_error", "a file changed while zipping: try again")) }
+    budget.read = budget.read + total
+    acc.push((prefix, b))
   }
   Ok(())
 }
 
+// A zip of `entries` stored as they are (method 0), names in UTF-8 (flag 0x0800), a folder's name ending in `/` with
+// the folder's attributes (zip.ts).
 fn build_zip_bytes(entries : Array[(String, Bytes)]) -> Bytes {
   let body : Array[Byte] = []
   let central : Array[Byte] = []
   for item in entries {
     let (name, data) = item
     let nb = name.to_bytes()
+    let folder = name.ends_with("/")
     let off = body.length().to_uint()
-    let crc = crc32_bytes(data)
+    let crc = if data.length() == 0 { 0U } else { crc32_bytes(data) }
     let sz = data.length().to_uint()
     push_u32_le(body, 0x04034B50U)
     push_u16_le(body, 20)
+    push_u16_le(body, 0x0800)
     push_u16_le(body, 0)
     push_u16_le(body, 0)
-    push_u16_le(body, 0)
-    push_u16_le(body, 0)
+    push_u16_le(body, 0x21)
     push_u32_le(body, crc)
     push_u32_le(body, sz)
     push_u32_le(body, sz)
@@ -97,12 +138,12 @@ fn build_zip_bytes(entries : Array[(String, Bytes)]) -> Bytes {
     push_bytes(body, nb)
     push_bytes(body, data)
     push_u32_le(central, 0x02014B50U)
+    push_u16_le(central, 0x031E)
     push_u16_le(central, 20)
-    push_u16_le(central, 20)
+    push_u16_le(central, 0x0800)
     push_u16_le(central, 0)
     push_u16_le(central, 0)
-    push_u16_le(central, 0)
-    push_u16_le(central, 0)
+    push_u16_le(central, 0x21)
     push_u32_le(central, crc)
     push_u32_le(central, sz)
     push_u32_le(central, sz)
@@ -111,7 +152,7 @@ fn build_zip_bytes(entries : Array[(String, Bytes)]) -> Bytes {
     push_u16_le(central, 0)
     push_u16_le(central, 0)
     push_u16_le(central, 0)
-    push_u32_le(central, 0U)
+    push_u32_le(central, if folder { 0x41ED0010U } else { 0x81A40000U })
     push_u32_le(central, off)
     push_bytes(central, nb)
   }
@@ -142,13 +183,17 @@ fn drive_op_zip_with_prot(data : String, prot : Array[String], viewer : DriveVie
   let (root_real, _, full) = resolve_drive_target_with_prot(data, prot, viewer, root, rel, anywhere, true)?
   match stat_follow(full) { Ok(st) if !st.is_dir => return Err(d_err(409, "not_a_directory", "that is a file")); _ => () }
   let name = drive_base_name(full) + ".zip"
-  let zips = tmp + "/stillfail-zips"
+  // (this user's own folder among the temporary files, which are everyone's)
+  let zips = tmp + "/stillfail-zips-" + hc_euid().to_string()
   zips_sweep(zips, now)
-  let dir = zips + "/" + random_hex_str(16)
   let files : Array[(String, Bytes)] = []
   collect_zip_files_safe(full, drive_base_name(full), root_real, prot, files)?
   let raw = build_zip_bytes(files)
-  if !hc_path_mkdirs_private(dir) || !write_atomic_bytes(dir + "/" + name, raw) {
+  if !zips_private(zips) { return Err(d_err(500, "io", "the temporary files' zips folder is not this station's own")) }
+  let dir = zips + "/" + random_hex_str(16)
+  if hc_path_mkdir(dir.as_cstr(), 448) != 0 { return Err(d_err(500, "io", "cannot make a folder for the zip")) }
+  // (what goes after this is in the folder made here alone)
+  if !write_atomic_bytes(dir + "/" + name, raw) {
     zips_drop(dir)
     return Err(d_err(500, "io", "cannot write zip"))
   }
@@ -166,26 +211,21 @@ fn zips_drop(dir : String) -> Unit {
   let _ = hc_path_rmdir(dir.as_cstr())
 }
 
-// The zips' folders made more than an hour ago, removed (drive.ts `sweep`).
+// The zips' folders made more than an hour ago, removed (drive.ts `sweep`): only in a folder of this user's alone.
 fn zips_sweep(zips : String, now : Int64) -> Unit {
-  // (only the zips' own folder, never one a link there points to: the temporary files are everyone's)
-  match stat_nofollow(zips) { Ok(st) if st.is_dir && !st.is_symlink => (); _ => return }
+  if hc_path_private_dir(zips.as_cstr()) != 1 { return }
   match read_dir_names(zips) {
-    Some(names) => { for n in names { match stat_nofollow(zips + "/" + n) { Ok(st) if st.is_dir && now - st.mtime_ms > ZIPS_KEPT_MS => zips_drop(zips + "/" + n); _ => () } } }
+    Some(names) => { for n in names { match stat_nofollow(zips + "/" + n) { Ok(st) if st.is_dir && !st.is_symlink && now - st.mtime_ms > ZIPS_KEPT_MS => zips_drop(zips + "/" + n); _ => () } } }
     None => ()
   }
 }
 
-// The zips' folder (a real folder, never a link: the temporary files are everyone's; made by another request at the
-// same time is as good), then one of its own.
-fn hc_path_mkdirs_private(dir : String) -> Bool {
-  let parent = drive_parent_dir(dir)
-  let real_dir = fn() -> Bool { match stat_nofollow(parent) { Ok(st) => st.is_dir && !st.is_symlink; Err(_) => false } }
-  if !real_dir() {
-    let _ = hc_path_mkdir(parent.as_cstr(), 448)
-    if !real_dir() { return false }
-  }
-  hc_path_mkdir(dir.as_cstr(), 448) == 0
+// The zips' folder, a folder of this user's alone (made now, or by another request at the same time); never one
+// anyone else made or a link put there.
+fn zips_private(zips : String) -> Bool {
+  if hc_path_private_dir(zips.as_cstr()) == 1 { return true }
+  let _ = hc_path_mkdir(zips.as_cstr(), 448)
+  hc_path_private_dir(zips.as_cstr()) == 1
 }
 
 pub fn drive_op_zip(w : World, data : String, viewer : DriveViewer, root : String, rel : String, anywhere : Bool) -> Result[base_codec::Json, DriveErr] {
@@ -214,8 +254,11 @@ pub fn drive_op_stage(w : World, data : String, viewer : DriveViewer, root : Str
     collect_zip_files_safe(full, base, root_real, protected_dirs(w, data), files)?
     build_zip_bytes(files)
   } else {
-    match read_file_bytes(full) {
-      Ok(b) => b
+    // (whole, as many bytes as it says it has: one larger than a read goes as too big, never cut short)
+    if st.size > ZIP_MOST { return Err(zip_too_big()) }
+    match read_range_path(full, 0L, -1L) {
+      Ok((b, total, _)) if b.length().to_int64() == total => b
+      Ok(_) => return Err(d_err(409, "io_error", "the file changed while staging: try again"))
       Err(_) => return Err(d_err(500, "io_error", "cannot read file to stage"))
     }
   }

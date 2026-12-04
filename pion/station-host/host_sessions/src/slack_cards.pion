@@ -333,15 +333,20 @@ fn slack_post_with_card(w : World, job : ConnectPostJob) -> Result[String, Strin
   let reply = job.reply_ts_opt.unwrap_or("")
   let card = match job.card_raw { Some(cr) => match base_codec::json_parse(cr) { Ok(v) if slack_asks(v) => Some(v); _ => None }; None => None }
   let question = match card { Some(c) => c; None => return host_connects::slack_post_message(w, job.data, job.connect_id, job.want_ws, job.home_ws, job.channel, reply, job.text) }
+  // (words too long for one message with its buttons go before it in parts, the last part asking: surface.ts `post`)
   let mut asking = job.text
-  let mut first : Option[String] = None
   if slack_points(job.text) > SLACK_QUESTION_CHARS {
-    first = Some(host_connects::slack_post_message(w, job.data, job.connect_id, job.want_ws, job.home_ws, job.channel, reply, job.text)?)
-    asking = ""
+    let parts : Array[String] = []
+    for p in station_connects::split_for_slack(job.text, 3500) { if p != "" { parts.push(p) } }
+    asking = if parts.length() > 0 { parts[parts.length() - 1] } else { "" }
+    for i in 0..<(parts.length() - 1) {
+      let _ = host_connects::slack_post_message(w, job.data, job.connect_id, job.want_ws, job.home_ws, job.channel, reply, parts[i])?
+    }
   }
   let blocks = slack_question_blocks(asking, question, host_upkeep::config_lang(w, job.data))
-  let ts = host_connects::slack_post_message(w, job.data, job.connect_id, job.want_ws, job.home_ws, job.channel, reply, if asking == "" { "…" } else { asking }, blocks=Some(base_codec::json_arr(blocks)))?
-  Ok(first.unwrap_or(ts))
+  // (the card's entry is its buttons' message, whatever went before it: a press, a reply, a withdrawal and its close
+  // all name that one, as surface.ts's `questions` maps a card's first part to it)
+  host_connects::slack_post_message(w, job.data, job.connect_id, job.want_ws, job.home_ws, job.channel, reply, if asking == "" { "…" } else { asking }, blocks=Some(base_codec::json_arr(blocks)))
 }
 
 // Whether the card posted as `asked` in a Slack thread still waits for its answer (store.ts `pendingCard`).
@@ -383,8 +388,8 @@ fn SlackCardsShown::look(self : SlackCardsShown, w : World, db : sql_db::Db, dat
   match db.all("SELECT e.rowid AS id, e.thread AS thread, e.n AS n FROM entries e JOIN threads t ON t.id=e.thread WHERE e.rowid>?1 AND e.kind='message' AND e.author_kind='agent' AND e.card IS NOT NULL AND t.surface LIKE 'slack:%' ORDER BY e.rowid LIMIT 500", [sql_db::int64_to_json(self.after)]) {
     Ok(rows) => {
       for r in rows { self.open.set(slack_int(r, "id"), (slack_int(r, "thread"), slack_int(r, "n"))) }
-      // (a page full: the next look goes on from its last; else from what the store holds now)
-      self.after = if rows.length() == 500 { slack_int(rows[499], "id") } else { match db.first("SELECT COALESCE(MAX(rowid), 0) AS m FROM entries", []) { Ok(Some(r)) => slack_int(r, "m"); _ => self.after } }
+      // (on from the last card looked at, never past one another connection put in meanwhile)
+      if rows.length() > 0 { self.after = slack_int(rows[rows.length() - 1], "id") }
     }
     Err(_) => return
   }
@@ -415,7 +420,10 @@ fn slack_card_ended(w : World, db : sql_db::Db, data : String, pool : WaitPool, 
       }
     }
   }
-  let _ = pool.submit(SlackPress(SlackPressJob::{ data: data, connect_id: text_column(row, "connect"), workspace: text_column(row, "ws"), home_ws: home_workspace(w, data).unwrap_or(""), channel: text_column(row, "channel"), user: by, thread: text_column(row, "thread_ts"), asked: ts, tell: "", payload: "", said: "", words: host_upkeep::config_lang(w, data), ended: why, card_type: sfield(card, "type"), text: text_column(row, "text") }))
+  // (what the card's own message says: the last part of words too long for it, as it was posted)
+  let said = text_column(row, "text")
+  let asking = if slack_points(said) <= SLACK_QUESTION_CHARS { said } else { let parts = station_connects::split_for_slack(said, 3500); if parts.length() > 0 { parts[parts.length() - 1] } else { "" } }
+  let _ = pool.submit(SlackPress(SlackPressJob::{ data: data, connect_id: text_column(row, "connect"), workspace: text_column(row, "ws"), home_ws: home_workspace(w, data).unwrap_or(""), channel: text_column(row, "channel"), user: by, thread: text_column(row, "thread_ts"), asked: ts, tell: "", payload: "", said: "", words: host_upkeep::config_lang(w, data), ended: why, card_type: sfield(card, "type"), text: asking }))
 }
 
 // `chat_post(withdraw=ts)` in a platform's thread (post.pion's in still.fail's): the agent's own card there closed.

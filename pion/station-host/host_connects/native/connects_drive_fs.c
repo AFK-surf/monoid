@@ -155,6 +155,16 @@ int hc_path_unlink(const char *path) {
   return (path && unlink(path) == 0) ? 0 : -errno;
 }
 
+// 1 when `path` (not followed) is a folder of this user's alone: no link, owned by the effective user, nothing for
+// group or others. The temporary files are everyone's.
+int hc_path_private_dir(const char *path) {
+  struct stat st;
+  if (!path || lstat(path, &st) != 0) return 0;
+  return S_ISDIR(st.st_mode) && st.st_uid == geteuid() && (st.st_mode & 077) == 0;
+}
+
+long long hc_euid(void) { return (long long)geteuid(); }
+
 int hc_path_mkdir(const char *path, int mode) {
   return (path && mkdir(path, (mode_t)mode) == 0) ? 0 : -errno;
 }
