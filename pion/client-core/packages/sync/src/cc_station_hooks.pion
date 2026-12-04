@@ -21,7 +21,8 @@ fn ClientCore::wire_station_hooks(
   events.set_auth_tracker(self.auth)
   // (opened again after a wake: of a workspace not in view, behind those of the one in view, `link.ts`)
   events.set_behind_in_view(fn(go : () -> Unit) -> Unit {
-    self.behind_in_view_k(Some(target_ws), views::OTHER_WORKSPACE_MOST_MS, go)
+    // (let go of instead, the stream is told all the same: on where it still runs, at its end where it stopped)
+    self.behind_in_view_k(Some(target_ws), views::OTHER_WORKSPACE_MOST_MS, go, on_cancel=go)
   })
   sync.set_auth_tracker(self.auth)
   events.set_hooks(

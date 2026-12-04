@@ -86,7 +86,12 @@ fn ClientCore::read_lock_said(self : ClientCore, ws : String, says : String) -> 
   at.set(ws, says)
   // (of a workspace not in view whose stations wait to be dialed behind the one in view: read once they are, not
   // dialing them itself first; their waits are bounded, `OTHER_WORKSPACE_MOST_MS`, so this one is: `readSaid`)
-  self.dialed_k(ws, fn() { self.read_lock_said_now(ws, says) })
+  // (let go of instead: what it would have read is not taken as read, so the same word read again is read)
+  self.dialed_k(ws, fn() { self.read_lock_said_now(ws, says) }, on_cancel=fn() {
+    if at.get(ws) == Some(says) {
+      at.remove(ws)
+    }
+  })
 }
 
 /// The read `read_lock_said` asked, as its stations are dialed (`readSaid`'s `enqueue`).

@@ -153,23 +153,12 @@ fn autodial_same_link(was : String, now : String) -> Bool {
   a.length() >= 2 && b.length() >= 2 && a[0] == b[0]
 }
 
-/// Whether `ws`'s stations wait behind the workspace in view (`sync.ts` `#later`): the device follows the others too
-/// (`prefs.otherWorkspaces` not `"off"`) and the one in view (`prefs.workspace`, else the core's) is another the account
-/// links.
+/// Whether `ws`'s stations wait behind the workspace in view (`sync.ts` `#later`), as the core says it
+/// (`ClientCore::workspace_later`: the device follows the others too, and the one in view, `client.focus`'s, else
+/// `prefs.workspace`'s, is another).
 fn autodial_later(sess : RuntimeSession, ws : String) -> Bool {
-  let prefs = match store::get_device_prefs(sess.db) {
-    sql::SqlResult::Ok(p) => p
-    sql::SqlResult::Err(_) => base_codec::json_obj([])
-  }
-  let other_on = match base_codec::json_get(prefs, "otherWorkspaces") {
-    Some(base_codec::Json::Str("off")) => false
-    _ => true
-  }
-  let in_view = match base_codec::json_get(prefs, "workspace") {
-    Some(base_codec::Json::Str(w)) => if w.length() > 0 { w } else { sess.core.workspace }
-    _ => sess.core.workspace
-  }
-  views::workspace_later(other_on, in_view, sess.core.linked_workspaces().contains(in_view), ws)
+  // (the core's one word on it, `client.focus` and the prefs alike: never another reading of the prefs here)
+  sess.core.workspace_later(ws)
 }
 
 /// Station `canon` dialed `OTHER_WORKSPACE_DELAY_MS` from now (`link.ts` `#waiting`), only where its wait is the latest

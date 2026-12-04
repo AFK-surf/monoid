@@ -119,8 +119,15 @@ fn in_view_drop_of(ws : Array[(Int, () -> Unit)], id : Int) -> Unit {
 /// `go` behind the workspace in view having its first round (`#behindInView`), `most` ms at most: past it, on as if it
 /// had (never waiting on it for good). `ws`: the one that waits, whose wait ends at once as it is switched to, and that
 /// waits for nothing where it is in view already; none, it waits whatever is in view (a dial's own wait, `reconcile`).
-/// Whichever way it ends, its other looks and its deadline are let go of at once.
-pub fn ClientCore::behind_in_view_k(self : ClientCore, ws : Option[String], most : Int, go : () -> Unit) -> Unit {
+/// Whichever way it ends, its other looks and its deadline are let go of at once. `on_cancel`: what its waiter is told
+/// where it is let go of instead (`in_view_waits_let_go`), so nothing waiting on it waits for good.
+pub fn ClientCore::behind_in_view_k(
+  self : ClientCore,
+  ws : Option[String],
+  most : Int,
+  go : () -> Unit,
+  on_cancel~ : () -> Unit = fn() {},
+) -> Unit {
   match ws {
     Some(w) => if !self.workspace_later(w) {
       go()
@@ -130,7 +137,7 @@ pub fn ClientCore::behind_in_view_k(self : ClientCore, ws : Option[String], most
   }
   self.in_view.next_id += 1
   let id = self.in_view.next_id
-  let wait = BehindWait::{ done: [false], deadline: None }
+  let wait = BehindWait::{ done: [false], deadline: None, on_cancel }
   self.in_view.behinds.set(id, wait)
   // (`timed`: ended by its own deadline, whose task is ending as it does and is not interrupted)
   let end = fn(timed : Bool) {
@@ -175,17 +182,19 @@ pub fn ClientCore::behind_in_view_k(self : ClientCore, ws : Option[String], most
   )
 }
 
-/// One wait behind the workspace in view (`behind_in_view_k`): whether it ended, and its deadline's task.
+/// One wait behind the workspace in view (`behind_in_view_k`): whether it ended, its deadline's task, and what its
+/// waiter is told where it is let go of.
 struct BehindWait {
   done : Array[Bool]
   mut deadline : Option[effect::Fiber[Unit]]
+  on_cancel : () -> Unit
 }
 
 /// What waits behind the workspace in view (`#dialedNow`, `#focusNow`, `#anyLinkChange`), each look by its wait's id.
 struct InViewWaits {
   link_waits : Array[(Int, () -> Unit)]
   focus_waits : Array[(Int, () -> Unit)]
-  dial_waits : Array[() -> Unit]
+  dial_waits : Array[(() -> Unit, () -> Unit)]
   behinds : Map[Int, BehindWait]
   mut next_id : Int
   mut dials_later : Option[(String) -> Bool]
@@ -232,26 +241,29 @@ pub fn ClientCore::dialed_changed(self : ClientCore) -> Unit {
   }
   let waits = self.in_view.dial_waits.copy()
   self.in_view.dial_waits.clear()
-  for go in waits {
-    go()
+  for w in waits {
+    (w.0)()
   }
 }
 
 /// `go` once no station of `ws` (of any, `""`) waits to be dialed behind the workspace in view (`link.ts` `dialed`):
 /// what would ask them in the background asks them as they are dialed, not dialing them first itself. Bounded by the
-/// waits themselves (`OTHER_WORKSPACE_MOST_MS`): each ends with its station dialed or let go.
-pub fn ClientCore::dialed_k(self : ClientCore, ws : String, go : () -> Unit) -> Unit {
+/// waits themselves (`OTHER_WORKSPACE_MOST_MS`): each ends with its station dialed or let go. `on_cancel`: what the
+/// waiter is told where the wait is let go of instead (`in_view_waits_let_go`), so it keeps nothing of it.
+pub fn ClientCore::dialed_k(self : ClientCore, ws : String, go : () -> Unit, on_cancel~ : () -> Unit = fn() {}) -> Unit {
   if !self.dials_later_in(ws) {
     go()
     return
   }
-  self.in_view.dial_waits.push(fn() { self.dialed_k(ws, go) })
+  self.in_view.dial_waits.push((fn() { self.dialed_k(ws, go, on_cancel~) }, on_cancel))
 }
 
 /// What waits behind the workspace in view let go of (the session stopping, the account going): none of it goes on;
 /// how the runtime says which stations wait to be dialed, and hears they are known, stays, a stop and start keeping it.
 pub fn ClientCore::in_view_waits_let_go(self : ClientCore) -> Unit {
-  // (each wait ended, its deadline's task interrupted: none of it goes on, nor holds this core)
+  // (each wait ended, its deadline's task interrupted: none of it goes on, nor holds this core; each waiter told it
+  // was let go of once all is cleared, never left waiting for good: fail-open)
+  let cancels : Array[() -> Unit] = []
   for id in self.in_view.behinds.keys() {
     match self.in_view.behinds.get(id) {
       Some(w) => {
@@ -261,12 +273,19 @@ pub fn ClientCore::in_view_waits_let_go(self : ClientCore) -> Unit {
           None => ()
         }
         w.deadline = None
+        cancels.push(w.on_cancel)
       }
       None => ()
     }
+  }
+  for w in self.in_view.dial_waits {
+    cancels.push(w.1)
   }
   self.in_view.behinds.clear()
   self.in_view.link_waits.clear()
   self.in_view.focus_waits.clear()
   self.in_view.dial_waits.clear()
+  for c in cancels {
+    c()
+  }
 }

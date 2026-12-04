@@ -172,3 +172,76 @@ test "b3b1 r3: a station giving whole what the moved chain held is made of stand
   let _ = rt.run_ready()
   r3b_must(core.lock_station_read_stands(addr), "kept: it stands")
 }
+
+// ── the fourth look: nothing left waiting on a wait let go of; a station of another root fails no read ──
+
+test "b3b1 r4: a stream waiting behind the workspace in view is told as its wait is let go of: on again where it runs, at its end where it stopped" {
+  let rt = effect::Runtime::new()
+  let core = ch_core_two(rt, ChStation::new())
+  // the workspace in view (Beta) still having its first round: its station being reached
+  let beta = CH_WS_B + "/st1"
+  core.attach_station_transport(beta, ChStation::new().transport())
+  core.history_focus(b3_json("{\"workspace\":\"" + CH_WS_B + "\"}"))
+  core.note_station_link(beta, ConnectionState::Connecting)
+  r3b_must(core.workspace_later(CH_WS) && !core.in_view_had_first(), "its workspace not in view, the one in view on its first round")
+  // the hook the core gives its own stream: let go of, its waiter told all the same
+  let went = [0]
+  match core.events.woke.behind_in_view {
+    Some(f) => f(fn() { went[0] = went[0] + 1 })
+    None => panic("the core's stream waits behind the workspace in view")
+  }
+  r3b_must(went[0] == 0, "waits")
+  core.in_view_waits_let_go()
+  r3b_must(went[0] == 1, "told as it is let go of, never left waiting")
+  // a stream that runs: on again at once; one stopped: at its end, nothing opened
+  let env = wk_env()
+  env.ev.set_behind_in_view(fn(go : () -> Unit) -> Unit { core.behind_in_view_k(Some(CH_WS), views::OTHER_WORKSPACE_MOST_MS, go, on_cancel=go) })
+  wk_end(env, 0, Some("events stream status 500"))
+  wk_wake(env, 1)
+  r3b_must(env.streams.length() == 1 && core.in_view.behinds.length() == 1, "woken: waiting behind the workspace in view")
+  core.in_view_waits_let_go()
+  let _ = env.rt.run_ready()
+  r3b_must(env.streams.length() == 2, "let go of: on again at once")
+  wk_end(env, 1, Some("events stream status 500"))
+  wk_wake(env, 2)
+  r3b_must(env.streams.length() == 2 && core.in_view.behinds.length() == 1, "waiting again")
+  env.ev.stop()
+  core.in_view_waits_let_go()
+  let _ = env.rt.run_ready()
+  env.rt.advance(views::OTHER_WORKSPACE_MOST_MS)
+  r3b_must(env.streams.length() == 2, "stopped: nothing opened")
+}
+
+test "b3b1 r4: a lock read waiting for a dial let go of is not taken as read: the same word read again is read" {
+  let w = rd_world("b3r4-said-again", "owner")
+  let waiting = [true]
+  w.core.set_dials_later(fn(ws : String) -> Bool { waiting[0] && (ws == LW_WS || ws == "") })
+  r3b_must(w.core.held_lock_of(LW_WS).is_some(), "a lock held")
+  // the view says the cloud's lock went further than the head held
+  let says = b3_hex("d")
+  w.core.read_lock_said(LW_WS, says)
+  let _ = w.rt.run_ready()
+  r3b_must(w.st1.count("GET /lock") == 0, "waits for its dial")
+  w.core.in_view_waits_let_go()
+  waiting[0] = false
+  w.core.read_lock_said(LW_WS, says)
+  let _ = w.rt.run_ready()
+  r3b_must(w.st1.count("GET /lock") >= 1, "read: " + w.st1.seen.join(" | "))
+}
+
+test "b3b1 r4: a station keeping a moved chain of another root fails no read of the root held, its own read not standing" {
+  let w = rd_world("b3r4-other-root", "owner")
+  let k = lw_keys()
+  let g2 = r7_other_root()
+  let mv2 = lw_entry(k.a1_sign, LW_WS, 1, Some(lw_hash(g2)), 2.0, "moved", form::Json::Obj([("root", lw_s(w.fx.root))]))
+  w.st1.routes.set("GET /lock?after=1", (200, base_codec::json_stringify(mv_lock_answer(w.fx.chain, "[\"told\",\"heads\",\"bodies\",\"logs\"]"))))
+  w.st1.routes.set("GET /lock/heads", (200, "{\"bodies\":[],\"lacking\":[],\"logs\":[]}"))
+  w.st2.routes.set("GET /lock?after=1", (200, base_codec::json_stringify(mv_lock_answer([g2, mv2], "[\"told\",\"heads\",\"bodies\",\"logs\"]"))))
+  w.st2.routes.set("GET /lock/heads", (200, "{\"bodies\":[],\"lacking\":[],\"logs\":[]}"))
+  let out = w.read([mv_st(), mv_st2()])
+  r3b_must(out.got && out.err.is_none(), "no failure: " + out.err.unwrap_or(""))
+  r3b_must(w.core.held_genesis_of(LW_WS) == Some(w.genesis()), "the root held kept")
+  r3b_must(w.core.lock_read_part(LW_WS).known, "known")
+  r3b_must(w.core.lock_station_read_stands(LW_WS + "/" + mv_st()), "the station of the root held stands")
+  r3b_must(!w.core.lock_station_read_stands(LW_WS + "/" + mv_st2()), "the station of another root does not")
+}

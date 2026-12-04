@@ -1373,3 +1373,15 @@ test "runtime b3b1 r3: switched to by client.focus within OTHER_WORKSPACE_DELAY_
   let _ = h.rt.run_ready()
   runtime_integration_must(sess.autodialed.keys().length() == 2, "dialed once each")
 }
+
+test "runtime b3b1 r4: looked at by client.focus before its view came, a workspace's stations are dialed at once as it comes" {
+  let h = Harness::new()
+  let sess = signed_in_session(h)
+  send(h, sess, "{\"id\":3,\"call\":\"prefs.set\",\"params\":{\"workspace\":\"" + IT_WS1 + "\"}}")
+  read_me(h, sess)
+  answer_me(h, [IT_WS1, IT_WS2])
+  answer_workspace(h, IT_WS1, [IT_ST1])
+  send(h, sess, "{\"id\":4,\"call\":\"client.focus\",\"params\":{\"workspace\":\"" + IT_WS2 + "\"}}")
+  answer_workspace(h, IT_WS2, [IT_ST2])
+  runtime_integration_must(linked(sess, IT_WS2, IT_ST2) && sess.autodial_waiting.keys().length() == 0, "the one looked at dialed at once")
+}
