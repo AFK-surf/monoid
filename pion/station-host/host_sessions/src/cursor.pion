@@ -74,7 +74,6 @@ fn run_cursor_bridge_turn(
   let initial_text = bridge_prompt_text(prompt)?
   let setup_json = spec.setup_json.unwrap_or("{}")
   let redact = bridge_redact_tokens(spec)
-  let max_nudges = bridge_max_nudges(w, input.data)
   let is_copilot = spec.runtime is station_drivers::RuntimeKind::Copilot
   let kind = spec.runtime
   let model_opt = optional(input.model)
@@ -89,7 +88,6 @@ fn run_cursor_bridge_turn(
     let deadline = clock_monotonic_us() + BRIDGE_HANDSHAKE_TIMEOUT_US
     let mut opened = false
     let mut seq = 0
-    let mut nudges = 0
     while !host_runtime::cancelled(stop) {
       if !opened && clock_monotonic_us() >= deadline {
         return Err(label + " did not open the session in time")
@@ -161,18 +159,8 @@ fn run_cursor_bridge_turn(
               Ok(parsed) => {
                 let said = session.line(parsed)
                 match bridge_emit_events(input, said.events, redact)? {
-                  Some(BridgeTurnOutcome::Completed) => {
-                    match bridge_nudge_if_undeclared(input, nudges, max_nudges)? {
-                      Some(nudge_text) => {
-                        nudges = nudges + 1
-                        seq = seq + 1
-                        let prompted_evs = session.prompted()
-                        let _ = bridge_emit_events(input, prompted_evs, redact)?
-                        write_line(w, child, station_drivers::encode_cursor_prompt(seq, nudge_text, model_opt))?
-                      }
-                      None => return Ok(())
-                    }
-                  }
+                  // (one that ends without a state is nudged by the sessions actor, in a turn of its own: nudge.pion)
+                  Some(BridgeTurnOutcome::Completed) => return Ok(())
                   Some(other) => return bridge_outcome_to_result(other, label, redact)
                   None => ()
                 }
