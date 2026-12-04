@@ -135,6 +135,7 @@ pub fn WholeApiRuntimePort::production(
   get_home_ws : () -> String,
   shared_transfers : station_screens::TransfersManager,
   offload : ReadOffload = ReadOffload::off(),
+  seen_names : Map[String, String] = Map::new(),
 ) -> WholeApiRuntimePort {
   WholeApiRuntimePort::{
     os_name: station_sys::os_name,
@@ -496,7 +497,7 @@ pub fn WholeApiRuntimePort::production(
       match st.get_thread(tid) { Ok(Some(row)) => Ok(Some(row.surface)), Ok(None) => Ok(None), Err(e) => Err(api_internal(e.message)) }
     },
     vault_plain: VaultPlainStorePort::production(whole_store),
-    readops: ReadOpsPort::production(whole_store, agents, get_home_ws, shared_transfers, offload=offload),
+    readops: ReadOpsPort::production(whole_store, agents, get_home_ws, shared_transfers, offload=offload, seen_names=seen_names),
     vault_decisions: VaultDecisionsPort::production(whole_store),
     accounts_store: AccountsStorePort::production(whole_store),
   }

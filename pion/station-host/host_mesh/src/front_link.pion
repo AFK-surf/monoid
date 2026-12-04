@@ -179,7 +179,12 @@ fn Plane::front_issue(self : Plane, serial : Int64, call : mesh_door::ShellEnvel
     // An endpoint gone with its link is not closed on the next one: `close` there would end the new link's client.
     "iroh.close" => if f.control<0L { self.deliver(serial,"",base_codec::json_obj([]),None) } else { self.front_ask(serial,"close",[]) }
     // (the relays kept, as the ways want them now: front_wire's `insertRelay`, `removeRelay`, `keep`)
-    "iroh.insertRelay" => self.front_ask(serial,"insertRelay",[("args",base_codec::json_obj([("url",base_codec::json_get(call.args,"url").unwrap_or(base_codec::json_null()))]))])
+    "iroh.insertRelay" => {
+      // (with the endpoint's relay token, where there is one: front_wire's `insertRelay` `{ url, token? }`)
+      let args=[("url",base_codec::json_get(call.args,"url").unwrap_or(base_codec::json_null()))]
+      match base_codec::json_get(call.args,"token") { Some(Str(t)) if t!="" => args.push(("token",base_codec::json_str(t))); _ => () }
+      self.front_ask(serial,"insertRelay",[("args",base_codec::json_obj(args))])
+    }
     "iroh.removeRelay" => self.front_ask(serial,"removeRelay",[("args",base_codec::json_obj([("url",base_codec::json_get(call.args,"url").unwrap_or(base_codec::json_null()))]))])
     "iroh.keep" => self.front_ask(serial,"keep",[("args",base_codec::json_obj([("urls",base_codec::json_get(call.args,"urls").unwrap_or(base_codec::json_arr([])))]))])
     "iroh.connect" => self.front_ask(serial,"connect",[("addr",base_codec::json_get(call.args,"addr").unwrap_or(base_codec::json_null())),("alpn",base_codec::json_str(hex_bytes(call.bytes.unwrap_or(Bytes::new(0))))),("additional",base_codec::json_get(call.args,"additional").unwrap_or(base_codec::json_arr([])))])

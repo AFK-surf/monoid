@@ -1,5 +1,5 @@
 // The chats as a board (看板), a way of showing Home's chats beside the list (列表): the workspace's chats in columns
-// by where each stands (待派发, 等你处理, 进行中, 待收口, 监控中), by the station it runs on, or by who is in it. What a
+// by where each stands (待派发, 等你处理, 进行中, 待收口, 监控中), by the station it runs on, by who is in it, or by project. What a
 // chat stands at is the core's (its row's state, tone, lead): the board only sorts by it, so a card goes to another
 // column only as its chat goes on. Whether a workspace shows its board and how it is grouped are this device's, kept in
 // the core's prefs (`boardViews`, `boardGroups`, `boardShowEmpty`) by workspace; the drafts of its 待派发 are the person's,
@@ -240,7 +240,7 @@ pub fn board_on_now(src : Source) -> Bool {
 
 ///|
 /// How workspace `ws`'s board is grouped: by where each chat stands (`state`), by its station (`station`), by who is in
-/// it (`person`).
+/// it (`person`), or by its project (`project`, while `workspace_projects_on` holds).
 pub fn board_group_of(src : Source, ws : String) -> String {
   board_rev.get() |> ignore
   let g = match board_groups_here.get(ws) {
@@ -253,6 +253,8 @@ pub fn board_group_of(src : Source, ws : String) -> String {
   }
   if g == "station" || g == "person" {
     g
+  } else if g == "project" && workspace_projects_on(src, ws) {
+    "project"
   } else {
     "state"
   }
@@ -657,6 +659,29 @@ pub fn board_filter_of(src : Source, ws : String) -> String {
 /// leader's, said under it (its card's `subchats`).
 pub fn board_card_own(i : ChatItem) -> Bool {
   !i.opener_led
+}
+
+///|
+/// Ordered project names for workspace `ws`'s board when grouped by project, read from the core's
+/// `chats` (`groupBy: "project"`) view so column order matches the chat list's `host.collate` order
+/// without perturbing `board_items`'s global pinned-first / newest-active ordering.
+pub fn board_project_order(src : Source, ws : String) -> Array[String] {
+  let out : Array[String] = []
+  guard workspace_projects_on(src, ws) else { return out }
+  let q : ListQuery = { ..board_list_query(src, ws), group_by: "project" }
+  match chats_of_query(src, ws, q).0 {
+    Some(v) if v.grouped =>
+      for d in v.days {
+        if d.group_kind == "project" {
+          match d.group_project {
+            Some(p) if p != "" && !out.contains(p) => out.push(p)
+            _ => ()
+          }
+        }
+      }
+    _ => ()
+  }
+  out
 }
 
 ///|

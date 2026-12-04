@@ -210,7 +210,7 @@ const newerOf = (a: Record<string, MarkRecord>, b: Record<string, MarkRecord>) =
 /// Brings one peer and this station level in `ws`: each station's newer record kept by both.
 /// Returns the word of the snapshot brought level so a newer local change arriving while
 /// `stationMarks.put` is in flight is not marked already synced.
-async function level(marks: StationMarks, call: PeerCall, peer: string, ws: string, home: boolean): Promise<string> {
+export async function levelMarks(marks: StationMarks, call: PeerCall, peer: string, ws: string, home: boolean): Promise<string> {
   const got: any = await call(peer, home ? null : ws, { method: "stationMarks.get" });
   const theirs: Record<string, MarkRecord> = {};
   for (const [id, raw] of Object.entries(got?.marks ?? {})) {
@@ -248,7 +248,7 @@ export function followMarks(marks: StationMarks, call: PeerCall, after: (ms: num
     const retry = retries.get(key);
     if (levelAt.get(key) === at || going.has(key) || (retry !== undefined && !retry.due)) return;
     going.add(key);
-    level(marks, call, peer, ws, home).then(
+    levelMarks(marks, call, peer, ws, home).then(
       (synced) => {
         levelAt.set(key, synced);
         retries.delete(key);

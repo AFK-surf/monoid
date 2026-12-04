@@ -213,20 +213,45 @@ fn upsert_chat_shared_in_burst(
       if digest.length() > 0 {
         let quoted_only = if j_bool(payload, "quotedOnly") { 1 } else { j_int(payload, "quoted_only") }
         let local_admin = if j_bool(payload, "localAdmin") { 1 } else { j_int(payload, "local_admin") }
-        match b.run(
-          "INSERT OR REPLACE INTO shared_sidecar (station, id, digest, said, named, quoted_only, local_admin) VALUES (?, ?, ?, ?, ?, ?, ?)",
-          params=[
-            base_codec::json_str(station),
-            base_codec::json_str(cid),
-            base_codec::json_str(digest),
-            opt_json_str_col(payload, "said"),
-            opt_json_str_col(payload, "named"),
-            base_codec::json_int(quoted_only),
-            base_codec::json_int(local_admin),
-          ],
+        let said_col = opt_json_str_col(payload, "said")
+        let named_col = opt_json_str_col(payload, "named")
+        let mut sidecar_same = false
+        match b.all(
+          "SELECT digest, said, named, quoted_only, local_admin FROM shared_sidecar WHERE station = ? AND id = ?",
+          params=[base_codec::json_str(station), base_codec::json_str(cid)],
         ) {
           sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-          sql::SqlResult::Ok(_) => ()
+          sql::SqlResult::Ok(srows) => {
+            if srows.length() > 0 {
+              let sr = srows[0]
+              let prev_said = match sql::col_opt_text(sr, 1) { Some(s) => base_codec::json_str(s); None => base_codec::json_null() }
+              let prev_named = match sql::col_opt_text(sr, 2) { Some(s) => base_codec::json_str(s); None => base_codec::json_null() }
+              if sql::col_text(sr, 0) == digest &&
+              base_codec::json_stringify(prev_said) == base_codec::json_stringify(said_col) &&
+              base_codec::json_stringify(prev_named) == base_codec::json_stringify(named_col) &&
+              sql::col_int(sr, 3) == quoted_only &&
+              sql::col_int(sr, 4) == local_admin {
+                sidecar_same = true
+              }
+            }
+          }
+        }
+        if !sidecar_same {
+          match b.run(
+            "INSERT OR REPLACE INTO shared_sidecar (station, id, digest, said, named, quoted_only, local_admin) VALUES (?, ?, ?, ?, ?, ?, ?)",
+            params=[
+              base_codec::json_str(station),
+              base_codec::json_str(cid),
+              base_codec::json_str(digest),
+              said_col,
+              named_col,
+              base_codec::json_int(quoted_only),
+              base_codec::json_int(local_admin),
+            ],
+          ) {
+            sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+            sql::SqlResult::Ok(_) => ()
+          }
         }
       }
     }
@@ -337,10 +362,11 @@ pub struct RowTold {
   mut after : Option[base_codec::Json]
 }
 
-/// A row as `upsert_chat_change_in_burst` wrote it: its id, whether archived, and the row before and after.
+/// A row as `upsert_chat_change_in_burst` wrote it: its id, whether archived, whether it changed, and the row before and after.
 struct ChatPut {
   id : String
   archived : Bool
+  changed : Bool
   before : Option[base_codec::Json]
   after : base_codec::Json
 }
@@ -555,6 +581,30 @@ fn upsert_chat_change_in_burst(b : sql::Burst, station : String, payload : base_
   }
   // Strictly strip `"unread"` from `chat.json` (1:1 with `client/core-ts/src/db/chats.ts:128-129`).
   let raw = base_codec::json_stringify(j_without_keys(merged, ["unread"]))
+  let before = match existing {
+    Some(r) => chat_row_held(sql::col_text(r, 8), sql::col_opt_int64(r, 1))
+    None => None
+  }
+  let after = match unread {
+    Some(u) => j_set_field(merged, "unread", base_codec::json_bool(u == 1L))
+    None => j_without_keys(merged, ["unread"])
+  }
+  let same_row = match existing {
+    Some(r) =>
+    sql::col_text(r, 8) == raw &&
+    sql::col_double(r, 0) == ord &&
+    sql::col_opt_int64(r, 1) == unread &&
+    sql::col_int(r, 2) == mine &&
+    sql::col_opt_int64(r, 3) == pinned_at &&
+    sql::col_int(r, 4) == running &&
+    sql::col_opt_text(r, 5) == tone &&
+    sql::col_int(r, 6) == asks &&
+    sql::col_int(r, 7) == desk
+    None => false
+  }
+  if same_row {
+    return sql::SqlResult::Ok(ChatPut::{ id: cid, archived: archived != 0, changed: false, before, after })
+  }
   match b.run(sql_chat_upsert(), params=[
     base_codec::json_str(station),
     base_codec::json_str(cid),
@@ -575,16 +625,7 @@ fn upsert_chat_change_in_burst(b : sql::Burst, station : String, payload : base_
   ]) {
     sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
     sql::SqlResult::Ok(_) => {
-      let before = match existing {
-        Some(r) => chat_row_held(sql::col_text(r, 8), sql::col_opt_int64(r, 1))
-        None => None
-      }
-      // (as the database holds it now, `before`'s way: its `unread` the column's, as written or kept)
-      let after = match unread {
-        Some(u) => j_set_field(merged, "unread", base_codec::json_bool(u == 1L))
-        None => j_without_keys(merged, ["unread"])
-      }
-      sql::SqlResult::Ok(ChatPut::{ id: cid, archived: archived != 0, before, after })
+      sql::SqlResult::Ok(ChatPut::{ id: cid, archived: archived != 0, changed: true, before, after })
     }
   }
 }

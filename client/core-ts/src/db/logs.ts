@@ -462,15 +462,24 @@ export class LogsStore {
         }
         const held = new Map<number, SqlValue>();
         for (const r of this.#env.sql.all(`SELECT ${col}, json FROM ${table} WHERE station = ? AND ${key} = ? AND ${col} BETWEEN ? AND ?`, [station, k, lo, hi])) held.set(r[0] as number, r[1]);
+        const toWrite: [number, string][] = [];
         for (const [n, value] of items) {
           const json = JSON.stringify(value);
           const was = held.get(n);
           if (was === json || (keep && was !== undefined)) continue;
-          this.#env.sql.run(`INSERT OR REPLACE INTO ${table} (station, ${key}, ${col}, json) VALUES (?, ?, ?, ?)`, [station, k, n, json]);
+          toWrite.push([n, json]);
           this.#logCache.delete(K(table, station, id, n));
           if (was === undefined) added.push(n);
           written.push([n, value]);
           changed = true;
+        }
+        // Batch multi-row INSERTs (200 rows * 4 params = 800 <= 999 SQLite parameter cap).
+        for (let i = 0; i < toWrite.length; i += 200) {
+          const chunk = toWrite.slice(i, i + 200);
+          const placeholders = chunk.map(() => "(?, ?, ?, ?)").join(", ");
+          const params: SqlValue[] = [];
+          for (const [n, json] of chunk) params.push(station, k, n, json);
+          this.#env.sql.run(`INSERT OR REPLACE INTO ${table} (station, ${key}, ${col}, json) VALUES ${placeholders}`, params);
         }
       }
       if (cutAfter !== null) {

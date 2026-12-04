@@ -1693,8 +1693,8 @@ export interface Overview {
 	builtAt?: number;
 }
 
-/** How a workspace's board columns are grouped: by where each chat stands, by its station, or by who is in it. */
-export type BoardGroup = "state" | "station" | "person";
+/** How a workspace's board columns are grouped: by where each chat stands, by its station, by who is in it, or by project. */
+export type BoardGroup = "state" | "station" | "person" | "project";
 
 /**
  * A queued task's file, named by its composer id; its bytes are the device's draft store's where it was added,

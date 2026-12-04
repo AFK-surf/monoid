@@ -1366,12 +1366,14 @@ pub fn WholeApi::new(
     }
   })
   let read_offload = ReadOffload::off()
+  let shared_seen_names : Map[String, String] = Map::new()
   let runtime_port = WholeApiRuntimePort::production(
     whole_store,
     agents,
     fn() -> String { auth_policy.home_workspace },
     shared_transfers,
     offload=read_offload,
+    seen_names=shared_seen_names,
   )
   let effective_fs = match drive_fs {
     Some(f) => f
@@ -1411,7 +1413,8 @@ pub fn WholeApi::new(
     Some(seen_store),
     Some(in_vault_fn),
   )
-  events.shared_read = Some(shared_event_reader(whole_store, agents))
+  events.seen_names = shared_seen_names
+  events.shared_read = Some(shared_event_reader(whole_store, agents, events.seen_names))
   let get_home_ws = fn() -> String { auth_policy.home_workspace }
   let station_id_str = auth_policy.station_id
   let request_now_cell : Array[Int64] = [0L]

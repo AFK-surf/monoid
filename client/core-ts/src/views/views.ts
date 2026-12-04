@@ -1182,7 +1182,7 @@ export type ViewsEnv = {
   /// (`key`: the session it is of; null where none is known); null where neither has it. The words of a message sent as
   /// a file (agy-file-input.ts).
   agyRead?: (station: string, key: string | null, name: string) => Effect.Effect<Uint8Array | null, CoreError>;
-  /// An agent's history page shown: its transcript to be brought whole (station/topics.ts `historyShown`).
+  /// An agent's history page shown: brings its transcript's latest page (station/topics.ts `historyShown`).
   historyShown?: (station: string, key: string) => void;
   /// A page let go of its agents' histories (`idle`): its station's stream follows their live events no more.
   historiesLetGo?: (station: string) => void;
@@ -1536,7 +1536,7 @@ export class Views implements Owner {
     this.#core.store.invalidate(view);
   }
 
-  /// An agent's history page shown: its transcript brought whole, though its `live` topic was watched already (by its
+  /// An agent's history page shown: brings its latest page even if its `live` topic was watched already (by its
   /// card, by a chat) and is not started again for it.
   #historyShown(view: Topic): void {
     if (view.topic === "history" && typeof view.station === "string" && typeof view.key === "string") this.#core.historyShown?.(view.station, view.key);

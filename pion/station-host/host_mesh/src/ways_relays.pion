@@ -118,6 +118,8 @@ fn Plane::bind_anew(self : Plane, secs : Int64) -> Unit {
   self.ways_sync.relay_calls.clear()
   self.ways_sync.relay_failed = false
   self.ways_sync.relay_retry = 0L
+  self.ways_sync.relay.binding = self.ways_sync.relay.token
+  self.ways_sync.relay.giving = ""
 }
 
 fn Plane::relay_call(self : Plane, op : String, ep : base_codec::Json, url : String, urls : Array[String]) -> Unit {
@@ -128,6 +130,9 @@ fn Plane::relay_call(self : Plane, op : String, ep : base_codec::Json, url : Str
     fields.push(("urls", base_codec::json_arr(arr)))
   } else {
     fields.push(("url", base_codec::json_str(url)))
+    // (each relay put in carries the endpoint's relay token: relays.ts `keepRelays`)
+    let token = self.ways_sync.relay.token
+    if op == "iroh.insertRelay" && token != "" { fields.push(("token", base_codec::json_str(token))) }
   }
   let serial = self.issue(mesh_door::ShellEnvelope::{ op: op, args: base_codec::json_obj(fields), bytes: None })
   self.ways_sync.relay_calls.set(serial, (op, if op == "iroh.keep" { urls.join("\n") } else { url }))
@@ -137,14 +142,23 @@ fn Plane::relay_call(self : Plane, op : String, ep : base_codec::Json, url : Str
 /// or gone taken out, and the whole set kept. What the endpoint took is kept as it answers (`relay_completed`: the
 /// relays bound by each insert and removal, those kept by the keep, apart, as the front answers them in any order), so
 /// a call that failed is made again alone, and a change while the endpoint binds or answers is made once it is done.
+/// A relay token the endpoint does not hold yet (one come since it was bound, or a front kept across a handover, which
+/// may hold its relays without it) is given every relay it keeps, and the keepers asked for only once that is done:
+/// they hand on the token the endpoint holds as they start (the full station's `give_relay_token`).
 fn Plane::sync_bound_relays(self : Plane, secs : Int64) -> Unit {
   if self.net.endpoint < 0L || self.ways_sync.relay_calls.length() > 0 { return }
   let next = self.bind_relays(secs)
   let was = self.ways_sync.bound
-  if next.length() == 0 || (same_relays(was, next) && same_relays(self.ways_sync.kept, next)) { return }
+  let relay = self.ways_sync.relay
+  let give = station_cloud::relay_token_owed(relay.given, relay.token)
+  if next.length() == 0 || (!give && same_relays(was, next) && same_relays(self.ways_sync.kept, next)) { return }
   let ep = base_codec::json_int64(self.net.endpoint)
-  for u in next { if !among(was, u) { self.relay_call("iroh.insertRelay", ep, u, []) } }
+  for u in next { if give || !among(was, u) { self.relay_call("iroh.insertRelay", ep, u, []) } }
   for u in was { if !among(next, u) { self.relay_call("iroh.removeRelay", ep, u, []) } }
+  if give {
+    relay.giving = relay.token
+    return
+  }
   if !same_relays(self.ways_sync.kept, next) { self.relay_call("iroh.keep", ep, "", next) }
 }
 
@@ -165,11 +179,18 @@ fn Plane::relay_completed(self : Plane, d : host_shim::ShellDone, now : Int64) -
     self.ways_sync.kept = url.split("\n")
   }
   if self.ways_sync.relay_calls.length() > 0 { return true }
+  let relay = self.ways_sync.relay
   if self.ways_sync.relay_failed {
     self.ways_sync.relay_failed = false
+    // (a token not taken by every relay is given again with them)
+    relay.giving = ""
     // timer: a relay call that failed made again after a while (the endpoint's own failure, retried with a pause)
     self.ways_sync.relay_retry = now + RELAY_RETRY_MS
   } else {
+    if relay.giving != "" {
+      relay.given = relay.giving
+      relay.giving = ""
+    }
     self.sync_bound_relays(host_shim::wall_ms() / 1000L)
   }
   true

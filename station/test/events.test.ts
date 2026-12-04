@@ -299,6 +299,55 @@ test("a shared stream coming back after station handover is told a chat created 
   await back.close();
 });
 
+test("station handover preserves viewer display names so shared chats do not replay", async () => {
+  const time = testClock();
+  const dir = mkdtempSync(join(tmpdir(), "events-handover-names-"));
+  const file = join(dir, "events.json");
+  const make = (handover: EventsDeps["handover"], initialNames?: Map<string, string>) => {
+    let listener: (c: StoreChange) => void = () => {};
+    const names = initialNames ?? new Map<string, string>();
+    const readers: any = {
+      names,
+      read: async (op: string, args: any) => {
+        if (op === "summary") return JSON.stringify({ key: args.key });
+        if (op === "sharedOf") {
+          const all = [{ id: "1", title: "one", ws: "w", author: names.get("a@x") ?? "a@x" }];
+          return JSON.stringify({ rows: all, scope: args.sessions === null ? null : [...args.sessions, "1"] });
+        }
+        throw new Error(op);
+      },
+    };
+    const events = new Events({
+      readers,
+      said: () => [],
+      subscribe: (l) => ((listener = l), () => {}),
+      host: async () => ({ cpu: 1 }),
+      jobLog: () => null,
+      logNow: async () => null,
+      sessionExists: () => true,
+      clock: time.clock,
+      handover,
+    });
+    events.follow({ overview: async () => ({ running: 0 }) });
+    return { events, readers, change: (c: StoreChange) => listener(c) };
+  };
+  const before = make({ file, previous: { pid: null, gone: Promise.resolve() } }, new Map([["a@x", "Alice"]]));
+  const stream = await opened(before.events);
+  before.change({ type: "session", key: "1" });
+  await settle();
+  const heard = stream.got.findLast((e) => e.id)!.id!;
+  await before.events.handOver();
+  await stream.close();
+  const after = make({ file, previous: previous() });
+  await settle();
+  assert.equal(after.readers.names.get("a@x"), "Alice");
+  const back = await opened(after.events, heard);
+  await settle();
+  assert.equal(back.resumed, true);
+  assert.deepEqual(back.got.filter((e) => e.event === "chat-shared"), []);
+  await back.close();
+});
+
 test("changes are told as events, read only to its viewer, shared chat list once for everyone", async () => {
   const { events, rows, change, reads } = setup(testClock().clock);
   const a = reader((await events.open(viewer("a@x"), "zh", false, [], [])).body as AsyncIterable<Buffer>);

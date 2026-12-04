@@ -1644,7 +1644,7 @@ let en : Map[String, String] = {
   "web-pages.devices.whose": "Owner",
   "web-pages.drive.pinnedFolders": "Available folders",
   "web-pages.drive.viewAll": "View all files",
-  "web-pages.experimental.board.description": "View chats in columns by status, station, or person and manage pending tasks; turning it off returns to the chat list",
+  "web-pages.experimental.board.description": "View chats in columns by status, station, person, or project and manage pending tasks; turning it off returns to the chat list",
   "web-pages.experimental.board.title": "Board view for chats",
   "web-pages.experimental.cmdQuote.description": "Hold ⌘ (Ctrl on Windows/Linux) and hover over message text to highlight and underline a sentence, then click to quote it into the composer",
   "web-pages.experimental.cmdQuote.title": "Hold ⌘/Ctrl to highlight & quote text",

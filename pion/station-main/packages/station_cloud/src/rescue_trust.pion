@@ -1104,3 +1104,50 @@ pub fn rescue_relay_token(key : StationKey, rescue_id : String, token : String) 
     Err(e) => Err(e)
   }
 }
+
+/// How often the station looks whether this machine's rescue said a new id (`<data>/rescue/node_id`), 1:1 with Node
+/// `RESCUE_ID_LOOK_MS`: one installed or given a new key after the last token came is handed it then.
+pub let RESCUE_ID_LOOK_MS : Int64 = 60000L
+
+/// What handing the relay token on to the rescue came to: written for its id, nothing to write, or a write that failed
+/// (the rescue then handed nothing known: the next look hands it again).
+pub enum RescueHanded {
+  Handed(String)
+  Unchanged
+  Failed
+}
+
+/// The rescue's id the token stands handed to after `self`, `before` it: the id written for, the same where nothing
+/// was written, none where a write failed.
+pub fn RescueHanded::handed_to(self : RescueHanded, before : String) -> String {
+  match self {
+    RescueHanded::Handed(id) => id
+    RescueHanded::Unchanged => before
+    RescueHanded::Failed => ""
+  }
+}
+
+/// Testable core of `rescue_hand_relay_token`.
+pub fn rescue_hand_relay_token_with(
+  read_id : () -> Option[String],
+  write : (String) -> Bool,
+  key : StationKey,
+  token : String,
+  handed_to : String,
+  always : Bool,
+) -> RescueHanded {
+  if token.length() == 0 {
+    return RescueHanded::Unchanged
+  }
+  let rescue_id = match read_id() {
+    Some(id) => id
+    None => return RescueHanded::Unchanged
+  }
+  if !always && rescue_id == handed_to {
+    return RescueHanded::Unchanged
+  }
+  match rescue_relay_token(key, rescue_id, token) {
+    Ok(handed) => if write(handed) { RescueHanded::Handed(rescue_id) } else { RescueHanded::Failed }
+    Err(_) => RescueHanded::Failed
+  }
+}

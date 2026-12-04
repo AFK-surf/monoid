@@ -941,6 +941,7 @@ let zh : Map[String, String] = {
   "web-main.board.archived_read": "已归档 {n} 个已读的对话",
   "web-main.board.board": "看板",
   "web-main.board.by_person": "按成员",
+  "web-main.board.by_project": "按项目",
   "web-main.board.by_state": "按状态",
   "web-main.board.by_station": "按机器",
   "web-main.board.cancel": "取消",

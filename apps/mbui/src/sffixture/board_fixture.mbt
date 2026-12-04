@@ -50,6 +50,12 @@ pub fn board_prefs_seed(mode : String) -> Unit {
   if mode != "board-off" {
     board_prefs["boardViews"]["ws1"] = Json::string("board")
   }
+  if mode == "board-projects" || mode == "board-projects-grouped" {
+    fx_projects_on.val = true
+  }
+  if mode == "board-projects-grouped" {
+    board_prefs["boardGroups"]["ws1"] = Json::string("project")
+  }
   board_prefs["boardDrafts"]["ws1"] = [
     { "id": "new:board-seed-1", "title": "给导出加上按月份筛选", "station": "ws1/st1", "stationName": "Willow" },
     {
