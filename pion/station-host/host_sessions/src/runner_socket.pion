@@ -17,8 +17,19 @@ struct RunnerSocket {
   reactor : host_runtime::Reactor[Int]
   parts : pieces::Pieces
   queue : Array[AgentOutput]
-  mut out : Int64
+  // Where its stdout stood as it was first handed on (-1: none yet), and how much of it was taken in since, whole lines
+  // alone: what is acknowledged, so a process taking the runner up after this one reads on from a line's start and
+  // nothing handed on and not taken in yet is lost (runner.ts `data`, which acknowledges a line once it is done).
+  mut out_from : Int64
+  mut taken : Int64
   mut err : Int64
+}
+
+// `n` more bytes of its stdout, whole lines, taken in: acknowledged (with what of stderr came).
+fn RunnerSocket::consumed(self : RunnerSocket, n : Int64) -> Unit {
+  if n <= 0L || self.out_from < 0L { return }
+  self.taken = self.taken + n
+  let _ = self.send(RunnerAck::{op:"ack",out:self.out_from+self.taken,err:self.err}.to_json()+"\n")
 }
 
 fn RunnerSocket::send(self : RunnerSocket, line : String) -> Result[Unit,String] {
@@ -74,7 +85,7 @@ fn runner_link(w : World, socket : String, pid : Int, stop : host_runtime::Cance
   if fd < 0 { return Err("cannot connect to agent runner") }
   let opened : Result[host_runtime::Reactor[Int],String] = host_runtime::Reactor::open(w,stop)
   let reactor = match opened { Ok(r) => r; Err(e) => { tcp_close(w,fd); return Err(e) } }
-  let link = RunnerSocket::{pid:pid,exit_handle:host_runner_exit_handle(fd),fd:fd,reactor:reactor,parts:pieces::Pieces::new(),queue:[],out:0L,err:0L}
+  let link = RunnerSocket::{pid:pid,exit_handle:host_runner_exit_handle(fd),fd:fd,reactor:reactor,parts:pieces::Pieces::new(),queue:[],out_from:-1L,taken:0L,err:0L}
   if !reactor.add(w,fd,1,net::EV_READ) || link.send(RunnerCommand::{op:"attach",signal:None,group:None}.to_json()+"\n").is_err() { let _ = link.close(w); return Err("cannot attach to agent runner") }
   Ok(link)
 }
@@ -86,13 +97,12 @@ fn RunnerSocket::frame(self : RunnerSocket, raw : Bytes) -> Result[Unit,String] 
   let bytes = match base_codec::base64_decode_strict(frame.data.unwrap_or("")) { Some(b) => b; None => return Err("invalid runner output") }
   let at = frame.at.unwrap_or(-1L)
   if at<0L { return Err("invalid runner offset") }
-  let end = at+bytes.length().to_int64()
   match frame.stream {
-    Some("out") => { self.out=end; self.queue.push(Out(bytes)) }
-    Some("err") => { self.err=end; self.queue.push(ErrorStream(bytes)) }
+    Some("out") => { if self.out_from < 0L { self.out_from = at }; self.queue.push(Out(bytes)) }
+    Some("err") => { self.err = at+bytes.length().to_int64(); self.queue.push(ErrorStream(bytes)) }
     _ => return Err("unknown runner stream")
   }
-  self.send(RunnerAck::{op:"ack",out:self.out,err:self.err}.to_json()+"\n")
+  Ok(())
 }
 
 fn RunnerSocket::read(self : RunnerSocket, w : World) -> Result[AgentOutput,String] {

@@ -106,15 +106,20 @@ fn direct_claude(w : World, child : proc::Child, prompt : String, input : Runner
     }
   }
   let credential = ActiveCredential::{token:env.get("CLAUDE_CODE_OAUTH_TOKEN")}
-  stream_turn(w,prompt,input,credential,fn(line : String) -> Result[Unit,String] { write_line(w,child,line) },read)
+  stream_turn(w,prompt,input,credential,fn(line : String) -> Result[Unit,String] { write_line(w,child,line) },read,pieces::Pieces::new(),fn(_ : Int64) -> Unit { () })
 }
 
 struct ActiveCredential { mut token : Option[String] }
 
-fn stream_turn(w : World, prompt : String, input : RunnerInput, credential : ActiveCredential, write : (String) -> Result[Unit,String], read : () -> Result[AgentOutput,String]) -> Result[Unit,String] {
-  write(prompt)?
-  if !input.report(Request::Written(input.key,input.turn)) { return Err("station stopped") }
-  let parts = pieces::Pieces::new()
+// A turn's output read to its result. `prompt` "" for a turn already under way on a runner taken up (adopt_turn.pion):
+// nothing written, its output read on from where the process before acknowledged it. `consumed` is told how many bytes
+// of stdout were taken in, whole lines alone, as each chunk of them is done; `parts` holds what came of a line not
+// whole yet, kept from turn to turn on one process (a line after a turn's result, which none writes, goes with it).
+fn stream_turn(w : World, prompt : String, input : RunnerInput, credential : ActiveCredential, write : (String) -> Result[Unit,String], read : () -> Result[AgentOutput,String], parts : pieces::Pieces, consumed : (Int64) -> Unit) -> Result[Unit,String] {
+  if prompt != "" {
+    write(prompt)?
+    if !input.report(Request::Written(input.key,input.turn)) { return Err("station stopped") }
+  }
   let live = parse_claude::Live::new()
   let mut refused = false
   let mut limited = false
@@ -123,7 +128,11 @@ fn stream_turn(w : World, prompt : String, input : RunnerInput, credential : Act
     match read()? {
       ErrorStream(bytes) => { if bytes.to_string().contains("rate_limit_error") { limited = true } }
       Out(bytes) => {
-        for line in parts.lines(bytes) {
+        let before = parts.size.to_int64()
+        let lines = parts.lines(bytes)
+        // (the bytes of the lines made whole now: what was kept of the first, this chunk, less what is kept of the last)
+        let taken = before + bytes.length().to_int64() - parts.size.to_int64()
+        for line in lines {
           if line.length() > 1048576 { return Err("oversized agent frame") }
           let raw = line.to_string()
           let frame = match base_codec::json_parse(raw) { Ok(f) => f; _ => continue }
@@ -176,6 +185,7 @@ fn stream_turn(w : World, prompt : String, input : RunnerInput, credential : Act
             let _ = input.report(Request::Notice(input.key,input.turn,"会话上下文已压缩"))
           }
           if kind == "result" {
+            consumed(taken)
             if refused { return Err("Failed to authenticate") }
             // (an error says what failed it, kept as the turn's detail; any other result ends the turn done, as
             // parse_claude's `result` frame does: the subtype is not looked at)
@@ -185,6 +195,7 @@ fn stream_turn(w : World, prompt : String, input : RunnerInput, credential : Act
             return Ok(())
           }
         }
+        consumed(taken)
         if parts.size > 1048576 { return Err("oversized agent frame") }
       }
       Idle => ()

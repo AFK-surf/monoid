@@ -1,4 +1,5 @@
 import "base_codec"
+import "host_runtime"
 import "host_shim"
 import "sql_db"
 import "station_drivers"
@@ -7,16 +8,35 @@ import "station_sys"
 
 // `<data>/run/handover.json` in Node's format both ways (hub.ts `handOver`, `takeUp`; station_sessions_host
 // `HandoverFile`). This host keeps no driver state to hand on: a session whose runner it leaves running is told as Node
-// tells one it finds after a crash (no agent, no turn: every turn under way was ended as the station stopped), so the
-// next station of either engine takes its runner up by reading its output again. Written as every stop, as Node's.
+// tells one it finds after a crash (no agent; the turn under way on it, if any, by its id), so the next station of either
+// engine takes its runner up by reading its output on from what was acknowledged, the turn too (adopt_turn.pion). Written
+// as every stop, as Node's.
+
+// A turn under way as the next station takes it up (actor.ts `Snapshot.turn`, as hub.ts `takeUp` makes one for a
+// runner found after a crash): its id, the state it declared so far and its wait.
+fn handed_turn(db : sql_db::Db, key : String, turn : String) -> base_codec::Json {
+  let row = match db.first("SELECT declared,wait_seconds FROM turns WHERE id=?1 AND session_key=?2 AND ended_at IS NULL",[base_codec::json_str(turn),base_codec::json_str(key)]) {
+    Ok(Some(r)) => r
+    _ => return base_codec::json_null()
+  }
+  let by = base_codec::json_obj([("profile", base_codec::json_null()), ("person", base_codec::json_null()), ("thread", base_codec::json_null())])
+  base_codec::json_obj([
+    ("id", base_codec::json_str(turn)),
+    ("authRetried", base_codec::json_bool(false)),
+    ("codexRetried", base_codec::json_bool(false)),
+    ("by", by),
+    ("declared", match sql_db::row_val(row, "declared") { Str(d) => base_codec::json_str(d); _ => base_codec::json_null() }),
+    ("wait", match sql_db::row_val(row, "wait_seconds") { Num(n, _) => base_codec::json_int64(n.to_int64()); _ => base_codec::json_null() }),
+  ])
+}
 
 // A session left running, as the next station takes it up (actor.ts `Snapshot`, hub.ts `takeUp`'s for a runner found).
-fn left_snapshot(key : String, runtime : String, idle_ms : Int64) -> base_codec::Json {
+fn left_snapshot(key : String, runtime : String, idle_ms : Int64, turn : base_codec::Json) -> base_codec::Json {
   base_codec::json_obj([
     ("key", base_codec::json_str(key)),
     ("runtime", base_codec::json_str(runtime)),
     ("agent", base_codec::json_null()),
-    ("turn", base_codec::json_null()),
+    ("turn", turn),
     ("workingFor", base_codec::json_arr([])),
     ("notices", base_codec::json_arr([])),
     ("waitingMs", base_codec::json_null()),
@@ -37,68 +57,184 @@ fn write_handover_file(run : String, sessions : Array[base_codec::Json]) -> Resu
   }
 }
 
-// The sessions here whose runners are left running as this process stops (as the next one finds them, warm.pion
-// `left_runners_sys`), each idle since it was last active, as hub.ts `takeUp` counts it.
-fn left_running(db : sql_db::Db, data : String, now : Int64) -> Array[base_codec::Json] {
+// The sessions whose runners are left running as this process stops (as the next one finds them, warm.pion
+// `left_runners_sys`), each idle since it was last active, as hub.ts `takeUp` counts it, with the turn `handed` names
+// under way on it. Only the sessions this process knows a runner of (`keys`) are looked up, one by one.
+fn left_running(db : sql_db::Db, data : String, now : Int64, keys : Array[String], handed : Map[String, String]) -> Array[base_codec::Json] {
   let out : Array[base_codec::Json] = []
+  if keys.length() == 0 { return out }
   let ids = match left_runners_sys(station_drivers::runners_dir(data, "/")) { Ok(v) => v; Err(_) => return out }
-  if ids.length() == 0 { return out }
   let live : Map[String, Bool] = Map::new()
   for id in ids { live.set(id, true) }
-  match db.all("SELECT key, last_active_at FROM sessions WHERE archived_at IS NULL", []) {
-    Ok(rows) => {
-      for r in rows {
-        let key = text_column(r, "key")
-        if !live.contains(station_drivers::runner_id(station_drivers::RuntimeKind::Claude, key)) { continue }
-        let at = match sql_db::row_val(r, "last_active_at") { Num(n, _) => n.to_int64(); _ => now }
-        out.push(left_snapshot(key, "claude", now - at))
-      }
+  let seen : Map[String, Bool] = Map::new()
+  for key in keys {
+    if seen.contains(key) || !live.contains(station_drivers::runner_id(station_drivers::RuntimeKind::Claude, key)) { continue }
+    seen.set(key, true)
+    let at = match db.first("SELECT last_active_at FROM sessions WHERE key=?1 AND archived_at IS NULL", [base_codec::json_str(key)]) {
+      Ok(Some(r)) => match sql_db::row_val(r, "last_active_at") { Num(n, _) => n.to_int64(); _ => now }
+      _ => continue
     }
-    Err(_) => ()
+    let turn = match handed.get(key) { Some(t) => handed_turn(db, key, t); None => base_codec::json_null() }
+    out.push(left_snapshot(key, "claude", now - at, turn))
   }
   out
 }
 
-// As the station stops: its handover for the next process.
-fn hand_over(w : World, data : String, db : sql_db::Db) -> Unit {
+// The sessions this process knows a runner of: its warm ones and those left to it that it has not taken up.
+fn runner_keys(owner : TurnOwner) -> Array[String] {
+  let keys : Array[String] = []
+  for key in owner.warm.keys() { keys.push(key) }
+  for id in owner.left.keys() { match owner.left_keys.get(id) { Some(k) => keys.push(k); None => () } }
+  keys
+}
+
+// As the station stops: its handover for the next process, `handed` the turns left under way (key to turn id).
+fn hand_over(w : World, data : String, db : sql_db::Db, owner : TurnOwner, handed : Map[String, String]) -> Unit {
   let _ = station_sys::mkdir_p(data + "/run")
-  match write_handover_file(data + "/run", left_running(db, data, host_shim::wall_ms())) {
+  match write_handover_file(data + "/run", left_running(db, data, host_shim::wall_ms(), runner_keys(owner), handed)) {
     Ok(_) => ()
     Err(e) => io_eprintln(w, "handover: " + e)
   }
 }
 
-// As the station starts: the handover the process before left, claimed (renamed to this process's own name, so no
-// other takes it) and let go. Its runners are taken up as they are found (warm.pion `left_runner`); one that does not
-// read as a handover is set aside as `handover.json.corrupt`, one over HANDOVER_MAX_BYTES as `handover.json.oversized`
-// (hub.ts `takeUp`), and one this station cannot read is kept claimed. Returns what is worth saying, if anything.
-fn claim_handover_file(run : String) -> Option[String] {
-  let claimed = "handover.claimed-" + host_shim::pid().to_string() + ".json"
-  match station_sys::publish_replace_under_nofollow(run, "handover.json", claimed) {
-    Ok(_) => ()
-    Err(_) if station_sys::lstat_raw(run + "/handover.json").is_none() => return None
-    // (a link in its place is no handover: let go, never read through)
-    Err(_) if station_sys::readlink(run + "/handover.json").is_some() => {
-      let _ = station_sys::unlink_under_nofollow(run, "handover.json")
-      return Some("handover: handover.json was a link; removed unread")
+// The handover the process before left, claimed: the turn each session had under way by it (key to turn id), and what
+// is let go once they are taken up (`settle`), as hub.ts `takeUp` removes the claimed file only after `adopt`.
+struct ClaimedHandover {
+  run : String
+  // The claimed file's name here, "" for none (or one kept: it did not read).
+  claimed : String
+  turns : Map[String, String]
+  // Claims dead processes left that the one taken supersedes (hub.ts `discoverHandoverCandidates`).
+  superseded : Array[String]
+}
+
+fn ClaimedHandover::none(run : String) -> ClaimedHandover {
+  ClaimedHandover::{ run: run, claimed: "", turns: Map::new(), superseded: [] }
+}
+
+// What was handed over taken up: the claimed file and the dead claims it superseded let go.
+fn ClaimedHandover::settle(self : ClaimedHandover) -> Unit {
+  if self.claimed != "" { let _ = station_sys::unlink_under_nofollow(self.run, self.claimed) }
+  for name in self.superseded { let _ = station_sys::unlink_under_nofollow(self.run, name) }
+}
+
+// The turn under way each handed-over session names (key to turn id).
+fn handed_turns(sessions : Array[base_codec::Json]) -> Map[String, String] {
+  let out : Map[String, String] = Map::new()
+  for snap in sessions {
+    let key = match base_codec::json_get(snap, "key") { Some(Str(k)) if k != "" => k; _ => continue }
+    match base_codec::json_get(snap, "turn") {
+      Some(t) => match base_codec::json_get(t, "id") { Some(Str(id)) if id != "" => out.set(key, id); _ => () }
+      None => ()
     }
-    Err(rc) => return Some("handover: handover.json not claimed (" + rc.to_string() + ")")
+  }
+  out
+}
+
+// As the station starts: the handover the process before left (`handover.json`, or a claim a process that died left,
+// the newest: station_sessions_host `discover_handover_os`) claimed, renamed to this process's own name so no other
+// takes it, and read. Its runners are taken up as they are found (warm.pion `left_runner`), the turns it names under way
+// on them followed (adopt_turn.pion), and it is let go after (`settle`); one that does not read as a handover is set
+// aside as `handover.json.corrupt`, one over HANDOVER_MAX_BYTES as `handover.json.oversized` (hub.ts `takeUp`), and one
+// this station cannot read is kept claimed, for a station after this one to take. Returns what is worth saying too.
+fn claim_handover_file(run : String) -> (ClaimedHandover, Option[String]) {
+  let none = ClaimedHandover::none(run)
+  let entries = match station_sys::read_dir(run) { Some(xs) => xs; None => return (none, None) }
+  let found = match station_sessions_host::discover_handover_os(run, "/", entries) { Some(d) => d; None => return (none, None) }
+  let pid = host_shim::pid()
+  let claimed = match station_sys::proc_start_time_ms(pid) {
+    Some(ms) if ms > 0L => "handover.claimed-" + pid.to_string() + "-" + ms.to_string() + ".json"
+    _ => "handover.claimed-" + pid.to_string() + ".json"
+  }
+  let superseded = found.superseded_dead_claims
+  // (a link in its place is no handover: let go, never read through)
+  if station_sys::readlink(run + "/" + found.winner).is_some() {
+    let _ = station_sys::unlink_under_nofollow(run, found.winner)
+    return (ClaimedHandover::{ ..none, superseded: superseded }, Some("handover: " + found.winner + " was a link; removed unread"))
+  }
+  if found.winner != claimed {
+    match station_sys::publish_replace_under_nofollow(run, found.winner, claimed) {
+      Ok(_) => ()
+      Err(_) if station_sys::lstat_raw(run + "/" + found.winner).is_none() => return (none, None)
+      Err(rc) => return (none, Some("handover: " + found.winner + " not claimed (" + rc.to_string() + ")"))
+    }
   }
   match station_sys::read_file_under_nofollow_capped(run, claimed, station_sessions_host::HANDOVER_MAX_BYTES) {
     Err(-6) => {
       let _ = station_sys::publish_replace_under_nofollow(run, claimed, "handover.json.oversized")
-      Some("handover: handover.json is over what this station reads; set aside, its sessions taken up as found")
+      (ClaimedHandover::{ ..none, superseded: superseded }, Some("handover: " + found.winner + " is over what this station reads; set aside, its sessions taken up as found"))
     }
-    Err(rc) => Some("handover: " + claimed + " does not read (" + rc.to_string() + "); kept")
+    Err(rc) => (none, Some("handover: " + claimed + " does not read (" + rc.to_string() + "); kept"))
     Ok(raw) => match station_sessions_host::decode_handover_json(raw.to_string()) {
       Err(e) => {
         let _ = station_sys::publish_replace_under_nofollow(run, claimed, "handover.json.corrupt")
-        Some("handover: " + e + "; set aside, its sessions taken up as found")
+        (ClaimedHandover::{ ..none, superseded: superseded }, Some("handover: " + e + "; set aside, its sessions taken up as found"))
       }
-      Ok(_) => {
-        let _ = station_sys::unlink_under_nofollow(run, claimed)
-        None
-      }
+      Ok(file) => (ClaimedHandover::{ run: run, claimed: claimed, turns: handed_turns(file.sessions), superseded: superseded }, None)
     }
   }
 }
+
+// As the station stops, before its handover is written and while the store and the sessions' transport still take
+// writes (hub.ts `handOver` settles its actors first): every warm runner let go, left running (`leave` before `stop`),
+// and waited for a while; what its turn said meanwhile taken in (the input it wrote acknowledged, so the next process
+// gives none twice). A Claude turn under way on a runner left is handed over (returned, key to turn id) for the next
+// process to follow; every other turn under way is ended here, the runner's process ending with it.
+fn settle_for_handover(w : World, e : SessionEngine, db : sql_db::Db, owner : TurnOwner, box : host_runtime::Mailbox[Request]) -> Map[String, String] {
+  let waiting : Array[(String, Channel[Bool])] = []
+  for key in owner.warm.keys() {
+    let r = owner.warm[key]
+    host_runtime::cancel(r.leave)
+    host_runtime::cancel(r.stop)
+    waiting.push((key, r.joined))
+  }
+  // (left: those whose runner may still run; one not told in time may)
+  let left : Map[String, Bool] = Map::new()
+  let until = clock_monotonic_us() / 1000L + SETTLE_RUNNERS_MS
+  for pair in waiting {
+    let (key, ch) = pair
+    let ms = until - clock_monotonic_us() / 1000L
+    match ch.recv_timeout(if ms > 1L { ms } else { 1L }) {
+      Ok(Some(true)) => ()
+      _ => left.set(key, true)
+    }
+  }
+  let ended : Map[String, Option[String]] = Map::new()
+  while true {
+    match box.receive() {
+      Some(Written(key, turn)) => match owner.active.get(key) {
+        Some(r) if r.turn == turn => match acknowledge(w, db, key, r) { Err(err) => io_eprintln(w, err.message); _ => () }
+        _ => ()
+      }
+      Some(RuntimeId(key, turn, id)) => match owner.active.get(key) {
+        Some(r) if r.turn == turn => { let _ = e.store("setRuntimeSessionId", [base_codec::json_str(key), base_codec::json_str(id)]) }
+        _ => ()
+      }
+      // (a turn that ended before its runner was let go ends here; one cut by the letting go is the next process's)
+      Some(Ended(key, turn, error)) => match owner.active.get(key) {
+        Some(r) if r.turn == turn && !(left.contains(key) && error == Some("agent stopped")) => ended.set(key, error)
+        _ => ()
+      }
+      Some(WarmClosed(_, _, _)) | Some(LeftFollowed(_, _)) => ()
+      Some(req) => refuse_stopping(req)
+      None => break
+    }
+  }
+  let handed : Map[String, String] = Map::new()
+  for key in owner.active.keys() {
+    let run = owner.active[key]
+    let error = match ended.get(key) {
+      Some(error) => error
+      None if left.contains(key) => { handed.set(key, run.turn); continue }
+      None => { host_runtime::cancel(run.stop); Some("station stopped") }
+    }
+    match finish(w, e, db, key, run.turn, error, group_bridge=Some(owner.group_bridge), data=owner.data) {
+      Ok(_) => ()
+      Err(why) => io_eprintln(w, "handover: a turn under way not ended: " + why)
+    }
+  }
+  handed
+}
+
+// How long a stopping station waits for its warm runners' threads to let their runners go.
+let SETTLE_RUNNERS_MS : Int64 = 5000L

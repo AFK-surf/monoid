@@ -591,7 +591,7 @@ test "sessions_host R7: node.notice fail-closed ws + real connect_id, dead-PID c
 
   // 2. Crash recovery of dead-PID `handover.claimed-<pid>[-<start_ms>].json`:
   //    (a) Dead PID claim alone -> recovered and adopted!
-  match reconcile_unclaimed_or_dead_claimed_handover(
+  match station_sessions_host::reconcile_unclaimed_or_dead_claimed_handover(
     ["handover.claimed-99999-1795990000123.json"],
     fn(_p : Int, _st : Option[Int64]) -> Bool { false },
     fn(_n : String) -> Option[Int64] { None },
@@ -603,7 +603,7 @@ test "sessions_host R7: node.notice fail-closed ws + real connect_id, dead-PID c
     None => panic("expected recovery of dead-PID claimed snapshot")
   }
   //    (b) PID reuse guard: PID 12345 is alive, but its current start_ms (2000) != claimed start_ms (1000) -> treated as dead & recovered!
-  match reconcile_unclaimed_or_dead_claimed_handover(
+  match station_sessions_host::reconcile_unclaimed_or_dead_claimed_handover(
     ["handover.claimed-12345-1000.json"],
     fn(p : Int, st : Option[Int64]) -> Bool { p == 12345 && st == Some(2000L) },
     fn(_n : String) -> Option[Int64] { None },
@@ -612,7 +612,7 @@ test "sessions_host R7: node.notice fail-closed ws + real connect_id, dead-PID c
     None => panic("expected recovery when PID was reused with different start_ms")
   }
   //    (c) Both `handover.json` AND dead-PID claim -> reconciles deterministically (canonical wins on tie/newer mtime).
-  match reconcile_unclaimed_or_dead_claimed_handover(
+  match station_sessions_host::reconcile_unclaimed_or_dead_claimed_handover(
     ["handover.json", "handover.claimed-99999.json"],
     fn(_p : Int, _st : Option[Int64]) -> Bool { false },
     fn(_n : String) -> Option[Int64] { None },
@@ -621,7 +621,7 @@ test "sessions_host R7: node.notice fail-closed ws + real connect_id, dead-PID c
     None => panic("expected deterministic reconciliation when canonical and dead-PID claim coexist")
   }
   //    (d) Live PID+start_ms claim ignored (another active process owns it); canonical `handover.json` still found.
-  match reconcile_unclaimed_or_dead_claimed_handover(
+  match station_sessions_host::reconcile_unclaimed_or_dead_claimed_handover(
     ["handover.claimed-12345-2000.json", "handover.json"],
     fn(p : Int, st : Option[Int64]) -> Bool { p == 12345 && st == Some(2000L) },
     fn(_n : String) -> Option[Int64] { None },

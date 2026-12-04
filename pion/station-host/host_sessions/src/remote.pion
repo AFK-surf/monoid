@@ -126,7 +126,11 @@ fn Remoting::start(self : Remoting, s : Scope) -> Unit {
   for name in ["incoming","outgoing","sessions","used","prepared","spool"] { let _ = station_sys::mkdir_p(self.root+"/"+name) }
   // (a sync's pieces land in `<data>/run/landing/<pid>`, 0700, as the full Pion station's: what dead processes left goes)
   let _ = station_sys::mkdir_p(self.data+"/run")
-  let _ = station_sessions_host::tidy_landing_dir_os(self.data+"/run/landing",host_shim::pid(),"/")
+  match station_sessions_host::ensure_landing_root_secure(self.data+"/run/landing","/") {
+    Ok(_) => { let _ = station_sessions_host::tidy_landing_dir_os(self.data+"/run/landing",host_shim::pid(),"/") }
+    // (nothing lands or is packed there then: `sync_packing` and the landing refuse it again each time)
+    Err(e) => io_eprintln(self.w,"remote: landing directory refused: " + e)
+  }
   let _ = hosts.remote.start(self.root,fn(_ : Result[base_codec::Json,String]) -> Unit { () })
   let _ = hosts.actors.call_raw("#remote","attached",[],None,fn(_ : Result[base_codec::Json,String]) -> Unit { () })
   match self.plane {

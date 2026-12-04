@@ -328,37 +328,7 @@ fn WholeSessionsHostBridge::begin_takeover_after_remote_start(
       Err(e) => ctx.log("[sessions-host] warn: " + e)
     }
   }
-  let discovery_opt = reconcile_unclaimed_or_dead_claimed_handover(
-    run_entries,
-    fn(pid : Int, expected_start_ms : Option[Int64]) -> Bool {
-      if pid <= 0 {
-        return false
-      }
-      if station_sys::proc_kill_is_esrch(station_sys::proc_kill(pid, 0, false)) {
-        return false
-      }
-      match expected_start_ms {
-        Some(exp_ms) => match station_sys::proc_start_time_ms(pid) {
-          Some(cur_ms) => cur_ms == exp_ms
-          None => true
-        }
-        None => true
-      }
-    },
-    fn(name : String) -> Option[Int64] {
-      match station_sys::lstat_raw(nodepath::join(self.sep, [run_dir, name])) {
-        Some(raw) => {
-          let parts = raw.split("|")
-          if parts.length() >= 3 {
-            sh_parse_positive_i64(parts[2])
-          } else {
-            None
-          }
-        }
-        None => None
-      }
-    },
-  )
+  let discovery_opt = station_sessions_host::discover_handover_os(run_dir, self.sep, run_entries)
   let source_rel_opt = match discovery_opt {
     Some(d) => {
       self.adopt_superseded_dead_claims = d.superseded_dead_claims

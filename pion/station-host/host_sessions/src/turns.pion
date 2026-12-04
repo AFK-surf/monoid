@@ -46,6 +46,8 @@ struct TurnOwner {
   warm : Map[String,WarmRunner]
   // The runners the process before left running, by id: when each is ended unless its session went on first.
   left : Map[String,Int64]
+  // Whose each of them is (runner id to session key), for the handover file this process leaves (handover_file.pion).
+  left_keys : Map[String,String]
   warm_count : Int
   warm_grace : Int64
   accounts : Map[String,AccountRunner]

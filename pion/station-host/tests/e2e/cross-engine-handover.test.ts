@@ -7,13 +7,13 @@
 import assert from "node:assert/strict";
 import { type ChildProcess, spawn, spawnSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { existsSync, mkdirSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { type AddressInfo, createServer as netServer, type Server } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
 import { test } from "node:test";
-import { Station, Twins, addon, alive, binary, children, closers, commandOf, controlPlane, events, fakeClaude, fresh, httpGet, mcp, meshNative, readJson, script, skip, stationBinary, turn, until, withTimeout, type Made } from "./cross-engine-harness.ts";
+import { Station, Twins, addon, alive, binary, children, closers, commandOf, controlPlane, events, fakeClaude, fresh, httpGet, mcp, meshNative, readJson, script, settled, skip, stationBinary, turn, until, withTimeout, type Made } from "./cross-engine-harness.ts";
 
 test("a mesh bind reported during a failed dial supplies the next dial's port", async () => {
   const s = new Station({ kind: "node", app: "", data: "", out: "", id: "station", bin: "" });
@@ -119,6 +119,85 @@ test("a handover by the launcher: Node → Pion → Pion → Node, the session a
     assert.equal(await s.ended, 0, s.tail());
   } catch (e) {
     const said = twins.stations.map((x) => `\n--- ${x.kind} ---\n${x.said.slice(-1500)}`).join("");
+    throw new Error(`[at ${at}] ${(e as Error).message}${said}`, { cause: e });
+  } finally {
+    await twins.stop();
+  }
+});
+
+test("a turn under way handed over by the launcher to the same engine, the other and back, each process taking it up on its runner, ended once, its message given once", { skip, timeout: 240_000 }, async () => {
+  const twins = new Twins();
+  let at = "start";
+  try {
+    await twins.start(["node"]);
+    const s = twins.stations[0]!;
+    const said = await s.ask("POST", "/sessions", { runtime: "claude", profile: "cc" });
+    assert.equal(said.status, 200, said.text);
+    const made: Made = { key: said.json.key, thread: said.json.thread?.id ?? said.json.thread?.thread?.id };
+    // (named first, so no title's nudge follows the turns below)
+    await turn(twins, [made], "named", [["post", mcp(1, "chat_post", { to: "$TO", text: "named", title: "Held turn", kind: "all_done", done: "named" })]]);
+    // (Node → Node first: what the others are held to)
+    const hops: { to: "node" | "pion"; name: string }[] = [
+      { to: "node", name: "Node → Node" },
+      { to: "pion", name: "Node → Pion" },
+      { to: "pion", name: "Pion → Pion" },
+      { to: "node", name: "Pion → Node" },
+    ];
+    for (const [i, hop] of hops.entries()) {
+      // A turn whose agent holds until told to go on: the station is handed over while it runs.
+      const name = `held-${i}`;
+      const release = join(s.out, `release-${name}`);
+      writeFileSync(join(twins.scripts, `${name}.sh`), `/bin/echo started > "$FAKE_OUT/started-${name}"\nwhile [ ! -f "${release}" ]; do /bin/sleep 0.1; done\n` + script([["post", mcp(1, "chat_post", { to: "$TO", text: `held ${i}`, kind: "all_done", done: `held ${i} done` })]]));
+      at = `${hop.name}: the turn under way`;
+      const sent = await s.ask("POST", `/threads/${made.thread}/messages`, { text: `do: ${name}` });
+      assert.ok(sent.status >= 200 && sent.status < 300, sent.text);
+      await until(`${hop.name}: the agent holding its turn`, () => existsSync(join(s.out, `started-${name}`)), s.tail);
+      const open = s.db();
+      const held = (() => {
+        try { return open.prepare("SELECT id FROM turns WHERE session_key = ? AND ended_at IS NULL").all(made.key) as { id: string }[]; } finally { open.close(); }
+      })();
+      assert.equal(held.length, 1, `${hop.name}: one turn under way: ${JSON.stringify(held)}`);
+      const before = s.takenOver().at(-1)!;
+      const seen = s.takenOver().length;
+      const seenMesh = s.meshPorts().length;
+      Twins.layOut(s.app, hop.to);
+      s.child.kill("SIGUSR2");
+      at = `${hop.name}: handover`;
+      await until(`${hop.name}: the next process took over`, () => s.takenOver()[seen], s.tail, 60_000, s.exited);
+      await until(`${hop.name}: the process before gone`, () => !alive(before), s.tail, 30_000, s.exited);
+      await until(`${hop.name}: mesh listening`, () => s.meshPorts()[seenMesh], s.tail, 30_000, s.exited);
+      await twins.connect(s);
+      const mid = s.db();
+      try {
+        const row = mid.prepare("SELECT ended_at FROM turns WHERE id = ?").get(held[0]!.id) as { ended_at: number | null };
+        assert.equal(row.ended_at, null, `${hop.name}: the turn still under way under the next process`);
+      } finally {
+        mid.close();
+      }
+      // the agent goes on: its turn ends under the next process, with its state
+      at = `${hop.name}: the turn's end`;
+      writeFileSync(release, "");
+      await until(`${hop.name}: the turn ended with its state`, () => settled(s, made.key), s.tail, 60_000, s.exited);
+      const db = s.db();
+      try {
+        const t = db.prepare("SELECT outcome, declared, ended_at FROM turns WHERE id = ?").get(held[0]!.id) as { outcome: string | null; declared: string | null; ended_at: number | null };
+        assert.deepEqual({ outcome: t.outcome, declared: t.declared }, { outcome: "completed", declared: "all_done" }, `${hop.name}: ${JSON.stringify(t)}`);
+        const after = db.prepare("SELECT id, kind FROM turns WHERE session_key = ? AND started_at > (SELECT started_at FROM turns WHERE id = ?)").all(made.key, held[0]!.id);
+        assert.deepEqual(after, [], `${hop.name}: no turn after it (no message given again, no nudge)`);
+      } finally {
+        db.close();
+      }
+      // its message given to the agent once, whichever process followed it
+      const prompts = readdirSync(s.out).filter((f) => f.endsWith("-prompt.json") && readFileSync(join(s.out, f), "utf8").includes(`do: ${name}`));
+      assert.equal(prompts.length, 1, `${hop.name}: the message given once: ${prompts.join(", ")}`);
+      const ran = readdirSync(s.out).filter((f) => f.endsWith("-done")).flatMap((f) => readFileSync(join(s.out, f), "utf8").split("\n")).filter((x) => x === name);
+      assert.equal(ran.length, 1, `${hop.name}: the agent ran it once`);
+    }
+    at = "stop";
+    s.child.kill("SIGTERM");
+    assert.equal(await s.ended, 0, s.tail());
+  } catch (e) {
+    const said = twins.stations.map((x) => `\n--- ${x.kind} ---\n${x.said.slice(-3000)}`).join("");
     throw new Error(`[at ${at}] ${(e as Error).message}${said}`, { cause: e });
   } finally {
     await twins.stop();

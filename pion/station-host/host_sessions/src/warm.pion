@@ -1,6 +1,7 @@
 import "base_codec"
 import "host_runtime"
 import "net"
+import "pieces"
 import "proc"
 import "sql_db"
 import "station_drivers"
@@ -79,11 +80,12 @@ fn warm_session(w : World, link : RunnerSocket, stop : host_runtime::CancelToken
   let wait = match reactor { Ok(r) => r; Err(err) => { let exited = link.close(w); return (Err(err), exited) } }
   if !wait.add(w,box.fd,1,net::EV_READ) { wait.close(w); let exited = link.close(w); return (Err("cannot register warm runner"), exited) }
   let mut current = first
+  let parts = pieces::Pieces::new()
   while !host_runtime::cancelled(stop) {
     let t = current
     let result = stream_turn(w,t.prompt,t.input,credential,fn(line : String) -> Result[Unit,String] {
       link.send(RunnerWrite::{op:"write",data:base_codec::base64_encode(line.to_bytes())}.to_json()+"\n")
-    },fn() -> Result[AgentOutput,String] { link.read(w) })
+    },fn() -> Result[AgentOutput,String] { link.read(w) },parts,fn(n : Int64) -> Unit { link.consumed(n) })
     t.input.inbox.stop()
     match result { Err(_) => host_runtime::cancel(stop); Ok(_) => () }
     let error = match result { Err(e) => Some(e); Ok(_) => None }
@@ -97,14 +99,18 @@ fn warm_session(w : World, link : RunnerSocket, stop : host_runtime::CancelToken
   (Ok(()), exited)
 }
 
+// The runner of `key`'s session left running, kept until `due` unless its session goes on first (`trim_left_runners`).
+fn TurnOwner::leave_runner(self : TurnOwner, key : String, due : Int64) -> Unit {
+  let id = station_drivers::runner_id(station_drivers::RuntimeKind::Claude, key)
+  self.left.set(id, due)
+  self.left_keys.set(id, key)
+}
+
 fn handle_warm_closed(owner : TurnOwner, key : String, stamp : String, retry_left : Bool) -> Unit {
   match owner.warm.get(key) {
     Some(r) if r.stamp == stamp => {
       let _ = owner.warm.remove(key)
-      if retry_left {
-        let id = station_drivers::runner_id(station_drivers::RuntimeKind::Claude, key)
-        owner.left.set(id, clock_monotonic_us() / 1000L)
-      }
+      if retry_left { owner.leave_runner(key, clock_monotonic_us() / 1000L) }
     }
     _ => ()
   }
@@ -115,8 +121,7 @@ fn detach_warm_for_retry(owner : TurnOwner, key : String) -> Unit {
     Some(r) => {
       host_runtime::cancel(r.stop)
       let _ = owner.warm.remove(key)
-      let id = station_drivers::runner_id(station_drivers::RuntimeKind::Claude, key)
-      owner.left.set(id, clock_monotonic_us() / 1000L)
+      owner.leave_runner(key, clock_monotonic_us() / 1000L)
     }
     None => ()
   }
@@ -223,16 +228,17 @@ fn take_up_left_from(db : sql_db::Db, owner : TurnOwner, keep : Int64, now : Int
   let runners = station_drivers::runners_dir(owner.data,"/")
   let left = match left_runners_sys(runners) { Ok(v) => v; Err(_) => return }
   if left.length() == 0 { return }
-  let held : Map[String,Bool] = Map::new()
+  let held : Map[String,String] = Map::new()
   match db.all("SELECT key FROM sessions WHERE runtime='claude' AND archived_at IS NULL",[]) {
-    Ok(rows) => { for r in rows { held.set(station_drivers::runner_id(station_drivers::RuntimeKind::Claude,text_column(r,"key")),true) } }
-    // (not read: none ended, each kept for its time)
-    Err(_) => { for id in left { held.set(id,true) } }
+    Ok(rows) => { for r in rows { let key = text_column(r,"key"); held.set(station_drivers::runner_id(station_drivers::RuntimeKind::Claude,key),key) } }
+    // (not read: none ended, each kept for its time, whose unknown)
+    Err(_) => { for id in left { held.set(id,"") } }
   }
   let until = now+keep
   for id in left {
     if held.contains(id) {
       owner.left.set(id,until)
+      if held[id] != "" { owner.left_keys.set(id,held[id]) }
     } else if end_left_runner_hard(runners,id).is_err() {
       // Stop failed at startup: keep tracked in owner.left so trim_warm and rig_downgrade retry it.
       owner.left.set(id,now)

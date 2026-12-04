@@ -70,6 +70,8 @@ pub enum Request {
   Answer(String,String,String)
   Notice(String,String,String)
   WarmClosed(String,String,Bool)
+  // A turn taken up from the process before followed to its end, its runner let go again (adopt_turn.pion).
+  LeftFollowed(String,String)
   AccountClosed(String)
   Written(String,String)
   Background(String,String)

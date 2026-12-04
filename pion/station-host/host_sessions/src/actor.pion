@@ -28,15 +28,16 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
   let remoting = open_remoting(w,engine,data,assets,port,db,jobs,plane,box,admin,copies,comma_bridge,devices=match devices { Some(d) => Some(d.clone()); None => None })
   let store_watch = StoreWatch::new(db)
   // (what the process before handed over of its sessions: their runners are taken up as they are found running,
-  // warm.pion `left_runner`; a snapshot left here would name agents gone since to the process after this one)
-  match claim_handover_file(data + "/run") { Some(said) => io_eprintln(w, said); None => () }
+  // warm.pion `left_runner`, the turns under way on them followed, adopt_turn.pion; let go once they are)
+  let (handed, said) = claim_handover_file(data + "/run")
+  match said { Some(x) => io_eprintln(w, x); None => () }
   let _ = ready.send(true)
   let (count,grace) = warm_policy(w,data)
   let rooms = RoomUses::{counts:Mutex::new(Map::new())}
   let group_bridge = host_connects::GroupBridge::new()
   let group_shell = host_connects::GroupShellTransport::new()
   let group_router = GroupShellRouter::new()
-  let owner = TurnOwner::{rooms:rooms,inbox_changed:false,assets:assets,failed_input:Map::new(),quota_generation:Map::new(),warm:Map::new(),left:Map::new(),warm_count:count,warm_grace:grace,accounts:Map::new(),events:events,active:Map::new(),box:box,data:data,port:port,nudging:Map::new(),archived:[],borrow:Borrowing::new(share),comma_bridge:comma_bridge.clone(),group_bridge:group_bridge.clone(),owner_active:OwnerActivity::new(),tar_waiters:Map::new(),tar_lock_waiters:Map::new(),next_tar_id:usage_shell_id+1L,stop:stop,copies:copies,once:host_mesh::OnceBook::new(data=data),names:Map::new()}
+  let owner = TurnOwner::{rooms:rooms,inbox_changed:false,assets:assets,failed_input:Map::new(),quota_generation:Map::new(),warm:Map::new(),left:Map::new(),left_keys:Map::new(),warm_count:count,warm_grace:grace,accounts:Map::new(),events:events,active:Map::new(),box:box,data:data,port:port,nudging:Map::new(),archived:[],borrow:Borrowing::new(share),comma_bridge:comma_bridge.clone(),group_bridge:group_bridge.clone(),owner_active:OwnerActivity::new(),tar_waiters:Map::new(),tar_lock_waiters:Map::new(),next_tar_id:usage_shell_id+1L,stop:stop,copies:copies,once:host_mesh::OnceBook::new(data=data),names:Map::new()}
   match owner.once.take_up() { Some(e) => io_eprintln(w,e); None => () }
   take_up_left(w,db,owner,grace)
   // (each home's transcripts in the one shared place, before a turn writes any: agenthome/module.ts)
@@ -69,6 +70,8 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
   let slack_answered = SlackAnswered::new()
   let slack_shown = SlackCardsShown::new()
   scope(w,fn(s : Scope) -> Unit {
+    adopt_left_turns(w,s,engine,db,owner,handed.turns)
+    handed.settle()
     waits.start(w,s,runs,devices=devices)
     grants.start(w,s,runs)
     connect_pool.start(w,s,runs)
@@ -547,6 +550,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
           }
           Some(Renewed(profile,why)) => owner.borrow.renewed(profile,why)
           Some(WarmClosed(key,stamp,retry_left)) => handle_warm_closed(owner,key,stamp,retry_left)
+          Some(LeftFollowed(key,stamp)) => left_followed(owner,key,stamp)
           Some(AccountClosed(id)) => match owner.accounts.get(id) { Some(a) => { a.box.release(w); let _ = owner.accounts.remove(id) }; None => () }
           Some(Usage(key,turn,generation,info)) => match keep_usage(w,db,owner,profiles.tokens,key,turn,generation,info) {
             Err(err) => io_eprintln(w,err.message)
@@ -604,8 +608,10 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
         Some(ev) => engine.app.host.dispatch_event(ev)
       }
     }
-    // (named while the store is open: what the next process takes up of the runners left running)
-    hand_over(w,data,db)
+    // (what is under way settled while the store and the sessions' transport still take it, then named for the next
+    // process: the runners left running and the turns under way on them)
+    let left_turns = settle_for_handover(w,engine,db,owner,box)
+    hand_over(w,data,db,owner,left_turns)
     profile_logins.close()
     remoting.close()
     match runs { Some(r) => r.stop(); None => () }
@@ -639,11 +645,12 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
     settle_tar_waiters(owner, fn(left : Int64) -> Option[host_shim::HostEvent] { host_shim::wait(left) }, fn() -> Int64 { clock_monotonic_us() / 1000L }, tar_deadline)
     for profile in owner.accounts.keys() { let a = owner.accounts[profile]; host_runtime::cancel(a.stop); a.box.stop() }
     box.stop()
-    while true { match box.receive() { Some(Lease(_,_,_,ch)) => { let _ = ch.send(false) }; Some(Hold(_,ch)) => { let _ = ch.send(false) }; Some(LeasePath(_,ch)) => { let _ = ch.send(false) }; Some(Http(_,done)) => { let _ = done.send(reply(503,"station stopping")) }; Some(DeleteConnectFinish(done)) => { let _ = done.send(reply(503,"station stopping")) }; Some(MachineProfileFinish(_,_,done)) => { let _ = done.send(reply(503,"station stopping")) }; Some(TarLockAcquired(_, Ok(fh))) => { let _ = fh.unlock() }; Some(_) => (); None => break } }
+    while true { match box.receive() { Some(req) => refuse_stopping(req); None => break } }
+    // (each was ended before the handover was written but those handed over; one begun since is ended now)
     for key in owner.active.keys() {
       match owner.active.get(key) {
-        Some(run) => { host_runtime::cancel(run.stop); let _ = finish(w,engine,db,key,run.turn,Some("station stopped")) }
-        None => ()
+        Some(run) if left_turns.get(key) != Some(run.turn) => { host_runtime::cancel(run.stop); let _ = finish(w,engine,db,key,run.turn,Some("station stopped")) }
+        _ => ()
       }
     }
   })
@@ -652,6 +659,20 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
   let failed = engine.app.host.flags.failed
   engine.close()
   if failed { Err("sessions actor failed") } else { Ok(()) }
+}
+
+// What waits on the sessions actor as it stops, answered so: refused.
+fn refuse_stopping(req : Request) -> Unit {
+  match req {
+    Lease(_,_,_,ch) => { let _ = ch.send(false) }
+    Hold(_,ch) => { let _ = ch.send(false) }
+    LeasePath(_,ch) => { let _ = ch.send(false) }
+    Http(_,done) => { let _ = done.send(reply(503,"station stopping")) }
+    DeleteConnectFinish(done) => { let _ = done.send(reply(503,"station stopping")) }
+    MachineProfileFinish(_,_,done) => { let _ = done.send(reply(503,"station stopping")) }
+    TarLockAcquired(_, Ok(fh)) => { let _ = fh.unlock() }
+    _ => ()
+  }
 }
 
 fn matches_null(v : base_codec::Json) -> Bool { match v { Null => true; _ => false } }

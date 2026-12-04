@@ -154,9 +154,18 @@ fn Remoting::remote_ports(self : Remoting) -> station_sessions_host::RemoteHostP
       self.remote_node(op,args,reply)
     },
     sync_packing:fn(reply : (Result[base_codec::Json,station_sessions_host::RpcError]) -> Unit) -> Unit {
-      // (beside the pieces that land, remote.ts `landing`: `<data>/run/landing/<pid>`)
-      let dir = self.data+"/run/landing/"+host_shim::pid().to_string()
-      let _ = station_sys::mkdir_p(dir)
+      // (beside the pieces that land, remote.ts `landing`: `<data>/run/landing/<pid>`, 0700, made from `<data>/run`
+      // with no link followed, as the full Pion station's; one that cannot be made so packs nothing)
+      let own = host_shim::pid().to_string()
+      match station_sessions_host::ensure_landing_root_secure(self.data+"/run/landing","/") {
+        Ok(_) => ()
+        Err(e) => { reply(Err(rpc_err("cannot pack the sync's pieces: "+e))); return }
+      }
+      match station_sys::ensure_dir_mode_under_nofollow(self.data+"/run","landing/"+own,448) {
+        Ok(_) => ()
+        Err(rc) => { reply(Err(rpc_err("cannot pack the sync's pieces: landing/"+own+" not made 0700 ("+rc.to_string()+")"))); return }
+      }
+      let dir = self.data+"/run/landing/"+own
       self.landed += 1
       reply(Ok(base_codec::json_str(dir+"/"+self.landed.to_string()+".out.zst")))
     },

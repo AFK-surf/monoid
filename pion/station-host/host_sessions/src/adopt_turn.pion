@@ -1,0 +1,148 @@
+import "base_codec"
+import "host_runtime"
+import "pieces"
+import "sql_db"
+import "station_drivers"
+import "station_sys"
+
+// A turn the process before left under way on a runner it left running (hub.ts `adopt` of a snapshot's turn, `takeUp`'s
+// of a turn marked running whose runner is found): its output read on here from what that process acknowledged, to its
+// end, as the turn it is, and steered as one begun here is. One whose runner is gone, or cannot be reached, is ended as
+// a turn the restart cut off, never left open.
+
+// The turn of `key` left under way: the one the handover names while it is open, else (no handover named it: the
+// process before crashed) the latest one of a session marked running while it is open.
+fn turn_left_under_way(db : sql_db::Db, key : String, named : Option[String]) -> Option[String] {
+  let k = base_codec::json_str(key)
+  match named {
+    Some(id) => match db.first("SELECT 1 FROM turns WHERE id=?1 AND session_key=?2 AND ended_at IS NULL", [base_codec::json_str(id), k]) {
+      Ok(Some(_)) => return Some(id)
+      _ => ()
+    }
+    None => ()
+  }
+  let running = match db.first("SELECT running FROM sessions WHERE key=?1 AND archived_at IS NULL", [k]) {
+    Ok(Some(r)) => match sql_db::row_val(r, "running") { Num(n, _) => n != 0.0; _ => false }
+    _ => false
+  }
+  if !running { return None }
+  match db.first("SELECT id,ended_at FROM turns WHERE session_key=?1 ORDER BY started_at DESC LIMIT 1", [k]) {
+    Ok(Some(r)) => match sql_db::row_val(r, "ended_at") { Null => Some(text_column(r, "id")); _ => None }
+    _ => None
+  }
+}
+
+// What of `names` the runner's process `pid` was started with ("" where unknown: no /proc here).
+fn runner_env_of(pid : Int, names : Array[String]) -> Map[String, String] {
+  let out : Map[String, String] = Map::new()
+  let env = match station_sys::read_file_strict("/proc/" + pid.to_string() + "/environ") { Ok(b) => b.to_string().split("\u{0}"); Err(_) => return out }
+  for e in env {
+    for n in names { if e.starts_with(n + "=") { out.set(n, e.slice(n.length() + 1, e.length())) } }
+  }
+  out
+}
+
+// As the station starts, after the runners left were found (`take_up_left`): each turn left under way on one is
+// followed, those `handed` names whose runner is gone are ended as cut off.
+fn adopt_left_turns(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner : TurnOwner, handed : Map[String, String]) -> Unit {
+  let runners = station_drivers::runners_dir(owner.data, "/")
+  let ids : Array[String] = []
+  for id in owner.left.keys() { ids.push(id) }
+  for id in ids {
+    let key = match owner.left_keys.get(id) { Some(k) => k; None => continue }
+    match turn_left_under_way(db, key, handed.get(key)) {
+      Some(turn) => match follow_left_turn(w, s, db, owner, runners, id, key, turn) {
+        Ok(_) => ()
+        Err(why) => {
+          io_eprintln(w, "handover: a turn left under way not taken up (" + why + ")")
+          end_cut_off(w, e, db, owner, key, turn)
+        }
+      }
+      None => ()
+    }
+  }
+  for key in handed.keys() {
+    if owner.active.contains(key) { continue }
+    match turn_left_under_way(db, key, handed.get(key)) {
+      Some(turn) if handed.get(key) == Some(turn) => end_cut_off(w, e, db, owner, key, turn)
+      _ => ()
+    }
+  }
+}
+
+fn end_cut_off(w : World, e : SessionEngine, db : sql_db::Db, owner : TurnOwner, key : String, turn : String) -> Unit {
+  match finish(w, e, db, key, turn, Some("the agent's process was gone as the station started again"), group_bridge=Some(owner.group_bridge), data=owner.data) {
+    Ok(_) => ()
+    Err(why) => io_eprintln(w, "handover: a turn cut off not ended: " + why)
+  }
+}
+
+// The turn `turn` of `key` under way on runner `id`: attached to and followed on a thread of its own, held as a warm
+// runner whose signature no turn matches, so nothing else is written to it but the turn's steers. Once it ends, the
+// runner is let go again and kept as one left (`Request::LeftFollowed`): the next turn takes it up as any left one,
+// checked to run as its session would now (warm.pion `runs_as`).
+fn follow_left_turn(w : World, s : Scope, db : sql_db::Db, owner : TurnOwner, runners : String, id : String, key : String, turn : String) -> Result[Unit, String] {
+  let row = match db.first("SELECT * FROM sessions WHERE key=?1 AND archived_at IS NULL", [base_codec::json_str(key)]) {
+    Ok(Some(r)) => r
+    Ok(None) => return Err("its session is gone")
+    Err(err) => return Err(err.message)
+  }
+  let (socket, pid) = match read_left_runner(runners, id, true)? { Some(found) => found; None => return Err("its runner is gone") }
+  let slot_box : host_runtime::Mailbox[ClaudeTurn] = host_runtime::Mailbox::new(1)?
+  let slot = WarmRunner::{ stamp: turn, signature: "", box: slot_box, stop: host_runtime::CancelToken::new(), leave: host_runtime::CancelToken::new(), joined: Channel::new(1), idle_at: -1L }
+  let link = match runner_link(w, socket, pid, slot.stop) {
+    Ok(l) => l
+    Err(why) => { slot.box.release(w); return Err(why) }
+  }
+  let made : Result[host_runtime::Mailbox[String], String] = host_runtime::Mailbox::new(4)
+  let steer = match made {
+    Ok(m) => m
+    Err(why) => { let _ = link.leave(w); slot.box.release(w); return Err(why) }
+  }
+  let env = runner_env_of(pid, ["CLAUDE_CODE_OAUTH_TOKEN", "CLAUDE_CONFIG_DIR"])
+  let profile = text_column(row, "profile")
+  let thread = match db.first("SELECT thread FROM turns WHERE id=?1", [base_codec::json_str(turn)]) {
+    Ok(Some(r)) => match sql_db::row_val(r, "thread") { Num(d, _) if d > 0.0 => d.to_int64(); _ => 0L }
+    _ => 0L
+  }
+  let input = RunnerInput::{ compact: false, data: owner.data, profile_home: env.get("CLAUDE_CONFIG_DIR").unwrap_or(""), mcp_url: "http://127.0.0.1:" + owner.port.to_string() + "/mcp", credential: text_column(row, "token"), model: text_column(row, "model"), effort: text_column(row, "effort"), resume: text_column(row, "runtime_session_id"), sessions: owner.box, inbox: steer, events: owner.events, key: key, turn: turn }
+  let _ = owner.left.remove(id)
+  owner.warm.set(key, slot)
+  owner.active.set(key, Running::{ progress_post: false, pending: None, tried: [profile], profile: profile, prompt: "", steerable: true, stop: host_runtime::CancelToken::new(), turn: turn, input: steer, unread: false, held: Map::new(), next_held: 0, thread_id: thread, trigger_ts: "" })
+  let stop = slot.stop
+  let leave = slot.leave
+  let box = slot.box
+  let joined = slot.joined
+  let token = env.get("CLAUDE_CODE_OAUTH_TOKEN")
+  spawn(s, fn() -> Unit {
+    let link = move link
+    let credential = ActiveCredential::{ token: token }
+    let parts = pieces::Pieces::new()
+    let result = stream_turn(w, "", input, credential, fn(line : String) -> Result[Unit, String] {
+      link.send(RunnerWrite::{ op: "write", data: base_codec::base64_encode(line.to_bytes()) }.to_json() + "\n")
+    }, fn() -> Result[AgentOutput, String] { link.read(w) }, parts, fn(n : Int64) -> Unit { link.consumed(n) })
+    input.inbox.stop()
+    // (done, or the station stopping: the runner let go for whoever takes it up next; else ended with its turn)
+    let kept = result.is_ok() || host_runtime::cancelled(leave)
+    let exited = if kept { link.leave(w); false } else { link.close(w) }
+    host_runtime::cancel(stop)
+    box.stop()
+    box.release(w)
+    let _ = joined.send(exited)
+    // (the slot let go before the turn's end is taken in, so the next turn finds no runner held for this session)
+    let _ = input.report(if kept { Request::LeftFollowed(key, turn) } else { Request::WarmClosed(key, turn, !exited) })
+    let _ = input.report(Request::Ended(key, turn, match result { Err(why) => Some(why); Ok(_) => None }))
+  })
+  Ok(())
+}
+
+// A followed turn's runner let go (`follow_left_turn`): kept as one left, for as long as an idle one is.
+fn left_followed(owner : TurnOwner, key : String, stamp : String) -> Unit {
+  match owner.warm.get(key) {
+    Some(r) if r.stamp == stamp => {
+      let _ = owner.warm.remove(key)
+      owner.leave_runner(key, clock_monotonic_us() / 1000L + owner.warm_grace)
+    }
+    _ => ()
+  }
+}

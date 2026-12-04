@@ -20,15 +20,27 @@ test "the handover names each session whose runner is left running, in Node's sh
   debug_assert(station_sys::mkdir_p(runners), "runners dir")
   let db = match sql_db::Db::create(data + "/stillfail.db") { Ok(d) => d; Err(e) => panic(e.message) }
   let _ = db.run("CREATE TABLE sessions (key TEXT PRIMARY KEY, runtime TEXT, last_active_at INTEGER, archived_at INTEGER)", [])
-  let _ = db.run("INSERT INTO sessions(key,runtime,last_active_at,archived_at) VALUES('chat:a',NULL,1000,NULL),('chat:b','claude',1000,NULL),('chat:gone','claude',1000,5)", [])
+  let _ = db.run("INSERT INTO sessions(key,runtime,last_active_at,archived_at) VALUES('chat:a',NULL,1000,NULL),('chat:b','claude',1000,NULL),('chat:gone','claude',1000,5),('chat:c','claude',2000,NULL)", [])
+  let _ = db.run("CREATE TABLE turns (id TEXT PRIMARY KEY, session_key TEXT, declared TEXT, wait_seconds INTEGER, ended_at INTEGER)", [])
+  let _ = db.run("INSERT INTO turns(id,session_key,declared,wait_seconds,ended_at) VALUES('t-c','chat:c','waiting',30,NULL)", [])
   // Runners left running for a and for the archived one (this process stands in for each), none for b.
   let me = "{\"runner\":" + host_shim::pid().to_string() + "}"
-  for key in ["chat:a", "chat:gone"] {
+  for key in ["chat:a", "chat:gone", "chat:c"] {
     let id = station_drivers::runner_id(station_drivers::RuntimeKind::Claude, key)
     debug_assert(station_sys::write_file_mode(runners + "/" + id + ".json", me.to_bytes(), 384, false), "runner file")
   }
-  let left = left_running(db, data, 4000L)
-  debug_assert(left.length() == 1, "only the one not archived with a runner: " + left.length().to_string())
+  // Only the sessions this process knows a runner of are looked up (chat:c's not among them first).
+  let handed : Map[String, String] = Map::new()
+  let left = left_running(db, data, 4000L, ["chat:a", "chat:b", "chat:gone", "chat:a"], handed)
+  debug_assert(left.length() == 1, "only the one not archived with a runner, once: " + left.length().to_string())
+  // A turn under way handed over: named by its id, its state so far and its wait (hub.ts `takeUp`'s shape).
+  handed.set("chat:c", "t-c")
+  let with_turn = left_running(db, data, 4000L, ["chat:c"], handed)
+  debug_assert(with_turn.length() == 1, "chat:c")
+  let t = prop(with_turn[0], "turn")
+  debug_assert(field(t, "id") == "t-c" && field(t, "declared") == "waiting" && base_codec::json_stringify(prop(t, "wait")) == "30", "its turn: " + base_codec::json_stringify(t))
+  debug_assert(prop(t, "authRetried") is Bool(false) && field(prop(t, "by"), "profile") == "", "Node's fields: " + base_codec::json_stringify(t))
+  debug_assert(prop(with_turn[0], "agent") is Null, "still no agent")
   debug_assert(write_handover_file(data + "/run", left).is_ok(), "written")
   let path = data + "/run/handover.json"
   debug_assert(handover_mode_of(path) == 384, "0600: " + handover_mode_of(path).to_string())
@@ -45,25 +57,67 @@ test "the handover names each session whose runner is left running, in Node's sh
   let _ = (station_jobs::sys_fs().remove_dir_all)(data)
 }
 
-test "a handover is claimed and let go; one that does not read is set aside as Node sets it aside, never followed through a link" {
+fn said_of(claimed : (ClaimedHandover, Option[String])) -> Option[String] { let (_, said) = claimed; said }
+
+test "a handover is claimed and let go once taken up; one that does not read is set aside as Node sets it aside, never followed through a link" {
   let data = scratch("handover-claim")
   let run = data + "/run"
   debug_assert(station_sys::mkdir_p(run), "run dir")
-  debug_assert(claim_handover_file(run).is_none(), "none there: nothing said")
-  debug_assert(station_sys::write_file_mode(run + "/handover.json", "{\"sessions\":[{\"key\":\"k\"}]}".to_bytes(), 384, false), "a good one")
-  debug_assert(claim_handover_file(run).is_none(), "taken quietly")
-  debug_assert(station_sys::lstat_raw(run + "/handover.json").is_none(), "unlinked")
-  debug_assert(station_sys::read_dir(run).unwrap_or([]).length() == 0, "no claim left behind")
+  debug_assert(said_of(claim_handover_file(run)).is_none(), "none there: nothing said")
+  debug_assert(station_sys::write_file_mode(run + "/handover.json", "{\"sessions\":[{\"key\":\"k\",\"turn\":{\"id\":\"t1\"}},{\"key\":\"j\",\"turn\":null}]}".to_bytes(), 384, false), "a good one")
+  let (taken, said) = claim_handover_file(run)
+  debug_assert(said.is_none(), "taken quietly")
+  debug_assert(taken.turns.get("k") == Some("t1") && !taken.turns.contains("j"), "the turns it names under way")
+  debug_assert(station_sys::lstat_raw(run + "/handover.json").is_none(), "claimed from its place")
+  debug_assert(station_sys::lstat_raw(run + "/" + taken.claimed).is_some(), "kept claimed until taken up")
+  taken.settle()
+  debug_assert(station_sys::read_dir(run).unwrap_or([]).length() == 0, "no claim left behind once taken up")
   debug_assert(station_sys::write_file_mode(run + "/handover.json", "{\"sessions\":7}".to_bytes(), 384, false), "a corrupt one")
-  debug_assert(claim_handover_file(run).is_some(), "said")
+  debug_assert(said_of(claim_handover_file(run)).is_some(), "said")
   debug_assert(handover_text(run + "/handover.json.corrupt") == "{\"sessions\":7}", "set aside as .corrupt")
   debug_assert(station_sys::lstat_raw(run + "/handover.json").is_none(), "gone from its place")
-  // A link put in its place: renamed as a link, never read through.
+  // A link put in its place: removed as a link, never read through.
   let outside = data + "/outside.json"
   debug_assert(station_sys::write_file_mode(outside, "{\"sessions\":[]}".to_bytes(), 384, false), "outside")
   debug_assert(station_sys::symlink(outside, run + "/handover.json"), "link")
-  debug_assert(claim_handover_file(run).is_some(), "a link refused, said")
+  debug_assert(said_of(claim_handover_file(run)).is_some(), "a link refused, said")
   debug_assert(station_sys::lstat_raw(run + "/handover.json").is_none(), "taken from its place")
   debug_assert(handover_text(outside) == "{\"sessions\":[]}", "what it pointed at untouched")
+  let _ = (station_jobs::sys_fs().remove_dir_all)(data)
+}
+
+test "a claim a process that died left is taken up; a living process's claim is never taken" {
+  let data = scratch("handover-dead-claim")
+  let run = data + "/run"
+  debug_assert(station_sys::mkdir_p(run), "run dir")
+  // pid 1 lives (signalling it is refused, not ESRCH): its claim is its own.
+  debug_assert(station_sys::write_file_mode(run + "/handover.claimed-1.json", "{\"sessions\":[{\"key\":\"live\",\"turn\":{\"id\":\"tl\"}}]}".to_bytes(), 384, false), "a living claim")
+  debug_assert(said_of(claim_handover_file(run)).is_none(), "nothing taken")
+  debug_assert(station_sys::lstat_raw(run + "/handover.claimed-1.json").is_some(), "the living claim untouched")
+  // One a process that died left (no process has so high a pid): taken, as Node's `discoverHandoverCandidates` takes it.
+  debug_assert(station_sys::write_file_mode(run + "/handover.claimed-2147483646.json", "{\"sessions\":[{\"key\":\"dead\",\"turn\":{\"id\":\"td\"}}]}".to_bytes(), 384, false), "a dead claim")
+  let (taken, said) = claim_handover_file(run)
+  debug_assert(said.is_none() && taken.turns.get("dead") == Some("td") && !taken.turns.contains("live"), "the dead one's turns")
+  debug_assert(station_sys::lstat_raw(run + "/handover.claimed-2147483646.json").is_none(), "renamed to this process's claim")
+  taken.settle()
+  debug_assert(station_sys::lstat_raw(run + "/" + taken.claimed).is_none(), "let go once taken up")
+  debug_assert(station_sys::lstat_raw(run + "/handover.claimed-1.json").is_some(), "the living claim still untouched")
+  let _ = (station_jobs::sys_fs().remove_dir_all)(data)
+}
+
+test "a turn left under way is the one the handover names while open, else a running session's latest open one" {
+  let data = scratch("handover-turns")
+  debug_assert(station_sys::mkdir_p(data), "dir")
+  let db = match sql_db::Db::create(data + "/stillfail.db") { Ok(d) => d; Err(e) => panic(e.message) }
+  let _ = db.run("CREATE TABLE sessions (key TEXT PRIMARY KEY, running INTEGER, archived_at INTEGER)", [])
+  let _ = db.run("CREATE TABLE turns (id TEXT PRIMARY KEY, session_key TEXT, started_at INTEGER, ended_at INTEGER)", [])
+  let _ = db.run("INSERT INTO sessions VALUES('a',0,NULL),('b',1,NULL),('c',1,NULL),('d',1,9)", [])
+  let _ = db.run("INSERT INTO turns VALUES('a1','a',1,NULL),('b1','b',1,5),('b2','b',2,NULL),('c1','c',1,NULL),('c2','c',2,7),('d1','d',1,NULL)", [])
+  debug_assert(turn_left_under_way(db, "a", Some("a1")) == Some("a1"), "named and open, whatever the session says")
+  debug_assert(turn_left_under_way(db, "a", None) == None, "not running, none named")
+  debug_assert(turn_left_under_way(db, "b", Some("b1")) == Some("b2"), "the one named ended: the latest open one")
+  debug_assert(turn_left_under_way(db, "c", None) == None, "the latest ended: none")
+  debug_assert(turn_left_under_way(db, "d", None) == None, "archived: none")
+  db.close()
   let _ = (station_jobs::sys_fs().remove_dir_all)(data)
 }
