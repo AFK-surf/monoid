@@ -580,6 +580,11 @@ export class Jobs {
     return running;
   }
 
+  /// How many jobs run here now.
+  runningCount(): number {
+    return this.running.size;
+  }
+
   /// Whether its process is still the station's to end: so until its end is taken in (`ended`), after the store says it ended.
   isRunning(id: string): boolean {
     return this.running.has(id);

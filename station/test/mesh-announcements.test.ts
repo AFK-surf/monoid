@@ -663,3 +663,45 @@ test("Announcements.take and publish skip SQLite writes when cached state is alr
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+// Through a hub (mesh/hub-sync.ts): the directory is exchanged with the hub as one peer (HUB_PEER), never with each
+// station of the workspace, and again as the hub tells of another station's change.
+test("through a hub the mesh directory is exchanged with the hub alone, none with each station", async () => {
+  const { ScopeSync } = await import("../src/mesh/scope-sync.ts");
+  const { workspaceScope } = await import("../src/mesh/enrollment-door.ts");
+  const { HUB_PEER } = await import("../src/mesh/hub-protocol.ts");
+  const { mkdtempSync, rmSync } = await import("node:fs");
+  const { tmpdir } = await import("node:os");
+  const { join } = await import("node:path");
+  const data = mkdtempSync(join(tmpdir(), "mesh-scope-hub-"));
+  const db = new DatabaseSync(":memory:");
+  const workspace = "ws", origin = "https://example.test";
+  const scopes = workspaceScope(origin, workspace);
+  const membership = { workspace, peers: ["05", "06", "07"].map((b) => ({ id: b.repeat(32) })) };
+  const cloud = { data, peersCurrent: true, state: { origin, station: node }, relays: () => [], waysSaid: () => null,
+    memberships: () => [membership], fullMemberships: () => [membership], membership: (ws: string) => ws === workspace ? membership : null, listen: () => () => {},
+  } as unknown as import("../src/cloud/state.ts").Cloud;
+  const asked: string[] = [];
+  let heard: (() => void) | null = null;
+  const endpoint = { meshConfigure: async () => descriptor(1234, { node, privateKey }, scopes), meshRemove: async () => {} } as unknown as import("../src/mesh/endpoint.ts").Endpoint;
+  const sync = new ScopeSync(endpoint, db, cloud, signer, async (target, _ws, request: any) => {
+    asked.push(`${target}:${request.method}`);
+    heard?.();
+    return { versions: {}, records: [] };
+  }, async () => "[]", { after: () => () => {}, close: async () => {} }, undefined, true);
+  const exchanges = async (n: number) => {
+    while (asked.filter((a) => a.endsWith("meshScopes.exchange")).length < n) await new Promise<void>((r) => (heard = r));
+    heard = null;
+    for (let i = 0; i < 5; i++) await new Promise((r) => setImmediate(r));
+  };
+  try {
+    await exchanges(1);
+    assert.ok(asked.length > 0);
+    assert.deepEqual([...new Set(asked.map((a) => a.split(":")[0]))], [HUB_PEER], `asked: ${asked.join(", ")}`);
+    const before = asked.length;
+    sync.hubChanged(workspace);
+    await exchanges(2);
+    assert.ok(asked.length > before, "the hub's change brings it level again");
+    assert.deepEqual([...new Set(asked.map((a) => a.split(":")[0]))], [HUB_PEER]);
+  } finally { await sync.close(); db.close(); rmSync(data, { recursive: true, force: true }); }
+});

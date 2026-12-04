@@ -10,6 +10,13 @@
 - `station/src/mesh/serve.ts` owns still.fail admission (credentials, locks, revocations) and request handling, passed to `door.ts` as `Admit`.
 - `scripts/mesh-base.ts` (run by `scripts/check.sh`) rejects imports from station business modules (including types) and any occurrence of still.fail's name in base files. Pass needed data as parameters.
 
+## Through a hub (optional)
+
+- With `hub.url` in config (or `STILLFAIL_HUB_URL`), a station keeps one outbound WebSocket to its workspace's trusted hub (`station/src/mesh/hub-*.ts`, protocol v1 in `hub-protocol.ts`, Pion `pion/station-main/packages/station_mesh/src/hub.pion`). Without one, nothing of it runs and the mesh is as before.
+- Requests to the workspace's stations go through it beneath PeerBus (`hub-transport.ts`); bytes, files asked whole, the roster, streams' methods, rigs and other workspaces' stations stay on iroh. Inbound `ask.in` and `inbox.msg` go through `peer.ts` `answerPeerRequest`, the same admission as a stream's.
+- What the stations keep level (lock, persons' logs and bodies, ways, marks, memory, the mesh directory) is kept level with the hub as one peer (`hub-sync.ts` `HubMirror`, `HUB_PEER`), running the existing syncs unchanged against it: never write a hub-only merge. Rigs stay on iroh.
+- Tests use the in-memory mock hub (`station/test/mock-hub.ts`); the real hub lives elsewhere and keeps to the same v1 frames.
+
 ## Workspace ways and relays
 
 - A workspace's custom relays and disabled routes live on its stations (`station/src/mesh/ways.ts`): one newest record per workspace, synced across its stations, read by devices via `GET /ways`, and pushed via `ways`.

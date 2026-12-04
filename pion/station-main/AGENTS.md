@@ -65,7 +65,7 @@ Cross-platform C11 + Rust system primitives plus a Pion wrapper (`packages/stati
 - `packages/station_rules_bridge`: native `libcrux` adapters for `lock::Crypto` and `vault::Crypto` (Ed25519, WebAuthn DER P-256), and a lossless `form::Json`↔`base_codec::Json` bridge over `pion/rules/packages/*`.
 - `packages/station_cloud`: cloud control-plane client: `key`, `state`, `provider`, bounded `presence` WS, `log_keep`, `lock_bodies`, `signed`, `vault_lock`, `joinWorkspace`.
 - `packages/mesh_wire`, `packages/mesh_door`, `packages/mesh_accept`: isolated mesh base (no station-domain imports, enforced by `scripts/mesh-base.ts`): length-framed stream wire codecs, Unix `front.sock` / direct iroh door protocol, stream acceptance.
-- `packages/station_mesh`: station mesh runtime: `alpns`, `enrollment_scope`, `lan` UDP discovery, `peer`, `peer_http`, `relays` (Ed25519 interop), `serve`, `sync`, `ways`.
+- `packages/station_mesh`: station mesh runtime: `alpns`, `enrollment_scope`, `hub` (Monoid Hub v1 frames, settings, routing, cursor, mailbox and sleep state; not yet driven by the daemon), `lan` UDP discovery, `peer`, `peer_http`, `relays` (Ed25519 interop), `serve`, `sync`, `ways`.
 - `packages/station_jobs`: background `jobs` (lifecycle, persistence, notify/screen/preview endpoints); remote station tasks, mirrors, adoption and sweep (`remote`); directory walk and mirror sync (`walk`); machine load and pressure (`load`); disk/cache/repo upkeep (`upkeep`); portable `station_sys` process-group stop/cont, `readlink`/`realpath`, CSPRNG.
 
 ### Station domains

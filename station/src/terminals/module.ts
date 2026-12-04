@@ -14,7 +14,7 @@ import type { Request } from "../api/request.ts";
 import { STATION_INTERNAL } from "../ops/agent-env.ts";
 import { log } from "../ops/log.ts";
 import { platform } from "../platform/index.ts";
-import { Events, Parts, Paths, Store } from "../services.ts";
+import { Events, MeshSide, Parts, Paths, Store } from "../services.ts";
 import { TerminalLink, runnerWire } from "./link.ts";
 import { type TerminalMeta, Terminals } from "./terminals.ts";
 
@@ -49,6 +49,7 @@ export const TerminalsLive = Layer.effectDiscard(
   Effect.gen(function* () {
     const parts = yield* Parts;
     const events = yield* Events;
+    const meshSide = yield* MeshSide;
     const store = yield* Store;
     const { data } = yield* Paths;
     const metaDir = join(data, "run", "terminals");
@@ -74,6 +75,10 @@ export const TerminalsLive = Layer.effectDiscard(
       },
     });
     const kept = terminals;
+    // (a serverless station sleeps with no terminal open: mesh/hub-sleep.ts)
+    const busy = () => kept.workspaces().length > 0;
+    meshSide.busy?.add(busy);
+    yield* Effect.addFinalizer(() => Effect.sync(() => void meshSide.busy?.delete(busy)));
     // Those a station before this one opened: their runners, with what was kept of them.
     yield* Effect.promise(async () => {
       for (const info of await liveRunners(data)) {

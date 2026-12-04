@@ -33,6 +33,8 @@ import { PROJECTS_INFO_FILE, PROJECTS_INFO_MAX_BYTES, withProjectsFileLock } fro
 import { portableName } from "../ops/paths.ts";
 import { BUILTIN_SKILLS, FEEDBACK_SKILL, RETIRED_SKILLS, workspaceAgentHome, workspaceAgentHomePath } from "../sessions/agent-home.ts";
 import { MemoryProgram } from "./memory-mb.ts";
+import { HUB_PEER } from "../mesh/hub-protocol.ts";
+import type { HubMirror } from "../mesh/hub-sync.ts";
 
 type Json = any;
 
@@ -229,6 +231,9 @@ export class MemorySync {
   readonly #going = new Set<string>();
   readonly #retries = new Map<string, { wait: number; due: boolean; cancel: () => void }>();
   readonly #settle = new Map<string, () => void>();
+  /// The hub's state, while the station is connected through one (mesh/hub-sync.ts): the one peer brought level with.
+  #hub: HubMirror | null = null;
+  #unhub: (() => void) | null = null;
   #tree: FollowedTree | null = null;
   #followRetry: { wait: number; due: boolean; cancel: () => void } | null = null;
   #followOver = false;
@@ -1032,6 +1037,11 @@ export class MemorySync {
           this.#retries.delete(key);
           return;
         }
+        // (the hub kept another station's version written meanwhile, now taken: brought level again at once, merging it)
+        if ((e as { code?: unknown })?.code === "cas_mismatch") {
+          this.#retries.delete(key);
+          return;
+        }
         log.info("memory", "the memory was not brought level with a station", { peer: peer.slice(0, 12), workspace: ws, error: (e as Error).message });
         if (this.#stopped) return;
         const wait = retry === undefined ? RETRY_MS : Math.min(retry.wait * 2, RETRY_MOST_MS);
@@ -1048,6 +1058,28 @@ export class MemorySync {
     });
   }
 
+  /// Brought level through `mirror` (the hub's state, mesh/hub-sync.ts) in place of each station of a workspace, from
+  /// now on (null: with each station again, as the hub is let go). What the hub is told of another station's change
+  /// brings it level again at once, a retry waiting or not.
+  useHub(mirror: HubMirror | null): void {
+    if (this.#hub === mirror) return;
+    this.#unhub?.();
+    this.#unhub = null;
+    this.#hub = mirror;
+    this.#levelAt.clear();
+    if (mirror !== null) {
+      this.#unhub = mirror.listen((ws, kind) => {
+        if (kind !== "memory") return;
+        const key = `${ws}|${HUB_PEER}`;
+        this.#levelAt.delete(key);
+        this.#retries.get(key)?.cancel();
+        this.#retries.delete(key);
+        this.#lookAll();
+      });
+    }
+    this.#lookAll();
+  }
+
   /// Each workspace's files looked at, and each station of it brought level where it is not yet.
   #lookAll(): void {
     const cloud = this.#deps.cloud;
@@ -1056,7 +1088,7 @@ export class MemorySync {
     if (this.#stopped || this.#deps.still || !st || !cloud.peersCurrent || st.rig !== undefined) return;
     this.#follow();
     for (const m of cloud.fullMemberships()) {
-      const peers = m.peers.filter((p: Json) => typeof p?.id === "string" && HEX64.test(p.id) && p.id !== st.station);
+      const peers = this.#hub !== null ? [{ id: HUB_PEER }] : m.peers.filter((p: Json) => typeof p?.id === "string" && HEX64.test(p.id) && p.id !== st.station);
       if (peers.length === 0) continue;
       if (!this.#kept.has(m.workspace)) {
         this.#again(m.workspace);
@@ -1165,6 +1197,7 @@ export class MemorySync {
     if (this.#stopping !== null) return this.#stopping;
     this.#stopped = true;
     for (const s of this.#stops.splice(0)) s();
+    this.#unhub?.();
     this.#tree?.close();
     this.#followRetry?.cancel();
     for (const r of this.#retries.values()) r.cancel();

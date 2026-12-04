@@ -1050,6 +1050,13 @@ export class Remote {
     this.bus.on("share.", shares);
   }
 
+  /// Each station's `describe` of `workspace` as one read gives them all (the hub's, mesh/hub-sync.ts), by station: what
+  /// station_list says of those, none asked; null where there is no such read (each is asked, as ever).
+  setDescribedAll(all: ((workspace: string) => Promise<Map<string, Json> | null>) | null): void {
+    this.describedAll = all;
+  }
+  private describedAll: ((workspace: string) => Promise<Map<string, Json> | null>) | null = null;
+
   /// Where requests about the agents' memory go (memory.*, share/memory.ts): the stations of the workspace it is of.
   setMemory(memory: Inbox): void {
     this.bus.on("memory.", memory);
@@ -1213,6 +1220,8 @@ export class Remote {
     // Its rigs in safe mode not checked by their owner yet, listed not asked (FB-45).
     const waitingRigs = (Array.isArray(roster?.rigsWaiting) ? (roster.rigsWaiting as Json[]) : []).map(rigWaiting);
     const remoteSandboxes: RemoteSandboxEntry[] = [];
+    // (through the hub: every station's describe in one read; one it has none of is asked as ever)
+    const all = this.describedAll === null ? null : await this.describedAll(workspace).catch(() => null);
     const listed = await Promise.all(
       stations.map(async (entry: Json) => {
         const id = text(entry, "id");
@@ -1222,7 +1231,8 @@ export class Remote {
           const self = await this.describe("", workspace);
           return { ...rest, here: true, version: this.version, ...(self.diskLow === true ? { diskLow: true } : {}), load: summary(self.load ?? null) };
         }
-        const got = await this.bounded(this.ask(id, { method: "describe", workspace }), LIST_WAIT_MS);
+        const kept = all?.get(id);
+        const got = kept !== undefined ? { ok: kept } : await this.bounded(this.ask(id, { method: "describe", workspace }), LIST_WAIT_MS);
         if (got !== null && "ok" in got) {
           this.recordRescueFromDescribe(id, text(entry, "name") || id, workspace, got.ok);
           remoteSandboxes.push(...this.advertisedSandboxes(id, text(entry, "name") || id, got.ok));
