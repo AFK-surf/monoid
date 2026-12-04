@@ -595,7 +595,8 @@ fn ClientCore::history_apply(self : ClientCore, st : String, read : HistoryRead,
         self.history_caught_up(st, id, true)
         return None
       }
-      let came = present::hw_arr(body, "entries").length()
+      let entries = present::hw_arr(body, "entries")
+      let came = entries.length()
       match base_codec::json_get(body, "last") {
         Some(base_codec::Json::Num(n, _)) => store::history_raise_last(self.db, st, id, n.to_int())
         _ => ()
@@ -607,10 +608,36 @@ fn ClientCore::history_apply(self : ClientCore, st : String, read : HistoryRead,
           self.outbox.tell(CoreEvent::OverlayApplied(st, id.to_string(), "chat_window"))
         }
         // Only pre-parse Markdown when this page can affect the latest page (`Latest`/`After`)
-        // or when the thread has an explicit opening window (`unread` / saved `place`) that may
-        // overlap an older `Before` page — avoiding redundant `log_span` + tail re-scans on every
-        // historical backfill page.
-        if !path.contains("before=") || self.md_ahead_opens_at(st, id).is_some() {
+        // or when a `Before` page's actual `[min_n, max_n]` range overlaps the thread's
+        // `opens_at` window — avoiding redundant `log_span` + tail re-scans on older pages.
+        let should_warm = if !path.contains("before=") {
+          true
+        } else {
+          let mut min_n = 0
+          let mut max_n = 0
+          for i in 0..<came {
+            let n_opt = match base_codec::json_get(entries[i], "n") {
+              Some(base_codec::Json::Num(v, _)) => Some(v.to_int())
+              _ => match base_codec::json_get(entries[i], "seq") {
+                Some(base_codec::Json::Num(v, _)) => Some(v.to_int())
+                _ => None
+              }
+            }
+            match n_opt {
+              Some(n) if n > 0 => {
+                if min_n == 0 || n < min_n {
+                  min_n = n
+                }
+                if n > max_n {
+                  max_n = n
+                }
+              }
+              _ => ()
+            }
+          }
+          self.md_ahead_before_overlaps(st, id, min_n, max_n)
+        }
+        if should_warm {
           self.md_ahead_thread(st, id)
         }
         self.history_entries_read(st, id)

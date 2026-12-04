@@ -420,7 +420,7 @@ test "wave_b5a: cache.clear and stop cancel queued MdAhead items without writing
   b5a_must(!wrote_after_stop, "stop() prevented MdAhead from writing md_kept")
 }
 
-test "wave_b5a: MdAhead yields cooperatively so ready interactive tasks run before all 24 rows finish" {
+test "wave_b5a: MdAhead yields across host Shell::turn after one 8-item batch" {
   let rt = effect::Runtime::new()
   let sim_db = SimAccountDb::new(rt)
   let db = b5a_open_db(sim_db)
@@ -435,9 +435,32 @@ test "wave_b5a: MdAhead yields cooperatively so ready interactive tasks run befo
     measured.push(core.md_ahead.remaining())
     k(effect::Exit::Succeeded(()))
   })
-  let _ = rt.run_ready()
+  // First host Shell::turn must return after 1 batch (8 items) with 16 still queued and interactive task run!
+  let next_ms = sim_db.sh.turn()
+  b5a_must(next_ms == Some(1L), "first host turn returns 1ms timer for next batch")
   b5a_must(measured.length() == 1 && measured[0] == 16, "expected 16 entries left at interactive turn, got " + measured[0].to_string())
+  b5a_must(core.md_ahead.remaining() == 16, "queue remaining at first return to native host must be 16")
+  // Advance 1ms twice to drain the remaining 2 batches cleanly.
+  rt.advance(1)
+  let _ = sim_db.sh.turn()
+  b5a_must(core.md_ahead.remaining() == 8, "second turn leaves 8 items")
+  rt.advance(1)
+  let _ = sim_db.sh.turn()
   b5a_must(core.md_ahead.remaining() == 0 && core.md_ahead.queue.length() == 0, "all 24 items drained and queue reset")
+}
+
+test "wave_b5a: before= history page skips md_ahead when entry range does not overlap opens_at window" {
+  let rt = effect::Runtime::new()
+  let sim_db = SimAccountDb::new(rt)
+  let db = b5a_open_db(sim_db)
+  let core = ClientCore::new("ws", "ws/st", rt, db, SimStation::new(rt).transport(), fn() -> Unit {})
+  // Save scroll place at seq 250 -> opens_at window is [200, 299].
+  core.set_chat_place_mem("ws/st", 7, Some(250), None)
+  b5a_must(!core.md_ahead_before_overlaps("ws/st", 7, 1, 50), "range [1,50] does not overlap [200,299]")
+  b5a_must(!core.md_ahead_before_overlaps("ws/st", 7, 150, 199), "range [150,199] just below [200,299]")
+  b5a_must(core.md_ahead_before_overlaps("ws/st", 7, 180, 200), "range [180,200] touches lower edge")
+  b5a_must(core.md_ahead_before_overlaps("ws/st", 7, 220, 270), "range [220,270] inside [200,299]")
+  b5a_must(!core.md_ahead_before_overlaps("ws/st", 7, 300, 350), "range [300,350] above [200,299]")
 }
 
 test "wave_b5a: MdAhead merges edits and normalizes station notices while skipping person messages" {

@@ -170,6 +170,22 @@ fn ClientCore::md_ahead_opens_at(self : ClientCore, station : String, thread : I
   at_opt
 }
 
+/// Whether a `before=` history page covering `[min_n, max_n]` overlaps the thread's opening
+/// window `[opens_at - MD_AHEAD_PAGE, opens_at + MD_AHEAD_PAGE - 1]`.
+fn ClientCore::md_ahead_before_overlaps(self : ClientCore, station : String, thread : Int, min_n : Int, max_n : Int) -> Bool {
+  if min_n <= 0 || max_n < min_n {
+    return false
+  }
+  match self.md_ahead_opens_at(station, thread) {
+    Some(at) => {
+      let win_from = if at > MD_AHEAD_PAGE { at - MD_AHEAD_PAGE } else { 1 }
+      let win_to = at + MD_AHEAD_PAGE - 1
+      max_n >= win_from && min_n <= win_to
+    }
+    None => false
+  }
+}
+
 /// Enqueue unparsed agent/notice replies from the latest page (and opening window, if any) of
 /// `(station, thread)` for cooperative background Markdown pre-parsing (`md-ahead.ts` `thread`).
 pub fn ClientCore::md_ahead_thread(self : ClientCore, station : String, thread : Int) -> Unit {
@@ -296,10 +312,27 @@ fn ClientCore::md_ahead_step_k(self : ClientCore, gen : Int, k : (effect::Exit[U
     k(effect::Exit::Succeeded(()))
     return
   }
-  // Yield cooperatively to the back of the runtime's ready queue so interactive tasks
-  // (`chat.open`, UI subscriptions) always run between 8-item pre-parse batches.
-  let _ = self.rt.fork_quiet_named("md-ahead", fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
-    self.md_ahead_step_k(gen, fk)
+  // Yield across the host `Shell::turn` boundary via a 1 ms timer (mirroring TS `md-ahead.ts`
+  // `laterSleep(0)`) so `rt.idle()` becomes true, pending `FrameOutbox` chat updates flush, and
+  // incoming UI calls (`chat.open`) run before the next 8-item pre-parse batch.
+  effect::sleep_k(1, fn(ex : effect::Exit[Unit]) -> Unit {
+    match ex {
+      effect::Exit::Interrupted => {
+        if self.md_ahead.gen == gen {
+          self.md_ahead.running = false
+        }
+        k(effect::Exit::Interrupted)
+        return
+      }
+      _ => ()
+    }
+    if self.md_ahead.gen != gen || self.md_ahead.remaining() == 0 {
+      if self.md_ahead.gen == gen {
+        self.md_ahead.running = false
+      }
+      k(effect::Exit::Succeeded(()))
+      return
+    }
+    self.md_ahead_step_k(gen, k)
   })
-  k(effect::Exit::Succeeded(()))
 }

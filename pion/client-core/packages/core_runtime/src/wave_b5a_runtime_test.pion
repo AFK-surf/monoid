@@ -137,3 +137,56 @@ test "wave_b5a_runtime: cache.clear cancels queued MdAhead for forgotten chat" {
   let _ = h.rt.run_ready()
   dc_must(inserts[0] == 0, "background MdAhead must not write forgotten chat Markdown back")
 }
+
+test "wave_b5a_runtime: pending chat reply emits before all MdAhead batches finish in same native turn" {
+  let h = Harness::new()
+  let sess = signed_in_session(h)
+  read_me(h, sess)
+  answer_me(h, [IT_WS1])
+  answer_workspace(h, IT_WS1, [IT_ST1])
+  let st = IT_WS1 + "/" + IT_ST1
+  let tail = "SELECT n, json FROM entry WHERE station = ? AND thread = ? ORDER BY n DESC LIMIT ?"
+  h.canned.set(tail, [base_codec::json_arr([
+    base_codec::json_int(1),
+    base_codec::json_str("{\"kind\":\"message\",\"authorKind\":\"person\",\"author\":\"lin@example.com\",\"ts\":\"initial\",\"text\":\"Initial\",\"at\":1000}"),
+  ])])
+  sess.station_online.set(st, true)
+  send(h, sess, "{\"id\":89,\"subscribe\":{\"topic\":\"chat\",\"station\":\"" + st + "\",\"thread\":42}}")
+  dc_must(emitted("\"id\":89,\"value\"") == 1, "subscription got its first value")
+  h.canned.set(tail, [base_codec::json_arr([
+    base_codec::json_int(2),
+    base_codec::json_str("{\"kind\":\"message\",\"authorKind\":\"person\",\"author\":\"lin@example.com\",\"ts\":\"new\",\"text\":\"interactive reply ready\",\"at\":2000}"),
+  ])])
+  let page : Array[base_codec::Json] = []
+  for n in 1..<25 {
+    page.push(base_codec::json_arr([
+      base_codec::json_int(n),
+      base_codec::json_str("{\"kind\":\"message\",\"authorKind\":\"agent\",\"author\":\"bot\",\"ts\":\"warm-" + n.to_string() + "\",\"text\":\"**warm reply " + n.to_string() + "**\",\"at\":3000}"),
+    ]))
+  }
+  let before_visible : Array[Int] = [0]
+  let total : Array[Int] = [0]
+  h.extra_sql.push(fn(stmt : String, p : Array[base_codec::Json]) -> Option[Array[base_codec::Json]] {
+    if stmt == "SELECT count(*), coalesce(max(n), 0) FROM entry WHERE station = ? AND thread = ?" && sql::col_int(p, 1) == 44 {
+      return Some([base_codec::json_arr([base_codec::json_int(24), base_codec::json_int(24)])])
+    }
+    if stmt == "SELECT n, json FROM entry WHERE station = ? AND thread = ? AND n BETWEEN ? AND ? ORDER BY n" && sql::col_int(p, 1) == 44 {
+      return Some(page)
+    }
+    if stmt == store::sql_md_put() && sql::col_text(p, 2) == "t:44" {
+      total[0] += 1
+      if emitted("interactive reply ready") == 0 {
+        before_visible[0] += 1
+      }
+      return Some([])
+    }
+    None
+  })
+  pion_rt_test_emitted_clear()
+  sess.core.md_ahead_thread(st, 44)
+  let entry = store::Entry::of_json(2, base_codec::json_obj([("text", base_codec::json_str("interactive reply ready"))]))
+  sess.core.outbox.tell(sync::CoreEvent::EntryAdded(st, 42, entry, None))
+  let _ = drain_and_emit(sess)
+  dc_must(emitted("interactive reply ready") > 0 && total[0] > 0, "observed wire refresh and first MdAhead batch")
+  dc_must(before_visible[0] <= 8, "same native turn must commit at most 1 batch (8 rows) before sending chat value, got " + before_visible[0].to_string())
+}
