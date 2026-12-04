@@ -137,3 +137,10 @@
   Cargo cache is evicted within minutes: its archives were built once elsewhere and put in `native-artifacts` by key, as
   main's `--publish` puts them, so natives-build plans only what changes after. Its pionc CAS slot is its own
   (`desktop-win-arm64`, `preview-win-arm64`): an x64 object never passes for an ARM64 one.
+- GitHub's Windows images fill C: lazily from remote storage: a file's first read runs at 2-3 MB/s across small
+  headers on most runners (clang.exe alone 8-14 s to start), 200 MB/s once read, so a Windows build's time is mostly
+  its first reads of Visual Studio, the SDK and their libraries, not its CPU. Jobs that build the app on Windows
+  (`pion-ui.yml`'s three, and `actions/pion-ui`'s users) read those ahead in the background with `.github/win-warm.py`
+  (LLVM's programs, the headers the restored CAS's `cstub_dep_*.deps` name, the libraries' heads), at background I/O
+  priority and only after a cache's restore has begun, as reads beside its writes to C: slowed it several times over.
+  Read what a build reads, never whole directories: the SDK's headers alone take minutes cold.

@@ -1359,6 +1359,11 @@ jobs:
             pion/base
             pion/rules
 
+      # (the image's C: is filled lazily from remote storage, slow the first time a file is read: what the build will
+      # read of it read ahead in the background, LLVM's programs now and the rest once the caches are restored)
+      - name: Read Visual Studio's LLVM ahead, in the background
+        run: nohup python .github/win-warm.py llvm "$RUNNER_TEMP/win-warm.log" > /dev/null 2>&1 &
+
       - name: Read the pinned Pion toolchain from pion/app/TOOLCHAIN
         id: pin
         run: |
@@ -1404,6 +1409,9 @@ jobs:
             pion-ui-cas-host-win-x64-v2-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}-
             pion-ui-cas-host-win-x64-v2-${{ steps.pin.outputs.pion_sha }}-
             pion-ui-cas-host-win-x64-v2-
+
+      - name: Read the CAS's headers and the x64 libraries ahead, in the background
+        run: nohup python .github/win-warm.py build x64 "$(cygpath -w "$HOME/.cache/pion/cas")" "$RUNNER_TEMP/win-warm.log" > /dev/null 2>&1 &
 
       - name: Build pinned Pion toolchain (MinGW-w64) and check out git dependencies, on cache misses
         env:
@@ -1568,17 +1576,17 @@ jobs:
           # stillfail.exe by the app's own link, scripts/link-stillfail-ts.sh (its system libraries and WebView2's
           # loader read from the packages' [link.windows]), over a stand-in core_api.h core: lld-link leaves no symbol
           # unresolved. (Pion's runtime built by this clang from PION_RT_SRC, not the MinGW toolchain's PION_RT_LIB.)
+          # (one `&&` chain, never `( set -e; ... ) || RC=$?`: a subshell whose status is tested runs with errexit off,
+          # so a failed command went on to the next one, whose own error then stood for it)
           RC_TS=0
-          (
-            set -euo pipefail
-            TW0="$(date +%s)"
-            mkdir -p "$RUNNER_TEMP/ui-ts"
-            STILLFAIL_CORE=ts sh pion/app/scripts/build-stillfail.sh windows "$RUNNER_TEMP/ui-ts/libstillfail_ui_ts_win_x64.a"
-            clang -O0 -c pion/app/packages/stillfail_host_ts/native/core_api_stub_test.c -o "$RUNNER_TEMP/ui-ts/core_api_stub.obj"
+          TW0="$(date +%s)"
+          mkdir -p "$RUNNER_TEMP/ui-ts"
+          STILLFAIL_CORE=ts sh pion/app/scripts/build-stillfail.sh windows "$RUNNER_TEMP/ui-ts/libstillfail_ui_ts_win_x64.a" &&
+            clang -O0 -c pion/app/packages/stillfail_host_ts/native/core_api_stub_test.c -o "$RUNNER_TEMP/ui-ts/core_api_stub.obj" &&
             PION_RT_LIB= PION_RT_CFLAGS=-O0 STILLFAIL_UI_LIB="$RUNNER_TEMP/ui-ts/libstillfail_ui_ts_win_x64.a" \
-              sh pion/app/scripts/link-stillfail-ts.sh windows "$RUNNER_TEMP/ui-ts/stillfail.exe" "$RUNNER_TEMP/ui-ts/core_api_stub.obj"
-            echo "Phase STILLFAIL_UI=pion Windows UI library and link: $(( $(date +%s) - TW0 ))s"
-          ) || RC_TS=$?
+              sh pion/app/scripts/link-stillfail-ts.sh windows "$RUNNER_TEMP/ui-ts/stillfail.exe" "$RUNNER_TEMP/ui-ts/core_api_stub.obj" -Wl,/OPT:NOICF ||
+            RC_TS=$?
+          [ "$RC_TS" -ne 0 ] || echo "Phase STILLFAIL_UI=pion Windows UI library and link: $(( $(date +%s) - TW0 ))s"
           RC_NATIVE_TESTS=0
           wait "$PID_NATIVE_TESTS" || RC_NATIVE_TESTS=$?
           cat "$RUNNER_TEMP/win_native_tests.log"
@@ -1631,6 +1639,7 @@ jobs:
         if: always()
         run: |
           ELAPSED=$(( $(date +%s) - ${JOB_START_EPOCH:-$(date +%s)} ))
+          cat "$RUNNER_TEMP/win-warm.log" 2>/dev/null || true
           echo "Job elapsed: ${ELAPSED}s"
           if [ "$ELAPSED" -gt 60 ]; then
             echo "::warning title=CI duration > 60s::pion-app-host-windows took ${ELAPSED}s (> 60s budget)"
@@ -1697,6 +1706,11 @@ jobs:
             pion/base
             pion/rules
 
+      # (the image's C: is filled lazily from remote storage, slow the first time a file is read: what the build will
+      # read of it read ahead in the background, LLVM's programs now and the rest once the caches are restored)
+      - name: Read Visual Studio's LLVM ahead, in the background
+        run: nohup python .github/win-warm.py llvm "$RUNNER_TEMP/win-warm.log" > /dev/null 2>&1 &
+
       - name: Read the pinned Pion toolchain from pion/app/TOOLCHAIN
         id: pin
         run: |
@@ -1740,6 +1754,9 @@ jobs:
             pion-ui-cas-host-win-arm64-v2-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}-
             pion-ui-cas-host-win-arm64-v2-${{ steps.pin.outputs.pion_sha }}-
             pion-ui-cas-host-win-arm64-v2-
+
+      - name: Read the CAS's headers and the arm64 libraries ahead, in the background
+        run: nohup python .github/win-warm.py build arm64 "$(cygpath -w "$HOME/.cache/pion/cas")" "$RUNNER_TEMP/win-warm.log" > /dev/null 2>&1 &
 
       - name: Build pinned Pion toolchain (MinGW-w64) and check out git dependencies, on cache misses
         env:
@@ -1914,6 +1931,7 @@ jobs:
         if: always()
         run: |
           ELAPSED=$(( $(date +%s) - ${JOB_START_EPOCH:-$(date +%s)} ))
+          cat "$RUNNER_TEMP/win-warm.log" 2>/dev/null || true
           echo "Job elapsed: ${ELAPSED}s"
           if [ "$ELAPSED" -gt 60 ]; then
             echo "::warning title=CI duration > 60s::pion-app-host-windows-arm64 took ${ELAPSED}s (> 60s budget)"
@@ -1970,6 +1988,11 @@ jobs:
             pion/base
             pion/rules
 
+      # (the image's C: is filled lazily from remote storage, slow the first time a file is read: what the build will
+      # read of it read ahead in the background, LLVM's programs now and the rest once the caches are restored)
+      - name: Read Visual Studio's LLVM ahead, in the background
+        run: nohup python .github/win-warm.py llvm "$RUNNER_TEMP/win-warm.log" > /dev/null 2>&1 &
+
       - name: Read the pinned Pion toolchain from pion/app/TOOLCHAIN
         id: pin
         run: |
@@ -2013,6 +2036,9 @@ jobs:
             pion-ui-cas-ui-win-arm64-v2-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}-
             pion-ui-cas-ui-win-arm64-v2-${{ steps.pin.outputs.pion_sha }}-
             pion-ui-cas-ui-win-arm64-v2-
+
+      - name: Read the CAS's headers and the arm64 libraries ahead, in the background
+        run: nohup python .github/win-warm.py build arm64 "$(cygpath -w "$HOME/.cache/pion/cas")" "$RUNNER_TEMP/win-warm.log" > /dev/null 2>&1 &
 
       - name: Build pinned Pion toolchain (MinGW-w64) and check out git dependencies, on cache misses
         env:
@@ -2148,19 +2174,23 @@ jobs:
           "$CC" --version | head -n 2
           test "$("$CC" -dumpmachine | tr -d '\r')" = aarch64-pc-windows-msvc
           LEFT() { l=$(( JOB_START_EPOCH + 168 - $(date +%s) )); [ "$l" -gt 0 ] || { echo "out of the job's time" >&2; l=1; }; echo "$l"; }
-          RC=0
-          (
-            set -euo pipefail
-            mkdir -p "$RUNNER_TEMP/ui-ts"
-            STILLFAIL_CORE=ts timeout "$(LEFT)" sh pion/app/scripts/build-stillfail.sh windows "$RUNNER_TEMP/ui-ts/libstillfail_ui_ts_win_arm64.a"
-            echo "Phase STILLFAIL_UI=pion Windows ARM64 UI library: $(( $(date +%s) - T0 ))s"
-            "$CC" -O0 -c pion/app/packages/stillfail_host_ts/native/core_api_stub_test.c -o "$RUNNER_TEMP/ui-ts/core_api_stub.obj"
-            PION_RT_LIB= PION_RT_CFLAGS=-O0 STILLFAIL_UI_LIB="$RUNNER_TEMP/ui-ts/libstillfail_ui_ts_win_arm64.a" \
-              timeout "$(LEFT)" sh pion/app/scripts/link-stillfail-ts.sh windows "$RUNNER_TEMP/ui-ts/stillfail.exe" "$RUNNER_TEMP/ui-ts/core_api_stub.obj"
-            llvm-readobj --file-headers "$RUNNER_TEMP/ui-ts/stillfail.exe" | tr -d '\r' | grep -E '^ *Machine: ' | tee "$RUNNER_TEMP/ui-ts/machine.txt"
-            grep -q IMAGE_FILE_MACHINE_ARM64 "$RUNNER_TEMP/ui-ts/machine.txt"
-          ) || RC=$?
-          [ "$RC" -eq 0 ] || { echo "::error::STILLFAIL_UI=pion Windows ARM64 link failed ($RC)"; exit 1; }
+          # Each command's own status, never `( set -e; ... ) || RC=$?`: a subshell whose status is tested runs with
+          # errexit off, so a link cut by `timeout` (124) went on to llvm-readobj, whose "no such file" stood for it.
+          fail() {
+            echo "::error::STILLFAIL_UI=pion Windows ARM64 $1 failed ($2$([ "$2" -ne 124 ] || echo ": out of the job's time"))"
+            exit "$2"
+          }
+          mkdir -p "$RUNNER_TEMP/ui-ts"
+          STILLFAIL_CORE=ts timeout "$(LEFT)" sh pion/app/scripts/build-stillfail.sh windows "$RUNNER_TEMP/ui-ts/libstillfail_ui_ts_win_arm64.a" ||
+            fail "UI library build" $?
+          echo "Phase STILLFAIL_UI=pion Windows ARM64 UI library: $(( $(date +%s) - T0 ))s"
+          "$CC" -O0 -c pion/app/packages/stillfail_host_ts/native/core_api_stub_test.c -o "$RUNNER_TEMP/ui-ts/core_api_stub.obj" ||
+            fail "stand-in core build" $?
+          PION_RT_LIB= PION_RT_CFLAGS=-O0 STILLFAIL_UI_LIB="$RUNNER_TEMP/ui-ts/libstillfail_ui_ts_win_arm64.a" \
+            timeout "$(LEFT)" sh pion/app/scripts/link-stillfail-ts.sh windows "$RUNNER_TEMP/ui-ts/stillfail.exe" "$RUNNER_TEMP/ui-ts/core_api_stub.obj" -Wl,/OPT:NOICF ||
+            fail link $?
+          llvm-readobj --file-headers "$RUNNER_TEMP/ui-ts/stillfail.exe" | tr -d '\r' | grep -E '^ *Machine: ' | tee "$RUNNER_TEMP/ui-ts/machine.txt"
+          grep -q IMAGE_FILE_MACHINE_ARM64 "$RUNNER_TEMP/ui-ts/machine.txt" || fail "ARM64 machine check" 1
           echo "Phase Windows ARM64 gate: $(( $(date +%s) - T0 ))s"
 
       - name: Check time budget and prune CAS before saving
@@ -2197,6 +2227,7 @@ jobs:
         if: always()
         run: |
           ELAPSED=$(( $(date +%s) - ${JOB_START_EPOCH:-$(date +%s)} ))
+          cat "$RUNNER_TEMP/win-warm.log" 2>/dev/null || true
           echo "Job elapsed: ${ELAPSED}s"
           if [ "$ELAPSED" -gt 60 ]; then
             echo "::warning title=CI duration > 60s::pion-app-ui-windows-arm64 took ${ELAPSED}s (> 60s budget)"

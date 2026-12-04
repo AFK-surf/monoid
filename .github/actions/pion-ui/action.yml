@@ -145,6 +145,11 @@ runs:
           ${{ inputs.seed }}
           pion-ui-cas-${{ inputs.slot }}-${{ steps.pin.outputs.os }}-v1-${{ steps.pin.outputs.pion_sha }}-
           pion-ui-cas-${{ inputs.slot }}-${{ steps.pin.outputs.os }}-v1-
+    # (Windows: the image's C: is filled lazily from remote storage, slow the first time a file is read; what the build
+    # will read of it, LLVM, the CAS's headers and the libraries, read ahead in the background: .github/win-warm.py)
+    - if: inputs.mode == 'restore' && runner.os == 'Windows'
+      shell: bash
+      run: nohup python .github/win-warm.py build "${MBUI_WIN_ARCH:-x64}" "$(cygpath -w "$HOME/.cache/pion/cas")" "$RUNNER_TEMP/win-warm.log" > /dev/null 2>&1 &
     - id: build
       if: inputs.mode == 'restore'
       shell: bash
