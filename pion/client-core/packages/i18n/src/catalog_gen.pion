@@ -25,7 +25,7 @@ pub fn branded_products() -> Array[BrandedProduct] {
   ]
 }
 
-pub let CATALOG_COUNT : Int = 1787
+pub let CATALOG_COUNT : Int = 1789
 
 pub fn catalog_entries(key : String) -> Option[LangEntries] {
   match key {
@@ -1429,8 +1429,6 @@ pub fn catalog_entries(key : String) -> Option[LangEntries] {
     "core-views.software.update_failed" => Some(LangEntries::{ zh: CatalogEntry::Plain("更新失败"), zh_tw: CatalogEntry::Plain("更新失敗"), en: CatalogEntry::Plain("Update failed"), ja: CatalogEntry::Plain("アップデート失敗"), ko: CatalogEntry::Plain("업데이트 실패") })
     "core-views.software.updating" => Some(LangEntries::{ zh: CatalogEntry::Plain("正在更新"), zh_tw: CatalogEntry::Plain("正在更新"), en: CatalogEntry::Plain("Updating"), ja: CatalogEntry::Plain("アップデート中"), ko: CatalogEntry::Plain("업데이트 중") })
     "core-views.spent.back" => Some(LangEntries::{ zh: CatalogEntry::Plain("{when}恢复"), zh_tw: CatalogEntry::Plain("{when}恢復"), en: CatalogEntry::Plain("Back {when}"), ja: CatalogEntry::Plain("{when}に回復"), ko: CatalogEntry::Plain("{when} 복구") })
-    "core-views.spent.text" => Some(LangEntries::{ zh: CatalogEntry::Plain("额度已用完"), zh_tw: CatalogEntry::Plain("額度已用完"), en: CatalogEntry::Plain("Out of quota"), ja: CatalogEntry::Plain("利用枠の上限"), ko: CatalogEntry::Plain("한도 소진") })
-    "core-views.spent.until" => Some(LangEntries::{ zh: CatalogEntry::Plain("额度已用完 · {back}"), zh_tw: CatalogEntry::Plain("額度已用完 · {back}"), en: CatalogEntry::Plain("Out of quota · {back}"), ja: CatalogEntry::Plain("利用枠の上限 · {back}"), ko: CatalogEntry::Plain("한도 소진 · {back}") })
     _ => catalog_entries_2(key)
   }
 }
