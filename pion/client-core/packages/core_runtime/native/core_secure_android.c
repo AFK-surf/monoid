@@ -621,3 +621,135 @@ void pion_core_secure_close(void) {
   // (with no VM there is no CoreHost either: none was made)
   if (env) sa_close_host(env, h);
 }
+
+// ── kept.read, listen.* and picked.* (core_app_calls.h's calls), handed to CoreHost's onApp as android_core.c hands
+// them: its Loopback, its saved files' content and its picked files answer them ──
+
+int32_t pion_core_listen_can(void) { return 1; }
+
+// `{` + `head` + the string `s` (`n` bytes, NULL: none) + `tail` + `}`, malloc'd (`len` its length).
+static char *sa_obj(const char *head, const char *s, size_t n, const char *tail, size_t *len) {
+  size_t at = 0;
+  sa_put(NULL, &at, head);
+  if (s) sa_quote(NULL, &at, s, n);
+  sa_put(NULL, &at, tail);
+  char *out = (char *)malloc(at + 1);
+  if (!out) abort();
+  at = 0;
+  sa_put(out, &at, head);
+  if (s) sa_quote(out, &at, s, n);
+  sa_put(out, &at, tail);
+  out[at] = 0;
+  *len = at;
+  return out;
+}
+
+// Call `id` handed over as `op` with `json`, its data directory and generation taken now.
+static void sa_app(int64_t id, const char *op, const char *json, size_t jn, const uint8_t *bytes, size_t bn) {
+  uint64_t gen = 0;
+  char *dir = sa_ready_call(&gen, id, op, NULL, 0, 0);
+  if (!dir) return;
+  sa_hand(gen, dir, id, op, json, jn, bytes, bn, 0);
+  free(dir);
+}
+
+void pion_core_kept_read(int64_t id, const char *at, int64_t at_len, int64_t start, int64_t end) {
+  if (!at || at_len <= 0 || start < 0 || end < start) {
+    cs_answer(cs_now_gen(), id, NULL, "kept.read: at, start and end", NULL, 0, 0);
+    return;
+  }
+  char tail[64];
+  snprintf(tail, sizeof tail, ",\"start\":%lld,\"end\":%lld}", (long long)start, (long long)end);
+  size_t jn = 0;
+  char *json = sa_obj("{\"at\":", at, (size_t)at_len, tail, &jn);
+  sa_app(id, "kept.read", json, jn, NULL, 0);
+  free(json);
+}
+
+void pion_core_listen_open(int64_t id, const char *host, int64_t host_len, int32_t port) {
+  int loop = host && ((host_len == 9 && memcmp(host, "127.0.0.1", 9) == 0) || (host_len == 3 && memcmp(host, "::1", 3) == 0));
+  if (!loop) {
+    cs_answer(cs_now_gen(), id, NULL, "not a loopback address", NULL, 0, 0);
+    return;
+  }
+  char tail[32];
+  snprintf(tail, sizeof tail, ",\"port\":%d}", (int)port);
+  size_t jn = 0;
+  char *json = sa_obj("{\"host\":", host, (size_t)host_len, tail, &jn);
+  sa_app(id, "listen.open", json, jn, NULL, 0);
+  free(json);
+}
+
+void pion_core_listen_next(int64_t id, int32_t lid) {
+  char json[32];
+  int n = snprintf(json, sizeof json, "{\"id\":%d}", (int)lid);
+  sa_app(id, "listen.next", json, (size_t)n, NULL, 0);
+}
+
+void pion_core_listen_respond(int64_t id, int32_t lid, int64_t request, int32_t status, const char *heads, int64_t heads_len,
+                              const uint8_t *body, int64_t body_len) {
+  // the names and values, NUL-ended one after another (an odd one out, or one not ended, left out)
+  const char *parts[128];
+  int n = 0;
+  if (heads && heads_len > 0 && heads[heads_len - 1] == 0) {
+    int64_t at = 0;
+    while (at < heads_len && n < 128) {
+      parts[n++] = heads + at;
+      at += (int64_t)strlen(heads + at) + 1;
+    }
+  }
+  n -= n % 2;
+  char *out = NULL;
+  size_t len = 0;
+  for (int pass = 0; pass < 2; pass++) {
+    size_t at = 0;
+    char head[96];
+    snprintf(head, sizeof head, "{\"id\":%d,\"request\":%lld,\"status\":%d,\"headers\":[", (int)lid, (long long)request, (int)status);
+    sa_put(out, &at, head);
+    for (int i = 0; i < n; i += 2) {
+      sa_put(out, &at, i ? ",[" : "[");
+      sa_quote(out, &at, parts[i], strlen(parts[i]));
+      sa_put(out, &at, ",");
+      sa_quote(out, &at, parts[i + 1], strlen(parts[i + 1]));
+      sa_put(out, &at, "]");
+    }
+    sa_put(out, &at, "]}");
+    if (out) {
+      out[at] = 0;
+      len = at;
+      break;
+    }
+    out = (char *)malloc(at + 1);
+    if (!out) abort();
+  }
+  static const uint8_t none = 0;
+  sa_app(id, "listen.respond", out, len, body ? body : &none, body && body_len > 0 ? (size_t)body_len : 0);
+  free(out);
+}
+
+void pion_core_listen_close(int64_t id, int32_t lid) {
+  char json[32];
+  int n = snprintf(json, sizeof json, "{\"id\":%d}", (int)lid);
+  sa_app(id, "listen.close", json, (size_t)n, NULL, 0);
+}
+
+// (CoreHost closes its listeners as it is told the core closes: pion_core_secure_close)
+void pion_core_listen_close_all(void) {}
+
+void pion_core_picked_read(int64_t id, int32_t file, int64_t start, int64_t end) {
+  char json[96];
+  int n = snprintf(json, sizeof json, "{\"file\":%d,\"start\":%lld,\"end\":%lld}", (int)file, (long long)start, (long long)end);
+  sa_app(id, "picked.read", json, (size_t)n, NULL, 0);
+}
+
+void pion_core_picked_hash(int64_t id, int32_t file) {
+  char json[32];
+  int n = snprintf(json, sizeof json, "{\"file\":%d}", (int)file);
+  sa_app(id, "picked.hash", json, (size_t)n, NULL, 0);
+}
+
+void pion_core_picked_release(int64_t id, int32_t file) {
+  char json[32];
+  int n = snprintf(json, sizeof json, "{\"file\":%d}", (int)file);
+  sa_app(id, "picked.release", json, (size_t)n, NULL, 0);
+}

@@ -1068,19 +1068,19 @@ pub fn ComposerManager::add(
       }, None))
       continue
     }
-    let top_mode = match cm_opt_str(fj, "mode") { Some(m) => m; None => "" }
-    if top_mode == "file" {
-      return Err("station file upload (mode=file) is not yet wired in Pion core")
-    }
+    // (a file named by where it is and sent as a file, with no drive to stage it from: its bytes beside the call, sent
+    // up from here as any file picked is, `ref` kept with it, composer.ts `add`'s `{ blob, ...ref }`)
+    let mut ref_blob = false
     let ref_opt : Option[ComposerRef] = match base_codec::json_get(fj, "ref") {
       Some(rj) => match (cm_nonempty_str(rj, "station"), cm_nonempty_str(rj, "path")) {
         (Some(rst), Some(rpath)) => {
           let sname = match cm_nonempty_str(rj, "stationName") { Some(n) => n; None => rst }
           let mode = match cm_opt_str(rj, "mode") { Some("file") => "file"; _ => "path" }
           let drive = composer_drive_of(fj, rst)
-          // (sent as a file: of its station's drive, copied there among its uploads, composer_stage.pion)
-          if mode == "file" && drive.is_none() {
-            return Err("station file upload (mode=file) is not yet wired in Pion core")
+          // (sent as a file: of its station's drive, copied there among its uploads, composer_stage.pion; else its
+          // bytes beside the call)
+          if mode == "file" && drive.is_none() && !cm_bool(rj, "dir") {
+            ref_blob = true
           }
           Some(ComposerRef::{
             station: rst,
@@ -1115,7 +1115,7 @@ pub fn ComposerManager::add(
       continue
     }
     let done_opt = base_codec::json_get(fj, "done")
-    if ref_opt.is_none() && done_opt.is_none() {
+    if (ref_opt.is_none() || ref_blob) && done_opt.is_none() {
       // (its bytes beside the call: up from here, or waiting here for its station or its message)
       let (start, len) = match bytes {
         Some(b) => match views::host_bytes_of(fj, b.length()) {
@@ -1157,7 +1157,7 @@ pub fn ComposerManager::add(
         error: if too_big { Some(i18n::tr(lang, "core-misc.composer.too_big")) } else { None },
         waits: !too_big && wait,
         pasted: base_codec::json_get(fj, "pasted"),
-        ref_: None,
+        ref_: ref_opt,
         link: None,
         quote: None,
       }, cm_nonempty_str(fj, "quote")))
@@ -1222,9 +1222,9 @@ pub fn ComposerManager::add(
 }
 
 /// `composer.mode`: back to a path here; to a file, `mode_file` (composer_stage.pion).
-pub fn ComposerManager::mode(self : ComposerManager, key : String, id : String, mode : String) -> Result[Int, String] {
+pub fn ComposerManager::mode(self : ComposerManager, key : String, id : String, mode : String, lang : String = "zh") -> Result[Int, String] {
   if mode == "file" {
-    return self.mode_file(key, id)
+    return self.mode_file(key, id, lang=lang)
   }
   let s = self.state_for(key)
   let next_mode = "path"

@@ -153,6 +153,10 @@ pub struct ClientCore {
   board_pictures : Array[(String, (String, Bytes))]
   // how each station's ways are measured again as a person asks (`station.measure`, cc_calls_station_asks.pion)
   station_measurers : Map[String, ((effect::Exit[Unit]) -> Unit) -> Unit]
+  // the loopback listeners of logins this device relays, and the host's listening (`Relays`, cc_login_relay.pion)
+  login_relays : LoginRelays
+  // the host's picked files, read a part at a time as they go up (`picked.*`, composer_picked.pion)
+  picked : PickedFiles
   // each workspace's `PROJECTS.jsonl` info as its stations said it (`cc_projects_info.pion`)
   projects_info : Map[String, ProjectsInfoWs]
   // the folders of stations' drives read as shown (`drive`, cc_station_drive.pion)
@@ -415,6 +419,8 @@ pub fn ClientCore::new(
     board_staged: Map::new(),
     board_pictures: [],
     station_measurers: Map::new(),
+    login_relays: LoginRelays::new(),
+    picked: PickedFiles::new(),
     projects_info: Map::new(),
     drive_folders: DriveFolders::new(),
     marks_wanted: Map::new(),

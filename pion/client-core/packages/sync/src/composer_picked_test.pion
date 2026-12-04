@@ -1,0 +1,134 @@
+// A file picked in the app and held by its host (`blob.hostFile`), read from it a part at a time (`picked.read`) and
+// let go of there (`picked.release`) before it goes up as one handed beside the call; and a file named by where it is
+// and sent as a file with no drive to stage it from (`ref.mode: "file"`), its bytes beside the call.
+
+import "base_codec"
+import "effect"
+
+/// The host's held files as the tests have them: one file, its reads and releases, a read it fails.
+struct FakePicked {
+  file : Int
+  bytes : Bytes
+  reads : Array[(Int64, Int64)]
+  released : Array[Int]
+  mut fail_at : Int
+}
+
+fn FakePicked::new(file : Int, size : Int) -> FakePicked {
+  let b = Bytes::new(size)
+  for i in 0..<size {
+    b[i] = (i % 251).to_byte()
+  }
+  FakePicked::{ file, bytes: b, reads: [], released: [], fail_at: -1 }
+}
+
+fn FakePicked::host(self : FakePicked) -> PickedHost {
+  PickedHost::{
+    read_k: fn(file : Int, start : Int64, end : Int64, k : (Result[Bytes, String]) -> Unit) -> Unit {
+      self.reads.push((start, end))
+      if file != self.file || self.reads.length() - 1 == self.fail_at || end.to_int() > self.bytes.length() {
+        k(Err("picked.read: not readable"))
+        return
+      }
+      k(Ok(self.bytes.slice(start.to_int(), end.to_int())))
+    },
+    hash_k: fn(_ : Int, k : (Option[String]) -> Unit) -> Unit { k(None) },
+    release: fn(file : Int) -> Unit { self.released.push(file) },
+  }
+}
+
+fn cp_must(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("check failed: " + msg)
+  }
+}
+
+fn cp_reply(core : ClientCore, id : Int) -> String {
+  let want = "\"id\":" + id.to_string() + ","
+  for e in core.pending_wire_events {
+    if e.json.contains(want) {
+      return e.json
+    }
+  }
+  ""
+}
+
+/// `composer.add` of a file the host holds (`hostFile`), of `size`.
+fn cp_add_held(core : ClientCore, id : Int, key : String, station : String, fid : String, file : Int, size : Int64) -> Option[(String, Option[Bytes])] {
+  core.handle_wire("{\"id\":" + id.to_string() + ",\"call\":\"composer.add\",\"params\":{\"key\":\"" + key + "\",\"station\":\"" + station +
+    "\",\"files\":[{\"id\":\"" + fid + "\",\"name\":\"" + fid + ".mov\",\"size\":" + size.to_string() + ",\"blob\":{\"hostFile\":" + file.to_string() + ",\"size\":" + size.to_string() + ",\"type\":\"video/quicktime\"}}]}}")
+}
+
+test "picked: a held file read a part at a time, let go of on the host once read, then going up as one handed beside the call" {
+  let rt = effect::Runtime::new()
+  let sim_db = SimAccountDb::new(rt)
+  let st = AgStation::new()
+  let core = ag_core(rt, sim_db, st, "codex", false)
+  let station = ch_st("st1")
+  let key = station + ":c-1"
+  core.note_station_link(station, ConnectionState::Connected)
+  let size = views::UPLOAD_PART + 1000
+  let held = FakePicked::new(7, size)
+  core.set_picked_host(held.host())
+  cp_must(cp_add_held(core, 1, key, station, "v1", 7, size.to_int64()).is_none(), "answered once read")
+  let _ = rt.run_ready()
+  cp_must(cp_reply(core, 1).contains("\"version\""), "taken: " + cp_reply(core, 1))
+  cp_must(held.reads.length() == 2 && held.reads[0].0 == 0L && held.reads[0].1 == views::UPLOAD_PART.to_int64() && held.reads[1].1 == size.to_int64(), "UPLOAD_PART at a time")
+  cp_must(held.released.length() == 1 && held.released[0] == 7, "let go of once read")
+  cp_must(st.count("POST", "/uploads/parts?") == 1, "going up as added")
+  let (_, body) = st.waiting("POST", "/uploads/parts?")
+  cp_must(body.length() > 0, "its first part")
+  let comp = match core.handle_wire("{\"id\":2,\"subscribe\":{\"topic\":\"composer\",\"key\":\"" + key + "\"}}") { Some((t, _)) => t; None => "" }
+  cp_must(comp.contains("\"id\":\"v1\"") && comp.contains("\"size\":" + size.to_string()), "on its card: " + comp)
+}
+
+test "picked: one the host cannot read fails the call, every held file let go of; one too big let go of unread, said on its card; no host, none taken" {
+  let rt = effect::Runtime::new()
+  let sim_db = SimAccountDb::new(rt)
+  let st = AgStation::new()
+  let core = ag_core(rt, sim_db, st, "codex", false)
+  let station = ch_st("st1")
+  let key = station + ":c-1"
+  core.note_station_link(station, ConnectionState::Connected)
+  // no host holding files: refused as one with no bytes beside it
+  let none = match cp_add_held(core, 1, key, station, "v0", 7, 10L) { Some((t, _)) => t; None => "" }
+  cp_must(none.contains("error"), "no host: " + none)
+  let held = FakePicked::new(7, 10)
+  held.fail_at = 0
+  core.set_picked_host(held.host())
+  let _ = cp_add_held(core, 2, key, station, "v1", 7, 10L)
+  let _ = rt.run_ready()
+  cp_must(cp_reply(core, 2).contains("unreadable") && held.released.length() == 1, "refused, let go of: " + cp_reply(core, 2))
+  cp_must(st.count("POST", "/uploads/parts?") == 0, "nothing sent")
+  // too big: unread, let go of, said on its card
+  let big = 1073741825L
+  let _ = cp_add_held(core, 3, key, station, "v2", 7, big)
+  let _ = rt.run_ready()
+  cp_must(cp_reply(core, 3).contains("\"version\"") && held.reads.length() == 1 && held.released.length() == 2, "too big: unread: " + cp_reply(core, 3))
+  let comp = match core.handle_wire("{\"id\":4,\"subscribe\":{\"topic\":\"composer\",\"key\":\"" + key + "\"}}") { Some((t, _)) => t; None => "" }
+  cp_must(comp.contains("\"id\":\"v2\"") && comp.contains("\"error\""), "said on its card: " + comp)
+  cp_must(st.count("POST", "/uploads/parts?") == 0, "nothing sent")
+}
+
+test "composer.add: a file named by where it is and sent as a file, no drive to stage it from, goes up of its bytes beside the call; mode on the file itself is let be" {
+  let rt = effect::Runtime::new()
+  let sim_db = SimAccountDb::new(rt)
+  let st = AgStation::new()
+  let core = ag_core(rt, sim_db, st, "codex", false)
+  let station = ch_st("st1")
+  let key = station + ":c-1"
+  core.note_station_link(station, ConnectionState::Connected)
+  let line = "{\"id\":1,\"call\":\"composer.add\",\"params\":{\"key\":\"" + key + "\",\"station\":\"" + station +
+  "\",\"files\":[{\"id\":\"r1\",\"name\":\"notes.txt\",\"size\":5,\"mode\":\"file\",\"ref\":{\"station\":\"w/mac\",\"path\":\"/Users/lin/notes.txt\",\"mode\":\"file\"},\"blob\":{\"hostBytes\":[0,5],\"type\":\"text/plain\"}}]}}"
+  let got = match core.handle_wire(line, bytes=Some("hello".to_bytes())) { Some((t, _)) => t; None => "" }
+  cp_must(got.contains("\"version\""), "taken: " + got)
+  let _ = rt.run_ready()
+  cp_must(st.count("POST", "/uploads/parts?") == 1, "going up of its bytes")
+  let comp = match core.handle_wire("{\"id\":2,\"subscribe\":{\"topic\":\"composer\",\"key\":\"" + key + "\"}}") { Some((t, _)) => t; None => "" }
+  cp_must(comp.contains("/Users/lin/notes.txt"), "its ref kept: " + comp)
+  // with no bytes beside it: refused
+  let bare = "{\"id\":3,\"call\":\"composer.add\",\"params\":{\"key\":\"" + key + "\",\"station\":\"" + station +
+  "\",\"files\":[{\"id\":\"r2\",\"name\":\"a.txt\",\"size\":5,\"ref\":{\"station\":\"w/mac\",\"path\":\"/a.txt\",\"mode\":\"file\"}}]}}"
+  let no = match core.handle_wire(bare) { Some((t, _)) => t; None => "" }
+  cp_must(no.contains("error"), "no bytes: " + no)
+}

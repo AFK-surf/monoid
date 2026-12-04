@@ -343,8 +343,30 @@ fn KeptSim::answer(self : KeptSim, op : String, args : base_codec::Json) -> shel
     }
     return kj_rows(rows)
   }
+  // (where each was saved: `[at, size, type, mtime]` by id)
   if q == KEPT_SAVED_ROW || q == KEPT_SAVED_AT || q == KEPT_SAVED_TYPE {
-    return kj_rows(none)
+    return match self.saved.get(p_str(p, 0)) {
+      Some(r) =>
+      if q == KEPT_SAVED_ROW {
+        kj_rows([[r[0], r[1], r[2], r[3]]])
+      } else if q == KEPT_SAVED_AT {
+        kj_rows([[r[0]]])
+      } else {
+        kj_rows([[r[2]]])
+      }
+      None => kj_rows(none)
+    }
+  }
+  if q == KEPT_SAVED_PUT {
+    self.saved.set(p_str(p, 0), [p[1], p[2], p[3], p[4]])
+    return shell::AskResult::Ok(base_codec::json_int(1))
+  }
+  if q == KEPT_SAVED_GONE {
+    match self.saved.get(p_str(p, 0)) {
+      Some(r) => if base_codec::json_stringify(r[0]) == base_codec::json_stringify(p[1]) { self.saved.remove(p_str(p, 0)) }
+      None => ()
+    }
+    return shell::AskResult::Ok(base_codec::json_int(1))
   }
   if q == KEPT_DOWNLOADS {
     let rows : Array[Array[base_codec::Json]] = []

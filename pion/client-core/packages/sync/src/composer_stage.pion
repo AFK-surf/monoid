@@ -80,8 +80,9 @@ fn ref_moded(r : ComposerRef, mode : String) -> ComposerRef {
 }
 
 /// `composer.mode` to a file: a file dragged in from a station's drive goes up (its station copies it); one with no
-/// drive location said (its bytes would come of the page) is refused as before.
-fn ComposerManager::mode_file(self : ComposerManager, key : String, id : String) -> Result[Int, String] {
+/// drive location said, whose bytes this core never held (a path's), says on its card that it has nothing to send
+/// (`upload_missing`, `mode`'s `!held`); a folder with none stays a path.
+fn ComposerManager::mode_file(self : ComposerManager, key : String, id : String, lang : String = "zh") -> Result[Int, String] {
   let s = self.state_for(key)
   let mut updated = false
   for i in 0..<s.files.length() {
@@ -95,7 +96,12 @@ fn ComposerManager::mode_file(self : ComposerManager, key : String, id : String)
           return Ok(s.version)
         }
         if r.drive.is_none() {
-          return Err("station file upload (mode=file) is not yet wired in Pion core")
+          if r.dir {
+            return Ok(s.version)
+          }
+          s.files[i] = file_with_ref(f, ref_moded(r, "file"), None, f.done, Some(i18n::tr(lang, "core-misc.composer.upload_missing", [("name", f.name)])))
+          updated = true
+          continue
         }
         s.files[i] = file_with_ref(f, ref_moded(r, "file"), None, f.done, None)
         updated = true

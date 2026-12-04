@@ -921,3 +921,6 @@ void pion_core_secure_ask(int64_t id, const char *reason, int64_t reason_len) {
   const char *no = refused();
   cs_answer(cs_now_gen(), id, no ? NULL : "{}", no, NULL, 0, 0);
 }
+
+// kept.read, listen.* and picked.* (core_app_calls.h): linux_core.c's, a saved file read on the core's thread.
+#include "core_app_calls.h"

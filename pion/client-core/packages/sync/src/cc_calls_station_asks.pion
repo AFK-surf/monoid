@@ -2,7 +2,7 @@
 // `client/core-ts/src/station/calls.ts` `handlers.driveRefresh` and `client/core-ts/src/station/sync.ts` `driveRefresh`:
 // `#drive` read as it is shown, answered `null` once it is), a login's page to open (`machineLogin.open`,
 // `handlers.machineLoginOpen`: its device code's page, else the page to open, of the logins held as the `machineLogins`
-// topic read them; this core takes no loopback callback, so none is listened for here) and the ways to it measured
+// topic read them; a loopback login's callback listened for here first, `cc_login_relay.pion`) and the ways to it measured
 // again (`station.measure`, `handlers.stationMeasure`, `mesh.ts` `remeasure`: its ways dialled and pinged, the requests
 // moved to the best; `unsupported` where its link is no mesh's).
 
@@ -56,7 +56,9 @@ fn ClientCore::call_drive_refresh(self : ClientCore, id : Int64, params : base_c
 }
 
 /// `machineLogin.open {station, id, here?}`: the page to open of a login its station said (`devicePage` of its
-/// `codeUrl`, else its `url`), `{url}`; gone, `http_404`; none to open here, refused.
+/// `codeUrl`, else its `url`), `{url}`; gone, `http_404`; none to open here, refused. A loopback login under way,
+/// unless the station is this machine (`here`), has its callback listened for here first (`Relays.start`), answered
+/// once it is, or refused (the port taken here) before anything is opened.
 fn ClientCore::call_machine_login_open(self : ClientCore, id : Int64, params : base_codec::Json) -> Option[protocol::CoreEvent] {
   let p = match read_params(self.lang, params, [
     param("station", ParamKind::Str, ParamMode::Req),
@@ -96,10 +98,32 @@ fn ClientCore::call_machine_login_open(self : ClientCore, id : Int64, params : b
     Some(u) => Some(u)
     None => present::device_page(base_codec::json_get(l, "url"))
   }
-  match url {
-    Some(u) => Some(protocol::CoreEvent::Ok(id, base_codec::json_obj([("url", base_codec::json_str(u))]), None))
-    None => Some(protocol::CoreEvent::Err(id, invalid_params(i18n::tr(self.lang, "core-logic.machineLogin.noPage"))))
+  let u = match url {
+    Some(u) => u
+    None => return Some(protocol::CoreEvent::Err(id, invalid_params(i18n::tr(self.lang, "core-logic.machineLogin.noPage"))))
   }
+  let answer = protocol::CoreEvent::Ok(id, base_codec::json_obj([("url", base_codec::json_str(u))]), None)
+  let ended = match base_codec::json_get(l, "endedAt") {
+    Some(base_codec::Json::Num(_, _)) => true
+    _ => false
+  }
+  let loopback = match base_codec::json_get(l, "step") {
+    Some(base_codec::Json::Str("loopback")) => true
+    _ => false
+  }
+  match login_expect_of(l) {
+    Some(expect) => if loopback && !param_bool(p, "here") && !ended {
+      self.relay_start(st, want, expect, fn(got : Result[Unit, protocol::CoreError]) -> Unit {
+        match got {
+          Ok(_) => self.reply_later(answer)
+          Err(e) => self.reply_later(protocol::CoreEvent::Err(id, e))
+        }
+      })
+      return None
+    }
+    None => ()
+  }
+  Some(answer)
 }
 
 /// How station `st`'s ways are measured again as a person asks (`wire.measure`): its mesh's (`MeshStationTransport::

@@ -631,3 +631,82 @@ void pion_core_secure_ask(int64_t id, const char *reason_p, int64_t reason_len) 
     }
   });
 }
+
+// ── kept.read, picked.* and listen.* (core_app_calls.h), as apple_core.mm answers them ──
+
+// Held picked files (invar's ios_app.m): weak fallbacks for a host that reads every picked file whole (the Mac's).
+__attribute__((weak)) int mb_host_picked_read(int32_t file, int64_t start, int64_t end, uint8_t **out, size_t *out_len) {
+  (void)file, (void)start, (void)end, (void)out, (void)out_len;
+  return -1;
+}
+__attribute__((weak)) int mb_host_picked_hash(int32_t file, char out_hex[65]) {
+  (void)file, (void)out_hex;
+  return -1;
+}
+__attribute__((weak)) void mb_host_picked_release(int32_t file) { (void)file; }
+
+#define CA_OWN_KEPT 1
+#define CA_OWN_PICKED 1
+#include "core_app_calls.h"
+
+// apple_core.mm `core_kept`: an absolute path alone, read off the core's thread; none where it cannot be opened or its
+// start reached.
+void pion_core_kept_read(int64_t id, const char *at, int64_t at_len, int64_t start, int64_t end) {
+  uint64_t gen = cs_now_gen();
+  if (!at || at_len <= 0 || start < 0 || end < start) {
+    cs_answer(gen, id, NULL, "kept.read: at, start and end", NULL, 0, 0);
+    return;
+  }
+  NSString *path = [[NSString alloc] initWithBytes:at length:(NSUInteger)at_len encoding:NSUTF8StringEncoding];
+  dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+    @autoreleasepool {
+      NSFileHandle *f = path.isAbsolutePath ? [NSFileHandle fileHandleForReadingAtPath:path] : nil;
+      NSData *d = nil;
+      if (f) {
+        NSError *e = nil;
+        if ([f seekToOffset:(unsigned long long)start error:&e]) d = [f readDataUpToLength:(NSUInteger)(end - start) error:&e];
+        [f closeAndReturnError:nil];
+      }
+      if (d) cs_answer(gen, id, "{}", NULL, d.bytes, d.length, 1);
+      else cs_answer(gen, id, "{\"none\":true}", NULL, NULL, 0, 0);
+    }
+  });
+}
+
+// apple_core.mm `core_picked`: the host's held picked files, read off the core's thread.
+void pion_core_picked_read(int64_t id, int32_t file, int64_t start, int64_t end) {
+  uint64_t gen = cs_now_gen();
+  if (start < 0 || end < start) {
+    cs_answer(gen, id, NULL, "picked.read: start and end", NULL, 0, 0);
+    return;
+  }
+  dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+    uint8_t *buf = NULL;
+    size_t len = 0;
+    if (mb_host_picked_read(file, start, end, &buf, &len) == 0) cs_answer(gen, id, "{}", NULL, buf, len, 1);
+    else cs_answer(gen, id, NULL, "picked.read: not readable", NULL, 0, 0);
+    free(buf);
+  });
+}
+
+void pion_core_picked_hash(int64_t id, int32_t file) {
+  uint64_t gen = cs_now_gen();
+  dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+    char hex[65] = {0};
+    if (mb_host_picked_hash(file, hex) == 0) {
+      char json[96];
+      snprintf(json, sizeof json, "{\"sha256\":\"%.64s\"}", hex);
+      cs_answer(gen, id, json, NULL, NULL, 0, 0);
+    } else {
+      cs_answer(gen, id, NULL, "picked.hash: not readable", NULL, 0, 0);
+    }
+  });
+}
+
+void pion_core_picked_release(int64_t id, int32_t file) {
+  uint64_t gen = cs_now_gen();
+  dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+    mb_host_picked_release(file);
+    cs_answer(gen, id, "{}", NULL, NULL, 0, 0);
+  });
+}

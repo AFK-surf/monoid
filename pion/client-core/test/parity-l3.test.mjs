@@ -2888,8 +2888,11 @@ test("Sub-suite 17: driveBrowse, connects, loginShown and client reports TS vs P
     for (let i = 0; i < per * 2; i++) {
       const l = { id: rng.pick(["l1", 4]), name: rng.pick(["rclone", "gcloud", ""]), command: rng.pick([["rclone", "config"], "x y", undefined]), state: rng.pick(["browser", "starting", "code", "done", "failed", "cancelled", "verifying", "input"]), step: rng.pick(["open", "loopback", "device", "terminal", undefined]), url: rng.pick(URLS), codeUrl: rng.pick(URLS), domain: rng.pick(["127.0.0.1:53682", undefined]), code: rng.pick(["ABCD-1234", undefined]), waiting: rng.next() < 0.3, paste: rng.next() < 0.3, browser: rng.next() < 0.5, screen: rng.pick(["s1", undefined]), endedAt: rng.pick([undefined, null, 5]), timedOut: rng.next() < 0.2, by: { email: "a@x.com", name: rng.pick(["张三", ""]) }, startedAt: 3, expiresAt: 4, callback: rng.pick([undefined, { port: 8085 }]), byCode: rng.next() < 0.2, error: rng.pick([undefined, "boom"]) };
       setCurrent(lang);
-      const ts = loginsTs.loginShown(l, "ws/st", "studio", 1_700_000_000_000, 480, false, null);
-      assertExact(ts, await rpc.call("machine.loginShown", { lang, login: l, station: "ws/st", stationName: "studio", now: 1_700_000_000_000, offsetMin: 480 }), `loginShown ${lang} ${JSON.stringify(l)}`);
+      // (as this device takes its callback now, or could not the last time it was opened here: Relays)
+      const listening = rng.next() < 0.3;
+      const refused = rng.pick([null, "本机 8085 端口被占用"]);
+      const ts = loginsTs.loginShown(l, "ws/st", "studio", 1_700_000_000_000, 480, listening, refused);
+      assertExact(ts, await rpc.call("machine.loginShown", { lang, login: l, station: "ws/st", stationName: "studio", now: 1_700_000_000_000, offsetMin: 480, listening, refused }), `loginShown ${lang} ${listening} ${refused} ${JSON.stringify(l)}`);
       n.logins++;
     }
   }

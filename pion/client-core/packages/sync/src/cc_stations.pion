@@ -671,6 +671,8 @@ pub fn ClientCore::stop(self : ClientCore) -> Unit {
   self.passwords_let_go()
   // (a preview's WebSockets let go of as the session stops, nothing said)
   self.preview_sockets_let_go()
+  // (every login's loopback relay let go of, its listeners closed: `stations.close`'s `relays.close`)
+  self.relays_close()
   self.local_outbox.set_online(false)
   self.sync.bump_epoch()
   self.events.stop()

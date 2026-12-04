@@ -242,6 +242,24 @@ jobs:
           path: ~/.cache/pion/git
           key: pion-ui-git-v6-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}
 
+      - name: The Pion core's app calls on a real loopback listener (kept.read, listen.*, picked.*)
+        run: |
+          set -euo pipefail
+          # (invar's linux_listen.c at the pin pionc fetched, as the app links it: core_app_calls.h under
+          # PION_CORE_IN_PION_APP, plain, ASan + UBSan, and TSan; what is invar's own told apart: its listener left
+          # allocated once closed, and `accept_main`'s plain read of the `closed` flag its queue sets atomically)
+          printf 'leak:mb_listen_open\n' > "$RUNNER_TEMP/lsan.supp"
+          printf 'race:accept_main\n' > "$RUNNER_TEMP/tsan.supp"
+          export LSAN_OPTIONS="suppressions=$RUNNER_TEMP/lsan.supp" TSAN_OPTIONS="suppressions=$RUNNER_TEMP/tsan.supp"
+          REV="$(awk '/AFK-surf\/invar.git/ { f = 1 } f && /^rev = / { gsub(/"/, "", $3); print $3; exit }' pion/app/pion.lock)"
+          LISTEN="$HOME/.cache/pion/git/checkouts/$REV/packages/host/native/linux_listen.c"
+          test -f "$LISTEN"
+          for SAN in "" "-fsanitize=address,undefined" "-fsanitize=thread"; do
+            cc -std=gnu11 -Wall -Wextra -Werror $SAN -Iclient/hermes-host pion/client-core/packages/core_runtime/native/core_app_calls_test.c \
+              "$LISTEN" -lpthread -o "$RUNNER_TEMP/core_app_calls_test"
+            "$RUNNER_TEMP/core_app_calls_test"
+          done
+
       - name: Restore Pion CAS
         id: cas-cache
         uses: actions/cache/restore@v4

@@ -338,15 +338,30 @@ fn ClientCore::call_composer_add(self : ClientCore, req : protocol::CoreRequest,
     Some(base_codec::Json::Arr(xs)) => xs
     _ => []
   }
+  // (files the host holds read from it first, then taken as handed beside the call: composer_picked.pion)
+  let picked = self.composer_picked_k(files, bytes, fn(got : Result[(Array[base_codec::Json], Option[Bytes]), protocol::CoreError]) -> Unit {
+    match got {
+      Ok((fs, bs)) => self.reply_later(self.composer_add_now(id, key, st, fs, bs))
+      Err(e) => self.reply_later(protocol::CoreEvent::Err(id, e))
+    }
+  })
+  if picked {
+    return None
+  }
+  Some(self.composer_add_now(id, key, st, files, bytes))
+}
+
+/// `composer.add`'s files taken, their bytes beside the call.
+fn ClientCore::composer_add_now(self : ClientCore, id : Int64, key : String, st : String, files : Array[base_codec::Json], bytes : Option[Bytes]) -> protocol::CoreEvent {
   // (a new chat's, or one added while its station is down, waits here: `#waitsFor`)
   let wait = self.composer_waits_for(key, st)
   let sources : Array[(String, Bytes, String)] = []
   match self.composers.add(key, st, files, bytes=bytes, wait=wait, sources=sources, lang=self.lang) {
     Ok(v) => {
       self.composer_added(key, st, sources, wait)
-      return Some(protocol::CoreEvent::Ok(id, base_codec::json_obj([("version", base_codec::json_int(v))]), None))
+      protocol::CoreEvent::Ok(id, base_codec::json_obj([("version", base_codec::json_int(v))]), None)
     }
-    Err(msg) => return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "unsupported", message: msg }))
+    Err(msg) => protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "unsupported", message: msg })
   }
 }
 
@@ -361,7 +376,7 @@ fn ClientCore::call_composer_mode(self : ClientCore, req : protocol::CoreRequest
     None => return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "bad_params", message: "missing id" }))
   }
   let mode = match proto_str(params, "mode") { Some(m) => m; None => "path" }
-  match self.composers.mode(key, fid, mode) {
+  match self.composers.mode(key, fid, mode, lang=self.lang) {
     Ok(v) => {
       // (to a file: one of its station's drive staged there, once: one staged before keeps what came of it; or waiting
       // with the draft, composer_stage.pion)

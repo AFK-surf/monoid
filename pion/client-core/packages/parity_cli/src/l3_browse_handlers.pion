@@ -136,7 +136,8 @@ pub fn handle_l3_browse_op(op : String, args : base_codec::Json) -> Option[Strin
     return Some(ok_resp(present::connects_view(stations, present::cj_string(args, "me"), present::cj_arr(args, "members"), present::cj_true(args, "mine"), clock)))
   }
   if op == "machine.loginShown" {
-    return Some(ok_resp(present::login_shown(lang, get_json(args, "login"), get_str(args, "station"), get_str(args, "stationName"), ph_num(args, "now").to_int64(), ph_num(args, "offsetMin").to_int())))
+    let listening = match base_codec::json_get(args, "listening") { Some(base_codec::Json::Bool(true)) => true; _ => false }
+    return Some(ok_resp(present::login_shown(lang, get_json(args, "login"), get_str(args, "station"), get_str(args, "stationName"), ph_num(args, "now").to_int64(), ph_num(args, "offsetMin").to_int(), listening=listening, refused=get_opt_str(args, "refused"))))
   }
   if op == "client.errorSaid" {
     let (source, message) = present::client_error_said(get_str(args, "source"), get_str(args, "message"))
