@@ -19,7 +19,8 @@ extern "C" fn host_signal_fd() -> Int
 extern "C" fn host_run_lock(path : Ptr) -> Int
 extern "C" fn host_status_listener(path : Ptr) -> Int
 extern "C" fn host_is_loop_listener(fd : Int) -> Int
-extern "C" fn kill(pid : Int, sig : Int) -> Int
+// (kill(pid, 0) on Unix; OpenProcess and GetExitCodeProcess on Windows, which has no kill)
+extern "C" fn host_pid_alive(pid : Int) -> Int
 extern "C" fn getpid() -> Int
 
 fn opt(args : Array[String], key : String) -> Option[String] {

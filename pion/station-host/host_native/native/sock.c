@@ -10,11 +10,13 @@
 #endif
 #include "net.h"
 
-#include <fcntl.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#ifndef _WIN32
+#include <fcntl.h>
 #include <unistd.h>
+#endif
 
 static void tell_id(const char *op, int64_t id) {
   char j[40];
@@ -42,6 +44,37 @@ static int64_t run_id(hn_buf *j, const void *bytes, size_t n, int has, const cha
   return id_answer(c);
 }
 
+// A listener the shell binds on 127.0.0.1 at a free port (`*port`); its handle or -1. Where the shell cannot take a
+// descriptor (Windows: `tcp.listen` takes an `fd` on Unix alone) this is how a listener of its own is had.
+int64_t host_sock_listen_local(int *port) {
+  *port = -1;
+  int status;
+  hn_call *c = hn_run("tcp.listen", "{\"port\":0}", 10, NULL, 0, 0, -1, 10000, &status);
+  if (!c) return -1;
+  int64_t id = -1;
+  if (!hn_error(c)) {
+    size_t n;
+    const char *a = hn_json(c, &n);
+    id = hn_int(a, n, "id", -1);
+    int64_t p = hn_int(a, n, "port", -1);
+    if (id >= 0 && (p <= 0 || p > 65535)) {
+      tell_id("listen.close", id);
+      id = -1;
+    } else {
+      *port = (int)p;
+    }
+  }
+  hn_release(c);
+  return id;
+}
+
+#ifdef _WIN32
+// The shell takes no descriptor on Windows (a SOCKET is not a Unix fd it can adopt): host_sock_listen_local instead.
+int64_t host_sock_listen_fd(int fd) {
+  (void)fd;
+  return -1;
+}
+#else
 // A listening socket handed to the shell (a duplicate of `fd`, which stays the caller's); its handle or -1. Once the
 // call is made the duplicate is the shell's, closed by it whatever comes of the call, never here.
 int64_t host_sock_listen_fd(int fd) {
@@ -54,6 +87,7 @@ int64_t host_sock_listen_fd(int fd) {
   if (hn_wait(&c, 1, -1, hn_now_ms() + 10000) != 0) { hn_abandon(c); return -1; }
   return id_answer(c);
 }
+#endif
 int64_t host_sock_accept(int64_t listener, int wake, int ms) {
   char j[40];
   int n = snprintf(j, sizeof j, "{\"id\":%lld}", (long long)listener);

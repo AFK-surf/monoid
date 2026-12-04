@@ -134,7 +134,8 @@ extern "C" fn rmdir(path : Ptr) -> Int
 extern "C" fn open(path : Ptr, flags : Int, mode : Int) -> Int
 extern "C" fn read(fd : Int, buf : Ptr, count : Int) -> Int
 extern "C" fn write(fd : Int, buf : Ptr, len : Int) -> Int
-extern "C" fn poll(fds : Ptr, nfds : Int64, timeout : Int) -> Int
+// poll(2) over the Unix `struct pollfd` layout written below (admin_http.c: WSAPoll on Windows).
+extern "C" fn host_poll(fds : Ptr, nfds : Int64, timeout : Int) -> Int
 
 test "resolve_session_chat_dir reads cwd ?? workspace from SQLite sessions table" {
   let dir = "/tmp/stillfail-test-chat-dir-" + clock_monotonic_us().to_string()
@@ -216,7 +217,7 @@ fn write_all_posix(dst_fd : Int, buf : Ptr, n : Int, cancel_fd : Int) -> Bool {
     ptr_write_u8(pfs, 13L, 0)
     ptr_write_u8(pfs, 14L, 0)
     ptr_write_u8(pfs, 15L, 0)
-    let pr = poll(pfs, 2L, 1000)
+    let pr = host_poll(pfs, 2L, 1000)
     if pr < 0 { continue }
     let crev = ptr_read_u8(pfs, 14L)
     if crev != 0 { ok = false; break }
@@ -241,7 +242,7 @@ fn pump_fd_one_way(src_fd : Int, dst_fd : Int, cancel_fd : Int) -> Unit {
     ptr_write_u8(pfs, 13L, 0)
     ptr_write_u8(pfs, 14L, 0)
     ptr_write_u8(pfs, 15L, 0)
-    let pr = poll(pfs, 2L, 1000)
+    let pr = host_poll(pfs, 2L, 1000)
     if pr <= 0 { continue }
     if ptr_read_u8(pfs, 14L) != 0 { break }
     let srev = ptr_read_u8(pfs, 6L)

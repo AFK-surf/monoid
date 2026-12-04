@@ -31,6 +31,8 @@ extern "C" fn pt_proc_read(
 
 extern "C" fn pt_proc_close_stdin(h : Int64) -> Unit = "pion_proc_close_stdin"
 
+extern "C" fn pt_proc_write(h : Int64, buf : Ptr, len : Int, err_buf : Ptr, err_cap : Int) -> Int = "pion_proc_write"
+
 extern "C" fn pt_proc_wait(
   h : Int64,
   block : Int,
@@ -157,6 +159,36 @@ fn pt_write_all(fd : Int, data : Bytes, stop_flag : AtomicInt) -> Bool {
     }
     off = off + n
   }
+  ptr_free(buf)
+  ok
+}
+
+/// Windows' stdin writer: the child's pipe is std/proc's own handle there (`mesh_stdin_writer_of` finds no descriptor
+/// of it), written through `pion_proc_write` on this writer's own thread. Its write waits while the child takes
+/// nothing; a stop ends the child's whole tree (its job), which breaks the pipe and ends the write.
+fn pt_write_all_proc(h : Int64, data : Bytes, stop_flag : AtomicInt) -> Bool {
+  let len = data.length()
+  if len == 0 { return true }
+  let chunk_cap = if len < 65536 { len } else { 65536 }
+  let buf = ptr_alloc(chunk_cap.to_int64())
+  let err_buf = ptr_alloc(256L)
+  let mut off = 0
+  let mut ok = true
+  while off < len {
+    if stop_flag.load() != 0 {
+      ok = false
+      break
+    }
+    let take = if len - off < chunk_cap { len - off } else { chunk_cap }
+    bytes_copy_to_ptr(data, off, buf, take)
+    let n = pt_proc_write(h, buf, take, err_buf, 256)
+    if n <= 0 {
+      ok = false
+      break
+    }
+    off = off + n
+  }
+  ptr_free(err_buf)
   ptr_free(buf)
   ok
 }

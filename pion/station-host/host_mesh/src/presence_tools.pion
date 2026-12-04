@@ -178,7 +178,7 @@ fn run_presence_stdin_writer(
       Some(s) => {
         let raw = s.to_bytes()
         let n = raw.length()
-        let ok = pt_write_all(fd, raw, stdin_stop)
+        let ok = if fd < 0 && station_sys::os_name() == "win32" { pt_write_all_proc(h, raw, stdin_stop) } else { pt_write_all(fd, raw, stdin_stop) }
         let box = stdin_mu.lock()
         let next_q = if box.queued_bytes > n { box.queued_bytes - n } else { 0 }
         if !ok {

@@ -134,7 +134,7 @@ fn Launcher::read(self : Launcher, w : World, data : String, dir : String) -> Re
 fn owner(w : World, path : String) -> Int {
   let m = read_object(w,path).unwrap_or(obj([]))
   let pid = json::as_int(field_value(m,"pid")).unwrap_or(0L)
-  if pid > 0L && pid <= 2147483647L && kill(pid.to_int(),0) == 0 { pid.to_int() } else { 0 }
+  if pid > 0L && pid <= 2147483647L && host_pid_alive(pid.to_int()) == 1 { pid.to_int() } else { 0 }
 }
 
 fn try_acquire(w : World, dir : String, standalone : Bool) -> Int {

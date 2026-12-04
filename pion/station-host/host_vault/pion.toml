@@ -29,3 +29,7 @@ libs = ["pthread"]
 [link.macos]
 c_sources = ["native/run_socket.c"]
 libs = ["pthread"]
+
+[link.windows]
+c_sources = ["native/run_socket.c"]
+libs = ["ws2_32", "bcrypt", "advapi32", "kernel32"]

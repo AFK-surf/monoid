@@ -11,3 +11,7 @@ c_sources = ["native/sock_fin.c"]
 
 [link.macos]
 c_sources = ["native/sock_fin.c"]
+
+[link.windows]
+c_sources = ["native/sock_fin.c"]
+libs = ["ws2_32", "advapi32", "kernel32"]
