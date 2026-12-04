@@ -1,0 +1,694 @@
+// The local guest API's requests (1:1 with Node `station/src/guest/api.ts`), once `station_main`'s loopback door
+// (`whole_daemon_guest_door.pion`) has checked where a request comes from and whose token it bears. Who a guest is comes
+// from its token alone (`guest:<token id>`): any field naming a person is refused, it writes, stops and archives only
+// chats it started, and with the `guest` scope it reads only those. `POST /v1/guest/mcp` serves the same as MCP tools,
+// apart from the agents' own endpoint (`station_tools`).
+
+import "base_codec"
+import "station_api"
+import "station_common"
+import "station_ops"
+
+pub let GUEST_BODY_MOST : Int64 = 1048576L
+pub let GUEST_CHATS_MOST : Int = 100
+pub let GUEST_CHATS_DEFAULT : Int = 30
+pub let GUEST_MESSAGES_MOST : Int = 200
+pub let GUEST_MESSAGES_DEFAULT : Int = 50
+pub let GUEST_FOLLOW_MOST : Int = 16
+let GUEST_TITLE_MOST : Int = 120
+let GUEST_KEY_MOST : Int = 128
+
+pub let GUEST_IDENTITY_FIELDS : Array[String] = ["from", "email", "user", "createdBy", "createdBySub", "starter", "author", "sub", "role", "viewer"]
+pub let GUEST_IDENTITY_REFUSED : String = "guest API does not accept caller-supplied user identity"
+
+/// A chat as a guest is told it.
+pub struct GuestChat {
+  pub session : String
+  pub thread : Option[Int64]
+  pub title : Option[String]
+  pub runtime : String
+  pub model : Option[String]
+  pub state : String
+  pub running : Bool
+  pub archived : Bool
+  pub created_by : Option[String]
+  pub updated_at : Int64
+  pub need : Option[String]
+  pub done : Option[String]
+}
+
+fn opt_str_json(v : Option[String]) -> base_codec::Json {
+  match v {
+    Some(s) => base_codec::json_str(s)
+    None => base_codec::json_null()
+  }
+}
+
+pub fn GuestChat::to_json(self : GuestChat) -> base_codec::Json {
+  base_codec::json_obj([
+    ("session", base_codec::json_str(self.session)),
+    ("thread", match self.thread { Some(t) => base_codec::json_int64(t), None => base_codec::json_null() }),
+    ("title", opt_str_json(self.title)),
+    ("runtime", base_codec::json_str(self.runtime)),
+    ("model", opt_str_json(self.model)),
+    ("state", base_codec::json_str(self.state)),
+    ("need", opt_str_json(self.need)),
+    ("done", opt_str_json(self.done)),
+    ("running", base_codec::json_bool(self.running)),
+    ("archived", base_codec::json_bool(self.archived)),
+    ("createdBy", opt_str_json(self.created_by)),
+    ("updatedAt", base_codec::json_int64(self.updated_at)),
+  ])
+}
+
+/// What the API needs of the station (`station_main` makes it over `WholeCore`; tests fake it).
+pub struct GuestHost {
+  /// The station as a guest sees it, without `guest`.
+  pub info : () -> base_codec::Json
+  /// Why chats cannot be made or written here now (a rig, not enrolled, removed); `None`: they can.
+  pub writes_refused : () -> Option[String]
+  /// The home workspace's chats, newest first: only those `by` started, or all (`None`).
+  pub chats : (Option[String], Bool, Int) -> Array[GuestChat]
+  /// A chat of the home workspace.
+  pub chat : (String) -> Option[GuestChat]
+  /// `(key, after, before, limit)`: the chat's messages, oldest first.
+  pub messages : (String, Option[Int64], Option[Int64], Int) -> Array[base_codec::Json]
+  /// `(actor, title, runtime, model, effort, preset, key)`: `(session, thread, made now)`.
+  pub create : (String, Option[String], Option[String], Option[String], Option[String], Option[String], Option[String]) -> Result[(String, Int64, Bool), String]
+  pub say : (String, String, String) -> Result[Int64, String]
+  pub stop : (String) -> Result[Unit, String]
+  pub archive : (String, Bool) -> Result[Unit, String]
+}
+
+pub struct GuestAnswer {
+  pub status : Int
+  pub body : Option[base_codec::Json]
+}
+
+fn ans(status : Int, body : base_codec::Json) -> GuestAnswer {
+  GuestAnswer::{ status: status, body: Some(body) }
+}
+
+fn refusal(status : Int, message : String) -> GuestAnswer {
+  ans(status, base_codec::json_obj([("error", base_codec::json_str(message))]))
+}
+
+fn writes(t : station_ops::GuestToken) -> Bool {
+  t.level != "read"
+}
+
+fn reads_all(t : station_ops::GuestToken) -> Bool {
+  t.level != "guest"
+}
+
+/// What a body names of a person; `Some(refusal)` when it names any.
+pub fn guest_identity_refusal(o : base_codec::Json) -> Option[GuestAnswer] {
+  match o {
+    base_codec::Json::Obj(fields) => {
+      for k in GUEST_IDENTITY_FIELDS {
+        if base_codec::json_obj_get(fields, k).is_some() {
+          return Some(refusal(400, GUEST_IDENTITY_REFUSED))
+        }
+      }
+      None
+    }
+    _ => None
+  }
+}
+
+/// The body as an object, any identity field refused.
+pub fn guest_input(body : String) -> Result[base_codec::Json, GuestAnswer] {
+  if station_common::trim_ascii(body).length() == 0 {
+    return Ok(base_codec::json_obj([]))
+  }
+  let v = match base_codec::json_parse(body) {
+    base_codec::JsonParseResult::Ok(j) => j
+    base_codec::JsonParseResult::Err(_) => return Err(refusal(400, "invalid JSON"))
+  }
+  match v {
+    base_codec::Json::Obj(_) => ()
+    _ => return Err(refusal(400, "the body must be a JSON object"))
+  }
+  match guest_identity_refusal(v) {
+    Some(r) => Err(r)
+    None => Ok(v)
+  }
+}
+
+fn char_count(s : String) -> Int {
+  let raw = s.to_bytes()
+  let mut n = 0
+  for i in 0..<raw.length() {
+    if (raw[i].to_int() & 0xC0) != 0x80 {
+      n = n + 1
+    }
+  }
+  n
+}
+
+/// An optional string field, trimmed; `Err` when it is something else or too long.
+fn opt_field(o : base_codec::Json, k : String, most : Int) -> Result[Option[String], GuestAnswer] {
+  match base_codec::json_get(o, k) {
+    None | Some(base_codec::Json::Null) => Ok(None)
+    Some(base_codec::Json::Str(s)) => {
+      let t = station_common::trim_ascii(s)
+      if char_count(t) > most {
+        return Err(refusal(400, k + " is at most " + most.to_string() + " characters"))
+      }
+      Ok(if t.length() == 0 { None } else { Some(t) })
+    }
+    Some(_) => Err(refusal(400, k + " must be a string"))
+  }
+}
+
+fn limit_of(v : Option[String], fallback : Int, most : Int) -> Result[Int, GuestAnswer] {
+  match v {
+    None => Ok(fallback)
+    Some(s) => match base_codec::parse_int64_str(s) {
+      Some(n) if n >= 1L => Ok(if n > most.to_int64() { most } else { n.to_int() })
+      _ => Err(refusal(400, "limit must be a positive integer"))
+    }
+  }
+}
+
+fn seq_of(v : Option[String], k : String) -> Result[Option[Int64], GuestAnswer] {
+  match v {
+    None => Ok(None)
+    Some(s) => match base_codec::parse_int64_str(s) {
+      Some(n) if n >= 0L => Ok(Some(n))
+      _ => Err(refusal(400, k + " must be a non-negative integer"))
+    }
+  }
+}
+
+fn readable(host : GuestHost, t : station_ops::GuestToken, key : String) -> Result[GuestChat, GuestAnswer] {
+  let chat = match (host.chat)(key) {
+    Some(c) => c
+    None => return Err(refusal(404, "unknown chat " + key))
+  }
+  if !reads_all(t) && !station_common::opt_str_is(chat.created_by, station_ops::guest_actor(t.id)) {
+    return Err(refusal(403, "this token reads only the chats it started"))
+  }
+  Ok(chat)
+}
+
+/// The chat `key`, if this token may write in it: only one it started, whatever its scope.
+fn own(host : GuestHost, t : station_ops::GuestToken, key : String) -> Result[GuestChat, GuestAnswer] {
+  if !writes(t) {
+    return Err(refusal(403, "this token only reads"))
+  }
+  match (host.writes_refused)() {
+    Some(why) => return Err(refusal(403, why))
+    None => ()
+  }
+  let chat = match (host.chat)(key) {
+    Some(c) => c
+    None => return Err(refusal(404, "unknown chat " + key))
+  }
+  if !station_common::opt_str_is(chat.created_by, station_ops::guest_actor(t.id)) {
+    return Err(refusal(403, "a guest writes, stops and archives only the chats it started"))
+  }
+  Ok(chat)
+}
+
+pub fn guest_info(host : GuestHost, t : station_ops::GuestToken) -> base_codec::Json {
+  let base = match (host.info)() {
+    base_codec::Json::Obj(f) => f.copy()
+    _ => []
+  }
+  base.push(("guest", base_codec::json_obj([("id", base_codec::json_str(t.id)), ("label", base_codec::json_str(t.label)), ("scope", base_codec::json_str(t.level))])))
+  base_codec::Json::Obj(base)
+}
+
+fn chats_json(xs : Array[GuestChat]) -> base_codec::Json {
+  let out : Array[base_codec::Json] = []
+  for c in xs {
+    out.push(c.to_json())
+  }
+  base_codec::json_arr(out)
+}
+
+pub fn guest_list(host : GuestHost, t : station_ops::GuestToken, limit : Option[String], archived : Option[String]) -> Result[base_codec::Json, GuestAnswer] {
+  let n = limit_of(limit, GUEST_CHATS_DEFAULT, GUEST_CHATS_MOST)?
+  let arch = match archived {
+    None => false
+    Some("0") => false
+    Some("1") => true
+    Some(_) => return Err(refusal(400, "archived is 0 or 1"))
+  }
+  let by = if reads_all(t) { None } else { Some(station_ops::guest_actor(t.id)) }
+  Ok(base_codec::json_obj([("chats", chats_json((host.chats)(by, arch, n)))]))
+}
+
+pub fn guest_messages(
+  host : GuestHost,
+  t : station_ops::GuestToken,
+  key : String,
+  limit : Option[String],
+  after : Option[String],
+  before : Option[String],
+) -> Result[base_codec::Json, GuestAnswer] {
+  let chat = readable(host, t, key)?
+  let n = limit_of(limit, GUEST_MESSAGES_DEFAULT, GUEST_MESSAGES_MOST)?
+  let a = seq_of(after, "after")?
+  let b = seq_of(before, "before")?
+  Ok(
+    base_codec::json_obj([
+      ("session", base_codec::json_str(chat.session)),
+      ("thread", match chat.thread { Some(x) => base_codec::json_int64(x), None => base_codec::json_null() }),
+      ("messages", base_codec::json_arr((host.messages)(key, a, b, n))),
+    ]),
+  )
+}
+
+pub fn guest_create(host : GuestHost, t : station_ops::GuestToken, i : base_codec::Json, idempotency : Option[String]) -> GuestAnswer {
+  match guest_identity_refusal(i) {
+    Some(r) => return r
+    None => ()
+  }
+  if !writes(t) {
+    return refusal(403, "this token only reads")
+  }
+  match (host.writes_refused)() {
+    Some(why) => return refusal(403, why)
+    None => ()
+  }
+  let text = match base_codec::json_get(i, "text") {
+    None | Some(base_codec::Json::Null) => ""
+    Some(base_codec::Json::Str(s)) => s
+    Some(_) => return refusal(400, "text must be a string")
+  }
+  let field = fn(k : String, most : Int) -> Result[Option[String], GuestAnswer] { opt_field(i, k, most) }
+  let res : Result[GuestAnswer, GuestAnswer] = (fn() -> Result[GuestAnswer, GuestAnswer] {
+    let key = match field("key", GUEST_KEY_MOST)? {
+      Some(k) => Some(k)
+      None => match idempotency {
+        Some(h) => {
+          let k = station_common::trim_ascii(h)
+          if k.length() == 0 { None } else { Some(station_common::truncate_utf8(k, GUEST_KEY_MOST)) }
+        }
+        None => None
+      }
+    }
+    let actor = station_ops::guest_actor(t.id)
+    let title = field("title", GUEST_TITLE_MOST)?
+    let runtime = field("runtime", 40)?
+    let model = field("model", 200)?
+    let effort = field("effort", 40)?
+    let preset = field("preset", 200)?
+    let made = match (host.create)(actor, title, runtime, model, effort, preset, match key { Some(k) => Some(actor + ":" + k), None => None }) {
+      Ok(m) => m
+      Err(e) => return Err(refusal(400, e))
+    }
+    let (session, thread, created) = made
+    if created && station_common::trim_ascii(text).length() > 0 {
+      let _ = (host.say)(session, actor, text)
+    }
+    let chat = (host.chat)(session)
+    Ok(
+      ans(
+        if created { 201 } else { 200 },
+        base_codec::json_obj([
+          ("session", base_codec::json_str(session)),
+          ("thread", base_codec::json_int64(thread)),
+          ("title", match chat { Some(c) => opt_str_json(c.title), None => base_codec::json_null() }),
+          ("state", base_codec::json_str(match chat { Some(c) => c.state, None => "idle" })),
+          ("createdBy", base_codec::json_str(actor)),
+        ]),
+      ),
+    )
+  })()
+  match res {
+    Ok(a) => a
+    Err(a) => a
+  }
+}
+
+pub fn guest_send(host : GuestHost, t : station_ops::GuestToken, key : String, i : base_codec::Json) -> Result[base_codec::Json, GuestAnswer] {
+  match guest_identity_refusal(i) {
+    Some(r) => return Err(r)
+    None => ()
+  }
+  let _ = own(host, t, key)?
+  let text = match base_codec::json_get(i, "text") {
+    Some(base_codec::Json::Str(s)) if station_common::trim_ascii(s).length() > 0 => s
+    _ => return Err(refusal(400, "text must be a non-empty string"))
+  }
+  match (host.say)(key, station_ops::guest_actor(t.id), text) {
+    Ok(n) => Ok(base_codec::json_obj([("seq", base_codec::json_int64(n))]))
+    Err(e) => Err(refusal(409, e))
+  }
+}
+
+pub fn guest_stop(host : GuestHost, t : station_ops::GuestToken, key : String, i : base_codec::Json) -> Result[base_codec::Json, GuestAnswer] {
+  match guest_identity_refusal(i) {
+    Some(r) => return Err(r)
+    None => ()
+  }
+  let _ = own(host, t, key)?
+  match (host.stop)(key) {
+    Ok(_) => Ok(base_codec::json_obj([("ok", base_codec::json_bool(true))]))
+    Err(e) => Err(refusal(409, e))
+  }
+}
+
+pub fn guest_archive(host : GuestHost, t : station_ops::GuestToken, key : String, i : base_codec::Json) -> Result[base_codec::Json, GuestAnswer] {
+  match guest_identity_refusal(i) {
+    Some(r) => return Err(r)
+    None => ()
+  }
+  let _ = own(host, t, key)?
+  let archived = match base_codec::json_get(i, "archived") {
+    None | Some(base_codec::Json::Null) => true
+    Some(base_codec::Json::Bool(b)) => b
+    Some(_) => return Err(refusal(400, "archived must be a boolean"))
+  }
+  match (host.archive)(key, archived) {
+    Ok(_) => Ok(base_codec::json_obj([("ok", base_codec::json_bool(true)), ("archived", base_codec::json_bool(archived))]))
+    Err(e) => Err(refusal(409, e))
+  }
+}
+
+fn as_answer(r : Result[base_codec::Json, GuestAnswer]) -> GuestAnswer {
+  match r {
+    Ok(j) => ans(200, j)
+    Err(a) => a
+  }
+}
+
+/// A REST request after its token was taken (`path` without its query). Event streams and MCP are the door's.
+pub fn guest_handle(
+  host : GuestHost,
+  t : station_ops::GuestToken,
+  method : String,
+  path : String,
+  query : (String) -> Option[String],
+  body : String,
+  idempotency : Option[String],
+) -> GuestAnswer {
+  if path == "/v1/guest/info" && method == "GET" {
+    return ans(200, guest_info(host, t))
+  }
+  if path == "/v1/guest/chats" {
+    if method == "GET" {
+      return as_answer(guest_list(host, t, query("limit"), query("archived")))
+    }
+    if method == "POST" {
+      return match guest_input(body) {
+        Ok(i) => guest_create(host, t, i, idempotency)
+        Err(a) => a
+      }
+    }
+  }
+  let prefix = "/v1/guest/chats/"
+  if path.starts_with(prefix) {
+    let rest = path.slice(prefix.length(), path.length())
+    let slash = rest.index_of("/")
+    let raw_key = if slash < 0 { rest } else { rest.slice(0, slash) }
+    let tail = if slash < 0 { "" } else { rest.slice(slash, rest.length()) }
+    let key = station_api::segment_decode(raw_key)
+    if key.length() > 0 {
+      if tail == "" && method == "GET" {
+        return match readable(host, t, key) {
+          Ok(c) => ans(200, c.to_json())
+          Err(a) => a
+        }
+      }
+      if tail == "/messages" && method == "GET" {
+        return as_answer(guest_messages(host, t, key, query("limit"), query("after"), query("before")))
+      }
+      if method == "POST" && (tail == "/messages" || tail == "/stop" || tail == "/archive") {
+        let i = match guest_input(body) {
+          Ok(j) => j
+          Err(a) => return a
+        }
+        return as_answer(
+          if tail == "/messages" {
+            guest_send(host, t, key, i)
+          } else if tail == "/stop" {
+            guest_stop(host, t, key, i)
+          } else {
+            guest_archive(host, t, key, i)
+          },
+        )
+      }
+    }
+  }
+  refusal(404, "no route " + method + " " + path)
+}
+
+// ── event streams ──
+
+/// What an event stream follows: the chats named (none: all it may read) of whom (none: anyone's).
+pub struct GuestFollow {
+  pub keys : Array[String]
+  pub by : Option[String]
+}
+
+pub fn guest_follow(host : GuestHost, t : station_ops::GuestToken, chats : Array[String]) -> Result[GuestFollow, GuestAnswer] {
+  if chats.length() > GUEST_FOLLOW_MOST {
+    return Err(refusal(400, "an event stream follows at most " + GUEST_FOLLOW_MOST.to_string() + " chats"))
+  }
+  for k in chats {
+    let _ = readable(host, t, k)?
+  }
+  Ok(GuestFollow::{ keys: chats, by: if reads_all(t) { None } else { Some(station_ops::guest_actor(t.id)) } })
+}
+
+/// A change as this stream is told it: `(event, data)`; `None` when it is not this stream's. `messages` `None`: the
+/// session's state changed.
+pub fn guest_told(host : GuestHost, f : GuestFollow, key : String, thread : Int64, messages : Option[Array[base_codec::Json]]) -> Option[(String, base_codec::Json)] {
+  if f.keys.length() > 0 && !station_common::str_array_contains(f.keys, key) {
+    return None
+  }
+  let chat = match (host.chat)(key) {
+    Some(c) => c
+    None => return None
+  }
+  match f.by {
+    Some(by) => if !station_common::opt_str_is(chat.created_by, by) { return None }
+    None => ()
+  }
+  match messages {
+    None => Some(("session", chat.to_json()))
+    Some(ms) => Some(
+      (
+        "message",
+        base_codec::json_obj([
+          ("session", base_codec::json_str(chat.session)),
+          ("thread", base_codec::json_int64(thread)),
+          ("messages", base_codec::json_arr(ms)),
+        ]),
+      ),
+    )
+  }
+}
+
+// ── MCP ──
+
+fn tool(name : String, description : String, properties : Array[(String, base_codec::Json)], required : Array[String], w : Bool) -> (base_codec::Json, Bool) {
+  let req : Array[base_codec::Json] = []
+  for r in required {
+    req.push(base_codec::json_str(r))
+  }
+  (
+    base_codec::json_obj([
+      ("name", base_codec::json_str(name)),
+      ("description", base_codec::json_str(description)),
+      (
+        "inputSchema",
+        base_codec::json_obj([
+          ("type", base_codec::json_str("object")),
+          ("properties", base_codec::json_obj(properties)),
+          ("required", base_codec::json_arr(req)),
+          ("additionalProperties", base_codec::json_bool(false)),
+        ]),
+      ),
+    ]),
+    w,
+  )
+}
+
+fn typed(t : String) -> base_codec::Json {
+  base_codec::json_obj([("type", base_codec::json_str(t))])
+}
+
+fn chat_param() -> (String, base_codec::Json) {
+  ("chat", base_codec::json_obj([("type", base_codec::json_str("string")), ("description", base_codec::json_str("The chat's session key."))]))
+}
+
+/// The guest MCP tools: never the agents' own, never declared to an agent.
+pub fn guest_tools() -> Array[(base_codec::Json, Bool)] {
+  [
+    tool("guest_info", "This station as a guest sees it: version, workspace, agents, runtimes and models.", [], [], false),
+    tool("guest_chat_list", "Chats this token may read, newest first.", [("limit", typed("integer")), ("archived", typed("boolean"))], [], false),
+    tool("guest_chat_get", "One chat and its turn state.", [chat_param()], ["chat"], false),
+    tool("guest_chat_messages", "A chat's messages, oldest first.", [chat_param(), ("limit", typed("integer")), ("after", typed("integer")), ("before", typed("integer"))], ["chat"], false),
+    tool(
+      "guest_chat_create",
+      "Start a guest chat, optionally with its first message; the same key returns the same chat.",
+      [("text", typed("string")), ("title", typed("string")), ("runtime", typed("string")), ("model", typed("string")), ("effort", typed("string")), ("preset", typed("string")), ("key", typed("string"))],
+      [],
+      true,
+    ),
+    tool("guest_chat_send", "Write in a guest chat this token started.", [chat_param(), ("text", typed("string"))], ["chat", "text"], true),
+    tool("guest_chat_stop", "Stop the turn of a guest chat this token started.", [chat_param()], ["chat"], true),
+    tool("guest_chat_archive", "Archive (or restore) a guest chat this token started.", [chat_param(), ("archived", typed("boolean"))], ["chat"], true),
+  ]
+}
+
+fn tool_name(t : base_codec::Json) -> String {
+  station_common::json_str_field(t, "name").unwrap_or("")
+}
+
+/// The tools a token is offered: the reading ones always, the writing ones where it writes.
+pub fn guest_tools_for(t : station_ops::GuestToken) -> Array[base_codec::Json] {
+  let out : Array[base_codec::Json] = []
+  for entry in guest_tools() {
+    let (decl, w) = entry
+    if writes(t) || !w {
+      out.push(decl)
+    }
+  }
+  out
+}
+
+fn arg_text(args : base_codec::Json, k : String) -> Option[String] {
+  match base_codec::json_get(args, k) {
+    Some(base_codec::Json::Str(s)) => Some(s)
+    Some(base_codec::Json::Num(_, raw)) => Some(raw)
+    _ => None
+  }
+}
+
+/// One JSON-RPC 2.0 request of `POST /v1/guest/mcp`.
+pub fn guest_mcp(host : GuestHost, t : station_ops::GuestToken, body : String) -> GuestAnswer {
+  let m = match base_codec::json_parse(body) {
+    base_codec::JsonParseResult::Ok(j) => j
+    base_codec::JsonParseResult::Err(_) => return ans(400, base_codec::json_obj([("jsonrpc", base_codec::json_str("2.0")), ("id", base_codec::json_null()), ("error", base_codec::json_obj([("code", base_codec::json_int(-32700)), ("message", base_codec::json_str("parse error"))]))]))
+  }
+  let fields = match m {
+    base_codec::Json::Obj(f) => f
+    _ => return ans(400, base_codec::json_obj([("jsonrpc", base_codec::json_str("2.0")), ("id", base_codec::json_null()), ("error", base_codec::json_obj([("code", base_codec::json_int(-32600)), ("message", base_codec::json_str("invalid request"))]))]))
+  }
+  let id = match base_codec::json_obj_get(fields, "id") {
+    Some(v) => v
+    None => return GuestAnswer::{ status: 202, body: None }
+  }
+  let reply = fn(key : String, v : base_codec::Json) -> GuestAnswer {
+    ans(200, base_codec::json_obj([("jsonrpc", base_codec::json_str("2.0")), ("id", id), (key, v)]))
+  }
+  let rpc_error = fn(code : Int, message : String) -> GuestAnswer {
+    reply("error", base_codec::json_obj([("code", base_codec::json_int(code)), ("message", base_codec::json_str(message))]))
+  }
+  let params = match base_codec::json_obj_get(fields, "params") {
+    Some(base_codec::Json::Obj(p)) => base_codec::json_obj(p)
+    _ => base_codec::json_obj([])
+  }
+  let method = station_common::json_str_field(m, "method").unwrap_or("")
+  if method == "initialize" {
+    return reply(
+      "result",
+      base_codec::json_obj([
+        ("protocolVersion", base_codec::json_str(station_common::json_str_field(params, "protocolVersion").unwrap_or("2025-06-18"))),
+        ("capabilities", base_codec::json_obj([("tools", base_codec::json_obj([]))])),
+        ("serverInfo", base_codec::json_obj([("name", base_codec::json_str("still.fail-guest")), ("version", base_codec::json_str("1"))])),
+      ]),
+    )
+  }
+  if method == "ping" {
+    return reply("result", base_codec::json_obj([]))
+  }
+  if method == "tools/list" {
+    return reply("result", base_codec::json_obj([("tools", base_codec::json_arr(guest_tools_for(t)))]))
+  }
+  if method != "tools/call" {
+    return rpc_error(-32601, "method not found: " + method)
+  }
+  let name = station_common::json_str_field(params, "name").unwrap_or("")
+  let mut known = false
+  let mut writes_tool = false
+  for entry in guest_tools() {
+    let (decl, w) = entry
+    if tool_name(decl) == name {
+      known = true
+      writes_tool = w
+    }
+  }
+  if !known {
+    return rpc_error(-32602, "unknown tool " + name)
+  }
+  let args = match base_codec::json_get(params, "arguments") {
+    Some(base_codec::Json::Obj(a)) => base_codec::json_obj(a)
+    _ => base_codec::json_obj([])
+  }
+  let text = fn(v : base_codec::Json) -> GuestAnswer {
+    reply("result", base_codec::json_obj([("content", base_codec::json_arr([base_codec::json_obj([("type", base_codec::json_str("text")), ("text", base_codec::json_str(base_codec::json_stringify(v)))])]))]))
+  }
+  let failed = fn(a : GuestAnswer) -> GuestAnswer {
+    let msg = match a.body {
+      Some(b) => station_common::json_str_field(b, "error").unwrap_or("refused")
+      None => "refused"
+    }
+    reply("result", base_codec::json_obj([("content", base_codec::json_arr([base_codec::json_obj([("type", base_codec::json_str("text")), ("text", base_codec::json_str(msg))])])), ("isError", base_codec::json_bool(true))]))
+  }
+  match guest_identity_refusal(args) {
+    Some(r) => return failed(r)
+    None => ()
+  }
+  if writes_tool && !writes(t) {
+    return failed(refusal(403, "this token only reads"))
+  }
+  let chat_key = arg_text(args, "chat")
+  let need_chat = fn() -> Result[String, GuestAnswer] {
+    match chat_key {
+      Some(k) if k.length() > 0 => Ok(k)
+      _ => Err(refusal(400, "chat is required"))
+    }
+  }
+  let done = fn(r : Result[base_codec::Json, GuestAnswer]) -> GuestAnswer {
+    match r {
+      Ok(v) => text(v)
+      Err(a) => failed(a)
+    }
+  }
+  if name == "guest_info" {
+    return text(guest_info(host, t))
+  }
+  if name == "guest_chat_list" {
+    let arch = match base_codec::json_get(args, "archived") {
+      Some(base_codec::Json::Bool(true)) => "1"
+      _ => "0"
+    }
+    return done(guest_list(host, t, arg_text(args, "limit"), Some(arch)))
+  }
+  if name == "guest_chat_create" {
+    let a = guest_create(host, t, args, None)
+    return if a.status == 200 || a.status == 201 {
+      text(a.body.unwrap_or(base_codec::json_null()))
+    } else {
+      failed(a)
+    }
+  }
+  let key = match need_chat() {
+    Ok(k) => k
+    Err(a) => return failed(a)
+  }
+  if name == "guest_chat_get" {
+    return done(match readable(host, t, key) { Ok(c) => Ok(c.to_json()), Err(a) => Err(a) })
+  }
+  if name == "guest_chat_messages" {
+    return done(guest_messages(host, t, key, arg_text(args, "limit"), arg_text(args, "after"), arg_text(args, "before")))
+  }
+  if name == "guest_chat_send" {
+    return done(guest_send(host, t, key, base_codec::json_obj([("text", base_codec::json_get(args, "text").unwrap_or(base_codec::json_null()))])))
+  }
+  if name == "guest_chat_stop" {
+    return done(guest_stop(host, t, key, base_codec::json_obj([])))
+  }
+  let ab = match base_codec::json_get(args, "archived") {
+    Some(v) => base_codec::json_obj([("archived", v)])
+    None => base_codec::json_obj([])
+  }
+  done(guest_archive(host, t, key, ab))
+}

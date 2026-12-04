@@ -1,0 +1,68 @@
+// The local guest API from the pages (1:1 with Node `station/src/api/routes/guest-api.ts`): `GET /guest-api` says
+// whether it is on, where it listens and its tokens (no hash, no token) to any member; turning it on or off, its port,
+// making and revoking tokens are for the workspace's owners and admins. A token made here is answered once.
+
+import "base_codec"
+import "station_api"
+import "station_ops"
+
+let GUEST_MANAGERS_ONLY : String = "only the workspace's owners and admins change the local guest API"
+
+fn guest_cfg(cfg_opt : Option[station_ops::ConfigFile]) -> Result[station_ops::ConfigFile, station_api::ApiError] {
+  match cfg_opt {
+    Some(c) => Ok(c)
+    None => Err(api_internal("config file is not configured"))
+  }
+}
+
+fn dispatch_guest_api_op(
+  op : String,
+  req : station_api::ApiRequest,
+  params : Array[String],
+  body : base_codec::Json,
+  cfg_opt : Option[station_ops::ConfigFile],
+  random : (Int) -> Result[Bytes, String],
+  now_ms : Int64,
+) -> Option[Result[base_codec::Json, station_api::ApiError]] {
+  if !op.starts_with("guest.") {
+    return None
+  }
+  let cfg = match guest_cfg(cfg_opt) {
+    Ok(c) => c
+    Err(e) => return Some(Err(e))
+  }
+  if op == "guest.get" {
+    return Some(Ok(station_ops::guest_status_json(cfg.fs, cfg.raw(), cfg.data, sep=cfg.sep)))
+  }
+  if !req.viewer.manages_station() {
+    return Some(Err(api_forbid(GUEST_MANAGERS_ONLY)))
+  }
+  if op == "guest.put" {
+    let edit = match body {
+      base_codec::Json::Obj(fs) => fs
+      _ => return Some(Err(api_bad("the body must be a JSON object")))
+    }
+    let next = match station_ops::guest_api_edited(cfg.raw(), edit) {
+      Ok(n) => n
+      Err(e) => return Some(Err(api_bad(e)))
+    }
+    return match cfg.update(fn(raw : base_codec::Json) -> base_codec::Json { json_obj_set(raw, "guestApi", Some(next)) }) {
+      Ok(_) => Some(Ok(station_ops::guest_status_json(cfg.fs, cfg.raw(), cfg.data, sep=cfg.sep)))
+      Err(e) => Some(Err(api_bad(station_ops::config_err_msg(e))))
+    }
+  }
+  if op == "guest.tokens.create" {
+    return match station_ops::create_guest_token(cfg.fs, cfg.data, base_codec::json_get(body, "label"), base_codec::json_get(body, "scope"), now_ms, random, pid=cfg.pid, sep=cfg.sep) {
+      Ok(j) => Some(Ok(j))
+      Err(e) => Some(Err(api_bad(e)))
+    }
+  }
+  if op == "guest.tokens.revoke" && params.length() >= 1 {
+    return match station_ops::revoke_guest_token(cfg.fs, cfg.data, params[0], pid=cfg.pid, sep=cfg.sep) {
+      Ok(true) => Some(Ok(base_codec::json_obj([("ok", base_codec::json_bool(true))])))
+      Ok(false) => Some(Err(api_not_found("no guest token " + params[0])))
+      Err(e) => Some(Err(api_internal(e)))
+    }
+  }
+  None
+}

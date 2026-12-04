@@ -684,6 +684,7 @@ fn WholeDaemonRuntime::on_init(self : WholeDaemonRuntime, ctx : DaemonCtx) -> Re
     local_previews: local_previews,
     local_profile_checks: Map::new(),
     local_events: Map::new(),
+    guest: GuestDoor::new(ctx.ops_fs, ctx.data, ctx.sep),
     mcp_pending: mcp_pending,
     remote_outbox: remote_outbox,
     serve: station_mesh::ServeEndpoint::new(),

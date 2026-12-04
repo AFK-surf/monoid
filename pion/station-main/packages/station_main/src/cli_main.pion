@@ -21,7 +21,8 @@ pub fn is_cli_command(cmd : String) -> Bool {
   cmd == "update" ||
   cmd == "heap" ||
   cmd == "admin" ||
-  cmd == "worktree"
+  cmd == "worktree" ||
+  cmd == "guest"
 }
 
 pub fn find_main_subcommand(cli_args : Array[String]) -> Option[String] {

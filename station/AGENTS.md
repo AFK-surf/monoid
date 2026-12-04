@@ -50,6 +50,12 @@ Narrower rules:
 - Heavy work goes to l4es `sandboxes` via `station_task`; no station or agent runs in one (`station/src/agents/AGENTS.md`).
 - Active browser sign-ins (`station/src/browser/browsers.ts`, `farview.ts`, `station/src/vault/secrets.ts`): `contexts.json` is written durably before injection and fails closed if unreadable; crash-lost encrypted grants stripped during startup reconciliation intentionally suppress `onTakenOut` cookie renewal writeback because `vault_requests` does not record the approving device signer to prove it was not revoked while offline.
 
+## Local guest API
+
+- Programs on this machine (another agent, a script) reach the station as guests through `station/src/guest/` (Pion: `pion/station-main/packages/station_ops/src/guest.pion`, `pion/station-main/packages/station_whole/src/guest_api.pion`, `pion/station-main/packages/station_main/src/whole_daemon_guest_door.pion`): off unless config.json `guestApi.enabled`, on `127.0.0.1` alone (config takes no address), port told in `<data>/run/guest.json`, tokens in `<data>/guest-tokens.json` by their SHA-256 only, managed by `stillfail guest …` and `/guest-api`.
+- A guest is who its token is (`guest:<token id>`), never a member: a request with an `Origin` or a non-loopback `Host` is refused before its token is read; any caller field naming a person (`from`, `email`, `createdBy`, …) is a 400; a guest writes, stops and archives only chats it started, whatever its scope. Changes reach it as an event stream, never by its polling.
+- A chat a guest started runs no member's tools (`station/src/sessions/starter.ts` `GUEST_REFUSED_TOOLS`, refused and unlisted in `station/src/tools/mcp.ts`; Pion `station_tools` `CallContext.guest`) and gets no one's `skills/people/` memory. Its agent still runs as the station's OS user, like every agent: the guest boundary is still.fail's identities, not the machine's files.
+
 ## Screens
 
 - One view drives a screen; any number watch (`station/src/screens/hub.ts` `drive`). Taking control (控制 / 接管, `taken`) makes every other driver (the person's other devices too) watch, told who took it; reconnects and resizes never take it.

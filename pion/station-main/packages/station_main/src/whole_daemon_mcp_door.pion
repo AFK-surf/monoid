@@ -726,6 +726,10 @@ fn WholeDaemonRuntime::answer_mcp_http(
                       let call_ctx = station_tools::CallContext::{
                         session: session_key,
                         unbound_reason: if core.agents.bound_to_workspace { None } else { Some(station_tools::UNBOUND_REFUSAL) },
+                        guest: match core.agents.is_guest_session {
+                          Some(f) => f(session_key)
+                          None => false
+                        },
                       }
                       match station_tools::check_call_guard(call_ctx, tname, true, coerced_args) {
                         Some(refusal) => return station_http::HandlerAction::Respond(

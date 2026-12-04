@@ -68,7 +68,7 @@ fn assert_true(cond : Bool, msg : String) -> Unit {
 
 test "version line advertises roles:rig,whole and all 9 CLI commands in W17A-Whole-Cutover" {
   let v = version_line()
-  assert_str_eq(v, "stillfail-station-pion 0.1.0 roles:rig,whole commands:id,status,lock,channel,enroll,update,heap,admin,worktree")
+  assert_str_eq(v, "stillfail-station-pion 0.1.0 roles:rig,whole commands:id,status,lock,channel,enroll,update,heap,admin,worktree,guest")
   let tokens = v.split(" ")
   assert_true(tokens.length() == 4, "version line must have exactly 4 whitespace-separated tokens")
 }

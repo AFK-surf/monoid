@@ -26,3 +26,22 @@ export const isPlatformName = (person: string): boolean => person.startsWith("sl
 /// wakes, and once more as this is said: sessions/hub.ts `memberEmailOf`).
 export const PLATFORM_STARTER_UNKNOWN =
   "Whoever started this chat wrote from Slack, Feishu or a group, and their still.fail account is not known here yet: nothing was asked of them. Try again in a moment, or pass person (their email) once they have written in this chat from the still.fail app.";
+
+/// Whether `person` is a local guest (`guest:<token id>`, guest/api.ts): a program on this machine that started a chat
+/// through the local guest API. No member's vault, password, phone, device, rig, sign-in or git identity is theirs, and
+/// their chat's agent asks for none, whoever it names (`GUEST_REFUSED_TOOLS`).
+export const isGuestName = (person: string): boolean => person.trim().toLowerCase().startsWith("guest:");
+
+/// The tools a chat a guest started never runs, whatever it passes (tools/mcp.ts refuses them before they run, and
+/// hides them from its list): what would act as or for a member, reach another chat, or move the station.
+export const GUEST_REFUSED_TOOLS = [
+  "secret_use", "secret_run", "secret_save", "secret_list", "secret_describe", "secret_delete", "secret_cancel", "secret_reask", "sign_in",
+  "password_use", "password_run", "password_cancel",
+  "phone_use", "phone_send", "device_use", "device_control", "adb_devices", "screen", "computer",
+  "station_use", "station_move", "station_rescue", "station_retire", "login", "git_identity", "permissions", "mcp_servers", "relays",
+  "chat_create", "session_send", "chat_read", "chat_list", "session_history", "slack_api",
+];
+
+/// What a guest's chat is told when it asks for one of them.
+export const GUEST_STARTER_REFUSED =
+  "This chat was started by a local guest (a program on this machine through the station's guest API), not by a workspace member: it cannot use members' secrets, passwords, sign-ins, phones, devices, rigs or git identities, nor reach other chats. Ask a workspace member to do this in a chat of their own.";

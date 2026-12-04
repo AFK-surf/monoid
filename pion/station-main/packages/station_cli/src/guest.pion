@@ -1,0 +1,127 @@
+// `stillfail guest …` on this machine (1:1 with Node `station/src/guest/cli.ts`): the local guest API's switch, port
+// and tokens, written where the running station reads them (config.json, `guest-tokens.json`), which it follows
+// without a restart. A token is printed once, as made.
+
+import "base_codec"
+import "station_ops"
+
+pub fn guest_usage() -> String {
+  "usage: stillfail guest status | enable [--port N] | disable | token create [--label NAME] [--scope guest|read|workspace] | token list | token revoke <id>"
+}
+
+fn guest_flag(argv : Array[String], name : String) -> Option[String] {
+  let mut i = 0
+  while i + 1 < argv.length() {
+    if argv[i] == name {
+      return Some(argv[i + 1])
+    }
+    i = i + 1
+  }
+  None
+}
+
+/// The words after `guest`, its flags and their values left out.
+fn guest_words(argv : Array[String]) -> Array[String] {
+  let out : Array[String] = []
+  let mut seen = false
+  let mut i = 0
+  while i < argv.length() {
+    let a = argv[i]
+    let valued = i > 0 && (argv[i - 1] == "--port" || argv[i - 1] == "--label" || argv[i - 1] == "--scope" || argv[i - 1] == "--data")
+    if !a.starts_with("--") && !valued {
+      if seen {
+        out.push(a)
+      } else if a == "guest" {
+        seen = true
+      }
+    }
+    i = i + 1
+  }
+  out
+}
+
+fn guest_print(j : base_codec::Json) -> CliResult {
+  CliResult::ok(base_codec::json_stringify(j) + "\n")
+}
+
+pub fn run_guest_command(argv : Array[String], data : String, env : Map[String, String], ports : CliPorts) -> CliResult {
+  let words = guest_words(argv)
+  let what = if words.length() > 0 { words[0] } else { "" }
+  let open_cfg = fn() -> Result[station_ops::ConfigFile, String] {
+    match station_ops::ConfigFile::open(ports.fs, data, env_config=env.get("STILLFAIL_CONFIG"), pid=ports.self_pid, sep=ports.sep) {
+      Ok(c) => Ok(c)
+      Err(e) => Err(station_ops::config_err_msg(e))
+    }
+  }
+  let set = fn(edit : Array[(String, base_codec::Json)]) -> CliResult {
+    let cfg = match open_cfg() {
+      Ok(c) => c
+      Err(e) => return CliResult::err(1, e + "\n")
+    }
+    let next = match station_ops::guest_api_edited(cfg.raw(), edit) {
+      Ok(n) => n
+      Err(e) => return CliResult::err(1, e + "\n")
+    }
+    match cfg.update(fn(raw : base_codec::Json) -> base_codec::Json { cli_set_json_field(raw, "guestApi", next) }) {
+      Ok(_) => guest_print(station_ops::guest_status_json(ports.fs, cfg.raw(), data, sep=ports.sep))
+      Err(e) => CliResult::err(1, station_ops::config_err_msg(e) + "\n")
+    }
+  }
+  if what == "status" {
+    return match open_cfg() {
+      Ok(cfg) => guest_print(station_ops::guest_status_json(ports.fs, cfg.raw(), data, sep=ports.sep))
+      Err(e) => CliResult::err(1, e + "\n")
+    }
+  }
+  if what == "enable" {
+    let edit : Array[(String, base_codec::Json)] = [("enabled", base_codec::json_bool(true))]
+    match guest_flag(argv, "--port") {
+      Some(p) => match base_codec::parse_int64_str(p) {
+        Some(n) => edit.push(("port", base_codec::json_int64(n)))
+        None => return CliResult::err(2, guest_usage() + "\n")
+      }
+      None => if argv.contains("--port") {
+        return CliResult::err(2, guest_usage() + "\n")
+      }
+    }
+    return set(edit)
+  }
+  if what == "disable" {
+    return set([("enabled", base_codec::json_bool(false))])
+  }
+  if what == "token" && words.length() >= 2 {
+    let sub = words[1]
+    if sub == "create" {
+      let label = match guest_flag(argv, "--label") { Some(v) => Some(base_codec::json_str(v)), None => None }
+      let sc = match guest_flag(argv, "--scope") { Some(v) => Some(base_codec::json_str(v)), None => None }
+      let random = fn(n : Int) -> Result[Bytes, String] {
+        match base_codec::hex_decode((ports.random_hex)(n)) {
+          Some(b) if b.length() == n => Ok(b)
+          _ => Err("CSPRNG failed")
+        }
+      }
+      return match station_ops::create_guest_token(ports.fs, data, label, sc, (ports.now_ms)(), random, pid=ports.self_pid, sep=ports.sep) {
+        Ok(j) => guest_print(j)
+        Err(e) => CliResult::err(1, e + "\n")
+      }
+    }
+    if sub == "list" {
+      return match station_ops::read_guest_tokens(ports.fs, data, sep=ports.sep) {
+        Ok(ts) => {
+          let rows : Array[base_codec::Json] = []
+          for t in ts { rows.push(station_ops::guest_token_view(t)) }
+          guest_print(base_codec::json_arr(rows))
+        }
+        Err(e) => CliResult::err(1, e + "\n")
+      }
+    }
+    if sub == "revoke" && words.length() >= 3 {
+      return match station_ops::revoke_guest_token(ports.fs, data, words[2], pid=ports.self_pid, sep=ports.sep) {
+        Ok(true) => guest_print(base_codec::json_obj([("ok", base_codec::json_bool(true)), ("revoked", base_codec::json_str(words[2]))]))
+        Ok(false) => CliResult::err(1, "no guest token " + words[2] + "\n")
+        Err(e) => CliResult::err(1, e + "\n")
+      }
+    }
+  }
+  CliResult::err(2, guest_usage() + "\n")
+}

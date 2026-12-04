@@ -3,6 +3,7 @@
 // and gives its status and body; the HTTP wiring is the server's.
 import { log } from "../ops/log.ts";
 import type { Traces } from "../mesh/traces.ts";
+import { GUEST_REFUSED_TOOLS, GUEST_STARTER_REFUSED } from "../sessions/starter.ts";
 
 /// The tools that reach out of the station, refused while it is in no workspace (`gated`): what posts or sends to
 /// people (chat_post, into still.fail chats and Slack, with its files), slack_api (as the workspace's Slack bot) and
@@ -248,6 +249,9 @@ export class McpEndpoint {
   private runtimeOf?: (session: string) => string | undefined;
   private dynamicTools?: (session: string) => Promise<readonly Tool[]>;
   private sessionTools?: (session: string) => Promise<SessionToolsSnapshot> | SessionToolsSnapshot;
+  /// Whether a session's chat was started by a local guest (sessions/starter.ts `isGuestName`): it is never declared or
+  /// run `GUEST_REFUSED_TOOLS`.
+  private guest?: (session: string) => boolean;
 
   constructor(
     resolve: (token: string) => string | undefined,
@@ -259,6 +263,7 @@ export class McpEndpoint {
       runtimeOf?: (session: string) => string | undefined;
       dynamicTools?: (session: string) => Promise<readonly Tool[]>;
       sessionTools?: (session: string) => Promise<SessionToolsSnapshot> | SessionToolsSnapshot;
+      guest?: (session: string) => boolean;
     },
   ) {
     this.tools = typeof tools === "function" ? tools : () => tools;
@@ -269,6 +274,7 @@ export class McpEndpoint {
     this.runtimeOf = options?.runtimeOf;
     this.dynamicTools = options?.dynamicTools;
     this.sessionTools = options?.sessionTools;
+    this.guest = options?.guest;
   }
 
   /// Installs or clears the per-session isolated MCP tool provider (e.g. CMFT v2 `session_mcp`).
@@ -307,7 +313,8 @@ export class McpEndpoint {
   /// declared them byte for byte as before there was any of this: some validate or weigh what they are given.
   private listed(session: string, extra: readonly Tool[] = [], scoped: SessionToolsSnapshot = { tools: [] }): Declared[] {
     const merged = this.mergeTools(this.tools(), extra, scoped);
-    const visible = merged.filter((t) => !HIDDEN.includes(t.name));
+    const guest = this.guest?.(session) === true;
+    const visible = merged.filter((t) => !HIDDEN.includes(t.name) && !(guest && GUEST_REFUSED_TOOLS.includes(t.name)));
     const { budget, loaded } = this.listing?.(session) ?? {};
     const say = (t: Tool): Declared => (loaded !== undefined && EVERY_TURN.includes(t.name) ? { ...declared(t), _meta: loaded } : declared(t));
     if (budget === undefined) return visible.map(say);
@@ -368,7 +375,8 @@ export class McpEndpoint {
           const extra = this.dynamicTools ? await this.dynamicTools(session).catch(() => []) : [];
           const all = this.mergeTools(this.tools(), extra, scoped).filter((t) => t.name !== INDIRECT);
           if (given.name === undefined || given.name === null || given.name === "") {
-            const lines = all.filter((t) => !HIDDEN.includes(t.name)).map((t) => `${t.name}: ${firstSentence(t.description)}`);
+            const guest = this.guest?.(session) === true;
+            const lines = all.filter((t) => !HIDDEN.includes(t.name) && !(guest && GUEST_REFUSED_TOOLS.includes(t.name))).map((t) => `${t.name}: ${firstSentence(t.description)}`);
             return reply({ result: { content: [{ type: "text", text: lines.join("\n") }] } });
           }
           const named = typeof given.name === "string" ? all.find((t) => t.name === given.name) : undefined;
@@ -385,6 +393,10 @@ export class McpEndpoint {
           scoped.tools.find((t) => t.name === name) ??
           (this.isShadowedGlobal(name, scoped.shadowedServers) ? undefined : this.tools().find((t) => t.name === name));
         if (!tool) return reply({ error: { code: -32602, message: `unknown tool ${name}` } });
+        if (GUEST_REFUSED_TOOLS.includes(name) && this.guest?.(session) === true) {
+          log.warn("mcp", "a guest's chat asked for a member's tool", { session, tool: name });
+          return reply({ result: { content: [{ type: "text", text: GUEST_STARTER_REFUSED }], isError: true } });
+        }
         if (OUTWARD.includes(name) || tool.outward === true) {
           const why = this.gate?.(session);
           if (why !== undefined) {

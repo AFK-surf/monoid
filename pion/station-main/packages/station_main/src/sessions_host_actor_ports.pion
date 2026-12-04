@@ -87,6 +87,9 @@ fn build_actor_dispatch_ports(
               Some(was) => if changed && was != running { st.core.api.events.workload_changed(now) }
               None => ()
             }
+            if changed {
+              guest_door_changed(ctx, st, key, 0L, None)
+            }
             reply(Ok(base_codec::json_bool(changed)))
           }
           Err(e) => reply(Err(station_sessions_host::RpcError::simple(e.message)))

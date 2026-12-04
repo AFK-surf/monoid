@@ -392,6 +392,22 @@ pub fn dispatch_domain_route(
     }
   }
 
+  // The local guest API (Node `api/routes/guest-api.ts`): read by any member, changed by owners and admins.
+  if head == "guest-api" {
+    if m == "GET" && n == 1 {
+      return Some(call_with_json(host, "guest.get", r, []))
+    }
+    if m == "PUT" && n == 1 {
+      return Some(call_with_json(host, "guest.put", r, []))
+    }
+    if m == "POST" && n == 2 && segs[1] == "tokens" {
+      return Some(call_with_json_status(host, "guest.tokens.create", r, [], 201))
+    }
+    if m == "DELETE" && n == 3 && segs[1] == "tokens" {
+      return Some(call_with_json(host, "guest.tokens.revoke", r, [segment_decode(segs[2])]))
+    }
+  }
+
   // Tools Access
   if head == "tools" && n == 2 && segs[1] == "access" {
     if m == "GET" {

@@ -25,6 +25,7 @@ import { routes as accounts } from "./routes/accounts.ts";
 import { routes as xshare } from "./routes/xshare.ts";
 import { routes as hub, movedAnswer, uploadPath } from "./routes/hub.ts";
 import { routes as deviceTools } from "./routes/tools.ts";
+import { routes as guestApi } from "./routes/guest-api.ts";
 import { routes as agentEnv } from "./routes/agent-env.ts";
 import { routes as mcpServersRoutes } from "./routes/mcp-servers.ts";
 import { routes as networkSettings } from "./routes/network.ts";
@@ -185,6 +186,7 @@ export class Admin {
     this.routes = [...chats(tools), ...projectRoutes(tools, cloud), ...usage(tools), ...sessions(tools), ...events(tools), ...marks(tools), ...hub(tools),
       ...(config ? networkSettings({ config, ...(cloud ? { cloud } : {}), changed: () => deps.events?.overviewChanged(), ...(data !== undefined ? { restart: pageRestart(data, deps.restartFront) } : {}) }) : []),
       ...(config ? deviceTools({ config, changed: () => deps.events?.overviewChanged() }) : []),
+      ...(config && data !== undefined ? guestApi({ config, data }) : []),
       ...(cloud && data !== undefined ? workspaces({ cloud, data, changed: () => deps.events?.overviewChanged() }) : []),
       ...(config && data !== undefined
         ? drive({

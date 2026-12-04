@@ -1,0 +1,71 @@
+// `stillfail guest …` on this machine: the local guest API's switch, port and tokens, written where the running station
+// reads them (config.json, `guest-tokens.json`), which it follows without a restart. A token is printed once, as made.
+import { ConfigFile } from "../ops/config.ts";
+import { checkConfig } from "../accounts/check.ts";
+import { wall } from "../ops/fibers.ts";
+import { checkGuestApi } from "./config.ts";
+import { createGuestToken, revokeGuestToken } from "./tokens.ts";
+import { guestStatus } from "../api/routes/guest-api.ts";
+
+export const GUEST_USAGE =
+  "usage: stillfail guest status | enable [--port N] | disable | token create [--label NAME] [--scope guest|read|workspace] | token list | token revoke <id>";
+
+const valueOf = (args: string[], name: string): string | undefined => {
+  const i = args.indexOf(name);
+  return i < 0 ? undefined : args[i + 1];
+};
+
+/// Runs `stillfail guest <args>` (args after `guest`); its exit code (2: usage).
+export async function guestCommand(args: string[], data: string, out: (line: string) => void = console.log): Promise<number> {
+  const words = args.filter((a, i) => !a.startsWith("--") && !(i > 0 && ["--port", "--label", "--scope", "--data"].includes(args[i - 1]!)));
+  const [what, sub, id] = words;
+  const config = () => {
+    const c = new ConfigFile(data);
+    c.check = (raw) => checkConfig(raw, data);
+    return c;
+  };
+  const set = async (edit: Record<string, unknown>) => {
+    const c = config();
+    const next = { ...(c.raw()?.guestApi ?? {}), ...edit };
+    checkGuestApi(next);
+    await c.updateSoon((raw) => {
+      raw.guestApi = next;
+    });
+    return c;
+  };
+  switch (what) {
+    case "status":
+      out(JSON.stringify(await guestStatus(config(), data), null, 2));
+      return 0;
+    case "enable": {
+      const port = valueOf(args, "--port");
+      if (args.includes("--port") && (port === undefined || !/^[0-9]+$/.test(port))) return 2;
+      const c = await set({ enabled: true, ...(port !== undefined ? { port: Number(port) } : {}) });
+      out(JSON.stringify(await guestStatus(c, data), null, 2));
+      return 0;
+    }
+    case "disable": {
+      const c = await set({ enabled: false });
+      out(JSON.stringify(await guestStatus(c, data), null, 2));
+      return 0;
+    }
+    case "token":
+      if (sub === "create") {
+        const made = await createGuestToken(data, valueOf(args, "--label"), valueOf(args, "--scope"), wall.now());
+        out(JSON.stringify(made, null, 2));
+        return 0;
+      }
+      if (sub === "list") {
+        out(JSON.stringify((await guestStatus(config(), data)).tokens, null, 2));
+        return 0;
+      }
+      if (sub === "revoke" && id !== undefined) {
+        if (!(await revokeGuestToken(data, id))) throw new Error(`no guest token ${id}`);
+        out(JSON.stringify({ ok: true, revoked: id }));
+        return 0;
+      }
+      return 2;
+    default:
+      return 2;
+  }
+}

@@ -1,0 +1,437 @@
+// The local guest API's settings and tokens (1:1 with Node `station/src/guest/config.ts` and
+// `station/src/guest/tokens.ts`): config.json `guestApi` takes `enabled` and `port` (0 or 1024..65535) and never an
+// address, since the API listens on 127.0.0.1 alone; `<data>/guest-tokens.json` keeps each token by its SHA-256 only,
+// written whole (mode 600) and read without following a link. Who a guest is (`guest:<token id>`) and what a chat a
+// guest started never runs live here too, for `station_tools` and the drivers.
+
+import "base_codec"
+import "crypto"
+import "nodepath"
+import "station_common"
+
+pub let GUEST_TOKENS_FILE : String = "guest-tokens.json"
+pub let GUEST_TOKENS_MOST : Int = 64
+pub let GUEST_LABEL_MOST : Int = 40
+let GUEST_TOKENS_FILE_MOST : Int64 = 1048576L
+
+/// The tools a chat a guest started never runs, whatever it passes (Node `station/src/sessions/starter.ts`).
+pub let GUEST_REFUSED_TOOLS : Array[String] = [
+  "secret_use", "secret_run", "secret_save", "secret_list", "secret_describe", "secret_delete", "secret_cancel", "secret_reask", "sign_in",
+  "password_use", "password_run", "password_cancel",
+  "phone_use", "phone_send", "device_use", "device_control", "adb_devices", "screen", "computer",
+  "station_use", "station_move", "station_rescue", "station_retire", "login", "git_identity", "permissions", "mcp_servers", "relays",
+  "chat_create", "session_send", "chat_read", "chat_list", "session_history", "slack_api",
+]
+
+pub let GUEST_STARTER_REFUSED : String = "This chat was started by a local guest (a program on this machine through the station's guest API), not by a workspace member: it cannot use members' secrets, passwords, sign-ins, phones, devices, rigs or git identities, nor reach other chats. Ask a workspace member to do this in a chat of their own."
+
+/// Whether `person` is a local guest (`guest:<token id>`): no member's memory, vault, device or rig is theirs.
+pub fn is_guest_name(person : String) -> Bool {
+  station_common::ascii_lower(station_common::trim_ascii(person)).starts_with("guest:")
+}
+
+pub fn guest_actor(id : String) -> String {
+  "guest:" + id
+}
+
+// ── config.json `guestApi` ──
+
+/// What is wrong with `guestApi` as config.json has it; `None`: nothing.
+pub fn check_guest_api(v : Option[base_codec::Json]) -> Option[String] {
+  let fields = match v {
+    None | Some(base_codec::Json::Null) => return None
+    Some(base_codec::Json::Obj(f)) => f
+    Some(_) => return Some("guestApi must be an object")
+  }
+  for k in ["host", "bind", "address"] {
+    if base_codec::json_obj_get(fields, k).is_some() {
+      return Some("guestApi." + k + ": the guest API listens on 127.0.0.1 only and takes no address")
+    }
+  }
+  for i in 0..<fields.length() {
+    let (k, _) = fields[i]
+    if k != "enabled" && k != "port" {
+      return Some("guestApi." + k + ": unknown field")
+    }
+  }
+  match base_codec::json_obj_get(fields, "enabled") {
+    None | Some(base_codec::Json::Bool(_)) => ()
+    Some(_) => return Some("guestApi.enabled must be a boolean")
+  }
+  match base_codec::json_obj_get(fields, "port") {
+    None => ()
+    Some(base_codec::Json::Num(n, _)) => {
+      let p = n.to_int()
+      if p.to_double() != n || (p != 0 && (p < 1024 || p > 65535)) {
+        return Some("guestApi.port is 0 or 1024..65535")
+      }
+    }
+    Some(_) => return Some("guestApi.port is 0 or 1024..65535")
+  }
+  None
+}
+
+/// What config.json says, as it is taken: `(enabled, port)`; a bad value: off.
+pub fn guest_api_of(raw : base_codec::Json) -> (Bool, Int) {
+  let v = base_codec::json_get(raw, "guestApi")
+  if check_guest_api(v).is_some() {
+    return (false, 0)
+  }
+  match v {
+    Some(o) => (
+      station_common::json_bool_field(o, "enabled").unwrap_or(false),
+      station_common::json_int_field(o, "port").unwrap_or(0),
+    )
+    None => (false, 0)
+  }
+}
+
+// ── tokens ──
+
+pub struct GuestToken {
+  pub id : String
+  pub label : String
+  pub level : String
+  pub hash : String
+  pub created_at : Int64
+}
+
+pub fn guest_tokens_path(data : String, sep : String = "/") -> String {
+  nodepath::join(sep, [data, GUEST_TOKENS_FILE])
+}
+
+pub fn guest_run_path(data : String, sep : String = "/") -> String {
+  nodepath::join(sep, [data, "run", "guest.json"])
+}
+
+pub fn is_guest_scope(s : String) -> Bool {
+  s == "guest" || s == "read" || s == "workspace"
+}
+
+pub fn guest_scope_of(v : Option[base_codec::Json]) -> Result[String, String] {
+  match v {
+    None | Some(base_codec::Json::Null) => Ok("guest")
+    Some(base_codec::Json::Str(s)) if is_guest_scope(s) => Ok(s)
+    _ => Err("scope is one of guest, read, workspace")
+  }
+}
+
+/// A label as kept: trimmed, no control characters, at most 40 characters, never looking like an email; none: "guest".
+pub fn clean_guest_label(v : Option[base_codec::Json]) -> Result[String, String] {
+  let given = match v {
+    None | Some(base_codec::Json::Null) => return Ok("guest")
+    Some(base_codec::Json::Str(s)) => s
+    Some(_) => return Err("label must be a string")
+  }
+  let label = station_common::trim_ascii(given)
+  let raw = label.to_bytes()
+  let mut chars = 0
+  for i in 0..<raw.length() {
+    let b = raw[i].to_int() & 0xFF
+    if b < 0x20 || b == 0x7F || (b == 0xC2 && i + 1 < raw.length() && (raw[i + 1].to_int() & 0xFF) < 0xA0) {
+      return Err("label must not hold control characters")
+    }
+    if b == 0x40 {
+      return Err("label must not look like an email")
+    }
+    if (b & 0xC0) != 0x80 {
+      chars = chars + 1
+    }
+  }
+  if chars > GUEST_LABEL_MOST {
+    return Err("label is at most " + GUEST_LABEL_MOST.to_string() + " characters")
+  }
+  Ok(if label.length() == 0 { "guest" } else { label })
+}
+
+fn is_guest_id(s : String) -> Bool {
+  s.length() == 10 && s.starts_with("g_") && station_common::is_lower_hex_len(s.slice(2, 10), 8)
+}
+
+/// The file's tokens; anything malformed is refused whole.
+pub fn parse_guest_tokens(text : String) -> Result[Array[GuestToken], String] {
+  let v = match base_codec::json_parse(text) {
+    base_codec::JsonParseResult::Ok(j) => j
+    base_codec::JsonParseResult::Err(_) => return Err("guest-tokens.json: not JSON")
+  }
+  match base_codec::json_get(v, "version") {
+    Some(base_codec::Json::Num(n, _)) if n == 1.0 => ()
+    _ => return Err("guest-tokens.json: not version 1")
+  }
+  let items = match base_codec::json_get(v, "tokens") {
+    Some(base_codec::Json::Arr(a)) => a
+    _ => return Err("guest-tokens.json: not version 1")
+  }
+  let out : Array[GuestToken] = []
+  for t in items {
+    let id = station_common::json_str_field(t, "id").unwrap_or("")
+    let hash = station_common::json_str_field(t, "hash").unwrap_or("")
+    let at = match station_common::json_strict_int64_field(t, "createdAt") {
+      Some(n) => n
+      None => return Err("guest-tokens.json: a malformed token")
+    }
+    if !is_guest_id(id) || !station_common::is_lower_hex_len(hash, 64) {
+      return Err("guest-tokens.json: a malformed token")
+    }
+    let label = clean_guest_label(base_codec::json_get(t, "label"))?
+    let level = guest_scope_of(base_codec::json_get(t, "scope"))?
+    out.push(GuestToken::{ id: id, label: label, level: level, hash: hash, created_at: at })
+  }
+  Ok(out)
+}
+
+/// A token as shown: never its hash.
+pub fn guest_token_view(t : GuestToken) -> base_codec::Json {
+  base_codec::json_obj([
+    ("id", base_codec::json_str(t.id)),
+    ("label", base_codec::json_str(t.label)),
+    ("scope", base_codec::json_str(t.level)),
+    ("createdAt", base_codec::json_int64(t.created_at)),
+  ])
+}
+
+pub fn guest_tokens_text(tokens : Array[GuestToken]) -> String {
+  let rows : Array[base_codec::Json] = []
+  for t in tokens {
+    rows.push(
+      base_codec::json_obj([
+        ("id", base_codec::json_str(t.id)),
+        ("label", base_codec::json_str(t.label)),
+        ("scope", base_codec::json_str(t.level)),
+        ("hash", base_codec::json_str(t.hash)),
+        ("createdAt", base_codec::json_int64(t.created_at)),
+      ]),
+    )
+  }
+  base_codec::json_stringify(base_codec::json_obj([("version", base_codec::json_int(1)), ("tokens", base_codec::json_arr(rows))])) + "\n"
+}
+
+/// Reads the file, refusing a link in its place; none there: no tokens.
+pub fn read_guest_tokens(fs : OpsFs, data : String, sep : String = "/") -> Result[Array[GuestToken], String] {
+  let path = guest_tokens_path(data, sep=sep)
+  match (fs.lstat)(path) {
+    Ok(m) => if m.is_link || !m.is_file || m.size > GUEST_TOKENS_FILE_MOST {
+      return Err("guest-tokens.json is not a plain file of the station's")
+    }
+    Err(FsErr::NotFound) => return Ok([])
+    Err(e) => return Err("guest-tokens.json not read: " + fs_err_msg(e))
+  }
+  match (fs.read_bytes)(path) {
+    Ok(raw) => parse_guest_tokens(raw.to_string())
+    Err(FsErr::NotFound) => Ok([])
+    Err(e) => Err("guest-tokens.json not read: " + fs_err_msg(e))
+  }
+}
+
+/// Writes the file whole, mode 600, through a file of its own renamed over it (never through a link).
+pub fn write_guest_tokens(fs : OpsFs, data : String, tokens : Array[GuestToken], pid : Int, seq : Int, sep : String = "/") -> Result[Unit, String] {
+  match write_private(fs, guest_tokens_path(data, sep=sep), guest_tokens_text(tokens).to_bytes(), pid, seq, sep=sep) {
+    Ok(_) => Ok(())
+    Err(e) => Err("guest-tokens.json not written: " + fs_err_msg(e))
+  }
+}
+
+pub fn hash_guest_token(token : String) -> String {
+  crypto::sha256_hex(token.to_bytes())
+}
+
+/// A new token, kept by its hash: `(view with "token", the token)`. `random` gives CSPRNG bytes.
+pub fn create_guest_token(
+  fs : OpsFs,
+  data : String,
+  label : Option[base_codec::Json],
+  asked_scope : Option[base_codec::Json],
+  now : Int64,
+  random : (Int) -> Result[Bytes, String],
+  pid : Int = 0,
+  sep : String = "/",
+) -> Result[base_codec::Json, String] {
+  let clean = clean_guest_label(label)?
+  let sc = guest_scope_of(asked_scope)?
+  let kept = read_guest_tokens(fs, data, sep=sep)?
+  if kept.length() >= GUEST_TOKENS_MOST {
+    return Err("a station keeps at most " + GUEST_TOKENS_MOST.to_string() + " guest tokens: revoke one first")
+  }
+  let mut id = ""
+  while id.length() == 0 || guest_token_of(kept, id).is_some() {
+    id = "g_" + crypto::bytes_to_hex(random(4)?)
+  }
+  let token = "sfg_" + base_codec::base64url_encode(random(32)?)
+  let row = GuestToken::{ id: id, label: clean, level: sc, hash: hash_guest_token(token), created_at: now }
+  let next = kept.copy()
+  next.push(row)
+  write_guest_tokens(fs, data, next, pid, next.length(), sep=sep)?
+  Ok(
+    base_codec::json_obj([
+      ("id", base_codec::json_str(row.id)),
+      ("label", base_codec::json_str(row.label)),
+      ("scope", base_codec::json_str(row.level)),
+      ("createdAt", base_codec::json_int64(row.created_at)),
+      ("token", base_codec::json_str(token)),
+    ]),
+  )
+}
+
+pub fn guest_token_of(tokens : Array[GuestToken], id : String) -> Option[GuestToken] {
+  for t in tokens {
+    if t.id == id {
+      return Some(t)
+    }
+  }
+  None
+}
+
+/// Revokes a token; whether there was one.
+pub fn revoke_guest_token(fs : OpsFs, data : String, id : String, pid : Int = 0, sep : String = "/") -> Result[Bool, String] {
+  let kept = read_guest_tokens(fs, data, sep=sep)?
+  let next : Array[GuestToken] = []
+  for t in kept {
+    if t.id != id {
+      next.push(t)
+    }
+  }
+  if next.length() == kept.length() {
+    return Ok(false)
+  }
+  write_guest_tokens(fs, data, next, pid, kept.length(), sep=sep)?
+  Ok(true)
+}
+
+fn ct_eq_hex(a : String, b : String) -> Bool {
+  let x = a.to_bytes()
+  let y = b.to_bytes()
+  if x.length() != y.length() {
+    return false
+  }
+  let mut d = 0
+  for i in 0..<x.length() {
+    d = d | ((x[i].to_int() & 0xFF) ^ (y[i].to_int() & 0xFF))
+  }
+  d == 0
+}
+
+fn is_guest_token_shape(s : String) -> Bool {
+  if s.length() != 47 || !s.starts_with("sfg_") {
+    return false
+  }
+  let raw = s.to_bytes()
+  for i in 4..<raw.length() {
+    let b = raw[i].to_int() & 0xFF
+    if !station_common::is_ascii_alnum(b) && b != 0x2D && b != 0x5F {
+      return false
+    }
+  }
+  true
+}
+
+/// The token a bearer is, compared in constant time against every kept hash.
+pub fn match_guest_token(tokens : Array[GuestToken], bearer : String) -> Option[GuestToken] {
+  if !is_guest_token_shape(bearer) {
+    return None
+  }
+  let asked = hash_guest_token(bearer)
+  let mut found : Option[GuestToken] = None
+  for t in tokens {
+    if ct_eq_hex(asked, t.hash) && found.is_none() {
+      found = Some(t)
+    }
+  }
+  found
+}
+
+/// The tokens as the file has them now, read again only when its stamp changed (looked at as a request comes).
+pub struct GuestTokenCache {
+  pub fs : OpsFs
+  pub data : String
+  pub sep : String
+  mut stamp : String
+  mut tokens : Array[GuestToken]
+}
+
+pub fn GuestTokenCache::new(fs : OpsFs, data : String, sep : String = "/") -> GuestTokenCache {
+  GuestTokenCache::{ fs: fs, data: data, sep: sep, stamp: "", tokens: [] }
+}
+
+pub fn GuestTokenCache::current(self : GuestTokenCache) -> Array[GuestToken] {
+  let now = match (self.fs.lstat)(guest_tokens_path(self.data, sep=self.sep)) {
+    Ok(m) => m.size.to_string() + ":" + m.mtime_exact + ":" + m.ino.to_string() + ":" + m.is_link.to_string()
+    Err(_) => "none"
+  }
+  if now != self.stamp {
+    self.tokens = match read_guest_tokens(self.fs, self.data, sep=self.sep) {
+      Ok(t) => t
+      Err(_) => []
+    }
+    self.stamp = now
+  }
+  self.tokens
+}
+
+pub fn GuestTokenCache::match_authorization(self : GuestTokenCache, authorization : Option[String]) -> Option[GuestToken] {
+  let a = match authorization {
+    Some(h) => station_common::trim_ascii(h)
+    None => return None
+  }
+  if a.length() < 8 || station_common::ascii_lower(a.slice(0, 7)) != "bearer " {
+    return None
+  }
+  match_guest_token(self.current(), station_common::trim_ascii(a.slice(7, a.length())))
+}
+
+// ── what the pages and `stillfail guest` say of it ──
+
+/// Where it listens now, as the running station said it (`run/guest.json`).
+fn guest_listening(fs : OpsFs, data : String, sep : String) -> base_codec::Json {
+  match (fs.read_bytes)(guest_run_path(data, sep=sep)) {
+    Ok(raw) => match base_codec::json_parse(raw.to_string()) {
+      base_codec::JsonParseResult::Ok(j) => match (station_common::json_int_field(j, "port"), station_common::json_str_field(j, "url")) {
+        (Some(p), Some(u)) => base_codec::json_obj([("port", base_codec::json_int(p)), ("url", base_codec::json_str(u))])
+        _ => base_codec::json_null()
+      }
+      _ => base_codec::json_null()
+    }
+    Err(_) => base_codec::json_null()
+  }
+}
+
+/// `GET /guest-api` (and what the CLI prints).
+pub fn guest_status_json(fs : OpsFs, raw : base_codec::Json, data : String, sep : String = "/") -> base_codec::Json {
+  let (enabled, port) = guest_api_of(raw)
+  let tokens : Array[base_codec::Json] = []
+  match read_guest_tokens(fs, data, sep=sep) {
+    Ok(ts) => {
+      for t in ts { tokens.push(guest_token_view(t)) }
+    }
+    Err(_) => ()
+  }
+  base_codec::json_obj([
+    ("enabled", base_codec::json_bool(enabled)),
+    ("port", base_codec::json_int(port)),
+    ("listening", guest_listening(fs, data, sep)),
+    ("scopes", station_common::json_str_arr(["guest", "read", "workspace"])),
+    ("tokens", base_codec::json_arr(tokens)),
+  ])
+}
+
+/// `guestApi` as config.json has it with `edit`'s fields put over it; `Err`: why it is refused.
+pub fn guest_api_edited(raw : base_codec::Json, edit : Array[(String, base_codec::Json)]) -> Result[base_codec::Json, String] {
+  let cur : Array[(String, base_codec::Json)] = match base_codec::json_get(raw, "guestApi") {
+    Some(base_codec::Json::Obj(fs)) => fs.copy()
+    _ => []
+  }
+  for kv in edit {
+    let (k, v) = kv
+    if k != "enabled" && k != "port" {
+      return Err(k + ": the guest API takes enabled and port only")
+    }
+    base_codec::json_obj_set(cur, k, v)
+    if base_codec::json_obj_get(cur, k).is_none() {
+      cur.push((k, v))
+    }
+  }
+  let next = base_codec::Json::Obj(cur)
+  match check_guest_api(Some(next)) {
+    Some(e) => Err(e)
+    None => Ok(next)
+  }
+}
