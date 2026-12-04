@@ -195,9 +195,9 @@ pub struct WholeAgents {
   /// Whether a session's chat was started by a local guest (`station_ops::is_guest_name`): it is never declared or run
   /// a tool outside `station_ops::GUEST_ALLOWED_TOOLS` (Node `tools/mcp.ts` `guest`).
   pub mut is_guest_session : Option[(String) -> Bool]
-  /// How a guest's chat's file is read: `(root, rel)` on descriptors opened under `root` with no link followed
+  /// How a guest's chat's files are read and copied, on descriptors opened under a root with no link followed
   /// (`station_main` gives `station_sys`'s); `None`: a guest's chat attaches no file.
-  pub mut read_guest_file : Option[(String, String) -> Result[Bytes, String]]
+  pub mut guest_files : Option[GuestFileIo]
   pub adopted_session_by_runner_id : Map[String, String]
   pub adopted_runner_exits : Map[String, (Option[Int], Option[String])]
   pub active_adopted_instances : Map[String, Bool]
@@ -293,7 +293,7 @@ pub fn WholeAgents::new_with_deps(
     on_mcp_card_posted: None,
     is_workspace_bound: None,
     is_guest_session: None,
-    read_guest_file: None,
+    guest_files: None,
     adopted_session_by_runner_id: Map::new(),
     adopted_runner_exits: Map::new(),
     active_adopted_instances: Map::new(),
@@ -3105,8 +3105,8 @@ pub fn WholeAgents::build_domain_handlers(
         let attached = if guest {
           // (a guest's chat's files read under its workspace with no link followed: one swapped for a link after it
           // was checked is never what goes)
-          match self.read_guest_file {
-            Some(read_under) => attach_guest_files(self.jobs.fs, self.random_bytes_fn, sess_workspace, resolved_paths, now_ms, read_under)
+          match self.guest_files {
+            Some(io) => attach_guest_files(self.jobs.fs, self.random_bytes_fn, sess_workspace, resolved_paths, now_ms, io)
             None => Err("a chat a local guest started attaches no files here")
           }
         } else {

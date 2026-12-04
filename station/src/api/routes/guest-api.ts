@@ -39,7 +39,8 @@ export const guestStatus = async (config: ConfigFile, data: string, tokens: Gues
   ...guestApiOf(config.raw()),
   listening: await listening(data),
   scopes: GUEST_SCOPES,
-  tokens: (await tokens.tokens().catch(() => [])).map(guestView),
+  // (tokens not read are said so, never shown as none: busy a 503, anything else a 500)
+  tokens: (await tokens.tokens()).map(guestView),
 });
 
 /// Another process writing the tokens now: a 503 to ask again.
@@ -49,7 +50,18 @@ export const routes = ({ config, data, changed }: GuestRoutesDeps): Route[] => {
   // (the tokens' own connection: the station's loop waits on no other process's write)
   const tokens = new GuestTokenDb(data, 0);
   return [
-  { method: "GET", pattern: /^\/guest-api$/, handle: async (r: Request) => (homeOnly(r) ? error(403, HOME_ONLY) : json(200, JSON.stringify(await guestStatus(config, data, tokens)))) },
+  {
+    method: "GET",
+    pattern: /^\/guest-api$/,
+    handle: async (r: Request) => {
+      if (homeOnly(r)) return error(403, HOME_ONLY);
+      try {
+        return json(200, JSON.stringify(await guestStatus(config, data, tokens)));
+      } catch (e) {
+        return refused(e, 500);
+      }
+    },
+  },
   {
     method: "PUT",
     pattern: /^\/guest-api$/,
@@ -70,7 +82,11 @@ export const routes = ({ config, data, changed }: GuestRoutesDeps): Route[] => {
         return error(400, (e as Error).message);
       }
       changed?.();
-      return json(200, JSON.stringify(await guestStatus(config, data, tokens)));
+      try {
+        return json(200, JSON.stringify(await guestStatus(config, data, tokens)));
+      } catch (e) {
+        return refused(e, 500);
+      }
     },
   },
   {

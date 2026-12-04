@@ -671,6 +671,45 @@ test("a write another process holds is not waited for by the station: its pages 
   }
 });
 
+test("a stream whose token cannot be read now is told nothing more and ends", async () => {
+  const s = await station();
+  try {
+    const port = await s.enable();
+    const made = await s.token();
+    const chat = (await ask(port, "POST", "/v1/guest/chats", { token: made.token, body: { title: "mine" } })).body;
+    const res = await fetch(`http://127.0.0.1:${port}/v1/guest/events`, { headers: { authorization: `Bearer ${made.token}` } });
+    const reader = res.body!.getReader();
+    let seen = "";
+    while (!seen.includes(": open")) {
+      const { value, done } = await given(reader.read(), "opened");
+      if (done) throw new Error("stream ended");
+      seen += Buffer.from(value).toString();
+    }
+    const ended = (async () => {
+      for (;;) {
+        const { value, done } = await reader.read();
+        if (done) return;
+        seen += Buffer.from(value).toString();
+      }
+    })();
+    // another process holding the tokens whole (as it commits a write): they cannot be read now
+    const other = new DatabaseSync(guestTokensPath(s.r.dir), { timeout: 0 });
+    other.exec("BEGIN EXCLUSIVE");
+    other.prepare("UPDATE guest_tokens SET label = label").run();
+    try {
+      sayIn(s.r.hub, chat.thread, "ada@example.com", "said while the tokens are held");
+      await given(ended, "the stream ended");
+    } finally {
+      other.exec("COMMIT");
+      other.close();
+    }
+    assert.equal(seen.includes("said while the tokens are held"), false);
+    assert.equal(seen.includes("event: message"), false);
+  } finally {
+    await s.close();
+  }
+});
+
 test("a request whose token stops counting while its body comes in does nothing", async () => {
   const s = await station();
   try {

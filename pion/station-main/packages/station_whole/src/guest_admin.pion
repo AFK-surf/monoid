@@ -41,7 +41,7 @@ fn dispatch_guest_api_op(
     return Some(Err(api_forbid("the local guest API is this station's home workspace's: ask there")))
   }
   if op == "guest.get" {
-    return Some(Ok(station_ops::guest_status_json(store, cfg.raw())))
+    return Some(guest_status_answer(store, cfg.raw()))
   }
   if !req.viewer.manages_station() {
     return Some(Err(api_forbid(GUEST_MANAGERS_ONLY)))
@@ -62,7 +62,7 @@ fn dispatch_guest_api_op(
       Err(e) => return Some(Err(api_bad(e)))
     }
     return match cfg.update(fn(raw : base_codec::Json) -> base_codec::Json { json_obj_set(raw, "guestApi", Some(next)) }) {
-      Ok(_) => Some(Ok(station_ops::guest_status_json(store, cfg.raw())))
+      Ok(_) => Some(guest_status_answer(store, cfg.raw()))
       Err(e) => Some(Err(api_bad(station_ops::config_err_msg(e))))
     }
   }
@@ -88,13 +88,21 @@ fn dispatch_guest_api_op(
   None
 }
 
-/// Another process writing the tokens now is a 503 to ask again; what was asked wrong, a 400.
+/// Another process writing the tokens now is a 503 to ask again; tokens not read otherwise, a 500; what was asked
+/// wrong, a 400.
 fn guest_store_refused(e : String, asked : Bool) -> station_api::ApiError {
-  if e.ends_with("try again in a moment") || e.starts_with("guest-tokens.db") {
+  if e == station_ops::GUEST_TOKENS_BUSY {
     station_api::ApiError::new(503, e)
-  } else if asked {
-    api_bad(e)
-  } else {
+  } else if e.starts_with("guest-tokens.db") || !asked {
     api_internal(e)
+  } else {
+    api_bad(e)
+  }
+}
+
+fn guest_status_answer(store : station_ops::GuestStore, raw : base_codec::Json) -> Result[base_codec::Json, station_api::ApiError] {
+  match station_ops::guest_status_json(store, raw) {
+    Ok(j) => Ok(j)
+    Err(e) => Err(guest_store_refused(e, false))
   }
 }

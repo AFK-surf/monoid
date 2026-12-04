@@ -27,23 +27,25 @@ fn guest_db_open(data : String, sep : String, busy_ms : Int) -> Result[sql_db::D
     Err(rc) => return Err("guest-tokens.db not made (" + rc.to_string() + ")")
   }
   let path = station_ops::guest_tokens_path(data, sep=sep)
-  let _ = station_sys::chmod(path, 384)
+  if !station_sys::chmod(path, 384) {
+    return Err("guest-tokens.db: its mode could not be set to 600")
+  }
   let db = match sql_db::Db::create(path, wait_ms=busy_ms) {
     Ok(d) => d
-    Err(e) => return Err("guest-tokens.db not opened: " + e.message)
+    Err(e) => return Err(guest_busy_said(e))
   }
   match db.exec("PRAGMA journal_mode = DELETE") {
     Ok(_) => ()
     Err(e) => {
       db.close()
-      return Err("guest-tokens.db: " + e.message)
+      return Err(guest_busy_said(e))
     }
   }
   match db.exec(GUEST_TOKENS_SCHEMA) {
     Ok(_) => Ok(db)
     Err(e) => {
       db.close()
-      Err("guest-tokens.db: " + e.message)
+      Err(guest_busy_said(e))
     }
   }
 }
@@ -52,6 +54,14 @@ fn guest_row_str(row : Map[String, base_codec::Json], k : String) -> String {
   match row.get(k) {
     Some(base_codec::Json::Str(s)) => s
     _ => ""
+  }
+}
+
+/// A column's whole 64-bit integer (a time in ms is past 32 bits); none: 0, which no check takes for a token's time.
+fn guest_row_i64(row : Map[String, base_codec::Json], k : String) -> Int64 {
+  match row.get(k) {
+    Some(base_codec::Json::Num(d, repr)) => sql_db::parse_int64_strict(repr).unwrap_or(d.to_int64())
+    _ => 0L
   }
 }
 
@@ -74,7 +84,7 @@ pub fn guest_store_os(data : String, sep : String, busy_ms : Int) -> station_ops
       let db = conn()?
       let rows = match db.all("SELECT id, label, scope, hash, created_at, workspace FROM guest_tokens ORDER BY created_at, id LIMIT 256", []) {
         Ok(r) => r
-        Err(e) => return Err("guest-tokens.db not read: " + e.message)
+        Err(e) => return Err(guest_busy_said(e))
       }
       let out : Array[station_ops::GuestToken] = []
       for r in rows {
@@ -84,7 +94,7 @@ pub fn guest_store_os(data : String, sep : String, busy_ms : Int) -> station_ops
             label: guest_row_str(r, "label"),
             level: guest_row_str(r, "scope"),
             hash: guest_row_str(r, "hash"),
-            created_at: sql_db::row_int(r, "created_at").to_int64(),
+            created_at: guest_row_i64(r, "created_at"),
             workspace: guest_row_str(r, "workspace"),
           },
         )
@@ -96,7 +106,7 @@ pub fn guest_store_os(data : String, sep : String, busy_ms : Int) -> station_ops
       match db.all("PRAGMA data_version", []) {
         Ok(rows) if rows.length() > 0 => Ok(base_codec::json_stringify(rows[0].get("data_version").unwrap_or(base_codec::json_null())) + ":" + own[0].to_string())
         Ok(_) => Err("guest-tokens.db: no data_version")
-        Err(e) => Err("guest-tokens.db not read: " + e.message)
+        Err(e) => Err(guest_busy_said(e))
       }
     },
     insert: fn(row : station_ops::GuestToken, most : Int) -> Result[station_ops::GuestInsert, String] {
@@ -157,7 +167,7 @@ pub fn guest_store_os(data : String, sep : String, busy_ms : Int) -> station_ops
 
 fn guest_busy_said(e : sql_db::SqlError) -> String {
   if sql_db::is_busy(e) {
-    "guest-tokens.db is being changed by another process: try again in a moment"
+    station_ops::GUEST_TOKENS_BUSY
   } else {
     "guest-tokens.db: " + e.message
   }

@@ -178,6 +178,9 @@ pub struct GuestStore {
   pub read_run : () -> Option[String]
 }
 
+/// Said when another process is writing the tokens and this one does not wait (a 503: asked again).
+pub let GUEST_TOKENS_BUSY : String = "guest-tokens.db is being changed by another process: try again in a moment"
+
 pub enum GuestInsert {
   Kept
   /// `GUEST_TOKENS_MOST` kept already.
@@ -357,23 +360,20 @@ fn guest_listening(store : GuestStore) -> base_codec::Json {
   }
 }
 
-/// `GET /guest-api` (and what the CLI prints).
-pub fn guest_status_json(store : GuestStore, raw : base_codec::Json) -> base_codec::Json {
+/// `GET /guest-api` (and what the CLI prints); tokens not read are said so (`Err`), never shown as none.
+pub fn guest_status_json(store : GuestStore, raw : base_codec::Json) -> Result[base_codec::Json, String] {
   let (enabled, port) = guest_api_of(raw)
   let tokens : Array[base_codec::Json] = []
-  match read_guest_tokens(store) {
-    Ok(ts) => {
-      for t in ts { tokens.push(guest_token_view(t)) }
-    }
-    Err(_) => ()
+  for t in read_guest_tokens(store)? {
+    tokens.push(guest_token_view(t))
   }
-  base_codec::json_obj([
+  Ok(base_codec::json_obj([
     ("enabled", base_codec::json_bool(enabled)),
     ("port", base_codec::json_int(port)),
     ("listening", guest_listening(store)),
     ("scopes", station_common::json_str_arr(["guest", "read", "workspace"])),
     ("tokens", base_codec::json_arr(tokens)),
-  ])
+  ]))
 }
 
 /// `guestApi` as config.json has it with `edit`'s fields put over it; `Err`: why it is refused.

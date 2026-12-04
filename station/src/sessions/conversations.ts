@@ -42,6 +42,7 @@ import { namedLocalPaths, prepare } from "./local-links.ts";
 import { suggestArchive } from "./review.ts";
 import { cleanTitle, nameChat } from "./titles.ts";
 import { copyAttachment, copyOpenedAttachment } from "./attachment-copy.ts";
+import { isGuestName } from "./starter.ts";
 import { chatOf, header, keptOut, sender } from "./messages.ts";
 
 type Json = any;
@@ -218,7 +219,8 @@ const recentThreadIds = (hub: Hub, key: string) => hub.store.recentSessionThread
 /// `home` it is), with no card (none waits on a member), and files only from its own workspace, resolved through every
 /// link. Checked before anything is staged or posted, `send`'s held post included (it was checked as it was held).
 export async function guestChatRefusal(hub: Hub, key: string, args: Args, posting: boolean): Promise<string | null> {
-  if (!hub.store.startedByGuest(key)) return null;
+  // (a store with no such question, as a test may fake it, has no guest)
+  if (!(hub.store.startedByGuest?.(key) ?? false)) return null;
   const own = "a chat a local guest started posts and reads only in its own chat";
   if (feishuTargetOf(args.to) !== null) return own;
   let thread: SessionThread;
@@ -348,7 +350,7 @@ export async function attach(hub: Hub, key: string, paths: string[], into: strin
   // Copied off the station's thread: a large file, or one read back from disk on a machine short of memory, held it
   // for up to 10 seconds a post (a station, 2026-10-28).
   const out: Attachment[] = [];
-  const guest = hub.store.startedByGuest(key);
+  const guest = isGuestName(row.createdBy ?? "");
   for (const given of paths) {
     const path = isAbsolute(given) ? given : join(row.workspace, given);
     if (guest) {
@@ -384,7 +386,10 @@ async function attachGuests(workspace: string, path: string, given: string, dir:
   } catch {
     throw new Error(`no such file: ${given}`);
   }
-  if (!real.startsWith(room.endsWith(sep) ? room : `${room}${sep}`)) throw new Error(`${given} is outside this chat's workspace: a chat a local guest started posts only its own files`);
+  const inside = (p: string) => p.startsWith(room.endsWith(sep) ? room : `${room}${sep}`);
+  if (!inside(real)) throw new Error(`${given} is outside this chat's workspace: a chat a local guest started posts only its own files`);
+  // (and copied only into its own workspace's uploads, never through a link out of it)
+  if (!inside(await realpath(dir).catch(() => ""))) throw new Error("this chat's uploads are not in its workspace: post no files");
   let file;
   try {
     file = await open(real, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
