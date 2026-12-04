@@ -71,7 +71,13 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
   let slack_answered = SlackAnswered::new()
   let slack_shown = SlackCardsShown::new()
   let mut serving = false
+  // (the shell's events taken on a thread of their own, the plane's handed it there: the mesh never waits on this
+  // actor; and this actor watched, a stall of it said where it is)
+  let pump = ShellPump::new()
+  let watch = ActorWatch::new()
   scope(w,fn(s : Scope) -> Unit {
+    spawn(s,fn() -> Unit { pump.run(plane) })
+    spawn(s,fn() -> Unit { watch.run(w,data) })
     adopt_left_turns(w,s,engine,db,owner,handed.turns)
     handed.settle()
     restore_waiting_timers(db,owner,handed.waiting,clock_now_ms(w),clock_monotonic_us()/1000L)
@@ -175,7 +181,10 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
       Some(ch) => host_connects::start_live_connects(w, s, data, ch.clone(), connect_inbound, overview_dirty, stop, connects_reload, comma_bridge=Some(comma_bridge.clone()), comma_host=Some(comma_host), group_bridge=Some(group_bridge.clone()), group_shell=Some(group_shell.clone()))
       None => ()
     }
+    let mut stall_ms = test_stall_ms(w)
     while !host_runtime::cancelled(stop) && !engine.app.host.exited && !engine.app.host.flags.failed {
+      watch.at(STEP_ROUND)
+      if stall_ms > 0L { sleep_ms(w, stall_ms.to_int()); stall_ms = 0L }
       if store_watch.look(copies) { comma_bridge.nudge_index(true) }
       engine.tr.drain()
       remoting.fire(remote_now())
@@ -226,7 +235,16 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
         let wait_timer_ms = waiting_delay_ms(owner,clock_monotonic_us()/1000L)
         if wait_timer_ms >= 0L && (wait_ms < 0L || wait_timer_ms < wait_ms) { wait_ms = wait_timer_ms }
       }
-      match engine.wait(wait_ms) {
+      watch.at(STEP_WAITING)
+      let ev = engine.wait_pumped(pump,wait_ms)
+      watch.at(match ev {
+        Some(Sys(id, _)) if id == MESH_WAKE => STEP_MESH
+        Some(Sys(id, _)) if id != 1L => STEP_SYSTEM
+        Some(Sys(_, _)) => STEP_REQUEST
+        Some(ShellDone(_)) => STEP_SHELL
+        _ => STEP_ROUND
+      })
+      match ev {
         None => ()
         Some(Sys(id, _)) if id == MESH_WAKE => {
           remoting.drain(w, s, engine, owner)
@@ -627,13 +645,13 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
         Some(ShellDone(d)) if d.id >= GROUP_SHELL_MIN && d.id <= GROUP_SHELL_MAX => {
           group_router.complete(d)
         }
-        Some(ShellDone(d)) if d.id<0L => match plane { Some(p) => { let msg=host_mesh::PlaneMessage::Completion(d.id,d.error,d.json,match d.bytes { Some(b) => Some(b.to_string()); None => None }); let _=p.input.send(move msg) }; None => () }
         Some(ShellDone(d)) => engine.tr.on_shell_done(d)
         Some(ev) => engine.app.host.dispatch_event(ev)
       }
     }
     // (what is under way settled while the store and the sessions' transport still take it, then named for the next
     // process: the runners left running and the turns under way on them)
+    watch.at(STEP_STOPPING)
     let (left_turns, told) = settle_for_handover(w,engine,db,owner,box)
     hand_over(w,data,db,owner,left_turns,told)
     profile_logins.close()
@@ -666,7 +684,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
     drain_tar_waiters_stopping(owner)
     // (the archive reads under way finish before the engine closes: their `.reading-*` files go, their locks are let go)
     let tar_deadline = clock_monotonic_us() / 1000L + TAR_SETTLE_MS
-    settle_tar_waiters(owner, fn(left : Int64) -> Option[host_shim::HostEvent] { host_shim::wait(left) }, fn() -> Int64 { clock_monotonic_us() / 1000L }, tar_deadline)
+    settle_tar_waiters(owner, fn(left : Int64) -> Option[host_shim::HostEvent] { pump.next(left) }, fn() -> Int64 { clock_monotonic_us() / 1000L }, tar_deadline)
     for profile in owner.accounts.keys() { let a = owner.accounts[profile]; host_runtime::cancel(a.stop); a.box.stop() }
     box.stop()
     while true { match box.receive() { Some(req) => refuse_stopping(req); None => break } }
@@ -677,6 +695,8 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
         _ => ()
       }
     }
+    pump.stop()
+    watch.stop()
   })
   for key in owner.active.keys() { match owner.active.get(key) { Some(r) => r.input.release(w); None => () } }
   for id in owner.accounts.keys() { owner.accounts[id].box.release(w) }

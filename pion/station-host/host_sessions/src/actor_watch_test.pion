@@ -1,0 +1,17 @@
+test "a stall is a step not gone on from for ten seconds, never a wait" {
+  debug_assert(!stalled(STEP_WAITING, 3600000L), "a wait for the next event is no stall")
+  debug_assert(!stalled(STEP_REQUEST, 9999L), "under ten seconds is no stall")
+  debug_assert(stalled(STEP_REQUEST, 10000L), "ten seconds on a request is one")
+  debug_assert(step_name(STEP_STOPPING).starts_with("stopping"), "the step is named")
+}
+
+test "the shell pump hands the plane its own answers alone, never the usage counter's, an archive read's or a group file's" {
+  debug_assert(plane_shell_id(-1L), "the plane's calls take negative ids")
+  debug_assert(plane_shell_id(-7999999999999999999L), "below the group files' ids, the plane's")
+  debug_assert(!plane_shell_id(1L), "the engine's are positive")
+  debug_assert(!plane_shell_id(0L), "none is 0")
+  debug_assert(!plane_shell_id(usage_shell_id), "the usage counter's")
+  debug_assert(!plane_shell_id(usage_shell_id + 1L), "an archive read's")
+  debug_assert(!plane_shell_id(GROUP_SHELL_MIN), "a group file's, the lowest")
+  debug_assert(!plane_shell_id(GROUP_SHELL_MAX), "a group file's, the highest")
+}

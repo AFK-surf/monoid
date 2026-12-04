@@ -1,0 +1,74 @@
+import "host_mesh"
+import "host_runtime"
+import "host_shim"
+
+// The shell's queue (completions, system events, stdin) taken on a thread of its own: the plane's completions go to
+// the plane at once, everything else to the sessions actor in the order it came. The plane's endpoint and its link to
+// the launcher's front never wait on the sessions actor: a sessions actor that stalled once kept a station off the
+// mesh, silent, its bind's answer never handed on (2026-12-04, a canary).
+//
+// An event crosses threads with its bytes as a `String`, which keeps every byte (`Bytes` are not sent between threads).
+enum Pumped {
+  Done(Int64, String, String, Option[String])
+  System(Int64, String)
+  Stdin(String)
+  StdinEnded
+}
+
+struct ShellPump {
+  events : Channel[Pumped]
+  stop : host_runtime::CancelToken
+}
+
+// How long the pump's wait on the shell lasts before it looks whether it is to stop.
+let PUMP_LOOK_MS : Int64 = 200L
+
+// Whether the shell's answer `id` is the plane's: its calls take negative ids, apart from those this package keeps
+// (the usage counter's, the archive reads', the group files').
+fn plane_shell_id(id : Int64) -> Bool {
+  id < 0L && id != usage_shell_id && !(id > usage_shell_id && id < -9000000000000000000L) && !(id >= GROUP_SHELL_MIN && id <= GROUP_SHELL_MAX)
+}
+
+fn ShellPump::new() -> ShellPump {
+  // (unbounded: a sessions actor that is slow never holds the pump, nor through it the plane)
+  ShellPump::{ events: Channel::new(0), stop: host_runtime::CancelToken::new() }
+}
+
+// The pump's thread: until `stop`, each event of the shell handed on.
+fn ShellPump::run(self : ShellPump, plane : Option[host_mesh::PlaneInbox]) -> Unit {
+  while !host_runtime::cancelled(self.stop) {
+    match host_shim::wait(PUMP_LOOK_MS) {
+      None => ()
+      Some(ShellDone(d)) if plane_shell_id(d.id) => match plane {
+        Some(p) => {
+          let msg = host_mesh::PlaneMessage::Completion(d.id, d.error, d.json, match d.bytes { Some(b) => Some(b.to_string()); None => None })
+          let _ = p.input.send(move msg)
+        }
+        None => ()
+      }
+      Some(ShellDone(d)) => { let _ = self.events.send(Pumped::Done(d.id, d.error, d.json, match d.bytes { Some(b) => Some(b.to_string()); None => None })) }
+      Some(Sys(id, b)) => { let _ = self.events.send(Pumped::System(id, b.to_string())) }
+      Some(StdinData(b)) => { let _ = self.events.send(Pumped::Stdin(b.to_string())) }
+      Some(StdinEof) => { let _ = self.events.send(Pumped::StdinEnded) }
+    }
+  }
+}
+
+// The next event for the sessions actor, waiting `ms` at most (-1: until one comes).
+fn ShellPump::next(self : ShellPump, ms : Int64) -> Option[host_shim::HostEvent] {
+  let got = if ms < 0L { match self.events.recv() { Some(e) => Some(e); None => None } } else {
+    match self.events.recv_timeout(ms) { Ok(Some(e)) => Some(e); _ => None }
+  }
+  match got {
+    None => None
+    Some(Done(id, error, json, bytes)) => Some(host_shim::HostEvent::ShellDone(host_shim::ShellDone::{ id: id, error: error, json: json, bytes: match bytes { Some(s) => Some(s.to_bytes()); None => None } }))
+    Some(System(id, b)) => Some(host_shim::HostEvent::Sys(id, b.to_bytes()))
+    Some(Stdin(b)) => Some(host_shim::HostEvent::StdinData(b.to_bytes()))
+    Some(StdinEnded) => Some(host_shim::HostEvent::StdinEof)
+  }
+}
+
+// The pump stopped: what it still held is the sessions actor's to drop.
+fn ShellPump::stop(self : ShellPump) -> Unit {
+  host_runtime::cancel(self.stop)
+}

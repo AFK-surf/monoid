@@ -231,10 +231,17 @@ struct Exchange {
 // A bind that failed is tried again a second after, then after twice as long each time, at most 30 s apart.
 let BIND_AGAIN_FIRST_MS : Int64 = 1000L
 let BIND_AGAIN_MOST_MS : Int64 = 30000L
+// How long a bind is waited for before it is said and asked again: one whose answer never came kept a station off the
+// mesh, silent, for as long as it ran (2026-12-04, a canary).
+let BIND_ANSWER_MS : Int64 = 45000L
 
 struct PeerTransport {
   mut endpoint : Int64
   mut binding : Int64
+  // When the bind under way was asked, and the one given up on for not answering (0: none), taken if it answers still
+  // while no other is bound or asked.
+  mut bind_asked : Int64
+  mut bind_late : Int64
   mut accepting : Int64
   mut retry : Int64
   // How long after a bind that failed it is tried again: from a second, doubled up to BIND_AGAIN_MOST_MS.
@@ -250,7 +257,7 @@ struct PeerTransport {
 }
 
 fn PeerTransport::new() -> PeerTransport {
-  PeerTransport::{endpoint:-1L,binding:0L,accepting:0L,retry:0L,bind_wait:BIND_AGAIN_FIRST_MS,active:Map::new(),waiting:Map::new(),sinks:[],spool_budget:SpoolBudget::new(),data:"",rig_ips:Map::new()}
+  PeerTransport::{endpoint:-1L,binding:0L,bind_asked:0L,bind_late:0L,accepting:0L,retry:0L,bind_wait:BIND_AGAIN_FIRST_MS,active:Map::new(),waiting:Map::new(),sinks:[],spool_budget:SpoolBudget::new(),data:"",rig_ips:Map::new()}
 }
 
 fn PeerTransport::busy(self : PeerTransport) -> Int {
@@ -321,10 +328,16 @@ fn Plane::mesh_tick(self : Plane,w : World,now : Int64) -> Unit {
         if env.dscp_refused!="" { self.bind_failed(env.dscp_refused,now) } else {
           self.bind_anew(clock_now_ms(w)/1000L)
           net.binding=self.issue(station_bind(self.client.key.seed,self.ways_sync.bound,env,self.congestion(),self.ways_sync.relay.binding))
+          net.bind_asked=now
         }
       }
       _ => ()
     }
+  }
+  if bind_unanswered(net.binding,net.bind_asked,now) {
+    net.bind_late=net.binding
+    net.binding=0L
+    self.bind_failed("not answered in "+(BIND_ANSWER_MS/1000L).to_string()+" s",now)
   }
   if net.endpoint>=0L && net.accepting==0L && net.busy()<MAX_EXCHANGES {
     net.accepting=self.issue(mesh_door::direct_iroh_accept(net.endpoint))
@@ -349,6 +362,11 @@ fn Plane::bind_failed(self : Plane,why : String,now : Int64) -> Unit {
   n.retry=now+n.bind_wait
   self.said.push("mesh bind failed ("+(if self.front.is_some() { "at the launcher's front" } else { "here" })+"): "+why+"; trying again in "+n.bind_wait.to_string()+" ms")
   n.bind_wait=if n.bind_wait*2L>BIND_AGAIN_MOST_MS { BIND_AGAIN_MOST_MS } else { n.bind_wait*2L }
+}
+
+// Whether the bind asked at `asked` (`binding` its call, 0: none) has gone unanswered too long.
+fn bind_unanswered(binding : Int64,asked : Int64,now : Int64) -> Bool {
+  binding!=0L && now-asked>=BIND_ANSWER_MS
 }
 
 fn Plane::remove_active(self : Plane, q : Exchange) -> Unit {
@@ -544,6 +562,15 @@ fn Plane::peer_completed(self : Plane,d : host_shim::ShellDone,now : Int64,secs 
   let n=self.net
   let value=decoded(d.json)
   let handle=read_handle(value)
+  if d.id==n.bind_late && n.bind_late!=0L {
+    n.bind_late=0L
+    // (a bind given up on that answered after all: taken while none other is, else let go but the endpoint kept)
+    if n.endpoint>=0L || n.binding!=0L {
+      if handle>=0L && handle!=n.endpoint { let _=self.issue(mesh_door::direct_iroh_close(handle)) }
+      return true
+    }
+    n.binding=d.id
+  }
   if d.id==n.binding {
     n.binding=0L
     n.endpoint=handle

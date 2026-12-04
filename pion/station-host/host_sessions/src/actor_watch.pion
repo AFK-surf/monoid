@@ -1,0 +1,105 @@
+import "base_codec"
+import "host_runtime"
+import "proc"
+import "station_sys"
+
+extern "C" fn getpid() -> Int
+
+// The sessions actor watched from a thread of its own: one that has not gone round for `STALL_MS` while it was not
+// waiting for its next event is said once in the log, with the step it was on (and, on macOS, every thread's stack
+// sampled into `<data>/run/`), so a stall is found where it happened, not guessed at after (2026-12-04, a canary whose
+// sessions actor stopped for a minute and said nothing).
+struct ActorWatch {
+  // Gone round: each step the actor begins counts one.
+  rounds : AtomicInt
+  // The step it is on (`STEP_*`): `STEP_WAITING` while it waits for its next event, which is no stall.
+  step : AtomicInt
+  quit : Channel[Bool]
+}
+
+let STEP_WAITING : Int = 0
+let STEP_ROUND : Int = 1
+let STEP_MESH : Int = 2
+let STEP_SYSTEM : Int = 3
+let STEP_REQUEST : Int = 4
+let STEP_SHELL : Int = 5
+let STEP_STOPPING : Int = 6
+
+let STALL_MS : Int64 = 10000L
+let WATCH_LOOK_MS : Int64 = 1000L
+
+fn step_name(step : Int) -> String {
+  if step == STEP_ROUND { "its round (store, remote programs, timers, connects)" }
+  else if step == STEP_MESH { "what the mesh handed it (members' asks, peers)" }
+  else if step == STEP_SYSTEM { "a system event (a job's process, a login)" }
+  else if step == STEP_REQUEST { "a request from a door or another actor" }
+  else if step == STEP_SHELL { "a shell completion" }
+  else if step == STEP_STOPPING { "stopping (settling turns, writing the handover)" }
+  else { "waiting" }
+}
+
+fn ActorWatch::new() -> ActorWatch {
+  ActorWatch::{ rounds: AtomicInt::new(0), step: AtomicInt::new(STEP_ROUND), quit: Channel::new(1) }
+}
+
+fn ActorWatch::at(self : ActorWatch, step : Int) -> Unit {
+  let _ = self.rounds.fetch_add(1)
+  self.step.store(step)
+}
+
+// Test-only: how long the actor stands still on its first round (`STILLFAIL_TEST_SESSIONS_STALL_MS`, 0: not at all), a
+// stall made where a test can see the mesh and the watch go on without it.
+fn test_stall_ms(w : World) -> Int64 {
+  match env_get(w, "STILLFAIL_TEST_SESSIONS_STALL_MS") {
+    Some(s) => match base_codec::parse_int64_str(s.trim()) { Some(v) if v > 0L => v; _ => 0L }
+    None => 0L
+  }
+}
+
+fn ActorWatch::stop(self : ActorWatch) -> Unit {
+  self.quit.close()
+}
+
+// Whether `still_ms` without a round on a step that is not a wait is a stall to say.
+fn stalled(step : Int, still_ms : Int64) -> Bool {
+  step != STEP_WAITING && still_ms >= STALL_MS
+}
+
+// The watch's thread: until stopped, the actor looked at each second; a stall said once, again only after it went on.
+fn ActorWatch::run(self : ActorWatch, w : World, data : String) -> Unit {
+  let mut seen = self.rounds.load()
+  let mut since = clock_monotonic_us() / 1000L
+  let mut said = false
+  while true {
+    match self.quit.recv_timeout(WATCH_LOOK_MS) {
+      Ok(None) => break
+      _ => ()
+    }
+    let now = clock_monotonic_us() / 1000L
+    let rounds = self.rounds.load()
+    if rounds != seen {
+      if said { io_eprintln(w, "sessions actor: went on after a stall") }
+      seen = rounds
+      since = now
+      said = false
+      continue
+    }
+    let step = self.step.load()
+    if said || !stalled(step, now - since) { continue }
+    said = true
+    let pid = getpid()
+    let mut where = ""
+    if station_sys::os_name() == "darwin" {
+      let file = data + "/run/sessions-stall-" + pid.to_string() + "-" + clock_now_ms(w).to_string() + ".txt"
+      match proc::child_spawn(w, ["/usr/bin/sample", pid.to_string(), "3", "-file", file], proc::spawn_options()) {
+        Ok(child) => {
+          let _ = proc::child_wait(w, child)
+          proc::child_close(w, child)
+          where = " (every thread's stack in " + file + ")"
+        }
+        Err(_) => ()
+      }
+    }
+    io_eprintln(w, "sessions actor: no round for " + ((now - since) / 1000L).to_string() + " s, on " + step_name(step) + where)
+  }
+}

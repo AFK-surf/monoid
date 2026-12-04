@@ -1,0 +1,5 @@
+test "a bind unanswered for 45 s is given up on and asked again, never waited on for as long as the station runs" {
+  debug_assert(!bind_unanswered(0L, 0L, 3600000L), "no bind under way")
+  debug_assert(!bind_unanswered(-5L, 1000L, 1000L + BIND_ANSWER_MS - 1L), "under 45 s it is waited for")
+  debug_assert(bind_unanswered(-5L, 1000L, 1000L + BIND_ANSWER_MS), "at 45 s it is given up on")
+}
