@@ -77,34 +77,9 @@ struct SignInRun {
 // moved to 00_init_order.pion: signin_bitwarden_used
 
 ///|
-/// A workspace's Bitwarden plugin as the cards follow it, outside any card's nodes (signin_bitwarden_follow): its turn,
-/// counted up at each change of what it is unlocked as (locked, turned off, let go of, opened on another vault or
-/// folder, unlocked: locked and unlocked again on one vault and folder twice), what it was last seen as, and the end of
-/// following it.
-struct SignInBitwardenGen {
-  gen : signals::Signal[Int]
-  mut seen : String
-  mut stop : () -> Unit
-}
-
-///|
-/// What a card holds of a workspace's Bitwarden plugin (its logins, one staged to confirm, a list asked of it): the
-/// plugin's turn it was taken at; `locked`, asked while it was locked, so of the unlock that comes next (the one the core
-/// makes for the ask, signin_bitwarden_moved).
-struct SignInBitwardenHeld {
-  ws : String
-  mut gen : Int
-  mut locked : Bool
-}
-
-///|
-/// The cards holding what the Bitwarden plugin gave them, by card: let go of as soon as the plugin's turn moves past what
-/// they hold (signin_bitwarden_moved), their nodes made or not.
-// moved to 00_init_order.pion: signin_bitwarden_held
-
-///|
-/// Each workspace's Bitwarden plugin as followed (signin_bitwarden_follow).
-// moved to 00_init_order.pion: signin_bitwarden_gens
+/// What each card holds of the Bitwarden plugin (its logins, one staged to confirm) is of: the plugin as the core said
+/// it read them (signin_bitwarden_vault), let go of wherever the plugin is seen to be otherwise (signin_bitwarden_fresh).
+// moved to 00_init_order.pion: signin_bitwarden_as
 
 ///|
 /// The cards' nodes made now, by card (how many): a card's panel of logins stays open only while its card's are.
@@ -137,14 +112,7 @@ fn signin_reset() -> Unit {
   signin_notes.clear(loc="src/sfpages/signin_card.mbt:95:3-95:23@stillfail")
   signin_bitwarden_to.clear(loc="src/sfpages/signin_card.mbt:96:3-96:30@stillfail")
   signin_bitwarden_used.clear(loc="src/sfpages/signin_card.mbt:97:3-97:32@stillfail")
-  signin_bitwarden_held.clear()
-  for ws in signin_bitwarden_gens.keys() {
-    match mbt_compat::ordered_map_get_mapkey(signin_bitwarden_gens, ws) {
-      Some(w) => (w.stop)()
-      Option::None => ()
-    }
-  }
-  signin_bitwarden_gens.clear()
+  signin_bitwarden_as.clear()
   signin_bitwarden_turns.clear()
   signin_keep.clear(loc="src/sfpages/signin_card.mbt:100:3-100:22@stillfail")
   signin_menu.v = ""
@@ -202,99 +170,62 @@ fn signin_stop(id : String) -> Unit {
   signin_steps.remove(id, loc="src/sfpages/signin_card.mbt:153:3-153:26@stillfail")
   signin_notes.remove(id, loc="src/sfpages/signin_card.mbt:154:3-154:26@stillfail")
   signin_bitwarden_to.remove(id, loc="src/sfpages/signin_card.mbt:155:3-155:33@stillfail")
-  signin_bitwarden_held.remove(id)
+  signin_bitwarden_as.remove(id)
 }
 
 ///|
-/// A new Bitwarden ask of card `id` on `station`: its turn, every answer of one before it taken no more; what it gets
-/// held at the plugin's turn now (signin_bitwarden_held).
-fn signin_bitwarden_turn(core : settings::Core, station : String, id : String) -> Int {
+/// A new Bitwarden ask of card `id`: its turn, every answer of one before it taken no more.
+fn signin_bitwarden_turn(id : String) -> Int {
   let turn = mbt_compat::ordered_map_get_mapkey(signin_bitwarden_turns, id).unwrap_or(0) + 1
   signin_bitwarden_turns.set(id, turn)
-  let w = signin_bitwarden_follow(core, station)
-  signin_bitwarden_held.set(id, SignInBitwardenHeld::{ ws: settings::workspace_of(station), gen: w.gen.untracked(), locked: w.seen == "" })
   turn
 }
 
 ///|
-/// `station`'s workspace's Bitwarden plugin, followed from the first ask of a card on, outside any card's nodes (as
-/// press_wait follows: stopped by signin_reset), so a change while no card of it is made is seen as it comes.
-fn signin_bitwarden_follow(core : settings::Core, station : String) -> SignInBitwardenGen {
-  let ws = settings::workspace_of(station)
-  match mbt_compat::ordered_map_get_mapkey(signin_bitwarden_gens, ws) {
-    Some(w) => return w
-    Option::None => ()
-  }
-  let w = SignInBitwardenGen::{ gen: signals::signal(0), seen: "", stop: fn() { } }
-  signin_bitwarden_gens.set(ws, w)
-  let owner = signals::set_owner(Option::None)
-  w.stop = signals::untracked(fn() {
-    signals::effect(fn() {
-      let now = signin_bitwarden_session(core, station)
-      if now != w.seen {
-        w.seen = now
-        signals::untracked(fn() { signin_bitwarden_moved(ws, w, now != "") })
-      }
-    })
-  })
-  signals::set_owner(owner) |> ignore
-  w
+/// The Bitwarden plugin as `v` says it (the `passwords` topic, or a list `password.signinFill` answered): its server,
+/// account, folder and unlock (`unlockEpoch`, which the core counts up at each lock).
+fn signin_bitwarden_vault(v : Option[mbt_compat::MbtJson]) -> String {
+  settings::text(v, "serverUrl") + "\n" + settings::text(v, "email") + "\n" + settings::text(v, "folderName") + "\n" + settings::number(v, "unlockEpoch").to_int().to_string()
 }
 
 ///|
-/// Workspace `ws`'s Bitwarden plugin is unlocked as something else (`unlocked`, or locked, off, let go of): its turn
-/// counts up, and each card holding what it gave at an earlier turn lets go of it (signin_bitwarden_let_go), but one
-/// asked while it was locked, of this unlock (the one the core made for its ask), which it is held at from now on.
-fn signin_bitwarden_moved(ws : String, w : SignInBitwardenGen, unlocked : Bool) -> Unit {
-  let gen = w.gen.untracked() + 1
-  w.gen.set(gen)
-  let gone : Array[String] = []
-  for id in signin_bitwarden_held.keys() {
-    match mbt_compat::ordered_map_get_mapkey(signin_bitwarden_held, id) {
-      Some(h) if h.ws == ws =>
-      if h.locked && unlocked && h.gen + 1 == gen {
-        h.gen = gen
-        h.locked = false
-      } else if h.gen != gen {
-        gone.push(id)
-      }
-      _ => ()
-    }
-  }
-  for id in gone {
-    signin_bitwarden_let_go(id)
+/// The Bitwarden plugin of `station`'s workspace now, as `core`'s `passwords` topic says it (signin_bitwarden_vault):
+/// "" while it is off or let go of, None while the topic is not read yet.
+fn signin_bitwarden_now(core : settings::Core, station : String) -> Option[String] {
+  let view = (core.topic)("passwords", ({ let p : Array[(String, mbt_compat::MbtJson)] = [("workspace", settings::str(settings::workspace_of(station)))]; mbt_compat::ordered_map_from_array(p) })).get().value
+  match view {
+    Option::None => Option::None
+    Some(_) => Some(if settings::flag(view, "enabled") && settings::flag(view, "connected") { signin_bitwarden_vault(view) } else { "" })
   }
 }
 
 ///|
-/// Whether what card `id` holds of the Bitwarden plugin, if anything, is of the plugin's turn now.
-fn signin_bitwarden_fresh(id : String) -> Bool {
-  match mbt_compat::ordered_map_get_mapkey(signin_bitwarden_held, id) {
+/// Whether what card `id` holds of the Bitwarden plugin, if anything, is of the plugin as `core` says it is now.
+fn signin_bitwarden_fresh(core : settings::Core, station : String, id : String) -> Bool {
+  match signin_bitwarden_as.get(id) {
     Option::None => true
-    Some(h) =>
-    match mbt_compat::ordered_map_get_mapkey(signin_bitwarden_gens, h.ws) {
-      Some(w) => w.gen.untracked() == h.gen
-      Option::None => false
-    }
+    Some(was) => signin_bitwarden_now(core, station) == Some(was)
   }
+}
+
+///|
+/// A list the core answered card `id` (`v`): taken, held of the plugin as it says it read it, only while `core` says the
+/// plugin is that now (one read before a lock, a lock and unlock, another vault or folder, is not); else what the card
+/// holds of it let go of, and false.
+fn signin_bitwarden_took(core : settings::Core, station : String, id : String, v : mbt_compat::MbtJson) -> Bool {
+  let read = signin_bitwarden_vault(Some(v))
+  if signin_bitwarden_now(core, station) != Some(read) {
+    signin_bitwarden_let_go(id)
+    return false
+  }
+  signin_bitwarden_as.put(id, read)
+  true
 }
 
 ///|
 /// Whether `turn` is still card `id`'s latest Bitwarden ask.
 fn signin_bitwarden_current(id : String, turn : Int) -> Bool {
   mbt_compat::ordered_map_get_mapkey(signin_bitwarden_turns, id) == Some(turn)
-}
-
-///|
-/// What the Bitwarden plugin of `station`'s workspace is unlocked as (its server, account and folder), "" while it is
-/// off, let go of or locked: a card's logins are of that alone.
-fn signin_bitwarden_session(core : settings::Core, station : String) -> String {
-  let view = (core.topic)("passwords", ({ let __mbt_pairs_178_40 : Array[(String, mbt_compat::MbtJson)] = [("workspace", settings::str(settings::workspace_of(station)))]; mbt_compat::ordered_map_from_array(__mbt_pairs_178_40) })).get().value
-  if settings::flag(view, "enabled") && settings::flag(view, "connected") && settings::flag(view, "unlocked") {
-    settings::text(view, "serverUrl") + "\n" + settings::text(view, "email") + "\n" + settings::text(view, "folderName")
-  } else {
-    ""
-  }
 }
 
 ///|
@@ -420,8 +351,8 @@ fn signin_op_no_match(ask : sfbase::SignInAsk, all : Array[hostapi::PasswordLogi
 /// on 小屏), never listed on the card. 1Password's are the list already read; Bitwarden's whole list (names and
 /// accounts, no password) is asked of the core first, once, the button at work meanwhile.
 fn signin_pick_manual(core : settings::Core, station : String, session : String, ask : sfbase::SignInAsk, from : view::View, still : () -> Bool) -> Unit {
-  // (what it holds of the plugin at a turn gone by: let go of, the card asks anew)
-  if !signin_bitwarden_fresh(ask.id) {
+  // (what it holds of the plugin as it was before: let go of, the card asks anew)
+  if !signin_bitwarden_fresh(core, station, ask.id) {
     signin_bitwarden_let_go(ask.id)
     return
   }
@@ -432,7 +363,7 @@ fn signin_pick_manual(core : settings::Core, station : String, session : String,
     signin_bitwarden_manual(core, station, sess, ask, from, still)
     return
   }
-  signin_manual_open(ask, from)
+  signin_manual_open(core, station, ask, from)
 }
 
 ///|
@@ -441,11 +372,11 @@ fn signin_pick_manual(core : settings::Core, station : String, session : String,
 /// (panel_list_node: a vault holds hundreds, more than a pick's list may draw at once); as tall as they are, up to
 /// signin_pick_tall of the window. Picked, it closes and the login is staged for confirming (signin_stage_manual)
 /// while the card still waits for one.
-fn signin_manual_open(ask : sfbase::SignInAsk, from : view::View) -> Unit {
+fn signin_manual_open(core : settings::Core, station : String, ask : sfbase::SignInAsk, from : view::View) -> Unit {
   let r = signin_run(ask.id)
   let all = r.choices.untracked()
   // (its card's: opened only while the card's nodes are made, and of what it holds now)
-  if all.is_empty() || !signin_card_here(ask.id) || !signin_bitwarden_fresh(ask.id) {
+  if all.is_empty() || !signin_card_here(ask.id) || !signin_bitwarden_fresh(core, station, ask.id) {
     return
   }
   let staged = mbt_compat::opt_map(r.confirm_item.untracked(), fn(l) { l.id }).unwrap_or("")
@@ -550,7 +481,7 @@ fn signin_manual_waits(id : String) -> Bool {
 /// Bitwarden's logins for a manual pick of card `ask`, all of them, asked of the core (`manual`: names and accounts,
 /// no password, as 1Password's list is read whole); come, picked from beside `from` while the card still waits.
 fn signin_bitwarden_manual(core : settings::Core, station : String, session : String, ask : sfbase::SignInAsk, from : view::View, still : () -> Bool) -> Unit {
-  let turn = signin_bitwarden_turn(core, station, ask.id)
+  let turn = signin_bitwarden_turn(ask.id)
   let run = signin_run(ask.id)
   run.source = "bitwarden"
   run.session = session
@@ -562,7 +493,7 @@ fn signin_bitwarden_manual(core : settings::Core, station : String, session : St
   (core.call)("password.signinFill", settings::obj(params), fn(r) {
     // (an answer of an ask let go of, or of one before the latest, is taken no more)
     match signin_runs.get(ask.id) {
-      Option::Some(cur) if cur.manual_req_seq == seq && signin_bitwarden_current(ask.id, turn) && signin_bitwarden_fresh(ask.id) =>
+      Option::Some(cur) if cur.manual_req_seq == seq && signin_bitwarden_current(ask.id, turn) =>
       cur.manual_loading.set(false, loc="src/sfpages/signin_card.mbt:457:9-457:38@stillfail")
       _ => return
     }
@@ -573,6 +504,10 @@ fn signin_bitwarden_manual(core : settings::Core, station : String, session : St
     match r {
       Err(e) => signin_said(ask.id, settings::error_text(e))
       Ok(v) => {
+        // (of the plugin as it is now, as the core said it read them, or let go of: the card asks anew)
+        if !signin_bitwarden_took(core, station, ask.id, v) {
+          return
+        }
         let cur = signin_run(ask.id)
         cur.expect = settings::text(Some(v), "stationAddress")
         signin_bitwarden_to.put(ask.id, settings::text(Some(v), "station"))
@@ -580,7 +515,7 @@ fn signin_bitwarden_manual(core : settings::Core, station : String, session : St
         // (opened only while the card still waits for a login and its nodes are made: not once it was done, left or
         // asks something else, nor while it is away; held, its button opens them as it is made again)
         if signin_manual_waits(ask.id) && signin_card_here(ask.id) {
-          signin_manual_open(ask, from)
+          signin_manual_open(core, station, ask, from)
         }
       }
     }
@@ -614,6 +549,10 @@ fn signin_confirm_send(core : settings::Core, station : String, ask : sfbase::Si
   let r = signin_run(ask.id)
   guard r.confirm_item.untracked() is Some(l) else { return }
   if r.source == "bitwarden" {
+    if !signin_bitwarden_fresh(core, station, ask.id) {
+      signin_bitwarden_let_go(ask.id)
+      return
+    }
     signin_bitwarden(core, station, r.session, ask, item=l.id, account=l.username, expect=r.expect, manual=r.manual)
     return
   }
@@ -648,6 +587,10 @@ fn signin_op(_core : settings::Core, _station : String, ask : sfbase::SignInAsk,
 fn signin_pick(core : settings::Core, station : String, ask : sfbase::SignInAsk, l : hostapi::PasswordLogin) -> Unit {
   let r = signin_run(ask.id)
   if r.source == "bitwarden" {
+    if !signin_bitwarden_fresh(core, station, ask.id) {
+      signin_bitwarden_let_go(ask.id)
+      return
+    }
     signin_bitwarden(core, station, r.session, ask, item=l.id, account=l.username, expect=r.expect, manual=r.manual)
     return
   }
@@ -784,7 +727,7 @@ fn signin_bitwarden(core : settings::Core, station : String, session : String, a
 
   signin_stop(ask.id)
   signin_steps.put(ask.id, "bitwarden")
-  let turn = signin_bitwarden_turn(core, station, ask.id)
+  let turn = signin_bitwarden_turn(ask.id)
   let params : Array[(String, mbt_compat::MbtJson)] = [("workspace", settings::str(settings::workspace_of(station))), ("station", settings::str(station)), ("session", settings::str(session)), ("id", settings::str(ask.id)), ("site", settings::str(ask.origin)), ("keep", (if signin_keep.get(ask.id).unwrap_or(true) { mbt_compat::MbtJson::True } else { mbt_compat::MbtJson::False }))]
   if manual {
     params.push(("manual", mbt_compat::MbtJson::True))
@@ -797,18 +740,18 @@ fn signin_bitwarden(core : settings::Core, station : String, session : String, a
   }
   (core.call)("password.signinFill", settings::obj(params), fn(r) {
     // (an answer of an ask let go of, or of one before the latest, is taken no more)
-    guard signin_bitwarden_current(ask.id, turn) && signin_bitwarden_fresh(ask.id) else { return }
+    guard signin_bitwarden_current(ask.id, turn) else { return }
     match r {
       Err(e) =>
       if !manual && item == "" && settings::text(Some(e), "code") == "password_no_match" {
-        let held = mbt_compat::ordered_map_get_mapkey(signin_bitwarden_held, ask.id)
         signin_stop(ask.id)
         let run = signin_run(ask.id)
         run.source = "bitwarden"
         run.session = session
-        match held {
-          Some(h) => signin_bitwarden_held.set(ask.id, h)
-          Option::None => ()
+        // (of the plugin as it is now: let go of as it is seen otherwise, as a list is)
+        match signin_bitwarden_now(core, station) {
+          Some(now) if now != "" => signin_bitwarden_as.put(ask.id, now)
+          _ => ()
         }
         signin_notes.put(ask.id, settings::error_text(e))
         signin_steps.put(ask.id, "no_match")
@@ -823,8 +766,8 @@ fn signin_bitwarden(core : settings::Core, station : String, session : String, a
             signin_bitwarden_used.put(ask.id, true)
           }
           signin_steps.remove(ask.id, loc="src/sfpages/signin_card.mbt:718:11-718:38@stillfail")
-          signin_bitwarden_held.remove(ask.id)
-        } else {
+          signin_bitwarden_as.remove(ask.id)
+        } else if signin_bitwarden_took(core, station, ask.id, v) {
           let run = signin_run(ask.id)
           run.source = "bitwarden"
           run.session = session

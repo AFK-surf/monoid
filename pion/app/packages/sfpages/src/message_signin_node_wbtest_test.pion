@@ -667,6 +667,10 @@ test "the chat-signin-bitwarden fixtures: the plugin on and connected; one login
   { let __mbt_aa_130 = settings::items(signin_answer_of(sffixture::fixture_signin_bitwarden("chat-signin-bitwarden", ask)), "choices").length(); let __mbt_aa_131 = 1; if !(__mbt_aa_130 == __mbt_aa_131) { panic("assert_eq failed at message_signin_node_wbtest.mbt:742") } }
   { let __mbt_aa_132 = settings::items(signin_answer_of(sffixture::fixture_signin_bitwarden("chat-signin-bitwarden-pick", ask)), "choices").length(); let __mbt_aa_133 = 2; if !(__mbt_aa_132 == __mbt_aa_133) { panic("assert_eq failed at message_signin_node_wbtest.mbt:743") } }
   { let __mbt_aa_134 = sffixture::fixture_signin_bitwarden("chat-signin-bitwarden-refused", ask) is Err(_); if !(__mbt_aa_134) { panic("assertion failed at message_signin_node_wbtest.mbt:744: expected true") } }
+  // (its lists said of the plugin as its `passwords` view says it, so a card takes them)
+  let topic : Array[(String, mbt_compat::MbtJson)] = [("workspace", mbt_compat::MbtJson::String("ws1"))]
+  let view = (sffixture::fixture("chat-signin-bitwarden-pick").topic_read)("passwords", mbt_compat::ordered_map_from_array(topic)).value
+  if signin_bitwarden_vault(signin_answer_of(sffixture::fixture_signin_bitwarden("chat-signin-bitwarden-pick", ask))) != signin_bitwarden_vault(view) { panic("the fixture's list of the plugin as its view says it") }
   let picked : mbt_compat::MbtJson = mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("station", mbt_compat::MbtJson::String("ws1/st1")), ("id", mbt_compat::MbtJson::String("si-1")), ("site", mbt_compat::MbtJson::String("github.com")), ("itemId", mbt_compat::MbtJson::String("bw-gh-1")), ("confirmed", mbt_compat::MbtJson::True)]))
   { let __mbt_aa_135 = settings::flag(signin_answer_of(sffixture::fixture_signin_bitwarden("chat-signin-bitwarden", picked)), "filled"); if !(__mbt_aa_135) { panic("assertion failed at message_signin_node_wbtest.mbt:746: expected true") } }
 }
@@ -799,30 +803,81 @@ test "a manual Bitwarden pick whose account changed before it was filled is conf
 
 ///|
 /// chat-signin's source with Bitwarden on, its `passwords` view unlocked as `unlocked` says (each change a new version),
-/// of `email`'s vault where given, matching nothing of the site; a manual list of `items` answered at once, or (any ask
-/// of the plugin) held in `held` while `hold` says.
-fn signin_bitwarden_locking_src(calls : Array[(String, mbt_compat::MbtJson)], items : Array[(String, String, String)], unlocked : signals::Signal[Bool], turns : mbt_compat::Ref[Int], hold : mbt_compat::Ref[Bool], held : Array[(Result[mbt_compat::MbtJson, mbt_compat::MbtJson]) -> Unit], email? : signals::Signal[String]) -> sfbase::Source {
+/// of `email`'s vault and `folder` where given, its unlock counted up at each lock as the core's `unlockEpoch`, matching
+/// nothing of the site; a manual list of `items` answered at once, or (any ask of the plugin) held in `held` while
+/// `hold` says. Each list answered says the plugin it was read of, as the core does (signin_bitwarden_read_of): as it
+/// was asked, or, asked while locked, as the core unlocked it for the ask, when it answers.
+fn signin_bitwarden_locking_src(calls : Array[(String, mbt_compat::MbtJson)], items : Array[(String, String, String)], unlocked : signals::Signal[Bool], turns : mbt_compat::Ref[Int], hold : mbt_compat::Ref[Bool], held : Array[(Result[mbt_compat::MbtJson, mbt_compat::MbtJson]) -> Unit], email? : signals::Signal[String], folder? : signals::Signal[String]) -> sfbase::Source {
   let base = signin_bitwarden_manual_src(calls, items)
-  { let __mbt_su_b_196 : sfbase::Source = base; sfbase::Source::{ topic_read: fn(name, params) {
+  let epoch = mbt_compat::ref_new(0)
+  let was = mbt_compat::ref_new(unlocked.untracked())
+  let unlock_of = fn(u : Bool) -> Int {
+    if was.v && !u {
+      epoch.v = epoch.v + 1
+    }
+    was.v = u
+    epoch.v
+  }
+  // (counted as the core does, at each lock as it comes, whether anything reads the view then or not)
+  let owner = signals::set_owner(Option::None)
+  signals::effect(fn() {
+    let u = unlocked.get()
+    signals::untracked(fn() { unlock_of(u) |> ignore })
+  }) |> ignore
+  signals::set_owner(owner) |> ignore
+  let email_of = fn() { match email { Some(s) => s.untracked(), None => "lin@example.com" } }
+  let folder_of = fn() { match folder { Some(s) => s.untracked(), None => "" } }
+  { let b : sfbase::Source = base; sfbase::Source::{ topic_read: fn(name, params) {
     if name == "passwords" {
       let u = unlocked.get()
+      let n = unlock_of(u)
       let e = match email { Some(s) => s.get(), None => "lin@example.com" }
+      let f = match folder { Some(s) => s.get(), None => "" }
       sfbase::Topic::{
-        value: Some(mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("available", mbt_compat::MbtJson::True), ("enabled", mbt_compat::MbtJson::True), ("connected", mbt_compat::MbtJson::True), ("unlocked", (if u { mbt_compat::MbtJson::True } else { mbt_compat::MbtJson::False })), ("serverUrl", mbt_compat::MbtJson::String("https://vault.bitwarden.com")), ("email", mbt_compat::MbtJson::String(e)), ("folderName", mbt_compat::MbtJson::String(""))]))),
+        value: Some(mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("available", mbt_compat::MbtJson::True), ("enabled", mbt_compat::MbtJson::True), ("connected", mbt_compat::MbtJson::True), ("unlocked", (if u { mbt_compat::MbtJson::True } else { mbt_compat::MbtJson::False })), ("serverUrl", mbt_compat::MbtJson::String("https://vault.bitwarden.com")), ("email", mbt_compat::MbtJson::String(e)), ("folderName", mbt_compat::MbtJson::String(f)), ("unlockEpoch", mbt_compat::MbtJson::Number(n.to_double(), Option::None))]))),
         error: Option::None,
         version: turns.v,
       }
     } else {
-      (base.topic_read)(name, params)
+      (b.topic_read)(name, params)
     }
-  }, topic_key: __mbt_su_b_196.topic_key, topic_keyed: __mbt_su_b_196.topic_keyed, topic_scope: __mbt_su_b_196.topic_scope, topic_alive: __mbt_su_b_196.topic_alive, topic_lease_own: __mbt_su_b_196.topic_lease_own, waits: __mbt_su_b_196.waits, generation: __mbt_su_b_196.generation, call: fn(name, params, done) {
-    if name == "password.signinFill" && hold.v {
+  }, topic_key: b.topic_key, topic_keyed: b.topic_keyed, topic_scope: b.topic_scope, topic_alive: b.topic_alive, topic_lease_own: b.topic_lease_own, waits: b.waits, generation: b.generation, call: fn(name, params, done) {
+    if name != "password.signinFill" {
+      (b.call)(name, params, done)
+      return
+    }
+    let u = unlocked.untracked()
+    let (e, f, n) = (email_of(), folder_of(), unlock_of(u))
+    if hold.v {
       calls.push((name, params))
-      held.push(done)
+      held.push(fn(r) {
+        if u {
+          done(signin_bitwarden_read_of(r, e, f, n))
+        } else {
+          let n = unlock_of(unlocked.untracked())
+          done(signin_bitwarden_read_of(r, email_of(), folder_of(), n))
+        }
+      })
     } else {
-      (base.call)(name, params, done)
+      (b.call)(name, params, fn(r) { done(signin_bitwarden_read_of(r, e, f, n)) })
     }
-  }, call_bytes: __mbt_su_b_196.call_bytes, read_bytes: __mbt_su_b_196.read_bytes, read_going: __mbt_su_b_196.read_going, stream: __mbt_su_b_196.stream, cancel: __mbt_su_b_196.cancel, sign_in: __mbt_su_b_196.sign_in, signing_in: __mbt_su_b_196.signing_in, sign_in_step: __mbt_su_b_196.sign_in_step, picture: __mbt_su_b_196.picture, picture_waits: __mbt_su_b_196.picture_waits, fatal: __mbt_su_b_196.fatal, file: __mbt_su_b_196.file, poster: __mbt_su_b_196.poster, draft_picture: __mbt_su_b_196.draft_picture, images: __mbt_su_b_196.images, now: __mbt_su_b_196.now, leave: __mbt_su_b_196.leave, release: __mbt_su_b_196.release, refresh: __mbt_su_b_196.refresh, read_only: __mbt_su_b_196.read_only, reads_ahead: __mbt_su_b_196.reads_ahead, asks_devices: __mbt_su_b_196.asks_devices, asks_outline: __mbt_su_b_196.asks_outline, switches_ahead: __mbt_su_b_196.switches_ahead, asks_station_updates: __mbt_su_b_196.asks_station_updates, asks_station_move: __mbt_su_b_196.asks_station_move, asks_station_workspaces: __mbt_su_b_196.asks_station_workspaces, asks_terminals: __mbt_su_b_196.asks_terminals, asks_agent_rates: __mbt_su_b_196.asks_agent_rates, swr_views: __mbt_su_b_196.swr_views, gates_opens: __mbt_su_b_196.gates_opens } }
+  }, call_bytes: b.call_bytes, read_bytes: b.read_bytes, read_going: b.read_going, stream: b.stream, cancel: b.cancel, sign_in: b.sign_in, signing_in: b.signing_in, sign_in_step: b.sign_in_step, picture: b.picture, picture_waits: b.picture_waits, fatal: b.fatal, file: b.file, poster: b.poster, draft_picture: b.draft_picture, images: b.images, now: b.now, leave: b.leave, release: b.release, refresh: b.refresh, read_only: b.read_only, reads_ahead: b.reads_ahead, asks_devices: b.asks_devices, asks_outline: b.asks_outline, switches_ahead: b.switches_ahead, asks_station_updates: b.asks_station_updates, asks_station_move: b.asks_station_move, asks_station_workspaces: b.asks_station_workspaces, asks_terminals: b.asks_terminals, asks_agent_rates: b.asks_agent_rates, swr_views: b.swr_views, gates_opens: b.gates_opens } }
+}
+
+///|
+/// A list the core answers (`r`, one with `choices`) said of the plugin it was read of, as the core says it: `email`'s
+/// vault, `folder`, unlock `n` (one saying it already kept as it is).
+fn signin_bitwarden_read_of(r : Result[mbt_compat::MbtJson, mbt_compat::MbtJson], email : String, folder : String, n : Int) -> Result[mbt_compat::MbtJson, mbt_compat::MbtJson] {
+  match r {
+    Ok(mbt_compat::MbtJson::Object(o)) if mbt_compat::ordered_map_get_mapkey(o, "choices") is Some(_) && mbt_compat::ordered_map_get_mapkey(o, "unlockEpoch") is Option::None => {
+      o.set("serverUrl", mbt_compat::MbtJson::String("https://vault.bitwarden.com"))
+      o.set("email", mbt_compat::MbtJson::String(email))
+      o.set("folderName", mbt_compat::MbtJson::String(folder))
+      o.set("unlockEpoch", mbt_compat::MbtJson::Number(n.to_double(), Option::None))
+      Ok(mbt_compat::MbtJson::Object(o))
+    }
+    _ => r
+  }
 }
 
 ///|
@@ -1344,5 +1399,127 @@ test "the logins' panel goes with its card's nodes: open as the card goes, it cl
     t.run_for(motion::dialog_ms)
     t.run_for(ui::move_most_ms)
     if card_has(t, "Alpha 0") || t.find("Alpha 0") is Some(_) { panic("nothing of the vault once locked at \{mbt_compat::double_to_string(w)}") }
+  }
+}
+
+///|
+/// A manual list of Bitwarden's logins (one, Alpha 0) as the core answers it, read of `email`'s vault, `folder`, unlock
+/// `n`.
+fn signin_bitwarden_manual_read(email : String, folder : String, n : Int) -> Result[mbt_compat::MbtJson, mbt_compat::MbtJson] {
+  let c : Array[(String, mbt_compat::MbtJson)] = [("id", mbt_compat::MbtJson::String("b0")), ("name", mbt_compat::MbtJson::String("Alpha 0")), ("username", mbt_compat::MbtJson::String("user0@example.com"))]
+  let o : Array[(String, mbt_compat::MbtJson)] = [("station", mbt_compat::MbtJson::String("Willow")), ("stationAddress", mbt_compat::MbtJson::String("ws1/st1")), ("manual", mbt_compat::MbtJson::True), ("choices", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array(c))]))]
+  signin_bitwarden_read_of(Ok(mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array(o))), email, folder, n)
+}
+
+///|
+test "a manual list asked while the Bitwarden plugin was locked, its account or folder changed before the core unlocked it: one read of the account or folder before taken no more, the card asks again; one read of the plugin as it is now taken" {
+  let bw_post = fn() { signin_post_with(more=({ let p : Array[(String, mbt_compat::MbtJson)] = [("origin", mbt_compat::MbtJson::String("https://www.npmjs.com")), ("farview", mbt_compat::MbtJson::False)]; mbt_compat::ordered_map_from_array(p) })) }
+  for w in [760.0, 390.0] {
+    for then in ["email", "folderName", "same"] {
+      let unlocked = signals::signal(false)
+      let email = signals::signal("a@example.com")
+      let folder = signals::signal("")
+      let turns = mbt_compat::ref_new(1)
+      let hold = mbt_compat::ref_new(false)
+      let held : Array[(Result[mbt_compat::MbtJson, mbt_compat::MbtJson]) -> Unit] = []
+      let calls : Array[(String, mbt_compat::MbtJson)] = []
+      let t = card_new(w, signin_bitwarden_locking_src(calls, signin_manual_items(1000), unlocked, turns, hold, held, email=email, folder=folder), bw_post, begun=signin_host(.NoManager))
+      t.run_for(ui::move_most_ms)
+      signin_press(t, "用 Bitwarden 登录")
+      // (asked locked: the core unlocks vault A for it and reads its logins)
+      hold.v = true
+      signin_press(t, "手动选择条目")
+      if held.length() != 1 { panic("asked at \{mbt_compat::double_to_string(w)} \{then}") }
+      // (still locked, the plugin set to another account or folder; then unlocked)
+      turns.v = turns.v + 1
+      if then == "email" {
+        email.set("b@example.com")
+      } else if then == "folderName" {
+        folder.set("Work")
+      }
+      t.run_for(ui::move_most_ms)
+      turns.v = turns.v + 1
+      unlocked.set(true)
+      t.run_for(ui::move_most_ms)
+      (held[0])(signin_bitwarden_manual_read("a@example.com", "", 0))
+      t.run_for(motion::dialog_ms)
+      t.run_for(ui::move_most_ms)
+      let seen = card_has(t, "Alpha 0") || t.find("Alpha 0") is Some(_)
+      if then == "same" {
+        if !seen { panic("a list read of the plugin as it is taken at \{mbt_compat::double_to_string(w)}") }
+      } else {
+        if seen { panic("no login of vault A once on another \{then} at \{mbt_compat::double_to_string(w)}") }
+        if t.find("用 Bitwarden 登录") is Option::None { panic("the card asks again from the start \{then} at \{mbt_compat::double_to_string(w)}") }
+        // (asked again, one read of the plugin as it is now is taken)
+        hold.v = false
+        signin_press(t, "用 Bitwarden 登录")
+        signin_press(t, "手动选择条目")
+        t.run_for(motion::dialog_ms)
+        if !(card_has(t, "Alpha 0") || t.find("Alpha 0") is Some(_)) { panic("the list of the plugin as it is now taken \{then} at \{mbt_compat::double_to_string(w)}") }
+      }
+      let sent = mbt_compat::arr_filter(calls, fn(c) { settings::text(Some(c.1), "itemId") != "" })
+      if !sent.is_empty() { panic("nothing confirmed or sent \{then} at \{mbt_compat::double_to_string(w)}") }
+    }
+  }
+}
+
+///|
+test "a card held on one page's source, that page gone and the chat opened again on a new page (page_entry_source): the new page's core sees the plugin lock, and the card lets go of what it holds, a list asked there too" {
+  let bw_post = fn() { signin_post_with(more=({ let p : Array[(String, mbt_compat::MbtJson)] = [("origin", mbt_compat::MbtJson::String("https://www.npmjs.com")), ("farview", mbt_compat::MbtJson::False)]; mbt_compat::ordered_map_from_array(p) })) }
+  for w in [760.0, 390.0] {
+    let unlocked = signals::signal(true)
+    let turns = mbt_compat::ref_new(1)
+    let hold = mbt_compat::ref_new(false)
+    let held : Array[(Result[mbt_compat::MbtJson, mbt_compat::MbtJson]) -> Unit] = []
+    let calls : Array[(String, mbt_compat::MbtJson)] = []
+    let page = signals::signal(1)
+    let post = bw_post()
+    let src = signin_bitwarden_locking_src(calls, signin_manual_items(1000), unlocked, turns, hold, held)
+    let lock = fn(to : Bool) {
+      turns.v = turns.v + 1
+      unlocked.set(to)
+    }
+    let t = card_new(w, src, fn() { post }, body=Some(fn(b, here, _) {
+      // (each page its own entry's source, as a chat's page reads: the first gone as the second is opened)
+      for n in [1, 2] {
+        b.show(fn() { page.get() == n }, fn(p) {
+          let own = sfbase::page_entry_source(src, p, 900 + n)
+          message_card_node(p, here, Some(sfbase::settings_core(own, card_ws)), fn() { post })
+        })
+      }
+    }), begun=signin_host(.NoManager))
+    t.run_for(ui::move_most_ms)
+    signin_press(t, "用 Bitwarden 登录")
+    signin_press(t, "手动选择条目")
+    t.run_for(motion::dialog_ms)
+    if !card_has(t, "Alpha 0") { panic("the logins' panel open on the first page at \{mbt_compat::double_to_string(w)}") }
+    // (the first page gone, the chat on a new one: what the card holds is still of the plugin as it is)
+    page.set(2)
+    t.run_for(motion::dialog_ms)
+    t.run_for(ui::move_most_ms)
+    signin_press(t, "手动选择条目")
+    t.run_for(motion::dialog_ms)
+    if !card_has(t, "Alpha 0") { panic("the held logins opened on the new page at \{mbt_compat::double_to_string(w)}") }
+    // (locked: the new page's core says so, and nothing of the vault stays)
+    lock(false)
+    t.run_for(motion::dialog_ms)
+    t.run_for(ui::move_most_ms)
+    if card_has(t, "Alpha 0") || t.find("Alpha 0") is Some(_) { panic("nothing of the vault once locked on the new page at \{mbt_compat::double_to_string(w)}") }
+    if t.find("用 Bitwarden 登录") is Option::None { panic("the card asks again from the start at \{mbt_compat::double_to_string(w)}") }
+    // (unlocked, a list asked on the new page, then locked again: let go of too)
+    lock(true)
+    t.run_for(ui::move_most_ms)
+    signin_press(t, "用 Bitwarden 登录")
+    signin_press(t, "手动选择条目")
+    t.run_for(motion::dialog_ms)
+    if !card_has(t, "Alpha 0") { panic("a list asked on the new page at \{mbt_compat::double_to_string(w)}") }
+    lock(false)
+    t.run_for(motion::dialog_ms)
+    t.run_for(ui::move_most_ms)
+    if card_has(t, "Alpha 0") || t.find("Alpha 0") is Some(_) { panic("the new page's list let go of as it locks again at \{mbt_compat::double_to_string(w)}") }
+    let asked = mbt_compat::arr_filter(calls, fn(c) { c.0 == "password.signinFill" && settings::flag(Some(c.1), "manual") })
+    if asked.length() != 2 { panic("asked once on each page's unlock at \{mbt_compat::double_to_string(w)}: \{asked.length()}") }
+    let sent = mbt_compat::arr_filter(calls, fn(c) { settings::text(Some(c.1), "itemId") != "" })
+    if !sent.is_empty() { panic("nothing confirmed or sent at \{mbt_compat::double_to_string(w)}") }
   }
 }

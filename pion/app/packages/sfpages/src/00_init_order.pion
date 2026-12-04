@@ -13466,9 +13466,7 @@ let signin_bitwarden_to : sf::LiveMap[String, String] = sf::LiveMap::new()
 let signin_bitwarden_used : sf::LiveMap[String, Bool] = sf::LiveMap::new()
 
 // origin: signin_card.mbt:69:1:60:60
-let signin_bitwarden_held : mbt_compat::OrderedMap[String, SignInBitwardenHeld] = mbt_compat::ordered_map_new()
-
-let signin_bitwarden_gens : mbt_compat::OrderedMap[String, SignInBitwardenGen] = mbt_compat::ordered_map_new()
+let signin_bitwarden_as : sf::LiveMap[String, String] = sf::LiveMap::new()
 
 let signin_cards_here : sf::LiveMap[String, Int] = sf::LiveMap::new()
 

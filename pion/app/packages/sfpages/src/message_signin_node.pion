@@ -99,15 +99,11 @@ fn signin_card_node(v : view::View, here : MessageNodeHere, core : Option[settin
       None => false
     }
   }
-  // (its nodes counted, its panel of logins going with them; what it holds of the Bitwarden plugin at a turn gone by
-  // let go of as it is made again, though signin_bitwarden_moved let go of it as the turn moved)
+  // (its nodes counted, its panel of logins going with them)
   signals::untracked(fn() {
     let id = ask().id
     signin_card_made(id, true)
     v.owns(fn() { signin_card_made(id, false) }) |> ignore
-    if !signin_bitwarden_fresh(id) {
-      signin_bitwarden_let_go(id)
-    }
   })
   // (the two-zone liquid glass card every ask has, a vault's: what is asked over a hairline, its answer under it,
   // vault_card_node)
@@ -200,6 +196,18 @@ fn signin_foot_node(v : view::View, core : settings::Core, station : String, ses
   let id = fn() { ask().id }
   let step = fn() { signin_steps.get(id()).unwrap_or("") }
   let now = fn() { signals::untracked(ask) }
+  // (what the card holds of the Bitwarden plugin is of the plugin as the core read it (signin_bitwarden_as): this
+  // node's core seeing it otherwise, as the node is made or as either changes (locked, turned off, let go of, another
+  // vault or folder, a lock and unlock), the card lets go of it; nothing decided while the topic is not read yet)
+  v.reacts(fn() {
+    match signin_bitwarden_as.get(id()) {
+      Some(was) => match signin_bitwarden_now(core, station) {
+        Some(seen) => seen != was
+        Option::None => false
+      }
+      Option::None => false
+    }
+  }, fn(stale) { if stale { signals::untracked(fn() { signin_bitwarden_let_go(id()) }) } }, at_start=true)
   // (a run of op under way ended, as the host's word says: what it said taken, once)
   v.reacts(fn() { mbt_compat::opt_bind(mbt_compat::opt_bind(signin_runs.get(id()), fn(r) { r.run.get() }), fn(run) { run.done() }) is Some(_) }, fn(ended) { if ended { signals::untracked(fn() { signin_took(core, station, now()) }) } })
   // (the login the system's autofill gave for the card's site, as the host's word says it came: sent, the ask let go)

@@ -761,6 +761,7 @@ export function passwordsView(inner: Inner, ws: string): Record<string, unknown>
     unlockMethod: m.config?.unlockMethod ?? "biometric",
     timeoutMinutes: m.config?.timeoutMinutes ?? DEFAULT_TIMEOUT_MINUTES,
     folderName: m.config?.folderName ?? "",
+    unlockEpoch: m.unlockEpoch,
     defaultMatch: m.config?.defaultMatch ?? DEFAULT_MATCH,
     folders: m.unlocked ? folderNames(m) : [],
     itemCount: m.unlocked ? visibleItems(m).length : 0,
@@ -1255,9 +1256,11 @@ function runCall(inner: Inner, call: Of, ctx: SpanContext): Effect.Effect<unknow
 
       // A site's sign-in card answered from Bitwarden (`{station, session?, id, site, itemId?, account?, expect?,
       // confirmed?, keep?}`). Asked first (nothing picked and confirmed), it answers the site's logins to pick from and the
-      // station they would go to (`{station, stationAddress, choices}`: names and accounts, nothing secret). Picked on the
-      // card, which names the station and account, the pick is held to both (`expect`, the station's address the list
-      // gave; `account`, the account it showed): the chat moved since, or the login's account changed, the list again.
+      // station they would go to (`{station, stationAddress, serverUrl, email, folderName, unlockEpoch, choices}`: names
+      // and accounts, nothing secret, and the plugin they were read of as the topic says it, the card taking them only of
+      // the plugin as it is then). Picked on the card, which names the station and account, the pick is held to both
+      // (`expect`, the station's address the list gave; `account`, the account it showed): the chat moved since, or the
+      // login's account changed, the list again.
       // Then the person's presence is asked, the plugin read again (held to both again), and the login's account,
       // password, one-time code and URI rules sent to that station's `fill-for` with the card's site: the station decides
       // by the rules, on the tab's own address just before typing, which page takes it. The chat's station is the one it
@@ -1301,9 +1304,18 @@ function runCall(inner: Inner, call: Of, ctx: SpanContext): Effect.Effect<unknow
             username: capUtf8Bytes(it.username ?? "", MAX_CHOICE_FIELD_BYTES),
           }));
         };
+        // (each list says the plugin it was read of, as the topic says it: its server, account, folder and unlock, so a
+        // card takes it only of the plugin as it is then)
+        const vault = () => ({
+          serverUrl: m.config?.serverUrl ?? "https://vault.bitwarden.com",
+          email: m.config?.email ?? "",
+          folderName: m.config?.folderName ?? "",
+          unlockEpoch: m.unlockEpoch,
+        });
         const listed = (of: readonly BitwardenItem[]) => ({
           station: stationName,
           stationAddress: station,
+          ...vault(),
           choices: shownOf(of.slice(0, 10)),
         });
         // (a manual pick's: every login, names and accounts alone, the person searching them on the device)
@@ -1311,6 +1323,7 @@ function runCall(inner: Inner, call: Of, ctx: SpanContext): Effect.Effect<unknow
           station: stationName,
           stationAddress: station,
           manual: true,
+          ...vault(),
           choices: shownOf(of),
         });
         const logins = manual ? allLogins(visibleItems(m)) : siteLogins(visibleItems(m), site, fallback);

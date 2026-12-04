@@ -1414,6 +1414,12 @@ test("Bitwarden answers a site's sign-in card: choices without secrets, single m
   assert.equal(choosing.ok?.station, "studio (st)");
   assert.equal(choosing.ok?.stationAddress, "ws/st");
   assert.equal(JSON.stringify(choosing.ok).includes("pw-"), false);
+  // (each list says the plugin it was read of as the topic says it: its server, account, folder and unlock)
+  const vaultOf = (v: Record<string, unknown> | undefined) => [v?.serverUrl, v?.email, v?.folderName, v?.unlockEpoch];
+  const stateNow = (await askCall(host, core, ui, 122, "password.state", { workspace: "ws" })).ok;
+  assert.deepEqual(vaultOf(choosing.ok), vaultOf(stateNow));
+  assert.deepEqual(vaultOf(choosing.ok).slice(0, 3), ["https://bw.test.local", email, ""]);
+  assert.equal(typeof choosing.ok?.unlockEpoch, "number");
   // Subdomain-only Host login on a parent-domain card is not offered and nothing is sent even when named
   assert.equal((await ask(120, { site: "https://example.com", itemId: "sub-host", account: "sub", confirmed: true, expect: "ws/st" })).error?.code, "password_no_match");
   // script.google.com with a google.com login is not offered (Bitwarden DomainMatchBlacklist)
@@ -1641,7 +1647,8 @@ test("Bitwarden answers a site's sign-in card: choices without secrets, single m
   // was asked (a fresh unlock is a fresh vault session): refused as locked, nothing sent; asked again, it fills
   const unlockedFresh = await askCall(host, core, ui, 360, "password.unlock", { workspace: "ws", masterPassword });
   assert.ok(unlockedFresh.ok !== undefined, JSON.stringify(unlockedFresh));
-  assert.ok(Array.isArray((await ask(361, { id: "si-epoch", site: "https://example.com" })).ok?.choices));
+  const listedFresh = await ask(361, { id: "si-epoch", site: "https://example.com" });
+  assert.ok(Array.isArray(listedFresh.ok?.choices));
   const askOnce = host.secureAsk;
   let relocked = false;
   host.secureAsk = () => Effect.promise(async () => {
@@ -1666,6 +1673,9 @@ test("Bitwarden answers a site's sign-in card: choices without secrets, single m
   // (the lock let go of what the card was shown: the same pick lists again, then confirmed afresh it fills)
   const listedAgain = await ask(365, pick);
   assert.ok(Array.isArray(listedAgain.ok?.choices), "listed again after the lock");
+  // (said of the unlock after the lock, one more, as the topic says it: a card holding the list before takes it no more)
+  assert.equal(listedAgain.ok?.unlockEpoch, (listedFresh.ok?.unlockEpoch as number) + 1);
+  assert.deepEqual(vaultOf(listedAgain.ok), vaultOf((await askCall(host, core, ui, 367, "password.state", { workspace: "ws" })).ok));
   assert.equal(fills.length, 6);
   const confirmedAgain = await ask(366, pick);
   assert.equal(confirmedAgain.ok?.filled, true);
