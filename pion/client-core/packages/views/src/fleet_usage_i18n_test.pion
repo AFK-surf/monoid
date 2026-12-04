@@ -148,3 +148,68 @@ test "usage: one day's calls tile says no daily average; each day carries partsT
     }
   }
 }
+
+fn fui_list(u : base_codec::Json, key : String) -> base_codec::Json {
+  match base_codec::json_get(u, "lists") {
+    Some(base_codec::Json::Arr(ls)) => {
+      for l in ls {
+        match base_codec::json_get(l, "key") {
+          Some(base_codec::Json::Str(k)) => if k == key {
+            match base_codec::json_get(l, "items") {
+              Some(items) => return items
+              None => ()
+            }
+          }
+          _ => ()
+        }
+      }
+      panic("no list " + key)
+    }
+    _ => panic("no lists")
+  }
+}
+
+test "usage (#10191): turns no person started their own row, Comma for Teams' managed chats one row, unpriced calls said under the cost" {
+  let fake = Batch3FakeDb::new()
+  fake.stations.push((
+    "ws-1/st-1",
+    "usage",
+    "{\"rows\":[" +
+    "{\"day\":\"2026-11-23\",\"person\":\"alice\",\"session\":\"s1\",\"chat\":\"c1\",\"cost\":2.0,\"calls\":2}," +
+    "{\"day\":\"2026-11-23\",\"person\":\"system:auto\",\"session\":\"s1\",\"chat\":\"c1\",\"cost\":1.0,\"calls\":3}," +
+    "{\"day\":\"2026-11-23\",\"person\":\"system:auto\",\"session\":\"channel:abc\",\"cost\":1.0,\"calls\":1}," +
+    "{\"day\":\"2026-11-23\",\"session\":\"channel:def\",\"cost\":1.0,\"calls\":1}," +
+    "{\"day\":\"2026-11-23\",\"person\":\"bob\",\"session\":\"channel:ghi\",\"model\":\"x\",\"calls\":4}" +
+    "]}",
+  ))
+  let db = fui_db(fake)
+  let now_ms = 1800000000000.to_int64()
+  let zh = fui_unwrap(project_usage(db, "ws-1", [], now_ms, lang="zh"))
+  let people = base_codec::json_stringify(fui_list(zh, "people"))
+  fui_must(people.contains("\"key\":\"system:auto\",\"title\":\"自动任务 / 无人值守\",\"sub\":\"定时任务、监听唤醒、通知与 agent 来信触发的轮次\""), "the automated row: " + people)
+  fui_must(people.contains("\"key\":\"cmft/managed\",\"title\":\"Comma for Teams 托管任务\",\"sub\":\"由 Comma for Teams 驱动的对话\""), "the managed row, of no person or the automated: " + people)
+  fui_must(people.contains("\"key\":\"bob\"") && people.contains("\"key\":\"alice\"") && !people.contains("\"key\":\"unknown\""), "a managed chat's person known stays theirs: " + people)
+  let chats = base_codec::json_stringify(fui_list(zh, "chats"))
+  fui_must(chats.contains("\"key\":\"cmft/managed\",\"title\":\"Comma for Teams 托管任务\"") && chats.contains("\"key\":\"c1\"") && !chats.contains("channel:"), "the managed chats one row: " + chats)
+  fui_must(fui_has(zh, "按 API 公开单价估算，4 次调用无价目未计入"), "unpriced calls said under the cost: " + base_codec::json_stringify(zh))
+  let en = fui_unwrap(project_usage(db, "ws-1", [], now_ms, lang="en"))
+  fui_must(fui_has(en, "Estimated at API list prices; 4 unpriced calls left out"), "in English, many")
+  let fake2 = Batch3FakeDb::new()
+  fake2.stations.push(("ws-1/st-1", "usage", "{\"rows\":[{\"day\":\"2026-11-23\",\"person\":\"bob\",\"model\":\"x\",\"calls\":1},{\"day\":\"2026-11-23\",\"person\":\"bob\",\"cost\":1.0,\"calls\":1}]}"))
+  let one = fui_unwrap(project_usage(fui_db(fake2), "ws-1", [], now_ms, lang="en"))
+  fui_must(fui_has(one, "Estimated at API list prices; 1 unpriced call left out"), "one: " + base_codec::json_stringify(one))
+  let fake4 = Batch3FakeDb::new()
+  fake4.stations.push(("ws-1/st-1", "usage", "{\"rows\":[{\"day\":\"2026-11-23\",\"person\":\"system:auto\",\"session\":\"channel:abc\",\"cost\":1.0,\"calls\":1}]}"))
+  let auto_managed = base_codec::json_stringify(fui_list(fui_unwrap(project_usage(fui_db(fake4), "ws-1", [], now_ms, lang="en")), "people"))
+  fui_must(auto_managed.contains("\"key\":\"cmft/managed\"") && !auto_managed.contains("system:auto"), "a managed chat's automated turn is the managed row's: " + auto_managed)
+  let fake3 = Batch3FakeDb::new()
+  fake3.stations.push(("ws-1/st-1", "usage", "{\"rows\":[{\"day\":\"2026-11-23\",\"person\":\"bob\",\"cost\":1.0,\"calls\":1}]}"))
+  let priced = fui_unwrap(project_usage(fui_db(fake3), "ws-1", [], now_ms, lang="en"))
+  fui_must(fui_has(priced, "Estimated at API list prices; subscription accounts are not billed per call"), "all priced: " + base_codec::json_stringify(priced))
+}
+
+fn fui_must(ok : Bool, what : String) -> Unit {
+  if !ok {
+    panic(what)
+  }
+}
