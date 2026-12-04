@@ -12,6 +12,7 @@ struct HubStream {
   mut queued_bytes : Int
   mut send_credit : Int
   mut read_credit : Int
+  mut read_wire_credit : Int
   mut send_wakeup : effect::Deferred[Unit]
   mut sent_open : Bool
   mut sent_fin : Bool
@@ -130,18 +131,18 @@ fn SharedHubLink::dispatch_binary(self : SharedHubLink, data : Bytes) -> Bool {
     }
     return true
   }
-  // Credit counts the transmitted body bytes, excluding the header and RES metadata.
+  // Limit the wire body bytes in flight before the reader can decompress them.
   if st.lane == 0 {
     let charge = if frame.kind == HUB_RES {
       frame.payload.length() - 4 - hub_be(frame.payload, 0, 4).to_int()
     } else {
       frame.payload.length()
     }
-    if charge > st.read_credit {
+    if charge > st.read_wire_credit {
       self.reject_stream(st, HUB_PROTOCOL_ERROR)
       return true
     }
-    st.read_credit -= charge
+    st.read_wire_credit -= charge
   }
   let bytes = HUB_HEAD + frame.payload.length()
   if st.queued_bytes + bytes > 8 * 1024 * 1024 || !st.inbox.try_offer(frame) {
@@ -243,12 +244,20 @@ fn HubRead::body_k(self : HubRead, flags : Int, body : Bytes, k : (effect::Exit[
           }
           None => ()
         }
-        if piece.length() > 0 && !self.on_piece(piece) {
+        let consumed = piece.length()
+        if st.lane == 0 {
+          if consumed > st.read_credit {
+            self.link.reject_stream(st, HUB_PROTOCOL_ERROR)
+            k(effect::Exit::Failed(hub_reset_error(HUB_PROTOCOL_ERROR)))
+            return
+          }
+          st.read_credit -= consumed
+        }
+        if consumed > 0 && !self.on_piece(piece) {
           self.link.reject_stream(st, HUB_OVERFLOW)
           k(effect::Exit::Failed(hub_reset_error(HUB_OVERFLOW)))
           return
         }
-        let consumed = body.length()
         if (flags & HUB_FIN) != 0 {
           st.received_fin = true
           k(effect::Exit::Succeeded(()))
@@ -259,7 +268,9 @@ fn HubRead::body_k(self : HubRead, flags : Int, body : Bytes, k : (effect::Exit[
             if st.error.is_some() || !self.may_send() {
               return false
             }
+            // WIN replenishes the peer's window in decoded bytes.
             st.read_credit += consumed
+            st.read_wire_credit += body.length()
             true
           }, fn(sent : effect::Exit[Unit]) -> Unit {
             match sent {
@@ -438,6 +449,7 @@ fn SharedHubLink::exchange_k(
     queued_bytes: 0,
     send_credit: HUB_WINDOW - (if all_sent { req.body.length() } else { 0 }),
     read_credit: HUB_WINDOW,
+    read_wire_credit: HUB_WINDOW,
     send_wakeup: effect::Deferred::new(),
     sent_open: false,
     sent_fin: all_sent,

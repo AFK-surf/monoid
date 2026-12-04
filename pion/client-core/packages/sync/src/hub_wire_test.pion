@@ -188,6 +188,8 @@ fn FakeHub::drain(self : FakeHub) -> Unit {
           self.unpack_most = j_int(call.args, "most")
           if call.bytes == Some("packed".to_bytes()) {
             self.sh.answer(call.id, base_codec::json_obj([]), bytes=Some("expanded".to_bytes()))
+          } else if call.bytes == Some(Bytes::new(1024)) {
+            self.sh.answer(call.id, base_codec::json_obj([]), bytes=Some(Bytes::new(HUB_CHUNK)))
           } else {
             self.sh.refuse(call.id, "more than 2097152 bytes unpacked")
           }
@@ -352,6 +354,56 @@ test "hub wire compressed response and decompression limit" {
   let rst = h.sent[h.sent.length() - 1]
   hub_must(h.unpack_most == 2097152 && rst.kind == HUB_RST && rst.sid == sid && hub_be(rst.payload, 0, 2) == 7L, "decoder limit sends RST(PROTOCOL_ERROR)")
   hub_must(hub_test_status(out, 1) == -1 && out.length() == 2, "over-limit stream terminated")
+  h.stop()
+}
+
+test "hub wire compressed DATA returns original byte credit across windows" {
+  let h = FakeHub::new()
+  let out : Array[effect::Exit[HttpReply]] = []
+  h.get("/overview", out)
+  h.welcome()
+  let sid = h.sent[0].sid
+  h.frame(hub_test_res(sid, 0, "{\"status\":200,\"headers\":[]}", Bytes::new(0)))
+  let link = match h.pool.links.get("wss://hub.example.com/v1/hub/ws") {
+    Some(value) => value
+    None => panic("no Hub socket")
+  }
+  let packed = Bytes::new(1024)
+  let block = hub_test_frame(HUB_DATA, sid, HUB_ZSTD, packed)
+  let first_window = HUB_WINDOW / HUB_CHUNK
+  let chunks = 12
+  let mut credit = HUB_WINDOW
+  // Spend the initial window before the reader runs, as a station can do.
+  for _ in 0..<first_window {
+    credit -= HUB_CHUNK
+    hub_must(link.dispatch_binary(hub_test_encoded(block)), "compressed DATA parsed")
+  }
+  hub_must(credit == 0 && h.sent.length() == 1, "sender waits for WIN")
+  h.drain()
+  for i in 1..<(first_window + 1) {
+    let win = h.sent[i]
+    hub_must(win.kind == HUB_WIN && win.sid == sid && hub_be(win.payload, 0, 4) == HUB_CHUNK.to_int64(),
+      "WIN returns 32 KiB of original bytes for a 1 KiB wire body")
+    credit += hub_be(win.payload, 0, 4).to_int()
+  }
+  hub_must(credit == HUB_WINDOW, "first window replenished in full")
+  for i in first_window..<chunks {
+    hub_must(credit >= HUB_CHUNK, "sender can make progress past the first window")
+    credit -= HUB_CHUNK
+    h.frame(if i == chunks - 1 { HubFrame::{ ..block, flags: HUB_ZSTD | HUB_FIN } } else { block })
+    if i < chunks - 1 {
+      let win = h.sent[i + 1]
+      hub_must(win.kind == HUB_WIN && win.sid == sid && hub_be(win.payload, 0, 4) == HUB_CHUNK.to_int64(),
+        "subsequent WIN uses the same credit unit")
+      credit += hub_be(win.payload, 0, 4).to_int()
+    }
+  }
+  match out[0] {
+    effect::Exit::Succeeded(reply) => hub_must(out.length() == 1 && reply.body.length() == chunks * HUB_CHUNK,
+      "384 KiB of compressed DATA reaches FIN")
+    _ => panic("compressed DATA failed")
+  }
+  hub_must(h.sent.length() == chunks, "one WIN per consumed chunk before FIN")
   h.stop()
 }
 
