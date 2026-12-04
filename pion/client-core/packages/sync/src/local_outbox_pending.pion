@@ -132,6 +132,9 @@ pub fn LocalOutbox::ask_new_chat(
 }
 
 fn LocalOutbox::add_pending(self : LocalOutbox, rt : effect::Runtime, op : PendingChatOp) -> sql::SqlResult[Unit] {
+  if self.db.is_read_only() {
+    return sql::SqlResult::Err(outbox_read_only_refusal())
+  }
   self.queued_pending.push(op)
   match self.keep_pending(op) {
     sql::SqlResult::Err(e) => {

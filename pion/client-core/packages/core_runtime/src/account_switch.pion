@@ -123,7 +123,7 @@ fn switch_stage_k(sess : RuntimeSession, target : AccountInfo, expired : () -> B
       Ok(Some(st)) => st
     }
     if expired() {
-      pool_unstage(sess, staged.sub)
+      pool_unstage(sess, staged.sub, staged.gen)
       done(Err(("login_expired", i18n::tr(sess_lang(sess), "core-logic.accounts.login.expired"))))
       return
     }
@@ -135,7 +135,7 @@ fn switch_stage_k(sess : RuntimeSession, target : AccountInfo, expired : () -> B
       target.session,
       fn(ures : Result[(Array[views::StoredAccount], Map[String, String], views::StoredAccount, String), String]) -> Unit {
         if expired() {
-          pool_unstage(sess, staged.sub)
+          pool_unstage(sess, staged.sub, staged.gen)
           done(Err(("login_expired", i18n::tr(sess_lang(sess), "core-logic.accounts.login.expired"))))
           return
         }
@@ -148,7 +148,7 @@ fn switch_stage_k(sess : RuntimeSession, target : AccountInfo, expired : () -> B
           Err(msg) => {
             // (taken off disk meanwhile: never mounted, its staging let go)
             if msg.starts_with(sync::ACCOUNT_GONE) {
-              pool_unstage(sess, staged.sub)
+              pool_unstage(sess, staged.sub, staged.gen)
               done(Err(("login_expired", i18n::tr(sess_lang(sess), "core-logic.accounts.login.expired"))))
               return
             }
@@ -365,16 +365,17 @@ fn handle_sign_out_call(sess : RuntimeSession, id : Int64, params : base_codec::
           persist_accounts_doc(sess.db, sess.core)
           answered()
         }
-        Some(Some(other)) =>
-        switch_mounted_account_k(sess, other, fn(r : Result[Unit, (String, String)]) -> Unit {
-          // (the signed-out database is closed by now, whether the next mounted or not)
+        Some(Some(other)) => {
+          switch_mounted_account_k(sess, other, fn(r : Result[Unit, (String, String)]) -> Unit {
+            match r {
+              Ok(_) => ()
+              Err((code, msg)) => log_runtime_warn("auth.signOut: " + other.sub + " not mounted (" + code + "): " + msg)
+            }
+            answered()
+          })
+          // (taken down at once as the switch began: its database let go of now, before anything signs it in again)
           forget_db()
-          match r {
-            Ok(_) => ()
-            Err((code, msg)) => log_runtime_warn("auth.signOut: " + other.sub + " not mounted (" + code + "): " + msg)
-          }
-          answered()
-        })
+        }
       }
     })
   })

@@ -346,8 +346,9 @@ fn open_account_db_slot(sh : shell::Shell, db_name : String) -> Result[(sql::Sql
 }
 
 struct StagedAccountDb {
-  /// Whose database it is: held by the session's pool (`account_pool.pion`) for this staging.
+  /// Whose database it is, and which opening of it: held by the session's pool (`account_pool.pion`) for this staging.
   sub : String
+  gen : Int
   new_db : sql::Sql
   host_purges_read : sync::HostStorageRead
   host_purges_shared : Bool
@@ -358,7 +359,7 @@ struct StagedAccountDb {
 /// stays held, never closed under another reader of it).
 fn release_staged_db(sess : RuntimeSession, staged_opt : Option[StagedAccountDb]) -> Unit {
   match staged_opt {
-    Some(st) => pool_unstage(sess, st.sub)
+    Some(st) => pool_unstage(sess, st.sub, st.gen)
     None => ()
   }
 }
@@ -385,8 +386,8 @@ fn runtime_stage_account_db_k(
     }
     None => ()
   }
-  let new_db = match pool_stage(sess, subject) {
-    Ok(slot) => slot.db
+  let (new_db, new_gen) = match pool_stage(sess, subject) {
+    Ok(slot) => (slot.db, slot.gen)
     Err(e) => {
       k(Err(e))
       return
@@ -401,6 +402,7 @@ fn runtime_stage_account_db_k(
       }
       k(Ok(Some(StagedAccountDb::{
         sub: subject,
+        gen: new_gen,
         new_db: new_db,
         host_purges_read: host_purges_read,
         host_purges_shared: is_shared,
@@ -531,14 +533,14 @@ fn install_staged_account_db(sess : RuntimeSession, st : StagedAccountDb, sub : 
     emit_auth_boundary=false,
   ) {
     Err(e) => {
-      pool_unstage(sess, sub)
+      pool_unstage(sess, sub, st.gen)
       return Err(e)
     }
     Ok(_) => ()
   }
   sess.db = new_db
   // (mounted: the staging's hold let go, the pool keeping it as the account's; the `:memory:` one before it closed)
-  pool_unstage(sess, sub)
+  pool_unstage(sess, sub, st.gen)
   sess.pool.drop_mem()
   match st.person_lock_opt {
     Some(pjson) => { let _ = sess.core.load_person_lock_json(pjson, sub) }

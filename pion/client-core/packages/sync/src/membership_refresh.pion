@@ -339,7 +339,7 @@ pub fn AccountRefreshCoordinator::promote_account_cas_k(
         // (signed out, or signed in again with another session, while the promotion waited: never written back
         // from what was read before, `ACCOUNT_GONE`)
         let disk_sid = match disk_sessions.get(account.sub) { Some(s) => s; None => "" }
-        if idx < 0 || (session_id.length() > 0 && disk_sid.length() > 0 && disk_sid != session_id) {
+        if idx < 0 || disk_sid != session_id {
           lk(effect::Exit::Succeeded(Err(ACCOUNT_GONE + ": " + account.sub)))
           return
         }

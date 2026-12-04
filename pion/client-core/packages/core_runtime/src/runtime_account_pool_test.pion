@@ -3,6 +3,7 @@
 // account's sign-ins read and kept in its own database and its `loginSession.revoke` answered once they were read
 // again, a newer core's database left as it is, and every handle closed once as the session stops.
 
+import "base_codec"
 import "sql"
 import "store"
 import "sync"
@@ -187,9 +188,9 @@ test "runtime: 8A a database staged for a sign-in stays open while the accounts 
     Ok(again) => rap_must(again.db.id == staged.db.id && h.opened_count("account-u-c") == 1, "one handle")
     Err(e) => panic(e)
   }
-  pool_unstage(sess, "u-c")
+  pool_unstage(sess, "u-c", staged.gen)
   rap_must(h.closed_count("account-u-c") == 0, "still held by the other staging")
-  pool_unstage(sess, "u-c")
+  pool_unstage(sess, "u-c", staged.gen)
   rap_must(sess.pool.slot("u-c").is_none() && h.closed_count("account-u-c") == 1, "given up, its account never signed in: closed once")
   rap_must(h.closed_count("account-u-a") == 0 && sess.core.db_account_sub == Some("u-a"), "the mounted one untouched")
 }
@@ -267,9 +268,15 @@ test "runtime: 8A R2 an account signed out while a switch to it waits is never m
   rap_must(h.dangling == 0 && h.dead_uses == 0 && sess.pool.slot("u-b").is_none(), "no handle left to a deleted file")
 }
 
-test "runtime: 8A R2 an account signed in again before its database could be deleted keeps it" {
+/// A `/v1/me` of `sub` as still.fail cloud answers it.
+fn rap_me(sub : String, console : Bool = false) -> String {
+  "{\"user\":{\"sub\":\"" + sub + "\"},\"workspaces\":[]" + (if console { ",\"console\":true" } else { "" }) + "}"
+}
+
+test "runtime: 8A R3 an account signed out while a switch to it waits, then signed in again, starts from an empty database: what it kept before is gone, what its new sign-in keeps stays" {
   let h = Harness::new()
-  let _ = rls_b_docs(h)
+  let b_docs = rls_b_docs(h)
+  b_docs.set("login_sessions", "[{\"id\":\"old\"}]")
   let (sess, _, _) = rgn_session(h)
   rls_with_b(h, sess)
   pool_open_signed_in(sess)
@@ -277,17 +284,48 @@ test "runtime: 8A R2 an account signed in again before its database could be del
   send(h, sess, "{\"id\":91,\"call\":\"auth.signOut\",\"params\":{\"account\":\"u-b\"}}")
   h.reply(so_logout(h), 204, "")
   rgn_settle(h, sess)
-  // signed in again (another session) while the switch still holds it
+  rap_must(!h.deleted.contains("account-u-b"), "held for the switch: not deleted yet")
+  // signed in again (another session) while the switch still holds the old one
   let sids : Map[String, String] = Map::new()
   sids.set("u-a", "s-a")
   sids.set("u-b", "s-b2")
+  set_accounts_file(base_codec::json_stringify(sync::serialize_stored_accounts([so_stored("u-a", "ref-a"), so_stored("u-b", "ref-b2")], sessions=Some(sids))))
   sync_mem_accounts_from_list(sess, [so_stored("u-a", "ref-a"), so_stored("u-b", "ref-b2")], sids)
+  pion_rt_test_emitted_clear()
+  send(h, sess, "{\"id\":97,\"subscribe\":{\"topic\":\"loginSessions\",\"account\":\"u-b\"}}")
+  rgn_settle(h, sess)
+  rap_must(h.closed_count("account-u-b") == 1 && h.deleted.contains("account-u-b") && h.db_log_at("close:account-u-b") < h.db_log_at("delete:account-u-b"), "the old one closed, then deleted, before it is opened again: " + h.db_log.join(" "))
+  rap_must(h.opened_count("account-u-b") == 2 && b_docs.get("login_sessions").is_none(), "opened anew, empty")
+  rls_answer_as(h, IT_ORIGIN + "/v1/me", "acc-ref-b2", 200, rap_me("u-b"))
+  rgn_settle(h, sess)
+  rls_answer_as(h, rls_sessions_url(), "acc-ref-b2", 200, "{\"sessions\":[{\"id\":\"new\"}]}")
+  rgn_settle(h, sess)
+  rap_must(b_docs.get("login_sessions") == Some("[{\"id\":\"new\"}]"), "the new sign-in's kept")
+  // the old switch lets go now: nothing of the new handle is let go with it
   reply_storage(h, sync::host_pending_purges_key_for_sub("u-b"), None)
   reply_storage(h, sync::HOST_PENDING_PURGES_KEY, None)
   reply_storage(h, sync::person_lock_storage_key("u-b"), None)
   rgn_settle(h, sess)
-  rap_must(sess.core.db_account_sub != Some("u-b"), "the switch of the old sign-in mounts nothing")
-  rap_must(!h.deleted.contains("account-u-b") && h.closed_count("account-u-b") == 0 && sess.pool.slot("u-b").is_some(), "the new sign-in's database kept open: " + h.db_log.join(" "))
+  rap_must(emitted("\"id\":81,\"error\"") == 1 && sess.core.db_account_sub != Some("u-b"), "the old switch mounts nothing: " + emitted_text())
+  rap_must(h.closed_count("account-u-b") == 1 && h.deleted.length() == 1 && b_docs.get("login_sessions") == Some("[{\"id\":\"new\"}]"), "the new one open and kept: " + h.db_log.join(" "))
+  rap_must(h.dangling == 0 && h.dead_uses == 0, "no handle left to a deleted file")
+}
+
+test "runtime: 8A R3 an account signed out while a switch to it waits has its database deleted as the session stops" {
+  let h = Harness::new()
+  let b_docs = rls_b_docs(h)
+  b_docs.set("login_sessions", "[{\"id\":\"old\"}]")
+  let (sess, _, _) = rgn_session(h)
+  rls_with_b(h, sess)
+  pool_open_signed_in(sess)
+  send(h, sess, "{\"id\":81,\"call\":\"account.switch\",\"params\":{\"account\":\"u-b\"}}")
+  send(h, sess, "{\"id\":91,\"call\":\"auth.signOut\",\"params\":{\"account\":\"u-b\"}}")
+  h.reply(so_logout(h), 204, "")
+  rgn_settle(h, sess)
+  rap_must(!h.deleted.contains("account-u-b"), "held for the switch")
+  close_session_dbs(sess)
+  rap_must(h.deleted.contains("account-u-b") && h.db_log_at("close:account-u-b") < h.db_log_at("delete:account-u-b") && h.dangling == 0, "closed, then deleted, as it stops: " + h.db_log.join(" "))
+  rap_must(b_docs.keys().length() == 0, "nothing of it for the next start")
 }
 
 test "runtime: 8A R2 another account with no /v1/me kept reads its /v1/me first, keeps it, then its sign-ins; the console's none; its revoke goes through it whole" {
@@ -300,10 +338,11 @@ test "runtime: 8A R2 another account with no /v1/me kept reads its /v1/me first,
   send(h, sess, "{\"id\":97,\"subscribe\":{\"topic\":\"loginSessions\",\"account\":\"u-b\"}}")
   rgn_settle(h, sess)
   rap_must(h.fetches_of(rls_sessions_url()) == 0, "not before its /v1/me")
-  rls_answer_as(h, IT_ORIGIN + "/v1/me", "acc-ref-b", 200, "{\"user\":{\"sub\":\"u-b\"}}")
+  rls_answer_as(h, IT_ORIGIN + "/v1/me", "acc-ref-b", 200, rap_me("u-b"))
   rgn_settle(h, sess)
-  rap_must(b_docs.get("me") == Some("{\"user\":{\"sub\":\"u-b\"}}"), "its /v1/me kept in its own database")
-  rap_must(h.docs.get("me") != Some("{\"user\":{\"sub\":\"u-b\"}}"), "never in u-a's")
+  rap_must(b_docs.get("me") == Some(rap_me("u-b")), "its /v1/me kept in its own database")
+  rap_must(match h.confirmed.get("me") { Some(c) => c != "null" && c.length() > 0; None => false }, "kept as confirmed now")
+  rap_must(h.docs.get("me") != Some(rap_me("u-b")), "never in u-a's")
   rls_answer_as(h, rls_sessions_url(), "acc-ref-b", 200, "{\"sessions\":[{\"id\":\"b1\"}]}")
   rgn_settle(h, sess)
   rap_must(emitted("\"id\":97,\"value\":[{\"id\":\"b1\"}]") == 1, "shown: " + emitted_text())
@@ -323,7 +362,7 @@ test "runtime: 8A R2 another account with no /v1/me kept reads its /v1/me first,
   rls_with_b(h2, sess2)
   send(h2, sess2, "{\"id\":97,\"subscribe\":{\"topic\":\"loginSessions\",\"account\":\"u-b\"}}")
   rgn_settle(h2, sess2)
-  rls_answer_as(h2, IT_ORIGIN + "/v1/me", "acc-ref-b", 200, "{\"user\":{\"sub\":\"u-b\"},\"console\":true}")
+  rls_answer_as(h2, IT_ORIGIN + "/v1/me", "acc-ref-b", 200, rap_me("u-b", console=true))
   rgn_settle(h2, sess2)
   rap_must(c_docs.get("me").is_some() && h2.fetches_of(rls_sessions_url()) == 0, "never asked of the console")
 }
@@ -384,6 +423,19 @@ test "runtime: 8A R2 promoting an account disk no longer holds, or holds with an
   })
   let _ = h.rt.run_ready()
   rap_must(out.length() == 3 && out[2] == "ok", "its own session promoted: " + out.join(" "))
+  // (sessions compared whole, none an empty one too: an old account's none and none, else gone)
+  let promote = fn(disk_sid : String, asked : String) -> String {
+    so_set_disk("u-b", disk_sid, "ref-b")
+    let got : Array[String] = []
+    sess.refresh_coord.promote_account_cas_k(host.read_accounts_k, host.write_accounts_k, so_stored("u-b", "ref-b"), asked, fn(r : Result[(Array[views::StoredAccount], Map[String, String], views::StoredAccount, String), String]) -> Unit {
+      got.push(match r { Ok(_) => "ok"; Err(e) => e })
+    })
+    let _ = h.rt.run_ready()
+    got.join("")
+  }
+  rap_must(promote("", "") == "ok", "none and none: promoted")
+  rap_must(promote("", "s-new").starts_with(sync::ACCOUNT_GONE), "none on disk, one asked: gone")
+  rap_must(promote("s-old", "").starts_with(sync::ACCOUNT_GONE), "one on disk, none asked: gone")
 }
 
 test "runtime: 8A R2 a start whose data directory could not be synced opens every signed-in account's database once it mounts the first" {
@@ -403,4 +455,78 @@ test "runtime: 8A R2 a start whose data directory could not be synced opens ever
   rgn_settle(h, sess)
   rap_must(sess.core.db_account_sub == Some("u-a"), "u-a mounted")
   rap_must(sess.pool.slot("u-b").is_some() && h.opened_count("account-u-b") == 1, "u-b's opened beside it: " + h.db_log.join(" "))
+}
+
+test "runtime: 8A R3 another account's /v1/me of someone else is never kept as its own; one landing after its own was kept meanwhile writes nothing over it" {
+  let h = Harness::new()
+  let b_docs : Map[String, String] = Map::new()
+  h.own_docs.set("account-u-b", b_docs)
+  let (sess, _, _) = rgn_session(h)
+  rls_with_b(h, sess)
+  pion_rt_test_emitted_clear()
+  send(h, sess, "{\"id\":97,\"subscribe\":{\"topic\":\"loginSessions\",\"account\":\"u-b\"}}")
+  rgn_settle(h, sess)
+  rls_answer_as(h, IT_ORIGIN + "/v1/me", "acc-ref-b", 200, rap_me("u-zz"))
+  rgn_settle(h, sess)
+  rap_must(b_docs.get("me").is_none() && h.fetches_of(rls_sessions_url()) == 0, "refused: nothing kept, nothing asked")
+  rap_must(emitted("\"id\":97,\"error\":{\"code\":\"account_sub_mismatch\"") == 1, "said: " + emitted_text())
+  // read again as shown; its own /v1/me kept meanwhile (its mount's read) before the late one lands
+  send(h, sess, "{\"id\":98,\"subscribe\":{\"topic\":\"loginSessions\",\"account\":\"u-b\"}}")
+  rgn_settle(h, sess)
+  let newer = "{\"user\":{\"sub\":\"u-b\",\"name\":\"newer\"},\"workspaces\":[]}"
+  b_docs.set("me", newer)
+  rls_answer_as(h, IT_ORIGIN + "/v1/me", "acc-ref-b", 200, rap_me("u-b"))
+  rgn_settle(h, sess)
+  rap_must(b_docs.get("me") == Some(newer), "what was kept meanwhile stands")
+  rap_must(h.fetches_of(rls_sessions_url()) == 1, "its sign-ins read after it")
+}
+
+test "runtime: 8A R3 a newer core's database mounted: a message sent is refused, never said queued, nothing written; its jobs and room left as they are" {
+  let h = Harness::new()
+  let (sess, _, _) = rgn_session(h)
+  // (as a newer core's database is held once opened: `open_account_db`, `AccountDbPool::adopt`)
+  sess.db.set_read_only(true)
+  h.writes_to.clear()
+  let sent = sess.core.send_message(7, "k-1", "alice", "hello", 1000L)
+  rap_must(match sent { sql::SqlResult::Err(e) => e.message.contains("read-only"); sql::SqlResult::Ok(_) => false }, "refused as read-only")
+  rap_must(sess.core.local_outbox.pending_message_count() == 0 && sess.core.local_outbox.total_outbox_count() == 0, "nothing queued")
+  let made = sess.core.local_outbox.create_pending_chat(sess.core.rt, "new:x", "t", 1000L)
+  rap_must(match made { sql::SqlResult::Err(_) => true; sql::SqlResult::Ok(_) => false } && sess.core.local_outbox.pending_chat_count() == 0, "no chat asked for kept as asked")
+  let renamed = sess.core.rename_chat("c-1", "new name", thread=Some(7))
+  rap_must(match renamed { sql::SqlResult::Err(_) => true; sql::SqlResult::Ok(_) => false } && sess.core.local_outbox.pending_overlay_count() == 0, "no change kept as made")
+  sess.core.jobs_prune()
+  let _ = h.rt.run_ready()
+  let _ = store::give_back_room_step(sess.db, 8, 0L)
+  rap_must(match store::prune_closed_jobs(sess.db, 0L, 10, fn(_ : String, _ : String) -> Bool { false }) { sql::SqlResult::Ok(store::PruneStep::Over) => true; _ => false }, "no jobs let go of")
+  rap_must(!h.writes_to.contains("account-u-a"), "nothing written, checkpointed or vacuumed: " + h.writes_to.join(" "))
+  rap_must(sess.core.jobs_prune_steps() == 0 && !sess.core.jobs_pruning(), "no jobs' pruning begun")
+}
+
+test "runtime: 8A R3 a staging of a database deleted since lets go of nothing of the one opened after it" {
+  let h = Harness::new()
+  let _ = rls_b_docs(h)
+  let (sess, _, _) = rgn_session(h)
+  rls_with_b(h, sess)
+  pool_open_signed_in(sess)
+  let old = match pool_stage(sess, "u-b") {
+    Ok(slot) => slot
+    Err(e) => panic(e)
+  }
+  // signed out while that staging holds it: its deletion waits
+  let sids : Map[String, String] = Map::new()
+  sids.set("u-a", "s-a")
+  sync_mem_accounts_from_list(sess, [so_stored("u-a", "ref-a")], sids)
+  pool_forget_db(sess, "u-b")
+  rap_must(!h.deleted.contains("account-u-b"), "waits for the staging")
+  // a sign-in of it begins (staged, not signed in yet): the old one deleted first, a new one opened
+  let fresh = match pool_stage(sess, "u-b") {
+    Ok(slot) => slot
+    Err(e) => panic(e)
+  }
+  rap_must(fresh.gen != old.gen && h.deleted.contains("account-u-b") && old.db.is_closed() && !fresh.db.is_closed(), "the old one closed and deleted, a new one opened")
+  // the old staging ends: the new one's hold stands
+  pool_unstage(sess, "u-b", old.gen)
+  rap_must(sess.pool.slot("u-b").is_some() && !fresh.db.is_closed(), "the new sign-in's held still: " + h.db_log.join(" "))
+  pool_unstage(sess, "u-b", fresh.gen)
+  rap_must(sess.pool.slot("u-b").is_none() && fresh.db.is_closed(), "let go of with its own staging, its account never signed in")
 }

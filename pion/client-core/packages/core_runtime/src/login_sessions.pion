@@ -218,18 +218,42 @@ fn login_sessions_me_first(sess : RuntimeSession, sub : String, sign_in : String
         login_sessions_end(sess, sub, sign_in, ls, told)
       }
       Ok(me) => {
-        match login_sessions_keep(sess, sub, "me", base_codec::json_stringify(me), None) {
-          sql::SqlResult::Ok(_) => ()
-          sql::SqlResult::Err(e) => {
-            ls.out = false
-            ls.asked = false
-            ls.refused = Some(protocol::CoreError::{ code: "storage", message: e.to_string() })
-            emit_topic_refresh(sess, "loginSessions")
-            login_sessions_end(sess, sub, sign_in, ls, told)
-            return
+        // (another person's `/v1/me`, or one that does not read as one, is never kept as this account's:
+        // `commit_cloud_me`'s own check of whose it is)
+        let whose = match sync::parse_cloud_me_strict(me) {
+          Ok(cm) => cm.sub
+          Err(_) => ""
+        }
+        if whose != sub {
+          ls.out = false
+          ls.asked = false
+          ls.refused = Some(protocol::CoreError::{ code: "account_sub_mismatch", message: "/v1/me is not " + sub + "'s" })
+          emit_topic_refresh(sess, "loginSessions")
+          login_sessions_end(sess, sub, sign_in, ls, told)
+          return
+        }
+        // (kept meanwhile, by its mount's own read: what is kept stands, never written over by this read that went
+        // before it; mounted meanwhile, its mount's own read keeps it, `commit_cloud_me`)
+        let now_me = match login_sessions_doc(sess, sub, "me") {
+          Some(m) => m
+          None => if sub == sess.core.membership.effective_sub() {
+            me
+          } else {
+            match login_sessions_keep(sess, sub, "me", base_codec::json_stringify(me), Some(pion_core_wall_now_ms())) {
+              sql::SqlResult::Ok(_) => ()
+              sql::SqlResult::Err(e) => {
+                ls.out = false
+                ls.asked = false
+                ls.refused = Some(protocol::CoreError::{ code: "storage", message: e.to_string() })
+                emit_topic_refresh(sess, "loginSessions")
+                login_sessions_end(sess, sub, sign_in, ls, told)
+                return
+              }
+            }
+            me
           }
         }
-        if login_sessions_console(me) {
+        if login_sessions_console(now_me) {
           ls.out = false
           login_sessions_end(sess, sub, sign_in, ls, told)
           return

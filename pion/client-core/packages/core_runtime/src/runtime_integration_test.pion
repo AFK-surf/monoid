@@ -105,6 +105,8 @@ struct Harness {
   mut dead_uses : Int
   // (databases whose `account_doc` is their own, by name: every other's is `docs`; and versions a database says)
   own_docs : Map[String, Map[String, String]]
+  // (what each `account_doc` was last written as confirmed at, by its name: its third parameter)
+  confirmed : Map[String, String]
   versions : Map[String, Int]
 }
 
@@ -239,7 +241,8 @@ fn Harness::sql(self : Harness, op : String, args : base_codec::Json) -> shell::
     }
     _ => ()
   }
-  if op == "sql.exec" || op == "sql.run" {
+  // (a write, or a read that writes: a checkpoint, a vacuum, a pragma set)
+  if op == "sql.exec" || op == "sql.run" || stmt.starts_with("VACUUM") || stmt.starts_with("PRAGMA wal_checkpoint") || stmt.starts_with("PRAGMA incremental_vacuum") || (stmt.starts_with("PRAGMA") && stmt.contains("=")) {
     self.writes_to.push(self.db_name_of(args))
   }
   for f in self.fail_sql {
@@ -275,6 +278,7 @@ fn Harness::sql(self : Harness, op : String, args : base_codec::Json) -> shell::
     }
   } else if stmt.starts_with("INSERT OR REPLACE INTO account_doc") {
     docs.set(param_text(p, 0), param_text(p, 1))
+    self.confirmed.set(param_text(p, 0), if p.length() > 2 { base_codec::json_stringify(p[2]) } else { "" })
   } else if stmt.starts_with("DELETE FROM account_doc WHERE name = ?") {
     docs.remove(param_text(p, 0))
   } else if stmt.starts_with("INSERT OR REPLACE INTO workspace (") {
@@ -369,7 +373,7 @@ fn Harness::new() -> Harness {
     fn(op : String, args : base_codec::Json) -> shell::AskResult { holder[0].sql(op, args) },
     fn(n : Int) -> Bytes { Bytes::new(n) },
   )
-  let h = Harness::{ rt: rt, sh: sh, docs: Map::new(), workspaces: Map::new(), held: held, ran: [], fail_open: [], endpoints: Map::new(), prefs: Map::new(), overviews: Map::new(), station_docs: Map::new(), canned: Map::new(), extra_sql: [], fail_sql: [], db_names: Map::new(), next_db: 1, opens: [], closes: [], deleted: [], db_log: [], closed_ids: Map::new(), dead_ids: Map::new(), writes_to: [], dangling: 0, dead_uses: 0, own_docs: Map::new(), versions: Map::new() }
+  let h = Harness::{ rt: rt, sh: sh, docs: Map::new(), workspaces: Map::new(), held: held, ran: [], fail_open: [], endpoints: Map::new(), prefs: Map::new(), overviews: Map::new(), station_docs: Map::new(), canned: Map::new(), extra_sql: [], fail_sql: [], db_names: Map::new(), next_db: 1, opens: [], closes: [], deleted: [], db_log: [], closed_ids: Map::new(), dead_ids: Map::new(), writes_to: [], dangling: 0, dead_uses: 0, own_docs: Map::new(), confirmed: Map::new(), versions: Map::new() }
   holder.push(h)
   h
 }

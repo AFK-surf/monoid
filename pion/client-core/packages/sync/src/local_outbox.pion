@@ -8,6 +8,7 @@ import "base_codec"
 import "effect"
 import "outbox"
 import "protocol"
+import "shell"
 import "sql"
 import "store"
 
@@ -747,6 +748,12 @@ pub fn LocalOutbox::reconcile_pending_chat_in_burst(
   }
 }
 
+/// What a write the person is told was kept refuses where the account's database is a newer core's, held read-only
+/// (`Sql::is_read_only`): nothing of it would outlive the run, so it is never said queued.
+pub fn outbox_read_only_refusal() -> shell::ShellError {
+  shell::ShellError::{ message: "database is read-only (written by a newer version)" }
+}
+
 /// Optimistically queue a message in local SQLite `outbox` and push to `FrameOutbox` immediately.
 /// Dispatches strictly FIFO single-flight per `(station, thread)` when online, or waits for `flush_offline` on reconnect.
 pub fn LocalOutbox::send_message(
@@ -764,6 +771,9 @@ pub fn LocalOutbox::send_message(
   cc : Option[base_codec::Json] = None,
   extra : Array[(String, base_codec::Json)] = [],
 ) -> sql::SqlResult[Unit] {
+  if self.db.is_read_only() {
+    return sql::SqlResult::Err(outbox_read_only_refusal())
+  }
   let st = resolve_station(self.station, station)
   let msg_id = if client_key.length() > 0 {
     client_key
@@ -1047,6 +1057,9 @@ pub fn LocalOutbox::apply_op(
   op_kind : String,
   station : Option[String] = None,
 ) -> sql::SqlResult[Int] {
+  if self.db.is_read_only() {
+    return sql::SqlResult::Err(outbox_read_only_refusal())
+  }
   let req_st = match req.target {
     OpTarget::Station(s) => if s.length() > 0 { Some(s) } else { None }
     _ => None

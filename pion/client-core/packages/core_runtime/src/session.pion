@@ -295,7 +295,7 @@ fn stop_runtime_session(sess : RuntimeSession) -> Unit {
 /// Every database the session holds closed as it stops: each account's and the signed-out one, once each, by the
 /// pool that holds them (the one mounted among them, borrowed by `sess.db`).
 fn close_session_dbs(sess : RuntimeSession) -> Unit {
-  sess.pool.close_all()
+  sess.pool.close_all(sess.sh)
   if !sess.db.is_closed() {
     sess.db.close()
   }
