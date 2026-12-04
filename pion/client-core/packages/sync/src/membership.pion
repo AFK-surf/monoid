@@ -406,6 +406,9 @@ pub struct MembershipAuthority {
   mut next_seq : Int64
   mut cloud_commit_seq : Int64
   ws_commit_seq : Map[String, Int64]
+  /// The seq of the last write of this device's whose answered view was held, by workspace (`took_cloud_write`):
+  /// a `/v1/me` sent before it says nothing of that workspace over it; a read is never held back by it.
+  ws_write_seq : Map[String, Int64]
   mut unauthenticated : Bool
   mut session_invalidated : Bool
   mut in_commit_guard : Bool
@@ -436,6 +439,7 @@ pub fn MembershipAuthority::new(account_sub : String = "") -> MembershipAuthorit
     next_seq: 1L,
     cloud_commit_seq: 0L,
     ws_commit_seq: Map::new(),
+    ws_write_seq: Map::new(),
     unauthenticated: false,
     session_invalidated: false,
     in_commit_guard: false,
@@ -485,6 +489,7 @@ pub fn MembershipAuthority::reset_for_db_switch(self : MembershipAuthority) -> U
   self.pending_auth_confirm.clear()
   self.cloud_commit_seq = 0L
   self.ws_commit_seq.clear()
+  self.ws_write_seq.clear()
   self.unauthenticated = false
   self.session_invalidated = false
   self.mirror_session_gen += 1L

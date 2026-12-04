@@ -50,14 +50,16 @@ fn ro_missing(f : String) -> (String, String) {
 /// A stand-in cloud executor: each request kept (`<sub> <method> <path> <body>`) with its `may_send` and its answer.
 struct RoCloud {
   asked : Array[String]
+  after : Array[Bool]
   may : Array[() -> Bool]
   held : Array[(Result[base_codec::Json, protocol::CoreError]) -> Unit]
 }
 
 fn ro_cloud(core : ClientCore) -> RoCloud {
-  let c = RoCloud::{ asked: [], may: [], held: [] }
-  core.set_cloud_op_executor(fn(sub : String, m : String, path : String, body : Option[base_codec::Json], may : () -> Bool, k : (Result[base_codec::Json, protocol::CoreError]) -> Unit) -> Unit {
+  let c = RoCloud::{ asked: [], after: [], may: [], held: [] }
+  core.set_cloud_op_executor(fn(sub : String, m : String, path : String, body : Option[base_codec::Json], after : Bool, may : () -> Bool, k : (Result[base_codec::Json, protocol::CoreError]) -> Unit) -> Unit {
     c.asked.push(sub + " " + m + " " + path + " " + match body { Some(b) => rg_s(b); None => "" })
+    c.after.push(after)
     c.may.push(may)
     c.held.push(k)
   })
@@ -307,6 +309,7 @@ test "4H-25 rig.setMode full: signed as she signs it, carried by a station, then
   rg_must(rg_s(body) == "{\"v\":1,\"sub\":\"u-alice\",\"ws\":\"" + LW_WS + "\",\"rig\":\"" + RG_RIG + "\",\"at\":" + now.to_string() + "}", "FullBody: " + rg_s(body))
   rg_must(rg_str(rg_at(rg_at(rg_body(line, "/full"), "signed"), "sig"), "sig") == rg_sig(pseed, "full", body), "signed")
   rg_must(cloud.asked.length() == 1 && cloud.asked[0] == "u-alice PATCH /v1/workspaces/" + LW_WS + "/stations/" + RG_RIG + " {\"mode\":\"full\"}", "then the cloud: " + cloud.asked.join(" | "))
+  rg_must(cloud.after == [true], "its answer waiting on what it changed (`env.cloud`'s `PATCH`: its view held)")
   cloud.answer(rt, 0, Ok(rg_json("{\"id\":\"" + RG_RIG + "\",\"mode\":\"full\"}")))
   rg_must(rg_s(rg_at(rg_frame(core, 1), "ok")) == "{\"id\":\"" + RG_RIG + "\",\"mode\":\"full\"}", "the cloud's answer")
   // the rig's refusal: the cloud never asked
@@ -346,6 +349,7 @@ test "4H-25 rig.setMode tasks: the station told her own lock's root, then the cl
   let line = rg_answer(st, "POST /mode", 200, "{}")
   rg_must(rg_s(rg_body(line, "/mode")) == "{\"mode\":\"tasks\",\"person\":\"" + root + "\"}", "told her root: " + line)
   rg_must(cloud.asked.length() == 1 && cloud.asked[0] == "u-alice PATCH /v1/workspaces/" + LW_WS + "/stations/" + LW_ST + " {\"mode\":\"tasks\"}", "then the cloud")
+  rg_must(cloud.after == [true], "its answer waiting on what it changed (`env.cloud`'s `PATCH`: its view held)")
   cloud.answer(rt, 0, Ok(rg_json("{\"mode\":\"tasks\"}")))
   rg_must(rg_s(rg_at(rg_frame(core, 1), "ok")) == "{\"mode\":\"tasks\"}" && h.asked.length() == 0, "the cloud's answer, nobody asked")
   // the station's refusal: the cloud never asked
@@ -381,6 +385,7 @@ test "4H-25 rig.add: her own lock's root read, a rig's enrollment asked of the c
   let _ = rt.run_ready()
   let _ = rg_person_reads(st, [g])
   rg_must(cloud.asked.length() == 1 && cloud.asked[0] == "u-alice POST /v1/workspaces/" + LW_WS + "/rigs/enrollments {\"name\":\"Pi 2\"}", "enrolled as a rig: " + cloud.asked.join(" | "))
+  rg_must(cloud.after == [false], "bare, as `env.cloud` sends a `POST`: nothing read after it")
   cloud.answer(rt, 0, Ok(rg_json("{\"token\":\"t\",\"install\":\"curl x | sh\",\"installWindows\":\"iwr x\",\"installDocker\":7,\"command\":\"stillfail join t\",\"person\":\"old\",\"other\":1}")))
   // (the workspace's lock read first, as `enrolled` reads it, for LOCK_ASKED_MS at most)
   rt.advance(20000)
