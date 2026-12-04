@@ -6,6 +6,7 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle | Android idle PSS |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [ecdc87659](https://github.com/AFK-surf/monoid/commit/ecdc87659db225105a8800eae6897fdae8e243ed) fix(station-host,runner): handle long Unix socket  | 0 | 0 | 0 | 31.93 |  | 30.75 | 58.53 | 125.63 | 125.06 |
 | [e771f4d63](https://github.com/AFK-surf/monoid/commit/e771f4d632c13a255c2190f4054f541357b4a6d8) feat(hub): add user client gateway wire, station b | 0 | 0 | 0 | 31.93 |  | 30.75 | 58.53 | 122.73 | 122.09 |
 | [c741ea606](https://github.com/AFK-surf/monoid/commit/c741ea606530c34889b77c738379fe95fbc0ede3) feat(usage): count automated turns apart and say c | 0 | 0 | 0 | 31.88 |  | 30.7 | 58.53 | 106.45 | 134.44 |
 | [2f1da605d](https://github.com/AFK-surf/monoid/commit/2f1da605d47e3be4978b7be3295094763962efbd) fix(ios,pion,core): filter utun churn, honor still | 0 | 0 | 0 | 31.87 |  | 30.69 | 58.53 | 126.21 | 134.44 |
@@ -45,12 +46,12 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [95103fe67](https://github.com/AFK-surf/monoid/commit/95103fe67a3e5f28b561b5986f74cf4fe62d2eff) feat(pion/client-core): hold a cloud write's answe | 0 | 0 | 0 | 32.1 |  | 30.91 | 59.37 | 124.95 | 130.88 |
 | [823e56aed](https://github.com/AFK-surf/monoid/commit/823e56aed04b056319871efba6d5f292dac9ca2b) fix(pion-ui,win): bump invar to 88db86685d and emb | 0 | 0 | 0 | 32.1 |  | 30.91 | 59.37 | 125.21 | 121.08 |
 | [0b5a5486c](https://github.com/AFK-surf/monoid/commit/0b5a5486c5c5e84ca987042bb16ca8f97dc8494e) fix(pion/app): allow weak Apple fallback mb_core_p | 0 | 0 | 0 | 32.1 |  | 30.91 | 59.37 | 124.9 | 130.85 |
-| [79e3e89b4](https://github.com/AFK-surf/monoid/commit/79e3e89b417475ddf271a44bab4735afc0ff07da) perf(mbui,pion-app): eliminate Android cold-start  | 0 | 0 | 0 | 32.1 |  | 30.91 | 59.37 | 124.9 | 130.85 |
 
 ## Minimal framework baseline (`libs/ui` `demo`)
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [ecdc87659](https://github.com/AFK-surf/monoid/commit/ecdc87659db225105a8800eae6897fdae8e243ed) fix(station-host,runner): handle long Unix socket  | 0.63 | 0.82 | 3.18 | 4.18 | 7.79 | 2.36 | 6.58 | 57.82 |
 | [e771f4d63](https://github.com/AFK-surf/monoid/commit/e771f4d632c13a255c2190f4054f541357b4a6d8) feat(hub): add user client gateway wire, station b | 0.63 | 0.82 | 3.18 | 4.18 | 7.79 | 2.36 | 6.58 | 57.82 |
 | [c741ea606](https://github.com/AFK-surf/monoid/commit/c741ea606530c34889b77c738379fe95fbc0ede3) feat(usage): count automated turns apart and say c | 0.63 | 0.82 | 3.18 | 4.18 | 7.79 | 2.36 | 6.58 | 57.82 |
 | [2f1da605d](https://github.com/AFK-surf/monoid/commit/2f1da605d47e3be4978b7be3295094763962efbd) fix(ios,pion,core): filter utun churn, honor still | 0.63 | 0.82 | 3.18 | 4.18 | 7.79 | 2.36 | 6.58 | 57.82 |
@@ -90,4 +91,3 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [95103fe67](https://github.com/AFK-surf/monoid/commit/95103fe67a3e5f28b561b5986f74cf4fe62d2eff) feat(pion/client-core): hold a cloud write's answe | 0.63 | 0.82 | 3.18 | 4.18 | 7.79 | 2.36 | 6.58 | 58.03 |
 | [823e56aed](https://github.com/AFK-surf/monoid/commit/823e56aed04b056319871efba6d5f292dac9ca2b) fix(pion-ui,win): bump invar to 88db86685d and emb | 0.63 | 0.82 | 3.18 | 4.18 | 7.79 | 2.36 | 6.58 | 58.1 |
 | [0b5a5486c](https://github.com/AFK-surf/monoid/commit/0b5a5486c5c5e84ca987042bb16ca8f97dc8494e) fix(pion/app): allow weak Apple fallback mb_core_p | 0.63 | 0.82 | 3.18 | 4.18 | 7.79 | 2.36 | 6.58 | 68.9 |
-| [79e3e89b4](https://github.com/AFK-surf/monoid/commit/79e3e89b417475ddf271a44bab4735afc0ff07da) perf(mbui,pion-app): eliminate Android cold-start  | 0.63 | 0.82 | 3.18 | 4.18 | 7.79 | 2.36 | 6.58 | 58.08 |
