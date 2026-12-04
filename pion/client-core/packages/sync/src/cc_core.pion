@@ -204,7 +204,8 @@ pub struct ClientCore {
   pub status_waits : Array[views::StatusWaitEntry]
   pub status_downs : Array[views::StatusDownSocket]
   pub status_db_notes : Array[views::StatusDbNote]
-  pub notices_held : Array[views::NoticeItemInput]
+  /// The notices noticed of the chats' rows and those shown now (`cc_notices.pion`).
+  pub notices : NoticesRun
   pub lock_pairing_prompts : Array[views::LockPairingPromptInput]
   // approving a new device face to face, both ends (`cc_lock_pair.pion`)
   pair : PairState
@@ -412,7 +413,7 @@ pub fn ClientCore::new(
     status_waits: [],
     status_downs: [],
     status_db_notes: [],
-    notices_held: [],
+    notices: NoticesRun::new(),
     lock_pairing_prompts: [],
     pair: PairState::new(),
     vault_key_asks: [],

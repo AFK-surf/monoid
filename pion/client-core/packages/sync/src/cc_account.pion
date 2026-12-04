@@ -95,7 +95,7 @@ pub fn ClientCore::set_db_account_sub(
 }
 
 /// Discard all pending outbound frames and clear EVERY account-scoped in-memory registry
-/// (`outbox`, `pending_wire_events`, `downloads`, `presets_held`, `notices_held`,
+/// (`outbox`, `pending_wire_events`, `downloads`, `presets_held`, `notices`,
 /// `lock_pairing_prompts`, `vault_key_asks`, `rows_memo`, `sub_cache`, `chat_sub_snapshots`,
 /// `chat_row_dest_ws`, `doing`, `md_store`, etc.) and advance `account_epoch`.
 pub fn ClientCore::clear_account_scoped_runtime_state(self : ClientCore) -> Unit {
@@ -189,7 +189,7 @@ pub fn ClientCore::clear_account_scoped_runtime_state(self : ClientCore) -> Unit
   self.status_reset()
   self.status_downs.clear()
   self.status_db_notes.clear()
-  self.notices_held.clear()
+  self.notices_clear_account()
   self.notify_on = true
   self.notify_asked = false
   self.notify_push = true

@@ -157,13 +157,7 @@ fn ClientCore::evaluate_notices_topic(self : ClientCore, id : Int64, topic : pro
     Some(base_codec::Json::Str(s)) => if s.length() > 0 { Some(s) } else { None }
     _ => None
   }
-  let filt_notices : Array[views::NoticeItemInput] = []
-  for i in 0..<self.notices_held.length() {
-    if self.can_read_workspace(self.notices_held[i].workspace) {
-      filt_notices.push(self.notices_held[i])
-    }
-  }
-  let j = views::project_notices(filt_notices, workspace_filter=ws_filter, lang=self.lang)
+  let j = views::notices_in_order(self.notices_items(ws_filter), lang=self.lang)
   return Some(protocol::CoreEvent::Value(id, j, None))
   None
 }
@@ -192,18 +186,13 @@ fn ClientCore::evaluate_notify_topic(self : ClientCore, id : Int64, topic : prot
       sql::SqlResult::Err(e) => return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "sql_error", message: e.to_string() }))
     }
   }
-  let filt_notices : Array[views::NoticeItemInput] = []
-  for i in 0..<self.notices_held.length() {
-    if self.can_read_workspace(self.notices_held[i].workspace) {
-      filt_notices.push(self.notices_held[i])
-    }
-  }
   match views::project_notify(
     self.db,
     self.current_notify_state(),
-    filt_notices,
+    self.notify_shown(),
     lang=self.lang,
     allow_workspace=Some(fn(w : String) -> Bool { self.can_read_workspace(w) }),
+    as_given=true,
   ) {
     sql::SqlResult::Ok(j) => return Some(protocol::CoreEvent::Value(id, j, None))
     sql::SqlResult::Err(e) => return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "sql_error", message: e.to_string() }))

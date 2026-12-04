@@ -3,6 +3,12 @@
 
 pub fn catalog_entries_2(key : String) -> Option[LangEntries] {
   match key {
+    "core-views.station.diag.cloud_down" => Some(LangEntries::{ zh: CatalogEntry::Plain("不可达"), zh_tw: CatalogEntry::Plain("不可達"), en: CatalogEntry::Plain("Unreachable"), ja: CatalogEntry::Plain("到達不能"), ko: CatalogEntry::Plain("연결 불가") })
+    "core-views.station.diag.cloud_ok" => Some(LangEntries::{ zh: CatalogEntry::Plain("正常"), zh_tw: CatalogEntry::Plain("正常"), en: CatalogEntry::Plain("Connected"), ja: CatalogEntry::Plain("接続済み"), ko: CatalogEntry::Plain("연결됨") })
+    "core-views.station.diag.hop.blocked" => Some(LangEntries::{ zh: CatalogEntry::Plain("未放行"), zh_tw: CatalogEntry::Plain("未放行"), en: CatalogEntry::Plain("Blocked"), ja: CatalogEntry::Plain("ブロック"), ko: CatalogEntry::Plain("차단됨") })
+    "core-views.station.diag.hop.connected" => Some(LangEntries::{ zh: CatalogEntry::Plain("已连上"), zh_tw: CatalogEntry::Plain("已連上"), en: CatalogEntry::Plain("Connected"), ja: CatalogEntry::Plain("接続済み"), ko: CatalogEntry::Plain("연결됨") })
+    "core-views.station.diag.hop.no_response" => Some(LangEntries::{ zh: CatalogEntry::Plain("无响应"), zh_tw: CatalogEntry::Plain("無回應"), en: CatalogEntry::Plain("No response"), ja: CatalogEntry::Plain("応答なし"), ko: CatalogEntry::Plain("응답 없음") })
+    "core-views.station.diag.hop.offline" => Some(LangEntries::{ zh: CatalogEntry::Plain("已离线"), zh_tw: CatalogEntry::Plain("已離線"), en: CatalogEntry::Plain("Offline"), ja: CatalogEntry::Plain("オフライン"), ko: CatalogEntry::Plain("오프라인") })
     "core-views.station.diag.hop.rejected" => Some(LangEntries::{ zh: CatalogEntry::Plain("被拒绝"), zh_tw: CatalogEntry::Plain("被拒絕"), en: CatalogEntry::Plain("Rejected"), ja: CatalogEntry::Plain("拒否"), ko: CatalogEntry::Plain("거부됨") })
     "core-views.station.diag.hop.unreachable" => Some(LangEntries::{ zh: CatalogEntry::Plain("无法连接"), zh_tw: CatalogEntry::Plain("無法連線"), en: CatalogEntry::Plain("Unreachable"), ja: CatalogEntry::Plain("接続不可"), ko: CatalogEntry::Plain("연결 불가") })
     "core-views.station.diag.hop.untested" => Some(LangEntries::{ zh: CatalogEntry::Plain("未到达"), zh_tw: CatalogEntry::Plain("未到達"), en: CatalogEntry::Plain("Not reached"), ja: CatalogEntry::Plain("未到達"), ko: CatalogEntry::Plain("미도달") })
