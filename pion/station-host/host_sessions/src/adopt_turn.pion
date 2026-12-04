@@ -130,6 +130,12 @@ fn follow_left_turn(w : World, s : Scope, db : sql_db::Db, owner : TurnOwner, ru
   let said = match owner.left.get(id) { Some(l) => l.agent; None => "" }
   if !still_open(w, kind, home, text_column(row, "runtime_session_id")) { return Err("its conversation is gone from its runtime's store") }
   let (socket, pid) = match read_left_runner(runners, id, true)? { Some(found) => found; None => return Err("its runner is gone") }
+  // (told the station's tools where a station before had them: its turn goes on there, reaching nobody, and its process
+  // is not kept for the next; a turn of its own on one told this door follows, hub.ts `toolsAt`, TOOLS_LOST)
+  let lost = match left_agent_env(runners, id) {
+    Some((_, was)) => { let at = env_value(was, "STILLFAIL_PEER_HTTP"); at != "" && at != station_drivers::peer_http_base("http://127.0.0.1:" + owner.port.to_string() + "/mcp") }
+    None => false
+  }
   let slot_box : host_runtime::Mailbox[WarmTurn] = host_runtime::Mailbox::new(1)?
   let slot = WarmRunner::{ id: id, stamp: turn, signature: "", box: slot_box, stop: host_runtime::CancelToken::new(), leave: host_runtime::CancelToken::new(), joined: Channel::new(1), told: Channel::new(1), idle_at: -1L }
   let link = match runner_link(w, socket, pid, slot.stop) {
@@ -147,6 +153,7 @@ fn follow_left_turn(w : World, s : Scope, db : sql_db::Db, owner : TurnOwner, ru
   }
   let input = RunnerInput::{ compact: false, data: owner.data, profile_home: home, mcp_url: "http://127.0.0.1:" + owner.port.to_string() + "/mcp", credential: text_column(row, "token"), model: asked_model(w, owner.data, row_on(row, profile)), effort: text_column(row, "effort"), instructions: "", resume: text_column(row, "runtime_session_id"), sessions: owner.box, inbox: steer, events: owner.events, key: key, turn: turn }
   let _ = owner.left.remove(id)
+  if lost { owner.nudging.set(key, Nudging::{ count: 0, answer: "", since: base_codec::json_null(), lost: true }) }
   owner.warm.set(key, slot)
   owner.active.set(key, Running::{ progress_post: false, pending: None, tried: [profile], profile: profile, prompt: "", steerable: true, stop: host_runtime::CancelToken::new(), turn: turn, input: steer, unread: false, held: Map::new(), next_held: 0, thread_id: thread, trigger_ts: "" })
   let stop = slot.stop
@@ -167,7 +174,7 @@ fn follow_left_turn(w : World, s : Scope, db : sql_db::Db, owner : TurnOwner, ru
     let result = match agent { Ok(a) => (a.turn)(followed); Err(why) => Err(why) }
     input.inbox.stop()
     // (done, or the station stopping: the runner let go for whoever takes it up next; else ended with its turn)
-    let kept = (result.is_ok() || host_runtime::cancelled(leave)) && match agent { Ok(a) => (a.leavable)(); Err(_) => false }
+    let kept = (host_runtime::cancelled(leave) || (result.is_ok() && !lost)) && match agent { Ok(a) => (a.leavable)(); Err(_) => false }
     match agent { Ok(a) => { let snap = (a.close)(kept); if kept { let _ = told.send(snap) } }; Err(_) => () }
     let exited = if kept { link.leave(w); false } else { link.close(w) }
     host_runtime::cancel(stop)

@@ -363,3 +363,45 @@ test("a DeepSeek Harness process still opening its session as Pion hands over to
     await twins.stop();
   }
 });
+
+test("a DeepSeek Harness process's settings changed: a new process for its next turn, with a handover between or none", { skip, timeout: 240_000 }, async () => {
+  const twins = new Twins();
+  let at = "start";
+  try {
+    await twins.start([]);
+    const s = await warmStation(twins);
+    await hop(twins, s, "pion", "Node → Pion");
+    const made = await opened(s, "dsh", "pd");
+    at = "the first turn";
+    await asked(s, made, "dsh", "first");
+    const settle = async (effort: string) => {
+      const said = await s.ask("POST", `/sessions/${made.key}/settings`, { effort });
+      assert.equal(said.status, 200, said.text);
+    };
+    // (no handover: the same station starts it again for the settings asked now)
+    at = "settings changed here";
+    await settle("high");
+    await asked(s, made, "dsh", "here");
+    assert.equal(starts(s, "dsh").length, 2, `a new process here:\n${lines(s, "dsh").join("\n")}`);
+    // (a handover between, nothing changed: the same process)
+    at = "Pion → Pion, unchanged";
+    await hop(twins, s, "pion", "Pion → Pion");
+    await asked(s, made, "dsh", "kept");
+    assert.equal(starts(s, "dsh").length, 2, `the same process after the handover:\n${lines(s, "dsh").join("\n")}`);
+    // (a handover between, then the settings changed: a new process, as with none)
+    at = "Pion → Pion, then changed";
+    await hop(twins, s, "pion", "Pion → Pion again");
+    await settle("low");
+    await asked(s, made, "dsh", "there");
+    assert.equal(starts(s, "dsh").length, 3, `a new process after the handover too:\n${lines(s, "dsh").join("\n")}`);
+    assert.equal(living(s, "dsh").length, 1, "the one before ended");
+    at = "stop";
+    s.child.kill("SIGTERM");
+    assert.equal(await s.ended, 0, s.tail());
+  } catch (e) {
+    const said = twins.stations.map((x) => `\n--- ${x.kind} ---\n${x.said.slice(-3000)}\n--- dsh ---\n${lines(x, "dsh").join("\n")}`).join("");
+    throw new Error(`[at ${at}] ${(e as Error).message}${said}`, { cause: e });
+  } finally {
+    await twins.stop();
+  }
+});

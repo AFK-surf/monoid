@@ -1120,9 +1120,21 @@ function postMcp(url, token, name, args) {
     req.end(body);
   });
 }
+// (the thread a prompt names, else the one its session last named, kept in its folder: a station's own prompt, a
+// nudge's or TOOLS_LOST's, names none, as an agent remembers where it was)
 function extractThread(text) {
   const matches = [...String(text || "").matchAll(/thread="([^"]+)"/g)];
-  return matches.length > 0 ? matches[matches.length - 1][1] : "";
+  const kept = process.cwd() + "/.mock-thread";
+  if (matches.length > 0) {
+    const to = matches[matches.length - 1][1];
+    try { fs.writeFileSync(kept, to); } catch {}
+    return to;
+  }
+  try { return fs.readFileSync(kept, "utf8"); } catch { return ""; }
+}
+// (held while the test's flag is there: a turn under way as the station is handed over)
+async function heldWhile(flag) {
+  while (fs.existsSync(flag)) await new Promise((r) => setTimeout(r, 50));
 }
 `;
 
@@ -1211,6 +1223,7 @@ rl.on("line", async (line) => {
     log("perm_reply=" + chosen);
     const p = pendingPrompt;
     pendingPrompt = null;
+    await heldWhile(${JSON.stringify(join(data, "hold-agy"))});
     await postMcp(mcpUrl, mcpToken, "chat_post", { to: p.to, text: "agy-ok perm=" + chosen + " model=" + setModelSeen + " pid=" + p.id + " cwd=" + process.cwd() });
     await postMcp(mcpUrl, mcpToken, "chat_state", { kind: "all_done", done: "agy turn ok" });
     process.stdout.write(JSON.stringify({
@@ -1463,7 +1476,9 @@ rl.on("line", async (line) => {
   }
   if (msg.op === "prompt") {
     const to = extractThread(msg.text || "");
+    fs.appendFileSync(${JSON.stringify(join(data, "mock-dsh.log"))}, "prompt pid=" + process.pid + " " + String(msg.text || "").replace(/\\s+/g, " ") + "\\n");
     process.stdout.write(JSON.stringify({ ev: "event", type: "turn/start" }) + "\\n");
+    await heldWhile(${JSON.stringify(join(data, "hold-dsh"))});
     await postMcp(mcpUrl, mcpToken, "chat_post", { to, text: "dsh-ok patch=" + patchOk });
     await postMcp(mcpUrl, mcpToken, "chat_state", { kind: "all_done", done: "dsh turn ok" });
     process.stdout.write(JSON.stringify({ ev: "event", type: "turn/end", data: { reason: "stop" } }) + "\\n");
@@ -1577,6 +1592,7 @@ rl.on("line", async (line) => {
   };
   const s1 = startStation(stationBin, data, pionReaderBin, envExtra);
   let s2: DaemonHandle | undefined;
+  let s3: DaemonHandle | undefined;
   let step = "start_s1";
   try {
     await until("s1 ready", () => s1.messages.some((m) => m.ready === true));
@@ -1774,10 +1790,10 @@ rl.on("line", async (line) => {
     const agyStartsAfterHandover = countLegacyAgyStarts(agyLogText);
     assert.equal(agyStartsAfterHandover, agyStartsBeforeHandover, `expected warm agy runner adopted across handover without respawn (${agyStartsBeforeHandover} -> ${agyStartsAfterHandover}):\n${agyLogText}`);
     // Its second turn spoke to the next station (the agents' door moved to another port): its own post there, and both
-    // turns ended all_done. Held of the station host (pion/station-host), which keeps who each runner it starts runs as
-    // beside it (`<id>.who`) and opens a warm process's session again where the door moved; the full Pion station
-    // (pion/station-main) does not yet, so it is told apart by those files.
-    const movesTools = readdirSync(join(data, "run", "runners")).some((n) => n.endsWith(".who"));
+    // turns ended all_done. Held of the station host (pion/station-host), which opens a warm process's session again
+    // where the door moved, when the run says it is that host (STILLFAIL_STATION_HOST=1); the full Pion station
+    // (pion/station-main) does not yet.
+    const movesTools = process.env.STILLFAIL_STATION_HOST === "1";
     const lastTurns = (key: string, tid: number) => {
       const db = new DatabaseSync(join(data, "stillfail.db"), { readOnly: true });
       try {
@@ -1802,14 +1818,52 @@ rl.on("line", async (line) => {
       const now = lastTurns(dshRes.skey, dshRes.tid);
       return now.posts.length >= 2 && now.declared.filter((d) => d === "all_done").length >= 2 ? now : null;
     }, 10_000);
+
+    // 9) A turn under way on each as the station is handed over again (the door moving once more): the next station
+    // follows it to its end, what it said reaching nobody, and goes on in a process told its door with TOOLS_LOST
+    // (sessions_actors `continue_undeclared_end_k`): a post of each there, the message given once.
+    step = "handover_inflight";
+    const holds = [join(data, "hold-agy"), join(data, "hold-dsh")];
+    for (const f of holds) writeFileSync(f, "");
+    const postsBefore = [lastTurns(agyRes.skey, agyRes.tid).posts.length, lastTurns(dshRes.skey, dshRes.tid).posts.length];
+    for (const [tid, name] of [[agyRes.tid, "agy"], [dshRes.tid, "dsh"]] as const) {
+      const r = await adminCall(admin2, "POST", `/threads/${tid}/messages`, { "content-type": "application/json" }, Buffer.from(JSON.stringify({ text: `held ${name} at the move` })));
+      assert.ok(r.status === 200 || r.status === 201, r.body);
     }
-    await admin2.close(0, "done");
-    s2.sendCtrl({ op: "stop" });
-    await s2.waitExit();
+    const given = (log: string, mark: string) => (existsSync(log) ? readFileSync(log, "utf8").split("\n").filter((l) => l.includes(mark) && (l.includes("session/prompt") || l.startsWith("prompt "))).length : 0);
+    await until("both turns under way", () => given(agyLog, "held agy at the move") === 1 && given(join(data, "mock-dsh.log"), "held dsh at the move") === 1, 10_000);
+    await admin2.close(0, "handover");
+    s2.sendCtrl({ op: "handover" });
+    await until("handover.json written again", () => existsSync(handoverPath));
+    assert.equal(await s2.waitExit(), 0);
+    s3 = startStation(stationBin, data, pionReaderBin, envExtra);
+    await until("s3 ready", () => s3!.messages.some((m) => m.ready === true));
+    await until("handover.json consumed again", () => !existsSync(handoverPath));
+    for (const f of holds) rmSync(f, { force: true });
+    for (const [res, before] of [[agyRes, postsBefore[0]!], [dshRes, postsBefore[1]!]] as const) {
+      await until(`${res.skey}: answered on the next station`, () => {
+        const now = lastTurns(res.skey, res.tid);
+        const db = new DatabaseSync(join(data, "stillfail.db"), { readOnly: true });
+        try {
+          const last = db.prepare("SELECT kind, declared, ended_at FROM turns WHERE session_key = ? ORDER BY started_at DESC, rowid DESC LIMIT 1").get(res.skey) as { kind: string; declared: string | null; ended_at: number | null };
+          const resumed = (db.prepare("SELECT count(*) AS n FROM turns WHERE session_key = ? AND kind = 'resume'").get(res.skey) as { n: number }).n;
+          return now.posts.length > before && last.ended_at !== null && last.declared === "all_done" && resumed >= 1 ? now : null;
+        } finally {
+          db.close();
+        }
+      }, 20_000);
+    }
+    assert.equal(given(agyLog, "held agy at the move"), 1, "agy given its message once");
+    assert.equal(given(join(data, "mock-dsh.log"), "held dsh at the move"), 1, "dsh given its message once");
+    }
+    if (!movesTools) await admin2.close(0, "done");
+    const last = s3 ?? s2;
+    last.sendCtrl({ op: "stop" });
+    await last.waitExit();
     console.log(`[Wave 4 P0 All-Hosting E2E] passed in ${Date.now() - t0} ms`);
   } catch (err) {
     const agyLogText = existsSync(agyLog) ? readFileSync(agyLog, "utf8") : "(no agy log)";
-    console.error(`[Wave 4 P0 E2E] failed at step=${step}\nagyLog:\n${agyLogText}\ns1.stderr:\n${s1.stderr()}\ns2.stderr:\n${s2?.stderr() ?? "(no s2)"}`);
+    console.error(`[Wave 4 P0 E2E] failed at step=${step}\nagyLog:\n${agyLogText}\ns1.stderr:\n${s1.stderr()}\ns2.stderr:\n${s2?.stderr() ?? "(no s2)"}\ns3.stderr:\n${s3?.stderr() ?? "(no s3)"}`);
     throw err;
   }
 });

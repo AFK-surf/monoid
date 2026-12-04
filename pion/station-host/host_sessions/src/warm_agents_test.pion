@@ -124,16 +124,18 @@ test "who a runner runs as is kept beside it as a digest and checked on any syst
   // (an agent no system shows: only the digest can say who it runs as)
   debug_assert(station_sys::write_file_mode(runners + "/" + id + ".json", "{\"runner\":4242,\"pid\":2147483646}".to_bytes(), 384, false), "runner file")
   let spec = station_drivers::DriverLaunchSpec::{ ..warm_spec(station_drivers::RuntimeKind::Dsh), env: [("DSH_HOME", "/h/a"), ("STILLFAIL_MCP_TOKEN", "t-1")] }
-  debug_assert(write_who(runners, id, 4242, spec).is_ok(), "kept")
-  debug_assert(runs_as(runners, id, spec), "the same")
+  debug_assert(write_who(runners, id, 4242, spec, "sig").is_ok(), "kept")
+  debug_assert(runs_as(runners, id, spec, "sig"), "the same")
+  // (its session's settings changed since, its model say: ended and started again, as a warm one here is, warm_signature)
+  debug_assert(!runs_as(runners, id, spec, "other"), "other settings")
   // (DeepSeek Harness told the station's tools at another port: not taken up, as hub.ts `toolsAt` ends it)
-  debug_assert(!runs_as(runners, id, station_drivers::DriverLaunchSpec::{ ..spec, env: [("DSH_HOME", "/h/a"), ("STILLFAIL_MCP_TOKEN", "t-1"), ("STILLFAIL_PEER_HTTP", "http://127.0.0.1:2/peer")] }), "its tools elsewhere")
-  debug_assert(!runs_as(runners, id, station_drivers::DriverLaunchSpec::{ ..spec, env: [("DSH_HOME", "/h/b"), ("STILLFAIL_MCP_TOKEN", "t-1")] }), "another account")
-  debug_assert(!runs_as(runners, id, station_drivers::DriverLaunchSpec::{ ..spec, cwd: "/elsewhere" }), "another directory")
+  debug_assert(!runs_as(runners, id, station_drivers::DriverLaunchSpec::{ ..spec, env: [("DSH_HOME", "/h/a"), ("STILLFAIL_MCP_TOKEN", "t-1"), ("STILLFAIL_PEER_HTTP", "http://127.0.0.1:2/peer")] }, "sig"), "its tools elsewhere")
+  debug_assert(!runs_as(runners, id, station_drivers::DriverLaunchSpec::{ ..spec, env: [("DSH_HOME", "/h/b"), ("STILLFAIL_MCP_TOKEN", "t-1")] }, "sig"), "another account")
+  debug_assert(!runs_as(runners, id, station_drivers::DriverLaunchSpec::{ ..spec, cwd: "/elsewhere" }, "sig"), "another directory")
   let who = match station_sys::read_file_strict(runners + "/" + id + ".who") { Ok(b) => b.to_string(); Err(_) => "" }
   debug_assert(!who.contains("/h/a") && !who.contains("t-1"), "no value kept: " + who)
-  debug_assert(write_who(runners, id, 4343, spec).is_ok(), "kept again")
-  debug_assert(!runs_as(runners, id, spec), "a digest of another runner is not this one's")
+  debug_assert(write_who(runners, id, 4343, spec, "sig").is_ok(), "kept again")
+  debug_assert(!runs_as(runners, id, spec, "sig"), "a digest of another runner is not this one's")
   forget_who(runners, id)
   debug_assert(station_sys::lstat_raw(runners + "/" + id + ".who").is_none(), "let go")
   let _ = (station_jobs::sys_fs().remove_dir_all)(runners)
@@ -154,4 +156,24 @@ test "what the system says of a process of this user's: its environment and its 
   let cwd = proc_said(me, 1).unwrap_or("")
   debug_assert(cwd.starts_with("/"), "a directory: " + cwd)
   debug_assert(proc_said(1 << 30, 0).is_none(), "none of a process not there")
+}
+
+test "a turn that ended with no state after its tools were lost goes on once with the TOOLS_LOST words, else is nudged" {
+  let n = Nudging::{ count: 0, answer: "", since: base_codec::json_null(), lost: true }
+  let (kind, words) = nudge_words(n)
+  debug_assert(kind == "resume" && words == station_drivers::TOOLS_LOST && n.count == 0 && !n.lost, "tools lost, once, not counted")
+  let (again, said) = nudge_words(n)
+  debug_assert(again == "nudge" && said == station_drivers::NUDGE && n.count == 1, "then nudged")
+}
+
+test "a session's warm process is kept for the settings it was started for" {
+  let row : Map[String, base_codec::Json] = Map::new()
+  for k in ["profile", "runtime", "model", "effort", "speed", "fast", "cwd", "token"] { row.set(k, base_codec::json_str(k)) }
+  let other : Map[String, base_codec::Json] = Map::new()
+  for k in row.keys() { other.set(k, row[k]) }
+  other.set("model", base_codec::json_str("deepseek-v4-pro"))
+  debug_assert(warm_signature(station_drivers::RuntimeKind::Dsh, row) != warm_signature(station_drivers::RuntimeKind::Dsh, other), "dsh: another model")
+  debug_assert(warm_signature(station_drivers::RuntimeKind::Claude, row) != warm_signature(station_drivers::RuntimeKind::Claude, other), "claude: another model")
+  // (Antigravity CLI's model is set in its running process)
+  debug_assert(warm_signature(station_drivers::RuntimeKind::Agy, row) == warm_signature(station_drivers::RuntimeKind::Agy, other), "agy: the same process")
 }

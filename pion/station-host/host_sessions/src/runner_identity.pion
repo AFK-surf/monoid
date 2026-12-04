@@ -31,9 +31,10 @@ fn identity_vars(kind : station_drivers::RuntimeKind) -> Array[String] {
   }
 }
 
-// The digest of who `spec`'s agent runs as.
-fn identity_digest(spec : station_drivers::DriverLaunchSpec) -> String {
+// The digest of who `spec`'s agent runs as, for what (`signature`: its session's settings, warm.pion `warm_signature`).
+fn identity_digest(spec : station_drivers::DriverLaunchSpec, signature : String) -> String {
   let said = StringBuilder::new()
+  said.write_string(signature + "\n")
   said.write_string(station_drivers::runtime_kind_to_str(spec.runtime) + "\n" + spec.cwd + "\n")
   for k in identity_vars(spec.runtime) { said.write_string(k + "=" + station_drivers::env_get(spec.env,k).unwrap_or("") + "\n") }
   crypto::sha256_hex(said.to_string().to_bytes())
@@ -41,8 +42,8 @@ fn identity_digest(spec : station_drivers::DriverLaunchSpec) -> String {
 
 // Who the agent of runner `id` (its runner process `runner`) runs as, kept beside it: whole or not at all, 0600, no link
 // followed.
-fn write_who(runners : String, id : String, runner : Int, spec : station_drivers::DriverLaunchSpec) -> Result[Unit,String] {
-  let doc = base_codec::json_obj([("runner",base_codec::json_int(runner)),("digest",base_codec::json_str(identity_digest(spec)))])
+fn write_who(runners : String, id : String, runner : Int, spec : station_drivers::DriverLaunchSpec, signature : String) -> Result[Unit,String] {
+  let doc = base_codec::json_obj([("runner",base_codec::json_int(runner)),("digest",base_codec::json_str(identity_digest(spec,signature)))])
   match station_sys::write_atomic_under_nofollow(runners,id + ".who",base_codec::json_stringify(doc).to_bytes(),384) {
     Ok(_) => Ok(())
     Err(rc) => Err("who runner " + id + " runs as not kept (" + rc.to_string() + ")")
@@ -79,13 +80,14 @@ fn env_value(env : Array[String], name : String) -> String {
 }
 
 // Whether the agent a runner left by the process before keeps runs as this session's would now: in its directory, on
-// the same account (its profile's home, its token or key, its endpoint), for the same session's tools. One that cannot
-// be told is not taken up.
-fn runs_as(runners : String, id : String, spec : station_drivers::DriverLaunchSpec) -> Bool {
+// the same account (its profile's home, its token or key, its endpoint), for the same session's tools, and (where this
+// host started it) on the settings it was started for, as a warm process here is kept only for them. One that cannot be
+// told is not taken up.
+fn runs_as(runners : String, id : String, spec : station_drivers::DriverLaunchSpec, signature : String) -> Bool {
   let runner = pid_of(json_under(runners,id + ".json"),"runner")
   if runner == 0 { return false }
   let who = json_under(runners,id + ".who")
-  if pid_of(who,"runner") == runner { return field(who,"digest") == identity_digest(spec) }
+  if pid_of(who,"runner") == runner { return field(who,"digest") == identity_digest(spec,signature) }
   let (pid, env) = match left_agent_env(runners,id) { Some(found) => found; None => return false }
   let cwd = match proc_said(pid,1) { Some(c) => c; None => return false }
   if cwd != spec.cwd && station_sys::realpath(spec.cwd) != Some(cwd) { return false }
