@@ -310,6 +310,8 @@ pub fn ClientCore::switch_account_db(
       Some(ev) => {
         ev.stop()
         ev.reset_state()
+        // (let go of for good: the map is cleared below)
+        ev.dispose()
       }
       None => ()
     }
@@ -391,6 +393,8 @@ pub fn ClientCore::switch_to_unauthenticated_db(self : ClientCore, new_mem_db : 
       Some(ev) => {
         ev.stop()
         ev.reset_state()
+        // (let go of for good: the map is cleared below)
+        ev.dispose()
       }
       None => ()
     }

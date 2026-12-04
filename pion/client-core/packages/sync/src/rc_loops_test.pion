@@ -5,6 +5,7 @@
 
 import "base_codec"
 import "effect"
+import "sql"
 import "store"
 
 fn rc_must(cond : Bool, msg : String) -> Unit {
@@ -359,4 +360,60 @@ test "rc loops: a station's events let go of for good drop every hook; a stop th
   core.rebind_default_station(ch_st("st3"), CH_WS)
   rc_must(before.on_lock_apply.is_none() && before.admitted_gate.is_none(), "the replaced one let go of")
   rc_must(core.events.on_lock_apply.is_some() && core.events.admitted_gate.is_some(), "the new one wired")
+}
+
+/// A station `id` attached to `core` and its events, as wired.
+fn rc_attached(core : ClientCore, id : String) -> StationEvents {
+  core.attach_station_transport(ch_st(id), AgStation::new().transport(), workspace=CH_WS)
+  match core.extra_events.get(ch_st(id)) {
+    Some(e) => {
+      rc_must(e.on_lock_apply.is_some() && e.admitted_gate.is_some(), "wired")
+      e
+    }
+    None => panic("attached")
+  }
+}
+
+fn rc_let_go(ev : StationEvents, what : String) -> Unit {
+  rc_must(ev.on_lock_apply.is_none() && ev.admitted_gate.is_none() && ev.account_epoch_getter.is_none(), what + ": every hook let go of")
+  rc_must(!(ev.job_shown)(ev.station, "j1"), what + ": nothing of the core asked")
+  (ev.on_missed)()
+  (ev.on_connected)()
+  rc_must(ev.closed_jobs.count(false) == 0, what + ": its own count, none of the core's")
+}
+
+/// An account's database whose `/v1/me` names it a member of `CH_WS`.
+fn rc_account_db(rt : effect::Runtime, name : String, sub : String) -> sql::Sql {
+  let sim = SimAccountDb::new(rt)
+  let db = match sql::Sql::open(sim.sh, name) {
+    sql::SqlResult::Ok(d) => d
+    sql::SqlResult::Err(_) => panic("open")
+  }
+  let me = "{\"user\":{\"sub\":\"" + sub + "\",\"email\":\"" + sub + "@example.com\"},\"workspaces\":[{\"id\":\"" + CH_WS + "\",\"name\":\"W\",\"role\":\"member\"}]}"
+  let _ = db.run(sql_account_doc_put(), params=[base_codec::json_str("me"), base_codec::json_str(me), base_codec::json_int64(1000L)])
+  db
+}
+
+test "rc loops: an account database mounted anew (switch_account_db) and a sign-out let go of every attached station's events" {
+  let rt = effect::Runtime::new()
+  let sim_db = SimAccountDb::new(rt)
+  let (core, _station) = jk_core(rt, sim_db, AgStation::new())
+  let before_switch = rc_attached(core, "st2")
+  match core.switch_account_db(rc_account_db(rt, "acct-rc-alice2", "u-alice"), "u-alice") {
+    Ok(_) => ()
+    Err(e) => panic("switch: " + e)
+  }
+  let _ = rt.run_ready()
+  rc_must(core.extra_events.get(ch_st("st2")).is_none(), "switched: none attached")
+  rc_let_go(before_switch, "switched")
+  let before_out = rc_attached(core, "st3")
+  let mem = SimAccountDb::new(rt)
+  let mem_db = match sql::Sql::open(mem.sh, ":memory:") {
+    sql::SqlResult::Ok(d) => d
+    sql::SqlResult::Err(_) => panic("open")
+  }
+  core.switch_to_unauthenticated_db(mem_db)
+  let _ = rt.run_ready()
+  rc_must(core.extra_events.get(ch_st("st3")).is_none(), "signed out: none attached")
+  rc_let_go(before_out, "signed out")
 }
