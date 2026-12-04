@@ -269,7 +269,8 @@ char *upkeep_command(const char *packed, int len, int argc, int cancel,
     if (!hreader || cancel_ev == WSA_INVALID_EVENT) {
         TerminateJobObject(job, 1);
         if (hreader) {
-            WaitForSingleObject(hreader, 5000);
+            (void)CancelSynchronousIo(hreader);
+            WaitForSingleObject(hreader, INFINITE);
             CloseHandle(hreader);
         }
         if (cancel_ev != WSA_INVALID_EVENT) WSACloseEvent(cancel_ev);
@@ -321,7 +322,8 @@ char *upkeep_command(const char *packed, int len, int argc, int cancel,
 
     if (aborted) {
         TerminateJobObject(job, 1);
-        WaitForSingleObject(hreader, 5000);
+        (void)CancelSynchronousIo(hreader);
+        WaitForSingleObject(hreader, INFINITE);
         WaitForSingleObject(pi.hProcess, 5000);
     } else if (!reader.err) {
         DWORD code = 1;

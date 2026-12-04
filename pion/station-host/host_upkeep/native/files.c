@@ -543,10 +543,11 @@ static int wf_rm_dir_rec(const char *dir_utf8, DWORD allowed_vol, int depth, int
             int rc = is_dir ? wf_remove_dir_force(wchild) : wf_delete_file_force(wchild);
             if (rc != 0) err = -1;
         } else if (is_dir) {
+            /* Hold directory open without FILE_SHARE_DELETE across recursion to block rename/junction swaps. */
             HANDLE hsub = CreateFileW(
                 wchild,
                 FILE_READ_ATTRIBUTES,
-                FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                FILE_SHARE_READ | FILE_SHARE_WRITE,
                 NULL,
                 OPEN_EXISTING,
                 FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT,
@@ -560,11 +561,12 @@ static int wf_rm_dir_rec(const char *dir_utf8, DWORD allowed_vol, int depth, int
                              (bhfi.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0 &&
                              !(wf_reparse_tag(hsub, &rtag) && wf_is_name_surrogate(rtag)) &&
                              bhfi.dwVolumeSerialNumber == allowed_vol;
-                CloseHandle(hsub);
                 if (!sub_ok) {
+                    CloseHandle(hsub);
                     err = -1;
                 } else {
                     int sub_rc = wf_rm_dir_rec(child, allowed_vol, depth + 1, wake_fd, deadline_ms);
+                    CloseHandle(hsub);
                     if (sub_rc == -2) {
                         free(wchild);
                         free(child);
@@ -610,10 +612,13 @@ int upkeep_rm_rf_one_fs_checked(const char *trusted_root, const char *path, int6
     root_copy[rlen] = '\0';
     wchar_t *wroot = wf_utf8_to_wide(root_copy);
     if (!wroot) { free(root_copy); return -1; }
+    /* Hold trusted_root and every intermediate directory open without FILE_SHARE_DELETE until deletion ends. */
+    HANDLE *held = NULL;
+    size_t nheld = 0, capheld = 0;
     HANDLE hroot = CreateFileW(
         wroot,
         FILE_READ_ATTRIBUTES,
-        FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+        FILE_SHARE_READ | FILE_SHARE_WRITE,
         NULL,
         OPEN_EXISTING,
         FILE_FLAG_BACKUP_SEMANTICS,
@@ -626,48 +631,58 @@ int upkeep_rm_rf_one_fs_checked(const char *trusted_root, const char *path, int6
     }
     BY_HANDLE_FILE_INFORMATION root_info;
     BOOL got_root = GetFileInformationByHandle(hroot, &root_info);
-    CloseHandle(hroot);
     if (!got_root || (root_info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) == 0) {
+        CloseHandle(hroot);
         free(root_copy);
         return -1;
     }
     DWORD allowed_vol = root_info.dwVolumeSerialNumber;
     if (require_dev >= 0 && (int64_t)allowed_vol != require_dev) {
+        CloseHandle(hroot);
         free(root_copy);
         errno = EXDEV;
         return -1;
     }
+    capheld = 16;
+    held = (HANDLE *)malloc(capheld * sizeof(HANDLE));
+    if (!held) {
+        CloseHandle(hroot);
+        free(root_copy);
+        return -1;
+    }
+    held[nheld++] = hroot;
 
-    /* Walk every intermediate segment with FILE_FLAG_OPEN_REPARSE_POINT + volume pin. */
+    /* Walk every intermediate segment with FILE_FLAG_OPEN_REPARSE_POINT + volume pin + no FILE_SHARE_DELETE. */
+    int rc = 0;
     char *cur = root_copy;
     size_t pos = rel_off;
     while (pos < plen) {
-        if (upkeep_cancelled_or_expired(wake_fd, deadline)) { free(cur); return -2; }
+        if (upkeep_cancelled_or_expired(wake_fd, deadline)) { rc = -2; goto cleanup_held; }
         size_t end = pos;
         while (end < plen && !wf_is_sep(path[end])) end++;
         size_t clen = end - pos;
         if (clen == 0 || (clen == 1 && path[pos] == '.') || (clen == 2 && path[pos] == '.' && path[pos + 1] == '.')) {
-            free(cur);
             errno = EINVAL;
-            return -1;
+            rc = -1;
+            goto cleanup_held;
         }
         char *comp = (char *)malloc(clen + 1);
-        if (!comp) { free(cur); return -1; }
+        if (!comp) { rc = -1; goto cleanup_held; }
         memcpy(comp, path + pos, clen);
         comp[clen] = '\0';
         char *next = wf_join_path(cur, comp);
         free(comp);
         free(cur);
-        if (!next) return -1;
         cur = next;
+        if (!cur) { rc = -1; goto cleanup_held; }
         int is_leaf = (end == plen);
         if (!is_leaf) {
             wchar_t *wcur = wf_utf8_to_wide(cur);
-            if (!wcur) { free(cur); return -1; }
+            if (!wcur) { rc = -1; goto cleanup_held; }
             HANDLE h = CreateFileW(
                 wcur,
                 FILE_READ_ATTRIBUTES,
-                FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                FILE_SHARE_READ | FILE_SHARE_WRITE,
                 NULL,
                 OPEN_EXISTING,
                 FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT,
@@ -675,8 +690,8 @@ int upkeep_rm_rf_one_fs_checked(const char *trusted_root, const char *path, int6
             DWORD cerr = h == INVALID_HANDLE_VALUE ? GetLastError() : 0;
             free(wcur);
             if (h == INVALID_HANDLE_VALUE) {
-                free(cur);
-                return wf_is_not_found(cerr) ? 0 : -1;
+                rc = wf_is_not_found(cerr) ? 0 : -1;
+                goto cleanup_held;
             }
             BY_HANDLE_FILE_INFORMATION cinfo;
             DWORD rtag = 0;
@@ -684,12 +699,20 @@ int upkeep_rm_rf_one_fs_checked(const char *trusted_root, const char *path, int6
                      (cinfo.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0 &&
                      !(wf_reparse_tag(h, &rtag) && wf_is_name_surrogate(rtag)) &&
                      cinfo.dwVolumeSerialNumber == allowed_vol;
-            CloseHandle(h);
             if (!ok) {
-                free(cur);
+                CloseHandle(h);
                 errno = EXDEV;
-                return -1;
+                rc = -1;
+                goto cleanup_held;
             }
+            if (nheld == capheld) {
+                size_t ncap = capheld * 2;
+                HANDLE *nh = (HANDLE *)realloc(held, ncap * sizeof(HANDLE));
+                if (!nh) { CloseHandle(h); rc = -1; goto cleanup_held; }
+                held = nh;
+                capheld = ncap;
+            }
+            held[nheld++] = h;
             pos = end + 1;
         } else {
             break;
@@ -697,11 +720,11 @@ int upkeep_rm_rf_one_fs_checked(const char *trusted_root, const char *path, int6
     }
 
     wchar_t *wleaf = wf_utf8_to_wide(cur);
-    if (!wleaf) { free(cur); return -1; }
+    if (!wleaf) { rc = -1; goto cleanup_held; }
     HANDLE hleaf = CreateFileW(
         wleaf,
         FILE_READ_ATTRIBUTES,
-        FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+        FILE_SHARE_READ | FILE_SHARE_WRITE,
         NULL,
         OPEN_EXISTING,
         FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT,
@@ -709,33 +732,41 @@ int upkeep_rm_rf_one_fs_checked(const char *trusted_root, const char *path, int6
     if (hleaf == INVALID_HANDLE_VALUE) {
         DWORD err = GetLastError();
         free(wleaf);
-        free(cur);
-        return wf_is_not_found(err) ? 0 : -1;
+        rc = wf_is_not_found(err) ? 0 : -1;
+        goto cleanup_held;
     }
     BY_HANDLE_FILE_INFORMATION linfo;
     DWORD rtag = 0;
     int got_leaf = GetFileInformationByHandle(hleaf, &linfo);
     int is_rp = got_leaf && wf_reparse_tag(hleaf, &rtag) && wf_is_name_surrogate(rtag);
-    CloseHandle(hleaf);
     if (!got_leaf) {
+        CloseHandle(hleaf);
         free(wleaf);
-        free(cur);
-        return -1;
+        rc = -1;
+        goto cleanup_held;
     }
     int is_dir = (linfo.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0;
-    int rc;
     if (is_rp) {
+        CloseHandle(hleaf);
         rc = is_dir ? wf_remove_dir_force(wleaf) : wf_delete_file_force(wleaf);
     } else if (!is_dir) {
+        CloseHandle(hleaf);
         rc = wf_delete_file_force(wleaf);
     } else if (linfo.dwVolumeSerialNumber != allowed_vol) {
+        CloseHandle(hleaf);
         errno = EXDEV;
         rc = -1;
     } else {
+        /* Keep hleaf open without FILE_SHARE_DELETE during recursion, then close and remove. */
         rc = wf_rm_dir_rec(cur, allowed_vol, 0, wake_fd, deadline);
+        CloseHandle(hleaf);
         if (rc == 0) rc = wf_remove_dir_force(wleaf);
     }
     free(wleaf);
+
+cleanup_held:
+    while (nheld > 0) CloseHandle(held[--nheld]);
+    free(held);
     free(cur);
     return rc;
 }

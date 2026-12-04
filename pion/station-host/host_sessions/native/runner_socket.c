@@ -181,7 +181,7 @@ static int win_pipe_write_all(HANDLE pipe, const char *buf, size_t len, DWORD ti
     return rc;
 }
 
-static int win_sock_send_all(SOCKET s, const char *buf, size_t len) {
+static int win_sock_send_all(SOCKET s, WSAEVENT sock_ev, const char *buf, size_t len) {
     size_t off = 0;
     while (off < len) {
         int chunk = (len - off > 65536U) ? 65536 : (int)(len - off);
@@ -190,12 +190,12 @@ static int win_sock_send_all(SOCKET s, const char *buf, size_t len) {
             int e = WSAGetLastError();
             if (e == WSAEINTR) continue;
             if (e == WSAEWOULDBLOCK) {
-                WSAPOLLFD pfd;
-                pfd.fd = s;
-                pfd.events = POLLWRNORM;
-                pfd.revents = 0;
-                int pr = WSAPoll(&pfd, 1, 2000);
-                if (pr <= 0 || (pfd.revents & (POLLERR | POLLHUP | POLLNVAL))) return -1;
+                DWORD wr = WaitForSingleObject(sock_ev, INFINITE);
+                if (wr != WAIT_OBJECT_0) return -1;
+                WSANETWORKEVENTS ne;
+                memset(&ne, 0, sizeof(ne));
+                if (WSAEnumNetworkEvents(s, sock_ev, &ne) != 0) return -1;
+                if ((ne.lNetworkEvents & FD_CLOSE) != 0) return -1;
                 continue;
             }
             return -1;
@@ -208,10 +208,10 @@ static int win_sock_send_all(SOCKET s, const char *buf, size_t len) {
 
 static DWORD WINAPI win_runner_pump_thread(LPVOID arg) {
     win_runner_conn_t *c = (win_runner_conn_t *)arg;
-    WSAEVENT close_ev = WSACreateEvent();
+    WSAEVENT sock_ev = WSACreateEvent();
     HANDLE read_ev = CreateEventW(NULL, TRUE, FALSE, NULL);
-    if (close_ev != WSA_INVALID_EVENT && read_ev != NULL) {
-        (void)WSAEventSelect(c->bridge_sock, close_ev, FD_CLOSE);
+    if (sock_ev != WSA_INVALID_EVENT && read_ev != NULL) {
+        (void)WSAEventSelect(c->bridge_sock, sock_ev, FD_WRITE | FD_CLOSE);
         char buf[16384];
         for (;;) {
             OVERLAPPED ov;
@@ -223,26 +223,43 @@ static DWORD WINAPI win_runner_pump_thread(LPVOID arg) {
             if (!ok) {
                 DWORD err = GetLastError();
                 if (err == ERROR_IO_PENDING) {
-                    HANDLE waits[2] = { read_ev, close_ev };
-                    DWORD wr = WaitForMultipleObjects(2, waits, FALSE, INFINITE);
-                    if (wr == WAIT_OBJECT_0) {
-                        if (!GetOverlappedResult(c->pipe, &ov, &got, FALSE)) break;
-                    } else {
-                        CancelIoEx(c->pipe, &ov);
-                        (void)GetOverlappedResult(c->pipe, &ov, &got, TRUE);
-                        break;
+                    int closed = 0;
+                    for (;;) {
+                        HANDLE waits[2] = { read_ev, sock_ev };
+                        DWORD wr = WaitForMultipleObjects(2, waits, FALSE, INFINITE);
+                        if (wr == WAIT_OBJECT_0) {
+                            if (!GetOverlappedResult(c->pipe, &ov, &got, FALSE)) closed = 1;
+                            break;
+                        } else if (wr == WAIT_OBJECT_0 + 1) {
+                            WSANETWORKEVENTS ne;
+                            memset(&ne, 0, sizeof(ne));
+                            if (WSAEnumNetworkEvents(c->bridge_sock, sock_ev, &ne) != 0 ||
+                                (ne.lNetworkEvents & FD_CLOSE) != 0) {
+                                CancelIoEx(c->pipe, &ov);
+                                (void)GetOverlappedResult(c->pipe, &ov, &got, TRUE);
+                                closed = 1;
+                                break;
+                            }
+                            /* Spurious FD_WRITE while waiting for pipe input; keep waiting. */
+                        } else {
+                            CancelIoEx(c->pipe, &ov);
+                            (void)GetOverlappedResult(c->pipe, &ov, &got, TRUE);
+                            closed = 1;
+                            break;
+                        }
                     }
+                    if (closed) break;
                 } else {
                     break;
                 }
             }
             if (got == 0) break;
-            if (win_sock_send_all(c->bridge_sock, buf, (size_t)got) < 0) break;
+            if (win_sock_send_all(c->bridge_sock, sock_ev, buf, (size_t)got) < 0) break;
         }
     }
     win_runner_unlink(c);
     CancelIoEx(c->pipe, NULL);
-    if (close_ev != WSA_INVALID_EVENT) WSACloseEvent(close_ev);
+    if (sock_ev != WSA_INVALID_EVENT) WSACloseEvent(sock_ev);
     if (read_ev != NULL) CloseHandle(read_ev);
     closesocket(c->bridge_sock);
     win_runner_release(c);
