@@ -144,13 +144,14 @@ print(next(p["dir"] for p in json.load(sys.stdin)["packages"] if p["name"] == "h
     write_shell_stub "$OUT_DIR/sf_shell_stub.c"
     "$CC" -O0 -c "$OUT_DIR/sf_shell_stub.c" -o "$OUT_DIR/sf_shell_stub.obj"
     WV2_LIB="$(ls "$HOST_DIR"/native/webview2/*/build/native/$WIN_ARCH/WebView2LoaderStatic.lib | head -n 1)"
-    # `main` comes from the archive; lld-link pulls the rest by reference and fails on any unresolved symbol.
+    # `main` comes from the archive; lld-link pulls the rest by reference and fails on any unresolved symbol. (Never
+    # run, so no identical-code folding: /OPT:NOICF spares lld-link that pass over the whole program.)
     "$CXX" -fuse-ld=lld -o "$OUT_DIR/stillfail.exe" \
       "$OUT_DIR/pion_rt.obj" "$OUT_DIR/sf_shell_stub.obj" "$LIB" "$WV2_LIB" \
       -ld3d11 -ldxgi -ld3dcompiler -ldwrite -ld2d1 -lwindowscodecs -lole32 -loleaut32 -luser32 -lgdi32 \
       -lshell32 -ldwmapi -lshlwapi -lws2_32 -lwinhttp -lbcrypt -lwebauthn -luiautomationcore -lmfplat \
       -lmfreadwrite -lmfuuid -lxinput -lkernel32 -ladvapi32 -luserenv -lntdll -ltaskschd -lruntimeobject -lcrypt32 \
-      -Wl,/STACK:16777216
+      -Wl,/STACK:16777216 -Wl,/OPT:NOICF
     # (the program is the machine's asked for: an x64 object or library linked in would have failed above)
     llvm-readobj --file-headers "$OUT_DIR/stillfail.exe" | tr -d '\r' | grep -E '^ *Machine: ' | tee "$OUT_DIR/machine.txt"
     grep -qi "IMAGE_FILE_MACHINE_$(echo "$WIN_ARCH" | sed 's/x64/AMD64/' | tr a-z A-Z)" "$OUT_DIR/machine.txt" ||
