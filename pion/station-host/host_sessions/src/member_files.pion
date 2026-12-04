@@ -8,10 +8,11 @@ import "sql_db"
 import "station_sys"
 
 // Member door session attachment reads (`GET /sessions/:key/files` and `GET /sessions/:key/parts`,
-// 1:1 with station/src/api/routes/sessions.ts:34-196) and member upload staging (`POST /uploads?name=`).
+// 1:1 with station/src/api/routes/sessions.ts:34-196) and member upload staging (`POST /uploads?name=`,
+// `POST /uploads/parts?id=&name=&size=&offset=(&sha256=)`).
 // Hot disk I/O runs on `WaitPool` threads via FD-anchored `O_NOFOLLOW` + `fstat` (`file_open_ro_under_nofollow`),
-// and archived workspace fallback reads `<room>/workspace.tar.zst` asynchronously under `<room>/archive.lock`
-// via `owner.tar_waiters`, never blocking the sessions actor loop.
+// and archived workspace fallback extracts `<room>/workspace.tar.zst` asynchronously under `<room>/archive.lock`
+// via `owner.tar_waiters` and offloads reading/unlinking/unlocking to `WaitPool`, never blocking the sessions actor.
 
 let SESSION_FILE_MAX_PART : Int64 = 8388608L
 let SESSION_FILE_CACHE_CONTROL : String = "private, max-age=3600"
@@ -28,9 +29,26 @@ struct MemberSessionFile {
   ask : host_mesh::MemberAsk
 }
 
+struct MemberArchiveRead {
+  room : String
+  out_name : String
+  out_path : String
+  base : String
+  kind : SessionFileKind
+  lock_h : station_sys::FlockHandle
+  ask : host_mesh::MemberAsk
+}
+
 struct MemberUpload {
   data : String
   name : String
+  ask : host_mesh::MemberAsk
+}
+
+struct MemberUploadPart {
+  data : String
+  book : UploadPartsBook
+  q : UploadPartAsk
   ask : host_mesh::MemberAsk
 }
 
@@ -65,18 +83,6 @@ fn session_file_mime(name : String) -> String {
     "zip" => "application/zip"
     _ => "application/octet-stream"
   }
-}
-
-fn parse_query_params(query : String) -> Map[String, String] {
-  let params : Map[String, String] = Map::new()
-  for kv in query.split("&") {
-    if kv == "" { continue }
-    let eq = kv.index_of("=")
-    let (k, v) = if eq >= 0 { (kv.slice(0, eq), kv.slice(eq + 1, kv.length())) } else { (kv, "") }
-    let dk = http_decode(k)
-    if !params.contains(dk) { params.set(dk, http_decode(v)) }
-  }
-  params
 }
 
 // Strict non-negative safe integer (`/^[0-9]+$/`, <= JS MAX_SAFE_INTEGER).
@@ -211,6 +217,13 @@ fn MemberSessionFile::run(self : MemberSessionFile) -> Unit {
   self.ask.answer_headers(status, hdrs, body)
 }
 
+fn MemberArchiveRead::run(self : MemberArchiveRead) -> Unit {
+  let (status, hdrs, body) = read_session_upload_disk(self.room, self.out_name, self.base, self.kind)
+  let _ = station_sys::unlink(self.out_path)
+  let _ = self.lock_h.unlock()
+  self.ask.answer_headers(status, hdrs, body)
+}
+
 fn MemberUpload::run(self : MemberUpload) -> Unit {
   let r = save_upload(self.data, self.name, self.ask.body, host_shim::wall_ms())
   if r.status == 200 {
@@ -221,16 +234,19 @@ fn MemberUpload::run(self : MemberUpload) -> Unit {
   }
 }
 
-fn answer_member_file_result(
-  ask : host_mesh::MemberAsk,
-  res : (Int, Array[(String, String)], String),
-) -> Unit {
-  let (status, hdrs, body) = res
-  ask.answer_headers(status, hdrs, body)
+fn MemberUploadPart::run(self : MemberUploadPart) -> Unit {
+  let r = self.book.save_part(self.data, self.q, self.ask.body, host_shim::wall_ms())
+  if r.status == 200 {
+    self.ask.answer(200, "application/json", r.body)
+  } else {
+    let err_json = base_codec::json_stringify(base_codec::json_obj([("error", base_codec::json_str(r.body))]))
+    self.ask.answer(r.status, "application/json", err_json)
+  }
 }
 
 fn start_member_tar_file_with_lock(
   owner : TurnOwner,
+  pool : WaitPool,
   lock_h : station_sys::FlockHandle,
   room : String,
   base : String,
@@ -262,22 +278,36 @@ fn start_member_tar_file_with_lock(
     on_shell_done: fn(d : host_shim::ShellDone, reply_opt : Option[(Result[String, String]) -> Unit]) -> Unit {
       match reply_opt {
         Some(_) => {
-          let ans = if d.error != "" {
-            (500, [("content-type", "application/json")], base_codec::json_stringify(base_codec::json_obj([("error", base_codec::json_str(d.error))])))
-          } else {
-            let found = match base_codec::json_parse(d.json) {
-              Ok(j) => match base_codec::json_get(j, "found") { Some(Bool(true)) => true; _ => false }
-              Err(_) => false
-            }
-            if !found {
-              (404, [("content-type", "application/json")], "{\"error\":\"station.files.notFound\"}")
-            } else {
-              read_session_upload_disk(room, out_name, base, kind)
-            }
+          if d.error != "" {
+            let _ = station_sys::unlink(out_path)
+            let _ = lock_h.unlock()
+            ask.answer(500, "application/json", base_codec::json_stringify(base_codec::json_obj([("error", base_codec::json_str(d.error))])))
+            return
           }
-          let _ = station_sys::unlink(out_path)
-          let _ = lock_h.unlock()
-          answer_member_file_result(ask, ans)
+          let found = match base_codec::json_parse(d.json) {
+            Ok(j) => match base_codec::json_get(j, "found") { Some(Bool(true)) => true; _ => false }
+            Err(_) => false
+          }
+          if !found {
+            let _ = station_sys::unlink(out_path)
+            let _ = lock_h.unlock()
+            ask.answer(404, "application/json", "{\"error\":\"station.files.notFound\"}")
+            return
+          }
+          let job = ArchiveReadAsked(MemberArchiveRead::{
+            room: room,
+            out_name: out_name,
+            out_path: out_path,
+            base: base,
+            kind: kind,
+            lock_h: lock_h,
+            ask: ask,
+          })
+          if !pool.submit(job) {
+            let _ = station_sys::unlink(out_path)
+            let _ = lock_h.unlock()
+            ask.answer(503, "application/json", "{\"error\":\"the station is busy; try again shortly\"}")
+          }
         }
         None => {
           let _ = station_sys::unlink(out_path)
@@ -298,6 +328,7 @@ fn read_member_archived_file_async(
   w : World,
   s : Scope,
   owner : TurnOwner,
+  pool : WaitPool,
   room : String,
   base : String,
   kind : SessionFileKind,
@@ -305,7 +336,7 @@ fn read_member_archived_file_async(
 ) -> Unit {
   let lock_path = room + "/archive.lock"
   match station_sys::flock_try_nofollow(lock_path, true) {
-    Acquired(fh) => { start_member_tar_file_with_lock(owner, fh, room, base, kind, ask); return }
+    Acquired(fh) => { start_member_tar_file_with_lock(owner, pool, fh, room, base, kind, ask); return }
     Error | Missing => { ask.answer(500, "application/json", "{\"error\":\"failed to lock archive\"}"); return }
     Busy => ()
   }
@@ -313,7 +344,7 @@ fn read_member_archived_file_async(
   owner.next_tar_id = req_id + 1L
   owner.tar_lock_waiters.set(req_id, fn(res : Result[station_sys::FlockHandle, String]) -> Unit {
     match res {
-      Ok(fh) => start_member_tar_file_with_lock(owner, fh, room, base, kind, ask)
+      Ok(fh) => start_member_tar_file_with_lock(owner, pool, fh, room, base, kind, ask)
       Err(e) => ask.answer(503, "application/json", base_codec::json_stringify(base_codec::json_obj([("error", base_codec::json_str(e))])))
     }
   })
@@ -342,8 +373,9 @@ fn read_member_archived_file_async(
   })
 }
 
-// Dispatches `POST /uploads`, `GET /sessions/:key/files`, and `GET /sessions/:key/parts` on the member door.
-// Returns `None` if `path`/`method` does not match; `Some(Some(r))` for immediate replies; `Some(None)` when offloaded.
+// Dispatches `POST /uploads`, `POST /uploads/parts`, `GET /sessions/:key/files`, and `GET /sessions/:key/parts`
+// on the member door. Returns `None` if `path`/`method` does not match; `Some(Some(r))` for immediate replies;
+// `Some(None)` when offloaded.
 fn session_files_route(
   w : World,
   s : Scope,
@@ -355,9 +387,21 @@ fn session_files_route(
   query : String,
 ) -> Option[Option[host_http::Reply]] {
   if ask.method == "POST" && path == "/uploads" {
-    let params = parse_query_params(query)
+    let params = http::query_params(query)
     let name = params.get("name").unwrap_or("file")
     let job = UploadAsked(MemberUpload::{ data: owner.data, name: name, ask: ask })
+    return Some(if pool.submit(job) { None } else { Some(said(503, "the station is busy; try again shortly")) })
+  }
+  if ask.method == "POST" && path == "/uploads/parts" {
+    let params = http::query_params(query)
+    let q = UploadPartAsk::{
+      id: params.get("id").unwrap_or(""),
+      name: params.get("name").unwrap_or("file"),
+      size: match params.get("size") { Some(v) => parse_strict_nonneg_i64(v).unwrap_or(-1L); None => -1L },
+      offset: match params.get("offset") { Some(v) => parse_strict_nonneg_i64(v).unwrap_or(-1L); None => -1L },
+      sha256: params.get("sha256"),
+    }
+    let job = UploadPartAsked(MemberUploadPart::{ data: owner.data, book: pool.upload_parts, q: q, ask: ask })
     return Some(if pool.submit(job) { None } else { Some(said(503, "the station is busy; try again shortly")) })
   }
   if ask.method != "GET" { return None }
@@ -365,7 +409,7 @@ fn session_files_route(
   if parts.length() != 4 || parts[1] != "sessions" || parts[2] == "" { return None }
   let action = parts[3]
   if action != "files" && action != "parts" { return None }
-  let params = parse_query_params(query)
+  let params = http::query_params(query)
   let kind = if action == "parts" {
     match parse_parts_range(params) {
       Some((offset, length)) => SessionFileKind::Part(offset, length, params.get("thumb") == Some("2"))
@@ -399,7 +443,7 @@ fn session_files_route(
   // Archived workspace fallback: verified `<data>/sessions/<connect>/<session>/workspace` with `<room>/workspace.tar.zst`.
   match comma_session_room_of(owner.data, workspace) {
     Some(room) if station_sys::stat_raw(room + "/workspace.tar.zst").is_some() => {
-      read_member_archived_file_async(w, s, owner, room, base, kind, ask)
+      read_member_archived_file_async(w, s, owner, pool, room, base, kind, ask)
       Some(None)
     }
     _ => Some(Some(said(404, "station.files.notFound")))

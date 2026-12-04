@@ -110,7 +110,9 @@ enum Job {
   RigAsked(MemberRig)
   DriveAsked(MemberDrive)
   SessionFileAsked(MemberSessionFile)
+  ArchiveReadAsked(MemberArchiveRead)
   UploadAsked(MemberUpload)
+  UploadPartAsked(MemberUploadPart)
   SlackPress(SlackPressJob)
   Profile(ProfileJob)
 }
@@ -243,10 +245,11 @@ struct WaitPool {
   held : AtomicInt
   threads : Int
   most : Int
+  upload_parts : UploadPartsBook
 }
 
 // `threads` taking at most `most` calls at once (those past `threads` wait for one of them).
-fn WaitPool::new(threads : Int, most : Int) -> WaitPool { WaitPool::{queue:Channel::new(most),held:AtomicInt::new(0),threads:threads,most:most} }
+fn WaitPool::new(threads : Int, most : Int) -> WaitPool { WaitPool::{queue:Channel::new(most),held:AtomicInt::new(0),threads:threads,most:most,upload_parts:UploadPartsBook::new()} }
 
 fn WaitPool::start(self : WaitPool, w : World, s : Scope, grants : Option[VaultRuns], devices : Option[host_devices::DevicesService] = None) -> Unit {
   for _ in 0..<self.threads {
@@ -275,7 +278,9 @@ fn WaitPool::start(self : WaitPool, w : World, s : Scope, grants : Option[VaultR
           Some(RigAsked(job)) => job.run(dev_worker)
           Some(DriveAsked(job)) => job.run(w)
           Some(SessionFileAsked(job)) => job.run()
+          Some(ArchiveReadAsked(job)) => job.run()
           Some(UploadAsked(job)) => job.run()
+          Some(UploadPartAsked(job)) => job.run()
           Some(SlackPress(job)) => job.run(w)
           Some(Profile(job)) => job.run(w)
         }

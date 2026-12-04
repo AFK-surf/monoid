@@ -28,7 +28,12 @@ home member who may write, roots pinned through host_upkeep's `update_config`, a
 /overview`'s drive `GET /drive`'s (host_connects `drive_view.pion`); a zip is made apart in the temporary files and read
 from its own `root`; a file or folder sent in a chat (`POST /drive/stage`) waits where uploads wait, named and placed
 by host_sessions `upload_place` as an upload is, so a message takes it as it takes one; `transfers: false` until copies between stations are made here; no `/drive/watch` over the door
-(`watch: false`), the app reading a folder as it shows it.
+(`watch: false`), the app reading a folder as it shows it. Session attachment reads (`GET /sessions/:key/files`,
+`GET /sessions/:key/parts` with `stillfail-total` and archived `workspace.tar.zst` fallback) and staged uploads
+(`POST /uploads`, `POST /uploads/parts` with per-`id` serialization, `O_NOFOLLOW` `.part-<id>` assembly, overlap
+idempotency, and optional `sha256` dedup) run on `host_sessions`' `WaitPool` (`member_files.pion`, `uploads.pion`),
+while `host_mesh/src/member.pion` drains and discards trailing inbound bytes on early 413/floor rejections so
+sequential senders never block on QUIC receive flow control.
 Full-duplex member streams (`head.terminal`, `head.adb`) are classified on the first head line
 and dispatched via `DuplexQueue[MemberDuplexOpen]`; Phone `op: "share"` hands private `AF_UNIX` `socketpair(2)`
 endpoints directly from the authorized `host_devices` actor to reverse QUIC bi-streams (`ReverseBiOpener::open` on

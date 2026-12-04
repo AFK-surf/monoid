@@ -9,7 +9,7 @@ import { test } from "node:test";
 import { basename, dirname, join } from "node:path";
 import { mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { execFileSync } from "node:child_process";
-import { randomBytes } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
 import { loadAddon } from "../../../../station/src/mesh/endpoint.ts";
 import { adminRaw, makeGrantKeysAndSigner, openAdminConn } from "./member-door.ts";
@@ -19,7 +19,7 @@ setupRetireHarness();
 
 const json = (b: Buffer) => JSON.parse(b.toString("utf8"));
 
-test("members' drive over the member door: upload, list, read whole with its headers; read-only and other workspaces refused", { skip, timeout: 45000 }, async () => {
+test("members' drive over the member door: upload, list, read whole with its headers; read-only and other workspaces refused", { skip, timeout: 60000 }, async () => {
   const { grantKeys, signMemberJwt } = makeGrantKeysAndSigner();
   const [homeRoot, joinedRoot, joinedNew] = [fresh("home-root"), fresh("joined-root"), fresh("joined-new")];
   const a = stationDir({
@@ -290,6 +290,69 @@ test("members' drive over the member door: upload, list, read whole with its hea
     assert.equal(archPart.status, 200, archPart.body.toString());
     assert.equal(archPart.headers["stillfail-total"], String(archContent.length));
     assert.deepEqual(archPart.body, Buffer.from("payload"));
+
+    // Segmented upload (`POST /uploads/parts`): read-only member gets 403; traversal id (URL-encoded `../`) gets 400.
+    const roPart = await adminRaw(looker.conn, "POST", "/uploads/parts" + q({ id: "ro_upload_parts_1", name: "no.bin", size: "4", offset: "0" }), { "content-type": "application/octet-stream" }, Buffer.from("nope"));
+    assert.equal(roPart.status, 403, roPart.body.toString());
+    const badPartId = await adminRaw(home.conn, "POST", "/uploads/parts?id=%2e%2e%2fescape_01&name=x.bin&size=4&offset=0", { "content-type": "application/octet-stream" }, Buffer.from("nope"));
+    assert.equal(badPartId.status, 400, badPartId.body.toString());
+
+    // 20 MiB random binary (> 16 MiB MEMBER_BODY) uploaded in 3 parts + 1 duplicate retry, attached to chat,
+    // and read back on the second read-only device via GET /sessions/:key/parts with byte-for-byte SHA-256 match.
+    const partSize = 8 * 1024 * 1024;
+    const big20 = randomBytes(20 * 1024 * 1024);
+    const big20Sha = createHash("sha256").update(big20).digest("hex");
+    const upId = "e2e_parts_20mib_01";
+    const u1 = await adminRaw(home.conn, "POST", "/uploads/parts" + q({ id: upId, name: "large-20m.bin", size: String(big20.length), offset: "0" }), { "content-type": "application/octet-stream" }, big20.subarray(0, partSize));
+    assert.equal(u1.status, 200, u1.body.toString());
+    assert.equal(json(u1.body).have, partSize);
+    assert.equal(json(u1.body).file, undefined);
+    const u2 = await adminRaw(home.conn, "POST", "/uploads/parts" + q({ id: upId, name: "large-20m.bin", size: String(big20.length), offset: String(partSize) }), { "content-type": "application/octet-stream" }, big20.subarray(partSize, partSize * 2));
+    assert.equal(u2.status, 200, u2.body.toString());
+    assert.equal(json(u2.body).have, partSize * 2);
+    // Duplicate retry of part 2 is strictly idempotent.
+    const u2Dup = await adminRaw(home.conn, "POST", "/uploads/parts" + q({ id: upId, name: "large-20m.bin", size: String(big20.length), offset: String(partSize) }), { "content-type": "application/octet-stream" }, big20.subarray(partSize, partSize * 2));
+    assert.equal(u2Dup.status, 200, u2Dup.body.toString());
+    assert.equal(json(u2Dup.body).have, partSize * 2);
+    const u3 = await adminRaw(home.conn, "POST", "/uploads/parts" + q({ id: upId, name: "large-20m.bin", size: String(big20.length), offset: String(partSize * 2) }), { "content-type": "application/octet-stream" }, big20.subarray(partSize * 2));
+    assert.equal(u3.status, 200, u3.body.toString());
+    const u3j = json(u3.body);
+    assert.equal(u3j.have, big20.length);
+    assert.equal(u3j.file.name, "large-20m.bin");
+    assert.equal(u3j.file.size, big20.length);
+
+    const sentBig = await adminRaw(home.conn, "POST", `/threads/${thread}/messages`, { "content-type": "application/json" }, Buffer.from(JSON.stringify({ text: "big-20m", attachments: [u3j.file] })));
+    assert.equal(sentBig.status, 200, sentBig.body.toString());
+    let bigBase = "";
+    const db2 = new DatabaseSync(join(a.data, "stillfail.db"), { readOnly: true, timeout: 5000 });
+    try {
+      const att = JSON.parse((db2.prepare("SELECT attachments FROM entries WHERE thread=? AND text='big-20m'").get(thread) as any).attachments);
+      bigBase = basename(att[0].path);
+    } finally {
+      db2.close();
+    }
+    const dlChunks: Buffer[] = [];
+    for (let off = 0; off < big20.length; off += partSize) {
+      const r = await adminRaw(looker.conn, "GET", `/sessions/${encKey}/parts` + q({ name: bigBase, offset: String(off), length: String(partSize) }));
+      assert.equal(r.status, 200, `part at ${off}: ${r.body.toString().slice(0, 200)}`);
+      assert.equal(r.headers["stillfail-total"], String(big20.length));
+      dlChunks.push(r.body);
+    }
+    const reassembled = Buffer.concat(dlChunks);
+    assert.equal(reassembled.length, big20.length);
+    assert.equal(createHash("sha256").update(reassembled).digest("hex"), big20Sha, "20 MiB round-trip SHA-256 must match byte-for-byte");
+
+    // 30 MiB whole POST /uploads (> 16 MiB MEMBER_BODY) must return 413 cleanly in < 5s (never hang 240s),
+    // and the same connection must stay healthy for subsequent 200 requests.
+    const tooBig30 = Buffer.alloc(30 * 1024 * 1024, 0x5a);
+    const t413 = Date.now();
+    const res413 = await adminRaw(home.conn, "POST", "/uploads" + q({ name: "too-big-30m.bin" }), { "content-type": "application/octet-stream" }, tooBig30);
+    const elapsed413 = Date.now() - t413;
+    assert.equal(res413.status, 413, `expected 413, got ${res413.status}: ${res413.body.toString().slice(0, 200)}`);
+    assert.ok(elapsed413 < 5000, `30 MiB 413 took ${elapsed413}ms (must be < 5000ms)`);
+    assert.equal(typeof json(res413.body).error, "string");
+    const after413 = await adminRaw(home.conn, "GET", "/overview");
+    assert.equal(after413.status, 200, `same conn after 413 failed: ${after413.status}`);
 
     // Its transfers are its own: none yet.
     assert.deepEqual(json((await adminRaw(joined.conn, "GET", "/drive/transfers")).body), { transfers: [] });

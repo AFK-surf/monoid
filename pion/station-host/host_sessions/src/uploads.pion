@@ -1,16 +1,25 @@
 import "base_codec"
+import "crypto"
 import "host_http"
 import "js_json"
 import "sql_db"
 import "station_jobs"
 import "station_sys"
 
-// Files a person sends in a chat (station/src/api/routes/hub.ts `POST /uploads`, `attachments`): each waits in the
-// station's uploads, in no chat, until a message names it; that message moves it into the uploads of its chat's first
-// session, where the agents read it, and keeps it in the message's attachments.
+// Files a person sends in a chat (station/src/api/routes/hub.ts `POST /uploads`, `POST /uploads/parts`, `attachments`):
+// each waits in the station's uploads, in no chat, until a message names it; that message moves it into the uploads of
+// its chat's first session, where the agents read it, and keeps it in the message's attachments.
 
 // The most one upload takes (hub.ts MAX_UPLOAD).
 let MAX_UPLOAD : Int = 52428800
+// An upload in parts (POST /uploads/parts): the most the whole file takes, and one part (hub.ts MAX_PARTS_UPLOAD, MAX_PART).
+let MAX_PARTS_UPLOAD : Int64 = 1073741824L
+let MAX_PART : Int64 = 16777216L
+// Room left on the disk after an upload in parts (hub.ts DISK_SPARE).
+let DISK_SPARE : Int64 = 1073741824L
+// How long a completed part upload's answer is remembered by id (hub.ts ASSEMBLED_KEEP_MS).
+let ASSEMBLED_KEEP_MS : Int64 = 3600000L
+let CONTENTS_KEEP : Int = 1000
 // A file waits this long for a message to take it, then goes (hub.ts STAGED_FOR_MS); the name of an upload still
 // coming in parts (hub.ts PART_PREFIX), never a file a message sends.
 let STAGED_FOR_MS : Int64 = 86400000L
@@ -86,6 +95,307 @@ fn save_upload(data : String, name : String, body : String, now : Int64) -> host
   let (shown, path) = match upload_place(data, name, now) { Ok(p) => p; Err(e) => return reply(if e.starts_with("an upload") { 409 } else { 500 }, e) }
   if !station_sys::write_file_atomic(path, bytes, mode=420) { return reply(500, "cannot keep the upload") }
   reply(200, base_codec::json_stringify(base_codec::json_obj([("name",base_codec::json_str(shown)),("path",base_codec::json_str(path)),("size",base_codec::json_int(bytes.length()))])))
+}
+
+struct UploadPartAsk {
+  id : String
+  name : String
+  size : Int64
+  offset : Int64
+  sha256 : Option[String]
+}
+
+struct AssembledUpload {
+  at : Int64
+  name : String
+  path : String
+  size : Int64
+}
+
+struct KnownUpload {
+  path : String
+  size : Int64
+  mtime_ms : Int64
+}
+
+struct UploadIdSlot {
+  mu : Mutex[Unit]
+  refs : Int
+}
+
+struct UploadPartsBook {
+  locks : Mutex[Map[String, UploadIdSlot]]
+  assembled : Mutex[Map[String, AssembledUpload]]
+  contents : Mutex[Map[String, KnownUpload]]
+}
+
+fn UploadPartsBook::new() -> UploadPartsBook {
+  UploadPartsBook::{
+    locks: Mutex::new(Map::new()),
+    assembled: Mutex::new(Map::new()),
+    contents: Mutex::new(Map::new()),
+  }
+}
+
+fn valid_upload_id(id : String) -> Bool {
+  let n = id.length()
+  if n < 8 || n > 64 { return false }
+  for i in 0..<n {
+    let c = id.code_unit_at(i)
+    let ok = (c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c == 45 || c == 95
+    if !ok { return false }
+  }
+  true
+}
+
+fn valid_sha256_hex(s : String) -> Bool {
+  if s.length() != 64 { return false }
+  for i in 0..<64 {
+    let c = s.code_unit_at(i)
+    if !((c >= 48 && c <= 57) || (c >= 97 && c <= 102)) { return false }
+  }
+  true
+}
+
+fn bytes_tail(b : Bytes, start : Int) -> Bytes {
+  if start <= 0 { return b }
+  if start >= b.length() { return Bytes::new(0) }
+  let n = b.length() - start
+  let out = Bytes::new(n)
+  for i in 0..<n { out[i] = b[start + i] }
+  out
+}
+
+fn upload_disk_free(path : String) -> Option[Int64] {
+  let raw = match station_sys::disk_of_json(path) { Some(t) => t; None => return None }
+  let j = match base_codec::json_parse(raw) { Ok(v) => v; Err(_) => return None }
+  match base_codec::json_get(j, "free") {
+    Some(Num(n, _)) => {
+      if n != n || n < 0.0 { return None }
+      if n >= 9223372036854775000.0 { Some(9223372036854775807L) } else { Some(n.to_int64()) }
+    }
+    _ => None
+  }
+}
+
+fn basename_of(path : String) -> String {
+  let mut cut = path.length() - 1
+  while cut >= 0 && path.code_unit_at(cut) != 47 { cut -= 1 }
+  if cut < 0 { path } else { path.slice(cut + 1, path.length()) }
+}
+
+fn part_done_json(size : Int64, name : String, path : String, file_size : Int64) -> String {
+  let file_obj = base_codec::json_obj([
+    ("name", base_codec::json_str(name)),
+    ("path", base_codec::json_str(path)),
+    ("size", base_codec::json_int64(file_size)),
+  ])
+  base_codec::json_stringify(base_codec::json_obj([("have", base_codec::json_int64(size)), ("file", file_obj)]))
+}
+
+fn part_have_json(have : Int64) -> String {
+  base_codec::json_stringify(base_codec::json_obj([("have", base_codec::json_int64(have))]))
+}
+
+fn UploadPartsBook::acquire_id_lock(self : UploadPartsBook, id : String) -> Mutex[Unit] {
+  let locks = self.locks.lock()
+  let slot = match locks.get(id) {
+    Some(existing) => UploadIdSlot::{ mu: existing.mu, refs: existing.refs + 1 }
+    None => UploadIdSlot::{ mu: Mutex::new(()), refs: 1 }
+  }
+  locks.set(id, slot)
+  let m = slot.mu
+  self.locks.unlock()
+  m
+}
+
+fn UploadPartsBook::release_id_lock(self : UploadPartsBook, id : String) -> Unit {
+  let locks = self.locks.lock()
+  match locks.get(id) {
+    Some(existing) if existing.refs > 1 => locks.set(id, UploadIdSlot::{ mu: existing.mu, refs: existing.refs - 1 })
+    _ => { let _ = locks.remove(id) }
+  }
+  self.locks.unlock()
+}
+
+fn UploadPartsBook::check_assembled(self : UploadPartsBook, id : String, now : Int64) -> Option[AssembledUpload] {
+  let assembled = self.assembled.lock()
+  for k in assembled.keys() {
+    match assembled.get(k) {
+      Some(v) if now - v.at > ASSEMBLED_KEEP_MS => { let _ = assembled.remove(k) }
+      _ => ()
+    }
+  }
+  let hit = assembled.get(id)
+  self.assembled.unlock()
+  hit
+}
+
+fn UploadPartsBook::record_assembled(self : UploadPartsBook, id : String, now : Int64, name : String, path : String, size : Int64) -> Unit {
+  let assembled = self.assembled.lock()
+  assembled.set(id, AssembledUpload::{ at: now, name: name, path: path, size: size })
+  self.assembled.unlock()
+}
+
+fn UploadPartsBook::record_known(self : UploadPartsBook, dir_real : String, sha256 : String, path : String) -> Unit {
+  let fs = match station_sys::stat_raw(path) {
+    Some(raw) => match station_jobs::parse_lstat_str(raw) { Some(s) => s; None => return }
+    None => return
+  }
+  let key = dir_real + "\u{0}" + sha256
+  let contents = self.contents.lock()
+  let _ = contents.remove(key)
+  contents.set(key, KnownUpload::{ path: path, size: fs.size, mtime_ms: fs.mtime_ms })
+  if contents.length() > CONTENTS_KEEP {
+    for old in contents.keys() {
+      if contents.length() <= CONTENTS_KEEP { break }
+      let _ = contents.remove(old)
+    }
+  }
+  self.contents.unlock()
+}
+
+fn UploadPartsBook::kept_known(self : UploadPartsBook, dir_real : String, sha256 : String, size : Int64) -> Option[String] {
+  let key = dir_real + "\u{0}" + sha256
+  let contents = self.contents.lock()
+  let entry = contents.get(key)
+  self.contents.unlock()
+  let e = match entry { Some(x) => x; None => return None }
+  let valid = match station_sys::stat_raw(e.path) {
+    Some(raw) => match station_jobs::parse_lstat_str(raw) {
+      Some(fs) => fs.kind == "file" && fs.size == size && e.size == size && fs.mtime_ms == e.mtime_ms
+      None => false
+    }
+    None => false
+  }
+  if valid {
+    Some(e.path)
+  } else {
+    let contents2 = self.contents.lock()
+    let _ = contents2.remove(key)
+    self.contents.unlock()
+    None
+  }
+}
+
+fn sha256_file_under_nofollow(dir_real : String, rel : String) -> Option[String] {
+  let ro = match station_sys::file_open_ro_under_nofollow(dir_real, rel) { Ok(f) => f; Err(_) => return None }
+  let h = crypto::Sha256::new()
+  let mut off = 0L
+  let mut ok = true
+  while off < ro.size {
+    let rem = ro.size - off
+    let step = if rem > 65536L { 65536L } else { rem }
+    match ro.pread(off, step) {
+      Ok(c) => {
+        if c.length() == 0 { break }
+        h.update(c)
+        off = off + c.length().to_int64()
+      }
+      Err(_) => { ok = false; break }
+    }
+  }
+  let _ = ro.close()
+  if ok { Some(h.finalize_hex()) } else { None }
+}
+
+// `POST /uploads/parts?id=&name=&size=&offset=(&sha256=)` (1:1 with station/src/api/routes/hub.ts `savePart`):
+// validates arguments, serializes concurrent parts for the same `id`, writes `.part-<id>` with `O_NOFOLLOW`,
+// supports idempotent overlap/duplicate retries and optional SHA-256 reuse, and atomically publishes on completion.
+fn UploadPartsBook::save_part(self : UploadPartsBook, data : String, q : UploadPartAsk, body : String, now : Int64) -> host_http::Reply {
+  if !valid_upload_id(q.id) { return reply(400, "invalid upload id") }
+  if q.size < 0L || q.offset < 0L || q.offset > q.size { return reply(400, "invalid upload size or offset") }
+  if q.size > MAX_PARTS_UPLOAD { return reply(413, "the file is too large") }
+  let bytes = body.to_bytes()
+  let blen = bytes.length().to_int64()
+  if blen > MAX_PART || q.offset + blen > q.size { return reply(413, "upload part too large") }
+  match q.sha256 {
+    Some(h) if !valid_sha256_hex(h) => return reply(400, "invalid sha256")
+    _ => ()
+  }
+  let id_mu = self.acquire_id_lock(q.id)
+  let _ = id_mu.lock()
+  let res = self.save_part_locked(data, q, bytes, now)
+  id_mu.unlock()
+  self.release_id_lock(q.id)
+  res
+}
+
+fn UploadPartsBook::save_part_locked(self : UploadPartsBook, data : String, q : UploadPartAsk, bytes : Bytes, now : Int64) -> host_http::Reply {
+  match self.check_assembled(q.id, now) {
+    Some(done) => return reply(200, part_done_json(q.size, done.name, done.path, done.size))
+    None => ()
+  }
+  let dir = staged_dir(data)
+  if !station_sys::mkdir_p(dir) { return reply(500, "cannot make the uploads folder") }
+  sweep_staged(dir, now)
+  let dir_real = real_dir(dir)
+  let part_rel = PART_PREFIX + q.id
+  let have = match station_sys::file_open_ro_under_nofollow(dir_real, part_rel) {
+    Ok(ro) => { let sz = ro.size; let _ = ro.close(); sz }
+    Err(-2) => 0L
+    Err(_) => return reply(400, "invalid upload part")
+  }
+  let blen = bytes.length().to_int64()
+  match q.sha256 {
+    Some(h) if q.offset == 0L && blen == 0L && have == 0L => {
+      match self.kept_known(dir_real, h, q.size) {
+        Some(from) => {
+          let (shown, dst_path) = match upload_place(data, q.name, now) { Ok(p) => p; Err(e) => return reply(if e.starts_with("an upload") { 409 } else { 500 }, e) }
+          match station_sys::clone_file(from, dst_path, true) {
+            Ok(_) => {
+              self.record_known(dir_real, h, dst_path)
+              self.record_assembled(q.id, now, shown, dst_path, q.size)
+              return reply(200, part_done_json(q.size, shown, dst_path, q.size))
+            }
+            Err(_) => ()
+          }
+        }
+        None => ()
+      }
+    }
+    _ => ()
+  }
+  if have > q.size {
+    let _ = station_sys::unlink_under_nofollow(dir_real, part_rel)
+    return reply(400, "invalid upload size")
+  }
+  if have == 0L && q.offset == 0L {
+    match upload_disk_free(dir_real) {
+      Some(free) if free < q.size + DISK_SPARE => return reply(507, "not enough disk space")
+      _ => ()
+    }
+  }
+  let mut got = have
+  if q.offset <= have && q.offset + blen > have {
+    let added = bytes_tail(bytes, (have - q.offset).to_int())
+    match station_sys::write_at_put_under_nofollow(dir_real, part_rel, have, added, have == 0L, None, None, false) {
+      Ok((sz, _)) => got = sz
+      Err(_) => return reply(500, "cannot write upload part")
+    }
+  }
+  if got < q.size { return reply(200, part_have_json(got)) }
+  let (shown, dst_path) = match upload_place(data, q.name, now) { Ok(p) => p; Err(e) => return reply(if e.starts_with("an upload") { 409 } else { 500 }, e) }
+  let dst_name = basename_of(dst_path)
+  if q.size == 0L && have == 0L && blen == 0L {
+    match station_sys::write_atomic_under_nofollow(dir_real, dst_name, Bytes::new(0), mode=420) {
+      Ok(_) => ()
+      Err(_) => return reply(500, "cannot keep the upload")
+    }
+  } else {
+    let published = match station_sys::publish_noreplace_under_nofollow(dir_real, part_rel, dst_name) {
+      Ok(_) => { let _ = station_sys::unlink_under_nofollow(dir_real, part_rel); true }
+      Err(-8) => station_sys::rename(dir_real + "/" + part_rel, dir_real + "/" + dst_name)
+      Err(_) => false
+    }
+    if !published { return reply(500, "cannot publish upload") }
+  }
+  match sha256_file_under_nofollow(dir_real, dst_name) {
+    Some(hex) => self.record_known(dir_real, hex, dst_path)
+    None => ()
+  }
+  self.record_assembled(q.id, now, shown, dst_path, q.size)
+  reply(200, part_done_json(q.size, shown, dst_path, q.size))
 }
 
 // Files that waited a day in the uploads without a message taking them, gone (hub.ts `sweepStaged`).
