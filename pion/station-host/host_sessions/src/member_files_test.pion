@@ -124,6 +124,13 @@ test "member session files: binary fidelity, segmented parts, past-EOF, symlink 
   debug_assert(hdr_val(hdrs_ar, "stillfail-total") == Some("6"), "archive total")
 }
 
+test "member session files: query param decoding and first-key precedence" {
+  let p = parse_query_params("name=a+b%20c%2Bd.txt&thumb=2&name=ignored.txt&&flag")
+  debug_assert(p.get("name") == Some("a b c+d.txt"), "first name wins and decodes space/plus")
+  debug_assert(p.get("thumb") == Some("2"), "thumb parsed")
+  debug_assert(p.get("flag") == Some(""), "bare flag parsed as empty")
+}
+
 test "member session files: workspace and handed-over isolation via session_seen" {
   let dir = scratch("member-files-unseen")
   let db = match sql_db::Db::create(dir + "/s.db") { Ok(d) => d; Err(e) => panic(e.message) }
