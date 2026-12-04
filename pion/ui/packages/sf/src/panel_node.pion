@@ -2,8 +2,8 @@
 // source: panel_node.mbt
 // target: native
 // mbt2pion_commit: fec22e3e48e3077962e8613abb1db89de37c5acf
-// toolchain_lock: 99a367a2427a2007d9b02042fd01f0f4bc8a9658f3e4fcee4c2f20858ca8befa
-// source_commit: ea2f6be96149cfe5ddb109105dde9063c74d3e8e
+// toolchain_lock: 11b5cc63a05cfa8598f433beca8668d9be9e8e18b845811568c30c40ee447060
+// source_commit: f76cc3ed7f9c65321b85d57be777a3cfddb9205f
 // api_map_sha256: none
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
 // abi-sha256: a3b0d1c7da176bd4da7615337390371371666535e645af98dc4c8bbd5bc41fae
@@ -86,7 +86,7 @@ fn panel_node(parent : view::View, open : () -> Bool, anchor : (view::View) -> v
       if layer.leaving() && x.fade_out_together {
         // Fade the whole panel from that appearance, retaining the popover's scale and curve.
         let fade = if leave_from.v > 0.0 { dmin(1.0, dmax(0.0, p / leave_from.v)) } else { 0.0 }
-        { let __mbt_su_b_5005 : ui::Look = pop_out_for(layer).at(p, p); ui::Look::{ alpha: leave_look.v.alpha * fade, dx: __mbt_su_b_5005.dx, dy: __mbt_su_b_5005.dy, sx: __mbt_su_b_5005.sx, sy: __mbt_su_b_5005.sy, ox: __mbt_su_b_5005.ox, oy: __mbt_su_b_5005.oy, rot: __mbt_su_b_5005.rot, circle: __mbt_su_b_5005.circle, words: leave_look.v.words } }
+        { let __mbt_su_b_5013 : ui::Look = pop_out_for(layer).at(p, p); ui::Look::{ alpha: leave_look.v.alpha * fade, dx: __mbt_su_b_5013.dx, dy: __mbt_su_b_5013.dy, sx: __mbt_su_b_5013.sx, sy: __mbt_su_b_5013.sy, ox: __mbt_su_b_5013.ox, oy: __mbt_su_b_5013.oy, rot: __mbt_su_b_5013.rot, circle: __mbt_su_b_5013.circle, words: leave_look.v.words } }
       } else if layer.leaving() {
         pop_out_for(layer).at(p, p)
       } else {
@@ -165,10 +165,16 @@ fn panel_node(parent : view::View, open : () -> Bool, anchor : (view::View) -> v
         // (its title as it is now, `live`'s first (small_panel's: its step and what it says not drawn beside what opened
         // it); headed as it is, told only as that changes: what stands by its top built again then, not as the title's
         // words change)
+        let live_shown = mbt_compat::opt_map(x.live, fn(f) { signals::signal(signals::untracked(f)) })
+        match (x.live, live_shown) {
+          (Some(f), Some(sig)) =>
+          p.reacts(f, fn(next) { view::transition(within=p, fn() { sig.set(next, loc="src/controls/panel_node.mbt:187:60-187:73@ui") }) }, at_start=false)
+          _ => ()
+        }
         let title = fn() {
-          match x.live {
-            Some(f) => f().0
-            Option::None => x.title
+          match live_shown {
+            Some(sig) => sig.get().0
+            None => x.title
           }
         }
         // (a live one headed only while it has a title, what stands at its head's end with it, as small_panel heads it;
@@ -176,7 +182,7 @@ fn panel_node(parent : view::View, open : () -> Bool, anchor : (view::View) -> v
         // (a step further in from a panel: headed by its back key before its title, untitled too, as a sheet's page and a
         // dialog have it)
         let stepped = keyed.under is Some(_)
-        let headed_now : signals::Computed[Bool] = signals::computed(fn(_) { !x.heads_itself && (title() != "" || stepped) }, same=fn(a, b) { a == b }, loc="src/controls/panel_node.mbt:193:52-196:10@ui")
+        let headed_now : signals::Computed[Bool] = signals::computed(fn(_) { !x.heads_itself && (title() != "" || stepped) }, same=fn(a, b) { a == b }, loc="src/controls/panel_node.mbt:203:52-206:10@ui")
         let headed = fn() { headed_now.get() }
         let footed = x.nodes.foot is Some(_)
         // (ruled, the room over the line its body's, not the foot's: a line of what it holds going down to meet it reaches
@@ -191,75 +197,75 @@ fn panel_node(parent : view::View, open : () -> Bool, anchor : (view::View) -> v
           // look says)
           let head = fn(v : view::View) {
             v.box(fn(h) {
-              style_node(h, fn() { panel_part_in(panel_pad, 0.0) }, loc="src/controls/panel_node.mbt:211:15-211:68@ui")
+              style_node(h, fn() { panel_part_in(0.0, 0.0) }, loc="src/controls/panel_node.mbt:221:15-221:62@ui")
               if own_alpha {
-                h.alpha(.By(fn() { look().words }), loc="src/controls/panel_node.mbt:213:17-213:51@ui") |> ignore
+                h.alpha(.By(fn() { look().words }), loc="src/controls/panel_node.mbt:223:17-223:51@ui") |> ignore
               }
               h.box(fn(b) {
-                style_node(b, fn() { panel_head_box }, loc="src/controls/panel_node.mbt:216:17-216:55@ui")
+                style_node(b, fn() { panel_head_box }, loc="src/controls/panel_node.mbt:226:17-226:55@ui")
                 if !stepped {
-                  words_node(b, title, fn() { panel_title }, loc="src/controls/panel_node.mbt:218:19-218:61@ui") |> ignore
+                  words_node(b, title, fn() { panel_title }, loc="src/controls/panel_node.mbt:228:19-228:61@ui") |> ignore
                   return
                 }
                 // (its back key before its title, back to the panel it came from, concentric in its corner)
                 b.box(fn(line) {
-                  style_node(line, fn() { panel_step_line }, loc="src/controls/panel_node.mbt:223:19-223:61@ui")
+                  style_node(line, fn() { panel_step_line }, loc="src/controls/panel_node.mbt:233:19-233:61@ui")
                   line.box(fn(k) {
-                    style_node(k, fn() { step_back_out }, in_row=true, loc="src/controls/panel_node.mbt:225:21-225:71@ui")
-                    icon_button_node(k, "chevron-left", fn() { t("common.back") }, fn() { back_under(keyed) |> ignore }, size=step_back_side, loc="src/controls/panel_node.mbt:226:21-226:142@ui")
+                    style_node(k, fn() { step_back_out }, in_row=true, loc="src/controls/panel_node.mbt:235:21-235:71@ui")
+                    icon_button_node(k, "chevron-left", fn() { t("common.back") }, fn() { back_under(keyed) |> ignore }, size=step_back_side, loc="src/controls/panel_node.mbt:236:21-236:142@ui")
                     |> ignore
-                  }, loc="src/controls/panel_node.mbt:224:19-228:21@ui")
+                  }, loc="src/controls/panel_node.mbt:234:19-238:21@ui")
                   |> ignore
-                  words_node(line, title, fn() { panel_title }, loc="src/controls/panel_node.mbt:230:19-230:64@ui").shrink(.Is(1.0), loc="src/controls/panel_node.mbt:230:19-230:80@ui").min_width(.Is(Some(0.0)), loc="src/controls/panel_node.mbt:230:19-230:105@ui") |> ignore
-                }, loc="src/controls/panel_node.mbt:222:17-231:19@ui")
+                  words_node(line, title, fn() { panel_title }, loc="src/controls/panel_node.mbt:240:19-240:64@ui").shrink(.Is(1.0), loc="src/controls/panel_node.mbt:240:19-240:80@ui").min_width(.Is(Some(0.0)), loc="src/controls/panel_node.mbt:240:19-240:105@ui") |> ignore
+                }, loc="src/controls/panel_node.mbt:232:17-241:19@ui")
                 |> ignore
-              }, loc="src/controls/panel_node.mbt:215:15-233:17@ui")
+              }, loc="src/controls/panel_node.mbt:225:15-243:17@ui")
               |> ignore
-            }, loc="src/controls/panel_node.mbt:210:13-235:15@ui")
+            }, loc="src/controls/panel_node.mbt:220:13-245:15@ui")
           }
           match x.live {
             // (there while it has a title as it is now, what holds what it holds the same as it comes and goes)
             // (there while it has a title as it is now, what holds what it holds the same as it comes and goes)
             Some(_) =>
             host.show(headed, fn(h) {
-              h.margin(view::Live::Is((-panel_pad, -panel_pad, -panel_pad, 0.0)), loc="src/controls/panel_node.mbt:241:17-241:72@ui") |> ignore
+              h.margin(view::Live::Is((-panel_pad, 0.0, -panel_pad, 0.0)), loc="src/controls/panel_node.mbt:251:17-251:65@ui") |> ignore
               head(h) |> ignore
-            }, loc="src/controls/panel_node.mbt:240:15-243:17@ui")
+            }, loc="src/controls/panel_node.mbt:250:15-253:17@ui")
             Option::None =>
             if headed() {
-              head(host).margin(view::Live::Is((-panel_pad, -panel_pad, -panel_pad, 0.0)), loc="src/controls/panel_node.mbt:246:17-246:81@ui") |> ignore
+              head(host).margin(view::Live::Is((-panel_pad, 0.0, -panel_pad, 0.0)), loc="src/controls/panel_node.mbt:256:17-256:74@ui") |> ignore
             }
           }
           // (`tall`: what it holds fills the room it is given, laid out in it, scrolling as it does itself: panel_grows)
           if x.tall > 0.0 {
             host.box(fn(b) {
               if x.nodes.hugs {
-                b.shrink(.Is(1.0), loc="src/controls/panel_node.mbt:253:17-253:34@ui").min_height(.Is(Some(0.0)), loc="src/controls/panel_node.mbt:253:17-253:60@ui") |> ignore
+                b.shrink(.Is(1.0), loc="src/controls/panel_node.mbt:263:17-263:34@ui").min_height(.Is(Some(0.0)), loc="src/controls/panel_node.mbt:263:17-263:60@ui") |> ignore
               } else {
                 // (the room under its head and no more, whatever it holds: grown from none, as what holds a list sized by
                 // what it holds would stand past the panel's foot, its last rows cut there)
-                b.grow(.Is(1.0), loc="src/controls/panel_node.mbt:257:17-257:32@ui").basis(.Is(Some(0.0)), loc="src/controls/panel_node.mbt:257:17-257:53@ui").min_height(.Is(Some(0.0)), loc="src/controls/panel_node.mbt:257:17-257:79@ui") |> ignore
+                b.grow(.Is(1.0), loc="src/controls/panel_node.mbt:267:17-267:32@ui").basis(.Is(Some(0.0)), loc="src/controls/panel_node.mbt:267:17-267:53@ui").min_height(.Is(Some(0.0)), loc="src/controls/panel_node.mbt:267:17-267:79@ui") |> ignore
               }
-              b.margin(.By(fn() { (-panel_pad, -over(), -panel_pad, -out_under) }), loc="src/controls/panel_node.mbt:259:15-259:83@ui").focusable(.Is(x.focus), keys=0, tab=false) |> ignore
+              b.margin(.By(fn() { (-panel_pad, -over(), -panel_pad, -out_under) }), loc="src/controls/panel_node.mbt:269:15-269:83@ui").focusable(.Is(x.focus), keys=0, tab=false) |> ignore
               body_box.v = Some(b)
               // (what it holds: in a column, its words as far in as its look says)
               b.box(fn(col) {
                 if x.nodes.hugs {
-                  style_node(col, fn() { panel_part_in(over(), under) }, loc="src/controls/panel_node.mbt:264:19-264:73@ui")
-                  col.shrink(.Is(1.0), loc="src/controls/panel_node.mbt:265:19-265:38@ui").min_height(.Is(Some(0.0)), loc="src/controls/panel_node.mbt:265:19-265:64@ui") |> ignore
+                  style_node(col, fn() { panel_part_in(over(), under) }, loc="src/controls/panel_node.mbt:274:19-274:73@ui")
+                  col.shrink(.Is(1.0), loc="src/controls/panel_node.mbt:275:19-275:38@ui").min_height(.Is(Some(0.0)), loc="src/controls/panel_node.mbt:275:19-275:64@ui") |> ignore
                 } else {
-                  style_node(col, fn() { panel_grows.then(panel_part_in(over(), under)) }, loc="src/controls/panel_node.mbt:267:19-267:91@ui")
-                  col.grow(.Is(1.0), loc="src/controls/panel_node.mbt:268:19-268:36@ui") |> ignore
+                  style_node(col, fn() { panel_grows.then(panel_part_in(over(), under)) }, loc="src/controls/panel_node.mbt:277:19-277:91@ui")
+                  col.grow(.Is(1.0), loc="src/controls/panel_node.mbt:278:19-278:36@ui") |> ignore
                 }
                 if own_alpha {
-                  col.alpha(.By(fn() { look().words }), loc="src/controls/panel_node.mbt:271:19-271:55@ui") |> ignore
+                  col.alpha(.By(fn() { look().words }), loc="src/controls/panel_node.mbt:281:19-281:55@ui") |> ignore
                 }
                 // (laid out as a small panel's body is: wide, its words a row's padding in)
                 panel_in_lend(col, Look::Wide, text_in, sides=panel_pad, small=true, foot_room=panel_foot_room(footed, ruled_foot))
                 (x.nodes.body)(col, close)
-              }, loc="src/controls/panel_node.mbt:262:15-276:17@ui")
+              }, loc="src/controls/panel_node.mbt:272:15-286:17@ui")
               |> ignore
-            }, loc="src/controls/panel_node.mbt:251:13-278:15@ui")
+            }, loc="src/controls/panel_node.mbt:261:13-288:15@ui")
             |> ignore
           } else {
             // (what it holds, as small_panel lays it out; scrolling where the window leaves the panel short of room, out to the
@@ -267,14 +273,14 @@ fn panel_node(parent : view::View, open : () -> Bool, anchor : (view::View) -> v
             host.box(fn(b) {
               let scroll = view::Scroll::new()
               b
-              .shrink(.Is(1.0), loc="src/controls/panel_node.mbt:285:15-286:31@ui")
-              .min_height(.Is(Some(0.0)), loc="src/controls/panel_node.mbt:285:15-287:41@ui")
+              .shrink(.Is(1.0), loc="src/controls/panel_node.mbt:295:15-296:31@ui")
+              .min_height(.Is(Some(0.0)), loc="src/controls/panel_node.mbt:295:15-297:41@ui")
               // (`most`: what it holds that tall at most, scrolling past it, panel_nodes')
               .max_height(match x.nodes.most {
                 Some(m) => .By(fn() { Some(m()) })
                 Option::None => .Is(Option::None)
-              }, loc="src/controls/panel_node.mbt:285:15-294:16@ui")
-              .margin(.Is((-panel_pad, 0.0, -panel_pad, 0.0)), loc="src/controls/panel_node.mbt:285:15-295:62@ui")
+              }, loc="src/controls/panel_node.mbt:295:15-304:16@ui")
+              .margin(.Is((-panel_pad, 0.0, -panel_pad, 0.0)), loc="src/controls/panel_node.mbt:295:15-305:62@ui")
               // (the focus its own as it opens where it takes it (`focus`, kit's popover's: on what holds its body, said
               // nothing of itself): no key presses it)
               .focusable(.Is(x.focus), keys=0, tab=false)
@@ -283,24 +289,24 @@ fn panel_node(parent : view::View, open : () -> Bool, anchor : (view::View) -> v
               b.scrolls(scroll, slop=ui::touch_slop(), bar=ui::tree_scroll_bar(), fn(s) {
                 // (what it holds: in a column, its words as far in as its look says)
                 s.box(fn(col) {
-                  style_node(col, fn() { held_in().then(ui::style(pt=room(over()), pb=room(under))) }, loc="src/controls/panel_node.mbt:304:19-304:103@ui")
-                  col.margin(.By(fn() { (0.0, -over(), 0.0, -out_under) }), loc="src/controls/panel_node.mbt:305:19-305:75@ui") |> ignore
+                  style_node(col, fn() { held_in().then(ui::style(pt=room(over()), pb=room(under))) }, loc="src/controls/panel_node.mbt:314:19-314:103@ui")
+                  col.margin(.By(fn() { (0.0, -over(), 0.0, -out_under) }), loc="src/controls/panel_node.mbt:315:19-315:75@ui") |> ignore
                   if own_alpha {
-                    col.alpha(.By(fn() { look().words }), loc="src/controls/panel_node.mbt:307:21-307:57@ui") |> ignore
+                    col.alpha(.By(fn() { look().words }), loc="src/controls/panel_node.mbt:317:21-317:57@ui") |> ignore
                   }
                   // (laid out as a small panel's body is: wide, its words a row's padding in)
                   panel_in_lend(col, Look::Wide, text_in, sides=panel_pad, small=true, foot_room=panel_foot_room(footed, ruled_foot))
                   (x.nodes.body)(col, close)
-                }, loc="src/controls/panel_node.mbt:303:17-312:19@ui")
+                }, loc="src/controls/panel_node.mbt:313:17-322:19@ui")
                 |> ignore
               })
               // (cut at its box while what it holds is taller than it, as @kit.in_room's held list (pick_node's): else what
               // reaches past it drawn whole, in the panel's round corners; what it paints alone, nothing laid out by it)
-              .clips(.By(fn() { scroll.goes() }), loc="src/controls/panel_node.mbt:301:15-317:49@ui")
+              .clips(.By(fn() { scroll.goes() }), loc="src/controls/panel_node.mbt:311:15-327:49@ui")
               // (and taking presses within its box alone then too)
-              .bounds_input(.By(fn() { scroll.goes() }), loc="src/controls/panel_node.mbt:301:15-319:56@ui")
+              .bounds_input(.By(fn() { scroll.goes() }), loc="src/controls/panel_node.mbt:311:15-329:56@ui")
               |> ignore
-            }, loc="src/controls/panel_node.mbt:283:13-321:15@ui")
+            }, loc="src/controls/panel_node.mbt:293:13-331:15@ui")
             |> ignore
           }
           // (its foot: its buttons in its foot corner, a line over them where `ruled`)
@@ -309,22 +315,22 @@ fn panel_node(parent : view::View, open : () -> Bool, anchor : (view::View) -> v
             // (its foot nodes, its words as far in as its look says)
             Some(f) =>
             host.box(fn(fv) {
-              style_node(fv, fn() { panel_part_in(0.0, panel_pad) }, loc="src/controls/panel_node.mbt:329:17-329:71@ui")
-              fv.margin(.Is((-panel_pad, 0.0, -panel_pad, -panel_pad)), loc="src/controls/panel_node.mbt:330:17-330:73@ui") |> ignore
+              style_node(fv, fn() { panel_part_in(0.0, panel_pad) }, loc="src/controls/panel_node.mbt:339:17-339:71@ui")
+              fv.margin(.Is((-panel_pad, 0.0, -panel_pad, -panel_pad)), loc="src/controls/panel_node.mbt:340:17-340:73@ui") |> ignore
               if own_alpha {
-                fv.alpha(.By(fn() { look().words }), loc="src/controls/panel_node.mbt:332:19-332:54@ui") |> ignore
+                fv.alpha(.By(fn() { look().words }), loc="src/controls/panel_node.mbt:342:19-342:54@ui") |> ignore
               }
               if x.ruled {
-                fv.box(fn(r) { style_node(r, fn() { foot_rule.then(ui::style(mx=room(-panel_pad))) }, loc="src/controls/panel_node.mbt:335:34-335:104@ui") }, loc="src/controls/panel_node.mbt:335:19-335:107@ui") |> ignore
+                fv.box(fn(r) { style_node(r, fn() { foot_rule.then(ui::style(mx=room(-panel_pad))) }, loc="src/controls/panel_node.mbt:345:34-345:104@ui") }, loc="src/controls/panel_node.mbt:345:19-345:107@ui") |> ignore
               }
               fv.box(fn(row) {
                 let at = if x.ruled { panel_corner_foot().then(ui::style(pt=room(paint::capsule_in(r_menu, button_height())))) } else { panel_corner_foot() }
-                style_node(row, fn() { panel_foot_at.then(at) }, in_row=false, loc="src/controls/panel_node.mbt:339:19-339:81@ui")
-                row.wraps(.By(fn() { Some(ask_foot_lines()) }), loc="src/controls/panel_node.mbt:340:19-340:65@ui") |> ignore
+                style_node(row, fn() { panel_foot_at.then(at) }, in_row=false, loc="src/controls/panel_node.mbt:349:19-349:81@ui")
+                row.wraps(.By(fn() { Some(ask_foot_lines()) }), loc="src/controls/panel_node.mbt:350:19-350:65@ui") |> ignore
                 f(row, close)
-              }, loc="src/controls/panel_node.mbt:337:17-342:19@ui")
+              }, loc="src/controls/panel_node.mbt:347:17-352:19@ui")
               |> ignore
-            }, loc="src/controls/panel_node.mbt:328:15-344:17@ui")
+            }, loc="src/controls/panel_node.mbt:338:15-354:17@ui")
             |> ignore
             Option::None => ()
           }
@@ -333,18 +339,18 @@ fn panel_node(parent : view::View, open : () -> Bool, anchor : (view::View) -> v
           p.box(fn(content) {
             let hugs_here = x.tall > 0.0 && x.nodes.hugs && (x.nodes.hugs_wide || layout(layer.window_w()) is Layout::Small)
             if x.tall > 0.0 && !hugs_here {
-              content.grow(.Is(1.0), loc="src/controls/panel_node.mbt:353:15-353:36@ui").shrink(.Is(1.0), loc="src/controls/panel_node.mbt:353:15-353:52@ui").min_height(.Is(Some(0.0)), loc="src/controls/panel_node.mbt:353:15-353:78@ui") |> ignore
+              content.grow(.Is(1.0), loc="src/controls/panel_node.mbt:363:15-363:36@ui").shrink(.Is(1.0), loc="src/controls/panel_node.mbt:363:15-363:52@ui").min_height(.Is(Some(0.0)), loc="src/controls/panel_node.mbt:363:15-363:78@ui") |> ignore
             } else {
-              content.shrink(.Is(1.0), loc="src/controls/panel_node.mbt:355:15-355:38@ui").min_height(.Is(Some(0.0)), loc="src/controls/panel_node.mbt:355:15-355:64@ui") |> ignore
+              content.shrink(.Is(1.0), loc="src/controls/panel_node.mbt:365:15-365:38@ui").min_height(.Is(Some(0.0)), loc="src/controls/panel_node.mbt:365:15-365:64@ui") |> ignore
             }
             popover_content_motion(p, content, fn() { look().words })
             fill(content, false)
-          }, loc="src/controls/panel_node.mbt:350:11-359:13@ui")
+          }, loc="src/controls/panel_node.mbt:360:11-369:13@ui")
           |> ignore
         } else {
           fill(p, true)
         }
-      }, loc="src/controls/panel_node.mbt:133:7-364:9@ui")
+      }, loc="src/controls/panel_node.mbt:133:7-374:9@ui")
       |> ignore
     })
     gate.seal(layer)
@@ -364,7 +370,7 @@ fn panel_node(parent : view::View, open : () -> Bool, anchor : (view::View) -> v
         headless::OverlayDismiss::Escape | headless::OverlayDismiss::Back => back_under(keyed)
         headless::OverlayDismiss::Outside => false
       }
-    }, in_node=true, fn(_, ov) { ov_ref.v = Some(ov) }, loc="src/controls/panel_node.mbt:378:7-397:8@ui")
+    }, in_node=true, fn(_, ov) { ov_ref.v = Some(ov) }, loc="src/controls/panel_node.mbt:388:7-407:8@ui")
     |> ignore
     layer.on_drag(fn(d) {
       if d.kind == view::DragIs::Down && ov_ref.v is Some(ov) && signals::untracked(fn() { ov.is_top() }) {
@@ -372,7 +378,7 @@ fn panel_node(parent : view::View, open : () -> Bool, anchor : (view::View) -> v
       }
     })
     |> ignore
-  }, leave=motion::pop_out_ms, loc="src/controls/panel_node.mbt:30:3-407:4@ui")
+  }, leave=motion::pop_out_ms, loc="src/controls/panel_node.mbt:30:3-417:4@ui")
 }
 
 ///|
