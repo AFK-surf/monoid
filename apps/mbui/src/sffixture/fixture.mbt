@@ -64,6 +64,7 @@ pub(all) struct Fixture {
   /// the look the card to share is drawn in (the prefs' `shareLook`; "" none kept): share-card-<key> (but -dark) opens
   /// it in that look
   mut share_look : String
+  mut monoid_hint_dismissed : Bool
   /// how a machine's CPU dial says it on this device (the prefs' `cpuDial`; "" none kept: idle)
   hidden_workspaces : Map[String, Json]
   mut workspace_order : Json
@@ -2532,6 +2533,7 @@ pub fn fixture_topic_inner(f : Fixture, name : String, params : Map[String, Json
         "groundTint": if f.ground_tint == "" { Json::null() } else { Json::string(f.ground_tint) },
         "appUpdate": Json::string(f.app_update),
         "shareLook": if f.share_look == "" { Json::null() } else { Json::string(f.share_look) },
+        "monoidHintDismissed": Json::boolean(f.monoid_hint_dismissed),
         "hiddenWorkspaces": Json::object(f.hidden_workspaces.copy()),
         "workspaceOrder": f.workspace_order,
         "cpuDial": if f.cpu_dial == "" { Json::null() } else { Json::string(f.cpu_dial) },
@@ -2568,6 +2570,9 @@ pub fn fixture_topic_inner(f : Fixture, name : String, params : Map[String, Json
       if f.mode == "settings-about-traced" {
         o["traced"] = Json::boolean(true)
         o["productName"] = Json::string("monoid")
+      }
+      if f.mode == "settings-security-mixed-monoid" {
+        o["product"] = Json::string("monoid")
       }
       // the drive's ways, the files' page's tabs and favourites (browse_fixture.mbt)
       fix_browse_prefs_into(o)
@@ -3340,6 +3345,7 @@ fn made_fixture(mode : String) -> Fixture {
     workspace_order: [],
     rails: {},
     cpu_dial: "",
+    monoid_hint_dismissed: false,
     share_look: if mode.has_prefix("share-card-") && mode != "share-card-dark" && mode != "share-card-motion" {
       // (share-card-<key>-coming, -failed: its files of the looks on their way, not had)
       let look = mode.unsafe_substring(start="share-card-".length(), end=mode.length())
@@ -3835,6 +3841,11 @@ pub fn fixture(mode : String) -> Source {
           }
           match field(Some(params), "appearance") {
             Some(String(a)) => f.appearance = a
+            _ => ()
+          }
+          match field(Some(params), "monoidHintDismissed") {
+            Some(True) => f.monoid_hint_dismissed = true
+            Some(False) | Some(Null) => f.monoid_hint_dismissed = false
             _ => ()
           }
           match field(Some(params), "shareLook") {

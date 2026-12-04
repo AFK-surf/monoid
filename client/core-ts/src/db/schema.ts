@@ -339,6 +339,13 @@ export const overviewSettingsOf = (j: string) => `CASE WHEN json_type(${j}) = 'o
 /// core (one shown with what is being done to it here: data.ts overviewSettings).
 export const OVERVIEW_SETTINGS = ["automaticDecisions", "archiving"] as const;
 
+/// A station's active cloud origin (`mesh.origin` when `mesh.state` is not `removed`), kept in a column of its own
+/// (`station_part.origin`) so `lockView` can detect monoid-migrated stations without reading whole overviews or
+/// invalidating on chat/count ticks.
+export const overviewOriginOf = (j: string) => `CASE WHEN json_type(${j}, '$.mesh.origin') = 'text' AND coalesce(${j} ->> '$.mesh.state', '') <> 'removed'
+    THEN ${j} -> '$.mesh.origin'
+    END`;
+
 /// Small, frequently changing columns of an overview's part kept in `station_part`.
 export const HOT_PART_COLUMNS: [string, (j: string) => string][] = [
   ["part", overviewPartOf],
@@ -348,6 +355,7 @@ export const HOT_PART_COLUMNS: [string, (j: string) => string][] = [
   ["software", overviewSoftwareOf],
   ["connects", overviewConnectsOf],
   ["settings", overviewSettingsOf],
+  ["origin", overviewOriginOf],
 ];
 /// Large, cold profile columns kept apart in `station_part_profiles` so high-frequency `part`/`row`/`chat` updates
 /// never rewrite 100–200 KB of unchanged profile overflow pages.
@@ -356,7 +364,7 @@ export const PROFILE_PART_COLUMNS: [string, (j: string) => string][] = [
   ["profiled", overviewProfiledOf],
 ];
 /// Each column of an overview's part (`station_part` and `station_part_profiles`) and how SQLite makes it of the overview's JSON.
-export const PART_COLUMNS: [string, (j: string) => string][] = [["part", overviewPartOf], ["row", overviewRowOf], ["chat", overviewChatOf], ["formerly", overviewFormerlyOf], ["profiles", overviewProfilesOf], ["profiled", overviewProfiledOf], ["software", overviewSoftwareOf], ["connects", overviewConnectsOf], ["settings", overviewSettingsOf]];
+export const PART_COLUMNS: [string, (j: string) => string][] = [["part", overviewPartOf], ["row", overviewRowOf], ["chat", overviewChatOf], ["formerly", overviewFormerlyOf], ["profiles", overviewProfilesOf], ["profiled", overviewProfiledOf], ["software", overviewSoftwareOf], ["connects", overviewConnectsOf], ["settings", overviewSettingsOf], ["origin", overviewOriginOf]];
 export const PROFILE_PART_SET = new Set(PROFILE_PART_COLUMNS.map(([c]) => c));
 export const partTableOf = (column: string): "station_part" | "station_part_profiles" => (PROFILE_PART_SET.has(column) ? "station_part_profiles" : "station_part");
 /// The revision of a column of the part (`<column>_rev`), beside it: raised by the triggers as its text changes, so that

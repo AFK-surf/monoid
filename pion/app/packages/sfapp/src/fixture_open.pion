@@ -539,6 +539,10 @@ pub fn open_fixture_src(mode : String, src : sfbase::Source) -> Unit {
   if mode == "station-updates" || mode == "station-updates-app" || mode == "station-updates-stale" {
     sfpages::station_updates_dialog(src, sfbase::settings_core(src, sfbase::Workspace::{ id: "ws1", name: "星火工作室", emoji: "", icon: "", email: "lin@example.com" }), "ws1")
   }
+  if mode == "home-monoid-dialog" {
+    sf::set_words(sfbase::fill)
+    sfpages::monoid_hint_dialog()
+  }
   if mode == "new-workspace" {
     sfpages::new_workspace_put(src, name="", code="", error_code="")
   }
@@ -581,7 +585,7 @@ fn fixture_station_files(src : sfbase::Source) -> Unit {
 /// The screen's file read (`json`, its text): its topics and calls as a source over the made-up one's other parts
 /// (pictures, files), and its pages opened over Home.
 pub fn fixture_json(json : String) -> sfbase::Source {
-  let screen = match mbt_compat::mbt_json_parse(json) { Ok(__mbt_ok_80) => __mbt_ok_80, Err(_) => halt::saying("the screen's JSON does not parse", loc="src/sfapp/fixture_open.mbt:609:99-609:147@stillfail") }
+  let screen = match mbt_compat::mbt_json_parse(json) { Ok(__mbt_ok_80) => __mbt_ok_80, Err(_) => halt::saying("the screen's JSON does not parse", loc="src/sfapp/fixture_open.mbt:613:99-613:147@stillfail") }
   let topics : Array[(mbt_compat::MbtJson, mbt_compat::MbtJson)] = []
   for t in settings::items(Some(screen), "topics") {
     match (settings::field(Some(t), "topic"), settings::field(Some(t), "value")) {
@@ -594,7 +598,7 @@ pub fn fixture_json(json : String) -> sfbase::Source {
   let base = sffixture::fixture("")
   let src : sfbase::Source = { let __mbt_su_b_1 : sfbase::Source = base; sfbase::Source::{ topic_read: fn(name, params) {
     let key : mbt_compat::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("topic", mbt_compat::MbtJson::String(name))])
-    { let __mbt_mit_575 = mbt_compat::ordered_map_iter_lazy(params); while true { match (__mbt_mit_575.next)() { Some((k, v)) => {
+    { let __mbt_mit_579 = mbt_compat::ordered_map_iter_lazy(params); while true { match (__mbt_mit_579.next)() { Some((k, v)) => {
       key.set(k, v)
     }, None => break } } }
     let want = mbt_compat::MbtJson::Object(key)
@@ -878,7 +882,7 @@ pub fn open_mode(mode : String) -> Unit {
     // what the made-up core is told before the first frame: the way shown, a tree's folder open, what is chosen
     let browse = fn(params : mbt_compat::OrderedMap[String, mbt_compat::MbtJson]) {
       let o : mbt_compat::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("owner", mbt_compat::MbtJson::String("page")), ("station", mbt_compat::MbtJson::String("ws1/st1")), ("root", mbt_compat::MbtJson::String(sffixture::fix_docs)), ("path", mbt_compat::MbtJson::String("")), ("place", mbt_compat::MbtJson::String(sfpages::place_name("page/0")))])
-      { let __mbt_mit_861 = mbt_compat::ordered_map_iter_lazy(params); while true { match (__mbt_mit_861.next)() { Some((k, v)) => {
+      { let __mbt_mit_865 = mbt_compat::ordered_map_iter_lazy(params); while true { match (__mbt_mit_865.next)() { Some((k, v)) => {
         o.set(k, v)
       }, None => break } } }
       sffixture::fix_browse_do(Option::None, mode, "drive.browse", mbt_compat::MbtJson::Object(o)) |> ignore
@@ -892,7 +896,7 @@ pub fn open_mode(mode : String) -> Unit {
       }
       "files-tree" => {
         sffixture::fix_browse_prefs_set(mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("driveViews", mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("page", mbt_compat::MbtJson::String("tree"))])))]))) |> ignore
-        browse(({ let __mbt_pairs_930_16 : Array[(String, mbt_compat::MbtJson)] = [("act", mbt_compat::MbtJson::String("tree")), ("folder", mbt_compat::MbtJson::String("设计稿")), ("view", mbt_compat::MbtJson::String("tree"))]; mbt_compat::ordered_map_from_array(__mbt_pairs_930_16) }))
+        browse(({ let __mbt_pairs_934_16 : Array[(String, mbt_compat::MbtJson)] = [("act", mbt_compat::MbtJson::String("tree")), ("folder", mbt_compat::MbtJson::String("设计稿")), ("view", mbt_compat::MbtJson::String("tree"))]; mbt_compat::ordered_map_from_array(__mbt_pairs_934_16) }))
         sfpages::nav_open("ws1/st1")
       }
       "files-list" => sffixture::fix_browse_prefs_set(mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("driveViews", mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("page", mbt_compat::MbtJson::String("list"))])))]))) |> ignore
@@ -924,7 +928,7 @@ pub fn open_mode(mode : String) -> Unit {
       // the preview beside the list, 发布清单.md chosen
       "files-preview" => {
         sffixture::fix_browse_prefs_set(mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("driveViews", mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("preview", mbt_compat::MbtJson::String("shown"))])))]))) |> ignore
-        browse(({ let __mbt_pairs_965_16 : Array[(String, mbt_compat::MbtJson)] = [("act", mbt_compat::MbtJson::String("choose")), ("view", mbt_compat::MbtJson::String("columns")), ("folder", mbt_compat::MbtJson::String("")), ("name", mbt_compat::MbtJson::String("发布清单.md"))]; mbt_compat::ordered_map_from_array(__mbt_pairs_965_16) }))
+        browse(({ let __mbt_pairs_969_16 : Array[(String, mbt_compat::MbtJson)] = [("act", mbt_compat::MbtJson::String("choose")), ("view", mbt_compat::MbtJson::String("columns")), ("folder", mbt_compat::MbtJson::String("")), ("name", mbt_compat::MbtJson::String("发布清单.md"))]; mbt_compat::ordered_map_from_array(__mbt_pairs_969_16) }))
       }
       // two tabs, the one shown split: 文档 in front, the home beside it
       // two tabs, the one shown split: 文档 in front, the home beside it

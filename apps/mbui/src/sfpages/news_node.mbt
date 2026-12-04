@@ -156,6 +156,117 @@ pub fn stale_build_card_node(parent : @view.View, src : Source) -> Unit {
 let stale_build_progress : @ui.Style = @ui.css("w=Full pt=S1_5")
 
 ///|
+/// Platform-adaptive primary action label and destination URL for the monoid migration guide dialog.
+fn monoid_hint_action() -> (String, String) {
+  match @ui.platform() {
+    4 => (@sf.t("web-main.monoidHint.actionOpenWeb"), "https://app.monoid.build")
+    0 => (@sf.t("web-main.monoidHint.actionDownload"), "https://app.monoid.build/releases/latest/mac")
+    2 => (@sf.t("web-main.monoidHint.actionDownload"), "https://app.monoid.build/releases/latest/android")
+    3 => (@sf.t("web-main.monoidHint.actionDownload"), "https://app.monoid.build/releases/latest/win")
+    _ => (@sf.t("web-main.monoidHint.actionSite"), "https://monoid.build/")
+  }
+}
+
+///|
+/// Migration guide dialog (centered dialog on Medium/Large, bottom sheet on Small) explaining why nothing needs manual
+/// migration, how to approve once from the old still.fail device, and why still.fail and monoid should not be mixed.
+pub fn monoid_hint_dialog() -> Unit {
+  let legacy = [("legacy", "still.fail")]
+  let (action_label, action_url) = monoid_hint_action()
+  open_dialog_nodes(
+    @sf.t("web-main.monoidHint.dialogTitle"),
+    description=@sf.t("web-main.monoidHint.dialogBody", args=legacy),
+    fn(v, _) {
+      @sf.icon_points_node(v, fn(p) {
+        @sf.icon_point_row_node(
+          p,
+          "server",
+          fn() { @sf.t("web-main.monoidHint.pointKeepTitle") },
+          rest=fn() { @sf.t("web-main.monoidHint.pointKeepBody") },
+        )
+        @sf.icon_point_row_node(
+          p,
+          "devices",
+          fn() { @sf.t("web-main.monoidHint.pointStepsTitle") },
+          rest=fn() { @sf.t("web-main.monoidHint.pointStepsBody", args=legacy) },
+        )
+        @sf.icon_point_row_node(
+          p,
+          "info",
+          fn() { @sf.t("web-main.monoidHint.pointAvoidTitle") },
+          rest=fn() { @sf.t("web-main.monoidHint.pointAvoidBody", args=legacy) },
+        )
+      })
+    },
+    fn(v, shut) {
+      @sf.button_node(v, fn() { @sf.t("common.close") }, shut, tone=Ghost) |> ignore
+      @sf.button_node(
+        v,
+        fn() { action_label },
+        fn() {
+          shut()
+          @ui.open_url(action_url) |> ignore
+        },
+        tone=Primary,
+      )
+      |> ignore
+    },
+  )
+}
+
+///|
+/// List-top monoid migration card in `parent` (Small, Medium, and Large, legacy clients only): clicking opens
+/// `monoid_hint_dialog`. When `mixed` is false (`"workspace"`), offers a dismiss `×` backed by `prefs.set`
+/// (`monoidHintDismissed`); when `mixed` is true (`"mixed"`), stays visible without `×` until the user stops mixing.
+pub fn monoid_hint_card_node(parent : @view.View, src : Source, tips : @sf.TipLayer, mixed : Bool) -> Unit {
+  let legacy = [("legacy", "still.fail")]
+  let title = fn() {
+    if mixed {
+      @sf.t("web-main.monoidHint.mixedTitle")
+    } else {
+      @sf.t("web-main.monoidHint.title")
+    }
+  }
+  let body = fn() {
+    if mixed {
+      @sf.t("web-main.monoidHint.mixedBody", args=legacy)
+    } else {
+      @sf.t("web-main.monoidHint.body")
+    }
+  }
+  let icon = if mixed { "info" } else { "arrow-up-right" }
+  if mixed {
+    @sf.news_card_node(
+      parent,
+      icon,
+      title,
+      title,
+      monoid_hint_dialog,
+      fn(words) {
+        @sf.words_node(words, body, fn() { @sf.news_card_note }) |> ignore
+      },
+    )
+    |> ignore
+  } else {
+    @sf.news_card_node(
+      parent,
+      icon,
+      title,
+      title,
+      monoid_hint_dialog,
+      fn(words) {
+        @sf.words_node(words, body, fn() { @sf.news_card_note }) |> ignore
+      },
+      close=(tips, fn() { @sf.t("web-main.monoidHint.dismiss") }, fn() {
+        monoid_hint_gone.set(true)
+        (src.call)("prefs.set", { "monoidHintDismissed": Json::boolean(true) }, @sfbase.answer_unread)
+      }),
+    )
+    |> ignore
+  }
+}
+
+///|
 /// Number of interrupted chats shown inline when a restart banner card is expanded.
 let restart_preview_limit : Int = 3
 

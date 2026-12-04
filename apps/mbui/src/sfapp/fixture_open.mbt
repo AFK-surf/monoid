@@ -562,6 +562,10 @@ pub fn open_fixture_src(mode : String, src : Source) -> Unit {
   if mode == "station-updates" || mode == "station-updates-app" || mode == "station-updates-stale" {
     @sfpages.station_updates_dialog(src, settings_core(src, { id: "ws1", name: "星火工作室", emoji: "", icon: "", email: "lin@example.com" }), "ws1")
   }
+  if mode == "home-monoid-dialog" {
+    @sf.set_words(fill)
+    @sfpages.monoid_hint_dialog()
+  }
   if mode == "new-workspace" {
     @sfpages.new_workspace_put(src, name="", code="", error_code="")
   }

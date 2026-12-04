@@ -1747,6 +1747,7 @@ pub fn fixture_page(mode : String) -> String {
       fx_adb.val = "lock-replaced"
     }
     "settings-workspace-legacy" => fx.lock_case = "legacy"
+    "settings-security-mixed" | "settings-security-mixed-monoid" => fx.lock_case = "mixed"
     // what the upgrade of safe mode waits for (security.mbt upgrade_keys): a station this person may update, one they
     // may not, a member, a device, more than six, a station of another workspace, a station updating
     m if m.has_prefix("settings-security-upgrade-") => fx.upgrade = m.unsafe_substring(start=26, end=m.length())
@@ -1825,7 +1826,8 @@ pub fn fixture_page(mode : String) -> String {
     "settings-local-fonts" | "settings-fonts-advanced" => "fonts"
     "settings-security-join" | "settings-security-off" | "settings-security-protecting" | "settings-security-pending"
     | "settings-security-confirm" | "settings-security-root" | "settings-security-root-off" | "settings-security-again"
-    | "settings-security-own-outside" | "settings-security-own-off" | "settings-security-own-off-replaced" | "settings-security-off-owner" => "security"
+    | "settings-security-own-outside" | "settings-security-own-off" | "settings-security-own-off-replaced" | "settings-security-off-owner"
+    | "settings-security-mixed" | "settings-security-mixed-monoid" => "security"
     m if m.has_prefix("settings-security-upgrade-") => "security"
     "settings-stations-tasks" | "settings-stations-tasks-outside" | "settings-stations-tasks-theirs" | "settings-stations-tasks-doing" | "settings-stations-devices" => "stations"
     "settings-station-devices" => "station:ws1/st1"
@@ -5396,7 +5398,16 @@ pub fn fixture_topic(mode : String, name : String, params : Map[String, Json]) -
           ("changes", Json::array([])),
         ]), fn(x) { text(field(Some(x), "connect"), "id") == "k2" }),
       )
-    "lock" =>
+    "lock" => {
+      let mixed_mode = fx.lock_case == "mixed" || mode == "home-monoid-mixed"
+      let d4_app = if mixed_mode { "monoid 桌面版" } else { "still.fail 桌面版" }
+      let hint_fields : Array[(String, Json)] = if mixed_mode {
+        [("mixedBrands", Json::boolean(true)), ("monoidHint", str("mixed"))]
+      } else if mode == "home-monoid-hint" || mode == "home-monoid-dialog" {
+        [("monoidHint", str("workspace"))]
+      } else {
+        []
+      }
       Some(
         obj([
           ("available", Json::boolean(true)),
@@ -5433,9 +5444,9 @@ pub fn fixture_topic(mode : String, name : String, params : Map[String, Json]) -
                       ]),
                     ]),
                     obj([
-                      ("appText", str("still.fail 桌面版")),
+                      ("appText", str(d4_app)),
                       ("devices", [
-                        obj([("id", str("d4")), ("kind", str("app")), ("label", str("still.fail 桌面版 · 林的 MacBook Pro")), ("signs", Json::boolean(true)), ("older", Json::boolean(false)), ("mine", Json::boolean(false)), ("renewSoon", Json::boolean(false)), ("recent", Json::boolean(false)), ("lastSeen", Json::number(1759990000.0)), ("removable", Json::boolean(fx.lock_case != "confirm")), ("nameText", str("林的 MacBook Pro")), ("fullText", str("林的 MacBook Pro · still.fail 桌面版")), ("metaText", str("一天内使用过 · 受信任")), ("machine", str("computer")), ("appText", str("still.fail 桌面版")), ("noteText", str("still.fail 桌面版 · 一天内使用过 · 受信任"))]),
+                        obj([("id", str("d4")), ("kind", str("app")), ("label", str(d4_app + " · 林的 MacBook Pro")), ("signs", Json::boolean(true)), ("older", Json::boolean(false)), ("mine", Json::boolean(false)), ("renewSoon", Json::boolean(false)), ("recent", Json::boolean(false)), ("lastSeen", Json::number(1759990000.0)), ("removable", Json::boolean(fx.lock_case != "confirm")), ("nameText", str("林的 MacBook Pro")), ("fullText", str("林的 MacBook Pro · " + d4_app)), ("metaText", str("一天内使用过 · 受信任")), ("machine", str("computer")), ("appText", str(d4_app)), ("noteText", str(d4_app + " · 一天内使用过 · 受信任"))]),
                         obj([("id", str("d6")), ("kind", str("app")), ("label", str("still.fail 桌面版 · 示例工作站")), ("signs", Json::boolean(true)), ("older", Json::boolean(false)), ("mine", Json::boolean(false)), ("renewSoon", Json::boolean(false)), ("recent", Json::boolean(false)), ("lastSeen", Json::number(1759700000.0)), ("removable", Json::boolean(fx.lock_case != "confirm")), ("nameText", str("示例工作站")), ("fullText", str("示例工作站 · still.fail 桌面版")), ("metaText", str("3 天前使用过 · 受信任")), ("machine", str("computer")), ("appText", str("still.fail 桌面版")), ("noteText", str("still.fail 桌面版 · 3 天前使用过 · 受信任"))]),
                       ]),
                     ]),
@@ -5488,8 +5499,10 @@ pub fn fixture_topic(mode : String, name : String, params : Map[String, Json]) -
         ] +
         fx_pending_fields() +
         fx_upgrade_fields() +
-        fx_lock_case_fields()),
+        fx_lock_case_fields() +
+        hint_fields),
       )
+    }
     "vaults" =>
       Some(
         obj([

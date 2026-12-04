@@ -14,7 +14,7 @@ import { ofAddress } from "./workspace.ts";
 import { equal, isObject } from "./util.ts";
 import { isBuildStale, ownBuiltAt, setOwnBuild, setOwnBuiltAt, STALE_BUILD_MS } from "./station/oldest.ts";
 
-const FIELDS = ["onlyMine", "onlyWatching", "listFilter", "listGroups", "groupCollapsed", "boardViews", "boardGroups", "boardShowEmpty", "boardDrafts", "appearance", "accent", "groundTint", "profileProviderGroups", "windowZoom", "terminalZoom", "motion", "glass", "glassFrost", "haptics", "dht", "otherWorkspaces", "appUpdate", "rowPicture", "absoluteTime", "language", "keys", "workspace", "lastChat", "chatTabs", "dropFiles", "dropAs", "archiveHint", "screenTouch", "screenQuality", "screenBitrate", "screenChroma444", "screenGamepadMouse", "screenFps", "screenCodec", "screenMouse", "screenKeyMap", "screenKeepCtrl", "driveViews", "filesTabs", "remoteTabs", "driveFavorites", "driveFavoritesHidden", "hiddenWorkspaces", "workspaceOrder", "resume", "invite", "badge", "badgeKinds", "reader", "lockNotice", "rail", "rails", "bars", "barsBy", "fonts", "typography", "previewSizes", "sidebars", "trouble", "jobsSeen", "failsGone", "fillOff", "fillMax", "shareLook", "cpuDial", "sendKey", "moveTo", "experimental", "reports"];
+const FIELDS = ["onlyMine", "onlyWatching", "listFilter", "listGroups", "groupCollapsed", "boardViews", "boardGroups", "boardShowEmpty", "boardDrafts", "appearance", "accent", "groundTint", "profileProviderGroups", "windowZoom", "terminalZoom", "motion", "glass", "glassFrost", "haptics", "dht", "otherWorkspaces", "appUpdate", "rowPicture", "absoluteTime", "language", "keys", "workspace", "lastChat", "chatTabs", "dropFiles", "dropAs", "archiveHint", "screenTouch", "screenQuality", "screenBitrate", "screenChroma444", "screenGamepadMouse", "screenFps", "screenCodec", "screenMouse", "screenKeyMap", "screenKeepCtrl", "driveViews", "filesTabs", "remoteTabs", "driveFavorites", "driveFavoritesHidden", "hiddenWorkspaces", "workspaceOrder", "resume", "invite", "badge", "badgeKinds", "reader", "lockNotice", "monoidHintDismissed", "rail", "rails", "bars", "barsBy", "fonts", "typography", "previewSizes", "sidebars", "trouble", "jobsSeen", "failsGone", "fillOff", "fillMax", "shareLook", "cpuDial", "sendKey", "moveTo", "experimental", "reports"];
 const MAPS = ["listFilter", "listGroups", "groupCollapsed", "boardViews", "boardGroups", "boardShowEmpty", "boardDrafts", "keys", "lastChat", "chatTabs", "dropFiles", "driveViews", "filesTabs", "remoteTabs", "driveFavorites", "driveFavoritesHidden", "hiddenWorkspaces", "resume", "lockNotice", "rails", "barsBy", "previewSizes", "sidebars", "trouble", "jobsSeen", "failsGone", "moveTo", "experimental"];
 const TABS_KEPT = 200;
 /// At most this many jobs kept as looked at in one workspace's bell.
@@ -573,11 +573,8 @@ function appWords(lang: Lang, app: (typeof APPS)[number]): string {
   return tr(lang, `core-misc.device.${app}`, { brand: "", browser: "\u0000", more: "" }).split(" · ")[0] ?? "";
 }
 
-/// A device's name as `device` makes it, taken apart: which app it is (`group`, the same whichever language it was
-/// named in; `app`, its brand's in this language: still.fail 桌面版) and the machine it is on (左子健的 MacBook Air,
-/// Chrome · macOS; empty where it said none). A name `device` did not make (one given when it was approved, an older
-/// client's) is all machine, its app not known.
-export function deviceParts(label: string): { group: string | null; app: string | null; machine: string } {
+/// Finds the brand prefix and app token in a device label made by `device`, or null when the label names no known app.
+function deviceLabelMatch(label: string): { at: number; words: string; app: (typeof APPS)[number]; rawBrand: string } | null {
   // (its brand is what comes before the first of the apps' words in it: a web page's machine may end in Android)
   let found: { at: number; words: string; app: (typeof APPS)[number] } | null = null;
   for (const lang of LANGS) {
@@ -588,8 +585,30 @@ export function deviceParts(label: string): { group: string | null; app: string 
       if (at > 0 && (found === null || at < found.at)) found = { at, words, app };
     }
   }
-  if (found === null || label.slice(0, found.at).includes(" · ")) return { group: null, app: null, machine: label };
-  const appBrand = brand.clientName(label.slice(0, found.at));
+  if (found === null) return null;
+  const rawBrand = label.slice(0, found.at);
+  if (rawBrand.includes(" · ")) return null;
+  return { ...found, rawBrand };
+}
+
+/// Which product a device's label belongs to (`monoid` or `still.fail`), or null when the label names no known brand.
+/// Keeps legacy `"still.fail mbui"` classified as `"still.fail"` regardless of the current app's product.
+export function deviceBrand(label: string): "monoid" | "still.fail" | null {
+  const m = deviceLabelMatch(label);
+  if (m === null) return null;
+  if (m.rawBrand === "monoid" || m.rawBrand === "monoid.zone") return "monoid";
+  if (m.rawBrand === "still.fail" || m.rawBrand === "youdid.wtf" || m.rawBrand === "still.fail mbui") return "still.fail";
+  return null;
+}
+
+/// A device's name as `device` makes it, taken apart: which app it is (`group`, the same whichever language it was
+/// named in; `app`, its brand's in this language: still.fail 桌面版) and the machine it is on (左子健的 MacBook Air,
+/// Chrome · macOS; empty where it said none). A name `device` did not make (one given when it was approved, an older
+/// client's) is all machine, its app not known.
+export function deviceParts(label: string): { group: string | null; app: string | null; machine: string } {
+  const found = deviceLabelMatch(label);
+  if (found === null) return { group: null, app: null, machine: label };
+  const appBrand = brand.clientName(found.rawBrand);
   return { group: `${found.app} ${appBrand}`, app: appBrand + appWords(current(), found.app), machine: label.slice(found.at + found.words.length + 3) };
 }
 

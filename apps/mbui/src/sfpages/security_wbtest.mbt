@@ -1439,3 +1439,42 @@ test "安全 off, this device off its own lock, at 1.3x words on a narrow window
   let faults = t.audit()
   assert_true(faults.is_empty(), msg=faults.join(" | "))
 }
+
+///|
+test "安全: mixed-brand card shows on still.fail with guide button and on monoid without guide button, preserving still.fail brand name" {
+  for (w, platform) in page_cases {
+    let at = "\{w} platform \{platform}"
+    // still.fail client: warning card + migration guide button above 我的设备
+    let t = setting_tester(Security, w, platform~, mode="settings-security-mixed")
+    t.run_for(@ui.move_most_ms)
+    assert_true(drawn_whole(t, "检测到混用 still.fail 与 monoid"), msg=at)
+    assert_true(t.find("建议在下方移除旧的 still.fail 设备并停用当前客户端") is Some(_), msg=at)
+    assert_true(t.query(Button, label="查看迁移指引") is Some(_), msg=at)
+    let faults = t.audit()
+    assert_true(faults.is_empty(), msg=at + ": " + faults.join(" | "))
+    t.click(Button, label="查看迁移指引")
+    t.run_for(@ui.move_most_ms)
+    assert_true(@sf.presenting(), msg=at)
+    assert_true(t.find("迁移至 monoid") is Some(_), msg=at)
+    assert_true(t.find("无需迁移数据") is Some(_), msg=at)
+    @sf.close_presented()
+    t.run_for(@ui.move_most_ms)
+
+    // monoid client: warning card preserves literal "still.fail" (not replaced by branded()), no guide button
+    let m = setting_tester(Security, w, platform~, mode="settings-security-mixed", env=[("MBUI_PRODUCT", "monoid")])
+    m.run_for(@ui.move_most_ms)
+    assert_true(drawn_whole(m, "检测到混用 still.fail 与 monoid"), msg=at + " monoid")
+    assert_true(m.find("建议在下方移除旧的 still.fail 设备。") is Some(_), msg=at + " monoid")
+    assert_true(m.find("停用当前客户端") is None, msg=at + " monoid")
+    assert_true(m.query(Button, label="查看迁移指引") is None, msg=at + " monoid")
+    let m_faults = m.audit()
+    assert_true(m_faults.is_empty(), msg=at + " monoid: " + m_faults.join(" | "))
+  }
+  // 1.3x font scale on narrow phone: zero clip or overlap
+  let big = setting_tester(Security, 390.0, platform=2, mode="settings-security-mixed")
+  big.set_font_scale(1.3)
+  big.run_for(@ui.move_most_ms)
+  assert_true(drawn_whole(big, "检测到混用 still.fail 与 monoid"))
+  let big_faults = big.audit()
+  assert_true(big_faults.is_empty(), msg=big_faults.join(" | "))
+}
