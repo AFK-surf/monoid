@@ -71,7 +71,7 @@ fn run_dsh_turn(
   input : RunnerInput,
 ) -> Result[Unit, String] {
   bridge_spawn_and_run(w, spec, stop, fn(child : proc::Child) -> Result[Unit, String] {
-    dsh_exchange(DshProcess::new(child_io(w, child, 50), false), spec, prompt, stop, input)
+    dsh_exchange(DshProcess::new(child_io(w, child, 50, stop), false), spec, prompt, stop, input)
   })
 }
 

@@ -9,8 +9,9 @@ import "station_jobs"
 import "station_store"
 import "station_sys"
 
+// (Windows' real paths have `\` between their names, station_sys::realpath's both)
 fn del_within(path : String, root : String) -> Bool {
-  path == root || path.starts_with(root + "/")
+  path == root || path.starts_with(root + "/") || (station_sys::os_name() == "win32" && path.starts_with(root + "\\"))
 }
 
 fn del_dirname(path : String) -> String {
@@ -242,7 +243,9 @@ pub fn pack_session_history(w : World, data : String, key : String) -> Result[Un
           if fs_exists(w, plain) && !fs_exists(w, plain + ".zst") {
             match station_sys::realpath(plain) {
               Some(rp) if del_within(rp, real_data) => {
-                let _ = del_run_cmd(w, ["zstd", "-q", "-f", "--rm", "--", rp])
+                // (a transcript left unpacked keeps its chat from being marked cold, to be packed the next round, as
+                // Node's packHistory leaves it: never marked cold over a zstd that failed or is not there)
+                if !del_run_cmd(w, ["zstd", "-q", "-f", "--rm", "--", rp]) { return Err("transcript not packed: " + rp) }
               }
               _ => ()
             }

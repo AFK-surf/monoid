@@ -44,7 +44,7 @@ decide() {
   station=false
   # The station in TypeScript, its native parts (vendor/: the mesh addon's iroh; the shell its Pion programs link, client/shell
   # and the Cargo files of its workspace), its Pion reader/builder
-  # (pion/station and pion/base/packages/base_codec), its opt-in Pion station (pion/station-host on Linux and macOS, pion/station-main on Windows, and pion/rules/packages), the rules it checks the lock and
+  # (pion/station and pion/base/packages/base_codec), its opt-in Pion station (pion/station-host, the pion/station-main packages it links, and pion/rules/packages), the rules it checks the lock and
   # vaults by (rules/js, pion/rules/js: the default engine it bundles as pion-rules/), what it shares with the core (shared/, client/core-ts/src: scripts/plan-covers.ts finds which), the words it says, the installer it carries (cloud/src/install*.ts: scripts/installers.ts), its deltas (scripts/delta.ts, delta-fast.c, release-deltas.ts).
   if has '^(station/(src|native|assets)/|shared/|client/shell/|libs/mesh-transport/|rules/js/|pion/rules/js/|client/core-ts/src/(shapes/[^/]+|lock-form|rig-form|whitespace|titles|chat-row|cache-policy|codex-quota|mediaFacts|digest|redact|preset-records|features|model-speed)\.ts$|station/(package\.json|pnpm-lock\.yaml)$|vendor/|client/i18n/|bin/|client/Cargo\.(toml|lock)$|scripts/(release|station-bundle)\.sh$|scripts/(posthog-key|native|installers|release-sign|delta|release-deltas)\.ts$|scripts/delta-fast\.c$|cloud/src/(install|install-windows|i18n)\.ts$)'; then station=true; fi
   if has_but '^(pion/station/(TOOLCHAIN$|pion\.(toml|lock)$|scripts/(build|ensure-pionc)\.sh$|packages/)|pion/station-main/|pion/station-host/|pion/rules/packages/|pion/base/packages/base_codec/)' '(_test\.(pion|c)$|-interop\.mjs$|/README\.md$|^pion/station-host/(.*/)?(tests|integration)/)'; then station=true; fi
@@ -111,6 +111,10 @@ decide() {
   # Run the Windows on ARM64 PowerShell installer tests when the test file itself changes (without triggering a station release on main).
   win_installer_test=false
   if has '^cloud/test/install-windows\.test\.ts$'; then win_installer_test=true; fi
+  # Run the station host's tests on Windows (ui-windows, station-win-arm64) when only those tests change, which plan no
+  # station (and release none on main).
+  station_windows_test=false
+  if has '^pion/station-host/(tests/windows_lifecycle\.mjs|host_upkeep/native/command_win_test\.c|host_runtime/native/tree_win_test\.c|host_main/native/identity_win_test\.c)$'; then station_windows_test=true; fi
   # G3 (scripts/check.sh's g3_paths, read from there): check-base runs it, and natives-harness builds its harness.
   g3=false
   g3_paths=$(sed -n "s/^ *g3_paths='\(.*\)'\$/\1/p" "$(dirname "${BASH_SOURCE[0]}")/check.sh")
@@ -149,6 +153,7 @@ print() {
     echo "check_mac=$check_mac"
     echo "check_rust=$check_rust"
     echo "win_installer_test=$win_installer_test"
+    echo "station_windows_test=$station_windows_test"
     echo "side_core=$side_core"
     echo "cold_start=$cold_start"
     echo "station_host_macos=$station_host_macos"

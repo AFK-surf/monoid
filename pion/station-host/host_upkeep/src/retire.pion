@@ -5,8 +5,9 @@ import "host_runtime"
 
 // A workspace for which there is a station-owned room, exactly as the carry
 // code accepts it. A packed workspace can lack its final directory.
-fn room_for(data : String, workspace : String) -> Option[String] {
-  let sessions = real(data + "/sessions")?
+fn room_for(data : String, given : String) -> Option[String] {
+  let workspace = slashed(given)
+  let sessions = real(slashed(data) + "/sessions")?
   let resolved = match real(workspace) {
     Some(p) => p
     None => {
@@ -15,6 +16,11 @@ fn room_for(data : String, workspace : String) -> Option[String] {
       parent + "/workspace"
     }
   }
+  room_in(sessions,resolved)
+}
+
+// The room `<sessions>/<surface>/<chat>` of a workspace's real path `<sessions>/<surface>/<chat>/workspace`, else none.
+fn room_in(sessions : String, resolved : String) -> Option[String] {
   if !resolved.starts_with(sessions + "/") || !resolved.ends_with("/workspace") { return None }
   if resolved.slice(sessions.length()+1,resolved.length()).split("/").length() != 3 { return None }
   Some(resolved.slice(0,resolved.length()-10))

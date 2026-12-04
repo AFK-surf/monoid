@@ -1187,3 +1187,22 @@ int host_proc_said(int pid, int what, char *buf, int cap) {
 #endif
 }
 #endif
+
+// A child's exit taken without waiting (rig_downgrade.pion) and a file linked under a second name (agent_transcripts.pion).
+#ifdef _WIN32
+// Windows keeps no zombie to take: a process's object goes with its last handle.
+int host_reap_nohang(int pid) { (void)pid; return 0; }
+
+int host_hard_link(const char *from, const char *to) {
+    wchar_t *wfrom = win_utf8_to_wide(from), *wto = win_utf8_to_wide(to);
+    int rc = wfrom && wto && CreateHardLinkW(wto, wfrom, NULL) ? 0 : -1;
+    free(wfrom);
+    free(wto);
+    return rc;
+}
+#else
+#include <sys/wait.h>
+#include <unistd.h>
+int host_reap_nohang(int pid) { return waitpid(pid, NULL, WNOHANG); }
+int host_hard_link(const char *from, const char *to) { return link(from, to); }
+#endif

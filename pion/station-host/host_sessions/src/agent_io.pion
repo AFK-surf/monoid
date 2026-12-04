@@ -1,5 +1,6 @@
 import "base_codec"
 import "pieces"
+import "host_runtime"
 import "proc"
 
 // An agent's lines both ways, whoever carries them: its own child's pipes (a process started for the turn) or a runner's
@@ -13,15 +14,22 @@ struct AgentIo {
   pid : Int
 }
 
-// The pipes of `child`: stderr drained first, else stdout waited on for `wait_ms`.
-fn child_io(w : World, child : proc::Child, wait_ms : Int) -> AgentIo {
+// What a wait on an agent's own child's output that brought nothing says: nothing yet, or, `stop` cancelled, that the
+// turn ends, its owner ending the child's whole tree (host_runtime::with_child: its Job Object on Windows). A stop's
+// kill of the agent alone brings no end of file there while a process it started holds the pipe open.
+fn waited(stop : host_runtime::CancelToken) -> Result[AgentOutput,String] {
+  if host_runtime::cancelled(stop) { Err("agent stopped") } else { Ok(Idle) }
+}
+
+// The pipes of `child`: stderr drained first, else stdout waited on for `wait_ms` (`waited`, once `stop` is cancelled).
+fn child_io(w : World, child : proc::Child, wait_ms : Int, stop : host_runtime::CancelToken) -> AgentIo {
   AgentIo::{
     write: fn(line : String) -> Result[Unit,String] { write_line(w,child,line) },
     read: fn() -> Result[AgentOutput,String] {
       match proc::child_read_stderr_timeout(w,child,65536,0)? { Data(bytes) => return Ok(ErrorStream(bytes)); _ => () }
       match proc::child_read_stdout_timeout(w,child,16384,wait_ms)? {
         Data(bytes) => Ok(Out(bytes))
-        Timeout => Ok(Idle)
+        Timeout => waited(stop)
         Eof => Ok(Closed)
       }
     },

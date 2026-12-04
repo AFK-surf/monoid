@@ -346,7 +346,7 @@ fn read_left_runner(runners : String, id : String, unheld : Bool) -> Result[Opti
   if socket == "" {
     return Err("corrupt runner metadata " + id + ": missing socket")
   }
-  if kill(pid,0) == 0 { return Ok(Some((socket,pid))) }
+  if station_sys::proc_kill(pid,station_sys::SIG_PROBE,false) == 0 { return Ok(Some((socket,pid))) }
   end_left_runner_hard(runners,id)?
   Ok(None)
 }

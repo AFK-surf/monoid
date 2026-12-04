@@ -474,3 +474,90 @@ test "recent photos: empty gallery does not expand and collapse on repeat opens"
   }
   recent_reset()
 }
+
+///|
+test "recent photos: silent prewarm populates photos before ＋ opens and skips no-op replace on identical refresh" {
+  recent_reset()
+  let src_obj = sfbase::made_source()
+  let gallery : Array[hostapi::GalleryPhoto] = []
+  for i in 1..=35 {
+    gallery.push(photo(i.to_int64(), 1_700_000_000L + i.to_int64(), -1L, -1L))
+  }
+  let sheet_open = signals::signal(false)
+  let photo_writes = mbt_compat::ref_new(0)
+  let t = ui::Tester::new(
+    fn(c) { c.with_theme(sf::ui_theme(), fn() { ui::old_views_here(c) }) },
+    tree=fn(root) {
+      root.box(fn(v) {
+        recent_prewarm_node(v, src_obj)
+        v.reacts(fn() { recent.photos.length() }, fn(_) { photo_writes.v = photo_writes.v + 1 })
+        v.show(fn() { sheet_open.get() }, at_once=true, fn(sv) {
+          recent_reads_node(sv, src_obj)
+          recent_floating_strip_node(sv, fn(_) { }, fn() { 0.0 })
+        })
+      })
+      |> ignore
+    },
+    w=390.0,
+    h=844.0,
+    scale=3.0,
+    platform=2,
+  )
+  // NoGallery / denied: prewarm stays completely silent and never prompts.
+  t.draw()
+  if !(recent.photos.length() == 0 && !recent.read_once.untracked()) {
+    panic("expected no prewarm read without gallery permission")
+  }
+  // Permission granted (notified via gallery change / app focus return): silent prewarm populates 30 ranked
+  // photos before ＋ is ever opened.
+  t.gallery(gallery, changed=true)
+  t.draw()
+  t.draw()
+  if !(recent.read_once.untracked() && recent.photos.length() == recent_most) {
+    panic("expected silent prewarm to populate \{recent_most} photos, got \{recent.photos.length()} (read_once=\{recent.read_once.untracked()})")
+  }
+  if !(recent.sheet_reads == 0) {
+    panic("expected sheet_reads == 0 before opening sheet, got \{recent.sheet_reads}")
+  }
+  // Open sheet and refresh with identical gallery: LiveArray::replace must be skipped (0 extra writes).
+  let writes_before = photo_writes.v
+  recent_opened()
+  sheet_open.set(true)
+  t.draw()
+  t.draw()
+  if !(photo_writes.v == writes_before) {
+    panic("expected identical refresh to skip LiveArray::replace, writes went \{writes_before} -> \{photo_writes.v}")
+  }
+  // New photo arrives while sheet is open: refresh DOES update recent.photos.
+  let newer = photo(999L, 1_700_000_500L, -1L, -1L)
+  let updated : Array[hostapi::GalleryPhoto] = []
+  for p in gallery {
+    updated.push(p)
+  }
+  updated.push(newer)
+  t.gallery(updated, changed=true)
+  t.draw()
+  t.draw()
+  match recent_photo(0) {
+    Some(p) if p.id == 999L => ()
+    _ => panic("expected newly arrived photo id 999 to appear first after refresh")
+  }
+  // Closing sheet decrements sheet_reads cleanly back to 0.
+  sheet_open.set(false)
+  t.draw()
+  if !(recent.sheet_reads == 0) {
+    panic("expected sheet_reads == 0 after closing sheet, got \{recent.sheet_reads}")
+  }
+  // Returning from another app with a newly taken screenshot (gallery change while sheet closed) silently
+  // refreshes recent.photos ahead of the next ＋ tap.
+  let shot2 = photo(1000L, 1_700_000_900L, -1L, -1L)
+  updated.push(shot2)
+  t.gallery(updated, changed=true)
+  t.draw()
+  t.draw()
+  match recent_photo(0) {
+    Some(p) if p.id == 1000L => ()
+    _ => panic("expected prewarm to refresh newly taken photo id 1000 while sheet is closed")
+  }
+  recent_reset()
+}
