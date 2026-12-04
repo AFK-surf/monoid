@@ -4,6 +4,7 @@
 // workspace's own relays and ways turned off as it dials.
 
 import "base_codec"
+import "mesh"
 import "sql"
 import "store"
 
@@ -170,4 +171,14 @@ pub fn ClientCore::autodial_targets(self : ClientCore) -> Array[AutodialTarget] 
     }
   }
   out
+}
+
+/// The relays and relay entries the stations' one mesh is made and retuned with, as the mounted account's `/v1/me`
+/// names them (`cloud.ts` `relaysNow`, `entriesNow`, `entryTargetsNow`; `station_mesh_ways_of`): none before it is
+/// kept.
+pub fn ClientCore::station_mesh_ways(self : ClientCore) -> (Array[String], Array[mesh::RelayEntry]) {
+  match account_doc_json(self.db, "me") {
+    Some(me) => station_mesh_ways_of(me)
+    None => ([], [])
+  }
 }

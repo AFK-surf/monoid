@@ -521,6 +521,9 @@ pub struct MeshStationConfig {
   // where the mesh keeps this device's key and what it learnt (`mesh::shell_store` where none is given): the host's
   // one store, so every endpoint of this device makes or reads one key
   pub store : Option[mesh::Store]
+  // the session's one mesh, shared by every station's transport (`StationMesh::get_k`): never closed by a transport,
+  // nor woken by one (`mesh-wire.ts` `meshWire`); none, a mesh of the transport's own
+  pub get_mesh_k : Option[((effect::Exit[mesh::Mesh]) -> Unit) -> Unit]
 }
 
 pub fn MeshStationConfig::new(
@@ -540,6 +543,7 @@ pub fn MeshStationConfig::new(
   get_cred_epoch : Option[() -> Int64] = None,
   on_admitted_epoch : Option[(Int64) -> Unit] = None,
   store : Option[mesh::Store] = None,
+  get_mesh_k : Option[((effect::Exit[mesh::Mesh]) -> Unit) -> Unit] = None,
 ) -> MeshStationConfig {
   MeshStationConfig::{
     workspace: workspace,
@@ -558,6 +562,7 @@ pub fn MeshStationConfig::new(
     get_cred_epoch: get_cred_epoch,
     on_admitted_epoch: on_admitted_epoch,
     store: store,
+    get_mesh_k: get_mesh_k,
   }
 }
 
@@ -677,7 +682,8 @@ pub fn MeshStationTransport::wake(
   away_ms : Int64,
   checks : Bool,
 ) -> Bool {
-  if self.closed {
+  // (a mesh shared by every station is woken once by its owner, never once a station)
+  if self.closed || self.shares_mesh() {
     return false
   }
   match self.mesh_inst {
@@ -687,6 +693,12 @@ pub fn MeshStationTransport::wake(
     }
     None => false
   }
+}
+
+/// Whether the transport is on the session's one mesh (`MeshStationConfig.get_mesh_k`), which it neither closes nor
+/// wakes.
+pub fn MeshStationTransport::shares_mesh(self : MeshStationTransport) -> Bool {
+  self.config.get_mesh_k.is_some()
 }
 
 /// How the current serving link reaches the station (`mesh.ts` `way` of the current link): its path and relay's host;
@@ -1038,6 +1050,16 @@ fn MeshStationTransport::record_failed_admission(
   self : MeshStationTransport,
   e : effect::EffectError,
 ) -> Unit {
+  // (a station's refusal carries what it said, the link's own error: this station's word alone, whatever mesh it is on)
+  match station_mesh_refusal_json(e) {
+    Some(said) => {
+      let adm = parse_mesh_admission(said)
+      self.last_admission = Some(adm)
+      match self.config.on_admission { Some(cb) => cb(adm); None => () }
+      return
+    }
+    None => ()
+  }
   let fallback = admission_from_error(e)
   let preserve = match (self.last_admission, fallback.error_code) {
     (Some(prev), Some(fc)) =>
@@ -1076,23 +1098,31 @@ fn MeshStationTransport::ensure_mesh_k(
     }
     None => ()
   }
+  match self.config.get_mesh_k {
+    Some(get_mesh) => {
+      get_mesh(fn(ex : effect::Exit[mesh::Mesh]) -> Unit {
+        match ex {
+          effect::Exit::Succeeded(m) => if self.closed {
+            k(effect::Exit::Failed(effect::EffectError::Custom("mesh transport closed")))
+          } else {
+            self.mesh_inst = Some(m)
+            k(effect::Exit::Succeeded(m))
+          }
+          other => k(other)
+        }
+      })
+      return
+    }
+    None => ()
+  }
   let opts = mesh::Options::new(
     station_mesh_alpn(),
     self.config.relays,
     relay_only=self.config.relay_only,
     says=[("protocol", base_codec::json_int(station_mesh_protocol()))],
     relay_hand_on=relay_hand_on_context(),
-    refusal=Some(fn(ans : base_codec::Json, reason : String) -> Option[effect::EffectError] {
-      match station_mesh_refusal(ans, reason) {
-        Some(err) => {
-          let adm = parse_mesh_admission(ans)
-          self.last_admission = Some(adm)
-          match self.config.on_admission { Some(cb) => cb(adm); None => () }
-          Some(err)
-        }
-        None => None
-      }
-    }),
+    // (the station's word as the link's error, read by `record_failed_admission`)
+    refusal=Some(fn(ans : base_codec::Json, reason : String) -> Option[effect::EffectError] { station_mesh_refusal(ans, reason) }),
   )
   let store = match self.config.store {
     Some(s) => s
@@ -1392,7 +1422,12 @@ pub fn MeshStationTransport::close_k(
   match self.mesh_inst {
     Some(m) => {
       self.mesh_inst = None
-      m.close_k(k)
+      // (the session's one mesh is its owner's to close: this station's link alone let go of above)
+      if self.shares_mesh() {
+        k(effect::Exit::Succeeded(()))
+      } else {
+        m.close_k(k)
+      }
     }
     None => k(effect::Exit::Succeeded(()))
   }

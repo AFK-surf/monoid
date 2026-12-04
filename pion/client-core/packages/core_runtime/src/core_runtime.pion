@@ -156,6 +156,18 @@ pub extern "C" fn pion_core_runtime_send(
     protocol::ParseRequestResult::Ok(r) => r
   }
   sess.core.note_call_auth(raw)
+  // (what a call says it was asked under, checked as it comes, before anything of it is done: `cc_call_auth.pion`)
+  match req {
+    protocol::CoreRequest::Call(id, call_name, params, _) =>
+    match sess.core.verify_call_auth(call_name, params) {
+      Some(e) => {
+        emit_reply(protocol::CoreEvent::Err(id, e))
+        return
+      }
+      None => ()
+    }
+    _ => ()
+  }
   match req {
     protocol::CoreRequest::Subscribe(id, topic, keyed, from_id, have, gen) => {
       // (a `have` or `from` of a value from before what it was asked under is not taken, `store.ts` `clientGenOk`)

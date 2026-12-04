@@ -229,6 +229,9 @@ pub struct ClientCore {
   /// has said it for any call (`store.ts` `#authEnforced`): from then on a protected write must say it.
   mut call_auth : Option[protocol::CallAuth]
   mut call_auth_enforced : Bool
+  /// Which account signed in here a workspace is (`workspaces.owner`), as the host knows every account's `/v1/me`
+  /// (`set_workspace_owner_reader`); none set, the mounted account's alone (`cc_call_auth.pion`).
+  mut workspace_owner_reader : Option[(String) -> Option[String]]
   pub mut notify_on : Bool
   pub mut notify_asked : Bool
   pub mut notify_push : Bool
@@ -443,6 +446,7 @@ pub fn ClientCore::new(
     vault: VaultMem::new(),
     call_auth: None,
     call_auth_enforced: false,
+    workspace_owner_reader: None,
     notify_on: true,
     notify_asked: false,
     notify_push: true,

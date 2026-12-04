@@ -96,6 +96,8 @@ const SAID = [
     'sub: `pw-${(await digest(email)).slice(0, 32)}`, email, name: account.name ?? "", picture: ""',
     "((body.name as string | undefined) ?? cloudProduct().name).trim() || cloudProduct().name",
   ]],
+  ["cloud/src/api.ts", apiTs, ['if (path === "/v1/push/key" && method === "GET") return pushKey(env);', 'if (path === "/v1/me" && method === "DELETE") {', "await env.ACCOUNTS.getByName(sub).erase();", "return { deleted: true };"]],
+  ["cloud/src/push.ts", read("cloud/src/push.ts"), ['return keys ? reply({ vapid: keys.publicKey }) : reply({ error: "push_not_configured" }, 404);']],
   ["cloud/src/auth.ts", authTs, ['export const denied = () => reply({ error: "invalid_session" }, 401);', 'request.headers.get("content-type")?.split(";")[0] !== "application/json"', 'value === `${origin}/auth/callback`', 'url.protocol === "http:" && url.hostname === "127.0.0.1" && Number(url.port) > 0 && url.pathname === "/oauth/callback" && !url.username && !url.password && !url.search && !url.hash']],
 ];
 for (const [file, source, lines] of SAID) {
@@ -250,6 +252,7 @@ class Loopback {
     this.sessions = new Map(); // access -> account; refresh -> account, while its session (`sid`) lives
     this.issued = new Map(); // every token given, its session ended or not (its signature still holds)
     this.endedAsked = []; // what was asked with the access token of a session that ended
+    this.deleted = []; // the accounts deleted (`DELETE /v1/me`), by sub
     this.rotations = 0;
     this.retries = 0;
     this.current = new Map(); // a session (`sid`) -> its refresh token now (`account.ts` `session.refreshHash`)
@@ -508,6 +511,8 @@ class Loopback {
     }
     // still.fail's changelog is anyone's (`api.ts` `serveChangelog`)
     if (method === "GET" && p === "/v1/changelog") return this.#json(res, 200, { entries: [] });
+    // the key a browser subscribes to pushes with is anyone's (`push.ts` `pushKey`)
+    if (method === "GET" && p === "/v1/push/key") return this.#json(res, 200, { vapid: "BLoopbackVapidKey" });
     // every other route is an account's: its access token (`api.ts`)
     const token = this.#bearer(req);
     const account = token ? this.sessions.get(token) : null;
@@ -520,6 +525,12 @@ class Loopback {
     if (this.expired.has(token)) return this.#json(res, 401, { error: "token_expired" });
     // (the cloud down: chats go on over the stations all the same, the root AGENTS.md)
     if (this.cloudDown) return this.#json(res, 503, { error: "unavailable" });
+    // the account deleted (`api.ts` `DELETE /v1/me`): every session of it ended (`erase`)
+    if (method === "DELETE" && p === "/v1/me") {
+      for (const [, a] of [...this.sessions]) if (a.sub === account.sub) this.revoke(a.sid);
+      this.deleted.push(account.sub);
+      return this.#json(res, 200, { deleted: true });
+    }
     if (method === "GET" && p === "/v1/me") {
       return this.#json(res, 200, {
         user: { sub: account.sub, email: account.email, name: account.name },
@@ -766,6 +777,12 @@ test("live contract: sign-in, /v1/me, a workspace, refresh, /v1/events and sign-
     const ended = await fetch(`${cloud.origin}/v1/auth/refresh`, { method: "POST", headers: { authorization: `Bearer ${lastRefresh}`, "content-type": "application/json" }, body: JSON.stringify({ request_id: "01ARZ3NDEKTSV4RRFFQ69G5FAW" }) });
     assert.equal(ended.status, 401);
     assert.equal((await ended.json()).error, "invalid_session");
+    state.step = "push key";
+    // `push.key`: asked as nobody (`account-provider.ts` `pushKey`), its `vapid` answered
+    const key = await core.call(17, "push.key", {});
+    assert.deepEqual(key.ok, { vapid: "BLoopbackVapidKey" }, JSON.stringify(key));
+    const keyAsk = await cloud.heard((e) => e.path === "/v1/push/key");
+    assert.equal(keyAsk.headers.authorization, undefined, "no token sent for it");
     state.step = "sign-out";
     // sign-out: /v1/auth/logout with the refresh token, `{ all: false }` (its session's end taken as `account.ts`
     // `logout` takes it: a session already ended signs out all the same)
@@ -990,6 +1007,17 @@ test("live contract: auth.password signs in as /v1/auth/password takes it, the p
     assert.ok(accessOf(REVIEW.email).length > 0, "the first account's session goes on");
     const stillMe = await fetch(`${cloud.origin}/v1/me`, { headers: { authorization: `Bearer ${reviewAccess}` } });
     assert.equal(stillMe.status, 200, "the first account's own token, the one its /v1/me went with, still taken");
+    state.step = "the second account signed in again and deleted";
+    // `DELETE /v1/me` as it (`execute.ts` `deleteAccount`), then signed out as `auth.signOut` signs out
+    const again = await core.call(24, "auth.password", { email: SECOND.email, password: SECOND.password });
+    assert.equal(again.ok?.account?.email, SECOND.email, JSON.stringify(again));
+    await untilFile(path.join(dataDir, "accounts"), (text) => text.includes(subOf(SECOND.email)), core);
+    const deleted = await core.call(25, "auth.deleteAccount", { account: subOf(SECOND.email) });
+    assert.equal(deleted.ok, null, JSON.stringify(deleted));
+    assert.deepEqual(cloud.deleted, [subOf(SECOND.email)], "deleted at the cloud as itself");
+    await untilFile(path.join(dataDir, "accounts"), (text) => !text.includes(subOf(SECOND.email)) && text.includes(subOf(REVIEW.email)), core);
+    assert.deepEqual(accessOf(SECOND.email), [], "its sessions ended with it");
+    await settle(core, cloud);
     state.step = "a password that is too short to be an account's";
     const short = await core.call(10, "auth.password", { email: "short@example.com", password: "too-short" });
     assert.equal(short.error?.code, "login_wrong_password", JSON.stringify(short));
