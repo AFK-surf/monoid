@@ -204,6 +204,34 @@ test "wave_b5a: apply_sse_batch validates before coalesce and preserves again cu
   b5a_must(!seen_mem[0].2, "coalesced screens carried id=2 (> told_head=1), so again must be false")
 }
 
+test "wave_b5a: missed event for another workspace is ignored without resync or splitting coalesce" {
+  let rt = effect::Runtime::new()
+  let sim_db = SimAccountDb::new(rt)
+  let db = b5a_open_db(sim_db)
+  let frame_outbox : outbox::FrameOutbox[CoreEvent] = outbox::FrameOutbox::new(fn() -> Unit {})
+  let sim_st = SimStation::new(rt)
+  let ev = StationEvents::new("ws1", "ws1/st1", db, frame_outbox, sim_st.transport())
+  let missed_calls : Array[Int] = [0]
+  ev.on_missed = fn() -> Unit { missed_calls[0] += 1 }
+  let seen_mem : Array[(String, base_codec::Json)] = []
+  ev.on_memory_event = fn(name : String, payload : base_codec::Json) -> Unit {
+    seen_mem.push((name, payload))
+  }
+  let batch : Array[wire::Event] = [
+    wire::Event::{ id: Some("10"), name: "screens", data: "{\"workspace\":\"ws1\",\"v\":1}" },
+    wire::Event::{ id: Some("11"), name: "missed", data: "{\"workspace\":\"ws-other\"}" },
+    wire::Event::{ id: Some("12"), name: "missed", data: "{bad json" },
+    wire::Event::{ id: Some("13"), name: "screens", data: "{\"workspace\":\"ws1\",\"v\":2}" },
+  ]
+  match ev.apply_sse_batch(batch) {
+    sql::SqlResult::Ok(_) => ()
+    sql::SqlResult::Err(e) => panic("batch failed: " + e.to_string())
+  }
+  b5a_must(ev.last_event_id == Some("13"), "cursor advanced to 13")
+  b5a_must(ev.resync_needed == 0 && missed_calls[0] == 0, "other-workspace / corrupt missed must not trigger resync")
+  b5a_must(seen_mem.length() == 1 && j_int(seen_mem[0].1, "v") == 2, "ws1 screens coalesced across ignored missed frames")
+}
+
 test "wave_b5a: apply_sse_batch coalesces 40 overview-patches to 1 DB write and advances cursor" {
   let rt = effect::Runtime::new()
   let sim_db = SimAccountDb::new(rt)

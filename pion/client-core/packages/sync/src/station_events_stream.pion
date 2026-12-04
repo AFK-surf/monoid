@@ -308,7 +308,7 @@ pub fn StationEvents::apply_sse_batch(self : StationEvents, events : Array[wire:
       }
       None => ()
     }
-    if ev.name == "workload" || ev.name == "missed" {
+    if ev.name == "workload" {
       valid_events.push(ev)
       continue
     }
