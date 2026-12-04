@@ -37,10 +37,10 @@ fi
 ALLOWED='^mb_core_(start|send|stop|screen_ack|screen_ack_wait|screen_input|route_media|data_dir)$'
 # The library defines no `mb_core_*` of its own: one it did would bind the app's core calls to itself, and would also
 # drop out of the external list below (`comm -23`) unseen. The only ones it may define are the weak fallbacks for what
-# `apple_core.mm` answers when linked (`stillfail_reports_apple.m`'s `mb_core_shell_stats` and `mb_core_sample_js`, invar
-# `ios_app.m`'s `mb_core_tap_line` and `mb_core_perf_line`), which no portable `nm` tells from strong ones: they are
-# named here, never a `core_api.h` name.
-WEAK_FALLBACKS='^mb_core_(shell_stats|sample_js|tap_line|perf_line)$'
+# `apple_core.mm` / `apple_engine.m` answer when linked (`stillfail_reports_apple.m`'s `mb_core_shell_stats` and
+# `mb_core_sample_js`, invar `ios_app.m`'s `mb_core_tap_line`, `mb_core_perf_line`, and `mb_core_pushed`), which no
+# portable `nm` tells from strong ones: they are named here, never a `core_api.h` name.
+WEAK_FALLBACKS='^mb_core_(shell_stats|sample_js|tap_line|perf_line|pushed)$'
 own="$(grep -E '^mb_core_' "$TMP/defined" | grep -vE "$WEAK_FALLBACKS" || true)"
 if [ -n "$own" ]; then
   echo "check-ui-ts-symbols.sh: $LIB defines mb_core_* (the app's core is to define them):" >&2
