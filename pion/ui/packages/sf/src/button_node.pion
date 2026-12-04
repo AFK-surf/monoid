@@ -370,9 +370,21 @@ fn lit_before_press(v : view::View, b : headless::Button, hand : motion::NodeWay
 // moved to 00_init_order.pion: button_press_shade
 
 ///|
-/// Moves driven by a button's `label`: animates label state changes with `button_reshape`, and snaps immediately
-/// (`@motion.Snap(0.0)`) on a global `language()` switch so buttons settle alongside surrounding page text instead of
-/// flying across reflowed rows.
-fn button_moves_for(v : view::View, label : () -> String) -> motion::Moves {
-  motion::moves_for(v, fn() { (language(), label()) }, spec_of=fn(was, now) { if was.0 != now.0 { motion::Spec::Snap(0.0) } else { button_reshape } })
+/// Moves driven by a button's `label`:
+/// In a non-wrapping row with siblings (`v.can_resize_across()` and `allow_across`), drives the width change in layout
+/// via `View::resizes(across=true)` and returns `motion::Spec::Snap(0.0)` so row siblings glide cleanly without FLIP
+/// overlap; elsewhere snaps on a global `language()` switch (so buttons settle alongside surrounding page text instead
+/// of flying across reflowed rows) and runs `button_reshape` FLIP for standalone/column label changes.
+fn button_moves_for(v : view::View, label : () -> String, allow_across? : Bool) -> motion::Moves {
+  let allow_across = match allow_across { Some(__mbt_v) => __mbt_v, None => true }
+  motion::moves_for(v, fn() { (language(), label()) }, spec_of=fn(was, now) {
+    if was.0 != now.0 {
+      motion::Spec::Snap(0.0)
+    } else if allow_across && was.1 != now.1 && v.can_resize_across() {
+      v.resizes(across=true) |> ignore
+      motion::Spec::Snap(0.0)
+    } else {
+      button_reshape
+    }
+  })
 }

@@ -107,8 +107,13 @@ fn Env::choose_hand(self : Env, i : Int) -> Unit {
 ///|
 /// The language chosen: `i` of env_langs.
 fn Env::choose_lang(self : Env, i : Int) -> Unit {
-  self.lang.set(i)
-  sf::set_language(if i > 0 { Some(env_langs[i].0) } else { Option::None })
+  if i == self.lang.get() {
+    return
+  }
+  view::answering(fn() {
+    self.lang.set(i)
+    sf::set_language(if i > 0 { Some(env_langs[i].0) } else { Option::None })
+  })
 }
 
 ///|
