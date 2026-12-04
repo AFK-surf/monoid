@@ -196,3 +196,79 @@ test "runtime: 7E a viewer's chat: projects shown, never written; no terminal to
   rsl_must(!viewer.contains("\"projectsWritable\"") && !viewer.contains("\"canTerminal\""), "never written, no terminal: " + viewer)
   rsl_must(viewer.contains("\"id\":41,\"value\""), "its list: " + viewer)
 }
+
+test "runtime: 7E a move failure let be is kept only for an account signed in, a station it reads and a database it writes" {
+  let h = Harness::new()
+  let (sess, station) = rsl_session(h)
+  let meta : Map[String, String] = Map::new()
+  let version : Array[Int] = [1]
+  h.extra_sql.push(fn(stmt : String, p : Array[base_codec::Json]) -> Option[Array[base_codec::Json]] {
+    if stmt == "PRAGMA user_version" {
+      return Some([base_codec::json_arr([base_codec::json_int(version[0])])])
+    }
+    if stmt == "SELECT value FROM meta WHERE key = ?" {
+      return Some(match meta.get(param_text(p, 0)) { Some(v) => [base_codec::json_arr([base_codec::json_str(v)])]; None => [] })
+    }
+    if stmt == "INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)" {
+      meta.set(param_text(p, 0), param_text(p, 1))
+      return Some([])
+    }
+    None
+  })
+  let dismiss = fn(id : Int, st : String) -> Unit {
+    send(h, sess, "{\"id\":" + id.to_string() + ",\"call\":\"chat.dismissMoveFailed\",\"params\":{\"station\":\"" + st + "\",\"session\":\"k-1\",\"at\":5000}}")
+  }
+  // a station of a workspace not the account's: nothing kept, nothing told
+  pion_rt_test_emitted_clear()
+  let _ = sess.core.take_device_touched()
+  dismiss(50, IT_WS2 + "/" + IT_ST2)
+  rsl_must(emitted("\"id\":50,\"ok\":null") == 1 && meta.get("moveFailedDismissed").is_none(), "another workspace's station: " + emitted_text())
+  rsl_must(!sess.core.take_device_touched().contains("chat"), "no chat told for it")
+  // a database a newer core wrote: read-only here, nothing kept
+  version[0] = 99
+  dismiss(51, station)
+  rsl_must(emitted("\"id\":51,\"ok\":null") == 1 && meta.get("moveFailedDismissed").is_none(), "a newer core's database: " + emitted_text())
+  version[0] = 1
+  // the account's session ended: nothing kept
+  sess.core.membership.set_unauthenticated(true)
+  dismiss(52, station)
+  rsl_must(emitted("\"id\":52,\"ok\":null") == 1 && meta.get("moveFailedDismissed").is_none(), "signed out: " + emitted_text())
+  sess.core.membership.set_unauthenticated(false)
+  // no account's database bound (its session standing all the same): nothing kept
+  sess.core.db_account_sub = None
+  dismiss(54, station)
+  rsl_must(emitted("\"id\":54,\"ok\":null") == 1 && meta.get("moveFailedDismissed").is_none(), "no account's database: " + emitted_text())
+  sess.core.db_account_sub = Some("u-a")
+  // (all standing: kept)
+  dismiss(53, station)
+  rsl_must(meta.get("moveFailedDismissed") == Some("[[\"" + station + "\",\"k-1\",5000]]"), "kept: " + meta.get("moveFailedDismissed").unwrap_or(""))
+}
+
+test "runtime: 7E a station's update says a message is still being sent only of one it has not numbered, as kept" {
+  let h = Harness::new()
+  let (sess, station) = rsl_session(h)
+  rsl_canned_chat(h, station)
+  h.overviews.set(station, rsl_overview("[]", "[{\"id\":\"station\",\"state\":\"updating\",\"progress\":\"40%\"}]", "{}"))
+  let outbox = fn(seq : String) -> Unit {
+    h.canned.set("SELECT station, thread, json FROM outbox WHERE station = ? AND thread = ?", [
+      base_codec::json_arr([
+        base_codec::json_str(station), base_codec::json_int(42),
+        base_codec::json_str("[{\"id\":\"o1\",\"clientKey\":\"o1\",\"text\":\"hi\",\"state\":\"sending\",\"createdAt\":1" + seq + "}]"),
+      ]),
+    ])
+  }
+  // numbered by the station already (its POST answered): the update's line says the progress alone
+  outbox(",\"seq\":7")
+  pion_rt_test_emitted_clear()
+  send(h, sess, "{\"id\":60,\"subscribe\":{\"topic\":\"chat\",\"station\":\"" + station + "\",\"thread\":42}}")
+  let _ = drain_and_emit(sess)
+  let numbered = emitted_text()
+  rsl_must(numbered.contains("\"stationUpdate\":{\"tone\":\"busy\"") && numbered.contains("\"detail\":\"40%\""), "numbered: the progress alone: " + numbered)
+  rsl_must(!numbered.contains("\"waits\""), "numbered: not waiting for the update: " + numbered)
+  // not numbered yet: said under the update, and waiting for it
+  outbox("")
+  pion_rt_test_emitted_clear()
+  emit_topic_refresh(sess, "chat")
+  let unsent = emitted_text()
+  rsl_must(unsent.contains("\"id\":60,") && !unsent.contains("\"detail\":\"40%\"") && unsent.contains("\"waits\""), "not numbered: said and waiting: " + unsent)
+}

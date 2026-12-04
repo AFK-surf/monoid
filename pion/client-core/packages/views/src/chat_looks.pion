@@ -149,6 +149,7 @@ pub fn station_update(
   manager : Bool,
   name : String,
   lang : String,
+  kept : OutboxKept = no_outbox_kept(),
 ) -> Option[base_codec::Json] {
   let mut update : Option[base_codec::Json] = None
   for u in cl_arr(overview, "updates") {
@@ -188,7 +189,7 @@ pub fn station_update(
   if state == Some("updating") {
     let mut sending = false
     for e in cl_arr(chat, "outbox") {
-      if cl_str(e, "state") == Some("sending") && entry_unsent(e) {
+      if cl_str(e, "state") == Some("sending") && kept_unsent(e, kept) {
         sending = true
       }
     }
@@ -265,20 +266,17 @@ pub fn station_update(
   None
 }
 
-/// An entry the station has not numbered yet (`seq` none).
-fn entry_unsent(e : base_codec::Json) -> Bool {
-  match cl_get(e, "seq") {
-    None | Some(base_codec::Json::Null) => true
-    _ => false
-  }
-}
-
 // ── the outbox ──
 
 /// How an outbox entry was kept, beside how it is shown: what `looks.ts` reads of it that `outgoing_shown` leaves out.
 pub struct OutboxKept {
   /// The kept entry by its shown id (`None`: none kept by it).
   raw_of : (String) -> Option[base_codec::Json]
+}
+
+/// Nothing kept beside what is shown.
+pub fn no_outbox_kept() -> OutboxKept {
+  OutboxKept::{ raw_of: fn(_ : String) -> Option[base_codec::Json] { None } }
 }
 
 /// An entry as kept, read through: its shown fields first, else its kept ones.

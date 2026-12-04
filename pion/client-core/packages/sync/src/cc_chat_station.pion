@@ -203,7 +203,7 @@ fn ClientCore::with_chat_station(
     sql::SqlResult::Err(_) => None
   }
   let open = self.device_pages.notices_open.get(station).is_some()
-  let update = views::station_update(overview, out, dismissed, open, manager, name, lang)
+  let update = views::station_update(overview, out, dismissed, open, manager, name, lang, kept=kept)
   match update {
     Some(u) => out = present::cj_with(out, "stationUpdate", u)
     None => ()
@@ -328,14 +328,17 @@ fn ClientCore::chat_again_in(self : ClientCore, ms : Double, now : Int64) -> Uni
   self.device_pages.cold_at = Some(at)
   self.device_pages.cold_turn += 1
   let turn = self.device_pages.cold_turn
+  let account = self.account_epoch
   let wait = at - now
   let delay = if wait < 0L { 0 } else if wait > 2147483647L { 2147483647 } else { wait.to_int() }
   // timer: a chat's agent's prompt cache runs out by the clock, no station saying so (`#moments.reached`)
   self.rt.after_with(delay, fn() -> Unit {
-    if self.device_pages.cold_turn == turn {
-      self.device_pages.cold_at = None
-      self.chat_told_again()
+    // (a wait of an account let go of, or one a later wait took the place of, tells nothing)
+    if self.account_epoch != account || self.device_pages.cold_turn != turn {
+      return
     }
+    self.device_pages.cold_at = None
+    self.chat_told_again()
   }, true, "chat:cache-cold")
 }
 
@@ -422,6 +425,11 @@ fn ClientCore::call_chat_dismiss_move_failed(self : ClientCore, id : Int64, para
     Some(base_codec::Json::Num(n, _)) => n
     _ => 0.0
   }
+  // (no account's database to keep it in, or one this core may not write: nothing kept nor told, `local.ts`'s
+  // `db === undefined` / `db.readOnly`; a station not readable is none of this account's)
+  if !self.move_failed_writable(station) {
+    return Some(protocol::CoreEvent::Ok(id, base_codec::Json::Null, None))
+  }
   let all = self.move_failed_dismissed_all()
   let mut prev = 0.0
   for e in all {
@@ -463,6 +471,22 @@ fn ClientCore::call_chat_dismiss_move_failed(self : ClientCore, id : Int64, para
   }
   self.chat_told_again()
   Some(protocol::CoreEvent::Ok(id, base_codec::Json::Null, None))
+}
+
+/// Whether a move failure of `station` let be may be kept (`local.ts` `dismissMoveFailed`'s `data.of(station)` and
+/// `readOnly`): an account signed in whose session stands, the station readable and of a workspace the account holds,
+/// and its database one this core writes (not a newer core's, `open_account_db`'s read-only).
+fn ClientCore::move_failed_writable(self : ClientCore, station : String) -> Bool {
+  if self.membership.is_unauthenticated() || self.membership.is_session_invalidated() || self.db_account_sub.is_none() {
+    return false
+  }
+  if !self.can_read_station(station) || !self.choose_ws_held(choose_scope_of(station)) {
+    return false
+  }
+  match store::version_of(self.db) {
+    sql::SqlResult::Ok(v) => v <= store::schema_version()
+    sql::SqlResult::Err(_) => false
+  }
 }
 
 /// The entries by `at`, the newest first (a stable insertion sort: a few hundred at most).
