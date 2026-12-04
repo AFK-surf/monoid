@@ -163,13 +163,11 @@ priv enum SignInButtons {
   Code
   /// the person's own step: the screen, and 我已登录
   Person
-  /// no login matched the site: offer manual item selection or signing in on the screen
+  /// no login matched the site: 手动选择条目 (the vault's logins in a pick beside it, never on the card) or the screen
   NoMatch
   /// the password manager's logins of the site to pick from
   Choosing
-  /// manual item picker with search across all logins in the vault
-  ChoosingManual
-  /// explicit confirmation for a manually picked item
+  /// a login picked by hand, confirmed before it goes: 确认填入, 重新选择 (the pick again), or the screen
   ConfirmManual
   /// waiting: the password manager (where there is one here), the Bitwarden plugin (where it is on and connected), on
   /// the screen, and whether to keep it
@@ -259,17 +257,12 @@ fn signin_foot_node(v : @view.View, core : @settings.Core, station : String, ses
               Some(to) => @sf.t("android-misc.signin.bitwardenPick", args=[("host", a.origin), ("station", to)])
               None => @sf.t("android-misc.screen.fill.pick", args=[("host", a.site)])
             }
-          "choosing_manual" =>
-            match signin_bitwarden_to.get(a.id) {
-              Some(bw_to) => @sf.t("android-misc.signin.bitwardenPickManual", args=[("host", a.origin), ("station", bw_to)])
-              None => @sf.t("android-misc.signin.pickManualHint", args=[("host", a.origin)])
-            }
           "confirm_manual" =>
             match signin_runs.get(a.id).bind(fn(r) { r.confirm_item.get() }) {
               Some(l) => {
-                let label = if l.username == "" { l.title } else { l.title + " · " + l.username }
                 let to = signin_bitwarden_to.get(a.id).unwrap_or(@settings.station_name(station))
-                @sf.t("android-misc.signin.confirmManual", args=[("item", label), ("origin", a.origin), ("station", to)])
+                let account = if l.username == "" { "—" } else { l.username }
+                @sf.t("android-misc.signin.confirmManual", args=[("name", l.title), ("account", account), ("origin", a.origin), ("station", to)])
               }
               None => ""
             }
@@ -291,7 +284,6 @@ fn signin_foot_node(v : @view.View, core : @settings.Core, station : String, ses
         match step() {
           "no_match" => NoMatch
           "choosing" => Choosing
-          "choosing_manual" => ChoosingManual
           "confirm_manual" => ConfirmManual
           _ => SignInButtons::Asking(signin_manager(), signin_bitwarden_on(core, station, ask()))
         }
@@ -342,6 +334,29 @@ fn signin_foot_node(v : @view.View, core : @settings.Core, station : String, ses
           ) -> (@view.View, Bool) -> Unit {
             fn(at, across) { @sf.button_node(at, label, press, tone~, busy~, disabled~, across~, card_words=!across) |> ignore }
           }
+          // (a button that opens the pick of the vault's logins beside itself: each made, its own node)
+          let picks = fn(label : () -> String, tone : @sf.Tone, busy : () -> Bool, disabled : () -> Bool) -> (@view.View, Bool) -> Unit {
+            fn(at, across) {
+              let made : Ref[@view.View?] = Ref(None)
+              made.val = Some(
+                @sf.button_node(
+                  at,
+                  label,
+                  fn() {
+                    match made.val {
+                      Some(b) => signin_pick_manual(core, station, session, now(), b)
+                      None => ()
+                    }
+                  },
+                  tone~,
+                  busy~,
+                  disabled~,
+                  across~,
+                  card_words=!across,
+                ),
+              )
+            }
+          }
           let never = fn() { false }
           let sending = fn() { step() == "sending" }
           let denying = fn() { step() == "denying" }
@@ -389,132 +404,6 @@ fn signin_foot_node(v : @view.View, core : @settings.Core, station : String, ses
             })
             |> ignore
           }
-          if kind is ChoosingManual {
-            let search = @ui.Field::new()
-            let local_offset = @signals.signal(0)
-            let is_bw = fn() { signin_runs.get(id()).map(fn(r) { r.source == "bitwarden" }).unwrap_or(false) }
-            col.reacts(
-              fn() { search.composed_said().trim(chars=" ").to_owned() },
-              fn(q) {
-                @signals.untracked(fn() {
-                  if is_bw() {
-                    let prev_q = signin_runs.get(id()).map(fn(r) { r.manual_query.untracked() }).unwrap_or("")
-                    if q != prev_q {
-                      let sess = signin_runs.get(id()).map(fn(r) { if r.session != "" { r.session } else { session } }).unwrap_or(session)
-                      signin_bitwarden_page(core, station, sess, now(), q, 0)
-                    }
-                  } else {
-                    local_offset.set(0)
-                  }
-                })
-              },
-            )
-            let filtered_local = fn() {
-              let all = signin_runs.get(id()).map(fn(r) { r.choices.get() }).unwrap_or([])
-              let q = search.composed_said().trim(chars=" ").to_owned().to_lower()
-              if q == "" {
-                all
-              } else {
-                all.filter(fn(l) { l.title.to_lower().contains(q) || l.username.to_lower().contains(q) })
-              }
-            }
-            let page_offset = fn() {
-              if is_bw() {
-                signin_runs.get(id()).map(fn(r) { r.manual_offset.get() }).unwrap_or(0)
-              } else {
-                local_offset.get()
-              }
-            }
-            let page_total = fn() {
-              if is_bw() {
-                signin_runs.get(id()).map(fn(r) { r.manual_total.get() }).unwrap_or(0)
-              } else {
-                filtered_local().length()
-              }
-            }
-            let visible = fn() {
-              if is_bw() {
-                let off = page_offset()
-                signin_runs.get(id()).map(fn(r) { r.choices.get().mapi(fn(i, l) { (off + i, l) }) }).unwrap_or([])
-              } else {
-                let f = filtered_local()
-                let off = page_offset()
-                let end = if off + signin_manual_limit > f.length() { f.length() } else { off + signin_manual_limit }
-                let out : Array[(Int, @hostapi.PasswordLogin)] = []
-                for i in off..<end {
-                  out.push((i, f[i]))
-                }
-                out
-              }
-            }
-            let page_has_more = fn() {
-              if is_bw() {
-                signin_runs.get(id()).map(fn(r) { r.manual_has_more.get() }).unwrap_or(false)
-              } else {
-                page_offset() + signin_manual_limit < filtered_local().length()
-              }
-            }
-            let go_page = fn(next_offset : Int) {
-              let clamped = if next_offset < 0 { 0 } else { next_offset }
-              if is_bw() {
-                let q = search.composed_said().trim(chars=" ").to_owned()
-                let sess = signin_runs.get(id()).map(fn(r) { if r.session != "" { r.session } else { session } }).unwrap_or(session)
-                signin_bitwarden_page(core, station, sess, now(), q, clamped)
-              } else {
-                local_offset.set(clamped)
-              }
-            }
-            col.box(fn(list) {
-              @sf.style_node(list, fn() { signin_typed.then(@sf.over_foot_reach(@sf.button_height())) })
-              @sf.input_node(list, search, placeholder=@sf.t("android-misc.signin.searchItem"), solid=true, card_words=true) |> ignore
-              list.each(visible, fn(p) { ({ idx: p.0, id: p.1.id } : SigninChoiceKey) }, fn(r, item) {
-                let words = fn() {
-                  let l = item.get().1
-                  if l.username == "" { l.title } else { l.title + " · " + l.username }
-                }
-                signin_choice_node(r, words, fn() { signin_stage_manual(now(), item.untracked().1) })
-              })
-              list.show(fn() { page_total() == 0 }, fn(s) {
-                @sf.words_node(s, fn() { @sf.t("android-misc.signin.searchEmpty") }, fn() { @sf.ask_note }) |> ignore
-              })
-              list.show(fn() { page_total() > signin_manual_limit }, fn(s) {
-                s.width_share(Is(1.0)) |> ignore
-                @sf.words_node(
-                  s,
-                  fn() {
-                    let off = page_offset()
-                    let vis_len = visible().length()
-                    let from_n = if vis_len == 0 { 0 } else { off + 1 }
-                    let to_n = off + vis_len
-                    @sf.t(
-                      "android-misc.signin.pageRange",
-                      args=[("from", from_n.to_string()), ("to", to_n.to_string()), ("total", page_total().to_string())],
-                    )
-                  },
-                  fn() { @sf.ask_note },
-                )
-                |> ignore
-                @sf.ask_buttons_node(s, fn(f) {
-                  button(
-                    fn() { @sf.t("android-misc.signin.prevPage") },
-                    fn() { go_page(page_offset() - signin_manual_limit) },
-                    Ghost,
-                    never,
-                    fn() { page_offset() <= 0 || busy_end() },
-                  )(f, false)
-                  button(
-                    fn() { @sf.t("android-misc.signin.nextPage") },
-                    fn() { go_page(page_offset() + signin_manual_limit) },
-                    Ghost,
-                    never,
-                    fn() { !page_has_more() || busy_end() },
-                  )(f, false)
-                })
-                |> ignore
-              })
-            })
-            |> ignore
-          }
           let parts = match kind {
             NoButtons => []
             Filling => [button(fn() { @sf.t("android-misc.signin.filling") }, fn() {  }, Primary, fn() { true }, fn() { true })]
@@ -534,15 +423,10 @@ fn signin_foot_node(v : @view.View, core : @settings.Core, station : String, ses
                 button(fn() { @sf.t("android-misc.signin.openScreen") }, screen, Primary, never, denying),
                 button(fn() { @sf.t("android-misc.signin.doneSelf") }, fn() { signin_self(core, station, now(), true) }, Ghost, never, denying),
               ]
-            NoMatch =>
+            NoMatch => {
+              let loading = fn() { signin_runs.get(id()).map(fn(r) { r.manual_loading.get() }).unwrap_or(false) }
               [
-                button(
-                  fn() { @sf.t("android-misc.signin.pickManual") },
-                  fn() { signin_pick_manual(core, station, session, now()) },
-                  Primary,
-                  never,
-                  busy_end,
-                ),
+                picks(fn() { @sf.t("android-misc.signin.pickManual") }, Primary, loading, fn() { loading() || busy_end() }),
                 button(
                   fn() { @sf.t("android-misc.signin.onScreen") },
                   fn() {
@@ -554,7 +438,8 @@ fn signin_foot_node(v : @view.View, core : @settings.Core, station : String, ses
                   busy_end,
                 ),
               ]
-            Choosing | ChoosingManual =>
+            }
+            Choosing =>
               [
                 button(
                   fn() { @sf.t("android-misc.signin.onScreen") },
@@ -576,13 +461,7 @@ fn signin_foot_node(v : @view.View, core : @settings.Core, station : String, ses
                   fn() { step() == "getting" || step() == "otp" || step() == "sending" || step() == "bitwarden" },
                   busy_end,
                 ),
-                button(
-                  fn() { @sf.t("android-misc.signin.backToList") },
-                  fn() { signin_back_to_manual(now()) },
-                  Ghost,
-                  never,
-                  busy_end,
-                ),
+                picks(fn() { @sf.t("android-misc.signin.pickAgain") }, Ghost, never, busy_end),
                 button(
                   fn() { @sf.t("android-misc.signin.onScreen") },
                   fn() {
@@ -647,7 +526,7 @@ fn signin_foot_node(v : @view.View, core : @settings.Core, station : String, ses
             }
           }
           let has_keep = match kind {
-            NoMatch | Choosing | ChoosingManual | ConfirmManual | Asking(_, _) => true
+            NoMatch | Choosing | ConfirmManual | Asking(_, _) => true
             _ => false
           }
           if !has_keep {
@@ -703,10 +582,6 @@ fn signin_foot_node(v : @view.View, core : @settings.Core, station : String, ses
   })
   |> ignore
 }
-
-///|
-/// Maximum rows shown at once in the manual item picker before prompting the user to filter.
-let signin_manual_limit : Int = 4
 
 ///|
 /// A sign-in card's header: its title beside the top-right cancel ×.

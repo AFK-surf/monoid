@@ -20,10 +20,8 @@ priv struct SignInRun {
   choices : @signals.Signal[Array[@hostapi.PasswordLogin]]
   /// Item waiting for explicit user confirmation in `confirm_manual`.
   confirm_item : @signals.Signal[@hostapi.PasswordLogin?]
-  manual_query : @signals.Signal[String]
-  manual_offset : @signals.Signal[Int]
-  manual_total : @signals.Signal[Int]
-  manual_has_more : @signals.Signal[Bool]
+  /// Bitwarden's whole list asked for a manual pick (its 手动选择条目 at work till it comes)
+  manual_loading : @signals.Signal[Bool]
   mut manual_req_seq : Int
   mut source : String
   /// the chat's session, which the core finds where it is now by (a chat moved to another station: its card's)
@@ -104,10 +102,7 @@ fn signin_run(id : String) -> SignInRun {
         run: @signals.signal_ref(None),
         choices: @signals.signal([]),
         confirm_item: @signals.signal(None),
-        manual_query: @signals.signal(""),
-        manual_offset: @signals.signal(0),
-        manual_total: @signals.signal(0),
-        manual_has_more: @signals.signal(false),
+        manual_loading: @signals.signal(false),
         manual_req_seq: 0,
         source: "",
         session: "",
@@ -233,56 +228,131 @@ fn signin_op_no_match(ask : SignInAsk, all : Array[@hostapi.PasswordLogin]) -> U
   let run = signin_run(ask.id)
   run.source = ""
   run.choices.set(all)
-  run.manual_query.set("")
-  run.manual_offset.set(0)
-  run.manual_total.set(all.length())
-  run.manual_has_more.set(all.length() > signin_manual_limit)
   signin_notes[ask.id] = @sf.t("android-misc.screen.fill.none", args=[("host", ask.site)])
   signin_steps[ask.id] = "no_match"
 }
 
 ///|
-/// 手动选择条目 pressed after no match: open paginated manual selection.
-fn signin_pick_manual(core : @settings.Core, station : String, session : String, ask : SignInAsk) -> Unit {
+/// 手动选择条目 (or 重新选择) pressed, `from` the button: the vault's logins picked from in a panel beside it (a sheet
+/// on 小屏), never listed on the card. 1Password's are the list already read; Bitwarden's whole list (names and
+/// accounts, no password) is asked of the core first, once, the button at work meanwhile.
+fn signin_pick_manual(core : @settings.Core, station : String, session : String, ask : SignInAsk, from : @view.View) -> Unit {
   let run = signin_run(ask.id)
-  run.confirm_item.set(None)
-  run.confirmed_station = ""
-  run.confirmed_origin = ""
   run.manual = true
-  run.manual_query.set("")
-  run.manual_offset.set(0)
-  if run.source == "bitwarden" {
+  if run.source == "bitwarden" && run.choices.untracked().is_empty() {
     let sess = if run.session != "" { run.session } else { session }
-    signin_bitwarden_page(core, station, sess, ask, "", 0)
+    signin_bitwarden_manual(core, station, sess, ask, from)
     return
   }
-  let total = run.choices.untracked().length()
-  run.manual_total.set(total)
-  run.manual_has_more.set(total > signin_manual_limit)
-  signin_steps[ask.id] = "choosing_manual"
+  signin_manual_open(ask, from)
 }
 
 ///|
-/// Request one paginated manual-search page from Bitwarden in core without clearing the card's search input.
-fn signin_bitwarden_page(
-  core : @settings.Core,
-  station : String,
-  session : String,
-  ask : SignInAsk,
-  query : String,
-  offset : Int,
-) -> Unit {
+/// The panel of card `ask`'s logins as they are held now, beside `from` (a sheet on 小屏): a search over them, then
+/// each by its name, its account under it, the one staged checked, in a list that makes only the rows in sight
+/// (panel_list_node: a vault holds hundreds, more than a pick's list may draw at once); as tall as they are, up to
+/// signin_pick_tall of the window. Picked, it closes and the login is staged for confirming (signin_stage_manual)
+/// while the card still waits for one.
+fn signin_manual_open(ask : SignInAsk, from : @view.View) -> Unit {
+  let r = signin_run(ask.id)
+  let all = r.choices.untracked()
+  if all.is_empty() {
+    return
+  }
+  let staged = r.confirm_item.untracked().map(fn(l) { l.id }).unwrap_or("")
+  // (what each is found by: its name and account, lower-cased once)
+  let hay = all.map(fn(l) { (l.title + "\n" + l.username).to_lower() })
+  let query : @signals.Signal[String] = @signals.signal("")
+  let field = @ui.Field::new()
+  let id = ask.id
+  @sf.panel_nodes(
+    @sf.t("android-misc.signin.pickManual"),
+    fn(pv, close) {
+      pv.box(fn(col) {
+        col.grow(Is(1.0)).min_height(Is(Some(0.0))).width_share(Is(1.0)).gap(Is(8.0)) |> ignore
+        // (the field on the rows' words' line, as a panel's own search stands: panel_field_in_node)
+        col.box(fn(sb) {
+          @sf.style_node(sb, fn() { @sf.panel_field_in_node(sb) })
+          @sf.panel_search_input_node(sb, field, fn() { @sf.t("common.search") }, edited=fn(words) { query.set(words) })
+          |> ignore
+        })
+        |> ignore
+        let found = fn() { signin_found(hay, query.get()) }
+        col.show(fn() { found().is_empty() }, fn(e) {
+          @sf.words_node(e, fn() { @sf.t("common.noMatch") }, fn() { @sf.ask_note }) |> ignore
+        })
+        @sf.panel_list_node(col, found, est=signin_pick_row_est, fn(row, k) {
+          let l = all[k]
+          let label = if l.title == "" { l.username } else { l.title }
+          let note = if l.title == "" { "" } else { l.username }
+          @sf.choice_row_node(row, fn() { label }, fn() { staged != "" && l.id == staged }, note=fn() { note }, press=fn() {
+            close()
+            if signin_manual_waits(id) {
+              signin_stage_manual(ask, l)
+            }
+          })
+        })
+        |> ignore
+      })
+      |> ignore
+    },
+    from=Node(from),
+    tall=signin_pick_tall,
+    hugs=true,
+  )
+}
+
+///|
+/// The logins `hay` holds (by their place) whose name or account holds every word of `query`, in their order.
+fn signin_found(hay : Array[String], query : String) -> Array[Int] {
+  let words : Array[String] = []
+  for w in query.to_lower().split(" ") {
+    if w.length() > 0 {
+      words.push(w.to_owned())
+    }
+  }
+  let out : Array[Int] = []
+  for i = 0; i < hay.length(); i = i + 1 {
+    let mut all_in = true
+    for w in words {
+      if !hay[i].contains(w) {
+        all_in = false
+        break
+      }
+    }
+    if all_in {
+      out.push(i)
+    }
+  }
+  out
+}
+
+///|
+/// The logins' panel's share of the window, at most (a sheet that tall on 小屏, beside the button at most that tall).
+let signin_pick_tall : Double = 0.7
+
+///|
+/// A login's row as tall as it is first taken to be, its account under its name (panel_list_node's `est`).
+let signin_pick_row_est : Double = 60.0
+
+///|
+/// Whether card `id` still waits for a login picked by hand: none matched, or one picked to confirm.
+fn signin_manual_waits(id : String) -> Bool {
+  let step = signin_steps.get(id).unwrap_or("")
+  step == "no_match" || step == "confirm_manual"
+}
+
+///|
+/// Bitwarden's logins for a manual pick of card `ask`, all of them, asked of the core (`manual`: names and accounts,
+/// no password, as 1Password's list is read whole); come, picked from beside `from` while the card still waits.
+fn signin_bitwarden_manual(core : @settings.Core, station : String, session : String, ask : SignInAsk, from : @view.View) -> Unit {
   let run = signin_run(ask.id)
   run.source = "bitwarden"
   run.session = session
   run.manual = true
-  run.manual_query.set(query)
-  run.manual_offset.set(offset)
   run.manual_req_seq = run.manual_req_seq + 1
   let seq = run.manual_req_seq
-  if signin_steps.get(ask.id) != Some("choosing_manual") {
-    signin_steps[ask.id] = "bitwarden"
-  }
+  run.manual_loading.set(true)
   let params : Array[(String, Json)] = [
     ("workspace", @settings.str(@settings.workspace_of(station))),
     ("station", @settings.str(station)),
@@ -291,36 +361,37 @@ fn signin_bitwarden_page(
     ("site", @settings.str(ask.origin)),
     ("keep", Json::boolean(signin_keep.get(ask.id).unwrap_or(true))),
     ("manual", Json::boolean(true)),
-    ("query", @settings.str(query)),
-    ("offset", Json::number(offset.to_double())),
-    ("limit", Json::number(signin_manual_limit.to_double())),
   ]
   (core.call)("password.signinFill", @settings.obj(params), fn(r) {
     match signin_runs.get(ask.id) {
-      Some(cur) if cur.manual_req_seq == seq => ()
+      Some(cur) if cur.manual_req_seq == seq => cur.manual_loading.set(false)
       _ => return
     }
     match r {
       Err(e) => signin_said(ask.id, @settings.error_text(e))
       Ok(v) => {
-        let found = @settings.items(Some(v), "choices").map(fn(c) {
-          ({ id: @settings.text(Some(c), "id"), title: @settings.text(Some(c), "name"), username: @settings.text(Some(c), "username"), vault: "" } : @hostapi.PasswordLogin)
-        })
         let cur = signin_run(ask.id)
         cur.expect = @settings.text(Some(v), "stationAddress")
         signin_bitwarden_to[ask.id] = @settings.text(Some(v), "station")
-        cur.choices.set(found)
-        cur.manual_total.set(@settings.number(Some(v), "total").to_int())
-        cur.manual_offset.set(@settings.number(Some(v), "offset").to_int())
-        cur.manual_has_more.set(@settings.flag(Some(v), "hasMore"))
-        signin_steps[ask.id] = "choosing_manual"
+        cur.choices.set(signin_bitwarden_logins(v))
+        if signin_manual_waits(ask.id) {
+          signin_manual_open(ask, from)
+        }
       }
     }
   })
 }
 
 ///|
-/// A manual choice was clicked in `choosing_manual`: require explicit confirmation of item, exact origin, and station.
+/// The logins a Bitwarden answer lists (`choices`), as the card holds them.
+fn signin_bitwarden_logins(v : Json) -> Array[@hostapi.PasswordLogin] {
+  @settings.items(Some(v), "choices").map(fn(c) {
+    ({ id: @settings.text(Some(c), "id"), title: @settings.text(Some(c), "name"), username: @settings.text(Some(c), "username"), vault: "" } : @hostapi.PasswordLogin)
+  })
+}
+
+///|
+/// A manual choice picked: require explicit confirmation of item, exact origin, and station.
 fn signin_stage_manual(ask : SignInAsk, l : @hostapi.PasswordLogin) -> Unit {
   let r = signin_run(ask.id)
   r.manual = true
@@ -345,7 +416,7 @@ fn signin_confirm_send(core : @settings.Core, station : String, ask : SignInAsk)
     signin_said(ask.id, @sf.t("android-misc.screen.fill.none", args=[("host", ask.site)]))
     return
   }
-  r.choices.set([])
+  // (the logins kept: 重新选择 picks from them again where the account read is confirmed again)
   r.confirm_item.set(None)
   r.confirmed_station = station
   r.confirmed_origin = ask.origin
@@ -354,18 +425,6 @@ fn signin_confirm_send(core : @settings.Core, station : String, ask : SignInAsk)
   r.picked = l.id
   r.vault = l.vault
   signin_op(core, station, ask, op_item_get_args(l, fields=false), "getting")
-}
-
-///|
-/// Return from `confirm_manual` back to the manual picker list.
-fn signin_back_to_manual(ask : SignInAsk) -> Unit {
-  let r = signin_run(ask.id)
-  r.confirm_item.set(None)
-  r.confirmed_station = ""
-  r.confirmed_origin = ""
-  r.confirmed_title = ""
-  r.confirmed_username = ""
-  signin_steps[ask.id] = "choosing_manual"
 }
 
 ///|
@@ -534,7 +593,6 @@ fn signin_bitwarden(
   ]
   if manual {
     params.push(("manual", Json::boolean(true)))
-    params.push(("limit", Json::number(signin_manual_limit.to_double())))
   }
   if item != "" {
     params.push(("itemId", @settings.str(item)))
@@ -556,9 +614,7 @@ fn signin_bitwarden(
           signin_said(ask.id, @settings.error_text(e))
         }
       Ok(v) => {
-        let found = @settings.items(Some(v), "choices").map(fn(c) {
-          ({ id: @settings.text(Some(c), "id"), title: @settings.text(Some(c), "name"), username: @settings.text(Some(c), "username"), vault: "" } : @hostapi.PasswordLogin)
-        })
+        let found = signin_bitwarden_logins(v)
         let is_manual = manual || @settings.flag(Some(v), "manual")
         if found.is_empty() {
           if item != "" {
@@ -573,12 +629,19 @@ fn signin_bitwarden(
           run.manual = is_manual
           signin_bitwarden_to[ask.id] = @settings.text(Some(v), "station")
           run.choices.set(found)
-          if is_manual {
-            run.manual_total.set(@settings.number(Some(v), "total").to_int())
-            run.manual_offset.set(@settings.number(Some(v), "offset").to_int())
-            run.manual_has_more.set(@settings.flag(Some(v), "hasMore"))
+          if !is_manual {
+            signin_steps[ask.id] = "choosing"
+          } else {
+            // (a manual pick not filled, its account changed since it was confirmed: confirmed again as it is now;
+            // gone from the list, picked again)
+            let again = found.filter(fn(l) { item != "" && l.id == item })
+            if again.is_empty() {
+              signin_notes[ask.id] = @sf.t("android-misc.screen.fill.none", args=[("host", ask.site)])
+              signin_steps[ask.id] = "no_match"
+            } else {
+              signin_stage_manual(ask, again[0])
+            }
           }
-          signin_steps[ask.id] = if is_manual { "choosing_manual" } else { "choosing" }
         }
       }
     }

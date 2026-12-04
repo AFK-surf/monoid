@@ -141,8 +141,10 @@ type MemState = {
   history: Map<string, Map<string, PasswordHistoryEntry>>;
   /// Settled request ids in this run (prevents stale station reads from resurrecting them).
   settled: Map<string, { status: string; provider?: string; matchedName?: string }>;
-  /// Full usernames shown to the person per `(signinId, station, itemId)` so confirmation binds full identity, not a 256-byte prefix.
-  signinShownUsernames: Map<string, string>;
+  /// What each sign-in card was shown, by `(signinId, station)`: each item's full username, so a confirmation binds the
+  /// item and account shown (not a 256-byte prefix) and only those. Kept by card, not by item, so a manual pick's whole
+  /// list never pushes another card's out.
+  signinShownUsernames: Map<string, Map<string, string>>;
   /// Subscribers' reactive invalidation marks.
   seen: Marks;
 };
@@ -1281,40 +1283,33 @@ function runCall(inner: Inner, call: Of, ctx: SpanContext): Effect.Effect<unknow
         if (!m.config || !bitwardenProvider(m).isUnlocked()) return yield* fail("password_locked", t("core-views.passwords.signinUnlock"));
         const fallback = effectiveDefaultMatch(m);
         const manual = p.manual === true;
-        const rawQuery = typeof p.query === "string" ? capUtf8Bytes(p.query.trim(), MAX_SIGNIN_QUERY_BYTES) : "";
-        const offset = typeof p.offset === "number" && Number.isFinite(p.offset) && p.offset > 0 ? Math.floor(p.offset) : 0;
-        const limit = typeof p.limit === "number" && Number.isFinite(p.limit) && p.limit > 0
-          ? Math.min(Math.floor(p.limit), MANUAL_SIGNIN_MAX_LIMIT)
-          : MANUAL_SIGNIN_DEFAULT_LIMIT;
-        // (what the card lists: the station each pick goes to, by its address, and each login's account, a pick held to both)
-        const shownKey = (entryId: string) => `${id}\0${station}\0${entryId}`;
-        const choiceOf = (it: BitwardenItem) => {
-          if (m.signinShownUsernames.size > 512) m.signinShownUsernames.clear();
-          m.signinShownUsernames.set(shownKey(it.id), it.username ?? "");
-          return {
+        // (what the card lists: the station each pick goes to, by its address, and each login's account, a pick held to
+        // both and to what the card was shown: each login's full account kept by the card, a manual pick's whole list too)
+        const cardKey = `${id}\0${station}`;
+        const shownOf = (of: readonly BitwardenItem[]) => {
+          const all = m.signinShownUsernames;
+          if (!all.has(cardKey) && all.size >= SIGNIN_CARDS_SHOWN) all.clear();
+          const shown = all.get(cardKey) ?? new Map<string, string>();
+          for (const it of of) shown.set(it.id, it.username ?? "");
+          all.set(cardKey, shown);
+          return of.map((it) => ({
             id: it.id,
             name: capUtf8Bytes(it.name, MAX_CHOICE_FIELD_BYTES),
             username: capUtf8Bytes(it.username ?? "", MAX_CHOICE_FIELD_BYTES),
-          };
+          }));
         };
         const listed = (of: readonly BitwardenItem[]) => ({
           station: stationName,
           stationAddress: station,
-          choices: of.slice(0, 10).map(choiceOf),
+          choices: shownOf(of.slice(0, 10)),
         });
-        const listedManual = (of: readonly BitwardenItem[]) => {
-          const filtered = filterManualLogins(of, rawQuery);
-          const slice = filtered.slice(offset, offset + limit);
-          return {
-            station: stationName,
-            stationAddress: station,
-            manual: true,
-            total: filtered.length,
-            offset,
-            hasMore: offset + slice.length < filtered.length,
-            choices: slice.map(choiceOf),
-          };
-        };
+        // (a manual pick's: every login, names and accounts alone, the person searching them on the device)
+        const listedManual = (of: readonly BitwardenItem[]) => ({
+          station: stationName,
+          stationAddress: station,
+          manual: true,
+          choices: shownOf(of),
+        });
         const logins = manual ? allLogins(visibleItems(m)) : siteLogins(visibleItems(m), site, fallback);
         if (logins.length === 0) {
           if (isConfiguredFolderMissing(m)) {
@@ -1333,7 +1328,7 @@ function runCall(inner: Inner, call: Of, ctx: SpanContext): Effect.Effect<unknow
         if (!picked) return yield* fail("password_no_match", t("core-views.passwords.signinNone", { host: site }));
         const pickedUsername = picked.username ?? "";
         const truncatedUsername = capUtf8Bytes(pickedUsername, MAX_CHOICE_FIELD_BYTES);
-        const shownUsername = m.signinShownUsernames.get(shownKey(picked.id));
+        const shownUsername = m.signinShownUsernames.get(cardKey)?.get(picked.id);
         if (
           truncatedUsername !== account ||
           shownUsername === undefined ||
@@ -1382,7 +1377,7 @@ function runCall(inner: Inner, call: Of, ctx: SpanContext): Effect.Effect<unknow
               ? new CoreError("password_farview_unsupported", t("core-views.passwords.signinFarviewUnsupported"))
               : new CoreError("password_fill_failed", t("core-views.passwords.signinFillFailed")),
         );
-        m1.signinShownUsernames.delete(shownKey(item.id));
+        m1.signinShownUsernames.get(cardKey)?.delete(item.id);
         if (m1.unlocked) armLockTimer(inner);
         return { filled: true, name: capUtf8Bytes(item.name, MAX_CHOICE_FIELD_BYTES) };
       }
@@ -1431,10 +1426,9 @@ function signerOrOutside(inner: Inner, ws: string): Effect.Effect<Signer, CoreEr
   );
 }
 
-const MAX_SIGNIN_QUERY_BYTES = 128;
 const MAX_CHOICE_FIELD_BYTES = 256;
-const MANUAL_SIGNIN_DEFAULT_LIMIT = 6;
-const MANUAL_SIGNIN_MAX_LIMIT = 20;
+/// Sign-in cards whose shown logins are kept to confirm against (all let go of past it, as a lock lets them go).
+const SIGNIN_CARDS_SHOWN = 64;
 
 const utf8Encoder = new TextEncoder();
 
@@ -1453,12 +1447,6 @@ function capUtf8Bytes(s: string, maxBytes: number): string {
 
 function allLogins(items: readonly BitwardenItem[]): BitwardenItem[] {
   return items.filter((it) => it.cipherType === 1 && !!it.password);
-}
-
-function filterManualLogins(items: readonly BitwardenItem[], query: string): BitwardenItem[] {
-  if (!query) return [...items];
-  const q = query.toLowerCase();
-  return items.filter((it) => it.name.toLowerCase().includes(q) || (it.username ?? "").toLowerCase().includes(q));
 }
 
 function owner(inner: Inner): Owner {

@@ -1497,28 +1497,23 @@ test("Bitwarden answers a site's sign-in card: choices without secrets, single m
   assert.equal((refused.error?.message ?? "").includes("pw-"), false);
   refuseFill = false;
 
-  // Manual item selection: core-side search and pagination (capped page, reaches beyond 6th item)
-  const manualPage1 = await ask(32, { site: "https://nothing.test", manual: true, limit: 3, offset: 0 });
-  const page1Choices = manualPage1.ok?.choices as { id: string; name: string; username: string }[];
-  assert.equal(manualPage1.ok?.manual, true);
-  assert.equal(page1Choices.length, 3);
-  assert.equal(manualPage1.ok?.hasMore, true);
-  assert.equal(typeof manualPage1.ok?.total, "number");
-  assert.ok((manualPage1.ok?.total as number) > 6);
-  assert.equal(JSON.stringify(manualPage1.ok).includes("pw-"), false);
-  const manualPage3 = await ask(321, { site: "https://nothing.test", manual: true, limit: 3, offset: 6 });
-  const page3Choices = manualPage3.ok?.choices as { id: string; name: string; username: string }[];
-  assert.ok(page3Choices.length >= 1);
-  assert.equal(page3Choices.some((c) => page1Choices.some((p1) => p1.id === c.id)), false);
-  const manualSearch = await ask(322, { site: "https://nothing.test", manual: true, query: "other" });
-  const searchChoices = manualSearch.ok?.choices as { id: string }[];
-  assert.deepEqual(searchChoices.map((c) => c.id), ["other"]);
-  assert.equal(manualSearch.ok?.total, 1);
-  assert.equal(manualSearch.ok?.hasMore, false);
-  // Overlong query is capped to 128 UTF-8 bytes without failing
-  const longQuery = await ask(323, { site: "https://nothing.test", manual: true, query: "x".repeat(300) });
-  assert.equal(longQuery.ok?.total, 0);
-  assert.deepEqual(longQuery.ok?.choices, []);
+  // Manual item selection: every login at once (names and accounts, no password), searched on the device; no pages
+  const manualAll = await ask(32, { site: "https://nothing.test", manual: true });
+  const allChoices = manualAll.ok?.choices as { id: string; name: string; username: string }[];
+  assert.equal(manualAll.ok?.manual, true);
+  assert.ok(allChoices.length > 6, `every login listed: ${allChoices.length}`);
+  assert.equal(new Set(allChoices.map((c) => c.id)).size, allChoices.length);
+  assert.ok(allChoices.some((c) => c.id === "other"));
+  assert.equal("total" in (manualAll.ok ?? {}), false);
+  assert.equal("hasMore" in (manualAll.ok ?? {}), false);
+  assert.equal(JSON.stringify(manualAll.ok).includes("pw-"), false);
+  // Shown on another card only, it is not this card's to confirm: nobody asked, nothing filled, listed again
+  await ask(321, { id: "si-other", site: "https://nothing.test", manual: true });
+  const asksBeforeOther = biometricAsks;
+  const otherCard = await ask(322, { id: "si-unshown", site: "https://nothing.test", itemId: "other", account: "c", confirmed: true, expect: "ws/st", manual: true });
+  assert.equal(biometricAsks, asksBeforeOther);
+  assert.equal(otherCard.ok?.filled, undefined);
+  assert.equal((otherCard.ok?.choices as unknown[]).length, allChoices.length);
 
   // Confirming a manually picked unlinked item fills with strict Host rule (match: 1) and does not persist memory
   const manualFill = await ask(33, { site: "https://nothing.test", itemId: "other", account: "c", confirmed: true, expect: "ws/st", manual: true });
@@ -1542,9 +1537,8 @@ test("Bitwarden answers a site's sign-in card: choices without secrets, single m
   ];
   await askCall(host, core, ui, 341, "password.sync", { workspace: "ws" });
   // List first so core records the full username shown to the person.
-  const listedLong = await ask(340, { site: "https://nothing.test", manual: true, query: "Long User" });
-  assert.equal((listedLong.ok?.choices as any[])?.[0]?.id, "long-u");
-  assert.equal((listedLong.ok?.choices as any[])?.[0]?.username, prefix256);
+  const listedLong = await ask(340, { site: "https://nothing.test", manual: true });
+  assert.equal((listedLong.ok?.choices as any[])?.find((c) => c.id === "long-u")?.username, prefix256);
 
   // If a sync mutates the username suffix past byte 256 between list and Confirm,
   // reject BEFORE askPerson (biometricAsks must not increment) and return the refreshed list.
@@ -1567,7 +1561,6 @@ test("Bitwarden answers a site's sign-in card: choices without secrets, single m
     confirmed: true,
     expect: "ws/st",
     manual: true,
-    query: "Long User",
   });
   assert.equal(biometricAsks, asksBeforePreConfirm, "must reject before askPerson when suffix changed after list");
   assert.equal(changedBeforeApproval.ok?.filled, undefined);
@@ -1605,7 +1598,7 @@ test("Bitwarden answers a site's sign-in card: choices without secrets, single m
   assert.ok(Array.isArray(changedDuringApproval.ok?.choices));
   assert.equal(fills.length, 6);
 
-  // Missing snapshot (e.g. evicted from the 512-entry cache) must require a fresh list even when
+  // Missing snapshot (a card never listed, or let go of past SIGNIN_CARDS_SHOWN) must require a fresh list even when
   // the current username was shortened to match the displayed 256-byte prefix.
   extraCiphers = [
     {
@@ -1627,7 +1620,6 @@ test("Bitwarden answers a site's sign-in card: choices without secrets, single m
     confirmed: true,
     expect: "ws/st",
     manual: true,
-    query: "Long User",
   });
   assert.equal(biometricAsks, asksBeforeMissingSnap, "must require fresh list when snapshot is missing");
   assert.equal(missingSnap.ok?.filled, undefined);

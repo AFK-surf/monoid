@@ -711,92 +711,148 @@ test "the chat-signin-bitwarden fixtures: the plugin on and connected; one login
 }
 
 ///|
-test "Bitwarden sign-in with no matching item offers paginated manual search and explicit confirmation" {
+/// Bitwarden's logins for a manual pick, `n` of them, the last `NPM Registry` (kevin): none of the site matched.
+fn signin_manual_items(n : Int) -> Array[(String, String, String)] {
+  let names = ["Alpha", "Beta", "Gamma", "Delta", "Epsilon", "Zeta"]
+  let out : Array[(String, String, String)] = []
+  for i = 0; i < n - 1; i = i + 1 {
+    out.push(("b\{i}", names[i % names.length()] + " \{i}", "user\{i}@example.com"))
+  }
+  out.push(("b-npm", "NPM Registry", "kevin"))
+  out
+}
+
+///|
+/// chat-signin's source with Bitwarden on, matching nothing of the site, and `items` its logins for a manual pick
+/// (asked for whole, no page or search: `manual` alone); a confirmed pick filled. Every call kept in `calls`.
+fn signin_bitwarden_manual_src(calls : Array[(String, Json)], items : Array[(String, String, String)]) -> Source {
+  signin_bitwarden_src(calls, fn(p) {
+    if !@settings.flag(Some(p), "manual") {
+      Err({ "code": "password_no_match", "message": "Bitwarden 个人库中没有 https://www.npmjs.com 的登录条目。" })
+    } else if @settings.text(Some(p), "itemId") == "" {
+      Ok({
+        "station": "Willow",
+        "stationAddress": "ws1/st1",
+        "manual": true,
+        "choices": Json::array(items.map(fn(x) { { "id": Json::string(x.0), "name": Json::string(x.1), "username": Json::string(x.2) } })),
+      })
+    } else {
+      Ok({ "filled": true, "name": "NPM Registry" })
+    }
+  })
+}
+
+///|
+test "a sign-in with no login of the site: the card says so and offers 手动选择条目, never listing the vault on it; the logins picked in the logins' panel (only the rows in sight made), confirmed on the card naming item, account, site and station; 重新选择 opens the panel again" {
   let bw_post = fn() { signin_post_with(more={ "origin": Json::string("https://www.npmjs.com"), "farview": Json::boolean(false) }) }
-  let all_items : Array[(String, String, String)] = [
-    ("b1", "Alpha", "a1"),
-    ("b2", "Beta", "a2"),
-    ("b3", "Gamma", "a3"),
-    ("b4", "Delta", "a4"),
-    ("b5", "Epsilon", "a5"),
-    ("b6", "Zeta", "a6"),
-    ("b7", "NPM Registry", "kevin"),
-  ]
   for w in [760.0, 390.0] {
+    // (the card as tall, drawn the same, whether the vault holds 3 logins or 1000: nothing of them on it)
+    let drawn : Array[String] = []
+    for n in [3, 1000] {
+      let calls : Array[(String, Json)] = []
+      let t = card_new(w, signin_bitwarden_manual_src(calls, signin_manual_items(n)), bw_post, begun=signin_host(NoManager))
+      t.run_for(@ui.move_most_ms)
+      signin_press(t, "用 Bitwarden 登录")
+      assert_true(card_has(t, "Bitwarden 个人库中没有 https://www.npmjs.com 的登录条目。"), msg="at \{w}")
+      assert_true(t.find("手动选择条目") is Some(_), msg="at \{w}")
+      assert_true(t.find("在画面中登录") is Some(_), msg="at \{w}")
+      assert_false(card_has(t, "NPM Registry"), msg="no login on the card at \{w}")
+      card_audit(t, "no match \{n} at \{w}", 0)
+      drawn.push(head_drawn(t))
+    }
+    assert_eq(drawn[0], drawn[1], msg="the card the same with 3 or 1000 logins at \{w}")
     let calls : Array[(String, Json)] = []
-    let t = card_new(
-      w,
-      signin_bitwarden_src(calls, fn(p) {
-        if !@settings.flag(Some(p), "manual") {
-          Err({ "code": "password_no_match", "message": "Bitwarden 个人库中没有 https://www.npmjs.com 的登录条目。" })
-        } else if @settings.text(Some(p), "itemId") == "" {
-          let q = @settings.text(Some(p), "query").to_lower()
-          let offset = @settings.number(Some(p), "offset").to_int()
-          let limit = @settings.number(Some(p), "limit").to_int()
-          let filtered = all_items.filter(fn(x) { q == "" || x.1.to_lower().contains(q) || x.2.to_lower().contains(q) })
-          let end = if offset + limit > filtered.length() { filtered.length() } else { offset + limit }
-          let page : Array[Json] = []
-          for i in offset..<end {
-            let x = filtered[i]
-            page.push({ "id": Json::string(x.0), "name": Json::string(x.1), "username": Json::string(x.2) })
-          }
-          Ok({
-            "station": "Willow",
-            "stationAddress": "ws1/st1",
-            "manual": true,
-            "total": Json::number(filtered.length().to_double()),
-            "offset": Json::number(offset.to_double()),
-            "hasMore": Json::boolean(end < filtered.length()),
-            "choices": Json::array(page),
-          })
-        } else {
-          Ok({ "filled": true, "name": "NPM Registry" })
-        }
-      }),
-      bw_post,
-      begun=signin_host(NoManager),
-    )
+    let t = card_new(w, signin_bitwarden_manual_src(calls, signin_manual_items(1000)), bw_post, begun=signin_host(NoManager))
     t.run_for(@ui.move_most_ms)
     signin_press(t, "用 Bitwarden 登录")
-    assert_true(card_has(t, "Bitwarden 个人库中没有 https://www.npmjs.com 的登录条目。"), msg="at \{w}")
-    assert_true(t.find("手动选择条目") is Some(_), msg="at \{w}")
-    card_audit(t, "Bitwarden no match at \{w}", 0)
+    // (pressed: every login asked once, with no page, search or limit; the pick beside the button, a sheet on 小屏)
     signin_press(t, "手动选择条目")
-    assert_true(card_has(t, "选择用哪个 Bitwarden 条目登录 https://www.npmjs.com，选定后需确认再填入 Willow 上的浏览器"), msg="at \{w}")
-    assert_true(card_has(t, "第 1–4 项，共 7 项"), msg="page 1 range at \{w}")
-    assert_true(card_has(t, "Alpha · a1"), msg="at \{w}")
-    assert_false(card_has(t, "NPM Registry · kevin"), msg="7th item on next page at \{w}")
-    card_audit(t, "Bitwarden manual pick page 1 at \{w}", 0)
-    // Paginate to page 2 so the 7th item is reachable without searching
-    signin_press(t, "下一页")
-    assert_true(card_has(t, "第 5–7 项，共 7 项"), msg="page 2 range at \{w}")
-    assert_true(card_has(t, "NPM Registry · kevin"), msg="7th item visible on page 2 at \{w}")
-    // Also filter by core-side search query
-    t.click(TextField, label="搜索条目名称或用户名")
+    t.run_for(@motion.dialog_ms)
+    let asked = calls.filter(fn(c) { c.0 == "password.signinFill" && @settings.flag(Some(c.1), "manual") })
+    assert_eq(asked.length(), 1, msg="at \{w}")
+    assert_true(field(Some(asked[0].1), "query") is None && field(Some(asked[0].1), "offset") is None && field(Some(asked[0].1), "limit") is None, msg="at \{w}")
+    assert_true(@sf.last_presented() > 0, msg="the logins' panel open at \{w}")
+    // (1000 logins, only those in sight made: the audit's list rule holds, no row past the panel)
+    assert_true(card_has(t, "Alpha 0"), msg="the first login shown at \{w}")
+    assert_false(card_has(t, "Delta 993"), msg="a login far down not made at \{w}")
+    card_audit(t, "logins' panel open at \{w}", 0)
+    // (found by the search in the pick, the device's own: no call to the core for it)
+    t.click(TextField, label="搜索")
     t.type_text("npm")
     t.run_for(@ui.move_most_ms)
-    assert_true(card_has(t, "NPM Registry · kevin"), msg="filtered match at \{w}")
-    assert_false(card_has(t, "Alpha · a1"), msg="filtered out at \{w}")
-    // Clicking the item opens explicit confirmation before sending
-    signin_press(t, "NPM Registry · kevin")
-    assert_true(card_has(t, "确认将 NPM Registry · kevin 填入 https://www.npmjs.com（Willow）？"), msg="confirm prompt at \{w}")
-    assert_true(t.find("返回列表") is Some(_), msg="back button at \{w}")
-    card_audit(t, "Bitwarden confirm manual at \{w}", 0)
-    // Nothing sent yet until "确认填入" is pressed
-    assert_true(calls.filter(fn(c) { c.0 == "password.signinFill" && @settings.text(Some(c.1), "itemId") != "" }).is_empty())
+    assert_true(card_has(t, "NPM Registry"), msg="found at \{w}")
+    assert_true(card_has(t, "kevin"), msg="its account under it at \{w}")
+    assert_false(card_has(t, "Alpha 0"), msg="others not found at \{w}")
+    assert_eq(calls.filter(fn(c) { c.0 == "password.signinFill" }).length(), 2, msg="no call for the search at \{w}")
+    signin_press(t, "NPM Registry")
+    t.run_for(@motion.dialog_ms)
+    // (picked: confirmed on the card naming the item, its account, the site and the station; nothing sent yet)
+    assert_true(card_has(t, "确认用「NPM Registry」（kevin）登录 https://www.npmjs.com，填入 Willow 上的浏览器？"), msg="confirm at \{w}")
+    assert_true(t.find("确认填入") is Some(_) && t.find("重新选择") is Some(_) && t.find("在画面中登录") is Some(_), msg="at \{w}")
+    assert_true(calls.filter(fn(c) { @settings.text(Some(c.1), "itemId") != "" }).is_empty(), msg="at \{w}")
+    card_audit(t, "confirm manual at \{w}", 0)
+    // (重新选择: the pick again, nothing asked of the core; another picked, confirmed in its place)
+    signin_press(t, "重新选择")
+    t.run_for(@motion.dialog_ms)
+    assert_eq(calls.filter(fn(c) { c.0 == "password.signinFill" }).length(), 2, msg="the list held at \{w}")
+    t.click(TextField, label="搜索")
+    t.type_text("user1@example.com")
+    t.run_for(@ui.move_most_ms)
+    signin_press(t, "Beta 1")
+    t.run_for(@motion.dialog_ms)
+    assert_true(card_has(t, "确认用「Beta 1」（user1@example.com）登录 https://www.npmjs.com，填入 Willow 上的浏览器？"), msg="picked again at \{w}")
     t.click(Button, label="确认填入")
     t.run_for(@ui.move_most_ms)
     let sent = calls.filter(fn(c) { c.0 == "password.signinFill" && @settings.text(Some(c.1), "itemId") != "" })
     assert_eq(sent.length(), 1, msg="at \{w}")
-    assert_true(@settings.flag(Some(sent[0].1), "manual"), msg="fill manual at \{w}")
-    assert_eq(@settings.number(Some(sent[0].1), "limit").to_int(), signin_manual_limit, msg="confirm limit at \{w}")
-    assert_eq(@settings.text(Some(sent[0].1), "itemId"), "b7", msg="at \{w}")
-    assert_true(@settings.flag(Some(sent[0].1), "confirmed"), msg="at \{w}")
+    assert_true(@settings.flag(Some(sent[0].1), "manual") && @settings.flag(Some(sent[0].1), "confirmed"), msg="at \{w}")
+    assert_eq(@settings.text(Some(sent[0].1), "itemId"), "b1", msg="at \{w}")
+    assert_eq(@settings.text(Some(sent[0].1), "account"), "user1@example.com", msg="at \{w}")
+    assert_eq(@settings.text(Some(sent[0].1), "expect"), "ws1/st1", msg="at \{w}")
+    assert_true(field(Some(sent[0].1), "limit") is None, msg="at \{w}")
   }
 }
 
 ///|
-test "1Password manual pick enforces exact origin with TOTP and --otp, and aborts if station changes before op finishes" {
+test "a manual Bitwarden pick whose account changed before it was filled is confirmed again as it is now; one gone from the list is picked again" {
+  let bw_post = fn() { signin_post_with(more={ "origin": Json::string("https://www.npmjs.com"), "farview": Json::boolean(false) }) }
+  let items = signin_manual_items(3)
+  let calls : Array[(String, Json)] = []
+  let t = card_new(
+    760.0,
+    signin_bitwarden_src(calls, fn(p) {
+      if !@settings.flag(Some(p), "manual") {
+        Err({ "code": "password_no_match", "message": "Bitwarden 个人库中没有 https://www.npmjs.com 的登录条目。" })
+      } else {
+        // (the core lists again where what was confirmed is not what it holds now: kevin is kevin-2 now)
+        Ok({
+          "station": "Willow",
+          "stationAddress": "ws1/st1",
+          "manual": true,
+          "choices": Json::array(items.map(fn(x) {
+            let u = if @settings.text(Some(p), "itemId") != "" && x.0 == "b-npm" { "kevin-2" } else { x.2 }
+            { "id": Json::string(x.0), "name": Json::string(x.1), "username": Json::string(u) }
+          })),
+        })
+      }
+    }),
+    bw_post,
+    begun=signin_host(NoManager),
+  )
+  t.run_for(@ui.move_most_ms)
+  signin_press(t, "用 Bitwarden 登录")
+  signin_press(t, "手动选择条目")
+  t.run_for(@motion.dialog_ms)
+  signin_press(t, "NPM Registry")
+  t.run_for(@motion.dialog_ms)
+  t.click(Button, label="确认填入")
+  t.run_for(@ui.move_most_ms)
+  assert_true(card_has(t, "确认用「NPM Registry」（kevin-2）登录 https://www.npmjs.com，填入 Willow 上的浏览器？"))
+  assert_true(t.find("确认填入") is Some(_))
+}
+
+///|
+test "1Password manual pick (a panel of every login) enforces exact origin with TOTP and --otp, and aborts if station changes before op finishes" {
   let other_items = "[{\"id\":\"op1\",\"title\":\"NPM Registry\",\"additional_information\":\"kevin\",\"vault\":{\"id\":\"v1\"},\"urls\":[{\"href\":\"https://registry.npmjs.org\"}]},{\"id\":\"op2\",\"title\":\"Other\",\"additional_information\":\"bob\",\"vault\":{\"id\":\"v2\"},\"urls\":[{\"href\":\"https://other.test\"}]}]"
   let make_src = fn(calls : Array[(String, Json)]) -> Source {
     let base = signin_src(calls~)
@@ -844,8 +900,10 @@ test "1Password manual pick enforces exact origin with TOTP and --otp, and abort
   signin_press(t1, "用 1Password 登录")
   assert_true(t1.find("手动选择条目") is Some(_))
   signin_press(t1, "手动选择条目")
-  assert_true(card_has(t1, "NPM Registry · kevin"))
-  signin_press(t1, "NPM Registry · kevin")
+  t1.run_for(@motion.dialog_ms)
+  assert_true(card_has(t1, "NPM Registry") && card_has(t1, "kevin"))
+  signin_press(t1, "NPM Registry")
+  t1.run_for(@motion.dialog_ms)
   assert_true(t1.find("确认填入") is Some(_))
   assert_eq(calls1.filter(fn(c) { c.0 == "signin.fill" }).length(), 0)
   card_audit(t1, "1Password confirm manual", 0)
@@ -874,7 +932,9 @@ test "1Password manual pick enforces exact origin with TOTP and --otp, and abort
   t2.run_for(@ui.move_most_ms)
   signin_press(t2, "用 1Password 登录")
   signin_press(t2, "手动选择条目")
-  signin_press(t2, "NPM Registry · kevin")
+  t2.run_for(@motion.dialog_ms)
+  signin_press(t2, "NPM Registry")
+  t2.run_for(@motion.dialog_ms)
   t2.click(Button, label="确认填入")
   t2.run_for(@ui.move_most_ms)
   let fills2 = calls2.filter(fn(c) { c.0 == "signin.fill" })
@@ -900,7 +960,9 @@ test "1Password manual pick enforces exact origin with TOTP and --otp, and abort
   t3.run_for(@ui.move_most_ms)
   signin_press(t3, "用 1Password 登录")
   signin_press(t3, "手动选择条目")
-  signin_press(t3, "NPM Registry · kevin")
+  t3.run_for(@motion.dialog_ms)
+  signin_press(t3, "NPM Registry")
+  t3.run_for(@motion.dialog_ms)
   @ui.fake_op_pending.val = true
   t3.click(Button, label="确认填入")
   t3.run_for(@ui.move_most_ms)
@@ -932,7 +994,9 @@ test "1Password manual pick enforces exact origin with TOTP and --otp, and abort
   t4.run_for(@ui.move_most_ms)
   signin_press(t4, "用 1Password 登录")
   signin_press(t4, "手动选择条目")
-  signin_press(t4, "NPM Registry · kevin")
+  t4.run_for(@motion.dialog_ms)
+  signin_press(t4, "NPM Registry")
+  t4.run_for(@motion.dialog_ms)
   t4.click(Button, label="确认填入")
   t4.run_for(@ui.move_most_ms)
   assert_eq(calls4.filter(fn(c) { c.0 == "signin.fill" }).length(), 0)
@@ -972,7 +1036,9 @@ test "1Password manual pick enforces exact origin with TOTP and --otp, and abort
   t5.run_for(@ui.move_most_ms)
   signin_press(t5, "用 1Password 登录")
   signin_press(t5, "手动选择条目")
-  signin_press(t5, "NPM Registry · kevin")
+  t5.run_for(@motion.dialog_ms)
+  signin_press(t5, "NPM Registry")
+  t5.run_for(@motion.dialog_ms)
   t5.click(Button, label="确认填入")
   t5.run_for(@ui.move_most_ms)
   assert_eq(calls5.filter(fn(c) { c.0 == "signin.fill" }).length(), 1)
