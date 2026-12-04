@@ -62,8 +62,8 @@ export class Back {
     if (this.#ended) return;
     this.#ended = true;
     if (how === "event") this.#span.set("stillfail.back.event_ms", this.#since());
-    if (this.#requests > 0) this.#span.set("stillfail.back.requests", this.#requests);
-    if (this.#bytes > 0) this.#span.set("stillfail.back.bytes", this.#bytes);
+    this.#span.set("stillfail.back.requests", this.#requests);
+    this.#span.set("stillfail.back.bytes", this.#bytes);
     this.#span.set("stillfail.back.end", how);
     this.#span.end();
   }

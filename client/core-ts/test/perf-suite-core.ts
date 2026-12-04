@@ -56,6 +56,7 @@ export type BenchResult = {
   label: string;
   wallMs: number;
   metrics: MetricResult[];
+  error?: string;
 };
 
 type OtlpAttr = { key: string; value: { stringValue?: string; intValue?: string; boolValue?: boolean } };
@@ -223,7 +224,7 @@ export async function benchConnColdDeadPrimary(): Promise<BenchResult> {
 
   const mesh = await s.run(Mesh.make(s.env({ hotRelays: 2 }), [rDead, rFast, rSlow]));
   const startMs = s.time.now();
-  const link = await s.run(mesh.link(st.id(), grants("ok", { n: 0 }), [rDead, rFast, rSlow], [DIRECT]));
+  const link = await s.run(mesh.link(st.id(), grants("ok", { n: 0 }), [rDead, rFast, rSlow]));
   await s.run(link.admitted());
   const connectMs = Math.round(s.time.now() - startMs);
   await s.run(mesh.close());
@@ -235,6 +236,7 @@ export async function benchConnColdDeadPrimary(): Promise<BenchResult> {
     wallMs: Math.round(performance.now() - t0),
     metrics: [
       metric("connect_ms", connectMs, 3_600, "<=", "ms"),
+      metric("hedge_exercised", connectMs >= 3_000 ? 1 : 0, 1, "===", "bool"),
       metric("dial_attempts", dialCount, 4, "<=", "count"),
     ],
   };
@@ -320,7 +322,7 @@ export async function benchConnLongWakeHalfOpen(): Promise<BenchResult> {
     label: "Same-network 60s wake over half-open main + poisoned r2",
     wallMs: Math.round(performance.now() - t0),
     metrics: [
-      metric("recover_ms", recoverMs, 2_500, "<=", "ms"),
+      metric("recover_ms", recoverMs, 1_450, "<=", "ms"),
       metric("dead_relays_cleared", Number(wakeSpan?.attrs.dead_relays_cleared ?? 0), 1, ">=", "count"),
       metric("race_pinned_fallback", raceSpan?.attrs.pinned === true ? 1 : 0, 1, "===", "bool"),
     ],
@@ -380,7 +382,11 @@ export async function benchConnWedgedMainRebind(): Promise<BenchResult> {
   wedgeFirstMain = true;
   const wakeAt = s.time.now();
   s.wakes.wake(new Wake(wakeAt, LONG_SLEEP_RECONNECT_RELAYS_MS, false, false));
-  await s.time.pass(15_000);
+  // Advance in 50ms increments until #race marks endpoint #1 stuck and drops link1 (no hardcoded 15s wait).
+  for (let i = 0; i < 400 && link1.usable(); i++) {
+    await s.time.pass(50);
+  }
+  if (link1.usable()) throw new Error("wedged link1 was not dropped within 20s");
   const fresh = await s.run(mesh.link(st1.id(), grants("ok", { n: 0 })));
   await s.run(fresh.admitted());
   const rebindMs = Math.round(s.time.now() - wakeAt);
@@ -392,7 +398,7 @@ export async function benchConnWedgedMainRebind(): Promise<BenchResult> {
     label: "10-min wake with wedged main endpoint marks #stuck and rebinds",
     wallMs: Math.round(performance.now() - t0),
     metrics: [
-      metric("rebind_ms", rebindMs, 16_000, "<=", "ms"),
+      metric("rebind_ms", rebindMs, 11_500, "<=", "ms"),
       metric("main_binds", mainBinds, 2, "===", "count"),
       metric("reconnect_relays_true", reconnectTrueCalls, 1, ">=", "count"),
     ],
@@ -589,15 +595,22 @@ export async function benchLoadWakeHttpFanout(): Promise<BenchResult> {
 
   const EAGER_FORBIDDEN = new Set(["/rigs", "/devices", "/screens", "/terminals", "/drive/transfers", "/machine-logins"]);
   const coldPaths = askedPaths(s.host);
-  const unshownCold = coldPaths.filter((p) => EAGER_FORBIDDEN.has(p)).length;
+  const coldUnshown = coldPaths.filter((p) => EAGER_FORBIDDEN.has(p)).length;
 
   // Simulate long silence -> 40s away wake where stream re-opens and catches up.
   s.push("overview", {}, "abcdef.40");
   await s.host.time.pass(STREAM_AWAY_MS + 1_000, 500);
+  const wakeFetchIdx = s.host.requests.length;
   s.core.inner.wakes.wake(new Wake(s.host.nowMs(), 40_000, false, false));
   await s.host.time.pass(500, 50);
   s.push("overview", {}, "abcdef.41");
   await s.host.time.pass(100, 50);
+  const postWakeReqs = s.host.requests.slice(wakeFetchIdx);
+  const postWakeStationReqs = postWakeReqs.filter((r) => r.url.includes("/admin/api/"));
+  const postWakeCloudReqs = postWakeReqs.filter((r) => r.url.includes("/v1/"));
+  const postWakePaths = askedPaths(s.host, wakeFetchIdx);
+  const postWakeUnshown = postWakePaths.filter((p) => EAGER_FORBIDDEN.has(p)).length;
+
   s.core.inner.tracer.flush();
   await s.host.time.pass(EXPORT_MS + 20, 100);
 
@@ -605,22 +618,30 @@ export async function benchLoadWakeHttpFanout(): Promise<BenchResult> {
   const backSpan = spans.find((x) => x.name === "station.back");
   const backEnd = backSpan?.attrs["back.end"];
   const backOpened = typeof backSpan?.attrs["back.opened_ms"] === "number";
+  const backRequests = Number(backSpan?.attrs["back.requests"] ?? -1);
+  const backBytes = Number(backSpan?.attrs["back.bytes"] ?? -1);
   await s.core.close();
 
   return {
     id: "load.wake_http_fanout",
     pillar: "load",
-    label: "Cold start & 40s wake HTTP fanout + station.back telemetry",
+    label: "Cold start & 40s wake post-wake HTTP fanout + station.back telemetry",
     wallMs: Math.round(performance.now() - t0),
     metrics: [
-      metric("unshown_eager_requests", unshownCold, 0, "===", "count"),
+      metric("cold_unshown_requests", coldUnshown, 0, "===", "count"),
+      metric("post_wake_station_requests", postWakeStationReqs.length, 2, "<=", "count"),
+      metric("post_wake_cloud_requests", postWakeCloudReqs.length, 6, "<=", "count"),
+      metric("post_wake_unshown_requests", postWakeUnshown, 0, "===", "count"),
+      metric("back_requests", backRequests, 0, "===", "count"),
+      metric("back_bytes", backBytes, 0, "===", "bytes"),
       metric("back_span_event", backEnd === "event" ? 1 : 0, 1, "===", "bool"),
       metric("back_span_opened", backOpened ? 1 : 0, 1, "===", "bool"),
     ],
   };
 }
 
-/// 7. Power: 15-min steady-state idle wakeup/ping rate, zero pinned endpoints, and hotRelays narrowing.
+/// 7. Power: 15-min steady-state idle wakeup/ping rate (counted on simulated network),
+///    zero background HTTPS trace exports while idle, hotRelays=2 real narrowing, and 0 pinned endpoints.
 export async function benchPowerSteadyIdleBudget(): Promise<BenchResult> {
   const t0 = performance.now();
   const s = makeSim(1);
@@ -643,10 +664,10 @@ export async function benchPowerSteadyIdleBudget(): Promise<BenchResult> {
     stations.push(st);
   }
 
-  const base = s.net.iroh({ relayControls: true });
+  let idle = false;
   let connectCalls = 0;
   let activeMainRelays = relays.length;
-  let idle = false;
+  const base = s.net.iroh({ relayControls: true });
   s.iroh = {
     bind: (o) =>
       Effect.map(base.bind(o), (ep) => {
@@ -692,41 +713,63 @@ export async function benchPowerSteadyIdleBudget(): Promise<BenchResult> {
 
   idle = true;
   await s.time.pass(HOT_SETTLE_MS + TICK_MS * 4);
+  // Snapshot simulated network pings + trace exports BEFORE the 15-min steady idle window.
+  const simPingsBefore = stations.reduce((acc, st) => acc + Math.max(0, st.grants.length - st.firsts.length), 0);
   const connectsBeforeIdle = connectCalls;
+  const traceBodiesBeforeIdle = s.bodies.length;
+  const idleStartMs = s.time.now();
+
   await s.time.pass(HEALTH_REPORT_MS + IDLE_TICK_MS);
+
+  const idleWindowMin = (s.time.now() - idleStartMs) / 60_000;
+  const simPingsDuringIdle =
+    stations.reduce((acc, st) => acc + Math.max(0, st.grants.length - st.firsts.length), 0) - simPingsBefore;
+  const simPingsPerStationMin = Number((simPingsDuringIdle / stations.length / Math.max(idleWindowMin, 1)).toFixed(2));
   const connectsDuringIdle = connectCalls - connectsBeforeIdle;
+  // Wait EXPORT_MS to confirm mesh.health did NOT fire a background HTTPS upload during idle.
+  await s.time.pass(EXPORT_MS + 100);
+  const bgHealthSpansDuringIdle = extractSpans(s.bodies.slice(traceBodiesBeforeIdle)).filter(
+    (x) => x.name === "mesh.health",
+  ).length;
+
+  // Closing flushes the accumulated idle window cleanly with real narrowed hot_relays.
+  await s.run(mesh.close());
   const spans = await s.spans();
   const healthSpans = spans.filter((x) => x.name === "mesh.health");
   const lastHealth = healthSpans.at(-1);
-  const windowMin = Number(lastHealth?.attrs.window_ms ?? HEALTH_REPORT_MS) / 60_000;
-  const steerPings = Number(lastHealth?.attrs.steer_pings ?? 0);
-  const pingsPerStationPerMin = Number((steerPings / stations.length / Math.max(windowMin, 1)).toFixed(2));
   const pinnedEndpoints = Number(lastHealth?.attrs.pinned_endpoints ?? -1);
   const idleTicks = Number(lastHealth?.attrs.idle_ticks ?? 0);
-  await s.run(mesh.close());
+  const healthHotRelays = Number(lastHealth?.attrs.hot_relays ?? -1);
+  const healthSteerPings = Number(lastHealth?.attrs.steer_pings ?? 0);
 
   return {
     id: "power.steady_idle_wakeup_budget",
     pillar: "power",
-    label: "3-station 15-min steady idle ping rate, hotRelays=2, 0 pinned endpoints",
+    label: "3-station 15-min steady idle (sim-net pings, 0 bg health uploads, real hotRelays=2)",
     wallMs: Math.round(performance.now() - t0),
     metrics: [
-      metric("pings_per_station_min", pingsPerStationPerMin, 2.5, "<=", "pings/min"),
-      metric("idle_ticks", idleTicks, 1, ">=", "count"),
+      metric("sim_pings_per_station_min", simPingsPerStationMin, 2.3, "<=", "pings/min"),
+      metric("health_pings_recorded", healthSteerPings >= simPingsDuringIdle && simPingsDuringIdle > 0 ? 1 : 0, 1, "===", "bool"),
+      metric("bg_idle_health_uploads", bgHealthSpansDuringIdle, 0, "===", "count"),
+      metric("idle_ticks", idleTicks, 80, ">=", "count"),
       metric("pinned_endpoints", pinnedEndpoints, 0, "===", "count"),
       metric("active_main_relays", activeMainRelays, 2, "<=", "count"),
+      metric("telemetry_hot_relays", healthHotRelays, 2, "<=", "count"),
       metric("spurious_dials", connectsDuringIdle, 0, "===", "count"),
     ],
   };
 }
 
-/// 8. Power: Zero-timer guarantee — an idle mesh with 0 open links emits 0 spans and 0 wakeups over 30 min.
+/// 8. Power: Zero-timer guarantee — an idle mesh with 0 open links schedules 0 timers and emits 0 spans over 30 min.
 export async function benchPowerZeroLinkZeroTimers(): Promise<BenchResult> {
   const t0 = performance.now();
   const s = makeSim(1);
   const r1 = s.relay("https://r1.zerotimer.test/", { device: { ms: 20 }, station: { ms: 20 } });
   const mesh = await s.run(Mesh.make(s.env({ hotRelays: 2, idle: () => true }), [r1]));
+  const sleepsBefore = s.time.sleeps.length;
   await s.time.pass(30 * 60_000);
+  const windowSleeps = s.time.sleeps.slice(sleepsBefore);
+  const subMinuteTimers = windowSleeps.filter((ms) => ms < 60_000).length;
   const spans = await s.spans();
   const healthSpans = spans.filter((x) => x.name === "mesh.health");
   await s.run(mesh.close());
@@ -734,21 +777,44 @@ export async function benchPowerZeroLinkZeroTimers(): Promise<BenchResult> {
   return {
     id: "power.zero_link_zero_timers",
     pillar: "power",
-    label: "0-link idle mesh over 30 min fires zero mesh.health wakeups",
+    label: "0-link idle mesh over 30 min stays at baseline 1/min tally (0 sub-min timers, 0 health spans)",
     wallMs: Math.round(performance.now() - t0),
-    metrics: [metric("spurious_health_spans", healthSpans.length, 0, "===", "count")],
+    metrics: [
+      metric("timer_sleeps", windowSleeps.length, 30, "<=", "count"),
+      metric("sub_minute_timers", subMinuteTimers, 0, "===", "count"),
+      metric("spurious_health_spans", healthSpans.length, 0, "===", "count"),
+    ],
   };
 }
 
+const SCENARIOS: { id: string; pillar: Pillar; label: string; run: () => Promise<BenchResult> }[] = [
+  { id: "conn.cold_dead_primary", pillar: "connect", label: "Cold connect Happy Eyeballs hedge", run: benchConnColdDeadPrimary },
+  { id: "conn.long_wake_half_open_main", pillar: "connect", label: "Long-background wake recovery", run: benchConnLongWakeHalfOpen },
+  { id: "conn.wedged_main_rebind", pillar: "connect", label: "Wedged main endpoint rebind", run: benchConnWedgedMainRebind },
+  { id: "conn.multi_station_wake_storm", pillar: "connect", label: "5-station wake coalescing", run: benchConnMultiStationWakeStorm },
+  { id: "load.cold_start_multi_account", pillar: "load", label: "3-account real SQLite cold start", run: benchLoadColdStartMultiAccount },
+  { id: "load.wake_http_fanout", pillar: "load", label: "Post-wake HTTP fanout & station.back", run: benchLoadWakeHttpFanout },
+  { id: "power.steady_idle_wakeup_budget", pillar: "power", label: "3-station 15-min steady idle budget", run: benchPowerSteadyIdleBudget },
+  { id: "power.zero_link_zero_timers", pillar: "power", label: "0-link 30-min zero-timer guarantee", run: benchPowerZeroLinkZeroTimers },
+];
+
 export async function runAllBenchmarks(): Promise<BenchResult[]> {
-  return [
-    await benchConnColdDeadPrimary(),
-    await benchConnLongWakeHalfOpen(),
-    await benchConnWedgedMainRebind(),
-    await benchConnMultiStationWakeStorm(),
-    await benchLoadColdStartMultiAccount(),
-    await benchLoadWakeHttpFanout(),
-    await benchPowerSteadyIdleBudget(),
-    await benchPowerZeroLinkZeroTimers(),
-  ];
+  const out: BenchResult[] = [];
+  for (const sc of SCENARIOS) {
+    const t0 = performance.now();
+    try {
+      out.push(await sc.run());
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      out.push({
+        id: sc.id,
+        pillar: sc.pillar,
+        label: sc.label,
+        wallMs: Math.round(performance.now() - t0),
+        error: msg,
+        metrics: [metric("error", 1, 0, "===", "err")],
+      });
+    }
+  }
+  return out;
 }

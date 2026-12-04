@@ -43,7 +43,7 @@ Real Android Doze / OEM background socket freezing, carrier CGNAT half-open TCP 
 | Scenario ID | What it guards | Deterministic CI Budget |
 |---|---|---|
 | `load.cold_start_multi_account` | 3-account real-SQLite cold start with 50 cached chats on active workspace opens only the active account DB with zero write transactions before first `chats` answer | `opened_account_dbs <= 1`, `account_sql_writes === 0`, `other_sql_writes <= 4` (`drive-kept` DDL baseline), `cached_chats_ready === 1`, `sql_reads <= 60` |
-| `load.wake_http_fanout` | Zero eager fetches of unshown pages (`/rigs`, `/devices`, `/screens`, `/terminals`, `/drive/transfers`, `/machine-logins`) + `station.back` emits stream open & event recovery | `unshown_eager_requests === 0`, `back_span_event === 1`, `back_span_opened === 1` |
+| `load.wake_http_fanout` | Zero eager fetches of unshown pages (`/rigs`, `/devices`, `/screens`, `/terminals`, `/drive/transfers`, `/machine-logins`) + `station.back` emits stream open & event recovery | `cold_unshown_requests === 0`, `post_wake_station_requests <= 2`, `post_wake_cloud_requests <= 6`, `post_wake_unshown_requests === 0`, `back_requests === 0`, `back_bytes === 0`, `back_span_event === 1`, `back_span_opened === 1` |
 
 Complementary existing tests in `client/core-ts/test/`: `cold-start-db.test.ts`, `coldstart-fanout.test.ts`, `chat-open-perf.test.ts`, `history-perf.test.ts`, `idle-history-focus.test.ts`, and `topic-work.test.ts`.
 
@@ -60,8 +60,8 @@ Real mobile flash I/O stalls on fragmented large SQLite files, Hermes GC pauses,
 
 | Scenario ID | What it guards | Deterministic CI Budget |
 |---|---|---|
-| `power.steady_idle_wakeup_budget` | 3 stations over 15 min steady idle (`idle=true`, `hotRelays=2`, 5 relays) stay on `IDLE_TICK_MS` (30s, not 5s), keep 0 pinned endpoints, narrow main relays to `<= 2`, and issue 0 spurious dials | `pings_per_station_min <= 2.5`, `idle_ticks >= 1`, `pinned_endpoints === 0`, `active_main_relays <= 2`, `spurious_dials === 0` |
-| `power.zero_link_zero_timers` | 0-link idle mesh over 30 min adds zero wakeup timers and emits zero spurious `mesh.health` spans | `spurious_health_spans === 0` |
+| `power.steady_idle_wakeup_budget` | 3 stations over 15 min steady idle (`idle=true`, `hotRelays=2`, 5 relays) stay on `IDLE_TICK_MS` (30s, not 5s), keep 0 pinned endpoints, narrow main relays to `<= 2`, and issue 0 spurious dials | `sim_pings_per_station_min <= 2.3` (network-level baseline 2.19 pings/min, +5% margin), `health_pings_recorded === 1`, `bg_idle_health_uploads === 0`, `telemetry_hot_relays <= 2`, `idle_ticks >= 1`, `pinned_endpoints === 0`, `active_main_relays <= 2`, `spurious_dials === 0` |
+| `power.zero_link_zero_timers` | 0-link idle mesh over 30 min adds zero wakeup timers and emits zero spurious `mesh.health` spans | `timer_sleeps <= 30` (1/min `TALLY_EVERY_MS` baseline, +0% margin), `sub_minute_timers === 0`, `spurious_health_spans === 0` |
 
 ### What benchmarks cannot simulate -> Production Cloud Trace
 

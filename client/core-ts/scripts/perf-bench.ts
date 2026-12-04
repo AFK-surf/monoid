@@ -20,8 +20,9 @@ if (asJson) {
         const pct = Math.round(((m.budget - m.value) / m.budget) * 100);
         margin = `${pct >= 0 ? "+" : ""}${pct}%`;
       }
+      const status = m.pass ? "PASS" : r.error && m.name === "error" ? `FAIL (${r.error.replace(/\|/g, "/").slice(0, 80)})` : "FAIL";
       console.log(
-        `| ${r.pillar} | ${r.id} | ${m.name} | ${m.value} ${m.unit} | ${budgetStr} | ${margin} | ${m.pass ? "PASS" : "FAIL"} |`,
+        `| ${r.pillar} | ${r.id} | ${m.name} | ${m.value} ${m.unit} | ${budgetStr} | ${margin} | ${status} |`,
       );
     }
   }

@@ -4656,7 +4656,7 @@ export class Mesh {
           if (this.#closed || !this.#links.has(addr)) break;
           this.#withSnap(addr, () => this.#afterHotOnTick(addr));
         }
-        this.#maybeReportHealth(false);
+        if (waitMs <= TICK_MS) this.#maybeReportHealth(false);
       }
       this.#steering.delete(addr);
     });
@@ -4967,7 +4967,7 @@ export class Mesh {
     });
   }
 
-  /// Emits a rolling `mesh.health` summary span piggybacked on existing ticks/wakes/close (zero extra timers).
+  /// Emits a rolling `mesh.health` summary span piggybacked on active ticks, wakes, and close() (zero extra timers, zero idle background uploads).
   #maybeReportHealth(closing: boolean): void {
     const now = this.now();
     const elapsed = now - this.#healthSince;
@@ -4997,7 +4997,7 @@ export class Mesh {
     span.own("main_links", mainLinks);
     span.own("pinned_links", pinnedLinks);
     span.own("pinned_endpoints", this.#pinned.size);
-    span.own("hot_relays", this.#env.hotRelays !== undefined ? Math.min(this.#env.hotRelays, this.relays.length) : this.relays.length);
+    span.own("hot_relays", this.#wantedRelays().length);
     span.own("configured_relays", this.relays.length);
     span.own("steer_pings", this.#healthSteerPings);
     span.own("idle_ticks", this.#healthIdleTicks);
@@ -5144,7 +5144,7 @@ export class Mesh {
         wakeSpan.own("pinned_endpoints", this.#pinned.size);
         wakeSpan.own("dead_relays_cleared", deadRelaysCleared);
         wakeSpan.own("stuck_preserved", this.#stuck !== null && this.#stuck.endpoint === this.#endpoint && !this.#anyOpen());
-        wakeSpan.own("hot_relays", this.#env.hotRelays !== undefined ? Math.min(this.#env.hotRelays, this.relays.length) : this.relays.length);
+        wakeSpan.own("hot_relays", this.#wantedRelays().length);
         wakeSpan.end();
         this.#maybeReportHealth(false);
         const hedgeEntries = [...this.#hedges.entries()];
