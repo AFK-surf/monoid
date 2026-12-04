@@ -590,7 +590,7 @@ export const SESSION_USAGE = {
 
 /// What `session_usage` says of the calls behind it: estimated at the models' API list prices, never what was paid.
 export const USAGE_ESTIMATE =
-  "cost: estimated at the models' API list prices (a Fast call twice its model's), not a bill; a subscription account pays none of it per call. unpricedCalls: calls of a model with no list price, counted in tokens only.";
+  "cost: estimated at the models' API list prices (a Fast call twice its model's), not a bill; a subscription account pays none of it per call. unpricedCalls: calls of a model with no list price, counted in tokens only. person \"system:auto\": automated / unattended turns no person's message started (a job ending, a watch or notice waking the chat, another agent's letter), never put on whoever spoke last.";
 
 /// Session `key`'s usage (`session_usage`): its calls in all and by whom each turn worked for (`person`; null: no one's
 /// turn, a background one before any person wrote), as the usage page counts them. Only this session's.

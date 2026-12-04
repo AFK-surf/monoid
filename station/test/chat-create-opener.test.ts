@@ -1,9 +1,11 @@
 // Whom a chat an agent opens (chat_create) goes to: the person its turn works for, so a chat opened in a chat of
-// several people is the asker's; a turn no one's message started goes on with the one before's, and an agent whose
-// turns never worked for anyone opens it for its chat's starter.
+// several people is the asker's; a turn going on with the one before (resumed, nudged) is that one's, an automated one
+// (a job ending, a watch: `system:auto`) is passed over, and an agent whose turns never worked for anyone opens it for
+// its chat's starter.
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { sessionKey } from "../src/sessions/hub.ts";
+import { AUTOMATED_PERSON } from "../src/store/rows.ts";
 import { Rig, reply, say, settle } from "./hub-fakes.ts";
 
 test("a chat opened in a chat of several people goes to the one whose message the turn answers, not the chat's starter", async () => {
@@ -33,6 +35,13 @@ test("a chat opened in a chat of several people goes to the one whose message th
     await r.call(key, "chat_create", { for: "me", key: "ios", text: "build the ios app", runtime: "claude" });
     const ios = r.store.openedBy(key).find((o) => o.child !== child)!.child;
     assert.equal(r.store.homeChat(ios)!.createdBy, asker);
+    // An automated one (a job ending) is no one's: passed over, still the asker's, never `system:auto`'s.
+    r.store.startTurnFor("job-1", key, "job", { profile: null, person: null, thread: null });
+    assert.equal(r.store.db.prepare("SELECT person FROM turns WHERE id = 'job-1'").get()!.person, AUTOMATED_PERSON);
+    assert.equal(r.store.latestTurnPerson(key), asker);
+    await r.call(key, "chat_create", { for: "me", key: "web", text: "build the web app", runtime: "claude" });
+    const web = r.store.openedBy(key).find((o) => o.child !== child && o.child !== ios)!.child;
+    assert.equal(r.store.homeChat(web)!.createdBy, asker);
   } finally {
     await r.close();
   }

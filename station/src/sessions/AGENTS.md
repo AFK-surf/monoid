@@ -25,6 +25,7 @@
 
 ## Usage counter and 15-minute statistics
 
+- A turn's person is whose message started it. One nothing a person said started afresh (a `job` ending; an `input` of no person and no thread: a watch, a notice, another agent's letter, the runtime starting one) is `system:auto` (`station/src/store/rows.ts` `AUTOMATED_PERSON`, `pion/station/packages/sessions_actors/src/actor_store.pion` `turn_is_automated`), never the last person who spoke; a turn going on with the one before (`resume`, `nudge`, `title`) keeps its person. Why: background turns billed to whoever spoke last.
 - Spend has one statistic (`station/src/store/usage-15m.ts` `usage_15m`), updated in the same SQLite write as each call (by quarter hour, workspace, session, chat, person, account, model, plus quarter and workspace totals).
 - Reads never return 503 or wait on background workers. They read raw calls only for partial quarters or local day edges. Deleted sessions keep their workspace spend. Legacy databases backfill via `--builder session-backfill` and drop old tables via `station/src/store/usage-retire.ts`. `station/test/usage-15m.test.ts` checks parity across all write paths.
 - Usage transcript reading runs in `--builder usage-counter` (`station/src/usage/counter-mb.ts`, `pion/station/packages/builders_usage`) with no TypeScript fallback (`station/test/mb-usage-counter.test.ts`).

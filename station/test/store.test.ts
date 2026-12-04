@@ -20,7 +20,7 @@ import { installLegacySaid, LEGACY_SAID_BOUNDARY_TAIL, LEGACY_SAID_DRAIN, LEGACY
   LEGACY_SAID_HEAD_FIRST, LEGACY_SAID_HEAD_TAIL, LEGACY_SAID_NEEDS_DRAIN } from "../src/store/legacy-said-build.ts";
 import { ARCHIVE_LAST_FIRST, ARCHIVE_LAST_GUARD, ARCHIVE_LAST_LETTER_AFTER, ARCHIVE_LAST_LETTER_ANY,
   ARCHIVE_LAST_SAID_KEY, ARCHIVE_LAST_SLICE_BEFORE, ARCHIVE_LAST_SLICE_FIRST, ARCHIVE_LAST_TAIL } from "./reference/backfill/archive-last.ts";
-import { CC_THREADS_SQL } from "../src/store/rows.ts";
+import { AUTOMATED_PERSON, CC_THREADS_SQL } from "../src/store/rows.ts";
 import { LATEST_THREAD_ATTEMPT, LATEST_THREAD_SCOPE } from "./reference/backfill/latest-thread-index.ts";
 import { CARD_POST_AFTER, CARD_POST_BEFORE, CARD_POST_LATEST, CARD_POST_NEXT, CARD_POST_SAMPLE } from "./reference/backfill/card-post-index.ts";
 import { SESSION_COUNT_FIRST, SESSION_COUNT_NEXT, SESSION_COUNT_TOTAL, SESSION_COUNT_CONNECT, SESSION_COUNT_DISPLACED } from "./reference/backfill/session-counts.ts";
@@ -1502,6 +1502,35 @@ test("an agent restates its card on its post: an edit with the same words and th
   assert.deepEqual(edits.map((e) => [e.target, e.text]), [[n, "申请使用「GitHub」"], [n, "申请使用「GitHub」"]]);
   assert.deepEqual(edits[1]!.card, { ...card, vault: { ...card.vault, outcome: { status: "granted" } }, seen: "granted" });
   assert.equal(store.pendingCard(thread.id)?.[1].vault.request, "r_1", "the post's card still asks: restating it decides nothing");
+});
+
+test("a turn nothing a person said started is AUTOMATED_PERSON's, not the last person who spoke; one going on with work is theirs", () => {
+  const store = memory();
+  session(store, "a");
+  const row = (id: string) => ({ ...(store.db.prepare("SELECT person, thread FROM turns WHERE id = ?").get(id) as any) });
+  // Alice's message starts turn 1; a job ending starts turn 2: Alice's work goes on no more, so it is no one's.
+  store.startTurnFor("t1", "a", "input", { profile: "cc", person: "alice@example.com", thread: 7 });
+  store.db.exec("UPDATE turns SET started_at = started_at - 4000 WHERE id = 't1'");
+  store.startTurnFor("t2", "a", "job", { profile: null, person: null, thread: null });
+  store.db.exec("UPDATE turns SET started_at = started_at - 3000 WHERE id = 't2'");
+  assert.deepEqual(row("t1"), { person: "alice@example.com", thread: 7 });
+  assert.deepEqual(row("t2"), { person: AUTOMATED_PERSON, thread: 7 }, "in Alice's chat, not on Alice");
+  // A watch or another agent's letter (input with no person) is too; a nudge after it goes on with it.
+  store.startTurnFor("t3", "a", "input", { profile: null, person: null, thread: null });
+  store.db.exec("UPDATE turns SET started_at = started_at - 2000 WHERE id = 't3'");
+  store.startTurn("t4", "a", "nudge");
+  store.db.exec("UPDATE turns SET started_at = started_at - 1000 WHERE id = 't4'");
+  assert.equal(row("t3").person, AUTOMATED_PERSON);
+  assert.equal(row("t4").person, AUTOMATED_PERSON);
+  // Bob's message: his; a resume after it goes on with his.
+  store.startTurnFor("t5", "a", "input", { profile: null, person: "bob@example.com", thread: 7 });
+  store.db.exec("UPDATE turns SET started_at = started_at - 500 WHERE id = 't5'");
+  store.startTurn("t6", "a", "resume");
+  assert.equal(row("t6").person, "bob@example.com");
+  // How usage reads them: each as said.
+  assert.deepEqual(store.usageTurns("a", 0, Number.MAX_SAFE_INTEGER).map((t) => [t.id, t.of.person]), [
+    ["t1", "alice@example.com"], ["t2", AUTOMATED_PERSON], ["t3", AUTOMATED_PERSON], ["t4", AUTOMATED_PERSON], ["t5", "bob@example.com"], ["t6", "bob@example.com"],
+  ]);
 });
 
 test("a turn nobody's message started goes on with the work of the one before; a wait stopped is aborted", () => {
