@@ -682,6 +682,27 @@ pub fn MeshStationTransport::net(self : MeshStationTransport) -> Option[base_cod
   ]))
 }
 
+/// The ways to the station dialled and pinged again as a person asks (`mesh.ts` `remeasure`), the requests moved to
+/// the best where it is clearly better; `not_connected` where no link to it is up.
+pub fn MeshStationTransport::measure_k(self : MeshStationTransport, k : (effect::Exit[Unit]) -> Unit) -> Unit {
+  let m = match self.mesh_inst {
+    Some(m) => if self.closed { None } else { Some(m) }
+    None => None
+  }
+  match m {
+    Some(m) =>
+    match m.current(self.config.peer_id, link_scope=self.config.link_scope) {
+      Some(l) => if l.usable() {
+        m.remeasure_peer_k(self.config.peer_id, k, link_scope=self.config.link_scope)
+        return
+      }
+      None => ()
+    }
+    None => ()
+  }
+  k(effect::Exit::Failed(effect::EffectError::Custom("not_connected")))
+}
+
 /// Credential epoch genuinely admitted on the CURRENT live `active_link` serving requests/SSE.
 /// Starts at `0L`, strictly bound to the active `link.uid`, and resets to `0L` when dropped/unusable.
 pub fn MeshStationTransport::live_admitted_cred_epoch(self : MeshStationTransport) -> Int64 {

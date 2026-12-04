@@ -200,6 +200,9 @@ fn ClientCore::topic_shown(self : ClientCore, topic : protocol::Topic) -> Unit {
     if st.length() > 0 {
       self.read_memory_doc(st)
     }
+  } else if topic.name == "linkPreview" || topic.name == "filePeek" {
+    // (read each time its card shows it: `linkPreviewShown`, `filePeekShown`)
+    self.card_shown(topic)
   } else if topic.name == "memberships" {
     self.memberships_shown(topic)
   } else if topic.name == "workspaceWays" {
