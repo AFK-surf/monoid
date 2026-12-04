@@ -407,6 +407,8 @@ fn handle_cloud_sync_call(sess : RuntimeSession, id : Int64, params : base_codec
               }
               Ok(true) => ()
             }
+            // (the account read again whole, its sign-ins with it: `refreshAccount`)
+            login_sessions_account_read(sess)
             // Verified `me.sub == db_account_sub`: bind live `sess.cloud` without overwriting a newer
             // live bearer rotated by `AccountRefreshCoordinator` or `auth.complete` while in flight!
             let sess_sid = match sess.core.account_sessions.get(me.sub) { Some(s) => s; None => "" }

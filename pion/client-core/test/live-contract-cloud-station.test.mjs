@@ -528,6 +528,10 @@ class Loopback {
         invitations: [],
       });
     }
+    // `account.ts`' `/v1/auth/sessions`: the account's sign-ins, this one `current`
+    if (method === "GET" && p === "/v1/auth/sessions") {
+      return this.#json(res, 200, { sessions: [{ id: "01J0000000000000000000SESS", name: "Live", created_at: 1700000000, expires_at: 1900000000, refresh_expires_at: 1900000000, current: true }] });
+    }
     if (method === "GET" && p === `/v1/workspaces/${WS}`) {
       return this.#json(res, 200, {
         id: WS, name: "Contract Workspace", rev: 1, role: "owner",
@@ -702,8 +706,11 @@ test("live contract: sign-in, /v1/me, a workspace, refresh, /v1/events and sign-
     // the core's own answered after this one's would leave this one `stale`)
     state.step = "settle after sign-in";
     await settle(core, cloud);
+    // cloud.sync: /v1/me and the workspace again, the account's sign-ins read with it (`refreshAccount`)
     const synced = await core.call(3, "cloud.sync", { workspace: WS });
     assert.equal(synced.ok?.email, "lin@example.com", JSON.stringify(synced));
+    const sessions = await cloud.heard((e) => e.path === "/v1/auth/sessions");
+    assert.ok(cloud.sessions.get(bearerOf(sessions))?.kind === "access", "its sign-ins read as the account");
     state.step = "events socket";
     // the account's events socket: `stillfail-events` beside `stillfail-token.<access>`
     await cloud.heard((e) => e.upgrade && e.path === "/v1/events");

@@ -120,9 +120,21 @@ fn runtime_cloud_op_k(
           k(Err(e))
           let _ = drain_and_emit(sess)
         }
-        Ok(answer) => if method == "GET" || !after_write || !still_current() || sub != sess.core.membership.effective_sub() {
+        Ok(answer) => if method == "GET" || !after_write || !still_current() {
           k(Ok(answer))
           let _ = drain_and_emit(sess)
+        } else if sub != sess.core.membership.effective_sub() {
+          // (another account signed in here: none of its workspaces is read here, but its sign-ins are, a write of
+          // them answered once read again)
+          if sync::cloud_op_rereads(sub, method, path, answer, fn(_ : String) -> String { "" }).sessions {
+            read_login_sessions_k(sess, sub, fn() -> Unit {
+              k(Ok(answer))
+              let _ = drain_and_emit(sess)
+            })
+          } else {
+            k(Ok(answer))
+            let _ = drain_and_emit(sess)
+          }
         } else {
           answer_after_reread(sess, sub, method, path, answer, fence, k)
         }

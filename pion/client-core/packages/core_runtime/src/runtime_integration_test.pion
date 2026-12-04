@@ -86,6 +86,10 @@ struct Harness {
   canned : Map[String, Array[base_codec::Json]]
   // (statements a test answers itself, asked first: a transcript held by number)
   extra_sql : Array[(String, Array[base_codec::Json]) -> Option[Array[base_codec::Json]]]
+  // (databases opened as their own, by name: their `account_doc` rows kept apart from the mounted one's (id 1))
+  own_dbs : Map[String, Int64]
+  // (statements that fail, by their start)
+  fail_sql : Array[String]
 }
 
 fn param_text(params : Array[base_codec::Json], i : Int) -> String {
@@ -110,7 +114,15 @@ fn Harness::sql(self : Harness, op : String, args : base_codec::Json) -> shell::
       }
       _ => ()
     }
-    return shell::AskResult::Ok(base_codec::json_obj([("id", base_codec::json_int(1))]))
+    let db_id = match base_codec::json_get(args, "name") {
+      Some(base_codec::Json::Str(n)) =>
+      match self.own_dbs.get(n) {
+        Some(i) => i
+        None => 1L
+      }
+      _ => 1L
+    }
+    return shell::AskResult::Ok(base_codec::json_obj([("id", base_codec::json_int64(db_id))]))
   }
   if op == "sql.close" {
     return shell::AskResult::Ok(base_codec::json_null())
@@ -120,6 +132,18 @@ fn Harness::sql(self : Harness, op : String, args : base_codec::Json) -> shell::
     _ => ""
   }
   self.ran.push(stmt)
+  for f in self.fail_sql {
+    if stmt.starts_with(f) {
+      return shell::AskResult::Err(shell::ShellError::{ message: "disk full" })
+    }
+  }
+  // (an `account_doc` row of a database opened as its own kept under its id)
+  let doc_of = fn(name : String) -> String {
+    match base_codec::json_get(args, "id") {
+      Some(base_codec::Json::Num(_, r)) => if r == "1" { name } else { r + "\u{1}" + name }
+      _ => name
+    }
+  }
   if op == "sql.exec" {
     return shell::AskResult::Ok(base_codec::json_null())
   }
@@ -135,14 +159,14 @@ fn Harness::sql(self : Harness, op : String, args : base_codec::Json) -> shell::
     }
   }
   if stmt == "SELECT json FROM account_doc WHERE name = ?" {
-    match self.docs.get(param_text(p, 0)) {
+    match self.docs.get(doc_of(param_text(p, 0))) {
       Some(j) => rows.push(base_codec::json_arr([base_codec::json_str(j)]))
       None => ()
     }
   } else if stmt.starts_with("INSERT OR REPLACE INTO account_doc") {
-    self.docs.set(param_text(p, 0), param_text(p, 1))
+    self.docs.set(doc_of(param_text(p, 0)), param_text(p, 1))
   } else if stmt.starts_with("DELETE FROM account_doc WHERE name = ?") {
-    self.docs.remove(param_text(p, 0))
+    self.docs.remove(doc_of(param_text(p, 0)))
   } else if stmt.starts_with("INSERT OR REPLACE INTO workspace (") {
     self.workspaces.set(param_text(p, 0), param_text(p, 1))
   } else if stmt == "SELECT id, json, confirmed FROM workspace WHERE id = ?" {
@@ -235,7 +259,7 @@ fn Harness::new() -> Harness {
     fn(op : String, args : base_codec::Json) -> shell::AskResult { holder[0].sql(op, args) },
     fn(n : Int) -> Bytes { Bytes::new(n) },
   )
-  let h = Harness::{ rt: rt, sh: sh, docs: Map::new(), workspaces: Map::new(), held: held, ran: [], fail_open: [], endpoints: Map::new(), prefs: Map::new(), overviews: Map::new(), station_docs: Map::new(), canned: Map::new(), extra_sql: [] }
+  let h = Harness::{ rt: rt, sh: sh, docs: Map::new(), workspaces: Map::new(), held: held, ran: [], fail_open: [], endpoints: Map::new(), prefs: Map::new(), overviews: Map::new(), station_docs: Map::new(), canned: Map::new(), extra_sql: [], own_dbs: Map::new(), fail_sql: [] }
   holder.push(h)
   h
 }
