@@ -1130,3 +1130,20 @@ pub fn filter_items_by_folder(
   }
   out
 }
+
+/// The protected user key of a sync's answer (`profile.key`), read as every answer is (refused past
+/// `JSON_DEPTH_MOST`); `""` where it says none.
+pub fn profile_key_answer(body : Bytes) -> String {
+  match parse_json(body) {
+    Some(j) =>
+    match base_codec::json_get(j, "profile") {
+      Some(p) =>
+      match base_codec::json_get(p, "key") {
+        Some(base_codec::Json::Str(k)) => k
+        _ => ""
+      }
+      None => ""
+    }
+    None => ""
+  }
+}
