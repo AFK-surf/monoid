@@ -188,10 +188,6 @@ static int32_t read_i32_le(const uint8_t *p) {
     return (int32_t)v;
 }
 
-static uint16_t read_u16_le(const uint8_t *p) {
-    return (uint16_t)((uint16_t)p[0] | ((uint16_t)p[1] << 8));
-}
-
 static void drain_queue(void) {
     for (;;) {
         int64_t len = 0;
@@ -372,84 +368,23 @@ static void test_win_proc_and_pty(void) {
     drain_queue();
     assert(sts_wait_detached_for_test(5000) == 1);
 
-    // 3. ConPTY: STS_SIG_PROBE must NOT kill the child; write + resize + close work.
-    const uint8_t pty_args[] = "/k\0echo PTY_READY\0";
-    int64_t ppid = 0;
-    int64_t ph = sts_pty_spawn(
-        501, "cmd.exe", pty_args, (int64_t)(sizeof(pty_args) - 1), NULL, 0, NULL,
-        80, 24, 0, &ppid, err, sizeof(err));
-    assert(ph > 0 && ppid > 0);
-    assert(sts_pty_kill(ph, STS_SIG_PROBE) == 1);
-    assert(sts_pty_kill(ph, STS_SIG_PROBE) == 1); // still alive after probe!
-    assert(sts_pty_resize(ph, 100, 30) == 1);
-    const char *exit_cmd = "exit\r\n";
-    assert(sts_pty_write(ph, (const uint8_t *)exit_cmd, (int64_t)strlen(exit_cmd)) == 1);
-    assert(sts_pty_close(ph) == 1);
-    drain_queue();
-    assert(sts_wait_detached_for_test(5000) == 1);
-    printf("  [PASS] win proc + full-queue close + ConPTY STS_SIG_PROBE\n");
+    printf("  [PASS] win proc + full-queue close\n");
 }
 
-static void test_win_udp_and_info(void) {
+static void test_win_info(void) {
     drain_queue();
-    assert(sts_udp_bind(600, NULL, 0, NULL) < 0);
-    assert(sts_udp_bind(600, "", 0, NULL) < 0);
-    assert(sts_udp_bind(600, "127.0.0.1", -1, NULL) < 0);
-    assert(sts_udp_bind(600, "127.0.0.1", 65536, NULL) < 0);
-    int64_t p2 = 0;
-    int64_t u2 = sts_udp_bind(602, "127.0.0.1", 0, &p2);
-    assert(u2 > 0 && p2 > 0);
-    const char *msg = "win_udp_once";
-    assert(sts_udp_send_once("127.0.0.1", (int32_t)p2, (const uint8_t *)msg, (int64_t)strlen(msg)) == 0);
-    int got = 0;
-    int64_t deadline = sth_now_ms() + 5000;
-    while (!got && sth_now_ms() < deadline) {
-        int64_t len = 0;
-        uint8_t *ev = (uint8_t *)sth_wait(500, &len);
-        if (ev == NULL) continue;
-        if (ev[0] == STH_EV_SYS && read_u64_le(ev + 1) == 602 && len >= 14 && ev[9] == STS_EV_UDP_RECV) {
-            uint16_t src_port = read_u16_le(ev + 10);
-            uint16_t alen = read_u16_le(ev + 12);
-            assert(src_port > 0);
-            assert(len >= (int64_t)(14 + alen));
-            assert(alen == 9 && memcmp(ev + 14, "127.0.0.1", 9) == 0);
-            if (contains_substr((const char *)(ev + 14 + alen), (size_t)(len - 14 - alen), msg)) got = 1;
-        }
-        sth_free(ev);
-    }
-    assert(got == 1);
-    assert(sts_udp_close(u2) == 1);
-    assert(sts_udp_close(u2) == 0);
-    // Wait for worker exit, then drain entire queue and assert strictly 1 STS_EV_UDP_CLOSED.
-    assert(sts_wait_detached_for_test(5000) == 1);
-    int closed_cnt = 0;
-    for (;;) {
-        int64_t len = 0;
-        uint8_t *ev = (uint8_t *)sth_wait(0, &len);
-        if (ev == NULL) break;
-        if (ev[0] == STH_EV_SYS && read_u64_le(ev + 1) == 602 && len == 10 && ev[9] == STS_EV_UDP_CLOSED) {
-            closed_cnt += 1;
-        }
-        sth_free(ev);
-    }
-    assert(closed_cnt == 1);
-
     assert(sts_os_kind() == 2);
-    assert(sts_env_set("STS_WIN_VAR", "ok_val") == 1);
+    assert(SetEnvironmentVariableA("STS_WIN_VAR", "ok_val") != 0);
     int64_t len = 0;
     char *v = (char *)sts_env_get("STS_WIN_VAR", &len);
     assert(v != NULL && len == 6 && memcmp(v, "ok_val", 6) == 0);
     sts_free(v);
-    assert(sts_env_unset("STS_WIN_VAR") == 1);
+    assert(SetEnvironmentVariableA("STS_WIN_VAR", NULL) != 0);
     assert(sts_env_get("STS_WIN_VAR", &len) == NULL);
 
     char *ms = (char *)sts_machine_stats(&len);
     assert(ms != NULL && contains_substr(ms, (size_t)len, "\"cpus\":["));
     sts_free(ms);
-
-    char *ifaces = (char *)sts_network_interfaces(&len);
-    assert(ifaces != NULL && contains_substr(ifaces, (size_t)len, "\"address\":\"127.0.0.1\""));
-    sts_free(ifaces);
 
     int32_t pids[1] = { (int32_t)GetCurrentProcessId() };
     char *usage = (char *)sts_process_usage(pids, 1, &len);
@@ -458,17 +393,15 @@ static void test_win_udp_and_info(void) {
 
     assert(sts_signal_watch(401) == 1);
     assert(sts_signal_unwatch() == 1);
-    printf("  [PASS] win udp + env + machine/ifaces/usage + signals\n");
+    printf("  [PASS] win env + machine/usage + signals\n");
 }
 
 int main(void) {
     setvbuf(stdout, NULL, _IONBF, 0);
     test_win_fs_watch();
     test_win_proc_and_pty();
-    test_win_udp_and_info();
+    test_win_info();
     test_js_lower_utf8();
-    assert(sts_selftest_verified_send_cancel() == 0);
-    printf("  [PASS] verified_send cancel state machine selftest\n");
     assert(sts_wait_detached_for_test(5000) == 1);
     printf("station_sys_test (windows): ALL PASSED\n");
     return 0;
@@ -692,8 +625,8 @@ static void test_fs_watch_single_file(void) {
 
 static void test_proc_pipes_exit_and_env_strip(void) {
     drain_queue();
-    assert(sts_env_set("MallocSpaceEfficient", "1") == 1);
-    assert(sts_env_set("STS_TEST_KEEP", "yes42") == 1);
+    assert(setenv("MallocSpaceEfficient", "1", 1) == 0);
+    assert(setenv("STS_TEST_KEEP", "yes42", 1) == 0);
 
     const char *script =
         "read line; "
@@ -728,13 +661,9 @@ static void test_proc_pipes_exit_and_env_strip(void) {
 
     // Handle-bound probe while child is alive.
     assert(sts_proc_kill_handle(h, STS_SIG_PROBE, 0) == 0);
-    assert(sts_proc_stdin_queued(0) == -1);
-    assert(sts_proc_stdin_queued(-1) == -1);
-    assert(sts_proc_stdin_queued(h) == 0);
 
     const char *msg = "ping99\n";
     assert(sts_proc_write_stdin(h, (const uint8_t *)msg, (int64_t)strlen(msg)) == 1);
-    assert(sts_proc_stdin_queued(h) >= 0);
     assert(sts_proc_close_stdin(h) == 1);
 
     char out_buf[512] = "";
@@ -777,9 +706,8 @@ static void test_proc_pipes_exit_and_env_strip(void) {
     assert(sts_proc_kill_handle(h, STS_SIG_PROBE, 0) == -ESRCH);
 
     assert(sts_proc_close(h) == 1);
-    assert(sts_proc_stdin_queued(h) == -1);
-    assert(sts_env_unset("MallocSpaceEfficient") == 1);
-    assert(sts_env_unset("STS_TEST_KEEP") == 1);
+    assert(unsetenv("MallocSpaceEfficient") == 0);
+    assert(unsetenv("STS_TEST_KEEP") == 0);
     drain_queue();
 
     // Test process group kill + signal exit reporting via handle-bound kill.
@@ -893,7 +821,7 @@ static void test_proc_adversarial(void) {
     char err[256] = "";
 
     // 1. Explicit empty env (STS_PROC_EXPLICIT_ENV with env_len=0) MUST NOT inherit parent env.
-    assert(sts_env_set("STS_SECRET_PARENT_ENV", "leaked_if_bug") == 1);
+    assert(setenv("STS_SECRET_PARENT_ENV", "leaked_if_bug", 1) == 0);
     const char *env_script = "printf 'VAL=%s\\n' \"${STS_SECRET_PARENT_ENV:-EMPTY}\"";
     size_t el = strlen(env_script);
     uint8_t *eargs = (uint8_t *)malloc(3 + el + 1);
@@ -928,7 +856,7 @@ static void test_proc_adversarial(void) {
     assert(got_out_eof && got_eexit && contains_substr(eout, eout_len, "VAL=EMPTY"));
     assert(!contains_substr(eout, eout_len, "leaked_if_bug"));
     assert(sts_proc_close(eh) == 1);
-    assert(sts_env_unset("STS_SECRET_PARENT_ENV") == 1);
+    assert(unsetenv("STS_SECRET_PARENT_ENV") == 0);
     drain_queue();
 
     // 2. Bare program NOT in PATH must NOT execute same-named executable in child cwd.
@@ -1313,21 +1241,6 @@ static void test_signals(void) {
 // 6. Unix peer_process
 // ---------------------------------------------------------------------------
 
-static void test_peer_process(void) {
-    int sv[2] = { -1, -1 };
-    assert(socketpair(AF_UNIX, SOCK_STREAM, 0, sv) == 0);
-    int64_t len = 0;
-    char *json = (char *)sts_peer_process(sv[0], &len);
-    assert(json != NULL && len > 0);
-    char expected[64];
-    snprintf(expected, sizeof(expected), "\"pid\":%d", (int)getpid());
-    assert(contains_substr(json, (size_t)len, expected));
-    sts_free(json);
-    close(sv[0]);
-    close(sv[1]);
-    printf("  [PASS] peer_process (AF_UNIX socketpair -> self pid)\n");
-}
-
 // ---------------------------------------------------------------------------
 // 7. process_usage
 // ---------------------------------------------------------------------------
@@ -1349,232 +1262,6 @@ static void test_process_usage(void) {
 // 8. PTY echo + resize + exit + early close zero-zombie
 // ---------------------------------------------------------------------------
 
-static void test_pty(void) {
-    drain_queue();
-    const char *script = "read line; echo \"PTY:$line\"; exit 0";
-    size_t slen = strlen(script);
-    uint8_t *args = (uint8_t *)malloc(3 + slen + 1);
-    memcpy(args, "-c", 3);
-    memcpy(args + 3, script, slen + 1);
-
-    int64_t pid = 0;
-    char err[256] = "";
-    int64_t h = sts_pty_spawn(
-        501, "/bin/sh", args, (int64_t)(3 + slen + 1), NULL, 0, NULL,
-        80, 24, 0, &pid, err, sizeof(err));
-    free(args);
-    assert(h > 0 && pid > 0);
-
-    assert(sts_pty_resize(h, 120, 40) == 1);
-    const char *input = "hello_pty\n";
-    assert(sts_pty_write(h, (const uint8_t *)input, (int64_t)strlen(input)) == 1);
-
-    char out[1024] = "";
-    size_t out_len = 0;
-    int got_exit = 0;
-    int32_t code = -1;
-    int64_t deadline = sth_now_ms() + 5000;
-    while ((!got_exit || !contains_substr(out, out_len, "PTY:hello_pty")) && sth_now_ms() < deadline) {
-        int64_t len = 0;
-        uint8_t *ev = (uint8_t *)sth_wait(500, &len);
-        if (ev == NULL) continue;
-        if (ev[0] == STH_EV_SYS && read_u64_le(ev + 1) == 501 && len >= 10) {
-            if (ev[9] == STS_EV_PTY_DATA) {
-                size_t n = (size_t)(len - 10);
-                if (out_len + n < sizeof(out)) { memcpy(out + out_len, ev + 10, n); out_len += n; out[out_len] = '\0'; }
-            } else if (ev[9] == STS_EV_PTY_EXIT) {
-                code = read_i32_le(ev + 10);
-                got_exit = 1;
-            }
-        }
-        sth_free(ev);
-    }
-    assert(got_exit && code == 0);
-    assert(contains_substr(out, out_len, "PTY:hello_pty"));
-    assert(sts_pty_close(h) == 1);
-
-    // Early close on PTY child -> must still reap (zero zombie).
-    const char *zscript = "exit 0";
-    size_t zl = strlen(zscript);
-    uint8_t *zargs = (uint8_t *)malloc(3 + zl + 1);
-    memcpy(zargs, "-c", 3);
-    memcpy(zargs + 3, zscript, zl + 1);
-    int64_t zpid = 0;
-    int64_t zh = sts_pty_spawn(
-        502, "/bin/sh", zargs, (int64_t)(3 + zl + 1), NULL, 0, NULL,
-        80, 24, 0, &zpid, err, sizeof(err));
-    free(zargs);
-    assert(zh > 0 && zpid > 0);
-    assert(sts_pty_close(zh) == 1);
-
-    // Opus N2: close a PTY whose interactive child is blocked in `read x` WITHOUT killing it ->
-    // closing master_fd immediately sends SIGHUP so child exits and reaper finishes cleanly.
-    const char *iscript = "read x; echo got";
-    size_t il = strlen(iscript);
-    uint8_t *iargs = (uint8_t *)malloc(3 + il + 1);
-    memcpy(iargs, "-c", 3);
-    memcpy(iargs + 3, iscript, il + 1);
-    int64_t ipid = 0;
-    int64_t ih = sts_pty_spawn(
-        503, "/bin/sh", iargs, (int64_t)(3 + il + 1), NULL, 0, NULL,
-        80, 24, 0, &ipid, err, sizeof(err));
-    free(iargs);
-    assert(ih > 0 && ipid > 0);
-    assert(sts_pty_close(ih) == 1);
-
-    for (int i = 0; i < 100; i++) {
-        drain_queue();
-        if (sts_wait_detached_for_test(50) == 1) break;
-    }
-    test_js_lower_utf8();
-
-    {
-        char ip[128];
-        // Pure user-space literal IP & localhost checks (0 syscalls, 0 FDs).
-        assert(sts_resolve_host_for_tunnel("127.0.0.1", 1, ip, sizeof(ip)) == -2);
-        assert(sts_resolve_host_for_tunnel("127.0.0.2", 1, ip, sizeof(ip)) == -2);
-        assert(sts_resolve_host_for_tunnel("0.0.0.0", 1, ip, sizeof(ip)) == -2);
-        assert(sts_resolve_host_for_tunnel("::1", 1, ip, sizeof(ip)) == -2);
-        assert(sts_resolve_host_for_tunnel("[::1]", 1, ip, sizeof(ip)) == -2);
-        assert(sts_resolve_host_for_tunnel("::", 1, ip, sizeof(ip)) == -2);
-        assert(sts_resolve_host_for_tunnel("[::ffff:127.0.0.1]", 1, ip, sizeof(ip)) == -2);
-        assert(sts_resolve_host_for_tunnel("[::ffff:127.0.0.2]", 1, ip, sizeof(ip)) == -2);
-        assert(sts_resolve_host_for_tunnel("::ffff:0.0.0.0", 1, ip, sizeof(ip)) == -2);
-        assert(sts_resolve_host_for_tunnel("2130706433", 1, ip, sizeof(ip)) == -2);
-        assert(sts_resolve_host_for_tunnel("0x7f000001", 1, ip, sizeof(ip)) == -2);
-        assert(sts_resolve_host_for_tunnel("0177.0.0.1", 1, ip, sizeof(ip)) == -2);
-        assert(sts_resolve_host_for_tunnel("localhost", 1, ip, sizeof(ip)) == -2);
-        assert(sts_resolve_host_for_tunnel("LOCALHOST.", 1, ip, sizeof(ip)) == -2);
-        // When reject_loopback_or_unspec=0, loopback resolves cleanly to canonical literal IP.
-        assert(sts_resolve_host_for_tunnel("127.0.0.2", 0, ip, sizeof(ip)) == 1);
-        assert(strcmp(ip, "127.0.0.2") == 0);
-        assert(sts_resolve_host_for_tunnel("2130706433", 0, ip, sizeof(ip)) == 1);
-        assert(strcmp(ip, "127.0.0.1") == 0);
-        assert(sts_resolve_host_for_tunnel("[::1]", 0, ip, sizeof(ip)) == 1);
-        assert(strcmp(ip, "::1") == 0);
-        // Non-loopback literal passes even with reject_loopback_or_unspec=1.
-        assert(sts_resolve_host_for_tunnel("192.0.2.10", 1, ip, sizeof(ip)) == 1);
-        assert(strcmp(ip, "192.0.2.10") == 0);
-        // Non-literal hostname returns 0 (needs async DNS worker, never blocks sync path).
-        assert(sts_resolve_host_for_tunnel("printer.example.invalid", 1, ip, sizeof(ip)) == 0);
-
-        // Async DNS worker thread test via sth_wait (numeric hosts exercise real detached worker
-        // + getaddrinfo + STS_EV_DNS_RESOLVED without triggering platform mDNSResponder lazy sockets).
-        assert(sts_resolve_host_for_tunnel_async(9901, "127.0.0.2", 1) == 1);
-        assert(sts_resolve_host_for_tunnel_async(9902, "192.0.2.10", 1) == 1);
-        int got9901 = 0, got9902 = 0;
-        for (int iter = 0; iter < 50 && (!got9901 || !got9902); iter++) {
-            int64_t ev_len = 0;
-            uint8_t *ev = (uint8_t *)sth_wait(200, &ev_len);
-            if (ev == NULL) continue;
-            if (ev_len >= 14 && ev[0] == STH_EV_SYS && ev[9] == STS_EV_DNS_RESOLVED) {
-                uint64_t eid = read_u64_le(ev + 1);
-                int32_t rc = read_i32_le(ev + 10);
-                if (eid == 9901) {
-                    assert(rc == -2);
-                    got9901 = 1;
-                } else if (eid == 9902) {
-                    assert(rc == 1);
-                    assert(ev_len == 14 + 10);
-                    assert(memcmp(ev + 14, "192.0.2.10", 10) == 0);
-                    got9902 = 1;
-                }
-            }
-            sth_free(ev);
-        }
-        assert(got9901 == 1 && got9902 == 1);
-        printf("  [PASS] resolve_host_for_tunnel (0-FD user-space literal + async DNS worker)\n");
-    }
-
-    assert(sts_wait_detached_for_test(5000) == 1);
-    drain_queue();
-    int st = 0;
-    assert(waitpid((pid_t)zpid, &st, WNOHANG) == -1 && errno == ECHILD);
-    assert(waitpid((pid_t)ipid, &st, WNOHANG) == -1 && errno == ECHILD);
-    printf("  [PASS] pty (echo, resize, exit, interactive-close SIGHUP (N2), zero-zombie)\n");
-}
-
-// ---------------------------------------------------------------------------
-// 9. UDP loopback send/recv + bind NULL/empty rejection + send_once + close
-// ---------------------------------------------------------------------------
-
-static void test_udp(void) {
-    drain_queue();
-    assert(sts_udp_bind(600, NULL, 0, NULL) < 0);
-    assert(sts_udp_bind(600, "", 0, NULL) < 0);
-    assert(sts_udp_bind(600, "127.0.0.1", -1, NULL) < 0);
-    assert(sts_udp_bind(600, "127.0.0.1", 65536, NULL) < 0);
-
-    int64_t p1 = 0, p2 = 0;
-    int64_t u1 = sts_udp_bind(601, "127.0.0.1", 0, &p1);
-    int64_t u2 = sts_udp_bind(602, "127.0.0.1", 0, &p2);
-    assert(u1 > 0 && p1 > 0);
-    assert(u2 > 0 && p2 > 0);
-
-    const char *payload = "udp_hello_lan";
-    assert(sts_udp_send_to(u1, "127.0.0.1", (int32_t)p2, (const uint8_t *)payload, (int64_t)strlen(payload)) == 0);
-
-    int got_pkt = 0;
-    int64_t deadline = sth_now_ms() + 5000;
-    while (!got_pkt && sth_now_ms() < deadline) {
-        int64_t len = 0;
-        uint8_t *ev = (uint8_t *)sth_wait(500, &len);
-        if (ev == NULL) continue;
-        if (ev[0] == STH_EV_SYS && read_u64_le(ev + 1) == 602 && len >= 14 && ev[9] == STS_EV_UDP_RECV) {
-            uint16_t src_port = read_u16_le(ev + 10);
-            uint16_t alen = read_u16_le(ev + 12);
-            assert(src_port == (uint16_t)p1);
-            assert(len >= (int64_t)(14 + alen));
-            assert(alen == 9 && memcmp(ev + 14, "127.0.0.1", 9) == 0);
-            size_t plen = (size_t)(len - 14 - alen);
-            assert(plen == strlen(payload) && memcmp(ev + 14 + alen, payload, plen) == 0);
-            got_pkt = 1;
-        }
-        sth_free(ev);
-    }
-    assert(got_pkt);
-
-    // Ephemeral one-shot send (for mesh/lan.ts multicast/broadcast without persistent bind).
-    const char *once = "udp_send_once_ok";
-    assert(sts_udp_send_once("127.0.0.1", (int32_t)p2, (const uint8_t *)once, (int64_t)strlen(once)) == 0);
-    int got_once = 0;
-    deadline = sth_now_ms() + 5000;
-    while (!got_once && sth_now_ms() < deadline) {
-        int64_t len = 0;
-        uint8_t *ev = (uint8_t *)sth_wait(500, &len);
-        if (ev == NULL) continue;
-        if (ev[0] == STH_EV_SYS && read_u64_le(ev + 1) == 602 && len >= 14 && ev[9] == STS_EV_UDP_RECV) {
-            if (contains_substr((const char *)ev, (size_t)len, once)) got_once = 1;
-        }
-        sth_free(ev);
-    }
-    assert(got_once);
-
-    assert(sts_udp_close(u1) == 1);
-    assert(sts_udp_close(u2) == 1);
-    assert(sts_udp_close(u2) == 0); // double close is a no-op
-    // Wait for both UDP reader threads to exit, then drain entire queue and assert strictly 1 closed per ID.
-    assert(sts_wait_detached_for_test(5000) == 1);
-    int closed_601 = 0, closed_602 = 0;
-    for (;;) {
-        int64_t len = 0;
-        uint8_t *ev = (uint8_t *)sth_wait(0, &len);
-        if (ev == NULL) break;
-        if (ev[0] == STH_EV_SYS && len == 10 && ev[9] == STS_EV_UDP_CLOSED) {
-            uint64_t eid = read_u64_le(ev + 1);
-            if (eid == 601) closed_601 += 1;
-            if (eid == 602) closed_602 += 1;
-        }
-        sth_free(ev);
-    }
-    assert(closed_601 == 1 && closed_602 == 1);
-    printf("  [PASS] udp (bind/port guard, loopback send/recv, send_once, explicit UdpClosed)\n");
-}
-
-// ---------------------------------------------------------------------------
-// 10. Machine / OS info
-// ---------------------------------------------------------------------------
-
 static void test_machine_and_os_info(void) {
     assert(sts_os_kind() == 0 || sts_os_kind() == 1);
     assert(sts_arch_kind() == 0 || sts_arch_kind() == 1);
@@ -1592,7 +1279,7 @@ static void test_machine_and_os_info(void) {
     assert(tmp != NULL && len > 0);
     sts_free(tmp);
 
-    assert(sts_env_set("STS_UNIT_VAR", "val_123") == 1);
+    assert(setenv("STS_UNIT_VAR", "val_123", 1) == 0);
     char *v = (char *)sts_env_get("STS_UNIT_VAR", &len);
     assert(v != NULL && len == 7 && memcmp(v, "val_123", 7) == 0);
     sts_free(v);
@@ -1602,7 +1289,7 @@ static void test_machine_and_os_info(void) {
     assert(contains_substr(env_all, (size_t)len, "STS_UNIT_VAR=val_123"));
     sts_free(env_all);
 
-    assert(sts_env_unset("STS_UNIT_VAR") == 1);
+    assert(unsetenv("STS_UNIT_VAR") == 0);
     v = (char *)sts_env_get("STS_UNIT_VAR", &len);
     assert(v == NULL && len == 0);
 
@@ -1638,16 +1325,7 @@ static void test_machine_and_os_info(void) {
 #endif
     sts_free(psi);
 
-    char *ifaces = (char *)sts_network_interfaces(&len);
-    assert(ifaces != NULL && len > 2);
-    assert(ifaces[0] == '[' && ifaces[len - 1] == ']');
-    assert(contains_substr(ifaces, (size_t)len, "\"address\":\"127.0.0.1\""));
-    assert(contains_substr(ifaces, (size_t)len, "\"family\":\"IPv4\""));
-    assert(contains_substr(ifaces, (size_t)len, "\"netmask\":"));
-    assert(contains_substr(ifaces, (size_t)len, "\"internal\":true"));
-    sts_free(ifaces);
-
-    printf("  [PASS] machine/os info (env, is_executable, disk_of, machine_stats, psi_pressure, network_interfaces)\n");
+    printf("  [PASS] machine/os info (env, is_executable, disk_of, machine_stats, psi_pressure)\n");
 }
 
 static void *noop_thread(void *arg) {
@@ -1684,10 +1362,7 @@ int main(void) {
     test_proc_adversarial();
     test_ctrl_channel();
     test_signals();
-    test_peer_process();
     test_process_usage();
-    test_pty();
-    test_udp();
     test_machine_and_os_info();
 
     {
@@ -1757,32 +1432,7 @@ int main(void) {
         // Non-literal hostname returns 0 (needs async DNS worker, never blocks sync path).
         assert(sts_resolve_host_for_tunnel("printer.example.invalid", 1, ip, sizeof(ip)) == 0);
 
-        // Async DNS worker thread test via sth_wait (numeric hosts exercise real detached worker
-        // + getaddrinfo + STS_EV_DNS_RESOLVED without triggering platform mDNSResponder lazy sockets).
-        assert(sts_resolve_host_for_tunnel_async(9901, "127.0.0.2", 1) == 1);
-        assert(sts_resolve_host_for_tunnel_async(9902, "192.0.2.10", 1) == 1);
-        int got9901 = 0, got9902 = 0;
-        for (int iter = 0; iter < 50 && (!got9901 || !got9902); iter++) {
-            int64_t ev_len = 0;
-            uint8_t *ev = (uint8_t *)sth_wait(200, &ev_len);
-            if (ev == NULL) continue;
-            if (ev_len >= 14 && ev[0] == STH_EV_SYS && ev[9] == STS_EV_DNS_RESOLVED) {
-                uint64_t eid = read_u64_le(ev + 1);
-                int32_t rc = read_i32_le(ev + 10);
-                if (eid == 9901) {
-                    assert(rc == -2);
-                    got9901 = 1;
-                } else if (eid == 9902) {
-                    assert(rc == 1);
-                    assert(ev_len == 14 + 10);
-                    assert(memcmp(ev + 14, "192.0.2.10", 10) == 0);
-                    got9902 = 1;
-                }
-            }
-            sth_free(ev);
-        }
-        assert(got9901 == 1 && got9902 == 1);
-        printf("  [PASS] resolve_host_for_tunnel (0-FD user-space literal + async DNS worker)\n");
+        printf("  [PASS] resolve_host_for_tunnel (0-FD user-space literal)\n");
     }
 
     {
@@ -1828,8 +1478,6 @@ int main(void) {
         printf("  [PASS] sts_exec_replace (inherited FD + exit 42 + ENOENT 127)\n");
     }
 
-    assert(sts_selftest_verified_send_cancel() == 0);
-    printf("  [PASS] verified_send cancel state machine selftest\n");
 
 #ifdef __linux__
     {

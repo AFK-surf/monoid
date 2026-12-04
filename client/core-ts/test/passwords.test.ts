@@ -686,9 +686,9 @@ test("Fake Bitwarden server on TestClock: 2FA connect, timeout auto-lock, PIN lo
   core.close();
 });
 
-test("Cross-layer fixed vector matches Node PasswordKeeper and Pion station_passwords byte-for-byte", async () => {
+test("Cross-layer fixed vector matches Node PasswordKeeper byte-for-byte", async () => {
   // Exact same fixed-key / fixed-eph vector verified by Node `station/test/passwords.test.ts`
-  // and Pion `pion/station-main/packages/station_passwords/src/passwords_test.pion`.
+  // (and historical `git show 487d755fb9:pion/station-main/packages/station_passwords/src/passwords_test.pion`).
   const { signPasswordObject } = await import("../src/passwords/crypto.ts");
   const edSeed = new Uint8Array(32).fill(0x11);
   const boxPub = "x25519:0faa684ed28867b97f4a6a2dee5df8ce974e76b7018e3f22a1c4cf2678570f20";

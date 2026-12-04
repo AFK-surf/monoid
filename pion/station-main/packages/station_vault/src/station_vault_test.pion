@@ -1505,3 +1505,16 @@ pub fn verify_cert_signature(cert : CertKeyPair, issuer : CertKeyPair) -> Bool {
 pub fn VaultProxy::active_runs(self : VaultProxy) -> Int {
   self.runs.length()
 }
+
+test "is_vault_id validates v_ prefix and 26-char Crockford ULID" {
+  assert(is_vault_id("v_01ARZ3NDEKTSV4RRFFQ69G5FAV"))
+  assert(is_vault_id("v_0123456789ABCDEFGHJKMNPQRS"))
+  assert(!is_vault_id("p_01ARZ3NDEKTSV4RRFFQ69G5FAV"))
+  assert(!is_vault_id("01ARZ3NDEKTSV4RRFFQ69G5FAV"))
+  assert(!is_vault_id("v_01ARZ3NDEKTSV4RRFFQ69G5FA"))
+  assert(!is_vault_id("v_01ARZ3NDEKTSV4RRFFQ69G5FAVX"))
+  assert(!is_vault_id("v_01ARZ3NDEKTSV4RRFFQ69G5FAI"))
+  assert(!is_vault_id("v_01ARZ3NDEKTSV4RRFFQ69G5FAL"))
+  assert(!is_vault_id("v_01ARZ3NDEKTSV4RRFFQ69G5FAO"))
+  assert(!is_vault_id("v_01ARZ3NDEKTSV4RRFFQ69G5FAU"))
+}
