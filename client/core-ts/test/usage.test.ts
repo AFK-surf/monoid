@@ -529,7 +529,7 @@ test("usage_view_caps_lists_and_omits_prices_by_default_until_requested", () => 
   const full = usageView([src], 7, NOW, 480, {}, [], { all: true });
   const chatsFull = full.lists.find((l: J) => l.key === "chats");
   assert.equal(chatsFull.items.length, 25);
-  assert.equal(chatsFull.total, 25);
+  assert.equal(chatsFull.total, undefined);
   assert.equal(full.prices, undefined);
 
   const withPrices = usageView([src], 7, NOW, 480, {}, [], { prices: true });

@@ -619,8 +619,9 @@ export function usageView(sources: Source[], daysAsked: number, now: number, off
   ].map((l) => {
     const parts = l.items.length > 1 ? partsOf(l.items) : [];
     const totalCount = l.items.length;
-    const items = !showAll && totalCount > USAGE_LIST_LIMIT ? l.items.slice(0, USAGE_LIST_LIMIT) : l.items;
-    return { ...l, items, total: totalCount, parts };
+    const truncated = !showAll && totalCount > USAGE_LIST_LIMIT;
+    const items = truncated ? l.items.slice(0, USAGE_LIST_LIMIT) : l.items;
+    return { ...l, items, ...(truncated ? { total: totalCount } : {}), parts };
   });
   // each subscription with an allowance: what is left of it, and what it spent (its copies' on every station)
   const spentBy = new Map([...profiles].map(([k, i]) => [k, i.sum]));

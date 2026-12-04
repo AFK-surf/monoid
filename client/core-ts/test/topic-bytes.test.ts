@@ -204,6 +204,7 @@ const EMPTY: Record<string, Record<string, string>> = {
   "agentCard": { attention: STATE },
   // (prices are fetched separately via { prices: true } on the prices page)
   "usage": { "wait.failing": ERROR, prices: ASKED_SO },
+  "usage all": { "wait.failing": ERROR, prices: ASKED_SO },
   "usage prices": { "wait.failing": ERROR },
   // (notes: a station down, unread or not counting; the one asked is up and counted)
   "resources": { "wait.failing": ERROR, notes: WELL },

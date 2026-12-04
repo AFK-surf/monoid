@@ -114,8 +114,8 @@ fn usage_workload_ask(here : settings::Here, days : Int, day? : String, station?
 
 ///|
 /// What the page reads as it is drawn with these picks (usage_ask's): what was spent, then the chart's, and the workload's.
-fn usage_reads(here : settings::Here, days : Int, split : String, only : (String, String), day : String, station : String) -> Array[(String, mbt_compat::OrderedMap[String, mbt_compat::MbtJson])] {
-  let out = [usage_ask(here, days, split, only=only, day=day), usage_ask(here, days, split)]
+fn usage_reads(here : settings::Here, days : Int, split : String, only : (String, String), day : String, station : String, all? : Bool) -> Array[(String, mbt_compat::OrderedMap[String, mbt_compat::MbtJson])] {
+  let out = [usage_ask(here, days, split, only=only, day=day, all?=all), usage_ask(here, days, split)]
   if (sfbase::usage_workload_enabled.v)() {
     out.push(usage_workload_ask(here, days, day=day, station=station))
   }

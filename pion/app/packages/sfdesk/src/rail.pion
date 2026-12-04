@@ -488,6 +488,9 @@ fn rail_go_told(src : sfbase::Source, w : sfbase::Workspace, place : String, tel
   }
   if place != "attention" {
     let top = sfbase::app.nav.top()
+    // Archived auto-lands the newest archived chat (changing top_stay serial from Archived to Chat), so leave
+    // target_serial unset and let bar_wide_matches("archive", Archived | Chat) complete the timing (minor edge:
+    // opening an unrelated Chat via Cmd+K during the wait window would also match).
     let target_serial = if (top is sfbase::Page::Home && place != "board") || top is sfbase::Page::Archived { None } else { Some(sfbase::app.nav.top_stay().0) }
     sfbase::bar_placed_wide(from, place, target_serial?=target_serial)
   }
