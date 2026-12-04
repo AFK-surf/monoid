@@ -49,7 +49,8 @@ struct ControlPlaneState {
   mut next_outbox_retry_ms : Int64
   inflight_outbound : Map[String, Int64]
   active_turns : Map[String, CmftActiveTurn]
-  last_reported_usage : Map[String, (Int64, Int64, Int64, Int64)]
+  last_reported_usage : Map[String, (Int64, Int64, Int64, Int64, Int64)]
+  usage_outbox : CmftUsageOutbox
   pending_cmft_wakes : Map[String, PendingCmftWake]
   mut send_presence_ws : Option[(String) -> Bool]
   mut bulk_submit : Option[(String, String, Int64, (station_pool::Done) -> Unit) -> Option[Int64]]
@@ -67,6 +68,7 @@ fn ControlPlaneState::new(data_dir : String, sep : String, send_ws : (String) ->
     inflight_outbound: Map::new(),
     active_turns: Map::new(),
     last_reported_usage: Map::new(),
+    usage_outbox: CmftUsageOutbox::new(),
     pending_cmft_wakes: Map::new(),
     send_presence_ws: Some(send_ws),
     bulk_submit: None,
@@ -1652,6 +1654,7 @@ fn control_plane_on_tick(ctx : DaemonCtx, st : WholeRuntimeState, now_ms : Int64
   control_plane_pump_pending_cmft_wakes(ctx, st, now_ms)
   // timer: heartbeat; a running CMFT turn repeats its `working` draft every 2 minutes while it reports nothing else.
   control_plane_cmft_heartbeats(st, wall_ms)
+  control_plane_retry_cmft_usage(st, wall_ms)
   if !st.control_plane.was_cloud_connected || st.control_plane.next_outbox_retry_ms == 0L || wall_ms < st.control_plane.next_outbox_retry_ms {
     return
   }

@@ -24,7 +24,7 @@ pub fn classify_tool_domain(name : String) -> ToolDomain {
   if name == "chat_post" || name == "chat_state" || name == "chat_leave" ||
   name == "chat_history" || name == "chat_list" || name == "chat_read" ||
   name == "session_send" || name == "chat_create" || name == "chat_archive" ||
-  name == "chat_configure" || name == "session_history" || name == "slack_api" ||
+  name == "chat_configure" || name == "session_history" || name == "session_usage" || name == "slack_api" ||
   name == "feishu_api" {
     ToolDomain::Chat
   } else if name == "job_start" || name == "job_list" || name == "job_log" || name == "job_stop" {

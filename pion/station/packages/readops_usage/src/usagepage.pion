@@ -1540,6 +1540,7 @@ pub fn outflow_usage(
         ("account", g.profile),
         ("runtime", g.runtime),
         ("model", g.model),
+        ("fast", base_codec::json_bool(g.fast)),
         ("calls", base_codec::json_num(g.calls)),
         ("input", base_codec::json_num(g.input)),
         ("cacheRead", base_codec::json_num(g.cache_read)),

@@ -5336,6 +5336,11 @@ export class Store {
     return this.#one("SELECT EXISTS (SELECT 1 FROM turns WHERE session_key = ?) AS e", session).e !== 0;
   }
 
+  /// Whom session `session`'s latest turn works for (`startTurnFor`), by the index on its turns; none before a turn said.
+  latestTurnPerson(session: string): string | null {
+    return (this.#one("SELECT person FROM turns WHERE session_key = ? ORDER BY started_at DESC LIMIT 1", session) as { person: string | null } | undefined)?.person ?? null;
+  }
+
   startTurn(id: string, session: string, kind: string): void {
     this.startTurnFor(id, session, kind, { profile: null, person: null, thread: null });
   }
@@ -6059,6 +6064,11 @@ export class Store {
   /// A session's calls, added up by model.
   usageOfSession(session: string): usage.UsageGroup[] {
     return usage.usageOfSession(this.db, session);
+  }
+
+  /// A session's calls added up by whom they worked for and model (`session_usage`).
+  usageOfSessionByPerson(session: string): usage.UsageGroup[] {
+    return usage.usageOfSessionByPerson(this.db, session);
   }
 
   /// The threads usage names, each with the first thing a person said in it (for its title; none where its archive

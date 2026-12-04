@@ -29,7 +29,15 @@ pub struct CallState {
   pub mut codex_id : Option[String]
   pub mut window : Option[Double]
   pub mut speed : Speed
+  /// Whether Codex's calls now go on its Fast tier: the last `thread_settings_applied` said a `service_tier` of
+  /// `CODEX_FAST_TIERS` (Codex writes one as each turn starts; `turn_context` and `token_count` say none). Not kept
+  /// between reads: a read that starts mid-turn counts that turn's calls standard until the next turn says.
+  pub mut codex_fast : Bool
 }
+
+/// The `service_tier`s Codex is asked for Fast by (`station/src/agents/codex.ts` `serviceTier`), as its transcripts
+/// say them: "priority" for "fast" (Codex 0.171), and the tiers themselves.
+let CODEX_FAST_TIERS : Array[String] = ["priority", "fast", "ultrafast"]
 
 pub fn opt_d_eq(a : Option[Double], b : Double) -> Bool {
   match a {
@@ -202,7 +210,8 @@ fn wanted(runtime : String, line : Bytes) -> Bool {
   } else {
     bytes_holds(line, "token_count".to_bytes()) ||
     bytes_holds(line, "turn_context".to_bytes()) ||
-    bytes_holds(line, "session_meta".to_bytes())
+    bytes_holds(line, "session_meta".to_bytes()) ||
+    bytes_holds(line, "thread_settings_applied".to_bytes())
   }
 }
 
@@ -687,6 +696,12 @@ fn handle_codex(
       Some(model) => state.model = Some(model)
       None => ()
     }
+  } else if host_shim::opt_str_eq(kind, Some("event_msg")) &&
+  host_shim::opt_str_eq(jstr(jget(p, "type")), Some("thread_settings_applied")) {
+    match jstr(jget(jget(p, "thread_settings"), "service_tier")) {
+      Some(tier) => state.codex_fast = CODEX_FAST_TIERS.contains(tier)
+      None => ()
+    }
   } else if host_shim::opt_str_eq(kind, Some("event_msg")) && host_shim::opt_str_eq(jstr(jget(p, "type")), Some("token_count")) {
     let info = jget(p, "info")
     let last = match info {
@@ -718,7 +733,7 @@ fn handle_codex(
         at: at,
         model: state.model,
         subagent: subagent,
-        fast: false,
+        fast: state.codex_fast,
         input: sent - cached,
         cache_read: cached,
         cache_write: 0.0,

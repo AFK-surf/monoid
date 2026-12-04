@@ -94,7 +94,10 @@ type Runtime = RuntimeKind;
 
 /// What reading a transcript carries from line to line and from read to read: the model it last named (Codex), its
 /// session's id (Codex's first line), and the model's window as last told (dsh's request/context, before its calls).
-export type CallState = { model: string | null; codexId: string | null; window?: number | null; speed?: Speed };
+/// `codexFast`: whether Codex's calls now go on its Fast tier, as its last `thread_settings_applied` said (calls.pion).
+export type CallState = { model: string | null; codexId: string | null; window?: number | null; speed?: Speed; codexFast?: boolean };
+/// The `service_tier`s Codex is asked for Fast by, as its transcripts say them (calls.pion `CODEX_FAST_TIERS`).
+const CODEX_FAST_TIERS = ["priority", "fast", "ultrafast"];
 
 export type AgyPendingUsage = { id: string; at: number; output: number | null };
 export type AgyToolInterval = { start: number; end: number };
@@ -338,7 +341,7 @@ export function callsOf(runtime: Runtime, text: string, subagent: boolean, state
       : runtime === "grok" ? line.startsWith('{"type":"stillfail/usage"')
       : runtime === "cursor" || runtime === "devin" || runtime === "hermes" || runtime === "copilot" || runtime === "kiro" ? line.includes('"type":"usage"')
       : runtime === "agy" ? line.includes('"type":"usage"') || line.includes('"type":"user"') || line.includes('"type":"tool"') || line.includes('"type":"end"')
-      : line.includes("token_count") || line.includes("turn_context") || line.includes("session_meta");
+      : line.includes("token_count") || line.includes("turn_context") || line.includes("session_meta") || line.includes("thread_settings_applied");
     if (!wanted) continue;
     let r: unknown;
     try {
@@ -511,7 +514,10 @@ export function callsOf(runtime: Runtime, text: string, subagent: boolean, state
       const type = str(get(r, "type"));
       if (type === "session_meta") state.codexId = str(get(p, "id")) ?? state.codexId;
       else if (type === "turn_context") state.model = str(get(p, "model")) ?? state.model;
-      else if (type === "event_msg" && str(get(p, "type")) === "token_count") {
+      else if (type === "event_msg" && str(get(p, "type")) === "thread_settings_applied") {
+        const tier = str(get(get(p, "thread_settings"), "service_tier"));
+        if (tier !== null) state.codexFast = CODEX_FAST_TIERS.includes(tier);
+      } else if (type === "event_msg" && str(get(p, "type")) === "token_count") {
         const info = get(p, "info");
         const last = info === undefined || info === null ? undefined : get(info, "last_token_usage");
         if (last === undefined || last === null) continue;
@@ -527,7 +533,7 @@ export function callsOf(runtime: Runtime, text: string, subagent: boolean, state
         speed.ended = null;
         speed.since = at;
         out.push({
-          id: `codex:${state.codexId ?? ""}:${total}`, at, model: state.model, subagent, fast: false,
+          id: `codex:${state.codexId ?? ""}:${total}`, at, model: state.model, subagent, fast: state.codexFast === true,
           input: sent - cached, cacheRead: cached, cacheWrite: 0, cacheWriteLong: 0, output: n(get(last, "output_tokens")), calls: 1,
           context: subagent ? null : sent, window: told(get(info, "model_context_window")), genMs,
         });

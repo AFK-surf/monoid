@@ -182,6 +182,8 @@ test "cloud_channel: CMFT v2 usage & draft frames + /v1/connect capabilities and
     output_tokens: 340L,
     cache_read_tokens: 800L,
     cache_write_tokens: 100L,
+    cache_write_1h_tokens: 40L,
+    fast: true,
     duration_ms: 2500L,
     tool_calls: 3,
     at_ms: 1796183000000L,
@@ -190,6 +192,9 @@ test "cloud_channel: CMFT v2 usage & draft frames + /v1/connect capabilities and
   cc_t_assert(station_common::json_str_field(u_station, "type") == Some("cmft_turn_usage"), "station usage type")
   cc_t_assert(station_common::json_int64_field(u_station, "input_tokens") == Some(1200L), "input_tokens")
   cc_t_assert(station_common::json_int64_field(u_station, "tool_calls") == Some(3L), "tool_calls")
+  cc_t_assert(station_common::json_int64_field(u_station, "cache_write_tokens") == Some(100L), "cache_write_tokens keeps both caches")
+  cc_t_assert(station_common::json_int64_field(u_station, "cache_write_1h_tokens") == Some(40L), "cache_write_1h_tokens")
+  cc_t_assert(station_common::json_bool_field(u_station, "fast") == Some(true), "fast")
 
   let d = CmftDraftUpdate::{
     thread_key: "cmft:router:p1",

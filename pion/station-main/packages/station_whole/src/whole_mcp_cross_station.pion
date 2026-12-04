@@ -459,6 +459,23 @@ pub fn cs_starter_of(st : station_store::Store, session : String) -> String {
   "local"
 }
 
+/// Whom a chat session `session` opens goes to (`station/src/sessions/opened.ts` `openerOf`): the person its latest
+/// turn works for (whose message it answers, or a background turn's, the one before it's), so a chat opened in a chat
+/// of several people is the asker's; one whose turns never worked for anyone, its chat's starter.
+pub fn cs_opener_of(st : station_store::Store, session : String) -> String {
+  match st.db.first(
+    "SELECT person FROM turns WHERE session_key = ?1 ORDER BY started_at DESC LIMIT 1",
+    [base_codec::json_str(session)],
+  ) {
+    Ok(Some(row)) => match row.get("person") {
+      Some(base_codec::Json::Str(p)) if p.trim().length() > 0 => return p.trim()
+      _ => ()
+    }
+    _ => ()
+  }
+  cs_starter_of(st, session)
+}
+
 pub fn cs_local_ancestors(st : station_store::Store, start : String) -> Array[(String, String)] {
   let out : Array[(String, String)] = []
   let seen : Map[String, Bool] = Map::new()
@@ -1136,7 +1153,7 @@ pub fn mcp_handle_chat_create(
   } else {
     None
   }
-  let created_by = cs_starter_of(st, session)
+  let created_by = cs_opener_of(st, session)
   let (from_title, from_link) = cs_sender_info(agents, st, caller_ws, session)
 
   // Cross-station path
