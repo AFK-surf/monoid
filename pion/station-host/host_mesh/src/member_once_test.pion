@@ -84,3 +84,33 @@ test "a keyed write under way holds its retries until its own answer comes, howe
   debug_assert(once.settle(failed, 502, "application/json", "{}", 2000L).length() == 1 && once.kept(failed, 2000L).is_none(), "a 5xx is given to its waiters, not kept")
   debug_assert(once.slot_of("a@example.com", "w1", "POST", "{\"idempotency-key\":\"k8\"}", "/batch") == "", "a read sent as a write keeps no key")
 }
+
+test "a write the door answers after its asker went is settled all the same, and its retry has it (a join's redemption)" {
+  let p = wr_plane(wr_cloud(""))
+  let slot = p.members.once.slot_of("a@example.com", "w1", "POST", "{\"idempotency-key\":\"j1\"}", "/workspaces/join")
+  p.members.once.under.set(slot, [])
+  p.members.once.by_stream.set(stream_key(5L, 9L), slot)
+  p.member_reply_stream(5L, 9L, 200, "application/json", "{\"joined\":{}}")
+  debug_assert(!p.members.once.under.contains(slot) && !p.members.once.by_stream.contains(stream_key(5L, 9L)), "no longer under way")
+  match p.members.once.kept(slot, clock_now_ms_host()) { Some(r) => debug_assert(r.body == "{\"joined\":{}}", "kept for its retry"); None => debug_assert(false, "kept") }
+}
+
+test "what was taken up from the process before goes to the next one as this one stops, no message written since" {
+  let dir = once_dir("again")
+  let body = base_codec::base64_encode("{\"n\":6}".to_bytes())
+  let file = "{\"keptSends\":[{\"viewer\":\"a@example.com\",\"workspace\":\"w1\",\"thread\":7,\"key\":\"k6\",\"at\":5000,\"status\":200,\"headers\":{},\"body\":\"" + body + "\"}]}"
+  debug_assert(station_sys::write_file_atomic(dir + "/run/kept-sends.json", file.to_bytes()), "write the file")
+  let once = MemberOnce::new()
+  debug_assert(once.take_up(dir).is_none() && station_sys::read_file_strict(dir + "/run/kept-sends.json").is_err(), "taken up, the file removed")
+  once.stopping(6000L)
+  let next = MemberOnce::new()
+  debug_assert(next.take_up(dir).is_none(), "it reads")
+  match next.kept(next.slot_of("a@example.com", "w1", "POST", "{\"idempotency-key\":\"k6\"}", "/threads/7/messages"), 7000L) {
+    Some(r) => debug_assert(r.body == "{\"n\":6}", "the process after the next answers the retry the same")
+    None => debug_assert(false, "handed on again")
+  }
+  let never = MemberOnce::new()
+  debug_assert(station_sys::write_file_atomic(dir + "/run/kept-sends.json", file.to_bytes()), "write the file again")
+  never.stopping(6000L)
+  debug_assert(station_sys::read_file_strict(dir + "/run/kept-sends.json").is_ok(), "never taken up: the file left as it was")
+}

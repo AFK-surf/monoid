@@ -40,6 +40,8 @@ pub fn MemberAsk::more(self : MemberAsk, text : String, end : Bool) -> Bool {
 }
 
 fn Plane::stream_open(self : Plane, token : Int64, status : Int, headers : String, first : String) -> Unit {
+  // (a keyed write answered as it goes is not kept: its slot let go, member_once.pion)
+  self.members.once.streamed(token)
   let asked = match self.members.asked.get(token) {
     Some(a) => a
     None => { self.stream_gone(token); return }

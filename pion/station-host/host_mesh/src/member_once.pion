@@ -199,3 +199,28 @@ fn Plane::once_settled(self : Plane, slot : String, status : Int, content_type :
 fn once_field(j : base_codec::Json, name : String) -> String {
   match base_codec::json_get(j, name) { Some(Str(s)) => s; _ => "" }
 }
+
+// An answer to the request on `sid` of the door `conn`, settling the keyed write under way there even when its asker
+// is gone (a join's redemption, done all the same): its retry then has it.
+fn Plane::member_reply_stream(self : Plane, conn : Int64, sid : Int64, status : Int, content_type : String, body : String) -> Unit {
+  let key = stream_key(conn, sid)
+  match self.members.once.by_stream.get(key) {
+    Some(slot) => { let _ = self.members.once.by_stream.remove(key); self.once_settled(slot, status, content_type, body) }
+    None => ()
+  }
+  match self.members.doors.get(conn) { Some(door) => self.member_reply(door, sid, status, content_type, body); None => () }
+}
+
+// A keyed write answered as it goes: not kept, its slot let go (its waiters time out alone and ask again).
+fn MemberOnce::streamed(self : MemberOnce, token : Int64) -> Unit {
+  match self.by_token.get(token) {
+    Some(slot) => { let _ = self.by_token.remove(token); let _ = self.under.remove(slot) }
+    None => ()
+  }
+}
+
+// The station stopping: its kept messages written for the next process, those it took up from the one before too
+// (taken up, the file was removed; never taken up, it is left as it was).
+fn MemberOnce::stopping(self : MemberOnce, now : Int64) -> Unit {
+  if self.data != "" { self.hand_over(self.data, now) }
+}
