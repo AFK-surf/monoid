@@ -51,7 +51,8 @@ struct RuntimeSession {
   mut autodial_wait_turn : Int
   /// The workspaces whose `/v1/workspaces/<ws>` is being read after a `/v1/me`, as `<session_gen>|<ws>` (`station_autodial.pion`).
   ws_detail_inflight : Map[String, Bool]
-  inflight_ws_confirm : Map[String, Bool]
+  /// The workspaces read again of the cloud (`trigger_workspace_confirm_fetch`), each with who waits for its end.
+  inflight_ws_confirm : Map[String, Array[() -> Unit]]
   pending_live_ws_replay_seq : Map[String, Int64]
   ws_confirm_401_rotated_count : Map[String, Int]
   ws_confirm_401_inflight_gen : Map[String, Int64]
@@ -157,7 +158,7 @@ fn clear_runtime_ephemeral_caches(sess : RuntimeSession) -> Unit {
   sess.autodialed.clear()
   autodial_waits_let_go(sess)
   sess.ws_detail_inflight.clear()
-  sess.inflight_ws_confirm.clear()
+  ws_confirm_let_go(sess)
   clear_all_ws_confirm_401_state(sess)
   let mdks = sess.md_stores.keys()
   for i in 0..<mdks.length() {
@@ -256,7 +257,7 @@ fn stop_runtime_session(sess : RuntimeSession) -> Unit {
   sess.mesh_transports.clear()
   sess.autodialed.clear()
   sess.ws_detail_inflight.clear()
-  sess.inflight_ws_confirm.clear()
+  ws_confirm_let_go(sess)
   clear_all_ws_confirm_401_state(sess)
   // (what the changelog said and could not write yet, written before the shell goes: `Device`'s `close`)
   runtime_flush_changelog(sess, fn(done : () -> Bool, ms : Int64) -> Bool { shell_native::drain_until(sess.sh, done, timeout_ms=ms) })

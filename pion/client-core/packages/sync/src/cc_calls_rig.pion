@@ -262,7 +262,8 @@ let RIG_CALL_MS : Int = 60000
 
 /// One request of station `st` (`call`, `requests.call` with `json`): sent only where the station may be read (and,
 /// a write, written) now, its transport mounted and `may` says so as its task runs; a write with a key of its own
-/// (`IDEMPOTENCY_KEY`); given up after `RIG_CALL_MS` with no answer (`within`). Its answer: what a 2xx said as JSON
+/// (`IDEMPOTENCY_KEY`); given up after `RIG_CALL_MS` with no answer (`within`), the request then cut short
+/// (`RequestHandle::cancel`). Its answer: what a 2xx said as JSON
 /// (a 204 or 205 none, `{}`; any other that is no JSON `bad_response`), or its refusal with the status it came with
 /// (0: none, the station not reached, not to be asked now, or what it was asked under gone).
 fn ClientCore::rig_call_k(
@@ -312,18 +313,24 @@ fn ClientCore::rig_call_k(
   }
   let ended = [false]
   let timer : Array[Option[effect::Fiber[Unit]]] = [None]
+  let asked : Array[Option[RequestHandle]] = [None]
   let end = fn(r : Result[base_codec::Json, (protocol::CoreError, Int)]) -> Unit {
     if ended[0] {
       return
     }
     ended[0] = true
-    // (its timer let go, and with it what it holds of this request; a request given up on is not taken however it
-    // ends: a transport's request has no way to be cut short from here, `StationTransport.request_k`)
+    // (its timer let go, and the request cut short where it is still on its way: given up on, timed out or what it
+    // was asked under gone, its stream let go of at once and whatever it answers after never taken)
     match timer[0] {
       Some(t) => t.interrupt()
       None => ()
     }
     timer[0] = None
+    match asked[0] {
+      Some(h) => h.cancel()
+      None => ()
+    }
+    asked[0] = None
     k(r)
   }
   let _ = self.rt.fork_quiet_named(label + ":" + st, fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
@@ -346,7 +353,8 @@ fn ClientCore::rig_call_k(
         dk(effect::Exit::Succeeded(()))
       })
     }))
-    (tr.request_k)(method, path, headers, bytes, fn(ex : effect::Exit[HttpReply]) -> Unit {
+    let h = tr.request_cancelable_k(self.rt, label + "-request:" + st, method, path, headers, bytes, fn(ex : effect::Exit[HttpReply]) -> Unit {
+      asked[0] = None
       match gone() {
         Some(e) => end(Err((e, 0)))
         None =>
@@ -356,8 +364,11 @@ fn ClientCore::rig_call_k(
           effect::Exit::Interrupted => end(Err((protocol::CoreError::{ code: "offline", message: "interrupted" }, 0)))
         }
       }
-      fk(effect::Exit::Succeeded(()))
     })
+    if !h.is_over() && !ended[0] {
+      asked[0] = Some(h)
+    }
+    fk(effect::Exit::Succeeded(()))
   })
 }
 

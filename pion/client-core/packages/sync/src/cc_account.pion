@@ -431,6 +431,44 @@ pub fn ClientCore::set_on_workspace_refresh(self : ClientCore, cb : (String) -> 
   self.on_workspace_refresh = Some(cb)
 }
 
+/// How the host reads a workspace again of the cloud and tells when that read ended (taken or not).
+pub fn ClientCore::set_on_workspace_refresh_k(self : ClientCore, cb : (String, () -> Unit) -> Unit) -> Unit {
+  self.on_workspace_refresh_k = Some(cb)
+}
+
+/// Workspaces `wss` read again of the cloud, `k` once every read ended (`cloudSync.refreshAll` waited on); a host
+/// that tells no end has each asked and `k` at once.
+fn ClientCore::refresh_workspaces_k(self : ClientCore, wss : Array[String], k : () -> Unit) -> Unit {
+  match self.on_workspace_refresh_k {
+    Some(f) => {
+      let left = [wss.length()]
+      if left[0] == 0 {
+        k()
+        return
+      }
+      for ws in wss {
+        f(ws, fn() -> Unit {
+          left[0] = left[0] - 1
+          if left[0] == 0 {
+            k()
+          }
+        })
+      }
+    }
+    None => {
+      match self.on_workspace_refresh {
+        Some(f) => {
+          for ws in wss {
+            f(ws)
+          }
+        }
+        None => ()
+      }
+      k()
+    }
+  }
+}
+
 /// Single ownership hook invoked whenever any station's SSE stream enters `paused_for_admission`
 /// (`awaiting_admission`) — covering initial `station.connect`, post-downgrade `drop_link`,
 /// natural link drop (`!link.usable()`), and lock-change unblocking.

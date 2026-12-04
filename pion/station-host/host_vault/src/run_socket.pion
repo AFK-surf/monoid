@@ -1,6 +1,7 @@
 import "net"
 import "base_codec"
 import "station_sys"
+import "host_native"
 import "host_runtime"
 import "station_vault"
 
@@ -25,11 +26,7 @@ fn VaultDoor::socket_command(self : VaultDoor,w : World,grant : RunGrant,cmd : S
           let active = fn() -> Bool { self.keeps(w,keep,grant) }
           if !r.add(w,fd,0,net::EV_READ) { let _ = ready.send(Err("cannot monitor grant listener")) }
           else if grant.mode == "ssh" {
-            let key_ok = match station_vault::parse_ssh_private_key(grant.secret) {
-              Ok(key) => { key.scrub(); true }
-              Err(_) => inspect_ssh_pem(grant.secret).is_ok()
-            }
-            if key_ok {
+            if inspect_ssh_pem(grant.secret).is_ok() {
               let _ = ready.send(Ok(""))
               listen(w,r,stop,fd,end,fn(client : Int,ms : Int) -> Unit { let _ = grant.ssh_connection(w,client,stop,ms,active) })
             } else {
@@ -42,7 +39,7 @@ fn VaultDoor::socket_command(self : VaultDoor,w : World,grant : RunGrant,cmd : S
                 Err(e) => { let _ = ready.send(Err(e)) }
                 Ok(_) => {
                   let _ = ready.send(Ok("http://run:" + proxy.password + "@127.0.0.1:" + tcp_local_port(w,fd).to_string()))
-                  listen(w,r,stop,fd,end,fn(client : Int,ms : Int) -> Unit { let _ = proxy.connection(w,client,stop,ms,active) })
+                  listen_shell(w,stop,fd,end,fn(conn : Int64,ms : Int) -> Unit { let _ = proxy.connection(w,conn,stop,ms,active) })
                 }
               }
             }
@@ -88,6 +85,24 @@ fn listen(w : World,r : host_runtime::Reactor[Int],stop : host_runtime::CancelTo
       } } }
     }
   }
+}
+
+// The proxy's listener, handed to the shell, whose sockets carry its TLS (host_native's sockets).
+fn listen_shell(w : World,stop : host_runtime::CancelToken,fd : Int,end : Int64,serve : (Int64,Int) -> Unit) -> Unit {
+  let listener = match host_native::sock_listen_fd(fd) { Ok(l) => l; Err(_) => return }
+  let wake = host_runtime::subscribe(stop)
+  if wake >= 0 {
+    while !host_runtime::cancelled(stop) {
+      let ms = ((end-clock_monotonic_us())/1000L).to_int()
+      if ms <= 0 { break }
+      match host_native::sock_accept(listener,wake,ms) {
+        Ok(conn) => serve(conn,ms)
+        Err(_) => break
+      }
+    }
+    host_runtime::unsubscribe(w,stop,wake)
+  }
+  host_native::sock_listen_close(listener)
 }
 
 fn private_directory() -> Result[String,String] {
@@ -161,19 +176,9 @@ pub fn start_test_proxy(
   spawn(s, fn() -> Unit {
     let p = move proxy
     let active = fn() -> Bool { !host_runtime::cancelled(stop) }
-    let opened : Result[host_runtime::Reactor[Int], String] = host_runtime::Reactor::open(w, stop)
-    match opened {
-      Ok(r) => {
-        if r.add(w, fd, 0, net::EV_READ) {
-          let end = clock_monotonic_us() + 600000000L
-          listen(w, r, stop, fd, end, fn(client : Int, _ms : Int) -> Unit {
-            let _ = p.connection(w, client, stop, 15000, active)
-          })
-        }
-        r.close(w)
-      }
-      Err(_) => ()
-    }
+    listen_shell(w, stop, fd, clock_monotonic_us() + 600000000L, fn(conn : Int64, _ms : Int) -> Unit {
+      let _ = p.connection(w, conn, stop, 15000, active)
+    })
     tcp_close(w, fd)
   })
   Ok((url, bundle_path))

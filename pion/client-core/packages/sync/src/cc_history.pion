@@ -797,7 +797,7 @@ fn ClientCore::history_batch(self : ClientCore, st : String, sweep : Int, attemp
     })
   }
   let fiber = self.rt.fork_quiet_named("history-batch:" + st, fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
-    (streams.read_k)("POST", "/batch", headers, body, fn(status : Int, hs : Array[(String, String)]) -> Unit {
+    read_within_k(streams, "POST", "/batch", headers, body, fn(status : Int, hs : Array[(String, String)]) -> Unit {
       status_box[0] = status
       for h in hs {
         if se_ascii_lower(h.0) == "content-type" {
@@ -879,7 +879,7 @@ fn ClientCore::history_batch(self : ClientCore, st : String, sweep : Int, attemp
         effect::Exit::Interrupted => finish(Err((None, "interrupted")))
       }
       fk(effect::Exit::Succeeded(()))
-    })
+    }, json=true)
   })
   if ended[0] {
     fiber.interrupt()

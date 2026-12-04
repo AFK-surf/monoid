@@ -1,6 +1,6 @@
-// libcurl handles CONNECT authentication, certificate verification and chunked
-// response framing. The admin CLI and enrollment never follow a redirect; the update
-// command does where station_cli asks, and libcurl sends no Authorization to another host.
+// The admin CLI's, enrollment's and the update command's requests through the shell (host_native's hn_http): the
+// admin CLI and enrollment never follow a redirect; the update command does where station_cli asks, and no
+// Authorization goes to another host.
 #ifdef __APPLE__
 #ifndef _DARWIN_C_SOURCE
 #define _DARWIN_C_SOURCE
@@ -8,105 +8,35 @@
 #elif !defined(_POSIX_C_SOURCE)
 #define _POSIX_C_SOURCE 200809L
 #endif
-#include <curl/curl.h>
+#include "../../host_native/native/net.h"
+
 #include <stdint.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-
-struct response { char *data; size_t used, capacity, most; };
-
-static size_t append(char *p, size_t size, size_t count, void *opaque) {
-  struct response *r = opaque;
-  size_t n = size * count;
-  if (n > r->most - r->used) return 0;
-  if (r->used + n > r->capacity) {
-    size_t cap = (r->used + n) * 2;
-    char *grown = realloc(r->data, cap);
-    if (!grown) return 0;
-    r->data = grown;
-    r->capacity = cap;
-  }
-  if (!n) return 0;
-  memcpy(r->data + r->used, p, n);
-  r->used += n;
-  return n;
-}
-
-// The answer's header lines as "name: value\n", only the last response's when a redirect was followed.
-static size_t header_line(char *p, size_t size, size_t count, void *opaque) {
-  struct response *r = opaque;
-  size_t n = size * count;
-  if (n >= 5 && memcmp(p, "HTTP/", 5) == 0) { r->used = 0; return n; }
-  return append(p, size, count, opaque);
-}
-
-// From host_upkeep's download.c: the cloud entry's hedge (CURLOPT_CONNECT_TO "" dials directly) and the CA trusted.
-int upkeep_cloud_perform(CURL *easy, const char *connect_to, int wake, long hedge_ms, long timeout_ms, long *status);
-void upkeep_curl_ca(CURL *c);
 
 // One request; `headers` are "name: value" lines; the body taken whole up to `most` bytes, its header lines into
 // `*head` (`*head_len`). NULL when it failed (`*code` 0) or `code` is NULL and the status is not 2xx.
 static void *request(const char *method, const char *url, const char *headers, const char *body, int64_t body_len,
                      long timeout_ms, int follow, const char *proxy, const char *ca_pem, const char *connect_to,
                      size_t most, int32_t *len, int32_t *code, char **head, int32_t *head_len) {
-  struct response r = { .most = most }, h = { .most = 1 << 20 };
-  CURL *c = curl_easy_init();
-  if (!c) return NULL;
-  struct curl_slist *list = NULL;
-  for (const char *cur = headers; cur && *cur;) {
-    const char *nl = strchr(cur, '\n');
-    size_t seglen = nl ? (size_t)(nl - cur) : strlen(cur);
-    if (seglen > 0) {
-      char *line = malloc(seglen + 1);
-      if (!line) goto done;
-      memcpy(line, cur, seglen);
-      line[seglen] = '\0';
-      struct curl_slist *next = curl_slist_append(list, line);
-      free(line);
-      if (!next) goto done;
-      list = next;
-    }
-    if (!nl) break;
-    cur = nl + 1;
+  hn_request rq = {
+    .method = method, .url = url, .headers = headers, .body = body, .body_len = body_len > 0 ? (size_t)body_len : 0,
+    .timeout_ms = timeout_ms, .follow = follow, .proxy = proxy, .ca_pem = ca_pem, .connect_to = connect_to,
+    .wake = -1, .most = (int64_t)most,
+  };
+  hn_response rs;
+  int ok = hn_http(&rq, &rs);
+  if (code) *code = ok ? (int32_t)rs.status : 0;
+  void *out = NULL;
+  if (ok && (code || (rs.status >= 200 && rs.status < 300))) {
+    out = rs.body;
+    rs.body = NULL;
+    *len = (int32_t)rs.body_len;
+    if (head) { *head = rs.head; *head_len = (int32_t)rs.head_len; rs.head = NULL; }
   }
-  curl_easy_setopt(c, CURLOPT_PROTOCOLS_STR, "https,http");
-  curl_easy_setopt(c, CURLOPT_URL, url);
-  curl_easy_setopt(c, CURLOPT_HTTPHEADER, list);
-  curl_easy_setopt(c, CURLOPT_TIMEOUT_MS, timeout_ms);
-  curl_easy_setopt(c, CURLOPT_NOSIGNAL, 1L);
-  curl_easy_setopt(c, CURLOPT_WRITEFUNCTION, append);
-  curl_easy_setopt(c, CURLOPT_WRITEDATA, &r);
-  curl_easy_setopt(c, CURLOPT_HEADERFUNCTION, header_line);
-  curl_easy_setopt(c, CURLOPT_HEADERDATA, &h);
-  if (follow) {
-    curl_easy_setopt(c, CURLOPT_FOLLOWLOCATION, 1L);
-    curl_easy_setopt(c, CURLOPT_MAXREDIRS, 5L);
-    curl_easy_setopt(c, CURLOPT_REDIR_PROTOCOLS_STR, "https,http");
-  }
-  if (proxy && *proxy) curl_easy_setopt(c, CURLOPT_PROXY, proxy);
-  struct curl_blob ca = { .data = (void *)ca_pem, .len = ca_pem ? strlen(ca_pem) : 0, .flags = CURL_BLOB_COPY };
-  if (ca.len) curl_easy_setopt(c, CURLOPT_CAINFO_BLOB, &ca);
-  else upkeep_curl_ca(c);
-  if (method && strcmp(method, "GET") != 0 && strcmp(method, "POST") != 0) curl_easy_setopt(c, CURLOPT_CUSTOMREQUEST, method);
-  if (body_len > 0 || (method && strcmp(method, "POST") == 0)) {
-    curl_easy_setopt(c, CURLOPT_POSTFIELDS, body);
-    curl_easy_setopt(c, CURLOPT_POSTFIELDSIZE_LARGE, (curl_off_t)body_len);
-  }
-  long status = 0;
-  int rc = upkeep_cloud_perform(c, connect_to, -1, 1000, timeout_ms, &status);
-  if (code) *code = (int32_t)status;
-  if (rc != CURLE_OK || (!code && (status < 200 || status >= 300))) {
-    free(r.data); r.data = NULL;
-  } else {
-    if (!r.used && !r.data) r.data = malloc(1);
-    *len = (int32_t)r.used;
-    if (head) { *head = h.data; *head_len = (int32_t)h.used; h.data = NULL; }
-  }
-done:
-  free(h.data);
-  curl_slist_free_all(list);
-  curl_easy_cleanup(c);
-  return r.data;
+  hn_response_free(&rs);
+  return out;
 }
 
 // The admin CLI's and enrollment's requests: JSON, posted where a body is given, 30 s, no redirect, 16 MiB.

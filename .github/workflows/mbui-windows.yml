@@ -19,6 +19,9 @@ on:
         required: false
         default: ""
 
+concurrency:
+  group: mbui-windows-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 jobs:
   demo:
