@@ -180,16 +180,7 @@ pub fn preview_kind(name : String) -> (Option[PKind], String, String) {
 ///|
 // moved to 00_init_order.pion: dark_muted
 
-///|
-/// Maximum wait (ms) for the host to answer `grab_shown` when closing a video into its thumbnail before failing open
-/// to fly back with the existing still. Keeps a stalled host from ever feeling frozen while giving normal GPU grabs
-/// (~10-40 ms) ample headroom.
-pub let close_grab_wait_ms : Double = 250.0
-
-///|
-/// Maximum wait (ms) for a grabbed close frame JPEG to finish decoding before failing open to fly back with the
-/// existing still. Strictly above `film_close_still_wbtest`'s slow-decode scenario (`ui::move_most_ms * 2.0`).
-pub let close_decode_wait_ms : Double = ui::move_most_ms * 4.0
+// moved to 00_init_order.pion: close_grab_wait_ms, close_decode_wait_ms
 
 ///|
 /// Closing lifecycle phase of a `Viewer`: single reactive source of truth for whether the viewer is open, waiting on

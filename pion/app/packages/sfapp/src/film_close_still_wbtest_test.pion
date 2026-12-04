@@ -359,6 +359,13 @@ test "a film closed after a shell remount (landscape and back to portrait): flie
   if !r.closed {
     panic("shell remount: player not closed")
   }
+  if t.time() >= start + sfbase::close_decode_wait_ms {
+    panic("shell remount: closed via decode timeout (\{t.time() - start} ms) instead of image_decode_ahead")
+  }
+  match mbt_compat::ordered_map_get_mapkey(sfbase::pv_frames, vw.id()) {
+    Some((k, _)) if k.starts_with("mem:pv-frame/") => ()
+    _ => panic("shell remount: expected grabbed frame to be kept in pv_frames for thumbnail")
+  }
 }
 
 ///|

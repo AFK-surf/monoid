@@ -5344,6 +5344,18 @@ pub let pv_frames_n : mbt_compat::Ref[Int] = mbt_compat::ref_new(0)
 // origin: viewer.mbt:413:5:36:36
 pub let kept_frame_side : Double = 640.0
 
+///|
+/// Maximum wait (ms) for the host to answer `grab_shown` when closing a video into its thumbnail before failing open
+/// to fly back with the existing still. Covers slower mobile GPU readback + JPEG encoding while staying strictly
+/// below one `ui::move_most_ms` transition so a stalled host never feels frozen.
+pub let close_grab_wait_ms : Double = 400.0
+
+///|
+/// Maximum wait (ms) for a grabbed close frame (`<= kept_frame_side` px JPEG) to finish decoding before failing open
+/// to fly back with the existing still. Generous upper bound for off-thread decode under heavy load while guaranteeing
+/// the modal viewer can never deadlock.
+pub let close_decode_wait_ms : Double = ui::move_most_ms * 4.0
+
 // origin: viewer.mbt:427:5:46:65
 pub let pv_first : mbt_compat::OrderedMap[String, FirstFrame] = mbt_compat::ordered_map_new()
 
