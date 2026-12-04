@@ -62,6 +62,8 @@ fn reconcile_station_autodial(sess : RuntimeSession) -> Int {
     return 0
   }
   let targets = sess.core.autodial_targets()
+  // (whose each workspace is, kept for a later start whose earlier account is not read yet: `recomputeOwners`)
+  keep_runtime_workspace_owners(sess)
   // (the endpoint new devices are approved through, bound as the account's stations are known: pair_mesh.pion)
   keep_pair_mesh(sess)
   // (the stations' one mesh on the relays and entries `/v1/me` names now, fewer or others too: `cloud.ts` `onRelays`)

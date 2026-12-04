@@ -404,27 +404,73 @@ fn me_names_workspace(me : base_codec::Json, ws : String) -> Bool {
   }
 }
 
+/// The workspaces `me` names, in its order.
+fn me_workspace_ids(me : base_codec::Json) -> Array[String] {
+  let out : Array[String] = []
+  match base_codec::json_get(me, "workspaces") {
+    Some(base_codec::Json::Arr(xs)) => {
+      for x in xs {
+        match base_codec::json_get(x, "id") {
+          Some(base_codec::Json::Str(id)) => if id.length() > 0 { out.push(id) }
+          _ => ()
+        }
+      }
+    }
+    _ => ()
+  }
+  out
+}
+
 /// Which account signed in here workspace `ws` is, as `cloud.ts` `recomputeOwners` decides it: the first in sign-in
-/// order whose `/v1/me` names it (the mounted account's only while it may read it); an account before it whose
-/// `/v1/me` is not known (none kept yet, or its database busy or unreadable) leaves it no owner, never handed on to a
-/// later account (`sawEarlierUnverified`, with no owners kept from before here).
+/// order whose `/v1/me` names it; past an account whose `/v1/me` is not known (none kept yet, or its database busy or
+/// unreadable) only the one the device kept as its owner when every account was known (`sawEarlierUnverified`,
+/// `workspaceOwners`); the mounted account's only while it may read it, never handed past it to a later one.
 fn runtime_workspace_owner(sess : RuntimeSession, ws : String) -> Option[String] {
   let mounted = sess.core.membership.effective_sub()
+  let mut saw_earlier_unverified = false
   for a in sess.accounts {
     if a.sub.length() == 0 {
       continue
     }
     match account_me_kept(sess, a.sub) {
-      Ok(Some(me)) =>
-      if a.sub == mounted {
-        if sess.core.vault_ws_owned(ws) {
-          return Some(a.sub)
+      Ok(Some(me)) => {
+        if !me_names_workspace(me, ws) {
+          continue
         }
-      } else if me_names_workspace(me, ws) {
+        if saw_earlier_unverified && sess.core.kept_workspace_owner(ws) != Some(a.sub) {
+          continue
+        }
+        if a.sub == mounted && !sess.core.vault_ws_owned(ws) {
+          return None
+        }
         return Some(a.sub)
       }
-      _ => return None
+      _ => saw_earlier_unverified = true
     }
   }
   None
+}
+
+/// Every workspace's owner kept on the device once every account's `/v1/me` is known (`recomputeOwners`'
+/// `workspaceOwners`, read back by `runtime_workspace_owner` while one is not); nothing kept while one is not known.
+fn keep_runtime_workspace_owners(sess : RuntimeSession) -> Unit {
+  let owners : Array[(String, String)] = []
+  let seen : Map[String, Bool] = Map::new()
+  for a in sess.accounts {
+    if a.sub.length() == 0 {
+      continue
+    }
+    match account_me_kept(sess, a.sub) {
+      Ok(Some(me)) => {
+        for ws in me_workspace_ids(me) {
+          if seen.get(ws).is_none() {
+            seen.set(ws, true)
+            owners.push((ws, a.sub))
+          }
+        }
+      }
+      _ => return
+    }
+  }
+  sess.core.keep_workspace_owners(owners)
 }

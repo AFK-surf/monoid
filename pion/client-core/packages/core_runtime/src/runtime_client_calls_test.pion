@@ -448,7 +448,131 @@ test "runtime client calls: an earlier account whose database cannot be opened l
   sync_mem_accounts_from_list(sess, [so_stored("u-a", "ref-a"), so_stored("u-b", "ref-b"), so_stored("u-c", "ref-c")], sids)
   rcc_must(sess.core.workspace_owner(ws_c).is_none(), "never handed on past an account not read")
   rcc_must(sess.core.workspace_owner(IT_WS1) == Some("u-a"), "the mounted account's own, before it")
-  // B signed in before the mounted account: even the mounted account's own waits for B's /v1/me, one rule for all
+  // B signed in before the mounted account: past B only an owner device/choice kept for that account counts (cloud.ts recomputeOwners)
   sync_mem_accounts_from_list(sess, [so_stored("u-b", "ref-b"), so_stored("u-a", "ref-a"), so_stored("u-c", "ref-c")], sids)
-  rcc_must(sess.core.workspace_owner(IT_WS1).is_none(), "no owner past B, the mounted account's own too")
+  rcc_must(sess.core.kept_workspace_owner(IT_WS1) == Some("u-a"), "kept as A's while every account was read")
+  rcc_must(sess.core.workspace_owner(IT_WS1) == Some("u-a"), "past B, the owner kept for A")
+  sess.core.set_device_choice(base_codec::json_obj([]))
+  rcc_must(sess.core.workspace_owner(IT_WS1).is_none(), "no owner past B with none kept, the mounted account's own too")
+}
+
+/// Keeps `me_json(sub, ws)` as account `sub`'s `/v1/me` in its own database.
+fn rcc_keep_me(sess : RuntimeSession, sub : String, ws : Array[String]) -> Unit {
+  match login_sessions_db(sess, sub) {
+    Ok(slot) =>
+    match store::put_account_doc(slot.db, "me", me_json(sub, ws)) {
+      sql::SqlResult::Ok(_) => ()
+      sql::SqlResult::Err(e) => panic("put: " + e.to_string())
+    }
+    Err(e) => panic("runtime client calls: " + sub + "'s database: " + e)
+  }
+}
+
+fn rcc_rename(h : Harness, sess : RuntimeSession, id : Int, acc : String, ws : String) -> Unit {
+  let conn = sess.core.auth.conn_seq().to_string()
+  send(h, sess, "{\"id\":" + id.to_string() + ",\"call\":\"workspace.rename\",\"params\":{\"account\":\"" + acc + "\",\"workspace\":\"" + ws + "\",\"name\":\"N\"},\"auth\":{\"conn\":" + conn + ",\"account\":\"" + acc + "\",\"workspace\":\"" + ws + "\",\"authGen\":" + sess.core.auth.workspace_auth_gen(ws).to_string() + "}}")
+  let _ = h.rt.run_ready()
+}
+
+test "runtime client calls: the mounted account's station binding never owns a workspace its own /v1/me does not name" {
+  let h = Harness::new()
+  let sess = signed_in_session(h)
+  read_me(h, sess)
+  answer_me(h, [IT_WS1])
+  answer_workspace(h, IT_WS1, [])
+  let w = IT_WS1
+  let sids : Map[String, String] = Map::new()
+  sids.set("u-a", "s-a")
+  sids.set("u-b", "s-b")
+  let all = [so_stored("u-a", "ref-a"), so_stored("u-b", "ref-b")]
+  set_accounts_file(base_codec::json_stringify(sync::serialize_stored_accounts(all, sessions=Some(sids))))
+  sync_mem_accounts_from_list(sess, all, sids)
+  h.own_docs.set(encode_account_db_name("u-b"), Map::new())
+  rcc_keep_me(sess, "u-b", [w])
+  // A, mounted and first, still bound to W here, but its /v1/me kept no longer names it
+  rcc_keep_me(sess, "u-a", [])
+  rcc_must(sess.core.vault_ws_owned(w), "A's binding still reads W")
+  rcc_must(sess.core.workspace_owner(w) == Some("u-b"), "B's, the first whose /v1/me names W")
+  send(h, sess, "{\"id\":150,\"call\":\"client.syncAuth\"}")
+  let held = h.held.length()
+  rcc_rename(h, sess, 151, "u-a", w)
+  rcc_must(emitted("{\"id\":151,\"error\":{\"code\":\"auth_stale\"") == 1 && h.held.length() == held, "A refused: " + emitted_text().replace("\n", " | "))
+  rcc_rename(h, sess, 152, "u-b", w)
+  rcc_must(emitted("{\"id\":152,\"error\"") == 0 && h.held.length() > held, "B's goes: " + emitted_text().replace("\n", " | "))
+}
+
+test "runtime client calls: the mounted account's /v1/me naming a workspace it may not read leaves no owner, never a later account" {
+  let h = Harness::new()
+  let sess = signed_in_session(h)
+  read_me(h, sess)
+  answer_me(h, [IT_WS1])
+  answer_workspace(h, IT_WS1, [])
+  let w = IT_WS2
+  let sids : Map[String, String] = Map::new()
+  sids.set("u-a", "s-a")
+  sids.set("u-b", "s-b")
+  sync_mem_accounts_from_list(sess, [so_stored("u-a", "ref-a"), so_stored("u-b", "ref-b")], sids)
+  h.own_docs.set(encode_account_db_name("u-b"), Map::new())
+  rcc_keep_me(sess, "u-b", [w])
+  // A's /v1/me kept names W, but A is not bound to it here (revoked, not read yet)
+  rcc_keep_me(sess, "u-a", [IT_WS1, w])
+  rcc_must(!sess.core.vault_ws_owned(w), "A does not read W")
+  rcc_must(sess.core.workspace_owner(w).is_none(), "none, not B")
+  rcc_must(sess.core.workspace_owner(IT_WS1) == Some("u-a"), "A's own")
+}
+
+test "runtime client calls: past an earlier account not read, only the owner device/choice kept for an account counts" {
+  let h = Harness::new()
+  let sess = signed_in_session(h)
+  read_me(h, sess)
+  answer_me(h, [IT_WS1])
+  answer_workspace(h, IT_WS1, [])
+  let ws2 = "01FX5ZZKBKACTAV9WEVGEMMVRF"
+  let both = "01GX5ZZKBKACTAV9WEVGEMMVRG"
+  let uncached = "01HX5ZZKBKACTAV9WEVGEMMVRH"
+  // s1 (u-b) first, its database will not open; s2 (u-c) names ws2, both and uncached
+  h.fail_open.push(encode_account_db_name("u-b"))
+  h.own_docs.set(encode_account_db_name("u-c"), Map::new())
+  let sids : Map[String, String] = Map::new()
+  sids.set("u-a", "s-a")
+  sids.set("u-b", "s-b")
+  sids.set("u-c", "s-c")
+  let all = [so_stored("u-b", "ref-b"), so_stored("u-c", "ref-c"), so_stored("u-a", "ref-a")]
+  set_accounts_file(base_codec::json_stringify(sync::serialize_stored_accounts(all, sessions=Some(sids))))
+  sync_mem_accounts_from_list(sess, all, sids)
+  rcc_keep_me(sess, "u-c", [ws2, both, uncached])
+  sess.core.set_device_choice(
+    base_codec::json_obj([
+      ("last", base_codec::json_str("kept")),
+      ("workspaceOwners", base_codec::json_obj([(ws2, base_codec::json_str("u-c")), (both, base_codec::json_str("u-b"))])),
+    ]),
+  )
+  rcc_must(sess.core.workspace_owner(ws2) == Some("u-c"), "ws2 kept as s2's and named by it")
+  rcc_must(sess.core.workspace_owner(both).is_none(), "the shared one kept as s1's: none")
+  rcc_must(sess.core.workspace_owner(uncached).is_none(), "one kept for nobody: none")
+  send(h, sess, "{\"id\":160,\"call\":\"client.syncAuth\"}")
+  let held = h.held.length()
+  rcc_rename(h, sess, 161, "u-c", both)
+  rcc_rename(h, sess, 162, "u-c", uncached)
+  rcc_must(emitted("{\"id\":161,\"error\":{\"code\":\"auth_stale\"") == 1 && emitted("{\"id\":162,\"error\":{\"code\":\"auth_stale\"") == 1 && h.held.length() == held, "both refused: " + emitted_text().replace("\n", " | "))
+  rcc_rename(h, sess, 163, "u-c", ws2)
+  rcc_must(emitted("{\"id\":163,\"error\"") == 0 && h.held.length() > held, "ws2 goes as s2: " + emitted_text().replace("\n", " | "))
+  // nothing kept while s1 is not read; other fields stay
+  keep_runtime_workspace_owners(sess)
+  rcc_must(sess.core.kept_workspace_owner(both) == Some("u-b"), "kept as it was while s1 is not read")
+}
+
+test "runtime client calls: every account read, the owners computed are kept in device/choice beside what else it holds" {
+  let h = Harness::new()
+  let sess = signed_in_session(h)
+  read_me(h, sess)
+  answer_me(h, [IT_WS1])
+  answer_workspace(h, IT_WS1, [])
+  let ws_b = IT_WS2
+  let ws_c = "01CX5ZZKBKACTAV9WEVGEMMVRC"
+  sess.core.set_device_choice(base_codec::json_obj([("last", base_codec::json_str("kept"))]))
+  rcc_three_accounts(sess, h, ws_b, ws_c)
+  keep_runtime_workspace_owners(sess)
+  rcc_must(sess.core.kept_workspace_owner(IT_WS1) == Some("u-a") && sess.core.kept_workspace_owner(ws_b) == Some("u-b") && sess.core.kept_workspace_owner(ws_c) == Some("u-c"), "each kept as its first naming account's")
+  rcc_must((match base_codec::json_get(sess.core.choose.device, "last") { Some(base_codec::Json::Str(v)) => v == "kept"; _ => false }), "the other fields stay")
 }

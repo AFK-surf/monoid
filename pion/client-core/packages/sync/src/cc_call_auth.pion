@@ -152,6 +152,29 @@ pub fn ClientCore::workspace_owner(self : ClientCore, ws : String) -> Option[Str
   }
 }
 
+/// The owners last decided with every account's `/v1/me` known, as the device keeps them (`device/choice`'s
+/// `workspaceOwners`, `cloud.ts` `recomputeOwners`), none where none is kept.
+pub fn ClientCore::kept_workspace_owner(self : ClientCore, ws : String) -> Option[String] {
+  match base_codec::json_get(self.choose.device, "workspaceOwners") {
+    Some(owners) => match base_codec::json_get(owners, ws) {
+      Some(base_codec::Json::Str(sub)) => Some(sub)
+      _ => None
+    }
+    None => None
+  }
+}
+
+/// The owners decided with every account's `/v1/me` known, kept in `device/choice` beside what else it holds
+/// (written only where they changed).
+pub fn ClientCore::keep_workspace_owners(self : ClientCore, owners : Array[(String, String)]) -> Unit {
+  let pairs : Array[(String, base_codec::Json)] = []
+  for i in 0..<owners.length() {
+    let (ws, sub) = owners[i]
+    pairs.push((ws, base_codec::json_str(sub)))
+  }
+  self.choose_put("workspaceOwners", Some(base_codec::json_obj(pairs)))
+}
+
 /// How the host says which account signed in here a workspace the mounted account does not hold is (every account's
 /// `/v1/me` it keeps, `core_runtime`'s pool).
 pub fn ClientCore::set_workspace_owner_reader(self : ClientCore, f : (String) -> Option[String]) -> Unit {
