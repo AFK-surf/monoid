@@ -54,13 +54,14 @@ once, over `agent_io.pion`'s lines whether a runner or a child carries them); ev
 turn's. At a handover it leaves those runners running and takes up those it finds (`warm.pion` `left_runner`, checked
 to run as the session would now: `runner_identity.pion` `runs_as`, by the 0600 `<id>.who` digest this host writes
 beside a runner it starts, else, for a Node station's, the agent's environment and directory as the system says them:
-Linux `/proc`, macOS the kernel's; a DeepSeek Harness process told the station's tools at another port is not taken up,
-hub.ts `toolsAt`; the digest carries the settings it was started for, `warm_signature`, so a process here and one taken
+Linux `/proc`, macOS the kernel's; a DeepSeek Harness process with no digest is not taken up idle, its model and level
+told in its open and said nowhere else, its session opened again on the settings asked now; one told the station's
+tools at another port is not taken up, hub.ts `toolsAt`; the digest carries the settings it was started for, `warm_signature`, so a process here and one taken
 up are kept for the same settings alone), and adopts jobs
 the store lists as running. A process still opening its session, its prompt not written, is ended at a handover, never
 left: no next process could follow its turn. A turn followed on a process told the station's tools at a door that
 moved since goes on to its end, its process not kept, and one that ended with no state goes on once in a process told
-this door with the TOOLS_LOST words (`nudge.pion`, a `resume` turn). An Antigravity CLI process is handed over in Node's agent snapshot both
+this door with the TOOLS_LOST words (`nudge.pion`, a `resume` turn), or with a nudge where its reply is in the thread. An Antigravity CLI process is handed over in Node's agent snapshot both
 ways (`acp_warm.pion`: its session, the request its turn under way answers, its models, the station's tools it was
 opened with): its model is set in the running process when another is asked (agy.ts `retune`), and its session opened
 again on it when the station's tools are told elsewhere since. The station's listeners and

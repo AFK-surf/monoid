@@ -72,7 +72,7 @@ fn nudge_undeclared(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, ow
       return false
     }
   }
-  let (kind, words) = nudge_words(n)
+  let (kind, words) = nudge_words(n,n.lost && replied_since(db,key,text_column(row,"thread"),n.since))
   let turn = new_id(w)
   if turn == "" { return false }
   match finish(w,e,db,key,run.turn,None,keep_running=true) { Err(err) => { io_eprintln(w,err); return false }; _ => () }
@@ -96,12 +96,13 @@ fn nudge_undeclared(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, ow
   }
 }
 
-// The turn that follows one ended with no state, and its words: the station's tools lost (a `resume` turn, the
-// TOOLS_LOST words, not counted against `maxNudges`), else a nudge.
-fn nudge_words(n : Nudging) -> (String, String) {
+// The turn that follows one ended with no state, and its words: the station's tools lost before it replied (a `resume`
+// turn, the TOOLS_LOST words, not counted against `maxNudges`), else a nudge: one whose reply is in the thread owes its
+// state alone, and the TOOLS_LOST words would have it say its reply again.
+fn nudge_words(n : Nudging, replied : Bool) -> (String, String) {
   if n.lost {
     n.lost = false
-    return ("resume", station_drivers::TOOLS_LOST)
+    if !replied { return ("resume", station_drivers::TOOLS_LOST) }
   }
   n.count = n.count + 1
   ("nudge", station_drivers::NUDGE)
@@ -111,4 +112,12 @@ fn nudge_words(n : Nudging) -> (String, String) {
 // session's latest turn's alone), where it answers and its fallback is posted.
 fn nudge_by(session : Map[String,base_codec::Json], turn : Map[String,base_codec::Json]) -> base_codec::Json {
   base_codec::json_obj([("profile",sql_db::row_val(session,"profile")),("thread",sql_db::row_val(turn,"thread"))])
+}
+
+// Whether the agent of session `key` posted in `thread` since `since` (the first of its turns since the last message).
+fn replied_since(db : sql_db::Db, key : String, thread : String, since : base_codec::Json) -> Bool {
+  match db.first("SELECT 1 FROM entries WHERE thread=?1 AND at>=?2 AND author_kind='agent' AND author=?3 LIMIT 1",[base_codec::json_str(thread),since,base_codec::json_str(key)]) {
+    Ok(Some(_)) => true
+    _ => false
+  }
 }

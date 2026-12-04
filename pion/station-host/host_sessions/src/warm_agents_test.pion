@@ -160,10 +160,34 @@ test "what the system says of a process of this user's: its environment and its 
 
 test "a turn that ended with no state after its tools were lost goes on once with the TOOLS_LOST words, else is nudged" {
   let n = Nudging::{ count: 0, answer: "", since: base_codec::json_null(), lost: true }
-  let (kind, words) = nudge_words(n)
+  let (kind, words) = nudge_words(n, false)
   debug_assert(kind == "resume" && words == station_drivers::TOOLS_LOST && n.count == 0 && !n.lost, "tools lost, once, not counted")
-  let (again, said) = nudge_words(n)
+  let (again, said) = nudge_words(n, false)
   debug_assert(again == "nudge" && said == station_drivers::NUDGE && n.count == 1, "then nudged")
+}
+
+test "a turn whose tools were lost after its reply was posted is nudged for its state, never told TOOLS_LOST" {
+  let n = Nudging::{ count: 0, answer: "", since: base_codec::json_null(), lost: true }
+  let (kind, words) = nudge_words(n, true)
+  debug_assert(kind == "nudge" && words == station_drivers::NUDGE && n.count == 1 && !n.lost, "its reply not asked again")
+}
+
+test "a runner a Node station left is taken up by what the system says of its agent: Antigravity CLI, never DeepSeek Harness" {
+  let runners = scratch("who-node")
+  debug_assert(station_sys::mkdir_p(runners), "runners")
+  let me = host_shim::pid()
+  let cwd = proc_said(me, 1).unwrap_or("")
+  for kind in [station_drivers::RuntimeKind::Agy, station_drivers::RuntimeKind::Dsh] {
+    let id = station_drivers::runner_id(kind, "chat:n")
+    debug_assert(station_sys::write_file_mode(runners + "/" + id + ".json", ("{\"runner\":" + me.to_string() + ",\"pid\":" + me.to_string() + "}").to_bytes(), 384, false), "runner file")
+    // (on the account and tools its agent, this process, has)
+    let env : Array[(String, String)] = []
+    for k in identity_vars(kind) { env.push((k, env_value(proc_said(me, 0).unwrap_or("").split("\u{0}"), k))) }
+    let spec = station_drivers::DriverLaunchSpec::{ ..warm_spec(kind), cwd: cwd, env: env }
+    let taken = runs_as(runners, id, spec, "sig")
+    debug_assert(taken == (kind is Agy), "no digest: " + station_drivers::runtime_kind_to_str(kind) + " " + taken.to_string())
+  }
+  let _ = (station_jobs::sys_fs().remove_dir_all)(runners)
 }
 
 test "a session's warm process is kept for the settings it was started for" {

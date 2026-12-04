@@ -281,7 +281,7 @@ test("an Antigravity CLI turn Node handed over after a message took it over (ste
   }
 });
 
-test("a DeepSeek Harness turn under way handed Node → Pion → Pion → Node goes on on its runner: ended once, its message given once, one process throughout", { skip, timeout: 240_000 }, async () => {
+test("a DeepSeek Harness turn under way handed Node → Pion → Pion → Node goes on on its runner: ended once, its message given once, Node's process started again once for its next turn", { skip, timeout: 240_000 }, async () => {
   const twins = new Twins();
   let at = "start";
   try {
@@ -314,7 +314,9 @@ test("a DeepSeek Harness turn under way handed Node → Pion → Pion → Node g
         db.close();
       }
       assert.equal(lines(s, "dsh").filter((l) => l.startsWith(`prompt ${name} `)).length, 1, `${h.name}: its message given once`);
-      assert.equal(starts(s, "dsh").length, 1, `${h.name}: no process started again:\n${lines(s, "dsh").join("\n")}`);
+      // (Node's process goes on to its turn's end, then, its settings told in its open and said nowhere Pion can check,
+      // is started again for the next turn: from then on one process, kept by its digest, runner_identity.pion `runs_as`)
+      assert.equal(starts(s, "dsh").length, i === 0 ? 1 : 2, `${h.name}: no process started again but Node's, once:\n${lines(s, "dsh").join("\n")}`);
       assert.equal(living(s, "dsh").length, 1, `${h.name}: one process alive`);
     }
     at = "stop";
@@ -370,34 +372,39 @@ test("a DeepSeek Harness process's settings changed: a new process for its next 
   try {
     await twins.start([]);
     const s = await warmStation(twins);
-    await hop(twins, s, "pion", "Node → Pion");
     const made = await opened(s, "dsh", "pd");
-    at = "the first turn";
+    at = "the first turn, on Node";
     await asked(s, made, "dsh", "first");
     const settle = async (settings: { model?: string; effort?: string }) => {
       const said = await s.ask("POST", `/sessions/${made.key}/settings`, settings);
       assert.equal(said.status, 200, said.text);
     };
+    const opens = () => lines(s, "dsh").filter((l) => l.startsWith("open "));
+    // (Node's idle process, its model told in its open and said nowhere Pion can check: started again on the one asked)
+    at = "Node → Pion, then changed";
+    await hop(twins, s, "pion", "Node → Pion");
+    await settle({ model: "deepseek-v4-pro" });
+    await asked(s, made, "dsh", "node-left");
+    assert.equal(starts(s, "dsh").length, 2, `a new process for Node's:\n${lines(s, "dsh").join("\n")}`);
+    assert.match(opens().at(-1)!, / model=deepseek-v4-pro /, `opened on the model asked:\n${opens().join("\n")}`);
     // (no handover: the same station starts it again for the settings asked now)
     at = "settings changed here";
     await settle({ effort: "high" });
     await asked(s, made, "dsh", "here");
-    assert.equal(starts(s, "dsh").length, 2, `a new process here:\n${lines(s, "dsh").join("\n")}`);
+    assert.equal(starts(s, "dsh").length, 3, `a new process here:\n${lines(s, "dsh").join("\n")}`);
     // (a handover between, nothing changed: the same process)
     at = "Pion → Pion, unchanged";
     await hop(twins, s, "pion", "Pion → Pion");
     await asked(s, made, "dsh", "kept");
-    assert.equal(starts(s, "dsh").length, 2, `the same process after the handover:\n${lines(s, "dsh").join("\n")}`);
+    assert.equal(starts(s, "dsh").length, 3, `the same process after the handover:\n${lines(s, "dsh").join("\n")}`);
     // (a handover between, then the settings changed: a new process, as with none)
     at = "Pion → Pion, then changed";
     await hop(twins, s, "pion", "Pion → Pion again");
-    await settle({ model: "deepseek-v4-pro", effort: "low" });
+    await settle({ model: "deepseek-v4-flash", effort: "low" });
     await asked(s, made, "dsh", "there");
-    assert.equal(starts(s, "dsh").length, 3, `a new process after the handover too:\n${lines(s, "dsh").join("\n")}`);
-    const opens = lines(s, "dsh").filter((l) => l.startsWith("open "));
+    assert.equal(starts(s, "dsh").length, 4, `a new process after the handover too:\n${lines(s, "dsh").join("\n")}`);
     // (the level goes in its open with a DeepSeek route alone, dsh.ts; this profile has none, so the model alone is said)
-    assert.match(opens.at(-1)!, / model=deepseek-v4-pro /, `opened on the model asked:\n${opens.join("\n")}`);
-    assert.ok(opens.slice(0, -1).every((l) => l.includes(" model= ")), `the model asked only now:\n${opens.join("\n")}`);
+    assert.match(opens().at(-1)!, / model=deepseek-v4-flash /, `opened on the model asked:\n${opens().join("\n")}`);
     assert.equal(living(s, "dsh").length, 1, "the one before ended");
     at = "stop";
     s.child.kill("SIGTERM");

@@ -82,12 +82,15 @@ fn env_value(env : Array[String], name : String) -> String {
 // Whether the agent a runner left by the process before keeps runs as this session's would now: in its directory, on
 // the same account (its profile's home, its token or key, its endpoint), for the same session's tools, and (where this
 // host started it) on the settings it was started for, as a warm process here is kept only for them. One that cannot be
-// told is not taken up.
+// told is not taken up, nor a DeepSeek Harness one with no digest of its own.
 fn runs_as(runners : String, id : String, spec : station_drivers::DriverLaunchSpec, signature : String) -> Bool {
   let runner = pid_of(json_under(runners,id + ".json"),"runner")
   if runner == 0 { return false }
   let who = json_under(runners,id + ".who")
   if pid_of(who,"runner") == runner { return field(who,"digest") == identity_digest(spec,signature) }
+  // (DeepSeek Harness is told its model and level in its open, which neither its environment nor Node's snapshot says:
+  // one with no digest of this host's is not taken up, its session opened again on the settings asked now)
+  if spec.runtime is Dsh { return false }
   let (pid, env) = match left_agent_env(runners,id) { Some(found) => found; None => return false }
   let cwd = match proc_said(pid,1) { Some(c) => c; None => return false }
   if cwd != spec.cwd && station_sys::realpath(spec.cwd) != Some(cwd) { return false }
