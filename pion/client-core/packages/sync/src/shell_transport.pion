@@ -196,6 +196,12 @@ pub fn station_mesh_protocol() -> Int {
   2
 }
 
+/// What still.fail's relays check a relay token handed on by its owner's key to an endpoint of the owner's own against
+/// (zzj3720/iroh `iroh_relay::delegate`; `client/core-ts/src/station/mesh-wire.ts` `STATION_MESH.relayHandOn`).
+pub fn relay_hand_on_context() -> String {
+  "stillfail-relay-delegate/1"
+}
+
 pub fn station_mesh_addresses_key() -> String {
   "station-addresses"
 }
@@ -1026,6 +1032,7 @@ fn MeshStationTransport::ensure_mesh_k(
     self.config.relays,
     relay_only=self.config.relay_only,
     says=[("protocol", base_codec::json_int(station_mesh_protocol()))],
+    relay_hand_on=relay_hand_on_context(),
     refusal=Some(fn(ans : base_codec::Json, reason : String) -> Option[effect::EffectError] {
       match station_mesh_refusal(ans, reason) {
         Some(err) => {

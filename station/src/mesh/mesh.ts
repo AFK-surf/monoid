@@ -40,7 +40,7 @@ import { lanAddrs, tailnetAddrs } from "./lan.ts";
 import { Superseded } from "./superseded.ts";
 import { Storms } from "./storms.ts";
 import { Fibers, wall } from "../ops/fibers.ts";
-import { RescueTrustSync } from "../rescue/trust.ts";
+import { handRelayTokenToRescue, RescueTrustSync } from "../rescue/trust.ts";
 import { dialRescueOnce } from "../rescue/client.ts";
 
 export const MeshLive = Layer.effectDiscard(
@@ -80,6 +80,10 @@ export const MeshLive = Layer.effectDiscard(
       const tokens = relayTokensOf(cloud.state);
       yield* Effect.promise(() => tokens.load());
       const relayToken = tokens.current(yield* Clock.currentTimeMillis)?.token;
+      // (handed on to this machine's rescue as each comes, and the one kept now: rescue/trust.ts)
+      const handOn = (token: string) => void handRelayTokenToRescue(data, key, token).catch((e) => log.warn("mesh", "the relay token was not handed on to the rescue", { error: (e as Error).message }));
+      if (relayToken) handOn(relayToken);
+      yield* Effect.acquireRelease(Effect.sync(() => tokens.hear((t) => handOn(t.token))), (off) => Effect.sync(off));
       const bind = Effect.tryPromise(() => bindStation(native, { secretKey: key.seed, alpns: [ALPN, PEER_HTTP_ALPN, PEER_BYTES_ALPN, PEER_ALPN, TOOLS_ALPN, ENROLLMENT_ALPN], relayUrls: bound, discovery: process.env.STILLFAIL_NO_DISCOVERY !== "1", dht: process.env.STILLFAIL_NO_DHT !== "1", congestion: congestionOf(config.raw()), ...(relayToken ? { relayToken } : {}) }));
       const acquire = Effect.acquireRelease(
         bind,

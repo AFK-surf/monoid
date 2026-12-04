@@ -101,7 +101,7 @@ fn pair_mesh_k(sess : RuntimeSession, k : (Result[mesh::Mesh, String]) -> Unit, 
       sess.sh,
       // (its base key the one every mesh of the session shares: `device_seed_k`)
       runtime_mesh_store(sess),
-      mesh::Options::new(sync::pair_alpn_text(), relays),
+      mesh::Options::new(sync::pair_alpn_text(), relays, relay_hand_on=sync::relay_hand_on_context()),
       fn(ex : effect::Exit[mesh::Mesh]) -> Unit {
         match ex {
           effect::Exit::Succeeded(m) => {

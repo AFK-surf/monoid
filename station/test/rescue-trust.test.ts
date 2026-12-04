@@ -14,8 +14,11 @@ import {
   readOwnRescueBinding,
   readOwnRescueDirectAddrs,
   readOwnRescueId,
+  handRelayTokenToRescue,
   rescueDirectAddrsPath,
   rescueNodeIdPath,
+  rescueRelayToken,
+  rescueRelayTokenPath,
   rescueTrustBakPath,
   rescueTrustPath,
   signRescueBinding,
@@ -44,6 +47,31 @@ test("signRescueBinding and verifyRescueBinding use domain-separated Ed25519", (
   assert.equal(verifyRescueBinding(keyA.id, "bb".repeat(32), bound.rescueBindSig), false);
   assert.equal(verifyRescueBinding(keyA.id, rescueId, "00".repeat(64)), false);
   assert.equal(verifyRescueBinding("not-hex", rescueId, bound.rescueBindSig), false);
+});
+
+// The station's relay token handed on to its rescue: the same bytes as zzj3720/iroh `iroh_relay::delegate` and Pion
+// `station_cloud::rescue_relay_token` (station/native/mesh/src/keep.rs and rescue_trust_test.pion hold this vector).
+const RESCUE_ID = "c6822637c7d310ec57627be00ba259d253749f4aaf644470cffbe53a35f73242";
+const HANDED = "h.p.s~NaCUPVxwq2YelzcYh2oeS0hC56hmXw5Ej9e4__fA7bl_-XSEwqWzx-Jv4rah_waAgQ0ruNGVO1aOn9CrHg0PAw";
+
+test("the relay token is handed on to this machine's rescue, written 0600 only once it said its id", async () => {
+  const key = new StationKey(Buffer.alloc(32, 0x44));
+  assert.equal(rescueRelayToken(key, RESCUE_ID, "h.p.s"), HANDED);
+  const dir = makeTempDir("relaytoken");
+  try {
+    assert.equal(await handRelayTokenToRescue(dir, key, "h.p.s"), false, "no rescue here: nothing written");
+    mkdirSync(join(dir, "rescue"), { recursive: true });
+    writeFileSync(rescueNodeIdPath(dir), `${RESCUE_ID}\n`);
+    assert.equal(await handRelayTokenToRescue(dir, key, ""), false, "no token: nothing written");
+    assert.equal(await handRelayTokenToRescue(dir, key, "h.p.s"), true);
+    assert.equal(readFileSync(rescueRelayTokenPath(dir), "utf8"), `${HANDED}\n`);
+    if (process.platform !== "win32") assert.equal(statSync(rescueRelayTokenPath(dir)).mode & 0o777, 0o600);
+    // A new token replaces it.
+    assert.equal(await handRelayTokenToRescue(dir, key, "h.p.t"), true);
+    assert.equal(readFileSync(rescueRelayTokenPath(dir), "utf8"), `${rescueRelayToken(key, RESCUE_ID, "h.p.t")}\n`);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 test("readOwnRescueId rejects symlinks and malformed values", async () => {

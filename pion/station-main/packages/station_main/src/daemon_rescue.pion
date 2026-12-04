@@ -46,6 +46,26 @@ fn ensure_rescue_dir(data : String, sep : String) -> Bool {
   }
 }
 
+/// Hands the station's relay token on to this machine's rescue daemon (Node `handRelayTokenToRescue`): written to
+/// `<data>/rescue/relay-token` (0600) once the rescue said its id (`<data>/rescue/node_id`), else nothing. The rescue
+/// reads it and gives its relays (station/native/rescue/src/mesh.rs); it never reads the station's key.
+pub fn rescue_hand_relay_token(data : String, sep : String, key : station_cloud::StationKey, token : String) -> Bool {
+  let rescue_id = match rescue_read_own_node_id(data, sep) {
+    Some(id) => id
+    None => return false
+  }
+  match station_cloud::rescue_relay_token(key, rescue_id, token) {
+    Ok(handed) =>
+    ensure_rescue_dir(data, sep) &&
+    station_sys::write_file_atomic(
+      nodepath::join(sep, [rescue_dir_path(data, sep), "relay-token"]),
+      (handed + "\n").to_bytes(),
+      384,
+    )
+    Err(_) => false
+  }
+}
+
 /// Lazily reads `<data>/rescue/node_id` using `station_sys::read_file_strict_capped` (rejects symlinks
 /// and non-regular files) and validates 64-char lowercase hex.
 pub fn rescue_read_own_node_id(data : String, sep : String) -> Option[String] {

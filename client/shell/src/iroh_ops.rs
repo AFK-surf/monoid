@@ -689,6 +689,8 @@ impl Inner {
         mark_with_dscp(a.get("dscp"))?;
         let bind_addr = a.get("bindAddr").and_then(Value::as_str).map(|addr| addr.parse::<std::net::SocketAddr>().map_err(err)).transpose()?;
         let kept = Arc::new(Kept { homes: Mutex::new(relays.clone()), bound: relays.clone(), entries: tokio::sync::Mutex::new(entries.clone()), relay_token: Mutex::new(relay_token.clone()), lookup_relays: lookup_relays.clone(), ..Kept::default() });
+        // (its mesh scopes' endpoints carry it too, handed on to their own keys)
+        kept.mesh.set_relay_token(&key, relay_token.clone()).await;
         let congestion = a.get("congestion").and_then(Value::as_str).unwrap_or("bbr");
         // (made again for each try: a bind consumes it)
         let builder = || -> Result<iroh::endpoint::Builder, String> {
@@ -1036,7 +1038,9 @@ impl Inner {
             "iroh.probeRelay" => {
                 let relay = relay_url(str_of(a, "url")?)?;
                 let Some((endpoint, kept, permit)) = self.endpoint_op(id_of(a)?)? else { return Err(ENDPOINT_CLOSED.into()) };
-                let found = kept.guarded_with(permit, async move { Ok(keep::probe(&endpoint, &relay).await) }).await?;
+                // (an endpoint of its own on the relay, given this endpoint's relay token handed on to it)
+                let token = kept.relay_token.lock().unwrap().clone();
+                let found = kept.guarded_with(permit, async move { Ok(keep::probe(&endpoint, &relay, token).await) }).await?;
                 let said = match found.stage() {
                     None => json!({ "ok": true }),
                     Some(stage) => json!({ "ok": false, "stage": stage }),
@@ -1052,7 +1056,7 @@ impl Inner {
                     "iroh.online" => endpoint.online().await,
                     "iroh.insertRelay" => {
                         let url = relay_url(str_of(a, "url")?)?;
-                        {
+                        let token = {
                             let kept_entries = kept.entries.lock().await;
                             let matching: Vec<RelayUrl> = kept_entries
                                 .iter()
@@ -1069,7 +1073,9 @@ impl Inner {
                             };
                             let config = relay_config(&url, matching, token.as_deref());
                             endpoint.insert_relay(url.clone(), Arc::new(config)).await;
-                        }
+                            token
+                        };
+                        kept.mesh.set_relay_token(endpoint.secret_key(), token).await;
                         let mut homes = kept.homes.lock().unwrap();
                         if kept.bound.contains(&url) && !homes.contains(&url) {
                             homes.push(url);
@@ -1121,9 +1127,13 @@ impl Inner {
                             }
                         }
                         drop(retired);
+                        // (each hold's keeper given the endpoint's relay token as it is then, handed on to it)
+                        let weak = Arc::downgrade(&kept);
+                        let token: keep::Token = Arc::new(move || weak.upgrade().and_then(|kept| kept.relay_token.lock().unwrap().clone()));
                         for relay in relays {
                             let endpoint = endpoint.clone();
-                            keepers.entry(relay.to_string()).or_insert_with(|| tokio::spawn(keep::keep(endpoint, relay)));
+                            let token = token.clone();
+                            keepers.entry(relay.to_string()).or_insert_with(|| tokio::spawn(keep::keep(endpoint, relay, token)));
                         }
                     }
                     // The controller of the connections made from now on.

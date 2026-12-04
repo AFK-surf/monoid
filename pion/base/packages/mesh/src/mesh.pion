@@ -56,6 +56,9 @@ pub struct Options {
   pub relay_only : Bool
   pub says : Array[(String, base_codec::Json)]
   pub refusal : Option[(base_codec::Json, String) -> Option[effect::EffectError]]
+  // what the relays check a relay token handed on to an endpoint of the device's own of another key against (its
+  // pinned ones: `relay_token.pion` `relay_token_for`); "": those carry none
+  pub relay_hand_on : String
 }
 
 pub fn Options::new(
@@ -64,6 +67,7 @@ pub fn Options::new(
   relay_only : Bool = false,
   says : Array[(String, base_codec::Json)] = [],
   refusal : Option[(base_codec::Json, String) -> Option[effect::EffectError]] = None,
+  relay_hand_on : String = "",
 ) -> Options {
   Options::{
     alpn: alpn,
@@ -71,6 +75,7 @@ pub fn Options::new(
     relay_only: relay_only,
     says: says,
     refusal: refusal,
+    relay_hand_on: relay_hand_on,
   }
 }
 

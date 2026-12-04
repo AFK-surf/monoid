@@ -63,8 +63,8 @@ libs/mesh-transport/target/release/mesh-relay --global /path/to/global-relay-dat
   ```
 
   改完重启 `iroh-relay`。
-- 切 `enforce` 之前：除主 endpoint 以外，节点 ID 不同的辅助 endpoint（keeper 和中继探测、mesh neighbor、测量 endpoint、配对 endpoint）也要能带上 token，否则会被拒。
-- 切 `enforce` 之前：`pion/station-host` 也要接上 relay token（presence 的 `relay_token` 帧、凭据里的 `relay_token`、交给 iroh 中继），否则它的 station 会被拒。目前还没接。
+- 节点 ID 不同的辅助 endpoint 带主 endpoint 转交的 token：`<token>~<签名>`，签名是主 endpoint 私钥对 `stillfail-relay-delegate/1:<辅助 endpoint ID 的 hex>:<token>` 的 Ed25519 签名（base64url，zzj3720/iroh `iroh_relay::delegate`）。中继先按原样验 token，再用 token 的 `sub` 验这个签名，签名里的 ID 必须是握手证明的 ID；转交的 token 随原 token 一起过期，也不能再转交。这样带 token 的有：站点的 keeper 和中继探测（`keep.rs`）、mesh scope 的 neighbor endpoint（`client/shell/src/mesh.rs`、`client/iroh-wasm/src/mesh.rs`）、core 按中继钉住的 endpoint（`client/core-ts/src/mesh.ts` `pinnedKey`、`pion/base` 的 `pinned_key`），以及 iroh 自己的入口探测。配对 endpoint 用的是设备主钥，直接带设备自己的 token。
+- `stillfail-rescue` 有自己的身份，不读站点私钥：站点每次收到 relay token（presence 每次连上都会收到），都会读 `<data>/rescue/node_id`，替 rescue 签一份转交 token，写入 `<data>/rescue/relay-token`（0600）。rescue 在每 15 秒一次的中继同步里读这个文件，带给它的自定义中继。代价是：站点停摆超过 token 有效期（30 天）后，最后写下的 token 过期，enforce 下 rescue 就连不上官方中继了，只剩直连地址可用。
 
 ## 管理界面
 

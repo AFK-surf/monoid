@@ -44,8 +44,11 @@ pub fn relay_token_file_text(token : String, expires_at : Int64) -> String {
   )
 }
 
-/// A token the cloud gave: kept and written when it is new, and given every relay the endpoint is on.
+/// A token the cloud gave: handed on to the rescue, kept and written when it is new, and given every relay the endpoint
+/// is on.
 fn DaemonLoop::take_relay_token(self : DaemonLoop, token : String, expires_at : Int64) -> Unit {
+  // (handed on to this machine's rescue as each comes, the same again too: daemon_rescue.pion)
+  let _ = rescue_hand_relay_token(self.data, self.sep, self.station_key, token)
   if token == self.relay_token {
     return
   }

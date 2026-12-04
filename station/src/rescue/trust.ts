@@ -88,6 +88,13 @@ export const rescueDirectAddrsPath = (data: string) => join(rescueDir(data), "di
 export const rescueTrustPath = (data: string) => join(rescueDir(data), "trust.json");
 export const rescueTrustBakPath = (data: string) => join(rescueDir(data), "trust.json.bak");
 export const rescuePeersPath = (data: string) => join(rescueDir(data), "peers.json");
+/// The station's relay token handed on to its rescue daemon (`rescueRelayToken`), which `stillfail-rescue` reads and
+/// gives its relays (station/native/rescue/src/mesh.rs): it never reads the station's key.
+export const rescueRelayTokenPath = (data: string) => join(rescueDir(data), "relay-token");
+
+/// What still.fail's relays check a token handed on by its owner's key to another endpoint against (zzj3720/iroh
+/// `iroh_relay::delegate`): `<RELAY_HAND_ON>:<endpoint id hex>:<token>`.
+export const RELAY_HAND_ON = "stillfail-relay-delegate/1";
 
 function parseStrictPort(portStr: string): { port: number } | { error: string } {
   if (portStr.length === 0 || portStr.length > 5 || !/^[0-9]+$/.test(portStr)) {
@@ -462,6 +469,24 @@ export async function readOwnRescueId(data: string): Promise<string | null> {
   } catch {
     return null;
   }
+}
+
+/// The station's relay token handed on to its rescue daemon `rescueId`: `<token>~<the station key's signature over
+/// RELAY_HAND_ON:rescueId:token, base64url>`, which the relays take from that endpoint alone and only while the token
+/// holds.
+export function rescueRelayToken(key: StationKey, rescueId: string, token: string): string {
+  return `${token}~${Buffer.from(key.sign(`${RELAY_HAND_ON}:${rescueId}:${token}`), "hex").toString("base64url")}`;
+}
+
+/// Hands the station's relay token on to its rescue daemon, as each token comes (mesh.ts): written to
+/// `<data>/rescue/relay-token` (0600) when this machine's rescue said its id (`<data>/rescue/node_id`), else nothing.
+/// The rescue keeps reaching still.fail's relays only while the last one written holds: a station stopped for longer
+/// than a token's life leaves it with none they take.
+export async function handRelayTokenToRescue(data: string, key: StationKey, token: string): Promise<boolean> {
+  const rescueId = await readOwnRescueId(data);
+  if (rescueId === null || token.length === 0) return false;
+  await writeAtomicPrivate(rescueRelayTokenPath(data), Buffer.from(`${rescueRelayToken(key, rescueId, token)}\n`));
+  return true;
 }
 
 export type OwnRescueDirectAddrs = {

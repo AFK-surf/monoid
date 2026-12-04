@@ -1,7 +1,7 @@
 //! Browser scopes are leaves. The outer iroh endpoint uses ordinary relay WSS;
 //! the shared runtime carries inner root-authenticated QUIC beyond its neighbor.
 use futures::lock::Mutex;
-use iroh::{Endpoint, EndpointAddr, EndpointId, RelayMode, RelayUrl, SecretKey, TransportAddr, endpoint::presets::Minimal};
+use iroh::{Endpoint, EndpointAddr, EndpointId, RelayConfig, RelayMap, RelayMode, RelayUrl, SecretKey, TransportAddr, endpoint::presets::Minimal};
 use mesh_transport::{hub::Hub, identity::{Binding, neighbor_secret}, routing::{Scope, MAX_NODES}, policy::{TransitPolicy, Global}, runtime::{Peer, Runtime, ALPN}};
 use serde::{Deserialize, Serialize};
 use std::{collections::{BTreeMap, BTreeSet}, sync::Arc};
@@ -37,7 +37,18 @@ struct Validated {
     trusted: BTreeMap<[u8; 32], u64>,
     peers: Vec<Peer>,
 }
-pub struct Scopes { pub hub: Arc<Hub>, scopes: Mutex<BTreeMap<Scope, Kept>> }
+/// `relay_token`: the root endpoint's relay token (bound with, or the latest `insertRelay` brought), on the relays of
+/// each scope's endpoint handed on to its neighbor key (`set_relay_token`, `scope_relay`).
+pub struct Scopes { pub hub: Arc<Hub>, scopes: Mutex<BTreeMap<Scope, Kept>>, relay_token: std::sync::Mutex<Option<String>> }
+/// A scope endpoint's config of `relay`: the root endpoint's relay token handed on to the neighbor key `own`, as
+/// still.fail's relays admit only the endpoint a token names (client/shell/src/mesh.rs `scope_relay`).
+fn scope_relay(relay: &RelayUrl, root: &SecretKey, own: EndpointId, token: Option<&str>) -> RelayConfig {
+    let config = RelayConfig::from(relay.clone());
+    match token {
+        Some(token) => config.with_auth_token(iroh_relay::delegate::delegate(root, token, own)),
+        None => config,
+    }
+}
 fn scope(text: &str) -> Result<Scope, String> {
     hex::decode(text).map_err(|e|e.to_string())?.try_into().map_err(|_|"mesh scope must be 32 bytes".into())
 }
@@ -73,9 +84,23 @@ fn validate_config(root: &SecretKey, config: Config) -> Result<Validated, String
     Ok(Validated { scope, policy, relays, trusted, peers })
 }
 impl Default for Scopes {
-    fn default() -> Self { Self { hub: Arc::default(), scopes: Mutex::new(BTreeMap::new()) } }
+    fn default() -> Self { Self { hub: Arc::default(), scopes: Mutex::new(BTreeMap::new()), relay_token: std::sync::Mutex::new(None) } }
 }
 impl Scopes {
+    /// The root endpoint's relay token from now on, on the relays of every scope's endpoint now and of those made after.
+    pub async fn set_relay_token(&self, root: &SecretKey, token: Option<String>) {
+        {
+            let mut held = self.relay_token.lock().unwrap();
+            if *held == token { return; }
+            *held = token.clone();
+        }
+        let scopes = self.scopes.lock().await;
+        for kept in scopes.values() {
+            for relay in &kept.relays {
+                kept.endpoint.insert_relay(relay.clone(), Arc::new(scope_relay(relay, root, kept.endpoint.id(), token.as_deref()))).await;
+            }
+        }
+    }
     pub async fn configure(&self, root: &SecretKey, config: Config) -> Result<Descriptor, String> {
         let Validated { scope, policy, relays, trusted, peers } = validate_config(root, config)?;
         let mut scopes = self.scopes.lock().await;
@@ -83,10 +108,11 @@ impl Scopes {
             self.hub.remove(scope);
             if let Some(kept) = scopes.remove(&scope) { kept.close().await; }
         }
+        let token = self.relay_token.lock().unwrap().clone();
         if let Some(kept) = scopes.get_mut(&scope) {
             for old in &kept.relays { if !relays.contains(old) { kept.endpoint.remove_relay(old).await; } }
             for relay in &relays {
-                if !kept.relays.contains(relay) { kept.endpoint.insert_relay(relay.clone(), Arc::new(iroh::RelayConfig::from(relay.clone()))).await; }
+                if !kept.relays.contains(relay) { kept.endpoint.insert_relay(relay.clone(), Arc::new(scope_relay(relay, root, kept.endpoint.id(), token.as_deref()))).await; }
             }
             kept.runtime.trusted_transit(trusted).await?;
             kept.runtime.directory_proven(peers, kept.binding.clone()).await?;
@@ -95,10 +121,12 @@ impl Scopes {
         }
         if scopes.len() >= 32 { return Err("too many mesh scopes".into()); }
         let binding = Binding::sign(root, scope, policy, 1, false);
-        let endpoint = Endpoint::builder(Minimal).secret_key(neighbor_secret(root, scope, policy))
+        let own = neighbor_secret(root, scope, policy);
+        let on_relays = RelayMap::from_iter(relays.iter().map(|relay| scope_relay(relay, root, own.public(), token.as_deref())));
+        let endpoint = Endpoint::builder(Minimal).secret_key(own)
             .alpns(vec![ALPN.to_vec()])
             .relay_allowlist(relays.clone())
-            .relay_mode(if relays.is_empty() { RelayMode::Disabled } else { RelayMode::custom(relays.clone()) })
+            .relay_mode(if relays.is_empty() { RelayMode::Disabled } else { RelayMode::Custom(on_relays) })
             .bind().await.map_err(|e|e.to_string())?;
         let runtime = Runtime::start_proven(endpoint.clone(), binding.clone(), peers, false)?;
         runtime.trusted_transit(trusted).await?;
