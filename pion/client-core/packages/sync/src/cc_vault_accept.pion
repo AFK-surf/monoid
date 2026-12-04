@@ -235,7 +235,10 @@ fn ClientCore::tofu_ready(self : ClientCore, genesis : String, head : String, di
 fn ClientCore::vault_accept_tofu_k(self : ClientCore, ws : String, params : base_codec::Json, k : (Result[base_codec::Json, protocol::CoreError]) -> Unit) -> Unit {
   let sub = self.membership.effective_sub()
   let epoch = self.account_epoch
-  let ws_cap = self.auth.capture_workspace(ws, track_vault_global=true, track_ws_vault=true, sub=Some(sub))
+  // (what it was asked under taken once, `#wsCap()`: another vault of the workspace locking meanwhile moves nothing of it;
+  // each vault opened kept under its own part of it, `narrowVault`)
+  let cap0 = self.auth.capture()
+  let ws_cap = cap0.workspace(ws, track_vault_global=true, sub=Some(sub))
   let fence = self.personal_fence()
   let ok = fn() -> Bool { self.vault_ws_cap_ok(ws_cap, epoch) && self.personal_fence_broken(fence).is_none() && !self.membership.has_pending_auth_confirm(ws) }
   if sub.length() == 0 || !self.vault_able() || self.vault_safe(ws) {
@@ -365,7 +368,7 @@ fn ClientCore::vault_accept_tofu_k(self : ClientCore, ws : String, params : base
                   return
                 }
                 self.tofu_read_all_k(ws, self.vault_station_ids(ws), 0, taken, fn() -> Unit {
-                  let unlocked = if taken() { self.tofu_open_with(ws, ws_cap, epoch, box_priv) } else { false }
+                  let unlocked = if taken() { self.tofu_open_with(ws, ws_cap, cap0, epoch, box_priv) } else { false }
                   wipe_box()
                   if !taken() {
                     k(Err(self.vault_stale()))
@@ -376,6 +379,8 @@ fn ClientCore::vault_accept_tofu_k(self : ClientCore, ws : String, params : base
                     Some(c) => fs.push(("lockCode", base_codec::json_str(c)))
                     None => ()
                   }
+                  // (this device set up by itself where the person's vault is on another device of theirs, `autoBox`)
+                  self.vault_auto_box(ws)
                   self.vault_touched(ws)
                   k(Ok(base_codec::json_obj(fs)))
                 })
@@ -397,7 +402,7 @@ fn ClientCore::tofu_restate_k(self : ClientCore, fence : PersonalFence, handle :
       Some((id, label, said)) => if said != sk && self.personal_fence_broken(fence).is_none() {
         let body = form::Json::Obj([("key", form::Json::Str(my)), ("id", form::Json::Str(id)), ("label", form::Json::Str(label)), ("sign_key", form::Json::Str(sk))])
         self.in_personal_turn(fn(done : () -> Unit) -> Unit {
-          self.personal_sign_here_k(fence, handle, "device", body, false, 0, None, fn(_ : Result[Unit, protocol::CoreError]) -> Unit {
+          self.personal_sign_here_k(fence, handle, "device", body, true, 0, None, fn(_ : Result[Unit, protocol::CoreError]) -> Unit {
             done()
             k()
           })
@@ -423,7 +428,7 @@ fn ClientCore::tofu_read_all_k(self : ClientCore, ws : String, stations : Array[
 
 /// Each personal vault of the person's, trusted by the lock, sealed to this device's box key, opened with `box_priv`
 /// and kept for its time (`#keep`, its own capability); whether any was.
-fn ClientCore::tofu_open_with(self : ClientCore, ws : String, ws_cap : WorkspaceCapability, epoch : Int64, box_priv : Option[Bytes]) -> Bool {
+fn ClientCore::tofu_open_with(self : ClientCore, ws : String, ws_cap : WorkspaceCapability, cap0 : AuthCapability, epoch : Int64, box_priv : Option[Bytes]) -> Bool {
   let priv_key = match box_priv {
     Some(b) => if b.length() == 32 { b } else { return false }
     None => return false
@@ -452,7 +457,7 @@ fn ClientCore::tofu_open_with(self : ClientCore, ws : String, ws_cap : Workspace
         continue
       }
       match vault_core::open_seal(priv_key, vj_text(key, "wrapped"), vault_core::key_context(ws, vj_text(v, "id"), vj_num(v, "epoch"))) {
-        Ok(dek) => if self.vault_keep_key(ws, v, dek, self.vault_cap(ws, f.0)) { unlocked = true } else { vault_core::zero_bytes(dek) }
+        Ok(dek) => if self.vault_keep_key(ws, v, dek, cap0.vault(ws, f.0, sub=Some(sub))) { unlocked = true } else { vault_core::zero_bytes(dek) }
         Err(_) => ()
       }
       break
