@@ -89,7 +89,7 @@ test "runtime: chats, chat and stations are the core's own answers, the runtime'
   tr_must(st_off.contains("\"online\":false"), "the second offline: " + st_off)
   tr_must(st_off != tr_text(tr_core_own(sess, 100L, stations)), "the link's word, not the cloud's")
   let chat_off = tr_text(evaluate_runtime_topic(sess, 104L, by_thread))
-  tr_must(chat_off.contains("\"offline\":true") && chat_off.contains("\"offlineNote\":\"S1 "), "the chat's page offline, its station by name: " + chat_off)
+  tr_must(chat_off.contains("\"offline\":true") && chat_off.contains("\"offlineNote\":\"「S1」已离线："), "the chat's page offline, its station by name: " + chat_off)
   for i in 0..<all.length() {
     let id = (100 + i).to_int64()
     tr_must(tr_text(evaluate_runtime_topic(sess, id, all[i])) == tr_text(tr_core_for_runtime(sess, id, all[i])), all[i].name + " " + i.to_string() + " for the runtime")

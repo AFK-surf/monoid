@@ -157,6 +157,8 @@ fn ClientCore::handle_call(self : ClientCore, req : protocol::CoreRequest, id : 
     "notice.claim" => return self.call_notice_claim(id, params)
     "notice.pushed" => return self.call_notice_pushed(id, params)
     "notice.bring" => return self.call_notice_bring(id, params)
+    "station.updateNotice" => return self.call_station_update_notice(id, params)
+    "chat.dismissMoveFailed" => return self.call_chat_dismiss_move_failed(id, params)
     _ => ()
   }
   if is_picker_call(call_name) {
