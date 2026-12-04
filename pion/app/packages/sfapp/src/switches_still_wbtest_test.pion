@@ -165,7 +165,7 @@ fn switch_top() -> String {
 /// and swept at rest by corners_wbtest (corner_modes); share-card-dark, another theme, is kept.
 fn switches_share_left(mode : String) -> Bool {
   let kept = ["poster", "senren-adv", "senren-affection"]
-  mbt_compat::arr_iter(({ let __mbt_sl_28940 = sfpages::share_look_keys(); mbt_compat::array_slice_clamp(__mbt_sl_28940, 1, __mbt_sl_28940.length()) })).any(fn(k) { mode == "share-card-" + k && !kept.contains(k) })
+  mbt_compat::arr_iter(({ let __mbt_sl_28938 = sfpages::share_look_keys(); mbt_compat::array_slice_clamp(__mbt_sl_28938, 1, __mbt_sl_28938.length()) })).any(fn(k) { mode == "share-card-" + k && !kept.contains(k) })
 }
 
 ///|
@@ -663,7 +663,7 @@ fn switches_part(part : Int, parts : Int) -> Unit {
   }
   let said = switches_against_known(walked, found)
   if said.length() > 0 {
-    { let __mbt_aa_28941 = "switches still against switches_known:\n" + said.join("\n"); panic("abort: fail at switches_still_wbtest.mbt:683: " + __mbt_aa_28941) }
+    { let __mbt_aa_28939 = "switches still against switches_known:\n" + said.join("\n"); panic("abort: fail at switches_still_wbtest.mbt:683: " + __mbt_aa_28939) }
   }
 }
 

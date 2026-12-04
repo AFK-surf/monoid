@@ -26,9 +26,9 @@ test "记忆 as a place of the bottom bar: the top bar names it, no title of its
   sfbase::app.nav.replace(.Place("memories"))
   t.draw()
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_16977 = t.find("发布流程") is Some(_); if !(__mbt_aa_16977) { panic("assertion failed at memory_wbtest.mbt:12: expected true") } }
+  { let __mbt_aa_16975 = t.find("发布流程") is Some(_); if !(__mbt_aa_16975) { panic("assertion failed at memory_wbtest.mbt:12: expected true") } }
   // no large title of its own under the top bar's
-  { let __mbt_aa_16978 = mbt_compat::arr_any(t.words(), fn(w) { w.0 == "记忆" && w.4 > 30.0 && w.5 > 0.5 }); let __mbt_aa_16979 : String = t.drawn_text(); if __mbt_aa_16978 { panic("assertion failed at memory_wbtest.mbt:14: " + __mbt_aa_16979) } }
+  { let __mbt_aa_16976 = mbt_compat::arr_any(t.words(), fn(w) { w.0 == "记忆" && w.4 > 30.0 && w.5 > 0.5 }); let __mbt_aa_16977 : String = t.drawn_text(); if __mbt_aa_16976 { panic("assertion failed at memory_wbtest.mbt:14: " + __mbt_aa_16977) } }
 }
 
 ///|
@@ -54,23 +54,23 @@ test "记忆, 关于, 更新日志, 一台 station 的记忆, 归档, 一台 sta
           Some(i) => {
 
             let name_y = t.words()[i].2
-            { let __mbt_aa_16982 = name_y < y; let __mbt_aa_16983 : String = "\{place}: the bar over what it holds: \{mbt_compat::double_to_string(name_y)} \{mbt_compat::double_to_string(y)}"; if !(__mbt_aa_16982) { panic("assertion failed at memory_wbtest.mbt:44: " + __mbt_aa_16983) } }
+            { let __mbt_aa_16980 = name_y < y; let __mbt_aa_16981 : String = "\{place}: the bar over what it holds: \{mbt_compat::double_to_string(name_y)} \{mbt_compat::double_to_string(y)}"; if !(__mbt_aa_16980) { panic("assertion failed at memory_wbtest.mbt:44: " + __mbt_aa_16981) } }
             let settings = t.get(.Button, label=sfbase::tr("android-chat.home.settings"))
-            { let __mbt_aa_16984 = settings.rect.1 < y; let __mbt_aa_16985 : String = "\{place}: settings in the bar"; if !(__mbt_aa_16984) { panic("assertion failed at memory_wbtest.mbt:46: " + __mbt_aa_16985) } }
+            { let __mbt_aa_16982 = settings.rect.1 < y; let __mbt_aa_16983 : String = "\{place}: settings in the bar"; if !(__mbt_aa_16982) { panic("assertion failed at memory_wbtest.mbt:46: " + __mbt_aa_16983) } }
             // (no large title of its own under the bar's)
-            { let __mbt_aa_16986 = mbt_compat::arr_any(t.words(), fn(w) { w.0 == label && w.4 > 30.0 && w.5 > 0.5 }); let __mbt_aa_16987 : String = "\{place}: \{t.drawn_text()}"; if __mbt_aa_16986 { panic("assertion failed at memory_wbtest.mbt:48: " + __mbt_aa_16987) } }
+            { let __mbt_aa_16984 = mbt_compat::arr_any(t.words(), fn(w) { w.0 == label && w.4 > 30.0 && w.5 > 0.5 }); let __mbt_aa_16985 : String = "\{place}: \{t.drawn_text()}"; if __mbt_aa_16984 { panic("assertion failed at memory_wbtest.mbt:48: " + __mbt_aa_16985) } }
             // (wider: on the tape, then beside the sidebar, the place shown still)
             for w in [600.0, 1280.0] {
               t.resize(w, 900.0)
               t.run_for(ui::move_most_ms)
-              { let __mbt_aa_16988 = sfbase::app.nav.top() == .Place(place); let __mbt_aa_16989 : String = "\{place} at \{mbt_compat::double_to_string(w)}"; if !(__mbt_aa_16988) { panic("assertion failed at memory_wbtest.mbt:53: " + __mbt_aa_16989) } }
-              { let __mbt_aa_16990 = t.find(words) is Some(_); let __mbt_aa_16991 : String = "\{place} at \{mbt_compat::double_to_string(w)}: \{t.drawn_text()}"; if !(__mbt_aa_16990) { panic("assertion failed at memory_wbtest.mbt:54: " + __mbt_aa_16991) } }
+              { let __mbt_aa_16986 = sfbase::app.nav.top() == .Place(place); let __mbt_aa_16987 : String = "\{place} at \{mbt_compat::double_to_string(w)}"; if !(__mbt_aa_16986) { panic("assertion failed at memory_wbtest.mbt:53: " + __mbt_aa_16987) } }
+              { let __mbt_aa_16988 = t.find(words) is Some(_); let __mbt_aa_16989 : String = "\{place} at \{mbt_compat::double_to_string(w)}: \{t.drawn_text()}"; if !(__mbt_aa_16988) { panic("assertion failed at memory_wbtest.mbt:54: " + __mbt_aa_16989) } }
             }
           }
-          _ => { { let __mbt_aa_16981 = "\{place}: no top bar's name"; panic("abort: fail at memory_wbtest.mbt:42: " + __mbt_aa_16981) } }
+          _ => { { let __mbt_aa_16979 = "\{place}: no top bar's name"; panic("abort: fail at memory_wbtest.mbt:42: " + __mbt_aa_16979) } }
         }
       }
-      _ => { { let __mbt_aa_16980 = "\{place}: \{words} not shown"; panic("abort: fail at memory_wbtest.mbt:39: " + __mbt_aa_16980) } }
+      _ => { { let __mbt_aa_16978 = "\{place}: \{words} not shown"; panic("abort: fail at memory_wbtest.mbt:39: " + __mbt_aa_16978) } }
     }
   }
 }
@@ -90,7 +90,7 @@ test "一台 station 的记忆 as a place, become another station's in its place
     sfbase::app.nav.become(.Place("memory:ws1/st2"))
     t.run_for(ui::move_most_ms)
     let own = tree_words_drawn()
-    { let __mbt_aa_16992 = (first, mbt_compat::arr_last(asked), mbt_compat::arr_iter(own).any(fn(o) { o.contains("发布流程") })); let __mbt_aa_16993 = ((Some("ws1/st1"), true), Some("ws1/st2"), true); let __mbt_aa_16994 : String = "at \{mbt_compat::double_to_string(w)}: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = own; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_16992 == __mbt_aa_16993) { panic("assert_eq failed at memory_wbtest.mbt:74" + ": " + __mbt_aa_16994) } }
+    { let __mbt_aa_16990 = (first, mbt_compat::arr_last(asked), mbt_compat::arr_iter(own).any(fn(o) { o.contains("发布流程") })); let __mbt_aa_16991 = ((Some("ws1/st1"), true), Some("ws1/st2"), true); let __mbt_aa_16992 : String = "at \{mbt_compat::double_to_string(w)}: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = own; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_16990 == __mbt_aa_16991) { panic("assert_eq failed at memory_wbtest.mbt:74" + ": " + __mbt_aa_16992) } }
   }
 }
 
@@ -113,8 +113,8 @@ test "一台 station 的记忆 as a place over another place, on the tape and wi
     // (on the tape, its panel the one in use: what its bar says read out)
     sfdesk::bring_page()
     t.run_for(ui::move_most_ms)
-    { let __mbt_aa_16995 = mbt_compat::arr_iter(tree_words_drawn()).any(fn(o) { o.contains("发布流程") }); let __mbt_aa_16996 : String = "at \{mbt_compat::double_to_string(w)}: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = tree_words_drawn(); let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_16995) { panic("assertion failed at memory_wbtest.mbt:101: " + __mbt_aa_16996) } }
-    { let __mbt_aa_16997 = backs(); let __mbt_aa_16998 = alone; let __mbt_aa_16999 : String = "a back over it at \{mbt_compat::double_to_string(w)}"; if !(__mbt_aa_16997 == __mbt_aa_16998) { panic("assert_eq failed at memory_wbtest.mbt:102" + ": " + __mbt_aa_16999) } }
+    { let __mbt_aa_16993 = mbt_compat::arr_iter(tree_words_drawn()).any(fn(o) { o.contains("发布流程") }); let __mbt_aa_16994 : String = "at \{mbt_compat::double_to_string(w)}: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = tree_words_drawn(); let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_16993) { panic("assertion failed at memory_wbtest.mbt:101: " + __mbt_aa_16994) } }
+    { let __mbt_aa_16995 = backs(); let __mbt_aa_16996 = alone; let __mbt_aa_16997 : String = "a back over it at \{mbt_compat::double_to_string(w)}"; if !(__mbt_aa_16995 == __mbt_aa_16996) { panic("assert_eq failed at memory_wbtest.mbt:102" + ": " + __mbt_aa_16997) } }
   }
 }
 
@@ -126,13 +126,13 @@ test "关于 as a place of the bottom bar become 版本 in its place (another of
   t.draw()
   sfbase::app.nav.replace(.Place("about"))
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_17000 = t.find(place_label("about")) is Some(_); let __mbt_aa_17001 : String = "named 关于's"; if !(__mbt_aa_17000) { panic("assertion failed at memory_wbtest.mbt:114: " + __mbt_aa_17001) } }
+  { let __mbt_aa_16998 = t.find(place_label("about")) is Some(_); let __mbt_aa_16999 : String = "named 关于's"; if !(__mbt_aa_16998) { panic("assertion failed at memory_wbtest.mbt:114: " + __mbt_aa_16999) } }
   sfbase::app.nav.replace(.Place("version"))
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_17002 = t.find("服务条款") is Some(_); let __mbt_aa_17003 : String = "the same page"; if !(__mbt_aa_17002) { panic("assertion failed at memory_wbtest.mbt:117: " + __mbt_aa_17003) } }
+  { let __mbt_aa_17000 = t.find("服务条款") is Some(_); let __mbt_aa_17001 : String = "the same page"; if !(__mbt_aa_17000) { panic("assertion failed at memory_wbtest.mbt:117: " + __mbt_aa_17001) } }
   if place_label("version") != place_label("about") {
-    { let __mbt_aa_17004 = t.find(place_label("version")) is Some(_); let __mbt_aa_17005 : String = "named anew: \{t.drawn_text()}"; if !(__mbt_aa_17004) { panic("assertion failed at memory_wbtest.mbt:119: " + __mbt_aa_17005) } }
-    { let __mbt_aa_17006 = t.find(place_label("about")) is Option::None; let __mbt_aa_17007 : String = "the old name gone"; if !(__mbt_aa_17006) { panic("assertion failed at memory_wbtest.mbt:120: " + __mbt_aa_17007) } }
+    { let __mbt_aa_17002 = t.find(place_label("version")) is Some(_); let __mbt_aa_17003 : String = "named anew: \{t.drawn_text()}"; if !(__mbt_aa_17002) { panic("assertion failed at memory_wbtest.mbt:119: " + __mbt_aa_17003) } }
+    { let __mbt_aa_17004 = t.find(place_label("about")) is Option::None; let __mbt_aa_17005 : String = "the old name gone"; if !(__mbt_aa_17004) { panic("assertion failed at memory_wbtest.mbt:120: " + __mbt_aa_17005) } }
   }
 }
 
@@ -161,10 +161,10 @@ test "a memory page on every screen, the tape's (中屏, its title in the frame'
     let (w, h, platform) = win
     let t = memory_doc_open(w, h, platform)
     let at = "\{mbt_compat::double_to_string(w)}"
-    { let __mbt_aa_17008 = t.query(.Button, label="编辑") is Some(_); let __mbt_aa_17009 : String = "\{at}: 编辑"; if !(__mbt_aa_17008) { panic("assertion failed at memory_wbtest.mbt:149: " + __mbt_aa_17009) } }
+    { let __mbt_aa_17006 = t.query(.Button, label="编辑") is Some(_); let __mbt_aa_17007 : String = "\{at}: 编辑"; if !(__mbt_aa_17006) { panic("assertion failed at memory_wbtest.mbt:149: " + __mbt_aa_17007) } }
     t.click(.Button, label="编辑")
     t.run_for(ui::move_most_ms)
-    { let __mbt_aa_17010 = t.find("MEMORY.md ·") is Some(_); let __mbt_aa_17011 : String = "\{at}: editing: \{t.drawn_text()}"; if !(__mbt_aa_17010) { panic("assertion failed at memory_wbtest.mbt:152: " + __mbt_aa_17011) } }
+    { let __mbt_aa_17008 = t.find("MEMORY.md ·") is Some(_); let __mbt_aa_17009 : String = "\{at}: editing: \{t.drawn_text()}"; if !(__mbt_aa_17008) { panic("assertion failed at memory_wbtest.mbt:152: " + __mbt_aa_17009) } }
   }
 }
 
@@ -189,32 +189,32 @@ test "back while a memory page has changes not saved, the system's (a key, Andro
     let t = memory_doc_dirty(w, h, platform)
     t.back()
     t.run_for(ui::move_most_ms)
-    { let __mbt_aa_17012 = t.find("放弃修改？") is Some(_); let __mbt_aa_17013 : String = "\{at}: back asked first"; if !(__mbt_aa_17012) { panic("assertion failed at memory_wbtest.mbt:177: " + __mbt_aa_17013) } }
-    { let __mbt_aa_17014 = sfbase::app.nav.top() == doc; let __mbt_aa_17015 : String = "\{at}: back: the page kept"; if !(__mbt_aa_17014) { panic("assertion failed at memory_wbtest.mbt:178: " + __mbt_aa_17015) } }
+    { let __mbt_aa_17010 = t.find("放弃修改？") is Some(_); let __mbt_aa_17011 : String = "\{at}: back asked first"; if !(__mbt_aa_17010) { panic("assertion failed at memory_wbtest.mbt:177: " + __mbt_aa_17011) } }
+    { let __mbt_aa_17012 = sfbase::app.nav.top() == doc; let __mbt_aa_17013 : String = "\{at}: back: the page kept"; if !(__mbt_aa_17012) { panic("assertion failed at memory_wbtest.mbt:178: " + __mbt_aa_17013) } }
     t.click(.Button, label="放弃修改")
     t.run_for(ui::move_most_ms)
-    { let __mbt_aa_17016 = sfbase::app.nav.top() != doc; let __mbt_aa_17017 : String = "\{at}: back: gone once let go"; if !(__mbt_aa_17016) { panic("assertion failed at memory_wbtest.mbt:181: " + __mbt_aa_17017) } }
+    { let __mbt_aa_17014 = sfbase::app.nav.top() != doc; let __mbt_aa_17015 : String = "\{at}: back: gone once let go"; if !(__mbt_aa_17014) { panic("assertion failed at memory_wbtest.mbt:181: " + __mbt_aa_17015) } }
     // the system's back gesture, gone through
     let t = memory_doc_dirty(w, h, platform)
     t.back_gesture(w * 0.6, true)
     t.run_for(ui::move_most_ms)
-    { let __mbt_aa_17018 = sfbase::app.nav.top() == doc; let __mbt_aa_17019 : String = "\{at}: gesture: the page kept"; if !(__mbt_aa_17018) { panic("assertion failed at memory_wbtest.mbt:186: " + __mbt_aa_17019) } }
-    { let __mbt_aa_17020 = t.find("放弃修改？") is Some(_); let __mbt_aa_17021 : String = "\{at}: gesture asked first"; if !(__mbt_aa_17020) { panic("assertion failed at memory_wbtest.mbt:187: " + __mbt_aa_17021) } }
+    { let __mbt_aa_17016 = sfbase::app.nav.top() == doc; let __mbt_aa_17017 : String = "\{at}: gesture: the page kept"; if !(__mbt_aa_17016) { panic("assertion failed at memory_wbtest.mbt:186: " + __mbt_aa_17017) } }
+    { let __mbt_aa_17018 = t.find("放弃修改？") is Some(_); let __mbt_aa_17019 : String = "\{at}: gesture asked first"; if !(__mbt_aa_17018) { panic("assertion failed at memory_wbtest.mbt:187: " + __mbt_aa_17019) } }
     // the shell's back (its bar, ⌘[)
     let t = memory_doc_dirty(w, h, platform)
     match sfbase::back_step() {
       Some(go) => go()
-      Option::None => { let __mbt_aa_17022 = "\{at}: no back"; panic("abort: fail at memory_wbtest.mbt:192: " + __mbt_aa_17022) }
+      Option::None => { let __mbt_aa_17020 = "\{at}: no back"; panic("abort: fail at memory_wbtest.mbt:192: " + __mbt_aa_17020) }
     }
     t.run_for(ui::move_most_ms)
-    { let __mbt_aa_17023 = t.find("放弃修改？") is Some(_) && sfbase::app.nav.top() == doc; let __mbt_aa_17024 : String = "\{at}: shell's back asked first"; if !(__mbt_aa_17023) { panic("assertion failed at memory_wbtest.mbt:195: " + __mbt_aa_17024) } }
+    { let __mbt_aa_17021 = t.find("放弃修改？") is Some(_) && sfbase::app.nav.top() == doc; let __mbt_aa_17022 : String = "\{at}: shell's back asked first"; if !(__mbt_aa_17021) { panic("assertion failed at memory_wbtest.mbt:195: " + __mbt_aa_17022) } }
     // nothing changed: back at once, nothing asked
     let t = memory_doc_open(w, h, platform)
     t.click(.Button, label="编辑")
     t.run_for(ui::move_most_ms)
     t.back()
     t.run_for(ui::move_most_ms)
-    { let __mbt_aa_17025 = t.find("放弃修改？") is Option::None && sfbase::app.nav.top() != doc; let __mbt_aa_17026 : String = "\{at}: unchanged, gone at once"; if !(__mbt_aa_17025) { panic("assertion failed at memory_wbtest.mbt:202: " + __mbt_aa_17026) } }
+    { let __mbt_aa_17023 = t.find("放弃修改？") is Option::None && sfbase::app.nav.top() != doc; let __mbt_aa_17024 : String = "\{at}: unchanged, gone at once"; if !(__mbt_aa_17023) { panic("assertion failed at memory_wbtest.mbt:202: " + __mbt_aa_17024) } }
   }
 }
 
@@ -222,18 +222,18 @@ test "back while a memory page has changes not saved, the system's (a key, Andro
 test "a memory page's changes not saved stay as the window turns 中屏 from 小屏 (390 to 800): still editing, the same words, and they save" {
   let t = memory_doc_dirty(390.0, 844.0, 2)
   let typed = t.field_words()
-  { let __mbt_aa_17027 = typed.contains("x"); let __mbt_aa_17028 : String = "typed: \{typed}"; if !(__mbt_aa_17027) { panic("assertion failed at memory_wbtest.mbt:210: " + __mbt_aa_17028) } }
+  { let __mbt_aa_17025 = typed.contains("x"); let __mbt_aa_17026 : String = "typed: \{typed}"; if !(__mbt_aa_17025) { panic("assertion failed at memory_wbtest.mbt:210: " + __mbt_aa_17026) } }
   t.resize(800.0, 844.0)
   t.run_for(ui::move_most_ms)
   if sfdesk::wide.tape.get() {
     sfdesk::wide.tape_ask.set(Some(sfdesk::TapePane::Page))
     t.run_for(ui::move_most_ms)
   }
-  { let __mbt_aa_17029 = t.find("MEMORY.md ·") is Some(_); let __mbt_aa_17030 : String = "still editing: \{t.drawn_text()}"; if !(__mbt_aa_17029) { panic("assertion failed at memory_wbtest.mbt:217: " + __mbt_aa_17030) } }
+  { let __mbt_aa_17027 = t.find("MEMORY.md ·") is Some(_); let __mbt_aa_17028 : String = "still editing: \{t.drawn_text()}"; if !(__mbt_aa_17027) { panic("assertion failed at memory_wbtest.mbt:217: " + __mbt_aa_17028) } }
   t.click(.TextField, label="全局记忆")
-  { let __mbt_aa_17031 = t.field_words(); let __mbt_aa_17032 = typed; if !(__mbt_aa_17031 == __mbt_aa_17032) { panic("assert_eq failed at memory_wbtest.mbt:219") } }
+  { let __mbt_aa_17029 = t.field_words(); let __mbt_aa_17030 = typed; if !(__mbt_aa_17029 == __mbt_aa_17030) { panic("assert_eq failed at memory_wbtest.mbt:219") } }
   t.click(.Button, label="保存")
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_17033 = t.find("MEMORY.md ·") is Option::None; let __mbt_aa_17034 : String = "saved: \{t.drawn_text()}"; if !(__mbt_aa_17033) { panic("assertion failed at memory_wbtest.mbt:222: " + __mbt_aa_17034) } }
-  { let __mbt_aa_17035 = t.find("放弃修改？") is Option::None; if !(__mbt_aa_17035) { panic("assertion failed at memory_wbtest.mbt:223: expected true") } }
+  { let __mbt_aa_17031 = t.find("MEMORY.md ·") is Option::None; let __mbt_aa_17032 : String = "saved: \{t.drawn_text()}"; if !(__mbt_aa_17031) { panic("assertion failed at memory_wbtest.mbt:222: " + __mbt_aa_17032) } }
+  { let __mbt_aa_17033 = t.find("放弃修改？") is Option::None; if !(__mbt_aa_17033) { panic("assertion failed at memory_wbtest.mbt:223: expected true") } }
 }

@@ -29,7 +29,7 @@ fn scroll_run_clear(t : ui::Tester, words : String) -> Double {
   let mut wheeled = -1.0
   for _ in 0..<12 {
     let dy = match t.run_rects(words) {
-      __mbt_ap_15779 => if __mbt_ap_15779.length() >= 1 { let __mbt_el_15781 = __mbt_ap_15779[0]; match (match __mbt_el_15781 { (_, y, _, h) => if (y + h / 2.0 > 160.0 && y + h / 2.0 < 660.0) { Option::Some((y, h)) } else { Option::None }, _ => Option::None }) { Option::Some((y, h)) => break, Option::None => match __mbt_ap_15779 { __mbt_ap_15785 => if __mbt_ap_15785.length() >= 1 { match (match __mbt_el_15781 { (_, y, _, h) => if (y + h / 2.0 >= 660.0) { Option::Some(200.0) } else { Option::None }, _ => Option::None }) { Option::Some(__mbt_apr_15786) => __mbt_apr_15786, Option::None => match __mbt_ap_15785 { _ => -300.0 } } } else { match __mbt_ap_15785 { _ => -300.0 } } } } } else { match __mbt_ap_15779 { __mbt_ap_15782 => if __mbt_ap_15782.length() >= 1 { let __mbt_el_15784 = __mbt_ap_15782[0]; match (match __mbt_el_15784 { (_, y, _, h) => if (y + h / 2.0 >= 660.0) { Option::Some(200.0) } else { Option::None }, _ => Option::None }) { Option::Some(__mbt_apr_15783) => __mbt_apr_15783, Option::None => match __mbt_ap_15782 { _ => -300.0 } } } else { match __mbt_ap_15782 { _ => -300.0 } } } }
+      __mbt_ap_15777 => if __mbt_ap_15777.length() >= 1 { let __mbt_el_15779 = __mbt_ap_15777[0]; match (match __mbt_el_15779 { (_, y, _, h) => if (y + h / 2.0 > 160.0 && y + h / 2.0 < 660.0) { Option::Some((y, h)) } else { Option::None }, _ => Option::None }) { Option::Some((y, h)) => break, Option::None => match __mbt_ap_15777 { __mbt_ap_15783 => if __mbt_ap_15783.length() >= 1 { match (match __mbt_el_15779 { (_, y, _, h) => if (y + h / 2.0 >= 660.0) { Option::Some(200.0) } else { Option::None }, _ => Option::None }) { Option::Some(__mbt_apr_15784) => __mbt_apr_15784, Option::None => match __mbt_ap_15783 { _ => -300.0 } } } else { match __mbt_ap_15783 { _ => -300.0 } } } } } else { match __mbt_ap_15777 { __mbt_ap_15780 => if __mbt_ap_15780.length() >= 1 { let __mbt_el_15782 = __mbt_ap_15780[0]; match (match __mbt_el_15782 { (_, y, _, h) => if (y + h / 2.0 >= 660.0) { Option::Some(200.0) } else { Option::None }, _ => Option::None }) { Option::Some(__mbt_apr_15781) => __mbt_apr_15781, Option::None => match __mbt_ap_15780 { _ => -300.0 } } } else { match __mbt_ap_15780 { _ => -300.0 } } } }
     }
     t.wheel(195.0, 400.0, dy)
     wheeled = t.time()
@@ -43,11 +43,11 @@ test "a bare address tapped is handed to the system; one to a chat opens it here
   let t = fake_core(calls)
   scroll_run_clear(t, "example.com/bench/list") |> ignore
   t.tap_run("https://example.com/bench/list")
-  { let __mbt_aa_15787 = t.opened(); let __mbt_aa_15788 = ["https://example.com/bench/list"]; if !(__mbt_aa_15787 == __mbt_aa_15788) { panic("assert_eq failed at links_wbtest.mbt:28") } }
+  { let __mbt_aa_15785 = t.opened(); let __mbt_aa_15786 = ["https://example.com/bench/list"]; if !(__mbt_aa_15785 == __mbt_aa_15786) { panic("assert_eq failed at links_wbtest.mbt:28") } }
   let depth = sfbase::app.nav.depth()
   t.tap_run("首页的列表改成按天分组")
-  { let __mbt_aa_15789 = sfbase::app.nav.depth(); let __mbt_aa_15790 = depth + 1; if !(__mbt_aa_15789 == __mbt_aa_15790) { panic("assert_eq failed at links_wbtest.mbt:31") } }
-  { let __mbt_aa_15791 = t.opened().length(); let __mbt_aa_15792 = 1; if !(__mbt_aa_15791 == __mbt_aa_15792) { panic("assert_eq failed at links_wbtest.mbt:32") } }
+  { let __mbt_aa_15787 = sfbase::app.nav.depth(); let __mbt_aa_15788 = depth + 1; if !(__mbt_aa_15787 == __mbt_aa_15788) { panic("assert_eq failed at links_wbtest.mbt:31") } }
+  { let __mbt_aa_15789 = t.opened().length(); let __mbt_aa_15790 = 1; if !(__mbt_aa_15789 == __mbt_aa_15790) { panic("assert_eq failed at links_wbtest.mbt:32") } }
 }
 
 ///|
@@ -59,23 +59,23 @@ test "a link held still: its menu (打开链接, 复制链接: the presenters' s
   t.press_at(x + w / 2.0, y + h / 2.0)
   t.run_for(long_press_ms)
   t.release(x + w / 2.0, y + h / 2.0)
-  { let __mbt_aa_15793 = t.opened().length(); let __mbt_aa_15794 = 0; if !(__mbt_aa_15793 == __mbt_aa_15794) { panic("assert_eq failed at links_wbtest.mbt:44") } }
+  { let __mbt_aa_15791 = t.opened().length(); let __mbt_aa_15792 = 0; if !(__mbt_aa_15791 == __mbt_aa_15792) { panic("assert_eq failed at links_wbtest.mbt:44") } }
   // (its menu, the presenters': a sheet with a finger, in)
   t.run_for(sf::presented_rest() - t.time())
-  { let __mbt_aa_15795 = t.find("打开链接") is Some(_); if !(__mbt_aa_15795) { panic("assertion failed at links_wbtest.mbt:47: expected true") } }
+  { let __mbt_aa_15793 = t.find("打开链接") is Some(_); if !(__mbt_aa_15793) { panic("assertion failed at links_wbtest.mbt:47: expected true") } }
   // felt as it opened, once
-  { let __mbt_aa_15796 = t.haptics(); let __mbt_aa_15797 = [ui::Haptic::LongPress]; if !(__mbt_aa_15796 == __mbt_aa_15797) { panic("assert_eq failed at links_wbtest.mbt:49") } }
+  { let __mbt_aa_15794 = t.haptics(); let __mbt_aa_15795 = [ui::Haptic::LongPress]; if !(__mbt_aa_15794 == __mbt_aa_15795) { panic("assert_eq failed at links_wbtest.mbt:49") } }
   // no words picked by the same press
-  { let __mbt_aa_15798 = sfbase::pk.ts; let __mbt_aa_15799 = ""; if !(__mbt_aa_15798 == __mbt_aa_15799) { panic("assert_eq failed at links_wbtest.mbt:51") } }
+  { let __mbt_aa_15796 = sfbase::pk.ts; let __mbt_aa_15797 = ""; if !(__mbt_aa_15796 == __mbt_aa_15797) { panic("assert_eq failed at links_wbtest.mbt:51") } }
   t.tap_text("复制链接")
   t.frame()
   t.frame()
-  { let __mbt_aa_15800 = t.clipboard(); let __mbt_aa_15801 = "https://example.com/bench/list"; if !(__mbt_aa_15800 == __mbt_aa_15801) { panic("assert_eq failed at links_wbtest.mbt:55") } }
-  { let __mbt_aa_15802 = t.find("已复制链接") is Some(_); if !(__mbt_aa_15802) { panic("assertion failed at links_wbtest.mbt:56: expected true") } }
-  { let __mbt_aa_15803 = !sf::presenting(); if !(__mbt_aa_15803) { panic("assertion failed at links_wbtest.mbt:57: expected true") } }
+  { let __mbt_aa_15798 = t.clipboard(); let __mbt_aa_15799 = "https://example.com/bench/list"; if !(__mbt_aa_15798 == __mbt_aa_15799) { panic("assert_eq failed at links_wbtest.mbt:55") } }
+  { let __mbt_aa_15800 = t.find("已复制链接") is Some(_); if !(__mbt_aa_15800) { panic("assertion failed at links_wbtest.mbt:56: expected true") } }
+  { let __mbt_aa_15801 = !sf::presenting(); if !(__mbt_aa_15801) { panic("assertion failed at links_wbtest.mbt:57: expected true") } }
   // gone as the sheet goes
   t.run_for(sf::presented_rest() - t.time())
-  { let __mbt_aa_15804 = t.find("打开链接") is Option::None; if !(__mbt_aa_15804) { panic("assertion failed at links_wbtest.mbt:60: expected true") } }
+  { let __mbt_aa_15802 = t.find("打开链接") is Option::None; if !(__mbt_aa_15802) { panic("assertion failed at links_wbtest.mbt:60: expected true") } }
 }
 
 // still.fail's own links (links.mbt): what the core says each opens (`link.parse`), opened as pages; from outside
@@ -96,13 +96,13 @@ fn links_core(calls : Array[Made], mode : String, history? : Option[mbt_compat::
 
   new_run()
   let base = sffixture::fixture(mode)
-  let src : sfbase::Source = { let __mbt_su_b_15805 : sfbase::Source = base; sfbase::Source::{ topic_read: fn(name, params) {
+  let src : sfbase::Source = { let __mbt_su_b_15803 : sfbase::Source = base; sfbase::Source::{ topic_read: fn(name, params) {
     match (name, history, accounts) {
       ("history", Some(h), _) => sfbase::Topic::{ value: Some(h), error: Option::None, version: 1 }
       ("accounts", _, Some(a)) => sfbase::Topic::{ value: Some(a), error: Option::None, version: 1 }
       _ => base.topic(name, params).get().snapshot()
     }
-  }, topic_key: __mbt_su_b_15805.topic_key, topic_keyed: __mbt_su_b_15805.topic_keyed, topic_scope: __mbt_su_b_15805.topic_scope, topic_alive: __mbt_su_b_15805.topic_alive, topic_lease_own: __mbt_su_b_15805.topic_lease_own, waits: __mbt_su_b_15805.waits, generation: __mbt_su_b_15805.generation, call: fn(name, params, done) {
+  }, topic_key: __mbt_su_b_15803.topic_key, topic_keyed: __mbt_su_b_15803.topic_keyed, topic_scope: __mbt_su_b_15803.topic_scope, topic_alive: __mbt_su_b_15803.topic_alive, topic_lease_own: __mbt_su_b_15803.topic_lease_own, waits: __mbt_su_b_15803.waits, generation: __mbt_su_b_15803.generation, call: fn(name, params, done) {
     calls.push(Made::{ name: name, params: params, bytes: Option::None, done: done })
     match name {
       "link.parse" => done(Ok(sffixture::fixture_link_parse(settings::text(Some(params), "url"))))
@@ -110,7 +110,7 @@ fn links_core(calls : Array[Made], mode : String, history? : Option[mbt_compat::
       "invitation.accept" => done(Ok(mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("id", mbt_compat::MbtJson::String("ws3"))]))))
       _ => (base.call)(name, params, done)
     }
-  }, call_bytes: __mbt_su_b_15805.call_bytes, read_bytes: __mbt_su_b_15805.read_bytes, read_going: __mbt_su_b_15805.read_going, stream: __mbt_su_b_15805.stream, cancel: __mbt_su_b_15805.cancel, sign_in: __mbt_su_b_15805.sign_in, signing_in: __mbt_su_b_15805.signing_in, sign_in_step: __mbt_su_b_15805.sign_in_step, picture: __mbt_su_b_15805.picture, picture_waits: __mbt_su_b_15805.picture_waits, fatal: __mbt_su_b_15805.fatal, file: __mbt_su_b_15805.file, poster: __mbt_su_b_15805.poster, draft_picture: __mbt_su_b_15805.draft_picture, images: __mbt_su_b_15805.images, now: __mbt_su_b_15805.now, leave: __mbt_su_b_15805.leave, release: __mbt_su_b_15805.release, refresh: __mbt_su_b_15805.refresh, read_only: __mbt_su_b_15805.read_only, reads_ahead: __mbt_su_b_15805.reads_ahead, asks_devices: __mbt_su_b_15805.asks_devices, asks_outline: __mbt_su_b_15805.asks_outline, switches_ahead: __mbt_su_b_15805.switches_ahead, asks_station_updates: __mbt_su_b_15805.asks_station_updates, asks_station_move: __mbt_su_b_15805.asks_station_move, asks_station_workspaces: __mbt_su_b_15805.asks_station_workspaces, asks_terminals: __mbt_su_b_15805.asks_terminals, asks_agent_rates: __mbt_su_b_15805.asks_agent_rates, swr_views: __mbt_su_b_15805.swr_views, gates_opens: __mbt_su_b_15805.gates_opens } }
+  }, call_bytes: __mbt_su_b_15803.call_bytes, read_bytes: __mbt_su_b_15803.read_bytes, read_going: __mbt_su_b_15803.read_going, stream: __mbt_su_b_15803.stream, cancel: __mbt_su_b_15803.cancel, sign_in: __mbt_su_b_15803.sign_in, signing_in: __mbt_su_b_15803.signing_in, sign_in_step: __mbt_su_b_15803.sign_in_step, picture: __mbt_su_b_15803.picture, picture_waits: __mbt_su_b_15803.picture_waits, fatal: __mbt_su_b_15803.fatal, file: __mbt_su_b_15803.file, poster: __mbt_su_b_15803.poster, draft_picture: __mbt_su_b_15803.draft_picture, images: __mbt_su_b_15803.images, now: __mbt_su_b_15803.now, leave: __mbt_su_b_15803.leave, release: __mbt_su_b_15803.release, refresh: __mbt_su_b_15803.refresh, read_only: __mbt_su_b_15803.read_only, reads_ahead: __mbt_su_b_15803.reads_ahead, asks_devices: __mbt_su_b_15803.asks_devices, asks_outline: __mbt_su_b_15803.asks_outline, switches_ahead: __mbt_su_b_15803.switches_ahead, asks_station_updates: __mbt_su_b_15803.asks_station_updates, asks_station_move: __mbt_su_b_15803.asks_station_move, asks_station_workspaces: __mbt_su_b_15803.asks_station_workspaces, asks_terminals: __mbt_su_b_15803.asks_terminals, asks_agent_rates: __mbt_su_b_15803.asks_agent_rates, swr_views: __mbt_su_b_15803.swr_views, gates_opens: __mbt_su_b_15803.gates_opens } }
   if mode.starts_with("chat") {
     sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" })
   }
@@ -139,10 +139,10 @@ test "message links jump to the specified message in this chat or another chat" 
     sfbase::open_link("https://app.still.fail" + path + "?message=11")
     let session = if path.ends_with("s-c1") { "s-c1" } else { "s-c2" }
     // (the chat told to go to 11: there yet, or taken already by a page that goes to it as it is told, chat_goes_to)
-    { let __mbt_aa_15806 = sfbase::go_tos_said.untracked() > said; if !(__mbt_aa_15806) { panic("assertion failed at links_wbtest.mbt:130: expected true") } }
-    { let __mbt_aa_15808 = (match mbt_compat::ordered_map_get_mapkey(sfbase::go_tos, "ws1/st1\u{1}" + session) { Some(__mbt_fpat_15807) if __mbt_fpat_15807 == 11.0 => true, Option::None => true, _ => false }); if !(__mbt_aa_15808) { panic("assertion failed at links_wbtest.mbt:131: expected true") } }
-    { let __mbt_aa_15809 = mbt_compat::opt_map(top_chat(), fn(r) { r.session }); let __mbt_aa_15810 = Some(session); if !(__mbt_aa_15809 == __mbt_aa_15810) { panic("assert_eq failed at links_wbtest.mbt:132") } }
-    { let __mbt_aa_15811 = t.opened().length(); let __mbt_aa_15812 = 0; if !(__mbt_aa_15811 == __mbt_aa_15812) { panic("assert_eq failed at links_wbtest.mbt:133") } }
+    { let __mbt_aa_15804 = sfbase::go_tos_said.untracked() > said; if !(__mbt_aa_15804) { panic("assertion failed at links_wbtest.mbt:130: expected true") } }
+    { let __mbt_aa_15806 = (match mbt_compat::ordered_map_get_mapkey(sfbase::go_tos, "ws1/st1\u{1}" + session) { Some(__mbt_fpat_15805) if __mbt_fpat_15805 == 11.0 => true, Option::None => true, _ => false }); if !(__mbt_aa_15806) { panic("assertion failed at links_wbtest.mbt:131: expected true") } }
+    { let __mbt_aa_15807 = mbt_compat::opt_map(top_chat(), fn(r) { r.session }); let __mbt_aa_15808 = Some(session); if !(__mbt_aa_15807 == __mbt_aa_15808) { panic("assert_eq failed at links_wbtest.mbt:132") } }
+    { let __mbt_aa_15809 = t.opened().length(); let __mbt_aa_15810 = 0; if !(__mbt_aa_15809 == __mbt_aa_15810) { panic("assert_eq failed at links_wbtest.mbt:133") } }
   }
 }
 
@@ -151,12 +151,12 @@ test "a link to an item tapped in a chat: its chat over this one, its web servic
   let calls : Array[Made] = []
   let t = links_core(calls, "chat")
   sfbase::open_link("https://app.still.fail/o/ws1/st1/s-c2?service=j-web")
-  { let __mbt_aa_15813 = named(calls, "link.parse").length(); let __mbt_aa_15814 = 1; if !(__mbt_aa_15813 == __mbt_aa_15814) { panic("assert_eq failed at links_wbtest.mbt:142") } }
+  { let __mbt_aa_15811 = named(calls, "link.parse").length(); let __mbt_aa_15812 = 1; if !(__mbt_aa_15811 == __mbt_aa_15812) { panic("assert_eq failed at links_wbtest.mbt:142") } }
   let pages = sfbase::app.nav.pages()
-  { let __mbt_aa_15815 = pages.length(); let __mbt_aa_15816 = 4; if !(__mbt_aa_15815 == __mbt_aa_15816) { panic("assert_eq failed at links_wbtest.mbt:144") } }
-  { let __mbt_aa_15817 = pages[2] == sfbase::Page::Chat(sfbase::chat_ref("ws1/st1", "s-c2")); if !(__mbt_aa_15817) { panic("assertion failed at links_wbtest.mbt:145: expected true") } }
-  { let __mbt_aa_15818 = pages[3] == sfbase::Page::Service("ws1/st1", "j-web"); if !(__mbt_aa_15818) { panic("assertion failed at links_wbtest.mbt:146: expected true") } }
-  { let __mbt_aa_15819 = t.opened().length(); let __mbt_aa_15820 = 0; if !(__mbt_aa_15819 == __mbt_aa_15820) { panic("assert_eq failed at links_wbtest.mbt:147") } }
+  { let __mbt_aa_15813 = pages.length(); let __mbt_aa_15814 = 4; if !(__mbt_aa_15813 == __mbt_aa_15814) { panic("assert_eq failed at links_wbtest.mbt:144") } }
+  { let __mbt_aa_15815 = pages[2] == sfbase::Page::Chat(sfbase::chat_ref("ws1/st1", "s-c2")); if !(__mbt_aa_15815) { panic("assertion failed at links_wbtest.mbt:145: expected true") } }
+  { let __mbt_aa_15816 = pages[3] == sfbase::Page::Service("ws1/st1", "j-web"); if !(__mbt_aa_15816) { panic("assertion failed at links_wbtest.mbt:146: expected true") } }
+  { let __mbt_aa_15817 = t.opened().length(); let __mbt_aa_15818 = 0; if !(__mbt_aa_15817 == __mbt_aa_15818) { panic("assert_eq failed at links_wbtest.mbt:147") } }
 }
 
 ///|
@@ -168,10 +168,10 @@ test "a chat's link followed on the wide frame: that chat over this one, back co
     t.frame()
     sfbase::open_link("https://app.still.fail/w/ws1/s/st1/chats/s-c2")
     t.run_for(ui::move_most_ms)
-    { let __mbt_aa_15821 = at(); let __mbt_aa_15822 : String = "the linked chat"; if !(__mbt_aa_15821 == Some(("ws1/st1", "s-c2"))) { panic("assert_eq failed at links_wbtest.mbt:159" + ": " + __mbt_aa_15822) } }
-    { let __mbt_aa_15823 = sfbase::go_back(); let __mbt_aa_15824 : String = "back taken"; if !(__mbt_aa_15823) { panic("assertion failed at links_wbtest.mbt:160: " + __mbt_aa_15824) } }
+    { let __mbt_aa_15819 = at(); let __mbt_aa_15820 : String = "the linked chat"; if !(__mbt_aa_15819 == Some(("ws1/st1", "s-c2"))) { panic("assert_eq failed at links_wbtest.mbt:159" + ": " + __mbt_aa_15820) } }
+    { let __mbt_aa_15821 = sfbase::go_back(); let __mbt_aa_15822 : String = "back taken"; if !(__mbt_aa_15821) { panic("assertion failed at links_wbtest.mbt:160: " + __mbt_aa_15822) } }
     t.run_for(ui::move_most_ms)
-    { let __mbt_aa_15825 = at(); let __mbt_aa_15826 : String = "back at \{mbt_compat::double_to_string(size.0)}: the chat the link was in"; if !(__mbt_aa_15825 == Some(("ws1/st1", "s-c1"))) { panic("assert_eq failed at links_wbtest.mbt:162" + ": " + __mbt_aa_15826) } }
+    { let __mbt_aa_15823 = at(); let __mbt_aa_15824 : String = "back at \{mbt_compat::double_to_string(size.0)}: the chat the link was in"; if !(__mbt_aa_15823 == Some(("ws1/st1", "s-c1"))) { panic("assert_eq failed at links_wbtest.mbt:162" + ": " + __mbt_aa_15824) } }
   }
 }
 
@@ -181,8 +181,8 @@ test "a link to this chat's own item with ?service=: only its web service over t
   let _ = links_core(calls, "chat")
   sfbase::open_link("https://app.still.fail/o/ws1/st1/s-c1?service=j-web")
   let pages = sfbase::app.nav.pages()
-  { let __mbt_aa_15827 = pages.length(); let __mbt_aa_15828 = 3; if !(__mbt_aa_15827 == __mbt_aa_15828) { panic("assert_eq failed at links_wbtest.mbt:172") } }
-  { let __mbt_aa_15829 = pages[2] == sfbase::Page::Service("ws1/st1", "j-web"); if !(__mbt_aa_15829) { panic("assertion failed at links_wbtest.mbt:173: expected true") } }
+  { let __mbt_aa_15825 = pages.length(); let __mbt_aa_15826 = 3; if !(__mbt_aa_15825 == __mbt_aa_15826) { panic("assert_eq failed at links_wbtest.mbt:172") } }
+  { let __mbt_aa_15827 = pages[2] == sfbase::Page::Service("ws1/st1", "j-web"); if !(__mbt_aa_15827) { panic("assertion failed at links_wbtest.mbt:173: expected true") } }
 }
 
 ///|
@@ -191,16 +191,16 @@ test "a web service's own page's link (/w/…/s/…/services/<job>): the service
   let t = links_core(calls, "chat")
   sfbase::open_link("https://app.still.fail/w/ws1/s/st1/services/j-web")
   let pages = sfbase::app.nav.pages()
-  { let __mbt_aa_15830 = pages.length(); let __mbt_aa_15831 = 3; if !(__mbt_aa_15830 == __mbt_aa_15831) { panic("assert_eq failed at links_wbtest.mbt:182") } }
-  { let __mbt_aa_15832 = pages[1] is .Chat(_); if !(__mbt_aa_15832) { panic("assertion failed at links_wbtest.mbt:183: expected true") } }
-  { let __mbt_aa_15833 = pages[2] == sfbase::Page::Service("ws1/st1", "j-web"); if !(__mbt_aa_15833) { panic("assertion failed at links_wbtest.mbt:184: expected true") } }
-  { let __mbt_aa_15834 = t.opened().length(); let __mbt_aa_15835 = 0; if !(__mbt_aa_15834 == __mbt_aa_15835) { panic("assert_eq failed at links_wbtest.mbt:185") } }
+  { let __mbt_aa_15828 = pages.length(); let __mbt_aa_15829 = 3; if !(__mbt_aa_15828 == __mbt_aa_15829) { panic("assert_eq failed at links_wbtest.mbt:182") } }
+  { let __mbt_aa_15830 = pages[1] is .Chat(_); if !(__mbt_aa_15830) { panic("assertion failed at links_wbtest.mbt:183: expected true") } }
+  { let __mbt_aa_15831 = pages[2] == sfbase::Page::Service("ws1/st1", "j-web"); if !(__mbt_aa_15831) { panic("assertion failed at links_wbtest.mbt:184: expected true") } }
+  { let __mbt_aa_15832 = t.opened().length(); let __mbt_aa_15833 = 0; if !(__mbt_aa_15832 == __mbt_aa_15833) { panic("assert_eq failed at links_wbtest.mbt:185") } }
   sfbase::open_link("https://app.still.fail/w/ws2/s/st9/services/j-x")
-  { let __mbt_aa_15836 = sfbase::app.picked.get(); let __mbt_aa_15837 = "ws2"; if !(__mbt_aa_15836 == __mbt_aa_15837) { panic("assert_eq failed at links_wbtest.mbt:187") } }
+  { let __mbt_aa_15834 = sfbase::app.picked.get(); let __mbt_aa_15835 = "ws2"; if !(__mbt_aa_15834 == __mbt_aa_15835) { panic("assert_eq failed at links_wbtest.mbt:187") } }
   let pages = sfbase::app.nav.pages()
-  { let __mbt_aa_15838 = pages.length(); let __mbt_aa_15839 = 2; if !(__mbt_aa_15838 == __mbt_aa_15839) { panic("assert_eq failed at links_wbtest.mbt:189") } }
-  { let __mbt_aa_15840 = pages[0] == .Home; if !(__mbt_aa_15840) { panic("assertion failed at links_wbtest.mbt:190: expected true") } }
-  { let __mbt_aa_15841 = pages[1] == sfbase::Page::Service("ws2/st9", "j-x"); if !(__mbt_aa_15841) { panic("assertion failed at links_wbtest.mbt:191: expected true") } }
+  { let __mbt_aa_15836 = pages.length(); let __mbt_aa_15837 = 2; if !(__mbt_aa_15836 == __mbt_aa_15837) { panic("assert_eq failed at links_wbtest.mbt:189") } }
+  { let __mbt_aa_15838 = pages[0] == .Home; if !(__mbt_aa_15838) { panic("assertion failed at links_wbtest.mbt:190: expected true") } }
+  { let __mbt_aa_15839 = pages[1] == sfbase::Page::Service("ws2/st9", "j-x"); if !(__mbt_aa_15839) { panic("assertion failed at links_wbtest.mbt:191: expected true") } }
 }
 
 ///|
@@ -216,15 +216,15 @@ test "a chat's link of another workspace tapped in a chat: that chat over this o
     while t.time() - from < ui::move_most_ms {
       t.run_for(ui::frame_period_default)
       let pages = sfbase::app.nav.pages()
-      { let __mbt_aa_15842 = pages.length(); let __mbt_aa_15843 = 3; let __mbt_aa_15844 : String = path; if !(__mbt_aa_15842 == __mbt_aa_15843) { panic("assert_eq failed at links_wbtest.mbt:207" + ": " + __mbt_aa_15844) } }
-      { let __mbt_aa_15845 = pages[0] == .Home && pages[1] == sfbase::Page::Chat(mbt_compat::opt_unwrap(here)); let __mbt_aa_15846 : String = path; if !(__mbt_aa_15845) { panic("assertion failed at links_wbtest.mbt:208: " + __mbt_aa_15846) } }
-      { let __mbt_aa_15847 = sfbase::app.picked.get(); let __mbt_aa_15848 = picked; let __mbt_aa_15849 : String = path; if !(__mbt_aa_15847 == __mbt_aa_15848) { panic("assert_eq failed at links_wbtest.mbt:209" + ": " + __mbt_aa_15849) } }
+      { let __mbt_aa_15840 = pages.length(); let __mbt_aa_15841 = 3; let __mbt_aa_15842 : String = path; if !(__mbt_aa_15840 == __mbt_aa_15841) { panic("assert_eq failed at links_wbtest.mbt:207" + ": " + __mbt_aa_15842) } }
+      { let __mbt_aa_15843 = pages[0] == .Home && pages[1] == sfbase::Page::Chat(mbt_compat::opt_unwrap(here)); let __mbt_aa_15844 : String = path; if !(__mbt_aa_15843) { panic("assertion failed at links_wbtest.mbt:208: " + __mbt_aa_15844) } }
+      { let __mbt_aa_15845 = sfbase::app.picked.get(); let __mbt_aa_15846 = picked; let __mbt_aa_15847 : String = path; if !(__mbt_aa_15845 == __mbt_aa_15846) { panic("assert_eq failed at links_wbtest.mbt:209" + ": " + __mbt_aa_15847) } }
     }
-    { let __mbt_aa_15850 = top_chat() == Some(sfbase::chat_ref("ws2/st9", "s-x")); let __mbt_aa_15851 : String = path; if !(__mbt_aa_15850) { panic("assertion failed at links_wbtest.mbt:211: " + __mbt_aa_15851) } }
-    { let __mbt_aa_15852 = named(calls, "prefs.set").length() == 0; let __mbt_aa_15853 : String = path; if !(__mbt_aa_15852) { panic("assertion failed at links_wbtest.mbt:212: " + __mbt_aa_15853) } }
-    { let __mbt_aa_15854 = sfbase::go_back(); let __mbt_aa_15855 : String = path; if !(__mbt_aa_15854) { panic("assertion failed at links_wbtest.mbt:213: " + __mbt_aa_15855) } }
+    { let __mbt_aa_15848 = top_chat() == Some(sfbase::chat_ref("ws2/st9", "s-x")); let __mbt_aa_15849 : String = path; if !(__mbt_aa_15848) { panic("assertion failed at links_wbtest.mbt:211: " + __mbt_aa_15849) } }
+    { let __mbt_aa_15850 = named(calls, "prefs.set").length() == 0; let __mbt_aa_15851 : String = path; if !(__mbt_aa_15850) { panic("assertion failed at links_wbtest.mbt:212: " + __mbt_aa_15851) } }
+    { let __mbt_aa_15852 = sfbase::go_back(); let __mbt_aa_15853 : String = path; if !(__mbt_aa_15852) { panic("assertion failed at links_wbtest.mbt:213: " + __mbt_aa_15853) } }
     t.run_for(ui::move_most_ms)
-    { let __mbt_aa_15856 = top_chat() == here; let __mbt_aa_15857 : String = path; if !(__mbt_aa_15856) { panic("assertion failed at links_wbtest.mbt:215: " + __mbt_aa_15857) } }
+    { let __mbt_aa_15854 = top_chat() == here; let __mbt_aa_15855 : String = path; if !(__mbt_aa_15854) { panic("assertion failed at links_wbtest.mbt:215: " + __mbt_aa_15855) } }
   }
 }
 
@@ -239,15 +239,15 @@ test "a chat's link of a workspace the viewer is not in, tapped or from outside:
     let picked = sfbase::app.picked.get()
     sfbase::open_link_in(mbt_compat::opt_unwrap(sfbase::link_src.v), "https://app.still.fail" + path, outside=outside)
     t.run_for(ui::move_most_ms)
-    { let __mbt_aa_15858 = top_chat() == Some(sfbase::chat_ref("wsNOPE/st9", "s-x")); let __mbt_aa_15859 : String = msg; if !(__mbt_aa_15858) { panic("assertion failed at links_wbtest.mbt:230: " + __mbt_aa_15859) } }
-    { let __mbt_aa_15860 = sfbase::app.picked.get(); let __mbt_aa_15861 = picked; let __mbt_aa_15862 : String = msg; if !(__mbt_aa_15860 == __mbt_aa_15861) { panic("assert_eq failed at links_wbtest.mbt:231" + ": " + __mbt_aa_15862) } }
-    { let __mbt_aa_15863 = named(calls, "prefs.set").length() == 0; let __mbt_aa_15864 : String = msg; if !(__mbt_aa_15863) { panic("assertion failed at links_wbtest.mbt:232: " + __mbt_aa_15864) } }
-    { let __mbt_aa_15865 = t.find("你还没有加入这个 workspace") is Some(_); let __mbt_aa_15866 : String = msg; if !(__mbt_aa_15865) { panic("assertion failed at links_wbtest.mbt:233: " + __mbt_aa_15866) } }
-    { let __mbt_aa_15867 = t.opened().length(); let __mbt_aa_15868 = 0; let __mbt_aa_15869 : String = msg; if !(__mbt_aa_15867 == __mbt_aa_15868) { panic("assert_eq failed at links_wbtest.mbt:234" + ": " + __mbt_aa_15869) } }
+    { let __mbt_aa_15856 = top_chat() == Some(sfbase::chat_ref("wsNOPE/st9", "s-x")); let __mbt_aa_15857 : String = msg; if !(__mbt_aa_15856) { panic("assertion failed at links_wbtest.mbt:230: " + __mbt_aa_15857) } }
+    { let __mbt_aa_15858 = sfbase::app.picked.get(); let __mbt_aa_15859 = picked; let __mbt_aa_15860 : String = msg; if !(__mbt_aa_15858 == __mbt_aa_15859) { panic("assert_eq failed at links_wbtest.mbt:231" + ": " + __mbt_aa_15860) } }
+    { let __mbt_aa_15861 = named(calls, "prefs.set").length() == 0; let __mbt_aa_15862 : String = msg; if !(__mbt_aa_15861) { panic("assertion failed at links_wbtest.mbt:232: " + __mbt_aa_15862) } }
+    { let __mbt_aa_15863 = t.find("你还没有加入这个 workspace") is Some(_); let __mbt_aa_15864 : String = msg; if !(__mbt_aa_15863) { panic("assertion failed at links_wbtest.mbt:233: " + __mbt_aa_15864) } }
+    { let __mbt_aa_15865 = t.opened().length(); let __mbt_aa_15866 = 0; let __mbt_aa_15867 : String = msg; if !(__mbt_aa_15865 == __mbt_aa_15866) { panic("assert_eq failed at links_wbtest.mbt:234" + ": " + __mbt_aa_15867) } }
     if !outside {
-      { let __mbt_aa_15870 = sfbase::go_back(); let __mbt_aa_15871 : String = msg; if !(__mbt_aa_15870) { panic("assertion failed at links_wbtest.mbt:236: " + __mbt_aa_15871) } }
+      { let __mbt_aa_15868 = sfbase::go_back(); let __mbt_aa_15869 : String = msg; if !(__mbt_aa_15868) { panic("assertion failed at links_wbtest.mbt:236: " + __mbt_aa_15869) } }
       t.run_for(ui::move_most_ms)
-      { let __mbt_aa_15872 = top_chat() == here; let __mbt_aa_15873 : String = msg; if !(__mbt_aa_15872) { panic("assertion failed at links_wbtest.mbt:238: " + __mbt_aa_15873) } }
+      { let __mbt_aa_15870 = top_chat() == here; let __mbt_aa_15871 : String = msg; if !(__mbt_aa_15870) { panic("assertion failed at links_wbtest.mbt:238: " + __mbt_aa_15871) } }
     }
   }
 }
@@ -257,8 +257,8 @@ test "a link that is not still.fail's: handed to the system; none takes it: said
   let calls : Array[Made] = []
   let t = links_core(calls, "chat")
   sfbase::open_link("https://example.com/a")
-  { let __mbt_aa_15874 = t.opened(); let __mbt_aa_15875 = ["https://example.com/a"]; if !(__mbt_aa_15874 == __mbt_aa_15875) { panic("assert_eq failed at links_wbtest.mbt:248") } }
-  { let __mbt_aa_15876 = sfbase::app.nav.depth(); let __mbt_aa_15877 = 2; if !(__mbt_aa_15876 == __mbt_aa_15877) { panic("assert_eq failed at links_wbtest.mbt:249") } }
+  { let __mbt_aa_15872 = t.opened(); let __mbt_aa_15873 = ["https://example.com/a"]; if !(__mbt_aa_15872 == __mbt_aa_15873) { panic("assert_eq failed at links_wbtest.mbt:248") } }
+  { let __mbt_aa_15874 = sfbase::app.nav.depth(); let __mbt_aa_15875 = 2; if !(__mbt_aa_15874 == __mbt_aa_15875) { panic("assert_eq failed at links_wbtest.mbt:249") } }
 }
 
 ///|
@@ -270,14 +270,14 @@ test "an item's link from another app (an App Link): its chat alone over its wor
   t.post(hostapi::system_channel, "{\"link\":\"https://app.still.fail/o/ws1/st1/s-c2\"}")
   t.frame()
   let pages = sfbase::app.nav.pages()
-  { let __mbt_aa_15878 = pages.length(); let __mbt_aa_15879 = 2; if !(__mbt_aa_15878 == __mbt_aa_15879) { panic("assert_eq failed at links_wbtest.mbt:261") } }
-  { let __mbt_aa_15880 = pages[0] == .Home; if !(__mbt_aa_15880) { panic("assertion failed at links_wbtest.mbt:262: expected true") } }
-  { let __mbt_aa_15881 = top_chat() == Some(sfbase::chat_ref("ws1/st1", "s-c2")); if !(__mbt_aa_15881) { panic("assertion failed at links_wbtest.mbt:263: expected true") } }
+  { let __mbt_aa_15876 = pages.length(); let __mbt_aa_15877 = 2; if !(__mbt_aa_15876 == __mbt_aa_15877) { panic("assert_eq failed at links_wbtest.mbt:261") } }
+  { let __mbt_aa_15878 = pages[0] == .Home; if !(__mbt_aa_15878) { panic("assertion failed at links_wbtest.mbt:262: expected true") } }
+  { let __mbt_aa_15879 = top_chat() == Some(sfbase::chat_ref("ws1/st1", "s-c2")); if !(__mbt_aa_15879) { panic("assertion failed at links_wbtest.mbt:263: expected true") } }
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_15882 = t.find("好的，我来处理。") is Some(_); if !(__mbt_aa_15882) { panic("assertion failed at links_wbtest.mbt:265: expected true") } }
+  { let __mbt_aa_15880 = t.find("好的，我来处理。") is Some(_); if !(__mbt_aa_15880) { panic("assertion failed at links_wbtest.mbt:265: expected true") } }
   // taken once
   t.frame()
-  { let __mbt_aa_15883 = named(calls, "link.parse").length(); let __mbt_aa_15884 = 1; if !(__mbt_aa_15883 == __mbt_aa_15884) { panic("assert_eq failed at links_wbtest.mbt:268") } }
+  { let __mbt_aa_15881 = named(calls, "link.parse").length(); let __mbt_aa_15882 = 1; if !(__mbt_aa_15881 == __mbt_aa_15882) { panic("assert_eq failed at links_wbtest.mbt:268") } }
 }
 
 ///|
@@ -286,15 +286,15 @@ test "a screen's link: its viewer over the chat (back comes back to it)" {
   let t = links_core(calls, "chat")
   sfbase::open_link("https://app.still.fail/w/ws1/s/st1/screen/main")
   t.frame()
-  { let __mbt_aa_15885 = t.find("无法打开此链接") is Option::None; if !(__mbt_aa_15885) { panic("assertion failed at links_wbtest.mbt:277: expected true") } }
-  { let __mbt_aa_15886 = t.opened().length(); let __mbt_aa_15887 = 0; if !(__mbt_aa_15886 == __mbt_aa_15887) { panic("assert_eq failed at links_wbtest.mbt:278") } }
-  { let __mbt_aa_15888 = sfbase::app.nav.depth(); let __mbt_aa_15889 = 3; if !(__mbt_aa_15888 == __mbt_aa_15889) { panic("assert_eq failed at links_wbtest.mbt:279") } }
+  { let __mbt_aa_15883 = t.find("无法打开此链接") is Option::None; if !(__mbt_aa_15883) { panic("assertion failed at links_wbtest.mbt:277: expected true") } }
+  { let __mbt_aa_15884 = t.opened().length(); let __mbt_aa_15885 = 0; if !(__mbt_aa_15884 == __mbt_aa_15885) { panic("assert_eq failed at links_wbtest.mbt:278") } }
+  { let __mbt_aa_15886 = sfbase::app.nav.depth(); let __mbt_aa_15887 = 3; if !(__mbt_aa_15886 == __mbt_aa_15887) { panic("assert_eq failed at links_wbtest.mbt:279") } }
   match sfbase::app.nav.top() {
     Screen(at) => {
 
-      { let __mbt_aa_15891 = at.screen; let __mbt_aa_15892 = "main"; if !(__mbt_aa_15891 == __mbt_aa_15892) { panic("assert_eq failed at links_wbtest.mbt:281") } }
+      { let __mbt_aa_15889 = at.screen; let __mbt_aa_15890 = "main"; if !(__mbt_aa_15889 == __mbt_aa_15890) { panic("assert_eq failed at links_wbtest.mbt:281") } }
     }
-    _ => { { let __mbt_aa_15890 = "no viewer on top"; panic("abort: fail at links_wbtest.mbt:280: " + __mbt_aa_15890) } }
+    _ => { { let __mbt_aa_15888 = "no viewer on top"; panic("abort: fail at links_wbtest.mbt:280: " + __mbt_aa_15888) } }
   }
 }
 
@@ -307,17 +307,17 @@ test "a page put over a screen's viewer (a chat a notice opened): the view let g
   match sfbase::app.nav.top() {
     Screen(_) => {
 
-      { let __mbt_aa_15894 = t.awake(); if !(__mbt_aa_15894) { panic("assertion failed at links_wbtest.mbt:291: expected true") } }
+      { let __mbt_aa_15892 = t.awake(); if !(__mbt_aa_15892) { panic("assertion failed at links_wbtest.mbt:291: expected true") } }
       sfbase::open_page(.NewChat)
       t.run_for(ui::move_most_ms)
-      { let __mbt_aa_15895 = sfbase::app.nav.top() is sfbase::Page::Screen(_); if __mbt_aa_15895 { panic("assertion failed at links_wbtest.mbt:294: expected false") } }
-      { let __mbt_aa_15896 = t.awake(); if __mbt_aa_15896 { panic("assertion failed at links_wbtest.mbt:295: expected false") } }
+      { let __mbt_aa_15893 = sfbase::app.nav.top() is sfbase::Page::Screen(_); if __mbt_aa_15893 { panic("assertion failed at links_wbtest.mbt:294: expected false") } }
+      { let __mbt_aa_15894 = t.awake(); if __mbt_aa_15894 { panic("assertion failed at links_wbtest.mbt:295: expected false") } }
       t.back()
       t.run_for(ui::move_most_ms)
-      { let __mbt_aa_15897 = sfbase::app.nav.top() is sfbase::Page::Screen(_); if !(__mbt_aa_15897) { panic("assertion failed at links_wbtest.mbt:298: expected true") } }
-      { let __mbt_aa_15898 = t.awake(); if !(__mbt_aa_15898) { panic("assertion failed at links_wbtest.mbt:299: expected true") } }
+      { let __mbt_aa_15895 = sfbase::app.nav.top() is sfbase::Page::Screen(_); if !(__mbt_aa_15895) { panic("assertion failed at links_wbtest.mbt:298: expected true") } }
+      { let __mbt_aa_15896 = t.awake(); if !(__mbt_aa_15896) { panic("assertion failed at links_wbtest.mbt:299: expected true") } }
     }
-    _ => { { let __mbt_aa_15893 = "no viewer on top"; panic("abort: fail at links_wbtest.mbt:290: " + __mbt_aa_15893) } }
+    _ => { { let __mbt_aa_15891 = "no viewer on top"; panic("abort: fail at links_wbtest.mbt:290: " + __mbt_aa_15891) } }
   }
 }
 
@@ -357,15 +357,15 @@ test "a history's link with an entry: its page over the chat, that entry's item 
   sfbase::open_link("https://app.still.fail/o/ws1/st1/s-c1?history=s-c1&entry=12")
   match sfbase::app.nav.top() {
     .History(r, key, entry) => {
-      { let __mbt_aa_15899 = r.station; let __mbt_aa_15900 = "ws1/st1"; if !(__mbt_aa_15899 == __mbt_aa_15900) { panic("assert_eq failed at links_wbtest.mbt:338") } }
-      { let __mbt_aa_15901 = key; let __mbt_aa_15902 = "s-c1"; if !(__mbt_aa_15901 == __mbt_aa_15902) { panic("assert_eq failed at links_wbtest.mbt:339") } }
-      { let __mbt_aa_15903 = entry; if !(__mbt_aa_15903 == Some(12)) { panic("assert_eq failed at links_wbtest.mbt:340") } }
+      { let __mbt_aa_15897 = r.station; let __mbt_aa_15898 = "ws1/st1"; if !(__mbt_aa_15897 == __mbt_aa_15898) { panic("assert_eq failed at links_wbtest.mbt:338") } }
+      { let __mbt_aa_15899 = key; let __mbt_aa_15900 = "s-c1"; if !(__mbt_aa_15899 == __mbt_aa_15900) { panic("assert_eq failed at links_wbtest.mbt:339") } }
+      { let __mbt_aa_15901 = entry; if !(__mbt_aa_15901 == Some(12)) { panic("assert_eq failed at links_wbtest.mbt:340") } }
     }
-    _ => { let __mbt_aa_15904 = "not the history"; panic("abort: fail at links_wbtest.mbt:342: " + __mbt_aa_15904) }
+    _ => { let __mbt_aa_15902 = "not the history"; panic("abort: fail at links_wbtest.mbt:342: " + __mbt_aa_15902) }
   }
   t.run_for(ui::move_most_ms)
   // entries 11–15: the third item (h3), marked (sfpages' history_steps_node.mbt), its mark gone after
-  { let __mbt_aa_15905 = sfpages::history_marked().1; let __mbt_aa_15906 = "h3"; if !(__mbt_aa_15905 == __mbt_aa_15906) { panic("assert_eq failed at links_wbtest.mbt:346") } }
+  { let __mbt_aa_15903 = sfpages::history_marked().1; let __mbt_aa_15904 = "h3"; if !(__mbt_aa_15903 == __mbt_aa_15904) { panic("assert_eq failed at links_wbtest.mbt:346") } }
   t.run_for(sfpages::steps_marked_ms)
   t.assert_idle()
 }
@@ -378,9 +378,9 @@ test "an entry before what is loaded: the page before asked for first" {
   // (its items start at entry 1: one before them)
   sfbase::app.nav.push(sfbase::Page::History(sfbase::chat_ref("ws1/st1", "s-c1"), "s-c1", Some(0)))
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_15907 = named(calls, "history.older").length(); let __mbt_aa_15908 = 1; if !(__mbt_aa_15907 == __mbt_aa_15908) { panic("assert_eq failed at links_wbtest.mbt:359") } }
+  { let __mbt_aa_15905 = named(calls, "history.older").length(); let __mbt_aa_15906 = 1; if !(__mbt_aa_15905 == __mbt_aa_15906) { panic("assert_eq failed at links_wbtest.mbt:359") } }
   // (nothing gone to yet: what it goes to comes with the page before)
-  { let __mbt_aa_15909 = sfpages::history_marked().1; let __mbt_aa_15910 = ""; if !(__mbt_aa_15909 == __mbt_aa_15910) { panic("assert_eq failed at links_wbtest.mbt:361") } }
+  { let __mbt_aa_15907 = sfpages::history_marked().1; let __mbt_aa_15908 = ""; if !(__mbt_aa_15907 == __mbt_aa_15908) { panic("assert_eq failed at links_wbtest.mbt:361") } }
 }
 
 ///|
@@ -390,19 +390,19 @@ test "an invitation's link: what it leads to, then joined as the account (Invite
   t.post(hostapi::system_channel, "{\"link\":\"https://app.still.fail/invite#tok1\"}")
   t.frame()
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_15911 = t.find("加入「新的工作室」") is Some(_); if !(__mbt_aa_15911) { panic("assertion failed at links_wbtest.mbt:371: expected true") } }
-  { let __mbt_aa_15912 = t.find("周邀请你以成员身份加入。") is Some(_); if !(__mbt_aa_15912) { panic("assertion failed at links_wbtest.mbt:372: expected true") } }
+  { let __mbt_aa_15909 = t.find("加入「新的工作室」") is Some(_); if !(__mbt_aa_15909) { panic("assertion failed at links_wbtest.mbt:371: expected true") } }
+  { let __mbt_aa_15910 = t.find("周邀请你以成员身份加入。") is Some(_); if !(__mbt_aa_15910) { panic("assertion failed at links_wbtest.mbt:372: expected true") } }
   let read = named(calls, "invitation.preview")
-  { let __mbt_aa_15913 = read.length(); let __mbt_aa_15914 = 1; if !(__mbt_aa_15913 == __mbt_aa_15914) { panic("assert_eq failed at links_wbtest.mbt:374") } }
-  { let __mbt_aa_15915 = settings::text(Some(read[0].params), "token"); let __mbt_aa_15916 = "tok1"; if !(__mbt_aa_15915 == __mbt_aa_15916) { panic("assert_eq failed at links_wbtest.mbt:375") } }
-  { let __mbt_aa_15917 = settings::text(Some(read[0].params), "account"); let __mbt_aa_15918 = "u1"; if !(__mbt_aa_15917 == __mbt_aa_15918) { panic("assert_eq failed at links_wbtest.mbt:376") } }
+  { let __mbt_aa_15911 = read.length(); let __mbt_aa_15912 = 1; if !(__mbt_aa_15911 == __mbt_aa_15912) { panic("assert_eq failed at links_wbtest.mbt:374") } }
+  { let __mbt_aa_15913 = settings::text(Some(read[0].params), "token"); let __mbt_aa_15914 = "tok1"; if !(__mbt_aa_15913 == __mbt_aa_15914) { panic("assert_eq failed at links_wbtest.mbt:375") } }
+  { let __mbt_aa_15915 = settings::text(Some(read[0].params), "account"); let __mbt_aa_15916 = "u1"; if !(__mbt_aa_15915 == __mbt_aa_15916) { panic("assert_eq failed at links_wbtest.mbt:376") } }
   t.tap_text("以 lin@example.com 加入")
-  { let __mbt_aa_15919 = named(calls, "invitation.accept").length(); let __mbt_aa_15920 = 1; if !(__mbt_aa_15919 == __mbt_aa_15920) { panic("assert_eq failed at links_wbtest.mbt:378") } }
-  { let __mbt_aa_15921 = sfbase::app.picked.get(); let __mbt_aa_15922 = "ws3"; if !(__mbt_aa_15921 == __mbt_aa_15922) { panic("assert_eq failed at links_wbtest.mbt:379") } }
+  { let __mbt_aa_15917 = named(calls, "invitation.accept").length(); let __mbt_aa_15918 = 1; if !(__mbt_aa_15917 == __mbt_aa_15918) { panic("assert_eq failed at links_wbtest.mbt:378") } }
+  { let __mbt_aa_15919 = sfbase::app.picked.get(); let __mbt_aa_15920 = "ws3"; if !(__mbt_aa_15919 == __mbt_aa_15920) { panic("assert_eq failed at links_wbtest.mbt:379") } }
   // (said at once, read out: seen as it has come in, toast_said)
-  { let __mbt_aa_15923 = toast_said(t, "已加入「新的工作室」"); if !(__mbt_aa_15923) { panic("assertion failed at links_wbtest.mbt:381: expected true") } }
+  { let __mbt_aa_15921 = toast_said(t, "已加入「新的工作室」"); if !(__mbt_aa_15921) { panic("assertion failed at links_wbtest.mbt:381: expected true") } }
   t.run_for(motion::presence_in_ms)
-  { let __mbt_aa_15924 = t.find("已加入「新的工作室」") is Some(_); if !(__mbt_aa_15924) { panic("assertion failed at links_wbtest.mbt:383: expected true") } }
+  { let __mbt_aa_15922 = t.find("已加入「新的工作室」") is Some(_); if !(__mbt_aa_15922) { panic("assertion failed at links_wbtest.mbt:383: expected true") } }
 }
 
 ///|
@@ -412,11 +412,11 @@ test "an invitation that cannot be used: why, and only 关闭" {
   t.post(hostapi::system_channel, "{\"link\":\"https://app.still.fail/invite#tok2\"}")
   t.frame()
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_15925 = t.find("邀请无效") is Some(_); if !(__mbt_aa_15925) { panic("assertion failed at links_wbtest.mbt:393: expected true") } }
-  { let __mbt_aa_15926 = t.find("邀请已过期") is Some(_); if !(__mbt_aa_15926) { panic("assertion failed at links_wbtest.mbt:394: expected true") } }
-  { let __mbt_aa_15927 = t.find("使用其他链接") is Option::None; if !(__mbt_aa_15927) { panic("assertion failed at links_wbtest.mbt:395: expected true") } }
+  { let __mbt_aa_15923 = t.find("邀请无效") is Some(_); if !(__mbt_aa_15923) { panic("assertion failed at links_wbtest.mbt:393: expected true") } }
+  { let __mbt_aa_15924 = t.find("邀请已过期") is Some(_); if !(__mbt_aa_15924) { panic("assertion failed at links_wbtest.mbt:394: expected true") } }
+  { let __mbt_aa_15925 = t.find("使用其他链接") is Option::None; if !(__mbt_aa_15925) { panic("assertion failed at links_wbtest.mbt:395: expected true") } }
   t.tap_text("关闭")
-  { let __mbt_aa_15928 = !sheet_open(); if !(__mbt_aa_15928) { panic("assertion failed at links_wbtest.mbt:397: expected true") } }
+  { let __mbt_aa_15926 = !sheet_open(); if !(__mbt_aa_15926) { panic("assertion failed at links_wbtest.mbt:397: expected true") } }
 }
 
 ///|
@@ -426,18 +426,18 @@ test "an invitation's link opened signed out: sign in first" {
   t.post(hostapi::system_channel, "{\"link\":\"https://app.still.fail/invite#tok3\"}")
   t.frame()
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_15929 = t.find("登录 still.fail") is Some(_); if !(__mbt_aa_15929) { panic("assertion failed at links_wbtest.mbt:407: expected true") } }
-  { let __mbt_aa_15930 = t.find("你收到了一个 still.fail workspace 的邀请。先登录，再决定是否加入。") is Some(_); if !(__mbt_aa_15930) { panic("assertion failed at links_wbtest.mbt:408: expected true") } }
-  { let __mbt_aa_15931 = named(calls, "invitation.preview").length(); let __mbt_aa_15932 = 0; if !(__mbt_aa_15931 == __mbt_aa_15932) { panic("assert_eq failed at links_wbtest.mbt:409") } }
+  { let __mbt_aa_15927 = t.find("登录 still.fail") is Some(_); if !(__mbt_aa_15927) { panic("assertion failed at links_wbtest.mbt:407: expected true") } }
+  { let __mbt_aa_15928 = t.find("你收到了一个 still.fail workspace 的邀请。先登录，再决定是否加入。") is Some(_); if !(__mbt_aa_15928) { panic("assertion failed at links_wbtest.mbt:408: expected true") } }
+  { let __mbt_aa_15929 = named(calls, "invitation.preview").length(); let __mbt_aa_15930 = 0; if !(__mbt_aa_15929 == __mbt_aa_15930) { panic("assert_eq failed at links_wbtest.mbt:409") } }
 }
 
 ///|
 test "an invitation's token: from its link, or pasted alone" {
-  { let __mbt_aa_15933 = invitation_token("https://app.still.fail/invite#abc"); if !(__mbt_aa_15933 == Some("abc")) { panic("assert_eq failed at links_wbtest.mbt:414") } }
-  { let __mbt_aa_15934 = invitation_token("  abc \n"); if !(__mbt_aa_15934 == Some("abc")) { panic("assert_eq failed at links_wbtest.mbt:415") } }
-  { let __mbt_aa_15935 = invitation_token("https://app.still.fail/other"); if !(__mbt_aa_15935 == Option::None) { panic("assert_eq failed at links_wbtest.mbt:416") } }
-  { let __mbt_aa_15936 = invitation_token("two words"); if !(__mbt_aa_15936 == Option::None) { panic("assert_eq failed at links_wbtest.mbt:417") } }
-  { let __mbt_aa_15937 = invitation_token(""); if !(__mbt_aa_15937 == Option::None) { panic("assert_eq failed at links_wbtest.mbt:418") } }
+  { let __mbt_aa_15931 = invitation_token("https://app.still.fail/invite#abc"); if !(__mbt_aa_15931 == Some("abc")) { panic("assert_eq failed at links_wbtest.mbt:414") } }
+  { let __mbt_aa_15932 = invitation_token("  abc \n"); if !(__mbt_aa_15932 == Some("abc")) { panic("assert_eq failed at links_wbtest.mbt:415") } }
+  { let __mbt_aa_15933 = invitation_token("https://app.still.fail/other"); if !(__mbt_aa_15933 == Option::None) { panic("assert_eq failed at links_wbtest.mbt:416") } }
+  { let __mbt_aa_15934 = invitation_token("two words"); if !(__mbt_aa_15934 == Option::None) { panic("assert_eq failed at links_wbtest.mbt:417") } }
+  { let __mbt_aa_15935 = invitation_token(""); if !(__mbt_aa_15935 == Option::None) { panic("assert_eq failed at links_wbtest.mbt:418") } }
 }
 
 ///|
@@ -447,22 +447,22 @@ test "back on screen after a while, the core is told how long it was away; anoth
   t.post(hostapi::system_channel, "{\"shown\":{\"away\":42000}}")
   t.frame()
   let woke = named(calls, "client.wake")
-  { let __mbt_aa_15938 = woke.length(); let __mbt_aa_15939 = 1; if !(__mbt_aa_15938 == __mbt_aa_15939) { panic("assert_eq failed at links_wbtest.mbt:428") } }
-  { let __mbt_aa_15940 = settings::number(Some(woke[0].params), "away"); let __mbt_aa_15941 = 42000.0; if !(__mbt_aa_15940 == __mbt_aa_15941) { panic("assert_eq failed at links_wbtest.mbt:429") } }
+  { let __mbt_aa_15936 = woke.length(); let __mbt_aa_15937 = 1; if !(__mbt_aa_15936 == __mbt_aa_15937) { panic("assert_eq failed at links_wbtest.mbt:428") } }
+  { let __mbt_aa_15938 = settings::number(Some(woke[0].params), "away"); let __mbt_aa_15939 = 42000.0; if !(__mbt_aa_15938 == __mbt_aa_15939) { panic("assert_eq failed at links_wbtest.mbt:429") } }
   t.post(hostapi::system_channel, "{\"network\":true}")
   t.frame()
   let again = named(calls, "client.wake")
-  { let __mbt_aa_15942 = again.length(); let __mbt_aa_15943 = 2; if !(__mbt_aa_15942 == __mbt_aa_15943) { panic("assert_eq failed at links_wbtest.mbt:433") } }
-  { let __mbt_aa_15944 = settings::number(Some(again[1].params), "away"); let __mbt_aa_15945 = 0.0; if !(__mbt_aa_15944 == __mbt_aa_15945) { panic("assert_eq failed at links_wbtest.mbt:434") } }
-  { let __mbt_aa_15946 = settings::flag(Some(again[1].params), "network"); if !(__mbt_aa_15946) { panic("assertion failed at links_wbtest.mbt:435: expected true") } }
+  { let __mbt_aa_15940 = again.length(); let __mbt_aa_15941 = 2; if !(__mbt_aa_15940 == __mbt_aa_15941) { panic("assert_eq failed at links_wbtest.mbt:433") } }
+  { let __mbt_aa_15942 = settings::number(Some(again[1].params), "away"); let __mbt_aa_15943 = 0.0; if !(__mbt_aa_15942 == __mbt_aa_15943) { panic("assert_eq failed at links_wbtest.mbt:434") } }
+  { let __mbt_aa_15944 = settings::flag(Some(again[1].params), "network"); if !(__mbt_aa_15944) { panic("assertion failed at links_wbtest.mbt:435: expected true") } }
   t.post(hostapi::system_channel, "{\"cellular\":true}")
   t.frame()
   t.post(hostapi::system_channel, "{\"cellular\":false}")
   t.frame()
   let net = named(calls, "client.network")
-  { let __mbt_aa_15947 = net.length(); let __mbt_aa_15948 = 2; if !(__mbt_aa_15947 == __mbt_aa_15948) { panic("assert_eq failed at links_wbtest.mbt:441") } }
-  { let __mbt_aa_15949 = settings::flag(Some(net[0].params), "cellular"); if !(__mbt_aa_15949) { panic("assertion failed at links_wbtest.mbt:442: expected true") } }
-  { let __mbt_aa_15950 = settings::flag(Some(net[1].params), "cellular"); if __mbt_aa_15950 { panic("assertion failed at links_wbtest.mbt:443: expected false") } }
+  { let __mbt_aa_15945 = net.length(); let __mbt_aa_15946 = 2; if !(__mbt_aa_15945 == __mbt_aa_15946) { panic("assert_eq failed at links_wbtest.mbt:441") } }
+  { let __mbt_aa_15947 = settings::flag(Some(net[0].params), "cellular"); if !(__mbt_aa_15947) { panic("assertion failed at links_wbtest.mbt:442: expected true") } }
+  { let __mbt_aa_15948 = settings::flag(Some(net[1].params), "cellular"); if __mbt_aa_15948 { panic("assertion failed at links_wbtest.mbt:443: expected false") } }
 }
 
 ///|
@@ -470,16 +470,16 @@ test "cellular state posted before the first frame is sent once attend sets the 
   let calls : Array[Made] = []
   new_run()
   let base = sffixture::fixture("home")
-  let src : sfbase::Source = { let __mbt_su_b_15951 : sfbase::Source = base; sfbase::Source::{ topic_read: __mbt_su_b_15951.topic_read, topic_key: __mbt_su_b_15951.topic_key, topic_keyed: __mbt_su_b_15951.topic_keyed, topic_scope: __mbt_su_b_15951.topic_scope, topic_alive: __mbt_su_b_15951.topic_alive, topic_lease_own: __mbt_su_b_15951.topic_lease_own, waits: __mbt_su_b_15951.waits, generation: __mbt_su_b_15951.generation, call: fn(name, params, done) {
+  let src : sfbase::Source = { let __mbt_su_b_15949 : sfbase::Source = base; sfbase::Source::{ topic_read: __mbt_su_b_15949.topic_read, topic_key: __mbt_su_b_15949.topic_key, topic_keyed: __mbt_su_b_15949.topic_keyed, topic_scope: __mbt_su_b_15949.topic_scope, topic_alive: __mbt_su_b_15949.topic_alive, topic_lease_own: __mbt_su_b_15949.topic_lease_own, waits: __mbt_su_b_15949.waits, generation: __mbt_su_b_15949.generation, call: fn(name, params, done) {
     calls.push(Made::{ name: name, params: params, bytes: Option::None, done: done })
     (base.call)(name, params, done)
-  }, call_bytes: __mbt_su_b_15951.call_bytes, read_bytes: __mbt_su_b_15951.read_bytes, read_going: __mbt_su_b_15951.read_going, stream: __mbt_su_b_15951.stream, cancel: __mbt_su_b_15951.cancel, sign_in: __mbt_su_b_15951.sign_in, signing_in: __mbt_su_b_15951.signing_in, sign_in_step: __mbt_su_b_15951.sign_in_step, picture: __mbt_su_b_15951.picture, picture_waits: __mbt_su_b_15951.picture_waits, fatal: __mbt_su_b_15951.fatal, file: __mbt_su_b_15951.file, poster: __mbt_su_b_15951.poster, draft_picture: __mbt_su_b_15951.draft_picture, images: __mbt_su_b_15951.images, now: __mbt_su_b_15951.now, leave: __mbt_su_b_15951.leave, release: __mbt_su_b_15951.release, refresh: __mbt_su_b_15951.refresh, read_only: __mbt_su_b_15951.read_only, reads_ahead: __mbt_su_b_15951.reads_ahead, asks_devices: __mbt_su_b_15951.asks_devices, asks_outline: __mbt_su_b_15951.asks_outline, switches_ahead: __mbt_su_b_15951.switches_ahead, asks_station_updates: __mbt_su_b_15951.asks_station_updates, asks_station_move: __mbt_su_b_15951.asks_station_move, asks_station_workspaces: __mbt_su_b_15951.asks_station_workspaces, asks_terminals: __mbt_su_b_15951.asks_terminals, asks_agent_rates: __mbt_su_b_15951.asks_agent_rates, swr_views: __mbt_su_b_15951.swr_views, gates_opens: __mbt_su_b_15951.gates_opens } }
+  }, call_bytes: __mbt_su_b_15949.call_bytes, read_bytes: __mbt_su_b_15949.read_bytes, read_going: __mbt_su_b_15949.read_going, stream: __mbt_su_b_15949.stream, cancel: __mbt_su_b_15949.cancel, sign_in: __mbt_su_b_15949.sign_in, signing_in: __mbt_su_b_15949.signing_in, sign_in_step: __mbt_su_b_15949.sign_in_step, picture: __mbt_su_b_15949.picture, picture_waits: __mbt_su_b_15949.picture_waits, fatal: __mbt_su_b_15949.fatal, file: __mbt_su_b_15949.file, poster: __mbt_su_b_15949.poster, draft_picture: __mbt_su_b_15949.draft_picture, images: __mbt_su_b_15949.images, now: __mbt_su_b_15949.now, leave: __mbt_su_b_15949.leave, release: __mbt_su_b_15949.release, refresh: __mbt_su_b_15949.refresh, read_only: __mbt_su_b_15949.read_only, reads_ahead: __mbt_su_b_15949.reads_ahead, asks_devices: __mbt_su_b_15949.asks_devices, asks_outline: __mbt_su_b_15949.asks_outline, switches_ahead: __mbt_su_b_15949.switches_ahead, asks_station_updates: __mbt_su_b_15949.asks_station_updates, asks_station_move: __mbt_su_b_15949.asks_station_move, asks_station_workspaces: __mbt_su_b_15949.asks_station_workspaces, asks_terminals: __mbt_su_b_15949.asks_terminals, asks_agent_rates: __mbt_su_b_15949.asks_agent_rates, swr_views: __mbt_su_b_15949.swr_views, gates_opens: __mbt_su_b_15949.gates_opens } }
   let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=390.0, h=844.0, platform=2, loc="src/sfapp/links_wbtest.mbt:458:11-458:100@stillfail")
   t.post(hostapi::system_channel, "{\"cellular\":true}")
   t.frame()
   let net = named(calls, "client.network")
-  { let __mbt_aa_15952 = net.length(); let __mbt_aa_15953 = 1; if !(__mbt_aa_15952 == __mbt_aa_15953) { panic("assert_eq failed at links_wbtest.mbt:462") } }
-  { let __mbt_aa_15954 = settings::flag(Some(net[0].params), "cellular"); if !(__mbt_aa_15954) { panic("assertion failed at links_wbtest.mbt:463: expected true") } }
+  { let __mbt_aa_15950 = net.length(); let __mbt_aa_15951 = 1; if !(__mbt_aa_15950 == __mbt_aa_15951) { panic("assert_eq failed at links_wbtest.mbt:462") } }
+  { let __mbt_aa_15952 = settings::flag(Some(net[0].params), "cellular"); if !(__mbt_aa_15952) { panic("assertion failed at links_wbtest.mbt:463: expected true") } }
 }
 
 ///|
@@ -487,7 +487,7 @@ test "a login's page on this device: the notice that holds the app up says which
   let calls : Array[Made] = []
   new_run()
   let base = sffixture::fixture("chat")
-  let src : sfbase::Source = { let __mbt_su_b_15955 : sfbase::Source = base; sfbase::Source::{ topic_read: fn(name, params) {
+  let src : sfbase::Source = { let __mbt_su_b_15953 : sfbase::Source = base; sfbase::Source::{ topic_read: fn(name, params) {
     match name {
       "machineLogins" => sfbase::Topic::{ value: Some(mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("canLogin", mbt_compat::MbtJson::True), ("canRelay", mbt_compat::MbtJson::True)]))), error: Option::None, version: 1 }
       "machineLogin" =>
@@ -498,18 +498,18 @@ test "a login's page on this device: the notice that holds the app up says which
       }
       _ => base.topic(name, params).get().snapshot()
     }
-  }, topic_key: __mbt_su_b_15955.topic_key, topic_keyed: __mbt_su_b_15955.topic_keyed, topic_scope: __mbt_su_b_15955.topic_scope, topic_alive: __mbt_su_b_15955.topic_alive, topic_lease_own: __mbt_su_b_15955.topic_lease_own, waits: __mbt_su_b_15955.waits, generation: __mbt_su_b_15955.generation, call: fn(name, params, done) {
+  }, topic_key: __mbt_su_b_15953.topic_key, topic_keyed: __mbt_su_b_15953.topic_keyed, topic_scope: __mbt_su_b_15953.topic_scope, topic_alive: __mbt_su_b_15953.topic_alive, topic_lease_own: __mbt_su_b_15953.topic_lease_own, waits: __mbt_su_b_15953.waits, generation: __mbt_su_b_15953.generation, call: fn(name, params, done) {
     calls.push(Made::{ name: name, params: params, bytes: Option::None, done: done })
     match name {
       "machineLogin.open" => done(Ok(mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("url", mbt_compat::MbtJson::String("https://accounts.example.com/o/oauth2/auth?x=1"))]))))
       _ => (base.call)(name, params, done)
     }
-  }, call_bytes: __mbt_su_b_15955.call_bytes, read_bytes: __mbt_su_b_15955.read_bytes, read_going: __mbt_su_b_15955.read_going, stream: __mbt_su_b_15955.stream, cancel: __mbt_su_b_15955.cancel, sign_in: __mbt_su_b_15955.sign_in, signing_in: __mbt_su_b_15955.signing_in, sign_in_step: __mbt_su_b_15955.sign_in_step, picture: __mbt_su_b_15955.picture, picture_waits: __mbt_su_b_15955.picture_waits, fatal: __mbt_su_b_15955.fatal, file: __mbt_su_b_15955.file, poster: __mbt_su_b_15955.poster, draft_picture: __mbt_su_b_15955.draft_picture, images: __mbt_su_b_15955.images, now: __mbt_su_b_15955.now, leave: __mbt_su_b_15955.leave, release: __mbt_su_b_15955.release, refresh: __mbt_su_b_15955.refresh, read_only: __mbt_su_b_15955.read_only, reads_ahead: __mbt_su_b_15955.reads_ahead, asks_devices: __mbt_su_b_15955.asks_devices, asks_outline: __mbt_su_b_15955.asks_outline, switches_ahead: __mbt_su_b_15955.switches_ahead, asks_station_updates: __mbt_su_b_15955.asks_station_updates, asks_station_move: __mbt_su_b_15955.asks_station_move, asks_station_workspaces: __mbt_su_b_15955.asks_station_workspaces, asks_terminals: __mbt_su_b_15955.asks_terminals, asks_agent_rates: __mbt_su_b_15955.asks_agent_rates, swr_views: __mbt_su_b_15955.swr_views, gates_opens: __mbt_su_b_15955.gates_opens } }
+  }, call_bytes: __mbt_su_b_15953.call_bytes, read_bytes: __mbt_su_b_15953.read_bytes, read_going: __mbt_su_b_15953.read_going, stream: __mbt_su_b_15953.stream, cancel: __mbt_su_b_15953.cancel, sign_in: __mbt_su_b_15953.sign_in, signing_in: __mbt_su_b_15953.signing_in, sign_in_step: __mbt_su_b_15953.sign_in_step, picture: __mbt_su_b_15953.picture, picture_waits: __mbt_su_b_15953.picture_waits, fatal: __mbt_su_b_15953.fatal, file: __mbt_su_b_15953.file, poster: __mbt_su_b_15953.poster, draft_picture: __mbt_su_b_15953.draft_picture, images: __mbt_su_b_15953.images, now: __mbt_su_b_15953.now, leave: __mbt_su_b_15953.leave, release: __mbt_su_b_15953.release, refresh: __mbt_su_b_15953.refresh, read_only: __mbt_su_b_15953.read_only, reads_ahead: __mbt_su_b_15953.reads_ahead, asks_devices: __mbt_su_b_15953.asks_devices, asks_outline: __mbt_su_b_15953.asks_outline, switches_ahead: __mbt_su_b_15953.switches_ahead, asks_station_updates: __mbt_su_b_15953.asks_station_updates, asks_station_move: __mbt_su_b_15953.asks_station_move, asks_station_workspaces: __mbt_su_b_15953.asks_station_workspaces, asks_terminals: __mbt_su_b_15953.asks_terminals, asks_agent_rates: __mbt_su_b_15953.asks_agent_rates, swr_views: __mbt_su_b_15953.swr_views, gates_opens: __mbt_su_b_15953.gates_opens } }
   sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" })
   let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=390.0, h=844.0, platform=2, loc="src/sfapp/links_wbtest.mbt:501:11-501:100@stillfail")
   t.run_for(ui::move_most_ms)
   t.tap_text("在浏览器里登录")
-  { let __mbt_aa_15956 = named(calls, "machineLogin.open").length(); let __mbt_aa_15957 = 1; if !(__mbt_aa_15956 == __mbt_aa_15957) { panic("assert_eq failed at links_wbtest.mbt:504") } }
-  { let __mbt_aa_15958 = t.hold_words(); if !(__mbt_aa_15958 == Some(("登录", "在 Willow 上登录 gcloud", "正在等待浏览器"))) { panic("assert_eq failed at links_wbtest.mbt:505") } }
-  { let __mbt_aa_15959 = t.opened(); let __mbt_aa_15960 = ["https://accounts.example.com/o/oauth2/auth?x=1"]; if !(__mbt_aa_15959 == __mbt_aa_15960) { panic("assert_eq failed at links_wbtest.mbt:506") } }
+  { let __mbt_aa_15954 = named(calls, "machineLogin.open").length(); let __mbt_aa_15955 = 1; if !(__mbt_aa_15954 == __mbt_aa_15955) { panic("assert_eq failed at links_wbtest.mbt:504") } }
+  { let __mbt_aa_15956 = t.hold_words(); if !(__mbt_aa_15956 == Some(("登录", "在 Willow 上登录 gcloud", "正在等待浏览器"))) { panic("assert_eq failed at links_wbtest.mbt:505") } }
+  { let __mbt_aa_15957 = t.opened(); let __mbt_aa_15958 = ["https://accounts.example.com/o/oauth2/auth?x=1"]; if !(__mbt_aa_15957 == __mbt_aa_15958) { panic("assert_eq failed at links_wbtest.mbt:506") } }
 }

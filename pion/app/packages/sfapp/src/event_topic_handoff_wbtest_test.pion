@@ -50,16 +50,16 @@ test "a topic passes between changes in one host event" {
   sent.clear()
   t.host_says_finger(Some(true))
   t.touch(0, 20.0, 20.0)
-  { let __mbt_aa_13233 = stages; let __mbt_aa_13234 = ["first ended", "second read"]; if !(__mbt_aa_13233 == __mbt_aa_13234) { panic("assert_eq failed at event_topic_handoff_wbtest.mbt:37") } }
-  { let __mbt_aa_13235 = client.peek_topic("doing") is Some(now) && physical_equal(now, original); let __mbt_aa_13236 : String = "the later reader keeps the original subscription"; if !(__mbt_aa_13235) { panic("assertion failed at event_topic_handoff_wbtest.mbt:38: " + __mbt_aa_13236) } }
-  { let __mbt_aa_13237 = seen.v; let __mbt_aa_13238 = "before"; if !(__mbt_aa_13237 == __mbt_aa_13238) { panic("assert_eq failed at event_topic_handoff_wbtest.mbt:39") } }
-  { let __mbt_aa_13239 = sent.length(); let __mbt_aa_13240 = 0; let __mbt_aa_13241 : String = "the event did not unsubscribe or resubscribe"; if !(__mbt_aa_13239 == __mbt_aa_13240) { panic("assert_eq failed at event_topic_handoff_wbtest.mbt:40" + ": " + __mbt_aa_13241) } }
+  { let __mbt_aa_13231 = stages; let __mbt_aa_13232 = ["first ended", "second read"]; if !(__mbt_aa_13231 == __mbt_aa_13232) { panic("assert_eq failed at event_topic_handoff_wbtest.mbt:37") } }
+  { let __mbt_aa_13233 = client.peek_topic("doing") is Some(now) && physical_equal(now, original); let __mbt_aa_13234 : String = "the later reader keeps the original subscription"; if !(__mbt_aa_13233) { panic("assertion failed at event_topic_handoff_wbtest.mbt:38: " + __mbt_aa_13234) } }
+  { let __mbt_aa_13235 = seen.v; let __mbt_aa_13236 = "before"; if !(__mbt_aa_13235 == __mbt_aa_13236) { panic("assert_eq failed at event_topic_handoff_wbtest.mbt:39") } }
+  { let __mbt_aa_13237 = sent.length(); let __mbt_aa_13238 = 0; let __mbt_aa_13239 : String = "the event did not unsubscribe or resubscribe"; if !(__mbt_aa_13237 == __mbt_aa_13238) { panic("assert_eq failed at event_topic_handoff_wbtest.mbt:40" + ": " + __mbt_aa_13239) } }
   client.receive_json(mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("id", mbt_compat::MbtJson::Number(original.id.to_double(), Option::None)), ("value", mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("text", mbt_compat::MbtJson::String("after"))])))])))
   second.read(fn() { seen.v = settings::text(src.topic("doing", mbt_compat::ordered_map_new()).get().value, "text") })
-  { let __mbt_aa_13242 = seen.v; let __mbt_aa_13243 = "after"; if !(__mbt_aa_13242 == __mbt_aa_13243) { panic("assert_eq failed at event_topic_handoff_wbtest.mbt:43") } }
+  { let __mbt_aa_13240 = seen.v; let __mbt_aa_13241 = "after"; if !(__mbt_aa_13240 == __mbt_aa_13241) { panic("assert_eq failed at event_topic_handoff_wbtest.mbt:43") } }
   second.stop()
   stop()
-  { let __mbt_aa_13244 = client.peek_topic("doing") is Option::None; let __mbt_aa_13245 : String = "the final reader still releases the subscription"; if !(__mbt_aa_13244) { panic("assertion failed at event_topic_handoff_wbtest.mbt:46: " + __mbt_aa_13245) } }
-  { let __mbt_aa_13246 = mbt_compat::arr_filter(sent, fn(s) { s.contains("\"unsubscribe\":true") }).length(); let __mbt_aa_13247 = 1; if !(__mbt_aa_13246 == __mbt_aa_13247) { panic("assert_eq failed at event_topic_handoff_wbtest.mbt:47") } }
+  { let __mbt_aa_13242 = client.peek_topic("doing") is Option::None; let __mbt_aa_13243 : String = "the final reader still releases the subscription"; if !(__mbt_aa_13242) { panic("assertion failed at event_topic_handoff_wbtest.mbt:46: " + __mbt_aa_13243) } }
+  { let __mbt_aa_13244 = mbt_compat::arr_filter(sent, fn(s) { s.contains("\"unsubscribe\":true") }).length(); let __mbt_aa_13245 = 1; if !(__mbt_aa_13244 == __mbt_aa_13245) { panic("assert_eq failed at event_topic_handoff_wbtest.mbt:47") } }
   ui::run_let_go()
 }

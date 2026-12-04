@@ -25,43 +25,43 @@ fn touch_wide_tester() -> ui::Tester {
   sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" })
   let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=860.0, h=950.0, platform=2, loc="src/sfapp/touch_wide_wbtest.mbt:9:11-9:100@stillfail")
   let log = t.drive("system {\"size_class\":{\"width\":\"regular\",\"height\":\"regular\"}}\nuntil 发消息\n")
-  { let __mbt_aa_30509 = log.contains("EXIT 0"); let __mbt_aa_30510 : String = log.join("\n"); if !(__mbt_aa_30509) { panic("assertion failed at touch_wide_wbtest.mbt:11: " + __mbt_aa_30510) } }
+  { let __mbt_aa_30507 = log.contains("EXIT 0"); let __mbt_aa_30508 : String = log.join("\n"); if !(__mbt_aa_30507) { panic("assertion failed at touch_wide_wbtest.mbt:11: " + __mbt_aa_30508) } }
   t
 }
 
 ///|
 test "touch wide: the desktop's frame, a chat's row held opens its menu (no right click there), the chat not opened" {
   let t = touch_wide_tester()
-  { let __mbt_aa_30511 = sfdesk::is_wide(t.ctx()); if !(__mbt_aa_30511) { panic("assertion failed at touch_wide_wbtest.mbt:18: expected true") } }
+  { let __mbt_aa_30509 = sfdesk::is_wide(t.ctx()); if !(__mbt_aa_30509) { panic("assertion failed at touch_wide_wbtest.mbt:18: expected true") } }
   let log = t.drive("hold 700 首页的列表改成按天分组\nuntil 分享\nuntil 归档\n")
-  { let __mbt_aa_30512 = log.contains("EXIT 0"); let __mbt_aa_30513 : String = log.join("\n"); if !(__mbt_aa_30512) { panic("assertion failed at touch_wide_wbtest.mbt:20: " + __mbt_aa_30513) } }
-  { let __mbt_aa_30514 = match sfbase::app.nav.top() {
+  { let __mbt_aa_30510 = log.contains("EXIT 0"); let __mbt_aa_30511 : String = log.join("\n"); if !(__mbt_aa_30510) { panic("assertion failed at touch_wide_wbtest.mbt:20: " + __mbt_aa_30511) } }
+  { let __mbt_aa_30512 = match sfbase::app.nav.top() {
     .Chat(r) => r.session == "s-c1"
     _ => false
-  }; if !(__mbt_aa_30514) { panic("assertion failed at touch_wide_wbtest.mbt:21: expected true") } }
+  }; if !(__mbt_aa_30512) { panic("assertion failed at touch_wide_wbtest.mbt:21: expected true") } }
 }
 
 ///|
 test "touch wide: a row tapped is opened and left as it rests (a lifted finger hovers over nothing: no 归档 key on it)" {
   let t = touch_wide_tester()
   let log = t.drive("tap 首页的列表改成按天分组\nuntil 好的，我来处理\n")
-  { let __mbt_aa_30515 = log.contains("EXIT 0"); let __mbt_aa_30516 : String = log.join("\n"); if !(__mbt_aa_30515) { panic("assertion failed at touch_wide_wbtest.mbt:33: " + __mbt_aa_30516) } }
+  { let __mbt_aa_30513 = log.contains("EXIT 0"); let __mbt_aa_30514 : String = log.join("\n"); if !(__mbt_aa_30513) { panic("assertion failed at touch_wide_wbtest.mbt:33: " + __mbt_aa_30514) } }
   t.draw()
-  { let __mbt_aa_30517 = t.query(.Button, label="归档「首页的列表改成按天分组」") is Option::None; if !(__mbt_aa_30517) { panic("assertion failed at touch_wide_wbtest.mbt:35: expected true") } }
+  { let __mbt_aa_30515 = t.query(.Button, label="归档「首页的列表改成按天分组」") is Option::None; if !(__mbt_aa_30515) { panic("assertion failed at touch_wide_wbtest.mbt:35: expected true") } }
 }
 
 ///|
 test "touch wide: a row held shows its time while its menu is open, its 归档 in the menu, not on the row" {
   let t = touch_wide_tester()
   let log = t.drive("hold 700 首页的列表改成按天分组\nuntil 分享\n")
-  { let __mbt_aa_30518 = log.contains("EXIT 0"); let __mbt_aa_30519 : String = log.join("\n"); if !(__mbt_aa_30518) { panic("assertion failed at touch_wide_wbtest.mbt:42: " + __mbt_aa_30519) } }
-  { let __mbt_aa_30520 = t.find("8 分钟前") is Some(_); if !(__mbt_aa_30520) { panic("assertion failed at touch_wide_wbtest.mbt:43: expected true") } }
-  { let __mbt_aa_30521 = t.query(.Button, label="归档「首页的列表改成按天分组」") is Option::None; if !(__mbt_aa_30521) { panic("assertion failed at touch_wide_wbtest.mbt:44: expected true") } }
+  { let __mbt_aa_30516 = log.contains("EXIT 0"); let __mbt_aa_30517 : String = log.join("\n"); if !(__mbt_aa_30516) { panic("assertion failed at touch_wide_wbtest.mbt:42: " + __mbt_aa_30517) } }
+  { let __mbt_aa_30518 = t.find("8 分钟前") is Some(_); if !(__mbt_aa_30518) { panic("assertion failed at touch_wide_wbtest.mbt:43: expected true") } }
+  { let __mbt_aa_30519 = t.query(.Button, label="归档「首页的列表改成按天分组」") is Option::None; if !(__mbt_aa_30519) { panic("assertion failed at touch_wide_wbtest.mbt:44: expected true") } }
   // under the row, not over it
   let (_, row_y) = mbt_compat::opt_unwrap(t.find("首页的列表改成按天分组"))
   let (_, time_y) = mbt_compat::opt_unwrap(t.find("8 分钟前"))
   let (_, menu_y) = mbt_compat::opt_unwrap(t.find("重命名"))
-  { let __mbt_aa_30522 = menu_y > time_y && time_y > row_y; if !(__mbt_aa_30522) { panic("assertion failed at touch_wide_wbtest.mbt:49: expected true") } }
+  { let __mbt_aa_30520 = menu_y > time_y && time_y > row_y; if !(__mbt_aa_30520) { panic("assertion failed at touch_wide_wbtest.mbt:49: expected true") } }
 }
 
 ///|
@@ -74,7 +74,7 @@ fn touch_narrow_tester() -> ui::Tester {
   let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=600.0, h=900.0, platform=2, loc="src/sfapp/touch_wide_wbtest.mbt:59:11-59:100@stillfail")
   // (the tape's sidebar in use at first, a strip of the chat beside it)
   let log = t.drive("system {\"size_class\":{\"width\":\"regular\",\"height\":\"regular\"}}\nuntil 新建对话\n")
-  { let __mbt_aa_30523 = log.contains("EXIT 0"); let __mbt_aa_30524 : String = log.join("\n"); if !(__mbt_aa_30523) { panic("assertion failed at touch_wide_wbtest.mbt:62: " + __mbt_aa_30524) } }
+  { let __mbt_aa_30521 = log.contains("EXIT 0"); let __mbt_aa_30522 : String = log.join("\n"); if !(__mbt_aa_30521) { panic("assertion failed at touch_wide_wbtest.mbt:62: " + __mbt_aa_30522) } }
   t.run_for(ui::move_most_ms)
   t
 }
@@ -82,9 +82,9 @@ fn touch_narrow_tester() -> ui::Tester {
 ///|
 test "touch wide, a small tablet held upright (600 wide, its system saying regular): by its width the tape, nothing folded for room" {
   let t = touch_narrow_tester()
-  { let __mbt_aa_30525 = sfdesk::is_wide(t.ctx()); if !(__mbt_aa_30525) { panic("assertion failed at touch_wide_wbtest.mbt:70: expected true") } }
-  { let __mbt_aa_30526 = sfdesk::wide.tape.get(); if !(__mbt_aa_30526) { panic("assertion failed at touch_wide_wbtest.mbt:71: expected true") } }
-  { let __mbt_aa_30527 = sfdesk::wide.crowded; if __mbt_aa_30527 { panic("assertion failed at touch_wide_wbtest.mbt:72: expected false") } }
+  { let __mbt_aa_30523 = sfdesk::is_wide(t.ctx()); if !(__mbt_aa_30523) { panic("assertion failed at touch_wide_wbtest.mbt:70: expected true") } }
+  { let __mbt_aa_30524 = sfdesk::wide.tape.get(); if !(__mbt_aa_30524) { panic("assertion failed at touch_wide_wbtest.mbt:71: expected true") } }
+  { let __mbt_aa_30525 = sfdesk::wide.crowded; if __mbt_aa_30525 { panic("assertion failed at touch_wide_wbtest.mbt:72: expected false") } }
 }
 
 ///|
@@ -105,20 +105,20 @@ test "touch wide: a message's words held, the passage's handles at its ends in t
     let near = fn(r : (Double, Double, Double, Double, Int64), y : Double) { y > r.1 - 30.0 && y < r.1 + r.3 + 30.0 }
     let starts = mbt_compat::arr_filter(grounds, fn(r) { (r.0 - sx).abs() < 1.5 && near(r, sy) })
     let ends = mbt_compat::arr_filter(grounds, fn(r) { (r.0 + r.2 - lx).abs() < 1.5 && near(r, ly) })
-    { let __mbt_aa_30529 = starts.length() > 0; let __mbt_aa_30530 : String = "start's handle at \{mbt_compat::double_to_string(sx)},\{mbt_compat::double_to_string(sy)}, no passage starting there"; if !(__mbt_aa_30529) { panic("assertion failed at touch_wide_wbtest.mbt:94: " + __mbt_aa_30530) } }
-    { let __mbt_aa_30531 = ends.length() > 0; let __mbt_aa_30532 : String = "end's handle at \{mbt_compat::double_to_string(lx)},\{mbt_compat::double_to_string(ly)}, no passage ending there"; if !(__mbt_aa_30531) { panic("assertion failed at touch_wide_wbtest.mbt:95: " + __mbt_aa_30532) } }
+    { let __mbt_aa_30527 = starts.length() > 0; let __mbt_aa_30528 : String = "start's handle at \{mbt_compat::double_to_string(sx)},\{mbt_compat::double_to_string(sy)}, no passage starting there"; if !(__mbt_aa_30527) { panic("assertion failed at touch_wide_wbtest.mbt:94: " + __mbt_aa_30528) } }
+    { let __mbt_aa_30529 = ends.length() > 0; let __mbt_aa_30530 : String = "end's handle at \{mbt_compat::double_to_string(lx)},\{mbt_compat::double_to_string(ly)}, no passage ending there"; if !(__mbt_aa_30529) { panic("assertion failed at touch_wide_wbtest.mbt:95: " + __mbt_aa_30530) } }
     let (_, py, _, _, _) = starts[0]
     // the bar over the passage: its 引用 drawn over it, or the system's text menu over it offering 引用
     let menu = t.text_menu()
     match t.find("引用") {
-      Some((_, quote_y)) => { let __mbt_aa_30533 = quote_y < py && quote_y > py - 60.0; let __mbt_aa_30534 : String = "引用 at \{mbt_compat::double_to_string(quote_y)}, passage at \{mbt_compat::double_to_string(py)}"; if !(__mbt_aa_30533) { panic("assertion failed at touch_wide_wbtest.mbt:100: " + __mbt_aa_30534) } }
+      Some((_, quote_y)) => { let __mbt_aa_30531 = quote_y < py && quote_y > py - 60.0; let __mbt_aa_30532 : String = "引用 at \{mbt_compat::double_to_string(quote_y)}, passage at \{mbt_compat::double_to_string(py)}"; if !(__mbt_aa_30531) { panic("assertion failed at touch_wide_wbtest.mbt:100: " + __mbt_aa_30532) } }
       Option::None => {
-        { let __mbt_aa_30535 = menu.0 && t.text_menu_own().contains("引用"); let __mbt_aa_30536 : String = "no bar with 引用 over the passage: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = menu; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf((__mbt_dbg_t_0.0).to_string()), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.3)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.4)), mbt_compat::mbt_debug_leaf((__mbt_dbg_t_0.5).to_string())]) })}"; if !(__mbt_aa_30535) { panic("assertion failed at touch_wide_wbtest.mbt:102: " + __mbt_aa_30536) } }
-        { let __mbt_aa_30537 = menu.2 <= py + 1.5 && menu.2 + menu.4 >= py; let __mbt_aa_30538 : String = "the menu over \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = menu; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf((__mbt_dbg_t_0.0).to_string()), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.3)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.4)), mbt_compat::mbt_debug_leaf((__mbt_dbg_t_0.5).to_string())]) })}, passage at \{mbt_compat::double_to_string(py)}"; if !(__mbt_aa_30537) { panic("assertion failed at touch_wide_wbtest.mbt:103: " + __mbt_aa_30538) } }
+        { let __mbt_aa_30533 = menu.0 && t.text_menu_own().contains("引用"); let __mbt_aa_30534 : String = "no bar with 引用 over the passage: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = menu; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf((__mbt_dbg_t_0.0).to_string()), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.3)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.4)), mbt_compat::mbt_debug_leaf((__mbt_dbg_t_0.5).to_string())]) })}"; if !(__mbt_aa_30533) { panic("assertion failed at touch_wide_wbtest.mbt:102: " + __mbt_aa_30534) } }
+        { let __mbt_aa_30535 = menu.2 <= py + 1.5 && menu.2 + menu.4 >= py; let __mbt_aa_30536 : String = "the menu over \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = menu; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf((__mbt_dbg_t_0.0).to_string()), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.3)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.4)), mbt_compat::mbt_debug_leaf((__mbt_dbg_t_0.5).to_string())]) })}, passage at \{mbt_compat::double_to_string(py)}"; if !(__mbt_aa_30535) { panic("assertion failed at touch_wide_wbtest.mbt:103: " + __mbt_aa_30536) } }
       }
     }
   } else {
-    { let __mbt_aa_30528 = "no handles over what the finger picked: \{mbt_compat::mbt_debug_render(match (t.picking()) { Some(__mbt_dbg_o_0) => mbt_compat::mbt_debug_some(((__mbt_dbg_o_0).__mbt_debug_repr())), None => mbt_compat::mbt_debug_none() })}"; panic("abort: fail at touch_wide_wbtest.mbt:86: " + __mbt_aa_30528) }
+    { let __mbt_aa_30526 = "no handles over what the finger picked: \{mbt_compat::mbt_debug_render(match (t.picking()) { Some(__mbt_dbg_o_0) => mbt_compat::mbt_debug_some(((__mbt_dbg_o_0).__mbt_debug_repr())), None => mbt_compat::mbt_debug_none() })}"; panic("abort: fail at touch_wide_wbtest.mbt:86: " + __mbt_aa_30526) }
   }
 }
 
@@ -126,8 +126,8 @@ test "touch wide: a message's words held, the passage's handles at its ends in t
 test "touch wide: the sidebar drawn on its own ground, a step under the page's beige, the panes told apart" {
   let t = touch_wide_tester()
   let p = sf::theme().p
-  { let __mbt_aa_30539 = p.sidebar != p.bg; if !(__mbt_aa_30539) { panic("assertion failed at touch_wide_wbtest.mbt:112: expected true") } }
+  { let __mbt_aa_30537 = p.sidebar != p.bg; if !(__mbt_aa_30537) { panic("assertion failed at touch_wide_wbtest.mbt:112: expected true") } }
   let grounds = mbt_compat::arr_map(t.drawn_rects(), fn(r) { r.4 })
-  { let __mbt_aa_30540 = grounds.contains(p.sidebar); let __mbt_aa_30541 : String = "no rect on the sidebar's ground"; if !(__mbt_aa_30540) { panic("assertion failed at touch_wide_wbtest.mbt:114: " + __mbt_aa_30541) } }
-  { let __mbt_aa_30542 = grounds.contains(p.bg); let __mbt_aa_30543 : String = "no rect on the page's ground"; if !(__mbt_aa_30542) { panic("assertion failed at touch_wide_wbtest.mbt:115: " + __mbt_aa_30543) } }
+  { let __mbt_aa_30538 = grounds.contains(p.sidebar); let __mbt_aa_30539 : String = "no rect on the sidebar's ground"; if !(__mbt_aa_30538) { panic("assertion failed at touch_wide_wbtest.mbt:114: " + __mbt_aa_30539) } }
+  { let __mbt_aa_30540 = grounds.contains(p.bg); let __mbt_aa_30541 : String = "no rect on the page's ground"; if !(__mbt_aa_30540) { panic("assertion failed at touch_wide_wbtest.mbt:115: " + __mbt_aa_30541) } }
 }

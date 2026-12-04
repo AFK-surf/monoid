@@ -34,14 +34,14 @@ fn keyed_chat(calls : Array[Made], status? : String, mode? : String, watch? : St
 
   new_run()
   let base = sffixture::fixture(mode)
-  let src : sfbase::Source = { let __mbt_su_b_4574 = base; let __mbt_su_f_4575 : (String, mbt_compat::MbtJson, (Result[mbt_compat::MbtJson, mbt_compat::MbtJson]) -> Unit) -> Unit = fn(name, params, done) {
+  let src : sfbase::Source = { let __mbt_su_b_4572 = base; let __mbt_su_f_4573 : (String, mbt_compat::MbtJson, (Result[mbt_compat::MbtJson, mbt_compat::MbtJson]) -> Unit) -> Unit = fn(name, params, done) {
     calls.push(Made::{ name: name, params: params, bytes: Option::None, done: done })
     if name.starts_with("composer.") {
       (base.call)(name, params, done)
     } else {
       done(Ok(mbt_compat::MbtJson::Object(mbt_compat::ordered_map_new())))
     }
-  }; let __mbt_su_f_4576 : (String, mbt_compat::OrderedMap[String, mbt_compat::MbtJson]) -> sfbase::Topic = fn(name, params) {
+  }; let __mbt_su_f_4574 : (String, mbt_compat::OrderedMap[String, mbt_compat::MbtJson]) -> sfbase::Topic = fn(name, params) {
     let tp = base.topic(name, params).get().snapshot()
     match tp.value {
       Some(mbt_compat::MbtJson::Object(m)) if name == "prefs" && focus_keys.length() > 0 => {
@@ -64,17 +64,17 @@ fn keyed_chat(calls : Array[Made], status? : String, mode? : String, watch? : St
           }
           _ => ()
         }
-        { let __mbt_su_b_4577 : sfbase::Topic = tp; sfbase::Topic::{ value: Some(mbt_compat::MbtJson::Object(o)), error: __mbt_su_b_4577.error, version: __mbt_su_b_4577.version } }
+        { let __mbt_su_b_4575 : sfbase::Topic = tp; sfbase::Topic::{ value: Some(mbt_compat::MbtJson::Object(o)), error: __mbt_su_b_4575.error, version: __mbt_su_b_4575.version } }
       }
       Some(mbt_compat::MbtJson::Object(m)) if name == "chat" && newer => {
         let o = m.copy()
         o.set("newer", mbt_compat::MbtJson::True)
-        { let __mbt_su_b_4578 : sfbase::Topic = tp; sfbase::Topic::{ value: Some(mbt_compat::MbtJson::Object(o)), error: __mbt_su_b_4578.error, version: __mbt_su_b_4578.version } }
+        { let __mbt_su_b_4576 : sfbase::Topic = tp; sfbase::Topic::{ value: Some(mbt_compat::MbtJson::Object(o)), error: __mbt_su_b_4576.error, version: __mbt_su_b_4576.version } }
       }
       Some(mbt_compat::MbtJson::Object(m)) if name == "chat" && watch != "" => {
         let o = m.copy()
         o.set("watch", mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("ask", mbt_compat::MbtJson::String(watch))])))
-        { let __mbt_su_b_4579 : sfbase::Topic = tp; sfbase::Topic::{ value: Some(mbt_compat::MbtJson::Object(o)), error: __mbt_su_b_4579.error, version: __mbt_su_b_4579.version } }
+        { let __mbt_su_b_4577 : sfbase::Topic = tp; sfbase::Topic::{ value: Some(mbt_compat::MbtJson::Object(o)), error: __mbt_su_b_4577.error, version: __mbt_su_b_4577.version } }
       }
       Some(mbt_compat::MbtJson::Object(m)) if name == "chat" && status != "idle" => {
         let o = m.copy()
@@ -88,11 +88,11 @@ fn keyed_chat(calls : Array[Made], status? : String, mode? : String, watch? : St
             _ => a
           }
         })))
-        { let __mbt_su_b_4580 : sfbase::Topic = tp; sfbase::Topic::{ value: Some(mbt_compat::MbtJson::Object(o)), error: __mbt_su_b_4580.error, version: __mbt_su_b_4580.version } }
+        { let __mbt_su_b_4578 : sfbase::Topic = tp; sfbase::Topic::{ value: Some(mbt_compat::MbtJson::Object(o)), error: __mbt_su_b_4578.error, version: __mbt_su_b_4578.version } }
       }
       _ => tp
     }
-  }; sfbase::Source::{ ..__mbt_su_b_4574, call: __mbt_su_f_4575, topic_read: __mbt_su_f_4576 } }
+  }; sfbase::Source::{ ..__mbt_su_b_4572, call: __mbt_su_f_4573, topic_read: __mbt_su_f_4574 } }
   decide_src.v = Some(src)
   open_fixture_over(mode, src)
   let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=1280.0, h=h, platform=0, loc="src/sfapp/chat_keys_wbtest.mbt:87:11-87:96@stillfail")
@@ -108,15 +108,15 @@ test "⌘. stops each of the chat's agents at work (session.stop by its key), an
     t.key(ui::key_of_char('.'), mods=ui::mod_cmd)
     t.draw()
     let made = named(calls, "session.stop")
-    { let __mbt_aa_4581 = made.length(); let __mbt_aa_4582 = 1; let __mbt_aa_4583 : String = status; if !(__mbt_aa_4581 == __mbt_aa_4582) { panic("assert_eq failed at chat_keys_wbtest.mbt:100" + ": " + __mbt_aa_4583) } }
-    { let __mbt_aa_4584 = settings::text(Some(made[0].params), "station"); let __mbt_aa_4585 = "ws1/st1"; if !(__mbt_aa_4584 == __mbt_aa_4585) { panic("assert_eq failed at chat_keys_wbtest.mbt:101") } }
-    { let __mbt_aa_4586 = settings::text(Some(made[0].params), "key"); let __mbt_aa_4587 = "s-c1"; if !(__mbt_aa_4586 == __mbt_aa_4587) { panic("assert_eq failed at chat_keys_wbtest.mbt:102") } }
+    { let __mbt_aa_4579 = made.length(); let __mbt_aa_4580 = 1; let __mbt_aa_4581 : String = status; if !(__mbt_aa_4579 == __mbt_aa_4580) { panic("assert_eq failed at chat_keys_wbtest.mbt:100" + ": " + __mbt_aa_4581) } }
+    { let __mbt_aa_4582 = settings::text(Some(made[0].params), "station"); let __mbt_aa_4583 = "ws1/st1"; if !(__mbt_aa_4582 == __mbt_aa_4583) { panic("assert_eq failed at chat_keys_wbtest.mbt:101") } }
+    { let __mbt_aa_4584 = settings::text(Some(made[0].params), "key"); let __mbt_aa_4585 = "s-c1"; if !(__mbt_aa_4584 == __mbt_aa_4585) { panic("assert_eq failed at chat_keys_wbtest.mbt:102") } }
   }
   let calls : Array[Made] = []
   let t = keyed_chat(calls)
   t.key(ui::key_of_char('.'), mods=ui::mod_cmd)
   t.draw()
-  { let __mbt_aa_4588 = named(calls, "session.stop").length(); let __mbt_aa_4589 = 0; if !(__mbt_aa_4588 == __mbt_aa_4589) { panic("assert_eq failed at chat_keys_wbtest.mbt:108") } }
+  { let __mbt_aa_4586 = named(calls, "session.stop").length(); let __mbt_aa_4587 = 0; if !(__mbt_aa_4586 == __mbt_aa_4587) { panic("assert_eq failed at chat_keys_wbtest.mbt:108") } }
 }
 
 ///|
@@ -130,27 +130,27 @@ test "the head of an agent's history beside the chat stops its turn while it wor
     t.frame()
     t.frame()
     let stops = in_panel(t, "停止")
-    { let __mbt_aa_4590 = stops.length(); let __mbt_aa_4591 = 1; let __mbt_aa_4592 : String = status; if !(__mbt_aa_4590 == __mbt_aa_4591) { panic("assert_eq failed at chat_keys_wbtest.mbt:122" + ": " + __mbt_aa_4592) } }
+    { let __mbt_aa_4588 = stops.length(); let __mbt_aa_4589 = 1; let __mbt_aa_4590 : String = status; if !(__mbt_aa_4588 == __mbt_aa_4589) { panic("assert_eq failed at chat_keys_wbtest.mbt:122" + ": " + __mbt_aa_4590) } }
     let ios = in_panel(t, "只看收发")
-    { let __mbt_aa_4593 = ios.length(); let __mbt_aa_4594 = 1; let __mbt_aa_4595 : String = status; if !(__mbt_aa_4593 == __mbt_aa_4594) { panic("assert_eq failed at chat_keys_wbtest.mbt:124" + ": " + __mbt_aa_4595) } }
+    { let __mbt_aa_4591 = ios.length(); let __mbt_aa_4592 = 1; let __mbt_aa_4593 : String = status; if !(__mbt_aa_4591 == __mbt_aa_4592) { panic("assert_eq failed at chat_keys_wbtest.mbt:124" + ": " + __mbt_aa_4593) } }
     let (x, y, w, h) = stops[0].rect
     let (ix, iy, _, ih) = ios[0].rect
     // (as tall as 只看收发, on its row, before it)
-    { let __mbt_aa_4596 = h; let __mbt_aa_4597 = ih; let __mbt_aa_4598 : String = status; if !(__mbt_aa_4596 == __mbt_aa_4597) { panic("assert_eq failed at chat_keys_wbtest.mbt:128" + ": " + __mbt_aa_4598) } }
-    { let __mbt_aa_4599 = y + h / 2.0; let __mbt_aa_4600 = iy + ih / 2.0; let __mbt_aa_4601 : String = status; if !(__mbt_aa_4599 == __mbt_aa_4600) { panic("assert_eq failed at chat_keys_wbtest.mbt:129" + ": " + __mbt_aa_4601) } }
-    { let __mbt_aa_4602 = x + w <= ix; let __mbt_aa_4603 : String = status; if !(__mbt_aa_4602) { panic("assertion failed at chat_keys_wbtest.mbt:130: " + __mbt_aa_4603) } }
+    { let __mbt_aa_4594 = h; let __mbt_aa_4595 = ih; let __mbt_aa_4596 : String = status; if !(__mbt_aa_4594 == __mbt_aa_4595) { panic("assert_eq failed at chat_keys_wbtest.mbt:128" + ": " + __mbt_aa_4596) } }
+    { let __mbt_aa_4597 = y + h / 2.0; let __mbt_aa_4598 = iy + ih / 2.0; let __mbt_aa_4599 : String = status; if !(__mbt_aa_4597 == __mbt_aa_4598) { panic("assert_eq failed at chat_keys_wbtest.mbt:129" + ": " + __mbt_aa_4599) } }
+    { let __mbt_aa_4600 = x + w <= ix; let __mbt_aa_4601 : String = status; if !(__mbt_aa_4600) { panic("assertion failed at chat_keys_wbtest.mbt:130: " + __mbt_aa_4601) } }
     t.tap(x + w / 2.0, y + h / 2.0)
     t.draw()
     let made = named(calls, "session.stop")
-    { let __mbt_aa_4604 = made.length(); let __mbt_aa_4605 = 1; let __mbt_aa_4606 : String = status; if !(__mbt_aa_4604 == __mbt_aa_4605) { panic("assert_eq failed at chat_keys_wbtest.mbt:134" + ": " + __mbt_aa_4606) } }
-    { let __mbt_aa_4607 = settings::text(Some(made[0].params), "key"); let __mbt_aa_4608 = "s-c1"; if !(__mbt_aa_4607 == __mbt_aa_4608) { panic("assert_eq failed at chat_keys_wbtest.mbt:135") } }
+    { let __mbt_aa_4602 = made.length(); let __mbt_aa_4603 = 1; let __mbt_aa_4604 : String = status; if !(__mbt_aa_4602 == __mbt_aa_4603) { panic("assert_eq failed at chat_keys_wbtest.mbt:134" + ": " + __mbt_aa_4604) } }
+    { let __mbt_aa_4605 = settings::text(Some(made[0].params), "key"); let __mbt_aa_4606 = "s-c1"; if !(__mbt_aa_4605 == __mbt_aa_4606) { panic("assert_eq failed at chat_keys_wbtest.mbt:135") } }
   }
   let calls : Array[Made] = []
   let t = keyed_chat(calls, mode="chat-history-side")
   t.frame()
   t.frame()
-  { let __mbt_aa_4609 = in_panel(t, "停止").length(); let __mbt_aa_4610 = 0; if !(__mbt_aa_4609 == __mbt_aa_4610) { panic("assert_eq failed at chat_keys_wbtest.mbt:141") } }
-  { let __mbt_aa_4611 = in_panel(t, "只看收发").length(); let __mbt_aa_4612 = 1; if !(__mbt_aa_4611 == __mbt_aa_4612) { panic("assert_eq failed at chat_keys_wbtest.mbt:142") } }
+  { let __mbt_aa_4607 = in_panel(t, "停止").length(); let __mbt_aa_4608 = 0; if !(__mbt_aa_4607 == __mbt_aa_4608) { panic("assert_eq failed at chat_keys_wbtest.mbt:141") } }
+  { let __mbt_aa_4609 = in_panel(t, "只看收发").length(); let __mbt_aa_4610 = 1; if !(__mbt_aa_4609 == __mbt_aa_4610) { panic("assert_eq failed at chat_keys_wbtest.mbt:142") } }
 }
 
 ///|
@@ -160,15 +160,15 @@ test "⌘⇧H opens the chat's first agent's history beside it; again, with it i
   t.key(ui::key_of_char('h'), mods=ui::mod_cmd | ui::mod_shift_key)
   t.draw()
   let opened = named(calls, "chat.tabs.open")
-  { let __mbt_aa_4613 = opened.length(); let __mbt_aa_4614 = 1; if !(__mbt_aa_4613 == __mbt_aa_4614) { panic("assert_eq failed at chat_keys_wbtest.mbt:152") } }
-  { let __mbt_aa_4615 = settings::text(Some(opened[0].params), "tab"); let __mbt_aa_4616 = "s-c1"; if !(__mbt_aa_4615 == __mbt_aa_4616) { panic("assert_eq failed at chat_keys_wbtest.mbt:153") } }
+  { let __mbt_aa_4611 = opened.length(); let __mbt_aa_4612 = 1; if !(__mbt_aa_4611 == __mbt_aa_4612) { panic("assert_eq failed at chat_keys_wbtest.mbt:152") } }
+  { let __mbt_aa_4613 = settings::text(Some(opened[0].params), "tab"); let __mbt_aa_4614 = "s-c1"; if !(__mbt_aa_4613 == __mbt_aa_4614) { panic("assert_eq failed at chat_keys_wbtest.mbt:153") } }
   // (its history in front, as the core keeps the panel: the fixture's chat-history-side)
   let calls : Array[Made] = []
   let t = keyed_chat(calls, mode="chat-history-side")
   t.key(ui::key_of_char('h'), mods=ui::mod_cmd | ui::mod_shift_key)
   t.draw()
-  { let __mbt_aa_4617 = named(calls, "chat.tabs.clear").length(); let __mbt_aa_4618 = 1; if !(__mbt_aa_4617 == __mbt_aa_4618) { panic("assert_eq failed at chat_keys_wbtest.mbt:159") } }
-  { let __mbt_aa_4619 = named(calls, "chat.tabs.open").length(); let __mbt_aa_4620 = 0; if !(__mbt_aa_4619 == __mbt_aa_4620) { panic("assert_eq failed at chat_keys_wbtest.mbt:160") } }
+  { let __mbt_aa_4615 = named(calls, "chat.tabs.clear").length(); let __mbt_aa_4616 = 1; if !(__mbt_aa_4615 == __mbt_aa_4616) { panic("assert_eq failed at chat_keys_wbtest.mbt:159") } }
+  { let __mbt_aa_4617 = named(calls, "chat.tabs.open").length(); let __mbt_aa_4618 = 0; if !(__mbt_aa_4617 == __mbt_aa_4618) { panic("assert_eq failed at chat_keys_wbtest.mbt:160") } }
 }
 
 ///|
@@ -178,16 +178,16 @@ test "⌘⇧E puts the chat in the archive (chat.archive), says so by its title 
   t.key(ui::key_of_char('e'), mods=ui::mod_cmd | ui::mod_shift_key)
   t.draw()
   let made = named(calls, "chat.archive")
-  { let __mbt_aa_4621 = made.length(); let __mbt_aa_4622 = 1; if !(__mbt_aa_4621 == __mbt_aa_4622) { panic("assert_eq failed at chat_keys_wbtest.mbt:170") } }
-  { let __mbt_aa_4623 = settings::text(Some(made[0].params), "session"); let __mbt_aa_4624 = "s-c1"; if !(__mbt_aa_4623 == __mbt_aa_4624) { panic("assert_eq failed at chat_keys_wbtest.mbt:171") } }
-  { let __mbt_aa_4625 = settings::field(Some(made[0].params), "archived") is Some(mbt_compat::MbtJson::True); if !(__mbt_aa_4625) { panic("assertion failed at chat_keys_wbtest.mbt:172: expected true") } }
+  { let __mbt_aa_4619 = made.length(); let __mbt_aa_4620 = 1; if !(__mbt_aa_4619 == __mbt_aa_4620) { panic("assert_eq failed at chat_keys_wbtest.mbt:170") } }
+  { let __mbt_aa_4621 = settings::text(Some(made[0].params), "session"); let __mbt_aa_4622 = "s-c1"; if !(__mbt_aa_4621 == __mbt_aa_4622) { panic("assert_eq failed at chat_keys_wbtest.mbt:171") } }
+  { let __mbt_aa_4623 = settings::field(Some(made[0].params), "archived") is Some(mbt_compat::MbtJson::True); if !(__mbt_aa_4623) { panic("assertion failed at chat_keys_wbtest.mbt:172: expected true") } }
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_4626 = sfbase::app.toast.get().words; let __mbt_aa_4627 = "已归档「整理发布清单」"; if !(__mbt_aa_4626 == __mbt_aa_4627) { panic("assert_eq failed at chat_keys_wbtest.mbt:174") } }
+  { let __mbt_aa_4624 = sfbase::app.toast.get().words; let __mbt_aa_4625 = "已归档「整理发布清单」"; if !(__mbt_aa_4624 == __mbt_aa_4625) { panic("assert_eq failed at chat_keys_wbtest.mbt:174") } }
   // (no longer the chat in front: on to its neighbour in the list, or the list)
-  { let __mbt_aa_4628 = match sfbase::app.nav.top() {
+  { let __mbt_aa_4626 = match sfbase::app.nav.top() {
     .Chat(r) => r.session != "s-c1"
     _ => true
-  }; if !(__mbt_aa_4628) { panic("assertion failed at chat_keys_wbtest.mbt:176: expected true") } }
+  }; if !(__mbt_aa_4626) { panic("assertion failed at chat_keys_wbtest.mbt:176: expected true") } }
 }
 
 ///|
@@ -197,11 +197,11 @@ test "Space with no field focused: the chat's composer says 按空格输入, and
   let focused = fn() { mbt_compat::opt_map(t.focused(), fn(s) { "\{(s.role).to_string()} \{s.label}" }).unwrap_or("none") }
   t.ctx().blur()
   t.run_for(film_step_ms)
-  { let __mbt_aa_4629 = t.find("按空格输入") is Some(_); let __mbt_aa_4630 : String = "before: \{focused()}"; if !(__mbt_aa_4629) { panic("assertion failed at chat_keys_wbtest.mbt:191: " + __mbt_aa_4630) } }
+  { let __mbt_aa_4627 = t.find("按空格输入") is Some(_); let __mbt_aa_4628 : String = "before: \{focused()}"; if !(__mbt_aa_4627) { panic("assertion failed at chat_keys_wbtest.mbt:191: " + __mbt_aa_4628) } }
   t.key(ui::key_space)
   t.run_for(film_step_ms)
-  { let __mbt_aa_4631 = focused(); let __mbt_aa_4632 = "TextField 发消息"; if !(__mbt_aa_4631 == __mbt_aa_4632) { panic("assert_eq failed at chat_keys_wbtest.mbt:194") } }
-  { let __mbt_aa_4633 = t.find("按空格输入") is Option::None; if !(__mbt_aa_4633) { panic("assertion failed at chat_keys_wbtest.mbt:195: expected true") } }
+  { let __mbt_aa_4629 = focused(); let __mbt_aa_4630 = "TextField 发消息"; if !(__mbt_aa_4629 == __mbt_aa_4630) { panic("assert_eq failed at chat_keys_wbtest.mbt:194") } }
+  { let __mbt_aa_4631 = t.find("按空格输入") is Option::None; if !(__mbt_aa_4631) { panic("assertion failed at chat_keys_wbtest.mbt:195: expected true") } }
 }
 
 ///|
@@ -211,24 +211,24 @@ test "Space cannot focus the composer while a space-taking control has focus: th
   let focused = fn() { mbt_compat::opt_map(t.focused(), fn(s) { "\{(s.role).to_string()} \{s.label}" }).unwrap_or("none") }
   t.ctx().blur()
   t.run_for(film_step_ms)
-  { let __mbt_aa_4634 = t.find("按空格输入") is Some(_); let __mbt_aa_4635 : String = "unfocused: \{focused()}"; if !(__mbt_aa_4634) { panic("assertion failed at chat_keys_wbtest.mbt:205: " + __mbt_aa_4635) } }
+  { let __mbt_aa_4632 = t.find("按空格输入") is Some(_); let __mbt_aa_4633 : String = "unfocused: \{focused()}"; if !(__mbt_aa_4632) { panic("assertion failed at chat_keys_wbtest.mbt:205: " + __mbt_aa_4633) } }
   // Tab moves keyboard focus to a button that consumes Space: the composer must not promise 按空格输入.
   t.tab()
   t.run_for(film_step_ms)
-  { let __mbt_aa_4636 = t.focused() is Some(s) && s.role != .TextField; let __mbt_aa_4637 : String = "tabbed to control: \{focused()}"; if !(__mbt_aa_4636) { panic("assertion failed at chat_keys_wbtest.mbt:209: " + __mbt_aa_4637) } }
-  { let __mbt_aa_4638 = t.find("按空格输入") is Option::None; let __mbt_aa_4639 : String = "with control focused: \{focused()}"; if !(__mbt_aa_4638) { panic("assertion failed at chat_keys_wbtest.mbt:210: " + __mbt_aa_4639) } }
-  { let __mbt_aa_4640 = t.find("发消息") is Some(_); let __mbt_aa_4641 : String = "fallback placeholder with control focused: \{focused()}"; if !(__mbt_aa_4640) { panic("assertion failed at chat_keys_wbtest.mbt:211: " + __mbt_aa_4641) } }
+  { let __mbt_aa_4634 = t.focused() is Some(s) && s.role != .TextField; let __mbt_aa_4635 : String = "tabbed to control: \{focused()}"; if !(__mbt_aa_4634) { panic("assertion failed at chat_keys_wbtest.mbt:209: " + __mbt_aa_4635) } }
+  { let __mbt_aa_4636 = t.find("按空格输入") is Option::None; let __mbt_aa_4637 : String = "with control focused: \{focused()}"; if !(__mbt_aa_4636) { panic("assertion failed at chat_keys_wbtest.mbt:210: " + __mbt_aa_4637) } }
+  { let __mbt_aa_4638 = t.find("发消息") is Some(_); let __mbt_aa_4639 : String = "fallback placeholder with control focused: \{focused()}"; if !(__mbt_aa_4638) { panic("assertion failed at chat_keys_wbtest.mbt:211: " + __mbt_aa_4639) } }
   // Verify pressing Space does not focus the composer while the control holds focus.
   t.key(ui::key_space)
   t.run_for(film_step_ms)
-  { let __mbt_aa_4642 = focused() != "TextField 发消息"; let __mbt_aa_4643 : String = "Space did not focus composer: \{focused()}"; if !(__mbt_aa_4642) { panic("assertion failed at chat_keys_wbtest.mbt:215: " + __mbt_aa_4643) } }
+  { let __mbt_aa_4640 = focused() != "TextField 发消息"; let __mbt_aa_4641 : String = "Space did not focus composer: \{focused()}"; if !(__mbt_aa_4640) { panic("assertion failed at chat_keys_wbtest.mbt:215: " + __mbt_aa_4641) } }
   // Clearing focus restores 按空格输入 and Space focuses the composer again.
   t.ctx().blur()
   t.run_for(film_step_ms)
-  { let __mbt_aa_4644 = t.find("按空格输入") is Some(_); let __mbt_aa_4645 : String = "after blur: \{focused()}"; if !(__mbt_aa_4644) { panic("assertion failed at chat_keys_wbtest.mbt:219: " + __mbt_aa_4645) } }
+  { let __mbt_aa_4642 = t.find("按空格输入") is Some(_); let __mbt_aa_4643 : String = "after blur: \{focused()}"; if !(__mbt_aa_4642) { panic("assertion failed at chat_keys_wbtest.mbt:219: " + __mbt_aa_4643) } }
   t.key(ui::key_space)
   t.run_for(film_step_ms)
-  { let __mbt_aa_4646 = focused(); let __mbt_aa_4647 = "TextField 发消息"; if !(__mbt_aa_4646 == __mbt_aa_4647) { panic("assert_eq failed at chat_keys_wbtest.mbt:222") } }
+  { let __mbt_aa_4644 = focused(); let __mbt_aa_4645 = "TextField 发消息"; if !(__mbt_aa_4644 == __mbt_aa_4645) { panic("assert_eq failed at chat_keys_wbtest.mbt:222") } }
 }
 
 ///|
@@ -238,41 +238,41 @@ test "Space cannot focus the composer while recording shortcuts, unfocused windo
   let focused = fn() { mbt_compat::opt_map(t.focused(), fn(s) { "\{(s.role).to_string()} \{s.label}" }).unwrap_or("none") }
   t.ctx().blur()
   t.run_for(film_step_ms)
-  { let __mbt_aa_4648 = t.find("按空格输入") is Some(_); let __mbt_aa_4649 : String = "baseline"; if !(__mbt_aa_4648) { panic("assertion failed at chat_keys_wbtest.mbt:232: " + __mbt_aa_4649) } }
+  { let __mbt_aa_4646 = t.find("按空格输入") is Some(_); let __mbt_aa_4647 : String = "baseline"; if !(__mbt_aa_4646) { panic("assertion failed at chat_keys_wbtest.mbt:232: " + __mbt_aa_4647) } }
   // Shortcut recording clears the keymap: hide 按空格输入 until recording ends.
   settings::keys_recording.set("chat.stop")
   t.run_for(film_step_ms)
-  { let __mbt_aa_4650 = t.find("按空格输入") is Option::None; let __mbt_aa_4651 : String = "while recording shortcuts"; if !(__mbt_aa_4650) { panic("assertion failed at chat_keys_wbtest.mbt:236: " + __mbt_aa_4651) } }
-  { let __mbt_aa_4652 = t.find("发消息") is Some(_); let __mbt_aa_4653 : String = "fallback while recording shortcuts"; if !(__mbt_aa_4652) { panic("assertion failed at chat_keys_wbtest.mbt:237: " + __mbt_aa_4653) } }
+  { let __mbt_aa_4648 = t.find("按空格输入") is Option::None; let __mbt_aa_4649 : String = "while recording shortcuts"; if !(__mbt_aa_4648) { panic("assertion failed at chat_keys_wbtest.mbt:236: " + __mbt_aa_4649) } }
+  { let __mbt_aa_4650 = t.find("发消息") is Some(_); let __mbt_aa_4651 : String = "fallback while recording shortcuts"; if !(__mbt_aa_4650) { panic("assertion failed at chat_keys_wbtest.mbt:237: " + __mbt_aa_4651) } }
   t.key(ui::key_space)
   t.run_for(film_step_ms)
-  { let __mbt_aa_4654 = focused() != "TextField 发消息"; let __mbt_aa_4655 : String = "Space blocked while recording"; if !(__mbt_aa_4654) { panic("assertion failed at chat_keys_wbtest.mbt:240: " + __mbt_aa_4655) } }
+  { let __mbt_aa_4652 = focused() != "TextField 发消息"; let __mbt_aa_4653 : String = "Space blocked while recording"; if !(__mbt_aa_4652) { panic("assertion failed at chat_keys_wbtest.mbt:240: " + __mbt_aa_4653) } }
   settings::keys_recording.set("")
   t.run_for(film_step_ms)
-  { let __mbt_aa_4656 = t.find("按空格输入") is Some(_); let __mbt_aa_4657 : String = "after recording ends"; if !(__mbt_aa_4656) { panic("assertion failed at chat_keys_wbtest.mbt:243: " + __mbt_aa_4657) } }
+  { let __mbt_aa_4654 = t.find("按空格输入") is Some(_); let __mbt_aa_4655 : String = "after recording ends"; if !(__mbt_aa_4654) { panic("assertion failed at chat_keys_wbtest.mbt:243: " + __mbt_aa_4655) } }
   // App window not in front: hide 按空格输入 until foreground focus returns.
   t.app_state(true, false)
   t.run_for(film_step_ms)
-  { let __mbt_aa_4658 = t.find("按空格输入") is Option::None; let __mbt_aa_4659 : String = "while app unfocused"; if !(__mbt_aa_4658) { panic("assertion failed at chat_keys_wbtest.mbt:247: " + __mbt_aa_4659) } }
-  { let __mbt_aa_4660 = t.find("发消息") is Some(_); let __mbt_aa_4661 : String = "fallback while app unfocused"; if !(__mbt_aa_4660) { panic("assertion failed at chat_keys_wbtest.mbt:248: " + __mbt_aa_4661) } }
+  { let __mbt_aa_4656 = t.find("按空格输入") is Option::None; let __mbt_aa_4657 : String = "while app unfocused"; if !(__mbt_aa_4656) { panic("assertion failed at chat_keys_wbtest.mbt:247: " + __mbt_aa_4657) } }
+  { let __mbt_aa_4658 = t.find("发消息") is Some(_); let __mbt_aa_4659 : String = "fallback while app unfocused"; if !(__mbt_aa_4658) { panic("assertion failed at chat_keys_wbtest.mbt:248: " + __mbt_aa_4659) } }
   t.app_state(true, true)
   t.run_for(film_step_ms)
-  { let __mbt_aa_4662 = t.find("按空格输入") is Some(_); let __mbt_aa_4663 : String = "after app focused again"; if !(__mbt_aa_4662) { panic("assertion failed at chat_keys_wbtest.mbt:251: " + __mbt_aa_4663) } }
+  { let __mbt_aa_4660 = t.find("按空格输入") is Some(_); let __mbt_aa_4661 : String = "after app focused again"; if !(__mbt_aa_4660) { panic("assertion failed at chat_keys_wbtest.mbt:251: " + __mbt_aa_4661) } }
   // Non-presenter modal overlay (⌘K switcher) with its field blurred: neither presenting() nor field_has_focus() is
   // true, yet the modal blocks Space from reaching the chat composer underneath.
   t.key(ui::key_of_char('k'), mods=ui::mod_cmd)
   t.run_for(ui::move_most_ms)
   t.ctx().blur()
   t.run_for(film_step_ms)
-  { let __mbt_aa_4664 = sf::presenting(); let __mbt_aa_4665 : String = "switcher is not a presenter"; if __mbt_aa_4664 { panic("assertion failed at chat_keys_wbtest.mbt:258: " + __mbt_aa_4665) } }
-  { let __mbt_aa_4666 = ui::field_has_focus(); let __mbt_aa_4667 : String = "switcher field blurred"; if __mbt_aa_4666 { panic("assertion failed at chat_keys_wbtest.mbt:259: " + __mbt_aa_4667) } }
-  { let __mbt_aa_4668 = t.find("按空格输入") is Option::None; let __mbt_aa_4669 : String = "under modal switcher"; if !(__mbt_aa_4668) { panic("assertion failed at chat_keys_wbtest.mbt:260: " + __mbt_aa_4669) } }
+  { let __mbt_aa_4662 = sf::presenting(); let __mbt_aa_4663 : String = "switcher is not a presenter"; if __mbt_aa_4662 { panic("assertion failed at chat_keys_wbtest.mbt:258: " + __mbt_aa_4663) } }
+  { let __mbt_aa_4664 = ui::field_has_focus(); let __mbt_aa_4665 : String = "switcher field blurred"; if __mbt_aa_4664 { panic("assertion failed at chat_keys_wbtest.mbt:259: " + __mbt_aa_4665) } }
+  { let __mbt_aa_4666 = t.find("按空格输入") is Option::None; let __mbt_aa_4667 : String = "under modal switcher"; if !(__mbt_aa_4666) { panic("assertion failed at chat_keys_wbtest.mbt:260: " + __mbt_aa_4667) } }
   t.key(ui::key_space)
   t.run_for(film_step_ms)
-  { let __mbt_aa_4670 = focused() != "TextField 发消息"; let __mbt_aa_4671 : String = "Space blocked under modal switcher"; if !(__mbt_aa_4670) { panic("assertion failed at chat_keys_wbtest.mbt:263: " + __mbt_aa_4671) } }
+  { let __mbt_aa_4668 = focused() != "TextField 发消息"; let __mbt_aa_4669 : String = "Space blocked under modal switcher"; if !(__mbt_aa_4668) { panic("assertion failed at chat_keys_wbtest.mbt:263: " + __mbt_aa_4669) } }
   t.key(ui::key_escape)
   t.run_for(film_step_ms)
-  { let __mbt_aa_4672 = t.find("按空格输入") is Some(_); let __mbt_aa_4673 : String = "after modal switcher closed"; if !(__mbt_aa_4672) { panic("assertion failed at chat_keys_wbtest.mbt:266: " + __mbt_aa_4673) } }
+  { let __mbt_aa_4670 = t.find("按空格输入") is Some(_); let __mbt_aa_4671 : String = "after modal switcher closed"; if !(__mbt_aa_4670) { panic("assertion failed at chat_keys_wbtest.mbt:266: " + __mbt_aa_4671) } }
 }
 
 ///|
@@ -282,14 +282,14 @@ test "composer focus hint falls back to the next reachable binding when Space is
   let focused = fn() { mbt_compat::opt_map(t.focused(), fn(s) { "\{(s.role).to_string()} \{s.label}" }).unwrap_or("none") }
   t.ctx().blur()
   t.run_for(film_step_ms)
-  { let __mbt_aa_4674 = t.find("按空格输入") is Some(_); let __mbt_aa_4675 : String = "unfocused uses first binding Space"; if !(__mbt_aa_4674) { panic("assertion failed at chat_keys_wbtest.mbt:276: " + __mbt_aa_4675) } }
+  { let __mbt_aa_4672 = t.find("按空格输入") is Some(_); let __mbt_aa_4673 : String = "unfocused uses first binding Space"; if !(__mbt_aa_4672) { panic("assertion failed at chat_keys_wbtest.mbt:276: " + __mbt_aa_4673) } }
   t.tab()
   t.run_for(film_step_ms)
-  { let __mbt_aa_4676 = t.find("按空格输入") is Option::None; let __mbt_aa_4677 : String = "Space blocked by focused control"; if !(__mbt_aa_4676) { panic("assertion failed at chat_keys_wbtest.mbt:279: " + __mbt_aa_4677) } }
-  { let __mbt_aa_4678 = t.find("按⌘L输入") is Some(_); let __mbt_aa_4679 : String = "falls back to reachable Mod+L binding"; if !(__mbt_aa_4678) { panic("assertion failed at chat_keys_wbtest.mbt:280: " + __mbt_aa_4679) } }
+  { let __mbt_aa_4674 = t.find("按空格输入") is Option::None; let __mbt_aa_4675 : String = "Space blocked by focused control"; if !(__mbt_aa_4674) { panic("assertion failed at chat_keys_wbtest.mbt:279: " + __mbt_aa_4675) } }
+  { let __mbt_aa_4676 = t.find("按⌘L输入") is Some(_); let __mbt_aa_4677 : String = "falls back to reachable Mod+L binding"; if !(__mbt_aa_4676) { panic("assertion failed at chat_keys_wbtest.mbt:280: " + __mbt_aa_4677) } }
   t.key(ui::key_of_char('l'), mods=ui::mod_cmd)
   t.run_for(film_step_ms)
-  { let __mbt_aa_4680 = focused(); let __mbt_aa_4681 = "TextField 发消息"; if !(__mbt_aa_4680 == __mbt_aa_4681) { panic("assert_eq failed at chat_keys_wbtest.mbt:283") } }
+  { let __mbt_aa_4678 = focused(); let __mbt_aa_4679 = "TextField 发消息"; if !(__mbt_aa_4678 == __mbt_aa_4679) { panic("assert_eq failed at chat_keys_wbtest.mbt:283") } }
 }
 
 ///|
@@ -299,13 +299,13 @@ test "⌘⇧E on a chat keeping watch asks first, in the core's words: 取消 ke
   let t = keyed_chat(calls, watch=watch)
   t.key(ui::key_of_char('e'), mods=ui::mod_cmd | ui::mod_shift_key)
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_4682 = t.find("归档对话") is Some(_) && t.find("整理发布清单") is Some(_); if !(__mbt_aa_4682) { panic("assertion failed at chat_keys_wbtest.mbt:293: expected true") } }
-  { let __mbt_aa_4683 = t.find(watch) is Some(_); if !(__mbt_aa_4683) { panic("assertion failed at chat_keys_wbtest.mbt:294: expected true") } }
-  { let __mbt_aa_4684 = named(calls, "chat.archive").length(); let __mbt_aa_4685 = 0; if !(__mbt_aa_4684 == __mbt_aa_4685) { panic("assert_eq failed at chat_keys_wbtest.mbt:295") } }
+  { let __mbt_aa_4680 = t.find("归档对话") is Some(_) && t.find("整理发布清单") is Some(_); if !(__mbt_aa_4680) { panic("assertion failed at chat_keys_wbtest.mbt:293: expected true") } }
+  { let __mbt_aa_4681 = t.find(watch) is Some(_); if !(__mbt_aa_4681) { panic("assertion failed at chat_keys_wbtest.mbt:294: expected true") } }
+  { let __mbt_aa_4682 = named(calls, "chat.archive").length(); let __mbt_aa_4683 = 0; if !(__mbt_aa_4682 == __mbt_aa_4683) { panic("assert_eq failed at chat_keys_wbtest.mbt:295") } }
   t.tap_text("取消")
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_4686 = t.find("归档对话") is Option::None; if !(__mbt_aa_4686) { panic("assertion failed at chat_keys_wbtest.mbt:298: expected true") } }
-  { let __mbt_aa_4687 = named(calls, "chat.archive").length(); let __mbt_aa_4688 = 0; if !(__mbt_aa_4687 == __mbt_aa_4688) { panic("assert_eq failed at chat_keys_wbtest.mbt:299") } }
+  { let __mbt_aa_4684 = t.find("归档对话") is Option::None; if !(__mbt_aa_4684) { panic("assertion failed at chat_keys_wbtest.mbt:298: expected true") } }
+  { let __mbt_aa_4685 = named(calls, "chat.archive").length(); let __mbt_aa_4686 = 0; if !(__mbt_aa_4685 == __mbt_aa_4686) { panic("assert_eq failed at chat_keys_wbtest.mbt:299") } }
   // asked again, and confirmed
   t.key(ui::key_of_char('e'), mods=ui::mod_cmd | ui::mod_shift_key)
   t.run_for(ui::move_most_ms)
@@ -315,10 +315,10 @@ test "⌘⇧E on a chat keeping watch asks first, in the core's words: 取消 ke
       let (bx, by, bw, bh) = b.rect
       t.tap(bx + bw / 2.0, by + bh / 2.0)
       t.run_for(ui::move_most_ms)
-      { let __mbt_aa_4690 = named(calls, "chat.archive").length(); let __mbt_aa_4691 = 1; if !(__mbt_aa_4690 == __mbt_aa_4691) { panic("assert_eq failed at chat_keys_wbtest.mbt:307") } }
-      { let __mbt_aa_4692 = sfbase::app.toast.get().words; let __mbt_aa_4693 = "已归档「整理发布清单」"; if !(__mbt_aa_4692 == __mbt_aa_4693) { panic("assert_eq failed at chat_keys_wbtest.mbt:308") } }
+      { let __mbt_aa_4688 = named(calls, "chat.archive").length(); let __mbt_aa_4689 = 1; if !(__mbt_aa_4688 == __mbt_aa_4689) { panic("assert_eq failed at chat_keys_wbtest.mbt:307") } }
+      { let __mbt_aa_4690 = sfbase::app.toast.get().words; let __mbt_aa_4691 = "已归档「整理发布清单」"; if !(__mbt_aa_4690 == __mbt_aa_4691) { panic("assert_eq failed at chat_keys_wbtest.mbt:308") } }
     }
-    _ => { { let __mbt_aa_4689 = "no 归档 in the dialog"; panic("abort: fail at chat_keys_wbtest.mbt:303: " + __mbt_aa_4689) } }
+    _ => { { let __mbt_aa_4687 = "no 归档 in the dialog"; panic("abort: fail at chat_keys_wbtest.mbt:303: " + __mbt_aa_4687) } }
   }
 }
 
@@ -328,7 +328,7 @@ test "⌘⇧E on a chat already in the archive asks the core nothing" {
   let t = keyed_chat(calls, mode="chat-archived")
   t.key(ui::key_of_char('e'), mods=ui::mod_cmd | ui::mod_shift_key)
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_4694 = named(calls, "chat.archive").length(); let __mbt_aa_4695 = 0; if !(__mbt_aa_4694 == __mbt_aa_4695) { panic("assert_eq failed at chat_keys_wbtest.mbt:317") } }
+  { let __mbt_aa_4692 = named(calls, "chat.archive").length(); let __mbt_aa_4693 = 0; if !(__mbt_aa_4692 == __mbt_aa_4693) { panic("assert_eq failed at chat_keys_wbtest.mbt:317") } }
 }
 
 ///|
@@ -337,7 +337,7 @@ test "Escape in a chat with its side panel open closes all of its tabs (chat.tab
   let t = keyed_chat(calls, mode="chat-history-side")
   t.key(ui::key_escape)
   t.draw()
-  { let __mbt_aa_4696 = named(calls, "chat.tabs.clear").length(); let __mbt_aa_4697 = 1; if !(__mbt_aa_4696 == __mbt_aa_4697) { panic("assert_eq failed at chat_keys_wbtest.mbt:326") } }
+  { let __mbt_aa_4694 = named(calls, "chat.tabs.clear").length(); let __mbt_aa_4695 = 1; if !(__mbt_aa_4694 == __mbt_aa_4695) { panic("assert_eq failed at chat_keys_wbtest.mbt:326") } }
 }
 
 ///|
@@ -349,10 +349,10 @@ test "⌘W closes the visible side panel, including a file and several tabs, wit
     // The composer may have focus when the shortcut is pressed.
     t.click(.TextField, label="发消息")
     t.key(ui::key_of_char('w'), mods=ui::mod_cmd)
-    { let __mbt_aa_4698 = named(calls, "chat.tabs.clear").length(); let __mbt_aa_4699 = 1; let __mbt_aa_4700 : String = "\{mode}"; if !(__mbt_aa_4698 == __mbt_aa_4699) { panic("assert_eq failed at chat_keys_wbtest.mbt:338" + ": " + __mbt_aa_4700) } }
-    { let __mbt_aa_4701 = t.window_acts().is_empty(); let __mbt_aa_4702 : String = "\{mode}"; if !(__mbt_aa_4701) { panic("assertion failed at chat_keys_wbtest.mbt:339: " + __mbt_aa_4702) } }
+    { let __mbt_aa_4696 = named(calls, "chat.tabs.clear").length(); let __mbt_aa_4697 = 1; let __mbt_aa_4698 : String = "\{mode}"; if !(__mbt_aa_4696 == __mbt_aa_4697) { panic("assert_eq failed at chat_keys_wbtest.mbt:338" + ": " + __mbt_aa_4698) } }
+    { let __mbt_aa_4699 = t.window_acts().is_empty(); let __mbt_aa_4700 : String = "\{mode}"; if !(__mbt_aa_4699) { panic("assertion failed at chat_keys_wbtest.mbt:339: " + __mbt_aa_4700) } }
     // Once the core has closed the tabs, the panel action declines the next close, for the window to take it.
-    { let __mbt_aa_4703 = ui::view_action("window.close_panel"); let __mbt_aa_4704 : String = "\{mode}"; if __mbt_aa_4703 { panic("assertion failed at chat_keys_wbtest.mbt:341: " + __mbt_aa_4704) } }
+    { let __mbt_aa_4701 = ui::view_action("window.close_panel"); let __mbt_aa_4702 : String = "\{mode}"; if __mbt_aa_4701 { panic("assertion failed at chat_keys_wbtest.mbt:341: " + __mbt_aa_4702) } }
   }
 }
 
@@ -361,16 +361,16 @@ test "⌘W on 中屏 closes the panel in use, but leaves a panel hidden behind t
   let calls : Array[Made] = []
   let t = wide_tester(calls, mode="chat-history-side", w=720.0)
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_4705 = sfdesk::wide.tape_at.get(); let __mbt_aa_4706 = sfdesk::TapePane::Side; if !(__mbt_aa_4705 == __mbt_aa_4706) { panic("assert_eq failed at chat_keys_wbtest.mbt:350") } }
-  { let __mbt_aa_4707 = ui::view_action("window.close_panel"); if __mbt_aa_4707 { panic("assertion failed at chat_keys_wbtest.mbt:351: expected false") } }
+  { let __mbt_aa_4703 = sfdesk::wide.tape_at.get(); let __mbt_aa_4704 = sfdesk::TapePane::Side; if !(__mbt_aa_4703 == __mbt_aa_4704) { panic("assert_eq failed at chat_keys_wbtest.mbt:350") } }
+  { let __mbt_aa_4705 = ui::view_action("window.close_panel"); if __mbt_aa_4705 { panic("assertion failed at chat_keys_wbtest.mbt:351: expected false") } }
   t.key(ui::key_of_char('w'), mods=ui::mod_cmd)
-  { let __mbt_aa_4708 = named(calls, "chat.tabs.clear").length(); let __mbt_aa_4709 = 0; if !(__mbt_aa_4708 == __mbt_aa_4709) { panic("assert_eq failed at chat_keys_wbtest.mbt:353") } }
+  { let __mbt_aa_4706 = named(calls, "chat.tabs.clear").length(); let __mbt_aa_4707 = 0; if !(__mbt_aa_4706 == __mbt_aa_4707) { panic("assert_eq failed at chat_keys_wbtest.mbt:353") } }
   page_over(t, 720.0)
   t.tap(720.0 - sfdesk::tape_shows / 2.0, 400.0)
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_4710 = sfdesk::wide.tape_at.get(); let __mbt_aa_4711 = sfdesk::TapePane::Panel; if !(__mbt_aa_4710 == __mbt_aa_4711) { panic("assert_eq failed at chat_keys_wbtest.mbt:357") } }
+  { let __mbt_aa_4708 = sfdesk::wide.tape_at.get(); let __mbt_aa_4709 = sfdesk::TapePane::Panel; if !(__mbt_aa_4708 == __mbt_aa_4709) { panic("assert_eq failed at chat_keys_wbtest.mbt:357") } }
   t.key(ui::key_of_char('w'), mods=ui::mod_cmd)
-  { let __mbt_aa_4712 = named(calls, "chat.tabs.clear").length(); let __mbt_aa_4713 = 1; if !(__mbt_aa_4712 == __mbt_aa_4713) { panic("assert_eq failed at chat_keys_wbtest.mbt:359") } }
+  { let __mbt_aa_4710 = named(calls, "chat.tabs.clear").length(); let __mbt_aa_4711 = 1; if !(__mbt_aa_4710 == __mbt_aa_4711) { panic("assert_eq failed at chat_keys_wbtest.mbt:359") } }
 }
 
 ///|
@@ -380,17 +380,17 @@ test "⌘W closes the new chat's files panel; with no side panel it is left to t
   t.run_for(ui::move_most_ms)
   t.key(ui::key_of_char('w'), mods=ui::mod_cmd)
   let closed = named(calls, "chat.tabs.close")
-  { let __mbt_aa_4714 = closed.length(); let __mbt_aa_4715 = 1; if !(__mbt_aa_4714 == __mbt_aa_4715) { panic("assert_eq failed at chat_keys_wbtest.mbt:369") } }
-  { let __mbt_aa_4716 = settings::text(Some(closed[0].params), "chat"); let __mbt_aa_4717 = "new:ws1"; if !(__mbt_aa_4716 == __mbt_aa_4717) { panic("assert_eq failed at chat_keys_wbtest.mbt:370") } }
-  { let __mbt_aa_4718 = settings::text(Some(closed[0].params), "tab"); let __mbt_aa_4719 = "files"; if !(__mbt_aa_4718 == __mbt_aa_4719) { panic("assert_eq failed at chat_keys_wbtest.mbt:371") } }
-  { let __mbt_aa_4720 = t.window_acts().is_empty(); if !(__mbt_aa_4720) { panic("assertion failed at chat_keys_wbtest.mbt:372: expected true") } }
-  { let __mbt_aa_4721 = ui::view_action("window.close_panel"); if __mbt_aa_4721 { panic("assertion failed at chat_keys_wbtest.mbt:373: expected false") } }
+  { let __mbt_aa_4712 = closed.length(); let __mbt_aa_4713 = 1; if !(__mbt_aa_4712 == __mbt_aa_4713) { panic("assert_eq failed at chat_keys_wbtest.mbt:369") } }
+  { let __mbt_aa_4714 = settings::text(Some(closed[0].params), "chat"); let __mbt_aa_4715 = "new:ws1"; if !(__mbt_aa_4714 == __mbt_aa_4715) { panic("assert_eq failed at chat_keys_wbtest.mbt:370") } }
+  { let __mbt_aa_4716 = settings::text(Some(closed[0].params), "tab"); let __mbt_aa_4717 = "files"; if !(__mbt_aa_4716 == __mbt_aa_4717) { panic("assert_eq failed at chat_keys_wbtest.mbt:371") } }
+  { let __mbt_aa_4718 = t.window_acts().is_empty(); if !(__mbt_aa_4718) { panic("assertion failed at chat_keys_wbtest.mbt:372: expected true") } }
+  { let __mbt_aa_4719 = ui::view_action("window.close_panel"); if __mbt_aa_4719 { panic("assertion failed at chat_keys_wbtest.mbt:373: expected false") } }
   let calls : Array[Made] = []
   let t = wide_tester(calls, mode="chat")
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_4722 = ui::view_action("window.close_panel"); if __mbt_aa_4722 { panic("assertion failed at chat_keys_wbtest.mbt:377: expected false") } }
+  { let __mbt_aa_4720 = ui::view_action("window.close_panel"); if __mbt_aa_4720 { panic("assertion failed at chat_keys_wbtest.mbt:377: expected false") } }
   t.key(ui::key_of_char('w'), mods=ui::mod_cmd)
-  { let __mbt_aa_4723 = named(calls, "chat.tabs.clear").length(); let __mbt_aa_4724 = 0; if !(__mbt_aa_4723 == __mbt_aa_4724) { panic("assert_eq failed at chat_keys_wbtest.mbt:379") } }
+  { let __mbt_aa_4721 = named(calls, "chat.tabs.clear").length(); let __mbt_aa_4722 = 0; if !(__mbt_aa_4721 == __mbt_aa_4722) { panic("assert_eq failed at chat_keys_wbtest.mbt:379") } }
 }
 
 ///|
@@ -399,23 +399,23 @@ test "⌘W's panel priority is the Mac's, and does not take other modifiers" {
   let t = wide_tester(calls, mode="chat-history-side")
   t.run_for(ui::move_most_ms)
   t.key(ui::key_of_char('w'), mods=ui::mod_cmd | ui::mod_shift_key)
-  { let __mbt_aa_4725 = named(calls, "chat.tabs.clear").length(); let __mbt_aa_4726 = 0; if !(__mbt_aa_4725 == __mbt_aa_4726) { panic("assert_eq failed at chat_keys_wbtest.mbt:388") } }
+  { let __mbt_aa_4723 = named(calls, "chat.tabs.clear").length(); let __mbt_aa_4724 = 0; if !(__mbt_aa_4723 == __mbt_aa_4724) { panic("assert_eq failed at chat_keys_wbtest.mbt:388") } }
   let calls : Array[Made] = []
   let t = wide_tester(calls, mode="chat-history-side", platform=3)
   t.run_for(ui::move_most_ms)
   t.key(ui::key_of_char('w'), mods=ui::mod_cmd)
-  { let __mbt_aa_4727 = named(calls, "chat.tabs.clear").length(); let __mbt_aa_4728 = 0; if !(__mbt_aa_4727 == __mbt_aa_4728) { panic("assert_eq failed at chat_keys_wbtest.mbt:393") } }
+  { let __mbt_aa_4725 = named(calls, "chat.tabs.clear").length(); let __mbt_aa_4726 = 0; if !(__mbt_aa_4725 == __mbt_aa_4726) { panic("assert_eq failed at chat_keys_wbtest.mbt:393") } }
 }
 
 ///|
 test "Escape with ⌘F's bar open closes that bar and nothing else (no panel asked to close)" {
   let calls : Array[Made] = []
   let t = keyed_chat(calls, mode="chat-find")
-  { let __mbt_aa_4729 = sfpages::find_chat() != ""; if !(__mbt_aa_4729) { panic("assertion failed at chat_keys_wbtest.mbt:400: expected true") } }
+  { let __mbt_aa_4727 = sfpages::find_chat() != ""; if !(__mbt_aa_4727) { panic("assertion failed at chat_keys_wbtest.mbt:400: expected true") } }
   t.key(ui::key_escape)
   t.draw()
-  { let __mbt_aa_4730 = sfpages::find_chat(); let __mbt_aa_4731 = ""; if !(__mbt_aa_4730 == __mbt_aa_4731) { panic("assert_eq failed at chat_keys_wbtest.mbt:403") } }
-  { let __mbt_aa_4732 = named(calls, "chat.tabs.clear").length(); let __mbt_aa_4733 = 0; if !(__mbt_aa_4732 == __mbt_aa_4733) { panic("assert_eq failed at chat_keys_wbtest.mbt:404") } }
+  { let __mbt_aa_4728 = sfpages::find_chat(); let __mbt_aa_4729 = ""; if !(__mbt_aa_4728 == __mbt_aa_4729) { panic("assert_eq failed at chat_keys_wbtest.mbt:403") } }
+  { let __mbt_aa_4730 = named(calls, "chat.tabs.clear").length(); let __mbt_aa_4731 = 0; if !(__mbt_aa_4730 == __mbt_aa_4731) { panic("assert_eq failed at chat_keys_wbtest.mbt:404") } }
 }
 
 ///|
@@ -425,8 +425,8 @@ test "⌘↓ in a chat short of its end asks the core for its latest page (chat.
   t.key(ui::key_code_down, mods=ui::mod_cmd)
   t.draw()
   let made = named(calls, "chat.latest")
-  { let __mbt_aa_4734 = made.length(); let __mbt_aa_4735 = 1; if !(__mbt_aa_4734 == __mbt_aa_4735) { panic("assert_eq failed at chat_keys_wbtest.mbt:414") } }
-  { let __mbt_aa_4736 = settings::number(Some(made[0].params), "thread"); let __mbt_aa_4737 = 7.0; if !(__mbt_aa_4736 == __mbt_aa_4737) { panic("assert_eq failed at chat_keys_wbtest.mbt:415") } }
+  { let __mbt_aa_4732 = made.length(); let __mbt_aa_4733 = 1; if !(__mbt_aa_4732 == __mbt_aa_4733) { panic("assert_eq failed at chat_keys_wbtest.mbt:414") } }
+  { let __mbt_aa_4734 = settings::number(Some(made[0].params), "thread"); let __mbt_aa_4735 = 7.0; if !(__mbt_aa_4734 == __mbt_aa_4735) { panic("assert_eq failed at chat_keys_wbtest.mbt:415") } }
 }
 
 ///|
@@ -438,17 +438,17 @@ test "⌘↓ in a chat scrolled up from its end takes the list back to its end, 
   t.move_to(640.0, 240.0)
   t.wheel(640.0, 240.0, -1200.0)
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_4738 = t.find(last) is Option::None; let __mbt_aa_4739 : String = "still at the end"; if !(__mbt_aa_4738) { panic("assertion failed at chat_keys_wbtest.mbt:427: " + __mbt_aa_4739) } }
+  { let __mbt_aa_4736 = t.find(last) is Option::None; let __mbt_aa_4737 : String = "still at the end"; if !(__mbt_aa_4736) { panic("assertion failed at chat_keys_wbtest.mbt:427: " + __mbt_aa_4737) } }
   t.key(ui::key_code_down, mods=ui::mod_cmd)
   t.draw()
   // (back at its end by the list's own rest: a glide solved in time)
   let rest = t.rest_of("a list")
-  { let __mbt_aa_4740 = rest < mbt_compat::double_inf(); let __mbt_aa_4741 : String = "no glide set off"; if !(__mbt_aa_4740) { panic("assertion failed at chat_keys_wbtest.mbt:432: " + __mbt_aa_4741) } }
+  { let __mbt_aa_4738 = rest < mbt_compat::double_inf(); let __mbt_aa_4739 : String = "no glide set off"; if !(__mbt_aa_4738) { panic("assertion failed at chat_keys_wbtest.mbt:432: " + __mbt_aa_4739) } }
   if rest > t.time() {
     t.run_for(rest - t.time())
   }
-  { let __mbt_aa_4742 = t.find(last) is Some(_); if !(__mbt_aa_4742) { panic("assertion failed at chat_keys_wbtest.mbt:436: expected true") } }
-  { let __mbt_aa_4743 = named(calls, "chat.latest").length(); let __mbt_aa_4744 = 0; if !(__mbt_aa_4743 == __mbt_aa_4744) { panic("assert_eq failed at chat_keys_wbtest.mbt:437") } }
+  { let __mbt_aa_4740 = t.find(last) is Some(_); if !(__mbt_aa_4740) { panic("assertion failed at chat_keys_wbtest.mbt:436: expected true") } }
+  { let __mbt_aa_4741 = named(calls, "chat.latest").length(); let __mbt_aa_4742 = 0; if !(__mbt_aa_4741 == __mbt_aa_4742) { panic("assert_eq failed at chat_keys_wbtest.mbt:437") } }
 }
 
 ///|
@@ -461,13 +461,13 @@ test "chat page (大屏, a mouse): ⌘A over a message's words picks nothing mor
   let mut found : Option[(Double, Double, Double, Double)] = Option::None
   for _ in 0..<12 {
     match t.run_rects("高度先按 90 估") {
-      __mbt_ap_4745 => if __mbt_ap_4745.length() >= 1 { let __mbt_el_4747 = __mbt_ap_4745[0]; match (match __mbt_el_4747 { r => if (r.1 > 180.0 && r.1 < 620.0) { Option::Some(r) } else { Option::None }, _ => Option::None }) { Option::Some(r) => {
+      __mbt_ap_4743 => if __mbt_ap_4743.length() >= 1 { let __mbt_el_4745 = __mbt_ap_4743[0]; match (match __mbt_el_4745 { r => if (r.1 > 180.0 && r.1 < 620.0) { Option::Some(r) } else { Option::None }, _ => Option::None }) { Option::Some(r) => {
         found = Some(r)
         break
-      }, Option::None => match __mbt_ap_4745 { _ => {
+      }, Option::None => match __mbt_ap_4743 { _ => {
         t.wheel(640.0, 400.0, -200.0)
         t.run_for(ui::move_most_ms)
-      } } } } else { match __mbt_ap_4745 { _ => {
+      } } } } else { match __mbt_ap_4743 { _ => {
         t.wheel(640.0, 400.0, -200.0)
         t.run_for(ui::move_most_ms)
       } } }
@@ -482,19 +482,19 @@ test "chat page (大屏, a mouse): ⌘A over a message's words picks nothing mor
       let clicked = t.ctx().selected_text()
       t.key(ui::key_code_select_all, mods=ui::mod_cmd)
       t.draw()
-      { let __mbt_aa_4749 = ui::picked_is_all(); if __mbt_aa_4749 { panic("assertion failed at chat_keys_wbtest.mbt:467: expected false") } }
-      { let __mbt_aa_4750 = t.ctx().selected_text(); let __mbt_aa_4751 = clicked; if !(__mbt_aa_4750 == __mbt_aa_4751) { panic("assert_eq failed at chat_keys_wbtest.mbt:468") } }
+      { let __mbt_aa_4747 = ui::picked_is_all(); if __mbt_aa_4747 { panic("assertion failed at chat_keys_wbtest.mbt:467: expected false") } }
+      { let __mbt_aa_4748 = t.ctx().selected_text(); let __mbt_aa_4749 = clicked; if !(__mbt_aa_4748 == __mbt_aa_4749) { panic("assert_eq failed at chat_keys_wbtest.mbt:468") } }
       // (the composer let go of, a message's words pressed: ⌘A picks nothing more, as before)
       t.ctx().blur()
       t.draw()
       t.tap(px + 6.0, py + ph / 2.0)
       t.draw()
       let clicked = t.ctx().selected_text()
-      { let __mbt_aa_4752 = t.edit_can() & hostapi::text_menu_select_all; let __mbt_aa_4753 = 0; let __mbt_aa_4754 : String = "Select All not offered over a chat's words"; if !(__mbt_aa_4752 == __mbt_aa_4753) { panic("assert_eq failed at chat_keys_wbtest.mbt:475" + ": " + __mbt_aa_4754) } }
+      { let __mbt_aa_4750 = t.edit_can() & hostapi::text_menu_select_all; let __mbt_aa_4751 = 0; let __mbt_aa_4752 : String = "Select All not offered over a chat's words"; if !(__mbt_aa_4750 == __mbt_aa_4751) { panic("assert_eq failed at chat_keys_wbtest.mbt:475" + ": " + __mbt_aa_4752) } }
       t.key(ui::key_code_select_all, mods=ui::mod_cmd)
       t.draw()
-      { let __mbt_aa_4755 = ui::picked_is_all(); if __mbt_aa_4755 { panic("assertion failed at chat_keys_wbtest.mbt:478: expected false") } }
-      { let __mbt_aa_4756 = t.ctx().selected_text(); let __mbt_aa_4757 = clicked; let __mbt_aa_4758 : String = "what the click picked, nothing more"; if !(__mbt_aa_4756 == __mbt_aa_4757) { panic("assert_eq failed at chat_keys_wbtest.mbt:479" + ": " + __mbt_aa_4758) } }
+      { let __mbt_aa_4753 = ui::picked_is_all(); if __mbt_aa_4753 { panic("assertion failed at chat_keys_wbtest.mbt:478: expected false") } }
+      { let __mbt_aa_4754 = t.ctx().selected_text(); let __mbt_aa_4755 = clicked; let __mbt_aa_4756 : String = "what the click picked, nothing more"; if !(__mbt_aa_4754 == __mbt_aa_4755) { panic("assert_eq failed at chat_keys_wbtest.mbt:479" + ": " + __mbt_aa_4756) } }
       let lit = fn() {
         let mut n = 0
         for d in mbt_compat::opt_unwrap(ui::view_tree()).drawn() {
@@ -504,15 +504,15 @@ test "chat page (大屏, a mouse): ⌘A over a message's words picks nothing mor
         }
         n
       }
-      { let __mbt_aa_4759 = lit() <= 1; let __mbt_aa_4760 : String = "no more lit than the paragraph clicked"; if !(__mbt_aa_4759) { panic("assertion failed at chat_keys_wbtest.mbt:489: " + __mbt_aa_4760) } }
+      { let __mbt_aa_4757 = lit() <= 1; let __mbt_aa_4758 : String = "no more lit than the paragraph clicked"; if !(__mbt_aa_4757) { panic("assertion failed at chat_keys_wbtest.mbt:489: " + __mbt_aa_4758) } }
       for _ in 0..<6 {
         t.wheel(640.0, 400.0, -500.0)
         t.run_for(ui::move_most_ms)
       }
-      { let __mbt_aa_4761 = lit() <= 1; let __mbt_aa_4762 : String = "no row scrolled in lit"; if !(__mbt_aa_4761) { panic("assertion failed at chat_keys_wbtest.mbt:494: " + __mbt_aa_4762) } }
+      { let __mbt_aa_4759 = lit() <= 1; let __mbt_aa_4760 : String = "no row scrolled in lit"; if !(__mbt_aa_4759) { panic("assertion failed at chat_keys_wbtest.mbt:494: " + __mbt_aa_4760) } }
       t.key(ui::key_code_copy, mods=ui::mod_cmd)
-      { let __mbt_aa_4763 = t.ctx().selected_text(); let __mbt_aa_4764 = clicked; let __mbt_aa_4765 : String = "what is copied what the click picked"; if !(__mbt_aa_4763 == __mbt_aa_4764) { panic("assert_eq failed at chat_keys_wbtest.mbt:496" + ": " + __mbt_aa_4765) } }
+      { let __mbt_aa_4761 = t.ctx().selected_text(); let __mbt_aa_4762 = clicked; let __mbt_aa_4763 : String = "what is copied what the click picked"; if !(__mbt_aa_4761 == __mbt_aa_4762) { panic("assert_eq failed at chat_keys_wbtest.mbt:496" + ": " + __mbt_aa_4763) } }
     }
-    _ => { { let __mbt_aa_4748 = "message words not drawn"; panic("abort: fail at chat_keys_wbtest.mbt:460: " + __mbt_aa_4748) } }
+    _ => { { let __mbt_aa_4746 = "message words not drawn"; panic("abort: fail at chat_keys_wbtest.mbt:460: " + __mbt_aa_4746) } }
   }
 }

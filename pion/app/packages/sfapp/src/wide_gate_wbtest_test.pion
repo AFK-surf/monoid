@@ -28,31 +28,31 @@ test "a waiting device enters a security code on the digits keyboard and approva
   let approved = signals::signal(false)
   let answers : Array[(Result[mbt_compat::MbtJson, mbt_compat::MbtJson]) -> Unit] = []
   let base = sffixture::fixture("lock-code")
-  let src : sfbase::Source = { let __mbt_su_b_33165 = base; let __mbt_su_f_33166 : (String, mbt_compat::MbtJson, (Result[mbt_compat::MbtJson, mbt_compat::MbtJson]) -> Unit) -> Unit = fn(name, params, done) {
+  let src : sfbase::Source = { let __mbt_su_b_33163 = base; let __mbt_su_f_33164 : (String, mbt_compat::MbtJson, (Result[mbt_compat::MbtJson, mbt_compat::MbtJson]) -> Unit) -> Unit = fn(name, params, done) {
     if name == "lock.pairCode" {
       answers.push(done)
     } else {
       (base.call)(name, params, done)
     }
-  }; let __mbt_su_f_33167 : (String, mbt_compat::OrderedMap[String, mbt_compat::MbtJson]) -> sfbase::Topic = fn(name, params) {
+  }; let __mbt_su_f_33165 : (String, mbt_compat::OrderedMap[String, mbt_compat::MbtJson]) -> sfbase::Topic = fn(name, params) {
     let topic = base.topic(name, params).get().snapshot()
     if name == "lock" && approved.get() {
-      { let __mbt_su_b_33168 : sfbase::Topic = topic; sfbase::Topic::{ value: Some(mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("me", mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("waiting", mbt_compat::MbtJson::False), ("unsigned", mbt_compat::MbtJson::False)])))]))), error: __mbt_su_b_33168.error, version: topic.version + 1 } }
+      { let __mbt_su_b_33166 : sfbase::Topic = topic; sfbase::Topic::{ value: Some(mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("me", mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("waiting", mbt_compat::MbtJson::False), ("unsigned", mbt_compat::MbtJson::False)])))]))), error: __mbt_su_b_33166.error, version: topic.version + 1 } }
     } else {
       topic
     }
-  }; sfbase::Source::{ ..__mbt_su_b_33165, call: __mbt_su_f_33166, topic_read: __mbt_su_f_33167 } }
+  }; sfbase::Source::{ ..__mbt_su_b_33163, call: __mbt_su_f_33164, topic_read: __mbt_su_f_33165 } }
   let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=390.0, h=844.0, platform=2, loc="src/sfapp/wide_gate_wbtest.mbt:33:11-33:100@stillfail")
-  { let __mbt_aa_33169 = t.find("等待批准此设备") is Some(_); if !(__mbt_aa_33169) { panic("assertion failed at wide_gate_wbtest.mbt:34: expected true") } }
-  { let __mbt_aa_33170 = t.ime().0; if !(__mbt_aa_33170) { panic("assertion failed at wide_gate_wbtest.mbt:35: expected true") } }
-  { let __mbt_aa_33171 = t.ime_action(); let __mbt_aa_33172 = hostapi::ime_action_number; if !(__mbt_aa_33171 == __mbt_aa_33172) { panic("assert_eq failed at wide_gate_wbtest.mbt:36") } }
+  { let __mbt_aa_33167 = t.find("等待批准此设备") is Some(_); if !(__mbt_aa_33167) { panic("assertion failed at wide_gate_wbtest.mbt:34: expected true") } }
+  { let __mbt_aa_33168 = t.ime().0; if !(__mbt_aa_33168) { panic("assertion failed at wide_gate_wbtest.mbt:35: expected true") } }
+  { let __mbt_aa_33169 = t.ime_action(); let __mbt_aa_33170 = hostapi::ime_action_number; if !(__mbt_aa_33169 == __mbt_aa_33170) { panic("assert_eq failed at wide_gate_wbtest.mbt:36") } }
   t.type_text("123456")
-  { let __mbt_aa_33173 = answers.length(); let __mbt_aa_33174 = 1; if !(__mbt_aa_33173 == __mbt_aa_33174) { panic("assert_eq failed at wide_gate_wbtest.mbt:38") } }
+  { let __mbt_aa_33171 = answers.length(); let __mbt_aa_33172 = 1; if !(__mbt_aa_33171 == __mbt_aa_33172) { panic("assert_eq failed at wide_gate_wbtest.mbt:38") } }
   // Approval can reach the page before the call's answer.
   approved.set(true)
   t.frame()
-  { let __mbt_aa_33175 = t.find("等待批准此设备") is Option::None; if !(__mbt_aa_33175) { panic("assertion failed at wide_gate_wbtest.mbt:42: expected true") } }
-  { let __mbt_aa_33176 = t.ime().0; if __mbt_aa_33176 { panic("assertion failed at wide_gate_wbtest.mbt:43: expected false") } }
+  { let __mbt_aa_33173 = t.find("等待批准此设备") is Option::None; if !(__mbt_aa_33173) { panic("assertion failed at wide_gate_wbtest.mbt:42: expected true") } }
+  { let __mbt_aa_33174 = t.ime().0; if __mbt_aa_33174 { panic("assertion failed at wide_gate_wbtest.mbt:43: expected false") } }
   answers[0](Ok(mbt_compat::MbtJson::Object(mbt_compat::ordered_map_new())))
 }
 
@@ -62,12 +62,12 @@ test "wide: a device waiting in the workspace's lock sees 等待批准此设备 
   let t = wide_tester(calls, mode="lock-waiting")
   t.frame()
   let (x, y, w, _) = mbt_compat::opt_unwrap(t.rect_of("等待批准此设备"))
-  { let __mbt_aa_33177 = t.find("发送批准请求") is Some(_); let __mbt_aa_33178 : String = mbt_compat::arr_map(t.words(), fn(w) { w.0 }).join("|"); if !(__mbt_aa_33177) { panic("assertion failed at wide_gate_wbtest.mbt:53: " + __mbt_aa_33178) } }
+  { let __mbt_aa_33175 = t.find("发送批准请求") is Some(_); let __mbt_aa_33176 : String = mbt_compat::arr_map(t.words(), fn(w) { w.0 }).join("|"); if !(__mbt_aa_33175) { panic("assertion failed at wide_gate_wbtest.mbt:53: " + __mbt_aa_33176) } }
   // in the middle of what the rail leaves, 110 and the shield (40) and 14 down
   let mid = x + w / 2.0
   let page_mid = (sfdesk::rail_w + 1280.0) / 2.0
-  { let __mbt_aa_33179 = (mid - page_mid).abs() <= 1.0; let __mbt_aa_33180 : String = "\{mbt_compat::double_to_string(mid)} \{mbt_compat::double_to_string(page_mid)}"; if !(__mbt_aa_33179) { panic("assertion failed at wide_gate_wbtest.mbt:57: " + __mbt_aa_33180) } }
-  { let __mbt_aa_33181 = y >= 110.0 + 40.0; let __mbt_aa_33182 : String = mbt_compat::double_to_string(y); if !(__mbt_aa_33181) { panic("assertion failed at wide_gate_wbtest.mbt:58: " + __mbt_aa_33182) } }
+  { let __mbt_aa_33177 = (mid - page_mid).abs() <= 1.0; let __mbt_aa_33178 : String = "\{mbt_compat::double_to_string(mid)} \{mbt_compat::double_to_string(page_mid)}"; if !(__mbt_aa_33177) { panic("assertion failed at wide_gate_wbtest.mbt:57: " + __mbt_aa_33178) } }
+  { let __mbt_aa_33179 = y >= 110.0 + 40.0; let __mbt_aa_33180 : String = mbt_compat::double_to_string(y); if !(__mbt_aa_33179) { panic("assertion failed at wide_gate_wbtest.mbt:58: " + __mbt_aa_33180) } }
 }
 
 ///|
@@ -90,13 +90,13 @@ test "a device waiting in the lock, every tier on a touch device and on a comput
     }
     t.frame()
     let (_, y, _, th) = mbt_compat::opt_unwrap(t.rect_of("等待批准此设备"))
-    { let __mbt_aa_33183 = t.find("发送批准请求") is Some(_); let __mbt_aa_33184 : String = at; if !(__mbt_aa_33183) { panic("assertion failed at wide_gate_wbtest.mbt:81: " + __mbt_aa_33184) } }
+    { let __mbt_aa_33181 = t.find("发送批准请求") is Some(_); let __mbt_aa_33182 : String = at; if !(__mbt_aa_33181) { panic("assertion failed at wide_gate_wbtest.mbt:81: " + __mbt_aa_33182) } }
     if platform == 2 {
       // the column in the middle of the page's height: the title well down it
-      { let __mbt_aa_33185 = y + th / 2.0 > h * 0.3; let __mbt_aa_33186 : String = "\{at}: \{mbt_compat::double_to_string(y)}"; if !(__mbt_aa_33185) { panic("assertion failed at wide_gate_wbtest.mbt:84: " + __mbt_aa_33186) } }
+      { let __mbt_aa_33183 = y + th / 2.0 > h * 0.3; let __mbt_aa_33184 : String = "\{at}: \{mbt_compat::double_to_string(y)}"; if !(__mbt_aa_33183) { panic("assertion failed at wide_gate_wbtest.mbt:84: " + __mbt_aa_33184) } }
     } else {
       // 110 down, then the shield (40) and 14
-      { let __mbt_aa_33187 = y >= 110.0 + 40.0 && y < h * 0.3; let __mbt_aa_33188 : String = "\{at}: \{mbt_compat::double_to_string(y)}"; if !(__mbt_aa_33187) { panic("assertion failed at wide_gate_wbtest.mbt:87: " + __mbt_aa_33188) } }
+      { let __mbt_aa_33185 = y >= 110.0 + 40.0 && y < h * 0.3; let __mbt_aa_33186 : String = "\{at}: \{mbt_compat::double_to_string(y)}"; if !(__mbt_aa_33185) { panic("assertion failed at wide_gate_wbtest.mbt:87: " + __mbt_aa_33186) } }
     }
   }
 }
@@ -107,17 +107,17 @@ test "a device waiting in the lock, every tier on a touch device and on a comput
 fn lock_wait_tester(waiting : signals::Signal[Bool], calls : Array[String]) -> ui::Tester {
   new_run()
   let base = sffixture::fixture("chat")
-  let src : sfbase::Source = { let __mbt_su_b_33189 = base; let __mbt_su_f_33190 : (String, mbt_compat::MbtJson, (Result[mbt_compat::MbtJson, mbt_compat::MbtJson]) -> Unit) -> Unit = fn(name, params, done) {
+  let src : sfbase::Source = { let __mbt_su_b_33187 = base; let __mbt_su_f_33188 : (String, mbt_compat::MbtJson, (Result[mbt_compat::MbtJson, mbt_compat::MbtJson]) -> Unit) -> Unit = fn(name, params, done) {
     calls.push(name)
     (base.call)(name, params, done)
-  }; let __mbt_su_f_33191 : (String, mbt_compat::OrderedMap[String, mbt_compat::MbtJson]) -> sfbase::Topic = fn(name, params) {
+  }; let __mbt_su_f_33189 : (String, mbt_compat::OrderedMap[String, mbt_compat::MbtJson]) -> sfbase::Topic = fn(name, params) {
     let topic = base.topic(name, params).get().snapshot()
     if name == "lock" && waiting.get() {
-      { let __mbt_su_b_33192 : sfbase::Topic = topic; sfbase::Topic::{ value: Some(mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("me", mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("waiting", mbt_compat::MbtJson::True), ("unsigned", mbt_compat::MbtJson::False)])))]))), error: __mbt_su_b_33192.error, version: topic.version + 1 } }
+      { let __mbt_su_b_33190 : sfbase::Topic = topic; sfbase::Topic::{ value: Some(mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("me", mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("waiting", mbt_compat::MbtJson::True), ("unsigned", mbt_compat::MbtJson::False)])))]))), error: __mbt_su_b_33190.error, version: topic.version + 1 } }
     } else {
       topic
     }
-  }; sfbase::Source::{ ..__mbt_su_b_33189, call: __mbt_su_f_33190, topic_read: __mbt_su_f_33191 } }
+  }; sfbase::Source::{ ..__mbt_su_b_33187, call: __mbt_su_f_33188, topic_read: __mbt_su_f_33189 } }
   sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" })
   ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=1280.0, h=800.0, loc="src/sfapp/wide_gate_wbtest.mbt:118:3-118:81@stillfail")
 }
@@ -130,7 +130,7 @@ fn lock_wait_two(waiting : signals::Signal[Bool], calls : Array[String]) -> (ui:
   t.frame()
   sfbase::open_page(.Chat(over_chat))
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_33194 = match sfbase::app.nav.top() { .Chat(__mbt_sp_33193) => if (__mbt_sp_33193.session == "s-c2") { true } else { false }, _ => false }; if !(__mbt_aa_33194) { panic("assertion failed at wide_gate_wbtest.mbt:129: expected true") } }
+  { let __mbt_aa_33192 = match sfbase::app.nav.top() { .Chat(__mbt_sp_33191) => if (__mbt_sp_33191.session == "s-c2") { true } else { false }, _ => false }; if !(__mbt_aa_33192) { panic("assertion failed at wide_gate_wbtest.mbt:129: expected true") } }
   let (fx, fy, fw, fh) = mbt_compat::opt_unwrap(t.rect_of("发消息"))
   (t, fx + fw / 2.0, fy + fh / 2.0)
 }
@@ -151,35 +151,35 @@ test "wide: while the device waits in the lock its page in the pages' place, the
   let left = sfbase::left_said.get()
   waiting.set(true)
   t.frame()
-  { let __mbt_aa_33195 = t.find("等待批准此设备") is Some(_); if !(__mbt_aa_33195) { panic("assertion failed at wide_gate_wbtest.mbt:150: expected true") } }
-  { let __mbt_aa_33196 = t.find("好的，我来处理。") is Option::None; if !(__mbt_aa_33196) { panic("assertion failed at wide_gate_wbtest.mbt:151: expected true") } }
+  { let __mbt_aa_33193 = t.find("等待批准此设备") is Some(_); if !(__mbt_aa_33193) { panic("assertion failed at wide_gate_wbtest.mbt:150: expected true") } }
+  { let __mbt_aa_33194 = t.find("好的，我来处理。") is Option::None; if !(__mbt_aa_33194) { panic("assertion failed at wide_gate_wbtest.mbt:151: expected true") } }
   // (what had the focus gone with the chat; where its field was, the lock's page: nothing of the chat's pressed)
-  { let __mbt_aa_33197 = focus_said(t); let __mbt_aa_33198 = "none"; if !(__mbt_aa_33197 == __mbt_aa_33198) { panic("assert_eq failed at wide_gate_wbtest.mbt:153") } }
+  { let __mbt_aa_33195 = focus_said(t); let __mbt_aa_33196 = "none"; if !(__mbt_aa_33195 == __mbt_aa_33196) { panic("assert_eq failed at wide_gate_wbtest.mbt:153") } }
   let made = calls.length()
   t.tap(fx, fy)
   t.frame()
-  { let __mbt_aa_33199 = focus_said(t); let __mbt_aa_33200 = "none"; if !(__mbt_aa_33199 == __mbt_aa_33200) { panic("assert_eq failed at wide_gate_wbtest.mbt:157") } }
-  { let __mbt_aa_33201 = calls.length(); let __mbt_aa_33202 = made; let __mbt_aa_33204 : String = "\{mbt_compat::debug_string(({ let __mbt_sl_33203 = calls; ({ let __mbt_ja = mbt_compat::array_slice_clamp(__mbt_sl_33203, made, __mbt_sl_33203.length()); let __mbt_js = StringBuilder(); __mbt_js.write_string("["); let mut __mbt_ji = 0; while __mbt_ji < __mbt_ja.length() { if __mbt_ji > 0 { __mbt_js.write_string(", ") }; __mbt_js.write_string(__mbt_ja[__mbt_ji]); __mbt_ji = __mbt_ji + 1 }; __mbt_js.write_string("]"); __mbt_js.to_string() }) }))}"; if !(__mbt_aa_33201 == __mbt_aa_33202) { panic("assert_eq failed at wide_gate_wbtest.mbt:158" + ": " + __mbt_aa_33204) } }
+  { let __mbt_aa_33197 = focus_said(t); let __mbt_aa_33198 = "none"; if !(__mbt_aa_33197 == __mbt_aa_33198) { panic("assert_eq failed at wide_gate_wbtest.mbt:157") } }
+  { let __mbt_aa_33199 = calls.length(); let __mbt_aa_33200 = made; let __mbt_aa_33202 : String = "\{mbt_compat::debug_string(({ let __mbt_sl_33201 = calls; ({ let __mbt_ja = mbt_compat::array_slice_clamp(__mbt_sl_33201, made, __mbt_sl_33201.length()); let __mbt_js = StringBuilder(); __mbt_js.write_string("["); let mut __mbt_ji = 0; while __mbt_ji < __mbt_ja.length() { if __mbt_ji > 0 { __mbt_js.write_string(", ") }; __mbt_js.write_string(__mbt_ja[__mbt_ji]); __mbt_ji = __mbt_ji + 1 }; __mbt_js.write_string("]"); __mbt_js.to_string() }) }))}"; if !(__mbt_aa_33199 == __mbt_aa_33200) { panic("assert_eq failed at wide_gate_wbtest.mbt:158" + ": " + __mbt_aa_33202) } }
   // (what is typed meanwhile goes into nothing of the chat's)
   t.type_text("zq")
   t.frame()
-  { let __mbt_aa_33205 = t.find("等待批准此设备") is Some(_); if !(__mbt_aa_33205) { panic("assertion failed at wide_gate_wbtest.mbt:162: expected true") } }
-  { let __mbt_aa_33206 = sfbase::app.nav.pages() == pages; if !(__mbt_aa_33206) { panic("assertion failed at wide_gate_wbtest.mbt:163: expected true") } }
-  { let __mbt_aa_33207 = sfbase::app.nav.top_stay(); let __mbt_aa_33208 = stay; if !(__mbt_aa_33207 == __mbt_aa_33208) { panic("assert_eq failed at wide_gate_wbtest.mbt:164") } }
+  { let __mbt_aa_33203 = t.find("等待批准此设备") is Some(_); if !(__mbt_aa_33203) { panic("assertion failed at wide_gate_wbtest.mbt:162: expected true") } }
+  { let __mbt_aa_33204 = sfbase::app.nav.pages() == pages; if !(__mbt_aa_33204) { panic("assertion failed at wide_gate_wbtest.mbt:163: expected true") } }
+  { let __mbt_aa_33205 = sfbase::app.nav.top_stay(); let __mbt_aa_33206 = stay; if !(__mbt_aa_33205 == __mbt_aa_33206) { panic("assert_eq failed at wide_gate_wbtest.mbt:164") } }
   // (let in: the same chat, never let go and made again)
   waiting.set(false)
   t.frame()
-  { let __mbt_aa_33209 = t.find("等待批准此设备") is Option::None; if !(__mbt_aa_33209) { panic("assertion failed at wide_gate_wbtest.mbt:168: expected true") } }
-  { let __mbt_aa_33210 = t.find("好的，我来处理。") is Some(_); if !(__mbt_aa_33210) { panic("assertion failed at wide_gate_wbtest.mbt:169: expected true") } }
-  { let __mbt_aa_33211 = sfbase::app.nav.pages() == pages; if !(__mbt_aa_33211) { panic("assertion failed at wide_gate_wbtest.mbt:170: expected true") } }
-  { let __mbt_aa_33212 = sfbase::app.nav.top_stay(); let __mbt_aa_33213 = stay; if !(__mbt_aa_33212 == __mbt_aa_33213) { panic("assert_eq failed at wide_gate_wbtest.mbt:171") } }
-  { let __mbt_aa_33214 = sfbase::left_said.get(); let __mbt_aa_33215 = left; if !(__mbt_aa_33214 == __mbt_aa_33215) { panic("assert_eq failed at wide_gate_wbtest.mbt:172") } }
+  { let __mbt_aa_33207 = t.find("等待批准此设备") is Option::None; if !(__mbt_aa_33207) { panic("assertion failed at wide_gate_wbtest.mbt:168: expected true") } }
+  { let __mbt_aa_33208 = t.find("好的，我来处理。") is Some(_); if !(__mbt_aa_33208) { panic("assertion failed at wide_gate_wbtest.mbt:169: expected true") } }
+  { let __mbt_aa_33209 = sfbase::app.nav.pages() == pages; if !(__mbt_aa_33209) { panic("assertion failed at wide_gate_wbtest.mbt:170: expected true") } }
+  { let __mbt_aa_33210 = sfbase::app.nav.top_stay(); let __mbt_aa_33211 = stay; if !(__mbt_aa_33210 == __mbt_aa_33211) { panic("assert_eq failed at wide_gate_wbtest.mbt:171") } }
+  { let __mbt_aa_33212 = sfbase::left_said.get(); let __mbt_aa_33213 = left; if !(__mbt_aa_33212 == __mbt_aa_33213) { panic("assert_eq failed at wide_gate_wbtest.mbt:172") } }
   // (the focus back where it was as the lock came, nothing typed meanwhile in it; typed now, in it)
-  { let __mbt_aa_33216 = focus_said(t); let __mbt_aa_33217 = "TextField 发消息"; if !(__mbt_aa_33216 == __mbt_aa_33217) { panic("assert_eq failed at wide_gate_wbtest.mbt:174") } }
-  { let __mbt_aa_33218 = t.ime().1; let __mbt_aa_33219 = ""; if !(__mbt_aa_33218 == __mbt_aa_33219) { panic("assert_eq failed at wide_gate_wbtest.mbt:175") } }
+  { let __mbt_aa_33214 = focus_said(t); let __mbt_aa_33215 = "TextField 发消息"; if !(__mbt_aa_33214 == __mbt_aa_33215) { panic("assert_eq failed at wide_gate_wbtest.mbt:174") } }
+  { let __mbt_aa_33216 = t.ime().1; let __mbt_aa_33217 = ""; if !(__mbt_aa_33216 == __mbt_aa_33217) { panic("assert_eq failed at wide_gate_wbtest.mbt:175") } }
   t.type_text("zq")
   t.frame()
-  { let __mbt_aa_33220 = t.ime().1; let __mbt_aa_33221 = "zq"; if !(__mbt_aa_33220 == __mbt_aa_33221) { panic("assert_eq failed at wide_gate_wbtest.mbt:178") } }
+  { let __mbt_aa_33218 = t.ime().1; let __mbt_aa_33219 = "zq"; if !(__mbt_aa_33218 == __mbt_aa_33219) { panic("assert_eq failed at wide_gate_wbtest.mbt:178") } }
 }
 
 ///|
@@ -191,9 +191,9 @@ test "wide: back while the device waits in the lock goes back in the history as 
   t.frame()
   t.back()
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_33223 = match sfbase::app.nav.top() { .Chat(__mbt_sp_33222) => if (__mbt_sp_33222.session == "s-c1") { true } else { false }, _ => false }; if !(__mbt_aa_33223) { panic("assertion failed at wide_gate_wbtest.mbt:190: expected true") } }
-  { let __mbt_aa_33224 = t.find("等待批准此设备") is Some(_); if !(__mbt_aa_33224) { panic("assertion failed at wide_gate_wbtest.mbt:191: expected true") } }
-  { let __mbt_aa_33225 = t.find("做完了：") is Option::None; if !(__mbt_aa_33225) { panic("assertion failed at wide_gate_wbtest.mbt:192: expected true") } }
+  { let __mbt_aa_33221 = match sfbase::app.nav.top() { .Chat(__mbt_sp_33220) => if (__mbt_sp_33220.session == "s-c1") { true } else { false }, _ => false }; if !(__mbt_aa_33221) { panic("assertion failed at wide_gate_wbtest.mbt:190: expected true") } }
+  { let __mbt_aa_33222 = t.find("等待批准此设备") is Some(_); if !(__mbt_aa_33222) { panic("assertion failed at wide_gate_wbtest.mbt:191: expected true") } }
+  { let __mbt_aa_33223 = t.find("做完了：") is Option::None; if !(__mbt_aa_33223) { panic("assertion failed at wide_gate_wbtest.mbt:192: expected true") } }
 }
 
 ///|
@@ -204,12 +204,12 @@ test "wide: the focus elsewhere than the chat as the device came to wait in the 
   t.key(ui::key_tab)
   t.frame()
   let was = focus_said(t)
-  { let __mbt_aa_33226 = was.starts_with("Button "); let __mbt_aa_33227 : String = was; if !(__mbt_aa_33226) { panic("assertion failed at wide_gate_wbtest.mbt:203: " + __mbt_aa_33227) } }
+  { let __mbt_aa_33224 = was.starts_with("Button "); let __mbt_aa_33225 : String = was; if !(__mbt_aa_33224) { panic("assertion failed at wide_gate_wbtest.mbt:203: " + __mbt_aa_33225) } }
   waiting.set(true)
   t.frame()
   waiting.set(false)
   t.frame()
-  { let __mbt_aa_33228 = focus_said(t); let __mbt_aa_33229 = was; if !(__mbt_aa_33228 == __mbt_aa_33229) { panic("assert_eq failed at wide_gate_wbtest.mbt:208") } }
+  { let __mbt_aa_33226 = focus_said(t); let __mbt_aa_33227 = was; if !(__mbt_aa_33226 == __mbt_aa_33227) { panic("assert_eq failed at wide_gate_wbtest.mbt:208") } }
 }
 
 ///|
@@ -220,13 +220,13 @@ test "wide: nothing with the focus as the device came to wait in the lock (文�
   t.frame()
   sfbase::app.nav.replace(.Files)
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_33230 = focus_said(t); let __mbt_aa_33231 = "none"; if !(__mbt_aa_33230 == __mbt_aa_33231) { panic("assert_eq failed at wide_gate_wbtest.mbt:219") } }
+  { let __mbt_aa_33228 = focus_said(t); let __mbt_aa_33229 = "none"; if !(__mbt_aa_33228 == __mbt_aa_33229) { panic("assert_eq failed at wide_gate_wbtest.mbt:219") } }
   waiting.set(true)
   t.frame()
   waiting.set(false)
   t.frame()
-  { let __mbt_aa_33232 = sfbase::app.nav.top() is sfbase::Page::Files; if !(__mbt_aa_33232) { panic("assertion failed at wide_gate_wbtest.mbt:224: expected true") } }
-  { let __mbt_aa_33233 = focus_said(t); let __mbt_aa_33234 = "none"; if !(__mbt_aa_33233 == __mbt_aa_33234) { panic("assert_eq failed at wide_gate_wbtest.mbt:225") } }
+  { let __mbt_aa_33230 = sfbase::app.nav.top() is sfbase::Page::Files; if !(__mbt_aa_33230) { panic("assertion failed at wide_gate_wbtest.mbt:224: expected true") } }
+  { let __mbt_aa_33231 = focus_said(t); let __mbt_aa_33232 = "none"; if !(__mbt_aa_33231 == __mbt_aa_33232) { panic("assert_eq failed at wide_gate_wbtest.mbt:225") } }
 }
 
 ///|
@@ -234,17 +234,17 @@ test "wide: the chat with the focus in its field put out of the stack while the 
   let waiting = signals::signal(false)
   let calls : Array[String] = []
   let (t, _, _) = lock_wait_two(waiting, calls)
-  { let __mbt_aa_33235 = focus_said(t); let __mbt_aa_33236 = "TextField 发消息"; if !(__mbt_aa_33235 == __mbt_aa_33236) { panic("assert_eq failed at wide_gate_wbtest.mbt:233") } }
+  { let __mbt_aa_33233 = focus_said(t); let __mbt_aa_33234 = "TextField 发消息"; if !(__mbt_aa_33233 == __mbt_aa_33234) { panic("assert_eq failed at wide_gate_wbtest.mbt:233") } }
   waiting.set(true)
   t.frame()
   sfbase::app.nav.replace(.Files)
   t.frame()
   waiting.set(false)
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_33237 = sfbase::app.nav.top() is sfbase::Page::Files; if !(__mbt_aa_33237) { panic("assertion failed at wide_gate_wbtest.mbt:240: expected true") } }
-  { let __mbt_aa_33238 = t.find("好的，我来处理。") is Option::None; if !(__mbt_aa_33238) { panic("assertion failed at wide_gate_wbtest.mbt:241: expected true") } }
-  { let __mbt_aa_33239 = focus_said(t); let __mbt_aa_33240 = "none"; if !(__mbt_aa_33239 == __mbt_aa_33240) { panic("assert_eq failed at wide_gate_wbtest.mbt:242") } }
-  { let __mbt_aa_33241 = t.ime().0; if __mbt_aa_33241 { panic("assertion failed at wide_gate_wbtest.mbt:243: expected false") } }
+  { let __mbt_aa_33235 = sfbase::app.nav.top() is sfbase::Page::Files; if !(__mbt_aa_33235) { panic("assertion failed at wide_gate_wbtest.mbt:240: expected true") } }
+  { let __mbt_aa_33236 = t.find("好的，我来处理。") is Option::None; if !(__mbt_aa_33236) { panic("assertion failed at wide_gate_wbtest.mbt:241: expected true") } }
+  { let __mbt_aa_33237 = focus_said(t); let __mbt_aa_33238 = "none"; if !(__mbt_aa_33237 == __mbt_aa_33238) { panic("assert_eq failed at wide_gate_wbtest.mbt:242") } }
+  { let __mbt_aa_33239 = t.ime().0; if __mbt_aa_33239 { panic("assertion failed at wide_gate_wbtest.mbt:243: expected false") } }
 }
 
 ///|
@@ -252,26 +252,26 @@ test "Duo: 发送批准请求 pressed on the waiting page is taken, the system's
   new_run()
   let calls : Array[String] = []
   let base = sffixture::fixture("lock-waiting")
-  let src : sfbase::Source = { let __mbt_su_b_33242 : sfbase::Source = base; sfbase::Source::{ topic_read: __mbt_su_b_33242.topic_read, topic_key: __mbt_su_b_33242.topic_key, topic_keyed: __mbt_su_b_33242.topic_keyed, topic_scope: __mbt_su_b_33242.topic_scope, topic_alive: __mbt_su_b_33242.topic_alive, topic_lease_own: __mbt_su_b_33242.topic_lease_own, waits: __mbt_su_b_33242.waits, generation: __mbt_su_b_33242.generation, call: fn(name, params, done) {
+  let src : sfbase::Source = { let __mbt_su_b_33240 : sfbase::Source = base; sfbase::Source::{ topic_read: __mbt_su_b_33240.topic_read, topic_key: __mbt_su_b_33240.topic_key, topic_keyed: __mbt_su_b_33240.topic_keyed, topic_scope: __mbt_su_b_33240.topic_scope, topic_alive: __mbt_su_b_33240.topic_alive, topic_lease_own: __mbt_su_b_33240.topic_lease_own, waits: __mbt_su_b_33240.waits, generation: __mbt_su_b_33240.generation, call: fn(name, params, done) {
     calls.push(name)
     (base.call)(name, params, done)
-  }, call_bytes: __mbt_su_b_33242.call_bytes, read_bytes: __mbt_su_b_33242.read_bytes, read_going: __mbt_su_b_33242.read_going, stream: __mbt_su_b_33242.stream, cancel: __mbt_su_b_33242.cancel, sign_in: __mbt_su_b_33242.sign_in, signing_in: __mbt_su_b_33242.signing_in, sign_in_step: __mbt_su_b_33242.sign_in_step, picture: __mbt_su_b_33242.picture, picture_waits: __mbt_su_b_33242.picture_waits, fatal: __mbt_su_b_33242.fatal, file: __mbt_su_b_33242.file, poster: __mbt_su_b_33242.poster, draft_picture: __mbt_su_b_33242.draft_picture, images: __mbt_su_b_33242.images, now: __mbt_su_b_33242.now, leave: __mbt_su_b_33242.leave, release: __mbt_su_b_33242.release, refresh: __mbt_su_b_33242.refresh, read_only: __mbt_su_b_33242.read_only, reads_ahead: __mbt_su_b_33242.reads_ahead, asks_devices: __mbt_su_b_33242.asks_devices, asks_outline: __mbt_su_b_33242.asks_outline, switches_ahead: __mbt_su_b_33242.switches_ahead, asks_station_updates: __mbt_su_b_33242.asks_station_updates, asks_station_move: __mbt_su_b_33242.asks_station_move, asks_station_workspaces: __mbt_su_b_33242.asks_station_workspaces, asks_terminals: __mbt_su_b_33242.asks_terminals, asks_agent_rates: __mbt_su_b_33242.asks_agent_rates, swr_views: __mbt_su_b_33242.swr_views, gates_opens: __mbt_su_b_33242.gates_opens } }
+  }, call_bytes: __mbt_su_b_33240.call_bytes, read_bytes: __mbt_su_b_33240.read_bytes, read_going: __mbt_su_b_33240.read_going, stream: __mbt_su_b_33240.stream, cancel: __mbt_su_b_33240.cancel, sign_in: __mbt_su_b_33240.sign_in, signing_in: __mbt_su_b_33240.signing_in, sign_in_step: __mbt_su_b_33240.sign_in_step, picture: __mbt_su_b_33240.picture, picture_waits: __mbt_su_b_33240.picture_waits, fatal: __mbt_su_b_33240.fatal, file: __mbt_su_b_33240.file, poster: __mbt_su_b_33240.poster, draft_picture: __mbt_su_b_33240.draft_picture, images: __mbt_su_b_33240.images, now: __mbt_su_b_33240.now, leave: __mbt_su_b_33240.leave, release: __mbt_su_b_33240.release, refresh: __mbt_su_b_33240.refresh, read_only: __mbt_su_b_33240.read_only, reads_ahead: __mbt_su_b_33240.reads_ahead, asks_devices: __mbt_su_b_33240.asks_devices, asks_outline: __mbt_su_b_33240.asks_outline, switches_ahead: __mbt_su_b_33240.switches_ahead, asks_station_updates: __mbt_su_b_33240.asks_station_updates, asks_station_move: __mbt_su_b_33240.asks_station_move, asks_station_workspaces: __mbt_su_b_33240.asks_station_workspaces, asks_terminals: __mbt_su_b_33240.asks_terminals, asks_agent_rates: __mbt_su_b_33240.asks_agent_rates, swr_views: __mbt_su_b_33240.swr_views, gates_opens: __mbt_su_b_33240.gates_opens } }
   let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=669.0, h=951.0, platform=1, nav_able=true, loc="src/sfapp/wide_gate_wbtest.mbt:258:11-258:115@stillfail")
   t.set_rows_on_pixels(true)
   t.post(hostapi::system_channel, "{\"bars\":{\"top\":82,\"bottom\":34,\"left\":0,\"right\":0}}")
   t.run_for(ui::move_most_ms)
   // (none handed to the host in a frame would take the app's view out of the tabs, the finger on it never told it went up)
   let handed = fn() { !t.nav_said().contains("\"groups\":[]") }
-  { let __mbt_aa_33243 = handed(); if !(__mbt_aa_33243) { panic("assertion failed at wide_gate_wbtest.mbt:264: expected true") } }
+  { let __mbt_aa_33241 = handed(); if !(__mbt_aa_33241) { panic("assertion failed at wide_gate_wbtest.mbt:264: expected true") } }
   let b = mbt_compat::arr_filter(t.words(), fn(n) { n.0 == "发送批准请求" })[0]
   let (x, y) = (b.1 + b.3 / 2.0, b.2 + b.4 / 2.0)
   t.press_at(x, y)
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_33244 = handed(); if !(__mbt_aa_33244) { panic("assertion failed at wide_gate_wbtest.mbt:269: expected true") } }
+  { let __mbt_aa_33242 = handed(); if !(__mbt_aa_33242) { panic("assertion failed at wide_gate_wbtest.mbt:269: expected true") } }
   t.release(x, y)
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_33245 = handed(); if !(__mbt_aa_33245) { panic("assertion failed at wide_gate_wbtest.mbt:272: expected true") } }
-  { let __mbt_aa_33246 = calls.contains("lock.pair"); let __mbt_aa_33247 : String = "\{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = calls; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_33246) { panic("assertion failed at wide_gate_wbtest.mbt:273: " + __mbt_aa_33247) } }
+  { let __mbt_aa_33243 = handed(); if !(__mbt_aa_33243) { panic("assertion failed at wide_gate_wbtest.mbt:272: expected true") } }
+  { let __mbt_aa_33244 = calls.contains("lock.pair"); let __mbt_aa_33245 : String = "\{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = calls; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_33244) { panic("assertion failed at wide_gate_wbtest.mbt:273: " + __mbt_aa_33245) } }
 }
 
 ///|
@@ -296,21 +296,21 @@ test "Duo: while the device waits in the lock the workspace's button is in the s
   let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=669.0, h=951.0, platform=1, nav_able=true, loc="src/sfapp/wide_gate_wbtest.mbt:295:11-295:115@stillfail")
   t.post(hostapi::system_channel, "{\"bars\":{\"top\":82,\"bottom\":34,\"left\":0,\"right\":0}}")
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_33248 = t.find("等待批准此设备") is Some(_); if !(__mbt_aa_33248) { panic("assertion failed at wide_gate_wbtest.mbt:298: expected true") } }
+  { let __mbt_aa_33246 = t.find("等待批准此设备") is Some(_); if !(__mbt_aa_33246) { panic("assertion failed at wide_gate_wbtest.mbt:298: expected true") } }
   match (match floating_at(t, "workspace-switch") { Ok(__mbt_ok_461) => __mbt_ok_461, Err(__mbt_err_462) => panic((__mbt_err_462).to_string()) }) {
     Some((x, y, w, h)) => {
 
       // under the status bar, in from the left, over the page's words
       let (_, ty, _, _) = mbt_compat::opt_unwrap(t.rect_of("等待批准此设备"))
-      { let __mbt_aa_33250 = y >= 82.0 && x > 0.0 && w > 0.0 && h > 0.0 && y + h <= ty; let __mbt_aa_33251 : String = "\{mbt_compat::double_to_string(x)} \{mbt_compat::double_to_string(y)} \{mbt_compat::double_to_string(w)} \{mbt_compat::double_to_string(h)} over the title at \{mbt_compat::double_to_string(ty)}"; if !(__mbt_aa_33250) { panic("assertion failed at wide_gate_wbtest.mbt:302: " + __mbt_aa_33251) } }
+      { let __mbt_aa_33248 = y >= 82.0 && x > 0.0 && w > 0.0 && h > 0.0 && y + h <= ty; let __mbt_aa_33249 : String = "\{mbt_compat::double_to_string(x)} \{mbt_compat::double_to_string(y)} \{mbt_compat::double_to_string(w)} \{mbt_compat::double_to_string(h)} over the title at \{mbt_compat::double_to_string(ty)}"; if !(__mbt_aa_33248) { panic("assertion failed at wide_gate_wbtest.mbt:302: " + __mbt_aa_33249) } }
       t.post(hostapi::system_channel, "{\"nav\":\"workspace-switch\"}")
       t.run_for(ui::move_most_ms)
-      { let __mbt_aa_33252 = sf::presenting(); if !(__mbt_aa_33252) { panic("assertion failed at wide_gate_wbtest.mbt:305: expected true") } }
+      { let __mbt_aa_33250 = sf::presenting(); if !(__mbt_aa_33250) { panic("assertion failed at wide_gate_wbtest.mbt:305: expected true") } }
       t.tap_text("个人")
       t.run_for(ui::move_most_ms)
-      { let __mbt_aa_33253 = mbt_compat::opt_map(sfbase::workspace_in_view(src).0, fn(w) { w.id }); if !(__mbt_aa_33253 == Some("ws2")) { panic("assert_eq failed at wide_gate_wbtest.mbt:308") } }
+      { let __mbt_aa_33251 = mbt_compat::opt_map(sfbase::workspace_in_view(src).0, fn(w) { w.id }); if !(__mbt_aa_33251 == Some("ws2")) { panic("assert_eq failed at wide_gate_wbtest.mbt:308") } }
     }
-    _ => { { let __mbt_aa_33249 = "no workspace-switch in the bars: \{t.nav_said()}"; panic("abort: fail at wide_gate_wbtest.mbt:299: " + __mbt_aa_33249) } }
+    _ => { { let __mbt_aa_33247 = "no workspace-switch in the bars: \{t.nav_said()}"; panic("abort: fail at wide_gate_wbtest.mbt:299: " + __mbt_aa_33247) } }
   }
 }
 
@@ -319,61 +319,61 @@ test "wide: while the device looks for its trusted devices, 没收到？重新�
   new_run()
   let base = sffixture::fixture("chat")
   let calls : Array[String] = []
-  let src : sfbase::Source = { let __mbt_su_b_33254 = base; let __mbt_su_f_33255 : (String, mbt_compat::MbtJson, (Result[mbt_compat::MbtJson, mbt_compat::MbtJson]) -> Unit) -> Unit = fn(name, params, done) {
+  let src : sfbase::Source = { let __mbt_su_b_33252 = base; let __mbt_su_f_33253 : (String, mbt_compat::MbtJson, (Result[mbt_compat::MbtJson, mbt_compat::MbtJson]) -> Unit) -> Unit = fn(name, params, done) {
     calls.push(name)
     (base.call)(name, params, done)
-  }; let __mbt_su_f_33256 : (String, mbt_compat::OrderedMap[String, mbt_compat::MbtJson]) -> sfbase::Topic = fn(name, params) {
+  }; let __mbt_su_f_33254 : (String, mbt_compat::OrderedMap[String, mbt_compat::MbtJson]) -> sfbase::Topic = fn(name, params) {
     let topic = base.topic(name, params).get().snapshot()
     if name == "lock" {
-      { let __mbt_su_b_33257 : sfbase::Topic = topic; sfbase::Topic::{ value: Some(mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("me", mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("waiting", mbt_compat::MbtJson::True), ("unsigned", mbt_compat::MbtJson::False), ("pair", mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("state", mbt_compat::MbtJson::String("finding"))])))])))]))), error: __mbt_su_b_33257.error, version: topic.version + 1 } }
+      { let __mbt_su_b_33255 : sfbase::Topic = topic; sfbase::Topic::{ value: Some(mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("me", mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("waiting", mbt_compat::MbtJson::True), ("unsigned", mbt_compat::MbtJson::False), ("pair", mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("state", mbt_compat::MbtJson::String("finding"))])))])))]))), error: __mbt_su_b_33255.error, version: topic.version + 1 } }
     } else {
       topic
     }
-  }; sfbase::Source::{ ..__mbt_su_b_33254, call: __mbt_su_f_33255, topic_read: __mbt_su_f_33256 } }
+  }; sfbase::Source::{ ..__mbt_su_b_33252, call: __mbt_su_f_33253, topic_read: __mbt_su_f_33254 } }
   let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=1280.0, h=800.0, loc="src/sfapp/wide_gate_wbtest.mbt:341:11-341:89@stillfail")
   t.frame()
-  { let __mbt_aa_33258 = t.find("正在联系你的受信任设备") is Some(_); if !(__mbt_aa_33258) { panic("assertion failed at wide_gate_wbtest.mbt:343: expected true") } }
+  { let __mbt_aa_33256 = t.find("正在联系你的受信任设备") is Some(_); if !(__mbt_aa_33256) { panic("assertion failed at wide_gate_wbtest.mbt:343: expected true") } }
   t.tap_text("没收到？重新申请")
   t.frame()
-  { let __mbt_aa_33259 = calls.contains("lock.pair"); let __mbt_aa_33260 : String = "\{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = calls; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_33259) { panic("assertion failed at wide_gate_wbtest.mbt:346: " + __mbt_aa_33260) } }
+  { let __mbt_aa_33257 = calls.contains("lock.pair"); let __mbt_aa_33258 : String = "\{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = calls; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_33257) { panic("assertion failed at wide_gate_wbtest.mbt:346: " + __mbt_aa_33258) } }
 }
 
 ///|
 test "a waiting device's code approved, no station having taken it yet: the code put away, its sentence said, not the done words" {
-  for __mbt_for_33272 in [
+  for __mbt_for_33270 in [
     ("zh", "已批准", "等 Willow、Maple 或 Cedar 上线后，你就能进入这个 workspace。"),
     ("en", "Approved", "You can open the workspace when Willow, Maple or Cedar comes online."),
-  ] { let (lang, title, expected) = __mbt_for_33272;
+  ] { let (lang, title, expected) = __mbt_for_33270;
     new_run()
     let said = if lang == "zh" { "Approval recorded on Pixel 9" } else { "批准设备 Pixel 9：已记下" }
     let answers : Array[(Result[mbt_compat::MbtJson, mbt_compat::MbtJson]) -> Unit] = []
     let base = sffixture::fixture("lock-code")
-    let src : sfbase::Source = { let __mbt_su_b_33261 : sfbase::Source = base; sfbase::Source::{ topic_read: fn(name, params) {
+    let src : sfbase::Source = { let __mbt_su_b_33259 : sfbase::Source = base; sfbase::Source::{ topic_read: fn(name, params) {
       let topic = base.topic(name, params).get().snapshot()
       if name == "prefs" {
-        { let __mbt_su_b_33262 : sfbase::Topic = topic; sfbase::Topic::{ value: Some(mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("lang", mbt_compat::MbtJson::String(lang))]))), error: __mbt_su_b_33262.error, version: __mbt_su_b_33262.version } }
+        { let __mbt_su_b_33260 : sfbase::Topic = topic; sfbase::Topic::{ value: Some(mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("lang", mbt_compat::MbtJson::String(lang))]))), error: __mbt_su_b_33260.error, version: __mbt_su_b_33260.version } }
       } else {
         topic
       }
-    }, topic_key: __mbt_su_b_33261.topic_key, topic_keyed: __mbt_su_b_33261.topic_keyed, topic_scope: __mbt_su_b_33261.topic_scope, topic_alive: __mbt_su_b_33261.topic_alive, topic_lease_own: __mbt_su_b_33261.topic_lease_own, waits: __mbt_su_b_33261.waits, generation: __mbt_su_b_33261.generation, call: fn(name, params, done) {
+    }, topic_key: __mbt_su_b_33259.topic_key, topic_keyed: __mbt_su_b_33259.topic_keyed, topic_scope: __mbt_su_b_33259.topic_scope, topic_alive: __mbt_su_b_33259.topic_alive, topic_lease_own: __mbt_su_b_33259.topic_lease_own, waits: __mbt_su_b_33259.waits, generation: __mbt_su_b_33259.generation, call: fn(name, params, done) {
       if name == "lock.pairCode" {
         answers.push(done)
       } else {
         (base.call)(name, params, done)
       }
-    }, call_bytes: __mbt_su_b_33261.call_bytes, read_bytes: __mbt_su_b_33261.read_bytes, read_going: __mbt_su_b_33261.read_going, stream: __mbt_su_b_33261.stream, cancel: __mbt_su_b_33261.cancel, sign_in: __mbt_su_b_33261.sign_in, signing_in: __mbt_su_b_33261.signing_in, sign_in_step: __mbt_su_b_33261.sign_in_step, picture: __mbt_su_b_33261.picture, picture_waits: __mbt_su_b_33261.picture_waits, fatal: __mbt_su_b_33261.fatal, file: __mbt_su_b_33261.file, poster: __mbt_su_b_33261.poster, draft_picture: __mbt_su_b_33261.draft_picture, images: __mbt_su_b_33261.images, now: __mbt_su_b_33261.now, leave: __mbt_su_b_33261.leave, release: __mbt_su_b_33261.release, refresh: __mbt_su_b_33261.refresh, read_only: __mbt_su_b_33261.read_only, reads_ahead: __mbt_su_b_33261.reads_ahead, asks_devices: __mbt_su_b_33261.asks_devices, asks_outline: __mbt_su_b_33261.asks_outline, switches_ahead: __mbt_su_b_33261.switches_ahead, asks_station_updates: __mbt_su_b_33261.asks_station_updates, asks_station_move: __mbt_su_b_33261.asks_station_move, asks_station_workspaces: __mbt_su_b_33261.asks_station_workspaces, asks_terminals: __mbt_su_b_33261.asks_terminals, asks_agent_rates: __mbt_su_b_33261.asks_agent_rates, swr_views: __mbt_su_b_33261.swr_views, gates_opens: __mbt_su_b_33261.gates_opens } }
+    }, call_bytes: __mbt_su_b_33259.call_bytes, read_bytes: __mbt_su_b_33259.read_bytes, read_going: __mbt_su_b_33259.read_going, stream: __mbt_su_b_33259.stream, cancel: __mbt_su_b_33259.cancel, sign_in: __mbt_su_b_33259.sign_in, signing_in: __mbt_su_b_33259.signing_in, sign_in_step: __mbt_su_b_33259.sign_in_step, picture: __mbt_su_b_33259.picture, picture_waits: __mbt_su_b_33259.picture_waits, fatal: __mbt_su_b_33259.fatal, file: __mbt_su_b_33259.file, poster: __mbt_su_b_33259.poster, draft_picture: __mbt_su_b_33259.draft_picture, images: __mbt_su_b_33259.images, now: __mbt_su_b_33259.now, leave: __mbt_su_b_33259.leave, release: __mbt_su_b_33259.release, refresh: __mbt_su_b_33259.refresh, read_only: __mbt_su_b_33259.read_only, reads_ahead: __mbt_su_b_33259.reads_ahead, asks_devices: __mbt_su_b_33259.asks_devices, asks_outline: __mbt_su_b_33259.asks_outline, switches_ahead: __mbt_su_b_33259.switches_ahead, asks_station_updates: __mbt_su_b_33259.asks_station_updates, asks_station_move: __mbt_su_b_33259.asks_station_move, asks_station_workspaces: __mbt_su_b_33259.asks_station_workspaces, asks_terminals: __mbt_su_b_33259.asks_terminals, asks_agent_rates: __mbt_su_b_33259.asks_agent_rates, swr_views: __mbt_su_b_33259.swr_views, gates_opens: __mbt_su_b_33259.gates_opens } }
     let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=390.0, h=844.0, platform=2, loc="src/sfapp/wide_gate_wbtest.mbt:377:13-377:102@stillfail")
-    { let __mbt_aa_33263 = t.ime().0; if !(__mbt_aa_33263) { panic("assertion failed at wide_gate_wbtest.mbt:378: expected true") } }
+    { let __mbt_aa_33261 = t.ime().0; if !(__mbt_aa_33261) { panic("assertion failed at wide_gate_wbtest.mbt:378: expected true") } }
     t.type_text("123456")
-    { let __mbt_aa_33264 = answers.length(); let __mbt_aa_33265 = 1; if !(__mbt_aa_33264 == __mbt_aa_33265) { panic("assert_eq failed at wide_gate_wbtest.mbt:380") } }
+    { let __mbt_aa_33262 = answers.length(); let __mbt_aa_33263 = 1; if !(__mbt_aa_33262 == __mbt_aa_33263) { panic("assert_eq failed at wide_gate_wbtest.mbt:380") } }
     answers[0](
       Ok(mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("t", mbt_compat::MbtJson::String("approved")), ("workspaces", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::String("ws1")])), ("failed", mbt_compat::MbtJson::Array([])), ("pending", mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("id", mbt_compat::MbtJson::String("p9")), ("text", mbt_compat::MbtJson::String(said)), ("state", mbt_compat::MbtJson::String("waiting")), ("stations", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::String("Willow"), mbt_compat::MbtJson::String("Maple"), mbt_compat::MbtJson::String("Cedar")]))])))]))),
     )
     t.run_for(ui::move_most_ms)
-    { let __mbt_aa_33266 = sfbase::toast_words(); let __mbt_aa_33267 = expected; if !(__mbt_aa_33266 == __mbt_aa_33267) { panic("assert_eq failed at wide_gate_wbtest.mbt:390") } }
-    { let __mbt_aa_33268 = t.ime().0; if __mbt_aa_33268 { panic("assertion failed at wide_gate_wbtest.mbt:391: expected false") } }
-    { let __mbt_aa_33269 = t.find(expected) is Some(_); if !(__mbt_aa_33269) { panic("assertion failed at wide_gate_wbtest.mbt:392: expected true") } }
-    { let __mbt_aa_33270 = t.find(title) is Some(_); if !(__mbt_aa_33270) { panic("assertion failed at wide_gate_wbtest.mbt:393: expected true") } }
-    { let __mbt_aa_33271 = t.find(said) is Some(_); if __mbt_aa_33271 { panic("assertion failed at wide_gate_wbtest.mbt:394: expected false") } }
+    { let __mbt_aa_33264 = sfbase::toast_words(); let __mbt_aa_33265 = expected; if !(__mbt_aa_33264 == __mbt_aa_33265) { panic("assert_eq failed at wide_gate_wbtest.mbt:390") } }
+    { let __mbt_aa_33266 = t.ime().0; if __mbt_aa_33266 { panic("assertion failed at wide_gate_wbtest.mbt:391: expected false") } }
+    { let __mbt_aa_33267 = t.find(expected) is Some(_); if !(__mbt_aa_33267) { panic("assertion failed at wide_gate_wbtest.mbt:392: expected true") } }
+    { let __mbt_aa_33268 = t.find(title) is Some(_); if !(__mbt_aa_33268) { panic("assertion failed at wide_gate_wbtest.mbt:393: expected true") } }
+    { let __mbt_aa_33269 = t.find(said) is Some(_); if __mbt_aa_33269 { panic("assertion failed at wide_gate_wbtest.mbt:394: expected false") } }
   }
 }

@@ -95,12 +95,12 @@ fn rs_value(k : RsCore, v : mbt_compat::OrderedMap[String, mbt_compat::MbtJson])
 /// The long chat's source under `k`: its value as `k` says, every call held as `k` says.
 fn rs_source(k : RsCore) -> sfbase::Source {
   let base = long_source(k.l)
-  { let __mbt_su_b_5424 : sfbase::Source = base; sfbase::Source::{ topic_read: fn(name, params) {
+  { let __mbt_su_b_5422 : sfbase::Source = base; sfbase::Source::{ topic_read: fn(name, params) {
     let got = (base.topic_read)(name, params)
     guard name == "chat" && got.value is Some(mbt_compat::MbtJson::Object(v)) else { return got }
     let n = k.told.get()
-    { let __mbt_su_b_5425 : sfbase::Topic = got; sfbase::Topic::{ value: Some(mbt_compat::MbtJson::Object(rs_value(k, v))), error: __mbt_su_b_5425.error, version: got.version + n * 1000000 } }
-  }, topic_key: __mbt_su_b_5424.topic_key, topic_keyed: __mbt_su_b_5424.topic_keyed, topic_scope: __mbt_su_b_5424.topic_scope, topic_alive: __mbt_su_b_5424.topic_alive, topic_lease_own: __mbt_su_b_5424.topic_lease_own, waits: __mbt_su_b_5424.waits, generation: __mbt_su_b_5424.generation, call: fn(name, params, done) {
+    { let __mbt_su_b_5423 : sfbase::Topic = got; sfbase::Topic::{ value: Some(mbt_compat::MbtJson::Object(rs_value(k, v))), error: __mbt_su_b_5423.error, version: got.version + n * 1000000 } }
+  }, topic_key: __mbt_su_b_5422.topic_key, topic_keyed: __mbt_su_b_5422.topic_keyed, topic_scope: __mbt_su_b_5422.topic_scope, topic_alive: __mbt_su_b_5422.topic_alive, topic_lease_own: __mbt_su_b_5422.topic_lease_own, waits: __mbt_su_b_5422.waits, generation: __mbt_su_b_5422.generation, call: fn(name, params, done) {
     let go = fn() { (base.call)(name, params, done) }
     if name == "chat.older" {
       k.older += 1
@@ -110,7 +110,7 @@ fn rs_source(k : RsCore) -> sfbase::Source {
     } else {
       go()
     }
-  }, call_bytes: __mbt_su_b_5424.call_bytes, read_bytes: __mbt_su_b_5424.read_bytes, read_going: __mbt_su_b_5424.read_going, stream: __mbt_su_b_5424.stream, cancel: __mbt_su_b_5424.cancel, sign_in: __mbt_su_b_5424.sign_in, signing_in: __mbt_su_b_5424.signing_in, sign_in_step: __mbt_su_b_5424.sign_in_step, picture: __mbt_su_b_5424.picture, picture_waits: __mbt_su_b_5424.picture_waits, fatal: __mbt_su_b_5424.fatal, file: __mbt_su_b_5424.file, poster: __mbt_su_b_5424.poster, draft_picture: __mbt_su_b_5424.draft_picture, images: __mbt_su_b_5424.images, now: __mbt_su_b_5424.now, leave: __mbt_su_b_5424.leave, release: __mbt_su_b_5424.release, refresh: __mbt_su_b_5424.refresh, read_only: __mbt_su_b_5424.read_only, reads_ahead: __mbt_su_b_5424.reads_ahead, asks_devices: __mbt_su_b_5424.asks_devices, asks_outline: __mbt_su_b_5424.asks_outline, switches_ahead: __mbt_su_b_5424.switches_ahead, asks_station_updates: __mbt_su_b_5424.asks_station_updates, asks_station_move: __mbt_su_b_5424.asks_station_move, asks_station_workspaces: __mbt_su_b_5424.asks_station_workspaces, asks_terminals: __mbt_su_b_5424.asks_terminals, asks_agent_rates: __mbt_su_b_5424.asks_agent_rates, swr_views: __mbt_su_b_5424.swr_views, gates_opens: __mbt_su_b_5424.gates_opens } }
+  }, call_bytes: __mbt_su_b_5422.call_bytes, read_bytes: __mbt_su_b_5422.read_bytes, read_going: __mbt_su_b_5422.read_going, stream: __mbt_su_b_5422.stream, cancel: __mbt_su_b_5422.cancel, sign_in: __mbt_su_b_5422.sign_in, signing_in: __mbt_su_b_5422.signing_in, sign_in_step: __mbt_su_b_5422.sign_in_step, picture: __mbt_su_b_5422.picture, picture_waits: __mbt_su_b_5422.picture_waits, fatal: __mbt_su_b_5422.fatal, file: __mbt_su_b_5422.file, poster: __mbt_su_b_5422.poster, draft_picture: __mbt_su_b_5422.draft_picture, images: __mbt_su_b_5422.images, now: __mbt_su_b_5422.now, leave: __mbt_su_b_5422.leave, release: __mbt_su_b_5422.release, refresh: __mbt_su_b_5422.refresh, read_only: __mbt_su_b_5422.read_only, reads_ahead: __mbt_su_b_5422.reads_ahead, asks_devices: __mbt_su_b_5422.asks_devices, asks_outline: __mbt_su_b_5422.asks_outline, switches_ahead: __mbt_su_b_5422.switches_ahead, asks_station_updates: __mbt_su_b_5422.asks_station_updates, asks_station_move: __mbt_su_b_5422.asks_station_move, asks_station_workspaces: __mbt_su_b_5422.asks_station_workspaces, asks_terminals: __mbt_su_b_5422.asks_terminals, asks_agent_rates: __mbt_su_b_5422.asks_agent_rates, swr_views: __mbt_su_b_5422.swr_views, gates_opens: __mbt_su_b_5422.gates_opens } }
 }
 
 ///|

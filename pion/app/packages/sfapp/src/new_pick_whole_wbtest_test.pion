@@ -41,7 +41,7 @@ fn late_pick_tester(sent : Array[String], w : Double, h : Double, platform : Int
   let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=w, h=h, platform=platform, loc="src/sfapp/new_pick_whole_wbtest.mbt:24:11-24:89@stillfail")
   t.draw()
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_17421 = pick_asked(sent); let __mbt_aa_17422 : String = "\{mbt_compat::double_to_string(w)}: asked with the page"; if __mbt_aa_17421 { panic("assertion failed at new_pick_whole_wbtest.mbt:27: " + __mbt_aa_17422) } }
+  { let __mbt_aa_17419 = pick_asked(sent); let __mbt_aa_17420 : String = "\{mbt_compat::double_to_string(w)}: asked with the page"; if __mbt_aa_17419 { panic("assertion failed at new_pick_whole_wbtest.mbt:27: " + __mbt_aa_17420) } }
   // (on 中屏's tape the page is beside the sidebar: a press on it brings it over first, as it does there; what its
   // going down asked let go of as it leaves)
   if w > 600.0 && w < 1000.0 {
@@ -50,8 +50,8 @@ fn late_pick_tester(sent : Array[String], w : Double, h : Double, platform : Int
     t.release(x, y)
     t.move_to(1.0, 1.0)
     t.run_for(late + ui::move_most_ms)
-    { let __mbt_aa_17423 = pick_let_go(sent); let __mbt_aa_17424 : String = "\{mbt_compat::double_to_string(w)}: what the press that brought it over asked"; if !(__mbt_aa_17423) { panic("assertion failed at new_pick_whole_wbtest.mbt:36: " + __mbt_aa_17424) } }
-    { let __mbt_aa_17425 = t.query(view::Role::Dialog) is Option::None; let __mbt_aa_17426 : String = "\{mbt_compat::double_to_string(w)}: brought over, nothing opened"; if !(__mbt_aa_17425) { panic("assertion failed at new_pick_whole_wbtest.mbt:37: " + __mbt_aa_17426) } }
+    { let __mbt_aa_17421 = pick_let_go(sent); let __mbt_aa_17422 : String = "\{mbt_compat::double_to_string(w)}: what the press that brought it over asked"; if !(__mbt_aa_17421) { panic("assertion failed at new_pick_whole_wbtest.mbt:36: " + __mbt_aa_17422) } }
+    { let __mbt_aa_17423 = t.query(view::Role::Dialog) is Option::None; let __mbt_aa_17424 : String = "\{mbt_compat::double_to_string(w)}: brought over, nothing opened"; if !(__mbt_aa_17423) { panic("assertion failed at new_pick_whole_wbtest.mbt:37: " + __mbt_aa_17424) } }
     sent.clear()
   }
   (t, src)
@@ -119,9 +119,9 @@ test "a new chat's model control pressed over a core answering its panel 1 s lat
     t.press_at(x, y)
     t.release(x, y)
     t.frame()
-    { let __mbt_aa_17427 = pick_asked(sent); let __mbt_aa_17428 : String = "\{name}: asked by the press"; if !(__mbt_aa_17427) { panic("assertion failed at new_pick_whole_wbtest.mbt:105: " + __mbt_aa_17428) } }
+    { let __mbt_aa_17425 = pick_asked(sent); let __mbt_aa_17426 : String = "\{name}: asked by the press"; if !(__mbt_aa_17425) { panic("assertion failed at new_pick_whole_wbtest.mbt:105: " + __mbt_aa_17426) } }
     whole_from(words_over(t, start, late + 400.0, pick_panel_words), pick_panel_words, late, late, name)
-    { let __mbt_aa_17429 = t.query(view::Role::Dialog) is Some(_); let __mbt_aa_17430 : String = "\{name}: its panel"; if !(__mbt_aa_17429) { panic("assertion failed at new_pick_whole_wbtest.mbt:107: " + __mbt_aa_17430) } }
+    { let __mbt_aa_17427 = t.query(view::Role::Dialog) is Some(_); let __mbt_aa_17428 : String = "\{name}: its panel"; if !(__mbt_aa_17427) { panic("assertion failed at new_pick_whole_wbtest.mbt:107: " + __mbt_aa_17428) } }
   }
 }
 
@@ -136,10 +136,10 @@ test "a new chat's model control with a mouse: its panel asked as the pointer co
     // (come to rest over it and gone, nothing pressed: asked, then let go of)
     t.move_to(x, y)
     t.run_for(ui::move_most_ms)
-    { let __mbt_aa_17431 = pick_asked(sent); let __mbt_aa_17432 : String = "\{name}: asked as the pointer rests over it"; if !(__mbt_aa_17431) { panic("assertion failed at new_pick_whole_wbtest.mbt:122: " + __mbt_aa_17432) } }
+    { let __mbt_aa_17429 = pick_asked(sent); let __mbt_aa_17430 : String = "\{name}: asked as the pointer rests over it"; if !(__mbt_aa_17429) { panic("assertion failed at new_pick_whole_wbtest.mbt:122: " + __mbt_aa_17430) } }
     t.move_to(1.0, 1.0)
     t.run_for(ui::move_most_ms)
-    { let __mbt_aa_17433 = pick_let_go(sent); let __mbt_aa_17434 : String = "\{name}: let go of as it left"; if !(__mbt_aa_17433) { panic("assertion failed at new_pick_whole_wbtest.mbt:125: " + __mbt_aa_17434) } }
+    { let __mbt_aa_17431 = pick_let_go(sent); let __mbt_aa_17432 : String = "\{name}: let go of as it left"; if !(__mbt_aa_17431) { panic("assertion failed at new_pick_whole_wbtest.mbt:125: " + __mbt_aa_17432) } }
     // (over it again, answered by then: the press opens it in its own frame)
     t.move_to(x, y)
     t.run_for(late + 100.0)
@@ -147,7 +147,7 @@ test "a new chat's model control with a mouse: its panel asked as the pointer co
     t.release(x, y)
     t.frame()
     for word in pick_panel_words {
-      { let __mbt_aa_17435 = t.find(word) is Some(_); let __mbt_aa_17436 : String = "\{name}: \{word} at the press"; if !(__mbt_aa_17435) { panic("assertion failed at new_pick_whole_wbtest.mbt:133: " + __mbt_aa_17436) } }
+      { let __mbt_aa_17433 = t.find(word) is Some(_); let __mbt_aa_17434 : String = "\{name}: \{word} at the press"; if !(__mbt_aa_17433) { panic("assertion failed at new_pick_whole_wbtest.mbt:133: " + __mbt_aa_17434) } }
     }
   }
 }
@@ -160,15 +160,15 @@ test "a finger on a new chat's model control on 小屏: the panel's pick asked a
   let (x, y) = model_control_at(t)
   t.press_at(x, y)
   t.frame()
-  { let __mbt_aa_17437 = pick_asked(sent); let __mbt_aa_17438 : String = "asked as it went down"; if !(__mbt_aa_17437) { panic("assertion failed at new_pick_whole_wbtest.mbt:146: " + __mbt_aa_17438) } }
+  { let __mbt_aa_17435 = pick_asked(sent); let __mbt_aa_17436 : String = "asked as it went down"; if !(__mbt_aa_17435) { panic("assertion failed at new_pick_whole_wbtest.mbt:146: " + __mbt_aa_17436) } }
   for word in pick_panel_words {
-    { let __mbt_aa_17439 = t.find(word) is Option::None; let __mbt_aa_17440 : String = "\{word} while it is down"; if !(__mbt_aa_17439) { panic("assertion failed at new_pick_whole_wbtest.mbt:148: " + __mbt_aa_17440) } }
+    { let __mbt_aa_17437 = t.find(word) is Option::None; let __mbt_aa_17438 : String = "\{word} while it is down"; if !(__mbt_aa_17437) { panic("assertion failed at new_pick_whole_wbtest.mbt:148: " + __mbt_aa_17438) } }
   }
   t.run_for(6.0 * ui::frame_period_default)
   t.release(x, y)
   t.frame()
   for word in pick_panel_words {
-    { let __mbt_aa_17441 = t.find(word) is Some(_); let __mbt_aa_17442 : String = "\{word} in the frame it was let go"; if !(__mbt_aa_17441) { panic("assertion failed at new_pick_whole_wbtest.mbt:154: " + __mbt_aa_17442) } }
+    { let __mbt_aa_17439 = t.find(word) is Some(_); let __mbt_aa_17440 : String = "\{word} in the frame it was let go"; if !(__mbt_aa_17439) { panic("assertion failed at new_pick_whole_wbtest.mbt:154: " + __mbt_aa_17440) } }
   }
 }
 
@@ -222,5 +222,5 @@ test "a new chat's model control pressed over a core answering its panel 1 s lat
       }
     }
   }
-  { let __mbt_aa_17443 = faults; if !(__mbt_aa_17443 == []) { panic("assert_eq failed at new_pick_whole_wbtest.mbt:208") } }
+  { let __mbt_aa_17441 = faults; if !(__mbt_aa_17441 == []) { panic("assert_eq failed at new_pick_whole_wbtest.mbt:208") } }
 }

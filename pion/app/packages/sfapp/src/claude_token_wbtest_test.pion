@@ -40,10 +40,10 @@ fn token_page(modes : Array[String], page : String, platform? : Int, w? : Double
   }
   let calls : Array[Made] = []
   let base = sffixture::fixture("settings")
-  let src : sfbase::Source = { let __mbt_su_b_7916 : sfbase::Source = base; sfbase::Source::{ topic_read: __mbt_su_b_7916.topic_read, topic_key: __mbt_su_b_7916.topic_key, topic_keyed: __mbt_su_b_7916.topic_keyed, topic_scope: __mbt_su_b_7916.topic_scope, topic_alive: __mbt_su_b_7916.topic_alive, topic_lease_own: __mbt_su_b_7916.topic_lease_own, waits: __mbt_su_b_7916.waits, generation: __mbt_su_b_7916.generation, call: fn(name, params, done) {
+  let src : sfbase::Source = { let __mbt_su_b_7914 : sfbase::Source = base; sfbase::Source::{ topic_read: __mbt_su_b_7914.topic_read, topic_key: __mbt_su_b_7914.topic_key, topic_keyed: __mbt_su_b_7914.topic_keyed, topic_scope: __mbt_su_b_7914.topic_scope, topic_alive: __mbt_su_b_7914.topic_alive, topic_lease_own: __mbt_su_b_7914.topic_lease_own, waits: __mbt_su_b_7914.waits, generation: __mbt_su_b_7914.generation, call: fn(name, params, done) {
     calls.push(Made::{ name: name, params: params, bytes: Option::None, done: done })
     (base.call)(name, params, done)
-  }, call_bytes: __mbt_su_b_7916.call_bytes, read_bytes: __mbt_su_b_7916.read_bytes, read_going: __mbt_su_b_7916.read_going, stream: __mbt_su_b_7916.stream, cancel: __mbt_su_b_7916.cancel, sign_in: __mbt_su_b_7916.sign_in, signing_in: __mbt_su_b_7916.signing_in, sign_in_step: __mbt_su_b_7916.sign_in_step, picture: __mbt_su_b_7916.picture, picture_waits: __mbt_su_b_7916.picture_waits, fatal: __mbt_su_b_7916.fatal, file: __mbt_su_b_7916.file, poster: __mbt_su_b_7916.poster, draft_picture: __mbt_su_b_7916.draft_picture, images: __mbt_su_b_7916.images, now: __mbt_su_b_7916.now, leave: __mbt_su_b_7916.leave, release: __mbt_su_b_7916.release, refresh: __mbt_su_b_7916.refresh, read_only: __mbt_su_b_7916.read_only, reads_ahead: __mbt_su_b_7916.reads_ahead, asks_devices: __mbt_su_b_7916.asks_devices, asks_outline: __mbt_su_b_7916.asks_outline, switches_ahead: __mbt_su_b_7916.switches_ahead, asks_station_updates: __mbt_su_b_7916.asks_station_updates, asks_station_move: __mbt_su_b_7916.asks_station_move, asks_station_workspaces: __mbt_su_b_7916.asks_station_workspaces, asks_terminals: __mbt_su_b_7916.asks_terminals, asks_agent_rates: __mbt_su_b_7916.asks_agent_rates, swr_views: __mbt_su_b_7916.swr_views, gates_opens: __mbt_su_b_7916.gates_opens } }
+  }, call_bytes: __mbt_su_b_7914.call_bytes, read_bytes: __mbt_su_b_7914.read_bytes, read_going: __mbt_su_b_7914.read_going, stream: __mbt_su_b_7914.stream, cancel: __mbt_su_b_7914.cancel, sign_in: __mbt_su_b_7914.sign_in, signing_in: __mbt_su_b_7914.signing_in, sign_in_step: __mbt_su_b_7914.sign_in_step, picture: __mbt_su_b_7914.picture, picture_waits: __mbt_su_b_7914.picture_waits, fatal: __mbt_su_b_7914.fatal, file: __mbt_su_b_7914.file, poster: __mbt_su_b_7914.poster, draft_picture: __mbt_su_b_7914.draft_picture, images: __mbt_su_b_7914.images, now: __mbt_su_b_7914.now, leave: __mbt_su_b_7914.leave, release: __mbt_su_b_7914.release, refresh: __mbt_su_b_7914.refresh, read_only: __mbt_su_b_7914.read_only, reads_ahead: __mbt_su_b_7914.reads_ahead, asks_devices: __mbt_su_b_7914.asks_devices, asks_outline: __mbt_su_b_7914.asks_outline, switches_ahead: __mbt_su_b_7914.switches_ahead, asks_station_updates: __mbt_su_b_7914.asks_station_updates, asks_station_move: __mbt_su_b_7914.asks_station_move, asks_station_workspaces: __mbt_su_b_7914.asks_station_workspaces, asks_terminals: __mbt_su_b_7914.asks_terminals, asks_agent_rates: __mbt_su_b_7914.asks_agent_rates, swr_views: __mbt_su_b_7914.swr_views, gates_opens: __mbt_su_b_7914.gates_opens } }
   let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=w, h=h, platform=platform, loc="src/sfapp/claude_token_wbtest.mbt:30:11-30:89@stillfail")
   sfbase::open_setting(page)
   t.draw()
@@ -56,14 +56,14 @@ fn token_page(modes : Array[String], page : String, platform? : Int, w? : Double
 /// 删除 or 停用, shown).
 fn token_in_manual_panel(t : ui::Tester, last : String) -> Bool {
   let log = t.drive("tap icon:more\nuntil \{last}\n")
-  { let __mbt_aa_7917 = log.contains("EXIT 0"); let __mbt_aa_7918 : String = log.join("\n"); if !(__mbt_aa_7917) { panic("assertion failed at claude_token_wbtest.mbt:42: " + __mbt_aa_7918) } }
+  { let __mbt_aa_7915 = log.contains("EXIT 0"); let __mbt_aa_7916 : String = log.join("\n"); if !(__mbt_aa_7915) { panic("assertion failed at claude_token_wbtest.mbt:42: " + __mbt_aa_7916) } }
   if t.find("也可以在服务器上手动登录") is Option::None {
     t.key(ui::key_escape)
     t.run_for(ui::move_most_ms)
     return false
   }
   let open = t.drive("tap =也可以在服务器上手动登录\nuntil =也可以在服务器上手动登录\n")
-  { let __mbt_aa_7919 = open.contains("EXIT 0"); let __mbt_aa_7920 : String = open.join("\n"); if !(__mbt_aa_7919) { panic("assertion failed at claude_token_wbtest.mbt:49: " + __mbt_aa_7920) } }
+  { let __mbt_aa_7917 = open.contains("EXIT 0"); let __mbt_aa_7918 : String = open.join("\n"); if !(__mbt_aa_7917) { panic("assertion failed at claude_token_wbtest.mbt:49: " + __mbt_aa_7918) } }
   t.run_for(ui::move_most_ms)
   let shown = t.find(token_placeholder) is Some(_)
   t.key(ui::key_escape)
@@ -75,43 +75,43 @@ fn token_in_manual_panel(t : ui::Tester, last : String) -> Bool {
 test "a subscription's sign-in card offers a pasted token beside the manual command only where its station takes one; the field is masked, cleared on send, and a refusal is said under it" {
   // (a station from before: manual command alone, no pasted-token field)
   let (old, _) = token_page(["settings-profile-login-failed"], "profile:ws1/st1#cc")
-  { let __mbt_aa_7921 = old.find("重新登录") is Some(_); if !(__mbt_aa_7921) { panic("assertion failed at claude_token_wbtest.mbt:61: expected true") } }
-  { let __mbt_aa_7922 = old.find("在机器上手动登录") is Some(_); if !(__mbt_aa_7922) { panic("assertion failed at claude_token_wbtest.mbt:62: expected true") } }
+  { let __mbt_aa_7919 = old.find("重新登录") is Some(_); if !(__mbt_aa_7919) { panic("assertion failed at claude_token_wbtest.mbt:61: expected true") } }
+  { let __mbt_aa_7920 = old.find("在机器上手动登录") is Some(_); if !(__mbt_aa_7920) { panic("assertion failed at claude_token_wbtest.mbt:62: expected true") } }
   old.tap_text("在机器上手动登录")
   old.run_for(ui::move_most_ms)
-  { let __mbt_aa_7923 = old.find(token_placeholder) is Option::None; if !(__mbt_aa_7923) { panic("assertion failed at claude_token_wbtest.mbt:65: expected true") } }
+  { let __mbt_aa_7921 = old.find(token_placeholder) is Option::None; if !(__mbt_aa_7921) { panic("assertion failed at claude_token_wbtest.mbt:65: expected true") } }
   let (t, calls) = token_page(["settings-claude-token-login"], "profile:ws1/st1#cc")
-  { let __mbt_aa_7924 = t.find("在机器上手动登录") is Some(_); if !(__mbt_aa_7924) { panic("assertion failed at claude_token_wbtest.mbt:67: expected true") } }
-  { let __mbt_aa_7925 = t.find(token_placeholder) is Option::None; let __mbt_aa_7926 : String = "asked for, not shown"; if !(__mbt_aa_7925) { panic("assertion failed at claude_token_wbtest.mbt:68: " + __mbt_aa_7926) } }
+  { let __mbt_aa_7922 = t.find("在机器上手动登录") is Some(_); if !(__mbt_aa_7922) { panic("assertion failed at claude_token_wbtest.mbt:67: expected true") } }
+  { let __mbt_aa_7923 = t.find(token_placeholder) is Option::None; let __mbt_aa_7924 : String = "asked for, not shown"; if !(__mbt_aa_7923) { panic("assertion failed at claude_token_wbtest.mbt:68: " + __mbt_aa_7924) } }
   let before = t.audit()
   t.tap_text("在机器上手动登录")
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_7927 = t.find("claude setup-token") is Some(_); if !(__mbt_aa_7927) { panic("assertion failed at claude_token_wbtest.mbt:72: expected true") } }
-  { let __mbt_aa_7928 = t.find(token_placeholder) is Some(_); if !(__mbt_aa_7928) { panic("assertion failed at claude_token_wbtest.mbt:73: expected true") } }
-  { let __mbt_aa_7929 = t.find("令牌约一年有效，到期后再运行一次命令，粘贴新的令牌。用令牌登录的账号可以查看 5 小时和每周额度，但不能重置额度，也看不到按模型分开的额度。需要这些功能时，在账号页右上角 ⋯ 里点「重新登录」，改用浏览器登录。") is Some(_); if !(__mbt_aa_7929) { panic("assertion failed at claude_token_wbtest.mbt:74: expected true") } }
-  { let __mbt_aa_7930 = t.find("如果同一个 Claude 账号也用浏览器登录添加过，两者共用这个账号的订阅额度，只是并发上限各算各的。") is Some(_); if !(__mbt_aa_7930) { panic("assertion failed at claude_token_wbtest.mbt:75: expected true") } }
-  { let __mbt_aa_7931 = mbt_compat::arr_filter(t.audit(), fn(f) { !mbt_compat::arr_map(before, aw_plain).contains(aw_plain(f)) }); if !(__mbt_aa_7931 == []) { panic("assert_eq failed at claude_token_wbtest.mbt:76") } }
+  { let __mbt_aa_7925 = t.find("claude setup-token") is Some(_); if !(__mbt_aa_7925) { panic("assertion failed at claude_token_wbtest.mbt:72: expected true") } }
+  { let __mbt_aa_7926 = t.find(token_placeholder) is Some(_); if !(__mbt_aa_7926) { panic("assertion failed at claude_token_wbtest.mbt:73: expected true") } }
+  { let __mbt_aa_7927 = t.find("令牌约一年有效，到期后再运行一次命令，粘贴新的令牌。用令牌登录的账号可以查看 5 小时和每周额度，但不能重置额度，也看不到按模型分开的额度。需要这些功能时，在账号页右上角 ⋯ 里点「重新登录」，改用浏览器登录。") is Some(_); if !(__mbt_aa_7927) { panic("assertion failed at claude_token_wbtest.mbt:74: expected true") } }
+  { let __mbt_aa_7928 = t.find("如果同一个 Claude 账号也用浏览器登录添加过，两者共用这个账号的订阅额度，只是并发上限各算各的。") is Some(_); if !(__mbt_aa_7928) { panic("assertion failed at claude_token_wbtest.mbt:75: expected true") } }
+  { let __mbt_aa_7929 = mbt_compat::arr_filter(t.audit(), fn(f) { !mbt_compat::arr_map(before, aw_plain).contains(aw_plain(f)) }); if !(__mbt_aa_7929 == []) { panic("assert_eq failed at claude_token_wbtest.mbt:76") } }
   t.tap_text(token_placeholder)
   t.type_text("abc123")
   // (masked field: never exposes typed value to semantics, placeholder hidden while non-empty)
   let typed_field = mbt_compat::opt_unwrap(mbt_compat::arr_iter(t.semantics()).find_first(fn(s) { s.role == .TextField && s.label == token_placeholder }))
-  { let __mbt_aa_7932 = typed_field.value; let __mbt_aa_7933 = ""; let __mbt_aa_7934 : String = "secret field never reveals its text"; if !(__mbt_aa_7932 == __mbt_aa_7933) { panic("assert_eq failed at claude_token_wbtest.mbt:81" + ": " + __mbt_aa_7934) } }
+  { let __mbt_aa_7930 = typed_field.value; let __mbt_aa_7931 = ""; let __mbt_aa_7932 : String = "secret field never reveals its text"; if !(__mbt_aa_7930 == __mbt_aa_7931) { panic("assert_eq failed at claude_token_wbtest.mbt:81" + ": " + __mbt_aa_7932) } }
   t.tap_text("完成登录")
   t.run_for(ui::move_most_ms)
   let sent = named(calls, "profile.loginToken")
-  { let __mbt_aa_7935 = sent.length(); let __mbt_aa_7936 = 1; if !(__mbt_aa_7935 == __mbt_aa_7936) { panic("assert_eq failed at claude_token_wbtest.mbt:85") } }
-  { let __mbt_aa_7937 = settings::text(Some(sent[0].params), "id"); let __mbt_aa_7938 = "cc"; if !(__mbt_aa_7937 == __mbt_aa_7938) { panic("assert_eq failed at claude_token_wbtest.mbt:86") } }
-  { let __mbt_aa_7939 = settings::text(Some(sent[0].params), "token"); let __mbt_aa_7940 = "abc123"; if !(__mbt_aa_7939 == __mbt_aa_7940) { panic("assert_eq failed at claude_token_wbtest.mbt:87") } }
+  { let __mbt_aa_7933 = sent.length(); let __mbt_aa_7934 = 1; if !(__mbt_aa_7933 == __mbt_aa_7934) { panic("assert_eq failed at claude_token_wbtest.mbt:85") } }
+  { let __mbt_aa_7935 = settings::text(Some(sent[0].params), "id"); let __mbt_aa_7936 = "cc"; if !(__mbt_aa_7935 == __mbt_aa_7936) { panic("assert_eq failed at claude_token_wbtest.mbt:86") } }
+  { let __mbt_aa_7937 = settings::text(Some(sent[0].params), "token"); let __mbt_aa_7938 = "abc123"; if !(__mbt_aa_7937 == __mbt_aa_7938) { panic("assert_eq failed at claude_token_wbtest.mbt:87") } }
   // (cleared as soon as it is sent: placeholder is back even after refusal)
-  { let __mbt_aa_7941 = t.find(token_placeholder) is Some(_); let __mbt_aa_7942 : String = "secret field cleared immediately on send"; if !(__mbt_aa_7941) { panic("assertion failed at claude_token_wbtest.mbt:89: " + __mbt_aa_7942) } }
+  { let __mbt_aa_7939 = t.find(token_placeholder) is Some(_); let __mbt_aa_7940 : String = "secret field cleared immediately on send"; if !(__mbt_aa_7939) { panic("assertion failed at claude_token_wbtest.mbt:89: " + __mbt_aa_7940) } }
   match t.find(token_refused) {
     Some((_, bad_y)) => {
 
       let code = mbt_compat::opt_unwrap(mbt_compat::arr_iter(t.semantics()).find_first(fn(s) { s.role == .TextField && s.label == token_placeholder }))
-      { let __mbt_aa_7944 = bad_y > code.rect.1 + code.rect.3 / 2.0; if !(__mbt_aa_7944) { panic("assertion failed at claude_token_wbtest.mbt:92: expected true") } }
-      { let __mbt_aa_7945 = named(calls, "profile.newClaudeToken").is_empty(); if !(__mbt_aa_7945) { panic("assertion failed at claude_token_wbtest.mbt:93: expected true") } }
+      { let __mbt_aa_7942 = bad_y > code.rect.1 + code.rect.3 / 2.0; if !(__mbt_aa_7942) { panic("assertion failed at claude_token_wbtest.mbt:92: expected true") } }
+      { let __mbt_aa_7943 = named(calls, "profile.newClaudeToken").is_empty(); if !(__mbt_aa_7943) { panic("assertion failed at claude_token_wbtest.mbt:93: expected true") } }
     }
-    _ => { { let __mbt_aa_7943 = "no reason under the field"; panic("abort: fail at claude_token_wbtest.mbt:90: " + __mbt_aa_7943) } }
+    _ => { { let __mbt_aa_7941 = "no reason under the field"; panic("abort: fail at claude_token_wbtest.mbt:90: " + __mbt_aa_7941) } }
   }
 }
 
@@ -127,66 +127,66 @@ test "a subscription's token pasted whole signs it in: the call has its id and t
   t.draw()
   t.run_for(ui::move_most_ms)
   let sent = named(calls, "profile.loginToken")
-  { let __mbt_aa_7946 = sent.length(); let __mbt_aa_7947 = 1; if !(__mbt_aa_7946 == __mbt_aa_7947) { panic("assert_eq failed at claude_token_wbtest.mbt:108") } }
-  { let __mbt_aa_7948 = settings::text(Some(sent[0].params), "id"); let __mbt_aa_7949 = "cc"; if !(__mbt_aa_7948 == __mbt_aa_7949) { panic("assert_eq failed at claude_token_wbtest.mbt:109") } }
-  { let __mbt_aa_7950 = settings::text(Some(sent[0].params), "token"); let __mbt_aa_7951 = token_good; if !(__mbt_aa_7950 == __mbt_aa_7951) { panic("assert_eq failed at claude_token_wbtest.mbt:110") } }
-  { let __mbt_aa_7952 = t.find(token_refused) is Option::None; if !(__mbt_aa_7952) { panic("assertion failed at claude_token_wbtest.mbt:111: expected true") } }
-  { let __mbt_aa_7953 = t.find(token_placeholder) is Option::None; let __mbt_aa_7954 : String = "no token asked for any more"; if !(__mbt_aa_7953) { panic("assertion failed at claude_token_wbtest.mbt:112: " + __mbt_aa_7954) } }
+  { let __mbt_aa_7944 = sent.length(); let __mbt_aa_7945 = 1; if !(__mbt_aa_7944 == __mbt_aa_7945) { panic("assert_eq failed at claude_token_wbtest.mbt:108") } }
+  { let __mbt_aa_7946 = settings::text(Some(sent[0].params), "id"); let __mbt_aa_7947 = "cc"; if !(__mbt_aa_7946 == __mbt_aa_7947) { panic("assert_eq failed at claude_token_wbtest.mbt:109") } }
+  { let __mbt_aa_7948 = settings::text(Some(sent[0].params), "token"); let __mbt_aa_7949 = token_good; if !(__mbt_aa_7948 == __mbt_aa_7949) { panic("assert_eq failed at claude_token_wbtest.mbt:110") } }
+  { let __mbt_aa_7950 = t.find(token_refused) is Option::None; if !(__mbt_aa_7950) { panic("assertion failed at claude_token_wbtest.mbt:111: expected true") } }
+  { let __mbt_aa_7951 = t.find(token_placeholder) is Option::None; let __mbt_aa_7952 : String = "no token asked for any more"; if !(__mbt_aa_7951) { panic("assertion failed at claude_token_wbtest.mbt:112: " + __mbt_aa_7952) } }
 }
 
 ///|
 test "a signed-in Claude subscription's ⋯ menu puts the pasted token inside 也可以在服务器上手动登录 only where its station takes one and only for its own Claude subscription" {
   // (a station from before: manual command panel alone, no token field)
   let (old, _) = token_page(["settings"], "profile:ws1/st1#cc")
-  { let __mbt_aa_7955 = !token_in_manual_panel(old, "重新登录"); if !(__mbt_aa_7955) { panic("assertion failed at claude_token_wbtest.mbt:119: expected true") } }
+  { let __mbt_aa_7953 = !token_in_manual_panel(old, "重新登录"); if !(__mbt_aa_7953) { panic("assertion failed at claude_token_wbtest.mbt:119: expected true") } }
   // (its own Claude subscription)
   let (t, calls) = token_page(["settings-claude-token"], "profile:ws1/st1#cc")
   let log = t.drive("tap icon:more\nuntil 也可以在服务器上手动登录\ntap =也可以在服务器上手动登录\nuntil 完成登录\n")
-  { let __mbt_aa_7956 = log.contains("EXIT 0"); let __mbt_aa_7957 : String = log.join("\n"); if !(__mbt_aa_7956) { panic("assertion failed at claude_token_wbtest.mbt:123: " + __mbt_aa_7957) } }
-  { let __mbt_aa_7958 = t.find("claude setup-token") is Some(_); if !(__mbt_aa_7958) { panic("assertion failed at claude_token_wbtest.mbt:124: expected true") } }
+  { let __mbt_aa_7954 = log.contains("EXIT 0"); let __mbt_aa_7955 : String = log.join("\n"); if !(__mbt_aa_7954) { panic("assertion failed at claude_token_wbtest.mbt:123: " + __mbt_aa_7955) } }
+  { let __mbt_aa_7956 = t.find("claude setup-token") is Some(_); if !(__mbt_aa_7956) { panic("assertion failed at claude_token_wbtest.mbt:124: expected true") } }
   let panel_before = t.audit()
   t.tap_text(token_placeholder)
   t.type_text("abc123")
   let typed_field = mbt_compat::opt_unwrap(mbt_compat::arr_iter(t.semantics()).find_first(fn(s) { s.role == .TextField && s.label == token_placeholder }))
-  { let __mbt_aa_7959 = typed_field.value; let __mbt_aa_7960 = ""; let __mbt_aa_7961 : String = "secret field masked in panel"; if !(__mbt_aa_7959 == __mbt_aa_7960) { panic("assert_eq failed at claude_token_wbtest.mbt:129" + ": " + __mbt_aa_7961) } }
+  { let __mbt_aa_7957 = typed_field.value; let __mbt_aa_7958 = ""; let __mbt_aa_7959 : String = "secret field masked in panel"; if !(__mbt_aa_7957 == __mbt_aa_7958) { panic("assert_eq failed at claude_token_wbtest.mbt:129" + ": " + __mbt_aa_7959) } }
   t.tap_text("完成登录")
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_7962 = t.find(token_refused) is Some(_); let __mbt_aa_7963 : String = "refused: said in the panel, under the field"; if !(__mbt_aa_7962) { panic("assertion failed at claude_token_wbtest.mbt:132: " + __mbt_aa_7963) } }
-  { let __mbt_aa_7964 = t.find(token_placeholder) is Some(_); let __mbt_aa_7965 : String = "cleared immediately on send"; if !(__mbt_aa_7964) { panic("assertion failed at claude_token_wbtest.mbt:133: " + __mbt_aa_7965) } }
-  { let __mbt_aa_7966 = mbt_compat::arr_filter(t.audit(), fn(f) { !mbt_compat::arr_map(panel_before, aw_plain).contains(aw_plain(f)) }); if !(__mbt_aa_7966 == []) { panic("assert_eq failed at claude_token_wbtest.mbt:134") } }
-  { let __mbt_aa_7967 = named(calls, "profile.loginToken").length(); let __mbt_aa_7968 = 1; if !(__mbt_aa_7967 == __mbt_aa_7968) { panic("assert_eq failed at claude_token_wbtest.mbt:135") } }
-  { let __mbt_aa_7969 = settings::text(Some(named(calls, "profile.loginToken")[0].params), "id"); let __mbt_aa_7970 = "cc"; if !(__mbt_aa_7969 == __mbt_aa_7970) { panic("assert_eq failed at claude_token_wbtest.mbt:136") } }
+  { let __mbt_aa_7960 = t.find(token_refused) is Some(_); let __mbt_aa_7961 : String = "refused: said in the panel, under the field"; if !(__mbt_aa_7960) { panic("assertion failed at claude_token_wbtest.mbt:132: " + __mbt_aa_7961) } }
+  { let __mbt_aa_7962 = t.find(token_placeholder) is Some(_); let __mbt_aa_7963 : String = "cleared immediately on send"; if !(__mbt_aa_7962) { panic("assertion failed at claude_token_wbtest.mbt:133: " + __mbt_aa_7963) } }
+  { let __mbt_aa_7964 = mbt_compat::arr_filter(t.audit(), fn(f) { !mbt_compat::arr_map(panel_before, aw_plain).contains(aw_plain(f)) }); if !(__mbt_aa_7964 == []) { panic("assert_eq failed at claude_token_wbtest.mbt:134") } }
+  { let __mbt_aa_7965 = named(calls, "profile.loginToken").length(); let __mbt_aa_7966 = 1; if !(__mbt_aa_7965 == __mbt_aa_7966) { panic("assert_eq failed at claude_token_wbtest.mbt:135") } }
+  { let __mbt_aa_7967 = settings::text(Some(named(calls, "profile.loginToken")[0].params), "id"); let __mbt_aa_7968 = "cc"; if !(__mbt_aa_7967 == __mbt_aa_7968) { panic("assert_eq failed at claude_token_wbtest.mbt:136") } }
   // (not another station's copy of it, not another runtime's subscription, not a key)
   let (copy, _) = token_page(["settings-claude-token", "settings-profile-copy"], "profile:ws1/st1#bx")
-  { let __mbt_aa_7971 = !token_in_manual_panel(copy, "停用"); if !(__mbt_aa_7971) { panic("assertion failed at claude_token_wbtest.mbt:139: expected true") } }
+  { let __mbt_aa_7969 = !token_in_manual_panel(copy, "停用"); if !(__mbt_aa_7969) { panic("assertion failed at claude_token_wbtest.mbt:139: expected true") } }
   let (other, _) = token_page(["settings-claude-token"], "profile:ws1/st1#cx")
-  { let __mbt_aa_7972 = !token_in_manual_panel(other, "重新登录"); if !(__mbt_aa_7972) { panic("assertion failed at claude_token_wbtest.mbt:141: expected true") } }
+  { let __mbt_aa_7970 = !token_in_manual_panel(other, "重新登录"); if !(__mbt_aa_7970) { panic("assertion failed at claude_token_wbtest.mbt:141: expected true") } }
   let (key, _) = token_page(["settings-claude-token"], "profile:ws1/st1#k2")
-  { let __mbt_aa_7973 = !token_in_manual_panel(key, "停用"); if !(__mbt_aa_7973) { panic("assertion failed at claude_token_wbtest.mbt:143: expected true") } }
+  { let __mbt_aa_7971 = !token_in_manual_panel(key, "停用"); if !(__mbt_aa_7971) { panic("assertion failed at claude_token_wbtest.mbt:143: expected true") } }
 }
 
 ///|
 test "a new Claude subscription offers a pasted token beside the browser's steps only where its station takes one; pasted, it goes with the sign-in under way and opens the profile it made" {
   let (old, _) = token_page(["settings-new-profile-login"], "new-profile:ws1/st1")
-  { let __mbt_aa_7974 = old.find("打开授权页面") is Some(_); if !(__mbt_aa_7974) { panic("assertion failed at claude_token_wbtest.mbt:149: expected true") } }
-  { let __mbt_aa_7975 = old.find(token_placeholder) is Option::None; if !(__mbt_aa_7975) { panic("assertion failed at claude_token_wbtest.mbt:150: expected true") } }
+  { let __mbt_aa_7972 = old.find("打开授权页面") is Some(_); if !(__mbt_aa_7972) { panic("assertion failed at claude_token_wbtest.mbt:149: expected true") } }
+  { let __mbt_aa_7973 = old.find(token_placeholder) is Option::None; if !(__mbt_aa_7973) { panic("assertion failed at claude_token_wbtest.mbt:150: expected true") } }
   let (t, calls) = token_page(["settings-new-profile-login-token"], "new-profile:ws1/st1")
-  { let __mbt_aa_7976 = t.find("打开授权页面") is Some(_); let __mbt_aa_7977 : String = "the browser's steps stay"; if !(__mbt_aa_7976) { panic("assertion failed at claude_token_wbtest.mbt:152: " + __mbt_aa_7977) } }
-  { let __mbt_aa_7978 = t.find("claude setup-token") is Some(_); if !(__mbt_aa_7978) { panic("assertion failed at claude_token_wbtest.mbt:153: expected true") } }
+  { let __mbt_aa_7974 = t.find("打开授权页面") is Some(_); let __mbt_aa_7975 : String = "the browser's steps stay"; if !(__mbt_aa_7974) { panic("assertion failed at claude_token_wbtest.mbt:152: " + __mbt_aa_7975) } }
+  { let __mbt_aa_7976 = t.find("claude setup-token") is Some(_); if !(__mbt_aa_7976) { panic("assertion failed at claude_token_wbtest.mbt:153: expected true") } }
   let before = t.audit()
   t.tap_text(token_placeholder)
   t.type_text("abc123")
   let typed_field = mbt_compat::opt_unwrap(mbt_compat::arr_iter(t.semantics()).find_first(fn(s) { s.role == .TextField && s.label == token_placeholder }))
-  { let __mbt_aa_7979 = typed_field.value; let __mbt_aa_7980 = ""; let __mbt_aa_7981 : String = "secret field masked on new-profile page"; if !(__mbt_aa_7979 == __mbt_aa_7980) { panic("assert_eq failed at claude_token_wbtest.mbt:158" + ": " + __mbt_aa_7981) } }
+  { let __mbt_aa_7977 = typed_field.value; let __mbt_aa_7978 = ""; let __mbt_aa_7979 : String = "secret field masked on new-profile page"; if !(__mbt_aa_7977 == __mbt_aa_7978) { panic("assert_eq failed at claude_token_wbtest.mbt:158" + ": " + __mbt_aa_7979) } }
   t.enter()
   t.run_for(ui::move_most_ms)
   let sent = named(calls, "profile.newClaudeToken")
-  { let __mbt_aa_7982 = sent.length(); let __mbt_aa_7983 = 1; if !(__mbt_aa_7982 == __mbt_aa_7983) { panic("assert_eq failed at claude_token_wbtest.mbt:162") } }
-  { let __mbt_aa_7984 = settings::text(Some(sent[0].params), "token"); let __mbt_aa_7985 = "abc123"; if !(__mbt_aa_7984 == __mbt_aa_7985) { panic("assert_eq failed at claude_token_wbtest.mbt:163") } }
-  { let __mbt_aa_7986 = settings::text(Some(sent[0].params), "login"); let __mbt_aa_7987 = "login-new"; if !(__mbt_aa_7986 == __mbt_aa_7987) { panic("assert_eq failed at claude_token_wbtest.mbt:164") } }
-  { let __mbt_aa_7988 = t.find(token_placeholder) is Some(_); let __mbt_aa_7989 : String = "cleared immediately on send"; if !(__mbt_aa_7988) { panic("assertion failed at claude_token_wbtest.mbt:165: " + __mbt_aa_7989) } }
-  { let __mbt_aa_7990 = t.find(token_refused) is Some(_); let __mbt_aa_7991 : String = "refused: said under the field, the page stays"; if !(__mbt_aa_7990) { panic("assertion failed at claude_token_wbtest.mbt:166: " + __mbt_aa_7991) } }
-  { let __mbt_aa_7992 = mbt_compat::arr_filter(t.audit(), fn(f) { !mbt_compat::arr_map(before, aw_plain).contains(aw_plain(f)) }); if !(__mbt_aa_7992 == []) { panic("assert_eq failed at claude_token_wbtest.mbt:167") } }
+  { let __mbt_aa_7980 = sent.length(); let __mbt_aa_7981 = 1; if !(__mbt_aa_7980 == __mbt_aa_7981) { panic("assert_eq failed at claude_token_wbtest.mbt:162") } }
+  { let __mbt_aa_7982 = settings::text(Some(sent[0].params), "token"); let __mbt_aa_7983 = "abc123"; if !(__mbt_aa_7982 == __mbt_aa_7983) { panic("assert_eq failed at claude_token_wbtest.mbt:163") } }
+  { let __mbt_aa_7984 = settings::text(Some(sent[0].params), "login"); let __mbt_aa_7985 = "login-new"; if !(__mbt_aa_7984 == __mbt_aa_7985) { panic("assert_eq failed at claude_token_wbtest.mbt:164") } }
+  { let __mbt_aa_7986 = t.find(token_placeholder) is Some(_); let __mbt_aa_7987 : String = "cleared immediately on send"; if !(__mbt_aa_7986) { panic("assertion failed at claude_token_wbtest.mbt:165: " + __mbt_aa_7987) } }
+  { let __mbt_aa_7988 = t.find(token_refused) is Some(_); let __mbt_aa_7989 : String = "refused: said under the field, the page stays"; if !(__mbt_aa_7988) { panic("assertion failed at claude_token_wbtest.mbt:166: " + __mbt_aa_7989) } }
+  { let __mbt_aa_7990 = mbt_compat::arr_filter(t.audit(), fn(f) { !mbt_compat::arr_map(before, aw_plain).contains(aw_plain(f)) }); if !(__mbt_aa_7990 == []) { panic("assert_eq failed at claude_token_wbtest.mbt:167") } }
   // (mended and sent again: the profile it made is opened)
   let (t2, calls2) = token_page(["settings-new-profile-login-token"], "new-profile:ws1/st1")
   t2.tap_text(token_placeholder)
@@ -195,9 +195,9 @@ test "a new Claude subscription offers a pasted token beside the browser's steps
   t2.run_for(ui::move_most_ms)
   t2.draw()
   t2.run_for(ui::move_most_ms)
-  { let __mbt_aa_7993 = named(calls2, "profile.newClaudeToken").length(); let __mbt_aa_7994 = 1; if !(__mbt_aa_7993 == __mbt_aa_7994) { panic("assert_eq failed at claude_token_wbtest.mbt:176") } }
-  { let __mbt_aa_7995 = t2.find("已登录，已添加 Profile") is Some(_); if !(__mbt_aa_7995) { panic("assertion failed at claude_token_wbtest.mbt:177: expected true") } }
-  { let __mbt_aa_7996 = t2.find(token_placeholder) is Option::None; let __mbt_aa_7997 : String = "on to the profile's page"; if !(__mbt_aa_7996) { panic("assertion failed at claude_token_wbtest.mbt:178: " + __mbt_aa_7997) } }
+  { let __mbt_aa_7991 = named(calls2, "profile.newClaudeToken").length(); let __mbt_aa_7992 = 1; if !(__mbt_aa_7991 == __mbt_aa_7992) { panic("assert_eq failed at claude_token_wbtest.mbt:176") } }
+  { let __mbt_aa_7993 = t2.find("已登录，已添加 Profile") is Some(_); if !(__mbt_aa_7993) { panic("assertion failed at claude_token_wbtest.mbt:177: expected true") } }
+  { let __mbt_aa_7994 = t2.find(token_placeholder) is Option::None; let __mbt_aa_7995 : String = "on to the profile's page"; if !(__mbt_aa_7994) { panic("assertion failed at claude_token_wbtest.mbt:178: " + __mbt_aa_7995) } }
 }
 
 ///|
@@ -211,9 +211,9 @@ test "the token's steps on a wide screen: no fault the page did not have, nothin
         t.tap_text("在机器上手动登录")
         t.run_for(ui::move_most_ms)
       }
-      { let __mbt_aa_7998 = t.find("claude setup-token") is Some(_); let __mbt_aa_7999 : String = "\{mode.0} at \{mbt_compat::double_to_string(w)}"; if !(__mbt_aa_7998) { panic("assertion failed at claude_token_wbtest.mbt:192: " + __mbt_aa_7999) } }
-      { let __mbt_aa_8000 = mbt_compat::arr_filter(t.audit(), fn(f) { !mbt_compat::arr_map(before, aw_plain).contains(aw_plain(f)) }); let __mbt_aa_8001 : String = "\{mode.0} at \{mbt_compat::double_to_string(w)}"; if !(__mbt_aa_8000 == []) { panic("assert_eq failed at claude_token_wbtest.mbt:193" + ": " + __mbt_aa_8001) } }
-      { let __mbt_aa_8002 = mbt_compat::arr_concat(mbt_compat::arr_concat(t.squeeze_faults(), t.words_over_now()), t.fixed_outgrown()); let __mbt_aa_8003 : String = "\{mode.0} at \{mbt_compat::double_to_string(w)}"; if !(__mbt_aa_8002 == []) { panic("assert_eq failed at claude_token_wbtest.mbt:194" + ": " + __mbt_aa_8003) } }
+      { let __mbt_aa_7996 = t.find("claude setup-token") is Some(_); let __mbt_aa_7997 : String = "\{mode.0} at \{mbt_compat::double_to_string(w)}"; if !(__mbt_aa_7996) { panic("assertion failed at claude_token_wbtest.mbt:192: " + __mbt_aa_7997) } }
+      { let __mbt_aa_7998 = mbt_compat::arr_filter(t.audit(), fn(f) { !mbt_compat::arr_map(before, aw_plain).contains(aw_plain(f)) }); let __mbt_aa_7999 : String = "\{mode.0} at \{mbt_compat::double_to_string(w)}"; if !(__mbt_aa_7998 == []) { panic("assert_eq failed at claude_token_wbtest.mbt:193" + ": " + __mbt_aa_7999) } }
+      { let __mbt_aa_8000 = mbt_compat::arr_concat(mbt_compat::arr_concat(t.squeeze_faults(), t.words_over_now()), t.fixed_outgrown()); let __mbt_aa_8001 : String = "\{mode.0} at \{mbt_compat::double_to_string(w)}"; if !(__mbt_aa_8000 == []) { panic("assert_eq failed at claude_token_wbtest.mbt:194" + ": " + __mbt_aa_8001) } }
     }
   }
 }
@@ -222,14 +222,14 @@ test "the token's steps on a wide screen: no fault the page did not have, nothin
 test "an allowance its turns told (a token's, which cannot ask its provider) says when it was last seen under its dials, on every screen; one read now (a probe's) says nothing new; one not told yet says so" {
   for w in [1280.0, 390.0] {
     let (unread, _) = token_page(["settings-claude-token-unread"], "profile:ws1/st1#cc", platform=0, w=w)
-    { let __mbt_aa_8004 = unread.find("还没读到这个账号的额度，对话后会显示。要看完整额度，在右上角 ⋯ 里点「重新登录」，改用浏览器登录") is Some(_); let __mbt_aa_8005 : String = "not told yet at \{mbt_compat::double_to_string(w)}"; if !(__mbt_aa_8004) { panic("assertion failed at claude_token_wbtest.mbt:203: " + __mbt_aa_8005) } }
-    { let __mbt_aa_8006 = unread.find("8 分钟前对话时看到") is Option::None; let __mbt_aa_8007 : String = "not told yet at \{mbt_compat::double_to_string(w)}"; if !(__mbt_aa_8006) { panic("assertion failed at claude_token_wbtest.mbt:204: " + __mbt_aa_8007) } }
-    { let __mbt_aa_8008 = mbt_compat::arr_concat(mbt_compat::arr_concat(unread.squeeze_faults(), unread.words_over_now()), unread.fixed_outgrown()); let __mbt_aa_8009 : String = "not told yet at \{mbt_compat::double_to_string(w)}"; if !(__mbt_aa_8008 == []) { panic("assert_eq failed at claude_token_wbtest.mbt:205" + ": " + __mbt_aa_8009) } }
+    { let __mbt_aa_8002 = unread.find("还没读到这个账号的额度，对话后会显示。要看完整额度，在右上角 ⋯ 里点「重新登录」，改用浏览器登录") is Some(_); let __mbt_aa_8003 : String = "not told yet at \{mbt_compat::double_to_string(w)}"; if !(__mbt_aa_8002) { panic("assertion failed at claude_token_wbtest.mbt:203: " + __mbt_aa_8003) } }
+    { let __mbt_aa_8004 = unread.find("8 分钟前对话时看到") is Option::None; let __mbt_aa_8005 : String = "not told yet at \{mbt_compat::double_to_string(w)}"; if !(__mbt_aa_8004) { panic("assertion failed at claude_token_wbtest.mbt:204: " + __mbt_aa_8005) } }
+    { let __mbt_aa_8006 = mbt_compat::arr_concat(mbt_compat::arr_concat(unread.squeeze_faults(), unread.words_over_now()), unread.fixed_outgrown()); let __mbt_aa_8007 : String = "not told yet at \{mbt_compat::double_to_string(w)}"; if !(__mbt_aa_8006 == []) { panic("assert_eq failed at claude_token_wbtest.mbt:205" + ": " + __mbt_aa_8007) } }
     let (read, _) = token_page(["settings-claude-token"], "profile:ws1/st1#cc", platform=0, w=w)
-    { let __mbt_aa_8010 = read.find("8 分钟前对话时看到") is Option::None; let __mbt_aa_8011 : String = "read now at \{mbt_compat::double_to_string(w)}"; if !(__mbt_aa_8010) { panic("assertion failed at claude_token_wbtest.mbt:207: " + __mbt_aa_8011) } }
+    { let __mbt_aa_8008 = read.find("8 分钟前对话时看到") is Option::None; let __mbt_aa_8009 : String = "read now at \{mbt_compat::double_to_string(w)}"; if !(__mbt_aa_8008) { panic("assertion failed at claude_token_wbtest.mbt:207: " + __mbt_aa_8009) } }
     let (t, _) = token_page(["settings-claude-token-seen"], "profile:ws1/st1#cc", platform=0, w=w)
-    { let __mbt_aa_8012 = t.find("8 分钟前对话时看到") is Some(_); let __mbt_aa_8013 : String = "told by its turns at \{mbt_compat::double_to_string(w)}"; if !(__mbt_aa_8012) { panic("assertion failed at claude_token_wbtest.mbt:209: " + __mbt_aa_8013) } }
-    { let __mbt_aa_8014 = t.find("5 小时") is Some(_); let __mbt_aa_8015 : String = "its dials at \{mbt_compat::double_to_string(w)}"; if !(__mbt_aa_8014) { panic("assertion failed at claude_token_wbtest.mbt:210: " + __mbt_aa_8015) } }
-    { let __mbt_aa_8016 = mbt_compat::arr_concat(mbt_compat::arr_concat(t.squeeze_faults(), t.words_over_now()), t.fixed_outgrown()); let __mbt_aa_8017 : String = "at \{mbt_compat::double_to_string(w)}"; if !(__mbt_aa_8016 == []) { panic("assert_eq failed at claude_token_wbtest.mbt:211" + ": " + __mbt_aa_8017) } }
+    { let __mbt_aa_8010 = t.find("8 分钟前对话时看到") is Some(_); let __mbt_aa_8011 : String = "told by its turns at \{mbt_compat::double_to_string(w)}"; if !(__mbt_aa_8010) { panic("assertion failed at claude_token_wbtest.mbt:209: " + __mbt_aa_8011) } }
+    { let __mbt_aa_8012 = t.find("5 小时") is Some(_); let __mbt_aa_8013 : String = "its dials at \{mbt_compat::double_to_string(w)}"; if !(__mbt_aa_8012) { panic("assertion failed at claude_token_wbtest.mbt:210: " + __mbt_aa_8013) } }
+    { let __mbt_aa_8014 = mbt_compat::arr_concat(mbt_compat::arr_concat(t.squeeze_faults(), t.words_over_now()), t.fixed_outgrown()); let __mbt_aa_8015 : String = "at \{mbt_compat::double_to_string(w)}"; if !(__mbt_aa_8014 == []) { panic("assert_eq failed at claude_token_wbtest.mbt:211" + ": " + __mbt_aa_8015) } }
   }
 }

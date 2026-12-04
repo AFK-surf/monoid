@@ -122,8 +122,8 @@ test "composer over messages: pressing its capsule does not pick or scroll words
   t.press_at(x, y)
   t.move_to(x + 80.0, y)
   t.run_for(cover_mouse_hold_ms)
-  { let __mbt_aa_8542 = t.ctx().selected_text(); let __mbt_aa_8543 = ""; if !(__mbt_aa_8542 == __mbt_aa_8543) { panic("assert_eq failed at composer_cover_wbtest.mbt:128") } }
-  { let __mbt_aa_8544 = t.list_offset(); let __mbt_aa_8545 = before; if !(__mbt_aa_8544 == __mbt_aa_8545) { panic("assert_eq failed at composer_cover_wbtest.mbt:129") } }
+  { let __mbt_aa_8540 = t.ctx().selected_text(); let __mbt_aa_8541 = ""; if !(__mbt_aa_8540 == __mbt_aa_8541) { panic("assert_eq failed at composer_cover_wbtest.mbt:128") } }
+  { let __mbt_aa_8542 = t.list_offset(); let __mbt_aa_8543 = before; if !(__mbt_aa_8542 == __mbt_aa_8543) { panic("assert_eq failed at composer_cover_wbtest.mbt:129") } }
   t.release(x + 80.0, y)
 }
 
@@ -132,17 +132,17 @@ test "composer over messages: its backdrop takes the focus and clears a selectio
   let t = composer_cover_tester()
   t.drag(1.0, 55.0, 300.0, 55.0)
   t.frame()
-  { let __mbt_aa_8546 = t.ctx().selected_text() != ""; if !(__mbt_aa_8546) { panic("assertion failed at composer_cover_wbtest.mbt:138: expected true") } }
+  { let __mbt_aa_8544 = t.ctx().selected_text() != ""; if !(__mbt_aa_8544) { panic("assertion failed at composer_cover_wbtest.mbt:138: expected true") } }
   let (gx, top, gw, _) = composer_cover_glass_box(t)
   // Pressing its top padding still does not select underlying words, and wheeling over it scrolls the list.
   let (lx, ly) = composer_cover_line_hit(t)
   t.tap(lx, ly)
-  { let __mbt_aa_8547 = t.ctx().selected_text(); let __mbt_aa_8548 = ""; if !(__mbt_aa_8547 == __mbt_aa_8548) { panic("assert_eq failed at composer_cover_wbtest.mbt:143") } }
-  { let __mbt_aa_8549 = composer_focused(); if !(__mbt_aa_8549) { panic("assertion failed at composer_cover_wbtest.mbt:144: expected true") } }
+  { let __mbt_aa_8545 = t.ctx().selected_text(); let __mbt_aa_8546 = ""; if !(__mbt_aa_8545 == __mbt_aa_8546) { panic("assert_eq failed at composer_cover_wbtest.mbt:143") } }
+  { let __mbt_aa_8547 = composer_focused(); if !(__mbt_aa_8547) { panic("assertion failed at composer_cover_wbtest.mbt:144: expected true") } }
   let before = t.list_offset()
   t.wheel(gx + gw / 2.0, top + 4.0, 160.0)
   t.run_for(ui::wheel_ease_ms)
-  { let __mbt_aa_8550 = t.list_offset() > before; if !(__mbt_aa_8550) { panic("assertion failed at composer_cover_wbtest.mbt:148: expected true") } }
+  { let __mbt_aa_8548 = t.list_offset() > before; if !(__mbt_aa_8548) { panic("assertion failed at composer_cover_wbtest.mbt:148: expected true") } }
 }
 
 ///|
@@ -154,18 +154,18 @@ test "composer over messages: a finger held on its padding does not select behin
   let before = t.list_offset()
   t.touch(0, x, y)
   t.run_for(ui::long_press_ms * 2.0)
-  { let __mbt_aa_8551 = t.ctx().selected_text(); let __mbt_aa_8552 = ""; if !(__mbt_aa_8551 == __mbt_aa_8552) { panic("assert_eq failed at composer_cover_wbtest.mbt:160") } }
+  { let __mbt_aa_8549 = t.ctx().selected_text(); let __mbt_aa_8550 = ""; if !(__mbt_aa_8549 == __mbt_aa_8550) { panic("assert_eq failed at composer_cover_wbtest.mbt:160") } }
   t.touch(2, x, y)
   t.draw()
-  { let __mbt_aa_8553 = t.list_offset(); let __mbt_aa_8554 = before; if !(__mbt_aa_8553 == __mbt_aa_8554) { panic("assert_eq failed at composer_cover_wbtest.mbt:163") } }
+  { let __mbt_aa_8551 = t.list_offset(); let __mbt_aa_8552 = before; if !(__mbt_aa_8551 == __mbt_aa_8552) { panic("assert_eq failed at composer_cover_wbtest.mbt:163") } }
   let (lx, ly) = composer_cover_line_hit(t)
   t.touch(0, lx, ly)
   t.run_for(ui::long_press_ms * 2.0)
-  { let __mbt_aa_8555 = t.ctx().selected_text(); let __mbt_aa_8556 = ""; if !(__mbt_aa_8555 == __mbt_aa_8556) { panic("assert_eq failed at composer_cover_wbtest.mbt:167") } }
+  { let __mbt_aa_8553 = t.ctx().selected_text(); let __mbt_aa_8554 = ""; if !(__mbt_aa_8553 == __mbt_aa_8554) { panic("assert_eq failed at composer_cover_wbtest.mbt:167") } }
   t.touch(2, lx, ly)
   t.draw()
-  { let __mbt_aa_8557 = t.ime().0; if !(__mbt_aa_8557) { panic("assertion failed at composer_cover_wbtest.mbt:170: expected true") } }
-  { let __mbt_aa_8558 = t.list_offset(); let __mbt_aa_8559 = before; if !(__mbt_aa_8558 == __mbt_aa_8559) { panic("assert_eq failed at composer_cover_wbtest.mbt:171") } }
+  { let __mbt_aa_8555 = t.ime().0; if !(__mbt_aa_8555) { panic("assertion failed at composer_cover_wbtest.mbt:170: expected true") } }
+  { let __mbt_aa_8556 = t.list_offset(); let __mbt_aa_8557 = before; if !(__mbt_aa_8556 == __mbt_aa_8557) { panic("assert_eq failed at composer_cover_wbtest.mbt:171") } }
 }
 
 ///|
@@ -173,11 +173,11 @@ test "composer over messages: clicking inside its field clears a previous messag
   let t = composer_cover_tester()
   t.drag(1.0, 55.0, 300.0, 55.0)
   t.frame()
-  { let __mbt_aa_8560 = t.ctx().selected_text() != ""; if !(__mbt_aa_8560) { panic("assertion failed at composer_cover_wbtest.mbt:179: expected true") } }
+  { let __mbt_aa_8558 = t.ctx().selected_text() != ""; if !(__mbt_aa_8558) { panic("assertion failed at composer_cover_wbtest.mbt:179: expected true") } }
   let (x, y, _, h) = mbt_compat::opt_unwrap(t.rect_of("按空格输入"))
   t.tap(x + 100.0, y + h / 2.0)
-  { let __mbt_aa_8561 = composer_focused(); if !(__mbt_aa_8561) { panic("assertion failed at composer_cover_wbtest.mbt:182: expected true") } }
-  { let __mbt_aa_8562 = t.ctx().selected_text(); let __mbt_aa_8563 = ""; if !(__mbt_aa_8562 == __mbt_aa_8563) { panic("assert_eq failed at composer_cover_wbtest.mbt:183") } }
+  { let __mbt_aa_8559 = composer_focused(); if !(__mbt_aa_8559) { panic("assertion failed at composer_cover_wbtest.mbt:182: expected true") } }
+  { let __mbt_aa_8560 = t.ctx().selected_text(); let __mbt_aa_8561 = ""; if !(__mbt_aa_8560 == __mbt_aa_8561) { panic("assert_eq failed at composer_cover_wbtest.mbt:183") } }
 }
 
 ///|
@@ -211,33 +211,33 @@ test "composer adaptive glass shows its backdrop fade only when expanded and kee
       None => (-1.0, -1, false)
     }
   }
-  { let __mbt_aa_8564 = glass_of(); let __mbt_aa_8565 = (1.2, 0x67, true); if !(__mbt_aa_8564 == __mbt_aa_8565) { panic("assert_eq failed at composer_cover_wbtest.mbt:217") } }
-  { let __mbt_aa_8566 = composer_cover_backdrop(t).length(); let __mbt_aa_8567 = 0; let __mbt_aa_8568 : String = "expected no backdrop fade on compact single-line capsule"; if !(__mbt_aa_8566 == __mbt_aa_8567) { panic("assert_eq failed at composer_cover_wbtest.mbt:218" + ": " + __mbt_aa_8568) } }
-  { let __mbt_aa_8569 = composer_cover_visible_fade(t).length(); let __mbt_aa_8570 = 0; let __mbt_aa_8571 : String = "expected no visible 0xFE fade behind compact capsule"; if !(__mbt_aa_8569 == __mbt_aa_8570) { panic("assert_eq failed at composer_cover_wbtest.mbt:219" + ": " + __mbt_aa_8571) } }
-  { let __mbt_aa_8572 = mbt_compat::arr_filter(t.drawn_glass(), fn(g) { g.4 == 5 && g.1 > 100.0 }).length(); let __mbt_aa_8573 = 0; let __mbt_aa_8574 : String = "expected zero bottom scroll-edge glass on compact single-line capsule"; if !(__mbt_aa_8572 == __mbt_aa_8573) { panic("assert_eq failed at composer_cover_wbtest.mbt:220" + ": " + __mbt_aa_8574) } }
+  { let __mbt_aa_8562 = glass_of(); let __mbt_aa_8563 = (1.2, 0x67, true); if !(__mbt_aa_8562 == __mbt_aa_8563) { panic("assert_eq failed at composer_cover_wbtest.mbt:217") } }
+  { let __mbt_aa_8564 = composer_cover_backdrop(t).length(); let __mbt_aa_8565 = 0; let __mbt_aa_8566 : String = "expected no backdrop fade on compact single-line capsule"; if !(__mbt_aa_8564 == __mbt_aa_8565) { panic("assert_eq failed at composer_cover_wbtest.mbt:218" + ": " + __mbt_aa_8566) } }
+  { let __mbt_aa_8567 = composer_cover_visible_fade(t).length(); let __mbt_aa_8568 = 0; let __mbt_aa_8569 : String = "expected no visible 0xFE fade behind compact capsule"; if !(__mbt_aa_8567 == __mbt_aa_8568) { panic("assert_eq failed at composer_cover_wbtest.mbt:219" + ": " + __mbt_aa_8569) } }
+  { let __mbt_aa_8570 = mbt_compat::arr_filter(t.drawn_glass(), fn(g) { g.4 == 5 && g.1 > 100.0 }).length(); let __mbt_aa_8571 = 0; let __mbt_aa_8572 : String = "expected zero bottom scroll-edge glass on compact single-line capsule"; if !(__mbt_aa_8570 == __mbt_aa_8571) { panic("assert_eq failed at composer_cover_wbtest.mbt:220" + ": " + __mbt_aa_8572) } }
   let check_tight = fn(label : String) -> (Double, Double) {
     let (_, gy, _, _) = composer_cover_glass_box(t)
-    match ({ let __mbt_ap_8576 = composer_cover_backdrop(t); if __mbt_ap_8576.length() >= 1 { let a = __mbt_ap_8576[0]; Option::Some({
+    match ({ let __mbt_ap_8574 = composer_cover_backdrop(t); if __mbt_ap_8574.length() >= 1 { let a = __mbt_ap_8574[0]; Option::Some({
 
-      { let __mbt_aa_8577 = a[53]; let __mbt_aa_8578 = 64.0; let __mbt_aa_8579 : String = "expected 64pt fade height on \{label} composer"; if !(__mbt_aa_8577 == __mbt_aa_8578) { panic("assert_eq failed at composer_cover_wbtest.mbt:230" + ": " + __mbt_aa_8579) } }
-      { let __mbt_aa_8580 = (gy - a[1] - 16.0).abs() < 2.0; let __mbt_aa_8581 : String = "expected fade top ~16pt above \{label} composer (gy=\{mbt_compat::double_to_string(gy)}, fade_y=\{mbt_compat::double_to_string(a[1])})"; if !(__mbt_aa_8580) { panic("assertion failed at composer_cover_wbtest.mbt:231: " + __mbt_aa_8581) } }
+      { let __mbt_aa_8575 = a[53]; let __mbt_aa_8576 = 64.0; let __mbt_aa_8577 : String = "expected 64pt fade height on \{label} composer"; if !(__mbt_aa_8575 == __mbt_aa_8576) { panic("assert_eq failed at composer_cover_wbtest.mbt:230" + ": " + __mbt_aa_8577) } }
+      { let __mbt_aa_8578 = (gy - a[1] - 16.0).abs() < 2.0; let __mbt_aa_8579 : String = "expected fade top ~16pt above \{label} composer (gy=\{mbt_compat::double_to_string(gy)}, fade_y=\{mbt_compat::double_to_string(a[1])})"; if !(__mbt_aa_8578) { panic("assertion failed at composer_cover_wbtest.mbt:231: " + __mbt_aa_8579) } }
       (gy, a[1])
-    }) } else { Option::None } }) { Option::Some(__mbt_gv_8582) => __mbt_gv_8582, Option::None => {
-      { let __mbt_aa_8575 = "expected a fade behind the \{label} composer"; panic("abort: fail at composer_cover_wbtest.mbt:228: " + __mbt_aa_8575) }
+    }) } else { Option::None } }) { Option::Some(__mbt_gv_8580) => __mbt_gv_8580, Option::None => {
+      { let __mbt_aa_8573 = "expected a fade behind the \{label} composer"; panic("abort: fail at composer_cover_wbtest.mbt:228: " + __mbt_aa_8573) }
     } }
   }
   // Focusing expands the composer into the 40% (0x67), blur=4.0 adaptive glass recipe (#8086 + Wave 7)
   let (lx, ly) = composer_cover_line_hit(t)
   t.tap(lx, ly)
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_8583 = composer_focused(); if !(__mbt_aa_8583) { panic("assertion failed at composer_cover_wbtest.mbt:241: expected true") } }
-  { let __mbt_aa_8584 = glass_of(); let __mbt_aa_8585 = (4.0, 0x67, true); if !(__mbt_aa_8584 == __mbt_aa_8585) { panic("assert_eq failed at composer_cover_wbtest.mbt:242") } }
+  { let __mbt_aa_8581 = composer_focused(); if !(__mbt_aa_8581) { panic("assertion failed at composer_cover_wbtest.mbt:241: expected true") } }
+  { let __mbt_aa_8582 = glass_of(); let __mbt_aa_8583 = (4.0, 0x67, true); if !(__mbt_aa_8582 == __mbt_aa_8583) { panic("assert_eq failed at composer_cover_wbtest.mbt:242") } }
   let (open_gy, open_fy) = check_tight("expanded")
   // Blurring collapses back to the single-line capsule with no backdrop fade.
   t.ctx().blur()
   t.run_for(sfpages::let_go_ms + ui::move_most_ms)
-  { let __mbt_aa_8586 = composer_cover_backdrop(t).length(); let __mbt_aa_8587 = 0; let __mbt_aa_8588 : String = "expected backdrop fade gone after collapsing to capsule"; if !(__mbt_aa_8586 == __mbt_aa_8587) { panic("assert_eq failed at composer_cover_wbtest.mbt:247" + ": " + __mbt_aa_8588) } }
-  { let __mbt_aa_8589 = composer_cover_visible_fade(t).length(); let __mbt_aa_8590 = 0; let __mbt_aa_8591 : String = "expected no visible 0xFE fade after collapsing"; if !(__mbt_aa_8589 == __mbt_aa_8590) { panic("assert_eq failed at composer_cover_wbtest.mbt:248" + ": " + __mbt_aa_8591) } }
+  { let __mbt_aa_8584 = composer_cover_backdrop(t).length(); let __mbt_aa_8585 = 0; let __mbt_aa_8586 : String = "expected backdrop fade gone after collapsing to capsule"; if !(__mbt_aa_8584 == __mbt_aa_8585) { panic("assert_eq failed at composer_cover_wbtest.mbt:247" + ": " + __mbt_aa_8586) } }
+  { let __mbt_aa_8587 = composer_cover_visible_fade(t).length(); let __mbt_aa_8588 = 0; let __mbt_aa_8589 : String = "expected no visible 0xFE fade after collapsing"; if !(__mbt_aa_8587 == __mbt_aa_8588) { panic("assert_eq failed at composer_cover_wbtest.mbt:248" + ": " + __mbt_aa_8589) } }
   // Focusing again and typing multiple lines grows the composer and lifts the fade top with it.
   t.tap(lx, ly)
   t.run_for(ui::move_most_ms)
@@ -246,8 +246,8 @@ test "composer adaptive glass shows its backdrop fade only when expanded and kee
   t.type_text("第二行")
   t.run_for(ui::move_most_ms)
   let (multi_gy, multi_fy) = check_tight("multiline")
-  { let __mbt_aa_8592 = multi_gy < open_gy - 10.0; let __mbt_aa_8593 : String = "expected multiline composer top to rise"; if !(__mbt_aa_8592) { panic("assertion failed at composer_cover_wbtest.mbt:257: " + __mbt_aa_8593) } }
-  { let __mbt_aa_8594 = multi_fy < open_fy - 10.0; let __mbt_aa_8595 : String = "expected fade top to rise with multiline composer"; if !(__mbt_aa_8594) { panic("assertion failed at composer_cover_wbtest.mbt:258: " + __mbt_aa_8595) } }
+  { let __mbt_aa_8590 = multi_gy < open_gy - 10.0; let __mbt_aa_8591 : String = "expected multiline composer top to rise"; if !(__mbt_aa_8590) { panic("assertion failed at composer_cover_wbtest.mbt:257: " + __mbt_aa_8591) } }
+  { let __mbt_aa_8592 = multi_fy < open_fy - 10.0; let __mbt_aa_8593 : String = "expected fade top to rise with multiline composer"; if !(__mbt_aa_8592) { panic("assertion failed at composer_cover_wbtest.mbt:258: " + __mbt_aa_8593) } }
 }
 
 ///|
@@ -256,7 +256,7 @@ test "tall multiline composer taller than the viewport stays covered to its bott
   let (lx, ly) = composer_cover_line_hit(t)
   t.tap(lx, ly)
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_8596 = composer_focused(); if !(__mbt_aa_8596) { panic("assertion failed at composer_cover_wbtest.mbt:267: expected true") } }
+  { let __mbt_aa_8594 = composer_focused(); if !(__mbt_aa_8594) { panic("assertion failed at composer_cover_wbtest.mbt:267: expected true") } }
   // Reuses a kept 20-line (560-char) draft from src/sfkept so the test emits zero kept-answers-ask entries.
   let buf = StringBuilder()
   for _ in 0..<20 {
@@ -270,31 +270,31 @@ test "tall multiline composer taller than the viewport stays covered to its bott
     t.run_for(ui::move_most_ms)
   }
   let (_, gy, _, gh) = composer_cover_glass_box(t)
-  match ({ let __mbt_ap_8598 = composer_cover_backdrop(t); if __mbt_ap_8598.length() >= 1 { let a = __mbt_ap_8598[0]; Option::Some({
+  match ({ let __mbt_ap_8596 = composer_cover_backdrop(t); if __mbt_ap_8596.length() >= 1 { let a = __mbt_ap_8596[0]; Option::Some({
 
-    { let __mbt_aa_8599 = gh > 2720.0; let __mbt_aa_8600 : String = "expected unbounded tall composer (>2720pt), got \{mbt_compat::double_to_string(gh)}"; if !(__mbt_aa_8599) { panic("assertion failed at composer_cover_wbtest.mbt:288: " + __mbt_aa_8600) } }
-    { let __mbt_aa_8601 = gy < 0.0; let __mbt_aa_8602 : String = "expected composer top above viewport (<0), got \{mbt_compat::double_to_string(gy)}"; if !(__mbt_aa_8601) { panic("assertion failed at composer_cover_wbtest.mbt:289: " + __mbt_aa_8602) } }
-    { let __mbt_aa_8603 = a[1] + a[3] >= gy + gh; let __mbt_aa_8604 : String = "expected backdrop bottom (\{mbt_compat::double_to_string(a[1] + a[3])}) >= composer bottom (\{mbt_compat::double_to_string(gy + gh)})"; if !(__mbt_aa_8603) { panic("assertion failed at composer_cover_wbtest.mbt:290: " + __mbt_aa_8604) } }
-    { let __mbt_aa_8605 = a[1] + a[3] >= 600.0; let __mbt_aa_8606 : String = "expected backdrop bottom (\{mbt_compat::double_to_string(a[1] + a[3])}) to reach viewport bottom (600)"; if !(__mbt_aa_8605) { panic("assertion failed at composer_cover_wbtest.mbt:294: " + __mbt_aa_8606) } }
+    { let __mbt_aa_8597 = gh > 2720.0; let __mbt_aa_8598 : String = "expected unbounded tall composer (>2720pt), got \{mbt_compat::double_to_string(gh)}"; if !(__mbt_aa_8597) { panic("assertion failed at composer_cover_wbtest.mbt:288: " + __mbt_aa_8598) } }
+    { let __mbt_aa_8599 = gy < 0.0; let __mbt_aa_8600 : String = "expected composer top above viewport (<0), got \{mbt_compat::double_to_string(gy)}"; if !(__mbt_aa_8599) { panic("assertion failed at composer_cover_wbtest.mbt:289: " + __mbt_aa_8600) } }
+    { let __mbt_aa_8601 = a[1] + a[3] >= gy + gh; let __mbt_aa_8602 : String = "expected backdrop bottom (\{mbt_compat::double_to_string(a[1] + a[3])}) >= composer bottom (\{mbt_compat::double_to_string(gy + gh)})"; if !(__mbt_aa_8601) { panic("assertion failed at composer_cover_wbtest.mbt:290: " + __mbt_aa_8602) } }
+    { let __mbt_aa_8603 = a[1] + a[3] >= 600.0; let __mbt_aa_8604 : String = "expected backdrop bottom (\{mbt_compat::double_to_string(a[1] + a[3])}) to reach viewport bottom (600)"; if !(__mbt_aa_8603) { panic("assertion failed at composer_cover_wbtest.mbt:294: " + __mbt_aa_8604) } }
     // Sending a tall multiline+quoted draft on keyboard/mouse must keep the blur covering the drawn glass bottom
     // on the send frame, +16.7ms, and +50ms while sent_over animates the composer back down.
     tap_send(t)
-    { let __mbt_aa_8607 = draft.quotes.get().length(); let __mbt_aa_8608 = 0; let __mbt_aa_8609 : String = "expected quotes cleared on send"; if !(__mbt_aa_8607 == __mbt_aa_8608) { panic("assert_eq failed at composer_cover_wbtest.mbt:301" + ": " + __mbt_aa_8609) } }
+    { let __mbt_aa_8605 = draft.quotes.get().length(); let __mbt_aa_8606 = 0; let __mbt_aa_8607 : String = "expected quotes cleared on send"; if !(__mbt_aa_8605 == __mbt_aa_8606) { panic("assert_eq failed at composer_cover_wbtest.mbt:301" + ": " + __mbt_aa_8607) } }
     let check_send_cover = fn(label : String) {
       let glasses = mbt_compat::arr_filter(t.drawn_glass(), fn(g) { g.4 == 6 })
-      { let __mbt_aa_8610 = glasses.length() > 0; let __mbt_aa_8611 : String = "\{label}: expected drawn composer glass during tall send flight"; if !(__mbt_aa_8610) { panic("assertion failed at composer_cover_wbtest.mbt:304: " + __mbt_aa_8611) } }
+      { let __mbt_aa_8608 = glasses.length() > 0; let __mbt_aa_8609 : String = "\{label}: expected drawn composer glass during tall send flight"; if !(__mbt_aa_8608) { panic("assertion failed at composer_cover_wbtest.mbt:304: " + __mbt_aa_8609) } }
       let mut drawn_bottom = glasses[0].1 + glasses[0].3
       for g in glasses {
         if g.1 + g.3 > drawn_bottom {
           drawn_bottom = g.1 + g.3
         }
       }
-      match ({ let __mbt_ap_8613 = composer_cover_backdrop(t); if __mbt_ap_8613.length() >= 1 { let sa = __mbt_ap_8613[0]; Option::Some({
+      match ({ let __mbt_ap_8611 = composer_cover_backdrop(t); if __mbt_ap_8611.length() >= 1 { let sa = __mbt_ap_8611[0]; Option::Some({
 
-        { let __mbt_aa_8614 = sa[1] + sa[3] >= drawn_bottom; let __mbt_aa_8615 : String = "\{label}: expected backdrop bottom (\{mbt_compat::double_to_string(sa[1] + sa[3])}) >= drawn glass bottom (\{mbt_compat::double_to_string(drawn_bottom)})"; if !(__mbt_aa_8614) { panic("assertion failed at composer_cover_wbtest.mbt:314: " + __mbt_aa_8615) } }
-        { let __mbt_aa_8616 = sa[1] + sa[3] >= 600.0; let __mbt_aa_8617 : String = "\{label}: expected backdrop bottom (\{mbt_compat::double_to_string(sa[1] + sa[3])}) >= viewport bottom (600)"; if !(__mbt_aa_8616) { panic("assertion failed at composer_cover_wbtest.mbt:318: " + __mbt_aa_8617) } }
-      }) } else { Option::None } }) { Option::Some(__mbt_gv_8618) => __mbt_gv_8618, Option::None => {
-        { let __mbt_aa_8612 = "\{label}: expected backdrop blur during tall send flight"; panic("abort: fail at composer_cover_wbtest.mbt:312: " + __mbt_aa_8612) }
+        { let __mbt_aa_8612 = sa[1] + sa[3] >= drawn_bottom; let __mbt_aa_8613 : String = "\{label}: expected backdrop bottom (\{mbt_compat::double_to_string(sa[1] + sa[3])}) >= drawn glass bottom (\{mbt_compat::double_to_string(drawn_bottom)})"; if !(__mbt_aa_8612) { panic("assertion failed at composer_cover_wbtest.mbt:314: " + __mbt_aa_8613) } }
+        { let __mbt_aa_8614 = sa[1] + sa[3] >= 600.0; let __mbt_aa_8615 : String = "\{label}: expected backdrop bottom (\{mbt_compat::double_to_string(sa[1] + sa[3])}) >= viewport bottom (600)"; if !(__mbt_aa_8614) { panic("assertion failed at composer_cover_wbtest.mbt:318: " + __mbt_aa_8615) } }
+      }) } else { Option::None } }) { Option::Some(__mbt_gv_8616) => __mbt_gv_8616, Option::None => {
+        { let __mbt_aa_8610 = "\{label}: expected backdrop blur during tall send flight"; panic("abort: fail at composer_cover_wbtest.mbt:312: " + __mbt_aa_8610) }
       } }
     }
     check_send_cover("send-0ms")
@@ -305,88 +305,88 @@ test "tall multiline composer taller than the viewport stays covered to its bott
     check_send_cover("send-50ms")
     t.ctx().blur()
     t.run_for(sfpages::let_go_ms + ui::move_most_ms)
-    { let __mbt_aa_8619 = composer_cover_backdrop(t).length(); let __mbt_aa_8620 = 0; let __mbt_aa_8621 : String = "expected backdrop gone once collapsed after send"; if !(__mbt_aa_8619 == __mbt_aa_8620) { panic("assert_eq failed at composer_cover_wbtest.mbt:331" + ": " + __mbt_aa_8621) } }
-  }) } else { Option::None } }) { Option::Some(__mbt_gv_8622) => __mbt_gv_8622, Option::None => {
-    { let __mbt_aa_8597 = "expected backdrop blur behind tall multiline composer"; panic("abort: fail at composer_cover_wbtest.mbt:286: " + __mbt_aa_8597) }
+    { let __mbt_aa_8617 = composer_cover_backdrop(t).length(); let __mbt_aa_8618 = 0; let __mbt_aa_8619 : String = "expected backdrop gone once collapsed after send"; if !(__mbt_aa_8617 == __mbt_aa_8618) { panic("assert_eq failed at composer_cover_wbtest.mbt:331" + ": " + __mbt_aa_8619) } }
+  }) } else { Option::None } }) { Option::Some(__mbt_gv_8620) => __mbt_gv_8620, Option::None => {
+    { let __mbt_aa_8595 = "expected backdrop blur behind tall multiline composer"; panic("abort: fail at composer_cover_wbtest.mbt:286: " + __mbt_aa_8595) }
   } }
 }
 
 ///|
 test "composer backdrop fade stays off when compact and tight above the composer when an over_it capsule row sits above it" {
   let t = composer_cover_tester(over_tall=36.0)
-  { let __mbt_aa_8623 = composer_cover_backdrop(t).length(); let __mbt_aa_8624 = 0; let __mbt_aa_8625 : String = "expected no backdrop fade on compact capsule with over_it"; if !(__mbt_aa_8623 == __mbt_aa_8624) { panic("assert_eq failed at composer_cover_wbtest.mbt:337" + ": " + __mbt_aa_8625) } }
-  { let __mbt_aa_8626 = composer_cover_visible_fade(t).length(); let __mbt_aa_8627 = 0; let __mbt_aa_8628 : String = "expected no visible 0xFE fade behind compact capsule with over_it"; if !(__mbt_aa_8626 == __mbt_aa_8627) { panic("assert_eq failed at composer_cover_wbtest.mbt:338" + ": " + __mbt_aa_8628) } }
+  { let __mbt_aa_8621 = composer_cover_backdrop(t).length(); let __mbt_aa_8622 = 0; let __mbt_aa_8623 : String = "expected no backdrop fade on compact capsule with over_it"; if !(__mbt_aa_8621 == __mbt_aa_8622) { panic("assert_eq failed at composer_cover_wbtest.mbt:337" + ": " + __mbt_aa_8623) } }
+  { let __mbt_aa_8624 = composer_cover_visible_fade(t).length(); let __mbt_aa_8625 = 0; let __mbt_aa_8626 : String = "expected no visible 0xFE fade behind compact capsule with over_it"; if !(__mbt_aa_8624 == __mbt_aa_8625) { panic("assert_eq failed at composer_cover_wbtest.mbt:338" + ": " + __mbt_aa_8626) } }
   let (lx, ly) = composer_cover_line_hit(t)
   t.tap(lx, ly)
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_8629 = composer_focused(); if !(__mbt_aa_8629) { panic("assertion failed at composer_cover_wbtest.mbt:342: expected true") } }
+  { let __mbt_aa_8627 = composer_focused(); if !(__mbt_aa_8627) { panic("assertion failed at composer_cover_wbtest.mbt:342: expected true") } }
   let (_, gy, _, _) = composer_cover_glass_box(t)
-  match ({ let __mbt_ap_8631 = composer_cover_backdrop(t); if __mbt_ap_8631.length() >= 1 { let a = __mbt_ap_8631[0]; Option::Some({
+  match ({ let __mbt_ap_8629 = composer_cover_backdrop(t); if __mbt_ap_8629.length() >= 1 { let a = __mbt_ap_8629[0]; Option::Some({
 
-    { let __mbt_aa_8632 = a[53]; let __mbt_aa_8633 = 64.0; let __mbt_aa_8634 : String = "expected 64pt fade height on expanded composer with over_it"; if !(__mbt_aa_8632 == __mbt_aa_8633) { panic("assert_eq failed at composer_cover_wbtest.mbt:347" + ": " + __mbt_aa_8634) } }
-    { let __mbt_aa_8635 = (gy - a[1] - 16.0).abs() < 2.0; let __mbt_aa_8636 : String = "expected fade top ~16pt above expanded composer with over_it (gy=\{mbt_compat::double_to_string(gy)}, fade_y=\{mbt_compat::double_to_string(a[1])})"; if !(__mbt_aa_8635) { panic("assertion failed at composer_cover_wbtest.mbt:348: " + __mbt_aa_8636) } }
+    { let __mbt_aa_8630 = a[53]; let __mbt_aa_8631 = 64.0; let __mbt_aa_8632 : String = "expected 64pt fade height on expanded composer with over_it"; if !(__mbt_aa_8630 == __mbt_aa_8631) { panic("assert_eq failed at composer_cover_wbtest.mbt:347" + ": " + __mbt_aa_8632) } }
+    { let __mbt_aa_8633 = (gy - a[1] - 16.0).abs() < 2.0; let __mbt_aa_8634 : String = "expected fade top ~16pt above expanded composer with over_it (gy=\{mbt_compat::double_to_string(gy)}, fade_y=\{mbt_compat::double_to_string(a[1])})"; if !(__mbt_aa_8633) { panic("assertion failed at composer_cover_wbtest.mbt:348: " + __mbt_aa_8634) } }
     t.ctx().blur()
     t.run_for(sfpages::let_go_ms + ui::move_most_ms)
-    { let __mbt_aa_8637 = composer_cover_backdrop(t).length(); let __mbt_aa_8638 = 0; let __mbt_aa_8639 : String = "expected backdrop fade gone after collapsing with over_it"; if !(__mbt_aa_8637 == __mbt_aa_8638) { panic("assert_eq failed at composer_cover_wbtest.mbt:354" + ": " + __mbt_aa_8639) } }
-    { let __mbt_aa_8640 = composer_cover_visible_fade(t).length(); let __mbt_aa_8641 = 0; let __mbt_aa_8642 : String = "expected no visible 0xFE fade after collapsing with over_it"; if !(__mbt_aa_8640 == __mbt_aa_8641) { panic("assert_eq failed at composer_cover_wbtest.mbt:355" + ": " + __mbt_aa_8642) } }
-  }) } else { Option::None } }) { Option::Some(__mbt_gv_8643) => __mbt_gv_8643, Option::None => {
-    { let __mbt_aa_8630 = "expected a fade behind the expanded composer with over_it"; panic("abort: fail at composer_cover_wbtest.mbt:345: " + __mbt_aa_8630) }
+    { let __mbt_aa_8635 = composer_cover_backdrop(t).length(); let __mbt_aa_8636 = 0; let __mbt_aa_8637 : String = "expected backdrop fade gone after collapsing with over_it"; if !(__mbt_aa_8635 == __mbt_aa_8636) { panic("assert_eq failed at composer_cover_wbtest.mbt:354" + ": " + __mbt_aa_8637) } }
+    { let __mbt_aa_8638 = composer_cover_visible_fade(t).length(); let __mbt_aa_8639 = 0; let __mbt_aa_8640 : String = "expected no visible 0xFE fade after collapsing with over_it"; if !(__mbt_aa_8638 == __mbt_aa_8639) { panic("assert_eq failed at composer_cover_wbtest.mbt:355" + ": " + __mbt_aa_8640) } }
+  }) } else { Option::None } }) { Option::Some(__mbt_gv_8641) => __mbt_gv_8641, Option::None => {
+    { let __mbt_aa_8628 = "expected a fade behind the expanded composer with over_it"; panic("abort: fail at composer_cover_wbtest.mbt:345: " + __mbt_aa_8628) }
   } }
 }
 
 ///|
 test "the messages fade behind the composer only while the soft keyboard is up, eased in and out" {
   let t = composer_cover_tester(pointing=.Finger, platform=2)
-  { let __mbt_aa_8644 = composer_cover_backdrop(t).length(); let __mbt_aa_8645 = 0; let __mbt_aa_8646 : String = "none with the keyboard down"; if !(__mbt_aa_8644 == __mbt_aa_8645) { panic("assert_eq failed at composer_cover_wbtest.mbt:361" + ": " + __mbt_aa_8646) } }
+  { let __mbt_aa_8642 = composer_cover_backdrop(t).length(); let __mbt_aa_8643 = 0; let __mbt_aa_8644 : String = "none with the keyboard down"; if !(__mbt_aa_8642 == __mbt_aa_8643) { panic("assert_eq failed at composer_cover_wbtest.mbt:361" + ": " + __mbt_aa_8644) } }
   let bottom_prog = fn() {
     mbt_compat::arr_filter(t.drawn_instances(), fn(a) { a.length() >= 56 && a[5] == 5.0 && a[1] > 100.0 && a[22] == -1.0 })
   }
   let check_single = fn(phase : String) {
     let cur = bottom_prog()
-    { let __mbt_aa_8647 = cur.length(); let __mbt_aa_8648 = 1; let __mbt_aa_8649 : String = "\{phase}: expected strictly 1 bottom progressive blur, got \{cur.length()}"; if !(__mbt_aa_8647 == __mbt_aa_8648) { panic("assert_eq failed at composer_cover_wbtest.mbt:367" + ": " + __mbt_aa_8649) } }
-    { let __mbt_aa_8650 = cur[0][15] > 0.99; let __mbt_aa_8651 : String = "\{phase}: expected full alpha > 0.99, got \{mbt_compat::double_to_string(cur[0][15])}"; if !(__mbt_aa_8650) { panic("assertion failed at composer_cover_wbtest.mbt:368: " + __mbt_aa_8651) } }
-    { let __mbt_aa_8652 = cur[0][11] > 0.9; let __mbt_aa_8653 : String = "\{phase}: expected Apple .soft tint alpha > 0.9"; if !(__mbt_aa_8652) { panic("assertion failed at composer_cover_wbtest.mbt:369: " + __mbt_aa_8653) } }
-    { let __mbt_aa_8654 = cur[0][6]; let __mbt_aa_8655 = 1.0; let __mbt_aa_8656 : String = "\{phase}: expected saturation 1.0"; if !(__mbt_aa_8654 == __mbt_aa_8655) { panic("assert_eq failed at composer_cover_wbtest.mbt:370" + ": " + __mbt_aa_8656) } }
+    { let __mbt_aa_8645 = cur.length(); let __mbt_aa_8646 = 1; let __mbt_aa_8647 : String = "\{phase}: expected strictly 1 bottom progressive blur, got \{cur.length()}"; if !(__mbt_aa_8645 == __mbt_aa_8646) { panic("assert_eq failed at composer_cover_wbtest.mbt:367" + ": " + __mbt_aa_8647) } }
+    { let __mbt_aa_8648 = cur[0][15] > 0.99; let __mbt_aa_8649 : String = "\{phase}: expected full alpha > 0.99, got \{mbt_compat::double_to_string(cur[0][15])}"; if !(__mbt_aa_8648) { panic("assertion failed at composer_cover_wbtest.mbt:368: " + __mbt_aa_8649) } }
+    { let __mbt_aa_8650 = cur[0][11] > 0.9; let __mbt_aa_8651 : String = "\{phase}: expected Apple .soft tint alpha > 0.9"; if !(__mbt_aa_8650) { panic("assertion failed at composer_cover_wbtest.mbt:369: " + __mbt_aa_8651) } }
+    { let __mbt_aa_8652 = cur[0][6]; let __mbt_aa_8653 = 1.0; let __mbt_aa_8654 : String = "\{phase}: expected saturation 1.0"; if !(__mbt_aa_8652 == __mbt_aa_8653) { panic("assert_eq failed at composer_cover_wbtest.mbt:370" + ": " + __mbt_aa_8654) } }
   }
   check_single("closed")
   let (_, rest_gy, _, rest_gh) = composer_cover_glass_box(t)
   let rest_prog = bottom_prog()
-  { let __mbt_aa_8657 = rest_prog[0][53]; let __mbt_aa_8658 = 52.0; let __mbt_aa_8659 : String = "closed: expected 52pt resting bottom seam fade, got \{mbt_compat::double_to_string(rest_prog[0][53])}"; if !(__mbt_aa_8657 == __mbt_aa_8658) { panic("assert_eq failed at composer_cover_wbtest.mbt:375" + ": " + __mbt_aa_8659) } }
-  { let __mbt_aa_8660 = rest_prog[0][1] >= rest_gy + 1.0 - 0.5 && (rest_prog[0][1] - (rest_gy + rest_gh + 4.0 - 52.0)).abs() < 2.0; let __mbt_aa_8661 : String = "closed: expected resting fade top near composer_top + shut_h + 4 - 52 (gy=\{mbt_compat::double_to_string(rest_gy)}, gh=\{mbt_compat::double_to_string(rest_gh)}, fade_y=\{mbt_compat::double_to_string(rest_prog[0][1])})"; if !(__mbt_aa_8660) { panic("assertion failed at composer_cover_wbtest.mbt:376: " + __mbt_aa_8661) } }
+  { let __mbt_aa_8655 = rest_prog[0][53]; let __mbt_aa_8656 = 52.0; let __mbt_aa_8657 : String = "closed: expected 52pt resting bottom seam fade, got \{mbt_compat::double_to_string(rest_prog[0][53])}"; if !(__mbt_aa_8655 == __mbt_aa_8656) { panic("assert_eq failed at composer_cover_wbtest.mbt:375" + ": " + __mbt_aa_8657) } }
+  { let __mbt_aa_8658 = rest_prog[0][1] >= rest_gy + 1.0 - 0.5 && (rest_prog[0][1] - (rest_gy + rest_gh + 4.0 - 52.0)).abs() < 2.0; let __mbt_aa_8659 : String = "closed: expected resting fade top near composer_top + shut_h + 4 - 52 (gy=\{mbt_compat::double_to_string(rest_gy)}, gh=\{mbt_compat::double_to_string(rest_gh)}, fade_y=\{mbt_compat::double_to_string(rest_prog[0][1])})"; if !(__mbt_aa_8658) { panic("assertion failed at composer_cover_wbtest.mbt:376: " + __mbt_aa_8659) } }
   t.set_ime_inset(300.0)
   t.frame()
   check_single("ime-up-0ms")
   t.run_for(sfpages::composer_backdrop_in_ms / 2.0)
   check_single("ime-up-mid")
   let mid_up = bottom_prog()
-  { let __mbt_aa_8662 = mid_up[0][53] > 52.0 && mid_up[0][53] < 64.0; let __mbt_aa_8663 : String = "ime-up-mid: expected interpolated fade height in (52, 64), got \{mbt_compat::double_to_string(mid_up[0][53])}"; if !(__mbt_aa_8662) { panic("assertion failed at composer_cover_wbtest.mbt:386: " + __mbt_aa_8663) } }
+  { let __mbt_aa_8660 = mid_up[0][53] > 52.0 && mid_up[0][53] < 64.0; let __mbt_aa_8661 : String = "ime-up-mid: expected interpolated fade height in (52, 64), got \{mbt_compat::double_to_string(mid_up[0][53])}"; if !(__mbt_aa_8660) { panic("assertion failed at composer_cover_wbtest.mbt:386: " + __mbt_aa_8661) } }
   t.run_for(ui::move_most_ms)
   check_single("ime-up-end")
   let (_, gy, _, _) = composer_cover_glass_box(t)
-  match ({ let __mbt_ap_8665 = composer_cover_backdrop(t); if __mbt_ap_8665.length() >= 1 { let a = __mbt_ap_8665[0]; Option::Some({
+  match ({ let __mbt_ap_8663 = composer_cover_backdrop(t); if __mbt_ap_8663.length() >= 1 { let a = __mbt_ap_8663[0]; Option::Some({
 
-    { let __mbt_aa_8666 = a[53]; let __mbt_aa_8667 = 64.0; let __mbt_aa_8668 : String = "expected 64pt fade height with soft keyboard up"; if !(__mbt_aa_8666 == __mbt_aa_8667) { panic("assert_eq failed at composer_cover_wbtest.mbt:396" + ": " + __mbt_aa_8668) } }
-    { let __mbt_aa_8669 = (gy - a[1] - 16.0).abs() < 2.0; let __mbt_aa_8670 : String = "expected fade top ~16pt above composer with soft keyboard up (gy=\{mbt_compat::double_to_string(gy)}, fade_y=\{mbt_compat::double_to_string(a[1])})"; if !(__mbt_aa_8669) { panic("assertion failed at composer_cover_wbtest.mbt:397: " + __mbt_aa_8670) } }
+    { let __mbt_aa_8664 = a[53]; let __mbt_aa_8665 = 64.0; let __mbt_aa_8666 : String = "expected 64pt fade height with soft keyboard up"; if !(__mbt_aa_8664 == __mbt_aa_8665) { panic("assert_eq failed at composer_cover_wbtest.mbt:396" + ": " + __mbt_aa_8666) } }
+    { let __mbt_aa_8667 = (gy - a[1] - 16.0).abs() < 2.0; let __mbt_aa_8668 : String = "expected fade top ~16pt above composer with soft keyboard up (gy=\{mbt_compat::double_to_string(gy)}, fade_y=\{mbt_compat::double_to_string(a[1])})"; if !(__mbt_aa_8667) { panic("assertion failed at composer_cover_wbtest.mbt:397: " + __mbt_aa_8668) } }
     t.set_ime_inset(0.0)
     t.frame()
     check_single("ime-down-0ms")
     t.run_for(sfpages::composer_backdrop_out_ms / 2.0)
     check_single("ime-down-mid")
     let mid_dn = bottom_prog()
-    { let __mbt_aa_8671 = mid_dn[0][53] > 52.0 && mid_dn[0][53] < 64.0; let __mbt_aa_8672 : String = "ime-down-mid: expected interpolated fade height in (52, 64), got \{mbt_compat::double_to_string(mid_dn[0][53])}"; if !(__mbt_aa_8671) { panic("assertion failed at composer_cover_wbtest.mbt:407: " + __mbt_aa_8672) } }
+    { let __mbt_aa_8669 = mid_dn[0][53] > 52.0 && mid_dn[0][53] < 64.0; let __mbt_aa_8670 : String = "ime-down-mid: expected interpolated fade height in (52, 64), got \{mbt_compat::double_to_string(mid_dn[0][53])}"; if !(__mbt_aa_8669) { panic("assertion failed at composer_cover_wbtest.mbt:407: " + __mbt_aa_8670) } }
     t.run_for(ui::move_most_ms)
-    { let __mbt_aa_8673 = composer_cover_backdrop(t).length(); let __mbt_aa_8674 = 0; let __mbt_aa_8675 : String = "gone as the keyboard goes"; if !(__mbt_aa_8673 == __mbt_aa_8674) { panic("assert_eq failed at composer_cover_wbtest.mbt:412" + ": " + __mbt_aa_8675) } }
+    { let __mbt_aa_8671 = composer_cover_backdrop(t).length(); let __mbt_aa_8672 = 0; let __mbt_aa_8673 : String = "gone as the keyboard goes"; if !(__mbt_aa_8671 == __mbt_aa_8672) { panic("assert_eq failed at composer_cover_wbtest.mbt:412" + ": " + __mbt_aa_8673) } }
     check_single("ime-down-end")
     // Wide touch layout (w=900, Finger): touch keeps narrow_round (side=36, shut_h=52); verify resting seam fade stays below composer top and spans 52pt into bottom seam
     let tw = composer_cover_tester(pointing=.Finger, platform=2, w=900.0)
-    { let __mbt_aa_8676 = composer_cover_backdrop(tw).length(); let __mbt_aa_8677 = 0; let __mbt_aa_8678 : String = "wide touch resting seam fade must stay below composer top"; if !(__mbt_aa_8676 == __mbt_aa_8677) { panic("assert_eq failed at composer_cover_wbtest.mbt:416" + ": " + __mbt_aa_8678) } }
+    { let __mbt_aa_8674 = composer_cover_backdrop(tw).length(); let __mbt_aa_8675 = 0; let __mbt_aa_8676 : String = "wide touch resting seam fade must stay below composer top"; if !(__mbt_aa_8674 == __mbt_aa_8675) { panic("assert_eq failed at composer_cover_wbtest.mbt:416" + ": " + __mbt_aa_8676) } }
     let (_, wgy, _, wgh) = composer_cover_glass_box(tw)
     let wprog = mbt_compat::arr_filter(tw.drawn_instances(), fn(a) { a.length() >= 56 && a[5] == 5.0 && a[1] > 100.0 && a[22] == -1.0 })
-    { let __mbt_aa_8679 = wprog.length(); let __mbt_aa_8680 = 1; let __mbt_aa_8681 : String = "wide touch resting: expected strictly 1 bottom progressive blur"; if !(__mbt_aa_8679 == __mbt_aa_8680) { panic("assert_eq failed at composer_cover_wbtest.mbt:419" + ": " + __mbt_aa_8681) } }
-    { let __mbt_aa_8682 = wprog[0][53]; let __mbt_aa_8683 = 52.0; let __mbt_aa_8684 : String = "wide touch resting: expected 52pt fade height"; if !(__mbt_aa_8682 == __mbt_aa_8683) { panic("assert_eq failed at composer_cover_wbtest.mbt:420" + ": " + __mbt_aa_8684) } }
-    { let __mbt_aa_8685 = wprog[0][1] >= wgy + 1.0 - 0.5 && (wprog[0][1] - (wgy + wgh + 4.0 - 52.0)).abs() < 2.0; let __mbt_aa_8686 : String = "wide touch resting: expected fade top near composer_top + shut_h + 4 - 52 (gy=\{mbt_compat::double_to_string(wgy)}, gh=\{mbt_compat::double_to_string(wgh)}, fade_y=\{mbt_compat::double_to_string(wprog[0][1])})"; if !(__mbt_aa_8685) { panic("assertion failed at composer_cover_wbtest.mbt:421: " + __mbt_aa_8686) } }
-  }) } else { Option::None } }) { Option::Some(__mbt_gv_8687) => __mbt_gv_8687, Option::None => {
-    { let __mbt_aa_8664 = "no fade behind the composer with the keyboard up"; panic("abort: fail at composer_cover_wbtest.mbt:394: " + __mbt_aa_8664) }
+    { let __mbt_aa_8677 = wprog.length(); let __mbt_aa_8678 = 1; let __mbt_aa_8679 : String = "wide touch resting: expected strictly 1 bottom progressive blur"; if !(__mbt_aa_8677 == __mbt_aa_8678) { panic("assert_eq failed at composer_cover_wbtest.mbt:419" + ": " + __mbt_aa_8679) } }
+    { let __mbt_aa_8680 = wprog[0][53]; let __mbt_aa_8681 = 52.0; let __mbt_aa_8682 : String = "wide touch resting: expected 52pt fade height"; if !(__mbt_aa_8680 == __mbt_aa_8681) { panic("assert_eq failed at composer_cover_wbtest.mbt:420" + ": " + __mbt_aa_8682) } }
+    { let __mbt_aa_8683 = wprog[0][1] >= wgy + 1.0 - 0.5 && (wprog[0][1] - (wgy + wgh + 4.0 - 52.0)).abs() < 2.0; let __mbt_aa_8684 : String = "wide touch resting: expected fade top near composer_top + shut_h + 4 - 52 (gy=\{mbt_compat::double_to_string(wgy)}, gh=\{mbt_compat::double_to_string(wgh)}, fade_y=\{mbt_compat::double_to_string(wprog[0][1])})"; if !(__mbt_aa_8683) { panic("assertion failed at composer_cover_wbtest.mbt:421: " + __mbt_aa_8684) } }
+  }) } else { Option::None } }) { Option::Some(__mbt_gv_8685) => __mbt_gv_8685, Option::None => {
+    { let __mbt_aa_8662 = "no fade behind the composer with the keyboard up"; panic("abort: fail at composer_cover_wbtest.mbt:394: " + __mbt_aa_8662) }
   } }
 }
 
@@ -397,7 +397,7 @@ test "composer over messages on Android: the messages pulled past their top stre
     mbt_compat::arr_map(t.drawn_glass(), fn(g) { (g.0, g.1, g.2, g.3) })
   }
   let rest_glass = glass()
-  { let __mbt_aa_8688 = rest_glass.length() > 0; let __mbt_aa_8689 : String = "no glass drawn"; if !(__mbt_aa_8688) { panic("assertion failed at composer_cover_wbtest.mbt:434: " + __mbt_aa_8689) } }
+  { let __mbt_aa_8686 = rest_glass.length() > 0; let __mbt_aa_8687 : String = "no glass drawn"; if !(__mbt_aa_8686) { panic("assertion failed at composer_cover_wbtest.mbt:434: " + __mbt_aa_8687) } }
   let (gx, top, gw, gh) = composer_cover_glass_box(t)
   // (what is read of the messages above the composer, and of the composer within its glass at rest)
   let messages = fn() { mbt_compat::arr_filter(t.glyphs_seen(), fn(r) { r.3 <= top }) }
@@ -406,7 +406,7 @@ test "composer over messages on Android: the messages pulled past their top stre
   }
   let rest_messages = messages()
   let rest_composer = composer()
-  { let __mbt_aa_8690 = rest_composer.length() > 0; let __mbt_aa_8691 : String = "no words read in the composer"; if !(__mbt_aa_8690) { panic("assertion failed at composer_cover_wbtest.mbt:443: " + __mbt_aa_8691) } }
+  { let __mbt_aa_8688 = rest_composer.length() > 0; let __mbt_aa_8689 : String = "no words read in the composer"; if !(__mbt_aa_8688) { panic("assertion failed at composer_cover_wbtest.mbt:443: " + __mbt_aa_8689) } }
   // (a finger pulls the messages down from their top, past the slop, and holds them there)
   t.touch(0, 300.0, 150.0)
   for k in 1..=10 {
@@ -414,9 +414,9 @@ test "composer over messages on Android: the messages pulled past their top stre
     t.touch(1, 300.0, 150.0 + 16.0 * k.to_double())
     t.draw()
   }
-  { let __mbt_aa_8692 = messages() != rest_messages; let __mbt_aa_8693 : String = "the messages not stretched"; if !(__mbt_aa_8692) { panic("assertion failed at composer_cover_wbtest.mbt:451: " + __mbt_aa_8693) } }
-  { let __mbt_aa_8694 = glass(); let __mbt_aa_8695 = rest_glass; let __mbt_aa_8696 : String = "the composer's glass moved: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = glass(); let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push({ let __mbt_dbg_t_1 = __mbt_dbg_a_0[__mbt_dbg_i_0]; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.3))]) }); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}, at rest \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = rest_glass; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push({ let __mbt_dbg_t_1 = __mbt_dbg_a_0[__mbt_dbg_i_0]; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.3))]) }); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_8694 == __mbt_aa_8695) { panic("assert_eq failed at composer_cover_wbtest.mbt:452" + ": " + __mbt_aa_8696) } }
-  { let __mbt_aa_8697 = composer(); let __mbt_aa_8698 = rest_composer; let __mbt_aa_8699 : String = "the composer's words moved: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = composer(); let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push({ let __mbt_dbg_t_1 = __mbt_dbg_a_0[__mbt_dbg_i_0]; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.3))]) }); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}, at rest \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = rest_composer; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push({ let __mbt_dbg_t_1 = __mbt_dbg_a_0[__mbt_dbg_i_0]; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.3))]) }); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_8697 == __mbt_aa_8698) { panic("assert_eq failed at composer_cover_wbtest.mbt:453" + ": " + __mbt_aa_8699) } }
+  { let __mbt_aa_8690 = messages() != rest_messages; let __mbt_aa_8691 : String = "the messages not stretched"; if !(__mbt_aa_8690) { panic("assertion failed at composer_cover_wbtest.mbt:451: " + __mbt_aa_8691) } }
+  { let __mbt_aa_8692 = glass(); let __mbt_aa_8693 = rest_glass; let __mbt_aa_8694 : String = "the composer's glass moved: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = glass(); let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push({ let __mbt_dbg_t_1 = __mbt_dbg_a_0[__mbt_dbg_i_0]; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.3))]) }); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}, at rest \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = rest_glass; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push({ let __mbt_dbg_t_1 = __mbt_dbg_a_0[__mbt_dbg_i_0]; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.3))]) }); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_8692 == __mbt_aa_8693) { panic("assert_eq failed at composer_cover_wbtest.mbt:452" + ": " + __mbt_aa_8694) } }
+  { let __mbt_aa_8695 = composer(); let __mbt_aa_8696 = rest_composer; let __mbt_aa_8697 : String = "the composer's words moved: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = composer(); let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push({ let __mbt_dbg_t_1 = __mbt_dbg_a_0[__mbt_dbg_i_0]; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.3))]) }); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}, at rest \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = rest_composer; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push({ let __mbt_dbg_t_1 = __mbt_dbg_a_0[__mbt_dbg_i_0]; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.3))]) }); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_8695 == __mbt_aa_8696) { panic("assert_eq failed at composer_cover_wbtest.mbt:453" + ": " + __mbt_aa_8697) } }
   t.touch(2, 300.0, 310.0)
   t.draw()
 }

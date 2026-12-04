@@ -66,7 +66,7 @@ test "touch tablet: the sidebar's chats flung after the app was put away and bro
     let (w, h, side_w) = (840.0, 900.0, 300.0)
     let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=w, h=h, platform=2, loc="src/sfapp/side_fling_wbtest.mbt:54:13-54:92@stillfail")
     let log = t.drive("system {\"size_class\":{\"width\":\"expanded\",\"height\":\"regular\"}}\n")
-    { let __mbt_aa_27519 = log.contains("EXIT 0"); let __mbt_aa_27520 : String = log.join("\n"); if !(__mbt_aa_27519) { panic("assertion failed at side_fling_wbtest.mbt:56: " + __mbt_aa_27520) } }
+    { let __mbt_aa_27517 = log.contains("EXIT 0"); let __mbt_aa_27518 : String = log.join("\n"); if !(__mbt_aa_27517) { panic("assertion failed at side_fling_wbtest.mbt:56: " + __mbt_aa_27518) } }
     t.draw()
     t.run_for(window_opened_ms)
     t.drag(150.0, 780.0, 150.0, 300.0, steps=3)
@@ -93,5 +93,5 @@ test "touch tablet: the sidebar's chats flung after the app was put away and bro
     }
     said.push("glyphs moved on \{moved_on}: \{ui::list_text(gaps)}")
   }
-  { let __mbt_aa_27521 = said; if !(__mbt_aa_27521 == ["glyphs moved on false: []", "glyphs moved on true: []"]) { panic("assert_eq failed at side_fling_wbtest.mbt:83") } }
+  { let __mbt_aa_27519 = said; if !(__mbt_aa_27519 == ["glyphs moved on false: []", "glyphs moved on true: []"]) { panic("assert_eq failed at side_fling_wbtest.mbt:83") } }
 }

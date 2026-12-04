@@ -38,26 +38,26 @@ test "小屏: a chat's message field focused, a panel of nodes over it: none of 
     t.act(.TextField, .Focus, label="发消息")
     t.type_text("写")
     t.draw()
-    { let __mbt_aa_9680 = composer_said(t); let __mbt_aa_9681 = "写"; let __mbt_aa_9682 : String = msg; if !(__mbt_aa_9680 == __mbt_aa_9681) { panic("assert_eq failed at composer_under_sheet_wbtest.mbt:25" + ": " + __mbt_aa_9682) } }
-    { let __mbt_aa_9683 = mbt_compat::opt_map(t.focused(), fn(s) { s.label }); let __mbt_aa_9684 : String = msg; if !(__mbt_aa_9683 == Some("发消息")) { panic("assert_eq failed at composer_under_sheet_wbtest.mbt:26" + ": " + __mbt_aa_9684) } }
+    { let __mbt_aa_9678 = composer_said(t); let __mbt_aa_9679 = "写"; let __mbt_aa_9680 : String = msg; if !(__mbt_aa_9678 == __mbt_aa_9679) { panic("assert_eq failed at composer_under_sheet_wbtest.mbt:25" + ": " + __mbt_aa_9680) } }
+    { let __mbt_aa_9681 = mbt_compat::opt_map(t.focused(), fn(s) { s.label }); let __mbt_aa_9682 : String = msg; if !(__mbt_aa_9681 == Some("发消息")) { panic("assert_eq failed at composer_under_sheet_wbtest.mbt:26" + ": " + __mbt_aa_9682) } }
     open_things(src, chat_a, 0.0)
     t.frame()
     t.run_for(sf::presented_rest() - t.time())
     t.run_for(ui::move_most_ms)
-    { let __mbt_aa_9685 = t.find(sfbase::tr("web-main.things.title")) is Some(_); let __mbt_aa_9686 : String = "\{msg}: open"; if !(__mbt_aa_9685) { panic("assertion failed at composer_under_sheet_wbtest.mbt:31: " + __mbt_aa_9686) } }
-    { let __mbt_aa_9687 = mbt_compat::opt_map(t.focused(), fn(s) { s.label }) == Some("发消息"); let __mbt_aa_9688 : String = "\{msg}: the focus under it"; if __mbt_aa_9687 { panic("assertion failed at composer_under_sheet_wbtest.mbt:32: " + __mbt_aa_9688) } }
-    { let __mbt_aa_9689 = t.ime().0; let __mbt_aa_9690 : String = "\{msg}: the input method up under it: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = t.ime(); mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf((__mbt_dbg_t_0.0).to_string()), mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_t_0.1)), mbt_compat::mbt_debug_leaf((__mbt_dbg_t_0.2).to_string()), mbt_compat::mbt_debug_leaf((__mbt_dbg_t_0.3).to_string())]) })}"; if __mbt_aa_9689 { panic("assertion failed at composer_under_sheet_wbtest.mbt:33: " + __mbt_aa_9690) } }
+    { let __mbt_aa_9683 = t.find(sfbase::tr("web-main.things.title")) is Some(_); let __mbt_aa_9684 : String = "\{msg}: open"; if !(__mbt_aa_9683) { panic("assertion failed at composer_under_sheet_wbtest.mbt:31: " + __mbt_aa_9684) } }
+    { let __mbt_aa_9685 = mbt_compat::opt_map(t.focused(), fn(s) { s.label }) == Some("发消息"); let __mbt_aa_9686 : String = "\{msg}: the focus under it"; if __mbt_aa_9685 { panic("assertion failed at composer_under_sheet_wbtest.mbt:32: " + __mbt_aa_9686) } }
+    { let __mbt_aa_9687 = t.ime().0; let __mbt_aa_9688 : String = "\{msg}: the input method up under it: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = t.ime(); mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf((__mbt_dbg_t_0.0).to_string()), mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_t_0.1)), mbt_compat::mbt_debug_leaf((__mbt_dbg_t_0.2).to_string()), mbt_compat::mbt_debug_leaf((__mbt_dbg_t_0.3).to_string())]) })}"; if __mbt_aa_9687 { panic("assertion failed at composer_under_sheet_wbtest.mbt:33: " + __mbt_aa_9688) } }
     // (typed while it is up: into nothing under it, the field read out once it is back, below)
     t.type_text("下")
     t.draw()
     t.press("Escape")
     t.run_for(ui::move_most_ms)
     t.run_for(ui::move_most_ms)
-    { let __mbt_aa_9691 = t.find(sfbase::tr("web-main.things.title")) is Option::None; let __mbt_aa_9692 : String = "\{msg}: Escape closes it"; if !(__mbt_aa_9691) { panic("assertion failed at composer_under_sheet_wbtest.mbt:40: " + __mbt_aa_9692) } }
-    { let __mbt_aa_9693 = mbt_compat::opt_map(t.focused(), fn(s) { s.label }); let __mbt_aa_9694 : String = "\{msg}: the focus back"; if !(__mbt_aa_9693 == Some("发消息")) { panic("assert_eq failed at composer_under_sheet_wbtest.mbt:41" + ": " + __mbt_aa_9694) } }
-    { let __mbt_aa_9695 = t.ime().0; let __mbt_aa_9696 : String = "\{msg}: the input method back: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = t.ime(); mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf((__mbt_dbg_t_0.0).to_string()), mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_t_0.1)), mbt_compat::mbt_debug_leaf((__mbt_dbg_t_0.2).to_string()), mbt_compat::mbt_debug_leaf((__mbt_dbg_t_0.3).to_string())]) })}"; if !(__mbt_aa_9695) { panic("assertion failed at composer_under_sheet_wbtest.mbt:42: " + __mbt_aa_9696) } }
+    { let __mbt_aa_9689 = t.find(sfbase::tr("web-main.things.title")) is Option::None; let __mbt_aa_9690 : String = "\{msg}: Escape closes it"; if !(__mbt_aa_9689) { panic("assertion failed at composer_under_sheet_wbtest.mbt:40: " + __mbt_aa_9690) } }
+    { let __mbt_aa_9691 = mbt_compat::opt_map(t.focused(), fn(s) { s.label }); let __mbt_aa_9692 : String = "\{msg}: the focus back"; if !(__mbt_aa_9691 == Some("发消息")) { panic("assert_eq failed at composer_under_sheet_wbtest.mbt:41" + ": " + __mbt_aa_9692) } }
+    { let __mbt_aa_9693 = t.ime().0; let __mbt_aa_9694 : String = "\{msg}: the input method back: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = t.ime(); mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf((__mbt_dbg_t_0.0).to_string()), mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_t_0.1)), mbt_compat::mbt_debug_leaf((__mbt_dbg_t_0.2).to_string()), mbt_compat::mbt_debug_leaf((__mbt_dbg_t_0.3).to_string())]) })}"; if !(__mbt_aa_9693) { panic("assertion failed at composer_under_sheet_wbtest.mbt:42: " + __mbt_aa_9694) } }
     t.type_text("回")
     t.draw()
-    { let __mbt_aa_9697 = composer_said(t); let __mbt_aa_9698 = "写回"; let __mbt_aa_9699 : String = "\{msg}: what was written still there, nothing typed while it was up"; if !(__mbt_aa_9697 == __mbt_aa_9698) { panic("assert_eq failed at composer_under_sheet_wbtest.mbt:45" + ": " + __mbt_aa_9699) } }
+    { let __mbt_aa_9695 = composer_said(t); let __mbt_aa_9696 = "写回"; let __mbt_aa_9697 : String = "\{msg}: what was written still there, nothing typed while it was up"; if !(__mbt_aa_9695 == __mbt_aa_9696) { panic("assert_eq failed at composer_under_sheet_wbtest.mbt:45" + ": " + __mbt_aa_9697) } }
   }
 }

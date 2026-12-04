@@ -77,15 +77,15 @@ test "大屏 1280: the chat beside the board, no line between them at rest; unde
   open_fixture_over("board-side", src)
   let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=1280.0, h=800.0, loc="src/sfapp/edge_divider_wbtest.mbt:64:11-64:89@stillfail")
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_13149 = sfbase::board_pick.get() is Option::Some(_); let __mbt_aa_13150 : String = "its chat open beside the board"; if !(__mbt_aa_13149) { panic("assertion failed at edge_divider_wbtest.mbt:66: " + __mbt_aa_13150) } }
+  { let __mbt_aa_13147 = sfbase::board_pick.get() is Option::Some(_); let __mbt_aa_13148 : String = "its chat open beside the board"; if !(__mbt_aa_13147) { panic("assertion failed at edge_divider_wbtest.mbt:66: " + __mbt_aa_13148) } }
   match t.query(.Separator, label=sf::t("web-pages.chat.resizePanel")) {
     Some(edge) => {
 
       let (ex, ey, ew, eh) = edge.rect
       // at rest: no line along its edge, nor along any other edge of the screen
-      { let __mbt_aa_13152 = edge_divider_faults(t); if !(__mbt_aa_13152 == []) { panic("assert_eq failed at edge_divider_wbtest.mbt:72") } }
+      { let __mbt_aa_13150 = edge_divider_faults(t); if !(__mbt_aa_13150 == []) { panic("assert_eq failed at edge_divider_wbtest.mbt:72") } }
       // (its edge over the chat's start, handle_out of it over the board)
-      { let __mbt_aa_13153 = mbt_compat::double_round((1280.0 - ex - sf::handle_out)).to_int(); let __mbt_aa_13154 = 460; if !(__mbt_aa_13153 == __mbt_aa_13154) { panic("assert_eq failed at edge_divider_wbtest.mbt:74") } }
+      { let __mbt_aa_13151 = mbt_compat::double_round((1280.0 - ex - sf::handle_out)).to_int(); let __mbt_aa_13152 = 460; if !(__mbt_aa_13151 == __mbt_aa_13152) { panic("assert_eq failed at edge_divider_wbtest.mbt:74") } }
       let seen_in = fn() {
         mbt_compat::arr_filter(t.drawn_rects(), fn(r) {
           let (rx, _, rw, _, color) = r
@@ -94,25 +94,25 @@ test "大屏 1280: the chat beside the board, no line between them at rest; unde
         })
       }
       // (nor anything else drawn in it)
-      { let __mbt_aa_13155 = mbt_compat::arr_map(seen_in(), fn(r) { ui::rect_text((r.0, r.1, r.2, r.3)) }); if !(__mbt_aa_13155 == []) { panic("assert_eq failed at edge_divider_wbtest.mbt:83") } }
+      { let __mbt_aa_13153 = mbt_compat::arr_map(seen_in(), fn(r) { ui::rect_text((r.0, r.1, r.2, r.3)) }); if !(__mbt_aa_13153 == []) { panic("assert_eq failed at edge_divider_wbtest.mbt:83") } }
       // the pointer on it: its line, in pieces clear toward its ends (none of them a line its height), and its bar
       t.move_to(ex + ew / 2.0, ey + eh / 2.0)
       t.run_for(ui::move_most_ms)
       let lit = seen_in()
       let pieces = mbt_compat::arr_filter(lit, fn(r) { r.2 <= 2.5 })
       let bars = mbt_compat::arr_filter(lit, fn(r) { (r.2 - sf::edge_bar_w).abs() < 0.5 })
-      { let __mbt_aa_13156 = pieces.length() >= 20; let __mbt_aa_13157 : String = "its line under the pointer: \{pieces.length()} pieces"; if !(__mbt_aa_13156) { panic("assertion failed at edge_divider_wbtest.mbt:90: " + __mbt_aa_13157) } }
-      { let __mbt_aa_13158 = mbt_compat::arr_iter(pieces).all(fn(r) { r.3 < eh * 0.5 }); let __mbt_aa_13159 : String = "a line its height under the pointer"; if !(__mbt_aa_13158) { panic("assertion failed at edge_divider_wbtest.mbt:91: " + __mbt_aa_13159) } }
-      { let __mbt_aa_13160 = bars.length(); let __mbt_aa_13161 = 1; let __mbt_aa_13162 : String = "its bar under the pointer"; if !(__mbt_aa_13160 == __mbt_aa_13161) { panic("assert_eq failed at edge_divider_wbtest.mbt:92" + ": " + __mbt_aa_13162) } }
-      { let __mbt_aa_13163 = edge_divider_faults(t); if !(__mbt_aa_13163 == []) { panic("assert_eq failed at edge_divider_wbtest.mbt:93") } }
+      { let __mbt_aa_13154 = pieces.length() >= 20; let __mbt_aa_13155 : String = "its line under the pointer: \{pieces.length()} pieces"; if !(__mbt_aa_13154) { panic("assertion failed at edge_divider_wbtest.mbt:90: " + __mbt_aa_13155) } }
+      { let __mbt_aa_13156 = mbt_compat::arr_iter(pieces).all(fn(r) { r.3 < eh * 0.5 }); let __mbt_aa_13157 : String = "a line its height under the pointer"; if !(__mbt_aa_13156) { panic("assertion failed at edge_divider_wbtest.mbt:91: " + __mbt_aa_13157) } }
+      { let __mbt_aa_13158 = bars.length(); let __mbt_aa_13159 = 1; let __mbt_aa_13160 : String = "its bar under the pointer"; if !(__mbt_aa_13158 == __mbt_aa_13159) { panic("assert_eq failed at edge_divider_wbtest.mbt:92" + ": " + __mbt_aa_13160) } }
+      { let __mbt_aa_13161 = edge_divider_faults(t); if !(__mbt_aa_13161 == []) { panic("assert_eq failed at edge_divider_wbtest.mbt:93") } }
       // the pointer gone: nothing drawn there again
       t.leave()
       t.run_for(ui::move_most_ms)
-      { let __mbt_aa_13164 = mbt_compat::arr_map(seen_in(), fn(r) { ui::rect_text((r.0, r.1, r.2, r.3)) }); if !(__mbt_aa_13164 == []) { panic("assert_eq failed at edge_divider_wbtest.mbt:97") } }
-      { let __mbt_aa_13165 = edge_divider_faults(t); if !(__mbt_aa_13165 == []) { panic("assert_eq failed at edge_divider_wbtest.mbt:98") } }
+      { let __mbt_aa_13162 = mbt_compat::arr_map(seen_in(), fn(r) { ui::rect_text((r.0, r.1, r.2, r.3)) }); if !(__mbt_aa_13162 == []) { panic("assert_eq failed at edge_divider_wbtest.mbt:97") } }
+      { let __mbt_aa_13163 = edge_divider_faults(t); if !(__mbt_aa_13163 == []) { panic("assert_eq failed at edge_divider_wbtest.mbt:98") } }
     }
     _ => {
-      { let __mbt_aa_13151 = "the chat beside the board has no edge"; panic("abort: fail at edge_divider_wbtest.mbt:68: " + __mbt_aa_13151) }
+      { let __mbt_aa_13149 = "the chat beside the board has no edge"; panic("abort: fail at edge_divider_wbtest.mbt:68: " + __mbt_aa_13149) }
     }
   }
 }

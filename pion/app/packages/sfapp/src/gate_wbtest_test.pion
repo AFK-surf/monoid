@@ -34,7 +34,7 @@ fn gate_tester(mode : String, w : Double, platform : Int, regular : Bool, calls 
 
   new_run()
   let base = sffixture::fixture(mode)
-  let src : sfbase::Source = { let __mbt_su_b_14353 = base; let __mbt_su_f_14354 : () -> Unit = fn() { signed.v += 1 }; let __mbt_su_f_14355 : () -> sfbase::SignInStep = fn() { step.get() }; let __mbt_su_f_14356 : (String, mbt_compat::MbtJson, (Result[mbt_compat::MbtJson, mbt_compat::MbtJson]) -> Unit) -> Unit = fn(name, params, done) {
+  let src : sfbase::Source = { let __mbt_su_b_14351 = base; let __mbt_su_f_14352 : () -> Unit = fn() { signed.v += 1 }; let __mbt_su_f_14353 : () -> sfbase::SignInStep = fn() { step.get() }; let __mbt_su_f_14354 : (String, mbt_compat::MbtJson, (Result[mbt_compat::MbtJson, mbt_compat::MbtJson]) -> Unit) -> Unit = fn(name, params, done) {
     match name {
       "workspace.create" | "invitation.accept" | "auth.signOut" => {
         calls.push((name, params))
@@ -42,11 +42,11 @@ fn gate_tester(mode : String, w : Double, platform : Int, regular : Bool, calls 
       }
       _ => (base.call)(name, params, done)
     }
-  }; sfbase::Source::{ ..__mbt_su_b_14353, sign_in: __mbt_su_f_14354, sign_in_step: __mbt_su_f_14355, call: __mbt_su_f_14356 } }
+  }; sfbase::Source::{ ..__mbt_su_b_14351, sign_in: __mbt_su_f_14352, sign_in_step: __mbt_su_f_14353, call: __mbt_su_f_14354 } }
   let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=w, h=844.0, platform=platform, loc="src/sfapp/gate_wbtest.mbt:46:11-46:94@stillfail")
   if regular {
     let log = t.drive("system {\"size_class\":{\"width\":\"regular\",\"height\":\"regular\"}}\n")
-    { let __mbt_aa_14357 = log.contains("EXIT 0"); let __mbt_aa_14358 : String = log.join("\n"); if !(__mbt_aa_14357) { panic("assertion failed at gate_wbtest.mbt:49: " + __mbt_aa_14358) } }
+    { let __mbt_aa_14355 = log.contains("EXIT 0"); let __mbt_aa_14356 : String = log.join("\n"); if !(__mbt_aa_14355) { panic("assertion failed at gate_wbtest.mbt:49: " + __mbt_aa_14356) } }
   }
   t.frame()
   t
@@ -60,13 +60,13 @@ test "signed out, at each width on either screen: 登录或注册 signs in; a ph
     let signed = mbt_compat::ref_new(0)
     let t = gate_tester("signin", w, platform, regular, [], signed)
     let touch = platform == 2
-    { let __mbt_aa_14359 = t.find("让 agent 持续工作") is Some(_); let __mbt_aa_14360 = touch; let __mbt_aa_14361 : String = at; if !(__mbt_aa_14359 == __mbt_aa_14360) { panic("assert_eq failed at gate_wbtest.mbt:63" + ": " + __mbt_aa_14361) } }
-    { let __mbt_aa_14362 = t.find("可同时登录多个账号，随时切换 workspace。") is Some(_); let __mbt_aa_14363 = touch; let __mbt_aa_14364 : String = at; if !(__mbt_aa_14362 == __mbt_aa_14363) { panic("assert_eq failed at gate_wbtest.mbt:64" + ": " + __mbt_aa_14364) } }
+    { let __mbt_aa_14357 = t.find("让 agent 持续工作") is Some(_); let __mbt_aa_14358 = touch; let __mbt_aa_14359 : String = at; if !(__mbt_aa_14357 == __mbt_aa_14358) { panic("assert_eq failed at gate_wbtest.mbt:63" + ": " + __mbt_aa_14359) } }
+    { let __mbt_aa_14360 = t.find("可同时登录多个账号，随时切换 workspace。") is Some(_); let __mbt_aa_14361 = touch; let __mbt_aa_14362 : String = at; if !(__mbt_aa_14360 == __mbt_aa_14361) { panic("assert_eq failed at gate_wbtest.mbt:64" + ": " + __mbt_aa_14362) } }
     let (x, y, bw, bh) = mbt_compat::opt_unwrap(t.rect_of("登录或注册"))
     // in the middle of the page
-    { let __mbt_aa_14365 = (x + bw / 2.0 - w / 2.0).abs() <= 1.0; let __mbt_aa_14366 : String = "\{at}: \{mbt_compat::double_to_string(x)} \{mbt_compat::double_to_string(bw)}"; if !(__mbt_aa_14365) { panic("assertion failed at gate_wbtest.mbt:67: " + __mbt_aa_14366) } }
+    { let __mbt_aa_14363 = (x + bw / 2.0 - w / 2.0).abs() <= 1.0; let __mbt_aa_14364 : String = "\{at}: \{mbt_compat::double_to_string(x)} \{mbt_compat::double_to_string(bw)}"; if !(__mbt_aa_14363) { panic("assertion failed at gate_wbtest.mbt:67: " + __mbt_aa_14364) } }
     t.tap(x + bw / 2.0, y + bh / 2.0)
-    { let __mbt_aa_14367 = signed.v; let __mbt_aa_14368 = 1; let __mbt_aa_14369 : String = at; if !(__mbt_aa_14367 == __mbt_aa_14368) { panic("assert_eq failed at gate_wbtest.mbt:69" + ": " + __mbt_aa_14369) } }
+    { let __mbt_aa_14365 = signed.v; let __mbt_aa_14366 = 1; let __mbt_aa_14367 : String = at; if !(__mbt_aa_14365 == __mbt_aa_14366) { panic("assert_eq failed at gate_wbtest.mbt:69" + ": " + __mbt_aa_14367) } }
   }
 }
 
@@ -81,9 +81,9 @@ test "signed out: the button across a phone's page less its sides, no wider than
     // the button's ends found by pressing: where it is pressed it signs in, past its end nothing
     let wide = if platform == 0 { 300.0 } else if w - 60.0 < 420.0 { w - 60.0 } else { 420.0 }
     t.tap(w / 2.0 + wide / 2.0 - 8.0, y + h / 2.0)
-    { let __mbt_aa_14370 = signed.v; let __mbt_aa_14371 = 1; let __mbt_aa_14372 : String = at; if !(__mbt_aa_14370 == __mbt_aa_14371) { panic("assert_eq failed at gate_wbtest.mbt:84" + ": " + __mbt_aa_14372) } }
+    { let __mbt_aa_14368 = signed.v; let __mbt_aa_14369 = 1; let __mbt_aa_14370 : String = at; if !(__mbt_aa_14368 == __mbt_aa_14369) { panic("assert_eq failed at gate_wbtest.mbt:84" + ": " + __mbt_aa_14370) } }
     t.tap(w / 2.0 + wide / 2.0 + 8.0, y + h / 2.0)
-    { let __mbt_aa_14373 = signed.v; let __mbt_aa_14374 = 1; let __mbt_aa_14375 : String = at; if !(__mbt_aa_14373 == __mbt_aa_14374) { panic("assert_eq failed at gate_wbtest.mbt:86" + ": " + __mbt_aa_14375) } }
+    { let __mbt_aa_14371 = signed.v; let __mbt_aa_14372 = 1; let __mbt_aa_14373 : String = at; if !(__mbt_aa_14371 == __mbt_aa_14372) { panic("assert_eq failed at gate_wbtest.mbt:86" + ": " + __mbt_aa_14373) } }
   }
 }
 
@@ -97,27 +97,27 @@ test "signed out, at each width on either screen: where signing in stands said u
     let t = gate_tester("signin", w, platform, regular, [], signed, step=step)
     t.run_for(ui::move_most_ms)
     // the core's words under the button, the button as it was
-    { let __mbt_aa_14376 = t.find("登录已取消") is Some(_); let __mbt_aa_14377 : String = at; if !(__mbt_aa_14376) { panic("assertion failed at gate_wbtest.mbt:100: " + __mbt_aa_14377) } }
-    { let __mbt_aa_14378 = t.find("登录或注册") is Some(_); let __mbt_aa_14379 : String = at; if !(__mbt_aa_14378) { panic("assertion failed at gate_wbtest.mbt:101: " + __mbt_aa_14379) } }
+    { let __mbt_aa_14374 = t.find("登录已取消") is Some(_); let __mbt_aa_14375 : String = at; if !(__mbt_aa_14374) { panic("assertion failed at gate_wbtest.mbt:100: " + __mbt_aa_14375) } }
+    { let __mbt_aa_14376 = t.find("登录或注册") is Some(_); let __mbt_aa_14377 : String = at; if !(__mbt_aa_14376) { panic("assertion failed at gate_wbtest.mbt:101: " + __mbt_aa_14377) } }
     // none of the core's: that it failed
     step.set(sfbase::SignInStep::Failed(""))
     t.run_for(ui::move_most_ms)
-    { let __mbt_aa_14380 = t.find("登录失败") is Some(_); let __mbt_aa_14381 : String = at; if !(__mbt_aa_14380) { panic("assertion failed at gate_wbtest.mbt:105: " + __mbt_aa_14381) } }
-    { let __mbt_aa_14382 = t.find("登录已取消") is Option::None; let __mbt_aa_14383 : String = at; if !(__mbt_aa_14382) { panic("assertion failed at gate_wbtest.mbt:106: " + __mbt_aa_14383) } }
+    { let __mbt_aa_14378 = t.find("登录失败") is Some(_); let __mbt_aa_14379 : String = at; if !(__mbt_aa_14378) { panic("assertion failed at gate_wbtest.mbt:105: " + __mbt_aa_14379) } }
+    { let __mbt_aa_14380 = t.find("登录已取消") is Option::None; let __mbt_aa_14381 : String = at; if !(__mbt_aa_14380) { panic("assertion failed at gate_wbtest.mbt:106: " + __mbt_aa_14381) } }
     // the page out in the browser: said so, the button opening it again
     step.set(.InBrowser)
     t.run_for(ui::move_most_ms)
-    { let __mbt_aa_14384 = t.find("在浏览器中完成登录") is Some(_); let __mbt_aa_14385 : String = at; if !(__mbt_aa_14384) { panic("assertion failed at gate_wbtest.mbt:110: " + __mbt_aa_14385) } }
-    { let __mbt_aa_14386 = t.find("登录失败") is Option::None; let __mbt_aa_14387 : String = at; if !(__mbt_aa_14386) { panic("assertion failed at gate_wbtest.mbt:111: " + __mbt_aa_14387) } }
+    { let __mbt_aa_14382 = t.find("在浏览器中完成登录") is Some(_); let __mbt_aa_14383 : String = at; if !(__mbt_aa_14382) { panic("assertion failed at gate_wbtest.mbt:110: " + __mbt_aa_14383) } }
+    { let __mbt_aa_14384 = t.find("登录失败") is Option::None; let __mbt_aa_14385 : String = at; if !(__mbt_aa_14384) { panic("assertion failed at gate_wbtest.mbt:111: " + __mbt_aa_14385) } }
     t.tap_text("重新打开登录页")
-    { let __mbt_aa_14388 = signed.v; let __mbt_aa_14389 = 1; let __mbt_aa_14390 : String = at; if !(__mbt_aa_14388 == __mbt_aa_14389) { panic("assert_eq failed at gate_wbtest.mbt:113" + ": " + __mbt_aa_14390) } }
+    { let __mbt_aa_14386 = signed.v; let __mbt_aa_14387 = 1; let __mbt_aa_14388 : String = at; if !(__mbt_aa_14386 == __mbt_aa_14387) { panic("assert_eq failed at gate_wbtest.mbt:113" + ": " + __mbt_aa_14388) } }
     // what the browser brought being checked: 正在登录, not pressed again, nothing said under it
     step.set(.Verifying)
     t.run_for(ui::move_most_ms)
-    { let __mbt_aa_14391 = t.find("正在登录") is Some(_); let __mbt_aa_14392 : String = at; if !(__mbt_aa_14391) { panic("assertion failed at gate_wbtest.mbt:117: " + __mbt_aa_14392) } }
-    { let __mbt_aa_14393 = t.find("在浏览器中完成登录") is Option::None; let __mbt_aa_14394 : String = at; if !(__mbt_aa_14393) { panic("assertion failed at gate_wbtest.mbt:118: " + __mbt_aa_14394) } }
+    { let __mbt_aa_14389 = t.find("正在登录") is Some(_); let __mbt_aa_14390 : String = at; if !(__mbt_aa_14389) { panic("assertion failed at gate_wbtest.mbt:117: " + __mbt_aa_14390) } }
+    { let __mbt_aa_14391 = t.find("在浏览器中完成登录") is Option::None; let __mbt_aa_14392 : String = at; if !(__mbt_aa_14391) { panic("assertion failed at gate_wbtest.mbt:118: " + __mbt_aa_14392) } }
     t.tap_text("正在登录")
-    { let __mbt_aa_14395 = signed.v; let __mbt_aa_14396 = 1; let __mbt_aa_14397 : String = at; if !(__mbt_aa_14395 == __mbt_aa_14396) { panic("assert_eq failed at gate_wbtest.mbt:120" + ": " + __mbt_aa_14397) } }
+    { let __mbt_aa_14393 = signed.v; let __mbt_aa_14394 = 1; let __mbt_aa_14395 : String = at; if !(__mbt_aa_14393 == __mbt_aa_14394) { panic("assert_eq failed at gate_wbtest.mbt:120" + ": " + __mbt_aa_14395) } }
   }
 }
 
@@ -128,19 +128,19 @@ test "no workspace yet, at each width on either screen: 创建 workspace makes o
     let at = "\{mbt_compat::double_to_string(w)} platform \{platform}"
     let calls : Array[(String, mbt_compat::MbtJson)] = []
     let t = gate_tester("landing", w, platform, regular, calls, mbt_compat::ref_new(0))
-    { let __mbt_aa_14398 = t.find("尚未加入任何 workspace") is Some(_); let __mbt_aa_14399 : String = "\{at}: \{mbt_compat::arr_map(t.words(), fn(x) { x.0 }).join("|")}"; if !(__mbt_aa_14398) { panic("assertion failed at gate_wbtest.mbt:131: " + __mbt_aa_14399) } }
+    { let __mbt_aa_14396 = t.find("尚未加入任何 workspace") is Some(_); let __mbt_aa_14397 : String = "\{at}: \{mbt_compat::arr_map(t.words(), fn(x) { x.0 }).join("|")}"; if !(__mbt_aa_14396) { panic("assertion failed at gate_wbtest.mbt:131: " + __mbt_aa_14397) } }
     t.tap_text("创建 workspace")
     t.frame()
-    { let __mbt_aa_14400 = calls.length(); let __mbt_aa_14401 = 1; let __mbt_aa_14402 : String = at; if !(__mbt_aa_14400 == __mbt_aa_14401) { panic("assert_eq failed at gate_wbtest.mbt:134" + ": " + __mbt_aa_14402) } }
-    { let __mbt_aa_14403 = calls[0].0; let __mbt_aa_14404 = "workspace.create"; let __mbt_aa_14405 : String = at; if !(__mbt_aa_14403 == __mbt_aa_14404) { panic("assert_eq failed at gate_wbtest.mbt:135" + ": " + __mbt_aa_14405) } }
-    { let __mbt_aa_14406 = settings::text(Some(calls[0].1), "account"); let __mbt_aa_14407 = "u1"; let __mbt_aa_14408 : String = at; if !(__mbt_aa_14406 == __mbt_aa_14407) { panic("assert_eq failed at gate_wbtest.mbt:136" + ": " + __mbt_aa_14408) } }
+    { let __mbt_aa_14398 = calls.length(); let __mbt_aa_14399 = 1; let __mbt_aa_14400 : String = at; if !(__mbt_aa_14398 == __mbt_aa_14399) { panic("assert_eq failed at gate_wbtest.mbt:134" + ": " + __mbt_aa_14400) } }
+    { let __mbt_aa_14401 = calls[0].0; let __mbt_aa_14402 = "workspace.create"; let __mbt_aa_14403 : String = at; if !(__mbt_aa_14401 == __mbt_aa_14402) { panic("assert_eq failed at gate_wbtest.mbt:135" + ": " + __mbt_aa_14403) } }
+    { let __mbt_aa_14404 = settings::text(Some(calls[0].1), "account"); let __mbt_aa_14405 = "u1"; let __mbt_aa_14406 : String = at; if !(__mbt_aa_14404 == __mbt_aa_14405) { panic("assert_eq failed at gate_wbtest.mbt:136" + ": " + __mbt_aa_14406) } }
     let t = gate_tester("landing", w, platform, regular, calls, mbt_compat::ref_new(0))
     t.tap_text("用邀请链接加入")
     t.frame()
     t.frame()
-    { let __mbt_aa_14409 = sheet_open(); let __mbt_aa_14410 : String = at; if !(__mbt_aa_14409) { panic("assertion failed at gate_wbtest.mbt:141: " + __mbt_aa_14410) } }
+    { let __mbt_aa_14407 = sheet_open(); let __mbt_aa_14408 : String = at; if !(__mbt_aa_14407) { panic("assertion failed at gate_wbtest.mbt:141: " + __mbt_aa_14408) } }
     let said = mbt_compat::arr_map(t.words(), fn(x) { x.0 }).join("")
-    { let __mbt_aa_14411 = said.contains("邀请链接粘贴到下方"); let __mbt_aa_14412 : String = "\{at}: \{said}"; if !(__mbt_aa_14411) { panic("assertion failed at gate_wbtest.mbt:143: " + __mbt_aa_14412) } }
+    { let __mbt_aa_14409 = said.contains("邀请链接粘贴到下方"); let __mbt_aa_14410 : String = "\{at}: \{said}"; if !(__mbt_aa_14409) { panic("assertion failed at gate_wbtest.mbt:143: " + __mbt_aa_14410) } }
   }
 }
 
@@ -151,13 +151,13 @@ test "no workspace yet, an invitation waiting, at each width on either screen: �
     let at = "\{mbt_compat::double_to_string(w)} platform \{platform}"
     let calls : Array[(String, mbt_compat::MbtJson)] = []
     let t = gate_tester("landing-invited", w, platform, regular, calls, mbt_compat::ref_new(0))
-    { let __mbt_aa_14413 = t.find("你收到一个邀请") is Some(_); let __mbt_aa_14414 : String = at; if !(__mbt_aa_14413) { panic("assertion failed at gate_wbtest.mbt:154: " + __mbt_aa_14414) } }
+    { let __mbt_aa_14411 = t.find("你收到一个邀请") is Some(_); let __mbt_aa_14412 : String = at; if !(__mbt_aa_14411) { panic("assertion failed at gate_wbtest.mbt:154: " + __mbt_aa_14412) } }
     // (the button's own words: the line above says 加入 too)
     let (x, y) = mbt_compat::opt_unwrap(words_node(t, "加入"))
     t.tap(x, y)
-    { let __mbt_aa_14415 = calls.length(); let __mbt_aa_14416 = 1; let __mbt_aa_14417 : String = at; if !(__mbt_aa_14415 == __mbt_aa_14416) { panic("assert_eq failed at gate_wbtest.mbt:158" + ": " + __mbt_aa_14417) } }
-    { let __mbt_aa_14418 = calls[0].0; let __mbt_aa_14419 = "invitation.accept"; let __mbt_aa_14420 : String = at; if !(__mbt_aa_14418 == __mbt_aa_14419) { panic("assert_eq failed at gate_wbtest.mbt:159" + ": " + __mbt_aa_14420) } }
-    { let __mbt_aa_14421 = settings::text(Some(calls[0].1), "id"); let __mbt_aa_14422 = "inv1"; let __mbt_aa_14423 : String = at; if !(__mbt_aa_14421 == __mbt_aa_14422) { panic("assert_eq failed at gate_wbtest.mbt:160" + ": " + __mbt_aa_14423) } }
+    { let __mbt_aa_14413 = calls.length(); let __mbt_aa_14414 = 1; let __mbt_aa_14415 : String = at; if !(__mbt_aa_14413 == __mbt_aa_14414) { panic("assert_eq failed at gate_wbtest.mbt:158" + ": " + __mbt_aa_14415) } }
+    { let __mbt_aa_14416 = calls[0].0; let __mbt_aa_14417 = "invitation.accept"; let __mbt_aa_14418 : String = at; if !(__mbt_aa_14416 == __mbt_aa_14417) { panic("assert_eq failed at gate_wbtest.mbt:159" + ": " + __mbt_aa_14418) } }
+    { let __mbt_aa_14419 = settings::text(Some(calls[0].1), "id"); let __mbt_aa_14420 = "inv1"; let __mbt_aa_14421 : String = at; if !(__mbt_aa_14419 == __mbt_aa_14420) { panic("assert_eq failed at gate_wbtest.mbt:160" + ": " + __mbt_aa_14421) } }
   }
 }
 
@@ -169,13 +169,13 @@ test "an account not let in, at each width on either screen: why, its email; 退
     let calls : Array[(String, mbt_compat::MbtJson)] = []
     let signed = mbt_compat::ref_new(0)
     let t = gate_tester("blocked", w, platform, regular, calls, signed)
-    { let __mbt_aa_14424 = t.find("此账号暂未开放测试版") is Some(_); let __mbt_aa_14425 : String = at; if !(__mbt_aa_14424) { panic("assertion failed at gate_wbtest.mbt:172: " + __mbt_aa_14425) } }
-    { let __mbt_aa_14426 = t.find("lin@example.com") is Some(_); let __mbt_aa_14427 : String = at; if !(__mbt_aa_14426) { panic("assertion failed at gate_wbtest.mbt:173: " + __mbt_aa_14427) } }
+    { let __mbt_aa_14422 = t.find("此账号暂未开放测试版") is Some(_); let __mbt_aa_14423 : String = at; if !(__mbt_aa_14422) { panic("assertion failed at gate_wbtest.mbt:172: " + __mbt_aa_14423) } }
+    { let __mbt_aa_14424 = t.find("lin@example.com") is Some(_); let __mbt_aa_14425 : String = at; if !(__mbt_aa_14424) { panic("assertion failed at gate_wbtest.mbt:173: " + __mbt_aa_14425) } }
     t.tap_text("退出此账号")
-    { let __mbt_aa_14428 = calls.length(); let __mbt_aa_14429 = 1; let __mbt_aa_14430 : String = at; if !(__mbt_aa_14428 == __mbt_aa_14429) { panic("assert_eq failed at gate_wbtest.mbt:175" + ": " + __mbt_aa_14430) } }
-    { let __mbt_aa_14431 = calls[0].0; let __mbt_aa_14432 = "auth.signOut"; let __mbt_aa_14433 : String = at; if !(__mbt_aa_14431 == __mbt_aa_14432) { panic("assert_eq failed at gate_wbtest.mbt:176" + ": " + __mbt_aa_14433) } }
+    { let __mbt_aa_14426 = calls.length(); let __mbt_aa_14427 = 1; let __mbt_aa_14428 : String = at; if !(__mbt_aa_14426 == __mbt_aa_14427) { panic("assert_eq failed at gate_wbtest.mbt:175" + ": " + __mbt_aa_14428) } }
+    { let __mbt_aa_14429 = calls[0].0; let __mbt_aa_14430 = "auth.signOut"; let __mbt_aa_14431 : String = at; if !(__mbt_aa_14429 == __mbt_aa_14430) { panic("assert_eq failed at gate_wbtest.mbt:176" + ": " + __mbt_aa_14431) } }
     t.tap_text("切换账号")
-    { let __mbt_aa_14434 = signed.v; let __mbt_aa_14435 = 1; let __mbt_aa_14436 : String = at; if !(__mbt_aa_14434 == __mbt_aa_14435) { panic("assert_eq failed at gate_wbtest.mbt:178" + ": " + __mbt_aa_14436) } }
+    { let __mbt_aa_14432 = signed.v; let __mbt_aa_14433 = 1; let __mbt_aa_14434 : String = at; if !(__mbt_aa_14432 == __mbt_aa_14433) { panic("assert_eq failed at gate_wbtest.mbt:178" + ": " + __mbt_aa_14434) } }
   }
 }
 
@@ -194,7 +194,7 @@ test "signed out: where signing in stands, changed with no frame drawn since, is
   step.set(.InBrowser)
   t.touch(0, bx, by)
   t.touch(2, bx, by)
-  { let __mbt_aa_14437 = (at_work, signed.v); let __mbt_aa_14438 = (0, 1); if !(__mbt_aa_14437 == __mbt_aa_14438) { panic("assert_eq failed at gate_wbtest.mbt:197") } }
+  { let __mbt_aa_14435 = (at_work, signed.v); let __mbt_aa_14436 = (0, 1); if !(__mbt_aa_14435 == __mbt_aa_14436) { panic("assert_eq failed at gate_wbtest.mbt:197") } }
 }
 
 ///|
@@ -210,7 +210,7 @@ fn gate_cold(lang? : String, locale? : String) -> (ui::Tester, signals::Signal[s
   sf::set_words(fn(key, _) { key })
   let base = sffixture::fixture("signin")
   let step : signals::Signal[sfbase::SignInStep] = signals::signal(.Idle, same=fn(a, b) { a == b })
-  let src : sfbase::Source = { let __mbt_su_b_14439 = base; let __mbt_su_f_14440 : () -> sfbase::SignInStep = fn() { step.get() }; let __mbt_su_f_14441 : (String, mbt_compat::OrderedMap[String, mbt_compat::MbtJson]) -> sfbase::Topic = fn(name, params) {
+  let src : sfbase::Source = { let __mbt_su_b_14437 = base; let __mbt_su_f_14438 : () -> sfbase::SignInStep = fn() { step.get() }; let __mbt_su_f_14439 : (String, mbt_compat::OrderedMap[String, mbt_compat::MbtJson]) -> sfbase::Topic = fn(name, params) {
     let got = base.topic(name, params).get().snapshot()
     if name == "prefs" && lang != "" {
       let prefs = match got.value {
@@ -218,11 +218,11 @@ fn gate_cold(lang? : String, locale? : String) -> (ui::Tester, signals::Signal[s
         _ => mbt_compat::ordered_map_new()
       }
       prefs.set("lang", mbt_compat::MbtJson::String(lang))
-      { let __mbt_su_b_14442 : sfbase::Topic = got; sfbase::Topic::{ value: Some(mbt_compat::MbtJson::Object(prefs)), error: __mbt_su_b_14442.error, version: __mbt_su_b_14442.version } }
+      { let __mbt_su_b_14440 : sfbase::Topic = got; sfbase::Topic::{ value: Some(mbt_compat::MbtJson::Object(prefs)), error: __mbt_su_b_14440.error, version: __mbt_su_b_14440.version } }
     } else {
       got
     }
-  }; sfbase::Source::{ ..__mbt_su_b_14439, sign_in_step: __mbt_su_f_14440, topic_read: __mbt_su_f_14441 } }
+  }; sfbase::Source::{ ..__mbt_su_b_14437, sign_in_step: __mbt_su_f_14438, topic_read: __mbt_su_f_14439 } }
   let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=390.0, h=844.0, platform=2, env=[("MBUI_LOCALE", locale)], loc="src/sfapp/gate_wbtest.mbt:230:11-230:131@stillfail")
   (t, step)
 }
@@ -246,19 +246,19 @@ test "signed out, its words told as the app's tree is made: its button's words i
   let (on_way, going) = gate_words_at("重新打开登录页")
   t.run_for(ui::move_most_ms)
   let (there, still_going) = gate_words_at("重新打开登录页")
-  { let __mbt_aa_14443 = (first, on_way, there, going, still_going); let __mbt_aa_14444 = ((195.0, false), 195.0, 195.0, true, false); let __mbt_aa_14445 : String = "\{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = first; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf((__mbt_dbg_t_0.1).to_string())]) })} \{mbt_compat::double_to_string(on_way)} \{mbt_compat::double_to_string(there)}"; if !(__mbt_aa_14443 == __mbt_aa_14444) { panic("assert_eq failed at gate_wbtest.mbt:253" + ": " + __mbt_aa_14445) } }
+  { let __mbt_aa_14441 = (first, on_way, there, going, still_going); let __mbt_aa_14442 = ((195.0, false), 195.0, 195.0, true, false); let __mbt_aa_14443 : String = "\{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = first; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf((__mbt_dbg_t_0.1).to_string())]) })} \{mbt_compat::double_to_string(on_way)} \{mbt_compat::double_to_string(there)}"; if !(__mbt_aa_14441 == __mbt_aa_14442) { panic("assert_eq failed at gate_wbtest.mbt:253" + ": " + __mbt_aa_14443) } }
   step.set(.Verifying)
   t.frame_at(t.time() + 40.0)
   let (v_on_way, v_going) = gate_words_at("正在登录")
   t.run_for(ui::move_most_ms)
   let (v_there, v_still_going) = gate_words_at("正在登录")
-  { let __mbt_aa_14446 = (v_going, (v_on_way - v_there).abs() > 0.5, v_still_going); let __mbt_aa_14447 = (true, true, false); let __mbt_aa_14448 : String = "verifying: \{mbt_compat::double_to_string(v_on_way)} \{mbt_compat::double_to_string(v_there)}"; if !(__mbt_aa_14446 == __mbt_aa_14447) { panic("assert_eq failed at gate_wbtest.mbt:259" + ": " + __mbt_aa_14448) } }
+  { let __mbt_aa_14444 = (v_going, (v_on_way - v_there).abs() > 0.5, v_still_going); let __mbt_aa_14445 = (true, true, false); let __mbt_aa_14446 : String = "verifying: \{mbt_compat::double_to_string(v_on_way)} \{mbt_compat::double_to_string(v_there)}"; if !(__mbt_aa_14444 == __mbt_aa_14445) { panic("assert_eq failed at gate_wbtest.mbt:259" + ": " + __mbt_aa_14446) } }
 }
 
 ///|
 test "signed out, the prefs saying English, the device Chinese: its button's English words in its middle from the first frame the page is drawn, nothing going" {
   let (_t, _) = gate_cold(lang="en", locale="zh-CN")
-  { let __mbt_aa_14449 = gate_words_at("Sign in or sign up"); let __mbt_aa_14450 = (195.0, false); if !(__mbt_aa_14449 == __mbt_aa_14450) { panic("assert_eq failed at gate_wbtest.mbt:265") } }
+  { let __mbt_aa_14447 = gate_words_at("Sign in or sign up"); let __mbt_aa_14448 = (195.0, false); if !(__mbt_aa_14447 == __mbt_aa_14448) { panic("assert_eq failed at gate_wbtest.mbt:265") } }
 }
 
 ///|
@@ -270,7 +270,7 @@ fn gate_picture() -> (Double, Double, Double, Double) {
       (d.x, d.y, d.w, d.h)
     }
     _ => {
-      { let __mbt_aa_14451 = "no picture drawn"; panic("abort: fail at gate_wbtest.mbt:272: " + __mbt_aa_14451) }
+      { let __mbt_aa_14449 = "no picture drawn"; panic("abort: fail at gate_wbtest.mbt:272: " + __mbt_aa_14449) }
     }
   }
 }
@@ -284,19 +284,19 @@ test "signed out on a desktop, at each width: the picture and the button togethe
     let t = gate_tester("signin", w, 0, false, [], signed, step=step)
     let (_, py, _, ph) = gate_picture()
     let (_, by, _, bh) = t.all(.Button, label="登录或注册")[0].rect
-    { let __mbt_aa_14452 = py + ph <= by; let __mbt_aa_14453 : String = "\{at}: picture \{mbt_compat::double_to_string(py)}+\{mbt_compat::double_to_string(ph)}, button \{mbt_compat::double_to_string(by)}"; if !(__mbt_aa_14452) { panic("assertion failed at gate_wbtest.mbt:286: " + __mbt_aa_14453) } }
+    { let __mbt_aa_14450 = py + ph <= by; let __mbt_aa_14451 : String = "\{at}: picture \{mbt_compat::double_to_string(py)}+\{mbt_compat::double_to_string(ph)}, button \{mbt_compat::double_to_string(by)}"; if !(__mbt_aa_14450) { panic("assertion failed at gate_wbtest.mbt:286: " + __mbt_aa_14451) } }
     // (under the button as much as over the picture and what the picture leaves blank over what it draws)
     let under = 844.0 - by - bh
-    { let __mbt_aa_14454 = under > py && under - py < ph * 0.3; let __mbt_aa_14455 : String = "\{at}: \{mbt_compat::double_to_string(py)} over the picture \{mbt_compat::double_to_string(ph)} tall, \{mbt_compat::double_to_string(under)} under the button"; if !(__mbt_aa_14454) { panic("assertion failed at gate_wbtest.mbt:289: " + __mbt_aa_14455) } }
+    { let __mbt_aa_14452 = under > py && under - py < ph * 0.3; let __mbt_aa_14453 : String = "\{at}: \{mbt_compat::double_to_string(py)} over the picture \{mbt_compat::double_to_string(ph)} tall, \{mbt_compat::double_to_string(under)} under the button"; if !(__mbt_aa_14452) { panic("assertion failed at gate_wbtest.mbt:289: " + __mbt_aa_14453) } }
     // out in the browser: said under the button, the picture and the button where they were
     step.set(.InBrowser)
     t.run_for(ui::move_most_ms)
     let (_, sy) = mbt_compat::opt_unwrap(t.find("在浏览器中完成登录"))
     let (_, by2, _, bh2) = t.all(.Button, label="重新打开登录页")[0].rect
-    { let __mbt_aa_14456 = (gate_picture().1, by2, bh2); let __mbt_aa_14457 = (py, by, bh); let __mbt_aa_14458 : String = at; if !(__mbt_aa_14456 == __mbt_aa_14457) { panic("assert_eq failed at gate_wbtest.mbt:295" + ": " + __mbt_aa_14458) } }
-    { let __mbt_aa_14459 = sy >= by + bh; let __mbt_aa_14460 : String = "\{at}: said at \{mbt_compat::double_to_string(sy)}, the button's foot \{mbt_compat::double_to_string(by + bh)}"; if !(__mbt_aa_14459) { panic("assertion failed at gate_wbtest.mbt:296: " + __mbt_aa_14460) } }
+    { let __mbt_aa_14454 = (gate_picture().1, by2, bh2); let __mbt_aa_14455 = (py, by, bh); let __mbt_aa_14456 : String = at; if !(__mbt_aa_14454 == __mbt_aa_14455) { panic("assert_eq failed at gate_wbtest.mbt:295" + ": " + __mbt_aa_14456) } }
+    { let __mbt_aa_14457 = sy >= by + bh; let __mbt_aa_14458 : String = "\{at}: said at \{mbt_compat::double_to_string(sy)}, the button's foot \{mbt_compat::double_to_string(by + bh)}"; if !(__mbt_aa_14457) { panic("assertion failed at gate_wbtest.mbt:296: " + __mbt_aa_14458) } }
     let faults = t.audit()
-    { let __mbt_aa_14461 = faults.is_empty(); let __mbt_aa_14462 : String = "\{at}: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = faults; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_14461) { panic("assertion failed at gate_wbtest.mbt:298: " + __mbt_aa_14462) } }
+    { let __mbt_aa_14459 = faults.is_empty(); let __mbt_aa_14460 : String = "\{at}: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = faults; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_14459) { panic("assertion failed at gate_wbtest.mbt:298: " + __mbt_aa_14460) } }
   }
 }
 
@@ -306,6 +306,6 @@ test "signed out on a phone: the picture's foot a little over the page's middle 
   let t = gate_tester("signin", 390.0, 2, false, [], signed)
   let (_, py, _, ph) = gate_picture()
   let (_, by, _, bh) = t.all(.Button, label="登录或注册")[0].rect
-  { let __mbt_aa_14463 = py + ph < 844.0 / 2.0; let __mbt_aa_14464 : String = "picture's foot \{mbt_compat::double_to_string(py + ph)}"; if !(__mbt_aa_14463) { panic("assertion failed at gate_wbtest.mbt:308: " + __mbt_aa_14464) } }
-  { let __mbt_aa_14465 = mbt_compat::opt_unwrap(t.find("让 agent 持续工作")).1 >= py + ph && by > py + ph; let __mbt_aa_14466 : String = "button \{mbt_compat::double_to_string(by)}+\{mbt_compat::double_to_string(bh)}"; if !(__mbt_aa_14465) { panic("assertion failed at gate_wbtest.mbt:309: " + __mbt_aa_14466) } }
+  { let __mbt_aa_14461 = py + ph < 844.0 / 2.0; let __mbt_aa_14462 : String = "picture's foot \{mbt_compat::double_to_string(py + ph)}"; if !(__mbt_aa_14461) { panic("assertion failed at gate_wbtest.mbt:308: " + __mbt_aa_14462) } }
+  { let __mbt_aa_14463 = mbt_compat::opt_unwrap(t.find("让 agent 持续工作")).1 >= py + ph && by > py + ph; let __mbt_aa_14464 : String = "button \{mbt_compat::double_to_string(by)}+\{mbt_compat::double_to_string(bh)}"; if !(__mbt_aa_14463) { panic("assertion failed at gate_wbtest.mbt:309: " + __mbt_aa_14464) } }
 }

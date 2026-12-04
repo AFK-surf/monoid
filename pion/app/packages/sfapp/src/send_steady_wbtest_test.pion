@@ -166,7 +166,7 @@ test "words sent at any pace of the station: the list goes up only, never down a
   for b in bad {
     mbt_compat::mbt_println(("SENDSTEADY " + b).to_string())
   }
-  { let __mbt_aa_26474 = bad.length(); let __mbt_aa_26475 = 0; if !(__mbt_aa_26474 == __mbt_aa_26475) { panic("assert_eq failed at send_steady_wbtest.mbt:156") } }
+  { let __mbt_aa_26472 = bad.length(); let __mbt_aa_26473 = 0; if !(__mbt_aa_26472 == __mbt_aa_26473) { panic("assert_eq failed at send_steady_wbtest.mbt:156") } }
 }
 
 ///|
@@ -192,7 +192,7 @@ test "words sent, the station slow to take them or the chat to reach them: the l
   for b in bad {
     mbt_compat::mbt_println(("SENDSLOW " + b).to_string())
   }
-  { let __mbt_aa_26476 = bad.length(); let __mbt_aa_26477 = 0; if !(__mbt_aa_26476 == __mbt_aa_26477) { panic("assert_eq failed at send_steady_wbtest.mbt:182") } }
+  { let __mbt_aa_26474 = bad.length(); let __mbt_aa_26475 = 0; if !(__mbt_aa_26474 == __mbt_aa_26475) { panic("assert_eq failed at send_steady_wbtest.mbt:182") } }
 }
 
 ///|
@@ -225,7 +225,7 @@ test "words sent soon after words sent, the core's row of them late or not: the 
   for b in bad {
     mbt_compat::mbt_println(("SENDAFTER " + b).to_string())
   }
-  { let __mbt_aa_26478 = bad.length(); let __mbt_aa_26479 = 0; if !(__mbt_aa_26478 == __mbt_aa_26479) { panic("assert_eq failed at send_steady_wbtest.mbt:215") } }
+  { let __mbt_aa_26476 = bad.length(); let __mbt_aa_26477 = 0; if !(__mbt_aa_26476 == __mbt_aa_26477) { panic("assert_eq failed at send_steady_wbtest.mbt:215") } }
 }
 
 ///|
@@ -249,7 +249,7 @@ test "words sent, the core's row of them late: the list goes up only, never down
   for b in bad {
     mbt_compat::mbt_println(("SENDLATE " + b).to_string())
   }
-  { let __mbt_aa_26480 = bad.length(); let __mbt_aa_26481 = 0; if !(__mbt_aa_26480 == __mbt_aa_26481) { panic("assert_eq failed at send_steady_wbtest.mbt:239") } }
+  { let __mbt_aa_26478 = bad.length(); let __mbt_aa_26479 = 0; if !(__mbt_aa_26478 == __mbt_aa_26479) { panic("assert_eq failed at send_steady_wbtest.mbt:239") } }
 }
 
 ///|
@@ -328,7 +328,7 @@ test "words sent while the words sent before them still fly: those go on to thei
   for b in bad {
     mbt_compat::mbt_println(("SENDSOON " + b).to_string())
   }
-  { let __mbt_aa_26482 = bad.length(); let __mbt_aa_26483 = 0; if !(__mbt_aa_26482 == __mbt_aa_26483) { panic("assert_eq failed at send_steady_wbtest.mbt:318") } }
+  { let __mbt_aa_26480 = bad.length(); let __mbt_aa_26481 = 0; if !(__mbt_aa_26480 == __mbt_aa_26481) { panic("assert_eq failed at send_steady_wbtest.mbt:318") } }
 }
 
 ///|
@@ -351,14 +351,14 @@ test "words sent under a waiting card, the core yet to have them: the chat's row
   t.frame()
   let (was_view, was, _) = sfbase::view_of_chat(src, r)
   // (answered from here, the core yet to say so: not the entries the core gave, which are as they were)
-  { let __mbt_aa_26484 = !physical_equal(core, was); let __mbt_aa_26485 : String = "said answered from here"; if !(__mbt_aa_26484) { panic("assertion failed at send_steady_wbtest.mbt:341: " + __mbt_aa_26485) } }
+  { let __mbt_aa_26482 = !physical_equal(core, was); let __mbt_aa_26483 : String = "said answered from here"; if !(__mbt_aa_26482) { panic("assertion failed at send_steady_wbtest.mbt:341: " + __mbt_aa_26483) } }
   // (the frames of a tenth of a second on, the core still without them: fix_core_for)
   let till = t.time() + 100.0
   while t.time() < till {
     t.frame()
     let (now_view, now, _) = sfbase::view_of_chat(src, r)
-    { let __mbt_aa_26486 = physical_equal(mbt_compat::opt_unwrap(was_view), mbt_compat::opt_unwrap(now_view)); let __mbt_aa_26487 : String = "the same view"; if !(__mbt_aa_26486) { panic("assertion failed at send_steady_wbtest.mbt:347: " + __mbt_aa_26487) } }
-    { let __mbt_aa_26488 = physical_equal(was, now); let __mbt_aa_26489 : String = "the same entries"; if !(__mbt_aa_26488) { panic("assertion failed at send_steady_wbtest.mbt:348: " + __mbt_aa_26489) } }
+    { let __mbt_aa_26484 = physical_equal(mbt_compat::opt_unwrap(was_view), mbt_compat::opt_unwrap(now_view)); let __mbt_aa_26485 : String = "the same view"; if !(__mbt_aa_26484) { panic("assertion failed at send_steady_wbtest.mbt:347: " + __mbt_aa_26485) } }
+    { let __mbt_aa_26486 = physical_equal(was, now); let __mbt_aa_26487 : String = "the same entries"; if !(__mbt_aa_26486) { panic("assertion failed at send_steady_wbtest.mbt:348: " + __mbt_aa_26487) } }
   }
 }
 
@@ -390,13 +390,13 @@ test "words sent: the chat's rows they fly past are kept, not built again each f
     t.frame()
     // (each frame of their way, the node page's: their words drawn on it all along)
     built.push(mbt_compat::arr_filter(t.rows_built(), fn(r) { r.1 >= 0 }).length())
-    { let __mbt_aa_26490 = t.find("看一下列表") is Some(_); let __mbt_aa_26491 : String = "the words sent not drawn at \{mbt_compat::double_to_string(t.time())}"; if !(__mbt_aa_26490) { panic("assertion failed at send_steady_wbtest.mbt:380: " + __mbt_aa_26491) } }
+    { let __mbt_aa_26488 = t.find("看一下列表") is Some(_); let __mbt_aa_26489 : String = "the words sent not drawn at \{mbt_compat::double_to_string(t.time())}"; if !(__mbt_aa_26488) { panic("assertion failed at send_steady_wbtest.mbt:380: " + __mbt_aa_26489) } }
   }
-  { let __mbt_aa_26492 = built.length() >= 20; let __mbt_aa_26493 : String = "frames of their flight: \{built.length()}"; if !(__mbt_aa_26492) { panic("assertion failed at send_steady_wbtest.mbt:382: " + __mbt_aa_26493) } }
+  { let __mbt_aa_26490 = built.length() >= 20; let __mbt_aa_26491 : String = "frames of their flight: \{built.length()}"; if !(__mbt_aa_26490) { panic("assertion failed at send_steady_wbtest.mbt:382: " + __mbt_aa_26491) } }
   // (their own row, where its pieces are drawn, and no other; all of them again only in the frames a share of their
   // way is reached: their row opening, the composer let go and down, shows_from)
   let own = mbt_compat::arr_filter(built, fn(n) { n <= 1 }).length()
-  { let __mbt_aa_26494 = own * 4 >= built.length() * 3; let __mbt_aa_26495 : String = "rows built each frame of their flight: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = built; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf((__mbt_dbg_a_0[__mbt_dbg_i_0]).to_string())); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_26494) { panic("assertion failed at send_steady_wbtest.mbt:386: " + __mbt_aa_26495) } }
+  { let __mbt_aa_26492 = own * 4 >= built.length() * 3; let __mbt_aa_26493 : String = "rows built each frame of their flight: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = built; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf((__mbt_dbg_a_0[__mbt_dbg_i_0]).to_string())); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_26492) { panic("assertion failed at send_steady_wbtest.mbt:386: " + __mbt_aa_26493) } }
 }
 
 ///|
@@ -461,6 +461,6 @@ test "words sent in a chat whose turn is over: 已完成 closing as they come an
       last.set(k, y)
     }, None => break } } }
   }
-  { let __mbt_aa_26496 = came; let __mbt_aa_26497 : String = "处理中 not drawn"; if !(__mbt_aa_26496) { panic("assertion failed at send_steady_wbtest.mbt:451: " + __mbt_aa_26497) } }
-  { let __mbt_aa_26498 = bad; if !(__mbt_aa_26498 == []) { panic("assert_eq failed at send_steady_wbtest.mbt:452") } }
+  { let __mbt_aa_26494 = came; let __mbt_aa_26495 : String = "处理中 not drawn"; if !(__mbt_aa_26494) { panic("assertion failed at send_steady_wbtest.mbt:451: " + __mbt_aa_26495) } }
+  { let __mbt_aa_26496 = bad; if !(__mbt_aa_26496 == []) { panic("assert_eq failed at send_steady_wbtest.mbt:452") } }
 }

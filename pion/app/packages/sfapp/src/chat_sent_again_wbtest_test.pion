@@ -57,12 +57,12 @@ test "a chat's page made as nodes, 小屏 and 大屏: words sent and taken by th
           t.run_for(1000.0 + ui::move_most_ms)
         }
         let (sent, sending) = sa_look(t)
-        { let __mbt_aa_7333 = sent; let __mbt_aa_7334 = [1, 1, 1]; let __mbt_aa_7335 : String = "\{name}: each sent drawn once, as sent"; if !(__mbt_aa_7333 == __mbt_aa_7334) { panic("assert_eq failed at chat_sent_again_wbtest.mbt:42" + ": " + __mbt_aa_7335) } }
-        { let __mbt_aa_7336 = sending; let __mbt_aa_7337 : String = "\{name}: none sending once the station took them"; if __mbt_aa_7336 { panic("assertion failed at chat_sent_again_wbtest.mbt:43: " + __mbt_aa_7337) } }
-        { let __mbt_aa_7338 = sfbase::sending_of(rk).length(); let __mbt_aa_7339 = 0; let __mbt_aa_7340 : String = "\{name}: what the core's rows took over left what is on its way"; if !(__mbt_aa_7338 == __mbt_aa_7339) { panic("assert_eq failed at chat_sent_again_wbtest.mbt:44" + ": " + __mbt_aa_7340) } }
+        { let __mbt_aa_7331 = sent; let __mbt_aa_7332 = [1, 1, 1]; let __mbt_aa_7333 : String = "\{name}: each sent drawn once, as sent"; if !(__mbt_aa_7331 == __mbt_aa_7332) { panic("assert_eq failed at chat_sent_again_wbtest.mbt:42" + ": " + __mbt_aa_7333) } }
+        { let __mbt_aa_7334 = sending; let __mbt_aa_7335 : String = "\{name}: none sending once the station took them"; if __mbt_aa_7334 { panic("assertion failed at chat_sent_again_wbtest.mbt:43: " + __mbt_aa_7335) } }
+        { let __mbt_aa_7336 = sfbase::sending_of(rk).length(); let __mbt_aa_7337 = 0; let __mbt_aa_7338 : String = "\{name}: what the core's rows took over left what is on its way"; if !(__mbt_aa_7336 == __mbt_aa_7337) { panic("assert_eq failed at chat_sent_again_wbtest.mbt:44" + ": " + __mbt_aa_7338) } }
         sffixture::fix_core_for.v = 0.0
       }
-      _ => { { let __mbt_aa_7332 = "\{name}: no composer's field"; panic("abort: fail at chat_sent_again_wbtest.mbt:34: " + __mbt_aa_7332) } }
+      _ => { { let __mbt_aa_7330 = "\{name}: no composer's field"; panic("abort: fail at chat_sent_again_wbtest.mbt:34: " + __mbt_aa_7330) } }
     }
   }
 }
@@ -106,9 +106,9 @@ test "a chat's page made as nodes, 小屏: more words sent than its window holds
       t.run_for(1000.0 + ui::move_most_ms)
       let drawn = mbt_compat::opt_unwrap(ui::view_tree()).drawn()
       let twice = mbt_compat::arr_filter(words, fn(w) { mbt_compat::arr_iter(drawn).filter(fn(d) { d.words == w && d.alpha > 0.0 }).count() > 1 })
-      { let __mbt_aa_7342 = twice; let __mbt_aa_7343 : String = "each sent drawn once in the chat opened again"; if !(__mbt_aa_7342 == []) { panic("assert_eq failed at chat_sent_again_wbtest.mbt:86" + ": " + __mbt_aa_7343) } }
-      { let __mbt_aa_7344 = t.drawn_of(sf::t("web-main.chat.sending")) is Some(_); let __mbt_aa_7345 : String = "none sending once the station took them"; if __mbt_aa_7344 { panic("assertion failed at chat_sent_again_wbtest.mbt:87: " + __mbt_aa_7345) } }
+      { let __mbt_aa_7340 = twice; let __mbt_aa_7341 : String = "each sent drawn once in the chat opened again"; if !(__mbt_aa_7340 == []) { panic("assert_eq failed at chat_sent_again_wbtest.mbt:86" + ": " + __mbt_aa_7341) } }
+      { let __mbt_aa_7342 = t.drawn_of(sf::t("web-main.chat.sending")) is Some(_); let __mbt_aa_7343 : String = "none sending once the station took them"; if __mbt_aa_7342 { panic("assertion failed at chat_sent_again_wbtest.mbt:87: " + __mbt_aa_7343) } }
     }
-    _ => { { let __mbt_aa_7341 = "no composer's field"; panic("abort: fail at chat_sent_again_wbtest.mbt:73: " + __mbt_aa_7341) } }
+    _ => { { let __mbt_aa_7339 = "no composer's field"; panic("abort: fail at chat_sent_again_wbtest.mbt:73: " + __mbt_aa_7339) } }
   }
 }

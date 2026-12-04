@@ -25,18 +25,18 @@ test "sources: a screen's words found back to the app's lines, the library's par
       said.push(s)
     }
   }
-  { let __mbt_aa_27991 = said.length() > 0; if !(__mbt_aa_27991) { panic("assertion failed at sources_wbtest.mbt:16: expected true") } }
+  { let __mbt_aa_27989 = said.length() > 0; if !(__mbt_aa_27989) { panic("assertion failed at sources_wbtest.mbt:16: expected true") } }
   // (made in the app's pages, or in the library asked for by them)
-  { let __mbt_aa_27992 = mbt_compat::arr_any(said, fn(s) { s.contains(": made at stillfail/src/") }); if !(__mbt_aa_27992) { panic("assertion failed at sources_wbtest.mbt:18: expected true") } }
+  { let __mbt_aa_27990 = mbt_compat::arr_any(said, fn(s) { s.contains(": made at stillfail/src/") }); if !(__mbt_aa_27990) { panic("assertion failed at sources_wbtest.mbt:18: expected true") } }
   let asked = mbt_compat::arr_filter(said, fn(s) {
     s.starts_with("asked for at: stillfail/src/") || s.starts_with("asked for at: ui/src/controls/")
   })
-  { let __mbt_aa_27993 = asked.length() > 0; if !(__mbt_aa_27993) { panic("assertion failed at sources_wbtest.mbt:22: expected true") } }
+  { let __mbt_aa_27991 = asked.length() > 0; if !(__mbt_aa_27991) { panic("assertion failed at sources_wbtest.mbt:22: expected true") } }
   // (the innermost node's look said with where each of it was)
-  { let __mbt_aa_27994 = mbt_compat::arr_any(said, fn(s) {
+  { let __mbt_aa_27992 = mbt_compat::arr_any(said, fn(s) {
     s.contains("\n  box ") &&
     (s.contains("(said at stillfail/src/") || s.contains("(said at ui/src/controls/"))
-  }); if !(__mbt_aa_27994) { panic("assertion failed at sources_wbtest.mbt:24: expected true") } }
+  }); if !(__mbt_aa_27992) { panic("assertion failed at sources_wbtest.mbt:24: expected true") } }
   mbt_compat::mbt_println((asked[0]).to_string())
 }
 
@@ -46,9 +46,9 @@ test "sources: a fault a check finds names where the node it names was made" {
   let faults = t.audit()
   for f in faults {
     if f.contains("window's tree") || f.contains("window tree") {
-      { let __mbt_aa_27995 = f.contains("made at stillfail/src/") ||
+      { let __mbt_aa_27993 = f.contains("made at stillfail/src/") ||
         f.contains("made at ui/src/controls/") ||
-        f.contains("made at ui/src/"); if !(__mbt_aa_27995) { panic("assertion failed at sources_wbtest.mbt:39: expected true") } }
+        f.contains("made at ui/src/"); if !(__mbt_aa_27993) { panic("assertion failed at sources_wbtest.mbt:39: expected true") } }
     }
   }
 }

@@ -30,16 +30,16 @@ fn message_lit(t : ui::Tester, words : String) -> Int {
 test "大屏: a message right clicked is lit while its menu shows; Escape, and it is not" {
   let t = message_menu_tester()
   let words = "做完了：列表、跳到最新的按钮"
-  { let __mbt_aa_17139 = message_lit(t, words); let __mbt_aa_17140 = 0; let __mbt_aa_17141 : String = "before"; if !(__mbt_aa_17139 == __mbt_aa_17140) { panic("assert_eq failed at message_menu_lit_wbtest.mbt:19" + ": " + __mbt_aa_17141) } }
+  { let __mbt_aa_17137 = message_lit(t, words); let __mbt_aa_17138 = 0; let __mbt_aa_17139 : String = "before"; if !(__mbt_aa_17137 == __mbt_aa_17138) { panic("assert_eq failed at message_menu_lit_wbtest.mbt:19" + ": " + __mbt_aa_17139) } }
   let (x, y, _, _) = mbt_compat::opt_unwrap(t.rect_of(words))
   t.right_click(x + 24.0, y + 8.0)
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_17142 = t.find("复制消息链接") is Some(_); let __mbt_aa_17143 : String = "its menu"; if !(__mbt_aa_17142) { panic("assertion failed at message_menu_lit_wbtest.mbt:23: " + __mbt_aa_17143) } }
-  { let __mbt_aa_17144 = message_lit(t, words); let __mbt_aa_17145 = 1; let __mbt_aa_17146 : String = "its menu open"; if !(__mbt_aa_17144 == __mbt_aa_17145) { panic("assert_eq failed at message_menu_lit_wbtest.mbt:24" + ": " + __mbt_aa_17146) } }
+  { let __mbt_aa_17140 = t.find("复制消息链接") is Some(_); let __mbt_aa_17141 : String = "its menu"; if !(__mbt_aa_17140) { panic("assertion failed at message_menu_lit_wbtest.mbt:23: " + __mbt_aa_17141) } }
+  { let __mbt_aa_17142 = message_lit(t, words); let __mbt_aa_17143 = 1; let __mbt_aa_17144 : String = "its menu open"; if !(__mbt_aa_17142 == __mbt_aa_17143) { panic("assert_eq failed at message_menu_lit_wbtest.mbt:24" + ": " + __mbt_aa_17144) } }
   t.key_told(ui::key_escape, 0, t.time())
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_17147 = t.find("复制消息链接") is Option::None; let __mbt_aa_17148 : String = "its menu gone"; if !(__mbt_aa_17147) { panic("assertion failed at message_menu_lit_wbtest.mbt:27: " + __mbt_aa_17148) } }
-  { let __mbt_aa_17149 = message_lit(t, words); let __mbt_aa_17150 = 0; let __mbt_aa_17151 : String = "its menu gone"; if !(__mbt_aa_17149 == __mbt_aa_17150) { panic("assert_eq failed at message_menu_lit_wbtest.mbt:28" + ": " + __mbt_aa_17151) } }
+  { let __mbt_aa_17145 = t.find("复制消息链接") is Option::None; let __mbt_aa_17146 : String = "its menu gone"; if !(__mbt_aa_17145) { panic("assertion failed at message_menu_lit_wbtest.mbt:27: " + __mbt_aa_17146) } }
+  { let __mbt_aa_17147 = message_lit(t, words); let __mbt_aa_17148 = 0; let __mbt_aa_17149 : String = "its menu gone"; if !(__mbt_aa_17147 == __mbt_aa_17148) { panic("assert_eq failed at message_menu_lit_wbtest.mbt:28" + ": " + __mbt_aa_17149) } }
 }
 
 ///|
@@ -48,9 +48,9 @@ test "大屏: a message's ⋯ pressed is lit while its menu shows" {
   let words = "做完了：列表、跳到最新的按钮"
   t.click(.Button, label="更多操作")
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_17152 = t.find("复制消息链接") is Some(_); let __mbt_aa_17153 : String = "its menu"; if !(__mbt_aa_17152) { panic("assertion failed at message_menu_lit_wbtest.mbt:37: " + __mbt_aa_17153) } }
-  { let __mbt_aa_17154 = message_lit(t, words); let __mbt_aa_17155 = 1; let __mbt_aa_17156 : String = "its menu open"; if !(__mbt_aa_17154 == __mbt_aa_17155) { panic("assert_eq failed at message_menu_lit_wbtest.mbt:38" + ": " + __mbt_aa_17156) } }
+  { let __mbt_aa_17150 = t.find("复制消息链接") is Some(_); let __mbt_aa_17151 : String = "its menu"; if !(__mbt_aa_17150) { panic("assertion failed at message_menu_lit_wbtest.mbt:37: " + __mbt_aa_17151) } }
+  { let __mbt_aa_17152 = message_lit(t, words); let __mbt_aa_17153 = 1; let __mbt_aa_17154 : String = "its menu open"; if !(__mbt_aa_17152 == __mbt_aa_17153) { panic("assert_eq failed at message_menu_lit_wbtest.mbt:38" + ": " + __mbt_aa_17154) } }
   t.key_told(ui::key_escape, 0, t.time())
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_17157 = message_lit(t, words); let __mbt_aa_17158 = 0; let __mbt_aa_17159 : String = "its menu gone"; if !(__mbt_aa_17157 == __mbt_aa_17158) { panic("assert_eq failed at message_menu_lit_wbtest.mbt:41" + ": " + __mbt_aa_17159) } }
+  { let __mbt_aa_17155 = message_lit(t, words); let __mbt_aa_17156 = 0; let __mbt_aa_17157 : String = "its menu gone"; if !(__mbt_aa_17155 == __mbt_aa_17156) { panic("assert_eq failed at message_menu_lit_wbtest.mbt:41" + ": " + __mbt_aa_17157) } }
 }

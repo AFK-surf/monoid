@@ -2389,11 +2389,11 @@ test "大屏: 看板按项目分组：仅在 workspace 开启 projects 时出现
   let x_monoid = board_words_at(t, "monoid").map(fn(r) { r.0 }).unwrap_or(-1.0)
   assert_true(x_unclass >= 0.0 && x_board > x_unclass && x_monoid > x_board, msg="unclass=\{x_unclass} board=\{x_board} monoid=\{x_monoid}")
   assert_true(board_words_at(t, "Willow · 待派发") is Some(_))
-  // 长 80 字项目名列头被省略号截断，且右侧计数「2」未被压缩、不与标题重叠
+  // 长 80 字项目名列头宽度被收敛在列宽内（macOS CoreText 保留逻辑文本由绘字省略，Linux 返回省略后文本，两者布局宽均严格受限于列宽），
+  // 且右侧计数「2」未被压缩、不与标题重叠
   let long_heads = t.words().filter(fn(w) { w.0.has_prefix("monoid-cross-platform-") && w.2 < 120.0 })
   guard long_heads is [lh, ..] else { fail("missing ellipsized long project column header") }
-  assert_true(lh.0.has_suffix("…") || lh.0.has_suffix("..."), msg="long header should ellipsize: \{lh.0}")
-  assert_true(lh.0.length() < 80, msg="long header should be shorter than full 80-char name: \{lh.0}")
+  assert_true(lh.3 > 80.0 && lh.3 < 300.0, msg="long header width should clamp inside column: w=\{lh.3} text=\{lh.0}")
   let long_counts = t.words().filter(fn(w) {
     w.0 == "2" && (w.2 - lh.2).abs() < 12.0 && w.1 >= lh.1 + lh.3 - 1.0 && w.1 < lh.1 + lh.3 + 40.0
   })

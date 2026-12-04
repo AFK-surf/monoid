@@ -41,40 +41,40 @@ test "narrow nav: Home -> Chat push has layered parallax & scrim, and swipe-back
   let bar_rest_foot = mbt_compat::opt_unwrap(nav_bar_glass_foot(t))
   let home_rest_x = mbt_compat::opt_unwrap(t.rect_of("星火工作室")).0
   t.tap_text("夜里的构建又失败了")
-  { let __mbt_aa_17360 = sfbase::app.nav.depth(); let __mbt_aa_17361 = 2; if !(__mbt_aa_17360 == __mbt_aa_17361) { panic("assert_eq failed at nav_transition_wbtest.mbt:29") } }
+  { let __mbt_aa_17358 = sfbase::app.nav.depth(); let __mbt_aa_17359 = 2; if !(__mbt_aa_17358 == __mbt_aa_17359) { panic("assert_eq failed at nav_transition_wbtest.mbt:29") } }
   // Mid-push: Home moves by parallax (less than half of full width) and has a dark scrim
   t.run_for(ui::move_ms(390.0) * 0.4)
   let home_mid_x = mbt_compat::opt_unwrap(t.rect_of("星火工作室")).0
   let home_shift = home_rest_x - home_mid_x
-  { let __mbt_aa_17362 = home_shift > 5.0 && home_shift < 130.0; let __mbt_aa_17363 : String = "home parallax shift=\{mbt_compat::double_to_string(home_shift)}"; if !(__mbt_aa_17362) { panic("assertion failed at nav_transition_wbtest.mbt:34: " + __mbt_aa_17363) } }
-  { let __mbt_aa_17364 = !nav_black_scrims(t).is_empty(); let __mbt_aa_17365 : String = "expected covered-page scrim on push"; if !(__mbt_aa_17364) { panic("assertion failed at nav_transition_wbtest.mbt:35: " + __mbt_aa_17365) } }
+  { let __mbt_aa_17360 = home_shift > 5.0 && home_shift < 130.0; let __mbt_aa_17361 : String = "home parallax shift=\{mbt_compat::double_to_string(home_shift)}"; if !(__mbt_aa_17360) { panic("assertion failed at nav_transition_wbtest.mbt:34: " + __mbt_aa_17361) } }
+  { let __mbt_aa_17362 = !nav_black_scrims(t).is_empty(); let __mbt_aa_17363 : String = "expected covered-page scrim on push"; if !(__mbt_aa_17362) { panic("assertion failed at nav_transition_wbtest.mbt:35: " + __mbt_aa_17363) } }
   // Settle on Chat: bottom bar hidden
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_17366 = bar.vis.at(t.time()).0 < 0.01; if !(__mbt_aa_17366) { panic("assertion failed at nav_transition_wbtest.mbt:38: expected true") } }
-  { let __mbt_aa_17367 = nav_bar_glass_foot(t) is Option::None; let __mbt_aa_17368 : String = "bar should be hidden at rest on Chat"; if !(__mbt_aa_17367) { panic("assertion failed at nav_transition_wbtest.mbt:39: " + __mbt_aa_17368) } }
+  { let __mbt_aa_17364 = bar.vis.at(t.time()).0 < 0.01; if !(__mbt_aa_17364) { panic("assertion failed at nav_transition_wbtest.mbt:38: expected true") } }
+  { let __mbt_aa_17365 = nav_bar_glass_foot(t) is Option::None; let __mbt_aa_17366 : String = "bar should be hidden at rest on Chat"; if !(__mbt_aa_17365) { panic("assertion failed at nav_transition_wbtest.mbt:39: " + __mbt_aa_17366) } }
   // Interactive predictive back gesture halfway: bottom bar rises smoothly in 1:1 sync with finger
   let g0 = t.time()
   t.back_raw(0, 0.0, g0)
   t.back_raw(1, 195.0, g0 + ui::frame_period_default)
   t.frame_at(g0 + ui::frame_period_default)
-  { let __mbt_aa_17369 = sfbase::app.nav.in_gesture(); if !(__mbt_aa_17369) { panic("assertion failed at nav_transition_wbtest.mbt:45: expected true") } }
+  { let __mbt_aa_17367 = sfbase::app.nav.in_gesture(); if !(__mbt_aa_17367) { panic("assertion failed at nav_transition_wbtest.mbt:45: expected true") } }
   let rp = sfbase::app.nav.root_progress(fn() { t.time() })
-  { let __mbt_aa_17370 = rp > 0.35 && rp < 0.65; let __mbt_aa_17371 : String = "root_progress halfway=\{mbt_compat::double_to_string(rp)}"; if !(__mbt_aa_17370) { panic("assertion failed at nav_transition_wbtest.mbt:47: " + __mbt_aa_17371) } }
+  { let __mbt_aa_17368 = rp > 0.35 && rp < 0.65; let __mbt_aa_17369 : String = "root_progress halfway=\{mbt_compat::double_to_string(rp)}"; if !(__mbt_aa_17368) { panic("assertion failed at nav_transition_wbtest.mbt:47: " + __mbt_aa_17369) } }
   match nav_bar_glass_foot(t) {
     Some(swipe_foot) => {
 
       // Halfway up: bar foot is below rest by ~(1 - rp) * bar_drop (so strictly between rest and rest + bar_drop)
       let drop_now = swipe_foot - bar_rest_foot
-      { let __mbt_aa_17373 = drop_now > 20.0 && drop_now < bar_drop - 20.0; let __mbt_aa_17374 : String = "swipe bar drop=\{mbt_compat::double_to_string(drop_now)}"; if !(__mbt_aa_17373) { panic("assertion failed at nav_transition_wbtest.mbt:51: " + __mbt_aa_17374) } }
+      { let __mbt_aa_17371 = drop_now > 20.0 && drop_now < bar_drop - 20.0; let __mbt_aa_17372 : String = "swipe bar drop=\{mbt_compat::double_to_string(drop_now)}"; if !(__mbt_aa_17371) { panic("assertion failed at nav_transition_wbtest.mbt:51: " + __mbt_aa_17372) } }
       // Commit back gesture: smoothly finishes returning to Home & full bar visibility
       t.back_raw(2, 195.0, t.time() + 16.0)
       t.run_for(ui::move_most_ms)
-      { let __mbt_aa_17375 = sfbase::app.nav.depth(); let __mbt_aa_17376 = 1; if !(__mbt_aa_17375 == __mbt_aa_17376) { panic("assert_eq failed at nav_transition_wbtest.mbt:55") } }
-      { let __mbt_aa_17377 = bar.vis.at(t.time()).0 > 0.99; if !(__mbt_aa_17377) { panic("assertion failed at nav_transition_wbtest.mbt:56: expected true") } }
+      { let __mbt_aa_17373 = sfbase::app.nav.depth(); let __mbt_aa_17374 = 1; if !(__mbt_aa_17373 == __mbt_aa_17374) { panic("assert_eq failed at nav_transition_wbtest.mbt:55") } }
+      { let __mbt_aa_17375 = bar.vis.at(t.time()).0 > 0.99; if !(__mbt_aa_17375) { panic("assertion failed at nav_transition_wbtest.mbt:56: expected true") } }
       let final_foot = mbt_compat::opt_unwrap(nav_bar_glass_foot(t))
-      { let __mbt_aa_17378 = (final_foot - bar_rest_foot).abs() < 1.0; let __mbt_aa_17379 : String = "final_foot=\{mbt_compat::double_to_string(final_foot)} rest=\{mbt_compat::double_to_string(bar_rest_foot)}"; if !(__mbt_aa_17378) { panic("assertion failed at nav_transition_wbtest.mbt:58: " + __mbt_aa_17379) } }
+      { let __mbt_aa_17376 = (final_foot - bar_rest_foot).abs() < 1.0; let __mbt_aa_17377 : String = "final_foot=\{mbt_compat::double_to_string(final_foot)} rest=\{mbt_compat::double_to_string(bar_rest_foot)}"; if !(__mbt_aa_17376) { panic("assertion failed at nav_transition_wbtest.mbt:58: " + __mbt_aa_17377) } }
     }
-    _ => { { let __mbt_aa_17372 = "bottom bar must appear during swipe-back"; panic("abort: fail at nav_transition_wbtest.mbt:48: " + __mbt_aa_17372) } }
+    _ => { { let __mbt_aa_17370 = "bottom bar must appear during swipe-back"; panic("abort: fail at nav_transition_wbtest.mbt:48: " + __mbt_aa_17370) } }
   }
 }
 
@@ -84,19 +84,19 @@ test "narrow nav: Home -> NewChat rise applies full-bleed depth scrim and 1px to
   let (_, y) = bar_places_at()
   let rest_w = mbt_compat::opt_unwrap(t.rect_of("整理发布清单")).2
   t.tap(bar_action_x, y)
-  { let __mbt_aa_17380 = sfbase::app.nav.risen(); if !(__mbt_aa_17380) { panic("assertion failed at nav_transition_wbtest.mbt:67: expected true") } }
+  { let __mbt_aa_17378 = sfbase::app.nav.risen(); if !(__mbt_aa_17378) { panic("assertion failed at nav_transition_wbtest.mbt:67: expected true") } }
   t.run_for(ui::move_ms(844.0) * 0.5)
-  { let __mbt_aa_17381 = !nav_black_scrims(t).is_empty(); let __mbt_aa_17382 : String = "expected depth scrim during NewChat rise"; if !(__mbt_aa_17381) { panic("assertion failed at nav_transition_wbtest.mbt:69: " + __mbt_aa_17382) } }
-  { let __mbt_aa_17383 = mbt_compat::opt_unwrap(t.rect_of("整理发布清单")).2; let __mbt_aa_17384 = rest_w; if !(__mbt_aa_17383 == __mbt_aa_17384) { panic("assert_eq failed at nav_transition_wbtest.mbt:70") } }
+  { let __mbt_aa_17379 = !nav_black_scrims(t).is_empty(); let __mbt_aa_17380 : String = "expected depth scrim during NewChat rise"; if !(__mbt_aa_17379) { panic("assertion failed at nav_transition_wbtest.mbt:69: " + __mbt_aa_17380) } }
+  { let __mbt_aa_17381 = mbt_compat::opt_unwrap(t.rect_of("整理发布清单")).2; let __mbt_aa_17382 = rest_w; if !(__mbt_aa_17381 == __mbt_aa_17382) { panic("assert_eq failed at nav_transition_wbtest.mbt:70") } }
   let top_lines = mbt_compat::arr_filter(t
     .drawn_rects(), fn(r) { r.2 >= 380.0 && (r.3 - 1.0).abs() < 0.1 && (r.4 >> 8) == 0L && (r.4 & 0xFFL) > 0L })
 
-  { let __mbt_aa_17385 = !top_lines.is_empty(); let __mbt_aa_17386 : String = "expected 1px top hairline on rising NewChat"; if !(__mbt_aa_17385) { panic("assertion failed at nav_transition_wbtest.mbt:74: " + __mbt_aa_17386) } }
+  { let __mbt_aa_17383 = !top_lines.is_empty(); let __mbt_aa_17384 : String = "expected 1px top hairline on rising NewChat"; if !(__mbt_aa_17383) { panic("assertion failed at nav_transition_wbtest.mbt:74: " + __mbt_aa_17384) } }
   t.run_for(ui::move_most_ms)
   t.click(.Link, label="取消")
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_17387 = sfbase::app.nav.depth(); let __mbt_aa_17388 = 1; if !(__mbt_aa_17387 == __mbt_aa_17388) { panic("assert_eq failed at nav_transition_wbtest.mbt:78") } }
-  { let __mbt_aa_17389 = nav_black_scrims(t); if !(__mbt_aa_17389 == []) { panic("assert_eq failed at nav_transition_wbtest.mbt:79") } }
+  { let __mbt_aa_17385 = sfbase::app.nav.depth(); let __mbt_aa_17386 = 1; if !(__mbt_aa_17385 == __mbt_aa_17386) { panic("assert_eq failed at nav_transition_wbtest.mbt:78") } }
+  { let __mbt_aa_17387 = nav_black_scrims(t); if !(__mbt_aa_17387 == []) { panic("assert_eq failed at nav_transition_wbtest.mbt:79") } }
 }
 
 ///|
@@ -107,7 +107,7 @@ test "narrow nav: bottom-bar tab switches run dual-ended cross-transition while 
   let home_serial = sfbase::app.nav.top_stay().0
   // Switch 对话 -> Profile
   t.tap(xs[1], y)
-  { let __mbt_aa_17390 = sfbase::app.nav.top() == .Place("profiles"); if !(__mbt_aa_17390) { panic("assertion failed at nav_transition_wbtest.mbt:90: expected true") } }
+  { let __mbt_aa_17388 = sfbase::app.nav.top() == .Place("profiles"); if !(__mbt_aa_17388) { panic("assertion failed at nav_transition_wbtest.mbt:90: expected true") } }
   let profiles_serial = sfbase::app.nav.top_stay().0
   let start = t.time()
   let tab_dur = ui::NavTransition::layered().tab_ms
@@ -116,17 +116,17 @@ test "narrow nav: bottom-bar tab switches run dual-ended cross-transition while 
     let at = start + tab_dur * (i.to_double() / 100.0)
     let (_, a_out) = sfbase::app.nav.tab_body_motion(home_serial, fn() { at }, slide=22.0)
     let (_, a_in) = sfbase::app.nav.tab_body_motion(profiles_serial, fn() { at }, slide=22.0)
-    { let __mbt_aa_17391 = sf::dmin(a_out, a_in) < 0.12; let __mbt_aa_17392 : String = "overlap at i=\{i}: out=\{mbt_compat::double_to_string(a_out)} in=\{mbt_compat::double_to_string(a_in)}"; if !(__mbt_aa_17391) { panic("assertion failed at nav_transition_wbtest.mbt:99: " + __mbt_aa_17392) } }
+    { let __mbt_aa_17389 = sf::dmin(a_out, a_in) < 0.12; let __mbt_aa_17390 : String = "overlap at i=\{i}: out=\{mbt_compat::double_to_string(a_out)} in=\{mbt_compat::double_to_string(a_in)}"; if !(__mbt_aa_17389) { panic("assertion failed at nav_transition_wbtest.mbt:99: " + __mbt_aa_17390) } }
   }
   // At t=20ms: outgoing Home content is already crisply fading out (no sticky linger)
   t.frame_at(start + tab_dur * (20.0 / 260.0))
   let old_20 = mbt_compat::arr_filter(t.words(), fn(w) { w.0 == "整理发布清单" && w.5 > 0.1 && w.5 < 0.85 })
-  { let __mbt_aa_17393 = !old_20.is_empty(); let __mbt_aa_17394 : String = "old Home tab content should crisply fade out at 20ms"; if !(__mbt_aa_17393) { panic("assertion failed at nav_transition_wbtest.mbt:104: " + __mbt_aa_17394) } }
+  { let __mbt_aa_17391 = !old_20.is_empty(); let __mbt_aa_17392 : String = "old Home tab content should crisply fade out at 20ms"; if !(__mbt_aa_17391) { panic("assertion failed at nav_transition_wbtest.mbt:104: " + __mbt_aa_17392) } }
   let mut max_gear_drift = 0.0
   for frac in [20.0 / 260.0, 55.0 / 260.0, 100.0 / 260.0, 160.0 / 260.0, 1.0] {
     t.frame_at(start + tab_dur * frac)
     let gears = t.locate("icon:settings")
-    { let __mbt_aa_17395 = !gears.is_empty(); let __mbt_aa_17396 : String = "gear missing at frac=\{mbt_compat::double_to_string(frac)}"; if !(__mbt_aa_17395) { panic("assertion failed at nav_transition_wbtest.mbt:109: " + __mbt_aa_17396) } }
+    { let __mbt_aa_17393 = !gears.is_empty(); let __mbt_aa_17394 : String = "gear missing at frac=\{mbt_compat::double_to_string(frac)}"; if !(__mbt_aa_17393) { panic("assertion failed at nav_transition_wbtest.mbt:109: " + __mbt_aa_17394) } }
     for g in gears {
       let drift = (g.0 - gear_x0).abs()
       if drift > max_gear_drift {
@@ -134,11 +134,11 @@ test "narrow nav: bottom-bar tab switches run dual-ended cross-transition while 
       }
     }
   }
-  { let __mbt_aa_17397 = max_gear_drift <= 0.5; let __mbt_aa_17398 : String = "settings gear drifted by \{mbt_compat::double_to_string(max_gear_drift)}pt during tab switch"; if !(__mbt_aa_17397) { panic("assertion failed at nav_transition_wbtest.mbt:117: " + __mbt_aa_17398) } }
+  { let __mbt_aa_17395 = max_gear_drift <= 0.5; let __mbt_aa_17396 : String = "settings gear drifted by \{mbt_compat::double_to_string(max_gear_drift)}pt during tab switch"; if !(__mbt_aa_17395) { panic("assertion failed at nav_transition_wbtest.mbt:117: " + __mbt_aa_17396) } }
   t.run_for(ui::move_most_ms)
   // Switch 文件 -> 对话: verify incoming Home content is already visibly entering at t=55ms (no 92ms dead valley)
   t.tap(xs[0], y)
-  { let __mbt_aa_17399 = sfbase::app.nav.top() == .Home; if !(__mbt_aa_17399) { panic("assertion failed at nav_transition_wbtest.mbt:121: expected true") } }
+  { let __mbt_aa_17397 = sfbase::app.nav.top() == .Home; if !(__mbt_aa_17397) { panic("assertion failed at nav_transition_wbtest.mbt:121: expected true") } }
   let start2 = t.time()
   let mut saw_in_55 = false
   for frac in [20.0 / 260.0, 55.0 / 260.0, 130.0 / 260.0, 1.0] {
@@ -151,10 +151,10 @@ test "narrow nav: bottom-bar tab switches run dual-ended cross-transition while 
     }
     for g in t.locate("icon:settings") {
       let drift = (g.0 - gear_x0).abs()
-      { let __mbt_aa_17400 = drift <= 0.5; let __mbt_aa_17401 : String = "return switch gear drift=\{mbt_compat::double_to_string(drift)}pt at frac=\{mbt_compat::double_to_string(frac)}"; if !(__mbt_aa_17400) { panic("assertion failed at nav_transition_wbtest.mbt:134: " + __mbt_aa_17401) } }
+      { let __mbt_aa_17398 = drift <= 0.5; let __mbt_aa_17399 : String = "return switch gear drift=\{mbt_compat::double_to_string(drift)}pt at frac=\{mbt_compat::double_to_string(frac)}"; if !(__mbt_aa_17398) { panic("assertion failed at nav_transition_wbtest.mbt:134: " + __mbt_aa_17399) } }
     }
   }
-  { let __mbt_aa_17402 = saw_in_55; let __mbt_aa_17403 : String = "incoming Home tab content should already be visible and sliding in at 55ms"; if !(__mbt_aa_17402) { panic("assertion failed at nav_transition_wbtest.mbt:137: " + __mbt_aa_17403) } }
+  { let __mbt_aa_17400 = saw_in_55; let __mbt_aa_17401 : String = "incoming Home tab content should already be visible and sliding in at 55ms"; if !(__mbt_aa_17400) { panic("assertion failed at nav_transition_wbtest.mbt:137: " + __mbt_aa_17401) } }
   t.run_for(ui::move_most_ms)
   to_bar_rest(t)
   t.assert_idle()

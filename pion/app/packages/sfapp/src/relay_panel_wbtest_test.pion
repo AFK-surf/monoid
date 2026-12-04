@@ -79,7 +79,7 @@ fn relay_src(calls : Array[Made], places? : Option[Result[mbt_compat::MbtJson, m
   let over = match over { Some(__mbt_v) => __mbt_v, None => "home" }
 
   let base = sffixture::fixture(over)
-  { let __mbt_su_b_25275 : sfbase::Source = base; sfbase::Source::{ topic_read: __mbt_su_b_25275.topic_read, topic_key: __mbt_su_b_25275.topic_key, topic_keyed: __mbt_su_b_25275.topic_keyed, topic_scope: __mbt_su_b_25275.topic_scope, topic_alive: __mbt_su_b_25275.topic_alive, topic_lease_own: __mbt_su_b_25275.topic_lease_own, waits: __mbt_su_b_25275.waits, generation: __mbt_su_b_25275.generation, call: fn(name, params, done) {
+  { let __mbt_su_b_25273 : sfbase::Source = base; sfbase::Source::{ topic_read: __mbt_su_b_25273.topic_read, topic_key: __mbt_su_b_25273.topic_key, topic_keyed: __mbt_su_b_25273.topic_keyed, topic_scope: __mbt_su_b_25273.topic_scope, topic_alive: __mbt_su_b_25273.topic_alive, topic_lease_own: __mbt_su_b_25273.topic_lease_own, waits: __mbt_su_b_25273.waits, generation: __mbt_su_b_25273.generation, call: fn(name, params, done) {
     match name {
       "chat.relayPlaces" => {
         calls.push(Made::{ name: name, params: params, bytes: Option::None, done: done })
@@ -101,7 +101,7 @@ fn relay_src(calls : Array[Made], places? : Option[Result[mbt_compat::MbtJson, m
       }
       _ => (base.call)(name, params, done)
     }
-  }, call_bytes: __mbt_su_b_25275.call_bytes, read_bytes: __mbt_su_b_25275.read_bytes, read_going: __mbt_su_b_25275.read_going, stream: __mbt_su_b_25275.stream, cancel: __mbt_su_b_25275.cancel, sign_in: __mbt_su_b_25275.sign_in, signing_in: __mbt_su_b_25275.signing_in, sign_in_step: __mbt_su_b_25275.sign_in_step, picture: __mbt_su_b_25275.picture, picture_waits: __mbt_su_b_25275.picture_waits, fatal: __mbt_su_b_25275.fatal, file: __mbt_su_b_25275.file, poster: __mbt_su_b_25275.poster, draft_picture: __mbt_su_b_25275.draft_picture, images: __mbt_su_b_25275.images, now: __mbt_su_b_25275.now, leave: __mbt_su_b_25275.leave, release: __mbt_su_b_25275.release, refresh: __mbt_su_b_25275.refresh, read_only: __mbt_su_b_25275.read_only, reads_ahead: __mbt_su_b_25275.reads_ahead, asks_devices: __mbt_su_b_25275.asks_devices, asks_outline: __mbt_su_b_25275.asks_outline, switches_ahead: __mbt_su_b_25275.switches_ahead, asks_station_updates: __mbt_su_b_25275.asks_station_updates, asks_station_move: __mbt_su_b_25275.asks_station_move, asks_station_workspaces: __mbt_su_b_25275.asks_station_workspaces, asks_terminals: __mbt_su_b_25275.asks_terminals, asks_agent_rates: __mbt_su_b_25275.asks_agent_rates, swr_views: __mbt_su_b_25275.swr_views, gates_opens: __mbt_su_b_25275.gates_opens } }
+  }, call_bytes: __mbt_su_b_25273.call_bytes, read_bytes: __mbt_su_b_25273.read_bytes, read_going: __mbt_su_b_25273.read_going, stream: __mbt_su_b_25273.stream, cancel: __mbt_su_b_25273.cancel, sign_in: __mbt_su_b_25273.sign_in, signing_in: __mbt_su_b_25273.signing_in, sign_in_step: __mbt_su_b_25273.sign_in_step, picture: __mbt_su_b_25273.picture, picture_waits: __mbt_su_b_25273.picture_waits, fatal: __mbt_su_b_25273.fatal, file: __mbt_su_b_25273.file, poster: __mbt_su_b_25273.poster, draft_picture: __mbt_su_b_25273.draft_picture, images: __mbt_su_b_25273.images, now: __mbt_su_b_25273.now, leave: __mbt_su_b_25273.leave, release: __mbt_su_b_25273.release, refresh: __mbt_su_b_25273.refresh, read_only: __mbt_su_b_25273.read_only, reads_ahead: __mbt_su_b_25273.reads_ahead, asks_devices: __mbt_su_b_25273.asks_devices, asks_outline: __mbt_su_b_25273.asks_outline, switches_ahead: __mbt_su_b_25273.switches_ahead, asks_station_updates: __mbt_su_b_25273.asks_station_updates, asks_station_move: __mbt_su_b_25273.asks_station_move, asks_station_workspaces: __mbt_su_b_25273.asks_station_workspaces, asks_terminals: __mbt_su_b_25273.asks_terminals, asks_agent_rates: __mbt_su_b_25273.asks_agent_rates, swr_views: __mbt_su_b_25273.swr_views, gates_opens: __mbt_su_b_25273.gates_opens } }
 }
 
 ///|
@@ -134,8 +134,8 @@ fn relay_cancelled(t : ui::Tester, at : String) -> Unit {
   relay_press(t, "取消")
   t.run_for(ui::move_most_ms)
   presented_rested(t)
-  { let __mbt_aa_25276 = relay_dialog(t) is Option::None; let __mbt_aa_25277 : String = "\{at}: still up after 取消"; if !(__mbt_aa_25276) { panic("assertion failed at relay_panel_wbtest.mbt:165: " + __mbt_aa_25277) } }
-  { let __mbt_aa_25278 = t.find("接力到频道") is Option::None; let __mbt_aa_25279 : String = at; if !(__mbt_aa_25278) { panic("assertion failed at relay_panel_wbtest.mbt:166: " + __mbt_aa_25279) } }
+  { let __mbt_aa_25274 = relay_dialog(t) is Option::None; let __mbt_aa_25275 : String = "\{at}: still up after 取消"; if !(__mbt_aa_25274) { panic("assertion failed at relay_panel_wbtest.mbt:165: " + __mbt_aa_25275) } }
+  { let __mbt_aa_25276 = t.find("接力到频道") is Option::None; let __mbt_aa_25277 : String = at; if !(__mbt_aa_25276) { panic("assertion failed at relay_panel_wbtest.mbt:166: " + __mbt_aa_25277) } }
 }
 
 ///|
@@ -159,25 +159,25 @@ test "接力到频道 on each screen: as it opens, the keyboard's focus on its s
     let at = "platform \{platform} wide \{wide}"
     let calls : Array[Made] = []
     let t = relay_over(relay_src(calls), platform=platform, wide=wide)
-    { let __mbt_aa_25280 = relay_dialog(t) is Some(_); let __mbt_aa_25281 : String = at; if !(__mbt_aa_25280) { panic("assertion failed at relay_panel_wbtest.mbt:190: " + __mbt_aa_25281) } }
+    { let __mbt_aa_25278 = relay_dialog(t) is Some(_); let __mbt_aa_25279 : String = at; if !(__mbt_aa_25278) { panic("assertion failed at relay_panel_wbtest.mbt:190: " + __mbt_aa_25279) } }
     if wide {
-      { let __mbt_aa_25282 = t.focus_said().starts_with("TextField \"搜索频道或群，或粘贴 Slack 消息链接\""); let __mbt_aa_25283 : String = "\{at}: \{t.focus_said()}"; if !(__mbt_aa_25282) { panic("assertion failed at relay_panel_wbtest.mbt:192: " + __mbt_aa_25283) } }
-      { let __mbt_aa_25284 = t.ime().0; let __mbt_aa_25285 : String = at; if !(__mbt_aa_25284) { panic("assertion failed at relay_panel_wbtest.mbt:193: " + __mbt_aa_25285) } }
+      { let __mbt_aa_25280 = t.focus_said().starts_with("TextField \"搜索频道或群，或粘贴 Slack 消息链接\""); let __mbt_aa_25281 : String = "\{at}: \{t.focus_said()}"; if !(__mbt_aa_25280) { panic("assertion failed at relay_panel_wbtest.mbt:192: " + __mbt_aa_25281) } }
+      { let __mbt_aa_25282 = t.ime().0; let __mbt_aa_25283 : String = at; if !(__mbt_aa_25282) { panic("assertion failed at relay_panel_wbtest.mbt:193: " + __mbt_aa_25283) } }
     } else {
-      { let __mbt_aa_25286 = t.focus_said(); let __mbt_aa_25287 = "none"; let __mbt_aa_25288 : String = at; if !(__mbt_aa_25286 == __mbt_aa_25287) { panic("assert_eq failed at relay_panel_wbtest.mbt:195" + ": " + __mbt_aa_25288) } }
-      { let __mbt_aa_25289 = !t.ime().0; let __mbt_aa_25290 : String = at; if !(__mbt_aa_25289) { panic("assertion failed at relay_panel_wbtest.mbt:196: " + __mbt_aa_25290) } }
+      { let __mbt_aa_25284 = t.focus_said(); let __mbt_aa_25285 = "none"; let __mbt_aa_25286 : String = at; if !(__mbt_aa_25284 == __mbt_aa_25285) { panic("assert_eq failed at relay_panel_wbtest.mbt:195" + ": " + __mbt_aa_25286) } }
+      { let __mbt_aa_25287 = !t.ime().0; let __mbt_aa_25288 : String = at; if !(__mbt_aa_25287) { panic("assertion failed at relay_panel_wbtest.mbt:196: " + __mbt_aa_25288) } }
     }
     t.tap_text("#dev")
     // (the note has the keys, its input method up, in the frame the press is taken in: as the old one did)
-    { let __mbt_aa_25291 = t.focus_said().starts_with("TextField \"例如：@某人 帮看下这个方案\""); let __mbt_aa_25292 : String = "\{at}, the press's frame: \{t.focus_said()}"; if !(__mbt_aa_25291) { panic("assertion failed at relay_panel_wbtest.mbt:200: " + __mbt_aa_25292) } }
-    { let __mbt_aa_25293 = t.ime().0; let __mbt_aa_25294 : String = "\{at}, the press's frame"; if !(__mbt_aa_25293) { panic("assertion failed at relay_panel_wbtest.mbt:201: " + __mbt_aa_25294) } }
+    { let __mbt_aa_25289 = t.focus_said().starts_with("TextField \"例如：@某人 帮看下这个方案\""); let __mbt_aa_25290 : String = "\{at}, the press's frame: \{t.focus_said()}"; if !(__mbt_aa_25289) { panic("assertion failed at relay_panel_wbtest.mbt:200: " + __mbt_aa_25290) } }
+    { let __mbt_aa_25291 = t.ime().0; let __mbt_aa_25292 : String = "\{at}, the press's frame"; if !(__mbt_aa_25291) { panic("assertion failed at relay_panel_wbtest.mbt:201: " + __mbt_aa_25292) } }
     t.run_for(ui::move_most_ms)
-    { let __mbt_aa_25295 = t.focus_said().starts_with("TextField \"例如：@某人 帮看下这个方案\""); let __mbt_aa_25296 : String = "\{at}: \{t.focus_said()}"; if !(__mbt_aa_25295) { panic("assertion failed at relay_panel_wbtest.mbt:203: " + __mbt_aa_25296) } }
-    { let __mbt_aa_25297 = t.ime().0; let __mbt_aa_25298 : String = at; if !(__mbt_aa_25297) { panic("assertion failed at relay_panel_wbtest.mbt:204: " + __mbt_aa_25298) } }
+    { let __mbt_aa_25293 = t.focus_said().starts_with("TextField \"例如：@某人 帮看下这个方案\""); let __mbt_aa_25294 : String = "\{at}: \{t.focus_said()}"; if !(__mbt_aa_25293) { panic("assertion failed at relay_panel_wbtest.mbt:203: " + __mbt_aa_25294) } }
+    { let __mbt_aa_25295 = t.ime().0; let __mbt_aa_25296 : String = at; if !(__mbt_aa_25295) { panic("assertion failed at relay_panel_wbtest.mbt:204: " + __mbt_aa_25296) } }
     t.tap_text("#dev")
     t.run_for(ui::move_most_ms)
-    { let __mbt_aa_25299 = t.focus_said().starts_with("TextField \"搜索频道或群，或粘贴 Slack 消息链接\""); let __mbt_aa_25300 : String = "\{at}: \{t.focus_said()}"; if !(__mbt_aa_25299) { panic("assertion failed at relay_panel_wbtest.mbt:207: " + __mbt_aa_25300) } }
-    { let __mbt_aa_25301 = t.ime().0; let __mbt_aa_25302 : String = at; if !(__mbt_aa_25301) { panic("assertion failed at relay_panel_wbtest.mbt:208: " + __mbt_aa_25302) } }
+    { let __mbt_aa_25297 = t.focus_said().starts_with("TextField \"搜索频道或群，或粘贴 Slack 消息链接\""); let __mbt_aa_25298 : String = "\{at}: \{t.focus_said()}"; if !(__mbt_aa_25297) { panic("assertion failed at relay_panel_wbtest.mbt:207: " + __mbt_aa_25298) } }
+    { let __mbt_aa_25299 = t.ime().0; let __mbt_aa_25300 : String = at; if !(__mbt_aa_25299) { panic("assertion failed at relay_panel_wbtest.mbt:208: " + __mbt_aa_25300) } }
     relay_cancelled(t, at)
   }
 }
@@ -191,32 +191,32 @@ test "接力到频道 on each screen, its places read: no bots to pick first, �
     let t = relay_over(relay_src(calls), platform=platform, wide=wide)
     let words = mbt_compat::arr_map(t.words(), fn(w) { w.0 }).join("|")
     // (the bot is a step after the place: none offered over the search)
-    { let __mbt_aa_25303 = t.find("星火助手") is Option::None; let __mbt_aa_25304 : String = "\{at}: \{words}"; if !(__mbt_aa_25303) { panic("assertion failed at relay_panel_wbtest.mbt:222: " + __mbt_aa_25304) } }
-    { let __mbt_aa_25305 = t.find("飞书助手") is Option::None; let __mbt_aa_25306 : String = at; if !(__mbt_aa_25305) { panic("assertion failed at relay_panel_wbtest.mbt:223: " + __mbt_aa_25306) } }
-    { let __mbt_aa_25307 = t.find("搜索频道或群，或粘贴 Slack 消息链接") is Some(_); let __mbt_aa_25308 : String = at; if !(__mbt_aa_25307) { panic("assertion failed at relay_panel_wbtest.mbt:224: " + __mbt_aa_25308) } }
-    { let __mbt_aa_25309 = t.find("最近接力过") is Some(_); let __mbt_aa_25310 : String = at; if !(__mbt_aa_25309) { panic("assertion failed at relay_panel_wbtest.mbt:225: " + __mbt_aa_25310) } }
-    { let __mbt_aa_25311 = t.find("#dev") is Some(_); let __mbt_aa_25312 : String = at; if !(__mbt_aa_25311) { panic("assertion failed at relay_panel_wbtest.mbt:226: " + __mbt_aa_25312) } }
-    { let __mbt_aa_25313 = t.find("显示全部 3 个") is Some(_); let __mbt_aa_25314 : String = at; if !(__mbt_aa_25313) { panic("assertion failed at relay_panel_wbtest.mbt:227: " + __mbt_aa_25314) } }
-    { let __mbt_aa_25315 = t.find("读取失败：飞书超时") is Some(_); let __mbt_aa_25316 : String = at; if !(__mbt_aa_25315) { panic("assertion failed at relay_panel_wbtest.mbt:228: " + __mbt_aa_25316) } }
+    { let __mbt_aa_25301 = t.find("星火助手") is Option::None; let __mbt_aa_25302 : String = "\{at}: \{words}"; if !(__mbt_aa_25301) { panic("assertion failed at relay_panel_wbtest.mbt:222: " + __mbt_aa_25302) } }
+    { let __mbt_aa_25303 = t.find("飞书助手") is Option::None; let __mbt_aa_25304 : String = at; if !(__mbt_aa_25303) { panic("assertion failed at relay_panel_wbtest.mbt:223: " + __mbt_aa_25304) } }
+    { let __mbt_aa_25305 = t.find("搜索频道或群，或粘贴 Slack 消息链接") is Some(_); let __mbt_aa_25306 : String = at; if !(__mbt_aa_25305) { panic("assertion failed at relay_panel_wbtest.mbt:224: " + __mbt_aa_25306) } }
+    { let __mbt_aa_25307 = t.find("最近接力过") is Some(_); let __mbt_aa_25308 : String = at; if !(__mbt_aa_25307) { panic("assertion failed at relay_panel_wbtest.mbt:225: " + __mbt_aa_25308) } }
+    { let __mbt_aa_25309 = t.find("#dev") is Some(_); let __mbt_aa_25310 : String = at; if !(__mbt_aa_25309) { panic("assertion failed at relay_panel_wbtest.mbt:226: " + __mbt_aa_25310) } }
+    { let __mbt_aa_25311 = t.find("显示全部 3 个") is Some(_); let __mbt_aa_25312 : String = at; if !(__mbt_aa_25311) { panic("assertion failed at relay_panel_wbtest.mbt:227: " + __mbt_aa_25312) } }
+    { let __mbt_aa_25313 = t.find("读取失败：飞书超时") is Some(_); let __mbt_aa_25314 : String = at; if !(__mbt_aa_25313) { panic("assertion failed at relay_panel_wbtest.mbt:228: " + __mbt_aa_25314) } }
     // in order down the column: the search, 最近接力过, #dev, 显示全部, what was not read
     let y = fn(w : String) { mbt_compat::opt_unwrap(t.rect_of(w)).1 }
-    { let __mbt_aa_25317 = y("搜索频道或群，或粘贴 Slack 消息链接") < y("最近接力过"); let __mbt_aa_25318 : String = at; if !(__mbt_aa_25317) { panic("assertion failed at relay_panel_wbtest.mbt:231: " + __mbt_aa_25318) } }
-    { let __mbt_aa_25319 = y("最近接力过") < y("#dev"); let __mbt_aa_25320 : String = at; if !(__mbt_aa_25319) { panic("assertion failed at relay_panel_wbtest.mbt:232: " + __mbt_aa_25320) } }
-    { let __mbt_aa_25321 = y("#dev") < y("显示全部 3 个"); let __mbt_aa_25322 : String = at; if !(__mbt_aa_25321) { panic("assertion failed at relay_panel_wbtest.mbt:233: " + __mbt_aa_25322) } }
-    { let __mbt_aa_25323 = y("显示全部 3 个") < y("读取失败：飞书超时"); let __mbt_aa_25324 : String = at; if !(__mbt_aa_25323) { panic("assertion failed at relay_panel_wbtest.mbt:234: " + __mbt_aa_25324) } }
+    { let __mbt_aa_25315 = y("搜索频道或群，或粘贴 Slack 消息链接") < y("最近接力过"); let __mbt_aa_25316 : String = at; if !(__mbt_aa_25315) { panic("assertion failed at relay_panel_wbtest.mbt:231: " + __mbt_aa_25316) } }
+    { let __mbt_aa_25317 = y("最近接力过") < y("#dev"); let __mbt_aa_25318 : String = at; if !(__mbt_aa_25317) { panic("assertion failed at relay_panel_wbtest.mbt:232: " + __mbt_aa_25318) } }
+    { let __mbt_aa_25319 = y("#dev") < y("显示全部 3 个"); let __mbt_aa_25320 : String = at; if !(__mbt_aa_25319) { panic("assertion failed at relay_panel_wbtest.mbt:233: " + __mbt_aa_25320) } }
+    { let __mbt_aa_25321 = y("显示全部 3 个") < y("读取失败：飞书超时"); let __mbt_aa_25322 : String = at; if !(__mbt_aa_25321) { panic("assertion failed at relay_panel_wbtest.mbt:234: " + __mbt_aa_25322) } }
     // nothing picked: 接力 there, not to be pressed; pressed, nothing relayed
-    { let __mbt_aa_25325 = t.all(.Button, label="接力").length() == 1; let __mbt_aa_25326 : String = at; if !(__mbt_aa_25325) { panic("assertion failed at relay_panel_wbtest.mbt:236: " + __mbt_aa_25326) } }
-    { let __mbt_aa_25327 = !relay_go_ready(t, "接力"); let __mbt_aa_25328 : String = at; if !(__mbt_aa_25327) { panic("assertion failed at relay_panel_wbtest.mbt:237: " + __mbt_aa_25328) } }
+    { let __mbt_aa_25323 = t.all(.Button, label="接力").length() == 1; let __mbt_aa_25324 : String = at; if !(__mbt_aa_25323) { panic("assertion failed at relay_panel_wbtest.mbt:236: " + __mbt_aa_25324) } }
+    { let __mbt_aa_25325 = !relay_go_ready(t, "接力"); let __mbt_aa_25326 : String = at; if !(__mbt_aa_25325) { panic("assertion failed at relay_panel_wbtest.mbt:237: " + __mbt_aa_25326) } }
     relay_press(t, "接力")
     t.frame()
-    { let __mbt_aa_25329 = named(calls, "chat.relay").length(); let __mbt_aa_25330 = 0; let __mbt_aa_25331 : String = at; if !(__mbt_aa_25329 == __mbt_aa_25330) { panic("assert_eq failed at relay_panel_wbtest.mbt:240" + ": " + __mbt_aa_25331) } }
+    { let __mbt_aa_25327 = named(calls, "chat.relay").length(); let __mbt_aa_25328 = 0; let __mbt_aa_25329 : String = at; if !(__mbt_aa_25327 == __mbt_aa_25328) { panic("assert_eq failed at relay_panel_wbtest.mbt:240" + ": " + __mbt_aa_25329) } }
     // 显示全部: all of them asked for and shown, 最近接力过 and it gone
     t.tap_text("显示全部 3 个")
     t.run_for(ui::move_most_ms)
-    { let __mbt_aa_25332 = mbt_compat::arr_iter(named(calls, "chat.relayView")).any(fn(m) { settings::flag(Some(m.params), "all") }); let __mbt_aa_25333 : String = at; if !(__mbt_aa_25332) { panic("assertion failed at relay_panel_wbtest.mbt:244: " + __mbt_aa_25333) } }
-    { let __mbt_aa_25334 = t.find("#qa") is Some(_); let __mbt_aa_25335 : String = at; if !(__mbt_aa_25334) { panic("assertion failed at relay_panel_wbtest.mbt:245: " + __mbt_aa_25335) } }
-    { let __mbt_aa_25336 = t.find("最近接力过") is Option::None; let __mbt_aa_25337 : String = at; if !(__mbt_aa_25336) { panic("assertion failed at relay_panel_wbtest.mbt:246: " + __mbt_aa_25337) } }
-    { let __mbt_aa_25338 = t.find("显示全部 3 个") is Option::None; let __mbt_aa_25339 : String = at; if !(__mbt_aa_25338) { panic("assertion failed at relay_panel_wbtest.mbt:247: " + __mbt_aa_25339) } }
+    { let __mbt_aa_25330 = mbt_compat::arr_iter(named(calls, "chat.relayView")).any(fn(m) { settings::flag(Some(m.params), "all") }); let __mbt_aa_25331 : String = at; if !(__mbt_aa_25330) { panic("assertion failed at relay_panel_wbtest.mbt:244: " + __mbt_aa_25331) } }
+    { let __mbt_aa_25332 = t.find("#qa") is Some(_); let __mbt_aa_25333 : String = at; if !(__mbt_aa_25332) { panic("assertion failed at relay_panel_wbtest.mbt:245: " + __mbt_aa_25333) } }
+    { let __mbt_aa_25334 = t.find("最近接力过") is Option::None; let __mbt_aa_25335 : String = at; if !(__mbt_aa_25334) { panic("assertion failed at relay_panel_wbtest.mbt:246: " + __mbt_aa_25335) } }
+    { let __mbt_aa_25336 = t.find("显示全部 3 个") is Option::None; let __mbt_aa_25337 : String = at; if !(__mbt_aa_25336) { panic("assertion failed at relay_panel_wbtest.mbt:247: " + __mbt_aa_25337) } }
     relay_cancelled(t, at)
   }
 }
@@ -232,42 +232,42 @@ test "接力到频道 on each screen: a place picked, 换一个 shows the bots o
     t.tap_text("搜索频道或群，或粘贴 Slack 消息链接")
     t.type_text("zzz")
     t.run_for(ui::move_most_ms)
-    { let __mbt_aa_25340 = t.find("没有匹配的频道或群") is Some(_); let __mbt_aa_25341 : String = "\{at}: \{mbt_compat::arr_map(t.words(), fn(w) { w.0 }).join("|")}"; if !(__mbt_aa_25340) { panic("assertion failed at relay_panel_wbtest.mbt:263: " + __mbt_aa_25341) } }
+    { let __mbt_aa_25338 = t.find("没有匹配的频道或群") is Some(_); let __mbt_aa_25339 : String = "\{at}: \{mbt_compat::arr_map(t.words(), fn(w) { w.0 }).join("|")}"; if !(__mbt_aa_25338) { panic("assertion failed at relay_panel_wbtest.mbt:263: " + __mbt_aa_25339) } }
     sfbase::relaying.query.set("")
     t.run_for(ui::move_most_ms)
     t.tap_text("#dev")
     t.run_for(ui::move_most_ms)
     // asked who replies there: the place's key
-    { let __mbt_aa_25342 = mbt_compat::arr_iter(named(calls, "chat.relayView")).any(fn(m) { settings::text(Some(m.params), "place") == "slack:T/C1" }); let __mbt_aa_25343 : String = at; if !(__mbt_aa_25342) { panic("assertion failed at relay_panel_wbtest.mbt:269: " + __mbt_aa_25343) } }
-    { let __mbt_aa_25344 = t.find("星火助手") is Some(_); let __mbt_aa_25345 : String = "\{at}: \{mbt_compat::arr_map(t.words(), fn(w) { w.0 }).join("|")}"; if !(__mbt_aa_25344) { panic("assertion failed at relay_panel_wbtest.mbt:270: " + __mbt_aa_25345) } }
-    { let __mbt_aa_25346 = t.find("由哪个机器人回复") is Option::None; let __mbt_aa_25347 : String = at; if !(__mbt_aa_25346) { panic("assertion failed at relay_panel_wbtest.mbt:271: " + __mbt_aa_25347) } }
+    { let __mbt_aa_25340 = mbt_compat::arr_iter(named(calls, "chat.relayView")).any(fn(m) { settings::text(Some(m.params), "place") == "slack:T/C1" }); let __mbt_aa_25341 : String = at; if !(__mbt_aa_25340) { panic("assertion failed at relay_panel_wbtest.mbt:269: " + __mbt_aa_25341) } }
+    { let __mbt_aa_25342 = t.find("星火助手") is Some(_); let __mbt_aa_25343 : String = "\{at}: \{mbt_compat::arr_map(t.words(), fn(w) { w.0 }).join("|")}"; if !(__mbt_aa_25342) { panic("assertion failed at relay_panel_wbtest.mbt:270: " + __mbt_aa_25343) } }
+    { let __mbt_aa_25344 = t.find("由哪个机器人回复") is Option::None; let __mbt_aa_25345 : String = at; if !(__mbt_aa_25344) { panic("assertion failed at relay_panel_wbtest.mbt:271: " + __mbt_aa_25345) } }
     t.tap_text("换一个")
     t.run_for(ui::move_most_ms)
-    { let __mbt_aa_25348 = t.find("由哪个机器人回复") is Some(_); let __mbt_aa_25349 : String = at; if !(__mbt_aa_25348) { panic("assertion failed at relay_panel_wbtest.mbt:274: " + __mbt_aa_25349) } }
-    { let __mbt_aa_25350 = t.find("在频道里") is Some(_); let __mbt_aa_25351 : String = at; if !(__mbt_aa_25350) { panic("assertion failed at relay_panel_wbtest.mbt:275: " + __mbt_aa_25351) } }
-    { let __mbt_aa_25352 = t.find("接力时加入") is Some(_); let __mbt_aa_25353 : String = at; if !(__mbt_aa_25352) { panic("assertion failed at relay_panel_wbtest.mbt:276: " + __mbt_aa_25353) } }
-    { let __mbt_aa_25354 = t.find("需要频道里的人邀请") is Some(_); let __mbt_aa_25355 : String = at; if !(__mbt_aa_25354) { panic("assertion failed at relay_panel_wbtest.mbt:277: " + __mbt_aa_25355) } }
-    { let __mbt_aa_25356 = t.find("复制邀请") is Some(_); let __mbt_aa_25357 : String = at; if !(__mbt_aa_25356) { panic("assertion failed at relay_panel_wbtest.mbt:278: " + __mbt_aa_25357) } }
+    { let __mbt_aa_25346 = t.find("由哪个机器人回复") is Some(_); let __mbt_aa_25347 : String = at; if !(__mbt_aa_25346) { panic("assertion failed at relay_panel_wbtest.mbt:274: " + __mbt_aa_25347) } }
+    { let __mbt_aa_25348 = t.find("在频道里") is Some(_); let __mbt_aa_25349 : String = at; if !(__mbt_aa_25348) { panic("assertion failed at relay_panel_wbtest.mbt:275: " + __mbt_aa_25349) } }
+    { let __mbt_aa_25350 = t.find("接力时加入") is Some(_); let __mbt_aa_25351 : String = at; if !(__mbt_aa_25350) { panic("assertion failed at relay_panel_wbtest.mbt:276: " + __mbt_aa_25351) } }
+    { let __mbt_aa_25352 = t.find("需要频道里的人邀请") is Some(_); let __mbt_aa_25353 : String = at; if !(__mbt_aa_25352) { panic("assertion failed at relay_panel_wbtest.mbt:277: " + __mbt_aa_25353) } }
+    { let __mbt_aa_25354 = t.find("复制邀请") is Some(_); let __mbt_aa_25355 : String = at; if !(__mbt_aa_25354) { panic("assertion failed at relay_panel_wbtest.mbt:278: " + __mbt_aa_25355) } }
     // one only a person there can invite: not taken
     t.tap_text("星火三号")
     t.run_for(ui::move_most_ms)
-    { let __mbt_aa_25358 = sfbase::relaying.bot.get(); let __mbt_aa_25359 = ""; let __mbt_aa_25360 : String = at; if !(__mbt_aa_25358 == __mbt_aa_25359) { panic("assert_eq failed at relay_panel_wbtest.mbt:282" + ": " + __mbt_aa_25360) } }
+    { let __mbt_aa_25356 = sfbase::relaying.bot.get(); let __mbt_aa_25357 = ""; let __mbt_aa_25358 : String = at; if !(__mbt_aa_25356 == __mbt_aa_25357) { panic("assert_eq failed at relay_panel_wbtest.mbt:282" + ": " + __mbt_aa_25358) } }
     // one that joins it: replies there, the choice closed, said so under the place
     t.tap_text("星火二号")
     t.run_for(ui::move_most_ms)
-    { let __mbt_aa_25361 = sfbase::relaying.bot.get(); let __mbt_aa_25362 = "slack-2"; let __mbt_aa_25363 : String = at; if !(__mbt_aa_25361 == __mbt_aa_25362) { panic("assert_eq failed at relay_panel_wbtest.mbt:286" + ": " + __mbt_aa_25363) } }
-    { let __mbt_aa_25364 = t.find("由哪个机器人回复") is Option::None; let __mbt_aa_25365 : String = at; if !(__mbt_aa_25364) { panic("assertion failed at relay_panel_wbtest.mbt:287: " + __mbt_aa_25365) } }
-    { let __mbt_aa_25366 = t.find(" · 接力时加入") is Some(_); let __mbt_aa_25367 : String = "\{at}: \{mbt_compat::arr_map(t.words(), fn(w) { w.0 }).join("|")}"; if !(__mbt_aa_25366) { panic("assertion failed at relay_panel_wbtest.mbt:288: " + __mbt_aa_25367) } }
-    { let __mbt_aa_25368 = t.audit(); let __mbt_aa_25369 : String = at; if !(__mbt_aa_25368 == []) { panic("assert_eq failed at relay_panel_wbtest.mbt:289" + ": " + __mbt_aa_25369) } }
+    { let __mbt_aa_25359 = sfbase::relaying.bot.get(); let __mbt_aa_25360 = "slack-2"; let __mbt_aa_25361 : String = at; if !(__mbt_aa_25359 == __mbt_aa_25360) { panic("assert_eq failed at relay_panel_wbtest.mbt:286" + ": " + __mbt_aa_25361) } }
+    { let __mbt_aa_25362 = t.find("由哪个机器人回复") is Option::None; let __mbt_aa_25363 : String = at; if !(__mbt_aa_25362) { panic("assertion failed at relay_panel_wbtest.mbt:287: " + __mbt_aa_25363) } }
+    { let __mbt_aa_25364 = t.find(" · 接力时加入") is Some(_); let __mbt_aa_25365 : String = "\{at}: \{mbt_compat::arr_map(t.words(), fn(w) { w.0 }).join("|")}"; if !(__mbt_aa_25364) { panic("assertion failed at relay_panel_wbtest.mbt:288: " + __mbt_aa_25365) } }
+    { let __mbt_aa_25366 = t.audit(); let __mbt_aa_25367 : String = at; if !(__mbt_aa_25366 == []) { panic("assert_eq failed at relay_panel_wbtest.mbt:289" + ": " + __mbt_aa_25367) } }
     relay_press(t, "接力到 #dev")
     t.run_for(ui::move_most_ms)
     let relayed = named(calls, "chat.relay")
-    { let __mbt_aa_25370 = relayed.length(); let __mbt_aa_25371 = 1; let __mbt_aa_25372 : String = at; if !(__mbt_aa_25370 == __mbt_aa_25371) { panic("assert_eq failed at relay_panel_wbtest.mbt:293" + ": " + __mbt_aa_25372) } }
-    { let __mbt_aa_25373 = settings::text(Some(relayed[0].params), "connect"); let __mbt_aa_25374 = "slack-2"; let __mbt_aa_25375 : String = at; if !(__mbt_aa_25373 == __mbt_aa_25374) { panic("assert_eq failed at relay_panel_wbtest.mbt:294" + ": " + __mbt_aa_25375) } }
-    { let __mbt_aa_25376 = settings::text(Some(relayed[0].params), "channel"); let __mbt_aa_25377 = "C1"; let __mbt_aa_25378 : String = at; if !(__mbt_aa_25376 == __mbt_aa_25377) { panic("assert_eq failed at relay_panel_wbtest.mbt:295" + ": " + __mbt_aa_25378) } }
-    { let __mbt_aa_25379 = settings::flag(Some(relayed[0].params), "join"); let __mbt_aa_25380 : String = at; if !(__mbt_aa_25379) { panic("assertion failed at relay_panel_wbtest.mbt:296: " + __mbt_aa_25380) } }
+    { let __mbt_aa_25368 = relayed.length(); let __mbt_aa_25369 = 1; let __mbt_aa_25370 : String = at; if !(__mbt_aa_25368 == __mbt_aa_25369) { panic("assert_eq failed at relay_panel_wbtest.mbt:293" + ": " + __mbt_aa_25370) } }
+    { let __mbt_aa_25371 = settings::text(Some(relayed[0].params), "connect"); let __mbt_aa_25372 = "slack-2"; let __mbt_aa_25373 : String = at; if !(__mbt_aa_25371 == __mbt_aa_25372) { panic("assert_eq failed at relay_panel_wbtest.mbt:294" + ": " + __mbt_aa_25373) } }
+    { let __mbt_aa_25374 = settings::text(Some(relayed[0].params), "channel"); let __mbt_aa_25375 = "C1"; let __mbt_aa_25376 : String = at; if !(__mbt_aa_25374 == __mbt_aa_25375) { panic("assert_eq failed at relay_panel_wbtest.mbt:295" + ": " + __mbt_aa_25376) } }
+    { let __mbt_aa_25377 = settings::flag(Some(relayed[0].params), "join"); let __mbt_aa_25378 : String = at; if !(__mbt_aa_25377) { panic("assertion failed at relay_panel_wbtest.mbt:296: " + __mbt_aa_25378) } }
     presented_rested(t)
-    { let __mbt_aa_25381 = relay_dialog(t) is Option::None; let __mbt_aa_25382 : String = "\{at}: still up once relayed"; if !(__mbt_aa_25381) { panic("assertion failed at relay_panel_wbtest.mbt:298: " + __mbt_aa_25382) } }
+    { let __mbt_aa_25379 = relay_dialog(t) is Option::None; let __mbt_aa_25380 : String = "\{at}: still up once relayed"; if !(__mbt_aa_25379) { panic("assertion failed at relay_panel_wbtest.mbt:298: " + __mbt_aa_25380) } }
   }
 }
 
@@ -280,26 +280,26 @@ test "接力到频道 on each screen: a place picked in place of the search, 更
     let t = relay_over(relay_src(calls), platform=platform, wide=wide)
     t.tap_text("#dev")
     t.run_for(ui::move_most_ms)
-    { let __mbt_aa_25383 = t.find("新 thread · 更换") is Some(_); let __mbt_aa_25384 : String = "\{at}: \{mbt_compat::arr_map(t.words(), fn(w) { w.0 }).join("|")}"; if !(__mbt_aa_25383) { panic("assertion failed at relay_panel_wbtest.mbt:311: " + __mbt_aa_25384) } }
-    { let __mbt_aa_25385 = t.find("那里由") is Some(_); let __mbt_aa_25386 : String = at; if !(__mbt_aa_25385) { panic("assertion failed at relay_panel_wbtest.mbt:312: " + __mbt_aa_25386) } }
-    { let __mbt_aa_25387 = t.find("开头附一句（可选）") is Some(_); let __mbt_aa_25388 : String = at; if !(__mbt_aa_25387) { panic("assertion failed at relay_panel_wbtest.mbt:313: " + __mbt_aa_25388) } }
-    { let __mbt_aa_25389 = t.find("例如：@某人 帮看下这个方案") is Some(_); let __mbt_aa_25390 : String = at; if !(__mbt_aa_25389) { panic("assertion failed at relay_panel_wbtest.mbt:314: " + __mbt_aa_25390) } }
-    { let __mbt_aa_25391 = t.find("搜索频道或群，或粘贴 Slack 消息链接") is Option::None; let __mbt_aa_25392 : String = at; if !(__mbt_aa_25391) { panic("assertion failed at relay_panel_wbtest.mbt:315: " + __mbt_aa_25392) } }
-    { let __mbt_aa_25393 = t.find("最近接力过") is Option::None; let __mbt_aa_25394 : String = at; if !(__mbt_aa_25393) { panic("assertion failed at relay_panel_wbtest.mbt:316: " + __mbt_aa_25394) } }
+    { let __mbt_aa_25381 = t.find("新 thread · 更换") is Some(_); let __mbt_aa_25382 : String = "\{at}: \{mbt_compat::arr_map(t.words(), fn(w) { w.0 }).join("|")}"; if !(__mbt_aa_25381) { panic("assertion failed at relay_panel_wbtest.mbt:311: " + __mbt_aa_25382) } }
+    { let __mbt_aa_25383 = t.find("那里由") is Some(_); let __mbt_aa_25384 : String = at; if !(__mbt_aa_25383) { panic("assertion failed at relay_panel_wbtest.mbt:312: " + __mbt_aa_25384) } }
+    { let __mbt_aa_25385 = t.find("开头附一句（可选）") is Some(_); let __mbt_aa_25386 : String = at; if !(__mbt_aa_25385) { panic("assertion failed at relay_panel_wbtest.mbt:313: " + __mbt_aa_25386) } }
+    { let __mbt_aa_25387 = t.find("例如：@某人 帮看下这个方案") is Some(_); let __mbt_aa_25388 : String = at; if !(__mbt_aa_25387) { panic("assertion failed at relay_panel_wbtest.mbt:314: " + __mbt_aa_25388) } }
+    { let __mbt_aa_25389 = t.find("搜索频道或群，或粘贴 Slack 消息链接") is Option::None; let __mbt_aa_25390 : String = at; if !(__mbt_aa_25389) { panic("assertion failed at relay_panel_wbtest.mbt:315: " + __mbt_aa_25390) } }
+    { let __mbt_aa_25391 = t.find("最近接力过") is Option::None; let __mbt_aa_25392 : String = at; if !(__mbt_aa_25391) { panic("assertion failed at relay_panel_wbtest.mbt:316: " + __mbt_aa_25392) } }
     relay_via_at_right(t)
     // under the place: who replies there, then the note
     let y = fn(w : String) { mbt_compat::opt_unwrap(t.rect_of(w)).1 }
-    { let __mbt_aa_25395 = y("#dev") < y("那里由"); let __mbt_aa_25396 : String = at; if !(__mbt_aa_25395) { panic("assertion failed at relay_panel_wbtest.mbt:320: " + __mbt_aa_25396) } }
-    { let __mbt_aa_25397 = y("那里由") < y("开头附一句（可选）"); let __mbt_aa_25398 : String = at; if !(__mbt_aa_25397) { panic("assertion failed at relay_panel_wbtest.mbt:321: " + __mbt_aa_25398) } }
-    { let __mbt_aa_25399 = y("开头附一句（可选）") < y("例如：@某人 帮看下这个方案"); let __mbt_aa_25400 : String = at; if !(__mbt_aa_25399) { panic("assertion failed at relay_panel_wbtest.mbt:322: " + __mbt_aa_25400) } }
-    { let __mbt_aa_25401 = relay_go_ready(t, "接力到 #dev"); let __mbt_aa_25402 : String = at; if !(__mbt_aa_25401) { panic("assertion failed at relay_panel_wbtest.mbt:323: " + __mbt_aa_25402) } }
+    { let __mbt_aa_25393 = y("#dev") < y("那里由"); let __mbt_aa_25394 : String = at; if !(__mbt_aa_25393) { panic("assertion failed at relay_panel_wbtest.mbt:320: " + __mbt_aa_25394) } }
+    { let __mbt_aa_25395 = y("那里由") < y("开头附一句（可选）"); let __mbt_aa_25396 : String = at; if !(__mbt_aa_25395) { panic("assertion failed at relay_panel_wbtest.mbt:321: " + __mbt_aa_25396) } }
+    { let __mbt_aa_25397 = y("开头附一句（可选）") < y("例如：@某人 帮看下这个方案"); let __mbt_aa_25398 : String = at; if !(__mbt_aa_25397) { panic("assertion failed at relay_panel_wbtest.mbt:322: " + __mbt_aa_25398) } }
+    { let __mbt_aa_25399 = relay_go_ready(t, "接力到 #dev"); let __mbt_aa_25400 : String = at; if !(__mbt_aa_25399) { panic("assertion failed at relay_panel_wbtest.mbt:323: " + __mbt_aa_25400) } }
     // pressed again: let go of
     t.tap_text("#dev")
     t.run_for(ui::move_most_ms)
-    { let __mbt_aa_25403 = t.find("接力到 #dev") is Option::None; let __mbt_aa_25404 : String = at; if !(__mbt_aa_25403) { panic("assertion failed at relay_panel_wbtest.mbt:327: " + __mbt_aa_25404) } }
-    { let __mbt_aa_25405 = t.find("开头附一句（可选）") is Option::None; let __mbt_aa_25406 : String = at; if !(__mbt_aa_25405) { panic("assertion failed at relay_panel_wbtest.mbt:328: " + __mbt_aa_25406) } }
-    { let __mbt_aa_25407 = t.find("搜索频道或群，或粘贴 Slack 消息链接") is Some(_); let __mbt_aa_25408 : String = at; if !(__mbt_aa_25407) { panic("assertion failed at relay_panel_wbtest.mbt:329: " + __mbt_aa_25408) } }
-    { let __mbt_aa_25409 = t.find("最近接力过") is Some(_); let __mbt_aa_25410 : String = at; if !(__mbt_aa_25409) { panic("assertion failed at relay_panel_wbtest.mbt:330: " + __mbt_aa_25410) } }
+    { let __mbt_aa_25401 = t.find("接力到 #dev") is Option::None; let __mbt_aa_25402 : String = at; if !(__mbt_aa_25401) { panic("assertion failed at relay_panel_wbtest.mbt:327: " + __mbt_aa_25402) } }
+    { let __mbt_aa_25403 = t.find("开头附一句（可选）") is Option::None; let __mbt_aa_25404 : String = at; if !(__mbt_aa_25403) { panic("assertion failed at relay_panel_wbtest.mbt:328: " + __mbt_aa_25404) } }
+    { let __mbt_aa_25405 = t.find("搜索频道或群，或粘贴 Slack 消息链接") is Some(_); let __mbt_aa_25406 : String = at; if !(__mbt_aa_25405) { panic("assertion failed at relay_panel_wbtest.mbt:329: " + __mbt_aa_25406) } }
+    { let __mbt_aa_25407 = t.find("最近接力过") is Some(_); let __mbt_aa_25408 : String = at; if !(__mbt_aa_25407) { panic("assertion failed at relay_panel_wbtest.mbt:330: " + __mbt_aa_25408) } }
     relay_cancelled(t, at)
   }
 }
@@ -315,10 +315,10 @@ test "接力到频道 on each screen: a Slack message's link typed offers its th
     t.tap_text("搜索频道或群，或粘贴 Slack 消息链接")
     t.type_text(link)
     t.run_for(ui::move_most_ms)
-    { let __mbt_aa_25411 = t.find("接力到这个 Slack thread") is Some(_); let __mbt_aa_25412 : String = "\{at}: \{mbt_compat::arr_map(t.words(), fn(w) { w.0 }).join("|")}"; if !(__mbt_aa_25411) { panic("assertion failed at relay_panel_wbtest.mbt:346: " + __mbt_aa_25412) } }
-    { let __mbt_aa_25413 = t.find("已有 thread · agent 先读之前的消息") is Some(_); let __mbt_aa_25414 : String = at; if !(__mbt_aa_25413) { panic("assertion failed at relay_panel_wbtest.mbt:347: " + __mbt_aa_25414) } }
-    { let __mbt_aa_25415 = t.find("开头附一句（可选）") is Some(_); let __mbt_aa_25416 : String = at; if !(__mbt_aa_25415) { panic("assertion failed at relay_panel_wbtest.mbt:348: " + __mbt_aa_25416) } }
-    { let __mbt_aa_25417 = relay_go_ready(t, "接力"); let __mbt_aa_25418 : String = at; if !(__mbt_aa_25417) { panic("assertion failed at relay_panel_wbtest.mbt:349: " + __mbt_aa_25418) } }
+    { let __mbt_aa_25409 = t.find("接力到这个 Slack thread") is Some(_); let __mbt_aa_25410 : String = "\{at}: \{mbt_compat::arr_map(t.words(), fn(w) { w.0 }).join("|")}"; if !(__mbt_aa_25409) { panic("assertion failed at relay_panel_wbtest.mbt:346: " + __mbt_aa_25410) } }
+    { let __mbt_aa_25411 = t.find("已有 thread · agent 先读之前的消息") is Some(_); let __mbt_aa_25412 : String = at; if !(__mbt_aa_25411) { panic("assertion failed at relay_panel_wbtest.mbt:347: " + __mbt_aa_25412) } }
+    { let __mbt_aa_25413 = t.find("开头附一句（可选）") is Some(_); let __mbt_aa_25414 : String = at; if !(__mbt_aa_25413) { panic("assertion failed at relay_panel_wbtest.mbt:348: " + __mbt_aa_25414) } }
+    { let __mbt_aa_25415 = relay_go_ready(t, "接力"); let __mbt_aa_25416 : String = at; if !(__mbt_aa_25415) { panic("assertion failed at relay_panel_wbtest.mbt:349: " + __mbt_aa_25416) } }
     t.tap_text("例如：@某人 帮看下这个方案")
     t.type_text("看下")
     t.frame()
@@ -330,26 +330,26 @@ test "接力到频道 on each screen: a Slack message's link typed offers its th
     // relayed: on its way out, all it showed kept as it was, the thread and the note, a sheet as tall, till it is gone
     let mut frames = 0
     while t.find("接力到频道") is Some(_) && frames < 120 {
-      { let __mbt_aa_25419 = t.find("接力到这个 Slack thread") is Some(_); let __mbt_aa_25420 : String = "\{at}: the thread gone on its way out"; if !(__mbt_aa_25419) { panic("assertion failed at relay_panel_wbtest.mbt:361: " + __mbt_aa_25420) } }
-      { let __mbt_aa_25421 = t.find("开头附一句（可选）") is Some(_); let __mbt_aa_25422 : String = "\{at}: the note gone on its way out"; if !(__mbt_aa_25421) { panic("assertion failed at relay_panel_wbtest.mbt:362: " + __mbt_aa_25422) } }
+      { let __mbt_aa_25417 = t.find("接力到这个 Slack thread") is Some(_); let __mbt_aa_25418 : String = "\{at}: the thread gone on its way out"; if !(__mbt_aa_25417) { panic("assertion failed at relay_panel_wbtest.mbt:361: " + __mbt_aa_25418) } }
+      { let __mbt_aa_25419 = t.find("开头附一句（可选）") is Some(_); let __mbt_aa_25420 : String = "\{at}: the note gone on its way out"; if !(__mbt_aa_25419) { panic("assertion failed at relay_panel_wbtest.mbt:362: " + __mbt_aa_25420) } }
       if !wide {
         // (as tall within 0.01: each place drawn is its own sum on the sheet's way, parting in its last bit)
         let now = y("取消") - y("接力到频道")
-        { let __mbt_aa_25423 = (now - tall).abs() < 0.01; let __mbt_aa_25424 : String = "\{at}: its height on its way out, \{frames} frames on: \{mbt_compat::double_to_string(now)}, \{mbt_compat::double_to_string(tall)} as it was"; if !(__mbt_aa_25423) { panic("assertion failed at relay_panel_wbtest.mbt:366: " + __mbt_aa_25424) } }
+        { let __mbt_aa_25421 = (now - tall).abs() < 0.01; let __mbt_aa_25422 : String = "\{at}: its height on its way out, \{frames} frames on: \{mbt_compat::double_to_string(now)}, \{mbt_compat::double_to_string(tall)} as it was"; if !(__mbt_aa_25421) { panic("assertion failed at relay_panel_wbtest.mbt:366: " + __mbt_aa_25422) } }
       }
       t.frame()
       frames += 1
     }
-    { let __mbt_aa_25425 = frames > 1; let __mbt_aa_25426 : String = "\{at}: gone at once"; if !(__mbt_aa_25425) { panic("assertion failed at relay_panel_wbtest.mbt:371: " + __mbt_aa_25426) } }
+    { let __mbt_aa_25423 = frames > 1; let __mbt_aa_25424 : String = "\{at}: gone at once"; if !(__mbt_aa_25423) { panic("assertion failed at relay_panel_wbtest.mbt:371: " + __mbt_aa_25424) } }
     let relayed = named(calls, "chat.relay")
-    { let __mbt_aa_25427 = relayed.length(); let __mbt_aa_25428 = 1; let __mbt_aa_25429 : String = at; if !(__mbt_aa_25427 == __mbt_aa_25428) { panic("assert_eq failed at relay_panel_wbtest.mbt:373" + ": " + __mbt_aa_25429) } }
-    { let __mbt_aa_25430 = settings::text(Some(relayed[0].params), "link"); let __mbt_aa_25431 = link; let __mbt_aa_25432 : String = at; if !(__mbt_aa_25430 == __mbt_aa_25431) { panic("assert_eq failed at relay_panel_wbtest.mbt:374" + ": " + __mbt_aa_25432) } }
-    { let __mbt_aa_25433 = settings::text(Some(relayed[0].params), "connect"); let __mbt_aa_25434 = "slack-1"; let __mbt_aa_25435 : String = at; if !(__mbt_aa_25433 == __mbt_aa_25434) { panic("assert_eq failed at relay_panel_wbtest.mbt:375" + ": " + __mbt_aa_25435) } }
-    { let __mbt_aa_25436 = settings::text(Some(relayed[0].params), "note"); let __mbt_aa_25437 = "看下"; let __mbt_aa_25438 : String = at; if !(__mbt_aa_25436 == __mbt_aa_25437) { panic("assert_eq failed at relay_panel_wbtest.mbt:376" + ": " + __mbt_aa_25438) } }
+    { let __mbt_aa_25425 = relayed.length(); let __mbt_aa_25426 = 1; let __mbt_aa_25427 : String = at; if !(__mbt_aa_25425 == __mbt_aa_25426) { panic("assert_eq failed at relay_panel_wbtest.mbt:373" + ": " + __mbt_aa_25427) } }
+    { let __mbt_aa_25428 = settings::text(Some(relayed[0].params), "link"); let __mbt_aa_25429 = link; let __mbt_aa_25430 : String = at; if !(__mbt_aa_25428 == __mbt_aa_25429) { panic("assert_eq failed at relay_panel_wbtest.mbt:374" + ": " + __mbt_aa_25430) } }
+    { let __mbt_aa_25431 = settings::text(Some(relayed[0].params), "connect"); let __mbt_aa_25432 = "slack-1"; let __mbt_aa_25433 : String = at; if !(__mbt_aa_25431 == __mbt_aa_25432) { panic("assert_eq failed at relay_panel_wbtest.mbt:375" + ": " + __mbt_aa_25433) } }
+    { let __mbt_aa_25434 = settings::text(Some(relayed[0].params), "note"); let __mbt_aa_25435 = "看下"; let __mbt_aa_25436 : String = at; if !(__mbt_aa_25434 == __mbt_aa_25435) { panic("assert_eq failed at relay_panel_wbtest.mbt:376" + ": " + __mbt_aa_25436) } }
     t.run_for(ui::move_most_ms)
     presented_rested(t)
-    { let __mbt_aa_25439 = relay_dialog(t) is Option::None; let __mbt_aa_25440 : String = "\{at}: still up once relayed"; if !(__mbt_aa_25439) { panic("assertion failed at relay_panel_wbtest.mbt:379: " + __mbt_aa_25440) } }
-    { let __mbt_aa_25441 = t.find("已接力到 #dev") is Some(_); let __mbt_aa_25442 : String = at; if !(__mbt_aa_25441) { panic("assertion failed at relay_panel_wbtest.mbt:380: " + __mbt_aa_25442) } }
+    { let __mbt_aa_25437 = relay_dialog(t) is Option::None; let __mbt_aa_25438 : String = "\{at}: still up once relayed"; if !(__mbt_aa_25437) { panic("assertion failed at relay_panel_wbtest.mbt:379: " + __mbt_aa_25438) } }
+    { let __mbt_aa_25439 = t.find("已接力到 #dev") is Some(_); let __mbt_aa_25440 : String = at; if !(__mbt_aa_25439) { panic("assertion failed at relay_panel_wbtest.mbt:380: " + __mbt_aa_25440) } }
   }
 }
 
@@ -364,19 +364,19 @@ test "接力到频道 on each screen: 接力 pressed while the station relays it
     t.run_for(ui::move_most_ms)
     relay_press(t, "接力到 #dev")
     t.frame()
-    { let __mbt_aa_25443 = sfbase::relaying.busy.get(); let __mbt_aa_25444 : String = at; if !(__mbt_aa_25443) { panic("assertion failed at relay_panel_wbtest.mbt:395: " + __mbt_aa_25444) } }
+    { let __mbt_aa_25441 = sfbase::relaying.busy.get(); let __mbt_aa_25442 : String = at; if !(__mbt_aa_25441) { panic("assertion failed at relay_panel_wbtest.mbt:395: " + __mbt_aa_25442) } }
     relay_press(t, "接力到 #dev")
     t.frame()
-    { let __mbt_aa_25445 = named(calls, "chat.relay").length(); let __mbt_aa_25446 = 1; let __mbt_aa_25447 : String = at; if !(__mbt_aa_25445 == __mbt_aa_25446) { panic("assert_eq failed at relay_panel_wbtest.mbt:398" + ": " + __mbt_aa_25447) } }
+    { let __mbt_aa_25443 = named(calls, "chat.relay").length(); let __mbt_aa_25444 = 1; let __mbt_aa_25445 : String = at; if !(__mbt_aa_25443 == __mbt_aa_25444) { panic("assert_eq failed at relay_panel_wbtest.mbt:398" + ": " + __mbt_aa_25445) } }
     t.run_for(ui::move_most_ms)
-    { let __mbt_aa_25448 = relay_dialog(t) is Some(_); let __mbt_aa_25449 : String = "\{at}: gone while it relays"; if !(__mbt_aa_25448) { panic("assertion failed at relay_panel_wbtest.mbt:400: " + __mbt_aa_25449) } }
-    { let __mbt_aa_25450 = t.find("接力到 #dev") is Some(_); let __mbt_aa_25451 : String = at; if !(__mbt_aa_25450) { panic("assertion failed at relay_panel_wbtest.mbt:401: " + __mbt_aa_25451) } }
+    { let __mbt_aa_25446 = relay_dialog(t) is Some(_); let __mbt_aa_25447 : String = "\{at}: gone while it relays"; if !(__mbt_aa_25446) { panic("assertion failed at relay_panel_wbtest.mbt:400: " + __mbt_aa_25447) } }
+    { let __mbt_aa_25448 = t.find("接力到 #dev") is Some(_); let __mbt_aa_25449 : String = at; if !(__mbt_aa_25448) { panic("assertion failed at relay_panel_wbtest.mbt:401: " + __mbt_aa_25449) } }
     // 取消 while it relays: closed, what it was relaying left to go on (not let go of)
     relay_press(t, "取消")
     t.run_for(ui::move_most_ms)
     presented_rested(t)
-    { let __mbt_aa_25452 = relay_dialog(t) is Option::None; let __mbt_aa_25453 : String = at; if !(__mbt_aa_25452) { panic("assertion failed at relay_panel_wbtest.mbt:406: " + __mbt_aa_25453) } }
-    { let __mbt_aa_25454 = sfbase::relaying.busy.get(); let __mbt_aa_25455 : String = "\{at}: let go of while it relays"; if !(__mbt_aa_25454) { panic("assertion failed at relay_panel_wbtest.mbt:407: " + __mbt_aa_25455) } }
+    { let __mbt_aa_25450 = relay_dialog(t) is Option::None; let __mbt_aa_25451 : String = at; if !(__mbt_aa_25450) { panic("assertion failed at relay_panel_wbtest.mbt:406: " + __mbt_aa_25451) } }
+    { let __mbt_aa_25452 = sfbase::relaying.busy.get(); let __mbt_aa_25453 : String = "\{at}: let go of while it relays"; if !(__mbt_aa_25452) { panic("assertion failed at relay_panel_wbtest.mbt:407: " + __mbt_aa_25453) } }
     sfbase::relay_reset()
   }
 }
@@ -389,30 +389,30 @@ test "接力到频道 on each screen: its places being read, not read, none conn
     let at = "platform \{platform} wide \{wide}"
     // being read
     let t = relay_over(relay_src([], places=Option::None), platform=platform, wide=wide)
-    { let __mbt_aa_25456 = t.find("正在读取频道…") is Some(_); let __mbt_aa_25457 : String = "\{at}: \{mbt_compat::arr_map(t.words(), fn(w) { w.0 }).join("|")}"; if !(__mbt_aa_25456) { panic("assertion failed at relay_panel_wbtest.mbt:420: " + __mbt_aa_25457) } }
-    { let __mbt_aa_25458 = !relay_go_ready(t, "接力"); let __mbt_aa_25459 : String = at; if !(__mbt_aa_25458) { panic("assertion failed at relay_panel_wbtest.mbt:421: " + __mbt_aa_25459) } }
+    { let __mbt_aa_25454 = t.find("正在读取频道…") is Some(_); let __mbt_aa_25455 : String = "\{at}: \{mbt_compat::arr_map(t.words(), fn(w) { w.0 }).join("|")}"; if !(__mbt_aa_25454) { panic("assertion failed at relay_panel_wbtest.mbt:420: " + __mbt_aa_25455) } }
+    { let __mbt_aa_25456 = !relay_go_ready(t, "接力"); let __mbt_aa_25457 : String = at; if !(__mbt_aa_25456) { panic("assertion failed at relay_panel_wbtest.mbt:421: " + __mbt_aa_25457) } }
     relay_cancelled(t, at)
     // not read
     let t = relay_over(relay_src([], places=Some(Err(mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("code", mbt_compat::MbtJson::String("offline")), ("message", mbt_compat::MbtJson::String("站点不在线"))]))))), platform=platform, wide=wide)
-    { let __mbt_aa_25460 = t.find("站点不在线") is Some(_); let __mbt_aa_25461 : String = "\{at}: \{mbt_compat::arr_map(t.words(), fn(w) { w.0 }).join("|")}"; if !(__mbt_aa_25460) { panic("assertion failed at relay_panel_wbtest.mbt:425: " + __mbt_aa_25461) } }
-    { let __mbt_aa_25462 = t.find("正在读取频道…") is Option::None; let __mbt_aa_25463 : String = at; if !(__mbt_aa_25462) { panic("assertion failed at relay_panel_wbtest.mbt:426: " + __mbt_aa_25463) } }
+    { let __mbt_aa_25458 = t.find("站点不在线") is Some(_); let __mbt_aa_25459 : String = "\{at}: \{mbt_compat::arr_map(t.words(), fn(w) { w.0 }).join("|")}"; if !(__mbt_aa_25458) { panic("assertion failed at relay_panel_wbtest.mbt:425: " + __mbt_aa_25459) } }
+    { let __mbt_aa_25460 = t.find("正在读取频道…") is Option::None; let __mbt_aa_25461 : String = at; if !(__mbt_aa_25460) { panic("assertion failed at relay_panel_wbtest.mbt:426: " + __mbt_aa_25461) } }
     relay_cancelled(t, at)
     // none connected
     let t = relay_over(relay_src([], places=Some(Ok(mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("connects", mbt_compat::MbtJson::Array([]))]))))), platform=platform, wide=wide)
-    { let __mbt_aa_25464 = t.find("这个站点还没有连上 Slack、飞书或 Group") is Some(_); let __mbt_aa_25465 : String = "\{at}: \{mbt_compat::arr_map(t.words(), fn(w) { w.0 }).join("|")}"; if !(__mbt_aa_25464) { panic("assertion failed at relay_panel_wbtest.mbt:430: " + __mbt_aa_25465) } }
+    { let __mbt_aa_25462 = t.find("这个站点还没有连上 Slack、飞书或 Group") is Some(_); let __mbt_aa_25463 : String = "\{at}: \{mbt_compat::arr_map(t.words(), fn(w) { w.0 }).join("|")}"; if !(__mbt_aa_25462) { panic("assertion failed at relay_panel_wbtest.mbt:430: " + __mbt_aa_25463) } }
     relay_cancelled(t, at)
     // the bot in none: the core says so (the kept answer for the fixture's one bot lists two; this one, none)
     let calls : Array[Made] = []
     let base = relay_src(calls, places=Some(Ok(none_joined)))
-    let src : sfbase::Source = { let __mbt_su_b_25466 : sfbase::Source = base; sfbase::Source::{ topic_read: __mbt_su_b_25466.topic_read, topic_key: __mbt_su_b_25466.topic_key, topic_keyed: __mbt_su_b_25466.topic_keyed, topic_scope: __mbt_su_b_25466.topic_scope, topic_alive: __mbt_su_b_25466.topic_alive, topic_lease_own: __mbt_su_b_25466.topic_lease_own, waits: __mbt_su_b_25466.waits, generation: __mbt_su_b_25466.generation, call: fn(name, params, done) {
+    let src : sfbase::Source = { let __mbt_su_b_25464 : sfbase::Source = base; sfbase::Source::{ topic_read: __mbt_su_b_25464.topic_read, topic_key: __mbt_su_b_25464.topic_key, topic_keyed: __mbt_su_b_25464.topic_keyed, topic_scope: __mbt_su_b_25464.topic_scope, topic_alive: __mbt_su_b_25464.topic_alive, topic_lease_own: __mbt_su_b_25464.topic_lease_own, waits: __mbt_su_b_25464.waits, generation: __mbt_su_b_25464.generation, call: fn(name, params, done) {
       if name == "chat.relayView" {
         done(Ok(mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("link", mbt_compat::MbtJson::Null), ("bot", mbt_compat::MbtJson::String("slack-1")), ("bots", mbt_compat::MbtJson::Array([])), ("rows", mbt_compat::MbtJson::Array([])), ("recent", mbt_compat::MbtJson::False), ("total", mbt_compat::MbtJson::Number(Double::from_bits(0x0000000000000000UL.reinterpret_as_int64()), Option::None)), ("empty", mbt_compat::MbtJson::String("noPlaces")), ("unread", mbt_compat::MbtJson::Array([]))]))))
       } else {
         (base.call)(name, params, done)
       }
-    }, call_bytes: __mbt_su_b_25466.call_bytes, read_bytes: __mbt_su_b_25466.read_bytes, read_going: __mbt_su_b_25466.read_going, stream: __mbt_su_b_25466.stream, cancel: __mbt_su_b_25466.cancel, sign_in: __mbt_su_b_25466.sign_in, signing_in: __mbt_su_b_25466.signing_in, sign_in_step: __mbt_su_b_25466.sign_in_step, picture: __mbt_su_b_25466.picture, picture_waits: __mbt_su_b_25466.picture_waits, fatal: __mbt_su_b_25466.fatal, file: __mbt_su_b_25466.file, poster: __mbt_su_b_25466.poster, draft_picture: __mbt_su_b_25466.draft_picture, images: __mbt_su_b_25466.images, now: __mbt_su_b_25466.now, leave: __mbt_su_b_25466.leave, release: __mbt_su_b_25466.release, refresh: __mbt_su_b_25466.refresh, read_only: __mbt_su_b_25466.read_only, reads_ahead: __mbt_su_b_25466.reads_ahead, asks_devices: __mbt_su_b_25466.asks_devices, asks_outline: __mbt_su_b_25466.asks_outline, switches_ahead: __mbt_su_b_25466.switches_ahead, asks_station_updates: __mbt_su_b_25466.asks_station_updates, asks_station_move: __mbt_su_b_25466.asks_station_move, asks_station_workspaces: __mbt_su_b_25466.asks_station_workspaces, asks_terminals: __mbt_su_b_25466.asks_terminals, asks_agent_rates: __mbt_su_b_25466.asks_agent_rates, swr_views: __mbt_su_b_25466.swr_views, gates_opens: __mbt_su_b_25466.gates_opens } }
+    }, call_bytes: __mbt_su_b_25464.call_bytes, read_bytes: __mbt_su_b_25464.read_bytes, read_going: __mbt_su_b_25464.read_going, stream: __mbt_su_b_25464.stream, cancel: __mbt_su_b_25464.cancel, sign_in: __mbt_su_b_25464.sign_in, signing_in: __mbt_su_b_25464.signing_in, sign_in_step: __mbt_su_b_25464.sign_in_step, picture: __mbt_su_b_25464.picture, picture_waits: __mbt_su_b_25464.picture_waits, fatal: __mbt_su_b_25464.fatal, file: __mbt_su_b_25464.file, poster: __mbt_su_b_25464.poster, draft_picture: __mbt_su_b_25464.draft_picture, images: __mbt_su_b_25464.images, now: __mbt_su_b_25464.now, leave: __mbt_su_b_25464.leave, release: __mbt_su_b_25464.release, refresh: __mbt_su_b_25464.refresh, read_only: __mbt_su_b_25464.read_only, reads_ahead: __mbt_su_b_25464.reads_ahead, asks_devices: __mbt_su_b_25464.asks_devices, asks_outline: __mbt_su_b_25464.asks_outline, switches_ahead: __mbt_su_b_25464.switches_ahead, asks_station_updates: __mbt_su_b_25464.asks_station_updates, asks_station_move: __mbt_su_b_25464.asks_station_move, asks_station_workspaces: __mbt_su_b_25464.asks_station_workspaces, asks_terminals: __mbt_su_b_25464.asks_terminals, asks_agent_rates: __mbt_su_b_25464.asks_agent_rates, swr_views: __mbt_su_b_25464.swr_views, gates_opens: __mbt_su_b_25464.gates_opens } }
     let t = relay_over(src, platform=platform, wide=wide)
-    { let __mbt_aa_25467 = t.find("机器人还没加入任何频道或群") is Some(_); let __mbt_aa_25468 : String = "\{at}: \{mbt_compat::arr_map(t.words(), fn(w) { w.0 }).join("|")}"; if !(__mbt_aa_25467) { panic("assertion failed at relay_panel_wbtest.mbt:457: " + __mbt_aa_25468) } }
+    { let __mbt_aa_25465 = t.find("机器人还没加入任何频道或群") is Some(_); let __mbt_aa_25466 : String = "\{at}: \{mbt_compat::arr_map(t.words(), fn(w) { w.0 }).join("|")}"; if !(__mbt_aa_25465) { panic("assertion failed at relay_panel_wbtest.mbt:457: " + __mbt_aa_25466) } }
     relay_cancelled(t, at)
   }
 }
@@ -422,13 +422,13 @@ test "接力到频道 on each screen: its places being read, not read, none conn
 /// mention as the core answers (relay_mentions_kept).
 fn relay_with_people(src : sfbase::Source) -> sfbase::Source {
   let people : mbt_compat::MbtJson = mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("id", mbt_compat::MbtJson::String("U1")), ("name", mbt_compat::MbtJson::String("pengxiao")), ("aka", mbt_compat::MbtJson::String("Peng Xiao"))])), mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("id", mbt_compat::MbtJson::String("U2")), ("name", mbt_compat::MbtJson::String("peter"))]))])
-  { let __mbt_su_b_25469 : sfbase::Source = src; sfbase::Source::{ topic_read: __mbt_su_b_25469.topic_read, topic_key: __mbt_su_b_25469.topic_key, topic_keyed: __mbt_su_b_25469.topic_keyed, topic_scope: __mbt_su_b_25469.topic_scope, topic_alive: __mbt_su_b_25469.topic_alive, topic_lease_own: __mbt_su_b_25469.topic_lease_own, waits: __mbt_su_b_25469.waits, generation: __mbt_su_b_25469.generation, call: fn(name, params, done) {
+  { let __mbt_su_b_25467 : sfbase::Source = src; sfbase::Source::{ topic_read: __mbt_su_b_25467.topic_read, topic_key: __mbt_su_b_25467.topic_key, topic_keyed: __mbt_su_b_25467.topic_keyed, topic_scope: __mbt_su_b_25467.topic_scope, topic_alive: __mbt_su_b_25467.topic_alive, topic_lease_own: __mbt_su_b_25467.topic_lease_own, waits: __mbt_su_b_25467.waits, generation: __mbt_su_b_25467.generation, call: fn(name, params, done) {
     match name {
       "chat.relayPeople" => done(Ok(mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("people", people)]))))
       "chat.relayMentions" => done(Ok(relay_mentions_kept(settings::text(Some(params), "note"))))
       _ => (src.call)(name, params, done)
     }
-  }, call_bytes: __mbt_su_b_25469.call_bytes, read_bytes: __mbt_su_b_25469.read_bytes, read_going: __mbt_su_b_25469.read_going, stream: __mbt_su_b_25469.stream, cancel: __mbt_su_b_25469.cancel, sign_in: __mbt_su_b_25469.sign_in, signing_in: __mbt_su_b_25469.signing_in, sign_in_step: __mbt_su_b_25469.sign_in_step, picture: __mbt_su_b_25469.picture, picture_waits: __mbt_su_b_25469.picture_waits, fatal: __mbt_su_b_25469.fatal, file: __mbt_su_b_25469.file, poster: __mbt_su_b_25469.poster, draft_picture: __mbt_su_b_25469.draft_picture, images: __mbt_su_b_25469.images, now: __mbt_su_b_25469.now, leave: __mbt_su_b_25469.leave, release: __mbt_su_b_25469.release, refresh: __mbt_su_b_25469.refresh, read_only: __mbt_su_b_25469.read_only, reads_ahead: __mbt_su_b_25469.reads_ahead, asks_devices: __mbt_su_b_25469.asks_devices, asks_outline: __mbt_su_b_25469.asks_outline, switches_ahead: __mbt_su_b_25469.switches_ahead, asks_station_updates: __mbt_su_b_25469.asks_station_updates, asks_station_move: __mbt_su_b_25469.asks_station_move, asks_station_workspaces: __mbt_su_b_25469.asks_station_workspaces, asks_terminals: __mbt_su_b_25469.asks_terminals, asks_agent_rates: __mbt_su_b_25469.asks_agent_rates, swr_views: __mbt_su_b_25469.swr_views, gates_opens: __mbt_su_b_25469.gates_opens } }
+  }, call_bytes: __mbt_su_b_25467.call_bytes, read_bytes: __mbt_su_b_25467.read_bytes, read_going: __mbt_su_b_25467.read_going, stream: __mbt_su_b_25467.stream, cancel: __mbt_su_b_25467.cancel, sign_in: __mbt_su_b_25467.sign_in, signing_in: __mbt_su_b_25467.signing_in, sign_in_step: __mbt_su_b_25467.sign_in_step, picture: __mbt_su_b_25467.picture, picture_waits: __mbt_su_b_25467.picture_waits, fatal: __mbt_su_b_25467.fatal, file: __mbt_su_b_25467.file, poster: __mbt_su_b_25467.poster, draft_picture: __mbt_su_b_25467.draft_picture, images: __mbt_su_b_25467.images, now: __mbt_su_b_25467.now, leave: __mbt_su_b_25467.leave, release: __mbt_su_b_25467.release, refresh: __mbt_su_b_25467.refresh, read_only: __mbt_su_b_25467.read_only, reads_ahead: __mbt_su_b_25467.reads_ahead, asks_devices: __mbt_su_b_25467.asks_devices, asks_outline: __mbt_su_b_25467.asks_outline, switches_ahead: __mbt_su_b_25467.switches_ahead, asks_station_updates: __mbt_su_b_25467.asks_station_updates, asks_station_move: __mbt_su_b_25467.asks_station_move, asks_station_workspaces: __mbt_su_b_25467.asks_station_workspaces, asks_terminals: __mbt_su_b_25467.asks_terminals, asks_agent_rates: __mbt_su_b_25467.asks_agent_rates, swr_views: __mbt_su_b_25467.swr_views, gates_opens: __mbt_su_b_25467.gates_opens } }
 }
 
 ///|
@@ -441,22 +441,22 @@ test "接力到频道 on each screen: an @ typed in the note offers the people t
     t.run_for(ui::move_most_ms)
     t.type_text("看下 @p")
     t.run_for(ui::move_most_ms)
-    { let __mbt_aa_25470 = t.find("可以 @ 的人") is Some(_); let __mbt_aa_25471 : String = "\{at}: \{mbt_compat::arr_map(t.words(), fn(w) { w.0 }).join("|")}"; if !(__mbt_aa_25470) { panic("assertion failed at relay_panel_wbtest.mbt:489: " + __mbt_aa_25471) } }
-    { let __mbt_aa_25472 = t.find("pengxiao") is Some(_); let __mbt_aa_25473 : String = at; if !(__mbt_aa_25472) { panic("assertion failed at relay_panel_wbtest.mbt:490: " + __mbt_aa_25473) } }
-    { let __mbt_aa_25474 = t.find("Peng Xiao") is Some(_); let __mbt_aa_25475 : String = at; if !(__mbt_aa_25474) { panic("assertion failed at relay_panel_wbtest.mbt:491: " + __mbt_aa_25475) } }
-    { let __mbt_aa_25476 = t.find("peter") is Some(_); let __mbt_aa_25477 : String = at; if !(__mbt_aa_25476) { panic("assertion failed at relay_panel_wbtest.mbt:492: " + __mbt_aa_25477) } }
+    { let __mbt_aa_25468 = t.find("可以 @ 的人") is Some(_); let __mbt_aa_25469 : String = "\{at}: \{mbt_compat::arr_map(t.words(), fn(w) { w.0 }).join("|")}"; if !(__mbt_aa_25468) { panic("assertion failed at relay_panel_wbtest.mbt:489: " + __mbt_aa_25469) } }
+    { let __mbt_aa_25470 = t.find("pengxiao") is Some(_); let __mbt_aa_25471 : String = at; if !(__mbt_aa_25470) { panic("assertion failed at relay_panel_wbtest.mbt:490: " + __mbt_aa_25471) } }
+    { let __mbt_aa_25472 = t.find("Peng Xiao") is Some(_); let __mbt_aa_25473 : String = at; if !(__mbt_aa_25472) { panic("assertion failed at relay_panel_wbtest.mbt:491: " + __mbt_aa_25473) } }
+    { let __mbt_aa_25474 = t.find("peter") is Some(_); let __mbt_aa_25475 : String = at; if !(__mbt_aa_25474) { panic("assertion failed at relay_panel_wbtest.mbt:492: " + __mbt_aa_25475) } }
     // beside the note, on the side with room for it (over it on a phone's window, the input method up there; under it
     // in a dialog), not over it: its head, then each in the order offered
     let y = fn(w : String) { mbt_compat::opt_unwrap(t.rect_of(w)).1 }
-    { let __mbt_aa_25478 = y("peter") < y("开头附一句（可选）") || y("开头附一句（可选）") < y("可以 @ 的人"); let __mbt_aa_25479 : String = at; if !(__mbt_aa_25478) { panic("assertion failed at relay_panel_wbtest.mbt:496: " + __mbt_aa_25479) } }
-    { let __mbt_aa_25480 = y("可以 @ 的人") < y("pengxiao"); let __mbt_aa_25481 : String = at; if !(__mbt_aa_25480) { panic("assertion failed at relay_panel_wbtest.mbt:497: " + __mbt_aa_25481) } }
-    { let __mbt_aa_25482 = y("pengxiao") < y("peter"); let __mbt_aa_25483 : String = at; if !(__mbt_aa_25482) { panic("assertion failed at relay_panel_wbtest.mbt:498: " + __mbt_aa_25483) } }
+    { let __mbt_aa_25476 = y("peter") < y("开头附一句（可选）") || y("开头附一句（可选）") < y("可以 @ 的人"); let __mbt_aa_25477 : String = at; if !(__mbt_aa_25476) { panic("assertion failed at relay_panel_wbtest.mbt:496: " + __mbt_aa_25477) } }
+    { let __mbt_aa_25478 = y("可以 @ 的人") < y("pengxiao"); let __mbt_aa_25479 : String = at; if !(__mbt_aa_25478) { panic("assertion failed at relay_panel_wbtest.mbt:497: " + __mbt_aa_25479) } }
+    { let __mbt_aa_25480 = y("pengxiao") < y("peter"); let __mbt_aa_25481 : String = at; if !(__mbt_aa_25480) { panic("assertion failed at relay_panel_wbtest.mbt:498: " + __mbt_aa_25481) } }
     let (px, py, pw, ph) = mbt_compat::opt_unwrap(t.rect_of("peter"))
     t.tap(px + pw / 2.0, py + ph / 2.0)
     t.run_for(ui::move_most_ms)
-    { let __mbt_aa_25484 = sfbase::relaying.note.text(); let __mbt_aa_25485 = "看下 @peter "; let __mbt_aa_25486 : String = at; if !(__mbt_aa_25484 == __mbt_aa_25485) { panic("assert_eq failed at relay_panel_wbtest.mbt:502" + ": " + __mbt_aa_25486) } }
-    { let __mbt_aa_25487 = t.find("可以 @ 的人") is Option::None; let __mbt_aa_25488 : String = at; if !(__mbt_aa_25487) { panic("assertion failed at relay_panel_wbtest.mbt:503: " + __mbt_aa_25488) } }
-    { let __mbt_aa_25489 = relay_dialog(t) is Some(_); let __mbt_aa_25490 : String = "\{at}: the panel went with the menu"; if !(__mbt_aa_25489) { panic("assertion failed at relay_panel_wbtest.mbt:504: " + __mbt_aa_25490) } }
+    { let __mbt_aa_25482 = sfbase::relaying.note.text(); let __mbt_aa_25483 = "看下 @peter "; let __mbt_aa_25484 : String = at; if !(__mbt_aa_25482 == __mbt_aa_25483) { panic("assert_eq failed at relay_panel_wbtest.mbt:502" + ": " + __mbt_aa_25484) } }
+    { let __mbt_aa_25485 = t.find("可以 @ 的人") is Option::None; let __mbt_aa_25486 : String = at; if !(__mbt_aa_25485) { panic("assertion failed at relay_panel_wbtest.mbt:503: " + __mbt_aa_25486) } }
+    { let __mbt_aa_25487 = relay_dialog(t) is Some(_); let __mbt_aa_25488 : String = "\{at}: the panel went with the menu"; if !(__mbt_aa_25487) { panic("assertion failed at relay_panel_wbtest.mbt:504: " + __mbt_aa_25488) } }
     relay_cancelled(t, at)
   }
 }
@@ -465,27 +465,27 @@ test "接力到频道 on each screen: an @ typed in the note offers the people t
 test "接力到频道: what it shows asked of the core once for each thing asked, again only as what is typed, the place picked, the bot or all changes" {
   let calls : Array[Made] = []
   let t = relay_over(relay_src(calls), platform=0, wide=true)
-  { let __mbt_aa_25491 = named(calls, "chat.relayView").length(); let __mbt_aa_25492 = 1; if !(__mbt_aa_25491 == __mbt_aa_25492) { panic("assert_eq failed at relay_panel_wbtest.mbt:513") } }
+  { let __mbt_aa_25489 = named(calls, "chat.relayView").length(); let __mbt_aa_25490 = 1; if !(__mbt_aa_25489 == __mbt_aa_25490) { panic("assert_eq failed at relay_panel_wbtest.mbt:513") } }
   // a place picked: asked who replies there, once; let go of: asked as at first, once
   t.tap_text("#dev")
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_25493 = named(calls, "chat.relayView").length(); let __mbt_aa_25494 = 2; if !(__mbt_aa_25493 == __mbt_aa_25494) { panic("assert_eq failed at relay_panel_wbtest.mbt:517") } }
+  { let __mbt_aa_25491 = named(calls, "chat.relayView").length(); let __mbt_aa_25492 = 2; if !(__mbt_aa_25491 == __mbt_aa_25492) { panic("assert_eq failed at relay_panel_wbtest.mbt:517") } }
   // another bot: asked again, once
   t.tap_text("换一个")
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_25495 = named(calls, "chat.relayView").length(); let __mbt_aa_25496 = 2; if !(__mbt_aa_25495 == __mbt_aa_25496) { panic("assert_eq failed at relay_panel_wbtest.mbt:521") } }
+  { let __mbt_aa_25493 = named(calls, "chat.relayView").length(); let __mbt_aa_25494 = 2; if !(__mbt_aa_25493 == __mbt_aa_25494) { panic("assert_eq failed at relay_panel_wbtest.mbt:521") } }
   t.tap_text("星火二号")
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_25497 = named(calls, "chat.relayView").length(); let __mbt_aa_25498 = 3; if !(__mbt_aa_25497 == __mbt_aa_25498) { panic("assert_eq failed at relay_panel_wbtest.mbt:524") } }
+  { let __mbt_aa_25495 = named(calls, "chat.relayView").length(); let __mbt_aa_25496 = 3; if !(__mbt_aa_25495 == __mbt_aa_25496) { panic("assert_eq failed at relay_panel_wbtest.mbt:524") } }
   t.tap_text("#dev")
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_25499 = named(calls, "chat.relayView").length(); let __mbt_aa_25500 = 4; if !(__mbt_aa_25499 == __mbt_aa_25500) { panic("assert_eq failed at relay_panel_wbtest.mbt:527") } }
+  { let __mbt_aa_25497 = named(calls, "chat.relayView").length(); let __mbt_aa_25498 = 4; if !(__mbt_aa_25497 == __mbt_aa_25498) { panic("assert_eq failed at relay_panel_wbtest.mbt:527") } }
   // typed into: asked again, once
   t.type_text("zzz")
   t.run_for(ui::move_most_ms)
   let asked = named(calls, "chat.relayView")
-  { let __mbt_aa_25501 = asked.length(); let __mbt_aa_25502 = 5; if !(__mbt_aa_25501 == __mbt_aa_25502) { panic("assert_eq failed at relay_panel_wbtest.mbt:532") } }
-  { let __mbt_aa_25503 = settings::text(Some(asked[4].params), "query"); let __mbt_aa_25504 = "zzz"; if !(__mbt_aa_25503 == __mbt_aa_25504) { panic("assert_eq failed at relay_panel_wbtest.mbt:533") } }
+  { let __mbt_aa_25499 = asked.length(); let __mbt_aa_25500 = 5; if !(__mbt_aa_25499 == __mbt_aa_25500) { panic("assert_eq failed at relay_panel_wbtest.mbt:532") } }
+  { let __mbt_aa_25501 = settings::text(Some(asked[4].params), "query"); let __mbt_aa_25502 = "zzz"; if !(__mbt_aa_25501 == __mbt_aa_25502) { panic("assert_eq failed at relay_panel_wbtest.mbt:533") } }
   relay_cancelled(t, "wide")
 }
 
@@ -495,30 +495,30 @@ test "接力到频道: what the core answers for it after it closed falls on not
   let base = relay_src(calls)
   // (its views held: answered here when the test says)
   let held : Array[(mbt_compat::MbtJson) -> Unit] = []
-  let src : sfbase::Source = { let __mbt_su_b_25505 : sfbase::Source = base; sfbase::Source::{ topic_read: __mbt_su_b_25505.topic_read, topic_key: __mbt_su_b_25505.topic_key, topic_keyed: __mbt_su_b_25505.topic_keyed, topic_scope: __mbt_su_b_25505.topic_scope, topic_alive: __mbt_su_b_25505.topic_alive, topic_lease_own: __mbt_su_b_25505.topic_lease_own, waits: __mbt_su_b_25505.waits, generation: __mbt_su_b_25505.generation, call: fn(name, params, done) {
+  let src : sfbase::Source = { let __mbt_su_b_25503 : sfbase::Source = base; sfbase::Source::{ topic_read: __mbt_su_b_25503.topic_read, topic_key: __mbt_su_b_25503.topic_key, topic_keyed: __mbt_su_b_25503.topic_keyed, topic_scope: __mbt_su_b_25503.topic_scope, topic_alive: __mbt_su_b_25503.topic_alive, topic_lease_own: __mbt_su_b_25503.topic_lease_own, waits: __mbt_su_b_25503.waits, generation: __mbt_su_b_25503.generation, call: fn(name, params, done) {
     if name == "chat.relayView" {
       held.push(fn(v) { done(Ok(v)) })
     } else {
       (base.call)(name, params, done)
     }
-  }, call_bytes: __mbt_su_b_25505.call_bytes, read_bytes: __mbt_su_b_25505.read_bytes, read_going: __mbt_su_b_25505.read_going, stream: __mbt_su_b_25505.stream, cancel: __mbt_su_b_25505.cancel, sign_in: __mbt_su_b_25505.sign_in, signing_in: __mbt_su_b_25505.signing_in, sign_in_step: __mbt_su_b_25505.sign_in_step, picture: __mbt_su_b_25505.picture, picture_waits: __mbt_su_b_25505.picture_waits, fatal: __mbt_su_b_25505.fatal, file: __mbt_su_b_25505.file, poster: __mbt_su_b_25505.poster, draft_picture: __mbt_su_b_25505.draft_picture, images: __mbt_su_b_25505.images, now: __mbt_su_b_25505.now, leave: __mbt_su_b_25505.leave, release: __mbt_su_b_25505.release, refresh: __mbt_su_b_25505.refresh, read_only: __mbt_su_b_25505.read_only, reads_ahead: __mbt_su_b_25505.reads_ahead, asks_devices: __mbt_su_b_25505.asks_devices, asks_outline: __mbt_su_b_25505.asks_outline, switches_ahead: __mbt_su_b_25505.switches_ahead, asks_station_updates: __mbt_su_b_25505.asks_station_updates, asks_station_move: __mbt_su_b_25505.asks_station_move, asks_station_workspaces: __mbt_su_b_25505.asks_station_workspaces, asks_terminals: __mbt_su_b_25505.asks_terminals, asks_agent_rates: __mbt_su_b_25505.asks_agent_rates, swr_views: __mbt_su_b_25505.swr_views, gates_opens: __mbt_su_b_25505.gates_opens } }
+  }, call_bytes: __mbt_su_b_25503.call_bytes, read_bytes: __mbt_su_b_25503.read_bytes, read_going: __mbt_su_b_25503.read_going, stream: __mbt_su_b_25503.stream, cancel: __mbt_su_b_25503.cancel, sign_in: __mbt_su_b_25503.sign_in, signing_in: __mbt_su_b_25503.signing_in, sign_in_step: __mbt_su_b_25503.sign_in_step, picture: __mbt_su_b_25503.picture, picture_waits: __mbt_su_b_25503.picture_waits, fatal: __mbt_su_b_25503.fatal, file: __mbt_su_b_25503.file, poster: __mbt_su_b_25503.poster, draft_picture: __mbt_su_b_25503.draft_picture, images: __mbt_su_b_25503.images, now: __mbt_su_b_25503.now, leave: __mbt_su_b_25503.leave, release: __mbt_su_b_25503.release, refresh: __mbt_su_b_25503.refresh, read_only: __mbt_su_b_25503.read_only, reads_ahead: __mbt_su_b_25503.reads_ahead, asks_devices: __mbt_su_b_25503.asks_devices, asks_outline: __mbt_su_b_25503.asks_outline, switches_ahead: __mbt_su_b_25503.switches_ahead, asks_station_updates: __mbt_su_b_25503.asks_station_updates, asks_station_move: __mbt_su_b_25503.asks_station_move, asks_station_workspaces: __mbt_su_b_25503.asks_station_workspaces, asks_terminals: __mbt_su_b_25503.asks_terminals, asks_agent_rates: __mbt_su_b_25503.asks_agent_rates, swr_views: __mbt_su_b_25503.swr_views, gates_opens: __mbt_su_b_25503.gates_opens } }
   let t = relay_over(src, platform=0, wide=true)
-  { let __mbt_aa_25506 = held.length(); let __mbt_aa_25507 = 1; if !(__mbt_aa_25506 == __mbt_aa_25507) { panic("assert_eq failed at relay_panel_wbtest.mbt:554") } }
-  { let __mbt_aa_25508 = t.find("正在读取频道…") is Some(_); if !(__mbt_aa_25508) { panic("assertion failed at relay_panel_wbtest.mbt:555: expected true") } }
+  { let __mbt_aa_25504 = held.length(); let __mbt_aa_25505 = 1; if !(__mbt_aa_25504 == __mbt_aa_25505) { panic("assert_eq failed at relay_panel_wbtest.mbt:554") } }
+  { let __mbt_aa_25506 = t.find("正在读取频道…") is Some(_); if !(__mbt_aa_25506) { panic("assertion failed at relay_panel_wbtest.mbt:555: expected true") } }
   relay_cancelled(t, "the first")
   sfpages::open_relay(src, sfbase::ChatRef::{ station: "s1", session: "x", title: "整理发布清单", station_name: "" }, 1.0, from=.Unanchored)
   t.frame()
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_25509 = held.length(); let __mbt_aa_25510 = 2; if !(__mbt_aa_25509 == __mbt_aa_25510) { panic("assert_eq failed at relay_panel_wbtest.mbt:560") } }
+  { let __mbt_aa_25507 = held.length(); let __mbt_aa_25508 = 2; if !(__mbt_aa_25507 == __mbt_aa_25508) { panic("assert_eq failed at relay_panel_wbtest.mbt:560") } }
   // the first opening's answer, late: nothing shown of it
   held[0](mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("link", mbt_compat::MbtJson::Null), ("bot", mbt_compat::MbtJson::String("slack-1")), ("bots", mbt_compat::MbtJson::Array([])), ("rows", mbt_compat::MbtJson::Array([])), ("recent", mbt_compat::MbtJson::False), ("total", mbt_compat::MbtJson::Number(Double::from_bits(0x0000000000000000UL.reinterpret_as_int64()), Option::None)), ("empty", mbt_compat::MbtJson::String("noMatch")), ("unread", mbt_compat::MbtJson::Array([]))])))
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_25511 = t.find("没有匹配的频道或群") is Option::None; let __mbt_aa_25512 : String = mbt_compat::arr_map(t.words(), fn(w) { w.0 }).join("|"); if !(__mbt_aa_25511) { panic("assertion failed at relay_panel_wbtest.mbt:564: " + __mbt_aa_25512) } }
-  { let __mbt_aa_25513 = t.find("正在读取频道…") is Some(_); if !(__mbt_aa_25513) { panic("assertion failed at relay_panel_wbtest.mbt:565: expected true") } }
+  { let __mbt_aa_25509 = t.find("没有匹配的频道或群") is Option::None; let __mbt_aa_25510 : String = mbt_compat::arr_map(t.words(), fn(w) { w.0 }).join("|"); if !(__mbt_aa_25509) { panic("assertion failed at relay_panel_wbtest.mbt:564: " + __mbt_aa_25510) } }
+  { let __mbt_aa_25511 = t.find("正在读取频道…") is Some(_); if !(__mbt_aa_25511) { panic("assertion failed at relay_panel_wbtest.mbt:565: expected true") } }
   // this one's: shown
   held[1](relay_made_view(mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("query", mbt_compat::MbtJson::String(""))]))))
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_25514 = t.find("#dev") is Some(_); let __mbt_aa_25515 : String = mbt_compat::arr_map(t.words(), fn(w) { w.0 }).join("|"); if !(__mbt_aa_25514) { panic("assertion failed at relay_panel_wbtest.mbt:569: " + __mbt_aa_25515) } }
+  { let __mbt_aa_25512 = t.find("#dev") is Some(_); let __mbt_aa_25513 : String = mbt_compat::arr_map(t.words(), fn(w) { w.0 }).join("|"); if !(__mbt_aa_25512) { panic("assertion failed at relay_panel_wbtest.mbt:569: " + __mbt_aa_25513) } }
   relay_cancelled(t, "the second")
 }
 
@@ -534,16 +534,16 @@ test "接力到频道: relayed and gone, opened again as it was at first: nothin
   t.frame()
   t.run_for(ui::move_most_ms)
   presented_rested(t)
-  { let __mbt_aa_25516 = relay_dialog(t) is Option::None; let __mbt_aa_25517 : String = "still up once relayed"; if !(__mbt_aa_25516) { panic("assertion failed at relay_panel_wbtest.mbt:585: " + __mbt_aa_25517) } }
+  { let __mbt_aa_25514 = relay_dialog(t) is Option::None; let __mbt_aa_25515 : String = "still up once relayed"; if !(__mbt_aa_25514) { panic("assertion failed at relay_panel_wbtest.mbt:585: " + __mbt_aa_25515) } }
   sfpages::open_relay(src, sfbase::ChatRef::{ station: "s1", session: "x", title: "整理发布清单", station_name: "" }, 1.0, from=.Unanchored)
   t.frame()
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_25518 = (sfbase::relaying.query.text(), sfbase::relaying.note.text(), sfbase::relaying.picked.get() is Option::None, sfbase::relaying.busy.get()); let __mbt_aa_25519 = ("", "", true, false); if !(__mbt_aa_25518 == __mbt_aa_25519) { panic("assert_eq failed at relay_panel_wbtest.mbt:589") } }
-  { let __mbt_aa_25520 = t.find("#dev") is Some(_); let __mbt_aa_25521 : String = mbt_compat::arr_map(t.words(), fn(w) { w.0 }).join("|"); if !(__mbt_aa_25520) { panic("assertion failed at relay_panel_wbtest.mbt:590: " + __mbt_aa_25521) } }
-  { let __mbt_aa_25522 = t.find("开头附一句（可选）") is Option::None; if !(__mbt_aa_25522) { panic("assertion failed at relay_panel_wbtest.mbt:591: expected true") } }
+  { let __mbt_aa_25516 = (sfbase::relaying.query.text(), sfbase::relaying.note.text(), sfbase::relaying.picked.get() is Option::None, sfbase::relaying.busy.get()); let __mbt_aa_25517 = ("", "", true, false); if !(__mbt_aa_25516 == __mbt_aa_25517) { panic("assert_eq failed at relay_panel_wbtest.mbt:589") } }
+  { let __mbt_aa_25518 = t.find("#dev") is Some(_); let __mbt_aa_25519 : String = mbt_compat::arr_map(t.words(), fn(w) { w.0 }).join("|"); if !(__mbt_aa_25518) { panic("assertion failed at relay_panel_wbtest.mbt:590: " + __mbt_aa_25519) } }
+  { let __mbt_aa_25520 = t.find("开头附一句（可选）") is Option::None; if !(__mbt_aa_25520) { panic("assertion failed at relay_panel_wbtest.mbt:591: expected true") } }
   // (its foot's 接力 for nothing picked: not to be pressed)
-  { let __mbt_aa_25523 = t.all(.Button, label="接力到 #dev").length(); let __mbt_aa_25524 = 0; if !(__mbt_aa_25523 == __mbt_aa_25524) { panic("assert_eq failed at relay_panel_wbtest.mbt:593") } }
-  { let __mbt_aa_25525 = t.all(.Button, label="接力").length() == 1 && !relay_go_ready(t, "接力"); if !(__mbt_aa_25525) { panic("assertion failed at relay_panel_wbtest.mbt:594: expected true") } }
+  { let __mbt_aa_25521 = t.all(.Button, label="接力到 #dev").length(); let __mbt_aa_25522 = 0; if !(__mbt_aa_25521 == __mbt_aa_25522) { panic("assert_eq failed at relay_panel_wbtest.mbt:593") } }
+  { let __mbt_aa_25523 = t.all(.Button, label="接力").length() == 1 && !relay_go_ready(t, "接力"); if !(__mbt_aa_25523) { panic("assertion failed at relay_panel_wbtest.mbt:594: expected true") } }
   relay_cancelled(t, "again")
 }
 
@@ -563,17 +563,17 @@ test "接力到频道 on each screen, opened from a chat whose message field has
     t.run_for(ui::move_most_ms)
     t.act(.TextField, .Focus, label="发消息")
     t.draw()
-    { let __mbt_aa_25526 = mbt_compat::opt_map(t.focused(), fn(s) { s.label }); let __mbt_aa_25527 : String = at; if !(__mbt_aa_25526 == Some("发消息")) { panic("assert_eq failed at relay_panel_wbtest.mbt:614" + ": " + __mbt_aa_25527) } }
+    { let __mbt_aa_25524 = mbt_compat::opt_map(t.focused(), fn(s) { s.label }); let __mbt_aa_25525 : String = at; if !(__mbt_aa_25524 == Some("发消息")) { panic("assert_eq failed at relay_panel_wbtest.mbt:614" + ": " + __mbt_aa_25525) } }
     sfpages::open_relay(src, chat_a, 1.0, from=.Unanchored)
     t.frame()
     t.run_for(ui::move_most_ms)
     presented_rested(t)
-    { let __mbt_aa_25528 = relay_dialog(t) is Some(_); let __mbt_aa_25529 : String = at; if !(__mbt_aa_25528) { panic("assertion failed at relay_panel_wbtest.mbt:619: " + __mbt_aa_25529) } }
+    { let __mbt_aa_25526 = relay_dialog(t) is Some(_); let __mbt_aa_25527 : String = at; if !(__mbt_aa_25526) { panic("assertion failed at relay_panel_wbtest.mbt:619: " + __mbt_aa_25527) } }
     t.key(ui::key_escape)
     t.run_for(ui::move_most_ms)
     presented_rested(t)
-    { let __mbt_aa_25530 = relay_dialog(t) is Option::None; let __mbt_aa_25531 : String = "\{at}: still up after Escape"; if !(__mbt_aa_25530) { panic("assertion failed at relay_panel_wbtest.mbt:623: " + __mbt_aa_25531) } }
-    { let __mbt_aa_25532 = mbt_compat::opt_map(t.focused(), fn(s) { s.label }); let __mbt_aa_25533 : String = at; if !(__mbt_aa_25532 == Some("发消息")) { panic("assert_eq failed at relay_panel_wbtest.mbt:624" + ": " + __mbt_aa_25533) } }
+    { let __mbt_aa_25528 = relay_dialog(t) is Option::None; let __mbt_aa_25529 : String = "\{at}: still up after Escape"; if !(__mbt_aa_25528) { panic("assertion failed at relay_panel_wbtest.mbt:623: " + __mbt_aa_25529) } }
+    { let __mbt_aa_25530 = mbt_compat::opt_map(t.focused(), fn(s) { s.label }); let __mbt_aa_25531 : String = at; if !(__mbt_aa_25530 == Some("发消息")) { panic("assert_eq failed at relay_panel_wbtest.mbt:624" + ": " + __mbt_aa_25531) } }
   }
 }
 
@@ -588,13 +588,13 @@ test "接力到频道 on each screen: a place picked and let go of (更换): wha
     t.run_for(ui::move_most_ms)
     t.tap_text("产品群")
     t.run_for(ui::move_most_ms)
-    { let __mbt_aa_25534 = t.find("接力到 产品群") is Some(_); let __mbt_aa_25535 : String = "\{at}: \{mbt_compat::arr_map(t.words(), fn(w) { w.0 }).join("|")}"; if !(__mbt_aa_25534) { panic("assertion failed at relay_panel_wbtest.mbt:639: " + __mbt_aa_25535) } }
+    { let __mbt_aa_25532 = t.find("接力到 产品群") is Some(_); let __mbt_aa_25533 : String = "\{at}: \{mbt_compat::arr_map(t.words(), fn(w) { w.0 }).join("|")}"; if !(__mbt_aa_25532) { panic("assertion failed at relay_panel_wbtest.mbt:639: " + __mbt_aa_25533) } }
     t.tap_text("产品群")
     t.run_for(ui::move_most_ms)
-    { let __mbt_aa_25536 = sfbase::relaying.query.text(); let __mbt_aa_25537 = "产"; let __mbt_aa_25538 : String = at; if !(__mbt_aa_25536 == __mbt_aa_25537) { panic("assert_eq failed at relay_panel_wbtest.mbt:642" + ": " + __mbt_aa_25538) } }
-    { let __mbt_aa_25539 = t.find("产品群") is Some(_); let __mbt_aa_25540 : String = at; if !(__mbt_aa_25539) { panic("assertion failed at relay_panel_wbtest.mbt:643: " + __mbt_aa_25540) } }
-    { let __mbt_aa_25541 = t.focus_said().starts_with("TextField \"搜索频道或群，或粘贴 Slack 消息链接\""); let __mbt_aa_25542 : String = "\{at}: \{t.focus_said()}"; if !(__mbt_aa_25541) { panic("assertion failed at relay_panel_wbtest.mbt:644: " + __mbt_aa_25542) } }
-    { let __mbt_aa_25543 = t.ime().0; let __mbt_aa_25544 : String = at; if !(__mbt_aa_25543) { panic("assertion failed at relay_panel_wbtest.mbt:645: " + __mbt_aa_25544) } }
+    { let __mbt_aa_25534 = sfbase::relaying.query.text(); let __mbt_aa_25535 = "产"; let __mbt_aa_25536 : String = at; if !(__mbt_aa_25534 == __mbt_aa_25535) { panic("assert_eq failed at relay_panel_wbtest.mbt:642" + ": " + __mbt_aa_25536) } }
+    { let __mbt_aa_25537 = t.find("产品群") is Some(_); let __mbt_aa_25538 : String = at; if !(__mbt_aa_25537) { panic("assertion failed at relay_panel_wbtest.mbt:643: " + __mbt_aa_25538) } }
+    { let __mbt_aa_25539 = t.focus_said().starts_with("TextField \"搜索频道或群，或粘贴 Slack 消息链接\""); let __mbt_aa_25540 : String = "\{at}: \{t.focus_said()}"; if !(__mbt_aa_25539) { panic("assertion failed at relay_panel_wbtest.mbt:644: " + __mbt_aa_25540) } }
+    { let __mbt_aa_25541 = t.ime().0; let __mbt_aa_25542 : String = at; if !(__mbt_aa_25541) { panic("assertion failed at relay_panel_wbtest.mbt:645: " + __mbt_aa_25542) } }
     relay_cancelled(t, at)
   }
 }
@@ -610,13 +610,13 @@ test "接力到频道 with more places than its list shows: what goes on past it
     for i in 0..<20 {
       rows.push(relay_row("slack-1", "slack", "C\{i}", "#chan\{i}", "新 thread"))
     }
-    let src = { let __mbt_su_b_25545 : sfbase::Source = base; sfbase::Source::{ topic_read: __mbt_su_b_25545.topic_read, topic_key: __mbt_su_b_25545.topic_key, topic_keyed: __mbt_su_b_25545.topic_keyed, topic_scope: __mbt_su_b_25545.topic_scope, topic_alive: __mbt_su_b_25545.topic_alive, topic_lease_own: __mbt_su_b_25545.topic_lease_own, waits: __mbt_su_b_25545.waits, generation: __mbt_su_b_25545.generation, call: fn(name, params, done) {
+    let src = { let __mbt_su_b_25543 : sfbase::Source = base; sfbase::Source::{ topic_read: __mbt_su_b_25543.topic_read, topic_key: __mbt_su_b_25543.topic_key, topic_keyed: __mbt_su_b_25543.topic_keyed, topic_scope: __mbt_su_b_25543.topic_scope, topic_alive: __mbt_su_b_25543.topic_alive, topic_lease_own: __mbt_su_b_25543.topic_lease_own, waits: __mbt_su_b_25543.waits, generation: __mbt_su_b_25543.generation, call: fn(name, params, done) {
       if name == "chat.relayView" {
         done(Ok(mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("link", mbt_compat::MbtJson::Null), ("bot", mbt_compat::MbtJson::String("slack-1")), ("bots", mbt_compat::MbtJson::Array([])), ("rows", mbt_compat::MbtJson::Array(rows)), ("recent", mbt_compat::MbtJson::False), ("total", mbt_compat::MbtJson::Number(Double::from_bits(0x4034000000000000UL.reinterpret_as_int64()), Option::None)), ("empty", mbt_compat::MbtJson::Null), ("unread", mbt_compat::MbtJson::Array([]))]))))
       } else {
         (base.call)(name, params, done)
       }
-    }, call_bytes: __mbt_su_b_25545.call_bytes, read_bytes: __mbt_su_b_25545.read_bytes, read_going: __mbt_su_b_25545.read_going, stream: __mbt_su_b_25545.stream, cancel: __mbt_su_b_25545.cancel, sign_in: __mbt_su_b_25545.sign_in, signing_in: __mbt_su_b_25545.signing_in, sign_in_step: __mbt_su_b_25545.sign_in_step, picture: __mbt_su_b_25545.picture, picture_waits: __mbt_su_b_25545.picture_waits, fatal: __mbt_su_b_25545.fatal, file: __mbt_su_b_25545.file, poster: __mbt_su_b_25545.poster, draft_picture: __mbt_su_b_25545.draft_picture, images: __mbt_su_b_25545.images, now: __mbt_su_b_25545.now, leave: __mbt_su_b_25545.leave, release: __mbt_su_b_25545.release, refresh: __mbt_su_b_25545.refresh, read_only: __mbt_su_b_25545.read_only, reads_ahead: __mbt_su_b_25545.reads_ahead, asks_devices: __mbt_su_b_25545.asks_devices, asks_outline: __mbt_su_b_25545.asks_outline, switches_ahead: __mbt_su_b_25545.switches_ahead, asks_station_updates: __mbt_su_b_25545.asks_station_updates, asks_station_move: __mbt_su_b_25545.asks_station_move, asks_station_workspaces: __mbt_su_b_25545.asks_station_workspaces, asks_terminals: __mbt_su_b_25545.asks_terminals, asks_agent_rates: __mbt_su_b_25545.asks_agent_rates, swr_views: __mbt_su_b_25545.swr_views, gates_opens: __mbt_su_b_25545.gates_opens } }
+    }, call_bytes: __mbt_su_b_25543.call_bytes, read_bytes: __mbt_su_b_25543.read_bytes, read_going: __mbt_su_b_25543.read_going, stream: __mbt_su_b_25543.stream, cancel: __mbt_su_b_25543.cancel, sign_in: __mbt_su_b_25543.sign_in, signing_in: __mbt_su_b_25543.signing_in, sign_in_step: __mbt_su_b_25543.sign_in_step, picture: __mbt_su_b_25543.picture, picture_waits: __mbt_su_b_25543.picture_waits, fatal: __mbt_su_b_25543.fatal, file: __mbt_su_b_25543.file, poster: __mbt_su_b_25543.poster, draft_picture: __mbt_su_b_25543.draft_picture, images: __mbt_su_b_25543.images, now: __mbt_su_b_25543.now, leave: __mbt_su_b_25543.leave, release: __mbt_su_b_25543.release, refresh: __mbt_su_b_25543.refresh, read_only: __mbt_su_b_25543.read_only, reads_ahead: __mbt_su_b_25543.reads_ahead, asks_devices: __mbt_su_b_25543.asks_devices, asks_outline: __mbt_su_b_25543.asks_outline, switches_ahead: __mbt_su_b_25543.switches_ahead, asks_station_updates: __mbt_su_b_25543.asks_station_updates, asks_station_move: __mbt_su_b_25543.asks_station_move, asks_station_workspaces: __mbt_su_b_25543.asks_station_workspaces, asks_terminals: __mbt_su_b_25543.asks_terminals, asks_agent_rates: __mbt_su_b_25543.asks_agent_rates, swr_views: __mbt_su_b_25543.swr_views, gates_opens: __mbt_su_b_25543.gates_opens } }
     let t = relay_over(src, platform=platform, wide=wide)
     // (each place's words faded towards one foot, as far as the list goes on past it: a fade's height, ending where
     // the foot's buttons' room ends, over them)
@@ -624,14 +624,14 @@ test "接力到频道 with more places than its list shows: what goes on past it
     let mut foot = -1.0
     for f in t.drawn_fades() {
       if f.6 > 0.0 && f.1 >= dy && f.1 < dy + dh {
-        { let __mbt_aa_25546 = foot < 0.0 || foot == f.5; let __mbt_aa_25547 : String = "\{at}: two feet \{mbt_compat::double_to_string(foot)} \{mbt_compat::double_to_string(f.5)}"; if !(__mbt_aa_25546) { panic("assertion failed at relay_panel_wbtest.mbt:689: " + __mbt_aa_25547) } }
+        { let __mbt_aa_25544 = foot < 0.0 || foot == f.5; let __mbt_aa_25545 : String = "\{at}: two feet \{mbt_compat::double_to_string(foot)} \{mbt_compat::double_to_string(f.5)}"; if !(__mbt_aa_25544) { panic("assertion failed at relay_panel_wbtest.mbt:689: " + __mbt_aa_25545) } }
         foot = f.5
-        { let __mbt_aa_25548 = f.6; let __mbt_aa_25549 = 24.0; let __mbt_aa_25550 : String = at; if !(__mbt_aa_25548 == __mbt_aa_25549) { panic("assert_eq failed at relay_panel_wbtest.mbt:691" + ": " + __mbt_aa_25550) } }
+        { let __mbt_aa_25546 = f.6; let __mbt_aa_25547 = 24.0; let __mbt_aa_25548 : String = at; if !(__mbt_aa_25546 == __mbt_aa_25547) { panic("assert_eq failed at relay_panel_wbtest.mbt:691" + ": " + __mbt_aa_25548) } }
       }
     }
-    { let __mbt_aa_25551 = foot > 0.0; let __mbt_aa_25552 : String = "\{at}: nothing faded out towards its foot"; if !(__mbt_aa_25551) { panic("assertion failed at relay_panel_wbtest.mbt:694: " + __mbt_aa_25552) } }
+    { let __mbt_aa_25549 = foot > 0.0; let __mbt_aa_25550 : String = "\{at}: nothing faded out towards its foot"; if !(__mbt_aa_25549) { panic("assertion failed at relay_panel_wbtest.mbt:694: " + __mbt_aa_25550) } }
     let (_, by, _, _) = t.get(.Button, label="取消").rect
-    { let __mbt_aa_25553 = foot <= by + 0.5; let __mbt_aa_25554 : String = "\{at}: faded out at \{mbt_compat::double_to_string(foot)}, past 取消's top \{mbt_compat::double_to_string(by)}"; if !(__mbt_aa_25553) { panic("assertion failed at relay_panel_wbtest.mbt:696: " + __mbt_aa_25554) } }
-    { let __mbt_aa_25555 = foot >= by - 24.5; let __mbt_aa_25556 : String = "\{at}: faded out at \{mbt_compat::double_to_string(foot)}, a fade's height and more over 取消's top \{mbt_compat::double_to_string(by)}"; if !(__mbt_aa_25555) { panic("assertion failed at relay_panel_wbtest.mbt:697: " + __mbt_aa_25556) } }
+    { let __mbt_aa_25551 = foot <= by + 0.5; let __mbt_aa_25552 : String = "\{at}: faded out at \{mbt_compat::double_to_string(foot)}, past 取消's top \{mbt_compat::double_to_string(by)}"; if !(__mbt_aa_25551) { panic("assertion failed at relay_panel_wbtest.mbt:696: " + __mbt_aa_25552) } }
+    { let __mbt_aa_25553 = foot >= by - 24.5; let __mbt_aa_25554 : String = "\{at}: faded out at \{mbt_compat::double_to_string(foot)}, a fade's height and more over 取消's top \{mbt_compat::double_to_string(by)}"; if !(__mbt_aa_25553) { panic("assertion failed at relay_panel_wbtest.mbt:697: " + __mbt_aa_25554) } }
   }
 }

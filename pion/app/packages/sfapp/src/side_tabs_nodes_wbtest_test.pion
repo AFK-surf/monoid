@@ -45,7 +45,7 @@ fn side_tab_at(mode : String, win : (String, Double, Double, Int, String)) -> ui
         t.run_for(ui::move_most_ms)
       }
     }
-    { let __mbt_aa_27591 = sfdesk::wide.tape_at.get(); let __mbt_aa_27592 = sfdesk::TapePane::Panel; if !(__mbt_aa_27591 == __mbt_aa_27592) { panic("assert_eq failed at side_tabs_nodes_wbtest.mbt:29") } }
+    { let __mbt_aa_27589 = sfdesk::wide.tape_at.get(); let __mbt_aa_27590 = sfdesk::TapePane::Panel; if !(__mbt_aa_27589 == __mbt_aa_27590) { panic("assert_eq failed at side_tabs_nodes_wbtest.mbt:29") } }
   }
   t
 }
@@ -65,20 +65,20 @@ fn side_tab_faults(t : ui::Tester) -> Array[String] {
 test "中屏, 大屏: 任务 beside the chat, nodes: its services and jobs, the job picked's notices; 输出 its output; a service pressed opens its own tab" {
   for win in side_tab_windows {
     let t = side_tab_at("chat-jobs-side", win)
-    { let __mbt_aa_27593 = side_tab_faults(t); let __mbt_aa_27594 : String = win.0; if !(__mbt_aa_27593 == []) { panic("assert_eq failed at side_tabs_nodes_wbtest.mbt:49" + ": " + __mbt_aa_27594) } }
+    { let __mbt_aa_27591 = side_tab_faults(t); let __mbt_aa_27592 : String = win.0; if !(__mbt_aa_27591 == []) { panic("assert_eq failed at side_tabs_nodes_wbtest.mbt:49" + ": " + __mbt_aa_27592) } }
     for w in ["服务", "web", "后台任务", "在盯着 · 第 3 步通过", "gh run watch 4821 --exit-status", "第 3 步通过：单元测试全部通过", "… waiting for deploy"] {
-      { let __mbt_aa_27595 = t.find(w) is Some(_); let __mbt_aa_27596 : String = "\{win.0}: \{w}"; if !(__mbt_aa_27595) { panic("assertion failed at side_tabs_nodes_wbtest.mbt:51: " + __mbt_aa_27596) } }
+      { let __mbt_aa_27593 = t.find(w) is Some(_); let __mbt_aa_27594 : String = "\{win.0}: \{w}"; if !(__mbt_aa_27593) { panic("assertion failed at side_tabs_nodes_wbtest.mbt:51: " + __mbt_aa_27594) } }
     }
     t.tap_text("输出")
     t.run_for(ui::move_most_ms)
-    { let __mbt_aa_27597 = t.find("第 3 步通过：单元测试全部通过") is Option::None; let __mbt_aa_27598 : String = "\{win.0}: its notices gone"; if !(__mbt_aa_27597) { panic("assertion failed at side_tabs_nodes_wbtest.mbt:55: " + __mbt_aa_27598) } }
-    { let __mbt_aa_27599 = side_tab_faults(t); let __mbt_aa_27600 : String = "\{win.0}: its output"; if !(__mbt_aa_27599 == []) { panic("assert_eq failed at side_tabs_nodes_wbtest.mbt:56" + ": " + __mbt_aa_27600) } }
+    { let __mbt_aa_27595 = t.find("第 3 步通过：单元测试全部通过") is Option::None; let __mbt_aa_27596 : String = "\{win.0}: its notices gone"; if !(__mbt_aa_27595) { panic("assertion failed at side_tabs_nodes_wbtest.mbt:55: " + __mbt_aa_27596) } }
+    { let __mbt_aa_27597 = side_tab_faults(t); let __mbt_aa_27598 : String = "\{win.0}: its output"; if !(__mbt_aa_27597 == []) { panic("assert_eq failed at side_tabs_nodes_wbtest.mbt:56" + ": " + __mbt_aa_27598) } }
     t.tap_text("通知")
     t.run_for(ui::move_most_ms)
-    { let __mbt_aa_27601 = t.find("第 3 步通过：单元测试全部通过") is Some(_); let __mbt_aa_27602 : String = "\{win.0}: its notices again"; if !(__mbt_aa_27601) { panic("assertion failed at side_tabs_nodes_wbtest.mbt:59: " + __mbt_aa_27602) } }
+    { let __mbt_aa_27599 = t.find("第 3 步通过：单元测试全部通过") is Some(_); let __mbt_aa_27600 : String = "\{win.0}: its notices again"; if !(__mbt_aa_27599) { panic("assertion failed at side_tabs_nodes_wbtest.mbt:59: " + __mbt_aa_27600) } }
     t.tap_text("web")
     t.run_for(ui::move_most_ms)
-    { let __mbt_aa_27603 = side_now(side_tab_chat).0.contains("service:j-web"); let __mbt_aa_27604 : String = "\{win.0}: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = side_now(side_tab_chat); mbt_compat::mbt_debug_tuple([{ let __mbt_dbg_a_1 = __mbt_dbg_t_0.0; let __mbt_dbg_r_1 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_1 = 0; while __mbt_dbg_i_1 < __mbt_dbg_a_1.length() { __mbt_dbg_r_1.push(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_a_1[__mbt_dbg_i_1]))); __mbt_dbg_i_1 = __mbt_dbg_i_1 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_1) }, mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_t_0.1))]) })}"; if !(__mbt_aa_27603) { panic("assertion failed at side_tabs_nodes_wbtest.mbt:62: " + __mbt_aa_27604) } }
+    { let __mbt_aa_27601 = side_now(side_tab_chat).0.contains("service:j-web"); let __mbt_aa_27602 : String = "\{win.0}: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = side_now(side_tab_chat); mbt_compat::mbt_debug_tuple([{ let __mbt_dbg_a_1 = __mbt_dbg_t_0.0; let __mbt_dbg_r_1 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_1 = 0; while __mbt_dbg_i_1 < __mbt_dbg_a_1.length() { __mbt_dbg_r_1.push(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_a_1[__mbt_dbg_i_1]))); __mbt_dbg_i_1 = __mbt_dbg_i_1 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_1) }, mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_t_0.1))]) })}"; if !(__mbt_aa_27601) { panic("assertion failed at side_tabs_nodes_wbtest.mbt:62: " + __mbt_aa_27602) } }
   }
 }
 
@@ -86,18 +86,18 @@ test "中屏, 大屏: 任务 beside the chat, nodes: its services and jobs, the 
 test "中屏, 大屏: agent 往来 beside the chat, nodes: the chats written with; one pressed opens its letters under its title; back to the list" {
   for win in side_tab_windows {
     let t = side_tab_at("chat-letters-side", win)
-    { let __mbt_aa_27605 = side_tab_faults(t); let __mbt_aa_27606 : String = win.0; if !(__mbt_aa_27605 == []) { panic("assert_eq failed at side_tabs_nodes_wbtest.mbt:70" + ": " + __mbt_aa_27606) } }
-    { let __mbt_aa_27607 = t.find("接手监督 mbui") is Some(_); let __mbt_aa_27608 : String = win.0; if !(__mbt_aa_27607) { panic("assertion failed at side_tabs_nodes_wbtest.mbt:71: " + __mbt_aa_27608) } }
-    { let __mbt_aa_27609 = t.find("3 条 · 5 分钟前") is Some(_); let __mbt_aa_27610 : String = win.0; if !(__mbt_aa_27609) { panic("assertion failed at side_tabs_nodes_wbtest.mbt:72: " + __mbt_aa_27610) } }
+    { let __mbt_aa_27603 = side_tab_faults(t); let __mbt_aa_27604 : String = win.0; if !(__mbt_aa_27603 == []) { panic("assert_eq failed at side_tabs_nodes_wbtest.mbt:70" + ": " + __mbt_aa_27604) } }
+    { let __mbt_aa_27605 = t.find("接手监督 mbui") is Some(_); let __mbt_aa_27606 : String = win.0; if !(__mbt_aa_27605) { panic("assertion failed at side_tabs_nodes_wbtest.mbt:71: " + __mbt_aa_27606) } }
+    { let __mbt_aa_27607 = t.find("3 条 · 5 分钟前") is Some(_); let __mbt_aa_27608 : String = win.0; if !(__mbt_aa_27607) { panic("assertion failed at side_tabs_nodes_wbtest.mbt:72: " + __mbt_aa_27608) } }
     t.tap_text("BFT 备份尺寸分析")
     t.run_for(ui::move_most_ms)
-    { let __mbt_aa_27611 = t.find("接手监督 mbui") is Option::None; let __mbt_aa_27612 : String = "\{win.0}: the list gone"; if !(__mbt_aa_27611) { panic("assertion failed at side_tabs_nodes_wbtest.mbt:75: " + __mbt_aa_27612) } }
-    { let __mbt_aa_27613 = t.find("BFT 备份尺寸分析") is Some(_); let __mbt_aa_27614 : String = "\{win.0}: its title"; if !(__mbt_aa_27613) { panic("assertion failed at side_tabs_nodes_wbtest.mbt:76: " + __mbt_aa_27614) } }
-    { let __mbt_aa_27615 = t.find("补充一点：系统自带的 tar 能直接解 zstd") is Some(_); let __mbt_aa_27616 : String = "\{win.0}: its letters"; if !(__mbt_aa_27615) { panic("assertion failed at side_tabs_nodes_wbtest.mbt:77: " + __mbt_aa_27616) } }
-    { let __mbt_aa_27617 = side_tab_faults(t); let __mbt_aa_27618 : String = "\{win.0}: opened"; if !(__mbt_aa_27617 == []) { panic("assert_eq failed at side_tabs_nodes_wbtest.mbt:78" + ": " + __mbt_aa_27618) } }
+    { let __mbt_aa_27609 = t.find("接手监督 mbui") is Option::None; let __mbt_aa_27610 : String = "\{win.0}: the list gone"; if !(__mbt_aa_27609) { panic("assertion failed at side_tabs_nodes_wbtest.mbt:75: " + __mbt_aa_27610) } }
+    { let __mbt_aa_27611 = t.find("BFT 备份尺寸分析") is Some(_); let __mbt_aa_27612 : String = "\{win.0}: its title"; if !(__mbt_aa_27611) { panic("assertion failed at side_tabs_nodes_wbtest.mbt:76: " + __mbt_aa_27612) } }
+    { let __mbt_aa_27613 = t.find("补充一点：系统自带的 tar 能直接解 zstd") is Some(_); let __mbt_aa_27614 : String = "\{win.0}: its letters"; if !(__mbt_aa_27613) { panic("assertion failed at side_tabs_nodes_wbtest.mbt:77: " + __mbt_aa_27614) } }
+    { let __mbt_aa_27615 = side_tab_faults(t); let __mbt_aa_27616 : String = "\{win.0}: opened"; if !(__mbt_aa_27615 == []) { panic("assert_eq failed at side_tabs_nodes_wbtest.mbt:78" + ": " + __mbt_aa_27616) } }
     t.click(.Button, label=sf::t("web-main.letters.back"))
     t.run_for(ui::move_most_ms)
-    { let __mbt_aa_27619 = t.find("接手监督 mbui") is Some(_); let __mbt_aa_27620 : String = "\{win.0}: the list again"; if !(__mbt_aa_27619) { panic("assertion failed at side_tabs_nodes_wbtest.mbt:81: " + __mbt_aa_27620) } }
+    { let __mbt_aa_27617 = t.find("接手监督 mbui") is Some(_); let __mbt_aa_27618 : String = "\{win.0}: the list again"; if !(__mbt_aa_27617) { panic("assertion failed at side_tabs_nodes_wbtest.mbt:81: " + __mbt_aa_27618) } }
   }
 }
 
@@ -105,18 +105,18 @@ test "中屏, 大屏: agent 往来 beside the chat, nodes: the chats written wit
 test "中屏, 大屏: 图片、文件和链接 beside the chat, nodes: its pictures by the day; 文件 pressed its files; another chosen by things_choose as it shows" {
   for win in side_tab_windows {
     let t = side_tab_at("chat-things-side", win)
-    { let __mbt_aa_27621 = side_tab_faults(t); let __mbt_aa_27622 : String = win.0; if !(__mbt_aa_27621 == []) { panic("assert_eq failed at side_tabs_nodes_wbtest.mbt:89" + ": " + __mbt_aa_27622) } }
-    { let __mbt_aa_27623 = t.find("列表高度改前改后") is Some(_); let __mbt_aa_27624 : String = "\{win.0}: its pictures"; if !(__mbt_aa_27623) { panic("assertion failed at side_tabs_nodes_wbtest.mbt:90: " + __mbt_aa_27624) } }
+    { let __mbt_aa_27619 = side_tab_faults(t); let __mbt_aa_27620 : String = win.0; if !(__mbt_aa_27619 == []) { panic("assert_eq failed at side_tabs_nodes_wbtest.mbt:89" + ": " + __mbt_aa_27620) } }
+    { let __mbt_aa_27621 = t.find("列表高度改前改后") is Some(_); let __mbt_aa_27622 : String = "\{win.0}: its pictures"; if !(__mbt_aa_27621) { panic("assertion failed at side_tabs_nodes_wbtest.mbt:90: " + __mbt_aa_27622) } }
     t.tap_text("文件 2")
     t.run_for(ui::move_most_ms)
-    { let __mbt_aa_27625 = t.find("build.log") is Some(_); let __mbt_aa_27626 : String = "\{win.0}: its files"; if !(__mbt_aa_27625) { panic("assertion failed at side_tabs_nodes_wbtest.mbt:93: " + __mbt_aa_27626) } }
-    { let __mbt_aa_27627 = t.find("列表高度改前改后") is Option::None; let __mbt_aa_27628 : String = "\{win.0}: its pictures gone"; if !(__mbt_aa_27627) { panic("assertion failed at side_tabs_nodes_wbtest.mbt:94: " + __mbt_aa_27628) } }
-    { let __mbt_aa_27629 = side_tab_faults(t); let __mbt_aa_27630 : String = "\{win.0}: its files"; if !(__mbt_aa_27629 == []) { panic("assert_eq failed at side_tabs_nodes_wbtest.mbt:95" + ": " + __mbt_aa_27630) } }
+    { let __mbt_aa_27623 = t.find("build.log") is Some(_); let __mbt_aa_27624 : String = "\{win.0}: its files"; if !(__mbt_aa_27623) { panic("assertion failed at side_tabs_nodes_wbtest.mbt:93: " + __mbt_aa_27624) } }
+    { let __mbt_aa_27625 = t.find("列表高度改前改后") is Option::None; let __mbt_aa_27626 : String = "\{win.0}: its pictures gone"; if !(__mbt_aa_27625) { panic("assertion failed at side_tabs_nodes_wbtest.mbt:94: " + __mbt_aa_27626) } }
+    { let __mbt_aa_27627 = side_tab_faults(t); let __mbt_aa_27628 : String = "\{win.0}: its files"; if !(__mbt_aa_27627 == []) { panic("assert_eq failed at side_tabs_nodes_wbtest.mbt:95" + ": " + __mbt_aa_27628) } }
     // (its info's 全部 N 个: its pull requests, told as it shows)
     sfpages::things_choose(side_tab_chat, "pulls")
     t.run_for(ui::move_most_ms)
-    { let __mbt_aa_27631 = t.find("build.log") is Option::None; let __mbt_aa_27632 : String = "\{win.0}: its files gone"; if !(__mbt_aa_27631) { panic("assertion failed at side_tabs_nodes_wbtest.mbt:99: " + __mbt_aa_27632) } }
-    { let __mbt_aa_27633 = t.find("首页列表按天分组") is Some(_); let __mbt_aa_27634 : String = "\{win.0}: its pull requests"; if !(__mbt_aa_27633) { panic("assertion failed at side_tabs_nodes_wbtest.mbt:100: " + __mbt_aa_27634) } }
+    { let __mbt_aa_27629 = t.find("build.log") is Option::None; let __mbt_aa_27630 : String = "\{win.0}: its files gone"; if !(__mbt_aa_27629) { panic("assertion failed at side_tabs_nodes_wbtest.mbt:99: " + __mbt_aa_27630) } }
+    { let __mbt_aa_27631 = t.find("首页列表按天分组") is Some(_); let __mbt_aa_27632 : String = "\{win.0}: its pull requests"; if !(__mbt_aa_27631) { panic("assertion failed at side_tabs_nodes_wbtest.mbt:100: " + __mbt_aa_27632) } }
   }
 }
 
@@ -133,15 +133,15 @@ test "大屏: the panel's bar, nodes: a tab pressed comes in front; one's × clo
   let t = wide_tester([], mode="chat-tabs-side", window_inset=true)
   t.run_for(ui::move_most_ms)
   let tabs = side_tabs_said(t)
-  { let __mbt_aa_27635 = tabs.length(); let __mbt_aa_27636 = 2; let __mbt_aa_27637 : String = "\{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = tabs; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push({ let __mbt_dbg_t_1 = __mbt_dbg_a_0[__mbt_dbg_i_0]; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_t_1.0)), mbt_compat::mbt_debug_leaf((__mbt_dbg_t_1.1).to_string()), { let __mbt_dbg_t_13 = __mbt_dbg_t_1.2; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_13.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_13.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_13.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_13.3))]) }]) }); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_27635 == __mbt_aa_27636) { panic("assert_eq failed at side_tabs_nodes_wbtest.mbt:117" + ": " + __mbt_aa_27637) } }
-  { let __mbt_aa_27638 = side_now(side_tab_chat); let __mbt_aa_27639 = (["s-c1", "jobs"], "jobs"); if !(__mbt_aa_27638 == __mbt_aa_27639) { panic("assert_eq failed at side_tabs_nodes_wbtest.mbt:118") } }
-  let (agent, agent_front, __mbt_tup_27640) = tabs[0]; let (ax, ay, _, ah) = __mbt_tup_27640
-  { let __mbt_aa_27641 = !agent_front && tabs[1].1; let __mbt_aa_27642 : String = "\{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = tabs; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push({ let __mbt_dbg_t_1 = __mbt_dbg_a_0[__mbt_dbg_i_0]; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_t_1.0)), mbt_compat::mbt_debug_leaf((__mbt_dbg_t_1.1).to_string()), { let __mbt_dbg_t_13 = __mbt_dbg_t_1.2; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_13.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_13.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_13.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_13.3))]) }]) }); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_27641) { panic("assertion failed at side_tabs_nodes_wbtest.mbt:120: " + __mbt_aa_27642) } }
+  { let __mbt_aa_27633 = tabs.length(); let __mbt_aa_27634 = 2; let __mbt_aa_27635 : String = "\{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = tabs; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push({ let __mbt_dbg_t_1 = __mbt_dbg_a_0[__mbt_dbg_i_0]; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_t_1.0)), mbt_compat::mbt_debug_leaf((__mbt_dbg_t_1.1).to_string()), { let __mbt_dbg_t_13 = __mbt_dbg_t_1.2; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_13.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_13.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_13.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_13.3))]) }]) }); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_27633 == __mbt_aa_27634) { panic("assert_eq failed at side_tabs_nodes_wbtest.mbt:117" + ": " + __mbt_aa_27635) } }
+  { let __mbt_aa_27636 = side_now(side_tab_chat); let __mbt_aa_27637 = (["s-c1", "jobs"], "jobs"); if !(__mbt_aa_27636 == __mbt_aa_27637) { panic("assert_eq failed at side_tabs_nodes_wbtest.mbt:118") } }
+  let (agent, agent_front, __mbt_tup_27638) = tabs[0]; let (ax, ay, _, ah) = __mbt_tup_27638
+  { let __mbt_aa_27639 = !agent_front && tabs[1].1; let __mbt_aa_27640 : String = "\{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = tabs; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push({ let __mbt_dbg_t_1 = __mbt_dbg_a_0[__mbt_dbg_i_0]; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_t_1.0)), mbt_compat::mbt_debug_leaf((__mbt_dbg_t_1.1).to_string()), { let __mbt_dbg_t_13 = __mbt_dbg_t_1.2; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_13.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_13.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_13.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_13.3))]) }]) }); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_27639) { panic("assertion failed at side_tabs_nodes_wbtest.mbt:120: " + __mbt_aa_27640) } }
   // (pressed: in front)
   t.tap(ax + 16.0, ay + ah / 2.0)
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_27643 = side_now(side_tab_chat).1; let __mbt_aa_27644 = "s-c1"; if !(__mbt_aa_27643 == __mbt_aa_27644) { panic("assert_eq failed at side_tabs_nodes_wbtest.mbt:124") } }
-  { let __mbt_aa_27645 = mbt_compat::arr_map(side_tabs_said(t), fn(x) { (x.0, x.1) }); let __mbt_aa_27646 = [(agent, true), (tabs[1].0, false)]; if !(__mbt_aa_27645 == __mbt_aa_27646) { panic("assert_eq failed at side_tabs_nodes_wbtest.mbt:125") } }
+  { let __mbt_aa_27641 = side_now(side_tab_chat).1; let __mbt_aa_27642 = "s-c1"; if !(__mbt_aa_27641 == __mbt_aa_27642) { panic("assert_eq failed at side_tabs_nodes_wbtest.mbt:124") } }
+  { let __mbt_aa_27643 = mbt_compat::arr_map(side_tabs_said(t), fn(x) { (x.0, x.1) }); let __mbt_aa_27644 = [(agent, true), (tabs[1].0, false)]; if !(__mbt_aa_27643 == __mbt_aa_27644) { panic("assert_eq failed at side_tabs_nodes_wbtest.mbt:125") } }
   // (任务's × behind: revealed on hover, it closes, the agent's history staying in front)
   let (jx, jy, jw, jh) = side_tabs_said(t)[1].2
   t.move_to(jx + jw / 2.0, jy + jh / 2.0)
@@ -149,30 +149,30 @@ test "大屏: the panel's bar, nodes: a tab pressed comes in front; one's × clo
   let x = t.get(.Button, label=sf::t("web-pages.chat.closeJobs")).rect
   t.tap(x.0 + x.2 / 2.0, x.1 + x.3 / 2.0)
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_27647 = side_now(side_tab_chat); let __mbt_aa_27648 = (["s-c1"], "s-c1"); if !(__mbt_aa_27647 == __mbt_aa_27648) { panic("assert_eq failed at side_tabs_nodes_wbtest.mbt:133") } }
-  { let __mbt_aa_27649 = mbt_compat::arr_map(side_tabs_said(t), fn(x) { (x.0, x.1) }); let __mbt_aa_27650 = [(agent, true)]; if !(__mbt_aa_27649 == __mbt_aa_27650) { panic("assert_eq failed at side_tabs_nodes_wbtest.mbt:134") } }
+  { let __mbt_aa_27645 = side_now(side_tab_chat); let __mbt_aa_27646 = (["s-c1"], "s-c1"); if !(__mbt_aa_27645 == __mbt_aa_27646) { panic("assert_eq failed at side_tabs_nodes_wbtest.mbt:133") } }
+  { let __mbt_aa_27647 = mbt_compat::arr_map(side_tabs_said(t), fn(x) { (x.0, x.1) }); let __mbt_aa_27648 = [(agent, true)]; if !(__mbt_aa_27647 == __mbt_aa_27648) { panic("assert_eq failed at side_tabs_nodes_wbtest.mbt:134") } }
   // (its empty part, past the tabs, before the panel's switch: the window's)
   let close_panel = t.get(.Button, label=sf::t("web-pages.chat.closePanel")).rect
   let (bx, _, bw, _) = side_tabs_said(t)[0].2
   let empty = (bx + bw + close_panel.0) / 2.0
-  { let __mbt_aa_27651 = t.drags_window_at(empty, ay + ah / 2.0); let __mbt_aa_27652 : String = "the bar's empty part at \{mbt_compat::double_to_string(empty)}"; if !(__mbt_aa_27651) { panic("assertion failed at side_tabs_nodes_wbtest.mbt:139: " + __mbt_aa_27652) } }
-  { let __mbt_aa_27653 = !t.drags_window_at(ax + 16.0, ay + ah / 2.0); let __mbt_aa_27654 : String = "a tab"; if !(__mbt_aa_27653) { panic("assertion failed at side_tabs_nodes_wbtest.mbt:140: " + __mbt_aa_27654) } }
-  { let __mbt_aa_27655 = !t.drags_window_at(close_panel.0 + close_panel.2 / 2.0, close_panel.1 + close_panel.3 / 2.0); let __mbt_aa_27656 : String = "the switch"; if !(__mbt_aa_27655) { panic("assertion failed at side_tabs_nodes_wbtest.mbt:141: " + __mbt_aa_27656) } }
+  { let __mbt_aa_27649 = t.drags_window_at(empty, ay + ah / 2.0); let __mbt_aa_27650 : String = "the bar's empty part at \{mbt_compat::double_to_string(empty)}"; if !(__mbt_aa_27649) { panic("assertion failed at side_tabs_nodes_wbtest.mbt:139: " + __mbt_aa_27650) } }
+  { let __mbt_aa_27651 = !t.drags_window_at(ax + 16.0, ay + ah / 2.0); let __mbt_aa_27652 : String = "a tab"; if !(__mbt_aa_27651) { panic("assertion failed at side_tabs_nodes_wbtest.mbt:140: " + __mbt_aa_27652) } }
+  { let __mbt_aa_27653 = !t.drags_window_at(close_panel.0 + close_panel.2 / 2.0, close_panel.1 + close_panel.3 / 2.0); let __mbt_aa_27654 : String = "the switch"; if !(__mbt_aa_27653) { panic("assertion failed at side_tabs_nodes_wbtest.mbt:141: " + __mbt_aa_27654) } }
 }
 
 ///|
 test "中屏: on the tape's panel a tab alone is its bar's title, a heading with no × of its own, the bar's close its only one; two are tabs, each its own ×" {
   let t = side_tab_at("chat-history-side", side_tab_windows[1])
-  { let __mbt_aa_27657 = side_tabs_said(t); if !(__mbt_aa_27657 == []) { panic("assert_eq failed at side_tabs_nodes_wbtest.mbt:147") } }
-  { let __mbt_aa_27658 = side_now(side_tab_chat).0.length(); let __mbt_aa_27659 = 1; if !(__mbt_aa_27658 == __mbt_aa_27659) { panic("assert_eq failed at side_tabs_nodes_wbtest.mbt:148") } }
-  { let __mbt_aa_27660 = t.query(.Heading, label="Claude · Opus 5.5") is Some(_); let __mbt_aa_27661 : String = "its title"; if !(__mbt_aa_27660) { panic("assertion failed at side_tabs_nodes_wbtest.mbt:149: " + __mbt_aa_27661) } }
-  { let __mbt_aa_27662 = mbt_compat::arr_filter(t.semantics(), fn(s) { s.role == view::Role::Button && s.label.starts_with("关闭") && !s.hidden }).length() == 0; let __mbt_aa_27663 : String = "no tab's ×"; if !(__mbt_aa_27662) { panic("assertion failed at side_tabs_nodes_wbtest.mbt:150: " + __mbt_aa_27663) } }
+  { let __mbt_aa_27655 = side_tabs_said(t); if !(__mbt_aa_27655 == []) { panic("assert_eq failed at side_tabs_nodes_wbtest.mbt:147") } }
+  { let __mbt_aa_27656 = side_now(side_tab_chat).0.length(); let __mbt_aa_27657 = 1; if !(__mbt_aa_27656 == __mbt_aa_27657) { panic("assert_eq failed at side_tabs_nodes_wbtest.mbt:148") } }
+  { let __mbt_aa_27658 = t.query(.Heading, label="Claude · Opus 5.5") is Some(_); let __mbt_aa_27659 : String = "its title"; if !(__mbt_aa_27658) { panic("assertion failed at side_tabs_nodes_wbtest.mbt:149: " + __mbt_aa_27659) } }
+  { let __mbt_aa_27660 = mbt_compat::arr_filter(t.semantics(), fn(s) { s.role == view::Role::Button && s.label.starts_with("关闭") && !s.hidden }).length() == 0; let __mbt_aa_27661 : String = "no tab's ×"; if !(__mbt_aa_27660) { panic("assertion failed at side_tabs_nodes_wbtest.mbt:150: " + __mbt_aa_27661) } }
   t.click(.Button, label=sf::t("web-pages.chat.closePanel"))
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_27664 = side_now(side_tab_chat).0; if !(__mbt_aa_27664 == []) { panic("assert_eq failed at side_tabs_nodes_wbtest.mbt:153") } }
+  { let __mbt_aa_27662 = side_now(side_tab_chat).0; if !(__mbt_aa_27662 == []) { panic("assert_eq failed at side_tabs_nodes_wbtest.mbt:153") } }
   let t = side_tab_at("chat-tabs-side", side_tab_windows[1])
-  { let __mbt_aa_27665 = side_tabs_said(t).length(); let __mbt_aa_27666 = 2; if !(__mbt_aa_27665 == __mbt_aa_27666) { panic("assert_eq failed at side_tabs_nodes_wbtest.mbt:155") } }
-  { let __mbt_aa_27667 = t.query(.Button, label=sf::t("web-pages.chat.closeJobs")) is Some(_); let __mbt_aa_27668 : String = "任务's ×"; if !(__mbt_aa_27667) { panic("assertion failed at side_tabs_nodes_wbtest.mbt:156: " + __mbt_aa_27668) } }
+  { let __mbt_aa_27663 = side_tabs_said(t).length(); let __mbt_aa_27664 = 2; if !(__mbt_aa_27663 == __mbt_aa_27664) { panic("assert_eq failed at side_tabs_nodes_wbtest.mbt:155") } }
+  { let __mbt_aa_27665 = t.query(.Button, label=sf::t("web-pages.chat.closeJobs")) is Some(_); let __mbt_aa_27666 : String = "任务's ×"; if !(__mbt_aa_27665) { panic("assertion failed at side_tabs_nodes_wbtest.mbt:156: " + __mbt_aa_27666) } }
 }
 
 ///|
@@ -207,37 +207,37 @@ fn side_files_faults(t : ui::Tester) -> Array[String] {
 test "中屏, 大屏: 文件 beside the chat, nodes: its station's home, a folder gone into and starred (lit at rest), a file pressed picked, 添加 1 个 puts it into the draft; the trail's station back to the places" {
   for win in side_tab_windows {
     let t = side_tab_at("chat-files-side", win)
-    { let __mbt_aa_27669 = side_files_faults(t); let __mbt_aa_27670 : String = win.0; if !(__mbt_aa_27669 == []) { panic("assert_eq failed at side_tabs_nodes_wbtest.mbt:189" + ": " + __mbt_aa_27670) } }
+    { let __mbt_aa_27667 = side_files_faults(t); let __mbt_aa_27668 : String = win.0; if !(__mbt_aa_27667 == []) { panic("assert_eq failed at side_tabs_nodes_wbtest.mbt:189" + ": " + __mbt_aa_27668) } }
     for w in ["整个文件夹", "下载", "文档", "项目"] {
-      { let __mbt_aa_27671 = t.find(w) is Some(_); let __mbt_aa_27672 : String = "\{win.0}: \{w}"; if !(__mbt_aa_27671) { panic("assertion failed at side_tabs_nodes_wbtest.mbt:191: " + __mbt_aa_27672) } }
+      { let __mbt_aa_27669 = t.find(w) is Some(_); let __mbt_aa_27670 : String = "\{win.0}: \{w}"; if !(__mbt_aa_27669) { panic("assertion failed at side_tabs_nodes_wbtest.mbt:191: " + __mbt_aa_27670) } }
     }
     side_tap_rightmost(t, "文档")
     t.run_for(ui::move_most_ms)
-    { let __mbt_aa_27673 = t.find("说明.txt") is Some(_); let __mbt_aa_27674 : String = "\{win.0}: 文档's files"; if !(__mbt_aa_27673) { panic("assertion failed at side_tabs_nodes_wbtest.mbt:195: " + __mbt_aa_27674) } }
-    { let __mbt_aa_27675 = t.find("下载") is Option::None; let __mbt_aa_27676 : String = "\{win.0}: the home's gone"; if !(__mbt_aa_27675) { panic("assertion failed at side_tabs_nodes_wbtest.mbt:196: " + __mbt_aa_27676) } }
+    { let __mbt_aa_27671 = t.find("说明.txt") is Some(_); let __mbt_aa_27672 : String = "\{win.0}: 文档's files"; if !(__mbt_aa_27671) { panic("assertion failed at side_tabs_nodes_wbtest.mbt:195: " + __mbt_aa_27672) } }
+    { let __mbt_aa_27673 = t.find("下载") is Option::None; let __mbt_aa_27674 : String = "\{win.0}: the home's gone"; if !(__mbt_aa_27673) { panic("assertion failed at side_tabs_nodes_wbtest.mbt:196: " + __mbt_aa_27674) } }
     // (the folder starred: its star lit at rest, the pointer gone from it, as the old tab's lit button)
     // (the fixture's 文档 kept at hand already: lit; taken off, quiet; kept again, lit)
-    { let __mbt_aa_27677 = side_star_lit(t, "从个人收藏移除「文档」"); let __mbt_aa_27678 = true; let __mbt_aa_27679 : String = "\{win.0}: starred, lit at rest"; if !(__mbt_aa_27677 == __mbt_aa_27678) { panic("assert_eq failed at side_tabs_nodes_wbtest.mbt:199" + ": " + __mbt_aa_27679) } }
+    { let __mbt_aa_27675 = side_star_lit(t, "从个人收藏移除「文档」"); let __mbt_aa_27676 = true; let __mbt_aa_27677 : String = "\{win.0}: starred, lit at rest"; if !(__mbt_aa_27675 == __mbt_aa_27676) { panic("assert_eq failed at side_tabs_nodes_wbtest.mbt:199" + ": " + __mbt_aa_27677) } }
     t.click(.Button, label="从个人收藏移除「文档」")
     t.move_to(10.0, win.2 - 10.0)
     t.run_for(ui::move_most_ms)
-    { let __mbt_aa_27680 = side_star_lit(t, "把「文档」加入个人收藏"); let __mbt_aa_27681 = false; let __mbt_aa_27682 : String = "\{win.0}: not starred, quiet"; if !(__mbt_aa_27680 == __mbt_aa_27681) { panic("assert_eq failed at side_tabs_nodes_wbtest.mbt:203" + ": " + __mbt_aa_27682) } }
+    { let __mbt_aa_27678 = side_star_lit(t, "把「文档」加入个人收藏"); let __mbt_aa_27679 = false; let __mbt_aa_27680 : String = "\{win.0}: not starred, quiet"; if !(__mbt_aa_27678 == __mbt_aa_27679) { panic("assert_eq failed at side_tabs_nodes_wbtest.mbt:203" + ": " + __mbt_aa_27680) } }
     t.click(.Button, label="把「文档」加入个人收藏")
     t.move_to(10.0, win.2 - 10.0)
     t.run_for(ui::move_most_ms)
-    { let __mbt_aa_27683 = side_star_lit(t, "从个人收藏移除「文档」"); let __mbt_aa_27684 = true; let __mbt_aa_27685 : String = "\{win.0}: starred again, lit at rest"; if !(__mbt_aa_27683 == __mbt_aa_27684) { panic("assert_eq failed at side_tabs_nodes_wbtest.mbt:207" + ": " + __mbt_aa_27685) } }
+    { let __mbt_aa_27681 = side_star_lit(t, "从个人收藏移除「文档」"); let __mbt_aa_27682 = true; let __mbt_aa_27683 : String = "\{win.0}: starred again, lit at rest"; if !(__mbt_aa_27681 == __mbt_aa_27682) { panic("assert_eq failed at side_tabs_nodes_wbtest.mbt:207" + ": " + __mbt_aa_27683) } }
     side_tap_rightmost(t, "说明.txt")
     t.run_for(ui::move_most_ms)
-    { let __mbt_aa_27686 = t.find("添加 1 个") is Some(_); let __mbt_aa_27687 : String = "\{win.0}: picked"; if !(__mbt_aa_27686) { panic("assertion failed at side_tabs_nodes_wbtest.mbt:210: " + __mbt_aa_27687) } }
-    { let __mbt_aa_27688 = side_files_faults(t); let __mbt_aa_27689 : String = "\{win.0}: a file picked"; if !(__mbt_aa_27688 == []) { panic("assert_eq failed at side_tabs_nodes_wbtest.mbt:211" + ": " + __mbt_aa_27689) } }
+    { let __mbt_aa_27684 = t.find("添加 1 个") is Some(_); let __mbt_aa_27685 : String = "\{win.0}: picked"; if !(__mbt_aa_27684) { panic("assertion failed at side_tabs_nodes_wbtest.mbt:210: " + __mbt_aa_27685) } }
+    { let __mbt_aa_27686 = side_files_faults(t); let __mbt_aa_27687 : String = "\{win.0}: a file picked"; if !(__mbt_aa_27686 == []) { panic("assert_eq failed at side_tabs_nodes_wbtest.mbt:211" + ": " + __mbt_aa_27687) } }
     side_tap_rightmost(t, "添加 1 个")
     t.run_for(ui::move_most_ms)
-    { let __mbt_aa_27690 = draft_files().contains("说明.txt"); let __mbt_aa_27691 : String = "\{win.0}: \{draft_files()}"; if !(__mbt_aa_27690) { panic("assertion failed at side_tabs_nodes_wbtest.mbt:214: " + __mbt_aa_27691) } }
-    { let __mbt_aa_27692 = t.find("添加 1 个") is Option::None; let __mbt_aa_27693 : String = "\{win.0}: the picks let go"; if !(__mbt_aa_27692) { panic("assertion failed at side_tabs_nodes_wbtest.mbt:215: " + __mbt_aa_27693) } }
+    { let __mbt_aa_27688 = draft_files().contains("说明.txt"); let __mbt_aa_27689 : String = "\{win.0}: \{draft_files()}"; if !(__mbt_aa_27688) { panic("assertion failed at side_tabs_nodes_wbtest.mbt:214: " + __mbt_aa_27689) } }
+    { let __mbt_aa_27690 = t.find("添加 1 个") is Option::None; let __mbt_aa_27691 : String = "\{win.0}: the picks let go"; if !(__mbt_aa_27690) { panic("assertion failed at side_tabs_nodes_wbtest.mbt:215: " + __mbt_aa_27691) } }
     side_tap_rightmost(t, "Willow")
     t.run_for(ui::move_most_ms)
-    { let __mbt_aa_27694 = t.find("整个文件夹") is Option::None; let __mbt_aa_27695 : String = "\{win.0}: the places"; if !(__mbt_aa_27694) { panic("assertion failed at side_tabs_nodes_wbtest.mbt:218: " + __mbt_aa_27695) } }
-    { let __mbt_aa_27696 = side_files_faults(t); let __mbt_aa_27697 : String = "\{win.0}: the places"; if !(__mbt_aa_27696 == []) { panic("assert_eq failed at side_tabs_nodes_wbtest.mbt:219" + ": " + __mbt_aa_27697) } }
+    { let __mbt_aa_27692 = t.find("整个文件夹") is Option::None; let __mbt_aa_27693 : String = "\{win.0}: the places"; if !(__mbt_aa_27692) { panic("assertion failed at side_tabs_nodes_wbtest.mbt:218: " + __mbt_aa_27693) } }
+    { let __mbt_aa_27694 = side_files_faults(t); let __mbt_aa_27695 : String = "\{win.0}: the places"; if !(__mbt_aa_27694 == []) { panic("assert_eq failed at side_tabs_nodes_wbtest.mbt:219" + ": " + __mbt_aa_27695) } }
   }
 }
 
@@ -245,20 +245,20 @@ test "中屏, 大屏: 文件 beside the chat, nodes: its station's home, a folde
 test "中屏, 大屏: a station's 文件 and its page beside the chat, nodes: its home's folders; its page's head and parts, laid out by the panel's width, 设置 pressed" {
   for win in side_tab_windows {
     let t = side_tab_at("chat-drive-side", win)
-    { let __mbt_aa_27698 = side_files_faults(t); let __mbt_aa_27699 : String = win.0; if !(__mbt_aa_27698 == []) { panic("assert_eq failed at side_tabs_nodes_wbtest.mbt:227" + ": " + __mbt_aa_27699) } }
-    { let __mbt_aa_27700 = t.find("文档") is Some(_); let __mbt_aa_27701 : String = "\{win.0}: its home's folders"; if !(__mbt_aa_27700) { panic("assertion failed at side_tabs_nodes_wbtest.mbt:228: " + __mbt_aa_27701) } }
+    { let __mbt_aa_27696 = side_files_faults(t); let __mbt_aa_27697 : String = win.0; if !(__mbt_aa_27696 == []) { panic("assert_eq failed at side_tabs_nodes_wbtest.mbt:227" + ": " + __mbt_aa_27697) } }
+    { let __mbt_aa_27698 = t.find("文档") is Some(_); let __mbt_aa_27699 : String = "\{win.0}: its home's folders"; if !(__mbt_aa_27698) { panic("assertion failed at side_tabs_nodes_wbtest.mbt:228: " + __mbt_aa_27699) } }
     let t = side_tab_at("chat-station-side", win)
-    { let __mbt_aa_27702 = side_files_faults(t); let __mbt_aa_27703 : String = win.0; if !(__mbt_aa_27702 == []) { panic("assert_eq failed at side_tabs_nodes_wbtest.mbt:230" + ": " + __mbt_aa_27703) } }
-    { let __mbt_aa_27704 = t.find("概览") is Some(_); let __mbt_aa_27705 : String = "\{win.0}: its parts"; if !(__mbt_aa_27704) { panic("assertion failed at side_tabs_nodes_wbtest.mbt:231: " + __mbt_aa_27705) } }
+    { let __mbt_aa_27700 = side_files_faults(t); let __mbt_aa_27701 : String = win.0; if !(__mbt_aa_27700 == []) { panic("assert_eq failed at side_tabs_nodes_wbtest.mbt:230" + ": " + __mbt_aa_27701) } }
+    { let __mbt_aa_27702 = t.find("概览") is Some(_); let __mbt_aa_27703 : String = "\{win.0}: its parts"; if !(__mbt_aa_27702) { panic("assertion failed at side_tabs_nodes_wbtest.mbt:231: " + __mbt_aa_27703) } }
     // (laid out by the panel's width, as page_node's look has it: 大屏's panel narrow, a section's heading alone; the
     // tape's wide, a section's box of its own made where the page asks for it, section_node's wide way)
     // (its words' own place, the first of what sources_of says)
     let asked = mbt_compat::opt_map(mbt_compat::str_split_first(t.sources_of("资源"), "\n"), fn(l) { l }).unwrap_or("")
     let wide_section = asked.contains("sfpages/station_node.mbt")
-    { let __mbt_aa_27706 = wide_section; let __mbt_aa_27707 = win.0 == "medium"; let __mbt_aa_27708 : String = "\{win.0}: \{asked}"; if !(__mbt_aa_27706 == __mbt_aa_27707) { panic("assert_eq failed at side_tabs_nodes_wbtest.mbt:237" + ": " + __mbt_aa_27708) } }
+    { let __mbt_aa_27704 = wide_section; let __mbt_aa_27705 = win.0 == "medium"; let __mbt_aa_27706 : String = "\{win.0}: \{asked}"; if !(__mbt_aa_27704 == __mbt_aa_27705) { panic("assert_eq failed at side_tabs_nodes_wbtest.mbt:237" + ": " + __mbt_aa_27706) } }
     side_tap_rightmost(t, "设置")
     t.run_for(ui::move_most_ms)
-    { let __mbt_aa_27709 = side_files_faults(t); let __mbt_aa_27710 : String = "\{win.0}: 设置"; if !(__mbt_aa_27709 == []) { panic("assert_eq failed at side_tabs_nodes_wbtest.mbt:240" + ": " + __mbt_aa_27710) } }
+    { let __mbt_aa_27707 = side_files_faults(t); let __mbt_aa_27708 : String = "\{win.0}: 设置"; if !(__mbt_aa_27707 == []) { panic("assert_eq failed at side_tabs_nodes_wbtest.mbt:240" + ": " + __mbt_aa_27708) } }
   }
 }
 
@@ -277,7 +277,7 @@ fn side_star_lit(t : ui::Tester, label : String) -> Bool {
 fn with_local_side_tabs(base : sfbase::Source, initial : (Array[String], String), live_ready? : signals::Signal[Bool]) -> sfbase::Source {
   let tabs_sig : signals::Signal[(Array[String], String)] = signals::signal(initial)
   let tabs_ver : signals::Signal[Int] = signals::signal(0)
-  { let __mbt_su_b_27711 : sfbase::Source = base; sfbase::Source::{ topic_read: fn(name, params) {
+  { let __mbt_su_b_27709 : sfbase::Source = base; sfbase::Source::{ topic_read: fn(name, params) {
     match live_ready {
       Some(ready) if (name == "history" || name == "drive") && !ready.get() =>
       return sfbase::Topic::{ value: Option::None, error: Option::None, version: 0 }
@@ -294,14 +294,14 @@ fn with_local_side_tabs(base : sfbase::Source, initial : (Array[String], String)
             copy.set(k, v)
           }, None => break } } }
           copy.set("tabs", mbt_compat::MbtJson::Object(({ let __mbt_pairs_281_41 : Array[(String, mbt_compat::MbtJson)] = [("open", mbt_compat::MbtJson::Array(mbt_compat::arr_map(open, mbt_compat::MbtJson::string))), ("shown", if shown == "" { mbt_compat::MbtJson::Null } else { mbt_compat::MbtJson::String(shown) }), ("canReopen", mbt_compat::MbtJson::False)]; mbt_compat::ordered_map_from_array(__mbt_pairs_281_41) })))
-          { let __mbt_su_b_27712 : sfbase::Topic = st; sfbase::Topic::{ value: Some(mbt_compat::MbtJson::Object(copy)), error: __mbt_su_b_27712.error, version: st.version + ver } }
+          { let __mbt_su_b_27710 : sfbase::Topic = st; sfbase::Topic::{ value: Some(mbt_compat::MbtJson::Object(copy)), error: __mbt_su_b_27710.error, version: st.version + ver } }
         }
         _ => st
       }
     } else {
       st
     }
-  }, topic_key: __mbt_su_b_27711.topic_key, topic_keyed: __mbt_su_b_27711.topic_keyed, topic_scope: __mbt_su_b_27711.topic_scope, topic_alive: __mbt_su_b_27711.topic_alive, topic_lease_own: __mbt_su_b_27711.topic_lease_own, waits: __mbt_su_b_27711.waits, generation: __mbt_su_b_27711.generation, call: fn(name, params, on_done) {
+  }, topic_key: __mbt_su_b_27709.topic_key, topic_keyed: __mbt_su_b_27709.topic_keyed, topic_scope: __mbt_su_b_27709.topic_scope, topic_alive: __mbt_su_b_27709.topic_alive, topic_lease_own: __mbt_su_b_27709.topic_lease_own, waits: __mbt_su_b_27709.waits, generation: __mbt_su_b_27709.generation, call: fn(name, params, on_done) {
     if name.starts_with("chat.tabs.") {
       let act = mbt_compat::str_exact_view(name, start=mbt_compat::utf16_len("chat.tabs."))
       let tab = match params {
@@ -318,7 +318,7 @@ fn with_local_side_tabs(base : sfbase::Source, initial : (Array[String], String)
         if cur_open.contains(tab) {
           (cur_open, tab)
         } else {
-          (({ let __mbt_sp_27713 : Array[String] = []; let __mbt_sps_27715 : Array[String] = cur_open; for __mbt_spe_27714 in __mbt_sps_27715 { __mbt_sp_27713.push(__mbt_spe_27714) }; __mbt_sp_27713.push(tab); __mbt_sp_27713 }), tab)
+          (({ let __mbt_sp_27711 : Array[String] = []; let __mbt_sps_27713 : Array[String] = cur_open; for __mbt_spe_27712 in __mbt_sps_27713 { __mbt_sp_27711.push(__mbt_spe_27712) }; __mbt_sp_27711.push(tab); __mbt_sp_27711 }), tab)
         }
         "front" if tab != "" => (cur_open, tab)
         "close" if tab != "" => {
@@ -335,7 +335,7 @@ fn with_local_side_tabs(base : sfbase::Source, initial : (Array[String], String)
     } else {
       (base.call)(name, params, on_done)
     }
-  }, call_bytes: __mbt_su_b_27711.call_bytes, read_bytes: __mbt_su_b_27711.read_bytes, read_going: __mbt_su_b_27711.read_going, stream: __mbt_su_b_27711.stream, cancel: __mbt_su_b_27711.cancel, sign_in: __mbt_su_b_27711.sign_in, signing_in: __mbt_su_b_27711.signing_in, sign_in_step: __mbt_su_b_27711.sign_in_step, picture: __mbt_su_b_27711.picture, picture_waits: __mbt_su_b_27711.picture_waits, fatal: __mbt_su_b_27711.fatal, file: __mbt_su_b_27711.file, poster: __mbt_su_b_27711.poster, draft_picture: __mbt_su_b_27711.draft_picture, images: __mbt_su_b_27711.images, now: __mbt_su_b_27711.now, leave: __mbt_su_b_27711.leave, release: __mbt_su_b_27711.release, refresh: __mbt_su_b_27711.refresh, read_only: __mbt_su_b_27711.read_only, reads_ahead: __mbt_su_b_27711.reads_ahead, asks_devices: __mbt_su_b_27711.asks_devices, asks_outline: __mbt_su_b_27711.asks_outline, switches_ahead: __mbt_su_b_27711.switches_ahead, asks_station_updates: __mbt_su_b_27711.asks_station_updates, asks_station_move: __mbt_su_b_27711.asks_station_move, asks_station_workspaces: __mbt_su_b_27711.asks_station_workspaces, asks_terminals: __mbt_su_b_27711.asks_terminals, asks_agent_rates: __mbt_su_b_27711.asks_agent_rates, swr_views: __mbt_su_b_27711.swr_views, gates_opens: __mbt_su_b_27711.gates_opens } }
+  }, call_bytes: __mbt_su_b_27709.call_bytes, read_bytes: __mbt_su_b_27709.read_bytes, read_going: __mbt_su_b_27709.read_going, stream: __mbt_su_b_27709.stream, cancel: __mbt_su_b_27709.cancel, sign_in: __mbt_su_b_27709.sign_in, signing_in: __mbt_su_b_27709.signing_in, sign_in_step: __mbt_su_b_27709.sign_in_step, picture: __mbt_su_b_27709.picture, picture_waits: __mbt_su_b_27709.picture_waits, fatal: __mbt_su_b_27709.fatal, file: __mbt_su_b_27709.file, poster: __mbt_su_b_27709.poster, draft_picture: __mbt_su_b_27709.draft_picture, images: __mbt_su_b_27709.images, now: __mbt_su_b_27709.now, leave: __mbt_su_b_27709.leave, release: __mbt_su_b_27709.release, refresh: __mbt_su_b_27709.refresh, read_only: __mbt_su_b_27709.read_only, reads_ahead: __mbt_su_b_27709.reads_ahead, asks_devices: __mbt_su_b_27709.asks_devices, asks_outline: __mbt_su_b_27709.asks_outline, switches_ahead: __mbt_su_b_27709.switches_ahead, asks_station_updates: __mbt_su_b_27709.asks_station_updates, asks_station_move: __mbt_su_b_27709.asks_station_move, asks_station_workspaces: __mbt_su_b_27709.asks_station_workspaces, asks_terminals: __mbt_su_b_27709.asks_terminals, asks_agent_rates: __mbt_su_b_27709.asks_agent_rates, swr_views: __mbt_su_b_27709.swr_views, gates_opens: __mbt_su_b_27709.gates_opens } }
 }
 
 ///|
@@ -378,10 +378,10 @@ test "大屏: side_panel_node parks passive tabs (history/jobs/files/letters/thi
   let (cold_letters_made, _) = side_kept_step(t, fn() { sfdesk::side_change(src, side_tab_chat, "open", Some("letters")) })
   let (cold_things_made, _) = side_kept_step(t, fn() { sfdesk::side_change(src, side_tab_chat, "open", Some("things")) })
   side_kept_step(t, fn() { sfdesk::side_front_pressed(src, side_tab_chat, "jobs") }) |> ignore
-  { let __mbt_aa_27716 = cold_hist_made > 20 && cold_files_made > 20 && cold_letters_made > 20 && cold_things_made > 20; let __mbt_aa_27717 : String = "cold opens build tab bodies"; if !(__mbt_aa_27716) { panic("assertion failed at side_tabs_nodes_wbtest.mbt:371: " + __mbt_aa_27717) } }
-  { let __mbt_aa_27718 = t.find("后台任务") is Some(_); let __mbt_aa_27719 : String = "jobs active after cold opens"; if !(__mbt_aa_27718) { panic("assertion failed at side_tabs_nodes_wbtest.mbt:372: " + __mbt_aa_27719) } }
-  { let __mbt_aa_27720 = t.at_rest(); let __mbt_aa_27721 : String = "at rest after cold opens"; if !(__mbt_aa_27720) { panic("assertion failed at side_tabs_nodes_wbtest.mbt:373: " + __mbt_aa_27721) } }
-  { let __mbt_aa_27722 = tree.due_count(); let __mbt_aa_27723 = t.subtree_timeline_count(tree.root()); let __mbt_aa_27724 : String = "0 parked timers after cold opens"; if !(__mbt_aa_27722 == __mbt_aa_27723) { panic("assert_eq failed at side_tabs_nodes_wbtest.mbt:374" + ": " + __mbt_aa_27724) } }
+  { let __mbt_aa_27714 = cold_hist_made > 20 && cold_files_made > 20 && cold_letters_made > 20 && cold_things_made > 20; let __mbt_aa_27715 : String = "cold opens build tab bodies"; if !(__mbt_aa_27714) { panic("assertion failed at side_tabs_nodes_wbtest.mbt:371: " + __mbt_aa_27715) } }
+  { let __mbt_aa_27716 = t.find("后台任务") is Some(_); let __mbt_aa_27717 : String = "jobs active after cold opens"; if !(__mbt_aa_27716) { panic("assertion failed at side_tabs_nodes_wbtest.mbt:372: " + __mbt_aa_27717) } }
+  { let __mbt_aa_27718 = t.at_rest(); let __mbt_aa_27719 : String = "at rest after cold opens"; if !(__mbt_aa_27718) { panic("assertion failed at side_tabs_nodes_wbtest.mbt:373: " + __mbt_aa_27719) } }
+  { let __mbt_aa_27720 = tree.due_count(); let __mbt_aa_27721 = t.subtree_timeline_count(tree.root()); let __mbt_aa_27722 : String = "0 parked timers after cold opens"; if !(__mbt_aa_27720 == __mbt_aa_27721) { panic("assert_eq failed at side_tabs_nodes_wbtest.mbt:374" + ": " + __mbt_aa_27722) } }
   // Hot-switch across all 5 passive tabs via side_front_pressed: body builds 0 nodes (at most tab_strip × toggle <= 6 nodes).
   let checks : Array[(String, String, String)] = [("s-c1", "读了 src/ui/list.mbt 等 2 个文件，跑了测试", "后台任务"), ("files", "整个文件夹", "读了 src/ui/list.mbt 等 2 个文件，跑了测试"), ("letters", "接手监督 mbui", "整个文件夹"), ("things", "build.log", "接手监督 mbui"), ("jobs", "后台任务", "build.log")]
   for entry in checks {
@@ -389,25 +389,25 @@ test "大屏: side_panel_node parks passive tabs (history/jobs/files/letters/thi
     let (made, let_go) = side_kept_step(t, fn() { sfdesk::side_front_pressed(src, side_tab_chat, tab) })
     mbt_compat::mbt_println(("side_panel_kept hot \{tab}: made=\{made} let_go=\{let_go}").to_string())
     // Only tab_strip_node's active × button mounts/unmounts (<= 6 nodes); the tab body itself builds 0 nodes.
-    { let __mbt_aa_27725 = made <= 6 && let_go <= 6; let __mbt_aa_27726 : String = "hot return to passive tab \{tab} must not rebuild body (made=\{made}, let_go=\{let_go})"; if !(__mbt_aa_27725) { panic("assertion failed at side_tabs_nodes_wbtest.mbt:388: " + __mbt_aa_27726) } }
-    { let __mbt_aa_27727 = t.find(visible_word) is Some(_); let __mbt_aa_27728 : String = "active tab \{tab} shows \{visible_word}"; if !(__mbt_aa_27727) { panic("assertion failed at side_tabs_nodes_wbtest.mbt:389: " + __mbt_aa_27728) } }
-    { let __mbt_aa_27729 = t.find(parked_word) is Option::None; let __mbt_aa_27730 : String = "parked tab content \{parked_word} must not be drawn"; if !(__mbt_aa_27729) { panic("assertion failed at side_tabs_nodes_wbtest.mbt:390: " + __mbt_aa_27730) } }
+    { let __mbt_aa_27723 = made <= 6 && let_go <= 6; let __mbt_aa_27724 : String = "hot return to passive tab \{tab} must not rebuild body (made=\{made}, let_go=\{let_go})"; if !(__mbt_aa_27723) { panic("assertion failed at side_tabs_nodes_wbtest.mbt:388: " + __mbt_aa_27724) } }
+    { let __mbt_aa_27725 = t.find(visible_word) is Some(_); let __mbt_aa_27726 : String = "active tab \{tab} shows \{visible_word}"; if !(__mbt_aa_27725) { panic("assertion failed at side_tabs_nodes_wbtest.mbt:389: " + __mbt_aa_27726) } }
+    { let __mbt_aa_27727 = t.find(parked_word) is Option::None; let __mbt_aa_27728 : String = "parked tab content \{parked_word} must not be drawn"; if !(__mbt_aa_27727) { panic("assertion failed at side_tabs_nodes_wbtest.mbt:390: " + __mbt_aa_27728) } }
     // A11y isolation: parked tab's unique label must not appear in visible semantics.
     let leaked_a11y = mbt_compat::arr_iter(t.semantics()).any(fn(s) { !s.hidden && s.label.contains(parked_word) })
-    { let __mbt_aa_27731 = leaked_a11y; let __mbt_aa_27732 : String = "parked tab \{parked_word} must not leak into visible semantics"; if __mbt_aa_27731 { panic("assertion failed at side_tabs_nodes_wbtest.mbt:393: " + __mbt_aa_27732) } }
-    { let __mbt_aa_27733 = sfbase::shown_handed(sfdesk::side_tab_shown_at(side_tab_chat, tab)); let __mbt_aa_27734 : String = "ahead-read for \{tab} must be released on hot return"; if __mbt_aa_27733 { panic("assertion failed at side_tabs_nodes_wbtest.mbt:394: " + __mbt_aa_27734) } }
-    { let __mbt_aa_27735 = t.at_rest(); let __mbt_aa_27736 : String = "at_rest after hot return to \{tab}"; if !(__mbt_aa_27735) { panic("assertion failed at side_tabs_nodes_wbtest.mbt:398: " + __mbt_aa_27736) } }
-    { let __mbt_aa_27737 = tree.due_count(); let __mbt_aa_27738 = t.subtree_timeline_count(tree.root()); let __mbt_aa_27739 : String = "0 parked timers after hot return to \{tab}"; if !(__mbt_aa_27737 == __mbt_aa_27738) { panic("assert_eq failed at side_tabs_nodes_wbtest.mbt:399" + ": " + __mbt_aa_27739) } }
+    { let __mbt_aa_27729 = leaked_a11y; let __mbt_aa_27730 : String = "parked tab \{parked_word} must not leak into visible semantics"; if __mbt_aa_27729 { panic("assertion failed at side_tabs_nodes_wbtest.mbt:393: " + __mbt_aa_27730) } }
+    { let __mbt_aa_27731 = sfbase::shown_handed(sfdesk::side_tab_shown_at(side_tab_chat, tab)); let __mbt_aa_27732 : String = "ahead-read for \{tab} must be released on hot return"; if __mbt_aa_27731 { panic("assertion failed at side_tabs_nodes_wbtest.mbt:394: " + __mbt_aa_27732) } }
+    { let __mbt_aa_27733 = t.at_rest(); let __mbt_aa_27734 : String = "at_rest after hot return to \{tab}"; if !(__mbt_aa_27733) { panic("assertion failed at side_tabs_nodes_wbtest.mbt:398: " + __mbt_aa_27734) } }
+    { let __mbt_aa_27735 = tree.due_count(); let __mbt_aa_27736 = t.subtree_timeline_count(tree.root()); let __mbt_aa_27737 : String = "0 parked timers after hot return to \{tab}"; if !(__mbt_aa_27735 == __mbt_aa_27736) { panic("assert_eq failed at side_tabs_nodes_wbtest.mbt:399" + ": " + __mbt_aa_27737) } }
   }
   // Closing a single passive tab drops its branch rather than parking it.
   let (_, close_let_go) = side_kept_step(t, fn() { sfdesk::side_change(src, side_tab_chat, "close", Some("jobs")) })
-  { let __mbt_aa_27740 = close_let_go > 10; let __mbt_aa_27741 : String = "closing active passive tab jobs must drop its body (let_go=\{close_let_go})"; if !(__mbt_aa_27740) { panic("assertion failed at side_tabs_nodes_wbtest.mbt:407: " + __mbt_aa_27741) } }
-  { let __mbt_aa_27742 = tree.due_count(); let __mbt_aa_27743 = t.subtree_timeline_count(tree.root()); let __mbt_aa_27744 : String = "0 parked timers after closing jobs"; if !(__mbt_aa_27742 == __mbt_aa_27743) { panic("assert_eq failed at side_tabs_nodes_wbtest.mbt:408" + ": " + __mbt_aa_27744) } }
+  { let __mbt_aa_27738 = close_let_go > 10; let __mbt_aa_27739 : String = "closing active passive tab jobs must drop its body (let_go=\{close_let_go})"; if !(__mbt_aa_27738) { panic("assertion failed at side_tabs_nodes_wbtest.mbt:407: " + __mbt_aa_27739) } }
+  { let __mbt_aa_27740 = tree.due_count(); let __mbt_aa_27741 = t.subtree_timeline_count(tree.root()); let __mbt_aa_27742 : String = "0 parked timers after closing jobs"; if !(__mbt_aa_27740 == __mbt_aa_27741) { panic("assert_eq failed at side_tabs_nodes_wbtest.mbt:408" + ": " + __mbt_aa_27742) } }
   // Closing the entire panel disposes all remaining parked passive tabs.
   t.set_a11y(false)
   let (_, clear_let_go) = side_kept_step(t, fn() { sfdesk::side_change(src, side_tab_chat, "clear", Option::None) })
-  { let __mbt_aa_27745 = clear_let_go > 50; let __mbt_aa_27746 : String = "clearing panel must dispose all parked passive tabs (let_go=\{clear_let_go})"; if !(__mbt_aa_27745) { panic("assertion failed at side_tabs_nodes_wbtest.mbt:412: " + __mbt_aa_27746) } }
-  { let __mbt_aa_27747 = tree.due_count(); let __mbt_aa_27748 = t.subtree_timeline_count(tree.root()); let __mbt_aa_27749 : String = "0 parked timers after clearing panel"; if !(__mbt_aa_27747 == __mbt_aa_27748) { panic("assert_eq failed at side_tabs_nodes_wbtest.mbt:413" + ": " + __mbt_aa_27749) } }
+  { let __mbt_aa_27743 = clear_let_go > 50; let __mbt_aa_27744 : String = "clearing panel must dispose all parked passive tabs (let_go=\{clear_let_go})"; if !(__mbt_aa_27743) { panic("assertion failed at side_tabs_nodes_wbtest.mbt:412: " + __mbt_aa_27744) } }
+  { let __mbt_aa_27745 = tree.due_count(); let __mbt_aa_27746 = t.subtree_timeline_count(tree.root()); let __mbt_aa_27747 : String = "0 parked timers after clearing panel"; if !(__mbt_aa_27745 == __mbt_aa_27746) { panic("assert_eq failed at side_tabs_nodes_wbtest.mbt:413" + ": " + __mbt_aa_27747) } }
 }
 
 ///|
@@ -421,58 +421,58 @@ test "大屏: side_panel_node on_take preserves 140ms directional slide+fade ani
   let hist_rest_x = mbt_compat::opt_unwrap(t.find("读了 src/ui/list.mbt 等 2 个文件，跑了测试")).0
   side_kept_step(t, fn() { sfdesk::side_front_pressed(src, side_tab_chat, "jobs") }) |> ignore
   let jobs_rest_x = mbt_compat::opt_unwrap(t.find("后台任务")).0
-  { let __mbt_aa_27750 = t.at_rest(); let __mbt_aa_27751 : String = "settled on jobs before hot-return animation check"; if !(__mbt_aa_27750) { panic("assertion failed at side_tabs_nodes_wbtest.mbt:427: " + __mbt_aa_27751) } }
+  { let __mbt_aa_27748 = t.at_rest(); let __mbt_aa_27749 : String = "settled on jobs before hot-return animation check"; if !(__mbt_aa_27748) { panic("assertion failed at side_tabs_nodes_wbtest.mbt:427: " + __mbt_aa_27749) } }
   // 1. Hot-return right-to-left: jobs (idx 1) -> s-c1 (idx 0), dir = -1.0 (starts shifted left by -8px at t=0).
   t.tree_frames_from_now()
   mbt_compat::opt_unwrap(ui::view_tree()).event(t.time(), fn() { sfdesk::side_front_pressed(src, side_tab_chat, "s-c1") })
   t.draw()
-  { let __mbt_aa_27752 = t.at_rest(); let __mbt_aa_27753 : String = "on_take 140ms transition must be running at t=0"; if __mbt_aa_27752 { panic("assertion failed at side_tabs_nodes_wbtest.mbt:432: " + __mbt_aa_27753) } }
+  { let __mbt_aa_27750 = t.at_rest(); let __mbt_aa_27751 : String = "on_take 140ms transition must be running at t=0"; if __mbt_aa_27750 { panic("assertion failed at side_tabs_nodes_wbtest.mbt:432: " + __mbt_aa_27751) } }
   let hist_t0_x = mbt_compat::opt_unwrap(t.find("读了 src/ui/list.mbt 等 2 个文件，跑了测试")).0
-  { let __mbt_aa_27754 = (hist_t0_x - (hist_rest_x - 8.0)).abs() < 1.0; let __mbt_aa_27755 : String = "leftward hot return must start at -8px on t=0 frame (t0=\{mbt_compat::double_to_string(hist_t0_x)}, rest=\{mbt_compat::double_to_string(hist_rest_x)})"; if !(__mbt_aa_27754) { panic("assertion failed at side_tabs_nodes_wbtest.mbt:434: " + __mbt_aa_27755) } }
+  { let __mbt_aa_27752 = (hist_t0_x - (hist_rest_x - 8.0)).abs() < 1.0; let __mbt_aa_27753 : String = "leftward hot return must start at -8px on t=0 frame (t0=\{mbt_compat::double_to_string(hist_t0_x)}, rest=\{mbt_compat::double_to_string(hist_rest_x)})"; if !(__mbt_aa_27752) { panic("assertion failed at side_tabs_nodes_wbtest.mbt:434: " + __mbt_aa_27753) } }
   t.run_for(quarter_enter_ms)
   let hist_mid_x = mbt_compat::opt_unwrap(t.find("读了 src/ui/list.mbt 等 2 个文件，跑了测试")).0
-  { let __mbt_aa_27756 = hist_mid_x < hist_rest_x - 0.5 && hist_mid_x > hist_t0_x; let __mbt_aa_27757 : String = "leftward hot return must advance smoothly from -8px toward rest (t0=\{mbt_compat::double_to_string(hist_t0_x)}, mid=\{mbt_compat::double_to_string(hist_mid_x)}, rest=\{mbt_compat::double_to_string(hist_rest_x)})"; if !(__mbt_aa_27756) { panic("assertion failed at side_tabs_nodes_wbtest.mbt:440: " + __mbt_aa_27757) } }
+  { let __mbt_aa_27754 = hist_mid_x < hist_rest_x - 0.5 && hist_mid_x > hist_t0_x; let __mbt_aa_27755 : String = "leftward hot return must advance smoothly from -8px toward rest (t0=\{mbt_compat::double_to_string(hist_t0_x)}, mid=\{mbt_compat::double_to_string(hist_mid_x)}, rest=\{mbt_compat::double_to_string(hist_rest_x)})"; if !(__mbt_aa_27754) { panic("assertion failed at side_tabs_nodes_wbtest.mbt:440: " + __mbt_aa_27755) } }
   t.run_for(ui::move_most_ms)
   let hist_end_x = mbt_compat::opt_unwrap(t.find("读了 src/ui/list.mbt 等 2 个文件，跑了测试")).0
-  { let __mbt_aa_27758 = (hist_end_x - hist_rest_x).abs() < 0.5; let __mbt_aa_27759 : String = "landed at rest x (end=\{mbt_compat::double_to_string(hist_end_x)}, rest=\{mbt_compat::double_to_string(hist_rest_x)})"; if !(__mbt_aa_27758) { panic("assertion failed at side_tabs_nodes_wbtest.mbt:446: " + __mbt_aa_27759) } }
+  { let __mbt_aa_27756 = (hist_end_x - hist_rest_x).abs() < 0.5; let __mbt_aa_27757 : String = "landed at rest x (end=\{mbt_compat::double_to_string(hist_end_x)}, rest=\{mbt_compat::double_to_string(hist_rest_x)})"; if !(__mbt_aa_27756) { panic("assertion failed at side_tabs_nodes_wbtest.mbt:446: " + __mbt_aa_27757) } }
   let made_left = mbt_compat::arr_fold(t.tree_frames(), 0, fn(n, f) { n + f.made })
-  { let __mbt_aa_27760 = made_left <= 6; let __mbt_aa_27761 : String = "leftward hot return must not rebuild body (made=\{made_left})"; if !(__mbt_aa_27760) { panic("assertion failed at side_tabs_nodes_wbtest.mbt:448: " + __mbt_aa_27761) } }
-  { let __mbt_aa_27762 = t.at_rest(); let __mbt_aa_27763 : String = "at rest after leftward 140ms transition"; if !(__mbt_aa_27762) { panic("assertion failed at side_tabs_nodes_wbtest.mbt:449: " + __mbt_aa_27763) } }
-  { let __mbt_aa_27764 = tree.due_count(); let __mbt_aa_27765 = t.subtree_timeline_count(tree.root()); let __mbt_aa_27766 : String = "0 residual timers after leftward transition"; if !(__mbt_aa_27764 == __mbt_aa_27765) { panic("assert_eq failed at side_tabs_nodes_wbtest.mbt:450" + ": " + __mbt_aa_27766) } }
+  { let __mbt_aa_27758 = made_left <= 6; let __mbt_aa_27759 : String = "leftward hot return must not rebuild body (made=\{made_left})"; if !(__mbt_aa_27758) { panic("assertion failed at side_tabs_nodes_wbtest.mbt:448: " + __mbt_aa_27759) } }
+  { let __mbt_aa_27760 = t.at_rest(); let __mbt_aa_27761 : String = "at rest after leftward 140ms transition"; if !(__mbt_aa_27760) { panic("assertion failed at side_tabs_nodes_wbtest.mbt:449: " + __mbt_aa_27761) } }
+  { let __mbt_aa_27762 = tree.due_count(); let __mbt_aa_27763 = t.subtree_timeline_count(tree.root()); let __mbt_aa_27764 : String = "0 residual timers after leftward transition"; if !(__mbt_aa_27762 == __mbt_aa_27763) { panic("assert_eq failed at side_tabs_nodes_wbtest.mbt:450" + ": " + __mbt_aa_27764) } }
   // 2. Hot-return left-to-right: s-c1 (idx 0) -> jobs (idx 1), dir = +1.0 (starts shifted right by +8px at t=0).
   t.tree_frames_from_now()
   mbt_compat::opt_unwrap(ui::view_tree()).event(t.time(), fn() { sfdesk::side_front_pressed(src, side_tab_chat, "jobs") })
   t.draw()
-  { let __mbt_aa_27767 = t.at_rest(); let __mbt_aa_27768 : String = "on_take 140ms transition must be running at t=0 (rightward)"; if __mbt_aa_27767 { panic("assertion failed at side_tabs_nodes_wbtest.mbt:455: " + __mbt_aa_27768) } }
+  { let __mbt_aa_27765 = t.at_rest(); let __mbt_aa_27766 : String = "on_take 140ms transition must be running at t=0 (rightward)"; if __mbt_aa_27765 { panic("assertion failed at side_tabs_nodes_wbtest.mbt:455: " + __mbt_aa_27766) } }
   let jobs_t0_x = mbt_compat::opt_unwrap(t.find("后台任务")).0
-  { let __mbt_aa_27769 = (jobs_t0_x - (jobs_rest_x + 8.0)).abs() < 1.0; let __mbt_aa_27770 : String = "rightward hot return must start at +8px on t=0 frame (t0=\{mbt_compat::double_to_string(jobs_t0_x)}, rest=\{mbt_compat::double_to_string(jobs_rest_x)})"; if !(__mbt_aa_27769) { panic("assertion failed at side_tabs_nodes_wbtest.mbt:457: " + __mbt_aa_27770) } }
+  { let __mbt_aa_27767 = (jobs_t0_x - (jobs_rest_x + 8.0)).abs() < 1.0; let __mbt_aa_27768 : String = "rightward hot return must start at +8px on t=0 frame (t0=\{mbt_compat::double_to_string(jobs_t0_x)}, rest=\{mbt_compat::double_to_string(jobs_rest_x)})"; if !(__mbt_aa_27767) { panic("assertion failed at side_tabs_nodes_wbtest.mbt:457: " + __mbt_aa_27768) } }
   t.run_for(quarter_enter_ms)
   let jobs_mid_x = mbt_compat::opt_unwrap(t.find("后台任务")).0
-  { let __mbt_aa_27771 = jobs_mid_x > jobs_rest_x + 0.5 && jobs_mid_x < jobs_t0_x; let __mbt_aa_27772 : String = "rightward hot return must advance smoothly from +8px toward rest (t0=\{mbt_compat::double_to_string(jobs_t0_x)}, mid=\{mbt_compat::double_to_string(jobs_mid_x)}, rest=\{mbt_compat::double_to_string(jobs_rest_x)})"; if !(__mbt_aa_27771) { panic("assertion failed at side_tabs_nodes_wbtest.mbt:463: " + __mbt_aa_27772) } }
+  { let __mbt_aa_27769 = jobs_mid_x > jobs_rest_x + 0.5 && jobs_mid_x < jobs_t0_x; let __mbt_aa_27770 : String = "rightward hot return must advance smoothly from +8px toward rest (t0=\{mbt_compat::double_to_string(jobs_t0_x)}, mid=\{mbt_compat::double_to_string(jobs_mid_x)}, rest=\{mbt_compat::double_to_string(jobs_rest_x)})"; if !(__mbt_aa_27769) { panic("assertion failed at side_tabs_nodes_wbtest.mbt:463: " + __mbt_aa_27770) } }
   t.run_for(ui::move_most_ms)
   let jobs_end_x = mbt_compat::opt_unwrap(t.find("后台任务")).0
-  { let __mbt_aa_27773 = (jobs_end_x - jobs_rest_x).abs() < 0.5; let __mbt_aa_27774 : String = "landed at rest x (end=\{mbt_compat::double_to_string(jobs_end_x)}, rest=\{mbt_compat::double_to_string(jobs_rest_x)})"; if !(__mbt_aa_27773) { panic("assertion failed at side_tabs_nodes_wbtest.mbt:469: " + __mbt_aa_27774) } }
+  { let __mbt_aa_27771 = (jobs_end_x - jobs_rest_x).abs() < 0.5; let __mbt_aa_27772 : String = "landed at rest x (end=\{mbt_compat::double_to_string(jobs_end_x)}, rest=\{mbt_compat::double_to_string(jobs_rest_x)})"; if !(__mbt_aa_27771) { panic("assertion failed at side_tabs_nodes_wbtest.mbt:469: " + __mbt_aa_27772) } }
   let made_right = mbt_compat::arr_fold(t.tree_frames(), 0, fn(n, f) { n + f.made })
-  { let __mbt_aa_27775 = made_right <= 6; let __mbt_aa_27776 : String = "rightward hot return must not rebuild body (made=\{made_right})"; if !(__mbt_aa_27775) { panic("assertion failed at side_tabs_nodes_wbtest.mbt:471: " + __mbt_aa_27776) } }
-  { let __mbt_aa_27777 = t.at_rest(); let __mbt_aa_27778 : String = "at rest after rightward 140ms transition"; if !(__mbt_aa_27777) { panic("assertion failed at side_tabs_nodes_wbtest.mbt:472: " + __mbt_aa_27778) } }
-  { let __mbt_aa_27779 = tree.due_count(); let __mbt_aa_27780 = t.subtree_timeline_count(tree.root()); let __mbt_aa_27781 : String = "0 residual timers after rightward transition"; if !(__mbt_aa_27779 == __mbt_aa_27780) { panic("assert_eq failed at side_tabs_nodes_wbtest.mbt:473" + ": " + __mbt_aa_27781) } }
+  { let __mbt_aa_27773 = made_right <= 6; let __mbt_aa_27774 : String = "rightward hot return must not rebuild body (made=\{made_right})"; if !(__mbt_aa_27773) { panic("assertion failed at side_tabs_nodes_wbtest.mbt:471: " + __mbt_aa_27774) } }
+  { let __mbt_aa_27775 = t.at_rest(); let __mbt_aa_27776 : String = "at rest after rightward 140ms transition"; if !(__mbt_aa_27775) { panic("assertion failed at side_tabs_nodes_wbtest.mbt:472: " + __mbt_aa_27776) } }
+  { let __mbt_aa_27777 = tree.due_count(); let __mbt_aa_27778 = t.subtree_timeline_count(tree.root()); let __mbt_aa_27779 : String = "0 residual timers after rightward transition"; if !(__mbt_aa_27777 == __mbt_aa_27778) { panic("assert_eq failed at side_tabs_nodes_wbtest.mbt:473" + ": " + __mbt_aa_27779) } }
   // 3. Mid-transition interruption: switch away at t=35ms while 140ms way is still running -> on_rest cancels it immediately (0 parked timers).
   mbt_compat::opt_unwrap(ui::view_tree()).event(t.time(), fn() { sfdesk::side_front_pressed(src, side_tab_chat, "s-c1") })
   t.draw()
   t.run_for(quarter_enter_ms)
-  { let __mbt_aa_27782 = t.at_rest(); let __mbt_aa_27783 : String = "s-c1 transition still in flight at t=35ms before interruption"; if __mbt_aa_27782 { panic("assertion failed at side_tabs_nodes_wbtest.mbt:478: " + __mbt_aa_27783) } }
+  { let __mbt_aa_27780 = t.at_rest(); let __mbt_aa_27781 : String = "s-c1 transition still in flight at t=35ms before interruption"; if __mbt_aa_27780 { panic("assertion failed at side_tabs_nodes_wbtest.mbt:478: " + __mbt_aa_27781) } }
   let due_mid = tree.due_count()
   mbt_compat::opt_unwrap(ui::view_tree()).event(t.time(), fn() { sfdesk::side_front_pressed(src, side_tab_chat, "jobs") })
   t.draw()
-  { let __mbt_aa_27784 = t.at_rest(); let __mbt_aa_27785 : String = "jobs transition still in flight right after interrupting s-c1"; if __mbt_aa_27784 { panic("assertion failed at side_tabs_nodes_wbtest.mbt:482: " + __mbt_aa_27785) } }
+  { let __mbt_aa_27782 = t.at_rest(); let __mbt_aa_27783 : String = "jobs transition still in flight right after interrupting s-c1"; if __mbt_aa_27782 { panic("assertion failed at side_tabs_nodes_wbtest.mbt:482: " + __mbt_aa_27783) } }
   let jobs_interrupt_t0_x = mbt_compat::opt_unwrap(t.find("后台任务")).0
-  { let __mbt_aa_27786 = (jobs_interrupt_t0_x - (jobs_rest_x + 8.0)).abs() < 1.0; let __mbt_aa_27787 : String = "interrupted switch to jobs must start cleanly at +8px (t0=\{mbt_compat::double_to_string(jobs_interrupt_t0_x)}, rest=\{mbt_compat::double_to_string(jobs_rest_x)})"; if !(__mbt_aa_27786) { panic("assertion failed at side_tabs_nodes_wbtest.mbt:484: " + __mbt_aa_27787) } }
+  { let __mbt_aa_27784 = (jobs_interrupt_t0_x - (jobs_rest_x + 8.0)).abs() < 1.0; let __mbt_aa_27785 : String = "interrupted switch to jobs must start cleanly at +8px (t0=\{mbt_compat::double_to_string(jobs_interrupt_t0_x)}, rest=\{mbt_compat::double_to_string(jobs_rest_x)})"; if !(__mbt_aa_27784) { panic("assertion failed at side_tabs_nodes_wbtest.mbt:484: " + __mbt_aa_27785) } }
   // Tree::hand_at_end keeps one unowned hover-recheck entry for s-c1's original deadline until t0+140ms,
   // so cancelling s-c1's NodeWay on park yields due_mid + 1 (not due_mid + 2).
-  { let __mbt_aa_27788 = tree.due_count(); let __mbt_aa_27789 = due_mid + 1; let __mbt_aa_27790 : String = "interrupting s-c1 mid-transition must cancel its NodeWay on park (due=\{tree.due_count()}, due_mid=\{due_mid})"; if !(__mbt_aa_27788 == __mbt_aa_27789) { panic("assert_eq failed at side_tabs_nodes_wbtest.mbt:490" + ": " + __mbt_aa_27790) } }
+  { let __mbt_aa_27786 = tree.due_count(); let __mbt_aa_27787 = due_mid + 1; let __mbt_aa_27788 : String = "interrupting s-c1 mid-transition must cancel its NodeWay on park (due=\{tree.due_count()}, due_mid=\{due_mid})"; if !(__mbt_aa_27786 == __mbt_aa_27787) { panic("assert_eq failed at side_tabs_nodes_wbtest.mbt:490" + ": " + __mbt_aa_27788) } }
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_27791 = t.at_rest(); let __mbt_aa_27792 : String = "at rest after mid-transition interruption"; if !(__mbt_aa_27791) { panic("assertion failed at side_tabs_nodes_wbtest.mbt:496: " + __mbt_aa_27792) } }
-  { let __mbt_aa_27793 = tree.due_count(); let __mbt_aa_27794 = t.subtree_timeline_count(tree.root()); let __mbt_aa_27795 : String = "0 residual timers after interruption"; if !(__mbt_aa_27793 == __mbt_aa_27794) { panic("assert_eq failed at side_tabs_nodes_wbtest.mbt:497" + ": " + __mbt_aa_27795) } }
+  { let __mbt_aa_27789 = t.at_rest(); let __mbt_aa_27790 : String = "at rest after mid-transition interruption"; if !(__mbt_aa_27789) { panic("assertion failed at side_tabs_nodes_wbtest.mbt:496: " + __mbt_aa_27790) } }
+  { let __mbt_aa_27791 = tree.due_count(); let __mbt_aa_27792 = t.subtree_timeline_count(tree.root()); let __mbt_aa_27793 : String = "0 residual timers after interruption"; if !(__mbt_aa_27791 == __mbt_aa_27792) { panic("assert_eq failed at side_tabs_nodes_wbtest.mbt:497" + ": " + __mbt_aa_27793) } }
 }
 
 ///|
@@ -482,25 +482,25 @@ test "大屏: side_panel_node drops external-resource tabs (view_tab_file/servic
   let md = mbt_compat::opt_unwrap(mbt_compat::arr_iter(sffixture::preview_files()).find_first(fn(f) { f.0.name == "说明.md" })).0
   side_kept_step(t, fn() { sfbase::open_preview("ws1/st1", "s-c1", md, beside=true) }) |> ignore
   let view_tab = sfdesk::side_now(src, side_tab_chat).1
-  { let __mbt_aa_27796 = sfbase::view_tab_file(view_tab) is Some(_); let __mbt_aa_27797 : String = "view_tab_file active"; if !(__mbt_aa_27796) { panic("assertion failed at side_tabs_nodes_wbtest.mbt:507: " + __mbt_aa_27797) } }
+  { let __mbt_aa_27794 = sfbase::view_tab_file(view_tab) is Some(_); let __mbt_aa_27795 : String = "view_tab_file active"; if !(__mbt_aa_27794) { panic("assertion failed at side_tabs_nodes_wbtest.mbt:507: " + __mbt_aa_27795) } }
   let (_, view_leave_lg) = side_kept_step(t, fn() { sfdesk::side_front_pressed(src, side_tab_chat, "jobs") })
-  { let __mbt_aa_27798 = view_leave_lg > 10; let __mbt_aa_27799 : String = "leaving view_tab_file must drop it rather than parking (let_go=\{view_leave_lg})"; if !(__mbt_aa_27798) { panic("assertion failed at side_tabs_nodes_wbtest.mbt:509: " + __mbt_aa_27799) } }
+  { let __mbt_aa_27796 = view_leave_lg > 10; let __mbt_aa_27797 : String = "leaving view_tab_file must drop it rather than parking (let_go=\{view_leave_lg})"; if !(__mbt_aa_27796) { panic("assertion failed at side_tabs_nodes_wbtest.mbt:509: " + __mbt_aa_27797) } }
   let (view_back_made, _) = side_kept_step(t, fn() { sfdesk::side_front_pressed(src, side_tab_chat, view_tab) })
-  { let __mbt_aa_27800 = view_back_made > 10; let __mbt_aa_27801 : String = "revisiting unparked view_tab_file must rebuild (made=\{view_back_made})"; if !(__mbt_aa_27800) { panic("assertion failed at side_tabs_nodes_wbtest.mbt:511: " + __mbt_aa_27801) } }
+  { let __mbt_aa_27798 = view_back_made > 10; let __mbt_aa_27799 : String = "revisiting unparked view_tab_file must rebuild (made=\{view_back_made})"; if !(__mbt_aa_27798) { panic("assertion failed at side_tabs_nodes_wbtest.mbt:511: " + __mbt_aa_27799) } }
   // Fullscreen handoff via tab_full: held_beside must clear immediately without deadlock.
   side_kept_step(t, fn() { sfbase::tab_full_open(side_tab_chat, view_tab) }) |> ignore
-  { let __mbt_aa_27802 = sfbase::tab_full_is("ws1/st1", "s-c1", view_tab); let __mbt_aa_27803 : String = "view_tab_file opened fullscreen"; if !(__mbt_aa_27802) { panic("assertion failed at side_tabs_nodes_wbtest.mbt:514: " + __mbt_aa_27803) } }
-  { let __mbt_aa_27804 = t.query(.Button, label=sf::t("web-main.preview.moveBeside")) is Some(_); let __mbt_aa_27805 : String = "fullscreen bar mounted (no held_beside deadlock)"; if !(__mbt_aa_27804) { panic("assertion failed at side_tabs_nodes_wbtest.mbt:515: " + __mbt_aa_27805) } }
+  { let __mbt_aa_27800 = sfbase::tab_full_is("ws1/st1", "s-c1", view_tab); let __mbt_aa_27801 : String = "view_tab_file opened fullscreen"; if !(__mbt_aa_27800) { panic("assertion failed at side_tabs_nodes_wbtest.mbt:514: " + __mbt_aa_27801) } }
+  { let __mbt_aa_27802 = t.query(.Button, label=sf::t("web-main.preview.moveBeside")) is Some(_); let __mbt_aa_27803 : String = "fullscreen bar mounted (no held_beside deadlock)"; if !(__mbt_aa_27802) { panic("assertion failed at side_tabs_nodes_wbtest.mbt:515: " + __mbt_aa_27803) } }
   side_kept_step(t, fn() { sfbase::tab_full_beside() }) |> ignore
-  { let __mbt_aa_27806 = sfbase::tab_full.untracked() is Option::None; let __mbt_aa_27807 : String = "moved back beside cleanly"; if !(__mbt_aa_27806) { panic("assertion failed at side_tabs_nodes_wbtest.mbt:517: " + __mbt_aa_27807) } }
+  { let __mbt_aa_27804 = sfbase::tab_full.untracked() is Option::None; let __mbt_aa_27805 : String = "moved back beside cleanly"; if !(__mbt_aa_27804) { panic("assertion failed at side_tabs_nodes_wbtest.mbt:517: " + __mbt_aa_27805) } }
   // 2. service tab: switch away -> dropped, revisit -> rebuilt, fullscreen handoff succeeds.
   side_kept_step(t, fn() { sfdesk::side_change(src, side_tab_chat, "open", Some("service:j-web")) }) |> ignore
   let (_, svc_leave_lg) = side_kept_step(t, fn() { sfdesk::side_front_pressed(src, side_tab_chat, "jobs") })
-  { let __mbt_aa_27808 = svc_leave_lg > 10; let __mbt_aa_27809 : String = "leaving service tab must drop it (let_go=\{svc_leave_lg})"; if !(__mbt_aa_27808) { panic("assertion failed at side_tabs_nodes_wbtest.mbt:521: " + __mbt_aa_27809) } }
+  { let __mbt_aa_27806 = svc_leave_lg > 10; let __mbt_aa_27807 : String = "leaving service tab must drop it (let_go=\{svc_leave_lg})"; if !(__mbt_aa_27806) { panic("assertion failed at side_tabs_nodes_wbtest.mbt:521: " + __mbt_aa_27807) } }
   let (svc_back_made, _) = side_kept_step(t, fn() { sfdesk::side_front_pressed(src, side_tab_chat, "service:j-web") })
-  { let __mbt_aa_27810 = svc_back_made > 10; let __mbt_aa_27811 : String = "revisiting unparked service tab must rebuild (made=\{svc_back_made})"; if !(__mbt_aa_27810) { panic("assertion failed at side_tabs_nodes_wbtest.mbt:523: " + __mbt_aa_27811) } }
+  { let __mbt_aa_27808 = svc_back_made > 10; let __mbt_aa_27809 : String = "revisiting unparked service tab must rebuild (made=\{svc_back_made})"; if !(__mbt_aa_27808) { panic("assertion failed at side_tabs_nodes_wbtest.mbt:523: " + __mbt_aa_27809) } }
   side_kept_step(t, fn() { sfbase::tab_full_open(side_tab_chat, "service:j-web") }) |> ignore
-  { let __mbt_aa_27812 = t.query(.Button, label=sf::t("web-main.preview.moveBeside")) is Some(_); let __mbt_aa_27813 : String = "service fullscreen mounted (no deadlock)"; if !(__mbt_aa_27812) { panic("assertion failed at side_tabs_nodes_wbtest.mbt:525: " + __mbt_aa_27813) } }
+  { let __mbt_aa_27810 = t.query(.Button, label=sf::t("web-main.preview.moveBeside")) is Some(_); let __mbt_aa_27811 : String = "service fullscreen mounted (no deadlock)"; if !(__mbt_aa_27810) { panic("assertion failed at side_tabs_nodes_wbtest.mbt:525: " + __mbt_aa_27811) } }
   side_kept_step(t, fn() { sfbase::tab_full_beside() }) |> ignore
   // 3. screen tab: switch away -> dropped, revisit -> rebuilt.
   side_kept_step(t, fn() {
@@ -508,24 +508,24 @@ test "大屏: side_panel_node drops external-resource tabs (view_tab_file/servic
   }) |> ignore
   let screen_tab = sfdesk::side_now(src, side_tab_chat).1
   let (_, scr_leave_lg) = side_kept_step(t, fn() { sfdesk::side_front_pressed(src, side_tab_chat, "jobs") })
-  { let __mbt_aa_27814 = scr_leave_lg > 10; let __mbt_aa_27815 : String = "leaving screen tab must drop it (let_go=\{scr_leave_lg})"; if !(__mbt_aa_27814) { panic("assertion failed at side_tabs_nodes_wbtest.mbt:533: " + __mbt_aa_27815) } }
+  { let __mbt_aa_27812 = scr_leave_lg > 10; let __mbt_aa_27813 : String = "leaving screen tab must drop it (let_go=\{scr_leave_lg})"; if !(__mbt_aa_27812) { panic("assertion failed at side_tabs_nodes_wbtest.mbt:533: " + __mbt_aa_27813) } }
   let (scr_back_made, _) = side_kept_step(t, fn() { sfdesk::side_front_pressed(src, side_tab_chat, screen_tab) })
-  { let __mbt_aa_27816 = scr_back_made > 10; let __mbt_aa_27817 : String = "revisiting unparked screen tab must rebuild (made=\{scr_back_made})"; if !(__mbt_aa_27816) { panic("assertion failed at side_tabs_nodes_wbtest.mbt:535: " + __mbt_aa_27817) } }
+  { let __mbt_aa_27814 = scr_back_made > 10; let __mbt_aa_27815 : String = "revisiting unparked screen tab must rebuild (made=\{scr_back_made})"; if !(__mbt_aa_27814) { panic("assertion failed at side_tabs_nodes_wbtest.mbt:535: " + __mbt_aa_27815) } }
   // 4. terminal tab: switch away -> dropped, revisit -> rebuilt.
   side_kept_step(t, fn() {
     sfdesk::station_page_beside(src, side_tab_chat, .Terminal(sfbase::TerminalAt::{ station: "ws1/st1", terminal: "term-1", watch: false, cwd: "" })) |> ignore
   }) |> ignore
   let term_tab = sfdesk::side_now(src, side_tab_chat).1
   let (_, term_leave_lg) = side_kept_step(t, fn() { sfdesk::side_front_pressed(src, side_tab_chat, "jobs") })
-  { let __mbt_aa_27818 = term_leave_lg > 10; let __mbt_aa_27819 : String = "leaving terminal tab must drop it (let_go=\{term_leave_lg})"; if !(__mbt_aa_27818) { panic("assertion failed at side_tabs_nodes_wbtest.mbt:542: " + __mbt_aa_27819) } }
+  { let __mbt_aa_27816 = term_leave_lg > 10; let __mbt_aa_27817 : String = "leaving terminal tab must drop it (let_go=\{term_leave_lg})"; if !(__mbt_aa_27816) { panic("assertion failed at side_tabs_nodes_wbtest.mbt:542: " + __mbt_aa_27817) } }
   let (term_back_made, _) = side_kept_step(t, fn() { sfdesk::side_front_pressed(src, side_tab_chat, term_tab) })
-  { let __mbt_aa_27820 = term_back_made > 10; let __mbt_aa_27821 : String = "revisiting unparked terminal tab must rebuild (made=\{term_back_made})"; if !(__mbt_aa_27820) { panic("assertion failed at side_tabs_nodes_wbtest.mbt:544: " + __mbt_aa_27821) } }
+  { let __mbt_aa_27818 = term_back_made > 10; let __mbt_aa_27819 : String = "revisiting unparked terminal tab must rebuild (made=\{term_back_made})"; if !(__mbt_aa_27818) { panic("assertion failed at side_tabs_nodes_wbtest.mbt:544: " + __mbt_aa_27819) } }
   // 5. Closing a background parked passive tab (`files`) and reopening it must rebuild fresh (never reuse old parked branch).
   side_kept_step(t, fn() { sfdesk::side_change(src, side_tab_chat, "open", Some("files")) }) |> ignore
   side_kept_step(t, fn() { sfdesk::side_front_pressed(src, side_tab_chat, "jobs") }) |> ignore
   side_kept_step(t, fn() { sfdesk::side_change(src, side_tab_chat, "close", Some("files")) }) |> ignore
   let (files_reopen_made, _) = side_kept_step(t, fn() { sfdesk::side_change(src, side_tab_chat, "open", Some("files")) })
-  { let __mbt_aa_27822 = files_reopen_made > 20; let __mbt_aa_27823 : String = "reopening a previously closed background-parked tab must rebuild fresh (made=\{files_reopen_made})"; if !(__mbt_aa_27822) { panic("assertion failed at side_tabs_nodes_wbtest.mbt:550: " + __mbt_aa_27823) } }
+  { let __mbt_aa_27820 = files_reopen_made > 20; let __mbt_aa_27821 : String = "reopening a previously closed background-parked tab must rebuild fresh (made=\{files_reopen_made})"; if !(__mbt_aa_27820) { panic("assertion failed at side_tabs_nodes_wbtest.mbt:550: " + __mbt_aa_27821) } }
   // 6. Moving a parked passive `history` tab (`s-c1`) into a standalone window (`window_has_tab`) and returning it
   // to the side panel must rebuild fresh rather than reusing the old parked branch.
   t.set_window_opens(true)
@@ -533,16 +533,16 @@ test "大屏: side_panel_node drops external-resource tabs (view_tab_file/servic
   side_kept_step(t, fn() { sfdesk::side_front_pressed(src, side_tab_chat, "s-c1") }) |> ignore
   side_kept_step(t, fn() { sfdesk::side_front_pressed(src, side_tab_chat, "jobs") }) |> ignore
   let opened_win = sfbase::open_window(.SideTab(sfbase::TabFull::{ chat: side_tab_chat, tab: "s-c1" }))
-  { let __mbt_aa_27824 = opened_win; let __mbt_aa_27825 : String = "s-c1 opened in standalone window"; if !(__mbt_aa_27824) { panic("assertion failed at side_tabs_nodes_wbtest.mbt:561: " + __mbt_aa_27825) } }
+  { let __mbt_aa_27822 = opened_win; let __mbt_aa_27823 : String = "s-c1 opened in standalone window"; if !(__mbt_aa_27822) { panic("assertion failed at side_tabs_nodes_wbtest.mbt:561: " + __mbt_aa_27823) } }
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_27826 = sfbase::window_has_tab("ws1/st1", "s-c1", "s-c1"); let __mbt_aa_27827 : String = "window_has_tab true for s-c1"; if !(__mbt_aa_27826) { panic("assertion failed at side_tabs_nodes_wbtest.mbt:563: " + __mbt_aa_27827) } }
+  { let __mbt_aa_27824 = sfbase::window_has_tab("ws1/st1", "s-c1", "s-c1"); let __mbt_aa_27825 : String = "window_has_tab true for s-c1"; if !(__mbt_aa_27824) { panic("assertion failed at side_tabs_nodes_wbtest.mbt:563: " + __mbt_aa_27825) } }
   let (wid, _) = t.windows_beside()[0]
   sfbase::window_gives_back(wid)
   t.close_window_beside(wid)
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_27828 = sfbase::window_has_tab("ws1/st1", "s-c1", "s-c1"); let __mbt_aa_27829 : String = "window_has_tab cleared after return"; if __mbt_aa_27828 { panic("assertion failed at side_tabs_nodes_wbtest.mbt:568: " + __mbt_aa_27829) } }
+  { let __mbt_aa_27826 = sfbase::window_has_tab("ws1/st1", "s-c1", "s-c1"); let __mbt_aa_27827 : String = "window_has_tab cleared after return"; if __mbt_aa_27826 { panic("assertion failed at side_tabs_nodes_wbtest.mbt:568: " + __mbt_aa_27827) } }
   let (hist_reopen_made, _) = side_kept_step(t, fn() { sfdesk::side_front_pressed(src, side_tab_chat, "s-c1") })
-  { let __mbt_aa_27830 = hist_reopen_made > 20; let __mbt_aa_27831 : String = "returning parked s-c1 from standalone window must rebuild fresh (made=\{hist_reopen_made})"; if !(__mbt_aa_27830) { panic("assertion failed at side_tabs_nodes_wbtest.mbt:570: " + __mbt_aa_27831) } }
+  { let __mbt_aa_27828 = hist_reopen_made > 20; let __mbt_aa_27829 : String = "returning parked s-c1 from standalone window must rebuild fresh (made=\{hist_reopen_made})"; if !(__mbt_aa_27828) { panic("assertion failed at side_tabs_nodes_wbtest.mbt:570: " + __mbt_aa_27829) } }
 }
 
 ///|
@@ -551,26 +551,26 @@ test "大屏: parked passive live tabs preserve #7344 history continuity and nev
   let (t, src) = side_kept_tester(mode="chat-tabs-side", live_ready=live_ready)
   // Populate both live tabs (history + files) while live_ready == true.
   side_kept_step(t, fn() { sfdesk::side_front_pressed(src, side_tab_chat, "s-c1") }) |> ignore
-  { let __mbt_aa_27832 = t.find("读了 src/ui/list.mbt 等 2 个文件，跑了测试") is Some(_); let __mbt_aa_27833 : String = "history initial value rendered"; if !(__mbt_aa_27832) { panic("assertion failed at side_tabs_nodes_wbtest.mbt:582: " + __mbt_aa_27833) } }
+  { let __mbt_aa_27830 = t.find("读了 src/ui/list.mbt 等 2 个文件，跑了测试") is Some(_); let __mbt_aa_27831 : String = "history initial value rendered"; if !(__mbt_aa_27830) { panic("assertion failed at side_tabs_nodes_wbtest.mbt:582: " + __mbt_aa_27831) } }
   side_kept_step(t, fn() { sfdesk::side_change(src, side_tab_chat, "open", Some("files")) }) |> ignore
-  { let __mbt_aa_27834 = t.find("下载") is Some(_); let __mbt_aa_27835 : String = "files initial value rendered"; if !(__mbt_aa_27834) { panic("assertion failed at side_tabs_nodes_wbtest.mbt:584: " + __mbt_aa_27835) } }
+  { let __mbt_aa_27832 = t.find("下载") is Some(_); let __mbt_aa_27833 : String = "files initial value rendered"; if !(__mbt_aa_27832) { panic("assertion failed at side_tabs_nodes_wbtest.mbt:584: " + __mbt_aa_27833) } }
   // Park both history and files by switching to jobs.
   side_kept_step(t, fn() { sfdesk::side_front_pressed(src, side_tab_chat, "jobs") }) |> ignore
-  { let __mbt_aa_27836 = t.find("后台任务") is Some(_); let __mbt_aa_27837 : String = "jobs active while history & files parked"; if !(__mbt_aa_27836) { panic("assertion failed at side_tabs_nodes_wbtest.mbt:587: " + __mbt_aa_27837) } }
+  { let __mbt_aa_27834 = t.find("后台任务") is Some(_); let __mbt_aa_27835 : String = "jobs active while history & files parked"; if !(__mbt_aa_27834) { panic("assertion failed at side_tabs_nodes_wbtest.mbt:587: " + __mbt_aa_27835) } }
   // Simulate live topics having released subscriptions on park and Core not yet answering on wake.
   live_ready.set(false)
   // Wake history: per #7344, history keeps its last steps without flashing skeleton while awaiting Core's first answer.
   side_kept_step(t, fn() { sfdesk::side_change(src, side_tab_chat, "front", Some("s-c1")) }) |> ignore
-  { let __mbt_aa_27838 = t.find("读了 src/ui/list.mbt 等 2 个文件，跑了测试") is Some(_); let __mbt_aa_27839 : String = "woken history tab preserves last steps without flashing skeleton (#7344)"; if !(__mbt_aa_27838) { panic("assertion failed at side_tabs_nodes_wbtest.mbt:592: " + __mbt_aa_27839) } }
+  { let __mbt_aa_27836 = t.find("读了 src/ui/list.mbt 等 2 个文件，跑了测试") is Some(_); let __mbt_aa_27837 : String = "woken history tab preserves last steps without flashing skeleton (#7344)"; if !(__mbt_aa_27836) { panic("assertion failed at side_tabs_nodes_wbtest.mbt:592: " + __mbt_aa_27837) } }
   // Wake files (`drive` live topic): must NOT render stale folder entry text while live value is None.
   side_kept_step(t, fn() { sfdesk::side_change(src, side_tab_chat, "front", Some("files")) }) |> ignore
-  { let __mbt_aa_27840 = t.find("下载") is Option::None; let __mbt_aa_27841 : String = "woken live files tab must not render stale text before Core answers"; if !(__mbt_aa_27840) { panic("assertion failed at side_tabs_nodes_wbtest.mbt:598: " + __mbt_aa_27841) } }
+  { let __mbt_aa_27838 = t.find("下载") is Option::None; let __mbt_aa_27839 : String = "woken live files tab must not render stale text before Core answers"; if !(__mbt_aa_27838) { panic("assertion failed at side_tabs_nodes_wbtest.mbt:598: " + __mbt_aa_27839) } }
   // Once Core answers with fresh values, both render cleanly.
   live_ready.set(true)
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_27842 = t.find("下载") is Some(_); let __mbt_aa_27843 : String = "files renders once Core answers"; if !(__mbt_aa_27842) { panic("assertion failed at side_tabs_nodes_wbtest.mbt:605: " + __mbt_aa_27843) } }
+  { let __mbt_aa_27840 = t.find("下载") is Some(_); let __mbt_aa_27841 : String = "files renders once Core answers"; if !(__mbt_aa_27840) { panic("assertion failed at side_tabs_nodes_wbtest.mbt:605: " + __mbt_aa_27841) } }
   side_kept_step(t, fn() { sfdesk::side_change(src, side_tab_chat, "front", Some("s-c1")) }) |> ignore
-  { let __mbt_aa_27844 = t.find("读了 src/ui/list.mbt 等 2 个文件，跑了测试") is Some(_); let __mbt_aa_27845 : String = "history renders once Core answers"; if !(__mbt_aa_27844) { panic("assertion failed at side_tabs_nodes_wbtest.mbt:607: " + __mbt_aa_27845) } }
+  { let __mbt_aa_27842 = t.find("读了 src/ui/list.mbt 等 2 个文件，跑了测试") is Some(_); let __mbt_aa_27843 : String = "history renders once Core answers"; if !(__mbt_aa_27842) { panic("assertion failed at side_tabs_nodes_wbtest.mbt:607: " + __mbt_aa_27843) } }
 }
 
 ///|
@@ -582,28 +582,28 @@ test "大屏: the right panel's + menu groups chat/history items, marks open tab
   t.click(.Button, label=sf::t("web-pages.chat.openPanelTab"))
   t.run_for(ui::move_most_ms)
   // Group headings: This chat & Run history present; Remote absent (no remote capabilities in chat-tabs-side).
-  { let __mbt_aa_27846 = t.find(sf::t("web-main.switcher.group.chat")) is Some(_); let __mbt_aa_27847 : String = "This chat heading shown"; if !(__mbt_aa_27846) { panic("assertion failed at side_tabs_nodes_wbtest.mbt:619: " + __mbt_aa_27847) } }
-  { let __mbt_aa_27848 = t.find(sf::t("android-chat.history.title")) is Some(_); let __mbt_aa_27849 : String = "Run history heading shown"; if !(__mbt_aa_27848) { panic("assertion failed at side_tabs_nodes_wbtest.mbt:620: " + __mbt_aa_27849) } }
-  { let __mbt_aa_27850 = t.find(sf::t("web-pages.remote.title")) is Option::None; let __mbt_aa_27851 : String = "Remote heading hidden when no remote capabilities"; if !(__mbt_aa_27850) { panic("assertion failed at side_tabs_nodes_wbtest.mbt:621: " + __mbt_aa_27851) } }
+  { let __mbt_aa_27844 = t.find(sf::t("web-main.switcher.group.chat")) is Some(_); let __mbt_aa_27845 : String = "This chat heading shown"; if !(__mbt_aa_27844) { panic("assertion failed at side_tabs_nodes_wbtest.mbt:619: " + __mbt_aa_27845) } }
+  { let __mbt_aa_27846 = t.find(sf::t("android-chat.history.title")) is Some(_); let __mbt_aa_27847 : String = "Run history heading shown"; if !(__mbt_aa_27846) { panic("assertion failed at side_tabs_nodes_wbtest.mbt:620: " + __mbt_aa_27847) } }
+  { let __mbt_aa_27848 = t.find(sf::t("web-pages.remote.title")) is Option::None; let __mbt_aa_27849 : String = "Remote heading hidden when no remote capabilities"; if !(__mbt_aa_27848) { panic("assertion failed at side_tabs_nodes_wbtest.mbt:621: " + __mbt_aa_27849) } }
   // Chat & history rows present; sub-chats & reopen hidden when unavailable.
-  { let __mbt_aa_27852 = t.find(sf::t("web-pages.chat.files")) is Some(_); let __mbt_aa_27853 : String = "Station files offered"; if !(__mbt_aa_27852) { panic("assertion failed at side_tabs_nodes_wbtest.mbt:623: " + __mbt_aa_27853) } }
-  { let __mbt_aa_27854 = t.find(sf::t("web-pages.chat.jobs")) is Some(_); let __mbt_aa_27855 : String = "Jobs offered"; if !(__mbt_aa_27854) { panic("assertion failed at side_tabs_nodes_wbtest.mbt:624: " + __mbt_aa_27855) } }
-  { let __mbt_aa_27856 = t.find(sf::t("web-main.things.title")) is Some(_); let __mbt_aa_27857 : String = "Media/Files/Links offered"; if !(__mbt_aa_27856) { panic("assertion failed at side_tabs_nodes_wbtest.mbt:625: " + __mbt_aa_27857) } }
-  { let __mbt_aa_27858 = t.find(sf::t("web-main.letters.title")) is Some(_); let __mbt_aa_27859 : String = "Agent messages offered"; if !(__mbt_aa_27858) { panic("assertion failed at side_tabs_nodes_wbtest.mbt:626: " + __mbt_aa_27859) } }
-  { let __mbt_aa_27860 = t.find(sf::t("web-pages.chat.subchats")) is Option::None; let __mbt_aa_27861 : String = "Sub-chats hidden when none"; if !(__mbt_aa_27860) { panic("assertion failed at side_tabs_nodes_wbtest.mbt:627: " + __mbt_aa_27861) } }
-  { let __mbt_aa_27862 = t.find(sf::t("web-pages.chat.reopenTab")) is Option::None; let __mbt_aa_27863 : String = "Reopen hidden when can_reopen is false"; if !(__mbt_aa_27862) { panic("assertion failed at side_tabs_nodes_wbtest.mbt:628: " + __mbt_aa_27863) } }
+  { let __mbt_aa_27850 = t.find(sf::t("web-pages.chat.files")) is Some(_); let __mbt_aa_27851 : String = "Station files offered"; if !(__mbt_aa_27850) { panic("assertion failed at side_tabs_nodes_wbtest.mbt:623: " + __mbt_aa_27851) } }
+  { let __mbt_aa_27852 = t.find(sf::t("web-pages.chat.jobs")) is Some(_); let __mbt_aa_27853 : String = "Jobs offered"; if !(__mbt_aa_27852) { panic("assertion failed at side_tabs_nodes_wbtest.mbt:624: " + __mbt_aa_27853) } }
+  { let __mbt_aa_27854 = t.find(sf::t("web-main.things.title")) is Some(_); let __mbt_aa_27855 : String = "Media/Files/Links offered"; if !(__mbt_aa_27854) { panic("assertion failed at side_tabs_nodes_wbtest.mbt:625: " + __mbt_aa_27855) } }
+  { let __mbt_aa_27856 = t.find(sf::t("web-main.letters.title")) is Some(_); let __mbt_aa_27857 : String = "Agent messages offered"; if !(__mbt_aa_27856) { panic("assertion failed at side_tabs_nodes_wbtest.mbt:626: " + __mbt_aa_27857) } }
+  { let __mbt_aa_27858 = t.find(sf::t("web-pages.chat.subchats")) is Option::None; let __mbt_aa_27859 : String = "Sub-chats hidden when none"; if !(__mbt_aa_27858) { panic("assertion failed at side_tabs_nodes_wbtest.mbt:627: " + __mbt_aa_27859) } }
+  { let __mbt_aa_27860 = t.find(sf::t("web-pages.chat.reopenTab")) is Option::None; let __mbt_aa_27861 : String = "Reopen hidden when can_reopen is false"; if !(__mbt_aa_27860) { panic("assertion failed at side_tabs_nodes_wbtest.mbt:628: " + __mbt_aa_27861) } }
   // Open tabs ("s-c1" and "jobs") are marked with the muted "Open" hint, not checkmarks.
   let open_hints = mbt_compat::arr_filter(t.words(), fn(w) { w.0 == sf::t("web-pages.chat.tabOpen") })
-  { let __mbt_aa_27864 = open_hints.length(); let __mbt_aa_27865 = 2; let __mbt_aa_27866 : String = "two open tabs should show Open hint: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = open_hints; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push({ let __mbt_dbg_t_1 = __mbt_dbg_a_0[__mbt_dbg_i_0]; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_t_1.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.3)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.4)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.5))]) }); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_27864 == __mbt_aa_27865) { panic("assert_eq failed at side_tabs_nodes_wbtest.mbt:631" + ": " + __mbt_aa_27866) } }
-  { let __mbt_aa_27867 = t.corner_faults(); if !(__mbt_aa_27867 == []) { panic("assert_eq failed at side_tabs_nodes_wbtest.mbt:632") } }
-  { let __mbt_aa_27868 = t.contrast_faults(); if !(__mbt_aa_27868 == []) { panic("assert_eq failed at side_tabs_nodes_wbtest.mbt:633") } }
+  { let __mbt_aa_27862 = open_hints.length(); let __mbt_aa_27863 = 2; let __mbt_aa_27864 : String = "two open tabs should show Open hint: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = open_hints; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push({ let __mbt_dbg_t_1 = __mbt_dbg_a_0[__mbt_dbg_i_0]; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_t_1.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.3)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.4)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.5))]) }); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_27862 == __mbt_aa_27863) { panic("assert_eq failed at side_tabs_nodes_wbtest.mbt:631" + ": " + __mbt_aa_27864) } }
+  { let __mbt_aa_27865 = t.corner_faults(); if !(__mbt_aa_27865 == []) { panic("assert_eq failed at side_tabs_nodes_wbtest.mbt:632") } }
+  { let __mbt_aa_27866 = t.contrast_faults(); if !(__mbt_aa_27866 == []) { panic("assert_eq failed at side_tabs_nodes_wbtest.mbt:633") } }
   // Clicking an already-open tab ("s-c1" -> Claude · Opus 5.5) switches to it via chat.tabs.front, not chat.tabs.open.
   let before_calls = calls.length()
   side_tap_rightmost(t, "Claude · Opus 5.5")
   t.run_for(ui::move_most_ms)
-  let after_switch = ({ let __mbt_sl_27869 = calls; mbt_compat::array_slice_clamp(__mbt_sl_27869, before_calls, __mbt_sl_27869.length()) })
-  { let __mbt_aa_27870 = mbt_compat::arr_iter(after_switch).any(fn(c) { c.name == "chat.tabs.front" && settings::text(Some(c.params), "tab") == "s-c1" }); let __mbt_aa_27871 : String = "already-open tab switches via chat.tabs.front: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = mbt_compat::arr_map(after_switch, fn(c) { (c.name, c.params) }); let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push({ let __mbt_dbg_t_1 = __mbt_dbg_a_0[__mbt_dbg_i_0]; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_t_1.0)), mbt_compat::mbt_debug_repr_from_json(__mbt_dbg_t_1.1)]) }); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_27870) { panic("assertion failed at side_tabs_nodes_wbtest.mbt:639: " + __mbt_aa_27871) } }
-  { let __mbt_aa_27872 = mbt_compat::arr_iter(after_switch).any(fn(c) { c.name == "chat.tabs.open" && settings::text(Some(c.params), "tab") == "s-c1" }); let __mbt_aa_27873 : String = "already-open tab must not emit chat.tabs.open"; if __mbt_aa_27872 { panic("assertion failed at side_tabs_nodes_wbtest.mbt:643: " + __mbt_aa_27873) } }
+  let after_switch = ({ let __mbt_sl_27867 = calls; mbt_compat::array_slice_clamp(__mbt_sl_27867, before_calls, __mbt_sl_27867.length()) })
+  { let __mbt_aa_27868 = mbt_compat::arr_iter(after_switch).any(fn(c) { c.name == "chat.tabs.front" && settings::text(Some(c.params), "tab") == "s-c1" }); let __mbt_aa_27869 : String = "already-open tab switches via chat.tabs.front: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = mbt_compat::arr_map(after_switch, fn(c) { (c.name, c.params) }); let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push({ let __mbt_dbg_t_1 = __mbt_dbg_a_0[__mbt_dbg_i_0]; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_t_1.0)), mbt_compat::mbt_debug_repr_from_json(__mbt_dbg_t_1.1)]) }); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_27868) { panic("assertion failed at side_tabs_nodes_wbtest.mbt:639: " + __mbt_aa_27869) } }
+  { let __mbt_aa_27870 = mbt_compat::arr_iter(after_switch).any(fn(c) { c.name == "chat.tabs.open" && settings::text(Some(c.params), "tab") == "s-c1" }); let __mbt_aa_27871 : String = "already-open tab must not emit chat.tabs.open"; if __mbt_aa_27870 { panic("assertion failed at side_tabs_nodes_wbtest.mbt:643: " + __mbt_aa_27871) } }
   // End-to-end tab open & reopen via + menu on the live fixture (avoids kept-answers misses and verifies tab state).
   new_run()
   let src = sffixture::fixture("chat")
@@ -619,7 +619,7 @@ test "大屏: the right panel's + menu groups chat/history items, marks open tab
   t_live.run_for(ui::move_most_ms)
   side_tap_rightmost(t_live, sf::t("web-pages.chat.files"))
   t_live.run_for(ui::move_most_ms)
-  { let __mbt_aa_27874 = side_now(side_tab_chat); let __mbt_aa_27875 = (["s-c1", "jobs", "files"], "files"); if !(__mbt_aa_27874 == __mbt_aa_27875) { panic("assert_eq failed at side_tabs_nodes_wbtest.mbt:662") } }
+  { let __mbt_aa_27872 = side_now(side_tab_chat); let __mbt_aa_27873 = (["s-c1", "jobs", "files"], "files"); if !(__mbt_aa_27872 == __mbt_aa_27873) { panic("assert_eq failed at side_tabs_nodes_wbtest.mbt:662") } }
   // Open "letters", switch to "s-c1", then close tabs to the right of "jobs" so can_reopen becomes true.
   sfdesk::side_change(src, side_tab_chat, "open", Some("letters"))
   t_live.frame()
@@ -629,12 +629,12 @@ test "大屏: the right panel's + menu groups chat/history items, marks open tab
   t_live.run_for(ui::move_most_ms)
   t_live.click(.Button, label=sf::t("web-pages.chat.openPanelTab"))
   t_live.run_for(ui::move_most_ms)
-  { let __mbt_aa_27876 = t_live.find(sf::t("web-pages.chat.reopenTab")) is Some(_); let __mbt_aa_27877 : String = "Reopen offered once a tab was closed"; if !(__mbt_aa_27876) { panic("assertion failed at side_tabs_nodes_wbtest.mbt:672: " + __mbt_aa_27877) } }
-  { let __mbt_aa_27878 = t_live.corner_faults(); if !(__mbt_aa_27878 == []) { panic("assert_eq failed at side_tabs_nodes_wbtest.mbt:673") } }
-  { let __mbt_aa_27879 = t_live.contrast_faults(); if !(__mbt_aa_27879 == []) { panic("assert_eq failed at side_tabs_nodes_wbtest.mbt:674") } }
+  { let __mbt_aa_27874 = t_live.find(sf::t("web-pages.chat.reopenTab")) is Some(_); let __mbt_aa_27875 : String = "Reopen offered once a tab was closed"; if !(__mbt_aa_27874) { panic("assertion failed at side_tabs_nodes_wbtest.mbt:672: " + __mbt_aa_27875) } }
+  { let __mbt_aa_27876 = t_live.corner_faults(); if !(__mbt_aa_27876 == []) { panic("assert_eq failed at side_tabs_nodes_wbtest.mbt:673") } }
+  { let __mbt_aa_27877 = t_live.contrast_faults(); if !(__mbt_aa_27877 == []) { panic("assert_eq failed at side_tabs_nodes_wbtest.mbt:674") } }
   side_tap_rightmost(t_live, sf::t("web-pages.chat.reopenTab"))
   t_live.run_for(ui::move_most_ms)
-  { let __mbt_aa_27880 = side_now(side_tab_chat).0; let __mbt_aa_27881 = ["s-c1", "jobs", "files", "letters"]; if !(__mbt_aa_27880 == __mbt_aa_27881) { panic("assert_eq failed at side_tabs_nodes_wbtest.mbt:677") } }
+  { let __mbt_aa_27878 = side_now(side_tab_chat).0; let __mbt_aa_27879 = ["s-c1", "jobs", "files", "letters"]; if !(__mbt_aa_27878 == __mbt_aa_27879) { panic("assert_eq failed at side_tabs_nodes_wbtest.mbt:677") } }
 }
 
 ///|
@@ -644,10 +644,10 @@ test "大屏: the right panel's + menu shows sub-chats and remote groups when av
   t1.run_for(ui::move_most_ms)
   t1.click(.Button, label=sf::t("web-pages.chat.openPanelTab"))
   t1.run_for(ui::move_most_ms)
-  { let __mbt_aa_27882 = t1.find(sf::t("web-pages.chat.subchats")) is Some(_); let __mbt_aa_27883 : String = "Sub-chats offered when opened is non-empty"; if !(__mbt_aa_27882) { panic("assertion failed at side_tabs_nodes_wbtest.mbt:687: " + __mbt_aa_27883) } }
-  { let __mbt_aa_27884 = t1.find(sf::t("web-pages.chat.tabOpen")) is Some(_); let __mbt_aa_27885 : String = "Open sub-chats tab marked Open"; if !(__mbt_aa_27884) { panic("assertion failed at side_tabs_nodes_wbtest.mbt:688: " + __mbt_aa_27885) } }
-  { let __mbt_aa_27886 = t1.corner_faults(); if !(__mbt_aa_27886 == []) { panic("assert_eq failed at side_tabs_nodes_wbtest.mbt:689") } }
-  { let __mbt_aa_27887 = t1.contrast_faults(); if !(__mbt_aa_27887 == []) { panic("assert_eq failed at side_tabs_nodes_wbtest.mbt:690") } }
+  { let __mbt_aa_27880 = t1.find(sf::t("web-pages.chat.subchats")) is Some(_); let __mbt_aa_27881 : String = "Sub-chats offered when opened is non-empty"; if !(__mbt_aa_27880) { panic("assertion failed at side_tabs_nodes_wbtest.mbt:687: " + __mbt_aa_27881) } }
+  { let __mbt_aa_27882 = t1.find(sf::t("web-pages.chat.tabOpen")) is Some(_); let __mbt_aa_27883 : String = "Open sub-chats tab marked Open"; if !(__mbt_aa_27882) { panic("assertion failed at side_tabs_nodes_wbtest.mbt:688: " + __mbt_aa_27883) } }
+  { let __mbt_aa_27884 = t1.corner_faults(); if !(__mbt_aa_27884 == []) { panic("assert_eq failed at side_tabs_nodes_wbtest.mbt:689") } }
+  { let __mbt_aa_27885 = t1.contrast_faults(); if !(__mbt_aa_27885 == []) { panic("assert_eq failed at side_tabs_nodes_wbtest.mbt:690") } }
   // 2. When panel is closed in a chat with remote screens, right-clicking panel-open opens the same menu with Remote group.
   let t2 = wide_tester([], mode="chat-station-screens", window_inset=true)
   t2.run_for(ui::move_most_ms)
@@ -655,10 +655,10 @@ test "大屏: the right panel's + menu shows sub-chats and remote groups when av
   let (bx, by, bw, bh) = open_btn.rect
   t2.right_click(bx + bw / 2.0, by + bh / 2.0)
   t2.run_for(ui::move_most_ms)
-  { let __mbt_aa_27888 = t2.find(sf::t("web-main.switcher.group.chat")) is Some(_); let __mbt_aa_27889 : String = "panel-open right-click opens menu"; if !(__mbt_aa_27888) { panic("assertion failed at side_tabs_nodes_wbtest.mbt:698: " + __mbt_aa_27889) } }
-  { let __mbt_aa_27890 = t2.find(sf::t("web-pages.remote.title")) is Some(_); let __mbt_aa_27891 : String = "Remote group shown in chat-station-screens"; if !(__mbt_aa_27890) { panic("assertion failed at side_tabs_nodes_wbtest.mbt:699: " + __mbt_aa_27891) } }
-  { let __mbt_aa_27892 = t2.find("Willow 的桌面") is Some(_); let __mbt_aa_27893 : String = "Desktop screen listed under Remote"; if !(__mbt_aa_27892) { panic("assertion failed at side_tabs_nodes_wbtest.mbt:700: " + __mbt_aa_27893) } }
-  { let __mbt_aa_27894 = t2.find("登录 - GitHub · agent 正在操作") is Some(_); let __mbt_aa_27895 : String = "Agent-driven browser screen listed under Remote"; if !(__mbt_aa_27894) { panic("assertion failed at side_tabs_nodes_wbtest.mbt:701: " + __mbt_aa_27895) } }
-  { let __mbt_aa_27896 = t2.corner_faults(); if !(__mbt_aa_27896 == []) { panic("assert_eq failed at side_tabs_nodes_wbtest.mbt:702") } }
-  { let __mbt_aa_27897 = t2.contrast_faults(); if !(__mbt_aa_27897 == []) { panic("assert_eq failed at side_tabs_nodes_wbtest.mbt:703") } }
+  { let __mbt_aa_27886 = t2.find(sf::t("web-main.switcher.group.chat")) is Some(_); let __mbt_aa_27887 : String = "panel-open right-click opens menu"; if !(__mbt_aa_27886) { panic("assertion failed at side_tabs_nodes_wbtest.mbt:698: " + __mbt_aa_27887) } }
+  { let __mbt_aa_27888 = t2.find(sf::t("web-pages.remote.title")) is Some(_); let __mbt_aa_27889 : String = "Remote group shown in chat-station-screens"; if !(__mbt_aa_27888) { panic("assertion failed at side_tabs_nodes_wbtest.mbt:699: " + __mbt_aa_27889) } }
+  { let __mbt_aa_27890 = t2.find("Willow 的桌面") is Some(_); let __mbt_aa_27891 : String = "Desktop screen listed under Remote"; if !(__mbt_aa_27890) { panic("assertion failed at side_tabs_nodes_wbtest.mbt:700: " + __mbt_aa_27891) } }
+  { let __mbt_aa_27892 = t2.find("登录 - GitHub · agent 正在操作") is Some(_); let __mbt_aa_27893 : String = "Agent-driven browser screen listed under Remote"; if !(__mbt_aa_27892) { panic("assertion failed at side_tabs_nodes_wbtest.mbt:701: " + __mbt_aa_27893) } }
+  { let __mbt_aa_27894 = t2.corner_faults(); if !(__mbt_aa_27894 == []) { panic("assert_eq failed at side_tabs_nodes_wbtest.mbt:702") } }
+  { let __mbt_aa_27895 = t2.contrast_faults(); if !(__mbt_aa_27895 == []) { panic("assert_eq failed at side_tabs_nodes_wbtest.mbt:703") } }
 }
