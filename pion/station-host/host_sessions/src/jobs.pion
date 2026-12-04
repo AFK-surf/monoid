@@ -1,4 +1,5 @@
 import "host_http"
+import "host_runtime"
 import "base_codec"
 import "sql_db"
 import "station_jobs"
@@ -64,7 +65,7 @@ fn flush_stop_waiters(schedule : JobSchedule, j : station_jobs::JobRecord, persi
 
 fn persist_job_state(db : sql_db::Db, schedule : JobSchedule, j : station_jobs::JobRecord) -> Option[String] {
   let saved = saved_job(j)
-  let err = match station_store::update_job_state(db,j.id,saved.state,saved.pgid,saved.exit_code,saved.ended_at,saved.ran_at,Some(saved.restarts),Some(saved.token)) {
+  let err = match station_store::update_job_state(db,j.id,saved.state,saved.pgid,saved.exit_code,saved.ended_at,saved.ran_at,Some(saved.restarts),Some(saved.token),process_started_at=j.start_time_ms) {
     Ok(true) => None
     Ok(false) => Some("job row missing in store")
     Err(e) => Some(e.message)
@@ -237,13 +238,18 @@ fn job_tool(w : World, db : sql_db::Db, jobs : station_jobs::JobManager, schedul
   }
 }
 
-fn job_notice(w : World, db : sql_db::Db, jobs : station_jobs::JobManager, auth : String, text : String) -> host_http::Reply {
+fn job_notice(w : World, db : sql_db::Db, jobs : station_jobs::JobManager, auth : String, text : String, rig : Bool = false) -> host_http::Reply {
   let now = clock_now_ms(w)
   let answer = jobs.handle_notify(auth,text.to_bytes(),now)
   if answer.status != 200 { return reply(answer.status,base_codec::json_stringify(answer.body)) }
   let token = auth.slice(7,auth.length())
   let result = db.tx(fn(t : sql_db::Db) -> Result[Unit,sql_db::SqlError] {
-    let row = match t.first("SELECT j.id,j.watch,j.session_key,th.id AS thread FROM jobs j JOIN sessions s ON s.key=j.session_key LEFT JOIN threads th ON th.home=s.key WHERE j.token=? AND s.archived_at IS NULL ORDER BY th.id DESC LIMIT 1",[base_codec::json_str(token)])? { Some(r) => r; None => return Err(reject("job no longer active")) }
+    let query = if rig {
+      "SELECT id,0 AS watch,session_key,NULL AS thread FROM jobs WHERE token=? AND session_key LIKE 'remote:%' LIMIT 1"
+    } else {
+      "SELECT j.id,j.watch,j.session_key,th.id AS thread FROM jobs j JOIN sessions s ON s.key=j.session_key LEFT JOIN threads th ON th.home=s.key WHERE j.token=? AND s.archived_at IS NULL ORDER BY th.id DESC LIMIT 1"
+    }
+    let row = match t.first(query,[base_codec::json_str(token)])? { Some(r) => r; None => return Err(reject("job no longer active")) }
     let _ = t.run("INSERT INTO job_notices(job_id,at,text) VALUES(?,?,?)",[sql_db::row_val(row,"id"),sql_db::int64_to_json(now),base_codec::json_str(text)])?
     let _ = t.run("DELETE FROM job_notices WHERE job_id=?1 AND rowid NOT IN (SELECT rowid FROM job_notices WHERE job_id=?1 ORDER BY at DESC,rowid DESC LIMIT ?2)",[sql_db::row_val(row,"id"),base_codec::json_int(station_store::JOB_NOTICES_KEEP)])?
     let watch = match sql_db::row_val(row,"watch") { Num(v,_) => v != 0.0; _ => false }
@@ -260,4 +266,24 @@ fn job_notice(w : World, db : sql_db::Db, jobs : station_jobs::JobManager, auth 
     Ok(())
   })
   match result { Ok(_) => reply(200,base_codec::json_stringify(answer.body)); Err(e) => reply(409,e.message) }
+}
+
+// The rig's loopback agents door sends job notices to the jobs' SQLite owner.
+pub fn register_rig_job_notice(routes : host_http::Routes, requests : host_runtime::Mailbox[Request]) -> Unit {
+  routes.add("POST","/jobs/notify",host_http::Route::Handle(fn(req : host_http::Request) -> host_http::Handler {
+    let auth = req.head.header("authorization").unwrap_or("")
+    host_http::Handler::LaterText(fn(text : String, done : host_http::Pending) -> Unit {
+      if requests.try_send(Request::Http(Command::JobNotify(auth,text),done)) { wake() }
+      else { let _ = done.send(reply(503,"the rig cannot take a job notice now")) }
+    })
+  }))
+}
+
+fn drain_rig_notices(w : World, requests : host_runtime::Mailbox[Request], db : sql_db::Db, jobs : station_jobs::JobManager) -> Unit {
+  while true {
+    match requests.receive() {
+      Some(Http(JobNotify(auth,text),done)) => { let _ = done.send(job_notice(w,db,jobs,auth,text,rig=true)) }
+      _ => break
+    }
+  }
 }

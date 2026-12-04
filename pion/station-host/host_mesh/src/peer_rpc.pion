@@ -775,7 +775,7 @@ fn Plane::request_head(self : Plane,q : Exchange,head : base_codec::Json,now : I
     } else if bootstrap_rig_peer(self.client.store,env.workspace,q.peer,secs) {
       if method!="rig.added" && method!="rig.proof" { self.reply(q,station_mesh::encode_peer_answer_err("peer not admitted",true),None); return }
       q.allow_rig=true; q.bootstrap_peer=true; req_is_rig=true; req_bootstrap=true
-    } else if (method=="task.changed" || method=="rig.hello" || method=="rig.changed") && rig_peer(self.client.store,env.workspace,q.peer,secs).is_some() {
+    } else if is_rig_outbound_notify(method) && rig_peer(self.client.store,env.workspace,q.peer,secs).is_some() {
       q.allow_rig=true
     } else { self.reply(q,station_mesh::encode_peer_answer_err("peer not admitted",true),None); return }
   }

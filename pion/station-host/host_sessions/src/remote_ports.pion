@@ -236,7 +236,7 @@ fn Remoting::remote_node(self : Remoting, op : String, args : Array[base_codec::
     "tail" => reply(Ok(base_codec::json_str(log_tail(arg_str(args,0),arg_i64(args,1,50L).to_int()))))
     "jobJson" => reply(Ok(job_json(arg(args,0))))
     "written" => reply(Ok(base_codec::json_null()))
-    "seen" => reply(Ok(self.seen(arg_str(args,0),arg_str(args,1),arg_str(args,2))))
+    "seen" => reply(Ok(self.note_room_seen(arg_str(args,0),arg_str(args,1),arg_str(args,2))))
     "seenAt" => reply(Ok(match self.seen_at.get(arg_str(args,0)) { Some(t) => base_codec::json_int64(t); None => base_codec::json_null() }))
     "forgetSeen" => { let _ = self.seen_at.remove(arg_str(args,0)); let _ = self.seen_written.remove(arg_str(args,0)); reply(Ok(base_codec::json_null())) }
     "closeRoom" => reply(Ok(self.close_room(arg_str(args,0),arg(args,1),arg(args,2))))
@@ -261,7 +261,7 @@ fn Remoting::remote_node(self : Remoting, op : String, args : Array[base_codec::
 
 // A source session's shared directory, made and noted as used, its record to be written (`write`) at most once
 // a minute (jobs/remote.ts `seen`).
-fn Remoting::seen(self : Remoting, workspace : String, peer : String, session : String) -> base_codec::Json {
+fn Remoting::note_room_seen(self : Remoting, workspace : String, peer : String, session : String) -> base_codec::Json {
   let parts = base_codec::json_arr([base_codec::json_str(workspace),base_codec::json_str(peer),base_codec::json_str(session)])
   let room = self.root+"/sessions/"+crypto::sha256_hex(base_codec::json_stringify(parts).to_bytes())
   let now = remote_now()
@@ -269,6 +269,23 @@ fn Remoting::seen(self : Remoting, workspace : String, peer : String, session : 
   let write = match self.seen_written.get(room) { Some(last) if now-last<60000L => false; _ => true }
   if write { let _ = station_sys::mkdir_p(room+"/work"); self.seen_written.set(room,now) }
   base_codec::json_obj([("work",base_codec::json_str(room+"/work")),("write",base_codec::json_bool(write)),("now",base_codec::json_int64(now))])
+}
+
+// Vault commands ask for a room outside #remote. Write its record through the same actor.
+fn Remoting::seen(self : Remoting, workspace : String, peer : String, session : String) -> base_codec::Json {
+  let seen = self.note_room_seen(workspace,peer,session)
+  if flag_of(seen,"write") {
+    match self.hosts {
+      Some(hosts) => {
+        let _ = hosts.actors.call_raw("#remote","writeSession",[
+          base_codec::json_str(workspace),base_codec::json_str(peer),base_codec::json_str(session),
+          base_codec::json_get(seen,"now").unwrap_or(base_codec::json_null()),
+        ],None,fn(_ : Result[base_codec::Json,String]) -> Unit { () })
+      }
+      None => ()
+    }
+  }
+  seen
 }
 
 // A source session's tasks' directories and its room taken out of their places in one step (jobs/remote.ts

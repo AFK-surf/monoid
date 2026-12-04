@@ -579,7 +579,7 @@ test("Gate 12.2: auto-routes non-rig & removed_at:null dirs to whole mode, emits
   assert.equal(await rigPid1.waitExit(), 0, rigPid1.stderr());
 });
 
-test("Gate 12.2b: REAL Rust launcher coordinates Node -> Pion and Pion -> Pion hot upgrades via SIGUSR2 with zero deadlock", async () => {
+test("Gate 12.2b: real launcher hands the rig between Node and Pion over SIGUSR2 with zero deadlock", async (t) => {
   const launcher = resolveLauncherBinary();
   assert.ok(launcher, "STILLFAIL_LAUNCHER must be available for Gate 12.2b real launcher handover test");
   const pionFrontBin = resolvePionFrontBinary();
@@ -937,6 +937,54 @@ test("Gate 12.2b: REAL Rust launcher coordinates Node -> Pion and Pion -> Pion h
   assert.equal(slowDone.job.exitCode, 0);
   assert.ok(String(slowDone.log).includes(createHash("sha256").update(slowBuf).digest("hex")));
 
+  // A live job started by Pion keeps its process group when Node takes over.
+  const reverse = { session: "chat:front", key: "k-front-reverse" };
+  await peerRpc(peerL, rigId, frontAddr, wsL, {
+    method: "task.prepare", ...reverse, spec: { name: "reverse", command: "sleep 120" },
+  });
+  const started = (await peerRpc(peerL, rigId, frontAddr, wsL, { method: "task.start", ...reverse })).result;
+  const reverseId = String(started.job.id);
+  const readReverseJob = () => {
+    const db = new DatabaseSync(join(data, "stillfail.db"), { readOnly: true });
+    try {
+      return db.prepare("SELECT state, pgid FROM jobs WHERE id = ?").get(reverseId) as { state: string; pgid: number | null } | undefined;
+    } finally {
+      db.close();
+    }
+  };
+  const reversePgid = await until("Pion reverse-handover job running", () => {
+    const job = readReverseJob();
+    return job?.state === "running" && job.pgid && job.pgid > 0 ? job.pgid : null;
+  });
+  t.after(() => {
+    if (isAlive(reversePgid) && readProcCmdline(reversePgid).includes(join(data, "jobs"))) {
+      try { process.kill(-reversePgid, "SIGKILL"); } catch {}
+    }
+  });
+  let nodeAfterPion = 0;
+  await runAcrossHandover(
+    "Pion -> Node",
+    () => {
+      writeFileSync(join(data, "config.json"), JSON.stringify({ engine: "node" }) + "\n");
+      lc.kill("SIGUSR2");
+    },
+    async () => {
+      nodeAfterPion = await until("Pion -> Node handover switched hub.json pid", () => {
+        const pid = readHubPidNow();
+        return pid && pid !== pionPid2 ? pid : null;
+      }, 15_000);
+      await until("old Pion process exited after handover", () => !isAlive(pionPid2), 10_000);
+    },
+  );
+  assert.equal(await assertPionFront(data), frontPid0, "Pion Front PID must survive the hand-back to Node");
+  const reverseJob = (await peerRpc(peerL, rigId, frontAddr, wsL, { method: "task.get", ...reverse })).result;
+  assert.equal(reverseJob.job.id, reverseId);
+  assert.equal(reverseJob.job.state, "running");
+  assert.equal(readReverseJob()?.pgid, reversePgid);
+  assert.equal(isAlive(reversePgid), true);
+  await peerRpc(peerL, rigId, frontAddr, wsL, { method: "task.stop", ...reverse });
+  await until("Node stopped the Pion job's process group", () => !isAlive(reversePgid));
+
   // 4. Clean shutdown via SIGTERM.
   lc.kill("SIGTERM");
   const code = await Promise.race([
@@ -944,7 +992,8 @@ test("Gate 12.2b: REAL Rust launcher coordinates Node -> Pion and Pion -> Pion h
     new Promise<never>((_, rej) => setTimeout(() => rej(new Error(`launcher did not exit cleanly:\n${logs}`)), 15_000)),
   ]);
   assert.equal(code, 0, logs);
-  assert.equal(isAlive(pionPid2), false, "child Pion process stopped with launcher");
+  assert.equal(isAlive(pionPid2), false, "the old Pion process stayed stopped");
+  assert.equal(isAlive(nodeAfterPion), false, "child Node process stopped with launcher");
 });
 
 test("Gate 12.3: cross-workspace isolation (task.prepare/start/get/log/stop/list) and rig.describe snapshot", { skip: process.platform === "win32" }, async () => {
@@ -1113,7 +1162,7 @@ test("Gate 12.3: cross-workspace isolation (task.prepare/start/get/log/stop/list
   assert.equal(await rig.waitExit(), 0, rig.stderr());
 });
 
-test("Gate 12.3b: rig.changed tell pushed after rig.grant", { skip: "blocked: host_main/src/rig_meet.pion emits rig.hello on boot but does not push rig.changed on rig.grant (Node station/src/rig/module.ts:420)" }, async () => {
+test("Gate 12.3b: rig.changed tell pushed after rig.grant", async () => {
   const addon = resolveMeshAddon();
   assert.ok(addon, "mesh native addon must be available for Gate 12.3b");
 
@@ -1174,7 +1223,7 @@ test("Gate 12.3b: rig.changed tell pushed after rig.grant", { skip: "blocked: ho
   assert.equal(await rig.waitExit(), 0, rig.stderr());
 });
 
-test("Gate 12.4-12.6: rig vault.capabilities/vault.run, dirsync wire protocol, and bidirectional live-job handover", { skip: "blocked: host_sessions/src/rig_remoting.pion does not yet implement vault.capabilities/vault.run on rig peers" }, async () => {
+test("Gate 12.4-12.6: rig vault.capabilities/vault.run, dirsync wire protocol, and bidirectional live-job handover", async () => {
   const addon = resolveMeshAddon();
   assert.ok(addon, "mesh native addon must be available for Gate 12.4-12.6");
 
@@ -1214,6 +1263,21 @@ test("Gate 12.4-12.6: rig vault.capabilities/vault.run, dirsync wire protocol, a
   await probeEp.close();
 
   seedRigDataDir(data, owner.genesis(), rigSeed, rigId, peerAId, wsA, [], peerASockets);
+
+  const nowSec = Math.floor(Date.now() / 1000);
+  const timeout: Timeout = { kind: "fixed", seconds: 600 };
+  const grantAHandover: GrantBody = {
+    v: 1, sub: owner.sub, rig: rigId, ws: wsA, request: "req-handover",
+    station: peerAId, session: "chat:handover", chat: "CHAT/ho", title: "Handover Chat",
+    by: "owner@example.com", timeout, at: nowSec, exp: latest(nowSec, timeout),
+  };
+  // The previous process already held the signed grant for this live job.
+  mkdirSync(join(data, "rig"), { recursive: true });
+  writeFileSync(join(data, "rig/grants.json"), JSON.stringify({
+    chains: { [owner.genesis()]: owner.chain },
+    wsPersons: { [wsA]: owner.genesis() },
+    scopedGrants: { [wsA]: { "req-handover": { signed: owner.says("grant", grantAHandover), usedAt: nowSec * 1000 } } },
+  }), { mode: 0o600 });
 
   // ── Phase A (Node): seed historical DB with exited job + REAL LIVE PGID job for handover adoption ──
   const nodeDbPath = join(data, "stillfail.db");
@@ -1266,20 +1330,12 @@ test("Gate 12.4-12.6: rig vault.capabilities/vault.run, dirsync wire protocol, a
   await until("rig mcp serving", () => rig.messages.find((m) => m.serving === "mcp"));
   const rigAddr = await until("rig mesh socket", () => rig.meshAddr());
 
-  const nowSec = Math.floor(Date.now() / 1000);
-  const timeout: Timeout = { kind: "fixed", seconds: 600 };
   const grantA1: GrantBody = {
     v: 1, sub: owner.sub, rig: rigId, ws: wsA, request: "req-a1",
     station: peerAId, session: "chat:c1", chat: "CHAT/c1", title: "WS A Chat 1",
     by: "owner@example.com", timeout, at: nowSec, exp: latest(nowSec, timeout),
   };
-  const grantAHandover: GrantBody = {
-    v: 1, sub: owner.sub, rig: rigId, ws: wsA, request: "req-handover",
-    station: peerAId, session: "chat:handover", chat: "CHAT/ho", title: "Handover Chat",
-    by: "owner@example.com", timeout, at: nowSec, exp: latest(nowSec, timeout),
-  };
   await peerRpc(peerA, rigId, rigAddr, wsA, { method: "rig.grant", signed: owner.says("grant", grantA1), chain: owner.chain });
-  await peerRpc(peerA, rigId, rigAddr, wsA, { method: "rig.grant", signed: owner.says("grant", grantAHandover), chain: owner.chain });
 
   // ── Gate 12.4: Real `vault.run` + honest `vault.capabilities` + expired grant rejection + UNCONDITIONAL scrubbed `vault.done` (P0-2, P1-10) ──
   const caps = (await peerRpc(peerA, rigId, rigAddr, wsA, { method: "vault.capabilities" })).result;
@@ -1351,7 +1407,13 @@ test("Gate 12.4-12.6: rig vault.capabilities/vault.run, dirsync wire protocol, a
   assert.equal(String(vaultDoneTell.request.result.output).includes(secretVal), false, "vault.done MUST scrub secret");
   assert.ok(String(vaultDoneTell.request.result.output).includes("[已隐藏]"), "vault.done MUST contain [已隐藏]");
 
-  const proofRes = await peerRpc(peerA, rigId, rigAddr, wsA, { method: "file.get", session: "chat:c1", path: "vault_proof.txt" });
+  // Read through a task in the same session: file.get needs a task key and whole for a binary reply.
+  await peerRpc(peerA, rigId, rigAddr, wsA, {
+    method: "task.prepare", session: "chat:c1", key: "k-vault-proof", spec: { name: "vault-proof", command: "true" },
+  });
+  const proofRes = await peerRpc(peerA, rigId, rigAddr, wsA, {
+    method: "file.get", session: "chat:c1", key: "k-vault-proof", path: "vault_proof.txt", whole: true,
+  });
   assert.equal(proofRes.binary?.toString("utf8"), secretVal);
 
   // Vault `vault.used` renewal: 4s command, 10s command timeout, initial 2s grant expiry, `vault.used` returns `until = now + 30s` -> MUST exit 0!
@@ -1377,6 +1439,11 @@ test("Gate 12.4-12.6: rig vault.capabilities/vault.run, dirsync wire protocol, a
   assert.equal(renewDone.request.result.code, 0);
   assert.equal(renewDone.request.result.timedOut, false);
   assert.match(String(renewDone.request.result.output), /renewed_ok/);
+
+  const taskState = (key: string) => {
+    const id = createHash("sha256").update(JSON.stringify([wsA, peerAId, "chat:c1", key])).digest("hex");
+    return JSON.parse(readFileSync(join(data, "remote/incoming", id, "task.json"), "utf8"));
+  };
 
   // ── Gate 12.5: Node/MB wire protocol + REAL dirsync + 2-chunk `file.put` + 300 KiB `file.get whole:true` + `task.changed` ref ──
   // Fail-closed on explicit sandbox request.
@@ -1412,8 +1479,8 @@ test("Gate 12.4-12.6: rig vault.capabilities/vault.run, dirsync wire protocol, a
     session: "chat:c1",
     key: "k-dir-sync",
     id: sb.id,
-    pieces: [[blobHash, syncedBytes.length, 0, syncedBytes.length]],
-  }, syncedBytes)).result;
+    blobs: [[blobHash, syncedBytes.length, 0, syncedBytes.length]],
+  }, zstdCompressSync(syncedBytes))).result;
   assert.equal(sp.pieces, 1);
   const sc = (await peerRpc(peerA, rigId, rigAddr, wsA, {
     method: "sync.commit",
@@ -1424,7 +1491,7 @@ test("Gate 12.4-12.6: rig vault.capabilities/vault.run, dirsync wire protocol, a
     remove: [],
     final: true,
   })).result;
-  assert.equal(sc.synced, true);
+  assert.equal(taskState("k-dir-sync").synced, true);
   assert.equal(sc.written, 1);
   assert.equal(sc.version, 1);
   // Start `k-dir-sync` and confirm it actually reads `synced/hello.txt` from disk!
@@ -1467,7 +1534,7 @@ test("Gate 12.4-12.6: rig vault.capabilities/vault.run, dirsync wire protocol, a
     remove: ["synced/hello.txt"],
     final: true,
   })).result;
-  assert.equal(sc2.synced, true);
+  assert.equal(taskState("k-dir-rename").synced, true);
   assert.equal(sc2.written, 2);
   assert.equal(sc2.removed, 1);
   assert.equal(sc2.version, 2);
@@ -1535,11 +1602,11 @@ test("Gate 12.4-12.6: rig vault.capabilities/vault.run, dirsync wire protocol, a
     session: "chat:c1",
     key: "k-dir-exec",
     id: sbExec.id,
-    pieces: [
+    blobs: [
       [execHash, execBytes.length, 0, execBytes.length],
       [keepOrigHash, keepOrig.length, 0, keepOrig.length],
     ],
-  }, Buffer.concat([execBytes, keepOrig]));
+  }, zstdCompressSync(Buffer.concat([execBytes, keepOrig])));
   const scExec = (await peerRpc(peerA, rigId, rigAddr, wsA, {
     method: "sync.commit",
     session: "chat:c1",
@@ -1549,7 +1616,8 @@ test("Gate 12.4-12.6: rig vault.capabilities/vault.run, dirsync wire protocol, a
     remove: [],
     final: true,
   })).result;
-  assert.equal(scExec.synced, true);
+  assert.equal(taskState("k-dir-exec").synced, true);
+  assert.equal(scExec.written, 2);
   assert.equal(statSync(join(mirrorRootA, "synced/run.sh")).mode & 0o111, 0o111, "run.sh must be executable 0755");
   await peerRpc(peerA, rigId, rigAddr, wsA, {
     method: "task.prepare",
@@ -1569,7 +1637,8 @@ test("Gate 12.4-12.6: rig vault.capabilities/vault.run, dirsync wire protocol, a
     remove: ["synced/run.sh"],
     final: true,
   })).result;
-  assert.equal(scExecDel.synced, true);
+  assert.equal(taskState("k-dir-exec-del").synced, true);
+  assert.equal(scExecDel.removed, 1);
   assert.equal(scExecDel.removed, 1);
   assert.equal(existsSync(join(mirrorRootA, "synced/run.sh")), false);
 
@@ -1594,7 +1663,7 @@ test("Gate 12.4-12.6: rig vault.capabilities/vault.run, dirsync wire protocol, a
         remove: ["synced/renamed.txt"],
         final: true,
       }),
-      /failed to remove/i,
+      /cannot remove synced\/renamed\.txt on the target: Permission denied/i,
     );
     assert.equal(readFileSync(manifestPathA, "utf8"), manifestBeforeRoDel, "manifest must remain unchanged on delete failure");
     await assert.rejects(
@@ -1624,8 +1693,8 @@ test("Gate 12.4-12.6: rig vault.capabilities/vault.run, dirsync wire protocol, a
     session: "chat:c1",
     key: "k-dir-ro",
     id: sbRo.id,
-    pieces: [[keepReplHash, keepRepl.length, 0, keepRepl.length]],
-  }, keepRepl);
+    blobs: [[keepReplHash, keepRepl.length, 0, keepRepl.length]],
+  }, zstdCompressSync(keepRepl));
   const tidRo = createHash("sha256").update(JSON.stringify([wsA, peerAId, "chat:c1", "k-dir-ro"])).digest("hex");
   const incDirRo = join(data, "remote/incoming", tidRo);
   const manifestBeforeRo = readFileSync(manifestPathA, "utf8");
@@ -1662,7 +1731,7 @@ test("Gate 12.4-12.6: rig vault.capabilities/vault.run, dirsync wire protocol, a
     remove: ["synced/renamed.txt"],
     final: true,
   })).result;
-  assert.equal(scRetry.synced, true);
+  assert.equal(taskState("k-dir-ro").synced, true);
   assert.equal(scRetry.written, 2, "retried sync.commit must not double-count written");
   assert.equal(scRetry.removed, 1, "retried sync.commit must not double-count removed");
   assert.equal(readFileSync(join(mirrorRootA, "synced/keep.txt"), "utf8"), "replacement\n");
@@ -1682,8 +1751,8 @@ test("Gate 12.4-12.6: rig vault.capabilities/vault.run, dirsync wire protocol, a
     session: "chat:c1",
     key: "k-dir-item1",
     id: sbItem1.id,
-    pieces: [[itemHash, itemBytes.length, 0, itemBytes.length]],
-  }, itemBytes);
+    blobs: [[itemHash, itemBytes.length, 0, itemBytes.length]],
+  }, zstdCompressSync(itemBytes));
   const scItem1 = (await peerRpc(peerA, rigId, rigAddr, wsA, {
     method: "sync.commit",
     session: "chat:c1",
@@ -1693,7 +1762,8 @@ test("Gate 12.4-12.6: rig vault.capabilities/vault.run, dirsync wire protocol, a
     remove: [],
     final: true,
   })).result;
-  assert.equal(scItem1.synced, true);
+  assert.equal(taskState("k-dir-item1").synced, true);
+  assert.equal(scItem1.written, 1);
   await peerRpc(peerA, rigId, rigAddr, wsA, {
     method: "task.prepare",
     session: "chat:c1",
@@ -1710,7 +1780,7 @@ test("Gate 12.4-12.6: rig vault.capabilities/vault.run, dirsync wire protocol, a
     remove: ["item"],
     final: true,
   })).result;
-  assert.equal(scItem2.synced, true);
+  assert.equal(taskState("k-dir-item2").synced, true);
   assert.equal(scItem2.written, 1);
   assert.equal(scItem2.removed, 1);
   assert.equal(readFileSync(join(mirrorRootA, "item/nested"), "utf8"), "file-to-nested-r8\n");
@@ -1730,7 +1800,7 @@ test("Gate 12.4-12.6: rig vault.capabilities/vault.run, dirsync wire protocol, a
     remove: ["item/nested"],
     final: true,
   })).result;
-  assert.equal(scItem3.synced, true);
+  assert.equal(taskState("k-dir-item3").synced, true);
   assert.equal(scItem3.written, 1);
   assert.equal(scItem3.removed, 1);
   assert.equal(readFileSync(join(mirrorRootA, "item"), "utf8"), "file-to-nested-r8\n");
@@ -1752,8 +1822,8 @@ test("Gate 12.4-12.6: rig vault.capabilities/vault.run, dirsync wire protocol, a
     session: "chat:c1",
     key: "k-dir-slot1",
     id: sbSlot1.id,
-    pieces: [[slotHash, slotBytes.length, 0, slotBytes.length]],
-  }, slotBytes);
+    blobs: [[slotHash, slotBytes.length, 0, slotBytes.length]],
+  }, zstdCompressSync(slotBytes));
   const scSlot1 = (await peerRpc(peerA, rigId, rigAddr, wsA, {
     method: "sync.commit",
     session: "chat:c1",
@@ -1763,7 +1833,8 @@ test("Gate 12.4-12.6: rig vault.capabilities/vault.run, dirsync wire protocol, a
     remove: [],
     final: true,
   })).result;
-  assert.equal(scSlot1.synced, true);
+  assert.equal(taskState("k-dir-slot1").synced, true);
+  assert.equal(scSlot1.written, 1);
   chmodSync(join(mirrorRootA, "oldslot"), 0o750);
   mkdirSync(join(mirrorRootA, "reserved"), { recursive: true });
   assert.equal(statSync(join(mirrorRootA, "oldslot")).mode & 0o777, 0o750);
@@ -1811,7 +1882,7 @@ test("Gate 12.4-12.6: rig vault.capabilities/vault.run, dirsync wire protocol, a
     /different inputs/i,
   );
 
-  // Prepare `k-proto` first, verify unstarted `task.get` returns `job: null`, then test 2-chunk `file.put`!
+  // Check the chunked base64 and whole-file binary forms of file.put.
   const prepRes = (await peerRpc(peerA, rigId, rigAddr, wsA, {
     method: "task.prepare",
     session: "chat:c1",
@@ -1836,7 +1907,8 @@ test("Gate 12.4-12.6: rig vault.capabilities/vault.run, dirsync wire protocol, a
     path: "inputs/in.txt",
     offset: 0,
     final: false,
-  }, chunk1)).result;
+    data: chunk1.toString("base64"),
+  })).result;
   assert.equal(putRes1.bytes, chunk1.length);
 
   // Starting before `final: true` MUST be refused and `task.json` must persist `uploads["inputs/in.txt"] === false`!
@@ -1857,8 +1929,9 @@ test("Gate 12.4-12.6: rig vault.capabilities/vault.run, dirsync wire protocol, a
       path: "inputs/in.txt",
       offset: 999,
       final: true,
-    }, Buffer.from("bad")),
-    /offset mismatch/i,
+      data: Buffer.from("bad").toString("base64"),
+    }),
+    /file offset leaves a gap/i,
   );
 
   // Finalize 2nd chunk + same-offset retry + Node whole-file `size` upload (no `final` field) + shorter overwrite!
@@ -1869,7 +1942,8 @@ test("Gate 12.4-12.6: rig vault.capabilities/vault.run, dirsync wire protocol, a
     path: "inputs/in.txt",
     offset: chunk1.length,
     final: true,
-  }, chunk2)).result;
+    data: chunk2.toString("base64"),
+  })).result;
   assert.equal(putRes2.bytes, chunk2.length);
   // Same-offset retry must succeed (`offset <= size`).
   const putRetry = (await peerRpc(peerA, rigId, rigAddr, wsA, {
@@ -1879,7 +1953,8 @@ test("Gate 12.4-12.6: rig vault.capabilities/vault.run, dirsync wire protocol, a
     path: "inputs/in.txt",
     offset: chunk1.length,
     final: true,
-  }, chunk2)).result;
+    data: chunk2.toString("base64"),
+  })).result;
   assert.equal(putRetry.bytes, chunk2.length);
   // Node whole-file upload (`size` without `final`) marks `uploads[path] = true` automatically!
   const wholeBytes = Buffer.from("node-whole-file-r5", "utf8");
@@ -1913,7 +1988,7 @@ test("Gate 12.4-12.6: rig vault.capabilities/vault.run, dirsync wire protocol, a
     () => tellsA.find((t) => t.request?.method === "task.changed" && t.request?.ref === pushRef),
   );
   assert.equal(taskChangedTell.workspace, wsA);
-  assert.deepEqual(Object.keys(taskChangedTell.request).sort(), ["method", "ref"]);
+  assert.deepEqual(taskChangedTell.request, { method: "task.changed", workspace: wsA, ref: pushRef });
 
   const getDone = await until("k-proto exited", async () => {
     const r = (await peerRpc(peerA, rigId, rigAddr, wsA, { method: "task.get", session: "chat:c1", key: "k-proto" })).result;
@@ -1942,6 +2017,7 @@ test("Gate 12.4-12.6: rig vault.capabilities/vault.run, dirsync wire protocol, a
     session: "chat:c1",
     key: "k-proto",
     path: "dist/a.txt",
+    whole: true,
   });
   assert.equal(dlRes.binary?.toString("utf8"), uploadPayload.toString("utf8"));
 
@@ -1954,7 +2030,8 @@ test("Gate 12.4-12.6: rig vault.capabilities/vault.run, dirsync wire protocol, a
     whole: true,
   });
   assert.equal(largeDl.result.size, 307200);
-  assert.equal(largeDl.result.eof, true);
+  // The binary form reaches EOF on the stream. peerRpc reads through that EOF.
+  assert.equal(largeDl.binary?.length, largeDl.result.size);
   assert.equal(largeDl.binary?.length, 307200, "whole: true file.get must not truncate at 262,144 bytes");
   assert.equal(
     createHash("sha256").update(largeDl.binary!).digest("hex"),

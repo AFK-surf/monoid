@@ -1392,6 +1392,17 @@ pub fn dirsync_sync_commit_ex_k(
                                   }
                                   safe_set.push(s)
                                 }
+                                let initial_files = clone_json_map(files)
+                                let unchanged = fn() -> Bool {
+                                  for item in safe_set {
+                                    let path = item.0
+                                    if !json_equal(files.get(path).unwrap_or(base_codec::json_null()), initial_files.get(path).unwrap_or(base_codec::json_null())) { return false }
+                                  }
+                                  for path in safe_remove {
+                                    if files.contains(path) != initial_files.contains(path) { return false }
+                                  }
+                                  old_subs_remove.length() == 0
+                                }
                                 let next_base = clone_json_map(base)
                                 let removed_ok : Map[String, Bool] = Map::new()
                                 let prev_dir = match manifest { Some(mj) => sessions_core::text_of(mj, "dir"); None => "" }
@@ -1445,6 +1456,11 @@ pub fn dirsync_sync_commit_ex_k(
                                           k(effect::Exit::Interrupted)
                                         }
                                         effect::Exit::Failed(apply_err) => {
+                                          // No file was changed. Keep the previous manifest and owner.
+                                          if unchanged() {
+                                            k(effect::Exit::Failed(apply_err))
+                                            return
+                                          }
                                           finish_k(true, fn(fex) {
                                             match fex {
                                               effect::Exit::Interrupted => k(effect::Exit::Interrupted)

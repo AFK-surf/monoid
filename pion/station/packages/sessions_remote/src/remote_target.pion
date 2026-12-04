@@ -1295,7 +1295,7 @@ fn RemoteCtx::task_existing_k(
       bind_k(oex, k, fn(state) {
         let part = match (self.dirsync.plan_part)(request) { Ok(p) => p; Err(e) => { k(effect::Exit::Failed(e)); return } }
         let line = self.js_text(part) + "\n"
-        self.fs_k("fs.put", [("path", sessions_core::jstr(self.rjoin([syncing, "plan.jsonl"])))], Some(line.to_bytes()), fn(pex) {
+        let staged = fn(pex : effect::Exit[base_codec::Json]) -> Unit {
           bind_k(pex, k, fn(_) {
             match sessions_core::field_of(request, "final") {
               base_codec::Json::Bool(true) => ()
@@ -1392,7 +1392,22 @@ fn RemoteCtx::task_existing_k(
               })
             })
           })
-        })
+        }
+        let stage = fn() -> Unit {
+          self.fs_k("fs.put", [("path", sessions_core::jstr(self.rjoin([syncing, "plan.jsonl"])))], Some(line.to_bytes()), staged)
+        }
+        if sessions_core::field_of(request, "final") is base_codec::Json::Bool(true) {
+          // Fail before staging the final plan or changing the mirror if task metadata cannot be published.
+          self.write_json_k(record, meta, fn(wex) {
+            match wex {
+              effect::Exit::Succeeded(_) => stage()
+              effect::Exit::Interrupted => k(effect::Exit::Interrupted)
+              effect::Exit::Failed(e) => k(effect::Exit::Failed(refusal("failed to write task.json: " + sessions_core::error_message(e))))
+            }
+          })
+        } else {
+          stage()
+        }
       })
     })
     return

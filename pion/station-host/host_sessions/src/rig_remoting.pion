@@ -13,7 +13,7 @@ import "station_common"
 import "station_sessions_host"
 import "station_sys"
 
-let RIG_SERVED : Array[String] = ["rig.", "task.", "sync.", "file.put", "file.get", "session.size", "session.close"]
+let RIG_SERVED : Array[String] = ["rig.", "task.", "sync.", "file.put", "file.get", "session.size", "session.close", "vault."]
 
 pub enum WorkspaceRole {
   Full(String)
@@ -135,15 +135,18 @@ pub fn check_rig_peer_gate(
   request : base_codec::Json,
   allow_rig : Bool = false,
 ) -> Result[Bool, String] {
+  let method = station_common::json_str_field(request, "method").unwrap_or("")
   let station_id = match rig_workspace_role(data, ws) {
     WorkspaceRole::Unknown(why) => return Err("cannot verify workspace role: " + why)
     WorkspaceRole::Full(sid) => {
-      if !allow_rig { return Ok(false) }
+      // The plane also marks notifications it accepted FROM a rig in a whole workspace.
+      // Those go to the receiving station's handlers, not to its rig grant gate.
+      if !allow_rig || method == "task.changed" || method == "rig.hello" || method == "rig.changed" ||
+      method == "vault.used" || method == "vault.done" { return Ok(false) }
       sid
     }
     WorkspaceRole::Rig(sid) => sid
   }
-  let method = station_common::json_str_field(request, "method").unwrap_or("")
   if !is_rig_allowed_method(method) {
     return Err("method not allowed on rig: " + method)
   }
@@ -299,19 +302,38 @@ fn handle_rig_rpc_request(devices : Option[host_devices::DevicesService], req : 
   }
 }
 
-fn Remoting::serve_rig_only(self : Remoting, w : World, req : host_mesh::PeerRequest) -> Unit {
-  let hosts = match self.hosts { Some(h) => h; None => { req.answer(Err("rig stopping")); return } }
+struct RigRemoting[Q] {
+  remote : Remoting
+  peer_in : Q
+  sent : Mutex[Map[String,Sent]]
+  commands : Channel[IncomingGrant]
+}
+
+fn[Q] RigRemoting::serve_rig_only(self : RigRemoting[Q], w : World, req : host_mesh::PeerRequest) -> Unit {
+  let remote = self.remote
+  let hosts = match remote.hosts { Some(h) => h; None => { req.answer(Err("rig stopping")); return } }
   let request = match base_codec::json_parse(req.request) {
     Ok(v) => v
     Err(_) => { req.answer(Err("invalid request")); return }
   }
-  match check_rig_peer_gate(self.data, self.devices, req.workspace, req.peer, request, allow_rig=req.allow_rig) {
+  match check_rig_peer_gate(remote.data, remote.devices, req.workspace, req.peer, request, allow_rig=req.allow_rig) {
     Err(e) => { req.answer(Err(e)); return }
     Ok(true) => ()
     Ok(false) => { req.answer(Err("rig not active in workspace")); return }
   }
   if req.method().starts_with("rig.") {
-    handle_rig_rpc_request(self.devices, req)
+    handle_rig_rpc_request(remote.devices, req)
+    return
+  }
+  if req.method().starts_with("vault.") {
+    let heard = receive_incoming_vault(w,self.sent,req.peer,req.workspace,request,fn(session : String) -> String {
+      field(remote.seen(req.workspace,req.peer,session),"work")
+    },fn(job : IncomingGrant) -> Bool { self.commands.send(job) },rig=true)
+    req.answer(match heard { Ok(v) => Ok(host_mesh::PeerAnswer::of(v,None)); Err(e) => Err(e) })
+    return
+  }
+  if field(request,"sandbox") != "" {
+    req.answer(Err("sandboxes are not supported on this rig"))
     return
   }
   let mut spooled_path : Option[String] = None
@@ -322,8 +344,8 @@ fn Remoting::serve_rig_only(self : Remoting, w : World, req : host_mesh::PeerReq
     }
     None => ()
   }
-  let data_dir = self.data
-  let devs = self.devices
+  let data_dir = remote.data
+  let devs = remote.devices
   let was_rig = req.allow_rig
   let recheck = fn(ws : String, peer : String, _m : String, req_j : base_codec::Json) -> Result[Unit, String] {
     match check_rig_peer_gate(data_dir, devs, ws, peer, req_j, allow_rig=was_rig) {
@@ -347,7 +369,7 @@ fn Remoting::serve_rig_only(self : Remoting, w : World, req : host_mesh::PeerReq
 }
 
 /// Lightweight pure-rig `RemoteHost` + shell pump actor: reuses `SessionEngine` (`#remote` + `#jobs`),
-/// `RemoteHost`, and `JobsHost` with zero agent runners, connects, or vault.
+/// `RemoteHost`, and `JobsHost` with no agent runners, connects, or local vault.
 pub fn run_rig_remoting(
   w : World,
   data : String,
@@ -356,34 +378,52 @@ pub fn run_rig_remoting(
   plane : host_mesh::PlaneInbox,
   ready : Channel[Bool],
   stop : host_runtime::CancelToken,
+  requests : host_runtime::Mailbox[Request],
 ) -> Result[Unit, String] {
   let opened_admin : Result[host_runtime::Mailbox[host_http::Publication], String] = host_runtime::Mailbox::new(8)
   let dummy_admin = match opened_admin {
     Ok(b) => b
     Err(e) => { let _ = ready.send(false); return Err(e) }
   }
-  let opened_box : Result[host_runtime::Mailbox[Request], String] = host_runtime::Mailbox::new(8)
-  let dummy_box = match opened_box {
-    Ok(b) => b
-    Err(e) => { dummy_admin.release(w); let _ = ready.send(false); return Err(e) }
-  }
   let engine = match attach(data, dummy_admin) {
     Ok(e) => e
-    Err(e) => { dummy_box.release(w); dummy_admin.release(w); let _ = ready.send(false); return Err(e) }
+    Err(e) => { requests.release(w); dummy_admin.release(w); let _ = ready.send(false); return Err(e) }
   }
   let db = match engine.app.gen().resources.db {
     Some(db) => db
-    None => { engine.close(); dummy_box.release(w); dummy_admin.release(w); let _ = ready.send(false); return Err("rig database closed") }
+    None => { engine.close(); requests.release(w); dummy_admin.release(w); let _ = ready.send(false); return Err("rig database closed") }
   }
+  let _ = devices.sync_rigs_from_cloud_json(data)
   let schedule = JobSchedule::{ adopted: Map::new(), stop_waiters: Map::new(), next_check: 0L, through: -1L }
   let jobs = open_jobs(w, data, mcp_port, db, schedule)
   let comma_bridge = host_connects::CommaBridge::new()
-  let remoting = open_remoting(w, engine, data, "", mcp_port, db, jobs, Some(plane), dummy_box, dummy_admin, None, comma_bridge, devices=Some(devices.clone()))
+  let remoting = open_remoting(w, engine, data, "", mcp_port, db, jobs, Some(plane), requests, dummy_admin, None, comma_bridge, devices=Some(devices.clone()))
   let dev_ev = host_devices::DeviceEventsQueue::new()
   devices.subscribe_device_events(dev_ev)
   let mut last_reconcile = 0L
   scope(w, fn(s : Scope) -> Unit {
     let (spool_ch, spool_gate) = spawn_rig_spool_checker(w, s, data, Some(devices.clone()))
+    let sent : Mutex[Map[String,Sent]] = Mutex::new(Map::new())
+    let commands : Channel[IncomingGrant] = Channel::new(8)
+    let rig_remoting = RigRemoting::{remote:remoting,peer_in:remoting.peer_in,sent:sent,commands:commands}
+    for _ in 0..<4 {
+      let worker_devices = devices.clone()
+      spawn(s, fn() -> Unit {
+        let check_devices = Some(move worker_devices)
+        while true {
+          match commands.recv() {
+            None => break
+            Some(job) => {
+              let peer = job.peer
+              let ws = job.workspace
+              run_incoming_vault(w,Some(plane),sent,job,stop,None,authorized=fn(request : base_codec::Json) -> Bool {
+                check_rig_peer_gate(data,check_devices,ws,peer,request) is Ok(true)
+              })
+            }
+          }
+        }
+      })
+    }
     remoting.start_rig(Some(spool_gate))
     let _ = ready.send(true)
     spawn(s, fn() -> Unit {
@@ -409,6 +449,7 @@ pub fn run_rig_remoting(
       let wait_ms = schedule.delay(jobs, clock_now_ms(w), base_wait)
       match engine.wait(wait_ms) {
         None => ()
+        Some(Sys(id, _)) if id == 1L => drain_rig_notices(w, requests, db, jobs)
         Some(Sys(id, _)) if id == MESH_WAKE => {
           while true {
             match remoting.peer_out.try_recv() {
@@ -419,6 +460,7 @@ pub fn run_rig_remoting(
               _ => break
             }
           }
+          let remoting = rig_remoting
           while true {
             match remoting.peer_in.try_recv() {
               Ok(Some(req)) => remoting.serve_rig_only(w, req)
@@ -441,13 +483,19 @@ pub fn run_rig_remoting(
         Some(ev) => engine.app.host.dispatch_event(ev)
       }
     }
+    requests.stop()
+    while requests.receive() is Some(Http(_, done)) {
+      let _ = done.send(reply(503, "the rig is stopping"))
+    }
+    host_runtime::cancel(stop)
+    commands.close()
     spool_ch.close()
     dev_ev.close()
     remoting.close()
     jobs.detach_all_for_handover()
   })
   engine.close()
-  dummy_box.release(w)
+  requests.release(w)
   dummy_admin.release(w)
   Ok(())
 }

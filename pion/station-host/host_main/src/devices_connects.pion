@@ -729,6 +729,10 @@ fn run_rig_cloud_sync_watcher(
   let latch = host_mesh::RosterLatch::new()
   if !plane.watch_rosters_latch(latch) { return }
   scope(w, fn(s : Scope) -> Unit {
+    let rig_events = host_devices::DeviceEventsQueue::new()
+    devices.subscribe_device_events(rig_events)
+    let dev_changes = devices.clone()
+    spawn(s, fn() -> Unit { watch_rig_changes(w, data, move dev_changes, plane, rig_events) })
     let waiting_flag = AtomicInt::new(1)
     let meet_in_flight = AtomicInt::new(0)
     let meet_rerun = AtomicInt::new(0)
@@ -754,7 +758,7 @@ fn run_rig_cloud_sync_watcher(
       let dev_h = devices.clone()
       let data_h = data
       spawn(s, fn() -> Unit {
-        announce_rig_hello_from_cloud(w, data_h, move dev_h, plane)
+        announce_rig_from_cloud(w, data_h, move dev_h, plane, None)
       })
       fire_meet()
     }
@@ -762,20 +766,21 @@ fn run_rig_cloud_sync_watcher(
     let mut ticks = 0
     let mut backoff_ticks = 5
     while !host_runtime::cancelled(stop) {
-      let mut need_sync = latch.wait_timeout(200L)
+      let mut roster_changed = latch.wait_timeout(200L)
       if host_runtime::cancelled(stop) { break }
       let cur_cloud = read_optional_snapshot(w, cloud_path)
       let cur_grants = read_optional_snapshot(w, grants_path)
-      if cur_cloud != last_cloud || cur_grants != last_grants {
+      if cur_cloud != last_cloud {
         last_cloud = cur_cloud
-        last_grants = cur_grants
-        need_sync = true
+        roster_changed = true
       }
-      if need_sync {
+      let grants_changed = cur_grants != last_grants
+      last_grants = cur_grants
+      if roster_changed || grants_changed {
         ticks = 0
         backoff_ticks = 5
         let _ = devices.sync_rigs_from_cloud_json(data)
-        fire_sync()
+        if roster_changed { fire_sync() }
       } else if waiting_flag.load() != 0 && meet_in_flight.load() == 0 {
         ticks = ticks + 1
         if ticks >= backoff_ticks {
@@ -786,5 +791,6 @@ fn run_rig_cloud_sync_watcher(
         }
       }
     }
+    rig_events.close()
   })
 }
