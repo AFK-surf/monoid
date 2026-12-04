@@ -3,6 +3,9 @@
 
 pub fn catalog_entries_2(key : String) -> Option[LangEntries] {
   match key {
+    "core-views.screen.alsoDriving" => Some(LangEntries::{ zh: CatalogEntry::Plain("{names} 也在控制"), zh_tw: CatalogEntry::Plain("{names} 也在控制"), en: CatalogEntry::Plain("{names} also controlling"), ja: CatalogEntry::Plain("{names} も操作中"), ko: CatalogEntry::Plain("{names}도 제어 중") })
+    "core-views.screen.alsoOn" => Some(LangEntries::{ zh: CatalogEntry::Plain("{names} 也在查看"), zh_tw: CatalogEntry::Plain("{names} 也在查看"), en: CatalogEntry::Plain("{names} also viewing"), ja: CatalogEntry::Plain("{names} も閲覧中"), ko: CatalogEntry::Plain("{names}도 보는 중") })
+    "core-views.screen.and" => Some(LangEntries::{ zh: CatalogEntry::Plain("、"), zh_tw: CatalogEntry::Plain("、"), en: CatalogEntry::Plain(", "), ja: CatalogEntry::Plain("、"), ko: CatalogEntry::Plain(", ") })
     "core-views.screen.control" => Some(LangEntries::{ zh: CatalogEntry::Plain("控制"), zh_tw: CatalogEntry::Plain("控制"), en: CatalogEntry::Plain("Controlling"), ja: CatalogEntry::Plain("操作"), ko: CatalogEntry::Plain("제어 중") })
     "core-views.screen.denied" => Some(LangEntries::{ zh: CatalogEntry::Plain("暂时无法查看此屏幕"), zh_tw: CatalogEntry::Plain("暫時無法查看此螢幕"), en: CatalogEntry::Plain("Can't view this screen right now"), ja: CatalogEntry::Plain("現在この画面を表示できません"), ko: CatalogEntry::Plain("지금은 이 화면을 볼 수 없습니다") })
     "core-views.screen.driving" => Some(LangEntries::{ zh: CatalogEntry::Plain("{names} 正在控制"), zh_tw: CatalogEntry::Plain("{names} 正在控制"), en: CatalogEntry::Plain("{names} controlling"), ja: CatalogEntry::Plain("{names} が操作中"), ko: CatalogEntry::Plain("{names} 제어 중") })
@@ -1400,9 +1403,6 @@ pub fn catalog_entries_2(key : String) -> Option[LangEntries] {
     "web-main.keymap.chat.said.prev" => Some(LangEntries::{ zh: CatalogEntry::Plain("上一条发言"), zh_tw: CatalogEntry::Plain("上一則發言"), en: CatalogEntry::Plain("Previous message from a person"), ja: CatalogEntry::Plain("前の発言"), ko: CatalogEntry::Plain("이전 사용자 메시지") })
     "web-main.keymap.chat.screen" => Some(LangEntries::{ zh: CatalogEntry::Plain("Station 屏幕"), zh_tw: CatalogEntry::Plain("Station 螢幕"), en: CatalogEntry::Plain("Station screen"), ja: CatalogEntry::Plain("Station 画面"), ko: CatalogEntry::Plain("Station 화면") })
     "web-main.keymap.chat.stop" => Some(LangEntries::{ zh: CatalogEntry::Plain("停止当前任务"), zh_tw: CatalogEntry::Plain("停止目前任務"), en: CatalogEntry::Plain("Stop current turn"), ja: CatalogEntry::Plain("現在の処理を停止"), ko: CatalogEntry::Plain("현재 작업 중지") })
-    "web-main.keymap.chat.switch" => Some(LangEntries::{ zh: CatalogEntry::Plain("快速切换对话"), zh_tw: CatalogEntry::Plain("快速切換對話"), en: CatalogEntry::Plain("Switch chat"), ja: CatalogEntry::Plain("チャットを切り替え"), ko: CatalogEntry::Plain("대화 전환") })
-    "web-main.keymap.composer.file" => Some(LangEntries::{ zh: CatalogEntry::Plain("发送文件"), zh_tw: CatalogEntry::Plain("傳送檔案"), en: CatalogEntry::Plain("Attach file"), ja: CatalogEntry::Plain("ファイルを添付"), ko: CatalogEntry::Plain("파일 첨부") })
-    "web-main.keymap.composer.focus" => Some(LangEntries::{ zh: CatalogEntry::Plain("回到输入框"), zh_tw: CatalogEntry::Plain("回到輸入框"), en: CatalogEntry::Plain("Focus composer"), ja: CatalogEntry::Plain("入力欄にフォーカス"), ko: CatalogEntry::Plain("입력창으로 포커스 이동") })
     _ => catalog_entries_3(key)
   }
 }

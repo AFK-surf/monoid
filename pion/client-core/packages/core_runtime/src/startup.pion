@@ -151,6 +151,8 @@ fn start_runtime(dir : String, origin : String, beta : Bool = false) -> Int {
     !startup_dir_sync_ok,
   )
   wire_core_session_hooks(sess)
+  // (every other account signed in here has its database opened beside the one mounted, `data.ts` `open`)
+  pool_open_signed_in(sess)
   // Wire production CloudSync commit hooks, monotonic seq provider, cred_epoch guard, and
   // dynamic-token `/v1/events` WebSocket consumption when signed in with an access token.
   match sess.cloud {
@@ -643,7 +645,7 @@ fn startup_dir_sync_retry_step(
         }
       }
       if sess.stopped || !sess.startup_sync_pending || sess.active_account_gen != start_account_gen || sess.core.db_account_sub.is_some() {
-        close_staged_db(staged_opt)
+        release_staged_db(sess, staged_opt)
         sess.startup_sync_fiber = None
         fk(effect::Exit::Succeeded(()))
         return
@@ -652,28 +654,28 @@ fn startup_dir_sync_retry_step(
       // right before installing `staged_opt` so any concurrent `-2` rollback or disk change during
       // async DB staging aborts publish without clearing `accounts_dir_sync_needed`!
       if sync_accounts_dir(sess.dir) != 0 {
-        close_staged_db(staged_opt)
+        release_staged_db(sess, staged_opt)
         startup_dir_sync_retry_step(sess, start_account_gen, next_delay, fk)
         return
       }
       let rechecked_doc = match read_accounts_file_state(sess.dir) {
         sync::HostStorageRead::Found(j) => filter_rejected_tuples_from_doc(sess.rejected_tuples_in_memory, j)
         sync::HostStorageRead::Absent => {
-          close_staged_db(staged_opt)
+          release_staged_db(sess, staged_opt)
           sess.startup_sync_pending = false
           sess.startup_sync_fiber = None
           fk(effect::Exit::Succeeded(()))
           return
         }
         sync::HostStorageRead::ReadError(_) => {
-          close_staged_db(staged_opt)
+          release_staged_db(sess, staged_opt)
           startup_dir_sync_retry_step(sess, start_account_gen, next_delay, fk)
           return
         }
       }
       let rechecked = parse_stored_accounts(rechecked_doc)
       if rechecked.length() == 0 {
-        close_staged_db(staged_opt)
+        release_staged_db(sess, staged_opt)
         sess.startup_sync_pending = false
         sess.startup_sync_fiber = None
         fk(effect::Exit::Succeeded(()))
@@ -681,7 +683,7 @@ fn startup_dir_sync_retry_step(
       }
       let r0 = rechecked[0]
       if r0.sub != a0.sub || r0.session != a0.session || r0.refresh != a0.refresh {
-        close_staged_db(staged_opt)
+        release_staged_db(sess, staged_opt)
         startup_dir_sync_retry_step(sess, start_account_gen, next_delay, fk)
         return
       }
@@ -719,6 +721,8 @@ fn startup_dir_sync_retry_step(
         }
       }
       sync_mem_accounts_from_list(sess, stored_list, sessions_map)
+      // (every other account signed in here has its database opened beside the one mounted, as `start_runtime` does)
+      pool_open_signed_in(sess)
       let verified_role = verified_viewer_role(sess.core)
       sess.core.set_viewer(r0.email, sub=r0.sub, role=verified_role)
       persist_accounts_doc(sess.db, sess.core)

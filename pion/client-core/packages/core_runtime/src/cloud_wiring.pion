@@ -193,10 +193,19 @@ fn runtime_make_refresh_host(
         persist_accounts=false,
       )
       let mut remaining_count = 0
+      // (taken off disk, confirmed: its database is deleted too, as a sign-out deletes it; where disk is not known,
+      // it is kept)
+      let mut gone_from_disk = false
       match confirmed_opt {
         Some((remaining_accts, remaining_sessions)) => {
           sync_mem_accounts_from_list(sess, remaining_accts, remaining_sessions)
           remaining_count = remaining_accts.length()
+          gone_from_disk = true
+          for a in remaining_accts {
+            if a.sub == inv_sub {
+              gone_from_disk = false
+            }
+          }
         }
         None => {
           // Disk state unknown / write failed (`-1`, `-2`, or `ReadError`):
@@ -241,6 +250,9 @@ fn runtime_make_refresh_host(
         emit_topic_refresh(sess, "accounts")
         // (its sign-ins' page told it is signed out, `routing.ts`)
         emit_topic_refresh(sess, "loginSessions")
+      }
+      if invalidated && gone_from_disk {
+        pool_forget_db(sess, inv_sub)
       }
     },
     now_ms: fn() -> Int64 { pion_core_wall_now_ms() },
