@@ -934,7 +934,9 @@ fn rail_native_taps(c : ui::Ctx, src : sfbase::Source, w : sfbase::Workspace) ->
             sfbase::app.nav.push(pages[i])
           }
           wide.landed.set("")
-          sfbase::bar_placed_wide(from, dest, target_serial=sfbase::app.nav.top_stay().0)
+          let top = sfbase::app.nav.top()
+          let target_serial = if (top is sfbase::Page::Home && dest != "board") || top is sfbase::Page::Archived { None } else { Some(sfbase::app.nav.top_stay().0) }
+          sfbase::bar_placed_wide(from, dest, target_serial?=target_serial)
         }
         _ => rail_go(c, src, w, place)
       }

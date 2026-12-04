@@ -1343,20 +1343,22 @@ export class Data {
     this.#tellQuery({ topic: "$account-record", account: sub, name });
   }
 
+  #trackKey(key: string): { signal: ReactiveSource<number>; revision: number } {
+    let read = this.#queryReads.get(key);
+    if (!read) {
+      const revision = ++this.#revisions;
+      const node = signal(revision, () => this.#queryReads.delete(key));
+      read = { signal: node, revision };
+      this.#queryReads.set(key, read);
+    }
+    read.signal.get();
+    return read;
+  }
+
   #readQuery(topic: Topic): void {
     if (!tracking()) return;
-    const keys = [topicKey(topic)];
-    if (typeof topic.station === "string") keys.push(topicKey({ topic: "$station-reset", station: topic.station }));
-    for (const key of keys) {
-      let read = this.#queryReads.get(key);
-      if (!read) {
-        const revision = ++this.#revisions;
-        const node = signal(revision, () => this.#queryReads.delete(key));
-        read = { signal: node, revision };
-        this.#queryReads.set(key, read);
-      }
-      read.signal.get();
-    }
+    this.#trackKey(topicKey(topic));
+    if (typeof topic.station === "string") this.#trackKey(topicKey({ topic: "$station-reset", station: topic.station }));
   }
 
   #refreshSlackNames(station: string): void {
@@ -2129,39 +2131,63 @@ export class Data {
   }
 
   #chatRead<P extends { station: string } | { stations: string[] }>(read: ChatRead<P>, p: P): [AccountDb, readonly SqlRow[]][] {
-    const topics = read.keys(p).map((k) => readTopic(read.name, k));
-    for (const topic of topics) this.#readQuery(topic);
+    if (!tracking()) {
+      if ("station" in p) {
+        const db = this.of(p.station);
+        return db === undefined ? [] : [[db, db.chatCounted(read, p)]];
+      }
+      const by = this.#stationsByDb(p.stations);
+      return [...by].map(([db, stations]) => [db, db.chatCounted(read, { ...p, stations })]);
+    }
+    const keys = read.keys(p);
+    const tracked: [string, { signal: ReactiveSource<number>; revision: number }][] = [];
+    const resets = new Map<string, { signal: ReactiveSource<number>; revision: number }>();
+    for (const k of keys) {
+      const station = String(k[0]);
+      tracked.push([station, this.#trackKey(topicKey(readTopic(read.name, k)))]);
+      if (!resets.has(station)) {
+        resets.set(station, this.#trackKey(topicKey({ topic: "$station-reset", station })));
+      }
+    }
     if ("station" in p) {
       const db = this.of(p.station);
-      return db === undefined ? [] : [[db, this.#chatRows(db, read, p, topics)]];
+      if (db === undefined) return [];
+      const reads: { revision: number }[] = [];
+      for (const [, r] of tracked) reads.push(r);
+      for (const r of resets.values()) reads.push(r);
+      return [[db, this.#chatRows(db, read, p, reads)]];
     }
     const by = this.#stationsByDb(p.stations);
     // (each database's answer kept by the keys of its own stations: another's written tells it nothing; one with no
     // key of its own kept by them all, never by none)
     return [...by].map(([db, stations]) => {
-      const own = new Set(stations);
-      const mine = by.size === 1 ? topics : topics.filter((t) => own.has(String(t.station)));
-      return [db, this.#chatRows(db, read, { ...p, stations }, mine.length > 0 ? mine : topics)];
+      const reads: { revision: number }[] = [];
+      if (by.size === 1) {
+        for (const [, r] of tracked) reads.push(r);
+        for (const r of resets.values()) reads.push(r);
+      } else {
+        const own = new Set(stations);
+        for (const [st, r] of tracked) if (own.has(st)) reads.push(r);
+        for (const [st, r] of resets) if (own.has(st)) reads.push(r);
+        if (reads.length === 0) {
+          for (const [, r] of tracked) reads.push(r);
+          for (const r of resets.values()) reads.push(r);
+        }
+      }
+      return [db, this.#chatRows(db, read, { ...p, stations }, reads)];
     });
   }
 
   /// A declared read's answer in one database: as its statement gave it while its keys' revisions (and their stations'
   /// resets) are what they were, else read and kept. Only in a computed, whose reading made those keys' revisions.
-  #chatRows<P>(db: AccountDb, read: ChatRead<P>, p: P, topics: Topic[]): readonly SqlRow[] {
-    if (!tracking()) return db.chatCounted(read, p);
-    const revs: number[] = [];
-    for (const topic of topics) {
-      for (const t of [topic, { topic: "$station-reset", station: topic.station }]) {
-        const r = this.#queryReads.get(topicKey(t))?.revision;
-        if (r === undefined) return db.chatCounted(read, p);
-        revs.push(r);
-      }
-    }
-    const key = `${db.name}${SEP}${read.sql}${SEP}${JSON.stringify(read.params(p))}`;
-    const at = revs.join(",");
+  #chatRows<P>(db: AccountDb, read: ChatRead<P>, p: P, reads: readonly { revision: number }[]): readonly SqlRow[] {
+    const params = read.params(p);
+    let at = "";
+    for (let i = 0; i < reads.length; i++) at = i === 0 ? String(reads[i]!.revision) : `${at},${reads[i]!.revision}`;
+    const key = `${db.name}${SEP}${read.sql}${SEP}${JSON.stringify(params)}`;
     const kept = this.#chatAnswers.get(key);
     if (kept !== undefined && kept.at === at) return kept.rows;
-    const rows = db.chatCounted(read, p);
+    const rows = db.chatCounted(read, p, params);
     this.#chatAnswers.delete(key);
     this.#chatAnswers.set(key, { at, rows });
     if (this.#chatAnswers.size > CHAT_ANSWERS_KEPT) this.#chatAnswers.delete(this.#chatAnswers.keys().next().value!);
@@ -2265,6 +2291,48 @@ export class Data {
     const f = this.chatFound(CHAT_READS.named, { station, id }, () => false)[0];
     if (f === undefined) return undefined;
     return { id: f.id, title: typeof f.cols[0] === "string" ? f.cols[0] : null, thread: u64(f.cols[2]), archived: f.archived, archivedMark: f.cols[3] === 1 };
+  }
+
+  /// Batched `chatLinked` for all chat links referenced across a chat's visible messages: one covering-index
+  /// `CHAT_READS.namedMany` statement per database instead of one query per link, reading zero JSON records.
+  chatLinkedMany(
+    targets: readonly (readonly [station: string, id: string])[],
+  ): Map<string, { id: string; title: string | null; thread: number | undefined; archived: boolean; archivedMark: boolean }> {
+    const out = new Map<string, { id: string; title: string | null; thread: number | undefined; archived: boolean; archivedMark: boolean }>();
+    const pairs: [string, string][] = [];
+    const asked = new Set<string>();
+    const stations: string[] = [];
+    for (const [station, id] of targets) {
+      const k = `${station}\u0001${id}`;
+      if (asked.has(k)) continue;
+      asked.add(k);
+      pairs.push([station, id]);
+      if (!stations.includes(station)) stations.push(station);
+    }
+    if (pairs.length === 0) return out;
+    for (const st of stations) {
+      void this.listed(st, "chats");
+      void this.listed(st, "archived");
+    }
+    const best = new Map<string, { f: ChatFound; ord: number }>();
+    for (const r of this.chatCounted(CHAT_READS.namedMany, { stations, pairs })) {
+      const f = foundOf([r])[0];
+      const k = `${f.station}\u0001${String(r[3])}`;
+      const ord = Number(r[4]);
+      const was = best.get(k);
+      if (was === undefined || namedBefore(f, ord, was.f, was.ord, String(r[3]))) best.set(k, { f, ord });
+    }
+    for (const [k, { f }] of best) {
+      // (f.cols: req_id, ord, title, thread, archived_mark)
+      out.set(k, {
+        id: f.id,
+        title: typeof f.cols[2] === "string" ? f.cols[2] : null,
+        thread: u64(f.cols[3]),
+        archived: f.archived,
+        archivedMark: f.cols[4] === 1,
+      });
+    }
+    return out;
   }
 
   /// The chat a job's session is in (its job's row names none): the one its link names (as chatTitled finds it), else

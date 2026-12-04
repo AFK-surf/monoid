@@ -34,7 +34,7 @@ const SPECS: Record<string, Spec> = {
   chatSearch: { fields: { items: rows, messages: { key: ["station", "thread", "seq"] } } },
   chatSubchats: { fields: { items: { key: ["station", "session"] } } },
   search: { fields: { items: rows, messages: { key: ["station", "thread", "seq"] }, groups: { key: ["kind"], item: { fields: { items: items("key") } } } } },
-  chat: { fields: { messages: { key: ["seq", "outgoing"] }, outbox: items("id") } },
+  chat: { fields: { messages: { key: ["seq", "outgoing"] }, outbox: items("id"), opened: { key: ["station", "session"] } } },
   archive: { fields: { days: { key: ["label"], item: { fields: { items: rows } } } } },
   chatRows: items("id"),
   archivedRows: items("id"),

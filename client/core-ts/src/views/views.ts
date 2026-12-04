@@ -61,7 +61,7 @@ import { relayHost, type PeerDiag } from "../mesh.ts";
 import { type StationSafeGuard, safeModeBlockFor, stationsGuard } from "./lock.ts";
 import * as marks from "./marks.ts";
 import { lineForViewer, noTurnBegun, stageFields } from "../chat-stage.ts";
-import { usageView, type Source } from "./usage.ts";
+import { usagePricesView, usageView, type Source } from "./usage.ts";
 import { usageSummary } from "./usage-summary.ts";
 import { usageWorkloadView, workloadWindow } from "./usage-workload.ts";
 import { agentRates } from "./agent-rates.ts";
@@ -2186,7 +2186,30 @@ export class Views implements Owner {
   /// link were most of what opening a chat that has one took (0.65-0.83 s on a phone, 2026-10-31).
   /// Each its row's columns alone (data.ts chatLinked): no record read, parsed nor frozen for a link. `now`: the stations
   /// links name now (stationNow), found once for the chat being drawn.
-  #linkedChats(station: string, text: string, now?: Map<string, string>): J[] {
+  #prefetchLinkedChats(station: string, messages: readonly J[], now: Map<string, string>): Map<string, { id: string; title: string | null; thread: number | undefined; archived: boolean; archivedMark: boolean }> | undefined {
+    const pairs: [string, string][] = [];
+    for (const m of messages) {
+      if (!mayLink(m)) continue;
+      const text = str(m.text) ?? "";
+      if (!text.includes("/chats/") && !text.includes("/o/")) continue;
+      for (const linked of this.#chatsLinked(text, station)) {
+        let at = now.get(linked.station);
+        if (at === undefined) {
+          at = this.stationNow(linked.station);
+          now.set(linked.station, at);
+        }
+        pairs.push([at, linked.id]);
+      }
+    }
+    return pairs.length > 0 ? this.#core.data.chatLinkedMany(pairs) : undefined;
+  }
+
+  #linkedChats(
+    station: string,
+    text: string,
+    now?: Map<string, string>,
+    prefetched?: Map<string, { id: string; title: string | null; thread: number | undefined; archived: boolean; archivedMark: boolean }>,
+  ): J[] {
     if (!text.includes("/chats/") && !text.includes("/o/")) return [];
     return this.#chatsLinked(text, station).flatMap((linked) => {
       let at = now?.get(linked.station);
@@ -2195,7 +2218,7 @@ export class Views implements Owner {
         now?.set(linked.station, at);
       }
       const c = { ...linked, station: at };
-      const found = this.#core.data.chatLinked(c.station, c.id);
+      const found = prefetched !== undefined ? prefetched.get(`${c.station}\u0001${c.id}`) : this.#core.data.chatLinked(c.station, c.id);
       if (found === undefined || (found.archived && !found.archivedMark)) return [];
       const thread = u64(found.thread ?? null);
       return [{ href: c.href, title: found.title || t("core-views.new_chat"), ...(thread !== null ? { thread } : {}), ...(found.archived ? { archived: true, note: t("core-views.search.archived") } : {}) }];
@@ -2598,9 +2621,12 @@ export class Views implements Owner {
           const of = thread !== null ? `t:${thread}` : typeof view.thread === "number" ? `t:${view.thread}` : `s:${String(view.session ?? "")}`;
           const held = (session: string, name: string) => this.#core.data.hasKeptFile(station, session, name, "thumb") || this.#core.data.hasKeptFile(station, session, name, "poster");
           // (the station each link names now, found once for all of its messages' links: each a walk of its workspace's
-          // stations)
+          // stations; all linked chats prefetched in one covering-index SQLite query before drawing messages)
           const now = new Map<string, string>();
-          const shown = timed("chat.draw", () => drawn(out, (path) => this.local.uploadOf(station, path), this.#core.data.mdStore(station, of), (text) => timed("chat.links", () => this.#linkedChats(station, text, now)), held));
+          const linkedPrefetch = out !== undefined && "ok" in out && isObject(out.ok)
+            ? timed("chat.links", () => this.#prefetchLinkedChats(station, arr(get(out.ok, "messages")), now))
+            : undefined;
+          const shown = timed("chat.draw", () => drawn(out, (path) => this.local.uploadOf(station, path), this.#core.data.mdStore(station, of), (text) => timed("chat.links", () => this.#linkedChats(station, text, now, linkedPrefetch)), held));
           return timed("chat.vault", () => this.#vaultCards(view, shown));
         };
         if (typeof view.thread === "number") return draw(this.#chat(station, view.thread));
@@ -2687,13 +2713,15 @@ export class Views implements Owner {
         const stations = this.#stationsOr(scope);
         if (stations === undefined || !Array.isArray(stations)) return stations as Value | undefined;
         const sources = this.#usageSources(stations);
-        const members_ = arr(get(this.ok({ topic: "workspace", workspace: scope }), "members"));
         const now = this.#core.host.nowMs();
+        const offset = this.#core.host.utcOffsetMin(now);
+        const days = typeof view.days === "number" ? view.days : 7;
+        if (view.prices === true) return { ok: usagePricesView(sources, days, now, offset) };
+        const members_ = arr(get(this.ok({ topic: "workspace", workspace: scope }), "members"));
         const listed = this.#profilesView(scope);
         const accounts = listed !== undefined && "ok" in listed ? arr(get(listed.ok, "items")) : [];
-        const offset = this.#core.host.utcOffsetMin(now);
         const summary = usageSummary(sources, now, offset, String(get(this.ok({ topic: "workspace", workspace: scope }), "name") ?? ""));
-        return { ok: { ...usageView(sources, typeof view.days === "number" ? view.days : 7, now, offset, this.me(scope), members_, { split: view.split, only: view.only, day: view.day }, accounts), ...(summary !== null ? { summary } : {}) } };
+        return { ok: { ...usageView(sources, days, now, offset, this.me(scope), members_, { split: view.split, only: view.only, day: view.day, all: view.all }, accounts), ...(summary !== null ? { summary } : {}) } };
       }
       case "usageWorkload": {
         const scope = view.scope as string;
@@ -2725,7 +2753,7 @@ export class Views implements Owner {
         // what they did over the last 7 days, of the stations online: the rest of the card (fleet.ts) counts those alone
         const sources = stations.map((s) => ({ address: s.address, name: s.name, online: s.online, value: s.online ? this.value({ topic: "stationUsage", station: s.address }) : undefined }));
         const now = this.#core.host.nowMs();
-        const usage = usageView(sources, 7, now, this.#core.host.utcOffsetMin(now), this.me(scope), arr(get(this.ok({ topic: "workspace", workspace: scope }), "members")));
+        const usage = usageView(sources, 7, now, this.#core.host.utcOffsetMin(now), this.me(scope), arr(get(this.ok({ topic: "workspace", workspace: scope }), "members")), { all: true });
         // A shareable poster must not present the stations that have answered as the whole workspace.
         if (get(usage, "detailsPreparing") === true) return undefined;
         // the subscriptions, as the profiles page lists them
@@ -4075,9 +4103,12 @@ export class Views implements Owner {
     });
     const named = this.#core.data.chatNamedMany(asked.flatMap((a) => (a === null ? [] : [[a.at, a.session] as const])), { archivedRecords: opts?.archivedRecords });
     // (each one's station by name and, its workspace having several, by its mark, as a list's row has it (#placeOf):
-    // the stations each workspace has, asked once)
+    // the stations each workspace has, asked once, and each station resolved once across all opened sub-chats)
     const stationsIn = new Map<string, StationInfo[] | null>();
+    const stationCache = new Map<string, { s: StationInfo; several: boolean } | null>();
     const stationOf = (at: string): { s: StationInfo; several: boolean } | null => {
+      const hit = stationCache.get(at);
+      if (hit !== undefined) return hit;
       const scope = ofAddress(at);
       let list = stationsIn.get(scope);
       if (list === undefined) {
@@ -4086,7 +4117,9 @@ export class Views implements Owner {
         stationsIn.set(scope, list);
       }
       const s = list?.find((x) => x.address === at);
-      return s === undefined || list === null ? null : { s, several: list.length > 1 };
+      const res = s === undefined || list === null ? null : { s, several: list.length > 1 };
+      stationCache.set(at, res);
+      return res;
     };
     for (let idx = 0; idx < asked.length; idx++) {
       const a = asked[idx];

@@ -109,12 +109,19 @@ fn usage_ranks_node(parent : view::View, core : settings::Core, v : () -> Option
       sf::t("web-main.usage.rank.profiles"),
     ]
   }
-  let all_items = fn() {
+  let list_now = fn() -> Option[mbt_compat::MbtJson] {
     let rk = usage_pick.rank.get()
-    match mbt_compat::arr_search_by(settings::items(v(), "lists"), fn(l) { settings::text(Some(l), "key") == rk }) {
-      Some(i) => settings::items(Some(settings::items(v(), "lists")[i]), "items")
-      None => []
+    let ls = settings::items(v(), "lists")
+    match mbt_compat::arr_search_by(ls, fn(l) { settings::text(Some(l), "key") == rk }) {
+      Some(i) => Some(ls[i])
+      None => Option::None
     }
+  }
+  let all_items = fn() { settings::items(list_now(), "items") }
+  let total_items = fn() {
+    let n = all_items().length()
+    let t = settings::number(list_now(), "total").to_int()
+    if t > n { t } else { n }
   }
   parent.show(fn() { settings::items(v(), "lists").length() > 0 }, fn(at) {
     ug_card_node(at, rows=true, fn(k) {
@@ -146,12 +153,12 @@ fn usage_ranks_node(parent : view::View, core : settings::Core, v : () -> Option
           let all = all_items()
           if usage_pick.all.get() { all } else { mbt_compat::arr_iter(all).take(ug_first).collect() }
         }, fn(it) { rk + "/" + settings::text(Some(it), "key") }, fn(row, it) { usage_rank_row_node(row, core, fn() { rk }, fn() { Some(it.get()) }, press) }, loc="src/sfpages/usage_node.mbt:133:9-140:10@stillfail")
-        rows.show(fn() { all_items().length() > ug_first }, fn(m) {
+        rows.show(fn() { total_items() > ug_first }, fn(m) {
           let words = fn() {
             if usage_pick.all.get() {
               sf::t("web-main.fold")
             } else {
-              sf::t("web-main.usage.showAll", args=[("n", all_items().length().to_string())])
+              sf::t("web-main.usage.showAll", args=[("n", total_items().to_string())])
             }
           }
           sf::action_box_node(m, words, fn(_) { usage_pick.all.set(!usage_pick.all.untracked()) }, fn(b) {
@@ -1721,7 +1728,7 @@ pub fn usage_node(v : view::View, core : settings::Core, src : sfbase::Source, h
     r
   }
   let read = fn() {
-    read_of(usage_ask(here(), usage_pick.days.get(), usage_pick.split.get(), only=usage_pick.only.get(), day=usage_pick.day.get()))
+    read_of(usage_ask(here(), usage_pick.days.get(), usage_pick.split.get(), only=usage_pick.only.get(), day=usage_pick.day.get(), all=usage_pick.all.get()))
   }
   let value = fn() { read().value }
   // Keep the chart's unfiltered view subscribed while the selected totals and chats are read.
@@ -1987,7 +1994,7 @@ fn ug_centered_words(parent : view::View, words : () -> String, style : ui::Text
 /// its bones (no core asked for it); the core's `usage` view at `days` read as it changes. What it says of itself told
 /// `said`.
 pub fn usage_prices_node(v : view::View, core : settings::Core, here : () -> settings::Here, days : Int, on_back~ : () -> Unit, frame~ : () -> sf::PageFrame, said? : (sf::PageSaid) -> Unit, width? : () -> Double) -> Unit {
-  let topic = fn() { (core.topic)("usage", ({ let __mbt_pairs_2202_44 : Array[(String, mbt_compat::MbtJson)] = [("scope", settings::str(here().workspace)), ("days", mbt_compat::MbtJson::Number(days.to_double(), Option::None))]; mbt_compat::ordered_map_from_array(__mbt_pairs_2202_44) })).get() }
+  let topic = fn() { (core.topic)("usage", ({ let __mbt_pairs_2202_44 : Array[(String, mbt_compat::MbtJson)] = [("scope", settings::str(here().workspace)), ("days", mbt_compat::MbtJson::Number(days.to_double(), Option::None)), ("prices", mbt_compat::MbtJson::True)]; mbt_compat::ordered_map_from_array(__mbt_pairs_2202_44) })).get() }
   let tables = fn() { settings::items(topic().value, "prices") }
   let merged_table = fn() -> Option[mbt_compat::MbtJson] {
     let ts = tables()

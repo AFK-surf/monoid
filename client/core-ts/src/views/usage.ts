@@ -273,9 +273,13 @@ function partsOf(items: J[]): J[] {
 const SPLITS = ["people", "chats", "profiles", "models"];
 const ONLY = ["people", "profiles", "models"];
 
+/// Default cap per usage breakdown list when `all` is not requested (`usage_node` shows 8 rows until expanded).
+export const USAGE_LIST_LIMIT = 16;
+
 /// What the page picked: the list the days' bars are split by (else the people's where there are several, the models'
-/// where one), and the one person, account or model to see alone.
-export type UsagePick = { split?: unknown; only?: unknown; day?: unknown };
+/// where one), the one person, account or model to see alone, whether full lists are requested (`all`), and whether
+/// the station price tables are requested (`prices`).
+export type UsagePick = { split?: unknown; only?: unknown; day?: unknown; all?: unknown; prices?: unknown };
 
 /// `now` against `before`, the days before as many: ↑18% and up, 持平 and none; nothing where nothing was spent before.
 function change(now: number, before: number): { change: string | null; trend: string } {
@@ -605,12 +609,19 @@ export function usageView(sources: Source[], daysAsked: number, now: number, off
     const item = profiles.get(key);
     if (item !== undefined && most !== undefined && most[1] > 0) item.extra.topModel = t("core-views.usage.top_model", { model: most[0] });
   }
+  const showAll = pick.all === true;
+  const wantPrices = pick.prices === true;
   const lists = [
     { key: "people", title: t("core-views.usage.by.people"), items: itemsShown([...people.values()], total) },
     { key: "chats", title: t("core-views.usage.by.chats"), items: itemsShown([...chats.values()], total) },
     { key: "profiles", title: t("core-views.usage.by.profiles"), items: itemsShown([...profiles.values()], total) },
     { key: "models", title: t("core-views.usage.by.models"), items: itemsShown([...models.values()], total) },
-  ].map((l) => ({ ...l, parts: l.items.length > 1 ? partsOf(l.items) : [] }));
+  ].map((l) => {
+    const parts = l.items.length > 1 ? partsOf(l.items) : [];
+    const totalCount = l.items.length;
+    const items = !showAll && totalCount > USAGE_LIST_LIMIT ? l.items.slice(0, USAGE_LIST_LIMIT) : l.items;
+    return { ...l, items, total: totalCount, parts };
+  });
   // each subscription with an allowance: what is left of it, and what it spent (its copies' on every station)
   const spentBy = new Map([...profiles].map(([k, i]) => [k, i.sum]));
   const allowances = accounts
@@ -650,7 +661,30 @@ export function usageView(sources: Source[], daysAsked: number, now: number, off
   const onlyShown = only !== null ? { list: only.list, key: only.key, title: onlyItem !== undefined ? itemLabel(onlyItem) : only.key } : null;
   const dayShown = dayOnly !== null ? (dayOnly === today ? t("core-views.usage.today") : dayLabel(dayOnly)) : null;
   const empty = detailsPreparing || total.calls === 0;
-  return { days, day: dayOnly, accounts: allowances, split, only: onlyShown, prices: priceTables(sources, first, today), wait: waitNote(waiting, failing, empty), empty, ...(detailsPreparing ? { detailsPreparing: true } : {}), tiles, versus: t("core-views.usage.tile.versus", { n: days }), period: dayShown ?? t("core-views.usage.period", { n: days }), series, daily, many, max, top: scaleTop, ticks, lists, notes, basis: t("core-views.usage.basis") };
+  return { days, day: dayOnly, accounts: allowances, split, only: onlyShown, ...(wantPrices ? { prices: priceTables(sources, first, today) } : {}), wait: waitNote(waiting, failing, empty), empty, ...(detailsPreparing ? { detailsPreparing: true } : {}), tiles, versus: t("core-views.usage.tile.versus", { n: days }), period: dayShown ?? t("core-views.usage.period", { n: days }), series, daily, many, max, top: scaleTop, ticks, lists, notes, basis: t("core-views.usage.basis") };
+}
+
+/// Price tables alone for `{ topic: "usage", prices: true }` (`UsagePricesView`), skipping usage aggregation and summary.
+export function usagePricesView(sources: Source[], daysAsked: number, now: number, offset: number): J {
+  const days = Math.min(Math.max(daysAsked, 1), 30);
+  const first = localDay(now - (days - 1) * DAY_MS, offset);
+  const today = localDay(now, offset);
+  const waiting: string[] = [];
+  const failing: { station: string; name: string; message: string }[] = [];
+  for (const s of sources) {
+    if (!s.online && heldOffline(s) === undefined) continue;
+    if (s.value === undefined) {
+      waiting.push(s.name);
+      continue;
+    }
+    if ("err" in s.value) {
+      if (s.value.err.status !== 404) failing.push({ station: s.address, name: s.name, message: s.value.err.message });
+      continue;
+    }
+    if (get(s.value.ok, "detailsPreparing") === true) waiting.push(s.name);
+  }
+  const prices = priceTables(sources, first, today);
+  return { wait: waitNote(waiting, failing, prices.length === 0), prices };
 }
 
 export { tr };

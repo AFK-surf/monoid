@@ -45,6 +45,10 @@ fn ClientCore::evaluate_usage_topic(self : ClientCore, id : Int64, topic : proto
     Some(base_codec::Json::Str(s)) => Some(s)
     _ => None
   }
+  let show_all = match topic.param("all") {
+    Some(base_codec::Json::Bool(b)) => b
+    _ => false
+  }
   let scope_ok = !self.membership.is_unauthenticated() && !self.membership.is_session_invalidated() && (ws_scope.length() == 0 || self.can_read_confirmed_key(ws_scope, "workspace:" + ws_scope))
   let ws_doc_ok = ws_scope.length() > 0 && self.can_read_confirmed_key(ws_scope, "workspace:" + ws_scope)
   let briefs = self.confirmed_station_briefs(ws_scope)
@@ -55,6 +59,7 @@ fn ClientCore::evaluate_usage_topic(self : ClientCore, id : Int64, topic : proto
     self.rt.now(),
     days_asked=days,
     split=split,
+    show_all=show_all,
     include_workspace_doc=ws_doc_ok,
     allow_station=Some(fn(st : String) -> Bool { scope_ok && self.can_read_station_key(st, "chats:" + st) }),
     lang=self.lang,
