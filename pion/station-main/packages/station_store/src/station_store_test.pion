@@ -273,3 +273,18 @@ test "said_state_triggers_ddl covers modern and legacy triggers and version mark
     "legacy said-state DDL includes legacy_said and said_write_probe markers",
   )
 }
+
+test "usage_span_ddl includes table, indexed seed query, and all three usage triggers" {
+  let ddl = usage_span_ddl()
+  expect(
+    ddl.contains("CREATE TABLE IF NOT EXISTS usage_span (id INTEGER PRIMARY KEY CHECK (id = 1), first_at INTEGER)") &&
+    ddl.contains("INSERT OR REPLACE INTO usage_span VALUES (1, (SELECT MIN(at) FROM usage INDEXED BY usage_at))") &&
+    ddl.contains("CREATE TRIGGER usage_span_add AFTER INSERT ON usage") &&
+    ddl.contains("CREATE TRIGGER usage_span_drop AFTER DELETE ON usage") &&
+    ddl.contains("CREATE TRIGGER usage_span_move AFTER UPDATE OF at ON usage") &&
+    ddl.contains("DROP TRIGGER IF EXISTS usage_span_add") &&
+    ddl.contains("DROP TRIGGER IF EXISTS usage_span_drop") &&
+    ddl.contains("DROP TRIGGER IF EXISTS usage_span_move"),
+    "usage_span DDL defines table, indexed seed, and all three triggers",
+  )
+}
