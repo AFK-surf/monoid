@@ -12,7 +12,7 @@
  *   node scripts/pion-station-e2e-gate.mjs --list
  */
 import { execFileSync, spawn } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join, relative, resolve } from "node:path";
@@ -225,13 +225,82 @@ async function waitProcessGroupGone(pid, timeoutMs = 1000) {
   return !isProcessGroupAlive(pid);
 }
 
-export function removeDirSafe(dir, { maxRetries = 10, retryDelay = 50, rm = rmSync } = {}) {
+export function listWorkdirPids(dir) {
+  const candidates = new Set([dir]);
   try {
-    rm(dir, { recursive: true, force: true, maxRetries, retryDelay });
-    return { ok: true };
-  } catch (err) {
-    return { ok: false, error: err instanceof Error ? err.message : String(err) };
+    candidates.add(realpathSync(dir));
+  } catch {
+    // Dir may already be removed.
   }
+  const pids = new Set();
+  for (const candidate of candidates) {
+    const prefix = candidate.endsWith("/") ? candidate : `${candidate}/`;
+    const pattern = prefix.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    let out = "";
+    try {
+      out = execFileSync("pgrep", ["-f", pattern], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] });
+    } catch {
+      continue;
+    }
+    for (const s of out.split(/\s+/)) {
+      const pid = Number(s.trim());
+      if (Number.isInteger(pid) && pid > 1 && pid !== process.pid && pid !== process.ppid) {
+        pids.add(pid);
+      }
+    }
+  }
+  return [...pids];
+}
+
+function isPidAlive(pid) {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (err) {
+    return err?.code === "EPERM";
+  }
+}
+
+/**
+ * Terminate processes whose command line references `dir/` (including detached
+ * `process_group(0)` / `setsid` children such as launcher-spawned stations,
+ * mesh fronts, and agent runners that live outside the side script's process
+ * group) and wait for them to exit before removing `dir`.
+ */
+export async function stopWorkdirProcesses(dir, { timeoutMs = 2000, escalateAfterMs = 500 } = {}) {
+  const initial = listWorkdirPids(dir);
+  if (initial.length === 0) return { remaining: [] };
+  const tracked = new Set(initial);
+  for (const pid of tracked) killProcessGroup(pid, "SIGTERM");
+
+  const start = Date.now();
+  const deadline = start + timeoutMs;
+  let escalated = false;
+  while (Date.now() < deadline) {
+    const current = listWorkdirPids(dir);
+    for (const pid of current) {
+      if (!tracked.has(pid)) {
+        tracked.add(pid);
+        killProcessGroup(pid, escalated ? "SIGKILL" : "SIGTERM");
+      }
+    }
+    const alive = [...tracked].filter((pid) => isPidAlive(pid));
+    if (alive.length === 0 && current.length === 0) {
+      return { remaining: [] };
+    }
+    if (!escalated && Date.now() - start >= escalateAfterMs) {
+      escalated = true;
+      for (const pid of new Set([...alive, ...current])) {
+        killProcessGroup(pid, "SIGKILL");
+      }
+    }
+    await new Promise((r) => {
+      const t = setTimeout(r, 25);
+      t.unref();
+    });
+  }
+  const remaining = [...new Set([...listWorkdirPids(dir), ...[...tracked].filter((pid) => isPidAlive(pid))])];
+  return { remaining };
 }
 
 async function startIrohRelay(relayBin, activePids, cleanupDirs) {
@@ -290,7 +359,12 @@ async function startIrohRelay(relayBin, activePids, cleanupDirs) {
       await waitProcessGroupGone(child.pid, 500);
       activePids.delete(child.pid);
     }
-    if (removeDirSafe(dir).ok) cleanupDirs.delete(dir);
+    try {
+      rmSync(dir, { recursive: true, force: true });
+      cleanupDirs.delete(dir);
+    } catch {
+      // Best-effort cleanup.
+    }
     throw err;
   }
 
@@ -312,7 +386,12 @@ async function startIrohRelay(relayBin, activePids, cleanupDirs) {
         await waitProcessGroupGone(child.pid, 500);
         activePids.delete(child.pid);
       }
-      if (removeDirSafe(dir).ok) cleanupDirs.delete(dir);
+      try {
+        rmSync(dir, { recursive: true, force: true });
+        cleanupDirs.delete(dir);
+      } catch {
+        // Best-effort cleanup.
+      }
     },
   };
 }
@@ -471,7 +550,11 @@ async function main() {
     for (const pid of activePids) killProcessGroup(pid, "SIGKILL");
     activePids.clear();
     for (const dir of cleanupDirs) {
-      removeDirSafe(dir);
+      try {
+        rmSync(dir, { recursive: true, force: true });
+      } catch {
+        // Best-effort cleanup.
+      }
     }
     cleanupDirs.clear();
   };
@@ -485,6 +568,9 @@ async function main() {
     for (const pid of activePids) killProcessGroup(pid, "SIGTERM");
     if (activePids.size > 0) {
       await new Promise((res) => setTimeout(res, 300));
+    }
+    for (const dir of cleanupDirs) {
+      await stopWorkdirProcesses(dir, { timeoutMs: 1000, escalateAfterMs: 300 });
     }
     cleanupAllSync();
   };
@@ -590,12 +676,12 @@ async function main() {
             detail,
           });
         } finally {
-          const rmRes = removeDirSafe(suiteWork);
-          if (rmRes.ok) {
-            cleanupDirs.delete(suiteWork);
-          } else {
-            console.error(`[gate] warn: could not remove ${suiteWork} immediately (${rmRes.error}); retrying at shutdown`);
+          const { remaining } = await stopWorkdirProcesses(suiteWork);
+          if (remaining.length > 0) {
+            console.error(`[gate] warn: processes still referencing ${suiteWork} after teardown: ${remaining.join(", ")}`);
           }
+          rmSync(suiteWork, { recursive: true, force: true });
+          cleanupDirs.delete(suiteWork);
         }
       } else {
         throw new Error(`Unsupported suite kind: ${suite.kind}`);
@@ -618,7 +704,17 @@ async function main() {
   console.log(`\n[gate] PASS (${summary.length}/${summary.length} suites passed in ${totalSec}s)`);
 }
 
-if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+function isMainEntry(argv1, metaUrl) {
+  if (!argv1) return false;
+  const selfPath = fileURLToPath(metaUrl);
+  try {
+    return realpathSync(argv1) === realpathSync(selfPath);
+  } catch {
+    return resolve(argv1) === selfPath;
+  }
+}
+
+if (isMainEntry(process.argv[1], import.meta.url)) {
   main().catch((err) => {
     console.error(`[gate] error: ${err instanceof Error ? err.message : String(err)}`);
     process.exit(1);
