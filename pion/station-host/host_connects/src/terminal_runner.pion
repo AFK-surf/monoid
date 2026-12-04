@@ -4,6 +4,8 @@ import "net"
 import "proc"
 import "station_common"
 
+extern "C" fn hc_runner_start_win(argv : Ptr, argc : Int, cwd : Ptr, buf : Ptr, cap : Int, process : Ptr, pid : Ptr) -> Int
+extern "C" fn hc_runner_finish_win(process : Int64, keep : Int) -> Unit
 extern "C" fn hc_runner_connect(path : Ptr, runner_pid : Int) -> Int
 extern "C" fn hc_runner_write(fd : Int, data : Ptr, len : Int) -> Int
 extern "C" fn hc_sock_write_nb(fd : Int, data : Ptr, len : Int) -> Int
@@ -36,7 +38,7 @@ struct OutRec {
 }
 
 fn kill_spawned_runner(runner_pid : Int, pty_pgid : Int) -> Unit {
-  if pty_pgid > 1 { let _ = hc_kill_runner_pg(pty_pgid) }
+  if hc_is_windows() == 0 && pty_pgid > 1 { let _ = hc_kill_runner_pg(pty_pgid) }
   if runner_pid > 1 { let _ = hc_kill_runner_pg(runner_pid) }
 }
 
@@ -75,9 +77,10 @@ fn find_term_runner_binary(w : World) -> Option[String] {
   }
   match term_exe_dir() {
     Some(dir) => {
-      let sibling = dir + "/stillfail-runner"
+      let exe = if hc_is_windows() == 1 { "stillfail-runner.exe" } else { "stillfail-runner" }
+      let sibling = dir + "/" + exe
       if fs_exists(w, sibling) { return Some(sibling) }
-      let nested = dir + "/../station/stillfail-runner"
+      let nested = dir + "/../station/" + exe
       if fs_exists(w, nested) { return Some(nested) }
     }
     None => ()
@@ -236,7 +239,7 @@ fn adopt_live_runners(data_dir : String) -> Array[AdoptedRunner] {
       continue
     }
     if !runner_send_attach(sock_fd) {
-      let _ = hc_fs_close_root(sock_fd)
+      let _ = hc_terminal_close(sock_fd)
       continue
     }
     out.push(AdoptedRunner::{
@@ -280,7 +283,11 @@ fn build_term_runner_argv(
     cols.to_string() + "x" + rows.to_string(),
     "--",
   ]
-  if pty_cmd != "" {
+  if hc_is_windows() == 1 {
+    argv.push("powershell.exe")
+    argv.push("-NoLogo")
+    if pty_cmd != "" { argv.push("-Command"); argv.push(pty_cmd) }
+  } else if pty_cmd != "" {
     argv.push("/bin/sh")
     argv.push("-c")
     argv.push(pty_cmd)
@@ -290,6 +297,51 @@ fn build_term_runner_argv(
     argv.push("-l")
   }
   argv
+}
+
+fn parse_term_runner_ready(line : String) -> Option[(String, Int, Int)] {
+  let v = match base_codec::json_parse(line.trim()) { Ok(j) => j; Err(_) => return None }
+  match base_codec::json_get(v, "ready") { Some(Bool(true)) => (); _ => return None }
+  let socket_path = station_common::json_str_field(v, "socket").unwrap_or("")
+  let runner = station_common::json_int64_field(v, "runner").unwrap_or(0L)
+  if socket_path == "" || runner <= 1L || runner > 2147483647L { return None }
+  let child = station_common::json_int64_field(v, "pgid").unwrap_or(station_common::json_int64_field(v, "pid").unwrap_or(0L))
+  Some((socket_path, runner.to_int(), child.to_int()))
+}
+
+fn attach_term_runner(socket_path : String, runner_pid : Int) -> Result[Int, String] {
+  let sock_fd = hc_runner_connect(socket_path.as_cstr(), runner_pid)
+  if sock_fd < 0 { return Err("cannot connect to stillfail-runner socket") }
+  if runner_send_attach(sock_fd) { return Ok(sock_fd) }
+  let _ = hc_terminal_close(sock_fd)
+  Err("cannot attach to stillfail-runner")
+}
+
+fn spawn_term_runner_windows(argv : Array[String], cwd : String) -> Result[(Int, Int, Int), String] {
+  let args = ptr_alloc(argv.length().to_int64() * 8L)
+  for i in 0..<argv.length() { ptr_write_ptr(args, i.to_int64() * 8L, argv[i].as_cstr()) }
+  let cap = 1048576
+  let buf = ptr_alloc(cap.to_int64())
+  let ids = ptr_alloc(12L)
+  ptr_write_i64(ids, 0L, 0L)
+  ptr_write_i32(ids, 8L, 0)
+  let n = hc_runner_start_win(args, argv.length(), cwd.as_cstr(), buf, cap, ids, ptr_offset(ids, 8L))
+  let _ = argv.length()
+  ptr_free(args)
+  let ready = if n > 0 { parse_term_runner_ready(bytes_from_ptr(buf, n).to_string()) } else { None }
+  ptr_free(buf)
+  let process = ptr_read_i64(ids, 0L)
+  let pid = ptr_read_i32(ids, 8L)
+  ptr_free(ids)
+  let result = match ready {
+    Some((socket_path, runner, pgid)) if runner == pid => match attach_term_runner(socket_path, runner) {
+      Ok(fd) => Ok((fd, runner, pgid))
+      Err(e) => Err(e)
+    }
+    _ => Err("stillfail-runner did not become ready")
+  }
+  hc_runner_finish_win(process, if result.is_ok() { 1 } else { 0 })
+  result
 }
 
 fn spawn_term_runner(
@@ -305,11 +357,12 @@ fn spawn_term_runner(
     Some(p) => p
     None => return Err("stillfail-runner binary not found")
   }
-  let base_dir = if data_dir != "" { data_dir } else { "/tmp/stillfail-terminals" }
+  let base_dir = if data_dir != "" { data_dir } else { terminal_temp_dir() + "/stillfail-terminals" }
   let runners_dir = base_dir + "/run/runners"
   let _ = hc_mkdir_p(runners_dir.as_cstr())
   let user_shell = env_get(w, "SHELL").unwrap_or("")
   let argv = build_term_runner_argv(runner_bin, runners_dir, id, cwd, cols, rows, pty_cmd, user_shell)
+  if hc_is_windows() == 1 { return spawn_term_runner_windows(argv, cwd) }
   // Strip station-internal env vars (1:1 with `station/src/terminals/module.ts:28-41`
   // & `station/src/ops/agent-env.ts:98-100`) so user shells cannot inherit the mesh front.
   let internal_unset : Array[String] = [
@@ -338,19 +391,14 @@ fn spawn_term_runner(
           if nl < 0 { break }
           let line = buf.slice(0, nl).trim()
           buf = buf.slice(nl + 1, buf.length())
-          match base_codec::json_parse(line) {
-            Ok(v) => {
-              let is_ready = match base_codec::json_get(v, "ready") { Some(Bool(true)) => true; _ => false }
-              if is_ready {
-                socket_path = station_common::json_str_field(v, "socket").unwrap_or("")
-                runner_pid = station_common::json_int64_field(v, "runner").unwrap_or(0L).to_int()
-                pty_pgid = station_common::json_int64_field(v, "pgid").unwrap_or(
-                  station_common::json_int64_field(v, "pid").unwrap_or(0L),
-                ).to_int()
-                break
-              }
+          match parse_term_runner_ready(line) {
+            Some((socket, runner, child)) => {
+              socket_path = socket
+              runner_pid = runner
+              pty_pgid = child
+              break
             }
-            Err(_) => ()
+            None => ()
           }
         }
         if buf.length() > 1048576 { break }
@@ -367,17 +415,10 @@ fn spawn_term_runner(
   if socket_path == "" {
     return Err("stillfail-runner did not become ready")
   }
-  let sock_fd = hc_runner_connect(socket_path.as_cstr(), runner_pid)
-  if sock_fd < 0 {
-    kill_spawned_runner(runner_pid, pty_pgid)
-    return Err("cannot connect to stillfail-runner socket")
+  match attach_term_runner(socket_path, runner_pid) {
+    Ok(fd) => Ok((fd, runner_pid, pty_pgid))
+    Err(e) => { kill_spawned_runner(runner_pid, pty_pgid); Err(e) }
   }
-  if !runner_send_attach(sock_fd) {
-    let _ = hc_fs_close_root(sock_fd)
-    kill_spawned_runner(runner_pid, pty_pgid)
-    return Err("cannot attach to stillfail-runner")
-  }
-  Ok((sock_fd, runner_pid, pty_pgid))
 }
 
 // Remaining capacity in `tx_q` before hitting `term_max_tx_q_items` pending entries.
@@ -456,7 +497,7 @@ fn run_term_runner_io(
       } else {
         if cmds.send(HubCmd::RunnerDetached(own_str(id), ack)) { let _ = ack.recv() }
       }
-      let _ = hc_fs_close_root(sock_fd)
+      let _ = hc_terminal_close(sock_fd)
       return
     }
   }
@@ -730,7 +771,7 @@ fn run_term_runner_io(
   } else {
     if cmds.send(HubCmd::RunnerDetached(own_str(id), ack)) { let _ = ack.recv() }
   }
-  let _ = hc_fs_close_root(sock_fd)
+  let _ = hc_terminal_close(sock_fd)
 }
 
 // Coalescing, non-blocking per-workspace snapshot queue (Mutex + 1-slot wake channel).

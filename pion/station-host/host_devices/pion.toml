@@ -29,3 +29,7 @@ libs = ["pthread"]
 [link.macos]
 c_sources = ["native/devices_os.c"]
 libs = ["pthread"]
+
+[link.windows]
+c_sources = ["native/devices_os.c"]
+libs = ["bcrypt", "iphlpapi", "ntdll", "ws2_32"]

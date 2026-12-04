@@ -229,7 +229,7 @@ fn zips_private(zips : String) -> Bool {
 }
 
 pub fn drive_op_zip(w : World, data : String, viewer : DriveViewer, root : String, rel : String, anywhere : Bool) -> Result[base_codec::Json, DriveErr] {
-  let tmp = match env_get(w, "TMPDIR") { Some(t) if t.trim() != "" => { let t2 = t.trim(); if t2.ends_with("/") { t2.slice(0, t2.length() - 1) } else { t2 } }; _ => "/tmp" }
+  let tmp = if hc_is_windows() == 1 { terminal_temp_dir() } else { match env_get(w, "TMPDIR") { Some(t) if t.trim() != "" => { let t2 = t.trim(); if t2.ends_with("/") { t2.slice(0, t2.length() - 1) } else { t2 } }; _ => "/tmp" } }
   drive_op_zip_with_prot(data, protected_dirs(w, data), viewer, root, rel, anywhere, tmp, clock_now_ms(w))
 }
 
