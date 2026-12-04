@@ -48,6 +48,7 @@ struct Recent {
   reading_said : signals::Signal[Int]
   reading_active : signals::Signal[Bool]
   read_once : signals::Signal[Bool]
+  mut sheet_reads : Int
   mut again : Bool
   photos : sf::LiveArray[hostapi::GalleryPhoto]
   chosen : sf::LiveArray[String]
@@ -63,6 +64,7 @@ fn recent_reset() -> Unit {
   recent.reading = Option::None
   recent.reading_active.set(false)
   recent.read_once.set(false)
+  recent.sheet_reads = 0
   recent.again = false
   recent.photos.clear(loc="src/sfpages/recent.mbt:56:3-56:24@stillfail")
   recent.chosen.clear(loc="src/sfpages/recent.mbt:57:3-57:24@stillfail")
@@ -192,31 +194,139 @@ fn recent_gallery_state() -> (Int, Int, hostapi::GalleryAccess) {
 }
 
 ///|
+/// Whether `next` is identical to the photos currently in `recent.photos`.
+fn recent_photos_same(next : Array[hostapi::GalleryPhoto]) -> Bool {
+  let n = recent.photos.length()
+  if n != next.length() {
+    return false
+  }
+  let mut i = 0
+  while i < n {
+    let a = recent.photos.at(i)
+    let b = next[i]
+    if a.id != b.id || a.src != b.src || a.added != b.added || a.modified != b.modified || a.taken != b.taken || a.video != b.video {
+      return false
+    }
+    i = i + 1
+  }
+  true
+}
+
+///|
+/// Decode the leading visible floating-strip thumbnails ahead of the first tap on ＋ so the open spring
+/// does not decode/upload them mid-animation. Uses the same px/cap formula as `recent_photo_node`.
+fn recent_prewarm_thumbs(v : view::View) -> Unit {
+  let scale = v.pixel_scale()
+  if scale <= 0.0 {
+    return
+  }
+  let n = recent.photos.length()
+  let limit = if n < recent_prewarm_thumb_count { n } else { recent_prewarm_thumb_count }
+  let mut i = 0
+  while i < limit {
+    let p = recent.photos.at(i)
+    let raw_px = match ui::image_natural(p.src) {
+      Some((ow, oh)) if ow > 0.0 && oh > 0.0 => {
+        let long_side = if ow > oh { ow } else { oh }
+        let sw = recent_floating_w / ow
+        let sh = recent_floating_h / oh
+        long_side * (if sw > sh { sw } else { sh }) * scale
+      }
+      _ => recent_floating_h * scale
+    }
+    let cap = if !p.video && tile_start_crop(p.src) is Some(_) {
+      image_px_most
+    } else {
+      (recent_floating_h * scale).ceil()
+    }
+    let px = if raw_px < cap { raw_px } else { cap }
+    ui::image_decode_ahead(p.src, px)
+    i = i + 1
+  }
+}
+
+///|
+/// Consume a completed gallery read into `recent.photos`. Skips `LiveArray::replace` and `view::transition`
+/// when the ranked photo list is unchanged (avoiding mid-spring churn when a prewarmed strip refreshes).
+fn recent_consume_read(src : sfbase::Source, sheet_v : Option[view::View], prewarm_v? : Option[view::View]) -> Unit {
+  let prewarm_v = match prewarm_v { Some(pv) => pv, None => Option::None }
+  guard recent.reading is Some(read) && read.photos() is Some(all) else { return }
+  recent.reading = Option::None
+  let next = latest_photos(all, ((src.now)() / 1000.0).to_int64(), recent_most)
+  recent.reading_active.set(false)
+  recent.read_once.set(true)
+  if !recent_photos_same(next) {
+    match sheet_v {
+      Some(v) if v.was_placed() && !recent.photos.is_empty() =>
+      view::transition(within=v.transitions_root(), fn() { recent.photos.replace(next, loc="src/sfpages/recent.mbt:175:62-175:89@stillfail") })
+      _ => recent.photos.replace(next, loc="src/sfpages/recent.mbt:177:9-177:36@stillfail")
+    }
+    // Keep selections for photos that are still in the gallery.
+    if recent.chosen.length() > 0 {
+      recent.chosen.retain(fn(s) { recent.photos.iter().any(fn(p) { p.src == s }) }, loc="src/sfpages/recent.mbt:180:7-180:85@stillfail")
+    }
+  }
+  match prewarm_v {
+    Some(pv) => signals::untracked(fn() { recent_prewarm_thumbs(pv) })
+    None => ()
+  }
+  hostapi::log("recent photos: \{recent.photos.length()} of \{all.length()}")
+  if recent.again {
+    recent.again = false
+    recent_read()
+  }
+}
+
+///|
+/// Silently prewarm recent gallery metadata and the leading 4 thumbnails on touch hosts when permission is
+/// already granted (and refresh on foreground return / gallery changes while the sheet is closed) so the
+/// first tap on ＋ mounts populated, already-decoded tiles at frame 0. Never prompts for permissions.
+fn recent_prewarm_node(v : view::View, src : sfbase::Source) -> Unit {
+  if !sf::attach_from_sheet() {
+    return
+  }
+  let prev_focused = mbt_compat::ref_new(false)
+  v.reacts(fn() { (ui::app_focused(), recent_gallery_state()) }, fn(st) {
+    let (focused, answers) = st
+    let returned = focused && !prev_focused.v
+    prev_focused.v = focused
+    if recent.sheet_reads > 0 || recent.reading is Some(_) {
+      return
+    }
+    match answers.2 {
+      hostapi::GalleryAccess::Whole | .Chosen => {
+        if !recent.read_once.untracked() || returned || answers != recent.answers {
+          recent_read()
+        }
+      }
+      _ => ()
+    }
+  })
+  v.reacts(fn() { (recent.reading_said.get(), ui::gallery_reads_told()) }, fn(_) {
+    if recent.sheet_reads > 0 {
+      return
+    }
+    recent_consume_read(src, Option::None, prewarm_v=Some(v))
+  })
+}
+
+///|
 /// Refresh the strip when access or the library changes while the sheet is open.
 fn recent_reads_node(v : view::View, src : sfbase::Source) -> Unit {
+  recent.sheet_reads = recent.sheet_reads + 1
+  v.owns(fn() {
+    if recent.sheet_reads > 0 {
+      recent.sheet_reads = recent.sheet_reads - 1
+    }
+  })
+  |> ignore
   v.reacts(recent_gallery_state, fn(answers) {
     if answers != recent.answers {
       recent_read()
     }
   })
   v.reacts(fn() { (recent.reading_said.get(), ui::gallery_reads_told()) }, fn(_) {
-    guard recent.reading is Some(read) && read.photos() is Some(all) else { return }
-    recent.reading = Option::None
-    let next = latest_photos(all, ((src.now)() / 1000.0).to_int64(), recent_most)
-    recent.reading_active.set(false)
-    recent.read_once.set(true)
-    if v.was_placed() && !recent.photos.is_empty() {
-      view::transition(within=v.transitions_root(), fn() { recent.photos.replace(next, loc="src/sfpages/recent.mbt:175:62-175:89@stillfail") })
-    } else {
-      recent.photos.replace(next, loc="src/sfpages/recent.mbt:177:9-177:36@stillfail")
-    }
-    // Keep selections for photos that are still in the gallery.
-    recent.chosen.retain(fn(s) { recent.photos.iter().any(fn(p) { p.src == s }) }, loc="src/sfpages/recent.mbt:180:7-180:85@stillfail")
-    hostapi::log("recent photos: \{recent.photos.length()} of \{all.length()}")
-    if recent.again {
-      recent.again = false
-      recent_read()
-    }
+    recent_consume_read(src, Some(v))
   })
 }
 
