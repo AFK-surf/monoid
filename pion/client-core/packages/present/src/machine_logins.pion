@@ -213,6 +213,11 @@ fn ml_https(url : Option[base_codec::Json]) -> Option[String] {
   }
 }
 
+/// A login's page to open on this device (`devicePage`): an https one, none on a loopback host.
+pub fn device_page(url : Option[base_codec::Json]) -> Option[String] {
+  ml_https(url)
+}
+
 /// `LOOPBACK_PAGE`: a page on a loopback host (`localhost`, `127.0.0.1`, `[::1]`, any case, after what names a user and
 /// before a port of digits), a login command's own on its station, never this device's to open.
 pub fn ml_loopback_page(url : String) -> Bool {
