@@ -560,6 +560,9 @@ fn StationEvents::apply_one_sse_event(
     match upsert_chat_shared_in_burst(b, self.station, self.viewer_email, self.viewer_selves, payload) {
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
       sql::SqlResult::Ok(put) => {
+        if !put.changed {
+          return sql::SqlResult::Ok(0)
+        }
         if !put.archived {
           self.tell_row(put.id, put.before, Some(put.after))
         }

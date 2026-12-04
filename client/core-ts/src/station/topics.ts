@@ -293,12 +293,10 @@ export class StationTopics implements Owner {
         this.#sync.chatPeekShown(station, session);
       }
     }
-    // A history shown, or shown again: what the sync would bring of it next (its latest page, what came after what is
-    // held, a hole: nothing tells of a transcript not shown, sync.ts `spare`) comes first, then what is before it while
-    // that is to be brought whole (its history page, not its agent's card: `#wholeHistory`).
+    // A transcript shown, or shown again: bring its latest page (what came after what is held, or a hole: nothing
+    // tells of a transcript not shown, sync.ts `spare`). Earlier pages load on demand via `history.older`.
     if (topic.topic === "live") {
-      const shown = this.#sync.channels.bring(transcriptOf(station, topic.key as string), Priority.shown, "latest");
-      this.#wholeHistory(station, topic.key as string, shown);
+      this.#sync.channels.bring(transcriptOf(station, topic.key as string), Priority.shown, "latest");
       this.#sync.openEvents(station, false);
     }
     if (topic.topic === "stationRates" || topic.topic === "hostLive" || topic.topic === "host" || topic.topic === "net") this.#sync.openEvents(station, false);
@@ -752,18 +750,10 @@ export class StationTopics implements Owner {
   // ── threads ──
 
   /// The thread's summary as the station's lists say.
-  /// A history shown: brought whole in the background, down to its first entry, while it is to be (channel-kinds.ts
-  /// `whole`: its history page, not its agent's card). `after`: what is shown of it is brought first (one task a channel:
-  /// asked for while that one waits, this would be it).
-  #wholeHistory(station: string, key: string, after: Deferred.Deferred<void, CoreError> | null): void {
-    const whole = () => void this.#sync.channels.bring(transcriptOf(station, key), Priority.background, "whole");
-    if (after === null) whole();
-    else this.#core.runner.fork(Effect.ignore(Deferred.await(after)).pipe(Effect.andThen(Effect.sync(whole))));
-  }
-
-  /// A history page shown (views.ts `#historyShown`): its latest first, then all before it (`#wholeHistory`).
+  /// A history page shown (views.ts `#historyShown`): its latest page only; earlier pages load on demand via
+  /// `history.older`.
   historyShown(station: string, key: string): void {
-    this.#wholeHistory(station, key, this.#sync.channels.bring(transcriptOf(station, key), Priority.shown, "latest"));
+    this.#sync.channels.bring(transcriptOf(station, key), Priority.shown, "latest");
   }
 
   summary(station: string, id: number): unknown {

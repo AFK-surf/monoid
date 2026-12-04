@@ -3139,6 +3139,12 @@ test "E2E 10: accounts, vault, said search, settings, and chats/chat keyed delta
   sim_station_must(deltas.length() == 1, "one chats delta emitted")
   let (delta_json, _) = protocol::encode_core_event(deltas[0])
   sim_station_must(delta_json.contains("\"delta\"") && delta_json.contains("\"put\"") && delta_json.contains("c-beta") && !delta_json.contains("Alpha Launch") && delta_json.length() <= 4096, "incremental keyed delta only carries c-beta")
+  // Identical chat-shared replay must not emit a redundant chats delta
+  station.push_sse(
+    "id: c-3\nevent: chat-shared\ndata: {\"id\":\"c-beta\",\"title\":\"Beta Review\",\"thread\":11,\"lastActive\":2000}\n\n",
+  )
+  let dup_deltas = core.refresh_topic("chats")
+  sim_station_must(dup_deltas.length() == 0, "identical chat-shared emits zero chats deltas")
 
   // Unsubscribe with keep: true -> get `v` token -> re-subscribe with `have: v` -> `same: true`
   let v_tok = match core.handle_wire("{\"id\":50,\"unsubscribe\":true,\"keep\":true}") {
