@@ -6,6 +6,7 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle | Android idle PSS |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [9ef0457b8](https://github.com/AFK-surf/monoid/commit/9ef0457b80450bb7f3ca16422a80523d1e49024d) feat(relay): official relays admit only endpoints  | 0 | 0 | 0 | 32.11 |  | 30.92 | 59.4 | 110.13 | 155.41 |
 | [15051b8ee](https://github.com/AFK-surf/monoid/commit/15051b8ee7240f4589d0692dd0edc599456b0bf2) fix(ui): smooth menu secondary-confirm height resi | 0 | 0 | 0 | 32.1 |  | 30.92 | 59.38 | 124.29 | 132.88 |
 | [8290a3bcf](https://github.com/AFK-surf/monoid/commit/8290a3bcff1acc22b5cb40304f44202b709d7cac) feat(pion-core): open a message's file, read link  | 0 | 0 | 0 | 32.1 |  | 30.92 | 59.38 | 125.14 | 122.28 |
 | [b05e0c864](https://github.com/AFK-surf/monoid/commit/b05e0c8644301f18a2ba2e501a164804c91b6ce7) feat(station-host): answer outsiders' sync.put, sp | 0 | 0 | 0 | 32.1 |  | 30.92 | 59.38 | 125.14 | 122.28 |
@@ -45,12 +46,12 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [d66d4e67d](https://github.com/AFK-surf/monoid/commit/d66d4e67dcf24db7728bbd98f4d3ab7ca917e042) feat(station-host): build the host without system  | 0 | 0 | 0 | 32.09 |  | 30.91 | 59.35 | 125.11 | 121.07 |
 | [f9d8617a5](https://github.com/AFK-surf/monoid/commit/f9d8617a553fb847915efcc68058bbadb729796d) ci(workflows): stop deployed/beta tag fanout, add  | 0 | 0 | 0 | 32.09 |  | 30.91 | 59.35 | 125.11 | 121.07 |
 | [270ff810a](https://github.com/AFK-surf/monoid/commit/270ff810af5ddddf6ad8ffc59e861a8845438026) ci: rebalance core/station test slices, run cloud  | 0 | 0 | 0 | 32.09 |  | 30.91 | 59.35 | 125.11 | 121.07 |
-| [96c2df7c8](https://github.com/AFK-surf/monoid/commit/96c2df7c8f65532056aaa24dad06721d353ac3c5) feat(pion/client-core): notice chat rows as they c | 0 | 0 | 0 | 32.09 |  | 30.91 | 59.35 | 125.11 | 121.07 |
 
 ## Minimal framework baseline (`libs/ui` `demo`)
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [9ef0457b8](https://github.com/AFK-surf/monoid/commit/9ef0457b80450bb7f3ca16422a80523d1e49024d) feat(relay): official relays admit only endpoints  | 0.63 | 0.82 | 3.18 | 4.18 | 7.79 | 2.36 | 6.58 | 58.05 |
 | [15051b8ee](https://github.com/AFK-surf/monoid/commit/15051b8ee7240f4589d0692dd0edc599456b0bf2) fix(ui): smooth menu secondary-confirm height resi | 0.63 | 0.82 | 3.18 | 4.18 | 7.79 | 2.36 | 6.58 | 58.05 |
 | [8290a3bcf](https://github.com/AFK-surf/monoid/commit/8290a3bcff1acc22b5cb40304f44202b709d7cac) feat(pion-core): open a message's file, read link  | 0.63 | 0.82 | 3.18 | 4.18 | 7.79 | 2.36 | 6.58 | 58.05 |
 | [b05e0c864](https://github.com/AFK-surf/monoid/commit/b05e0c8644301f18a2ba2e501a164804c91b6ce7) feat(station-host): answer outsiders' sync.put, sp | 0.63 | 0.82 | 3.18 | 4.18 | 7.79 | 2.36 | 6.58 | 57.61 |
@@ -90,4 +91,3 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [d66d4e67d](https://github.com/AFK-surf/monoid/commit/d66d4e67dcf24db7728bbd98f4d3ab7ca917e042) feat(station-host): build the host without system  | 0.63 | 0.82 | 3.18 | 4.18 | 7.79 | 2.36 | 6.58 | 58.3 |
 | [f9d8617a5](https://github.com/AFK-surf/monoid/commit/f9d8617a553fb847915efcc68058bbadb729796d) ci(workflows): stop deployed/beta tag fanout, add  | 0.63 | 0.82 | 3.18 | 4.18 | 7.79 | 2.36 | 6.58 | 57.75 |
 | [270ff810a](https://github.com/AFK-surf/monoid/commit/270ff810af5ddddf6ad8ffc59e861a8845438026) ci: rebalance core/station test slices, run cloud  | 0.63 | 0.82 | 3.18 | 4.18 | 7.79 | 2.36 | 6.58 | 57.9 |
-| [96c2df7c8](https://github.com/AFK-surf/monoid/commit/96c2df7c8f65532056aaa24dad06721d353ac3c5) feat(pion/client-core): notice chat rows as they c | 0.63 | 0.82 | 3.18 | 4.18 | 7.79 | 2.36 | 6.58 | 57.85 |
