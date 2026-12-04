@@ -2,11 +2,11 @@
 // source: sheets_open_whole_wbtest.mbt
 // target: native
 // mbt2pion_commit: fec22e3e48e3077962e8613abb1db89de37c5acf
-// toolchain_lock: 99a367a2427a2007d9b02042fd01f0f4bc8a9658f3e4fcee4c2f20858ca8befa
-// source_commit: ea2f6be96149cfe5ddb109105dde9063c74d3e8e
+// toolchain_lock: e326f72671daf5c7064c3b42fbb3caad768fcf3b8bd6a3fe197ec95713603657
+// source_commit: f76cc3ed7f9c65321b85d57be777a3cfddb9205f
 // api_map_sha256: 5353ca3b09bc2d76765310b5aa04e253d1d8a1c44dfc9e7dcc0cf6f2b2b5599c
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
-// abi-sha256: 4c5ba787bcce12611adef46772d51d6929c2105ac2fcfd53327e37deb1a323ff
+// abi-sha256: 6d34ca399f01d23a1a0d5d06d7eaeafc3b117be7f0d9dc6141d0019a94467bd8
 
 import "mbt_compat"
 import "sf"
@@ -21,7 +21,7 @@ import "ui"
 fn first_seen_after(wide : Bool, gates : Bool, mode : String, late : (String, mbt_compat::OrderedMap[String, mbt_compat::MbtJson]) -> Bool, before : () -> Unit, act : (ui::Tester, sfbase::Source) -> Unit, ms~ : Double) -> (Option[Double], Int) {
   new_run()
   before()
-  let src : sfbase::Source = { let __mbt_su_b_27382 : sfbase::Source = sffixture::round_trip_again(sffixture::fixture(mode), 0.0, late=fn(name, params) { if late(name, params) { open_late_ms } else { 0.0 } }); sfbase::Source::{ topic_read: __mbt_su_b_27382.topic_read, topic_key: __mbt_su_b_27382.topic_key, topic_keyed: __mbt_su_b_27382.topic_keyed, topic_scope: __mbt_su_b_27382.topic_scope, topic_alive: __mbt_su_b_27382.topic_alive, topic_lease_own: __mbt_su_b_27382.topic_lease_own, waits: __mbt_su_b_27382.waits, generation: __mbt_su_b_27382.generation, call: __mbt_su_b_27382.call, call_bytes: __mbt_su_b_27382.call_bytes, read_bytes: __mbt_su_b_27382.read_bytes, read_going: __mbt_su_b_27382.read_going, stream: __mbt_su_b_27382.stream, cancel: __mbt_su_b_27382.cancel, sign_in: __mbt_su_b_27382.sign_in, signing_in: __mbt_su_b_27382.signing_in, sign_in_step: __mbt_su_b_27382.sign_in_step, picture: __mbt_su_b_27382.picture, picture_waits: __mbt_su_b_27382.picture_waits, fatal: __mbt_su_b_27382.fatal, file: __mbt_su_b_27382.file, poster: __mbt_su_b_27382.poster, draft_picture: __mbt_su_b_27382.draft_picture, images: __mbt_su_b_27382.images, now: __mbt_su_b_27382.now, leave: __mbt_su_b_27382.leave, release: __mbt_su_b_27382.release, refresh: __mbt_su_b_27382.refresh, read_only: __mbt_su_b_27382.read_only, reads_ahead: fn() { true }, asks_devices: __mbt_su_b_27382.asks_devices, asks_outline: __mbt_su_b_27382.asks_outline, switches_ahead: __mbt_su_b_27382.switches_ahead, asks_station_updates: __mbt_su_b_27382.asks_station_updates, asks_station_move: __mbt_su_b_27382.asks_station_move, asks_station_workspaces: __mbt_su_b_27382.asks_station_workspaces, asks_terminals: __mbt_su_b_27382.asks_terminals, asks_agent_rates: __mbt_su_b_27382.asks_agent_rates, swr_views: __mbt_su_b_27382.swr_views, gates_opens: fn() { gates } } }
+  let src : sfbase::Source = { let __mbt_su_b_27431 : sfbase::Source = sffixture::round_trip_again(sffixture::fixture(mode), 0.0, late=fn(name, params) { if late(name, params) { open_late_ms } else { 0.0 } }); sfbase::Source::{ topic_read: __mbt_su_b_27431.topic_read, topic_key: __mbt_su_b_27431.topic_key, topic_keyed: __mbt_su_b_27431.topic_keyed, topic_scope: __mbt_su_b_27431.topic_scope, topic_alive: __mbt_su_b_27431.topic_alive, topic_lease_own: __mbt_su_b_27431.topic_lease_own, waits: __mbt_su_b_27431.waits, generation: __mbt_su_b_27431.generation, call: __mbt_su_b_27431.call, call_bytes: __mbt_su_b_27431.call_bytes, read_bytes: __mbt_su_b_27431.read_bytes, read_going: __mbt_su_b_27431.read_going, stream: __mbt_su_b_27431.stream, cancel: __mbt_su_b_27431.cancel, sign_in: __mbt_su_b_27431.sign_in, signing_in: __mbt_su_b_27431.signing_in, sign_in_step: __mbt_su_b_27431.sign_in_step, picture: __mbt_su_b_27431.picture, picture_waits: __mbt_su_b_27431.picture_waits, fatal: __mbt_su_b_27431.fatal, file: __mbt_su_b_27431.file, poster: __mbt_su_b_27431.poster, draft_picture: __mbt_su_b_27431.draft_picture, images: __mbt_su_b_27431.images, now: __mbt_su_b_27431.now, leave: __mbt_su_b_27431.leave, release: __mbt_su_b_27431.release, refresh: __mbt_su_b_27431.refresh, read_only: __mbt_su_b_27431.read_only, reads_ahead: fn() { true }, asks_devices: __mbt_su_b_27431.asks_devices, asks_outline: __mbt_su_b_27431.asks_outline, switches_ahead: __mbt_su_b_27431.switches_ahead, asks_station_updates: __mbt_su_b_27431.asks_station_updates, asks_station_move: __mbt_su_b_27431.asks_station_move, asks_station_workspaces: __mbt_su_b_27431.asks_station_workspaces, asks_terminals: __mbt_su_b_27431.asks_terminals, asks_agent_rates: __mbt_su_b_27431.asks_agent_rates, swr_views: __mbt_su_b_27431.swr_views, gates_opens: fn() { gates } } }
   let (w, h) = if wide { (1280.0, 800.0) } else { (390.0, 844.0) }
   let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=w, h=h, loc="src/sfapp/sheets_open_whole_wbtest.mbt:22:11-22:78@stillfail")
   t.draw()
@@ -58,7 +58,7 @@ test "the chat's sheets made as nodes over a core 40 ms late, on 小屏 and 大�
         })
       }, ms=sf::open_hold_ms + ui::move_most_ms))]
       for c in cases {
-        let (what, __mbt_tup_27383) = c; let (first, bones) = __mbt_tup_27383
+        let (what, __mbt_tup_27432) = c; let (first, bones) = __mbt_tup_27432
         if bones > 0 {
           faults.push("\{at} \{what} gates \{gates}: \{bones} bones drawn")
         }
@@ -70,7 +70,7 @@ test "the chat's sheets made as nodes over a core 40 ms late, on 小屏 and 大�
       }
     }
   }
-  { let __mbt_aa_27384 = faults; if !(__mbt_aa_27384 == []) { panic("assert_eq failed at sheets_open_whole_wbtest.mbt:78") } }
+  { let __mbt_aa_27433 = faults; if !(__mbt_aa_27433 == []) { panic("assert_eq failed at sheets_open_whole_wbtest.mbt:78") } }
 }
 
 ///|
@@ -81,8 +81,8 @@ test "大屏 往来 over a core that never answers its letters: its bones shown 
     let (first, bones) = first_seen_after(true, gates, "settings", src_late, on_chat, fn(t, src) {
       mbt_compat::opt_unwrap(ui::view_tree()).event(t.time(), fn() { open_letters(src, layer_chat, 0.0) })
     }, ms=sf::open_hold_ms + ui::move_most_ms * 2.0)
-    { let __mbt_aa_27385 = first is Some(_); let __mbt_aa_27386 : String = "gates \{gates}: never seen"; if !(__mbt_aa_27385) { panic("assertion failed at sheets_open_whole_wbtest.mbt:89: " + __mbt_aa_27386) } }
-    { let __mbt_aa_27387 = bones > 0; let __mbt_aa_27388 : String = "gates \{gates}: no bones: the case shows nothing"; if !(__mbt_aa_27387) { panic("assertion failed at sheets_open_whole_wbtest.mbt:90: " + __mbt_aa_27388) } }
+    { let __mbt_aa_27434 = first is Some(_); let __mbt_aa_27435 : String = "gates \{gates}: never seen"; if !(__mbt_aa_27434) { panic("assertion failed at sheets_open_whole_wbtest.mbt:89: " + __mbt_aa_27435) } }
+    { let __mbt_aa_27436 = bones > 0; let __mbt_aa_27437 : String = "gates \{gates}: no bones: the case shows nothing"; if !(__mbt_aa_27436) { panic("assertion failed at sheets_open_whole_wbtest.mbt:90: " + __mbt_aa_27437) } }
   }
 }
 
@@ -94,6 +94,6 @@ test "小屏 任务 over a core that answers its jobs 40 ms late, MBUI_OPEN_WHOL
   let (first, bones) = first_seen_after(false, false, "settings", jobs_whole, on_chat, fn(t, src) {
     mbt_compat::opt_unwrap(ui::view_tree()).event(t.time(), fn() { open_chat_jobs(src, layer_chat) })
   }, ms=open_late_ms + ui::move_most_ms * 2.0)
-  { let __mbt_aa_27389 = first is Some(_); let __mbt_aa_27390 : String = "never seen"; if !(__mbt_aa_27389) { panic("assertion failed at sheets_open_whole_wbtest.mbt:102: " + __mbt_aa_27390) } }
-  { let __mbt_aa_27391 = bones > 0; let __mbt_aa_27392 : String = "no bones: the case shows nothing"; if !(__mbt_aa_27391) { panic("assertion failed at sheets_open_whole_wbtest.mbt:103: " + __mbt_aa_27392) } }
+  { let __mbt_aa_27438 = first is Some(_); let __mbt_aa_27439 : String = "never seen"; if !(__mbt_aa_27438) { panic("assertion failed at sheets_open_whole_wbtest.mbt:102: " + __mbt_aa_27439) } }
+  { let __mbt_aa_27440 = bones > 0; let __mbt_aa_27441 : String = "no bones: the case shows nothing"; if !(__mbt_aa_27440) { panic("assertion failed at sheets_open_whole_wbtest.mbt:103: " + __mbt_aa_27441) } }
 }

@@ -2,11 +2,11 @@
 // source: md_marks_wbtest.mbt
 // target: native
 // mbt2pion_commit: fec22e3e48e3077962e8613abb1db89de37c5acf
-// toolchain_lock: 99a367a2427a2007d9b02042fd01f0f4bc8a9658f3e4fcee4c2f20858ca8befa
-// source_commit: ea2f6be96149cfe5ddb109105dde9063c74d3e8e
+// toolchain_lock: e326f72671daf5c7064c3b42fbb3caad768fcf3b8bd6a3fe197ec95713603657
+// source_commit: f76cc3ed7f9c65321b85d57be777a3cfddb9205f
 // api_map_sha256: 5353ca3b09bc2d76765310b5aa04e253d1d8a1c44dfc9e7dcc0cf6f2b2b5599c
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
-// abi-sha256: 4c5ba787bcce12611adef46772d51d6929c2105ac2fcfd53327e37deb1a323ff
+// abi-sha256: 6d34ca399f01d23a1a0d5d06d7eaeafc3b117be7f0d9dc6141d0019a94467bd8
 
 import "hostapi"
 import "mbt_compat"
@@ -383,5 +383,40 @@ test "a phone: all of the file picked by Cmd+A has its bar above the reader's ow
       }
     }
     _ => { { let __mbt_aa_16887 = "the reader's controls not shown"; panic("abort: fail at md_marks_wbtest.mbt:338: " + __mbt_aa_16887) } }
+  }
+}
+
+///|
+test "a phone: md selection bar stays above with room and flips below near floating top bar" {
+  let t = preview_tester("md", platform=2)
+  t.run_for(ui::move_most_ms)
+  // 1) Mid-page line with plenty of headroom: bar stays ABOVE the selected line (no unexpected flip).
+  let (mx, my, _, mh) = md_words_at(t, "会把新截图和旧的比一遍")
+  t.press_at(mx + 4.0, my + mh / 2.0)
+  t.run_for(ui::long_press_ms + md_hold_extra_ms)
+  t.release(mx + 4.0, my + mh / 2.0)
+  t.frame()
+  match t.query(.Button, label="引用") {
+    Some(mid_btn) => {
+
+      let (_, mby, _, mbh) = mid_btn.rect
+      { let __mbt_aa_16893 = mby + mbh <= my + 1.0; let __mbt_aa_16894 : String = "mid-page md bar (\{mbt_compat::double_to_string(mby)}..\{mbt_compat::double_to_string(mby + mbh)}) should stay above line (\{mbt_compat::double_to_string(my)})"; if !(__mbt_aa_16893) { panic("assertion failed at md_marks_wbtest.mbt:361: " + __mbt_aa_16894) } }
+      // 2) Scroll selected line up near the top of the reader: bar flips cleanly BELOW the line, never clipping off top.
+      t.wheel(mx + 4.0, 300.0, my - 24.0)
+      t.run_for(ui::move_most_ms)
+      let (_, ty, _, th) = md_words_at(t, "会把新截图和旧的比一遍")
+      match t.query(.Button, label="引用") {
+        Some(top_btn) => {
+
+          let (_, tby, _, _) = top_btn.rect
+          if ty <= 48.0 {
+            { let __mbt_aa_16896 = tby >= ty + th - 1.0; let __mbt_aa_16897 : String = "near-top md bar (y=\{mbt_compat::double_to_string(tby)}) should flip below line (\{mbt_compat::double_to_string(ty)}..\{mbt_compat::double_to_string(ty + th)})"; if !(__mbt_aa_16896) { panic("assertion failed at md_marks_wbtest.mbt:372: " + __mbt_aa_16897) } }
+          }
+          { let __mbt_aa_16898 = tby >= 0.0; let __mbt_aa_16899 : String = "md bar should never clip past top edge (y=\{mbt_compat::double_to_string(tby)})"; if !(__mbt_aa_16898) { panic("assertion failed at md_marks_wbtest.mbt:377: " + __mbt_aa_16899) } }
+        }
+        _ => { { let __mbt_aa_16895 = "missing near-top md selection bar"; panic("abort: fail at md_marks_wbtest.mbt:369: " + __mbt_aa_16895) } }
+      }
+    }
+    _ => { { let __mbt_aa_16892 = "missing mid-page md selection bar"; panic("abort: fail at md_marks_wbtest.mbt:359: " + __mbt_aa_16892) } }
   }
 }

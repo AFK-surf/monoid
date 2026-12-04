@@ -2,11 +2,11 @@
 // source: panel_steps_wbtest.mbt
 // target: native
 // mbt2pion_commit: fec22e3e48e3077962e8613abb1db89de37c5acf
-// toolchain_lock: 99a367a2427a2007d9b02042fd01f0f4bc8a9658f3e4fcee4c2f20858ca8befa
-// source_commit: ea2f6be96149cfe5ddb109105dde9063c74d3e8e
+// toolchain_lock: e326f72671daf5c7064c3b42fbb3caad768fcf3b8bd6a3fe197ec95713603657
+// source_commit: f76cc3ed7f9c65321b85d57be777a3cfddb9205f
 // api_map_sha256: 5353ca3b09bc2d76765310b5aa04e253d1d8a1c44dfc9e7dcc0cf6f2b2b5599c
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
-// abi-sha256: 4c5ba787bcce12611adef46772d51d6929c2105ac2fcfd53327e37deb1a323ff
+// abi-sha256: 6d34ca399f01d23a1a0d5d06d7eaeafc3b117be7f0d9dc6141d0019a94467bd8
 
 import "mbt_compat"
 import "motion"
@@ -37,16 +37,16 @@ fn preset_adding(t : ui::Tester) -> Bool {
 ///|
 test "a phone's sheet: the system's back goes back a step, then closes it" {
   let t = (match preset_add(false) { Ok(__mbt_ok_134) => __mbt_ok_134, Err(__mbt_err_135) => panic((__mbt_err_135).to_string()) })
-  { let __mbt_aa_20576 = preset_adding(t) && !preset_fields(t); let __mbt_aa_20577 : String = runs(t); if !(__mbt_aa_20576) { panic("assertion failed at panel_steps_wbtest.mbt:22: " + __mbt_aa_20577) } }
+  { let __mbt_aa_20584 = preset_adding(t) && !preset_fields(t); let __mbt_aa_20585 : String = runs(t); if !(__mbt_aa_20584) { panic("assertion failed at panel_steps_wbtest.mbt:22: " + __mbt_aa_20585) } }
   t.back()
   t.run_for(ui::move_most_ms)
   // (the step before, in the same sheet: the fields, the dialog's title over them)
-  { let __mbt_aa_20578 = preset_fields(t) && shows(t, "新预设"); let __mbt_aa_20579 : String = runs(t); if !(__mbt_aa_20578) { panic("assertion failed at panel_steps_wbtest.mbt:26: " + __mbt_aa_20579) } }
-  { let __mbt_aa_20580 = preset_adding(t); if __mbt_aa_20580 { panic("assertion failed at panel_steps_wbtest.mbt:27: expected false") } }
+  { let __mbt_aa_20586 = preset_fields(t) && shows(t, "新预设"); let __mbt_aa_20587 : String = runs(t); if !(__mbt_aa_20586) { panic("assertion failed at panel_steps_wbtest.mbt:26: " + __mbt_aa_20587) } }
+  { let __mbt_aa_20588 = preset_adding(t); if __mbt_aa_20588 { panic("assertion failed at panel_steps_wbtest.mbt:27: expected false") } }
   t.back()
   t.run_for(motion::sheet_scrim_ms)
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_20581 = preset_fields(t); let __mbt_aa_20582 : String = runs(t); if __mbt_aa_20581 { panic("assertion failed at panel_steps_wbtest.mbt:31: " + __mbt_aa_20582) } }
+  { let __mbt_aa_20589 = preset_fields(t); let __mbt_aa_20590 : String = runs(t); if __mbt_aa_20589 { panic("assertion failed at panel_steps_wbtest.mbt:31: " + __mbt_aa_20590) } }
 }
 
 ///|
@@ -54,9 +54,9 @@ test "a phone's sheet: the step's back key goes back to the step before" {
   let t = (match preset_add(false) { Ok(__mbt_ok_136) => __mbt_ok_136, Err(__mbt_err_137) => panic((__mbt_err_137).to_string()) })
   t.click(.Button, label="返回")
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_20583 = preset_fields(t) && !preset_adding(t); let __mbt_aa_20584 : String = runs(t); if !(__mbt_aa_20583) { panic("assertion failed at panel_steps_wbtest.mbt:39: " + __mbt_aa_20584) } }
+  { let __mbt_aa_20591 = preset_fields(t) && !preset_adding(t); let __mbt_aa_20592 : String = runs(t); if !(__mbt_aa_20591) { panic("assertion failed at panel_steps_wbtest.mbt:39: " + __mbt_aa_20592) } }
   // (the first step has none)
-  { let __mbt_aa_20585 = t.query(.Button, label="返回") is Option::None; let __mbt_aa_20586 : String = t.semantics_dump(); if !(__mbt_aa_20585) { panic("assertion failed at panel_steps_wbtest.mbt:41: " + __mbt_aa_20586) } }
+  { let __mbt_aa_20593 = t.query(.Button, label="返回") is Option::None; let __mbt_aa_20594 : String = t.semantics_dump(); if !(__mbt_aa_20593) { panic("assertion failed at panel_steps_wbtest.mbt:41: " + __mbt_aa_20594) } }
 }
 
 ///|
@@ -64,25 +64,25 @@ test "a phone's sheet: the system's back gesture called off leaves the step wher
   let t = (match preset_add(false) { Ok(__mbt_ok_138) => __mbt_ok_138, Err(__mbt_err_139) => panic((__mbt_err_139).to_string()) })
   t.back_gesture(150.0, false)
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_20587 = preset_adding(t) && !preset_fields(t); let __mbt_aa_20588 : String = runs(t); if !(__mbt_aa_20587) { panic("assertion failed at panel_steps_wbtest.mbt:49: " + __mbt_aa_20588) } }
+  { let __mbt_aa_20595 = preset_adding(t) && !preset_fields(t); let __mbt_aa_20596 : String = runs(t); if !(__mbt_aa_20595) { panic("assertion failed at panel_steps_wbtest.mbt:49: " + __mbt_aa_20596) } }
   t.back_gesture(150.0, true)
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_20589 = preset_fields(t) && !preset_adding(t); let __mbt_aa_20590 : String = runs(t); if !(__mbt_aa_20589) { panic("assertion failed at panel_steps_wbtest.mbt:52: " + __mbt_aa_20590) } }
+  { let __mbt_aa_20597 = preset_fields(t) && !preset_adding(t); let __mbt_aa_20598 : String = runs(t); if !(__mbt_aa_20597) { panic("assertion failed at panel_steps_wbtest.mbt:52: " + __mbt_aa_20598) } }
 }
 
 ///|
 test "wide, a dialog: Escape goes back a step, then closes it" {
   let t = (match preset_add(false, wide=true) { Ok(__mbt_ok_140) => __mbt_ok_140, Err(__mbt_err_141) => panic((__mbt_err_141).to_string()) })
-  { let __mbt_aa_20591 = preset_adding(t) && !preset_fields(t); let __mbt_aa_20592 : String = runs(t); if !(__mbt_aa_20591) { panic("assertion failed at panel_steps_wbtest.mbt:58: " + __mbt_aa_20592) } }
+  { let __mbt_aa_20599 = preset_adding(t) && !preset_fields(t); let __mbt_aa_20600 : String = runs(t); if !(__mbt_aa_20599) { panic("assertion failed at panel_steps_wbtest.mbt:58: " + __mbt_aa_20600) } }
   // (the window's tree's dialog, a step further in from the preset's)
-  { let __mbt_aa_20593 = tree_said(.Dialog, "添加目录") is Some(_); if !(__mbt_aa_20593) { panic("assertion failed at panel_steps_wbtest.mbt:60: expected true") } }
+  { let __mbt_aa_20601 = tree_said(.Dialog, "添加目录") is Some(_); if !(__mbt_aa_20601) { panic("assertion failed at panel_steps_wbtest.mbt:60: expected true") } }
   t.key(ui::key_escape)
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_20594 = preset_fields(t) && !preset_adding(t); let __mbt_aa_20595 : String = runs(t); if !(__mbt_aa_20594) { panic("assertion failed at panel_steps_wbtest.mbt:63: " + __mbt_aa_20595) } }
-  { let __mbt_aa_20596 = tree_said(.Dialog, "新预设") is Some(_); if !(__mbt_aa_20596) { panic("assertion failed at panel_steps_wbtest.mbt:64: expected true") } }
+  { let __mbt_aa_20602 = preset_fields(t) && !preset_adding(t); let __mbt_aa_20603 : String = runs(t); if !(__mbt_aa_20602) { panic("assertion failed at panel_steps_wbtest.mbt:63: " + __mbt_aa_20603) } }
+  { let __mbt_aa_20604 = tree_said(.Dialog, "新预设") is Some(_); if !(__mbt_aa_20604) { panic("assertion failed at panel_steps_wbtest.mbt:64: expected true") } }
   t.key(ui::key_escape)
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_20597 = preset_fields(t); let __mbt_aa_20598 : String = runs(t); if __mbt_aa_20597 { panic("assertion failed at panel_steps_wbtest.mbt:67: " + __mbt_aa_20598) } }
+  { let __mbt_aa_20605 = preset_fields(t); let __mbt_aa_20606 : String = runs(t); if __mbt_aa_20605 { panic("assertion failed at panel_steps_wbtest.mbt:67: " + __mbt_aa_20606) } }
 }
 
 ///|
@@ -90,10 +90,10 @@ test "two steps in: back from 浏览文件夹 goes back to 添加目录, not out
   let t = (match preset_add(false, wide=true) { Ok(__mbt_ok_142) => __mbt_ok_142, Err(__mbt_err_143) => panic((__mbt_err_143).to_string()) })
   t.click(.Button, label="浏览文件夹")
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_20599 = shows(t, "选择文件夹") && !preset_adding(t); let __mbt_aa_20600 : String = runs(t); if !(__mbt_aa_20599) { panic("assertion failed at panel_steps_wbtest.mbt:75: " + __mbt_aa_20600) } }
+  { let __mbt_aa_20607 = shows(t, "选择文件夹") && !preset_adding(t); let __mbt_aa_20608 : String = runs(t); if !(__mbt_aa_20607) { panic("assertion failed at panel_steps_wbtest.mbt:75: " + __mbt_aa_20608) } }
   t.key(ui::key_escape)
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_20601 = preset_adding(t) && !preset_fields(t); let __mbt_aa_20602 : String = runs(t); if !(__mbt_aa_20601) { panic("assertion failed at panel_steps_wbtest.mbt:78: " + __mbt_aa_20602) } }
+  { let __mbt_aa_20609 = preset_adding(t) && !preset_fields(t); let __mbt_aa_20610 : String = runs(t); if !(__mbt_aa_20609) { panic("assertion failed at panel_steps_wbtest.mbt:78: " + __mbt_aa_20610) } }
 }
 
 ///|
@@ -111,34 +111,34 @@ test "wide, a confirm over the preset's dialog (both the window's tree's) dims w
       .drawn_rects(), fn(r) { r.0 <= 0.0 && r.1 <= 0.0 && r.2 >= 1280.0 && r.3 >= 800.0 && (r.4 & 0xFFL) > 0L && (r.4 & 0xFFL) < 0xFFL })
     .length()
   }
-  { let __mbt_aa_20603 = scrims(); let __mbt_aa_20604 = 1; if !(__mbt_aa_20603 == __mbt_aa_20604) { panic("assert_eq failed at panel_steps_wbtest.mbt:96") } }
+  { let __mbt_aa_20611 = scrims(); let __mbt_aa_20612 = 1; if !(__mbt_aa_20611 == __mbt_aa_20612) { panic("assert_eq failed at panel_steps_wbtest.mbt:96") } }
   t.click(.Button, label="删除")
   t.run_for(ui::move_most_ms)
   // (the confirm the window's tree's: found in what is read out)
-  { let __mbt_aa_20605 = t.semantics_dump().contains("删除预设"); let __mbt_aa_20606 : String = t.semantics_dump(); if !(__mbt_aa_20605) { panic("assertion failed at panel_steps_wbtest.mbt:100: " + __mbt_aa_20606) } }
-  { let __mbt_aa_20607 = scrims(); let __mbt_aa_20608 = 1; if !(__mbt_aa_20607 == __mbt_aa_20608) { panic("assert_eq failed at panel_steps_wbtest.mbt:101") } }
+  { let __mbt_aa_20613 = t.semantics_dump().contains("删除预设"); let __mbt_aa_20614 : String = t.semantics_dump(); if !(__mbt_aa_20613) { panic("assertion failed at panel_steps_wbtest.mbt:100: " + __mbt_aa_20614) } }
+  { let __mbt_aa_20615 = scrims(); let __mbt_aa_20616 = 1; if !(__mbt_aa_20615 == __mbt_aa_20616) { panic("assert_eq failed at panel_steps_wbtest.mbt:101") } }
   // (the preset's dialog under it taking nothing: dimmed over itself)
   let rects = t.drawn_rects()
   let scrim = mbt_compat::arr_iter(rects).find_first(fn(r) { r.2 >= 1280.0 && r.3 >= 800.0 && (r.4 & 0xFFL) > 0L && (r.4 & 0xFFL) < 0xFFL })
-  { let __mbt_aa_20609 = scrim is Some(s) && mbt_compat::arr_iter(rects).any(fn(r) { r.2 < 1280.0 && (r.4 >> 8) == (s.4 >> 8) && (r.4 & 0xFFL) > 0L }); let __mbt_aa_20610 : String = "\{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = mbt_compat::arr_filter(rects, fn(r) { (r.4 & 0xFFL) < 0xFFL }); let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push({ let __mbt_dbg_t_1 = __mbt_dbg_a_0[__mbt_dbg_i_0]; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.3)), mbt_compat::mbt_debug_leaf((__mbt_dbg_t_1.4).to_string())]) }); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_20609) { panic("assertion failed at panel_steps_wbtest.mbt:105: " + __mbt_aa_20610) } }
+  { let __mbt_aa_20617 = scrim is Some(s) && mbt_compat::arr_iter(rects).any(fn(r) { r.2 < 1280.0 && (r.4 >> 8) == (s.4 >> 8) && (r.4 & 0xFFL) > 0L }); let __mbt_aa_20618 : String = "\{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = mbt_compat::arr_filter(rects, fn(r) { (r.4 & 0xFFL) < 0xFFL }); let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push({ let __mbt_dbg_t_1 = __mbt_dbg_a_0[__mbt_dbg_i_0]; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.3)), mbt_compat::mbt_debug_leaf((__mbt_dbg_t_1.4).to_string())]) }); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_20617) { panic("assertion failed at panel_steps_wbtest.mbt:105: " + __mbt_aa_20618) } }
 }
 
 ///|
 test "a new connect's wizard (the core's steps): 下一步 slides its next step in, back goes back a step as the core does, then closes" {
   let t = settings_tester("connects", mode="settings-new-connect", shows="settings-new-connect")
-  { let __mbt_aa_20611 = shows(t, "Slack 工作区") && shows(t, "下一步"); let __mbt_aa_20612 : String = runs(t); if !(__mbt_aa_20611) { panic("assertion failed at panel_steps_wbtest.mbt:114: " + __mbt_aa_20612) } }
+  { let __mbt_aa_20619 = shows(t, "Slack 工作区") && shows(t, "下一步"); let __mbt_aa_20620 : String = runs(t); if !(__mbt_aa_20619) { panic("assertion failed at panel_steps_wbtest.mbt:114: " + __mbt_aa_20620) } }
   t.tap_text("下一步")
   t.run_for(ui::move_most_ms)
   // (the app's step, in the same dialog: its title and its way on, the step before's gone)
-  { let __mbt_aa_20613 = shows(t, "Slack 应用") && shows(t, "创建 app"); let __mbt_aa_20614 : String = runs(t); if !(__mbt_aa_20613) { panic("assertion failed at panel_steps_wbtest.mbt:118: " + __mbt_aa_20614) } }
-  { let __mbt_aa_20615 = shows(t, "下一步"); if __mbt_aa_20615 { panic("assertion failed at panel_steps_wbtest.mbt:119: expected false") } }
+  { let __mbt_aa_20621 = shows(t, "Slack 应用") && shows(t, "创建 app"); let __mbt_aa_20622 : String = runs(t); if !(__mbt_aa_20621) { panic("assertion failed at panel_steps_wbtest.mbt:118: " + __mbt_aa_20622) } }
+  { let __mbt_aa_20623 = shows(t, "下一步"); if __mbt_aa_20623 { panic("assertion failed at panel_steps_wbtest.mbt:119: expected false") } }
   t.back()
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_20616 = shows(t, "下一步") && !shows(t, "创建 app"); let __mbt_aa_20617 : String = runs(t); if !(__mbt_aa_20616) { panic("assertion failed at panel_steps_wbtest.mbt:122: " + __mbt_aa_20617) } }
+  { let __mbt_aa_20624 = shows(t, "下一步") && !shows(t, "创建 app"); let __mbt_aa_20625 : String = runs(t); if !(__mbt_aa_20624) { panic("assertion failed at panel_steps_wbtest.mbt:122: " + __mbt_aa_20625) } }
   t.back()
   t.run_for(motion::sheet_scrim_ms)
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_20618 = shows(t, "下一步"); let __mbt_aa_20619 : String = runs(t); if __mbt_aa_20618 { panic("assertion failed at panel_steps_wbtest.mbt:126: " + __mbt_aa_20619) } }
+  { let __mbt_aa_20626 = shows(t, "下一步"); let __mbt_aa_20627 : String = runs(t); if __mbt_aa_20626 { panic("assertion failed at panel_steps_wbtest.mbt:126: " + __mbt_aa_20627) } }
 }
 
 ///|
@@ -150,18 +150,18 @@ test "wide, a new connect's wizard in the window's tree's dialog: 下一步 slid
   sfbase::open_setting("connects")
   t.draw()
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_20620 = shows(t, "Slack 工作区") && shows(t, "下一步"); let __mbt_aa_20621 : String = runs(t); if !(__mbt_aa_20620) { panic("assertion failed at panel_steps_wbtest.mbt:138: " + __mbt_aa_20621) } }
+  { let __mbt_aa_20628 = shows(t, "Slack 工作区") && shows(t, "下一步"); let __mbt_aa_20629 : String = runs(t); if !(__mbt_aa_20628) { panic("assertion failed at panel_steps_wbtest.mbt:138: " + __mbt_aa_20629) } }
   // (the window's tree's dialog: its own node, not the old frame's)
   let outer = tree_said(.Dialog, "添加连接")
-  { let __mbt_aa_20622 = outer is Some(_); if !(__mbt_aa_20622) { panic("assertion failed at panel_steps_wbtest.mbt:141: expected true") } }
+  { let __mbt_aa_20630 = outer is Some(_); if !(__mbt_aa_20630) { panic("assertion failed at panel_steps_wbtest.mbt:141: expected true") } }
   t.tap_text("下一步")
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_20623 = shows(t, "Slack 应用") && shows(t, "创建 app"); let __mbt_aa_20624 : String = runs(t); if !(__mbt_aa_20623) { panic("assertion failed at panel_steps_wbtest.mbt:144: " + __mbt_aa_20624) } }
-  { let __mbt_aa_20625 = tree_said(.Dialog, "添加连接") == outer; if !(__mbt_aa_20625) { panic("assertion failed at panel_steps_wbtest.mbt:145: expected true") } }
-  { let __mbt_aa_20626 = t.key_named("esc"); if !(__mbt_aa_20626) { panic("assertion failed at panel_steps_wbtest.mbt:146: expected true") } }
+  { let __mbt_aa_20631 = shows(t, "Slack 应用") && shows(t, "创建 app"); let __mbt_aa_20632 : String = runs(t); if !(__mbt_aa_20631) { panic("assertion failed at panel_steps_wbtest.mbt:144: " + __mbt_aa_20632) } }
+  { let __mbt_aa_20633 = tree_said(.Dialog, "添加连接") == outer; if !(__mbt_aa_20633) { panic("assertion failed at panel_steps_wbtest.mbt:145: expected true") } }
+  { let __mbt_aa_20634 = t.key_named("esc"); if !(__mbt_aa_20634) { panic("assertion failed at panel_steps_wbtest.mbt:146: expected true") } }
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_20627 = shows(t, "下一步") && !shows(t, "创建 app"); let __mbt_aa_20628 : String = runs(t); if !(__mbt_aa_20627) { panic("assertion failed at panel_steps_wbtest.mbt:148: " + __mbt_aa_20628) } }
-  { let __mbt_aa_20629 = tree_said(.Dialog, "添加连接") == outer; if !(__mbt_aa_20629) { panic("assertion failed at panel_steps_wbtest.mbt:149: expected true") } }
+  { let __mbt_aa_20635 = shows(t, "下一步") && !shows(t, "创建 app"); let __mbt_aa_20636 : String = runs(t); if !(__mbt_aa_20635) { panic("assertion failed at panel_steps_wbtest.mbt:148: " + __mbt_aa_20636) } }
+  { let __mbt_aa_20637 = tree_said(.Dialog, "添加连接") == outer; if !(__mbt_aa_20637) { panic("assertion failed at panel_steps_wbtest.mbt:149: expected true") } }
 }
 
 ///|
@@ -169,8 +169,8 @@ test "a folder picked in 添加目录 goes back to the fields with it among the 
   let t = (match preset_add(false) { Ok(__mbt_ok_144) => __mbt_ok_144, Err(__mbt_err_145) => panic((__mbt_err_145).to_string()) })
   t.tap_text("web-app")
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_20630 = preset_fields(t) && !preset_adding(t); let __mbt_aa_20631 : String = runs(t); if !(__mbt_aa_20630) { panic("assertion failed at panel_steps_wbtest.mbt:157: " + __mbt_aa_20631) } }
-  { let __mbt_aa_20632 = shows(t, "web-app"); if !(__mbt_aa_20632) { panic("assertion failed at panel_steps_wbtest.mbt:158: expected true") } }
+  { let __mbt_aa_20638 = preset_fields(t) && !preset_adding(t); let __mbt_aa_20639 : String = runs(t); if !(__mbt_aa_20638) { panic("assertion failed at panel_steps_wbtest.mbt:157: " + __mbt_aa_20639) } }
+  { let __mbt_aa_20640 = shows(t, "web-app"); if !(__mbt_aa_20640) { panic("assertion failed at panel_steps_wbtest.mbt:158: expected true") } }
 }
 
 ///|
@@ -183,8 +183,8 @@ test "a folder chosen in the picker, two steps in, goes back to the dialog with 
     t.run_for(ui::move_most_ms)
     t.click(.Button, label="选择「项目」")
     t.run_for(ui::move_most_ms)
-    { let __mbt_aa_20633 = preset_fields(t) && !preset_adding(t) && !shows(t, "选择文件夹"); let __mbt_aa_20634 : String = "wide \{wide}: \{runs(t)}"; if !(__mbt_aa_20633) { panic("assertion failed at panel_steps_wbtest.mbt:171: " + __mbt_aa_20634) } }
-    { let __mbt_aa_20635 = shows(t, "项目"); let __mbt_aa_20636 : String = "wide \{wide}"; if !(__mbt_aa_20635) { panic("assertion failed at panel_steps_wbtest.mbt:172: " + __mbt_aa_20636) } }
+    { let __mbt_aa_20641 = preset_fields(t) && !preset_adding(t) && !shows(t, "选择文件夹"); let __mbt_aa_20642 : String = "wide \{wide}: \{runs(t)}"; if !(__mbt_aa_20641) { panic("assertion failed at panel_steps_wbtest.mbt:171: " + __mbt_aa_20642) } }
+    { let __mbt_aa_20643 = shows(t, "项目"); let __mbt_aa_20644 : String = "wide \{wide}"; if !(__mbt_aa_20643) { panic("assertion failed at panel_steps_wbtest.mbt:172: " + __mbt_aa_20644) } }
     // (back from the dialog closes it, nothing between)
     if wide {
       t.key(ui::key_escape)
@@ -193,7 +193,7 @@ test "a folder chosen in the picker, two steps in, goes back to the dialog with 
     }
     t.run_for(motion::sheet_scrim_ms)
     t.run_for(ui::move_most_ms)
-    { let __mbt_aa_20637 = preset_fields(t); let __mbt_aa_20638 : String = "wide \{wide}: \{runs(t)}"; if __mbt_aa_20637 { panic("assertion failed at panel_steps_wbtest.mbt:181: " + __mbt_aa_20638) } }
+    { let __mbt_aa_20645 = preset_fields(t); let __mbt_aa_20646 : String = "wide \{wide}: \{runs(t)}"; if __mbt_aa_20645 { panic("assertion failed at panel_steps_wbtest.mbt:181: " + __mbt_aa_20646) } }
   }
 }
 
@@ -205,15 +205,15 @@ test "a group connect's form, 添加并连接: the wizard's done closes the dial
     view::fault_told.v = Some(fn(said) { told.push(said) })
     let t = settings_tester("connects", mode="settings-new-connect-group", shows="settings-new-connect-group", w=size.0, h=size.1, platform=size.2)
     t.run_for(motion::sheet_scrim_ms)
-    { let __mbt_aa_20639 = shows(t, "加入 Group 服务器") && shows(t, "添加并连接"); let __mbt_aa_20640 : String = runs(t); if !(__mbt_aa_20639) { panic("assertion failed at panel_steps_wbtest.mbt:200: " + __mbt_aa_20640) } }
+    { let __mbt_aa_20647 = shows(t, "加入 Group 服务器") && shows(t, "添加并连接"); let __mbt_aa_20648 : String = runs(t); if !(__mbt_aa_20647) { panic("assertion failed at panel_steps_wbtest.mbt:200: " + __mbt_aa_20648) } }
     t.tap_text("添加并连接")
     t.run_for(motion::sheet_scrim_ms)
     t.run_for(ui::move_most_ms)
     view::faults_stop.v = true
     view::fault_told.v = Option::None
-    { let __mbt_aa_20641 = told; if !(__mbt_aa_20641 == []) { panic("assert_eq failed at panel_steps_wbtest.mbt:206") } }
-    { let __mbt_aa_20642 = shows(t, "这部分显示出错了"); let __mbt_aa_20643 : String = runs(t); if __mbt_aa_20642 { panic("assertion failed at panel_steps_wbtest.mbt:207: " + __mbt_aa_20643) } }
-    { let __mbt_aa_20644 = shows(t, "添加并连接"); let __mbt_aa_20645 : String = runs(t); if __mbt_aa_20644 { panic("assertion failed at panel_steps_wbtest.mbt:208: " + __mbt_aa_20645) } }
+    { let __mbt_aa_20649 = told; if !(__mbt_aa_20649 == []) { panic("assert_eq failed at panel_steps_wbtest.mbt:206") } }
+    { let __mbt_aa_20650 = shows(t, "这部分显示出错了"); let __mbt_aa_20651 : String = runs(t); if __mbt_aa_20650 { panic("assertion failed at panel_steps_wbtest.mbt:207: " + __mbt_aa_20651) } }
+    { let __mbt_aa_20652 = shows(t, "添加并连接"); let __mbt_aa_20653 : String = runs(t); if __mbt_aa_20652 { panic("assertion failed at panel_steps_wbtest.mbt:208: " + __mbt_aa_20653) } }
   }
 }
 
@@ -225,14 +225,14 @@ test "a Feishu bot made by scanning: the wizard done on its own closes the dialo
     view::fault_told.v = Some(fn(said) { told.push(said) })
     let t = settings_tester("connects", mode="settings-new-connect-scan", shows="settings-new-connect-scan", w=size.0, h=size.1, platform=size.2)
     t.run_for(motion::sheet_scrim_ms)
-    { let __mbt_aa_20646 = shows(t, "扫码创建"); let __mbt_aa_20647 : String = runs(t); if !(__mbt_aa_20646) { panic("assertion failed at panel_steps_wbtest.mbt:227: " + __mbt_aa_20647) } }
+    { let __mbt_aa_20654 = shows(t, "扫码创建"); let __mbt_aa_20655 : String = runs(t); if !(__mbt_aa_20654) { panic("assertion failed at panel_steps_wbtest.mbt:227: " + __mbt_aa_20655) } }
     settings::fixture_scanned()
     t.run_for(motion::sheet_scrim_ms)
     t.run_for(ui::move_most_ms)
     view::faults_stop.v = true
     view::fault_told.v = Option::None
-    { let __mbt_aa_20648 = told; if !(__mbt_aa_20648 == []) { panic("assert_eq failed at panel_steps_wbtest.mbt:233") } }
-    { let __mbt_aa_20649 = shows(t, "这部分显示出错了"); let __mbt_aa_20650 : String = runs(t); if __mbt_aa_20649 { panic("assertion failed at panel_steps_wbtest.mbt:234: " + __mbt_aa_20650) } }
-    { let __mbt_aa_20651 = shows(t, "扫码创建"); let __mbt_aa_20652 : String = runs(t); if __mbt_aa_20651 { panic("assertion failed at panel_steps_wbtest.mbt:235: " + __mbt_aa_20652) } }
+    { let __mbt_aa_20656 = told; if !(__mbt_aa_20656 == []) { panic("assert_eq failed at panel_steps_wbtest.mbt:233") } }
+    { let __mbt_aa_20657 = shows(t, "这部分显示出错了"); let __mbt_aa_20658 : String = runs(t); if __mbt_aa_20657 { panic("assertion failed at panel_steps_wbtest.mbt:234: " + __mbt_aa_20658) } }
+    { let __mbt_aa_20659 = shows(t, "扫码创建"); let __mbt_aa_20660 : String = runs(t); if __mbt_aa_20659 { panic("assertion failed at panel_steps_wbtest.mbt:235: " + __mbt_aa_20660) } }
   }
 }

@@ -2,11 +2,11 @@
 // source: pick_node_wbtest.mbt
 // target: native
 // mbt2pion_commit: fec22e3e48e3077962e8613abb1db89de37c5acf
-// toolchain_lock: 99a367a2427a2007d9b02042fd01f0f4bc8a9658f3e4fcee4c2f20858ca8befa
-// source_commit: ea2f6be96149cfe5ddb109105dde9063c74d3e8e
+// toolchain_lock: e326f72671daf5c7064c3b42fbb3caad768fcf3b8bd6a3fe197ec95713603657
+// source_commit: f76cc3ed7f9c65321b85d57be777a3cfddb9205f
 // api_map_sha256: 5353ca3b09bc2d76765310b5aa04e253d1d8a1c44dfc9e7dcc0cf6f2b2b5599c
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
-// abi-sha256: 4c5ba787bcce12611adef46772d51d6929c2105ac2fcfd53327e37deb1a323ff
+// abi-sha256: 6d34ca399f01d23a1a0d5d06d7eaeafc3b117be7f0d9dc6141d0019a94467bd8
 
 import "mbt_compat"
 import "motion"
@@ -65,7 +65,7 @@ test "pick, short, 大屏 keyboard and mouse: its title, its choices, c2 checked
   t.frame()
   let read = t.query(view::Role::Menu) is Option::None
   t.run_for(motion::pop_out_ms)
-  { let __mbt_aa_21112 = (rows, panel, seen, chosen.v, sf::presenting(), read, t.find("第1项") is Option::None); if !(__mbt_aa_21112 == ([("第1项", Some(.Off)), ("第2项", Some(.On)), ("第3项", Some(.Off))], Some(true), (true, true, true), "c3", false, true, true)) { panic("assert_eq failed at pick_node_wbtest.mbt:47") } }
+  { let __mbt_aa_21120 = (rows, panel, seen, chosen.v, sf::presenting(), read, t.find("第1项") is Option::None); if !(__mbt_aa_21120 == ([("第1项", Some(.Off)), ("第2项", Some(.On)), ("第3项", Some(.Off))], Some(true), (true, true, true), "c3", false, true, true)) { panic("assert_eq failed at pick_node_wbtest.mbt:47") } }
 }
 
 ///|
@@ -82,7 +82,7 @@ test "pick, short, 大屏 keyboard and mouse: Down to the first, Down again, Ent
   let t2 = pick_at_point(3, chosen2)
   t2.key(ui::key_escape)
   t2.frame()
-  { let __mbt_aa_21113 = (first, chosen2.v, sf::presenting()); let __mbt_aa_21114 = (("c2", false), "", false); if !(__mbt_aa_21113 == __mbt_aa_21114) { panic("assert_eq failed at pick_node_wbtest.mbt:67") } }
+  { let __mbt_aa_21121 = (first, chosen2.v, sf::presenting()); let __mbt_aa_21122 = (("c2", false), "", false); if !(__mbt_aa_21121 == __mbt_aa_21122) { panic("assert_eq failed at pick_node_wbtest.mbt:67") } }
 }
 
 ///|
@@ -109,7 +109,7 @@ test "pick, long, 大屏 keyboard and mouse: its search has the focus; 第11 typ
   t.run_for(ui::move_most_ms)
   t.key(ui::key_code_enter)
   t.frame()
-  { let __mbt_aa_21115 = (shape, all, found, none, chosen.v, sf::presenting()); let __mbt_aa_21116 = ((true, Some((true, "搜索")), 12, true), (true, true), (true, true, "第11"), true, "c11", false); if !(__mbt_aa_21115 == __mbt_aa_21116) { panic("assert_eq failed at pick_node_wbtest.mbt:94") } }
+  { let __mbt_aa_21123 = (shape, all, found, none, chosen.v, sf::presenting()); let __mbt_aa_21124 = ((true, Some((true, "搜索")), 12, true), (true, true), (true, true, "第11"), true, "c11", false); if !(__mbt_aa_21123 == __mbt_aa_21124) { panic("assert_eq failed at pick_node_wbtest.mbt:94") } }
 }
 
 ///|
@@ -123,7 +123,7 @@ test "pick, long, 大屏 keyboard and mouse: a choice clicked: chosen, closed; a
   let t2 = pick_at_point(sf::pick_search_from + 4, chosen2)
   t2.key(ui::key_escape)
   t2.frame()
-  { let __mbt_aa_21117 = (clicked, chosen2.v, sf::presenting()); let __mbt_aa_21118 = (("c5", false), "", false); if !(__mbt_aa_21117 == __mbt_aa_21118) { panic("assert_eq failed at pick_node_wbtest.mbt:111") } }
+  { let __mbt_aa_21125 = (clicked, chosen2.v, sf::presenting()); let __mbt_aa_21126 = (("c5", false), "", false); if !(__mbt_aa_21125 == __mbt_aa_21126) { panic("assert_eq failed at pick_node_wbtest.mbt:111") } }
 }
 
 ///|
@@ -138,7 +138,7 @@ test "pick, long, 大屏 keyboard and mouse: 30 choices, its list no taller than
   t.run_for(ui::move_most_ms)
   let (_, y1b, _, _) = t.get(.Option, label="第1项 最近用过").rect
   mbt_compat::mbt_println(("PICKSAID scroll panel \{mbt_compat::double_to_string(py)} \{mbt_compat::double_to_string(ph)} row1 \{mbt_compat::double_to_string(y1)} -> \{mbt_compat::double_to_string(y1b)} field \{mbt_compat::mbt_debug_render(match (field) { Some(__mbt_dbg_o_0) => mbt_compat::mbt_debug_some({ let __mbt_dbg_t_1 = __mbt_dbg_o_0; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.1))]) }), None => mbt_compat::mbt_debug_none() })} -> \{mbt_compat::mbt_debug_render(match (t.find("搜索")) { Some(__mbt_dbg_o_0) => mbt_compat::mbt_debug_some({ let __mbt_dbg_t_1 = __mbt_dbg_o_0; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.1))]) }), None => mbt_compat::mbt_debug_none() })}").to_string())
-  { let __mbt_aa_21119 = (ph <= sf::pick_list_most + 80.0, y1b < y1, t.find("搜索") == field); let __mbt_aa_21120 = (true, true, true); if !(__mbt_aa_21119 == __mbt_aa_21120) { panic("assert_eq failed at pick_node_wbtest.mbt:126") } }
+  { let __mbt_aa_21127 = (ph <= sf::pick_list_most + 80.0, y1b < y1, t.find("搜索") == field); let __mbt_aa_21128 = (true, true, true); if !(__mbt_aa_21127 == __mbt_aa_21128) { panic("assert_eq failed at pick_node_wbtest.mbt:126") } }
 }
 
 ///|
@@ -150,7 +150,7 @@ test "pick, short, with no search though long: a menu of its choices, no search;
   t.key(ui::key_code_down)
   t.key(ui::key_code_enter)
   t.frame()
-  { let __mbt_aa_21121 = (no_field, chosen.v, sf::presenting()); let __mbt_aa_21122 = (true, "c1", false); if !(__mbt_aa_21121 == __mbt_aa_21122) { panic("assert_eq failed at pick_node_wbtest.mbt:138") } }
+  { let __mbt_aa_21129 = (no_field, chosen.v, sf::presenting()); let __mbt_aa_21130 = (true, "c1", false); if !(__mbt_aa_21129 == __mbt_aa_21130) { panic("assert_eq failed at pick_node_wbtest.mbt:138") } }
 }
 
 ///|
@@ -167,7 +167,7 @@ test "pick, 小屏 touch: a sheet of its choices still; 第3项 tapped: c3" {
   let menus = t.all(view::Role::Menu).length()
   t.tap_text("第3项")
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_21123 = (menus, chosen.v, sf::presenting()); let __mbt_aa_21124 = (0, "c3", false); if !(__mbt_aa_21123 == __mbt_aa_21124) { panic("assert_eq failed at pick_node_wbtest.mbt:155") } }
+  { let __mbt_aa_21131 = (menus, chosen.v, sf::presenting()); let __mbt_aa_21132 = (0, "c3", false); if !(__mbt_aa_21131 == __mbt_aa_21132) { panic("assert_eq failed at pick_node_wbtest.mbt:155") } }
 }
 
 ///|
@@ -176,7 +176,7 @@ test "pick, short, 大屏 keyboard and mouse: drawn by the window's tree, a menu
   let _t = pick_at_point(3, chosen)
   let tree = mbt_compat::opt_unwrap(ui::view_tree())
   let words = mbt_compat::arr_map(mbt_compat::arr_filter(tree.drawn(), fn(d) { d.words == "最近用过" || d.words == "3 个" }), fn(d) { d.words })
-  { let __mbt_aa_21125 = (tree_said(view::Role::Menu, "选一个") is Some(_), words); let __mbt_aa_21126 = (true, ["最近用过", "3 个"]); if !(__mbt_aa_21125 == __mbt_aa_21126) { panic("assert_eq failed at pick_node_wbtest.mbt:164") } }
+  { let __mbt_aa_21133 = (tree_said(view::Role::Menu, "选一个") is Some(_), words); let __mbt_aa_21134 = (true, ["最近用过", "3 个"]); if !(__mbt_aa_21133 == __mbt_aa_21134) { panic("assert_eq failed at pick_node_wbtest.mbt:164") } }
 }
 
 ///|
@@ -187,8 +187,8 @@ test "pick, short, 大屏 keyboard and mouse: what 第1项 is (最近用过) und
   let x_of = fn(w : String) { mbt_compat::arr_map(mbt_compat::arr_filter(tree.drawn(), fn(d) { d.words == w }), fn(d) { d.x }) }
   let (note, words) = (x_of("最近用过"), x_of("第1项"))
   // (each made, once)
-  { let __mbt_aa_21127 = (note.length(), words.length()); let __mbt_aa_21128 = (1, 1); if !(__mbt_aa_21127 == __mbt_aa_21128) { panic("assert_eq failed at pick_node_wbtest.mbt:175") } }
-  { let __mbt_aa_21129 = note; let __mbt_aa_21130 = words; if !(__mbt_aa_21129 == __mbt_aa_21130) { panic("assert_eq failed at pick_node_wbtest.mbt:176") } }
+  { let __mbt_aa_21135 = (note.length(), words.length()); let __mbt_aa_21136 = (1, 1); if !(__mbt_aa_21135 == __mbt_aa_21136) { panic("assert_eq failed at pick_node_wbtest.mbt:175") } }
+  { let __mbt_aa_21137 = note; let __mbt_aa_21138 = words; if !(__mbt_aa_21137 == __mbt_aa_21138) { panic("assert_eq failed at pick_node_wbtest.mbt:176") } }
 }
 
 ///|
@@ -197,7 +197,7 @@ test "pick, long, 大屏 keyboard and mouse: drawn by the window's tree, a panel
   let _t = pick_at_point(sf::pick_search_from + 4, chosen)
   let tree = mbt_compat::opt_unwrap(ui::view_tree())
   let rows = mbt_compat::arr_map(mbt_compat::arr_filter(tree.drawn(), fn(d) { d.words == "第1项" || d.words == "最近用过" }), fn(d) { d.words })
-  { let __mbt_aa_21131 = (tree_said(.Dialog, "选一个") is Some(_), rows); let __mbt_aa_21132 = (true, ["第1项", "最近用过"]); if !(__mbt_aa_21131 == __mbt_aa_21132) { panic("assert_eq failed at pick_node_wbtest.mbt:185") } }
+  { let __mbt_aa_21139 = (tree_said(.Dialog, "选一个") is Some(_), rows); let __mbt_aa_21140 = (true, ["第1项", "最近用过"]); if !(__mbt_aa_21139 == __mbt_aa_21140) { panic("assert_eq failed at pick_node_wbtest.mbt:185") } }
 }
 
 ///|
@@ -211,7 +211,7 @@ test "pick, long, 大屏 keyboard and mouse: the message field focused, opened: 
   let open = said()
   t.key(ui::key_escape)
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_21133 = (before, open, said(), chosen.v); let __mbt_aa_21134 = ("TextField 发消息", "TextField 搜索", "TextField 发消息", ""); if !(__mbt_aa_21133 == __mbt_aa_21134) { panic("assert_eq failed at pick_node_wbtest.mbt:199") } }
+  { let __mbt_aa_21141 = (before, open, said(), chosen.v); let __mbt_aa_21142 = ("TextField 发消息", "TextField 搜索", "TextField 发消息", ""); if !(__mbt_aa_21141 == __mbt_aa_21142) { panic("assert_eq failed at pick_node_wbtest.mbt:199") } }
 }
 
 ///|
@@ -224,7 +224,7 @@ test "pick, long, 大屏 keyboard and mouse: at a point, its panel 6 under it; 8
     let (x, y, w, h) = t.get(.Dialog, label="选一个").rect
     out.push((x, y, w, mbt_compat::double_round((h * 10.0)) / 10.0))
   }
-  { let __mbt_aa_21135 = out; let __mbt_aa_21136 = [(600.0, 306.0, 220.0, 346.0), (600.0, 306.0, 220.0, 378.0)]; if !(__mbt_aa_21135 == __mbt_aa_21136) { panic("assert_eq failed at pick_node_wbtest.mbt:212") } }
+  { let __mbt_aa_21143 = out; let __mbt_aa_21144 = [(600.0, 306.0, 220.0, 346.0), (600.0, 306.0, 220.0, 378.0)]; if !(__mbt_aa_21143 == __mbt_aa_21144) { panic("assert_eq failed at pick_node_wbtest.mbt:212") } }
 }
 
 ///|
@@ -244,7 +244,7 @@ test "pick, long, 大屏 keyboard and mouse: 9 found in a window just tall enoug
     (t.get(.Dialog, label="选一个").rect, t.get(.Option, label="甲9").rect)
   }
   let (whole, grown) = (at(false), at(true))
-  { let __mbt_aa_21137 = grown; let __mbt_aa_21138 = whole; if !(__mbt_aa_21137 == __mbt_aa_21138) { panic("assert_eq failed at pick_node_wbtest.mbt:232") } }
+  { let __mbt_aa_21145 = grown; let __mbt_aa_21146 = whole; if !(__mbt_aa_21145 == __mbt_aa_21146) { panic("assert_eq failed at pick_node_wbtest.mbt:232") } }
 }
 
 ///|
@@ -273,7 +273,7 @@ test "pick, long, 大屏 keyboard and mouse: its last row whole at its list's fo
   let foot2 = dy2 + dh2 - sf::panel_pad
   t2.tap(dx2 + dw2 / 2.0, foot2 + sf::panel_pad / 2.0)
   t2.run_for(ui::move_most_ms)
-  { let __mbt_aa_21139 = (fits, fit_pressed, (chosen2.v, sf::presenting())); let __mbt_aa_21140 = (true, ("c8", false), ("", true)); if !(__mbt_aa_21139 == __mbt_aa_21140) { panic("assert_eq failed at pick_node_wbtest.mbt:261") } }
+  { let __mbt_aa_21147 = (fits, fit_pressed, (chosen2.v, sf::presenting())); let __mbt_aa_21148 = (true, ("c8", false), ("", true)); if !(__mbt_aa_21147 == __mbt_aa_21148) { panic("assert_eq failed at pick_node_wbtest.mbt:261") } }
 }
 
 ///|
@@ -284,7 +284,7 @@ test "pick, long, 大屏 keyboard and mouse: a choice's words 20 a line (第2项
   let (dx, dy, _, _) = t.get(.Dialog, label="选一个").rect
   let tree = mbt_compat::opt_unwrap(ui::view_tree())
   let at = mbt_compat::arr_map(mbt_compat::arr_filter(tree.drawn(), fn(d) { d.words == "第2项" }), fn(d) { (d.x - dx, mbt_compat::double_round(((d.y - dy) * 10.0)) / 10.0, d.h) })
-  { let __mbt_aa_21141 = at; let __mbt_aa_21142 = [(22.0, 96.0, 20.0)]; if !(__mbt_aa_21141 == __mbt_aa_21142) { panic("assert_eq failed at pick_node_wbtest.mbt:272") } }
+  { let __mbt_aa_21149 = at; let __mbt_aa_21150 = [(22.0, 96.0, 20.0)]; if !(__mbt_aa_21149 == __mbt_aa_21150) { panic("assert_eq failed at pick_node_wbtest.mbt:272") } }
 }
 
 ///|
@@ -295,7 +295,7 @@ test "pick, long, 大屏 keyboard and mouse: a choice's value at its row's end (
   let (dx, dy, _, _) = t.get(.Dialog, label="选一个").rect
   let tree = mbt_compat::opt_unwrap(ui::view_tree())
   let at = mbt_compat::arr_map(mbt_compat::arr_filter(tree.drawn(), fn(d) { d.words == "3 条新消息" }), fn(d) { (d.x - dx, mbt_compat::double_round(((d.y - dy) * 10.0)) / 10.0, mbt_compat::double_round((d.h * 10.0)) / 10.0) })
-  { let __mbt_aa_21143 = at; let __mbt_aa_21144 = [(138.0, 133.6, 16.8)]; if !(__mbt_aa_21143 == __mbt_aa_21144) { panic("assert_eq failed at pick_node_wbtest.mbt:283") } }
+  { let __mbt_aa_21151 = at; let __mbt_aa_21152 = [(138.0, 133.6, 16.8)]; if !(__mbt_aa_21151 == __mbt_aa_21152) { panic("assert_eq failed at pick_node_wbtest.mbt:283") } }
 }
 
 ///|
@@ -304,7 +304,7 @@ test "pick, long, 大屏 keyboard and mouse: words typed in its search, the lang
   let base = sffixture::fixture("chat")
   // (the core's language as `lang` says it, where it says one: large_about_tester's)
   let lang = signals::signal("")
-  let src : sfbase::Source = { let __mbt_su_b_21145 : sfbase::Source = base; sfbase::Source::{ topic_read: fn(name, params) {
+  let src : sfbase::Source = { let __mbt_su_b_21153 : sfbase::Source = base; sfbase::Source::{ topic_read: fn(name, params) {
     let got = base.topic(name, params).get().snapshot()
     if name != "prefs" || lang.get() == "" {
       return got
@@ -314,8 +314,8 @@ test "pick, long, 大屏 keyboard and mouse: words typed in its search, the lang
       _ => mbt_compat::ordered_map_new()
     }
     o.set("lang", mbt_compat::MbtJson::String(lang.get()))
-    { let __mbt_su_b_21146 : sfbase::Topic = got; sfbase::Topic::{ value: Some(mbt_compat::MbtJson::Object(o)), error: __mbt_su_b_21146.error, version: __mbt_su_b_21146.version } }
-  }, topic_key: __mbt_su_b_21145.topic_key, topic_keyed: __mbt_su_b_21145.topic_keyed, topic_scope: __mbt_su_b_21145.topic_scope, topic_alive: __mbt_su_b_21145.topic_alive, topic_lease_own: __mbt_su_b_21145.topic_lease_own, waits: __mbt_su_b_21145.waits, generation: __mbt_su_b_21145.generation, call: __mbt_su_b_21145.call, call_bytes: __mbt_su_b_21145.call_bytes, read_bytes: __mbt_su_b_21145.read_bytes, read_going: __mbt_su_b_21145.read_going, stream: __mbt_su_b_21145.stream, cancel: __mbt_su_b_21145.cancel, sign_in: __mbt_su_b_21145.sign_in, signing_in: __mbt_su_b_21145.signing_in, sign_in_step: __mbt_su_b_21145.sign_in_step, picture: __mbt_su_b_21145.picture, picture_waits: __mbt_su_b_21145.picture_waits, fatal: __mbt_su_b_21145.fatal, file: __mbt_su_b_21145.file, poster: __mbt_su_b_21145.poster, draft_picture: __mbt_su_b_21145.draft_picture, images: __mbt_su_b_21145.images, now: __mbt_su_b_21145.now, leave: __mbt_su_b_21145.leave, release: __mbt_su_b_21145.release, refresh: __mbt_su_b_21145.refresh, read_only: __mbt_su_b_21145.read_only, reads_ahead: __mbt_su_b_21145.reads_ahead, asks_devices: __mbt_su_b_21145.asks_devices, asks_outline: __mbt_su_b_21145.asks_outline, switches_ahead: __mbt_su_b_21145.switches_ahead, asks_station_updates: __mbt_su_b_21145.asks_station_updates, asks_station_move: __mbt_su_b_21145.asks_station_move, asks_station_workspaces: __mbt_su_b_21145.asks_station_workspaces, asks_terminals: __mbt_su_b_21145.asks_terminals, asks_agent_rates: __mbt_su_b_21145.asks_agent_rates, swr_views: __mbt_su_b_21145.swr_views, gates_opens: __mbt_su_b_21145.gates_opens } }
+    { let __mbt_su_b_21154 : sfbase::Topic = got; sfbase::Topic::{ value: Some(mbt_compat::MbtJson::Object(o)), error: __mbt_su_b_21154.error, version: __mbt_su_b_21154.version } }
+  }, topic_key: __mbt_su_b_21153.topic_key, topic_keyed: __mbt_su_b_21153.topic_keyed, topic_scope: __mbt_su_b_21153.topic_scope, topic_alive: __mbt_su_b_21153.topic_alive, topic_lease_own: __mbt_su_b_21153.topic_lease_own, waits: __mbt_su_b_21153.waits, generation: __mbt_su_b_21153.generation, call: __mbt_su_b_21153.call, call_bytes: __mbt_su_b_21153.call_bytes, read_bytes: __mbt_su_b_21153.read_bytes, read_going: __mbt_su_b_21153.read_going, stream: __mbt_su_b_21153.stream, cancel: __mbt_su_b_21153.cancel, sign_in: __mbt_su_b_21153.sign_in, signing_in: __mbt_su_b_21153.signing_in, sign_in_step: __mbt_su_b_21153.sign_in_step, picture: __mbt_su_b_21153.picture, picture_waits: __mbt_su_b_21153.picture_waits, fatal: __mbt_su_b_21153.fatal, file: __mbt_su_b_21153.file, poster: __mbt_su_b_21153.poster, draft_picture: __mbt_su_b_21153.draft_picture, images: __mbt_su_b_21153.images, now: __mbt_su_b_21153.now, leave: __mbt_su_b_21153.leave, release: __mbt_su_b_21153.release, refresh: __mbt_su_b_21153.refresh, read_only: __mbt_su_b_21153.read_only, reads_ahead: __mbt_su_b_21153.reads_ahead, asks_devices: __mbt_su_b_21153.asks_devices, asks_outline: __mbt_su_b_21153.asks_outline, switches_ahead: __mbt_su_b_21153.switches_ahead, asks_station_updates: __mbt_su_b_21153.asks_station_updates, asks_station_move: __mbt_su_b_21153.asks_station_move, asks_station_workspaces: __mbt_su_b_21153.asks_station_workspaces, asks_terminals: __mbt_su_b_21153.asks_terminals, asks_agent_rates: __mbt_su_b_21153.asks_agent_rates, swr_views: __mbt_su_b_21153.swr_views, gates_opens: __mbt_su_b_21153.gates_opens } }
   wide_src.v = Some(src)
   sfbase::open_chat(chat_a)
   let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=1280.0, h=800.0, platform=0, loc="src/sfapp/pick_node_wbtest.mbt:309:11-309:101@stillfail")
@@ -336,7 +336,7 @@ test "pick, long, 大屏 keyboard and mouse: words typed in its search, the lang
   t.stepped()
   t.run_for(ui::move_most_ms)
   let back = mbt_compat::opt_map(t.focused(), fn(s) { s.label })
-  { let __mbt_aa_21147 = (mbt_compat::opt_map(after, fn(s) { (s.role is .TextField, s.label, s.id == before.id) }), words, back); let __mbt_aa_21148 = (Some((true, "Search", true)), "第1", Some("搜索")); if !(__mbt_aa_21147 == __mbt_aa_21148) { panic("assert_eq failed at pick_node_wbtest.mbt:327") } }
+  { let __mbt_aa_21155 = (mbt_compat::opt_map(after, fn(s) { (s.role is .TextField, s.label, s.id == before.id) }), words, back); let __mbt_aa_21156 = (Some((true, "Search", true)), "第1", Some("搜索")); if !(__mbt_aa_21155 == __mbt_aa_21156) { panic("assert_eq failed at pick_node_wbtest.mbt:327") } }
 }
 
 ///|
@@ -362,7 +362,7 @@ test "pick, long, 大屏 keyboard and mouse: the keys in its search; ↓ passes 
   let still = mbt_compat::opt_map(t.focused(), fn(s) { s.role is .TextField })
   t.key(ui::key_code_enter)
   t.frame()
-  { let __mbt_aa_21149 = (in_search, first, still, chosen.v, sf::presenting()); let __mbt_aa_21150 = (Some(true), true, Some(true), "c3", false); if !(__mbt_aa_21149 == __mbt_aa_21150) { panic("assert_eq failed at pick_node_wbtest.mbt:356") } }
+  { let __mbt_aa_21157 = (in_search, first, still, chosen.v, sf::presenting()); let __mbt_aa_21158 = (Some(true), true, Some(true), "c3", false); if !(__mbt_aa_21157 == __mbt_aa_21158) { panic("assert_eq failed at pick_node_wbtest.mbt:356") } }
 }
 
 ///|
@@ -375,7 +375,7 @@ test "pick, long, 大屏 keyboard and mouse: ↑ from the first goes round to th
   t.frame()
   t.key(ui::key_code_enter)
   t.frame()
-  { let __mbt_aa_21151 = (chosen.v, sf::presenting()); let __mbt_aa_21152 = ("c1", false); if !(__mbt_aa_21151 == __mbt_aa_21152) { panic("assert_eq failed at pick_node_wbtest.mbt:369") } }
+  { let __mbt_aa_21159 = (chosen.v, sf::presenting()); let __mbt_aa_21160 = ("c1", false); if !(__mbt_aa_21159 == __mbt_aa_21160) { panic("assert_eq failed at pick_node_wbtest.mbt:369") } }
 }
 
 ///|
@@ -389,5 +389,5 @@ test "pick, long, 大屏 keyboard and mouse: 第1 typed, Escape: what is typed c
   let cleared = (t.field_words(), sf::presenting(), t.find("第5项") is Some(_))
   t.key(ui::key_escape)
   t.frame()
-  { let __mbt_aa_21153 = (cleared, chosen.v, sf::presenting()); let __mbt_aa_21154 = (("", true, true), "", false); if !(__mbt_aa_21153 == __mbt_aa_21154) { panic("assert_eq failed at pick_node_wbtest.mbt:383") } }
+  { let __mbt_aa_21161 = (cleared, chosen.v, sf::presenting()); let __mbt_aa_21162 = (("", true, true), "", false); if !(__mbt_aa_21161 == __mbt_aa_21162) { panic("assert_eq failed at pick_node_wbtest.mbt:383") } }
 }

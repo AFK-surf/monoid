@@ -2,11 +2,11 @@
 // source: owned_chat_row_wbtest.mbt
 // target: native
 // mbt2pion_commit: fec22e3e48e3077962e8613abb1db89de37c5acf
-// toolchain_lock: 99a367a2427a2007d9b02042fd01f0f4bc8a9658f3e4fcee4c2f20858ca8befa
-// source_commit: ea2f6be96149cfe5ddb109105dde9063c74d3e8e
+// toolchain_lock: e326f72671daf5c7064c3b42fbb3caad768fcf3b8bd6a3fe197ec95713603657
+// source_commit: f76cc3ed7f9c65321b85d57be777a3cfddb9205f
 // api_map_sha256: 5353ca3b09bc2d76765310b5aa04e253d1d8a1c44dfc9e7dcc0cf6f2b2b5599c
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
-// abi-sha256: 4c5ba787bcce12611adef46772d51d6929c2105ac2fcfd53327e37deb1a323ff
+// abi-sha256: 6d34ca399f01d23a1a0d5d06d7eaeafc3b117be7f0d9dc6141d0019a94467bd8
 
 import "core"
 import "mbt_compat"
@@ -40,19 +40,19 @@ fn owned_row_left_case(another_owner : Bool, row_owned : Bool, cancel? : Bool, p
   let client = core::Client::new(fn(s) { sent.push(s) })
   let base = sfbase::made_source()
   let normalize = fn(name : String, params : mbt_compat::OrderedMap[String, mbt_compat::MbtJson]) { sfbase::core_topic_params(name, params) }
-  let src : sfbase::Source = { let __mbt_su_b_19746 = base; let __mbt_su_f_19747 : (String, mbt_compat::OrderedMap[String, mbt_compat::MbtJson]) -> String = fn(name, params) { sfbase::wire_topic_key(name, normalize(name, params)) }; let __mbt_su_f_19748 : (String, mbt_compat::OrderedMap[String, mbt_compat::MbtJson], String, Array[String]) -> Option[signals::KeyedList[String, mbt_compat::MbtJson]] = fn(_, _, _, _) { Option::None }; let __mbt_su_f_19749 : (String, mbt_compat::OrderedMap[String, mbt_compat::MbtJson]) -> sfbase::Topic = fn(name, params) {
+  let src : sfbase::Source = { let __mbt_su_b_19754 = base; let __mbt_su_f_19755 : (String, mbt_compat::OrderedMap[String, mbt_compat::MbtJson]) -> String = fn(name, params) { sfbase::wire_topic_key(name, normalize(name, params)) }; let __mbt_su_f_19756 : (String, mbt_compat::OrderedMap[String, mbt_compat::MbtJson], String, Array[String]) -> Option[signals::KeyedList[String, mbt_compat::MbtJson]] = fn(_, _, _, _) { Option::None }; let __mbt_su_f_19757 : (String, mbt_compat::OrderedMap[String, mbt_compat::MbtJson]) -> sfbase::Topic = fn(name, params) {
     if name != "chat" { return (base.topic_read)(name, params) }
     let sub = client.follow_topic(name, params=normalize(name, params))
     sfbase::Topic::{ value: sub.value, error: sub.error, version: sub.version }
-  }; let __mbt_su_f_19750 : (String, mbt_compat::OrderedMap[String, mbt_compat::MbtJson]) -> Bool = fn(name, params) {
+  }; let __mbt_su_f_19758 : (String, mbt_compat::OrderedMap[String, mbt_compat::MbtJson]) -> Bool = fn(name, params) {
     if name == "chat" { client.follow_topic(name, params=normalize(name, params)).waiting } else { false }
-  }; let __mbt_su_f_19751 : (String, mbt_compat::OrderedMap[String, mbt_compat::MbtJson], sfbase::TopicLeave) -> Unit = fn(name, params, __reason) {
+  }; let __mbt_su_f_19759 : (String, mbt_compat::OrderedMap[String, mbt_compat::MbtJson], sfbase::TopicLeave) -> Unit = fn(name, params, __reason) {
     if __reason is sfbase::TopicLeave::Owned(__stop) {
       if name == "chat" { cancels.push(mbt_compat::MbtJson::Object(params).stringify()) }
       __stop()
       return
     }
-    if name == "chat" { client.leave_topic(name, params=normalize(name, params)) } }; let __mbt_su_f_19752 : (String, mbt_compat::OrderedMap[String, mbt_compat::MbtJson]) -> Unit = fn(name, params) { if name == "chat" { client.release_topic(name, params=normalize(name, params)) } }; sfbase::Source::{ ..__mbt_su_b_19746, topic_key: __mbt_su_f_19747, topic_keyed: __mbt_su_f_19748, topic_read: __mbt_su_f_19749, waits: __mbt_su_f_19750, leave: __mbt_su_f_19751, release: __mbt_su_f_19752 } }
+    if name == "chat" { client.leave_topic(name, params=normalize(name, params)) } }; let __mbt_su_f_19760 : (String, mbt_compat::OrderedMap[String, mbt_compat::MbtJson]) -> Unit = fn(name, params) { if name == "chat" { client.release_topic(name, params=normalize(name, params)) } }; sfbase::Source::{ ..__mbt_su_b_19754, topic_key: __mbt_su_f_19755, topic_keyed: __mbt_su_f_19756, topic_read: __mbt_su_f_19757, waits: __mbt_su_f_19758, leave: __mbt_su_f_19759, release: __mbt_su_f_19760 } }
   let item = sfbase::ChatItem::{ ..sfpages::sample_chat(0), title: "Owned row", station: "ws1/st1" }
   let chat : sfbase::ChatRef = sfbase::ChatRef::{ station: item.station, session: item.session, title: item.title, station_name: item.station_name }
   let raw = sfbase::chat_params(chat)
@@ -98,12 +98,12 @@ fn owned_row_left_case(another_owner : Bool, row_owned : Bool, cancel? : Bool, p
   let (x, y) = mbt_compat::opt_unwrap(t.find(item.title))
   let before_press = mbt_compat::arr_filter(sent, fn(s) { s.contains("\"subscribe\":") }).length()
   t.press_at(x, y)
-  { let __mbt_aa_19753 = mbt_compat::arr_filter(sent, fn(s) { s.contains("\"subscribe\":") }).length(); let __mbt_aa_19754 = before_press; let __mbt_aa_19755 : String = "the retained row waits for its press to show"; if !(__mbt_aa_19753 == __mbt_aa_19754) { panic("assert_eq failed at owned_chat_row_wbtest.mbt:91" + ": " + __mbt_aa_19755) } }
+  { let __mbt_aa_19761 = mbt_compat::arr_filter(sent, fn(s) { s.contains("\"subscribe\":") }).length(); let __mbt_aa_19762 = before_press; let __mbt_aa_19763 : String = "the retained row waits for its press to show"; if !(__mbt_aa_19761 == __mbt_aa_19762) { panic("assert_eq failed at owned_chat_row_wbtest.mbt:91" + ": " + __mbt_aa_19763) } }
   t.run_for(ui::tap_indication_ms)
   match client.peek_topic("chat", params=params) {
     Some(sub) => {
 
-      if legacy is Some(old) { { let __mbt_aa_19757 = physical_equal(old, sub); let __mbt_aa_19758 : String = "the row shared the legacy reader's subscription"; if !(__mbt_aa_19757) { panic("assertion failed at owned_chat_row_wbtest.mbt:98: " + __mbt_aa_19758) } } }
+      if legacy is Some(old) { { let __mbt_aa_19765 = physical_equal(old, sub); let __mbt_aa_19766 : String = "the row shared the legacy reader's subscription"; if !(__mbt_aa_19765) { panic("assertion failed at owned_chat_row_wbtest.mbt:98: " + __mbt_aa_19766) } } }
       if cancel {
         if another_owner { mbt_compat::opt_unwrap(extra.v).topic("chat", raw).get() |> ignore }
         if long_hold {
@@ -113,34 +113,34 @@ fn owned_row_left_case(another_owner : Bool, row_owned : Bool, cancel? : Bool, p
           t.touch(3, x, y)
           t.draw()
         }
-        { let __mbt_aa_19759 = cancels; let __mbt_aa_19760 = [mbt_compat::MbtJson::Object(raw).stringify()]; let __mbt_aa_19761 : String = "the row reports exactly its own cancelled prefetch"; if !(__mbt_aa_19759 == __mbt_aa_19760) { panic("assert_eq failed at owned_chat_row_wbtest.mbt:108" + ": " + __mbt_aa_19761) } }
+        { let __mbt_aa_19767 = cancels; let __mbt_aa_19768 = [mbt_compat::MbtJson::Object(raw).stringify()]; let __mbt_aa_19769 : String = "the row reports exactly its own cancelled prefetch"; if !(__mbt_aa_19767 == __mbt_aa_19768) { panic("assert_eq failed at owned_chat_row_wbtest.mbt:108" + ": " + __mbt_aa_19769) } }
         if page_already_open {
-          { let __mbt_aa_19762 = mbt_compat::ordered_map_contains_mapkey(sfbase::readings, chat.station + "\u{1}" + chat.session); let __mbt_aa_19763 : String = "the chat page is registered as open"; if !(__mbt_aa_19762) { panic("assertion failed at owned_chat_row_wbtest.mbt:110: " + __mbt_aa_19763) } }
-          { let __mbt_aa_19764 = physical_equal(sub, mbt_compat::opt_unwrap(client.peek_topic("chat", params=params))); let __mbt_aa_19765 : String = "the open page still owns the chat"; if !(__mbt_aa_19764) { panic("assertion failed at owned_chat_row_wbtest.mbt:111: " + __mbt_aa_19765) } }
+          { let __mbt_aa_19770 = mbt_compat::ordered_map_contains_mapkey(sfbase::readings, chat.station + "\u{1}" + chat.session); let __mbt_aa_19771 : String = "the chat page is registered as open"; if !(__mbt_aa_19770) { panic("assertion failed at owned_chat_row_wbtest.mbt:110: " + __mbt_aa_19771) } }
+          { let __mbt_aa_19772 = physical_equal(sub, mbt_compat::opt_unwrap(client.peek_topic("chat", params=params))); let __mbt_aa_19773 : String = "the open page still owns the chat"; if !(__mbt_aa_19772) { panic("assertion failed at owned_chat_row_wbtest.mbt:111: " + __mbt_aa_19773) } }
           chat_left(mbt_compat::opt_unwrap(page_source.v), chat)
           page_shows.set(false)
-          { let __mbt_aa_19766 = page_disposed.v; let __mbt_aa_19767 = 1; let __mbt_aa_19768 : String = "the open page was disposed"; if !(__mbt_aa_19766 == __mbt_aa_19767) { panic("assert_eq failed at owned_chat_row_wbtest.mbt:114" + ": " + __mbt_aa_19768) } }
+          { let __mbt_aa_19774 = page_disposed.v; let __mbt_aa_19775 = 1; let __mbt_aa_19776 : String = "the open page was disposed"; if !(__mbt_aa_19774 == __mbt_aa_19775) { panic("assert_eq failed at owned_chat_row_wbtest.mbt:114" + ": " + __mbt_aa_19776) } }
         } else if another_owner {
-          { let __mbt_aa_19769 = physical_equal(sub, mbt_compat::opt_unwrap(client.peek_topic("chat", params=params))); let __mbt_aa_19770 : String = "cancel leaves the independent reader"; if !(__mbt_aa_19769) { panic("assertion failed at owned_chat_row_wbtest.mbt:116: " + __mbt_aa_19770) } }
-          { let __mbt_aa_19771 = mbt_compat::arr_filter(sent, fn(s) { s.contains("\"unsubscribe\":true") }).length(); let __mbt_aa_19772 = 0; if !(__mbt_aa_19771 == __mbt_aa_19772) { panic("assert_eq failed at owned_chat_row_wbtest.mbt:117") } }
+          { let __mbt_aa_19777 = physical_equal(sub, mbt_compat::opt_unwrap(client.peek_topic("chat", params=params))); let __mbt_aa_19778 : String = "cancel leaves the independent reader"; if !(__mbt_aa_19777) { panic("assertion failed at owned_chat_row_wbtest.mbt:116: " + __mbt_aa_19778) } }
+          { let __mbt_aa_19779 = mbt_compat::arr_filter(sent, fn(s) { s.contains("\"unsubscribe\":true") }).length(); let __mbt_aa_19780 = 0; if !(__mbt_aa_19779 == __mbt_aa_19780) { panic("assert_eq failed at owned_chat_row_wbtest.mbt:117") } }
           client.receive_json(mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("id", mbt_compat::MbtJson::Number(sub.id.to_double(), Option::None)), ("value", mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("text", mbt_compat::MbtJson::String("still following"))])))])))
-          { let __mbt_aa_19773 = settings::text(mbt_compat::opt_unwrap(extra.v).topic("chat", raw).get().value, "text"); let __mbt_aa_19774 = "still following"; if !(__mbt_aa_19773 == __mbt_aa_19774) { panic("assert_eq failed at owned_chat_row_wbtest.mbt:119") } }
+          { let __mbt_aa_19781 = settings::text(mbt_compat::opt_unwrap(extra.v).topic("chat", raw).get().value, "text"); let __mbt_aa_19782 = "still following"; if !(__mbt_aa_19781 == __mbt_aa_19782) { panic("assert_eq failed at owned_chat_row_wbtest.mbt:119") } }
         }
         extra_tree.dispose()
         if release_row_after {
-          { let __mbt_aa_19775 = client.peek_topic("chat", params=params) is Option::None; let __mbt_aa_19776 : String = "the row has already released its prefetch"; if !(__mbt_aa_19775) { panic("assertion failed at owned_chat_row_wbtest.mbt:123: " + __mbt_aa_19776) } }
+          { let __mbt_aa_19783 = client.peek_topic("chat", params=params) is Option::None; let __mbt_aa_19784 : String = "the row has already released its prefetch"; if !(__mbt_aa_19783) { panic("assertion failed at owned_chat_row_wbtest.mbt:123: " + __mbt_aa_19784) } }
         }
         if legacy is Some(old) {
-          { let __mbt_aa_19777 = client.peek_topic("chat", params=params) is Some(s) && physical_equal(old, s); let __mbt_aa_19778 : String = "cancelling the row preserves the independent legacy reader"; if !(__mbt_aa_19777) { panic("assertion failed at owned_chat_row_wbtest.mbt:126: " + __mbt_aa_19778) } }
-          { let __mbt_aa_19779 = lease_ended(sent, old.id); let __mbt_aa_19780 = 0; if !(__mbt_aa_19779 == __mbt_aa_19780) { panic("assert_eq failed at owned_chat_row_wbtest.mbt:127") } }
+          { let __mbt_aa_19785 = client.peek_topic("chat", params=params) is Some(s) && physical_equal(old, s); let __mbt_aa_19786 : String = "cancelling the row preserves the independent legacy reader"; if !(__mbt_aa_19785) { panic("assertion failed at owned_chat_row_wbtest.mbt:126: " + __mbt_aa_19786) } }
+          { let __mbt_aa_19787 = lease_ended(sent, old.id); let __mbt_aa_19788 = 0; if !(__mbt_aa_19787 == __mbt_aa_19788) { panic("assert_eq failed at owned_chat_row_wbtest.mbt:127") } }
           client.receive_json(mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("id", mbt_compat::MbtJson::Number(old.id.to_double(), Option::None)), ("value", mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("text", mbt_compat::MbtJson::String("legacy still following"))])))])))
-          { let __mbt_aa_19781 = settings::text(old.value, "text"); let __mbt_aa_19782 = "legacy still following"; if !(__mbt_aa_19781 == __mbt_aa_19782) { panic("assert_eq failed at owned_chat_row_wbtest.mbt:129") } }
+          { let __mbt_aa_19789 = settings::text(old.value, "text"); let __mbt_aa_19790 = "legacy still following"; if !(__mbt_aa_19789 == __mbt_aa_19790) { panic("assert_eq failed at owned_chat_row_wbtest.mbt:129") } }
           client.leave_topic("chat", params=params)
         }
-        { let __mbt_aa_19783 = client.peek_topic("chat", params=params) is Option::None; let __mbt_aa_19784 : String = "the row and all page readers have left"; if !(__mbt_aa_19783) { panic("assertion failed at owned_chat_row_wbtest.mbt:132: " + __mbt_aa_19784) } }
-        { let __mbt_aa_19785 = mbt_compat::arr_filter(sent, fn(s) { s.contains("\"subscribe\":") }).length(); let __mbt_aa_19786 = 1; if !(__mbt_aa_19785 == __mbt_aa_19786) { panic("assert_eq failed at owned_chat_row_wbtest.mbt:133") } }
-        { let __mbt_aa_19787 = mbt_compat::arr_filter(sent, fn(s) { s.contains("\"unsubscribe\":true") }).length(); let __mbt_aa_19788 = 1; if !(__mbt_aa_19787 == __mbt_aa_19788) { panic("assert_eq failed at owned_chat_row_wbtest.mbt:134") } }
-        { let __mbt_aa_19789 = lease_ended(sent, sub.id); let __mbt_aa_19790 = 1; let __mbt_aa_19791 : String = "the original subscription ended exactly once"; if !(__mbt_aa_19789 == __mbt_aa_19790) { panic("assert_eq failed at owned_chat_row_wbtest.mbt:135" + ": " + __mbt_aa_19791) } }
+        { let __mbt_aa_19791 = client.peek_topic("chat", params=params) is Option::None; let __mbt_aa_19792 : String = "the row and all page readers have left"; if !(__mbt_aa_19791) { panic("assertion failed at owned_chat_row_wbtest.mbt:132: " + __mbt_aa_19792) } }
+        { let __mbt_aa_19793 = mbt_compat::arr_filter(sent, fn(s) { s.contains("\"subscribe\":") }).length(); let __mbt_aa_19794 = 1; if !(__mbt_aa_19793 == __mbt_aa_19794) { panic("assert_eq failed at owned_chat_row_wbtest.mbt:133") } }
+        { let __mbt_aa_19795 = mbt_compat::arr_filter(sent, fn(s) { s.contains("\"unsubscribe\":true") }).length(); let __mbt_aa_19796 = 1; if !(__mbt_aa_19795 == __mbt_aa_19796) { panic("assert_eq failed at owned_chat_row_wbtest.mbt:134") } }
+        { let __mbt_aa_19797 = lease_ended(sent, sub.id); let __mbt_aa_19798 = 1; let __mbt_aa_19799 : String = "the original subscription ended exactly once"; if !(__mbt_aa_19797 == __mbt_aa_19798) { panic("assert_eq failed at owned_chat_row_wbtest.mbt:135" + ": " + __mbt_aa_19799) } }
         ui::run_let_go()
         return
       }
@@ -150,17 +150,17 @@ fn owned_row_left_case(another_owner : Bool, row_owned : Bool, cancel? : Bool, p
         // Dispatch the up event with no app frame; construct the new page and read only after that event.
         if row_view_ends_during_open {
           let original_shell = sfbase::shell.v
-          { let __mbt_r = sfbase::shell; __mbt_r.v = ({ let __mbt_su_b_19792 : sfbase::Shell = original_shell; sfbase::Shell::{ home: __mbt_su_b_19792.home, close_overlays: __mbt_su_b_19792.close_overlays, open_invite: __mbt_su_b_19792.open_invite, open_login: __mbt_su_b_19792.open_login, behind: __mbt_su_b_19792.behind, open: fn(page) { disposed_during_open.v = true; mbt_compat::opt_unwrap(external_tree).dispose(); (original_shell.open)(page) }, open_over: __mbt_su_b_19792.open_over, detail: __mbt_su_b_19792.detail, beside: __mbt_su_b_19792.beside, beside_for: __mbt_su_b_19792.beside_for, beside_room: __mbt_su_b_19792.beside_room, back: __mbt_su_b_19792.back, show: __mbt_su_b_19792.show, bring: __mbt_su_b_19792.bring, notice_on_board: __mbt_su_b_19792.notice_on_board, edit_rail: __mbt_su_b_19792.edit_rail } }) }
+          { let __mbt_r = sfbase::shell; __mbt_r.v = ({ let __mbt_su_b_19800 : sfbase::Shell = original_shell; sfbase::Shell::{ home: __mbt_su_b_19800.home, close_overlays: __mbt_su_b_19800.close_overlays, open_invite: __mbt_su_b_19800.open_invite, open_login: __mbt_su_b_19800.open_login, behind: __mbt_su_b_19800.behind, open: fn(page) { disposed_during_open.v = true; mbt_compat::opt_unwrap(external_tree).dispose(); (original_shell.open)(page) }, open_over: __mbt_su_b_19800.open_over, detail: __mbt_su_b_19800.detail, beside: __mbt_su_b_19800.beside, beside_for: __mbt_su_b_19800.beside_for, beside_room: __mbt_su_b_19800.beside_room, back: __mbt_su_b_19800.back, show: __mbt_su_b_19800.show, bring: __mbt_su_b_19800.bring, notice_on_board: __mbt_su_b_19800.notice_on_board, edit_rail: __mbt_su_b_19800.edit_rail } }) }
         }
         t.touch(2, x, y)
-        if row_view_ends_during_open { { let __mbt_aa_19793 = disposed_during_open.v; let __mbt_aa_19794 : String = "the row owner ended inside the open callback"; if !(__mbt_aa_19793) { panic("assertion failed at owned_chat_row_wbtest.mbt:151: " + __mbt_aa_19794) } } }
+        if row_view_ends_during_open { { let __mbt_aa_19801 = disposed_during_open.v; let __mbt_aa_19802 : String = "the row owner ended inside the open callback"; if !(__mbt_aa_19801) { panic("assertion failed at owned_chat_row_wbtest.mbt:151: " + __mbt_aa_19802) } } }
         if external_tree is Some(row_owner) {
           let (serial, _) = sfbase::app.nav.top_stay()
-          { let __mbt_aa_19795 = sfbase::chat_open_is_pending(serial); let __mbt_aa_19796 : String = "the row registered a pending handover"; if !(__mbt_aa_19795) { panic("assertion failed at owned_chat_row_wbtest.mbt:154: " + __mbt_aa_19796) } }
+          { let __mbt_aa_19803 = sfbase::chat_open_is_pending(serial); let __mbt_aa_19804 : String = "the row registered a pending handover"; if !(__mbt_aa_19803) { panic("assertion failed at owned_chat_row_wbtest.mbt:154: " + __mbt_aa_19804) } }
           row_owner.dispose()
           let current = client.peek_topic("chat", params=params)
-          { let __mbt_aa_19797 = current is Some(s) && physical_equal(s, sub); let __mbt_aa_19798 : String = "the pending handover outlives the row's view; current_id=\{mbt_compat::mbt_debug_render(match (mbt_compat::opt_map(current, fn(s) { s.id })) { Some(__mbt_dbg_o_0) => mbt_compat::mbt_debug_some(mbt_compat::mbt_debug_leaf((__mbt_dbg_o_0).to_string())), None => mbt_compat::mbt_debug_none() })}, original_id=\{sub.id}, original_unsubscribes=\{lease_ended(sent, sub.id)}, messages=\{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = sent; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_19797) { panic("assertion failed at owned_chat_row_wbtest.mbt:157: " + __mbt_aa_19798) } }
-          { let __mbt_aa_19799 = lease_ended(sent, sub.id); let __mbt_aa_19800 = 0; let __mbt_aa_19801 : String = "the original subscription stayed active"; if !(__mbt_aa_19799 == __mbt_aa_19800) { panic("assert_eq failed at owned_chat_row_wbtest.mbt:158" + ": " + __mbt_aa_19801) } }
+          { let __mbt_aa_19805 = current is Some(s) && physical_equal(s, sub); let __mbt_aa_19806 : String = "the pending handover outlives the row's view; current_id=\{mbt_compat::mbt_debug_render(match (mbt_compat::opt_map(current, fn(s) { s.id })) { Some(__mbt_dbg_o_0) => mbt_compat::mbt_debug_some(mbt_compat::mbt_debug_leaf((__mbt_dbg_o_0).to_string())), None => mbt_compat::mbt_debug_none() })}, original_id=\{sub.id}, original_unsubscribes=\{lease_ended(sent, sub.id)}, messages=\{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = sent; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_19805) { panic("assertion failed at owned_chat_row_wbtest.mbt:157: " + __mbt_aa_19806) } }
+          { let __mbt_aa_19807 = lease_ended(sent, sub.id); let __mbt_aa_19808 = 0; let __mbt_aa_19809 : String = "the original subscription stayed active"; if !(__mbt_aa_19807 == __mbt_aa_19808) { panic("assert_eq failed at owned_chat_row_wbtest.mbt:158" + ": " + __mbt_aa_19809) } }
         }
         after_page.v = Some(view::Tree::new(fn(page) {
           page_entry.v = Some(page)
@@ -176,34 +176,34 @@ fn owned_row_left_case(another_owner : Bool, row_owned : Bool, cancel? : Bool, p
       let (serial, _) = sfbase::app.nav.top_stay()
       let page_reads = sfbase::page_chat_reader(mbt_compat::opt_unwrap(page_source.v), mbt_compat::opt_unwrap(page_entry.v), serial)
       page_reads(.Chat(chat))
-      { let __mbt_aa_19802 = sfbase::app.nav.top() is .Chat(_); let __mbt_aa_19803 : String = "the real row opened"; if !(__mbt_aa_19802) { panic("assertion failed at owned_chat_row_wbtest.mbt:174: " + __mbt_aa_19803) } }
+      { let __mbt_aa_19810 = sfbase::app.nav.top() is .Chat(_); let __mbt_aa_19811 : String = "the real row opened"; if !(__mbt_aa_19810) { panic("assertion failed at owned_chat_row_wbtest.mbt:174: " + __mbt_aa_19811) } }
       chat_left(mbt_compat::opt_unwrap(row_source.v), chat)
-      { let __mbt_aa_19804 = physical_equal(sub, mbt_compat::opt_unwrap(client.peek_topic("chat", params=params))); let __mbt_aa_19805 : String = "the page still owns the prefetched subscription"; if !(__mbt_aa_19804) { panic("assertion failed at owned_chat_row_wbtest.mbt:176: " + __mbt_aa_19805) } }
-      { let __mbt_aa_19806 = mbt_compat::arr_filter(sent, fn(s) { s.contains("\"unsubscribe\":true") }).length(); let __mbt_aa_19807 = 0; if !(__mbt_aa_19806 == __mbt_aa_19807) { panic("assert_eq failed at owned_chat_row_wbtest.mbt:177") } }
+      { let __mbt_aa_19812 = physical_equal(sub, mbt_compat::opt_unwrap(client.peek_topic("chat", params=params))); let __mbt_aa_19813 : String = "the page still owns the prefetched subscription"; if !(__mbt_aa_19812) { panic("assertion failed at owned_chat_row_wbtest.mbt:176: " + __mbt_aa_19813) } }
+      { let __mbt_aa_19814 = mbt_compat::arr_filter(sent, fn(s) { s.contains("\"unsubscribe\":true") }).length(); let __mbt_aa_19815 = 0; if !(__mbt_aa_19814 == __mbt_aa_19815) { panic("assert_eq failed at owned_chat_row_wbtest.mbt:177") } }
       match after_page.v {
         Some(page) => page.dispose()
         Option::None => page_shows.set(false)
       }
-      { let __mbt_aa_19808 = page_disposed.v; let __mbt_aa_19809 = 1; let __mbt_aa_19810 : String = "the fixture page was disposed"; if !(__mbt_aa_19808 == __mbt_aa_19809) { panic("assert_eq failed at owned_chat_row_wbtest.mbt:182" + ": " + __mbt_aa_19810) } }
+      { let __mbt_aa_19816 = page_disposed.v; let __mbt_aa_19817 = 1; let __mbt_aa_19818 : String = "the fixture page was disposed"; if !(__mbt_aa_19816 == __mbt_aa_19817) { panic("assert_eq failed at owned_chat_row_wbtest.mbt:182" + ": " + __mbt_aa_19818) } }
       if another_owner {
-        { let __mbt_aa_19811 = physical_equal(sub, mbt_compat::opt_unwrap(client.peek_topic("chat", params=params))); let __mbt_aa_19812 : String = "the independent owner still follows"; if !(__mbt_aa_19811) { panic("assertion failed at owned_chat_row_wbtest.mbt:184: " + __mbt_aa_19812) } }
+        { let __mbt_aa_19819 = physical_equal(sub, mbt_compat::opt_unwrap(client.peek_topic("chat", params=params))); let __mbt_aa_19820 : String = "the independent owner still follows"; if !(__mbt_aa_19819) { panic("assertion failed at owned_chat_row_wbtest.mbt:184: " + __mbt_aa_19820) } }
       } else {
-        { let __mbt_aa_19813 = client.peek_topic("chat", params=params) is Option::None; let __mbt_aa_19814 : String = "the final owner released the chat"; if !(__mbt_aa_19813) { panic("assertion failed at owned_chat_row_wbtest.mbt:186: " + __mbt_aa_19814) } }
+        { let __mbt_aa_19821 = client.peek_topic("chat", params=params) is Option::None; let __mbt_aa_19822 : String = "the final owner released the chat"; if !(__mbt_aa_19821) { panic("assertion failed at owned_chat_row_wbtest.mbt:186: " + __mbt_aa_19822) } }
       }
       extra_tree.dispose()
-      { let __mbt_aa_19815 = client.peek_topic("chat", params=params) is Option::None; if !(__mbt_aa_19815) { panic("assertion failed at owned_chat_row_wbtest.mbt:189: expected true") } }
-      { let __mbt_aa_19816 = mbt_compat::arr_filter(sent, fn(s) { s.contains("\"subscribe\":") }).length(); let __mbt_aa_19817 = 1; if !(__mbt_aa_19816 == __mbt_aa_19817) { panic("assert_eq failed at owned_chat_row_wbtest.mbt:190") } }
+      { let __mbt_aa_19823 = client.peek_topic("chat", params=params) is Option::None; if !(__mbt_aa_19823) { panic("assertion failed at owned_chat_row_wbtest.mbt:189: expected true") } }
+      { let __mbt_aa_19824 = mbt_compat::arr_filter(sent, fn(s) { s.contains("\"subscribe\":") }).length(); let __mbt_aa_19825 = 1; if !(__mbt_aa_19824 == __mbt_aa_19825) { panic("assert_eq failed at owned_chat_row_wbtest.mbt:190") } }
       let ended = mbt_compat::arr_filter(sent, fn(s) {
         let message = match mbt_compat::mbt_json_parse(s) { Ok(__mbt_ok_124) => Some(__mbt_ok_124), Err(_) => None }
         settings::flag(message, "unsubscribe") && settings::number(message, "id") == sub.id.to_double()
       })
-      { let __mbt_aa_19818 = ended.length(); let __mbt_aa_19819 = 1; let __mbt_aa_19820 : String = "the original subscription ended exactly once"; if !(__mbt_aa_19818 == __mbt_aa_19819) { panic("assert_eq failed at owned_chat_row_wbtest.mbt:195" + ": " + __mbt_aa_19820) } }
+      { let __mbt_aa_19826 = ended.length(); let __mbt_aa_19827 = 1; let __mbt_aa_19828 : String = "the original subscription ended exactly once"; if !(__mbt_aa_19826 == __mbt_aa_19827) { panic("assert_eq failed at owned_chat_row_wbtest.mbt:195" + ": " + __mbt_aa_19828) } }
       ui::run_let_go()
     }
     _ => {
       let asked = mbt_compat::arr_filter(sent, fn(s) { s.contains("\"subscribe\":") }).length()
       let ended = mbt_compat::arr_filter(sent, fn(s) { s.contains("\"unsubscribe\":true") }).length()
-      { let __mbt_aa_19756 = "the row did not keep its prefetch, subscribe=\{asked}, unsubscribe=\{ended}"; panic("abort: fail at owned_chat_row_wbtest.mbt:96: " + __mbt_aa_19756) }
+      { let __mbt_aa_19764 = "the row did not keep its prefetch, subscribe=\{asked}, unsubscribe=\{ended}"; panic("abort: fail at owned_chat_row_wbtest.mbt:96: " + __mbt_aa_19764) }
     }
   }
 }

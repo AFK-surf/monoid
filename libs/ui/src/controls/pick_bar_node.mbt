@@ -15,6 +15,41 @@ pub(all) struct PickBarItem {
 }
 
 ///|
+/// Measures the horizontal width required by `pick_bar_node` for `items` under the given `density` and
+/// `show_icons` settings, using the tree's real `words_scale` and glyph widths (`node_words_w`).
+fn pick_bar_need_w(
+  parent : @view.View,
+  items : Array[PickBarItem],
+  density : Int,
+  show_icons : Bool,
+) -> Double {
+  // density: 0 = normal (px=12, gap=5), 1 = compact (px=8, gap=4), 2 = tight (px=6, gap=4).
+  let look = @ui.style_words(pick_bar_words)
+  let size = node_sp(parent, look.size)
+  let mut has_labeled = false
+  let mut has_mark = false
+  let mut w = 2.0 * pick_bar_pad
+  let pad_x = if density >= 2 { 12.0 } else if density == 1 { 16.0 } else { 24.0 }
+  let icon_w = pick_bar_icon + (if density >= 1 { 4.0 } else { 5.0 })
+  for it in items {
+    if it.mark {
+      has_mark = true
+      w = w + 32.0
+    } else {
+      has_labeled = true
+      w = w + pad_x + node_words_w(it.label, size, weight=look.weight).ceil()
+      if show_icons && it.icon != "" {
+        w = w + icon_w
+      }
+    }
+  }
+  if has_labeled && has_mark {
+    w = w + 9.0
+  }
+  w
+}
+
+///|
 /// The bar in `parent` with `items` in their order (those that are no mark, then a line and the marks, the line only
 /// where there is a mark): what is picked anew makes a bar anew, so what it offers is said as it is made. The node:
 /// the capsule.
@@ -23,18 +58,43 @@ pub fn pick_bar_node(
   parent : @view.View,
   items : Array[PickBarItem],
   compact? : Bool = false,
+  max_w? : Double = 0.0,
   loc~ : SourceLoc,
 ) -> @view.View {
+  // Progressive narrow-width degradation measured from actual localized labels and font scale:
+  // 1) requested density + all icons; 2) compact (px=8) + all icons; 3) tight (px=6) + all icons;
+  // 4) compact + text-only on labeled buttons (marks keep their icon) only on real overflow.
+  let base_density = if compact { 1 } else { 0 }
+  let (density, show_icons) = if max_w > 0.0 {
+    @signals.untracked(fn() {
+      if pick_bar_need_w(parent, items, base_density, true) <= max_w {
+        (base_density, true)
+      } else if base_density < 1 && pick_bar_need_w(parent, items, 1, true) <= max_w {
+        (1, true)
+      } else if pick_bar_need_w(parent, items, 2, true) <= max_w {
+        (2, true)
+      } else if pick_bar_need_w(parent, items, 1, false) <= max_w {
+        (1, false)
+      } else {
+        (2, false)
+      }
+    })
+  } else {
+    (base_density, true)
+  }
   let bar = @glass.liquid_pill_group_node(
     parent,
     height=pick_bar_h,
     pad=pick_bar_pad,
     gap=0.0,
+    popover=true,
     solid=panel_ground,
+    shadow=glass_control_shadow,
+    solid_edge=fn() { (control_edge_w, theme().p.line) },
     fn(bar) {
       for it in items {
         if !it.mark {
-          pick_bar_button(bar, it, compact~) |> ignore
+          pick_bar_button(bar, it, density~, show_icon=show_icons) |> ignore
         }
       }
       let marks = items.filter(fn(it) { it.mark })
@@ -42,14 +102,12 @@ pub fn pick_bar_node(
         bar.box(fn(r) { style_node(r, fn() { pick_bar_rule }) }) |> ignore
       }
       for it in marks {
-        pick_bar_button(bar, it, compact~) |> ignore
+        pick_bar_button(bar, it, density~, show_icon=true) |> ignore
       }
     },
     loc~,
   )
   bar
-  .edge(By(fn() { if bar.glass_solid() { (control_edge_w, theme().p.line) } else { (0.0, 0L) } }))
-  .shadow(By(fn() { glass_control_shadow() }))
   // (it floats over what was picked: a wheel turned over it scrolls what is under it, as over the words themselves)
   .wheel_passes()
   |> ignore
@@ -63,20 +121,23 @@ pub fn pick_bar_node(
 fn pick_bar_button(
   parent : @view.View,
   it : PickBarItem,
-  compact? : Bool = false,
+  density? : Int = 0,
+  show_icon? : Bool = true,
   loc~ : SourceLoc,
 ) -> @view.View {
   @headless.button(made_for=loc, parent, fn() { it.label }, fn(_) { (it.press)() }, fn(v, b) {
     style_node(v, fn() {
       if it.mark {
         pick_bar_mark_look
-      } else if compact {
+      } else if density >= 2 {
+        pick_bar_button_tight_look
+      } else if density == 1 {
         pick_bar_button_compact_look
       } else {
         pick_bar_button_look
       }
     })
-    if it.icon != "" {
+    if show_icon && it.icon != "" {
       icon_node(v, it.icon, pick_bar_icon, By(fn() { theme().p.text })) |> ignore
     }
     if !it.mark {
@@ -232,6 +293,11 @@ let pick_bar_button_look : @ui.Style = @ui.css("row min_h=S8 px=S3 gap=S1_25 rad
 /// A compact button for tight narrow viewports (e.g. 320pt at 1.3x font scale with 4 actions): 8 in, round.
 // kept across runs: a value (no field of it changes)
 let pick_bar_button_compact_look : @ui.Style = @ui.css("row min_h=S8 px=S2 gap=S1 radius=Full align=ACenter")
+
+///|
+/// A tighter button used only when `compact` + icons barely overflows narrow screens (e.g. 320pt with 4 labeled actions + mark): 6 in, 4 gap.
+// kept across runs: a value (no field of it changes)
+let pick_bar_button_tight_look : @ui.Style = @ui.css("row min_h=S8 px=S1_5 gap=S1 radius=Full align=ACenter")
 
 ///|
 /// A mark alone (pick_mark_button's): 32 round, its icon in its middle.

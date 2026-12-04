@@ -2,11 +2,11 @@
 // source: need_card_wbtest.mbt
 // target: native
 // mbt2pion_commit: fec22e3e48e3077962e8613abb1db89de37c5acf
-// toolchain_lock: 99a367a2427a2007d9b02042fd01f0f4bc8a9658f3e4fcee4c2f20858ca8befa
-// source_commit: ea2f6be96149cfe5ddb109105dde9063c74d3e8e
+// toolchain_lock: e326f72671daf5c7064c3b42fbb3caad768fcf3b8bd6a3fe197ec95713603657
+// source_commit: f76cc3ed7f9c65321b85d57be777a3cfddb9205f
 // api_map_sha256: 5353ca3b09bc2d76765310b5aa04e253d1d8a1c44dfc9e7dcc0cf6f2b2b5599c
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
-// abi-sha256: 4c5ba787bcce12611adef46772d51d6929c2105ac2fcfd53327e37deb1a323ff
+// abi-sha256: 6d34ca399f01d23a1a0d5d06d7eaeafc3b117be7f0d9dc6141d0019a94467bd8
 
 import "mbt_compat"
 import "sfbase"
@@ -37,7 +37,7 @@ fn need_chat(calls : Array[Made], asking : signals::Signal[Bool]) -> ui::Tester 
       _ => need
     }
     let said = "已忽略：" + sffixture::need_state.2
-    { let __mbt_su_b_17325 : sfbase::Topic = tp; sfbase::Topic::{ value: Some(sffixture::with_state(gone, (said, "dismissed", sffixture::need_state.2))), error: __mbt_su_b_17325.error, version: tp.version + 1 } }
+    { let __mbt_su_b_17333 : sfbase::Topic = tp; sfbase::Topic::{ value: Some(sffixture::with_state(gone, (said, "dismissed", sffixture::need_state.2))), error: __mbt_su_b_17333.error, version: tp.version + 1 } }
   })
 }
 
@@ -55,10 +55,10 @@ test "a need let go: its card goes as its room closes, what is over it coming do
 
       // (its 忽略 the last on the page: the card at the list's end)
       let (dx, dy) = mbt_compat::opt_unwrap(t.find_last("忽略"))
-      { let __mbt_aa_17327 = (dy - need_y).abs() < 20.0; let __mbt_aa_17328 : String = "\{mbt_compat::double_to_string(dy)} \{mbt_compat::double_to_string(need_y)}"; if !(__mbt_aa_17327) { panic("assertion failed at need_card_wbtest.mbt:40: " + __mbt_aa_17328) } }
+      { let __mbt_aa_17335 = (dy - need_y).abs() < 20.0; let __mbt_aa_17336 : String = "\{mbt_compat::double_to_string(dy)} \{mbt_compat::double_to_string(need_y)}"; if !(__mbt_aa_17335) { panic("assertion failed at need_card_wbtest.mbt:40: " + __mbt_aa_17336) } }
       t.tap(dx, dy)
       t.draw()
-      { let __mbt_aa_17329 = named(calls, "decision.dismiss").length(); let __mbt_aa_17330 = 1; if !(__mbt_aa_17329 == __mbt_aa_17330) { panic("assert_eq failed at need_card_wbtest.mbt:43") } }
+      { let __mbt_aa_17337 = named(calls, "decision.dismiss").length(); let __mbt_aa_17338 = 1; if !(__mbt_aa_17337 == __mbt_aa_17338) { panic("assert_eq failed at need_card_wbtest.mbt:43") } }
       t.run_for(ui::move_most_ms)
       let (_, was) = mbt_compat::opt_unwrap(t.find(above))
       // the core says it let go
@@ -69,17 +69,17 @@ test "a need let go: its card goes as its room closes, what is over it coming do
       for _ in 0..<40 {
         t.run_for(ui::frame_period_default)
         let (_, y) = mbt_compat::opt_unwrap(t.find(above))
-        { let __mbt_aa_17331 = y >= last - 0.01 && y - last < 4.0; let __mbt_aa_17332 : String = "at \{mbt_compat::double_to_string(t.time())}: \{mbt_compat::double_to_string(last)} to \{mbt_compat::double_to_string(y)}"; if !(__mbt_aa_17331) { panic("assertion failed at need_card_wbtest.mbt:54: " + __mbt_aa_17332) } }
+        { let __mbt_aa_17339 = y >= last - 0.01 && y - last < 4.0; let __mbt_aa_17340 : String = "at \{mbt_compat::double_to_string(t.time())}: \{mbt_compat::double_to_string(last)} to \{mbt_compat::double_to_string(y)}"; if !(__mbt_aa_17339) { panic("assertion failed at need_card_wbtest.mbt:54: " + __mbt_aa_17340) } }
         last = y
         let now = seen()
-        { let __mbt_aa_17333 = !(now.contains(need) && now.contains(said)); let __mbt_aa_17334 : String = "both at \{mbt_compat::double_to_string(t.time())}"; if !(__mbt_aa_17333) { panic("assertion failed at need_card_wbtest.mbt:57: " + __mbt_aa_17334) } }
+        { let __mbt_aa_17341 = !(now.contains(need) && now.contains(said)); let __mbt_aa_17342 : String = "both at \{mbt_compat::double_to_string(t.time())}"; if !(__mbt_aa_17341) { panic("assertion failed at need_card_wbtest.mbt:57: " + __mbt_aa_17342) } }
       }
-      { let __mbt_aa_17335 = last > was + 1.0; let __mbt_aa_17336 : String = "\{mbt_compat::double_to_string(was)} \{mbt_compat::double_to_string(last)}"; if !(__mbt_aa_17335) { panic("assertion failed at need_card_wbtest.mbt:59: " + __mbt_aa_17336) } }
+      { let __mbt_aa_17343 = last > was + 1.0; let __mbt_aa_17344 : String = "\{mbt_compat::double_to_string(was)} \{mbt_compat::double_to_string(last)}"; if !(__mbt_aa_17343) { panic("assertion failed at need_card_wbtest.mbt:59: " + __mbt_aa_17344) } }
       // how it went, whole, where the card was; its 忽略 gone with it (the options card's further up stays)
-      { let __mbt_aa_17337 = seen().contains(said); let __mbt_aa_17338 : String = "\{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = seen(); let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_17337) { panic("assertion failed at need_card_wbtest.mbt:61: " + __mbt_aa_17338) } }
-      { let __mbt_aa_17339 = !seen().contains(need); if !(__mbt_aa_17339) { panic("assertion failed at need_card_wbtest.mbt:62: expected true") } }
-      { let __mbt_aa_17340 = mbt_compat::arr_iter(t.words()).all(fn(w) { w.0 != "忽略" || w.5 == 0.0 || w.2 < last }); let __mbt_aa_17341 : String = "\{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = t.words(); let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push({ let __mbt_dbg_t_1 = __mbt_dbg_a_0[__mbt_dbg_i_0]; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_t_1.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.3)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.4)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.5))]) }); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_17340) { panic("assertion failed at need_card_wbtest.mbt:63: " + __mbt_aa_17341) } }
+      { let __mbt_aa_17345 = seen().contains(said); let __mbt_aa_17346 : String = "\{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = seen(); let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_17345) { panic("assertion failed at need_card_wbtest.mbt:61: " + __mbt_aa_17346) } }
+      { let __mbt_aa_17347 = !seen().contains(need); if !(__mbt_aa_17347) { panic("assertion failed at need_card_wbtest.mbt:62: expected true") } }
+      { let __mbt_aa_17348 = mbt_compat::arr_iter(t.words()).all(fn(w) { w.0 != "忽略" || w.5 == 0.0 || w.2 < last }); let __mbt_aa_17349 : String = "\{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = t.words(); let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push({ let __mbt_dbg_t_1 = __mbt_dbg_a_0[__mbt_dbg_i_0]; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_t_1.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.3)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.4)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.5))]) }); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_17348) { panic("assertion failed at need_card_wbtest.mbt:63: " + __mbt_aa_17349) } }
     }
-    _ => { { let __mbt_aa_17326 = "no need: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = mbt_compat::arr_map(t.words(), fn(w) { w.0 }); let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; panic("abort: fail at need_card_wbtest.mbt:37: " + __mbt_aa_17326) } }
+    _ => { { let __mbt_aa_17334 = "no need: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = mbt_compat::arr_map(t.words(), fn(w) { w.0 }); let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; panic("abort: fail at need_card_wbtest.mbt:37: " + __mbt_aa_17334) } }
   }
 }

@@ -2,11 +2,11 @@
 // source: squeeze_said_wbtest.mbt
 // target: native
 // mbt2pion_commit: fec22e3e48e3077962e8613abb1db89de37c5acf
-// toolchain_lock: 99a367a2427a2007d9b02042fd01f0f4bc8a9658f3e4fcee4c2f20858ca8befa
-// source_commit: ea2f6be96149cfe5ddb109105dde9063c74d3e8e
+// toolchain_lock: e326f72671daf5c7064c3b42fbb3caad768fcf3b8bd6a3fe197ec95713603657
+// source_commit: f76cc3ed7f9c65321b85d57be777a3cfddb9205f
 // api_map_sha256: 5353ca3b09bc2d76765310b5aa04e253d1d8a1c44dfc9e7dcc0cf6f2b2b5599c
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
-// abi-sha256: 4c5ba787bcce12611adef46772d51d6929c2105ac2fcfd53327e37deb1a323ff
+// abi-sha256: 6d34ca399f01d23a1a0d5d06d7eaeafc3b117be7f0d9dc6141d0019a94467bd8
 
 import "mbt_compat"
 import "sffixture"
@@ -24,9 +24,9 @@ test "said_stretch: the words at a path at their longest, each item of a list or
   let v : mbt_compat::MbtJson = mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("jobs", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("id", mbt_compat::MbtJson::String("j1")), ("name", mbt_compat::MbtJson::String("盯 CI"))])), mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("id", mbt_compat::MbtJson::String("j2")), ("name", mbt_compat::MbtJson::String(""))]))])), ("by", mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("a", mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("name", mbt_compat::MbtJson::String("林"))])))]))), ("note", mbt_compat::MbtJson::String("在线"))]))
   let out = sffixture::said_stretch(sffixture::said_stretch(v, ["jobs", "*", "name"]), ["by", "*", "name"])
   let expected : mbt_compat::MbtJson = mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("jobs", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("id", mbt_compat::MbtJson::String("j1")), ("name", mbt_compat::MbtJson::String("盯 CI" + sffixture::said_more))])), mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("id", mbt_compat::MbtJson::String("j2")), ("name", mbt_compat::MbtJson::String(""))]))])), ("by", mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("a", mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("name", mbt_compat::MbtJson::String("林" + sffixture::said_more))])))]))), ("note", mbt_compat::MbtJson::String("在线"))]))
-  { let __mbt_aa_27960 = out; let __mbt_aa_27961 = expected; if !(__mbt_aa_27960 == __mbt_aa_27961) { panic("assert_eq failed at squeeze_said_wbtest.mbt:21") } }
+  { let __mbt_aa_28009 = out; let __mbt_aa_28010 = expected; if !(__mbt_aa_28009 == __mbt_aa_28010) { panic("assert_eq failed at squeeze_said_wbtest.mbt:21") } }
   // (a path that is not there: as it was)
-  { let __mbt_aa_27962 = sffixture::said_stretch(v, ["gone", "name"]); let __mbt_aa_27963 = v; if !(__mbt_aa_27962 == __mbt_aa_27963) { panic("assert_eq failed at squeeze_said_wbtest.mbt:23") } }
+  { let __mbt_aa_28011 = sffixture::said_stretch(v, ["gone", "name"]); let __mbt_aa_28012 = v; if !(__mbt_aa_28011 == __mbt_aa_28012) { panic("assert_eq failed at squeeze_said_wbtest.mbt:23") } }
 }
 
 ///|
@@ -56,7 +56,7 @@ test "squeeze: every screen fits what people, agents and stations wrote in it at
     }
   }
   if wrong.length() > 0 {
-    { let __mbt_aa_27964 = wrong.join("\n"); panic("abort: fail at squeeze_said_wbtest.mbt:54: " + __mbt_aa_27964) }
+    { let __mbt_aa_28013 = wrong.join("\n"); panic("abort: fail at squeeze_said_wbtest.mbt:54: " + __mbt_aa_28013) }
   }
 }
 
@@ -104,7 +104,7 @@ test "said_stretch: a figure made what leaf makes of it, the rest as it was" {
   let v : mbt_compat::MbtJson = mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("cost", mbt_compat::MbtJson::String("$4.20")), ("note", mbt_compat::MbtJson::String("x"))]))
   let out = sffixture::said_stretch(v, ["cost"], leaf=fn(s) { if s == "" { s } else { "$8,888" } })
   let expected : mbt_compat::MbtJson = mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("cost", mbt_compat::MbtJson::String("$8,888")), ("note", mbt_compat::MbtJson::String("x"))]))
-  { let __mbt_aa_27965 = out; let __mbt_aa_27966 = expected; if !(__mbt_aa_27965 == __mbt_aa_27966) { panic("assert_eq failed at squeeze_said_wbtest.mbt:115") } }
+  { let __mbt_aa_28014 = out; let __mbt_aa_28015 = expected; if !(__mbt_aa_28014 == __mbt_aa_28015) { panic("assert_eq failed at squeeze_said_wbtest.mbt:115") } }
 }
 
 ///|
@@ -143,6 +143,6 @@ test "figures: none cut short at its widest, measured as a real face measures it
     }
   }
   if wrong.length() > 0 {
-    { let __mbt_aa_27967 = wrong.join("\n"); panic("abort: fail at squeeze_said_wbtest.mbt:169: " + __mbt_aa_27967) }
+    { let __mbt_aa_28016 = wrong.join("\n"); panic("abort: fail at squeeze_said_wbtest.mbt:169: " + __mbt_aa_28016) }
   }
 }

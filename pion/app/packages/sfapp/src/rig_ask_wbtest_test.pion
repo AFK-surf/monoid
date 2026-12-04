@@ -2,11 +2,11 @@
 // source: rig_ask_wbtest.mbt
 // target: native
 // mbt2pion_commit: fec22e3e48e3077962e8613abb1db89de37c5acf
-// toolchain_lock: 99a367a2427a2007d9b02042fd01f0f4bc8a9658f3e4fcee4c2f20858ca8befa
-// source_commit: ea2f6be96149cfe5ddb109105dde9063c74d3e8e
+// toolchain_lock: e326f72671daf5c7064c3b42fbb3caad768fcf3b8bd6a3fe197ec95713603657
+// source_commit: f76cc3ed7f9c65321b85d57be777a3cfddb9205f
 // api_map_sha256: 5353ca3b09bc2d76765310b5aa04e253d1d8a1c44dfc9e7dcc0cf6f2b2b5599c
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
-// abi-sha256: 4c5ba787bcce12611adef46772d51d6929c2105ac2fcfd53327e37deb1a323ff
+// abi-sha256: 6d34ca399f01d23a1a0d5d06d7eaeafc3b117be7f0d9dc6141d0019a94467bd8
 
 import "mbt_compat"
 import "settings"
@@ -26,32 +26,32 @@ fn only_word(t : ui::Tester, w : String) -> Int {
 ///|
 test "a request for the viewer's own rig: its name and the reason, 允许 for the time asked and 拒绝; allowed, the core is asked with what the card said of the chat" {
   let t = chat_tester("chat-rig")
-  { let __mbt_aa_25710 = t.find("允许这个对话的 agent 使用 station「build-box」？") is Some(_); if !(__mbt_aa_25710) { panic("assertion failed at rig_ask_wbtest.mbt:13: expected true") } }
-  { let __mbt_aa_25711 = t.find("在 Linux 上跑一遍完整的 station 测试") is Some(_); if !(__mbt_aa_25711) { panic("assertion failed at rig_ask_wbtest.mbt:14: expected true") } }
-  { let __mbt_aa_25712 = only_word(t, "允许"); let __mbt_aa_25713 = 1; if !(__mbt_aa_25712 == __mbt_aa_25713) { panic("assert_eq failed at rig_ask_wbtest.mbt:15") } }
-  { let __mbt_aa_25714 = t.query(.Button, label="拒绝") is Some(_); let __mbt_aa_25715 : String = "top-right dismiss button 拒绝"; if !(__mbt_aa_25714) { panic("assertion failed at rig_ask_wbtest.mbt:16: " + __mbt_aa_25715) } }
+  { let __mbt_aa_25759 = t.find("允许这个对话的 agent 使用 station「build-box」？") is Some(_); if !(__mbt_aa_25759) { panic("assertion failed at rig_ask_wbtest.mbt:13: expected true") } }
+  { let __mbt_aa_25760 = t.find("在 Linux 上跑一遍完整的 station 测试") is Some(_); if !(__mbt_aa_25760) { panic("assertion failed at rig_ask_wbtest.mbt:14: expected true") } }
+  { let __mbt_aa_25761 = only_word(t, "允许"); let __mbt_aa_25762 = 1; if !(__mbt_aa_25761 == __mbt_aa_25762) { panic("assert_eq failed at rig_ask_wbtest.mbt:15") } }
+  { let __mbt_aa_25763 = t.query(.Button, label="拒绝") is Some(_); let __mbt_aa_25764 : String = "top-right dismiss button 拒绝"; if !(__mbt_aa_25763) { panic("assertion failed at rig_ask_wbtest.mbt:16: " + __mbt_aa_25764) } }
   // (the time the agent asked for, first)
-  { let __mbt_aa_25716 = t.find("闲置 1 小时") is Some(_); if !(__mbt_aa_25716) { panic("assertion failed at rig_ask_wbtest.mbt:18: expected true") } }
+  { let __mbt_aa_25765 = t.find("闲置 1 小时") is Some(_); if !(__mbt_aa_25765) { panic("assertion failed at rig_ask_wbtest.mbt:18: expected true") } }
   let allow = mbt_compat::arr_filter(t.words(), fn(x) { x.0 == "允许" })[0]
   t.tap(allow.1 + allow.3 / 2.0, allow.2 + allow.4 / 2.0)
   t.draw()
   let asked = sffixture::fix_rig_asked
-  { let __mbt_aa_25717 = asked.length(); let __mbt_aa_25718 = 1; if !(__mbt_aa_25717 == __mbt_aa_25718) { panic("assert_eq failed at rig_ask_wbtest.mbt:23") } }
+  { let __mbt_aa_25766 = asked.length(); let __mbt_aa_25767 = 1; if !(__mbt_aa_25766 == __mbt_aa_25767) { panic("assert_eq failed at rig_ask_wbtest.mbt:23") } }
   let p = Some(asked[0])
-  { let __mbt_aa_25719 = settings::text(p, "station"); let __mbt_aa_25720 = "ws1/st1"; if !(__mbt_aa_25719 == __mbt_aa_25720) { panic("assert_eq failed at rig_ask_wbtest.mbt:25") } }
-  { let __mbt_aa_25721 = settings::text(p, "request"); let __mbt_aa_25722 = "r-1"; if !(__mbt_aa_25721 == __mbt_aa_25722) { panic("assert_eq failed at rig_ask_wbtest.mbt:26") } }
-  { let __mbt_aa_25723 = settings::flag(p, "allow"); if !(__mbt_aa_25723) { panic("assertion failed at rig_ask_wbtest.mbt:27: expected true") } }
-  { let __mbt_aa_25724 = settings::text(p, "timeoutKind"); let __mbt_aa_25725 = "idle"; if !(__mbt_aa_25724 == __mbt_aa_25725) { panic("assert_eq failed at rig_ask_wbtest.mbt:28") } }
-  { let __mbt_aa_25726 = sfbase::count(p, "timeoutSeconds"); let __mbt_aa_25727 = 3600; if !(__mbt_aa_25726 == __mbt_aa_25727) { panic("assert_eq failed at rig_ask_wbtest.mbt:29") } }
+  { let __mbt_aa_25768 = settings::text(p, "station"); let __mbt_aa_25769 = "ws1/st1"; if !(__mbt_aa_25768 == __mbt_aa_25769) { panic("assert_eq failed at rig_ask_wbtest.mbt:25") } }
+  { let __mbt_aa_25770 = settings::text(p, "request"); let __mbt_aa_25771 = "r-1"; if !(__mbt_aa_25770 == __mbt_aa_25771) { panic("assert_eq failed at rig_ask_wbtest.mbt:26") } }
+  { let __mbt_aa_25772 = settings::flag(p, "allow"); if !(__mbt_aa_25772) { panic("assertion failed at rig_ask_wbtest.mbt:27: expected true") } }
+  { let __mbt_aa_25773 = settings::text(p, "timeoutKind"); let __mbt_aa_25774 = "idle"; if !(__mbt_aa_25773 == __mbt_aa_25774) { panic("assert_eq failed at rig_ask_wbtest.mbt:28") } }
+  { let __mbt_aa_25775 = sfbase::count(p, "timeoutSeconds"); let __mbt_aa_25776 = 3600; if !(__mbt_aa_25775 == __mbt_aa_25776) { panic("assert_eq failed at rig_ask_wbtest.mbt:29") } }
   let ask = settings::field(p, "ask")
-  { let __mbt_aa_25728 = settings::text(ask, "rig"); let __mbt_aa_25729 = "aa11"; if !(__mbt_aa_25728 == __mbt_aa_25729) { panic("assert_eq failed at rig_ask_wbtest.mbt:31") } }
-  { let __mbt_aa_25730 = settings::text(ask, "session"); let __mbt_aa_25731 = "s-c1"; if !(__mbt_aa_25730 == __mbt_aa_25731) { panic("assert_eq failed at rig_ask_wbtest.mbt:32") } }
-  { let __mbt_aa_25732 = settings::text(ask, "chat"); let __mbt_aa_25733 = "CHAT/1"; if !(__mbt_aa_25732 == __mbt_aa_25733) { panic("assert_eq failed at rig_ask_wbtest.mbt:33") } }
-  { let __mbt_aa_25734 = settings::text(ask, "title"); let __mbt_aa_25735 = "修 CI"; if !(__mbt_aa_25734 == __mbt_aa_25735) { panic("assert_eq failed at rig_ask_wbtest.mbt:34") } }
-  { let __mbt_aa_25736 = settings::text(ask, "by"); let __mbt_aa_25737 = "lin@example.com"; if !(__mbt_aa_25736 == __mbt_aa_25737) { panic("assert_eq failed at rig_ask_wbtest.mbt:35") } }
+  { let __mbt_aa_25777 = settings::text(ask, "rig"); let __mbt_aa_25778 = "aa11"; if !(__mbt_aa_25777 == __mbt_aa_25778) { panic("assert_eq failed at rig_ask_wbtest.mbt:31") } }
+  { let __mbt_aa_25779 = settings::text(ask, "session"); let __mbt_aa_25780 = "s-c1"; if !(__mbt_aa_25779 == __mbt_aa_25780) { panic("assert_eq failed at rig_ask_wbtest.mbt:32") } }
+  { let __mbt_aa_25781 = settings::text(ask, "chat"); let __mbt_aa_25782 = "CHAT/1"; if !(__mbt_aa_25781 == __mbt_aa_25782) { panic("assert_eq failed at rig_ask_wbtest.mbt:33") } }
+  { let __mbt_aa_25783 = settings::text(ask, "title"); let __mbt_aa_25784 = "修 CI"; if !(__mbt_aa_25783 == __mbt_aa_25784) { panic("assert_eq failed at rig_ask_wbtest.mbt:34") } }
+  { let __mbt_aa_25785 = settings::text(ask, "by"); let __mbt_aa_25786 = "lin@example.com"; if !(__mbt_aa_25785 == __mbt_aa_25786) { panic("assert_eq failed at rig_ask_wbtest.mbt:35") } }
   // decided: how it went, in the answer's place
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_25738 = t.find("已允许使用这台 station · 8 小时后失效") is Some(_); if !(__mbt_aa_25738) { panic("assertion failed at rig_ask_wbtest.mbt:38: expected true") } }
+  { let __mbt_aa_25787 = t.find("已允许使用这台 station · 8 小时后失效") is Some(_); if !(__mbt_aa_25787) { panic("assertion failed at rig_ask_wbtest.mbt:38: expected true") } }
 }
 
 ///|
@@ -60,59 +60,59 @@ test "a request for the viewer's rig refused: asked with no time, and said so" {
   t.click(.Button, label="拒绝")
   t.draw()
   let asked = sffixture::fix_rig_asked
-  { let __mbt_aa_25739 = asked.length(); let __mbt_aa_25740 = 1; if !(__mbt_aa_25739 == __mbt_aa_25740) { panic("assert_eq failed at rig_ask_wbtest.mbt:47") } }
-  { let __mbt_aa_25741 = !settings::flag(Some(asked[0]), "allow"); if !(__mbt_aa_25741) { panic("assertion failed at rig_ask_wbtest.mbt:48: expected true") } }
-  { let __mbt_aa_25742 = settings::text(Some(asked[0]), "timeoutKind"); let __mbt_aa_25743 = ""; if !(__mbt_aa_25742 == __mbt_aa_25743) { panic("assert_eq failed at rig_ask_wbtest.mbt:49") } }
+  { let __mbt_aa_25788 = asked.length(); let __mbt_aa_25789 = 1; if !(__mbt_aa_25788 == __mbt_aa_25789) { panic("assert_eq failed at rig_ask_wbtest.mbt:47") } }
+  { let __mbt_aa_25790 = !settings::flag(Some(asked[0]), "allow"); if !(__mbt_aa_25790) { panic("assertion failed at rig_ask_wbtest.mbt:48: expected true") } }
+  { let __mbt_aa_25791 = settings::text(Some(asked[0]), "timeoutKind"); let __mbt_aa_25792 = ""; if !(__mbt_aa_25791 == __mbt_aa_25792) { panic("assert_eq failed at rig_ask_wbtest.mbt:49") } }
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_25744 = t.find("已拒绝使用这台 station") is Some(_); if !(__mbt_aa_25744) { panic("assertion failed at rig_ask_wbtest.mbt:51: expected true") } }
+  { let __mbt_aa_25793 = t.find("已拒绝使用这台 station") is Some(_); if !(__mbt_aa_25793) { panic("assertion failed at rig_ask_wbtest.mbt:51: expected true") } }
 }
 
 ///|
 test "a request for someone else's rig: no answer here, who decides said" {
   let t = chat_tester("chat-rig-other")
-  { let __mbt_aa_25745 = t.find("允许这个对话的 agent 使用 station「build-box」？") is Some(_); if !(__mbt_aa_25745) { panic("assertion failed at rig_ask_wbtest.mbt:57: expected true") } }
-  { let __mbt_aa_25746 = t.find("等 陈 决定") is Some(_); if !(__mbt_aa_25746) { panic("assertion failed at rig_ask_wbtest.mbt:58: expected true") } }
-  { let __mbt_aa_25747 = only_word(t, "允许"); let __mbt_aa_25748 = 0; if !(__mbt_aa_25747 == __mbt_aa_25748) { panic("assert_eq failed at rig_ask_wbtest.mbt:59") } }
-  { let __mbt_aa_25749 = t.query(.Button, label="拒绝") is Option::None; if !(__mbt_aa_25749) { panic("assertion failed at rig_ask_wbtest.mbt:60: expected true") } }
+  { let __mbt_aa_25794 = t.find("允许这个对话的 agent 使用 station「build-box」？") is Some(_); if !(__mbt_aa_25794) { panic("assertion failed at rig_ask_wbtest.mbt:57: expected true") } }
+  { let __mbt_aa_25795 = t.find("等 陈 决定") is Some(_); if !(__mbt_aa_25795) { panic("assertion failed at rig_ask_wbtest.mbt:58: expected true") } }
+  { let __mbt_aa_25796 = only_word(t, "允许"); let __mbt_aa_25797 = 0; if !(__mbt_aa_25796 == __mbt_aa_25797) { panic("assert_eq failed at rig_ask_wbtest.mbt:59") } }
+  { let __mbt_aa_25798 = t.query(.Button, label="拒绝") is Option::None; if !(__mbt_aa_25798) { panic("assertion failed at rig_ask_wbtest.mbt:60: expected true") } }
 }
 
 ///|
 test "a request for the viewer's rig on a device that does not sign as them: a web page says where to answer; one not approved yet is sent to 共享调试; both may refuse" {
   let t = chat_tester("chat-rig-web")
-  { let __mbt_aa_25750 = t.find("网页版批准不了：请在手机或电脑上的 app 里批准") is Some(_); if !(__mbt_aa_25750) { panic("assertion failed at rig_ask_wbtest.mbt:66: expected true") } }
-  { let __mbt_aa_25751 = only_word(t, "允许"); let __mbt_aa_25752 = 0; if !(__mbt_aa_25751 == __mbt_aa_25752) { panic("assert_eq failed at rig_ask_wbtest.mbt:67") } }
-  { let __mbt_aa_25753 = t.query(.Button, label="拒绝") is Some(_); let __mbt_aa_25754 : String = "web top-right dismiss button 拒绝"; if !(__mbt_aa_25753) { panic("assertion failed at rig_ask_wbtest.mbt:68: " + __mbt_aa_25754) } }
+  { let __mbt_aa_25799 = t.find("网页版批准不了：请在手机或电脑上的 app 里批准") is Some(_); if !(__mbt_aa_25799) { panic("assertion failed at rig_ask_wbtest.mbt:66: expected true") } }
+  { let __mbt_aa_25800 = only_word(t, "允许"); let __mbt_aa_25801 = 0; if !(__mbt_aa_25800 == __mbt_aa_25801) { panic("assert_eq failed at rig_ask_wbtest.mbt:67") } }
+  { let __mbt_aa_25802 = t.query(.Button, label="拒绝") is Some(_); let __mbt_aa_25803 : String = "web top-right dismiss button 拒绝"; if !(__mbt_aa_25802) { panic("assertion failed at rig_ask_wbtest.mbt:68: " + __mbt_aa_25803) } }
   let t = chat_tester("chat-rig-outside")
-  { let __mbt_aa_25755 = t.find("此设备尚未获批") is Some(_); if !(__mbt_aa_25755) { panic("assertion failed at rig_ask_wbtest.mbt:70: expected true") } }
-  { let __mbt_aa_25756 = only_word(t, "允许"); let __mbt_aa_25757 = 0; if !(__mbt_aa_25756 == __mbt_aa_25757) { panic("assert_eq failed at rig_ask_wbtest.mbt:71") } }
-  { let __mbt_aa_25758 = t.query(.Button, label="拒绝") is Some(_); let __mbt_aa_25759 : String = "outside top-right dismiss button 拒绝"; if !(__mbt_aa_25758) { panic("assertion failed at rig_ask_wbtest.mbt:72: " + __mbt_aa_25759) } }
+  { let __mbt_aa_25804 = t.find("此设备尚未获批") is Some(_); if !(__mbt_aa_25804) { panic("assertion failed at rig_ask_wbtest.mbt:70: expected true") } }
+  { let __mbt_aa_25805 = only_word(t, "允许"); let __mbt_aa_25806 = 0; if !(__mbt_aa_25805 == __mbt_aa_25806) { panic("assert_eq failed at rig_ask_wbtest.mbt:71") } }
+  { let __mbt_aa_25807 = t.query(.Button, label="拒绝") is Some(_); let __mbt_aa_25808 : String = "outside top-right dismiss button 拒绝"; if !(__mbt_aa_25807) { panic("assertion failed at rig_ask_wbtest.mbt:72: " + __mbt_aa_25808) } }
   t.tap_text("查看步骤")
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_25760 = t.find("共享调试") is Some(_); if !(__mbt_aa_25760) { panic("assertion failed at rig_ask_wbtest.mbt:75: expected true") } }
+  { let __mbt_aa_25809 = t.find("共享调试") is Some(_); if !(__mbt_aa_25809) { panic("assertion failed at rig_ask_wbtest.mbt:75: expected true") } }
 }
 
 ///|
 test "a request for a rig decided before it is seen: a line in its place, by how it went" {
   let t = chat_tester("chat-rig-granted")
-  { let __mbt_aa_25761 = t.find("已允许使用这台 station · 8 小时后失效") is Some(_); if !(__mbt_aa_25761) { panic("assertion failed at rig_ask_wbtest.mbt:81: expected true") } }
-  { let __mbt_aa_25762 = only_word(t, "允许"); let __mbt_aa_25763 = 0; if !(__mbt_aa_25762 == __mbt_aa_25763) { panic("assert_eq failed at rig_ask_wbtest.mbt:82") } }
+  { let __mbt_aa_25810 = t.find("已允许使用这台 station · 8 小时后失效") is Some(_); if !(__mbt_aa_25810) { panic("assertion failed at rig_ask_wbtest.mbt:81: expected true") } }
+  { let __mbt_aa_25811 = only_word(t, "允许"); let __mbt_aa_25812 = 0; if !(__mbt_aa_25811 == __mbt_aa_25812) { panic("assert_eq failed at rig_ask_wbtest.mbt:82") } }
   let t = chat_tester("chat-rig-away")
-  { let __mbt_aa_25764 = t.find("已批准，等它上线") is Some(_); if !(__mbt_aa_25764) { panic("assertion failed at rig_ask_wbtest.mbt:84: expected true") } }
+  { let __mbt_aa_25813 = t.find("已批准，等它上线") is Some(_); if !(__mbt_aa_25813) { panic("assertion failed at rig_ask_wbtest.mbt:84: expected true") } }
   let t = chat_tester("chat-rig-ended")
-  { let __mbt_aa_25765 = t.find("这台 station 的授权已结束：所有者已收回") is Some(_); if !(__mbt_aa_25765) { panic("assertion failed at rig_ask_wbtest.mbt:86: expected true") } }
+  { let __mbt_aa_25814 = t.find("这台 station 的授权已结束：所有者已收回") is Some(_); if !(__mbt_aa_25814) { panic("assertion failed at rig_ask_wbtest.mbt:86: expected true") } }
 }
 
 ///|
 test "a request for one device of the viewer's rig: the card names the device and its station; allowed, what is signed names the device" {
   let t = chat_tester("chat-rig-device")
-  { let __mbt_aa_25766 = t.find("允许这个对话的 agent 使用设备「开发板」（在 station「build-box」上）？") is Some(_); if !(__mbt_aa_25766) { panic("assertion failed at rig_ask_wbtest.mbt:92: expected true") } }
-  { let __mbt_aa_25767 = t.find("给开发板刷新固件，看串口输出") is Some(_); if !(__mbt_aa_25767) { panic("assertion failed at rig_ask_wbtest.mbt:93: expected true") } }
+  { let __mbt_aa_25815 = t.find("允许这个对话的 agent 使用设备「开发板」（在 station「build-box」上）？") is Some(_); if !(__mbt_aa_25815) { panic("assertion failed at rig_ask_wbtest.mbt:92: expected true") } }
+  { let __mbt_aa_25816 = t.find("给开发板刷新固件，看串口输出") is Some(_); if !(__mbt_aa_25816) { panic("assertion failed at rig_ask_wbtest.mbt:93: expected true") } }
   let allow = mbt_compat::arr_filter(t.words(), fn(x) { x.0 == "允许" })[0]
   t.tap(allow.1 + allow.3 / 2.0, allow.2 + allow.4 / 2.0)
   t.draw()
   let asked = sffixture::fix_rig_asked
-  { let __mbt_aa_25768 = asked.length(); let __mbt_aa_25769 = 1; if !(__mbt_aa_25768 == __mbt_aa_25769) { panic("assert_eq failed at rig_ask_wbtest.mbt:98") } }
+  { let __mbt_aa_25817 = asked.length(); let __mbt_aa_25818 = 1; if !(__mbt_aa_25817 == __mbt_aa_25818) { panic("assert_eq failed at rig_ask_wbtest.mbt:98") } }
   let ask = settings::field(Some(asked[0]), "ask")
-  { let __mbt_aa_25770 = settings::text(ask, "device"); let __mbt_aa_25771 = "1b2c3d4e5f607182"; if !(__mbt_aa_25770 == __mbt_aa_25771) { panic("assert_eq failed at rig_ask_wbtest.mbt:100") } }
-  { let __mbt_aa_25772 = settings::text(ask, "deviceName"); let __mbt_aa_25773 = "开发板"; if !(__mbt_aa_25772 == __mbt_aa_25773) { panic("assert_eq failed at rig_ask_wbtest.mbt:101") } }
+  { let __mbt_aa_25819 = settings::text(ask, "device"); let __mbt_aa_25820 = "1b2c3d4e5f607182"; if !(__mbt_aa_25819 == __mbt_aa_25820) { panic("assert_eq failed at rig_ask_wbtest.mbt:100") } }
+  { let __mbt_aa_25821 = settings::text(ask, "deviceName"); let __mbt_aa_25822 = "开发板"; if !(__mbt_aa_25821 == __mbt_aa_25822) { panic("assert_eq failed at rig_ask_wbtest.mbt:101") } }
 }

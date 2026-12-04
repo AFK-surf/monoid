@@ -2,11 +2,11 @@
 // source: publish_wbtest.mbt
 // target: native
 // mbt2pion_commit: fec22e3e48e3077962e8613abb1db89de37c5acf
-// toolchain_lock: 99a367a2427a2007d9b02042fd01f0f4bc8a9658f3e4fcee4c2f20858ca8befa
-// source_commit: ea2f6be96149cfe5ddb109105dde9063c74d3e8e
+// toolchain_lock: e326f72671daf5c7064c3b42fbb3caad768fcf3b8bd6a3fe197ec95713603657
+// source_commit: f76cc3ed7f9c65321b85d57be777a3cfddb9205f
 // api_map_sha256: 5353ca3b09bc2d76765310b5aa04e253d1d8a1c44dfc9e7dcc0cf6f2b2b5599c
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
-// abi-sha256: 4c5ba787bcce12611adef46772d51d6929c2105ac2fcfd53327e37deb1a323ff
+// abi-sha256: 6d34ca399f01d23a1a0d5d06d7eaeafc3b117be7f0d9dc6141d0019a94467bd8
 
 import "codec"
 import "halt"
@@ -52,13 +52,13 @@ fn publish_core(calls : Array[Made], preview? : () -> mbt_compat::MbtJson, finis
   new_run()
   let mode = if menu { "chat-detail" } else { "chat-info" }
   let base = sffixture::fixture(mode)
-  let src : sfbase::Source = { let __mbt_su_b_24187 : sfbase::Source = base; sfbase::Source::{ topic_read: __mbt_su_b_24187.topic_read, topic_key: __mbt_su_b_24187.topic_key, topic_keyed: __mbt_su_b_24187.topic_keyed, topic_scope: __mbt_su_b_24187.topic_scope, topic_alive: __mbt_su_b_24187.topic_alive, topic_lease_own: __mbt_su_b_24187.topic_lease_own, waits: __mbt_su_b_24187.waits, generation: __mbt_su_b_24187.generation, call: fn(name, params, done) {
+  let src : sfbase::Source = { let __mbt_su_b_24236 : sfbase::Source = base; sfbase::Source::{ topic_read: __mbt_su_b_24236.topic_read, topic_key: __mbt_su_b_24236.topic_key, topic_keyed: __mbt_su_b_24236.topic_keyed, topic_scope: __mbt_su_b_24236.topic_scope, topic_alive: __mbt_su_b_24236.topic_alive, topic_lease_own: __mbt_su_b_24236.topic_lease_own, waits: __mbt_su_b_24236.waits, generation: __mbt_su_b_24236.generation, call: fn(name, params, done) {
     calls.push(Made::{ name: name, params: params, bytes: Option::None, done: done })
     match name {
       "chat.publishPreview" => done(Ok(preview()))
       _ => done(Ok(mbt_compat::MbtJson::Object(mbt_compat::ordered_map_new())))
     }
-  }, call_bytes: __mbt_su_b_24187.call_bytes, read_bytes: __mbt_su_b_24187.read_bytes, read_going: __mbt_su_b_24187.read_going, stream: __mbt_su_b_24187.stream, cancel: __mbt_su_b_24187.cancel, sign_in: __mbt_su_b_24187.sign_in, signing_in: __mbt_su_b_24187.signing_in, sign_in_step: __mbt_su_b_24187.sign_in_step, picture: __mbt_su_b_24187.picture, picture_waits: __mbt_su_b_24187.picture_waits, fatal: __mbt_su_b_24187.fatal, file: __mbt_su_b_24187.file, poster: __mbt_su_b_24187.poster, draft_picture: __mbt_su_b_24187.draft_picture, images: __mbt_su_b_24187.images, now: __mbt_su_b_24187.now, leave: __mbt_su_b_24187.leave, release: __mbt_su_b_24187.release, refresh: __mbt_su_b_24187.refresh, read_only: __mbt_su_b_24187.read_only, reads_ahead: __mbt_su_b_24187.reads_ahead, asks_devices: __mbt_su_b_24187.asks_devices, asks_outline: __mbt_su_b_24187.asks_outline, switches_ahead: __mbt_su_b_24187.switches_ahead, asks_station_updates: __mbt_su_b_24187.asks_station_updates, asks_station_move: __mbt_su_b_24187.asks_station_move, asks_station_workspaces: __mbt_su_b_24187.asks_station_workspaces, asks_terminals: __mbt_su_b_24187.asks_terminals, asks_agent_rates: __mbt_su_b_24187.asks_agent_rates, swr_views: __mbt_su_b_24187.swr_views, gates_opens: __mbt_su_b_24187.gates_opens } }
+  }, call_bytes: __mbt_su_b_24236.call_bytes, read_bytes: __mbt_su_b_24236.read_bytes, read_going: __mbt_su_b_24236.read_going, stream: __mbt_su_b_24236.stream, cancel: __mbt_su_b_24236.cancel, sign_in: __mbt_su_b_24236.sign_in, signing_in: __mbt_su_b_24236.signing_in, sign_in_step: __mbt_su_b_24236.sign_in_step, picture: __mbt_su_b_24236.picture, picture_waits: __mbt_su_b_24236.picture_waits, fatal: __mbt_su_b_24236.fatal, file: __mbt_su_b_24236.file, poster: __mbt_su_b_24236.poster, draft_picture: __mbt_su_b_24236.draft_picture, images: __mbt_su_b_24236.images, now: __mbt_su_b_24236.now, leave: __mbt_su_b_24236.leave, release: __mbt_su_b_24236.release, refresh: __mbt_su_b_24236.refresh, read_only: __mbt_su_b_24236.read_only, reads_ahead: __mbt_su_b_24236.reads_ahead, asks_devices: __mbt_su_b_24236.asks_devices, asks_outline: __mbt_su_b_24236.asks_outline, switches_ahead: __mbt_su_b_24236.switches_ahead, asks_station_updates: __mbt_su_b_24236.asks_station_updates, asks_station_move: __mbt_su_b_24236.asks_station_move, asks_station_workspaces: __mbt_su_b_24236.asks_station_workspaces, asks_terminals: __mbt_su_b_24236.asks_terminals, asks_agent_rates: __mbt_su_b_24236.asks_agent_rates, swr_views: __mbt_su_b_24236.swr_views, gates_opens: __mbt_su_b_24236.gates_opens } }
   publish_src.v = Some(src)
   open_fixture_over(mode, src)
   let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=width, h=height, platform=platform, finish=finish, nav_able=nav_able, loc="src/sfapp/publish_wbtest.mbt:44:11-44:120@stillfail")
@@ -109,11 +109,11 @@ test "sharing a chat on a small screen: a table wider than the screen and the us
     t.run_for(motion::presence_in_ms)
     let (pw, ph) = mbt_compat::opt_unwrap(sfbase::png_size(t.kept()[0].2))
     // Its width is the chat's widest column at two pixels a point, independent of the small screen's width.
-    { let __mbt_aa_24188 = pw; let __mbt_aa_24189 = 1520; let __mbt_aa_24190 : String = "the picture should keep the chat's maximum width"; if !(__mbt_aa_24188 == __mbt_aa_24189) { panic("assert_eq failed at publish_wbtest.mbt:85" + ": " + __mbt_aa_24190) } }
-    if previous_height > 0 { { let __mbt_aa_24191 = ph; let __mbt_aa_24192 = previous_height; let __mbt_aa_24193 : String = "the screen's width changed the message layout"; if !(__mbt_aa_24191 == __mbt_aa_24192) { panic("assert_eq failed at publish_wbtest.mbt:86" + ": " + __mbt_aa_24193) } } }
+    { let __mbt_aa_24237 = pw; let __mbt_aa_24238 = 1520; let __mbt_aa_24239 : String = "the picture should keep the chat's maximum width"; if !(__mbt_aa_24237 == __mbt_aa_24238) { panic("assert_eq failed at publish_wbtest.mbt:85" + ": " + __mbt_aa_24239) } }
+    if previous_height > 0 { { let __mbt_aa_24240 = ph; let __mbt_aa_24241 = previous_height; let __mbt_aa_24242 : String = "the screen's width changed the message layout"; if !(__mbt_aa_24240 == __mbt_aa_24241) { panic("assert_eq failed at publish_wbtest.mbt:86" + ": " + __mbt_aa_24242) } } }
     previous_height = ph
     let words = t.shots()[0].join("|")
-    { let __mbt_aa_24194 = words.contains("First") && words.contains("Last"); let __mbt_aa_24195 : String = words; if !(__mbt_aa_24194) { panic("assertion failed at publish_wbtest.mbt:89: " + __mbt_aa_24195) } }
+    { let __mbt_aa_24243 = words.contains("First") && words.contains("Last"); let __mbt_aa_24244 : String = words; if !(__mbt_aa_24243) { panic("assertion failed at publish_wbtest.mbt:89: " + __mbt_aa_24244) } }
   }
 }
 
@@ -128,19 +128,19 @@ test "分享图片: the page shows the picture as it would be, 取消, 复制 an
   // (as it has come in: its words seen once its ground is)
   t.run_for(sfpages::publish_in_ms)
   let asked = named(calls, "chat.publishPreview")
-  { let __mbt_aa_24196 = asked.length(); let __mbt_aa_24197 = 1; if !(__mbt_aa_24196 == __mbt_aa_24197) { panic("assert_eq failed at publish_wbtest.mbt:104") } }
-  { let __mbt_aa_24198 = settings::text(Some(asked[0].params), "station"); let __mbt_aa_24199 = "ws1/st1"; if !(__mbt_aa_24198 == __mbt_aa_24199) { panic("assert_eq failed at publish_wbtest.mbt:105") } }
-  { let __mbt_aa_24200 = settings::number(Some(asked[0].params), "thread"); let __mbt_aa_24201 = 7.0; if !(__mbt_aa_24200 == __mbt_aa_24201) { panic("assert_eq failed at publish_wbtest.mbt:106") } }
+  { let __mbt_aa_24245 = asked.length(); let __mbt_aa_24246 = 1; if !(__mbt_aa_24245 == __mbt_aa_24246) { panic("assert_eq failed at publish_wbtest.mbt:104") } }
+  { let __mbt_aa_24247 = settings::text(Some(asked[0].params), "station"); let __mbt_aa_24248 = "ws1/st1"; if !(__mbt_aa_24247 == __mbt_aa_24248) { panic("assert_eq failed at publish_wbtest.mbt:105") } }
+  { let __mbt_aa_24249 = settings::number(Some(asked[0].params), "thread"); let __mbt_aa_24250 = 7.0; if !(__mbt_aa_24249 == __mbt_aa_24250) { panic("assert_eq failed at publish_wbtest.mbt:106") } }
   // the picture as it would be: the chat's name over its messages, still.fail's at its foot; what was hidden said
   // under its message (the floating bar of a small screen says no more than its name)
-  { let __mbt_aa_24202 = t.find("部署登录页") is Some(_); if !(__mbt_aa_24202) { panic("assertion failed at publish_wbtest.mbt:109: expected true") } }
-  { let __mbt_aa_24203 = t.find("截图、日志和构建缓存都附上了") is Some(_); if !(__mbt_aa_24203) { panic("assertion failed at publish_wbtest.mbt:110: expected true") } }
-  { let __mbt_aa_24204 = t.find("已隐藏 1 处") is Some(_); if !(__mbt_aa_24204) { panic("assertion failed at publish_wbtest.mbt:111: expected true") } }
+  { let __mbt_aa_24251 = t.find("部署登录页") is Some(_); if !(__mbt_aa_24251) { panic("assertion failed at publish_wbtest.mbt:109: expected true") } }
+  { let __mbt_aa_24252 = t.find("截图、日志和构建缓存都附上了") is Some(_); if !(__mbt_aa_24252) { panic("assertion failed at publish_wbtest.mbt:110: expected true") } }
+  { let __mbt_aa_24253 = t.find("已隐藏 1 处") is Some(_); if !(__mbt_aa_24253) { panic("assertion failed at publish_wbtest.mbt:111: expected true") } }
   // its messages as the chat's list draws them: the viewer's own at its end, in its bubble; an agent's request about a
   // vault item as the chat says it (allowed: how it ended), not the words its post has for where there is no card
-  { let __mbt_aa_24205 = picture_mine_at_end(t); let __mbt_aa_24206 : String = mbt_compat::arr_map(t.words(), fn(w) { w.0 }).join("|"); if !(__mbt_aa_24205) { panic("assertion failed at publish_wbtest.mbt:114: " + __mbt_aa_24206) } }
-  { let __mbt_aa_24207 = t.find("已允许使用 Axiom 查询 token") is Some(_); let __mbt_aa_24208 : String = mbt_compat::arr_map(t.words(), fn(w) { w.0 }).join("|"); if !(__mbt_aa_24207) { panic("assertion failed at publish_wbtest.mbt:115: " + __mbt_aa_24208) } }
-  { let __mbt_aa_24209 = t.find("申请使用「Axiom 查询 token」：查登录页的错误日志") is Option::None; if !(__mbt_aa_24209) { panic("assertion failed at publish_wbtest.mbt:116: expected true") } }
+  { let __mbt_aa_24254 = picture_mine_at_end(t); let __mbt_aa_24255 : String = mbt_compat::arr_map(t.words(), fn(w) { w.0 }).join("|"); if !(__mbt_aa_24254) { panic("assertion failed at publish_wbtest.mbt:114: " + __mbt_aa_24255) } }
+  { let __mbt_aa_24256 = t.find("已允许使用 Axiom 查询 token") is Some(_); let __mbt_aa_24257 : String = mbt_compat::arr_map(t.words(), fn(w) { w.0 }).join("|"); if !(__mbt_aa_24256) { panic("assertion failed at publish_wbtest.mbt:115: " + __mbt_aa_24257) } }
+  { let __mbt_aa_24258 = t.find("申请使用「Axiom 查询 token」：查登录页的错误日志") is Option::None; if !(__mbt_aa_24258) { panic("assertion failed at publish_wbtest.mbt:116: expected true") } }
   // the log and the cache left out: tapped, each is unticked (nothing opens); brought up from under the screen's foot
   // (a file's card says its name's stem and its extension apart, as the chat's)
   for _ in 0..<6 {
@@ -151,48 +151,48 @@ test "分享图片: the page shows the picture as it would be, 取消, 复制 an
   }
   t.tap_text(".log")
   t.tap_text(".tar")
-  { let __mbt_aa_24210 = sfpages::publish_left_out("f1") && sfpages::publish_left_out("f2"); if !(__mbt_aa_24210) { panic("assertion failed at publish_wbtest.mbt:127: expected true") } }
-  { let __mbt_aa_24211 = sfbase::viewer.get() is Option::None; if !(__mbt_aa_24211) { panic("assertion failed at publish_wbtest.mbt:128: expected true") } }
+  { let __mbt_aa_24259 = sfpages::publish_left_out("f1") && sfpages::publish_left_out("f2"); if !(__mbt_aa_24259) { panic("assertion failed at publish_wbtest.mbt:127: expected true") } }
+  { let __mbt_aa_24260 = sfbase::viewer.get() is Option::None; if !(__mbt_aa_24260) { panic("assertion failed at publish_wbtest.mbt:128: expected true") } }
   // nothing is published
   t.click(.Button, label="保存到相册")
   t.run_for(motion::presence_in_ms)
   // the picture taken: the chat's name, its messages, their times as dates, still.fail's; not the attachments left
   // out, nor the notes of what was hidden (for the one sharing it)
   let shots = t.shots()
-  { let __mbt_aa_24212 = shots.length(); let __mbt_aa_24213 = 1; if !(__mbt_aa_24212 == __mbt_aa_24213) { panic("assert_eq failed at publish_wbtest.mbt:135") } }
+  { let __mbt_aa_24261 = shots.length(); let __mbt_aa_24262 = 1; if !(__mbt_aa_24261 == __mbt_aa_24262) { panic("assert_eq failed at publish_wbtest.mbt:135") } }
   let words = shots[0].join("|")
-  { let __mbt_aa_24214 = words.contains("部署登录页") && words.contains("截图、日志和构建缓存都附上了"); let __mbt_aa_24215 : String = words; if !(__mbt_aa_24214) { panic("assertion failed at publish_wbtest.mbt:137: " + __mbt_aa_24215) } }
-  { let __mbt_aa_24216 = words.contains("10月15日 10:00") && !words.contains("分钟前"); let __mbt_aa_24217 : String = words; if !(__mbt_aa_24216) { panic("assertion failed at publish_wbtest.mbt:138: " + __mbt_aa_24217) } }
-  { let __mbt_aa_24218 = !words.contains(".log") && !words.contains(".tar") && !words.contains("已隐藏 1 处"); let __mbt_aa_24219 : String = words; if !(__mbt_aa_24218) { panic("assertion failed at publish_wbtest.mbt:139: " + __mbt_aa_24219) } }
-  { let __mbt_aa_24220 = words.contains("still.fail"); let __mbt_aa_24221 : String = words; if !(__mbt_aa_24220) { panic("assertion failed at publish_wbtest.mbt:140: " + __mbt_aa_24221) } }
+  { let __mbt_aa_24263 = words.contains("部署登录页") && words.contains("截图、日志和构建缓存都附上了"); let __mbt_aa_24264 : String = words; if !(__mbt_aa_24263) { panic("assertion failed at publish_wbtest.mbt:137: " + __mbt_aa_24264) } }
+  { let __mbt_aa_24265 = words.contains("10月15日 10:00") && !words.contains("分钟前"); let __mbt_aa_24266 : String = words; if !(__mbt_aa_24265) { panic("assertion failed at publish_wbtest.mbt:138: " + __mbt_aa_24266) } }
+  { let __mbt_aa_24267 = !words.contains(".log") && !words.contains(".tar") && !words.contains("已隐藏 1 处"); let __mbt_aa_24268 : String = words; if !(__mbt_aa_24267) { panic("assertion failed at publish_wbtest.mbt:139: " + __mbt_aa_24268) } }
+  { let __mbt_aa_24269 = words.contains("still.fail"); let __mbt_aa_24270 : String = words; if !(__mbt_aa_24269) { panic("assertion failed at publish_wbtest.mbt:140: " + __mbt_aa_24270) } }
   // kept in the photo album, at the usual chat column's width and the screen's scale, said once it is
-  { let __mbt_aa_24222 = mbt_compat::arr_map(t.kept_ways(), fn(k) { (k.0, (k.1).to_string()) }); let __mbt_aa_24223 = [("still.fail.png", "Photos")]; if !(__mbt_aa_24222 == __mbt_aa_24223) { panic("assert_eq failed at publish_wbtest.mbt:142") } }
+  { let __mbt_aa_24271 = mbt_compat::arr_map(t.kept_ways(), fn(k) { (k.0, (k.1).to_string()) }); let __mbt_aa_24272 = [("still.fail.png", "Photos")]; if !(__mbt_aa_24271 == __mbt_aa_24272) { panic("assert_eq failed at publish_wbtest.mbt:142") } }
   match sfbase::png_size(t.kept()[0].2) {
-    Some((pw, ph)) => { let __mbt_aa_24224 = pw == 1520 && ph > 600; let __mbt_aa_24225 : String = "\{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = (pw, ph); mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf((__mbt_dbg_t_0.0).to_string()), mbt_compat::mbt_debug_leaf((__mbt_dbg_t_0.1).to_string())]) })}"; if !(__mbt_aa_24224) { panic("assertion failed at publish_wbtest.mbt:144: " + __mbt_aa_24225) } }
-    Option::None => { let __mbt_aa_24226 = "not a PNG"; panic("abort: fail at publish_wbtest.mbt:145: " + __mbt_aa_24226) }
+    Some((pw, ph)) => { let __mbt_aa_24273 = pw == 1520 && ph > 600; let __mbt_aa_24274 : String = "\{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = (pw, ph); mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf((__mbt_dbg_t_0.0).to_string()), mbt_compat::mbt_debug_leaf((__mbt_dbg_t_0.1).to_string())]) })}"; if !(__mbt_aa_24273) { panic("assertion failed at publish_wbtest.mbt:144: " + __mbt_aa_24274) } }
+    Option::None => { let __mbt_aa_24275 = "not a PNG"; panic("abort: fail at publish_wbtest.mbt:145: " + __mbt_aa_24275) }
   }
-  { let __mbt_aa_24227 = t.find("已保存到相册") is Some(_); if !(__mbt_aa_24227) { panic("assertion failed at publish_wbtest.mbt:147: expected true") } }
+  { let __mbt_aa_24276 = t.find("已保存到相册") is Some(_); if !(__mbt_aa_24276) { panic("assertion failed at publish_wbtest.mbt:147: expected true") } }
   // 复制 between 取消 and 保存到相册 (2026-11-06 用户「手机上都加复制」), the two before it as wide as their words, none
   // cut short; pressed, the picture on the clipboard, nothing more in the album, the button 已复制 a moment
   let cancel = mbt_compat::opt_unwrap(t.query(.Button, label="取消")).rect
   let copy = mbt_compat::opt_unwrap(t.query(.Button, label="复制")).rect
   let save = mbt_compat::opt_unwrap(t.query(.Button, label="保存到相册")).rect
-  { let __mbt_aa_24228 = cancel.0 < copy.0 && copy.0 < save.0 && cancel.1 == copy.1 && copy.1 == save.1; let __mbt_aa_24229 : String = "\{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = (cancel, copy, save); mbt_compat::mbt_debug_tuple([{ let __mbt_dbg_t_1 = __mbt_dbg_t_0.0; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.3))]) }, { let __mbt_dbg_t_2 = __mbt_dbg_t_0.1; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_2.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_2.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_2.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_2.3))]) }, { let __mbt_dbg_t_3 = __mbt_dbg_t_0.2; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_3.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_3.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_3.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_3.3))]) }]) })}"; if !(__mbt_aa_24228) { panic("assertion failed at publish_wbtest.mbt:153: " + __mbt_aa_24229) } }
-  { let __mbt_aa_24230 = copy.2 < save.2; let __mbt_aa_24231 : String = "\{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = (cancel, copy, save); mbt_compat::mbt_debug_tuple([{ let __mbt_dbg_t_1 = __mbt_dbg_t_0.0; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.3))]) }, { let __mbt_dbg_t_2 = __mbt_dbg_t_0.1; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_2.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_2.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_2.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_2.3))]) }, { let __mbt_dbg_t_3 = __mbt_dbg_t_0.2; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_3.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_3.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_3.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_3.3))]) }]) })}"; if !(__mbt_aa_24230) { panic("assertion failed at publish_wbtest.mbt:154: " + __mbt_aa_24231) } }
-  { let __mbt_aa_24232 = t.find("保存到…") is Option::None; let __mbt_aa_24233 : String = mbt_compat::arr_map(t.words(), fn(w) { w.0 }).join("|"); if !(__mbt_aa_24232) { panic("assertion failed at publish_wbtest.mbt:155: " + __mbt_aa_24233) } }
+  { let __mbt_aa_24277 = cancel.0 < copy.0 && copy.0 < save.0 && cancel.1 == copy.1 && copy.1 == save.1; let __mbt_aa_24278 : String = "\{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = (cancel, copy, save); mbt_compat::mbt_debug_tuple([{ let __mbt_dbg_t_1 = __mbt_dbg_t_0.0; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.3))]) }, { let __mbt_dbg_t_2 = __mbt_dbg_t_0.1; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_2.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_2.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_2.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_2.3))]) }, { let __mbt_dbg_t_3 = __mbt_dbg_t_0.2; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_3.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_3.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_3.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_3.3))]) }]) })}"; if !(__mbt_aa_24277) { panic("assertion failed at publish_wbtest.mbt:153: " + __mbt_aa_24278) } }
+  { let __mbt_aa_24279 = copy.2 < save.2; let __mbt_aa_24280 : String = "\{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = (cancel, copy, save); mbt_compat::mbt_debug_tuple([{ let __mbt_dbg_t_1 = __mbt_dbg_t_0.0; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.3))]) }, { let __mbt_dbg_t_2 = __mbt_dbg_t_0.1; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_2.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_2.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_2.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_2.3))]) }, { let __mbt_dbg_t_3 = __mbt_dbg_t_0.2; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_3.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_3.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_3.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_3.3))]) }]) })}"; if !(__mbt_aa_24279) { panic("assertion failed at publish_wbtest.mbt:154: " + __mbt_aa_24280) } }
+  { let __mbt_aa_24281 = t.find("保存到…") is Option::None; let __mbt_aa_24282 : String = mbt_compat::arr_map(t.words(), fn(w) { w.0 }).join("|"); if !(__mbt_aa_24281) { panic("assertion failed at publish_wbtest.mbt:155: " + __mbt_aa_24282) } }
   t.click(.Button, label="复制")
   t.frame()
   t.frame()
   match mbt_compat::opt_bind(t.clipboard_png(), sfbase::png_size) {
-    Some((pw, _)) => { let __mbt_aa_24234 = pw; let __mbt_aa_24235 = 1520; if !(__mbt_aa_24234 == __mbt_aa_24235) { panic("assert_eq failed at publish_wbtest.mbt:160") } }
-    None => { let __mbt_aa_24236 = "no picture copied"; panic("abort: fail at publish_wbtest.mbt:161: " + __mbt_aa_24236) }
+    Some((pw, _)) => { let __mbt_aa_24283 = pw; let __mbt_aa_24284 = 1520; if !(__mbt_aa_24283 == __mbt_aa_24284) { panic("assert_eq failed at publish_wbtest.mbt:160") } }
+    None => { let __mbt_aa_24285 = "no picture copied"; panic("abort: fail at publish_wbtest.mbt:161: " + __mbt_aa_24285) }
   }
-  { let __mbt_aa_24237 = t.kept().length(); let __mbt_aa_24238 = 1; if !(__mbt_aa_24237 == __mbt_aa_24238) { panic("assert_eq failed at publish_wbtest.mbt:163") } }
-  { let __mbt_aa_24239 = t.query(.Button, label="已复制") is Some(_); let __mbt_aa_24240 : String = mbt_compat::arr_map(t.words(), fn(w) { w.0 }).join("|"); if !(__mbt_aa_24239) { panic("assertion failed at publish_wbtest.mbt:164: " + __mbt_aa_24240) } }
+  { let __mbt_aa_24286 = t.kept().length(); let __mbt_aa_24287 = 1; if !(__mbt_aa_24286 == __mbt_aa_24287) { panic("assert_eq failed at publish_wbtest.mbt:163") } }
+  { let __mbt_aa_24288 = t.query(.Button, label="已复制") is Some(_); let __mbt_aa_24289 : String = mbt_compat::arr_map(t.words(), fn(w) { w.0 }).join("|"); if !(__mbt_aa_24288) { panic("assertion failed at publish_wbtest.mbt:164: " + __mbt_aa_24289) } }
   // 取消, beside them at the foot, closes it: gone as a dialog goes
   t.click(.Button, label="取消")
   t.run_for(motion::pop_out_ms)
-  { let __mbt_aa_24241 = t.find("部署登录页") is Option::None; if !(__mbt_aa_24241) { panic("assertion failed at publish_wbtest.mbt:168: expected true") } }
+  { let __mbt_aa_24290 = t.find("部署登录页") is Option::None; if !(__mbt_aa_24290) { panic("assertion failed at publish_wbtest.mbt:168: expected true") } }
 }
 
 ///|
@@ -206,43 +206,43 @@ test "分享图片 on an iPhone Duo: the system's tabs put away, its way back an
     t.run_for(ui::move_most_ms)
     open_publish_page()
     t.run_for(ui::move_most_ms)
-    { let __mbt_aa_24242 = t.find("部署登录页") is Some(_); if !(__mbt_aa_24242) { panic("assertion failed at publish_wbtest.mbt:182: expected true") } }
+    { let __mbt_aa_24291 = t.find("部署登录页") is Some(_); if !(__mbt_aa_24291) { panic("assertion failed at publish_wbtest.mbt:182: expected true") } }
     let said = t.nav_said()
     for id in ["\"bare\":true", "lead/over/close", "over/copy", "复制图片", "over/act", "保存到相册"] {
       if !said.contains(id) {
-        { let __mbt_aa_24243 = "\{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = size; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.2))]) })}: the bars handed hold no \{id}: \{said}"; panic("abort: fail at publish_wbtest.mbt:186: " + __mbt_aa_24243) }
+        { let __mbt_aa_24292 = "\{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = size; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.2))]) })}: the bars handed hold no \{id}: \{said}"; panic("abort: fail at publish_wbtest.mbt:186: " + __mbt_aa_24292) }
       }
     }
     // (its title upright, in the bar across the top; on its side none, the system floating it over the page's top)
-    { let __mbt_aa_24244 = said.contains("\"title\":\"分享图片"); let __mbt_aa_24245 = side == 0.0; let __mbt_aa_24246 : String = said; if !(__mbt_aa_24244 == __mbt_aa_24245) { panic("assert_eq failed at publish_wbtest.mbt:190" + ": " + __mbt_aa_24246) } }
+    { let __mbt_aa_24293 = said.contains("\"title\":\"分享图片"); let __mbt_aa_24294 = side == 0.0; let __mbt_aa_24295 : String = said; if !(__mbt_aa_24293 == __mbt_aa_24294) { panic("assert_eq failed at publish_wbtest.mbt:190" + ": " + __mbt_aa_24295) } }
     // (none of the tabs' own buttons while it is up: the chat's)
-    { let __mbt_aa_24247 = said.contains("page/chat/"); let __mbt_aa_24248 : String = said; if __mbt_aa_24247 { panic("assertion failed at publish_wbtest.mbt:192: " + __mbt_aa_24248) } }
+    { let __mbt_aa_24296 = said.contains("page/chat/"); let __mbt_aa_24297 : String = said; if __mbt_aa_24296 { panic("assertion failed at publish_wbtest.mbt:192: " + __mbt_aa_24297) } }
     // (none of its own: no bar across the top, no band of 取消 and 保存到相册 at the foot)
-    { let __mbt_aa_24249 = t.query(.Button, label="保存到相册") is Option::None; if !(__mbt_aa_24249) { panic("assertion failed at publish_wbtest.mbt:194: expected true") } }
-    { let __mbt_aa_24250 = t.query(.Button, label="复制图片") is Option::None; if !(__mbt_aa_24250) { panic("assertion failed at publish_wbtest.mbt:195: expected true") } }
-    { let __mbt_aa_24251 = t.query(.Button, label="取消") is Option::None; if !(__mbt_aa_24251) { panic("assertion failed at publish_wbtest.mbt:196: expected true") } }
+    { let __mbt_aa_24298 = t.query(.Button, label="保存到相册") is Option::None; if !(__mbt_aa_24298) { panic("assertion failed at publish_wbtest.mbt:194: expected true") } }
+    { let __mbt_aa_24299 = t.query(.Button, label="复制图片") is Option::None; if !(__mbt_aa_24299) { panic("assertion failed at publish_wbtest.mbt:195: expected true") } }
+    { let __mbt_aa_24300 = t.query(.Button, label="取消") is Option::None; if !(__mbt_aa_24300) { panic("assertion failed at publish_wbtest.mbt:196: expected true") } }
     // (its boxes to tick and the rest of it clear of the system's column)
     for s in t.semantics() {
       let (x, _, sw, _) = s.rect
       if !s.hidden && s.label != "收起侧边栏" && s.role == view::Role::Button && s.label != "" && sw > 0.0 && x + sw > w - side + 0.5 {
-        { let __mbt_aa_24252 = "\{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = size; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.2))]) })}: \{s.label} under the system's column: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = s.rect; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.3))]) })}"; panic("abort: fail at publish_wbtest.mbt:201: " + __mbt_aa_24252) }
+        { let __mbt_aa_24301 = "\{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = size; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.2))]) })}: \{s.label} under the system's column: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = s.rect; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.3))]) })}"; panic("abort: fail at publish_wbtest.mbt:201: " + __mbt_aa_24301) }
       }
     }
     // 保存到相册 chosen there: the picture kept in the photo album
     t.post(hostapi::system_channel, "{\"nav\":\"over/act\"}")
     t.run_for(motion::presence_in_ms)
-    { let __mbt_aa_24253 = mbt_compat::arr_map(t.kept_ways(), fn(k) { (k.0, (k.1).to_string()) }); let __mbt_aa_24254 = [("still.fail.png", "Photos")]; if !(__mbt_aa_24253 == __mbt_aa_24254) { panic("assert_eq failed at publish_wbtest.mbt:207") } }
+    { let __mbt_aa_24302 = mbt_compat::arr_map(t.kept_ways(), fn(k) { (k.0, (k.1).to_string()) }); let __mbt_aa_24303 = [("still.fail.png", "Photos")]; if !(__mbt_aa_24302 == __mbt_aa_24303) { panic("assert_eq failed at publish_wbtest.mbt:207") } }
     // 复制图片 chosen there: the picture on the clipboard, nothing more in the album, 已复制 there a moment
     t.post(hostapi::system_channel, "{\"nav\":\"over/copy\"}")
     t.run_for(ui::move_most_ms / 4.0)
-    { let __mbt_aa_24255 = t.clipboard_png() is Some(_); let __mbt_aa_24256 : String = "\{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = size; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.2))]) })}: nothing copied"; if !(__mbt_aa_24255) { panic("assertion failed at publish_wbtest.mbt:211: " + __mbt_aa_24256) } }
-    { let __mbt_aa_24257 = t.kept_ways().length(); let __mbt_aa_24258 = 1; if !(__mbt_aa_24257 == __mbt_aa_24258) { panic("assert_eq failed at publish_wbtest.mbt:212") } }
-    { let __mbt_aa_24259 = t.nav_said().contains("已复制"); let __mbt_aa_24260 : String = t.nav_said(); if !(__mbt_aa_24259) { panic("assertion failed at publish_wbtest.mbt:213: " + __mbt_aa_24260) } }
+    { let __mbt_aa_24304 = t.clipboard_png() is Some(_); let __mbt_aa_24305 : String = "\{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = size; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.2))]) })}: nothing copied"; if !(__mbt_aa_24304) { panic("assertion failed at publish_wbtest.mbt:211: " + __mbt_aa_24305) } }
+    { let __mbt_aa_24306 = t.kept_ways().length(); let __mbt_aa_24307 = 1; if !(__mbt_aa_24306 == __mbt_aa_24307) { panic("assert_eq failed at publish_wbtest.mbt:212") } }
+    { let __mbt_aa_24308 = t.nav_said().contains("已复制"); let __mbt_aa_24309 : String = t.nav_said(); if !(__mbt_aa_24308) { panic("assertion failed at publish_wbtest.mbt:213: " + __mbt_aa_24309) } }
     // closed there: gone as a dialog goes, the tabs back
     t.post(hostapi::system_channel, "{\"nav\":\"lead/over/close\"}")
     t.run_for(motion::pop_out_ms)
-    { let __mbt_aa_24261 = t.find("部署登录页") is Option::None; if !(__mbt_aa_24261) { panic("assertion failed at publish_wbtest.mbt:217: expected true") } }
-    { let __mbt_aa_24262 = t.nav_said().contains("\"bare\":false"); let __mbt_aa_24263 : String = t.nav_said(); if !(__mbt_aa_24262) { panic("assertion failed at publish_wbtest.mbt:218: " + __mbt_aa_24263) } }
+    { let __mbt_aa_24310 = t.find("部署登录页") is Option::None; if !(__mbt_aa_24310) { panic("assertion failed at publish_wbtest.mbt:217: expected true") } }
+    { let __mbt_aa_24311 = t.nav_said().contains("\"bare\":false"); let __mbt_aa_24312 : String = t.nav_said(); if !(__mbt_aa_24311) { panic("assertion failed at publish_wbtest.mbt:218: " + __mbt_aa_24312) } }
   }
 }
 
@@ -257,31 +257,31 @@ test "分享图片: a message unticked fades on the page and is not in the pictu
   t.run_for(sfpages::publish_in_ms)
   // a box to tick for each message, all ticked; the agent's words (the second) left out
   let ticks = t.all(.Checkbox, label="放进图片")
-  { let __mbt_aa_24264 = ticks.length(); let __mbt_aa_24265 = 4; if !(__mbt_aa_24264 == __mbt_aa_24265) { panic("assert_eq failed at publish_wbtest.mbt:233") } }
-  { let __mbt_aa_24266 = mbt_compat::arr_iter(ticks).all(fn(n) { n.check == Some(.On) }); if !(__mbt_aa_24266) { panic("assertion failed at publish_wbtest.mbt:234: expected true") } }
+  { let __mbt_aa_24313 = ticks.length(); let __mbt_aa_24314 = 4; if !(__mbt_aa_24313 == __mbt_aa_24314) { panic("assert_eq failed at publish_wbtest.mbt:233") } }
+  { let __mbt_aa_24315 = mbt_compat::arr_iter(ticks).all(fn(n) { n.check == Some(.On) }); if !(__mbt_aa_24315) { panic("assertion failed at publish_wbtest.mbt:234: expected true") } }
   // in a column of their own before the words (the phone's picture: the pictures inline, at the words' start)
-  { let __mbt_aa_24267 = ticks_before_words(t, 0.0); let __mbt_aa_24268 : String = mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = mbt_compat::arr_map(ticks, fn(n) { n.rect }); let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push({ let __mbt_dbg_t_1 = __mbt_dbg_a_0[__mbt_dbg_i_0]; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.3))]) }); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) }).to_string(); if !(__mbt_aa_24267) { panic("assertion failed at publish_wbtest.mbt:236: " + __mbt_aa_24268) } }
+  { let __mbt_aa_24316 = ticks_before_words(t, 0.0); let __mbt_aa_24317 : String = mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = mbt_compat::arr_map(ticks, fn(n) { n.rect }); let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push({ let __mbt_dbg_t_1 = __mbt_dbg_a_0[__mbt_dbg_i_0]; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.3))]) }); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) }).to_string(); if !(__mbt_aa_24316) { panic("assertion failed at publish_wbtest.mbt:236: " + __mbt_aa_24317) } }
   // its attachments not ticked: each has the composer's ✕ on its corner, which takes it out; then a ＋ puts it back
-  { let __mbt_aa_24269 = t.all(.Checkbox).length(); let __mbt_aa_24270 = 4; if !(__mbt_aa_24269 == __mbt_aa_24270) { panic("assert_eq failed at publish_wbtest.mbt:238") } }
+  { let __mbt_aa_24318 = t.all(.Checkbox).length(); let __mbt_aa_24319 = 4; if !(__mbt_aa_24318 == __mbt_aa_24319) { panic("assert_eq failed at publish_wbtest.mbt:238") } }
   let outs = t.all(.Button, label="移出图片")
-  { let __mbt_aa_24271 = outs.length(); let __mbt_aa_24272 = 3; if !(__mbt_aa_24271 == __mbt_aa_24272) { panic("assert_eq failed at publish_wbtest.mbt:240") } }
+  { let __mbt_aa_24320 = outs.length(); let __mbt_aa_24321 = 3; if !(__mbt_aa_24320 == __mbt_aa_24321) { panic("assert_eq failed at publish_wbtest.mbt:240") } }
   let (ox, oy, ow, oh) = outs[1].rect
   t.tap(ox + ow / 2.0, oy + oh / 2.0)
-  { let __mbt_aa_24273 = sfpages::publish_left_out("f1"); if !(__mbt_aa_24273) { panic("assertion failed at publish_wbtest.mbt:243: expected true") } }
-  { let __mbt_aa_24274 = t.all(.Button, label="移出图片").length(); let __mbt_aa_24275 = 2; if !(__mbt_aa_24274 == __mbt_aa_24275) { panic("assert_eq failed at publish_wbtest.mbt:244") } }
+  { let __mbt_aa_24322 = sfpages::publish_left_out("f1"); if !(__mbt_aa_24322) { panic("assertion failed at publish_wbtest.mbt:243: expected true") } }
+  { let __mbt_aa_24323 = t.all(.Button, label="移出图片").length(); let __mbt_aa_24324 = 2; if !(__mbt_aa_24323 == __mbt_aa_24324) { panic("assert_eq failed at publish_wbtest.mbt:244") } }
   let backs = t.all(.Button, label="放回图片")
-  { let __mbt_aa_24276 = backs.length(); let __mbt_aa_24277 = 1; if !(__mbt_aa_24276 == __mbt_aa_24277) { panic("assert_eq failed at publish_wbtest.mbt:246") } }
+  { let __mbt_aa_24325 = backs.length(); let __mbt_aa_24326 = 1; if !(__mbt_aa_24325 == __mbt_aa_24326) { panic("assert_eq failed at publish_wbtest.mbt:246") } }
   let (bx, by, bw, bh) = backs[0].rect
   t.tap(bx + bw / 2.0, by + bh / 2.0)
-  { let __mbt_aa_24278 = !sfpages::publish_left_out("f1"); if !(__mbt_aa_24278) { panic("assertion failed at publish_wbtest.mbt:249: expected true") } }
+  { let __mbt_aa_24327 = !sfpages::publish_left_out("f1"); if !(__mbt_aa_24327) { panic("assertion failed at publish_wbtest.mbt:249: expected true") } }
   let (x, y, w, h) = ticks[1].rect
   t.tap(x + w / 2.0, y + h / 2.0)
-  { let __mbt_aa_24279 = sfpages::publish_message_left_out(6.0); if !(__mbt_aa_24279) { panic("assertion failed at publish_wbtest.mbt:252: expected true") } }
-  { let __mbt_aa_24280 = !sfpages::publish_message_left_out(4.0); if !(__mbt_aa_24280) { panic("assertion failed at publish_wbtest.mbt:253: expected true") } }
+  { let __mbt_aa_24328 = sfpages::publish_message_left_out(6.0); if !(__mbt_aa_24328) { panic("assertion failed at publish_wbtest.mbt:252: expected true") } }
+  { let __mbt_aa_24329 = !sfpages::publish_message_left_out(4.0); if !(__mbt_aa_24329) { panic("assertion failed at publish_wbtest.mbt:253: expected true") } }
   t.click(.Button, label="保存到相册")
   t.run_for(motion::presence_in_ms)
   let words = t.shots()[0].join("|")
-  { let __mbt_aa_24281 = words.contains("截图、日志和构建缓存都附上了") && !words.contains("跑了 42 秒"); let __mbt_aa_24282 : String = words; if !(__mbt_aa_24281) { panic("assertion failed at publish_wbtest.mbt:257: " + __mbt_aa_24282) } }
+  { let __mbt_aa_24330 = words.contains("截图、日志和构建缓存都附上了") && !words.contains("跑了 42 秒"); let __mbt_aa_24331 : String = words; if !(__mbt_aa_24330) { panic("assertion failed at publish_wbtest.mbt:257: " + __mbt_aa_24331) } }
 }
 
 ///|
@@ -297,35 +297,35 @@ test "多选: the chat's picture opened from a message has that message alone ti
   t.run_for(sfpages::publish_in_ms)
   // the whole chat asked for, as 分享图片 asks it
   let asked = named(calls, "chat.publishPreview")
-  { let __mbt_aa_24283 = asked.length(); let __mbt_aa_24284 = 1; if !(__mbt_aa_24283 == __mbt_aa_24284) { panic("assert_eq failed at publish_wbtest.mbt:273") } }
-  { let __mbt_aa_24285 = settings::field(Some(asked[0].params), "turn") is Option::None; if !(__mbt_aa_24285) { panic("assertion failed at publish_wbtest.mbt:274: expected true") } }
+  { let __mbt_aa_24332 = asked.length(); let __mbt_aa_24333 = 1; if !(__mbt_aa_24332 == __mbt_aa_24333) { panic("assert_eq failed at publish_wbtest.mbt:273") } }
+  { let __mbt_aa_24334 = settings::field(Some(asked[0].params), "turn") is Option::None; if !(__mbt_aa_24334) { panic("assertion failed at publish_wbtest.mbt:274: expected true") } }
   let ticks = t.all(.Checkbox, label="放进图片")
-  { let __mbt_aa_24286 = ticks.length() >= 2; let __mbt_aa_24287 : String = "\{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = mbt_compat::arr_map(ticks, fn(n) { n.check }); let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(match (__mbt_dbg_a_0[__mbt_dbg_i_0]) { Some(__mbt_dbg_o_1) => mbt_compat::mbt_debug_some(((__mbt_dbg_o_1).__mbt_debug_repr())), None => mbt_compat::mbt_debug_none() }); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_24286) { panic("assertion failed at publish_wbtest.mbt:276: " + __mbt_aa_24287) } }
-  { let __mbt_aa_24288 = mbt_compat::arr_filter(ticks, fn(n) { n.check == Some(.On) }).length(); let __mbt_aa_24289 = 1; if !(__mbt_aa_24288 == __mbt_aa_24289) { panic("assert_eq failed at publish_wbtest.mbt:277") } }
-  { let __mbt_aa_24290 = ticks[ticks.length() - 1].check; if !(__mbt_aa_24290 == Some(.On)) { panic("assert_eq failed at publish_wbtest.mbt:278") } }
-  { let __mbt_aa_24291 = sfpages::publish_message_left_out(4.0) &&
+  { let __mbt_aa_24335 = ticks.length() >= 2; let __mbt_aa_24336 : String = "\{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = mbt_compat::arr_map(ticks, fn(n) { n.check }); let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(match (__mbt_dbg_a_0[__mbt_dbg_i_0]) { Some(__mbt_dbg_o_1) => mbt_compat::mbt_debug_some(((__mbt_dbg_o_1).__mbt_debug_repr())), None => mbt_compat::mbt_debug_none() }); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_24335) { panic("assertion failed at publish_wbtest.mbt:276: " + __mbt_aa_24336) } }
+  { let __mbt_aa_24337 = mbt_compat::arr_filter(ticks, fn(n) { n.check == Some(.On) }).length(); let __mbt_aa_24338 = 1; if !(__mbt_aa_24337 == __mbt_aa_24338) { panic("assert_eq failed at publish_wbtest.mbt:277") } }
+  { let __mbt_aa_24339 = ticks[ticks.length() - 1].check; if !(__mbt_aa_24339 == Some(.On)) { panic("assert_eq failed at publish_wbtest.mbt:278") } }
+  { let __mbt_aa_24340 = sfpages::publish_message_left_out(4.0) &&
     sfpages::publish_message_left_out(6.0) &&
     sfpages::publish_message_left_out(7.0) &&
-    !sfpages::publish_message_left_out(9.0); if !(__mbt_aa_24291) { panic("assertion failed at publish_wbtest.mbt:279: expected true") } }
+    !sfpages::publish_message_left_out(9.0); if !(__mbt_aa_24340) { panic("assertion failed at publish_wbtest.mbt:279: expected true") } }
   match t.rect_of("截图、日志和构建缓存都附上了") {
-    Some((_, y, _, h)) => { let __mbt_aa_24292 = y > 0.0 && y + h < 520.0; let __mbt_aa_24293 : String = "\{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = (y, h); mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1))]) })}"; if !(__mbt_aa_24292) { panic("assertion failed at publish_wbtest.mbt:286: " + __mbt_aa_24293) } }
-    Option::None => { let __mbt_aa_24294 = "Ana's message not drawn"; panic("abort: fail at publish_wbtest.mbt:287: " + __mbt_aa_24294) }
+    Some((_, y, _, h)) => { let __mbt_aa_24341 = y > 0.0 && y + h < 520.0; let __mbt_aa_24342 : String = "\{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = (y, h); mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1))]) })}"; if !(__mbt_aa_24341) { panic("assertion failed at publish_wbtest.mbt:286: " + __mbt_aa_24342) } }
+    Option::None => { let __mbt_aa_24343 = "Ana's message not drawn"; panic("abort: fail at publish_wbtest.mbt:287: " + __mbt_aa_24343) }
   }
   // another ticked (the one over it, scrolled back to): both in the picture, the rest not
   t.wheel(195.0, 260.0, -150.0)
   t.run_for(ui::move_most_ms)
   let ticks_after = t.all(.Checkbox, label="放进图片")
-  { let __mbt_aa_24295 = ticks_after.length() >= 2; let __mbt_aa_24296 : String = "\{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = mbt_compat::arr_map(ticks_after, fn(n) { n.check }); let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(match (__mbt_dbg_a_0[__mbt_dbg_i_0]) { Some(__mbt_dbg_o_1) => mbt_compat::mbt_debug_some(((__mbt_dbg_o_1).__mbt_debug_repr())), None => mbt_compat::mbt_debug_none() }); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_24295) { panic("assertion failed at publish_wbtest.mbt:293: " + __mbt_aa_24296) } }
+  { let __mbt_aa_24344 = ticks_after.length() >= 2; let __mbt_aa_24345 : String = "\{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = mbt_compat::arr_map(ticks_after, fn(n) { n.check }); let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(match (__mbt_dbg_a_0[__mbt_dbg_i_0]) { Some(__mbt_dbg_o_1) => mbt_compat::mbt_debug_some(((__mbt_dbg_o_1).__mbt_debug_repr())), None => mbt_compat::mbt_debug_none() }); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_24344) { panic("assertion failed at publish_wbtest.mbt:293: " + __mbt_aa_24345) } }
   let prev = ticks_after[ticks_after.length() - 2]
-  { let __mbt_aa_24297 = prev.check; if !(__mbt_aa_24297 == Some(.Off)) { panic("assert_eq failed at publish_wbtest.mbt:295") } }
+  { let __mbt_aa_24346 = prev.check; if !(__mbt_aa_24346 == Some(.Off)) { panic("assert_eq failed at publish_wbtest.mbt:295") } }
   let (x, y, w, h) = prev.rect
-  { let __mbt_aa_24298 = y > 0.0 && y + h < 520.0; let __mbt_aa_24299 : String = "\{""}"; if !(__mbt_aa_24298) { panic("assertion failed at publish_wbtest.mbt:297: " + __mbt_aa_24299) } }
+  { let __mbt_aa_24347 = y > 0.0 && y + h < 520.0; let __mbt_aa_24348 : String = "\{""}"; if !(__mbt_aa_24347) { panic("assertion failed at publish_wbtest.mbt:297: " + __mbt_aa_24348) } }
   t.tap(x + w / 2.0, y + h / 2.0)
-  { let __mbt_aa_24300 = !sfpages::publish_message_left_out(7.0) && sfpages::publish_message_left_out(6.0); if !(__mbt_aa_24300) { panic("assertion failed at publish_wbtest.mbt:299: expected true") } }
+  { let __mbt_aa_24349 = !sfpages::publish_message_left_out(7.0) && sfpages::publish_message_left_out(6.0); if !(__mbt_aa_24349) { panic("assertion failed at publish_wbtest.mbt:299: expected true") } }
   t.click(.Button, label="保存到相册")
   t.run_for(motion::presence_in_ms)
   let words = t.shots()[0].join("|")
-  { let __mbt_aa_24301 = words.contains("截图、日志和构建缓存都附上了") && words.contains("Axiom 查询 token") && !words.contains("跑了 42 秒") && !words.contains("帮我把登录页部署到预发"); let __mbt_aa_24302 : String = words; if !(__mbt_aa_24301) { panic("assertion failed at publish_wbtest.mbt:303: " + __mbt_aa_24302) } }
+  { let __mbt_aa_24350 = words.contains("截图、日志和构建缓存都附上了") && words.contains("Axiom 查询 token") && !words.contains("跑了 42 秒") && !words.contains("帮我把登录页部署到预发"); let __mbt_aa_24351 : String = words; if !(__mbt_aa_24350) { panic("assertion failed at publish_wbtest.mbt:303: " + __mbt_aa_24351) } }
 }
 
 ///|
@@ -338,7 +338,7 @@ test "多选: a message not ticked fades, its box to tick does not" {
   t.run_for(sf::presented_rest() - t.time())
   // (as it has come in: its words seen once its ground is)
   t.run_for(sfpages::publish_in_ms)
-  { let __mbt_aa_24303 = sfpages::publish_message_left_out(6.0); if !(__mbt_aa_24303) { panic("assertion failed at publish_wbtest.mbt:316: expected true") } }
+  { let __mbt_aa_24352 = sfpages::publish_message_left_out(6.0); if !(__mbt_aa_24352) { panic("assertion failed at publish_wbtest.mbt:316: expected true") } }
   // the boxes of those not ticked drawn whole, not faded with their messages
   // (how opaque the box of message `i` is drawn: its own and every box's it is in)
   let box_alpha = fn(i : Int) -> Double {
@@ -363,7 +363,7 @@ test "多选: a message not ticked fades, its box to tick does not" {
     most
   }
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_24304 = box_alpha(1); let __mbt_aa_24305 = 1.0; if !(__mbt_aa_24304 == __mbt_aa_24305) { panic("assert_eq failed at publish_wbtest.mbt:341") } }
+  { let __mbt_aa_24353 = box_alpha(1); let __mbt_aa_24354 = 1.0; if !(__mbt_aa_24353 == __mbt_aa_24354) { panic("assert_eq failed at publish_wbtest.mbt:341") } }
 }
 
 ///|
@@ -376,7 +376,7 @@ test "多选 from a message the preview does not hold: all of it ticked" {
   t.run_for(sf::presented_rest() - t.time())
   // (as it has come in: its words seen once its ground is)
   t.run_for(sfpages::publish_in_ms)
-  { let __mbt_aa_24306 = mbt_compat::arr_iter(t.all(.Checkbox, label="放进图片")).all(fn(n) { n.check == Some(.On) }); if !(__mbt_aa_24306) { panic("assertion failed at publish_wbtest.mbt:354: expected true") } }
+  { let __mbt_aa_24355 = mbt_compat::arr_iter(t.all(.Checkbox, label="放进图片")).all(fn(n) { n.check == Some(.On) }); if !(__mbt_aa_24355) { panic("assertion failed at publish_wbtest.mbt:354: expected true") } }
 }
 
 ///|
@@ -444,8 +444,8 @@ fn publish_viz_drawn_up(t : ui::Tester) -> Int {
       view = f.view.id()
     }
   }, None => break } } }
-  { let __mbt_aa_24307 = view != 0; let __mbt_aa_24308 : String = "no page of HTML on the sharing page"; if !(__mbt_aa_24307) { panic("assertion failed at publish_wbtest.mbt:420: " + __mbt_aa_24308) } }
-  { let __mbt_aa_24309 = t.view_said("{\"info\":{\"view\":\{view},\"state\":1,\"at\":[-1,0,0,0,0,0,0,0,0,0]}}"); if !(__mbt_aa_24309) { panic("assertion failed at publish_wbtest.mbt:421: expected true") } }
+  { let __mbt_aa_24356 = view != 0; let __mbt_aa_24357 : String = "no page of HTML on the sharing page"; if !(__mbt_aa_24356) { panic("assertion failed at publish_wbtest.mbt:420: " + __mbt_aa_24357) } }
+  { let __mbt_aa_24358 = t.view_said("{\"info\":{\"view\":\{view},\"state\":1,\"at\":[-1,0,0,0,0,0,0,0,0,0]}}"); if !(__mbt_aa_24358) { panic("assertion failed at publish_wbtest.mbt:421: expected true") } }
   t.frame()
   view
 }
@@ -466,34 +466,34 @@ test "分享图片: a page of HTML its words place is drawn live on the page and
   t.run_for(ui::move_most_ms)
   let (bw, bh) = match view_rect(t, view) {
     Some((_, _, w, h)) => (w, h)
-    Option::None => { let __mbt_aa_24310 = "the page is not in sight"; panic("abort: fail at publish_wbtest.mbt:442: " + __mbt_aa_24310) }
+    Option::None => { let __mbt_aa_24359 = "the page is not in sight"; panic("abort: fail at publish_wbtest.mbt:442: " + __mbt_aa_24359) }
   }
   t.click(.Button, label="保存到相册")
   // not taken till its page is grabbed: first left to draw what comes in as it does
   t.run_for(sfpages::publish_viz_settle_ms + 100.0)
-  { let __mbt_aa_24311 = t.shots().length(); let __mbt_aa_24312 = 0; if !(__mbt_aa_24311 == __mbt_aa_24312) { panic("assert_eq failed at publish_wbtest.mbt:447") } }
+  { let __mbt_aa_24360 = t.shots().length(); let __mbt_aa_24361 = 0; if !(__mbt_aa_24360 == __mbt_aa_24361) { panic("assert_eq failed at publish_wbtest.mbt:447") } }
   let png = publish_blank_png((bw * 2.0).to_int(), (bh * 2.0).to_int())
   let drawn : mbt_compat::Ref[Option[(Double, Double)]] = mbt_compat::ref_new(Option::None)
   t.each_frame(Some(fn() {
-    for __mbt_for_24313 in t.picture_images() { let (src, w, h) = __mbt_for_24313;
+    for __mbt_for_24362 in t.picture_images() { let (src, w, h) = __mbt_for_24362;
       if src.starts_with("mem:publish/") { drawn.v = Some((w, h)) }
     }
   }))
-  { let __mbt_aa_24314 = t.view_said("{\"still\":{\"view\":\{view}},\"b\":\"\{codec::hex(png)}\"}"); if !(__mbt_aa_24314) { panic("assertion failed at publish_wbtest.mbt:455: expected true") } }
+  { let __mbt_aa_24363 = t.view_said("{\"still\":{\"view\":\{view}},\"b\":\"\{codec::hex(png)}\"}"); if !(__mbt_aa_24363) { panic("assertion failed at publish_wbtest.mbt:455: expected true") } }
   t.run_for(motion::presence_in_ms)
   t.each_frame(Option::None)
   // The picture is wider than this screen, but its captured page keeps its original size and is not cropped.
   match drawn.v {
     Some((iw, ih)) => {
 
-      { let __mbt_aa_24316 = (iw - bw).abs() <= 2.0 && (ih - bh).abs() <= 2.0; let __mbt_aa_24317 : String = "the captured page changed size: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = (iw, ih); mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1))]) })} vs \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = (bw, bh); mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1))]) })}"; if !(__mbt_aa_24316) { panic("assertion failed at publish_wbtest.mbt:460: " + __mbt_aa_24317) } }
-      { let __mbt_aa_24318 = t.shots().length(); let __mbt_aa_24319 = 1; if !(__mbt_aa_24318 == __mbt_aa_24319) { panic("assert_eq failed at publish_wbtest.mbt:461") } }
+      { let __mbt_aa_24365 = (iw - bw).abs() <= 2.0 && (ih - bh).abs() <= 2.0; let __mbt_aa_24366 : String = "the captured page changed size: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = (iw, ih); mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1))]) })} vs \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = (bw, bh); mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1))]) })}"; if !(__mbt_aa_24365) { panic("assertion failed at publish_wbtest.mbt:460: " + __mbt_aa_24366) } }
+      { let __mbt_aa_24367 = t.shots().length(); let __mbt_aa_24368 = 1; if !(__mbt_aa_24367 == __mbt_aa_24368) { panic("assert_eq failed at publish_wbtest.mbt:461") } }
       // its card not in it: its grab where it was
-      { let __mbt_aa_24320 = !t.shots()[0].join("|").contains(".html"); let __mbt_aa_24321 : String = t.shots()[0].join("|"); if !(__mbt_aa_24320) { panic("assertion failed at publish_wbtest.mbt:463: " + __mbt_aa_24321) } }
-      { let __mbt_aa_24322 = sfpages::publish_has_still("f0"); if !(__mbt_aa_24322) { panic("assertion failed at publish_wbtest.mbt:464: expected true") } }
-      { let __mbt_aa_24323 = t.kept().length(); let __mbt_aa_24324 = 1; if !(__mbt_aa_24323 == __mbt_aa_24324) { panic("assert_eq failed at publish_wbtest.mbt:465") } }
+      { let __mbt_aa_24369 = !t.shots()[0].join("|").contains(".html"); let __mbt_aa_24370 : String = t.shots()[0].join("|"); if !(__mbt_aa_24369) { panic("assertion failed at publish_wbtest.mbt:463: " + __mbt_aa_24370) } }
+      { let __mbt_aa_24371 = sfpages::publish_has_still("f0"); if !(__mbt_aa_24371) { panic("assertion failed at publish_wbtest.mbt:464: expected true") } }
+      { let __mbt_aa_24372 = t.kept().length(); let __mbt_aa_24373 = 1; if !(__mbt_aa_24372 == __mbt_aa_24373) { panic("assert_eq failed at publish_wbtest.mbt:465") } }
     }
-    _ => { { let __mbt_aa_24315 = "no captured page in the picture"; panic("abort: fail at publish_wbtest.mbt:459: " + __mbt_aa_24315) } }
+    _ => { { let __mbt_aa_24364 = "no captured page in the picture"; panic("abort: fail at publish_wbtest.mbt:459: " + __mbt_aa_24364) } }
   }
 }
 
@@ -507,14 +507,14 @@ test "分享图片: a page of HTML whose grab fails, or is of a part of it, is i
     t.click(.Button, label="保存到相册")
     t.run_for(sfpages::publish_viz_settle_ms + 100.0)
     if said == "" {
-      { let __mbt_aa_24325 = t.view_said("{\"view\":{\"view\":\{view},\"what\":2,\"text\":\"-1\"}}"); if !(__mbt_aa_24325) { panic("assertion failed at publish_wbtest.mbt:478: expected true") } }
+      { let __mbt_aa_24374 = t.view_said("{\"view\":{\"view\":\{view},\"what\":2,\"text\":\"-1\"}}"); if !(__mbt_aa_24374) { panic("assertion failed at publish_wbtest.mbt:478: expected true") } }
     } else {
-      { let __mbt_aa_24326 = t.view_said("{\"still\":{\"view\":\{view}},\"b\":\"\{codec::hex(publish_blank_png(100, 10))}\"}"); if !(__mbt_aa_24326) { panic("assertion failed at publish_wbtest.mbt:480: expected true") } }
+      { let __mbt_aa_24375 = t.view_said("{\"still\":{\"view\":\{view}},\"b\":\"\{codec::hex(publish_blank_png(100, 10))}\"}"); if !(__mbt_aa_24375) { panic("assertion failed at publish_wbtest.mbt:480: expected true") } }
     }
     t.run_for(motion::presence_in_ms)
-    { let __mbt_aa_24327 = t.shots().length(); let __mbt_aa_24328 = 1; if !(__mbt_aa_24327 == __mbt_aa_24328) { panic("assert_eq failed at publish_wbtest.mbt:483") } }
-    { let __mbt_aa_24329 = t.shots()[0].join("|").contains(".html"); let __mbt_aa_24330 : String = t.shots()[0].join("|"); if !(__mbt_aa_24329) { panic("assertion failed at publish_wbtest.mbt:484: " + __mbt_aa_24330) } }
-    { let __mbt_aa_24331 = !sfpages::publish_has_still("f0"); if !(__mbt_aa_24331) { panic("assertion failed at publish_wbtest.mbt:485: expected true") } }
+    { let __mbt_aa_24376 = t.shots().length(); let __mbt_aa_24377 = 1; if !(__mbt_aa_24376 == __mbt_aa_24377) { panic("assert_eq failed at publish_wbtest.mbt:483") } }
+    { let __mbt_aa_24378 = t.shots()[0].join("|").contains(".html"); let __mbt_aa_24379 : String = t.shots()[0].join("|"); if !(__mbt_aa_24378) { panic("assertion failed at publish_wbtest.mbt:484: " + __mbt_aa_24379) } }
+    { let __mbt_aa_24380 = !sfpages::publish_has_still("f0"); if !(__mbt_aa_24380) { panic("assertion failed at publish_wbtest.mbt:485: expected true") } }
   }
 }
 
@@ -523,29 +523,29 @@ test "分享图片: a page of HTML taken out of the picture is its card on the p
   let calls : Array[Made] = []
   let t = publish_viz_page(calls)
   let outs = t.all(.Button, label="移出图片")
-  { let __mbt_aa_24332 = outs.length(); let __mbt_aa_24333 = 1; if !(__mbt_aa_24332 == __mbt_aa_24333) { panic("assert_eq failed at publish_wbtest.mbt:494") } }
+  { let __mbt_aa_24381 = outs.length(); let __mbt_aa_24382 = 1; if !(__mbt_aa_24381 == __mbt_aa_24382) { panic("assert_eq failed at publish_wbtest.mbt:494") } }
   let (x, y, w, h) = outs[0].rect
   t.tap(x + w / 2.0, y + h / 2.0)
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_24334 = sfpages::publish_left_out("f0"); if !(__mbt_aa_24334) { panic("assertion failed at publish_wbtest.mbt:498: expected true") } }
-  { let __mbt_aa_24335 = t.find(".html") is Some(_); let __mbt_aa_24336 : String = mbt_compat::arr_map(t.words(), fn(w) { w.0 }).join("|"); if !(__mbt_aa_24335) { panic("assertion failed at publish_wbtest.mbt:499: " + __mbt_aa_24336) } }
+  { let __mbt_aa_24383 = sfpages::publish_left_out("f0"); if !(__mbt_aa_24383) { panic("assertion failed at publish_wbtest.mbt:498: expected true") } }
+  { let __mbt_aa_24384 = t.find(".html") is Some(_); let __mbt_aa_24385 : String = mbt_compat::arr_map(t.words(), fn(w) { w.0 }).join("|"); if !(__mbt_aa_24384) { panic("assertion failed at publish_wbtest.mbt:499: " + __mbt_aa_24385) } }
   t.click(.Button, label="保存到相册")
   t.run_for(motion::presence_in_ms)
   // (taken at once: nothing to wait for)
-  { let __mbt_aa_24337 = t.shots().length(); let __mbt_aa_24338 = 1; if !(__mbt_aa_24337 == __mbt_aa_24338) { panic("assert_eq failed at publish_wbtest.mbt:503") } }
-  { let __mbt_aa_24339 = !t.shots()[0].join("|").contains(".html"); let __mbt_aa_24340 : String = t.shots()[0].join("|"); if !(__mbt_aa_24339) { panic("assertion failed at publish_wbtest.mbt:504: " + __mbt_aa_24340) } }
+  { let __mbt_aa_24386 = t.shots().length(); let __mbt_aa_24387 = 1; if !(__mbt_aa_24386 == __mbt_aa_24387) { panic("assert_eq failed at publish_wbtest.mbt:503") } }
+  { let __mbt_aa_24388 = !t.shots()[0].join("|").contains(".html"); let __mbt_aa_24389 : String = t.shots()[0].join("|"); if !(__mbt_aa_24388) { panic("assertion failed at publish_wbtest.mbt:504: " + __mbt_aa_24389) } }
 }
 
 ///|
 test "分享图片: in a browser, which grabs no page, a page of HTML is its card on the page and in the picture" {
   let calls : Array[Made] = []
   let t = publish_viz_page(calls, platform=4)
-  { let __mbt_aa_24341 = t.find(".html") is Some(_); let __mbt_aa_24342 : String = mbt_compat::arr_map(t.words(), fn(w) { w.0 }).join("|"); if !(__mbt_aa_24341) { panic("assertion failed at publish_wbtest.mbt:511: " + __mbt_aa_24342) } }
-  { let __mbt_aa_24343 = !mbt_compat::ordered_map_keys_iter(sfbase::viz_frames).any(fn(k) { k.starts_with("publish/") }); if !(__mbt_aa_24343) { panic("assertion failed at publish_wbtest.mbt:512: expected true") } }
+  { let __mbt_aa_24390 = t.find(".html") is Some(_); let __mbt_aa_24391 : String = mbt_compat::arr_map(t.words(), fn(w) { w.0 }).join("|"); if !(__mbt_aa_24390) { panic("assertion failed at publish_wbtest.mbt:511: " + __mbt_aa_24391) } }
+  { let __mbt_aa_24392 = !mbt_compat::ordered_map_keys_iter(sfbase::viz_frames).any(fn(k) { k.starts_with("publish/") }); if !(__mbt_aa_24392) { panic("assertion failed at publish_wbtest.mbt:512: expected true") } }
   t.click(.Button, label="复制图片")
   t.run_for(motion::presence_in_ms)
-  { let __mbt_aa_24344 = t.shots().length(); let __mbt_aa_24345 = 1; if !(__mbt_aa_24344 == __mbt_aa_24345) { panic("assert_eq failed at publish_wbtest.mbt:515") } }
-  { let __mbt_aa_24346 = t.shots()[0].join("|").contains(".html"); let __mbt_aa_24347 : String = t.shots()[0].join("|"); if !(__mbt_aa_24346) { panic("assertion failed at publish_wbtest.mbt:516: " + __mbt_aa_24347) } }
+  { let __mbt_aa_24393 = t.shots().length(); let __mbt_aa_24394 = 1; if !(__mbt_aa_24393 == __mbt_aa_24394) { panic("assert_eq failed at publish_wbtest.mbt:515") } }
+  { let __mbt_aa_24395 = t.shots()[0].join("|").contains(".html"); let __mbt_aa_24396 : String = t.shots()[0].join("|"); if !(__mbt_aa_24395) { panic("assertion failed at publish_wbtest.mbt:516: " + __mbt_aa_24396) } }
 }
 
 ///|
@@ -582,15 +582,15 @@ test "多选: 500 messages virtualizes mounted rows and brings the picked messag
   t.run_for(sf::presented_rest() - t.time())
   t.run_for(sfpages::publish_in_ms)
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_24348 = !sfpages::publish_message_left_out(480.0); if !(__mbt_aa_24348) { panic("assertion failed at publish_wbtest.mbt:548: expected true") } }
-  { let __mbt_aa_24349 = sfpages::publish_message_left_out(1.0); if !(__mbt_aa_24349) { panic("assertion failed at publish_wbtest.mbt:549: expected true") } }
-  { let __mbt_aa_24350 = sfpages::publish_message_left_out(479.0); if !(__mbt_aa_24350) { panic("assertion failed at publish_wbtest.mbt:550: expected true") } }
+  { let __mbt_aa_24397 = !sfpages::publish_message_left_out(480.0); if !(__mbt_aa_24397) { panic("assertion failed at publish_wbtest.mbt:548: expected true") } }
+  { let __mbt_aa_24398 = sfpages::publish_message_left_out(1.0); if !(__mbt_aa_24398) { panic("assertion failed at publish_wbtest.mbt:549: expected true") } }
+  { let __mbt_aa_24399 = sfpages::publish_message_left_out(479.0); if !(__mbt_aa_24399) { panic("assertion failed at publish_wbtest.mbt:550: expected true") } }
   match t.rect_of("第 480 条目标消息") {
-    Some((_, y, _, h)) => { let __mbt_aa_24351 = y >= 0.0 && y + h <= 800.0; let __mbt_aa_24352 : String = "\{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = (y, h); mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1))]) })}"; if !(__mbt_aa_24351) { panic("assertion failed at publish_wbtest.mbt:552: " + __mbt_aa_24352) } }
-    Option::None => { let __mbt_aa_24353 = "picked message 480 not drawn"; panic("abort: fail at publish_wbtest.mbt:553: " + __mbt_aa_24353) }
+    Some((_, y, _, h)) => { let __mbt_aa_24400 = y >= 0.0 && y + h <= 800.0; let __mbt_aa_24401 : String = "\{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = (y, h); mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1))]) })}"; if !(__mbt_aa_24400) { panic("assertion failed at publish_wbtest.mbt:552: " + __mbt_aa_24401) } }
+    Option::None => { let __mbt_aa_24402 = "picked message 480 not drawn"; panic("abort: fail at publish_wbtest.mbt:553: " + __mbt_aa_24402) }
   }
   let ticks = t.all(.Checkbox, label="放进图片")
-  { let __mbt_aa_24354 = ticks.length() > 0 && ticks.length() < 60; let __mbt_aa_24355 : String = "mounted checkboxes=\{ticks.length()}"; if !(__mbt_aa_24354) { panic("assertion failed at publish_wbtest.mbt:556: " + __mbt_aa_24355) } }
+  { let __mbt_aa_24403 = ticks.length() > 0 && ticks.length() < 60; let __mbt_aa_24404 : String = "mounted checkboxes=\{ticks.length()}"; if !(__mbt_aa_24403) { panic("assertion failed at publish_wbtest.mbt:556: " + __mbt_aa_24404) } }
 }
 
 ///|
@@ -644,22 +644,22 @@ test "分享图片: an off-viewport HTML page mounts only when scrolled into sig
   t.run_for(sfpages::publish_in_ms)
   t.run_for(ui::move_most_ms)
   // off-viewport HTML page is not mounted on open
-  { let __mbt_aa_24356 = !mbt_compat::ordered_map_keys_iter(sfbase::viz_frames).any(fn(k) { k.starts_with("publish/") }); let __mbt_aa_24357 : String = "off-viewport html mounted on open"; if !(__mbt_aa_24356) { panic("assertion failed at publish_wbtest.mbt:602: " + __mbt_aa_24357) } }
+  { let __mbt_aa_24405 = !mbt_compat::ordered_map_keys_iter(sfbase::viz_frames).any(fn(k) { k.starts_with("publish/") }); let __mbt_aa_24406 : String = "off-viewport html mounted on open"; if !(__mbt_aa_24405) { panic("assertion failed at publish_wbtest.mbt:602: " + __mbt_aa_24406) } }
   t.click(.Button, label="保存到相册")
   t.run_for(ui::move_most_ms)
   let view = publish_viz_drawn_up(t)
   t.run_for(ui::move_most_ms)
   let (bw, bh) = match view_rect(t, view) {
     Some((_, _, w, h)) => (w, h)
-    Option::None => { let __mbt_aa_24358 = "the off-viewport page was not brought into sight"; panic("abort: fail at publish_wbtest.mbt:609: " + __mbt_aa_24358) }
+    Option::None => { let __mbt_aa_24407 = "the off-viewport page was not brought into sight"; panic("abort: fail at publish_wbtest.mbt:609: " + __mbt_aa_24407) }
   }
   t.run_for(sfpages::publish_viz_settle_ms + 100.0)
-  { let __mbt_aa_24359 = t.shots().length(); let __mbt_aa_24360 = 0; if !(__mbt_aa_24359 == __mbt_aa_24360) { panic("assert_eq failed at publish_wbtest.mbt:612") } }
+  { let __mbt_aa_24408 = t.shots().length(); let __mbt_aa_24409 = 0; if !(__mbt_aa_24408 == __mbt_aa_24409) { panic("assert_eq failed at publish_wbtest.mbt:612") } }
   let png = publish_blank_png((bw * 2.0).to_int(), (bh * 2.0).to_int())
-  { let __mbt_aa_24361 = t.view_said("{\"still\":{\"view\":\{view}},\"b\":\"\{codec::hex(png)}\"}"); if !(__mbt_aa_24361) { panic("assertion failed at publish_wbtest.mbt:614: expected true") } }
+  { let __mbt_aa_24410 = t.view_said("{\"still\":{\"view\":\{view}},\"b\":\"\{codec::hex(png)}\"}"); if !(__mbt_aa_24410) { panic("assertion failed at publish_wbtest.mbt:614: expected true") } }
   t.run_for(motion::presence_in_ms)
-  { let __mbt_aa_24362 = t.shots().length(); let __mbt_aa_24363 = 1; if !(__mbt_aa_24362 == __mbt_aa_24363) { panic("assert_eq failed at publish_wbtest.mbt:616") } }
-  { let __mbt_aa_24364 = !t.shots()[0].join("|").contains(".html"); let __mbt_aa_24365 : String = t.shots()[0].join("|"); if !(__mbt_aa_24364) { panic("assertion failed at publish_wbtest.mbt:617: " + __mbt_aa_24365) } }
-  { let __mbt_aa_24366 = sfpages::publish_has_still("f0"); if !(__mbt_aa_24366) { panic("assertion failed at publish_wbtest.mbt:618: expected true") } }
-  { let __mbt_aa_24367 = t.kept().length(); let __mbt_aa_24368 = 1; if !(__mbt_aa_24367 == __mbt_aa_24368) { panic("assert_eq failed at publish_wbtest.mbt:619") } }
+  { let __mbt_aa_24411 = t.shots().length(); let __mbt_aa_24412 = 1; if !(__mbt_aa_24411 == __mbt_aa_24412) { panic("assert_eq failed at publish_wbtest.mbt:616") } }
+  { let __mbt_aa_24413 = !t.shots()[0].join("|").contains(".html"); let __mbt_aa_24414 : String = t.shots()[0].join("|"); if !(__mbt_aa_24413) { panic("assertion failed at publish_wbtest.mbt:617: " + __mbt_aa_24414) } }
+  { let __mbt_aa_24415 = sfpages::publish_has_still("f0"); if !(__mbt_aa_24415) { panic("assertion failed at publish_wbtest.mbt:618: expected true") } }
+  { let __mbt_aa_24416 = t.kept().length(); let __mbt_aa_24417 = 1; if !(__mbt_aa_24416 == __mbt_aa_24417) { panic("assert_eq failed at publish_wbtest.mbt:619") } }
 }

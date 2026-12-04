@@ -2,11 +2,11 @@
 // source: small_mouse_wbtest.mbt
 // target: native
 // mbt2pion_commit: fec22e3e48e3077962e8613abb1db89de37c5acf
-// toolchain_lock: 99a367a2427a2007d9b02042fd01f0f4bc8a9658f3e4fcee4c2f20858ca8befa
-// source_commit: ea2f6be96149cfe5ddb109105dde9063c74d3e8e
+// toolchain_lock: e326f72671daf5c7064c3b42fbb3caad768fcf3b8bd6a3fe197ec95713603657
+// source_commit: f76cc3ed7f9c65321b85d57be777a3cfddb9205f
 // api_map_sha256: 5353ca3b09bc2d76765310b5aa04e253d1d8a1c44dfc9e7dcc0cf6f2b2b5599c
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
-// abi-sha256: 4c5ba787bcce12611adef46772d51d6929c2105ac2fcfd53327e37deb1a323ff
+// abi-sha256: 6d34ca399f01d23a1a0d5d06d7eaeafc3b117be7f0d9dc6141d0019a94467bd8
 
 import "mbt_compat"
 import "settings"
@@ -22,13 +22,13 @@ import "ui"
 test "small with a mouse: a chat's row right clicked opens its menu where it was clicked, the chat not opened" {
   let calls : Array[Made] = []
   let t = wide_tester(calls, w=390.0, h=844.0)
-  { let __mbt_aa_27851 = sfdesk::is_wide(t.ctx()); if __mbt_aa_27851 { panic("assertion failed at small_mouse_wbtest.mbt:8: expected false") } }
+  { let __mbt_aa_27900 = sfdesk::is_wide(t.ctx()); if __mbt_aa_27900 { panic("assertion failed at small_mouse_wbtest.mbt:8: expected false") } }
   let (x, y) = mbt_compat::opt_unwrap(t.find("夜里的构建又失败了"))
   t.right_click(x, y)
-  { let __mbt_aa_27852 = t.find("分享") is Some(_); let __mbt_aa_27853 : String = "\{t.drawn_text()}"; if !(__mbt_aa_27852) { panic("assertion failed at small_mouse_wbtest.mbt:11: " + __mbt_aa_27853) } }
-  { let __mbt_aa_27854 = sfbase::app.nav.depth(); let __mbt_aa_27855 = 1; if !(__mbt_aa_27854 == __mbt_aa_27855) { panic("assert_eq failed at small_mouse_wbtest.mbt:12") } }
+  { let __mbt_aa_27901 = t.find("分享") is Some(_); let __mbt_aa_27902 : String = "\{t.drawn_text()}"; if !(__mbt_aa_27901) { panic("assertion failed at small_mouse_wbtest.mbt:11: " + __mbt_aa_27902) } }
+  { let __mbt_aa_27903 = sfbase::app.nav.depth(); let __mbt_aa_27904 = 1; if !(__mbt_aa_27903 == __mbt_aa_27904) { panic("assert_eq failed at small_mouse_wbtest.mbt:12") } }
   // (a mouse holds nothing: no haptic)
-  { let __mbt_aa_27856 = t.haptics(); if !(__mbt_aa_27856 == []) { panic("assert_eq failed at small_mouse_wbtest.mbt:14") } }
+  { let __mbt_aa_27905 = t.haptics(); if !(__mbt_aa_27905 == []) { panic("assert_eq failed at small_mouse_wbtest.mbt:14") } }
 }
 
 ///|
@@ -38,12 +38,12 @@ test "small with a mouse: a chat's row held is no long press, a click that opens
   let (x, y) = mbt_compat::opt_unwrap(t.find("夜里的构建又失败了"))
   t.press_at(x, y)
   t.run_for(ui::tap_indication_ms + sfpages::hold_ms)
-  { let __mbt_aa_27857 = t.find("分享") is Option::None; if !(__mbt_aa_27857) { panic("assertion failed at small_mouse_wbtest.mbt:24: expected true") } }
+  { let __mbt_aa_27906 = t.find("分享") is Option::None; if !(__mbt_aa_27906) { panic("assertion failed at small_mouse_wbtest.mbt:24: expected true") } }
   t.release(x, y)
   t.run_for(ui::move_most_ms)
   match sfbase::app.nav.top() {
-    .Chat(r) => { let __mbt_aa_27858 = r.title; let __mbt_aa_27859 = "夜里的构建又失败了"; if !(__mbt_aa_27858 == __mbt_aa_27859) { panic("assert_eq failed at small_mouse_wbtest.mbt:28") } }
-    _ => { let __mbt_aa_27860 = "not opened"; panic("abort: fail at small_mouse_wbtest.mbt:29: " + __mbt_aa_27860) }
+    .Chat(r) => { let __mbt_aa_27907 = r.title; let __mbt_aa_27908 = "夜里的构建又失败了"; if !(__mbt_aa_27907 == __mbt_aa_27908) { panic("assert_eq failed at small_mouse_wbtest.mbt:28") } }
+    _ => { let __mbt_aa_27909 = "not opened"; panic("abort: fail at small_mouse_wbtest.mbt:29: " + __mbt_aa_27909) }
   }
 }
 
@@ -51,31 +51,31 @@ test "small with a mouse: a chat's row held is no long press, a click that opens
 test "small with a mouse: Enter sends what is typed (a keyboard at hand), as in the wide frame" {
   let calls : Array[Made] = []
   let t = fake_core(calls, platform=0)
-  { let __mbt_aa_27861 = sfdesk::is_wide(t.ctx()); if __mbt_aa_27861 { panic("assertion failed at small_mouse_wbtest.mbt:37: expected false") } }
+  { let __mbt_aa_27910 = sfdesk::is_wide(t.ctx()); if __mbt_aa_27910 { panic("assertion failed at small_mouse_wbtest.mbt:37: expected false") } }
   t.tap_text("发消息")
   t.type_text("第一行")
   t.enter()
   let sent = named(calls, "chat.send")
-  { let __mbt_aa_27862 = sent.length(); let __mbt_aa_27863 = 1; if !(__mbt_aa_27862 == __mbt_aa_27863) { panic("assert_eq failed at small_mouse_wbtest.mbt:42") } }
-  { let __mbt_aa_27864 = settings::text(Some(sent[0].params), "text"); let __mbt_aa_27865 = "第一行"; if !(__mbt_aa_27864 == __mbt_aa_27865) { panic("assert_eq failed at small_mouse_wbtest.mbt:43") } }
+  { let __mbt_aa_27911 = sent.length(); let __mbt_aa_27912 = 1; if !(__mbt_aa_27911 == __mbt_aa_27912) { panic("assert_eq failed at small_mouse_wbtest.mbt:42") } }
+  { let __mbt_aa_27913 = settings::text(Some(sent[0].params), "text"); let __mbt_aa_27914 = "第一行"; if !(__mbt_aa_27913 == __mbt_aa_27914) { panic("assert_eq failed at small_mouse_wbtest.mbt:43") } }
 }
 
 ///|
 test "small with a mouse: node composer right click opens edit menu and edits words" {
   let calls : Array[Made] = []
   let t = fake_core(calls, platform=0)
-  { let __mbt_aa_27866 = sfdesk::is_wide(t.ctx()); if __mbt_aa_27866 { panic("assertion failed at small_mouse_wbtest.mbt:50: expected false") } }
+  { let __mbt_aa_27915 = sfdesk::is_wide(t.ctx()); if __mbt_aa_27915 { panic("assertion failed at small_mouse_wbtest.mbt:50: expected false") } }
   t.type_text("第一行")
   t.frame()
   let (fx, fy, _, fh) = t.ime_rect()
   t.right_click(fx + 1.0, fy + fh / 2.0)
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_27867 = t.find("全选") is Some(_) && t.find("剪切") is Some(_); let __mbt_aa_27868 : String = "narrow window composer edit menu opened"; if !(__mbt_aa_27867) { panic("assertion failed at small_mouse_wbtest.mbt:56: " + __mbt_aa_27868) } }
+  { let __mbt_aa_27916 = t.find("全选") is Some(_) && t.find("剪切") is Some(_); let __mbt_aa_27917 : String = "narrow window composer edit menu opened"; if !(__mbt_aa_27916) { panic("assertion failed at small_mouse_wbtest.mbt:56: " + __mbt_aa_27917) } }
   t.tap_text("全选")
   t.run_for(ui::move_most_ms)
   t.right_click(fx + 1.0, fy + fh / 2.0)
   t.run_for(ui::move_most_ms)
   t.tap_text("复制")
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_27869 = t.clipboard(); let __mbt_aa_27870 = "第一行"; if !(__mbt_aa_27869 == __mbt_aa_27870) { panic("assert_eq failed at small_mouse_wbtest.mbt:63") } }
+  { let __mbt_aa_27918 = t.clipboard(); let __mbt_aa_27919 = "第一行"; if !(__mbt_aa_27918 == __mbt_aa_27919) { panic("assert_eq failed at small_mouse_wbtest.mbt:63") } }
 }

@@ -2,11 +2,11 @@
 // source: chat_quote_node.mbt
 // target: native
 // mbt2pion_commit: fec22e3e48e3077962e8613abb1db89de37c5acf
-// toolchain_lock: 99a367a2427a2007d9b02042fd01f0f4bc8a9658f3e4fcee4c2f20858ca8befa
-// source_commit: ea2f6be96149cfe5ddb109105dde9063c74d3e8e
+// toolchain_lock: e326f72671daf5c7064c3b42fbb3caad768fcf3b8bd6a3fe197ec95713603657
+// source_commit: f76cc3ed7f9c65321b85d57be777a3cfddb9205f
 // api_map_sha256: 5353ca3b09bc2d76765310b5aa04e253d1d8a1c44dfc9e7dcc0cf6f2b2b5599c
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
-// abi-sha256: 0f3d100f71e71b04a7d1a651af8b2aba1d39e9f67282079d7737016417fbda09
+// abi-sha256: 1a18b7943b460acb63edbcd2f6e83bb3edd47d1685aeb08ecfb083d0286a679f
 
 import "mbt_compat"
 import "settings"
@@ -221,13 +221,15 @@ fn chat_quote_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, he
       guard mbt_compat::opt_bind(ui::view_tree(), fn(tree) { tree.view_of(p.ends_in) }) is Some(end) && !end.shown_nowhere() else { return }
       // (all of the message picked by 全选: its words whole, quoted and copied)
       let whole = alled.v == p.made
+      let bar_w = signals::untracked(here.width)
+      let has_intent = sfbase::selection_intent_feature.get() && signals::untracked(fn() { (here.view)().thread }) is Some(_)
       let items : Array[sf::PickBarItem] = [sf::PickBarItem::{
         label: sf::t("android-chat.pick.quote"),
         icon: if p.ends_at_start { "quote-open" } else { "quote" },
         mark: false,
         press: fn() { chat_quote_of(src, draft, p, m, whole=whole) },
       }]
-      if sfbase::selection_intent_feature.get() {
+      if has_intent {
         match signals::untracked(fn() { (here.view)().thread }) {
           Some(thread) =>
           items.push(sf::PickBarItem::{
@@ -257,7 +259,7 @@ fn chat_quote_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, he
       if !whole {
         items.push(sf::PickBarItem::{
           label: sf::t("android-chat.annotate.selectAll"),
-          icon: "",
+          icon: "select-all",
           mark: false,
           press: fn() {
             alled.v = p.made
@@ -308,19 +310,19 @@ fn chat_quote_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, he
       holds.box(fn(b) {
         bar_box.v = Some(b)
         ui::keeps_picked(b)
-        .beside(p.ends_in, side=view::Side::Top, offset=chat_pick_bar_over, piece=ui::picked_end_piece(p), while_seen=true)
+        .beside(p.ends_in, side=view::Side::Top, offset=chat_pick_bar_over, piece=ui::picked_box_piece(p), while_seen=true)
         |> ignore
-        sf::pick_bar_node(b, items, compact=signals::untracked(here.width) < 420.0, loc="src/sfpages/chat_quote_node.mbt:328:9-328:84@stillfail") |> ignore
-      }, loc="src/sfpages/chat_quote_node.mbt:323:7-329:9@stillfail")
+        sf::pick_bar_node(b, items, compact=bar_w < 420.0, max_w=if bar_w > 16.0 { bar_w - 16.0 } else { 0.0 }, loc="src/sfpages/chat_quote_node.mbt:330:9-330:112@stillfail") |> ignore
+      }, loc="src/sfpages/chat_quote_node.mbt:325:7-331:9@stillfail")
       |> ignore
-    }, loc="src/sfpages/chat_quote_node.mbt:227:5-331:7@stillfail")
+    }, loc="src/sfpages/chat_quote_node.mbt:227:5-333:7@stillfail")
   }
   let made = mbt_compat::ref_new(false)
   let make = fn() {
     guard !made.v else { return }
     made.v = true
     match (sf::window_tips().layer)() {
-      Some(l) => bar_in(l.box(fn(h) { h.over(view::Live::Is(true), loc="src/sfpages/chat_quote_node.mbt:338:39-338:55@stillfail") |> ignore }, loc="src/sfpages/chat_quote_node.mbt:338:25-338:68@stillfail").lives_with(v))
+      Some(l) => bar_in(l.box(fn(h) { h.over(view::Live::Is(true), loc="src/sfpages/chat_quote_node.mbt:340:39-340:55@stillfail") |> ignore }, loc="src/sfpages/chat_quote_node.mbt:340:25-340:68@stillfail").lives_with(v))
       None => bar_in(v)
     }
   }
@@ -352,18 +354,18 @@ fn chat_quote_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, he
             chat_intent_take(v, src, r, here, draft, rows, .At(rect.0, rect.1, rect.2, rect.3))
         }))
       }
-      let pill = sf::pick_bar_desk_node(holds, actions, loc="src/sfpages/chat_quote_node.mbt:390:20-390:58@stillfail")
+      let pill = sf::pick_bar_desk_node(holds, actions, loc="src/sfpages/chat_quote_node.mbt:392:20-392:58@stillfail")
       ui::keeps_picked(pill)
       .beside(p.ends_in, side=view::Side::Top, offset=chat_pick_bar_over, piece=ui::picked_end_piece(p), while_seen=true)
       |> ignore
-    }, loc="src/sfpages/chat_quote_node.mbt:344:5-395:6@stillfail")
+    }, loc="src/sfpages/chat_quote_node.mbt:346:5-397:6@stillfail")
   }
   let quote_made = mbt_compat::ref_new(false)
   let make_quote = fn() {
     guard !quote_made.v else { return }
     quote_made.v = true
     match (sf::window_tips().layer)() {
-      Some(l) => quote_in(l.box(fn(h) { h.over(view::Live::Is(true), loc="src/sfpages/chat_quote_node.mbt:402:41-402:57@stillfail") |> ignore }, loc="src/sfpages/chat_quote_node.mbt:402:27-402:70@stillfail").lives_with(v))
+      Some(l) => quote_in(l.box(fn(h) { h.over(view::Live::Is(true), loc="src/sfpages/chat_quote_node.mbt:404:41-404:57@stillfail") |> ignore }, loc="src/sfpages/chat_quote_node.mbt:404:27-404:70@stillfail").lives_with(v))
       None => quote_in(v)
     }
   }
