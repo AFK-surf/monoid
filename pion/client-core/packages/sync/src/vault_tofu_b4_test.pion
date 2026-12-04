@@ -160,7 +160,7 @@ test "vault 6D-1c R4: a read for an account let go of puts nothing on the one mo
   let was = st.read.seen_by
   let stale = PersonalFence::{ sub: "u-alice", epoch: b.core.account_epoch - 1L, forgets: None }
   let ran = [false]
-  b.core.prereg_heard_k(stale, chain, st.read.seen_by + 100, fn() -> Unit { ran[0] = true })
+  b.core.prereg_heard_in_turn_k(stale, chain, st.read.seen_by + 100, fn() -> Unit { ran[0] = true })
   b.pump()
   vt_must(ran[0] && st.read.seen_by == was && st.seen.length() == 0, "nothing seen of it")
 }

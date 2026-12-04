@@ -61,15 +61,14 @@ fn ClientCore::personal_surface_k(self : ClientCore, fence : PersonalFence, rest
     let rd = st.read
     rd.read_no += 1
     let no = rd.read_no
-    self.personal_record_candidates(kept, false)
-    let (chain, more) = self.personal_best(kept)
-    self.personal_heard_k(fence, chain, more, PersonalHeardFrom::{ chains: Some(kept), n: self.personal_next_heard(), no: Some(no) }, fn() -> Unit {
+    // (in the person's turn already, a begin's)
+    self.personal_heard_in_turn_k(fence, [], [], PersonalHeardFrom::{ chains: Some(kept), n: self.personal_next_heard(), no: Some(no) }, fn() -> Unit {
       if self.personal_fence_broken(fence).is_none() {
         let _ = self.personal_heard_of(no, kept, rd.fresh_answered, rd.reached_answered, self.personal_others_in(kept))
         self.pair_told(false, true)
       }
       held(true)
-    })
+    }, record=Some((kept, false)))
     return
   }
   self.cloud_lock_req_k(sub, "GET", PERSONAL_LOCK_PATH, None, LOCK_ASKED_MS, fn() -> Bool { self.personal_fence_broken(fence).is_none() }, fn(step : CloudLockStep) -> Unit {

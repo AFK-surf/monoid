@@ -212,8 +212,9 @@ fn personal_same_prefix(a : Array[form::Json], b : Array[form::Json], n : Int) -
 }
 
 /// A chain heard (`#heard`) and, of the stations, the entries of the others of the lock pinned (`more`), decided as the
-/// rules say: `k` once it is (an account let go of meanwhile decides nothing). While this device begins anew
-/// (`beginning`) nothing is decided here.
+/// rules say in the person's turn, as every pin is (`#turn`): `k` once it is, after the turn (an account let go of
+/// meanwhile decides nothing). `record`: the chains read, kept as candidates in that turn first (`replace`: as the
+/// latest read of them all). While this device begins anew (`beginning`) nothing is decided here.
 fn ClientCore::personal_heard_k(
   self : ClientCore,
   fence : PersonalFence,
@@ -221,16 +222,38 @@ fn ClientCore::personal_heard_k(
   more : Array[form::Json],
   from : PersonalHeardFrom,
   k : () -> Unit,
+  record : Option[(Array[Array[form::Json]], Bool)] = None,
+) -> Unit {
+  self.in_personal_turn(fn(done : () -> Unit) -> Unit {
+    self.personal_heard_in_turn_k(fence, heard, more, from, fn() -> Unit {
+      done()
+      k()
+    }, record=record)
+  })
+}
+
+/// `personal_heard_k` by one holding the person's turn already: the chains a read of the stations told chosen again
+/// here (`#best`), on what is pinned as the turn came.
+fn ClientCore::personal_heard_in_turn_k(
+  self : ClientCore,
+  fence : PersonalFence,
+  heard : Array[form::Json],
+  more : Array[form::Json],
+  from : PersonalHeardFrom,
+  k : () -> Unit,
+  record : Option[(Array[Array[form::Json]], Bool)] = None,
 ) -> Unit {
   if self.personal_fence_broken(fence).is_some() {
     k()
     return
   }
-  // (an acceptance writing its claim: heard once it pinned, on what it pinned)
-  if self.lock_writes.personal.accept_committing {
-    self.lock_writes.personal.accept_deferred.push((fence, heard, more, from))
-    k()
-    return
+  match record {
+    Some((cs, replace)) => self.personal_record_candidates(cs, replace)
+    None => ()
+  }
+  let (heard, more) = match from.chains {
+    Some(cs) => self.personal_best(cs)
+    None => (heard, more)
   }
   let rd = self.lock_writes.personal.read
   if from.chains.is_some() && !rd.keepers_read {
@@ -331,11 +354,11 @@ fn ClientCore::personal_heard_now_k(
   } else if holds && stations && entries.length() > 0 && self.personal_wal_heard(entries) {
     // A set-up of an app from before signed this root (`#tofuWal`): pinned only where this read of the stations proves
     // its whole batch (or a removal after it), no other root seen; the set-up's own record left as it is (the vault's).
-    self.personal_wal_heard_k(fence, entries, match from.chains { Some(cs) => cs; None => [] }, from.n, end)
+    self.personal_wal_heard_in_turn_k(fence, entries, match from.chains { Some(cs) => cs; None => [] }, from.n, end)
   } else if holds && entries.length() > 0 && stations && st.prereg_claimed.is_some() {
     // A pre-registration claimed for a root (`#prereg`'s) and not pinned, cut short between the two: only a chain of
     // that root put together with the one claimed and checked as a candidate is pinned (`cc_vault_accept.pion`).
-    self.prereg_heard_k(fence, entries, from.n, end)
+    self.prereg_heard_in_turn_k(fence, entries, from.n, end)
   } else if holds && entries.length() > 0 && self.personal_own_genesis_heard(entries) {
     // (this device's own genesis kept to be sent again, the stations keeping it, or none to ask: pinned)
     if (stations || self.personal_no_stations()) && self.person_lock_entries.length() == 0 && st.beginning.is_none() {
@@ -741,10 +764,10 @@ fn personal_wal_covered(sub : String, wal : Array[form::Json], station : Array[f
   true
 }
 
-/// `#heard`'s TOFU branch: the chains of this read of the stations of the set-up's root merged (never the cloud's or
-/// what was seen before); pinned, in the person's turn and only where nothing changed meanwhile, where they prove its
-/// whole batch, else only seen.
-fn ClientCore::personal_wal_heard_k(self : ClientCore, fence : PersonalFence, entries : Array[form::Json], chains : Array[Array[form::Json]], n : Int, k : () -> Unit) -> Unit {
+/// `#heard`'s TOFU branch, in the person's turn: the chains of this read of the stations of the set-up's root merged
+/// (never the cloud's or what was seen before); pinned only where nothing changed meanwhile and they prove its whole
+/// batch, else only seen.
+fn ClientCore::personal_wal_heard_in_turn_k(self : ClientCore, fence : PersonalFence, entries : Array[form::Json], chains : Array[Array[form::Json]], n : Int, k : () -> Unit) -> Unit {
   let st = self.lock_writes.personal
   let (root, wal_chain) = match st.tofu_wal {
     Some((r, c, _)) => (r, c)
@@ -765,33 +788,29 @@ fn ClientCore::personal_wal_heard_k(self : ClientCore, fence : PersonalFence, en
     k()
     return
   }
-  self.in_personal_turn(fn(done : () -> Unit) -> Unit {
-    let still = match st.tofu_wal {
-      Some((r, _, stage)) => r == root && stage != "cleanup_pending"
-      None => false
-    }
-    if self.personal_fence_broken(fence).is_some() || !still || self.person_lock_entries.length() > 0 || st.beginning.is_some() || self.personal_competing(root) {
-      done()
-      k()
-      return
-    }
-    self.personal_pin_k(fence, reconciled, None, fn(r : Result[Unit, protocol::CoreError]) -> Unit {
-      match r {
-        Ok(_) => {
-          self.personal_put_seen([], None)
-          rd_clear_candidates(self)
-          // (its batch taken: the set-up written down so, never published again over what is pinned)
-          match st.tofu_wal_rec {
-            Some(w) => if vj_field(w, "stage") == Some("prepared") || vj_field(w, "stage") == Some("publishing") {
-              self.tofu_wal_stage_k(fence.sub, "chain_taken", Some(root), [], [], fn() { self.personal_fence_broken(fence).is_none() }, fn(_ : Result[Unit, protocol::CoreError]) -> Unit { () })
-            }
-            None => ()
+  let still = match st.tofu_wal {
+    Some((r, _, stage)) => r == root && stage != "cleanup_pending"
+    None => false
+  }
+  if self.personal_fence_broken(fence).is_some() || !still || self.person_lock_entries.length() > 0 || st.beginning.is_some() || self.personal_competing(root) {
+    k()
+    return
+  }
+  self.personal_pin_k(fence, reconciled, None, fn(r : Result[Unit, protocol::CoreError]) -> Unit {
+    match r {
+      Ok(_) => {
+        self.personal_put_seen([], None)
+        rd_clear_candidates(self)
+        // (its batch taken: the set-up written down so, never published again over what is pinned)
+        match st.tofu_wal_rec {
+          Some(w) => if vj_field(w, "stage") == Some("prepared") || vj_field(w, "stage") == Some("publishing") {
+            self.tofu_wal_stage_k(fence.sub, "chain_taken", Some(root), [], [], fn() { self.personal_fence_broken(fence).is_none() }, fn(_ : Result[Unit, protocol::CoreError]) -> Unit { () })
           }
+          None => ()
         }
-        Err(_) => ()
       }
-      done()
-      k()
-    })
+      Err(_) => ()
+    }
+    k()
   })
 }

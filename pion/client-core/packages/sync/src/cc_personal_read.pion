@@ -503,10 +503,8 @@ fn ClientCore::personal_heard_from(self : ClientCore, fence : PersonalFence, cha
     if self.personal_unloaded(fence).is_some() {
       return
     }
-    self.personal_record_candidates(chains, false)
-    let (chain, more) = self.personal_best(chains)
     let n = self.personal_next_heard()
-    self.personal_heard_k(fence, chain, more, PersonalHeardFrom::{ chains: Some(chains), n: n, no: None }, fn() -> Unit { () })
+    self.personal_heard_k(fence, [], [], PersonalHeardFrom::{ chains: Some(chains), n: n, no: None }, fn() -> Unit { () }, record=Some((chains, false)))
   })
 }
 
@@ -551,9 +549,7 @@ fn ClientCore::personal_refresh_k(
       }
       match chains {
         Some(cs) => {
-          self.personal_record_candidates(cs, at.is_none())
-          let (chain, more) = self.personal_best(cs)
-          self.personal_heard_k(fence, chain, more, PersonalHeardFrom::{ chains: Some(cs), n: n, no: no }, fn() -> Unit {
+          self.personal_heard_k(fence, [], [], PersonalHeardFrom::{ chains: Some(cs), n: n, no: no }, fn() -> Unit {
             if self.personal_fence_broken(fence).is_some() {
               k(Err(signed_out_error(self.lang)))
               return
@@ -564,7 +560,7 @@ fn ClientCore::personal_refresh_k(
               None => None
             }
             k(Ok(made))
-          })
+          }, record=Some((cs, at.is_none())))
         }
         None => self.personal_read_cloud_k(fence, n, no, k)
       }
@@ -584,9 +580,6 @@ fn ClientCore::personal_read_cloud_k(
   let may = fn() -> Bool { self.personal_fence_broken(fence).is_none() }
   let rd = self.lock_writes.personal.read
   let heard = fn(entries : Array[form::Json]) -> Unit {
-    if entries.length() > 0 {
-      self.personal_record_candidates([entries], false)
-    }
     self.personal_heard_k(fence, entries, [], PersonalHeardFrom::{ chains: None, n: n, no: no }, fn() -> Unit {
       match self.personal_fence_broken(fence) {
         Some(e) => {
@@ -601,7 +594,7 @@ fn ClientCore::personal_read_cloud_k(
         None => None
       }
       k(Ok(made))
-    })
+    }, record=if entries.length() > 0 { Some(([entries], false)) } else { None })
   }
   self.cloud_lock_req_k(sub, "GET", PERSONAL_LOCK_PATH, None, LOCK_ASKED_MS, may, fn(step : CloudLockStep) -> Unit {
     match self.personal_fence_broken(fence) {
