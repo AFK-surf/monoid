@@ -114,7 +114,7 @@ fn retune_station_mesh(sess : RuntimeSession, fallback : Array[String] = [], wss
   for r in me_relays {
     relays.push(r)
   }
-  if me_relays.length() > 0 && sess.core.device_kind == "app" {
+  if sess.core.device_kind == "app" || wss.length() > 0 {
     for r in pair_relays(sess, wss=wss) {
       if !relay_among(relays, r) {
         relays.push(r)

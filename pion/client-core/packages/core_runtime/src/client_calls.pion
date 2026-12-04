@@ -27,6 +27,14 @@ fn handle_delete_account_call(sess : RuntimeSession, id : Int64, params : base_c
       return
     }
   }
+  // (what it says it was asked under, before anything is held back or sent: `verifyCallAuth`)
+  match sess.core.verify_account_call_auth(sub) {
+    Some(e) => {
+      emit_reply(protocol::CoreEvent::Err(id, e))
+      return
+    }
+    None => ()
+  }
   let sign_in = session_now(sess, sub)
   if sign_in.is_none() {
     emit_reply(protocol::CoreEvent::Err(id, sync::signed_out_error(lang)))

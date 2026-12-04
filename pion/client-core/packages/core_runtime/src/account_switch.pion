@@ -282,6 +282,16 @@ fn handle_sign_out_call(sess : RuntimeSession, id : Int64, params : base_codec::
       break
     }
   }
+  // (what it says it was asked under, of an account signed in here: `verifyCallAuth`)
+  if found.is_some() {
+    match sess.core.verify_account_call_auth(sub) {
+      Some(e) => {
+        emit_reply(protocol::CoreEvent::Err(id, e))
+        return
+      }
+      None => ()
+    }
+  }
   match found {
     Some(acct) => sign_out_found(sess, id, acct)
     None => emit_reply(protocol::CoreEvent::Ok(id, base_codec::json_null(), None))

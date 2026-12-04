@@ -140,6 +140,55 @@ fn ClientCore::vault_verify_call_auth(self : ClientCore, t : VaultCallTarget) ->
   None
 }
 
+/// Why an account's protected write (`auth.deleteAccount`, `auth.signOut`: `callAuthTarget`'s
+/// `{ protectedWrite: true, account }`) is refused by what it says it was asked under (`verifyCallAuth`), none where it
+/// stands: once the connection's protected writes must say it, a call saying nothing, another connection, an account not
+/// signed in here or not the one it names, a workspace not that account's, or a generation not the one now.
+pub fn ClientCore::verify_account_call_auth(self : ClientCore, sub : String) -> Option[protocol::CoreError] {
+  let conn = self.auth.conn_seq()
+  let must = conn > 0L && self.call_auth_enforced
+  let a = match self.call_auth {
+    Some(a) => a
+    None => return if must { Some(self.auth_stale_err()) } else { None }
+  }
+  if conn > 0L && a.conn != Some(conn) {
+    return Some(self.auth_stale_err())
+  }
+  match a.account {
+    Some(acc) => if !self.signed_in_here(acc) || acc != sub {
+      return Some(self.auth_stale_err())
+    }
+    None => ()
+  }
+  if !self.signed_in_here(sub) {
+    return Some(self.auth_stale_err())
+  }
+  if must && a.auth_gen.is_none() {
+    return Some(self.auth_stale_err())
+  }
+  match a.workspace {
+    // (its owner the account it names: the one mounted, where the workspace is one of its own)
+    Some(w) => {
+      match a.account {
+        Some(acc) => if acc != self.membership.effective_sub() || !self.vault_ws_owned(w) {
+          return Some(self.auth_stale_err())
+        }
+        None => ()
+      }
+      match a.auth_gen {
+        Some(g) => if g != self.auth.workspace_auth_gen(w) { return Some(self.auth_stale_err()) }
+        None => ()
+      }
+    }
+    None =>
+    match a.auth_gen {
+      Some(g) => if g != self.auth.global_gen() { return Some(self.auth_stale_err()) }
+      None => ()
+    }
+  }
+  None
+}
+
 /// What a call's answer is stamped with (`callGen`), taken as it begins: on a connection with a number alone.
 fn ClientCore::vault_answer_gen(self : ClientCore, t : VaultCallTarget) -> Option[protocol::WireOutGen] {
   let conn = self.auth.conn_seq()

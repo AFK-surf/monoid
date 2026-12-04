@@ -245,6 +245,8 @@ pub fn StationMesh::relay_token(self : StationMesh, for_key : String, token : St
 /// Closed with the session (or its account let go of): whoever waits told, the mesh closed, nothing made after.
 pub fn StationMesh::close_k(self : StationMesh, k : (effect::Exit[Unit]) -> Unit) -> Unit {
   self.closed = true
+  // (what it told as meshes came up let go of: nothing of the session held by a mesh closed)
+  self.on_made = None
   self.gen += 1
   match self.making {
     Some(d) => {

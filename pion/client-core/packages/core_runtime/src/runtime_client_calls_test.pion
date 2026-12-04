@@ -219,3 +219,39 @@ test "runtime client calls: push.key asks the cloud as nobody, its vapid answere
   let _ = h.rt.run_ready()
   rcc_must(emitted("{\"id\":80,\"error\"") == 1 && emitted("{\"id\":80,\"error\":{\"code\":\"push_unavailable\"") == 0, "the host's failure: " + emitted_text())
 }
+
+test "runtime client calls: auth.deleteAccount and auth.signOut held to what they say they were asked under once client.syncAuth said so" {
+  let h = Harness::new()
+  let sess = signed_in_session(h)
+  rcc_two_accounts(sess)
+  send(h, sess, "{\"id\":90,\"call\":\"client.syncAuth\"}")
+  let conn = sess.core.auth.conn_seq().to_string()
+  let gen = sess.core.auth.global_gen()
+  let deletes = so_deletes(h)
+  // saying nothing, another connection, a generation gone, another account, one not signed in here: refused, nothing sent
+  let bad = [
+    "",
+    ",\"auth\":{\"conn\":" + (sess.core.auth.conn_seq() + 1L).to_string() + ",\"account\":\"u-b\",\"authGen\":" + gen.to_string() + "}",
+    ",\"auth\":{\"conn\":" + conn + ",\"account\":\"u-b\",\"authGen\":" + (gen + 1).to_string() + "}",
+    ",\"auth\":{\"conn\":" + conn + ",\"account\":\"u-a\",\"authGen\":" + gen.to_string() + "}",
+    ",\"auth\":{\"conn\":" + conn + ",\"account\":\"u-x\",\"authGen\":" + gen.to_string() + "}",
+    ",\"auth\":{\"conn\":" + conn + ",\"account\":\"u-b\"}",
+  ]
+  for i in 0..<bad.length() {
+    let id = 91 + i
+    send(h, sess, "{\"id\":" + id.to_string() + ",\"call\":\"auth.deleteAccount\",\"params\":{\"account\":\"u-b\"}" + bad[i] + "}")
+    rcc_must(emitted("{\"id\":" + id.to_string() + ",\"error\":{\"code\":\"auth_stale\"") == 1, "refused " + i.to_string() + ": " + emitted_text())
+  }
+  send(h, sess, "{\"id\":99,\"call\":\"auth.signOut\",\"params\":{\"account\":\"u-b\"}}")
+  rcc_must(emitted("{\"id\":99,\"error\":{\"code\":\"auth_stale\"") == 1, "a sign-out saying nothing refused too")
+  rcc_must(rcc_take(h, "DELETE", IT_ORIGIN + "/v1/me").is_none() && h.fetches_of(IT_ORIGIN + "/v1/auth/logout") == 0, "nothing sent")
+  rcc_must(sess.accounts.length() == 2 && so_deletes(h) == deletes && !sess.core.prereg_blocked("u-b"), "nothing forgotten or held back")
+  // saying it whole: deleted
+  send(h, sess, "{\"id\":100,\"call\":\"auth.deleteAccount\",\"params\":{\"account\":\"u-b\"},\"auth\":{\"conn\":" + conn + ",\"account\":\"u-b\",\"authGen\":" + gen.to_string() + "}}")
+  match rcc_take(h, "DELETE", IT_ORIGIN + "/v1/me") {
+    Some(c) => h.reply(c, 204, "")
+    None => panic("runtime client calls: no DELETE /v1/me of a call saying it whole")
+  }
+  h.reply(so_logout(h), 200, "{}")
+  rcc_must(emitted("{\"id\":100,\"ok\":null") == 1 && sess.accounts.length() == 1 && sess.accounts[0].sub == "u-a", "deleted: " + emitted_text())
+}
