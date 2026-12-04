@@ -571,6 +571,11 @@ if part ts; then
   if touches '^client/core-ts/src/mermaid-widths\.ts$|^pion/client-core/scripts/gen-mermaid-widths\.mjs$|^pion/client-core/packages/present/src/mermaid_widths_gen\.pion$'; then
     step "pion client core mermaid widths generated from client/core-ts's table" node pion/client-core/scripts/gen-mermaid-widths.mjs --check
   fi
+  # A formula's glyphs are the TypeScript core's TeX font, each an outline the UIs hold
+  # (pion/client-core/scripts/gen-math-font.mjs).
+  if touches '^client/core-ts/src/math-font\.ts$|^pion/ui/packages/sf_assets_data/src/math_glyphs\.pion$|^pion/client-core/scripts/gen-math-font\.mjs$|^pion/client-core/packages/views/src/math_font_gen\.pion$'; then
+    step "pion client core math font generated from client/core-ts's table" node pion/client-core/scripts/gen-math-font.mjs --check
+  fi
   # The password manager package's parity data is the TypeScript core's answers
   # (pion/client-core/scripts/gen-passwords-parity.mjs, with client/core-ts's packages).
   if touches '^client/core-ts/src/passwords/|^pion/client-core/scripts/gen-passwords-parity\.mjs$|^pion/client-core/packages/passwords/'; then
