@@ -163,3 +163,14 @@ test "MCP lists the writing tools only to tokens that write and calls them as th
   assert_true(call(g, "guest_chat_send", "{\"chat\":\"chat:c-new0\",\"text\":\"x\",\"from\":\"ada@example.com\"}").contains(GUEST_IDENTITY_REFUSED), "identity refused")
   assert_true(guest_mcp(host, g, "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}").status == 202, "notification")
 }
+
+test "a malformed chat key is a 400, as Node's decodeURIComponent refuses it" {
+  let f = FakeGuestStation::{ chats: [fake_chat("chat:mine", "guest:g_00000001")], said: [], stopped: [], refused: None }
+  let host = fake_guest_host(f)
+  let g = tok("g_00000001", "guest")
+  assert_true(status_of(guest_handle(host, g, "GET", "/v1/guest/chats/%ZZ", no_query, "", None)) == 400, "%ZZ")
+  assert_true(status_of(guest_handle(host, g, "POST", "/v1/guest/chats/%E0%A4%A/messages", no_query, "{\"text\":\"x\"}", None)) == 400, "cut short")
+  assert_true(status_of(guest_handle(host, g, "GET", "/v1/guest/chats/%E0%A4", no_query, "", None)) == 400, "not UTF-8")
+  assert_true(status_of(guest_handle(host, g, "GET", "/v1/guest/chats/chat%3Amine", no_query, "", None)) == 200, "a good key")
+  assert_true(guest_decode_key("chat%3Ac-%E4%BD%A0") == Some("chat:c-你"), "UTF-8 decoded") // non-ui: a test's key
+}

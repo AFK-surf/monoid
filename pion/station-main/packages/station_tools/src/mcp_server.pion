@@ -3,6 +3,7 @@
 
 import "base_codec"
 import "station_common"
+import "station_ops"
 
 /// MCP tool reply content item (`Raw` preserves arbitrary extension fields like `annotations`/`_meta`
 /// and unknown future MCP content types losslessly).
@@ -242,7 +243,8 @@ pub fn McpServer::listed(
       declared_json(t, None)
     }
   }
-  match budget_opt {
+  // (a guest's chat is told its few tools whole: never `station_tool`, which would reach the rest)
+  match if ctx.guest { None } else { budget_opt } {
     None => {
       let out : Array[base_codec::Json] = []
       for i in 0..<visible.length() {
@@ -489,6 +491,10 @@ pub fn McpServer::handle_or_defer(
       _ => base_codec::json_obj([])
     }
     let mut indirect = false
+    // A guest's chat reaches no tool but its own few, `station_tool` included (`station_ops::GUEST_ALLOWED_TOOLS`).
+    if ctx.guest && !station_ops::guest_may_use(tool_name) {
+      return McpResolveResult::Immediate(rpc_result_reply(req_id, tool_result_json(error_reply(station_ops::GUEST_STARTER_REFUSED), None)))
+    }
 
     // Handle `station_tool` meta-tool introspection and indirect forwarding (`mcp.ts:281-289`).
     if tool_name == INDIRECT_TOOL && find_tool(all_tools, INDIRECT_TOOL).is_none() {

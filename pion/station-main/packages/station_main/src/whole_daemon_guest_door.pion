@@ -21,6 +21,8 @@ let GUEST_KEEPALIVE_MS : Int64 = 25000L
 /// The door's `ShellMux` token offsets on `mux_door` (`mcp_srv` 0, `status_srv` 200): one per opening, so a closed
 /// door's late completions are nobody's.
 let GUEST_TOK_BASE : Int = 400
+/// Event streams open at once, all guests together: one more is refused (429).
+let GUEST_STREAMS_MOST : Int = 32
 let GUEST_NOT_FROM_HERE : String = "only programs on this machine reach the guest API, by http://127.0.0.1:<port>/v1/guest/… with no Origin header"
 
 struct GuestStream {
@@ -43,6 +45,8 @@ struct GuestDoor {
   mut dirty : Bool
   mut closed : Bool
   mut last_beat : Int64
+  /// A fixed port found taken was asked for once more (a handover's process before still holding it).
+  mut retried : Bool
 }
 
 fn GuestDoor::new(fs : station_ops::OpsFs, data : String, sep : String) -> GuestDoor {
@@ -59,6 +63,7 @@ fn GuestDoor::new(fs : station_ops::OpsFs, data : String, sep : String) -> Guest
     dirty: false,
     closed: false,
     last_beat: 0L,
+    retried: false,
   }
 }
 
@@ -448,6 +453,9 @@ fn guest_request(ctx : DaemonCtx, st : WholeRuntimeState, door : GuestDoor, port
   }
   let host = guest_host(ctx, st)
   if req.path == "/v1/guest/events" && req.method == "GET" {
+    if door.streams.length() >= GUEST_STREAMS_MOST {
+      return guest_json_resp(429, Some(base_codec::json_obj([("error", base_codec::json_str("at most 32 guest event streams are open at once: close one first"))])))
+    }
     return match station_whole::guest_follow(host, token, req.query.get_all("chat")) {
       Ok(f) => {
         door.streams.set(req.conn_id, GuestStream::{ token_id: token.id, follow: f, greeted: false })
@@ -516,6 +524,9 @@ fn guest_door_apply(ctx : DaemonCtx, st : WholeRuntimeState) -> Unit {
     return
   }
   guest_door_shut(ctx, door)
+  if enabled != door.want_enabled || port != door.want_port {
+    door.retried = false
+  }
   door.want_enabled = enabled
   door.want_port = port
   if !enabled {
@@ -561,8 +572,15 @@ fn guest_door_step(ctx : DaemonCtx, st : WholeRuntimeState) -> Unit {
     (Some(srv), Some(cb)) => {
       match srv.listen_error() {
         Some(err) => {
-          ctx.log("guest: the local guest API could not open: " + err)
           guest_door_shut(ctx, door)
+          // A fixed port still held (the process before, handing over, not gone yet): asked for once more.
+          if door.want_port > 0 && !door.retried {
+            ctx.log("guest: the guest API's port is still held; trying again: " + err)
+            door.retried = true
+            door.dirty = true
+            return
+          }
+          ctx.log("guest: the local guest API could not open: " + err)
           door.want_enabled = false
           return
         }

@@ -31,6 +31,10 @@ fn dispatch_guest_api_op(
     Ok(c) => c
     Err(e) => return Some(Err(e))
   }
+  // The guest API is the station's home workspace's: members of a workspace it only joined neither read nor change it.
+  if !req.viewer.home {
+    return Some(Err(api_forbid("the local guest API is this station's home workspace's: ask there")))
+  }
   if op == "guest.get" {
     return Some(Ok(station_ops::guest_status_json(cfg.fs, cfg.raw(), cfg.data, sep=cfg.sep)))
   }

@@ -14,16 +14,17 @@ pub let GUEST_TOKENS_MOST : Int = 64
 pub let GUEST_LABEL_MOST : Int = 40
 let GUEST_TOKENS_FILE_MOST : Int64 = 1048576L
 
-/// The tools a chat a guest started never runs, whatever it passes (Node `station/src/sessions/starter.ts`).
-pub let GUEST_REFUSED_TOOLS : Array[String] = [
-  "secret_use", "secret_run", "secret_save", "secret_list", "secret_describe", "secret_delete", "secret_cancel", "secret_reask", "sign_in",
-  "password_use", "password_run", "password_cancel",
-  "phone_use", "phone_send", "device_use", "device_control", "adb_devices", "screen", "computer",
-  "station_use", "station_move", "station_rescue", "station_retire", "login", "git_identity", "permissions", "mcp_servers", "relays",
-  "chat_create", "session_send", "chat_read", "chat_list", "session_history", "slack_api",
-]
+/// The only tools a chat a guest started runs or is told of (Node `station/src/sessions/starter.ts`): its own chat's
+/// words and state, and its own jobs. Everything else, `station_tool`, a third-party MCP server's and any tool added
+/// later included, is refused.
+pub let GUEST_ALLOWED_TOOLS : Array[String] = ["chat_post", "chat_state", "chat_history", "job_start", "job_list", "job_log", "job_stop"]
 
-pub let GUEST_STARTER_REFUSED : String = "This chat was started by a local guest (a program on this machine through the station's guest API), not by a workspace member: it cannot use members' secrets, passwords, sign-ins, phones, devices, rigs or git identities, nor reach other chats. Ask a workspace member to do this in a chat of their own."
+/// Whether a chat a guest started may run or see `tool`.
+pub fn guest_may_use(tool : String) -> Bool {
+  station_common::str_array_contains(GUEST_ALLOWED_TOOLS, tool)
+}
+
+pub let GUEST_STARTER_REFUSED : String = "This chat was started by a local guest (a program on this machine through the station's guest API), not by a workspace member: it uses only its own chat and jobs: no member's secrets, passwords, sign-ins, phones, devices, rigs or git identities, no other chats or stations, no station-wide search. Ask a workspace member to do this in a chat of their own."
 
 /// Whether `person` is a local guest (`guest:<token id>`): no member's memory, vault, device or rig is theirs.
 pub fn is_guest_name(person : String) -> Bool {

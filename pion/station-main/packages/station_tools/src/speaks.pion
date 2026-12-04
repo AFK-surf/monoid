@@ -200,7 +200,7 @@ pub fn check_call_guard(
   tool_outward : Bool,
   _args : base_codec::Json,
 ) -> Option[String] {
-  if ctx.guest && station_common::str_array_contains(station_ops::GUEST_REFUSED_TOOLS, tool_name) {
+  if ctx.guest && !station_ops::guest_may_use(tool_name) {
     return Some(station_ops::GUEST_STARTER_REFUSED)
   }
   if is_outward(tool_name, tool_outward) {
@@ -214,7 +214,7 @@ pub fn check_call_guard(
 
 /// Whether `tool_name` is included in `tools/list` (`!HIDDEN`, 1:1 with `mcp.ts:231`).
 pub fn is_visible_in_context(ctx : CallContext, tool_name : String) -> Bool {
-  !is_hidden(tool_name) && !(ctx.guest && station_common::str_array_contains(station_ops::GUEST_REFUSED_TOOLS, tool_name))
+  !is_hidden(tool_name) && (!ctx.guest || station_ops::guest_may_use(tool_name))
 }
 
 /// Claude Code `_meta` marking EVERY_TURN tools always loaded.

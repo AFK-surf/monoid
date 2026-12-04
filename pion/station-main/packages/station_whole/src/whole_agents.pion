@@ -193,7 +193,7 @@ pub struct WholeAgents {
   pub mut on_mcp_card_posted : Option[(Int64) -> Unit]
   pub mut is_workspace_bound : Option[(String) -> Bool]
   /// Whether a session's chat was started by a local guest (`station_ops::is_guest_name`): it is never declared or run
-  /// `station_ops::GUEST_REFUSED_TOOLS` (Node `tools/mcp.ts` `guest`).
+  /// a tool outside `station_ops::GUEST_ALLOWED_TOOLS` (Node `tools/mcp.ts` `guest`).
   pub mut is_guest_session : Option[(String) -> Bool]
   pub adopted_session_by_runner_id : Map[String, String]
   pub adopted_runner_exits : Map[String, (Option[Int], Option[String])]

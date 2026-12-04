@@ -5,6 +5,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { request as httpRequest } from "node:http";
+import { createServer as createNetServer, type AddressInfo } from "node:net";
 import { existsSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { newSession } from "../src/sessions/lifecycle.ts";
@@ -18,7 +19,7 @@ import { checkGuestApi, guestApiOf } from "../src/guest/config.ts";
 import { guestCommand } from "../src/guest/cli.ts";
 import { routes as guestRoutes } from "../src/api/routes/guest-api.ts";
 import { McpEndpoint, type Tool } from "../src/tools/mcp.ts";
-import { GUEST_REFUSED_TOOLS, GUEST_STARTER_REFUSED, isGuestName } from "../src/sessions/starter.ts";
+import { GUEST_ALLOWED_TOOLS, GUEST_STARTER_REFUSED, isGuestName } from "../src/sessions/starter.ts";
 import { personOf } from "../src/sessions/actor.ts";
 import type { Cloud } from "../src/cloud/state.ts";
 import { Rig, given, settle } from "./hub-fakes.ts";
@@ -369,13 +370,16 @@ test("the admin routes: any member reads, only owners and admins change it, and 
   const s = await station();
   try {
     const routes = guestRoutes({ config: s.config, data: s.r.dir });
-    const call = async (method: string, path: string, role: string, body: unknown = {}) => {
+    const call = async (method: string, path: string, role: string, body: unknown = {}, home = true) => {
       const route = routes.find((x) => x.method === method && x.pattern.test(path))!;
-      const r = { method, path, query: [], headers: {}, body: Buffer.from(JSON.stringify(body)), viewer: { sub: "s", email: "ada@example.com", name: "Ada", role, workspace: "ws", device: "d" }, lang: "en" } as any;
+      const r = { method, path, query: [], headers: {}, body: Buffer.from(JSON.stringify(body)), viewer: { sub: "s", email: "ada@example.com", name: "Ada", role, workspace: "ws", device: "d", home }, lang: "en" } as any;
       const a = await route.handle(r, path.match(route.pattern)!.slice(1));
       return { status: a.status, body: JSON.parse(String(a.body)) };
     };
     assert.equal((await call("GET", "/guest-api", "member")).status, 200);
+    for (const [method, path] of [["GET", "/guest-api"], ["PUT", "/guest-api"], ["POST", "/guest-api/tokens"], ["DELETE", "/guest-api/tokens/g_00000000"]]) {
+      assert.equal((await call(method!, path!, "owner", { enabled: true }, false)).status, 403, `${method} ${path} from a joined workspace`);
+    }
     assert.equal((await call("PUT", "/guest-api", "member", { enabled: true })).status, 403);
     assert.equal((await call("POST", "/guest-api/tokens", "member", {})).status, 403);
     assert.equal((await call("PUT", "/guest-api", "admin", { enabled: true, host: "0.0.0.0" })).status, 400);
@@ -397,27 +401,84 @@ test("the admin routes: any member reads, only owners and admins change it, and 
   }
 });
 
-test("a chat a guest started never runs a member's tools, whatever it names, nor is told of them", async () => {
+test("a chat a guest started runs and is told only its own few tools: no station_tool, no third-party server's, none added later", async () => {
   const ran: string[] = [];
   const tool = (name: string): Tool => ({ name, description: name, inputSchema: { type: "object", properties: {} }, run: async () => (ran.push(name), "ran") });
-  const tools = [...GUEST_REFUSED_TOOLS, "chat_post", "chat_state", "job_start"].map(tool);
+  const others = ["secret_use", "password_run", "device_use", "station_use", "login", "git_identity", "search", "chat_archive", "chat_configure", "station_task", "station_file", "station_list", "peer_forward", "browser", "project_manage", "feedback_send", "chat_create", "session_send", "chat_read", "a_tool_added_later"];
+  const tools = [...GUEST_ALLOWED_TOOLS, ...others].map(tool);
   const guestSession = "chat:g";
-  const mcp = new McpEndpoint((t) => t, tools, undefined, undefined, { guest: (session) => session === guestSession });
-  const call = async (session: string, name: string, args: unknown = {}) => (await mcp.handle("POST", `Bearer ${session}`, JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args } }))).body as any;
-  for (const name of GUEST_REFUSED_TOOLS) {
+  // An agy-sized budget, so a member's list gets station_tool for the rest.
+  const mcp = new McpEndpoint((t) => t, tools, undefined, () => ({ budget: 600 }), {
+    guest: (session) => session === guestSession,
+    dynamicTools: async () => [tool("github__create_issue")],
+  });
+  const rpc = async (session: string, method: string, params: unknown = {}) => (await mcp.handle("POST", `Bearer ${session}`, JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }))).body as any;
+  const call = (session: string, name: string, args: unknown = {}) => rpc(session, "tools/call", { name, arguments: args });
+  for (const name of [...others, "github__create_issue"]) {
     const a = await call(guestSession, name, { person: "ada@example.com", of: "ada@example.com" });
     assert.equal(a.result.isError, true, name);
     assert.equal(a.result.content[0].text, GUEST_STARTER_REFUSED);
   }
+  for (const via of [{ name: "secret_use", arguments: {} }, { name: "chat_post" }, {}]) {
+    const a = await call(guestSession, "station_tool", via);
+    assert.equal(a.result.content[0].text, GUEST_STARTER_REFUSED, JSON.stringify(via));
+  }
   assert.deepEqual(ran, []);
-  assert.equal((await call(guestSession, "chat_post", {})).result.content[0].text, "ran");
-  assert.equal((await call("chat:member", "secret_use", {})).result.content[0].text, "ran");
-  const listed = ((await mcp.handle("POST", `Bearer ${guestSession}`, JSON.stringify({ jsonrpc: "2.0", id: 2, method: "tools/list" }))).body as any).result.tools.map((t: any) => t.name);
-  assert.deepEqual(listed.sort(), ["chat_post", "chat_state", "job_start"]);
+  for (const name of GUEST_ALLOWED_TOOLS) assert.equal((await call(guestSession, name)).result.content[0].text, "ran", name);
+  assert.equal((await call("chat:member", "secret_use")).result.content[0].text, "ran");
+  const listed = (await rpc(guestSession, "tools/list")).result.tools.map((t: any) => t.name);
+  assert.deepEqual(listed.sort(), [...GUEST_ALLOWED_TOOLS].sort());
+  const members = (await rpc("chat:member", "tools/list")).result.tools.map((t: any) => t.name);
+  assert.ok(members.includes("station_tool"), "a member's list still has station_tool");
   assert.ok(isGuestName("guest:g_12345678"));
   assert.ok(!isGuestName("ada@example.com"));
   assert.equal(await personOf({ key: "k", createdBy: "guest:g_12345678" }, {}), "");
   assert.equal(await personOf({ key: "k", createdBy: "Ada@Example.com" }, {}), "ada@example.com");
+});
+
+test("at most 32 event streams are open at once, and a malformed chat key is a 400", async () => {
+  const s = await station();
+  try {
+    const port = await s.enable();
+    const made = await s.token();
+    const open: Awaited<ReturnType<typeof fetch>>[] = [];
+    for (let i = 0; i < 32; i++) {
+      const res = await fetch(`http://127.0.0.1:${port}/v1/guest/events`, { headers: { authorization: `Bearer ${made.token}` } });
+      assert.equal(res.status, 200, String(i));
+      open.push(res);
+    }
+    const over = await ask(port, "GET", "/v1/guest/events", { token: made.token });
+    assert.equal(over.status, 429);
+    for (const res of open) await res.body!.cancel();
+    assert.equal((await ask(port, "GET", "/v1/guest/chats/%ZZ", { token: made.token })).status, 400);
+    assert.equal((await ask(port, "POST", "/v1/guest/chats/%E0%A4%A/messages", { token: made.token, body: { text: "x" } })).status, 400);
+  } finally {
+    await s.close();
+  }
+});
+
+test("a fixed port the process before still holds is asked for again once that process is gone", async () => {
+  const blocker = createNetServer();
+  await new Promise<void>((resolve) => blocker.listen(0, "127.0.0.1", resolve));
+  const port = (blocker.address() as AddressInfo).port;
+  let gone!: () => void;
+  const previous = new Promise<void>((resolve) => (gone = resolve));
+  const r = new Rig({ link: true });
+  const config = new ConfigFile(r.dir);
+  await config.updateSoon((raw) => void (raw.guestApi = { enabled: true, port }));
+  const server = new GuestServer(r.dir, config, new GuestApi(guestHost({ hub: r.hub, cloud: fakeCloud({ workspace: "ws" }), version: () => "1" })), new GuestTokenCache(r.dir), previous);
+  try {
+    const opening = server.start();
+    await settle();
+    assert.equal(server.port(), 0);
+    await new Promise<void>((resolve) => blocker.close(() => resolve()));
+    gone();
+    await opening;
+    assert.equal(server.port(), port);
+  } finally {
+    await server.close();
+    await r.close();
+  }
 });
 
 test("a guest's message reaches its chat's agent said as the guest's, never as a member", async () => {

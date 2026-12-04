@@ -1131,7 +1131,7 @@ export const AgentsLive = (control: Control) =>
 
       let door: AgentsDoor | null = null;
       // The local guest API (guest/server.ts): opened as config.json says once this process serves, closed with the door.
-      const guests = new GuestServer(data, config, new GuestApi(guestHost({ hub, cloud, version })), new GuestTokenCache(data));
+      const guests = new GuestServer(data, config, new GuestApi(guestHost({ hub, cloud, version })), new GuestTokenCache(data), previous);
       const peerRoute = () => peers.route;
       parts.door(copilotDoor((key, id) => {
         const row = store.getSession(key);
