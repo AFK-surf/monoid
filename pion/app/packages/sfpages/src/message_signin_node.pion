@@ -88,6 +88,17 @@ fn signin_ask_node(v : view::View, here : MessageNodeHere, core : Option[setting
 /// open and the viewer's (`signin.deny`), and at its foot what is answered now (signin_foot_node) where it is the
 /// viewer's and a core is there; else whose it is, where the card says.
 fn signin_card_node(v : view::View, here : MessageNodeHere, core : Option[settings::Core], ask : () -> sfbase::SignInAsk, card : () -> Option[sfbase::Card]) -> Unit {
+  // (whether the sign-in still waits for a login, of its message as it is now: not of `ask`, which holds what it asked
+  // as it was while its card leaves; a card gone or ended waits for nothing)
+  let still = fn() {
+    match card() {
+      Some(c) => match c.signin {
+        Some(a) => !signin_over(a) && signin_waits_login(a.status)
+        None => false
+      }
+      None => false
+    }
+  }
   // (the two-zone liquid glass card every ask has, a vault's: what is asked over a hairline, its answer under it,
   // vault_card_node)
   sf::ask_glass_card_node(v, fn(k) {
@@ -145,7 +156,7 @@ fn signin_card_node(v : view::View, here : MessageNodeHere, core : Option[settin
           |> ignore
           foot.pick(answers, fn(p, yes) {
             match (yes, core) {
-              (true, Some(core)) => signin_foot_node(p, core, here.station, here.session, ask)
+              (true, Some(core)) => signin_foot_node(p, core, here.station, here.session, ask, still)
               _ => sf::words_node(p, who, fn() { sf::ask_note }, loc="src/sfpages/message_signin_node.mbt:143:20-143:65@stillfail") |> ignore
             }
           }, loc="src/sfpages/message_signin_node.mbt:140:11-145:13@stillfail")
@@ -175,13 +186,13 @@ enum SignInButtons {
 ///|
 /// What is answered at the card's foot now (signin_foot's, as nodes) in `v`: a line saying how it goes, a code's field
 /// where the page asks one, and its buttons. Answered with `core` on `station`'s chat's tab.
-fn signin_foot_node(v : view::View, core : settings::Core, station : String, session : String, ask : () -> sfbase::SignInAsk) -> Unit {
+fn signin_foot_node(v : view::View, core : settings::Core, station : String, session : String, ask : () -> sfbase::SignInAsk, still : () -> Bool) -> Unit {
   let id = fn() { ask().id }
   let step = fn() { signin_steps.get(id()).unwrap_or("") }
   let now = fn() { signals::untracked(ask) }
-  // (what the card holds of the Bitwarden plugin is of the vault it was unlocked as: locked, turned off, let go of or
-  // opened on another vault or folder meanwhile, the card lets go of it, signin_bitwarden_let_go)
-  let bitwarden_as : mbt_compat::Ref[String] = mbt_compat::ref_new("")
+  // (what the card holds of the Bitwarden plugin is of the vault it was unlocked as when it was taken
+  // (signin_bitwarden_as, kept beside the card, so a card made again sees a lock that came while it was away): locked,
+  // turned off, let go of or opened on another vault or folder, the card lets go of it, signin_bitwarden_let_go)
   v.reacts(fn() {
     if signin_bitwarden_holding.get(id()).unwrap_or(false) {
       (true, signin_bitwarden_session(core, station))
@@ -189,12 +200,13 @@ fn signin_foot_node(v : view::View, core : settings::Core, station : String, ses
       (false, "")
     }
   }, fn(held) {
-    let (holds, as_now) = held
-    if holds && bitwarden_as.v != "" && as_now != bitwarden_as.v {
-      bitwarden_as.v = ""
-      signals::untracked(fn() { signin_bitwarden_let_go(id()) })
-    } else {
-      bitwarden_as.v = if holds { as_now } else { "" }
+    let (holds, _) = held
+    if holds {
+      signals::untracked(fn() {
+        if signin_bitwarden_stale(core, station, id()) {
+          signin_bitwarden_let_go(id())
+        }
+      })
     }
   })
   // (a run of op under way ended, as the host's word says: what it said taken, once)
@@ -345,7 +357,7 @@ fn signin_foot_node(v : view::View, core : settings::Core, station : String, ses
               let made : mbt_compat::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
               made.v = Some(sf::button_node(at, label, fn() {
                 match made.v {
-                  Some(b) => signin_pick_manual(core, station, session, now(), b, ask)
+                  Some(b) => signin_pick_manual(core, station, session, now(), b, still)
                   Option::None => ()
                 }
               }, tone=tone, busy=busy, disabled=disabled, across=across, card_words=!across, loc="src/sfpages/message_signin_node.mbt:365:17-379:18@stillfail"),)
