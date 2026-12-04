@@ -70,6 +70,8 @@ pub fn present_net(raw : base_codec::Json, relay_name : (String) -> Option[Strin
         (i18n::tr(lang, "core-views.present.net.direct"), path_of == Some("direct"))
       } else if h == "tailnet" {
         (i18n::tr(lang, "core-views.present.net.tailnet"), path_of == Some("tailnet"))
+      } else if h == "hub" {
+        (i18n::tr(lang, "core-views.present.net.hub"), path_of == Some("hub"))
       } else {
         (named(h), through == Some(h))
       }

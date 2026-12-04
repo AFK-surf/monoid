@@ -1,0 +1,294 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { ml_dsa87 } from "@noble/post-quantum/ml-dsa.js";
+import { Deferred, Effect, Queue, Scope } from "effect";
+import { Runner } from "../src/runtime.ts";
+import { StationAddr } from "../src/station/addr.ts";
+import {
+  HUB_CLIENT_REQ_MAX_BYTES,
+  HubStationWire,
+  fromBase64,
+  hubClientHelloSignMessage,
+  isClientHubIrohOnly,
+  makeClientHubPqKey,
+  normalizeHubUrl,
+  toBase64,
+  type WorkspaceHubConfig,
+} from "../src/station/hub-wire.ts";
+import { BULK } from "../src/station/requests.ts";
+import * as present from "../src/present.ts";
+import { readAll, type RequestHead, type StationWire, type WireReply } from "../src/station/wire.ts";
+import type { Host, TextSocket } from "../src/host.ts";
+import { utf8 } from "../src/util.ts";
+
+class InMemoryClientHub {
+  readonly sockets: {
+    inbox: Queue.Queue<string | null>;
+    sent: any[];
+    nonce: string;
+    closed: boolean;
+  }[] = [];
+  readonly stations = new Map<string, Set<string>>();
+  onClientReq: ((frame: any, reply: (f: any) => void) => void) | null = null;
+  verifiedHello = 0;
+
+  setOnline(ws: string, list: string[]) {
+    this.stations.set(ws, new Set(list));
+  }
+
+  pushToAll(frame: any) {
+    const text = JSON.stringify(frame);
+    for (const s of this.sockets) {
+      if (!s.closed) Queue.offerUnsafe(s.inbox, text);
+    }
+  }
+
+  host(): Host {
+    const self = this;
+    const storage = new Map<string, Uint8Array>();
+    let t = 1_700_000_000_000;
+    return {
+      nowMs: () => t,
+      monotonicMs: () => t,
+      utcOffsetMin: () => 0,
+      randomBytes: (buf: Uint8Array) => {
+        for (let i = 0; i < buf.length; i++) buf[i] = (i * 31 + 7) & 0xff;
+      },
+      storageGet: (k: string) => Effect.succeed(storage.get(k) ?? null),
+      storageSet: (k: string, v: Uint8Array) => Effect.sync(() => { storage.set(k, v); }),
+      storageDelete: (k: string) => Effect.sync(() => { storage.delete(k); }),
+      websocketDuplex: (_url: string, _protocols: string[]): Effect.Effect<TextSocket, any, Scope.Scope> =>
+        Effect.gen(function* () {
+          const inbox = yield* Queue.unbounded<string | null>();
+          const rec = { inbox, sent: [] as any[], nonce: `nonce-${self.sockets.length + 1}`, closed: false };
+          self.sockets.push(rec);
+          yield* Effect.addFinalizer(() =>
+            Effect.sync(() => {
+              rec.closed = true;
+              Queue.offerUnsafe(inbox, null);
+            }),
+          );
+          const reply = (f: any) => {
+            if (!rec.closed) Queue.offerUnsafe(inbox, JSON.stringify(f));
+          };
+          reply({ type: "challenge", nonce: rec.nonce });
+          return {
+            take: Queue.take(inbox),
+            send: (text: string) =>
+              Effect.sync(() => {
+                const frame = JSON.parse(text);
+                rec.sent.push(frame);
+                if (frame.type === "hello") {
+                  assert.equal(frame.role, "client");
+                  const msg = hubClientHelloSignMessage(rec.nonce, frame.station, frame.workspaces);
+                  const ok = ml_dsa87.verify(fromBase64(frame.signature), utf8(msg), fromBase64(frame.publicKey));
+                  assert.equal(ok, true, "Hub verified real ML-DSA-87 client signature");
+                  self.verifiedHello++;
+                  reply({
+                    type: "welcome",
+                    protocol: 1,
+                    hubId: "test-hub",
+                    station: frame.station,
+                    epoch: 0,
+                    role: "client",
+                    account: frame.account,
+                    readOnly: frame.readOnly === true,
+                  });
+                } else if (frame.type === "client.stations") {
+                  const list = [...(self.stations.get(frame.workspace) ?? [])].map((id) => ({
+                    station: id,
+                    status: "online",
+                    mode: "resident",
+                    epoch: 1,
+                  }));
+                  reply({ type: "client.stations.ok", id: frame.id, workspace: frame.workspace, stations: list });
+                } else if (frame.type === "client.req") {
+                  if (self.onClientReq) self.onClientReq(frame, reply);
+                  else reply({ type: "client.res.err", id: frame.id, code: "no_link", error: "unhandled" });
+                } else if (frame.type === "ping") {
+                  reply({ type: "pong", id: frame.id });
+                }
+              }),
+          };
+        }),
+    } as unknown as Host;
+  }
+}
+
+function makeFallbackWire() {
+  const calls: { station: string; method: string; path: string }[] = [];
+  const wire: StationWire = {
+    request(station, head, _body) {
+      calls.push({ station: station.station, method: head.method, path: head.path });
+      let done = false;
+      const reply: WireReply = {
+        status: 200,
+        headers: [["content-type", "application/json"]],
+        body: {
+          take: Effect.sync(() => {
+            if (done) return null;
+            done = true;
+            return utf8(JSON.stringify({ fallback: true, station: station.station, path: head.path }));
+          }),
+        },
+        via: "direct",
+      };
+      return Effect.succeed(reply);
+    },
+  };
+  return { wire, calls };
+}
+
+test("HubStationWire: multiplexes 50 stations over 1 single ML-DSA-87 Hub WS with focus-gated live streaming", async () => {
+  const mockHub = new InMemoryClientHub();
+  const stationIds = Array.from({ length: 50 }, (_, i) => `st-${String(i).padStart(2, "0")}`);
+  mockHub.setOnline("ws-50", stationIds);
+  mockHub.onClientReq = (frame, reply) => {
+    if (frame.path === "/admin/api/huge") {
+      reply({ type: "client.res.err", id: frame.id, code: "too_large", error: "too large" });
+      return;
+    }
+    const reqBody = frame.bodyB64 ? new TextDecoder().decode(fromBase64(frame.bodyB64)) : "";
+    const out = utf8(JSON.stringify({ viaHub: true, to: frame.to, path: frame.path, reqBody }));
+    reply({
+      type: "client.res",
+      id: frame.id,
+      status: 200,
+      headers: [["content-type", "application/json"]],
+      bodyB64: toBase64(out),
+    });
+  };
+
+  const { wire: fallbackWire, calls: fallbackCalls } = makeFallbackWire();
+  const seed = new Uint8Array(32).fill(42);
+  const pqKey = makeClientHubPqKey(seed);
+  const runner = new Runner();
+
+  let lockOn = false;
+  const hubWire = new HubStationWire(fallbackWire, {
+    host: mockHub.host(),
+    runner,
+    pqKey,
+    hubFor: (ws): WorkspaceHubConfig | null =>
+      ws === "ws-50" ? { url: "wss://hub.example.test/v1/hub/ws", account: "lin@example.com" } : null,
+    lockActive: (ws) => ws === "ws-50" && lockOn,
+  });
+
+  try {
+    await Effect.runPromise(
+      Effect.scoped(
+        Effect.gen(function* () {
+        // 1. Open 50 parallel `/admin/api/events` streams — station 00 is focused on sess-9 + host, 01..49 are background.
+        const streams: WireReply[] = [];
+        for (let i = 0; i < 50; i++) {
+          const addr = new StationAddr("ws-50", stationIds[i]!);
+          const path = i === 0
+            ? "/admin/api/events?running=1&spare=1&open=sess-9&host=1&overviewPatch=1"
+            : "/admin/api/events?running=1&spare=1&overviewPatch=1";
+          const rep = yield* hubWire.request(addr, { method: "GET", path, headers: [["accept", "text/event-stream"]] }, new Uint8Array(0));
+          assert.equal(rep.via, "hub");
+          streams.push(rep);
+          // Drain initial `retry:` + `made` chunks.
+          const c1 = yield* rep.body.take;
+          const c2 = yield* rep.body.take;
+          assert.ok(new TextDecoder().decode(c1!).includes("retry: 3000"));
+          assert.ok(new TextDecoder().decode(c2!).includes("event: made"));
+        }
+
+        // Verify ALL 50 stations share ONE single Hub WebSocket with 1 ML-DSA-87 handshake!
+        assert.equal(mockHub.sockets.length, 1);
+        assert.equal(mockHub.verifiedHello, 1);
+        assert.equal(hubWire.linkStats().dials, 1);
+        assert.equal(hubWire.linkStats().links, 1);
+        assert.equal(fallbackCalls.length, 0);
+
+        // 2. Verify RPC multiplexing across multiple stations on that same 1 WS.
+        const rpc = yield* hubWire.request(
+          new StationAddr("ws-50", "st-17"),
+          { method: "POST", path: "/admin/api/threads/1/messages", headers: [["content-type", "application/json"]] },
+          utf8('{"text":"hi"}'),
+        );
+        assert.equal(rpc.via, "hub");
+        const rpcJson = JSON.parse(new TextDecoder().decode(yield* readAll(rpc.body)));
+        assert.equal(rpcJson.viaHub, true);
+        assert.equal(rpcJson.to, "st-17");
+        assert.equal(rpcJson.reqBody, '{"text":"hi"}');
+        assert.equal(mockHub.sockets.length, 1, "still 1 single Hub WS");
+
+        // 3. Push workspace event to st-25 and live event to focused st-00 (open:sess-9).
+        mockHub.pushToAll({ type: "client.event", workspace: "ws-50", station: "st-25", event: "thread", eventId: "2.1", data: { id: 9 } });
+        mockHub.pushToAll({ type: "client.live", workspace: "ws-50", station: "st-00", channel: "open:sess-9", event: "live", data: { key: "sess-9", delta: "abc" } });
+
+        const ev25 = new TextDecoder().decode((yield* streams[25]!.body.take)!);
+        assert.ok(ev25.includes("id: 2.1\nevent: thread\n"));
+        const live0 = new TextDecoder().decode((yield* streams[0]!.body.take)!);
+        assert.ok(live0.includes("event: live\n") && live0.includes('"delta":"abc"'));
+
+        // 4. Verify focus frame was sent for st-00 open=["sess-9"], host=true.
+        yield* Effect.yieldNow;
+        const focusFrames = mockHub.sockets[0]!.sent.filter((f) => f.type === "client.focus");
+        assert.ok(focusFrames.some((f) => f.station === "st-00" && f.host === true && f.open.includes("sess-9")));
+
+        // 5. Transparent fallbacks to MeshWire:
+        // (a) too_large from Hub
+        const huge = yield* hubWire.request(new StationAddr("ws-50", "st-00"), { method: "GET", path: "/admin/api/huge", headers: [] }, new Uint8Array(0));
+        assert.equal(huge.via, "direct");
+        // (b) BULK header
+        const bulk = yield* hubWire.request(new StationAddr("ws-50", "st-00"), { method: "GET", path: "/admin/api/file", headers: [[BULK, "1"]] }, new Uint8Array(0));
+        assert.equal(bulk.via, "direct");
+        // (c) /lock route
+        const lockReq = yield* hubWire.request(new StationAddr("ws-50", "st-00"), { method: "GET", path: "/admin/api/lock", headers: [] }, new Uint8Array(0));
+        assert.equal(lockReq.via, "direct");
+        // (d) workspace lock active -> direct iroh
+        lockOn = true;
+        const lockedReq = yield* hubWire.request(new StationAddr("ws-50", "st-00"), { method: "GET", path: "/admin/api/chats", headers: [] }, new Uint8Array(0));
+        assert.equal(lockedReq.via, "direct");
+        lockOn = false;
+        // (e) workspace without Hub -> direct iroh
+        const noHubReq = yield* hubWire.request(new StationAddr("ws-other", "st-99"), { method: "GET", path: "/admin/api/chats", headers: [] }, new Uint8Array(0));
+        assert.equal(noHubReq.via, "direct");
+
+        assert.equal(fallbackCalls.length, 5);
+        const way = hubWire.way(new StationAddr("ws-50", "st-00"));
+        assert.deepEqual(way, { path: "hub", relay: "hub.example.test" });
+        const linkNet = hubWire.net(new StationAddr("ws-50", "st-00"));
+        assert.equal(linkNet?.path, "hub");
+        assert.equal(linkNet?.relay, "hub.example.test");
+        assert.ok((linkNet?.rxBytes ?? 0) > 0 && (linkNet?.txBytes ?? 0) > 0);
+        assert.ok(typeof linkNet?.rttMs === "number" && linkNet.rttMs >= 1);
+      }),
+    ),
+    );
+  } finally {
+    hubWire.closeAll();
+    runner.shutdown();
+  }
+});
+
+test("hub-wire helpers: base64/base64url round-trip, URL normalization, iroh-only classification, and present.way/net", () => {
+  const sample = new Uint8Array([0, 1, 2, 250, 251, 252, 253, 254, 255]);
+  assert.deepEqual(fromBase64(toBase64(sample)), sample);
+  assert.deepEqual(fromBase64(toBase64(sample, true)), sample);
+  assert.equal(normalizeHubUrl("https://hub.still.fail"), "wss://hub.still.fail/v1/hub/ws");
+  assert.equal(normalizeHubUrl("http://127.0.0.1:4100"), "ws://127.0.0.1:4100/v1/hub/ws");
+  assert.equal(normalizeHubUrl("http://evil.example.com"), null);
+  assert.equal(isClientHubIrohOnly({ method: "GET", path: "/admin/api/chats", headers: [] }, 0), false);
+  assert.equal(isClientHubIrohOnly({ method: "POST", path: "/admin/api/chats", headers: [] }, HUB_CLIENT_REQ_MAX_BYTES + 1), true);
+  assert.equal(isClientHubIrohOnly({ method: "GET", path: "/admin/api/drive/read?path=a", headers: [] }, 0), true);
+
+  assert.deepEqual(present.way({ path: "hub", relay: "hub.monoid.build" }, () => null), {
+    path: "Hub hub.monoid.build",
+    via: "direct",
+  });
+  assert.deepEqual(present.way({ path: "hub", relay: null }, () => null), {
+    path: "Hub",
+    via: "direct",
+  });
+  const shown = present.net(
+    { path: "hub", relay: "hub.monoid.build", rttMs: 18, rxBytes: 12000, txBytes: 4000, samples: [{ rttMs: 18, rxBps: 84000, txBps: 12000 }], measured: null, lan: [] },
+    () => null,
+  );
+  assert.equal(shown.path, "Hub hub.monoid.build");
+  assert.equal(shown.via, "direct");
+  assert.deepEqual(shown.rtt, { text: "18 ms", level: "ok" });
+});

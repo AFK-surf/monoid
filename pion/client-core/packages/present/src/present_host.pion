@@ -469,6 +469,11 @@ pub fn present_way(raw : base_codec::Json, relay_name : (String) -> Option[Strin
   let path = match path_of {
     Some("direct") => i18n::tr(lang, "core-views.present.net.direct")
     Some("tailnet") => i18n::tr(lang, "core-views.present.net.tailnet")
+    Some("hub") =>
+    match relay_host {
+      Some(h) => i18n::tr(lang, "core-views.present.net.hub_host", args=[("host", h)])
+      None => i18n::tr(lang, "core-views.present.net.hub")
+    }
     Some("relay") =>
     match relay_host {
       Some(h) =>
@@ -481,7 +486,7 @@ pub fn present_way(raw : base_codec::Json, relay_name : (String) -> Option[Strin
     _ => i18n::tr(lang, "core-views.present.net.choosing")
   }
   let via = match path_of {
-    Some("direct") | Some("tailnet") => "direct"
+    Some("direct") | Some("tailnet") | Some("hub") => "direct"
     Some("relay") => "relay"
     _ => "choosing"
   }

@@ -18,7 +18,7 @@ import type { Env } from "./env";
 import { isLang, requestLang, tr, type Lang } from "./i18n.ts";
 import { mailConfigured, sendAdded } from "./mail";
 import type { AdminFeedback, FeedbackStatus } from "./types";
-import { grantKeys, signCredential, signRelayToken, validKeyHex, verifyAnySignature, verifyKeySignature } from "./grants";
+import { grantKeys, signCredential, signHubJwt, signRelayToken, validKeyHex, verifyAnySignature, verifyKeySignature } from "./grants";
 import { changelog, changelogCacheSeconds, changelogFixesOf, serveChangelog, serveFixed } from "./changelog";
 import { serveModels } from "./models";
 import { FEEDBACK_LIMITS, receiveFeedback, receiveReply } from "./feedback";
@@ -378,7 +378,7 @@ export async function api(request: Request, env: Env, url: URL, ctx?: Pick<Execu
   }
 
   // ── accounts ────────────────────────────────────────────────────────────
-  const isAccountRoute = path === "/v1/me" || path === "/v1/me/personal-lock" || path === "/v1/me/picture" || path.startsWith("/v1/workspaces") || path.startsWith("/v1/invitations/");
+  const isAccountRoute = path === "/v1/me" || path === "/v1/me/personal-lock" || path === "/v1/me/picture" || path === "/v1/hub/token" || path.startsWith("/v1/workspaces") || path.startsWith("/v1/invitations/");
   if (!isAccountRoute) return null;
   const claims = await account(bearerToken(request), env, request);
   if (claims instanceof Response) return claims;
@@ -406,10 +406,39 @@ export async function api(request: Request, env: Env, url: URL, ctx?: Pick<Execu
     // An operator is noted, to be told when the console's lists change (directory.ts `noteOperator`).
     const onConsole = adminOrigins(env).includes(new URL(request.url).origin);
     const operator = onConsole && (await consoleAdmin(request, env, claims.email, sub));
+    const hubUrl = env.HUB_URL?.trim() || undefined;
     return directory(async () => {
       const note = operator ? dir.noteOperator(sub, claims.email) : undefined;
       const [me, invitations] = await Promise.all([dir.me(sub), dir.invitationsFor(claims.email), note]);
-      return { ...me, invitations, operator, ...(onConsole ? { console: true as const } : {}) };
+      return { ...me, invitations, operator, ...(onConsole ? { console: true as const } : {}), ...(hubUrl ? { hub_url: hubUrl } : {}) };
+    });
+  }
+  // Post-quantum ML-DSA-87 `monoid-hub+jwt` bound to the client's ML-DSA-87 public key (`pk_sha256`).
+  if (path === "/v1/hub/token" && method === "POST") {
+    const hubUrl = env.HUB_URL?.trim();
+    if (!hubUrl) return reply({ error: "hub_not_configured" }, 404);
+    if (!validKeyHex(input.pk_sha256)) return reply({ error: "invalid_pk_sha256" }, 400);
+    const requestedWs = typeof input.workspace === "string" && input.workspace !== "" ? input.workspace : null;
+    return directory(async () => {
+      const me = await dir.me(sub);
+      const list = Array.isArray(me.workspaces) ? me.workspaces : [];
+      const matched = requestedWs ? list.filter((w) => w.id === requestedWs) : list;
+      if (requestedWs && matched.length === 0) return reply({ error: "forbidden" }, 403);
+      const workspaces = matched.map((w) => w.id);
+      // Least privilege across bundled workspaces: if any included workspace is read-only (`viewer`), mark readOnly.
+      const readOnly = matched.some((w) => (w.role as string) === "viewer");
+      const pkSha256 = input.pk_sha256 as string;
+      const clientId = `cli-${pkSha256.slice(0, 16)}`;
+      const signed = signHubJwt(env, {
+        role: "client",
+        sub: clientId,
+        account: claims.email || sub,
+        readOnly,
+        workspaces,
+        pk_sha256: pkSha256,
+      });
+      if (!signed) return reply({ error: "hub_signing_not_configured" }, 503);
+      return { hub_url: hubUrl, client_id: clientId, token: signed.token, expires_at: signed.expires_at, workspaces, read_only: readOnly };
     });
   }
   // The person's own lock, coordinated on the account's DO (personal-lock.ts).

@@ -1973,6 +1973,51 @@ export class CloudSync {
     return [];
   }
 
+  /// Optional Monoid Hub endpoint for `workspace`, from its `/v1/me` workspace entry (`hub_url`, optional `hub_token`)
+  /// or account-level `hub_url`. Returns null when no Hub is configured so the client stays on direct iroh alone.
+  workspaceHub(workspace: string): { url: string; token?: string; account?: string; readOnly?: boolean } | null {
+    for (const account of this.#core.accounts.list()) {
+      const me = this.#meOf(account.sub);
+      if (!isObject(me)) continue;
+      const found = (Array.isArray(me.workspaces) ? me.workspaces : []).find((w) => isObject(w) && w.id === workspace);
+      if (!isObject(found)) continue;
+      const url = typeof found.hub_url === "string" && found.hub_url.trim() !== ""
+        ? found.hub_url.trim()
+        : (typeof me.hub_url === "string" && me.hub_url.trim() !== "" ? me.hub_url.trim() : "");
+      if (url === "") return null;
+      const token = typeof found.hub_token === "string" && found.hub_token !== ""
+        ? found.hub_token
+        : (typeof me.hub_token === "string" && me.hub_token !== "" ? me.hub_token : undefined);
+      const email = isObject(me.user) && typeof me.user.email === "string" && me.user.email !== "" ? me.user.email : account.sub;
+      return {
+        url,
+        ...(token !== undefined ? { token } : {}),
+        account: email,
+        readOnly: found.role === "viewer",
+      };
+    }
+    return null;
+  }
+
+  /// All workspaces of signed-in accounts whose `/v1/me` points at the same Hub URL (multiplexed onto 1 WebSocket).
+  workspacesForHubUrl(normalizedUrl: string): string[] {
+    const out: string[] = [];
+    for (const account of this.#core.accounts.list()) {
+      const me = this.#meOf(account.sub);
+      if (!isObject(me) || !Array.isArray(me.workspaces)) continue;
+      for (const w of me.workspaces) {
+        if (!isObject(w) || typeof w.id !== "string" || w.id === "") continue;
+        const raw = typeof w.hub_url === "string" && w.hub_url.trim() !== ""
+          ? w.hub_url.trim()
+          : (typeof me.hub_url === "string" && me.hub_url.trim() !== "" ? me.hub_url.trim() : "");
+        if (raw !== "" && (raw === normalizedUrl || raw.replace(/^https:/, "wss:").replace(/^http:/, "ws:") === normalizedUrl || `${raw.replace(/\/$/, "").replace(/^https:/, "wss:").replace(/^http:/, "ws:")}/v1/hub/ws` === normalizedUrl)) {
+          if (!out.includes(w.id)) out.push(w.id);
+        }
+      }
+    }
+    return out;
+  }
+
   /// This device's member credential for a workspace, kept on the device: what gets it into the workspace's stations
   /// with no still.fail cloud on the way. Kept, it serves until it runs out; a day old, a new one is asked for beside its
   /// use, for the next; when none is kept or a station refused it (`fresh`), one is asked for and waited on. `main`:

@@ -26,7 +26,7 @@ pub fn branded_products() -> Array[BrandedProduct] {
   ]
 }
 
-pub let CATALOG_COUNT : Int = 2966
+pub let CATALOG_COUNT : Int = 2968
 
 pub fn catalog_entries(key : String) -> Option[LangEntries] {
   match key {
@@ -1328,6 +1328,8 @@ pub fn catalog_entries(key : String) -> Option[LangEntries] {
     "core-views.present.need_help" => Some(LangEntries::{ zh: CatalogEntry::Plain("需要你处理：{need}"), zh_tw: CatalogEntry::Plain("需要你處理：{need}"), en: CatalogEntry::Plain("Needs you: {need}"), ja: CatalogEntry::Plain("要対応: {need}"), ko: CatalogEntry::Plain("처리 필요: {need}") })
     "core-views.present.net.choosing" => Some(LangEntries::{ zh: CatalogEntry::Plain("正在选择线路"), zh_tw: CatalogEntry::Plain("正在選擇線路"), en: CatalogEntry::Plain("Routing…"), ja: CatalogEntry::Plain("経路を選択中"), ko: CatalogEntry::Plain("경로 선택 중") })
     "core-views.present.net.direct" => Some(LangEntries::{ zh: CatalogEntry::Plain("直连"), zh_tw: CatalogEntry::Plain("直連"), en: CatalogEntry::Plain("Direct"), ja: CatalogEntry::Plain("直接接続"), ko: CatalogEntry::Plain("직접 연결") })
+    "core-views.present.net.hub" => Some(LangEntries::{ zh: CatalogEntry::Plain("Hub"), zh_tw: CatalogEntry::Plain("Hub"), en: CatalogEntry::Plain("Hub"), ja: CatalogEntry::Plain("Hub"), ko: CatalogEntry::Plain("Hub") })
+    "core-views.present.net.hub_host" => Some(LangEntries::{ zh: CatalogEntry::Plain("Hub {host}"), zh_tw: CatalogEntry::Plain("Hub {host}"), en: CatalogEntry::Plain("Hub {host}"), ja: CatalogEntry::Plain("Hub {host}"), ko: CatalogEntry::Plain("Hub {host}") })
     "core-views.present.net.loss" => Some(LangEntries::{ zh: CatalogEntry::Plain("丢包 {percent}%"), zh_tw: CatalogEntry::Plain("封包遺失 {percent}%"), en: CatalogEntry::Plain("{percent}% loss"), ja: CatalogEntry::Plain("パケットロス {percent}%"), ko: CatalogEntry::Plain("패킷 손실 {percent}%") })
     "core-views.present.net.relay" => Some(LangEntries::{ zh: CatalogEntry::Plain("中继"), zh_tw: CatalogEntry::Plain("中繼"), en: CatalogEntry::Plain("Relay"), ja: CatalogEntry::Plain("リレー"), ko: CatalogEntry::Plain("릴레이") })
     "core-views.present.net.relay_host" => Some(LangEntries::{ zh: CatalogEntry::Plain("中继 {host}"), zh_tw: CatalogEntry::Plain("中繼 {host}"), en: CatalogEntry::Plain("Relay {host}"), ja: CatalogEntry::Plain("リレー {host}"), ko: CatalogEntry::Plain("릴레이 {host}") })
@@ -1428,8 +1430,6 @@ pub fn catalog_entries(key : String) -> Option[LangEntries] {
     "core-views.rates.offline" => Some(LangEntries::{ zh: CatalogEntry::Plain("{n} 台 station 未连接，未计入合计。"), zh_tw: CatalogEntry::Plain("{n} 台 station 未連線，未計入合計。"), en: CatalogEntry::Plain("{n} stations are disconnected and excluded from the total."), ja: CatalogEntry::Plain("{n} 台の station が未接続のため、合計に含まれていません。"), ko: CatalogEntry::Plain("{n}대의 station이 연결되지 않아 합계에서 제외되었습니다.") })
     "core-views.rates.title" => Some(LangEntries::{ zh: CatalogEntry::Plain("实时输出速度"), zh_tw: CatalogEntry::Plain("即時輸出速度"), en: CatalogEntry::Plain("Live output speed"), ja: CatalogEntry::Plain("リアルタイム出力速度"), ko: CatalogEntry::Plain("실시간 출력 속도") })
     "core-views.rates.unavailable" => Some(LangEntries::{ zh: CatalogEntry::Plain("暂时无法读取输出速度"), zh_tw: CatalogEntry::Plain("暫時無法讀取輸出速度"), en: CatalogEntry::Plain("Output speed is unavailable right now"), ja: CatalogEntry::Plain("現在、出力速度を取得できません"), ko: CatalogEntry::Plain("현재 출력 속도를 불러올 수 없습니다") })
-    "core-views.rates.untitled" => Some(LangEntries::{ zh: CatalogEntry::Plain("未命名的对话"), zh_tw: CatalogEntry::Plain("未命名的對話"), en: CatalogEntry::Plain("Untitled chat"), ja: CatalogEntry::Plain("無題のチャット"), ko: CatalogEntry::Plain("제목 없는 대화") })
-    "core-views.rates.value" => Some(LangEntries::{ zh: CatalogEntry::Plain("≈ {n} token/s"), zh_tw: CatalogEntry::Plain("≈ {n} token/s"), en: CatalogEntry::Plain("≈ {n} token/s"), ja: CatalogEntry::Plain("≈ {n} token/s"), ko: CatalogEntry::Plain("≈ {n} token/s") })
     _ => catalog_entries_2(key)
   }
 }

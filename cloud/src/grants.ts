@@ -6,6 +6,7 @@
 // meanwhile (a member removed, a role changed, a session signed out) stations learn from still.fail cloud (directory.ts).
 // Stations accept both generations of issuer/type. Newly issued credentials use stillfail; already issued
 // credentials remain valid until expiry or revocation.
+import { ml_dsa87 } from "@noble/post-quantum/ml-dsa.js";
 import { importJWK, SignJWT, type JWK } from "jose";
 import { nowSeconds } from "./auth";
 import type { Env } from "./env";
@@ -101,4 +102,74 @@ export async function verifyKeySignature(publicHex: string, signatureHex: string
   if (!validKeyHex(publicHex) || !/^[0-9a-f]{128}$/.test(signatureHex)) return false;
   const key = await crypto.subtle.importKey("raw", hexBytes(publicHex), { name: "Ed25519" }, false, ["verify"]);
   return crypto.subtle.verify("Ed25519", key, hexBytes(signatureHex), new TextEncoder().encode(message));
+}
+
+// ── Post-quantum ML-DSA-87 Monoid Hub JWT (`monoid-hub+jwt`) ──
+
+export const HUB_JWT_TYPE = "monoid-hub+jwt";
+export const HUB_JWT_TTL_SEC = 12 * 60 * 60;
+
+export interface HubJwtClaims {
+  role: "station" | "client";
+  sub: string;
+  account?: string;
+  readOnly?: boolean;
+  workspaces: string[];
+  /** Lowercase 64-hex SHA-256 of the holder's raw 2592-byte ML-DSA-87 public key. */
+  pk_sha256: string;
+}
+
+function b64urlEncode(bytes: Uint8Array): string {
+  let bin = "";
+  for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]!);
+  return btoa(bin).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+}
+
+function b64urlDecode(text: string): Uint8Array {
+  const padded = text.replace(/-/g, "+").replace(/_/g, "/") + "=".repeat((4 - (text.length % 4)) % 4);
+  const bin = atob(padded);
+  const out = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+  return out;
+}
+
+function hubKeyPair(env: Env): { publicKey: Uint8Array; secretKey: Uint8Array } | null {
+  const raw = env.HUB_SIGNING_MLDSA87_SEED?.trim();
+  if (!raw) return null;
+  const seed = b64urlDecode(raw);
+  if (seed.length !== 32) throw new Error("HUB_SIGNING_MLDSA87_SEED must be 32 bytes base64url");
+  return ml_dsa87.keygen(seed);
+}
+
+/** Base64url raw 2592-byte ML-DSA-87 public key matching `HUB_CLOUD_MLDSA87_PUBLIC_KEY` on Monoid Hub. */
+export function hubPublicKey(env: Env): string | null {
+  const kp = hubKeyPair(env);
+  return kp ? b64urlEncode(kp.publicKey) : null;
+}
+
+/** Signs a pure post-quantum FIPS 204 ML-DSA-87 `monoid-hub+jwt` (zero Ed25519/ECC/RSA). */
+export function signHubJwt(env: Env, claims: HubJwtClaims): { token: string; expires_at: number } | null {
+  const kp = hubKeyPair(env);
+  if (!kp) return null;
+  const now = nowSeconds();
+  const exp = now + HUB_JWT_TTL_SEC;
+  const enc = new TextEncoder();
+  const head = b64urlEncode(enc.encode(JSON.stringify({ alg: "ML-DSA-87", typ: HUB_JWT_TYPE })));
+  const body = b64urlEncode(
+    enc.encode(
+      JSON.stringify({
+        iss: CREDENTIAL_ISSUER,
+        role: claims.role,
+        sub: claims.sub,
+        ...(claims.account !== undefined ? { account: claims.account } : {}),
+        ...(claims.readOnly !== undefined ? { readOnly: claims.readOnly } : {}),
+        workspaces: claims.workspaces,
+        pk_sha256: claims.pk_sha256,
+        iat: now,
+        exp,
+      }),
+    ),
+  );
+  const sig = ml_dsa87.sign(enc.encode(`${head}.${body}`), kp.secretKey);
+  return { token: `${head}.${body}.${b64urlEncode(sig)}`, expires_at: exp };
 }

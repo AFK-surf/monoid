@@ -22,10 +22,14 @@ type Conn = {
   on: HubSocketEvents;
   open: boolean;
   /// Set once its hello was welcomed.
+  role: "station" | "waker" | "client";
   station: string | null;
+  account: string;
+  readOnly: boolean;
   epoch: number;
   workspaces: string[];
   mode: "resident" | "serverless";
+  focus: { workspace: string; station: string; open: string[]; host: boolean; job: string[] } | null;
 };
 
 type Station = {
@@ -57,6 +61,7 @@ export class MockHub {
   readonly #stations = new Map<string, Station>();
   readonly #state = new Map<string, { seq: number; kept: Map<string, Kept> }>();
   readonly #asks = new Map<string, { caller: Conn; callerId: string; to: string; fanout?: FanoutWait }>();
+  readonly #clientReqs = new Map<string, { caller: Conn; callerId: string; to: string }>();
   #ids = 0;
   #pending = 0;
   readonly counts: MockHubCounts = { dials: 0, in: new Map(), out: new Map() };
@@ -70,7 +75,11 @@ export class MockHub {
 
   /// A HubDial onto this hub.
   readonly dial: HubDial = (_url, on) => {
-    const conn: Conn = { id: ++this.#ids, nonce: randomBytes(16).toString("hex"), on, open: true, station: null, epoch: 0, workspaces: [], mode: "resident" };
+    const conn: Conn = {
+      id: ++this.#ids, nonce: randomBytes(16).toString("hex"), on, open: true,
+      role: "station", station: null, account: "", readOnly: false,
+      epoch: 0, workspaces: [], mode: "resident", focus: null,
+    };
     this.counts.dials++;
     this.#conns.add(conn);
     this.#later(() => {
@@ -149,14 +158,27 @@ export class MockHub {
   #close(conn: Conn, code: number, reason: string): void {
     if (!conn.open) return;
     conn.open = false;
-    const st = conn.station === null ? undefined : this.#stations.get(conn.station);
+    const st = conn.role === "station" && conn.station !== null ? this.#stations.get(conn.station) : undefined;
     if (st !== undefined && st.conn === conn) {
       st.conn = null;
       if (st.state !== "asleep") st.state = "away";
       // (an ask to it answered no more)
       for (const id of [...st.asking]) this.#answer(id, { error: "the station went away", code: "no_link" });
+      for (const [id, cr] of [...this.#clientReqs]) {
+        if (cr.to === conn.station) {
+          this.#clientReqs.delete(id);
+          this.#send(cr.caller, { type: "client.res.err", id: cr.callerId, code: "no_link", error: "the station went away" });
+        }
+      }
+      for (const ws of conn.workspaces) this.#broadcastLife(ws, conn.station!, st.state, st.mode, st.epoch);
+    }
+    if (conn.role === "client" && conn.focus !== null) {
+      const prev = conn.focus;
+      conn.focus = null;
+      this.#notifyWatch(prev.workspace, prev.station);
     }
     for (const [id, a] of this.#asks) if (a.caller === conn && a.fanout === undefined) this.#asks.delete(id);
+    for (const [id, cr] of this.#clientReqs) if (cr.caller === conn) this.#clientReqs.delete(id);
     this.#later(() => conn.on.close(code, reason));
   }
 
@@ -187,6 +209,12 @@ export class MockHub {
       case "fanout.ask": return this.#fanout(conn, f);
       case "sleep.req": return this.#sleep(conn, f);
       case "wake.pending": case "wake.fail": return;
+      case "client.stations": return this.#clientStations(conn, f);
+      case "client.req": return this.#clientReq(conn, f);
+      case "client.res.out": return this.#clientResOut(f);
+      case "client.focus": return this.#clientFocus(conn, f);
+      case "station.event": return this.#stationEvent(conn, f);
+      case "station.live": return this.#stationLive(conn, f);
     }
   }
 
@@ -204,10 +232,23 @@ export class MockHub {
   }
 
   #hello(conn: Conn, f: Extract<ToHub, { type: "hello" }>): void {
-    const msg = hubHelloSignMessage(conn.nonce, f.station, f.epoch, f.workspaces);
+    const msg = hubHelloSignMessage(conn.nonce, f.station, f.role === "client" ? 0 : f.epoch, f.workspaces);
     if (!f.publicKey || !f.signature || !verifyHubPqSignature(f.publicKey, msg, f.signature)) {
-      this.#send(conn, { type: "error", code: "unauthorized", error: "invalid ML-DSA-87 station signature" });
+      this.#send(conn, { type: "error", code: "unauthorized", error: "invalid ML-DSA-87 signature" });
       return this.#later(() => this.#close(conn, 4003, "unauthorized"));
+    }
+    if (f.role === "client") {
+      conn.role = "client";
+      conn.station = f.station;
+      conn.account = typeof f.account === "string" && f.account !== "" ? f.account : f.station;
+      conn.readOnly = f.readOnly === true;
+      conn.epoch = 0;
+      conn.workspaces = [...f.workspaces];
+      this.#send(conn, {
+        type: "welcome", protocol: HUB_PROTOCOL, hubId: this.hubId, station: f.station, epoch: 0,
+        role: "client", account: conn.account, readOnly: conn.readOnly,
+      });
+      return;
     }
     const pkSha256 = createHash("sha256").update(Buffer.from(f.publicKey, "base64url")).digest("hex");
     let st = this.#stations.get(f.station);
@@ -231,6 +272,7 @@ export class MockHub {
       this.#send(old, { type: "kicked", reason: "replaced", epoch: f.epoch });
       this.#later(() => this.#close(old, 4001, "replaced"));
     }
+    conn.role = f.role;
     conn.station = f.station;
     conn.epoch = f.epoch;
     conn.workspaces = [...f.workspaces];
@@ -242,6 +284,7 @@ export class MockHub {
     // (what it says it took of its mailbox is taken: never given again)
     if ((f.lastInboxSeq ?? 0) > st.acked) st.acked = f.lastInboxSeq!;
     this.#send(conn, { type: "welcome", protocol: HUB_PROTOCOL, hubId: this.hubId, station: f.station, epoch: f.epoch });
+    for (const ws of conn.workspaces) this.#broadcastLife(ws, f.station, st.state, st.mode, st.epoch);
     for (const m of st.inbox) if (m.seq > st.acked) this.#deliver(conn, m);
   }
 
@@ -362,6 +405,121 @@ export class MockHub {
     st.state = "asleep";
     if (f.lastInboxSeq > st.acked) st.acked = f.lastInboxSeq;
     this.#send(conn, { type: "sleep.ok", id: f.id, sleepSeq: f.lastInboxSeq, epoch: st.epoch });
+  }
+
+  #broadcastLife(ws: string, station: string, status: string, mode: string, epoch: number): void {
+    for (const c of this.#conns) {
+      if (!c.open || c.role !== "client" || !c.workspaces.includes(ws)) continue;
+      this.#send(c, { type: "client.life", workspace: ws, station, status, mode, epoch });
+    }
+  }
+
+  #clientStations(conn: Conn, f: Extract<ToHub, { type: "client.stations" }>): void {
+    if (!conn.workspaces.includes(f.workspace)) {
+      return this.#send(conn, { type: "error", id: f.id, code: "forbidden", error: "workspace not permitted" });
+    }
+    const stations: { station: string; status: string; mode?: string; epoch?: number }[] = [];
+    for (const [id, st] of this.#stations) {
+      if (st.conn !== null && st.conn.workspaces.includes(f.workspace)) {
+        stations.push({ station: id, status: st.state, mode: st.mode, epoch: st.epoch });
+      }
+    }
+    this.#send(conn, { type: "client.stations.ok", id: f.id, workspace: f.workspace, stations });
+  }
+
+  #clientReq(conn: Conn, f: Extract<ToHub, { type: "client.req" }>): void {
+    if (!conn.workspaces.includes(f.workspace)) {
+      return this.#send(conn, { type: "client.res.err", id: f.id, code: "refused", error: "workspace not permitted" });
+    }
+    const st = this.#stations.get(f.to);
+    if (st === undefined || st.conn === null || !st.conn.workspaces.includes(f.workspace)) {
+      return this.#send(conn, { type: "client.res.err", id: f.id, code: "no_link", error: "station not connected" });
+    }
+    const id = `c${++this.#ids}`;
+    this.#clientReqs.set(id, { caller: conn, callerId: f.id, to: f.to });
+    this.#send(st.conn, {
+      type: "client.req.in", id, workspace: f.workspace, account: conn.account, readOnly: conn.readOnly,
+      method: f.method, path: f.path,
+      ...(f.headers !== undefined ? { headers: f.headers } : {}),
+      ...(f.bodyB64 !== undefined ? { bodyB64: f.bodyB64 } : {}),
+      ...(f.credential !== undefined ? { credential: f.credential } : {}),
+    });
+  }
+
+  #clientResOut(f: Extract<ToHub, { type: "client.res.out" }>): void {
+    const req = this.#clientReqs.get(f.id);
+    if (req === undefined) return;
+    this.#clientReqs.delete(f.id);
+    if (f.code !== undefined) {
+      this.#send(req.caller, { type: "client.res.err", id: req.callerId, code: f.code, ...(f.error ? { error: f.error } : {}) });
+    } else {
+      this.#send(req.caller, {
+        type: "client.res", id: req.callerId, status: f.status,
+        ...(f.headers !== undefined ? { headers: f.headers } : {}),
+        ...(f.bodyB64 !== undefined ? { bodyB64: f.bodyB64 } : {}),
+      });
+    }
+  }
+
+  #clientFocus(conn: Conn, f: Extract<ToHub, { type: "client.focus" }>): void {
+    if (!conn.workspaces.includes(f.workspace)) return;
+    const prev = conn.focus;
+    conn.focus = f.station === "" ? null : {
+      workspace: f.workspace, station: f.station,
+      open: [...(f.open ?? [])], host: f.host === true,
+      job: (f.logs ?? []).map((l) => l.job),
+    };
+    if (prev !== null && (prev.workspace !== f.workspace || prev.station !== f.station)) {
+      this.#notifyWatch(prev.workspace, prev.station);
+    }
+    if (f.station !== "") this.#notifyWatch(f.workspace, f.station);
+  }
+
+  #notifyWatch(ws: string, station: string): void {
+    const st = this.#stations.get(station);
+    if (st === undefined || st.conn === null || !st.conn.workspaces.includes(ws)) return;
+    const open = new Set<string>();
+    const job = new Set<string>();
+    let host = false;
+    for (const c of this.#conns) {
+      if (!c.open || c.role !== "client" || c.focus === null) continue;
+      if (c.focus.workspace !== ws || c.focus.station !== station) continue;
+      for (const k of c.focus.open) open.add(k);
+      for (const j of c.focus.job) job.add(j);
+      if (c.focus.host) host = true;
+    }
+    this.#send(st.conn, {
+      type: "client.watch", workspace: ws, open: [...open].sort(), host,
+      logs: [...job].sort().map((j): [string, number] => [j, 200]),
+    });
+  }
+
+  #stationEvent(conn: Conn, f: Extract<ToHub, { type: "station.event" }>): void {
+    if (conn.role !== "station" || !conn.workspaces.includes(f.workspace)) return;
+    for (const c of this.#conns) {
+      if (!c.open || c.role !== "client" || !c.workspaces.includes(f.workspace)) continue;
+      this.#send(c, {
+        type: "client.event", workspace: f.workspace, station: conn.station!, event: f.event,
+        ...(f.eventId !== undefined ? { eventId: f.eventId } : {}),
+        ...(f.key !== undefined ? { key: f.key } : {}),
+        data: f.data,
+      });
+    }
+  }
+
+  #stationLive(conn: Conn, f: Extract<ToHub, { type: "station.live" }>): void {
+    if (conn.role !== "station" || !conn.workspaces.includes(f.workspace)) return;
+    for (const c of this.#conns) {
+      if (!c.open || c.role !== "client" || c.focus === null) continue;
+      if (c.focus.workspace !== f.workspace || c.focus.station !== conn.station) continue;
+      const watches =
+        (f.channel === "host" && c.focus.host) ||
+        (f.channel.startsWith("open:") && c.focus.open.includes(f.channel.slice(5))) ||
+        (f.channel.startsWith("job:") && c.focus.job.includes(f.channel.slice(4)));
+      if (watches) {
+        this.#send(c, { type: "client.live", workspace: f.workspace, station: conn.station!, channel: f.channel, event: f.event, data: f.data });
+      }
+    }
   }
 }
 

@@ -351,6 +351,18 @@ export class BridgeHost implements Host {
     });
   }
 
+  websocketDuplex(url: string, protocols: string[]): Effect.Effect<import("../host-of.ts").TextSocket, HostError, Scope.Scope> {
+    const bridge = this.#bridge;
+    return Effect.gen(function* () {
+      const opened = yield* Effect.acquireRelease(bridge.call("ws.open", { url, protocols }), (a) => Effect.ignore(bridge.call("ws.close", { id: (a.json as J).id }), { log: "Unhandled", message: "socket closed" }));
+      const id = (opened.json as J).id as number;
+      return {
+        take: Effect.map(bridge.call("ws.next", { id }), (a) => ((a.json as J)?.end === true ? null : String((a.json as J).text))),
+        send: (text: string) => Effect.asVoid(bridge.call("ws.send", { id, text })),
+      };
+    });
+  }
+
   resetConnections(): void {
     Effect.runFork(Effect.ignore(this.#bridge.call("reset", {})));
   }
