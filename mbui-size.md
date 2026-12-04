@@ -6,6 +6,7 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle | Android idle PSS |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [24ac8ee58](https://github.com/AFK-surf/monoid/commit/24ac8ee588b29a822edaeb1c505c7301f3bae79a) feat(station-host): close the last four cutover ga | 0 | 0 | 0 | 32.1 |  | 30.92 | 59.37 | 125.19 | 123.86 |
 | [013289560](https://github.com/AFK-surf/monoid/commit/013289560ae14c25f8b2681a1c51d6e95dbc842e) fix(pion-core): subscription conn/authGen/vaultGen | 0 | 0 | 0 | 32.1 |  | 30.92 | 59.37 | 125.19 | 123.86 |
 | [37f3ce9cc](https://github.com/AFK-surf/monoid/commit/37f3ce9cc5f9c79e63962ceb9678255b9291173b) feat(station-host): wire dsh, cursor, copilot, and | 0 | 0 | 0 | 32.1 |  | 30.92 | 59.37 | 125.19 | 123.86 |
 | [e25cd371d](https://github.com/AFK-surf/monoid/commit/e25cd371d8ad38051f95ce1c4833be6cfd11a988) fix(pion-core): drop the rest of the self-capturin | 0 | 0 | 0 | 32.1 |  | 30.92 | 59.37 | 125.19 | 123.86 |
@@ -45,12 +46,12 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [766bc7a2d](https://github.com/AFK-surf/monoid/commit/766bc7a2dda523e1015ddb892a80fe82970cb2ce) fix(ci): restore same-toolchain pion-ui seed CAS b | 0 | 0 | 0 | 32.08 |  | 30.9 | 59.35 | 124.9 | 122.49 |
 | [1899f9f8c](https://github.com/AFK-surf/monoid/commit/1899f9f8c9606909ab66adae7d4b8ce5f999bd72) feat(pion-core): a first vault set-up trusting the | 0 | 0 | 0 | 32.08 |  | 30.9 | 59.35 | 124.98 | 122.49 |
 | [23ba9c2af](https://github.com/AFK-surf/monoid/commit/23ba9c2af0916f5e041ecf24ec9087ab5a692045) fix(ui,mbui,pion): add View::clip_out rounded excl | 0 | 0 | 0 | 32.08 |  | 30.9 | 59.35 | 124.98 | 122.49 |
-| [6d49c8b99](https://github.com/AFK-surf/monoid/commit/6d49c8b99f0584cf737ef335e21d289a46f8af4e) fix(updater): write E2E marker files atomically an | 0 | 0 | 0 | 32.08 |  | 30.9 | 59.33 | 124.95 | 135.44 |
 
 ## Minimal framework baseline (`libs/ui` `demo`)
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [24ac8ee58](https://github.com/AFK-surf/monoid/commit/24ac8ee588b29a822edaeb1c505c7301f3bae79a) feat(station-host): close the last four cutover ga | 0.63 | 0.82 | 3.18 | 4.18 | 7.79 | 2.36 | 6.58 | 58.03 |
 | [013289560](https://github.com/AFK-surf/monoid/commit/013289560ae14c25f8b2681a1c51d6e95dbc842e) fix(pion-core): subscription conn/authGen/vaultGen | 0.63 | 0.82 | 3.18 | 4.18 | 7.79 | 2.36 | 6.58 | 57.98 |
 | [37f3ce9cc](https://github.com/AFK-surf/monoid/commit/37f3ce9cc5f9c79e63962ceb9678255b9291173b) feat(station-host): wire dsh, cursor, copilot, and | 0.63 | 0.82 | 3.18 | 4.18 | 7.79 | 2.36 | 6.58 | 57.84 |
 | [e25cd371d](https://github.com/AFK-surf/monoid/commit/e25cd371d8ad38051f95ce1c4833be6cfd11a988) fix(pion-core): drop the rest of the self-capturin | 0.63 | 0.82 | 3.18 | 4.18 | 7.79 | 2.36 | 6.58 | 57.79 |
@@ -90,4 +91,3 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [766bc7a2d](https://github.com/AFK-surf/monoid/commit/766bc7a2dda523e1015ddb892a80fe82970cb2ce) fix(ci): restore same-toolchain pion-ui seed CAS b | 0.63 | 0.82 | 3.18 | 4.18 | 7.79 | 2.36 | 6.58 | 58.1 |
 | [1899f9f8c](https://github.com/AFK-surf/monoid/commit/1899f9f8c9606909ab66adae7d4b8ce5f999bd72) feat(pion-core): a first vault set-up trusting the | 0.63 | 0.82 | 3.18 | 4.18 | 7.79 | 2.36 | 6.58 | 57.75 |
 | [23ba9c2af](https://github.com/AFK-surf/monoid/commit/23ba9c2af0916f5e041ecf24ec9087ab5a692045) fix(ui,mbui,pion): add View::clip_out rounded excl | 0.63 | 0.82 | 3.18 | 4.18 | 7.79 | 2.36 | 6.58 | 57.82 |
-| [6d49c8b99](https://github.com/AFK-surf/monoid/commit/6d49c8b99f0584cf737ef335e21d289a46f8af4e) fix(updater): write E2E marker files atomically an | 0.63 | 0.82 | 3.17 | 4.17 | 7.78 | 2.35 | 6.56 | 59.15 |
