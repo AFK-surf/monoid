@@ -1653,6 +1653,9 @@ rl.on("line", async (line) => {
     step = "agy_session_load_fallback";
     mkdirSync(join(agyProfHome, "agy", "sessions"), { recursive: true });
     writeFileSync(join(agyProfHome, "agy", "sessions", "stale-agy-sid.jsonl"), '{"type":"session","id":"stale-agy-sid"}\n');
+    // (and its CLI still lists the conversation, as agy.ts `ensureConversation` asks before a load: the CLI refuses it)
+    mkdirSync(join(agyProfHome, "agy", ".gemini", "antigravity-cli", "conversations"), { recursive: true });
+    writeFileSync(join(agyProfHome, "agy", ".gemini", "antigravity-cli", "conversations", "stale-agy-sid.db"), "");
     const agyFallbackRes = await runOne("agy", "agy-ok perm=opt-allow", { staleResumeSid: "stale-agy-sid" });
     const agyLogAfterFallback = readFileSync(agyLog, "utf8");
     assert.ok(agyLogAfterFallback.includes("session_load_rejected=stale-agy-sid"), `expected session/load attempt before fallback:\n${agyLogAfterFallback}`);

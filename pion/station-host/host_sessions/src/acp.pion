@@ -97,9 +97,10 @@ fn acp_exchange(w : World, child : proc::Child, spec : station_drivers::DriverLa
           }
           let res = prop(frame,"result")
           if stage == 1 {
-            // (loaded where the station keeps its transcript or its CLI keeps the conversation: agy.ts `starting`)
+            // (loaded only where the station keeps its transcript and its CLI still has the conversation: agy.ts
+            // `starting`, `ensureConversation`; else it goes on afresh)
             let dir = station_drivers::agy_gemini_dir(input.profile_home,"/")+"/antigravity-cli/conversations/"
-            if !kept_sid_valid(session) || !(kept_exists(input.profile_home,"agy",session) || fs_exists(w,dir+session+".db")) { session = "" }
+            if !kept_sid_valid(session) || !kept_exists(input.profile_home,"agy",session) || !fs_exists(w,dir+session+".db") { session = "" }
             stage = 2
             if session == "" { acp_call(w,child,stage,"session/new",base_codec::json_obj(requests))? } else {
               loading = true
