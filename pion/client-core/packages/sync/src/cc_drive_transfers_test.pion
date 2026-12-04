@@ -118,3 +118,50 @@ test "driveTransfers: a station from before (404) has none; an older read landin
   let waiting = dt_sub(core, 5)
   dt_must(waiting.contains("\"waiting\":true"), "waiting: " + waiting)
 }
+
+test "B1a drive.transfer: within a station asked of it alone; from another the one the files are on grants first; answered as the list shows it" {
+  let rt = effect::Runtime::new()
+  let st = HeldStation::new()
+  let st2 = HeldStation::new()
+  let core = ops_core(rt, SimAccountDb::new(rt), st)
+  dt_put_workspace(core)
+  core.attach_station_transport(OPS_WS + "/st2", st2.transport(), workspace=OPS_WS)
+  let ask = fn(id : Int, params : String) -> String {
+    match core.handle_wire("{\"id\":" + id.to_string() + ",\"call\":\"drive.transfer\",\"params\":" + params + "}") {
+      Some((txt, _)) => txt
+      None => ""
+    }
+  }
+  // refused unasked: what is missing, two workspaces
+  dt_must(ask(1, "{\"from\":{\"station\":\"" + OPS_WS + "/st1\",\"root\":\"/d\",\"names\":[]},\"to\":{\"station\":\"" + OPS_WS + "/st1\",\"root\":\"/d\"}}").contains("from.names"), "names needed")
+  dt_must(ask(2, "{\"from\":{\"station\":\"" + OPS_WS + "/st1\",\"root\":\"/d\",\"names\":[\"a\"]},\"to\":{\"station\":\"other/st1\",\"root\":\"/d\"}}").contains("invalid_params"), "one workspace")
+  dt_must(ask(3, "{\"from\":{\"root\":\"/d\",\"names\":[\"a\"]},\"to\":{\"station\":\"x/y\",\"root\":\"/d\"}}").contains("from.station"), "from.station needed")
+  dt_must(st.seen.length() == 0 && st2.seen.length() == 0, "nothing asked")
+  // within one station
+  dt_must(ask(4, "{\"from\":{\"station\":\"" + OPS_WS + "/st1\",\"root\":\"/d\",\"path\":\"x\",\"names\":[\"a\"]},\"to\":{\"station\":\"" + OPS_WS + "/st1\",\"root\":\"/d\",\"path\":\"y\"},\"move\":true}") == "", "asked")
+  let _ = rt.run_ready()
+  dt_must(st.seen == ["POST /drive/transfers"] && st2.seen.length() == 0, "only the station: " + st.seen.join(" | "))
+  st.answer(200, "{\"transfer\":{\"id\":\"t9\",\"state\":\"queued\",\"createdAt\":1,\"from\":{\"names\":[\"a\"]},\"to\":{\"root\":\"/d\",\"path\":\"y\"}}}")
+  let _ = rt.run_ready()
+  match ok_value(frame_of(ops_frames(core), 4)) {
+    Some(v) => dt_must(base_codec::json_stringify(v).contains("\"id\":\"t9\"") && base_codec::json_stringify(v).contains("\"toText\""), "shown: " + base_codec::json_stringify(v))
+    None => panic("no answer to 4")
+  }
+  // from another: the grant first, then the transfer with it
+  dt_must(ask(5, "{\"from\":{\"station\":\"" + OPS_WS + "/st2\",\"root\":\"/s\",\"names\":[\"b\"]},\"to\":{\"station\":\"" + OPS_WS + "/st1\",\"root\":\"/d\"}}") == "", "asked")
+  let _ = rt.run_ready()
+  dt_must(st2.seen == ["POST /drive/grant"] && st.seen.length() == 1, "the grant first: " + st2.seen.join(" | "))
+  st2.answer(200, "{\"grant\":\"g-1\"}")
+  let _ = rt.run_ready()
+  dt_must(st.seen.length() == 2 && st.seen[1] == "POST /drive/transfers", "then the transfer: " + st.seen.join(" | "))
+  st.answer(409, "{\"error\":\"exists\"}")
+  let _ = rt.run_ready()
+  dt_must(base_codec::json_stringify(frame_of(ops_frames(core), 5).unwrap_or(base_codec::json_null())).contains("\"error\""), "its refusal said")
+  // no grant given: refused, nothing more asked
+  dt_must(ask(6, "{\"from\":{\"station\":\"" + OPS_WS + "/st2\",\"root\":\"/s\",\"names\":[\"b\"]},\"to\":{\"station\":\"" + OPS_WS + "/st1\",\"root\":\"/d\"}}") == "", "asked")
+  let _ = rt.run_ready()
+  st2.answer(200, "{}")
+  let _ = rt.run_ready()
+  let f6 = base_codec::json_stringify(frame_of(ops_frames(core), 6).unwrap_or(base_codec::json_null()))
+  dt_must(f6.contains("\"io\"") && st.seen.length() == 2, "no grant: " + f6)
+}

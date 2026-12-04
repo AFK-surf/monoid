@@ -165,9 +165,10 @@ fn ClientCore::composer_stage_due(self : ClientCore, key : String, st : String, 
 
 /// `#upload` of a drive's file: one of station `st`'s drive staged among its uploads (`POST /drive/stage`), a standard
 /// upload of `composer_uploads` (its turn, who waits for it, let go of with its station or its message): its card
-/// `sent` its size and `done` the station's answer once it is; one of another station's drive refused here (it would be
-/// read a part at a time from there), a station from before staging (`no route`) said so, a refusal said as it is;
-/// its station not reached and down, waiting again (`#defer`), staged again as it is reached.
+/// `sent` its size and `done` the station's answer once it is; one of another station's drive read from there a part at
+/// a time and sent up as one picked here is (`composer_remote_step`), a station from before staging (`no route`) said
+/// so, a refusal said as it is; its station not reached and down, waiting again (`#defer`), staged again as it is
+/// reached.
 fn ClientCore::composer_stage(self : ClientCore, st : String, f : ComposerFile, r : ComposerRef, d : ComposerDrive) -> ComposerUpload {
   let id = f.id
   self.composer_uploads.turn += 1
@@ -215,7 +216,25 @@ fn ClientCore::composer_stage(self : ClientCore, st : String, f : ComposerFile, 
   }
   match d.station {
     Some(from) => if from != st {
-      failed(protocol::CoreError::{ code: "upload", message: i18n::tr(self.lang, "core-misc.composer.upload_failed") }, false)
+      // (another station's file: read from there a part at a time, then sent up as one picked here is, `remoteSource`)
+      match self.write_refused(st) {
+        Some(e) => failed(e, false)
+        None =>
+        self.composer_remote_step(RemoteRead::{
+          st,
+          from,
+          id,
+          name: f.name,
+          size: f.size,
+          root: d.root,
+          path: d.path,
+          pieces: [],
+          at: 0L,
+          upload,
+          stands: fn() -> Bool { stands() && self.station_read_open(from) },
+          failed,
+        })
+      }
       return upload
     }
     None => ()
@@ -396,5 +415,80 @@ pub fn LocalOutbox::upload_changed(self : LocalOutbox, upload : String, patch : 
     let burst = sql::Burst::new(self.db)
     let _ = burst.in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] { self.write_thread_outbox_in_burst(b, st, th) })
     self.outbox.tell(CoreEvent::OverlayApplied(st, "outbox", "upload"))
+  }
+}
+
+/// What `composer_remote_step` carries from one part of another station's file to the next (`remoteSource`).
+struct RemoteRead {
+  st : String
+  from : String
+  id : String
+  name : String
+  size : Int64
+  root : String
+  path : String
+  pieces : Array[Bytes]
+  at : Int64
+  upload : ComposerUpload
+  /// The account, its turn, the chat's station still one to write to and the file's station one to read.
+  stands : () -> Bool
+  failed : (protocol::CoreError, Bool) -> Unit
+}
+
+/// `remoteSource`: the next part of another station's file read from its drive (`drive.read`'s `drivePart`,
+/// `UPLOAD_PART` at a time), then, all of it read, sent up to the chat's station as a file picked here goes
+/// (`composer_upload`), whoever waited on this one told how that came out. Nothing more read once what it was asked
+/// under went (the file let go of, sent up again, its account or either station's permissions moved); a part that
+/// could not be read is its failure (waiting again where the chat's station went down).
+fn ClientCore::composer_remote_step(self : ClientCore, r : RemoteRead) -> Unit {
+  if !(r.stands)() {
+    let e = protocol::CoreError::{ code: "auth_stale", message: i18n::tr(self.lang, "core-misc.composer.upload_failed") }
+    r.upload.error = Some(e)
+    let waiting = r.upload.waiters.copy()
+    r.upload.waiters.clear()
+    for w in waiting {
+      w(Err(e))
+    }
+    return
+  }
+  if r.at >= r.size {
+    let up = self.composer_upload(r.st, r.id, r.name, join_pieces(r.pieces))
+    // (who waited on the read waits on what went up)
+    let waiting = r.upload.waiters.copy()
+    r.upload.waiters.clear()
+    for w in waiting {
+      up.waiters.push(w)
+    }
+    match (up.done, up.error) {
+      (Some(file), _) => self.composer_remote_tell(up, Ok(file))
+      (None, Some(e)) => self.composer_remote_tell(up, Err(e))
+      _ => ()
+    }
+    return
+  }
+  let length = if r.size - r.at < views::UPLOAD_PART.to_int64() { r.size - r.at } else { views::UPLOAD_PART.to_int64() }
+  self.drive_part_k(r.from, r.root, r.path, r.at, length, None, true, fn(got : Result[(PartHead, Bytes), FileFail]) -> Unit {
+    match got {
+      Ok((_, bytes)) => {
+        if bytes.length() == 0 {
+          // (none came where more was said to be: what it said of its size is not so, as a read past its end fails)
+          (r.failed)(protocol::CoreError::{ code: "changed", message: i18n_file_unreadable(self.lang) }, false)
+          return
+        }
+        r.pieces.push(bytes)
+        self.composer_remote_step(RemoteRead::{ ..r, at: r.at + bytes.length().to_int64() })
+      }
+      Err(f) => if (r.stands)() { (r.failed)(f.error, f.status == 0 && (f.error.code == "mesh" || f.error.code == "timeout" || f.error.code == "host" || f.error.code == "offline")) } else { self.composer_remote_step(r) }
+    }
+  })
+}
+
+/// Those already waiting on an upload that ended before they were moved to it told how it came out.
+fn ClientCore::composer_remote_tell(self : ClientCore, up : ComposerUpload, out : Result[base_codec::Json, protocol::CoreError]) -> Unit {
+  let _ = self
+  let waiting = up.waiters.copy()
+  up.waiters.clear()
+  for w in waiting {
+    w(out)
   }
 }

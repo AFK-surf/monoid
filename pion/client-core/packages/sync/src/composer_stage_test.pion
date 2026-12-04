@@ -1,7 +1,7 @@
 // `composer_stage.pion`: a picture's size read of its bytes as it is added and carried with the message that takes it,
 // how far a file went said on the rows of the messages waiting for it, and a station's drive file sent as a file
-// (`mode: "file"`): staged at its station, up as that station copies it; one of another station's, or with no drive
-// location said, refused as before; a station from before staging said so.
+// (`mode: "file"`): staged at its station, up as that station copies it; one of another station's read from there a
+// part at a time and sent up; one with no drive location said refused as before; a station from before staging said so.
 
 import "base_codec"
 import "effect"
@@ -174,10 +174,10 @@ test "a folder sent as a file goes zipped; a station from before staging and a r
   let _ = rt.run_ready()
   let e = cg_file(core, key, "d2").error.unwrap_or("")
   cg_must(e.length() > 0 && cg_file(core, key, "d2").done.is_none(), "its refusal said: " + e)
-  // of another station's drive: not read part by part here
+  // of another station's drive this account may not read: its failure said, nothing staged
   let _ = cg_ref_add(core, 3, key, station, "d3", "file", ",\"drive\":{\"station\":\"" + ch_st("st2") + "\",\"root\":\"home\",\"path\":\"b.txt\"}")
   let _ = rt.run_ready()
-  cg_must(st.count("POST", "/drive/stage") == 2 && cg_file(core, key, "d3").error.is_some(), "another station's: refused, nothing staged")
+  cg_must(st.count("POST", "/drive/stage") == 2 && cg_file(core, key, "d3").error.is_some(), "another station's not read: failed, nothing staged")
   // no drive location: refused as before
   let refused = cg_ref_add(core, 4, key, station, "d4", "file", "")
   cg_must(refused.contains("not yet wired"), "no drive: refused: " + refused)
@@ -268,4 +268,81 @@ test "a drive file added while its station is down waits, and is staged as the s
   let _ = core.composer_retry(key, "w1")
   let _ = rt.run_ready()
   cg_must(st.count("POST", "/drive/stage") == 2 && cg_file(core, key, "w1").error.is_none(), "staged again")
+}
+
+test "B1a another station's drive file sent as a file: read from there a part at a time, sent up to the chat's station, the message waiting for it" {
+  let rt = effect::Runtime::new()
+  let sim_db = SimAccountDb::new(rt)
+  let st = AgStation::new()
+  let st2 = AgStation::new()
+  let core = ag_core(rt, sim_db, st, "codex", false)
+  let raw = "{\"id\":\"" + CH_WS + "\",\"name\":\"Core\",\"role\":\"owner\",\"stations\":[{\"id\":\"st1\",\"name\":\"Maple\"},{\"id\":\"st2\",\"name\":\"Oak\"}]}"
+  let _ = core.db.run(sql_workspace_put(), params=[base_codec::json_str(CH_WS), base_codec::json_str(raw), base_codec::json_int64(2000L)])
+  core.attach_station_transport(ch_st("st2"), st2.transport(), workspace=CH_WS)
+  let station = ch_st("st1")
+  let key = station + ":c-1"
+  core.note_station_link(station, ConnectionState::Connected)
+  core.note_station_link(ch_st("st2"), ConnectionState::Connected)
+  let added = cg_call(core, "{\"id\":1,\"call\":\"composer.add\",\"params\":{\"key\":\"" + key + "\",\"station\":\"" + station +
+    "\",\"files\":[{\"id\":\"r1\",\"name\":\"b.txt\",\"size\":5,\"ref\":{\"station\":\"" + ch_st("st2") + "\",\"stationName\":\"Oak\",\"path\":\"/srv/b.txt\",\"mode\":\"file\"},\"drive\":{\"station\":\"" + ch_st("st2") + "\",\"root\":\"home\",\"path\":\"b.txt\"}}]}}")
+  cg_must(added.contains("\"ok\""), "added: " + added)
+  let _ = rt.run_ready()
+  cg_must(st.count("POST", "/drive/stage") == 0, "nothing staged at the chat's station")
+  cg_must(st2.count("GET", "/drive/read?root=home&path=b.txt&offset=0&length=5") == 1, "read from its own station: " + st2.asked.length().to_string())
+  // a message sent meanwhile waits for it
+  let waited = cg_uploaded(core, station, [("r1", "b.txt")], false)
+  cg_must(waited.length() == 0, "waits for the file: " + waited.join(" | "))
+  st2.answer("GET", "/drive/read", 200, "hello")
+  let _ = rt.run_ready()
+  let (asked, body) = st.waiting("POST", "/uploads")
+  cg_must(body == "hello", "its bytes sent up to the chat's station: " + asked + " " + body)
+  st.answer("POST", "/uploads", 200, "{\"have\":5,\"file\":{\"path\":\"/srv/w/uploads/b.txt\",\"name\":\"b.txt\",\"size\":5}}")
+  let _ = rt.run_ready()
+  let f = cg_file(core, key, "r1")
+  cg_must(f.done.is_some() && f.error.is_none(), "up")
+  cg_must(waited.length() == 1 && waited[0].starts_with("ok:") && waited[0].contains("/srv/w/uploads/b.txt"), "the message took what went up: " + waited.join(" | "))
+}
+
+test "B1a another station's drive file: one its own station refuses is the file's failure; nothing more read once it is let go of" {
+  let rt = effect::Runtime::new()
+  let sim_db = SimAccountDb::new(rt)
+  let st = AgStation::new()
+  let st2 = AgStation::new()
+  let core = ag_core(rt, sim_db, st, "codex", false)
+  let raw = "{\"id\":\"" + CH_WS + "\",\"name\":\"Core\",\"role\":\"owner\",\"stations\":[{\"id\":\"st1\",\"name\":\"Maple\"},{\"id\":\"st2\",\"name\":\"Oak\"}]}"
+  let _ = core.db.run(sql_workspace_put(), params=[base_codec::json_str(CH_WS), base_codec::json_str(raw), base_codec::json_int64(2000L)])
+  core.attach_station_transport(ch_st("st2"), st2.transport(), workspace=CH_WS)
+  let station = ch_st("st1")
+  let key = station + ":c-1"
+  core.note_station_link(station, ConnectionState::Connected)
+  let add = fn(id : Int, fid : String, size : Int) -> Unit {
+    let _ = cg_call(core, "{\"id\":" + id.to_string() + ",\"call\":\"composer.add\",\"params\":{\"key\":\"" + key + "\",\"station\":\"" + station +
+      "\",\"files\":[{\"id\":\"" + fid + "\",\"name\":\"b.txt\",\"size\":" + size.to_string() + ",\"ref\":{\"station\":\"" + ch_st("st2") + "\",\"stationName\":\"Oak\",\"path\":\"/srv/b.txt\",\"mode\":\"file\"},\"drive\":{\"station\":\"" + ch_st("st2") + "\",\"root\":\"home\",\"path\":\"b.txt\"}}]}}")
+  }
+  add(1, "r2", 5)
+  let _ = rt.run_ready()
+  st2.answer("GET", "/drive/read", 403, "{\"error\":\"not yours\"}")
+  let _ = rt.run_ready()
+  cg_must(cg_file(core, key, "r2").error.is_some() && st.count("POST", "/uploads") == 0, "refused: its failure, nothing sent up")
+  // a file of two parts let go of after the first: the second never read
+  add(2, "r3", 4194304 + 3)
+  let _ = rt.run_ready()
+  cg_must(st2.count("GET", "/drive/read?root=home&path=b.txt&offset=0&length=4194304") == 1, "the first part")
+  let _ = cg_call(core, "{\"id\":3,\"call\":\"composer.remove\",\"params\":{\"key\":\"" + key + "\",\"id\":\"r3\"}}")
+  let big = Bytes::new(4194304)
+  st2.answer_bytes("GET", "/drive/read", 200, big)
+  let _ = rt.run_ready()
+  cg_must(st2.count("GET", "/drive/read?root=home&path=b.txt&offset=4194304") == 0 && st.count("POST", "/uploads") == 0, "nothing more read or sent")
+}
+
+fn AgStation::answer_bytes(self : AgStation, method : String, prefix : String, status : Int, body : Bytes) -> Unit {
+  for i in 0..<self.asked.length() {
+    let (m, p, _, k) = self.asked[i]
+    if !self.answered[i] && m == method && p.starts_with(prefix) {
+      self.answered[i] = true
+      k(effect::Exit::Succeeded(HttpReply::{ status, headers: [("content-type", "application/octet-stream")], body }))
+      return
+    }
+  }
+  panic("nothing asked as " + method + " " + prefix)
 }
