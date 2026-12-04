@@ -589,10 +589,11 @@ export class StationsSync {
     return !this.#core.store.watched({ topic: "live", station: address, key });
   }
 
-  /// Whether a session's transcript shown is brought whole, down to its first entry: its history is shown, or a chat
-  /// reads what it said in Slack from it (views.ts `#sentElsewhere`). An agent's card shows its last steps alone.
+  /// Whether a session's transcript shown is brought whole, down to its first entry: only when a chat reads what its
+  /// agent said in Slack from it (views.ts `#sentElsewhere`). History pages and agent cards read their latest page and
+  /// load older pages on demand via `history.older`.
   #transcriptWhole(address: string, key: string): boolean {
-    return this.#core.store.inUse({ topic: "history", station: address, key }) || this.#core.data.slackSaidRead(address, key);
+    return this.#core.data.slackSaidRead(address, key);
   }
 
   #transcriptLetGo(address: string, key: string): boolean {
@@ -3003,6 +3004,15 @@ export class StationsSync {
         // A row of the chat list as it is now, as the station made it for everyone who sees it.
         const id = str(get(data, "id"));
         const link = this.#links.get(address);
+        if (id !== null && link?.sharedRows) {
+          const prev = link.sharedRows.get(id);
+          if (prev !== undefined) {
+            if (digest(prev) === digest(data)) return;
+          } else if (link.sidecarIds.has(id)) {
+            const sc = this.#core.data.sharedSidecar(address, id);
+            if (sc !== null && sc.digest === digest(data)) return;
+          }
+        }
         if (id !== null) this.#dropChatPeek(address, { sessions: [id] });
         if (id === null || !link?.sharedRows) return;
         this.#sharedPut(link, id, data as Record<string, any>);

@@ -3975,7 +3975,7 @@ test("a_transcript_shows_its_latest_page_and_the_ones_before_as_asked", async ()
   again.core.close();
 });
 
-test("an_agents_history_shown_is_brought_whole_and_its_card_its_latest_page_alone", async () => {
+test("an_agents_history_shown_brings_its_latest_page_and_loads_older_pages_on_demand", async () => {
   const items = (from: number, to: number) => Array.from({ length: to - from + 1 }, (_, i) => `e${from + i}`);
   const answers: J = base();
   answers["GET /sessions/k1/timeline?before=1000000000000000&limit=200&brief=1"] = { start: 300, entries: items(300, 499), end: 500 };
@@ -3995,11 +3995,64 @@ test("an_agents_history_shown_is_brought_whole_and_its_card_its_latest_page_alon
   assert.deepEqual([latest(), older()], [1, 0]);
   core.receive(s.ui, { kind: "unsubscribe", id: 10, unsubscribe: true });
   await read();
-  // Its history shown: what is before it is brought, page after page, down to its first entry.
+  // Its history shown: only its latest page is held; older pages are not automatically backfilled.
   core.receive(s.ui, { kind: "subscribe", id: 11, subscribe: { topic: "history", station: ST, key: "k1" } });
+  for (let i = 0; i < 3; i++) await read();
+  assert.equal(older(), 0);
+  assert.deepEqual([core.inner.data.logSpan("transcript", ST, "k1")?.min, core.inner.data.logCount("transcript", ST, "k1", 0, 499)], [300, 200]);
+  // Older pages load one at a time on demand via `history.older`.
+  core.receive(s.ui, { kind: "call", id: 12, call: "history.older", params: { station: ST, key: "k1" } });
+  for (let i = 0; i < 3; i++) await read();
+  assert.equal(older(), 1);
+  assert.deepEqual([core.inner.data.logSpan("transcript", ST, "k1")?.min, core.inner.data.logCount("transcript", ST, "k1", 0, 499)], [100, 400]);
+  core.receive(s.ui, { kind: "call", id: 13, call: "history.older", params: { station: ST, key: "k1" } });
   for (let i = 0; i < 3; i++) await read();
   assert.equal(older(), 2);
   assert.deepEqual([core.inner.data.logSpan("transcript", ST, "k1")?.min, core.inner.data.logCount("transcript", ST, "k1", 0, 499)], [0, 500]);
+  core.close();
+});
+
+test("identical_chat_shared_events_skip_db_writes_and_chats_deltas", async () => {
+  const initial: J = base();
+  const row = { ...initial["GET /chats?shared=1"][0] };
+  const answers: J = { ...initial, "GET /chats?shared=1": [row] };
+  const s = await ui(answers);
+  const { host, core, push, read } = s;
+  push("made", { rows: true, marks: true, shared: true });
+  core.receive(s.ui, { kind: "subscribe", id: 1, subscribe: { topic: "chats", scope: "ws" } });
+  await coalesce(host);
+  await read();
+  await read();
+  // Drain baseline emissions and wait for initial SQL writes to commit before instrumenting.
+  await host.time.pass(100);
+  await read();
+  const sqlWrites: string[] = [];
+  for (const sql of host.sqls.values()) {
+    const orig = sql.run.bind(sql);
+    sql.run = (q: string, params?: readonly any[]) => {
+      if (/^(INSERT|UPDATE|DELETE)/.test(q) && !q.includes("workspace_pref")) sqlWrites.push(q);
+      return orig(q, params);
+    };
+  }
+  push("chat-shared", JSON.parse(JSON.stringify(row)));
+  push("chat-shared", JSON.parse(JSON.stringify(row)));
+  await coalesce(host);
+  await host.settle();
+  const identicalEmitted = host.takeEmitted().filter(([, m]) => (m as J).id === 1);
+  assert.deepEqual(sqlWrites, [], "identical chat-shared should perform 0 chat/row sql.run writes");
+  assert.equal(identicalEmitted.length, 0, "identical chat-shared should emit 0 chats deltas");
+  // A genuinely changed chat-shared still writes and notifies.
+  push("chat-shared", {
+    ...row,
+    title: "changed",
+    named: { ...row.named, thread: { surface: "ember", title: "changed" } },
+    lastActiveAt: (row.lastActiveAt ?? 0) + 1000,
+  });
+  await coalesce(host);
+  await host.settle();
+  const changedEmitted = host.takeEmitted().filter(([, m]) => (m as J).id === 1);
+  assert.ok(sqlWrites.length > 0, "changed chat-shared must write to SQLite");
+  assert.ok(changedEmitted.length > 0, "changed chat-shared must emit a chats update");
   core.close();
 });
 

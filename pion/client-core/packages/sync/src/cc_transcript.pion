@@ -263,14 +263,9 @@ pub fn ClientCore::transcript_watched(self : ClientCore, st : String, key : Stri
   self.slack_said_read(st, key)
 }
 
-/// `#transcriptWhole`: its history is shown, or a chat shown reads what it said in Slack (`slackSaidRead`), so it is
-/// brought whole, down to its first entry.
+/// `#transcriptWhole`: only when a chat shown reads what its agent said in Slack (`slackSaidRead`). History pages and
+/// agent cards bring their latest page and load older pages on demand via `history.older`.
 pub fn ClientCore::transcript_whole(self : ClientCore, st : String, key : String) -> Bool {
-  for t in self.all_active_topics() {
-    if t.name == "history" && topic_text(t, "station") == st && topic_text(t, "key") == key {
-      return true
-    }
-  }
   self.slack_said_read(st, key)
 }
 
@@ -878,7 +873,7 @@ pub fn ClientCore::transcript_topic_shown(self : ClientCore, topic : protocol::T
     self.transcript_room_opened(st, key, true)
   }
   if topic.name == "live" || topic.name == "history" || topic.name == "agentCard" {
-    self.transcript_bring(st, key, topic.name == "history")
+    self.transcript_bring(st, key, false)
     // (a stream asks for the live events of the sessions shown alone: `spare`)
     self.transcript_wants_again(st)
   }

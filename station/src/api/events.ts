@@ -652,6 +652,7 @@ type Handed = {
   pid: number; at: number; log: Kept<To>; overviews: [string, string][]; last: { viewer: Viewer; lang: Lang } | null;
   overviewSeqs?: [string, number][];
   shared?: { rows: [string, string][]; until: number };
+  names?: [string, string][];
   langs?: Lang[];
 };
 
@@ -842,6 +843,13 @@ export class Events {
           if (handed.shared && (handed.shared.until === undefined || handed.shared.until === null || now <= handed.shared.until)) {
             this.sharedTold = new Map(handed.shared.rows);
           }
+          if (Array.isArray(handed.names) && this.deps.readers?.names) {
+            for (const pair of handed.names) {
+              if (Array.isArray(pair) && typeof pair[0] === "string" && typeof pair[1] === "string" && !this.deps.readers.names.has(pair[0])) {
+                this.deps.readers.names.set(pair[0], pair[1]);
+              }
+            }
+          }
           this.linger();
           if (droppedScreenLangs.size > 0) this.deps.refreshScreens?.([...droppedScreenLangs]);
           log.info("events", "what the process before told goes on here", { ...this.log.state(), viewers: overviews.size });
@@ -905,6 +913,7 @@ export class Events {
     // Who followed last, to read a thread's entries with: not their device's lock proof.
     const last = this.last && { viewer: { ...this.last.viewer, lockDevice: undefined }, lang: this.last.lang };
     const shared = this.sharedTold !== null ? { rows: [...this.sharedTold] as [string, string][], until: at + KEPT_MS } : undefined;
+    const names = this.deps.readers?.names ? [...this.deps.readers.names] as [string, string][] : [];
     const langs = [...this.langs];
     const active = new Set(this.clients.map((c) => overviewKey(c.viewer, c.lang)));
     const overviews: [string, string][] = [];
@@ -932,6 +941,7 @@ export class Events {
       ...(overviewSeqs.length > 0 ? { overviewSeqs } : {}),
       last,
       shared,
+      ...(names.length > 0 ? { names } : {}),
       ...(langs.length > 0 ? { langs } : {}),
     };
     try {

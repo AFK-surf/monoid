@@ -719,11 +719,11 @@ pub fn ReadOpsPort::production(
   get_home_ws : () -> String,
   shared_transfers : station_screens::TransfersManager,
   offload : ReadOffload = ReadOffload::off(),
+  seen_names : Map[String, String] = Map::new(),
 ) -> ReadOpsPort {
   let sep = agents.jobs.fs.sep
   let data_dir = agents.config.data_dir
   let reader_state = readops_core::ReaderState::new(builders_core::ShellClient::new(), sep)
-  let seen_names : Map[String, String] = Map::new()
   let client_keys : Map[String, (String, Int64)] = Map::new()
   let read_thread_sub = fn(
     op_name : String,
