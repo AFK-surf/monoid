@@ -12,10 +12,10 @@ import "mesh"
 import "sync"
 
 /// The relays the pairing endpoint homes on: those of every station the account's workspaces list.
-fn pair_relays(sess : RuntimeSession, wss : Array[String] = []) -> Array[String] {
+fn pair_relays(sess : RuntimeSession, wss : Array[String] = [], trying : Bool = true) -> Array[String] {
   // (the account's and its workspaces' own, with no station listed as well, and those of the workspaces a try waits
-  // in: `ClientCore::pair_relays`)
-  let out = sess.core.pair_relays(extra=wss)
+  // in, `trying`: `ClientCore::pair_relays`)
+  let out = sess.core.pair_relays(extra=wss, trying=trying)
   let targets = sess.core.autodial_targets()
   for i in 0..<targets.length() {
     let rs = targets[i].relays
@@ -41,7 +41,6 @@ fn pair_mesh_k(sess : RuntimeSession, k : (Result[mesh::Mesh, String]) -> Unit) 
     k(Err("stopped"))
     return
   }
-  retune_station_mesh(sess)
   let sm = station_mesh_of(sess)
   match sm.now() {
     Some(m) => {
@@ -50,6 +49,8 @@ fn pair_mesh_k(sess : RuntimeSession, k : (Result[mesh::Mesh, String]) -> Unit) 
     }
     None => ()
   }
+  // (one not up yet made on the steady home: never on what a try alone dials through, `pair_dial_k`)
+  retune_station_mesh(sess)
   // (waited on in a task of its own: asked from calls outside any)
   let _ = sess.core.rt.fork_quiet_named("pair mesh", fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
     sm.get_k(fn(ex : effect::Exit[mesh::Mesh]) -> Unit {
@@ -69,7 +70,7 @@ fn pair_mesh_k(sess : RuntimeSession, k : (Result[mesh::Mesh, String]) -> Unit) 
 /// The stations' one mesh brought up once the account is known (relays named), so that its trusted devices can be
 /// dialled for a new device's approval and it can be dialled for one, while the app is open (`hooks.lockPair`).
 fn keep_pair_mesh(sess : RuntimeSession) -> Unit {
-  if sess.stopped || sess.core.device_kind != "app" || pair_relays(sess).length() == 0 {
+  if sess.stopped || sess.core.device_kind != "app" || pair_relays(sess, trying=false).length() == 0 {
     return
   }
   retune_station_mesh(sess)

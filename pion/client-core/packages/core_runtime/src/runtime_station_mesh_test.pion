@@ -279,3 +279,60 @@ test "runtime station mesh: a desktop's one mesh retuned as the stations are rec
   let again = rsm_station_binds(h)
   rsm_must(again.length() == 2 && again[1].contains("\"relayUrls\":[\"https://r2.example\"]"), "bound anew on fewer: " + again.length().to_string())
 }
+
+test "runtime station mesh: with /v1/me naming no relay, a second station.connect never takes the first one's home away" {
+  let h = Harness::new()
+  let sess = signed_in_session(h)
+  sess.core.device_kind = "desktop"
+  read_me(h, sess)
+  rsm_answer_me(h, rsm_me([IT_WS1], [], [], []))
+  answer_workspace(h, IT_WS1, [])
+  let connect = fn(id : Int, st : String, relay : String) -> Unit {
+    send(h, sess, "{\"id\":" + id.to_string() + ",\"call\":\"station.connect\",\"params\":{\"station\":\"" + IT_WS1 + "/" + st + "\",\"workspace\":\"" + IT_WS1 + "\",\"peerId\":\"" + st + "\",\"relays\":[\"" + relay + "\"]}}")
+    pr_answer_store_and_binds(h)
+    let _ = h.rt.run_ready()
+  }
+  connect(61, IT_ST1, "https://r1.example")
+  rsm_must(emitted("\"id\":61,\"ok\"") == 1 && linked(sess, IT_WS1, IT_ST1), "the first connected: " + emitted_text())
+  let sm = match sess.station_mesh {
+    Some(sm) => sm
+    None => panic("runtime station mesh: none held")
+  }
+  rsm_must(sm.relays() == ["https://r1.example"], "homed on the first one's relay")
+  let binds = rsm_station_binds(h).length()
+  let t1 = sess.mesh_transports.get(IT_WS1 + "/" + IT_ST1)
+  let closes = rsm_ops(h, "conn.close") + rsm_ops(h, "iroh.close")
+  connect(62, IT_ST2, "https://r2.example")
+  rsm_must(emitted("\"id\":62,\"ok\"") == 1 && linked(sess, IT_WS1, IT_ST2), "the second connected")
+  // the home kept: nothing bound again, nothing closed, the first station's link as it was
+  rsm_must(sm.relays() == ["https://r1.example"] && rsm_station_binds(h).length() == binds, "the home kept: " + sm.relays().join(","))
+  rsm_must(rsm_ops(h, "conn.close") + rsm_ops(h, "iroh.close") == closes, "nothing closed")
+  let same = match (t1, sess.mesh_transports.get(IT_WS1 + "/" + IT_ST1)) {
+    (Some(a), Some(b)) => physical_equal(a, b)
+    _ => false
+  }
+  rsm_must(same && linked(sess, IT_WS1, IT_ST1), "the first station's link kept")
+  // each dialled through its own relay
+  rsm_must(pr_connect_relays(h, IT_ST2).contains("https://r2.example"), "the second through its relay: " + pr_connect_relays(h, IT_ST2))
+  rsm_must(pr_connect_relays(h, IT_ST1).contains("https://r1.example"), "the first through its relay: " + pr_connect_relays(h, IT_ST1))
+  // /v1/me naming a relay at last: the home moves to it, and the first station, dialled again, still through its own
+  let dials = rsm_ops(h, "iroh.connect")
+  read_me(h, sess)
+  rsm_answer_me(h, rsm_me([IT_WS1], ["https://r5.example"], [], []))
+  answer_workspace(h, IT_WS1, [])
+  pr_answer_store_and_binds(h)
+  let _ = h.rt.run_ready()
+  rsm_must(sm.relays() == ["https://r5.example"], "homed on /v1/me's now")
+  // (its link let go and dialled again, as a link lost is)
+  match sess.mesh_transports.get(IT_WS1 + "/" + IT_ST1) {
+    Some(ctrl) => ctrl.drop_link(reason="lost")
+    None => panic("runtime station mesh: the first transport gone")
+  }
+  for _ in 0..<6 {
+    h.rt.advance(10000)
+    pr_answer_store_and_binds(h)
+  }
+  rsm_must(rsm_ops(h, "iroh.connect") > dials, "the first dialled again")
+  let again = pr_connect_relays(h, IT_ST1)
+  rsm_must(again.contains("https://r1.example") && again.contains("https://r5.example"), "the first through its own relay still: " + again)
+}

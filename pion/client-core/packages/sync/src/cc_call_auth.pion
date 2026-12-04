@@ -138,16 +138,26 @@ fn ClientCore::ca_bound_target(self : ClientCore, protected_write : Bool, kind :
   }
 }
 
-/// Whether account `acc` may be workspace `ws`'s owner (`workspaces.owner(ws)`): one the mounted account's `/v1/me`
-/// names is the mounted account's while it may read it; any other, whose owner only another account's `/v1/me` would
-/// say (never read here, `core_runtime` holding one account's database), may be another account signed in here, never
-/// the mounted one.
-fn ClientCore::ca_owner_may_be(self : ClientCore, ws : String, acc : String) -> Bool {
-  let mounted = self.membership.effective_sub()
-  if self.membership.known_workspaces().contains(ws) {
-    return acc == mounted && self.vault_ws_owned(ws)
+/// Which account signed in here workspace `ws` is (`workspaces.owner(ws)`): the mounted account's where its `/v1/me`
+/// names it and it may read it, else the account the host's reader finds naming it (`set_workspace_owner_reader`),
+/// none where no account here does.
+pub fn ClientCore::workspace_owner(self : ClientCore, ws : String) -> Option[String] {
+  if self.vault_ws_owned(ws) {
+    return Some(self.membership.effective_sub())
   }
-  acc != mounted && self.signed_in_here(acc)
+  match self.workspace_owner_reader {
+    Some(f) => match f(ws) {
+      Some(sub) => if sub != self.membership.effective_sub() && self.signed_in_here(sub) { Some(sub) } else { None }
+      None => None
+    }
+    None => None
+  }
+}
+
+/// How the host says which account signed in here a workspace the mounted account does not hold is (every account's
+/// `/v1/me` it keeps, `core_runtime`'s pool).
+pub fn ClientCore::set_workspace_owner_reader(self : ClientCore, f : (String) -> Option[String]) -> Unit {
+  self.workspace_owner_reader = Some(f)
 }
 
 /// What call `name` is asked of and whether it is a protected write (`core.ts` `callAuthTarget`, the call named as
@@ -255,7 +265,7 @@ fn ClientCore::verify_call_auth_for(self : ClientCore, t : CallAuthTarget) -> Op
     Some(ws) => {
       // (the workspace's owner the account it names: `ownerOf(ws) === auth.account`)
       match a.account {
-        Some(acc) => if !self.ca_owner_may_be(ws, acc) {
+        Some(acc) => if self.workspace_owner(ws) != Some(acc) {
           return Some(self.auth_stale_err())
         }
         None => ()

@@ -107,8 +107,9 @@ fn close_station_mesh(sess : RuntimeSession) -> Unit {
 /// The session's one mesh told the relays and relay entries the mounted account's `/v1/me` names now (`cloud.ts`
 /// `onRelays` -> `Mesh.retune`: fewer or others as well as more); the endpoint homes on those alone (`mesh.ts`
 /// `relaysFor`: a workspace's own relays are each station's ways, a pairing try's its dial's). Where `/v1/me` names
-/// none: the relays a host connected a station with (`fallback`), else, on an app, its workspaces' (`pair_relays`) so
-/// that it has a home to be dialled at for a new device's approval, retuned as those move too; none of them, as it is.
+/// none: the relays a host connected a station with (`fallback`) only as its first home, never in place of one; else,
+/// on an app, its followed workspaces' steady relays (`pair_relays` with no try's) so that it has a home to be dialled
+/// at for a new device's approval, retuned as they move; none of them, as it is.
 fn retune_station_mesh(sess : RuntimeSession, fallback : Array[String] = []) -> Unit {
   let (me_relays, entries) = sess.core.station_mesh_ways()
   let sm = station_mesh_of(sess)
@@ -116,15 +117,17 @@ fn retune_station_mesh(sess : RuntimeSession, fallback : Array[String] = []) -> 
     sm.retune(me_relays, entries)
     return
   }
-  let home = if fallback.length() > 0 {
-    fallback
-  } else if sess.core.device_kind == "app" {
-    pair_relays(sess)
-  } else {
-    []
+  if fallback.length() > 0 {
+    if sm.relays().length() == 0 {
+      sm.retune(fallback, [])
+    }
+    return
   }
-  if home.length() > 0 && home != sm.relays() {
-    sm.retune(home, [])
+  if sess.core.device_kind == "app" {
+    let home = pair_relays(sess, trying=false)
+    if home.length() > 0 && home != sm.relays() {
+      sm.retune(home, [])
+    }
   }
 }
 
@@ -190,13 +193,14 @@ fn runtime_attach_mesh_station(
   }
   let sm = station_mesh_of(sess)
   let (ws_theirs, off) = workspace_ways(sess, target_ws)
-  // (relays it was connected with that the mesh is not on: dialled as the station's own)
+  // (its workspace's own relays: dialled as the station's own)
   let theirs : Array[String] = []
   for r in ws_theirs {
     theirs.push(r)
   }
+  // (and those it was connected with, always: the mesh's home may move off them while this station is up)
   for r in relays {
-    if !relay_among(sm.relays(), r) && !theirs.contains(r) {
+    if !theirs.contains(r) {
       theirs.push(r)
     }
   }

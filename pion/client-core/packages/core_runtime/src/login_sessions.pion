@@ -370,3 +370,29 @@ fn login_sessions_topic(sess : RuntimeSession, id : Int64, topic : protocol::Top
     }
   }
 }
+
+/// The account signed in here whose `/v1/me` kept in its own database names workspace `ws` (`workspace.ts` `setOwners`
+/// of every account's `/v1/me`; the mounted account's own judged by the core first, `workspace_owner`): none where no
+/// such account does.
+fn runtime_workspace_owner(sess : RuntimeSession, ws : String) -> Option[String] {
+  for a in sess.accounts {
+    if a.sub.length() == 0 {
+      continue
+    }
+    match login_sessions_doc(sess, a.sub, "me") {
+      Some(me) => match base_codec::json_get(me, "workspaces") {
+        Some(base_codec::Json::Arr(xs)) => {
+          for x in xs {
+            match base_codec::json_get(x, "id") {
+              Some(base_codec::Json::Str(id)) => if id == ws { return Some(a.sub) }
+              _ => ()
+            }
+          }
+        }
+        _ => ()
+      }
+      None => ()
+    }
+  }
+  None
+}

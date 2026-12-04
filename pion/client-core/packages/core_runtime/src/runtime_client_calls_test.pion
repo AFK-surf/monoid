@@ -3,6 +3,8 @@
 // builds alike.
 
 import "base_codec"
+import "sql"
+import "store"
 import "sync"
 
 fn rcc_must(cond : Bool, msg : String) -> Unit {
@@ -307,37 +309,76 @@ test "runtime client calls: push.key asked as nobody is answered though another 
   rcc_must(emitted("{\"id\":120,\"ok\":{\"vapid\":\"BQz9\"}") == 1, "its key answered still: " + emitted_text())
 }
 
-test "runtime client calls: a write as another account signed in here goes for its own workspace, never across accounts" {
+/// Three accounts signed in here, the first mounted; B's and C's `/v1/me` each kept in its own database naming its own
+/// workspace alone.
+fn rcc_three_accounts(sess : RuntimeSession, h : Harness, ws_b : String, ws_c : String) -> Unit {
+  let sids : Map[String, String] = Map::new()
+  sids.set("u-a", "s-a")
+  sids.set("u-b", "s-b")
+  sids.set("u-c", "s-c")
+  let all = [so_stored("u-a", "ref-a"), so_stored("u-b", "ref-b"), so_stored("u-c", "ref-c")]
+  set_accounts_file(base_codec::json_stringify(sync::serialize_stored_accounts(all, sessions=Some(sids))))
+  sync_mem_accounts_from_list(sess, all, sids)
+  let pairs = [("u-b", ws_b), ("u-c", ws_c)]
+  for i in 0..<pairs.length() {
+    let (sub, ws) = pairs[i]
+    // (each account's database its own: the stand-in shell keeps its documents by its name)
+    h.own_docs.set(encode_account_db_name(sub), Map::new())
+    match sess.pool.open(h.sh, sub) {
+      Ok(slot) => {
+        match store::put_account_doc(slot.db, "me", me_json(sub, [ws])) {
+          sql::SqlResult::Ok(_) => ()
+          sql::SqlResult::Err(e) => panic("put: " + e.to_string())
+        }
+      }
+      Err(e) => panic("runtime client calls: " + sub + "'s database: " + e)
+    }
+  }
+}
+
+test "runtime client calls: a write as another account signed in here goes for the workspace its own /v1/me names alone" {
   let h = Harness::new()
   let sess = signed_in_session(h)
   read_me(h, sess)
   answer_me(h, [IT_WS1])
   answer_workspace(h, IT_WS1, [])
-  rcc_two_accounts(sess)
+  let ws_b = IT_WS2
+  let ws_c = "01CX5ZZKBKACTAV9WEVGEMMVRC"
+  rcc_three_accounts(sess, h, ws_b, ws_c)
+  rcc_must(sess.core.workspace_owner(ws_b) == Some("u-b") && sess.core.workspace_owner(ws_c) == Some("u-c"), "owners as each /v1/me names them")
+  rcc_must(sess.core.workspace_owner(IT_WS1) == Some("u-a") && sess.core.workspace_owner("01DX5ZZKBKACTAV9WEVGEMMVRD").is_none(), "the mounted account's own, none of one nobody names")
   send(h, sess, "{\"id\":130,\"call\":\"client.syncAuth\"}")
   let conn = sess.core.auth.conn_seq().to_string()
-  // a workspace the mounted account's /v1/me does not name: another account's, its owner said by that account alone
-  let ws_b = IT_WS2
   let auth_of = fn(acc : String, ws : String) -> String {
     ",\"auth\":{\"conn\":" + conn + ",\"account\":\"" + acc + "\",\"workspace\":\"" + ws + "\",\"authGen\":" + sess.core.auth.workspace_auth_gen(ws).to_string() + "}"
   }
   let rename = fn(id : Int, acc : String, ws : String) -> Unit {
     send(h, sess, "{\"id\":" + id.to_string() + ",\"call\":\"workspace.rename\",\"params\":{\"account\":\"" + acc + "\",\"workspace\":\"" + ws + "\",\"name\":\"N\"}" + auth_of(acc, ws) + "}")
   }
-  // the mounted account naming B's workspace, B naming the mounted account's: refused, nothing sent
+  // B naming C's, C naming B's, B naming one nobody here names, the mounted account naming B's, B naming the
+  // mounted account's: refused here, nothing sent
   let held = h.held.length()
-  rename(131, "u-a", ws_b)
-  rename(132, "u-b", IT_WS1)
+  let refused = [(131, "u-b", ws_c), (132, "u-c", ws_b), (133, "u-b", "01DX5ZZKBKACTAV9WEVGEMMVRD"), (134, "u-a", ws_b), (135, "u-b", IT_WS1)]
+  for i in 0..<refused.length() {
+    let (id, acc, ws) = refused[i]
+    rename(id, acc, ws)
+  }
   let _ = h.rt.run_ready()
-  rcc_must(emitted("{\"id\":131,\"error\":{\"code\":\"auth_stale\"") == 1 && emitted("{\"id\":132,\"error\":{\"code\":\"auth_stale\"") == 1, "across accounts refused: " + emitted_text().replace("\n", " | "))
+  for i in 0..<refused.length() {
+    let (id, _, _) = refused[i]
+    rcc_must(emitted("{\"id\":" + id.to_string() + ",\"error\":{\"code\":\"auth_stale\"") == 1, "refused " + id.to_string() + ": " + emitted_text().replace("\n", " | "))
+  }
   rcc_must(h.held.length() == held, "nothing asked of the cloud")
   // B renaming its own: goes, as B
-  rename(133, "u-b", ws_b)
+  rename(136, "u-b", ws_b)
   let _ = h.rt.run_ready()
-  rcc_must(emitted("{\"id\":133,\"error\":{\"code\":\"auth_stale\"") == 0, "B's own workspace not refused: " + emitted_text().replace("\n", " | "))
-  rcc_must(h.held.length() > held, "asked of the cloud")
-  // and the mounted account renaming its own
-  rename(134, "u-a", IT_WS1)
-  let _ = h.rt.run_ready()
-  rcc_must(emitted("{\"id\":134,\"error\":{\"code\":\"auth_stale\"") == 0, "the mounted account's own not refused")
+  rcc_must(emitted("{\"id\":136,\"error\"") == 0, "B's own workspace not refused: " + emitted_text().replace("\n", " | "))
+  let mut as_b = false
+  for i in held..<h.held.length() {
+    let c = h.held[i]
+    if c.op == "fetch" && call_url(c).contains(ws_b) && call_header(c, "authorization") == "Bearer acc-ref-b" {
+      as_b = true
+    }
+  }
+  rcc_must(as_b, "asked of the cloud as B")
 }

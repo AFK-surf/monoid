@@ -492,6 +492,8 @@ fn wire_core_session_hooks(sess : RuntimeSession) -> Unit {
   core.set_wire_sink(fn(j : String, b : Option[Bytes]) -> Unit {
     emit_wire(j, payload=b)
   })
+  // (which account signed in here a workspace is, of every account's `/v1/me` kept: `workspaces.owner`)
+  core.set_workspace_owner_reader(fn(ws : String) -> Option[String] { runtime_workspace_owner(sess, ws) })
   core.set_cloud_op_executor(fn(
     sub : String,
     method : String,
