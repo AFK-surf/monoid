@@ -64,6 +64,7 @@ libs/mesh-transport/target/release/mesh-relay --global /path/to/global-relay-dat
 
   改完重启 `iroh-relay`。
 - 切 `enforce` 之前：除主 endpoint 以外，节点 ID 不同的辅助 endpoint（keeper 和中继探测、mesh neighbor、测量 endpoint、配对 endpoint）也要能带上 token，否则会被拒。
+- 切 `enforce` 之前：`pion/station-host` 也要接上 relay token（presence 的 `relay_token` 帧、凭据里的 `relay_token`、交给 iroh 中继），否则它的 station 会被拒。目前还没接。
 
 ## 管理界面
 
