@@ -11,7 +11,7 @@ fn tar_owner(d : String) -> TurnOwner {
   let req_box = match req_r { Ok(m) => m; Err(e) => panic(e) }
   TurnOwner::{
     rooms: RoomUses::{ counts: Mutex::new(Map::new()) }, inbox_changed: false, assets: "",
-    failed_input: Map::new(), quota_generation: Map::new(), warm: Map::new(), left: Map::new(),left_keys:Map::new(),
+    failed_input: Map::new(), quota_generation: Map::new(), warm: Map::new(), left: Map::new(),
     warm_count: 0, warm_grace: 0L, accounts: Map::new(), events: ev_box,
     active: Map::new(), box: req_box, data: d, port: 0, nudging: Map::new(), archived: [], borrow: Borrowing::new(None),
     comma_bridge: host_connects::CommaBridge::new(), group_bridge: host_connects::GroupBridge::new(), owner_active: OwnerActivity::new(), tar_waiters: Map::new(),

@@ -121,3 +121,57 @@ test "a turn left under way is the one the handover names while open, else a run
   db.close()
   let _ = (station_jobs::sys_fs().remove_dir_all)(data)
 }
+
+test "a wait the last turn ended in is handed on with what is left of it, none past its end" {
+  let data = scratch("handover-wait")
+  debug_assert(station_sys::mkdir_p(data), "dir")
+  let db = match sql_db::Db::create(data + "/stillfail.db") { Ok(d) => d; Err(e) => panic(e.message) }
+  let _ = db.run("CREATE TABLE turns (id TEXT PRIMARY KEY, session_key TEXT, declared TEXT, wait_seconds INTEGER, started_at INTEGER, ended_at INTEGER)", [])
+  let _ = db.run("INSERT INTO turns VALUES('a1','a','all_done',NULL,1,2),('a2','a','waiting',12,3,10000),('b1','b','waiting',12,1,NULL),('c1','c','waiting',5,1,1000),('d1','d','all_done',NULL,1,2)", [])
+  debug_assert(wait_left(db, "a", 14000L) == Some((8000L, 12L)), "8 s of its 12 left")
+  debug_assert(wait_left(db, "b", 14000L) == None, "a turn still under way waits on nothing yet")
+  debug_assert(wait_left(db, "c", 14000L) == Some((0L, 5L)), "past its end: due at once")
+  debug_assert(wait_left(db, "d", 14000L) == None, "no wait")
+  let snap = left_snapshot("a", "claude", 0L, base_codec::json_null(), wait_left(db, "a", 14000L))
+  debug_assert(base_codec::json_stringify(prop(snap, "waitingMs")) == "8000" && base_codec::json_stringify(prop(snap, "waitingSeconds")) == "12", "Node's fields: " + base_codec::json_stringify(snap))
+  db.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(data)
+}
+
+test "a followed turn's end is in the sessions actor's mailbox before `joined` says its thread let the runner go" {
+  let told : Array[String] = []
+  let joined : Channel[Bool] = Channel::new(1)
+  followed_end(fn(r : Request) -> Bool {
+    // (what one waiting on `joined` would find: nothing yet, as each is told)
+    let early = match joined.try_recv() { Ok(Some(_)) => true; _ => false }
+    told.push(match r { Ended(_, t, None) => "ended " + t; LeftFollowed(_, t) => "left " + t; _ => "other" } + (if early { " after joined" } else { "" }))
+    true
+  }, joined, "k", "t1", Ok(()), true, false)
+  debug_assert(told.length() == 2 && told[0] == "left t1" && told[1] == "ended t1", "the slot let go, then the turn's end, both before joined: " + told.length().to_string())
+  debug_assert(joined.try_recv() == Ok(Some(false)), "joined last: the runner let go, not ended")
+}
+
+test "an acknowledgement says stdout where its whole lines stand and all of stderr" {
+  debug_assert(runner_ack(-1L, 0L, 65536L) == "{\"op\":\"ack\",\"out\":0,\"err\":65536}\n", "stderr alone so far: " + runner_ack(-1L, 0L, 65536L))
+  debug_assert(runner_ack(100L, 50L, 7L) == "{\"op\":\"ack\",\"out\":150,\"err\":7}\n", runner_ack(100L, 50L, 7L))
+}
+
+test "runners of the runtimes this host follows no turn on are ended as it starts; Claude's and terminals' are not" {
+  let data = scratch("handover-foreign")
+  let runners = data + "/run/runners"
+  debug_assert(station_sys::mkdir_p(runners), "runners dir")
+  // (no process has so high a pid: each runner is gone already, its files left)
+  let dead = "{\"runner\":2147483646}"
+  for id in ["dsh-chat_a", "codex-cc", "agy-chat_b", "claude-chat_c", "term-x"] {
+    debug_assert(station_sys::write_file_mode(runners + "/" + id + ".json", dead.to_bytes(), 384, false), id)
+  }
+  let kept = end_foreign_runners(runners)
+  debug_assert(kept.length() == 0, "every one ended: " + kept.length().to_string())
+  for id in ["dsh-chat_a", "codex-cc", "agy-chat_b"] {
+    debug_assert(station_sys::lstat_raw(runners + "/" + id + ".json").is_none(), id + " let go")
+  }
+  for id in ["claude-chat_c", "term-x"] {
+    debug_assert(station_sys::lstat_raw(runners + "/" + id + ".json").is_some(), id + " untouched")
+  }
+  let _ = (station_jobs::sys_fs().remove_dir_all)(data)
+}

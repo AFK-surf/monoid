@@ -204,6 +204,59 @@ test("a turn under way handed over by the launcher to the same engine, the other
   }
 });
 
+test("a wait handed over by the launcher from this host to Node: Node asks the agent again when the wait is over, once", { skip, timeout: 240_000 }, async () => {
+  const twins = new Twins();
+  let at = "start";
+  try {
+    await twins.start(["node"]);
+    const s = twins.stations[0]!;
+    const said = await s.ask("POST", "/sessions", { runtime: "claude", profile: "cc" });
+    assert.equal(said.status, 200, said.text);
+    const made: Made = { key: said.json.key, thread: said.json.thread?.id ?? said.json.thread?.thread?.id };
+    await turn(twins, [made], "named", [["post", mcp(1, "chat_post", { to: "$TO", text: "named", title: "Waiting chat", kind: "all_done", done: "named" })]]);
+    const hop = async (to: "node" | "pion", name: string) => {
+      const before = s.takenOver().at(-1)!;
+      const seen = s.takenOver().length;
+      const seenMesh = s.meshPorts().length;
+      Twins.layOut(s.app, to);
+      s.child.kill("SIGUSR2");
+      at = `${name}: handover`;
+      await until(`${name}: the next process took over`, () => s.takenOver()[seen], s.tail, 60_000, s.exited);
+      await until(`${name}: the process before gone`, () => !alive(before), s.tail, 30_000, s.exited);
+      await until(`${name}: mesh listening`, () => s.meshPorts()[seenMesh], s.tail, 30_000, s.exited);
+      await twins.connect(s);
+    };
+    await hop("pion", "Node → Pion");
+    // under this host, a turn that ends waiting 8 s; the station handed to Node within them
+    at = "the waiting turn";
+    await turn(twins, [made], "wait", [["post", mcp(1, "chat_post", { to: "$TO", text: "waiting", kind: "waiting", for: "the build", seconds: 8 })]]);
+    const count = () => {
+      const db = s.db();
+      try { return (db.prepare("SELECT count(*) AS n FROM turns WHERE session_key = ?").get(made.key) as { n: number }).n; } finally { db.close(); }
+    };
+    const turns = count();
+    await hop("node", "Pion → Node");
+    at = "the wait over";
+    await until("Node asks the agent again once the wait is over", () => count() > turns, s.tail, 30_000, s.exited);
+    await until("that turn ended with its state", () => settled(s, made.key), s.tail, 30_000, s.exited);
+    const db = s.db();
+    try {
+      const after = db.prepare("SELECT kind FROM turns WHERE session_key = ? ORDER BY started_at").all(made.key).slice(turns) as { kind: string }[];
+      assert.equal(after.length, 1, `asked again once: ${JSON.stringify(after)}`);
+    } finally {
+      db.close();
+    }
+    at = "stop";
+    s.child.kill("SIGTERM");
+    assert.equal(await s.ended, 0, s.tail());
+  } catch (e) {
+    const said = twins.stations.map((x) => `\n--- ${x.kind} ---\n${x.said.slice(-3000)}`).join("");
+    throw new Error(`[at ${at}] ${(e as Error).message}${said}`, { cause: e });
+  } finally {
+    await twins.stop();
+  }
+});
+
 // (once the retired MoonBit station's: an old launcher ran the release's `stillfail-reader`, which took Node's place in its
 // process. Nothing takes another's place now: the release's Pion station run so serves as itself, its process the one the
 // launcher started, and hands over to the next as the launcher's protocol has it)

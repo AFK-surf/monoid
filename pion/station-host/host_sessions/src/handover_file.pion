@@ -31,7 +31,9 @@ fn handed_turn(db : sql_db::Db, key : String, turn : String) -> base_codec::Json
 }
 
 // A session left running, as the next station takes it up (actor.ts `Snapshot`, hub.ts `takeUp`'s for a runner found).
-fn left_snapshot(key : String, runtime : String, idle_ms : Int64, turn : base_codec::Json) -> base_codec::Json {
+// `waiting`: what is left of a wait its last turn ended in and the seconds it asked for (actor.ts `waitingMs`,
+// `waitingSeconds`), so the next station asks the agent again when this one would have.
+fn left_snapshot(key : String, runtime : String, idle_ms : Int64, turn : base_codec::Json, waiting : Option[(Int64, Int64)]) -> base_codec::Json {
   base_codec::json_obj([
     ("key", base_codec::json_str(key)),
     ("runtime", base_codec::json_str(runtime)),
@@ -39,8 +41,8 @@ fn left_snapshot(key : String, runtime : String, idle_ms : Int64, turn : base_co
     ("turn", turn),
     ("workingFor", base_codec::json_arr([])),
     ("notices", base_codec::json_arr([])),
-    ("waitingMs", base_codec::json_null()),
-    ("waitingSeconds", base_codec::json_int(0)),
+    ("waitingMs", match waiting { Some((ms, _)) => base_codec::json_int64(ms); None => base_codec::json_null() }),
+    ("waitingSeconds", match waiting { Some((_, secs)) => base_codec::json_int64(secs); None => base_codec::json_int(0) }),
     ("nudges", base_codec::json_int(0)),
     ("stopRequested", base_codec::json_bool(false)),
     ("idleMs", base_codec::json_int64(if idle_ms > 0L { idle_ms } else { 0L })),
@@ -75,16 +77,31 @@ fn left_running(db : sql_db::Db, data : String, now : Int64, keys : Array[String
       _ => continue
     }
     let turn = match handed.get(key) { Some(t) => handed_turn(db, key, t); None => base_codec::json_null() }
-    out.push(left_snapshot(key, "claude", now - at, turn))
+    out.push(left_snapshot(key, "claude", now - at, turn, if turn is Null { wait_left(db, key, now) } else { None }))
   }
   out
+}
+
+// The wait `key`'s last turn ended in, if it did: what is left of it at `now` (none past its end: 0) and its seconds.
+fn wait_left(db : sql_db::Db, key : String, now : Int64) -> Option[(Int64, Int64)] {
+  let row = match db.first("SELECT declared,wait_seconds,ended_at FROM turns WHERE session_key=?1 ORDER BY started_at DESC LIMIT 1", [base_codec::json_str(key)]) {
+    Ok(Some(r)) => r
+    _ => return None
+  }
+  if text_column(row, "declared") != "waiting" { return None }
+  let (secs, ended) = match (sql_db::row_val(row, "wait_seconds"), sql_db::row_val(row, "ended_at")) {
+    (Num(w, _), Num(e, _)) if w > 0.0 => (w.to_int64(), e.to_int64())
+    _ => return None
+  }
+  let left = ended + secs * 1000L - now
+  Some((if left > 0L { left } else { 0L }, secs))
 }
 
 // The sessions this process knows a runner of: its warm ones and those left to it that it has not taken up.
 fn runner_keys(owner : TurnOwner) -> Array[String] {
   let keys : Array[String] = []
   for key in owner.warm.keys() { keys.push(key) }
-  for id in owner.left.keys() { match owner.left_keys.get(id) { Some(k) => keys.push(k); None => () } }
+  for id in owner.left.keys() { let k = owner.left[id].key; if k != "" { keys.push(k) } }
   keys
 }
 

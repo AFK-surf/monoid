@@ -3,7 +3,6 @@ import "host_runtime"
 import "pieces"
 import "sql_db"
 import "station_drivers"
-import "station_sys"
 
 // A turn the process before left under way on a runner it left running (hub.ts `adopt` of a snapshot's turn, `takeUp`'s
 // of a turn marked running whose runner is found): its output read on here from what that process acknowledged, to its
@@ -32,14 +31,13 @@ fn turn_left_under_way(db : sql_db::Db, key : String, named : Option[String]) ->
   }
 }
 
-// What of `names` the runner's process `pid` was started with ("" where unknown: no /proc here).
-fn runner_env_of(pid : Int, names : Array[String]) -> Map[String, String] {
-  let out : Map[String, String] = Map::new()
-  let env = match station_sys::read_file_strict("/proc/" + pid.to_string() + "/environ") { Ok(b) => b.to_string().split("\u{0}"); Err(_) => return out }
-  for e in env {
-    for n in names { if e.starts_with(n + "=") { out.set(n, e.slice(n.length() + 1, e.length())) } }
+// The login a Claude runner of `profile` runs on, as this station's profiles say it (launch.pion's `plan`): its home and
+// its setup token, if any, for a token renewal the turn asks for. Nothing of it is read from the process or the handover.
+fn login_of(w : World, data : String, profile : String) -> (String, Option[String]) {
+  match profile_config(w, data, profile, "claude") {
+    Ok(p) => (p.home, claude_token(w, p).unwrap_or(None))
+    Err(_) => ("", None)
   }
-  out
 }
 
 // As the station starts, after the runners left were found (`take_up_left`): each turn left under way on one is
@@ -49,7 +47,7 @@ fn adopt_left_turns(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, ow
   let ids : Array[String] = []
   for id in owner.left.keys() { ids.push(id) }
   for id in ids {
-    let key = match owner.left_keys.get(id) { Some(k) => k; None => continue }
+    let key = match owner.left.get(id) { Some(l) if l.key != "" => l.key; _ => continue }
     match turn_left_under_way(db, key, handed.get(key)) {
       Some(turn) => match follow_left_turn(w, s, db, owner, runners, id, key, turn) {
         Ok(_) => ()
@@ -71,7 +69,7 @@ fn adopt_left_turns(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, ow
 }
 
 fn end_cut_off(w : World, e : SessionEngine, db : sql_db::Db, owner : TurnOwner, key : String, turn : String) -> Unit {
-  match finish(w, e, db, key, turn, Some("the agent's process was gone as the station started again"), group_bridge=Some(owner.group_bridge), data=owner.data) {
+  match finish(w, e, db, key, turn, Some("the station started again and could not take up the agent's process; its turn was ended"), group_bridge=Some(owner.group_bridge), data=owner.data) {
     Ok(_) => ()
     Err(why) => io_eprintln(w, "handover: a turn cut off not ended: " + why)
   }
@@ -99,13 +97,13 @@ fn follow_left_turn(w : World, s : Scope, db : sql_db::Db, owner : TurnOwner, ru
     Ok(m) => m
     Err(why) => { let _ = link.leave(w); slot.box.release(w); return Err(why) }
   }
-  let env = runner_env_of(pid, ["CLAUDE_CODE_OAUTH_TOKEN", "CLAUDE_CONFIG_DIR"])
   let profile = text_column(row, "profile")
+  let (home, token) = login_of(w, owner.data, profile)
   let thread = match db.first("SELECT thread FROM turns WHERE id=?1", [base_codec::json_str(turn)]) {
     Ok(Some(r)) => match sql_db::row_val(r, "thread") { Num(d, _) if d > 0.0 => d.to_int64(); _ => 0L }
     _ => 0L
   }
-  let input = RunnerInput::{ compact: false, data: owner.data, profile_home: env.get("CLAUDE_CONFIG_DIR").unwrap_or(""), mcp_url: "http://127.0.0.1:" + owner.port.to_string() + "/mcp", credential: text_column(row, "token"), model: text_column(row, "model"), effort: text_column(row, "effort"), resume: text_column(row, "runtime_session_id"), sessions: owner.box, inbox: steer, events: owner.events, key: key, turn: turn }
+  let input = RunnerInput::{ compact: false, data: owner.data, profile_home: home, mcp_url: "http://127.0.0.1:" + owner.port.to_string() + "/mcp", credential: text_column(row, "token"), model: text_column(row, "model"), effort: text_column(row, "effort"), instructions: "", resume: text_column(row, "runtime_session_id"), sessions: owner.box, inbox: steer, events: owner.events, key: key, turn: turn }
   let _ = owner.left.remove(id)
   owner.warm.set(key, slot)
   owner.active.set(key, Running::{ progress_post: false, pending: None, tried: [profile], profile: profile, prompt: "", steerable: true, stop: host_runtime::CancelToken::new(), turn: turn, input: steer, unread: false, held: Map::new(), next_held: 0, thread_id: thread, trigger_ts: "" })
@@ -113,7 +111,6 @@ fn follow_left_turn(w : World, s : Scope, db : sql_db::Db, owner : TurnOwner, ru
   let leave = slot.leave
   let box = slot.box
   let joined = slot.joined
-  let token = env.get("CLAUDE_CODE_OAUTH_TOKEN")
   spawn(s, fn() -> Unit {
     let link = move link
     let credential = ActiveCredential::{ token: token }
@@ -128,12 +125,19 @@ fn follow_left_turn(w : World, s : Scope, db : sql_db::Db, owner : TurnOwner, ru
     host_runtime::cancel(stop)
     box.stop()
     box.release(w)
-    let _ = joined.send(exited)
-    // (the slot let go before the turn's end is taken in, so the next turn finds no runner held for this session)
-    let _ = input.report(if kept { Request::LeftFollowed(key, turn) } else { Request::WarmClosed(key, turn, !exited) })
-    let _ = input.report(Request::Ended(key, turn, match result { Err(why) => Some(why); Ok(_) => None }))
+    followed_end(fn(r : Request) -> Bool { input.report(r) }, joined, key, turn, result, kept, exited)
   })
   Ok(())
+}
+
+// How a followed turn's thread ends: its end and its slot's told the sessions actor first, only then `joined`, so one
+// waiting on `joined` as the station stops (handover_file.pion `settle_for_handover`) finds the turn's end in its
+// mailbox, never a turn whose result was taken in handed over as still under way. The slot is let go before the turn's
+// end is taken in, so the next turn finds no runner held for this session.
+fn followed_end(report : (Request) -> Bool, joined : Channel[Bool], key : String, turn : String, result : Result[Unit, String], kept : Bool, exited : Bool) -> Unit {
+  let _ = report(if kept { Request::LeftFollowed(key, turn) } else { Request::WarmClosed(key, turn, !exited) })
+  let _ = report(Request::Ended(key, turn, match result { Err(why) => Some(why); Ok(_) => None }))
+  let _ = joined.send(exited)
 }
 
 // A followed turn's runner let go (`follow_left_turn`): kept as one left, for as long as an idle one is.

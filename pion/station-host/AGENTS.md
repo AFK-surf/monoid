@@ -56,8 +56,9 @@ acknowledged) before the store and the sessions' transport close, ends every oth
 the turn under way on it by its id, which Node takes up as a runner found after a crash (hub.ts `adopt`). As it starts it
 claims the newest snapshot (`handover.json`, or a claim a dead process left: station_sessions_host `discover_handover_os`),
 follows each turn it names (or a running session's open one) on its runner to its end (`adopt_turn.pion`, ending one whose
-runner is gone as cut off), and only then lets the file go; a corrupt or oversized one is set aside as Node sets it
-aside. A runner's output is acknowledged only once whole lines of it were taken in (`RunnerSocket::consumed`), so the
+runner is gone as cut off, after it ended the runners of every runtime it follows no turn on), and only then lets the
+file go; a corrupt or oversized one is set aside as Node sets it aside. What is left of a wait a session's last turn
+ended in goes in its snapshot (`waitingMs`) for Node to ask again; this host itself asks no waiting agent again yet. A runner's output is acknowledged only once whole lines of it were taken in (`RunnerSocket::consumed`), so the
 next process reads on from a line's start.
 
 A member's reads (mesh/served.ts `SERVED_ROUTES`: chats, sessions, threads, jobs) are the reader's own readops

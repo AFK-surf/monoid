@@ -33,12 +33,12 @@ fn warm_policy(w : World, data : String) -> (Int,Int64) {
 fn trim_left_runners(owner : TurnOwner, now : Int64) -> Int64 {
   let mut soonest = -1L
   for id in owner.left.keys() {
-    let due = owner.left[id]
+    let due = owner.left[id].due
     if due <= now {
       if end_left_runner_hard(station_drivers::runners_dir(owner.data,"/"),id).is_ok() {
         let _ = owner.left.remove(id)
       } else {
-        owner.left.set(id, now + 1000L)
+        owner.keep_left(id, now + 1000L)
         if soonest < 0L || 1000L < soonest { soonest = 1000L }
       }
     } else if soonest < 0L || due - now < soonest {
@@ -101,9 +101,13 @@ fn warm_session(w : World, link : RunnerSocket, stop : host_runtime::CancelToken
 
 // The runner of `key`'s session left running, kept until `due` unless its session goes on first (`trim_left_runners`).
 fn TurnOwner::leave_runner(self : TurnOwner, key : String, due : Int64) -> Unit {
-  let id = station_drivers::runner_id(station_drivers::RuntimeKind::Claude, key)
-  self.left.set(id, due)
-  self.left_keys.set(id, key)
+  self.left.set(station_drivers::runner_id(station_drivers::RuntimeKind::Claude, key), LeftRunner::{ due: due, key: key })
+}
+
+// Runner `id` left running kept until `due`, whoever's it was known to be.
+fn TurnOwner::keep_left(self : TurnOwner, id : String, due : Int64) -> Unit {
+  let key = match self.left.get(id) { Some(l) => l.key; None => "" }
+  self.left.set(id, LeftRunner::{ due: due, key: key })
 }
 
 fn handle_warm_closed(owner : TurnOwner, key : String, stamp : String, retry_left : Bool) -> Unit {
@@ -224,8 +228,30 @@ fn left_runners_sys(runners : String) -> Result[Array[String], String] {
   Ok(out)
 }
 
+// The runners of every other runtime the process before left (a Node station's `dsh-`, `codex-`, an ACP runtime's):
+// this host follows no turn on them, so each is ended as nobody's (hub.ts `endOrphans`), before a turn it had is ended
+// here as cut off (adopt_turn.pion). Returns those that did not end, to be kept in `left` and tried again as due.
+fn end_foreign_runners(runners : String) -> Array[String] {
+  let kept : Array[String] = []
+  let names = match read_runners_dir_strict(runners) { Ok(v) => v; Err(_) => return kept }
+  for name in names {
+    if !name.ends_with(".json") { continue }
+    let id = name.slice(0,name.length()-5)
+    let mut foreign = false
+    for k in station_drivers::runtime_kinds() {
+      match k {
+        station_drivers::RuntimeKind::Claude => ()
+        _ => if id.starts_with(station_drivers::runtime_kind_to_str(k) + "-") { foreign = true }
+      }
+    }
+    if foreign && end_left_runner_hard(runners,id).is_err() { kept.push(id) }
+  }
+  kept
+}
+
 fn take_up_left_from(db : sql_db::Db, owner : TurnOwner, keep : Int64, now : Int64) -> Unit {
   let runners = station_drivers::runners_dir(owner.data,"/")
+  for id in end_foreign_runners(runners) { owner.keep_left(id,now) }
   let left = match left_runners_sys(runners) { Ok(v) => v; Err(_) => return }
   if left.length() == 0 { return }
   let held : Map[String,String] = Map::new()
@@ -237,11 +263,10 @@ fn take_up_left_from(db : sql_db::Db, owner : TurnOwner, keep : Int64, now : Int
   let until = now+keep
   for id in left {
     if held.contains(id) {
-      owner.left.set(id,until)
-      if held[id] != "" { owner.left_keys.set(id,held[id]) }
+      owner.left.set(id,LeftRunner::{ due: until, key: held[id] })
     } else if end_left_runner_hard(runners,id).is_err() {
       // Stop failed at startup: keep tracked in owner.left so trim_warm and rig_downgrade retry it.
-      owner.left.set(id,now)
+      owner.keep_left(id, now)
     }
   }
 }
@@ -314,7 +339,7 @@ fn resolve_left_runner_from[T](owner : TurnOwner, runners : String, id : String,
   let found = match read_left_runner(runners,id,unheld) {
     Ok(v) => v
     Err(e) => {
-      owner.left.set(id,now)
+      owner.keep_left(id, now)
       return Err(e)
     }
   }
@@ -336,7 +361,7 @@ fn resolve_left_runner_from[T](owner : TurnOwner, runners : String, id : String,
               Ok(LeftAdopt::SpawnFresh)
             }
             Err(hard_err) => {
-              owner.left.set(id,now)
+              owner.keep_left(id, now)
               Err(link_err + ": " + hard_err)
             }
           }
@@ -348,7 +373,7 @@ fn resolve_left_runner_from[T](owner : TurnOwner, runners : String, id : String,
             Ok(LeftAdopt::SpawnFresh)
           }
           Err(hard_err) => {
-            owner.left.set(id,now)
+            owner.keep_left(id, now)
             Err(hard_err)
           }
         }
