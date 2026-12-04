@@ -368,7 +368,15 @@ fn handle_auth_complete_call(sess : RuntimeSession, id : Int64, params : base_co
 /// answered `{ account }`. The password goes into its one request alone: never into an answer, an error or a log.
 fn handle_auth_password_call(sess : RuntimeSession, id : Int64, params : base_codec::Json) -> Unit {
   let lang = sess_lang(sess)
-  // (a password that is no string is refused without saying it: `params.ts` `what` would)
+  // (params that are no object, or a password that is no string, are refused without saying them: `params.ts` `what`
+  // would, and either may be the password itself; none are read as `{}`)
+  match params {
+    base_codec::Json::Obj(_) | base_codec::Json::Null => ()
+    _ => {
+      emit_call_err(id, "invalid_params", i18n::tr(lang, "core-misc.params.invalid", [("error", "invalid type, expected struct")]))
+      return
+    }
+  }
   match base_codec::json_get(params, "password") {
     None | Some(base_codec::Json::Str(_)) => ()
     Some(_) => {

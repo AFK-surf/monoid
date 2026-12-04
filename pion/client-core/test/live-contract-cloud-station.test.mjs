@@ -84,7 +84,7 @@ const SAID = [
   ["cloud/src/login.ts", loginTs, ['url.searchParams.get("state")', 'url.searchParams.get("code_challenge")', 'url.searchParams.get("redirect_uri")', 'url.searchParams.get("code_challenge_method") !== "S256"', '(url.searchParams.get("name") ?? cloudProduct().name).slice(0, 80)', "(await digest(verifier)) !== attempt.challenge", "redirectUri !== attempt.redirect", 'finish.searchParams.set("code", `${id}.${secret}`)']],
   ["cloud/src/index.ts", indexTs, ['const [id, secret, extra] = body.code.split(".")', "!validSecret(body.code_verifier)", 'typeof body.redirect_uri !== "string"', "const requestId = body.request_id", "if (!validId(requestId))", 'typeof body.all !== "boolean"', 'verifyToken(env, token, "refresh")']],
   ["cloud/src/index.ts", indexTs, ['if (path === "/v1/auth/password" && request.method === "POST") return passwordSignIn(env, request);']],
-  ["cloud/src/account.ts", accountTs, ["if (session.retry?.hash === hash) {", "if (session.refreshHash !== hash || session.generation !== claims.gen) {", 'return outcome(reply({ error: "refresh_reused" }, 401), "reused"', "session.retry = {"]],
+  ["cloud/src/account.ts", accountTs, ['await this.revoke(data, all ? undefined : claims.sid, all ? "logout_all" : "logout");', 'if (!session || !data) return outcome(denied(), "no_session"', "if (session.retry?.hash === hash) {", "if (session.refreshHash !== hash || session.generation !== claims.gen) {", 'return outcome(reply({ error: "refresh_reused" }, 401), "reused"', "session.retry = {"]],
   ["cloud/src/password.ts", passwordTs, [
     'a && typeof a.email === "string" && a.email.includes("@") && typeof a.password === "string" && a.password.length >= 12 && (a.name === undefined || typeof a.name === "string")',
     'body = await readJson(request);',
@@ -96,7 +96,7 @@ const SAID = [
     'sub: `pw-${(await digest(email)).slice(0, 32)}`, email, name: account.name ?? "", picture: ""',
     "((body.name as string | undefined) ?? cloudProduct().name).trim() || cloudProduct().name",
   ]],
-  ["cloud/src/auth.ts", authTs, ['request.headers.get("content-type")?.split(";")[0] !== "application/json"', 'value === `${origin}/auth/callback`', 'url.protocol === "http:" && url.hostname === "127.0.0.1" && Number(url.port) > 0 && url.pathname === "/oauth/callback" && !url.username && !url.password && !url.search && !url.hash']],
+  ["cloud/src/auth.ts", authTs, ['export const denied = () => reply({ error: "invalid_session" }, 401);', 'request.headers.get("content-type")?.split(";")[0] !== "application/json"', 'value === `${origin}/auth/callback`', 'url.protocol === "http:" && url.hostname === "127.0.0.1" && Number(url.port) > 0 && url.pathname === "/oauth/callback" && !url.username && !url.password && !url.search && !url.hash']],
 ];
 for (const [file, source, lines] of SAID) {
   for (const l of lines) assert.ok(source.includes(l), `${file} no longer says ${l}: update this contract`);
@@ -247,7 +247,9 @@ class Loopback {
     this.seen = []; // `METHOD path` of every request
     this.waiters = [];
     this.logins = new Map(); // id -> attempt (`login.ts` `Attempt`)
-    this.sessions = new Map(); // access -> account; refresh -> account
+    this.sessions = new Map(); // access -> account; refresh -> account, while its session (`sid`) lives
+    this.issued = new Map(); // every token given, its session ended or not (its signature still holds)
+    this.endedAsked = []; // what was asked with the access token of a session that ended
     this.rotations = 0;
     this.retries = 0;
     this.current = new Map(); // a session (`sid`) -> its refresh token now (`account.ts` `session.refreshHash`)
@@ -304,6 +306,12 @@ class Loopback {
     if (this.coreGone) return Promise.reject(this.coreGone);
     return waiting(this.signal, "a request", (resolve, reject) => this.waiters.push({ pred, resolve, reject }));
   }
+  /// Ends a session whole (`account.ts` `revoke`): its tokens taken by nothing more.
+  revoke(sid) {
+    for (const [t, a] of this.sessions) if (a.sid === sid) this.sessions.delete(t);
+    this.current.delete(sid);
+    this.retried.delete(sid);
+  }
   /// Answers the password sign-ins held.
   release() {
     this.holdPassword = false;
@@ -351,6 +359,8 @@ class Loopback {
     const refresh = jwtLike("refresh");
     this.sessions.set(access, { ...account, kind: "access" });
     this.sessions.set(refresh, { ...account, kind: "refresh" });
+    this.issued.set(access, { ...account, kind: "access" });
+    this.issued.set(refresh, { ...account, kind: "refresh" });
     this.lastAccess = access;
     this.lastRefresh = refresh;
     this.current.set(account.sid, refresh);
@@ -448,14 +458,21 @@ class Loopback {
     // `index.ts` `/v1/auth/refresh` and `/v1/auth/logout`
     if (method === "POST" && (p === "/v1/auth/refresh" || p === "/v1/auth/logout")) {
       const token = this.#bearer(req);
-
       const account = token ? this.sessions.get(token) : null;
-      if (!account || account.kind !== "refresh") return this.#refuse(res, `${p}: no refresh token as its bearer`, 401, "unauthorized");
+      const given = token ? this.issued.get(token) : null;
+      if ((!account || account.kind !== "refresh") && given?.kind !== "refresh") return this.#refuse(res, `${p}: no refresh token as its bearer`, 401, "unauthorized");
       let body;
       try {
         body = this.#readJson(req, raw);
       } catch (e) {
         return this.#refuse(res, `${p} body refused: ${e.message}`, 400, "invalid_request");
+      }
+      // a refresh token of a session that ended (`account.ts` `session` none): a refresh is `denied`, a sign-out of
+      // its own session goes through (`logout`: `revoke` of an id no longer there)
+      if (!account || account.kind !== "refresh") {
+        if (p === "/v1/auth/refresh") return this.#json(res, 401, { error: "invalid_session" });
+        if (body.all !== false) return this.#json(res, 401, { error: "invalid_session" });
+        return this.#json(res, 200, { revoked: true, scope: "session" });
       }
       if (p === "/v1/auth/refresh") {
         if (!validId(body.request_id)) return this.#refuse(res, `/v1/auth/refresh: request_id ${body.request_id} is no ULID`, 400, "invalid_request");
@@ -469,9 +486,7 @@ class Loopback {
         }
         // any older one of the session (two rotations back or more) is reuse: the session is ended, `refresh_reused`
         if (this.current.get(account.sid) !== token) {
-          for (const [t, a] of this.sessions) if (a.sid === account.sid) this.sessions.delete(t);
-          this.current.delete(account.sid);
-          this.retried.delete(account.sid);
+          this.revoke(account.sid);
           return this.#refuse(res, `/v1/auth/refresh: a refresh token of ${account.sid} older than its last rotation (reuse)`, 401, "refresh_reused");
         }
         // (the refresh token rotates, its access token stays expired)
@@ -481,14 +496,20 @@ class Loopback {
         return this.#json(res, 200, tokens);
       }
       if (typeof body.all !== "boolean") return this.#refuse(res, "/v1/auth/logout: all is no boolean", 400, "invalid_request");
-      this.sessions.delete(token);
-      return this.#json(res, 200, { ok: true });
+      // (`account.ts` `logout`: the session ended whole, its access tokens with it)
+      this.revoke(account.sid);
+      return this.#json(res, 200, { revoked: true, scope: "session" });
     }
     // still.fail's changelog is anyone's (`api.ts` `serveChangelog`)
     if (method === "GET" && p === "/v1/changelog") return this.#json(res, 200, { entries: [] });
     // every other route is an account's: its access token (`api.ts`)
     const token = this.#bearer(req);
     const account = token ? this.sessions.get(token) : null;
+    // (an access token of a session that ended: `api.ts` `account`'s `denied`, a session's end the core learns of so)
+    if (!account && token && this.issued.get(token)?.kind === "access") {
+      this.endedAsked.push(`${method} ${p}`);
+      return this.#json(res, 401, { error: "invalid_session" });
+    }
     if (!account || account.kind !== "access") return this.#refuse(res, `${method} ${p}: no access token as its bearer`, 401, "unauthorized");
     if (this.expired.has(token)) return this.#json(res, 401, { error: "token_expired" });
     // (the cloud down: chats go on over the stations all the same, the root AGENTS.md)
@@ -517,6 +538,13 @@ class Loopback {
     const m = offered.map((p) => CLOUD.socketToken.exec(p)).find(Boolean);
     const account = m?.[1] ? this.sessions.get(m[1]) : null;
     this.#note({ method: "GET", path: new URL(req.url, this.origin).pathname, headers: req.headers, upgrade: true });
+    // (an access token of a session that ended: `denied`, as any call's)
+    const ended = m?.[1] && !account && this.issued.get(m[1])?.kind === "access";
+    if (protocol && ended) {
+      this.endedAsked.push(`GET /v1/events of ${this.issued.get(m[1]).email}`);
+      socket.end("HTTP/1.1 401 Unauthorized\r\n\r\n");
+      return;
+    }
     if (!protocol || !account || account.kind !== "access") {
       this.broken.push(`/v1/events refused: offered ${offered.join(", ")}`);
       socket.end("HTTP/1.1 401 Unauthorized\r\n\r\n");
@@ -709,19 +737,31 @@ test("live contract: sign-in, /v1/me, a workspace, refresh, /v1/events and sign-
     assert.equal(old.status, 401);
     const refreshed = await core.call(6, "auth.refresh", {});
     assert.ok(refreshed.ok !== undefined, JSON.stringify(refreshed));
+    state.step = "a refresh token two rotations back";
+    // the cloud keeps the last rotation alone to answer again: the refresh token signed in with, two rotations back,
+    // is reuse (`refresh_reused`), and its session ends whole (asked of the live session, the core idle meanwhile)
+    await settle(core, cloud);
+    assert.ok(cloud.rotations >= 2, `rotated twice: ${cloud.rotations}`);
+    assert.deepEqual(cloud.broken, [], "every request is one still.fail cloud takes");
+    const reused = await fetch(`${cloud.origin}/v1/auth/refresh`, { method: "POST", headers: { authorization: `Bearer ${signedInRefresh}`, "content-type": "application/json" }, body: JSON.stringify({ request_id: "01ARZ3NDEKTSV4RRFFQ69G5FAV" }) });
+    assert.equal(reused.status, 401);
+    assert.equal((await reused.json()).error, "refresh_reused");
+    assert.equal(cloud.broken.length, 1, "the reuse refused");
+    cloud.broken.length = 0;
+    // (the session ended whole: its latest refresh token is `invalid_session` now, `auth.ts` `denied`)
+    const lastRefresh = cloud.lastRefresh;
+    const ended = await fetch(`${cloud.origin}/v1/auth/refresh`, { method: "POST", headers: { authorization: `Bearer ${lastRefresh}`, "content-type": "application/json" }, body: JSON.stringify({ request_id: "01ARZ3NDEKTSV4RRFFQ69G5FAW" }) });
+    assert.equal(ended.status, 401);
+    assert.equal((await ended.json()).error, "invalid_session");
     state.step = "sign-out";
-    // sign-out: /v1/auth/logout with the refresh token, `{ all: false }`
+    // sign-out: /v1/auth/logout with the refresh token, `{ all: false }` (its session's end taken as `account.ts`
+    // `logout` takes it: a session already ended signs out all the same)
     const out = await core.call(7, "auth.signOut", { account: "u-live" });
     assert.ok(out.ok !== undefined, JSON.stringify(out));
     const logout = await cloud.heard((e) => e.path === "/v1/auth/logout");
     assert.equal(JSON.parse(logout.raw).all, false, "one session signed out, not all");
+    assert.equal(bearerOf(logout), lastRefresh, "signed out with the last refresh token");
     assert.deepEqual(cloud.broken, [], "every request is one still.fail cloud takes");
-    // (the cloud keeps the last rotation alone to answer again: the refresh token signed in with, two rotations back,
-    // is reuse, `refresh_reused`)
-    assert.ok(cloud.rotations >= 2, `rotated twice: ${cloud.rotations}`);
-    const reused = await fetch(`${cloud.origin}/v1/auth/refresh`, { method: "POST", headers: { authorization: `Bearer ${signedInRefresh}`, "content-type": "application/json" }, body: JSON.stringify({ request_id: "01ARZ3NDEKTSV4RRFFQ69G5FAV" }) });
-    assert.equal(reused.status, 401);
-    assert.equal((await reused.json()).error, "refresh_reused");
   } finally {
     state.ended = true;
     await core.stop();
@@ -740,6 +780,8 @@ function signedIn(dataDir, server) {
   const account = { sub: "u-live", email: "lin@example.com", name: "Lin", sid: "s" };
   server.sessions.set(access, { ...account, kind: "access" });
   server.sessions.set(refresh, { ...account, kind: "refresh" });
+  server.issued.set(access, { ...account, kind: "access" });
+  server.issued.set(refresh, { ...account, kind: "refresh" });
   server.current.set(account.sid, refresh);
   fs.writeFileSync(path.join(dataDir, "accounts"), JSON.stringify([{ sub: "u-live", email: "lin@example.com", name: "Lin", picture: "", access, refresh, access_expires: 1900000000, session: "01ARZ3NDEKTSV4RRFFQ69G5FAV" }]));
 }
@@ -845,6 +887,9 @@ test("live contract: auth.password signs in as /v1/auth/password takes it, the p
     const typed = await core.call(1, "auth.password", { email: REVIEW.email, password: 987654321012345 });
     assert.equal(typed.error?.code, "invalid_params", JSON.stringify(typed));
     assert.ok(!JSON.stringify(typed).includes("987654321012345"), "the password said back");
+    const bare = await core.call(21, "auth.password", REVIEW.password);
+    assert.equal(bare.error?.code, "invalid_params", JSON.stringify(bare));
+    assert.ok(!JSON.stringify(bare).includes(REVIEW.password), "params that are the password said back");
     const missing = await core.call(2, "auth.password", { email: REVIEW.email });
     assert.equal(missing.error?.code, "invalid_params", JSON.stringify(missing));
     assert.equal(passwordAsks().length, 0, "nothing asked of the cloud");
@@ -898,14 +943,34 @@ test("live contract: auth.password signs in as /v1/auth/password takes it, the p
     assert.equal(cloud.sessions.get(bearerOf(me))?.sub, subOf(REVIEW.email), "/v1/me with the password sign-in's token");
 
     state.step = "another account signed in beside it";
-    const added = await core.call(9, "auth.password", { email: SECOND.email, password: SECOND.password, device_name: "Lin's iPad" });
+    // no device name asked: the device's as `client.device` said it (`prefs.ts` `deviceName`)
+    const device = await core.call(22, "client.device", { app: "desktop", build: BUILD, machine: "Lin's Mac" });
+    assert.ok(!device.error, JSON.stringify(device));
+    const added = await core.call(9, "auth.password", { email: SECOND.email, password: SECOND.password });
     assert.equal(added.ok?.account?.email, SECOND.email, JSON.stringify(added));
     assert.deepEqual(Object.keys(added.ok), ["account"]);
+    const named = JSON.parse(passwordAsks().at(-1).raw).name;
+    assert.ok(named.includes("Lin's Mac") && named !== "still.fail", `named as the device: ${named}`);
+    const secondRefresh = cloud.lastRefresh;
     await untilFile(path.join(dataDir, "accounts"), (text) => text.includes(subOf(SECOND.email)) && text.includes(subOf(REVIEW.email)), core);
     const kept = JSON.parse(accountsKept());
     assert.equal(kept[0].sub, subOf(SECOND.email), "the one signed in last mounted, first");
     assert.deepEqual(kept.map((a) => a.sub).sort(), [subOf(REVIEW.email), subOf(SECOND.email)].sort(), "both kept");
 
+    state.step = "the second account signed out";
+    // `/v1/auth/logout` ends its session whole (`account.ts` `logout`): its refresh and access tokens refused after,
+    // the first account's session going on
+    const out = await core.call(23, "auth.signOut", { account: subOf(SECOND.email) });
+    assert.ok(out.ok !== undefined, JSON.stringify(out));
+    const logout = await cloud.heard((e) => e.path === "/v1/auth/logout");
+    assert.equal(bearerOf(logout), secondRefresh);
+    await settle(core, cloud);
+    const gone = await fetch(`${cloud.origin}/v1/auth/refresh`, { method: "POST", headers: { authorization: `Bearer ${secondRefresh}`, "content-type": "application/json" }, body: JSON.stringify({ request_id: "01ARZ3NDEKTSV4RRFFQ69G5FAX" }) });
+    assert.equal(gone.status, 401);
+    assert.equal((await gone.json()).error, "invalid_session");
+    const accessOf = (email) => [...cloud.sessions].filter(([, a]) => a.kind === "access" && a.email === email).map(([tok]) => tok);
+    assert.deepEqual(accessOf(SECOND.email), [], "its access tokens ended with it");
+    assert.ok(accessOf(REVIEW.email).length > 0, "the first account's session goes on");
     state.step = "a password that is too short to be an account's";
     const short = await core.call(10, "auth.password", { email: "short@example.com", password: "too-short" });
     assert.equal(short.error?.code, "login_wrong_password", JSON.stringify(short));
