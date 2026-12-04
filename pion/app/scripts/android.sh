@@ -7,6 +7,8 @@
 #   scripts/android.sh [build]     the APK
 #   scripts/android.sh install     it installed (`adb install -r`) on the device adb has (ADB_SERIAL: which)
 #   scripts/android.sh run         it installed and opened (invar's MainActivity)
+#   scripts/android.sh log [N]     logcat's last N lines (40) of the app (invar, the host's tag; mbui; StillfailTiming), the core
+#                                  (StillFailCore, client/hermes-host/android_core.c), its crashes, and MBUI_LOG_TAGS'
 D="$(cd "$(dirname "$0")" && pwd)"
 . "$D/env.sh"
 case ${STILLFAIL_UI:-pion} in pion) ;; *) echo "android.sh: the UI is pion's alone, not $STILLFAIL_UI" >&2; exit 1 ;; esac
@@ -25,5 +27,7 @@ case ${1:-build} in
   build) exec bash "$D/android-pion.sh" ;;
   install) adb_ install -r "$APK" ;;
   run) adb_ install -r "$APK" && adb_ shell am start -n "$id/dev.invar.MainActivity" ;;
-  *) echo "android.sh: build, install or run, not $1" >&2; exit 1 ;;
+  # shellcheck disable=SC2086 # MBUI_LOG_TAGS: more of logcat's TAG:LEVEL filters
+  log) adb_ logcat -d -s invar:I mbui:I StillFailCore:* StillfailTiming:* ${MBUI_LOG_TAGS:-} AndroidRuntime:E DEBUG:* libc:* | tail -"${2:-40}" ;;
+  *) echo "android.sh: build, install, run or log, not $1" >&2; exit 1 ;;
 esac

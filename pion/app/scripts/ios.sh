@@ -7,6 +7,10 @@
 # asset catalog and what it carries: Frameworks/hermes.framework (React Native 0.81.4's, the simulator's or the
 # device's slice) and core.hbc.
 #   scripts/ios.sh [build]
+#   scripts/ios.sh run     the simulator's app (built first when there is none) installed on a simulator of its own
+#                          (MBUI_IOS_DEVICE, default ios-mbui-sf: made when missing, never another's), booted, and
+#                          launched; ENV="K=V;K2=V2" its environment, its stderr out/ios/app.log; says "<id>: <pid>"
+#   scripts/ios.sh log [N] that log's last N lines (40)    scripts/ios.sh stop   the app ended
 # MBUI_IOS_SDK      iphonesimulator (the default: the simulator's app in out/ios, ad hoc signed) or iphoneos: a device's,
 #                   in out/ios-device, its Info.plist saying iPhoneOS, left unsigned (its packer signs it: testflight.sh)
 # MBUI_IOS_ID       its bundle id (default fail.still.mbui.debug); MBUI_IOS_BUILD its CFBundleVersion (default the
@@ -19,7 +23,7 @@ set -eE
 trap 'echo "ios.sh: line $LINENO: \`$BASH_COMMAND\` failed ($?)" >&2' ERR
 D="$(cd "$(dirname "$0")" && pwd)"
 . "$D/env.sh"
-case ${1:-build} in build) ;; *) echo "ios.sh: build, not $1" >&2; exit 1 ;; esac
+case ${1:-build} in build | run | log | stop) ;; *) echo "ios.sh: build, run, log or stop, not $1" >&2; exit 1 ;; esac
 case ${STILLFAIL_UI:-pion} in pion) ;; *) echo "ios.sh: the UI is pion's alone, not $STILLFAIL_UI" >&2; exit 1 ;; esac
 cd "$A"
 IOS_SDK=${MBUI_IOS_SDK:-iphonesimulator}
@@ -35,6 +39,55 @@ esac
 APPDIR=$OUT/MBUI.app
 BID=${MBUI_IOS_ID:-fail.still.mbui.debug}
 if [ -z "${MBUI_IOS_BUILD:-}" ] && n=$(git -C "$A" rev-list --count HEAD 2>/dev/null); then MBUI_IOS_BUILD=$n; fi
+if [ "${1:-build}" != build ]; then
+  [ $IOS_SDK = iphonesimulator ] || { echo "ios.sh: $1 is the simulator's (MBUI_IOS_SDK=$IOS_SDK)" >&2; exit 1; }
+  DEV_NAME=${MBUI_IOS_DEVICE:-ios-mbui-sf} LOG=$A/$OUT/app.log
+  # the simulator's id when it exists, booted or not (nothing made)
+  device_id() {
+    xcrun simctl list devices -j | python3 -c "
+import json,sys
+for ds in json.load(sys.stdin)['devices'].values():
+  for x in ds:
+    if x['name']=='$DEV_NAME' and x.get('isAvailable'): print(x['udid']); sys.exit()"
+  }
+  # it booted, made first where missing: an iPhone Pro of the newest runtime that supports one (else its first iPhone)
+  device() {
+    local id rt_dt
+    id=$(device_id)
+    if [ -z "$id" ]; then
+      rt_dt=$(xcrun simctl list runtimes -j | python3 -c "
+import json,re,sys
+for r in reversed([x for x in json.load(sys.stdin)['runtimes'] if x['platform']=='iOS' and x['isAvailable']]):
+  s=r.get('supportedDeviceTypes',[])
+  t=[x for x in s if re.fullmatch(r'iPhone \\d+ Pro',x['name'])] or [x for x in s if x.get('productFamily')=='iPhone']
+  if t: print(r['identifier'],t[0]['identifier']); sys.exit()
+sys.exit(1)") || { echo "ios.sh: no iOS runtime supports an iPhone" >&2; return 1; }
+      id=$(xcrun simctl create "$DEV_NAME" "${rt_dt#* }" "${rt_dt% *}")
+    fi
+    xcrun simctl boot "$id" 2>/dev/null || true
+    # (until it has booted: simctl's own wait, no time guessed)
+    xcrun simctl bootstatus "$id" -b > /dev/null || { echo "ios.sh: $DEV_NAME did not boot" >&2; return 1; }
+    echo "$id"
+  }
+  case $1 in
+    log) tail -"${2:-40}" "$LOG"; exit ;;
+    stop) ID=$(device_id); [ -z "$ID" ] || xcrun simctl terminate "$ID" "$BID" 2>/dev/null || true; exit 0 ;;
+  esac
+  [ -x "$A/$APPDIR/mbui" ] || bash "$D/ios.sh" build
+  ID=$(device)
+  xcrun simctl install "$ID" "$A/$APPDIR"
+  mkdir -p "$(dirname "$LOG")"
+  # the app's environment: SIMCTL_CHILD_<name> for each of ENV's
+  IFS=';' read -ra kv <<< "${ENV:-}"
+  for x in "${kv[@]}"; do [ -z "$x" ] || export "SIMCTL_CHILD_$x"; done
+  : > "$LOG"; : > "$LOG.launch"
+  # (`simctl launch` says "<id>: <pid>" once the app is up, then can sit on for minutes on a loaded Mac: its line
+  # waited for, not its end)
+  xcrun simctl launch --terminate-running-process --stdout="$LOG.stdout" --stderr="$LOG" "$ID" "$BID" > "$LOG.launch" 2>&1 &
+  node "$D/waitfor.mjs" --deadline 120 --what "$BID launched" --log "$LOG.launch" --line "^$BID: [0-9]+|rror" > /dev/null || true
+  grep -E "^$BID: [0-9]+" "$LOG.launch" || { cat "$LOG.launch" >&2; echo "ios.sh: $BID did not start" >&2; exit 1; }
+  exit 0
+fi
 SDK=$(xcrun --sdk $IOS_SDK --show-sdk-path)
 CC="$(xcrun --sdk $IOS_SDK -f clang) -arch arm64 $MIN -isysroot $SDK"
 # the asset catalog: the icon (scripts/mac-icon.swift, still.fail's black face and, for a dark Home Screen, its white
