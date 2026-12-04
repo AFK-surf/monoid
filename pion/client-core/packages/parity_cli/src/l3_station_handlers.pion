@@ -307,6 +307,32 @@ fn handle_chat_looks_op(op : String, args : base_codec::Json) -> Option[String] 
     })
     return Some(ok_resp(pcl_opt(failed)))
   }
+  if op == "looks.moveFailedRow" {
+    let gone = get_json(args, "dismissed")
+    let row = views::move_failed_row(get_json(args, "row"), get_json(args, "move"), pcl_named(args), fn(k : String) -> Double {
+      match base_codec::json_get(gone, k) {
+        Some(base_codec::Json::Num(n, _)) => n
+        _ => 0.0
+      }
+    })
+    return Some(ok_resp(row))
+  }
+  if op == "looks.rowWords" {
+    let w = views::row_words(present::cj_true(args, "online"), get_str(args, "name"), get_json(args, "link"), lang)
+    let fs : Array[(String, base_codec::Json)] = []
+    match w.offline {
+      Some(o) => fs.push(("offline", base_codec::json_str(o)))
+      None => ()
+    }
+    if w.updating {
+      fs.push(("updating", base_codec::json_bool(true)))
+    }
+    match w.reconnecting {
+      Some(r) => fs.push(("reconnecting", base_codec::json_str(r)))
+      None => ()
+    }
+    return Some(ok_resp(base_codec::json_obj(fs)))
+  }
   if op == "features.prefs" {
     let prefs = get_json(args, "prefs")
     let test = present::cj_true(args, "test")

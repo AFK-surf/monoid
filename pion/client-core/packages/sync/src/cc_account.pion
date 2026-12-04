@@ -190,6 +190,13 @@ pub fn ClientCore::clear_account_scoped_runtime_state(self : ClientCore) -> Unit
   self.station_presets_seqs.clear()
   self.memberships.clear()
   self.station_links.clear()
+  // (and what each station's stream said of its link, a refusal's words among it: the next account's own)
+  for st in self.station_event_keys() {
+    match self.station_events(st) {
+      Some(ev) => ev.link.forget()
+      None => ()
+    }
+  }
   self.status_reset()
   self.status_downs.clear()
   self.status_db_notes.clear()

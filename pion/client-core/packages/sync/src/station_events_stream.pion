@@ -487,6 +487,13 @@ fn StationEvents::schedule_reconnect_k(self : StationEvents, rt : effect::Runtim
         self.set_state(ConnectionState::Disconnected("stopped"))
         k(effect::Exit::Interrupted)
       }
+      effect::Exit::Succeeded(woken) => {
+        // (taken out of its wait by a wake: tried again now, `#retrying`)
+        if woken {
+          self.link.woken()
+        }
+        self.stream_loop_k(rt, k)
+      }
       _ => self.stream_loop_k(rt, k)
     }
   })
@@ -620,6 +627,7 @@ fn StationEvents::stream_loop_k(self : StationEvents, rt : effect::Runtime, k : 
     self.paused_for_admission = true
     self.clear_handover()
     self.stream_fiber = None
+    self.link.held_for_lock(None)
     self.set_state(ConnectionState::Disconnected("awaiting_admission"))
     let on_need = self.on_admission_needed
     on_need(self.station)
@@ -643,6 +651,8 @@ fn StationEvents::stream_loop_k(self : StationEvents, rt : effect::Runtime, k : 
   }
   let parser = wire::Sse::new()
   let mut marked_connected = false
+  // (whether it opened, read where it ended: `link.ts` `opened`)
+  let opened_box : Array[Bool] = [false]
   let aborted : Array[Bool] = [false]
   let done_sig : effect::Deferred[Bool] = effect::Deferred::new()
   // (how it ended and what it failed with, for whether the next opens at once: `station_events_wake.pion`)
@@ -684,11 +694,13 @@ fn StationEvents::stream_loop_k(self : StationEvents, rt : effect::Runtime, k : 
         }
         if !marked_connected {
           marked_connected = true
+          opened_box[0] = true
           self.attempts = 0
           if self.handing_over {
             // (taken over from a stream open and heard: the records are current, its link stays as it was)
             self.handing_over = false
           } else {
+            self.link.opened()
             self.set_state(ConnectionState::Connected)
             let on_conn = self.on_connected
             on_conn()
@@ -782,6 +794,7 @@ fn StationEvents::stream_loop_k(self : StationEvents, rt : effect::Runtime, k : 
       self.paused_for_admission = true
       self.clear_handover()
       self.stream_fiber = None
+      self.link.held_for_lock(ended_err[0])
       self.set_state(ConnectionState::Disconnected("awaiting_admission"))
       let on_need = self.on_admission_needed
       on_need(self.station)
@@ -795,6 +808,8 @@ fn StationEvents::stream_loop_k(self : StationEvents, rt : effect::Runtime, k : 
       }
       effect::Exit::Succeeded(should_reconnect) => {
         if should_reconnect || (!self.paused_for_admission && self.is_admitted_for_current_auth()) {
+          // (how it ended says what the link is now: `link.ts`'s `setLink` as a stream ends or fails to open)
+          self.link.ended(opened_box[0], ended[0] == ENDED_IDLE || ended[0] == ENDED_IDLE_FROZEN, ended[0] == ENDED_REPLACED, ended_err[0])
           if self.again_at_once(rt, start_wake_gen, ended[0], ended_err[0]) {
             // (`link.ts` `again`: opened again now, its backoff neither waited nor counted)
             self.clear_handover()
@@ -807,7 +822,10 @@ fn StationEvents::stream_loop_k(self : StationEvents, rt : effect::Runtime, k : 
           k(effect::Exit::Interrupted)
         }
       }
-      effect::Exit::Failed(_) => self.schedule_reconnect_k(rt, k)
+      effect::Exit::Failed(_) => {
+        self.link.ended(opened_box[0], false, false, ended_err[0])
+        self.schedule_reconnect_k(rt, k)
+      }
     }
   })
 }
@@ -1039,5 +1057,7 @@ pub fn StationEvents::stop(self : StationEvents) -> Unit {
     }
     None => ()
   }
+  // (a link let go of says nothing more: a new one is as one never opened, `link.ts` `close`)
+  self.link.forget()
   self.set_state(ConnectionState::Disconnected("stopped"))
 }

@@ -1,6 +1,7 @@
 // What a chat's page says of its station, the pure Pion core (`views`' `chat_looks.pion`, `store`'s `features.pion`)
 // against the live TypeScript core (`client/core-ts/src/looks.ts` `linkShown`, `stationUpdate`, `outboxWaits`,
-// `outboxShown`, `outboxHeld`, `offlineNote`, `movingOf`, `moveFailedOf`; `client/core-ts/src/features.ts`), through
+// `outboxShown`, `outboxHeld`, `offlineNote`, `movingOf`, `moveFailedOf`; `client/core-ts/src/features.ts`; the chats'
+// list's `views.ts` `#moveFailedRow` and, where `client/core-ts`'s packages are installed, `rowWords`), through
 // `parity_cli`'s `looks.*` and `features.prefs` handlers: seeded cases in each of the five languages must come out the
 // same, as `conform.ts` sends them (a field the shape leaves out, `stationUpdate`'s `dismissible`, and nulls dropped).
 //
@@ -217,6 +218,71 @@ for (const lang of LANGS) {
       assert.deepEqual(await rpc.call("looks.moving", { lang, chats: chatsArg, keys, names: NAMES }), sent(looks.movingOf(chatsArg, keys, named)), `movingOf ${JSON.stringify(chats)} ${keys}`);
       const ts = looks.moveFailedOf(failed, keys, named, (k) => dismissed[k] ?? 0);
       assert.deepEqual(await rpc.call("looks.moveFailed", { lang, failed, keys, names: NAMES, dismissed }), sent(ts), `moveFailedOf ${JSON.stringify(failed)} ${keys} ${JSON.stringify(dismissed)}`);
+    }
+  });
+}
+
+/// `views.ts` `#moveFailedRow` (a private method of `Views`, made of `looks.ts` alone): a row with its chat's latest
+/// failed move where one is not let be and it is not moving now.
+function moveFailedRow(row, move, named, dismissed) {
+  const failed = move === null || typeof move !== "object" ? undefined : move.failed;
+  if (!Array.isArray(failed) || failed.length === 0) return row;
+  const session = typeof row.session === "string" ? row.session : null;
+  if (session === null || session === "") return row;
+  if (looks.movingOf(move.chats, [session], named) !== null) return row;
+  const mf = looks.moveFailedOf(failed, [session], named, (k) => dismissed[k] ?? 0);
+  if (mf === null) return row;
+  return { ...row, moveFailed: mf };
+}
+
+/// `views.ts` `rowWords` and `downWords`, where its packages are installed (`client/core-ts`'s `node_modules`).
+async function viewsTs() {
+  try {
+    return await import("../../../client/core-ts/src/views/views.ts");
+  } catch {
+    return null;
+  }
+}
+
+for (const lang of LANGS) {
+  test(`chats looks: a row's failed move as views.ts #moveFailedRow puts it (${lang})`, async () => {
+    setCurrent(lang);
+    const r = makeRng(0xf00d ^ lang.length);
+    const named = (id) => NAMES[id] ?? id;
+    const sessions = ["s1", "s2", "s3", ""];
+    for (let i = 0; i < CASES; i++) {
+      const move = {};
+      if (r.chance(0.8)) {
+        move.failed = [];
+        for (let j = r.int(0, 3); j > 0; j--) {
+          const f = { sessions: [r.pick(sessions), ...(r.chance(0.4) ? [r.pick(sessions)] : [])], at: r.pick([0, 1000, 2000, 3000]) };
+          if (r.chance(0.8)) f.to = r.pick(IDS);
+          if (r.chance(0.4)) f.toName = r.pick(["Pine", ""]);
+          if (r.chance(0.85)) f.error = r.pick(["refused", "", "timeout"]);
+          move.failed.push(f);
+        }
+      }
+      if (r.chance(0.4)) move.chats = [{ sessions: [r.pick(sessions)], to: r.pick(IDS) }];
+      const row = { id: "c-1", title: "T", ...(r.chance(0.9) ? { session: r.pick(sessions) } : {}) };
+      const dismissed = {};
+      for (const s of ["s1", "s2", "s3"]) if (r.chance(0.3)) dismissed[s] = r.pick([500, 2000, 5000]);
+      const ts = moveFailedRow(row, move, named, dismissed);
+      const pion = await rpc.call("looks.moveFailedRow", { lang, row, move, names: NAMES, dismissed });
+      assert.deepEqual(pion, sent(ts), `moveFailedRow ${JSON.stringify(row)} ${JSON.stringify(move)} ${JSON.stringify(dismissed)}`);
+    }
+  });
+
+  test(`chats looks: a station's rows as views.ts rowWords says them (${lang})`, async (t) => {
+    const views = await viewsTs();
+    if (views === null) return t.skip("needs client/core-ts's node_modules");
+    setCurrent(lang);
+    const r = makeRng(0xab1e ^ lang.length);
+    for (let i = 0; i < CASES; i++) {
+      const link = linkOf(r);
+      const name = r.pick(["Willow", "上海", ""]);
+      const online = r.chance(0.5);
+      const ts = views.rowWords({ address: "w/s", id: "s", name, emoji: null, icon: null, online, lastSeen: null, version: null, joined: false }, link);
+      assert.deepEqual(await rpc.call("looks.rowWords", { lang, online, name, link }), sent(ts), `rowWords ${online} ${JSON.stringify(link)}`);
     }
   });
 }

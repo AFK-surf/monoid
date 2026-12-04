@@ -63,6 +63,8 @@ struct SimAccountDb {
   tr_listed : Map[String, Int]
   moved_rows : Map[String, (String, String, String, Option[Int], Option[Int], Option[Int64], Int)]
   meta : Map[String, String]
+  /// The schema's version it says (`PRAGMA user_version`), where a test asks for one: a database this core writes.
+  mut user_version : Option[Int]
   mut fail_drop_sql : Bool
   mut fail_sqlite_master : Bool
   // (a `workspace_pref` key whose writes fail, and what `prefs` was as a transaction began, put back on its rollback)
@@ -116,6 +118,7 @@ fn SimAccountDb::new(rt : effect::Runtime) -> SimAccountDb {
     tr_listed: Map::new(),
     moved_rows: Map::new(),
     meta: Map::new(),
+    user_version: None,
     fail_drop_sql: false,
     fail_sqlite_master: false,
     fail_pref_key: "",
@@ -1782,6 +1785,8 @@ fn SimAccountDb::answer(self : SimAccountDb, op : String, args : base_codec::Jso
   } else if stmt == views::sql_project_summary() || stmt == views::sql_tag_summary() {
     // (no chat filed under a project or tagged here)
     ()
+  } else if stmt == "PRAGMA user_version" && self.user_version.is_some() {
+    rows.push(base_codec::json_arr([base_codec::json_int(self.user_version.unwrap_or(0))]))
   } else {
     return shell::AskResult::Err(shell::ShellError::{ message: "SimAccountDb unknown SQL: " + stmt })
   }
