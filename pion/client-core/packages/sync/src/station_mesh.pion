@@ -13,6 +13,10 @@ import "shell"
 pub struct StationMesh {
   sh : shell::Shell
   store : mesh::Store
+  // the protocols its endpoint takes besides dialling stations (an app's: a new device met face to face, `takes`)
+  takes : Array[String]
+  // told each mesh as it comes up (the device's id known, the pairing streams taken on it)
+  mut on_made : Option[(mesh::Mesh) -> Unit]
   mut mesh_inst : Option[mesh::Mesh]
   // the make under way, which each asker waits on in its own task (`meshWire`'s one `Deferred`)
   mut making : Option[effect::Deferred[mesh::Mesh]]
@@ -28,10 +32,12 @@ pub struct StationMesh {
   mut wakes : Int
 }
 
-pub fn StationMesh::new(sh : shell::Shell, store : mesh::Store) -> StationMesh {
+pub fn StationMesh::new(sh : shell::Shell, store : mesh::Store, takes : Array[String] = []) -> StationMesh {
   StationMesh::{
     sh: sh,
     store: store,
+    takes: takes,
+    on_made: None,
     mesh_inst: None,
     making: None,
     relays: [],
@@ -42,6 +48,30 @@ pub fn StationMesh::new(sh : shell::Shell, store : mesh::Store) -> StationMesh {
     made: 0,
     wakes: 0,
   }
+}
+
+/// What is told each mesh as it comes up.
+pub fn StationMesh::set_on_made(self : StationMesh, f : (mesh::Mesh) -> Unit) -> Unit {
+  self.on_made = Some(f)
+}
+
+/// Whether a mesh is being made now.
+pub fn StationMesh::is_making(self : StationMesh) -> Bool {
+  self.making.is_some()
+}
+
+/// The relay token last given (its key, the token, when it ends), none before one came.
+pub fn StationMesh::token(self : StationMesh) -> Option[(String, String, Int64)] {
+  self.token
+}
+
+/// The mesh brought up where none is or is being made, nobody waiting on it (`keep_pair_mesh`: bound as the account is
+/// known, so its trusted devices can be dialled and it can be dialled for a new device's approval).
+pub fn StationMesh::warm(self : StationMesh) -> Unit {
+  if self.closed || self.mesh_inst.is_some() || self.making.is_some() {
+    return
+  }
+  let _ = self.begin_make()
 }
 
 /// The mesh if it is up.
@@ -90,9 +120,14 @@ pub fn StationMesh::get_k(self : StationMesh, k : (effect::Exit[mesh::Mesh]) -> 
     }
     None => ()
   }
+  let d = self.begin_make()
+  d.wait_k(k)
+}
+
+/// A make begun in a task of its own, its `Deferred` the one every asker waits on.
+fn StationMesh::begin_make(self : StationMesh) -> effect::Deferred[mesh::Mesh] {
   let d : effect::Deferred[mesh::Mesh] = effect::Deferred::new()
   self.making = Some(d)
-  d.wait_k(k)
   let gen = self.gen
   let relays = self.relays
   let entries = self.entries
@@ -114,10 +149,11 @@ pub fn StationMesh::get_k(self : StationMesh, k : (effect::Exit[mesh::Mesh]) -> 
         self.came(gen, d, ex)
         fk(effect::Exit::Succeeded(()))
       },
-      binding=mesh::Binding::{ lookup: true, takes: [], entries: entries },
+      binding=mesh::Binding::{ lookup: true, takes: self.takes, entries: entries },
       addresses=station_mesh_addresses_key(),
     )
   })
+  d
 }
 
 /// A make's end: the mesh held and told what came meanwhile (relays, entries, a token), each who waited answered in
@@ -140,6 +176,10 @@ fn StationMesh::came(self : StationMesh, gen : Int, d : effect::Deferred[mesh::M
       m.retune(self.relays, entries=self.entries)
       match self.token {
         Some((key, token, ends)) => m.relay_token(key, token, ends)
+        None => ()
+      }
+      match self.on_made {
+        Some(f) => f(m)
         None => ()
       }
       let _ = d.succeed(m)

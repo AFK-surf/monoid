@@ -43,21 +43,14 @@ fn runtime_mesh_admitted(sess : RuntimeSession, target_ws : String, target_st : 
   }
 }
 
-/// The relay token a credential for `dev_id` brought, given the stations' one mesh once, whichever station's credential
-/// brought it, kept for a mesh still coming up, and the pairing endpoint's (`client/core-ts/src/station/mesh-wire.ts`
-/// `credentialsFor`).
+/// The relay token a credential for `dev_id` brought, given the session's one mesh once (the stations' and the pairing
+/// endpoint), whichever credential brought it, kept for a mesh still coming up
+/// (`client/core-ts/src/station/mesh-wire.ts` `credentialsFor`).
 fn give_relay_token(sess : RuntimeSession, dev_id : String, mc : sync::MemberCredential) -> Unit {
   if mc.relay_token.length() == 0 {
     return
   }
   station_mesh_of(sess).relay_token(dev_id, mc.relay_token, mc.relay_token_expires_at)
-  // (the pairing endpoint is of the same device key: a new device's first credential reaches it too, kept for it
-  // where it is being made: `pair_mesh.pion`)
-  sess.pair_mesh.token = (dev_id, mc.relay_token, mc.relay_token_expires_at)
-  match sess.pair_mesh.mesh {
-    Some(m) => m.relay_token(dev_id, mc.relay_token, mc.relay_token_expires_at)
-    None => ()
-  }
 }
 
 fn relay_among(relays : Array[String], r : String) -> Bool {
@@ -78,7 +71,21 @@ fn station_mesh_of(sess : RuntimeSession) -> sync::StationMesh {
     }
     None => ()
   }
-  let sm = sync::StationMesh::new(sess.sh, runtime_mesh_store(sess))
+  // (an app's takes a new device met face to face: `mesh-wire.ts` `takes`)
+  let app = sess.core.device_kind == "app"
+  sess.station_mesh_gen += 1
+  let gen = sess.station_mesh_gen
+  let sm = sync::StationMesh::new(sess.sh, runtime_mesh_store(sess), takes=if app { [sync::pair_alpn_text()] } else { [] })
+  sm.set_on_made(fn(m : mesh::Mesh) -> Unit {
+    // (its id is this device's base key: known now even before a station is linked)
+    publish_mesh_device_id(sess, m.device_id())
+    if app {
+      // (taken while this mesh is the session's still: never by the mesh itself, which would keep it for good)
+      sess.core.pair_take_loop(m, fn() -> Bool { !sess.stopped && sess.station_mesh_gen == gen && sess.station_mesh.is_some() }, fn() -> Unit {
+        let _ = drain_and_emit(sess)
+      })
+    }
+  })
   sess.station_mesh = Some(sm)
   sm
 }
@@ -89,17 +96,31 @@ fn close_station_mesh(sess : RuntimeSession) -> Unit {
   match sess.station_mesh {
     Some(sm) => {
       sess.station_mesh = None
+      sess.station_mesh_gen += 1
       sm.close_k(fn(_ : effect::Exit[Unit]) -> Unit {})
     }
     None => ()
   }
 }
 
-/// The stations' one mesh told the relays and relay entries the mounted account's `/v1/me` names now (`cloud.ts`
+/// The session's one mesh told the relays and relay entries the mounted account's `/v1/me` names now (`cloud.ts`
 /// `onRelays` -> `Mesh.retune`: fewer or others as well as more); where none is kept yet, the relays a host connected a
 /// station with (`fallback`) until it is.
-fn retune_station_mesh(sess : RuntimeSession, fallback : Array[String] = []) -> Unit {
-  let (relays, entries) = sess.core.station_mesh_ways()
+fn retune_station_mesh(sess : RuntimeSession, fallback : Array[String] = [], wss : Array[String] = []) -> Unit {
+  let (me_relays, entries) = sess.core.station_mesh_ways()
+  // (an app's endpoint is the pairing one too: homed as well on its workspaces' relays and those a try waits in,
+  // `pair_relays`, still.fail's first)
+  let relays : Array[String] = []
+  for r in me_relays {
+    relays.push(r)
+  }
+  if me_relays.length() > 0 && sess.core.device_kind == "app" {
+    for r in pair_relays(sess, wss=wss) {
+      if !relay_among(relays, r) {
+        relays.push(r)
+      }
+    }
+  }
   let sm = station_mesh_of(sess)
   if relays.length() > 0 {
     sm.retune(relays, entries)

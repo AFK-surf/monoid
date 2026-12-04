@@ -56,6 +56,8 @@ struct RuntimeSession {
   /// The one mesh every station's transport is on (`mesh-wire.ts` `meshWire`, `mesh_attach.pion`), made as the first is
   /// attached; closed only as the session stops or its ephemeral caches are let go of, never by a station's transport.
   mut station_mesh : Option[sync::StationMesh]
+  // which of them is the session's now (a pairing endpoint's streams taken only while theirs is)
+  mut station_mesh_gen : Int
   desired_mesh_stations : Map[String, DesiredMeshStation]
   /// The stations linked because the cloud lists them (`station_autodial.pion`), by what they were dialled
   /// with; `station.connect`'s are in `desired_mesh_stations` instead.
@@ -91,8 +93,6 @@ struct RuntimeSession {
   mut device_locale : String
   // this device's own keys (device_identity.pion), read as the core starts
   mut identity : Option[DeviceIdentity]
-  // the endpoint new devices are approved face to face through (pair_mesh.pion)
-  pair_mesh : PairMesh
   // this device's base key, made once for every mesh of the session (pair_mesh.pion `device_seed_k`)
   device_seed : DeviceSeed
   // the wakes heard (`client.wake`, wake.pion): each told to the stations by its count
@@ -254,9 +254,8 @@ fn is_station_online(sess : RuntimeSession, addr : String) -> Bool {
 /// stop `ClientCore`, close SQLite and `secure.*`, stop the native shell and release `<dir>/.core.lock`.
 fn stop_runtime_session(sess : RuntimeSession) -> Unit {
   sess.stopped = true
-  // (approving face to face ends with the session: its connections and its endpoint closed)
+  // (approving face to face ends with the session: its connections let go, its endpoint the stations' one mesh)
   sess.core.pair_let_go()
-  close_pair_mesh(sess)
   cancel_startup_dir_sync_retry(sess)
   let _ = bump_runtime_session_gen(sess)
   sess.live_sync_enabled = false
@@ -341,6 +340,7 @@ fn new_runtime_session(
     md_stores: Map::new(),
     mesh_transports: Map::new(),
     station_mesh: None,
+    station_mesh_gen: 0,
     desired_mesh_stations: Map::new(),
     autodialed: Map::new(),
     autodial_waiting: Map::new(),
@@ -369,7 +369,6 @@ fn new_runtime_session(
     device_app: "desktop",
     device_locale: "",
     identity: None,
-    pair_mesh: PairMesh::new(),
     device_seed: DeviceSeed::new(),
     wakes: 0,
     login_sessions: Map::new(),

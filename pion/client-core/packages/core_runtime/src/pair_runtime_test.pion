@@ -32,6 +32,14 @@ fn pr_lock_me(sess : RuntimeSession, ws : String) -> base_codec::Json {
   }
 }
 
+/// The session's one mesh (the stations' and the pairing endpoint).
+fn pr_sm(sess : RuntimeSession) -> sync::StationMesh {
+  match sess.station_mesh {
+    Some(sm) => sm
+    None => panic("check failed: no station mesh")
+  }
+}
+
 fn pr_held(h : Harness, op : String, key : String) -> Int {
   let mut n = 0
   for i in 0..<h.held.length() {
@@ -54,8 +62,8 @@ test "runtime pairing: the endpoint is bound on the account's relays with no sta
   answer_workspace(h, IT_WS1, [])
   let _ = h.rt.run_ready()
   pr_must(sess.mesh_transports.keys().length() == 0, "no station to link")
-  pr_must(sess.pair_mesh.making, "the pairing endpoint is being made all the same")
-  pr_must(sess.pair_mesh.relays.contains("https://r1.example"), "on the account's relay")
+  pr_must(pr_sm(sess).is_making(), "the pairing endpoint is being made all the same")
+  pr_must(pr_sm(sess).relays().contains("https://r1.example"), "on the account's relay")
   pr_must(pr_held(h, "storage.get", "device") == 1, "its key read once")
 }
 
@@ -128,8 +136,8 @@ test "runtime pairing: a first start's endpoints draw one base key between them,
     Some(s) => pr_must(base_codec::hex_encode(s) == base_codec::hex_encode(seed), "the same key")
     None => panic("no key given")
   }
-  // both endpoints went on to bind, each in its own task, none left waiting
-  pr_must(pr_held(h, "iroh.bind", "") == 2, "the station's link and the pairing endpoint both bound: " + pr_held(h, "iroh.bind", "").to_string())
+  // the one endpoint bound, none left waiting
+  pr_must(pr_held(h, "iroh.bind", "") == 1, "the stations' links and the pairing on one endpoint, bound once: " + pr_held(h, "iroh.bind", "").to_string())
   // each bound with that one key: one device id for every endpoint of this device
   let mut bound = 0
   for i in 0..<h.held.length() {
@@ -141,7 +149,7 @@ test "runtime pairing: a first start's endpoints draw one base key between them,
       }
     }
   }
-  pr_must(bound == 2, "both bound with the one key drawn: " + bound.to_string())
+  pr_must(bound == 1, "bound with the one key drawn: " + bound.to_string())
 }
 
 test "runtime pairing: a try dials through the relays of every workspace it waits in, followed here or not" {
@@ -153,11 +161,11 @@ test "runtime pairing: a try dials through the relays of every workspace it wait
   // a second workspace of the account, not followed here, its view with a relay of its own
   h.workspaces.set(IT_WS2, "{\"id\":\"" + IT_WS2 + "\",\"name\":\"B\",\"stations\":[],\"relays\":[\"https://r9.example\"]}")
   sess.core.membership.set_role(IT_WS2, "member")
-  pr_must(!sess.pair_mesh.relays.contains("https://r9.example"), "not on its relay while nothing waits there")
+  pr_must(!pr_sm(sess).relays().contains("https://r9.example"), "not on its relay while nothing waits there")
   pair_dial_k(sess, IT_ST1, [IT_WS2], fn(_ : Result[sync::PairDuplex, String]) -> Unit { () })
   let _ = h.rt.run_ready()
-  pr_must(sess.pair_mesh.relays.contains("https://r9.example"), "dialled through the waiting workspace's relay too")
-  pr_must(sess.pair_mesh.relays.contains("https://r1.example"), "and the account's")
+  pr_must(pr_sm(sess).relays().contains("https://r9.example"), "dialled through the waiting workspace's relay too")
+  pr_must(pr_sm(sess).relays().contains("https://r1.example"), "and the account's")
 }
 
 test "runtime pairing: lock.pair asked outside any task reads its credential of the cloud in a task of its own" {
@@ -209,7 +217,7 @@ fn pr_said_holds(sess : RuntimeSession, c : HeldCall, ws : String) -> Unit {
       _ => ""
     }
   }
-  let base = match sess.pair_mesh.mesh {
+  let base = match pr_sm(sess).now() {
     Some(m) => m.device_id()
     None => panic("the endpoint made")
   }
@@ -261,13 +269,13 @@ test "runtime pairing: a refresh of the followed workspace keeps the relays of a
   pr_must(emitted("\"id\":91") >= 1, "lock.pair answered: " + emitted_text())
   pair_dial_k(sess, RFC_PUB, [IT_WS2], fn(_ : Result[sync::PairDuplex, String]) -> Unit { () })
   pr_answer_store_and_binds(h)
-  pr_must(sess.pair_mesh.mesh.is_some(), "the endpoint made")
-  pr_must(sess.pair_mesh.relays.contains("https://r9.example"), "dialling through B's relay")
+  pr_must(pr_sm(sess).now().is_some(), "the endpoint made")
+  pr_must(pr_sm(sess).relays().contains("https://r9.example"), "dialling through B's relay")
   let binds = pr_held(h, "iroh.bind", "")
   // A's view read again meanwhile: the endpoint kept as it is
   keep_pair_mesh(sess)
   pr_answer_store_and_binds(h)
-  pr_must(sess.pair_mesh.relays.contains("https://r9.example"), "B's relay kept while its try is under way")
+  pr_must(pr_sm(sess).relays().contains("https://r9.example"), "B's relay kept while its try is under way")
   pr_must(pr_held(h, "iroh.bind", "") == binds, "nothing bound again")
   // the try ended by itself (its credential refused for good: failed, still shown): back to the followed workspaces'
   // relays alone
@@ -349,7 +357,7 @@ test "runtime pairing: lock.pair on a cold start, no device id known yet: the pa
   let _ = h.rt.run_ready()
   pr_must(emitted("\"id\":93,\"error\"") == 0, "not refused for want of a key: " + emitted_text())
   pr_answer_store_and_binds(h)
-  pr_must(sess.pair_mesh.mesh.is_some(), "the pairing endpoint made")
+  pr_must(pr_sm(sess).now().is_some(), "the pairing endpoint made")
   pr_must(emitted("\"id\":93") >= 1, "answered once the endpoint is up: " + emitted_text())
   match h.take_fetch(IT_ORIGIN + "/v1/workspaces/" + IT_WS1 + "/credential") {
     Some(c) => pr_said_holds(sess, c, IT_WS1)
@@ -364,12 +372,12 @@ test "runtime pairing: a relay token come while the pairing endpoint is made is 
   answer_me(h, [IT_WS1])
   answer_workspace(h, IT_WS1, [])
   let _ = h.rt.run_ready()
-  pr_must(sess.pair_mesh.making && sess.pair_mesh.mesh is None, "the pairing endpoint being made")
+  pr_must(pr_sm(sess).is_making() && pr_sm(sess).now().is_none(), "the pairing endpoint being made")
   // the key a first start draws (the stood-in shell's random bytes: zeros), the endpoint's id
   let dev = base_codec::hex_encode(mesh::ed25519_sign(Bytes::new(32), Bytes::new(0)).0)
   give_relay_token(sess, dev, sync::MemberCredential::{ credential: "c", issued_at: 0L, expires_at: 4102444800L, relay_url: "", relay_token: "t-pair", relay_token_expires_at: 4102444800L })
   pr_answer_store_and_binds(h)
-  pr_must(sess.pair_mesh.mesh is Some(_), "the pairing endpoint made")
+  pr_must(pr_sm(sess).now().is_some(), "the pairing endpoint made")
   let mut given = 0
   for i in 0..<h.held.length() {
     let c = h.held[i]
@@ -410,6 +418,9 @@ test "runtime pairing: the credential lock.pair reads brings its relay token to 
     None => panic("no credential asked")
   }
   let _ = h.rt.run_ready()
-  let (_, tok, _) = sess.pair_mesh.token
+  let tok = match pr_sm(sess).token() {
+    Some((_, t, _)) => t
+    None => ""
+  }
   pr_must(tok == "t-pair", "the pairing endpoint holds its token: " + tok)
 }

@@ -43,15 +43,12 @@ fn rsm_answer_me(h : Harness, body : String) -> Unit {
   }
 }
 
-/// The stations' endpoint's binds (the pairing endpoint's take `alpns`).
+/// Every endpoint the session bound (the stations' and the pairing one are one).
 fn rsm_station_binds(h : Harness) -> Array[String] {
   let out : Array[String] = []
   for c in h.held {
     if c.op == "iroh.bind" {
-      let s = base_codec::json_stringify(c.args)
-      if !s.contains("alpns") {
-        out.push(s)
-      }
+      out.push(base_codec::json_stringify(c.args))
     }
   }
   out
@@ -76,7 +73,7 @@ fn rsm_three(h : Harness, sess : RuntimeSession) -> Unit {
   pr_answer_store_and_binds(h)
 }
 
-test "runtime station mesh: three stations share one endpoint bound with lookup and /v1/me's relay entries" {
+test "runtime station mesh: three stations and the pairing share one endpoint, bound once with lookup, /v1/me's relay entries and pair_alpn" {
   let h = Harness::new()
   let sess = signed_in_session(h)
   rsm_three(h, sess)
@@ -84,11 +81,15 @@ test "runtime station mesh: three stations share one endpoint bound with lookup 
   rsm_must(binds.length() == 1, "one endpoint for three stations: " + binds.length().to_string())
   rsm_must(binds[0].contains("\"lookup\":true"), "looked up: " + binds[0])
   rsm_must(binds[0].contains("\"relayUrls\":[\"https://r1.example\",\"https://r2.example\"]"), "on /v1/me's relays: " + binds[0])
+  // (an app's one endpoint takes a new device met face to face: the pairing endpoint is the same, `mesh-wire.ts` `takes`)
+  rsm_must(binds[0].contains("\"alpns\":[\"" + base_codec::hex_encode(sync::pair_alpn_text().to_bytes()) + "\"]"), "taking pair_alpn: " + binds[0])
   rsm_must(binds[0].contains("\"relayEntries\":[{\"entry\":\"https://e1.example:8443\",\"relay\":\"https://r2.example\"}]"), "its entries: " + binds[0])
   match sess.station_mesh {
     Some(sm) => rsm_must(sm.made() == 1 && sm.now().is_some(), "made once")
     None => panic("runtime station mesh: none held")
   }
+  // as it came up: a new device's connection waited for on it (`pair_take_loop`)
+  rsm_must(rsm_ops(h, "iroh.accept") >= 1, "a new device's connection waited for on the one endpoint")
   // each station dialled on it, each its own link (by its workspace and endpoint)
   rsm_must(rsm_ops(h, "iroh.connect") == 3, "three dials: " + rsm_ops(h, "iroh.connect").to_string())
   for st in [IT_ST1, IT_ST2, IT_ST3] {
@@ -97,6 +98,10 @@ test "runtime station mesh: three stations share one endpoint bound with lookup 
       None => panic("runtime station mesh: a transport missing")
     }
   }
+  // a new device's dial to a trusted device goes out on the same endpoint: nothing bound again
+  pair_dial_k(sess, IT_ST2, [], fn(_ : Result[sync::PairDuplex, String]) -> Unit { () })
+  pr_answer_store_and_binds(h)
+  rsm_must(rsm_ops(h, "iroh.connect") == 4 && rsm_station_binds(h).length() == 1, "the pairing dial on the one endpoint: " + rsm_ops(h, "iroh.connect").to_string())
 }
 
 test "runtime station mesh: /v1/me's relays and entries retune the one mesh, fewer or others; no station dialled again" {
@@ -166,10 +171,8 @@ test "runtime station mesh: a station let go of leaves the one mesh up; a wake a
     })
     let _ = h.rt.run_ready()
   }
-  // (once a relay for the stations' one endpoint, and once for the pairing endpoint of the same key: never once a
-  // station)
-  rsm_must(sess.pair_mesh.mesh.is_some(), "the pairing endpoint up beside it")
-  rsm_must(rsm_ops(h, "iroh.insertRelay") == 4, "one round of insertRelay on two relays, two endpoints: " + rsm_ops(h, "iroh.insertRelay").to_string())
+  // (once a relay for the session's one endpoint, the pairing one too: never once a station)
+  rsm_must(rsm_ops(h, "iroh.insertRelay") == 2, "one round of insertRelay on two relays: " + rsm_ops(h, "iroh.insertRelay").to_string())
   // one station let go of: its link alone, the endpoint kept
   let closes = rsm_ops(h, "iroh.close")
   send(h, sess, "{\"id\":41,\"call\":\"station.disconnect\",\"params\":{\"station\":\"" + IT_WS1 + "/" + IT_ST1 + "\"}}")
