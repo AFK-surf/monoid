@@ -78,7 +78,7 @@ struct SignInRun {
 
 ///|
 /// What each card holds of the Bitwarden plugin (its logins, one staged to confirm) is of: the plugin as the core said
-/// it read them (signin_bitwarden_vault), let go of wherever the plugin is seen to be otherwise (signin_bitwarden_fresh).
+/// it read them (signin_bitwarden_vault), let go of wherever the plugin is seen to be otherwise (signin_bitwarden_held).
 // moved to 00_init_order.pion: signin_bitwarden_as
 
 ///|
@@ -200,23 +200,56 @@ fn signin_bitwarden_now(core : settings::Core, station : String) -> Option[Strin
 }
 
 ///|
-/// Whether what card `id` holds of the Bitwarden plugin, if anything, is of the plugin as `core` says it is now.
-fn signin_bitwarden_fresh(core : settings::Core, station : String, id : String) -> Bool {
+/// What card `id` holds of the Bitwarden plugin, as `core` says the plugin is now: of it (or nothing held), of it as
+/// it was before, or not known while the topic is not read yet (a new page's, a sensitive topic subscribed again).
+
+#derive(Eq)
+enum SignInHeld {
+  Fresh
+  Stale
+  Unknown
+}
+
+///|
+fn signin_bitwarden_held(core : settings::Core, station : String, id : String) -> SignInHeld {
   match signin_bitwarden_as.get(id) {
-    Option::None => true
-    Some(was) => signin_bitwarden_now(core, station) == Some(was)
+    Option::None => SignInHeld::Fresh
+    Some(was) =>
+    match signin_bitwarden_now(core, station) {
+      Option::None => SignInHeld::Unknown
+      Some(seen) => if seen == was { SignInHeld::Fresh } else { SignInHeld::Stale }
+    }
   }
 }
 
 ///|
-/// A list the core answered card `id` (`v`): taken, held of the plugin as it says it read it, only while `core` says the
-/// plugin is that now (one read before a lock, a lock and unlock, another vault or folder, is not); else what the card
-/// holds of it let go of, and false.
+/// Whether card `id` may act on what it holds of the Bitwarden plugin now: held of it as it was before, let go of (the
+/// card asks anew); not known yet, nothing done and nothing let go of (what the topic says first decides,
+/// signin_foot_node).
+fn signin_bitwarden_may(core : settings::Core, station : String, id : String) -> Bool {
+  match signin_bitwarden_held(core, station, id) {
+    SignInHeld::Fresh => true
+    SignInHeld::Stale => {
+      signin_bitwarden_let_go(id)
+      false
+    }
+    SignInHeld::Unknown => false
+  }
+}
+
+///|
+/// A list the core answered card `id` (`v`): taken, held of the plugin as it says it read it, unless `core` says the
+/// plugin is otherwise now (one read before a lock, a lock and unlock, another vault or folder): then what the card
+/// holds of it let go of, and false. While the topic is not read yet it is held all the same, to be shown or let go of
+/// as the topic's first value says (signin_foot_node).
 fn signin_bitwarden_took(core : settings::Core, station : String, id : String, v : mbt_compat::MbtJson) -> Bool {
   let read = signin_bitwarden_vault(Some(v))
-  if signin_bitwarden_now(core, station) != Some(read) {
-    signin_bitwarden_let_go(id)
-    return false
+  match signin_bitwarden_now(core, station) {
+    Some(now) if now != read => {
+      signin_bitwarden_let_go(id)
+      return false
+    }
+    _ => ()
   }
   signin_bitwarden_as.put(id, read)
   true
@@ -352,8 +385,7 @@ fn signin_op_no_match(ask : sfbase::SignInAsk, all : Array[hostapi::PasswordLogi
 /// accounts, no password) is asked of the core first, once, the button at work meanwhile.
 fn signin_pick_manual(core : settings::Core, station : String, session : String, ask : sfbase::SignInAsk, from : view::View, still : () -> Bool) -> Unit {
   // (what it holds of the plugin as it was before: let go of, the card asks anew)
-  if !signin_bitwarden_fresh(core, station, ask.id) {
-    signin_bitwarden_let_go(ask.id)
+  if !signin_bitwarden_may(core, station, ask.id) {
     return
   }
   let run = signin_run(ask.id)
@@ -376,7 +408,7 @@ fn signin_manual_open(core : settings::Core, station : String, ask : sfbase::Sig
   let r = signin_run(ask.id)
   let all = r.choices.untracked()
   // (its card's: opened only while the card's nodes are made, and of what it holds now)
-  if all.is_empty() || !signin_card_here(ask.id) || !signin_bitwarden_fresh(core, station, ask.id) {
+  if all.is_empty() || !signin_card_here(ask.id) || signin_bitwarden_held(core, station, ask.id) != SignInHeld::Fresh {
     return
   }
   let staged = mbt_compat::opt_map(r.confirm_item.untracked(), fn(l) { l.id }).unwrap_or("")
@@ -549,8 +581,7 @@ fn signin_confirm_send(core : settings::Core, station : String, ask : sfbase::Si
   let r = signin_run(ask.id)
   guard r.confirm_item.untracked() is Some(l) else { return }
   if r.source == "bitwarden" {
-    if !signin_bitwarden_fresh(core, station, ask.id) {
-      signin_bitwarden_let_go(ask.id)
+    if !signin_bitwarden_may(core, station, ask.id) {
       return
     }
     signin_bitwarden(core, station, r.session, ask, item=l.id, account=l.username, expect=r.expect, manual=r.manual)
@@ -587,8 +618,7 @@ fn signin_op(_core : settings::Core, _station : String, ask : sfbase::SignInAsk,
 fn signin_pick(core : settings::Core, station : String, ask : sfbase::SignInAsk, l : hostapi::PasswordLogin) -> Unit {
   let r = signin_run(ask.id)
   if r.source == "bitwarden" {
-    if !signin_bitwarden_fresh(core, station, ask.id) {
-      signin_bitwarden_let_go(ask.id)
+    if !signin_bitwarden_may(core, station, ask.id) {
       return
     }
     signin_bitwarden(core, station, r.session, ask, item=l.id, account=l.username, expect=r.expect, manual=r.manual)

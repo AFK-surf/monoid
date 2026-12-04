@@ -196,18 +196,12 @@ fn signin_foot_node(v : view::View, core : settings::Core, station : String, ses
   let id = fn() { ask().id }
   let step = fn() { signin_steps.get(id()).unwrap_or("") }
   let now = fn() { signals::untracked(ask) }
+  // (what the card holds of the plugin while this node's core has not said yet what the plugin is: not shown, kept)
+  let unknown = fn() { signin_bitwarden_held(core, station, id()) == SignInHeld::Unknown }
   // (what the card holds of the Bitwarden plugin is of the plugin as the core read it (signin_bitwarden_as): this
   // node's core seeing it otherwise, as the node is made or as either changes (locked, turned off, let go of, another
   // vault or folder, a lock and unlock), the card lets go of it; nothing decided while the topic is not read yet)
-  v.reacts(fn() {
-    match signin_bitwarden_as.get(id()) {
-      Some(was) => match signin_bitwarden_now(core, station) {
-        Some(seen) => seen != was
-        Option::None => false
-      }
-      Option::None => false
-    }
-  }, fn(stale) { if stale { signals::untracked(fn() { signin_bitwarden_let_go(id()) }) } }, at_start=true)
+  v.reacts(fn() { signin_bitwarden_held(core, station, id()) == SignInHeld::Stale }, fn(stale) { if stale { signals::untracked(fn() { signin_bitwarden_let_go(id()) }) } }, at_start=true)
   // (a run of op under way ended, as the host's word says: what it said taken, once)
   v.reacts(fn() { mbt_compat::opt_bind(mbt_compat::opt_bind(signin_runs.get(id()), fn(r) { r.run.get() }), fn(run) { run.done() }) is Some(_) }, fn(ended) { if ended { signals::untracked(fn() { signin_took(core, station, now()) }) } })
   // (the login the system's autofill gave for the card's site, as the host's word says it came: sent, the ask let go)
@@ -276,7 +270,7 @@ fn signin_foot_node(v : view::View, core : settings::Core, station : String, ses
           Option::None => sf::t("android-misc.screen.fill.pick", args=[("host", a.site)])
         }
         "confirm_manual" =>
-        match mbt_compat::opt_bind(signin_runs.get(a.id), fn(r) { r.confirm_item.get() }) {
+        match (if unknown() { Option::None } else { mbt_compat::opt_bind(signin_runs.get(a.id), fn(r) { r.confirm_item.get() }) }) {
           Some(l) => {
             let to = signin_bitwarden_to.get(a.id).unwrap_or(settings::station_name(station))
             let account = if l.username == "" { "—" } else { l.username }
@@ -380,6 +374,9 @@ fn signin_foot_node(v : view::View, core : settings::Core, station : String, ses
           }
           if kind is Choosing {
             let choices = fn() {
+              if unknown() {
+                return []
+              }
               mbt_compat::opt_map(signin_runs.get(id()), fn(r) { mbt_compat::arr_mapi(r.choices.get(), fn(i, l) { (i, l) }) }).unwrap_or([])
             }
             col.box(fn(list) {

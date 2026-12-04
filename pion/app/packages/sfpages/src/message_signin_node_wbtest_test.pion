@@ -807,7 +807,7 @@ test "a manual Bitwarden pick whose account changed before it was filled is conf
 /// nothing of the site; a manual list of `items` answered at once, or (any ask of the plugin) held in `held` while
 /// `hold` says. Each list answered says the plugin it was read of, as the core does (signin_bitwarden_read_of): as it
 /// was asked, or, asked while locked, as the core unlocked it for the ask, when it answers.
-fn signin_bitwarden_locking_src(calls : Array[(String, mbt_compat::MbtJson)], items : Array[(String, String, String)], unlocked : signals::Signal[Bool], turns : mbt_compat::Ref[Int], hold : mbt_compat::Ref[Bool], held : Array[(Result[mbt_compat::MbtJson, mbt_compat::MbtJson]) -> Unit], email? : signals::Signal[String], folder? : signals::Signal[String]) -> sfbase::Source {
+fn signin_bitwarden_locking_src(calls : Array[(String, mbt_compat::MbtJson)], items : Array[(String, String, String)], unlocked : signals::Signal[Bool], turns : mbt_compat::Ref[Int], hold : mbt_compat::Ref[Bool], held : Array[(Result[mbt_compat::MbtJson, mbt_compat::MbtJson]) -> Unit], email? : signals::Signal[String], folder? : signals::Signal[String], ready? : signals::Signal[Bool]) -> sfbase::Source {
   let base = signin_bitwarden_manual_src(calls, items)
   let epoch = mbt_compat::ref_new(0)
   let was = mbt_compat::ref_new(unlocked.untracked())
@@ -828,7 +828,10 @@ fn signin_bitwarden_locking_src(calls : Array[(String, mbt_compat::MbtJson)], it
   let email_of = fn() { match email { Some(s) => s.untracked(), None => "lin@example.com" } }
   let folder_of = fn() { match folder { Some(s) => s.untracked(), None => "" } }
   { let b : sfbase::Source = base; sfbase::Source::{ topic_read: fn(name, params) {
-    if name == "passwords" {
+    // (no value yet while not `ready`: a sensitive topic subscribed again, as a new page's is)
+    if name == "passwords" && ready is Some(r) && !r.get() {
+      sfbase::Topic::{ value: Option::None, error: Option::None, version: turns.v }
+    } else if name == "passwords" {
       let u = unlocked.get()
       let n = unlock_of(u)
       let e = match email { Some(s) => s.get(), None => "lin@example.com" }
@@ -1521,5 +1524,133 @@ test "a card held on one page's source, that page gone and the chat opened again
     if asked.length() != 2 { panic("asked once on each page's unlock at \{mbt_compat::double_to_string(w)}: \{asked.length()}") }
     let sent = mbt_compat::arr_filter(calls, fn(c) { settings::text(Some(c.1), "itemId") != "" })
     if !sent.is_empty() { panic("nothing confirmed or sent at \{mbt_compat::double_to_string(w)}") }
+  }
+}
+
+///|
+/// A card on page 1 of a chat (page_entry_source's), then on page 2, whose `passwords` topic has no value until `ready`.
+fn signin_two_pages(w : Double, src : sfbase::Source, page : signals::Signal[Int], post : sfbase::Message) -> ui::Tester {
+  card_new(w, src, fn() { post }, body=Some(fn(b, here, _) {
+    for n in [1, 2] {
+      b.show(fn() { page.get() == n }, fn(p) {
+        let own = sfbase::page_entry_source(src, p, 900 + n)
+        message_card_node(p, here, Some(sfbase::settings_core(own, card_ws)), fn() { post })
+      })
+    }
+  }), begun=signin_host(.NoManager))
+}
+
+///|
+test "a login staged to confirm, the chat opened on a new page whose Bitwarden topic has no value yet: nothing of it shown and 确认填入 does nothing, the login kept; the first value the same, it is shown and confirmed; a lock meanwhile, let go of" {
+  let bw_post = fn() { signin_post_with(more=({ let p : Array[(String, mbt_compat::MbtJson)] = [("origin", mbt_compat::MbtJson::String("https://www.npmjs.com")), ("farview", mbt_compat::MbtJson::False)]; mbt_compat::ordered_map_from_array(p) })) }
+  for w in [760.0, 390.0] {
+    for then in ["same", "locked"] {
+      let at = "\{then} at \{mbt_compat::double_to_string(w)}"
+      let unlocked = signals::signal(true)
+      let ready = signals::signal(true)
+      let turns = mbt_compat::ref_new(1)
+      let hold = mbt_compat::ref_new(false)
+      let held : Array[(Result[mbt_compat::MbtJson, mbt_compat::MbtJson]) -> Unit] = []
+      let calls : Array[(String, mbt_compat::MbtJson)] = []
+      let page = signals::signal(1)
+      let src = signin_bitwarden_locking_src(calls, signin_manual_items(1000), unlocked, turns, hold, held, ready=ready)
+      let t = signin_two_pages(w, src, page, bw_post())
+      t.run_for(ui::move_most_ms)
+      signin_press(t, "用 Bitwarden 登录")
+      signin_press(t, "手动选择条目")
+      t.run_for(motion::dialog_ms)
+      t.click(.TextField, label="搜索")
+      t.type_text("npm")
+      t.run_for(ui::move_most_ms)
+      signin_press(t, "NPM Registry")
+      t.run_for(motion::dialog_ms)
+      if !card_has(t, "确认用「NPM Registry」（kevin）登录 https://www.npmjs.com，填入 Willow 上的浏览器？") { panic("staged on the first page \{at}") }
+      // (a new page, its topic not read yet)
+      turns.v = turns.v + 1
+      ready.set(false)
+      page.set(2)
+      t.run_for(motion::dialog_ms)
+      t.run_for(ui::move_most_ms)
+      if card_has(t, "NPM Registry") || t.find("NPM Registry") is Some(_) { panic("confirmation text visible while the new page has no topic value \{at}") }
+      if t.find("确认填入") is Some(_) {
+        signin_press(t, "确认填入")
+        t.run_for(ui::move_most_ms)
+      }
+      let sent = fn() { mbt_compat::arr_filter(calls, fn(c) { settings::text(Some(c.1), "itemId") != "" }).length() }
+      if sent() != 0 { panic("nothing sent before the first value \{at}") }
+      if then == "locked" {
+        unlocked.set(false)
+      }
+      turns.v = turns.v + 1
+      ready.set(true)
+      t.run_for(motion::dialog_ms)
+      t.run_for(ui::move_most_ms)
+      if then == "same" {
+        if !card_has(t, "确认用「NPM Registry」（kevin）登录 https://www.npmjs.com，填入 Willow 上的浏览器？") { panic("the unchanged selection was lost after an early press \{at}") }
+        signin_press(t, "确认填入")
+        t.run_for(ui::move_most_ms)
+        if sent() != 1 { panic("confirmed once shown again \{at}: \{sent()}") }
+      } else {
+        if card_has(t, "NPM Registry") || t.find("确认填入") is Some(_) { panic("let go of once the first value says locked \{at}") }
+        if t.find("用 Bitwarden 登录") is Option::None { panic("the card asks again from the start \{at}") }
+        if sent() != 0 { panic("nothing sent once locked \{at}") }
+      }
+    }
+  }
+}
+
+///|
+test "a manual list answered while the chat's new page has no Bitwarden topic value yet: held, no panel opened; the first value the same, the card's button opens it without asking again; a lock meanwhile, let go of" {
+  let bw_post = fn() { signin_post_with(more=({ let p : Array[(String, mbt_compat::MbtJson)] = [("origin", mbt_compat::MbtJson::String("https://www.npmjs.com")), ("farview", mbt_compat::MbtJson::False)]; mbt_compat::ordered_map_from_array(p) })) }
+  for w in [760.0, 390.0] {
+    for then in ["same", "locked"] {
+      let at = "\{then} at \{mbt_compat::double_to_string(w)}"
+      let unlocked = signals::signal(true)
+      let ready = signals::signal(true)
+      let turns = mbt_compat::ref_new(1)
+      let hold = mbt_compat::ref_new(false)
+      let held : Array[(Result[mbt_compat::MbtJson, mbt_compat::MbtJson]) -> Unit] = []
+      let calls : Array[(String, mbt_compat::MbtJson)] = []
+      let page = signals::signal(1)
+      let src = signin_bitwarden_locking_src(calls, signin_manual_items(1000), unlocked, turns, hold, held, ready=ready)
+      let t = signin_two_pages(w, src, page, bw_post())
+      t.run_for(ui::move_most_ms)
+      signin_press(t, "用 Bitwarden 登录")
+      hold.v = true
+      signin_press(t, "手动选择条目")
+      if held.length() != 1 { panic("asked \{at}") }
+      turns.v = turns.v + 1
+      ready.set(false)
+      page.set(2)
+      t.run_for(motion::dialog_ms)
+      t.run_for(ui::move_most_ms)
+      (held[0])(signin_bitwarden_manual_read("lin@example.com", "", 0))
+      t.run_for(motion::dialog_ms)
+      t.run_for(ui::move_most_ms)
+      let seen = fn() { card_has(t, "Alpha 0") || t.find("Alpha 0") is Some(_) }
+      if seen() { panic("no panel before the first value \{at}") }
+      if then == "locked" {
+        unlocked.set(false)
+      }
+      turns.v = turns.v + 1
+      ready.set(true)
+      hold.v = false
+      t.run_for(motion::dialog_ms)
+      t.run_for(ui::move_most_ms)
+      if seen() { panic("no panel opened by the first value \{at}") }
+      let asked = fn() { mbt_compat::arr_filter(calls, fn(c) { c.0 == "password.signinFill" && settings::flag(Some(c.1), "manual") }).length() }
+      if then == "same" {
+        if t.find("手动选择条目") is Option::None { panic("valid reply lost before identical topic arrived (the card asks again) \{at}") }
+        signin_press(t, "手动选择条目")
+        t.run_for(motion::dialog_ms)
+        if !seen() { panic("valid reply lost before identical topic arrived \{at}") }
+        if asked() != 1 { panic("nothing asked again \{at}: \{asked()}") }
+      } else {
+        if t.find("用 Bitwarden 登录") is Option::None { panic("the card asks again from the start \{at}") }
+        if seen() { panic("nothing of the vault once locked \{at}") }
+      }
+      let sent = mbt_compat::arr_filter(calls, fn(c) { settings::text(Some(c.1), "itemId") != "" })
+      if !sent.is_empty() { panic("nothing confirmed or sent \{at}") }
+    }
   }
 }
