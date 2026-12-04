@@ -192,7 +192,7 @@ typedef struct fake_server {
 
 static fake_server_t g_srv;
 
-static void wait_srv_atomic_ge(const _Atomic int *counter, int target, int timeout_sec) {
+static void wait_srv_atomic_ge_at(const _Atomic int *counter, int target, int timeout_sec, int line) {
     struct timespec deadline;
     clock_gettime(CLOCK_REALTIME, &deadline);
     deadline.tv_sec += timeout_sec;
@@ -200,8 +200,8 @@ static void wait_srv_atomic_ge(const _Atomic int *counter, int target, int timeo
     while (atomic_load(counter) < target && !g_srv.shutdown) {
         int rc = pthread_cond_timedwait(&g_srv.cv, &g_srv.mu, &deadline);
         if (rc == ETIMEDOUT && atomic_load(counter) < target) {
-            fprintf(stderr, "[live_net_e2e] TIMEOUT waiting for server counter >= %d (got %d)\n",
-                    target, atomic_load(counter));
+            fprintf(stderr, "[live_net_e2e] TIMEOUT at line %d waiting for server counter >= %d (got %d)\n",
+                    line, target, atomic_load(counter));
             pthread_mutex_unlock(&g_srv.mu);
             abort();
         }
@@ -209,7 +209,7 @@ static void wait_srv_atomic_ge(const _Atomic int *counter, int target, int timeo
     pthread_mutex_unlock(&g_srv.mu);
 }
 
-static void wait_srv_atomic_eq(const _Atomic int *counter, int target, int timeout_sec) {
+static void wait_srv_atomic_eq_at(const _Atomic int *counter, int target, int timeout_sec, int line) {
     struct timespec deadline;
     clock_gettime(CLOCK_REALTIME, &deadline);
     deadline.tv_sec += timeout_sec;
@@ -217,14 +217,18 @@ static void wait_srv_atomic_eq(const _Atomic int *counter, int target, int timeo
     while (atomic_load(counter) != target && !g_srv.shutdown) {
         int rc = pthread_cond_timedwait(&g_srv.cv, &g_srv.mu, &deadline);
         if (rc == ETIMEDOUT && atomic_load(counter) != target) {
-            fprintf(stderr, "[live_net_e2e] TIMEOUT waiting for server counter == %d (got %d)\n",
-                    target, atomic_load(counter));
+            fprintf(stderr, "[live_net_e2e] TIMEOUT at line %d waiting for server counter == %d (got %d)\n",
+                    line, target, atomic_load(counter));
             pthread_mutex_unlock(&g_srv.mu);
             abort();
         }
     }
     pthread_mutex_unlock(&g_srv.mu);
 }
+
+// Each wait names the line it waits at when it times out.
+#define wait_srv_atomic_ge(counter, target, timeout_sec) wait_srv_atomic_ge_at((counter), (target), (timeout_sec), __LINE__)
+#define wait_srv_atomic_eq(counter, target, timeout_sec) wait_srv_atomic_eq_at((counter), (target), (timeout_sec), __LINE__)
 
 static void write_all_fd(int fd, const char *buf, size_t len) {
     size_t off = 0;
@@ -365,6 +369,10 @@ static void *handle_client_body(int fd, int *counted) {
     if (header_end == 0) {
         close(fd);
         return NULL;
+    }
+    if (getenv("E2E_TRACE") != NULL) {
+        const char *eol = strstr(buf, "\r\n");
+        fprintf(stderr, "[srv] %.*s\n", eol ? (int)(eol - buf) : 80, buf);
     }
 
     if (strncmp(buf, "GET /v1/events", 14) == 0 && atomic_load(&g_srv.enable_cloud_ws)) {
@@ -724,12 +732,15 @@ static void *handle_client_body(int fd, int *counted) {
         return NULL;
     }
 
-    if (strncmp(buf, "GET /lock ", 10) == 0 && atomic_load(&g_srv.serve_ws1_lock)) {
+    // The core reads a station's lock as `GET /lock?after=<seq held>` (`cc_lock_read.pion` `lock_read_ask_k`).
+    if ((strncmp(buf, "GET /lock ", 10) == 0 || strncmp(buf, "GET /lock?", 10) == 0) && atomic_load(&g_srv.serve_ws1_lock)) {
         send_http_json(
             fd,
             200,
             "OK",
-            "{\"head\":{\"seq\":0,"
+            // `told`: a Node station's own word on its lock (`station/src/mesh/serve.ts` `serves`), the one a read
+            // counts (`cc_lock_read.pion`, `lock.ts` `readLockOnce`'s `serving`).
+            "{\"serves\":[\"told\"],\"head\":{\"seq\":0,"
             "\"hash\":\"133454df5fac09e1946014d43cc066d2daed6c1108a806366ed51ccec959e409\","
             "\"genesis\":\"133454df5fac09e1946014d43cc066d2daed6c1108a806366ed51ccec959e409\"},"
             "\"entries\":[{\"v\":1,\"ws\":\"" WS1_ID "\",\"seq\":0,\"prev\":null,\"at\":1700000000,\"kind\":\"genesis\","
@@ -968,7 +979,12 @@ int main(void) {
     char *m_cloud = wait_for_matching_msg(&g_host, "\"id\":1,", "\"workspace\":\"" WS1_ID "\"", 10);
     printf("[live_net_e2e] #1 cloud.sync W1 -> %s\n", m_cloud);
     assert(strstr(m_cloud, "\"email\":\"alice@still.fail\"") != NULL);
-    assert(strstr(m_cloud, "\"stations\":1") != NULL);
+    // The reply is `stale` where a `/v1/me` read begun after this one (the events socket opening) committed first
+    // (`can_commit_workspace`): what is committed is then the linked read's. Wait for the committed view itself.
+    assert(strstr(m_cloud, "\"stations\":1") != NULL || strstr(m_cloud, "\"stale\":true") != NULL);
+    send_json("{\"id\":9101,\"subscribe\":{\"topic\":\"stations\",\"scope\":\"" WS1_ID "\"},\"keyed\":true}");
+    wait_for_matching_msg(&g_host, "\"id\":9101,", "Live Station", 10);
+    send_json("{\"id\":9101,\"unsubscribe\":true}");
 
     send_json("{\"id\":102,\"call\":\"cloud.sync\",\"params\":{\"workspace\":\"" WS2_ID "\"}}");
     wait_for_matching_msg(&g_host, "\"id\":102,", "\"workspace\":\"" WS2_ID "\"", 10);
@@ -1435,12 +1451,17 @@ int main(void) {
         char *m_gated_draft = wait_for_matching_msg(&g_host, "\"id\":604,", NULL, 10);
         assert(strstr(m_gated_draft, "persisted-alice-draft") == NULL);
 
-        // P1-3 E2E: On unbound `:memory:` with sibling Bob still listed, `account.switch("u-bob")`
-        // MUST fail with `account_sub_mismatch` and MUST NOT bind `:memory:` or open read gate!
+        // On unbound `:memory:` with sibling Bob still listed, `account.switch("u-bob")` mounts Bob's own
+        // database (`account_switch.pion`, as `accounts.ts` switches to an account signed in here), never
+        // Alice's: her draft stays unreadable.
         send_json("{\"id\":6041,\"call\":\"account.switch\",\"params\":{\"account\":\"u-bob\"}}");
-        wait_for_matching_msg(&g_host, "\"id\":6041,", "account_sub_mismatch", 10);
-        send_json("{\"id\":6042,\"call\":\"workspaces.list\",\"params\":{}}");
-        wait_for_matching_msg(&g_host, "\"id\":6042,", "\"workspaces\":[]", 10);
+        wait_for_matching_msg(&g_host, "\"id\":6041,", "\"sub\":\"u-bob\"", 10);
+        send_json("{\"id\":6042,\"call\":\"draft.get\",\"params\":{\"key\":\"new:" WS1_ID "\"}}");
+        char *m_bob_draft = wait_for_matching_msg(&g_host, "\"id\":6042,", NULL, 10);
+        assert(strstr(m_bob_draft, "persisted-alice-draft") == NULL);
+        // Bob's own database is the one mounted, and readable at once (not after a restart).
+        send_json("{\"id\":6043,\"call\":\"settings.get\",\"params\":{\"key\":\"bob_marker\"}}");
+        wait_for_matching_msg(&g_host, "\"id\":6043,", "\"value\":\"bob-private-marker-phase9\"", 10);
 
         // Verify disk `accounts` ALREADY has ONLY `u-bob` (`u-live` synchronously CAS-removed)!
         af = fopen(accts_path, "r");
@@ -1476,7 +1497,7 @@ int main(void) {
         // Hard-assert Bob's private `account-u-bob.db` is genuinely mounted & hydrated (`bob_marker` readable)!
         send_json("{\"id\":607,\"call\":\"settings.get\",\"params\":{\"key\":\"bob_marker\"}}");
         wait_for_matching_msg(&g_host, "\"id\":607,", "\"value\":\"bob-private-marker-phase9\"", 10);
-        printf("[live_net_e2e] Phase 9 PASSED (sync 401 removal + P1-3 account.switch guard + 0ms stop + cold-boot Bob mount)\n");
+        printf("[live_net_e2e] Phase 9 PASSED (sync 401 removal + account.switch to sibling Bob + 0ms stop + cold-boot Bob mount)\n");
     }
 
     // ── PHASE 10 (R14 single-source-of-truth `<dir>/accounts` + startup `sync_dir` fence + native lock hydration + prefs isolation):

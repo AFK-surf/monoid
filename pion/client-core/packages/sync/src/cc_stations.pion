@@ -48,6 +48,12 @@ fn ClientCore::bind_admitted_epoch_getter(
   ev.set_serving_link_getter(serving_link_getter)
 }
 
+/// `transport` saying this core's build both ways, as every station attached here says it (`station_build.pion`):
+/// for a transport set in place without `attach_station_transport` (`core_runtime`'s loopback station).
+pub fn ClientCore::with_own_build(self : ClientCore, transport : StationTransport) -> StationTransport {
+  transport.with_build(self.build_said)
+}
+
 /// Attach a station-specific `StationTransport` to `local_outbox`, `StationEvents`, and `SyncScheduler`,
 /// binding extra stations to their own workspace (explicit `workspace` -> `MembershipAuthority` ->
 /// `self.workspace`), persisting canonical station bindings, enforcing the unified read gate, restarting
