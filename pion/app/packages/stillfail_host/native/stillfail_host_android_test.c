@@ -19,6 +19,7 @@
 #include <assert.h>
 #include <jni.h>
 #include <pthread.h>
+#include <sched.h>
 #include <stdarg.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -36,6 +37,16 @@ static host_shell_init_android_fn host_android_lookup_shell_init(void **out_hand
 }
 
 #include "stillfail_host_android.c"
+
+/* Case 23: the core says `fatal` just before its start's AdbCore.bound true takes the lock (as its thread would there). */
+static int g_fatal_before_bind = 0;
+static void core_says(const char *json, const uint8_t *bytes, size_t blen);
+static void host_android_test_before_bound(jboolean on) {
+  if (g_fatal_before_bind && on == JNI_TRUE) {
+    g_fatal_before_bind = 0;
+    core_says("{\"fatal\":\"the engine died before it was bound\"}", NULL, 0);
+  }
+}
 
 /* ---------- Fake JNI state ---------- */
 
@@ -476,9 +487,32 @@ static jfieldID JNICALL fk_get_static_fid(JNIEnv *env, jclass cls, const char *n
   return NULL;
 }
 
+/* Case 22: the core says `fatal` on its own thread just as its start binds AdbCore (after it looked, before it wrote). */
+static int g_fatal_on_bind = 0;
+static pthread_t g_fatal_thread;
+static int g_fatal_thread_up = 0;
+static void core_says(const char *json, const uint8_t *bytes, size_t blen);
+static void *fatal_thread_fn(void *arg) {
+  (void)arg;
+  core_says("{\"fatal\":\"the engine died as it was bound\"}", NULL, 0);
+  return NULL;
+}
+
 static void JNICALL fk_set_static_bool(JNIEnv *env, jclass cls, jfieldID fid, jboolean v) {
   (void)env;
   assert(!g_exception_pending);
+  if (g_fatal_on_bind && v == JNI_TRUE) {
+    g_fatal_on_bind = 0;
+    assert(pthread_create(&g_fatal_thread, NULL, fatal_thread_fn, NULL) == 0);
+    g_fatal_thread_up = 1;
+    while (!atomic_load(&g_host_core_dead)) sched_yield();
+    /* (where the binding holds no lock that `fatal`'s write waits on, let it write first, as it can) */
+    if (pthread_mutex_trylock(&g_host_bound_lock) == 0) {
+      pthread_mutex_unlock(&g_host_bound_lock);
+      assert(pthread_join(g_fatal_thread, NULL) == 0);
+      g_fatal_thread_up = 0;
+    }
+  }
   fake_obj_t *c = (fake_obj_t *)cls;
   assert(c && c->kind == FK_CLS_ADB && c->is_global);
   assert(fid == (jfieldID)&g_fid_bound_tag);
@@ -582,6 +616,8 @@ static void reset_all(void) {
   g_core_stops = 0;
   g_core_fail = 0;
   g_core_fatal_inline = 0;
+  g_fatal_on_bind = 0;
+  g_fatal_before_bind = 0;
   g_shell_at_start = -1;
   g_send_unlocked = 0;
   g_shell_init_bad = 0;
@@ -1051,12 +1087,42 @@ int main(void) {
     Java_dev_mbui_CoreHost_stopAlone(&g_fake_env, NULL);
   }
 
+  /* 22. `fatal` said on the core's thread between its start's look at it and its writing AdbCore.bound true: left
+   *     unbound (never true after the core died), not running, and the next startAlone starts another. */
+  reset_all();
+  g_data_dir_val = dir12;
+  jstring cloud22 = fk_string("https://app.still.fail");
+  g_fatal_on_bind = 1;
+  assert(Java_dev_mbui_CoreHost_startAlone(&g_fake_env, NULL, cloud22, JNI_FALSE) == JNI_FALSE ||
+         Java_dev_mbui_CoreHost_running(&g_fake_env, NULL) == JNI_FALSE);
+  if (g_fatal_thread_up) {
+    assert(pthread_join(g_fatal_thread, NULL) == 0);
+    g_fatal_thread_up = 0;
+  }
+  assert(g_adb_bound_val == JNI_FALSE && Java_dev_mbui_CoreHost_running(&g_fake_env, NULL) == JNI_FALSE);
+  assert(Java_dev_mbui_CoreHost_startAlone(&g_fake_env, NULL, cloud22, JNI_FALSE) == JNI_TRUE);
+  assert(g_core_stops == 1 && g_core_starts == 2 && g_adb_bound_val == JNI_TRUE);
+  Java_dev_mbui_CoreHost_stopAlone(&g_fake_env, NULL);
+  fk_delete_local_ref(&g_fake_env, cloud22);
+
+  /* 23. `fatal` said after its start looked at it, before AdbCore.bound true took its lock: never written true. */
+  reset_all();
+  g_data_dir_val = dir12;
+  jstring cloud23 = fk_string("https://app.still.fail");
+  g_fatal_before_bind = 1;
+  assert(Java_dev_mbui_CoreHost_startAlone(&g_fake_env, NULL, cloud23, JNI_FALSE) == JNI_FALSE);
+  assert(g_adb_bound_val == JNI_FALSE && g_fatal_before_bind == 0);
+  assert(Java_dev_mbui_CoreHost_startAlone(&g_fake_env, NULL, cloud23, JNI_FALSE) == JNI_TRUE);
+  assert(g_adb_bound_val == JNI_TRUE);
+  Java_dev_mbui_CoreHost_stopAlone(&g_fake_env, NULL);
+  fk_delete_local_ref(&g_fake_env, cloud23);
+
   reset_all();
   /* Clean up temporary directories. */
   char rm_cmd[600];
   snprintf(rm_cmd, sizeof(rm_cmd), "rm -rf '%s'", base);
   (void)system(rm_cmd);
 
-  printf("stillfail_host_android_test: all 21 cases passed\n");
+  printf("stillfail_host_android_test: all 23 cases passed\n");
   return 0;
 }

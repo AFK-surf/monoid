@@ -5,7 +5,7 @@
 # (`*hermes*`, `core.hbc`, `*stillfail_engine*`, `libmbui_core*`, `fbjni`, `jsi`), or where a program (each program and
 # library given: every one the app ships) links or names them: a library it loads (otool -L, readelf's NEEDED, a PE's
 # imported DLLs) or a symbol it defines or asks for (`sf_engine_*`, the engine's; `hermes`, `facebook`, `jsi::`; nm,
-# `nm -D` on Linux; a PE's imports alone, as it has no symbol table). Fail-closed: a program missing or empty, a tool
+# and `nm -D` too on Linux; a PE's imports alone, as it has no symbol table). Fail-closed: a program missing or empty, a tool
 # missing, or one that cannot read a program fails it as an offence would. Every offence is said before it fails.
 # NM / OTOOL / OBJDUMP / READELF name the tools (default: the system's, else LLVM's on PATH).
 set -eu
@@ -50,8 +50,14 @@ for p in "$@"; do
   [ -z "$hits" ] || say "$(basename "$p") loads $(printf '%s' "$hits" | tr '\n' ' ')"
   # (a PE has no symbol table: its imports above say what it links)
   [ "$PLATFORM" != windows ] || continue
-  if [ "$PLATFORM" = linux ]; then syms=$("$NM_TOOL" -D "$p" 2>&1) || { say "nm cannot read $p: $syms"; continue; }
-  else syms=$("$NM_TOOL" "$p" 2>&1) || { say "nm cannot read $p: $syms"; continue; }; fi
+  # (its own symbol table, what a program linked statically names; on Linux its dynamic one too, all a stripped
+  # program keeps: nm says "no symbols" of a stripped one's own and ends 0, GNU's and LLVM's alike)
+  syms=$("$NM_TOOL" "$p" 2>&1) || { say "nm cannot read $p: $syms"; continue; }
+  if [ "$PLATFORM" = linux ]; then
+    dyn=$("$NM_TOOL" -D "$p" 2>&1) || { say "nm -D cannot read $p: $dyn"; continue; }
+    syms="$syms
+$dyn"
+  fi
   hits=$(printf '%s\n' "$syms" | awk '{print $NF}' | grep -E '(^|_)sf_engine_|[Hh]ermes|facebook|jsi::' | head -20 || true)
   [ -z "$hits" ] || say "$(basename "$p") names $(printf '%s' "$hits" | tr '\n' ' ')"
 done

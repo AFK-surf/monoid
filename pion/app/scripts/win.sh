@@ -53,6 +53,8 @@ esac
 case ${STILLFAIL_UI:-pion} in pion) ;; *) echo "win.sh: the UI is pion's alone, not $STILLFAIL_UI" >&2; exit 1 ;; esac
 STILLFAIL_CORE=${STILLFAIL_CORE:-ts}
 case $STILLFAIL_CORE in ts | pion) ;; *) echo "win.sh: STILLFAIL_CORE is ts or pion, not $STILLFAIL_CORE" >&2; exit 1 ;; esac
+# (the Pion core's installer apart from the Hermes core's: out/setup-pion, out/setup-pion-arm64)
+[ "$STILLFAIL_CORE" = ts ] || SETUP_OUT=${SETUP_OUT/out\/setup/out\/setup-pion}
 # (sourced with MBUI_IN_WIN_SH=1, test/app-nomoon-fallbacks.test.ts: its functions alone, nothing fetched or built)
 if [ -z "${MBUI_IN_WIN_SH:-}" ]; then
   # (its commands, the dispatch's at its end: a word not among them refused before anything is fetched;

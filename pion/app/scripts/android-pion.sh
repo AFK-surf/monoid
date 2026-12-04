@@ -278,5 +278,13 @@ if [ "$STILLFAIL_CORE" = pion ]; then
     echo "android-pion.sh: STILLFAIL_CORE=pion's $APK_FILE carries the above of Hermes" >&2
     exit 1
   fi
+  # (and every native library it carries, whatever its name: what it loads and what it names, read with the NDK's tools)
+  sos=$(printf '%s\n' "$entries" | grep -E '^lib/[^/]+/[^/]+\.so$' || true)
+  [ -n "$sos" ] || { echo "android-pion.sh: $APK_FILE carries no native library" >&2; exit 1; }
+  rm -rf "$OUT/apk-libs" && mkdir -p "$OUT/apk-libs"
+  unzip -q -o "$APK_FILE" 'lib/*' -d "$OUT/apk-libs"
+  NDK_BIN="$NDK/toolchains/llvm/prebuilt/$HOST_TAG/bin"
+  printf '%s\n' "$sos" | sed "s|^|$OUT/apk-libs/|" | tr '\n' '\0' |
+    READELF="$NDK_BIN/llvm-readelf" NM="$NDK_BIN/llvm-nm" xargs -0 sh "$D/check-zero-hermes.sh" linux "$OUT/apk-libs" || exit 1
 fi
 echo "android-pion.sh: STILLFAIL_UI=pion STILLFAIL_CORE=$STILLFAIL_CORE APK in $(secs $T0 $(now)) s (libinvar_android.so $(size "$jni/libinvar_android.so") B:$(secs $T0 $T1) s, packed $(secs $T2 $(now)) s)"

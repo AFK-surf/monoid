@@ -497,7 +497,17 @@ static void host_android_bind_adb(JNIEnv *env) {
   pthread_mutex_unlock(&g_host_lock);
 }
 
-/* AdbCore.bound: true only while a core runs to take what AdbCore sends (android_core.c adb_bind). */
+#ifdef STILLFAIL_HOST_ANDROID_TEST
+/* (the test's: what happens on another thread just before a write of AdbCore.bound takes its lock) */
+static void host_android_test_before_bound(jboolean on);
+#endif
+
+/* Every write of AdbCore.bound, one at a time: a start's `true` and its core's `fatal`'s `false` never cross. */
+static pthread_mutex_t g_host_bound_lock = PTHREAD_MUTEX_INITIALIZER;
+
+/* AdbCore.bound: true only while a core runs to take what AdbCore sends (android_core.c adb_bind). `true` is written
+ * only while no `fatal` was said (looked at under the lock its `false` takes too, which `fatal` writes after marking
+ * the core dead): a core that dies as it is bound is left unbound, whichever comes first. */
 static void host_android_adb_bound(jboolean on) {
   pthread_mutex_lock(&g_host_lock);
   jclass cls = g_host_adb_cls;
@@ -506,8 +516,15 @@ static void host_android_adb_bound(jboolean on) {
   if (!cls || !bound) return;
   JNIEnv *env = host_android_env(NULL);
   if (!env) return;
-  (*env)->SetStaticBooleanField(env, cls, bound, on);
-  host_android_cleared(env);
+#ifdef STILLFAIL_HOST_ANDROID_TEST
+  host_android_test_before_bound(on);
+#endif
+  pthread_mutex_lock(&g_host_bound_lock);
+  if (!on || !atomic_load_explicit(&g_host_core_dead, memory_order_acquire)) {
+    (*env)->SetStaticBooleanField(env, cls, bound, on);
+    host_android_cleared(env);
+  }
+  pthread_mutex_unlock(&g_host_bound_lock);
 }
 
 /* Whether the core said this to the app's Java: its id (written first, `{"id":`) from HOST_JAVA_IDS on. */
