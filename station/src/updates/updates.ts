@@ -49,7 +49,8 @@ import { dirname, join, parse } from "node:path";
 import { type Clock, Effect, Fiber, Schedule } from "effect";
 import { Fibers } from "../ops/fibers.ts";
 import type { ConfigFile } from "../ops/config.ts";
-import { type Lang, stationLang, tr } from "../ops/i18n.ts";
+import { type Lang, Said, stationLang, tr } from "../ops/i18n.ts";
+import { code } from "../ops/notice-code.ts";
 import { log } from "../ops/log.ts";
 import { forgetShellPaths, withShellCommand } from "../ops/shell-path.ts";
 import type { RuntimeKind } from "../agents/runtime.ts";
@@ -1196,8 +1197,8 @@ export class Updates {
     }
     await this.codexRecovery;
     const actual = this.items.codex.version;
-    if (actual === null) throw refused(lang, "station.notice.codexVersionUnknown");
-    if (runningVersion !== null && !newer(runningVersion, actual)) throw refused(lang, "station.notice.codexNoNewVersion");
+    if (actual === null) throw new Said(code("station.notice.codexVersionUnknown"), lang);
+    if (runningVersion !== null && !newer(runningVersion, actual)) throw new Said(code("station.notice.codexNoNewVersion"), lang);
   }
 
   private async updateOldCodexOnce(runningVersion: string | null, lang: Lang) {
@@ -1215,8 +1216,8 @@ export class Updates {
     await this.update("codex", lang);
     await this.waitForCodexUpdate(lang);
     const after = this.items.codex.version;
-    if (after === null) throw refused(lang, "station.notice.codexVersionUnknown");
-    if (before !== null && !newer(before, after)) throw refused(lang, "station.notice.codexNoNewVersion");
+    if (after === null) throw new Said(code("station.notice.codexVersionUnknown"), lang);
+    if (before !== null && !newer(before, after)) throw new Said(code("station.notice.codexNoNewVersion"), lang);
   }
 
   private waitForCodexUpdate(lang: Lang): Promise<void> {

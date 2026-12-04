@@ -16,32 +16,9 @@ fn relay_token_path(sep : String, data : String) -> String {
 /// The token kept, unless it expired by `now_wall_ms` or none is readable ("").
 pub fn load_relay_token(sep : String, data : String, now_wall_ms : Int64) -> String {
   match station_sys::read_file_strict_capped(relay_token_path(sep, data), 16384L) {
-    Ok(b) => {
-      match base_codec::json_parse(b.to_string()) {
-        base_codec::JsonParseResult::Ok(j) => {
-          match station_cloud::relay_token_of(j) {
-            Some((token, expires_at)) => if expires_at * 1000L > now_wall_ms { token } else { "" }
-            None => ""
-          }
-        }
-        base_codec::JsonParseResult::Err(_) => ""
-      }
-    }
+    Ok(b) => station_cloud::relay_token_kept(b.to_string(), now_wall_ms)
     Err(_) => ""
   }
-}
-
-/// Whether the endpoint bound with `bound` is owed the token held now (`now`): one came while it was bound, which
-/// `give_relay_token` did not give it, the endpoint not bound yet.
-pub fn relay_token_owed(bound : String, now : String) -> Bool {
-  now.length() > 0 && now != bound
-}
-
-/// `{"token":...,"expires_at":...}` as Node writes it.
-pub fn relay_token_file_text(token : String, expires_at : Int64) -> String {
-  base_codec::json_stringify(
-    base_codec::json_obj([("token", base_codec::json_str(token)), ("expires_at", base_codec::json_int64(expires_at))]),
-  )
 }
 
 /// A token the cloud gave: handed on to the rescue, kept and written when it is new, and given every relay the endpoint
@@ -56,7 +33,7 @@ fn DaemonLoop::take_relay_token(self : DaemonLoop, token : String, expires_at : 
   self.hand_rescue_relay_token(true)
   let path = relay_token_path(self.sep, self.data)
   let _ = station_sys::mkdir_p(nodepath::dirname(self.sep, path))
-  if !station_sys::write_file_atomic(path, relay_token_file_text(token, expires_at).to_bytes(), mode=384) {
+  if !station_sys::write_file_atomic(path, station_cloud::relay_token_file_text(token, expires_at).to_bytes(), mode=384) {
     self.log("the relay token was not kept")
   }
   self.give_relay_token()

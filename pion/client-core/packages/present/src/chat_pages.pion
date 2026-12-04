@@ -134,7 +134,11 @@ pub fn merge_messages(entries : Array[(Int, base_codec::Json)], lang : String) -
           continue
         }
       }
-      let text = match cj_get(edit, "text") { Some(t) => t; None => base_codec::json_str("") }
+      // (an edit with no words, none given or null, changes nothing more: `entries.ts` `mergeNow`, `chat_view`)
+      let text = match cj_get(edit, "text") {
+        Some(base_codec::Json::Str(t)) => base_codec::json_str(t)
+        _ => continue
+      }
       let changed = !cj_eq(text, cj_at(m, "text"))
       m = cj_with(m, "text", text)
       m = cj_with(m, "attachments", match cj_get(edit, "attachments") { Some(a) => a; None => base_codec::json_arr([]) })

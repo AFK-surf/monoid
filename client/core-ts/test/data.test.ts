@@ -686,6 +686,24 @@ test("a_logs_items_are_written_once_and_read_by_range", async () => {
   runner.shutdown();
 });
 
+test("putItems_batches_multi_row_transcript_inserts", async () => {
+  const { data, open, db, runner } = fresh();
+  await open();
+  const before200 = db().writes().length;
+  data.putItems("transcript", "w/a", "k-batch", Array.from({ length: 200 }, (_, i) => [i, { i, text: `item-${i}` }]));
+  await flush();
+  assert.ok(db().writes().length - before200 <= 2, `expected <= 2 writes for 200 rows, got ${db().writes().length - before200}`);
+  assert.deepEqual(data.logSpan("transcript", "w/a", "k-batch"), { min: 0, max: 199, count: 200 });
+  // Crosses the 200-row batch chunk boundary cleanly.
+  const before450 = db().writes().length;
+  data.putItems("transcript", "w/a", "k-batch-big", Array.from({ length: 450 }, (_, i) => [i, { i }]));
+  await flush();
+  assert.ok(db().writes().length - before450 <= 4, `expected <= 4 writes for 450 rows, got ${db().writes().length - before450}`);
+  assert.deepEqual(data.logSpan("transcript", "w/a", "k-batch-big"), { min: 0, max: 449, count: 450 });
+  assert.deepEqual(data.logRange("transcript", "w/a", "k-batch-big", 448, 449).get(449), { i: 449 });
+  runner.shutdown();
+});
+
 test("what_is_kept_of_each_chat_is_counted_and_forgotten", async () => {
   const { data, open, runner } = fresh();
   await open();

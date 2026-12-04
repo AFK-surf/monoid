@@ -947,3 +947,127 @@ test "rig_bootstrap: dual-sig workspace-key add promotes after lock pin, forged 
     Err(e) => panic("expected Ok(BusOutside) with hears_outside=true: " + e)
   }
 }
+
+test "rig_bootstrap: Pion lock_bodies_given_to serves bodies to vouched rigs and withholds from unvouched rigs (on and off)" {
+  let now_s : Int64 = 1796000100L
+  let ws = "ws-rig-bodies-parity"
+  let (_, st_pub, _) = test_wd_seed(240)
+  let (lin_seed, lin_pub, _) = test_wd_seed(241)
+  let (_, lin_base, _) = test_wd_seed(242)
+  let (_, rig_pub, _) = test_wd_seed(243)
+  let (_, rig_unvouched, _) = test_wd_seed(245)
+  let (lin_gen, lin_root) = wa1_make_person_gen(lin_seed, lin_pub, "sub-lin", "lin@example.com", "Lin")
+
+  let mfs = MemCloudFs::new()
+  let cs = station_cloud::CloudState::{
+    provider: None, origin: "https://app.still.fail", station: st_pub, workspace: ws,
+    workspace_name: "Demo", workspace_emoji: None, workspace_icon: None, name: "main",
+    relay_url: "https://r.example", relay_urls: ["https://r.example"], stillfail_relays: None,
+    relay_entries: [], relay_entry_targets: Map::new(), mesh_relays: None,
+    grant_keys: base_codec::json_obj([]), peers: [], revocations: [], gateway_keys: None,
+    removed_at: None, removed_code: None, joined: [],
+    rigs: [
+      station_cloud::Rig::{ id: rig_pub, name: "worker", owner: "sub-lin", owner_email: "lin@example.com", owner_name: "Lin", version: None },
+      station_cloud::Rig::{ id: rig_unvouched, name: "worker2", owner: "sub-lin", owner_email: "lin@example.com", owner_name: "Lin", version: None },
+    ],
+    ways: None, rig: None, rig_pending: Map::new(), full_pending: Map::new(), rig_due: [],
+  }
+  test_wd_assert(station_cloud::write_state("/rboot-bodies", cs, mfs.as_fs()) is Ok(_), "write_state")
+  let cloud = station_cloud::CloudStore::open("/rboot-bodies", mfs.as_fs())
+  let _ = rboot_pin_moved_lock(cloud, ws, lin_seed, lin_pub, lin_base, lin_root, now_s)
+
+  let lc = station_rules_bridge::lock_crypto()
+  let lin_tag = lock::ws_tag(ws, lin_root, lc)
+  let mk_body = fn(fields : Array[(String, form::Json)]) -> (form::Json, String) {
+    let b = form::Json::Obj(fields)
+    let h = match lock::body_hash(b, lc) { Ok(v) => v, Err(_) => panic("body_hash") }
+    (b, h)
+  }
+  let (open_body, open_h) = mk_body([
+    ("ws", form::Json::Str(ws)),
+    ("kind", form::Json::Str("open")),
+    ("email", form::Json::Str("lin@example.com")),
+    ("origins", form::Json::Arr([form::Json::Str("https://app.still.fail")])),
+    ("rp_id", form::Json::Str("app.still.fail")),
+    ("cloud_keys", form::Json::Obj([("keys", form::Json::Arr([]))])),
+    ("prev", form::Json::Null),
+    ("salt", form::Json::Str("00000000000000000000000000000001")),
+  ])
+  let (st_body, st_h) = mk_body([
+    ("ws", form::Json::Str(ws)),
+    ("kind", form::Json::Str("station")),
+    ("key", form::Json::Str(st_pub)),
+    ("prev", form::Json::Str(open_h)),
+    ("salt", form::Json::Str("00000000000000000000000000000002")),
+  ])
+  let sign_ws = fn(seq : Int, prev : String, h : String, at_s : Int64) -> (form::Json, String) {
+    let e = test_wd_sign_entry(lin_seed, lin_pub, [
+      ("v", form::Json::Num(1.0)),
+      ("ws", form::Json::Str("person:sub-lin")),
+      ("seq", form::Json::Num(seq.to_double())),
+      ("prev", form::Json::Str(prev)),
+      ("at", form::Json::Num(at_s.to_double())),
+      ("kind", form::Json::Str("ws")),
+      ("body", form::Json::Obj([("t", form::Json::Str(lin_tag)), ("h", form::Json::Str(h))])),
+    ])
+    (e, station_cloud::hash_of_entry(e))
+  }
+  let (le1, le1_h) = sign_ws(1, lin_root, open_h, now_s + 1L)
+  let (le2, le2_h) = sign_ws(2, le1_h, st_h, now_s + 2L)
+  let offer_log = fn(es : Array[form::Json]) -> Unit {
+    let arr : Array[base_codec::Json] = []
+    for i in 0..<es.length() { arr.push(station_rules_bridge::form_to_base(es[i])) }
+    let req = base_codec::json_obj([
+      ("method", base_codec::json_str("lock.person.offer")),
+      ("genesis", base_codec::json_str(lin_root)),
+      ("entries", base_codec::json_arr(arr)),
+    ])
+    match handle_whole_peer_lock_sync(cloud, None, ws, st_pub, req, (now_s + 5L).to_double()) {
+      Ok(_) => ()
+      Err(e) => panic("offer_log: " + e)
+    }
+  }
+  offer_log([lin_gen, le1, le2])
+  let commits_fn = fn(h : String) -> Array[lock::Commit] {
+    commits_to_body(cloud.person_chains, cloud.person_chains_aside, h)
+  }
+  test_wd_assert(cloud.take_bodies(None, [open_body, st_body], commits_fn) is Ok(_), "take open+st bodies")
+  let adds = make_cloud_rig_adds(cloud, fn() -> Int64 { now_s + 10L }, station_rig::default_rig_crypto())
+
+  // 1. Safe mode ON, unvouched rig: gets 0 bodies.
+  test_wd_assert(
+    lock_bodies_given_to(cloud, ws, rig_pub, (now_s + 10L).to_double(), rig_adds=Some(adds)).length() == 0,
+    "unvouched rig in moved+on workspace must get 0 bodies",
+  )
+
+  // 2. Owner vouches the rig: now gets all bodies!
+  let add_body = form::Json::Obj([
+    ("v", form::Json::Num(1.0)),
+    ("sub", form::Json::Str("sub-lin")),
+    ("ws", form::Json::Str(ws)),
+    ("rig", form::Json::Str(rig_pub)),
+    ("at", form::Json::Num((now_s + 10L).to_double())),
+  ])
+  let add_signed = wa1_make_rig_stmt(lin_seed, lin_pub, station_rig::Kind::Add, add_body)
+  test_wd_assert(adds.take(ws, rig_pub, "sub-lin", add_signed) is None, "owner vouch accepted")
+  let given_vouched = lock_bodies_given_to(cloud, ws, rig_pub, (now_s + 10L).to_double(), rig_adds=Some(adds))
+  test_wd_assert(
+    given_vouched.contains(open_h) && given_vouched.contains(st_h),
+    "vouched rig must receive workspace bodies",
+  )
+
+  // 3. Safe mode OFF, unvouched rig: still gets 0 bodies (matching Node `rig-moved.test.ts`).
+  let (off_body, off_h) = mk_body([
+    ("ws", form::Json::Str(ws)),
+    ("kind", form::Json::Str("off")),
+    ("prev", form::Json::Str(st_h)),
+    ("salt", form::Json::Str("00000000000000000000000000000003")),
+  ])
+  let (le3, _) = sign_ws(3, le2_h, off_h, now_s + 15L)
+  offer_log([lin_gen, le1, le2, le3])
+  test_wd_assert(cloud.take_bodies(None, [off_body], commits_fn) is Ok(_), "take off body")
+  test_wd_assert(
+    lock_bodies_given_to(cloud, ws, rig_unvouched, (now_s + 20L).to_double(), rig_adds=Some(adds)).length() == 0,
+    "unvouched rig in moved+off workspace must still get 0 bodies",
+  )
+}

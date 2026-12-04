@@ -180,12 +180,12 @@ test "runtime: live, history and a card of an agent read only as shown, said aga
   let _ = drain_and_emit(sess)
   rlh_must(emitted("\"id\":70,\"delta\"") >= 1 && emitted("said 499") == 0, "its line said again as its page came, its transcript kept to the core: " + emitted_text())
   rlh_must(base_codec::json_stringify(sess.core.live_value(station, "k1")).contains("said 499"), "its page held")
-  // its history: the rest brought, page by page
+  // its history: latest page only, no automatic backfill of older pages
   pion_rt_test_emitted_clear()
   send(h, sess, "{\"id\":71,\"subscribe\":{\"topic\":\"history\",\"station\":\"" + station + "\",\"key\":\"k1\"}}")
   let _ = h.rt.run_ready()
   let before = "/sessions/k1/timeline?before=300&limit=200&brief=1"
-  rlh_must(st.count(before) == 1, "the page before asked as its history is shown")
+  rlh_must(st.count(before) == 0, "no automatic older page backfill when history is shown")
   rlh_must(emitted("\"id\":71,\"value\"") >= 1 && emitted("\"edge\"") >= 1, "its history said: " + emitted_text())
   // a stream's live event of it: its card and its live topic said again
   send(h, sess, "{\"id\":72,\"subscribe\":{\"topic\":\"agentCard\",\"station\":\"" + station + "\",\"key\":\"k1\"}}")
@@ -193,17 +193,13 @@ test "runtime: live, history and a card of an agent read only as shown, said aga
   sess.core.station_memory_told(station, "live", base_codec::json_obj([("key", base_codec::json_str("k1")), ("type", base_codec::json_str("rate")), ("tokensPerSecond", base_codec::json_int(33))]))
   let _ = drain_and_emit(sess)
   rlh_must(emitted("≈ 33 token/s") >= 1, "its live topic said again as its stream told: " + emitted_text())
-  // history.older: answered later, `more` while there are pages before
+  // history.older: loads the older page on demand and answers `more` while there are pages before
   pion_rt_test_emitted_clear()
   send(h, sess, "{\"id\":73,\"call\":\"history.older\",\"params\":{\"station\":\"" + station + "\",\"key\":\"k1\"}}")
   let _ = h.rt.run_ready()
-  // (the history's own read of it and the call's, each answered)
+  rlh_must(st.count(before) == 1, "history.older requests the page before")
   st.answer(before, 200, rlh_page(100, 200, 500))
   let _ = h.rt.run_ready()
-  if st.count(before) == 2 {
-    st.answer(before, 200, rlh_page(100, 200, 500))
-    let _ = h.rt.run_ready()
-  }
   let _ = drain_and_emit(sess)
   rlh_must(emitted("\"id\":73,\"ok\":{\"more\":true}") >= 1, "answered with more: " + emitted_text())
   // its workspace's permissions confirmed again: waiting, its calls refused

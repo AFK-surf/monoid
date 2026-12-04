@@ -46,6 +46,8 @@ struct WaysSyncState {
   relay_calls : Map[Int64, (String, String)]
   mut relay_failed : Bool
   mut relay_retry : Int64
+  // The relay token the endpoint and its relays are given (relay_token.pion).
+  relay : RelayToken
 }
 
 fn WaysSyncState::new() -> WaysSyncState {
@@ -66,6 +68,7 @@ fn WaysSyncState::new() -> WaysSyncState {
     relay_calls: Map::new(),
     relay_failed: false,
     relay_retry: 0L,
+    relay: RelayToken::new(),
   }
 }
 

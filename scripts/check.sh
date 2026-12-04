@@ -576,9 +576,15 @@ if part ts; then
     step "pion station hygiene's own test" node --test station/test/pion-station-hygiene.test.ts
   fi
   # The Pion catalogs are generated from client/i18n (scripts/gen-pion-i18n.mjs): the station's every station.json key,
-  # the client core's only the keys its sources name, each a `tr` call names being in the catalog.
+  # the client core's the keys its sources name and every station key (a notice's code), each a `tr` call names being in
+  # the catalog.
   if touches '^client/i18n/|^scripts/gen-pion-i18n\.mjs$|^pion/station-main/scripts/gen-i18n\.mjs$|^pion/station-main/packages/station_ops/src/i18n_catalog\.pion$|^pion/client-core/packages/'; then
     step "pion catalogs generated from client/i18n" node scripts/gen-pion-i18n.mjs --check
+  fi
+  # The Pion chat view's notice cases are generated from the shared edit vectors and the reader page an English station
+  # answers, with the TypeScript core's words of them (pion/client-core/scripts/gen-notice-vectors.mjs).
+  if touches '^client/i18n/|^client/core-ts/src/|^station/test/fixtures/notice-reader-page\.json$|^pion/client-core/scripts/gen-notice-vectors\.mjs$|^pion/client-core/packages/views/src/notice_vectors_test\.pion$'; then
+    step "pion chat view notice cases generated from the shared vectors" node pion/client-core/scripts/gen-notice-vectors.mjs --check
   fi
   # The shapes the Pion client core puts its values through are generated from client/core-ts's schema
   # (pion/client-core/scripts/gen-pion-shapes.mjs).
@@ -599,6 +605,10 @@ if part ts; then
   fi
   if touches '^scripts/gen-pion-i18n\.mjs$|^test/gen-pion-i18n\.test\.ts$'; then
     step "pion catalogs' generator's own test" node --test test/gen-pion-i18n.test.ts
+  fi
+  # A station's coded notices as clients show them (client/i18n/notice-codes.json): station keys every language says.
+  if touches '^client/i18n/|^test/notice-codes\.test\.ts$'; then
+    step "notice codes: station keys every language says alike" node --test test/notice-codes.test.ts
   fi
   # Symmetric static invariants for the Pion station workspace (pion/station-main/packages/):
   # Comment-stripping scanner (BSD/GNU identical) enforcing:

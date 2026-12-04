@@ -294,7 +294,7 @@ const wordOf = (r: WaysRecord | null) => (r === null ? "" : `${r.at}:${r.station
 /// Brings one peer and this station level in `ws`: the newer record of the two kept by both.
 /// Returns the word of the record both stations converged on so a newer local change arriving
 /// while `ways.put` is in flight is not marked already synced.
-async function level(ways: Ways, call: PeerCall, peer: string, ws: string, home: boolean): Promise<string> {
+export async function levelWays(ways: Ways, call: PeerCall, peer: string, ws: string, home: boolean): Promise<string> {
   const got: any = await call(peer, home ? null : ws, { method: "ways.get" });
   const theirs = recordOf(got?.record);
   const mine = ways.record(ws);
@@ -314,7 +314,8 @@ const before = (e: unknown) => /unknown (ways )?method|no such method|not found/
 
 /// Whenever a workspace's ways change here, or a roster comes, each of its stations is brought level with this one; one
 /// that could not be (offline, the line between them down) is tried again, sooner at first, until it is.
-export function followWays(ways: Ways, call: PeerCall, after: (ms: number, f: () => void) => () => void = wall.after): () => void {
+/// `rigsOnly`: the workspaces' stations are brought level through the hub (mesh/hub-sync.ts), its rigs alone here.
+export function followWays(ways: Ways, call: PeerCall, after: (ms: number, f: () => void) => () => void = wall.after, rigsOnly = false): () => void {
   const cloud = ways.cloud;
   // Each workspace's peer: the record this station had when last brought level with it; one being brought level now;
   // one that failed, how long it waits and whether that wait is over.
@@ -328,7 +329,7 @@ export function followWays(ways: Ways, call: PeerCall, after: (ms: number, f: ()
     const retry = retries.get(key);
     if (levelAt.get(key) === at || going.has(key) || (retry !== undefined && !retry.due)) return;
     going.add(key);
-    level(ways, call, peer, ws, home).then(
+    levelWays(ways, call, peer, ws, home).then(
       (synced) => {
         levelAt.set(key, synced);
         retries.delete(key);
@@ -359,7 +360,7 @@ export function followWays(ways: Ways, call: PeerCall, after: (ms: number, f: ()
     const st = cloud.state;
     if (stopped || !st || !cloud.peersCurrent) return;
     for (const m of cloud.memberships()) {
-      for (const p of m.peers) if (typeof p?.id === "string" && p.id !== st.station) bring(p.id, m.workspace, m.home);
+      if (!rigsOnly) for (const p of m.peers) if (typeof p?.id === "string" && p.id !== st.station) bring(p.id, m.workspace, m.home);
       // Its rigs too (stations that only run tasks, rig/): kept on the relays the workspace keeps on, as a station is
       // (relays.ts), they answer `ways.*` as a station does (peer.ts servePeer).
       for (const r of cloud.rigs(m.workspace)) if (r.id !== st.station && !m.peers.some((p) => p?.id === r.id)) bring(r.id, m.workspace, m.home);

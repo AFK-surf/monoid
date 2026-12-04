@@ -86,7 +86,8 @@ case "$PLATFORM" in
     sh "$SCRIPT_DIR/build-stillfail.sh" android "$LIB"
     check_syms "$BIN/llvm-nm" "$LIB" \
       invar_main JNI_OnLoad Java_dev_invar_Native_start \
-      pion_stillfail_host_attach pion_sf_android_tell pion_core_runtime_start pion_core_secure_get pion_core_secure_take \
+      pion_stillfail_host_attach stillfail_host_android_init stillfail_host_android_data_dir \
+      pion_sf_android_tell pion_core_runtime_start pion_core_secure_get pion_core_secure_take pion_core_secure_android_use \
       mb_core_start mb_core_send mb_core_stop mb_core_screen_ack mb_core_screen_ack_wait mb_core_route_media \
       mb_post mb_host_run mb_host_web_auth mb_host_app_scheme mb_stream_route_take mb_stream_route_acks mb_stream_route_acks_wait \
       bsh_start bsh_random

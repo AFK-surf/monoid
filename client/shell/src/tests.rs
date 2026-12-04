@@ -864,6 +864,79 @@ fn counts_calls_by_operation() {
     assert_eq!(stats["calls"]["test.op"], json!([2, 1]));
 }
 
+#[test]
+fn stats_json_does_not_block_on_sqls_lock() {
+    let dir = TempDir::new();
+    let shell = Shell::start(dir.path().to_path_buf(), complete, ctx()).unwrap();
+    let opened = shell.inner.sql("sql.open", &json!({ "name": ":memory:" })).unwrap();
+    let id = opened["id"].as_u64().unwrap();
+    assert_eq!(shell.inner.sqls_count.load(Ordering::Acquire), 1);
+
+    // Hold `inner.sqls` (as a slow `sql.open`/`sql.exec`/`sql.close` WAL checkpoint does).
+    // `stats_json()` must return without waiting for `inner.sqls`, and `tally()` must not stall behind `STATS`.
+    let sqls_guard = shell.inner.sqls.lock().unwrap();
+    let (tx, rx) = std::sync::mpsc::channel();
+    let worker = std::thread::spawn(move || {
+        let stats = stats_json();
+        crate::tally("test.stats.nonblocking");
+        let _ = tx.send(stats);
+    });
+    let stats = rx
+        .recv_timeout(std::time::Duration::from_secs(2))
+        .expect("stats_json blocked while inner.sqls lock was held");
+    assert!(stats["sqls"].as_u64().unwrap() >= 1);
+    drop(sqls_guard);
+    worker.join().unwrap();
+
+    shell.inner.sql("sql.close", &json!({ "id": id })).unwrap();
+    assert_eq!(shell.inner.sqls_count.load(Ordering::Acquire), 0);
+}
+
+#[test]
+fn stats_json_tracks_sqls_count_across_lifecycle() {
+    let dir = TempDir::new();
+    let shell = Shell::start(dir.path().to_path_buf(), complete, ctx()).unwrap();
+    let check_sync = |expected: usize| {
+        assert_eq!(shell.inner.sqls_count.load(Ordering::Acquire), expected);
+        assert_eq!(shell.inner.sqls.lock().unwrap().len(), expected);
+    };
+    check_sync(0);
+
+    let mem_id = shell.inner.sql("sql.open", &json!({ "name": ":memory:" })).unwrap()["id"].as_u64().unwrap();
+    check_sync(1);
+
+    let file_id = shell.inner.sql("sql.open", &json!({ "name": "acct_a" })).unwrap()["id"].as_u64().unwrap();
+    check_sync(2);
+
+    let attach_path = dir.path().join("attached.db");
+    let attach_id = shell
+        .inner
+        .sql("sql.attach", &json!({ "path": attach_path.to_string_lossy(), "create": true, "wait": 0 }))
+        .unwrap()["id"]
+        .as_u64()
+        .unwrap();
+    check_sync(3);
+    assert!(stats_json()["sqls"].as_u64().unwrap() >= 3);
+
+    // Closing an unknown id must not drift the count.
+    shell.inner.sql("sql.close", &json!({ "id": 999_999_999 })).unwrap();
+    check_sync(3);
+
+    // Deleting `acct_a` drops its open connection and decrements the count.
+    shell.inner.sql("sql.delete", &json!({ "name": "acct_a" })).unwrap();
+    check_sync(2);
+
+    // Closing the already-deleted id is a no-op.
+    shell.inner.sql("sql.close", &json!({ "id": file_id })).unwrap();
+    check_sync(2);
+
+    shell.inner.sql("sql.close", &json!({ "id": attach_id })).unwrap();
+    check_sync(1);
+
+    shell.inner.sql("sql.close", &json!({ "id": mem_id })).unwrap();
+    check_sync(0);
+}
+
 // The DHT's lines as the core takes them: none kept until it takes with `keep`, none once it takes without.
 #[test]
 fn dht_said() {

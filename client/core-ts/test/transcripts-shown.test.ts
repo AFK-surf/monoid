@@ -124,7 +124,7 @@ test("a_history_shown_is_read_and_kept_and_no_longer_read_once_closed_then_reope
   }
 });
 
-test("an_agents_card_asks_its_latest_page_once_however_far_what_is_held_is_behind_and_its_history_then_fills_what_is_between", async () => {
+test("an_agents_card_and_history_ask_the_latest_page_once_and_load_older_pages_on_demand", async () => {
   const answers = threeSessions();
   const far = { ...session("k2"), transcriptLength: 5001 };
   answers["GET /sessions"] = [far];
@@ -152,11 +152,19 @@ test("an_agents_card_asks_its_latest_page_once_however_far_what_is_held_is_behin
     subscribe(s.core, ui, 1, { topic: "agentCard", station: S, key: "k2" });
     await s.host.time.pass(2_000, 40);
     assert.deepEqual(timelines(s.host).slice(asked), ["/sessions/k2/timeline?before=1000000000000000&limit=200&brief=1"]);
-    // Its history: what is between is brought.
+    // Its history: does not automatically backfill the thousands of steps between.
     subscribe(s.core, ui, 2, { topic: "history", station: S, key: "k2" });
     await s.host.time.pass(5_000, 200);
-    assert.ok(timelines(s.host).length > asked + 1);
-    assert.equal(s.core.inner.data.logCount("transcript", S, "k2", 0, 5000), 5001);
+    assert.equal(timelines(s.host).length, asked + 1);
+    assert.equal(s.core.inner.data.logCount("transcript", S, "k2", 0, 5000), 301);
+    // Scrolling up (`history.older`) loads the page directly before the latest window on demand.
+    s.core.receive(ui, { kind: "call", id: 3, call: "history.older", params: { station: S, key: "k2" } });
+    await s.host.time.pass(2_000, 40);
+    assert.deepEqual(timelines(s.host).slice(asked), [
+      "/sessions/k2/timeline?before=1000000000000000&limit=200&brief=1",
+      "/sessions/k2/timeline?before=4801&limit=200&brief=1",
+    ]);
+    assert.equal(s.core.inner.data.logCount("transcript", S, "k2", 0, 5000), 501);
   } finally {
     s.core.close();
   }

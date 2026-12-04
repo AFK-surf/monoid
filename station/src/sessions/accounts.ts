@@ -6,6 +6,7 @@ import { ultrafastModel, type ModelSpeed } from "../../../client/core-ts/src/mod
 import type { Clock } from "effect";
 import { log } from "../ops/log.ts";
 import { tr, type Lang, stationLang } from "../ops/i18n.ts";
+import { code, type NoticeCode, render } from "../ops/notice-code.ts";
 import { CONTEXT_RUNTIMES, checkContext } from "./context-cap.ts";
 import type { Store } from "../store/store.ts";
 import type { SessionRow } from "../store/rows.ts";
@@ -99,13 +100,18 @@ export function formatCreditsDecimal(text: string): string {
 }
 
 export function formatOverageCreditsNotice(lang: Lang, profileName: string, credits: { unlimited: boolean; balance: string | null; overage?: boolean }): string {
-  if (credits.unlimited) return tr(lang, "station.notice.overageCreditsUnlimited", { profile: profileName });
+  return render(overageCreditsCode(profileName, credits), lang);
+}
+
+/// `formatOverageCreditsNotice` as a code (ops/notice-code.ts): a balance in CU as it is, any other the station's words.
+export function overageCreditsCode(profileName: string, credits: { unlimited: boolean; balance: string | null; overage?: boolean }): NoticeCode {
+  if (credits.unlimited) return code("station.notice.overageCreditsUnlimited", { profile: profileName });
   // An additional budget (Copilot's `overage_permitted`) bills per request past the included ones: there is no balance to tell.
-  if (credits.overage === true) return tr(lang, "station.notice.overageBudget", { profile: profileName });
+  if (credits.overage === true) return code("station.notice.overageBudget", { profile: profileName });
   const raw = credits.balance?.trim() ?? "0";
   const cuMatch = /^(-?\d+(?:\.\d+)?)\s*CU$/i.exec(raw);
-  const creditsText = cuMatch ? `${formatCreditsDecimal(cuMatch[1]!)} CU` : tr(lang, "station.notice.creditsBalance", { balance: formatCreditsDecimal(raw) });
-  return tr(lang, "station.notice.overageCredits", { profile: profileName, credits: creditsText });
+  const creditsArg = cuMatch ? `${formatCreditsDecimal(cuMatch[1]!)} CU` : code("station.notice.creditsBalance", { balance: formatCreditsDecimal(raw) });
+  return code("station.notice.overageCredits", { profile: profileName, credits: creditsArg });
 }
 
 const withSpelling = (p: Profile): RunOn => ({ ...p, spelling: (model: string) => spelling(p, model) });

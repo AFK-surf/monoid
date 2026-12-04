@@ -943,6 +943,7 @@ let en : Map[String, String] = {
   "web-main.board.archived_read": "Archived {n} read chats",
   "web-main.board.board": "Board",
   "web-main.board.by_person": "People",
+  "web-main.board.by_project": "Project",
   "web-main.board.by_state": "Status",
   "web-main.board.by_station": "Station",
   "web-main.board.cancel": "Cancel",

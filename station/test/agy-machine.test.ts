@@ -13,6 +13,7 @@ import { MbReader, pionBinary, type Answer } from "../src/read/mb-reader.ts";
 import { withAgyMachineFiles } from "../src/sessions/agy-machine.ts";
 import { continueMachineSession, deleteSession } from "../src/sessions/lifecycle.ts";
 import { Store } from "../src/store/store.ts";
+import { codeProblems } from "./notice-code-check.ts";
 
 const id = "aaaaaaaa-0000-4000-8000-000000000001";
 const input = [
@@ -154,7 +155,10 @@ test("deleting an imported Antigravity session removes its profile database so r
   const found = { runtime: "agy" as const, id, cwd: "", title: null, first: "old question", model: null, updatedAt: 1, size: 1, session: null, path: source };
   const roots = { claude: join(root, "claude"), codex: join(root, "codex") };
   try {
-    const [key1] = await continueMachineSession(hub, roots, found, "lin@example.com", "en", null);
+    const [key1, thread1] = await continueMachineSession(hub, roots, found, "lin@example.com", "en", null);
+    const imported = store.entriesBefore(thread1.id, null, 1)[0]!;
+    assert.deepEqual(imported.noticeCode, { key: "station.session.imported", args: { runtime: "Antigravity CLI", link: `?history=${key1}&entry=1` } });
+    assert.deepEqual(codeProblems(imported.noticeCode, imported.text!), []);
     const nativeDb = join(agyConversations(profileHome), id + ".db");
     const words = join(profileHome, "agy", "sessions", id + ".jsonl");
     assert.equal(existsSync(nativeDb), true);

@@ -814,6 +814,9 @@ export function addClientColumn(db: DatabaseSync): void {
   // How a session ran before a notice of its change and how it runs after (rows.ts RunChange); the `merged` view has no
   // need of it.
   if (!has(db, "entries", "change")) db.exec("ALTER TABLE entries ADD COLUMN change TEXT");
+  // The station's own words of a notice as a code (ops/notice-code.ts), said by a client in its reader's language; the
+  // `merged` view has no need of it.
+  if (!has(db, "entries", "notice")) db.exec("ALTER TABLE entries ADD COLUMN notice TEXT");
   // A chat's latest card is looked for on every list of chats: only its posts with one are read.
   db.exec("CREATE INDEX IF NOT EXISTS entries_options ON entries (thread, n) WHERE options IS NOT NULL");
   db.exec("CREATE INDEX IF NOT EXISTS entries_cards ON entries (thread, n) WHERE card IS NOT NULL");

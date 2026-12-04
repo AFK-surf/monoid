@@ -15,15 +15,16 @@ import type { HostedProcess, Router } from "../agents/mb-agents.ts";
 import { CommandMissing } from "../agents/runner.ts";
 import { RenewRefused, ShareNotLent } from "../accounts/console.ts";
 import { modelLimitOf, runtimeKind, runtimeLabel, type AgentSession, type RuntimeEvent, type RuntimeKind } from "../agents/runtime.ts";
-import { chars } from "../agents/live.ts";
 import * as instructions from "../agents/instructions.ts";
 import { handedOf, type MessageRow, type PendingMessage, type RunChange } from "../store/rows.ts";
 import { runChangeWords } from "./run-change.ts";
 import {
-  FALLBACK_MOST, SPENT_BEFORE, cannotStartWords, codexTooOld, compactFailed, compactFailedNotice, failureNotice, formatDelivery,
-  OpenAborted, handedWithChoices, lastStationSaid, limitShownNotice, openAgent, personRef, postNotice, promptFor, retuneAgent, shownLimitOf,
-  t, timed, withSaid, type DeclaredState, type SessionDeps, type Snapshot,
+  SPENT_BEFORE, cannotStartWords, cannotStartWordsCoded, codexStillOldCoded, codexTooOld, compactFailed, compactFailedCoded, compactFailedNotice,
+  compactFailedNoticeCoded, failureNotice, failureNoticeCoded, formatDelivery, OpenAborted, handedWithChoices, lastStationSaid, limitShownNotice,
+  limitShownNoticeCoded, openAgent, personRef, postNotice, promptFor, quoted, retuneAgent, shownLimitOf, t, timed,
+  type DeclaredState, type SessionDeps, type Snapshot,
 } from "./actor.ts";
+import { code, validCode } from "../ops/notice-code.ts";
 
 type Json = any;
 
@@ -573,6 +574,8 @@ function errorOf(error: unknown, runtime: RuntimeKind): Json {
     id,
     message,
     said: error instanceof Said,
+    // (its code, the station's words a client says in its reader's language: ops/notice-code.ts)
+    ...(error instanceof Said && error.code !== null ? { code: error.code } : {}),
     missing: error instanceof CommandMissing && error.command === runtime,
     runtime,
     // (what it is, for the program to tell apart a peer's refusal from a request that did not get through: bus.ts)
@@ -591,10 +594,12 @@ function errorOf(error: unknown, runtime: RuntimeKind): Json {
 const errors = new Map<number, unknown>();
 let errorsNext = 0;
 
-/// An error the program was told, as it was here.
-function errorBack(error: Json): Error {
+/// An error the program was told, as it was here: the station's own words (`said`) by their code, saying what they
+/// said; one a program from before codes gives with none (or none valid) still the station's words, said as they were.
+export function errorBack(error: Json): Error {
   const message = typeof error?.message === "string" ? error.message : String(error);
-  return error?.said === true ? new Said(message) : new Error(message);
+  if (error?.said !== true) return new Error(message);
+  return validCode(error.code) ? new Said(error.code, undefined, message) : new Said(null, undefined, message);
 }
 
 /// A session's actor as the hub holds it, run by the program.
@@ -1234,9 +1239,9 @@ export class MbActor {
         return session?.outlived?.() === true;
       }
       case "notice": {
-        const [text, profile, runtime, change, about, quiet] = args;
+        const [text, profile, runtime, change, about, quiet, notice] = args;
         const recorded = typeof about === "string" ? (where: [number, number, string]) => { deps.store.setAbout(about, where); if (!quiet) deps.store.notify(this.key); } : undefined;
-        await postNotice(deps, this.key, text, profile ?? null, runtime ?? null, recorded, change ?? undefined);
+        await postNotice(deps, this.key, text, profile ?? null, runtime ?? null, recorded, change ?? undefined, validCode(notice) ? notice : null);
         return null;
       }
       case "saidLast": return lastStationSaid(deps, this.key);
@@ -1282,11 +1287,12 @@ export class MbActor {
         this.#codex.delete(id);
         // (not holding its queue during the install: its end is told it)
         void Promise.resolve().then(async () => {
-          if (before?.matches && !(await before.matches())) throw new Error(t("station.notice.codexDifferentPath"));
+          if (before?.matches && !(await before.matches())) throw new Said(code("station.notice.codexDifferentPath"));
           await deps.updateOldCodex!(before?.version ?? null);
         }).then(
           () => { if (!this.#closed) this.#post({ codexUpdated: id }); },
-          (error) => { if (!this.#closed) this.#post({ codexUpdated: id, why: (error as Error)?.message || String(error) }); },
+          // (why, and its code where it is the station's own words: else the error's words are quoted as they are)
+          (error) => { if (!this.#closed) this.#post({ codexUpdated: id, why: (error as Error)?.message || String(error), ...(error instanceof Said && error.code !== null ? { whyCode: error.code } : {}) }); },
         );
         return null;
       }
@@ -1314,13 +1320,28 @@ export class MbActor {
       case "compactFailedNotice": return compactFailedNotice(args[0]);
       case "failureNotice": return failureNotice(args[0]);
       case "limitShownNotice": return limitShownNotice(args[0], args[1]);
-      case "codexStillOld": return `⚠️ ${withSaid(t("station.notice.codexStillOld"), args[0])}`;
+      case "codexStillOld": return codexStillOldCoded(args[0]).text;
       case "codexTooOld": return codexTooOld(args[0]);
       case "modelLimitOf": return modelLimitOf(args[0]);
       case "spentBefore": return SPENT_BEFORE;
-      case "quoted": return chars(args[0], FALLBACK_MOST).split("\n").map((line) => `> ${line}`).join("\n");
+      case "quoted": return quoted(args[0]);
+      // (the words with their code, `{text, code}`, for a notice: ops/notice-code.ts)
+      case "coded": return this.#coded(args[0], args.slice(1));
     }
     throw new Error(`no words named ${name}`);
+  }
+
+  /// `#words`'s words of `name` with their code (ops/notice-code.ts), as a notice keeps them.
+  #coded(name: string, args: Json[]): Json {
+    switch (name) {
+      case "failureNotice": return failureNoticeCoded(args[0]);
+      case "limitShownNotice": return limitShownNoticeCoded(args[0], args[1]);
+      case "compactFailedNotice": return compactFailedNoticeCoded(args[0]);
+      case "compactFailed": return compactFailedCoded(errorBack(args[0]));
+      case "cannotStartWords": return cannotStartWordsCoded(errorBack(args[0]));
+      case "codexStillOld": return codexStillOldCoded(args[0]);
+    }
+    throw new Error(`no coded words named ${name}`);
   }
 
   /// What a session silent in its waits for `silentMs` (last reminded `remindedMs` ago, null not yet) is told, as the

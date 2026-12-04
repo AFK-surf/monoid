@@ -54,7 +54,7 @@ fn board_tap_words(t : @ui.Tester, w : String) -> Unit raise {
 /// 显示 in the wide board's bar (its words what the board is grouped by, where that is not by state) pressed: its panel
 /// open, settled.
 fn board_display_open(t : @ui.Tester) -> Unit raise {
-  for w in ["显示", "按机器", "按成员"] {
+  for w in ["显示", "按机器", "按成员", "按项目"] {
     if t.query(Button, label=w) is Some(_) {
       t.click(Button, label=w)
       t.run_for(@ui.move_most_ms)
@@ -2354,4 +2354,264 @@ test "待派发: a draft's picture the device reads late comes to its tile, and 
   assert_true(s[22] == 1.0 && s[21] == 1.0 && s[8] == 0.0 && s[9] == 0.0 && s[10] == 0.0, msg="\{Repr(s)}")
   let marks = t.locate("icon:play-mark").filter(fn(p) { (p.0 - vx).abs() < 28.0 && (p.1 - vy).abs() < 28.0 })
   assert_true(marks.length() > 0, msg="no play mark on the video's tile: \{Repr(t.locate("icon:play-mark"))} at \{vx},\{vy}")
+}
+
+
+///|
+test "大屏: 看板按项目分组：仅在 workspace 开启 projects 时出现，按未归类与项目名分列并持久化，长项目名与筛选/显示空列/1.3x 字号/英文下审计全清" {
+  // projects 未开启的 workspace：不展示按项目，直接写入 project 也安全回退为按状态
+  let (t0, src0) = board_at("board", 1440.0, 900.0)
+  board_display_open(t0)
+  assert_true(t0.query(Radio, label="按项目") is None)
+  @sfbase.set_board_group(src0, "ws1", "project")
+  t0.run_for(@ui.move_most_ms)
+  assert_eq(@signals.untracked(fn() { @sfbase.board_group_of(src0, "ws1") }), "state")
+  assert_eq(board_faults(t0), [])
+
+  // projects 已开启：显示面板出现 4 个分组选项，切换到按项目后分列并持久化
+  let (t, src) = board_at("board-projects", 1440.0, 900.0)
+  board_display_open(t)
+  for w in ["分组方式", "按状态", "按机器", "按成员", "按项目", "显示空列"] {
+    assert_true(board_words_at(t, w) is Some(_), msg="\{w} in 显示's panel")
+  }
+  // 4 项分组使用 2×2 网格而非 4 项单行平铺
+  guard (board_words_at(t, "按状态"), board_words_at(t, "按机器"), board_words_at(t, "按成员"), board_words_at(t, "按项目"))
+    is (Some(r_state), Some(r_station), Some(r_person), Some(r_project)) else {
+    fail("missing 4 grouping options in 显示's panel")
+  }
+  assert_true((r_state.1 - r_station.1).abs() < 4.0 && r_station.0 > r_state.0, msg="row 1 should be 按状态 | 按机器")
+  assert_true((r_person.1 - r_project.1).abs() < 4.0 && r_project.0 > r_person.0, msg="row 2 should be 按成员 | 按项目")
+  assert_true(r_person.1 > r_state.1 + 16.0, msg="row 2 should sit below row 1 in 2x2 grid")
+  assert_eq(board_faults(t), [])
+  t.click(Radio, label="按项目")
+  t.run_for(@ui.move_most_ms)
+  assert_eq(@signals.untracked(fn() { @sfbase.board_group_of(src, "ws1") }), "project")
+  assert_true(@sffixture.board_prefs["boardGroups"].get("ws1") is Some(String("project")))
+  assert_eq(board_faults(t), [])
+  t.key(@ui.key_escape)
+  t.run_for(@ui.move_most_ms)
+  assert_true(t.query(Button, label="按项目") is Some(_))
+  // 列序：未归类在最左（含本地待派发），其次按项目名排序（board < monoid < 80字长项目名）
+  let x_unclass = board_words_at(t, "未归类").map(fn(r) { r.0 }).unwrap_or(-1.0)
+  let x_board = board_words_at(t, "board").map(fn(r) { r.0 }).unwrap_or(-1.0)
+  let x_monoid = board_words_at(t, "monoid").map(fn(r) { r.0 }).unwrap_or(-1.0)
+  assert_true(x_unclass >= 0.0 && x_board > x_unclass && x_monoid > x_board, msg="unclass=\{x_unclass} board=\{x_board} monoid=\{x_monoid}")
+  assert_true(board_words_at(t, "Willow · 待派发") is Some(_))
+  // 长 80 字项目名列头宽度被收敛在列宽内（macOS CoreText 保留逻辑文本由绘字省略，Linux 返回省略后文本，两者布局宽均严格受限于列宽），
+  // 且右侧计数「2」未被压缩、不与标题重叠
+  let long_heads = t.words().filter(fn(w) { w.0.has_prefix("monoid-cross-platform-") && w.2 < 120.0 })
+  guard long_heads is [lh, ..] else { fail("missing ellipsized long project column header") }
+  assert_true(lh.3 > 80.0 && lh.3 <= 320.0, msg="long header width should clamp inside column: w=\{lh.3} text=\{lh.0}")
+  let long_counts = t.words().filter(fn(w) {
+    w.0 == "2" && (w.2 - lh.2).abs() < 12.0 && w.1 >= lh.1 + lh.3 - 1.0 && w.1 < lh.1 + lh.3 + 40.0
+  })
+  assert_true(long_counts.length() > 0 && long_counts[0].3 > 0.0, msg="long column count missing or shrunk near \{lh.0}")
+  assert_eq(board_faults(t), [])
+
+  // 重启恢复：从 core prefs 读回 project 分组
+  @sfbase.board_reset()
+  t.run_for(@ui.move_most_ms)
+  assert_eq(@signals.untracked(fn() { @sfbase.board_group_of(src, "ws1") }), "project")
+
+  // 按单项目筛选：仅展示该项目列，不冒出空的未归类列
+  @sfbase.set_project_filter("ws1", Named("monoid"))
+  t.run_for(@ui.move_most_ms)
+  assert_true(board_words_at(t, "monoid") is Some(_))
+  assert_true(board_words_at(t, "未归类") is None)
+  assert_true(board_words_at(t, "board") is None)
+  assert_eq(board_faults(t), [])
+
+  // 按未归类筛选：仅展示未归类列
+  @sfbase.set_project_filter("ws1", Unclassified)
+  t.run_for(@ui.move_most_ms)
+  assert_true(board_words_at(t, "未归类") is Some(_))
+  assert_true(board_words_at(t, "monoid") is None)
+  assert_eq(board_faults(t), [])
+  @sfbase.set_project_filter("ws1", All)
+  t.run_for(@ui.move_most_ms)
+
+  // 在按项目分组下按 ⌘N 切回按状态并打开待派发输入框
+  t.ctx().blur()
+  t.key(@ui.key_of_char('n'), mods=@ui.mod_cmd)
+  t.run_for(@ui.move_most_ms)
+  assert_eq(@signals.untracked(fn() { @sfbase.board_group_of(src, "ws1") }), "state")
+  assert_true(@sfbase.board_adding.untracked())
+  assert_eq(board_faults(t), [])
+}
+
+///|
+test "大屏: 看板按项目分组在 1.3x 字号与英文界面下无截断溢出与审计报错" {
+  let (t, _) = board_at("board-projects-grouped", 1440.0, 900.0)
+  t.set_font_scale(1.3)
+  t.run_for(@ui.move_most_ms)
+  // 1.3x 字号下先验按项目分列的列视图本身无截断溢出与审计报错
+  assert_true(board_words_at(t, "未归类") is Some(_))
+  assert_true(board_words_at(t, "board") is Some(_))
+  assert_true(board_words_at(t, "monoid") is Some(_))
+  assert_eq(board_faults(t), [])
+  board_display_open(t)
+  assert_true(board_words_at(t, "按项目") is Some(_))
+  assert_eq(board_faults(t), [])
+  // 英文界面：通过 prefs.lang = "en" 验证 4 项分组按钮与未归类列均无截断溢出
+  new_run()
+  let base = fixture("board-projects-grouped")
+  let en_src : Source = {
+    ..base,
+    topic_read: fn(topic, params) {
+      let got = base.topic(topic, params).get().snapshot()
+      match (topic, got.value) {
+        ("prefs", Some(Object(m))) => {
+          let m = m.copy()
+          m["lang"] = Json::string("en")
+          { ..got, value: Some(Json::object(m)) }
+        }
+        _ => got
+      }
+    },
+  }
+  open_fixture_over("board-projects-grouped", en_src)
+  let t_en = @ui.Tester::new(fn(c) { view(c, en_src) }, tree=app_tree(en_src), w=1440.0, h=900.0, platform=0, corners_held=true)
+  t_en.run_for(@ui.move_most_ms)
+  assert_true(board_words_at(t_en, "Unclassified") is Some(_))
+  assert_true(t_en.query(Button, label="Project") is Some(_))
+  t_en.click(Button, label="Project")
+  t_en.run_for(@ui.move_most_ms)
+  for w in ["Grouping", "Status", "Station", "People", "Project", "Show empty columns"] {
+    assert_true(board_words_at(t_en, w) is Some(_), msg="\{w} in en Display panel")
+  }
+  assert_eq(board_faults(t_en), [])
+}
+
+
+///|
+test "大屏: 看板按项目分列遵循核心 collator 排序（混合大小写与中文）且显示面板随能力响应切换 2×2 网格" {
+  // 1. 核心 chats(groupBy="project") 返回混合大小写 + 中文拼音 collator 顺序：
+  //    AFFiNE < board < group < Monoid < 阿波罗 < 中文项目
+  //    （若用码位排序，小写 board/group 会排到 Monoid 后，且 中(U+4E2D) 会排到 阿(U+963F) 前）
+  new_run()
+  let base = fixture("board-projects-grouped")
+  let ordered_projects = ["AFFiNE", "board", "group", "Monoid", "阿波罗", "中文项目"]
+  let mk_coll_row = fn(idx : Int, proj : String, pinned : Bool, last_at : Int) -> Json {
+    {
+      "id": Json::string("ws1/st1/coll-" + idx.to_string()),
+      "session": Json::string("coll-" + idx.to_string()),
+      "station": Json::string("ws1/st1"),
+      "stationName": Json::string("Willow"),
+      "title": Json::string("会话 " + proj),
+      "project": Json::string(proj),
+      "state": Json::string("idle"),
+      "pinned": Json::boolean(pinned),
+      "unread": Json::boolean(false),
+      "time": { "lastActiveAt": Json::number(last_at.to_double()) },
+    }
+  }
+  let collated_src : Source = {
+    ..base,
+    topic_read: fn(topic, params) {
+      let got = base.topic(topic, params).get().snapshot()
+      if topic == "chats" {
+        match got.value {
+          Some(Object(m)) => {
+            let m2 = m.copy()
+            if params.get("groupBy") == Some(Json::string("project")) {
+              let groups : Array[Json] = []
+              for idx, proj in ordered_projects {
+                let pinned = proj == "中文项目"
+                let last_at = 1796300000 + idx * 60
+                groups.push({
+                  "key": Json::string("project:" + proj),
+                  "kind": Json::string("project"),
+                  "label": Json::string(proj),
+                  "project": Json::string(proj),
+                  "chatCount": Json::number(1.0),
+                  "items": Json::array([mk_coll_row(idx, proj, pinned, last_at)]),
+                })
+              }
+              m2["days"] = Json::array([])
+              m2["groups"] = Json::array(groups)
+            } else {
+              // 按全局时间顺序：置顶的「中文项目」最前，其余按 lastActiveAt 倒序（阿波罗 > Monoid > group > board > AFFiNE）
+              let by_time : Array[Json] = [
+                mk_coll_row(5, "中文项目", true, 1796300300),
+                mk_coll_row(4, "阿波罗", false, 1796300240),
+                mk_coll_row(3, "Monoid", false, 1796300180),
+                mk_coll_row(2, "group", false, 1796300120),
+                mk_coll_row(1, "board", false, 1796300060),
+                mk_coll_row(0, "AFFiNE", false, 1796300000),
+              ]
+              m2["days"] = Json::array([{ "label": Json::string("今天"), "items": Json::array(by_time) }])
+              m2.remove("groups")
+            }
+            { ..got, value: Some(Json::object(m2)) }
+          }
+          _ => got
+        }
+      } else {
+        got
+      }
+    },
+  }
+  open_fixture_over("board-projects-grouped", collated_src)
+  let t = @ui.Tester::new(fn(c) { view(c, collated_src) }, tree=app_tree(collated_src), w=2200.0, h=900.0, platform=0, corners_held=true)
+  t.run_for(@ui.move_most_ms)
+  let mut prev_x = board_words_at(t, "未归类").map(fn(r) { r.0 }).unwrap_or(-1.0)
+  assert_true(prev_x >= 0.0, msg="未归类 column missing")
+  for proj in ordered_projects {
+    let x = board_words_at(t, proj).map(fn(r) { r.0 }).unwrap_or(-1.0)
+    assert_true(x > prev_x, msg="project \{proj} x=\{x} should be > prev_x=\{prev_x}")
+    prev_x = x
+  }
+  assert_eq(board_faults(t), [])
+
+  // 1b. 宽屏处于「按项目」分组时缩成窄屏：窄屏按状态分列，卡片仍保持全局置顶优先 + 最近活动倒序，不被项目分组打散
+  t.resize(420.0, 900.0)
+  t.run_for(@ui.move_most_ms)
+  t.click(Tab, label="进行中 6")
+  t.run_for(@ui.move_most_ms)
+  let y_zh = board_words_at(t, "会话 中文项目").map(fn(r) { r.1 }).unwrap_or(-1.0)
+  let y_apollo = board_words_at(t, "会话 阿波罗").map(fn(r) { r.1 }).unwrap_or(-1.0)
+  let y_monoid = board_words_at(t, "会话 Monoid").map(fn(r) { r.1 }).unwrap_or(-1.0)
+  let y_affine = board_words_at(t, "会话 AFFiNE").map(fn(r) { r.1 }).unwrap_or(-1.0)
+  assert_true(
+    y_zh >= 0.0 && y_apollo > y_zh && y_monoid > y_apollo && y_affine > y_monoid,
+    msg="narrow lane should keep global pinned+recency order: zh=\{y_zh} apollo=\{y_apollo} monoid=\{y_monoid} affine=\{y_affine}",
+  )
+  assert_eq(board_faults(t), [])
+
+  // 2. 显示面板打开期间 projects 能力从 Off -> On 时，面板宽度响应式扩展而不挤压 4 个分段选项
+  let cap_on : @signals.Signal[Bool] = @signals.signal(false)
+  new_run()
+  let base2 = fixture("board")
+  let dyn_src : Source = {
+    ..base2,
+    topic_read: fn(topic, params) {
+      let got = base2.topic(topic, params).get().snapshot()
+      if topic == "chats" && cap_on.get() {
+        match got.value {
+          Some(Object(m)) => {
+            let m2 = m.copy()
+            m2["projects"] = Json::boolean(true)
+            { ..got, value: Some(Json::object(m2)) }
+          }
+          _ => got
+        }
+      } else {
+        got
+      }
+    },
+  }
+  open_fixture_over("board", dyn_src)
+  let t2 = @ui.Tester::new(fn(c) { view(c, dyn_src) }, tree=app_tree(dyn_src), w=1440.0, h=900.0, platform=0, corners_held=true)
+  t2.run_for(@ui.move_most_ms)
+  board_display_open(t2)
+  let rect_before = t2.get(Dialog, label="显示").rect
+  assert_true(rect_before.2 >= 284.0 && rect_before.2 <= 292.0, msg="3-option panel width=\{rect_before.2}")
+  assert_true(t2.query(Radio, label="按项目") is None)
+  cap_on.set(true)
+  t2.run_for(@ui.move_most_ms)
+  let rect_after = t2.get(Dialog, label="显示").rect
+  assert_true(rect_after.2 >= 284.0 && rect_after.2 <= 292.0, msg="4-option panel width should stay compact 288pt, got \{rect_after.2}")
+  assert_true(rect_after.3 > rect_before.3 + 16.0, msg="4-option 2x2 grid should expand height: before=\{rect_before.3} after=\{rect_after.3}")
+  assert_true(t2.query(Radio, label="按项目") is Some(_))
+  assert_eq(board_faults(t2), [])
 }

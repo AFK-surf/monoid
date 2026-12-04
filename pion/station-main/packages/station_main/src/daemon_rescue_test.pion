@@ -167,47 +167,47 @@ test "the relay token is handed on to the rescue once it said its id, again as e
   }
   // What the station's loop holds as handed to, step by step (`hand_rescue_relay_token`).
   let to = ["".to_string()]
-  let hand = fn(token : String, always : Bool) -> RescueHanded {
-    let r = rescue_hand_relay_token_with(read_id, write, key, token, to[0], always)
+  let hand = fn(token : String, always : Bool) -> station_cloud::RescueHanded {
+    let r = station_cloud::rescue_hand_relay_token_with(read_id, write, key, token, to[0], always)
     to[0] = r.handed_to(to[0])
     r
   }
-  if hand("h.p.s", true) is Handed(_) || written.length() != 0 {
+  if hand("h.p.s", true) is station_cloud::RescueHanded::Handed(_) || written.length() != 0 {
     panic("no rescue said its id: nothing written")
   }
   // A rescue installed after the token came: handed it as its id is looked at.
   id[0] = dr_hex64("c")
   match hand("h.p.s", false) {
-    Handed(got) => if got != id[0] { panic("handed to another id") }
+    station_cloud::RescueHanded::Handed(got) => if got != id[0] { panic("handed to another id") }
     _ => panic("the rescue's new id not handed the token")
   }
   match station_cloud::rescue_relay_token(key, id[0], "h.p.s") {
     Ok(want) => if written[0] != want { panic("written " + written[0]) }
     Err(e) => panic(e)
   }
-  if !(hand("h.p.s", false) is Unchanged) || written.length() != 1 {
+  if !(hand("h.p.s", false) is station_cloud::RescueHanded::Unchanged) || written.length() != 1 {
     panic("the same id looked at again: nothing written")
   }
   // A token come, the same again too: written.
-  if !(hand("h.p.s", true) is Handed(_)) || written.length() != 2 {
+  if !(hand("h.p.s", true) is station_cloud::RescueHanded::Handed(_)) || written.length() != 2 {
     panic("a token come: written again")
   }
   // A new key of the rescue's: handed it.
   id[0] = dr_hex64("d")
-  if !(hand("h.p.s", false) is Handed(_)) || written.length() != 3 {
+  if !(hand("h.p.s", false) is station_cloud::RescueHanded::Handed(_)) || written.length() != 3 {
     panic("a new id: handed the token")
   }
   // A new token whose write fails: the next look hands it again.
   fails[0] = true
-  if !(hand("h.p.t", true) is Failed) || to[0] != "" {
+  if !(hand("h.p.t", true) is station_cloud::RescueHanded::Failed) || to[0] != "" {
     panic("a failed write leaves it handed nothing known")
   }
   fails[0] = false
-  if !(hand("h.p.t", false) is Handed(_)) || written.length() != 4 {
+  if !(hand("h.p.t", false) is station_cloud::RescueHanded::Handed(_)) || written.length() != 4 {
     panic("looked at again after a failed write: handed it")
   }
   // No token: nothing.
-  if !(rescue_hand_relay_token_with(read_id, write, key, "", "", true) is Unchanged) {
+  if !(station_cloud::rescue_hand_relay_token_with(read_id, write, key, "", "", true) is station_cloud::RescueHanded::Unchanged) {
     panic("no token: nothing handed on")
   }
 }

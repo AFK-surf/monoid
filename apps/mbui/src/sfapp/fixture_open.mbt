@@ -468,7 +468,7 @@ pub fn open_fixture_mode(mode : String) -> Unit {
 /// tree was let go (switches_still_wbtest's keys-dialog, on 中屏 and 大屏 after 小屏; run_begins_wbtest).
 pub fn fixture_app(mode : String) -> Source {
   new_run()
-  if mode.has_prefix("projects-") {
+  if mode.has_prefix("projects-") || mode == "board-projects" || mode == "board-projects-grouped" {
     @sffixture.fx_projects_on.val = true
     if mode == "projects-grouped" || mode == "projects-sticky" || mode == "projects-sticky-quiet" {
       @sffixture.fx_set_list_group("ws1", "project")

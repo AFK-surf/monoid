@@ -4,7 +4,10 @@
 // - `--station`: `pion/station-main/packages/station_ops/src/i18n_catalog.pion`, every `station.json` key.
 // - `--client-core`: `pion/client-core/packages/i18n/src/catalog_gen.pion`, only the keys the client core's Pion
 //   sources name as string literals (past `CLIENT_CORE_KEYS_PER_FILE` keys, the rest in `catalog_gen_2.pion`, … each
-//   file's `catalog_entries…` handing what it lacks to the next's, so no file outgrows check-structure.mjs's limit). Every key a `tr(lang, "<key>", …)` / `tr_branded(lang, "<key>", …)` call names
+//   file's `catalog_entries…` handing what it lacks to the next's, so no file outgrows check-structure.mjs's limit),
+//   and every `station.json` key with the words `client/i18n/notice-codes.json` gives a notice's pill: a station's
+//   notice code may be of any of them, nested in another too (`client/i18n/notice-code.ts`). What that table says of
+//   each key is `station_codes_gen.pion` beside the catalog (`notice_code_class`). Every key a `tr(lang, "<key>", …)` / `tr_branded(lang, "<key>", …)` call names
 //   must be in the catalog, and a key built by concatenation in such a call is refused: name each key whole (a table
 //   or a `match`), so scanning the sources finds every key said. A key whose words name still.fail (or `stillfail`)
 //   in any language is refused in a production plain `tr` call: it is said with `tr_branded`. `parity_cli` (the
@@ -27,6 +30,9 @@ export const CLIENT_CORE_PACKAGES = "pion/client-core/packages";
 export const CLIENT_CORE_KEYS_PER_FILE = 1400;
 /// The client core's catalog files: `catalog_gen.pion`, then `catalog_gen_<n>.pion` from 2.
 export const isClientCoreCatalog = (name) => /^catalog_gen(_[0-9]+)?\.pion$/.test(name);
+/// What a client does of a station notice of each key (`notice_code_class`), beside the catalog's files.
+export const CLIENT_CORE_STATION_CODES_OUT = "pion/client-core/packages/i18n/src/station_codes_gen.pion";
+const NOTICE_CODES = "client/i18n/notice-codes.json";
 const clientCorePartOut = (n) => (n === 1 ? CLIENT_CORE_OUT : CLIENT_CORE_OUT.replace(/\.pion$/, `_${n}.pion`));
 const CATALOG_DIR = "client/i18n/catalog";
 const BRAND = "client/i18n/brand.ts";
@@ -258,8 +264,10 @@ function walk(dir, out = []) {
 /// parity harness (`parity_cli`, driven by `pion/client-core/test/parity-*.test.mjs`) ships in no app, so it names none.
 export function clientCoreSources(root = ROOT) {
   const base = join(root, CLIENT_CORE_PACKAGES);
+  // (none of what this writes is read back as a source: a key it named would keep itself in the catalog one run more)
+  const made = (p) => isClientCoreCatalog(basename(p)) || relative(root, p).split(/[\\/]/).join("/") === CLIENT_CORE_STATION_CODES_OUT;
   return walk(base)
-    .filter((p) => p.endsWith(".pion") && relative(base, p).split(/[\\/]/).includes("src") && !isClientCoreCatalog(basename(p)))
+    .filter((p) => p.endsWith(".pion") && relative(base, p).split(/[\\/]/).includes("src") && !made(p))
     .filter((p) => !relative(base, p).split(/[\\/]/).includes("parity_cli"))
     .map((p) => ({ path: relative(root, p), src: readFileSync(p, "utf8"), test: p.endsWith("_test.pion") }));
 }
@@ -381,23 +389,74 @@ export function generateStation(root = ROOT) {
   return lines.join("\n");
 }
 
+/// `client/i18n/notice-codes.json`, checked: each key a `station.json` key, each pill's and short words' key in the
+/// catalog, each member one a client reads.
+export function noticeCodes(catalog, root = ROOT) {
+  const path = join(root, NOTICE_CODES);
+  const table = existsSync(path) ? JSON.parse(readFileSync(path, "utf8")) : {};
+  const has = (k) => Object.hasOwn(catalog.merged.zh, k);
+  const problems = [];
+  for (const [key, e] of Object.entries(table)) {
+    if (catalog.partOf[key] !== "station") problems.push(`${key} is not a key of station.json`);
+    for (const m of Object.keys(e)) if (!["external", "profileAction", "software", "pill", "short", "mark"].includes(m)) problems.push(`${key}: ${m} is read by no client`);
+    for (const m of ["pill", "short"]) if (e[m] !== undefined && !has(e[m])) problems.push(`${key}: its ${m} ${e[m]} is not in ${CATALOG_DIR}`);
+  }
+  if (problems.length) throw new Error(`gen-pion-i18n: ${NOTICE_CODES}:\n  ${problems.join("\n  ")}`);
+  return table;
+}
+
+/// The keys the client core says a station's code with: every `station.json` key (a code may be any of them, nested
+/// in another too) and the pills' words of `notice-codes.json`.
+export function stationCodeKeys(catalog, table) {
+  const station = Object.keys(catalog.partOf).filter((k) => catalog.partOf[k] === "station");
+  const pills = Object.values(table).flatMap((e) => [e.pill, e.short].filter((k) => k !== undefined));
+  return [...new Set([...station, ...pills])];
+}
+
+function noticeClassFn(table) {
+  const lines = [
+    "/// What a client does of a station notice of `key` beside saying it (`client/i18n/notice-codes.json`): none for a key",
+    "/// the table does not name.",
+    "pub fn notice_code_class(key : String) -> Option[NoticeCodeClass] {",
+    "  match key {",
+  ];
+  for (const k of Object.keys(table).sort()) {
+    const e = table[k];
+    const external = e.external === true ? "true" : typeof e.external === "string" ? e.external : "";
+    const fields = [
+      `external: ${pionStr(external)}`,
+      `profile_action: ${pionStr(e.profileAction ?? "")}`,
+      `software: ${pionStr(e.software?.runtime ?? "")}`,
+      `prefer_repair: ${e.software?.preferRepair === true}`,
+      `pill: ${pionStr(e.pill ?? "")}`,
+      `short: ${pionStr(e.short ?? "")}`,
+      `mark: ${pionStr(e.mark ?? "")}`,
+    ];
+    lines.push(`    ${pionStr(k)} => Some(NoticeCodeClass::{ ${fields.join(", ")} })`);
+  }
+  lines.push("    _ => None", "  }", "}");
+  return lines;
+}
+
 /// The client core's catalog files, in order (`{out, text}`): the first with the brand and the count, each holding at
-/// most `CLIENT_CORE_KEYS_PER_FILE` keys.
+/// most `CLIENT_CORE_KEYS_PER_FILE` keys, then `station_codes_gen.pion` (`notice_code_class`).
 export function generateClientCoreFiles(root = ROOT, sources = clientCoreSources(root)) {
   const catalog = loadCatalog(root);
-  const keys = clientCoreKeys(catalog, sources);
+  const table = noticeCodes(catalog, root);
+  const keys = [...new Set([...clientCoreKeys(catalog, sources), ...stationCodeKeys(catalog, table)])].sort();
   const brand = parseBrand(readFileSync(join(root, BRAND), "utf8"));
   const chunks = [];
   for (let i = 0; i < keys.length || chunks.length === 0; i += CLIENT_CORE_KEYS_PER_FILE) chunks.push(keys.slice(i, i + CLIENT_CORE_KEYS_PER_FILE));
   const fnOf = (n) => (n === 1 ? "catalog_entries" : `catalog_entries_${n}`);
-  return chunks.map((chunk, i) => {
+  const parts = chunks.map((chunk, i) => {
     const n = i + 1;
     const next = n < chunks.length ? fnOf(n + 1) : null;
     const head = n === 1
       ? [
           "// Code generated by `node scripts/gen-pion-i18n.mjs --client-core`. DO NOT EDIT.",
           "// Sources: `client/i18n/catalog/{zh,zh-TW,en,ja,ko}/*.json` (only the keys `pion/client-core/packages/*/src`",
-          "// names) and `client/i18n/brand.ts`.",
+          "// names, every `station.json` key and the pills' words of `client/i18n/notice-codes.json`) and",
+          "// `client/i18n/brand.ts`.",
           "",
           ...brandFns(brand, { product: "Product", zoned: "BrandedProduct", testField: "test" }),
           "",
@@ -411,6 +470,11 @@ export function generateClientCoreFiles(root = ROOT, sources = clientCoreSources
         ];
     return { out: clientCorePartOut(n), text: [...head, ...lookupFn(chunk, catalog.merged, fnOf(n), next), ""].join("\n") };
   });
+  const codes = {
+    out: CLIENT_CORE_STATION_CODES_OUT,
+    text: ["// Code generated by `node scripts/gen-pion-i18n.mjs --client-core`. DO NOT EDIT.", `// Source: \`${NOTICE_CODES}\`.`, "", ...noticeClassFn(table), ""].join("\n"),
+  };
+  return [...parts, codes];
 }
 
 /// The client core's catalog, its files one after another.

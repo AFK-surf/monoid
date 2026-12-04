@@ -6,7 +6,7 @@
 // source_commit: 15051b8ee7240f4589d0692dd0edc599456b0bf2
 // api_map_sha256: 5353ca3b09bc2d76765310b5aa04e253d1d8a1c44dfc9e7dcc0cf6f2b2b5599c
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
-// abi-sha256: 0f3d100f71e71b04a7d1a651af8b2aba1d39e9f67282079d7737016417fbda09
+// abi-sha256: 1a18b7943b460acb63edbcd2f6e83bb3edd47d1685aeb08ecfb083d0286a679f
 
 import "mbt_compat"
 import "motion"
@@ -1609,12 +1609,12 @@ fn chat_body_node(v : view::View, src : sfbase::Source, here : MessageNodeHere, 
       // (the round buttons standing on the composer's top, float_lift over what it shows there (told by it as it is
       // made: composer_floats_drop_lent), as the old page's float_box: after the room under the last row, not on its
       // top, which stood them that room (list_foot, and the bell's ask_clear) higher, over the last message)
-      let floats_drop : mbt_compat::Ref[(view::View, Double) -> Double] = mbt_compat::ref_new(fn(_, _) { 0.0 })
+      let floats_drop : (mbt_compat::Ref[(view::View, Double) -> Double], signals::Signal[Int]) = (mbt_compat::ref_new(fn(_, _) { 0.0 }), signals::signal(0))
       match to {
         Some(r) => {
           f.lends(composer_floats_drop_lent, floats_drop) |> ignore
           chat_floats_node(f, src, r, jump, place, here.view, list, width, here.tips, here.stint, drop=fn(u, w) {
-            (floats_drop.v)(u, w)
+            floats_drop.1.get() |> ignore; (floats_drop.0.v)(u, w)
           })
         }
         Option::None => ()

@@ -278,7 +278,7 @@ test("FB-44: a Codex login lent with less than an hour left whose renewal is ref
     lent.catch(() => {});
     await given(s.reached, "its renewal asked");
     // (its refresh token turned down by the token endpoint: no renewal will ever come of it)
-    s.renewal.reject(new RenewRefused(401, "the token endpoint answered 401"));
+    s.renewal.reject(new RenewRefused(401));
     await assert.rejects(lent, (e: Error) => e instanceof ProfileLoginOver && /登录已过期或失效/.test(e.message));
     assert.deepEqual(expired, [s.copy.id], "the borrower's copy marked signed out at once");
     await settle();
@@ -381,7 +381,7 @@ test("an Antigravity login below AGY_MIN_MS waits for renewal and is refused whe
     const lent = over30.b.sharing.lendAgy(over30.copy);
     lent.catch(() => {});
     await given(over30.reached, "30m LOGIN_OVER renewal asked");
-    over30.renewal.reject(new RenewRefused(401, "invalid_grant"));
+    over30.renewal.reject(new RenewRefused(401));
     await assert.rejects(lent, (e: Error) => e instanceof ProfileLoginOver && /登录已过期或失效/.test(e.message));
     assert.deepEqual(expired, [over30.copy.id]);
   } finally { await over30.a.sharing.close(); await over30.b.sharing.close(); }

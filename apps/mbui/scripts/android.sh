@@ -18,8 +18,9 @@ case "${VARIANT:-debug}" in
   *) export MBUI_APP_ID=${MBUI_APP_ID:-fail.still.android.dev} ;;
 esac
 case $APP in coredemo | stillfail) export MBUI_ANDROID_HOOK=$D/android-core.sh ;; esac
-# STILLFAIL_UI=pion: the pure-Pion UI (pion/app/packages/stillfail_host_ts) on invar's host and this app's core instead
-# of mbui's build: `build` is scripts/android-pion.sh's (out/pion-ui/android/app-$VARIANT.apk), the rest mbui's
+# STILLFAIL_UI=pion: the pure-Pion UI on invar's host instead of mbui's build (STILLFAIL_CORE=ts by default, using
+# packages/stillfail_host_ts on the Hermes core; STILLFAIL_CORE=pion uses packages/stillfail_host + libstillfail_shell.so
+# with zero Hermes): `build` is scripts/android-pion.sh's (out/pion-ui/android/app-$VARIANT.apk), the rest mbui's
 # commands on that APK and invar's activity. mbui (the default): as it always was.
 case ${STILLFAIL_UI:-mbui} in
   mbui) ;;

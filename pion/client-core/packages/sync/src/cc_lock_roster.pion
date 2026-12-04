@@ -724,8 +724,15 @@ fn ClientCore::enrolled_station_head(self : ClientCore, ws : String, st : lock::
 
 /// A station's enrollment in a locked workspace (`enrolled`): its commands name the lock's head, which it pins
 /// (`--lock`): the head held here, of a lock on or moved; where none is held on, as the workspace's view says it where
-/// it says it is locked; a head that is no 64-hex hash never.
-fn ClientCore::enrolled_with_head(self : ClientCore, ws : String, made : base_codec::Json) -> base_codec::Json {
+/// it says it is locked; a head that is no 64-hex hash never. For a rig (`rig=true`) in a moved workspace currently
+/// turned off (`moved_force.on == "off"`), `--lock` is omitted so the rig does not deadlock in `waiting` (FB-118).
+fn ClientCore::enrolled_with_head(self : ClientCore, ws : String, made : base_codec::Json, rig : Bool = false) -> base_codec::Json {
+  if rig {
+    match self.moved_force(ws) {
+      Some((eff, _)) => if eff.on == "off" { return made }
+      None => ()
+    }
+  }
   // (the lock held on, or moved, decides; none held on, the view's word where it says the workspace is locked)
   let held = match self.held_lock_state(ws) {
     Some(st) => if !st.disabled || st.moved.is_some() { Some(self.enrolled_station_head(ws, st)) } else { None }

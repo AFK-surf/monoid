@@ -10,9 +10,10 @@ import { isNonSessionOpenError } from "../src/sessions/actor.ts";
 import { sessionKey } from "../src/sessions/hub.ts";
 import { Store } from "../src/store/store.ts";
 import { FakeDriver, Rig, message, reply, settle } from "./hub-fakes.ts";
+import { code } from "../src/ops/notice-code.ts";
 
 test("what keeps a conversation when resuming it fails: the station's words, the network, the account, a limit; not a conversation the runtime lost", () => {
-  assert.equal(isNonSessionOpenError(new Said("未能借出")), true);
+  assert.equal(isNonSessionOpenError(new Said(code("station.share.notLent"))), true);
   assert.equal(isNonSessionOpenError(new Error("connection failed")), true);
   assert.equal(isNonSessionOpenError(new Error("Antigravity CLI could not load its model catalog: connection failed")), true);
   assert.equal(isNonSessionOpenError(new Error("Authentication required")), true);
@@ -24,7 +25,7 @@ test("what keeps a conversation when resuming it fails: the station's words, the
 
 for (const [what, error] of [
   ["the network", () => new Error("connection failed")],
-  ["a borrowed sign-in not lent", () => new Said("未能借出这个账号的登录")],
+  ["a borrowed sign-in not lent", () => new Said(code("station.share.notLent"))],
 ] as const) {
   test(`resuming a conversation that fails for ${what} keeps it: no new one opened, resumed as it was once that passes`, async () => {
     const r = new Rig();

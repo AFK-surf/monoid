@@ -29,6 +29,7 @@ Subsystem rules live in narrower `AGENTS.md` files loaded when touching those di
 - Every topic query has a measured change cause in `client/core-ts/test/real-size-asked.ts` `CAUSES` (or an explained entry in `STILL`, which only falls) and exports device ops for the app sweep (`client/core-ts/test/real-size-app.test.ts`, `apps/mbui/src/sfrealsize/c_*.mbt`).
 - Outgoing values conform strictly to declared topic shapes (`client/core-ts/src/conform.ts`, `views.ts` `asShaped`, `conform.ts` `reshaped`), stripping fields only the core reads (`store.value`, such as `src/choose.ts` reading `views.agent`). Give topics with different fields separate shapes (`ListedProfile`, `StationProfile` beside `Profile`).
 - Populate every list and map in the real-size fixture (`EMPTY`, `OVER`, `OVER_AGAIN`, and `STILL` only fall, and `NOT_MEASURED` requires a named cap or fixed shape).
+- `src/notice.ts` text regexes are frozen (entries from before notice codes and older stations only): every new station notice is coded and rendered via `src/notice-code.ts`.
 - Never inline picture bytes in a topic value: pass a token and fetch bytes beside a call (`client/core-ts/src/peek-pictures.ts`, `station.file`).
 
 ## What is shared is never written

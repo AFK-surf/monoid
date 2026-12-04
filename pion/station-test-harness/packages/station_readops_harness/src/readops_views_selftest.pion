@@ -6,6 +6,7 @@ import "readops_views"
 import "base_codec"
 import "builders_core"
 import "host_shim"
+import "js_json"
 import "readops_core"
 import "sql_db"
 
@@ -734,6 +735,72 @@ fn rv_run_all_checks(
   }
   let e3_prop = readops_core::json_val_or_null(ent_arr[2], "proposal")
   match rv_assert_eq_str(sql_db::stringify_json(readops_core::json_val_or_null(e3_prop, "resolvedAt")), "1000", "entries inline proposal resolvedAt 1e3 -> 1000") {
+    Ok(_) => passed = passed + 1
+    Err(e) => return Err(e)
+  }
+  // A station notice's code (`entries.notice`, `noticeCode`): none before the column exists, none for a stored value
+  // that is not a code, and the stored object as it was right after `change` once it is one.
+  for i in 0..<ent_arr.length() {
+    match rv_assert_true(readops_core::json_val(ent_arr[i], "noticeCode") is None, "entries without a notice column have no noticeCode") {
+      Ok(_) => passed = passed + 1
+      Err(e) => return Err(e)
+    }
+  }
+  match rv_run_sql(db, "ALTER TABLE entries ADD COLUMN notice TEXT", []) {
+    Ok(_) => ()
+    Err(e) => return Err(e)
+  }
+  match rv_run_sql(db, "UPDATE entries SET notice = '{\"args\":{}}' WHERE thread = 2 AND n = 2", []) {
+    Ok(_) => ()
+    Err(e) => return Err(e)
+  }
+  match rv_run_sql(
+    db,
+    "UPDATE entries SET notice = '{\"key\":\"station.notice.cannotStartWhy\",\"args\":{\"why\":{\"key\":\"station.claudeAuth.refreshFailed\"}},\"failed\":true}' WHERE thread = 2 AND n = 3",
+    [],
+  ) {
+    Ok(_) => ()
+    Err(e) => return Err(e)
+  }
+  // (read on a connection opened after the column was added, as a reader started after the station's migration
+  // does: `sql_db` keeps a statement's column names, so `SELECT *` kept from before would not name it)
+  let fresh = match sql_db::Db::create(data_dir + "/readops_views_selftest.db") {
+    Ok(d) => d
+    Err(e) => return Err("reopen selftest db failed: " + e.message)
+  }
+  let coded_res = readops_views::thread_entries(fresh, client, data_dir, "/", ask_entries)
+  fresh.close()
+  let coded_arr = match coded_res {
+    Ok(v) => {
+      match readops_core::json_val(v, "entries") {
+        Some(base_codec::Json::Arr(xs)) => xs
+        _ => return Err("coded entries array missing")
+      }
+    }
+    Err(e) => return Err("thread_entries with notice failed: " + readops_core::read_error_message(e))
+  }
+  match rv_assert_true(readops_core::json_val(coded_arr[0], "noticeCode") is None, "a person's entry has no noticeCode") {
+    Ok(_) => passed = passed + 1
+    Err(e) => return Err(e)
+  }
+  match rv_assert_true(readops_core::json_val(coded_arr[1], "noticeCode") is None, "a stored notice without a key is no noticeCode") {
+    Ok(_) => passed = passed + 1
+    Err(e) => return Err(e)
+  }
+  match rv_assert_eq_str(
+    sql_db::stringify_json(readops_core::json_val_or_null(coded_arr[2], "noticeCode")),
+    "{\"key\":\"station.notice.cannotStartWhy\",\"args\":{\"why\":{\"key\":\"station.claudeAuth.refreshFailed\"}},\"failed\":true}",
+    "entries noticeCode is the stored code",
+  ) {
+    Ok(_) => passed = passed + 1
+    Err(e) => return Err(e)
+  }
+  let e3_text = sql_db::stringify_json(coded_arr[2])
+  let at = fn(name : String) -> Int { (js_json::utf16_find_from(e3_text, "\"" + name + "\"", 0)).unwrap_or(-1) }
+  match rv_assert_true(
+    at("change") >= 0 && at("change") < at("noticeCode") && at("noticeCode") < at("proposal"),
+    "noticeCode stands after change and before proposal",
+  ) {
     Ok(_) => passed = passed + 1
     Err(e) => return Err(e)
   }

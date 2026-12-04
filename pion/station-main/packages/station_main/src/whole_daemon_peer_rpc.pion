@@ -99,7 +99,7 @@ fn WholeDaemonRuntime::on_peer_rpc(self : WholeDaemonRuntime, ctx : DaemonCtx, s
           } else {
             ""
           }
-          match handle_whole_peer_lock_sync(ctx.cloud, verify_cb, sync_ws, auth.remote_id, req, now_secs_sync, bootstrap=is_bootstrap) {
+          match handle_whole_peer_lock_sync(ctx.cloud, verify_cb, sync_ws, auth.remote_id, req, now_secs_sync, bootstrap=is_bootstrap, rig_adds=Some(ctx.rig_adds)) {
             Ok(res_j) => {
               if is_mut {
                 let after_head = form::json_stringify(lock_http_head_json(ctx.cloud, lock_http_joined_ws(ctx.cloud, sync_ws)))

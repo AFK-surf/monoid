@@ -44,6 +44,9 @@ export type SearchDeps = {
   onPeerHeard?(cb: (station: string) => void): void;
   /// Test clock override (defaults to `wall.now`).
   now?(): number;
+  /// Every station of `workspace` online asked `request` at once (the hub's `fanout.ask`, mesh/hub-client.ts), each
+  /// one's answer by its id; null where there is no such way (each is asked, as ever).
+  fanout?(workspace: string, request: any, timeoutMs: number): Promise<Record<string, { ok: any } | { error: string; code?: string }> | null>;
   waitMs?: number;
   fanoutWaitMs?: number;
   unreachableCooldownMs?: number;
@@ -161,6 +164,11 @@ export function searchTools(deps: SearchDeps): Tool[] {
         const timeoutMsg = isFanout
           ? `did not answer within ${Math.round(peerTimeoutMs / 1000)} s; ask this station alone`
           : `did not answer within ${Math.round(peerTimeoutMs / 1000)} s`;
+        // (through the hub: every station online asked in one request, one asleep or away said so, none waited on)
+        const request = { method: SEARCH, session, workspace: place.workspace, query, kinds: remoteKinds, limit };
+        const viaHub = isFanout && deps.fanout && chosen.some((s) => !s.here)
+          ? await deps.fanout(place.workspace, request, peerTimeoutMs).catch(() => null)
+          : null;
         const parts = await Promise.all(
           chosen.map(async (s) => {
             const name = s.here ? `${s.name} (this station)` : s.name;
@@ -169,10 +177,16 @@ export function searchTools(deps: SearchDeps): Tool[] {
                 const found = await deps.search.query(query, { ...place, scopes: ["write"] }, { kinds, limit });
                 return said(name, linked(found.groups, deps.link), s.id || s.name);
               }
+              if (viaHub !== null) {
+                const got = viaHub[s.id];
+                if (got === undefined) return `## ${name}\nNot searched: not connected to the workspace's hub now; ask this station alone`;
+                if ("error" in got) return `## ${name}\nNot searched: ${got.code === "sleeping" ? "asleep; ask this station alone to wake it" : got.error}`;
+                return said(name, Array.isArray(got.ok?.groups) ? got.ok.groups : [], s.id);
+              }
               if (isFanout && inCooldown(s.id, now())) {
                 return `## ${name}\nNot searched: unreachable recently; ask this station alone to retry`;
               }
-              const answer = await wall.within(peerTimeoutMs, deps.ask(s.id, { method: SEARCH, session, workspace: place.workspace, query, kinds: remoteKinds, limit }), timeoutMsg);
+              const answer = await wall.within(peerTimeoutMs, deps.ask(s.id, request), timeoutMsg);
               unreachableUntil.delete(s.id);
               return said(name, Array.isArray(answer?.groups) ? answer.groups : [], s.id);
             } catch (error) {

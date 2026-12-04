@@ -411,6 +411,13 @@ pub fn EventsHub::export_handover_json(
     }
     fs.push(("shared", base_codec::json_obj([("rows", base_codec::json_arr(pairs)), ("until", base_codec::json_int64(now + KEPT_MS))])))
   }
+  if self.seen_names.length() > 0 {
+    let name_pairs : Array[base_codec::Json] = []
+    for k in self.seen_names.keys() {
+      if self.seen_names.get(k) is Some(v) { name_pairs.push(base_codec::json_arr([base_codec::json_str(k), base_codec::json_str(v)])) }
+    }
+    fs.push(("names", base_codec::json_arr(name_pairs)))
+  }
   if ov_seqs.length() > 0 {
     fs.push(("overviewSeqs", base_codec::json_arr(ov_seqs)))
   }
@@ -449,6 +456,15 @@ pub fn EventsHub::take_up_handover_json(
   self.log = taken
   self.shared_rows = restore_shared_rows(j, now)
   self.shared_initialized = self.shared_read.is_none() || self.shared_rows.is_some()
+  if base_codec::json_get(j, "names") is Some(base_codec::Json::Arr(arr)) {
+    for i in 0..<arr.length() {
+      if arr[i] is base_codec::Json::Arr(pair) && pair.length() >= 2 {
+        if (pair[0], pair[1]) is (base_codec::Json::Str(k), base_codec::Json::Str(v)) && self.seen_names.get(k).is_none() {
+          self.seen_names.set(k, v)
+        }
+      }
+    }
+  }
   self.overview_keys = []
   self.overview_vals = []
   self.overview_told_taken_at = at

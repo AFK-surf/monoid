@@ -278,11 +278,11 @@ fn ClientCore::answer_chat_view(self : ClientCore, id : Int64, topic : protocol:
 }
 
 /// What a chat's notices are said with (`views.ts` `#shown`): the station's overview as kept, whether the viewer is an
-/// owner or an admin of its workspace, and the product's name as this core's cloud says it.
+/// owner or an admin of its workspace, and the product's name and cloud as this core's says them.
 fn ClientCore::notice_context(self : ClientCore, station : String) -> views::NoticeContext {
   let overview = self.choose_overview_or_null(station)
   let role = self.choose_role(choose_scope_of(station))
-  views::NoticeContext::new(overview, role == "owner" || role == "admin", i18n::product_of(self.cloud_origin).name)
+  views::NoticeContext::new(overview, role == "owner" || role == "admin", i18n::product_of(self.cloud_origin).name, origin=self.cloud_origin)
 }
 
 /// What a chat's agents are said with beyond their records (`views::ChatReads`): their models' short names as the
