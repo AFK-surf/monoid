@@ -1,12 +1,16 @@
 # Sourced by ios.sh (and ios-product-test.sh): app_bundle puts what the iOS app carries into $APPDIR, from the
-# current directory's out/core and $HERMES_SLICE: the core's bytecode, Hermes's framework, its words (ios/*.lproj), the
+# current directory's out/core and $HERMES_SLICE: the core's bytecode, Hermes's framework (neither for the Pion core's
+# app, STILLFAIL_CORE=pion), its words (ios/*.lproj), the
 # product's identity (MBUI_IOS_PRODUCT: monoid's names and cloud; iOS has no macOS LSEnvironment, so the app reads the
 # signed MBUIEnvironment before the core starts) and PostHog's key (STILLFAIL_POSTHOG).
 IOS_BUNDLE_D="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 app_bundle() {
-  cp -p out/core/core.hbc $APPDIR/core.hbc
-  mkdir -p $APPDIR/Frameworks
-  cp -R $HERMES_SLICE/hermes.framework $APPDIR/Frameworks/
+  # (the Pion core's app, STILLFAIL_CORE=pion: neither)
+  if [ "${STILLFAIL_CORE:-ts}" != pion ]; then
+    cp -p out/core/core.hbc $APPDIR/core.hbc
+    mkdir -p $APPDIR/Frameworks
+    cp -R $HERMES_SLICE/hermes.framework $APPDIR/Frameworks/
+  fi
   for lproj in "$IOS_BUNDLE_D"/../ios/*.lproj; do
     [ -d "$lproj" ] && cp -R "$lproj" "$APPDIR/"
   done
@@ -29,5 +33,9 @@ app_bundle() {
     plutil -replace StillfailPosthogKey -string "$key" $APPDIR/Info.plist
     echo "PostHog's key: in the Info.plist (crash reports go)"
   fi
-  echo "the core: core.hbc $(wc -c < $APPDIR/core.hbc | tr -d ' ') bytes, hermes.framework $(du -sh $APPDIR/Frameworks/hermes.framework | cut -f1)"
+  if [ "${STILLFAIL_CORE:-ts}" = pion ]; then
+    echo "the core: the Pion core, linked in (no core.hbc, no hermes.framework)"
+  else
+    echo "the core: core.hbc $(wc -c < $APPDIR/core.hbc | tr -d ' ') bytes, hermes.framework $(du -sh $APPDIR/Frameworks/hermes.framework | cut -f1)"
+  fi
 }

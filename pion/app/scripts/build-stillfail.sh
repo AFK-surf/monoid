@@ -23,6 +23,7 @@
 #   BUILD_MODE         --release (default) or --dev
 #   PIONC_JOBS         pionc --jobs (default: pionc's own)
 #   STILLFAIL_CORE     pion (default) or ts (above)
+#   STILLFAIL_STATICLIB 1: macOS and Linux build the Pion core's app as a static library too (link-stillfail.sh)
 #   PION_WASM_OPT      web: the wasm-opt pionc runs on the release wasm (else `wasm-opt`/`moon-wasm-opt` on PATH or
 #                      ~/.moon/bin). A release web build without one fails: unoptimized it is ~6 MB larger raw.
 #                      PION_NO_WASM_OPT=1 builds without it on purpose.
@@ -70,12 +71,14 @@ case "$STILLFAIL_CORE" in
   *) echo "build-stillfail.sh: STILLFAIL_CORE must be pion or ts, not $STILLFAIL_CORE" >&2; exit 2 ;;
 esac
 
-# STILLFAIL_CORE=ts on macOS and Linux: the UI's static library, for the app to link with its own core.
+# STILLFAIL_CORE=ts on macOS and Linux: the UI's static library, for the app to link with its own core; and with
+# STILLFAIL_STATICLIB=1 (link-stillfail.sh's) the Pion core's app as one (STILLFAIL_CORE=pion), which the platform's
+# script links with the shell as the app's own way of linking says (mac-app.sh, linux.sh), never pionc's executable.
 build_ts_staticlib() {
   out="${OUT_ARG:-$OUT_ROOT/libstillfail${LIB_TAG}_$1.a}"
   mkdir -p "$(dirname "$out")"
   "$PIONC_BIN" build $BUILD_MODE --emit-staticlib "$out" "$HOST_PKG"
-  echo "Built pure-Pion $1 UI staticlib for a core_api.h core (STILLFAIL_CORE=ts): $out"
+  echo "Built pure-Pion $1 staticlib (STILLFAIL_CORE=$STILLFAIL_CORE): $out"
 }
 
 resolve_shell_dir() {
@@ -90,7 +93,7 @@ resolve_shell_dir() {
 
 case "$PLATFORM" in
   macos)
-    if [ "$STILLFAIL_CORE" = ts ]; then
+    if [ "$STILLFAIL_CORE" = ts ] || [ "${STILLFAIL_STATICLIB:-}" = 1 ]; then
       build_ts_staticlib macos
       exit 0
     fi
@@ -132,7 +135,7 @@ case "$PLATFORM" in
     ;;
 
   linux)
-    if [ "$STILLFAIL_CORE" = ts ]; then
+    if [ "$STILLFAIL_CORE" = ts ] || [ "${STILLFAIL_STATICLIB:-}" = 1 ]; then
       build_ts_staticlib linux
       exit 0
     fi
@@ -181,10 +184,14 @@ case "$PLATFORM" in
       SYSROOT_ARGS="--sysroot $ANDROID_NDK_SYSROOT"
     fi
     # shellcheck disable=SC2086
-    # invar's android_host.c starts the app through `invar_main` (`Java_dev_invar_Native_start`).
+    # invar's android_host.c starts the app through `invar_main` (`Java_dev_invar_Native_start`). Over the Pion core,
+    # `stillfail_host_android.c`'s `invar_main` sets the core's package constants under the lock `CoreHost.startAlone`
+    # takes too (a push's process, or the core started ahead, may start it first) before pionc's entry sets the rest.
+    ENTRY=invar_main
+    [ "$STILLFAIL_CORE" = ts ] || ENTRY=stillfail_pion_main
     "$PIONC_BIN" build $BUILD_MODE \
       --target android_arm64 \
-      --entry-symbol invar_main \
+      --entry-symbol "$ENTRY" \
       $SYSROOT_ARGS \
       --emit-staticlib "$OUT" \
       "$HOST_PKG"

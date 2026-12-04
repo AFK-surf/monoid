@@ -172,6 +172,11 @@ extern const char *mb_host_app_scheme(void);
 /* `stillfail_host_android.c`: binds CoreHost for Keystore + shell DNS and resolves CoreHost.dataDir(). */
 extern void stillfail_host_android_init(void);
 extern const char *stillfail_host_android_data_dir(void);
+/* `stillfail_host_android.c`: the app's `mb_core_start` / `mb_core_stop`, taking the core a push or the app's start
+ * (`CoreHost.startAlone`) started ahead, as `client/hermes-host/android_core.c` takes it. */
+extern void stillfail_host_android_core_start(
+    const char *data_dir, const char *cloud_origin, int beta, mb_core_message_fn on_message, void *ctx);
+extern void stillfail_host_android_core_stop(void);
 #endif
 #endif
 
@@ -253,22 +258,81 @@ static void host_posix_init_env(void) {
 #endif
 
 #if defined(_WIN32) && !defined(STILLFAIL_CORE_TS)
+#include <shlobj.h>
+#include "stillfail_host_win_dir.h"
+
+/* invar's Windows host (`win_life.h`): the app's identity and its own environment (its resources' RCDATA MBUI_ENV
+ * over the process's), as `client/hermes-host/win_core.c` reads them. */
+extern const wchar_t *mb_win_app_id(void);
+extern const wchar_t *mb_win_app_name(void);
+extern const wchar_t *mb_win_env(const wchar_t *name);
+
+/* UTF-8 of a wide string, malloc'd (NULL for NULL or one that does not convert). */
+static char *host_win_utf8(const wchar_t *w) {
+    if (!w) {
+        return NULL;
+    }
+    int n = WideCharToMultiByte(CP_UTF8, 0, w, -1, NULL, 0, NULL, NULL);
+    if (n <= 0) {
+        return NULL;
+    }
+    char *s = (char *)malloc((size_t)n);
+    if (s && WideCharToMultiByte(CP_UTF8, 0, w, -1, s, n, NULL, NULL) != n) {
+        free(s);
+        s = NULL;
+    }
+    return s;
+}
+
+/* FOLDERID_RoamingAppData and FOLDERID_LocalAppData (knownfolders.h), said here so the link needs no uuid.lib. */
+static const KNOWNFOLDERID host_win_roaming = {0x3eb685db, 0x65f9, 0x4cf6, {0xa0, 0x3a, 0xe3, 0xef, 0x65, 0x72, 0x9f, 0x3d}};
+static const KNOWNFOLDERID host_win_local = {0xf1b32785, 0x6fba, 0x4fcf, {0x9d, 0x55, 0x7b, 0x8e, 0x7f, 0x15, 0x70, 0x91}};
+
+static char *host_win_known_folder(const KNOWNFOLDERID *id) {
+    PWSTR path = NULL;
+    if (SHGetKnownFolderPath(id, 0, NULL, &path) != S_OK) {
+        if (path) {
+            CoTaskMemFree(path);
+        }
+        return NULL;
+    }
+    char *s = host_win_utf8(path);
+    CoTaskMemFree(path);
+    return s;
+}
+
+/* `client/hermes-host/win_core.c` `mb_core_data_dir`'s place (`stillfail_host_win_dir.h`), made with its parents,
+ * kept once asked. */
 static const char *host_win_data_dir(void) {
     static char *cached = NULL;
     if (cached != NULL) {
         return cached;
     }
-    const char *env = getenv("MBUI_CORE_DATA");
+    char *core_data = host_win_utf8(_wgetenv(L"MBUI_CORE_DATA"));
+    char *own = host_win_utf8(mb_win_env(L"MBUI_OWN"));
+    char *name = host_win_utf8(mb_win_app_name());
+    char *id = host_win_utf8(mb_win_app_id());
+    char *roaming = host_win_known_folder(&host_win_roaming);
+    char *local = host_win_known_folder(&host_win_local);
+    sf_win_dir_parts parts = {core_data, own, name, id, roaming, local};
     char buf[4096];
-    if (env && *env) {
-        snprintf(buf, sizeof(buf), "%s", env);
-    } else {
-        const char *local = getenv("LOCALAPPDATA");
-        if (local && *local) {
-            snprintf(buf, sizeof(buf), "%s\\stillfail\\core", local);
-        } else {
-            snprintf(buf, sizeof(buf), "stillfail-core");
+    int ok = sf_win_core_dir(&parts, buf, sizeof(buf)) == 0;
+    free(core_data);
+    free(own);
+    free(name);
+    free(id);
+    free(roaming);
+    free(local);
+    if (!ok) {
+        return NULL;
+    }
+    int wn = MultiByteToWideChar(CP_UTF8, 0, buf, -1, NULL, 0);
+    if (wn > 0) {
+        wchar_t *w = (wchar_t *)malloc((size_t)wn * sizeof(wchar_t));
+        if (w && MultiByteToWideChar(CP_UTF8, 0, buf, -1, w, wn) == wn) {
+            (void)SHCreateDirectoryExW(NULL, w, NULL);
         }
+        free(w);
     }
     size_t n = strlen(buf);
     cached = (char *)malloc(n + 1);
@@ -354,6 +418,10 @@ void pion_stillfail_host_attach(void) {
     stillfail_host_android_init();
 #endif
     pion_mbc_attach_pion_core(stillfail_host_data_dir, mb_post, mb_post_drop, SF_HOST_WEB_AUTH, SF_HOST_AUTH_SCHEME);
+#if defined(__ANDROID__)
+    g_pion_core_api_engine.start = stillfail_host_android_core_start;
+    g_pion_core_api_engine.stop = stillfail_host_android_core_stop;
+#endif
 #elif defined(__APPLE__) || defined(_WIN32) || defined(__ANDROID__)
     pion_mbc_attach_core_api(
         stillfail_host_data_dir,

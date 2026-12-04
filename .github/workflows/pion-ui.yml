@@ -136,6 +136,9 @@ jobs:
             cc -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined -I"$JAVA_HOME/include" -I"$JAVA_HOME/include/linux" \
               pion/app/packages/stillfail_host/native/stillfail_host_android_test.c -lpthread -o "$RUNNER_TEMP/stillfail_host_android_test"
             "$RUNNER_TEMP/stillfail_host_android_test"
+            # the Pion core's place on Windows, win_core.c's for every variant (pure logic)
+            cc -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined pion/app/packages/stillfail_host/native/stillfail_host_win_dir_test.c -o "$RUNNER_TEMP/stillfail_host_win_dir_test"
+            "$RUNNER_TEMP/stillfail_host_win_dir_test"
             cc -std=c11 -Wall -Wextra -Werror -fsyntax-only pion/app/packages/sf_smoke/native/pion_core_bridge_loopback.c
             # what the hosts hand the station's installer, and Windows' uninstall command (bin/stillfail.ps1's, word for word)
             cc -Wall -Werror -Ipion/app/native pion/app/native/station_install_test.c -o "$RUNNER_TEMP/station_install_test"
@@ -1973,6 +1976,11 @@ jobs:
             clang -O2 -Wall -Wextra -Werror -c pion/app/packages/stillfail_host/native/stillfail_reports_win.c -o "$RUNNER_TEMP/stillfail_reports_win.obj"
             clang -O2 -Wall -Wextra -Werror pion/app/packages/stillfail_host/native/stillfail_reports_win_test.c -o "$RUNNER_TEMP/stillfail_reports_win_test.exe"
             "$RUNNER_TEMP/stillfail_reports_win_test.exe"
+            clang -O2 -Wall -Wextra -Werror pion/app/packages/stillfail_host/native/stillfail_host_win_dir_test.c -o "$RUNNER_TEMP/stillfail_host_win_dir_test.exe"
+            "$RUNNER_TEMP/stillfail_host_win_dir_test.exe"
+            # the host glue as Windows compiles it, the Pion core's place among it, at -Wall -Wextra -Werror
+            clang -O2 -Wall -Wextra -Werror -D_CRT_SECURE_NO_WARNINGS -Iclient/hermes-host -Ipion/app/native -Ipion/app/packages/core/native \
+              -c pion/app/packages/stillfail_host/native/stillfail_host_glue.c -o "$RUNNER_TEMP/stillfail_host_glue.obj"
           ) > "$RUNNER_TEMP/win_native_tests.log" 2>&1 &
           PID_NATIVE_TESTS=$!
           export CC=clang CXX=clang++ AR=llvm-ar PIONC_JOBS=4

@@ -38,6 +38,14 @@ N=${MBUI_BUILD:-$(git -C "$SF_SRC" rev-list --count HEAD 2>/dev/null || echo 1)}
 # beta's core and still.fail preview's are a beta's (MBUI_BETA): builds of every commit, the test channel's.
 VARIANT=${MBUI_VARIANT:-preview}
 case ${STILLFAIL_UI:-pion} in pion) ;; *) echo "mac-app.sh: the UI is pion's alone, not $STILLFAIL_UI" >&2; exit 1 ;; esac
+# STILLFAIL_CORE=pion (opt-in; ts, the Hermes core above, is what ships): the app on pion/client-core's core instead
+# (packages/stillfail_host's library, link-stillfail.sh macos, with the shell's .a alone: core.sh shell-apple), into
+# out/pion-ui/macos-pion/stillfail, its bundle carrying no Hermes framework and no core.hbc, held to that by
+# check-zero-hermes.sh. Its files where stillfail_host_apple.m says: the app's id's own (Application Support/<id>/core),
+# still.fail's desktop app's ids too, kept apart from that app's (still.fail, youdid.wtf) until the Pion core's taking
+# of its data and sealed keys is checked whole.
+STILLFAIL_CORE=${STILLFAIL_CORE:-ts}
+case $STILLFAIL_CORE in ts | pion) ;; *) echo "mac-app.sh: STILLFAIL_CORE is ts or pion, not $STILLFAIL_CORE" >&2; exit 1 ;; esac
 load_variant() {
   local meta MBUI_APP_ID MBUI_APP_NAME MBUI_EXECUTABLE MBUI_VERSION MBUI_BUILD MBUI_VARIANT \
     MBUI_RUNTIME MBUI_MODULE_DIR MBUI_ENTRY MBUI_SCHEMES MBUI_UPDATE_FEED MBUI_UPDATE_CHANNEL \
@@ -117,7 +125,8 @@ sign() {
   # is what notarization takes: the hardened runtime and Apple's timestamp.
   local how=(--timestamp=none)
   case "${MAC_SIGN_IDENTITY:-}" in "Developer ID Application:"*) how=(--options runtime --timestamp) ;; esac
-  codesign --force --sign "${MAC_SIGN_IDENTITY:--}" "${how[@]}" "$APPDIR/Contents/Frameworks/hermes.framework"
+  [ ! -d "$APPDIR/Contents/Frameworks/hermes.framework" ] ||
+    codesign --force --sign "${MAC_SIGN_IDENTITY:--}" "${how[@]}" "$APPDIR/Contents/Frameworks/hermes.framework"
   [ ! -d "$APPDIR/Contents/Frameworks/Squirrel.framework" ] ||
     codesign --force --sign "${MAC_SIGN_IDENTITY:--}" "${how[@]}" "$APPDIR/Contents/Frameworks/Squirrel.framework"
   [ ! -x "$APPDIR/Contents/Helpers/stillfail-updater" ] ||
@@ -185,9 +194,22 @@ else
   # (Not `core.sh shell` first when the .a was missing: that built the shell with cargo, past its prebuilt part, on
   # every CI run whose Actions cache of out/core missed: 253 s of 427, 2026-10-24, 40069429045.)
   BIN=$A/out/pion-ui/macos/stillfail
+  [ "$STILLFAIL_CORE" = ts ] || BIN=$A/out/pion-ui/macos-pion/stillfail
   # (MBUI_BUILT: the app and core.hbc this job's build made just before, taken as they are)
-  if [ "${MBUI_BUILT:-}" = 1 ] && [ -f "$BIN" ] && [ -f "$A/out/core/core.hbc" ]; then
+  if [ "${MBUI_BUILT:-}" = 1 ] && [ -f "$BIN" ] && { [ "$STILLFAIL_CORE" = pion ] || [ -f "$A/out/core/core.hbc" ]; }; then
     echo "mac-app.sh: the app and core.hbc as this job's build made them (MBUI_BUILT), not built again"
+  elif [ "$STILLFAIL_CORE" = pion ]; then
+    # the app on the Pion core: the shell's .a and what it links of the system, nothing of Hermes
+    { bash "$D/core.sh" shell-apple aarch64-apple-darwin &&
+      shell_libs=$(bash "$D/core.sh" shell-libs aarch64-apple-darwin) &&
+      # shellcheck disable=SC2086 # the shell's link line, a word each
+      STILLFAIL_CORE=pion sh "$A/scripts/link-stillfail.sh" macos "$BIN" out/core/aarch64-apple-darwin/libstillfail_shell.a $shell_libs
+    } > "$OUT/build.log" 2>&1 || { tail -40 "$OUT/build.log"; exit 1; }
+    if grep -Eq "built for newer '?macOS'? version" "$OUT/build.log"; then
+      grep -E "built for newer '?macOS'? version" "$OUT/build.log" | head -5 >&2
+      echo "mac-app.sh: something was built for a newer macOS than $MACOSX_DEPLOYMENT_TARGET" >&2; exit 1
+    fi
+    grep -E '^(shell|OK|Built|Linked)' "$OUT/build.log" | cut -c1-220 | head -20 || true
   else
     # the pure-Pion UI on this app's core: the core's parts (the engine, the shell, Hermes) and its bytecode, linked
     # with the core's archives and Hermes from the app's Frameworks, for this macOS
@@ -270,16 +292,18 @@ else
   }
   cp "$UPDATER_BIN" "$APPDIR/Contents/Helpers/stillfail-updater"
   chmod 0755 "$APPDIR/Contents/Helpers/stillfail-updater"
-  # Hermes from the app's Frameworks (@executable_path/../Frameworks), not from the build's tree (the other rpath, gone)
-  # (the pure-Pion UI's link names only the app's own)
-  ditto out/core/hermes/Library/Frameworks/macosx/hermes.framework "$APPDIR/Contents/Frameworks/hermes.framework"
-  # The app is arm64 only; the upstream framework also carries x86_64. Keep its versioned layout and exported symbols.
-  HERMES=$APPDIR/Contents/Frameworks/hermes.framework/Versions/Current/hermes
-  if [ "$(lipo -archs "$HERMES")" != arm64 ]; then
-    lipo "$HERMES" -thin arm64 -output "$HERMES.arm64"
-    mv "$HERMES.arm64" "$HERMES"
+  if [ "$STILLFAIL_CORE" = ts ]; then
+    # Hermes from the app's Frameworks (@executable_path/../Frameworks), not from the build's tree (the other rpath, gone)
+    # (the pure-Pion UI's link names only the app's own)
+    ditto out/core/hermes/Library/Frameworks/macosx/hermes.framework "$APPDIR/Contents/Frameworks/hermes.framework"
+    # The app is arm64 only; the upstream framework also carries x86_64. Keep its versioned layout and exported symbols.
+    HERMES=$APPDIR/Contents/Frameworks/hermes.framework/Versions/Current/hermes
+    if [ "$(lipo -archs "$HERMES")" != arm64 ]; then
+      lipo "$HERMES" -thin arm64 -output "$HERMES.arm64"
+      mv "$HERMES.arm64" "$HERMES"
+    fi
+    strip -S -x "$HERMES"
   fi
-  strip -S -x "$HERMES"
   # Built in the Electron app's place: what that app's updater runs out of the app it has put in place to open it
   # (pion/app/macos/shipit.c), where it runs it: Frameworks/Squirrel.framework/Resources/ShipIt, here the framework's program
   SQUIRREL=$APPDIR/Contents/Frameworks/Squirrel.framework
@@ -296,7 +320,7 @@ plistlib.dump({"CFBundleIdentifier": id + ".shipit", "CFBundleExecutable": "Squi
     ln -s Versions/Current/Squirrel "$SQUIRREL/Squirrel"
     ln -s Versions/Current/Resources "$SQUIRREL/Resources"
   fi
-  cp out/core/core.hbc "$APPDIR/Contents/Resources/core.hbc"
+  [ "$STILLFAIL_CORE" = pion ] || cp out/core/core.hbc "$APPDIR/Contents/Resources/core.hbc"
   cp "$ICON.icns" "$APPDIR/Contents/Resources/AppIcon.icns"
   cp "$ICON.assets/Assets.car" "$APPDIR/Contents/Resources/Assets.car"
 fi
@@ -379,11 +403,14 @@ with open(sys.argv[1], "wb") as f:
     plistlib.dump(p, f, fmt=plistlib.FMT_XML)
 PY
 plutil -lint "$PLIST" > /dev/null
+# the Pion core's app: nothing of Hermes in the bundle, its program loading and naming none
+[ "$STILLFAIL_CORE" = ts ] || sh "$D/check-zero-hermes.sh" macos "$APPDIR" "$APPDIR/Contents/MacOS/$EXE"
 
 # A standalone build can be opened ad hoc. beta.sh immediately runs `sign` on its release bundle: do not first
 # sign the same frameworks and app ad hoc only to replace those signatures there.
 if [ "${MBUI_SIGN_AFTER_BUILD:-}" != 1 ]; then
-  codesign --force --sign - --timestamp=none "$APPDIR/Contents/Frameworks/hermes.framework"
+  [ ! -d "$APPDIR/Contents/Frameworks/hermes.framework" ] ||
+    codesign --force --sign - --timestamp=none "$APPDIR/Contents/Frameworks/hermes.framework"
   [ -z "$OWN" ] || codesign --force --sign - --timestamp=none "$SQUIRREL"
   [ ! -x "$APPDIR/Contents/Helpers/stillfail-updater" ] ||
     codesign --force --sign - --timestamp=none "$APPDIR/Contents/Helpers/stillfail-updater"

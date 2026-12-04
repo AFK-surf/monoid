@@ -105,6 +105,11 @@ import dev.invar.*;/' -e 's/System\.loadLibrary("mbui");/System.loadLibrary("inv
     mv "$OUT/java/dev/mbui/$n.tmp" "$OUT/java/dev/mbui/$n"
     awk '!/^[[:space:]]*\/\// && /NativeLoader|loadLibrary\("fbjni"\)/ { print NR ":" $0; found=1 } END { exit found }' "$OUT/java/dev/mbui/$n" \
       || { echo "android-pion.sh: $n still references NativeLoader or fbjni under STILLFAIL_CORE=pion" >&2; exit 1; }
+    # (its natives kept whole: stillfail_host_android.c answers them for a push's core and the core started ahead)
+    for nat in 'static native boolean startAlone(String cloud, boolean beta);' 'static native void stopAlone();' \
+      'static native boolean running();'; do
+      grep -qF "$nat" "$OUT/java/dev/mbui/$n" || { echo "android-pion.sh: $n lost \`$nat\` under STILLFAIL_CORE=pion" >&2; exit 1; }
+    done
   fi
   grep -q '^import dev\.invar\.\*;$' "$OUT/java/dev/mbui/$n" || { echo "android-pion.sh: $f has no package dev.mbui" >&2; exit 1; }
   ! grep -n 'loadLibrary("mbui")\|"libmbui' "$OUT/java/dev/mbui/$n" || { echo "android-pion.sh: $f loads mbui's library" >&2; exit 1; }
