@@ -367,7 +367,9 @@ fn handle_ask_station_use_for_mcp(
           ("workspace", base_codec::json_str(workspace)),
         ]
         match forward_rig_rpc_raw(store.rig_host_bridge, workspace, rid, desc_rpc) {
-          Ok(desc_j) => reconcile_rig_snapshot(store, rig_reqs, workspace, rid, desc_j)
+          Ok(desc_j) => if rig_snapshot_order_accept(rig_reqs.outbox, workspace, rid, desc_j) {
+            reconcile_rig_snapshot(store, rig_reqs, workspace, rid, desc_j)
+          }
           Err(_) => ()
         }
       }

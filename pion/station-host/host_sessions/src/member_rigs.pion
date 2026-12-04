@@ -410,21 +410,14 @@ fn MemberRig::run(self : MemberRig, devices : Option[host_devices::DevicesServic
                     }
                     match prop(op, "chain") { Null => (); cv => ob_fields.push(("chain", cv)) }
                     let _ = svc.rig_outbox_enqueue_and_flush(ws, rig_id, "added", base_codec::json_stringify(base_codec::json_obj(ob_fields)))
-                    // Notify other online full stations in this workspace (`vouchedElsewhere`, 1:1 with Node `rigs/module.ts:610`).
-                    let peer_add_fields : Array[(String, base_codec::Json)] = [
+                    // Notify other online full stations in this workspace (`vouchedElsewhere`, 1:1 with Node `rigs/module.ts:610`,
+                    // forwarding only outer `signed`, never `pin`).
+                    let peer_add_j = base_codec::json_obj([
                       ("method", base_codec::json_str("rig.add")),
                       ("workspace", base_codec::json_str(ws)),
                       ("rig", base_codec::json_str(rig_id)),
                       ("signed", signed_v),
-                    ]
-                    match eff_pin_opt {
-                      Some(ps) if ps != "" => match base_codec::json_parse(ps) {
-                        Ok(pv) => peer_add_fields.push(("pin", pv))
-                        Err(_) => ()
-                      }
-                      _ => ()
-                    }
-                    let peer_add_j = base_codec::json_obj(peer_add_fields)
+                    ])
                     match base_codec::json_get(roster_j, "stations") {
                       Some(Arr(sts)) => {
                         for st in sts {

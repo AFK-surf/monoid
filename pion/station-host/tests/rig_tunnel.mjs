@@ -3262,6 +3262,8 @@ test("R16: dual-whole rig.proof auto-vouch, dual-sig rig_adds pin preservation, 
   const memberAddr = await freeUdpAddr();
   const memberEp = await meshMod.bind({ secretKey: randomBytes(32), relayUrls: [], alpns: [], discovery: false, dht: false, bindAddr: memberAddr });
   const owner = makeOwner("user-lin");
+  const wsSigner = makeOwner("user-lin");
+  assert.notEqual(wsSigner.keyId, owner.keyId, "workspace lock key and personal lock key must be distinct");
   const { grantKeys, signMemberJwt } = makeGrantKeysAndSigner();
   const nowS = Math.floor(Date.now() / 1000);
   const wsLockGenesis = {
@@ -3270,11 +3272,11 @@ test("R16: dual-whole rig.proof auto-vouch, dual-sig rig_adds pin preservation, 
       owner: "user-lin", rp_id: "still.fail", origins: ["https://still.fail"],
       cloud_keys: grantKeys,
       members: [{ sub: "user-lin", email: "lin@example.com", role: "owner" }],
-      devices: [{ id: memberEp.id(), sub: "user-lin", kind: "app", own: true, label: "LinApp", sign_key: owner.keyId }],
+      devices: [{ id: memberEp.id(), sub: "user-lin", kind: "app", own: true, label: "LinApp", sign_key: wsSigner.keyId }],
       stations: [{ key: whole1Id, name: "whole-1" }, { key: whole2Id, name: "whole-2" }],
     },
   };
-  const { hash: h0, entry: e0 } = owner.signLockEntry(wsLockGenesis);
+  const { hash: h0, entry: e0 } = wsSigner.signLockEntry(wsLockGenesis);
   const wsLockDoc = { entries: [e0] };
   for (const dir of [whole1Dir, whole2Dir, rigDir]) {
     await writeFile(join(dir, "mesh/lock.json"), JSON.stringify(wsLockDoc));
@@ -3332,9 +3334,10 @@ test("R16: dual-whole rig.proof auto-vouch, dual-sig rig_adds pin preservation, 
     assert.equal(o1.helloReply.ok, true);
     admin1 = o1.conn;
 
-    // 1. P1 #2: Dual-signed `POST /rigs/:id/add` (`signed` + `pin`) -> both persisted in `rig_adds`,
-    //    and subsequent body-only `POST /rigs/:id/add` preserves existing `pin`!
-    const addBody1 = owner.signRig("add", { v: 1, sub: "user-lin", ws: "ws-r16", rig: rigId, lock: h0, at: nowS - 2 });
+    // 1. P1 #2 + R17 P1 #1: Dual-key dual-signed `POST /rigs/:id/add` (`signed` by workspace-lock key `wsSigner`
+    //    != personal-lock key `owner`, `pin` by `owner`) -> both persisted in `rig_adds`, subsequent body-only
+    //    `POST /rigs/:id/add` preserves existing `pin`, AND first `grant()` on `rig-1` does NOT purge outer `add`!
+    const addBody1 = wsSigner.signRig("add", { v: 1, sub: "user-lin", ws: "ws-r16", rig: rigId, lock: h0, at: nowS - 2 });
     const addPin = owner.signRig("add", { v: 1, sub: "user-lin", ws: "ws-r16", rig: rigId, lock: h0, at: nowS - 1 });
     const addResp1 = await adminCall(admin1, "POST", `/rigs/${rigId}/add`, { "content-type": "application/json" }, Buffer.from(JSON.stringify({ signed: addBody1, pin: addPin, chain: owner.chain })));
     assert.equal(addResp1.status, 200, addResp1.body);
@@ -3349,8 +3352,8 @@ test("R16: dual-whole rig.proof auto-vouch, dual-sig rig_adds pin preservation, 
       db1.close();
     }
 
-    // Re-vouch with updated `body` and NO `pin`: `body` updates while existing `pin` is preserved!
-    const addBody2 = owner.signRig("add", { v: 1, sub: "user-lin", ws: "ws-r16", rig: rigId, lock: h0, at: nowS });
+    // Re-vouch with updated `body` (still signed by `wsSigner`) and NO `pin`: `body` updates while existing `pin` is preserved!
+    const addBody2 = wsSigner.signRig("add", { v: 1, sub: "user-lin", ws: "ws-r16", rig: rigId, lock: h0, at: nowS });
     const addResp2 = await adminCall(admin1, "POST", `/rigs/${rigId}/add`, { "content-type": "application/json" }, Buffer.from(JSON.stringify({ signed: addBody2, chain: owner.chain })));
     assert.equal(addResp2.status, 200, addResp2.body);
     const db1b = new DatabaseSync(join(whole1Dir, "stillfail.db"), { readOnly: true, timeout: 5000 });
@@ -3362,7 +3365,39 @@ test("R16: dual-whole rig.proof auto-vouch, dual-sig rig_adds pin preservation, 
       db1b.close();
     }
 
-    // 2. P1 #1: Start late-joining `whole-2` (fresh DB, zero `rig_adds`) -> automatically pulls `rig.proof` from `rig-1`,
+    // Complete first grant on `whole-1` (triggers rig-side `grant()` -> `purge_stale_person_state`), then shut down `whole-1`
+    // so `whole-2` MUST recover `vouched: true` solely from `rig-1`'s `rig.proof`!
+    const whole1Port = await until(async () => JSON.parse(await readFile(join(whole1Dir, "run/mcp.json"), "utf8")).port);
+    const httpPost1 = async (path, body, token) => {
+      const r = await fetch("http://127.0.0.1:" + whole1Port + path, {
+        method: "POST", signal: AbortSignal.timeout(15000),
+        headers: { "content-type": "application/json", ...(token ? { authorization: "Bearer " + token } : {}) },
+        body: JSON.stringify(body),
+      });
+      assert.equal(r.status, 200);
+      return r.json();
+    };
+    await httpPost1("/admin-api/sessions", { title: "R16 Whole1", runtime: "claude", profile: "local" });
+    const sdb1 = new DatabaseSync(join(whole1Dir, "stillfail.db"), { readOnly: true, timeout: 5000 });
+    let sess1;
+    try { sess1 = sdb1.prepare("SELECT key, token FROM sessions LIMIT 1").get(); } finally { sdb1.close(); }
+    const use1 = (await httpPost1("/mcp", { jsonrpc: "2.0", method: "tools/call", id: 1, params: { name: "station_use", arguments: { station: "rig-1", reason: "r17 first grant", timeout: { kind: "fixed", seconds: 600 } } } }, sess1.token)).result;
+    assert.ok(!use1.isError, `station_use on whole-1 failed: ${use1.content?.[0]?.text}`);
+    const req1 = JSON.parse(use1.content[0].text);
+    const grant1 = owner.signRig("grant", {
+      v: 1, sub: "user-lin", ws: "ws-r16", rig: rigId, station: whole1Id, session: sess1.key,
+      chat: req1.chat, request: req1.id, title: req1.title, by: req1.by,
+      timeout: { kind: "fixed", seconds: 600 }, at: nowS, exp: nowS + 600,
+    });
+    const dec1 = await adminCall(admin1, "POST", `/rigs/requests/${req1.id}/decide`, { "content-type": "application/json" }, Buffer.from(JSON.stringify({ allow: true, signed: grant1, chain: owner.chain })));
+    assert.equal(dec1.status, 200, dec1.body);
+    try { admin1.close(0, "done"); } catch {}
+    admin1 = null;
+    whole1.kill("SIGTERM");
+    await whole1Ended;
+    whole1 = null;
+
+    // 2. P1 #1: Start late-joining `whole-2` (fresh DB, zero `rig_adds`, `whole-1` offline) -> automatically pulls `rig.proof` from `rig-1`,
     //    verifies against pinned workspace lock -> `vouched: true` (while `rig-unvouched` stays `vouched: false`) & `station_use` allowed!
     whole2 = spawnStation(whole2Dir, whole2Addr);
     whole2Ended = once(whole2, "exit");

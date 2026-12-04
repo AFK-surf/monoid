@@ -265,11 +265,10 @@ fn Remoting::serve(self : Remoting, w : World, s : Scope, engine : SessionEngine
       Some(p) => {
         let rig_id = field(request, "rig")
         let signed_v = prop(request, "signed")
-        let pin_opt : Option[String] = match prop(request, "pin") { Null => None; pv => Some(base_codec::json_stringify(pv)) }
         let roster_j = roster_of_plane(p, req.workspace)
         match find_any_roster_rig(roster_j, rig_id) {
           None => { req.answer(Err("no such rig in this workspace")); return }
-          Some(rr) => match p.take_rig_add(req.workspace, rig_id, field(rr, "owner"), base_codec::json_stringify(signed_v), pin_json=pin_opt) {
+          Some(rr) => match p.take_rig_add(req.workspace, rig_id, field(rr, "owner"), base_codec::json_stringify(signed_v), pin_json=None) {
             Ok(_) => { req.answer(Ok(host_mesh::PeerAnswer::of(base_codec::json_obj([("vouched", base_codec::json_bool(true))]), None))); return }
             Err((_, why)) => { req.answer(Err(why)); return }
           }
