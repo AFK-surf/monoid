@@ -1566,12 +1566,23 @@ jobs:
           test -x "$LLVM/clang.exe"
           export PATH="$LLVM:$PATH"
           clang --version | head -n 1
-          # Reserve 28 s only on truly cold main/dispatch builds (no restored CAS for this pion_sha + lockfiles) so a cut
-          # build still saves warmed CAS; on PRs or same-pin/same-lock warm restores, keep 170 s so slow VMs finish link.
+          # Reserve 28 s only on cold main/dispatch builds (no complete same-pin/same-lock hex src_hash CAS restored,
+          # including partial <run_id>-<attempt> restores) so a cut build keeps accumulating warmed CAS; on PRs or
+          # complete same-pin/same-lock warm restores, keep 170 s so slow VMs finish link.
+          CAS_MATCHED='${{ steps.cas-cache.outputs.cache-matched-key }}'
+          CAS_BASE="pion-ui-cas-host-win-x64-v2-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}-"
+          CAS_WARM=false
+          case "$CAS_MATCHED" in
+            "$CAS_BASE"*)
+              cas_suffix="${CAS_MATCHED#"$CAS_BASE"}"
+              case "$cas_suffix" in ''|*[!0-9a-f]*) ;; *) CAS_WARM=true ;; esac
+              ;;
+          esac
           DEADLINE=170
-          if [ "${{ (github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch') && !startsWith(steps.cas-cache.outputs.cache-matched-key, format('pion-ui-cas-host-win-x64-v2-{0}-{1}-', steps.pin.outputs.pion_sha, hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock'))) }}" = "true" ]; then
+          if [ "${{ github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch' }}" = "true" ] && [ "$CAS_WARM" != "true" ]; then
             DEADLINE=152
           fi
+          echo "CAS deadline: ${DEADLINE}s (warm=${CAS_WARM}, matched=${CAS_MATCHED:-none})"
           LEFT() { l=$(( JOB_START_EPOCH + DEADLINE - $(date +%s) )); [ "$l" -gt 0 ] || { echo "out of the job's time" >&2; l=1; }; echo "$l"; }
           # The two native C tests run beside the host build (about 18 s of the job's 3 minutes on a cold cache), in a
           # fail-fast subshell whose exit code is checked after it.
@@ -1935,12 +1946,23 @@ jobs:
           export CC=aarch64-pc-windows-msvc-clang CXX=aarch64-pc-windows-msvc-clang++ AR=llvm-ar PIONC_JOBS=4 MBUI_WIN_ARCH=arm64
           "$CC" --version | head -n 2
           test "$("$CC" -dumpmachine | tr -d '\r')" = aarch64-pc-windows-msvc
-          # Reserve 28 s only on truly cold main/dispatch builds (no restored CAS for this pion_sha + lockfiles) so a cut
-          # build still saves warmed CAS; on PRs or same-pin/same-lock warm restores, keep 170 s so slow VMs finish link.
+          # Reserve 28 s only on cold main/dispatch builds (no complete same-pin/same-lock hex src_hash CAS restored,
+          # including partial <run_id>-<attempt> restores) so a cut build keeps accumulating warmed CAS; on PRs or
+          # complete same-pin/same-lock warm restores, keep 170 s so slow VMs finish link.
+          CAS_MATCHED='${{ steps.cas-cache.outputs.cache-matched-key }}'
+          CAS_BASE="pion-ui-cas-host-win-arm64-v2-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}-"
+          CAS_WARM=false
+          case "$CAS_MATCHED" in
+            "$CAS_BASE"*)
+              cas_suffix="${CAS_MATCHED#"$CAS_BASE"}"
+              case "$cas_suffix" in ''|*[!0-9a-f]*) ;; *) CAS_WARM=true ;; esac
+              ;;
+          esac
           DEADLINE=170
-          if [ "${{ (github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch') && !startsWith(steps.cas-cache.outputs.cache-matched-key, format('pion-ui-cas-host-win-arm64-v2-{0}-{1}-', steps.pin.outputs.pion_sha, hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock'))) }}" = "true" ]; then
+          if [ "${{ github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch' }}" = "true" ] && [ "$CAS_WARM" != "true" ]; then
             DEADLINE=152
           fi
+          echo "CAS deadline: ${DEADLINE}s (warm=${CAS_WARM}, matched=${CAS_MATCHED:-none})"
           LEFT() { l=$(( JOB_START_EPOCH + DEADLINE - $(date +%s) )); [ "$l" -gt 0 ] || { echo "out of the job's time" >&2; l=1; }; echo "$l"; }
           RC=0
           timeout "$(LEFT)" sh pion/app/scripts/check-native-host.sh windows "$RUNNER_TEMP/windows-arm64" || RC=$?
@@ -2241,12 +2263,23 @@ jobs:
           export CC=aarch64-pc-windows-msvc-clang CXX=aarch64-pc-windows-msvc-clang++ AR=llvm-ar PIONC_JOBS=4 MBUI_WIN_ARCH=arm64
           "$CC" --version | head -n 2
           test "$("$CC" -dumpmachine | tr -d '\r')" = aarch64-pc-windows-msvc
-          # Reserve 28 s only on truly cold main/dispatch builds (no restored CAS for this pion_sha + lockfiles) so a cut
-          # build still saves warmed CAS; on PRs or same-pin/same-lock warm restores, keep 170 s so slow VMs finish link.
+          # Reserve 28 s only on cold main/dispatch builds (no complete same-pin/same-lock hex src_hash CAS restored,
+          # including partial <run_id>-<attempt> restores) so a cut build keeps accumulating warmed CAS; on PRs or
+          # complete same-pin/same-lock warm restores, keep 170 s so slow VMs finish link.
+          CAS_MATCHED='${{ steps.cas-cache.outputs.cache-matched-key }}'
+          CAS_BASE="pion-ui-cas-ui-win-arm64-v2-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}-"
+          CAS_WARM=false
+          case "$CAS_MATCHED" in
+            "$CAS_BASE"*)
+              cas_suffix="${CAS_MATCHED#"$CAS_BASE"}"
+              case "$cas_suffix" in ''|*[!0-9a-f]*) ;; *) CAS_WARM=true ;; esac
+              ;;
+          esac
           DEADLINE=170
-          if [ "${{ (github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch') && !startsWith(steps.cas-cache.outputs.cache-matched-key, format('pion-ui-cas-ui-win-arm64-v2-{0}-{1}-', steps.pin.outputs.pion_sha, hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock'))) }}" = "true" ]; then
+          if [ "${{ github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch' }}" = "true" ] && [ "$CAS_WARM" != "true" ]; then
             DEADLINE=152
           fi
+          echo "CAS deadline: ${DEADLINE}s (warm=${CAS_WARM}, matched=${CAS_MATCHED:-none})"
           LEFT() { l=$(( JOB_START_EPOCH + DEADLINE - $(date +%s) )); [ "$l" -gt 0 ] || { echo "out of the job's time" >&2; l=1; }; echo "$l"; }
           # Each command's own status, never `( set -e; ... ) || RC=$?`: a subshell whose status is tested runs with
           # errexit off, so a link cut by `timeout` (124) went on to llvm-readobj, whose "no such file" stood for it.
