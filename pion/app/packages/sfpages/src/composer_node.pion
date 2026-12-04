@@ -6,7 +6,7 @@
 // source_commit: 15051b8ee7240f4589d0692dd0edc599456b0bf2
 // api_map_sha256: 5353ca3b09bc2d76765310b5aa04e253d1d8a1c44dfc9e7dcc0cf6f2b2b5599c
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
-// abi-sha256: 0f3d100f71e71b04a7d1a651af8b2aba1d39e9f67282079d7737016417fbda09
+// abi-sha256: 1a18b7943b460acb63edbcd2f6e83bb3edd47d1685aeb08ecfb083d0286a679f
 
 import "mbt_compat"
 import "motion"
@@ -358,18 +358,18 @@ fn composer_node_of(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, m
   }
   if made is Option::None {
     match v.lent(composer_floats_drop_lent) {
-      Some(drop) => {
+      Some((drop, drop_said)) => {
         let chat = r.station + "\u{1}" + r.session
         { let __mbt_r = drop; __mbt_r.v = (fn(u, wide) {
           let st : Stand = Stand::{
             wide: fn() { wide },
             composer_w: fn() { composer_width_on(wide, signals::untracked(fn() { sfbase::column_laid(chat, u) })) },
-            scale: fn() { u.words_scale() },
-            apart: fn() { apart() },
+            scale: fn() { u.words_scale() }, apart: fn() { apart() },
             pane: pane,
           }
           over + slack_and_morph_at(u, st, wide) - sent_over.shown(u) + foot_shift.shown(u)
         }) }
+        drop_said.set(drop_said.untracked() + 1, loc="src/sfpages/composer_node.mbt:407:9-407:49@stillfail")
       }
       None => ()
     }
@@ -3624,7 +3624,7 @@ pub fn composer_node_room(draft : String, at : Double) -> Option[Double] {
 /// shows. (`at`: what its ground holds over it as words leave it is drawn, not laid out: composer_node_room's.)
 pub fn composer_node_shown(at : Double) -> Option[(Double, Double, Double, Double)] {
   ignore(at)
-  { let __mbt_mit_3629 = mbt_compat::ordered_map_iter_lazy(composer_nodes); while true { match (__mbt_mit_3629.next)() { Some((_, c)) => {
+  { let __mbt_mit_3630 = mbt_compat::ordered_map_iter_lazy(composer_nodes); while true { match (__mbt_mit_3630.next)() { Some((_, c)) => {
     if c.0.alive() {
       return Some(c.0.placed_window_now())
     }

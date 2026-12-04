@@ -6,7 +6,7 @@
 // source_commit: 15051b8ee7240f4589d0692dd0edc599456b0bf2
 // api_map_sha256: 5353ca3b09bc2d76765310b5aa04e253d1d8a1c44dfc9e7dcc0cf6f2b2b5599c
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
-// abi-sha256: 0f3d100f71e71b04a7d1a651af8b2aba1d39e9f67282079d7737016417fbda09
+// abi-sha256: 1a18b7943b460acb63edbcd2f6e83bb3edd47d1685aeb08ecfb083d0286a679f
 
 import "mbt_compat"
 import "motion"
@@ -1343,8 +1343,8 @@ let composer_move_flight : view::Flight = motion::flight_scaled(fn(far) { if far
 // origin: composer_node.mbt:60:1:74:93
 let composer_departed : mbt_compat::Ref[Option[(Bool, (Double, Double, Double, Double))]] = mbt_compat::ref_new(Option::None)
 
-// origin: composer_node.mbt:240:1:83:95
-let composer_floats_drop_lent : view::Lent[mbt_compat::Ref[(view::View, Double) -> Double]] = view::Lent::new()
+// origin: composer_node.mbt:240:1:107:119
+let composer_floats_drop_lent : view::Lent[(mbt_compat::Ref[(view::View, Double) -> Double], signals::Signal[Int])] = view::Lent::new()
 
 // origin: composer_node.mbt:676:1:35:35
 let composer_seam_fade : Double = 52.0
