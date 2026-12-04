@@ -514,7 +514,10 @@ fn ClientCore::board_put_up(self : ClientCore, ws : String, address : String) ->
       }
       let src = match self.composer_uploads.sources.get(f.id) {
         Some(src) => Some(src.source)
-        None => self.kept_upload_source(f.id, f.size)
+        None => {
+          let size = if f.size == 0L { self.drive_kept.complete_size(outbox_kept_id(f.id)).unwrap_or(0L) } else { f.size }
+          self.kept_upload_source(f.id, size)
+        }
       }
       match src {
         Some(source) => {
