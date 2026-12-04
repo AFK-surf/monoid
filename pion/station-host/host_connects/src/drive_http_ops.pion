@@ -22,10 +22,16 @@ pub struct DriveViewer {
   pub workspace : String
   pub home : Bool
   pub allow_anywhere : Bool
+  // May write and pin folders (routes/drive.ts: not a read-only member), manages the station (an owner or admin),
+  // whose transfers are theirs (a member's email, "" for the station's own door), and whether `/drive/watch` is served.
+  pub write : Bool
+  pub manage : Bool
+  pub who : String
+  pub watch : Bool
 }
 
 pub fn DriveViewer::local_home() -> DriveViewer {
-  DriveViewer::{ workspace: "", home: true, allow_anywhere: true }
+  DriveViewer::for_workspace("", true, true)
 }
 
 pub fn DriveViewer::for_workspace(ws : String, is_home : Bool, allow_anywhere : Bool) -> DriveViewer {
@@ -33,7 +39,17 @@ pub fn DriveViewer::for_workspace(ws : String, is_home : Bool, allow_anywhere : 
     workspace: ws,
     home: is_home,
     allow_anywhere: is_home && allow_anywhere,
+    write: true,
+    manage: is_home,
+    who: "",
+    watch: true,
   }
+}
+
+// A member over the mesh's door: every folder only for one of the home workspace who may write; no watch, an event
+// stream the door does not carry here, so their app reads a folder again as it shows it.
+pub fn DriveViewer::member(ws : String, is_home : Bool, write : Bool, manage : Bool, who : String) -> DriveViewer {
+  DriveViewer::{ ..DriveViewer::for_workspace(ws, is_home, write), write: write, manage: manage, who: who, watch: false }
 }
 
 pub struct DriveErr {
@@ -295,7 +311,7 @@ fn resolve_drive_root_with_prot(data : String, prot : Array[String], viewer : Dr
       if cr == root_real || r == trimmed { matched = true; break }
     }
     if !matched {
-      return Err(d_err(403, "not_a_root", "path is not a configured drive root"))
+      return Err(d_err(404, "not_a_root", "path is not a configured drive root"))
     }
   }
   if is_protected_candidate(root_real, prot) {

@@ -19,8 +19,13 @@ through `Handler::Later`, never by blocking it. Standalone `update` CLI
 (`host_main/src/update_cli.pion`) delegates to `station_cli::run_update_command`.
 
 Members' devices reach the station only through host_mesh's member door: a business package serves the
-`MemberAsk`s it is handed (host_sessions: chats, the vault's routes) for the `Viewer` they carry, within that
-viewer's workspace. Full-duplex member streams (`head.terminal`, `head.adb`) are classified on the first head line
+`MemberAsk`s it is handed (host_sessions: chats, the vault's routes, the drive's) for the `Viewer` they carry, within that
+viewer's workspace, answering with headers of its own where it has them (`MemberAsk::answer_headers`: a drive read's
+`stillfail-total`). Members' `/drive/*` (api/routes/drive.ts, routes/transfers.ts) is host_connects' drive on
+host_sessions' wait pool, sharing the station door's transfers and grants (`ConnectsHandle.drive`): a joined
+workspace has its own pinned folders (`drive.workspaces[<id>]`), every folder only a home member who may write, a
+member's transfers their own; no `/drive/watch` over the door (`watch: false`), the app reading a folder as it shows it.
+Full-duplex member streams (`head.terminal`, `head.adb`) are classified on the first head line
 and dispatched via `DuplexQueue[MemberDuplexOpen]`; Phone `op: "share"` hands private `AF_UNIX` `socketpair(2)`
 endpoints directly from the authorized `host_devices` actor to reverse QUIC bi-streams (`ReverseBiOpener::open` on
 `door.conn`, zero bare TCP listener), persists signed `adb_revokes` in SQLite (256/owner cap, surviving restart),
@@ -154,7 +159,8 @@ a hand-over carries every transcript of a chat whichever home wrote it; a file t
 never taken for another.
 
 Sessions drives the SessionsApp's `#remote` and `#jobs` programs (station_task,
-station_file, `bring_back`) through station_sessions_host's hosts; their asks are answered in
+station_file, `bring_back`; station_task's `run` is the tool's prepare then start, tools/remote.ts, as
+`station_tools::run_station_task`) through station_sessions_host's hosts; their asks are answered in
 host_sessions over host_mesh (and in-process for `self`/local `sandbox:*` targets) and the station's `JobManager`
 records. Configured l4es sandboxes (`sandbox.pion`) appear in `station_list` (`host_mesh/src/directory.pion`, with
 `here.version`) and run through the host's own sandbox bridge (`sandbox_bridge.pion`, invoked as
@@ -166,6 +172,15 @@ Rig device tunnels run over `host_mesh`'s multi-stream `stillfail/http/1` accept
 host_native compiles the station shell shim and SQLite shim once. Sessions
 owns the completion queue. Synchronous search users acquire the shared shell
 for the same data directory and release it when their scan ends.
+
+A Slack connect's `chat_post` card (options, text) goes out as Block Kit (host_sessions `slack_cards.pion`, cards.ts),
+its words through station_connects' `slack_markdown_blocks`; a press (Socket Mode `interactive`, acknowledged by the
+worker at once and handed on as `slack-press`) is the person's message in the thread, the card changed to say who
+answered what, a second press told so to them alone.
+
+As it stops, the host removes from `<data>/run` only what is still its own (`leave_run`): hub.json and health.json by
+the pid they name, ports.json, mcp.json and status.sock by the file it wrote (`host_file_id`), and never the
+launcher's ports.json; a station taking over writes its own there before this one has gone.
 
 The host links no system library for SQLite, HTTP, TLS or crypto: SQLite is the one `libstillfail_shell.a` bundles,
 and every outbound request, WebSocket and TLS socket (connects, the update feed and command, the admin CLI, the vault's

@@ -55,6 +55,7 @@ fn member_request(w : World, s : Scope, engine : SessionEngine, db : sql_db::Db,
   }
   if path == "/rigs" || path.starts_with("/rigs/") { return rig_route(db, devices, pool, remoting.plane, ask, path, query) }
   match terminal_route(connects,ask,path) { Some(r) => return Some(r); None => () }
+  if path == "/drive" || path.starts_with("/drive/") { return drive_route(connects,pool,ask,path,query) }
   Some(member_route(w,s,engine,db,jobs,owner,connects,ask,path,query))
 }
 
@@ -152,4 +153,30 @@ pub fn terminal_member_dispatch(connects : Option[host_connects::ConnectsHandle]
 
 fn terminal_route(connects : Option[host_connects::ConnectsHandle], ask : host_mesh::MemberAsk, path : String) -> Option[host_http::Reply] {
   terminal_member_dispatch(connects, ask.viewer, ask.method, path)
+}
+
+// The station's drive as members ask it (api/routes/drive.ts, routes/transfers.ts), of their workspace's folders:
+// host_connects' drive answered on the wait pool, its headers (a read's `stillfail-total`) as it gives them.
+fn drive_route(connects : Option[host_connects::ConnectsHandle], pool : WaitPool, ask : host_mesh::MemberAsk, path : String, query : String) -> Option[host_http::Reply] {
+  let c = match connects { Some(c) => c; None => return Some(said(404,"no drive on this station")) }
+  let action = match (ask.method,path) {
+    ("GET","/drive") => "get"
+    ("PUT","/drive/roots") => "put_roots"
+    ("GET","/drive/folders") => "folders"
+    ("GET","/drive/list") => "list"
+    ("GET","/drive/stat") => "stat"
+    ("GET","/drive/read") => "read"
+    ("PUT","/drive/upload") => "upload"
+    ("POST","/drive/mkdir") => "mkdir"
+    ("POST","/drive/rename") => "rename"
+    ("POST","/drive/remove") => "remove"
+    ("POST","/drive/zip") => "zip"
+    ("POST","/drive/stage") => "stage"
+    ("POST","/drive/grant") => "grant"
+    ("POST","/drive/transfers") => "transfers_post"
+    ("GET","/drive/transfers") => "transfers"
+    _ => return Some(said(404,"this station does not serve " + ask.method + " /admin/api" + path + " yet"))
+  }
+  let job = DriveAsked(MemberDrive::{drive:c.drive,data:c.data_dir,ask:ask,action:action,query:query})
+  if pool.submit(job) { None } else { Some(said(503,"the station is busy; try again shortly")) }
 }

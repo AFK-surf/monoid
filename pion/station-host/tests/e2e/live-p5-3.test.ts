@@ -513,6 +513,23 @@ test("resources, accounts, search, the memory and the shares: on StationParts an
     const down = await tool(door, "t1", "station_file", { station: "self", key: "k1", direction: "download", path: "out.txt", local: "back/out.txt" });
     assert.equal(down.error, false, down.text);
     assert.equal(readFileSync(join(work, "back", "out.txt"), "utf8"), "made\n");
+    // ── Remote: run, the tool's prepare then start under one key (tools/remote.ts `run`): refused without a key or a
+    // command, started once, the same inputs again nothing new, other inputs refused ──
+    assert.equal((await tool(door, "t1", "station_task", { station: "self", action: "run", command: "true" })).text, "key is required for run");
+    assert.equal((await tool(door, "t1", "station_task", { station: "self", key: "r1", action: "run", command: "  " })).text, "command is required for run");
+    const ran = JSON.parse((await tool(door, "t1", "station_task", { station: "self", key: "r1", action: "run", name: "run", command: "echo ran", small: true })).text);
+    assert.equal(ran.key, "r1", JSON.stringify(ran));
+    assert.match(ran.job.id, /^remote_[0-9a-f]+$/);
+    const ranGot = await within("the run task ended", 15_000, async () => {
+      const g = JSON.parse((await tool(door, "t1", "station_task", { station: "self", key: "r1", action: "get" })).text);
+      return g.job?.state === "exited" ? g : null;
+    });
+    assert.equal(ranGot.job.exitCode, 0);
+    assert.equal(ranGot.log, "ran");
+    const ranAgain = JSON.parse((await tool(door, "t1", "station_task", { station: "self", key: "r1", action: "run", name: "run", command: "echo ran", small: true })).text);
+    assert.equal(ranAgain.job.id, ran.job.id, JSON.stringify(ranAgain));
+    const ranOther = await tool(door, "t1", "station_task", { station: "self", key: "r1", action: "run", name: "run", command: "echo other" });
+    assert.equal(ranOther.text, "task key already used with different inputs; choose a new key for new work");
 
     // ── Remote with a directory: a Git repository with a local submodule synced to a mirror there (the sessions'
     // program's dirsync, its submodules too), the task run in it, the mirrors listed, one cleaned ──

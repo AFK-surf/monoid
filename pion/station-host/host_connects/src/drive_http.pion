@@ -48,6 +48,8 @@ fn transfer_record_json(r : DriveTransferRecord) -> base_codec::Json {
 
 pub struct DriveHttpState {
   records : Mutex[Map[String, DriveTransferRecord]]
+  // Who asked each transfer (`DriveViewer.who`): a member is told their own (routes/transfers.ts).
+  owners : Mutex[Map[String, String]]
   grants : Mutex[Map[String, DriveGrantRecord]]
   next_id : AtomicInt
 }
@@ -55,15 +57,31 @@ pub struct DriveHttpState {
 pub fn DriveHttpState::new() -> DriveHttpState {
   DriveHttpState::{
     records: Mutex::new(Map::new()),
+    owners: Mutex::new(Map::new()),
     grants: Mutex::new(Map::new()),
     next_id: AtomicInt::new(1),
   }
 }
 
 pub fn DriveHttpState::list_transfers_json(self : DriveHttpState) -> String {
+  self.list_transfers_json_of(None)
+}
+
+// The transfers `who` asked (None: all of them, the station's own door).
+pub fn DriveHttpState::list_transfers_json_of(self : DriveHttpState, who : Option[String]) -> String {
+  let mine : Array[String] = []
+  match who {
+    Some(w) => {
+      let o = self.owners.lock()
+      for k in o.keys() { if o.get(k) == Some(w) { mine.push(k) } }
+      self.owners.unlock()
+    }
+    None => ()
+  }
   let m = self.records.lock()
   let arr : Array[base_codec::Json] = []
   for k in m.keys() {
+    if who.is_some() && !mine.contains(k) { continue }
     match m.get(k) {
       Some(r) => arr.push(transfer_record_json(r))
       None => ()
@@ -382,17 +400,18 @@ pub fn execute_drive_http(
       let roots = read_configured_roots(w, data, viewer)
       json_ok_reply(base_codec::json_obj([
         ("roots", drive_roots_json_arr(roots)),
-        ("manage", base_codec::json_bool(viewer.home)),
-        ("write", base_codec::json_bool(true)),
+        ("manage", base_codec::json_bool(viewer.manage)),
+        ("write", base_codec::json_bool(viewer.write)),
         ("anywhere", base_codec::json_bool(eff_anywhere)),
-        ("watch", base_codec::json_bool(true)),
+        ("watch", base_codec::json_bool(viewer.watch)),
         ("zip", base_codec::json_bool(true)),
         ("transfers", base_codec::json_bool(true)),
       ]))
     }
     "put_roots" => {
-      if !viewer.home {
-        reply_drive_err(d_err(403, "forbidden", "only home workspace may manage drive roots"))
+      // (any member who may write pins them, a joined workspace its own: `drive.workspaces[<id>]`, routes/drive.ts)
+      if !viewer.write || (!viewer.home && viewer.workspace == "") {
+        reply_drive_err(d_err(403, "permission", "a read-only member does not pin folders"))
       } else {
         match base_codec::json_parse(body_raw) {
           Err(_) => reply_drive_err(d_err(400, "invalid_request", "invalid JSON"))
@@ -427,7 +446,17 @@ pub fn execute_drive_http(
                     Some(Obj(dfs)) => { for kv in dfs { drv_fields.push(kv) } }
                     _ => ()
                   }
-                  base_codec::json_obj_set(drv_fields, "roots", base_codec::json_arr(rarr))
+                  if viewer.home {
+                    base_codec::json_obj_set(drv_fields, "roots", base_codec::json_arr(rarr))
+                  } else {
+                    let mut ws_fields : Array[(String, base_codec::Json)] = []
+                    match base_codec::json_get(base_codec::json_obj(drv_fields), "workspaces") {
+                      Some(Obj(wfs)) => { for kv in wfs { ws_fields.push(kv) } }
+                      _ => ()
+                    }
+                    base_codec::json_obj_set(ws_fields, viewer.workspace, base_codec::json_arr(rarr))
+                    base_codec::json_obj_set(drv_fields, "workspaces", base_codec::json_obj(ws_fields))
+                  }
                   base_codec::json_obj_set(cfg_fields, "drive", base_codec::json_obj(drv_fields))
                   if !write_atomic_bytes(data + "/config.json", (base_codec::json_stringify(base_codec::json_obj(cfg_fields)) + "\n").to_bytes()) {
                     reply_drive_err(d_err(500, "io_error", "cannot write config.json"))
@@ -566,12 +595,16 @@ pub fn execute_drive_http(
         reply_drive_err(d_err(501, "not_implemented", "cross-station drive transfers are not supported yet"))
       } else {
         let tid = "tr-" + state.next_id.fetch_add(1).to_string()
+        let o = state.owners.lock()
+        o.set(tid, viewer.who)
+        state.owners.unlock()
         let running = DriveTransferRecord::{ id: tid, state: "running", count: 0, done: 0, total: 0L, copied: 0L, error: None }
         state.set_transfer(running)
         let cur = execute_drive_transfer(w, data, viewer, state, tid, body_raw)
         json_ok_reply(base_codec::json_obj([("transfer", transfer_record_json(cur))]))
       }
     }
+    "transfers" => host_http::Reply::{ status: 200, body: state.list_transfers_json_of(Some(viewer.who)) }
     _ => reply_drive_err(d_err(404, "not_found", "unknown drive action"))
   }
   let _ = done.send(rep)

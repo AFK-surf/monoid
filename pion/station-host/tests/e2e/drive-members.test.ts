@@ -1,0 +1,100 @@
+// The station's drive as members ask it over the member door (api/routes/drive.ts, routes/transfers.ts): a home
+// workspace's member uploads a file of any bytes, lists it, reads it back whole with `stillfail-total` and its type;
+// a read-only member reads but writes nothing (403); a member of the workspace the station joined has its own pinned
+// folders alone, the home's refused (404 `not_a_root`), and pins its own. Under scripts/native.ts run (mesh runner), as
+// overview-workspaces.test.ts.
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { join } from "node:path";
+import { mkdirSync, readFileSync } from "node:fs";
+import { randomBytes } from "node:crypto";
+import { loadAddon } from "../../../../station/src/mesh/endpoint.ts";
+import { adminRaw, makeGrantKeysAndSigner, openAdminConn } from "./member-door.ts";
+import { stationDir, fresh, plane, launch, given, readJson, binOf, setupRetireHarness, skip } from "./fault-replica-retire-harness.ts";
+import { writeFileSync } from "node:fs";
+
+setupRetireHarness();
+
+const json = (b: Buffer) => JSON.parse(b.toString("utf8"));
+
+test("members' drive over the member door: upload, list, read whole with its headers; read-only and other workspaces refused", { skip, timeout: 45000 }, async () => {
+  const { grantKeys, signMemberJwt } = makeGrantKeysAndSigner();
+  const [homeRoot, joinedRoot, joinedNew] = [fresh("home-root"), fresh("joined-root"), fresh("joined-new")];
+  const a = stationDir({ language: "en", drive: { roots: [homeRoot], workspaces: { w2: [joinedRoot] } } });
+  const peers = [{ id: a.id, name: "a", ips: [] as string[] }];
+  const membership = {
+    workspace: "w1", workspace_name: "Home", name: "a", peers, grant_keys: grantKeys,
+    joined: [{ workspace: "w2", workspace_name: "Joined", name: "a", peers, revocations: [] }],
+  };
+  const p = await plane(() => ({ ...membership, workspaces: membership.joined }));
+  mkdirSync(join(a.data, "mesh"), { recursive: true });
+  writeFileSync(join(a.data, "mesh", "cloud.json"), JSON.stringify({ ...membership, station: a.id, origin: p.origin, relay_url: "", relay_urls: [], revocations: [] }));
+  const station = await launch(a.data, a.app, { PATH: binOf("a-reply"), FAKE_OUT: fresh("out"), FAKE_STATION: "a", STILLFAIL_MESH_BIND_ADDR: "127.0.0.1:0" });
+  const addon = loadAddon([process.env.STILLFAIL_MESH_NATIVE!]);
+  const bound = () => addon.bind({ secretKey: randomBytes(32), relayUrls: [], alpns: [], discovery: false, dht: false, bindAddr: "127.0.0.1:0" });
+  const eps = [await bound(), await bound(), await bound()];
+  try {
+    const port = await given("mesh listening", () => station.meshPort(), station.err);
+    await given("online at the plane", () => readJson(join(a.data, "run", "presence.json"))?.online === true, station.err);
+    const at = `127.0.0.1:${port}`;
+    const home = await openAdminConn(eps[0]!, a.id, at, signMemberJwt("w1", eps[0]!.id()));
+    const looker = await openAdminConn(eps[1]!, a.id, at, signMemberJwt("w1", eps[1]!.id(), "viewer"));
+    const joined = await openAdminConn(eps[2]!, a.id, at, signMemberJwt("w2", eps[2]!.id(), "member"));
+    assert.ok(home.helloReply.ok && looker.helloReply.ok && joined.helloReply.ok, JSON.stringify([home.helloReply, looker.helloReply, joined.helloReply]));
+    const q = (o: Record<string, string>) => "?" + new URLSearchParams(o).toString();
+
+    // What each may do, of its own workspace's folders.
+    const view = json((await adminRaw(home.conn, "GET", "/drive")).body);
+    assert.deepEqual(view.roots.map((r: any) => r.path), [homeRoot]);
+    assert.equal(view.write, true);
+    assert.equal(view.manage, true);
+    assert.equal(view.watch, false, "no watch over the member door: the app reads a folder again as it shows it");
+    const lookerView = json((await adminRaw(looker.conn, "GET", "/drive")).body);
+    assert.equal(lookerView.write, false);
+    assert.equal(lookerView.manage, false);
+    const joinedView = json((await adminRaw(joined.conn, "GET", "/drive")).body);
+    assert.deepEqual(joinedView.roots.map((r: any) => r.path), [joinedRoot], "the joined workspace's own folders alone");
+    assert.equal(joinedView.manage, false);
+
+    // Uploaded (bytes that are no UTF-8, a NUL among them), listed, read whole with its headers.
+    const bytes = Buffer.concat([Buffer.from([0xff, 0xfe, 0x00, 0x80, 0xc3]), randomBytes(300_000)]);
+    const up = await adminRaw(home.conn, "PUT", "/drive/upload" + q({ root: homeRoot, path: "a b.bin", id: "u1", offset: "0", total: String(bytes.length) }), { "content-type": "application/octet-stream" }, bytes);
+    assert.equal(up.status, 200, up.body.toString());
+    assert.equal(json(up.body).have, bytes.length);
+    assert.deepEqual(readFileSync(join(homeRoot, "a b.bin")), bytes, "written as sent");
+    const listed = await adminRaw(home.conn, "GET", "/drive/list" + q({ root: homeRoot, path: "" }));
+    assert.equal(listed.status, 200, listed.body.toString());
+    assert.ok(JSON.stringify(json(listed.body)).includes("a b.bin"), listed.body.toString());
+    const read = await adminRaw(looker.conn, "GET", "/drive/read" + q({ root: homeRoot, path: "a b.bin", offset: "0", length: String(bytes.length) }));
+    assert.equal(read.status, 200, read.body.toString().slice(0, 200));
+    assert.equal(read.headers["stillfail-total"], String(bytes.length), JSON.stringify(read.headers));
+    assert.match(read.headers["stillfail-mtime"] ?? "", /^[0-9]+$/);
+    assert.equal(typeof read.headers["content-type"], "string");
+    assert.equal(read.headers["cache-control"], "no-store");
+    assert.ok(read.body.equals(bytes), `read back ${read.body.length} bytes, as uploaded`);
+
+    // A read-only member writes nothing.
+    const refused = await adminRaw(looker.conn, "PUT", "/drive/upload" + q({ root: homeRoot, path: "x.bin", id: "u2", offset: "0", total: "1" }), {}, Buffer.from("x"));
+    assert.equal(refused.status, 403, refused.body.toString());
+    const unpinned = await adminRaw(looker.conn, "PUT", "/drive/roots", { "content-type": "application/json" }, Buffer.from(JSON.stringify({ roots: [] })));
+    assert.equal(unpinned.status, 403);
+
+    // Another workspace's folders are none of the joined member's.
+    for (const [m, path] of [["GET", "/drive/list" + q({ root: homeRoot, path: "" })], ["GET", "/drive/read" + q({ root: homeRoot, path: "a b.bin" })], ["PUT", "/drive/upload" + q({ root: homeRoot, path: "y.bin", id: "u3", offset: "0", total: "1" })]] as const) {
+      const r = await adminRaw(joined.conn, m, path, {}, m === "PUT" ? Buffer.from("y") : undefined);
+      assert.equal(r.status, 404, `${m} ${path}: ${r.body.toString()}`);
+      assert.equal(json(r.body).code, "not_a_root");
+    }
+    // It pins its own (config.json `drive.workspaces.w2`), the home's left as they were.
+    const pinned = await adminRaw(joined.conn, "PUT", "/drive/roots", { "content-type": "application/json" }, Buffer.from(JSON.stringify({ roots: [joinedRoot, joinedNew] })));
+    assert.equal(pinned.status, 200, pinned.body.toString());
+    const cfg = JSON.parse(readFileSync(join(a.data, "config.json"), "utf8"));
+    assert.deepEqual(cfg.drive, { roots: [homeRoot], workspaces: { w2: [joinedRoot, joinedNew] } });
+    assert.deepEqual(json((await adminRaw(home.conn, "GET", "/drive")).body).roots.map((r: any) => r.path), [homeRoot]);
+    // Its transfers are its own: none yet.
+    assert.deepEqual(json((await adminRaw(joined.conn, "GET", "/drive/transfers")).body), { transfers: [] });
+  } finally {
+    for (const ep of eps) await ep.close();
+    await station.stop();
+  }
+});

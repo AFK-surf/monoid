@@ -1,0 +1,312 @@
+import "base_codec"
+import "host_connects"
+import "host_upkeep"
+import "sql_db"
+import "station_common"
+import "station_connects"
+
+// A question in Slack, as Block Kit (station/src/slack/cards.ts): the agent's words, then the options as radio buttons
+// with the recommended one last and chosen already, and a button that sends the answer; or, for one to write, the words
+// marked as a question, answered by a reply in the thread. Pressed, a button comes over Socket Mode (an `interactive`
+// envelope, host_connects' `slack-press`) and the message is changed to say who answered what.
+
+// The most a message's Markdown, and an option's label or description, may hold (Slack refuses more).
+let SLACK_MARKDOWN_CHARS : Int = 12000
+let SLACK_OPTION_CHARS : Int = 75
+// The most a button's value may hold.
+let SLACK_VALUE_CHARS : Int = 2000
+// The most a question's words may be to go in its own message with its buttons (surface.ts `QUESTION_CHARS`).
+let SLACK_QUESTION_CHARS : Int = 8000
+// The button that sends a card's answer, the options' radio buttons, a field (a text card from before).
+let SLACK_SEND : String = "sf_answer"
+let SLACK_PICK : String = "sf_pick"
+let SLACK_FIELD : String = "sf_text"
+
+fn sj(s : String) -> base_codec::Json { base_codec::json_str(s) }
+
+fn slack_plain(text : String) -> base_codec::Json {
+  base_codec::json_obj([("type", sj("plain_text")), ("text", sj(text)), ("emoji", base_codec::json_bool(true))])
+}
+
+// How many code points `s` has.
+fn slack_points(s : String) -> Int {
+  let b = s.to_bytes()
+  let mut n = 0
+  for i in 0..<b.length() { if (b[i].to_int() & 0xC0) != 0x80 { n = n + 1 } }
+  n
+}
+
+// `cut` of cards.ts: over `most` code points, the first `most - 1` and `…`.
+fn slack_cut(s : String, most : Int) -> String {
+  if slack_points(s) <= most { return s }
+  let b = s.to_bytes()
+  let mut at = 0
+  let mut points = 0
+  while at < b.length() && points < most - 1 {
+    let c = b[at].to_int() & 0xFF
+    at = at + (if c >= 0xF0 { 4 } else if c >= 0xE0 { 3 } else if c >= 0xC0 { 2 } else { 1 })
+    points = points + 1
+  }
+  station_common::slice_bytes_str(b, 0, at) + "…"
+}
+
+// Words written into mrkdwn as they are: Slack reads &, < and > as its own.
+fn slack_escape(s : String) -> String { s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;") }
+
+// What a card says above its buttons, in markdown/rich_text blocks (none when it says nothing).
+fn slack_markdown_of(parts : Array[String]) -> Array[base_codec::Json] {
+  if parts.length() == 0 { return [] }
+  station_connects::slack_markdown_blocks(slack_cut(parts.join("\n\n"), SLACK_MARKDOWN_CHARS))
+}
+
+fn slack_context(text : String) -> base_codec::Json {
+  base_codec::json_obj([("type", sj("context")), ("elements", base_codec::json_arr([base_codec::json_obj([("type", sj("mrkdwn")), ("text", sj(text))])]))])
+}
+
+fn strue(j : base_codec::Json, k : String) -> Bool {
+  match base_codec::json_get(j, k) { Some(Bool(true)) => true; _ => false }
+}
+
+fn sfield(j : base_codec::Json, k : String) -> String {
+  match base_codec::json_get(j, k) { Some(Str(s)) => s; _ => "" }
+}
+
+// Whether a `chat_post` card is a question Slack shows with what is pressed or written (options, text).
+fn slack_asks(card : base_codec::Json) -> Bool {
+  let t = sfield(card, "type")
+  t == "options" || t == "text"
+}
+
+// A question's blocks (cards.ts `questionBlocks`). Options: radio buttons, the recommended one last and chosen, each
+// option's detail under it; a label or detail too long for an option is shown whole above them, the option keeping its
+// start; with a button that sends the answer. Text: the words under a heading that marks them as a question, and a
+// line saying to reply in the thread (with its hint).
+fn slack_question_blocks(text : String, card : base_codec::Json, words : host_upkeep::Words) -> Array[base_codec::Json] {
+  let blocks : Array[base_codec::Json] = []
+  let said : Array[String] = if text.trim() == "" { [] } else { [text] }
+  let ctype = sfield(card, "type")
+  if ctype == "options" {
+    let given : Array[base_codec::Json] = match base_codec::json_get(card, "options") { Some(Arr(xs)) => xs; _ => [] }
+    let ordered : Array[base_codec::Json] = []
+    for o in given { if !strue(o, "recommended") { ordered.push(o) } }
+    for o in given { if strue(o, "recommended") { ordered.push(o) } }
+    let labels : Array[String] = []
+    let details : Array[String] = []
+    let mut long = false
+    for o in ordered {
+      let l = match base_codec::json_get(o, "label") { Some(Str(s)) => s; Some(Null) | None => ""; Some(v) => base_codec::json_stringify(v) }
+      let d = sfield(o, "detail").trim()
+      if slack_points(l) > SLACK_OPTION_CHARS || slack_points(d) > SLACK_OPTION_CHARS { long = true }
+      labels.push(l)
+      details.push(d)
+    }
+    if long {
+      let shown : Array[String] = []
+      for i in 0..<labels.length() { shown.push("**" + labels[i] + "**" + (if details[i] != "" { "\n" + details[i] } else { "" })) }
+      said.push(shown.join("\n\n"))
+    }
+    let options : Array[base_codec::Json] = []
+    let mut chosen = -1
+    for i in 0..<labels.length() {
+      let fields : Array[(String, base_codec::Json)] = [("text", slack_plain(slack_cut(labels[i], SLACK_OPTION_CHARS))), ("value", sj(i.to_string()))]
+      if !long && details[i] != "" { fields.push(("description", slack_plain(details[i]))) }
+      options.push(base_codec::json_obj(fields))
+      if strue(ordered[i], "recommended") { chosen = i }
+    }
+    // (radio buttons take 10 options; a card has 6 at most)
+    let pick : Array[(String, base_codec::Json)] = [("type", sj("radio_buttons")), ("action_id", sj(SLACK_PICK)), ("options", base_codec::json_arr(options))]
+    if chosen >= 0 { pick.push(("initial_option", options[chosen])) }
+    let ls : Array[base_codec::Json] = []
+    for l in labels { ls.push(sj(l)) }
+    let mut sent = base_codec::json_stringify(base_codec::json_obj([("l", base_codec::json_arr(ls))]))
+    // (labels too long to carry are read from the option chosen instead: its start, as shown)
+    if sent.length() > SLACK_VALUE_CHARS { sent = "{}" }
+    for b in slack_markdown_of(said) { blocks.push(b) }
+    let send = base_codec::json_obj([("type", sj("button")), ("action_id", sj(SLACK_SEND)), ("text", slack_plain(words.tr("station.slack.confirm", []))), ("style", sj("primary")), ("value", sj(sent))])
+    blocks.push(base_codec::json_obj([("type", sj("actions")), ("elements", base_codec::json_arr([base_codec::json_obj(pick), send]))]))
+  } else if ctype == "text" {
+    blocks.push(base_codec::json_obj([("type", sj("header")), ("text", slack_plain(words.tr("station.card.asking", [])))]))
+    for b in slack_markdown_of(said) { blocks.push(b) }
+    let ph = sfield(card, "placeholder").trim()
+    let hint = if ph != "" { " · " + ph } else { "" }
+    blocks.push(slack_context(slack_escape(words.tr("station.slack.replyHint", []) + hint)))
+  }
+  blocks
+}
+
+// What a press of a card's send button answers (cards.ts `answerOf`): the option chosen (its label) or the words in the
+// field, "" when nothing was chosen or written, and whether it was a field. None for any other action.
+fn slack_answer_of(payload : base_codec::Json) -> Option[(String, Bool)] {
+  let actions : Array[base_codec::Json] = match base_codec::json_get(payload, "actions") { Some(Arr(xs)) => xs; _ => [] }
+  let mut action : Option[base_codec::Json] = None
+  for a in actions { if action.is_none() && sfield(a, "action_id") == SLACK_SEND { action = Some(a) } }
+  let pressed = match action { Some(a) => a; None => return None }
+  let sent = match base_codec::json_parse(sfield(pressed, "value")) { Ok(v) => v; Err(_) => base_codec::json_obj([]) }
+  let values : Array[base_codec::Json] = match base_codec::json_get(base_codec::json_get(payload, "state").unwrap_or(base_codec::json_null()), "values") {
+    Some(Obj(fs)) => { let out : Array[base_codec::Json] = []; for kv in fs { out.push(kv.1) }; out }
+    _ => []
+  }
+  for v in values {
+    match base_codec::json_get(v, SLACK_FIELD) { Some(f) => return Some((sfield(f, "value").trim(), true)); None => () }
+  }
+  for v in values {
+    match base_codec::json_get(base_codec::json_get(v, SLACK_PICK).unwrap_or(base_codec::json_null()), "selected_option") {
+      Some(Obj(o)) => {
+        let option = base_codec::json_obj(o)
+        let at = match base_codec::parse_int64_str(sfield(option, "value")) { Some(n) => n.to_int(); None => -1 }
+        match base_codec::json_get(sent, "l") {
+          Some(Arr(ls)) if at >= 0 && at < ls.length() => match ls[at] { Str(l) => return Some((l, false)); _ => () }
+          _ => ()
+        }
+        return Some((sfield(base_codec::json_get(option, "text").unwrap_or(base_codec::json_null()), "text"), false))
+      }
+      _ => ()
+    }
+  }
+  Some(("", false))
+}
+
+// A question once answered (cards.ts `answeredBlocks`): its words as Slack holds them in the pressed message, without
+// what could be pressed or filled in, and who answered what; nothing to press any more.
+fn slack_answered_blocks(payload : base_codec::Json, who : String, said : String, words : host_upkeep::Words) -> Array[base_codec::Json] {
+  let message = base_codec::json_get(payload, "message").unwrap_or(base_codec::json_null())
+  let out : Array[base_codec::Json] = []
+  match base_codec::json_get(message, "blocks") {
+    Some(Arr(bs)) if bs.length() > 0 => { for b in bs { let t = sfield(b, "type"); if t != "actions" && t != "input" { out.push(b) } } }
+    _ => { for b in slack_markdown_of(if sfield(message, "text").trim() == "" { [] } else { [sfield(message, "text")] }) { out.push(b) } }
+  }
+  out.push(slack_context("✓ " + slack_escape(words.tr("station.feishu.answered", [("name", who), ("answer", said)]))))
+  out
+}
+
+// Where a press came from (surface.ts `answer`): its channel, the card's message, its thread, who pressed it.
+fn slack_press_place(payload : base_codec::Json) -> (String, String, String, String) {
+  let container = base_codec::json_get(payload, "container").unwrap_or(base_codec::json_null())
+  let message = base_codec::json_get(payload, "message").unwrap_or(base_codec::json_null())
+  let channel = { let c = sfield(base_codec::json_get(payload, "channel").unwrap_or(base_codec::json_null()), "id"); if c != "" { c } else { sfield(container, "channel_id") } }
+  let asked = { let t = sfield(message, "ts"); if t != "" { t } else { sfield(container, "message_ts") } }
+  let thread = { let t = sfield(message, "thread_ts"); if t != "" { t } else { let u = sfield(container, "thread_ts"); if u != "" { u } else { asked } } }
+  let user = sfield(base_codec::json_get(payload, "user").unwrap_or(base_codec::json_null()), "id")
+  (channel, asked, thread, user)
+}
+
+// The press's own time, as the person's message's ts (its first action's `action_ts`).
+fn slack_press_ts(payload : base_codec::Json) -> String {
+  match base_codec::json_get(payload, "actions") {
+    Some(Arr(xs)) => { for a in xs { let t = sfield(a, "action_ts"); if t != "" { return t } }; "" }
+    _ => ""
+  }
+}
+
+// The cards answered here, by their message's ts (surface.ts `answered`): a second press is told so, never said again.
+// The oldest go once there are many: their cards have changed long since.
+struct SlackAnswered {
+  seen : Map[String, Bool]
+  mut order : Array[String]
+}
+
+fn SlackAnswered::new() -> SlackAnswered { SlackAnswered::{ seen: Map::new(), order: [] } }
+
+fn SlackAnswered::add(self : SlackAnswered, ts : String) -> Unit {
+  self.seen.set(ts, true)
+  self.order.push(ts)
+  if self.order.length() > 500 {
+    let _ = self.seen.remove(self.order[0])
+    let rest : Array[String] = []
+    for i in 1..<self.order.length() { rest.push(self.order[i]) }
+    self.order = rest
+  }
+}
+
+fn SlackAnswered::drop(self : SlackAnswered, ts : String) -> Unit { let _ = self.seen.remove(ts) }
+
+// What a press asks of Slack, off the sessions actor: a word to the person alone (`chat.postEphemeral`), or the card
+// changed to say who answered what (`chat.update`, after `users.info` for their name).
+struct SlackPressJob {
+  data : String
+  connect_id : String
+  workspace : String
+  home_ws : String
+  channel : String
+  user : String
+  thread : String
+  asked : String
+  tell : String
+  payload : String
+  said : String
+  words : host_upkeep::Words
+}
+
+fn SlackPressJob::run(self : SlackPressJob, w : World) -> Unit {
+  let call = fn(method : String, params : Array[(String, base_codec::Json)]) -> Option[base_codec::Json] {
+    match host_connects::slack_api_call(w, self.data, self.connect_id, self.workspace, self.home_ws, method, base_codec::json_obj(params)) {
+      Ok(body) => match base_codec::json_parse(body) { Ok(j) if strue(j, "ok") => Some(j); _ => None }
+      Err(_) => None
+    }
+  }
+  if self.tell != "" {
+    let _ = call("chat.postEphemeral", [("channel", sj(self.channel)), ("user", sj(self.user)), ("thread_ts", sj(self.thread)), ("text", sj(self.tell))])
+    return
+  }
+  let payload = match base_codec::json_parse(self.payload) { Ok(p) => p; Err(_) => return }
+  let who = match call("users.info", [("user", sj(self.user))]) {
+    Some(j) => {
+      let u = base_codec::json_get(j, "user").unwrap_or(base_codec::json_null())
+      let profile = base_codec::json_get(u, "profile").unwrap_or(base_codec::json_null())
+      let mut name = ""
+      for n in [sfield(profile, "display_name"), sfield(u, "real_name"), sfield(profile, "real_name")] { if name == "" && n.trim() != "" { name = n } }
+      name
+    }
+    None => ""
+  }
+  let blocks = slack_answered_blocks(payload, who, self.said, self.words)
+  let text = sfield(base_codec::json_get(payload, "message").unwrap_or(base_codec::json_null()), "text")
+  let _ = call("chat.update", [("channel", sj(self.channel)), ("ts", sj(self.asked)), ("text", sj(slack_cut(text, 3000))), ("blocks", base_codec::json_arr(blocks))])
+}
+
+// A card's send button pressed (surface.ts `answer`): said in its thread as the person's message, and the card changed
+// to say who answered what. Nothing chosen or written, or answered before: only they are told, and nothing is said.
+// True when a message was taken (for delivery).
+fn slack_pressed(w : World, db : sql_db::Db, data : String, pool : WaitPool, answered : SlackAnswered, ev : host_connects::ConnectInboundEvent) -> Bool {
+  let payload = match base_codec::json_parse(ev.text) { Ok(p) => p; Err(_) => return false }
+  let (said, field) = match slack_answer_of(payload) { Some(a) => a; None => return false }
+  let (channel, asked, thread, user) = slack_press_place(payload)
+  if channel == "" || asked == "" || user == "" { return false }
+  let words = host_upkeep::config_lang(w, data)
+  let home = home_workspace(w, data).unwrap_or("")
+  let job = fn(tell : String, said : String) -> Unit {
+    let _ = pool.submit(SlackPress(SlackPressJob::{ data: data, connect_id: ev.connect_id, workspace: ev.workspace, home_ws: home, channel: channel, user: user, thread: thread, asked: asked, tell: tell, payload: ev.text, said: said, words: words }))
+  }
+  if said == "" { job(words.tr(if field { "station.feishu.answerEmpty" } else { "station.slack.chooseFirst" }, []), ""); return false }
+  if answered.seen.contains(asked) { job(words.tr("station.feishu.answeredBefore", []), ""); return false }
+  answered.add(asked)
+  let ts = { let t = slack_press_ts(payload); if t != "" { t } else { (clock_now_ms(w).to_double() / 1000.0).to_string() } }
+  let message = host_connects::ConnectInboundEvent::{ ..ev, kind: "slack", channel: channel, thread_ts: thread, message_ts: ts, author: user, text: said, is_mention: true }
+  match handle_connect_inbound_in_db(db, data, home_workspace(w, data), clock_now_ms(w), message) {
+    Ok(taken) => { job("", said); taken }
+    Err(e) => {
+      io_eprintln(w, "slack card answer not taken: " + e)
+      answered.drop(asked)
+      // (Slack has the press acknowledged already: it will not hand a refused answer again)
+      job(words.tr("station.slack.answerUnconfirmed", []), "")
+      false
+    }
+  }
+}
+
+// A post to Slack (surface.ts `post`): a question is one message with its buttons, what is too long for it going
+// before it as a message of its own.
+fn slack_post_with_card(w : World, job : ConnectPostJob) -> Result[String, String] {
+  let reply = job.reply_ts_opt.unwrap_or("")
+  let card = match job.card_raw { Some(cr) => match base_codec::json_parse(cr) { Ok(v) if slack_asks(v) => Some(v); _ => None }; None => None }
+  let question = match card { Some(c) => c; None => return host_connects::slack_post_message(w, job.data, job.connect_id, job.want_ws, job.home_ws, job.channel, reply, job.text) }
+  let mut asking = job.text
+  let mut first : Option[String] = None
+  if slack_points(job.text) > SLACK_QUESTION_CHARS {
+    first = Some(host_connects::slack_post_message(w, job.data, job.connect_id, job.want_ws, job.home_ws, job.channel, reply, job.text)?)
+    asking = ""
+  }
+  let blocks = slack_question_blocks(asking, question, host_upkeep::config_lang(w, job.data))
+  let ts = host_connects::slack_post_message(w, job.data, job.connect_id, job.want_ws, job.home_ws, job.channel, reply, if asking == "" { "…" } else { asking }, blocks=Some(base_codec::json_arr(blocks)))?
+  Ok(first.unwrap_or(ts))
+}
