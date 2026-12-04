@@ -46,23 +46,61 @@ fn ensure_rescue_dir(data : String, sep : String) -> Bool {
   }
 }
 
-/// Hands the station's relay token on to this machine's rescue daemon (Node `handRelayTokenToRescue`): written to
-/// `<data>/rescue/relay-token` (0600) once the rescue said its id (`<data>/rescue/node_id`), else nothing. The rescue
-/// reads it and gives its relays (station/native/rescue/src/mesh.rs); it never reads the station's key.
-pub fn rescue_hand_relay_token(data : String, sep : String, key : station_cloud::StationKey, token : String) -> Bool {
-  let rescue_id = match rescue_read_own_node_id(data, sep) {
+/// How often the station looks whether this machine's rescue said a new id (`<data>/rescue/node_id`), 1:1 with Node
+/// `RESCUE_ID_LOOK_MS`: one installed or given a new key after the last token came is handed it then.
+pub let RESCUE_ID_LOOK_MS : Int64 = 60000L
+
+/// The station's relay token handed on to this machine's rescue daemon (Node `RescueRelayToken`): written to
+/// `<data>/rescue/relay-token` (0600) once the rescue said its id, `always` (a token come) or where its id is not
+/// `handed_to` (as it is looked at); the id it was handed to, else none. The rescue reads it and gives its relays
+/// (station/native/rescue/src/mesh.rs); it never reads the station's key.
+pub fn rescue_hand_relay_token(
+  data : String,
+  sep : String,
+  key : station_cloud::StationKey,
+  token : String,
+  handed_to : String,
+  always : Bool,
+) -> Option[String] {
+  rescue_hand_relay_token_with(
+    fn() -> Option[String] { rescue_read_own_node_id(data, sep) },
+    fn(handed : String) -> Bool {
+      ensure_rescue_dir(data, sep) &&
+      station_sys::write_file_atomic(
+        nodepath::join(sep, [rescue_dir_path(data, sep), "relay-token"]),
+        (handed + "\n").to_bytes(),
+        384,
+      )
+    },
+    key,
+    token,
+    handed_to,
+    always,
+  )
+}
+
+/// Testable core of `rescue_hand_relay_token`.
+pub fn rescue_hand_relay_token_with(
+  read_id : () -> Option[String],
+  write : (String) -> Bool,
+  key : station_cloud::StationKey,
+  token : String,
+  handed_to : String,
+  always : Bool,
+) -> Option[String] {
+  if token.length() == 0 {
+    return None
+  }
+  let rescue_id = match read_id() {
     Some(id) => id
-    None => return false
+    None => return None
+  }
+  if !always && rescue_id == handed_to {
+    return None
   }
   match station_cloud::rescue_relay_token(key, rescue_id, token) {
-    Ok(handed) =>
-    ensure_rescue_dir(data, sep) &&
-    station_sys::write_file_atomic(
-      nodepath::join(sep, [rescue_dir_path(data, sep), "relay-token"]),
-      (handed + "\n").to_bytes(),
-      384,
-    )
-    Err(_) => false
+    Ok(handed) => if write(handed) { Some(rescue_id) } else { None }
+    Err(_) => None
   }
 }
 

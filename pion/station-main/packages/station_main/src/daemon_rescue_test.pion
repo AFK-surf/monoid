@@ -148,3 +148,47 @@ test "rescue_write_trust_with rotates valid primary to .bak and preserves .bak a
     panic("revocation .bak must also have empty workspaces: " + b_rev)
   }
 }
+
+test "the relay token is handed on to the rescue once it said its id, again as each comes and as its id changes" {
+  let key = match station_cloud::StationKey::from_seed(dr_test_seed(0x44)) {
+    Ok(k) => k
+    Err(e) => panic("seed failed: " + e)
+  }
+  let written : Array[String] = []
+  let id = ["".to_string()]
+  let read_id = fn() -> Option[String] { if id[0].length() == 0 { None } else { Some(id[0]) } }
+  let write = fn(handed : String) -> Bool {
+    written.push(handed)
+    true
+  }
+  if rescue_hand_relay_token_with(read_id, write, key, "h.p.s", "", true) is Some(_) || written.length() != 0 {
+    panic("no rescue said its id: nothing written")
+  }
+  // A rescue installed after the token came: handed it as its id is looked at.
+  id[0] = dr_hex64("c")
+  let first = rescue_hand_relay_token_with(read_id, write, key, "h.p.s", "", false)
+  match first {
+    Some(got) => if got != id[0] { panic("handed to another id") }
+    None => panic("the rescue's new id not handed the token")
+  }
+  match station_cloud::rescue_relay_token(key, id[0], "h.p.s") {
+    Ok(want) => if written[0] != want { panic("written " + written[0]) }
+    Err(e) => panic(e)
+  }
+  if rescue_hand_relay_token_with(read_id, write, key, "h.p.s", id[0], false) is Some(_) || written.length() != 1 {
+    panic("the same id looked at again: nothing written")
+  }
+  // A token come, the same again too: written.
+  if rescue_hand_relay_token_with(read_id, write, key, "h.p.s", id[0], true) is None || written.length() != 2 {
+    panic("a token come: written again")
+  }
+  // A new key of the rescue's: handed it.
+  id[0] = dr_hex64("d")
+  if rescue_hand_relay_token_with(read_id, write, key, "h.p.s", dr_hex64("c"), false) is None || written.length() != 3 {
+    panic("a new id: handed the token")
+  }
+  // No token: nothing.
+  if rescue_hand_relay_token_with(read_id, write, key, "", "", true) is Some(_) {
+    panic("no token: nothing handed on")
+  }
+}

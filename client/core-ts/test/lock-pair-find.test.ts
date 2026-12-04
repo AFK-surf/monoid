@@ -498,6 +498,17 @@ test("a credential temporarily unavailable: the new device asks again and the tr
   assert.equal((w.hellos[0] as { workspaces: { credential: string }[] }).workspaces[0]?.credential, "signed-member");
 });
 
+test("the credential's relay token goes to the mesh the trusted devices are dialled from, a new device's with no station too", async () => {
+  const w = await waiting({ [PHONE_APP]: "credential" });
+  const given: unknown[][] = [];
+  w.core.inner.mesh = () => Effect.succeed({ deviceId: () => ME, sign: () => ({ publicKey: new Uint8Array(32), signature: new Uint8Array(64) }), relayToken: (...a: unknown[]) => void given.push(a), link: () => Effect.fail(CoreError.plainly("mesh", "this fixture has no station link")) } as never);
+  w.core.inner.cloudSync.credential = () => Effect.succeed({ credential: "signed-member", issued_at: 1000, expires_at: 4102444800, relay_url: "https://relay.example", relay_token: "t-pair", relay_token_expires_at: 4102444800 });
+  await w.ask("lock.pair", { workspace: "ws" });
+  await w.host.time.pass(2_000);
+  assert.equal((await w.pair()).state, "code");
+  assert.deepEqual(given, [[ME, "t-pair", 4102444800]], "given the mesh as its credential came");
+});
+
 test("a credential unavailable throughout: the waiting page says why rather than claiming no trusted device answered", async () => {
   const w = await waiting({ [PHONE_APP]: "credential" });
   w.core.inner.cloudSync.credential = () => Effect.fail(new CoreError("network", "网络连接失败"));

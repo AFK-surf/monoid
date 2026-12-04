@@ -1714,7 +1714,13 @@ function begin(inner: Inner, requested: string, firstOnly: boolean): Effect.Effe
           if (!looking(inner, y)) break;
           for (const { ws, result } of fetched) {
             if (result._tag === "Failure") failures.set(ws, result.failure);
-            else if (result.success._tag === "Some") credentials.push({ ws, credential: result.success.value.credential });
+            else if (result.success._tag === "Some") {
+              const c = result.success.value;
+              credentials.push({ ws, credential: c.credential });
+              // (its relay token too, for the endpoint the trusted devices are dialled from: a new device reaching no
+              // station yet has none but this)
+              if (c.relay_token !== undefined && c.relay_token_expires_at !== undefined) mesh.relayToken(base, c.relay_token, c.relay_token_expires_at);
+            }
             else failures.set(ws, CoreError.plainly("timeout", "credential request timed out"));
           }
           // (or asked into their own lock as well, which needs none: asked now, what failed said beside it)

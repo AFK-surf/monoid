@@ -17,10 +17,13 @@ struct PairMesh {
   waiting : Array[(Result[mesh::Mesh, String]) -> Unit]
   mut relays : Array[String]
   mut gen : Int64
+  // the latest relay token a credential brought for this device's key (its key, the token, when it expires; "": none),
+  // given the endpoint as it comes and, one being made meanwhile, once it is made (`give_relay_token`)
+  mut token : (String, String, Int64)
 }
 
 fn PairMesh::new() -> PairMesh {
-  PairMesh::{ mesh: None, making: false, waiting: [], relays: [], gen: 0L }
+  PairMesh::{ mesh: None, making: false, waiting: [], relays: [], gen: 0L, token: ("", "", 0L) }
 }
 
 /// The relays the pairing endpoint homes on: those of every station the account's workspaces list.
@@ -111,6 +114,11 @@ fn pair_mesh_k(sess : RuntimeSession, k : (Result[mesh::Mesh, String]) -> Unit, 
             } else {
               pm.mesh = Some(m)
               pm.gen += 1L
+              // (a relay token come while it was made: given it now)
+              let (tok_key, tok, tok_exp) = pm.token
+              if tok.length() > 0 {
+                m.relay_token(tok_key, tok, tok_exp)
+              }
               if pm.relays.length() > relays.length() {
                 m.retune(pm.relays)
               }
@@ -235,7 +243,12 @@ fn pair_credential_ask_k(
       return
     }
     match ex {
-      effect::Exit::Succeeded(mc) => k(Ok(mc.credential))
+      effect::Exit::Succeeded(mc) => {
+        // (its relay token too, for the pairing endpoint the trusted devices are dialled from: a new device
+        // reaching no station yet has none but this)
+        give_relay_token(sess, device, mc)
+        k(Ok(mc.credential))
+      }
       effect::Exit::Failed(e) => {
         let message = effect::effect_error_to_string(e)
         k(Err(sync::PairCredError::{ message: message, final_: pair_cred_final(message) }))

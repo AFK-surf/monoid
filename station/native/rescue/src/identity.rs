@@ -29,7 +29,7 @@ pub fn direct_addrs_path(data: &Path) -> PathBuf {
 }
 
 /// The station's relay token handed on to this daemon, which the station writes as each comes (Node
-/// `station/src/rescue/trust.ts` `handRelayTokenToRescue`, Pion `daemon_rescue.pion` `rescue_hand_relay_token`):
+/// `station/src/rescue/trust.ts` `RescueRelayToken`, Pion `daemon_rescue.pion` `rescue_hand_relay_token`):
 /// the daemon never reads the station's key.
 pub fn relay_token_path(data: &Path) -> PathBuf {
     rescue_dir(data).join("relay-token")

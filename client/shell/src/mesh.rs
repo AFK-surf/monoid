@@ -182,6 +182,8 @@ impl Scopes {
             *held = token.clone();
         }
         let scopes = self.scopes.lock().await;
+        // (the latest once in turn: a token given meanwhile, after this one, is the one put on)
+        let token = self.relay_token.lock().unwrap().clone();
         for kept in scopes.values() {
             for endpoint in std::iter::once(&kept.endpoint).chain(kept.bootstrap_endpoint.as_ref()) {
                 for relay in &kept.relays {

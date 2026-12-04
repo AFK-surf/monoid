@@ -478,15 +478,50 @@ export function rescueRelayToken(key: StationKey, rescueId: string, token: strin
   return `${token}~${Buffer.from(key.sign(`${RELAY_HAND_ON}:${rescueId}:${token}`), "hex").toString("base64url")}`;
 }
 
-/// Hands the station's relay token on to its rescue daemon, as each token comes (mesh.ts): written to
-/// `<data>/rescue/relay-token` (0600) when this machine's rescue said its id (`<data>/rescue/node_id`), else nothing.
-/// The rescue keeps reaching still.fail's relays only while the last one written holds: a station stopped for longer
-/// than a token's life leaves it with none they take.
-export async function handRelayTokenToRescue(data: string, key: StationKey, token: string): Promise<boolean> {
-  const rescueId = await readOwnRescueId(data);
-  if (rescueId === null || token.length === 0) return false;
-  await writeAtomicPrivate(rescueRelayTokenPath(data), Buffer.from(`${rescueRelayToken(key, rescueId, token)}\n`));
-  return true;
+/// How often the station looks whether this machine's rescue said a new id (`<data>/rescue/node_id`): one installed or
+/// given a new key after the last token came is handed it then.
+export const RESCUE_ID_LOOK_MS = 60_000;
+
+/// The station's relay token handed on to this machine's rescue daemon (mesh.ts): written to `<data>/rescue/relay-token`
+/// (0600) as each token comes, the same again too, and as the rescue's id (`<data>/rescue/node_id`) is seen to be new;
+/// nothing where the rescue said no id. The rescue keeps reaching still.fail's relays only while the last one written
+/// holds: a station stopped for longer than a token's life leaves it with none they take.
+export class RescueRelayToken {
+  #token: string | null = null;
+  #handedTo: string | null = null;
+  #writing: Promise<boolean> = Promise.resolve(false);
+  readonly #data: string;
+  readonly #key: StationKey;
+
+  constructor(data: string, key: StationKey) {
+    this.#data = data;
+    this.#key = key;
+  }
+
+  /// A token come (or the one kept, at start): handed on.
+  hand(token: string): Promise<boolean> {
+    if (token.length === 0) return this.#writing;
+    this.#token = token;
+    return this.#turn(true);
+  }
+
+  /// The rescue's id read again: handed on where it is not the one handed to.
+  look(): Promise<boolean> {
+    return this.#turn(false);
+  }
+
+  /// One write at a time, the newest token last.
+  #turn(always: boolean): Promise<boolean> {
+    return (this.#writing = this.#writing.then(async () => {
+      const token = this.#token;
+      if (token === null) return false;
+      const rescueId = await readOwnRescueId(this.#data);
+      if (rescueId === null || (!always && rescueId === this.#handedTo)) return false;
+      await writeAtomicPrivate(rescueRelayTokenPath(this.#data), Buffer.from(`${rescueRelayToken(this.#key, rescueId, token)}\n`));
+      this.#handedTo = rescueId;
+      return true;
+    }, () => false));
+  }
 }
 
 export type OwnRescueDirectAddrs = {

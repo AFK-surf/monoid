@@ -55,7 +55,9 @@ fn give_relay_token(sess : RuntimeSession, dev_id : String, mc : sync::MemberCre
       None => ()
     }
   }
-  // (the pairing endpoint is of the same device key: a new device's first credential reaches it too)
+  // (the pairing endpoint is of the same device key: a new device's first credential reaches it too, kept for it
+  // where it is being made: `pair_mesh.pion`)
+  sess.pair_mesh.token = (dev_id, mc.relay_token, mc.relay_token_expires_at)
   match sess.pair_mesh.mesh {
     Some(m) => m.relay_token(dev_id, mc.relay_token, mc.relay_token_expires_at)
     None => ()
