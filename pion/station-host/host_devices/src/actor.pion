@@ -108,9 +108,10 @@ enum DeviceCommand {
   PrepareRigTunnel(String, String, String, String, String, Channel[Result[(String, Int, Int64), RigTunnelError]])
   AttachRigTunnel(String, String, String, String, String, String, Int, Int64, Int, Int, Int, Option[host_runtime::CancelToken], Channel[Result[Int64, RigTunnelError]])
   PostMode(rig_proto::ModeSwitchRequest, Channel[Result[String, String]])
-  HandleRigPeerRpc(String, String, String, Channel[Result[String, String]])
+  HandleRigPeerRpc(String, String, String, Bool, Channel[Result[String, String]])
   CheckRigSessionAccess(String, String, String, String, Bool, Channel[Result[Unit, String]])
   RecordRigCommand(String, String, String, String, String, String)
+  SetRigHostBridge(Channel[RigHostOp])
 }
 
 pub struct DevicesService {
@@ -678,9 +679,10 @@ fn reject_command(w : World, cmd : DeviceCommand, reason : String) -> Unit {
     DeviceCommand::PrepareRigTunnel(_, _, _, _, _, reply) => { let _ = reply.send(Err(RigTunnelError::{ status: 503, message: reason })) }
     DeviceCommand::AttachRigTunnel(_, _, _, _, _, _, _, _, client_fd, _, _, _, reply) => { tcp_close(w, client_fd); let _ = reply.send(Err(RigTunnelError::{ status: 503, message: reason })) }
     DeviceCommand::PostMode(_, reply) => { let _ = reply.send(Err(reason)) }
-    DeviceCommand::HandleRigPeerRpc(_, _, _, reply) => { let _ = reply.send(Err(reason)) }
+    DeviceCommand::HandleRigPeerRpc(_, _, _, _, reply) => { let _ = reply.send(Err(reason)) }
     DeviceCommand::CheckRigSessionAccess(_, _, _, _, _, reply) => { let _ = reply.send(Err(reason)) }
     DeviceCommand::RecordRigCommand(_, _, _, _, _, _) => ()
+    DeviceCommand::SetRigHostBridge(_) => ()
   }
 }
 

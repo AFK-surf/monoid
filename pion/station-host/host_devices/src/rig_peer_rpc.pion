@@ -6,6 +6,13 @@ import "host_runtime"
 import "rig_proto"
 import "station_rig"
 
+pub enum RigHostOp {
+  PersistPendingLock(String, String, Channel[Result[Unit, String]])
+  PersistFullPending(String, Int64, Channel[Result[Unit, String]])
+  JoinWorkspace(String, String, Option[String], String, Channel[Result[(String, String, String), String]])
+  VerifyAdd(String, String, Channel[Option[Bool]])
+}
+
 fn push_rig_device_event(event_subs : Array[DeviceEventsQueue], workspace : String, name : String, now_ms : Int64) -> Unit {
   let ev = DeviceEvent::{
     workspace: workspace,
@@ -156,21 +163,47 @@ fn make_station_rig_module(w : World, cfg : DevicesConfig, rigs : Map[String, Ri
     is_rig_workspace: fn(ws : String) -> Bool { find_rig_for_workspace(rigs, ws).is_some() },
     owner_meta: fn(ws : String) -> Option[station_rig::RigOwnerMeta] { read_rig_owner_meta(cloud_path, ws) },
     on_pending_lock: fn(ws : String, hash : String) -> Result[Unit, String] {
-      let target = if ws == cfg.home_workspace { data_dir + "/mesh/pending-lock.json" } else { data_dir + "/mesh/joined/" + ws + "/pending-lock.json" }
+      let target = if ws == cfg.home_workspace { data_dir + "/mesh/lock-pending.json" } else { data_dir + "/mesh/joined/" + ws + "/lock-pending.json" }
       if fs_exists(w, target) { return Ok(()) }
       let dir = parent_dir_of(target)
       if !fs_exists(w, dir) && !fs_mkdir_p(w, dir) { return Err("cannot create pending lock dir") }
       fs_write(w, target, "{\"hash\":\"" + hash + "\"}")
     },
-    on_full_pending: fn(_ws : String, _at : Int64) -> Result[Unit, String] { Ok(()) },
+    on_full_pending: fn(_ws : String, _at : Int64) -> Result[Unit, String] { Err("rig.full requires cloud store bridge") },
     on_join: fn(_tok : String, _person : String, _lock : Option[String], _ws : String) -> Result[station_rig::JoinResult, String] {
-      Err("rig.join requires launcher enrollment path")
+      Err("rig.join requires live control-plane bridge")
     },
     reach_device: fn(_d : station_rig::Device) -> Result[() -> Unit, String] { Err("handled by host_devices tunnel") },
     stop_session: fn(_ws : String, _st : String, _sess : String) -> Unit { () },
     running: fn() -> Array[station_rig::RunningChat] { [] },
   }
   station_rig::Rig::new(grants, commands, mdeps)
+}
+
+fn install_rig_host_bridge(rig_mod : station_rig::Rig, bridge : Channel[RigHostOp]) -> Unit {
+  rig_mod.deps.on_pending_lock = fn(ws : String, hash : String) -> Result[Unit, String] {
+    let reply : Channel[Result[Unit, String]] = Channel::new(1)
+    if !bridge.send(RigHostOp::PersistPendingLock(ws, hash, reply)) { return Err("rig host bridge stopped") }
+    reply.recv().unwrap_or(Err("rig host bridge stopped"))
+  }
+  rig_mod.deps.on_full_pending = fn(ws : String, at_s : Int64) -> Result[Unit, String] {
+    let reply : Channel[Result[Unit, String]] = Channel::new(1)
+    if !bridge.send(RigHostOp::PersistFullPending(ws, at_s, reply)) { return Err("rig host bridge stopped") }
+    reply.recv().unwrap_or(Err("rig host bridge stopped"))
+  }
+  rig_mod.deps.on_join = fn(tok : String, person : String, lock : Option[String], expected_ws : String) -> Result[station_rig::JoinResult, String] {
+    let reply : Channel[Result[(String, String, String), String]] = Channel::new(1)
+    if !bridge.send(RigHostOp::JoinWorkspace(tok, person, lock, expected_ws, reply)) { return Err("rig host bridge stopped") }
+    match reply.recv().unwrap_or(Err("rig host bridge stopped")) {
+      Ok((ws, ws_name, name)) => Ok(station_rig::JoinResult::{ workspace: ws, workspace_name: ws_name, name: name })
+      Err(e) => Err(e)
+    }
+  }
+  rig_mod.grants.set_verify_add(fn(ws : String, signed_json : form::Json) -> Option[Bool] {
+    let reply : Channel[Option[Bool]] = Channel::new(1)
+    if !bridge.send(RigHostOp::VerifyAdd(ws, form::json_stringify(signed_json), reply)) { return Some(false) }
+    reply.recv().unwrap_or(Some(false))
+  })
 }
 
 fn recheck_rig_tunnels_ws(
@@ -262,6 +295,7 @@ fn handle_rig_peer_rpc(
   workspace : String,
   peer : String,
   req_json : String,
+  require_person_trust : Bool,
   reply : Channel[Result[String, String]],
 ) -> Unit {
   let req_form = match form::parse_json(req_json) {
@@ -285,18 +319,25 @@ fn handle_rig_peer_rpc(
     let grants_path = parent_dir_of(cfg.db_path) + "/rig/grants.json"
     let _ = rig_mod.grants.try_recover_from_load_failure(fn() -> Result[Option[String], String] { read_optional_file_strict(grants_path) })
   }
-  match rig_mod.heard(peer, req_form, workspace) {
+  match rig_mod.heard(peer, req_form, workspace, require_person_trust=require_person_trust) {
     Err(refusal) => { let _ = reply.send(Err(refusal.message)) }
     Ok(resp_form) => {
       let mutating = method == "rig.grant" || method == "rig.revoke" || method == "rig.release" ||
-      method == "rig.settings" || method == "rig.device" || method == "rig.added"
+      method == "rig.settings" || method == "rig.device" || method == "rig.added" ||
+      method == "rig.full" || method == "rig.join"
       if mutating {
-        match rig_opt {
-          Some(r) => {
-            let _ = reload_one_rig(w, cfg, store, r, rig_tunnels, now_secs)
-            recheck_rig_tunnels_ws(rigs, rig_tunnels, workspace, r.rig_id, now_secs)
+        if method == "rig.join" {
+          let sync_reply : Channel[Result[Int, String]] = Channel::new(1)
+          handle_sync_rigs_from_cloud(w, cfg, store, rigs, rig_tunnels, now_secs, parent_dir_of(cfg.db_path), sync_reply)
+          rig_mod.grants.reload()
+        } else {
+          match rig_opt {
+            Some(r) => {
+              let _ = reload_one_rig(w, cfg, store, r, rig_tunnels, now_secs)
+              recheck_rig_tunnels_ws(rigs, rig_tunnels, workspace, r.rig_id, now_secs)
+            }
+            None => ()
           }
-          None => ()
         }
         push_rig_device_event(event_subs, workspace, method, now_ms)
       }
@@ -332,12 +373,20 @@ pub fn DevicesService::handle_rig_peer_rpc(
   workspace : String,
   peer : String,
   req_json : String,
+  require_person_trust : Bool = false,
 ) -> Result[String, String] {
   let reply : Channel[Result[String, String]] = Channel::new(1)
-  if !self.mailbox.send(DeviceCommand::HandleRigPeerRpc(workspace, peer, req_json, reply)) {
+  if !self.mailbox.send(DeviceCommand::HandleRigPeerRpc(workspace, peer, req_json, require_person_trust, reply)) {
     return Err("devices actor stopped")
   }
   reply.recv().unwrap_or(Err("devices actor stopped"))
+}
+
+pub fn DevicesService::set_rig_host_bridge(
+  self : DevicesService,
+  bridge : Channel[RigHostOp],
+) -> Unit {
+  let _ = self.mailbox.send(DeviceCommand::SetRigHostBridge(bridge))
 }
 
 pub fn DevicesService::check_rig_session_access(

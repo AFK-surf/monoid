@@ -150,21 +150,29 @@ pub fn check_rig_peer_gate(
   if !is_rig_ungated_method(method) && !method.starts_with("rig.") {
     let session = station_common::json_str_field(request, "session").unwrap_or("")
     check_rig_session_grant_auth(devices, station_id, ws, peer, session, true)?
-    if method == "task.prepare" {
-      match (devices, base_codec::json_get(request, "spec")) {
-        (Some(dev), Some(spec)) => {
-          let cmd = station_common::json_str_field(spec, "command").unwrap_or("")
-          if cmd.length() > 0 {
-            let key = station_common::json_str_field(request, "key").unwrap_or("")
-            let name = station_common::json_str_field(spec, "name").unwrap_or("")
-            dev.record_rig_command(ws, peer, session, key, name, cmd)
-          }
-        }
-        _ => ()
-      }
-    }
   }
   Ok(true)
+}
+
+fn record_rig_prepare_command(
+  devices : Option[host_devices::DevicesService],
+  ws : String,
+  peer : String,
+  request : base_codec::Json,
+) -> Unit {
+  if station_common::json_str_field(request, "method").unwrap_or("") != "task.prepare" { return }
+  match (devices, base_codec::json_get(request, "spec")) {
+    (Some(dev), Some(spec)) => {
+      let cmd = station_common::json_str_field(spec, "command").unwrap_or("")
+      if cmd.length() > 0 {
+        let session = station_common::json_str_field(request, "session").unwrap_or("")
+        let key = station_common::json_str_field(request, "key").unwrap_or("")
+        let name = station_common::json_str_field(spec, "name").unwrap_or("")
+        dev.record_rig_command(ws, peer, session, key, name, cmd)
+      }
+    }
+    _ => ()
+  }
 }
 
 /// Parses `"remote:<ws>:<peer>:<session>"` splitting ONLY the first 3 `:` delimiters so `session` may contain `:`.
@@ -282,7 +290,7 @@ fn handle_rig_rpc_request(devices : Option[host_devices::DevicesService], req : 
     Some(d) => d
     None => { req.answer(Err("rig devices service unavailable")); return }
   }
-  match dev.handle_rig_peer_rpc(req.workspace, req.peer, req.request) {
+  match dev.handle_rig_peer_rpc(req.workspace, req.peer, req.request, require_person_trust=req.bootstrap_peer) {
     Ok(raw) => {
       let parsed = match base_codec::json_parse(raw) { Ok(v) => v; Err(_) => base_codec::json_obj([]) }
       req.answer(Ok(host_mesh::PeerAnswer::of(parsed, None)))
@@ -330,6 +338,7 @@ fn Remoting::serve_rig_only(self : Remoting, w : World, req : host_mesh::PeerReq
     request,
     req.bytes(),
     fn(r : Result[station_sessions_host::HandleResult, station_sessions_host::RpcError]) -> Unit {
+      if r.is_ok() { record_rig_prepare_command(devs, req.workspace, req.peer, request) }
       req.answer(match r { Ok(h) => Ok(host_mesh::PeerAnswer::of(h.response, h.out_bytes)); Err(e) => Err(e.message) })
     },
     recheck_peer_auth=Some(recheck),

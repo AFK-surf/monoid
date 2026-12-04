@@ -479,13 +479,17 @@ fn refuse_left(message : PlaneMessage) -> Unit {
   let gone : Result[PeerAnswer,String] = Err("station mesh stopped")
   match message {
     AskFile(_,_,_,handle,size,reply) => { let _ = station_sys::ReadOnlyFile::{handle:handle,size:size}.close(); reply.tell(gone) }
-    Ask(_,_,_,_,reply) => reply.tell(gone)
+    Ask(_,_,_,_,_,reply) => reply.tell(gone)
     List(_,_,reply) => reply.tell(gone)
     Forward(_,reply) => reply.tell(gone)
     Roster(_,reply) => reply.tell(gone)
     Rosters(reply) => reply.tell(gone)
     Stop(done) => { let _ = done.send(true) }
     CommitRigDue(_,_,reply) => { let _ = reply.send(Err("station mesh stopped")) }
+    PersistRigPendingLock(_,_,reply) => { let _ = reply.send(Err("station mesh stopped")) }
+    PersistRigFullPending(_,_,reply) => { let _ = reply.send(Err("station mesh stopped")) }
+    VerifyRigAdd(_,_,reply) => { let _ = reply.send(Some(false)) }
+    ReloadCloud(reply) => { let _ = reply.send(()) }
     _ => ()
   }
 }

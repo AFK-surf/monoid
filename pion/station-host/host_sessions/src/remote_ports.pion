@@ -67,19 +67,36 @@ fn transfer_path_at(root : String, relative : String, create : Bool, last_link :
   Ok(out)
 }
 
-// A chunk of a file sent in chunks (file.put without `bytes`): written at `offset`, the file cut to its end with
-// the last one.
-fn put_chunk(path : String, offset : Int64, data : Bytes, last : Bool) -> Result[Unit,String] {
+// A chunk of a file sent in chunks (file.put without `bytes`): dirfd-anchored O_NOFOLLOW open + gap check +
+// pwrite + ftruncate + fsync on the same fd via `station_sys::write_at_put_under_nofollow`.
+fn put_chunk(root : String, path : String, offset : Int64, data : Bytes, last : Bool) -> Result[Unit,String] {
   if offset<0L { return Err("offset is required") }
   if data.length()>CHUNK || offset+data.length().to_int64()>MAX_FILE { return Err("file limit exceeded") }
-  if is_link(path) { return Err("only regular files can be transferred") }
-  let have = match station_sys::lstat_raw(path) {
-    Some(raw) => match station_jobs::parse_lstat_str(raw) { Some(st) if st.is_file() => st.size; _ => return Err("only regular files can be transferred") }
-    None => 0L
+  let real_root = station_sys::realpath(root).unwrap_or(root)
+  let root_pfx = root + "/"
+  let real_pfx = real_root + "/"
+  let rel = if path.starts_with(real_pfx) {
+    path.slice(real_pfx.length(), path.length())
+  } else if path.starts_with(root_pfx) {
+    path.slice(root_pfx.length(), path.length())
+  } else {
+    return Err("file path must be under remote root")
   }
-  if offset>have { return Err("file offset leaves a gap") }
-  match station_sys::write_at(path,offset,data,offset==0L || have==0L,None,if last { Some(offset+data.length().to_int64()) } else { None },last) {
-    Ok(_) => Ok(())
+  if rel.length() == 0 { return Err("file path must be under remote root") }
+  let parent_rel = nodepath::dirname("/", rel)
+  if parent_rel != "" && parent_rel != "." {
+    if station_sys::ensure_dir_mode_under_nofollow(real_root, parent_rel, 448).is_err() {
+      return Err("only regular files can be transferred")
+    }
+  }
+  let create = offset == 0L
+  let at_least : Option[Int64] = if offset > 0L { Some(offset) } else { None }
+  let truncate_to : Option[Int64] = if last { Some(offset + data.length().to_int64()) } else { None }
+  match station_sys::write_at_put_under_nofollow(real_root, rel, offset, data, create, at_least, truncate_to, last) {
+    Ok((_, true)) => Err("file offset leaves a gap")
+    Ok((_, false)) => Ok(())
+    Err(-2) => Err("file offset leaves a gap")
+    Err(-40) | Err(-62) | Err(-21) | Err(-22) => Err("only regular files can be transferred")
     Err(_) => Err("cannot write the file")
   }
 }
@@ -307,7 +324,7 @@ fn Remoting::file_put(self : Remoting, path : String, req : base_codec::Json, re
       let offset = match base_codec::json_get(req,"offset") { Some(Num(n,_)) => n.to_int64(); _ => { reply(Err(rpc_err("offset is required"))); return } }
       let data = match base_codec::json_get(req,"data") { Some(Str(s)) => match base_codec::base64_decode(s) { Some(b) => b; None => { reply(Err(rpc_err("invalid file data"))); return } }; _ => Bytes::new(0) }
       let last = flag_of(req,"final")
-      match put_chunk(path,offset,data,last) {
+      match put_chunk(self.root,path,offset,data,last) {
         Ok(_) => reply(Ok(base_codec::json_obj([("bytes",base_codec::json_int(data.length())),("whole",base_codec::json_bool(last))])))
         Err(e) => reply(Err(rpc_err(e)))
       }

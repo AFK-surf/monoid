@@ -208,7 +208,7 @@ fn Remoting::ask(self : Remoting, ws : Option[String], peer : String, request : 
   self.next_ask += 1L
   let token = self.next_ask
   self.asks.set(token,done)
-  let _ = plane.ask_to(ws,peer,request,bytes,self.reply_to(token))
+  let _ = plane.ask_to(ws,peer,request,bytes,self.reply_to(token),allow_rig=true)
 }
 
 // A reply slot for `done`, answered on this actor's thread.
@@ -255,9 +255,9 @@ fn Remoting::drain(self : Remoting, w : World, s : Scope, engine : SessionEngine
 fn Remoting::serve(self : Remoting, w : World, s : Scope, engine : SessionEngine, owner : TurnOwner, req : host_mesh::PeerRequest) -> Unit {
   let hosts = match self.hosts { Some(h) => h; None => { req.answer(Err("station stopping")); return } }
   let request = match base_codec::json_parse(req.request) { Ok(v) => v; Err(_) => { req.answer(Err("invalid request")); return } }
-  match check_rig_peer_gate(self.data, self.devices, req.workspace, req.peer, request, allow_rig=req.allow_rig) {
+  let is_rig_ws = match check_rig_peer_gate(self.data, self.devices, req.workspace, req.peer, request, allow_rig=req.allow_rig) {
     Err(e) => { req.answer(Err(e)); return }
-    Ok(_) => ()
+    Ok(v) => v
   }
   if req.method().starts_with("rig.") {
     handle_rig_rpc_request(self.devices, req)
@@ -371,6 +371,7 @@ fn Remoting::serve(self : Remoting, w : World, s : Scope, engine : SessionEngine
     }
   }
   hosts.remote.handle_peer_request(req.workspace,req.peer,request,req.bytes(),fn(r : Result[station_sessions_host::HandleResult,station_sessions_host::RpcError]) -> Unit {
+    if is_rig_ws && r.is_ok() { record_rig_prepare_command(devs, req.workspace, req.peer, request) }
     req.answer(match r { Ok(h) => Ok(host_mesh::PeerAnswer::of(h.response,h.out_bytes)); Err(e) => Err(e.message) })
   },recheck_peer_auth=Some(recheck),spooled_path=spooled_path)
 }

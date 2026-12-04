@@ -189,6 +189,55 @@ fn run_rig_release_watcher(
   }
 }
 
+fn spawn_rig_host_bridge(
+  w : World,
+  s : Scope,
+  data : String,
+  ver : String,
+  plane : host_mesh::PlaneInbox,
+  devices : host_devices::DevicesService,
+) -> Channel[host_devices::RigHostOp] {
+  let ch : Channel[host_devices::RigHostOp] = Channel::new(16)
+  devices.set_rig_host_bridge(ch)
+  spawn(s, fn() -> Unit {
+    while true {
+      match ch.recv() {
+        None => break
+        Some(host_devices::RigHostOp::PersistPendingLock(ws, hash, reply)) => {
+          let _ = reply.send(plane.persist_rig_pending_lock(ws, hash))
+        }
+        Some(host_devices::RigHostOp::PersistFullPending(ws, at_s, reply)) => {
+          let _ = reply.send(plane.persist_rig_full_pending(ws, at_s))
+        }
+        Some(host_devices::RigHostOp::VerifyAdd(ws, signed_json, reply)) => {
+          let _ = reply.send(plane.verify_rig_add(ws, signed_json))
+        }
+        Some(host_devices::RigHostOp::JoinWorkspace(token, person, lock, expected_ws, reply)) => {
+          let res = match seed(w, data + "/mesh") {
+            Err(e) => Err(e)
+            Ok(raw_seed) => match station_cloud::StationKey::from_seed(raw_seed) {
+              Err(e) => Err(e)
+              Ok(key) => {
+                let fs = host_native::cloud_files(w)
+                let now = clock_now_ms(w) / 1000L
+                match station_cloud::join_workspace(data, fs, key, token, ver, now, post_cloud, lock_hash=lock, at_machine=false, rig_person_hash=Some(person), expected_workspace=Some(expected_ws)) {
+                  Ok(j) => {
+                    plane.reload_cloud()
+                    Ok((j.workspace, j.workspace_name, j.name))
+                  }
+                  Err(e) => Err(e)
+                }
+              }
+            }
+          }
+          let _ = reply.send(res)
+        }
+      }
+    }
+  })
+  ch
+}
+
 fn serve_rig(
   w : World,
   data : String,
@@ -241,6 +290,7 @@ fn serve_rig(
         Ok(devices) => {
           devices.set_station_id(station_id)
           dev_handle = Some(devices)
+          let rig_bridge_ch = spawn_rig_host_bridge(w, owners, data, ver, plane, devices)
           let rig_rpc_devices = devices.clone()
           let mcp_port = tcp_local_port(w, mcp)
           spawn(owners, fn() -> Unit {
@@ -300,6 +350,7 @@ fn serve_rig(
           }
           host_runtime::cancel(shell_stop)
           host_sessions::wake()
+          rig_bridge_ch.close()
           devices.stop()
         }
       }

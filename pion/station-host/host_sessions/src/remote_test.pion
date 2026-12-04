@@ -14,16 +14,20 @@ fn bytes_of(s : String) -> Bytes { s.to_bytes() }
 test "a file sent in chunks is whole, its last chunk cutting it to what was sent, a gap and a link refused" {
   let dir = scratch("chunks")
   let path = dir + "/out.bin"
-  debug_assert(put_chunk(path, 0L, bytes_of("hello "), false).is_ok(), "first chunk")
-  debug_assert(put_chunk(path, 6L, bytes_of("world"), true).is_ok(), "last chunk")
+  debug_assert(put_chunk(dir, path, 0L, bytes_of("hello "), false).is_ok(), "first chunk")
+  debug_assert(put_chunk(dir, path, 6L, bytes_of("world"), true).is_ok(), "last chunk")
   debug_assert(read_text(path) == "hello world", "whole, nothing cut away")
   // Sent again shorter: the last chunk cuts what was there past its end.
-  debug_assert(put_chunk(path, 0L, bytes_of("hi"), true).is_ok(), "shorter, again")
+  debug_assert(put_chunk(dir, path, 0L, bytes_of("hi"), true).is_ok(), "shorter, again")
   debug_assert(read_text(path) == "hi", "cut to its end")
-  debug_assert(put_chunk(path, 10L, bytes_of("x"), false).is_err(), "a gap refused")
-  debug_assert(put_chunk(path, -1L, bytes_of("x"), false).is_err(), "a negative offset refused")
+  debug_assert(put_chunk(dir, path, 10L, bytes_of("x"), false).is_err(), "a gap refused")
+  debug_assert(put_chunk(dir, path, -1L, bytes_of("x"), false).is_err(), "a negative offset refused")
   debug_assert(station_sys::symlink(path, dir + "/link"), "link made")
-  debug_assert(put_chunk(dir + "/link", 0L, bytes_of("x"), true).is_err(), "a link refused")
+  debug_assert(put_chunk(dir, dir + "/link", 0L, bytes_of("x"), true).is_err(), "a link refused")
+  let outside = scratch("chunks-outside")
+  debug_assert(station_sys::symlink(outside, dir + "/escape"), "dir link made")
+  debug_assert(put_chunk(dir, dir + "/escape/pwn.txt", 0L, bytes_of("x"), true).is_err(), "symlink dir escape refused")
+  let _ = (station_jobs::sys_fs().remove_dir_all)(outside)
   let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
 }
 
