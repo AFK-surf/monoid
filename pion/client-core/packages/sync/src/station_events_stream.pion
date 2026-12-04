@@ -294,25 +294,52 @@ pub fn StationEvents::apply_sse_batch(self : StationEvents, events : Array[wire:
   // (rows told before a station's are listed are where it starts from, as none is told then: `chats.ts` `putChat`)
   let unlisted : Array[Bool] = [false]
   self.rows_told_clear()
-  let told = coalesce_sse_burst(events)
+  // Advance the SSE cursor for every received event first, and validate JSON + workspace scope
+  // BEFORE coalescing so corrupt or other-workspace frames can never overwrite valid events.
+  let valid_events : Array[wire::Event] = []
+  for i in 0..<events.length() {
+    let ev = events[i]
+    match ev.id {
+      Some(eid) => {
+        if eid.length() > 0 {
+          pending_last_event_id = Some(eid)
+          self.cursor.heard(eid)
+        }
+      }
+      None => ()
+    }
+    if ev.name == "workload" || ev.name == "missed" {
+      valid_events.push(ev)
+      continue
+    }
+    if ev.data.length() == 0 {
+      continue
+    }
+    let payload = match base_codec::json_parse(ev.data) {
+      base_codec::JsonParseResult::Ok(j) => j
+      base_codec::JsonParseResult::Err(_) => continue
+    }
+    match j_opt_str(payload, "workspace") {
+      Some(ws) => {
+        if ws.length() > 0 && ws != self.workspace {
+          continue
+        }
+      }
+      None => ()
+    }
+    valid_events.push(ev)
+  }
+  let told = coalesce_sse_burst(valid_events)
   let burst = sql::Burst::new(self.db)
   let res = burst.in_tx(fn(b : sql::Burst) -> sql::SqlResult[Int] {
     let mut applied = 0
-    for i in 0..<events.length() {
-      let ev = events[i]
-      match ev.id {
-        Some(eid) => {
-          if eid.length() > 0 {
-            pending_last_event_id = Some(eid)
-            self.cursor.heard(eid)
-          }
-        }
-        None => ()
-      }
-      let (ev_name, ev_data) = match told[i] {
-        Some(pair) => pair
+    for i in 0..<told.length() {
+      let ev = match told[i] {
+        Some(e) => e
         None => continue
       }
+      let ev_name = ev.name
+      let ev_data = ev.data
       if ev_name == "workload" {
         workload_flag[0] = true
         applied += 1
@@ -324,14 +351,6 @@ pub fn StationEvents::apply_sse_batch(self : StationEvents, events : Array[wire:
       let payload = match base_codec::json_parse(ev_data) {
         base_codec::JsonParseResult::Ok(j) => j
         base_codec::JsonParseResult::Err(_) => continue
-      }
-      match j_opt_str(payload, "workspace") {
-        Some(ws) => {
-          if ws.length() > 0 && ws != self.workspace {
-            continue
-          }
-        }
-        None => ()
       }
       if is_memory_event(ev_name) {
         let again = match (ev.id, self.woke.told_head) {

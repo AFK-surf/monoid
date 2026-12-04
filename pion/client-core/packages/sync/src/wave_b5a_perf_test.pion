@@ -1,16 +1,19 @@
-// Wave B5a regression tests:
+// Wave B5a regression tests (R1 + R2):
 // 1. Cold-sync `apply_thread_entries(..., quiet=true)` suppresses `EntryAdded` outbox flood while
 //    persisting all entries and reconciling `clientKey`.
-// 2. `coalesce_sse_burst` 1:1 with `client/core-ts/src/station/burst.ts` (merges `overview-patch`,
-//    coalesces `overview`/`screens`/`terminals`/`move`/`workload`, never coalesces across `missed`,
-//    advances SSE cursor for coalesced events, falls back on malformed JSON).
-// 3. Persistent per-station `ClientCore::md_store_for` + `flush_all_md_stores` + `MdAhead` background
-//    pre-parse + account/workspace/stop cleanup, preserving 0 SQLite writes before first view.
+// 2. `coalesce_sse_burst` 1:1 with `client/core-ts/src/station/burst.ts` (merges `overview-patch`
+//    with JS `Set` `del` ordering, keeps latest whole events + latest contributing `id`, never
+//    coalesces across `missed`, validates JSON/workspace BEFORE coalescing).
+// 3. Unified account-level `store::MdStores` (shared between `ClientCore` and `Slice1Router`),
+//    shared 32 MiB LRU budget across stations, `cache.clear` & `stop()` cancellation of `MdAhead`,
+//    cooperative yielding between 8-item `MdAhead` batches, and edit/notice normalization.
+// 4. Moved-chat resolved target tracking (`chat_sub_resolved_target` & `has_open_chat_sub_for_thread`).
 
 import "base_codec"
 import "effect"
 import "outbox"
 import "protocol"
+import "shell"
 import "sql"
 import "store"
 import "wire"
@@ -26,6 +29,14 @@ fn b5a_open_db(sim_db : SimAccountDb) -> sql::Sql {
     sql::SqlResult::Ok(d) => d
     sql::SqlResult::Err(_) => panic("sql open failed")
   }
+}
+
+fn b5a_repeat(s : String, n : Int) -> String {
+  let sb = StringBuilder::new()
+  for _ in 0..<n {
+    sb.write_string(s)
+  }
+  sb.to_string()
 }
 
 test "wave_b5a: apply_thread_entries quiet=true persists entries with 0 EntryAdded outbox flood" {
@@ -89,7 +100,7 @@ test "wave_b5a: apply_thread_entries quiet=true persists entries with 0 EntryAdd
   b5a_must(live_drained.length() == 1, "quiet=false emits EntryAdded")
 }
 
-test "wave_b5a: coalesce_sse_burst merges overview-patch, keeps latest whole events, respects missed" {
+test "wave_b5a: coalesce_sse_burst merges overview-patch, keeps latest whole events and ids, respects missed" {
   let evs : Array[wire::Event] = [
     wire::Event::{ id: Some("1"), name: "overview-patch", data: "{\"set\":{\"a\":1,\"b\":2},\"del\":[\"x\"]}" },
     wire::Event::{ id: Some("2"), name: "screens", data: "{\"s\":1}" },
@@ -103,11 +114,12 @@ test "wave_b5a: coalesce_sse_burst merges overview-patch, keeps latest whole eve
   ]
   let out = coalesce_sse_burst(evs)
   b5a_must(out.length() == evs.length(), "parallel array length")
-  // Before `missed`: patch 0 + 2 merged into index 0; index 2 skipped.
+  // Before `missed`: patch 0 + 2 merged into index 0 with latest contributing id "3"; index 2 skipped.
   match out[0] {
-    Some((name, data)) => {
-      b5a_must(name == "overview-patch", "index 0 is merged overview-patch")
-      match base_codec::json_parse(data) {
+    Some(ev) => {
+      b5a_must(ev.name == "overview-patch", "index 0 is merged overview-patch")
+      b5a_must(ev.id == Some("3"), "merged overview-patch carries latest contributing id")
+      match base_codec::json_parse(ev.data) {
         base_codec::JsonParseResult::Ok(j) => {
           let s = match base_codec::json_get(j, "set") { Some(v) => v; None => panic("missing set") }
           b5a_must(base_codec::json_get(s, "a").is_none(), "a deleted by patch 2")
@@ -122,17 +134,74 @@ test "wave_b5a: coalesce_sse_burst merges overview-patch, keeps latest whole eve
     None => panic("index 0 must not be None")
   }
   b5a_must(out[2].is_none(), "index 2 patch coalesced away")
-  // `screens`: latest (index 3) moved to index 1, index 3 skipped.
-  b5a_must(out[1] == Some(("screens", "{\"s\":2}")), "screens coalesced to latest at first slot")
+  // `screens`: latest (index 3, id "4") moved to index 1, index 3 skipped.
+  match out[1] {
+    Some(ev) => b5a_must(ev.name == "screens" && ev.data == "{\"s\":2}" && ev.id == Some("4"), "screens coalesced with latest id")
+    None => panic("index 1 must not be None")
+  }
   b5a_must(out[3].is_none(), "later screens skipped")
   // `missed` preserved as barrier at index 4.
-  b5a_must(out[4] == Some(("missed", "{}")), "missed preserved")
-  // After `missed`: whole `overview` at index 6 supersedes patch at index 5, placed at 5; index 6 skipped.
-  b5a_must(out[5] == Some(("overview", "{\"full\":true}")), "overview supersedes earlier patch after missed")
+  match out[4] {
+    Some(ev) => b5a_must(ev.name == "missed" && ev.data == "{}", "missed preserved")
+    None => panic("index 4 must not be None")
+  }
+  // After `missed`: whole `overview` at index 6 supersedes patch at index 5, placed at 5 with id "7"; index 6 skipped.
+  match out[5] {
+    Some(ev) => b5a_must(ev.name == "overview" && ev.data == "{\"full\":true}" && ev.id == Some("7"), "overview supersedes earlier patch with latest id")
+    None => panic("index 5 must not be None")
+  }
   b5a_must(out[6].is_none(), "original overview slot skipped")
-  // Patches after whole overview (indices 7 and 8) merged into 7; index 8 skipped.
-  b5a_must(out[7].is_some(), "post-overview patches merged at index 7")
+  // Patches after whole overview (indices 7 and 8) merged into 7 with id "9"; index 8 skipped.
+  match out[7] {
+    Some(ev) => b5a_must(ev.name == "overview-patch" && ev.id == Some("9"), "post-overview patches merged with latest id")
+    None => panic("index 7 must not be None")
+  }
   b5a_must(out[8].is_none(), "index 8 patch skipped")
+}
+
+test "wave_b5a: overview-patch del ordering matches JS Set semantics without duplicates" {
+  let burst : Array[wire::Event] = [
+    wire::Event::{ id: Some("1"), name: "overview-patch", data: "{\"del\":[\"x\"]}" },
+    wire::Event::{ id: Some("2"), name: "overview-patch", data: "{\"set\":{\"x\":1}}" },
+    wire::Event::{ id: Some("3"), name: "overview-patch", data: "{\"del\":[\"y\",\"x\"]}" },
+  ]
+  match coalesce_sse_burst(burst)[0] {
+    Some(ev) => {
+      b5a_must(ev.data == "{\"set\":{},\"del\":[\"y\",\"x\"]}", "expected JS Set del ordering, got " + ev.data)
+      b5a_must(ev.id == Some("3"), "merged patch keeps latest id")
+    }
+    None => panic("merged patch missing")
+  }
+}
+
+test "wave_b5a: apply_sse_batch validates before coalesce and preserves again cursor on coalesced memory events" {
+  let rt = effect::Runtime::new()
+  let sim_db = SimAccountDb::new(rt)
+  let db = b5a_open_db(sim_db)
+  let frame_outbox : outbox::FrameOutbox[CoreEvent] = outbox::FrameOutbox::new(fn() -> Unit {})
+  let sim_st = SimStation::new(rt)
+  let ev = StationEvents::new("ws1", "ws1/st1", db, frame_outbox, sim_st.transport())
+  // Set told_head to "1" so id "1" would be `again=true` while id "2" is `again=false`.
+  ev.woke.told_head = Some("1")
+  let seen_mem : Array[(String, base_codec::Json, Bool)] = []
+  ev.on_memory_event = fn(name : String, payload : base_codec::Json) -> Unit {
+    seen_mem.push((name, payload, ev.woke.again_now))
+  }
+  let batch : Array[wire::Event] = [
+    wire::Event::{ id: Some("1"), name: "screens", data: "{\"workspace\":\"ws1\",\"v\":1}" },
+    wire::Event::{ id: Some("2"), name: "screens", data: "{\"workspace\":\"ws1\",\"v\":2}" },
+    // Wrong workspace and invalid JSON after valid event must NOT clobber v:2, while cursor still advances to "4".
+    wire::Event::{ id: Some("3"), name: "screens", data: "{\"workspace\":\"ws-other\",\"v\":99}" },
+    wire::Event::{ id: Some("4"), name: "screens", data: "{not valid json" },
+  ]
+  match ev.apply_sse_batch(batch) {
+    sql::SqlResult::Ok(_) => ()
+    sql::SqlResult::Err(e) => panic("batch failed: " + e.to_string())
+  }
+  b5a_must(ev.last_event_id == Some("4"), "cursor advanced past filtered/corrupt frames to 4")
+  b5a_must(seen_mem.length() == 1, "expected 1 coalesced memory event, got " + seen_mem.length().to_string())
+  b5a_must(j_int(seen_mem[0].1, "v") == 2, "valid ws1 v:2 preserved despite later other-ws/corrupt frames")
+  b5a_must(!seen_mem[0].2, "coalesced screens carried id=2 (> told_head=1), so again must be false")
 }
 
 test "wave_b5a: apply_sse_batch coalesces 40 overview-patches to 1 DB write and advances cursor" {
@@ -163,33 +232,239 @@ test "wave_b5a: apply_sse_batch coalesces 40 overview-patches to 1 DB write and 
   b5a_must(drained.length() == 1, "only 1 OverlayApplied overview event emitted, got " + drained.length().to_string())
 }
 
-test "wave_b5a: persistent per-station MdStore reuses instance, 0 writes before view, flushes md_kept" {
+test "wave_b5a: unified MdStores shared between ClientCore and Slice1Router with 0 writes before view" {
   let rt = effect::Runtime::new()
   let sim_db = SimAccountDb::new(rt)
   let db = b5a_open_db(sim_db)
   let sim_st = SimStation::new(rt)
   let core = ClientCore::new("ws1", "ws1/st1", rt, db, sim_st.transport(), fn() -> Unit {})
   let st2 = "ws1/st2"
-  let md_a = core.md_store_for(st2)
-  let md_b = core.md_store_for(st2)
   let mk = store::md_key("**hello**")
-  md_a.put_prepared(mk, "{\"blocks\":[]}", "t:1", 1000L)
-  b5a_must(md_b.has(mk), "md_store_for returns same persistent MdStore per station")
-  b5a_must(md_b.pending(), "pending write buffered before flush")
+  // Router records a miss on st2 first; then core warms st2 -> router immediately hits the SAME MdStore!
+  let rmd = core.router.md_store_for(st2)
+  b5a_must(rmd.get(mk, 1000L).is_none(), "initial miss on router MdStore")
+  let cmd = core.md_store_for(st2)
+  cmd.put_prepared(mk, "{\"blocks\":[]}", "t:1", 1000L)
+  b5a_must(rmd.get(mk, 1001L) == Some("{\"blocks\":[]}"), "router shares exact MdStore instance with core")
+  b5a_must(cmd.pending(), "pending write buffered before flush")
   let before_runs = sim_db.ran.length()
-  // Flush persists md_kept in one Burst transaction
   core.flush_all_md_stores()
-  b5a_must(!md_b.pending(), "flush_all_md_stores drained pending writes")
+  b5a_must(!cmd.pending(), "flush_all_md_stores drained pending writes")
   b5a_must(sim_db.ran.length() > before_runs, "flush_all_md_stores wrote md_kept to DB")
   // Account switch / clear drops extra per-station MdStores cleanly
   core.clear_all_md_stores()
-  b5a_must(core.md_stores.length() == 0, "clear_all_md_stores dropped extra station MdStores")
-  // Router also reuses per-station MdStore
-  let rmd_a = core.router.md_store_for(st2)
-  let rmd_b = core.router.md_store_for(st2)
-  rmd_a.put_prepared(mk, "{\"blocks\":[]}", "t:2", 1001L)
-  b5a_must(rmd_b.has(mk), "Slice1Router::md_store_for reuses persistent MdStore per station")
-  core.router.flush_md_stores()
-  b5a_must(!rmd_b.pending(), "Slice1Router::flush_md_stores drained pending writes")
-  core.router.clear_md_stores()
+  b5a_must(core.md_stores.extra_count() == 0, "clear_all_md_stores dropped extra station MdStores")
+}
+
+test "wave_b5a: multi-station MdStores honors shared account-level 32 MiB budget and clears evicted caches" {
+  let rt = effect::Runtime::new()
+  let mib = 1024 * 1024
+  let total : Array[Int] = [29 * mib]
+  let prunes : Array[Int] = [0]
+  let dropped : Array[(String, String)] = []
+  let sh = shell::Shell::stood_in(
+    rt,
+    fn(_ : Int64, _ : String, _ : base_codec::Json, _ : Option[Bytes]) -> Unit {},
+    fn(op : String, params : base_codec::Json) -> shell::AskResult {
+      if op == "sql.open" {
+        return shell::AskResult::Ok(base_codec::json_obj([("id", base_codec::json_int(1))]))
+      }
+      if op == "sql.inTransaction" {
+        return shell::AskResult::Ok(base_codec::json_bool(false))
+      }
+      if op == "sql.all" || op == "sql.run" {
+        let stmt = match base_codec::json_get(params, "sql") {
+          Some(base_codec::Json::Str(s)) => s
+          _ => ""
+        }
+        let ps = match base_codec::json_get(params, "params") {
+          Some(base_codec::Json::Arr(xs)) => xs
+          _ => []
+        }
+        if stmt == store::sql_md_total() {
+          return shell::AskResult::Ok(base_codec::json_arr([base_codec::json_arr([base_codec::json_int(total[0])])]))
+        }
+        if stmt == store::sql_md_put() {
+          total[0] += sql::col_int(ps, 3)
+          return shell::AskResult::Ok(base_codec::json_obj([("changes", base_codec::json_int(1))]))
+        }
+        if stmt == store::sql_md_by_use() {
+          prunes[0] += 1
+          return shell::AskResult::Ok(base_codec::json_arr([
+            base_codec::json_arr([base_codec::json_str("ws/st-1"), base_codec::json_str("a1"), base_codec::json_int(8 * mib)]),
+          ]))
+        }
+        if stmt == store::sql_md_drop() {
+          dropped.push((sql::col_text(ps, 0), sql::col_text(ps, 1)))
+          return shell::AskResult::Ok(base_codec::json_obj([("changes", base_codec::json_int(1))]))
+        }
+        if op == "sql.all" {
+          return shell::AskResult::Ok(base_codec::json_arr([]))
+        }
+        return shell::AskResult::Ok(base_codec::json_obj([("changes", base_codec::json_int(0))]))
+      }
+      shell::AskResult::Ok(base_codec::json_null())
+    },
+    fn(n : Int) -> Bytes { Bytes::new(n) },
+  )
+  let db = match sql::Sql::open(sh, "acct-budget") {
+    sql::SqlResult::Ok(d) => d
+    sql::SqlResult::Err(_) => panic("sql open failed")
+  }
+  let core = ClientCore::new("ws", "ws/st-0", rt, db, SimStation::new(rt).transport(), fn() -> Unit {})
+  let a = core.md_store_for("ws/st-1")
+  let b = core.md_store_for("ws/st-2")
+  let one_mb = b5a_repeat("a", mib)
+  a.put_prepared("a1", one_mb, "t:1", 1L)
+  let _ = a.flush_turn()
+  b.put_prepared("b1", one_mb, "t:2", 2L)
+  let _ = b.flush_turn()
+  a.put_prepared("a2", one_mb, "t:1", 3L)
+  let _ = a.flush_turn()
+  b.put_prepared("b2", one_mb, "t:2", 4L)
+  let _ = b.flush_turn()
+  b5a_must(total[0] == 33 * mib, "four 1 MiB inserts hit storage")
+  b5a_must(prunes[0] > 0, "multi-station writes > 32 MiB must trigger account-level LRU eviction")
+  b5a_must(dropped.length() == 1 && dropped[0] == ("ws/st-1", "a1"), "evicted oldest row across stations")
+  // Evicting ws/st-1's a1 during ws/st-2's flush must also clear ws/st-1's in-memory read cache!
+  b5a_must(a.get("a1", 10L).is_none(), "evicted key removed from other station's read cache")
+}
+
+test "wave_b5a: cache.clear and stop cancel queued MdAhead items without writing back" {
+  let rt = effect::Runtime::new()
+  let sim_db = SimAccountDb::new(rt)
+  let db = b5a_open_db(sim_db)
+  let core = ClientCore::new("ws", "ws/st", rt, db, SimStation::new(rt).transport(), fn() -> Unit {})
+  core.membership.set_unauthenticated(false)
+  let _ = core.membership.bind_station("ws", "ws/st")
+  let payload = base_codec::json_obj([
+    ("last", base_codec::json_int(1)),
+    ("entries", base_codec::json_arr([
+      base_codec::json_obj([
+        ("thread", base_codec::json_int(1)),
+        ("n", base_codec::json_int(1)),
+        ("kind", base_codec::json_str("message")),
+        ("authorKind", base_codec::json_str("agent")),
+        ("author", base_codec::json_str("k7")),
+        ("text", base_codec::json_str("**forgotten reply**")),
+        ("at", base_codec::json_int(1000)),
+      ]),
+    ])),
+  ])
+  match core.events.apply_thread_entries(1, payload, quiet=true) {
+    sql::SqlResult::Ok(_) => ()
+    sql::SqlResult::Err(e) => panic("apply failed: " + e.to_string())
+  }
+  core.md_ahead_thread("ws/st", 1)
+  b5a_must(core.md_ahead.remaining() == 1, "1 item queued for MdAhead")
+  let _ = core.handle_wire("{\"id\":1,\"call\":\"cache.clear\",\"params\":{\"station\":\"ws/st\",\"thread\":1}}")
+  let _ = rt.run_ready()
+  let mut wrote_md = false
+  for q in sim_db.ran {
+    if q.contains("INSERT OR REPLACE INTO md_kept") {
+      wrote_md = true
+      break
+    }
+  }
+  b5a_must(!wrote_md, "cache.clear must cancel queued MdAhead so forgotten chat is never written back")
+  // Also verify ClientCore::stop() cancels queued MdAhead items.
+  core.md_ahead.queue.push(MdAheadItem::{
+    station: "ws/st",
+    of_: "t:2",
+    text: "**after stop**",
+    key: store::md_key("**after stop**"),
+  })
+  core.md_ahead.running = true
+  let gen = core.md_ahead.gen
+  let _ = rt.fork_quiet_named("md-ahead", fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
+    core.md_ahead_step_k(gen, fk)
+  })
+  core.stop()
+  let _ = rt.run_ready()
+  b5a_must(core.md_ahead.remaining() == 0, "stop() cleared MdAhead queue")
+  let mut wrote_after_stop = false
+  for q in sim_db.ran {
+    if q.contains("INSERT OR REPLACE INTO md_kept") {
+      wrote_after_stop = true
+      break
+    }
+  }
+  b5a_must(!wrote_after_stop, "stop() prevented MdAhead from writing md_kept")
+}
+
+test "wave_b5a: MdAhead yields cooperatively so ready interactive tasks run before all 24 rows finish" {
+  let rt = effect::Runtime::new()
+  let sim_db = SimAccountDb::new(rt)
+  let db = b5a_open_db(sim_db)
+  let core = ClientCore::new("ws", "ws/st", rt, db, SimStation::new(rt).transport(), fn() -> Unit {})
+  for i in 0..<24 {
+    let text = "reply " + i.to_string()
+    core.md_ahead.queue.push(MdAheadItem::{ station: "ws/st", of_: "t:1", text, key: store::md_key(text) })
+  }
+  let _ = rt.fork_quiet_named("warm", fn(k : (effect::Exit[Unit]) -> Unit) -> Unit { core.md_ahead_step_k(0, k) })
+  let measured : Array[Int] = []
+  let _ = rt.fork_quiet_named("interactive", fn(k : (effect::Exit[Unit]) -> Unit) -> Unit {
+    measured.push(core.md_ahead.remaining())
+    k(effect::Exit::Succeeded(()))
+  })
+  let _ = rt.run_ready()
+  b5a_must(measured.length() == 1 && measured[0] == 16, "expected 16 entries left at interactive turn, got " + measured[0].to_string())
+  b5a_must(core.md_ahead.remaining() == 0 && core.md_ahead.queue.length() == 0, "all 24 items drained and queue reset")
+}
+
+test "wave_b5a: MdAhead merges edits and normalizes station notices while skipping person messages" {
+  let rt = effect::Runtime::new()
+  let sim_db = SimAccountDb::new(rt)
+  let db = b5a_open_db(sim_db)
+  let core = ClientCore::new("ws", "ws/st", rt, db, SimStation::new(rt).transport(), fn() -> Unit {})
+  let payload = base_codec::json_obj([
+    ("last", base_codec::json_int(4)),
+    ("entries", base_codec::json_arr([
+      base_codec::json_obj([
+        ("thread", base_codec::json_int(3)),
+        ("n", base_codec::json_int(1)),
+        ("kind", base_codec::json_str("message")),
+        ("authorKind", base_codec::json_str("person")),
+        ("author", base_codec::json_str("alice@example.com")),
+        ("text", base_codec::json_str("human question")),
+        ("at", base_codec::json_int(1000)),
+      ]),
+      base_codec::json_obj([
+        ("thread", base_codec::json_int(3)),
+        ("n", base_codec::json_int(2)),
+        ("kind", base_codec::json_str("message")),
+        ("authorKind", base_codec::json_str("agent")),
+        ("author", base_codec::json_str("k7")),
+        ("text", base_codec::json_str("draft v1")),
+        ("at", base_codec::json_int(1001)),
+      ]),
+      base_codec::json_obj([
+        ("thread", base_codec::json_int(3)),
+        ("n", base_codec::json_int(3)),
+        ("kind", base_codec::json_str("edit")),
+        ("target", base_codec::json_int(2)),
+        ("authorKind", base_codec::json_str("agent")),
+        ("author", base_codec::json_str("k7")),
+        ("text", base_codec::json_str("edited **v2**")),
+        ("at", base_codec::json_int(1002)),
+      ]),
+      base_codec::json_obj([
+        ("thread", base_codec::json_int(3)),
+        ("n", base_codec::json_int(4)),
+        ("kind", base_codec::json_str("edit")),
+        ("target", base_codec::json_int(1)),
+        ("authorKind", base_codec::json_str("person")),
+        ("author", base_codec::json_str("alice@example.com")),
+        ("text", base_codec::json_str("edited human question")),
+        ("at", base_codec::json_int(1003)),
+      ]),
+    ])),
+  ])
+  match core.events.apply_thread_entries(3, payload, quiet=true) {
+    sql::SqlResult::Ok(_) => ()
+    sql::SqlResult::Err(e) => panic("apply failed: " + e.to_string())
+  }
+  core.md_ahead_thread("ws/st", 3)
+  b5a_must(core.md_ahead.remaining() == 1, "only final edited agent message queued, got " + core.md_ahead.remaining().to_string())
+  b5a_must(core.md_ahead.queue[0].text == "edited **v2**", "queued merged edited text, got " + core.md_ahead.queue[0].text)
 }

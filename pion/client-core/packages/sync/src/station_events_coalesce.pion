@@ -1,12 +1,15 @@
 // Coalesce redundant SSE events inside one burst chunk, 1:1 with `client/core-ts/src/station/burst.ts`
 // (`coalesced`):
+// - Caller validates JSON & workspace filtering BEFORE coalescing so corrupt or wrong-workspace
+//   frames can never overwrite valid earlier events of this workspace.
 // - Never coalesces across a `missed` boundary (what the station is read afresh for stands where `missed` is).
-// - `screens`, `terminals`, `move`, `workload`: latest replaces first, rest skipped.
+// - `screens`, `terminals`, `move`, `workload`: latest replaces first, rest skipped, carrying the
+//   latest contributing event's `id` so `again` cursor checks remain exact.
 // - `overview` / `overview-patch`: last `overview` replaces first overview/patch up to it; runs of
-//   `overview-patch` after it merge their `set` and `del` maps into one patch (leaving all untouched
-//   if any patch is not valid JSON object).
-// - Skipped events are returned as `None` at their index so the caller still advances the SSE cursor
-//   (`ev.id`) for every event in the chunk.
+//   `overview-patch` after it merge their `set` and `del` maps into one patch with JS `Set` deletion
+//   ordering (leaving all untouched if any patch is not a valid JSON object), carrying the latest
+//   contributing event's `id`.
+// - Skipped events are returned as `None` at their index.
 
 import "base_codec"
 import "wire"
@@ -15,16 +18,28 @@ fn is_whole_coalesced_event(name : String) -> Bool {
   name == "screens" || name == "terminals" || name == "move" || name == "workload"
 }
 
-fn coalesce_between(slice : Array[wire::Event]) -> Array[Option[(String, String)]] {
+fn latest_non_empty_id(slice : Array[wire::Event], indices : Array[Int]) -> Option[String] {
+  let mut idx = indices.length() - 1
+  while idx >= 0 {
+    match slice[indices[idx]].id {
+      Some(eid) if eid.length() > 0 => return Some(eid)
+      _ => ()
+    }
+    idx -= 1
+  }
+  None
+}
+
+fn coalesce_between(slice : Array[wire::Event]) -> Array[Option[wire::Event]] {
   let n = slice.length()
-  let out : Array[Option[(String, String)]] = []
+  let out : Array[Option[wire::Event]] = []
   for i in 0..<n {
-    out.push(Some((slice[i].name, slice[i].data)))
+    out.push(Some(slice[i]))
   }
   if n < 2 {
     return out
   }
-  // Whole-state events: keep latest in the place of the first.
+  // Whole-state events: keep latest payload & latest contributing id in the place of the first.
   let first : Map[String, Int] = Map::new()
   let last : Map[String, Int] = Map::new()
   for i in 0..<n {
@@ -44,12 +59,20 @@ fn coalesce_between(slice : Array[wire::Event]) -> Array[Option[(String, String)
     if latest == at {
       continue
     }
-    out[at] = Some((name, slice[latest].data))
+    let contributing : Array[Int] = []
     for i in 0..<n {
-      if slice[i].name == name && i != at {
-        out[i] = None
+      if slice[i].name == name {
+        contributing.push(i)
+        if i != at {
+          out[i] = None
+        }
       }
     }
+    out[at] = Some(wire::Event::{
+      id: latest_non_empty_id(slice, contributing),
+      name,
+      data: slice[latest].data,
+    })
   }
   // Overview: last whole `overview` in the place of the first `overview` or `overview-patch` up to it.
   let mut whole = -1
@@ -62,17 +85,25 @@ fn coalesce_between(slice : Array[wire::Event]) -> Array[Option[(String, String)
   }
   if whole >= 0 {
     let mut from_idx = -1
+    let contributing : Array[Int] = []
     for i in 0..<(whole + 1) {
       let name = slice[i].name
       if name != "overview" && name != "overview-patch" {
         continue
       }
+      contributing.push(i)
       if from_idx < 0 {
         from_idx = i
-        out[i] = Some(("overview", slice[whole].data))
       } else {
         out[i] = None
       }
+    }
+    if from_idx >= 0 {
+      out[from_idx] = Some(wire::Event::{
+        id: latest_non_empty_id(slice, contributing),
+        name: "overview",
+        data: slice[whole].data,
+      })
     }
   }
   // Consecutive `overview-patch` events after the last whole `overview`: merge into one.
@@ -99,7 +130,20 @@ fn coalesce_between(slice : Array[wire::Event]) -> Array[Option[(String, String)
         for si in 0..<sfs.length() {
           let (k, v) = sfs[si]
           base_codec::json_obj_set(set_vals, k, v)
-          del_set.remove(k)
+          if del_set.get(k).is_some() {
+            del_set.remove(k)
+            // Mirror JS `Set.delete(k)` so a later re-delete appends `k` at the end.
+            let kept_del : Array[String] = []
+            for di in 0..<del_order.length() {
+              if del_order[di] != k {
+                kept_del.push(del_order[di])
+              }
+            }
+            del_order.clear()
+            for di in 0..<kept_del.length() {
+              del_order.push(kept_del[di])
+            }
+          }
         }
       }
       _ => ()
@@ -143,17 +187,22 @@ fn coalesce_between(slice : Array[wire::Event]) -> Array[Option[(String, String)
     ("set", base_codec::json_obj(set_vals)),
     ("del", base_codec::json_arr(del_arr)),
   ]))
-  out[patches[0]] = Some(("overview-patch", merged))
+  out[patches[0]] = Some(wire::Event::{
+    id: latest_non_empty_id(slice, patches),
+    name: "overview-patch",
+    data: merged,
+  })
   for pi in 1..<patches.length() {
     out[patches[pi]] = None
   }
   out
 }
 
-/// Coalesce a burst of SSE events (never across `missed`). Returns an array parallel to `events`:
-/// `Some((name, data))` to apply, or `None` if superseded by another event in the same segment.
-pub fn coalesce_sse_burst(events : Array[wire::Event]) -> Array[Option[(String, String)]] {
-  let out : Array[Option[(String, String)]] = []
+/// Coalesce a burst of validated SSE events (never across `missed`). Returns an array parallel to
+/// `events`: `Some(ev)` to apply (carrying the latest contributing event's `id`), or `None` if
+/// superseded by another event in the same segment.
+pub fn coalesce_sse_burst(events : Array[wire::Event]) -> Array[Option[wire::Event]] {
+  let out : Array[Option[wire::Event]] = []
   let n = events.length()
   let mut from_idx = 0
   for i in 0..<(n + 1) {
@@ -169,7 +218,7 @@ pub fn coalesce_sse_burst(events : Array[wire::Event]) -> Array[Option[(String, 
       out.push(told[k])
     }
     if i < n {
-      out.push(Some((events[i].name, events[i].data)))
+      out.push(Some(events[i]))
     }
     from_idx = i + 1
   }

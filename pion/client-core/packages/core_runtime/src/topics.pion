@@ -49,13 +49,12 @@ fn emit_topic_refresh(
     if topic_name == "chat" {
       match touched_threads {
         Some(tmap) => {
-          match sub.topic.param("thread") {
-            Some(base_codec::Json::Num(n, _)) => {
-              let sub_st = match sub.topic.param("station") {
-                Some(base_codec::Json::Str(s)) => if s.length() > 0 { s } else { sess.core.station }
-                _ => sess.core.station
-              }
-              let tk = thread_touch_key(sub_st, n.to_int())
+          // Match against the subscription's resolved destination `(station, thread)` so moved
+          // chats receive live replies on their destination; fail-open when target is unknown
+          // (e.g. pending/waiting or session-only subscription before thread resolution).
+          match sess.core.chat_sub_resolved_target(sub.id) {
+            Some((res_st, Some(res_th))) => {
+              let tk = thread_touch_key(res_st, res_th)
               if tmap.get(tk).is_none() {
                 continue
               }

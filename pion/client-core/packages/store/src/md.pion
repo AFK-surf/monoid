@@ -192,6 +192,16 @@ struct LogUsePending {
   at : Int64
 }
 
+/// Account-level shared byte budget and live store map across all per-station `MdStore`s of one DB.
+pub struct MdBudget {
+  mut size : Option[Int]
+  stores : Map[String, MdStore]
+}
+
+pub fn MdBudget::new() -> MdBudget {
+  MdBudget::{ size: None, stores: Map::new() }
+}
+
 pub struct MdStore {
   pub mut db : sql::Sql
   pub mut station : String
@@ -204,7 +214,7 @@ pub struct MdStore {
   uses : Map[String, LogUsePending]
   mut use_order : Array[String]
   mut kept_there : Bool
-  mut size : Option[Int]
+  budget : MdBudget
   later_fn : () -> Unit
   mut asked_later : Bool
 }
@@ -213,7 +223,12 @@ pub fn MdStore::new(
   db : sql::Sql,
   station : String,
   later : () -> Unit = fn() -> Unit {},
+  budget : Option[MdBudget] = None,
 ) -> MdStore {
+  let b = match budget {
+    Some(existing) => existing
+    None => MdBudget::new()
+  }
   MdStore::{
     db: db,
     station: station,
@@ -226,10 +241,139 @@ pub fn MdStore::new(
     uses: Map::new(),
     use_order: [],
     kept_there: true,
-    size: None,
+    budget: b,
     later_fn: later,
     asked_later: false,
   }
+}
+
+/// Account-level single-source-of-truth registry of per-station `MdStore` instances sharing
+/// one SQLite handle and one 32 MiB `md_kept` byte budget.
+pub struct MdStores {
+  pub mut db : sql::Sql
+  budget : MdBudget
+  pub default_store : MdStore
+}
+
+pub fn MdStores::new(
+  db : sql::Sql,
+  default_station : String,
+  later : () -> Unit = fn() -> Unit {},
+) -> MdStores {
+  let budget = MdBudget::new()
+  let default_store = MdStore::new(db, default_station, later=later, budget=Some(budget))
+  budget.stores.set(default_station, default_store)
+  MdStores::{ db, budget, default_store }
+}
+
+pub fn MdStores::from_default(db : sql::Sql, default_store : MdStore) -> MdStores {
+  default_store.budget.stores.set(default_store.station, default_store)
+  MdStores::{ db, budget: default_store.budget, default_store }
+}
+
+/// Return the canonical `MdStore` for `station` (reusing `default_store` for empty or default station).
+pub fn MdStores::for_station(self : MdStores, station : String) -> MdStore {
+  if station.length() == 0 || station == self.default_store.station {
+    return self.default_store
+  }
+  match self.budget.stores.get(station) {
+    Some(ms) => ms
+    None => {
+      let ms = MdStore::new(self.db, station, budget=Some(self.budget))
+      self.budget.stores.set(station, ms)
+      ms
+    }
+  }
+}
+
+/// Flush pending `md_kept` / `log_use` writes across every registered station `MdStore`.
+pub fn MdStores::flush_all(self : MdStores) -> Unit {
+  let _ = self.default_store.flush_turn()
+  let ks = self.budget.stores.keys()
+  for i in 0..<ks.length() {
+    let st = ks[i]
+    if st == self.default_store.station {
+      continue
+    }
+    match self.budget.stores.get(st) {
+      Some(ms) => { let _ = ms.flush_turn() }
+      None => ()
+    }
+  }
+}
+
+/// Clear all in-memory caches and drop non-default station stores (account switch / sign-out).
+pub fn MdStores::clear_all(self : MdStores) -> Unit {
+  let ks = self.budget.stores.keys()
+  for i in 0..<ks.length() {
+    match self.budget.stores.get(ks[i]) {
+      Some(ms) => ms.clear()
+      None => ()
+    }
+  }
+  self.default_store.clear()
+  self.budget.stores.clear()
+  self.budget.stores.set(self.default_store.station, self.default_store)
+  self.budget.size = None
+}
+
+/// Clear in-memory caches for one station and invalidate the shared byte counter (e.g. `cache.clear`).
+pub fn MdStores::clear_station(self : MdStores, station : String) -> Unit {
+  if station.length() == 0 || station == self.default_store.station {
+    self.default_store.clear()
+  }
+  match self.budget.stores.get(station) {
+    Some(ms) => ms.clear()
+    None => ()
+  }
+  self.budget.size = None
+}
+
+/// Drop caches for a list of stations (workspace drop).
+pub fn MdStores::drop_stations(self : MdStores, stations : Array[String]) -> Unit {
+  self.default_store.clear()
+  for i in 0..<stations.length() {
+    let st = stations[i]
+    match self.budget.stores.get(st) {
+      Some(ms) => {
+        ms.clear()
+        if st != self.default_store.station {
+          self.budget.stores.remove(st)
+        }
+      }
+      None => ()
+    }
+  }
+  self.budget.size = None
+}
+
+/// Atomically switch the backing SQLite handle across the registry.
+pub fn MdStores::switch_db(self : MdStores, new_db : sql::Sql) -> Unit {
+  self.clear_all()
+  self.db = new_db
+  self.default_store.switch_db(new_db)
+  self.budget.stores.set(self.default_store.station, self.default_store)
+}
+
+/// Rebind the default station key across the registry.
+pub fn MdStores::set_default_station(self : MdStores, new_station : String) -> Unit {
+  let old = self.default_store.station
+  self.budget.stores.remove(old)
+  self.default_store.set_station(new_station)
+  self.budget.stores.set(new_station, self.default_store)
+  self.budget.size = None
+}
+
+/// Number of extra (non-default) station stores currently registered.
+pub fn MdStores::extra_count(self : MdStores) -> Int {
+  let ks = self.budget.stores.keys()
+  let mut n = 0
+  for i in 0..<ks.length() {
+    if ks[i] != self.default_store.station {
+      n += 1
+    }
+  }
+  n
 }
 
 fn MdStore::pending_now(self : MdStore) -> Unit {
@@ -255,7 +399,7 @@ pub fn MdStore::clear(self : MdStore) -> Unit {
   self.opened_at.clear()
   self.uses.clear()
   self.use_order.clear()
-  self.size = None
+  self.budget.size = None
   self.asked_later = false
 }
 
@@ -634,7 +778,7 @@ pub fn MdStore::flush_turn(self : MdStore, burst : Option[sql::Burst] = None) ->
     if puts.length() == 0 {
       return sql::SqlResult::Ok(())
     }
-    let mut size = match self.size {
+    let mut size = match self.budget.size {
       Some(s) => s
       None =>
       match b.all(sql_md_total()) {
@@ -694,12 +838,18 @@ pub fn MdStore::flush_turn(self : MdStore, burst : Option[sql::Burst] = None) ->
           sql::SqlResult::Ok(_) => ()
         }
         size -= sql::col_int(r, 2)
-        if sql::col_text(r, 0) == self.station {
-          self.read.remove(sql::col_text(r, 1))
+        let ev_st = sql::col_text(r, 0)
+        let ev_key = sql::col_text(r, 1)
+        if ev_st == self.station {
+          self.read.remove(ev_key)
+        }
+        match self.budget.stores.get(ev_st) {
+          Some(other) => other.read.remove(ev_key)
+          None => ()
         }
       }
     }
-    self.size = Some(size)
+    self.budget.size = Some(size)
     sql::SqlResult::Ok(())
   })
   match res {

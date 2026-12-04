@@ -143,6 +143,8 @@ fn ClientCore::call_cache_clear(self : ClientCore, id : Int64, params : base_cod
   }
   // (what the pages showing all of it read of the station is gone with it: read again as they are shown, and told now)
   let th = thread.to_int()
+  self.md_ahead_cancel_chat(station, th)
+  self.md_stores.clear_station(station)
   let tk = station + "\u{1}" + th.to_string()
   self.chat_page_reads.wholes.remove(tk)
   self.chat_page_reads.wholes.remove(tk + "\u{1}letters")

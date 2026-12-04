@@ -71,12 +71,34 @@ struct ChatSubSnapshot {
   rows : Int
 }
 
-/// Whether any active `chat` subscription targets `(station, thread)`.
+/// Record the resolved destination `(station, thread)` for an active `chat` subscription `id`.
+/// Updated on every `answer_chat_view` evaluation so moved chats and session-only subscriptions
+/// share one source of truth for `touched_threads` filtering and silent history backfill.
+fn ClientCore::note_chat_sub_target(self : ClientCore, id : Int64, station : String, thread : Option[Int]) -> Unit {
+  self.chat_sub_targets.set(id, (station, thread))
+}
+
+/// Resolved `(station, thread)` target last observed for `chat` subscription `id`, if known.
+/// Returns `None` when `id` has not yet evaluated — callers must fail-open and refresh.
+pub fn ClientCore::chat_sub_resolved_target(self : ClientCore, id : Int64) -> Option[(String, Option[Int])] {
+  self.chat_sub_targets.get(id)
+}
+
+/// Whether any active `chat` subscription currently resolves to `(station, thread)`
+/// (fail-open if an active subscription on `station` has not yet resolved to a concrete thread).
 pub fn ClientCore::has_open_chat_sub_for_thread(self : ClientCore, station : String, thread : Int) -> Bool {
-  let ks = self.chat_sub_snapshots.keys()
+  let ks = self.chat_sub_targets.keys()
   for i in 0..<ks.length() {
-    match self.chat_sub_snapshots.get(ks[i]) {
-      Some(snap) => if snap.station == station && snap.thread == Some(thread) { return true }
+    match self.chat_sub_targets.get(ks[i]) {
+      Some((res_st, Some(res_th))) => if res_st == station && res_th == thread { return true }
+      Some((res_st, None)) => if res_st == station { return true }
+      None => ()
+    }
+  }
+  let sks = self.chat_sub_snapshots.keys()
+  for i in 0..<sks.length() {
+    match self.chat_sub_snapshots.get(sks[i]) {
+      Some(snap) => if snap.station == station && (snap.thread == Some(thread) || snap.thread.is_none()) { return true }
       None => ()
     }
   }
@@ -86,6 +108,7 @@ pub fn ClientCore::has_open_chat_sub_for_thread(self : ClientCore, station : Str
 /// Drop any stale per-subscription chat window snapshot when starting a fresh subscription on `id`.
 pub fn ClientCore::drop_chat_sub_snapshot(self : ClientCore, id : Int64) -> Unit {
   self.chat_sub_snapshots.remove(id)
+  self.chat_sub_targets.remove(id)
   self.chat_row_dest_ws.remove(id)
 }
 
@@ -153,6 +176,7 @@ fn ClientCore::prune_unused_failed_chat_peeks(self : ClientCore, ignore_sid : Op
 /// Drop a `chat` subscription's open snapshot on `Unsubscribe` and reclaim its `chat_windows` entry
 /// when no other live subscription targets the same chat (`views.ts:1453`).
 pub fn ClientCore::close_chat_sub_snapshot(self : ClientCore, id : Int64) -> Unit {
+  self.chat_sub_targets.remove(id)
   self.chat_row_dest_ws.remove(id)
   self.prune_unused_failed_chat_peeks(ignore_sid=Some(id))
   match self.chat_sub_snapshots.get(id) {

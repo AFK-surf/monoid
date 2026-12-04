@@ -578,7 +578,7 @@ fn ClientCore::history_enqueue(self : ClientCore, st : String, sweep : Int, atte
 /// left behind.
 fn ClientCore::history_apply(self : ClientCore, st : String, read : HistoryRead, status : Int, body : base_codec::Json) -> Option[HistoryRead] {
   match read {
-    HistoryRead::Entries(id, _) => {
+    HistoryRead::Entries(id, path) => {
       if status < 200 || status >= 300 {
         self.history_caught_up(st, id, true)
         return None
@@ -606,7 +606,13 @@ fn ClientCore::history_apply(self : ClientCore, st : String, read : HistoryRead,
         if self.has_open_chat_sub_for_thread(st, id) {
           self.outbox.tell(CoreEvent::OverlayApplied(st, id.to_string(), "chat_window"))
         }
-        self.md_ahead_thread(st, id)
+        // Only pre-parse Markdown when this page can affect the latest page (`Latest`/`After`)
+        // or when the thread has an explicit opening window (`unread` / saved `place`) that may
+        // overlap an older `Before` page — avoiding redundant `log_span` + tail re-scans on every
+        // historical backfill page.
+        if !path.contains("before=") || self.md_ahead_opens_at(st, id).is_some() {
+          self.md_ahead_thread(st, id)
+        }
         self.history_entries_read(st, id)
       } else {
         None

@@ -224,6 +224,7 @@ fn ClientCore::answer_chat_view(self : ClientCore, id : Int64, topic : protocol:
       None => None
     }
   }
+  self.note_chat_sub_target(id, final_st, eff_th)
   let chat_confirm_key = match eff_th {
     Some(th) => "chat:" + final_st + "/" + th.to_string()
     None => "chats:" + final_st

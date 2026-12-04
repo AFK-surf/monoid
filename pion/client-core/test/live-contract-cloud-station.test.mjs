@@ -878,7 +878,7 @@ test("live contract: a station under OLDEST_STATION is refused as too old (426 s
     const read = await core.call(2, "tools.access", { station: STATION_ID });
     assert.equal(read.error?.code, "station_too_old", JSON.stringify(read));
     // nothing it said was taken: its stream is refused and opened again later, never read
-    await new Promise((r) => setTimeout(r, 150));
+    await station.heard(() => station.seen.filter((e) => e.method === "GET" && e.path === "/events").length >= 2);
     assert.ok(!station.seen.some((e) => e.path === "/chats"), "a station too old is read nothing of");
     assert.deepEqual(station.broken, []);
   } finally {

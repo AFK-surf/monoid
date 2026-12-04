@@ -1026,7 +1026,7 @@ int main(void) {
 
     // Real Rust `stream.open` + `stream.read` -> first /events returns 503 -> timer reconnect -> SSE + <=4KB keyed delta!
     send_json("{\"id\":2,\"call\":\"station.connect\",\"params\":{}}");
-    wait_for_matching_msg(&g_host, "\"id\":13,", "\"online\":true", 10);
+    wait_for_matching_msg(&g_host, "\"id\":13,", "\"set\":\"online\"", 10);
     assert(atomic_load(&g_srv.got_events) >= 2);
 
     send_json("{\"id\":3,\"call\":\"chat.send\",\"params\":{\"thread\":42,\"clientKey\":\"ck-live-net-1\",\"author\":\"alice\",\"text\":\"hello over real rust shell\"}}");
