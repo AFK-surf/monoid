@@ -280,33 +280,50 @@ fn ClientCore::personal_seed_for_k(self : ClientCore, fence : PersonalFence, rea
 /// where its last entry on the chain says another or none (that signer made now where an app has none yet), nothing
 /// more asked; then the bindings of moved workspaces this device is to say (`#addBinds`). A failure leaves it for the
 /// next time.
-fn ClientCore::personal_restate_k(self : ClientCore, fence : PersonalFence, handle : Int, k : () -> Unit) -> Unit {
+fn ClientCore::personal_restate_k(
+  self : ClientCore,
+  fence : PersonalFence,
+  handle : Int,
+  k : () -> Unit,
+  may : () -> Bool = fn() -> Bool { true },
+) -> Unit {
   let my = self.personal_key()
   let mine = match my {
     Some(x) => self.personal_last_said().get(x)
     None => None
   }
+  // (`may`: what the act it rides on was asked under, looked at before anything is said and in its turn)
+  let binds = fn() -> Unit { self.personal_add_binds_k(fence, handle, k, may=may) }
   let said = fn() -> Unit {
+    if !may() {
+      k()
+      return
+    }
     let sk = match self.personal_sign_key() {
       Some(s) => s
       None => {
-        self.personal_add_binds_k(fence, handle, k)
+        binds()
         return
       }
     }
     match (my, mine) {
       (Some(key), Some((id, label, was))) => if was == sk {
-        self.personal_add_binds_k(fence, handle, k)
+        binds()
       } else {
         let body = form::Json::Obj([("key", form::Json::Str(key)), ("id", form::Json::Str(id)), ("label", form::Json::Str(label)), ("sign_key", form::Json::Str(sk))])
         self.in_personal_turn(fn(done : () -> Unit) -> Unit {
+          if !may() {
+            done()
+            k()
+            return
+          }
           self.personal_sign_here_k(fence, handle, "device", body, true, 0, None, fn(_ : Result[Unit, protocol::CoreError]) -> Unit {
             done()
-            self.personal_add_binds_k(fence, handle, k)
-          })
+            binds()
+          }, stands=Some(may))
         })
       }
-      _ => self.personal_add_binds_k(fence, handle, k)
+      _ => binds()
     }
   }
   if mine.is_some() && self.personal_sign_key().is_none() && self.personal_signer_ready() {
@@ -319,12 +336,18 @@ fn ClientCore::personal_restate_k(self : ClientCore, fence : PersonalFence, hand
 /// `#addBinds`: in each moved workspace of the person's where this device is to bind them (`moved_bind_said`), the
 /// `bind` said on their log with the seed in hand, made after their log as it then is; one at a time, a failure left
 /// for the next ask.
-fn ClientCore::personal_add_binds_k(self : ClientCore, fence : PersonalFence, handle : Int, k : () -> Unit) -> Unit {
+fn ClientCore::personal_add_binds_k(
+  self : ClientCore,
+  fence : PersonalFence,
+  handle : Int,
+  k : () -> Unit,
+  may : () -> Bool = fn() -> Bool { true },
+) -> Unit {
   let sub = fence.sub
   let wss = self.personal_owned_workspaces()
   let next = [fn(_i : Int) -> Unit { () }]
   next[0] = fn(i : Int) -> Unit {
-    if i >= wss.length() || self.personal_fence_broken(fence).is_some() {
+    if i >= wss.length() || self.personal_fence_broken(fence).is_some() || !may() {
       k()
       return
     }
@@ -354,10 +377,15 @@ fn ClientCore::personal_add_binds_k(self : ClientCore, fence : PersonalFence, ha
           Ok(SaidMade::{ bodies: made, shown: [(None, "", "")] })
         }
         self.in_personal_turn(fn(done : () -> Unit) -> Unit {
+          if !may() {
+            done()
+            k()
+            return
+          }
           self.personal_state_k(fence, handle, ws, make, 0, fn(_ : Result[Unit, protocol::CoreError]) -> Unit {
             done()
             (next[0])(i + 1)
-          })
+          }, stands=Some(may))
         })
       }
     }

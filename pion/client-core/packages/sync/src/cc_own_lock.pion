@@ -789,11 +789,18 @@ fn ClientCore::personal_begin_quietly_k(self : ClientCore, fence : PersonalFence
 /// one at a time, APPROVED_AT_ONCE at most; nothing more is asked, a failure leaves the rest for the next time. Only by
 /// the key that signed (`signers`), only one that will take the lock once on it (`signed`), never one whose id or key
 /// was ever on it.
-fn ClientCore::personal_add_approved_k(self : ClientCore, fence : PersonalFence, handle : Int, k : () -> Unit) -> Unit {
+fn ClientCore::personal_add_approved_k(
+  self : ClientCore,
+  fence : PersonalFence,
+  handle : Int,
+  k : () -> Unit,
+  may : () -> Bool = fn() -> Bool { true },
+) -> Unit {
   let sub = fence.sub
   let next : Array[(Int) -> Unit] = [fn(_n : Int) -> Unit { () }]
   next[0] = fn(n : Int) -> Unit {
-    if n >= APPROVED_AT_ONCE || self.personal_fence_broken(fence).is_some() {
+    // (`may`: what the act it rides on was asked under, looked at before each device is put on)
+    if n >= APPROVED_AT_ONCE || self.personal_fence_broken(fence).is_some() || !may() {
       k()
       return
     }
@@ -876,7 +883,7 @@ fn ClientCore::personal_add_approved_k(self : ClientCore, fence : PersonalFence,
           Ok(_) => (next[0])(n + 1)
           Err(_) => k()
         }
-      })
+      }, stands=Some(may))
     })
   }
   (next[0])(0)

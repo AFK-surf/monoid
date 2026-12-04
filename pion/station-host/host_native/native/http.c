@@ -1,0 +1,359 @@
+// hn_http (net.h): a request through the shell's `stream.open`/`stream.read`, its body handed on as it comes.
+#ifdef __APPLE__
+#ifndef _DARWIN_C_SOURCE
+#define _DARWIN_C_SOURCE
+#endif
+#elif !defined(_GNU_SOURCE)
+#define _GNU_SOURCE
+#endif
+#include "net.h"
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <strings.h>
+
+#define HN_REDIRECTS 5
+
+// An absolute http(s) URL's parts: scheme, host (brackets kept for IPv6) and port (the scheme's own when none).
+typedef struct { char scheme[8]; char host[512]; int port; size_t path_at; } url_parts;
+
+static int parse_url(const char *url, url_parts *u) {
+  const char *sep = strstr(url, "://");
+  if (!sep || sep - url >= (long)sizeof u->scheme) return 0;
+  size_t sl = (size_t)(sep - url);
+  for (size_t i = 0; i < sl; ++i) u->scheme[i] = (char)(url[i] | 0x20);
+  u->scheme[sl] = '\0';
+  int https = strcmp(u->scheme, "https") == 0;
+  if (!https && strcmp(u->scheme, "http") != 0) return 0;
+  const char *a = sep + 3, *end = a + strcspn(a, "/?#");
+  const char *at = memchr(a, '@', (size_t)(end - a));
+  if (at) a = at + 1;
+  const char *colon = NULL;
+  if (*a == '[') {
+    const char *close = memchr(a, ']', (size_t)(end - a));
+    if (!close) return 0;
+    if (close + 1 < end && close[1] == ':') colon = close + 1;
+  } else {
+    colon = memchr(a, ':', (size_t)(end - a));
+  }
+  const char *hend = colon ? colon : end;
+  if (hend == a || (size_t)(hend - a) >= sizeof u->host) return 0;
+  memcpy(u->host, a, (size_t)(hend - a));
+  u->host[hend - a] = '\0';
+  for (char *p = u->host; *p; ++p) if (*p >= 'A' && *p <= 'Z') *p = (char)(*p | 0x20);
+  u->port = https ? 443 : 80;
+  if (colon && colon + 1 < end) u->port = atoi(colon + 1);
+  if (u->port <= 0 || u->port > 65535) return 0;
+  u->path_at = (size_t)(end - url);
+  return 1;
+}
+
+// Where a redirect from `base` to `location` goes (RFC 3986 references as curl takes them), or NULL.
+static char *resolve(const char *base, const char *loc) {
+  url_parts u;
+  hn_buf b = { 0 };
+  if (strstr(loc, "://")) {
+    hn_puts(&b, loc);
+  } else if (loc[0] == '/' && loc[1] == '/') {
+    if (!parse_url(base, &u)) return NULL;
+    hn_puts(&b, u.scheme);
+    hn_puts(&b, ":");
+    hn_puts(&b, loc);
+  } else {
+    if (!parse_url(base, &u)) return NULL;
+    hn_put(&b, base, u.path_at);
+    if (loc[0] == '/') {
+      hn_puts(&b, loc);
+    } else if (loc[0] == '?') {
+      const char *q = base + u.path_at + strcspn(base + u.path_at, "?#");
+      hn_put(&b, base + u.path_at, (size_t)(q - (base + u.path_at)));
+      hn_puts(&b, loc);
+    } else {
+      const char *path = base + u.path_at;
+      size_t plen = strcspn(path, "?#"), dir = 0;
+      for (size_t i = 0; i < plen; ++i) if (path[i] == '/') dir = i + 1;
+      if (!dir) hn_puts(&b, "/");
+      hn_put(&b, path, dir);
+      hn_puts(&b, loc);
+    }
+  }
+  if (b.oom) { hn_buf_free(&b); return NULL; }
+  return b.p;
+}
+
+static int same_host(const char *a, const char *b) {
+  url_parts x, y;
+  return parse_url(a, &x) && parse_url(b, &y) && strcmp(x.scheme, y.scheme) == 0 && strcmp(x.host, y.host) == 0 &&
+         x.port == y.port;
+}
+
+// The entry `connect_to` maps `url` to ("host:port:entry-host:entry-port"), as curl's CONNECT_TO takes it.
+static int entry_for(const char *connect_to, const char *url, char *host, size_t cap, int *port) {
+  url_parts u;
+  if (!connect_to || !*connect_to || !parse_url(url, &u) || strcmp(u.scheme, "https") != 0) return 0;
+  const char *c1 = strchr(connect_to, ':');
+  if (!c1) return 0;
+  const char *c2 = strchr(c1 + 1, ':');
+  const char *last = strrchr(connect_to, ':');
+  if (!c2 || last <= c2) return 0;
+  if ((size_t)(c1 - connect_to) != strlen(u.host) || strncasecmp(connect_to, u.host, strlen(u.host)) != 0 ||
+      atoi(c1 + 1) != u.port)
+    return 0;
+  const char *h = c2 + 1, *hend = last;
+  if (*h == '[' && hend[-1] == ']') { ++h; --hend; }
+  if (hend <= h || (size_t)(hend - h) >= cap) return 0;
+  memcpy(host, h, (size_t)(hend - h));
+  host[hend - h] = '\0';
+  *port = atoi(last + 1);
+  return *port > 0 && *port <= 65535;
+}
+
+// The proxy the environment names for `url` as curl takes it (`https_proxy`/`HTTPS_PROXY`, `http_proxy`, then
+// `all_proxy`/`ALL_PROXY`; none for a host `no_proxy`/`NO_PROXY` names), or NULL. The shell's own lookup is off once a
+// request names a CA, so it is made here.
+static const char *env_proxy(const char *url) {
+  url_parts u;
+  if (!parse_url(url, &u)) return NULL;
+  const char *names_https[] = { "https_proxy", "HTTPS_PROXY", "all_proxy", "ALL_PROXY" };
+  const char *names_http[] = { "http_proxy", "all_proxy", "ALL_PROXY" };
+  int https = strcmp(u.scheme, "https") == 0;
+  const char *const *names = https ? names_https : names_http;
+  int count = https ? 4 : 3;
+  const char *proxy = NULL;
+  for (int i = 0; i < count && !proxy; ++i) {
+    const char *v = getenv(names[i]);
+    if (v && *v) proxy = v;
+  }
+  if (!proxy) return NULL;
+  const char *no = getenv("no_proxy");
+  if (!no || !*no) no = getenv("NO_PROXY");
+  char host[sizeof u.host];
+  const char *h = u.host[0] == '[' ? u.host + 1 : u.host;
+  size_t hl = strlen(h);
+  memcpy(host, h, hl + 1);
+  if (hl && host[hl - 1] == ']') host[--hl] = '\0';
+  for (const char *p = no; p && *p;) {
+    while (*p == ' ' || *p == ',') ++p;
+    const char *e = p + strcspn(p, ", ");
+    const char *q = p;
+    size_t n = (size_t)(e - p);
+    if (n && q[0] == '[') {
+      // ([v6] with or without a port)
+      const char *close = memchr(q, ']', n);
+      ++q;
+      n = close ? (size_t)(close - q) : n - 1;
+    } else {
+      const char *colon = memchr(q, ':', n);
+      // (one colon: host:port; more: a bare IPv6 literal)
+      if (colon && !memchr(colon + 1, ':', (size_t)(q + n - colon - 1))) n = (size_t)(colon - q);
+    }
+    if (n && q[0] == '.') { ++q; --n; }
+    if (n == 1 && q[0] == '*') return NULL;
+    if (n && hl >= n && !strncasecmp(host + hl - n, q, n) && (hl == n || host[hl - n - 1] == '.')) return NULL;
+    p = e;
+  }
+  return proxy;
+}
+
+static void put_headers(hn_buf *b, const char *lines, int drop_auth) {
+  int accept = 0;
+  hn_puts(b, ",\"headers\":[");
+  int first = 1;
+  for (const char *p = lines; p && *p;) {
+    const char *nl = strchr(p, '\n');
+    size_t l = nl ? (size_t)(nl - p) : strlen(p);
+    while (l && p[l - 1] == '\r') --l;
+    const char *colon = memchr(p, ':', l);
+    if (colon && colon > p) {
+      size_t kl = (size_t)(colon - p);
+      const char *v = colon + 1, *vend = p + l;
+      while (v < vend && (*v == ' ' || *v == '\t')) ++v;
+      int auth = (kl == 13 && !strncasecmp(p, "authorization", 13)) || (kl == 6 && !strncasecmp(p, "cookie", 6));
+      if (kl == 6 && !strncasecmp(p, "accept", 6)) accept = 1;
+      if (!(drop_auth && auth)) {
+        hn_puts(b, first ? "[" : ",[");
+        hn_put_str(b, p, kl);
+        hn_puts(b, ",");
+        hn_put_str(b, v, (size_t)(vend - v));
+        hn_puts(b, "]");
+        first = 0;
+      }
+    }
+    if (!nl) break;
+    p = nl + 1;
+  }
+  // (curl's own Accept, which a server may look for)
+  if (!accept) hn_puts(b, first ? "[\"accept\",\"*/*\"]" : ",[\"accept\",\"*/*\"]");
+  hn_puts(b, "]");
+}
+
+static void fail(hn_response *rs, const char *why) {
+  if (!rs->error) rs->error = strdup(why);
+}
+
+static int sink_keep(void *ctx, const uint8_t *p, size_t n) {
+  hn_buf *b = ctx;
+  hn_put(b, (const char *)p, n);
+  return !b->oom;
+}
+
+static char *find_header(const char *head, size_t len, const char *name) {
+  size_t nl = strlen(name);
+  for (const char *p = head; p < head + len;) {
+    const char *e = memchr(p, '\n', (size_t)(head + len - p));
+    if (!e) e = head + len;
+    if ((size_t)(e - p) > nl + 1 && !strncasecmp(p, name, nl) && p[nl] == ':') {
+      const char *v = p + nl + 1;
+      while (v < e && *v == ' ') ++v;
+      char *out = malloc((size_t)(e - v) + 1);
+      if (out) { memcpy(out, v, (size_t)(e - v)); out[e - v] = '\0'; }
+      return out;
+    }
+    p = e + 1;
+  }
+  return NULL;
+}
+
+// One exchange (no redirect followed): 1 with `rs` filled, else 0.
+static int exchange(const hn_request *rq, const char *method, const char *url, int with_body, int drop_auth,
+                    const char *ca, int64_t deadline, hn_response *rs, hn_buf *kept) {
+  hn_buf j = { 0 };
+  hn_puts(&j, "{\"method\":");
+  hn_put_str(&j, method, strlen(method));
+  hn_puts(&j, ",\"url\":");
+  hn_put_str(&j, url, strlen(url));
+  hn_puts(&j, ",\"redirect\":\"manual\"");
+  put_headers(&j, rq->headers, drop_auth);
+  const char *proxy = rq->proxy && *rq->proxy ? rq->proxy : env_proxy(url);
+  int proxied = proxy != NULL;
+  if (proxied) { hn_puts(&j, ",\"proxy\":"); hn_put_str(&j, proxy, strlen(proxy)); }
+  if (ca && *ca) { hn_puts(&j, ",\"caPem\":"); hn_put_str(&j, ca, strlen(ca)); }
+  char eh[512];
+  int ep = 0;
+  if (!proxied && entry_for(rq->connect_to, url, eh, sizeof eh, &ep)) {
+    hn_puts(&j, ",\"entry\":{\"host\":");
+    hn_put_str(&j, eh, strlen(eh));
+    hn_puts(&j, ",\"port\":");
+    hn_put_int(&j, ep);
+    hn_puts(&j, "},\"race\":true,\"hedgeMs\":1000");
+  }
+  if (deadline) { hn_puts(&j, ",\"timeoutMs\":"); hn_put_int(&j, deadline - hn_now_ms() > 0 ? deadline - hn_now_ms() : 1); }
+  hn_puts(&j, "}");
+  if (j.oom) { hn_buf_free(&j); fail(rs, "out of memory"); return 0; }
+  hn_call *c = hn_start("stream.open", j.p, j.len, rq->body, with_body ? rq->body_len : 0, with_body);
+  hn_buf_free(&j);
+  if (!c) { fail(rs, "the network shell did not start"); return 0; }
+  int rc = hn_wait(&c, 1, rq->wake, deadline);
+  if (rc != 0) {
+    hn_cancel(c);
+    hn_abandon(c);
+    fail(rs, rc == HN_WOKEN ? "cancelled" : "timed out");
+    return 0;
+  }
+  if (hn_error(c)) { fail(rs, hn_error(c)); hn_release(c); return 0; }
+  size_t n, hl;
+  const char *a = hn_json(c, &n);
+  int64_t id = hn_int(a, n, "id", -1);
+  rs->status = (int)hn_int(a, n, "status", 0);
+  free(rs->head);
+  const char *hv = hn_find(a, n, "headers", &hl);
+  rs->head = hv ? hn_pairs_lines(hv, hl, &rs->head_len) : strdup("");
+  if (!hv) rs->head_len = 0;
+  hn_release(c);
+  if (id < 0) { fail(rs, "no stream"); return 0; }
+  char idj[40];
+  snprintf(idj, sizeof idj, "{\"id\":%lld}", (long long)id);
+  int redirect = rq->follow && rs->status >= 300 && rs->status < 400 && rs->status != 304;
+  int ok = 1;
+  int64_t got = 0;
+  kept->len = 0;
+  while (!redirect && ok) {
+    hn_buf r = { 0 };
+    hn_puts(&r, "{\"id\":");
+    hn_put_int(&r, id);
+    if (deadline) { hn_puts(&r, ",\"timeoutMs\":"); hn_put_int(&r, deadline - hn_now_ms() > 0 ? deadline - hn_now_ms() : 1); }
+    hn_puts(&r, "}");
+    c = r.oom ? NULL : hn_start("stream.read", r.p, r.len, NULL, 0, 0);
+    hn_buf_free(&r);
+    if (!c) { fail(rs, "out of memory"); ok = 0; break; }
+    rc = hn_wait(&c, 1, rq->wake, deadline);
+    if (rc != 0) {
+      hn_cancel(c);
+      hn_abandon(c);
+      fail(rs, rc == HN_WOKEN ? "cancelled" : "timed out");
+      ok = 0;
+      break;
+    }
+    if (hn_error(c)) { fail(rs, hn_error(c)); hn_release(c); ok = 0; break; }
+    size_t bl;
+    const uint8_t *piece = hn_bytes(c, &bl);
+    if (!piece) { hn_release(c); break; }
+    got += (int64_t)bl;
+    if (rq->most > 0 && got > rq->most) { fail(rs, "the answer is too large"); ok = 0; }
+    else if (!(rq->sink ? rq->sink(rq->sink_ctx, piece, bl) : sink_keep(kept, piece, bl))) { fail(rs, "the answer could not be kept"); ok = 0; }
+    hn_release(c);
+  }
+  hn_tell("stream.close", idj);
+  return ok;
+}
+
+int hn_http(const hn_request *rq, hn_response *rs) {
+  memset(rs, 0, sizeof *rs);
+  char *env_ca = NULL;
+  if (!(rq->ca_pem && *rq->ca_pem) && !hn_env_ca(&env_ca)) {
+    fail(rs, "the CA file SSL_CERT_FILE or NODE_EXTRA_CA_CERTS names cannot be read");
+    return 0;
+  }
+  const char *ca = rq->ca_pem && *rq->ca_pem ? rq->ca_pem : env_ca;
+  int64_t deadline = rq->timeout_ms > 0 ? hn_now_ms() + rq->timeout_ms : 0;
+  char *url = strdup(rq->url ? rq->url : "");
+  const char *method = rq->method && *rq->method ? rq->method : "GET";
+  char method_now[16];
+  snprintf(method_now, sizeof method_now, "%s", method);
+  // (curl's: a POST, PUT or PATCH sends its body, an empty one too)
+  int with_body = rq->body_len > 0 || !strcmp(method, "POST") || !strcmp(method, "PUT") || !strcmp(method, "PATCH");
+  int drop_auth = 0, ok = 0;
+  hn_buf kept = { 0 };
+  url_parts u;
+  if (!url || !parse_url(url, &u)) { fail(rs, "unsupported URL"); goto out; }
+  for (int hop = 0;; ++hop) {
+    if (!exchange(rq, method_now, url, with_body, drop_auth, ca, deadline, rs, &kept)) goto out;
+    int st = rs->status;
+    if (!rq->follow || st < 300 || st >= 400 || st == 304) break;
+    char *loc = find_header(rs->head, rs->head_len, "location");
+    if (!loc) break;
+    if (hop == HN_REDIRECTS) { free(loc); fail(rs, "too many redirects"); goto out; }
+    char *next = resolve(url, loc);
+    free(loc);
+    if (!next || !parse_url(next, &u)) { free(next); fail(rs, "unsupported redirect"); goto out; }
+    if (!same_host(url, next)) drop_auth = 1;
+    // (curl's: a POST answered 301, 302 or 303 is asked again as GET, without its body)
+    if (st == 303 || ((st == 301 || st == 302) && strcmp(method_now, "POST") == 0)) {
+      if (strcmp(method_now, "HEAD") != 0) snprintf(method_now, sizeof method_now, "GET");
+      with_body = 0;
+    }
+    free(url);
+    url = next;
+  }
+  ok = 1;
+  if (!rq->sink) {
+    hn_put(&kept, "", 0);
+    if (kept.oom) { fail(rs, "out of memory"); ok = 0; goto out; }
+    rs->body = kept.p;
+    rs->body_len = kept.len;
+    kept = (hn_buf){ 0 };
+  }
+out:
+  hn_buf_free(&kept);
+  free(url);
+  free(env_ca);
+  return ok;
+}
+
+void hn_response_free(hn_response *rs) {
+  free(rs->head);
+  free(rs->body);
+  free(rs->error);
+  memset(rs, 0, sizeof *rs);
+}

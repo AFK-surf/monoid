@@ -5,13 +5,12 @@
   deployed part is built from deploys it. `contributions` runs forks' pull requests on GitHub's runners with no
   secrets; never give pipeline a fork's trigger.
 - A pull request merges once its own checks passed (`gh pr merge --squash`), no queue before it. What a branch's
-  pushes leave out, the mbui app's tests and mbui's own at 120, 60, 24 and 7 frames a second, runs on main after the
-  merge (`workflows/mbui-check.yml`, `workflows/mbui-ci.yml`; the user, 2026-11-11 15:51 UTC: 「直接合，帧率在 main 上合并后
-  跑」); a branch runs at 120, 60 and 24 only the test files it changed of sfapp and of the small packages (sfpages, settings,
+  pushes leave out, the mbui app's tests and mbui's own at 120, 60, 24 and 7 frames a second, runs on main (`workflows/mbui-ci.yml` on push; `workflows/mbui-check.yml` runs only its 5 cache-warming build jobs on main push so branch `check-mbui` stays warm, and runs the full test/rates/switches suite every 6 hours plus its daily one-process schedule now that all betas ship `STILLFAIL_UI=pion`, while branches and `release/*` still call it via `pipeline.yml`'s `check-mbui`); a branch runs at 120, 60 and 24 only the test files it changed of sfapp and of the small packages (sfpages, settings,
   gallery, player, sfgraphic) (`rates-changed`; the user, 2026-11-14:
   「PR 上也跑改到文件的帧率检查」, after four pull requests' own changed tests went red at a rate on main). Red on main
   holds no one back and is mended forward by whoever brought it, never rolled back: the run's
   `rates-said` says what merged since the last run that went through, the likeliest first (`scripts/rates-said.sh`).
+- Push-triggered workflows use `branches: ["**"]` (or an explicit branch list) so force-pushing the `deployed/beta` tag never re-runs CI. `workflows/cache-prune.yml` runs on its 15-minute schedule and manual dispatch (no `workflow_run` fan-out).
 - Every job says `timeout-minutes`, 5 at most, except the limits listed in `scripts/ci-timeouts.py`'s `LONGER`.
   Those allow 10 minutes, except `prebuild.yml`'s `build` job, which allows 15. Cold Windows shell builds take around
   540 seconds and can exceed 10 minutes with setup and packaging. Pion workflows (`pion-station.yml`,
@@ -100,8 +99,13 @@
   main saves). `stable.yml` sets `STILLFAIL_UI: mbui`; its Windows apps restore the mbui builds `preview.yml`'s
   Windows jobs (still mbui's) keep warm on main, so those stay mbui's.
 - `desktop-build` waits for `natives-mac` alone (it uses only the Apple parts, not the Mac's reader, which
-  `natives-mac-reader` builds beside it) and `desktop` for `desktop-build` alone, never for `natives`' slower Linux build
-  nor the reader's. The release's upload jobs (`deltas-*`, `desktop`, `put`, `changelog`) take Node
+  `natives-mac-reader` builds beside it); `desktop` and `monoid-desktop` both wait for `desktop-build` alone and sign
+  `mac-unsigned-<sha>` in parallel (with `monoid-desktop-put` offloading monoid Mac deltas to `ubuntu-24.04`), never
+  waiting for `natives`' slower Linux build nor the reader's. On main, `api`, `static`, `monoid-*`, `put`, and
+  `changelog` deploy directly after their builds without waiting synchronously on `check*` (which already passed in the
+  PR `gate` and still run in parallel on main; `done` still waits for `check*` so `deployed/beta` never advances past a
+  red main check). The release's upload jobs (`deltas-*`, `desktop`,
+  `monoid-desktop`, `monoid-desktop-put`, `monoid-android`, `monoid-desktop-win*`, `put`, `changelog`) take Node
   alone (`.github/actions/node`), no pnpm: `release-put.sh` and `changelog-put.sh` go through Cloudflare's API with the
   token (wrangler only without it). `release-prune` deletes old files after `put` in a job of its own, which neither
   `done` nor `station-update` waits for.

@@ -92,7 +92,9 @@ function endpointNotFound(method: string, url: string): CoreError {
 const BITWARDEN_DEVICE_TYPE = "21"; // SDK / desktop-like generic client
 
 /// Normalize a Bitwarden server URL into `{ base, identity, api }`.
-/// Allows `https://` anywhere, and `http://127.0.0.1` / `http://localhost` for local testing.
+/// Allows `https://` anywhere, and `http://` only to a loopback host (`localhost`, `127.0.0.1`, `[::1]`, with a port of
+/// 0 to 65535 in any digits, as `URL` reads one, or none) for local testing: never with a user before an `@`
+/// (`http://localhost@evil.example` goes to `evil.example`).
 export function normalizeBitwardenUrls(rawUrl: string): BitwardenUrls {
   const trimmed = rawUrl.trim().replace(/\/+$/, "");
   const effective = trimmed === "" ? "https://vault.bitwarden.com" : trimmed;
@@ -103,7 +105,8 @@ export function normalizeBitwardenUrls(rawUrl: string): BitwardenUrls {
   const scheme = match[1]!.toLowerCase();
   const hostPort = match[2]!.toLowerCase();
   const path = (match[3] ?? "").replace(/\/+$/, "");
-  const isLocal = hostPort === "localhost" || hostPort.startsWith("localhost:") || hostPort === "127.0.0.1" || hostPort.startsWith("127.0.0.1:");
+  const local = /^(?:localhost|127\.0\.0\.1|\[::1\])(?::(\d+))?$/.exec(hostPort);
+  const isLocal = local !== null && (local[1] === undefined || Number(local[1]) <= 65535);
   if (scheme !== "https" && !isLocal) {
     throw CoreError.invalid("Bitwarden server URL must use https://");
   }

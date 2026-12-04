@@ -842,3 +842,25 @@ test "bar ios27: cross-tab drag from tab 1 past left edge (px < 0) and return in
   (match assert_tab0_concentric_at_rest(t2, "left-drag return inside") { Ok(__mbt_ok_10) => __mbt_ok_10, Err(__mbt_err_11) => panic((__mbt_err_11).to_string()) })
   t2.assert_idle()
 }
+
+///|
+test "bar ios27: holding any non-active slot of a 4-slot bar past long-press and releasing stays steady (#5170)" {
+  let (t, _) = bar_four_at_rest()
+  let items = bar_laid(mbt_compat::opt_unwrap(bar.told)).items
+  { let __mbt_aa_1074 = items.length(); let __mbt_aa_1075 = 4; if !(__mbt_aa_1074 == __mbt_aa_1075) { panic("assert_eq failed at bar_ios27_motion_wbtest.mbt:899") } }
+  for key in items {
+    if key == "chats" {
+      continue
+    }
+    let (x, y, w, h) = mbt_compat::opt_unwrap(said_at(t, bar_said_of(key)))
+    let cx = x + w / 2.0
+    let cy = y + h / 2.0
+    t.button_down(cx, cy, 0)
+    t.run_for(bar_hold_ms * 4.0)
+    t.button_up(cx, cy, 0)
+    to_bar_rest(t)
+    let (hx, hy, hw, hh) = mbt_compat::opt_unwrap(said_at(t, bar_said_of("chats")))
+    t.tap(hx + hw / 2.0, hy + hh / 2.0)
+    to_bar_rest(t)
+  }
+}
