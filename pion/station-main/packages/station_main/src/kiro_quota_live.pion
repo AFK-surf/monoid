@@ -217,6 +217,65 @@ fn live_handle_kiro_token_rejected(
   Some(finish_idem_claim(st, state, live_kiro_signed_out_resp(st, profile_id, now_w, req_seq, ops_lang)))
 }
 
+fn live_note_kiro_account(
+  ctx : DaemonCtx,
+  st : WholeRuntimeState,
+  pid : String,
+  email_opt : Option[String],
+  method_opt : Option[String],
+) -> Unit {
+  let entry = match live_find_profile_by_id(ctx.config_file.raw(), pid) {
+    Some(e) => e
+    None => return
+  }
+  if station_whole::is_profile_borrowed(entry) { return }
+  let home = live_profile_home_path(ctx, entry, pid)
+  let khome = nodepath::join(ctx.sep, [home, "kiro"])
+  let acct_path = nodepath::join(ctx.sep, [khome, "account.json"])
+  let existing = match station_sys::read_file_strict_capped(acct_path, 65536L) {
+    Ok(b) => b.to_string()
+    Err(_) => ""
+  }
+  match station_whole::kiro_merge_account_json(existing, email_opt, method_opt) {
+    Some(next_text) if next_text != existing => {
+      let _ = station_sys::mkdir_p(khome)
+      let _ = station_sys::write_file_mode(acct_path, next_text.to_bytes(), mode=384, append=false)
+      st.core.api.events.overview_changed("profiles")
+    }
+    _ => ()
+  }
+  match email_opt {
+    Some(em) if em.length() > 0 && live_json_bool_f(entry, "machine") != Some(true) => {
+      let cur_name = live_json_str_f(entry, "name").unwrap_or("")
+      if cur_name != em && station_whole::is_default_subscription_name("kiro", cur_name) {
+        let mut changed = false
+        let _ = ctx.config_file.update(fn(raw : base_codec::Json) -> base_codec::Json {
+          let list : Array[base_codec::Json] = match base_codec::json_get(raw, "profiles") {
+            Some(base_codec::Json::Arr(xs)) => xs
+            _ => return raw
+          }
+          let next : Array[base_codec::Json] = []
+          for i in 0..<list.length() {
+            let item = list[i]
+            if live_json_str_f(item, "id") == Some(pid) &&
+            !station_whole::is_profile_borrowed(item) &&
+            live_json_bool_f(item, "machine") != Some(true) &&
+            station_whole::is_default_subscription_name("kiro", live_json_str_f(item, "name").unwrap_or("")) {
+              next.push(station_whole::json_obj_set(item, "name", Some(base_codec::json_str(em))))
+              changed = true
+            } else {
+              next.push(item)
+            }
+          }
+          if changed { station_whole::json_obj_set(raw, "profiles", Some(base_codec::json_arr(next))) } else { raw }
+        })
+        if changed { st.core.api.events.overview_changed("profiles") }
+      }
+    }
+    _ => ()
+  }
+}
+
 pub fn live_kiro_refreshes_ended(
   ctx : DaemonCtx, st : WholeRuntimeState,
   send_resp : (DaemonCtx, Int64, station_http::HttpResponse) -> Unit,
@@ -225,6 +284,10 @@ pub fn live_kiro_refreshes_ended(
   let now_w = host_shim::wall_ms()
   for i in 0..<ended.length() {
     let (pid, outcome) = ended[i]
+    match (outcome, st.kiro_refreshes.take_account(pid)) {
+      (station_whole::KiroRefreshOutcome::Ok, Some((em, method))) => live_note_kiro_account(ctx, st, pid, em, method)
+      _ => ()
+    }
     let sids = match st.kiro_refresh_waiters.get(pid) { Some(xs) => xs, None => [] }
     st.kiro_refresh_waiters.remove(pid)
     for k in 0..<sids.length() {

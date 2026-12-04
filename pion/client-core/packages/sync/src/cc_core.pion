@@ -112,6 +112,12 @@ pub struct ClientCore {
   use_counts : UseCounts
   /// The books a reader asked of lately (`reader.*`), the account's.
   reader_books : ReaderBooks
+  /// How many rows of each chat list go out (`chats.window`), by the list, and its turns of being let go of
+  /// (`cc_chats_window.pion`): the account's.
+  chats_windows : ChatsWindows
+  /// The Slack, Feishu, Comma and group threads what is sent to a chat from here is copied to (`chat.cc`), by
+  /// `<station> <thread> <to>` in the order ticked (`views.ts` `#cc`): the account's.
+  chat_cc : Array[String]
   /// A profile's models being saved, shown over its overview, and their writes (`profile.put`'s models), the account's.
   profile_models : ProfileModels
   // the transcripts read as shown, the sessions' live views, details and lists (cc_transcript.pion): the account's
@@ -130,6 +136,11 @@ pub struct ClientCore {
   agy_texts : AgyTexts
   // what each station said of its agents' memory (`memory`, cc_station_memory_doc.pion)
   memory_docs : MemoryDocs
+  // what each station said of the links and files its messages name, for their cards (`linkPreview`, `filePeek`,
+  // cc_link_cards.pion)
+  link_cards : LinkCards
+  // how each station's ways are measured again as a person asks (`station.measure`, cc_calls_station_asks.pion)
+  station_measurers : Map[String, ((effect::Exit[Unit]) -> Unit) -> Unit]
   // each workspace's `PROJECTS.jsonl` info as its stations said it (`cc_projects_info.pion`)
   projects_info : Map[String, ProjectsInfoWs]
   // the folders of stations' drives read as shown (`drive`, cc_station_drive.pion)
@@ -356,6 +367,8 @@ pub fn ClientCore::new(
     client_reports: ClientReports::new(rt.now()),
     use_counts: UseCounts::new(),
     reader_books: ReaderBooks::new(),
+    chats_windows: ChatsWindows::new(),
+    chat_cc: [],
     profile_models: ProfileModels::new(),
     transcripts: TranscriptState::new(),
     jobs_kept: JobsKeptState::new(),
@@ -366,6 +379,8 @@ pub fn ClientCore::new(
     ws_settings_read: Map::new(),
     agy_texts: AgyTexts::new(),
     memory_docs: MemoryDocs::new(),
+    link_cards: LinkCards::new(),
+    station_measurers: Map::new(),
     projects_info: Map::new(),
     drive_folders: DriveFolders::new(),
     marks_wanted: Map::new(),
@@ -492,6 +507,10 @@ pub fn ClientCore::new(
   }
   router.set_topic_evaluator(fn(id : Int64, topic : protocol::Topic) -> Option[protocol::CoreEvent] {
     core.evaluate_view_topic(id, topic)
+  })
+  // (what a subscription's value went under, so a `from` held under another is not taken: `store.ts` `#firstFrom`)
+  router.set_gen_of(fn(topic : protocol::Topic) -> (Int64, Int64) {
+    (auth.auth_gen_of(topic).to_int64(), auth.vault_gen_of(topic).to_int64())
   })
   auth.set_station_ws_resolver(fn(st : String) -> String {
     core.membership.station_workspace(st, fallback_ws=core.workspace)

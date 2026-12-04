@@ -177,6 +177,7 @@ test "w17e2a_r2 McpServer indirect station_tool routing, UNBOUND_REFUSAL, and un
         station_tools::CallContext::{
           session: s,
           unbound_reason: if bound { None } else { Some(station_tools::UNBOUND_REFUSAL) },
+          host_isolated: false,
         }
       },
       static_tools: fn() -> Array[station_tools::ToolDecl] { station_tools::station_tools() },

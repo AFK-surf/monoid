@@ -88,9 +88,10 @@ fn panel_centred_node(
   dialog_layer_node(parent, open, cancel, outside=true, top_share~, first_stop=fn() { !own_ground.val }, first_takes=fn(s : @view.Said) { opens_on_role(s.role) }, shown~, gone~, dims~, covered~, within~, fn(across, layer, look, veil) {
     // (its title, step and what it says as they are now: `live`'s, read where each is used and followed as it changes;
     // its head there or not as they say, what holds what it holds the same)
+    let live_shown = x.live.map(fn(f) { @signals.signal(@signals.untracked(f)) })
     let now = fn() {
-      match x.live {
-        Some(f) => f()
+      match live_shown {
+        Some(sig) => sig.get()
         None => (x.title, "", x.description)
       }
     }
@@ -110,6 +111,15 @@ fn panel_centred_node(
     // (what its fields offer made in its layer: offers_layer_lent)
     offers_layer_lend(layer)
     across.box(fn(d) {
+      match (x.live, live_shown) {
+        (Some(f), Some(sig)) =>
+          d.reacts(
+            f,
+            fn(next) { @view.transition(within=d, fn() { sig.set(next) }) },
+            at_start=false,
+          )
+        _ => ()
+      }
       d.lends(panel_opens_lent, opens_on) |> ignore
       d.lends(panel_field_lent, field) |> ignore
       d
@@ -159,7 +169,7 @@ fn panel_centred_node(
       let body_top = fn() {
         if top_share > 0.0 {
           top_share_body
-        } else if untitled() && !x.nodes.heads && top_share == 0.0 {
+        } else if x.live is None && untitled() && !x.nodes.heads && top_share == 0.0 {
           dialog_untitled_top()
         } else if x.nodes.heads {
           title_row_under
@@ -194,21 +204,39 @@ fn panel_centred_node(
       }
       // (its head: its title (its step beside it) and its close button at its end where it has a title, what it says
       // under them where it says something: dialog's, as they are now)
-      d.show(fn() { !untitled() || now().2 != "" }, fn(h) {
-        h.margin(Is((-dialog_pad, -dialog_pad, -dialog_pad, 0.0))) |> ignore
-        // (its words as faint as its look says)
-        {
-          // (as wide as the dialog, out to its sides)
-          h.width(By(fn() { Some(w()) })) |> ignore
-          h.box(fn(part) {
-            // (as far over what it holds as its close button stands out under its line (close_under), so what scrolls
-            // under it stops clear of the button)
-            style_node(part, fn() { centred_part_in(dialog_pad, 0.0).then(@ui.style(pb=room(close_under()))) })
-            part.alpha(By(fn() { look().words })) |> ignore
-            // (its title's line, there while it has a title: its title, its step beside it, its close button at its end)
-            part.box(fn(line) {
-              style_node(line, fn() { dialog_head.then(@ui.style(pl=room(words_in))) })
-              line.laid_nowhere(By(untitled)) |> ignore
+      let close_above = if top_share == 0.0 {
+        dmax(0.0, dialog_pad - @ui.capsule_in(dialog_r, dialog_corner_key_side))
+      } else {
+        0.0
+      }
+      let build_head = fn(h : @view.View, live_parts : Bool) {
+        let h_mt = if live_parts { -close_above } else { 0.0 }
+        h.margin(Is((-dialog_pad, h_mt, -dialog_pad, 0.0))) |> ignore
+        // (as wide as the dialog, out to its sides)
+        h.width(By(fn() { Some(w()) })) |> ignore
+        h.box(fn(part) {
+          // (as far over what it holds as its close button stands out under its line (close_under), so what scrolls
+          // under it stops clear of the button)
+          style_node(part, fn() { centred_part_in(0.0, 0.0).then(@ui.style(pb=room(close_under()))) })
+          part.alpha(By(fn() { look().words })) |> ignore
+          let build_line = fn(host : @view.View) {
+            host.box(fn(line) {
+              style_node(line, fn() {
+                let mut base = dialog_head.then(@ui.style(pl=room(words_in)))
+                if live_parts {
+                  if top_share == 0.0 {
+                    let close_room = @ui.capsule_in(dialog_r, dialog_corner_key_side) - dialog_pad + dialog_corner_key_side + @ui.Space::S3.px()
+                    base = base.then(@ui.style(pr=room(close_room)))
+                  }
+                  if close_above > 0.0 {
+                    base = base.then(@ui.style(pt=room(close_above), min_h=Fixed(dialog_corner_key_side + close_above)))
+                  }
+                }
+                base
+              })
+              if !live_parts {
+                line.laid_nowhere(By(untitled)) |> ignore
+              }
               // (a step further in from a panel: its back key before its title, back to that one)
               let stepped = keyed.under is Some(_)
               if stepped {
@@ -221,32 +249,85 @@ fn panel_centred_node(
               line.box(fn(l) {
                 style_node(l, fn() {
                   let d = @ui.capsule_in(dialog_r, dialog_corner_key_side)
-                  dialog_title_line.then(@ui.style(mt=room(d - dialog_pad + head_line_drop(l, Xl2, leading=L7, row=dialog_corner_key_side))))
+                  let base = dialog_title_line.then(@ui.style(mt=room(d - dialog_pad + head_line_drop(l, Xl2, leading=L7, row=dialog_corner_key_side))))
+                  if live_parts && now().1 == "" {
+                    base.then(@ui.style(gap=S0))
+                  } else {
+                    base
+                  }
                 }, in_row=true)
                 l.shrink(Is(1.0)).min_width(Is(Some(0.0))) |> ignore
                 if stepped {
                   l.grow(Is(1.0)) |> ignore
                 }
-                words_node(l, fn() { now().0 }, fn() { if now().1 != "" { dialog_title_one } else { dialog_title } })
-                |> ignore
+                if live_parts {
+                  l.pick(along_row=true, fn() { now().0 }, fn(slot_v, text) {
+                    slot_v.shrink(Is(1.0)).min_width(Is(Some(0.0))) |> ignore
+                    words_node(slot_v, fn() { text }, fn() { if now().1 != "" { dialog_title_one } else { dialog_title } })
+                    |> ignore
+                  })
+                } else {
+                  words_node(l, fn() { now().0 }, fn() { if now().1 != "" { dialog_title_one } else { dialog_title } })
+                  |> ignore
+                }
                 words_node(l, fn() { now().1 }, fn() { dialog_step }) |> ignore
               })
               |> ignore
-              line.box(fn(at) {
-                style_node(at, fn() { dialog_close_at(drop=head_line_drop(at, Xl2, leading=L7, h=dialog_corner_key_side, row=dialog_corner_key_side)) }, in_row=true)
+              if !live_parts || top_share > 0.0 {
+                line.box(fn(at) {
+                  style_node(at, fn() { dialog_close_at(drop=head_line_drop(at, Xl2, leading=L7, h=dialog_corner_key_side, row=dialog_corner_key_side)) }, in_row=true)
+                  close_node(at)
+                })
+                |> ignore
+              }
+            })
+            |> ignore
+          }
+          if live_parts {
+            part.show(fn() { !untitled() }, build_line)
+            if close_above > 0.0 {
+              part.show(untitled, fn(sp) { sp.height(Is(Some(close_above))) |> ignore })
+            }
+          } else {
+            build_line(part)
+          }
+          part.show(fn() { now().2 != "" }, fn(lead) {
+            style_node(lead, fn() { dialog_lead_at.then(@ui.style(pl=room(words_in))) })
+            words_node(lead, fn() { now().2 }, fn() { dialog_lead }) |> ignore
+          })
+          if live_parts && !x.nodes.heads && top_share == 0.0 {
+            let extra = @ui.capsule_in(dialog_r, dialog_corner_key_side) + dialog_corner_key_side - dialog_pad - @ui.Space::S4_5.px()
+            part.show(untitled, fn(sp) { sp.height(Is(Some(extra))) |> ignore })
+          }
+        })
+        |> ignore
+        // (for a live dialog with top_share == 0, keep the titled close key over static `h` rather than inside clipped
+        // `part.show(build_line)` so the stationary corner close button never gets vertically sliced during untitled <-> titled)
+        if live_parts && top_share == 0.0 {
+          h.show(fn() { !untitled() }, fn(o) {
+            o.over(Is(true)).width(By(fn() { Some(w()) })) |> ignore
+            o.box(fn(row) {
+              style_node(row, fn() { dialog_close_row })
+              row.alpha(By(fn() { look().words })) |> ignore
+              row.box(fn(at) {
+                style_node(at, fn() {
+                  let d = @ui.capsule_in(dialog_r, dialog_corner_key_side)
+                  let drop = head_line_drop(at, Xl2, leading=L7, h=dialog_corner_key_side, row=dialog_corner_key_side)
+                  @ui.style(mt=room(d - dialog_pad + close_above + drop), mr=room(d))
+                }, in_row=true)
                 close_node(at)
               })
               |> ignore
             })
             |> ignore
-            part.show(fn() { now().2 != "" }, fn(lead) {
-              style_node(lead, fn() { dialog_lead_at.then(@ui.style(pl=room(words_in))) })
-              words_node(lead, fn() { now().2 }, fn() { dialog_lead }) |> ignore
-            })
           })
-          |> ignore
         }
-      })
+      }
+      if x.live is Some(_) {
+        d.box(fn(h) { build_head(h, true) }) |> ignore
+      } else {
+        d.show(fn() { !untitled() || now().2 != "" }, fn(h) { build_head(h, false) })
+      }
       // (a share of the window tall, not a form (one as tall as what it holds, whatever its share): its share of the
       // window less its frame, its body's own room over and under it outside that; no taller than the dialog leaves it,
       // all of it giving way where it is short of room, what it holds filling that share and laid out in it, scrolling

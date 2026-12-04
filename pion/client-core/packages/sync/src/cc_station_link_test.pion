@@ -187,3 +187,17 @@ test "chats: a row whose chat's move failed says so till let be, on the list as 
   let _ = store::upsert_station_doc(core.db, DL_ST, "overview", newer, confirmed=Some(1000L))
   lt_must(lt_chats(core, 8).contains("\"error\":\"refused\",\"at\":6000}"), "a newer failure said again")
 }
+
+test "chats grouped by project: each group's row whose chat's move failed says so, as the days' rows do" {
+  let rt = effect::Runtime::new()
+  let st = FileStation::new()
+  let core = lt_core(rt, st)
+  let overview = "{\"id\":\"st1\",\"name\":\"Tokyo\",\"move\":{\"chats\":[],\"failed\":[{\"sessions\":[\"k-1\"],\"to\":\"st2\",\"toName\":\"Pine\",\"error\":\"refused\",\"at\":5000}]}}"
+  let _ = store::upsert_station_doc(core.db, DL_ST, "overview", overview, confirmed=Some(1000L))
+  let failed = "\"moveFailed\":{\"to\":\"st2\",\"toName\":\"Pine\",\"error\":\"refused\",\"at\":5000}"
+  let grouped = lt_page(core, 1, "{\"topic\":\"chats\",\"scope\":\"" + OPS_WS + "\",\"groupBy\":\"project\"}")
+  lt_must(grouped.contains("\"days\":[]") && grouped.contains("\"groups\":[{\"key\":\"unclassified\""), "grouped: " + grouped)
+  lt_must(grouped.contains(failed), "its group's row says its move failed: " + grouped)
+  // (the station's words beside its rows, as by time)
+  lt_must(grouped.contains("\"stations\":[{\"station\":\"" + DL_ST + "\""), "its stations: " + grouped)
+}

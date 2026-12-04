@@ -284,3 +284,116 @@ while IFS= read -r changed; do decide; echo "$changed $station"; done`;
     "sfb1-interop.mjs test script must be excluded from station-pion inputs",
   );
 });
+
+test("native.ts status uses GraphQL publishedNames with zero REST calls when GH_TOKEN is set", (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "native-status-gql-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const requests = join(dir, "requests"), preload = join(dir, "preload.mjs");
+  writeFileSync(preload, `
+    import { appendFileSync } from 'node:fs';
+    globalThis.fetch = async (at, init = {}) => {
+      const url = new URL(at);
+      appendFileSync(${JSON.stringify(requests)}, url.hostname + ' ' + url.pathname + '\\n');
+      if (url.hostname === 'api.github.com' && url.pathname === '/graphql') {
+        const { variables } = JSON.parse(String(init.body || '{}'));
+        const release = {};
+        for (const [k, v] of Object.entries(variables || {})) {
+          if (!/^n\\d+$/.test(k)) continue;
+          const idx = k.slice(1);
+          release['a' + idx] = { nodes: String(v).startsWith('mesh-linux-x64-') ? [{ name: v }] : [] };
+        }
+        return Response.json({ data: { repository: { release } } });
+      }
+      throw new Error('unexpected REST request ' + at);
+    };
+  `);
+  const run = spawnSync(process.execPath, ["--import", preload, join(root, "scripts/native.ts"), "status"], {
+    cwd: root,
+    encoding: "utf8",
+    env: {
+      ...process.env,
+      STILLFAIL_NATIVE_RETRY_MS: "0",
+      STILLFAIL_DIRECT_DNS: "",
+      STILLFAIL_NATIVE_REPO: "AFK-surf/monoid",
+      STILLFAIL_NATIVE_RELEASE: "native-artifacts",
+      STILLFAIL_NATIVE_GITHUB_API: "https://api.github.com",
+      GH_TOKEN: "native-test-token",
+      GITHUB_TOKEN: "",
+    },
+  });
+  assert.equal(run.status, 0, run.stderr);
+  const asked = readFileSync(requests, "utf8").split("\n").filter(Boolean);
+  assert.ok(asked.length >= 1, "expected at least one GraphQL batch");
+  assert.ok(asked.every((r) => r === "api.github.com /graphql"), asked.join("\n"));
+  assert.match(run.stdout, /^mesh\s+linux-x64\s+\S+\s+\S+\s+published$/m);
+});
+
+test("acquire-shell-station.sh skips /artifacts while queued and restores once in_progress", { skip: process.platform === "win32" }, (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "acquire-shell-test-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const bin = join(dir, "bin"), inbox = join(dir, "runner-temp"), calls = join(dir, "calls.log"), tickFile = join(dir, "tick");
+  mkdirSync(bin, { recursive: true });
+  mkdirSync(inbox, { recursive: true });
+  writeFileSync(tickFile, "0");
+  const realNode = process.execPath;
+  const assetName = `shell-station-linux-x64-${key("shell-station", "linux-x64")}.tar.gz`;
+  writeFileSync(join(bin, "node"), `#!/usr/bin/env bash
+if [ "$1" = "scripts/native.ts" ] && [ "$2" = "key" ]; then
+  echo "${key("shell-station", "linux-x64")}"
+  exit 0
+fi
+if [ "$1" = "scripts/native.ts" ] && [ "$2" = "missing" ]; then
+  echo "shell-station:linux-x64"
+  exit 0
+fi
+if [ "$1" = "scripts/native-handoff.mjs" ] && [ "$2" = "get" ]; then
+  touch "$3/${assetName}"
+  exit 0
+fi
+exec "${realNode}" "$@"
+`);
+  writeFileSync(join(bin, "gh"), `#!/usr/bin/env bash
+printf '%s\\n' "$*" >> "${calls}"
+if [ "$1" = "api" ]; then
+  case "$2" in
+    *pipeline.yml/runs*) echo "999999" ;;
+    *actions/runs/999999/jobs*)
+      n=$(cat "${tickFile}")
+      n=$((n + 1))
+      echo "$n" > "${tickFile}"
+      if [ "$n" -eq 1 ]; then echo "queued "; else echo "in_progress "; fi
+      ;;
+    *actions/runs/999999/artifacts*)
+      echo "natives-linux-x64-shell-deadbeef"
+      ;;
+  esac
+  exit 0
+fi
+if [ "$1" = "run" ] && [ "$2" = "download" ]; then
+  exit 0
+fi
+exit 1
+`);
+  chmodSync(join(bin, "node"), 0o755);
+  chmodSync(join(bin, "gh"), 0o755);
+  const run = spawnSync("bash", [join(root, "scripts/acquire-shell-station.sh"), "linux-x64", "10"], {
+    cwd: root,
+    encoding: "utf8",
+    env: {
+      ...process.env,
+      PATH: `${bin}:${process.env.PATH}`,
+      JOB_END: String(Math.floor(Date.now() / 1000) + 120),
+      RUNNER_TEMP: inbox,
+      GITHUB_REPOSITORY: "AFK-surf/monoid",
+      GITHUB_REF: "refs/heads/feat/test",
+      GITHUB_SHA: "deadbeef",
+      GH_TOKEN: "test-token",
+      ACQUIRE_POLL_SLEEP: "0",
+    },
+  });
+  assert.equal(run.status, 0, run.stderr + run.stdout);
+  const log = readFileSync(calls, "utf8").split("\n").filter(Boolean);
+  // First tick was queued -> /artifacts must NOT be polled until tick 2 (in_progress).
+  assert.equal(log.filter((l) => l.includes("/jobs")).length, 2, log.join("\n"));
+  assert.equal(log.filter((l) => l.includes("/artifacts")).length, 1, log.join("\n"));
+});

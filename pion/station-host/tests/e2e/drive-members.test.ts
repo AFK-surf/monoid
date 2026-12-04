@@ -6,9 +6,10 @@
 // overview-workspaces.test.ts.
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { dirname, join } from "node:path";
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { randomBytes } from "node:crypto";
+import { basename, dirname, join } from "node:path";
+import { mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { createHash, randomBytes } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
 import { loadAddon } from "../../../../station/src/mesh/endpoint.ts";
 import { adminRaw, makeGrantKeysAndSigner, openAdminConn } from "./member-door.ts";
@@ -18,7 +19,7 @@ setupRetireHarness();
 
 const json = (b: Buffer) => JSON.parse(b.toString("utf8"));
 
-test("members' drive over the member door: upload, list, read whole with its headers; read-only and other workspaces refused", { skip, timeout: 45000 }, async () => {
+test("members' drive over the member door: upload, list, read whole with its headers; read-only and other workspaces refused", { skip, timeout: 60000 }, async () => {
   const { grantKeys, signMemberJwt } = makeGrantKeysAndSigner();
   const [homeRoot, joinedRoot, joinedNew] = [fresh("home-root"), fresh("joined-root"), fresh("joined-new")];
   const a = stationDir({
@@ -179,18 +180,211 @@ test("members' drive over the member door: upload, list, read whole with its hea
     assert.equal(sz.name, "Report.zip");
     for (const st of [sf, sz]) assert.equal(dirname(st.path), join(a.data, "uploads"), `${st.path}: waiting where uploads wait`);
     const zipBytes = readFileSync(sz.path);
-    const sent = await adminRaw(home.conn, "POST", `/threads/${thread}/messages`, { "content-type": "application/json" }, Buffer.from(JSON.stringify({ text: "from the drive", attachments: [sf, sz] })));
+    const rawBin = Buffer.concat([Buffer.from([0x00, 0xff, 0xfe, 0x80, 0xc3, 0x28, 0x50, 0x4b, 0x03, 0x04]), randomBytes(200_000)]);
+    const roUp = await adminRaw(looker.conn, "POST", "/uploads" + q({ name: "nope.txt" }), { "content-type": "application/octet-stream" }, Buffer.from("no"));
+    assert.equal(roUp.status, 403, roUp.body.toString());
+    const upRaw = await adminRaw(home.conn, "POST", "/uploads" + q({ name: "raw.bin" }), { "content-type": "application/octet-stream" }, rawBin);
+    assert.equal(upRaw.status, 200, upRaw.body.toString());
+    const sr = json(upRaw.body);
+    assert.equal(sr.name, "raw.bin");
+    assert.equal(sr.size, rawBin.length);
+    const sent = await adminRaw(home.conn, "POST", `/threads/${thread}/messages`, { "content-type": "application/json" }, Buffer.from(JSON.stringify({ text: "from the drive", attachments: [sf, sz, sr] })));
     assert.equal(sent.status, 200, sent.body.toString());
+    const sessionKey: string = chat.session?.key ?? chat.key;
+    assert.ok(typeof sessionKey === "string" && sessionKey.length > 0, opened.body.toString());
+    let shown: Array<{ name: string; path: string; size: number }> = [];
+    let sessionWs = "";
     const db = new DatabaseSync(join(a.data, "stillfail.db"), { readOnly: true, timeout: 5000 });
     try {
-      const shown = JSON.parse((db.prepare("SELECT attachments FROM entries WHERE thread=? AND text='from the drive'").get(thread) as any).attachments);
-      assert.deepEqual(shown.map((x: any) => x.name), ["a.txt", "Report.zip"]);
-      assert.deepEqual(readFileSync(shown[0].path), Buffer.from("inside the report\n"), "the file read back from the chat as it was");
-      assert.deepEqual(readFileSync(shown[1].path), zipBytes, "the zip read back from the chat whole");
-      assert.equal(readFileSync(shown[1].path).readUInt32LE(0), 0x04034b50);
+      shown = JSON.parse((db.prepare("SELECT attachments FROM entries WHERE thread=? AND text='from the drive'").get(thread) as any).attachments);
+      assert.deepEqual(shown.map((x: any) => x.name), ["a.txt", "Report.zip", "raw.bin"]);
+      assert.deepEqual(readFileSync(shown[0]!.path), Buffer.from("inside the report\n"), "the file read back from the chat as it was");
+      assert.deepEqual(readFileSync(shown[1]!.path), zipBytes, "the zip read back from the chat whole");
+      assert.equal(readFileSync(shown[1]!.path).readUInt32LE(0), 0x04034b50);
+      assert.ok(readFileSync(shown[2]!.path).equals(rawBin), "the raw binary upload moved into chat uploads");
+      sessionWs = (db.prepare("SELECT workspace FROM sessions WHERE key=?").get(sessionKey) as any).workspace;
     } finally {
       db.close();
     }
+
+    // Second device (read-only viewer in the same workspace) reads back full files and segmented parts byte-for-byte.
+    const baseA = basename(shown[0]!.path);
+    const baseZip = basename(shown[1]!.path);
+    const baseRaw = basename(shown[2]!.path);
+    const encKey = encodeURIComponent(sessionKey);
+
+    const gotA = await adminRaw(looker.conn, "GET", `/sessions/${encKey}/files` + q({ name: baseA }));
+    assert.equal(gotA.status, 200, gotA.body.toString());
+    assert.equal(gotA.headers["content-type"], "text/plain; charset=utf-8");
+    assert.equal(gotA.headers["cache-control"], "private, max-age=3600");
+    assert.deepEqual(gotA.body, Buffer.from("inside the report\n"));
+
+    const gotZip = await adminRaw(looker.conn, "GET", `/sessions/${encKey}/files` + q({ name: baseZip }));
+    assert.equal(gotZip.status, 200, gotZip.body.toString().slice(0, 200));
+    assert.equal(gotZip.headers["content-type"], "application/zip");
+    assert.equal(gotZip.headers["cache-control"], "private, max-age=3600");
+    assert.ok(gotZip.body.equals(zipBytes), "read-only second device reads Report.zip byte-for-byte");
+
+    const gotRaw = await adminRaw(looker.conn, "GET", `/sessions/${encKey}/files` + q({ name: baseRaw }));
+    assert.equal(gotRaw.status, 200, gotRaw.body.toString().slice(0, 200));
+    assert.equal(gotRaw.headers["content-type"], "application/octet-stream");
+    assert.ok(gotRaw.body.equals(rawBin), "read-only second device reads raw NUL/non-UTF-8 binary byte-for-byte");
+
+    // Segmented /parts download (3 parts) reassembles byte-for-byte with accurate stillfail-total.
+    const p1 = await adminRaw(looker.conn, "GET", `/sessions/${encKey}/parts` + q({ name: baseRaw, offset: "0", length: "70000" }));
+    const p2 = await adminRaw(looker.conn, "GET", `/sessions/${encKey}/parts` + q({ name: baseRaw, offset: "70000", length: "70000" }));
+    const p3 = await adminRaw(looker.conn, "GET", `/sessions/${encKey}/parts` + q({ name: baseRaw, offset: "140000", length: "100000" }));
+    for (const pr of [p1, p2, p3]) {
+      assert.equal(pr.status, 200, pr.body.toString().slice(0, 200));
+      assert.equal(pr.headers["stillfail-total"], String(rawBin.length));
+      assert.equal(pr.headers["cache-control"], "private, max-age=3600");
+      assert.equal(pr.headers["content-type"], "application/octet-stream");
+    }
+    assert.ok(Buffer.concat([p1.body, p2.body, p3.body]).equals(rawBin), "segmented /parts matches raw binary byte-for-byte");
+
+    // Past-EOF /parts + thumb=2 fallback returns 200 empty body with stillfail-total and stillfail-preview: 0.
+    const pastEof = await adminRaw(looker.conn, "GET", `/sessions/${encKey}/parts` + q({ name: baseZip, offset: String(zipBytes.length), length: "1024", thumb: "2" }));
+    assert.equal(pastEof.status, 200, pastEof.body.toString());
+    assert.equal(pastEof.body.length, 0);
+    assert.equal(pastEof.headers["stillfail-total"], String(zipBytes.length));
+    assert.equal(pastEof.headers["stillfail-preview"], "0");
+
+    // Invalid offset/length returns 400.
+    for (const badRange of [{ name: baseA, offset: "-1", length: "10" }, { name: baseA, offset: "0", length: "9000000" }]) {
+      const r = await adminRaw(looker.conn, "GET", `/sessions/${encKey}/parts` + q(badRange));
+      assert.equal(r.status, 400, r.body.toString());
+    }
+
+    // Other workspace member (w2) strictly receives 404 with 0 bytes leaked.
+    for (const p of [`/sessions/${encKey}/files` + q({ name: baseA }), `/sessions/${encKey}/parts` + q({ name: baseZip, offset: "0", length: "64" })]) {
+      const r = await adminRaw(joined.conn, "GET", p);
+      assert.equal(r.status, 404, `${p}: ${r.body.toString()}`);
+      assert.ok(!r.body.includes(Buffer.from("inside the report")), "no cross-workspace leak");
+      assert.ok(!r.body.includes(zipBytes.subarray(0, 16)), "no cross-workspace binary leak");
+    }
+
+    // Symlink inside uploads/ pointing to a secret file outside uploads/ strictly returns 404, 0 bytes leaked.
+    const secretDir = fresh("secret-outside");
+    const secretFile = join(secretDir, "secret.txt");
+    writeFileSync(secretFile, "OUTSIDE_SECRET_DO_NOT_LEAK");
+    symlinkSync(secretFile, join(sessionWs, "uploads", "escape.txt"));
+    for (const p of [`/sessions/${encKey}/files` + q({ name: "escape.txt" }), `/sessions/${encKey}/parts` + q({ name: "escape.txt", offset: "0", length: "64" })]) {
+      const r = await adminRaw(looker.conn, "GET", p);
+      assert.equal(r.status, 404, `${p}: ${r.body.toString()}`);
+      assert.ok(!r.body.toString().includes("OUTSIDE_SECRET"), "symlink escape must leak 0 bytes");
+    }
+
+    // Archived workspace.tar.zst fallback: reads file and parts from archive when not on disk.
+    const room = dirname(sessionWs);
+    const archStage = fresh("arch-stage");
+    mkdirSync(join(archStage, "uploads"), { recursive: true });
+    const archContent = Buffer.from("archived-payload-0123456789\n");
+    writeFileSync(join(archStage, "uploads", "archived.txt"), archContent);
+    execFileSync("tar", ["--zstd", "-cf", join(room, "workspace.tar.zst"), "-C", archStage, "uploads/archived.txt"]);
+    rmSync(join(sessionWs, "uploads", "archived.txt"), { force: true });
+    const archWhole = await adminRaw(looker.conn, "GET", `/sessions/${encKey}/files` + q({ name: "archived.txt" }));
+    assert.equal(archWhole.status, 200, archWhole.body.toString());
+    assert.equal(archWhole.headers["content-type"], "text/plain; charset=utf-8");
+    assert.deepEqual(archWhole.body, archContent);
+    const archPart = await adminRaw(looker.conn, "GET", `/sessions/${encKey}/parts` + q({ name: "archived.txt", offset: "9", length: "7" }));
+    assert.equal(archPart.status, 200, archPart.body.toString());
+    assert.equal(archPart.headers["stillfail-total"], String(archContent.length));
+    assert.deepEqual(archPart.body, Buffer.from("payload"));
+
+    // Segmented upload (`POST /uploads/parts`): read-only member gets 403; traversal id (`../`) gets 400.
+    const roPart = await adminRaw(looker.conn, "POST", "/uploads/parts" + q({ id: "ro_upload_parts_1", name: "no.bin", size: "4", offset: "0" }), { "content-type": "application/octet-stream" }, Buffer.from("nope"));
+    assert.equal(roPart.status, 403, roPart.body.toString());
+    const badPartId = await adminRaw(home.conn, "POST", "/uploads/parts" + q({ id: "../escape_01", name: "x.bin", size: "4", offset: "0" }), { "content-type": "application/octet-stream" }, Buffer.from("nope"));
+    assert.equal(badPartId.status, 400, badPartId.body.toString());
+
+    // Filenames containing `..` in query params (`a..b.txt`, `../../etc/x`) succeed on both `/uploads` and `/uploads/parts`
+    // and land strictly inside `<data>/uploads` under their sanitized basename, while pathname `..` segments still 404.
+    const dotPayload = Buffer.from("hello-dots-payload");
+    const upDotsWhole = await adminRaw(home.conn, "POST", "/uploads" + q({ name: "a..b.txt" }), { "content-type": "application/octet-stream" }, dotPayload);
+    assert.equal(upDotsWhole.status, 200, upDotsWhole.body.toString());
+    const upDotsWholeJ = json(upDotsWhole.body);
+    assert.equal(upDotsWholeJ.name, "a..b.txt");
+    assert.equal(dirname(upDotsWholeJ.path), join(a.data, "uploads"));
+    assert.deepEqual(readFileSync(upDotsWholeJ.path), dotPayload);
+
+    const upDotsParts = await adminRaw(home.conn, "POST", "/uploads/parts" + q({ id: "e2e_dots_name_01", name: "a..b.txt", size: String(dotPayload.length), offset: "0" }), { "content-type": "application/octet-stream" }, dotPayload);
+    assert.equal(upDotsParts.status, 200, upDotsParts.body.toString());
+    const upDotsPartsJ = json(upDotsParts.body);
+    assert.equal(upDotsPartsJ.file.name, "a..b.txt");
+    assert.equal(dirname(upDotsPartsJ.file.path), join(a.data, "uploads"));
+    assert.deepEqual(readFileSync(upDotsPartsJ.file.path), dotPayload);
+
+    const travPayload = Buffer.from("safe-basename-only");
+    const upTravParts = await adminRaw(home.conn, "POST", "/uploads/parts" + q({ id: "e2e_trav_name_01", name: "../../etc/x", size: String(travPayload.length), offset: "0" }), { "content-type": "application/octet-stream" }, travPayload);
+    assert.equal(upTravParts.status, 200, upTravParts.body.toString());
+    const upTravPartsJ = json(upTravParts.body);
+    assert.equal(upTravPartsJ.file.name, "x");
+    assert.equal(dirname(upTravPartsJ.file.path), join(a.data, "uploads"));
+    assert.ok(basename(upTravPartsJ.file.path).endsWith("-x"), upTravPartsJ.file.path);
+    assert.deepEqual(readFileSync(upTravPartsJ.file.path), travPayload);
+
+    for (const badPath of ["/../overview", "/a/../b", "/%2e%2e/overview"]) {
+      const r = await adminRaw(home.conn, "GET", badPath);
+      assert.equal(r.status, 404, `pathname traversal ${badPath} must 404: ${r.body.toString()}`);
+    }
+
+    // 20 MiB random binary (> 16 MiB MEMBER_BODY) uploaded in 3 parts + 1 duplicate retry, attached to chat,
+    // and read back on the second read-only device via GET /sessions/:key/parts with byte-for-byte SHA-256 match.
+    const partSize = 8 * 1024 * 1024;
+    const big20 = randomBytes(20 * 1024 * 1024);
+    const big20Sha = createHash("sha256").update(big20).digest("hex");
+    const upId = "e2e_parts_20mib_01";
+    const u1 = await adminRaw(home.conn, "POST", "/uploads/parts" + q({ id: upId, name: "large-20m.bin", size: String(big20.length), offset: "0" }), { "content-type": "application/octet-stream" }, big20.subarray(0, partSize));
+    assert.equal(u1.status, 200, u1.body.toString());
+    assert.equal(json(u1.body).have, partSize);
+    assert.equal(json(u1.body).file, undefined);
+    const u2 = await adminRaw(home.conn, "POST", "/uploads/parts" + q({ id: upId, name: "large-20m.bin", size: String(big20.length), offset: String(partSize) }), { "content-type": "application/octet-stream" }, big20.subarray(partSize, partSize * 2));
+    assert.equal(u2.status, 200, u2.body.toString());
+    assert.equal(json(u2.body).have, partSize * 2);
+    // Duplicate retry of part 2 is strictly idempotent.
+    const u2Dup = await adminRaw(home.conn, "POST", "/uploads/parts" + q({ id: upId, name: "large-20m.bin", size: String(big20.length), offset: String(partSize) }), { "content-type": "application/octet-stream" }, big20.subarray(partSize, partSize * 2));
+    assert.equal(u2Dup.status, 200, u2Dup.body.toString());
+    assert.equal(json(u2Dup.body).have, partSize * 2);
+    const u3 = await adminRaw(home.conn, "POST", "/uploads/parts" + q({ id: upId, name: "large-20m.bin", size: String(big20.length), offset: String(partSize * 2) }), { "content-type": "application/octet-stream" }, big20.subarray(partSize * 2));
+    assert.equal(u3.status, 200, u3.body.toString());
+    const u3j = json(u3.body);
+    assert.equal(u3j.have, big20.length);
+    assert.equal(u3j.file.name, "large-20m.bin");
+    assert.equal(u3j.file.size, big20.length);
+
+    const sentBig = await adminRaw(home.conn, "POST", `/threads/${thread}/messages`, { "content-type": "application/json" }, Buffer.from(JSON.stringify({ text: "big-20m", attachments: [u3j.file] })));
+    assert.equal(sentBig.status, 200, sentBig.body.toString());
+    let bigBase = "";
+    const db2 = new DatabaseSync(join(a.data, "stillfail.db"), { readOnly: true, timeout: 5000 });
+    try {
+      const att = JSON.parse((db2.prepare("SELECT attachments FROM entries WHERE thread=? AND text='big-20m'").get(thread) as any).attachments);
+      bigBase = basename(att[0].path);
+    } finally {
+      db2.close();
+    }
+    const dlChunks: Buffer[] = [];
+    for (let off = 0; off < big20.length; off += partSize) {
+      const r = await adminRaw(looker.conn, "GET", `/sessions/${encKey}/parts` + q({ name: bigBase, offset: String(off), length: String(partSize) }));
+      assert.equal(r.status, 200, `part at ${off}: ${r.body.toString().slice(0, 200)}`);
+      assert.equal(r.headers["stillfail-total"], String(big20.length));
+      dlChunks.push(r.body);
+    }
+    const reassembled = Buffer.concat(dlChunks);
+    assert.equal(reassembled.length, big20.length);
+    assert.equal(createHash("sha256").update(reassembled).digest("hex"), big20Sha, "20 MiB round-trip SHA-256 must match byte-for-byte");
+
+    // 30 MiB whole POST /uploads (> 16 MiB MEMBER_BODY) must return 413 cleanly in < 5s (never hang 240s),
+    // and the same connection must stay healthy for subsequent 200 requests.
+    const tooBig30 = Buffer.alloc(30 * 1024 * 1024, 0x5a);
+    const t413 = Date.now();
+    const res413 = await adminRaw(home.conn, "POST", "/uploads" + q({ name: "too-big-30m.bin" }), { "content-type": "application/octet-stream" }, tooBig30);
+    const elapsed413 = Date.now() - t413;
+    assert.equal(res413.status, 413, `expected 413, got ${res413.status}: ${res413.body.toString().slice(0, 200)}`);
+    assert.ok(elapsed413 < 5000, `30 MiB 413 took ${elapsed413}ms (must be < 5000ms)`);
+    assert.equal(typeof json(res413.body).error, "string");
+    const after413 = await adminRaw(home.conn, "GET", "/overview");
+    assert.equal(after413.status, 200, `same conn after 413 failed: ${after413.status}`);
+
     // Its transfers are its own: none yet.
     assert.deepEqual(json((await adminRaw(joined.conn, "GET", "/drive/transfers")).body), { transfers: [] });
   } finally {

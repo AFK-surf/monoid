@@ -36,7 +36,7 @@ import {
   checkServerName,
   exportedToolNames,
 } from "../tools/managed-mcp-config.ts";
-import type { SessionToolsSnapshot, Tool, ToolReply } from "../tools/mcp.ts";
+import { HOST_CHAT_TOOL_SET, type SessionToolsSnapshot, type Tool, type ToolReply } from "../tools/mcp.ts";
 
 type Json = any;
 
@@ -44,6 +44,9 @@ export const CLOUD_CHANNEL_PREFIX = "channel:";
 export const CLOUD_CHANNEL_CONNECT_PREFIX = "channel:c:";
 const CMFT_MCP_WAKE_TIMEOUT_MS = 5_000;
 const CMFT_DRAFT_THROTTLE_MS = 1_000;
+/// A running turn repeats its `working` draft this often (Pion `CP_DRAFT_HEARTBEAT_MS`): Comma drops an external turn's
+/// activity that no report renewed for 10 minutes, and a turn that runs tools without text reports nothing else.
+export const CMFT_DRAFT_HEARTBEAT_MS = 2 * 60_000;
 const CMFT_DRAFT_MAX_CHARS = 1_024;
 const PROJECT_KNOWLEDGE_MAX_BYTES = 16_384;
 const PRE_DELIVERIES_MAX_BYTES = 32_768;
@@ -127,6 +130,10 @@ export type CmftTurnUsage = {
   outputTokens: number;
   cacheReadTokens: number;
   cacheWriteTokens: number;
+  /// Of `cacheWriteTokens`, those written to the hour-long cache (sent besides, for a Cue that reads them).
+  cacheWrite1hTokens?: number;
+  /// Whether the turn's calls went mostly on the model's Fast tier (sent besides, for a Cue that reads it).
+  fast?: boolean;
   durationMs: number;
   toolCalls: number;
   atMs: number;
@@ -142,6 +149,9 @@ export type CmftDraftUpdate = {
   status: string;
   preview: string;
   atMs: number;
+  /// The tool the agent runs now on this machine (its runtime's name and call id); a tool of the session's own
+  /// Comma MCP servers is never one (Comma shows those from its own call).
+  step?: { name: string; id: string };
 };
 
 const isPlainObject = (v: unknown): v is Record<string, Json> =>
@@ -699,6 +709,8 @@ export function buildCmftUsagePayload(u: CmftTurnUsage): Record<string, unknown>
     output_tokens: u.outputTokens,
     cache_read_tokens: u.cacheReadTokens,
     cache_write_tokens: u.cacheWriteTokens,
+    ...(u.cacheWrite1hTokens !== undefined ? { cache_write_1h_tokens: u.cacheWrite1hTokens } : {}),
+    ...(u.fast !== undefined ? { fast: u.fast } : {}),
     duration_ms: u.durationMs,
     tool_calls: u.toolCalls,
     at_ms: u.atMs,
@@ -716,7 +728,18 @@ export function buildCmftDraftPayload(d: CmftDraftUpdate): Record<string, unknow
     status: d.status,
     preview: d.preview,
     at_ms: d.atMs,
+    ...(d.step ? { step: { name: d.step.name, id: d.step.id } } : {}),
   };
+}
+
+/// Whether runtime tool `tool` (`mcp__stillfail__cft__reply`, `stillfail.cft__reply`, `cft__reply`) is one of the
+/// session's own MCP servers' (`exportedToolNames`: `<server>__<tool>`).
+export function isSessionServerTool(tool: string, servers: Iterable<string>): boolean {
+  for (const server of servers) {
+    const exported = `${server}__`;
+    if (tool.startsWith(exported) || tool.includes(`__${exported}`) || tool.includes(`.${exported}`)) return true;
+  }
+  return false;
 }
 
 class DuplicateInboundError extends Error {
@@ -743,9 +766,20 @@ type UsageTotals = {
   input: number;
   output: number;
   cacheRead: number;
+  /// Short and hour-long cache writes together (`cache_write_tokens`); `cacheWriteLong` the hour-long alone.
   cacheWrite: number;
-  model: string;
+  cacheWriteLong: number;
 };
+
+/// A session's tokens so far by what made them (`usage_totals`: runtime, model and Fast), by `bucketKey`.
+type UsageBuckets = Map<string, { model: string; fast: boolean; tokens: number }>;
+
+/// A `cmft.usage` that could not be sent (its connect's socket was down): sent again, the same report under the same
+/// `id` (Cue stores one report per id), before the next one of its connect and as Comma dispatches to it again.
+type PendingUsage = { connectId: string; payload: Record<string, unknown> };
+
+/// The `cmft.usage` reports kept to send again, at most: past it the oldest is dropped (logged).
+export const CMFT_USAGE_PENDING_MAX = 256;
 
 type ActiveTurn = {
   turnSeq: number;
@@ -763,12 +797,18 @@ type ActiveTurn = {
   batchAfterDeliveredAt: number;
   batchAfterRowid: number;
   baseUsage: UsageTotals;
+  /// The session's tokens by runtime, model and Fast as the turn began: what it adds to each tells its model.
+  baseBuckets: UsageBuckets;
   mcpToolCalls: number;
   preview: string;
   lastDraftSentMs: number;
   lastSentPreview: string;
   suppressDraft: boolean;
   textStepIds: Set<string>;
+  /// The main agent's tools running now on this machine, by call id: their tool names.
+  toolStepIds: Map<string, string>;
+  /// Stops the turn's `working` heartbeat.
+  stopHeartbeat: () => void;
 };
 
 export type CmftRuntimeDeps = {
@@ -782,11 +822,31 @@ export type CmftRuntimeDeps = {
   /// Injectable MCP client factory for deterministic tests.
   makeClient?: (name: string, cfg: RemoteMcpServerConfig) => McpClient;
   fetchImpl?: FetchLike;
+  /// Runs `f` every `ms` until the returned function is called (`wall.every`; a test drives it by hand).
+  every?: (ms: number, f: () => void) => () => void;
 };
 
 function cmftSessionWorkspaceDir(dataDir: string, chatKey: string): string {
   const hash = createHash("sha256").update(chatKey).digest("hex").slice(0, 24);
   return join(dataDir, "sessions", "channel", `c-${hash}`, "workspace");
+}
+
+/// A `UsageBuckets` key: runtime, model and Fast, as `usage_totals` tells them apart.
+const bucketKey = (runtime: string, model: string | null, fast: boolean): string => `${runtime}\u0000${model ?? ""}\u0000${fast ? 1 : 0}`;
+
+/// What a turn spent most on, of what it added to each bucket from `before` to `after` (the first of equals, in
+/// `usage_totals` order); none when it added nothing.
+function turnMost(before: UsageBuckets, after: UsageBuckets): { model: string; fast: boolean } | null {
+  let most: { model: string; fast: boolean } | null = null;
+  let mostTokens = 0;
+  for (const [key, b] of after) {
+    const added = b.tokens - (before.get(key)?.tokens ?? 0);
+    if (added > mostTokens && b.model !== "") {
+      most = { model: b.model, fast: b.fast };
+      mostTokens = added;
+    }
+  }
+  return most;
 }
 
 function clampDelta(end: number, start: number): number {
@@ -924,8 +984,11 @@ export class CmftConnectRuntime {
   private turnSeq = 0;
   private readonly sessionServers = new Map<string, Map<string, SessionServerEntry>>();
   private readonly instructionsCache = new Map<string, string>();
+  /// Each CMFT session's `outbound_mode` as last read or written (`hostIsolated`).
+  private readonly outboundModeCache = new Map<string, string>();
   private readonly activeTurns = new Map<string, ActiveTurn>();
   private readonly lastReportedUsage = new Map<string, UsageTotals>();
+  private readonly pendingUsage: PendingUsage[] = [];
   private readonly runningState = new Map<string, boolean>();
   private stopStore: (() => void) | null = null;
   private stopLive: (() => void) | null = null;
@@ -974,9 +1037,11 @@ export class CmftConnectRuntime {
     this.stopStore = null;
     this.stopLive?.();
     this.stopLive = null;
+    for (const turn of this.activeTurns.values()) turn.stopHeartbeat();
     this.activeTurns.clear();
     this.runningState.clear();
     this.instructionsCache.clear();
+    this.outboundModeCache.clear();
     const closes: Promise<void>[] = [];
     for (const map of this.sessionServers.values()) {
       for (const entry of map.values()) {
@@ -1099,10 +1164,27 @@ export class CmftConnectRuntime {
     return instr;
   }
 
-  /// Per-session isolated MCP tools (`McpEndpoint.setSessionTools`).
+  /// Whether a CMFT session is host-isolated (`Hub.setHostIsolated`, actor.ts `SessionDeps.hostIsolated`): an
+  /// `mcp_only` one, whose owner's `system_instructions` are its only behavior contract and which answers only through
+  /// the owner's MCP tools. It is told no still.fail chat rules or host memory and is declared none of `HOST_CHAT_TOOLS`
+  /// (`sessionToolsFor`). A `channel_outbound` session, and any session that is not CMFT's, is not.
+  hostIsolated(sessionKey: string): boolean {
+    if (!sessionKey.startsWith(CLOUD_CHANNEL_PREFIX)) return false;
+    let mode = this.outboundModeCache.get(sessionKey);
+    if (mode === undefined) {
+      if (!this.hasTables()) return false;
+      mode = this.loadSessionRow(this.deps.store.db, sessionKey)?.outboundMode ?? "";
+      this.outboundModeCache.set(sessionKey, mode);
+    }
+    return mode === "mcp_only";
+  }
+
+  /// Per-session isolated MCP tools (`McpEndpoint.setSessionTools`); a host-isolated session's withholds
+  /// `HOST_CHAT_TOOLS`.
   sessionToolsFor(sessionKey: string): SessionToolsSnapshot {
+    const withheld = this.hostIsolated(sessionKey) ? HOST_CHAT_TOOL_SET : undefined;
     const servers = this.sessionServers.get(sessionKey);
-    if (!servers || servers.size === 0) return { tools: [] };
+    if (!servers || servers.size === 0) return withheld === undefined ? { tools: [] } : { tools: [], withheld };
     const shadowedServers = new Set<string>();
     const tools: Tool[] = [];
     for (const [srvName, entry] of servers) {
@@ -1140,7 +1222,7 @@ export class CmftConnectRuntime {
         });
       }
     }
-    return { tools, shadowedServers };
+    return withheld === undefined ? { tools, shadowedServers } : { tools, shadowedServers, withheld };
   }
 
   private buildCallMeta(sessionKey: string): Record<string, unknown> | null {
@@ -1328,9 +1410,11 @@ export class CmftConnectRuntime {
 
   private onSessionClosed(chatKey: string): void {
     this.removeSessionServers(chatKey);
+    this.activeTurns.get(chatKey)?.stopHeartbeat();
     this.activeTurns.delete(chatKey);
     this.runningState.delete(chatKey);
     this.instructionsCache.delete(chatKey);
+    this.outboundModeCache.delete(chatKey);
   }
 
   /// What a dispatch to connect `connectId` runs on when Cue does not say: a Worker's its own (`workerBind`), where it
@@ -1510,6 +1594,8 @@ export class CmftConnectRuntime {
   ): Promise<{ ok: true; chat_key: string }> {
     const cid = connectId.trim();
     if (cid === "") throw new Error("cmft.dispatch: missing connect_id");
+    // Comma reached this connect again: what it missed of the turns before goes first.
+    this.flushPendingUsage(cid);
     const msg = parseCmftInbound(params, "mcp_only");
     const validatedMcp =
       msg.sessionMcp !== null ? validateConnectSessionMcp(msg.sessionMcp, serverUrl) : null;
@@ -1763,6 +1849,7 @@ export class CmftConnectRuntime {
 
     const metaJson = JSON.stringify(msg.metadata);
     let instrChanged = false;
+    let modeChanged = false;
     let nextInstructions = "";
     let entryN = 0;
     let inserted = false;
@@ -1796,6 +1883,7 @@ export class CmftConnectRuntime {
             msg.systemInstructions,
           );
           instrChanged = resolved.changed;
+          modeChanged = prev !== null && prev.outboundMode !== msg.outboundMode;
           nextInstructions = resolved.systemInstructions;
           const nextMcpJson =
             msg.sessionMcp !== null ? JSON.stringify(msg.sessionMcp) : (prev?.sessionMcpJson ?? "{}");
@@ -1856,10 +1944,12 @@ export class CmftConnectRuntime {
       return { ok: true, chat_key: chatKey };
     }
     this.instructionsCache.set(chatKey, nextInstructions);
+    this.outboundModeCache.set(chatKey, msg.outboundMode);
 
     // If system_instructions or runtime/model/effort changed on an existing session, mark the live
     // actor for clean reopen before delivering the new turn.
-    if (existedBefore && (instrChanged || sessionCfgChanged)) {
+    // (an `outbound_mode` change moves it in or out of host isolation: its instructions change with it)
+    if (existedBefore && (instrChanged || sessionCfgChanged || modeChanged)) {
       await this.deps.hub.notifySessionChanged(chatKey, true).catch(() => {});
     }
 
@@ -1878,21 +1968,20 @@ export class CmftConnectRuntime {
 
   // ── Per-turn usage (`cmft.usage`) & throttled draft (`cmft.draft`) telemetry ───────────────────
 
-  private readSessionUsageTotals(chatKey: string, fallbackModel: string): UsageTotals {
-    const groups = this.deps.store.usageOfSession(chatKey);
-    let input = 0;
-    let output = 0;
-    let cacheRead = 0;
-    let cacheWrite = 0;
-    let model = "";
-    for (const g of groups) {
-      input += g.input ?? 0;
-      output += g.output ?? 0;
-      cacheRead += g.cacheRead ?? 0;
-      cacheWrite += (g.cacheWrite ?? 0) + (g.cacheWriteLong ?? 0);
-      if (g.model) model = g.model;
+  private readSessionUsage(chatKey: string): { totals: UsageTotals; buckets: UsageBuckets } {
+    const totals: UsageTotals = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, cacheWriteLong: 0 };
+    const buckets: UsageBuckets = new Map();
+    for (const g of this.deps.store.usageOfSession(chatKey)) {
+      const long = g.cacheWriteLong ?? 0;
+      const tokens = (g.input ?? 0) + (g.output ?? 0) + (g.cacheRead ?? 0) + (g.cacheWrite ?? 0) + long;
+      totals.input += g.input ?? 0;
+      totals.output += g.output ?? 0;
+      totals.cacheRead += g.cacheRead ?? 0;
+      totals.cacheWrite += (g.cacheWrite ?? 0) + long;
+      totals.cacheWriteLong += long;
+      buckets.set(bucketKey(g.runtime, g.model, g.fast), { model: g.model ?? "", fast: g.fast, tokens });
     }
-    return { input, output, cacheRead, cacheWrite, model: model || fallbackModel };
+    return { totals, buckets };
   }
 
   private readLatestTurnMeta(chatKey: string): { startedAt: number; kind: string } | null {
@@ -1942,14 +2031,15 @@ export class CmftConnectRuntime {
     const now = this.deps.store.now();
     const turnMeta = this.readLatestTurnMeta(row.key);
     const turnStartedAt = turnMeta && turnMeta.startedAt > 0 ? turnMeta.startedAt : now;
-    const curUsage = this.readSessionUsageTotals(row.key, row.model ?? "");
+    const cur = this.readSessionUsage(row.key);
+    const curUsage = cur.totals;
     const prevReported = this.lastReportedUsage.get(row.key);
     const baseUsage: UsageTotals = {
       input: Math.max(curUsage.input, prevReported?.input ?? 0),
       output: Math.max(curUsage.output, prevReported?.output ?? 0),
       cacheRead: Math.max(curUsage.cacheRead, prevReported?.cacheRead ?? 0),
       cacheWrite: Math.max(curUsage.cacheWrite, prevReported?.cacheWrite ?? 0),
-      model: curUsage.model,
+      cacheWriteLong: Math.max(curUsage.cacheWriteLong, prevReported?.cacheWriteLong ?? 0),
     };
     // Match Pion `cp_read_session_delivery_watermark(before_ms=started_at)` so deliveries taken by this
     // turn are strictly AFTER the watermark and all appear in `_meta.source_message_ids`.
@@ -1972,15 +2062,24 @@ export class CmftConnectRuntime {
       batchAfterDeliveredAt: wm.deliveredAt,
       batchAfterRowid: wm.rowid,
       baseUsage,
+      baseBuckets: cur.buckets,
       mcpToolCalls: 0,
       preview: "",
       lastDraftSentMs: 0,
       lastSentPreview: "",
       suppressDraft,
       textStepIds: new Set(),
+      toolStepIds: new Map(),
+      stopHeartbeat: () => {},
     };
+    this.activeTurns.get(row.key)?.stopHeartbeat();
     this.activeTurns.set(row.key, turn);
     this.emitDraft(turn, "working", "", now);
+    if (!turn.suppressDraft) {
+      const every = this.deps.every ?? wall.every;
+      // timer: heartbeat; the turn's `working` report keeps its activity live in Comma while it runs tools in silence.
+      turn.stopHeartbeat = every(CMFT_DRAFT_HEARTBEAT_MS, () => this.heartbeat(turn));
+    }
   }
 
   private onLiveMessage(chatKey: string, message: LiveMessage): void {
@@ -1990,10 +2089,21 @@ export class CmftConnectRuntime {
     const ev = message.event;
     if (ev.kind === "start") {
       if (ev.step === "text" && ev.subagent !== true) turn.textStepIds.add(ev.id);
+      // The main agent's own tool is the turn's step (a subagent's runs inside its own); Comma names the tools of the
+      // session's Comma MCP servers from their calls.
+      if (ev.step === "tool" && ev.subagent !== true && ev.tool) {
+        if (isSessionServerTool(ev.tool, this.sessionServers.get(chatKey)?.keys() ?? [])) return;
+        turn.toolStepIds.set(ev.id, ev.tool);
+        this.emitDraft(turn, "working", "", this.deps.store.now(), { name: ev.tool, id: ev.id });
+      }
       return;
     }
     if (ev.kind === "end") {
       turn.textStepIds.delete(ev.id);
+      // The last running tool ended: the agent thinks again.
+      if (turn.toolStepIds.delete(ev.id) && turn.toolStepIds.size === 0) {
+        this.emitDraft(turn, "working", "", this.deps.store.now());
+      }
       return;
     }
     if (ev.kind === "delta" && ev.field === "text" && ev.text !== "") {
@@ -2015,6 +2125,7 @@ export class CmftConnectRuntime {
     const turn = this.activeTurns.get(row.key);
     if (!turn) return;
     this.activeTurns.delete(row.key);
+    turn.stopHeartbeat();
     const endMs = this.deps.store.now();
     // Flush latest buffered preview with `"working"` right before `"idle"` so throttled tail text is never lost.
     if (turn.preview !== "" && turn.preview !== turn.lastSentPreview) {
@@ -2027,18 +2138,20 @@ export class CmftConnectRuntime {
       .catch(() => {})
       .then(() => {
         if (this.closed) return;
-        const endUsage = this.readSessionUsageTotals(row.key, row.model ?? turn.model);
+        const end = this.readSessionUsage(row.key);
+        const endUsage = end.totals;
         const inp = clampDelta(endUsage.input, turn.baseUsage.input);
         const outp = clampDelta(endUsage.output, turn.baseUsage.output);
         const cr = clampDelta(endUsage.cacheRead, turn.baseUsage.cacheRead);
         const cw = clampDelta(endUsage.cacheWrite, turn.baseUsage.cacheWrite);
+        const cwLong = clampDelta(endUsage.cacheWriteLong, turn.baseUsage.cacheWriteLong);
         const prev = this.lastReportedUsage.get(row.key);
         const nextReported: UsageTotals = {
           input: Math.max(prev?.input ?? 0, endUsage.input),
           output: Math.max(prev?.output ?? 0, endUsage.output),
           cacheRead: Math.max(prev?.cacheRead ?? 0, endUsage.cacheRead),
           cacheWrite: Math.max(prev?.cacheWrite ?? 0, endUsage.cacheWrite),
-          model: endUsage.model,
+          cacheWriteLong: Math.max(prev?.cacheWriteLong ?? 0, endUsage.cacheWriteLong),
         };
         this.lastReportedUsage.set(row.key, nextReported);
         const nextTurn = this.activeTurns.get(row.key);
@@ -2047,7 +2160,15 @@ export class CmftConnectRuntime {
           nextTurn.baseUsage.output = Math.max(nextTurn.baseUsage.output, nextReported.output);
           nextTurn.baseUsage.cacheRead = Math.max(nextTurn.baseUsage.cacheRead, nextReported.cacheRead);
           nextTurn.baseUsage.cacheWrite = Math.max(nextTurn.baseUsage.cacheWrite, nextReported.cacheWrite);
+          nextTurn.baseUsage.cacheWriteLong = Math.max(nextTurn.baseUsage.cacheWriteLong, nextReported.cacheWriteLong);
+          // What this turn made is not the next one's.
+          for (const [key, b] of end.buckets) {
+            const had = nextTurn.baseBuckets.get(key);
+            if (had === undefined || had.tokens < b.tokens) nextTurn.baseBuckets.set(key, b);
+          }
         }
+        // The turn's model: the one it spent most on (a session that ran model A before and runs B now is B's).
+        const most = turnMost(turn.baseBuckets, end.buckets);
         const durationMs = Math.max(0, endMs - turn.startedAtMs);
         const payload = buildCmftUsagePayload({
           id: `${turn.chatKey}:${turn.turnSeq}:${endMs}`,
@@ -2058,20 +2179,68 @@ export class CmftConnectRuntime {
           cftSessionId: turn.cftSessionId,
           role: turn.role,
           runtime: row.runtime || turn.runtime,
-          model: endUsage.model || row.model || turn.model,
+          model: most?.model || row.model || turn.model,
           inputTokens: inp,
           outputTokens: outp,
           cacheReadTokens: cr,
           cacheWriteTokens: cw,
+          cacheWrite1hTokens: cwLong,
+          fast: most?.fast ?? false,
           durationMs,
           toolCalls: turn.mcpToolCalls,
           atMs: endMs,
         });
-        this.deps.sendNotification(turn.connectId, "cmft.usage", payload);
+        this.sendUsage(turn.connectId, payload);
       });
   }
 
-  private emitDraft(turn: ActiveTurn, status: string, preview: string, atMs: number): void {
+  /// Repeats what the turn shows now: the tool running last, else the text sent so far (empty while it thinks).
+  private heartbeat(turn: ActiveTurn): void {
+    if (this.closed || this.activeTurns.get(turn.chatKey) !== turn) return turn.stopHeartbeat();
+    const now = this.deps.store.now();
+    const running = [...turn.toolStepIds].at(-1);
+    if (running) this.emitDraft(turn, "working", "", now, { name: running[1], id: running[0] });
+    else this.emitDraft(turn, "working", turn.lastSentPreview, now);
+  }
+
+  /// Sends a turn's `cmft.usage` after any its connect could not take before, keeping it to send again when the
+  /// connect's socket is down (`sendNotification` false), within CMFT_USAGE_PENDING_MAX.
+  private sendUsage(connectId: string, payload: Record<string, unknown>): void {
+    this.flushPendingUsage(connectId);
+    if (this.pendingUsage.some((p) => p.connectId === connectId) || !this.deps.sendNotification(connectId, "cmft.usage", payload)) {
+      this.pendingUsage.push({ connectId, payload });
+      if (this.pendingUsage.length > CMFT_USAGE_PENDING_MAX) {
+        const dropped = this.pendingUsage.shift()!;
+        log.warn("comma", "a turn's usage report could not be kept to send again", { connect: dropped.connectId, id: dropped.payload.id });
+      }
+    }
+  }
+
+  /// Sends again, in order, the `cmft.usage` reports connect `connectId` could not take, until one is refused again.
+  private flushPendingUsage(connectId: string): void {
+    for (let i = 0; i < this.pendingUsage.length; ) {
+      const p = this.pendingUsage[i]!;
+      if (p.connectId !== connectId) {
+        i++;
+        continue;
+      }
+      if (!this.deps.sendNotification(connectId, "cmft.usage", p.payload)) return;
+      this.pendingUsage.splice(i, 1);
+    }
+  }
+
+  /// The `cmft.usage` reports kept to send again (tests).
+  pendingUsageReports(): Record<string, unknown>[] {
+    return this.pendingUsage.map((p) => p.payload);
+  }
+
+  private emitDraft(
+    turn: ActiveTurn,
+    status: string,
+    preview: string,
+    atMs: number,
+    step?: { name: string; id: string },
+  ): void {
     if (turn.suppressDraft) return;
     const payload = buildCmftDraftPayload({
       threadKey: turn.threadKey,
@@ -2083,6 +2252,7 @@ export class CmftConnectRuntime {
       status,
       preview,
       atMs,
+      step,
     });
     this.deps.sendNotification(turn.connectId, "cmft.draft", payload);
   }

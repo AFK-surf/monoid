@@ -276,6 +276,24 @@ export function usageOfSession(db: DatabaseSync, session: string): UsageGroup[] 
   ).map((r) => usageGroupOf({ ...r, session }));
 }
 
+/// The people a session's calls worked for, at most: a session's turns work for the few who wrote in its chat.
+const SESSION_PEOPLE_MOST = 200;
+
+/// A session's calls, added up by whom they worked for (each turn's person, usage.ts `usageTurns`) and model, from its
+/// quarters (by their index on the session): what `session_usage` says of a chat of several people.
+export function usageOfSessionByPerson(db: DatabaseSync, session: string): UsageGroup[] {
+  return (
+    db
+      .prepare(
+        `SELECT NULLIF(person, '') AS person, runtime, NULLIF(model, '') AS model, fast, SUM(calls) AS calls, SUM(input) AS input,
+           SUM(cache_read) AS cache_read, SUM(cache_write) AS cache_write, SUM(cache_write_long) AS cache_write_long, SUM(output) AS output
+         FROM usage_15m INDEXED BY usage_15m_session WHERE session = ?1
+         GROUP BY person, runtime, model, fast ORDER BY person, runtime, model, fast LIMIT ?2`,
+      )
+      .all(session, SESSION_PEOPLE_MOST * 8) as Json[]
+  ).map((r) => usageGroupOf({ ...r, session }));
+}
+
 /// usage_since: from when every call recorded is counted: the earliest's time, or, where the calls from before the
 /// quarters are still being taken in, from when they hold every call (store/usage-15m.ts `usage15mSince`).
 export function usageSince(db: DatabaseSync): number | null {

@@ -613,27 +613,40 @@ fn ClientCore::with_chats_moves(self : ClientCore, v : base_codec::Json, ws : St
   }
   let named = fn(id : String) -> String { self.chat_station_name(ws + "/" + id, host) }
   let gone : Map[String, Map[String, Double]] = Map::new()
-  let days : Array[base_codec::Json] = []
-  for day in present::cj_arr(v, "days") {
-    let items : Array[base_codec::Json] = []
-    for row in present::cj_arr(day, "items") {
-      let st = cj_string(row, "station").unwrap_or("")
-      match moves.get(st) {
-        Some(mv) => {
-          let dismissed = match gone.get(st) {
-            Some(d) => d
-            None => {
-              let d = self.move_failed_dismissed(st)
-              gone.set(st, d)
-              d
-            }
+  let moved = fn(row : base_codec::Json) -> base_codec::Json {
+    let st = cj_string(row, "station").unwrap_or("")
+    match moves.get(st) {
+      Some(mv) => {
+        let dismissed = match gone.get(st) {
+          Some(d) => d
+          None => {
+            let d = self.move_failed_dismissed(st)
+            gone.set(st, d)
+            d
           }
-          items.push(views::move_failed_row(row, mv, named, fn(k : String) -> Double { dismissed.get(k).unwrap_or(0.0) }))
         }
-        None => items.push(row)
+        views::move_failed_row(row, mv, named, fn(k : String) -> Double { dismissed.get(k).unwrap_or(0.0) })
       }
+      None => row
     }
-    days.push(present::cj_with(day, "items", base_codec::json_arr(items)))
   }
-  present::cj_with(v, "days", base_codec::json_arr(days))
+  // (each row as `#unsentRow` makes it, before its list is put in days or, grouped by project, in its groups)
+  let out = present::cj_with(v, "days", base_codec::json_arr(rows_moved(present::cj_arr(v, "days"), moved)))
+  match present::cj_get(v, "groups") {
+    Some(base_codec::Json::Arr(groups)) => present::cj_with(out, "groups", base_codec::json_arr(rows_moved(groups, moved)))
+    _ => out
+  }
+}
+
+/// Days or groups with each of their `items` as `moved` makes it.
+fn rows_moved(parts : Array[base_codec::Json], moved : (base_codec::Json) -> base_codec::Json) -> Array[base_codec::Json] {
+  let out : Array[base_codec::Json] = []
+  for part in parts {
+    let items : Array[base_codec::Json] = []
+    for row in present::cj_arr(part, "items") {
+      items.push(moved(row))
+    }
+    out.push(present::cj_with(part, "items", base_codec::json_arr(items)))
+  }
+  out
 }

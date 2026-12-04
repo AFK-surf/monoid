@@ -393,6 +393,9 @@ if part ts; then
   if touches '^scripts/native\.ts$|^test/native-rustup-lock\.test\.ts$'; then
     step "natives: rustup toolchain and target setup serialized across workers" node --test test/native-rustup-lock.test.ts
   fi
+  if touches '^scripts/(native\.ts|plan\.sh|acquire-shell-station\.sh)$|^test/native-(missing-plan|release-fallback)\.test\.ts$'; then
+    step "natives: missing/status via GraphQL, release fallback, and shell-station wait" node --test test/native-missing-plan.test.ts test/native-release-fallback.test.ts
+  fi
   # A release's deltas within the job's end, the package and its feed put after them (apps/mbui/scripts/beta.sh publish).
   if touches '^apps/mbui/scripts/beta\.sh$|^scripts/beta-deadline'; then
     step "preview publish: deltas bounded by the job's end" bash scripts/beta-deadline-test.sh
@@ -587,6 +590,12 @@ if part ts; then
   if touches '^client/core-ts/src/passwords/|^pion/client-core/scripts/gen-passwords-parity\.mjs$|^pion/client-core/packages/passwords/'; then
     prep core deps client/core-ts
     step "pion client core passwords parity data from client/core-ts" after core node pion/client-core/scripts/gen-passwords-parity.mjs --check
+  fi
+  # What may be kept of a topic is the TypeScript core's (pion/client-core/scripts/gen-topic-policy-parity.mjs, with
+  # client/core-ts's packages).
+  if touches '^client/core-ts/src/topic-policy\.ts$|^client/core-ts/src/auth-gen\.ts$|^client/core-ts/src/protocol\.ts$|^pion/client-core/scripts/gen-topic-policy-parity\.mjs$|^pion/client-core/packages/protocol/src/topic_policy'; then
+    prep core deps client/core-ts
+    step "pion client core topic policy parity data from client/core-ts" after core node pion/client-core/scripts/gen-topic-policy-parity.mjs --check
   fi
   if touches '^scripts/gen-pion-i18n\.mjs$|^test/gen-pion-i18n\.test\.ts$'; then
     step "pion catalogs' generator's own test" node --test test/gen-pion-i18n.test.ts

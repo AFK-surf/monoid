@@ -2377,7 +2377,7 @@ test("R12: 20 MiB MCP station_file download + default open:false station_use app
       for (const c of wss.clients) c.terminate();
       wss.close();
       httpServer.close();
-      await rm(root, { recursive: true, force: true });
+      await rm(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
     }
   }
 
@@ -2562,7 +2562,7 @@ test("R12: 20 MiB MCP station_file download + default open:false station_use app
       for (const c of wss.clients) c.terminate();
       wss.close();
       httpServer.close();
-      await rm(root, { recursive: true, force: true });
+      await rm(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
     }
   }
 });

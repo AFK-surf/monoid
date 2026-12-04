@@ -13,7 +13,10 @@ import { isObject, parseJson, toJsonBytes } from "./util.ts";
 
 /// A member credential for this device (POST /v1/workspaces/:ws/credential {device}): valid until `expires_at` (s).
 /// `lock`: what the device says of itself with it, to a station with a workspace lock (lock.ts); never kept.
-export type Credential = { credential: string; issued_at: number; expires_at: number; relay_url: string; lock?: import("./lock.ts").LockClaim };
+/// `relay_token` (with `relay_token_expires_at`, s): the device endpoint's relay token, which still.fail's relays ask of
+/// it (cloud/src/grants.ts `signRelayToken`), given with the credential by a cloud that has them; handed to the mesh
+/// (station/mesh-wire.ts `credentialsFor`).
+export type Credential = { credential: string; issued_at: number; expires_at: number; relay_url: string; relay_token?: string; relay_token_expires_at?: number; lock?: import("./lock.ts").LockClaim };
 /// What a newer client tells the cloud of the device it asks for: its base key and the proof the endpoint is its own,
 /// whether it is an app or a web page, its name (listed for a workspace lock's owner to check).
 export type DeviceSaid = { base: string; proof: string; kind: string; label: string };
@@ -125,7 +128,10 @@ export function readCredential(v: unknown): Credential | string {
     if (!(k in v)) return `missing field \`${k}\``;
     if (typeof v[k] !== kind) return `invalid type: ${JSON.stringify(v[k])}, expected ${kind === "string" ? "a string" : "f64"}`;
   }
-  return { credential: v.credential as string, issued_at: v.issued_at as number, expires_at: v.expires_at as number, relay_url: v.relay_url as string };
+  const c: Credential = { credential: v.credential as string, issued_at: v.issued_at as number, expires_at: v.expires_at as number, relay_url: v.relay_url as string };
+  return typeof v.relay_token === "string" && v.relay_token.length > 0 && typeof v.relay_token_expires_at === "number"
+    ? { ...c, relay_token: v.relay_token, relay_token_expires_at: v.relay_token_expires_at }
+    : c;
 }
 
 /// A beta app says so on its calls (`x-stillfail-channel: beta`). The released apps send nothing.

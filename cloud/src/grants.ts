@@ -53,6 +53,40 @@ export async function signCredential(env: Env, claims: MemberClaims): Promise<{ 
   return { credential, issued_at: now, expires_at: expires };
 }
 
+/**
+ * A relay token: what still.fail's own relays (the Cloudflare container's iroh-relay and those on machines of their own)
+ * ask a client for before carrying its packets, when their `access.signed_token` is on (relay-entrypoint.sh,
+ * docs/operations.md). Signed with the credentials' key under a type of its own (a relay token is never a member's
+ * credential, nor the other way round), naming the endpoint it is for, which the relay checks against the key its
+ * handshake proved: a token copied off one endpoint is of no use to another. Given to signed-in devices with their
+ * credential and to enrolled stations on their presence socket; `acc` / `st` say whose it is, for a relay's quotas
+ * or a revocation later (none yet).
+ */
+export const RELAY_TOKEN_TYPE = "stillfail-relay+jwt";
+export const RELAY_TOKEN_TTL_SEC = 30 * 24 * 60 * 60;
+
+export async function signRelayToken(env: Env, endpoint: string, whose: { acc: string } | { st: string }): Promise<{ token: string; expires_at: number }> {
+  const jwk = privateJwk(env);
+  const key = await importJWK(jwk, "EdDSA");
+  const now = nowSeconds();
+  const expires = now + RELAY_TOKEN_TTL_SEC;
+  const token = await new SignJWT({ ...whose })
+    .setProtectedHeader({ alg: "EdDSA", typ: RELAY_TOKEN_TYPE, kid: jwk.kid })
+    .setIssuer(CREDENTIAL_ISSUER)
+    .setSubject(endpoint)
+    .setIssuedAt(now)
+    .setExpirationTime(expires)
+    .sign(key);
+  return { token, expires_at: expires };
+}
+
+/** A station's relay token as a frame of its presence socket: `{ type: "relay_token", token, expires_at }`, which a
+ * station from before it ignores (station.ts, and directory/sockets.ts where the sockets are the Directory's). */
+export async function relayTokenFrame(env: Env, station: string): Promise<string> {
+  const { token, expires_at } = await signRelayToken(env, station, { st: station });
+  return JSON.stringify({ type: "relay_token", token, expires_at });
+}
+
 const hexBytes = (hex: string) => Uint8Array.from(hex.match(/../g)!, (b) => parseInt(b, 16));
 export const validKeyHex = (value: unknown): value is string => typeof value === "string" && /^[0-9a-f]{64}$/.test(value);
 

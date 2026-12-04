@@ -605,6 +605,8 @@ test("bridgeIroh_wires_relay_control_ops_to_shell_and_refreshes_access_cache", a
     assert.equal(conn.paths()[0]!.relay, "https://e1-inserted.test/");
     assert.equal(relayStatusCalls, 2);
 
+    // With the device's relay token: given the shell beside the url.
+    await runner.run(ep.insertRelay!("https://r3.test/", "relay-token"));
     statuses = [{ url: "https://r1.test/", connected: true, access: "https://e1-removed.test/" }];
     await runner.run(ep.removeRelay!("https://r2.test/"));
     assert.equal(conn.paths()[0]!.relay, "https://e1-removed.test/");
@@ -614,6 +616,7 @@ test("bridgeIroh_wires_relay_control_ops_to_shell_and_refreshes_access_cache", a
     assert.deepEqual(relayCalls, [
       { op: "iroh.disabledRelays", arg: { id: 7, peer: "deadbeef", relays: ["https://r2.test/", "https://r3.test/"] } },
       { op: "iroh.insertRelay", arg: { id: 7, url: "https://r2.test/" } },
+      { op: "iroh.insertRelay", arg: { id: 7, url: "https://r3.test/", token: "relay-token" } },
       { op: "iroh.removeRelay", arg: { id: 7, url: "https://r2.test/" } },
     ]);
   } finally {

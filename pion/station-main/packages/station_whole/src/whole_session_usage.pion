@@ -1,0 +1,141 @@
+// `session_usage`: a session's own model usage, in all and by the person each turn worked for, at list-price
+// estimates (1:1 with `station/src/tools/chat.ts` `sessionUsageOf`). Only the calling session's.
+
+import "base_codec"
+import "builders_core"
+import "readops_core"
+import "readops_local"
+import "sql_db"
+
+/// What `session_usage` says of the calls behind it (`station/src/tools/chat.ts` `USAGE_ESTIMATE`).
+pub let SESSION_USAGE_ESTIMATE : String = "cost: estimated at the models' API list prices (a Fast call twice its model's), not a bill; a subscription account pays none of it per call. unpricedCalls: calls of a model with no list price, counted in tokens only."
+
+/// The people a session's calls worked for, at most, by model (`station/src/store/usage.ts` `usageOfSessionByPerson`).
+let SESSION_USAGE_ROWS_MOST : Int = 1600
+
+/// A session's calls added up (`station/src/read/usage.ts` `sessionUsage`): calls, tokens as a chat shows them, and
+/// their estimated cost, those of a model without a price apart.
+struct SessionCounted {
+  mut model_calls : Double
+  mut input_tokens : Double
+  mut cached_tokens : Double
+  mut output_tokens : Double
+  mut cost : Double
+  mut unpriced_calls : Double
+}
+
+fn session_counted_new() -> SessionCounted {
+  SessionCounted::{ model_calls: 0.0, input_tokens: 0.0, cached_tokens: 0.0, output_tokens: 0.0, cost: 0.0, unpriced_calls: 0.0 }
+}
+
+fn SessionCounted::add(self : SessionCounted, state : readops_core::ReaderState, g : readops_local::Group) -> Unit {
+  self.model_calls = self.model_calls + g.calls
+  self.input_tokens = self.input_tokens + g.input + g.cache_read + g.cache_write + g.cache_write_long
+  self.cached_tokens = self.cached_tokens + g.cache_read
+  self.output_tokens = self.output_tokens + g.output
+  match readops_local::cost(state, g) {
+    base_codec::Json::Num(c, _) => self.cost = self.cost + c
+    _ => self.unpriced_calls = self.unpriced_calls + g.calls
+  }
+}
+
+fn SessionCounted::fields(self : SessionCounted) -> Array[(String, base_codec::Json)] {
+  [
+    ("modelCalls", base_codec::json_num(self.model_calls)),
+    ("inputTokens", base_codec::json_num(self.input_tokens)),
+    ("cachedTokens", base_codec::json_num(self.cached_tokens)),
+    ("outputTokens", base_codec::json_num(self.output_tokens)),
+    ("cost", base_codec::json_num(self.cost)),
+    ("unpricedCalls", base_codec::json_num(self.unpriced_calls)),
+  ]
+}
+
+fn session_usage_group(row : Map[String, base_codec::Json], session : String) -> readops_local::Group {
+  let num = fn(k : String) -> Double {
+    match row.get(k) { Some(base_codec::Json::Num(n, _)) => n, _ => 0.0 }
+  }
+  let json = fn(k : String) -> base_codec::Json {
+    match row.get(k) { Some(v) => v, None => base_codec::json_null() }
+  }
+  readops_local::Group::{
+    day: "",
+    session: base_codec::json_str(session),
+    thread: base_codec::json_null(),
+    person: json("person"),
+    profile: base_codec::json_null(),
+    runtime: json("runtime"),
+    model: json("model"),
+    fast: num("fast") != 0.0,
+    calls: num("calls"),
+    input: num("input"),
+    cache_read: num("cache_read"),
+    cache_write: num("cache_write"),
+    cache_write_long: num("cache_write_long"),
+    output: num("output"),
+  }
+}
+
+/// Session `session`'s usage as `session_usage` answers it: `total` from `usage_totals`, `byPerson` from its quarters
+/// (`usage_15m`, by the index on the session), the larger cost first.
+pub fn session_usage_reply(db : sql_db::Db, sep : String, session : String) -> Result[String, String] {
+  let state = readops_core::ReaderState::new(builders_core::ShellClient::new(), sep)
+  let total_rows = match db.all(
+    "SELECT runtime, NULLIF(model, '') AS model, fast, calls, input, cache_read, cache_write, cache_write_long, output FROM usage_totals WHERE session = ?1 AND calls > 0 ORDER BY runtime, model, fast",
+    [base_codec::json_str(session)],
+  ) {
+    Ok(rs) => rs
+    Err(e) => return Err(e.message)
+  }
+  let total = session_counted_new()
+  for i in 0..<total_rows.length() {
+    total.add(state, session_usage_group(total_rows[i], session))
+  }
+  let person_rows = match db.all(
+    "SELECT NULLIF(person, '') AS person, runtime, NULLIF(model, '') AS model, fast, SUM(calls) AS calls, SUM(input) AS input, SUM(cache_read) AS cache_read, SUM(cache_write) AS cache_write, SUM(cache_write_long) AS cache_write_long, SUM(output) AS output FROM usage_15m INDEXED BY usage_15m_session WHERE session = ?1 GROUP BY person, runtime, model, fast ORDER BY person, runtime, model, fast LIMIT ?2",
+    [base_codec::json_str(session), base_codec::json_int(SESSION_USAGE_ROWS_MOST)],
+  ) {
+    Ok(rs) => rs
+    Err(e) => return Err(e.message)
+  }
+  let people : Array[(base_codec::Json, SessionCounted)] = []
+  for i in 0..<person_rows.length() {
+    let g = session_usage_group(person_rows[i], session)
+    let last = people.length() - 1
+    if last >= 0 && base_codec::json_stringify(people[last].0) == base_codec::json_stringify(g.person) {
+      people[last].1.add(state, g)
+    } else {
+      let c = session_counted_new()
+      c.add(state, g)
+      people.push((g.person, c))
+    }
+  }
+  // The larger cost first, then the more calls (rows came by person: a stable insertion sort keeps equals so).
+  for i in 1..<people.length() {
+    let mut j = i
+    while j > 0 && (people[j].1.cost > people[j - 1].1.cost || (people[j].1.cost == people[j - 1].1.cost && people[j].1.model_calls > people[j - 1].1.model_calls)) {
+      let t = people[j]
+      people[j] = people[j - 1]
+      people[j - 1] = t
+      j = j - 1
+    }
+  }
+  let by : Array[base_codec::Json] = []
+  for i in 0..<people.length() {
+    let fs : Array[(String, base_codec::Json)] = [("person", people[i].0)]
+    let counted = people[i].1.fields()
+    for k in 0..<counted.length() {
+      fs.push(counted[k])
+    }
+    by.push(base_codec::json_obj(fs))
+  }
+  Ok(
+    base_codec::json_stringify(
+      base_codec::json_obj([
+        ("session", base_codec::json_str(session)),
+        ("total", base_codec::json_obj(total.fields())),
+        ("byPerson", base_codec::json_arr(by)),
+        ("note", base_codec::json_str(SESSION_USAGE_ESTIMATE)),
+      ]),
+    ),
+  )
+}

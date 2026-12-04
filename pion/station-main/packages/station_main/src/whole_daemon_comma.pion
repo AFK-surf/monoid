@@ -172,9 +172,8 @@ fn comma_rebuild_index_snapshot(
       Err(_) => None
     }
   } else if kind == "stats" {
-    let from_day = station_whole::comma_utc_day_string(now_ms - 31L * 86400000L)
-    let to_day = station_whole::comma_utc_day_string(now_ms)
-    match station_whole::build_comma_stats_index_rows(st.core, ws, from_day, to_day, station_id=None) {
+    let from_ms = station_whole::comma_stats_build_from(now_ms)
+    match station_whole::build_comma_stats_index_rows(st.core, ws, from_ms, now_ms, station_id=None) {
       Ok(raw_rows) => {
         let _ = sync_st.apply_snapshot(raw_rows)
         Some(sync_st)

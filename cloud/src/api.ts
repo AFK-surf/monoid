@@ -18,7 +18,7 @@ import type { Env } from "./env";
 import { isLang, requestLang, tr, type Lang } from "./i18n.ts";
 import { mailConfigured, sendAdded } from "./mail";
 import type { AdminFeedback, FeedbackStatus } from "./types";
-import { grantKeys, signCredential, validKeyHex, verifyAnySignature, verifyKeySignature } from "./grants";
+import { grantKeys, signCredential, signRelayToken, validKeyHex, verifyAnySignature, verifyKeySignature } from "./grants";
 import { changelog, changelogCacheSeconds, changelogFixesOf, serveChangelog, serveFixed } from "./changelog";
 import { serveModels } from "./models";
 import { FEEDBACK_LIMITS, receiveFeedback, receiveReply } from "./feedback";
@@ -551,7 +551,9 @@ export async function api(request: Request, env: Env, url: URL, ctx?: Pick<Execu
       const said = { base, kind: input.kind === "app" || input.kind === "web" ? input.kind : undefined, label: typeof input.label === "string" ? input.label.slice(0, 120) : undefined };
       const { role, ...told } = await dir.credentialDevice(sub, ws, input.device as string, said);
       const signed = await signCredential(env, { sub, email: claims.email, name: claims.name ?? "", ws, role, device: input.device as string, sid: claims.sid });
-      return { ...signed, ...told };
+      // The device's relay token (grants.ts signRelayToken), renewed with its credential.
+      const relay = await signRelayToken(env, input.device as string, { acc: sub });
+      return { ...signed, ...told, relay_token: relay.token, relay_token_expires_at: relay.expires_at };
     });
   }
   // The workspace lock, coordinated via linear CAS on Directory (directory.ts, lock.ts).

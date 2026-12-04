@@ -6,6 +6,11 @@ import { dirname, join, resolve } from "node:path";
 import test from "node:test";
 import { closure, generationOf, judge, lockBlocks, pionClosure, tomlSection } from "../scripts/front-generation.ts";
 
+// A git hook runs this with the repository's own GIT_DIR and GIT_INDEX_FILE set: a test repository's `git init` then
+// made the repository itself bare (every worktree of it refused after), and each git here read it in place of the
+// test's. The test's repositories are its own.
+for (const k of Object.keys(process.env)) if (k.startsWith("GIT_")) delete process.env[k];
+
 const SCRIPT = resolve(import.meta.dirname, "..", "scripts", "front-generation.ts");
 const REPO = resolve(import.meta.dirname, "..");
 

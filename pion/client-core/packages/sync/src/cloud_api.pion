@@ -486,11 +486,18 @@ fn parse_member_credential(j : base_codec::Json) -> Result[MemberCredential, Str
     Some(s) => s
     None => ""
   }
+  // (a cloud from before gives none; one malformed is left out, the credential kept: `client/core-ts/src/cloud.ts`)
+  let (relay_token, relay_token_expires_at) = match (j_opt_str(j, "relay_token"), j_opt_int64(j, "relay_token_expires_at")) {
+    (Some(t), Some(e)) => if t.length() > 0 { (t, e) } else { ("", 0L) }
+    _ => ("", 0L)
+  }
   Ok(MemberCredential::{
     credential: cred,
     issued_at: issued_at,
     expires_at: expires_at,
     relay_url: relay_url,
+    relay_token: relay_token,
+    relay_token_expires_at: relay_token_expires_at,
   })
 }
 

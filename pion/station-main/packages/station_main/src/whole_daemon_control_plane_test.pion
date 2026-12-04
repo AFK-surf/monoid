@@ -194,20 +194,70 @@ test "control_plane: CMFT v2 preview extraction, usage delta, non-monotonic cont
     }
     _ => panic("ask missing only array")
   }
-  match cmft_parse_bulk_usage_result("{\"input\":1200,\"output\":340,\"cache_read\":500,\"cache_write\":200,\"model\":\"claude-sonnet-4-5\"}") {
-    Some((i, o, cr, cw, mdl)) => {
-      cp_t_assert(i == 1200L && o == 340L && cr == 500L && cw == 200L && mdl == "claude-sonnet-4-5", "bulk usage parse exact")
+  let snap = CmftUsageSnapshot::{
+    input: 1200L,
+    output: 340L,
+    cache_read: 500L,
+    cache_write: 200L,
+    cache_write_long: 50L,
+    buckets: [
+      CmftUsageBucket::{ key: cmft_bucket_key("claude", "claude-opus-5-5", false), model: "claude-opus-5-5", fast: false, tokens: 40L },
+      CmftUsageBucket::{ key: cmft_bucket_key("claude", "claude-sonnet-4-5", false), model: "claude-sonnet-4-5", fast: false, tokens: 2200L },
+    ],
+  }
+  match cmft_parse_bulk_usage_result(cmft_usage_snapshot_json(snap)) {
+    Some(u) => {
+      cp_t_assert(
+        u.input == 1200L && u.output == 340L && u.cache_read == 500L && u.cache_write == 200L && u.cache_write_long == 50L,
+        "bulk usage parse exact",
+      )
+      cp_t_assert(u.buckets.length() == 2 && u.buckets[1].model == "claude-sonnet-4-5" && u.buckets[1].tokens == 2200L, "bulk usage buckets")
     }
     None => panic("bulk usage parse failed")
   }
   cp_t_assert(cmft_parse_bulk_usage_result("not-json").is_none(), "invalid bulk usage json returns None")
+  // A turn's model is what it spent most on, not the session's last model by name (cmft.ts `turnMost`): the session
+  // ran Sonnet before; this turn added to Opus (Fast) alone.
+  let after_turn = [
+    CmftUsageBucket::{ key: cmft_bucket_key("claude", "claude-opus-5-5", true), model: "claude-opus-5-5", fast: true, tokens: 30L },
+    CmftUsageBucket::{ key: cmft_bucket_key("claude", "claude-opus-5-5", false), model: "claude-opus-5-5", fast: false, tokens: 40L },
+    CmftUsageBucket::{ key: cmft_bucket_key("claude", "claude-sonnet-4-5", false), model: "claude-sonnet-4-5", fast: false, tokens: 2200L },
+  ]
+  match cmft_turn_most(snap.buckets, after_turn) {
+    Some((m, f)) => cp_t_assert(m == "claude-opus-5-5" && f, "turn model is the one it spent on: " + m)
+    None => panic("a turn that spent has a model")
+  }
+  cp_t_assert(cmft_turn_most(snap.buckets, snap.buckets).is_none(), "a turn that spent nothing names none")
+
+  // A report its socket could not take is kept, sent again first, under the same id, and the outbox empties.
+  let outbox = CmftUsageOutbox::new()
+  let sent : Array[String] = []
+  let mut up = false
+  let send = fn(p : CmftPendingUsage) -> Bool {
+    if up { sent.push(p.station_frame) }
+    up
+  }
+  let entry = fn(id : String) -> CmftPendingUsage {
+    CmftPendingUsage::{
+      transport: "station",
+      connect_id: "",
+      station_frame: id,
+      params: base_codec::json_obj([("id", base_codec::json_str(id))]),
+    }
+  }
+  cp_send_cmft_usage(send, outbox, entry("u-1"), 1000L)
+  cp_t_assert(outbox.pending.length() == 1 && outbox.retry_at_ms == 6000L && sent.length() == 0, "kept while down")
+  up = true
+  cp_send_cmft_usage(send, outbox, entry("u-2"), 2000L)
+  cp_t_assert(sent.length() == 2 && sent[0] == "u-1" && sent[1] == "u-2", "kept report goes first, same id")
+  cp_t_assert(outbox.pending.length() == 0 && outbox.retry_at_ms == 0L, "outbox empty once sent")
 
   // `builders_usage::calls_of` collapses multi-block Claude JSONL sharing message.id into 1 deduplicated call with grown output_tokens
   let claude_jsonl =
   "{\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":\"check status\"},\"timestamp\":\"2026-12-02T05:00:00.000Z\"}\n" +
   "{\"type\":\"assistant\",\"timestamp\":\"2026-12-02T05:00:01.000Z\",\"message\":{\"id\":\"msg_turn1_dup\",\"model\":\"claude-sonnet-4-5\",\"content\":[{\"type\":\"text\",\"text\":\"Checking...\"}],\"usage\":{\"input_tokens\":1200,\"cache_read_input_tokens\":500,\"cache_creation_input_tokens\":200,\"output_tokens\":110}}}\n" +
   "{\"type\":\"assistant\",\"timestamp\":\"2026-12-02T05:00:02.000Z\",\"message\":{\"id\":\"msg_turn1_dup\",\"model\":\"claude-sonnet-4-5\",\"content\":[{\"type\":\"tool_use\",\"id\":\"tu_1\",\"name\":\"cft__im_api_send\",\"input\":{}}],\"usage\":{\"input_tokens\":1200,\"cache_read_input_tokens\":500,\"cache_creation_input_tokens\":200,\"output_tokens\":340}}}\n"
-  let st_c = builders_usage::CallState::{ model: None, codex_id: None, window: None, speed: builders_usage::no_speed() }
+  let st_c = builders_usage::CallState::{ model: None, codex_id: None, window: None, speed: builders_usage::no_speed(), codex_fast: false }
   let cs = builders_usage::calls_of("claude", claude_jsonl.to_bytes(), false, st_c)
   cp_t_assert(cs.length() == 1 && cs[0].id == "msg_turn1_dup", "multi-block Claude deduplicates by message.id to 1 call")
   cp_t_assert(cs[0].input == 1200.0 && cs[0].output == 340.0 && cs[0].cache_read == 500.0 && cs[0].cache_write == 200.0, "deduplicated call carries final grown output tokens without double-counting")
@@ -274,6 +324,45 @@ test "cmft_v2: cmft_extract_preview_from_live_event extracts text blocks and blo
     ) == "",
     "delta after end ignored",
   )
+}
+
+test "cmft_v2: cmft_draft_heartbeat repeats a running turn's draft every 2 minutes of silence" {
+  let running : Map[String, String] = Map::new()
+  let t0 = 1_000_000L
+  cp_t_assert(cmft_draft_heartbeat(t0, t0 + CMFT_DRAFT_HEARTBEAT_MS - 1L, running, "") is None, "not due before 2 minutes")
+  match cmft_draft_heartbeat(t0, t0 + CMFT_DRAFT_HEARTBEAT_MS, running, "") {
+    Some((preview, name, id)) => cp_t_assert(preview == "" && name == "" && id == "", "thinking: plain working")
+    None => cp_t_assert(false, "due after 2 minutes")
+  }
+  match cmft_draft_heartbeat(t0, t0 + CMFT_DRAFT_HEARTBEAT_MS, running, "Checking build...") {
+    Some((preview, name, _)) => cp_t_assert(preview == "Checking build..." && name == "", "text so far")
+    None => cp_t_assert(false, "due with text")
+  }
+  running.set("t1", "Bash")
+  match cmft_draft_heartbeat(t0, t0 + 25L * 60000L, running, "Checking build...") {
+    Some((preview, name, id)) => cp_t_assert(preview == "" && name == "Bash" && id == "t1", "a long silent tool repeats its step")
+    None => cp_t_assert(false, "due during a long tool")
+  }
+}
+
+test "cmft_v2: cmft_tool_step_of_live_event names the main agent's tool steps only" {
+  let step = fn(raw : String) -> Option[(String, String, String)] { cmft_tool_step_of_live_event(cp_t_json(raw)) }
+  match step("{\"type\":\"live\",\"event\":{\"kind\":\"start\",\"id\":\"t1\",\"step\":\"tool\",\"tool\":\"Bash\"}}") {
+    Some((kind, id, tool)) => cp_t_assert(kind == "start" && id == "t1" && tool == "Bash", "main tool start")
+    None => cp_t_assert(false, "main tool start is a step")
+  }
+  cp_t_assert(
+    step("{\"type\":\"live\",\"event\":{\"kind\":\"start\",\"id\":\"t2\",\"step\":\"tool\",\"tool\":\"Read\",\"subagent\":true}}").is_none(),
+    "a subagent's tool is no step",
+  )
+  cp_t_assert(
+    step("{\"type\":\"live\",\"event\":{\"kind\":\"start\",\"id\":\"b1\",\"step\":\"text\"}}").is_none(),
+    "a text block is no step",
+  )
+  match step("{\"type\":\"live\",\"event\":{\"kind\":\"end\",\"id\":\"t1\"}}") {
+    Some((kind, id, _)) => cp_t_assert(kind == "finish" && id == "t1", "step end")
+    None => cp_t_assert(false, "an end is reported")
+  }
 }
 
 test "cmft_v2 P1-1: saw_live_events permanently disables line fallback across batches and blocks subagent parent_tool_use_id" {
@@ -678,4 +767,25 @@ test "cmft_v2: a session on C, borrowed while its pool [A,B] ran nothing, is lau
     "{\"id\":\"C\",\"runtime\":\"claude\",\"models\":[\"claude-opus-5-5\",\"claude-sonnet-5\"]}]}",
   )
   cp_t_assert(launch(withheld) == "C", "B withheld: stays on C")
+}
+
+test "cmft_v2: an outbound_mode change moves an existing session in or out of host isolation; a new one is not moved" {
+  let row = fn(mode : String) -> CloudChannelSessionRow {
+    CloudChannelSessionRow::{
+      chat_key: "channel:c:c1:cmft:worker:p1:a1",
+      thread_key: "cmft:worker:p1:a1",
+      outbound_mode: mode,
+      context_rev: 1L,
+      system_instructions: "You are Worker 1.",
+      session_mcp_json: "{}",
+      meta_json: "{}",
+      transport: "connect",
+      connect_id: "c1",
+      updated_at: 1000L,
+    }
+  }
+  cp_t_assert(cp_outbound_mode_changed(Some(row("mcp_only")), "channel_outbound"), "mcp_only -> channel_outbound reopens")
+  cp_t_assert(cp_outbound_mode_changed(Some(row("channel_outbound")), "mcp_only"), "channel_outbound -> mcp_only reopens")
+  cp_t_assert(!cp_outbound_mode_changed(Some(row("mcp_only")), "mcp_only"), "same mode does not reopen")
+  cp_t_assert(!cp_outbound_mode_changed(None, "mcp_only"), "a new session is not moved")
 }

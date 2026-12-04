@@ -60,6 +60,7 @@ fn ClientCore::purge_workspace_memory(self : ClientCore, ws : String, stations :
   self.forms.drop_workspace(ws, stations)
   self.adb_workspace_dropped(ws)
   self.memory_docs.drop_stations(stations)
+  self.link_cards.drop_stations(stations)
   self.projects_info.remove(ws)
   // (its stations as the drop names them, and any other of it by its address, as the watches below are)
   let of_ws = fn(st : String) -> Bool { stations.contains(st) || adb_ws_of(st) == Some(ws) }
@@ -85,6 +86,8 @@ fn ClientCore::purge_workspace_memory(self : ClientCore, ws : String, stations :
   self.jobs_kept.drop_stations(stations)
   self.rigs_devices.drop_stations(stations)
   self.machine_logins.drop_stations(stations)
+  // (its chats' copying to threads ticked, and its lists' windows, let go of with it)
+  self.cc_drop_workspace(ws, stations)
   for i in 0..<stations.length() {
     self.ws_settings_read.remove(stations[i])
     self.screens.held.remove(screens_key("screens", stations[i]))

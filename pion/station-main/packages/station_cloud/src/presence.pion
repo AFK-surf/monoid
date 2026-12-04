@@ -580,6 +580,9 @@ pub struct ApplyFrameResult {
   pub person_wakeup_sub : Option[String]
   pub person_reply_root : Option[(String, String)]
   pub person_retry : Option[(String, String)]
+  /// The station's relay token and when it expires (seconds), as the cloud gives it (`{ type: "relay_token", token,
+  /// expires_at }`, cloud/src/station.ts; Node `station/src/mesh/relay-token.ts`).
+  pub relay_token : Option[(String, Int64)]
 }
 
 fn plain_frame_res(out : Array[base_codec::Json]) -> ApplyFrameResult {
@@ -594,6 +597,22 @@ fn plain_frame_res(out : Array[base_codec::Json]) -> ApplyFrameResult {
     person_wakeup_sub: None,
     person_reply_root: None,
     person_retry: None,
+    relay_token: None,
+  }
+}
+
+/// `{ token, expires_at }` as the cloud says it (expires_at in seconds), or none (Node `relay-token.ts` `tokenOf`).
+pub fn relay_token_of(body : base_codec::Json) -> Option[(String, Int64)] {
+  let token = match base_codec::json_get(body, "token") {
+    Some(base_codec::Json::Str(t)) => t
+    _ => return None
+  }
+  if token.length() == 0 || token.length() > 8192 {
+    return None
+  }
+  match base_codec::json_get(body, "expires_at") {
+    Some(base_codec::Json::Num(n, _)) => Some((token, n.to_int64()))
+    _ => None
   }
 }
 
@@ -1227,6 +1246,8 @@ pub fn apply_frame(store : CloudStore, body : base_codec::Json, now_secs : Int64
       ..plain_frame_res(out),
       person_retry: parse_person_lock_retry_form(store, station_rules_bridge::base_to_form(body)),
     }
+  } else if typ == "relay_token" {
+    return ApplyFrameResult::{ ..plain_frame_res(out), relay_token: relay_token_of(body) }
   }
   plain_frame_res(out)
 }

@@ -4411,3 +4411,58 @@ fn image_thumb_ffi_rejects_oversized_bytes_before_copy() {
     assert!(err_out.contains("exceed maximum size"), "unexpected err: {err_out}");
     assert!(bytes_out.is_none());
 }
+
+#[test]
+fn iroh_relay_token_rides_every_relay_config() {
+    let dir = TempDir::new();
+    let shell = Shell::start(dir.path().to_path_buf(), complete, ctx()).unwrap();
+    let call = |id: u64, op: &str, a: Value, bytes: Option<Vec<u8>>| {
+        shell.call(id, op.into(), a.to_string().as_bytes(), bytes);
+        let (json, error, _) = answer(id);
+        assert_eq!(error, "", "{op}");
+        serde_json::from_str::<Value>(&json).unwrap()
+    };
+    let endpoint_of = |ep: u64| match shell.inner.handles.lock().unwrap().get(&ep) {
+        Some(Handle::Endpoint(endpoint, _)) => endpoint.clone(),
+        _ => panic!("expected endpoint handle"),
+    };
+    // (what the endpoint's map holds for a relay, read by taking it out)
+    let taken = |endpoint: &iroh::Endpoint, url: &str| shell.runtime.block_on(endpoint.remove_relay(&url.parse().unwrap())).expect("relay in the map");
+    let r1 = "https://r1.invalid/";
+    let r2 = "https://r2.invalid/";
+    let r3 = "https://r3.invalid/";
+    let r4 = "https://r4.invalid/";
+    let entry = "https://entry1.invalid/";
+    let bound = call(
+        97_201,
+        "iroh.bind",
+        json!({ "relayUrls": [r1, r2, r4], "relayEntries": [{ "entry": entry, "relay": r1 }], "relayToken": "t-bound", "alpns": [], "lookup": false, "relayOnly": true }),
+        Some(vec![9; 32]),
+    );
+    let ep = bound["id"].as_u64().unwrap();
+    let endpoint = endpoint_of(ep);
+    // Bound with it: on every relay from its first connect.
+    assert_eq!(taken(&endpoint, r4).auth_token.as_deref(), Some("t-bound"));
+    // Changed entrances keep it.
+    call(97_202, "iroh.setRelayEntries", json!({ "id": ep, "entries": [{ "entry": entry, "relay": r2 }] }), None);
+    assert_eq!(taken(&endpoint, r2).auth_token.as_deref(), Some("t-bound"));
+    // A new token brought by one insertRelay: on that relay, its entrances kept.
+    call(97_203, "iroh.setRelayEntries", json!({ "id": ep, "entries": [{ "entry": entry, "relay": r1 }] }), None);
+    call(97_204, "iroh.insertRelay", json!({ "id": ep, "url": r1, "token": "t-new" }), None);
+    let r1_config = taken(&endpoint, r1);
+    assert_eq!(r1_config.auth_token.as_deref(), Some("t-new"));
+    assert_eq!(r1_config.entries.iter().map(|u| u.to_string()).collect::<Vec<_>>(), vec![entry.to_string()]);
+    // A relay inserted later without one carries the endpoint's latest.
+    call(97_205, "iroh.insertRelay", json!({ "id": ep, "url": r3 }), None);
+    assert_eq!(taken(&endpoint, r3).auth_token.as_deref(), Some("t-new"));
+    call(97_206, "iroh.close", json!({ "id": ep, "forget": true }), None);
+
+    // Bound without one: none, an empty one bringing none either.
+    let bare = call(97_207, "iroh.bind", json!({ "relayUrls": [r1], "alpns": [], "lookup": false, "relayOnly": true }), Some(vec![8; 32]));
+    let bare_ep = bare["id"].as_u64().unwrap();
+    let bare_endpoint = endpoint_of(bare_ep);
+    call(97_208, "iroh.insertRelay", json!({ "id": bare_ep, "url": r2, "token": "" }), None);
+    assert_eq!(taken(&bare_endpoint, r1).auth_token, None);
+    assert_eq!(taken(&bare_endpoint, r2).auth_token, None);
+    call(97_209, "iroh.close", json!({ "id": bare_ep, "forget": true }), None);
+}

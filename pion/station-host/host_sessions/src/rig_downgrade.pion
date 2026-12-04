@@ -392,8 +392,7 @@ fn wait_warm_runners_exited(owner : TurnOwner, wait_chs : Array[(String, Channel
       Ok(Some(false)) => {
         // Worker thread exited without confirming real runner exit: hand off atomically to `owner.left`.
         let _ = owner.warm.remove(key)
-        let id = station_drivers::runner_id(station_drivers::RuntimeKind::Claude, key)
-        owner.left.set(id, clock_monotonic_us() / 1000L)
+        owner.leave_runner(key, clock_monotonic_us() / 1000L)
         unconfirmed = true
       }
       _ => { unconfirmed = true }

@@ -992,7 +992,7 @@ fn build_remote_host_ports(
         reply(Err("sync.put payload exceeds PACKED limit"))
         return
       }
-      match ensure_landing_root_secure(bridge.landing_root, bridge.sep) {
+      match station_sessions_host::ensure_landing_root_secure(bridge.landing_root, bridge.sep) {
         Err(e) => {
           ctx.log("[sessions-remote] landing_root security check failed: " + e)
           reply(Err("sync.put refused invalid landing target"))

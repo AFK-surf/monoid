@@ -424,6 +424,13 @@ fn append_chat_tools(out : Array[ToolDecl]) -> Unit {
       ),
     ),
   )
+  out.push(
+    make_tool_decl(
+      "session_usage",
+      "This session's own model usage so far: tokens, calls and estimated cost in all and by the person each turn worked for. Read-only; costs are API list-price estimates, not a bill. How usage is attributed: skill stillfail-chats.",
+      s_obj([], []),
+    ),
+  )
 }
 
 fn append_ops_tools(out : Array[ToolDecl]) -> Unit {

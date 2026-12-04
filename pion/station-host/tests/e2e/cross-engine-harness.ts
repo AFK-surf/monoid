@@ -326,8 +326,8 @@ export class Station {
     return { status: head.status, json, text };
   }
 
-  db() {
-    return new DatabaseSync(join(this.data, "stillfail.db"), { readOnly: true, timeout: 5000 });
+  db(readOnly = true) {
+    return new DatabaseSync(join(this.data, "stillfail.db"), { readOnly, timeout: 5000 });
   }
 }
 

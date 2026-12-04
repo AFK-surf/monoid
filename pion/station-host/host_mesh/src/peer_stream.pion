@@ -584,6 +584,7 @@ fn Plane::spool_decide(self : Plane, q : Exchange, secs : Int64) -> Option[Strin
   }
   q.workspace = env.workspace
   if !q.frame.wants_body() { return None }
+  if q.outsider { return Some("peer not admitted") }
   if eligible(self.client.store, env.workspace, q.peer, secs).is_none() {
     if eligible_rig_peer(self.client.store, env.workspace, q.peer, secs).is_none() {
       return Some("peer not admitted")
@@ -598,7 +599,8 @@ fn Plane::spool_decide(self : Plane, q : Exchange, secs : Int64) -> Option[Strin
   match select_sink(self.net.sinks, method) {
     None => Some("unsupported peer request")
     Some(s) if s.spooled.contains(method) && self.net.data != "" => {
-      let max_b = if method == "file.put" { 1073741824L } else { SPOOL_MOST }
+      // (a sync's packed pieces are PACKED at most, dirsync.ts: as the bytes kept in memory are)
+      let max_b = if method == "file.put" { 1073741824L } else if method == "sync.put" { MAX_BODY.to_int64() } else { SPOOL_MOST }
       if method == "file.put" {
         match base_codec::json_get(env.request, "size") {
           Some(Num(n, _)) => {

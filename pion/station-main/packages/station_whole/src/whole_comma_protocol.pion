@@ -11,6 +11,7 @@
 
 import "base_codec"
 import "builders_core"
+import "js_json"
 import "nodepath"
 import "readops_core"
 import "readops_usage"
@@ -600,19 +601,32 @@ pub fn build_comma_task_index_rows(
   Ok(rows)
 }
 
-/// Builds workspace-scoped `stats.index` rows from `readops_usage::outflow_usage`.
+/// The days a Stats index build covers (`station/src/comma/stats.ts` `BUILD_DAYS`).
+let COMMA_BUILD_DAYS : Int64 = 31L
+
+/// Where a Stats index build reads from (`station/src/comma/stats.ts` `buildFrom`): the UTC start of the day
+/// `COMMA_BUILD_DAYS` before `now_ms`, so that oldest day, written whole and tombstoned as a whole, is read whole.
+pub fn comma_stats_build_from(now_ms : Int64) -> Int64 {
+  let back = now_ms - COMMA_BUILD_DAYS * 86400000L
+  let day = if back >= 0L { back / 86400000L } else { (back - 86399999L) / 86400000L }
+  day * 86400000L
+}
+
+/// Builds workspace-scoped `stats.index` rows from `readops_usage::outflow_usage`, read from `from_ms` (epoch ms, the
+/// start of a UTC day: `comma_stats_build_from`) until `to_ms`.
 pub fn build_comma_stats_index_rows(
   core : WholeCore,
   ws : String,
-  from_day : String,
-  to_day : String,
+  from_ms : Int64,
+  to_ms : Int64,
   station_id : Option[String] = None,
 ) -> Result[Array[station_connects::CommaIndexRow], String] {
   let st = core.store.require_open()?
   let home_ws = core.config.home_workspace
+  let from_day = comma_utc_day_string(from_ms)
   let args = base_codec::json_obj([
-    ("from", base_codec::json_str(from_day)),
-    ("to", base_codec::json_str(to_day)),
+    ("from", base_codec::json_num(from_ms.to_double())),
+    ("to", base_codec::json_num(to_ms.to_double())),
     (
       "ws",
       base_codec::json_obj([
@@ -648,6 +662,14 @@ pub fn build_comma_stats_index_rows(
         let account = station_common::json_str_field(r, "account").unwrap_or("")
         let runtime = station_common::json_str_field(r, "runtime").unwrap_or("")
         let model = station_common::json_str_field(r, "model").unwrap_or("")
+        let fast = match base_codec::json_get(r, "fast") {
+          Some(base_codec::Json::Bool(true)) => true
+          _ => false
+        }
+        let thread_seg = match base_codec::json_get(r, "thread") {
+          Some(base_codec::Json::Num(n, _)) => js_json::num_text(n)
+          _ => ""
+        }
         let who_person = match base_codec::json_get(people_obj, person_ref) {
           Some(pobj) => {
             let em = station_common::json_str_field(pobj, "email").unwrap_or("")
@@ -671,12 +693,13 @@ pub fn build_comma_stats_index_rows(
           ("cacheWrite", match base_codec::json_get(r, "cacheWrite") { Some(v) => v, None => base_codec::json_int(0) }),
           ("output", match base_codec::json_get(r, "output") { Some(v) => v, None => base_codec::json_int(0) }),
           ("cost", match base_codec::json_get(r, "cost") { Some(v) => v, None => base_codec::json_null() }),
+          ("fast", base_codec::json_bool(fast)),
         ]
         match station_id {
           Some(sid) => if sid.length() > 0 { row_fields.push(("station", base_codec::json_str(sid))) }
           None => ()
         }
-        let key = station_connects::comma_stats_row_key(station_id, day, sess, person_ref, account, runtime, model)
+        let key = station_connects::comma_stats_row_key(station_id, day, sess, thread_seg, person_ref, account, runtime, model, fast)
         rows.push(
           station_connects::CommaIndexRow::{
             key: key,

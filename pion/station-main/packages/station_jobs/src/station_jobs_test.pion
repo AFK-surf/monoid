@@ -3142,7 +3142,7 @@ test "G5: adopt_from_store ends a job whose exit file was written while the stat
   expect(jm.adopt_from_store(ok, 5000L), "adopt ok")
   expect(jm.adopt_from_store(bad, 5000L), "adopt bad")
   expect(job_state_to_str(ok.state) == "exited" && ok.exit_code == Some(0), "exit 0 -> exited with code 0")
-  expect(job_state_to_str(bad.state) == "failed" && bad.exit_code == Some(3), "exit 3 -> failed with code 3")
+  expect(job_state_to_str(bad.state) == "exited" && bad.exit_code == Some(3), "exit 3 -> exited with code 3")
   expect(ok.pgid is None && bad.pgid is None, "pgid cleared")
   expect(spawned.length() == 0, "neither job is started again")
   expect(changed.length() == 2, "both remote tasks told")

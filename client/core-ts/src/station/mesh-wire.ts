@@ -620,7 +620,11 @@ export function presented(c: Credential): Presented {
 export function credentialsFor(inner: Inner, mesh: () => Mesh | null): (workspace: string) => CredentialSource {
   return (workspace) => (device, fresh) => {
     const up = mesh();
-    return Effect.map(inner.cloudSync.credential(workspace, device, fresh, up?.deviceId() ?? null, up ? claimBy(up, workspace, device) : null), presented);
+    return Effect.map(inner.cloudSync.credential(workspace, device, fresh, up?.deviceId() ?? null, up ? claimBy(up, workspace, device) : null), (c) => {
+      // (its relay token, for the endpoint it was asked for: the mesh's own, given every relay it is on)
+      if (up && c.relay_token !== undefined && c.relay_token_expires_at !== undefined) up.relayToken(device, c.relay_token, c.relay_token_expires_at);
+      return presented(c);
+    });
   };
 }
 

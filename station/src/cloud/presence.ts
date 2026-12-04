@@ -20,6 +20,7 @@ import { type ProviderSpec, signedHeaders } from "./provider.ts";
 import { wall } from "../ops/fibers.ts";
 import { type Ways, waysOf } from "../mesh/ways.ts";
 import { globalRelaysOf } from "../mesh/global-relays.ts";
+import { relayTokensOf } from "../mesh/relay-token.ts";
 import { PersonLockRetries, type PersonSyncOptions, applyPersonLockFrame, applyPersonLockRetryFrame, personLockAsksAll, sendPersonLockAsks } from "./person-sync.ts";
 
 /// The cloud expects a "ping" this often and drops a station silent for three of them.
@@ -713,6 +714,9 @@ function applyFrame(s: CloudState, body: any, send: (frame: unknown) => unknown,
     void applyPersonLockFrame(s, body, send, personOpts);
   } else if (body?.type === "person_lock_retry" && s.provider() === "stillfail") {
     applyPersonLockRetryFrame(s, body, send, personOpts?.retries);
+  } else if (body?.type === "relay_token") {
+    // The station's relay token (mesh/relay-token.ts): kept, and given to every relay its endpoint is on (relays.ts).
+    relayTokensOf(s).take(body);
   }
 }
 

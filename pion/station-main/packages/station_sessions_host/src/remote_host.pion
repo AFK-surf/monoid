@@ -675,6 +675,18 @@ pub fn RemoteHost::handle_peer_request(
           None => ()
         }
         match spooled_path {
+          // A sync's packed pieces its host wrote to a file of their own as they came (PACKED at most): landed there.
+          Some(sp_path) if method == "sync.put" => {
+            let with_landed = json_obj_set_key(asked, "landed", base_codec::json_str(sp_path))
+            let _ = self.call_remote(
+              "handle",
+              [base_codec::json_str(workspace), base_codec::json_str(peer), with_landed],
+              fn(res : Result[base_codec::Json, String]) -> Unit {
+                (self.ports.unlink_landed_async)(sp_path, fn() -> Unit { () })
+                finish_answer(res)
+              },
+            )
+          }
           Some(sp_path) => {
             self.bytes_next = self.bytes_next + 1
             let bid = self.bytes_next

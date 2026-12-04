@@ -12,6 +12,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { WebSocketServer, type WebSocket } from "ws";
 import {
+  CMFT_DRAFT_HEARTBEAT_MS,
   CmftConnectRuntime,
   cmftConnectSessionKey,
   escapeCmftTags,
@@ -33,7 +34,7 @@ import { formatDelivery } from "../src/sessions/actor.ts";
 import { Store } from "../src/store/store.ts";
 import * as refViews from "./reference/views.ts";
 import type { McpClient, UpstreamTool } from "../src/tools/managed-mcp-client.ts";
-import { McpEndpoint, type Tool } from "../src/tools/mcp.ts";
+import { HOST_CHAT_TOOLS, McpEndpoint, type Tool } from "../src/tools/mcp.ts";
 
 type Json = any;
 
@@ -297,6 +298,9 @@ test("CmftConnectRuntime + CommaSurface + McpEndpoint full CMFT v2 lifecycle, is
   } as any;
 
   let surfaceRef: CommaSurface | null = null;
+  // The turn's heartbeat runs on this hand-driven clock: `beat()` is 2 minutes passing.
+  const heartbeats: { ms: number; f: () => void; stopped: boolean }[] = [];
+  const beat = () => heartbeats.filter((h) => !h.stopped).forEach((h) => h.f());
   const cmft = new CmftConnectRuntime({
     hub: fakeHub,
     store,
@@ -304,6 +308,11 @@ test("CmftConnectRuntime + CommaSurface + McpEndpoint full CMFT v2 lifecycle, is
     sendNotification: (connectId, method, params) => {
       notifications.push({ connectId, method, params });
       return surfaceRef?.sendNotification(method, params) ?? false;
+    },
+    every: (ms, f) => {
+      const h = { ms, f, stopped: false };
+      heartbeats.push(h);
+      return () => void (h.stopped = true);
     },
     connectServerUrl: (cid) => (cid === "comma-2" ? fakeWs.base : null),
     makeClient: (name, cfg) => {
@@ -527,6 +536,36 @@ test("CmftConnectRuntime + CommaSurface + McpEndpoint full CMFT v2 lifecycle, is
     assert.equal(sentMeta.thread_key, "cmft:worker:proj-1:agent-1");
     assert.deepEqual(sentMeta.source_message_ids, ["src-1", "src-2"]);
 
+    // The main agent's own tool is the turn's step; a tool of the session's Comma MCP server and a subagent's are not.
+    const draftsBefore = notifications.filter((n) => n.method === "cmft.draft").length;
+    for (const fn of heldListeners) {
+      fn(chatKey, { type: "step", event: { kind: "start", id: "tool-cft", step: "tool", tool: "mcp__stillfail__cft__reply_to_user" } });
+      fn(chatKey, { type: "step", event: { kind: "end", id: "tool-cft" } });
+      fn(chatKey, { type: "step", event: { kind: "start", id: "tool-sub", step: "tool", tool: "Read", subagent: true } });
+      fn(chatKey, { type: "step", event: { kind: "end", id: "tool-sub" } });
+      fn(chatKey, { type: "step", event: { kind: "start", id: "tool-1", step: "tool", tool: "Bash" } });
+    }
+    // A long silent tool: every 2 minutes the turn repeats its running step, which keeps it live in Comma.
+    assert.deepEqual(
+      heartbeats.map((h) => [h.ms, h.stopped]),
+      [[CMFT_DRAFT_HEARTBEAT_MS, false]],
+    );
+    beat();
+    beat();
+    for (const fn of heldListeners) fn(chatKey, { type: "step", event: { kind: "end", id: "tool-1" } });
+    beat();
+    const stepDrafts = notifications.filter((n) => n.method === "cmft.draft").slice(draftsBefore);
+    assert.deepEqual(
+      stepDrafts.map((n) => [n.params.status, n.params.preview, n.params.step ?? null]),
+      [
+        ["working", "", { name: "Bash", id: "tool-1" }],
+        ["working", "", { name: "Bash", id: "tool-1" }],
+        ["working", "", { name: "Bash", id: "tool-1" }],
+        ["working", "", null],
+        ["working", "", null],
+      ],
+    );
+
     // Stream thinking + subagent deltas BEFORE main-agent text step: MUST NOT leak into draft preview!
     // Router role MUST still emit drafts with status `"working"` (never `"streaming"`) and `"idle"`.
     for (const fn of heldListeners) {
@@ -547,6 +586,11 @@ test("CmftConnectRuntime + CommaSurface + McpEndpoint full CMFT v2 lifecycle, is
       () =>
         fakeWs.frames.some((f) => f.type === "notification" && f.method === "cmft.usage") &&
         fakeWs.frames.some((f) => f.type === "notification" && f.method === "cmft.draft" && f.params?.status === "idle"),
+    );
+    // The turn ended: its heartbeat stopped.
+    assert.deepEqual(
+      heartbeats.map((h) => h.stopped),
+      [true],
     );
     const allDrafts = fakeWs.frames.filter((f) => f.type === "notification" && f.method === "cmft.draft");
     assert.ok(allDrafts.length >= 2);
@@ -1075,7 +1119,8 @@ function cmftOver(config: () => { connects: any[]; profiles: any[] }, efforts?: 
   return {
     store,
     restarted,
-    send: (threadKey: string) => cmft.dispatch("comma-9", "https://salix-staging.comma.surf", "ws-1", { id: `l-${++n}`, thread_key: threadKey, text: "Work" }),
+    cmft,
+    send: (threadKey: string, extra: Record<string, unknown> = {}) => cmft.dispatch("comma-9", "https://salix-staging.comma.surf", "ws-1", { id: `l-${++n}`, thread_key: threadKey, text: "Work", ...extra }),
     close: async () => {
       await cmft.close();
       store.close();
@@ -1354,5 +1399,46 @@ test("CMFT display/sender separation stores clean entries, keeps <cmft-event> pr
     await cmft.close();
     store.close();
     rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("CmftConnectRuntime.hostIsolated: an mcp_only session is host-isolated and withholds HOST_CHAT_TOOLS; a channel_outbound one and other sessions are not", async () => {
+  const r = cmftOver(() => ({
+    connects: [{ id: "comma-9", kind: "comma", enabled: true, bind: { runtime: "claude", model: "claude-opus-5-5", profiles: ["A"] } }],
+    profiles: [acct("A", true, ["claude-opus-5-5"])],
+  }));
+  try {
+    const iso = cmftConnectSessionKey("comma-9", "cmft:worker:p1:a1:s1");
+    const out = cmftConnectSessionKey("comma-9", "cmft:worker:p1:a2:s1");
+    assert.equal(r.cmft.hostIsolated(iso), false, "not before its first dispatch");
+    // (outbound_mode left out: a `/v1/connect` dispatch is mcp_only)
+    await r.send("cmft:worker:p1:a1:s1", { system_instructions: "You are Worker 1." });
+    await r.send("cmft:worker:p1:a2:s1", { outbound_mode: "channel_outbound" });
+    assert.equal(r.cmft.hostIsolated(iso), true);
+    assert.equal(r.cmft.extraInstructions(iso), "You are Worker 1.", "its owner's contract is still given");
+    assert.deepEqual([...(r.cmft.sessionToolsFor(iso).withheld ?? [])].sort(), [...HOST_CHAT_TOOLS].sort());
+    assert.equal(r.cmft.hostIsolated(out), false);
+    assert.equal(r.cmft.sessionToolsFor(out).withheld, undefined);
+    assert.equal(r.cmft.hostIsolated("ember:CHAT:1.0"), false);
+    assert.equal(r.cmft.sessionToolsFor("ember:CHAT:1.0").withheld, undefined);
+
+    // Its mode read again from the store (a station started anew), not only from what this runtime wrote.
+    const fresh = new CmftConnectRuntime({ hub: { config: () => ({ connects: [], profiles: [] }), live: { addHeldListener: () => () => {} } } as any, store: r.store, dataDir: "", sendNotification: () => true, connectServerUrl: () => null });
+    assert.equal(fresh.hostIsolated(iso), true);
+    assert.equal(fresh.hostIsolated(out), false);
+    await fresh.close();
+
+    // Moved out of mcp_only and back: no longer isolated, then isolated again, its process reopened each time.
+    const before = r.restarted.filter((k) => k === iso).length;
+    await r.send("cmft:worker:p1:a1:s1", { outbound_mode: "channel_outbound" });
+    assert.equal(r.cmft.hostIsolated(iso), false);
+    assert.equal(r.restarted.filter((k) => k === iso).length, before + 1, "reopened when it left isolation");
+    await r.send("cmft:worker:p1:a1:s1", { outbound_mode: "mcp_only" });
+    assert.equal(r.cmft.hostIsolated(iso), true);
+    assert.equal(r.restarted.filter((k) => k === iso).length, before + 2, "reopened when it came back");
+    await r.send("cmft:worker:p1:a1:s1");
+    assert.equal(r.restarted.filter((k) => k === iso).length, before + 2, "not reopened while its mode stays");
+  } finally {
+    await r.close();
   }
 });
