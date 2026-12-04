@@ -354,7 +354,9 @@ export class HubClientBridge {
 
     const since = this.#lastEventId.get(ws) ?? null;
     void this.#deps.events
-      .open(viewer, "en", watch.host, [], watch.logs, since, false, [], true, watch.open, true)
+      // `spare` null: the stream follows every running session, unfiltered. A spare list (a client's data-saving filter,
+      // events.ts) would pass `live` only for the sessions it names, and this one stream serves every client.
+      .open(viewer, "en", watch.host, [], watch.logs, since, false, [], true, null, true)
       .then(async (answer) => {
         if (closed || this.#streams.get(ws) !== stream) {
           if (!Buffer.isBuffer(answer.body)) {
@@ -438,7 +440,6 @@ function coalesceKeyOf(event: string, data: any): string {
 /// Classifies an SSE event as a focus-gated channel (`host`, `job:<id>`) or null (workspace-wide). A session's `live`
 /// deltas go to every client of the workspace, as a direct `/events` stream gives every running session's: a focus
 /// names one station per client and moves with what the client shows, so gating them lost deltas between moves.
-/// `client.watch` open still adds shown sessions that are not running to the stream.
 export function liveChannelOf(event: string, data: any): string | null {
   if (event === "host") return "host";
   if (event === "job-log" && typeof data?.id === "string" && data.id !== "") return `job:${data.id}`;
