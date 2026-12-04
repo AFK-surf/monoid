@@ -215,6 +215,9 @@ char *upkeep_real(const char *path, int *length) {
     } else if (wcsncmp(buf, L"\\\\?\\", 4) == 0 && got >= 6 && buf[5] == L':') {
         trimmed = buf + 4;
     }
+    /* With `/` between its names, as the package joins every path it makes from one (`real(dir) == Some(dir)`):
+       Windows takes either. */
+    for (wchar_t *c = trimmed; *c; ++c) if (*c == L'\\') *c = L'/';
     char *out = wf_wide_to_utf8(trimmed, length);
     free(buf);
     return out;

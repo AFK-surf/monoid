@@ -111,6 +111,10 @@ decide() {
   # Run the Windows on ARM64 PowerShell installer tests when the test file itself changes (without triggering a station release on main).
   win_installer_test=false
   if has '^cloud/test/install-windows\.test\.ts$'; then win_installer_test=true; fi
+  # Run the station host's tests on Windows (ui-windows, station-win-arm64) when only those tests change, which plan no
+  # station (and release none on main).
+  station_windows_test=false
+  if has '^pion/station-host/(tests/windows_lifecycle\.mjs|host_upkeep/native/command_win_test\.c)$'; then station_windows_test=true; fi
   # G3 (scripts/check.sh's g3_paths, read from there): check-base runs it, and natives-harness builds its harness.
   g3=false
   g3_paths=$(sed -n "s/^ *g3_paths='\(.*\)'\$/\1/p" "$(dirname "${BASH_SOURCE[0]}")/check.sh")
@@ -149,6 +153,7 @@ print() {
     echo "check_mac=$check_mac"
     echo "check_rust=$check_rust"
     echo "win_installer_test=$win_installer_test"
+    echo "station_windows_test=$station_windows_test"
     echo "side_core=$side_core"
     echo "cold_start=$cold_start"
     echo "station_host_macos=$station_host_macos"

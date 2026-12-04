@@ -37,3 +37,12 @@ test("the core's end to end runs run on a branch", () => {
   assert.equal(plan("client/core-ts/e2e/locks.ts").side_core, "true");
   assert.equal(plan("scripts/e2e-local.sh").side_core, "true");
 });
+
+test("the station host's Windows tests alone run them on Windows, releasing no station", () => {
+  for (const f of ["pion/station-host/tests/windows_lifecycle.mjs", "pion/station-host/host_upkeep/native/command_win_test.c"]) {
+    const p = plan(f);
+    assert.equal(p.station_windows_test, "true", f);
+    assert.equal(p.station, "false", f);
+  }
+  assert.equal(plan("pion/station-host/tests/lifecycle.mjs").station_windows_test, "false");
+});

@@ -36,6 +36,12 @@ fn stat(path : String) -> Stat {
   s
 }
 
+// A path with `/` between its names, as real() answers and the package joins them: Windows' own `\` too (a
+// workspace Node stored there, a data directory named so).
+fn slashed(path : String) -> String { slashed_on(path, windows()) }
+
+fn slashed_on(path : String, win : Bool) -> String { if win { path.replace("\\", "/") } else { path } }
+
 fn real(path : String) -> Option[String] {
   let n = ptr_alloc(4L)
   let p = upkeep_real(path.as_cstr(),n)

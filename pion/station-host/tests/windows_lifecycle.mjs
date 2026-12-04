@@ -99,16 +99,26 @@ try {
   const b = await start(2, ports);
   assert.equal((await b.next("taking")).taking, true);
   a.send({ op: "handover" });
-  assert.deepEqual((await a.next("carry")).carry, carry);
+  const carried = (await a.next("carry")).carry;
+  assert.deepEqual(carried, carry);
   assert.deepEqual(await a.ended, [0, null]);
+  // The launcher gives the next what the first handed it (run_windows.rs), which it hands on as it came at its own turn.
+  b.send({ op: "carried", carried });
   // (its ready said before it waited, as it took the channel: lifecycle.pion `acquire`)
   await b.next("serving");
   step("handed over: the first ended 0, the next serving");
   assert.match(await cli("status"), /0\.1\.0/);
+  const c = await start(3, ports);
+  assert.equal((await c.next("taking")).taking, true);
+  b.send({ op: "handover" });
+  assert.deepEqual((await b.next("carry")).carry, carried);
+  assert.deepEqual(await b.ended, [0, null]);
+  await c.next("serving");
+  step("handed over again: what it was given handed on as it came");
 
   // Stopped by its launcher: exit 0, nothing of its own left in run/ but the launcher's ports.json.
-  b.send({ op: "stop" });
-  assert.deepEqual(await b.ended, [0, null]);
+  c.send({ op: "stop" });
+  assert.deepEqual(await c.ended, [0, null]);
   for (const name of ["status.sock", "mcp.json", "hub.json", "health.json"]) {
     await assert.rejects(access(join(runDir, name)), `${name} left behind`);
   }

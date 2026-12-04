@@ -505,12 +505,26 @@ static int hc_nt_open(HANDLE parent, wchar_t *name, ACCESS_MASK access, ULONG di
   return error == ERROR_REPARSE_POINT_ENCOUNTERED ? -ELOOP : -hc_win_errno(error);
 }
 
-// The file a handle is, volume and id (ReFS's 128-bit id where FileIdInfo answers, else the 64-bit index).
+// Whether a file system that refused FileIdInfo has no 128-bit ids to give: one that says it does not do the ask
+// (FAT, an older NTFS), never ReFS, whose 64-bit index is not unique.
+static int hc_no_file_id(HANDLE h, DWORD error) {
+  if (error != ERROR_INVALID_FUNCTION && error != ERROR_NOT_SUPPORTED && error != ERROR_INVALID_PARAMETER) return 0;
+  wchar_t fs[MAX_PATH + 1];
+  if (!GetVolumeInformationByHandleW(h, NULL, 0, NULL, NULL, NULL, fs, MAX_PATH + 1)) return 0;
+  return CompareStringOrdinal(fs, -1, L"ReFS", -1, TRUE) != CSTR_EQUAL;
+}
+
+// The file a handle is, volume and id: the 128-bit id FileIdInfo gives, else, only where the file system has none
+// (hc_no_file_id), the 64-bit index. Any other failure: not known the same.
 static int hc_same_file(HANDLE a, HANDLE b) {
   FILE_ID_INFO ia, ib;
-  if (GetFileInformationByHandleEx(a, FileIdInfo, &ia, sizeof(ia)) &&
-      GetFileInformationByHandleEx(b, FileIdInfo, &ib, sizeof(ib)))
+  int got_a = GetFileInformationByHandleEx(a, FileIdInfo, &ia, sizeof(ia));
+  DWORD error_a = got_a ? 0 : GetLastError();
+  int got_b = GetFileInformationByHandleEx(b, FileIdInfo, &ib, sizeof(ib));
+  DWORD error_b = got_b ? 0 : GetLastError();
+  if (got_a && got_b)
     return ia.VolumeSerialNumber == ib.VolumeSerialNumber && !memcmp(&ia.FileId, &ib.FileId, sizeof(ia.FileId));
+  if (got_a || got_b || !hc_no_file_id(a, error_a) || !hc_no_file_id(b, error_b)) return 0;
   BY_HANDLE_FILE_INFORMATION fa, fb;
   return GetFileInformationByHandle(a, &fa) && GetFileInformationByHandle(b, &fb) &&
          fa.dwVolumeSerialNumber == fb.dwVolumeSerialNumber && fa.nFileIndexHigh == fb.nFileIndexHigh &&

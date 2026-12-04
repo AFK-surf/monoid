@@ -274,7 +274,9 @@ this workspace, the packages it links and its pion.lock's compiler). Its pion.lo
 (`_WIN32` halves), never a POSIX function Pion declares itself (`kill`, `waitpid`, `link`, `renameat`: MinGW has none
 of them, and the link fails). `tests/windows_lifecycle.mjs` runs it where Windows runs it (`pipeline.yml`'s `ui-windows`
 on x64, `station-win-arm64` on ARM64): its id, a start on the launcher's named pipe with its status socket and run
-lock, a hand-over between two and a stop ending 0.
+lock, two hand-overs (what the launcher gave each handed on as it came) and a stop ending 0. `ui-windows` also runs
+`host_upkeep/native/command_win_test.c` (a program found on a PATH of Chinese directory names under code page 1252:
+the wide API throughout); a change to either test alone runs both jobs (`scripts/plan.sh` `station_windows_test`).
 
 The native stream contract uses small socket buffers, real OS threads and a
 child process group. Run it with assertions enabled. Set

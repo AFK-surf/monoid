@@ -35,7 +35,7 @@ fn AcpProcess::new(io : AgentIo, spec : station_drivers::DriverLaunchSpec, input
 // it: `initialize` (what the runtime asks then: acp_runtimes.pion `initialized`), `session/load` of the session it
 // keeps or `session/new`, what it runs with (`opened`), then the prompt, ended by its answer.
 fn acp_turn(w : World, child : proc::Child, spec : station_drivers::DriverLaunchSpec, prompt : String, input : RunnerInput, stop : host_runtime::CancelToken) -> Result[Unit,String] {
-  let p = AcpProcess::new(child_io(w,child,100),spec,input,agy_state(spec,input.data,input.key)?)
+  let p = AcpProcess::new(child_io(w,child,100,stop),spec,input,agy_state(spec,input.data,input.key)?)
   let result = acp_exchange(w,p,spec,prompt,input,stop)
   match result { Err(e) => p.kept.cut_short(host_runtime::cancelled(stop),e); Ok(_) => () }
   p.state.close(w)

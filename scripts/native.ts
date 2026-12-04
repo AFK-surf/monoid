@@ -235,6 +235,7 @@ const STATION_HOST_INPUTS = [
   "pion/station-host",
   "pion/station/packages",
   ":(exclude,glob)pion/station-host/**/*_test.pion",
+  ":(exclude,glob)pion/station-host/**/*_test.c",
   ":(exclude,glob)pion/station-host/**/tests/**",
   ":(exclude,glob)pion/station-host/**/integration/**",
   ":(exclude,glob)pion/station-host/**/AGENTS.md",

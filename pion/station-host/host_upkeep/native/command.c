@@ -197,16 +197,24 @@ static int cmd_launch_env(char **argv, int argc, cmd_launch_t *l) {
 
     /* The program. */
     const char *name = argv[i];
-    char found[MAX_PATH * 2];
+    char found[MAX_PATH * 3 + 1]; /* a MAX_PATH name in UTF-8 */
     found[0] = 0;
     if (strpbrk(name, "\\/:")) {
         if (strlen(name) >= sizeof found) return 0;
         strcpy(found, name);
     } else {
-        char own[32767];
+        /* UTF-8 throughout, looked at through the wide API: the ANSI one (GetEnvironmentVariableA,
+           GetFileAttributesA) reads a directory named outside the system's code page (a Chinese user name
+           under 1252) as another, and finds nothing there. */
+        char *own = NULL;
         if (!path) {
-            DWORD n = GetEnvironmentVariableA("PATH", own, (DWORD)sizeof own);
-            path = n > 0 && n < sizeof own ? own : "";
+            wchar_t *wown = (wchar_t *)malloc(32767 * sizeof(wchar_t));
+            own = (char *)malloc(32767 * 3 + 1);
+            DWORD n = wown && own ? GetEnvironmentVariableW(L"PATH", wown, 32767) : 0;
+            int u = n > 0 && n < 32767 ? WideCharToMultiByte(CP_UTF8, 0, wown, (int)n, own, 32767 * 3, NULL, NULL) : 0;
+            if (own) own[u > 0 ? u : 0] = 0;
+            free(wown);
+            path = own ? own : "";
         }
         static const char *const exts[] = { ".exe", ".cmd", ".bat" };
         for (const char *dir = path; *dir && !found[0]; ) {
@@ -215,11 +223,14 @@ static int cmd_launch_env(char **argv, int argc, cmd_launch_t *l) {
             for (int k = 0; k < 3 && dn > 0 && !found[0]; ++k) {
                 if (dn + 1 + strlen(name) + 4 >= sizeof found) break;
                 snprintf(found, sizeof found, "%.*s\\%s%s", (int)dn, dir, name, exts[k]);
-                DWORD at = GetFileAttributesA(found);
+                wchar_t *wf = cmd_wide(found);
+                DWORD at = wf ? GetFileAttributesW(wf) : INVALID_FILE_ATTRIBUTES;
+                free(wf);
                 if (at == INVALID_FILE_ATTRIBUTES || (at & FILE_ATTRIBUTE_DIRECTORY)) found[0] = 0;
             }
             dir += dn + (end ? 1 : 0);
         }
+        free(own);
         if (!found[0]) return 0;
     }
     size_t fl = strlen(found);

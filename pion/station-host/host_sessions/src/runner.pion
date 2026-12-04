@@ -78,7 +78,7 @@ fn run_child(w : World, spec : station_drivers::DriverLaunchSpec, prompt : Strin
           }
         }
       })
-      let result = if ready.recv() == Some(true) { match spec.runtime { Agy | Devin | Hermes | Kiro | Grok => acp_turn(w,child,spec,prompt,input,stop); _ => direct_claude(w,child,prompt,input,env) } } else { Err("cannot watch agent cancellation") }
+      let result = if ready.recv() == Some(true) { match spec.runtime { Agy | Devin | Hermes | Kiro | Grok => acp_turn(w,child,spec,prompt,input,stop); _ => direct_claude(w,child,prompt,input,env,stop) } } else { Err("cannot watch agent cancellation") }
       let _ = outcome.send(result)
       host_runtime::cancel(finished)
     })
@@ -94,7 +94,7 @@ fn write_line(w : World, child : proc::Child, line : String) -> Result[Unit,Stri
 
 enum AgentOutput { Out(Bytes); ErrorStream(Bytes); Closed; Idle }
 
-fn direct_claude(w : World, child : proc::Child, prompt : String, input : RunnerInput, env : Map[String,String]) -> Result[Unit,String] {
+fn direct_claude(w : World, child : proc::Child, prompt : String, input : RunnerInput, env : Map[String,String], stop : host_runtime::CancelToken) -> Result[Unit,String] {
   let read = fn() -> Result[AgentOutput,String] {
     match proc::child_read_stderr_timeout(w,child,65536,0)? {
       Data(bytes) => return Ok(ErrorStream(bytes))
@@ -102,7 +102,7 @@ fn direct_claude(w : World, child : proc::Child, prompt : String, input : Runner
     }
     match proc::child_read_stdout_timeout(w,child,8192,50)? {
       Data(bytes) => Ok(Out(bytes))
-      Timeout => Ok(Idle)
+      Timeout => waited(stop)
       Eof => match proc::child_read_stderr_timeout(w,child,65536,0)? { Data(bytes) => Ok(ErrorStream(bytes)); _ => Ok(Closed) }
     }
   }

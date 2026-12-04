@@ -11,7 +11,9 @@ extern "C" fn rename(old : Ptr,new : Ptr) -> Int
 
 // Resolve the configured data prefix only. Links below sessions still have
 // to pass the workspace's exact canonical path check.
-fn archive_path(data : String,path : String) -> String {
+fn archive_path(given_data : String,given : String) -> String {
+  let data = slashed(given_data)
+  let path = slashed(given)
   if path.starts_with(data + "/sessions/") {
     match real(data) { Some(root) => return root + path.slice(data.length(),path.length()); None => () }
   }
