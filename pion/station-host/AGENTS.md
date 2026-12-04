@@ -21,7 +21,7 @@ through `Handler::Later`, never by blocking it. Standalone `update` CLI
 Members' devices reach the station only through host_mesh's member door: a business package serves the
 `MemberAsk`s it is handed (host_sessions: chats, the vault's routes, the drive's) for the `Viewer` they carry, within that
 viewer's workspace, answering with headers of its own where it has them (`MemberAsk::answer_headers`: a drive read's
-`stillfail-total`). Members' `/drive/*` (api/routes/drive.ts, routes/transfers.ts) is host_connects' drive on
+`stillfail-total`; a keyed write's retry given them again, host_mesh `told_headers`). Members' `/drive/*` (api/routes/drive.ts, routes/transfers.ts) is host_connects' drive on
 host_sessions' wait pool, sharing the station door's transfers and grants (`ConnectsHandle.drive`): a joined
 workspace has its own pinned folders (`drive.workspaces[<id>]`), every folder only a home member who may write, a
 member's transfers their own; no `/drive/watch` over the door (`watch: false`), the app reading a folder as it shows it.

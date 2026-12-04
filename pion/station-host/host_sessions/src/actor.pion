@@ -36,7 +36,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
   let group_bridge = host_connects::GroupBridge::new()
   let group_shell = host_connects::GroupShellTransport::new()
   let group_router = GroupShellRouter::new()
-  let owner = TurnOwner::{rooms:rooms,inbox_changed:false,assets:assets,failed_input:Map::new(),quota_generation:Map::new(),warm:Map::new(),left:Map::new(),warm_count:count,warm_grace:grace,accounts:Map::new(),events:events,active:Map::new(),box:box,data:data,port:port,archived:[],borrow:Borrowing::new(share),comma_bridge:comma_bridge.clone(),group_bridge:group_bridge.clone(),owner_active:OwnerActivity::new(),tar_waiters:Map::new(),tar_lock_waiters:Map::new(),next_tar_id:usage_shell_id+1L,stop:stop,copies:copies,once:host_mesh::OnceBook::new(data=data)}
+  let owner = TurnOwner::{rooms:rooms,inbox_changed:false,assets:assets,failed_input:Map::new(),quota_generation:Map::new(),warm:Map::new(),left:Map::new(),warm_count:count,warm_grace:grace,accounts:Map::new(),events:events,active:Map::new(),box:box,data:data,port:port,archived:[],borrow:Borrowing::new(share),comma_bridge:comma_bridge.clone(),group_bridge:group_bridge.clone(),owner_active:OwnerActivity::new(),tar_waiters:Map::new(),tar_lock_waiters:Map::new(),next_tar_id:usage_shell_id+1L,stop:stop,copies:copies,once:host_mesh::OnceBook::new(data=data),names:Map::new()}
   match owner.once.take_up() { Some(e) => io_eprintln(w,e); None => () }
   take_up_left(w,db,owner,grace)
   // (each home's transcripts in the one shared place, before a turn writes any: agenthome/module.ts)
@@ -236,6 +236,8 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
               _ => break
             }
             if ask.method == "GET" && (ask.path == "/events" || ask.path.starts_with("/events?")) { remoting.events.open(ask,fn(v : host_mesh::Viewer) -> String { base_codec::json_stringify(overview_for(Some(v))) }); continue }
+            // (who asks is remembered by name, as admin.ts `handle`: what chats show of people who wrote)
+            if ask.viewer.name != "" { owner.names.set(ask.viewer.email,ask.viewer.name) }
             match member_refused(w,owner.data,db,ask) { Some(r) => { ask.answer(r.status,"application/json",r.body); continue }; None => () }
             // (a keyed write answered once, after it was checked theirs: admin.ts `handle`)
             let ask = match owner.once.take(ask,path_of(ask)) { Some(a) => a; None => continue }

@@ -72,6 +72,19 @@ test("members' drive over the member door: upload, list, read whole with its hea
     assert.equal(typeof read.headers["content-type"], "string");
     assert.equal(read.headers["cache-control"], "no-store");
     assert.ok(read.body.equals(bytes), `read back ${read.body.length} bytes, as uploaded`);
+    // (every answer says the station keeps keyed writes to once, and its build, as admin.ts `handle`)
+    assert.equal(read.headers["stillfail-idempotent"], "1");
+    assert.equal(read.headers["stillfail-build"], "0.1.9400");
+
+    // A keyed drive write is done once: its retry is given the first answer, its headers too, nothing made twice.
+    const mk = () => adminRaw(home.conn, "POST", "/drive/mkdir", { "content-type": "application/json", "idempotency-key": "mk1" }, Buffer.from(JSON.stringify({ root: homeRoot, path: "made" })));
+    const made = await mk();
+    assert.equal(made.status, 200, made.body.toString());
+    const again = await mk();
+    assert.equal(again.status, 200, again.body.toString());
+    assert.deepEqual(again.body, made.body);
+    assert.equal(again.headers["content-type"], made.headers["content-type"]);
+    assert.equal(again.headers["stillfail-idempotent"], "1");
 
     // A read-only member writes nothing.
     const refused = await adminRaw(looker.conn, "PUT", "/drive/upload" + q({ root: homeRoot, path: "x.bin", id: "u2", offset: "0", total: "1" }), {}, Buffer.from("x"));
@@ -85,6 +98,14 @@ test("members' drive over the member door: upload, list, read whole with its hea
       assert.equal(r.status, 404, `${m} ${path}: ${r.body.toString()}`);
       assert.equal(json(r.body).code, "not_a_root");
     }
+    // Every folder of the machine is browsed only by a home member who may write: a read-only one and a joined one are
+    // refused (no folder of theirs listed).
+    for (const conn of [looker.conn, joined.conn]) {
+      const r = await adminRaw(conn, "GET", "/drive/folders" + q({ path: "/" }));
+      assert.equal(r.status, 403, r.body.toString());
+      assert.ok(!("entries" in json(r.body)), r.body.toString());
+    }
+    assert.equal((await adminRaw(home.conn, "GET", "/drive/folders" + q({ path: homeRoot }))).status, 200);
     // It pins its own (config.json `drive.workspaces.w2`), the home's left as they were.
     const pinned = await adminRaw(joined.conn, "PUT", "/drive/roots", { "content-type": "application/json" }, Buffer.from(JSON.stringify({ roots: [joinedRoot, joinedNew] })));
     assert.equal(pinned.status, 200, pinned.body.toString());

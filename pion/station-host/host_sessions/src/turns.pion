@@ -69,6 +69,8 @@ struct TurnOwner {
   copies : Option[host_upkeep::CopiesHandle]
   // Members' keyed writes, each answered once, after what is asked was checked theirs (host_mesh member_once.pion).
   once : host_mesh::OnceBook
+  // People's names as their credentials say them, by email (admin.ts `names`): what a member's reads show of who wrote.
+  names : Map[String,String]
 }
 
 fn SessionEngine::store(self : SessionEngine, name : String, args : Array[base_codec::Json]) -> Result[Unit,String] {

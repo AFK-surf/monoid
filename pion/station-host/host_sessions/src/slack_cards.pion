@@ -1,5 +1,6 @@
 import "base_codec"
 import "host_connects"
+import "host_shim"
 import "host_upkeep"
 import "sql_db"
 import "station_common"
@@ -280,9 +281,11 @@ fn slack_pressed(w : World, db : sql_db::Db, data : String, pool : WaitPool, ans
   if said == "" { job(words.tr(if field { "station.feishu.answerEmpty" } else { "station.slack.chooseFirst" }, []), ""); return false }
   if answered.seen.contains(asked) { job(words.tr("station.feishu.answeredBefore", []), ""); return false }
   answered.add(asked)
-  let ts = { let t = slack_press_ts(payload); if t != "" { t } else { (clock_now_ms(w).to_double() / 1000.0).to_string() } }
+  // (the press's own time, else now as Slack says a ts: `(wall.now() / 1000).toFixed(6)`, the wall clock's)
+  let ts = { let t = slack_press_ts(payload); if t != "" { t } else { let ms = host_shim::wall_ms(); (ms / 1000L).to_string() + "." + (1000000L + (ms % 1000L) * 1000L).to_string().slice(1, 7) } }
   let message = host_connects::ConnectInboundEvent::{ ..ev, kind: "slack", channel: channel, thread_ts: thread, message_ts: ts, author: user, text: said, is_mention: true }
-  match handle_connect_inbound_in_db(db, data, home_workspace(w, data), clock_now_ms(w), message) {
+  // (said whether or not a chat takes it, as surface.ts's handler: the card changed either way)
+  match handle_connect_inbound_in_db(db, data, home_workspace(w, data), host_shim::wall_ms(), message) {
     Ok(taken) => { job("", said); taken }
     Err(e) => {
       io_eprintln(w, "slack card answer not taken: " + e)
