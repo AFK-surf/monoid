@@ -370,6 +370,8 @@ pub fn execute_drive_http(
   params : Map[String, String],
   body_raw : String,
   done : host_http::Pending,
+  // Where a file sent in a chat waits for its message (host_sessions `upload_place`): none, no `/drive/stage`.
+  stage_into : Option[(String) -> Result[(String, String), String]] = None,
 ) -> Unit {
   let eff_anywhere = viewer.home && viewer.allow_anywhere
   if action == "read" {
@@ -467,9 +469,12 @@ pub fn execute_drive_http(
     "stage" => {
       let j = match base_codec::json_parse(body_raw) { Ok(v) => v; Err(_) => base_codec::json_null() }
       let zip = station_common::json_bool_field(j, "zip").unwrap_or(false)
-      match drive_op_stage(w, data, viewer, station_common::json_str_field(j, "root").unwrap_or(""), station_common::json_str_field(j, "path").unwrap_or(""), zip, eff_anywhere) {
-        Ok(v) => json_ok_reply(v)
-        Err(e) => reply_drive_err(e)
+      match stage_into {
+        None => reply_drive_err(d_err(404, "not_found", "this station does not stage files to send"))
+        Some(into) => match drive_op_stage(w, data, viewer, station_common::json_str_field(j, "root").unwrap_or(""), station_common::json_str_field(j, "path").unwrap_or(""), zip, eff_anywhere, into) {
+          Ok(v) => json_ok_reply(v)
+          Err(e) => reply_drive_err(e)
+        }
       }
     }
     "grant" => {

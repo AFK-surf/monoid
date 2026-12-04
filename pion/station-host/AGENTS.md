@@ -26,7 +26,8 @@ host_sessions' wait pool, sharing the station door's transfers and grants (`Conn
 workspace has its own pinned folders (`drive.workspaces[<id>]`), every folder (the picker, pinning roots, zips) only a
 home member who may write, roots pinned through host_upkeep's `update_config`, a member's transfers their own, `GET
 /overview`'s drive `GET /drive`'s (host_connects `drive_view.pion`); a zip is made apart in the temporary files and read
-from its own `root`; `transfers: false` until copies between stations are made here; no `/drive/watch` over the door
+from its own `root`; a file or folder sent in a chat (`POST /drive/stage`) waits where uploads wait, named and placed
+by host_sessions `upload_place` as an upload is, so a message takes it as it takes one; `transfers: false` until copies between stations are made here; no `/drive/watch` over the door
 (`watch: false`), the app reading a folder as it shows it.
 Full-duplex member streams (`head.terminal`, `head.adb`) are classified on the first head line
 and dispatched via `DuplexQueue[MemberDuplexOpen]`; Phone `op: "share"` hands private `AF_UNIX` `socketpair(2)`

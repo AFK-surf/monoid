@@ -6,9 +6,10 @@
 // overview-workspaces.test.ts.
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { randomBytes } from "node:crypto";
+import { DatabaseSync } from "node:sqlite";
 import { loadAddon } from "../../../../station/src/mesh/endpoint.ts";
 import { adminRaw, makeGrantKeysAndSigner, openAdminConn } from "./member-door.ts";
 import { stationDir, fresh, plane, launch, given, readJson, binOf, setupRetireHarness, skip } from "./fault-replica-retire-harness.ts";
@@ -20,7 +21,10 @@ const json = (b: Buffer) => JSON.parse(b.toString("utf8"));
 test("members' drive over the member door: upload, list, read whole with its headers; read-only and other workspaces refused", { skip, timeout: 45000 }, async () => {
   const { grantKeys, signMemberJwt } = makeGrantKeysAndSigner();
   const [homeRoot, joinedRoot, joinedNew] = [fresh("home-root"), fresh("joined-root"), fresh("joined-new")];
-  const a = stationDir({ language: "en", drive: { roots: [homeRoot], workspaces: { w2: [joinedRoot] } } });
+  const a = stationDir({
+    language: "en", drive: { roots: [homeRoot], workspaces: { w2: [joinedRoot] } },
+    profiles: [{ id: "p", name: "p", runtime: "claude", home: "homes/p", access: { kind: "anthropic-api", key: "sk-ant-fixture-key" }, models: ["claude-opus-5-5"] }],
+  });
   const peers = [{ id: a.id, name: "a", ips: [] as string[] }];
   const membership = {
     workspace: "w1", workspace_name: "Home", name: "a", peers, grant_keys: grantKeys,
@@ -158,6 +162,35 @@ test("members' drive over the member door: upload, list, read whole with its hea
     assert.ok(back.body.includes(Buffer.from("inside the report")));
     assert.deepEqual(readFileSync(join(homeRoot, "Report.zip")), sentinel, "the file beside it untouched");
     assert.equal((await adminRaw(looker.conn, "POST", "/drive/zip", { "content-type": "application/json" }, Buffer.from(JSON.stringify({ root: homeRoot, path: "Report" })))).status, 403);
+
+    // A drive's file, and a folder zipped, sent in a chat as the app sends them (composer.ts): staged where uploads wait,
+    // then named by a message, which takes each into the chat's own uploads as it takes an upload.
+    const opened = await adminRaw(home.conn, "POST", "/sessions", { "content-type": "application/json" }, Buffer.from(JSON.stringify({ runtime: "claude", profile: "p" })));
+    assert.equal(opened.status, 200, opened.body.toString());
+    const chat = json(opened.body);
+    const thread = chat.thread?.id ?? chat.thread?.thread?.id;
+    assert.ok(Number.isInteger(thread), opened.body.toString());
+    const stagedFile = await adminRaw(home.conn, "POST", "/drive/stage", { "content-type": "application/json" }, Buffer.from(JSON.stringify({ root: homeRoot, path: "Report/a.txt" })));
+    assert.equal(stagedFile.status, 200, stagedFile.body.toString());
+    const stagedZip = await adminRaw(home.conn, "POST", "/drive/stage", { "content-type": "application/json" }, Buffer.from(JSON.stringify({ root: homeRoot, path: "Report", zip: true })));
+    assert.equal(stagedZip.status, 200, stagedZip.body.toString());
+    const [sf, sz] = [json(stagedFile.body), json(stagedZip.body)];
+    assert.equal(sf.name, "a.txt");
+    assert.equal(sz.name, "Report.zip");
+    for (const st of [sf, sz]) assert.equal(dirname(st.path), join(a.data, "uploads"), `${st.path}: waiting where uploads wait`);
+    const zipBytes = readFileSync(sz.path);
+    const sent = await adminRaw(home.conn, "POST", `/threads/${thread}/messages`, { "content-type": "application/json" }, Buffer.from(JSON.stringify({ text: "from the drive", attachments: [sf, sz] })));
+    assert.equal(sent.status, 200, sent.body.toString());
+    const db = new DatabaseSync(join(a.data, "stillfail.db"), { readOnly: true, timeout: 5000 });
+    try {
+      const shown = JSON.parse((db.prepare("SELECT attachments FROM entries WHERE thread=? AND text='from the drive'").get(thread) as any).attachments);
+      assert.deepEqual(shown.map((x: any) => x.name), ["a.txt", "Report.zip"]);
+      assert.deepEqual(readFileSync(shown[0].path), Buffer.from("inside the report\n"), "the file read back from the chat as it was");
+      assert.deepEqual(readFileSync(shown[1].path), zipBytes, "the zip read back from the chat whole");
+      assert.equal(readFileSync(shown[1].path).readUInt32LE(0), 0x04034b50);
+    } finally {
+      db.close();
+    }
     // Its transfers are its own: none yet.
     assert.deepEqual(json((await adminRaw(joined.conn, "GET", "/drive/transfers")).body), { transfers: [] });
   } finally {

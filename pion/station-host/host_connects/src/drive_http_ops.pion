@@ -116,12 +116,15 @@ fn read_dir_names(path : String) -> Option[Array[String]] {
   let n = if ptr_is_null(p) { 0 } else { ptr_read_i32(lp, 0L) }
   ptr_free(lp)
   if ptr_is_null(p) { return None }
-  let raw = if n > 0 { bytes_from_ptr(p, n).to_string() } else { "" }
+  let raw = if n > 0 { bytes_from_ptr(p, n) } else { Bytes::new(0) }
   ptr_free(p)
+  // (each name ended by a NUL: a line break is a name's own)
   let out : Array[String] = []
-  if raw != "" {
-    for line in raw.split("\n") {
-      if line != "" { out.push(line) }
+  let mut from = 0
+  for i in 0..<raw.length() {
+    if raw[i].to_int() == 0 {
+      if i > from { out.push(station_common::slice_bytes_str(raw, from, i)) }
+      from = i + 1
     }
   }
   Some(out)

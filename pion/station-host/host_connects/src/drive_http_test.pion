@@ -166,3 +166,16 @@ test "a folder's zip: names in UTF-8, empty folders kept, too much refused and n
   }
   let _ = remove_path_tree_strict(base, [])
 }
+
+test "a folder's names are read whole, a line break in one too" {
+  let base = make_temp_dir("drv-zip-nl")
+  let root = base + "/root"
+  debug_assert(hc_mkdir_p((root + "/Report").as_cstr()) == 0, "mkdir")
+  debug_assert(write_atomic_bytes(root + "/Report/a\nb.txt", "two lines in a name".to_bytes()), "write a name with a line break")
+  debug_assert(read_dir_names(root + "/Report").unwrap_or([]) == ["a\nb.txt"], "one name, as it is")
+  let files : Array[(String, Bytes)] = []
+  let root_real = path_realpath_opt(root).unwrap_or(root)
+  debug_assert(collect_zip_files_safe(root + "/Report", "Report", root_real, [], files).is_ok(), "zipped, not refused as missing")
+  debug_assert(files.length() == 2 && files[1].0 == "Report/a\nb.txt" && files[1].1.to_string() == "two lines in a name", "its bytes under its own name")
+  let _ = remove_path_tree_strict(base, [])
+}

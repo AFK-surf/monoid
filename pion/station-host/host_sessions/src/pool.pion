@@ -2,6 +2,7 @@ import "base_codec"
 import "host_connects"
 import "host_http"
 import "host_mesh"
+import "host_shim"
 import "http"
 import "host_runtime"
 import "host_upkeep"
@@ -133,7 +134,8 @@ fn MemberDrive::run(self : MemberDrive, w : World) -> Unit {
     params.set(http_decode(k),http_decode(v))
   }
   let ch : Channel[host_http::Headed] = Channel::new(1)
-  host_connects::execute_drive_http(w,self.data,viewer,self.drive,self.action,params,self.ask.body,host_http::Pending::headed(ch))
+  let data = self.data
+  host_connects::execute_drive_http(w,data,viewer,self.drive,self.action,params,self.ask.body,host_http::Pending::headed(ch),stage_into=Some(fn(name : String) -> Result[(String,String),String] { upload_place(data,name,host_shim::wall_ms()) }))
   match ch.try_recv() {
     Ok(Some(h)) => {
       let headers = h.headers.to_array()

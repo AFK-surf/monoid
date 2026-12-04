@@ -30,6 +30,7 @@ int hc_path_stat(const char *path, int follow, int64_t *out_size, int64_t *out_m
   return 1;
 }
 
+// A folder's names, each ended by a NUL (a name may hold any other byte, a line break too).
 char *hc_path_read_dir(const char *path, int32_t *out_len) {
   if (out_len) *out_len = 0;
   if (!path || path[0] == '\0') return NULL;
@@ -50,7 +51,7 @@ char *hc_path_read_dir(const char *path, int32_t *out_len) {
     }
     memcpy(buf + used, ent->d_name, n);
     used += n;
-    buf[used++] = '\n';
+    buf[used++] = '\0';
   }
   closedir(d);
   buf[used] = '\0';
