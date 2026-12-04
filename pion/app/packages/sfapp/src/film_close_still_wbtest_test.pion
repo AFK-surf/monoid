@@ -317,3 +317,219 @@ test "a film closed shows its player or a picture where it is in every frame til
     }
   }
 }
+
+///|
+test "a film closed after a shell remount (landscape and back to portrait): flies back without deadlocking on leaving_pic decode" {
+  let r = fc_opened(2, 390.0, FcDecode::{ name: "decoded a frame late", answer: fn(seen, _, _) { if seen >= 1 { 1 } else { 0 } } })
+  let t = r.t
+  let vw = mbt_compat::opt_unwrap(sfbase::viewer.get())
+  let id = vw.thumb_id()
+  // Switch shells (Stacked -> Taped/Paned -> Stacked) while the video viewer stays open: `image_layer` and
+  // `film_shared` remount before the newly mounted chat page lays out its thumbnail (`tree_thumb_seen == false`).
+  t.resize(844.0, 390.0)
+  t.run_for(ui::move_most_ms)
+  t.resize(390.0, 844.0)
+  t.run_for(ui::move_most_ms)
+  if vw.tree_layers < 3 {
+    panic("expected shell remount to increment tree_layers, got \{vw.tree_layers}")
+  }
+  r.read = t.views().length()
+  fc_back(r)
+  let start = r.close.v
+  let mut flew = false
+  while (sfbase::viewer.get() is Some(_) || sfbase::pv_leaving.get() is Some(_) || t.flight_of(id) is Some(_)) &&
+  t.time() < start + ui::move_most_ms * 6.0 {
+    fc_frame(r, "shell remount")
+    if t.flight_of(id) is Some(_) {
+      flew = true
+    }
+  }
+  if r.faults != [] {
+    panic("shell remount faults: \{r.faults.length()}")
+  }
+  if !r.grabbed {
+    panic("shell remount: expected grabbed frame")
+  }
+  if !flew {
+    panic("shell remount: expected film_shared to stay mounted and fly back into thumbnail")
+  }
+  if !(sfbase::viewer.get() is Option::None && sfbase::pv_leaving.get() is Option::None) {
+    panic("shell remount: viewer deadlocked instead of closing")
+  }
+  if !r.closed {
+    panic("shell remount: player not closed")
+  }
+}
+
+///|
+test "a film waiting for close frame grab or decode stays modal: tapping top-left does not click through to the chat or home underneath" {
+  let allow_decode = mbt_compat::ref_new(false)
+  let r = fc_opened(2, 390.0, FcDecode::{ name: "gated decode", answer: fn(_, _, _) { if allow_decode.v { 1 } else { 0 } } })
+  let t = r.t
+  let vw = mbt_compat::opt_unwrap(sfbase::viewer.get())
+  let id = vw.thumb_id()
+  if !(sfbase::app.nav.top() is sfbase::Page::Chat(_)) {
+    panic("expected chat page under video viewer")
+  }
+  // Close by back: enters ClosePhase::Grabbing; do NOT answer OUTSIDE_GRAB yet.
+  fc_back(r)
+  t.frame()
+  match vw.close_phase.untracked() {
+    sfbase::ClosePhase::Grabbing(_) => ()
+    _ => panic("expected Grabbing phase before host answers")
+  }
+  if !vw.occupies_screen() {
+    panic("viewer must remain modal (occupies_screen) while Grabbing")
+  }
+  // Tap top-left (where chat's `<` back button and home's 待处理 bell sit) repeatedly while Grabbing.
+  t.tap(24.0, 56.0)
+  t.frame()
+  t.tap(24.0, 56.0)
+  t.frame()
+  if !(sfbase::app.nav.top() is sfbase::Page::Chat(_)) {
+    panic("click-through during Grabbing popped chat page!")
+  }
+  // Now answer OUTSIDE_GRAB -> enters ClosePhase::Decoding (decode still held).
+  let frame = sffixture::fixture_file_png("演示录屏.mp4")
+  t.view_said("{\"still\":{\"view\":\{r.view}},\"b\":\"\{hex_bytes(frame)}\"}") |> ignore
+  t.frame()
+  match vw.close_phase.untracked() {
+    sfbase::ClosePhase::Decoding(_, _) => ()
+    _ => panic("expected Decoding phase while image decode pending")
+  }
+  if !vw.occupies_screen() {
+    panic("viewer must remain modal (occupies_screen) while Decoding")
+  }
+  // Tap top-left again during Decoding: still must not click through.
+  t.tap(24.0, 56.0)
+  t.frame()
+  if !(sfbase::app.nav.top() is sfbase::Page::Chat(_)) {
+    panic("click-through during Decoding popped chat page!")
+  }
+  // Release decode -> transitions to Leaving, flies back, and closes cleanly while chat stays on top.
+  allow_decode.v = true
+  let start = t.time()
+  while (sfbase::viewer.get() is Some(_) || sfbase::pv_leaving.get() is Some(_) || t.flight_of(id) is Some(_)) &&
+  t.time() < start + ui::move_most_ms * 4.0 {
+    t.frame()
+  }
+  if !(sfbase::viewer.get() is Option::None && sfbase::pv_leaving.get() is Option::None) {
+    panic("viewer did not finish closing after decode completed")
+  }
+  if !(sfbase::app.nav.top() is sfbase::Page::Chat(_)) {
+    panic("chat page should remain active after video closes")
+  }
+}
+
+///|
+test "a second back while a film waits on close frame grab aborts the wait and closes without popping the chat" {
+  let r = fc_opened(2, 390.0, FcDecode::{ name: "never", answer: fn(_, _, _) { 0 } })
+  let t = r.t
+  let vw = mbt_compat::opt_unwrap(sfbase::viewer.get())
+  let id = vw.thumb_id()
+  // First back starts Grabbing; host does not answer.
+  fc_back(r)
+  t.frame()
+  match vw.close_phase.untracked() {
+    sfbase::ClosePhase::Grabbing(_) => ()
+    _ => panic("expected Grabbing after first back")
+  }
+  // Second back aborts wait and enters Leaving immediately without popping the chat page underneath.
+  t.back_raw(2, 0.0, t.time())
+  t.frame()
+  if vw.close_phase.untracked() != sfbase::ClosePhase::Leaving {
+    panic("second back should immediately abort Grabbing into Leaving")
+  }
+  if !(sfbase::app.nav.top() is sfbase::Page::Chat(_)) {
+    panic("second back must be consumed by viewer abort, not pop chat page")
+  }
+  let start = t.time()
+  while (sfbase::viewer.get() is Some(_) || sfbase::pv_leaving.get() is Some(_) || t.flight_of(id) is Some(_)) &&
+  t.time() < start + ui::move_most_ms * 4.0 {
+    t.frame()
+  }
+  if !(sfbase::viewer.get() is Option::None && sfbase::pv_leaving.get() is Option::None) {
+    panic("viewer did not close after second back abort")
+  }
+  if !(sfbase::app.nav.top() is sfbase::Page::Chat(_)) {
+    panic("chat page should stay open")
+  }
+}
+
+///|
+test "a film whose close grab or decode never answers fails open on its deadline without black frames or leaks" {
+  // Case A: host never answers OUTSIDE_GRAB.
+  {
+    let r = fc_opened(2, 390.0, FcDecode::{ name: "never", answer: fn(_, _, _) { 0 } })
+    let t = r.t
+    let vw = mbt_compat::opt_unwrap(sfbase::viewer.get())
+    let id = vw.thumb_id()
+    r.close.v = t.time()
+    t.back_raw(2, 0.0, t.time())
+    let start = r.close.v
+    // Advance frames without ever answering OUTSIDE_GRAB.
+    while (sfbase::viewer.get() is Some(_) || sfbase::pv_leaving.get() is Some(_) || t.flight_of(id) is Some(_)) &&
+    t.time() < start + sfbase::close_grab_wait_ms + ui::move_most_ms * 4.0 {
+      t.frame()
+      let lines = t.views()
+      for k in r.read..<lines.length() {
+        let l = lines[k]
+        if l.starts_with("place \{r.view} ") {
+          r.shown = !l.ends_with(" hidden")
+        } else if l == "close \{r.view}" {
+          r.shown = false
+          r.closed = true
+        }
+      }
+      r.read = lines.length()
+      if !r.shown && !fc_picture_drawn(r) {
+        r.faults.push("black frame during grab timeout")
+      }
+    }
+    if r.faults != [] {
+      panic("grab timeout had black frames")
+    }
+    if !(sfbase::viewer.get() is Option::None && sfbase::pv_leaving.get() is Option::None) {
+      panic("viewer deadlocked when host never answered OUTSIDE_GRAB")
+    }
+    if !r.closed {
+      panic("player not closed after grab timeout fail-open")
+    }
+    if vw.close_phase.untracked() != sfbase::ClosePhase::Leaving {
+      panic("expected Leaving phase after fail-open")
+    }
+  }
+  // Case B: host answers OUTSIDE_GRAB, but image decode never completes.
+  {
+    let r = fc_opened(2, 390.0, FcDecode::{ name: "never decodes", answer: fn(_, _, _) { 0 } })
+    let t = r.t
+    let vw = mbt_compat::opt_unwrap(sfbase::viewer.get())
+    let id = vw.thumb_id()
+    fc_back(r)
+    let start = r.close.v
+    let mut pic_key = ""
+    while (sfbase::viewer.get() is Some(_) || sfbase::pv_leaving.get() is Some(_) || t.flight_of(id) is Some(_)) &&
+    t.time() < start + sfbase::close_decode_wait_ms + ui::move_most_ms * 4.0 {
+      fc_frame(r, "decode timeout")
+      let k = vw.leaving_pic_key()
+      if k != "" {
+        pic_key = k
+      }
+    }
+    if r.faults != [] {
+      panic("decode timeout had black frames")
+    }
+    if pic_key == "" {
+      panic("expected Decoding phase with grabbed image key")
+    }
+    if ui::has_image(pic_key) {
+      panic("leaked un-decoded leaving_pic \{pic_key} after decode timeout")
+    }
+    if !(sfbase::viewer.get() is Option::None && sfbase::pv_leaving.get() is Option::None) {
+      panic("viewer deadlocked when leaving_pic never decoded")
+    }
+    if !r.closed {
+      panic("player not closed after decode timeout fail-open")
+    }
+  }
+}

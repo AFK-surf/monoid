@@ -181,6 +181,29 @@ pub fn preview_kind(name : String) -> (Option[PKind], String, String) {
 // moved to 00_init_order.pion: dark_muted
 
 ///|
+/// Maximum wait (ms) for the host to answer `grab_shown` when closing a video into its thumbnail before failing open
+/// to fly back with the existing still. Keeps a stalled host from ever feeling frozen while giving normal GPU grabs
+/// (~10-40 ms) ample headroom.
+pub let close_grab_wait_ms : Double = 250.0
+
+///|
+/// Maximum wait (ms) for a grabbed close frame JPEG to finish decoding before failing open to fly back with the
+/// existing still. Strictly above `film_close_still_wbtest`'s slow-decode scenario (`ui::move_most_ms * 2.0`).
+pub let close_decode_wait_ms : Double = ui::move_most_ms * 4.0
+
+///|
+/// Closing lifecycle phase of a `Viewer`: single reactive source of truth for whether the viewer is open, waiting on
+/// a grabbed frame or its decode while still visually occupying the screen (modal, non-inert), or actively vacating
+/// the screen (`Leaving`, inert).
+#derive(Eq)
+pub enum ClosePhase {
+  Open
+  Grabbing(Double)
+  Decoding(String, Double)
+  Leaving
+}
+
+///|
 /// The file open, and how far it has got.
 pub struct Viewer {
   pub station : String
@@ -265,10 +288,8 @@ pub struct Viewer {
   pub mut caught : Bool
   pub mut strip_down : Double
   pub mut start_at : Double
-  pub mut leaving_grab : Bool
   pub mut left_at : Double
-  pub mut leaving_pic : String
-  pub grab_told : signals::Signal[Int]
+  pub close_phase : signals::Signal[ClosePhase]
   pub mut media : Option[player::Media]
   pub mut copied : Int
   pub mut head_w : Double
@@ -932,10 +953,8 @@ pub fn new_viewer(station : String, key : String, a : Attachment, drive : Option
       Some((_, ms)) if drive is Option::None && ms > 0.0 => ms
       _ => -1.0
     },
-    leaving_grab: false,
-    leaving_pic: "",
     left_at: 0.0,
-    grab_told: signals::signal(0),
+    close_phase: signals::signal(ClosePhase::Open),
     media: Option::None,
     copied: 0,
     head_w: 0.0,
@@ -1223,11 +1242,17 @@ struct PreviewOut {
 fn PreviewOut::rest_at(self : PreviewOut, now : Double, frame : Int) -> Double {
   ignore(now)
   ignore(frame)
-  let (fade, tree) = (self.v.fade.ends_at(), self.v.tree_way_end.untracked())
-  if fade > tree {
-    fade
-  } else {
-    tree
+  match self.v.close_phase.untracked() {
+    ClosePhase::Grabbing(started) => started + close_grab_wait_ms
+    ClosePhase::Decoding(_, started) => started + close_decode_wait_ms
+    _ => {
+      let (fade, tree) = (self.v.fade.ends_at(), self.v.tree_way_end.untracked())
+      if fade > tree {
+        fade
+      } else {
+        tree
+      }
+    }
   }
 }
 
@@ -1274,6 +1299,16 @@ pub fn Viewer::let_go(self : Viewer) -> Unit {
   if marks_tab.v is Some(v) && physical_equal(v, self) {
     marks_leave()
   }
+  match self.close_phase.untracked() {
+    ClosePhase::Grabbing(_) =>
+    match self.view() {
+      Some(n) => n.give_up_grab()
+      Option::None => ()
+    }
+    ClosePhase::Decoding(key, _) => pv_frame_dropped(key)
+    _ => ()
+  }
+  self.set_close_phase(ClosePhase::Leaving)
   match self.media {
     Some(m) => {
       m.close()
@@ -1910,15 +1945,15 @@ pub fn Viewer::set_out(self : Viewer, c : ui::Ctx, at : Double) -> Unit {
 
 ///|
 pub fn Viewer::shut(self : Viewer, c : ui::Ctx) -> Unit {
-  if !self.closing {
-    self.closing = true
+  if self.close_phase.untracked() == ClosePhase::Open {
+    let now = viewer_moment(c)
     close_viewer_info(serial=self.serial)
     // closed at once: the one going is only drawn (what was going before it, gone)
     marks_leave()
     leaving_done()
     // (an image's zoom on its way, a double tap's glide or a fling, stops where it is: what it goes back from)
     if self.shown_kind() == Some(KImage) {
-      self.zoom.stop_glide(at=viewer_moment(c))
+      self.zoom.stop_glide(at=now)
     }
     // a chat's video left where it was played to: opened again, on from there, whether it goes back into its
     // thumbnail (which keeps the frame it shows as well, left_with_picture) or fades out, its thumbnail not on the
@@ -1930,21 +1965,15 @@ pub fn Viewer::shut(self : Viewer, c : ui::Ctx) -> Unit {
       // an image of a chat's page made as nodes, its thumbnail drawn: let go of at once, its picture flown back into
       // it by the window's tree (viewer_tree.mbt's image_layer: View::shared, the thumbnail's end that stays), out of
       // the way of the chat's bar and composer as that end is (Tree::stays_clear)
-      // an image of a chat's page made as nodes, its thumbnail drawn: let go of at once, its picture flown back into
-      // it by the window's tree (viewer_tree.mbt's image_layer: View::shared, the thumbnail's end that stays), out of
-      // the way of the chat's bar and composer as that end is (Tree::stays_clear)
       Some(.KImage) if self.in_tree && tree_thumb_seen(self.thumb_id()) => {
         // (the way in's end forgotten: the way back's told as it sets out)
         self.tree_way_end.set(-1.0)
         self.tree_back.set(true)
         // (its way in over: the way back is told by the tree as it sets out, tree_way_told)
         self.tree_way.set(false)
-        self.fade.go(0.0, motion::tween(pv_fade_ms, ease=ui::Ease::Leave), at=viewer_moment(c), loc="src/sfbase/viewer.mbt:2105:9-2105:86@stillfail")
+        self.fade.go(0.0, motion::tween(pv_fade_ms, ease=ui::Ease::Leave), at=now, loc="src/sfbase/viewer.mbt:2105:9-2105:86@stillfail")
+        self.set_close_phase(ClosePhase::Leaving)
       }
-      // a film of a chat's page made as nodes, its thumbnail drawn: the frame it shows grabbed first (its player is the
-      // host's, drawn by none of the tree: the thumbnail keeps that frame, Viewer::left_with_frame), then let go of, the
-      // thumbnail flown back from where its player drew it by the window's tree (viewer_tree.mbt's film_shared); none
-      // to grab, at once with its still
       // a film of a chat's page made as nodes, its thumbnail drawn: the frame it shows grabbed first (its player is the
       // host's, drawn by none of the tree: the thumbnail keeps that frame, Viewer::left_with_frame), then let go of, the
       // thumbnail flown back from where its player drew it by the window's tree (viewer_tree.mbt's film_shared); none
@@ -1952,19 +1981,21 @@ pub fn Viewer::shut(self : Viewer, c : ui::Ctx) -> Unit {
       Some(.KVideo) if self.in_tree && self.chat_file() && tree_thumb_seen(self.thumb_id()) =>
       match self.view() {
         // (still flying in: back from where that has got to at once, no frame grabbed of a player not seen whole)
-        // (still flying in: back from where that has got to at once, no frame grabbed of a player not seen whole)
-        Some(n) if !(self.tree_way.untracked() && viewer_moment(c) < self.tree_way_end.untracked()) && n.here() && n.shown() && !n.grabbing() => {
-          self.grab_set(true)
+        Some(n) if !(self.tree_way.untracked() && now < self.tree_way_end.untracked()) && n.here() && n.shown() && !n.grabbing() => {
+          self.set_close_phase(ClosePhase::Grabbing(now))
           self.left_at = left_from(n)
           c.tell("preview-grab", fn() { n.grab_shown(kept_frame_side) })
         }
-        _ => self.tree_film_back(viewer_moment(c))
+        _ => self.tree_film_back(now)
       }
       // the way in played backwards (web's fp: ease-out on the way in, the same curve run back on the way out): the
       // ground and the picture stay nearly whole at first, then go
-      // the way in played backwards (web's fp: ease-out on the way in, the same curve run back on the way out): the
-      // ground and the picture stay nearly whole at first, then go
-      _ => self.fade.go(0.0, motion::tween(pv_fade_ms, ease=ui::Ease::Leave), at=viewer_moment(c), loc="src/sfbase/viewer.mbt:2124:12-2124:89@stillfail")
+      _ => {
+        self.tree_way_end.set(-1.0)
+        self.tree_way.set(false)
+        self.fade.go(0.0, motion::tween(pv_fade_ms, ease=ui::Ease::Leave), at=now, loc="src/sfbase/viewer.mbt:2124:12-2124:89@stillfail")
+        self.set_close_phase(ClosePhase::Leaving)
+      }
     }
     // (closed: the one going from here, its way said: what follows its going reads where it goes)
     viewer.set(Option::None)
@@ -1974,7 +2005,6 @@ pub fn Viewer::shut(self : Viewer, c : ui::Ctx) -> Unit {
     c.moving(pv_out_mover, ({ let __mbt_asc_1 : PreviewOut = PreviewOut::{ v: self }; __mbt_asc_1 }).as_moving(), what="the preview's way out", loc="src/sfbase/viewer.mbt:2131:5-2131:97@stillfail")
     // the views under the canvas go at once (they cannot fade)
     match self.view() {
-      // (once the frame's builds are over: closed as the back is taken or the marks are put, once)
       // (once the frame's builds are over: closed as the back is taken or the marks are put, once)
       Some(n) => c.tell("preview-pause", fn() { n.pause() })
       Option::None => ()
@@ -1990,11 +2020,16 @@ fn viewer_moment(c : ui::Ctx) -> Double {
 }
 
 ///|
-/// A video back into its thumbnail from the moment `at`.
+/// A video back into its thumbnail from the moment `at` (or fading out when no longer mounted in the window's tree).
 pub fn Viewer::fly_home(self : Viewer, at : Double) -> Unit {
   // (its thumbnail a node of the window's tree: flown back into by the tree, viewer_tree.mbt's film_shared)
   if self.in_tree && self.shown_kind() == Some(KVideo) {
     self.tree_film_back(at)
+  } else {
+    self.set_close_phase(ClosePhase::Leaving)
+    self.tree_way_end.set(-1.0)
+    self.tree_way.set(false)
+    self.fade.go(0.0, motion::tween(pv_fade_ms, ease=.Leave), at=at, loc="src/sfbase/viewer.mbt:2183:3-2183:64@stillfail")
   }
 }
 
@@ -2020,6 +2055,7 @@ fn Viewer::tree_way_told(self : Viewer, start : Double, end : Double, grown : (D
 /// A film whose thumbnail is a node of the window's tree let go of from the moment `at` (its frame grabbed and kept for
 /// that thumbnail, or none to grab): flown back into it by the tree (viewer_tree.mbt's film_shared) as the rest fades.
 fn Viewer::tree_film_back(self : Viewer, at : Double) -> Unit {
+  self.set_close_phase(ClosePhase::Leaving)
   self.tree_way_end.set(-1.0)
   self.tree_back.set(true)
   // (its way in over: the way back is told by the tree as it sets out, tree_way_told)
@@ -2037,14 +2073,17 @@ fn Viewer::player_place(self : Viewer) -> Option[(Double, Double, Double, Double
 }
 
 ///|
-/// A video closing into its thumbnail, its frame grabbed: once here, its picture waited for (leaving_pic: its player
-/// shown, paused, where it is meanwhile, its flight standing under it to have that picture decoded,
-/// Viewer::left_with_picture); none to be had, back with its still: from the moment `at` (the answer's).
+/// A video closing into its thumbnail, its frame grabbed: once here, its picture is decoded ahead (never relying on a
+/// hidden tree node to paint) and waited for while the paused player stays shown (`ClosePhase::Decoding`,
+/// `Viewer::left_with_picture`); none to be had, back with its still from the moment `at` (the answer's).
 pub fn Viewer::left_with_frame(self : Viewer, at : Double) -> Unit {
+  match self.close_phase.untracked() {
+    ClosePhase::Grabbing(_) => ()
+    _ => return
+  }
   let n = match self.view() {
-    Some(n) => n
-    Option::None => {
-      self.grab_set(false)
+    Some(n) if n.here() => n
+    _ => {
       self.fly_home(at)
       return
     }
@@ -2055,10 +2094,9 @@ pub fn Viewer::left_with_frame(self : Viewer, at : Double) -> Unit {
       pv_frames_n.v += 1
       let key = "mem:pv-frame/\{pv_frames_n.v}/\{self.name}"
       ui::add_image(key, jpeg)
-      self.leaving_pic = key
-      self.grab_told.set(self.grab_told.untracked() + 1)
+      ui::image_decode_ahead(key, kept_frame_side)
+      self.set_close_phase(ClosePhase::Decoding(key, at))
     } else {
-      self.grab_set(false)
       self.fly_home(at)
     }
     None => ()
@@ -2066,26 +2104,92 @@ pub fn Viewer::left_with_frame(self : Viewer, at : Double) -> Unit {
 }
 
 ///|
-/// A video closing into its thumbnail, the picture of the frame it showed (leaving_pic) `decoded` or failed: kept
-/// for the thumbnail (with where it was) and gone back with; failed, back with its still: its player hidden as its
-/// flight is drawn, setting out from the moment `at` (the decode's).
+/// A video closing into its thumbnail, the picture of the frame it showed (`ClosePhase::Decoding`) `decoded` or failed:
+/// kept for the thumbnail (with where it was) and gone back with; failed, dropped and back with its still: its player
+/// hidden as its flight is drawn, setting out from the moment `at` (the decode's).
 pub fn Viewer::left_with_picture(self : Viewer, decoded : Bool, at : Double) -> Unit {
-  let key = self.leaving_pic
-  self.leaving_pic = ""
-  self.grab_set(false)
+  let key = match self.close_phase.untracked() {
+    ClosePhase::Decoding(k, _) => k
+    _ => return
+  }
   if decoded {
     pv_frame_keep(self.id(), key, self.left_at)
+  } else {
+    pv_frame_dropped(key)
   }
   self.fly_home(at)
+  if !decoded {
+    pv_frames_sweep(but=self)
+  }
 }
 
 ///|
-/// Whether a video closing into its thumbnail waits for the frame it shows to be grabbed (leaving_grab), told
-/// (grab_told).
-fn Viewer::grab_set(self : Viewer, on : Bool) -> Unit {
-  if self.leaving_grab != on {
-    self.leaving_grab = on
-    self.grab_told.set(self.grab_told.untracked() + 1)
+/// Fail-open escape from `ClosePhase::Grabbing` / `ClosePhase::Decoding`: called on deadline expiry, native view loss,
+/// or a second explicit dismiss so closing a video can never deadlock.
+pub fn Viewer::abort_close_wait(self : Viewer, at : Double) -> Unit {
+  match self.close_phase.untracked() {
+    ClosePhase::Grabbing(_) => {
+      match self.view() {
+        Some(n) => n.give_up_grab()
+        Option::None => ()
+      }
+      self.fly_home(at)
+    }
+    ClosePhase::Decoding(key, _) => {
+      pv_frame_dropped(key)
+      self.fly_home(at)
+      pv_frames_sweep(but=self)
+    }
+    _ => ()
+  }
+}
+
+///|
+/// Single writer for `close_phase` and the legacy `closing` flag.
+pub fn Viewer::set_close_phase(self : Viewer, phase : ClosePhase) -> Unit {
+  self.closing = phase != ClosePhase::Open
+  self.close_phase.set(phase)
+}
+
+///|
+/// Whether this viewer is still waiting for a close frame grab or its decode before visually vacating the screen.
+pub fn Viewer::waiting_close_frame(self : Viewer) -> Bool {
+  match self.close_phase.get() {
+    ClosePhase::Grabbing(_) | ClosePhase::Decoding(_, _) => true
+    _ => false
+  }
+}
+
+///|
+/// Image key of the grabbed frame currently decoding before flight back ("" when none).
+pub fn Viewer::leaving_pic_key(self : Viewer) -> String {
+  match self.close_phase.get() {
+    ClosePhase::Decoding(key, _) => key
+    _ => ""
+  }
+}
+
+///|
+/// Untracked `leaving_pic_key` for memory-sweep checks (`preview_shown`).
+fn Viewer::leaving_pic_untracked(self : Viewer) -> String {
+  match self.close_phase.untracked() {
+    ClosePhase::Decoding(key, _) => key
+    _ => ""
+  }
+}
+
+///|
+/// Whether this viewer currently occupies the screen visually (open, or still opaque while waiting on a close frame
+/// grab/decode): while true, its fullscreen overlay stays modal (`inert = false`) so input cannot leak through to the
+/// underlying page.
+pub fn Viewer::occupies_screen(self : Viewer) -> Bool {
+  match viewer.get() {
+    Some(v) if physical_equal(v, self) => true
+    _ =>
+    match pv_leaving.get() {
+      Some(v) if physical_equal(v, self) => self.waiting_close_frame()
+      _ => false
+    }
   }
 }
 
@@ -2758,7 +2862,7 @@ fn preview_shown(key : String, but? : Viewer) -> Bool {
   let shows = fn(v : Option[Viewer]) {
     match v {
       Some(v) if !(but is Some(b) && physical_equal(b, v)) =>
-      v.image == key || v.preview_image == key || v.leaving_pic == key
+      v.image == key || v.preview_image == key || v.leaving_pic_untracked() == key
       _ => false
     }
   }
