@@ -51,15 +51,15 @@ fn preview_tester(what : String, w? : Double, platform? : Int, finish? : Bool) -
 
 ///|
 test "kinds by name, as the Android app's kindOf" {
-  { let __mbt_aa_23759 = sfbase::preview_kind("a.PNG").0 == Some(sfbase::PKind::KImage); if !(__mbt_aa_23759) { panic("assertion failed at preview_wbtest.mbt:28: expected true") } }
-  { let __mbt_aa_23760 = sfbase::preview_kind("录屏.mov").0 == Some(sfbase::PKind::KVideo); if !(__mbt_aa_23760) { panic("assertion failed at preview_wbtest.mbt:29: expected true") } }
-  { let __mbt_aa_23761 = sfbase::preview_kind("x.pdf").0 == Some(sfbase::PKind::KPdf); if !(__mbt_aa_23761) { panic("assertion failed at preview_wbtest.mbt:30: expected true") } }
-  { let __mbt_aa_23762 = sfbase::preview_kind("Makefile").0 == Some(sfbase::PKind::KCode); if !(__mbt_aa_23762) { panic("assertion failed at preview_wbtest.mbt:31: expected true") } }
-  { let __mbt_aa_23763 = sfbase::preview_kind("app.mts").2; let __mbt_aa_23764 = "ts"; if !(__mbt_aa_23763 == __mbt_aa_23764) { panic("assert_eq failed at preview_wbtest.mbt:32") } }
-  { let __mbt_aa_23765 = sfbase::preview_kind("build.log").0 == Some(sfbase::PKind::KText); if !(__mbt_aa_23765) { panic("assertion failed at preview_wbtest.mbt:33: expected true") } }
-  { let __mbt_aa_23766 = sfbase::preview_kind("备份.bin").0 is Option::None; if !(__mbt_aa_23766) { panic("assertion failed at preview_wbtest.mbt:34: expected true") } }
-  { let __mbt_aa_23767 = codec::looks_like_text(mbt_compat::utf8_encode("纯文本 plain")); if !(__mbt_aa_23767) { panic("assertion failed at preview_wbtest.mbt:35: expected true") } }
-  { let __mbt_aa_23768 = !codec::looks_like_text("\x00\x01\x02".to_bytes()); if !(__mbt_aa_23768) { panic("assertion failed at preview_wbtest.mbt:36: expected true") } }
+  { let __mbt_aa_23768 = sfbase::preview_kind("a.PNG").0 == Some(sfbase::PKind::KImage); if !(__mbt_aa_23768) { panic("assertion failed at preview_wbtest.mbt:28: expected true") } }
+  { let __mbt_aa_23769 = sfbase::preview_kind("录屏.mov").0 == Some(sfbase::PKind::KVideo); if !(__mbt_aa_23769) { panic("assertion failed at preview_wbtest.mbt:29: expected true") } }
+  { let __mbt_aa_23770 = sfbase::preview_kind("x.pdf").0 == Some(sfbase::PKind::KPdf); if !(__mbt_aa_23770) { panic("assertion failed at preview_wbtest.mbt:30: expected true") } }
+  { let __mbt_aa_23771 = sfbase::preview_kind("Makefile").0 == Some(sfbase::PKind::KCode); if !(__mbt_aa_23771) { panic("assertion failed at preview_wbtest.mbt:31: expected true") } }
+  { let __mbt_aa_23772 = sfbase::preview_kind("app.mts").2; let __mbt_aa_23773 = "ts"; if !(__mbt_aa_23772 == __mbt_aa_23773) { panic("assert_eq failed at preview_wbtest.mbt:32") } }
+  { let __mbt_aa_23774 = sfbase::preview_kind("build.log").0 == Some(sfbase::PKind::KText); if !(__mbt_aa_23774) { panic("assertion failed at preview_wbtest.mbt:33: expected true") } }
+  { let __mbt_aa_23775 = sfbase::preview_kind("备份.bin").0 is Option::None; if !(__mbt_aa_23775) { panic("assertion failed at preview_wbtest.mbt:34: expected true") } }
+  { let __mbt_aa_23776 = codec::looks_like_text(mbt_compat::utf8_encode("纯文本 plain")); if !(__mbt_aa_23776) { panic("assertion failed at preview_wbtest.mbt:35: expected true") } }
+  { let __mbt_aa_23777 = !codec::looks_like_text("\x00\x01\x02".to_bytes()); if !(__mbt_aa_23777) { panic("assertion failed at preview_wbtest.mbt:36: expected true") } }
 }
 
 ///|
@@ -69,30 +69,30 @@ test "a video's name has the same type when sent, in the chat, and when opened" 
     ("clip.webm", "video/webm"), ("clip.ogv", "video/ogg"), ("clip.3GP", "video/3gpp"),
     ("clip.3g2", "video/3gpp2"),
   ]
-  for __mbt_for_23776 in videos { let (name, mime) = __mbt_for_23776;
-    { let __mbt_aa_23769 = sfbase::preview_kind(name).0 == Some(sfbase::PKind::KVideo); if !(__mbt_aa_23769) { panic("assertion failed at preview_wbtest.mbt:47: expected true") } }
-    { let __mbt_aa_23770 = sfbase::preview_kind(name).1; let __mbt_aa_23771 = mime; if !(__mbt_aa_23770 == __mbt_aa_23771) { panic("assert_eq failed at preview_wbtest.mbt:48") } }
-    { let __mbt_aa_23772 = sfbase::file_type(name); let __mbt_aa_23773 = mime; if !(__mbt_aa_23772 == __mbt_aa_23773) { panic("assert_eq failed at preview_wbtest.mbt:49") } }
-    { let __mbt_aa_23774 = sfpages::file_kind(name); let __mbt_aa_23775 = "video"; if !(__mbt_aa_23774 == __mbt_aa_23775) { panic("assert_eq failed at preview_wbtest.mbt:50") } }
+  for __mbt_for_23785 in videos { let (name, mime) = __mbt_for_23785;
+    { let __mbt_aa_23778 = sfbase::preview_kind(name).0 == Some(sfbase::PKind::KVideo); if !(__mbt_aa_23778) { panic("assertion failed at preview_wbtest.mbt:47: expected true") } }
+    { let __mbt_aa_23779 = sfbase::preview_kind(name).1; let __mbt_aa_23780 = mime; if !(__mbt_aa_23779 == __mbt_aa_23780) { panic("assert_eq failed at preview_wbtest.mbt:48") } }
+    { let __mbt_aa_23781 = sfbase::file_type(name); let __mbt_aa_23782 = mime; if !(__mbt_aa_23781 == __mbt_aa_23782) { panic("assert_eq failed at preview_wbtest.mbt:49") } }
+    { let __mbt_aa_23783 = sfpages::file_kind(name); let __mbt_aa_23784 = "video"; if !(__mbt_aa_23783 == __mbt_aa_23784) { panic("assert_eq failed at preview_wbtest.mbt:50") } }
   }
-  { let __mbt_aa_23777 = sfbase::preview_kind("song.ogg").0 == Some(sfbase::PKind::KAudio); if !(__mbt_aa_23777) { panic("assertion failed at preview_wbtest.mbt:52: expected true") } }
-  { let __mbt_aa_23778 = sfpages::file_kind("song.ogg"); let __mbt_aa_23779 = ""; if !(__mbt_aa_23778 == __mbt_aa_23779) { panic("assert_eq failed at preview_wbtest.mbt:53") } }
+  { let __mbt_aa_23786 = sfbase::preview_kind("song.ogg").0 == Some(sfbase::PKind::KAudio); if !(__mbt_aa_23786) { panic("assertion failed at preview_wbtest.mbt:52: expected true") } }
+  { let __mbt_aa_23787 = sfpages::file_kind("song.ogg"); let __mbt_aa_23788 = ""; if !(__mbt_aa_23787 == __mbt_aa_23788) { panic("assert_eq failed at preview_wbtest.mbt:53") } }
 }
 
 ///|
 test "an image opens fitted, its bar over it; a double tap zooms in, another back" {
   let t = preview_tester("image")
-  { let __mbt_aa_23780 = t.find("界面草图.png") is Some(_); if !(__mbt_aa_23780) { panic("assertion failed at preview_wbtest.mbt:59: expected true") } }
-  { let __mbt_aa_23781 = t.find("100%") is Option::None; if !(__mbt_aa_23781) { panic("assertion failed at preview_wbtest.mbt:60: expected true") } }
+  { let __mbt_aa_23789 = t.find("界面草图.png") is Some(_); if !(__mbt_aa_23789) { panic("assertion failed at preview_wbtest.mbt:59: expected true") } }
+  { let __mbt_aa_23790 = t.find("100%") is Option::None; if !(__mbt_aa_23790) { panic("assertion failed at preview_wbtest.mbt:60: expected true") } }
   let v = mbt_compat::opt_unwrap(sfbase::viewer.get())
   // 600 × 400 in 390 × 844 with 12 round it: (390 - 24) / 600
-  { let __mbt_aa_23782 = (shown_scale(t, v.zoom) - 366.0 / 600.0).abs() < 0.001; if !(__mbt_aa_23782) { panic("assertion failed at preview_wbtest.mbt:63: expected true") } }
+  { let __mbt_aa_23791 = (shown_scale(t, v.zoom) - 366.0 / 600.0).abs() < 0.001; if !(__mbt_aa_23791) { panic("assertion failed at preview_wbtest.mbt:63: expected true") } }
   t.tap(195.0, 422.0)
   t.advance(ui::double_tap_ms / 2.0)
   t.tap(195.0, 422.0)
   // (its glide: @ui.move_most_ms from the tap)
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_23783 = (shown_scale(t, v.zoom) - 1.525).abs() < 0.01; if !(__mbt_aa_23783) { panic("assertion failed at preview_wbtest.mbt:69: expected true") } }
+  { let __mbt_aa_23792 = (shown_scale(t, v.zoom) - 1.525).abs() < 0.01; if !(__mbt_aa_23792) { panic("assertion failed at preview_wbtest.mbt:69: expected true") } }
   // (the next two taps a double tap of their own)
   t.run_for(ui::double_tap_ms)
   t.tap(195.0, 422.0)
@@ -100,13 +100,13 @@ test "an image opens fitted, its bar over it; a double tap zooms in, another bac
   t.tap(195.0, 422.0)
   // (its glide: @ui.move_most_ms from the tap)
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_23784 = (shown_scale(t, v.zoom) - 366.0 / 600.0).abs() < 0.001; if !(__mbt_aa_23784) { panic("assertion failed at preview_wbtest.mbt:77: expected true") } }
+  { let __mbt_aa_23793 = (shown_scale(t, v.zoom) - 366.0 / 600.0).abs() < 0.001; if !(__mbt_aa_23793) { panic("assertion failed at preview_wbtest.mbt:77: expected true") } }
   // back closes it at once (only drawn going, back into its thumbnail or fading out), the chat under it again
   t.back()
-  { let __mbt_aa_23785 = sfbase::viewer.get() is Option::None; if !(__mbt_aa_23785) { panic("assertion failed at preview_wbtest.mbt:80: expected true") } }
+  { let __mbt_aa_23794 = sfbase::viewer.get() is Option::None; if !(__mbt_aa_23794) { panic("assertion failed at preview_wbtest.mbt:80: expected true") } }
   // to where its way out said it ends (@ui.move_most_ms or pv_fade_ms from when it set out)
   t.run_for(if v.tree_back.get() { ui::move_most_ms } else { sfbase::pv_fade_ms })
-  { let __mbt_aa_23786 = t.find("界面草图.png") is Option::None; if !(__mbt_aa_23786) { panic("assertion failed at preview_wbtest.mbt:83: expected true") } }
+  { let __mbt_aa_23795 = t.find("界面草图.png") is Option::None; if !(__mbt_aa_23795) { panic("assertion failed at preview_wbtest.mbt:83: expected true") } }
   t.assert_idle()
 }
 
@@ -114,9 +114,9 @@ test "an image opens fitted, its bar over it; a double tap zooms in, another bac
 test "a chat picture opened is kept on the device when its memory copy has gone" {
   let t = preview_tester("image")
   let first = mbt_compat::arr_filter(sffixture::fix_fetches, fn(f) { f.0 == "station.file" && settings::text(Some(f.1), "name") == "界面草图.png" })
-  { let __mbt_aa_23787 = first.length(); let __mbt_aa_23788 = 1; if !(__mbt_aa_23787 == __mbt_aa_23788) { panic("assert_eq failed at preview_wbtest.mbt:91") } }
-  { let __mbt_aa_23789 = settings::flag(Some(first[0].1), "keep"); if !(__mbt_aa_23789) { panic("assertion failed at preview_wbtest.mbt:92: expected true") } }
-  { let __mbt_aa_23790 = settings::number(Some(first[0].1), "size"); let __mbt_aa_23791 = 18000.0; if !(__mbt_aa_23790 == __mbt_aa_23791) { panic("assert_eq failed at preview_wbtest.mbt:93") } }
+  { let __mbt_aa_23796 = first.length(); let __mbt_aa_23797 = 1; if !(__mbt_aa_23796 == __mbt_aa_23797) { panic("assert_eq failed at preview_wbtest.mbt:91") } }
+  { let __mbt_aa_23798 = settings::flag(Some(first[0].1), "keep"); if !(__mbt_aa_23798) { panic("assertion failed at preview_wbtest.mbt:92: expected true") } }
+  { let __mbt_aa_23799 = settings::number(Some(first[0].1), "size"); let __mbt_aa_23800 = 18000.0; if !(__mbt_aa_23799 == __mbt_aa_23800) { panic("assert_eq failed at preview_wbtest.mbt:93") } }
   t.back()
   t.run_for(ui::move_most_ms)
   // The viewer holds only the most recently read files in memory. Once this one is evicted, it must still ask the
@@ -126,16 +126,16 @@ test "a chat picture opened is kept on the device when its memory copy has gone"
   sfbase::open_preview("ws1/st1", "s-c1", a)
   t.frame()
   let reads = mbt_compat::arr_filter(sffixture::fix_fetches, fn(f) { f.0 == "station.file" && settings::text(Some(f.1), "name") == "界面草图.png" })
-  { let __mbt_aa_23792 = reads.length(); let __mbt_aa_23793 = 2; if !(__mbt_aa_23792 == __mbt_aa_23793) { panic("assert_eq failed at preview_wbtest.mbt:103") } }
-  { let __mbt_aa_23794 = settings::flag(Some(reads[1].1), "keep"); if !(__mbt_aa_23794) { panic("assertion failed at preview_wbtest.mbt:104: expected true") } }
-  { let __mbt_aa_23795 = settings::number(Some(reads[1].1), "size"); let __mbt_aa_23796 = 18000.0; if !(__mbt_aa_23795 == __mbt_aa_23796) { panic("assert_eq failed at preview_wbtest.mbt:105") } }
+  { let __mbt_aa_23801 = reads.length(); let __mbt_aa_23802 = 2; if !(__mbt_aa_23801 == __mbt_aa_23802) { panic("assert_eq failed at preview_wbtest.mbt:103") } }
+  { let __mbt_aa_23803 = settings::flag(Some(reads[1].1), "keep"); if !(__mbt_aa_23803) { panic("assertion failed at preview_wbtest.mbt:104: expected true") } }
+  { let __mbt_aa_23804 = settings::number(Some(reads[1].1), "size"); let __mbt_aa_23805 = 18000.0; if !(__mbt_aa_23804 == __mbt_aa_23805) { panic("assert_eq failed at preview_wbtest.mbt:105") } }
 }
 
 ///|
 test "the picture held by a finger, Small or Medium: its one menu, 保存到相册 (a phone pastes nowhere), not one more for each time the frame it opens in is built" {
   for w in [390.0, 720.0] {
     let t = preview_tester("image", w=w, platform=2)
-    { let __mbt_aa_23797 = sfbase::viewer.get() is Some(_); let __mbt_aa_23798 : String = "\{mbt_compat::double_to_string(w)} wide"; if !(__mbt_aa_23797) { panic("assertion failed at preview_wbtest.mbt:112: " + __mbt_aa_23798) } }
+    { let __mbt_aa_23806 = sfbase::viewer.get() is Some(_); let __mbt_aa_23807 : String = "\{mbt_compat::double_to_string(w)} wide"; if !(__mbt_aa_23806) { panic("assertion failed at preview_wbtest.mbt:112: " + __mbt_aa_23807) } }
     let before = sf::last_presented()
     t.press_at(w / 2.0, 422.0)
     t.run_for(ui::long_press_ms + 20.0)
@@ -143,9 +143,9 @@ test "the picture held by a finger, Small or Medium: its one menu, 保存到相�
     t.draw()
     t.run_for(sf::presented_rest() - t.time())
     // (its sheet measures what it holds as it first comes, the frame built again then: that build sees no hold)
-    { let __mbt_aa_23799 = sf::last_presented() - before; let __mbt_aa_23800 = 1; let __mbt_aa_23801 : String = "\{mbt_compat::double_to_string(w)} wide"; if !(__mbt_aa_23799 == __mbt_aa_23800) { panic("assert_eq failed at preview_wbtest.mbt:120" + ": " + __mbt_aa_23801) } }
-    { let __mbt_aa_23802 = t.reachable("保存到相册").length() > 0; let __mbt_aa_23803 : String = "\{mbt_compat::double_to_string(w)} wide"; if !(__mbt_aa_23802) { panic("assertion failed at preview_wbtest.mbt:121: " + __mbt_aa_23803) } }
-    { let __mbt_aa_23804 = t.reachable("复制图片").length() == 0; let __mbt_aa_23805 : String = "\{mbt_compat::double_to_string(w)} wide"; if !(__mbt_aa_23804) { panic("assertion failed at preview_wbtest.mbt:122: " + __mbt_aa_23805) } }
+    { let __mbt_aa_23808 = sf::last_presented() - before; let __mbt_aa_23809 = 1; let __mbt_aa_23810 : String = "\{mbt_compat::double_to_string(w)} wide"; if !(__mbt_aa_23808 == __mbt_aa_23809) { panic("assert_eq failed at preview_wbtest.mbt:120" + ": " + __mbt_aa_23810) } }
+    { let __mbt_aa_23811 = t.reachable("保存到相册").length() > 0; let __mbt_aa_23812 : String = "\{mbt_compat::double_to_string(w)} wide"; if !(__mbt_aa_23811) { panic("assertion failed at preview_wbtest.mbt:121: " + __mbt_aa_23812) } }
+    { let __mbt_aa_23813 = t.reachable("复制图片").length() == 0; let __mbt_aa_23814 : String = "\{mbt_compat::double_to_string(w)} wide"; if !(__mbt_aa_23813) { panic("assertion failed at preview_wbtest.mbt:122: " + __mbt_aa_23814) } }
   }
 }
 
@@ -153,50 +153,50 @@ test "the picture held by a finger, Small or Medium: its one menu, 保存到相�
 test "分享 on a phone: in the bar beside download and beside 保存到相册 in the picture's held menu, the picture handed whole to the system's share sheet; none on the Mac" {
   for platform in [1, 2] {
     let t = preview_tester("image", platform=platform)
-    { let __mbt_aa_23806 = t.query(.Button, label=sf::t("web-main.preview.download")) is Some(_); let __mbt_aa_23807 : String = "platform \{platform}"; if !(__mbt_aa_23806) { panic("assertion failed at preview_wbtest.mbt:130: " + __mbt_aa_23807) } }
+    { let __mbt_aa_23815 = t.query(.Button, label=sf::t("web-main.preview.download")) is Some(_); let __mbt_aa_23816 : String = "platform \{platform}"; if !(__mbt_aa_23815) { panic("assertion failed at preview_wbtest.mbt:130: " + __mbt_aa_23816) } }
     t.click(.Button, label="分享")
     let shared = t.shared_out()
-    { let __mbt_aa_23808 = shared.length(); let __mbt_aa_23809 = 1; let __mbt_aa_23810 : String = "platform \{platform}"; if !(__mbt_aa_23808 == __mbt_aa_23809) { panic("assert_eq failed at preview_wbtest.mbt:133" + ": " + __mbt_aa_23810) } }
-    { let __mbt_aa_23811 = shared[0].1; let __mbt_aa_23812 = "界面草图.png"; if !(__mbt_aa_23811 == __mbt_aa_23812) { panic("assert_eq failed at preview_wbtest.mbt:134") } }
-    { let __mbt_aa_23813 = shared[0].3.length() > 0; if !(__mbt_aa_23813) { panic("assertion failed at preview_wbtest.mbt:135: expected true") } }
+    { let __mbt_aa_23817 = shared.length(); let __mbt_aa_23818 = 1; let __mbt_aa_23819 : String = "platform \{platform}"; if !(__mbt_aa_23817 == __mbt_aa_23818) { panic("assert_eq failed at preview_wbtest.mbt:133" + ": " + __mbt_aa_23819) } }
+    { let __mbt_aa_23820 = shared[0].1; let __mbt_aa_23821 = "界面草图.png"; if !(__mbt_aa_23820 == __mbt_aa_23821) { panic("assert_eq failed at preview_wbtest.mbt:134") } }
+    { let __mbt_aa_23822 = shared[0].3.length() > 0; if !(__mbt_aa_23822) { panic("assertion failed at preview_wbtest.mbt:135: expected true") } }
     // held by a finger: its menu has it beside 保存到相册
     t.press_at(195.0, 422.0)
     t.run_for(ui::long_press_ms + 20.0)
     t.release(195.0, 422.0)
     t.draw()
     t.run_for(sf::presented_rest() - t.time())
-    { let __mbt_aa_23814 = t.reachable("保存到相册").length() > 0; if !(__mbt_aa_23814) { panic("assertion failed at preview_wbtest.mbt:142: expected true") } }
+    { let __mbt_aa_23823 = t.reachable("保存到相册").length() > 0; if !(__mbt_aa_23823) { panic("assertion failed at preview_wbtest.mbt:142: expected true") } }
     t.tap_text("分享")
     t.frame()
-    { let __mbt_aa_23815 = t.shared_out().length(); let __mbt_aa_23816 = 2; let __mbt_aa_23817 : String = "platform \{platform}"; if !(__mbt_aa_23815 == __mbt_aa_23816) { panic("assert_eq failed at preview_wbtest.mbt:145" + ": " + __mbt_aa_23817) } }
+    { let __mbt_aa_23824 = t.shared_out().length(); let __mbt_aa_23825 = 2; let __mbt_aa_23826 : String = "platform \{platform}"; if !(__mbt_aa_23824 == __mbt_aa_23825) { panic("assert_eq failed at preview_wbtest.mbt:145" + ": " + __mbt_aa_23826) } }
   }
   // the Mac downloads and copies; its share sheet is not offered here
   let t = preview_tester("image")
-  { let __mbt_aa_23818 = t.query(.Button, label="分享") is Option::None; if !(__mbt_aa_23818) { panic("assertion failed at preview_wbtest.mbt:149: expected true") } }
+  { let __mbt_aa_23827 = t.query(.Button, label="分享") is Option::None; if !(__mbt_aa_23827) { panic("assertion failed at preview_wbtest.mbt:149: expected true") } }
 }
 
 ///|
 test "分享 on a phone of a file told of: read whole through the core first, then handed to the share sheet" {
   let t = preview_tester("none", platform=2)
-  { let __mbt_aa_23819 = t.find("下载") is Some(_); if !(__mbt_aa_23819) { panic("assertion failed at preview_wbtest.mbt:155: expected true") } }
+  { let __mbt_aa_23828 = t.find("下载") is Some(_); if !(__mbt_aa_23828) { panic("assertion failed at preview_wbtest.mbt:155: expected true") } }
   t.tap_text("分享")
   t.frame()
   let shared = t.shared_out()
-  { let __mbt_aa_23820 = shared.length(); let __mbt_aa_23821 = 1; if !(__mbt_aa_23820 == __mbt_aa_23821) { panic("assert_eq failed at preview_wbtest.mbt:159") } }
-  { let __mbt_aa_23822 = shared[0].3.length() > 0; if !(__mbt_aa_23822) { panic("assertion failed at preview_wbtest.mbt:160: expected true") } }
+  { let __mbt_aa_23829 = shared.length(); let __mbt_aa_23830 = 1; if !(__mbt_aa_23829 == __mbt_aa_23830) { panic("assert_eq failed at preview_wbtest.mbt:159") } }
+  { let __mbt_aa_23831 = shared[0].3.length() > 0; if !(__mbt_aa_23831) { panic("assertion failed at preview_wbtest.mbt:160: expected true") } }
 }
 
 ///|
 test "held by a finger round the picture, over the chat's words under the viewer: none of them picked" {
   let t = preview_tester("image", platform=2)
-  { let __mbt_aa_23823 = sfbase::viewer.get() is Some(_); if !(__mbt_aa_23823) { panic("assertion failed at preview_wbtest.mbt:166: expected true") } }
+  { let __mbt_aa_23832 = sfbase::viewer.get() is Some(_); if !(__mbt_aa_23832) { panic("assertion failed at preview_wbtest.mbt:166: expected true") } }
   for y in [120.0, 200.0, 660.0, 740.0] {
     for x in [60.0, 195.0, 330.0] {
       t.press_at(x, y)
       t.run_for(ui::long_press_ms + 20.0)
       t.release(x, y)
       t.draw()
-      { let __mbt_aa_23824 = sfbase::pk.ts; let __mbt_aa_23825 = ""; let __mbt_aa_23826 : String = "\{mbt_compat::double_to_string(x)}, \{mbt_compat::double_to_string(y)}"; if !(__mbt_aa_23824 == __mbt_aa_23825) { panic("assert_eq failed at preview_wbtest.mbt:173" + ": " + __mbt_aa_23826) } }
+      { let __mbt_aa_23833 = sfbase::pk.ts; let __mbt_aa_23834 = ""; let __mbt_aa_23835 : String = "\{mbt_compat::double_to_string(x)}, \{mbt_compat::double_to_string(y)}"; if !(__mbt_aa_23833 == __mbt_aa_23834) { panic("assert_eq failed at preview_wbtest.mbt:173" + ": " + __mbt_aa_23835) } }
     }
   }
 }
@@ -204,80 +204,80 @@ test "held by a finger round the picture, over the chat's words under the viewer
 ///|
 test "a video plays in the one player (@sf.player_node), its bytes read through the core; its controls over it" {
   let t = preview_tester("video")
-  { let __mbt_aa_23827 = mbt_compat::arr_iter(t.views()).any(fn(l) { l.starts_with("open 1 1 ") }); if !(__mbt_aa_23827) { panic("assertion failed at preview_wbtest.mbt:181: expected true") } }
-  { let __mbt_aa_23828 = t.views().contains("control 1 1 0"); if !(__mbt_aa_23828) { panic("assertion failed at preview_wbtest.mbt:182: expected true") } }
+  { let __mbt_aa_23836 = mbt_compat::arr_iter(t.views()).any(fn(l) { l.starts_with("open 1 1 ") }); if !(__mbt_aa_23836) { panic("assertion failed at preview_wbtest.mbt:181: expected true") } }
+  { let __mbt_aa_23837 = t.views().contains("control 1 1 0"); if !(__mbt_aa_23837) { panic("assertion failed at preview_wbtest.mbt:182: expected true") } }
   // 1280 × 720 edge to edge on the black, in the middle
   let holes = t.holes()
-  { let __mbt_aa_23829 = holes.length(); let __mbt_aa_23830 = 1; if !(__mbt_aa_23829 == __mbt_aa_23830) { panic("assert_eq failed at preview_wbtest.mbt:185") } }
+  { let __mbt_aa_23838 = holes.length(); let __mbt_aa_23839 = 1; if !(__mbt_aa_23838 == __mbt_aa_23839) { panic("assert_eq failed at preview_wbtest.mbt:185") } }
   let (x, y, w, h) = holes[0]
-  { let __mbt_aa_23831 = x; let __mbt_aa_23832 = 0.0; if !(__mbt_aa_23831 == __mbt_aa_23832) { panic("assert_eq failed at preview_wbtest.mbt:187") } }
-  { let __mbt_aa_23833 = (w - 390.0).abs() < 0.5 && (h - 390.0 * 720.0 / 1280.0).abs() < 0.5; if !(__mbt_aa_23833) { panic("assertion failed at preview_wbtest.mbt:188: expected true") } }
-  { let __mbt_aa_23834 = (y + h / 2.0 - 422.0).abs() < 1.0; if !(__mbt_aa_23834) { panic("assertion failed at preview_wbtest.mbt:189: expected true") } }
+  { let __mbt_aa_23840 = x; let __mbt_aa_23841 = 0.0; if !(__mbt_aa_23840 == __mbt_aa_23841) { panic("assert_eq failed at preview_wbtest.mbt:187") } }
+  { let __mbt_aa_23842 = (w - 390.0).abs() < 0.5 && (h - 390.0 * 720.0 / 1280.0).abs() < 0.5; if !(__mbt_aa_23842) { panic("assertion failed at preview_wbtest.mbt:188: expected true") } }
+  { let __mbt_aa_23843 = (y + h / 2.0 - 422.0).abs() < 1.0; if !(__mbt_aa_23843) { panic("assertion failed at preview_wbtest.mbt:189: expected true") } }
   // its frames' times asked of the host and counted, once it says them (three frames a 30th of a second apart)
-  { let __mbt_aa_23835 = mbt_compat::arr_iter(t.views()).any(fn(l) { l.starts_with("control 1 20 ") }); if !(__mbt_aa_23835) { panic("assertion failed at preview_wbtest.mbt:191: expected true") } }
-  { let __mbt_aa_23836 = t.view_said("{\"view\":{\"view\":1,\"what\":1,\"text\":\"0,33.333,66.667\"}}"); if !(__mbt_aa_23836) { panic("assertion failed at preview_wbtest.mbt:192: expected true") } }
+  { let __mbt_aa_23844 = mbt_compat::arr_iter(t.views()).any(fn(l) { l.starts_with("control 1 20 ") }); if !(__mbt_aa_23844) { panic("assertion failed at preview_wbtest.mbt:191: expected true") } }
+  { let __mbt_aa_23845 = t.view_said("{\"view\":{\"view\":1,\"what\":1,\"text\":\"0,33.333,66.667\"}}"); if !(__mbt_aa_23845) { panic("assertion failed at preview_wbtest.mbt:192: expected true") } }
   t.draw()
-  { let __mbt_aa_23837 = t.find(" / 3 帧") is Some(_); if !(__mbt_aa_23837) { panic("assertion failed at preview_wbtest.mbt:194: expected true") } }
+  { let __mbt_aa_23846 = t.find(" / 3 帧") is Some(_); if !(__mbt_aa_23846) { panic("assertion failed at preview_wbtest.mbt:194: expected true") } }
   mbt_compat::opt_unwrap(sfbase::viewer.get()) |> ignore
   t.back()
-  { let __mbt_aa_23838 = sfbase::viewer.get() is Option::None; if !(__mbt_aa_23838) { panic("assertion failed at preview_wbtest.mbt:197: expected true") } }
+  { let __mbt_aa_23847 = sfbase::viewer.get() is Option::None; if !(__mbt_aa_23847) { panic("assertion failed at preview_wbtest.mbt:197: expected true") } }
   // faded out (pv_fade_ms from when it set out), its view closed
   t.run_for(sfbase::pv_fade_ms)
-  { let __mbt_aa_23839 = t.views().contains("close 1"); if !(__mbt_aa_23839) { panic("assertion failed at preview_wbtest.mbt:200: expected true") } }
+  { let __mbt_aa_23848 = t.views().contains("close 1"); if !(__mbt_aa_23848) { panic("assertion failed at preview_wbtest.mbt:200: expected true") } }
 }
 
 ///|
 test "an unsupported or damaged video says what is known without offering a retry" {
-  for __mbt_for_23852 in [(390.0, 2), (1280.0, 0)] { let (w, platform) = __mbt_for_23852;
-    for __mbt_for_23851 in [
+  for __mbt_for_23861 in [(390.0, 2), (1280.0, 0)] { let (w, platform) = __mbt_for_23861;
+    for __mbt_for_23860 in [
       (-2, "此设备不支持此 MP4 文件"),
       (-3, "文件可能已损坏"),
       (-4, "此设备可能不支持此 MP4 文件，或文件已损坏"),
-    ] { let (state, why) = __mbt_for_23851;
+    ] { let (state, why) = __mbt_for_23860;
       let t = preview_tester("video", w=w, platform=platform, finish=false)
-      { let __mbt_aa_23840 = t.find(why) is Option::None; let __mbt_aa_23841 : String = "\{mbt_compat::double_to_string(w)} wide: still opening"; if !(__mbt_aa_23840) { panic("assertion failed at preview_wbtest.mbt:212: " + __mbt_aa_23841) } }
+      { let __mbt_aa_23849 = t.find(why) is Option::None; let __mbt_aa_23850 : String = "\{mbt_compat::double_to_string(w)} wide: still opening"; if !(__mbt_aa_23849) { panic("assertion failed at preview_wbtest.mbt:212: " + __mbt_aa_23850) } }
       // The host says whether the format is unsupported or the file could not be parsed.
-      { let __mbt_aa_23842 = t.view_said("{\"info\":{\"view\":1,\"state\":\{state},\"at\":[-1,0,0,0,0,0,0,0,0,0]}}"); if !(__mbt_aa_23842) { panic("assertion failed at preview_wbtest.mbt:214: expected true") } }
+      { let __mbt_aa_23851 = t.view_said("{\"info\":{\"view\":1,\"state\":\{state},\"at\":[-1,0,0,0,0,0,0,0,0,0]}}"); if !(__mbt_aa_23851) { panic("assertion failed at preview_wbtest.mbt:214: expected true") } }
       t.draw()
-      { let __mbt_aa_23843 = t.find("无法播放此视频") is Some(_); let __mbt_aa_23844 : String = "\{mbt_compat::double_to_string(w)} wide: no failure"; if !(__mbt_aa_23843) { panic("assertion failed at preview_wbtest.mbt:216: " + __mbt_aa_23844) } }
-      { let __mbt_aa_23845 = t.find(why) is Some(_); let __mbt_aa_23846 : String = "\{mbt_compat::double_to_string(w)} wide: no explanation"; if !(__mbt_aa_23845) { panic("assertion failed at preview_wbtest.mbt:217: " + __mbt_aa_23846) } }
+      { let __mbt_aa_23852 = t.find("无法播放此视频") is Some(_); let __mbt_aa_23853 : String = "\{mbt_compat::double_to_string(w)} wide: no failure"; if !(__mbt_aa_23852) { panic("assertion failed at preview_wbtest.mbt:216: " + __mbt_aa_23853) } }
+      { let __mbt_aa_23854 = t.find(why) is Some(_); let __mbt_aa_23855 : String = "\{mbt_compat::double_to_string(w)} wide: no explanation"; if !(__mbt_aa_23854) { panic("assertion failed at preview_wbtest.mbt:217: " + __mbt_aa_23855) } }
       if state == -2 {
-        { let __mbt_aa_23847 = t.find("此设备可能不支持此格式，或文件已损坏") is Option::None; let __mbt_aa_23848 : String = "\{mbt_compat::double_to_string(w)} wide: the cause is known"; if !(__mbt_aa_23847) { panic("assertion failed at preview_wbtest.mbt:219: " + __mbt_aa_23848) } }
+        { let __mbt_aa_23856 = t.find("此设备可能不支持此格式，或文件已损坏") is Option::None; let __mbt_aa_23857 : String = "\{mbt_compat::double_to_string(w)} wide: the cause is known"; if !(__mbt_aa_23856) { panic("assertion failed at preview_wbtest.mbt:219: " + __mbt_aa_23857) } }
       }
-      { let __mbt_aa_23849 = t.find("重试") is Option::None; let __mbt_aa_23850 : String = "\{mbt_compat::double_to_string(w)} wide: retry cannot fix this"; if !(__mbt_aa_23849) { panic("assertion failed at preview_wbtest.mbt:221: " + __mbt_aa_23850) } }
+      { let __mbt_aa_23858 = t.find("重试") is Option::None; let __mbt_aa_23859 : String = "\{mbt_compat::double_to_string(w)} wide: retry cannot fix this"; if !(__mbt_aa_23858) { panic("assertion failed at preview_wbtest.mbt:221: " + __mbt_aa_23859) } }
     }
   }
 }
 
 ///|
 test "a WebM video the host cannot play names its format" {
-  for __mbt_for_23861 in [(390.0, 2), (1280.0, 0)] { let (w, platform) = __mbt_for_23861;
-    for __mbt_for_23860 in [
+  for __mbt_for_23870 in [(390.0, 2), (1280.0, 0)] { let (w, platform) = __mbt_for_23870;
+    for __mbt_for_23869 in [
       (-2, "此设备不支持此 WebM 文件"),
       (-4, "此设备可能不支持此 WebM 文件，或文件已损坏"),
-    ] { let (state, why) = __mbt_for_23860;
+    ] { let (state, why) = __mbt_for_23869;
       let t = preview_tester("webm", w=w, platform=platform, finish=false)
-      { let __mbt_aa_23853 = t.view_said("{\"info\":{\"view\":1,\"state\":\{state},\"at\":[-1,0,0,0,0,0,0,0,0,0]}}"); if !(__mbt_aa_23853) { panic("assertion failed at preview_wbtest.mbt:234: expected true") } }
+      { let __mbt_aa_23862 = t.view_said("{\"info\":{\"view\":1,\"state\":\{state},\"at\":[-1,0,0,0,0,0,0,0,0,0]}}"); if !(__mbt_aa_23862) { panic("assertion failed at preview_wbtest.mbt:234: expected true") } }
       t.draw()
-      { let __mbt_aa_23854 = t.find("无法播放此视频") is Some(_); let __mbt_aa_23855 : String = "\{mbt_compat::double_to_string(w)} wide: no failure"; if !(__mbt_aa_23854) { panic("assertion failed at preview_wbtest.mbt:236: " + __mbt_aa_23855) } }
-      { let __mbt_aa_23856 = t.find(why) is Some(_); let __mbt_aa_23857 : String = "\{mbt_compat::double_to_string(w)} wide: WebM format not named"; if !(__mbt_aa_23856) { panic("assertion failed at preview_wbtest.mbt:237: " + __mbt_aa_23857) } }
-      { let __mbt_aa_23858 = t.find("重试") is Option::None; let __mbt_aa_23859 : String = "\{mbt_compat::double_to_string(w)} wide: retry cannot fix this"; if !(__mbt_aa_23858) { panic("assertion failed at preview_wbtest.mbt:238: " + __mbt_aa_23859) } }
+      { let __mbt_aa_23863 = t.find("无法播放此视频") is Some(_); let __mbt_aa_23864 : String = "\{mbt_compat::double_to_string(w)} wide: no failure"; if !(__mbt_aa_23863) { panic("assertion failed at preview_wbtest.mbt:236: " + __mbt_aa_23864) } }
+      { let __mbt_aa_23865 = t.find(why) is Some(_); let __mbt_aa_23866 : String = "\{mbt_compat::double_to_string(w)} wide: WebM format not named"; if !(__mbt_aa_23865) { panic("assertion failed at preview_wbtest.mbt:237: " + __mbt_aa_23866) } }
+      { let __mbt_aa_23867 = t.find("重试") is Option::None; let __mbt_aa_23868 : String = "\{mbt_compat::double_to_string(w)} wide: retry cannot fix this"; if !(__mbt_aa_23867) { panic("assertion failed at preview_wbtest.mbt:238: " + __mbt_aa_23868) } }
     }
   }
 }
 
 ///|
 test "a video whose read failed can be retried" {
-  for __mbt_for_23872 in [(390.0, 2), (1280.0, 0)] { let (w, platform) = __mbt_for_23872;
+  for __mbt_for_23881 in [(390.0, 2), (1280.0, 0)] { let (w, platform) = __mbt_for_23881;
     let t = preview_tester("video", w=w, platform=platform, finish=false)
     t.finish(2, 1, ok=false)
     t.draw()
-    { let __mbt_aa_23862 = t.find("无法播放此视频") is Some(_); let __mbt_aa_23863 : String = "\{mbt_compat::double_to_string(w)} wide"; if !(__mbt_aa_23862) { panic("assertion failed at preview_wbtest.mbt:249: " + __mbt_aa_23863) } }
-    { let __mbt_aa_23864 = t.find("此设备不支持此格式") is Option::None; let __mbt_aa_23865 : String = "\{mbt_compat::double_to_string(w)} wide: the cause is not known"; if !(__mbt_aa_23864) { panic("assertion failed at preview_wbtest.mbt:250: " + __mbt_aa_23865) } }
-    { let __mbt_aa_23866 = t.find("重试") is Some(_); let __mbt_aa_23867 : String = "\{mbt_compat::double_to_string(w)} wide: no retry"; if !(__mbt_aa_23866) { panic("assertion failed at preview_wbtest.mbt:251: " + __mbt_aa_23867) } }
+    { let __mbt_aa_23871 = t.find("无法播放此视频") is Some(_); let __mbt_aa_23872 : String = "\{mbt_compat::double_to_string(w)} wide"; if !(__mbt_aa_23871) { panic("assertion failed at preview_wbtest.mbt:249: " + __mbt_aa_23872) } }
+    { let __mbt_aa_23873 = t.find("此设备不支持此格式") is Option::None; let __mbt_aa_23874 : String = "\{mbt_compat::double_to_string(w)} wide: the cause is not known"; if !(__mbt_aa_23873) { panic("assertion failed at preview_wbtest.mbt:250: " + __mbt_aa_23874) } }
+    { let __mbt_aa_23875 = t.find("重试") is Some(_); let __mbt_aa_23876 : String = "\{mbt_compat::double_to_string(w)} wide: no retry"; if !(__mbt_aa_23875) { panic("assertion failed at preview_wbtest.mbt:251: " + __mbt_aa_23876) } }
     t.tap_text("重试")
-    { let __mbt_aa_23868 = t.views().contains("close 1"); let __mbt_aa_23869 : String = "\{mbt_compat::double_to_string(w)} wide: did not close the failed player"; if !(__mbt_aa_23868) { panic("assertion failed at preview_wbtest.mbt:253: " + __mbt_aa_23869) } }
-    { let __mbt_aa_23870 = mbt_compat::arr_iter(t.views()).any(fn(line) { line.starts_with("open 2 1 ") }); let __mbt_aa_23871 : String = "\{mbt_compat::double_to_string(w)} wide: did not reopen"; if !(__mbt_aa_23870) { panic("assertion failed at preview_wbtest.mbt:254: " + __mbt_aa_23871) } }
+    { let __mbt_aa_23877 = t.views().contains("close 1"); let __mbt_aa_23878 : String = "\{mbt_compat::double_to_string(w)} wide: did not close the failed player"; if !(__mbt_aa_23877) { panic("assertion failed at preview_wbtest.mbt:253: " + __mbt_aa_23878) } }
+    { let __mbt_aa_23879 = mbt_compat::arr_iter(t.views()).any(fn(line) { line.starts_with("open 2 1 ") }); let __mbt_aa_23880 : String = "\{mbt_compat::double_to_string(w)} wide: did not reopen"; if !(__mbt_aa_23879) { panic("assertion failed at preview_wbtest.mbt:254: " + __mbt_aa_23880) } }
   }
 }
 
@@ -285,10 +285,10 @@ test "a video whose read failed can be retried" {
 test "a video in the chat: the station's still of it (its poster) on the black, nothing over it but its capsule" {
   new_run()
   let asked : Array[String] = []
-  let src : sfbase::Source = { let __mbt_su_b_23873 : sfbase::Source = sffixture::fixture("chat"); sfbase::Source::{ topic_read: __mbt_su_b_23873.topic_read, topic_key: __mbt_su_b_23873.topic_key, topic_keyed: __mbt_su_b_23873.topic_keyed, topic_scope: __mbt_su_b_23873.topic_scope, topic_alive: __mbt_su_b_23873.topic_alive, topic_lease_own: __mbt_su_b_23873.topic_lease_own, waits: __mbt_su_b_23873.waits, generation: __mbt_su_b_23873.generation, call: __mbt_su_b_23873.call, call_bytes: __mbt_su_b_23873.call_bytes, read_bytes: __mbt_su_b_23873.read_bytes, read_going: __mbt_su_b_23873.read_going, stream: __mbt_su_b_23873.stream, cancel: __mbt_su_b_23873.cancel, sign_in: __mbt_su_b_23873.sign_in, signing_in: __mbt_su_b_23873.signing_in, sign_in_step: __mbt_su_b_23873.sign_in_step, picture: __mbt_su_b_23873.picture, picture_waits: __mbt_su_b_23873.picture_waits, fatal: __mbt_su_b_23873.fatal, file: __mbt_su_b_23873.file, poster: fn(station, key, name) {
+  let src : sfbase::Source = { let __mbt_su_b_23882 : sfbase::Source = sffixture::fixture("chat"); sfbase::Source::{ topic_read: __mbt_su_b_23882.topic_read, topic_key: __mbt_su_b_23882.topic_key, topic_keyed: __mbt_su_b_23882.topic_keyed, topic_scope: __mbt_su_b_23882.topic_scope, topic_alive: __mbt_su_b_23882.topic_alive, topic_lease_own: __mbt_su_b_23882.topic_lease_own, waits: __mbt_su_b_23882.waits, generation: __mbt_su_b_23882.generation, call: __mbt_su_b_23882.call, call_bytes: __mbt_su_b_23882.call_bytes, read_bytes: __mbt_su_b_23882.read_bytes, read_going: __mbt_su_b_23882.read_going, stream: __mbt_su_b_23882.stream, cancel: __mbt_su_b_23882.cancel, sign_in: __mbt_su_b_23882.sign_in, signing_in: __mbt_su_b_23882.signing_in, sign_in_step: __mbt_su_b_23882.sign_in_step, picture: __mbt_su_b_23882.picture, picture_waits: __mbt_su_b_23882.picture_waits, fatal: __mbt_su_b_23882.fatal, file: __mbt_su_b_23882.file, poster: fn(station, key, name) {
     asked.push(station + " " + key + " " + name)
     sffixture::fixture_file(name)
-  }, draft_picture: __mbt_su_b_23873.draft_picture, images: __mbt_su_b_23873.images, now: __mbt_su_b_23873.now, leave: __mbt_su_b_23873.leave, release: __mbt_su_b_23873.release, refresh: __mbt_su_b_23873.refresh, read_only: __mbt_su_b_23873.read_only, reads_ahead: __mbt_su_b_23873.reads_ahead, asks_devices: __mbt_su_b_23873.asks_devices, asks_outline: __mbt_su_b_23873.asks_outline, switches_ahead: __mbt_su_b_23873.switches_ahead, asks_station_updates: __mbt_su_b_23873.asks_station_updates, asks_station_move: __mbt_su_b_23873.asks_station_move, asks_station_workspaces: __mbt_su_b_23873.asks_station_workspaces, asks_terminals: __mbt_su_b_23873.asks_terminals, asks_agent_rates: __mbt_su_b_23873.asks_agent_rates, swr_views: __mbt_su_b_23873.swr_views, gates_opens: __mbt_su_b_23873.gates_opens } }
+  }, draft_picture: __mbt_su_b_23882.draft_picture, images: __mbt_su_b_23882.images, now: __mbt_su_b_23882.now, leave: __mbt_su_b_23882.leave, release: __mbt_su_b_23882.release, refresh: __mbt_su_b_23882.refresh, read_only: __mbt_su_b_23882.read_only, reads_ahead: __mbt_su_b_23882.reads_ahead, asks_devices: __mbt_su_b_23882.asks_devices, asks_outline: __mbt_su_b_23882.asks_outline, switches_ahead: __mbt_su_b_23882.switches_ahead, asks_station_updates: __mbt_su_b_23882.asks_station_updates, asks_station_move: __mbt_su_b_23882.asks_station_move, asks_station_workspaces: __mbt_su_b_23882.asks_station_workspaces, asks_terminals: __mbt_su_b_23882.asks_terminals, asks_agent_rates: __mbt_su_b_23882.asks_agent_rates, swr_views: __mbt_su_b_23882.swr_views, gates_opens: __mbt_su_b_23882.gates_opens } }
   let a : sfbase::Attachment = sfbase::Attachment::{
     name: "演示录屏.mp4",
     path: "uploads/fx/演示录屏.mp4",
@@ -305,20 +305,20 @@ test "a video in the chat: the station's still of it (its poster) on the black, 
   let t = chat_file_tester(src, a)
   t.draw()
   t.run_for(ui::image_fade_ms)
-  { let __mbt_aa_23874 = asked[0]; let __mbt_aa_23875 = "ws1/st1 s-c1 演示录屏.mp4"; if !(__mbt_aa_23874 == __mbt_aa_23875) { panic("assert_eq failed at preview_wbtest.mbt:285") } }
+  { let __mbt_aa_23883 = asked[0]; let __mbt_aa_23884 = "ws1/st1 s-c1 演示录屏.mp4"; if !(__mbt_aa_23883 == __mbt_aa_23884) { panic("assert_eq failed at preview_wbtest.mbt:285") } }
   // 16:9 in 300 wide (image_box: 360 × 203 at most), covering its box
   let (bw, bh, _) = sfpages::image_box(a, sfpages::video_least)
   let h = bh * 300.0 / bw
-  { let __mbt_aa_23876 = mbt_compat::arr_iter(t.drawn_images()).any(fn(i) { (i[2] - 300.0).abs() < 0.5 && (i[3] - h).abs() < 0.5 }); if !(__mbt_aa_23876) { panic("assertion failed at preview_wbtest.mbt:289: expected true") } }
+  { let __mbt_aa_23885 = mbt_compat::arr_iter(t.drawn_images()).any(fn(i) { (i[2] - 300.0).abs() < 0.5 && (i[3] - h).abs() < 0.5 }); if !(__mbt_aa_23885) { panic("assertion failed at preview_wbtest.mbt:289: expected true") } }
   // no band with its name over its picture (the user, 2026-11-01); its message saying none, no length in its capsule
-  { let __mbt_aa_23877 = t.find("演示录屏.mp4") is Option::None; if !(__mbt_aa_23877) { panic("assertion failed at preview_wbtest.mbt:293: expected true") } }
-  { let __mbt_aa_23878 = t.find("0:") is Option::None; if !(__mbt_aa_23878) { panic("assertion failed at preview_wbtest.mbt:294: expected true") } }
+  { let __mbt_aa_23886 = t.find("演示录屏.mp4") is Option::None; if !(__mbt_aa_23886) { panic("assertion failed at preview_wbtest.mbt:293: expected true") } }
+  { let __mbt_aa_23887 = t.find("0:") is Option::None; if !(__mbt_aa_23887) { panic("assertion failed at preview_wbtest.mbt:294: expected true") } }
 }
 
 ///|
 test "a video in the chat says how long it is in its foot's start corner, as its message does (the station read it from its header)" {
   new_run()
-  let src : sfbase::Source = { let __mbt_su_b_23879 : sfbase::Source = sffixture::fixture("chat"); sfbase::Source::{ topic_read: __mbt_su_b_23879.topic_read, topic_key: __mbt_su_b_23879.topic_key, topic_keyed: __mbt_su_b_23879.topic_keyed, topic_scope: __mbt_su_b_23879.topic_scope, topic_alive: __mbt_su_b_23879.topic_alive, topic_lease_own: __mbt_su_b_23879.topic_lease_own, waits: __mbt_su_b_23879.waits, generation: __mbt_su_b_23879.generation, call: __mbt_su_b_23879.call, call_bytes: __mbt_su_b_23879.call_bytes, read_bytes: __mbt_su_b_23879.read_bytes, read_going: __mbt_su_b_23879.read_going, stream: __mbt_su_b_23879.stream, cancel: __mbt_su_b_23879.cancel, sign_in: __mbt_su_b_23879.sign_in, signing_in: __mbt_su_b_23879.signing_in, sign_in_step: __mbt_su_b_23879.sign_in_step, picture: __mbt_su_b_23879.picture, picture_waits: __mbt_su_b_23879.picture_waits, fatal: __mbt_su_b_23879.fatal, file: __mbt_su_b_23879.file, poster: fn(_, _, name) { sffixture::fixture_file(name) }, draft_picture: __mbt_su_b_23879.draft_picture, images: __mbt_su_b_23879.images, now: __mbt_su_b_23879.now, leave: __mbt_su_b_23879.leave, release: __mbt_su_b_23879.release, refresh: __mbt_su_b_23879.refresh, read_only: __mbt_su_b_23879.read_only, reads_ahead: __mbt_su_b_23879.reads_ahead, asks_devices: __mbt_su_b_23879.asks_devices, asks_outline: __mbt_su_b_23879.asks_outline, switches_ahead: __mbt_su_b_23879.switches_ahead, asks_station_updates: __mbt_su_b_23879.asks_station_updates, asks_station_move: __mbt_su_b_23879.asks_station_move, asks_station_workspaces: __mbt_su_b_23879.asks_station_workspaces, asks_terminals: __mbt_su_b_23879.asks_terminals, asks_agent_rates: __mbt_su_b_23879.asks_agent_rates, swr_views: __mbt_su_b_23879.swr_views, gates_opens: __mbt_su_b_23879.gates_opens } }
+  let src : sfbase::Source = { let __mbt_su_b_23888 : sfbase::Source = sffixture::fixture("chat"); sfbase::Source::{ topic_read: __mbt_su_b_23888.topic_read, topic_key: __mbt_su_b_23888.topic_key, topic_keyed: __mbt_su_b_23888.topic_keyed, topic_scope: __mbt_su_b_23888.topic_scope, topic_alive: __mbt_su_b_23888.topic_alive, topic_lease_own: __mbt_su_b_23888.topic_lease_own, waits: __mbt_su_b_23888.waits, generation: __mbt_su_b_23888.generation, call: __mbt_su_b_23888.call, call_bytes: __mbt_su_b_23888.call_bytes, read_bytes: __mbt_su_b_23888.read_bytes, read_going: __mbt_su_b_23888.read_going, stream: __mbt_su_b_23888.stream, cancel: __mbt_su_b_23888.cancel, sign_in: __mbt_su_b_23888.sign_in, signing_in: __mbt_su_b_23888.signing_in, sign_in_step: __mbt_su_b_23888.sign_in_step, picture: __mbt_su_b_23888.picture, picture_waits: __mbt_su_b_23888.picture_waits, fatal: __mbt_su_b_23888.fatal, file: __mbt_su_b_23888.file, poster: fn(_, _, name) { sffixture::fixture_file(name) }, draft_picture: __mbt_su_b_23888.draft_picture, images: __mbt_su_b_23888.images, now: __mbt_su_b_23888.now, leave: __mbt_su_b_23888.leave, release: __mbt_su_b_23888.release, refresh: __mbt_su_b_23888.refresh, read_only: __mbt_su_b_23888.read_only, reads_ahead: __mbt_su_b_23888.reads_ahead, asks_devices: __mbt_su_b_23888.asks_devices, asks_outline: __mbt_su_b_23888.asks_outline, switches_ahead: __mbt_su_b_23888.switches_ahead, asks_station_updates: __mbt_su_b_23888.asks_station_updates, asks_station_move: __mbt_su_b_23888.asks_station_move, asks_station_workspaces: __mbt_su_b_23888.asks_station_workspaces, asks_terminals: __mbt_su_b_23888.asks_terminals, asks_agent_rates: __mbt_su_b_23888.asks_agent_rates, swr_views: __mbt_su_b_23888.swr_views, gates_opens: __mbt_su_b_23888.gates_opens } }
   let a : sfbase::Attachment = sfbase::Attachment::{
     name: "一段很长很长很长很长很长很长很长很长很长的屏幕录制.mp4",
     path: "uploads/fx/录屏.mp4",
@@ -340,10 +340,10 @@ test "a video in the chat says how long it is in its foot's start corner, as its
   let (bw, bh, _) = sfpages::image_box(a, sfpages::video_least)
   let h = bh * 300.0 / bw
   let pic = mbt_compat::opt_unwrap(mbt_compat::arr_iter(t.drawn_images()).find_first(fn(i) { (i[2] - 300.0).abs() < 0.5 && (i[3] - h).abs() < 0.5 }))
-  { let __mbt_aa_23880 = lx > pic[0] && lx < pic[0] + 300.0 / 3.0; let __mbt_aa_23881 : String = "\{mbt_compat::double_to_string(lx)} \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = pic; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_23880) { panic("assertion failed at preview_wbtest.mbt:322: " + __mbt_aa_23881) } }
-  { let __mbt_aa_23882 = ly > pic[1] + h * 2.0 / 3.0 && ly < pic[1] + h; let __mbt_aa_23883 : String = "\{mbt_compat::double_to_string(ly)} \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = pic; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_23882) { panic("assertion failed at preview_wbtest.mbt:323: " + __mbt_aa_23883) } }
-  { let __mbt_aa_23884 = t.find("一段很长") is Option::None; if !(__mbt_aa_23884) { panic("assertion failed at preview_wbtest.mbt:324: expected true") } }
-  { let __mbt_aa_23885 = t.squeeze_faults(); if !(__mbt_aa_23885 == []) { panic("assert_eq failed at preview_wbtest.mbt:325") } }
+  { let __mbt_aa_23889 = lx > pic[0] && lx < pic[0] + 300.0 / 3.0; let __mbt_aa_23890 : String = "\{mbt_compat::double_to_string(lx)} \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = pic; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_23889) { panic("assertion failed at preview_wbtest.mbt:322: " + __mbt_aa_23890) } }
+  { let __mbt_aa_23891 = ly > pic[1] + h * 2.0 / 3.0 && ly < pic[1] + h; let __mbt_aa_23892 : String = "\{mbt_compat::double_to_string(ly)} \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = pic; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_23891) { panic("assertion failed at preview_wbtest.mbt:323: " + __mbt_aa_23892) } }
+  { let __mbt_aa_23893 = t.find("一段很长") is Option::None; if !(__mbt_aa_23893) { panic("assertion failed at preview_wbtest.mbt:324: expected true") } }
+  { let __mbt_aa_23894 = t.squeeze_faults(); if !(__mbt_aa_23894 == []) { panic("assert_eq failed at preview_wbtest.mbt:325") } }
 }
 
 ///|
@@ -360,11 +360,11 @@ test "a video's still over its picture until the player's first frame shows; the
   t.set_player(1, shown=false)
   t.draw()
   t.run_for(ui::image_fade_ms)
-  { let __mbt_aa_23886 = poster_drawn(); if !(__mbt_aa_23886) { panic("assertion failed at preview_wbtest.mbt:342: expected true") } }
+  { let __mbt_aa_23895 = poster_drawn(); if !(__mbt_aa_23895) { panic("assertion failed at preview_wbtest.mbt:342: expected true") } }
   // its first frame: the picture alone
   t.set_player(1, shown=true)
   t.draw()
-  { let __mbt_aa_23887 = !poster_drawn(); if !(__mbt_aa_23887) { panic("assertion failed at preview_wbtest.mbt:346: expected true") } }
+  { let __mbt_aa_23896 = !poster_drawn(); if !(__mbt_aa_23896) { panic("assertion failed at preview_wbtest.mbt:346: expected true") } }
 }
 
 ///|
@@ -373,14 +373,14 @@ test "a video's still over its picture until the player's first frame shows; the
 fn ten_frames() -> (ui::Tester, Double, Double, Double) {
   let t = preview_tester("video")
   t.set_player(1, duration=1000.0, playing=true)
-  { let __mbt_aa_23888 = t.view_said("{\"view\":{\"view\":1,\"what\":1,\"text\":\"0,100,200,300,400,500,600,700,800,900\"}}"); if !(__mbt_aa_23888) { panic("assertion failed at preview_wbtest.mbt:355: expected true") } }
+  { let __mbt_aa_23897 = t.view_said("{\"view\":{\"view\":1,\"what\":1,\"text\":\"0,100,200,300,400,500,600,700,800,900\"}}"); if !(__mbt_aa_23897) { panic("assertion failed at preview_wbtest.mbt:355: expected true") } }
   t.draw()
-  match ({ let __mbt_ap_23890 = t.all(view::Role::Slider, label="播放进度"); if __mbt_ap_23890.length() == 1 { let line = __mbt_ap_23890[0]; Option::Some({
+  match ({ let __mbt_ap_23899 = t.all(view::Role::Slider, label="播放进度"); if __mbt_ap_23899.length() == 1 { let line = __mbt_ap_23899[0]; Option::Some({
 
     let (x, y, w, h) = line.rect
     let inset = sf::player_track_inset
     (t, x + inset, w - 2.0 * inset, y + h / 2.0)
-  }) } else { Option::None } }) { Option::Some(__mbt_gv_23891) => __mbt_gv_23891, Option::None => { { let __mbt_aa_23889 = "its timeline"; panic("abort: fail at preview_wbtest.mbt:359: " + __mbt_aa_23889) } } }
+  }) } else { Option::None } }) { Option::Some(__mbt_gv_23900) => __mbt_gv_23900, Option::None => { { let __mbt_aa_23898 = "its timeline"; panic("abort: fail at preview_wbtest.mbt:359: " + __mbt_aa_23898) } } }
 }
 
 ///|
@@ -392,21 +392,21 @@ test "a video's timeline dragged: paused, the player told a finger is on it, a s
   // never a key frame near it
   t.press_at(x0 + span * 0.25, mid)
   t.run_for(ui::frame_period_default)
-  { let __mbt_aa_23892 = t.views().contains("control 1 2 0"); if !(__mbt_aa_23892) { panic("assertion failed at preview_wbtest.mbt:374: expected true") } }
-  { let __mbt_aa_23893 = t.views().contains("control 1 9 1"); if !(__mbt_aa_23893) { panic("assertion failed at preview_wbtest.mbt:375: expected true") } }
-  { let __mbt_aa_23894 = seeks(); let __mbt_aa_23895 = ["control 1 3 200"]; if !(__mbt_aa_23894 == __mbt_aa_23895) { panic("assert_eq failed at preview_wbtest.mbt:376") } }
-  { let __mbt_aa_23896 = near_seeks(); if !(__mbt_aa_23896 == []) { panic("assert_eq failed at preview_wbtest.mbt:377") } }
+  { let __mbt_aa_23901 = t.views().contains("control 1 2 0"); if !(__mbt_aa_23901) { panic("assertion failed at preview_wbtest.mbt:374: expected true") } }
+  { let __mbt_aa_23902 = t.views().contains("control 1 9 1"); if !(__mbt_aa_23902) { panic("assertion failed at preview_wbtest.mbt:375: expected true") } }
+  { let __mbt_aa_23903 = seeks(); let __mbt_aa_23904 = ["control 1 3 200"]; if !(__mbt_aa_23903 == __mbt_aa_23904) { panic("assert_eq failed at preview_wbtest.mbt:376") } }
+  { let __mbt_aa_23905 = near_seeks(); if !(__mbt_aa_23905 == []) { panic("assert_eq failed at preview_wbtest.mbt:377") } }
   // on within that frame: nothing more asked
   t.move_to(x0 + span * 0.27, mid)
-  { let __mbt_aa_23897 = seeks().length(); let __mbt_aa_23898 = 1; if !(__mbt_aa_23897 == __mbt_aa_23898) { panic("assert_eq failed at preview_wbtest.mbt:380") } }
+  { let __mbt_aa_23906 = seeks().length(); let __mbt_aa_23907 = 1; if !(__mbt_aa_23906 == __mbt_aa_23907) { panic("assert_eq failed at preview_wbtest.mbt:380") } }
   // to three quarters: the frame there (700 ms), the head and the frame's count there before the player says it is
   // (it says the seek it is taking up: the first, still)
   t.set_player(1, position=200.0)
   t.move_to(x0 + span * 0.75, mid)
-  { let __mbt_aa_23899 = seeks(); let __mbt_aa_23900 = ["control 1 3 200", "control 1 3 700"]; if !(__mbt_aa_23899 == __mbt_aa_23900) { panic("assert_eq failed at preview_wbtest.mbt:385") } }
-  { let __mbt_aa_23901 = t.find("8 / 10 帧") is Some(_); if !(__mbt_aa_23901) { panic("assertion failed at preview_wbtest.mbt:386: expected true") } }
+  { let __mbt_aa_23908 = seeks(); let __mbt_aa_23909 = ["control 1 3 200", "control 1 3 700"]; if !(__mbt_aa_23908 == __mbt_aa_23909) { panic("assert_eq failed at preview_wbtest.mbt:385") } }
+  { let __mbt_aa_23910 = t.find("8 / 10 帧") is Some(_); if !(__mbt_aa_23910) { panic("assertion failed at preview_wbtest.mbt:386: expected true") } }
 
-  { let __mbt_aa_23902 = mbt_compat::arr_iter(t
+  { let __mbt_aa_23911 = mbt_compat::arr_iter(t
     .drawn_rects())
   .any(fn(r) {
     r.4 == sf::media_ink(true).text &&
@@ -414,49 +414,49 @@ test "a video's timeline dragged: paused, the player told a finger is on it, a s
     r.3 <= 10.5 &&
     (r.0 - x0).abs() < 0.5 &&
     (r.0 + r.2 - (x0 + span * 0.7)).abs() < 0.5
-  }); if !(__mbt_aa_23902) { panic("assertion failed at preview_wbtest.mbt:387: expected true") } }
-  { let __mbt_aa_23903 = !t.views().contains("control 1 9 0"); if !(__mbt_aa_23903) { panic("assertion failed at preview_wbtest.mbt:399: expected true") } }
+  }); if !(__mbt_aa_23911) { panic("assertion failed at preview_wbtest.mbt:387: expected true") } }
+  { let __mbt_aa_23912 = !t.views().contains("control 1 9 0"); if !(__mbt_aa_23912) { panic("assertion failed at preview_wbtest.mbt:399: expected true") } }
   // let go further on than its last move (the two in one frame): to the frame there first (900 ms), then told so, and
   // played on as it played when the finger came
   let plays = mbt_compat::arr_filter(t.views(), fn(l) { l == "control 1 1 0" }).length()
   t.release(x0 + span * 0.95, mid)
-  { let __mbt_aa_23904 = seeks(); let __mbt_aa_23905 = ["control 1 3 200", "control 1 3 700", "control 1 3 900"]; if !(__mbt_aa_23904 == __mbt_aa_23905) { panic("assert_eq failed at preview_wbtest.mbt:404") } }
-  { let __mbt_aa_23906 = near_seeks(); if !(__mbt_aa_23906 == []) { panic("assert_eq failed at preview_wbtest.mbt:405") } }
+  { let __mbt_aa_23913 = seeks(); let __mbt_aa_23914 = ["control 1 3 200", "control 1 3 700", "control 1 3 900"]; if !(__mbt_aa_23913 == __mbt_aa_23914) { panic("assert_eq failed at preview_wbtest.mbt:404") } }
+  { let __mbt_aa_23915 = near_seeks(); if !(__mbt_aa_23915 == []) { panic("assert_eq failed at preview_wbtest.mbt:405") } }
   let log = t.views()
-  { let __mbt_aa_23907 = mbt_compat::opt_unwrap(mbt_compat::arr_search(log, "control 1 3 900")) < mbt_compat::opt_unwrap(mbt_compat::arr_search(log, "control 1 9 0")); if !(__mbt_aa_23907) { panic("assertion failed at preview_wbtest.mbt:407: expected true") } }
-  { let __mbt_aa_23908 = mbt_compat::arr_filter(log, fn(l) { l == "control 1 1 0" }).length(); let __mbt_aa_23909 = plays + 1; if !(__mbt_aa_23908 == __mbt_aa_23909) { panic("assert_eq failed at preview_wbtest.mbt:408") } }
+  { let __mbt_aa_23916 = mbt_compat::opt_unwrap(mbt_compat::arr_search(log, "control 1 3 900")) < mbt_compat::opt_unwrap(mbt_compat::arr_search(log, "control 1 9 0")); if !(__mbt_aa_23916) { panic("assertion failed at preview_wbtest.mbt:407: expected true") } }
+  { let __mbt_aa_23917 = mbt_compat::arr_filter(log, fn(l) { l == "control 1 1 0" }).length(); let __mbt_aa_23918 = plays + 1; if !(__mbt_aa_23917 == __mbt_aa_23918) { panic("assert_eq failed at preview_wbtest.mbt:408") } }
 }
 
 ///|
 test "a video's timeline tapped: to about the frame there at once (the nearest key frame), played on as it was, no finger along it told" {
   let (t, x0, span, mid) = ten_frames()
   t.tap(x0 + span * 0.55, mid)
-  { let __mbt_aa_23910 = t.views().contains("control 1 11 500"); if !(__mbt_aa_23910) { panic("assertion failed at preview_wbtest.mbt:415: expected true") } }
-  { let __mbt_aa_23911 = !mbt_compat::arr_iter(t.views()).any(fn(l) { l.starts_with("control 1 3 ") }); if !(__mbt_aa_23911) { panic("assertion failed at preview_wbtest.mbt:416: expected true") } }
-  { let __mbt_aa_23912 = !t.views().contains("control 1 2 0"); if !(__mbt_aa_23912) { panic("assertion failed at preview_wbtest.mbt:417: expected true") } }
-  { let __mbt_aa_23913 = !mbt_compat::arr_iter(t.views()).any(fn(l) { l.starts_with("control 1 9 ") }); if !(__mbt_aa_23913) { panic("assertion failed at preview_wbtest.mbt:418: expected true") } }
+  { let __mbt_aa_23919 = t.views().contains("control 1 11 500"); if !(__mbt_aa_23919) { panic("assertion failed at preview_wbtest.mbt:415: expected true") } }
+  { let __mbt_aa_23920 = !mbt_compat::arr_iter(t.views()).any(fn(l) { l.starts_with("control 1 3 ") }); if !(__mbt_aa_23920) { panic("assertion failed at preview_wbtest.mbt:416: expected true") } }
+  { let __mbt_aa_23921 = !t.views().contains("control 1 2 0"); if !(__mbt_aa_23921) { panic("assertion failed at preview_wbtest.mbt:417: expected true") } }
+  { let __mbt_aa_23922 = !mbt_compat::arr_iter(t.views()).any(fn(l) { l.starts_with("control 1 9 ") }); if !(__mbt_aa_23922) { panic("assertion failed at preview_wbtest.mbt:418: expected true") } }
 }
 
 ///|
 test "a video's ‹ and › go to a frame's very start, a frame on from the one the player says it is at (in whole ms)" {
   let t = preview_tester("video")
-  { let __mbt_aa_23914 = t.view_said("{\"view\":{\"view\":1,\"what\":1,\"text\":\"0,33.333,66.667\"}}"); if !(__mbt_aa_23914) { panic("assertion failed at preview_wbtest.mbt:424: expected true") } }
+  { let __mbt_aa_23923 = t.view_said("{\"view\":{\"view\":1,\"what\":1,\"text\":\"0,33.333,66.667\"}}"); if !(__mbt_aa_23923) { panic("assertion failed at preview_wbtest.mbt:424: expected true") } }
   t.draw()
   let tap_button = fn(label : String) { t.click(view::Role::Button, label=label) }
   // (paused, the player's ±15 s are its frames' keys)
   // › from the first: to the second's start, as the file has it (no ms rounded up: past it is the third's)
   tap_button("下一帧")
-  { let __mbt_aa_23915 = t.views().contains("control 1 3 33.333"); if !(__mbt_aa_23915) { panic("assertion failed at preview_wbtest.mbt:430: expected true") } }
+  { let __mbt_aa_23924 = t.views().contains("control 1 3 33.333"); if !(__mbt_aa_23924) { panic("assertion failed at preview_wbtest.mbt:430: expected true") } }
   // the player there says 33 (whole ms): that is the second still, so › goes to the third
   t.set_player(1, position=33.0)
   t.draw()
   tap_button("下一帧")
-  { let __mbt_aa_23916 = t.views().contains("control 1 3 66.667"); if !(__mbt_aa_23916) { panic("assertion failed at preview_wbtest.mbt:435: expected true") } }
+  { let __mbt_aa_23925 = t.views().contains("control 1 3 66.667"); if !(__mbt_aa_23925) { panic("assertion failed at preview_wbtest.mbt:435: expected true") } }
   // and ‹ from the third (66) back to the second
   t.set_player(1, position=66.0)
   t.draw()
   tap_button("上一帧")
-  { let __mbt_aa_23917 = mbt_compat::arr_filter(t.views(), fn(l) { l == "control 1 3 33.333" }).length(); let __mbt_aa_23918 = 2; if !(__mbt_aa_23917 == __mbt_aa_23918) { panic("assert_eq failed at preview_wbtest.mbt:440") } }
+  { let __mbt_aa_23926 = mbt_compat::arr_filter(t.views(), fn(l) { l == "control 1 3 33.333" }).length(); let __mbt_aa_23927 = 2; if !(__mbt_aa_23926 == __mbt_aa_23927) { panic("assert_eq failed at preview_wbtest.mbt:440") } }
 }
 
 ///|
@@ -468,7 +468,7 @@ fn video_in_chat(duration? : Double, still? : Bool) -> ui::Tester {
 
   new_run()
   // (no still: the station's not come yet, its thumbnail black with its play mark alone)
-  let src : sfbase::Source = { let __mbt_su_b_23919 : sfbase::Source = sffixture::fixture("chat"); sfbase::Source::{ topic_read: __mbt_su_b_23919.topic_read, topic_key: __mbt_su_b_23919.topic_key, topic_keyed: __mbt_su_b_23919.topic_keyed, topic_scope: __mbt_su_b_23919.topic_scope, topic_alive: __mbt_su_b_23919.topic_alive, topic_lease_own: __mbt_su_b_23919.topic_lease_own, waits: __mbt_su_b_23919.waits, generation: __mbt_su_b_23919.generation, call: __mbt_su_b_23919.call, call_bytes: __mbt_su_b_23919.call_bytes, read_bytes: __mbt_su_b_23919.read_bytes, read_going: __mbt_su_b_23919.read_going, stream: __mbt_su_b_23919.stream, cancel: __mbt_su_b_23919.cancel, sign_in: __mbt_su_b_23919.sign_in, signing_in: __mbt_su_b_23919.signing_in, sign_in_step: __mbt_su_b_23919.sign_in_step, picture: __mbt_su_b_23919.picture, picture_waits: __mbt_su_b_23919.picture_waits, fatal: __mbt_su_b_23919.fatal, file: __mbt_su_b_23919.file, poster: fn(_, _, name) { if still { sffixture::fixture_file(name) } else { "" } }, draft_picture: __mbt_su_b_23919.draft_picture, images: __mbt_su_b_23919.images, now: __mbt_su_b_23919.now, leave: __mbt_su_b_23919.leave, release: __mbt_su_b_23919.release, refresh: __mbt_su_b_23919.refresh, read_only: __mbt_su_b_23919.read_only, reads_ahead: __mbt_su_b_23919.reads_ahead, asks_devices: __mbt_su_b_23919.asks_devices, asks_outline: __mbt_su_b_23919.asks_outline, switches_ahead: __mbt_su_b_23919.switches_ahead, asks_station_updates: __mbt_su_b_23919.asks_station_updates, asks_station_move: __mbt_su_b_23919.asks_station_move, asks_station_workspaces: __mbt_su_b_23919.asks_station_workspaces, asks_terminals: __mbt_su_b_23919.asks_terminals, asks_agent_rates: __mbt_su_b_23919.asks_agent_rates, swr_views: __mbt_su_b_23919.swr_views, gates_opens: __mbt_su_b_23919.gates_opens } }
+  let src : sfbase::Source = { let __mbt_su_b_23928 : sfbase::Source = sffixture::fixture("chat"); sfbase::Source::{ topic_read: __mbt_su_b_23928.topic_read, topic_key: __mbt_su_b_23928.topic_key, topic_keyed: __mbt_su_b_23928.topic_keyed, topic_scope: __mbt_su_b_23928.topic_scope, topic_alive: __mbt_su_b_23928.topic_alive, topic_lease_own: __mbt_su_b_23928.topic_lease_own, waits: __mbt_su_b_23928.waits, generation: __mbt_su_b_23928.generation, call: __mbt_su_b_23928.call, call_bytes: __mbt_su_b_23928.call_bytes, read_bytes: __mbt_su_b_23928.read_bytes, read_going: __mbt_su_b_23928.read_going, stream: __mbt_su_b_23928.stream, cancel: __mbt_su_b_23928.cancel, sign_in: __mbt_su_b_23928.sign_in, signing_in: __mbt_su_b_23928.signing_in, sign_in_step: __mbt_su_b_23928.sign_in_step, picture: __mbt_su_b_23928.picture, picture_waits: __mbt_su_b_23928.picture_waits, fatal: __mbt_su_b_23928.fatal, file: __mbt_su_b_23928.file, poster: fn(_, _, name) { if still { sffixture::fixture_file(name) } else { "" } }, draft_picture: __mbt_su_b_23928.draft_picture, images: __mbt_su_b_23928.images, now: __mbt_su_b_23928.now, leave: __mbt_su_b_23928.leave, release: __mbt_su_b_23928.release, refresh: __mbt_su_b_23928.refresh, read_only: __mbt_su_b_23928.read_only, reads_ahead: __mbt_su_b_23928.reads_ahead, asks_devices: __mbt_su_b_23928.asks_devices, asks_outline: __mbt_su_b_23928.asks_outline, switches_ahead: __mbt_su_b_23928.switches_ahead, asks_station_updates: __mbt_su_b_23928.asks_station_updates, asks_station_move: __mbt_su_b_23928.asks_station_move, asks_station_workspaces: __mbt_su_b_23928.asks_station_workspaces, asks_terminals: __mbt_su_b_23928.asks_terminals, asks_agent_rates: __mbt_su_b_23928.asks_agent_rates, swr_views: __mbt_su_b_23928.swr_views, gates_opens: __mbt_su_b_23928.gates_opens } }
   let a : sfbase::Attachment = sfbase::Attachment::{
     name: "演示录屏.mp4",
     path: "uploads/fx/演示录屏.mp4",
@@ -517,15 +517,15 @@ fn hex_bytes(b : Bytes) -> String {
 test "a video flies from its thumbnail in the chat, its still flying; the player's picture once it is in" {
   let t = video_in_chat()
   tap_video(t, "演示录屏.mp4")
-  { let __mbt_aa_23920 = sfbase::viewer.get() is Some(_); if !(__mbt_aa_23920) { panic("assertion failed at preview_wbtest.mbt:503: expected true") } }
+  { let __mbt_aa_23929 = sfbase::viewer.get() is Some(_); if !(__mbt_aa_23929) { panic("assertion failed at preview_wbtest.mbt:503: expected true") } }
   // halfway: its still flies (the thumbnail hidden meanwhile), the player's picture not yet
   t.run_for(ui::move_most_ms / 2.0)
-  { let __mbt_aa_23921 = t.holes().length(); let __mbt_aa_23922 = 0; if !(__mbt_aa_23921 == __mbt_aa_23922) { panic("assert_eq failed at preview_wbtest.mbt:506") } }
-  { let __mbt_aa_23923 = mbt_compat::arr_iter(t.drawn_images()).any(fn(i) { i[2] > 300.0 && i[2] < 390.0 }); if !(__mbt_aa_23923) { panic("assertion failed at preview_wbtest.mbt:507: expected true") } }
+  { let __mbt_aa_23930 = t.holes().length(); let __mbt_aa_23931 = 0; if !(__mbt_aa_23930 == __mbt_aa_23931) { panic("assert_eq failed at preview_wbtest.mbt:506") } }
+  { let __mbt_aa_23932 = mbt_compat::arr_iter(t.drawn_images()).any(fn(i) { i[2] > 300.0 && i[2] < 390.0 }); if !(__mbt_aa_23932) { panic("assertion failed at preview_wbtest.mbt:507: expected true") } }
   // in: the player's picture where the still was, edge to edge
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_23924 = t.holes().length(); let __mbt_aa_23925 = 1; if !(__mbt_aa_23924 == __mbt_aa_23925) { panic("assert_eq failed at preview_wbtest.mbt:510") } }
-  { let __mbt_aa_23926 = (t.holes()[0].2 - 390.0).abs() < 0.5; if !(__mbt_aa_23926) { panic("assertion failed at preview_wbtest.mbt:511: expected true") } }
+  { let __mbt_aa_23933 = t.holes().length(); let __mbt_aa_23934 = 1; if !(__mbt_aa_23933 == __mbt_aa_23934) { panic("assert_eq failed at preview_wbtest.mbt:510") } }
+  { let __mbt_aa_23935 = (t.holes()[0].2 - 390.0).abs() < 0.5; if !(__mbt_aa_23935) { panic("assertion failed at preview_wbtest.mbt:511: expected true") } }
 }
 
 ///|
@@ -538,22 +538,22 @@ test "a video closed: the frame it shows grabbed, flown back with and kept by it
   t.draw()
   t.back()
   // the frame it shows grabbed first, the player's picture there meanwhile
-  { let __mbt_aa_23927 = t.views().contains("control 1 22 640"); if !(__mbt_aa_23927) { panic("assertion failed at preview_wbtest.mbt:524: expected true") } }
-  { let __mbt_aa_23928 = t.holes().length(); let __mbt_aa_23929 = 1; if !(__mbt_aa_23928 == __mbt_aa_23929) { panic("assert_eq failed at preview_wbtest.mbt:525") } }
+  { let __mbt_aa_23936 = t.views().contains("control 1 22 640"); if !(__mbt_aa_23936) { panic("assertion failed at preview_wbtest.mbt:524: expected true") } }
+  { let __mbt_aa_23937 = t.holes().length(); let __mbt_aa_23938 = 1; if !(__mbt_aa_23937 == __mbt_aa_23938) { panic("assert_eq failed at preview_wbtest.mbt:525") } }
   // grabbed: kept, with where it was; flown back with
   let frame = sffixture::fixture_file_png("演示录屏.mp4")
-  { let __mbt_aa_23930 = t.view_said("{\"still\":{\"view\":1},\"b\":\"\{hex_bytes(frame)}\"}"); if !(__mbt_aa_23930) { panic("assertion failed at preview_wbtest.mbt:528: expected true") } }
+  { let __mbt_aa_23939 = t.view_said("{\"still\":{\"view\":1},\"b\":\"\{hex_bytes(frame)}\"}"); if !(__mbt_aa_23939) { panic("assertion failed at preview_wbtest.mbt:528: expected true") } }
   t.draw()
   let id = "ws1/st1/s-c1/uploads/fx/演示录屏.mp4"
   match mbt_compat::ordered_map_get_mapkey(sfbase::pv_frames, id) {
-    Some((_, ms)) => { let __mbt_aa_23931 = ms; let __mbt_aa_23932 = 4000.0; if !(__mbt_aa_23931 == __mbt_aa_23932) { panic("assert_eq failed at preview_wbtest.mbt:532") } }
-    Option::None => { let __mbt_aa_23933 = "no frame kept"; panic("abort: fail at preview_wbtest.mbt:533: " + __mbt_aa_23933) }
+    Some((_, ms)) => { let __mbt_aa_23940 = ms; let __mbt_aa_23941 = 4000.0; if !(__mbt_aa_23940 == __mbt_aa_23941) { panic("assert_eq failed at preview_wbtest.mbt:532") } }
+    Option::None => { let __mbt_aa_23942 = "no frame kept"; panic("abort: fail at preview_wbtest.mbt:533: " + __mbt_aa_23942) }
   }
-  { let __mbt_aa_23934 = t.holes().length(); let __mbt_aa_23935 = 0; if !(__mbt_aa_23934 == __mbt_aa_23935) { panic("assert_eq failed at preview_wbtest.mbt:535") } }
+  { let __mbt_aa_23943 = t.holes().length(); let __mbt_aa_23944 = 0; if !(__mbt_aa_23943 == __mbt_aa_23944) { panic("assert_eq failed at preview_wbtest.mbt:535") } }
   // landed: the viewer gone, its player closed, the thumbnail shown again (with the frame kept)
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_23936 = sfbase::viewer.get() is Option::None && sfbase::pv_leaving.get() is Option::None; if !(__mbt_aa_23936) { panic("assertion failed at preview_wbtest.mbt:538: expected true") } }
-  { let __mbt_aa_23937 = t.views().contains("close 1"); if !(__mbt_aa_23937) { panic("assertion failed at preview_wbtest.mbt:539: expected true") } }
+  { let __mbt_aa_23945 = sfbase::viewer.get() is Option::None && sfbase::pv_leaving.get() is Option::None; if !(__mbt_aa_23945) { panic("assertion failed at preview_wbtest.mbt:538: expected true") } }
+  { let __mbt_aa_23946 = t.views().contains("close 1"); if !(__mbt_aa_23946) { panic("assertion failed at preview_wbtest.mbt:539: expected true") } }
   // opened again: on from where it was left, played once its player says how long it is (not left at its end); the
   // video itself pressed (its name's tip shows under it now, the pointer rested on it as it landed)
   t.click(.Button, label=sf::t("web-main.file.play", args=[("name", "演示录屏.mp4")]))
@@ -561,7 +561,7 @@ test "a video closed: the frame it shows grabbed, flown back with and kept by it
   let log = t.views()
   let seek = mbt_compat::arr_search(log, "control 2 3 4000")
   let play = mbt_compat::arr_search(log, "control 2 1 0")
-  { let __mbt_aa_23938 = seek is Option::Some(_) && play is Option::Some(_) && mbt_compat::opt_unwrap(seek) < mbt_compat::opt_unwrap(play); if !(__mbt_aa_23938) { panic("assertion failed at preview_wbtest.mbt:547: expected true") } }
+  { let __mbt_aa_23947 = seek is Option::Some(_) && play is Option::Some(_) && mbt_compat::opt_unwrap(seek) < mbt_compat::opt_unwrap(play); if !(__mbt_aa_23947) { panic("assertion failed at preview_wbtest.mbt:547: expected true") } }
 }
 
 ///|
@@ -572,17 +572,17 @@ test "a video closed before its first frame shows: back into its thumbnail with 
   t.set_player(1, shown=false)
   t.draw()
   t.back()
-  { let __mbt_aa_23939 = !mbt_compat::arr_iter(t.views()).any(fn(l) { l.starts_with("control 1 22 ") }); if !(__mbt_aa_23939) { panic("assertion failed at preview_wbtest.mbt:558: expected true") } }
+  { let __mbt_aa_23948 = !mbt_compat::arr_iter(t.views()).any(fn(l) { l.starts_with("control 1 22 ") }); if !(__mbt_aa_23948) { panic("assertion failed at preview_wbtest.mbt:558: expected true") } }
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_23940 = sfbase::pv_leaving.get() is Option::None; if !(__mbt_aa_23940) { panic("assertion failed at preview_wbtest.mbt:560: expected true") } }
-  { let __mbt_aa_23941 = sfbase::pv_frames.is_empty(); if !(__mbt_aa_23941) { panic("assertion failed at preview_wbtest.mbt:561: expected true") } }
+  { let __mbt_aa_23949 = sfbase::pv_leaving.get() is Option::None; if !(__mbt_aa_23949) { panic("assertion failed at preview_wbtest.mbt:560: expected true") } }
+  { let __mbt_aa_23950 = sfbase::pv_frames.is_empty(); if !(__mbt_aa_23950) { panic("assertion failed at preview_wbtest.mbt:561: expected true") } }
 }
 
 ///|
 /// A chat's video of `size` bytes the station made no poster of, alone on a page.
 fn posterless(size : Double) -> ui::Tester {
   new_run()
-  let src : sfbase::Source = { let __mbt_su_b_23942 : sfbase::Source = sffixture::fixture("chat"); sfbase::Source::{ topic_read: __mbt_su_b_23942.topic_read, topic_key: __mbt_su_b_23942.topic_key, topic_keyed: __mbt_su_b_23942.topic_keyed, topic_scope: __mbt_su_b_23942.topic_scope, topic_alive: __mbt_su_b_23942.topic_alive, topic_lease_own: __mbt_su_b_23942.topic_lease_own, waits: __mbt_su_b_23942.waits, generation: __mbt_su_b_23942.generation, call: __mbt_su_b_23942.call, call_bytes: __mbt_su_b_23942.call_bytes, read_bytes: __mbt_su_b_23942.read_bytes, read_going: __mbt_su_b_23942.read_going, stream: __mbt_su_b_23942.stream, cancel: __mbt_su_b_23942.cancel, sign_in: __mbt_su_b_23942.sign_in, signing_in: __mbt_su_b_23942.signing_in, sign_in_step: __mbt_su_b_23942.sign_in_step, picture: __mbt_su_b_23942.picture, picture_waits: __mbt_su_b_23942.picture_waits, fatal: __mbt_su_b_23942.fatal, file: __mbt_su_b_23942.file, poster: fn(_, _, _) { "!" }, draft_picture: __mbt_su_b_23942.draft_picture, images: __mbt_su_b_23942.images, now: __mbt_su_b_23942.now, leave: __mbt_su_b_23942.leave, release: __mbt_su_b_23942.release, refresh: __mbt_su_b_23942.refresh, read_only: __mbt_su_b_23942.read_only, reads_ahead: __mbt_su_b_23942.reads_ahead, asks_devices: __mbt_su_b_23942.asks_devices, asks_outline: __mbt_su_b_23942.asks_outline, switches_ahead: __mbt_su_b_23942.switches_ahead, asks_station_updates: __mbt_su_b_23942.asks_station_updates, asks_station_move: __mbt_su_b_23942.asks_station_move, asks_station_workspaces: __mbt_su_b_23942.asks_station_workspaces, asks_terminals: __mbt_su_b_23942.asks_terminals, asks_agent_rates: __mbt_su_b_23942.asks_agent_rates, swr_views: __mbt_su_b_23942.swr_views, gates_opens: __mbt_su_b_23942.gates_opens } }
+  let src : sfbase::Source = { let __mbt_su_b_23951 : sfbase::Source = sffixture::fixture("chat"); sfbase::Source::{ topic_read: __mbt_su_b_23951.topic_read, topic_key: __mbt_su_b_23951.topic_key, topic_keyed: __mbt_su_b_23951.topic_keyed, topic_scope: __mbt_su_b_23951.topic_scope, topic_alive: __mbt_su_b_23951.topic_alive, topic_lease_own: __mbt_su_b_23951.topic_lease_own, waits: __mbt_su_b_23951.waits, generation: __mbt_su_b_23951.generation, call: __mbt_su_b_23951.call, call_bytes: __mbt_su_b_23951.call_bytes, read_bytes: __mbt_su_b_23951.read_bytes, read_going: __mbt_su_b_23951.read_going, stream: __mbt_su_b_23951.stream, cancel: __mbt_su_b_23951.cancel, sign_in: __mbt_su_b_23951.sign_in, signing_in: __mbt_su_b_23951.signing_in, sign_in_step: __mbt_su_b_23951.sign_in_step, picture: __mbt_su_b_23951.picture, picture_waits: __mbt_su_b_23951.picture_waits, fatal: __mbt_su_b_23951.fatal, file: __mbt_su_b_23951.file, poster: fn(_, _, _) { "!" }, draft_picture: __mbt_su_b_23951.draft_picture, images: __mbt_su_b_23951.images, now: __mbt_su_b_23951.now, leave: __mbt_su_b_23951.leave, release: __mbt_su_b_23951.release, refresh: __mbt_su_b_23951.refresh, read_only: __mbt_su_b_23951.read_only, reads_ahead: __mbt_su_b_23951.reads_ahead, asks_devices: __mbt_su_b_23951.asks_devices, asks_outline: __mbt_su_b_23951.asks_outline, switches_ahead: __mbt_su_b_23951.switches_ahead, asks_station_updates: __mbt_su_b_23951.asks_station_updates, asks_station_move: __mbt_su_b_23951.asks_station_move, asks_station_workspaces: __mbt_su_b_23951.asks_station_workspaces, asks_terminals: __mbt_su_b_23951.asks_terminals, asks_agent_rates: __mbt_su_b_23951.asks_agent_rates, swr_views: __mbt_su_b_23951.swr_views, gates_opens: __mbt_su_b_23951.gates_opens } }
   let a : sfbase::Attachment = sfbase::Attachment::{
     name: "录屏.mp4",
     path: "uploads/fx/录屏.mp4",
@@ -605,71 +605,71 @@ fn posterless(size : Double) -> ui::Tester {
 test "a small video the station made no poster of: its first frame drawn in the chat, by a player of it out of sight" {
   let t = posterless(sfbase::big_file / 8.0)
   // a player of it opened, never placed (no hole), its frame at 0 asked for
-  { let __mbt_aa_23943 = mbt_compat::arr_iter(t.views()).any(fn(l) { l.starts_with("open 1 1 ") }); if !(__mbt_aa_23943) { panic("assertion failed at preview_wbtest.mbt:591: expected true") } }
-  { let __mbt_aa_23944 = t.views().contains("control 1 21 0"); if !(__mbt_aa_23944) { panic("assertion failed at preview_wbtest.mbt:592: expected true") } }
-  { let __mbt_aa_23945 = t.holes().length(); let __mbt_aa_23946 = 0; if !(__mbt_aa_23945 == __mbt_aa_23946) { panic("assert_eq failed at preview_wbtest.mbt:593") } }
+  { let __mbt_aa_23952 = mbt_compat::arr_iter(t.views()).any(fn(l) { l.starts_with("open 1 1 ") }); if !(__mbt_aa_23952) { panic("assertion failed at preview_wbtest.mbt:591: expected true") } }
+  { let __mbt_aa_23953 = t.views().contains("control 1 21 0"); if !(__mbt_aa_23953) { panic("assertion failed at preview_wbtest.mbt:592: expected true") } }
+  { let __mbt_aa_23954 = t.holes().length(); let __mbt_aa_23955 = 0; if !(__mbt_aa_23954 == __mbt_aa_23955) { panic("assert_eq failed at preview_wbtest.mbt:593") } }
   // grabbed: in the box, covering it; the player let go
-  { let __mbt_aa_23947 = t.view_said("{\"still\":{\"view\":1},\"b\":\"\{hex_bytes(sffixture::fixture_file_png("演示录屏.mp4"))}\"}"); if !(__mbt_aa_23947) { panic("assertion failed at preview_wbtest.mbt:595: expected true") } }
+  { let __mbt_aa_23956 = t.view_said("{\"still\":{\"view\":1},\"b\":\"\{hex_bytes(sffixture::fixture_file_png("演示录屏.mp4"))}\"}"); if !(__mbt_aa_23956) { panic("assertion failed at preview_wbtest.mbt:595: expected true") } }
   t.draw()
   t.run_for(ui::image_fade_ms)
-  { let __mbt_aa_23948 = t.views().contains("close 1"); if !(__mbt_aa_23948) { panic("assertion failed at preview_wbtest.mbt:600: expected true") } }
-  { let __mbt_aa_23949 = mbt_compat::arr_iter(t.drawn_images()).any(fn(i) { (i[2] - 300.0).abs() < 0.5 }); if !(__mbt_aa_23949) { panic("assertion failed at preview_wbtest.mbt:601: expected true") } }
+  { let __mbt_aa_23957 = t.views().contains("close 1"); if !(__mbt_aa_23957) { panic("assertion failed at preview_wbtest.mbt:600: expected true") } }
+  { let __mbt_aa_23958 = mbt_compat::arr_iter(t.drawn_images()).any(fn(i) { (i[2] - 300.0).abs() < 0.5 }); if !(__mbt_aa_23958) { panic("assertion failed at preview_wbtest.mbt:601: expected true") } }
 }
 
 ///|
 test "a big video the station made no poster of: the black alone, nothing read for its frame" {
   let t = posterless(sfbase::big_file * 2.0)
-  { let __mbt_aa_23950 = !mbt_compat::arr_iter(t.views()).any(fn(l) { l.starts_with("open ") }); if !(__mbt_aa_23950) { panic("assertion failed at preview_wbtest.mbt:607: expected true") } }
-  { let __mbt_aa_23951 = t.drawn_images().length(); let __mbt_aa_23952 = 0; if !(__mbt_aa_23951 == __mbt_aa_23952) { panic("assert_eq failed at preview_wbtest.mbt:608") } }
+  { let __mbt_aa_23959 = !mbt_compat::arr_iter(t.views()).any(fn(l) { l.starts_with("open ") }); if !(__mbt_aa_23959) { panic("assertion failed at preview_wbtest.mbt:607: expected true") } }
+  { let __mbt_aa_23960 = t.drawn_images().length(); let __mbt_aa_23961 = 0; if !(__mbt_aa_23960 == __mbt_aa_23961) { panic("assert_eq failed at preview_wbtest.mbt:608") } }
 }
 
 ///|
 test "a PDF's pages, drawn by the host" {
   let t = preview_tester("pdf")
-  { let __mbt_aa_23953 = mbt_compat::arr_iter(t.views()).any(fn(l) { l.starts_with("pdf ") }); if !(__mbt_aa_23953) { panic("assertion failed at preview_wbtest.mbt:614: expected true") } }
+  { let __mbt_aa_23962 = mbt_compat::arr_iter(t.views()).any(fn(l) { l.starts_with("pdf ") }); if !(__mbt_aa_23962) { panic("assertion failed at preview_wbtest.mbt:614: expected true") } }
   let v = mbt_compat::opt_unwrap(sfbase::viewer.get())
-  { let __mbt_aa_23954 = mbt_compat::opt_unwrap(v.pdf).pages; let __mbt_aa_23955 = 3; if !(__mbt_aa_23954 == __mbt_aa_23955) { panic("assert_eq failed at preview_wbtest.mbt:616") } }
+  { let __mbt_aa_23963 = mbt_compat::opt_unwrap(v.pdf).pages; let __mbt_aa_23964 = 3; if !(__mbt_aa_23963 == __mbt_aa_23964) { panic("assert_eq failed at preview_wbtest.mbt:616") } }
   // kept on the device with its chat, by its size, as Android keeps a PDF it opens
   let asked = mbt_compat::arr_filter(sffixture::fix_fetches, fn(f) { f.0 == "station.file" && settings::text(Some(f.1), "name") == "设计说明.pdf" })
-  { let __mbt_aa_23956 = asked.length() > 0; if !(__mbt_aa_23956) { panic("assertion failed at preview_wbtest.mbt:619: expected true") } }
-  { let __mbt_aa_23957 = settings::flag(Some(asked[0].1), "keep"); if !(__mbt_aa_23957) { panic("assertion failed at preview_wbtest.mbt:620: expected true") } }
-  { let __mbt_aa_23958 = settings::number(Some(asked[0].1), "size"); let __mbt_aa_23959 = 2400.0; if !(__mbt_aa_23958 == __mbt_aa_23959) { panic("assert_eq failed at preview_wbtest.mbt:621") } }
+  { let __mbt_aa_23965 = asked.length() > 0; if !(__mbt_aa_23965) { panic("assertion failed at preview_wbtest.mbt:619: expected true") } }
+  { let __mbt_aa_23966 = settings::flag(Some(asked[0].1), "keep"); if !(__mbt_aa_23966) { panic("assertion failed at preview_wbtest.mbt:620: expected true") } }
+  { let __mbt_aa_23967 = settings::number(Some(asked[0].1), "size"); let __mbt_aa_23968 = 2400.0; if !(__mbt_aa_23967 == __mbt_aa_23968) { panic("assert_eq failed at preview_wbtest.mbt:621") } }
 }
 
 ///|
 test "HTML in a page of its own; its source in the code face" {
   let t = preview_tester("html")
-  { let __mbt_aa_23960 = mbt_compat::arr_iter(t.views()).any(fn(l) { l.starts_with("open 1 2 ") }); if !(__mbt_aa_23960) { panic("assertion failed at preview_wbtest.mbt:627: expected true") } }
-  { let __mbt_aa_23961 = t.holes().length(); let __mbt_aa_23962 = 1; if !(__mbt_aa_23961 == __mbt_aa_23962) { panic("assert_eq failed at preview_wbtest.mbt:628") } }
+  { let __mbt_aa_23969 = mbt_compat::arr_iter(t.views()).any(fn(l) { l.starts_with("open 1 2 ") }); if !(__mbt_aa_23969) { panic("assertion failed at preview_wbtest.mbt:627: expected true") } }
+  { let __mbt_aa_23970 = t.holes().length(); let __mbt_aa_23971 = 1; if !(__mbt_aa_23970 == __mbt_aa_23971) { panic("assert_eq failed at preview_wbtest.mbt:628") } }
   let (_, y, _, _) = t.holes()[0]
-  { let __mbt_aa_23963 = y; let __mbt_aa_23964 = 60.0; if !(__mbt_aa_23963 == __mbt_aa_23964) { panic("assert_eq failed at preview_wbtest.mbt:630") } }
+  { let __mbt_aa_23972 = y; let __mbt_aa_23973 = 60.0; if !(__mbt_aa_23972 == __mbt_aa_23973) { panic("assert_eq failed at preview_wbtest.mbt:630") } }
   t.tap_text("源码")
-  { let __mbt_aa_23965 = t.views().contains("close 1"); if !(__mbt_aa_23965) { panic("assertion failed at preview_wbtest.mbt:632: expected true") } }
-  { let __mbt_aa_23966 = t.find("周报草稿") is Some(_); if !(__mbt_aa_23966) { panic("assertion failed at preview_wbtest.mbt:633: expected true") } }
+  { let __mbt_aa_23974 = t.views().contains("close 1"); if !(__mbt_aa_23974) { panic("assertion failed at preview_wbtest.mbt:632: expected true") } }
+  { let __mbt_aa_23975 = t.find("周报草稿") is Some(_); if !(__mbt_aa_23975) { panic("assertion failed at preview_wbtest.mbt:633: expected true") } }
 }
 
 ///|
 test "a file of no kind it can show: told of, with the download" {
   let t = preview_tester("none")
-  { let __mbt_aa_23967 = t.find("此文件类型不支持预览") is Some(_); if !(__mbt_aa_23967) { panic("assertion failed at preview_wbtest.mbt:639: expected true") } }
+  { let __mbt_aa_23976 = t.find("此文件类型不支持预览") is Some(_); if !(__mbt_aa_23976) { panic("assertion failed at preview_wbtest.mbt:639: expected true") } }
   // (its kind on its card, its size under its name)
-  { let __mbt_aa_23968 = t.find("BIN") is Some(_) && t.find("4 KB") is Some(_); if !(__mbt_aa_23968) { panic("assertion failed at preview_wbtest.mbt:641: expected true") } }
-  { let __mbt_aa_23969 = t.find("下载") is Some(_); if !(__mbt_aa_23969) { panic("assertion failed at preview_wbtest.mbt:642: expected true") } }
+  { let __mbt_aa_23977 = t.find("BIN") is Some(_) && t.find("4 KB") is Some(_); if !(__mbt_aa_23977) { panic("assertion failed at preview_wbtest.mbt:641: expected true") } }
+  { let __mbt_aa_23978 = t.find("下载") is Some(_); if !(__mbt_aa_23978) { panic("assertion failed at preview_wbtest.mbt:642: expected true") } }
 }
 
 ///|
 test "an APK told of: 安装 first, handed to the system's installer once its bytes are here; 下载 beside it" {
   let t = preview_tester("apk", platform=2)
-  { let __mbt_aa_23970 = t.find("安装") is Some(_); if !(__mbt_aa_23970) { panic("assertion failed at preview_wbtest.mbt:648: expected true") } }
-  { let __mbt_aa_23971 = t.find("下载") is Some(_); if !(__mbt_aa_23971) { panic("assertion failed at preview_wbtest.mbt:649: expected true") } }
+  { let __mbt_aa_23979 = t.find("安装") is Some(_); if !(__mbt_aa_23979) { panic("assertion failed at preview_wbtest.mbt:648: expected true") } }
+  { let __mbt_aa_23980 = t.find("下载") is Some(_); if !(__mbt_aa_23980) { panic("assertion failed at preview_wbtest.mbt:649: expected true") } }
   t.tap_text("安装")
   // read through the core first (the fixture answers at once), then handed over
   t.frame()
-  { let __mbt_aa_23972 = t.installs(); let __mbt_aa_23973 = ["测试版.apk"]; if !(__mbt_aa_23972 == __mbt_aa_23973) { panic("assert_eq failed at preview_wbtest.mbt:653") } }
+  { let __mbt_aa_23981 = t.installs(); let __mbt_aa_23982 = ["测试版.apk"]; if !(__mbt_aa_23981 == __mbt_aa_23982) { panic("assert_eq failed at preview_wbtest.mbt:653") } }
   let reads = mbt_compat::arr_filter(sffixture::fix_fetches, fn(f) { f.0 == "station.file" && settings::text(Some(f.1), "name") == "测试版.apk" })
-  { let __mbt_aa_23974 = reads.length(); let __mbt_aa_23975 = 1; if !(__mbt_aa_23974 == __mbt_aa_23975) { panic("assert_eq failed at preview_wbtest.mbt:655") } }
-  { let __mbt_aa_23976 = settings::flag(Some(reads[0].1), "keep"); if !(__mbt_aa_23976) { panic("assertion failed at preview_wbtest.mbt:656: expected true") } }
-  { let __mbt_aa_23977 = settings::number(Some(reads[0].1), "size"); let __mbt_aa_23978 = 8192.0; if !(__mbt_aa_23977 == __mbt_aa_23978) { panic("assert_eq failed at preview_wbtest.mbt:657") } }
+  { let __mbt_aa_23983 = reads.length(); let __mbt_aa_23984 = 1; if !(__mbt_aa_23983 == __mbt_aa_23984) { panic("assert_eq failed at preview_wbtest.mbt:655") } }
+  { let __mbt_aa_23985 = settings::flag(Some(reads[0].1), "keep"); if !(__mbt_aa_23985) { panic("assertion failed at preview_wbtest.mbt:656: expected true") } }
+  { let __mbt_aa_23986 = settings::number(Some(reads[0].1), "size"); let __mbt_aa_23987 = 8192.0; if !(__mbt_aa_23986 == __mbt_aa_23987) { panic("assert_eq failed at preview_wbtest.mbt:657") } }
 }
 
 ///|
@@ -683,12 +683,12 @@ test "an APK asked for: downloaded by the core, how far it has come in its words
   t.tap_text("下载")
   t.frame()
   // asked of the core, nothing of it here yet
-  { let __mbt_aa_23979 = t.find("正在下载 0% · 8 KB") is Some(_); if !(__mbt_aa_23979) { panic("assertion failed at preview_wbtest.mbt:671: expected true") } }
+  { let __mbt_aa_23988 = t.find("正在下载 0% · 8 KB") is Some(_); if !(__mbt_aa_23988) { panic("assertion failed at preview_wbtest.mbt:671: expected true") } }
   // (its 下载 no longer there)
-  { let __mbt_aa_23980 = !mbt_compat::arr_iter(t.words()).any(fn(w) { w.0 == "下载" }); if !(__mbt_aa_23980) { panic("assertion failed at preview_wbtest.mbt:673: expected true") } }
+  { let __mbt_aa_23989 = !mbt_compat::arr_iter(t.words()).any(fn(w) { w.0 == "下载" }); if !(__mbt_aa_23989) { panic("assertion failed at preview_wbtest.mbt:673: expected true") } }
   // half of it here (the fixture's core: a twentieth each step)
   t.run_for(sffixture::fix_download_step_ms * 10.0)
-  { let __mbt_aa_23981 = t.find("正在下载 50% · 8 KB") is Some(_); if !(__mbt_aa_23981) { panic("assertion failed at preview_wbtest.mbt:676: expected true") } }
+  { let __mbt_aa_23990 = t.find("正在下载 50% · 8 KB") is Some(_); if !(__mbt_aa_23990) { panic("assertion failed at preview_wbtest.mbt:676: expected true") } }
 }
 
 ///|
@@ -696,57 +696,57 @@ test "an APK without the leave to install apps: the system's page, and said to t
   let t = preview_tester("apk", platform=2)
   t.tap_text("安装")
   t.frame()
-  { let __mbt_aa_23982 = t.installs(); let __mbt_aa_23983 = ["测试版.apk"]; if !(__mbt_aa_23982 == __mbt_aa_23983) { panic("assert_eq failed at preview_wbtest.mbt:684") } }
+  { let __mbt_aa_23991 = t.installs(); let __mbt_aa_23992 = ["测试版.apk"]; if !(__mbt_aa_23991 == __mbt_aa_23992) { panic("assert_eq failed at preview_wbtest.mbt:684") } }
   // the system's page for the leave opened in its place, said so (the host's system channel)
   t.post(hostapi::system_channel, "{\"install\":{\"name\":\"测试版.apk\",\"allow\":true}}")
   t.frame()
   // (said at once, read out: seen as it has come in, toast_said)
-  { let __mbt_aa_23984 = toast_said(t, "允许 still.fail 安装应用后，再次点击安装"); if !(__mbt_aa_23984) { panic("assertion failed at preview_wbtest.mbt:689: expected true") } }
+  { let __mbt_aa_23993 = toast_said(t, "允许 still.fail 安装应用后，再次点击安装"); if !(__mbt_aa_23993) { panic("assertion failed at preview_wbtest.mbt:689: expected true") } }
   t.run_for(motion::presence_in_ms)
-  { let __mbt_aa_23985 = t.find("允许 still.fail 安装应用后，再次点击安装") is Some(_); if !(__mbt_aa_23985) { panic("assertion failed at preview_wbtest.mbt:691: expected true") } }
+  { let __mbt_aa_23994 = t.find("允许 still.fail 安装应用后，再次点击安装") is Some(_); if !(__mbt_aa_23994) { panic("assertion failed at preview_wbtest.mbt:691: expected true") } }
   t.run_for(toast_ms)
   // what the installer says, later (the host's system channel)
   t.post(hostapi::system_channel, "{\"install\":{\"name\":\"测试版.apk\",\"error\":\"签名不一致\"}}")
   t.frame()
   // (said at once, read out: seen as it has come in, toast_said)
-  { let __mbt_aa_23986 = toast_said(t, "无法安装：签名不一致"); if !(__mbt_aa_23986) { panic("assertion failed at preview_wbtest.mbt:697: expected true") } }
+  { let __mbt_aa_23995 = toast_said(t, "无法安装：签名不一致"); if !(__mbt_aa_23995) { panic("assertion failed at preview_wbtest.mbt:697: expected true") } }
   t.run_for(motion::presence_in_ms)
-  { let __mbt_aa_23987 = t.find("无法安装：签名不一致") is Some(_); if !(__mbt_aa_23987) { panic("assertion failed at preview_wbtest.mbt:699: expected true") } }
+  { let __mbt_aa_23996 = t.find("无法安装：签名不一致") is Some(_); if !(__mbt_aa_23996) { panic("assertion failed at preview_wbtest.mbt:699: expected true") } }
 }
 
 ///|
 test "an APK off Android: no 安装 button, 下载 alone, ask_install ignored" {
   for p in [0, 1, 3, 4, 5] {
     let t = preview_tester("apk", platform=p)
-    { let __mbt_aa_23988 = t.all(.Button, label="安装").length(); let __mbt_aa_23989 = 0; let __mbt_aa_23990 : String = "platform \{p} must not show 安装 button"; if !(__mbt_aa_23988 == __mbt_aa_23989) { panic("assert_eq failed at preview_wbtest.mbt:706" + ": " + __mbt_aa_23990) } }
-    { let __mbt_aa_23991 = t.all(.Button, label="下载").length() >= 1; let __mbt_aa_23992 : String = "platform \{p} must show 下载 button"; if !(__mbt_aa_23991) { panic("assertion failed at preview_wbtest.mbt:707: " + __mbt_aa_23992) } }
-    { let __mbt_aa_23993 = t.audit(); let __mbt_aa_23994 : String = "platform \{p} APK preview audit faults"; if !(__mbt_aa_23993 == []) { panic("assert_eq failed at preview_wbtest.mbt:708" + ": " + __mbt_aa_23994) } }
+    { let __mbt_aa_23997 = t.all(.Button, label="安装").length(); let __mbt_aa_23998 = 0; let __mbt_aa_23999 : String = "platform \{p} must not show 安装 button"; if !(__mbt_aa_23997 == __mbt_aa_23998) { panic("assert_eq failed at preview_wbtest.mbt:706" + ": " + __mbt_aa_23999) } }
+    { let __mbt_aa_24000 = t.all(.Button, label="下载").length() >= 1; let __mbt_aa_24001 : String = "platform \{p} must show 下载 button"; if !(__mbt_aa_24000) { panic("assertion failed at preview_wbtest.mbt:707: " + __mbt_aa_24001) } }
+    { let __mbt_aa_24002 = t.audit(); let __mbt_aa_24003 : String = "platform \{p} APK preview audit faults"; if !(__mbt_aa_24002 == []) { panic("assert_eq failed at preview_wbtest.mbt:708" + ": " + __mbt_aa_24003) } }
     match sfbase::viewer.get() {
       Option::Some(vw) => vw.ask_install()
-      Option::None => { let __mbt_aa_23995 = "viewer missing"; panic("abort: fail at preview_wbtest.mbt:711: " + __mbt_aa_23995) }
+      Option::None => { let __mbt_aa_24004 = "viewer missing"; panic("abort: fail at preview_wbtest.mbt:711: " + __mbt_aa_24004) }
     }
     t.frame()
-    { let __mbt_aa_23996 = t.installs(); let __mbt_aa_23997 : String = "platform \{p} must not call install_package"; if !(__mbt_aa_23996 == []) { panic("assert_eq failed at preview_wbtest.mbt:714" + ": " + __mbt_aa_23997) } }
+    { let __mbt_aa_24005 = t.installs(); let __mbt_aa_24006 : String = "platform \{p} must not call install_package"; if !(__mbt_aa_24005 == []) { panic("assert_eq failed at preview_wbtest.mbt:714" + ": " + __mbt_aa_24006) } }
   }
   let win = preview_tester("apk", w=1280.0, platform=3)
-  { let __mbt_aa_23998 = win.all(.Button, label="安装").length(); let __mbt_aa_23999 = 0; if !(__mbt_aa_23998 == __mbt_aa_23999) { panic("assert_eq failed at preview_wbtest.mbt:717") } }
-  { let __mbt_aa_24000 = win.all(.Button, label="下载").length() >= 1; if !(__mbt_aa_24000) { panic("assertion failed at preview_wbtest.mbt:718: expected true") } }
-  { let __mbt_aa_24001 = win.audit(); if !(__mbt_aa_24001 == []) { panic("assert_eq failed at preview_wbtest.mbt:719") } }
+  { let __mbt_aa_24007 = win.all(.Button, label="安装").length(); let __mbt_aa_24008 = 0; if !(__mbt_aa_24007 == __mbt_aa_24008) { panic("assert_eq failed at preview_wbtest.mbt:717") } }
+  { let __mbt_aa_24009 = win.all(.Button, label="下载").length() >= 1; if !(__mbt_aa_24009) { panic("assertion failed at preview_wbtest.mbt:718: expected true") } }
+  { let __mbt_aa_24010 = win.audit(); if !(__mbt_aa_24010 == []) { panic("assert_eq failed at preview_wbtest.mbt:719") } }
   win.tap_text("下载")
   win.frame()
-  { let __mbt_aa_24002 = win.find("正在下载 0% · 8 KB") is Some(_); if !(__mbt_aa_24002) { panic("assertion failed at preview_wbtest.mbt:722: expected true") } }
-  { let __mbt_aa_24003 = win.installs(); if !(__mbt_aa_24003 == []) { panic("assert_eq failed at preview_wbtest.mbt:723") } }
+  { let __mbt_aa_24011 = win.find("正在下载 0% · 8 KB") is Some(_); if !(__mbt_aa_24011) { panic("assertion failed at preview_wbtest.mbt:722: expected true") } }
+  { let __mbt_aa_24012 = win.installs(); if !(__mbt_aa_24012 == []) { panic("assert_eq failed at preview_wbtest.mbt:723") } }
 }
 
 ///|
 test "Markdown rendered; code as it is; a table" {
   let t = preview_tester("md")
-  { let __mbt_aa_24004 = t.find("发布前要做的") is Some(_); if !(__mbt_aa_24004) { panic("assertion failed at preview_wbtest.mbt:729: expected true") } }
+  { let __mbt_aa_24013 = t.find("发布前要做的") is Some(_); if !(__mbt_aa_24013) { panic("assertion failed at preview_wbtest.mbt:729: expected true") } }
   let t = preview_tester("code")
-  { let __mbt_aa_24005 = t.find("export const estimate = 66;") is Some(_); if !(__mbt_aa_24005) { panic("assertion failed at preview_wbtest.mbt:731: expected true") } }
+  { let __mbt_aa_24014 = t.find("export const estimate = 66;") is Some(_); if !(__mbt_aa_24014) { panic("assertion failed at preview_wbtest.mbt:731: expected true") } }
   let t = preview_tester("csv")
-  { let __mbt_aa_24006 = t.find("帧时间（毫秒）") is Some(_); if !(__mbt_aa_24006) { panic("assertion failed at preview_wbtest.mbt:733: expected true") } }
-  { let __mbt_aa_24007 = t.find("设置, 外观") is Some(_); if !(__mbt_aa_24007) { panic("assertion failed at preview_wbtest.mbt:734: expected true") } }
+  { let __mbt_aa_24015 = t.find("帧时间（毫秒）") is Some(_); if !(__mbt_aa_24015) { panic("assertion failed at preview_wbtest.mbt:733: expected true") } }
+  { let __mbt_aa_24016 = t.find("设置, 外观") is Some(_); if !(__mbt_aa_24016) { panic("assertion failed at preview_wbtest.mbt:734: expected true") } }
 }
 
 ///|
@@ -770,11 +770,11 @@ test "a long log a message names: its first part shown at once, the next read as
   // (what the station is asked: not what the device kept, asked first)
   let reads = fn() { mbt_compat::arr_filter(sffixture::fix_fetches, fn(f) { f.0 == "file.open" && settings::field(Some(f.1), "kept") is Option::None }) }
   // read by its path, a part from its start, shown
-  { let __mbt_aa_24008 = reads().length(); let __mbt_aa_24009 = 1; if !(__mbt_aa_24008 == __mbt_aa_24009) { panic("assert_eq failed at preview_wbtest.mbt:758") } }
-  { let __mbt_aa_24010 = settings::text(Some(reads()[0].1), "path"); let __mbt_aa_24011 = "logs/build.log"; if !(__mbt_aa_24010 == __mbt_aa_24011) { panic("assert_eq failed at preview_wbtest.mbt:759") } }
-  { let __mbt_aa_24012 = settings::number(Some(reads()[0].1), "offset"); let __mbt_aa_24013 = 0.0; if !(__mbt_aa_24012 == __mbt_aa_24013) { panic("assert_eq failed at preview_wbtest.mbt:760") } }
-  { let __mbt_aa_24014 = settings::number(Some(reads()[0].1), "length"); let __mbt_aa_24015 = sfbase::flow_part.to_double(); if !(__mbt_aa_24014 == __mbt_aa_24015) { panic("assert_eq failed at preview_wbtest.mbt:761") } }
-  { let __mbt_aa_24016 = t.find("[build] 第 1 行：编译 src/module_1.mbt 完成，用时 1 ms") is Some(_); if !(__mbt_aa_24016) { panic("assertion failed at preview_wbtest.mbt:762: expected true") } }
+  { let __mbt_aa_24017 = reads().length(); let __mbt_aa_24018 = 1; if !(__mbt_aa_24017 == __mbt_aa_24018) { panic("assert_eq failed at preview_wbtest.mbt:758") } }
+  { let __mbt_aa_24019 = settings::text(Some(reads()[0].1), "path"); let __mbt_aa_24020 = "logs/build.log"; if !(__mbt_aa_24019 == __mbt_aa_24020) { panic("assert_eq failed at preview_wbtest.mbt:759") } }
+  { let __mbt_aa_24021 = settings::number(Some(reads()[0].1), "offset"); let __mbt_aa_24022 = 0.0; if !(__mbt_aa_24021 == __mbt_aa_24022) { panic("assert_eq failed at preview_wbtest.mbt:760") } }
+  { let __mbt_aa_24023 = settings::number(Some(reads()[0].1), "length"); let __mbt_aa_24024 = sfbase::flow_part.to_double(); if !(__mbt_aa_24023 == __mbt_aa_24024) { panic("assert_eq failed at preview_wbtest.mbt:761") } }
+  { let __mbt_aa_24025 = t.find("[build] 第 1 行：编译 src/module_1.mbt 完成，用时 1 ms") is Some(_); if !(__mbt_aa_24025) { panic("assertion failed at preview_wbtest.mbt:762: expected true") } }
   // scrolled on towards the end of what has come: the next part read
   for _ in 0..<80 {
     if reads().length() > 1 {
@@ -782,8 +782,8 @@ test "a long log a message names: its first part shown at once, the next read as
     }
     t.wheel(195.0, 400.0, 3000.0)
   }
-  { let __mbt_aa_24017 = reads().length(); let __mbt_aa_24018 = 2; if !(__mbt_aa_24017 == __mbt_aa_24018) { panic("assert_eq failed at preview_wbtest.mbt:770") } }
-  { let __mbt_aa_24019 = settings::number(Some(reads()[1].1), "offset"); let __mbt_aa_24020 = sfbase::flow_part.to_double(); if !(__mbt_aa_24019 == __mbt_aa_24020) { panic("assert_eq failed at preview_wbtest.mbt:771") } }
+  { let __mbt_aa_24026 = reads().length(); let __mbt_aa_24027 = 2; if !(__mbt_aa_24026 == __mbt_aa_24027) { panic("assert_eq failed at preview_wbtest.mbt:770") } }
+  { let __mbt_aa_24028 = settings::number(Some(reads()[1].1), "offset"); let __mbt_aa_24029 = sfbase::flow_part.to_double(); if !(__mbt_aa_24028 == __mbt_aa_24029) { panic("assert_eq failed at preview_wbtest.mbt:771") } }
 }
 
 ///|
@@ -799,19 +799,19 @@ test "a text shown as it comes: its lines whole however its parts cut them, a ch
     f.take(mbt_compat::bytes_slice(log, at, to))
     at = to
   }
-  { let __mbt_aa_24021 = f.lines.length(); let __mbt_aa_24022 = 12000; if !(__mbt_aa_24021 == __mbt_aa_24022) { panic("assert_eq failed at preview_wbtest.mbt:787") } }
-  { let __mbt_aa_24023 = f.lines[0]; let __mbt_aa_24024 = "[build] 第 1 行：编译 src/module_1.mbt 完成，用时 1 ms"; if !(__mbt_aa_24023 == __mbt_aa_24024) { panic("assert_eq failed at preview_wbtest.mbt:788") } }
-  { let __mbt_aa_24025 = f.lines[11999]; let __mbt_aa_24026 = "[build] 第 12000 行：编译 src/module_69.mbt 完成，用时 1 ms"; if !(__mbt_aa_24025 == __mbt_aa_24026) { panic("assert_eq failed at preview_wbtest.mbt:789") } }
-  { let __mbt_aa_24027 = f.tail; let __mbt_aa_24028 = ""; if !(__mbt_aa_24027 == __mbt_aa_24028) { panic("assert_eq failed at preview_wbtest.mbt:790") } }
-  { let __mbt_aa_24029 = sfbase::utf8_whole(mbt_compat::bytes_slice(mbt_compat::utf8_encode("行"), 0, 2)); let __mbt_aa_24030 = 0; if !(__mbt_aa_24029 == __mbt_aa_24030) { panic("assert_eq failed at preview_wbtest.mbt:791") } }
-  { let __mbt_aa_24031 = sfbase::utf8_whole(mbt_compat::utf8_encode("a行")); let __mbt_aa_24032 = 4; if !(__mbt_aa_24031 == __mbt_aa_24032) { panic("assert_eq failed at preview_wbtest.mbt:792") } }
+  { let __mbt_aa_24030 = f.lines.length(); let __mbt_aa_24031 = 12000; if !(__mbt_aa_24030 == __mbt_aa_24031) { panic("assert_eq failed at preview_wbtest.mbt:787") } }
+  { let __mbt_aa_24032 = f.lines[0]; let __mbt_aa_24033 = "[build] 第 1 行：编译 src/module_1.mbt 完成，用时 1 ms"; if !(__mbt_aa_24032 == __mbt_aa_24033) { panic("assert_eq failed at preview_wbtest.mbt:788") } }
+  { let __mbt_aa_24034 = f.lines[11999]; let __mbt_aa_24035 = "[build] 第 12000 行：编译 src/module_69.mbt 完成，用时 1 ms"; if !(__mbt_aa_24034 == __mbt_aa_24035) { panic("assert_eq failed at preview_wbtest.mbt:789") } }
+  { let __mbt_aa_24036 = f.tail; let __mbt_aa_24037 = ""; if !(__mbt_aa_24036 == __mbt_aa_24037) { panic("assert_eq failed at preview_wbtest.mbt:790") } }
+  { let __mbt_aa_24038 = sfbase::utf8_whole(mbt_compat::bytes_slice(mbt_compat::utf8_encode("行"), 0, 2)); let __mbt_aa_24039 = 0; if !(__mbt_aa_24038 == __mbt_aa_24039) { panic("assert_eq failed at preview_wbtest.mbt:791") } }
+  { let __mbt_aa_24040 = sfbase::utf8_whole(mbt_compat::utf8_encode("a行")); let __mbt_aa_24041 = 4; if !(__mbt_aa_24040 == __mbt_aa_24041) { panic("assert_eq failed at preview_wbtest.mbt:792") } }
 }
 
 ///|
 test "a file a message names that comes whole in its first part: shown as any file read whole, its code coloured" {
   let t = named_tester("src/list/place.mbt")
-  { let __mbt_aa_24033 = mbt_compat::opt_unwrap(sfbase::viewer.get()).bytes.get() is Option::Some(_); if !(__mbt_aa_24033) { panic("assertion failed at preview_wbtest.mbt:798: expected true") } }
-  { let __mbt_aa_24034 = t.find("self.anchor = self.anchor + n") is Some(_) || t.locate("self.anchor = self.anchor + n").length() > 0; if !(__mbt_aa_24034) { panic("assertion failed at preview_wbtest.mbt:799: expected true") } }
+  { let __mbt_aa_24042 = mbt_compat::opt_unwrap(sfbase::viewer.get()).bytes.get() is Option::Some(_); if !(__mbt_aa_24042) { panic("assertion failed at preview_wbtest.mbt:798: expected true") } }
+  { let __mbt_aa_24043 = t.find("self.anchor = self.anchor + n") is Some(_) || t.locate("self.anchor = self.anchor + n").length() > 0; if !(__mbt_aa_24043) { panic("assertion failed at preview_wbtest.mbt:799: expected true") } }
 }
 
 ///|
@@ -827,7 +827,7 @@ test "a file a message names opened again: what the device kept of it shown at o
   t.frame()
   t.run_for(ui::move_most_ms)
   let asked = fn() { mbt_compat::arr_filter(sffixture::fix_fetches, fn(f) { f.0 == "file.open" && settings::field(Some(f.1), "kept") is Option::None }).length() }
-  { let __mbt_aa_24035 = asked(); let __mbt_aa_24036 = 1; let __mbt_aa_24037 : String = "read of the station the first time"; if !(__mbt_aa_24035 == __mbt_aa_24036) { panic("assert_eq failed at preview_wbtest.mbt:815" + ": " + __mbt_aa_24037) } }
+  { let __mbt_aa_24044 = asked(); let __mbt_aa_24045 = 1; let __mbt_aa_24046 : String = "read of the station the first time"; if !(__mbt_aa_24044 == __mbt_aa_24045) { panic("assert_eq failed at preview_wbtest.mbt:815" + ": " + __mbt_aa_24046) } }
   // the station slow now: opened again, its words there in the frame it opens, while the station is asked again
   sffixture::fix_station_for.v = 5000.0
   let first = mbt_compat::opt_unwrap(sfbase::viewer.get())
@@ -835,10 +835,10 @@ test "a file a message names opened again: what the device kept of it shown at o
   t.frame()
   sfbase::open_preview("ws1/st1", "s-c1", file, named=true)
   t.frame()
-  { let __mbt_aa_24038 = !physical_equal(mbt_compat::opt_unwrap(sfbase::viewer.get()), first); let __mbt_aa_24039 : String = "opened anew"; if !(__mbt_aa_24038) { panic("assertion failed at preview_wbtest.mbt:823: " + __mbt_aa_24039) } }
-  { let __mbt_aa_24040 = mbt_compat::opt_unwrap(sfbase::viewer.get()).bytes.get() is Option::Some(_); let __mbt_aa_24041 : String = "what was kept, at once"; if !(__mbt_aa_24040) { panic("assertion failed at preview_wbtest.mbt:824: " + __mbt_aa_24041) } }
-  { let __mbt_aa_24042 = t.find("self.anchor = self.anchor + n") is Some(_) || t.locate("self.anchor = self.anchor + n").length() > 0; if !(__mbt_aa_24042) { panic("assertion failed at preview_wbtest.mbt:825: expected true") } }
-  { let __mbt_aa_24043 = asked(); let __mbt_aa_24044 = 2; let __mbt_aa_24045 : String = "and asked again as it is now"; if !(__mbt_aa_24043 == __mbt_aa_24044) { panic("assert_eq failed at preview_wbtest.mbt:826" + ": " + __mbt_aa_24045) } }
+  { let __mbt_aa_24047 = !physical_equal(mbt_compat::opt_unwrap(sfbase::viewer.get()), first); let __mbt_aa_24048 : String = "opened anew"; if !(__mbt_aa_24047) { panic("assertion failed at preview_wbtest.mbt:823: " + __mbt_aa_24048) } }
+  { let __mbt_aa_24049 = mbt_compat::opt_unwrap(sfbase::viewer.get()).bytes.get() is Option::Some(_); let __mbt_aa_24050 : String = "what was kept, at once"; if !(__mbt_aa_24049) { panic("assertion failed at preview_wbtest.mbt:824: " + __mbt_aa_24050) } }
+  { let __mbt_aa_24051 = t.find("self.anchor = self.anchor + n") is Some(_) || t.locate("self.anchor = self.anchor + n").length() > 0; if !(__mbt_aa_24051) { panic("assertion failed at preview_wbtest.mbt:825: expected true") } }
+  { let __mbt_aa_24052 = asked(); let __mbt_aa_24053 = 2; let __mbt_aa_24054 : String = "and asked again as it is now"; if !(__mbt_aa_24052 == __mbt_aa_24053) { panic("assert_eq failed at preview_wbtest.mbt:826" + ": " + __mbt_aa_24054) } }
 }
 
 ///|
@@ -854,34 +854,34 @@ test "two fingers pinch an image round the point between them; no tap comes of i
   t.touch(5, 330.0, 422.0)
   t.draw()
   // 90 apart, then 180: twice as big
-  { let __mbt_aa_24046 = (shown_scale(t, v.zoom) - fit * 2.0).abs() < 0.001; if !(__mbt_aa_24046) { panic("assertion failed at preview_wbtest.mbt:842: expected true") } }
+  { let __mbt_aa_24055 = (shown_scale(t, v.zoom) - fit * 2.0).abs() < 0.001; if !(__mbt_aa_24055) { panic("assertion failed at preview_wbtest.mbt:842: expected true") } }
   t.touch(6, 330.0, 422.0)
   t.draw()
   t.touch(2, 150.0, 422.0)
   t.draw()
-  { let __mbt_aa_24047 = v.awake; let __mbt_aa_24048 = awake; if !(__mbt_aa_24047 == __mbt_aa_24048) { panic("assert_eq failed at preview_wbtest.mbt:847") } }
+  { let __mbt_aa_24056 = v.awake; let __mbt_aa_24057 = awake; if !(__mbt_aa_24056 == __mbt_aa_24057) { panic("assert_eq failed at preview_wbtest.mbt:847") } }
 }
 
 ///|
 test "stepping through the chat's images: the way to the next (imageNear), a tap goes there" {
   let t = preview_tester("step")
-  { let __mbt_aa_24049 = t.find("界面草图.png") is Some(_); if !(__mbt_aa_24049) { panic("assertion failed at preview_wbtest.mbt:853: expected true") } }
+  { let __mbt_aa_24058 = t.find("界面草图.png") is Some(_); if !(__mbt_aa_24058) { panic("assertion failed at preview_wbtest.mbt:853: expected true") } }
   // fitted 600 × 400 in 366 wide: the way to the one after on the right
   let v = mbt_compat::opt_unwrap(sfbase::viewer.get())
   let (_, after) = v.near(mbt_compat::opt_unwrap(preview_src.v))
-  { let __mbt_aa_24050 = after is Some(_); if !(__mbt_aa_24050) { panic("assertion failed at preview_wbtest.mbt:857: expected true") } }
+  { let __mbt_aa_24059 = after is Some(_); if !(__mbt_aa_24059) { panic("assertion failed at preview_wbtest.mbt:857: expected true") } }
   t.tap(390.0 - 8.0 - 18.0, 422.0)
-  { let __mbt_aa_24051 = mbt_compat::opt_unwrap(sfbase::viewer.get()).file.name; let __mbt_aa_24052 = "第二版.png"; if !(__mbt_aa_24051 == __mbt_aa_24052) { panic("assert_eq failed at preview_wbtest.mbt:859") } }
-  { let __mbt_aa_24053 = t.find("第二版.png") is Some(_); if !(__mbt_aa_24053) { panic("assertion failed at preview_wbtest.mbt:860: expected true") } }
+  { let __mbt_aa_24060 = mbt_compat::opt_unwrap(sfbase::viewer.get()).file.name; let __mbt_aa_24061 = "第二版.png"; if !(__mbt_aa_24060 == __mbt_aa_24061) { panic("assert_eq failed at preview_wbtest.mbt:859") } }
+  { let __mbt_aa_24062 = t.find("第二版.png") is Some(_); if !(__mbt_aa_24062) { panic("assertion failed at preview_wbtest.mbt:860: expected true") } }
 }
 
 ///|
 test "a swipe past a fifth of the stage goes to the next; a short one comes back" {
   let t = preview_tester("step")
   t.drag(300.0, 422.0, 260.0, 422.0)
-  { let __mbt_aa_24054 = mbt_compat::opt_unwrap(sfbase::viewer.get()).file.name; let __mbt_aa_24055 = "界面草图.png"; if !(__mbt_aa_24054 == __mbt_aa_24055) { panic("assert_eq failed at preview_wbtest.mbt:867") } }
+  { let __mbt_aa_24063 = mbt_compat::opt_unwrap(sfbase::viewer.get()).file.name; let __mbt_aa_24064 = "界面草图.png"; if !(__mbt_aa_24063 == __mbt_aa_24064) { panic("assert_eq failed at preview_wbtest.mbt:867") } }
   t.drag(300.0, 422.0, 100.0, 422.0)
-  { let __mbt_aa_24056 = mbt_compat::opt_unwrap(sfbase::viewer.get()).file.name; let __mbt_aa_24057 = "第二版.png"; if !(__mbt_aa_24056 == __mbt_aa_24057) { panic("assert_eq failed at preview_wbtest.mbt:869") } }
+  { let __mbt_aa_24065 = mbt_compat::opt_unwrap(sfbase::viewer.get()).file.name; let __mbt_aa_24066 = "第二版.png"; if !(__mbt_aa_24065 == __mbt_aa_24066) { panic("assert_eq failed at preview_wbtest.mbt:869") } }
 }
 
 ///|
@@ -895,15 +895,15 @@ test "a swipe carries the picture under the finger from where it went down; a se
   }
   t.hold_drag(300.0, 422.0, 250.0, 422.0)
   // 50 left, as the finger went: none of its way lost to the slop
-  { let __mbt_aa_24058 = at(-50.0); if !(__mbt_aa_24058) { panic("assertion failed at preview_wbtest.mbt:883: expected true") } }
+  { let __mbt_aa_24067 = at(-50.0); if !(__mbt_aa_24067) { panic("assertion failed at preview_wbtest.mbt:883: expected true") } }
   t.touch(4, 100.0, 422.0)
   t.draw()
   t.touch(6, 100.0, 422.0)
   t.draw()
   t.release(250.0, 422.0)
   t.run_for(strip_rest(t))
-  { let __mbt_aa_24059 = mbt_compat::opt_unwrap(sfbase::viewer.get()).file.name; let __mbt_aa_24060 = "界面草图.png"; if !(__mbt_aa_24059 == __mbt_aa_24060) { panic("assert_eq failed at preview_wbtest.mbt:890") } }
-  { let __mbt_aa_24061 = at(0.0); if !(__mbt_aa_24061) { panic("assertion failed at preview_wbtest.mbt:891: expected true") } }
+  { let __mbt_aa_24068 = mbt_compat::opt_unwrap(sfbase::viewer.get()).file.name; let __mbt_aa_24069 = "界面草图.png"; if !(__mbt_aa_24068 == __mbt_aa_24069) { panic("assert_eq failed at preview_wbtest.mbt:890") } }
+  { let __mbt_aa_24070 = at(0.0); if !(__mbt_aa_24070) { panic("assertion failed at preview_wbtest.mbt:891: expected true") } }
 }
 
 ///|
@@ -912,10 +912,10 @@ test "a step keeps the bars as they were: hidden by a tap, the next comes withou
   // (a tap on a picture closes it: its bars hidden as a tap on another kind hides them)
   mbt_compat::opt_unwrap(sfbase::viewer.get()).toggle()
   t.draw()
-  { let __mbt_aa_24062 = !mbt_compat::opt_unwrap(sfbase::viewer.get()).awake; if !(__mbt_aa_24062) { panic("assertion failed at preview_wbtest.mbt:900: expected true") } }
+  { let __mbt_aa_24071 = !mbt_compat::opt_unwrap(sfbase::viewer.get()).awake; if !(__mbt_aa_24071) { panic("assertion failed at preview_wbtest.mbt:900: expected true") } }
   t.drag(300.0, 422.0, 100.0, 422.0)
-  { let __mbt_aa_24063 = mbt_compat::opt_unwrap(sfbase::viewer.get()).file.name; let __mbt_aa_24064 = "第二版.png"; if !(__mbt_aa_24063 == __mbt_aa_24064) { panic("assert_eq failed at preview_wbtest.mbt:902") } }
-  { let __mbt_aa_24065 = !mbt_compat::opt_unwrap(sfbase::viewer.get()).awake; if !(__mbt_aa_24065) { panic("assertion failed at preview_wbtest.mbt:903: expected true") } }
+  { let __mbt_aa_24072 = mbt_compat::opt_unwrap(sfbase::viewer.get()).file.name; let __mbt_aa_24073 = "第二版.png"; if !(__mbt_aa_24072 == __mbt_aa_24073) { panic("assert_eq failed at preview_wbtest.mbt:902") } }
+  { let __mbt_aa_24074 = !mbt_compat::opt_unwrap(sfbase::viewer.get()).awake; if !(__mbt_aa_24074) { panic("assertion failed at preview_wbtest.mbt:903: expected true") } }
 }
 
 ///|
@@ -929,24 +929,24 @@ test "pinched smaller than fitted and let go: back to fitted" {
   t.draw()
   t.touch(5, 240.0, 422.0)
   t.draw()
-  { let __mbt_aa_24066 = shown_scale(t, v.zoom) < fit * 0.75; if !(__mbt_aa_24066) { panic("assertion failed at preview_wbtest.mbt:917: expected true") } }
+  { let __mbt_aa_24075 = shown_scale(t, v.zoom) < fit * 0.75; if !(__mbt_aa_24075) { panic("assertion failed at preview_wbtest.mbt:917: expected true") } }
   t.touch(6, 240.0, 422.0)
   t.draw()
   t.touch(2, 150.0, 422.0)
   t.draw()
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_24067 = (shown_scale(t, v.zoom) - fit).abs() < 0.001; if !(__mbt_aa_24067) { panic("assertion failed at preview_wbtest.mbt:923: expected true") } }
+  { let __mbt_aa_24076 = (shown_scale(t, v.zoom) - fit).abs() < 0.001; if !(__mbt_aa_24076) { panic("assertion failed at preview_wbtest.mbt:923: expected true") } }
 }
 
 ///|
 test "a swipe back as the step to the next still slides: a finger catches it there, and a quick short move back goes back" {
   let t = preview_tester("step")
   t.drag(300.0, 422.0, 100.0, 422.0)
-  { let __mbt_aa_24068 = mbt_compat::opt_unwrap(sfbase::viewer.get()).file.name; let __mbt_aa_24069 = "第二版.png"; if !(__mbt_aa_24068 == __mbt_aa_24069) { panic("assert_eq failed at preview_wbtest.mbt:930") } }
+  { let __mbt_aa_24077 = mbt_compat::opt_unwrap(sfbase::viewer.get()).file.name; let __mbt_aa_24078 = "第二版.png"; if !(__mbt_aa_24077 == __mbt_aa_24078) { panic("assert_eq failed at preview_wbtest.mbt:930") } }
   // at once, the next mostly in: a quick 60 to the right, the way back
   t.drag(100.0, 422.0, 160.0, 422.0, steps=3)
   t.run_for(strip_rest(t))
-  { let __mbt_aa_24070 = mbt_compat::opt_unwrap(sfbase::viewer.get()).file.name; let __mbt_aa_24071 = "界面草图.png"; if !(__mbt_aa_24070 == __mbt_aa_24071) { panic("assert_eq failed at preview_wbtest.mbt:934") } }
+  { let __mbt_aa_24079 = mbt_compat::opt_unwrap(sfbase::viewer.get()).file.name; let __mbt_aa_24080 = "界面草图.png"; if !(__mbt_aa_24079 == __mbt_aa_24080) { panic("assert_eq failed at preview_wbtest.mbt:934") } }
   // and a finger down on a slide and up again: it stays at the one nearest, no tap of it
   t.drag(300.0, 422.0, 100.0, 422.0)
   t.run_for(ui::input_step_ms)
@@ -956,8 +956,8 @@ test "a swipe back as the step to the next still slides: a finger catches it the
   t.touch(2, 195.0, 422.0)
   t.draw()
   t.run_for(strip_rest(t))
-  { let __mbt_aa_24072 = mbt_compat::opt_unwrap(sfbase::viewer.get()).file.name; let __mbt_aa_24073 = "第二版.png"; if !(__mbt_aa_24072 == __mbt_aa_24073) { panic("assert_eq failed at preview_wbtest.mbt:944") } }
-  { let __mbt_aa_24074 = mbt_compat::opt_unwrap(sfbase::viewer.get()).awake; let __mbt_aa_24075 = awake; if !(__mbt_aa_24074 == __mbt_aa_24075) { panic("assert_eq failed at preview_wbtest.mbt:945") } }
+  { let __mbt_aa_24081 = mbt_compat::opt_unwrap(sfbase::viewer.get()).file.name; let __mbt_aa_24082 = "第二版.png"; if !(__mbt_aa_24081 == __mbt_aa_24082) { panic("assert_eq failed at preview_wbtest.mbt:944") } }
+  { let __mbt_aa_24083 = mbt_compat::opt_unwrap(sfbase::viewer.get()).awake; let __mbt_aa_24084 = awake; if !(__mbt_aa_24083 == __mbt_aa_24084) { panic("assert_eq failed at preview_wbtest.mbt:945") } }
 }
 
 ///|
@@ -983,15 +983,15 @@ test "the frame a swipe is let go in shows both pictures where the finger left t
     // (the frame drawn at the moment it is let go: from where the finger left them, nothing moved yet)
     t.touch(2, way.1, 422.0)
     t.frame_at(t.time())
-    { let __mbt_aa_24076 = mbt_compat::opt_unwrap(sfbase::viewer.get()).file.name != from; if !(__mbt_aa_24076) { panic("assertion failed at preview_wbtest.mbt:971: expected true") } }
+    { let __mbt_aa_24085 = mbt_compat::opt_unwrap(sfbase::viewer.get()).file.name != from; if !(__mbt_aa_24085) { panic("assertion failed at preview_wbtest.mbt:971: expected true") } }
     let drawn = drawn_pictures(t)
-    { let __mbt_aa_24077 = drawn.length(); let __mbt_aa_24078 = held.length(); if !(__mbt_aa_24077 == __mbt_aa_24078) { panic("assert_eq failed at preview_wbtest.mbt:973") } }
+    { let __mbt_aa_24086 = drawn.length(); let __mbt_aa_24087 = held.length(); if !(__mbt_aa_24086 == __mbt_aa_24087) { panic("assert_eq failed at preview_wbtest.mbt:973") } }
     for i, d in drawn {
       let h = held[i]
-      { let __mbt_aa_24079 = (d.0 - h.0).abs() < 0.001 &&
+      { let __mbt_aa_24088 = (d.0 - h.0).abs() < 0.001 &&
         (d.1 - h.1).abs() < 0.001 &&
         (d.2 - h.2).abs() < 0.001 &&
-        (d.3 - h.3).abs() < 0.001; if !(__mbt_aa_24079) { panic("assertion failed at preview_wbtest.mbt:976: expected true") } }
+        (d.3 - h.3).abs() < 0.001; if !(__mbt_aa_24088) { panic("assertion failed at preview_wbtest.mbt:976: expected true") } }
     }
   }
 }
@@ -1006,7 +1006,7 @@ fn zoom_in_middle(t : ui::Tester) -> motion::Zoom {
   t.run_for(ui::move_most_ms)
   t.run_for(ui::double_tap_ms)
   let z = mbt_compat::opt_unwrap(sfbase::viewer.get()).zoom
-  { let __mbt_aa_24080 = z.zoomed_at(t.time()); if !(__mbt_aa_24080) { panic("assertion failed at preview_wbtest.mbt:996: expected true") } }
+  { let __mbt_aa_24089 = z.zoomed_at(t.time()); if !(__mbt_aa_24089) { panic("assertion failed at preview_wbtest.mbt:996: expected true") } }
   z
 }
 
@@ -1018,9 +1018,9 @@ test "zoomed in, let go moving it goes on that way, slowing, to its edge; a fing
   // a quick move left (60 in 50 ms), let go: on after the finger, three of its moves' time later well on
   t.drag(250.0, 422.0, 190.0, 422.0, steps=3)
   let let_go = shown_x(t, z)
-  { let __mbt_aa_24081 = let_go < 0.0; if !(__mbt_aa_24081) { panic("assertion failed at preview_wbtest.mbt:1008: expected true") } }
+  { let __mbt_aa_24090 = let_go < 0.0; if !(__mbt_aa_24090) { panic("assertion failed at preview_wbtest.mbt:1008: expected true") } }
   t.run_for(3.0 * ui::input_step_ms)
-  { let __mbt_aa_24082 = shown_x(t, z) < let_go - 20.0; if !(__mbt_aa_24082) { panic("assertion failed at preview_wbtest.mbt:1010: expected true") } }
+  { let __mbt_aa_24091 = shown_x(t, z) < let_go - 20.0; if !(__mbt_aa_24091) { panic("assertion failed at preview_wbtest.mbt:1010: expected true") } }
   // a finger down on it: it stops there, and the bars stay as they were
   let awake = v.awake
   t.touch(0, 195.0, 422.0)
@@ -1029,15 +1029,15 @@ test "zoomed in, let go moving it goes on that way, slowing, to its edge; a fing
   t.touch(2, 195.0, 422.0)
   t.draw()
   t.run_for(motion::zoom_fling_ms)
-  { let __mbt_aa_24083 = shown_x(t, z); let __mbt_aa_24084 = held; if !(__mbt_aa_24083 == __mbt_aa_24084) { panic("assert_eq failed at preview_wbtest.mbt:1019") } }
-  { let __mbt_aa_24085 = v.awake; let __mbt_aa_24086 = awake; if !(__mbt_aa_24085 == __mbt_aa_24086) { panic("assert_eq failed at preview_wbtest.mbt:1020") } }
+  { let __mbt_aa_24092 = shown_x(t, z); let __mbt_aa_24093 = held; if !(__mbt_aa_24092 == __mbt_aa_24093) { panic("assert_eq failed at preview_wbtest.mbt:1019") } }
+  { let __mbt_aa_24094 = v.awake; let __mbt_aa_24095 = awake; if !(__mbt_aa_24094 == __mbt_aa_24095) { panic("assert_eq failed at preview_wbtest.mbt:1020") } }
   // flung harder: it stops at its edge (its right edge at the stage's), when its way said it ends
   t.drag(250.0, 422.0, 130.0, 422.0, steps=3)
   t.run_for(z.fling_ends() - t.time())
   let (x, _, w, _) = mbt_compat::opt_unwrap(z.rect_at(t.time()))
-  { let __mbt_aa_24087 = (x + w - 390.0).abs() < 0.001; if !(__mbt_aa_24087) { panic("assertion failed at preview_wbtest.mbt:1025: expected true") } }
+  { let __mbt_aa_24096 = (x + w - 390.0).abs() < 0.001; if !(__mbt_aa_24096) { panic("assertion failed at preview_wbtest.mbt:1025: expected true") } }
   t.run_for(motion::zoom_fling_ms)
-  { let __mbt_aa_24088 = (mbt_compat::opt_unwrap(z.rect_at(t.time())).0 - x).abs() < 0.001; if !(__mbt_aa_24088) { panic("assertion failed at preview_wbtest.mbt:1027: expected true") } }
+  { let __mbt_aa_24097 = (mbt_compat::opt_unwrap(z.rect_at(t.time())).0 - x).abs() < 0.001; if !(__mbt_aa_24097) { panic("assertion failed at preview_wbtest.mbt:1027: expected true") } }
 }
 
 ///|
@@ -1047,12 +1047,12 @@ test "zoomed in, dragged on past its edge the next comes in; a quick move that c
   // quick (95 a move), from its middle: to its edge and 22.5 past, let go there: back, and it stays at its edge
   t.drag(385.0, 422.0, 5.0, 422.0, steps=4)
   t.run_for(strip_rest(t))
-  { let __mbt_aa_24089 = mbt_compat::opt_unwrap(sfbase::viewer.get()).file.name; let __mbt_aa_24090 = "界面草图.png"; if !(__mbt_aa_24089 == __mbt_aa_24090) { panic("assert_eq failed at preview_wbtest.mbt:1037") } }
+  { let __mbt_aa_24098 = mbt_compat::opt_unwrap(sfbase::viewer.get()).file.name; let __mbt_aa_24099 = "界面草图.png"; if !(__mbt_aa_24098 == __mbt_aa_24099) { panic("assert_eq failed at preview_wbtest.mbt:1037") } }
   let (x, _, w, _) = mbt_compat::opt_unwrap(z.rect_at(t.time()))
-  { let __mbt_aa_24091 = (x + w - 390.0).abs() < 0.001; if !(__mbt_aa_24091) { panic("assertion failed at preview_wbtest.mbt:1039: expected true") } }
+  { let __mbt_aa_24100 = (x + w - 390.0).abs() < 0.001; if !(__mbt_aa_24100) { panic("assertion failed at preview_wbtest.mbt:1039: expected true") } }
   // from its edge, a short quick move on: the next
   t.drag(300.0, 422.0, 260.0, 422.0, steps=2)
-  { let __mbt_aa_24092 = mbt_compat::opt_unwrap(sfbase::viewer.get()).file.name; let __mbt_aa_24093 = "第二版.png"; if !(__mbt_aa_24092 == __mbt_aa_24093) { panic("assert_eq failed at preview_wbtest.mbt:1042") } }
+  { let __mbt_aa_24101 = mbt_compat::opt_unwrap(sfbase::viewer.get()).file.name; let __mbt_aa_24102 = "第二版.png"; if !(__mbt_aa_24101 == __mbt_aa_24102) { panic("assert_eq failed at preview_wbtest.mbt:1042") } }
 }
 
 ///|
@@ -1061,11 +1061,11 @@ test "zoomed in, dragged slowly far past its edge it stops there, nothing beside
   let z = zoom_in_middle(t)
   t.drag(385.0, 422.0, 5.0, 422.0, steps=20)
   t.run_for(strip_rest(t))
-  { let __mbt_aa_24094 = mbt_compat::opt_unwrap(sfbase::viewer.get()).file.name; let __mbt_aa_24095 = "界面草图.png"; if !(__mbt_aa_24094 == __mbt_aa_24095) { panic("assert_eq failed at preview_wbtest.mbt:1051") } }
+  { let __mbt_aa_24103 = mbt_compat::opt_unwrap(sfbase::viewer.get()).file.name; let __mbt_aa_24104 = "界面草图.png"; if !(__mbt_aa_24103 == __mbt_aa_24104) { panic("assert_eq failed at preview_wbtest.mbt:1051") } }
   let (x, _, w, _) = mbt_compat::opt_unwrap(z.rect_at(t.time()))
-  { let __mbt_aa_24096 = (x + w - 390.0).abs() < 0.001; if !(__mbt_aa_24096) { panic("assertion failed at preview_wbtest.mbt:1053: expected true") } }
+  { let __mbt_aa_24105 = (x + w - 390.0).abs() < 0.001; if !(__mbt_aa_24105) { panic("assertion failed at preview_wbtest.mbt:1053: expected true") } }
   t.drag(385.0, 422.0, 5.0, 422.0, steps=20)
-  { let __mbt_aa_24097 = mbt_compat::opt_unwrap(sfbase::viewer.get()).file.name; let __mbt_aa_24098 = "第二版.png"; if !(__mbt_aa_24097 == __mbt_aa_24098) { panic("assert_eq failed at preview_wbtest.mbt:1055") } }
+  { let __mbt_aa_24106 = mbt_compat::opt_unwrap(sfbase::viewer.get()).file.name; let __mbt_aa_24107 = "第二版.png"; if !(__mbt_aa_24106 == __mbt_aa_24107) { panic("assert_eq failed at preview_wbtest.mbt:1055") } }
 }
 
 ///|
@@ -1080,15 +1080,15 @@ test "zoomed in, held on past its edge and brought back, the point the finger to
     t.move_to(x, 422.0)
     t.run_for(ui::input_step_ms)
   }
-  { let __mbt_aa_24099 = mbt_compat::opt_unwrap(z.rect_at(t.time())).0.abs() < 0.001; if !(__mbt_aa_24099) { panic("assertion failed at preview_wbtest.mbt:1070: expected true") } }
+  { let __mbt_aa_24108 = mbt_compat::opt_unwrap(z.rect_at(t.time())).0.abs() < 0.001; if !(__mbt_aa_24108) { panic("assertion failed at preview_wbtest.mbt:1070: expected true") } }
   // (back 20: still past, it stays at its edge)
   t.move_to(380.0, 422.0)
   t.run_for(ui::input_step_ms)
-  { let __mbt_aa_24100 = mbt_compat::opt_unwrap(z.rect_at(t.time())).0.abs() < 0.001; if !(__mbt_aa_24100) { panic("assertion failed at preview_wbtest.mbt:1074: expected true") } }
+  { let __mbt_aa_24109 = mbt_compat::opt_unwrap(z.rect_at(t.time())).0.abs() < 0.001; if !(__mbt_aa_24109) { panic("assertion failed at preview_wbtest.mbt:1074: expected true") } }
   // (back to 200 from where it was taken: as far from where it was)
   t.move_to(300.0, 422.0)
   t.run_for(ui::input_step_ms)
-  { let __mbt_aa_24101 = (mbt_compat::opt_unwrap(z.rect_at(t.time())).0 - (x0 + 200.0)).abs() < 0.001; if !(__mbt_aa_24101) { panic("assertion failed at preview_wbtest.mbt:1078: expected true") } }
+  { let __mbt_aa_24110 = (mbt_compat::opt_unwrap(z.rect_at(t.time())).0 - (x0 + 200.0)).abs() < 0.001; if !(__mbt_aa_24110) { panic("assertion failed at preview_wbtest.mbt:1078: expected true") } }
 }
 
 ///|
@@ -1101,21 +1101,21 @@ test "marking: a box drawn on the picture is numbered, its note kept, its quote 
   let k = w / v.zoom.nw
   // from (100, 100) to (300, 200) in the picture's pixels
   t.drag(x + 100.0 * k, y + 100.0 * k, x + 300.0 * k, y + 200.0 * k)
-  { let __mbt_aa_24102 = sfbase::marking.shapes.length(); let __mbt_aa_24103 = 1; if !(__mbt_aa_24102 == __mbt_aa_24103) { panic("assert_eq failed at preview_wbtest.mbt:1091") } }
-  { let __mbt_aa_24104 = sfbase::marking.shapes[0].kind; let __mbt_aa_24105 = "box"; if !(__mbt_aa_24104 == __mbt_aa_24105) { panic("assert_eq failed at preview_wbtest.mbt:1092") } }
-  { let __mbt_aa_24106 = mbt_compat::ordered_map_get_mapkey(sfbase::mark_numbers(sfbase::marking.shapes), sfbase::marking.shapes[0].id); if !(__mbt_aa_24106 == Some(1)) { panic("assert_eq failed at preview_wbtest.mbt:1093") } }
+  { let __mbt_aa_24111 = sfbase::marking.shapes.length(); let __mbt_aa_24112 = 1; if !(__mbt_aa_24111 == __mbt_aa_24112) { panic("assert_eq failed at preview_wbtest.mbt:1091") } }
+  { let __mbt_aa_24113 = sfbase::marking.shapes[0].kind; let __mbt_aa_24114 = "box"; if !(__mbt_aa_24113 == __mbt_aa_24114) { panic("assert_eq failed at preview_wbtest.mbt:1092") } }
+  { let __mbt_aa_24115 = mbt_compat::ordered_map_get_mapkey(sfbase::mark_numbers(sfbase::marking.shapes), sfbase::marking.shapes[0].id); if !(__mbt_aa_24115 == Some(1)) { panic("assert_eq failed at preview_wbtest.mbt:1093") } }
   // what is said of it, then its quote
   sfbase::marking.comments.set(sfbase::marking.shapes[0].id, "这里对齐")
   let q = sfbase::marks_quotes("界面草图-标注.png", "界面草图.png", v.zoom.nw, v.zoom.nh)
-  { let __mbt_aa_24107 = q.length(); let __mbt_aa_24108 = 1; if !(__mbt_aa_24107 == __mbt_aa_24108) { panic("assert_eq failed at preview_wbtest.mbt:1097") } }
-  { let __mbt_aa_24109 = q[0].0; let __mbt_aa_24110 = "图片 界面草图.png 标注 1"; if !(__mbt_aa_24109 == __mbt_aa_24110) { panic("assert_eq failed at preview_wbtest.mbt:1098") } }
-  { let __mbt_aa_24111 = q[0].1.starts_with("框 · 左上角 ("); if !(__mbt_aa_24111) { panic("assertion failed at preview_wbtest.mbt:1099: expected true") } }
-  { let __mbt_aa_24112 = q[0].2; let __mbt_aa_24113 = "这里对齐"; if !(__mbt_aa_24112 == __mbt_aa_24113) { panic("assert_eq failed at preview_wbtest.mbt:1100") } }
+  { let __mbt_aa_24116 = q.length(); let __mbt_aa_24117 = 1; if !(__mbt_aa_24116 == __mbt_aa_24117) { panic("assert_eq failed at preview_wbtest.mbt:1097") } }
+  { let __mbt_aa_24118 = q[0].0; let __mbt_aa_24119 = "图片 界面草图.png 标注 1"; if !(__mbt_aa_24118 == __mbt_aa_24119) { panic("assert_eq failed at preview_wbtest.mbt:1098") } }
+  { let __mbt_aa_24120 = q[0].1.starts_with("框 · 左上角 ("); if !(__mbt_aa_24120) { panic("assertion failed at preview_wbtest.mbt:1099: expected true") } }
+  { let __mbt_aa_24121 = q[0].2; let __mbt_aa_24122 = "这里对齐"; if !(__mbt_aa_24121 == __mbt_aa_24122) { panic("assert_eq failed at preview_wbtest.mbt:1100") } }
   // undone, none; redone, back
   sfbase::marks_undo()
-  { let __mbt_aa_24114 = sfbase::marking.shapes.length(); let __mbt_aa_24115 = 0; if !(__mbt_aa_24114 == __mbt_aa_24115) { panic("assert_eq failed at preview_wbtest.mbt:1103") } }
+  { let __mbt_aa_24123 = sfbase::marking.shapes.length(); let __mbt_aa_24124 = 0; if !(__mbt_aa_24123 == __mbt_aa_24124) { panic("assert_eq failed at preview_wbtest.mbt:1103") } }
   sfbase::marks_redo()
-  { let __mbt_aa_24116 = sfbase::marking.shapes.length(); let __mbt_aa_24117 = 1; if !(__mbt_aa_24116 == __mbt_aa_24117) { panic("assert_eq failed at preview_wbtest.mbt:1105") } }
+  { let __mbt_aa_24125 = sfbase::marking.shapes.length(); let __mbt_aa_24126 = 1; if !(__mbt_aa_24125 == __mbt_aa_24126) { panic("assert_eq failed at preview_wbtest.mbt:1105") } }
   sfbase::marks_leave()
 }
 
@@ -1136,23 +1136,23 @@ test "a picture of the chat grows from its thumbnail; back closes it at once and
     tries += 1
   }
   let at = t.locate("img:compare.png")
-  { let __mbt_aa_24118 = at.length() > 0; if !(__mbt_aa_24118) { panic("assertion failed at preview_wbtest.mbt:1126: expected true") } }
+  { let __mbt_aa_24127 = at.length() > 0; if !(__mbt_aa_24127) { panic("assertion failed at preview_wbtest.mbt:1126: expected true") } }
   let (x, y) = at[0]
   // (its thumbnail at rest: where it is drawn)
   let (th, _) = mbt_compat::opt_unwrap(pic_at(t, x, y))
   let tc = (th.0 + th.2 / 2.0, th.1 + th.3 / 2.0)
   t.tap(x, y)
   let v = mbt_compat::opt_unwrap(sfbase::viewer.get())
-  { let __mbt_aa_24119 = v.file.name; let __mbt_aa_24120 = "compare.png"; if !(__mbt_aa_24119 == __mbt_aa_24120) { panic("assert_eq failed at preview_wbtest.mbt:1133") } }
-  { let __mbt_aa_24121 = pic_flies(t, v); if !(__mbt_aa_24121) { panic("assertion failed at preview_wbtest.mbt:1134: expected true") } }
+  { let __mbt_aa_24128 = v.file.name; let __mbt_aa_24129 = "compare.png"; if !(__mbt_aa_24128 == __mbt_aa_24129) { panic("assert_eq failed at preview_wbtest.mbt:1133") } }
+  { let __mbt_aa_24130 = pic_flies(t, v); if !(__mbt_aa_24130) { panic("assertion failed at preview_wbtest.mbt:1134: expected true") } }
   // grown in: @ui.move_most_ms from the tap
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_24122 = !pic_flies(t, v); if !(__mbt_aa_24122) { panic("assertion failed at preview_wbtest.mbt:1137: expected true") } }
+  { let __mbt_aa_24131 = !pic_flies(t, v); if !(__mbt_aa_24131) { panic("assertion failed at preview_wbtest.mbt:1137: expected true") } }
   t.back()
   // closed as back is taken: only drawn, flying back into its thumbnail
-  { let __mbt_aa_24123 = sfbase::viewer.get() is Option::None; if !(__mbt_aa_24123) { panic("assertion failed at preview_wbtest.mbt:1140: expected true") } }
-  { let __mbt_aa_24124 = sfbase::pv_leaving.get() is Some(_); if !(__mbt_aa_24124) { panic("assertion failed at preview_wbtest.mbt:1141: expected true") } }
-  { let __mbt_aa_24125 = pic_flies(t, v); if !(__mbt_aa_24125) { panic("assertion failed at preview_wbtest.mbt:1142: expected true") } }
+  { let __mbt_aa_24132 = sfbase::viewer.get() is Option::None; if !(__mbt_aa_24132) { panic("assertion failed at preview_wbtest.mbt:1140: expected true") } }
+  { let __mbt_aa_24133 = sfbase::pv_leaving.get() is Some(_); if !(__mbt_aa_24133) { panic("assertion failed at preview_wbtest.mbt:1141: expected true") } }
+  { let __mbt_aa_24134 = pic_flies(t, v); if !(__mbt_aa_24134) { panic("assertion failed at preview_wbtest.mbt:1142: expected true") } }
   // each frame of the way back the picture is drawn where its flight is, nearer the thumbnail than the frame before,
   // the last one on it
   let mut last = 1.0e9
@@ -1168,7 +1168,7 @@ test "a picture of the chat grows from its thumbnail; back closes it at once and
         let drawn = mbt_compat::arr_iter(t
           .drawn_images())
         .any(fn(i) { (i[0] + i[2] / 2.0 - (fx + fw / 2.0)).abs() < 0.5 && (i[1] + i[3] / 2.0 - (fy + fh / 2.0)).abs() < 0.5 && i[2] > th.2 / 2.0 })
-        { let __mbt_aa_24126 = drawn; if !(__mbt_aa_24126) { panic("assertion failed at preview_wbtest.mbt:1158: expected true") } }
+        { let __mbt_aa_24135 = drawn; if !(__mbt_aa_24135) { panic("assertion failed at preview_wbtest.mbt:1158: expected true") } }
         (fx + fw / 2.0 - tc.0).abs() + (fy + fh / 2.0 - tc.1).abs()
       }
       // (landed: in its thumbnail)
@@ -1178,13 +1178,13 @@ test "a picture of the chat grows from its thumbnail; back closes it at once and
         (lx + lw / 2.0 - tc.0).abs() + (ly + lh / 2.0 - tc.1).abs()
       }
     }
-    { let __mbt_aa_24127 = d <= last + 0.001; if !(__mbt_aa_24127) { panic("assertion failed at preview_wbtest.mbt:1167: expected true") } }
+    { let __mbt_aa_24136 = d <= last + 0.001; if !(__mbt_aa_24136) { panic("assertion failed at preview_wbtest.mbt:1167: expected true") } }
     last = d
     frames += 1
   }
-  { let __mbt_aa_24128 = frames > 3; if !(__mbt_aa_24128) { panic("assertion failed at preview_wbtest.mbt:1171: expected true") } }
-  { let __mbt_aa_24129 = last < 0.5; if !(__mbt_aa_24129) { panic("assertion failed at preview_wbtest.mbt:1172: expected true") } }
-  { let __mbt_aa_24130 = sfbase::pv_leaving.get() is Option::None; if !(__mbt_aa_24130) { panic("assertion failed at preview_wbtest.mbt:1173: expected true") } }
+  { let __mbt_aa_24137 = frames > 3; if !(__mbt_aa_24137) { panic("assertion failed at preview_wbtest.mbt:1171: expected true") } }
+  { let __mbt_aa_24138 = last < 0.5; if !(__mbt_aa_24138) { panic("assertion failed at preview_wbtest.mbt:1172: expected true") } }
+  { let __mbt_aa_24139 = sfbase::pv_leaving.get() is Option::None; if !(__mbt_aa_24139) { panic("assertion failed at preview_wbtest.mbt:1173: expected true") } }
   // (the chat's other pictures brushed in once decoded: sfpages message_files.mbt)
   t.run_for(sfpages::reveal_ms)
   t.assert_idle()
@@ -1204,14 +1204,14 @@ test "marking a picture of a long name: the bar's 取消, download and 添加到
   let (cx, _, cw, _) = mbt_compat::opt_unwrap(shown_words(t, sfbase::pv("common.cancel")))
   // the bar 8 in from the window's right (fpHead under 640), 6 inside it the × (32), 2 before it the pill, its words
   // 12 inside it
-  { let __mbt_aa_24131 = px + pw <= 390.0 - 8.0 - 6.0 - 32.0 - 2.0 - 12.0 + 0.5; let __mbt_aa_24132 : String = "添加到对话 inside its ground, clear of ×"; if !(__mbt_aa_24131) { panic("assertion failed at preview_wbtest.mbt:1193: " + __mbt_aa_24132) } }
+  { let __mbt_aa_24140 = px + pw <= 390.0 - 8.0 - 6.0 - 32.0 - 2.0 - 12.0 + 0.5; let __mbt_aa_24141 : String = "添加到对话 inside its ground, clear of ×"; if !(__mbt_aa_24140) { panic("assertion failed at preview_wbtest.mbt:1193: " + __mbt_aa_24141) } }
   // (× inside the window)
   let (xx, _, xw, _) = t.get(.Button, label=sf::t("web-main.preview.closeKey")).rect
-  { let __mbt_aa_24133 = xx + xw <= 390.0; let __mbt_aa_24134 : String = "× inside the window"; if !(__mbt_aa_24133) { panic("assertion failed at preview_wbtest.mbt:1196: " + __mbt_aa_24134) } }
-  { let __mbt_aa_24135 = cw >= 24.0; let __mbt_aa_24136 : String = "取消 whole"; if !(__mbt_aa_24135) { panic("assertion failed at preview_wbtest.mbt:1197: " + __mbt_aa_24136) } }
-  { let __mbt_aa_24137 = cx + cw <= px; let __mbt_aa_24138 : String = "取消 before 添加到对话"; if !(__mbt_aa_24137) { panic("assertion failed at preview_wbtest.mbt:1198: " + __mbt_aa_24138) } }
+  { let __mbt_aa_24142 = xx + xw <= 390.0; let __mbt_aa_24143 : String = "× inside the window"; if !(__mbt_aa_24142) { panic("assertion failed at preview_wbtest.mbt:1196: " + __mbt_aa_24143) } }
+  { let __mbt_aa_24144 = cw >= 24.0; let __mbt_aa_24145 : String = "取消 whole"; if !(__mbt_aa_24144) { panic("assertion failed at preview_wbtest.mbt:1197: " + __mbt_aa_24145) } }
+  { let __mbt_aa_24146 = cx + cw <= px; let __mbt_aa_24147 : String = "取消 before 添加到对话"; if !(__mbt_aa_24146) { panic("assertion failed at preview_wbtest.mbt:1198: " + __mbt_aa_24147) } }
   match shown_words(t, "web-open-2") {
-    Some((nx, _, _, _)) => { let __mbt_aa_24139 = nx < cx; if !(__mbt_aa_24139) { panic("assertion failed at preview_wbtest.mbt:1200: expected true") } }
+    Some((nx, _, _, _)) => { let __mbt_aa_24148 = nx < cx; if !(__mbt_aa_24148) { panic("assertion failed at preview_wbtest.mbt:1200: expected true") } }
     Option::None => ()
   }
   sfbase::marks_leave()
@@ -1244,25 +1244,25 @@ test "marking: a box's pin up and right of its corner wherever the marks before 
   t.draw()
   // its pin (24 square, 2 left of the corner and 22 over it), its number in its middle
   let (mx, my) = mbt_compat::opt_unwrap(pin_number_middle(t, 1))
-  { let __mbt_aa_24140 = (mx - (x + 100.0 * k - 2.0 + 12.0)).abs() < 1.0; let __mbt_aa_24141 : String = "the pin's x"; if !(__mbt_aa_24140) { panic("assertion failed at preview_wbtest.mbt:1233: " + __mbt_aa_24141) } }
-  { let __mbt_aa_24142 = (my - (y + 100.0 * k - 22.0 + 12.0)).abs() < 1.0; let __mbt_aa_24143 : String = "the pin's y"; if !(__mbt_aa_24142) { panic("assertion failed at preview_wbtest.mbt:1234: " + __mbt_aa_24143) } }
+  { let __mbt_aa_24149 = (mx - (x + 100.0 * k - 2.0 + 12.0)).abs() < 1.0; let __mbt_aa_24150 : String = "the pin's x"; if !(__mbt_aa_24149) { panic("assertion failed at preview_wbtest.mbt:1233: " + __mbt_aa_24150) } }
+  { let __mbt_aa_24151 = (my - (y + 100.0 * k - 22.0 + 12.0)).abs() < 1.0; let __mbt_aa_24152 : String = "the pin's y"; if !(__mbt_aa_24151) { panic("assertion failed at preview_wbtest.mbt:1234: " + __mbt_aa_24152) } }
   // its note open: 框, the field's 添加批注（可选）, the tick; the tools and their cards away (seen once the note, coming
   // in from nothing as it is asked for, shows: what is drawn faded to nothing is not on screen)
-  { let __mbt_aa_24144 = sfbase::marking.note; let __mbt_aa_24145 = sfbase::marking.shapes[1].id; if !(__mbt_aa_24144 == __mbt_aa_24145) { panic("assert_eq failed at preview_wbtest.mbt:1237") } }
+  { let __mbt_aa_24153 = sfbase::marking.note; let __mbt_aa_24154 = sfbase::marking.shapes[1].id; if !(__mbt_aa_24153 == __mbt_aa_24154) { panic("assert_eq failed at preview_wbtest.mbt:1237") } }
   t.run_for(sfbase::note_pop_ms)
-  { let __mbt_aa_24146 = t.find("框") is Some(_); if !(__mbt_aa_24146) { panic("assertion failed at preview_wbtest.mbt:1239: expected true") } }
+  { let __mbt_aa_24155 = t.find("框") is Some(_); if !(__mbt_aa_24155) { panic("assertion failed at preview_wbtest.mbt:1239: expected true") } }
   // (its field's placeholder: read out as the field's, drawn as a line of words)
-  { let __mbt_aa_24147 = t.all(.TextField, label="添加批注（可选）").length() == 1 && mbt_compat::arr_iter(t.text_runs()).any(fn(r) { r.text == "添加批注（可选）" }); if !(__mbt_aa_24147) { panic("assertion failed at preview_wbtest.mbt:1241: expected true") } }
-  { let __mbt_aa_24148 = t.find("只引用") is Option::None; if !(__mbt_aa_24148) { panic("assertion failed at preview_wbtest.mbt:1244: expected true") } }
+  { let __mbt_aa_24156 = t.all(.TextField, label="添加批注（可选）").length() == 1 && mbt_compat::arr_iter(t.text_runs()).any(fn(r) { r.text == "添加批注（可选）" }); if !(__mbt_aa_24156) { panic("assertion failed at preview_wbtest.mbt:1241: expected true") } }
+  { let __mbt_aa_24157 = t.find("只引用") is Option::None; if !(__mbt_aa_24157) { panic("assertion failed at preview_wbtest.mbt:1244: expected true") } }
   t.type_text("这里对齐")
   let tick = t.reachable("icon:check")
-  { let __mbt_aa_24149 = tick.length(); let __mbt_aa_24150 = 1; if !(__mbt_aa_24149 == __mbt_aa_24150) { panic("assert_eq failed at preview_wbtest.mbt:1247") } }
+  { let __mbt_aa_24158 = tick.length(); let __mbt_aa_24159 = 1; if !(__mbt_aa_24158 == __mbt_aa_24159) { panic("assert_eq failed at preview_wbtest.mbt:1247") } }
   t.tap(tick[0].0, tick[0].1)
   t.draw()
-  { let __mbt_aa_24151 = sfbase::marking.note; let __mbt_aa_24152 = -1; if !(__mbt_aa_24151 == __mbt_aa_24152) { panic("assert_eq failed at preview_wbtest.mbt:1250") } }
-  { let __mbt_aa_24153 = mbt_compat::ordered_map_get_mapkey(sfbase::marking.comments, sfbase::marking.shapes[1].id); if !(__mbt_aa_24153 == Some("这里对齐")) { panic("assert_eq failed at preview_wbtest.mbt:1251") } }
+  { let __mbt_aa_24160 = sfbase::marking.note; let __mbt_aa_24161 = -1; if !(__mbt_aa_24160 == __mbt_aa_24161) { panic("assert_eq failed at preview_wbtest.mbt:1250") } }
+  { let __mbt_aa_24162 = mbt_compat::ordered_map_get_mapkey(sfbase::marking.comments, sfbase::marking.shapes[1].id); if !(__mbt_aa_24162 == Some("这里对齐")) { panic("assert_eq failed at preview_wbtest.mbt:1251") } }
   // the card says it, what it is under it
-  { let __mbt_aa_24154 = t.find("这里对齐") is Some(_); if !(__mbt_aa_24154) { panic("assertion failed at preview_wbtest.mbt:1253: expected true") } }
+  { let __mbt_aa_24163 = t.find("这里对齐") is Some(_); if !(__mbt_aa_24163) { panic("assertion failed at preview_wbtest.mbt:1253: expected true") } }
   sfbase::marks_leave()
 }
 
@@ -1274,15 +1274,15 @@ test "a desktop's video opened over its chat has the keys: Space plays it each t
   sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" })
   t.draw()
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_24155 = sfbase::viewer.get() is Some(_); if !(__mbt_aa_24155) { panic("assertion failed at preview_wbtest.mbt:1265: expected true") } }
+  { let __mbt_aa_24164 = sfbase::viewer.get() is Some(_); if !(__mbt_aa_24164) { panic("assertion failed at preview_wbtest.mbt:1265: expected true") } }
   let played = fn() { mbt_compat::arr_filter(t.views(), fn(l) { l == "control 1 1 0" }).length() }
   let before = played()
   // (the chat's own Space, with no field focused, puts the cursor in its composer: not under the film)
   t.key(ui::key_space)
-  { let __mbt_aa_24156 = t.ctx().field_focused(); if __mbt_aa_24156 { panic("assertion failed at preview_wbtest.mbt:1270: expected false") } }
+  { let __mbt_aa_24165 = t.ctx().field_focused(); if __mbt_aa_24165 { panic("assertion failed at preview_wbtest.mbt:1270: expected false") } }
   t.key(ui::key_space)
-  { let __mbt_aa_24157 = t.ctx().field_focused(); if __mbt_aa_24157 { panic("assertion failed at preview_wbtest.mbt:1272: expected false") } }
-  { let __mbt_aa_24158 = played(); let __mbt_aa_24159 = before + 2; if !(__mbt_aa_24158 == __mbt_aa_24159) { panic("assert_eq failed at preview_wbtest.mbt:1273") } }
+  { let __mbt_aa_24166 = t.ctx().field_focused(); if __mbt_aa_24166 { panic("assertion failed at preview_wbtest.mbt:1272: expected false") } }
+  { let __mbt_aa_24167 = played(); let __mbt_aa_24168 = before + 2; if !(__mbt_aa_24167 == __mbt_aa_24168) { panic("assert_eq failed at preview_wbtest.mbt:1273") } }
 }
 
 ///|
@@ -1314,16 +1314,16 @@ test "marking: a note written and done, the picture put in the chat: its quote t
   t.run_for(sfbase::note_pop_ms)
   t.type_text("这里对齐")
   let tick = t.reachable("icon:check")
-  { let __mbt_aa_24160 = tick.length(); let __mbt_aa_24161 = 1; let __mbt_aa_24162 : String = "完成 where a finger reaches it: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = tick; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push({ let __mbt_dbg_t_1 = __mbt_dbg_a_0[__mbt_dbg_i_0]; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.1))]) }); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_24160 == __mbt_aa_24161) { panic("assert_eq failed at preview_wbtest.mbt:1310" + ": " + __mbt_aa_24162) } }
+  { let __mbt_aa_24169 = tick.length(); let __mbt_aa_24170 = 1; let __mbt_aa_24171 : String = "完成 where a finger reaches it: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = tick; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push({ let __mbt_dbg_t_1 = __mbt_dbg_a_0[__mbt_dbg_i_0]; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.1))]) }); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_24169 == __mbt_aa_24170) { panic("assert_eq failed at preview_wbtest.mbt:1310" + ": " + __mbt_aa_24171) } }
   t.tap(tick[0].0, tick[0].1)
   t.draw()
   let (px, py, pw, ph) = t.get(.Button, label=sfbase::pv("android-chat.preview.put")).rect
   t.tap(px + pw / 2.0, py + ph / 2.0)
   // the viewer closed back to the chat, the quote of the mark in its composer with what its note said
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_24163 = sfbase::viewer.get() is Option::None; if !(__mbt_aa_24163) { panic("assertion failed at preview_wbtest.mbt:1317: expected true") } }
-  { let __mbt_aa_24164 = mbt_compat::arr_iter(t.semantics()).any(fn(s) { s.value == "这里对齐" }); if !(__mbt_aa_24164) { panic("assertion failed at preview_wbtest.mbt:1318: expected true") } }
-  { let __mbt_aa_24165 = t.ctx().field_focused(); if __mbt_aa_24165 { panic("assertion failed at preview_wbtest.mbt:1319: expected false") } }
+  { let __mbt_aa_24172 = sfbase::viewer.get() is Option::None; if !(__mbt_aa_24172) { panic("assertion failed at preview_wbtest.mbt:1317: expected true") } }
+  { let __mbt_aa_24173 = mbt_compat::arr_iter(t.semantics()).any(fn(s) { s.value == "这里对齐" }); if !(__mbt_aa_24173) { panic("assertion failed at preview_wbtest.mbt:1318: expected true") } }
+  { let __mbt_aa_24174 = t.ctx().field_focused(); if __mbt_aa_24174 { panic("assertion failed at preview_wbtest.mbt:1319: expected false") } }
 }
 
 ///|
@@ -1378,7 +1378,7 @@ fn tap_video(t : ui::Tester, name : String) -> Unit {
   if at.length() > 0 {
 
     t.tap(at[0].0, at[0].1)
-  } else { { let __mbt_aa_24166 = "no video \"\{name}\" to tap"; panic("abort: fail at preview_wbtest.mbt:1371: " + __mbt_aa_24166) } }
+  } else { { let __mbt_aa_24175 = "no video \"\{name}\" to tap"; panic("abort: fail at preview_wbtest.mbt:1371: " + __mbt_aa_24175) } }
 }
 
 ///|
@@ -1393,12 +1393,12 @@ test "a picture said not to decode: why, its glyphs drawn in the theme's muted i
   }
   let said = sfbase::pv("android-chat.file.image.failed")
   let at = mbt_compat::arr_filter(t.words(), fn(w) { w.0 == said })
-  { let __mbt_aa_24167 = at.length(); let __mbt_aa_24168 = 1; let __mbt_aa_24169 : String = "said once: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = at; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push({ let __mbt_dbg_t_1 = __mbt_dbg_a_0[__mbt_dbg_i_0]; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_t_1.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.3)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.4)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.5))]) }); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_24167 == __mbt_aa_24168) { panic("assert_eq failed at preview_wbtest.mbt:1387" + ": " + __mbt_aa_24169) } }
+  { let __mbt_aa_24176 = at.length(); let __mbt_aa_24177 = 1; let __mbt_aa_24178 : String = "said once: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = at; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push({ let __mbt_dbg_t_1 = __mbt_dbg_a_0[__mbt_dbg_i_0]; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_t_1.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.3)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.4)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.5))]) }); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_24176 == __mbt_aa_24177) { panic("assert_eq failed at preview_wbtest.mbt:1387" + ": " + __mbt_aa_24178) } }
   let (_, x, y, w, h, _) = at[0]
   let inks = mbt_compat::arr_map(mbt_compat::arr_filter(t.drawn_glyphs(), fn(g) { g.0 >= x - 1.0 && g.0 <= x + w + 1.0 && g.1 >= y - 1.0 && g.1 <= y + h + 1.0 }), fn(g) { g.2 })
-  { let __mbt_aa_24170 = inks.length() > 0; let __mbt_aa_24171 : String = "its glyphs drawn where it is: \{mbt_compat::double_to_string(x)} \{mbt_compat::double_to_string(y)} \{mbt_compat::double_to_string(w)} \{mbt_compat::double_to_string(h)}"; if !(__mbt_aa_24170) { panic("assertion failed at preview_wbtest.mbt:1390: " + __mbt_aa_24171) } }
+  { let __mbt_aa_24179 = inks.length() > 0; let __mbt_aa_24180 : String = "its glyphs drawn where it is: \{mbt_compat::double_to_string(x)} \{mbt_compat::double_to_string(y)} \{mbt_compat::double_to_string(w)} \{mbt_compat::double_to_string(h)}"; if !(__mbt_aa_24179) { panic("assertion failed at preview_wbtest.mbt:1390: " + __mbt_aa_24180) } }
   let muted = sf::theme().p.muted
-  { let __mbt_aa_24172 = mbt_compat::arr_iter(inks).all(fn(i) { i == muted }); let __mbt_aa_24173 : String = "each in the theme's muted ink \{muted}: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = inks; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf((__mbt_dbg_a_0[__mbt_dbg_i_0]).to_string())); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_24172) { panic("assertion failed at preview_wbtest.mbt:1392: " + __mbt_aa_24173) } }
+  { let __mbt_aa_24181 = mbt_compat::arr_iter(inks).all(fn(i) { i == muted }); let __mbt_aa_24182 : String = "each in the theme's muted ink \{muted}: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = inks; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf((__mbt_dbg_a_0[__mbt_dbg_i_0]).to_string())); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_24181) { panic("assertion failed at preview_wbtest.mbt:1392: " + __mbt_aa_24182) } }
 }
 
 ///|
@@ -1407,17 +1407,17 @@ test "a touch tap on the picture toggles bars at once; two zoom it, open still" 
   t.tap(195.0, 422.0)
   t.tap(195.0, 422.0)
   t.run_for(ui::double_tap_ms * 2.0)
-  { let __mbt_aa_24174 = sfbase::viewer.get() is Some(_); let __mbt_aa_24175 : String = "two taps: open"; if !(__mbt_aa_24174) { panic("assertion failed at preview_wbtest.mbt:1401: " + __mbt_aa_24175) } }
-  { let __mbt_aa_24176 = mbt_compat::opt_unwrap(sfbase::viewer.get()).zoom.zoomed_at(t.time()); let __mbt_aa_24177 : String = "two taps: zoomed in"; if !(__mbt_aa_24176) { panic("assertion failed at preview_wbtest.mbt:1402: " + __mbt_aa_24177) } }
+  { let __mbt_aa_24183 = sfbase::viewer.get() is Some(_); let __mbt_aa_24184 : String = "two taps: open"; if !(__mbt_aa_24183) { panic("assertion failed at preview_wbtest.mbt:1401: " + __mbt_aa_24184) } }
+  { let __mbt_aa_24185 = mbt_compat::opt_unwrap(sfbase::viewer.get()).zoom.zoomed_at(t.time()); let __mbt_aa_24186 : String = "two taps: zoomed in"; if !(__mbt_aa_24185) { panic("assertion failed at preview_wbtest.mbt:1402: " + __mbt_aa_24186) } }
   let t = preview_tester("image", platform=2)
   let v = mbt_compat::opt_unwrap(sfbase::viewer.get())
-  { let __mbt_aa_24178 = v.bars_shown(); let __mbt_aa_24179 : String = "starts with bars shown"; if !(__mbt_aa_24178) { panic("assertion failed at preview_wbtest.mbt:1405: " + __mbt_aa_24179) } }
+  { let __mbt_aa_24187 = v.bars_shown(); let __mbt_aa_24188 : String = "starts with bars shown"; if !(__mbt_aa_24187) { panic("assertion failed at preview_wbtest.mbt:1405: " + __mbt_aa_24188) } }
   t.tap(195.0, 422.0)
   t.draw()
-  { let __mbt_aa_24180 = sfbase::viewer.get() is Some(_) && !v.bars_shown(); let __mbt_aa_24181 : String = "one tap: bars hidden at once"; if !(__mbt_aa_24180) { panic("assertion failed at preview_wbtest.mbt:1408: " + __mbt_aa_24181) } }
+  { let __mbt_aa_24189 = sfbase::viewer.get() is Some(_) && !v.bars_shown(); let __mbt_aa_24190 : String = "one tap: bars hidden at once"; if !(__mbt_aa_24189) { panic("assertion failed at preview_wbtest.mbt:1408: " + __mbt_aa_24190) } }
   t.run_for(ui::double_tap_ms * 2.0)
-  { let __mbt_aa_24182 = sfbase::viewer.get() is Some(_); let __mbt_aa_24183 : String = "one tap: stays open"; if !(__mbt_aa_24182) { panic("assertion failed at preview_wbtest.mbt:1410: " + __mbt_aa_24183) } }
-  { let __mbt_aa_24184 = !v.bars_shown(); let __mbt_aa_24185 : String = "one tap: bars toggled hidden"; if !(__mbt_aa_24184) { panic("assertion failed at preview_wbtest.mbt:1411: " + __mbt_aa_24185) } }
+  { let __mbt_aa_24191 = sfbase::viewer.get() is Some(_); let __mbt_aa_24192 : String = "one tap: stays open"; if !(__mbt_aa_24191) { panic("assertion failed at preview_wbtest.mbt:1410: " + __mbt_aa_24192) } }
+  { let __mbt_aa_24193 = !v.bars_shown(); let __mbt_aa_24194 : String = "one tap: bars toggled hidden"; if !(__mbt_aa_24193) { panic("assertion failed at preview_wbtest.mbt:1411: " + __mbt_aa_24194) } }
 }
 
 ///|
@@ -1427,10 +1427,10 @@ test "a finger taking the picture down takes it with it, smaller, the page showi
   let fit = shown_scale(t, v.zoom)
   // (a short slow way down: back to fitted, open)
   t.drag(195.0, 422.0, 195.0, 472.0)
-  { let __mbt_aa_24186 = sfbase::viewer.get() is Some(_); let __mbt_aa_24187 : String = "a short way: open"; if !(__mbt_aa_24186) { panic("assertion failed at preview_wbtest.mbt:1421: " + __mbt_aa_24187) } }
+  { let __mbt_aa_24195 = sfbase::viewer.get() is Some(_); let __mbt_aa_24196 : String = "a short way: open"; if !(__mbt_aa_24195) { panic("assertion failed at preview_wbtest.mbt:1421: " + __mbt_aa_24196) } }
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_24188 = (shown_scale(t, v.zoom) - fit).abs() < 0.001; let __mbt_aa_24189 : String = "a short way: back to fitted"; if !(__mbt_aa_24188) { panic("assertion failed at preview_wbtest.mbt:1423: " + __mbt_aa_24189) } }
-  { let __mbt_aa_24190 = v.zoom.pulled_at(t.time()); let __mbt_aa_24191 = 0.0; if !(__mbt_aa_24190 == __mbt_aa_24191) { panic("assert_eq failed at preview_wbtest.mbt:1424") } }
+  { let __mbt_aa_24197 = (shown_scale(t, v.zoom) - fit).abs() < 0.001; let __mbt_aa_24198 : String = "a short way: back to fitted"; if !(__mbt_aa_24197) { panic("assertion failed at preview_wbtest.mbt:1423: " + __mbt_aa_24198) } }
+  { let __mbt_aa_24199 = v.zoom.pulled_at(t.time()); let __mbt_aa_24200 = 0.0; if !(__mbt_aa_24199 == __mbt_aa_24200) { panic("assert_eq failed at preview_wbtest.mbt:1424") } }
   // (held 200 down: with the finger, smaller, the ground let through)
   t.touch(0, 195.0, 422.0)
   t.draw()
@@ -1438,19 +1438,19 @@ test "a finger taking the picture down takes it with it, smaller, the page showi
   t.draw()
   t.touch(1, 195.0, 622.0)
   t.draw()
-  { let __mbt_aa_24192 = shown_scale(t, v.zoom) < fit; let __mbt_aa_24193 : String = "down: smaller"; if !(__mbt_aa_24192) { panic("assertion failed at preview_wbtest.mbt:1432: " + __mbt_aa_24193) } }
-  { let __mbt_aa_24194 = v.zoom.pulled_at(t.time()) > 0.2; let __mbt_aa_24195 : String = "down: as far as the finger"; if !(__mbt_aa_24194) { panic("assertion failed at preview_wbtest.mbt:1433: " + __mbt_aa_24195) } }
-  { let __mbt_aa_24196 = sfbase::viewer.get() is Some(_); let __mbt_aa_24197 : String = "held down: open"; if !(__mbt_aa_24196) { panic("assertion failed at preview_wbtest.mbt:1434: " + __mbt_aa_24197) } }
+  { let __mbt_aa_24201 = shown_scale(t, v.zoom) < fit; let __mbt_aa_24202 : String = "down: smaller"; if !(__mbt_aa_24201) { panic("assertion failed at preview_wbtest.mbt:1432: " + __mbt_aa_24202) } }
+  { let __mbt_aa_24203 = v.zoom.pulled_at(t.time()) > 0.2; let __mbt_aa_24204 : String = "down: as far as the finger"; if !(__mbt_aa_24203) { panic("assertion failed at preview_wbtest.mbt:1433: " + __mbt_aa_24204) } }
+  { let __mbt_aa_24205 = sfbase::viewer.get() is Some(_); let __mbt_aa_24206 : String = "held down: open"; if !(__mbt_aa_24205) { panic("assertion failed at preview_wbtest.mbt:1434: " + __mbt_aa_24206) } }
   t.touch(2, 195.0, 622.0)
   t.draw()
-  { let __mbt_aa_24198 = sfbase::viewer.get() is Option::None; let __mbt_aa_24199 : String = "let go far enough down: closed"; if !(__mbt_aa_24198) { panic("assertion failed at preview_wbtest.mbt:1437: " + __mbt_aa_24199) } }
+  { let __mbt_aa_24207 = sfbase::viewer.get() is Option::None; let __mbt_aa_24208 : String = "let go far enough down: closed"; if !(__mbt_aa_24207) { panic("assertion failed at preview_wbtest.mbt:1437: " + __mbt_aa_24208) } }
 }
 
 ///|
 test "a finger flinging the picture down a little closes it" {
   let t = preview_tester("image", platform=2)
   t.drag(195.0, 422.0, 195.0, 482.0, steps=2)
-  { let __mbt_aa_24200 = sfbase::viewer.get() is Option::None; if !(__mbt_aa_24200) { panic("assertion failed at preview_wbtest.mbt:1444: expected true") } }
+  { let __mbt_aa_24209 = sfbase::viewer.get() is Option::None; if !(__mbt_aa_24209) { panic("assertion failed at preview_wbtest.mbt:1444: expected true") } }
 }
 
 ///|
@@ -1459,6 +1459,6 @@ test "a finger taking a zoomed picture down pans it, never closing it" {
   let z = zoom_in_middle(t)
   t.drag(195.0, 300.0, 195.0, 600.0)
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_24201 = sfbase::viewer.get() is Some(_); if !(__mbt_aa_24201) { panic("assertion failed at preview_wbtest.mbt:1453: expected true") } }
-  { let __mbt_aa_24202 = z.zoomed_at(t.time()); if !(__mbt_aa_24202) { panic("assertion failed at preview_wbtest.mbt:1454: expected true") } }
+  { let __mbt_aa_24210 = sfbase::viewer.get() is Some(_); if !(__mbt_aa_24210) { panic("assertion failed at preview_wbtest.mbt:1453: expected true") } }
+  { let __mbt_aa_24211 = z.zoomed_at(t.time()); if !(__mbt_aa_24211) { panic("assertion failed at preview_wbtest.mbt:1454: expected true") } }
 }

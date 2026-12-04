@@ -27,22 +27,22 @@ test "a place gone to at each width on either screen: Profile the stack's root f
     let t = wide_tester(calls, w=w, h=844.0, platform=platform)
     if regular {
       let log = t.drive("system {\"size_class\":{\"width\":\"regular\",\"height\":\"regular\"}}\n")
-      { let __mbt_aa_21715 = log.contains("EXIT 0"); let __mbt_aa_21716 : String = log.join("\n"); if !(__mbt_aa_21715) { panic("assertion failed at place_wbtest.mbt:14: " + __mbt_aa_21716) } }
+      { let __mbt_aa_21724 = log.contains("EXIT 0"); let __mbt_aa_21725 : String = log.join("\n"); if !(__mbt_aa_21724) { panic("assertion failed at place_wbtest.mbt:14: " + __mbt_aa_21725) } }
     }
     t.draw()
     t.tap_text("夜里的构建又失败了")
     t.run_for(ui::move_most_ms)
-    { let __mbt_aa_21717 = sfbase::app.nav.top() is .Chat(_); let __mbt_aa_21718 : String = at; if !(__mbt_aa_21717) { panic("assertion failed at place_wbtest.mbt:19: " + __mbt_aa_21718) } }
+    { let __mbt_aa_21726 = sfbase::app.nav.top() is .Chat(_); let __mbt_aa_21727 : String = at; if !(__mbt_aa_21726) { panic("assertion failed at place_wbtest.mbt:19: " + __mbt_aa_21727) } }
     // laid out Small the bottom bar shows on a place's root only: back to the chats' first; on the tape the chat's page
     // came over to show it, the rail in the sidebar beside it: back brings that over
     if sfdesk::wide.tape.get() {
       t.back()
       t.run_for(ui::move_most_ms)
-      { let __mbt_aa_21719 = sfdesk::wide.tape_at.get(); let __mbt_aa_21720 = sfdesk::TapePane::Side; let __mbt_aa_21721 : String = at; if !(__mbt_aa_21719 == __mbt_aa_21720) { panic("assert_eq failed at place_wbtest.mbt:25" + ": " + __mbt_aa_21721) } }
+      { let __mbt_aa_21728 = sfdesk::wide.tape_at.get(); let __mbt_aa_21729 = sfdesk::TapePane::Side; let __mbt_aa_21730 : String = at; if !(__mbt_aa_21728 == __mbt_aa_21729) { panic("assert_eq failed at place_wbtest.mbt:25" + ": " + __mbt_aa_21730) } }
     } else if t.query(.Tab, label="Profile") is Option::None && t.query(.Button, label="Profile") is Option::None {
       t.back()
       t.run_for(ui::move_most_ms)
-      { let __mbt_aa_21722 = sfbase::app.nav.depth(); let __mbt_aa_21723 = 1; let __mbt_aa_21724 : String = at; if !(__mbt_aa_21722 == __mbt_aa_21723) { panic("assert_eq failed at place_wbtest.mbt:29" + ": " + __mbt_aa_21724) } }
+      { let __mbt_aa_21731 = sfbase::app.nav.depth(); let __mbt_aa_21732 = 1; let __mbt_aa_21733 : String = at; if !(__mbt_aa_21731 == __mbt_aa_21732) { panic("assert_eq failed at place_wbtest.mbt:29" + ": " + __mbt_aa_21733) } }
     }
     let place = fn() {
       // (the bottom bar's places are its tabs, the rail's its buttons)
@@ -56,10 +56,10 @@ test "a place gone to at each width on either screen: Profile the stack's root f
       t.run_for(ui::move_most_ms)
     }
     place()
-    { let __mbt_aa_21725 = sfbase::app.nav.depth(); let __mbt_aa_21726 = 1; let __mbt_aa_21727 : String = at; if !(__mbt_aa_21725 == __mbt_aa_21726) { panic("assert_eq failed at place_wbtest.mbt:43" + ": " + __mbt_aa_21727) } }
-    { let __mbt_aa_21728 = sfbase::app.nav.top() == .Place("profiles"); let __mbt_aa_21729 : String = at; if !(__mbt_aa_21728) { panic("assertion failed at place_wbtest.mbt:44: " + __mbt_aa_21729) } }
+    { let __mbt_aa_21734 = sfbase::app.nav.depth(); let __mbt_aa_21735 = 1; let __mbt_aa_21736 : String = at; if !(__mbt_aa_21734 == __mbt_aa_21735) { panic("assert_eq failed at place_wbtest.mbt:43" + ": " + __mbt_aa_21736) } }
+    { let __mbt_aa_21737 = sfbase::app.nav.top() == .Place("profiles"); let __mbt_aa_21738 : String = at; if !(__mbt_aa_21737) { panic("assertion failed at place_wbtest.mbt:44: " + __mbt_aa_21738) } }
     place()
-    { let __mbt_aa_21730 = sfbase::app.nav.depth(); let __mbt_aa_21731 = 1; let __mbt_aa_21732 : String = at; if !(__mbt_aa_21730 == __mbt_aa_21731) { panic("assert_eq failed at place_wbtest.mbt:46" + ": " + __mbt_aa_21732) } }
-    { let __mbt_aa_21733 = sfbase::app.nav.top() == .Place("profiles"); let __mbt_aa_21734 : String = at; if !(__mbt_aa_21733) { panic("assertion failed at place_wbtest.mbt:47: " + __mbt_aa_21734) } }
+    { let __mbt_aa_21739 = sfbase::app.nav.depth(); let __mbt_aa_21740 = 1; let __mbt_aa_21741 : String = at; if !(__mbt_aa_21739 == __mbt_aa_21740) { panic("assert_eq failed at place_wbtest.mbt:46" + ": " + __mbt_aa_21741) } }
+    { let __mbt_aa_21742 = sfbase::app.nav.top() == .Place("profiles"); let __mbt_aa_21743 : String = at; if !(__mbt_aa_21742) { panic("assertion failed at place_wbtest.mbt:47: " + __mbt_aa_21743) } }
   }
 }

@@ -30,7 +30,7 @@ fn recall_tester(calls : Array[Made], w? : Double, said? : (mbt_compat::MbtJson)
 
   new_run()
   let base = sffixture::fixture("chat")
-  let src : sfbase::Source = { let __mbt_su_b_9332 : sfbase::Source = base; sfbase::Source::{ topic_read: __mbt_su_b_9332.topic_read, topic_key: __mbt_su_b_9332.topic_key, topic_keyed: __mbt_su_b_9332.topic_keyed, topic_scope: __mbt_su_b_9332.topic_scope, topic_alive: __mbt_su_b_9332.topic_alive, topic_lease_own: __mbt_su_b_9332.topic_lease_own, waits: __mbt_su_b_9332.waits, generation: __mbt_su_b_9332.generation, call: fn(name, params, done) {
+  let src : sfbase::Source = { let __mbt_su_b_9341 : sfbase::Source = base; sfbase::Source::{ topic_read: __mbt_su_b_9341.topic_read, topic_key: __mbt_su_b_9341.topic_key, topic_keyed: __mbt_su_b_9341.topic_keyed, topic_scope: __mbt_su_b_9341.topic_scope, topic_alive: __mbt_su_b_9341.topic_alive, topic_lease_own: __mbt_su_b_9341.topic_lease_own, waits: __mbt_su_b_9341.waits, generation: __mbt_su_b_9341.generation, call: fn(name, params, done) {
     calls.push(Made::{ name: name, params: params, bytes: Option::None, done: done })
     if name == "chat.said.mine" {
       match said(params) {
@@ -42,7 +42,7 @@ fn recall_tester(calls : Array[Made], w? : Double, said? : (mbt_compat::MbtJson)
       }
     }
     (base.call)(name, params, done)
-  }, call_bytes: __mbt_su_b_9332.call_bytes, read_bytes: __mbt_su_b_9332.read_bytes, read_going: __mbt_su_b_9332.read_going, stream: __mbt_su_b_9332.stream, cancel: __mbt_su_b_9332.cancel, sign_in: __mbt_su_b_9332.sign_in, signing_in: __mbt_su_b_9332.signing_in, sign_in_step: __mbt_su_b_9332.sign_in_step, picture: __mbt_su_b_9332.picture, picture_waits: __mbt_su_b_9332.picture_waits, fatal: __mbt_su_b_9332.fatal, file: __mbt_su_b_9332.file, poster: __mbt_su_b_9332.poster, draft_picture: __mbt_su_b_9332.draft_picture, images: __mbt_su_b_9332.images, now: __mbt_su_b_9332.now, leave: __mbt_su_b_9332.leave, release: __mbt_su_b_9332.release, refresh: __mbt_su_b_9332.refresh, read_only: __mbt_su_b_9332.read_only, reads_ahead: __mbt_su_b_9332.reads_ahead, asks_devices: __mbt_su_b_9332.asks_devices, asks_outline: __mbt_su_b_9332.asks_outline, switches_ahead: __mbt_su_b_9332.switches_ahead, asks_station_updates: __mbt_su_b_9332.asks_station_updates, asks_station_move: __mbt_su_b_9332.asks_station_move, asks_station_workspaces: __mbt_su_b_9332.asks_station_workspaces, asks_terminals: __mbt_su_b_9332.asks_terminals, asks_agent_rates: __mbt_su_b_9332.asks_agent_rates, swr_views: __mbt_su_b_9332.swr_views, gates_opens: __mbt_su_b_9332.gates_opens } }
+  }, call_bytes: __mbt_su_b_9341.call_bytes, read_bytes: __mbt_su_b_9341.read_bytes, read_going: __mbt_su_b_9341.read_going, stream: __mbt_su_b_9341.stream, cancel: __mbt_su_b_9341.cancel, sign_in: __mbt_su_b_9341.sign_in, signing_in: __mbt_su_b_9341.signing_in, sign_in_step: __mbt_su_b_9341.sign_in_step, picture: __mbt_su_b_9341.picture, picture_waits: __mbt_su_b_9341.picture_waits, fatal: __mbt_su_b_9341.fatal, file: __mbt_su_b_9341.file, poster: __mbt_su_b_9341.poster, draft_picture: __mbt_su_b_9341.draft_picture, images: __mbt_su_b_9341.images, now: __mbt_su_b_9341.now, leave: __mbt_su_b_9341.leave, release: __mbt_su_b_9341.release, refresh: __mbt_su_b_9341.refresh, read_only: __mbt_su_b_9341.read_only, reads_ahead: __mbt_su_b_9341.reads_ahead, asks_devices: __mbt_su_b_9341.asks_devices, asks_outline: __mbt_su_b_9341.asks_outline, switches_ahead: __mbt_su_b_9341.switches_ahead, asks_station_updates: __mbt_su_b_9341.asks_station_updates, asks_station_move: __mbt_su_b_9341.asks_station_move, asks_station_workspaces: __mbt_su_b_9341.asks_station_workspaces, asks_terminals: __mbt_su_b_9341.asks_terminals, asks_agent_rates: __mbt_su_b_9341.asks_agent_rates, swr_views: __mbt_su_b_9341.swr_views, gates_opens: __mbt_su_b_9341.gates_opens } }
   sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" })
   let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=w, h=800.0, loc="src/sfapp/composer_recall_wbtest.mbt:33:11-33:83@stillfail")
   t.run_for(ui::move_most_ms)
@@ -86,45 +86,45 @@ test "composer history: ↑ ↓ through what the viewer said, each change kept a
   let d = f.text()
   // ↑ from the draft: what was said last, the caret at the end of its (only) line; its foot says when
   recall_up(t)
-  { let __mbt_aa_9333 = f.text(); let __mbt_aa_9334 = "还有深色模式也看一下"; if !(__mbt_aa_9333 == __mbt_aa_9334) { panic("assert_eq failed at composer_recall_wbtest.mbt:75") } }
-  { let __mbt_aa_9335 = f.selection(); let __mbt_aa_9336 = (mbt_compat::utf16_len(f.text()), mbt_compat::utf16_len(f.text())); if !(__mbt_aa_9335 == __mbt_aa_9336) { panic("assert_eq failed at composer_recall_wbtest.mbt:76") } }
-  { let __mbt_aa_9337 = t.find("历史 · ") is Some(_); let __mbt_aa_9338 : String = "its foot says it is the history: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = mbt_compat::arr_map(t.words(), fn(x) { x.0 }); let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_9337) { panic("assertion failed at composer_recall_wbtest.mbt:77: " + __mbt_aa_9338) } }
-  { let __mbt_aa_9339 = t.find("Esc 回草稿") is Some(_); let __mbt_aa_9340 : String = "the draft holds words: Esc's way back said"; if !(__mbt_aa_9339) { panic("assertion failed at composer_recall_wbtest.mbt:78: " + __mbt_aa_9340) } }
+  { let __mbt_aa_9342 = f.text(); let __mbt_aa_9343 = "还有深色模式也看一下"; if !(__mbt_aa_9342 == __mbt_aa_9343) { panic("assert_eq failed at composer_recall_wbtest.mbt:75") } }
+  { let __mbt_aa_9344 = f.selection(); let __mbt_aa_9345 = (mbt_compat::utf16_len(f.text()), mbt_compat::utf16_len(f.text())); if !(__mbt_aa_9344 == __mbt_aa_9345) { panic("assert_eq failed at composer_recall_wbtest.mbt:76") } }
+  { let __mbt_aa_9346 = t.find("历史 · ") is Some(_); let __mbt_aa_9347 : String = "its foot says it is the history: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = mbt_compat::arr_map(t.words(), fn(x) { x.0 }); let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_9346) { panic("assertion failed at composer_recall_wbtest.mbt:77: " + __mbt_aa_9347) } }
+  { let __mbt_aa_9348 = t.find("Esc 回草稿") is Some(_); let __mbt_aa_9349 : String = "the draft holds words: Esc's way back said"; if !(__mbt_aa_9348) { panic("assertion failed at composer_recall_wbtest.mbt:78: " + __mbt_aa_9349) } }
   // changed: kept as that message's change, never the draft's words
   t.type_text("，顺便")
   let b2 = f.text()
-  { let __mbt_aa_9341 = t.find("已改") is Some(_); if !(__mbt_aa_9341) { panic("assertion failed at composer_recall_wbtest.mbt:82: expected true") } }
-  { let __mbt_aa_9342 = mbt_compat::arr_filter(named(calls, "composer.text"), fn(c) { settings::text(Some(c.params), "text") == b2 }).length(); let __mbt_aa_9343 = 0; let __mbt_aa_9344 : String = "the draft's words not told the change"; if !(__mbt_aa_9342 == __mbt_aa_9343) { panic("assert_eq failed at composer_recall_wbtest.mbt:83" + ": " + __mbt_aa_9344) } }
+  { let __mbt_aa_9350 = t.find("已改") is Some(_); if !(__mbt_aa_9350) { panic("assertion failed at composer_recall_wbtest.mbt:82: expected true") } }
+  { let __mbt_aa_9351 = mbt_compat::arr_filter(named(calls, "composer.text"), fn(c) { settings::text(Some(c.params), "text") == b2 }).length(); let __mbt_aa_9352 = 0; let __mbt_aa_9353 : String = "the draft's words not told the change"; if !(__mbt_aa_9351 == __mbt_aa_9352) { panic("assert_eq failed at composer_recall_wbtest.mbt:83" + ": " + __mbt_aa_9353) } }
   // ↑ again: the one before; ↓ back: the change still there
   recall_up(t)
-  { let __mbt_aa_9345 = f.text(); let __mbt_aa_9346 = "这里的高度是怎么估的？"; if !(__mbt_aa_9345 == __mbt_aa_9346) { panic("assert_eq failed at composer_recall_wbtest.mbt:86") } }
+  { let __mbt_aa_9354 = f.text(); let __mbt_aa_9355 = "这里的高度是怎么估的？"; if !(__mbt_aa_9354 == __mbt_aa_9355) { panic("assert_eq failed at composer_recall_wbtest.mbt:86") } }
   recall_down(t)
-  { let __mbt_aa_9347 = f.text(); let __mbt_aa_9348 = b2; if !(__mbt_aa_9347 == __mbt_aa_9348) { panic("assert_eq failed at composer_recall_wbtest.mbt:88") } }
+  { let __mbt_aa_9356 = f.text(); let __mbt_aa_9357 = b2; if !(__mbt_aa_9356 == __mbt_aa_9357) { panic("assert_eq failed at composer_recall_wbtest.mbt:88") } }
   // ⌘Z within it alone: back to its words as said, then forward to the change, never past it to the draft
   t.key(ui::key_of_char('z'), mods=ui::mod_cmd)
-  { let __mbt_aa_9349 = f.text(); let __mbt_aa_9350 = "还有深色模式也看一下"; if !(__mbt_aa_9349 == __mbt_aa_9350) { panic("assert_eq failed at composer_recall_wbtest.mbt:91") } }
+  { let __mbt_aa_9358 = f.text(); let __mbt_aa_9359 = "还有深色模式也看一下"; if !(__mbt_aa_9358 == __mbt_aa_9359) { panic("assert_eq failed at composer_recall_wbtest.mbt:91") } }
   t.key(ui::key_of_char('z'), mods=ui::mod_cmd)
-  { let __mbt_aa_9351 = f.text(); let __mbt_aa_9352 = "还有深色模式也看一下"; let __mbt_aa_9353 : String = "undo stays in the message"; if !(__mbt_aa_9351 == __mbt_aa_9352) { panic("assert_eq failed at composer_recall_wbtest.mbt:93" + ": " + __mbt_aa_9353) } }
+  { let __mbt_aa_9360 = f.text(); let __mbt_aa_9361 = "还有深色模式也看一下"; let __mbt_aa_9362 : String = "undo stays in the message"; if !(__mbt_aa_9360 == __mbt_aa_9361) { panic("assert_eq failed at composer_recall_wbtest.mbt:93" + ": " + __mbt_aa_9362) } }
   t.key(ui::key_of_char('z'), mods=ui::mod_cmd | ui::mod_shift_key)
-  { let __mbt_aa_9354 = f.text(); let __mbt_aa_9355 = b2; if !(__mbt_aa_9354 == __mbt_aa_9355) { panic("assert_eq failed at composer_recall_wbtest.mbt:95") } }
+  { let __mbt_aa_9363 = f.text(); let __mbt_aa_9364 = b2; if !(__mbt_aa_9363 == __mbt_aa_9364) { panic("assert_eq failed at composer_recall_wbtest.mbt:95") } }
   // Esc: the draft whole, its caret where it was, its own edits to undo
   t.key(ui::key_escape)
   t.run_for(motion::pop_ms)
-  { let __mbt_aa_9356 = f.text(); let __mbt_aa_9357 = d; if !(__mbt_aa_9356 == __mbt_aa_9357) { panic("assert_eq failed at composer_recall_wbtest.mbt:99") } }
-  { let __mbt_aa_9358 = f.selection(); let __mbt_aa_9359 = (mbt_compat::utf16_len(d), mbt_compat::utf16_len(d)); if !(__mbt_aa_9358 == __mbt_aa_9359) { panic("assert_eq failed at composer_recall_wbtest.mbt:100") } }
-  { let __mbt_aa_9360 = t.find("历史 · ") is Option::None; let __mbt_aa_9361 : String = "nothing said of the history once the draft shows"; if !(__mbt_aa_9360) { panic("assertion failed at composer_recall_wbtest.mbt:101: " + __mbt_aa_9361) } }
+  { let __mbt_aa_9365 = f.text(); let __mbt_aa_9366 = d; if !(__mbt_aa_9365 == __mbt_aa_9366) { panic("assert_eq failed at composer_recall_wbtest.mbt:99") } }
+  { let __mbt_aa_9367 = f.selection(); let __mbt_aa_9368 = (mbt_compat::utf16_len(d), mbt_compat::utf16_len(d)); if !(__mbt_aa_9367 == __mbt_aa_9368) { panic("assert_eq failed at composer_recall_wbtest.mbt:100") } }
+  { let __mbt_aa_9369 = t.find("历史 · ") is Option::None; let __mbt_aa_9370 : String = "nothing said of the history once the draft shows"; if !(__mbt_aa_9369) { panic("assertion failed at composer_recall_wbtest.mbt:101: " + __mbt_aa_9370) } }
   t.key(ui::key_of_char('z'), mods=ui::mod_cmd)
-  { let __mbt_aa_9362 = f.text() != d && d.starts_with(f.text()); let __mbt_aa_9363 : String = "the draft's own edit undone: \{f.text()}"; if !(__mbt_aa_9362) { panic("assertion failed at composer_recall_wbtest.mbt:103: " + __mbt_aa_9363) } }
+  { let __mbt_aa_9371 = f.text() != d && d.starts_with(f.text()); let __mbt_aa_9372 : String = "the draft's own edit undone: \{f.text()}"; if !(__mbt_aa_9371) { panic("assertion failed at composer_recall_wbtest.mbt:103: " + __mbt_aa_9372) } }
   t.key(ui::key_of_char('z'), mods=ui::mod_cmd | ui::mod_shift_key)
-  { let __mbt_aa_9364 = f.text(); let __mbt_aa_9365 = d; if !(__mbt_aa_9364 == __mbt_aa_9365) { panic("assert_eq failed at composer_recall_wbtest.mbt:105") } }
+  { let __mbt_aa_9373 = f.text(); let __mbt_aa_9374 = d; if !(__mbt_aa_9373 == __mbt_aa_9374) { panic("assert_eq failed at composer_recall_wbtest.mbt:105") } }
   // ↑ again: the change kept, shown with the one step to undo back to its words
   recall_up(t)
-  { let __mbt_aa_9366 = f.text(); let __mbt_aa_9367 = b2; if !(__mbt_aa_9366 == __mbt_aa_9367) { panic("assert_eq failed at composer_recall_wbtest.mbt:108") } }
+  { let __mbt_aa_9375 = f.text(); let __mbt_aa_9376 = b2; if !(__mbt_aa_9375 == __mbt_aa_9376) { panic("assert_eq failed at composer_recall_wbtest.mbt:108") } }
   t.key(ui::key_of_char('z'), mods=ui::mod_cmd)
-  { let __mbt_aa_9368 = f.text(); let __mbt_aa_9369 = "还有深色模式也看一下"; if !(__mbt_aa_9368 == __mbt_aa_9369) { panic("assert_eq failed at composer_recall_wbtest.mbt:110") } }
+  { let __mbt_aa_9377 = f.text(); let __mbt_aa_9378 = "还有深色模式也看一下"; if !(__mbt_aa_9377 == __mbt_aa_9378) { panic("assert_eq failed at composer_recall_wbtest.mbt:110") } }
   // ↓ past the newest: the draft
   recall_down(t)
-  { let __mbt_aa_9370 = f.text(); let __mbt_aa_9371 = d; if !(__mbt_aa_9370 == __mbt_aa_9371) { panic("assert_eq failed at composer_recall_wbtest.mbt:113") } }
+  { let __mbt_aa_9379 = f.text(); let __mbt_aa_9380 = d; if !(__mbt_aa_9379 == __mbt_aa_9380) { panic("assert_eq failed at composer_recall_wbtest.mbt:113") } }
 }
 
 ///|
@@ -135,19 +135,19 @@ test "composer history: the earliest stays and says so; with nothing said before
   recall_up(t)
   recall_up(t)
   recall_up(t)
-  { let __mbt_aa_9372 = f.text(); let __mbt_aa_9373 = "帮我把聊天页的列表做成虚拟列表，几千条消息也要滚得顺。"; if !(__mbt_aa_9372 == __mbt_aa_9373) { panic("assert_eq failed at composer_recall_wbtest.mbt:124") } }
+  { let __mbt_aa_9381 = f.text(); let __mbt_aa_9382 = "帮我把聊天页的列表做成虚拟列表，几千条消息也要滚得顺。"; if !(__mbt_aa_9381 == __mbt_aa_9382) { panic("assert_eq failed at composer_recall_wbtest.mbt:124") } }
   // (the pages before: 林's 好，继续。 between Claude's, a run of the same words, one)
   recall_up(t)
-  { let __mbt_aa_9374 = f.text(); let __mbt_aa_9375 = "好，继续。"; if !(__mbt_aa_9374 == __mbt_aa_9375) { panic("assert_eq failed at composer_recall_wbtest.mbt:127") } }
+  { let __mbt_aa_9383 = f.text(); let __mbt_aa_9384 = "好，继续。"; if !(__mbt_aa_9383 == __mbt_aa_9384) { panic("assert_eq failed at composer_recall_wbtest.mbt:127") } }
   recall_up(t)
-  { let __mbt_aa_9376 = f.text(); let __mbt_aa_9377 = "好，继续。"; let __mbt_aa_9378 : String = "no wrapping round"; if !(__mbt_aa_9376 == __mbt_aa_9377) { panic("assert_eq failed at composer_recall_wbtest.mbt:129" + ": " + __mbt_aa_9378) } }
-  { let __mbt_aa_9379 = t.find("最早一条") is Some(_); if !(__mbt_aa_9379) { panic("assertion failed at composer_recall_wbtest.mbt:130: expected true") } }
+  { let __mbt_aa_9385 = f.text(); let __mbt_aa_9386 = "好，继续。"; let __mbt_aa_9387 : String = "no wrapping round"; if !(__mbt_aa_9385 == __mbt_aa_9386) { panic("assert_eq failed at composer_recall_wbtest.mbt:129" + ": " + __mbt_aa_9387) } }
+  { let __mbt_aa_9388 = t.find("最早一条") is Some(_); if !(__mbt_aa_9388) { panic("assertion failed at composer_recall_wbtest.mbt:130: expected true") } }
   // an empty draft: no Esc said, its way back by ↓
-  { let __mbt_aa_9380 = t.find("Esc 回草稿") is Option::None; if !(__mbt_aa_9380) { panic("assertion failed at composer_recall_wbtest.mbt:132: expected true") } }
+  { let __mbt_aa_9389 = t.find("Esc 回草稿") is Option::None; if !(__mbt_aa_9389) { panic("assertion failed at composer_recall_wbtest.mbt:132: expected true") } }
   let (t2, src2) = recall_tester([], said=fn(_) { Some(Ok(mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("items", mbt_compat::MbtJson::Array([])), ("first", mbt_compat::MbtJson::True), ("ceiling", mbt_compat::MbtJson::Number(Double::from_bits(0x4026000000000000UL.reinterpret_as_int64()), Option::None))])))) })
   recall_up(t2)
-  { let __mbt_aa_9381 = recall_field(src2).text(); let __mbt_aa_9382 = ""; if !(__mbt_aa_9381 == __mbt_aa_9382) { panic("assert_eq failed at composer_recall_wbtest.mbt:135") } }
-  { let __mbt_aa_9383 = t2.find("历史 · ") is Option::None && t2.find("最早一条") is Option::None; if !(__mbt_aa_9383) { panic("assertion failed at composer_recall_wbtest.mbt:136: expected true") } }
+  { let __mbt_aa_9390 = recall_field(src2).text(); let __mbt_aa_9391 = ""; if !(__mbt_aa_9390 == __mbt_aa_9391) { panic("assert_eq failed at composer_recall_wbtest.mbt:135") } }
+  { let __mbt_aa_9392 = t2.find("历史 · ") is Option::None && t2.find("最早一条") is Option::None; if !(__mbt_aa_9392) { panic("assertion failed at composer_recall_wbtest.mbt:136: expected true") } }
 }
 
 ///|
@@ -160,24 +160,24 @@ test "composer history: the input method, the @ menu, a selection, a modifier an
   t.key(ui::key_code_enter, mods=ui::mod_shift_key)
   t.type_text("第二行")
   recall_up(t)
-  { let __mbt_aa_9384 = f.text(); let __mbt_aa_9385 = "第一行\n第二行"; if !(__mbt_aa_9384 == __mbt_aa_9385) { panic("assert_eq failed at composer_recall_wbtest.mbt:149") } }
-  { let __mbt_aa_9386 = f.selection().1 <= mbt_compat::utf16_len("第一行"); let __mbt_aa_9387 : String = "the caret on the first line: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = f.selection(); mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf((__mbt_dbg_t_0.0).to_string()), mbt_compat::mbt_debug_leaf((__mbt_dbg_t_0.1).to_string())]) })}"; if !(__mbt_aa_9386) { panic("assertion failed at composer_recall_wbtest.mbt:150: " + __mbt_aa_9387) } }
+  { let __mbt_aa_9393 = f.text(); let __mbt_aa_9394 = "第一行\n第二行"; if !(__mbt_aa_9393 == __mbt_aa_9394) { panic("assert_eq failed at composer_recall_wbtest.mbt:149") } }
+  { let __mbt_aa_9395 = f.selection().1 <= mbt_compat::utf16_len("第一行"); let __mbt_aa_9396 : String = "the caret on the first line: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = f.selection(); mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf((__mbt_dbg_t_0.0).to_string()), mbt_compat::mbt_debug_leaf((__mbt_dbg_t_0.1).to_string())]) })}"; if !(__mbt_aa_9395) { panic("assertion failed at composer_recall_wbtest.mbt:150: " + __mbt_aa_9396) } }
   // a selection
   f.pick(0, 2)
   t.key(ui::key_code_up)
-  { let __mbt_aa_9388 = f.text(); let __mbt_aa_9389 = "第一行\n第二行"; if !(__mbt_aa_9388 == __mbt_aa_9389) { panic("assert_eq failed at composer_recall_wbtest.mbt:154") } }
+  { let __mbt_aa_9397 = f.text(); let __mbt_aa_9398 = "第一行\n第二行"; if !(__mbt_aa_9397 == __mbt_aa_9398) { panic("assert_eq failed at composer_recall_wbtest.mbt:154") } }
   f.pick(0, 0)
   // what the input method composes
   t.compose("zhong")
   t.key(ui::key_code_up)
-  { let __mbt_aa_9390 = f.text(); let __mbt_aa_9391 = "第一行\n第二行"; if !(__mbt_aa_9390 == __mbt_aa_9391) { panic("assert_eq failed at composer_recall_wbtest.mbt:159") } }
-  { let __mbt_aa_9392 = f.composing(); let __mbt_aa_9393 : String = "still composing"; if !(__mbt_aa_9392) { panic("assertion failed at composer_recall_wbtest.mbt:160: " + __mbt_aa_9393) } }
+  { let __mbt_aa_9399 = f.text(); let __mbt_aa_9400 = "第一行\n第二行"; if !(__mbt_aa_9399 == __mbt_aa_9400) { panic("assert_eq failed at composer_recall_wbtest.mbt:159") } }
+  { let __mbt_aa_9401 = f.composing(); let __mbt_aa_9402 : String = "still composing"; if !(__mbt_aa_9401) { panic("assertion failed at composer_recall_wbtest.mbt:160: " + __mbt_aa_9402) } }
   f.commit_composing() |> ignore
   // ⌥↑: the chat before, never the history
   let before = named(calls, "chat.said.mine").length()
   t.key(ui::key_code_up, mods=ui::mod_alt)
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_9394 = named(calls, "chat.said.mine").length(); let __mbt_aa_9395 = before; if !(__mbt_aa_9394 == __mbt_aa_9395) { panic("assert_eq failed at composer_recall_wbtest.mbt:166") } }
+  { let __mbt_aa_9403 = named(calls, "chat.said.mine").length(); let __mbt_aa_9404 = before; if !(__mbt_aa_9403 == __mbt_aa_9404) { panic("assert_eq failed at composer_recall_wbtest.mbt:166") } }
   ignore(src)
 }
 
@@ -191,20 +191,20 @@ test "composer history: the @ menu open keeps ↑ for its choices, a / or @ in a
   let f = recall_field(src)
   t.type_text("@")
   t.run_for(motion::pop_ms)
-  { let __mbt_aa_9396 = t.find("引用对话") is Some(_); if !(__mbt_aa_9396) { panic("assertion failed at composer_recall_wbtest.mbt:189: expected true") } }
+  { let __mbt_aa_9405 = t.find("引用对话") is Some(_); if !(__mbt_aa_9405) { panic("assertion failed at composer_recall_wbtest.mbt:189: expected true") } }
   t.key(ui::key_code_up)
-  { let __mbt_aa_9397 = f.text(); let __mbt_aa_9398 = "@"; let __mbt_aa_9399 : String = "↑ is the @ menu's"; if !(__mbt_aa_9397 == __mbt_aa_9398) { panic("assert_eq failed at composer_recall_wbtest.mbt:191" + ": " + __mbt_aa_9399) } }
+  { let __mbt_aa_9406 = f.text(); let __mbt_aa_9407 = "@"; let __mbt_aa_9408 : String = "↑ is the @ menu's"; if !(__mbt_aa_9406 == __mbt_aa_9407) { panic("assert_eq failed at composer_recall_wbtest.mbt:191" + ": " + __mbt_aa_9408) } }
   t.key(ui::key_escape)
   t.run_for(motion::pop_out_ms)
   t.backspace()
   recall_up(t)
-  { let __mbt_aa_9400 = f.text(); let __mbt_aa_9401 = "看 @发布 那条"; if !(__mbt_aa_9400 == __mbt_aa_9401) { panic("assert_eq failed at composer_recall_wbtest.mbt:196") } }
+  { let __mbt_aa_9409 = f.text(); let __mbt_aa_9410 = "看 @发布 那条"; if !(__mbt_aa_9409 == __mbt_aa_9410) { panic("assert_eq failed at composer_recall_wbtest.mbt:196") } }
   t.run_for(motion::pop_ms)
-  { let __mbt_aa_9402 = t.find("引用对话") is Option::None; let __mbt_aa_9403 : String = "no @ menu of words nobody typed"; if !(__mbt_aa_9402) { panic("assertion failed at composer_recall_wbtest.mbt:198: " + __mbt_aa_9403) } }
+  { let __mbt_aa_9411 = t.find("引用对话") is Option::None; let __mbt_aa_9412 : String = "no @ menu of words nobody typed"; if !(__mbt_aa_9411) { panic("assertion failed at composer_recall_wbtest.mbt:198: " + __mbt_aa_9412) } }
   recall_up(t)
-  { let __mbt_aa_9404 = f.text(); let __mbt_aa_9405 = "/release-check 跑一下"; if !(__mbt_aa_9404 == __mbt_aa_9405) { panic("assert_eq failed at composer_recall_wbtest.mbt:200") } }
+  { let __mbt_aa_9413 = f.text(); let __mbt_aa_9414 = "/release-check 跑一下"; if !(__mbt_aa_9413 == __mbt_aa_9414) { panic("assert_eq failed at composer_recall_wbtest.mbt:200") } }
   t.run_for(motion::pop_ms)
-  { let __mbt_aa_9406 = t.find("调用 Skill") is Option::None; let __mbt_aa_9407 : String = "no / menu of words nobody typed"; if !(__mbt_aa_9406) { panic("assertion failed at composer_recall_wbtest.mbt:202: " + __mbt_aa_9407) } }
+  { let __mbt_aa_9415 = t.find("调用 Skill") is Option::None; let __mbt_aa_9416 : String = "no / menu of words nobody typed"; if !(__mbt_aa_9415) { panic("assertion failed at composer_recall_wbtest.mbt:202: " + __mbt_aa_9416) } }
 }
 
 ///|
@@ -217,21 +217,21 @@ test "composer history: on a narrow field ↑ lands at the end of a long message
   let (t, src) = recall_tester(calls, w=390.0, said=said)
   let f = recall_field(src)
   recall_up(t)
-  { let __mbt_aa_9408 = f.text(); let __mbt_aa_9409 = long; if !(__mbt_aa_9408 == __mbt_aa_9409) { panic("assert_eq failed at composer_recall_wbtest.mbt:224") } }
+  { let __mbt_aa_9417 = f.text(); let __mbt_aa_9418 = long; if !(__mbt_aa_9417 == __mbt_aa_9418) { panic("assert_eq failed at composer_recall_wbtest.mbt:224") } }
   let (a, c) = f.selection()
-  { let __mbt_aa_9410 = a; let __mbt_aa_9411 = c; if !(__mbt_aa_9410 == __mbt_aa_9411) { panic("assert_eq failed at composer_recall_wbtest.mbt:226") } }
-  { let __mbt_aa_9412 = c > 0 && c < mbt_compat::utf16_len(long); let __mbt_aa_9413 : String = "the end of its first line, not of all of it: \{c}"; if !(__mbt_aa_9412) { panic("assertion failed at composer_recall_wbtest.mbt:227: " + __mbt_aa_9413) } }
-  { let __mbt_aa_9414 = f.caret_lines(); let __mbt_aa_9415 = (true, false); let __mbt_aa_9416 : String = "shown on its first line"; if !(__mbt_aa_9414 == __mbt_aa_9415) { panic("assert_eq failed at composer_recall_wbtest.mbt:228" + ": " + __mbt_aa_9416) } }
+  { let __mbt_aa_9419 = a; let __mbt_aa_9420 = c; if !(__mbt_aa_9419 == __mbt_aa_9420) { panic("assert_eq failed at composer_recall_wbtest.mbt:226") } }
+  { let __mbt_aa_9421 = c > 0 && c < mbt_compat::utf16_len(long); let __mbt_aa_9422 : String = "the end of its first line, not of all of it: \{c}"; if !(__mbt_aa_9421) { panic("assertion failed at composer_recall_wbtest.mbt:227: " + __mbt_aa_9422) } }
+  { let __mbt_aa_9423 = f.caret_lines(); let __mbt_aa_9424 = (true, false); let __mbt_aa_9425 : String = "shown on its first line"; if !(__mbt_aa_9423 == __mbt_aa_9424) { panic("assert_eq failed at composer_recall_wbtest.mbt:228" + ": " + __mbt_aa_9425) } }
   // ↑ from there: the one before, the caret never dropping to its second line
   recall_up(t)
-  { let __mbt_aa_9417 = f.text(); let __mbt_aa_9418 = "更早的一句"; if !(__mbt_aa_9417 == __mbt_aa_9418) { panic("assert_eq failed at composer_recall_wbtest.mbt:231") } }
+  { let __mbt_aa_9426 = f.text(); let __mbt_aa_9427 = "更早的一句"; if !(__mbt_aa_9426 == __mbt_aa_9427) { panic("assert_eq failed at composer_recall_wbtest.mbt:231") } }
   // ↓: the long one, the caret at its end (its last line), ↓ again the draft
   recall_down(t)
-  { let __mbt_aa_9419 = f.text(); let __mbt_aa_9420 = long; if !(__mbt_aa_9419 == __mbt_aa_9420) { panic("assert_eq failed at composer_recall_wbtest.mbt:234") } }
-  { let __mbt_aa_9421 = f.selection(); let __mbt_aa_9422 = (mbt_compat::utf16_len(long), mbt_compat::utf16_len(long)); if !(__mbt_aa_9421 == __mbt_aa_9422) { panic("assert_eq failed at composer_recall_wbtest.mbt:235") } }
-  { let __mbt_aa_9423 = f.caret_lines().1; let __mbt_aa_9424 = true; if !(__mbt_aa_9423 == __mbt_aa_9424) { panic("assert_eq failed at composer_recall_wbtest.mbt:236") } }
+  { let __mbt_aa_9428 = f.text(); let __mbt_aa_9429 = long; if !(__mbt_aa_9428 == __mbt_aa_9429) { panic("assert_eq failed at composer_recall_wbtest.mbt:234") } }
+  { let __mbt_aa_9430 = f.selection(); let __mbt_aa_9431 = (mbt_compat::utf16_len(long), mbt_compat::utf16_len(long)); if !(__mbt_aa_9430 == __mbt_aa_9431) { panic("assert_eq failed at composer_recall_wbtest.mbt:235") } }
+  { let __mbt_aa_9432 = f.caret_lines().1; let __mbt_aa_9433 = true; if !(__mbt_aa_9432 == __mbt_aa_9433) { panic("assert_eq failed at composer_recall_wbtest.mbt:236") } }
   recall_down(t)
-  { let __mbt_aa_9425 = f.text(); let __mbt_aa_9426 = ""; if !(__mbt_aa_9425 == __mbt_aa_9426) { panic("assert_eq failed at composer_recall_wbtest.mbt:238") } }
+  { let __mbt_aa_9434 = f.text(); let __mbt_aa_9435 = ""; if !(__mbt_aa_9434 == __mbt_aa_9435) { panic("assert_eq failed at composer_recall_wbtest.mbt:238") } }
 }
 
 ///|
@@ -246,16 +246,16 @@ test "composer history: sent from a message shown, it goes as it shows and the d
   t.enter()
   t.run_for(ui::move_most_ms)
   let took = named(calls, "composer.take")
-  { let __mbt_aa_9427 = took.length(); let __mbt_aa_9428 = 1; if !(__mbt_aa_9427 == __mbt_aa_9428) { panic("assert_eq failed at composer_recall_wbtest.mbt:253") } }
-  { let __mbt_aa_9429 = settings::text(Some(took[0].params), "text"); let __mbt_aa_9430 = b2; let __mbt_aa_9431 : String = "taken with the words shown"; if !(__mbt_aa_9429 == __mbt_aa_9430) { panic("assert_eq failed at composer_recall_wbtest.mbt:254" + ": " + __mbt_aa_9431) } }
-  { let __mbt_aa_9432 = mbt_compat::arr_map(named(calls, "chat.send"), fn(c) { settings::text(Some(c.params), "text") }); let __mbt_aa_9433 = [b2]; if !(__mbt_aa_9432 == __mbt_aa_9433) { panic("assert_eq failed at composer_recall_wbtest.mbt:255") } }
-  { let __mbt_aa_9434 = mbt_compat::arr_filter(named(calls, "composer.text"), fn(c) { settings::text(Some(c.params), "text") == b2 }).length(); let __mbt_aa_9435 = 0; if !(__mbt_aa_9434 == __mbt_aa_9435) { panic("assert_eq failed at composer_recall_wbtest.mbt:256") } }
+  { let __mbt_aa_9436 = took.length(); let __mbt_aa_9437 = 1; if !(__mbt_aa_9436 == __mbt_aa_9437) { panic("assert_eq failed at composer_recall_wbtest.mbt:253") } }
+  { let __mbt_aa_9438 = settings::text(Some(took[0].params), "text"); let __mbt_aa_9439 = b2; let __mbt_aa_9440 : String = "taken with the words shown"; if !(__mbt_aa_9438 == __mbt_aa_9439) { panic("assert_eq failed at composer_recall_wbtest.mbt:254" + ": " + __mbt_aa_9440) } }
+  { let __mbt_aa_9441 = mbt_compat::arr_map(named(calls, "chat.send"), fn(c) { settings::text(Some(c.params), "text") }); let __mbt_aa_9442 = [b2]; if !(__mbt_aa_9441 == __mbt_aa_9442) { panic("assert_eq failed at composer_recall_wbtest.mbt:255") } }
+  { let __mbt_aa_9443 = mbt_compat::arr_filter(named(calls, "composer.text"), fn(c) { settings::text(Some(c.params), "text") == b2 }).length(); let __mbt_aa_9444 = 0; if !(__mbt_aa_9443 == __mbt_aa_9444) { panic("assert_eq failed at composer_recall_wbtest.mbt:256") } }
   // the draft back, the history over; what was changed let go of once sent
-  { let __mbt_aa_9436 = f.text(); let __mbt_aa_9437 = "草稿 D"; if !(__mbt_aa_9436 == __mbt_aa_9437) { panic("assert_eq failed at composer_recall_wbtest.mbt:258") } }
-  { let __mbt_aa_9438 = t.find("历史 · ") is Option::None; if !(__mbt_aa_9438) { panic("assertion failed at composer_recall_wbtest.mbt:259: expected true") } }
+  { let __mbt_aa_9445 = f.text(); let __mbt_aa_9446 = "草稿 D"; if !(__mbt_aa_9445 == __mbt_aa_9446) { panic("assert_eq failed at composer_recall_wbtest.mbt:258") } }
+  { let __mbt_aa_9447 = t.find("历史 · ") is Option::None; if !(__mbt_aa_9447) { panic("assertion failed at composer_recall_wbtest.mbt:259: expected true") } }
   let kept = mbt_compat::arr_filter(named(calls, "composer.recall"), fn(c) { settings::field(Some(c.params), "edits") is Some(_) })
-  { let __mbt_aa_9439 = kept.length() >= 2; let __mbt_aa_9440 : String = "kept as changed, then let go of"; if !(__mbt_aa_9439) { panic("assertion failed at composer_recall_wbtest.mbt:261: " + __mbt_aa_9440) } }
-  { let __mbt_aa_9441 = settings::field(Some(kept[kept.length() - 1].params), "edits"); let __mbt_aa_9442 = Some(mbt_compat::MbtJson::Object(mbt_compat::ordered_map_new())); if !(__mbt_aa_9441 == __mbt_aa_9442) { panic("assert_eq failed at composer_recall_wbtest.mbt:262") } }
+  { let __mbt_aa_9448 = kept.length() >= 2; let __mbt_aa_9449 : String = "kept as changed, then let go of"; if !(__mbt_aa_9448) { panic("assertion failed at composer_recall_wbtest.mbt:261: " + __mbt_aa_9449) } }
+  { let __mbt_aa_9450 = settings::field(Some(kept[kept.length() - 1].params), "edits"); let __mbt_aa_9451 = Some(mbt_compat::MbtJson::Object(mbt_compat::ordered_map_new())); if !(__mbt_aa_9450 == __mbt_aa_9451) { panic("assert_eq failed at composer_recall_wbtest.mbt:262") } }
 }
 
 ///|
@@ -264,9 +264,9 @@ test "composer history: older ones read while the station is not reached say to 
   let said = fn(_p : mbt_compat::MbtJson) -> Option[Result[mbt_compat::MbtJson, mbt_compat::MbtJson]] { Some(Ok(mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("items", mbt_compat::MbtJson::Array([])), ("first", mbt_compat::MbtJson::False), ("ceiling", mbt_compat::MbtJson::Number(Double::from_bits(0x4044000000000000UL.reinterpret_as_int64()), Option::None)), ("waiting", mbt_compat::MbtJson::True)])))) }
   let (t, src) = recall_tester(calls, said=said)
   recall_up(t)
-  { let __mbt_aa_9443 = recall_field(src).text(); let __mbt_aa_9444 = ""; if !(__mbt_aa_9443 == __mbt_aa_9444) { panic("assert_eq failed at composer_recall_wbtest.mbt:271") } }
-  { let __mbt_aa_9445 = t.find("连接后再按 ↑ 继续") is Some(_); let __mbt_aa_9446 : String = "\{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = mbt_compat::arr_map(t.words(), fn(x) { x.0 }); let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_9445) { panic("assertion failed at composer_recall_wbtest.mbt:272: " + __mbt_aa_9446) } }
-  { let __mbt_aa_9447 = t.find("最早一条") is Option::None; if !(__mbt_aa_9447) { panic("assertion failed at composer_recall_wbtest.mbt:273: expected true") } }
+  { let __mbt_aa_9452 = recall_field(src).text(); let __mbt_aa_9453 = ""; if !(__mbt_aa_9452 == __mbt_aa_9453) { panic("assert_eq failed at composer_recall_wbtest.mbt:271") } }
+  { let __mbt_aa_9454 = t.find("连接后再按 ↑ 继续") is Some(_); let __mbt_aa_9455 : String = "\{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = mbt_compat::arr_map(t.words(), fn(x) { x.0 }); let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_9454) { panic("assertion failed at composer_recall_wbtest.mbt:272: " + __mbt_aa_9455) } }
+  { let __mbt_aa_9456 = t.find("最早一条") is Option::None; if !(__mbt_aa_9456) { panic("assertion failed at composer_recall_wbtest.mbt:273: expected true") } }
 }
 
 ///|
@@ -283,27 +283,27 @@ test "composer history: another chat in its pane lets it go, the draft back whol
   // (another width: its page laid out anew, the same chat showing all along: still the message shown)
   t.resize(900.0, 800.0)
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_9448 = f.text(); let __mbt_aa_9449 = b2; let __mbt_aa_9450 : String = "the same chat showing keeps its history"; if !(__mbt_aa_9448 == __mbt_aa_9449) { panic("assert_eq failed at composer_recall_wbtest.mbt:290" + ": " + __mbt_aa_9450) } }
+  { let __mbt_aa_9457 = f.text(); let __mbt_aa_9458 = b2; let __mbt_aa_9459 : String = "the same chat showing keeps its history"; if !(__mbt_aa_9457 == __mbt_aa_9458) { panic("assert_eq failed at composer_recall_wbtest.mbt:290" + ": " + __mbt_aa_9459) } }
   t.resize(1280.0, 800.0)
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_9451 = f.text(); let __mbt_aa_9452 = b2; if !(__mbt_aa_9451 == __mbt_aa_9452) { panic("assert_eq failed at composer_recall_wbtest.mbt:293") } }
+  { let __mbt_aa_9460 = f.text(); let __mbt_aa_9461 = b2; if !(__mbt_aa_9460 == __mbt_aa_9461) { panic("assert_eq failed at composer_recall_wbtest.mbt:293") } }
   // another chat in its pane, then back: the draft, its caret and its own edits to undo; the change kept
   sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c2", title: "首页的列表改成按天分组", station_name: "Willow" })
   t.run_for(ui::move_most_ms)
   sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" })
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_9453 = f.text(); let __mbt_aa_9454 = d; let __mbt_aa_9455 : String = "back to the draft as the chat comes again"; if !(__mbt_aa_9453 == __mbt_aa_9454) { panic("assert_eq failed at composer_recall_wbtest.mbt:299" + ": " + __mbt_aa_9455) } }
-  { let __mbt_aa_9456 = f.selection(); let __mbt_aa_9457 = (mbt_compat::utf16_len(d), mbt_compat::utf16_len(d)); if !(__mbt_aa_9456 == __mbt_aa_9457) { panic("assert_eq failed at composer_recall_wbtest.mbt:300") } }
-  { let __mbt_aa_9458 = t.find("Esc 回草稿") is Option::None; let __mbt_aa_9459 : String = "nothing said of the history"; if !(__mbt_aa_9458) { panic("assertion failed at composer_recall_wbtest.mbt:301: " + __mbt_aa_9459) } }
+  { let __mbt_aa_9462 = f.text(); let __mbt_aa_9463 = d; let __mbt_aa_9464 : String = "back to the draft as the chat comes again"; if !(__mbt_aa_9462 == __mbt_aa_9463) { panic("assert_eq failed at composer_recall_wbtest.mbt:299" + ": " + __mbt_aa_9464) } }
+  { let __mbt_aa_9465 = f.selection(); let __mbt_aa_9466 = (mbt_compat::utf16_len(d), mbt_compat::utf16_len(d)); if !(__mbt_aa_9465 == __mbt_aa_9466) { panic("assert_eq failed at composer_recall_wbtest.mbt:300") } }
+  { let __mbt_aa_9467 = t.find("Esc 回草稿") is Option::None; let __mbt_aa_9468 : String = "nothing said of the history"; if !(__mbt_aa_9467) { panic("assertion failed at composer_recall_wbtest.mbt:301: " + __mbt_aa_9468) } }
   if !f.focused() {
     t.tap_text("草稿 D")
     t.run_for(ui::move_most_ms)
   }
   t.key(ui::key_of_char('z'), mods=ui::mod_cmd)
-  { let __mbt_aa_9460 = f.text() != d && d.starts_with(f.text()); let __mbt_aa_9461 : String = "the draft's own edit undone: \{f.text()}"; if !(__mbt_aa_9460) { panic("assertion failed at composer_recall_wbtest.mbt:307: " + __mbt_aa_9461) } }
+  { let __mbt_aa_9469 = f.text() != d && d.starts_with(f.text()); let __mbt_aa_9470 : String = "the draft's own edit undone: \{f.text()}"; if !(__mbt_aa_9469) { panic("assertion failed at composer_recall_wbtest.mbt:307: " + __mbt_aa_9470) } }
   t.key(ui::key_of_char('z'), mods=ui::mod_cmd | ui::mod_shift_key)
-  { let __mbt_aa_9462 = f.text(); let __mbt_aa_9463 = d; if !(__mbt_aa_9462 == __mbt_aa_9463) { panic("assert_eq failed at composer_recall_wbtest.mbt:309") } }
+  { let __mbt_aa_9471 = f.text(); let __mbt_aa_9472 = d; if !(__mbt_aa_9471 == __mbt_aa_9472) { panic("assert_eq failed at composer_recall_wbtest.mbt:309") } }
   f.pick(mbt_compat::utf16_len(d), mbt_compat::utf16_len(d))
   recall_up(t)
-  { let __mbt_aa_9464 = f.text(); let __mbt_aa_9465 = b2; let __mbt_aa_9466 : String = "the change still there"; if !(__mbt_aa_9464 == __mbt_aa_9465) { panic("assert_eq failed at composer_recall_wbtest.mbt:312" + ": " + __mbt_aa_9466) } }
+  { let __mbt_aa_9473 = f.text(); let __mbt_aa_9474 = b2; let __mbt_aa_9475 : String = "the change still there"; if !(__mbt_aa_9473 == __mbt_aa_9474) { panic("assert_eq failed at composer_recall_wbtest.mbt:312" + ": " + __mbt_aa_9475) } }
 }

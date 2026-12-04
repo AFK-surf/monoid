@@ -43,26 +43,26 @@ test "大屏, a chat's page made as nodes: a 文件 tab's row held over the mess
       match t.rect_of(last) {
         Some((mx, my, mw, mh)) => {
 
-          { let __mbt_aa_5098 = t.find(hint) is Option::None; let __mbt_aa_5099 : String = "before"; if !(__mbt_aa_5098) { panic("assertion failed at chat_nodes_drop_wbtest.mbt:26: " + __mbt_aa_5099) } }
+          { let __mbt_aa_5107 = t.find(hint) is Option::None; let __mbt_aa_5108 : String = "before"; if !(__mbt_aa_5107) { panic("assertion failed at chat_nodes_drop_wbtest.mbt:26: " + __mbt_aa_5108) } }
           // (beside its last message, left of its words; then over the ground between messages, nothing there taking a press)
           let beside = (mx - 6.0, my + mh / 2.0)
           let over = (500.0, 600.0)
           t.hold_drag(x, y, beside.0, beside.1)
-          { let __mbt_aa_5100 = t.find(hint) is Some(_); let __mbt_aa_5101 : String = "beside a message"; if !(__mbt_aa_5100) { panic("assertion failed at chat_nodes_drop_wbtest.mbt:31: " + __mbt_aa_5101) } }
-          { let __mbt_aa_5102 = t.rect_of(last); let __mbt_aa_5103 = Some((mx, my, mw, mh)); let __mbt_aa_5104 : String = "the message moved for the frost"; if !(__mbt_aa_5102 == __mbt_aa_5103) { panic("assert_eq failed at chat_nodes_drop_wbtest.mbt:32" + ": " + __mbt_aa_5104) } }
+          { let __mbt_aa_5109 = t.find(hint) is Some(_); let __mbt_aa_5110 : String = "beside a message"; if !(__mbt_aa_5109) { panic("assertion failed at chat_nodes_drop_wbtest.mbt:31: " + __mbt_aa_5110) } }
+          { let __mbt_aa_5111 = t.rect_of(last); let __mbt_aa_5112 = Some((mx, my, mw, mh)); let __mbt_aa_5113 : String = "the message moved for the frost"; if !(__mbt_aa_5111 == __mbt_aa_5112) { panic("assert_eq failed at chat_nodes_drop_wbtest.mbt:32" + ": " + __mbt_aa_5113) } }
           t.hold_move(over.0, over.1)
-          { let __mbt_aa_5105 = t.find(hint) is Some(_); let __mbt_aa_5106 : String = "over the messages' ground"; if !(__mbt_aa_5105) { panic("assertion failed at chat_nodes_drop_wbtest.mbt:34: " + __mbt_aa_5106) } }
-          { let __mbt_aa_5107 = t.rect_of(last); let __mbt_aa_5108 = Some((mx, my, mw, mh)); let __mbt_aa_5109 : String = "the message moved for the frost"; if !(__mbt_aa_5107 == __mbt_aa_5108) { panic("assert_eq failed at chat_nodes_drop_wbtest.mbt:35" + ": " + __mbt_aa_5109) } }
+          { let __mbt_aa_5114 = t.find(hint) is Some(_); let __mbt_aa_5115 : String = "over the messages' ground"; if !(__mbt_aa_5114) { panic("assertion failed at chat_nodes_drop_wbtest.mbt:34: " + __mbt_aa_5115) } }
+          { let __mbt_aa_5116 = t.rect_of(last); let __mbt_aa_5117 = Some((mx, my, mw, mh)); let __mbt_aa_5118 : String = "the message moved for the frost"; if !(__mbt_aa_5116 == __mbt_aa_5117) { panic("assert_eq failed at chat_nodes_drop_wbtest.mbt:35" + ": " + __mbt_aa_5118) } }
           t.release(over.0, over.1)
           t.run_for(ui::move_most_ms)
-          { let __mbt_aa_5110 = t.find(hint) is Option::None; let __mbt_aa_5111 : String = "let go"; if !(__mbt_aa_5110) { panic("assertion failed at chat_nodes_drop_wbtest.mbt:38: " + __mbt_aa_5111) } }
-          { let __mbt_aa_5112 = draft_files(); let __mbt_aa_5113 = "首页截图.png/path"; if !(__mbt_aa_5112 == __mbt_aa_5113) { panic("assert_eq failed at chat_nodes_drop_wbtest.mbt:39") } }
-          { let __mbt_aa_5114 = mbt_compat::arr_filter(calls, fn(c) { c.0 == "composer.add" }).length(); let __mbt_aa_5115 = 1; if !(__mbt_aa_5114 == __mbt_aa_5115) { panic("assert_eq failed at chat_nodes_drop_wbtest.mbt:40") } }
+          { let __mbt_aa_5119 = t.find(hint) is Option::None; let __mbt_aa_5120 : String = "let go"; if !(__mbt_aa_5119) { panic("assertion failed at chat_nodes_drop_wbtest.mbt:38: " + __mbt_aa_5120) } }
+          { let __mbt_aa_5121 = draft_files(); let __mbt_aa_5122 = "首页截图.png/path"; if !(__mbt_aa_5121 == __mbt_aa_5122) { panic("assert_eq failed at chat_nodes_drop_wbtest.mbt:39") } }
+          { let __mbt_aa_5123 = mbt_compat::arr_filter(calls, fn(c) { c.0 == "composer.add" }).length(); let __mbt_aa_5124 = 1; if !(__mbt_aa_5123 == __mbt_aa_5124) { panic("assert_eq failed at chat_nodes_drop_wbtest.mbt:40") } }
         }
-        _ => { { let __mbt_aa_5097 = "its last message not drawn"; panic("abort: fail at chat_nodes_drop_wbtest.mbt:25: " + __mbt_aa_5097) } }
+        _ => { { let __mbt_aa_5106 = "its last message not drawn"; panic("abort: fail at chat_nodes_drop_wbtest.mbt:25: " + __mbt_aa_5106) } }
       }
     }
-    _ => { { let __mbt_aa_5096 = "no tab row"; panic("abort: fail at chat_nodes_drop_wbtest.mbt:24: " + __mbt_aa_5096) } }
+    _ => { { let __mbt_aa_5105 = "no tab row"; panic("abort: fail at chat_nodes_drop_wbtest.mbt:24: " + __mbt_aa_5105) } }
   }
 }
 
@@ -75,16 +75,16 @@ test "大屏, a chat's page made as nodes: a 文件 tab's row held over the mess
     Some((x, y)) => {
 
       t.hold_drag(x, y, 500.0, 600.0)
-      { let __mbt_aa_5117 = t.find(hint) is Some(_); let __mbt_aa_5118 : String = "over the messages' ground"; if !(__mbt_aa_5117) { panic("assertion failed at chat_nodes_drop_wbtest.mbt:50: " + __mbt_aa_5118) } }
+      { let __mbt_aa_5126 = t.find(hint) is Some(_); let __mbt_aa_5127 : String = "over the messages' ground"; if !(__mbt_aa_5126) { panic("assertion failed at chat_nodes_drop_wbtest.mbt:50: " + __mbt_aa_5127) } }
       t.hold_move(x, y)
-      { let __mbt_aa_5119 = t.find(hint) is Option::None; let __mbt_aa_5120 : String = "back over the tab"; if !(__mbt_aa_5119) { panic("assertion failed at chat_nodes_drop_wbtest.mbt:52: " + __mbt_aa_5120) } }
+      { let __mbt_aa_5128 = t.find(hint) is Option::None; let __mbt_aa_5129 : String = "back over the tab"; if !(__mbt_aa_5128) { panic("assertion failed at chat_nodes_drop_wbtest.mbt:52: " + __mbt_aa_5129) } }
       t.release(x, y)
       t.run_for(ui::move_most_ms)
-      { let __mbt_aa_5121 = t.find(hint) is Option::None; let __mbt_aa_5122 : String = "let go on the tab"; if !(__mbt_aa_5121) { panic("assertion failed at chat_nodes_drop_wbtest.mbt:55: " + __mbt_aa_5122) } }
-      { let __mbt_aa_5123 = draft_files(); let __mbt_aa_5124 = ""; if !(__mbt_aa_5123 == __mbt_aa_5124) { panic("assert_eq failed at chat_nodes_drop_wbtest.mbt:56") } }
-      { let __mbt_aa_5125 = mbt_compat::arr_filter(calls, fn(c) { c.0 == "composer.add" }).length(); let __mbt_aa_5126 = 0; if !(__mbt_aa_5125 == __mbt_aa_5126) { panic("assert_eq failed at chat_nodes_drop_wbtest.mbt:57") } }
+      { let __mbt_aa_5130 = t.find(hint) is Option::None; let __mbt_aa_5131 : String = "let go on the tab"; if !(__mbt_aa_5130) { panic("assertion failed at chat_nodes_drop_wbtest.mbt:55: " + __mbt_aa_5131) } }
+      { let __mbt_aa_5132 = draft_files(); let __mbt_aa_5133 = ""; if !(__mbt_aa_5132 == __mbt_aa_5133) { panic("assert_eq failed at chat_nodes_drop_wbtest.mbt:56") } }
+      { let __mbt_aa_5134 = mbt_compat::arr_filter(calls, fn(c) { c.0 == "composer.add" }).length(); let __mbt_aa_5135 = 0; if !(__mbt_aa_5134 == __mbt_aa_5135) { panic("assert_eq failed at chat_nodes_drop_wbtest.mbt:57") } }
     }
-    _ => { { let __mbt_aa_5116 = "no tab row"; panic("abort: fail at chat_nodes_drop_wbtest.mbt:48: " + __mbt_aa_5116) } }
+    _ => { { let __mbt_aa_5125 = "no tab row"; panic("abort: fail at chat_nodes_drop_wbtest.mbt:48: " + __mbt_aa_5125) } }
   }
 }
 
@@ -107,7 +107,7 @@ fn drop_nodes_composer_glass(t : ui::Tester, at? : Option[(Double, Double, Doubl
           }
         }
         (foot.0, foot.1, foot.2, foot.3)
-      } else { { let __mbt_aa_5127 = "no glass drawn"; panic("abort: fail at chat_nodes_drop_wbtest.mbt:71: " + __mbt_aa_5127) } }
+      } else { { let __mbt_aa_5136 = "no glass drawn"; panic("abort: fail at chat_nodes_drop_wbtest.mbt:71: " + __mbt_aa_5136) } }
     }
   }
 
@@ -119,7 +119,7 @@ fn drop_nodes_composer_glass(t : ui::Tester, at? : Option[(Double, Double, Doubl
 
       ((x, y, w, h), i)
     }
-    _ => { { let __mbt_aa_5128 = "its glass not drawn"; panic("abort: fail at chat_nodes_drop_wbtest.mbt:85: " + __mbt_aa_5128) } }
+    _ => { { let __mbt_aa_5137 = "its glass not drawn"; panic("abort: fail at chat_nodes_drop_wbtest.mbt:85: " + __mbt_aa_5137) } }
   }
 }
 
@@ -135,19 +135,19 @@ test "大屏, a chat's page made as nodes: a 文件 tab's row held over the comp
       let on = (gx + gw / 2.0, gy + gh / 2.0)
       t.hold_drag(x, y, 500.0, 600.0)
       let (_, beside) = drop_nodes_composer_glass(t, at=Some(rect))
-      { let __mbt_aa_5130 = beside; let __mbt_aa_5131 = still; let __mbt_aa_5132 : String = "tinted while the row is not over it"; if !(__mbt_aa_5130 == __mbt_aa_5131) { panic("assert_eq failed at chat_nodes_drop_wbtest.mbt:99" + ": " + __mbt_aa_5132) } }
+      { let __mbt_aa_5139 = beside; let __mbt_aa_5140 = still; let __mbt_aa_5141 : String = "tinted while the row is not over it"; if !(__mbt_aa_5139 == __mbt_aa_5140) { panic("assert_eq failed at chat_nodes_drop_wbtest.mbt:99" + ": " + __mbt_aa_5141) } }
       t.hold_move(on.0, on.1)
       let (_, over) = drop_nodes_composer_glass(t, at=Some(rect))
-      { let __mbt_aa_5133 = over != still; let __mbt_aa_5134 : String = "not tinted with the row over it"; if !(__mbt_aa_5133) { panic("assertion failed at chat_nodes_drop_wbtest.mbt:102: " + __mbt_aa_5134) } }
+      { let __mbt_aa_5142 = over != still; let __mbt_aa_5143 : String = "not tinted with the row over it"; if !(__mbt_aa_5142) { panic("assertion failed at chat_nodes_drop_wbtest.mbt:102: " + __mbt_aa_5143) } }
       t.hold_move(500.0, 600.0)
       let (_, left) = drop_nodes_composer_glass(t, at=Some(rect))
-      { let __mbt_aa_5135 = left; let __mbt_aa_5136 = still; let __mbt_aa_5137 : String = "still tinted once the row left it"; if !(__mbt_aa_5135 == __mbt_aa_5136) { panic("assert_eq failed at chat_nodes_drop_wbtest.mbt:105" + ": " + __mbt_aa_5137) } }
+      { let __mbt_aa_5144 = left; let __mbt_aa_5145 = still; let __mbt_aa_5146 : String = "still tinted once the row left it"; if !(__mbt_aa_5144 == __mbt_aa_5145) { panic("assert_eq failed at chat_nodes_drop_wbtest.mbt:105" + ": " + __mbt_aa_5146) } }
       t.hold_move(on.0, on.1)
       t.release(on.0, on.1)
       t.run_for(ui::move_most_ms)
-      { let __mbt_aa_5138 = draft_files(); let __mbt_aa_5139 = "首页截图.png/path"; if !(__mbt_aa_5138 == __mbt_aa_5139) { panic("assert_eq failed at chat_nodes_drop_wbtest.mbt:109") } }
-      { let __mbt_aa_5140 = mbt_compat::arr_filter(calls, fn(c) { c.0 == "composer.add" }).length(); let __mbt_aa_5141 = 1; if !(__mbt_aa_5140 == __mbt_aa_5141) { panic("assert_eq failed at chat_nodes_drop_wbtest.mbt:110") } }
+      { let __mbt_aa_5147 = draft_files(); let __mbt_aa_5148 = "首页截图.png/path"; if !(__mbt_aa_5147 == __mbt_aa_5148) { panic("assert_eq failed at chat_nodes_drop_wbtest.mbt:109") } }
+      { let __mbt_aa_5149 = mbt_compat::arr_filter(calls, fn(c) { c.0 == "composer.add" }).length(); let __mbt_aa_5150 = 1; if !(__mbt_aa_5149 == __mbt_aa_5150) { panic("assert_eq failed at chat_nodes_drop_wbtest.mbt:110") } }
     }
-    _ => { { let __mbt_aa_5129 = "no tab row"; panic("abort: fail at chat_nodes_drop_wbtest.mbt:93: " + __mbt_aa_5129) } }
+    _ => { { let __mbt_aa_5138 = "no tab row"; panic("abort: fail at chat_nodes_drop_wbtest.mbt:93: " + __mbt_aa_5138) } }
   }
 }

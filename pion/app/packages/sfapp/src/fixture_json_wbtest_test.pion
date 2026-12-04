@@ -22,21 +22,21 @@ test "a screen's JSON: its topics by name and params, its calls answered, its pa
     #|            {"topic": {"topic": "chat", "station": "ws1/st1", "session": "s-c1"}, "value": {"title": "整理发布清单"}}],
     #| "calls": [{"call": "draft.get", "params": {"key": "b"}, "ok": "B"}, {"call": "draft.get", "params": {"key": "a"}, "ok": "A"}]}
   ))
-  { let __mbt_aa_14216 = src.topic("notify", mbt_compat::ordered_map_new()).get().value; let __mbt_aa_14217 = Some(mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("on", mbt_compat::MbtJson::True)]))); if !(__mbt_aa_14216 == __mbt_aa_14217) { panic("assert_eq failed at fixture_json_wbtest.mbt:12") } }
+  { let __mbt_aa_14225 = src.topic("notify", mbt_compat::ordered_map_new()).get().value; let __mbt_aa_14226 = Some(mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("on", mbt_compat::MbtJson::True)]))); if !(__mbt_aa_14225 == __mbt_aa_14226) { panic("assert_eq failed at fixture_json_wbtest.mbt:12") } }
   let chat : mbt_compat::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("station", mbt_compat::MbtJson::String("ws1/st1")), ("session", mbt_compat::MbtJson::String("s-c1"))])
-  { let __mbt_aa_14218 = settings::text(src.topic("chat", chat).get().value, "title"); let __mbt_aa_14219 = "整理发布清单"; if !(__mbt_aa_14218 == __mbt_aa_14219) { panic("assert_eq failed at fixture_json_wbtest.mbt:14") } }
+  { let __mbt_aa_14227 = settings::text(src.topic("chat", chat).get().value, "title"); let __mbt_aa_14228 = "整理发布清单"; if !(__mbt_aa_14227 == __mbt_aa_14228) { panic("assert_eq failed at fixture_json_wbtest.mbt:14") } }
   // another chat's: none (a page that waits for it, as over a core that has not said it yet)
   chat.set("session", mbt_compat::MbtJson::String("s-c2"))
-  { let __mbt_aa_14220 = src.topic("chat", chat).get().value is Option::None; if !(__mbt_aa_14220) { panic("assertion failed at fixture_json_wbtest.mbt:17: expected true") } }
+  { let __mbt_aa_14229 = src.topic("chat", chat).get().value is Option::None; if !(__mbt_aa_14229) { panic("assertion failed at fixture_json_wbtest.mbt:17: expected true") } }
   let got : Array[Result[mbt_compat::MbtJson, mbt_compat::MbtJson]] = []
   (src.call)("draft.get", mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("key", mbt_compat::MbtJson::String("a"))])), fn(r) { got.push(r) })
   // another's params: the first answer by its name
   (src.call)("draft.get", mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("key", mbt_compat::MbtJson::String("c"))])), fn(r) { got.push(r) })
   (src.call)("drive.read", mbt_compat::MbtJson::Object(mbt_compat::ordered_map_new()), fn(r) { got.push(r) })
-  { let __mbt_aa_14221 = got[0]; let __mbt_aa_14222 = Ok(mbt_compat::MbtJson::String("A")); if !(__mbt_aa_14221 == __mbt_aa_14222) { panic("assert_eq failed at fixture_json_wbtest.mbt:23") } }
-  { let __mbt_aa_14223 = got[1]; let __mbt_aa_14224 = Ok(mbt_compat::MbtJson::String("B")); if !(__mbt_aa_14223 == __mbt_aa_14224) { panic("assert_eq failed at fixture_json_wbtest.mbt:24") } }
-  { let __mbt_aa_14225 = got[2] is Err(_); if !(__mbt_aa_14225) { panic("assertion failed at fixture_json_wbtest.mbt:25: expected true") } }
-  { let __mbt_aa_14226 = sfbase::app.nav.top() is .Settings; if !(__mbt_aa_14226) { panic("assertion failed at fixture_json_wbtest.mbt:26: expected true") } }
+  { let __mbt_aa_14230 = got[0]; let __mbt_aa_14231 = Ok(mbt_compat::MbtJson::String("A")); if !(__mbt_aa_14230 == __mbt_aa_14231) { panic("assert_eq failed at fixture_json_wbtest.mbt:23") } }
+  { let __mbt_aa_14232 = got[1]; let __mbt_aa_14233 = Ok(mbt_compat::MbtJson::String("B")); if !(__mbt_aa_14232 == __mbt_aa_14233) { panic("assert_eq failed at fixture_json_wbtest.mbt:24") } }
+  { let __mbt_aa_14234 = got[2] is Err(_); if !(__mbt_aa_14234) { panic("assertion failed at fixture_json_wbtest.mbt:25: expected true") } }
+  { let __mbt_aa_14235 = sfbase::app.nav.top() is .Settings; if !(__mbt_aa_14235) { panic("assertion failed at fixture_json_wbtest.mbt:26: expected true") } }
 }
 
 ///|
@@ -48,7 +48,7 @@ test "a screen's JSON: fallback topics, profile settings key, and mode overlays"
     #| "open": [{"page": "settings", "key": "profile:ws1/st1#dev1"}, {"page": "mode", "key": "newchat-model"}],
     #| "topics": [{"topic": {"topic": "pick", "station": "ws1/st1", "of": "new"}, "value": {"showRuntime": true}}]}
   ))
-  { let __mbt_aa_14227 = src.topic("notify", mbt_compat::ordered_map_new()).get().value is Some(_); if !(__mbt_aa_14227) { panic("assertion failed at fixture_json_wbtest.mbt:39: expected true") } }
-  { let __mbt_aa_14228 = src.topic("pick", ({ let __mbt_pairs_40_31 : Array[(String, mbt_compat::MbtJson)] = [("station", mbt_compat::MbtJson::String("ws1/st1")), ("of", mbt_compat::MbtJson::String("new"))]; mbt_compat::ordered_map_from_array(__mbt_pairs_40_31) })).get().value; let __mbt_aa_14229 = Some(mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("showRuntime", mbt_compat::MbtJson::True)]))); if !(__mbt_aa_14228 == __mbt_aa_14229) { panic("assert_eq failed at fixture_json_wbtest.mbt:40") } }
-  { let __mbt_aa_14230 = sfbase::app.nav.top() is .NewChat; if !(__mbt_aa_14230) { panic("assertion failed at fixture_json_wbtest.mbt:41: expected true") } }
+  { let __mbt_aa_14236 = src.topic("notify", mbt_compat::ordered_map_new()).get().value is Some(_); if !(__mbt_aa_14236) { panic("assertion failed at fixture_json_wbtest.mbt:39: expected true") } }
+  { let __mbt_aa_14237 = src.topic("pick", ({ let __mbt_pairs_40_31 : Array[(String, mbt_compat::MbtJson)] = [("station", mbt_compat::MbtJson::String("ws1/st1")), ("of", mbt_compat::MbtJson::String("new"))]; mbt_compat::ordered_map_from_array(__mbt_pairs_40_31) })).get().value; let __mbt_aa_14238 = Some(mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("showRuntime", mbt_compat::MbtJson::True)]))); if !(__mbt_aa_14237 == __mbt_aa_14238) { panic("assert_eq failed at fixture_json_wbtest.mbt:40") } }
+  { let __mbt_aa_14239 = sfbase::app.nav.top() is .NewChat; if !(__mbt_aa_14239) { panic("assertion failed at fixture_json_wbtest.mbt:41: expected true") } }
 }

@@ -2374,6 +2374,14 @@ test "大屏: 看板按项目分组：仅在 workspace 开启 projects 时出现
   for w in ["分组方式", "按状态", "按机器", "按成员", "按项目", "显示空列"] {
     assert_true(board_words_at(t, w) is Some(_), msg="\{w} in 显示's panel")
   }
+  // 4 项分组使用 2×2 网格而非 4 项单行平铺
+  guard (board_words_at(t, "按状态"), board_words_at(t, "按机器"), board_words_at(t, "按成员"), board_words_at(t, "按项目"))
+    is (Some(r_state), Some(r_station), Some(r_person), Some(r_project)) else {
+    fail("missing 4 grouping options in 显示's panel")
+  }
+  assert_true((r_state.1 - r_station.1).abs() < 4.0 && r_station.0 > r_state.0, msg="row 1 should be 按状态 | 按机器")
+  assert_true((r_person.1 - r_project.1).abs() < 4.0 && r_project.0 > r_person.0, msg="row 2 should be 按成员 | 按项目")
+  assert_true(r_person.1 > r_state.1 + 16.0, msg="row 2 should sit below row 1 in 2x2 grid")
   assert_eq(board_faults(t), [])
   t.click(Radio, label="按项目")
   t.run_for(@ui.move_most_ms)
@@ -2476,7 +2484,7 @@ test "大屏: 看板按项目分组在 1.3x 字号与英文界面下无截断溢
 
 
 ///|
-test "大屏: 看板按项目分列遵循核心 collator 排序（混合大小写与中文）且显示面板宽度随能力响应更新" {
+test "大屏: 看板按项目分列遵循核心 collator 排序（混合大小写与中文）且显示面板随能力响应切换 2×2 网格" {
   // 1. 核心 chats(groupBy="project") 返回混合大小写 + 中文拼音 collator 顺序：
   //    AFFiNE < board < group < Monoid < 阿波罗 < 中文项目
   //    （若用码位排序，小写 board/group 会排到 Monoid 后，且 中(U+4E2D) 会排到 阿(U+963F) 前）
@@ -2596,13 +2604,14 @@ test "大屏: 看板按项目分列遵循核心 collator 排序（混合大小�
   let t2 = @ui.Tester::new(fn(c) { view(c, dyn_src) }, tree=app_tree(dyn_src), w=1440.0, h=900.0, platform=0, corners_held=true)
   t2.run_for(@ui.move_most_ms)
   board_display_open(t2)
-  let w_before = t2.get(Dialog, label="显示").rect.2
-  assert_true(w_before >= 284.0 && w_before <= 292.0, msg="3-option panel width=\{w_before}")
+  let rect_before = t2.get(Dialog, label="显示").rect
+  assert_true(rect_before.2 >= 284.0 && rect_before.2 <= 292.0, msg="3-option panel width=\{rect_before.2}")
   assert_true(t2.query(Radio, label="按项目") is None)
   cap_on.set(true)
   t2.run_for(@ui.move_most_ms)
-  let w_after = t2.get(Dialog, label="显示").rect.2
-  assert_true(w_after >= 336.0 && w_after <= 344.0, msg="4-option panel width=\{w_after}")
+  let rect_after = t2.get(Dialog, label="显示").rect
+  assert_true(rect_after.2 >= 284.0 && rect_after.2 <= 292.0, msg="4-option panel width should stay compact 288pt, got \{rect_after.2}")
+  assert_true(rect_after.3 > rect_before.3 + 16.0, msg="4-option 2x2 grid should expand height: before=\{rect_before.3} after=\{rect_after.3}")
   assert_true(t2.query(Radio, label="按项目") is Some(_))
   assert_eq(board_faults(t2), [])
 }

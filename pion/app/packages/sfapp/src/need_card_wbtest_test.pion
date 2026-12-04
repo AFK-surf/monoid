@@ -37,7 +37,7 @@ fn need_chat(calls : Array[Made], asking : signals::Signal[Bool]) -> ui::Tester 
       _ => need
     }
     let said = "已忽略：" + sffixture::need_state.2
-    { let __mbt_su_b_17405 : sfbase::Topic = tp; sfbase::Topic::{ value: Some(sffixture::with_state(gone, (said, "dismissed", sffixture::need_state.2))), error: __mbt_su_b_17405.error, version: tp.version + 1 } }
+    { let __mbt_su_b_17414 : sfbase::Topic = tp; sfbase::Topic::{ value: Some(sffixture::with_state(gone, (said, "dismissed", sffixture::need_state.2))), error: __mbt_su_b_17414.error, version: tp.version + 1 } }
   })
 }
 
@@ -55,10 +55,10 @@ test "a need let go: its card goes as its room closes, what is over it coming do
 
       // (its 忽略 the last on the page: the card at the list's end)
       let (dx, dy) = mbt_compat::opt_unwrap(t.find_last("忽略"))
-      { let __mbt_aa_17407 = (dy - need_y).abs() < 20.0; let __mbt_aa_17408 : String = "\{mbt_compat::double_to_string(dy)} \{mbt_compat::double_to_string(need_y)}"; if !(__mbt_aa_17407) { panic("assertion failed at need_card_wbtest.mbt:40: " + __mbt_aa_17408) } }
+      { let __mbt_aa_17416 = (dy - need_y).abs() < 20.0; let __mbt_aa_17417 : String = "\{mbt_compat::double_to_string(dy)} \{mbt_compat::double_to_string(need_y)}"; if !(__mbt_aa_17416) { panic("assertion failed at need_card_wbtest.mbt:40: " + __mbt_aa_17417) } }
       t.tap(dx, dy)
       t.draw()
-      { let __mbt_aa_17409 = named(calls, "decision.dismiss").length(); let __mbt_aa_17410 = 1; if !(__mbt_aa_17409 == __mbt_aa_17410) { panic("assert_eq failed at need_card_wbtest.mbt:43") } }
+      { let __mbt_aa_17418 = named(calls, "decision.dismiss").length(); let __mbt_aa_17419 = 1; if !(__mbt_aa_17418 == __mbt_aa_17419) { panic("assert_eq failed at need_card_wbtest.mbt:43") } }
       t.run_for(ui::move_most_ms)
       let (_, was) = mbt_compat::opt_unwrap(t.find(above))
       // the core says it let go
@@ -69,17 +69,17 @@ test "a need let go: its card goes as its room closes, what is over it coming do
       for _ in 0..<40 {
         t.run_for(ui::frame_period_default)
         let (_, y) = mbt_compat::opt_unwrap(t.find(above))
-        { let __mbt_aa_17411 = y >= last - 0.01 && y - last < 4.0; let __mbt_aa_17412 : String = "at \{mbt_compat::double_to_string(t.time())}: \{mbt_compat::double_to_string(last)} to \{mbt_compat::double_to_string(y)}"; if !(__mbt_aa_17411) { panic("assertion failed at need_card_wbtest.mbt:54: " + __mbt_aa_17412) } }
+        { let __mbt_aa_17420 = y >= last - 0.01 && y - last < 4.0; let __mbt_aa_17421 : String = "at \{mbt_compat::double_to_string(t.time())}: \{mbt_compat::double_to_string(last)} to \{mbt_compat::double_to_string(y)}"; if !(__mbt_aa_17420) { panic("assertion failed at need_card_wbtest.mbt:54: " + __mbt_aa_17421) } }
         last = y
         let now = seen()
-        { let __mbt_aa_17413 = !(now.contains(need) && now.contains(said)); let __mbt_aa_17414 : String = "both at \{mbt_compat::double_to_string(t.time())}"; if !(__mbt_aa_17413) { panic("assertion failed at need_card_wbtest.mbt:57: " + __mbt_aa_17414) } }
+        { let __mbt_aa_17422 = !(now.contains(need) && now.contains(said)); let __mbt_aa_17423 : String = "both at \{mbt_compat::double_to_string(t.time())}"; if !(__mbt_aa_17422) { panic("assertion failed at need_card_wbtest.mbt:57: " + __mbt_aa_17423) } }
       }
-      { let __mbt_aa_17415 = last > was + 1.0; let __mbt_aa_17416 : String = "\{mbt_compat::double_to_string(was)} \{mbt_compat::double_to_string(last)}"; if !(__mbt_aa_17415) { panic("assertion failed at need_card_wbtest.mbt:59: " + __mbt_aa_17416) } }
+      { let __mbt_aa_17424 = last > was + 1.0; let __mbt_aa_17425 : String = "\{mbt_compat::double_to_string(was)} \{mbt_compat::double_to_string(last)}"; if !(__mbt_aa_17424) { panic("assertion failed at need_card_wbtest.mbt:59: " + __mbt_aa_17425) } }
       // how it went, whole, where the card was; its 忽略 gone with it (the options card's further up stays)
-      { let __mbt_aa_17417 = seen().contains(said); let __mbt_aa_17418 : String = "\{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = seen(); let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_17417) { panic("assertion failed at need_card_wbtest.mbt:61: " + __mbt_aa_17418) } }
-      { let __mbt_aa_17419 = !seen().contains(need); if !(__mbt_aa_17419) { panic("assertion failed at need_card_wbtest.mbt:62: expected true") } }
-      { let __mbt_aa_17420 = mbt_compat::arr_iter(t.words()).all(fn(w) { w.0 != "忽略" || w.5 == 0.0 || w.2 < last }); let __mbt_aa_17421 : String = "\{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = t.words(); let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push({ let __mbt_dbg_t_1 = __mbt_dbg_a_0[__mbt_dbg_i_0]; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_t_1.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.3)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.4)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.5))]) }); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_17420) { panic("assertion failed at need_card_wbtest.mbt:63: " + __mbt_aa_17421) } }
+      { let __mbt_aa_17426 = seen().contains(said); let __mbt_aa_17427 : String = "\{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = seen(); let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_17426) { panic("assertion failed at need_card_wbtest.mbt:61: " + __mbt_aa_17427) } }
+      { let __mbt_aa_17428 = !seen().contains(need); if !(__mbt_aa_17428) { panic("assertion failed at need_card_wbtest.mbt:62: expected true") } }
+      { let __mbt_aa_17429 = mbt_compat::arr_iter(t.words()).all(fn(w) { w.0 != "忽略" || w.5 == 0.0 || w.2 < last }); let __mbt_aa_17430 : String = "\{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = t.words(); let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push({ let __mbt_dbg_t_1 = __mbt_dbg_a_0[__mbt_dbg_i_0]; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_t_1.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.3)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.4)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.5))]) }); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_17429) { panic("assertion failed at need_card_wbtest.mbt:63: " + __mbt_aa_17430) } }
     }
-    _ => { { let __mbt_aa_17406 = "no need: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = mbt_compat::arr_map(t.words(), fn(w) { w.0 }); let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; panic("abort: fail at need_card_wbtest.mbt:37: " + __mbt_aa_17406) } }
+    _ => { { let __mbt_aa_17415 = "no need: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = mbt_compat::arr_map(t.words(), fn(w) { w.0 }); let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; panic("abort: fail at need_card_wbtest.mbt:37: " + __mbt_aa_17415) } }
   }
 }

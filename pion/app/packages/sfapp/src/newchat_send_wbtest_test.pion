@@ -36,18 +36,18 @@ fn seen_once(t : ui::Tester, s : String) -> (Double, Double) {
 
     for p in at {
       if (p.0 - at[0].0).abs() > 0.5 || (p.1 - at[0].1).abs() > 0.5 {
-        { let __mbt_aa_17999 = "「\{s}」 seen twice apart at \{mbt_compat::double_to_string(t.time())}: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = at; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push({ let __mbt_dbg_t_1 = __mbt_dbg_a_0[__mbt_dbg_i_0]; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.1))]) }); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; panic("abort: fail at newchat_send_wbtest.mbt:19: " + __mbt_aa_17999) }
+        { let __mbt_aa_18008 = "「\{s}」 seen twice apart at \{mbt_compat::double_to_string(t.time())}: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = at; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push({ let __mbt_dbg_t_1 = __mbt_dbg_a_0[__mbt_dbg_i_0]; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.1))]) }); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; panic("abort: fail at newchat_send_wbtest.mbt:19: " + __mbt_aa_18008) }
       }
     }
     at[0]
-  } else { { let __mbt_aa_17998 = "「\{s}」 not seen at \{mbt_compat::double_to_string(t.time())}"; panic("abort: fail at newchat_send_wbtest.mbt:16: " + __mbt_aa_17998) } }
+  } else { { let __mbt_aa_18007 = "「\{s}」 not seen at \{mbt_compat::double_to_string(t.time())}"; panic("abort: fail at newchat_send_wbtest.mbt:16: " + __mbt_aa_18007) } }
 }
 
 ///|
 
 fn assert_at(was : (Double, Double), now : (Double, Double), loc~ : String = "") -> Unit {
   if (was.0 - now.0).abs() > 0.5 || (was.1 - now.1).abs() > 0.5 {
-    { let __mbt_aa_18000 = "moved from \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = was; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1))]) })} to \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = now; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1))]) })} (\{loc})"; panic("abort: fail at newchat_send_wbtest.mbt:29: " + __mbt_aa_18000) }
+    { let __mbt_aa_18009 = "moved from \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = was; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1))]) })} to \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = now; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1))]) })} (\{loc})"; panic("abort: fail at newchat_send_wbtest.mbt:29: " + __mbt_aa_18009) }
   }
 }
 
@@ -63,13 +63,13 @@ fn held_core(held : mbt_compat::OrderedMap[String, () -> Unit], unread : signals
 
   new_run()
   let base = sffixture::fixture("home")
-  let src : sfbase::Source = { let __mbt_su_b_18001 = base; let __mbt_su_f_18002 : (String, mbt_compat::MbtJson, (Result[mbt_compat::MbtJson, mbt_compat::MbtJson]) -> Unit) -> Unit = fn(name, params, done) {
+  let src : sfbase::Source = { let __mbt_su_b_18010 = base; let __mbt_su_f_18011 : (String, mbt_compat::MbtJson, (Result[mbt_compat::MbtJson, mbt_compat::MbtJson]) -> Unit) -> Unit = fn(name, params, done) {
     match name {
       "newChat.create" | "chat.send" =>
       (base.call)(name, params, fn(r) { held.set(name, fn() { done(r) }) })
       _ => (base.call)(name, params, done)
     }
-  }; let __mbt_su_f_18003 : (String, mbt_compat::OrderedMap[String, mbt_compat::MbtJson]) -> sfbase::Topic = fn(name, params) {
+  }; let __mbt_su_f_18012 : (String, mbt_compat::OrderedMap[String, mbt_compat::MbtJson]) -> sfbase::Topic = fn(name, params) {
     let t = base.topic(name, params).get().snapshot()
     let made = match mbt_compat::ordered_map_get_mapkey(params, "session") {
       Some(mbt_compat::MbtJson::String(s)) => s.starts_with("new:")
@@ -80,7 +80,7 @@ fn held_core(held : mbt_compat::OrderedMap[String, () -> Unit], unread : signals
     } else {
       t
     }
-  }; sfbase::Source::{ ..__mbt_su_b_18001, call: __mbt_su_f_18002, topic_read: __mbt_su_f_18003 } }
+  }; sfbase::Source::{ ..__mbt_su_b_18010, call: __mbt_su_f_18011, topic_read: __mbt_su_f_18012 } }
   if finger {
     ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=w, h=h, platform=platform, pointing=.Finger, native=.Finger, loc="src/sfapp/newchat_send_wbtest.mbt:70:5-70:115@stillfail")
   } else {
@@ -101,10 +101,10 @@ fn new_chat_sent(t : ui::Tester, words : String) -> (Double, Double) {
   tap_send(t)
   t.draw()
   let (_, field, _, _) = t.ime()
-  { let __mbt_aa_18004 = field; let __mbt_aa_18005 = ""; if !(__mbt_aa_18004 == __mbt_aa_18005) { panic("assert_eq failed at newchat_send_wbtest.mbt:89") } }
+  { let __mbt_aa_18013 = field; let __mbt_aa_18014 = ""; if !(__mbt_aa_18013 == __mbt_aa_18014) { panic("assert_eq failed at newchat_send_wbtest.mbt:89") } }
   let at = seen_once(t, words)
   // (in the composer, at the screen's foot)
-  { let __mbt_aa_18006 = at.1 > 700.0; if !(__mbt_aa_18006) { panic("assertion failed at newchat_send_wbtest.mbt:92: expected true") } }
+  { let __mbt_aa_18015 = at.1 > 700.0; if !(__mbt_aa_18015) { panic("assertion failed at newchat_send_wbtest.mbt:92: expected true") } }
   at
 }
 
@@ -120,7 +120,7 @@ fn one_way_till(t : ui::Tester, s : String, until : Double, most : Double) -> (D
     let now = seen_once(t, s)
     let d = now.1 - at.1
     if d.abs() > most || (way != 0.0 && d * way < 0.0 && d.abs() > 0.5) {
-      { let __mbt_aa_18007 = "「\{s}」 from \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = at; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1))]) })} to \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = now; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1))]) })} in a frame at \{mbt_compat::double_to_string(t.time())}"; panic("abort: fail at newchat_send_wbtest.mbt:108: " + __mbt_aa_18007) }
+      { let __mbt_aa_18016 = "「\{s}」 from \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = at; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1))]) })} to \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = now; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1))]) })} in a frame at \{mbt_compat::double_to_string(t.time())}"; panic("abort: fail at newchat_send_wbtest.mbt:108: " + __mbt_aa_18016) }
     }
     if d.abs() > 0.5 {
       way = d
@@ -154,9 +154,9 @@ test "wide: a new chat's first words sent: its field's hint not drawn over them 
       t.frame()
       look(t)
     }
-    { let __mbt_aa_18008 = carried.v > 10; if !(__mbt_aa_18008) { panic("assertion failed at newchat_send_wbtest.mbt:146: expected true") } }
-    { let __mbt_aa_18009 = sfbase::app.nav.top() is .Chat(_); if !(__mbt_aa_18009) { panic("assertion failed at newchat_send_wbtest.mbt:147: expected true") } }
-    { let __mbt_aa_18010 = hinted; if !(__mbt_aa_18010 == []) { panic("assert_eq failed at newchat_send_wbtest.mbt:148") } }
+    { let __mbt_aa_18017 = carried.v > 10; if !(__mbt_aa_18017) { panic("assertion failed at newchat_send_wbtest.mbt:146: expected true") } }
+    { let __mbt_aa_18018 = sfbase::app.nav.top() is .Chat(_); if !(__mbt_aa_18018) { panic("assertion failed at newchat_send_wbtest.mbt:147: expected true") } }
+    { let __mbt_aa_18019 = hinted; if !(__mbt_aa_18019 == []) { panic("assert_eq failed at newchat_send_wbtest.mbt:148") } }
   })
 }
 
@@ -185,14 +185,14 @@ test "a new chat's first words sent with the keyboard up: no words over others o
     t.draw()
     tap_send(t)
     t.draw()
-    { let __mbt_aa_18011 = sfbase::app.nav.top() is .Chat(_); if !(__mbt_aa_18011) { panic("assertion failed at newchat_send_wbtest.mbt:177: expected true") } }
+    { let __mbt_aa_18020 = sfbase::app.nav.top() is .Chat(_); if !(__mbt_aa_18020) { panic("assertion failed at newchat_send_wbtest.mbt:177: expected true") } }
     let typed = seen_once(t, words)
     let landed = one_way_till(t, words, t.time() + sfbase::flight_carry_after_ms + sfbase::flight_carry_ms + 34.0, 120.0)
-    { let __mbt_aa_18012 = landed.1 < typed.1; let __mbt_aa_18013 : String = "landed at \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = landed; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1))]) })} from \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = typed; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1))]) })}"; if !(__mbt_aa_18012) { panic("assertion failed at newchat_send_wbtest.mbt:180: " + __mbt_aa_18013) } }
+    { let __mbt_aa_18021 = landed.1 < typed.1; let __mbt_aa_18022 : String = "landed at \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = landed; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1))]) })} from \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = typed; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1))]) })}"; if !(__mbt_aa_18021) { panic("assertion failed at newchat_send_wbtest.mbt:180: " + __mbt_aa_18022) } }
     for name in ["newChat.create", "chat.send"] {
       match mbt_compat::ordered_map_get_mapkey(held, name) {
         Some(give) => give()
-        Option::None => { let __mbt_aa_18014 = "\{name} not asked"; panic("abort: fail at newchat_send_wbtest.mbt:184: " + __mbt_aa_18014) }
+        Option::None => { let __mbt_aa_18023 = "\{name} not asked"; panic("abort: fail at newchat_send_wbtest.mbt:184: " + __mbt_aa_18023) }
       }
       t.draw()
     }
@@ -211,7 +211,7 @@ test "a new chat's first words and picture sent with the keyboard up: no words o
     keyboard_up(t, 336.0)
     tap_send(t)
     t.draw()
-    { let __mbt_aa_18015 = sfbase::app.nav.top() is .Chat(_); if !(__mbt_aa_18015) { panic("assertion failed at newchat_send_wbtest.mbt:203: expected true") } }
+    { let __mbt_aa_18024 = sfbase::app.nav.top() is .Chat(_); if !(__mbt_aa_18024) { panic("assertion failed at newchat_send_wbtest.mbt:203: expected true") } }
     t.run_for(sfbase::flight_carry_after_ms + sfbase::flight_carry_ms + sfbase::new_leave_ms)
   })
 }
@@ -236,7 +236,7 @@ test "a new chat's first words sent on a short page: nothing of its scene the fo
     let before = under()
     tap_send(t)
     t.draw()
-    { let __mbt_aa_18016 = sfbase::app.nav.top() is .Chat(_); if !(__mbt_aa_18016) { panic("assertion failed at newchat_send_wbtest.mbt:228: expected true") } }
+    { let __mbt_aa_18025 = sfbase::app.nav.top() is .Chat(_); if !(__mbt_aa_18025) { panic("assertion failed at newchat_send_wbtest.mbt:228: expected true") } }
     // as it is sent, halfway through the choices' fading (the band's), as they have gone, as the scene is half gone
     for i, ms in [0.0, sfbase::new_fade_ms / 2.0, sfbase::new_fade_ms / 2.0, sfbase::new_leave_ms / 2.0 - sfbase::new_fade_ms] {
       if i > 0 {
@@ -244,7 +244,7 @@ test "a new chat's first words sent on a short page: nothing of its scene the fo
       }
       let now = under()
       if now > before {
-        { let __mbt_aa_18017 = "\{now - before} glyphs more seen under the foot's top at \{mbt_compat::double_to_string(t.time())} than before the words were sent"; panic("abort: fail at newchat_send_wbtest.mbt:236: " + __mbt_aa_18017) }
+        { let __mbt_aa_18026 = "\{now - before} glyphs more seen under the foot's top at \{mbt_compat::double_to_string(t.time())} than before the words were sent"; panic("abort: fail at newchat_send_wbtest.mbt:236: " + __mbt_aa_18026) }
       }
     }
   })
@@ -261,32 +261,32 @@ test "a new chat's first words sent: its scene fades where it is from then, as t
     // halfway, the chat not made yet (the core's answers kept), the page it already: where it was (or drifting gently
     // upward on the node choreography), half faded
     t.run_for(sfbase::new_leave_ms / 2.0)
-    { let __mbt_aa_18018 = sfbase::app.nav.top() is .Chat(_); if !(__mbt_aa_18018) { panic("assertion failed at newchat_send_wbtest.mbt:253: expected true") } }
+    { let __mbt_aa_18027 = sfbase::app.nav.top() is .Chat(_); if !(__mbt_aa_18027) { panic("assertion failed at newchat_send_wbtest.mbt:253: expected true") } }
     match mbt_compat::arr_filter(t.words(), fn(w) { w.0 == title }) {
-      __mbt_ap_18025 if __mbt_ap_18025.length() == 1 && (match __mbt_ap_18025[0] { w => true, _ => false }) => match __mbt_ap_18025[0] { w => {
-        { let __mbt_aa_18019 = (w.1 - at.0).abs() <= 0.5; let __mbt_aa_18020 : String = "x drifted from \{mbt_compat::double_to_string(at.0)} to \{mbt_compat::double_to_string(w.1)}"; if !(__mbt_aa_18019) { panic("assertion failed at newchat_send_wbtest.mbt:256: " + __mbt_aa_18020) } }
-        { let __mbt_aa_18021 = w.2 <= at.1 + 0.5 && w.2 >= at.1 - 10.5; let __mbt_aa_18022 : String = "y drift out of range: \{mbt_compat::double_to_string(at.1)} -> \{mbt_compat::double_to_string(w.2)}"; if !(__mbt_aa_18021) { panic("assertion failed at newchat_send_wbtest.mbt:257: " + __mbt_aa_18022) } }
-        { let __mbt_aa_18023 = w.5 > 0.05 && w.5 < 0.95; let __mbt_aa_18024 : String = "fading: \{mbt_compat::double_to_string(w.5)}"; if !(__mbt_aa_18023) { panic("assertion failed at newchat_send_wbtest.mbt:258: " + __mbt_aa_18024) } }
+      __mbt_ap_18034 if __mbt_ap_18034.length() == 1 && (match __mbt_ap_18034[0] { w => true, _ => false }) => match __mbt_ap_18034[0] { w => {
+        { let __mbt_aa_18028 = (w.1 - at.0).abs() <= 0.5; let __mbt_aa_18029 : String = "x drifted from \{mbt_compat::double_to_string(at.0)} to \{mbt_compat::double_to_string(w.1)}"; if !(__mbt_aa_18028) { panic("assertion failed at newchat_send_wbtest.mbt:256: " + __mbt_aa_18029) } }
+        { let __mbt_aa_18030 = w.2 <= at.1 + 0.5 && w.2 >= at.1 - 10.5; let __mbt_aa_18031 : String = "y drift out of range: \{mbt_compat::double_to_string(at.1)} -> \{mbt_compat::double_to_string(w.2)}"; if !(__mbt_aa_18030) { panic("assertion failed at newchat_send_wbtest.mbt:257: " + __mbt_aa_18031) } }
+        { let __mbt_aa_18032 = w.5 > 0.05 && w.5 < 0.95; let __mbt_aa_18033 : String = "fading: \{mbt_compat::double_to_string(w.5)}"; if !(__mbt_aa_18032) { panic("assertion failed at newchat_send_wbtest.mbt:258: " + __mbt_aa_18033) } }
       }, _ => panic("unreachable") }
-      ws => { let __mbt_aa_18026 = "「\{title}」 seen \{ws.length()} times"; panic("abort: fail at newchat_send_wbtest.mbt:260: " + __mbt_aa_18026) }
+      ws => { let __mbt_aa_18035 = "「\{title}」 seen \{ws.length()} times"; panic("abort: fail at newchat_send_wbtest.mbt:260: " + __mbt_aa_18035) }
     }
     t.run_for(sfbase::new_leave_ms / 2.0)
     t.frame()
-    { let __mbt_aa_18027 = mbt_compat::arr_filter(t.words(), fn(w) { w.0 == title && w.5 > 0.0 }).is_empty(); if !(__mbt_aa_18027) { panic("assertion failed at newchat_send_wbtest.mbt:264: expected true") } }
+    { let __mbt_aa_18036 = mbt_compat::arr_filter(t.words(), fn(w) { w.0 == title && w.5 > 0.0 }).is_empty(); if !(__mbt_aa_18036) { panic("assertion failed at newchat_send_wbtest.mbt:264: expected true") } }
     // made and sent to: the page the chat, the scene not back over it
     match mbt_compat::ordered_map_get_mapkey(held, "newChat.create") {
       Some(give) => give()
-      Option::None => { let __mbt_aa_18028 = "no chat asked for"; panic("abort: fail at newchat_send_wbtest.mbt:268: " + __mbt_aa_18028) }
+      Option::None => { let __mbt_aa_18037 = "no chat asked for"; panic("abort: fail at newchat_send_wbtest.mbt:268: " + __mbt_aa_18037) }
     }
     t.draw()
     match mbt_compat::ordered_map_get_mapkey(held, "chat.send") {
       Some(give) => give()
-      Option::None => { let __mbt_aa_18029 = "the message not sent"; panic("abort: fail at newchat_send_wbtest.mbt:273: " + __mbt_aa_18029) }
+      Option::None => { let __mbt_aa_18038 = "the message not sent"; panic("abort: fail at newchat_send_wbtest.mbt:273: " + __mbt_aa_18038) }
     }
     t.draw()
-    { let __mbt_aa_18030 = sfbase::app.nav.top() is .Chat(_); if !(__mbt_aa_18030) { panic("assertion failed at newchat_send_wbtest.mbt:276: expected true") } }
+    { let __mbt_aa_18039 = sfbase::app.nav.top() is .Chat(_); if !(__mbt_aa_18039) { panic("assertion failed at newchat_send_wbtest.mbt:276: expected true") } }
     t.run_for(sfbase::new_leave_ms)
-    { let __mbt_aa_18031 = mbt_compat::arr_filter(t.words(), fn(w) { w.0 == title && w.5 > 0.0 }).is_empty(); if !(__mbt_aa_18031) { panic("assertion failed at newchat_send_wbtest.mbt:278: expected true") } }
+    { let __mbt_aa_18040 = mbt_compat::arr_filter(t.words(), fn(w) { w.0 == title && w.5 > 0.0 }).is_empty(); if !(__mbt_aa_18040) { panic("assertion failed at newchat_send_wbtest.mbt:278: expected true") } }
   })
 }
 
@@ -299,7 +299,7 @@ test "a new chat's first words with the core at once: never gone, into their bub
     let sent = t.time()
     let landed = one_way_till(t, words, sent + sfbase::flight_carry_after_ms + sfbase::flight_carry_ms + 100.0, 120.0)
     // over the composer at the chat's foot
-    { let __mbt_aa_18032 = landed.1 < typed.1 && landed.1 > typed.1 - 200.0; let __mbt_aa_18033 : String = "landed at \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = landed; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1))]) })} from \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = typed; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1))]) })}"; if !(__mbt_aa_18032) { panic("assertion failed at newchat_send_wbtest.mbt:291: " + __mbt_aa_18033) } }
+    { let __mbt_aa_18041 = landed.1 < typed.1 && landed.1 > typed.1 - 200.0; let __mbt_aa_18042 : String = "landed at \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = landed; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1))]) })} from \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = typed; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1))]) })}"; if !(__mbt_aa_18041) { panic("assertion failed at newchat_send_wbtest.mbt:291: " + __mbt_aa_18042) } }
   })
 }
 
@@ -310,7 +310,7 @@ test "a new chat's first words not sent (the chat not made): the page the new ch
     let unread = signals::signal(true)
     new_run()
     let base = sffixture::fixture("home")
-    let src : sfbase::Source = { let __mbt_su_b_18034 : sfbase::Source = base; sfbase::Source::{ topic_read: __mbt_su_b_18034.topic_read, topic_key: __mbt_su_b_18034.topic_key, topic_keyed: __mbt_su_b_18034.topic_keyed, topic_scope: __mbt_su_b_18034.topic_scope, topic_alive: __mbt_su_b_18034.topic_alive, topic_lease_own: __mbt_su_b_18034.topic_lease_own, waits: __mbt_su_b_18034.waits, generation: __mbt_su_b_18034.generation, call: fn(name, params, done) {
+    let src : sfbase::Source = { let __mbt_su_b_18043 : sfbase::Source = base; sfbase::Source::{ topic_read: __mbt_su_b_18043.topic_read, topic_key: __mbt_su_b_18043.topic_key, topic_keyed: __mbt_su_b_18043.topic_keyed, topic_scope: __mbt_su_b_18043.topic_scope, topic_alive: __mbt_su_b_18043.topic_alive, topic_lease_own: __mbt_su_b_18043.topic_lease_own, waits: __mbt_su_b_18043.waits, generation: __mbt_su_b_18043.generation, call: fn(name, params, done) {
       match name {
         "newChat.create" =>
         held.set(name, fn() {
@@ -318,27 +318,27 @@ test "a new chat's first words not sent (the chat not made): the page the new ch
         })
         _ => (base.call)(name, params, done)
       }
-    }, call_bytes: __mbt_su_b_18034.call_bytes, read_bytes: __mbt_su_b_18034.read_bytes, read_going: __mbt_su_b_18034.read_going, stream: __mbt_su_b_18034.stream, cancel: __mbt_su_b_18034.cancel, sign_in: __mbt_su_b_18034.sign_in, signing_in: __mbt_su_b_18034.signing_in, sign_in_step: __mbt_su_b_18034.sign_in_step, picture: __mbt_su_b_18034.picture, picture_waits: __mbt_su_b_18034.picture_waits, fatal: __mbt_su_b_18034.fatal, file: __mbt_su_b_18034.file, poster: __mbt_su_b_18034.poster, draft_picture: __mbt_su_b_18034.draft_picture, images: __mbt_su_b_18034.images, now: __mbt_su_b_18034.now, leave: __mbt_su_b_18034.leave, release: __mbt_su_b_18034.release, refresh: __mbt_su_b_18034.refresh, read_only: __mbt_su_b_18034.read_only, reads_ahead: __mbt_su_b_18034.reads_ahead, asks_devices: __mbt_su_b_18034.asks_devices, asks_outline: __mbt_su_b_18034.asks_outline, switches_ahead: __mbt_su_b_18034.switches_ahead, asks_station_updates: __mbt_su_b_18034.asks_station_updates, asks_station_move: __mbt_su_b_18034.asks_station_move, asks_station_workspaces: __mbt_su_b_18034.asks_station_workspaces, asks_terminals: __mbt_su_b_18034.asks_terminals, asks_agent_rates: __mbt_su_b_18034.asks_agent_rates, swr_views: __mbt_su_b_18034.swr_views, gates_opens: __mbt_su_b_18034.gates_opens } }
+    }, call_bytes: __mbt_su_b_18043.call_bytes, read_bytes: __mbt_su_b_18043.read_bytes, read_going: __mbt_su_b_18043.read_going, stream: __mbt_su_b_18043.stream, cancel: __mbt_su_b_18043.cancel, sign_in: __mbt_su_b_18043.sign_in, signing_in: __mbt_su_b_18043.signing_in, sign_in_step: __mbt_su_b_18043.sign_in_step, picture: __mbt_su_b_18043.picture, picture_waits: __mbt_su_b_18043.picture_waits, fatal: __mbt_su_b_18043.fatal, file: __mbt_su_b_18043.file, poster: __mbt_su_b_18043.poster, draft_picture: __mbt_su_b_18043.draft_picture, images: __mbt_su_b_18043.images, now: __mbt_su_b_18043.now, leave: __mbt_su_b_18043.leave, release: __mbt_su_b_18043.release, refresh: __mbt_su_b_18043.refresh, read_only: __mbt_su_b_18043.read_only, reads_ahead: __mbt_su_b_18043.reads_ahead, asks_devices: __mbt_su_b_18043.asks_devices, asks_outline: __mbt_su_b_18043.asks_outline, switches_ahead: __mbt_su_b_18043.switches_ahead, asks_station_updates: __mbt_su_b_18043.asks_station_updates, asks_station_move: __mbt_su_b_18043.asks_station_move, asks_station_workspaces: __mbt_su_b_18043.asks_station_workspaces, asks_terminals: __mbt_su_b_18043.asks_terminals, asks_agent_rates: __mbt_su_b_18043.asks_agent_rates, swr_views: __mbt_su_b_18043.swr_views, gates_opens: __mbt_su_b_18043.gates_opens } }
     ignore(unread)
     let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=390.0, h=844.0, platform=2, loc="src/sfapp/newchat_send_wbtest.mbt:315:13-315:102@stillfail")
     let words = "把发布说明写一下"
     new_chat_sent(t, words) |> ignore
     // (the page the chat meanwhile, its scene gone)
-    { let __mbt_aa_18035 = sfbase::app.nav.top() is .Chat(_); if !(__mbt_aa_18035) { panic("assertion failed at newchat_send_wbtest.mbt:319: expected true") } }
+    { let __mbt_aa_18044 = sfbase::app.nav.top() is .Chat(_); if !(__mbt_aa_18044) { panic("assertion failed at newchat_send_wbtest.mbt:319: expected true") } }
     t.run_for(sfbase::new_leave_ms)
     match mbt_compat::ordered_map_get_mapkey(held, "newChat.create") {
       Some(give) => give()
-      Option::None => { let __mbt_aa_18036 = "no chat asked for"; panic("abort: fail at newchat_send_wbtest.mbt:323: " + __mbt_aa_18036) }
+      Option::None => { let __mbt_aa_18045 = "no chat asked for"; panic("abort: fail at newchat_send_wbtest.mbt:323: " + __mbt_aa_18045) }
     }
     t.draw()
-    { let __mbt_aa_18037 = sfbase::app.nav.top() is .NewChat; if !(__mbt_aa_18037) { panic("assertion failed at newchat_send_wbtest.mbt:326: expected true") } }
+    { let __mbt_aa_18046 = sfbase::app.nav.top() is .NewChat; if !(__mbt_aa_18046) { panic("assertion failed at newchat_send_wbtest.mbt:326: expected true") } }
     let (_, back, _, _) = t.ime()
-    { let __mbt_aa_18038 = back; let __mbt_aa_18039 = words; if !(__mbt_aa_18038 == __mbt_aa_18039) { panic("assert_eq failed at newchat_send_wbtest.mbt:328") } }
+    { let __mbt_aa_18047 = back; let __mbt_aa_18048 = words; if !(__mbt_aa_18047 == __mbt_aa_18048) { panic("assert_eq failed at newchat_send_wbtest.mbt:328") } }
     // its scene, gone as they were sent, back as it was
     t.run_for(sfbase::new_leave_ms)
     t.frame()
     seen_once(t, "想让 agent 做什么？") |> ignore
-    { let __mbt_aa_18040 = mbt_compat::arr_filter(t.words(), fn(w) { w.0 == "想让 agent 做什么？" && w.5 < 0.99 }).is_empty(); if !(__mbt_aa_18040) { panic("assertion failed at newchat_send_wbtest.mbt:333: expected true") } }
+    { let __mbt_aa_18049 = mbt_compat::arr_filter(t.words(), fn(w) { w.0 == "想让 agent 做什么？" && w.5 < 0.99 }).is_empty(); if !(__mbt_aa_18049) { panic("assertion failed at newchat_send_wbtest.mbt:333: expected true") } }
   })
 }
 
@@ -348,7 +348,7 @@ test "a new chat's first words not sent (the chat not made): the page the new ch
 fn failing_core(held : mbt_compat::OrderedMap[String, () -> Unit], fails : mbt_compat::OrderedMap[String, mbt_compat::MbtJson]) -> (ui::Tester, sfbase::Source) {
   new_run()
   let base = sffixture::fixture("home")
-  let src : sfbase::Source = { let __mbt_su_b_18041 : sfbase::Source = base; sfbase::Source::{ topic_read: __mbt_su_b_18041.topic_read, topic_key: __mbt_su_b_18041.topic_key, topic_keyed: __mbt_su_b_18041.topic_keyed, topic_scope: __mbt_su_b_18041.topic_scope, topic_alive: __mbt_su_b_18041.topic_alive, topic_lease_own: __mbt_su_b_18041.topic_lease_own, waits: __mbt_su_b_18041.waits, generation: __mbt_su_b_18041.generation, call: fn(name, params, done) {
+  let src : sfbase::Source = { let __mbt_su_b_18050 : sfbase::Source = base; sfbase::Source::{ topic_read: __mbt_su_b_18050.topic_read, topic_key: __mbt_su_b_18050.topic_key, topic_keyed: __mbt_su_b_18050.topic_keyed, topic_scope: __mbt_su_b_18050.topic_scope, topic_alive: __mbt_su_b_18050.topic_alive, topic_lease_own: __mbt_su_b_18050.topic_lease_own, waits: __mbt_su_b_18050.waits, generation: __mbt_su_b_18050.generation, call: fn(name, params, done) {
     match name {
       "newChat.create" | "chat.send" =>
       match mbt_compat::ordered_map_get_mapkey(fails, name) {
@@ -362,7 +362,7 @@ fn failing_core(held : mbt_compat::OrderedMap[String, () -> Unit], fails : mbt_c
       }
       _ => (base.call)(name, params, done)
     }
-  }, call_bytes: __mbt_su_b_18041.call_bytes, read_bytes: __mbt_su_b_18041.read_bytes, read_going: __mbt_su_b_18041.read_going, stream: __mbt_su_b_18041.stream, cancel: __mbt_su_b_18041.cancel, sign_in: __mbt_su_b_18041.sign_in, signing_in: __mbt_su_b_18041.signing_in, sign_in_step: __mbt_su_b_18041.sign_in_step, picture: __mbt_su_b_18041.picture, picture_waits: __mbt_su_b_18041.picture_waits, fatal: __mbt_su_b_18041.fatal, file: __mbt_su_b_18041.file, poster: __mbt_su_b_18041.poster, draft_picture: __mbt_su_b_18041.draft_picture, images: __mbt_su_b_18041.images, now: __mbt_su_b_18041.now, leave: __mbt_su_b_18041.leave, release: __mbt_su_b_18041.release, refresh: __mbt_su_b_18041.refresh, read_only: __mbt_su_b_18041.read_only, reads_ahead: __mbt_su_b_18041.reads_ahead, asks_devices: __mbt_su_b_18041.asks_devices, asks_outline: __mbt_su_b_18041.asks_outline, switches_ahead: __mbt_su_b_18041.switches_ahead, asks_station_updates: __mbt_su_b_18041.asks_station_updates, asks_station_move: __mbt_su_b_18041.asks_station_move, asks_station_workspaces: __mbt_su_b_18041.asks_station_workspaces, asks_terminals: __mbt_su_b_18041.asks_terminals, asks_agent_rates: __mbt_su_b_18041.asks_agent_rates, swr_views: __mbt_su_b_18041.swr_views, gates_opens: __mbt_su_b_18041.gates_opens } }
+  }, call_bytes: __mbt_su_b_18050.call_bytes, read_bytes: __mbt_su_b_18050.read_bytes, read_going: __mbt_su_b_18050.read_going, stream: __mbt_su_b_18050.stream, cancel: __mbt_su_b_18050.cancel, sign_in: __mbt_su_b_18050.sign_in, signing_in: __mbt_su_b_18050.signing_in, sign_in_step: __mbt_su_b_18050.sign_in_step, picture: __mbt_su_b_18050.picture, picture_waits: __mbt_su_b_18050.picture_waits, fatal: __mbt_su_b_18050.fatal, file: __mbt_su_b_18050.file, poster: __mbt_su_b_18050.poster, draft_picture: __mbt_su_b_18050.draft_picture, images: __mbt_su_b_18050.images, now: __mbt_su_b_18050.now, leave: __mbt_su_b_18050.leave, release: __mbt_su_b_18050.release, refresh: __mbt_su_b_18050.refresh, read_only: __mbt_su_b_18050.read_only, reads_ahead: __mbt_su_b_18050.reads_ahead, asks_devices: __mbt_su_b_18050.asks_devices, asks_outline: __mbt_su_b_18050.asks_outline, switches_ahead: __mbt_su_b_18050.switches_ahead, asks_station_updates: __mbt_su_b_18050.asks_station_updates, asks_station_move: __mbt_su_b_18050.asks_station_move, asks_station_workspaces: __mbt_su_b_18050.asks_station_workspaces, asks_terminals: __mbt_su_b_18050.asks_terminals, asks_agent_rates: __mbt_su_b_18050.asks_agent_rates, swr_views: __mbt_su_b_18050.swr_views, gates_opens: __mbt_su_b_18050.gates_opens } }
   (ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=390.0, h=844.0, platform=2, loc="src/sfapp/newchat_send_wbtest.mbt:361:4-361:93@stillfail"), src)
 }
 
@@ -371,7 +371,7 @@ fn failing_core(held : mbt_compat::OrderedMap[String, () -> Unit], fails : mbt_c
 fn give_held(held : mbt_compat::OrderedMap[String, () -> Unit], name : String) -> Unit {
   match mbt_compat::ordered_map_get_mapkey(held, name) {
     Some(give) => give()
-    Option::None => { let __mbt_aa_18042 = "\{name} not asked"; panic("abort: fail at newchat_send_wbtest.mbt:369: " + __mbt_aa_18042) }
+    Option::None => { let __mbt_aa_18051 = "\{name} not asked"; panic("abort: fail at newchat_send_wbtest.mbt:369: " + __mbt_aa_18051) }
   }
 }
 
@@ -390,15 +390,15 @@ test "a new chat's chat not made once it was left for another page: that page st
         t.back()
         t.run_for(ui::move_most_ms)
         let left = sfbase::app.nav.top()
-        { let __mbt_aa_18044 = left is .Chat(_) || left is .NewChat; let __mbt_aa_18045 : String = "not left"; if __mbt_aa_18044 { panic("assertion failed at newchat_send_wbtest.mbt:388: " + __mbt_aa_18045) } }
+        { let __mbt_aa_18053 = left is .Chat(_) || left is .NewChat; let __mbt_aa_18054 : String = "not left"; if __mbt_aa_18053 { panic("assertion failed at newchat_send_wbtest.mbt:388: " + __mbt_aa_18054) } }
         give_held(held, "newChat.create")
         t.run_for(ui::move_most_ms)
         // (the page left for, not the new chat put in its place: Nav::become changes whatever is on top)
-        { let __mbt_aa_18046 = sfbase::app.nav.top() == left; let __mbt_aa_18047 : String = "the page left for replaced"; if !(__mbt_aa_18046) { panic("assertion failed at newchat_send_wbtest.mbt:392: " + __mbt_aa_18047) } }
+        { let __mbt_aa_18055 = sfbase::app.nav.top() == left; let __mbt_aa_18056 : String = "the page left for replaced"; if !(__mbt_aa_18055) { panic("assertion failed at newchat_send_wbtest.mbt:392: " + __mbt_aa_18056) } }
         // its first words, where the new chat will have them as it is opened again
-        { let __mbt_aa_18048 = sfbase::writing(src, "new:ws1").text.get(); let __mbt_aa_18049 = words; if !(__mbt_aa_18048 == __mbt_aa_18049) { panic("assert_eq failed at newchat_send_wbtest.mbt:394") } }
+        { let __mbt_aa_18057 = sfbase::writing(src, "new:ws1").text.get(); let __mbt_aa_18058 = words; if !(__mbt_aa_18057 == __mbt_aa_18058) { panic("assert_eq failed at newchat_send_wbtest.mbt:394") } }
       }
-      _ => { { let __mbt_aa_18043 = "not become the chat"; panic("abort: fail at newchat_send_wbtest.mbt:382: " + __mbt_aa_18043) } }
+      _ => { { let __mbt_aa_18052 = "not become the chat"; panic("abort: fail at newchat_send_wbtest.mbt:382: " + __mbt_aa_18052) } }
     }
   })
 }
@@ -418,16 +418,16 @@ test "a new chat's chat not made, something written meanwhile in its composer: t
         t.run_for(ui::move_most_ms)
         t.type_text("接着写")
         t.run_for(ui::move_most_ms)
-        { let __mbt_aa_18051 = sfbase::writing(sfbase::page_source_for_chat(src, r), r.station + ":" + r.session).text.get(); let __mbt_aa_18052 = "接着写"; if !(__mbt_aa_18051 == __mbt_aa_18052) { panic("assert_eq failed at newchat_send_wbtest.mbt:413") } }
+        { let __mbt_aa_18060 = sfbase::writing(sfbase::page_source_for_chat(src, r), r.station + ":" + r.session).text.get(); let __mbt_aa_18061 = "接着写"; if !(__mbt_aa_18060 == __mbt_aa_18061) { panic("assert_eq failed at newchat_send_wbtest.mbt:413") } }
         give_held(held, "newChat.create")
         t.run_for(ui::move_most_ms)
-        { let __mbt_aa_18053 = sfbase::app.nav.top() is .NewChat; if !(__mbt_aa_18053) { panic("assertion failed at newchat_send_wbtest.mbt:416: expected true") } }
+        { let __mbt_aa_18062 = sfbase::app.nav.top() is .NewChat; if !(__mbt_aa_18062) { panic("assertion failed at newchat_send_wbtest.mbt:416: expected true") } }
         // what was written meanwhile, not the first words over it
-        { let __mbt_aa_18054 = sfbase::writing(src, "new:ws1").text.get(); let __mbt_aa_18055 = "接着写"; if !(__mbt_aa_18054 == __mbt_aa_18055) { panic("assert_eq failed at newchat_send_wbtest.mbt:418") } }
+        { let __mbt_aa_18063 = sfbase::writing(src, "new:ws1").text.get(); let __mbt_aa_18064 = "接着写"; if !(__mbt_aa_18063 == __mbt_aa_18064) { panic("assert_eq failed at newchat_send_wbtest.mbt:418") } }
         // why they did not go, said
         seen_once(t, "发送失败：Willow 离线") |> ignore
       }
-      _ => { { let __mbt_aa_18050 = "not become the chat"; panic("abort: fail at newchat_send_wbtest.mbt:406: " + __mbt_aa_18050) } }
+      _ => { { let __mbt_aa_18059 = "not become the chat"; panic("abort: fail at newchat_send_wbtest.mbt:406: " + __mbt_aa_18059) } }
     }
   })
 }
@@ -446,12 +446,12 @@ test "a new chat's first message refused by the core: its words back in the chat
         t.draw()
         give_held(held, "chat.send")
         t.run_for(ui::move_most_ms)
-        { let __mbt_aa_18057 = sfbase::app.nav.top() is .Chat(_); if !(__mbt_aa_18057) { panic("assertion failed at newchat_send_wbtest.mbt:438: expected true") } }
+        { let __mbt_aa_18066 = sfbase::app.nav.top() is .Chat(_); if !(__mbt_aa_18066) { panic("assertion failed at newchat_send_wbtest.mbt:438: expected true") } }
         // back in the chat's composer, as the core has it (not only as the page last drew it)
-        { let __mbt_aa_18058 = sfbase::writing(src, r.station + ":" + r.session).text.get(); let __mbt_aa_18059 = words; if !(__mbt_aa_18058 == __mbt_aa_18059) { panic("assert_eq failed at newchat_send_wbtest.mbt:440") } }
-        { let __mbt_aa_18060 = sfbase::writing(src, "new:ws1").text.get(); let __mbt_aa_18061 = ""; if !(__mbt_aa_18060 == __mbt_aa_18061) { panic("assert_eq failed at newchat_send_wbtest.mbt:441") } }
+        { let __mbt_aa_18067 = sfbase::writing(src, r.station + ":" + r.session).text.get(); let __mbt_aa_18068 = words; if !(__mbt_aa_18067 == __mbt_aa_18068) { panic("assert_eq failed at newchat_send_wbtest.mbt:440") } }
+        { let __mbt_aa_18069 = sfbase::writing(src, "new:ws1").text.get(); let __mbt_aa_18070 = ""; if !(__mbt_aa_18069 == __mbt_aa_18070) { panic("assert_eq failed at newchat_send_wbtest.mbt:441") } }
       }
-      _ => { { let __mbt_aa_18056 = "not become the chat"; panic("abort: fail at newchat_send_wbtest.mbt:433: " + __mbt_aa_18056) } }
+      _ => { { let __mbt_aa_18065 = "not become the chat"; panic("abort: fail at newchat_send_wbtest.mbt:433: " + __mbt_aa_18065) } }
     }
   })
 }
@@ -470,10 +470,10 @@ test "a new chat's first message rejected with auth_stale restores words in comp
         t.draw()
         give_held(held, "chat.send")
         t.run_for(ui::move_most_ms)
-        { let __mbt_aa_18063 = sfbase::app.nav.top() is .Chat(_); if !(__mbt_aa_18063) { panic("assertion failed at newchat_send_wbtest.mbt:459: expected true") } }
-        { let __mbt_aa_18064 = sfbase::writing(src, r.station + ":" + r.session).text.get(); let __mbt_aa_18065 = words; if !(__mbt_aa_18064 == __mbt_aa_18065) { panic("assert_eq failed at newchat_send_wbtest.mbt:460") } }
+        { let __mbt_aa_18072 = sfbase::app.nav.top() is .Chat(_); if !(__mbt_aa_18072) { panic("assertion failed at newchat_send_wbtest.mbt:459: expected true") } }
+        { let __mbt_aa_18073 = sfbase::writing(src, r.station + ":" + r.session).text.get(); let __mbt_aa_18074 = words; if !(__mbt_aa_18073 == __mbt_aa_18074) { panic("assert_eq failed at newchat_send_wbtest.mbt:460") } }
       }
-      _ => { { let __mbt_aa_18062 = "not become the chat"; panic("abort: fail at newchat_send_wbtest.mbt:454: " + __mbt_aa_18062) } }
+      _ => { { let __mbt_aa_18071 = "not become the chat"; panic("abort: fail at newchat_send_wbtest.mbt:454: " + __mbt_aa_18071) } }
     }
   })
 }
@@ -492,12 +492,12 @@ test "newChat.create and composer.restore both failing with auth_stale still res
         t.run_for(ui::move_most_ms)
         give_held(held, "composer.restore")
         t.run_for(ui::move_most_ms)
-        { let __mbt_aa_18067 = sfbase::app.nav.top() is .NewChat; if !(__mbt_aa_18067) { panic("assertion failed at newchat_send_wbtest.mbt:479: expected true") } }
+        { let __mbt_aa_18076 = sfbase::app.nav.top() is .NewChat; if !(__mbt_aa_18076) { panic("assertion failed at newchat_send_wbtest.mbt:479: expected true") } }
         let (_, back, _, _) = t.ime()
-        { let __mbt_aa_18068 = back; let __mbt_aa_18069 = words; if !(__mbt_aa_18068 == __mbt_aa_18069) { panic("assert_eq failed at newchat_send_wbtest.mbt:481") } }
+        { let __mbt_aa_18077 = back; let __mbt_aa_18078 = words; if !(__mbt_aa_18077 == __mbt_aa_18078) { panic("assert_eq failed at newchat_send_wbtest.mbt:481") } }
         seen_once(t, "发送失败：授权或锁定状态已变化，请重试") |> ignore
       }
-      _ => { { let __mbt_aa_18066 = "not become the chat"; panic("abort: fail at newchat_send_wbtest.mbt:474: " + __mbt_aa_18066) } }
+      _ => { { let __mbt_aa_18075 = "not become the chat"; panic("abort: fail at newchat_send_wbtest.mbt:474: " + __mbt_aa_18075) } }
     }
   })
 }
@@ -516,14 +516,14 @@ test "composer.take failing with auth_stale on new chat returns to NewChat with 
         t.run_for(ui::move_most_ms)
         give_held(held, "newChat.create")
         t.run_for(ui::move_most_ms)
-        { let __mbt_aa_18071 = sfbase::app.nav.top() is .NewChat; let __mbt_aa_18072 : String = "must return to NewChat so restored draft is visible"; if !(__mbt_aa_18071) { panic("assertion failed at newchat_send_wbtest.mbt:501: " + __mbt_aa_18072) } }
+        { let __mbt_aa_18080 = sfbase::app.nav.top() is .NewChat; let __mbt_aa_18081 : String = "must return to NewChat so restored draft is visible"; if !(__mbt_aa_18080) { panic("assertion failed at newchat_send_wbtest.mbt:501: " + __mbt_aa_18081) } }
         let (_, back, _, _) = t.ime()
-        { let __mbt_aa_18073 = back; let __mbt_aa_18074 = words; if !(__mbt_aa_18073 == __mbt_aa_18074) { panic("assert_eq failed at newchat_send_wbtest.mbt:503") } }
+        { let __mbt_aa_18082 = back; let __mbt_aa_18083 = words; if !(__mbt_aa_18082 == __mbt_aa_18083) { panic("assert_eq failed at newchat_send_wbtest.mbt:503") } }
         // `fresh.made` is preserved so retrying Send reuses the created chat rather than leaking an empty one.
-        { let __mbt_aa_18075 = sfbase::fresh.made.get(); let __mbt_aa_18076 = r.session; if !(__mbt_aa_18075 == __mbt_aa_18076) { panic("assert_eq failed at newchat_send_wbtest.mbt:505") } }
+        { let __mbt_aa_18084 = sfbase::fresh.made.get(); let __mbt_aa_18085 = r.session; if !(__mbt_aa_18084 == __mbt_aa_18085) { panic("assert_eq failed at newchat_send_wbtest.mbt:505") } }
         seen_once(t, "发送失败：授权或锁定状态已变化，请重试") |> ignore
       }
-      _ => { { let __mbt_aa_18070 = "not become the chat"; panic("abort: fail at newchat_send_wbtest.mbt:496: " + __mbt_aa_18070) } }
+      _ => { { let __mbt_aa_18079 = "not become the chat"; panic("abort: fail at newchat_send_wbtest.mbt:496: " + __mbt_aa_18079) } }
     }
   })
 }
@@ -543,13 +543,13 @@ test "composer.take and newChat.create both failing with auth_stale return to Ne
         let toast_n_after_take = sfbase::app.toast.get().n
         give_held(held, "newChat.create")
         t.run_for(ui::move_most_ms)
-        { let __mbt_aa_18078 = sfbase::app.nav.top() is .NewChat; if !(__mbt_aa_18078) { panic("assertion failed at newchat_send_wbtest.mbt:527: expected true") } }
+        { let __mbt_aa_18087 = sfbase::app.nav.top() is .NewChat; if !(__mbt_aa_18087) { panic("assertion failed at newchat_send_wbtest.mbt:527: expected true") } }
         let (_, back, _, _) = t.ime()
-        { let __mbt_aa_18079 = back; let __mbt_aa_18080 = words; if !(__mbt_aa_18079 == __mbt_aa_18080) { panic("assert_eq failed at newchat_send_wbtest.mbt:529") } }
-        { let __mbt_aa_18081 = sfbase::fresh.made.get(); let __mbt_aa_18082 = ""; let __mbt_aa_18083 : String = "failed newChat.create must clear fresh.made"; if !(__mbt_aa_18081 == __mbt_aa_18082) { panic("assert_eq failed at newchat_send_wbtest.mbt:530" + ": " + __mbt_aa_18083) } }
-        { let __mbt_aa_18084 = sfbase::app.toast.get().n; let __mbt_aa_18085 = toast_n_after_take; let __mbt_aa_18086 : String = "must not show duplicate toast when both fail"; if !(__mbt_aa_18084 == __mbt_aa_18085) { panic("assert_eq failed at newchat_send_wbtest.mbt:531" + ": " + __mbt_aa_18086) } }
+        { let __mbt_aa_18088 = back; let __mbt_aa_18089 = words; if !(__mbt_aa_18088 == __mbt_aa_18089) { panic("assert_eq failed at newchat_send_wbtest.mbt:529") } }
+        { let __mbt_aa_18090 = sfbase::fresh.made.get(); let __mbt_aa_18091 = ""; let __mbt_aa_18092 : String = "failed newChat.create must clear fresh.made"; if !(__mbt_aa_18090 == __mbt_aa_18091) { panic("assert_eq failed at newchat_send_wbtest.mbt:530" + ": " + __mbt_aa_18092) } }
+        { let __mbt_aa_18093 = sfbase::app.toast.get().n; let __mbt_aa_18094 = toast_n_after_take; let __mbt_aa_18095 : String = "must not show duplicate toast when both fail"; if !(__mbt_aa_18093 == __mbt_aa_18094) { panic("assert_eq failed at newchat_send_wbtest.mbt:531" + ": " + __mbt_aa_18095) } }
       }
-      _ => { { let __mbt_aa_18077 = "not become the chat"; panic("abort: fail at newchat_send_wbtest.mbt:521: " + __mbt_aa_18077) } }
+      _ => { { let __mbt_aa_18086 = "not become the chat"; panic("abort: fail at newchat_send_wbtest.mbt:521: " + __mbt_aa_18086) } }
     }
   })
 }
@@ -560,12 +560,12 @@ test "composer.take and newChat.create both failing with auth_stale return to Ne
 fn reading_core(reading : signals::Signal[Bool], made : mbt_compat::Ref[Int]) -> ui::Tester {
   new_run()
   let base = sffixture::fixture("home")
-  let src : sfbase::Source = { let __mbt_su_b_18087 = base; let __mbt_su_f_18088 : (String, mbt_compat::MbtJson, (Result[mbt_compat::MbtJson, mbt_compat::MbtJson]) -> Unit) -> Unit = fn(name, params, done) {
+  let src : sfbase::Source = { let __mbt_su_b_18096 = base; let __mbt_su_f_18097 : (String, mbt_compat::MbtJson, (Result[mbt_compat::MbtJson, mbt_compat::MbtJson]) -> Unit) -> Unit = fn(name, params, done) {
     if name == "newChat.create" {
       made.v += 1
     }
     (base.call)(name, params, done)
-  }; let __mbt_su_f_18089 : (String, mbt_compat::OrderedMap[String, mbt_compat::MbtJson]) -> sfbase::Topic = fn(name, params) {
+  }; let __mbt_su_f_18098 : (String, mbt_compat::OrderedMap[String, mbt_compat::MbtJson]) -> sfbase::Topic = fn(name, params) {
     if name == "newChat" && reading.get() {
       // (the key its chat is to be made under, as the core gives it whatever it has read)
       let next = settings::text(base.topic(name, params).get().snapshot().value, "next")
@@ -577,7 +577,7 @@ fn reading_core(reading : signals::Signal[Bool], made : mbt_compat::Ref[Int]) ->
     } else {
       base.topic(name, params).get().snapshot()
     }
-  }; sfbase::Source::{ ..__mbt_su_b_18087, call: __mbt_su_f_18088, topic_read: __mbt_su_f_18089 } }
+  }; sfbase::Source::{ ..__mbt_su_b_18096, call: __mbt_su_f_18097, topic_read: __mbt_su_f_18098 } }
   ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=390.0, h=844.0, platform=2, loc="src/sfapp/newchat_send_wbtest.mbt:568:3-568:92@stillfail")
 }
 
@@ -591,9 +591,9 @@ test "a new chat while its stations are read: its page as it will be, its first 
     t.tap(bar_action_x, y)
     t.run_for(ui::move_most_ms)
     // the page's own words and its composer, nothing said of a station not known yet
-    { let __mbt_aa_18090 = t.find("想让 agent 做什么？") is Some(_); if !(__mbt_aa_18090) { panic("assertion failed at newchat_send_wbtest.mbt:581: expected true") } }
-    { let __mbt_aa_18091 = t.find("它会在") is Option::None; if !(__mbt_aa_18091) { panic("assertion failed at newchat_send_wbtest.mbt:582: expected true") } }
-    { let __mbt_aa_18092 = t.find("没有可用模型") is Option::None; if !(__mbt_aa_18092) { panic("assertion failed at newchat_send_wbtest.mbt:583: expected true") } }
+    { let __mbt_aa_18099 = t.find("想让 agent 做什么？") is Some(_); if !(__mbt_aa_18099) { panic("assertion failed at newchat_send_wbtest.mbt:581: expected true") } }
+    { let __mbt_aa_18100 = t.find("它会在") is Option::None; if !(__mbt_aa_18100) { panic("assertion failed at newchat_send_wbtest.mbt:582: expected true") } }
+    { let __mbt_aa_18101 = t.find("没有可用模型") is Option::None; if !(__mbt_aa_18101) { panic("assertion failed at newchat_send_wbtest.mbt:583: expected true") } }
     // sent while they are read: made at once on the station it last started on (the owner, 2026-11-14: 「new chat 发消息
     // 任何时候都应该立即发出去」), the field emptied, never a press taken for nothing
     t.tap_text("做任何事")
@@ -601,14 +601,14 @@ test "a new chat while its stations are read: its page as it will be, its first 
     t.draw()
     tap_send(t)
     t.draw()
-    { let __mbt_aa_18093 = made.v; let __mbt_aa_18094 = 1; if !(__mbt_aa_18093 == __mbt_aa_18094) { panic("assert_eq failed at newchat_send_wbtest.mbt:591") } }
+    { let __mbt_aa_18102 = made.v; let __mbt_aa_18103 = 1; if !(__mbt_aa_18102 == __mbt_aa_18103) { panic("assert_eq failed at newchat_send_wbtest.mbt:591") } }
     let (_, field, _, _) = t.ime()
-    { let __mbt_aa_18095 = field; let __mbt_aa_18096 = ""; if !(__mbt_aa_18095 == __mbt_aa_18096) { panic("assert_eq failed at newchat_send_wbtest.mbt:593") } }
-    { let __mbt_aa_18097 = sfbase::app.nav.top() is .Chat(_); if !(__mbt_aa_18097) { panic("assertion failed at newchat_send_wbtest.mbt:594: expected true") } }
+    { let __mbt_aa_18104 = field; let __mbt_aa_18105 = ""; if !(__mbt_aa_18104 == __mbt_aa_18105) { panic("assert_eq failed at newchat_send_wbtest.mbt:593") } }
+    { let __mbt_aa_18106 = sfbase::app.nav.top() is .Chat(_); if !(__mbt_aa_18106) { panic("assertion failed at newchat_send_wbtest.mbt:594: expected true") } }
     // read meanwhile: nothing more made
     reading.set(false)
     t.draw()
-    { let __mbt_aa_18098 = made.v; let __mbt_aa_18099 = 1; if !(__mbt_aa_18098 == __mbt_aa_18099) { panic("assert_eq failed at newchat_send_wbtest.mbt:598") } }
+    { let __mbt_aa_18107 = made.v; let __mbt_aa_18108 = 1; if !(__mbt_aa_18107 == __mbt_aa_18108) { panic("assert_eq failed at newchat_send_wbtest.mbt:598") } }
   })
 }
 
@@ -640,7 +640,7 @@ test "a new chat's first words: the room under its rows goes down to where the c
       t.frame()
       let now = foot()
       if was >= 0.0 && now >= 0.0 {
-        { let __mbt_aa_18100 = (now - was).abs() < newchat_foot_step; let __mbt_aa_18101 : String = "at \{mbt_compat::double_to_string(t.time())}: the room under the rows \{mbt_compat::double_to_string(was)} → \{mbt_compat::double_to_string(now)}"; if !(__mbt_aa_18100) { panic("assertion failed at newchat_send_wbtest.mbt:630: " + __mbt_aa_18101) } }
+        { let __mbt_aa_18109 = (now - was).abs() < newchat_foot_step; let __mbt_aa_18110 : String = "at \{mbt_compat::double_to_string(t.time())}: the room under the rows \{mbt_compat::double_to_string(was)} → \{mbt_compat::double_to_string(now)}"; if !(__mbt_aa_18109) { panic("assertion failed at newchat_send_wbtest.mbt:630: " + __mbt_aa_18110) } }
       }
       was = now
     }
@@ -672,7 +672,7 @@ test "unfolded: a new chat's long first words sent: the room under the chat's ro
     while t.time() < till {
       t.frame()
     }
-    { let __mbt_aa_18102 = sfbase::app.nav.top() is .Chat(_); if !(__mbt_aa_18102) { panic("assertion failed at newchat_send_wbtest.mbt:662: expected true") } }
+    { let __mbt_aa_18111 = sfbase::app.nav.top() is .Chat(_); if !(__mbt_aa_18111) { panic("assertion failed at newchat_send_wbtest.mbt:662: expected true") } }
   })
 }
 
@@ -683,7 +683,7 @@ test "a new chat's first words the station has not taken yet: in its outbox, not
   let restored : Array[String] = []
   new_run()
   let base = sffixture::fixture("home")
-  let src : sfbase::Source = { let __mbt_su_b_18103 : sfbase::Source = base; sfbase::Source::{ topic_read: __mbt_su_b_18103.topic_read, topic_key: __mbt_su_b_18103.topic_key, topic_keyed: __mbt_su_b_18103.topic_keyed, topic_scope: __mbt_su_b_18103.topic_scope, topic_alive: __mbt_su_b_18103.topic_alive, topic_lease_own: __mbt_su_b_18103.topic_lease_own, waits: __mbt_su_b_18103.waits, generation: __mbt_su_b_18103.generation, call: fn(name, params, done) {
+  let src : sfbase::Source = { let __mbt_su_b_18112 : sfbase::Source = base; sfbase::Source::{ topic_read: __mbt_su_b_18112.topic_read, topic_key: __mbt_su_b_18112.topic_key, topic_keyed: __mbt_su_b_18112.topic_keyed, topic_scope: __mbt_su_b_18112.topic_scope, topic_alive: __mbt_su_b_18112.topic_alive, topic_lease_own: __mbt_su_b_18112.topic_lease_own, waits: __mbt_su_b_18112.waits, generation: __mbt_su_b_18112.generation, call: fn(name, params, done) {
     match name {
       "chat.send" => {
         session.v = settings::text(Some(params), "session")
@@ -698,26 +698,26 @@ test "a new chat's first words the station has not taken yet: in its outbox, not
       }
       _ => (base.call)(name, params, done)
     }
-  }, call_bytes: __mbt_su_b_18103.call_bytes, read_bytes: __mbt_su_b_18103.read_bytes, read_going: __mbt_su_b_18103.read_going, stream: __mbt_su_b_18103.stream, cancel: __mbt_su_b_18103.cancel, sign_in: __mbt_su_b_18103.sign_in, signing_in: __mbt_su_b_18103.signing_in, sign_in_step: __mbt_su_b_18103.sign_in_step, picture: __mbt_su_b_18103.picture, picture_waits: __mbt_su_b_18103.picture_waits, fatal: __mbt_su_b_18103.fatal, file: __mbt_su_b_18103.file, poster: __mbt_su_b_18103.poster, draft_picture: __mbt_su_b_18103.draft_picture, images: __mbt_su_b_18103.images, now: __mbt_su_b_18103.now, leave: __mbt_su_b_18103.leave, release: __mbt_su_b_18103.release, refresh: __mbt_su_b_18103.refresh, read_only: __mbt_su_b_18103.read_only, reads_ahead: __mbt_su_b_18103.reads_ahead, asks_devices: __mbt_su_b_18103.asks_devices, asks_outline: __mbt_su_b_18103.asks_outline, switches_ahead: __mbt_su_b_18103.switches_ahead, asks_station_updates: __mbt_su_b_18103.asks_station_updates, asks_station_move: __mbt_su_b_18103.asks_station_move, asks_station_workspaces: __mbt_su_b_18103.asks_station_workspaces, asks_terminals: __mbt_su_b_18103.asks_terminals, asks_agent_rates: __mbt_su_b_18103.asks_agent_rates, swr_views: __mbt_su_b_18103.swr_views, gates_opens: __mbt_su_b_18103.gates_opens } }
+  }, call_bytes: __mbt_su_b_18112.call_bytes, read_bytes: __mbt_su_b_18112.read_bytes, read_going: __mbt_su_b_18112.read_going, stream: __mbt_su_b_18112.stream, cancel: __mbt_su_b_18112.cancel, sign_in: __mbt_su_b_18112.sign_in, signing_in: __mbt_su_b_18112.signing_in, sign_in_step: __mbt_su_b_18112.sign_in_step, picture: __mbt_su_b_18112.picture, picture_waits: __mbt_su_b_18112.picture_waits, fatal: __mbt_su_b_18112.fatal, file: __mbt_su_b_18112.file, poster: __mbt_su_b_18112.poster, draft_picture: __mbt_su_b_18112.draft_picture, images: __mbt_su_b_18112.images, now: __mbt_su_b_18112.now, leave: __mbt_su_b_18112.leave, release: __mbt_su_b_18112.release, refresh: __mbt_su_b_18112.refresh, read_only: __mbt_su_b_18112.read_only, reads_ahead: __mbt_su_b_18112.reads_ahead, asks_devices: __mbt_su_b_18112.asks_devices, asks_outline: __mbt_su_b_18112.asks_outline, switches_ahead: __mbt_su_b_18112.switches_ahead, asks_station_updates: __mbt_su_b_18112.asks_station_updates, asks_station_move: __mbt_su_b_18112.asks_station_move, asks_station_workspaces: __mbt_su_b_18112.asks_station_workspaces, asks_terminals: __mbt_su_b_18112.asks_terminals, asks_agent_rates: __mbt_su_b_18112.asks_agent_rates, swr_views: __mbt_su_b_18112.swr_views, gates_opens: __mbt_su_b_18112.gates_opens } }
   let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=390.0, h=844.0, platform=2, loc="src/sfapp/newchat_send_wbtest.mbt:692:11-692:100@stillfail")
   let words = "把发布说明写一下"
   new_chat_sent(t, words) |> ignore
   t.run_for(sfbase::new_leave_ms)
   match mbt_compat::ordered_map_get_mapkey(held, "chat.send") {
     Some(give) => give()
-    Option::None => { let __mbt_aa_18104 = "the message not sent"; panic("abort: fail at newchat_send_wbtest.mbt:698: " + __mbt_aa_18104) }
+    Option::None => { let __mbt_aa_18113 = "the message not sent"; panic("abort: fail at newchat_send_wbtest.mbt:698: " + __mbt_aa_18113) }
   }
   t.draw()
   t.run_for(sfbase::new_leave_ms)
-  { let __mbt_aa_18105 = sfbase::app.nav.top() is .Chat(_); if !(__mbt_aa_18105) { panic("assertion failed at newchat_send_wbtest.mbt:702: expected true") } }
-  { let __mbt_aa_18106 = session.v != ""; if !(__mbt_aa_18106) { panic("assertion failed at newchat_send_wbtest.mbt:703: expected true") } }
+  { let __mbt_aa_18114 = sfbase::app.nav.top() is .Chat(_); if !(__mbt_aa_18114) { panic("assertion failed at newchat_send_wbtest.mbt:702: expected true") } }
+  { let __mbt_aa_18115 = session.v != ""; if !(__mbt_aa_18115) { panic("assertion failed at newchat_send_wbtest.mbt:703: expected true") } }
   let w = sfbase::writing(src, "ws1/st1:" + session.v)
-  { let __mbt_aa_18107 = w.text.get(); let __mbt_aa_18108 = ""; if !(__mbt_aa_18107 == __mbt_aa_18108) { panic("assert_eq failed at newchat_send_wbtest.mbt:705") } }
-  { let __mbt_aa_18109 = w.field.text(); let __mbt_aa_18110 = ""; if !(__mbt_aa_18109 == __mbt_aa_18110) { panic("assert_eq failed at newchat_send_wbtest.mbt:706") } }
+  { let __mbt_aa_18116 = w.text.get(); let __mbt_aa_18117 = ""; if !(__mbt_aa_18116 == __mbt_aa_18117) { panic("assert_eq failed at newchat_send_wbtest.mbt:705") } }
+  { let __mbt_aa_18118 = w.field.text(); let __mbt_aa_18119 = ""; if !(__mbt_aa_18118 == __mbt_aa_18119) { panic("assert_eq failed at newchat_send_wbtest.mbt:706") } }
   let (_, field, _, _) = t.ime()
-  { let __mbt_aa_18111 = field; let __mbt_aa_18112 = ""; if !(__mbt_aa_18111 == __mbt_aa_18112) { panic("assert_eq failed at newchat_send_wbtest.mbt:708") } }
-  { let __mbt_aa_18113 = restored; let __mbt_aa_18114 : String = "its words put back in the composer"; if !(__mbt_aa_18113 == []) { panic("assert_eq failed at newchat_send_wbtest.mbt:709" + ": " + __mbt_aa_18114) } }
-  { let __mbt_aa_18115 = sfbase::toast_words().contains("Willow 没有回应"); if !(__mbt_aa_18115) { panic("assertion failed at newchat_send_wbtest.mbt:710: expected true") } }
+  { let __mbt_aa_18120 = field; let __mbt_aa_18121 = ""; if !(__mbt_aa_18120 == __mbt_aa_18121) { panic("assert_eq failed at newchat_send_wbtest.mbt:708") } }
+  { let __mbt_aa_18122 = restored; let __mbt_aa_18123 : String = "its words put back in the composer"; if !(__mbt_aa_18122 == []) { panic("assert_eq failed at newchat_send_wbtest.mbt:709" + ": " + __mbt_aa_18123) } }
+  { let __mbt_aa_18124 = sfbase::toast_words().contains("Willow 没有回应"); if !(__mbt_aa_18124) { panic("assertion failed at newchat_send_wbtest.mbt:710: expected true") } }
 }
 
 ///|
@@ -739,23 +739,23 @@ test "a new chat's first words sent with the keyboard up: the chat it becomes wr
     t.draw()
     tap_send(t)
     t.run_for(ui::move_most_ms)
-    { let __mbt_aa_18116 = sfbase::app.nav.top() is .Chat(_); if !(__mbt_aa_18116) { panic("assertion failed at newchat_send_wbtest.mbt:732: expected true") } }
+    { let __mbt_aa_18125 = sfbase::app.nav.top() is .Chat(_); if !(__mbt_aa_18125) { panic("assertion failed at newchat_send_wbtest.mbt:732: expected true") } }
     let (active, _, _, _) = t.ime()
-    { let __mbt_aa_18117 = active; let __mbt_aa_18118 : String = "the keyboard went down as the new chat became the chat"; if !(__mbt_aa_18117) { panic("assertion failed at newchat_send_wbtest.mbt:734: " + __mbt_aa_18118) } }
+    { let __mbt_aa_18126 = active; let __mbt_aa_18127 : String = "the keyboard went down as the new chat became the chat"; if !(__mbt_aa_18126) { panic("assertion failed at newchat_send_wbtest.mbt:734: " + __mbt_aa_18127) } }
     t.type_text("第二条")
     t.draw()
     let (_, words, _, _) = t.ime()
-    { let __mbt_aa_18119 = words; let __mbt_aa_18120 = "第二条"; if !(__mbt_aa_18119 == __mbt_aa_18120) { panic("assert_eq failed at newchat_send_wbtest.mbt:738") } }
+    { let __mbt_aa_18128 = words; let __mbt_aa_18129 = "第二条"; if !(__mbt_aa_18128 == __mbt_aa_18129) { panic("assert_eq failed at newchat_send_wbtest.mbt:738") } }
     for name in ["newChat.create", "chat.send"] {
       match mbt_compat::ordered_map_get_mapkey(held, name) {
         Some(give) => give()
-        Option::None => { let __mbt_aa_18121 = "\{name} not asked"; panic("abort: fail at newchat_send_wbtest.mbt:742: " + __mbt_aa_18121) }
+        Option::None => { let __mbt_aa_18130 = "\{name} not asked"; panic("abort: fail at newchat_send_wbtest.mbt:742: " + __mbt_aa_18130) }
       }
       t.draw()
     }
     t.run_for(sfbase::new_leave_ms)
     let (active, _, _, _) = t.ime()
-    { let __mbt_aa_18122 = active; if !(__mbt_aa_18122) { panic("assertion failed at newchat_send_wbtest.mbt:748: expected true") } }
+    { let __mbt_aa_18131 = active; if !(__mbt_aa_18131) { panic("assertion failed at newchat_send_wbtest.mbt:748: expected true") } }
   })
 }
 
@@ -776,7 +776,7 @@ fn new_scene_frames(mode : String, w : Double, h : Double, platform : Int, scrip
     frames.push((t.time(), mbt_compat::arr_iter(t.words()).any(fn(wd) { wd.0 == title && wd.5 > 0.02 })))
   })
   |> ignore
-  { let __mbt_aa_18123 = sfbase::app.nav.top() is .Chat(_); let __mbt_aa_18124 : String = "the new chat did not become its chat"; if !(__mbt_aa_18123) { panic("assertion failed at newchat_send_wbtest.mbt:775: " + __mbt_aa_18124) } }
+  { let __mbt_aa_18132 = sfbase::app.nav.top() is .Chat(_); let __mbt_aa_18133 : String = "the new chat did not become its chat"; if !(__mbt_aa_18132) { panic("assertion failed at newchat_send_wbtest.mbt:775: " + __mbt_aa_18133) } }
   frames
 }
 
@@ -811,9 +811,9 @@ test "a new chat's first words sent on the page made as nodes: its scene drawn i
     return
   }
   let wide = new_scene_frames("chat", 1280.0, 800.0, 0, "timeout 20000\nuntil 新建对话\nwait 600\ntap 新建对话\nwait 900\nuntil 做任何事\nwait 500\ntype 把发布说明写一下\nwait 700\ntap icon:arrow-up\nwait 600\nexit\n")
-  { let __mbt_aa_18125 = new_scene_gaps(wide); if !(__mbt_aa_18125 == []) { panic("assert_eq failed at newchat_send_wbtest.mbt:816") } }
+  { let __mbt_aa_18134 = new_scene_gaps(wide); if !(__mbt_aa_18134 == []) { panic("assert_eq failed at newchat_send_wbtest.mbt:816") } }
   let narrow = new_scene_frames("newchat", 390.0, 844.0, 2, "timeout 20000\nwait 1200\ntap 做任何事\nwait 500\ntype 把发布说明写一下\nwait 700\ntap icon:arrow-up\nwait 600\nexit\n")
-  { let __mbt_aa_18126 = new_scene_gaps(narrow); if !(__mbt_aa_18126 == []) { panic("assert_eq failed at newchat_send_wbtest.mbt:824") } }
+  { let __mbt_aa_18135 = new_scene_gaps(narrow); if !(__mbt_aa_18135 == []) { panic("assert_eq failed at newchat_send_wbtest.mbt:824") } }
   let picture = new_scene_frames("newchat-attach", 390.0, 844.0, 2, "timeout 20000\nwait 1500\ntap icon:arrow-up\nwait 600\nexit\n")
-  { let __mbt_aa_18127 = new_scene_gaps(picture); if !(__mbt_aa_18127 == []) { panic("assert_eq failed at newchat_send_wbtest.mbt:826") } }
+  { let __mbt_aa_18136 = new_scene_gaps(picture); if !(__mbt_aa_18136 == []) { panic("assert_eq failed at newchat_send_wbtest.mbt:826") } }
 }

@@ -46,15 +46,15 @@ test "a quote's passage low in a long message, gone to on a chat's page made as 
         match composer_top(t) {
           Some(under) => {
 
-            { let __mbt_aa_5346 = top > 120.0 && foot < under; let __mbt_aa_5347 : String = "\{name}: the passage at \{mbt_compat::double_to_string(top)}…\{mbt_compat::double_to_string(foot)}, the composer at \{mbt_compat::double_to_string(under)}"; if !(__mbt_aa_5346) { panic("assertion failed at chat_nodes_place_within_wbtest.mbt:27: " + __mbt_aa_5347) } }
+            { let __mbt_aa_5355 = top > 120.0 && foot < under; let __mbt_aa_5356 : String = "\{name}: the passage at \{mbt_compat::double_to_string(top)}…\{mbt_compat::double_to_string(foot)}, the composer at \{mbt_compat::double_to_string(under)}"; if !(__mbt_aa_5355) { panic("assertion failed at chat_nodes_place_within_wbtest.mbt:27: " + __mbt_aa_5356) } }
             // (lit, as a passage picked is: the accent's ground over its words)
             let lit = mbt_compat::arr_filter(grounds_in(t, sf::theme().p.accent), fn(g) { g.1 < foot && g.1 + g.3 > top })
-            { let __mbt_aa_5348 = lit.length() >= 1; let __mbt_aa_5349 : String = "\{name}: the passage not lit"; if !(__mbt_aa_5348) { panic("assertion failed at chat_nodes_place_within_wbtest.mbt:30: " + __mbt_aa_5349) } }
+            { let __mbt_aa_5357 = lit.length() >= 1; let __mbt_aa_5358 : String = "\{name}: the passage not lit"; if !(__mbt_aa_5357) { panic("assertion failed at chat_nodes_place_within_wbtest.mbt:30: " + __mbt_aa_5358) } }
           }
-          _ => { { let __mbt_aa_5345 = "\{name}: no composer"; panic("abort: fail at chat_nodes_place_within_wbtest.mbt:26: " + __mbt_aa_5345) } }
+          _ => { { let __mbt_aa_5354 = "\{name}: no composer"; panic("abort: fail at chat_nodes_place_within_wbtest.mbt:26: " + __mbt_aa_5354) } }
         }
       }
-      _ => { { let __mbt_aa_5344 = "\{name}: the passage not drawn"; panic("abort: fail at chat_nodes_place_within_wbtest.mbt:25: " + __mbt_aa_5344) } }
+      _ => { { let __mbt_aa_5353 = "\{name}: the passage not drawn"; panic("abort: fail at chat_nodes_place_within_wbtest.mbt:25: " + __mbt_aa_5353) } }
     }
   }
 }
@@ -71,13 +71,13 @@ test "a search's words low in a long message, the chat opened at it on a chat's 
       match composer_top(t) {
         Some(under) => {
 
-          { let __mbt_aa_5352 = top > 120.0 && foot < under; let __mbt_aa_5353 : String = "the match at \{mbt_compat::double_to_string(top)}…\{mbt_compat::double_to_string(foot)}, the composer at \{mbt_compat::double_to_string(under)}"; if !(__mbt_aa_5352) { panic("assertion failed at chat_nodes_place_within_wbtest.mbt:42: " + __mbt_aa_5353) } }
-          { let __mbt_aa_5354 = search_stroke_under(t, "有问题随时说", sf::theme().p.accent, sf::message_stroke.width); if !(__mbt_aa_5354) { panic("assertion failed at chat_nodes_place_within_wbtest.mbt:43: expected true") } }
+          { let __mbt_aa_5361 = top > 120.0 && foot < under; let __mbt_aa_5362 : String = "the match at \{mbt_compat::double_to_string(top)}…\{mbt_compat::double_to_string(foot)}, the composer at \{mbt_compat::double_to_string(under)}"; if !(__mbt_aa_5361) { panic("assertion failed at chat_nodes_place_within_wbtest.mbt:42: " + __mbt_aa_5362) } }
+          { let __mbt_aa_5363 = search_stroke_under(t, "有问题随时说", sf::theme().p.accent, sf::message_stroke.width); if !(__mbt_aa_5363) { panic("assertion failed at chat_nodes_place_within_wbtest.mbt:43: expected true") } }
         }
-        _ => { { let __mbt_aa_5351 = "no composer"; panic("abort: fail at chat_nodes_place_within_wbtest.mbt:41: " + __mbt_aa_5351) } }
+        _ => { { let __mbt_aa_5360 = "no composer"; panic("abort: fail at chat_nodes_place_within_wbtest.mbt:41: " + __mbt_aa_5360) } }
       }
     }
-    _ => { { let __mbt_aa_5350 = "the match not drawn"; panic("abort: fail at chat_nodes_place_within_wbtest.mbt:40: " + __mbt_aa_5350) } }
+    _ => { { let __mbt_aa_5359 = "the match not drawn"; panic("abort: fail at chat_nodes_place_within_wbtest.mbt:40: " + __mbt_aa_5359) } }
   }
 }
 
@@ -117,26 +117,26 @@ test "a message gone to on a chat's page made as nodes, 小屏 and 大屏: what 
         // (where the reader is, told the core: the one gone to, not the one over it whose tail shows in the room under the
         // bar)
         let placed = mbt_compat::arr_filter(calls, fn(c) { c.0 == "chat.place" })
-        { let __mbt_aa_5356 = placed.length() > 0; let __mbt_aa_5357 : String = "\{name}: no place told"; if !(__mbt_aa_5356) { panic("assertion failed at chat_nodes_place_within_wbtest.mbt:78: " + __mbt_aa_5357) } }
-        { let __mbt_aa_5358 = settings::number(Some(placed[placed.length() - 1].1), "seq"); let __mbt_aa_5359 = 7.0; let __mbt_aa_5360 : String = "\{name}: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = mbt_compat::arr_map(placed, fn(c) { c.1.stringify() }); let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_5358 == __mbt_aa_5359) { panic("assert_eq failed at chat_nodes_place_within_wbtest.mbt:79" + ": " + __mbt_aa_5360) } }
+        { let __mbt_aa_5365 = placed.length() > 0; let __mbt_aa_5366 : String = "\{name}: no place told"; if !(__mbt_aa_5365) { panic("assertion failed at chat_nodes_place_within_wbtest.mbt:78: " + __mbt_aa_5366) } }
+        { let __mbt_aa_5367 = settings::number(Some(placed[placed.length() - 1].1), "seq"); let __mbt_aa_5368 = 7.0; let __mbt_aa_5369 : String = "\{name}: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = mbt_compat::arr_map(placed, fn(c) { c.1.stringify() }); let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_5367 == __mbt_aa_5368) { panic("assert_eq failed at chat_nodes_place_within_wbtest.mbt:79" + ": " + __mbt_aa_5369) } }
         place_within_go(t, 2.0)
         match place_within_line(t, "帮我把聊天页的列表做成虚拟列表") {
           Some((apart, _)) => {
 
-            { let __mbt_aa_5362 = (joined - apart).abs() < 0.5; let __mbt_aa_5363 : String = "\{name}: joined at \{mbt_compat::double_to_string(joined)}, apart at \{mbt_compat::double_to_string(apart)}"; if !(__mbt_aa_5362) { panic("assertion failed at chat_nodes_place_within_wbtest.mbt:82: " + __mbt_aa_5363) } }
+            { let __mbt_aa_5371 = (joined - apart).abs() < 0.5; let __mbt_aa_5372 : String = "\{name}: joined at \{mbt_compat::double_to_string(joined)}, apart at \{mbt_compat::double_to_string(apart)}"; if !(__mbt_aa_5371) { panic("assertion failed at chat_nodes_place_within_wbtest.mbt:82: " + __mbt_aa_5372) } }
             // (under the bar by the list's room, not the room over the message's block more)
             match composer_top(t) {
               Some(_) => {
 
-                { let __mbt_aa_5365 = apart > 0.0 && apart < h / 3.0; let __mbt_aa_5366 : String = "\{name}: at \{mbt_compat::double_to_string(apart)}"; if !(__mbt_aa_5365) { panic("assertion failed at chat_nodes_place_within_wbtest.mbt:85: " + __mbt_aa_5366) } }
+                { let __mbt_aa_5374 = apart > 0.0 && apart < h / 3.0; let __mbt_aa_5375 : String = "\{name}: at \{mbt_compat::double_to_string(apart)}"; if !(__mbt_aa_5374) { panic("assertion failed at chat_nodes_place_within_wbtest.mbt:85: " + __mbt_aa_5375) } }
               }
-              _ => { { let __mbt_aa_5364 = "\{name}: no composer"; panic("abort: fail at chat_nodes_place_within_wbtest.mbt:84: " + __mbt_aa_5364) } }
+              _ => { { let __mbt_aa_5373 = "\{name}: no composer"; panic("abort: fail at chat_nodes_place_within_wbtest.mbt:84: " + __mbt_aa_5373) } }
             }
           }
-          _ => { { let __mbt_aa_5361 = "\{name}: 2 not drawn"; panic("abort: fail at chat_nodes_place_within_wbtest.mbt:81: " + __mbt_aa_5361) } }
+          _ => { { let __mbt_aa_5370 = "\{name}: 2 not drawn"; panic("abort: fail at chat_nodes_place_within_wbtest.mbt:81: " + __mbt_aa_5370) } }
         }
       }
-      _ => { { let __mbt_aa_5355 = "\{name}: 7 not drawn"; panic("abort: fail at chat_nodes_place_within_wbtest.mbt:74: " + __mbt_aa_5355) } }
+      _ => { { let __mbt_aa_5364 = "\{name}: 7 not drawn"; panic("abort: fail at chat_nodes_place_within_wbtest.mbt:74: " + __mbt_aa_5364) } }
     }
   }
 }
@@ -160,18 +160,18 @@ test "a message gone to on a chat's page made as nodes stands there while new me
           came.set(i)
           t.run_for(ui::move_most_ms)
         }
-        { let __mbt_aa_5368 = mbt_compat::arr_filter(calls, fn(c) { c.0 == "chat.older" }).length(); let __mbt_aa_5369 = 0; let __mbt_aa_5370 : String = "\{name}: the page before asked as it stands"; if !(__mbt_aa_5368 == __mbt_aa_5369) { panic("assert_eq failed at chat_nodes_place_within_wbtest.mbt:106" + ": " + __mbt_aa_5370) } }
-        { let __mbt_aa_5371 = mbt_compat::opt_map(place_within_line(t, words), fn(l) { l.0 }); let __mbt_aa_5372 = Some(at); let __mbt_aa_5373 : String = "\{name}: moved"; if !(__mbt_aa_5371 == __mbt_aa_5372) { panic("assert_eq failed at chat_nodes_place_within_wbtest.mbt:107" + ": " + __mbt_aa_5373) } }
+        { let __mbt_aa_5377 = mbt_compat::arr_filter(calls, fn(c) { c.0 == "chat.older" }).length(); let __mbt_aa_5378 = 0; let __mbt_aa_5379 : String = "\{name}: the page before asked as it stands"; if !(__mbt_aa_5377 == __mbt_aa_5378) { panic("assert_eq failed at chat_nodes_place_within_wbtest.mbt:106" + ": " + __mbt_aa_5379) } }
+        { let __mbt_aa_5380 = mbt_compat::opt_map(place_within_line(t, words), fn(l) { l.0 }); let __mbt_aa_5381 = Some(at); let __mbt_aa_5382 : String = "\{name}: moved"; if !(__mbt_aa_5380 == __mbt_aa_5381) { panic("assert_eq failed at chat_nodes_place_within_wbtest.mbt:107" + ": " + __mbt_aa_5382) } }
         let rd = sfbase::reading_of(place_within_ref.station + "\u{1}" + place_within_ref.session)
-        { let __mbt_aa_5374 = rd.flash; let __mbt_aa_5375 = "ts2"; let __mbt_aa_5376 : String = name; if !(__mbt_aa_5374 == __mbt_aa_5375) { panic("assert_eq failed at chat_nodes_place_within_wbtest.mbt:109" + ": " + __mbt_aa_5376) } }
+        { let __mbt_aa_5383 = rd.flash; let __mbt_aa_5384 = "ts2"; let __mbt_aa_5385 : String = name; if !(__mbt_aa_5383 == __mbt_aa_5384) { panic("assert_eq failed at chat_nodes_place_within_wbtest.mbt:109" + ": " + __mbt_aa_5385) } }
         // (the reader's wheel: theirs from then)
         t.move_to(w / 2.0, h / 2.0)
         t.wheel(w / 2.0, h / 2.0, -40.0)
         t.run_for(ui::move_most_ms)
-        { let __mbt_aa_5377 = mbt_compat::arr_filter(calls, fn(c) { c.0 == "chat.older" }).length() >= 1; let __mbt_aa_5378 : String = "\{name}: the page before not asked once read up"; if !(__mbt_aa_5377) { panic("assertion failed at chat_nodes_place_within_wbtest.mbt:114: " + __mbt_aa_5378) } }
-        { let __mbt_aa_5379 = rd.flash; let __mbt_aa_5380 = ""; let __mbt_aa_5381 : String = "\{name}: what it lit still where the reader is"; if !(__mbt_aa_5379 == __mbt_aa_5380) { panic("assert_eq failed at chat_nodes_place_within_wbtest.mbt:115" + ": " + __mbt_aa_5381) } }
+        { let __mbt_aa_5386 = mbt_compat::arr_filter(calls, fn(c) { c.0 == "chat.older" }).length() >= 1; let __mbt_aa_5387 : String = "\{name}: the page before not asked once read up"; if !(__mbt_aa_5386) { panic("assertion failed at chat_nodes_place_within_wbtest.mbt:114: " + __mbt_aa_5387) } }
+        { let __mbt_aa_5388 = rd.flash; let __mbt_aa_5389 = ""; let __mbt_aa_5390 : String = "\{name}: what it lit still where the reader is"; if !(__mbt_aa_5388 == __mbt_aa_5389) { panic("assert_eq failed at chat_nodes_place_within_wbtest.mbt:115" + ": " + __mbt_aa_5390) } }
       }
-      _ => { { let __mbt_aa_5367 = "\{name}: 2 not drawn"; panic("abort: fail at chat_nodes_place_within_wbtest.mbt:98: " + __mbt_aa_5367) } }
+      _ => { { let __mbt_aa_5376 = "\{name}: 2 not drawn"; panic("abort: fail at chat_nodes_place_within_wbtest.mbt:98: " + __mbt_aa_5376) } }
     }
   }
 }
@@ -194,15 +194,15 @@ test "a quote's passage low in a long message in sight already, gone to on a cha
           match composer_top(t) {
             Some(under) => {
 
-              { let __mbt_aa_5385 = top > 120.0 && foot < under; let __mbt_aa_5386 : String = "the passage at \{mbt_compat::double_to_string(top)}…\{mbt_compat::double_to_string(foot)}, the composer at \{mbt_compat::double_to_string(under)}"; if !(__mbt_aa_5385) { panic("assertion failed at chat_nodes_place_within_wbtest.mbt:131: " + __mbt_aa_5386) } }
+              { let __mbt_aa_5394 = top > 120.0 && foot < under; let __mbt_aa_5395 : String = "the passage at \{mbt_compat::double_to_string(top)}…\{mbt_compat::double_to_string(foot)}, the composer at \{mbt_compat::double_to_string(under)}"; if !(__mbt_aa_5394) { panic("assertion failed at chat_nodes_place_within_wbtest.mbt:131: " + __mbt_aa_5395) } }
             }
-            _ => { { let __mbt_aa_5384 = "no composer"; panic("abort: fail at chat_nodes_place_within_wbtest.mbt:130: " + __mbt_aa_5384) } }
+            _ => { { let __mbt_aa_5393 = "no composer"; panic("abort: fail at chat_nodes_place_within_wbtest.mbt:130: " + __mbt_aa_5393) } }
           }
         }
-        _ => { { let __mbt_aa_5383 = "the passage not drawn"; panic("abort: fail at chat_nodes_place_within_wbtest.mbt:129: " + __mbt_aa_5383) } }
+        _ => { { let __mbt_aa_5392 = "the passage not drawn"; panic("abort: fail at chat_nodes_place_within_wbtest.mbt:129: " + __mbt_aa_5392) } }
       }
     }
-    _ => { { let __mbt_aa_5382 = "its top not drawn"; panic("abort: fail at chat_nodes_place_within_wbtest.mbt:124: " + __mbt_aa_5382) } }
+    _ => { { let __mbt_aa_5391 = "its top not drawn"; panic("abort: fail at chat_nodes_place_within_wbtest.mbt:124: " + __mbt_aa_5391) } }
   }
 }
 
@@ -225,9 +225,9 @@ test "a long message drawn a block a piece, on a chat's page made as nodes, 小�
         match composer_top(t) {
           Some(under) => {
 
-            { let __mbt_aa_5389 = top > 60.0 && foot < under; let __mbt_aa_5390 : String = "\{name}: the passage at \{mbt_compat::double_to_string(top)}…\{mbt_compat::double_to_string(foot)}, the composer at \{mbt_compat::double_to_string(under)}"; if !(__mbt_aa_5389) { panic("assertion failed at chat_nodes_place_within_wbtest.mbt:149: " + __mbt_aa_5390) } }
+            { let __mbt_aa_5398 = top > 60.0 && foot < under; let __mbt_aa_5399 : String = "\{name}: the passage at \{mbt_compat::double_to_string(top)}…\{mbt_compat::double_to_string(foot)}, the composer at \{mbt_compat::double_to_string(under)}"; if !(__mbt_aa_5398) { panic("assertion failed at chat_nodes_place_within_wbtest.mbt:149: " + __mbt_aa_5399) } }
             let lit = mbt_compat::arr_filter(grounds_in(t, sf::theme().p.accent), fn(g) { g.1 < foot && g.1 + g.3 > top })
-            { let __mbt_aa_5391 = lit.length() >= 1; let __mbt_aa_5392 : String = "\{name}: the passage not lit"; if !(__mbt_aa_5391) { panic("assertion failed at chat_nodes_place_within_wbtest.mbt:151: " + __mbt_aa_5392) } }
+            { let __mbt_aa_5400 = lit.length() >= 1; let __mbt_aa_5401 : String = "\{name}: the passage not lit"; if !(__mbt_aa_5400) { panic("assertion failed at chat_nodes_place_within_wbtest.mbt:151: " + __mbt_aa_5401) } }
             // (a search's words in that piece: the chat opened at it, the words stroked where they are; 小屏's search from Home
             // is search_wbtest's, a page of its own)
             guard search else { continue }
@@ -237,16 +237,16 @@ test "a long message drawn a block a piece, on a chat's page made as nodes, 小�
             match place_within_line(t, "第27段") {
               Some((top, foot)) => {
 
-                { let __mbt_aa_5394 = top > 60.0 && foot < under; let __mbt_aa_5395 : String = "\{name}: the match at \{mbt_compat::double_to_string(top)}…\{mbt_compat::double_to_string(foot)}, the composer at \{mbt_compat::double_to_string(under)}"; if !(__mbt_aa_5394) { panic("assertion failed at chat_nodes_place_within_wbtest.mbt:159: " + __mbt_aa_5395) } }
-                { let __mbt_aa_5396 = search_stroke_under(t, "第27段", sf::theme().p.accent, sf::message_stroke.width); let __mbt_aa_5397 : String = "\{name}: not stroked"; if !(__mbt_aa_5396) { panic("assertion failed at chat_nodes_place_within_wbtest.mbt:160: " + __mbt_aa_5397) } }
+                { let __mbt_aa_5403 = top > 60.0 && foot < under; let __mbt_aa_5404 : String = "\{name}: the match at \{mbt_compat::double_to_string(top)}…\{mbt_compat::double_to_string(foot)}, the composer at \{mbt_compat::double_to_string(under)}"; if !(__mbt_aa_5403) { panic("assertion failed at chat_nodes_place_within_wbtest.mbt:159: " + __mbt_aa_5404) } }
+                { let __mbt_aa_5405 = search_stroke_under(t, "第27段", sf::theme().p.accent, sf::message_stroke.width); let __mbt_aa_5406 : String = "\{name}: not stroked"; if !(__mbt_aa_5405) { panic("assertion failed at chat_nodes_place_within_wbtest.mbt:160: " + __mbt_aa_5406) } }
               }
-              _ => { { let __mbt_aa_5393 = "\{name}: the match not drawn"; panic("abort: fail at chat_nodes_place_within_wbtest.mbt:158: " + __mbt_aa_5393) } }
+              _ => { { let __mbt_aa_5402 = "\{name}: the match not drawn"; panic("abort: fail at chat_nodes_place_within_wbtest.mbt:158: " + __mbt_aa_5402) } }
             }
           }
-          _ => { { let __mbt_aa_5388 = "\{name}: no composer"; panic("abort: fail at chat_nodes_place_within_wbtest.mbt:148: " + __mbt_aa_5388) } }
+          _ => { { let __mbt_aa_5397 = "\{name}: no composer"; panic("abort: fail at chat_nodes_place_within_wbtest.mbt:148: " + __mbt_aa_5397) } }
         }
       }
-      _ => { { let __mbt_aa_5387 = "\{name}: the passage not drawn"; panic("abort: fail at chat_nodes_place_within_wbtest.mbt:147: " + __mbt_aa_5387) } }
+      _ => { { let __mbt_aa_5396 = "\{name}: the passage not drawn"; panic("abort: fail at chat_nodes_place_within_wbtest.mbt:147: " + __mbt_aa_5396) } }
     }
   }
 }
@@ -267,12 +267,12 @@ test "the bell to what waits to be decided under a long message drawn a block a 
         match composer_top(t) {
           Some(under) => {
 
-            { let __mbt_aa_5400 = top > 60.0 && foot < under; let __mbt_aa_5401 : String = "\{name}: its ask at \{mbt_compat::double_to_string(top)}…\{mbt_compat::double_to_string(foot)}, the composer at \{mbt_compat::double_to_string(under)}"; if !(__mbt_aa_5400) { panic("assertion failed at chat_nodes_place_within_wbtest.mbt:176: " + __mbt_aa_5401) } }
+            { let __mbt_aa_5409 = top > 60.0 && foot < under; let __mbt_aa_5410 : String = "\{name}: its ask at \{mbt_compat::double_to_string(top)}…\{mbt_compat::double_to_string(foot)}, the composer at \{mbt_compat::double_to_string(under)}"; if !(__mbt_aa_5409) { panic("assertion failed at chat_nodes_place_within_wbtest.mbt:176: " + __mbt_aa_5410) } }
           }
-          _ => { { let __mbt_aa_5399 = "\{name}: no composer"; panic("abort: fail at chat_nodes_place_within_wbtest.mbt:175: " + __mbt_aa_5399) } }
+          _ => { { let __mbt_aa_5408 = "\{name}: no composer"; panic("abort: fail at chat_nodes_place_within_wbtest.mbt:175: " + __mbt_aa_5408) } }
         }
       }
-      _ => { { let __mbt_aa_5398 = "\{name}: its ask not drawn"; panic("abort: fail at chat_nodes_place_within_wbtest.mbt:174: " + __mbt_aa_5398) } }
+      _ => { { let __mbt_aa_5407 = "\{name}: its ask not drawn"; panic("abort: fail at chat_nodes_place_within_wbtest.mbt:174: " + __mbt_aa_5407) } }
     }
   }
 }
@@ -298,9 +298,9 @@ test "a long message edited into more pieces at the list's foot, on a chat's pag
       match place_within_line(t, first) {
         Some((top, _)) => {
 
-          { let __mbt_aa_5403 = top > 40.0; let __mbt_aa_5404 : String = "\{name}: its top at \{mbt_compat::double_to_string(top)} with \{n} paragraphs"; if !(__mbt_aa_5403) { panic("assertion failed at chat_nodes_place_within_wbtest.mbt:199: " + __mbt_aa_5404) } }
+          { let __mbt_aa_5412 = top > 40.0; let __mbt_aa_5413 : String = "\{name}: its top at \{mbt_compat::double_to_string(top)} with \{n} paragraphs"; if !(__mbt_aa_5412) { panic("assertion failed at chat_nodes_place_within_wbtest.mbt:199: " + __mbt_aa_5413) } }
         }
-        _ => { { let __mbt_aa_5402 = "\{name}: its top gone with \{n} paragraphs"; panic("abort: fail at chat_nodes_place_within_wbtest.mbt:198: " + __mbt_aa_5402) } }
+        _ => { { let __mbt_aa_5411 = "\{name}: its top gone with \{n} paragraphs"; panic("abort: fail at chat_nodes_place_within_wbtest.mbt:198: " + __mbt_aa_5411) } }
       }
     }
   }

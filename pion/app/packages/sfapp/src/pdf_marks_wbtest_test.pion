@@ -63,17 +63,17 @@ test "a mouse's drag picks words; the bar copies them" {
   let (x0, y0) = at(100.5 / 600.0, 100.0 / 800.0)
   let (x1, y1) = at(199.5 / 600.0, 100.0 / 800.0)
   t.drag(x0, y0, x1, y1)
-  { let __mbt_aa_20733 = v.pdf_marks.picked.get(); if !(__mbt_aa_20733 == Option::Some(sfbase::PdfPicked::Words(0, 0, 0, 10))) { panic("assert_eq failed at pdf_marks_wbtest.mbt:45") } }
-  { let __mbt_aa_20734 = sfbase::pdf_words_of(v.pdf_marks.doc, sfbase::PdfPicked::Words(0, 0, 0, 10)); let __mbt_aa_20735 = "first page"; if !(__mbt_aa_20734 == __mbt_aa_20735) { panic("assert_eq failed at pdf_marks_wbtest.mbt:46") } }
-  { let __mbt_aa_20736 = t.find("引用") is Some(_) && t.find("批注") is Some(_) && t.find("复制") is Some(_); let __mbt_aa_20737 : String = "the bar"; if !(__mbt_aa_20736) { panic("assertion failed at pdf_marks_wbtest.mbt:47: " + __mbt_aa_20737) } }
+  { let __mbt_aa_20742 = v.pdf_marks.picked.get(); if !(__mbt_aa_20742 == Option::Some(sfbase::PdfPicked::Words(0, 0, 0, 10))) { panic("assert_eq failed at pdf_marks_wbtest.mbt:45") } }
+  { let __mbt_aa_20743 = sfbase::pdf_words_of(v.pdf_marks.doc, sfbase::PdfPicked::Words(0, 0, 0, 10)); let __mbt_aa_20744 = "first page"; if !(__mbt_aa_20743 == __mbt_aa_20744) { panic("assert_eq failed at pdf_marks_wbtest.mbt:46") } }
+  { let __mbt_aa_20745 = t.find("引用") is Some(_) && t.find("批注") is Some(_) && t.find("复制") is Some(_); let __mbt_aa_20746 : String = "the bar"; if !(__mbt_aa_20745) { panic("assertion failed at pdf_marks_wbtest.mbt:47: " + __mbt_aa_20746) } }
   t.tap_text("复制")
-  { let __mbt_aa_20738 = v.pdf_marks.picked.get() is Option::None; let __mbt_aa_20739 : String = "copied, let go"; if !(__mbt_aa_20738) { panic("assertion failed at pdf_marks_wbtest.mbt:49: " + __mbt_aa_20739) } }
+  { let __mbt_aa_20747 = v.pdf_marks.picked.get() is Option::None; let __mbt_aa_20748 : String = "copied, let go"; if !(__mbt_aa_20747) { panic("assertion failed at pdf_marks_wbtest.mbt:49: " + __mbt_aa_20748) } }
   // (picked again: the copy key copies it, Escape lets it go)
   t.drag(x0, y0, x1, y1)
   t.key(ui::key_code_copy)
-  { let __mbt_aa_20740 = t.clipboard(); let __mbt_aa_20741 = "first page"; if !(__mbt_aa_20740 == __mbt_aa_20741) { panic("assert_eq failed at pdf_marks_wbtest.mbt:53") } }
+  { let __mbt_aa_20749 = t.clipboard(); let __mbt_aa_20750 = "first page"; if !(__mbt_aa_20749 == __mbt_aa_20750) { panic("assert_eq failed at pdf_marks_wbtest.mbt:53") } }
   t.key(ui::key_escape)
-  { let __mbt_aa_20742 = v.pdf_marks.picked.get() is Option::None; let __mbt_aa_20743 : String = "Escape let go"; if !(__mbt_aa_20742) { panic("assertion failed at pdf_marks_wbtest.mbt:55: " + __mbt_aa_20743) } }
+  { let __mbt_aa_20751 = v.pdf_marks.picked.get() is Option::None; let __mbt_aa_20752 : String = "Escape let go"; if !(__mbt_aa_20751) { panic("assertion failed at pdf_marks_wbtest.mbt:55: " + __mbt_aa_20752) } }
 }
 
 ///|
@@ -88,9 +88,9 @@ test "a drag over onto the next page picks across them" {
     t.drag(x0, y0, x1, y1)
     match v.pdf_marks.picked.get() {
       Option::Some(sfbase::PdfPicked::Words(0, _, 1, 10)) => ()
-      other => { let __mbt_aa_20745 = "picked \{mbt_compat::mbt_debug_render(match (other) { Some(__mbt_dbg_o_0) => mbt_compat::mbt_debug_some(((__mbt_dbg_o_0).__mbt_debug_repr())), None => mbt_compat::mbt_debug_none() })}"; panic("abort: fail at pdf_marks_wbtest.mbt:69: " + __mbt_aa_20745) }
+      other => { let __mbt_aa_20754 = "picked \{mbt_compat::mbt_debug_render(match (other) { Some(__mbt_dbg_o_0) => mbt_compat::mbt_debug_some(((__mbt_dbg_o_0).__mbt_debug_repr())), None => mbt_compat::mbt_debug_none() })}"; panic("abort: fail at pdf_marks_wbtest.mbt:69: " + __mbt_aa_20754) }
     }
-  } else { { let __mbt_aa_20744 = "the second page's line is off the window"; panic("abort: fail at pdf_marks_wbtest.mbt:65: " + __mbt_aa_20744) } }
+  } else { { let __mbt_aa_20753 = "the second page's line is off the window"; panic("abort: fail at pdf_marks_wbtest.mbt:65: " + __mbt_aa_20753) } }
 }
 
 ///|
@@ -99,12 +99,12 @@ test "a drag off the words frames an area of the page" {
   t.drag(x + 0.2 * w, y + 0.4 * h, x + 0.6 * w, y + 0.6 * h)
   match v.pdf_marks.picked.get() {
     Option::Some(.Area(0, x0, y0, x1, y1)) =>
-    { let __mbt_aa_20746 = (x0 - 0.2).abs() < 0.01 && (y0 - 0.4).abs() < 0.01 && (x1 - 0.6).abs() < 0.01 && (y1 - 0.6).abs() < 0.01; if !(__mbt_aa_20746) { panic("assertion failed at pdf_marks_wbtest.mbt:79: expected true") } }
-    other => { let __mbt_aa_20747 = "picked \{mbt_compat::mbt_debug_render(match (other) { Some(__mbt_dbg_o_0) => mbt_compat::mbt_debug_some(((__mbt_dbg_o_0).__mbt_debug_repr())), None => mbt_compat::mbt_debug_none() })}"; panic("abort: fail at pdf_marks_wbtest.mbt:80: " + __mbt_aa_20747) }
+    { let __mbt_aa_20755 = (x0 - 0.2).abs() < 0.01 && (y0 - 0.4).abs() < 0.01 && (x1 - 0.6).abs() < 0.01 && (y1 - 0.6).abs() < 0.01; if !(__mbt_aa_20755) { panic("assertion failed at pdf_marks_wbtest.mbt:79: expected true") } }
+    other => { let __mbt_aa_20756 = "picked \{mbt_compat::mbt_debug_render(match (other) { Some(__mbt_dbg_o_0) => mbt_compat::mbt_debug_some(((__mbt_dbg_o_0).__mbt_debug_repr())), None => mbt_compat::mbt_debug_none() })}"; panic("abort: fail at pdf_marks_wbtest.mbt:80: " + __mbt_aa_20756) }
   }
   let q = sfbase::pdf_quote("设计说明.pdf", .Area(0, 0.2, 0.4, 0.6, 0.6), "", "")
-  { let __mbt_aa_20748 = q.0; let __mbt_aa_20749 = "设计说明.pdf 第 1 页"; if !(__mbt_aa_20748 == __mbt_aa_20749) { panic("assert_eq failed at pdf_marks_wbtest.mbt:83") } }
-  { let __mbt_aa_20750 = q.1; let __mbt_aa_20751 = "页面区域：距左 20%，距上 40%，宽 40%，高 20%"; if !(__mbt_aa_20750 == __mbt_aa_20751) { panic("assert_eq failed at pdf_marks_wbtest.mbt:84") } }
+  { let __mbt_aa_20757 = q.0; let __mbt_aa_20758 = "设计说明.pdf 第 1 页"; if !(__mbt_aa_20757 == __mbt_aa_20758) { panic("assert_eq failed at pdf_marks_wbtest.mbt:83") } }
+  { let __mbt_aa_20759 = q.1; let __mbt_aa_20760 = "页面区域：距左 20%，距上 40%，宽 40%，高 20%"; if !(__mbt_aa_20759 == __mbt_aa_20760) { panic("assert_eq failed at pdf_marks_wbtest.mbt:84") } }
 }
 
 ///|
@@ -134,37 +134,37 @@ test "a note is a quote in the chat's draft from the moment it is made; closed a
   t.tap_text("批注")
   // (in the draft at once, before anything is said of it: its file and page, its words, where on the page)
   let quotes = pdf_draft_quotes()
-  { let __mbt_aa_20752 = quotes.length(); let __mbt_aa_20753 = 1; let __mbt_aa_20754 : String = "in the draft as it is made"; if !(__mbt_aa_20752 == __mbt_aa_20753) { panic("assert_eq failed at pdf_marks_wbtest.mbt:114" + ": " + __mbt_aa_20754) } }
-  { let __mbt_aa_20755 = settings::text(Some(quotes[0]), "author"); let __mbt_aa_20756 = "设计说明.pdf 第 1 页"; if !(__mbt_aa_20755 == __mbt_aa_20756) { panic("assert_eq failed at pdf_marks_wbtest.mbt:115") } }
-  { let __mbt_aa_20757 = settings::text(Some(quotes[0]), "text"); let __mbt_aa_20758 = "first page"; if !(__mbt_aa_20757 == __mbt_aa_20758) { panic("assert_eq failed at pdf_marks_wbtest.mbt:116") } }
-  { let __mbt_aa_20759 = settings::text(Some(quotes[0]), "mark").ends_with("w:0,0,0,10"); let __mbt_aa_20760 : String = "where: \{settings::text(Some(quotes[0]), "mark")}"; if !(__mbt_aa_20759) { panic("assertion failed at pdf_marks_wbtest.mbt:117: " + __mbt_aa_20760) } }
-  { let __mbt_aa_20761 = v.pdf_notes().length(); let __mbt_aa_20762 = 1; if !(__mbt_aa_20761 == __mbt_aa_20762) { panic("assert_eq failed at pdf_marks_wbtest.mbt:118") } }
+  { let __mbt_aa_20761 = quotes.length(); let __mbt_aa_20762 = 1; let __mbt_aa_20763 : String = "in the draft as it is made"; if !(__mbt_aa_20761 == __mbt_aa_20762) { panic("assert_eq failed at pdf_marks_wbtest.mbt:114" + ": " + __mbt_aa_20763) } }
+  { let __mbt_aa_20764 = settings::text(Some(quotes[0]), "author"); let __mbt_aa_20765 = "设计说明.pdf 第 1 页"; if !(__mbt_aa_20764 == __mbt_aa_20765) { panic("assert_eq failed at pdf_marks_wbtest.mbt:115") } }
+  { let __mbt_aa_20766 = settings::text(Some(quotes[0]), "text"); let __mbt_aa_20767 = "first page"; if !(__mbt_aa_20766 == __mbt_aa_20767) { panic("assert_eq failed at pdf_marks_wbtest.mbt:116") } }
+  { let __mbt_aa_20768 = settings::text(Some(quotes[0]), "mark").ends_with("w:0,0,0,10"); let __mbt_aa_20769 : String = "where: \{settings::text(Some(quotes[0]), "mark")}"; if !(__mbt_aa_20768) { panic("assertion failed at pdf_marks_wbtest.mbt:117: " + __mbt_aa_20769) } }
+  { let __mbt_aa_20770 = v.pdf_notes().length(); let __mbt_aa_20771 = 1; if !(__mbt_aa_20770 == __mbt_aa_20771) { panic("assert_eq failed at pdf_marks_wbtest.mbt:118") } }
   t.type_text("这里改一下")
   let (kx, ky, kw, kh) = t.get(.Button, label="完成").rect
   // (its card at the stage's foot, as a picture's note is: never over the words round what it is said of)
   let (_, wh) = t.size()
-  { let __mbt_aa_20763 = ky > y + 100.0 / 800.0 * h + 40.0 && ky + kh <= wh; let __mbt_aa_20764 : String = "the note's card at the foot: \{mbt_compat::double_to_string(ky)} in \{mbt_compat::double_to_string(wh)}"; if !(__mbt_aa_20763) { panic("assertion failed at pdf_marks_wbtest.mbt:123: " + __mbt_aa_20764) } }
+  { let __mbt_aa_20772 = ky > y + 100.0 / 800.0 * h + 40.0 && ky + kh <= wh; let __mbt_aa_20773 : String = "the note's card at the foot: \{mbt_compat::double_to_string(ky)} in \{mbt_compat::double_to_string(wh)}"; if !(__mbt_aa_20772) { panic("assertion failed at pdf_marks_wbtest.mbt:123: " + __mbt_aa_20773) } }
   t.tap(kx + kw / 2.0, ky + kh / 2.0)
-  { let __mbt_aa_20765 = settings::text(Some(pdf_draft_quotes()[0]), "comment"); let __mbt_aa_20766 = "这里改一下"; let __mbt_aa_20767 : String = "what is said of it, the quote's comment"; if !(__mbt_aa_20765 == __mbt_aa_20766) { panic("assert_eq failed at pdf_marks_wbtest.mbt:125" + ": " + __mbt_aa_20767) } }
-  { let __mbt_aa_20768 = v.pdf_notes()[0].comment; let __mbt_aa_20769 = "这里改一下"; if !(__mbt_aa_20768 == __mbt_aa_20769) { panic("assert_eq failed at pdf_marks_wbtest.mbt:126") } }
+  { let __mbt_aa_20774 = settings::text(Some(pdf_draft_quotes()[0]), "comment"); let __mbt_aa_20775 = "这里改一下"; let __mbt_aa_20776 : String = "what is said of it, the quote's comment"; if !(__mbt_aa_20774 == __mbt_aa_20775) { panic("assert_eq failed at pdf_marks_wbtest.mbt:125" + ": " + __mbt_aa_20776) } }
+  { let __mbt_aa_20777 = v.pdf_notes()[0].comment; let __mbt_aa_20778 = "这里改一下"; if !(__mbt_aa_20777 == __mbt_aa_20778) { panic("assert_eq failed at pdf_marks_wbtest.mbt:126") } }
   // (去发送: back to the chat, the notes in its draft already)
-  { let __mbt_aa_20770 = t.find("1 条标注") is Some(_) && t.find("去发送") is Some(_); let __mbt_aa_20771 : String = "what lists the notes and goes to send them"; if !(__mbt_aa_20770) { panic("assertion failed at pdf_marks_wbtest.mbt:128: " + __mbt_aa_20771) } }
+  { let __mbt_aa_20779 = t.find("1 条标注") is Some(_) && t.find("去发送") is Some(_); let __mbt_aa_20780 : String = "what lists the notes and goes to send them"; if !(__mbt_aa_20779) { panic("assertion failed at pdf_marks_wbtest.mbt:128: " + __mbt_aa_20780) } }
   let file = v.file
   t.tap_text("去发送")
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_20772 = sfbase::viewer.get() is Option::None; let __mbt_aa_20773 : String = "closed back to the chat"; if !(__mbt_aa_20772) { panic("assertion failed at pdf_marks_wbtest.mbt:132: " + __mbt_aa_20773) } }
-  { let __mbt_aa_20774 = pdf_draft_quotes().length(); let __mbt_aa_20775 = 1; let __mbt_aa_20776 : String = "still in the draft"; if !(__mbt_aa_20774 == __mbt_aa_20775) { panic("assert_eq failed at pdf_marks_wbtest.mbt:133" + ": " + __mbt_aa_20776) } }
-  { let __mbt_aa_20777 = settings::text(Some(pdf_draft_quotes()[0]), "role"); let __mbt_aa_20778 = "pdf"; if !(__mbt_aa_20777 == __mbt_aa_20778) { panic("assert_eq failed at pdf_marks_wbtest.mbt:134") } }
+  { let __mbt_aa_20781 = sfbase::viewer.get() is Option::None; let __mbt_aa_20782 : String = "closed back to the chat"; if !(__mbt_aa_20781) { panic("assertion failed at pdf_marks_wbtest.mbt:132: " + __mbt_aa_20782) } }
+  { let __mbt_aa_20783 = pdf_draft_quotes().length(); let __mbt_aa_20784 = 1; let __mbt_aa_20785 : String = "still in the draft"; if !(__mbt_aa_20783 == __mbt_aa_20784) { panic("assert_eq failed at pdf_marks_wbtest.mbt:133" + ": " + __mbt_aa_20785) } }
+  { let __mbt_aa_20786 = settings::text(Some(pdf_draft_quotes()[0]), "role"); let __mbt_aa_20787 = "pdf"; if !(__mbt_aa_20786 == __mbt_aa_20787) { panic("assert_eq failed at pdf_marks_wbtest.mbt:134") } }
   // (opened again: its note on the page and in the list, from the draft)
   let v = pdf_reopened(t, file)
-  { let __mbt_aa_20779 = mbt_compat::arr_map(v.pdf_notes(), fn(x) { (x.what, x.comment) }); let __mbt_aa_20780 = [(sfbase::PdfPicked::Words(0, 0, 0, 10), "这里改一下")]; let __mbt_aa_20781 : String = "back on the page"; if !(__mbt_aa_20779 == __mbt_aa_20780) { panic("assert_eq failed at pdf_marks_wbtest.mbt:137" + ": " + __mbt_aa_20781) } }
-  { let __mbt_aa_20782 = t.find("1 条标注") is Some(_); let __mbt_aa_20783 : String = "listed again"; if !(__mbt_aa_20782) { panic("assertion failed at pdf_marks_wbtest.mbt:138: " + __mbt_aa_20783) } }
+  { let __mbt_aa_20788 = mbt_compat::arr_map(v.pdf_notes(), fn(x) { (x.what, x.comment) }); let __mbt_aa_20789 = [(sfbase::PdfPicked::Words(0, 0, 0, 10), "这里改一下")]; let __mbt_aa_20790 : String = "back on the page"; if !(__mbt_aa_20788 == __mbt_aa_20789) { panic("assert_eq failed at pdf_marks_wbtest.mbt:137" + ": " + __mbt_aa_20790) } }
+  { let __mbt_aa_20791 = t.find("1 条标注") is Some(_); let __mbt_aa_20792 : String = "listed again"; if !(__mbt_aa_20791) { panic("assertion failed at pdf_marks_wbtest.mbt:138: " + __mbt_aa_20792) } }
   // (taken out of the draft in the composer: gone from the page)
   let w = sfbase::writing(src, "ws1/st1:s-c1")
   sfbase::writing_unquote(src, w, settings::text(Some(pdf_draft_quotes()[0]), "id"))
   t.draw()
-  { let __mbt_aa_20784 = v.pdf_notes().length(); let __mbt_aa_20785 = 0; let __mbt_aa_20786 : String = "gone with its quote"; if !(__mbt_aa_20784 == __mbt_aa_20785) { panic("assert_eq failed at pdf_marks_wbtest.mbt:143" + ": " + __mbt_aa_20786) } }
-  { let __mbt_aa_20787 = t.find("1 条标注") is Option::None; let __mbt_aa_20788 : String = "nothing listed"; if !(__mbt_aa_20787) { panic("assertion failed at pdf_marks_wbtest.mbt:144: " + __mbt_aa_20788) } }
+  { let __mbt_aa_20793 = v.pdf_notes().length(); let __mbt_aa_20794 = 0; let __mbt_aa_20795 : String = "gone with its quote"; if !(__mbt_aa_20793 == __mbt_aa_20794) { panic("assert_eq failed at pdf_marks_wbtest.mbt:143" + ": " + __mbt_aa_20795) } }
+  { let __mbt_aa_20796 = t.find("1 条标注") is Option::None; let __mbt_aa_20797 : String = "nothing listed"; if !(__mbt_aa_20796) { panic("assertion failed at pdf_marks_wbtest.mbt:144: " + __mbt_aa_20797) } }
 }
 
 ///|
@@ -174,12 +174,12 @@ test "清除标注 takes this file's notes out of the draft, other quotes left i
   let draft = sfbase::writing(src, "ws1/st1:s-c1")
   sfbase::writing_quote(src, draft, mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("author", mbt_compat::MbtJson::String("Willow")), ("text", mbt_compat::MbtJson::String("别的引用")), ("role", mbt_compat::MbtJson::String("agent"))])))
   pdf_note_made(t, x, y, w, h, said="改短一点")
-  { let __mbt_aa_20789 = pdf_draft_quotes().length(); let __mbt_aa_20790 = 1; if !(__mbt_aa_20789 == __mbt_aa_20790) { panic("assert_eq failed at pdf_marks_wbtest.mbt:154") } }
+  { let __mbt_aa_20798 = pdf_draft_quotes().length(); let __mbt_aa_20799 = 1; if !(__mbt_aa_20798 == __mbt_aa_20799) { panic("assert_eq failed at pdf_marks_wbtest.mbt:154") } }
   t.tap_text("清除标注")
   t.draw()
-  { let __mbt_aa_20791 = pdf_draft_quotes().length(); let __mbt_aa_20792 = 0; let __mbt_aa_20793 : String = "the file's notes out of the draft"; if !(__mbt_aa_20791 == __mbt_aa_20792) { panic("assert_eq failed at pdf_marks_wbtest.mbt:157" + ": " + __mbt_aa_20793) } }
-  { let __mbt_aa_20794 = draft.quotes.get().length(); let __mbt_aa_20795 = 1; let __mbt_aa_20796 : String = "the other quote left"; if !(__mbt_aa_20794 == __mbt_aa_20795) { panic("assert_eq failed at pdf_marks_wbtest.mbt:158" + ": " + __mbt_aa_20796) } }
-  { let __mbt_aa_20797 = v.pdf_notes().length(); let __mbt_aa_20798 = 0; if !(__mbt_aa_20797 == __mbt_aa_20798) { panic("assert_eq failed at pdf_marks_wbtest.mbt:159") } }
+  { let __mbt_aa_20800 = pdf_draft_quotes().length(); let __mbt_aa_20801 = 0; let __mbt_aa_20802 : String = "the file's notes out of the draft"; if !(__mbt_aa_20800 == __mbt_aa_20801) { panic("assert_eq failed at pdf_marks_wbtest.mbt:157" + ": " + __mbt_aa_20802) } }
+  { let __mbt_aa_20803 = draft.quotes.get().length(); let __mbt_aa_20804 = 1; let __mbt_aa_20805 : String = "the other quote left"; if !(__mbt_aa_20803 == __mbt_aa_20804) { panic("assert_eq failed at pdf_marks_wbtest.mbt:158" + ": " + __mbt_aa_20805) } }
+  { let __mbt_aa_20806 = v.pdf_notes().length(); let __mbt_aa_20807 = 0; if !(__mbt_aa_20806 == __mbt_aa_20807) { panic("assert_eq failed at pdf_marks_wbtest.mbt:159") } }
 }
 
 ///|
@@ -191,19 +191,19 @@ test "a finger that moves scrolls the pages; one held picks the word under it" {
   let (t, v, x, y, w, h) = pdf_marks_tester(platform=2)
   let (px, py) = (x + 130.0 / 600.0 * w, y + 100.0 / 800.0 * h)
   t.drag(px, py + 120.0, px, py - 40.0)
-  { let __mbt_aa_20799 = v.pdf_marks.picked.get() is Option::None; let __mbt_aa_20800 : String = "a finger that moved picked nothing"; if !(__mbt_aa_20799) { panic("assertion failed at pdf_marks_wbtest.mbt:171: " + __mbt_aa_20800) } }
+  { let __mbt_aa_20808 = v.pdf_marks.picked.get() is Option::None; let __mbt_aa_20809 : String = "a finger that moved picked nothing"; if !(__mbt_aa_20808) { panic("assertion failed at pdf_marks_wbtest.mbt:171: " + __mbt_aa_20809) } }
   // (its fling over: the second page's line, where it is now)
   t.run_for(pdf_fling_over_ms)
   let second = t.drawn_images()[1]
-  { let __mbt_aa_20801 = second[1] < y + h; let __mbt_aa_20802 : String = "it scrolled"; if !(__mbt_aa_20801) { panic("assertion failed at pdf_marks_wbtest.mbt:175: " + __mbt_aa_20802) } }
+  { let __mbt_aa_20810 = second[1] < y + h; let __mbt_aa_20811 : String = "it scrolled"; if !(__mbt_aa_20810) { panic("assertion failed at pdf_marks_wbtest.mbt:175: " + __mbt_aa_20811) } }
   let held_y = second[1] + 100.0 / 800.0 * second[3]
   t.touch(0, px, held_y)
   t.run_for(ui::long_press_ms + tap_hold_extra_ms)
   t.touch(2, px, held_y)
   t.draw()
   match v.pdf_marks.picked.get() {
-    Option::Some(what) => { let __mbt_aa_20803 = sfbase::pdf_words_of(v.pdf_marks.doc, what); let __mbt_aa_20804 = "second"; if !(__mbt_aa_20803 == __mbt_aa_20804) { panic("assert_eq failed at pdf_marks_wbtest.mbt:182") } }
-    Option::None => { let __mbt_aa_20805 = "held at \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = (px, held_y); mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1))]) })} on a page at \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = mbt_compat::arr_map(t.drawn_images(), fn(i) { (i[0], i[1], i[2], i[3]) }); let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push({ let __mbt_dbg_t_1 = __mbt_dbg_a_0[__mbt_dbg_i_0]; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.3))]) }); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}: nothing picked"; panic("abort: fail at pdf_marks_wbtest.mbt:183: " + __mbt_aa_20805) }
+    Option::Some(what) => { let __mbt_aa_20812 = sfbase::pdf_words_of(v.pdf_marks.doc, what); let __mbt_aa_20813 = "second"; if !(__mbt_aa_20812 == __mbt_aa_20813) { panic("assert_eq failed at pdf_marks_wbtest.mbt:182") } }
+    Option::None => { let __mbt_aa_20814 = "held at \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = (px, held_y); mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1))]) })} on a page at \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = mbt_compat::arr_map(t.drawn_images(), fn(i) { (i[0], i[1], i[2], i[3]) }); let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push({ let __mbt_dbg_t_1 = __mbt_dbg_a_0[__mbt_dbg_i_0]; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.3))]) }); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}: nothing picked"; panic("abort: fail at pdf_marks_wbtest.mbt:183: " + __mbt_aa_20814) }
   }
 }
 
@@ -226,26 +226,26 @@ test "wide: the notes stand at the pages' side; a card opens its note, its bin t
   let (t, v, x, y, w, h) = pdf_marks_tester(w=1280.0)
   pdf_note_made(t, x, y, w, h, said="改短一点")
   t.draw()
-  { let __mbt_aa_20806 = t.find("1 条标注") is Some(_); let __mbt_aa_20807 : String = "the column's head"; if !(__mbt_aa_20806) { panic("assertion failed at pdf_marks_wbtest.mbt:204: " + __mbt_aa_20807) } }
-  { let __mbt_aa_20808 = t.find("first page") is Some(_) && t.find("改短一点") is Some(_); let __mbt_aa_20809 : String = "the card: its words and its note"; if !(__mbt_aa_20808) { panic("assertion failed at pdf_marks_wbtest.mbt:205: " + __mbt_aa_20809) } }
+  { let __mbt_aa_20815 = t.find("1 条标注") is Some(_); let __mbt_aa_20816 : String = "the column's head"; if !(__mbt_aa_20815) { panic("assertion failed at pdf_marks_wbtest.mbt:204: " + __mbt_aa_20816) } }
+  { let __mbt_aa_20817 = t.find("first page") is Some(_) && t.find("改短一点") is Some(_); let __mbt_aa_20818 : String = "the card: its words and its note"; if !(__mbt_aa_20817) { panic("assertion failed at pdf_marks_wbtest.mbt:205: " + __mbt_aa_20818) } }
   // (the pages narrowed for the column, clear of it)
   let page = t.drawn_images()[0]
-  { let __mbt_aa_20810 = page[0] + page[2] <= 1280.0 - sfbase::doc_notes_side_w; let __mbt_aa_20811 : String = "the page clear of the column: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = page; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_20810) { panic("assertion failed at pdf_marks_wbtest.mbt:208: " + __mbt_aa_20811) } }
+  { let __mbt_aa_20819 = page[0] + page[2] <= 1280.0 - sfbase::doc_notes_side_w; let __mbt_aa_20820 : String = "the page clear of the column: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = page; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_20819) { panic("assertion failed at pdf_marks_wbtest.mbt:208: " + __mbt_aa_20820) } }
   // (no bar at the foot: the column has the keys)
-  { let __mbt_aa_20812 = t.find("回到输入框发送") is Some(_); if !(__mbt_aa_20812) { panic("assertion failed at pdf_marks_wbtest.mbt:210: expected true") } }
+  { let __mbt_aa_20821 = t.find("回到输入框发送") is Some(_); if !(__mbt_aa_20821) { panic("assertion failed at pdf_marks_wbtest.mbt:210: expected true") } }
   t.tap_text("改短一点")
-  { let __mbt_aa_20813 = v.pdf_marks.writing.get(); let __mbt_aa_20814 = v.pdf_notes()[0].id; let __mbt_aa_20815 : String = "the card opened its note"; if !(__mbt_aa_20813 == __mbt_aa_20814) { panic("assert_eq failed at pdf_marks_wbtest.mbt:212" + ": " + __mbt_aa_20815) } }
-  { let __mbt_aa_20816 = v.pdf_marks.note.text(); let __mbt_aa_20817 = "改短一点"; if !(__mbt_aa_20816 == __mbt_aa_20817) { panic("assert_eq failed at pdf_marks_wbtest.mbt:213") } }
+  { let __mbt_aa_20822 = v.pdf_marks.writing.get(); let __mbt_aa_20823 = v.pdf_notes()[0].id; let __mbt_aa_20824 : String = "the card opened its note"; if !(__mbt_aa_20822 == __mbt_aa_20823) { panic("assert_eq failed at pdf_marks_wbtest.mbt:212" + ": " + __mbt_aa_20824) } }
+  { let __mbt_aa_20825 = v.pdf_marks.note.text(); let __mbt_aa_20826 = "改短一点"; if !(__mbt_aa_20825 == __mbt_aa_20826) { panic("assert_eq failed at pdf_marks_wbtest.mbt:213") } }
   let (kx, ky, kw, kh) = t.get(.Button, label="完成").rect
   t.tap(kx + kw / 2.0, ky + kh / 2.0)
   let bins = t.all(.Button, label="删除批注")
-  { let __mbt_aa_20818 = bins.length() >= 1; let __mbt_aa_20819 : String = "the card's bin"; if !(__mbt_aa_20818) { panic("assertion failed at pdf_marks_wbtest.mbt:217: " + __mbt_aa_20819) } }
+  { let __mbt_aa_20827 = bins.length() >= 1; let __mbt_aa_20828 : String = "the card's bin"; if !(__mbt_aa_20827) { panic("assertion failed at pdf_marks_wbtest.mbt:217: " + __mbt_aa_20828) } }
   let (bx, by, bw, bh) = bins[0].rect
   t.tap(bx + bw / 2.0, by + bh / 2.0)
-  { let __mbt_aa_20820 = v.pdf_notes().length(); let __mbt_aa_20821 = 0; let __mbt_aa_20822 : String = "taken off"; if !(__mbt_aa_20820 == __mbt_aa_20821) { panic("assert_eq failed at pdf_marks_wbtest.mbt:220" + ": " + __mbt_aa_20822) } }
-  { let __mbt_aa_20823 = pdf_draft_quotes().length(); let __mbt_aa_20824 = 0; let __mbt_aa_20825 : String = "out of the draft"; if !(__mbt_aa_20823 == __mbt_aa_20824) { panic("assert_eq failed at pdf_marks_wbtest.mbt:221" + ": " + __mbt_aa_20825) } }
+  { let __mbt_aa_20829 = v.pdf_notes().length(); let __mbt_aa_20830 = 0; let __mbt_aa_20831 : String = "taken off"; if !(__mbt_aa_20829 == __mbt_aa_20830) { panic("assert_eq failed at pdf_marks_wbtest.mbt:220" + ": " + __mbt_aa_20831) } }
+  { let __mbt_aa_20832 = pdf_draft_quotes().length(); let __mbt_aa_20833 = 0; let __mbt_aa_20834 : String = "out of the draft"; if !(__mbt_aa_20832 == __mbt_aa_20833) { panic("assert_eq failed at pdf_marks_wbtest.mbt:221" + ": " + __mbt_aa_20834) } }
   t.draw()
-  { let __mbt_aa_20826 = t.find("1 条标注") is Option::None; let __mbt_aa_20827 : String = "the column gone with the last note"; if !(__mbt_aa_20826) { panic("assertion failed at pdf_marks_wbtest.mbt:223: " + __mbt_aa_20827) } }
+  { let __mbt_aa_20835 = t.find("1 条标注") is Option::None; let __mbt_aa_20836 : String = "the column gone with the last note"; if !(__mbt_aa_20835) { panic("assertion failed at pdf_marks_wbtest.mbt:223: " + __mbt_aa_20836) } }
 }
 
 ///|
@@ -259,23 +259,23 @@ test "narrow: a count at the foot opens the notes in a sheet; a row opens its no
   t.hold_move(x + 199.5 / 600.0 * w, py)
   t.touch(2, x + 199.5 / 600.0 * w, py)
   t.draw()
-  { let __mbt_aa_20828 = v.pdf_marks.picked.get(); let __mbt_aa_20829 : String = "held and slid: the words"; if !(__mbt_aa_20828 == Option::Some(sfbase::PdfPicked::Words(0, 0, 0, 10))) { panic("assert_eq failed at pdf_marks_wbtest.mbt:237" + ": " + __mbt_aa_20829) } }
+  { let __mbt_aa_20837 = v.pdf_marks.picked.get(); let __mbt_aa_20838 : String = "held and slid: the words"; if !(__mbt_aa_20837 == Option::Some(sfbase::PdfPicked::Words(0, 0, 0, 10))) { panic("assert_eq failed at pdf_marks_wbtest.mbt:237" + ": " + __mbt_aa_20838) } }
   t.tap_text("批注")
   t.type_text("这里")
   let (kx, ky, kw, kh) = t.get(.Button, label="完成").rect
   t.tap(kx + kw / 2.0, ky + kh / 2.0)
   t.draw()
   // (the foot: the count and 去发送, no column at this width)
-  { let __mbt_aa_20830 = t.find("1 条标注") is Some(_) && t.find("去发送") is Some(_); let __mbt_aa_20831 : String = "the foot's count and 去发送"; if !(__mbt_aa_20830) { panic("assertion failed at pdf_marks_wbtest.mbt:244: " + __mbt_aa_20831) } }
+  { let __mbt_aa_20839 = t.find("1 条标注") is Some(_) && t.find("去发送") is Some(_); let __mbt_aa_20840 : String = "the foot's count and 去发送"; if !(__mbt_aa_20839) { panic("assertion failed at pdf_marks_wbtest.mbt:244: " + __mbt_aa_20840) } }
   t.tap_text("1 条标注")
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_20832 = t.find("第 1 页") is Some(_) && t.find("这里") is Some(_); let __mbt_aa_20833 : String = "the sheet's row"; if !(__mbt_aa_20832) { panic("assertion failed at pdf_marks_wbtest.mbt:247: " + __mbt_aa_20833) } }
+  { let __mbt_aa_20841 = t.find("第 1 页") is Some(_) && t.find("这里") is Some(_); let __mbt_aa_20842 : String = "the sheet's row"; if !(__mbt_aa_20841) { panic("assertion failed at pdf_marks_wbtest.mbt:247: " + __mbt_aa_20842) } }
   t.tap_text("这里")
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_20834 = v.pdf_marks.writing.get(); let __mbt_aa_20835 = v.pdf_notes()[0].id; let __mbt_aa_20836 : String = "the row opened its note"; if !(__mbt_aa_20834 == __mbt_aa_20835) { panic("assert_eq failed at pdf_marks_wbtest.mbt:250" + ": " + __mbt_aa_20836) } }
+  { let __mbt_aa_20843 = v.pdf_marks.writing.get(); let __mbt_aa_20844 = v.pdf_notes()[0].id; let __mbt_aa_20845 : String = "the row opened its note"; if !(__mbt_aa_20843 == __mbt_aa_20844) { panic("assert_eq failed at pdf_marks_wbtest.mbt:250" + ": " + __mbt_aa_20845) } }
   // (the sheet gone, its note's field still takes what is typed)
   t.type_text("，短些")
-  { let __mbt_aa_20837 = v.pdf_marks.note.text(); let __mbt_aa_20838 = "这里，短些"; let __mbt_aa_20839 : String = "written on as the sheet went"; if !(__mbt_aa_20837 == __mbt_aa_20838) { panic("assert_eq failed at pdf_marks_wbtest.mbt:253" + ": " + __mbt_aa_20839) } }
+  { let __mbt_aa_20846 = v.pdf_marks.note.text(); let __mbt_aa_20847 = "这里，短些"; let __mbt_aa_20848 : String = "written on as the sheet went"; if !(__mbt_aa_20846 == __mbt_aa_20847) { panic("assert_eq failed at pdf_marks_wbtest.mbt:253" + ": " + __mbt_aa_20848) } }
 }
 
 ///|
@@ -290,10 +290,10 @@ test "a finger held off the words frames an area as it slides" {
   t.draw()
   match v.pdf_marks.picked.get() {
     Option::Some(.Area(0, x0, y0, x1, y1)) =>
-    { let __mbt_aa_20840 = (x0 - 0.3).abs() < 0.02 && (y0 - 0.5).abs() < 0.02 && (x1 - 0.7).abs() < 0.02 && (y1 - 0.6).abs() < 0.02; if !(__mbt_aa_20840) { panic("assertion failed at pdf_marks_wbtest.mbt:268: expected true") } }
-    other => { let __mbt_aa_20841 = "picked \{mbt_compat::mbt_debug_render(match (other) { Some(__mbt_dbg_o_0) => mbt_compat::mbt_debug_some(((__mbt_dbg_o_0).__mbt_debug_repr())), None => mbt_compat::mbt_debug_none() })}"; panic("abort: fail at pdf_marks_wbtest.mbt:269: " + __mbt_aa_20841) }
+    { let __mbt_aa_20849 = (x0 - 0.3).abs() < 0.02 && (y0 - 0.5).abs() < 0.02 && (x1 - 0.7).abs() < 0.02 && (y1 - 0.6).abs() < 0.02; if !(__mbt_aa_20849) { panic("assertion failed at pdf_marks_wbtest.mbt:268: expected true") } }
+    other => { let __mbt_aa_20850 = "picked \{mbt_compat::mbt_debug_render(match (other) { Some(__mbt_dbg_o_0) => mbt_compat::mbt_debug_some(((__mbt_dbg_o_0).__mbt_debug_repr())), None => mbt_compat::mbt_debug_none() })}"; panic("abort: fail at pdf_marks_wbtest.mbt:269: " + __mbt_aa_20850) }
   }
-  { let __mbt_aa_20842 = t.find("批注") is Some(_); let __mbt_aa_20843 : String = "its bar"; if !(__mbt_aa_20842) { panic("assertion failed at pdf_marks_wbtest.mbt:271: " + __mbt_aa_20843) } }
+  { let __mbt_aa_20851 = t.find("批注") is Some(_); let __mbt_aa_20852 : String = "its bar"; if !(__mbt_aa_20851) { panic("assertion failed at pdf_marks_wbtest.mbt:271: " + __mbt_aa_20852) } }
 }
 
 ///|
@@ -312,7 +312,7 @@ test "wide: doc_notes_side_node uses single-layer liquid panel glass with outsid
     t.set_dark(dark)
     ui::set_glass_solid(Option::None)
     t.draw()
-    { let __mbt_aa_20844 = sf::theme().dark; let __mbt_aa_20845 = dark; let __mbt_aa_20846 : String = "\{at}: theme().dark must match"; if !(__mbt_aa_20844 == __mbt_aa_20845) { panic("assert_eq failed at pdf_marks_wbtest.mbt:290" + ": " + __mbt_aa_20846) } }
+    { let __mbt_aa_20853 = sf::theme().dark; let __mbt_aa_20854 = dark; let __mbt_aa_20855 : String = "\{at}: theme().dark must match"; if !(__mbt_aa_20853 == __mbt_aa_20854) { panic("assert_eq failed at pdf_marks_wbtest.mbt:290" + ": " + __mbt_aa_20855) } }
     pdf_note_made(t, x, y, w, h, said=long_comment)
     t.run_for(ui::move_most_ms)
     // Side panel lies on the right (`x >= 1280 - doc_notes_side_w - 24`)
@@ -325,20 +325,20 @@ test "wide: doc_notes_side_node uses single-layer liquid panel glass with outsid
     .any(fn(a) {
       a.length() > 12 && a[5] == 2.0 && a[12] == 1.0 && a[0] >= side_x_min && (a[2] - sfbase::doc_notes_side_w).abs() < 2.0
     })
-    { let __mbt_aa_20847 = (at, side_glass.length(), side_liquid.length(), side_outside_shadow); let __mbt_aa_20848 = (at, 1, 1, true); if !(__mbt_aa_20847 == __mbt_aa_20848) { panic("assert_eq failed at pdf_marks_wbtest.mbt:303") } }
-    { let __mbt_aa_20849 = mbt_compat::arr_filter(t.corner_faults(), fn(f) { f.contains("doc_notes_node") }); let __mbt_aa_20850 : String = "\{at}: glass corner faults"; if !(__mbt_aa_20849 == []) { panic("assert_eq failed at pdf_marks_wbtest.mbt:304" + ": " + __mbt_aa_20850) } }
+    { let __mbt_aa_20856 = (at, side_glass.length(), side_liquid.length(), side_outside_shadow); let __mbt_aa_20857 = (at, 1, 1, true); if !(__mbt_aa_20856 == __mbt_aa_20857) { panic("assert_eq failed at pdf_marks_wbtest.mbt:303") } }
+    { let __mbt_aa_20858 = mbt_compat::arr_filter(t.corner_faults(), fn(f) { f.contains("doc_notes_node") }); let __mbt_aa_20859 : String = "\{at}: glass corner faults"; if !(__mbt_aa_20858 == []) { panic("assert_eq failed at pdf_marks_wbtest.mbt:304" + ": " + __mbt_aa_20859) } }
 
     // MBUI_GLASS=solid fallback: 0 glass on side panel + 1pt border
     ui::set_glass_solid(Some(true))
     t.draw()
     t.run_for(ui::move_most_ms)
-    { let __mbt_aa_20851 = sf::theme().dark; let __mbt_aa_20852 = dark; let __mbt_aa_20853 : String = "\{at}: solid theme().dark must match"; if !(__mbt_aa_20851 == __mbt_aa_20852) { panic("assert_eq failed at pdf_marks_wbtest.mbt:310" + ": " + __mbt_aa_20853) } }
+    { let __mbt_aa_20860 = sf::theme().dark; let __mbt_aa_20861 = dark; let __mbt_aa_20862 : String = "\{at}: solid theme().dark must match"; if !(__mbt_aa_20860 == __mbt_aa_20861) { panic("assert_eq failed at pdf_marks_wbtest.mbt:310" + ": " + __mbt_aa_20862) } }
     let solid_glass = mbt_compat::arr_filter(t.drawn_glass(), fn(g) { g.0 >= side_x_min && (g.2 - sfbase::doc_notes_side_w).abs() < 2.0 })
 
     let solid_edges = mbt_compat::arr_map(mbt_compat::arr_filter(t
       .boxes_held(), fn(b) { b.border_w >= 0.9 && b.x >= side_x_min && (b.w - sfbase::doc_notes_side_w).abs() < 2.0 }), fn(b) { b.border_w })
 
-    { let __mbt_aa_20854 = (at, solid_glass.length(), solid_edges); let __mbt_aa_20855 = (at, 0, [1.0]); if !(__mbt_aa_20854 == __mbt_aa_20855) { panic("assert_eq failed at pdf_marks_wbtest.mbt:316") } }
+    { let __mbt_aa_20863 = (at, solid_glass.length(), solid_edges); let __mbt_aa_20864 = (at, 0, [1.0]); if !(__mbt_aa_20863 == __mbt_aa_20864) { panic("assert_eq failed at pdf_marks_wbtest.mbt:316") } }
     ui::set_glass_solid(Option::None)
   }
 
@@ -349,7 +349,7 @@ test "wide: doc_notes_side_node uses single-layer liquid panel glass with outsid
   t.set_dark(false)
   ui::set_glass_solid(Option::None)
   t.draw()
-  { let __mbt_aa_20856 = sf::theme().dark; let __mbt_aa_20857 = false; if !(__mbt_aa_20856 == __mbt_aa_20857) { panic("assert_eq failed at pdf_marks_wbtest.mbt:327") } }
+  { let __mbt_aa_20865 = sf::theme().dark; let __mbt_aa_20866 = false; if !(__mbt_aa_20865 == __mbt_aa_20866) { panic("assert_eq failed at pdf_marks_wbtest.mbt:327") } }
   pdf_note_made(t, x, y, w, h, said=long_comment)
   t.set_font_scale(1.3)
   t.resize(1280.0, 420.0)
@@ -358,13 +358,13 @@ test "wide: doc_notes_side_node uses single-layer liquid panel glass with outsid
   let send_btn = t.get(.Button, label="回到输入框发送")
   let del_btn = t.all(.Button, label="删除批注")[0]
   // Side heading ("1 条标注") left edge must align with first note card left edge (<= 0.5pt, zero inset shift)
-  match ({ let __mbt_ap_20859 = mbt_compat::arr_filter(t.words(), fn(wd) { wd.0.contains("条标注") }); if __mbt_ap_20859.length() >= 1 { let __mbt_el_20860 = __mbt_ap_20859[0]; { let (_, head_x, _, _, _, _) = __mbt_el_20860; Option::Some({
+  match ({ let __mbt_ap_20868 = mbt_compat::arr_filter(t.words(), fn(wd) { wd.0.contains("条标注") }); if __mbt_ap_20868.length() >= 1 { let __mbt_el_20869 = __mbt_ap_20868[0]; { let (_, head_x, _, _, _, _) = __mbt_el_20869; Option::Some({
 
     let note_card = t.get(.Button, label="第 1 页 first page")
-    { let __mbt_aa_20861 = (head_x - note_card.rect.0).abs() <= 0.5; let __mbt_aa_20862 : String = "side heading left \{mbt_compat::double_to_string(head_x)} must align with first note card left \{mbt_compat::double_to_string(note_card.rect.0)} (<= 0.5pt)"; if !(__mbt_aa_20861) { panic("assertion failed at pdf_marks_wbtest.mbt:340: " + __mbt_aa_20862) } }
-    { let __mbt_aa_20863 = clear_btn.rect.1 >= 0.0 && clear_btn.rect.1 + clear_btn.rect.3 <= 420.0; let __mbt_aa_20864 : String = "clear btn visible in short window"; if !(__mbt_aa_20863) { panic("assertion failed at pdf_marks_wbtest.mbt:344: " + __mbt_aa_20864) } }
-    { let __mbt_aa_20865 = send_btn.rect.1 >= 0.0 && send_btn.rect.1 + send_btn.rect.3 <= 420.0; let __mbt_aa_20866 : String = "send btn visible in short window"; if !(__mbt_aa_20865) { panic("assertion failed at pdf_marks_wbtest.mbt:345: " + __mbt_aa_20866) } }
-    { let __mbt_aa_20867 = del_btn.rect.1 >= 0.0 && del_btn.rect.1 + del_btn.rect.3 <= 420.0; let __mbt_aa_20868 : String = "top delete btn visible in short window"; if !(__mbt_aa_20867) { panic("assertion failed at pdf_marks_wbtest.mbt:346: " + __mbt_aa_20868) } }
+    { let __mbt_aa_20870 = (head_x - note_card.rect.0).abs() <= 0.5; let __mbt_aa_20871 : String = "side heading left \{mbt_compat::double_to_string(head_x)} must align with first note card left \{mbt_compat::double_to_string(note_card.rect.0)} (<= 0.5pt)"; if !(__mbt_aa_20870) { panic("assertion failed at pdf_marks_wbtest.mbt:340: " + __mbt_aa_20871) } }
+    { let __mbt_aa_20872 = clear_btn.rect.1 >= 0.0 && clear_btn.rect.1 + clear_btn.rect.3 <= 420.0; let __mbt_aa_20873 : String = "clear btn visible in short window"; if !(__mbt_aa_20872) { panic("assertion failed at pdf_marks_wbtest.mbt:344: " + __mbt_aa_20873) } }
+    { let __mbt_aa_20874 = send_btn.rect.1 >= 0.0 && send_btn.rect.1 + send_btn.rect.3 <= 420.0; let __mbt_aa_20875 : String = "send btn visible in short window"; if !(__mbt_aa_20874) { panic("assertion failed at pdf_marks_wbtest.mbt:345: " + __mbt_aa_20875) } }
+    { let __mbt_aa_20876 = del_btn.rect.1 >= 0.0 && del_btn.rect.1 + del_btn.rect.3 <= 420.0; let __mbt_aa_20877 : String = "top delete btn visible in short window"; if !(__mbt_aa_20876) { panic("assertion failed at pdf_marks_wbtest.mbt:346: " + __mbt_aa_20877) } }
     // Step with t.tab() until top "删除批注" and bottom "回到输入框发送" each receive focus,
     // verifying live frame visibility, 0 faults (both doc_notes_node & viewer_marks_node),
     // and that the theme outer focus ring is actually drawn with all 4 edges unclipped inside [0, 1280] × [0, 420].
@@ -396,16 +396,16 @@ test "wide: doc_notes_side_node uses single-layer liquid panel glass with outsid
           (a[3] - exp_h).abs() < 3.0
       })
 
-      match ({ let __mbt_ap_20870 = rings; if __mbt_ap_20870.length() >= 1 { let ring = __mbt_ap_20870[0]; Option::Some({
+      match ({ let __mbt_ap_20879 = rings; if __mbt_ap_20879.length() >= 1 { let ring = __mbt_ap_20879[0]; Option::Some({
 
         let rx0 = ring[0]
         let ry0 = ring[1]
         let rx1 = ring[0] + ring[2]
         let ry1 = ring[1] + ring[3]
-        { let __mbt_aa_20871 = rx0 >= 0.0 && ry0 >= 0.0 && rx1 <= 1280.0 && ry1 <= 420.0; let __mbt_aa_20872 : String = "focus ring for \{label} outside viewport: (\{mbt_compat::double_to_string(rx0)},\{mbt_compat::double_to_string(ry0)})..(\{mbt_compat::double_to_string(rx1)},\{mbt_compat::double_to_string(ry1)})"; if !(__mbt_aa_20871) { panic("assertion failed at pdf_marks_wbtest.mbt:385: " + __mbt_aa_20872) } }
-        { let __mbt_aa_20873 = rx0 >= ring[16] - 0.5 && ry0 >= ring[17] - 0.5 && rx1 <= ring[18] + 0.5 && ry1 <= ring[19] + 0.5; let __mbt_aa_20874 : String = "focus ring for \{label} clipped: ring=(\{mbt_compat::double_to_string(rx0)},\{mbt_compat::double_to_string(ry0)})..(\{mbt_compat::double_to_string(rx1)},\{mbt_compat::double_to_string(ry1)}) clip=(\{mbt_compat::double_to_string(ring[16])},\{mbt_compat::double_to_string(ring[17])})..(\{mbt_compat::double_to_string(ring[18])},\{mbt_compat::double_to_string(ring[19])})"; if !(__mbt_aa_20873) { panic("assertion failed at pdf_marks_wbtest.mbt:389: " + __mbt_aa_20874) } }
-      }) } else { Option::None } }) { Option::Some(__mbt_gv_20875) => __mbt_gv_20875, Option::None => {
-        { let __mbt_aa_20869 = "focus ring not drawn for \{label} rect=\{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = rect; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.3))]) })} expected=(\{mbt_compat::double_to_string(exp_x)},\{mbt_compat::double_to_string(exp_y)},\{mbt_compat::double_to_string(exp_w)},\{mbt_compat::double_to_string(exp_h)})"; panic("abort: fail at pdf_marks_wbtest.mbt:379: " + __mbt_aa_20869) }
+        { let __mbt_aa_20880 = rx0 >= 0.0 && ry0 >= 0.0 && rx1 <= 1280.0 && ry1 <= 420.0; let __mbt_aa_20881 : String = "focus ring for \{label} outside viewport: (\{mbt_compat::double_to_string(rx0)},\{mbt_compat::double_to_string(ry0)})..(\{mbt_compat::double_to_string(rx1)},\{mbt_compat::double_to_string(ry1)})"; if !(__mbt_aa_20880) { panic("assertion failed at pdf_marks_wbtest.mbt:385: " + __mbt_aa_20881) } }
+        { let __mbt_aa_20882 = rx0 >= ring[16] - 0.5 && ry0 >= ring[17] - 0.5 && rx1 <= ring[18] + 0.5 && ry1 <= ring[19] + 0.5; let __mbt_aa_20883 : String = "focus ring for \{label} clipped: ring=(\{mbt_compat::double_to_string(rx0)},\{mbt_compat::double_to_string(ry0)})..(\{mbt_compat::double_to_string(rx1)},\{mbt_compat::double_to_string(ry1)}) clip=(\{mbt_compat::double_to_string(ring[16])},\{mbt_compat::double_to_string(ring[17])})..(\{mbt_compat::double_to_string(ring[18])},\{mbt_compat::double_to_string(ring[19])})"; if !(__mbt_aa_20882) { panic("assertion failed at pdf_marks_wbtest.mbt:389: " + __mbt_aa_20883) } }
+      }) } else { Option::None } }) { Option::Some(__mbt_gv_20884) => __mbt_gv_20884, Option::None => {
+        { let __mbt_aa_20878 = "focus ring not drawn for \{label} rect=\{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = rect; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.3))]) })} expected=(\{mbt_compat::double_to_string(exp_x)},\{mbt_compat::double_to_string(exp_y)},\{mbt_compat::double_to_string(exp_w)},\{mbt_compat::double_to_string(exp_h)})"; panic("abort: fail at pdf_marks_wbtest.mbt:379: " + __mbt_aa_20878) }
       } }
     }
     let mut hit_top = false
@@ -415,16 +415,16 @@ test "wide: doc_notes_side_node uses single-layer liquid panel glass with outsid
       match t.focused() {
         Some(s) if s.label == "删除批注" => {
           hit_top = true
-          { let __mbt_aa_20876 = s.rect.1 >= 0.0 && s.rect.1 + s.rect.3 <= 420.0; let __mbt_aa_20877 : String = "focused top btn in [0,420]: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = s.rect; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.3))]) })}"; if !(__mbt_aa_20876) { panic("assertion failed at pdf_marks_wbtest.mbt:401: " + __mbt_aa_20877) } }
-          { let __mbt_aa_20878 = mbt_compat::arr_filter(t.corner_faults(), fn(f) { f.contains("doc_notes_node") || f.contains("viewer_marks_node") }); let __mbt_aa_20879 : String = "focused top btn corner faults"; if !(__mbt_aa_20878 == []) { panic("assert_eq failed at pdf_marks_wbtest.mbt:402" + ": " + __mbt_aa_20879) } }
-          { let __mbt_aa_20880 = mbt_compat::arr_filter(t.focus_visible_faults(), fn(f) { f.contains("doc_notes_node") || f.contains("viewer_marks_node") }); let __mbt_aa_20881 : String = "focused top btn focus visible"; if !(__mbt_aa_20880 == []) { panic("assert_eq failed at pdf_marks_wbtest.mbt:407" + ": " + __mbt_aa_20881) } }
+          { let __mbt_aa_20885 = s.rect.1 >= 0.0 && s.rect.1 + s.rect.3 <= 420.0; let __mbt_aa_20886 : String = "focused top btn in [0,420]: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = s.rect; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.3))]) })}"; if !(__mbt_aa_20885) { panic("assertion failed at pdf_marks_wbtest.mbt:401: " + __mbt_aa_20886) } }
+          { let __mbt_aa_20887 = mbt_compat::arr_filter(t.corner_faults(), fn(f) { f.contains("doc_notes_node") || f.contains("viewer_marks_node") }); let __mbt_aa_20888 : String = "focused top btn corner faults"; if !(__mbt_aa_20887 == []) { panic("assert_eq failed at pdf_marks_wbtest.mbt:402" + ": " + __mbt_aa_20888) } }
+          { let __mbt_aa_20889 = mbt_compat::arr_filter(t.focus_visible_faults(), fn(f) { f.contains("doc_notes_node") || f.contains("viewer_marks_node") }); let __mbt_aa_20890 : String = "focused top btn focus visible"; if !(__mbt_aa_20889 == []) { panic("assert_eq failed at pdf_marks_wbtest.mbt:407" + ": " + __mbt_aa_20890) } }
           check_focus_ring("删除批注", s.rect)
         }
         Some(s) if s.label == "回到输入框发送" => {
           hit_bottom = true
-          { let __mbt_aa_20882 = s.rect.1 >= 0.0 && s.rect.1 + s.rect.3 <= 420.0; let __mbt_aa_20883 : String = "focused bottom btn in [0,420]: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = s.rect; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.3))]) })}"; if !(__mbt_aa_20882) { panic("assertion failed at pdf_marks_wbtest.mbt:416: " + __mbt_aa_20883) } }
-          { let __mbt_aa_20884 = mbt_compat::arr_filter(t.corner_faults(), fn(f) { f.contains("doc_notes_node") || f.contains("viewer_marks_node") }); let __mbt_aa_20885 : String = "focused bottom btn corner faults"; if !(__mbt_aa_20884 == []) { panic("assert_eq failed at pdf_marks_wbtest.mbt:417" + ": " + __mbt_aa_20885) } }
-          { let __mbt_aa_20886 = mbt_compat::arr_filter(t.focus_visible_faults(), fn(f) { f.contains("doc_notes_node") || f.contains("viewer_marks_node") }); let __mbt_aa_20887 : String = "focused bottom btn focus visible"; if !(__mbt_aa_20886 == []) { panic("assert_eq failed at pdf_marks_wbtest.mbt:422" + ": " + __mbt_aa_20887) } }
+          { let __mbt_aa_20891 = s.rect.1 >= 0.0 && s.rect.1 + s.rect.3 <= 420.0; let __mbt_aa_20892 : String = "focused bottom btn in [0,420]: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = s.rect; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.3))]) })}"; if !(__mbt_aa_20891) { panic("assertion failed at pdf_marks_wbtest.mbt:416: " + __mbt_aa_20892) } }
+          { let __mbt_aa_20893 = mbt_compat::arr_filter(t.corner_faults(), fn(f) { f.contains("doc_notes_node") || f.contains("viewer_marks_node") }); let __mbt_aa_20894 : String = "focused bottom btn corner faults"; if !(__mbt_aa_20893 == []) { panic("assert_eq failed at pdf_marks_wbtest.mbt:417" + ": " + __mbt_aa_20894) } }
+          { let __mbt_aa_20895 = mbt_compat::arr_filter(t.focus_visible_faults(), fn(f) { f.contains("doc_notes_node") || f.contains("viewer_marks_node") }); let __mbt_aa_20896 : String = "focused bottom btn focus visible"; if !(__mbt_aa_20895 == []) { panic("assert_eq failed at pdf_marks_wbtest.mbt:422" + ": " + __mbt_aa_20896) } }
           check_focus_ring("回到输入框发送", s.rect)
         }
         _ => ()
@@ -433,11 +433,11 @@ test "wide: doc_notes_side_node uses single-layer liquid panel glass with outsid
         break
       }
     }
-    { let __mbt_aa_20888 = hit_top; let __mbt_aa_20889 : String = "Tab reached top 删除批注 button; last focused=\{t.focus_said()}"; if !(__mbt_aa_20888) { panic("assertion failed at pdf_marks_wbtest.mbt:435: " + __mbt_aa_20889) } }
-    { let __mbt_aa_20890 = hit_bottom; let __mbt_aa_20891 : String = "Tab reached bottom 回到输入框发送 button; last focused=\{t.focus_said()}"; if !(__mbt_aa_20890) { panic("assertion failed at pdf_marks_wbtest.mbt:436: " + __mbt_aa_20891) } }
+    { let __mbt_aa_20897 = hit_top; let __mbt_aa_20898 : String = "Tab reached top 删除批注 button; last focused=\{t.focus_said()}"; if !(__mbt_aa_20897) { panic("assertion failed at pdf_marks_wbtest.mbt:435: " + __mbt_aa_20898) } }
+    { let __mbt_aa_20899 = hit_bottom; let __mbt_aa_20900 : String = "Tab reached bottom 回到输入框发送 button; last focused=\{t.focus_said()}"; if !(__mbt_aa_20899) { panic("assertion failed at pdf_marks_wbtest.mbt:436: " + __mbt_aa_20900) } }
     ui::set_glass_solid(Option::None)
-  }) } } else { Option::None } }) { Option::Some(__mbt_gv_20892) => __mbt_gv_20892, Option::None => {
-    { let __mbt_aa_20858 = "side heading containing 条标注 not found"; panic("abort: fail at pdf_marks_wbtest.mbt:337: " + __mbt_aa_20858) }
+  }) } } else { Option::None } }) { Option::Some(__mbt_gv_20901) => __mbt_gv_20901, Option::None => {
+    { let __mbt_aa_20867 = "side heading containing 条标注 not found"; panic("abort: fail at pdf_marks_wbtest.mbt:337: " + __mbt_aa_20867) }
   } }
 }
 
@@ -493,22 +493,22 @@ test "two fingers zoom the pages round the point between them on Android and iOS
     t.touch(2, 145.0, 400.0)
     t.draw()
     let p = t.drawn_images()[0]
-    { let __mbt_aa_20893 = (p[2] - 2.0 * w0).abs() < 1.5 && (p[3] - 2.0 * h0).abs() < 1.5; let __mbt_aa_20894 : String = "\{at}: twice as large: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = p; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_20893) { panic("assertion failed at pdf_marks_wbtest.mbt:492: " + __mbt_aa_20894) } }
-    { let __mbt_aa_20895 = pdf_near(pdf_point(t, u, uv), (245.0, 400.0)); let __mbt_aa_20896 : String = "\{at}: the point under the fingers stayed under them: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = pdf_point(t, u, uv); mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1))]) })}"; if !(__mbt_aa_20895) { panic("assertion failed at pdf_marks_wbtest.mbt:493: " + __mbt_aa_20896) } }
-    { let __mbt_aa_20897 = v.awake; let __mbt_aa_20898 = awake; let __mbt_aa_20899 : String = "\{at}: the bars as they were"; if !(__mbt_aa_20897 == __mbt_aa_20898) { panic("assert_eq failed at pdf_marks_wbtest.mbt:494" + ": " + __mbt_aa_20899) } }
-    { let __mbt_aa_20900 = v.pdf_marks.picked.get() is Option::None; let __mbt_aa_20901 : String = "\{at}: nothing picked"; if !(__mbt_aa_20900) { panic("assertion failed at pdf_marks_wbtest.mbt:495: " + __mbt_aa_20901) } }
-    { let __mbt_aa_20902 = t.audit(); let __mbt_aa_20903 : String = "\{at}: zoomed"; if !(__mbt_aa_20902 == []) { panic("assert_eq failed at pdf_marks_wbtest.mbt:496" + ": " + __mbt_aa_20903) } }
+    { let __mbt_aa_20902 = (p[2] - 2.0 * w0).abs() < 1.5 && (p[3] - 2.0 * h0).abs() < 1.5; let __mbt_aa_20903 : String = "\{at}: twice as large: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = p; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_20902) { panic("assertion failed at pdf_marks_wbtest.mbt:492: " + __mbt_aa_20903) } }
+    { let __mbt_aa_20904 = pdf_near(pdf_point(t, u, uv), (245.0, 400.0)); let __mbt_aa_20905 : String = "\{at}: the point under the fingers stayed under them: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = pdf_point(t, u, uv); mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1))]) })}"; if !(__mbt_aa_20904) { panic("assertion failed at pdf_marks_wbtest.mbt:493: " + __mbt_aa_20905) } }
+    { let __mbt_aa_20906 = v.awake; let __mbt_aa_20907 = awake; let __mbt_aa_20908 : String = "\{at}: the bars as they were"; if !(__mbt_aa_20906 == __mbt_aa_20907) { panic("assert_eq failed at pdf_marks_wbtest.mbt:494" + ": " + __mbt_aa_20908) } }
+    { let __mbt_aa_20909 = v.pdf_marks.picked.get() is Option::None; let __mbt_aa_20910 : String = "\{at}: nothing picked"; if !(__mbt_aa_20909) { panic("assertion failed at pdf_marks_wbtest.mbt:495: " + __mbt_aa_20910) } }
+    { let __mbt_aa_20911 = t.audit(); let __mbt_aa_20912 : String = "\{at}: zoomed"; if !(__mbt_aa_20911 == []) { panic("assert_eq failed at pdf_marks_wbtest.mbt:496" + ": " + __mbt_aa_20912) } }
     // (one finger across: the pages across, flung on to their edge, the gap past it as large as they are: 24)
     let (x1, y1) = (p[0], p[1])
     t.drag(300.0, 500.0, 150.0, 500.0)
     t.run_for(pdf_fling_over_ms)
     let q = t.drawn_images()[0]
-    { let __mbt_aa_20904 = q[0] < x1 - 100.0 && (q[0] + q[2] - (390.0 - 24.0)).abs() < 0.5; let __mbt_aa_20905 : String = "\{at}: panned across to its edge: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = q; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_20904) { panic("assertion failed at pdf_marks_wbtest.mbt:502: " + __mbt_aa_20905) } }
-    { let __mbt_aa_20906 = (q[1] - y1).abs() < 0.5; let __mbt_aa_20907 : String = "\{at}: not up or down: \{mbt_compat::double_to_string(q[1])} from \{mbt_compat::double_to_string(y1)}"; if !(__mbt_aa_20906) { panic("assertion failed at pdf_marks_wbtest.mbt:503: " + __mbt_aa_20907) } }
+    { let __mbt_aa_20913 = q[0] < x1 - 100.0 && (q[0] + q[2] - (390.0 - 24.0)).abs() < 0.5; let __mbt_aa_20914 : String = "\{at}: panned across to its edge: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = q; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_20913) { panic("assertion failed at pdf_marks_wbtest.mbt:502: " + __mbt_aa_20914) } }
+    { let __mbt_aa_20915 = (q[1] - y1).abs() < 0.5; let __mbt_aa_20916 : String = "\{at}: not up or down: \{mbt_compat::double_to_string(q[1])} from \{mbt_compat::double_to_string(y1)}"; if !(__mbt_aa_20915) { panic("assertion failed at pdf_marks_wbtest.mbt:503: " + __mbt_aa_20916) } }
     // (and both ways at once: across back and up)
     t.drag(200.0, 600.0, 300.0, 480.0)
     let r = t.drawn_images()[0]
-    { let __mbt_aa_20908 = r[0] > q[0] + 50.0 && r[1] < q[1] - 50.0; let __mbt_aa_20909 : String = "\{at}: moved both ways: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = r; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })} from \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = q; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_20908) { panic("assertion failed at pdf_marks_wbtest.mbt:507: " + __mbt_aa_20909) } }
+    { let __mbt_aa_20917 = r[0] > q[0] + 50.0 && r[1] < q[1] - 50.0; let __mbt_aa_20918 : String = "\{at}: moved both ways: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = r; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })} from \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = q; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_20917) { panic("assertion failed at pdf_marks_wbtest.mbt:507: " + __mbt_aa_20918) } }
     t.run_for(pdf_fling_over_ms)
     // (pinched back in past fitted: fitted, centred again)
     t.touch(0, 95.0, 400.0)
@@ -522,7 +522,7 @@ test "two fingers zoom the pages round the point between them on Android and iOS
     t.touch(2, 95.0, 400.0)
     t.draw()
     let s = t.drawn_images()[0]
-    { let __mbt_aa_20910 = (s[2] - w0).abs() < 0.5 && (s[0] - x0).abs() < 0.5; let __mbt_aa_20911 : String = "\{at}: fitted again: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = s; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_20910) { panic("assertion failed at pdf_marks_wbtest.mbt:521: " + __mbt_aa_20911) } }
+    { let __mbt_aa_20919 = (s[2] - w0).abs() < 0.5 && (s[0] - x0).abs() < 0.5; let __mbt_aa_20920 : String = "\{at}: fitted again: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = s; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_20919) { panic("assertion failed at pdf_marks_wbtest.mbt:521: " + __mbt_aa_20920) } }
   }
 }
 
@@ -536,17 +536,17 @@ test "a finger's double tap zooms in to 2.5 times round it at once, high or low 
     t.advance(pdf_taps_apart_ms)
     t.tap(tx, ty)
     let p = t.drawn_images()[0]
-    { let __mbt_aa_20912 = (p[2] - 2.5 * w0).abs() < 1.5; let __mbt_aa_20913 : String = "\{mbt_compat::double_to_string(ty)}: 2.5 times at once: \{mbt_compat::double_to_string(p[2])}"; if !(__mbt_aa_20912) { panic("assertion failed at pdf_marks_wbtest.mbt:535: " + __mbt_aa_20913) } }
+    { let __mbt_aa_20921 = (p[2] - 2.5 * w0).abs() < 1.5; let __mbt_aa_20922 : String = "\{mbt_compat::double_to_string(ty)}: 2.5 times at once: \{mbt_compat::double_to_string(p[2])}"; if !(__mbt_aa_20921) { panic("assertion failed at pdf_marks_wbtest.mbt:535: " + __mbt_aa_20922) } }
     t.run_for(ui::move_most_ms)
-    { let __mbt_aa_20914 = pdf_near(pdf_point(t, u, uv), (tx, ty)); let __mbt_aa_20915 : String = "\{mbt_compat::double_to_string(ty)}: round the tap: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = pdf_point(t, u, uv); mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1))]) })}"; if !(__mbt_aa_20914) { panic("assertion failed at pdf_marks_wbtest.mbt:537: " + __mbt_aa_20915) } }
-    { let __mbt_aa_20916 = t.audit(); if !(__mbt_aa_20916 == []) { panic("assert_eq failed at pdf_marks_wbtest.mbt:538") } }
+    { let __mbt_aa_20923 = pdf_near(pdf_point(t, u, uv), (tx, ty)); let __mbt_aa_20924 : String = "\{mbt_compat::double_to_string(ty)}: round the tap: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = pdf_point(t, u, uv); mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1))]) })}"; if !(__mbt_aa_20923) { panic("assertion failed at pdf_marks_wbtest.mbt:537: " + __mbt_aa_20924) } }
+    { let __mbt_aa_20925 = t.audit(); if !(__mbt_aa_20925 == []) { panic("assert_eq failed at pdf_marks_wbtest.mbt:538") } }
     t.tap(tx, ty)
     t.advance(pdf_taps_apart_ms)
     t.tap(tx, ty)
     t.run_for(ui::move_most_ms)
     let q = t.drawn_images()[0]
-    { let __mbt_aa_20917 = (q[2] - w0).abs() < 0.5 && (q[0] - x0).abs() < 0.5; let __mbt_aa_20918 : String = "\{mbt_compat::double_to_string(ty)}: back: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = q; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_20917) { panic("assertion failed at pdf_marks_wbtest.mbt:544: " + __mbt_aa_20918) } }
-    { let __mbt_aa_20919 = pdf_near(pdf_point(t, u, uv), (tx, ty)); let __mbt_aa_20920 : String = "\{mbt_compat::double_to_string(ty)}: back round the tap: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = pdf_point(t, u, uv); mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1))]) })}"; if !(__mbt_aa_20919) { panic("assertion failed at pdf_marks_wbtest.mbt:545: " + __mbt_aa_20920) } }
+    { let __mbt_aa_20926 = (q[2] - w0).abs() < 0.5 && (q[0] - x0).abs() < 0.5; let __mbt_aa_20927 : String = "\{mbt_compat::double_to_string(ty)}: back: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = q; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_20926) { panic("assertion failed at pdf_marks_wbtest.mbt:544: " + __mbt_aa_20927) } }
+    { let __mbt_aa_20928 = pdf_near(pdf_point(t, u, uv), (tx, ty)); let __mbt_aa_20929 : String = "\{mbt_compat::double_to_string(ty)}: back round the tap: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = pdf_point(t, u, uv); mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1))]) })}"; if !(__mbt_aa_20928) { panic("assertion failed at pdf_marks_wbtest.mbt:545: " + __mbt_aa_20929) } }
     t.assert_idle()
   }
 }
@@ -559,17 +559,17 @@ test "zoomed in, a finger held picks the word under it" {
   t.tap(x0 + 130.0 / 600.0 * w0, y0 + 100.0 / 800.0 * h0)
   t.run_for(ui::move_most_ms)
   let (hx, hy) = pdf_point(t, 130.0 / 600.0, 100.0 / 800.0)
-  { let __mbt_aa_20921 = hx > 0.0 && hx < 390.0 && hy > 0.0 && hy < 844.0; let __mbt_aa_20922 : String = "the word in sight: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = (hx, hy); mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1))]) })}"; if !(__mbt_aa_20921) { panic("assertion failed at pdf_marks_wbtest.mbt:558: " + __mbt_aa_20922) } }
+  { let __mbt_aa_20930 = hx > 0.0 && hx < 390.0 && hy > 0.0 && hy < 844.0; let __mbt_aa_20931 : String = "the word in sight: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = (hx, hy); mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1))]) })}"; if !(__mbt_aa_20930) { panic("assertion failed at pdf_marks_wbtest.mbt:558: " + __mbt_aa_20931) } }
   t.touch(0, hx, hy)
   t.run_for(ui::long_press_ms + tap_hold_extra_ms)
   t.touch(2, hx, hy)
   t.draw()
   match v.pdf_marks.picked.get() {
-    Option::Some(what) => { let __mbt_aa_20923 = sfbase::pdf_words_of(v.pdf_marks.doc, what); let __mbt_aa_20924 = "first"; if !(__mbt_aa_20923 == __mbt_aa_20924) { panic("assert_eq failed at pdf_marks_wbtest.mbt:564") } }
-    Option::None => { let __mbt_aa_20925 = "held at \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = (hx, hy); mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1))]) })}: nothing picked"; panic("abort: fail at pdf_marks_wbtest.mbt:565: " + __mbt_aa_20925) }
+    Option::Some(what) => { let __mbt_aa_20932 = sfbase::pdf_words_of(v.pdf_marks.doc, what); let __mbt_aa_20933 = "first"; if !(__mbt_aa_20932 == __mbt_aa_20933) { panic("assert_eq failed at pdf_marks_wbtest.mbt:564") } }
+    Option::None => { let __mbt_aa_20934 = "held at \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = (hx, hy); mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1))]) })}: nothing picked"; panic("abort: fail at pdf_marks_wbtest.mbt:565: " + __mbt_aa_20934) }
   }
-  { let __mbt_aa_20926 = t.find("复制") is Some(_); let __mbt_aa_20927 : String = "what can be done with it"; if !(__mbt_aa_20926) { panic("assertion failed at pdf_marks_wbtest.mbt:567: " + __mbt_aa_20927) } }
-  { let __mbt_aa_20928 = t.audit(); if !(__mbt_aa_20928 == []) { panic("assert_eq failed at pdf_marks_wbtest.mbt:568") } }
+  { let __mbt_aa_20935 = t.find("复制") is Some(_); let __mbt_aa_20936 : String = "what can be done with it"; if !(__mbt_aa_20935) { panic("assertion failed at pdf_marks_wbtest.mbt:567: " + __mbt_aa_20936) } }
+  { let __mbt_aa_20937 = t.audit(); if !(__mbt_aa_20937 == []) { panic("assert_eq failed at pdf_marks_wbtest.mbt:568") } }
 }
 
 ///|
@@ -579,40 +579,40 @@ test "the wheel with ctrl zooms round the pointer, a plain one scrolls; + - 0 zo
   t.tap(px, py)
   t.tap(px, py)
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_20929 = (t.drawn_images()[0][2] - w0).abs() < 0.5; let __mbt_aa_20930 : String = "a double click: as it was"; if !(__mbt_aa_20929) { panic("assertion failed at pdf_marks_wbtest.mbt:578: " + __mbt_aa_20930) } }
+  { let __mbt_aa_20938 = (t.drawn_images()[0][2] - w0).abs() < 0.5; let __mbt_aa_20939 : String = "a double click: as it was"; if !(__mbt_aa_20938) { panic("assertion failed at pdf_marks_wbtest.mbt:578: " + __mbt_aa_20939) } }
   t.wheel_with(px, py, 0.0, -300.0, ui::wheel_mod_ctrl)
   let k = dmath::exp(300.0 * sfbase::desk_wheel_rate)
   let o = t.drawn_images()[0]
-  { let __mbt_aa_20931 = (o[2] - k * w0).abs() < 1.5; let __mbt_aa_20932 : String = "zoomed by the wheel: \{mbt_compat::double_to_string(o[2])} of \{mbt_compat::double_to_string(w0)}"; if !(__mbt_aa_20931) { panic("assertion failed at pdf_marks_wbtest.mbt:582: " + __mbt_aa_20932) } }
-  { let __mbt_aa_20933 = pdf_near(pdf_point(t, 0.3, 0.4), (px, py)); let __mbt_aa_20934 : String = "round the pointer: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = pdf_point(t, 0.3, 0.4); mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1))]) })}"; if !(__mbt_aa_20933) { panic("assertion failed at pdf_marks_wbtest.mbt:583: " + __mbt_aa_20934) } }
+  { let __mbt_aa_20940 = (o[2] - k * w0).abs() < 1.5; let __mbt_aa_20941 : String = "zoomed by the wheel: \{mbt_compat::double_to_string(o[2])} of \{mbt_compat::double_to_string(w0)}"; if !(__mbt_aa_20940) { panic("assertion failed at pdf_marks_wbtest.mbt:582: " + __mbt_aa_20941) } }
+  { let __mbt_aa_20942 = pdf_near(pdf_point(t, 0.3, 0.4), (px, py)); let __mbt_aa_20943 : String = "round the pointer: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = pdf_point(t, 0.3, 0.4); mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1))]) })}"; if !(__mbt_aa_20942) { panic("assertion failed at pdf_marks_wbtest.mbt:583: " + __mbt_aa_20943) } }
   t.wheel_with(px, py, 0.0, -200.0, ui::wheel_mod_ctrl)
   let p = t.drawn_images()[0]
-  { let __mbt_aa_20935 = (p[2] - k * dmath::exp(200.0 * sfbase::desk_wheel_rate) * w0).abs() < 1.5; let __mbt_aa_20936 : String = "zoomed on: \{mbt_compat::double_to_string(p[2])}"; if !(__mbt_aa_20935) { panic("assertion failed at pdf_marks_wbtest.mbt:586: " + __mbt_aa_20936) } }
-  { let __mbt_aa_20937 = pdf_near(pdf_point(t, 0.3, 0.4), (px, py)); let __mbt_aa_20938 : String = "round the pointer on: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = pdf_point(t, 0.3, 0.4); mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1))]) })}"; if !(__mbt_aa_20937) { panic("assertion failed at pdf_marks_wbtest.mbt:587: " + __mbt_aa_20938) } }
+  { let __mbt_aa_20944 = (p[2] - k * dmath::exp(200.0 * sfbase::desk_wheel_rate) * w0).abs() < 1.5; let __mbt_aa_20945 : String = "zoomed on: \{mbt_compat::double_to_string(p[2])}"; if !(__mbt_aa_20944) { panic("assertion failed at pdf_marks_wbtest.mbt:586: " + __mbt_aa_20945) } }
+  { let __mbt_aa_20946 = pdf_near(pdf_point(t, 0.3, 0.4), (px, py)); let __mbt_aa_20947 : String = "round the pointer on: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = pdf_point(t, 0.3, 0.4); mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1))]) })}"; if !(__mbt_aa_20946) { panic("assertion failed at pdf_marks_wbtest.mbt:587: " + __mbt_aa_20947) } }
   // (a wheel across: the pages across)
   t.wheel_with(px, py, 120.0, 0.0, 0)
-  { let __mbt_aa_20939 = (t.drawn_images()[0][0] - (p[0] - 120.0)).abs() < 0.5; let __mbt_aa_20940 : String = "across by the wheel"; if !(__mbt_aa_20939) { panic("assertion failed at pdf_marks_wbtest.mbt:590: " + __mbt_aa_20940) } }
+  { let __mbt_aa_20948 = (t.drawn_images()[0][0] - (p[0] - 120.0)).abs() < 0.5; let __mbt_aa_20949 : String = "across by the wheel"; if !(__mbt_aa_20948) { panic("assertion failed at pdf_marks_wbtest.mbt:590: " + __mbt_aa_20949) } }
   t.wheel_with(px, py, -120.0, 0.0, 0)
   // (a plain wheel: up and down, as ever)
   t.wheel(px, py, 120.0)
   t.run_for(ui::move_most_ms)
   let q = t.drawn_images()[0]
-  { let __mbt_aa_20941 = q[1] < p[1] - 50.0 && (q[0] - p[0]).abs() < 0.5 && (q[2] - p[2]).abs() < 0.5; let __mbt_aa_20942 : String = "scrolled: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = q; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_20941) { panic("assertion failed at pdf_marks_wbtest.mbt:596: " + __mbt_aa_20942) } }
+  { let __mbt_aa_20950 = q[1] < p[1] - 50.0 && (q[0] - p[0]).abs() < 0.5 && (q[2] - p[2]).abs() < 0.5; let __mbt_aa_20951 : String = "scrolled: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = q; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_20950) { panic("assertion failed at pdf_marks_wbtest.mbt:596: " + __mbt_aa_20951) } }
   // (+ round the middle, a quarter larger, at once)
   let mid = (1280.0 / 2.0, 844.0 / 2.0)
   let um = ((mid.0 - q[0]) / q[2], (mid.1 - q[1]) / q[3])
   t.key(ui::key_of_char('='))
   let s = t.drawn_images()[0]
-  { let __mbt_aa_20943 = (s[2] - 1.25 * q[2]).abs() < 1.5; let __mbt_aa_20944 : String = "a quarter larger: \{mbt_compat::double_to_string(s[2])} of \{mbt_compat::double_to_string(q[2])}"; if !(__mbt_aa_20943) { panic("assertion failed at pdf_marks_wbtest.mbt:602: " + __mbt_aa_20944) } }
-  { let __mbt_aa_20945 = pdf_near((s[0] + um.0 * s[2], s[1] + um.1 * s[3]), mid); let __mbt_aa_20946 : String = "round the middle"; if !(__mbt_aa_20945) { panic("assertion failed at pdf_marks_wbtest.mbt:603: " + __mbt_aa_20946) } }
+  { let __mbt_aa_20952 = (s[2] - 1.25 * q[2]).abs() < 1.5; let __mbt_aa_20953 : String = "a quarter larger: \{mbt_compat::double_to_string(s[2])} of \{mbt_compat::double_to_string(q[2])}"; if !(__mbt_aa_20952) { panic("assertion failed at pdf_marks_wbtest.mbt:602: " + __mbt_aa_20953) } }
+  { let __mbt_aa_20954 = pdf_near((s[0] + um.0 * s[2], s[1] + um.1 * s[3]), mid); let __mbt_aa_20955 : String = "round the middle"; if !(__mbt_aa_20954) { panic("assertion failed at pdf_marks_wbtest.mbt:603: " + __mbt_aa_20955) } }
   t.key(ui::key_of_char('-'))
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_20947 = (t.drawn_images()[0][2] - q[2]).abs() < 1.5; let __mbt_aa_20948 : String = "- back"; if !(__mbt_aa_20947) { panic("assertion failed at pdf_marks_wbtest.mbt:606: " + __mbt_aa_20948) } }
+  { let __mbt_aa_20956 = (t.drawn_images()[0][2] - q[2]).abs() < 1.5; let __mbt_aa_20957 : String = "- back"; if !(__mbt_aa_20956) { panic("assertion failed at pdf_marks_wbtest.mbt:606: " + __mbt_aa_20957) } }
   t.key(ui::key_of_char('0'))
   t.run_for(ui::move_most_ms)
   let f = t.drawn_images()[0]
-  { let __mbt_aa_20949 = (f[2] - w0).abs() < 0.5 && (f[0] - x0).abs() < 0.5; let __mbt_aa_20950 : String = "0 fitted: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = f; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_20949) { panic("assertion failed at pdf_marks_wbtest.mbt:610: " + __mbt_aa_20950) } }
-  { let __mbt_aa_20951 = t.audit(); if !(__mbt_aa_20951 == []) { panic("assert_eq failed at pdf_marks_wbtest.mbt:611") } }
+  { let __mbt_aa_20958 = (f[2] - w0).abs() < 0.5 && (f[0] - x0).abs() < 0.5; let __mbt_aa_20959 : String = "0 fitted: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = f; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_20958) { panic("assertion failed at pdf_marks_wbtest.mbt:610: " + __mbt_aa_20959) } }
+  { let __mbt_aa_20960 = t.audit(); if !(__mbt_aa_20960 == []) { panic("assert_eq failed at pdf_marks_wbtest.mbt:611") } }
   ignore(v)
 }
 
@@ -633,7 +633,7 @@ test "unzoomed, one finger scrolls the pages as the list does: let go as fast, p
     let after = t.drawn_images()[0][1]
     t.run_for(pdf_flick_look_ms)
     let later = t.drawn_images()[0][1]
-    { let __mbt_aa_20952 = (let_go, after, later); let __mbt_aa_20953 = flick; let __mbt_aa_20954 : String = "\{at}: flicked"; if !(__mbt_aa_20952 == __mbt_aa_20953) { panic("assert_eq failed at pdf_marks_wbtest.mbt:633" + ": " + __mbt_aa_20954) } }
+    { let __mbt_aa_20961 = (let_go, after, later); let __mbt_aa_20962 = flick; let __mbt_aa_20963 : String = "\{at}: flicked"; if !(__mbt_aa_20961 == __mbt_aa_20962) { panic("assert_eq failed at pdf_marks_wbtest.mbt:633" + ": " + __mbt_aa_20963) } }
     let (t, _, _, _, _, _) = pdf_marks_tester(platform=platform)
     t.touch(0, 195.0, 300.0)
     t.draw()
@@ -648,8 +648,8 @@ test "unzoomed, one finger scrolls the pages as the list does: let go as fast, p
     t.run_for(pdf_flick_look_ms)
     let back = t.drawn_images()[0][1]
     t.run_for(pdf_fling_over_ms)
-    { let __mbt_aa_20955 = (held, back); let __mbt_aa_20956 = pulled; let __mbt_aa_20957 : String = "\{at}: pulled past the top"; if !(__mbt_aa_20955 == __mbt_aa_20956) { panic("assert_eq failed at pdf_marks_wbtest.mbt:648" + ": " + __mbt_aa_20957) } }
-    { let __mbt_aa_20958 = t.drawn_images()[0][1]; let __mbt_aa_20959 = y0; let __mbt_aa_20960 : String = "\{at}: back at rest"; if !(__mbt_aa_20958 == __mbt_aa_20959) { panic("assert_eq failed at pdf_marks_wbtest.mbt:649" + ": " + __mbt_aa_20960) } }
+    { let __mbt_aa_20964 = (held, back); let __mbt_aa_20965 = pulled; let __mbt_aa_20966 : String = "\{at}: pulled past the top"; if !(__mbt_aa_20964 == __mbt_aa_20965) { panic("assert_eq failed at pdf_marks_wbtest.mbt:648" + ": " + __mbt_aa_20966) } }
+    { let __mbt_aa_20967 = t.drawn_images()[0][1]; let __mbt_aa_20968 = y0; let __mbt_aa_20969 : String = "\{at}: back at rest"; if !(__mbt_aa_20967 == __mbt_aa_20968) { panic("assert_eq failed at pdf_marks_wbtest.mbt:649" + ": " + __mbt_aa_20969) } }
   }
 }
 
@@ -672,7 +672,7 @@ test "unzoomed, a finger put on the pages as they glide catches them and moves t
     }
     t.touch(2, 195.0, 476.0)
     t.draw()
-    { let __mbt_aa_20961 = went; let __mbt_aa_20962 = [3.0, 6.0, 9.0, 24.0]; let __mbt_aa_20963 : String = "platform \{platform}: with the finger from its first move"; if !(__mbt_aa_20961 == __mbt_aa_20962) { panic("assert_eq failed at pdf_marks_wbtest.mbt:672" + ": " + __mbt_aa_20963) } }
+    { let __mbt_aa_20970 = went; let __mbt_aa_20971 = [3.0, 6.0, 9.0, 24.0]; let __mbt_aa_20972 : String = "platform \{platform}: with the finger from its first move"; if !(__mbt_aa_20970 == __mbt_aa_20971) { panic("assert_eq failed at pdf_marks_wbtest.mbt:672" + ": " + __mbt_aa_20972) } }
   }
 }
 
@@ -688,7 +688,7 @@ test "two fingers: one let go, the other scrolls on from where it is; another pu
   t.touch(6, 345.0, 400.0)
   t.draw()
   let p = t.drawn_images()[0]
-  { let __mbt_aa_20964 = (p[2] - 2.0 * w0).abs() < 1.5; let __mbt_aa_20965 : String = "twice as large: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = p; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_20964) { panic("assertion failed at pdf_marks_wbtest.mbt:688: " + __mbt_aa_20965) } }
+  { let __mbt_aa_20973 = (p[2] - 2.0 * w0).abs() < 1.5; let __mbt_aa_20974 : String = "twice as large: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = p; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_20973) { panic("assertion failed at pdf_marks_wbtest.mbt:688: " + __mbt_aa_20974) } }
   // (the first left: moved up 150, the pages with it)
   for k in [1.0, 2.0, 3.0, 4.0, 5.0] {
     t.advance(ui::input_step_ms)
@@ -696,7 +696,7 @@ test "two fingers: one let go, the other scrolls on from where it is; another pu
     t.draw()
   }
   let q = t.drawn_images()[0]
-  { let __mbt_aa_20966 = q[1] < p[1] - 100.0; let __mbt_aa_20967 : String = "scrolled on: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = q; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })} from \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = p; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_20966) { panic("assertion failed at pdf_marks_wbtest.mbt:696: " + __mbt_aa_20967) } }
+  { let __mbt_aa_20975 = q[1] < p[1] - 100.0; let __mbt_aa_20976 : String = "scrolled on: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = q; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })} from \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = p; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_20975) { panic("assertion failed at pdf_marks_wbtest.mbt:696: " + __mbt_aa_20976) } }
   // (another down beside it, spread: larger again)
   t.touch(4, 245.0, 250.0)
   t.draw()
@@ -707,7 +707,7 @@ test "two fingers: one let go, the other scrolls on from where it is; another pu
   t.draw()
   t.run_for(pdf_fling_over_ms)
   let r = t.drawn_images()
-  { let __mbt_aa_20968 = r.length() > 0 && r[0][2] > p[2] + 1.0; let __mbt_aa_20969 : String = "pinched again: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = r; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push({ let __mbt_dbg_a_1 = __mbt_dbg_a_0[__mbt_dbg_i_0]; let __mbt_dbg_r_1 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_1 = 0; while __mbt_dbg_i_1 < __mbt_dbg_a_1.length() { __mbt_dbg_r_1.push(mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_a_1[__mbt_dbg_i_1]))); __mbt_dbg_i_1 = __mbt_dbg_i_1 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_1) }); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_20968) { panic("assertion failed at pdf_marks_wbtest.mbt:707: " + __mbt_aa_20969) } }
+  { let __mbt_aa_20977 = r.length() > 0 && r[0][2] > p[2] + 1.0; let __mbt_aa_20978 : String = "pinched again: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = r; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push({ let __mbt_dbg_a_1 = __mbt_dbg_a_0[__mbt_dbg_i_0]; let __mbt_dbg_r_1 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_1 = 0; while __mbt_dbg_i_1 < __mbt_dbg_a_1.length() { __mbt_dbg_r_1.push(mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_a_1[__mbt_dbg_i_1]))); __mbt_dbg_i_1 = __mbt_dbg_i_1 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_1) }); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_20977) { panic("assertion failed at pdf_marks_wbtest.mbt:707: " + __mbt_aa_20978) } }
 }
 
 ///|
@@ -731,16 +731,16 @@ test "zoomed in and moved across, a note opened from the list is brought into si
   let zoomed = t.drawn_images()[0]
   t.drag(300.0, 500.0, 100.0, 500.0)
   t.run_for(pdf_fling_over_ms)
-  { let __mbt_aa_20970 = t.drawn_images()[0][0] < zoomed[0] - 100.0; let __mbt_aa_20971 : String = "moved across by a finger after a double tap"; if !(__mbt_aa_20970) { panic("assertion failed at pdf_marks_wbtest.mbt:731: " + __mbt_aa_20971) } }
+  { let __mbt_aa_20979 = t.drawn_images()[0][0] < zoomed[0] - 100.0; let __mbt_aa_20980 : String = "moved across by a finger after a double tap"; if !(__mbt_aa_20979) { panic("assertion failed at pdf_marks_wbtest.mbt:731: " + __mbt_aa_20980) } }
   let (nx, _) = pdf_point(t, 100.5 / 600.0, 100.0 / 800.0)
-  { let __mbt_aa_20972 = nx < 0.0; let __mbt_aa_20973 : String = "the note out of sight across: \{mbt_compat::double_to_string(nx)}"; if !(__mbt_aa_20972) { panic("assertion failed at pdf_marks_wbtest.mbt:733: " + __mbt_aa_20973) } }
+  { let __mbt_aa_20981 = nx < 0.0; let __mbt_aa_20982 : String = "the note out of sight across: \{mbt_compat::double_to_string(nx)}"; if !(__mbt_aa_20981) { panic("assertion failed at pdf_marks_wbtest.mbt:733: " + __mbt_aa_20982) } }
   t.tap_text("1 条标注")
   t.run_for(ui::move_most_ms)
   t.tap_text("这里")
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_20974 = v.pdf_marks.writing.get(); let __mbt_aa_20975 = v.pdf_notes()[0].id; let __mbt_aa_20976 : String = "the row opened its note"; if !(__mbt_aa_20974 == __mbt_aa_20975) { panic("assert_eq failed at pdf_marks_wbtest.mbt:738" + ": " + __mbt_aa_20976) } }
+  { let __mbt_aa_20983 = v.pdf_marks.writing.get(); let __mbt_aa_20984 = v.pdf_notes()[0].id; let __mbt_aa_20985 : String = "the row opened its note"; if !(__mbt_aa_20983 == __mbt_aa_20984) { panic("assert_eq failed at pdf_marks_wbtest.mbt:738" + ": " + __mbt_aa_20985) } }
   let (mx, my) = pdf_point(t, 100.5 / 600.0, 100.0 / 800.0)
-  { let __mbt_aa_20977 = mx > 0.0 && mx < 390.0 && my > 0.0 && my < 844.0; let __mbt_aa_20978 : String = "the note in sight: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = (mx, my); mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1))]) })}"; if !(__mbt_aa_20977) { panic("assertion failed at pdf_marks_wbtest.mbt:740: " + __mbt_aa_20978) } }
+  { let __mbt_aa_20986 = mx > 0.0 && mx < 390.0 && my > 0.0 && my < 844.0; let __mbt_aa_20987 : String = "the note in sight: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = (mx, my); mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1))]) })}"; if !(__mbt_aa_20986) { panic("assertion failed at pdf_marks_wbtest.mbt:740: " + __mbt_aa_20987) } }
 }
 
 ///|
@@ -750,7 +750,7 @@ test "zoomed in on a wide window, the pages go across no further than their own 
   for dx in [3000.0, 3000.0, -3000.0, -3000.0, -3000.0] {
     t.wheel_with(1280.0, 400.0, dx, 0.0, 0)
     let p = t.drawn_images()[0]
-    { let __mbt_aa_20979 = p[0] <= 20.0 * 5.0 + 0.5 && p[0] + p[2] >= 2560.0 - 20.0 * 5.0 - 0.5; let __mbt_aa_20980 : String = "its edges no further in than its gap: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = p; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_20979) { panic("assertion failed at pdf_marks_wbtest.mbt:750: " + __mbt_aa_20980) } }
+    { let __mbt_aa_20988 = p[0] <= 20.0 * 5.0 + 0.5 && p[0] + p[2] >= 2560.0 - 20.0 * 5.0 - 0.5; let __mbt_aa_20989 : String = "its edges no further in than its gap: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = p; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_20988) { panic("assertion failed at pdf_marks_wbtest.mbt:750: " + __mbt_aa_20989) } }
   }
 }
 
@@ -769,8 +769,8 @@ test "a pinch let go one finger after the other flings nothing across; a third f
   let p = t.drawn_images()[0]
   t.run_for(pdf_fling_over_ms)
   let q = t.drawn_images()[0]
-  { let __mbt_aa_20981 = (p[2] - 2.0 * w0).abs() < 1.5; let __mbt_aa_20982 : String = "twice as large: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = p; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_20981) { panic("assertion failed at pdf_marks_wbtest.mbt:769: " + __mbt_aa_20982) } }
-  { let __mbt_aa_20983 = q[0]; let __mbt_aa_20984 = p[0]; let __mbt_aa_20985 : String = "nothing flung across"; if !(__mbt_aa_20983 == __mbt_aa_20984) { panic("assert_eq failed at pdf_marks_wbtest.mbt:770" + ": " + __mbt_aa_20985) } }
+  { let __mbt_aa_20990 = (p[2] - 2.0 * w0).abs() < 1.5; let __mbt_aa_20991 : String = "twice as large: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = p; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_20990) { panic("assertion failed at pdf_marks_wbtest.mbt:769: " + __mbt_aa_20991) } }
+  { let __mbt_aa_20992 = q[0]; let __mbt_aa_20993 = p[0]; let __mbt_aa_20994 : String = "nothing flung across"; if !(__mbt_aa_20992 == __mbt_aa_20993) { panic("assert_eq failed at pdf_marks_wbtest.mbt:770" + ": " + __mbt_aa_20994) } }
   // (two down and spread; a third on and off; the two spread on: larger)
   let t1 = t.time()
   let step = fn(i : Int, e : (Int, Int, Double, Double)) {
@@ -784,7 +784,7 @@ test "a pinch let go one finger after the other flings nothing across; a third f
   for i, e in [(2, 12, 345.0, 400.0), (2, 11, 145.0, 400.0)] {
     step(i + 6, e)
   }
-  { let __mbt_aa_20986 = r[2] > q[2] * 1.9; let __mbt_aa_20987 : String = "the two pinched on past the third: \{mbt_compat::double_to_string(r[2])} from \{mbt_compat::double_to_string(q[2])}"; if !(__mbt_aa_20986) { panic("assertion failed at pdf_marks_wbtest.mbt:784: " + __mbt_aa_20987) } }
+  { let __mbt_aa_20995 = r[2] > q[2] * 1.9; let __mbt_aa_20996 : String = "the two pinched on past the third: \{mbt_compat::double_to_string(r[2])} from \{mbt_compat::double_to_string(q[2])}"; if !(__mbt_aa_20995) { panic("assertion failed at pdf_marks_wbtest.mbt:784: " + __mbt_aa_20996) } }
 }
 
 ///|
@@ -797,19 +797,19 @@ test "a zoom said as a wheel's notch eases in keeps what shows where it shows" {
   let (u, uv) = ((mid.0 - p[0]) / p[2], (mid.1 - p[1]) / p[3])
   t.key(ui::key_of_char('='))
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_20988 = pdf_near(pdf_point(t, u, uv), mid); let __mbt_aa_20989 : String = "what was in the middle still there: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = pdf_point(t, u, uv); mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1))]) })}"; if !(__mbt_aa_20988) { panic("assertion failed at pdf_marks_wbtest.mbt:797: " + __mbt_aa_20989) } }
+  { let __mbt_aa_20997 = pdf_near(pdf_point(t, u, uv), mid); let __mbt_aa_20998 : String = "what was in the middle still there: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = pdf_point(t, u, uv); mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1))]) })}"; if !(__mbt_aa_20997) { panic("assertion failed at pdf_marks_wbtest.mbt:797: " + __mbt_aa_20998) } }
 }
 
 ///|
 test "a wide window: two fingers spread across with the first on the margin pinch" {
   let (t, _, x0, _, w0, _) = pdf_marks_tester(w=1280.0, platform=1)
-  { let __mbt_aa_20990 = x0 > 100.0; let __mbt_aa_20991 : String = "a margin: \{mbt_compat::double_to_string(x0)}"; if !(__mbt_aa_20990) { panic("assertion failed at pdf_marks_wbtest.mbt:803: " + __mbt_aa_20991) } }
+  { let __mbt_aa_20999 = x0 > 100.0; let __mbt_aa_21000 : String = "a margin: \{mbt_compat::double_to_string(x0)}"; if !(__mbt_aa_20999) { panic("assertion failed at pdf_marks_wbtest.mbt:803: " + __mbt_aa_21000) } }
   let t1 = t.time()
   for i, e in [(0, 21, x0 - 60.0, 400.0), (0, 22, x0 + 40.0, 400.0), (1, 22, x0 + 90.0, 400.0), (1, 22, x0 + 140.0, 400.0), (2, 22, x0 + 140.0, 400.0), (2, 21, x0 - 60.0, 400.0)] {
     t.touch_raw(e.0, e.1, e.2, e.3, t1 + ui::input_step_ms * (i + 1).to_double())
     t.draw()
   }
-  { let __mbt_aa_20992 = t.drawn_images()[0][2] > w0 * 1.9; let __mbt_aa_20993 : String = "pinched: \{mbt_compat::double_to_string(t.drawn_images()[0][2])} of \{mbt_compat::double_to_string(w0)}"; if !(__mbt_aa_20992) { panic("assertion failed at pdf_marks_wbtest.mbt:809: " + __mbt_aa_20993) } }
+  { let __mbt_aa_21001 = t.drawn_images()[0][2] > w0 * 1.9; let __mbt_aa_21002 : String = "pinched: \{mbt_compat::double_to_string(t.drawn_images()[0][2])} of \{mbt_compat::double_to_string(w0)}"; if !(__mbt_aa_21001) { panic("assertion failed at pdf_marks_wbtest.mbt:809: " + __mbt_aa_21002) } }
 }
 
 ///|
@@ -823,7 +823,7 @@ test "zoomed, a finger flung across comes to rest at the pages' edge, never stop
   t.drag(300.0, 500.0, 100.0, 500.0, steps=4)
   t.run_for(pdf_fling_over_ms)
   let p = t.drawn_images()[0]
-  { let __mbt_aa_20994 = (p[2] - 2.5 * w0).abs() < 1.5 && (p[0] + p[2] - (390.0 - 12.0 * 2.5)).abs() < 0.5; let __mbt_aa_20995 : String = "at the edge: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = p; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_20994) { panic("assertion failed at pdf_marks_wbtest.mbt:823: " + __mbt_aa_20995) } }
+  { let __mbt_aa_21003 = (p[2] - 2.5 * w0).abs() < 1.5 && (p[0] + p[2] - (390.0 - 12.0 * 2.5)).abs() < 0.5; let __mbt_aa_21004 : String = "at the edge: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = p; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_21003) { panic("assertion failed at pdf_marks_wbtest.mbt:823: " + __mbt_aa_21004) } }
 }
 
 ///|
@@ -834,9 +834,9 @@ test "wide, a note at the pages' side: zoomed in, the pages are cut clear of the
   let p = t.drawn_images()[0]
   t.wheel_with(p[0] + 0.5 * p[2], p[1] + 0.3 * p[3], 0.0, -600.0, ui::wheel_mod_ctrl)
   let q = t.drawn_images()[0]
-  let (__mbt_tup_20996, _) = t.drawn_image_clips()[0]; let (_, _, right, _) = __mbt_tup_20996
-  { let __mbt_aa_20997 = q[2] > p[2] * 2.0; let __mbt_aa_20998 : String = "zoomed: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = q; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_20997) { panic("assertion failed at pdf_marks_wbtest.mbt:836: " + __mbt_aa_20998) } }
-  { let __mbt_aa_20999 = right <= 1280.0 - sfbase::doc_notes_side_w; let __mbt_aa_21000 : String = "cut clear of the column: \{mbt_compat::double_to_string(right)}"; if !(__mbt_aa_20999) { panic("assertion failed at pdf_marks_wbtest.mbt:837: " + __mbt_aa_21000) } }
+  let (__mbt_tup_21005, _) = t.drawn_image_clips()[0]; let (_, _, right, _) = __mbt_tup_21005
+  { let __mbt_aa_21006 = q[2] > p[2] * 2.0; let __mbt_aa_21007 : String = "zoomed: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = q; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_21006) { panic("assertion failed at pdf_marks_wbtest.mbt:836: " + __mbt_aa_21007) } }
+  { let __mbt_aa_21008 = right <= 1280.0 - sfbase::doc_notes_side_w; let __mbt_aa_21009 : String = "cut clear of the column: \{mbt_compat::double_to_string(right)}"; if !(__mbt_aa_21008) { panic("assertion failed at pdf_marks_wbtest.mbt:837: " + __mbt_aa_21009) } }
 }
 
 ///|
@@ -856,10 +856,10 @@ test "zoomed, a pick held still at the stage's side moves the pages no more than
   t.touch(1, 1275.0, py)
   t.draw()
   let after = t.drawn_images()[0][0]
-  { let __mbt_aa_21001 = v.pdf_marks.picked.get() is Option::Some(_); let __mbt_aa_21002 : String = "picking: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = (px, py); mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1))]) })}"; if !(__mbt_aa_21001) { panic("assertion failed at pdf_marks_wbtest.mbt:857: " + __mbt_aa_21002) } }
+  { let __mbt_aa_21010 = v.pdf_marks.picked.get() is Option::Some(_); let __mbt_aa_21011 : String = "picking: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = (px, py); mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1))]) })}"; if !(__mbt_aa_21010) { panic("assertion failed at pdf_marks_wbtest.mbt:857: " + __mbt_aa_21011) } }
   t.touch(2, 1275.0, py)
   t.draw()
-  { let __mbt_aa_21003 = (after - before).abs() <= ui::input_step_ms + 0.5; let __mbt_aa_21004 : String = "a move's worth: \{mbt_compat::double_to_string(after - before)}"; if !(__mbt_aa_21003) { panic("assertion failed at pdf_marks_wbtest.mbt:860: " + __mbt_aa_21004) } }
+  { let __mbt_aa_21012 = (after - before).abs() <= ui::input_step_ms + 0.5; let __mbt_aa_21013 : String = "a move's worth: \{mbt_compat::double_to_string(after - before)}"; if !(__mbt_aa_21012) { panic("assertion failed at pdf_marks_wbtest.mbt:860: " + __mbt_aa_21013) } }
 }
 
 ///|
@@ -876,7 +876,7 @@ test "zoomed, a finger put back on a page flung across catches it there" {
     t.draw()
     let held = t.drawn_images()[0][0]
     t.run_for(pdf_catch_after_ms)
-    { let __mbt_aa_21005 = t.drawn_images()[0][0]; let __mbt_aa_21006 = held; let __mbt_aa_21007 : String = "platform \{platform}: caught where it was"; if !(__mbt_aa_21005 == __mbt_aa_21006) { panic("assert_eq failed at pdf_marks_wbtest.mbt:877" + ": " + __mbt_aa_21007) } }
+    { let __mbt_aa_21014 = t.drawn_images()[0][0]; let __mbt_aa_21015 = held; let __mbt_aa_21016 : String = "platform \{platform}: caught where it was"; if !(__mbt_aa_21014 == __mbt_aa_21015) { panic("assert_eq failed at pdf_marks_wbtest.mbt:877" + ": " + __mbt_aa_21016) } }
     t.touch(2, 200.0, 500.0)
     t.draw()
   }
@@ -905,7 +905,7 @@ test "a pinch: a third finger already down takes the place of one of the two let
     }
     let w1 = t.drawn_images()[0][2]
     ignore(left)
-    { let __mbt_aa_21008 = w1 > w0 * 1.6; let __mbt_aa_21009 : String = "lifted \{lifted}: the third pinched on with the one left: \{mbt_compat::double_to_string(w1)} of \{mbt_compat::double_to_string(w0)}"; if !(__mbt_aa_21008) { panic("assertion failed at pdf_marks_wbtest.mbt:906: " + __mbt_aa_21009) } }
+    { let __mbt_aa_21017 = w1 > w0 * 1.6; let __mbt_aa_21018 : String = "lifted \{lifted}: the third pinched on with the one left: \{mbt_compat::double_to_string(w1)} of \{mbt_compat::double_to_string(w0)}"; if !(__mbt_aa_21017) { panic("assertion failed at pdf_marks_wbtest.mbt:906: " + __mbt_aa_21018) } }
   }
 }
 
@@ -928,10 +928,10 @@ test "zoomed, the window narrowed or a note's column come: the pages go across t
   t.resize(1000.0, 844.0)
   t.draw()
   let w1 = sfbase::desk_pdf_width(1000.0)
-  { let __mbt_aa_21010 = (t.drawn_images()[0][2] - k * w1).abs() < 1.5; let __mbt_aa_21011 : String = "as large as it was: \{mbt_compat::double_to_string(t.drawn_images()[0][2])} of \{mbt_compat::double_to_string(w1)}"; if !(__mbt_aa_21010) { panic("assertion failed at pdf_marks_wbtest.mbt:929: " + __mbt_aa_21011) } }
+  { let __mbt_aa_21019 = (t.drawn_images()[0][2] - k * w1).abs() < 1.5; let __mbt_aa_21020 : String = "as large as it was: \{mbt_compat::double_to_string(t.drawn_images()[0][2])} of \{mbt_compat::double_to_string(w1)}"; if !(__mbt_aa_21019) { panic("assertion failed at pdf_marks_wbtest.mbt:929: " + __mbt_aa_21020) } }
   let (l, r) = pdf_across_most(t, (500.0, 400.0))
   let g = sfbase::desk_pdf_gap * k
-  { let __mbt_aa_21012 = (l - g).abs() < 0.5 && (r - (1000.0 - g)).abs() < 0.5; let __mbt_aa_21013 : String = "narrowed: to its edges: \{mbt_compat::double_to_string(l)} … \{mbt_compat::double_to_string(r)}"; if !(__mbt_aa_21012) { panic("assertion failed at pdf_marks_wbtest.mbt:932: " + __mbt_aa_21013) } }
+  { let __mbt_aa_21021 = (l - g).abs() < 0.5 && (r - (1000.0 - g)).abs() < 0.5; let __mbt_aa_21022 : String = "narrowed: to its edges: \{mbt_compat::double_to_string(l)} … \{mbt_compat::double_to_string(r)}"; if !(__mbt_aa_21021) { panic("assertion failed at pdf_marks_wbtest.mbt:932: " + __mbt_aa_21022) } }
   // (widened back, then a note's column come: 1.3 times)
   let (t, _, x, y, w, h) = pdf_marks_tester(w=1280.0)
   pdf_note_made(t, x, y, w, h, said="改短一点")
@@ -942,7 +942,7 @@ test "zoomed, the window narrowed or a note's column come: the pages go across t
   let room = 1280.0 - sfbase::doc_notes_side_room
   let (l, r) = pdf_across_most(t, (room / 2.0, 400.0))
   let g = sfbase::desk_pdf_gap * k
-  { let __mbt_aa_21014 = (l - g).abs() < 0.5 && (r - (room - g)).abs() < 0.5; let __mbt_aa_21015 : String = "beside the notes: to its edges: \{mbt_compat::double_to_string(l)} … \{mbt_compat::double_to_string(r)} in \{mbt_compat::double_to_string(room)}"; if !(__mbt_aa_21014) { panic("assertion failed at pdf_marks_wbtest.mbt:943: " + __mbt_aa_21015) } }
+  { let __mbt_aa_21023 = (l - g).abs() < 0.5 && (r - (room - g)).abs() < 0.5; let __mbt_aa_21024 : String = "beside the notes: to its edges: \{mbt_compat::double_to_string(l)} … \{mbt_compat::double_to_string(r)} in \{mbt_compat::double_to_string(room)}"; if !(__mbt_aa_21023) { panic("assertion failed at pdf_marks_wbtest.mbt:943: " + __mbt_aa_21024) } }
 }
 
 ///|
@@ -955,10 +955,10 @@ test "zoomed in, a window narrowed past the phone's width keeps the pages as muc
   t.resize(390.0, 844.0)
   t.draw()
   let w1 = 390.0 - 2.0 * sfbase::pdf_small_in
-  { let __mbt_aa_21016 = (t.drawn_images()[0][2] - 2.5 * w1).abs() < 1.5; let __mbt_aa_21017 : String = "2.5 times still: \{mbt_compat::double_to_string(t.drawn_images()[0][2])} of \{mbt_compat::double_to_string(w1)}"; if !(__mbt_aa_21016) { panic("assertion failed at pdf_marks_wbtest.mbt:956: " + __mbt_aa_21017) } }
+  { let __mbt_aa_21025 = (t.drawn_images()[0][2] - 2.5 * w1).abs() < 1.5; let __mbt_aa_21026 : String = "2.5 times still: \{mbt_compat::double_to_string(t.drawn_images()[0][2])} of \{mbt_compat::double_to_string(w1)}"; if !(__mbt_aa_21025) { panic("assertion failed at pdf_marks_wbtest.mbt:956: " + __mbt_aa_21026) } }
   let (l, r) = pdf_across_most(t, (195.0, 400.0))
   let g = sfbase::pdf_small_in * 2.5
-  { let __mbt_aa_21018 = (l - g).abs() < 0.5 && (r - (390.0 - g)).abs() < 0.5; let __mbt_aa_21019 : String = "to its edges at that scale: \{mbt_compat::double_to_string(l)} … \{mbt_compat::double_to_string(r)}"; if !(__mbt_aa_21018) { panic("assertion failed at pdf_marks_wbtest.mbt:959: " + __mbt_aa_21019) } }
+  { let __mbt_aa_21027 = (l - g).abs() < 0.5 && (r - (390.0 - g)).abs() < 0.5; let __mbt_aa_21028 : String = "to its edges at that scale: \{mbt_compat::double_to_string(l)} … \{mbt_compat::double_to_string(r)}"; if !(__mbt_aa_21027) { panic("assertion failed at pdf_marks_wbtest.mbt:959: " + __mbt_aa_21028) } }
 }
 
 ///|
@@ -972,11 +972,11 @@ test "zoomed, a tap that catches the pages flung across is no tap: the bars stay
   t.run_for(pdf_flick_look_ms)
   let awake = v.awake
   t.tap(200.0, 500.0)
-  { let __mbt_aa_21020 = v.awake; let __mbt_aa_21021 = awake; let __mbt_aa_21022 : String = "the bars as they were"; if !(__mbt_aa_21020 == __mbt_aa_21021) { panic("assert_eq failed at pdf_marks_wbtest.mbt:973" + ": " + __mbt_aa_21022) } }
+  { let __mbt_aa_21029 = v.awake; let __mbt_aa_21030 = awake; let __mbt_aa_21031 : String = "the bars as they were"; if !(__mbt_aa_21029 == __mbt_aa_21030) { panic("assert_eq failed at pdf_marks_wbtest.mbt:973" + ": " + __mbt_aa_21031) } }
   t.advance(pdf_taps_apart_ms)
   t.tap(200.0, 500.0)
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_21023 = (t.drawn_images()[0][2] - 2.5 * w0).abs() < 1.5; let __mbt_aa_21024 : String = "no double tap: still zoomed: \{mbt_compat::double_to_string(t.drawn_images()[0][2])}"; if !(__mbt_aa_21023) { panic("assertion failed at pdf_marks_wbtest.mbt:977: " + __mbt_aa_21024) } }
+  { let __mbt_aa_21032 = (t.drawn_images()[0][2] - 2.5 * w0).abs() < 1.5; let __mbt_aa_21033 : String = "no double tap: still zoomed: \{mbt_compat::double_to_string(t.drawn_images()[0][2])}"; if !(__mbt_aa_21032) { panic("assertion failed at pdf_marks_wbtest.mbt:977: " + __mbt_aa_21033) } }
 }
 
 ///|
@@ -995,7 +995,7 @@ test "zoomed, a finger moved across moves the pages by what it moved past the sl
     t.draw()
   }
   let moved = x1 - t.drawn_images()[0][0]
-  { let __mbt_aa_21025 = (moved - (18.0 - ui::touch_slop())).abs() < 0.5; let __mbt_aa_21026 : String = "past the slop alone: \{mbt_compat::double_to_string(moved)}"; if !(__mbt_aa_21025) { panic("assertion failed at pdf_marks_wbtest.mbt:996: " + __mbt_aa_21026) } }
+  { let __mbt_aa_21034 = (moved - (18.0 - ui::touch_slop())).abs() < 0.5; let __mbt_aa_21035 : String = "past the slop alone: \{mbt_compat::double_to_string(moved)}"; if !(__mbt_aa_21034) { panic("assertion failed at pdf_marks_wbtest.mbt:996: " + __mbt_aa_21035) } }
   t.touch(2, 182.0, 500.0)
   t.draw()
 }
@@ -1010,7 +1010,7 @@ test "a pinch let go keeps where its fingers were let go: 100 apart, moved to 15
       t.draw()
     }
     let k = t.drawn_images()[0][2] / w
-    { let __mbt_aa_21027 = (k - 1.7).abs() < 0.01; let __mbt_aa_21028 : String = "platform \{platform}: \{mbt_compat::double_to_string(k)} times"; if !(__mbt_aa_21027) { panic("assertion failed at pdf_marks_wbtest.mbt:1011: " + __mbt_aa_21028) } }
+    { let __mbt_aa_21036 = (k - 1.7).abs() < 0.01; let __mbt_aa_21037 : String = "platform \{platform}: \{mbt_compat::double_to_string(k)} times"; if !(__mbt_aa_21036) { panic("assertion failed at pdf_marks_wbtest.mbt:1011: " + __mbt_aa_21037) } }
   }
 }
 
@@ -1031,6 +1031,6 @@ test "a second finger beside the pages, on the notes, pinches nothing: the first
       t.touch_raw(e.0, e.1, e.2, e.3, t0 + ui::input_step_ms * i.to_double())
       t.draw()
     }
-    { let __mbt_aa_21029 = t.drawn_images()[0][2]; let __mbt_aa_21030 = p[2]; let __mbt_aa_21031 : String = "moved first \{moved}"; if !(__mbt_aa_21029 == __mbt_aa_21030) { panic("assert_eq failed at pdf_marks_wbtest.mbt:1032" + ": " + __mbt_aa_21031) } }
+    { let __mbt_aa_21038 = t.drawn_images()[0][2]; let __mbt_aa_21039 = p[2]; let __mbt_aa_21040 : String = "moved first \{moved}"; if !(__mbt_aa_21038 == __mbt_aa_21039) { panic("assert_eq failed at pdf_marks_wbtest.mbt:1032" + ": " + __mbt_aa_21040) } }
   }
 }

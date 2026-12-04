@@ -120,7 +120,7 @@ fn rk_open(last_turn_id : String, sent? : Result[mbt_compat::MbtJson, mbt_compat
   sf::presenters_reset()
   let base = sffixture::fixture("chat")
   let held : RkHeld = RkHeld::{ value: Option::None, version: 0, changes: signals::signal(0), ops: Option::None }
-  let inner : sfbase::Source = { let __mbt_su_b_7141 : sfbase::Source = base; sfbase::Source::{ topic_read: fn(name, params) {
+  let inner : sfbase::Source = { let __mbt_su_b_7150 : sfbase::Source = base; sfbase::Source::{ topic_read: fn(name, params) {
     let t = (base.topic_read)(name, params)
     guard rk_is_chat(name, params) else { return t }
     held.changes.get() |> ignore
@@ -139,13 +139,13 @@ fn rk_open(last_turn_id : String, sent? : Result[mbt_compat::MbtJson, mbt_compat
       Some(v) => sfbase::Topic::{ value: Some(v), error: Option::None, version: 1 + held.version }
       Option::None => t
     }
-  }, topic_key: __mbt_su_b_7141.topic_key, topic_keyed: __mbt_su_b_7141.topic_keyed, topic_scope: __mbt_su_b_7141.topic_scope, topic_alive: __mbt_su_b_7141.topic_alive, topic_lease_own: __mbt_su_b_7141.topic_lease_own, waits: __mbt_su_b_7141.waits, generation: __mbt_su_b_7141.generation, call: fn(name, params, done) {
+  }, topic_key: __mbt_su_b_7150.topic_key, topic_keyed: __mbt_su_b_7150.topic_keyed, topic_scope: __mbt_su_b_7150.topic_scope, topic_alive: __mbt_su_b_7150.topic_alive, topic_lease_own: __mbt_su_b_7150.topic_lease_own, waits: __mbt_su_b_7150.waits, generation: __mbt_su_b_7150.generation, call: fn(name, params, done) {
     match name {
       "chat.send" => done(sent)
       "session.warm" | "client.focus" | "chat.place" => done(Ok(mbt_compat::MbtJson::Object(mbt_compat::ordered_map_new())))
       _ => (base.call)(name, params, done)
     }
-  }, call_bytes: __mbt_su_b_7141.call_bytes, read_bytes: __mbt_su_b_7141.read_bytes, read_going: __mbt_su_b_7141.read_going, stream: __mbt_su_b_7141.stream, cancel: __mbt_su_b_7141.cancel, sign_in: __mbt_su_b_7141.sign_in, signing_in: __mbt_su_b_7141.signing_in, sign_in_step: __mbt_su_b_7141.sign_in_step, picture: __mbt_su_b_7141.picture, picture_waits: __mbt_su_b_7141.picture_waits, fatal: __mbt_su_b_7141.fatal, file: __mbt_su_b_7141.file, poster: __mbt_su_b_7141.poster, draft_picture: __mbt_su_b_7141.draft_picture, images: __mbt_su_b_7141.images, now: __mbt_su_b_7141.now, leave: __mbt_su_b_7141.leave, release: __mbt_su_b_7141.release, refresh: __mbt_su_b_7141.refresh, read_only: __mbt_su_b_7141.read_only, reads_ahead: __mbt_su_b_7141.reads_ahead, asks_devices: __mbt_su_b_7141.asks_devices, asks_outline: __mbt_su_b_7141.asks_outline, switches_ahead: __mbt_su_b_7141.switches_ahead, asks_station_updates: __mbt_su_b_7141.asks_station_updates, asks_station_move: __mbt_su_b_7141.asks_station_move, asks_station_workspaces: __mbt_su_b_7141.asks_station_workspaces, asks_terminals: __mbt_su_b_7141.asks_terminals, asks_agent_rates: __mbt_su_b_7141.asks_agent_rates, swr_views: __mbt_su_b_7141.swr_views, gates_opens: __mbt_su_b_7141.gates_opens } }
+  }, call_bytes: __mbt_su_b_7150.call_bytes, read_bytes: __mbt_su_b_7150.read_bytes, read_going: __mbt_su_b_7150.read_going, stream: __mbt_su_b_7150.stream, cancel: __mbt_su_b_7150.cancel, sign_in: __mbt_su_b_7150.sign_in, signing_in: __mbt_su_b_7150.signing_in, sign_in_step: __mbt_su_b_7150.sign_in_step, picture: __mbt_su_b_7150.picture, picture_waits: __mbt_su_b_7150.picture_waits, fatal: __mbt_su_b_7150.fatal, file: __mbt_su_b_7150.file, poster: __mbt_su_b_7150.poster, draft_picture: __mbt_su_b_7150.draft_picture, images: __mbt_su_b_7150.images, now: __mbt_su_b_7150.now, leave: __mbt_su_b_7150.leave, release: __mbt_su_b_7150.release, refresh: __mbt_su_b_7150.refresh, read_only: __mbt_su_b_7150.read_only, reads_ahead: __mbt_su_b_7150.reads_ahead, asks_devices: __mbt_su_b_7150.asks_devices, asks_outline: __mbt_su_b_7150.asks_outline, switches_ahead: __mbt_su_b_7150.switches_ahead, asks_station_updates: __mbt_su_b_7150.asks_station_updates, asks_station_move: __mbt_su_b_7150.asks_station_move, asks_station_workspaces: __mbt_su_b_7150.asks_station_workspaces, asks_terminals: __mbt_su_b_7150.asks_terminals, asks_agent_rates: __mbt_su_b_7150.asks_agent_rates, swr_views: __mbt_su_b_7150.swr_views, gates_opens: __mbt_su_b_7150.gates_opens } }
   let src = sffixture::round_trip_again(inner, 0.0, delta_of=fn(name, params) {
     if rk_is_chat(name, params) {
       held.ops
@@ -225,10 +225,10 @@ test "reply stays drawn once after outbox/messages overlap and scroll remount" {
       }
       t.run_for(ui::move_most_ms)
       let seen = rk_reply_drawn()
-      { let __mbt_aa_7143 = seen.length(); let __mbt_aa_7144 = 1; let __mbt_aa_7145 : String = "expected reply drawn once after remount, got \{seen.length()}"; if !(__mbt_aa_7143 == __mbt_aa_7144) { panic("assert_eq failed at chat_reply_kept_wbtest.mbt:296" + ": " + __mbt_aa_7145) } }
-      { let __mbt_aa_7146 = seen[0].alpha > 0.99 && seen[0].h > 10.0; let __mbt_aa_7147 : String = "expected full alpha and non-zero height"; if !(__mbt_aa_7146) { panic("assertion failed at chat_reply_kept_wbtest.mbt:297: " + __mbt_aa_7147) } }
+      { let __mbt_aa_7152 = seen.length(); let __mbt_aa_7153 = 1; let __mbt_aa_7154 : String = "expected reply drawn once after remount, got \{seen.length()}"; if !(__mbt_aa_7152 == __mbt_aa_7153) { panic("assert_eq failed at chat_reply_kept_wbtest.mbt:296" + ": " + __mbt_aa_7154) } }
+      { let __mbt_aa_7155 = seen[0].alpha > 0.99 && seen[0].h > 10.0; let __mbt_aa_7156 : String = "expected full alpha and non-zero height"; if !(__mbt_aa_7155) { panic("assertion failed at chat_reply_kept_wbtest.mbt:297: " + __mbt_aa_7156) } }
     }
-    _ => { { let __mbt_aa_7142 = "no composer field"; panic("abort: fail at chat_reply_kept_wbtest.mbt:254: " + __mbt_aa_7142) } }
+    _ => { { let __mbt_aa_7151 = "no composer field"; panic("abort: fail at chat_reply_kept_wbtest.mbt:254: " + __mbt_aa_7151) } }
   }
 }
 
@@ -245,18 +245,18 @@ test "agent working row stays visible when replying after an ending turn (with o
         t.key(ui::key_code_enter)
         // t=0ms: reply row + optimistic working row (before_count + 2)
         let c0 = mbt_compat::opt_unwrap(rk_chat_list()).count
-        { let __mbt_aa_7149 = c0; let __mbt_aa_7150 = before_count + 2; let __mbt_aa_7151 : String = "turn=\{turn_id} t=0ms: expected reply + working row"; if !(__mbt_aa_7149 == __mbt_aa_7150) { panic("assert_eq failed at chat_reply_kept_wbtest.mbt:311" + ": " + __mbt_aa_7151) } }
+        { let __mbt_aa_7158 = c0; let __mbt_aa_7159 = before_count + 2; let __mbt_aa_7160 : String = "turn=\{turn_id} t=0ms: expected reply + working row"; if !(__mbt_aa_7158 == __mbt_aa_7159) { panic("assert_eq failed at chat_reply_kept_wbtest.mbt:311" + ": " + __mbt_aa_7160) } }
         t.run_for(rk_core_echo_ms)
         // t=1ms: core sends outbox + agent queued with unchanged lastTurn
         rk_change(held, [mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("path", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::String("outbox")])), ("set", mbt_compat::MbtJson::Array([rk_out1_json(mbt_compat::MbtJson::Null)]))])), mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("path", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::String("agents")])), ("set", mbt_compat::MbtJson::Array([rk_agent_json("queued", turn_id)]))])), mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("path", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::String("messages")])), ("key", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::String("seq"), mbt_compat::MbtJson::String("outgoing")])), ("patch", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Number(Double::from_bits(0x4075100000000000UL.reinterpret_as_int64()), Option::None), mbt_compat::MbtJson::Null])), ("ops", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("path", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::String("asked")])), ("set", mbt_compat::MbtJson::False)])), mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("path", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::String("decision")])), ("set", mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("resolved", mbt_compat::MbtJson::True), ("text", mbt_compat::MbtJson::String(rk_replied))])))]))]))]))])
         t.draw()
         let c1 = mbt_compat::opt_unwrap(rk_chat_list()).count
-        { let __mbt_aa_7152 = c1; let __mbt_aa_7153 = before_count + 2; let __mbt_aa_7154 : String = "turn=\{turn_id} t=1ms: working row vanished when status became queued"; if !(__mbt_aa_7152 == __mbt_aa_7153) { panic("assert_eq failed at chat_reply_kept_wbtest.mbt:329" + ": " + __mbt_aa_7154) } }
+        { let __mbt_aa_7161 = c1; let __mbt_aa_7162 = before_count + 2; let __mbt_aa_7163 : String = "turn=\{turn_id} t=1ms: working row vanished when status became queued"; if !(__mbt_aa_7161 == __mbt_aa_7162) { panic("assert_eq failed at chat_reply_kept_wbtest.mbt:329" + ": " + __mbt_aa_7163) } }
         t.run_for(ui::move_most_ms)
         let c500 = mbt_compat::opt_unwrap(rk_chat_list()).count
-        { let __mbt_aa_7155 = c500; let __mbt_aa_7156 = before_count + 2; let __mbt_aa_7157 : String = "turn=\{turn_id} t=500ms: working row vanished"; if !(__mbt_aa_7155 == __mbt_aa_7156) { panic("assert_eq failed at chat_reply_kept_wbtest.mbt:332" + ": " + __mbt_aa_7157) } }
+        { let __mbt_aa_7164 = c500; let __mbt_aa_7165 = before_count + 2; let __mbt_aa_7166 : String = "turn=\{turn_id} t=500ms: working row vanished"; if !(__mbt_aa_7164 == __mbt_aa_7165) { panic("assert_eq failed at chat_reply_kept_wbtest.mbt:332" + ": " + __mbt_aa_7166) } }
       }
-      _ => { { let __mbt_aa_7148 = "no composer field"; panic("abort: fail at chat_reply_kept_wbtest.mbt:305: " + __mbt_aa_7148) } }
+      _ => { { let __mbt_aa_7157 = "no composer field"; panic("abort: fail at chat_reply_kept_wbtest.mbt:305: " + __mbt_aa_7157) } }
     }
   }
 }

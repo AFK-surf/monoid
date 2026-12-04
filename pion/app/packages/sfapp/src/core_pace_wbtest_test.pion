@@ -47,8 +47,8 @@ fn pace_chat_send(t : ui::Tester, s : Screen, ms : Double) -> Unit {
   tap_send(t)
   t.run_for(sfbase::flight_ms + sfbase::sent_down_ms + ms + ui::move_most_ms)
   let (_, field, _, _) = t.ime()
-  { let __mbt_aa_10140 = field; let __mbt_aa_10141 = ""; let __mbt_aa_10142 : String = "\{s.name}, core \{mbt_compat::double_to_string(ms)} ms"; if !(__mbt_aa_10140 == __mbt_aa_10141) { panic("assert_eq failed at core_pace_wbtest.mbt:43" + ": " + __mbt_aa_10142) } }
-  { let __mbt_aa_10143 = t.find(words) is Some(_); let __mbt_aa_10144 : String = "\{s.name}, core \{mbt_compat::double_to_string(ms)} ms: 「\{words}」 not seen"; if !(__mbt_aa_10143) { panic("assertion failed at core_pace_wbtest.mbt:44: " + __mbt_aa_10144) } }
+  { let __mbt_aa_10149 = field; let __mbt_aa_10150 = ""; let __mbt_aa_10151 : String = "\{s.name}, core \{mbt_compat::double_to_string(ms)} ms"; if !(__mbt_aa_10149 == __mbt_aa_10150) { panic("assert_eq failed at core_pace_wbtest.mbt:43" + ": " + __mbt_aa_10151) } }
+  { let __mbt_aa_10152 = t.find(words) is Some(_); let __mbt_aa_10153 : String = "\{s.name}, core \{mbt_compat::double_to_string(ms)} ms: 「\{words}」 not seen"; if !(__mbt_aa_10152) { panic("assertion failed at core_pace_wbtest.mbt:44: " + __mbt_aa_10153) } }
 }
 
 ///|
@@ -70,9 +70,9 @@ fn pace_new_chat(t : ui::Tester, s : Screen, ms : Double) -> Unit {
   t.draw()
   tap_send(t)
   t.run_for(sfbase::flight_desk_ms + sfbase::new_leave_ms + sfbase::sent_down_ms + ms + ui::move_most_ms)
-  { let __mbt_aa_10145 = sfbase::app.nav.top() is .Chat(_); let __mbt_aa_10146 : String = "\{s.name}, core \{mbt_compat::double_to_string(ms)} ms: not the chat"; if !(__mbt_aa_10145) { panic("assertion failed at core_pace_wbtest.mbt:66: " + __mbt_aa_10146) } }
+  { let __mbt_aa_10154 = sfbase::app.nav.top() is .Chat(_); let __mbt_aa_10155 : String = "\{s.name}, core \{mbt_compat::double_to_string(ms)} ms: not the chat"; if !(__mbt_aa_10154) { panic("assertion failed at core_pace_wbtest.mbt:66: " + __mbt_aa_10155) } }
   let (_, field, _, _) = t.ime()
-  { let __mbt_aa_10147 = field; let __mbt_aa_10148 = ""; let __mbt_aa_10149 : String = "\{s.name}, core \{mbt_compat::double_to_string(ms)} ms"; if !(__mbt_aa_10147 == __mbt_aa_10148) { panic("assert_eq failed at core_pace_wbtest.mbt:68" + ": " + __mbt_aa_10149) } }
+  { let __mbt_aa_10156 = field; let __mbt_aa_10157 = ""; let __mbt_aa_10158 : String = "\{s.name}, core \{mbt_compat::double_to_string(ms)} ms"; if !(__mbt_aa_10156 == __mbt_aa_10157) { panic("assert_eq failed at core_pace_wbtest.mbt:68" + ": " + __mbt_aa_10158) } }
 }
 
 ///|

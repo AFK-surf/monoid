@@ -30,11 +30,11 @@ test "a chat's picture in its things' tile (a node) shows once it is here, nothi
         Option::None => {
           reset()
           let base = sffixture::fixture("chat-things")
-          let s : sfbase::Source = { let __mbt_su_b_4418 : sfbase::Source = base; sfbase::Source::{ topic_read: __mbt_su_b_4418.topic_read, topic_key: __mbt_su_b_4418.topic_key, topic_keyed: __mbt_su_b_4418.topic_keyed, topic_scope: __mbt_su_b_4418.topic_scope, topic_alive: __mbt_su_b_4418.topic_alive, topic_lease_own: __mbt_su_b_4418.topic_lease_own, waits: __mbt_su_b_4418.waits, generation: __mbt_su_b_4418.generation, call: __mbt_su_b_4418.call, call_bytes: __mbt_su_b_4418.call_bytes, read_bytes: __mbt_su_b_4418.read_bytes, read_going: __mbt_su_b_4418.read_going, stream: __mbt_su_b_4418.stream, cancel: __mbt_su_b_4418.cancel, sign_in: __mbt_su_b_4418.sign_in, signing_in: __mbt_su_b_4418.signing_in, sign_in_step: __mbt_su_b_4418.sign_in_step, picture: __mbt_su_b_4418.picture, picture_waits: __mbt_su_b_4418.picture_waits, fatal: __mbt_su_b_4418.fatal, file: fn(station, key, name) {
+          let s : sfbase::Source = { let __mbt_su_b_4427 : sfbase::Source = base; sfbase::Source::{ topic_read: __mbt_su_b_4427.topic_read, topic_key: __mbt_su_b_4427.topic_key, topic_keyed: __mbt_su_b_4427.topic_keyed, topic_scope: __mbt_su_b_4427.topic_scope, topic_alive: __mbt_su_b_4427.topic_alive, topic_lease_own: __mbt_su_b_4427.topic_lease_own, waits: __mbt_su_b_4427.waits, generation: __mbt_su_b_4427.generation, call: __mbt_su_b_4427.call, call_bytes: __mbt_su_b_4427.call_bytes, read_bytes: __mbt_su_b_4427.read_bytes, read_going: __mbt_su_b_4427.read_going, stream: __mbt_su_b_4427.stream, cancel: __mbt_su_b_4427.cancel, sign_in: __mbt_su_b_4427.sign_in, signing_in: __mbt_su_b_4427.signing_in, sign_in_step: __mbt_su_b_4427.sign_in_step, picture: __mbt_su_b_4427.picture, picture_waits: __mbt_su_b_4427.picture_waits, fatal: __mbt_su_b_4427.fatal, file: fn(station, key, name) {
             images.get(station, sfbase::file_image_id(station, key, name), "mem:told/" + name, fn(_, done) {
               answers.push((name, done))
             })
-          }, poster: __mbt_su_b_4418.poster, draft_picture: __mbt_su_b_4418.draft_picture, images: images, now: __mbt_su_b_4418.now, leave: __mbt_su_b_4418.leave, release: __mbt_su_b_4418.release, refresh: __mbt_su_b_4418.refresh, read_only: __mbt_su_b_4418.read_only, reads_ahead: __mbt_su_b_4418.reads_ahead, asks_devices: __mbt_su_b_4418.asks_devices, asks_outline: __mbt_su_b_4418.asks_outline, switches_ahead: __mbt_su_b_4418.switches_ahead, asks_station_updates: __mbt_su_b_4418.asks_station_updates, asks_station_move: __mbt_su_b_4418.asks_station_move, asks_station_workspaces: __mbt_su_b_4418.asks_station_workspaces, asks_terminals: __mbt_su_b_4418.asks_terminals, asks_agent_rates: __mbt_su_b_4418.asks_agent_rates, swr_views: __mbt_su_b_4418.swr_views, gates_opens: __mbt_su_b_4418.gates_opens } }
+          }, poster: __mbt_su_b_4427.poster, draft_picture: __mbt_su_b_4427.draft_picture, images: images, now: __mbt_su_b_4427.now, leave: __mbt_su_b_4427.leave, release: __mbt_su_b_4427.release, refresh: __mbt_su_b_4427.refresh, read_only: __mbt_su_b_4427.read_only, reads_ahead: __mbt_su_b_4427.reads_ahead, asks_devices: __mbt_su_b_4427.asks_devices, asks_outline: __mbt_su_b_4427.asks_outline, switches_ahead: __mbt_su_b_4427.switches_ahead, asks_station_updates: __mbt_su_b_4427.asks_station_updates, asks_station_move: __mbt_su_b_4427.asks_station_move, asks_station_workspaces: __mbt_su_b_4427.asks_station_workspaces, asks_terminals: __mbt_su_b_4427.asks_terminals, asks_agent_rates: __mbt_su_b_4427.asks_agent_rates, swr_views: __mbt_su_b_4427.swr_views, gates_opens: __mbt_su_b_4427.gates_opens } }
           open_fixture_over("chat-things", s)
           src.v = Some(s)
           s
@@ -44,12 +44,12 @@ test "a chat's picture in its things' tile (a node) shows once it is here, nothi
     let t = ui::Tester::new(fn(c) { view(c, made()) }, tree=fn(root) { app_tree(made())(root) }, w=if platform == 0 { 1280.0 } else { 390.0 }, h=844.0, platform=platform, loc="src/sfapp/chat_images_told_wbtest.mbt:33:13-39:6@stillfail")
     t.run_for(squeeze_opening)
     let told = fn() { mbt_compat::arr_map(mbt_compat::arr_filter(t.drawlist_images(), fn(i) { i.1.starts_with("mem:told/") }), fn(i) { i.1 }) }
-    { let __mbt_aa_4419 = answers.length() > 0; let __mbt_aa_4420 : String = "\{platform}: its tiles ask for their pictures"; if !(__mbt_aa_4419) { panic("assertion failed at chat_images_told_wbtest.mbt:42: " + __mbt_aa_4420) } }
-    { let __mbt_aa_4421 = told().length(); let __mbt_aa_4422 = 0; let __mbt_aa_4423 : String = "\{platform}"; if !(__mbt_aa_4421 == __mbt_aa_4422) { panic("assert_eq failed at chat_images_told_wbtest.mbt:43" + ": " + __mbt_aa_4423) } }
+    { let __mbt_aa_4428 = answers.length() > 0; let __mbt_aa_4429 : String = "\{platform}: its tiles ask for their pictures"; if !(__mbt_aa_4428) { panic("assertion failed at chat_images_told_wbtest.mbt:42: " + __mbt_aa_4429) } }
+    { let __mbt_aa_4430 = told().length(); let __mbt_aa_4431 = 0; let __mbt_aa_4432 : String = "\{platform}"; if !(__mbt_aa_4430 == __mbt_aa_4431) { panic("assert_eq failed at chat_images_told_wbtest.mbt:43" + ": " + __mbt_aa_4432) } }
     // (each asked once: a list may ask ahead of what shows, never twice)
     let asked = mbt_compat::arr_map(answers, fn(a) { a.0 })
     for a in asked {
-      { let __mbt_aa_4424 = mbt_compat::arr_filter(asked, fn(b) { b == a }).length(); let __mbt_aa_4425 = 1; let __mbt_aa_4426 : String = "\{platform}: \{a} asked twice: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = asked; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_4424 == __mbt_aa_4425) { panic("assert_eq failed at chat_images_told_wbtest.mbt:47" + ": " + __mbt_aa_4426) } }
+      { let __mbt_aa_4433 = mbt_compat::arr_filter(asked, fn(b) { b == a }).length(); let __mbt_aa_4434 = 1; let __mbt_aa_4435 : String = "\{platform}: \{a} asked twice: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = asked; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_4433 == __mbt_aa_4434) { panic("assert_eq failed at chat_images_told_wbtest.mbt:47" + ": " + __mbt_aa_4435) } }
     }
     // (each comes, nothing else changed)
     for a in answers {
@@ -64,11 +64,11 @@ test "a chat's picture in its things' tile (a node) shows once it is here, nothi
         x < ww && x + w > 0.0 && y < wh && y + h > 0.0
       })
     })
-    { let __mbt_aa_4427 = shown.length() > 0; let __mbt_aa_4428 : String = "\{platform}: a tile on the screen"; if !(__mbt_aa_4427) { panic("assertion failed at chat_images_told_wbtest.mbt:62: " + __mbt_aa_4428) } }
+    { let __mbt_aa_4436 = shown.length() > 0; let __mbt_aa_4437 : String = "\{platform}: a tile on the screen"; if !(__mbt_aa_4436) { panic("assertion failed at chat_images_told_wbtest.mbt:62: " + __mbt_aa_4437) } }
     let drawn = told()
     mbt_compat::arr_sort_string(drawn)
     let want = mbt_compat::arr_map(shown, fn(a) { "mem:told/" + a })
     mbt_compat::arr_sort_string(want)
-    { let __mbt_aa_4429 = drawn; let __mbt_aa_4430 = want; let __mbt_aa_4431 : String = "\{platform}: each tile's picture drawn once it is here"; if !(__mbt_aa_4429 == __mbt_aa_4430) { panic("assert_eq failed at chat_images_told_wbtest.mbt:67" + ": " + __mbt_aa_4431) } }
+    { let __mbt_aa_4438 = drawn; let __mbt_aa_4439 = want; let __mbt_aa_4440 : String = "\{platform}: each tile's picture drawn once it is here"; if !(__mbt_aa_4438 == __mbt_aa_4439) { panic("assert_eq failed at chat_images_told_wbtest.mbt:67" + ": " + __mbt_aa_4440) } }
   }
 }

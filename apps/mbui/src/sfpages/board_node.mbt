@@ -1029,13 +1029,11 @@ fn board_display(own : BoardOwn, btn : @view.View) -> Unit {
   @sf.panel_nodes(
     board_words("display"),
     fn(held, _close) {
-      // (in a column of its own, down the panel: width reacts to projects_on so 4 options never crowd 288pt)
-      held.box(fn(col) {
-      col.row(Is(false)).gap(Is(10.0)).width(By(fn() {
-        Some((if projects_on() { board_display_projects_w } else { board_display_w }) - 2.0 * @sf.panel_pad)
-      })) |> ignore
-      // how it is grouped: its words over a choice the panel's width
-      col.box(fn(g) {
+      // (in a column of its own, down the panel)
+      held.row(Is(false)).gap(Is(10.0)) |> ignore
+      // how it is grouped: 3 options in a segmented bar; 4 options (with projects) in a 2×2 grid matching
+      // chats_view_panel's scope picker so the panel stays compact at 288pt
+      held.box(fn(g) {
         g.row(Is(false)).gap(Is(6.0)).width_share(Is(1.0)) |> ignore
         g.box(fn(t) {
           t.padding(Is((board_display_in, 0.0, board_display_in, 0.0))) |> ignore
@@ -1043,47 +1041,44 @@ fn board_display(own : BoardOwn, btn : @view.View) -> Unit {
         })
         |> ignore
         g.pick(projects_on, at_once=true, fn(sg, has_proj) {
-          @sf.seg_fill_node(
-            sg,
-            fn() {
-              if has_proj {
-                [board_words("by-state"), board_words("by-station"), board_words("by-person"), board_words("by-project")]
-              } else {
-                [board_words("by-state"), board_words("by-station"), board_words("by-person")]
-              }
-            },
-            fn() {
-              match (own.group)() {
-                "station" => 1
-                "person" => 2
-                "project" if has_proj => 3
-                _ => 0
-              }
-            },
-            fn(i) {
-              @sfbase.board_pick.set(None)
-              (own.to_start)()
-              @sfbase.set_board_group(own.src, @signals.untracked(own.ws), match i {
-                1 => "station"
-                2 => "person"
-                3 if has_proj => "project"
-                _ => "state"
-              })
-            },
-            said=board_words("group-by"),
-          )
-          |> ignore
+          sg.row(Is(false)).width_share(Is(1.0)) |> ignore
+          if has_proj {
+            board_group_grid_node(sg, own)
+          } else {
+            @sf.seg_fill_node(
+              sg,
+              fn() { [board_words("by-state"), board_words("by-station"), board_words("by-person")] },
+              fn() {
+                match (own.group)() {
+                  "station" => 1
+                  "person" => 2
+                  _ => 0
+                }
+              },
+              fn(i) {
+                @sfbase.board_pick.set(None)
+                (own.to_start)()
+                @sfbase.set_board_group(own.src, @signals.untracked(own.ws), match i {
+                  1 => "station"
+                  2 => "person"
+                  _ => "state"
+                })
+              },
+              said=board_words("group-by"),
+            )
+            |> ignore
+          }
         })
       })
       |> ignore
       // a line, then whether its empty columns show
-      col.box(fn(l) {
+      held.box(fn(l) {
         l.height(Is(Some(@sf.rule_w))).margin(Is((board_display_in, 2.0, board_display_in, 0.0))).ground(By(@sf.rule_color)) |> ignore
       })
       |> ignore
       // (its words where 分组方式's are, its switch as far in from the panel's end as from its foot: concentric with its
       // corner)
-      col.box(fn(r) {
+      held.box(fn(r) {
         r.padding(Is((board_display_in, 0.0, board_display_in, 0.0))) |> ignore
         @sf.switch_row_node(
           r,
@@ -1093,12 +1088,9 @@ fn board_display(own : BoardOwn, btn : @view.View) -> Unit {
         )
       })
       |> ignore
-      })
-      |> ignore
     },
     from=Node(btn),
-    w=board_display_projects_w,
-    fits=true,
+    w=board_display_w,
     heads_itself=true,
     side=Bottom,
     along=End,
@@ -1106,11 +1098,79 @@ fn board_display(own : BoardOwn, btn : @view.View) -> Unit {
 }
 
 ///|
-/// How wide 显示's panel is (3 options, and widened for 4 options when projects grouping is available).
-let board_display_w : Double = 288.0
+/// 2×2 grouping choice grid when project grouping is available (matches `cvp_scope_grid_node` in `chats_view_panel`).
+fn board_group_grid_node(parent : @view.View, own : BoardOwn) -> Unit {
+  let pairs : Array[Array[(String, String)]] = [
+    [("state", "by-state"), ("station", "by-station")],
+    [("person", "by-person"), ("project", "by-project")],
+  ]
+  @sf.radio_chip_group(
+    parent,
+    fn() { board_words("group-by") },
+    fn() {
+      match (own.group)() {
+        "station" | "person" | "project" as k => k
+        _ => "state"
+      }
+    },
+    fn(key) {
+      @sfbase.board_pick.set(None)
+      (own.to_start)()
+      @sfbase.set_board_group(own.src, @signals.untracked(own.ws), key)
+    },
+    fn(grid, rg) {
+      grid.row(Is(false)).gap(Is(6.0)).width_share(Is(1.0)) |> ignore
+      for pair in pairs {
+        grid.box(fn(row) {
+          row.row(Is(true)).gap(Is(6.0)).width_share(Is(1.0)) |> ignore
+          for entry in pair {
+            let key = entry.0
+            let word_key = entry.1
+            rg.item(row, fn() { key }, fn() { board_words(word_key) }, fn(chip, item) {
+              chip
+              .row(Is(true))
+              .grow(Is(1.0))
+              .basis(Is(Some(0.0)))
+              .min_width(Is(Some(0.0)))
+              .min_height(By(fn() { Some(@sf.theme().items.least) }))
+              .padding(Is((10.0, 6.0, 10.0, 6.0)))
+              .lines_up(Is(Some(Middle)))
+              .ground(By(fn() {
+                let t = @sf.theme()
+                if item.chosen() {
+                  @sf.alpha(t.p.accent, if t.dark { 0.18 } else { 0.11 })
+                } else {
+                  @ui.tree_theme().color(Tint)
+                }
+              }))
+              .focus_ring_theme()
+              |> ignore
+              @sf.concentric_radius_node(chip, fn() { @sf.row_corner })
+              @sf.hover_ground_node(chip, on=fn() { !item.chosen() }, lit=Some(fn() { item.hovered() || item.pressed() || item.focus_shown() }))
+              @sf.words_node(chip, fn() { board_words(word_key) }, fn() {
+                if item.chosen() { cvp_scope_words_on } else { cvp_scope_words }
+              })
+              .grow(Is(1.0))
+              .shrink(Is(1.0))
+              .basis(Is(Some(0.0)))
+              .min_width(Is(Some(0.0)))
+              .cuts(Is(true))
+              .allow_ellipsis(Is(true))
+              |> ignore
+            })
+            |> ignore
+          }
+        })
+        |> ignore
+      }
+    },
+  )
+  |> ignore
+}
 
 ///|
-let board_display_projects_w : Double = 340.0
+/// How wide 显示's panel is.
+let board_display_w : Double = 288.0
 
 ///|
 /// How far in from the cards' edges 显示's words and its switch stand: the switch (36 × 22, its corner 11) as far from

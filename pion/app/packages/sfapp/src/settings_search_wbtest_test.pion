@@ -27,26 +27,26 @@ fn settings_search_tester(w : Double, platform : Int) -> ui::Tester {
 
 ///|
 test "settings search filters, clears and opens a nested page on every screen with either input" {
-  for __mbt_for_26533 in [(390.0, 2), (390.0, 0), (720.0, 2), (1280.0, 0), (1280.0, 2)] { let (w, platform) = __mbt_for_26533;
+  for __mbt_for_26542 in [(390.0, 2), (390.0, 0), (720.0, 2), (1280.0, 0), (1280.0, 2)] { let (w, platform) = __mbt_for_26542;
     let t = settings_search_tester(w, platform)
     let at = "\{mbt_compat::double_to_string(w)} platform \{platform}"
-    { let __mbt_aa_26519 = t.find("搜索设置") is Some(_); let __mbt_aa_26520 : String = at; if !(__mbt_aa_26519) { panic("assertion failed at settings_search_wbtest.mbt:17: " + __mbt_aa_26520) } }
+    { let __mbt_aa_26528 = t.find("搜索设置") is Some(_); let __mbt_aa_26529 : String = at; if !(__mbt_aa_26528) { panic("assertion failed at settings_search_wbtest.mbt:17: " + __mbt_aa_26529) } }
     t.tap_text("搜索设置")
     t.type_text("没有这样的设置")
     // (what the change brings or takes away makes its way, the list's: looked at once that is over)
     t.run_for(ui::move_most_ms)
-    { let __mbt_aa_26521 = t.find("没有匹配的结果") is Some(_); let __mbt_aa_26522 : String = at; if !(__mbt_aa_26521) { panic("assertion failed at settings_search_wbtest.mbt:22: " + __mbt_aa_26522) } }
+    { let __mbt_aa_26530 = t.find("没有匹配的结果") is Some(_); let __mbt_aa_26531 : String = at; if !(__mbt_aa_26530) { panic("assertion failed at settings_search_wbtest.mbt:22: " + __mbt_aa_26531) } }
     t.click(.Button, label="清除筛选")
     t.run_for(ui::move_most_ms)
-    { let __mbt_aa_26523 = t.find("没有匹配的结果") is Option::None; let __mbt_aa_26524 : String = at; if !(__mbt_aa_26523) { panic("assertion failed at settings_search_wbtest.mbt:25: " + __mbt_aa_26524) } }
-    { let __mbt_aa_26525 = t.find("安全") is Some(_); let __mbt_aa_26526 : String = at; if !(__mbt_aa_26525) { panic("assertion failed at settings_search_wbtest.mbt:26: " + __mbt_aa_26526) } }
+    { let __mbt_aa_26532 = t.find("没有匹配的结果") is Option::None; let __mbt_aa_26533 : String = at; if !(__mbt_aa_26532) { panic("assertion failed at settings_search_wbtest.mbt:25: " + __mbt_aa_26533) } }
+    { let __mbt_aa_26534 = t.find("安全") is Some(_); let __mbt_aa_26535 : String = at; if !(__mbt_aa_26534) { panic("assertion failed at settings_search_wbtest.mbt:26: " + __mbt_aa_26535) } }
     t.type_text("字体")
     t.run_for(ui::move_most_ms)
-    { let __mbt_aa_26527 = t.find("字体") is Some(_); let __mbt_aa_26528 : String = at; if !(__mbt_aa_26527) { panic("assertion failed at settings_search_wbtest.mbt:29: " + __mbt_aa_26528) } }
-    { let __mbt_aa_26529 = t.find("安全") is Option::None; let __mbt_aa_26530 : String = at; if !(__mbt_aa_26529) { panic("assertion failed at settings_search_wbtest.mbt:30: " + __mbt_aa_26530) } }
+    { let __mbt_aa_26536 = t.find("字体") is Some(_); let __mbt_aa_26537 : String = at; if !(__mbt_aa_26536) { panic("assertion failed at settings_search_wbtest.mbt:29: " + __mbt_aa_26537) } }
+    { let __mbt_aa_26538 = t.find("安全") is Option::None; let __mbt_aa_26539 : String = at; if !(__mbt_aa_26538) { panic("assertion failed at settings_search_wbtest.mbt:30: " + __mbt_aa_26539) } }
     t.tap_text("字体")
     t.run_for(ui::move_most_ms)
-    { let __mbt_aa_26531 = sfbase::app.nav.top() == sfbase::Page::Setting(settings::Route::Fonts); let __mbt_aa_26532 : String = at; if !(__mbt_aa_26531) { panic("assertion failed at settings_search_wbtest.mbt:33: " + __mbt_aa_26532) } }
+    { let __mbt_aa_26540 = sfbase::app.nav.top() == sfbase::Page::Setting(settings::Route::Fonts); let __mbt_aa_26541 : String = at; if !(__mbt_aa_26540) { panic("assertion failed at settings_search_wbtest.mbt:33: " + __mbt_aa_26541) } }
   }
 }
 
@@ -56,16 +56,16 @@ test "settings search finds account and workspace settings by their names as wel
   t.tap_text("搜索设置")
   t.type_text("成员")
   t.frame()
-  { let __mbt_aa_26534 = t.find("成员") is Some(_); if !(__mbt_aa_26534) { panic("assertion failed at settings_search_wbtest.mbt:43: expected true") } }
+  { let __mbt_aa_26543 = t.find("成员") is Some(_); if !(__mbt_aa_26543) { panic("assertion failed at settings_search_wbtest.mbt:43: expected true") } }
   t.tap_text("成员")
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_26535 = sfbase::app.nav.top() == sfbase::Page::Setting(settings::Route::Workspace); if !(__mbt_aa_26535) { panic("assertion failed at settings_search_wbtest.mbt:46: expected true") } }
+  { let __mbt_aa_26544 = sfbase::app.nav.top() == sfbase::Page::Setting(settings::Route::Workspace); if !(__mbt_aa_26544) { panic("assertion failed at settings_search_wbtest.mbt:46: expected true") } }
 }
 
 ///|
 test "settings search follows the language and keeps its words when the list moves to the sidebar" {
   let base = fixture_app("settings-home")
-  let src : sfbase::Source = { let __mbt_su_b_26536 : sfbase::Source = base; sfbase::Source::{ topic_read: fn(name, params) {
+  let src : sfbase::Source = { let __mbt_su_b_26545 : sfbase::Source = base; sfbase::Source::{ topic_read: fn(name, params) {
     let got = base.topic(name, params).get().snapshot()
     if name == "prefs" {
       let prefs = match got.value {
@@ -73,23 +73,23 @@ test "settings search follows the language and keeps its words when the list mov
         _ => mbt_compat::ordered_map_new()
       }
       prefs.set("lang", mbt_compat::MbtJson::String("en"))
-      { let __mbt_su_b_26537 : sfbase::Topic = got; sfbase::Topic::{ value: Some(mbt_compat::MbtJson::Object(prefs)), error: __mbt_su_b_26537.error, version: __mbt_su_b_26537.version } }
+      { let __mbt_su_b_26546 : sfbase::Topic = got; sfbase::Topic::{ value: Some(mbt_compat::MbtJson::Object(prefs)), error: __mbt_su_b_26546.error, version: __mbt_su_b_26546.version } }
     } else {
       got
     }
-  }, topic_key: __mbt_su_b_26536.topic_key, topic_keyed: __mbt_su_b_26536.topic_keyed, topic_scope: __mbt_su_b_26536.topic_scope, topic_alive: __mbt_su_b_26536.topic_alive, topic_lease_own: __mbt_su_b_26536.topic_lease_own, waits: __mbt_su_b_26536.waits, generation: __mbt_su_b_26536.generation, call: __mbt_su_b_26536.call, call_bytes: __mbt_su_b_26536.call_bytes, read_bytes: __mbt_su_b_26536.read_bytes, read_going: __mbt_su_b_26536.read_going, stream: __mbt_su_b_26536.stream, cancel: __mbt_su_b_26536.cancel, sign_in: __mbt_su_b_26536.sign_in, signing_in: __mbt_su_b_26536.signing_in, sign_in_step: __mbt_su_b_26536.sign_in_step, picture: __mbt_su_b_26536.picture, picture_waits: __mbt_su_b_26536.picture_waits, fatal: __mbt_su_b_26536.fatal, file: __mbt_su_b_26536.file, poster: __mbt_su_b_26536.poster, draft_picture: __mbt_su_b_26536.draft_picture, images: __mbt_su_b_26536.images, now: __mbt_su_b_26536.now, leave: __mbt_su_b_26536.leave, release: __mbt_su_b_26536.release, refresh: __mbt_su_b_26536.refresh, read_only: __mbt_su_b_26536.read_only, reads_ahead: __mbt_su_b_26536.reads_ahead, asks_devices: __mbt_su_b_26536.asks_devices, asks_outline: __mbt_su_b_26536.asks_outline, switches_ahead: __mbt_su_b_26536.switches_ahead, asks_station_updates: __mbt_su_b_26536.asks_station_updates, asks_station_move: __mbt_su_b_26536.asks_station_move, asks_station_workspaces: __mbt_su_b_26536.asks_station_workspaces, asks_terminals: __mbt_su_b_26536.asks_terminals, asks_agent_rates: __mbt_su_b_26536.asks_agent_rates, swr_views: __mbt_su_b_26536.swr_views, gates_opens: __mbt_su_b_26536.gates_opens } }
+  }, topic_key: __mbt_su_b_26545.topic_key, topic_keyed: __mbt_su_b_26545.topic_keyed, topic_scope: __mbt_su_b_26545.topic_scope, topic_alive: __mbt_su_b_26545.topic_alive, topic_lease_own: __mbt_su_b_26545.topic_lease_own, waits: __mbt_su_b_26545.waits, generation: __mbt_su_b_26545.generation, call: __mbt_su_b_26545.call, call_bytes: __mbt_su_b_26545.call_bytes, read_bytes: __mbt_su_b_26545.read_bytes, read_going: __mbt_su_b_26545.read_going, stream: __mbt_su_b_26545.stream, cancel: __mbt_su_b_26545.cancel, sign_in: __mbt_su_b_26545.sign_in, signing_in: __mbt_su_b_26545.signing_in, sign_in_step: __mbt_su_b_26545.sign_in_step, picture: __mbt_su_b_26545.picture, picture_waits: __mbt_su_b_26545.picture_waits, fatal: __mbt_su_b_26545.fatal, file: __mbt_su_b_26545.file, poster: __mbt_su_b_26545.poster, draft_picture: __mbt_su_b_26545.draft_picture, images: __mbt_su_b_26545.images, now: __mbt_su_b_26545.now, leave: __mbt_su_b_26545.leave, release: __mbt_su_b_26545.release, refresh: __mbt_su_b_26545.refresh, read_only: __mbt_su_b_26545.read_only, reads_ahead: __mbt_su_b_26545.reads_ahead, asks_devices: __mbt_su_b_26545.asks_devices, asks_outline: __mbt_su_b_26545.asks_outline, switches_ahead: __mbt_su_b_26545.switches_ahead, asks_station_updates: __mbt_su_b_26545.asks_station_updates, asks_station_move: __mbt_su_b_26545.asks_station_move, asks_station_workspaces: __mbt_su_b_26545.asks_station_workspaces, asks_terminals: __mbt_su_b_26545.asks_terminals, asks_agent_rates: __mbt_su_b_26545.asks_agent_rates, swr_views: __mbt_su_b_26545.swr_views, gates_opens: __mbt_su_b_26545.gates_opens } }
   let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=390.0, h=1000.0, platform=0, loc="src/sfapp/settings_search_wbtest.mbt:68:11-68:101@stillfail")
   t.run_for(ui::move_most_ms)
   t.tap_text("Search settings")
   t.type_text("  FoNt  ")
   t.frame()
-  { let __mbt_aa_26538 = t.find("Fonts") is Some(_); if !(__mbt_aa_26538) { panic("assertion failed at settings_search_wbtest.mbt:73: expected true") } }
+  { let __mbt_aa_26547 = t.find("Fonts") is Some(_); if !(__mbt_aa_26547) { panic("assertion failed at settings_search_wbtest.mbt:73: expected true") } }
   t.resize(1280.0, 1000.0)
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_26539 = t.find("Fonts") is Some(_); if !(__mbt_aa_26539) { panic("assertion failed at settings_search_wbtest.mbt:76: expected true") } }
+  { let __mbt_aa_26548 = t.find("Fonts") is Some(_); if !(__mbt_aa_26548) { panic("assertion failed at settings_search_wbtest.mbt:76: expected true") } }
   t.tap_text("Fonts")
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_26540 = sfbase::app.nav.top() == sfbase::Page::Setting(settings::Route::Fonts); if !(__mbt_aa_26540) { panic("assertion failed at settings_search_wbtest.mbt:79: expected true") } }
+  { let __mbt_aa_26549 = sfbase::app.nav.top() == sfbase::Page::Setting(settings::Route::Fonts); if !(__mbt_aa_26549) { panic("assertion failed at settings_search_wbtest.mbt:79: expected true") } }
 }
 
 ///|
@@ -111,7 +111,7 @@ fn settings_search_for(t : ui::Tester, words : String) -> Unit {
 
 ///|
 test "settings search finds a setting by what people call it, and its station or page straight away" {
-  for __mbt_for_26550 in [(390.0, 0), (1280.0, 0)] { let (w, platform) = __mbt_for_26550;
+  for __mbt_for_26559 in [(390.0, 0), (1280.0, 0)] { let (w, platform) = __mbt_for_26559;
     let t = settings_search_tester(w, platform)
     let at = "\{mbt_compat::double_to_string(w)} platform \{platform}"
     // (each typed, and what it finds: a row of the list by another name, or a setting under one)
@@ -133,50 +133,50 @@ test "settings search finds a setting by what people call it, and its station or
       ("自动　归档", "自动归档"),
     ] {
       settings_search_for(t, found.0)
-      { let __mbt_aa_26541 = t.find("没有匹配的结果") is Option::None; let __mbt_aa_26542 : String = "\{at}: \{found.0} finds something"; if !(__mbt_aa_26541) { panic("assertion failed at settings_search_wbtest.mbt:123: " + __mbt_aa_26542) } }
-      { let __mbt_aa_26543 = t.find(found.1) is Some(_); let __mbt_aa_26544 : String = "\{at}: \{found.0} finds \{found.1}"; if !(__mbt_aa_26543) { panic("assertion failed at settings_search_wbtest.mbt:124: " + __mbt_aa_26544) } }
+      { let __mbt_aa_26550 = t.find("没有匹配的结果") is Option::None; let __mbt_aa_26551 : String = "\{at}: \{found.0} finds something"; if !(__mbt_aa_26550) { panic("assertion failed at settings_search_wbtest.mbt:123: " + __mbt_aa_26551) } }
+      { let __mbt_aa_26552 = t.find(found.1) is Some(_); let __mbt_aa_26553 : String = "\{at}: \{found.0} finds \{found.1}"; if !(__mbt_aa_26552) { panic("assertion failed at settings_search_wbtest.mbt:124: " + __mbt_aa_26553) } }
     }
     // (the rail's own, beside the settings' sidebar alone)
     settings_search_for(t, "侧边条")
-    { let __mbt_aa_26545 = t.find("侧边条") is Some(_); let __mbt_aa_26546 = w > 1000.0; let __mbt_aa_26547 : String = at; if !(__mbt_aa_26545 == __mbt_aa_26546) { panic("assert_eq failed at settings_search_wbtest.mbt:128" + ": " + __mbt_aa_26547) } }
+    { let __mbt_aa_26554 = t.find("侧边条") is Some(_); let __mbt_aa_26555 = w > 1000.0; let __mbt_aa_26556 : String = at; if !(__mbt_aa_26554 == __mbt_aa_26555) { panic("assert_eq failed at settings_search_wbtest.mbt:128" + ": " + __mbt_aa_26556) } }
     // (a station by its name, to its own page; 价目表 to its own)
     settings_search_for(t, "Willow")
     t.tap_text("Willow")
     t.run_for(ui::move_most_ms)
-    { let __mbt_aa_26548 = sfbase::app.nav.top() == sfbase::Page::Setting(settings::Route::Station("ws1/st1")); let __mbt_aa_26549 : String = at; if !(__mbt_aa_26548) { panic("assertion failed at settings_search_wbtest.mbt:133: " + __mbt_aa_26549) } }
+    { let __mbt_aa_26557 = sfbase::app.nav.top() == sfbase::Page::Setting(settings::Route::Station("ws1/st1")); let __mbt_aa_26558 : String = at; if !(__mbt_aa_26557) { panic("assertion failed at settings_search_wbtest.mbt:133: " + __mbt_aa_26558) } }
   }
-  for __mbt_for_26553 in [(390.0, 2), (1280.0, 0)] { let (w, platform) = __mbt_for_26553;
+  for __mbt_for_26562 in [(390.0, 2), (1280.0, 0)] { let (w, platform) = __mbt_for_26562;
     let t = settings_search_tester(w, platform)
     settings_search_for(t, "价目表")
     t.tap_text("价目表")
     t.run_for(ui::move_most_ms)
-    { let __mbt_aa_26551 = sfbase::app.nav.top() == sfbase::Page::Setting(settings::Route::UsagePrices(7)); let __mbt_aa_26552 : String = "\{mbt_compat::double_to_string(w)} platform \{platform}"; if !(__mbt_aa_26551) { panic("assertion failed at settings_search_wbtest.mbt:140: " + __mbt_aa_26552) } }
+    { let __mbt_aa_26560 = sfbase::app.nav.top() == sfbase::Page::Setting(settings::Route::UsagePrices(7)); let __mbt_aa_26561 : String = "\{mbt_compat::double_to_string(w)} platform \{platform}"; if !(__mbt_aa_26560) { panic("assertion failed at settings_search_wbtest.mbt:140: " + __mbt_aa_26561) } }
   }
 }
 
 ///|
 test "settings search shows a row's own page's settings only where the words say more than the row's name" {
-  for __mbt_for_26570 in [(390.0, 2), (1280.0, 0)] { let (w, platform) = __mbt_for_26570;
+  for __mbt_for_26579 in [(390.0, 2), (1280.0, 0)] { let (w, platform) = __mbt_for_26579;
     let t = settings_search_tester(w, platform)
     let at = "\{mbt_compat::double_to_string(w)} platform \{platform}"
     settings_search_for(t, "通知")
-    { let __mbt_aa_26554 = t.find("通知") is Some(_); let __mbt_aa_26555 : String = at; if !(__mbt_aa_26554) { panic("assertion failed at settings_search_wbtest.mbt:150: " + __mbt_aa_26555) } }
-    { let __mbt_aa_26556 = t.find("通知类别") is Option::None && t.find("通知里显示内容") is Option::None; let __mbt_aa_26557 : String = at; if !(__mbt_aa_26556) { panic("assertion failed at settings_search_wbtest.mbt:151: " + __mbt_aa_26557) } }
+    { let __mbt_aa_26563 = t.find("通知") is Some(_); let __mbt_aa_26564 : String = at; if !(__mbt_aa_26563) { panic("assertion failed at settings_search_wbtest.mbt:150: " + __mbt_aa_26564) } }
+    { let __mbt_aa_26565 = t.find("通知类别") is Option::None && t.find("通知里显示内容") is Option::None; let __mbt_aa_26566 : String = at; if !(__mbt_aa_26565) { panic("assertion failed at settings_search_wbtest.mbt:151: " + __mbt_aa_26566) } }
     settings_search_for(t, "通知类别")
-    { let __mbt_aa_26558 = t.find("通知类别") is Some(_); let __mbt_aa_26559 : String = at; if !(__mbt_aa_26558) { panic("assertion failed at settings_search_wbtest.mbt:153: " + __mbt_aa_26559) } }
+    { let __mbt_aa_26567 = t.find("通知类别") is Some(_); let __mbt_aa_26568 : String = at; if !(__mbt_aa_26567) { panic("assertion failed at settings_search_wbtest.mbt:153: " + __mbt_aa_26568) } }
     settings_search_for(t, "归档")
-    { let __mbt_aa_26560 = t.find("归档") is Some(_) && t.find("归档建议") is Some(_); let __mbt_aa_26561 : String = at; if !(__mbt_aa_26560) { panic("assertion failed at settings_search_wbtest.mbt:155: " + __mbt_aa_26561) } }
-    { let __mbt_aa_26562 = t.find("提示归档") is Option::None && t.find("自动归档") is Option::None; let __mbt_aa_26563 : String = at; if !(__mbt_aa_26562) { panic("assertion failed at settings_search_wbtest.mbt:156: " + __mbt_aa_26563) } }
+    { let __mbt_aa_26569 = t.find("归档") is Some(_) && t.find("归档建议") is Some(_); let __mbt_aa_26570 : String = at; if !(__mbt_aa_26569) { panic("assertion failed at settings_search_wbtest.mbt:155: " + __mbt_aa_26570) } }
+    { let __mbt_aa_26571 = t.find("提示归档") is Option::None && t.find("自动归档") is Option::None; let __mbt_aa_26572 : String = at; if !(__mbt_aa_26571) { panic("assertion failed at settings_search_wbtest.mbt:156: " + __mbt_aa_26572) } }
     settings_search_for(t, "自动归档")
-    { let __mbt_aa_26564 = t.find("自动归档") is Some(_); let __mbt_aa_26565 : String = at; if !(__mbt_aa_26564) { panic("assertion failed at settings_search_wbtest.mbt:158: " + __mbt_aa_26565) } }
+    { let __mbt_aa_26573 = t.find("自动归档") is Some(_); let __mbt_aa_26574 : String = at; if !(__mbt_aa_26573) { panic("assertion failed at settings_search_wbtest.mbt:158: " + __mbt_aa_26574) } }
     // (the workspace's row by what it is: its name's setting only for more than that)
     let named = sf::t("android-settings.workspace.name")
     for words in ["工作区", "Workspace"] {
       settings_search_for(t, words)
-      { let __mbt_aa_26566 = t.find("星火工作室") is Some(_) && t.find(named) is Option::None; let __mbt_aa_26567 : String = "\{at}: \{words}"; if !(__mbt_aa_26566) { panic("assertion failed at settings_search_wbtest.mbt:163: " + __mbt_aa_26567) } }
+      { let __mbt_aa_26575 = t.find("星火工作室") is Some(_) && t.find(named) is Option::None; let __mbt_aa_26576 : String = "\{at}: \{words}"; if !(__mbt_aa_26575) { panic("assertion failed at settings_search_wbtest.mbt:163: " + __mbt_aa_26576) } }
     }
     settings_search_for(t, "重命名")
-    { let __mbt_aa_26568 = t.find(named) is Some(_); let __mbt_aa_26569 : String = at; if !(__mbt_aa_26568) { panic("assertion failed at settings_search_wbtest.mbt:166: " + __mbt_aa_26569) } }
+    { let __mbt_aa_26577 = t.find(named) is Some(_); let __mbt_aa_26578 : String = at; if !(__mbt_aa_26577) { panic("assertion failed at settings_search_wbtest.mbt:166: " + __mbt_aa_26578) } }
   }
 }
 
@@ -198,35 +198,35 @@ test "the settings' sidebar lights one row at most while the search finds severa
   for platform in [0, 2] {
     let t = settings_search_tester(1280.0, platform)
     let at = "platform \{platform}"
-    { let __mbt_aa_26571 = settings_side_lit(t); let __mbt_aa_26572 = 1; let __mbt_aa_26573 : String = at; if !(__mbt_aa_26571 == __mbt_aa_26572) { panic("assert_eq failed at settings_search_wbtest.mbt:188" + ": " + __mbt_aa_26573) } }
+    { let __mbt_aa_26580 = settings_side_lit(t); let __mbt_aa_26581 = 1; let __mbt_aa_26582 : String = at; if !(__mbt_aa_26580 == __mbt_aa_26581) { panic("assert_eq failed at settings_search_wbtest.mbt:188" + ": " + __mbt_aa_26582) } }
     settings_search_for(t, "登录")
     t.click(.Link, label="退出登录")
     t.run_for(ui::move_most_ms)
-    { let __mbt_aa_26574 = sfbase::app.nav.top() == sfbase::Page::Setting(settings::Route::Me); let __mbt_aa_26575 : String = at; if !(__mbt_aa_26574) { panic("assertion failed at settings_search_wbtest.mbt:192: " + __mbt_aa_26575) } }
+    { let __mbt_aa_26583 = sfbase::app.nav.top() == sfbase::Page::Setting(settings::Route::Me); let __mbt_aa_26584 : String = at; if !(__mbt_aa_26583) { panic("assertion failed at settings_search_wbtest.mbt:192: " + __mbt_aa_26584) } }
     let lit = settings_side_lit(t)
-    { let __mbt_aa_26576 = lit; let __mbt_aa_26577 = 1; let __mbt_aa_26578 : String = "\{at}: 登录: \{lit} lit"; if !(__mbt_aa_26576 == __mbt_aa_26577) { panic("assert_eq failed at settings_search_wbtest.mbt:194" + ": " + __mbt_aa_26578) } }
+    { let __mbt_aa_26585 = lit; let __mbt_aa_26586 = 1; let __mbt_aa_26587 : String = "\{at}: 登录: \{lit} lit"; if !(__mbt_aa_26585 == __mbt_aa_26586) { panic("assert_eq failed at settings_search_wbtest.mbt:194" + ": " + __mbt_aa_26587) } }
     settings_search_for(t, "色")
-    { let __mbt_aa_26579 = t.find("主题") is Some(_); let __mbt_aa_26580 : String = at; if !(__mbt_aa_26579) { panic("assertion failed at settings_search_wbtest.mbt:196: " + __mbt_aa_26580) } }
+    { let __mbt_aa_26588 = t.find("主题") is Some(_); let __mbt_aa_26589 : String = at; if !(__mbt_aa_26588) { panic("assertion failed at settings_search_wbtest.mbt:196: " + __mbt_aa_26589) } }
     t.click(.Link, label="主题")
     t.run_for(ui::move_most_ms)
-    { let __mbt_aa_26581 = sfbase::app.nav.top() == sfbase::Page::Setting(settings::Route::Appearance); let __mbt_aa_26582 : String = at; if !(__mbt_aa_26581) { panic("assertion failed at settings_search_wbtest.mbt:199: " + __mbt_aa_26582) } }
+    { let __mbt_aa_26590 = sfbase::app.nav.top() == sfbase::Page::Setting(settings::Route::Appearance); let __mbt_aa_26591 : String = at; if !(__mbt_aa_26590) { panic("assertion failed at settings_search_wbtest.mbt:199: " + __mbt_aa_26591) } }
     let lit = settings_side_lit(t)
-    { let __mbt_aa_26583 = lit; let __mbt_aa_26584 = 1; let __mbt_aa_26585 : String = "\{at}: 色: \{lit} lit"; if !(__mbt_aa_26583 == __mbt_aa_26584) { panic("assert_eq failed at settings_search_wbtest.mbt:201" + ": " + __mbt_aa_26585) } }
+    { let __mbt_aa_26592 = lit; let __mbt_aa_26593 = 1; let __mbt_aa_26594 : String = "\{at}: 色: \{lit} lit"; if !(__mbt_aa_26592 == __mbt_aa_26593) { panic("assert_eq failed at settings_search_wbtest.mbt:201" + ": " + __mbt_aa_26594) } }
     // (the words changed: the row of the page beside it, or the one result alone that opens it)
     settings_search_for(t, "强调色")
-    { let __mbt_aa_26586 = settings_side_lit(t) <= 1; let __mbt_aa_26587 : String = "\{at}: 强调色"; if !(__mbt_aa_26586) { panic("assertion failed at settings_search_wbtest.mbt:204: " + __mbt_aa_26587) } }
+    { let __mbt_aa_26595 = settings_side_lit(t) <= 1; let __mbt_aa_26596 : String = "\{at}: 强调色"; if !(__mbt_aa_26595) { panic("assertion failed at settings_search_wbtest.mbt:204: " + __mbt_aa_26596) } }
   }
 }
 
 ///|
 test "settings search opens by Enter, goes along its results by the arrows in the sidebar and is emptied by Escape" {
-  for __mbt_for_26601 in [(390.0, 0), (1280.0, 0)] { let (w, platform) = __mbt_for_26601;
+  for __mbt_for_26610 in [(390.0, 0), (1280.0, 0)] { let (w, platform) = __mbt_for_26610;
     let t = settings_search_tester(w, platform)
     let at = "\{mbt_compat::double_to_string(w)} platform \{platform}"
     settings_search_for(t, "字体")
     t.key(ui::key_code_enter)
     t.run_for(ui::move_most_ms)
-    { let __mbt_aa_26588 = sfbase::app.nav.top() == sfbase::Page::Setting(settings::Route::Fonts); let __mbt_aa_26589 : String = "\{at}: Enter opens the first"; if !(__mbt_aa_26588) { panic("assertion failed at settings_search_wbtest.mbt:216: " + __mbt_aa_26589) } }
+    { let __mbt_aa_26597 = sfbase::app.nav.top() == sfbase::Page::Setting(settings::Route::Fonts); let __mbt_aa_26598 : String = "\{at}: Enter opens the first"; if !(__mbt_aa_26597) { panic("assertion failed at settings_search_wbtest.mbt:216: " + __mbt_aa_26598) } }
     if w < 1000.0 {
       t.back()
       t.run_for(ui::move_most_ms)
@@ -237,21 +237,21 @@ test "settings search opens by Enter, goes along its results by the arrows in th
       t.key(ui::key_code_up)
       t.key(ui::key_code_enter)
       t.run_for(ui::move_most_ms)
-      { let __mbt_aa_26590 = sfbase::app.nav.top() == sfbase::Page::Setting(settings::Route::Notifications); let __mbt_aa_26591 : String = "\{at}: ↓ ↓ ↑ back to the first"; if !(__mbt_aa_26590) { panic("assertion failed at settings_search_wbtest.mbt:227: " + __mbt_aa_26591) } }
+      { let __mbt_aa_26599 = sfbase::app.nav.top() == sfbase::Page::Setting(settings::Route::Notifications); let __mbt_aa_26600 : String = "\{at}: ↓ ↓ ↑ back to the first"; if !(__mbt_aa_26599) { panic("assertion failed at settings_search_wbtest.mbt:227: " + __mbt_aa_26600) } }
       settings_search_for(t, "通知")
       t.key(ui::key_code_down)
       t.key(ui::key_code_down)
       let lit = settings_side_lit(t)
-      { let __mbt_aa_26592 = lit; let __mbt_aa_26593 = 1; let __mbt_aa_26594 : String = "\{at}: the one the keys are at lit alone: \{lit} lit"; if !(__mbt_aa_26592 == __mbt_aa_26593) { panic("assert_eq failed at settings_search_wbtest.mbt:232" + ": " + __mbt_aa_26594) } }
+      { let __mbt_aa_26601 = lit; let __mbt_aa_26602 = 1; let __mbt_aa_26603 : String = "\{at}: the one the keys are at lit alone: \{lit} lit"; if !(__mbt_aa_26601 == __mbt_aa_26602) { panic("assert_eq failed at settings_search_wbtest.mbt:232" + ": " + __mbt_aa_26603) } }
       t.key(ui::key_code_enter)
       t.run_for(ui::move_most_ms)
-      { let __mbt_aa_26595 = sfbase::app.nav.top() != sfbase::Page::Setting(settings::Route::Notifications); let __mbt_aa_26596 : String = "\{at}: ↓ ↓ the second"; if !(__mbt_aa_26595) { panic("assertion failed at settings_search_wbtest.mbt:235: " + __mbt_aa_26596) } }
+      { let __mbt_aa_26604 = sfbase::app.nav.top() != sfbase::Page::Setting(settings::Route::Notifications); let __mbt_aa_26605 : String = "\{at}: ↓ ↓ the second"; if !(__mbt_aa_26604) { panic("assertion failed at settings_search_wbtest.mbt:235: " + __mbt_aa_26605) } }
     }
     settings_search_for(t, "没有这样的设置")
-    { let __mbt_aa_26597 = t.find("没有匹配的结果") is Some(_); let __mbt_aa_26598 : String = at; if !(__mbt_aa_26597) { panic("assertion failed at settings_search_wbtest.mbt:238: " + __mbt_aa_26598) } }
+    { let __mbt_aa_26606 = t.find("没有匹配的结果") is Some(_); let __mbt_aa_26607 : String = at; if !(__mbt_aa_26606) { panic("assertion failed at settings_search_wbtest.mbt:238: " + __mbt_aa_26607) } }
     t.key(ui::key_escape)
     t.run_for(ui::move_most_ms)
-    { let __mbt_aa_26599 = t.find("没有匹配的结果") is Option::None && t.find("安全") is Some(_); let __mbt_aa_26600 : String = "\{at}: Escape empties it"; if !(__mbt_aa_26599) { panic("assertion failed at settings_search_wbtest.mbt:241: " + __mbt_aa_26600) } }
+    { let __mbt_aa_26608 = t.find("没有匹配的结果") is Option::None && t.find("安全") is Some(_); let __mbt_aa_26609 : String = "\{at}: Escape empties it"; if !(__mbt_aa_26608) { panic("assertion failed at settings_search_wbtest.mbt:241: " + __mbt_aa_26609) } }
   }
 }
 
@@ -262,13 +262,13 @@ test "settings search is let go as the settings are left beside the rail, kept a
     settings_search_for(t, "字体")
     t.tap_text("字体")
     t.run_for(ui::move_most_ms)
-    { let __mbt_aa_26602 = t.find("安全") is Option::None; let __mbt_aa_26603 : String = "\{place}: the search kept on its page"; if !(__mbt_aa_26602) { panic("assertion failed at settings_search_wbtest.mbt:252: " + __mbt_aa_26603) } }
+    { let __mbt_aa_26611 = t.find("安全") is Option::None; let __mbt_aa_26612 : String = "\{place}: the search kept on its page"; if !(__mbt_aa_26611) { panic("assertion failed at settings_search_wbtest.mbt:252: " + __mbt_aa_26612) } }
     t.click(.Button, label=place)
     t.run_for(ui::move_most_ms)
     t.click(.Button, label=sf::t("web-pages.settings.title"))
     t.run_for(ui::move_most_ms)
-    { let __mbt_aa_26604 = t.find("安全") is Some(_) && t.find("外观") is Some(_); let __mbt_aa_26605 : String = "\{place}: the settings whole again"; if !(__mbt_aa_26604) { panic("assertion failed at settings_search_wbtest.mbt:257: " + __mbt_aa_26605) } }
-    { let __mbt_aa_26606 = t.find("没有匹配的结果") is Option::None; let __mbt_aa_26607 : String = place; if !(__mbt_aa_26606) { panic("assertion failed at settings_search_wbtest.mbt:258: " + __mbt_aa_26607) } }
+    { let __mbt_aa_26613 = t.find("安全") is Some(_) && t.find("外观") is Some(_); let __mbt_aa_26614 : String = "\{place}: the settings whole again"; if !(__mbt_aa_26613) { panic("assertion failed at settings_search_wbtest.mbt:257: " + __mbt_aa_26614) } }
+    { let __mbt_aa_26615 = t.find("没有匹配的结果") is Option::None; let __mbt_aa_26616 : String = place; if !(__mbt_aa_26615) { panic("assertion failed at settings_search_wbtest.mbt:258: " + __mbt_aa_26616) } }
   }
 }
 
@@ -289,7 +289,7 @@ test "settings search's results hold every rule on each screen, in each language
       let faults = mbt_compat::arr_filter(t
         .audit(), fn(f) { !mbt_compat::arr_map(before, aw_plain).contains(aw_plain(f)) && !f.contains("ui/src/controls/edge_node.mbt:37") })
 
-      { let __mbt_aa_26608 = faults; let __mbt_aa_26609 : String = "\{at}: \{words}: \{faults.join(" | ")}"; if !(__mbt_aa_26608 == []) { panic("assert_eq failed at settings_search_wbtest.mbt:279" + ": " + __mbt_aa_26609) } }
+      { let __mbt_aa_26617 = faults; let __mbt_aa_26618 : String = "\{at}: \{words}: \{faults.join(" | ")}"; if !(__mbt_aa_26617 == []) { panic("assert_eq failed at settings_search_wbtest.mbt:279" + ": " + __mbt_aa_26618) } }
     }
   }
 }

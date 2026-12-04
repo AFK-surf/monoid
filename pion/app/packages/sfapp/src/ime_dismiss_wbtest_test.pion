@@ -31,11 +31,11 @@ test "tapping explanatory text beside a field keeps the soft keyboard" {
     }, w=360.0, h=740.0, platform=platform, loc="src/sfapp/ime_dismiss_wbtest.mbt:8:13-13:36@stillfail")
     t.tap_text("输入文字")
     t.type_text("写到一半")
-    { let __mbt_aa_15193 = t.ime().0; if !(__mbt_aa_15193) { panic("assertion failed at ime_dismiss_wbtest.mbt:16: expected true") } }
+    { let __mbt_aa_15202 = t.ime().0; if !(__mbt_aa_15202) { panic("assertion failed at ime_dismiss_wbtest.mbt:16: expected true") } }
     t.tap_text("这里是说明文字")
-    { let __mbt_aa_15194 = t.ime().0; let __mbt_aa_15195 : String = "the keyboard stays after tapping an explanation (platform \{platform})"; if !(__mbt_aa_15194) { panic("assertion failed at ime_dismiss_wbtest.mbt:18: " + __mbt_aa_15195) } }
+    { let __mbt_aa_15203 = t.ime().0; let __mbt_aa_15204 : String = "the keyboard stays after tapping an explanation (platform \{platform})"; if !(__mbt_aa_15203) { panic("assertion failed at ime_dismiss_wbtest.mbt:18: " + __mbt_aa_15204) } }
     t.type_text("继续")
-    { let __mbt_aa_15196 = field.text(); let __mbt_aa_15197 = "写到一半继续"; if !(__mbt_aa_15196 == __mbt_aa_15197) { panic("assert_eq failed at ime_dismiss_wbtest.mbt:20") } }
+    { let __mbt_aa_15205 = field.text(); let __mbt_aa_15206 = "写到一半继续"; if !(__mbt_aa_15205 == __mbt_aa_15206) { panic("assert_eq failed at ime_dismiss_wbtest.mbt:20") } }
   }
 }
 
@@ -74,19 +74,19 @@ test "a touch menu keeps an active field's soft keyboard until a choice is made"
     t.draw()
     t.tap_text("输入文字")
     t.type_text("写到一半")
-    { let __mbt_aa_15198 = t.ime().0; if !(__mbt_aa_15198) { panic("assertion failed at ime_dismiss_wbtest.mbt:73: expected true") } }
+    { let __mbt_aa_15207 = t.ime().0; if !(__mbt_aa_15207) { panic("assertion failed at ime_dismiss_wbtest.mbt:73: expected true") } }
     t.click(.Button, label="选择")
     t.run_for(ui::move_most_ms)
-    { let __mbt_aa_15199 = open.get(); if !(__mbt_aa_15199) { panic("assertion failed at ime_dismiss_wbtest.mbt:76: expected true") } }
-    { let __mbt_aa_15200 = t.ime().0; let __mbt_aa_15201 : String = "the keyboard stays while the menu is open (platform \{platform})"; if !(__mbt_aa_15200) { panic("assertion failed at ime_dismiss_wbtest.mbt:77: " + __mbt_aa_15201) } }
+    { let __mbt_aa_15208 = open.get(); if !(__mbt_aa_15208) { panic("assertion failed at ime_dismiss_wbtest.mbt:76: expected true") } }
+    { let __mbt_aa_15209 = t.ime().0; let __mbt_aa_15210 : String = "the keyboard stays while the menu is open (platform \{platform})"; if !(__mbt_aa_15209) { panic("assertion failed at ime_dismiss_wbtest.mbt:77: " + __mbt_aa_15210) } }
     t.type_text("再写")
-    { let __mbt_aa_15202 = field.text(); let __mbt_aa_15203 = "写到一半再写"; let __mbt_aa_15204 : String = "the open menu does not swallow the input method"; if !(__mbt_aa_15202 == __mbt_aa_15203) { panic("assert_eq failed at ime_dismiss_wbtest.mbt:79" + ": " + __mbt_aa_15204) } }
+    { let __mbt_aa_15211 = field.text(); let __mbt_aa_15212 = "写到一半再写"; let __mbt_aa_15213 : String = "the open menu does not swallow the input method"; if !(__mbt_aa_15211 == __mbt_aa_15212) { panic("assert_eq failed at ime_dismiss_wbtest.mbt:79" + ": " + __mbt_aa_15213) } }
     t.click(.MenuItem, label="一个选项")
     t.run_for(ui::move_most_ms)
-    { let __mbt_aa_15205 = chosen.v; if !(__mbt_aa_15205 == Some("one")) { panic("assert_eq failed at ime_dismiss_wbtest.mbt:82") } }
-    { let __mbt_aa_15206 = t.ime().0; let __mbt_aa_15207 : String = "the keyboard stays after the choice (platform \{platform})"; if !(__mbt_aa_15206) { panic("assertion failed at ime_dismiss_wbtest.mbt:83: " + __mbt_aa_15207) } }
+    { let __mbt_aa_15214 = chosen.v; if !(__mbt_aa_15214 == Some("one")) { panic("assert_eq failed at ime_dismiss_wbtest.mbt:82") } }
+    { let __mbt_aa_15215 = t.ime().0; let __mbt_aa_15216 : String = "the keyboard stays after the choice (platform \{platform})"; if !(__mbt_aa_15215) { panic("assertion failed at ime_dismiss_wbtest.mbt:83: " + __mbt_aa_15216) } }
     t.type_text("继续")
-    { let __mbt_aa_15208 = field.text(); let __mbt_aa_15209 = "写到一半再写继续"; if !(__mbt_aa_15208 == __mbt_aa_15209) { panic("assert_eq failed at ime_dismiss_wbtest.mbt:85") } }
+    { let __mbt_aa_15217 = field.text(); let __mbt_aa_15218 = "写到一半再写继续"; if !(__mbt_aa_15217 == __mbt_aa_15218) { panic("assert_eq failed at ime_dismiss_wbtest.mbt:85") } }
   }
 }
 
@@ -120,12 +120,12 @@ test "putting the keyboard away while a touch menu is open does not reopen it" {
     t.tap_text("输入文字")
     t.click(.Button, label="选择")
     t.run_for(ui::move_most_ms)
-    { let __mbt_aa_15210 = t.ime().0; if !(__mbt_aa_15210) { panic("assertion failed at ime_dismiss_wbtest.mbt:133: expected true") } }
+    { let __mbt_aa_15219 = t.ime().0; if !(__mbt_aa_15219) { panic("assertion failed at ime_dismiss_wbtest.mbt:133: expected true") } }
     t.keyboard_gone()
-    { let __mbt_aa_15211 = t.ime().0; if __mbt_aa_15211 { panic("assertion failed at ime_dismiss_wbtest.mbt:135: expected false") } }
+    { let __mbt_aa_15220 = t.ime().0; if __mbt_aa_15220 { panic("assertion failed at ime_dismiss_wbtest.mbt:135: expected false") } }
     t.click(.MenuItem, label="一个选项")
     t.run_for(ui::move_most_ms)
-    { let __mbt_aa_15212 = t.ime().0; let __mbt_aa_15213 : String = "closing the menu does not reopen the keyboard"; if __mbt_aa_15212 { panic("assertion failed at ime_dismiss_wbtest.mbt:138: " + __mbt_aa_15213) } }
+    { let __mbt_aa_15221 = t.ime().0; let __mbt_aa_15222 : String = "closing the menu does not reopen the keyboard"; if __mbt_aa_15221 { panic("assertion failed at ime_dismiss_wbtest.mbt:138: " + __mbt_aa_15222) } }
   }
 }
 
@@ -145,12 +145,12 @@ test "another field takes the keyboard, and putting it away leaves both values" 
     t.type_text("甲")
     t.tap_text("第二个")
     t.type_text("乙")
-    { let __mbt_aa_15214 = first.text(); let __mbt_aa_15215 = "甲"; if !(__mbt_aa_15214 == __mbt_aa_15215) { panic("assert_eq failed at ime_dismiss_wbtest.mbt:158") } }
-    { let __mbt_aa_15216 = second.text(); let __mbt_aa_15217 = "乙"; if !(__mbt_aa_15216 == __mbt_aa_15217) { panic("assert_eq failed at ime_dismiss_wbtest.mbt:159") } }
-    { let __mbt_aa_15218 = t.ime().0; if !(__mbt_aa_15218) { panic("assertion failed at ime_dismiss_wbtest.mbt:160: expected true") } }
+    { let __mbt_aa_15223 = first.text(); let __mbt_aa_15224 = "甲"; if !(__mbt_aa_15223 == __mbt_aa_15224) { panic("assert_eq failed at ime_dismiss_wbtest.mbt:158") } }
+    { let __mbt_aa_15225 = second.text(); let __mbt_aa_15226 = "乙"; if !(__mbt_aa_15225 == __mbt_aa_15226) { panic("assert_eq failed at ime_dismiss_wbtest.mbt:159") } }
+    { let __mbt_aa_15227 = t.ime().0; if !(__mbt_aa_15227) { panic("assertion failed at ime_dismiss_wbtest.mbt:160: expected true") } }
     t.keyboard_gone()
-    { let __mbt_aa_15219 = t.ime().0; if __mbt_aa_15219 { panic("assertion failed at ime_dismiss_wbtest.mbt:162: expected false") } }
-    { let __mbt_aa_15220 = (first.text(), second.text()); let __mbt_aa_15221 = ("甲", "乙"); if !(__mbt_aa_15220 == __mbt_aa_15221) { panic("assert_eq failed at ime_dismiss_wbtest.mbt:163") } }
+    { let __mbt_aa_15228 = t.ime().0; if __mbt_aa_15228 { panic("assertion failed at ime_dismiss_wbtest.mbt:162: expected false") } }
+    { let __mbt_aa_15229 = (first.text(), second.text()); let __mbt_aa_15230 = ("甲", "乙"); if !(__mbt_aa_15229 == __mbt_aa_15230) { panic("assert_eq failed at ime_dismiss_wbtest.mbt:163") } }
   }
 }
 
@@ -161,11 +161,11 @@ test "tapping a message while writing keeps the keyboard and the draft" {
     let t = fake_core(calls, platform=platform)
     t.tap_text("发消息")
     t.type_text("签名")
-    { let __mbt_aa_15222 = t.ime().0; let __mbt_aa_15223 : String = "the keyboard is up (platform \{platform})"; if !(__mbt_aa_15222) { panic("assertion failed at ime_dismiss_wbtest.mbt:174: " + __mbt_aa_15223) } }
+    { let __mbt_aa_15231 = t.ime().0; let __mbt_aa_15232 : String = "the keyboard is up (platform \{platform})"; if !(__mbt_aa_15231) { panic("assertion failed at ime_dismiss_wbtest.mbt:174: " + __mbt_aa_15232) } }
     t.tap_text("推送截图前要先登录 gh。")
-    { let __mbt_aa_15224 = t.ime().0; let __mbt_aa_15225 : String = "the keyboard stays after tapping the message (platform \{platform})"; if !(__mbt_aa_15224) { panic("assertion failed at ime_dismiss_wbtest.mbt:176: " + __mbt_aa_15225) } }
+    { let __mbt_aa_15233 = t.ime().0; let __mbt_aa_15234 : String = "the keyboard stays after tapping the message (platform \{platform})"; if !(__mbt_aa_15233) { panic("assertion failed at ime_dismiss_wbtest.mbt:176: " + __mbt_aa_15234) } }
     t.type_text("权限")
-    { let __mbt_aa_15226 = t.ime().1; let __mbt_aa_15227 = "签名权限"; let __mbt_aa_15228 : String = "typing continues in the draft (platform \{platform})"; if !(__mbt_aa_15226 == __mbt_aa_15227) { panic("assert_eq failed at ime_dismiss_wbtest.mbt:178" + ": " + __mbt_aa_15228) } }
+    { let __mbt_aa_15235 = t.ime().1; let __mbt_aa_15236 = "签名权限"; let __mbt_aa_15237 : String = "typing continues in the draft (platform \{platform})"; if !(__mbt_aa_15235 == __mbt_aa_15236) { panic("assert_eq failed at ime_dismiss_wbtest.mbt:178" + ": " + __mbt_aa_15237) } }
   }
 }
 
@@ -177,12 +177,12 @@ test "answering a chat card while writing keeps the keyboard" {
     scroll_to_words(t, "忽略")
     t.tap_text("发消息")
     t.type_text("签名")
-    { let __mbt_aa_15229 = t.ime().0; if !(__mbt_aa_15229) { panic("assertion failed at ime_dismiss_wbtest.mbt:190: expected true") } }
+    { let __mbt_aa_15238 = t.ime().0; if !(__mbt_aa_15238) { panic("assertion failed at ime_dismiss_wbtest.mbt:190: expected true") } }
     tap_now(t, "忽略")
-    { let __mbt_aa_15230 = named(calls, "decision.dismiss").length(); let __mbt_aa_15231 = 1; if !(__mbt_aa_15230 == __mbt_aa_15231) { panic("assert_eq failed at ime_dismiss_wbtest.mbt:192") } }
-    { let __mbt_aa_15232 = t.ime().0; let __mbt_aa_15233 : String = "the keyboard stays after the card action (platform \{platform})"; if !(__mbt_aa_15232) { panic("assertion failed at ime_dismiss_wbtest.mbt:193: " + __mbt_aa_15233) } }
+    { let __mbt_aa_15239 = named(calls, "decision.dismiss").length(); let __mbt_aa_15240 = 1; if !(__mbt_aa_15239 == __mbt_aa_15240) { panic("assert_eq failed at ime_dismiss_wbtest.mbt:192") } }
+    { let __mbt_aa_15241 = t.ime().0; let __mbt_aa_15242 : String = "the keyboard stays after the card action (platform \{platform})"; if !(__mbt_aa_15241) { panic("assertion failed at ime_dismiss_wbtest.mbt:193: " + __mbt_aa_15242) } }
     t.type_text("权限")
-    { let __mbt_aa_15234 = t.ime().1; let __mbt_aa_15235 = "签名权限"; if !(__mbt_aa_15234 == __mbt_aa_15235) { panic("assert_eq failed at ime_dismiss_wbtest.mbt:195") } }
+    { let __mbt_aa_15243 = t.ime().1; let __mbt_aa_15244 = "签名权限"; if !(__mbt_aa_15243 == __mbt_aa_15244) { panic("assert_eq failed at ime_dismiss_wbtest.mbt:195") } }
   }
 }
 
@@ -197,16 +197,16 @@ test "opening a draft picture for viewing puts the keyboard away" {
   t.run_for(ui::move_most_ms)
   t.tap_text("发消息")
   t.type_text("写到一半")
-  { let __mbt_aa_15236 = t.ime().0; if !(__mbt_aa_15236) { panic("assertion failed at ime_dismiss_wbtest.mbt:210: expected true") } }
+  { let __mbt_aa_15245 = t.ime().0; if !(__mbt_aa_15245) { panic("assertion failed at ime_dismiss_wbtest.mbt:210: expected true") } }
   let id = settings::text(Some(writing.files.get()[0]), "id")
   match t.stays_of("ws1/st1//draft:" + id) {
     Some(((tx, ty, tw, th), _)) => {
 
       t.tap(tx + tw / 2.0, ty + th / 2.0)
-      { let __mbt_aa_15238 = sfbase::viewer.get() is Some(_); let __mbt_aa_15239 : String = "the picture viewer opened"; if !(__mbt_aa_15238) { panic("assertion failed at ime_dismiss_wbtest.mbt:214: " + __mbt_aa_15239) } }
-      { let __mbt_aa_15240 = t.ime().0; let __mbt_aa_15241 : String = "the viewer takes the whole screen"; if __mbt_aa_15240 { panic("assertion failed at ime_dismiss_wbtest.mbt:215: " + __mbt_aa_15241) } }
+      { let __mbt_aa_15247 = sfbase::viewer.get() is Some(_); let __mbt_aa_15248 : String = "the picture viewer opened"; if !(__mbt_aa_15247) { panic("assertion failed at ime_dismiss_wbtest.mbt:214: " + __mbt_aa_15248) } }
+      { let __mbt_aa_15249 = t.ime().0; let __mbt_aa_15250 : String = "the viewer takes the whole screen"; if __mbt_aa_15249 { panic("assertion failed at ime_dismiss_wbtest.mbt:215: " + __mbt_aa_15250) } }
     }
-    _ => { { let __mbt_aa_15237 = "no draft tile"; panic("abort: fail at ime_dismiss_wbtest.mbt:212: " + __mbt_aa_15237) } }
+    _ => { { let __mbt_aa_15246 = "no draft tile"; panic("abort: fail at ime_dismiss_wbtest.mbt:212: " + __mbt_aa_15246) } }
   }
 }
 
@@ -235,10 +235,10 @@ test "touching a slider while writing keeps the soft keyboard" {
     t.type_text("写到一半")
     let (x, y, w, h) = t.get(.Slider, label="音量").rect
     t.tap(x + w * 0.75, y + h / 2.0)
-    { let __mbt_aa_15242 = t.ime().0; let __mbt_aa_15243 : String = "the slider leaves the keyboard up (platform \{platform})"; if !(__mbt_aa_15242) { panic("assertion failed at ime_dismiss_wbtest.mbt:243: " + __mbt_aa_15243) } }
-    { let __mbt_aa_15244 = value.get() > 20.0; if !(__mbt_aa_15244) { panic("assertion failed at ime_dismiss_wbtest.mbt:244: expected true") } }
+    { let __mbt_aa_15251 = t.ime().0; let __mbt_aa_15252 : String = "the slider leaves the keyboard up (platform \{platform})"; if !(__mbt_aa_15251) { panic("assertion failed at ime_dismiss_wbtest.mbt:243: " + __mbt_aa_15252) } }
+    { let __mbt_aa_15253 = value.get() > 20.0; if !(__mbt_aa_15253) { panic("assertion failed at ime_dismiss_wbtest.mbt:244: expected true") } }
     t.type_text("继续")
-    { let __mbt_aa_15245 = field.text(); let __mbt_aa_15246 = "写到一半继续"; if !(__mbt_aa_15245 == __mbt_aa_15246) { panic("assert_eq failed at ime_dismiss_wbtest.mbt:246") } }
+    { let __mbt_aa_15254 = field.text(); let __mbt_aa_15255 = "写到一半继续"; if !(__mbt_aa_15254 == __mbt_aa_15255) { panic("assert_eq failed at ime_dismiss_wbtest.mbt:246") } }
   }
 }
 
@@ -264,5 +264,5 @@ test "a mouse pressing a slider still gives it keyboard focus" {
   t.draw()
   t.tap_text("输入文字")
   t.click(.Slider, label="音量")
-  { let __mbt_aa_15247 = mbt_compat::opt_map(t.focused(), fn(n) { n.label }); if !(__mbt_aa_15247 == Some("音量")) { panic("assert_eq failed at ime_dismiss_wbtest.mbt:272") } }
+  { let __mbt_aa_15256 = mbt_compat::opt_map(t.focused(), fn(n) { n.label }); if !(__mbt_aa_15256 == Some("音量")) { panic("assert_eq failed at ime_dismiss_wbtest.mbt:272") } }
 }

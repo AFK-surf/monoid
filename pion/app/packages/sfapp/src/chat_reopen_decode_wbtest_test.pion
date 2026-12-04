@@ -105,10 +105,10 @@ test "what opens waits on a chat, asked again and again with the chat's value th
   let v = rd_chat()
   let expected = rd_asks_before(r, v)
   let asked : Array[String] = []
-  let src : sfbase::Source = { let __mbt_su_b_7064 : sfbase::Source = sffixture::fixture("home"); sfbase::Source::{ topic_read: __mbt_su_b_7064.topic_read, topic_key: __mbt_su_b_7064.topic_key, topic_keyed: __mbt_su_b_7064.topic_keyed, topic_scope: __mbt_su_b_7064.topic_scope, topic_alive: __mbt_su_b_7064.topic_alive, topic_lease_own: __mbt_su_b_7064.topic_lease_own, waits: __mbt_su_b_7064.waits, generation: __mbt_su_b_7064.generation, call: __mbt_su_b_7064.call, call_bytes: __mbt_su_b_7064.call_bytes, read_bytes: __mbt_su_b_7064.read_bytes, read_going: __mbt_su_b_7064.read_going, stream: __mbt_su_b_7064.stream, cancel: __mbt_su_b_7064.cancel, sign_in: __mbt_su_b_7064.sign_in, signing_in: __mbt_su_b_7064.signing_in, sign_in_step: __mbt_su_b_7064.sign_in_step, picture: __mbt_su_b_7064.picture, picture_waits: fn(url) {
+  let src : sfbase::Source = { let __mbt_su_b_7073 : sfbase::Source = sffixture::fixture("home"); sfbase::Source::{ topic_read: __mbt_su_b_7073.topic_read, topic_key: __mbt_su_b_7073.topic_key, topic_keyed: __mbt_su_b_7073.topic_keyed, topic_scope: __mbt_su_b_7073.topic_scope, topic_alive: __mbt_su_b_7073.topic_alive, topic_lease_own: __mbt_su_b_7073.topic_lease_own, waits: __mbt_su_b_7073.waits, generation: __mbt_su_b_7073.generation, call: __mbt_su_b_7073.call, call_bytes: __mbt_su_b_7073.call_bytes, read_bytes: __mbt_su_b_7073.read_bytes, read_going: __mbt_su_b_7073.read_going, stream: __mbt_su_b_7073.stream, cancel: __mbt_su_b_7073.cancel, sign_in: __mbt_su_b_7073.sign_in, signing_in: __mbt_su_b_7073.signing_in, sign_in_step: __mbt_su_b_7073.sign_in_step, picture: __mbt_su_b_7073.picture, picture_waits: fn(url) {
     asked.push("face " + url)
     false
-  }, fatal: __mbt_su_b_7064.fatal, file: __mbt_su_b_7064.file, poster: __mbt_su_b_7064.poster, draft_picture: __mbt_su_b_7064.draft_picture, images: __mbt_su_b_7064.images, now: __mbt_su_b_7064.now, leave: __mbt_su_b_7064.leave, release: __mbt_su_b_7064.release, refresh: __mbt_su_b_7064.refresh, read_only: __mbt_su_b_7064.read_only, reads_ahead: __mbt_su_b_7064.reads_ahead, asks_devices: __mbt_su_b_7064.asks_devices, asks_outline: __mbt_su_b_7064.asks_outline, switches_ahead: __mbt_su_b_7064.switches_ahead, asks_station_updates: __mbt_su_b_7064.asks_station_updates, asks_station_move: __mbt_su_b_7064.asks_station_move, asks_station_workspaces: __mbt_su_b_7064.asks_station_workspaces, asks_terminals: __mbt_su_b_7064.asks_terminals, asks_agent_rates: __mbt_su_b_7064.asks_agent_rates, swr_views: __mbt_su_b_7064.swr_views, gates_opens: __mbt_su_b_7064.gates_opens } }
+  }, fatal: __mbt_su_b_7073.fatal, file: __mbt_su_b_7073.file, poster: __mbt_su_b_7073.poster, draft_picture: __mbt_su_b_7073.draft_picture, images: __mbt_su_b_7073.images, now: __mbt_su_b_7073.now, leave: __mbt_su_b_7073.leave, release: __mbt_su_b_7073.release, refresh: __mbt_su_b_7073.refresh, read_only: __mbt_su_b_7073.read_only, reads_ahead: __mbt_su_b_7073.reads_ahead, asks_devices: __mbt_su_b_7073.asks_devices, asks_outline: __mbt_su_b_7073.asks_outline, switches_ahead: __mbt_su_b_7073.switches_ahead, asks_station_updates: __mbt_su_b_7073.asks_station_updates, asks_station_move: __mbt_su_b_7073.asks_station_move, asks_station_workspaces: __mbt_su_b_7073.asks_station_workspaces, asks_terminals: __mbt_su_b_7073.asks_terminals, asks_agent_rates: __mbt_su_b_7073.asks_agent_rates, swr_views: __mbt_su_b_7073.swr_views, gates_opens: __mbt_su_b_7073.gates_opens } }
   let ask = fn(name : String, params : mbt_compat::OrderedMap[String, mbt_compat::MbtJson]) -> sfbase::TopicState {
     asked.push(name + " " + mbt_compat::MbtJson::Object(params).stringify())
     let value : mbt_compat::MbtJson = match name {
@@ -123,12 +123,12 @@ test "what opens waits on a chat, asked again and again with the chat's value th
   let before = sfbase::messages_decoded.v
   for i in 0..<5 {
     asked.clear()
-    { let __mbt_aa_7065 = sfbase::chat_opens(r, ask); let __mbt_aa_7066 : String = "check \{i}: not all answered"; if !(__mbt_aa_7065) { panic("assertion failed at chat_reopen_decode_wbtest.mbt:158: " + __mbt_aa_7066) } }
-    { let __mbt_aa_7067 = asked; let __mbt_aa_7068 = expected; let __mbt_aa_7069 : String = "check \{i}: asked otherwise than before"; if !(__mbt_aa_7067 == __mbt_aa_7068) { panic("assert_eq failed at chat_reopen_decode_wbtest.mbt:159" + ": " + __mbt_aa_7069) } }
+    { let __mbt_aa_7074 = sfbase::chat_opens(r, ask); let __mbt_aa_7075 : String = "check \{i}: not all answered"; if !(__mbt_aa_7074) { panic("assertion failed at chat_reopen_decode_wbtest.mbt:158: " + __mbt_aa_7075) } }
+    { let __mbt_aa_7076 = asked; let __mbt_aa_7077 = expected; let __mbt_aa_7078 : String = "check \{i}: asked otherwise than before"; if !(__mbt_aa_7076 == __mbt_aa_7077) { panic("assert_eq failed at chat_reopen_decode_wbtest.mbt:159" + ": " + __mbt_aa_7078) } }
   }
   let decoded = sfbase::messages_decoded.v - before
   mbt_compat::mbt_println(("chat_opens, 30 posts checked 5 times: \{decoded} messages read as Messages").to_string())
-  { let __mbt_aa_7070 = decoded; let __mbt_aa_7071 = 0; let __mbt_aa_7072 : String = "posts read as Messages by what opens waits on"; if !(__mbt_aa_7070 == __mbt_aa_7071) { panic("assert_eq failed at chat_reopen_decode_wbtest.mbt:163" + ": " + __mbt_aa_7072) } }
+  { let __mbt_aa_7079 = decoded; let __mbt_aa_7080 = 0; let __mbt_aa_7081 : String = "posts read as Messages by what opens waits on"; if !(__mbt_aa_7079 == __mbt_aa_7080) { panic("assert_eq failed at chat_reopen_decode_wbtest.mbt:163" + ": " + __mbt_aa_7081) } }
 }
 
 ///|
@@ -146,15 +146,15 @@ fn rd_reopen(one_more : Bool, screen : (String, Double, Double, Int)) -> (Int, I
   let told : Array[(String, mbt_compat::MbtJson)] = []
   // (its unread line over a message in its middle, so its rows hold one)
   let base = sffixture::fixture("chat")
-  let lined : sfbase::Source = { let __mbt_su_b_7073 : sfbase::Source = base; sfbase::Source::{ topic_read: fn(name, params) {
+  let lined : sfbase::Source = { let __mbt_su_b_7082 : sfbase::Source = base; sfbase::Source::{ topic_read: fn(name, params) {
     let t = (base.topic_read)(name, params)
     guard ls_mine(name, params) && t.value is Some(mbt_compat::MbtJson::Object(o)) else { return t }
     let ms = settings::items(t.value, "messages")
     guard ms.length() > 1 else { return t }
     let v = o.copy()
     v.set("unreadLine", mbt_compat::MbtJson::Number(settings::number(Some(ms[ms.length() / 2]), "seq"), Option::None))
-    { let __mbt_su_b_7074 : sfbase::Topic = t; sfbase::Topic::{ value: Some(mbt_compat::MbtJson::Object(v)), error: __mbt_su_b_7074.error, version: __mbt_su_b_7074.version } }
-  }, topic_key: __mbt_su_b_7073.topic_key, topic_keyed: __mbt_su_b_7073.topic_keyed, topic_scope: __mbt_su_b_7073.topic_scope, topic_alive: __mbt_su_b_7073.topic_alive, topic_lease_own: __mbt_su_b_7073.topic_lease_own, waits: __mbt_su_b_7073.waits, generation: __mbt_su_b_7073.generation, call: __mbt_su_b_7073.call, call_bytes: __mbt_su_b_7073.call_bytes, read_bytes: __mbt_su_b_7073.read_bytes, read_going: __mbt_su_b_7073.read_going, stream: __mbt_su_b_7073.stream, cancel: __mbt_su_b_7073.cancel, sign_in: __mbt_su_b_7073.sign_in, signing_in: __mbt_su_b_7073.signing_in, sign_in_step: __mbt_su_b_7073.sign_in_step, picture: __mbt_su_b_7073.picture, picture_waits: __mbt_su_b_7073.picture_waits, fatal: __mbt_su_b_7073.fatal, file: __mbt_su_b_7073.file, poster: __mbt_su_b_7073.poster, draft_picture: __mbt_su_b_7073.draft_picture, images: __mbt_su_b_7073.images, now: __mbt_su_b_7073.now, leave: __mbt_su_b_7073.leave, release: __mbt_su_b_7073.release, refresh: __mbt_su_b_7073.refresh, read_only: __mbt_su_b_7073.read_only, reads_ahead: __mbt_su_b_7073.reads_ahead, asks_devices: __mbt_su_b_7073.asks_devices, asks_outline: __mbt_su_b_7073.asks_outline, switches_ahead: __mbt_su_b_7073.switches_ahead, asks_station_updates: __mbt_su_b_7073.asks_station_updates, asks_station_move: __mbt_su_b_7073.asks_station_move, asks_station_workspaces: __mbt_su_b_7073.asks_station_workspaces, asks_terminals: __mbt_su_b_7073.asks_terminals, asks_agent_rates: __mbt_su_b_7073.asks_agent_rates, swr_views: __mbt_su_b_7073.swr_views, gates_opens: __mbt_su_b_7073.gates_opens } }
+    { let __mbt_su_b_7083 : sfbase::Topic = t; sfbase::Topic::{ value: Some(mbt_compat::MbtJson::Object(v)), error: __mbt_su_b_7083.error, version: __mbt_su_b_7083.version } }
+  }, topic_key: __mbt_su_b_7082.topic_key, topic_keyed: __mbt_su_b_7082.topic_keyed, topic_scope: __mbt_su_b_7082.topic_scope, topic_alive: __mbt_su_b_7082.topic_alive, topic_lease_own: __mbt_su_b_7082.topic_lease_own, waits: __mbt_su_b_7082.waits, generation: __mbt_su_b_7082.generation, call: __mbt_su_b_7082.call, call_bytes: __mbt_su_b_7082.call_bytes, read_bytes: __mbt_su_b_7082.read_bytes, read_going: __mbt_su_b_7082.read_going, stream: __mbt_su_b_7082.stream, cancel: __mbt_su_b_7082.cancel, sign_in: __mbt_su_b_7082.sign_in, signing_in: __mbt_su_b_7082.signing_in, sign_in_step: __mbt_su_b_7082.sign_in_step, picture: __mbt_su_b_7082.picture, picture_waits: __mbt_su_b_7082.picture_waits, fatal: __mbt_su_b_7082.fatal, file: __mbt_su_b_7082.file, poster: __mbt_su_b_7082.poster, draft_picture: __mbt_su_b_7082.draft_picture, images: __mbt_su_b_7082.images, now: __mbt_su_b_7082.now, leave: __mbt_su_b_7082.leave, release: __mbt_su_b_7082.release, refresh: __mbt_su_b_7082.refresh, read_only: __mbt_su_b_7082.read_only, reads_ahead: __mbt_su_b_7082.reads_ahead, asks_devices: __mbt_su_b_7082.asks_devices, asks_outline: __mbt_su_b_7082.asks_outline, switches_ahead: __mbt_su_b_7082.switches_ahead, asks_station_updates: __mbt_su_b_7082.asks_station_updates, asks_station_move: __mbt_su_b_7082.asks_station_move, asks_station_workspaces: __mbt_su_b_7082.asks_station_workspaces, asks_terminals: __mbt_su_b_7082.asks_terminals, asks_agent_rates: __mbt_su_b_7082.asks_agent_rates, swr_views: __mbt_su_b_7082.swr_views, gates_opens: __mbt_su_b_7082.gates_opens } }
   let src = ls_source(lined, held, told)
   let first0 = sfbase::messages_decoded.v
   sfbase::open_chat(ls_ref)
@@ -169,7 +169,7 @@ fn rd_reopen(one_more : Bool, screen : (String, Double, Double, Int)) -> (Int, I
   t.run_for(long_rest_ms * 2.0)
   let first = sfbase::messages_decoded.v - first0
   let count = settings::items(held.value, "messages").length()
-  { let __mbt_aa_7075 = sfbase::opt_number(held.value, "unreadLine") is Some(_); let __mbt_aa_7076 : String = "\{label}: no unread line"; if !(__mbt_aa_7075) { panic("assertion failed at chat_reopen_decode_wbtest.mbt:207: " + __mbt_aa_7076) } }
+  { let __mbt_aa_7084 = sfbase::opt_number(held.value, "unreadLine") is Some(_); let __mbt_aa_7085 : String = "\{label}: no unread line"; if !(__mbt_aa_7084) { panic("assertion failed at chat_reopen_decode_wbtest.mbt:207: " + __mbt_aa_7085) } }
   // left for Home
   mbt_compat::opt_unwrap(ui::view_tree()).event(t.time(), fn() { home() })
   t.run_for(long_rest_ms * 2.0)
@@ -187,21 +187,21 @@ fn rd_reopen(one_more : Bool, screen : (String, Double, Double, Int)) -> (Int, I
   // what the page read opened again is the core's value read anew
   let page = sfbase::page_source_for_chat(src, ls_ref)
   let wanted = mbt_compat::arr_map(settings::items(held.value, "messages"), sfbase::message_of)
-  { let __mbt_aa_7077 = wanted.length(); let __mbt_aa_7078 = count + (if one_more { 1 } else { 0 }); let __mbt_aa_7079 : String = "\{label}: the message come not in the core's value"; if !(__mbt_aa_7077 == __mbt_aa_7078) { panic("assert_eq failed at chat_reopen_decode_wbtest.mbt:238" + ": " + __mbt_aa_7079) } }
+  { let __mbt_aa_7086 = wanted.length(); let __mbt_aa_7087 = count + (if one_more { 1 } else { 0 }); let __mbt_aa_7088 : String = "\{label}: the message come not in the core's value"; if !(__mbt_aa_7086 == __mbt_aa_7087) { panic("assert_eq failed at chat_reopen_decode_wbtest.mbt:238" + ": " + __mbt_aa_7088) } }
   match sfbase::chat_messages(page, ls_ref) {
     Some(ms) => {
       let keys = ms.peek_keys()
-      { let __mbt_aa_7080 = keys.length(); let __mbt_aa_7081 = wanted.length(); let __mbt_aa_7082 : String = "\{label}: its messages by key"; if !(__mbt_aa_7080 == __mbt_aa_7081) { panic("assert_eq failed at chat_reopen_decode_wbtest.mbt:242" + ": " + __mbt_aa_7082) } }
+      { let __mbt_aa_7089 = keys.length(); let __mbt_aa_7090 = wanted.length(); let __mbt_aa_7091 : String = "\{label}: its messages by key"; if !(__mbt_aa_7089 == __mbt_aa_7090) { panic("assert_eq failed at chat_reopen_decode_wbtest.mbt:242" + ": " + __mbt_aa_7091) } }
       for i, k in keys {
-        { let __mbt_aa_7083 = ms.peek(k) == Some(wanted[i]); let __mbt_aa_7084 : String = "\{label}: message \{i} not as the core's value says it"; if !(__mbt_aa_7083) { panic("assertion failed at chat_reopen_decode_wbtest.mbt:244: " + __mbt_aa_7084) } }
+        { let __mbt_aa_7092 = ms.peek(k) == Some(wanted[i]); let __mbt_aa_7093 : String = "\{label}: message \{i} not as the core's value says it"; if !(__mbt_aa_7092) { panic("assertion failed at chat_reopen_decode_wbtest.mbt:244: " + __mbt_aa_7093) } }
       }
     }
-    Option::None => { let __mbt_aa_7085 = "\{label}: its messages not kept by key"; panic("abort: fail at chat_reopen_decode_wbtest.mbt:247: " + __mbt_aa_7085) }
+    Option::None => { let __mbt_aa_7094 = "\{label}: its messages not kept by key"; panic("abort: fail at chat_reopen_decode_wbtest.mbt:247: " + __mbt_aa_7094) }
   }
   match sfbase::chat_head(page, ls_ref).0 {
     Some(v) =>
-    { let __mbt_aa_7086 = v.unread_line; let __mbt_aa_7087 = sfbase::opt_number(held.value, "unreadLine"); let __mbt_aa_7088 : String = "\{label}: its unread line"; if !(__mbt_aa_7086 == __mbt_aa_7087) { panic("assert_eq failed at chat_reopen_decode_wbtest.mbt:251" + ": " + __mbt_aa_7088) } }
-    Option::None => { let __mbt_aa_7089 = "\{label}: no head opened again"; panic("abort: fail at chat_reopen_decode_wbtest.mbt:252: " + __mbt_aa_7089) }
+    { let __mbt_aa_7095 = v.unread_line; let __mbt_aa_7096 = sfbase::opt_number(held.value, "unreadLine"); let __mbt_aa_7097 : String = "\{label}: its unread line"; if !(__mbt_aa_7095 == __mbt_aa_7096) { panic("assert_eq failed at chat_reopen_decode_wbtest.mbt:251" + ": " + __mbt_aa_7097) } }
+    Option::None => { let __mbt_aa_7098 = "\{label}: no head opened again"; panic("abort: fail at chat_reopen_decode_wbtest.mbt:252: " + __mbt_aa_7098) }
   }
   core::client.keep(fn(_, _) { 0 })
   mbt_compat::mbt_println(("\{label}: \{count} messages, read as Messages first opened \{first}, opened again \{again}").to_string())
@@ -226,5 +226,5 @@ test "a chat's page opened again over the core's client keeping its value, on th
       faults.push("\{label}: \{again} messages read opened again, one come")
     }
   }
-  { let __mbt_aa_7090 = faults; if !(__mbt_aa_7090 == []) { panic("assert_eq failed at chat_reopen_decode_wbtest.mbt:277") } }
+  { let __mbt_aa_7099 = faults; if !(__mbt_aa_7099 == []) { panic("assert_eq failed at chat_reopen_decode_wbtest.mbt:277") } }
 }

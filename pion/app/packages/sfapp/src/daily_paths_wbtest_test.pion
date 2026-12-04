@@ -67,7 +67,7 @@ fn daily_send_at(t : ui::Tester) -> (Double, Double) {
 
     let (_, y, _, h) = send[0].rect
     (y, y + h)
-  } else { { let __mbt_aa_11070 = "\{send.length()} send buttons"; panic("abort: fail at daily_paths_wbtest.mbt:50: " + __mbt_aa_11070) } }
+  } else { { let __mbt_aa_11079 = "\{send.length()} send buttons"; panic("abort: fail at daily_paths_wbtest.mbt:50: " + __mbt_aa_11079) } }
 }
 
 ///|
@@ -87,9 +87,9 @@ fn daily_new_chat(s : Screen, scale : Double, words : String) -> Unit {
   t.draw()
   tap_send(t)
   t.run_for(sfbase::flight_desk_ms + sfbase::new_leave_ms + sfbase::sent_down_ms)
-  { let __mbt_aa_11071 = sfbase::app.nav.top() is .Chat(_); let __mbt_aa_11072 : String = "\{s.name} at \{mbt_compat::double_to_string(scale)}: not the chat"; if !(__mbt_aa_11071) { panic("assertion failed at daily_paths_wbtest.mbt:72: " + __mbt_aa_11072) } }
+  { let __mbt_aa_11080 = sfbase::app.nav.top() is .Chat(_); let __mbt_aa_11081 : String = "\{s.name} at \{mbt_compat::double_to_string(scale)}: not the chat"; if !(__mbt_aa_11080) { panic("assertion failed at daily_paths_wbtest.mbt:72: " + __mbt_aa_11081) } }
   let (_, field, _, _) = t.ime()
-  { let __mbt_aa_11073 = field; let __mbt_aa_11074 = ""; if !(__mbt_aa_11073 == __mbt_aa_11074) { panic("assert_eq failed at daily_paths_wbtest.mbt:74") } }
+  { let __mbt_aa_11082 = field; let __mbt_aa_11083 = ""; if !(__mbt_aa_11082 == __mbt_aa_11083) { panic("assert_eq failed at daily_paths_wbtest.mbt:74") } }
 }
 
 ///|
@@ -108,8 +108,8 @@ fn daily_chat_send(s : Screen, scale : Double) -> Unit {
   tap_send(t)
   t.run_for(sfbase::flight_ms + sfbase::sent_down_ms)
   let (_, field, _, _) = t.ime()
-  { let __mbt_aa_11075 = field; let __mbt_aa_11076 = ""; let __mbt_aa_11077 : String = "\{s.name} at \{mbt_compat::double_to_string(scale)}"; if !(__mbt_aa_11075 == __mbt_aa_11076) { panic("assert_eq failed at daily_paths_wbtest.mbt:93" + ": " + __mbt_aa_11077) } }
-  { let __mbt_aa_11078 = t.find(words) is Some(_); let __mbt_aa_11079 : String = "\{s.name} at \{mbt_compat::double_to_string(scale)}: 「\{words}」 not seen"; if !(__mbt_aa_11078) { panic("assertion failed at daily_paths_wbtest.mbt:94: " + __mbt_aa_11079) } }
+  { let __mbt_aa_11084 = field; let __mbt_aa_11085 = ""; let __mbt_aa_11086 : String = "\{s.name} at \{mbt_compat::double_to_string(scale)}"; if !(__mbt_aa_11084 == __mbt_aa_11085) { panic("assert_eq failed at daily_paths_wbtest.mbt:93" + ": " + __mbt_aa_11086) } }
+  { let __mbt_aa_11087 = t.find(words) is Some(_); let __mbt_aa_11088 : String = "\{s.name} at \{mbt_compat::double_to_string(scale)}: 「\{words}」 not seen"; if !(__mbt_aa_11087) { panic("assertion failed at daily_paths_wbtest.mbt:94: " + __mbt_aa_11088) } }
 }
 
 ///|
@@ -119,18 +119,18 @@ fn daily_side(s : Screen, scale : Double) -> Unit {
   if daily_has(t, "打开侧栏") {
     t.click(.Button, label="打开侧栏")
     t.run_for(ui::move_most_ms)
-    { let __mbt_aa_11080 = daily_has(t, "收起侧栏"); let __mbt_aa_11081 : String = "\{s.name} at \{mbt_compat::double_to_string(scale)}: the panel not open"; if !(__mbt_aa_11080) { panic("assertion failed at daily_paths_wbtest.mbt:104: " + __mbt_aa_11081) } }
+    { let __mbt_aa_11089 = daily_has(t, "收起侧栏"); let __mbt_aa_11090 : String = "\{s.name} at \{mbt_compat::double_to_string(scale)}: the panel not open"; if !(__mbt_aa_11089) { panic("assertion failed at daily_paths_wbtest.mbt:104: " + __mbt_aa_11090) } }
     t.click(.Button, label="收起侧栏")
     t.run_for(ui::move_most_ms)
-    { let __mbt_aa_11082 = daily_has(t, "打开侧栏"); let __mbt_aa_11083 : String = "\{s.name} at \{mbt_compat::double_to_string(scale)}: the panel not closed"; if !(__mbt_aa_11082) { panic("assertion failed at daily_paths_wbtest.mbt:107: " + __mbt_aa_11083) } }
+    { let __mbt_aa_11091 = daily_has(t, "打开侧栏"); let __mbt_aa_11092 : String = "\{s.name} at \{mbt_compat::double_to_string(scale)}: the panel not closed"; if !(__mbt_aa_11091) { panic("assertion failed at daily_paths_wbtest.mbt:107: " + __mbt_aa_11092) } }
   } else {
     t.click(.Button, label="对话信息")
     t.run_for(ui::move_most_ms)
     t.back()
     t.run_for(ui::move_most_ms)
-    { let __mbt_aa_11084 = daily_has(t, "对话信息"); let __mbt_aa_11085 : String = "\{s.name} at \{mbt_compat::double_to_string(scale)}: not back in the chat"; if !(__mbt_aa_11084) { panic("assertion failed at daily_paths_wbtest.mbt:113: " + __mbt_aa_11085) } }
+    { let __mbt_aa_11093 = daily_has(t, "对话信息"); let __mbt_aa_11094 : String = "\{s.name} at \{mbt_compat::double_to_string(scale)}: not back in the chat"; if !(__mbt_aa_11093) { panic("assertion failed at daily_paths_wbtest.mbt:113: " + __mbt_aa_11094) } }
   }
-  { let __mbt_aa_11086 = sfbase::app.nav.top() is .Chat(_); if !(__mbt_aa_11086) { panic("assertion failed at daily_paths_wbtest.mbt:115: expected true") } }
+  { let __mbt_aa_11095 = sfbase::app.nav.top() is .Chat(_); if !(__mbt_aa_11095) { panic("assertion failed at daily_paths_wbtest.mbt:115: expected true") } }
 }
 
 ///|
@@ -154,14 +154,14 @@ fn daily_shorter(s : Screen, scale : Double) -> Unit {
   }
   t.run_for(ui::move_most_ms)
   let (_, bottom) = daily_send_at(t)
-  { let __mbt_aa_11087 = bottom <= s.h - kb + 0.5; let __mbt_aa_11088 : String = "\{s.name} at \{mbt_compat::double_to_string(scale)}: send's foot at \{mbt_compat::double_to_string(bottom)}, the window's at \{mbt_compat::double_to_string(s.h - kb)}"; if !(__mbt_aa_11087) { panic("assertion failed at daily_paths_wbtest.mbt:139: " + __mbt_aa_11088) } }
+  { let __mbt_aa_11096 = bottom <= s.h - kb + 0.5; let __mbt_aa_11097 : String = "\{s.name} at \{mbt_compat::double_to_string(scale)}: send's foot at \{mbt_compat::double_to_string(bottom)}, the window's at \{mbt_compat::double_to_string(s.h - kb)}"; if !(__mbt_aa_11096) { panic("assertion failed at daily_paths_wbtest.mbt:139: " + __mbt_aa_11097) } }
   if s.platform != 0 {
     t.set_ime_inset(0.0)
   }
   t.resize(s.w, s.h)
   t.run_for(ui::move_most_ms)
   let (_, bottom) = daily_send_at(t)
-  { let __mbt_aa_11089 = bottom <= s.h + 0.5; let __mbt_aa_11090 : String = "\{s.name} at \{mbt_compat::double_to_string(scale)}: send's foot at \{mbt_compat::double_to_string(bottom)} after"; if !(__mbt_aa_11089) { panic("assertion failed at daily_paths_wbtest.mbt:146: " + __mbt_aa_11090) } }
+  { let __mbt_aa_11098 = bottom <= s.h + 0.5; let __mbt_aa_11099 : String = "\{s.name} at \{mbt_compat::double_to_string(scale)}: send's foot at \{mbt_compat::double_to_string(bottom)} after"; if !(__mbt_aa_11098) { panic("assertion failed at daily_paths_wbtest.mbt:146: " + __mbt_aa_11099) } }
 }
 
 ///|

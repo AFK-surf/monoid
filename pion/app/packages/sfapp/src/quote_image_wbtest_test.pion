@@ -35,7 +35,7 @@ fn image_in_chat(name : String, platform? : Int, w? : Double) -> (ui::Tester, Do
   files_page_over(t, w, 844.0)
   walk_to_image(t, name)
   let at = t.locate("img:" + name)
-  match (fn() -> Result[Unit, MbtFailure] { { let __mbt_aa_24566 = at.length() > 0; if !(__mbt_aa_24566) { return Err(Failure("assertion failed at quote_image_wbtest.mbt:21")) } }; Ok(()) })() { Ok(__mbt_ok_236) => __mbt_ok_236, Err(_) => () }
+  match (fn() -> Result[Unit, MbtFailure] { { let __mbt_aa_24575 = at.length() > 0; if !(__mbt_aa_24575) { return Err(Failure("assertion failed at quote_image_wbtest.mbt:21")) } }; Ok(()) })() { Ok(__mbt_ok_236) => __mbt_ok_236, Err(_) => () }
   let (x, y) = at[0]
   (t, x, y)
 }
@@ -89,7 +89,7 @@ fn chat_draft() -> sfbase::Writing {
 /// Instances drawing `source`, in order with their position in the whole draw list.
 fn picture_instances(t : ui::Tester, source : String) -> Result[Array[(Int, Array[Double])], MbtFailure] { Ok({
   let named = mbt_compat::arr_filter(t.drawlist_images(), fn(x) { x.1 == source })
-  { let __mbt_aa_24567 = named.length() > 0; let __mbt_aa_24568 : String = "\{source} is not drawn"; if !(__mbt_aa_24567) { return Err(Failure("assertion failed at quote_image_wbtest.mbt:75" + ": " + __mbt_aa_24568)) } }
+  { let __mbt_aa_24576 = named.length() > 0; let __mbt_aa_24577 : String = "\{source} is not drawn"; if !(__mbt_aa_24576) { return Err(Failure("assertion failed at quote_image_wbtest.mbt:75" + ": " + __mbt_aa_24577)) } }
   let insts = t.drawn_instances()
   let ids : Array[Int] = []
   for a in insts {
@@ -105,19 +105,19 @@ fn picture_instances(t : ui::Tester, source : String) -> Result[Array[(Int, Arra
 test "a person's image held: quoted (whose, the file named), its file once in the draft as the station has it, felt; not opened" {
   let (t, x, y) = image_in_chat("插画参考.png")
   hold_quote(t, x, y)
-  { let __mbt_aa_24569 = sfbase::viewer.get() is Option::None; if !(__mbt_aa_24569) { panic("assertion failed at quote_image_wbtest.mbt:91: expected true") } }
-  { let __mbt_aa_24570 = t.haptics(); let __mbt_aa_24571 = [ui::Haptic::LongPress]; if !(__mbt_aa_24570 == __mbt_aa_24571) { panic("assert_eq failed at quote_image_wbtest.mbt:92") } }
+  { let __mbt_aa_24578 = sfbase::viewer.get() is Option::None; if !(__mbt_aa_24578) { panic("assertion failed at quote_image_wbtest.mbt:91: expected true") } }
+  { let __mbt_aa_24579 = t.haptics(); let __mbt_aa_24580 = [ui::Haptic::LongPress]; if !(__mbt_aa_24579 == __mbt_aa_24580) { panic("assert_eq failed at quote_image_wbtest.mbt:92") } }
   // into the chat's draft as the core keeps it (sfpages' composer took it: quote_file_into)
   let d = chat_draft()
-  { let __mbt_aa_24572 = d.quotes.get().length(); let __mbt_aa_24573 = 1; if !(__mbt_aa_24572 == __mbt_aa_24573) { panic("assert_eq failed at quote_image_wbtest.mbt:95") } }
+  { let __mbt_aa_24581 = d.quotes.get().length(); let __mbt_aa_24582 = 1; if !(__mbt_aa_24581 == __mbt_aa_24582) { panic("assert_eq failed at quote_image_wbtest.mbt:95") } }
   let q = Some(d.quotes.get()[0])
-  { let __mbt_aa_24574 = settings::text(q, "author"); let __mbt_aa_24575 = "Ana"; if !(__mbt_aa_24574 == __mbt_aa_24575) { panic("assert_eq failed at quote_image_wbtest.mbt:97") } }
-  { let __mbt_aa_24576 = settings::text(q, "role"); let __mbt_aa_24577 = "person"; if !(__mbt_aa_24576 == __mbt_aa_24577) { panic("assert_eq failed at quote_image_wbtest.mbt:98") } }
-  { let __mbt_aa_24578 = settings::text(settings::field(q, "own"), "name"); let __mbt_aa_24579 = "插画参考.png"; if !(__mbt_aa_24578 == __mbt_aa_24579) { panic("assert_eq failed at quote_image_wbtest.mbt:99") } }
-  { let __mbt_aa_24580 = d.files.get().length(); let __mbt_aa_24581 = 0; if !(__mbt_aa_24580 == __mbt_aa_24581) { panic("assert_eq failed at quote_image_wbtest.mbt:100") } }
+  { let __mbt_aa_24583 = settings::text(q, "author"); let __mbt_aa_24584 = "Ana"; if !(__mbt_aa_24583 == __mbt_aa_24584) { panic("assert_eq failed at quote_image_wbtest.mbt:97") } }
+  { let __mbt_aa_24585 = settings::text(q, "role"); let __mbt_aa_24586 = "person"; if !(__mbt_aa_24585 == __mbt_aa_24586) { panic("assert_eq failed at quote_image_wbtest.mbt:98") } }
+  { let __mbt_aa_24587 = settings::text(settings::field(q, "own"), "name"); let __mbt_aa_24588 = "插画参考.png"; if !(__mbt_aa_24587 == __mbt_aa_24588) { panic("assert_eq failed at quote_image_wbtest.mbt:99") } }
+  { let __mbt_aa_24589 = d.files.get().length(); let __mbt_aa_24590 = 0; if !(__mbt_aa_24589 == __mbt_aa_24590) { panic("assert_eq failed at quote_image_wbtest.mbt:100") } }
   // held again: another quote
   hold_quote(t, x, y)
-  { let __mbt_aa_24582 = chat_draft().quotes.get().length(); let __mbt_aa_24583 = 2; if !(__mbt_aa_24582 == __mbt_aa_24583) { panic("assert_eq failed at quote_image_wbtest.mbt:103") } }
+  { let __mbt_aa_24591 = chat_draft().quotes.get().length(); let __mbt_aa_24592 = 2; if !(__mbt_aa_24591 == __mbt_aa_24592) { panic("assert_eq failed at quote_image_wbtest.mbt:103") } }
 }
 
 ///|
@@ -131,11 +131,11 @@ test "an image quoted: its picture in its card in the composer; sent, it grows f
   // its tile in its card (as a picture waiting is: 56 square)
   let tile = match mbt_compat::arr_iter(t.drawn_images()).find_first(fn(i) { (i[2] - 56.0).abs() < 0.5 && (i[3] - 56.0).abs() < 0.5 }) {
     Some(i) => i
-    None => { let __mbt_aa_24584 = page + "no picture in the quote's card: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = t.drawn_images(); let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push({ let __mbt_dbg_a_1 = __mbt_dbg_a_0[__mbt_dbg_i_0]; let __mbt_dbg_r_1 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_1 = 0; while __mbt_dbg_i_1 < __mbt_dbg_a_1.length() { __mbt_dbg_r_1.push(mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_a_1[__mbt_dbg_i_1]))); __mbt_dbg_i_1 = __mbt_dbg_i_1 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_1) }); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; panic("abort: fail at quote_image_wbtest.mbt:117: " + __mbt_aa_24584) }
+    None => { let __mbt_aa_24593 = page + "no picture in the quote's card: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = t.drawn_images(); let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push({ let __mbt_dbg_a_1 = __mbt_dbg_a_0[__mbt_dbg_i_0]; let __mbt_dbg_r_1 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_1 = 0; while __mbt_dbg_i_1 < __mbt_dbg_a_1.length() { __mbt_dbg_r_1.push(mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_a_1[__mbt_dbg_i_1]))); __mbt_dbg_i_1 = __mbt_dbg_i_1 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_1) }); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; panic("abort: fail at quote_image_wbtest.mbt:117: " + __mbt_aa_24593) }
   }
   tap_send(t)
   // as it sets out: where its tile was
-  { let __mbt_aa_24585 = mbt_compat::arr_iter(t.drawn_images()).any(fn(i) { (i[0] - tile[0]).abs() < 0.5 && (i[1] - tile[1]).abs() < 0.5 && (i[2] - 56.0).abs() < 0.5 }); let __mbt_aa_24586 : String = page + "\{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = t.drawn_images(); let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push({ let __mbt_dbg_a_1 = __mbt_dbg_a_0[__mbt_dbg_i_0]; let __mbt_dbg_r_1 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_1 = 0; while __mbt_dbg_i_1 < __mbt_dbg_a_1.length() { __mbt_dbg_r_1.push(mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_a_1[__mbt_dbg_i_1]))); __mbt_dbg_i_1 = __mbt_dbg_i_1 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_1) }); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_24585) { panic("assertion failed at quote_image_wbtest.mbt:121: " + __mbt_aa_24586) } }
+  { let __mbt_aa_24594 = mbt_compat::arr_iter(t.drawn_images()).any(fn(i) { (i[0] - tile[0]).abs() < 0.5 && (i[1] - tile[1]).abs() < 0.5 && (i[2] - 56.0).abs() < 0.5 }); let __mbt_aa_24595 : String = page + "\{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = t.drawn_images(); let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push({ let __mbt_dbg_a_1 = __mbt_dbg_a_0[__mbt_dbg_i_0]; let __mbt_dbg_r_1 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_1 = 0; while __mbt_dbg_i_1 < __mbt_dbg_a_1.length() { __mbt_dbg_r_1.push(mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_a_1[__mbt_dbg_i_1]))); __mbt_dbg_i_1 = __mbt_dbg_i_1 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_1) }); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_24594) { panic("assertion failed at quote_image_wbtest.mbt:121: " + __mbt_aa_24595) } }
   // on its way: between its tile's size and its own (or dispersed into fine true-color particles), never at rest size
   t.run_for(sfbase::flight_len(true) * 0.4)
   let mid_imgs = t.drawn_images()
@@ -144,7 +144,7 @@ test "an image quoted: its picture in its card in the composer; sent, it grows f
   let rest = mbt_compat::arr_map(t.drawn_images(), fn(i) { i[2] })
   let between = mbt_compat::arr_filter(mid, fn(w) { w > 56.5 && mbt_compat::arr_iter(rest).all(fn(r) { (r - w).abs() > 0.5 }) })
   let particles = mbt_compat::arr_filter(mid_imgs, fn(i) { i[2] < 56.0 && i[8] > 0.5 })
-  { let __mbt_aa_24587 = between.length() > 0 || particles.length() >= 8; let __mbt_aa_24588 : String = page + "drawn \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = mid; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })} on its way, at rest \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = rest; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_24587) { panic("assertion failed at quote_image_wbtest.mbt:133: " + __mbt_aa_24588) } }
+  { let __mbt_aa_24596 = between.length() > 0 || particles.length() >= 8; let __mbt_aa_24597 : String = page + "drawn \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = mid; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })} on its way, at rest \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = rest; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_24596) { panic("assertion failed at quote_image_wbtest.mbt:133: " + __mbt_aa_24597) } }
 }
 
 ///|
@@ -159,7 +159,7 @@ fn lowest_picture_corners(t : ui::Tester) -> (Double, Double, Double, Double) {
       at = i
     }
   }
-  { let __mbt_aa_24589 = at >= 0; let __mbt_aa_24590 : String = "no picture drawn: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = images; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push({ let __mbt_dbg_a_1 = __mbt_dbg_a_0[__mbt_dbg_i_0]; let __mbt_dbg_r_1 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_1 = 0; while __mbt_dbg_i_1 < __mbt_dbg_a_1.length() { __mbt_dbg_r_1.push(mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_a_1[__mbt_dbg_i_1]))); __mbt_dbg_i_1 = __mbt_dbg_i_1 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_1) }); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_24589) { panic("assertion failed at quote_image_wbtest.mbt:151: " + __mbt_aa_24590) } }
+  { let __mbt_aa_24598 = at >= 0; let __mbt_aa_24599 : String = "no picture drawn: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = images; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push({ let __mbt_dbg_a_1 = __mbt_dbg_a_0[__mbt_dbg_i_0]; let __mbt_dbg_r_1 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_1 = 0; while __mbt_dbg_i_1 < __mbt_dbg_a_1.length() { __mbt_dbg_r_1.push(mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_a_1[__mbt_dbg_i_1]))); __mbt_dbg_i_1 = __mbt_dbg_i_1 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_1) }); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_24598) { panic("assertion failed at quote_image_wbtest.mbt:151: " + __mbt_aa_24599) } }
   clips[at].1
 }
 
@@ -174,7 +174,7 @@ test "an image quoted and sent: its picture in its card in the message concentri
   t.draw()
   let (a, b, c, d) = lowest_picture_corners(t)
   for k in [a, b, c, d] {
-    { let __mbt_aa_24591 = (k - sf::quote_picture_corner).abs() < 0.5; let __mbt_aa_24592 : String = "corners \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = (a, b, c, d); mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.3))]) })}, its card's \{mbt_compat::double_to_string(sf::quote_picture_corner)}"; if !(__mbt_aa_24591) { panic("assertion failed at quote_image_wbtest.mbt:166: " + __mbt_aa_24592) } }
+    { let __mbt_aa_24600 = (k - sf::quote_picture_corner).abs() < 0.5; let __mbt_aa_24601 : String = "corners \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = (a, b, c, d); mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.3))]) })}, its card's \{mbt_compat::double_to_string(sf::quote_picture_corner)}"; if !(__mbt_aa_24600) { panic("assertion failed at quote_image_wbtest.mbt:166: " + __mbt_aa_24601) } }
   }
 }
 
@@ -188,7 +188,7 @@ fn quoted_preview_places(platform : Int, width : Double, count : Int) -> Result[
   nav_rested(t)
   for _ in 0..<count {
     let original = t.locate("img:插画参考.png")
-    { let __mbt_aa_24593 = original.length() > 0; if !(__mbt_aa_24593) { return Err(Failure("assertion failed at quote_image_wbtest.mbt:180")) } }
+    { let __mbt_aa_24602 = original.length() > 0; if !(__mbt_aa_24602) { return Err(Failure("assertion failed at quote_image_wbtest.mbt:180")) } }
     let mut first = original[0]
     for at in original {
       if at.1 < first.1 { first = at }
@@ -209,23 +209,23 @@ fn quoted_preview_places(platform : Int, width : Double, count : Int) -> Result[
   t.run_for(sfbase::flight_len(true) * 2.0 + sf::hint_back_ms + ui::move_most_ms)
   t.draw()
   let pictures = mbt_compat::arr_filter(mbt_compat::arr_map(picture_instances(t, "mem:fixture/插画参考.png")?, fn(p) { p.1 }), fn(a) { a[2] > 70.0 && a[11] > 0.9 })
-  { let __mbt_aa_24594 = pictures.length(); let __mbt_aa_24595 = count + 1; let __mbt_aa_24596 : String = "the original and every quote must be visible: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = pictures; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push({ let __mbt_dbg_a_1 = __mbt_dbg_a_0[__mbt_dbg_i_0]; let __mbt_dbg_r_1 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_1 = 0; while __mbt_dbg_i_1 < __mbt_dbg_a_1.length() { __mbt_dbg_r_1.push(mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_a_1[__mbt_dbg_i_1]))); __mbt_dbg_i_1 = __mbt_dbg_i_1 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_1) }); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_24594 == __mbt_aa_24595) { return Err(Failure("assert_eq failed at quote_image_wbtest.mbt:201" + ": " + __mbt_aa_24596)) } }
+  { let __mbt_aa_24603 = pictures.length(); let __mbt_aa_24604 = count + 1; let __mbt_aa_24605 : String = "the original and every quote must be visible: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = pictures; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push({ let __mbt_dbg_a_1 = __mbt_dbg_a_0[__mbt_dbg_i_0]; let __mbt_dbg_r_1 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_1 = 0; while __mbt_dbg_i_1 < __mbt_dbg_a_1.length() { __mbt_dbg_r_1.push(mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_a_1[__mbt_dbg_i_1]))); __mbt_dbg_i_1 = __mbt_dbg_i_1 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_1) }); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_24603 == __mbt_aa_24604) { return Err(Failure("assert_eq failed at quote_image_wbtest.mbt:201" + ": " + __mbt_aa_24605)) } }
   for i in 0..<pictures.length() {
     // A new message can move the chat while a picture is open; press each picture where it is now.
     t.draw()
     let current = mbt_compat::arr_filter(mbt_compat::arr_map(picture_instances(t, "mem:fixture/插画参考.png")?, fn(p) { p.1 }), fn(a) { a[2] > 70.0 && a[11] > 0.9 })
-    { let __mbt_aa_24597 = current.length(); let __mbt_aa_24598 = count + 1; let __mbt_aa_24599 : String = "the original and every quote must still be visible: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = current; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push({ let __mbt_dbg_a_1 = __mbt_dbg_a_0[__mbt_dbg_i_0]; let __mbt_dbg_r_1 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_1 = 0; while __mbt_dbg_i_1 < __mbt_dbg_a_1.length() { __mbt_dbg_r_1.push(mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_a_1[__mbt_dbg_i_1]))); __mbt_dbg_i_1 = __mbt_dbg_i_1 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_1) }); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_24597 == __mbt_aa_24598) { return Err(Failure("assert_eq failed at quote_image_wbtest.mbt:206" + ": " + __mbt_aa_24599)) } }
+    { let __mbt_aa_24606 = current.length(); let __mbt_aa_24607 = count + 1; let __mbt_aa_24608 : String = "the original and every quote must still be visible: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = current; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push({ let __mbt_dbg_a_1 = __mbt_dbg_a_0[__mbt_dbg_i_0]; let __mbt_dbg_r_1 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_1 = 0; while __mbt_dbg_i_1 < __mbt_dbg_a_1.length() { __mbt_dbg_r_1.push(mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_a_1[__mbt_dbg_i_1]))); __mbt_dbg_i_1 = __mbt_dbg_i_1 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_1) }); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_24606 == __mbt_aa_24607) { return Err(Failure("assert_eq failed at quote_image_wbtest.mbt:206" + ": " + __mbt_aa_24608)) } }
     let picture = current[i]
     let (x, y) = (picture[0] + picture[2] / 2.0, picture[1] + picture[3] / 2.0)
     t.tap(x, y)
-    { let __mbt_aa_24600 = sfbase::viewer.get() is Some(_); let __mbt_aa_24601 : String = "no preview for picture \{i} at \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = (x, y); mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1))]) })}"; if !(__mbt_aa_24600) { return Err(Failure("assertion failed at quote_image_wbtest.mbt:210" + ": " + __mbt_aa_24601)) } }
+    { let __mbt_aa_24609 = sfbase::viewer.get() is Some(_); let __mbt_aa_24610 : String = "no preview for picture \{i} at \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = (x, y); mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1))]) })}"; if !(__mbt_aa_24609) { return Err(Failure("assertion failed at quote_image_wbtest.mbt:210" + ": " + __mbt_aa_24610)) } }
     let v = mbt_compat::opt_unwrap(sfbase::viewer.get())
     // (flying out of the picture pressed: where it sets out)
     let from = match pic_flight(t, v) {
       Some((r, _)) => r
       Option::None => return Err(.Failure("picture \{i} at \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = (x, y); mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1))]) })} opened with no flight"))
     }
-    { let __mbt_aa_24602 = holds_point(x, y, from); let __mbt_aa_24603 : String = "pressed \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = (x, y); mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1))]) })} but opened from \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = from; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.3))]) })}"; if !(__mbt_aa_24602) { return Err(Failure("assertion failed at quote_image_wbtest.mbt:217" + ": " + __mbt_aa_24603)) } }
+    { let __mbt_aa_24611 = holds_point(x, y, from); let __mbt_aa_24612 : String = "pressed \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = (x, y); mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1))]) })} but opened from \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = from; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.3))]) })}"; if !(__mbt_aa_24611) { return Err(Failure("assertion failed at quote_image_wbtest.mbt:217" + ": " + __mbt_aa_24612)) } }
     t.run_for(ui::move_most_ms)
     t.back()
     // (flying back into it: where it lands)
@@ -234,7 +234,7 @@ fn quoted_preview_places(platform : Int, width : Double, count : Int) -> Result[
       Some((r, _)) => r
       Option::None => return Err(.Failure("picture \{i} at \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = (x, y); mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1))]) })} closed with no flight"))
     }
-    { let __mbt_aa_24604 = holds_point(x, y, back); let __mbt_aa_24605 : String = "closed to \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = back; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.3))]) })} instead of \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = (x, y); mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1))]) })}"; if !(__mbt_aa_24604) { return Err(Failure("assertion failed at quote_image_wbtest.mbt:226" + ": " + __mbt_aa_24605)) } }
+    { let __mbt_aa_24613 = holds_point(x, y, back); let __mbt_aa_24614 : String = "closed to \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = back; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.3))]) })} instead of \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = (x, y); mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1))]) })}"; if !(__mbt_aa_24613) { return Err(Failure("assertion failed at quote_image_wbtest.mbt:226" + ": " + __mbt_aa_24614)) } }
     t.run_for(ui::move_most_ms)
   }
   Ok(())
@@ -269,7 +269,7 @@ test "a quoted picture opened as it is sent returns to its row after the core ta
       ("chat", Some(.Object(m))) if has.get() => {
         let v = m.copy()
         v.set("outbox", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("id", mbt_compat::MbtJson::String("out-1")), ("text", mbt_compat::MbtJson::String(".")), ("createdAt", mbt_compat::MbtJson::Number(Double::from_bits(0x0000000000000000UL.reinterpret_as_int64()), Option::None)), ("state", mbt_compat::MbtJson::String("sending")), ("attachments", mbt_compat::MbtJson::Array([file])), ("quotes", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("author", mbt_compat::MbtJson::String("Ana")), ("text", mbt_compat::MbtJson::String(name)), ("ts", mbt_compat::MbtJson::String("ts8")), ("comment", mbt_compat::MbtJson::String("")), ("file", mbt_compat::MbtJson::String(name))]))]))]))]))
-        { let __mbt_su_b_24606 : sfbase::Topic = tp; sfbase::Topic::{ value: Some(mbt_compat::MbtJson::Object(v)), error: __mbt_su_b_24606.error, version: tp.version + 1 } }
+        { let __mbt_su_b_24615 : sfbase::Topic = tp; sfbase::Topic::{ value: Some(mbt_compat::MbtJson::Object(v)), error: __mbt_su_b_24615.error, version: tp.version + 1 } }
       }
       _ => tp
     }
@@ -283,18 +283,18 @@ test "a quoted picture opened as it is sent returns to its row after the core ta
   tap_send(t)
   t.run_for(sfbase::flight_len(true) * 2.0 + sf::hint_back_ms + ui::move_most_ms)
   let pictures = t.locate("img:" + name)
-  { let __mbt_aa_24607 = pictures.length(); let __mbt_aa_24608 = 1; if !(__mbt_aa_24607 == __mbt_aa_24608) { panic("assert_eq failed at quote_image_wbtest.mbt:279") } }
+  { let __mbt_aa_24616 = pictures.length(); let __mbt_aa_24617 = 1; if !(__mbt_aa_24616 == __mbt_aa_24617) { panic("assert_eq failed at quote_image_wbtest.mbt:279") } }
   t.tap(pictures[0].0, pictures[0].1)
   let v = mbt_compat::opt_unwrap(sfbase::viewer.get())
   let thumb = v.thumb_id()
-  { let __mbt_aa_24609 = pic_flies(t, v); if !(__mbt_aa_24609) { panic("assertion failed at quote_image_wbtest.mbt:283: expected true") } }
+  { let __mbt_aa_24618 = pic_flies(t, v); if !(__mbt_aa_24618) { panic("assertion failed at quote_image_wbtest.mbt:283: expected true") } }
   has.set(true)
   t.frame()
   // (the core's outbox row taken over as what was sent, its thumbnail the same one: its id kept)
-  { let __mbt_aa_24610 = v.thumb_id(); let __mbt_aa_24611 = thumb; let __mbt_aa_24612 : String = "the thumbnail changed identity as the core took the row"; if !(__mbt_aa_24610 == __mbt_aa_24611) { panic("assert_eq failed at quote_image_wbtest.mbt:287" + ": " + __mbt_aa_24612) } }
+  { let __mbt_aa_24619 = v.thumb_id(); let __mbt_aa_24620 = thumb; let __mbt_aa_24621 : String = "the thumbnail changed identity as the core took the row"; if !(__mbt_aa_24619 == __mbt_aa_24620) { panic("assert_eq failed at quote_image_wbtest.mbt:287" + ": " + __mbt_aa_24621) } }
   let asked : Array[String] = []
   sfbase::near_asked.each(fn(_, p) { asked.push(settings::text(Some(mbt_compat::MbtJson::Object(p)), "at")) })
-  { let __mbt_aa_24613 = asked.contains("o:out-1/q:0"); let __mbt_aa_24614 : String = "the viewer did not ask for the row the core took over: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = asked; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_24613) { panic("assertion failed at quote_image_wbtest.mbt:290: " + __mbt_aa_24614) } }
+  { let __mbt_aa_24622 = asked.contains("o:out-1/q:0"); let __mbt_aa_24623 : String = "the viewer did not ask for the row the core took over: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = asked; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_24622) { panic("assertion failed at quote_image_wbtest.mbt:290: " + __mbt_aa_24623) } }
   t.run_for(ui::move_most_ms)
   t.back()
   // (where it lands: the row that took it over, its thumbnail drawn there again once it has)
@@ -302,9 +302,9 @@ test "a quoted picture opened as it is sent returns to its row after the core ta
   let back = mbt_compat::opt_map(pic_flight(t, v), fn(f) { f.0 })
   t.run_for(ui::move_most_ms)
   let current = t.locate("img:" + name)
-  { let __mbt_aa_24615 = current.length(); let __mbt_aa_24616 = 1; let __mbt_aa_24617 : String = "its thumbnail drawn again"; if !(__mbt_aa_24615 == __mbt_aa_24616) { panic("assert_eq failed at quote_image_wbtest.mbt:298" + ": " + __mbt_aa_24617) } }
+  { let __mbt_aa_24624 = current.length(); let __mbt_aa_24625 = 1; let __mbt_aa_24626 : String = "its thumbnail drawn again"; if !(__mbt_aa_24624 == __mbt_aa_24625) { panic("assert_eq failed at quote_image_wbtest.mbt:298" + ": " + __mbt_aa_24626) } }
   let (cx, cy) = current[0]
-  { let __mbt_aa_24618 = back is Some(r) && holds_point(cx, cy, r); let __mbt_aa_24619 : String = "the picture did not return to the row that took it over: \{mbt_compat::mbt_debug_render(match (back) { Some(__mbt_dbg_o_0) => mbt_compat::mbt_debug_some({ let __mbt_dbg_t_1 = __mbt_dbg_o_0; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.3))]) }), None => mbt_compat::mbt_debug_none() })}, its row's at \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = current[0]; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1))]) })}"; if !(__mbt_aa_24618) { panic("assertion failed at quote_image_wbtest.mbt:300: " + __mbt_aa_24619) } }
+  { let __mbt_aa_24627 = back is Some(r) && holds_point(cx, cy, r); let __mbt_aa_24628 : String = "the picture did not return to the row that took it over: \{mbt_compat::mbt_debug_render(match (back) { Some(__mbt_dbg_o_0) => mbt_compat::mbt_debug_some({ let __mbt_dbg_t_1 = __mbt_dbg_o_0; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.3))]) }), None => mbt_compat::mbt_debug_none() })}, its row's at \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = current[0]; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1))]) })}"; if !(__mbt_aa_24627) { panic("assertion failed at quote_image_wbtest.mbt:300: " + __mbt_aa_24628) } }
 }
 
 ///|
@@ -313,7 +313,7 @@ test "the pictures before and after a quote can be separate occurrences of the s
   let a = strip("same-photo.png")
   let photo = sfbase::attachment_json(a, "s-c1")
   let base = sffixture::fixture("chat")
-  let src : sfbase::Source = { let __mbt_su_b_24620 : sfbase::Source = base; sfbase::Source::{ topic_read: fn(name, params) {
+  let src : sfbase::Source = { let __mbt_su_b_24629 : sfbase::Source = base; sfbase::Source::{ topic_read: fn(name, params) {
     if name != "imageNear" {
       return base.topic(name, params).get().snapshot()
     }
@@ -324,15 +324,15 @@ test "the pictures before and after a quote can be separate occurrences of the s
       _ => mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("after", photo), ("afterAt", mbt_compat::MbtJson::String("m:2/q:0")), ("index", mbt_compat::MbtJson::Number(Double::from_bits(0x0000000000000000UL.reinterpret_as_int64()), Option::None)), ("count", mbt_compat::MbtJson::Number(Double::from_bits(0x4008000000000000UL.reinterpret_as_int64()), Option::None))]))
     }
     sfbase::Topic::{ value: Some(value), error: Option::None, version: 1 }
-  }, topic_key: __mbt_su_b_24620.topic_key, topic_keyed: __mbt_su_b_24620.topic_keyed, topic_scope: __mbt_su_b_24620.topic_scope, topic_alive: __mbt_su_b_24620.topic_alive, topic_lease_own: __mbt_su_b_24620.topic_lease_own, waits: __mbt_su_b_24620.waits, generation: __mbt_su_b_24620.generation, call: __mbt_su_b_24620.call, call_bytes: __mbt_su_b_24620.call_bytes, read_bytes: __mbt_su_b_24620.read_bytes, read_going: __mbt_su_b_24620.read_going, stream: __mbt_su_b_24620.stream, cancel: __mbt_su_b_24620.cancel, sign_in: __mbt_su_b_24620.sign_in, signing_in: __mbt_su_b_24620.signing_in, sign_in_step: __mbt_su_b_24620.sign_in_step, picture: __mbt_su_b_24620.picture, picture_waits: __mbt_su_b_24620.picture_waits, fatal: __mbt_su_b_24620.fatal, file: __mbt_su_b_24620.file, poster: __mbt_su_b_24620.poster, draft_picture: __mbt_su_b_24620.draft_picture, images: __mbt_su_b_24620.images, now: __mbt_su_b_24620.now, leave: __mbt_su_b_24620.leave, release: __mbt_su_b_24620.release, refresh: __mbt_su_b_24620.refresh, read_only: __mbt_su_b_24620.read_only, reads_ahead: __mbt_su_b_24620.reads_ahead, asks_devices: __mbt_su_b_24620.asks_devices, asks_outline: __mbt_su_b_24620.asks_outline, switches_ahead: __mbt_su_b_24620.switches_ahead, asks_station_updates: __mbt_su_b_24620.asks_station_updates, asks_station_move: __mbt_su_b_24620.asks_station_move, asks_station_workspaces: __mbt_su_b_24620.asks_station_workspaces, asks_terminals: __mbt_su_b_24620.asks_terminals, asks_agent_rates: __mbt_su_b_24620.asks_agent_rates, swr_views: __mbt_su_b_24620.swr_views, gates_opens: __mbt_su_b_24620.gates_opens } }
+  }, topic_key: __mbt_su_b_24629.topic_key, topic_keyed: __mbt_su_b_24629.topic_keyed, topic_scope: __mbt_su_b_24629.topic_scope, topic_alive: __mbt_su_b_24629.topic_alive, topic_lease_own: __mbt_su_b_24629.topic_lease_own, waits: __mbt_su_b_24629.waits, generation: __mbt_su_b_24629.generation, call: __mbt_su_b_24629.call, call_bytes: __mbt_su_b_24629.call_bytes, read_bytes: __mbt_su_b_24629.read_bytes, read_going: __mbt_su_b_24629.read_going, stream: __mbt_su_b_24629.stream, cancel: __mbt_su_b_24629.cancel, sign_in: __mbt_su_b_24629.sign_in, signing_in: __mbt_su_b_24629.signing_in, sign_in_step: __mbt_su_b_24629.sign_in_step, picture: __mbt_su_b_24629.picture, picture_waits: __mbt_su_b_24629.picture_waits, fatal: __mbt_su_b_24629.fatal, file: __mbt_su_b_24629.file, poster: __mbt_su_b_24629.poster, draft_picture: __mbt_su_b_24629.draft_picture, images: __mbt_su_b_24629.images, now: __mbt_su_b_24629.now, leave: __mbt_su_b_24629.leave, release: __mbt_su_b_24629.release, refresh: __mbt_su_b_24629.refresh, read_only: __mbt_su_b_24629.read_only, reads_ahead: __mbt_su_b_24629.reads_ahead, asks_devices: __mbt_su_b_24629.asks_devices, asks_outline: __mbt_su_b_24629.asks_outline, switches_ahead: __mbt_su_b_24629.switches_ahead, asks_station_updates: __mbt_su_b_24629.asks_station_updates, asks_station_move: __mbt_su_b_24629.asks_station_move, asks_station_workspaces: __mbt_su_b_24629.asks_station_workspaces, asks_terminals: __mbt_su_b_24629.asks_terminals, asks_agent_rates: __mbt_su_b_24629.asks_agent_rates, swr_views: __mbt_su_b_24629.swr_views, gates_opens: __mbt_su_b_24629.gates_opens } }
   let v = sfbase::new_viewer("ws1/st1", "s-c1", a, Option::None, .InChat(Some(7.0), "s-c1"), at="m:2/q:0")
   let (before, after) = v.near(src)
   let (before, after) = (mbt_compat::opt_unwrap(before), mbt_compat::opt_unwrap(after))
-  { let __mbt_aa_24621 = (before.at, after.at); let __mbt_aa_24622 = ("m:1/f", "m:2/q:1"); if !(__mbt_aa_24621 == __mbt_aa_24622) { panic("assert_eq failed at quote_image_wbtest.mbt:327") } }
-  { let __mbt_aa_24623 = before.id(); let __mbt_aa_24624 = after.id(); let __mbt_aa_24625 : String = "both occurrences read the same file"; if !(__mbt_aa_24623 == __mbt_aa_24624) { panic("assert_eq failed at quote_image_wbtest.mbt:328" + ": " + __mbt_aa_24625) } }
-  { let __mbt_aa_24626 = before.thumb_id() != after.thumb_id(); let __mbt_aa_24627 : String = "their places must remain distinct"; if !(__mbt_aa_24626) { panic("assertion failed at quote_image_wbtest.mbt:329: " + __mbt_aa_24627) } }
-  { let __mbt_aa_24628 = sfbase::viewer_place(v, src); let __mbt_aa_24629 = (1, 3); if !(__mbt_aa_24628 == __mbt_aa_24629) { panic("assert_eq failed at quote_image_wbtest.mbt:330") } }
-  { let __mbt_aa_24630 = mbt_compat::opt_unwrap(after.near(src).0).at; let __mbt_aa_24631 = "m:2/q:0"; if !(__mbt_aa_24630 == __mbt_aa_24631) { panic("assert_eq failed at quote_image_wbtest.mbt:331") } }
+  { let __mbt_aa_24630 = (before.at, after.at); let __mbt_aa_24631 = ("m:1/f", "m:2/q:1"); if !(__mbt_aa_24630 == __mbt_aa_24631) { panic("assert_eq failed at quote_image_wbtest.mbt:327") } }
+  { let __mbt_aa_24632 = before.id(); let __mbt_aa_24633 = after.id(); let __mbt_aa_24634 : String = "both occurrences read the same file"; if !(__mbt_aa_24632 == __mbt_aa_24633) { panic("assert_eq failed at quote_image_wbtest.mbt:328" + ": " + __mbt_aa_24634) } }
+  { let __mbt_aa_24635 = before.thumb_id() != after.thumb_id(); let __mbt_aa_24636 : String = "their places must remain distinct"; if !(__mbt_aa_24635) { panic("assertion failed at quote_image_wbtest.mbt:329: " + __mbt_aa_24636) } }
+  { let __mbt_aa_24637 = sfbase::viewer_place(v, src); let __mbt_aa_24638 = (1, 3); if !(__mbt_aa_24637 == __mbt_aa_24638) { panic("assert_eq failed at quote_image_wbtest.mbt:330") } }
+  { let __mbt_aa_24639 = mbt_compat::opt_unwrap(after.near(src).0).at; let __mbt_aa_24640 = "m:2/q:0"; if !(__mbt_aa_24639 == __mbt_aa_24640) { panic("assert_eq failed at quote_image_wbtest.mbt:331") } }
 }
 
 ///|
@@ -351,7 +351,7 @@ test "a quoted picture remains visible over its card as they fly to the message"
   let moving = mbt_compat::arr_filter((match picture_instances(t, "mem:fixture/quoted-order.png") { Ok(__mbt_ok_244) => __mbt_ok_244, Err(__mbt_err_245) => panic((__mbt_err_245).to_string()) }), fn(p) {
     p.1[11] > 0.5
   })
-  { let __mbt_aa_24632 = moving.length() > 0; let __mbt_aa_24633 : String = "the quoted picture on its way: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = moving; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push({ let __mbt_dbg_t_1 = __mbt_dbg_a_0[__mbt_dbg_i_0]; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf((__mbt_dbg_t_1.0).to_string()), { let __mbt_dbg_a_12 = __mbt_dbg_t_1.1; let __mbt_dbg_r_12 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_12 = 0; while __mbt_dbg_i_12 < __mbt_dbg_a_12.length() { __mbt_dbg_r_12.push(mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_a_12[__mbt_dbg_i_12]))); __mbt_dbg_i_12 = __mbt_dbg_i_12 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_12) }]) }); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_24632) { panic("assertion failed at quote_image_wbtest.mbt:353: " + __mbt_aa_24633) } }
+  { let __mbt_aa_24641 = moving.length() > 0; let __mbt_aa_24642 : String = "the quoted picture on its way: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = moving; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push({ let __mbt_dbg_t_1 = __mbt_dbg_a_0[__mbt_dbg_i_0]; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf((__mbt_dbg_t_1.0).to_string()), { let __mbt_dbg_a_12 = __mbt_dbg_t_1.1; let __mbt_dbg_r_12 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_12 = 0; while __mbt_dbg_i_12 < __mbt_dbg_a_12.length() { __mbt_dbg_r_12.push(mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_a_12[__mbt_dbg_i_12]))); __mbt_dbg_i_12 = __mbt_dbg_i_12 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_12) }]) }); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_24641) { panic("assertion failed at quote_image_wbtest.mbt:353: " + __mbt_aa_24642) } }
   let uncovered = mbt_compat::arr_filter(moving, fn(entry) {
     let (index, picture) = entry
     let (x, y) = (picture[0] + picture[2] / 2.0, picture[1] + picture[3] / 2.0)
@@ -367,20 +367,20 @@ test "a quoted picture remains visible over its card as they fly to the message"
     })
     over.is_empty()
   })
-  { let __mbt_aa_24634 = uncovered.length() * 2 > moving.length(); let __mbt_aa_24635 : String = "the picture is clipped or covered on its way: \{uncovered.length()}/\{moving.length()} visible"; if !(__mbt_aa_24634) { panic("assertion failed at quote_image_wbtest.mbt:369: " + __mbt_aa_24635) } }
+  { let __mbt_aa_24643 = uncovered.length() * 2 > moving.length(); let __mbt_aa_24644 : String = "the picture is clipped or covered on its way: \{uncovered.length()}/\{moving.length()} visible"; if !(__mbt_aa_24643) { panic("assertion failed at quote_image_wbtest.mbt:369: " + __mbt_aa_24644) } }
 }
 
 ///|
 fn local_quote_visible(name : String) -> Unit {
   new_run()
   let base = sffixture::fixture("chat")
-  let src : sfbase::Source = { let __mbt_su_b_24636 = base; let __mbt_su_f_24637 : (String, String, String) -> String = fn(station, owner, file) {
+  let src : sfbase::Source = { let __mbt_su_b_24645 = base; let __mbt_su_f_24646 : (String, String, String) -> String = fn(station, owner, file) {
     if file == name { "" } else { (base.file)(station, owner, file) }
-  }; let __mbt_su_f_24638 : (String, String, String) -> String = fn(station, owner, file) {
+  }; let __mbt_su_f_24647 : (String, String, String) -> String = fn(station, owner, file) {
     if file == name { "" } else { (base.poster)(station, owner, file) }
-  }; let __mbt_su_f_24639 : (String, mbt_compat::MbtJson, (Result[mbt_compat::MbtJson, mbt_compat::MbtJson]) -> Unit) -> Unit = fn(name, params, done) {
+  }; let __mbt_su_f_24648 : (String, mbt_compat::MbtJson, (Result[mbt_compat::MbtJson, mbt_compat::MbtJson]) -> Unit) -> Unit = fn(name, params, done) {
     if name != "chat.send" { (base.call)(name, params, done) }
-  }; sfbase::Source::{ ..__mbt_su_b_24636, file: __mbt_su_f_24637, poster: __mbt_su_f_24638, call: __mbt_su_f_24639 } }
+  }; sfbase::Source::{ ..__mbt_su_b_24645, file: __mbt_su_f_24646, poster: __mbt_su_f_24647, call: __mbt_su_f_24648 } }
   let station = "ws1/st1"
   let path = "/w/uploads/" + name
   let picture = "mem:test/quoted-local"
@@ -392,14 +392,14 @@ fn local_quote_visible(name : String) -> Unit {
   let w = sfbase::writing(src, station + ":s-c1")
   sfbase::writing_quote(src, w, mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("author", mbt_compat::MbtJson::String("Ana")), ("text", mbt_compat::MbtJson::String(name)), ("ts", mbt_compat::MbtJson::String("ts8"))])), file=sfbase::attachment_json(file, "s-c1"))
   t.run_for(ui::move_most_ms + ui::image_fade_ms)
-  { let __mbt_aa_24640 = t.drawlist().contains(picture); let __mbt_aa_24641 : String = "the quoted picture is missing from the composer"; if !(__mbt_aa_24640) { panic("assertion failed at quote_image_wbtest.mbt:407: " + __mbt_aa_24641) } }
+  { let __mbt_aa_24649 = t.drawlist().contains(picture); let __mbt_aa_24650 : String = "the quoted picture is missing from the composer"; if !(__mbt_aa_24649) { panic("assertion failed at quote_image_wbtest.mbt:407: " + __mbt_aa_24650) } }
   tap_send(t)
   let sent = t.time()
   while t.time() < sent + sfbase::flight_most_ms {
-    { let __mbt_aa_24642 = t.drawlist().contains(picture); let __mbt_aa_24643 : String = "the quoted picture disappeared at \{mbt_compat::double_to_string(t.time())}"; if !(__mbt_aa_24642) { panic("assertion failed at quote_image_wbtest.mbt:411: " + __mbt_aa_24643) } }
+    { let __mbt_aa_24651 = t.drawlist().contains(picture); let __mbt_aa_24652 : String = "the quoted picture disappeared at \{mbt_compat::double_to_string(t.time())}"; if !(__mbt_aa_24651) { panic("assertion failed at quote_image_wbtest.mbt:411: " + __mbt_aa_24652) } }
     t.frame()
   }
-  { let __mbt_aa_24644 = t.drawlist().contains(picture); let __mbt_aa_24645 : String = "the quoted picture is missing from the message"; if !(__mbt_aa_24644) { panic("assertion failed at quote_image_wbtest.mbt:414: " + __mbt_aa_24645) } }
+  { let __mbt_aa_24653 = t.drawlist().contains(picture); let __mbt_aa_24654 : String = "the quoted picture is missing from the message"; if !(__mbt_aa_24653) { panic("assertion failed at quote_image_wbtest.mbt:414: " + __mbt_aa_24654) } }
 }
 
 ///|
@@ -435,11 +435,11 @@ fn quote_picture_visible(t : ui::Tester, source : String) -> Bool {
 fn local_quote_uncovered(name : String) -> Unit {
   new_run()
   let base = sffixture::fixture("chat")
-  let src : sfbase::Source = { let __mbt_su_b_24646 : sfbase::Source = base; sfbase::Source::{ topic_read: __mbt_su_b_24646.topic_read, topic_key: __mbt_su_b_24646.topic_key, topic_keyed: __mbt_su_b_24646.topic_keyed, topic_scope: __mbt_su_b_24646.topic_scope, topic_alive: __mbt_su_b_24646.topic_alive, topic_lease_own: __mbt_su_b_24646.topic_lease_own, waits: __mbt_su_b_24646.waits, generation: __mbt_su_b_24646.generation, call: __mbt_su_b_24646.call, call_bytes: __mbt_su_b_24646.call_bytes, read_bytes: __mbt_su_b_24646.read_bytes, read_going: __mbt_su_b_24646.read_going, stream: __mbt_su_b_24646.stream, cancel: __mbt_su_b_24646.cancel, sign_in: __mbt_su_b_24646.sign_in, signing_in: __mbt_su_b_24646.signing_in, sign_in_step: __mbt_su_b_24646.sign_in_step, picture: __mbt_su_b_24646.picture, picture_waits: __mbt_su_b_24646.picture_waits, fatal: __mbt_su_b_24646.fatal, file: fn(station, owner, file) {
+  let src : sfbase::Source = { let __mbt_su_b_24655 : sfbase::Source = base; sfbase::Source::{ topic_read: __mbt_su_b_24655.topic_read, topic_key: __mbt_su_b_24655.topic_key, topic_keyed: __mbt_su_b_24655.topic_keyed, topic_scope: __mbt_su_b_24655.topic_scope, topic_alive: __mbt_su_b_24655.topic_alive, topic_lease_own: __mbt_su_b_24655.topic_lease_own, waits: __mbt_su_b_24655.waits, generation: __mbt_su_b_24655.generation, call: __mbt_su_b_24655.call, call_bytes: __mbt_su_b_24655.call_bytes, read_bytes: __mbt_su_b_24655.read_bytes, read_going: __mbt_su_b_24655.read_going, stream: __mbt_su_b_24655.stream, cancel: __mbt_su_b_24655.cancel, sign_in: __mbt_su_b_24655.sign_in, signing_in: __mbt_su_b_24655.signing_in, sign_in_step: __mbt_su_b_24655.sign_in_step, picture: __mbt_su_b_24655.picture, picture_waits: __mbt_su_b_24655.picture_waits, fatal: __mbt_su_b_24655.fatal, file: fn(station, owner, file) {
     if file == name { "" } else { (base.file)(station, owner, file) }
   }, poster: fn(station, owner, file) {
     if file == name { "" } else { (base.poster)(station, owner, file) }
-  }, draft_picture: __mbt_su_b_24646.draft_picture, images: __mbt_su_b_24646.images, now: __mbt_su_b_24646.now, leave: __mbt_su_b_24646.leave, release: __mbt_su_b_24646.release, refresh: __mbt_su_b_24646.refresh, read_only: __mbt_su_b_24646.read_only, reads_ahead: __mbt_su_b_24646.reads_ahead, asks_devices: __mbt_su_b_24646.asks_devices, asks_outline: __mbt_su_b_24646.asks_outline, switches_ahead: __mbt_su_b_24646.switches_ahead, asks_station_updates: __mbt_su_b_24646.asks_station_updates, asks_station_move: __mbt_su_b_24646.asks_station_move, asks_station_workspaces: __mbt_su_b_24646.asks_station_workspaces, asks_terminals: __mbt_su_b_24646.asks_terminals, asks_agent_rates: __mbt_su_b_24646.asks_agent_rates, swr_views: __mbt_su_b_24646.swr_views, gates_opens: __mbt_su_b_24646.gates_opens } }
+  }, draft_picture: __mbt_su_b_24655.draft_picture, images: __mbt_su_b_24655.images, now: __mbt_su_b_24655.now, leave: __mbt_su_b_24655.leave, release: __mbt_su_b_24655.release, refresh: __mbt_su_b_24655.refresh, read_only: __mbt_su_b_24655.read_only, reads_ahead: __mbt_su_b_24655.reads_ahead, asks_devices: __mbt_su_b_24655.asks_devices, asks_outline: __mbt_su_b_24655.asks_outline, switches_ahead: __mbt_su_b_24655.switches_ahead, asks_station_updates: __mbt_su_b_24655.asks_station_updates, asks_station_move: __mbt_su_b_24655.asks_station_move, asks_station_workspaces: __mbt_su_b_24655.asks_station_workspaces, asks_terminals: __mbt_su_b_24655.asks_terminals, asks_agent_rates: __mbt_su_b_24655.asks_agent_rates, swr_views: __mbt_su_b_24655.swr_views, gates_opens: __mbt_su_b_24655.gates_opens } }
   let station = "ws1/st1"
   let path = "/w/uploads/" + name
   let picture = "mem:test/uncovered-quote"
@@ -452,14 +452,14 @@ fn local_quote_uncovered(name : String) -> Unit {
   let w = sfbase::writing(src, station + ":s-c1")
   sfbase::writing_quote(src, w, mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("author", mbt_compat::MbtJson::String("Ana")), ("text", mbt_compat::MbtJson::String(name)), ("ts", mbt_compat::MbtJson::String("ts8"))])), file=file)
   t.run_for(ui::move_most_ms + ui::image_fade_ms)
-  { let __mbt_aa_24647 = quote_picture_visible(t, picture); let __mbt_aa_24648 : String = "the picture in the composer is covered"; if !(__mbt_aa_24647) { panic("assertion failed at quote_image_wbtest.mbt:473: " + __mbt_aa_24648) } }
+  { let __mbt_aa_24656 = quote_picture_visible(t, picture); let __mbt_aa_24657 : String = "the picture in the composer is covered"; if !(__mbt_aa_24656) { panic("assertion failed at quote_image_wbtest.mbt:473: " + __mbt_aa_24657) } }
   tap_send(t)
   let sent = t.time()
   while t.time() - sent < sfbase::flight_len(true) {
-    { let __mbt_aa_24649 = quote_picture_visible(t, picture); let __mbt_aa_24650 : String = "the picture is hidden at \{mbt_compat::double_to_string(t.time() - sent)} ms"; if !(__mbt_aa_24649) { panic("assertion failed at quote_image_wbtest.mbt:477: " + __mbt_aa_24650) } }
+    { let __mbt_aa_24658 = quote_picture_visible(t, picture); let __mbt_aa_24659 : String = "the picture is hidden at \{mbt_compat::double_to_string(t.time() - sent)} ms"; if !(__mbt_aa_24658) { panic("assertion failed at quote_image_wbtest.mbt:477: " + __mbt_aa_24659) } }
     t.frame_as_host() |> ignore
   }
-  { let __mbt_aa_24651 = quote_picture_visible(t, picture); let __mbt_aa_24652 : String = "the picture in the message is covered"; if !(__mbt_aa_24651) { panic("assertion failed at quote_image_wbtest.mbt:480: " + __mbt_aa_24652) } }
+  { let __mbt_aa_24660 = quote_picture_visible(t, picture); let __mbt_aa_24661 : String = "the picture in the message is covered"; if !(__mbt_aa_24660) { panic("assertion failed at quote_image_wbtest.mbt:480: " + __mbt_aa_24661) } }
 }
 
 ///|
@@ -484,7 +484,7 @@ fn quoted_media_handoff(name : String) -> Result[Unit, MbtFailure] {
       ("chat", Some(.Object(m))) if has.get() => {
         let v = m.copy()
         v.set("outbox", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("id", mbt_compat::MbtJson::String("out-1")), ("text", mbt_compat::MbtJson::String("")), ("createdAt", mbt_compat::MbtJson::Number(Double::from_bits(0x0000000000000000UL.reinterpret_as_int64()), Option::None)), ("state", mbt_compat::MbtJson::String("sending")), ("attachments", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("name", mbt_compat::MbtJson::String(name)), ("path", mbt_compat::MbtJson::String(path)), ("size", mbt_compat::MbtJson::Number(Double::from_bits(0x405E000000000000UL.reinterpret_as_int64()), Option::None)), ("width", mbt_compat::MbtJson::Number(Double::from_bits(0x4099000000000000UL.reinterpret_as_int64()), Option::None)), ("height", mbt_compat::MbtJson::Number(Double::from_bits(0x408C200000000000UL.reinterpret_as_int64()), Option::None)), ("owner", mbt_compat::MbtJson::String("s-c1")), ("upload", mbt_compat::MbtJson::String("original-upload"))]))])), ("quotes", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("author", mbt_compat::MbtJson::String("Ana")), ("text", mbt_compat::MbtJson::String(name)), ("ts", mbt_compat::MbtJson::String("ts8")), ("comment", mbt_compat::MbtJson::String("")), ("file", mbt_compat::MbtJson::String(name))]))]))]))]))
-        { let __mbt_su_b_24653 : sfbase::Topic = tp; sfbase::Topic::{ value: Some(mbt_compat::MbtJson::Object(v)), error: __mbt_su_b_24653.error, version: tp.version + 1 } }
+        { let __mbt_su_b_24662 : sfbase::Topic = tp; sfbase::Topic::{ value: Some(mbt_compat::MbtJson::Object(v)), error: __mbt_su_b_24662.error, version: tp.version + 1 } }
       }
       _ => tp
     }
@@ -498,8 +498,8 @@ fn quoted_media_handoff(name : String) -> Result[Unit, MbtFailure] {
   t.frame()
   t.run_for(sfbase::flight_len(true) * 0.4)
   let images = mbt_compat::arr_filter(mbt_compat::arr_map(picture_instances(t, "mem:fixture/" + name)?, fn(p) { p.1 }), fn(a) { a[11] > 0.5 })
-  { let __mbt_aa_24654 = images.length() > 0; let __mbt_aa_24655 : String = "the picture as the core's row takes over: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = images; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push({ let __mbt_dbg_a_1 = __mbt_dbg_a_0[__mbt_dbg_i_0]; let __mbt_dbg_r_1 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_1 = 0; while __mbt_dbg_i_1 < __mbt_dbg_a_1.length() { __mbt_dbg_r_1.push(mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_a_1[__mbt_dbg_i_1]))); __mbt_dbg_i_1 = __mbt_dbg_i_1 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_1) }); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_24654) { return Err(Failure("assertion failed at quote_image_wbtest.mbt:529" + ": " + __mbt_aa_24655)) } }
-  { let __mbt_aa_24656 = mbt_compat::arr_iter(images).all(fn(a) { a[2] < 300.0 }) && (images.length() >= 8 || images[0][2] > 56.5); let __mbt_aa_24657 : String = "the picture jumped rather than flying: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = images; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push({ let __mbt_dbg_a_1 = __mbt_dbg_a_0[__mbt_dbg_i_0]; let __mbt_dbg_r_1 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_1 = 0; while __mbt_dbg_i_1 < __mbt_dbg_a_1.length() { __mbt_dbg_r_1.push(mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_a_1[__mbt_dbg_i_1]))); __mbt_dbg_i_1 = __mbt_dbg_i_1 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_1) }); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_24656) { return Err(Failure("assertion failed at quote_image_wbtest.mbt:530" + ": " + __mbt_aa_24657)) } }
+  { let __mbt_aa_24663 = images.length() > 0; let __mbt_aa_24664 : String = "the picture as the core's row takes over: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = images; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push({ let __mbt_dbg_a_1 = __mbt_dbg_a_0[__mbt_dbg_i_0]; let __mbt_dbg_r_1 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_1 = 0; while __mbt_dbg_i_1 < __mbt_dbg_a_1.length() { __mbt_dbg_r_1.push(mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_a_1[__mbt_dbg_i_1]))); __mbt_dbg_i_1 = __mbt_dbg_i_1 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_1) }); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_24663) { return Err(Failure("assertion failed at quote_image_wbtest.mbt:529" + ": " + __mbt_aa_24664)) } }
+  { let __mbt_aa_24665 = mbt_compat::arr_iter(images).all(fn(a) { a[2] < 300.0 }) && (images.length() >= 8 || images[0][2] > 56.5); let __mbt_aa_24666 : String = "the picture jumped rather than flying: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = images; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push({ let __mbt_dbg_a_1 = __mbt_dbg_a_0[__mbt_dbg_i_0]; let __mbt_dbg_r_1 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_1 = 0; while __mbt_dbg_i_1 < __mbt_dbg_a_1.length() { __mbt_dbg_r_1.push(mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_a_1[__mbt_dbg_i_1]))); __mbt_dbg_i_1 = __mbt_dbg_i_1 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_1) }); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_24665) { return Err(Failure("assertion failed at quote_image_wbtest.mbt:530" + ": " + __mbt_aa_24666)) } }
   Ok(())
 }
 
@@ -519,9 +519,9 @@ test "a quoted video cover that arrives during the flight is shown on that same 
   let base = sffixture::fixture("chat")
   let available = signals::signal(false)
   let name = "late-quote.mp4"
-  let src : sfbase::Source = { let __mbt_su_b_24658 : sfbase::Source = base; sfbase::Source::{ topic_read: __mbt_su_b_24658.topic_read, topic_key: __mbt_su_b_24658.topic_key, topic_keyed: __mbt_su_b_24658.topic_keyed, topic_scope: __mbt_su_b_24658.topic_scope, topic_alive: __mbt_su_b_24658.topic_alive, topic_lease_own: __mbt_su_b_24658.topic_lease_own, waits: __mbt_su_b_24658.waits, generation: __mbt_su_b_24658.generation, call: __mbt_su_b_24658.call, call_bytes: __mbt_su_b_24658.call_bytes, read_bytes: __mbt_su_b_24658.read_bytes, read_going: __mbt_su_b_24658.read_going, stream: __mbt_su_b_24658.stream, cancel: __mbt_su_b_24658.cancel, sign_in: __mbt_su_b_24658.sign_in, signing_in: __mbt_su_b_24658.signing_in, sign_in_step: __mbt_su_b_24658.sign_in_step, picture: __mbt_su_b_24658.picture, picture_waits: __mbt_su_b_24658.picture_waits, fatal: __mbt_su_b_24658.fatal, file: __mbt_su_b_24658.file, poster: fn(station, owner, file) {
+  let src : sfbase::Source = { let __mbt_su_b_24667 : sfbase::Source = base; sfbase::Source::{ topic_read: __mbt_su_b_24667.topic_read, topic_key: __mbt_su_b_24667.topic_key, topic_keyed: __mbt_su_b_24667.topic_keyed, topic_scope: __mbt_su_b_24667.topic_scope, topic_alive: __mbt_su_b_24667.topic_alive, topic_lease_own: __mbt_su_b_24667.topic_lease_own, waits: __mbt_su_b_24667.waits, generation: __mbt_su_b_24667.generation, call: __mbt_su_b_24667.call, call_bytes: __mbt_su_b_24667.call_bytes, read_bytes: __mbt_su_b_24667.read_bytes, read_going: __mbt_su_b_24667.read_going, stream: __mbt_su_b_24667.stream, cancel: __mbt_su_b_24667.cancel, sign_in: __mbt_su_b_24667.sign_in, signing_in: __mbt_su_b_24667.signing_in, sign_in_step: __mbt_su_b_24667.sign_in_step, picture: __mbt_su_b_24667.picture, picture_waits: __mbt_su_b_24667.picture_waits, fatal: __mbt_su_b_24667.fatal, file: __mbt_su_b_24667.file, poster: fn(station, owner, file) {
     if file == name && !available.get() { "" } else { (base.poster)(station, owner, file) }
-  }, draft_picture: __mbt_su_b_24658.draft_picture, images: __mbt_su_b_24658.images, now: __mbt_su_b_24658.now, leave: __mbt_su_b_24658.leave, release: __mbt_su_b_24658.release, refresh: __mbt_su_b_24658.refresh, read_only: __mbt_su_b_24658.read_only, reads_ahead: __mbt_su_b_24658.reads_ahead, asks_devices: __mbt_su_b_24658.asks_devices, asks_outline: __mbt_su_b_24658.asks_outline, switches_ahead: __mbt_su_b_24658.switches_ahead, asks_station_updates: __mbt_su_b_24658.asks_station_updates, asks_station_move: __mbt_su_b_24658.asks_station_move, asks_station_workspaces: __mbt_su_b_24658.asks_station_workspaces, asks_terminals: __mbt_su_b_24658.asks_terminals, asks_agent_rates: __mbt_su_b_24658.asks_agent_rates, swr_views: __mbt_su_b_24658.swr_views, gates_opens: __mbt_su_b_24658.gates_opens } }
+  }, draft_picture: __mbt_su_b_24667.draft_picture, images: __mbt_su_b_24667.images, now: __mbt_su_b_24667.now, leave: __mbt_su_b_24667.leave, release: __mbt_su_b_24667.release, refresh: __mbt_su_b_24667.refresh, read_only: __mbt_su_b_24667.read_only, reads_ahead: __mbt_su_b_24667.reads_ahead, asks_devices: __mbt_su_b_24667.asks_devices, asks_outline: __mbt_su_b_24667.asks_outline, switches_ahead: __mbt_su_b_24667.switches_ahead, asks_station_updates: __mbt_su_b_24667.asks_station_updates, asks_station_move: __mbt_su_b_24667.asks_station_move, asks_station_workspaces: __mbt_su_b_24667.asks_station_workspaces, asks_terminals: __mbt_su_b_24667.asks_terminals, asks_agent_rates: __mbt_su_b_24667.asks_agent_rates, swr_views: __mbt_su_b_24667.swr_views, gates_opens: __mbt_su_b_24667.gates_opens } }
   let station = "ws1/st1"
   sfbase::open_chat(sfbase::ChatRef::{ station: station, session: "s-c1", title: "整理发布清单", station_name: "Willow" })
   let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=390.0, h=844.0, platform=2, loc="src/sfapp/quote_image_wbtest.mbt:561:11-561:100@stillfail")
@@ -532,7 +532,7 @@ test "a quoted video cover that arrives during the flight is shown on that same 
   tap_send(t)
   // (sent by the node composer, its cover not there yet: the quote gone from the draft as the page's source holds it
   // (writing, adopted), its send button off)
-  { let __mbt_aa_24659 = sfbase::writing(src, station + ":s-c1").quotes.get().is_empty() && t.get(.Button, label=sf::t("web-main.composer.send")).disabled; let __mbt_aa_24660 : String = "the quote was not sent"; if !(__mbt_aa_24659) { panic("assertion failed at quote_image_wbtest.mbt:572: " + __mbt_aa_24660) } }
+  { let __mbt_aa_24668 = sfbase::writing(src, station + ":s-c1").quotes.get().is_empty() && t.get(.Button, label=sf::t("web-main.composer.send")).disabled; let __mbt_aa_24669 : String = "the quote was not sent"; if !(__mbt_aa_24668) { panic("assertion failed at quote_image_wbtest.mbt:572: " + __mbt_aa_24669) } }
   // Deliver the cover between host frames, without a test step rebuilding the whole page at that moment.
   let arrival = t.time() + sfbase::flight_len(true) * 0.2
   let given = mbt_compat::ref_new(false)
@@ -545,10 +545,10 @@ test "a quoted video cover that arrives during the flight is shown on that same 
   })
   t.run_for(sfbase::flight_len(true) * 0.2 + ui::image_fade_ms + 50.0)
   t.between_frames(fn() { })
-  { let __mbt_aa_24661 = given.v; let __mbt_aa_24662 : String = "the cover did not arrive"; if !(__mbt_aa_24661) { panic("assertion failed at quote_image_wbtest.mbt:588: " + __mbt_aa_24662) } }
+  { let __mbt_aa_24670 = given.v; let __mbt_aa_24671 : String = "the cover did not arrive"; if !(__mbt_aa_24670) { panic("assertion failed at quote_image_wbtest.mbt:588: " + __mbt_aa_24671) } }
   let shown = mbt_compat::arr_filter((match picture_instances(t, "mem:fixture/" + name) { Ok(__mbt_ok_250) => __mbt_ok_250, Err(__mbt_err_251) => panic((__mbt_err_251).to_string()) }), fn(p) { p.1[11] > 0.5 })
-  { let __mbt_aa_24663 = shown.length() > 0; let __mbt_aa_24664 : String = "the cover was not drawn on its flight: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = shown; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push({ let __mbt_dbg_t_1 = __mbt_dbg_a_0[__mbt_dbg_i_0]; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf((__mbt_dbg_t_1.0).to_string()), { let __mbt_dbg_a_12 = __mbt_dbg_t_1.1; let __mbt_dbg_r_12 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_12 = 0; while __mbt_dbg_i_12 < __mbt_dbg_a_12.length() { __mbt_dbg_r_12.push(mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_a_12[__mbt_dbg_i_12]))); __mbt_dbg_i_12 = __mbt_dbg_i_12 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_12) }]) }); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_24663) { panic("assertion failed at quote_image_wbtest.mbt:590: " + __mbt_aa_24664) } }
-  { let __mbt_aa_24665 = shown.length() >= 8 || shown[0].1[2] > 56.5; let __mbt_aa_24666 : String = "the cover remained at its starting tile: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = shown; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push({ let __mbt_dbg_t_1 = __mbt_dbg_a_0[__mbt_dbg_i_0]; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf((__mbt_dbg_t_1.0).to_string()), { let __mbt_dbg_a_12 = __mbt_dbg_t_1.1; let __mbt_dbg_r_12 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_12 = 0; while __mbt_dbg_i_12 < __mbt_dbg_a_12.length() { __mbt_dbg_r_12.push(mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_a_12[__mbt_dbg_i_12]))); __mbt_dbg_i_12 = __mbt_dbg_i_12 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_12) }]) }); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_24665) { panic("assertion failed at quote_image_wbtest.mbt:591: " + __mbt_aa_24666) } }
+  { let __mbt_aa_24672 = shown.length() > 0; let __mbt_aa_24673 : String = "the cover was not drawn on its flight: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = shown; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push({ let __mbt_dbg_t_1 = __mbt_dbg_a_0[__mbt_dbg_i_0]; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf((__mbt_dbg_t_1.0).to_string()), { let __mbt_dbg_a_12 = __mbt_dbg_t_1.1; let __mbt_dbg_r_12 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_12 = 0; while __mbt_dbg_i_12 < __mbt_dbg_a_12.length() { __mbt_dbg_r_12.push(mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_a_12[__mbt_dbg_i_12]))); __mbt_dbg_i_12 = __mbt_dbg_i_12 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_12) }]) }); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_24672) { panic("assertion failed at quote_image_wbtest.mbt:590: " + __mbt_aa_24673) } }
+  { let __mbt_aa_24674 = shown.length() >= 8 || shown[0].1[2] > 56.5; let __mbt_aa_24675 : String = "the cover remained at its starting tile: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = shown; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push({ let __mbt_dbg_t_1 = __mbt_dbg_a_0[__mbt_dbg_i_0]; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf((__mbt_dbg_t_1.0).to_string()), { let __mbt_dbg_a_12 = __mbt_dbg_t_1.1; let __mbt_dbg_r_12 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_12 = 0; while __mbt_dbg_i_12 < __mbt_dbg_a_12.length() { __mbt_dbg_r_12.push(mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_a_12[__mbt_dbg_i_12]))); __mbt_dbg_i_12 = __mbt_dbg_i_12 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_12) }]) }); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_24674) { panic("assertion failed at quote_image_wbtest.mbt:591: " + __mbt_aa_24675) } }
 }
 
 ///|
@@ -568,9 +568,9 @@ test "the same picture quoted twice flies to each quote's own place" {
   t.run_for(sfbase::flight_len(true) * 2.0 + ui::move_most_ms + ui::image_fade_ms)
   // (sent by the node composer: each quote's picture drawn where its own quote is, none over the other)
   let pictures = (match picture_instances(t, "mem:fixture/twice.png") { Ok(__mbt_ok_252) => __mbt_ok_252, Err(__mbt_err_253) => panic((__mbt_err_253).to_string()) })
-  { let __mbt_aa_24667 = pictures.length() >= 2; let __mbt_aa_24668 : String = "the picture is not drawn for each quote: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = pictures; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push({ let __mbt_dbg_t_1 = __mbt_dbg_a_0[__mbt_dbg_i_0]; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf((__mbt_dbg_t_1.0).to_string()), { let __mbt_dbg_a_12 = __mbt_dbg_t_1.1; let __mbt_dbg_r_12 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_12 = 0; while __mbt_dbg_i_12 < __mbt_dbg_a_12.length() { __mbt_dbg_r_12.push(mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_a_12[__mbt_dbg_i_12]))); __mbt_dbg_i_12 = __mbt_dbg_i_12 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_12) }]) }); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_24667) { panic("assertion failed at quote_image_wbtest.mbt:617: " + __mbt_aa_24668) } }
+  { let __mbt_aa_24676 = pictures.length() >= 2; let __mbt_aa_24677 : String = "the picture is not drawn for each quote: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = pictures; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push({ let __mbt_dbg_t_1 = __mbt_dbg_a_0[__mbt_dbg_i_0]; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf((__mbt_dbg_t_1.0).to_string()), { let __mbt_dbg_a_12 = __mbt_dbg_t_1.1; let __mbt_dbg_r_12 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_12 = 0; while __mbt_dbg_i_12 < __mbt_dbg_a_12.length() { __mbt_dbg_r_12.push(mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_a_12[__mbt_dbg_i_12]))); __mbt_dbg_i_12 = __mbt_dbg_i_12 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_12) }]) }); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_24676) { panic("assertion failed at quote_image_wbtest.mbt:617: " + __mbt_aa_24677) } }
   let first = pictures[0].1
-  { let __mbt_aa_24669 = mbt_compat::arr_iter(pictures).any(fn(p) { (p.1[1] - first[1]).abs() > 0.5 }); let __mbt_aa_24670 : String = "both pictures fly to the same place: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = mbt_compat::arr_map(pictures, fn(p) { (p.1[0], p.1[1]) }); let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push({ let __mbt_dbg_t_1 = __mbt_dbg_a_0[__mbt_dbg_i_0]; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.1))]) }); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_24669) { panic("assertion failed at quote_image_wbtest.mbt:619: " + __mbt_aa_24670) } }
+  { let __mbt_aa_24678 = mbt_compat::arr_iter(pictures).any(fn(p) { (p.1[1] - first[1]).abs() > 0.5 }); let __mbt_aa_24679 : String = "both pictures fly to the same place: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = mbt_compat::arr_map(pictures, fn(p) { (p.1[0], p.1[1]) }); let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push({ let __mbt_dbg_t_1 = __mbt_dbg_a_0[__mbt_dbg_i_0]; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.1))]) }); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_24678) { panic("assertion failed at quote_image_wbtest.mbt:619: " + __mbt_aa_24679) } }
 }
 
 ///|
@@ -579,7 +579,7 @@ test "the same picture quoted twice flies to each quote's own place" {
 fn demo_video_at(t : ui::Tester) -> (Double, Double) {
   let named = t.reachable("演示录屏.mp4")
   let at = if named.length() > 0 { named } else { t.reachable("img:演示录屏.mp4") }
-  { let __mbt_aa_24671 = at.length() > 0; let __mbt_aa_24672 : String = "the video 演示录屏.mp4 is not drawn where a press reaches"; if !(__mbt_aa_24671) { panic("assertion failed at quote_image_wbtest.mbt:631: " + __mbt_aa_24672) } }
+  { let __mbt_aa_24680 = at.length() > 0; let __mbt_aa_24681 : String = "the video 演示录屏.mp4 is not drawn where a press reaches"; if !(__mbt_aa_24680) { panic("assertion failed at quote_image_wbtest.mbt:631: " + __mbt_aa_24681) } }
   at[0]
 }
 
@@ -588,7 +588,7 @@ test "a video quoted: its still in its card in the composer; sent, it grows from
   // what was seen: its box in the message drawn whole as it set out from the composer, its card's ground still growing
   // round it on its way up
   new_run()
-  let src : sfbase::Source = { let __mbt_su_b_24673 : sfbase::Source = sffixture::fixture("chat-download"); sfbase::Source::{ topic_read: __mbt_su_b_24673.topic_read, topic_key: __mbt_su_b_24673.topic_key, topic_keyed: __mbt_su_b_24673.topic_keyed, topic_scope: __mbt_su_b_24673.topic_scope, topic_alive: __mbt_su_b_24673.topic_alive, topic_lease_own: __mbt_su_b_24673.topic_lease_own, waits: __mbt_su_b_24673.waits, generation: __mbt_su_b_24673.generation, call: __mbt_su_b_24673.call, call_bytes: __mbt_su_b_24673.call_bytes, read_bytes: __mbt_su_b_24673.read_bytes, read_going: __mbt_su_b_24673.read_going, stream: __mbt_su_b_24673.stream, cancel: __mbt_su_b_24673.cancel, sign_in: __mbt_su_b_24673.sign_in, signing_in: __mbt_su_b_24673.signing_in, sign_in_step: __mbt_su_b_24673.sign_in_step, picture: __mbt_su_b_24673.picture, picture_waits: __mbt_su_b_24673.picture_waits, fatal: __mbt_su_b_24673.fatal, file: __mbt_su_b_24673.file, poster: fn(_, _, name) { sffixture::fixture_file(name) }, draft_picture: __mbt_su_b_24673.draft_picture, images: __mbt_su_b_24673.images, now: __mbt_su_b_24673.now, leave: __mbt_su_b_24673.leave, release: __mbt_su_b_24673.release, refresh: __mbt_su_b_24673.refresh, read_only: __mbt_su_b_24673.read_only, reads_ahead: __mbt_su_b_24673.reads_ahead, asks_devices: __mbt_su_b_24673.asks_devices, asks_outline: __mbt_su_b_24673.asks_outline, switches_ahead: __mbt_su_b_24673.switches_ahead, asks_station_updates: __mbt_su_b_24673.asks_station_updates, asks_station_move: __mbt_su_b_24673.asks_station_move, asks_station_workspaces: __mbt_su_b_24673.asks_station_workspaces, asks_terminals: __mbt_su_b_24673.asks_terminals, asks_agent_rates: __mbt_su_b_24673.asks_agent_rates, swr_views: __mbt_su_b_24673.swr_views, gates_opens: __mbt_su_b_24673.gates_opens } }
+  let src : sfbase::Source = { let __mbt_su_b_24682 : sfbase::Source = sffixture::fixture("chat-download"); sfbase::Source::{ topic_read: __mbt_su_b_24682.topic_read, topic_key: __mbt_su_b_24682.topic_key, topic_keyed: __mbt_su_b_24682.topic_keyed, topic_scope: __mbt_su_b_24682.topic_scope, topic_alive: __mbt_su_b_24682.topic_alive, topic_lease_own: __mbt_su_b_24682.topic_lease_own, waits: __mbt_su_b_24682.waits, generation: __mbt_su_b_24682.generation, call: __mbt_su_b_24682.call, call_bytes: __mbt_su_b_24682.call_bytes, read_bytes: __mbt_su_b_24682.read_bytes, read_going: __mbt_su_b_24682.read_going, stream: __mbt_su_b_24682.stream, cancel: __mbt_su_b_24682.cancel, sign_in: __mbt_su_b_24682.sign_in, signing_in: __mbt_su_b_24682.signing_in, sign_in_step: __mbt_su_b_24682.sign_in_step, picture: __mbt_su_b_24682.picture, picture_waits: __mbt_su_b_24682.picture_waits, fatal: __mbt_su_b_24682.fatal, file: __mbt_su_b_24682.file, poster: fn(_, _, name) { sffixture::fixture_file(name) }, draft_picture: __mbt_su_b_24682.draft_picture, images: __mbt_su_b_24682.images, now: __mbt_su_b_24682.now, leave: __mbt_su_b_24682.leave, release: __mbt_su_b_24682.release, refresh: __mbt_su_b_24682.refresh, read_only: __mbt_su_b_24682.read_only, reads_ahead: __mbt_su_b_24682.reads_ahead, asks_devices: __mbt_su_b_24682.asks_devices, asks_outline: __mbt_su_b_24682.asks_outline, switches_ahead: __mbt_su_b_24682.switches_ahead, asks_station_updates: __mbt_su_b_24682.asks_station_updates, asks_station_move: __mbt_su_b_24682.asks_station_move, asks_station_workspaces: __mbt_su_b_24682.asks_station_workspaces, asks_terminals: __mbt_su_b_24682.asks_terminals, asks_agent_rates: __mbt_su_b_24682.asks_agent_rates, swr_views: __mbt_su_b_24682.swr_views, gates_opens: __mbt_su_b_24682.gates_opens } }
   let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=1280.0, h=800.0, platform=0, loc="src/sfapp/quote_image_wbtest.mbt:641:11-641:101@stillfail")
   open_fixture_mode("chat-download")
   t.run_for(ui::move_most_ms)
@@ -601,11 +601,11 @@ test "a video quoted: its still in its card in the composer; sent, it grows from
   // its still in its card (as a picture waiting is: 56 square)
   let tile = match mbt_compat::arr_iter(t.drawn_images()).find_first(fn(i) { (i[2] - 56.0).abs() < 0.5 && (i[3] - 56.0).abs() < 0.5 }) {
     Some(i) => i
-    None => { let __mbt_aa_24674 = "no still in the quote's card: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = t.drawn_images(); let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push({ let __mbt_dbg_a_1 = __mbt_dbg_a_0[__mbt_dbg_i_0]; let __mbt_dbg_r_1 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_1 = 0; while __mbt_dbg_i_1 < __mbt_dbg_a_1.length() { __mbt_dbg_r_1.push(mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_a_1[__mbt_dbg_i_1]))); __mbt_dbg_i_1 = __mbt_dbg_i_1 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_1) }); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; panic("abort: fail at quote_image_wbtest.mbt:653: " + __mbt_aa_24674) }
+    None => { let __mbt_aa_24683 = "no still in the quote's card: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = t.drawn_images(); let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push({ let __mbt_dbg_a_1 = __mbt_dbg_a_0[__mbt_dbg_i_0]; let __mbt_dbg_r_1 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_1 = 0; while __mbt_dbg_i_1 < __mbt_dbg_a_1.length() { __mbt_dbg_r_1.push(mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_a_1[__mbt_dbg_i_1]))); __mbt_dbg_i_1 = __mbt_dbg_i_1 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_1) }); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; panic("abort: fail at quote_image_wbtest.mbt:653: " + __mbt_aa_24683) }
   }
   tap_send(t)
   // as it sets out: where its tile was
-  { let __mbt_aa_24675 = mbt_compat::arr_iter(t.drawn_images()).any(fn(i) { (i[0] - tile[0]).abs() < 0.5 && (i[1] - tile[1]).abs() < 0.5 && (i[2] - 56.0).abs() < 0.5 }); let __mbt_aa_24676 : String = "\{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = t.drawn_images(); let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push({ let __mbt_dbg_a_1 = __mbt_dbg_a_0[__mbt_dbg_i_0]; let __mbt_dbg_r_1 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_1 = 0; while __mbt_dbg_i_1 < __mbt_dbg_a_1.length() { __mbt_dbg_r_1.push(mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_a_1[__mbt_dbg_i_1]))); __mbt_dbg_i_1 = __mbt_dbg_i_1 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_1) }); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_24675) { panic("assertion failed at quote_image_wbtest.mbt:657: " + __mbt_aa_24676) } }
+  { let __mbt_aa_24684 = mbt_compat::arr_iter(t.drawn_images()).any(fn(i) { (i[0] - tile[0]).abs() < 0.5 && (i[1] - tile[1]).abs() < 0.5 && (i[2] - 56.0).abs() < 0.5 }); let __mbt_aa_24685 : String = "\{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = t.drawn_images(); let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push({ let __mbt_dbg_a_1 = __mbt_dbg_a_0[__mbt_dbg_i_0]; let __mbt_dbg_r_1 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_1 = 0; while __mbt_dbg_i_1 < __mbt_dbg_a_1.length() { __mbt_dbg_r_1.push(mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_a_1[__mbt_dbg_i_1]))); __mbt_dbg_i_1 = __mbt_dbg_i_1 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_1) }); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_24684) { panic("assertion failed at quote_image_wbtest.mbt:657: " + __mbt_aa_24685) } }
   // on its way: between its tile's size and its box's (or dispersed into fine true-color particles)
   t.run_for(sfbase::flight_len(true) * 0.4)
   let mid_imgs = t.drawn_images()
@@ -614,13 +614,13 @@ test "a video quoted: its still in its card in the composer; sent, it grows from
   let rest = mbt_compat::arr_map(t.drawn_images(), fn(i) { i[2] })
   let between = mbt_compat::arr_filter(mid, fn(w) { w > 56.5 && mbt_compat::arr_iter(rest).all(fn(r) { (r - w).abs() > 0.5 }) })
   let particles = mbt_compat::arr_filter(mid_imgs, fn(i) { i[2] < 56.0 && i[8] > 0.5 })
-  { let __mbt_aa_24677 = between.length() > 0 || particles.length() >= 8; let __mbt_aa_24678 : String = "drawn \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = mid; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })} on its way, at rest \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = rest; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_24677) { panic("assertion failed at quote_image_wbtest.mbt:669: " + __mbt_aa_24678) } }
+  { let __mbt_aa_24686 = between.length() > 0 || particles.length() >= 8; let __mbt_aa_24687 : String = "drawn \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = mid; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })} on its way, at rest \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = rest; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_24686) { panic("assertion failed at quote_image_wbtest.mbt:669: " + __mbt_aa_24687) } }
 }
 
 ///|
 test "a video quoted and sent: its still in its card in the message concentric with the card" {
   new_run()
-  let src : sfbase::Source = { let __mbt_su_b_24679 : sfbase::Source = sffixture::fixture("chat-download"); sfbase::Source::{ topic_read: __mbt_su_b_24679.topic_read, topic_key: __mbt_su_b_24679.topic_key, topic_keyed: __mbt_su_b_24679.topic_keyed, topic_scope: __mbt_su_b_24679.topic_scope, topic_alive: __mbt_su_b_24679.topic_alive, topic_lease_own: __mbt_su_b_24679.topic_lease_own, waits: __mbt_su_b_24679.waits, generation: __mbt_su_b_24679.generation, call: __mbt_su_b_24679.call, call_bytes: __mbt_su_b_24679.call_bytes, read_bytes: __mbt_su_b_24679.read_bytes, read_going: __mbt_su_b_24679.read_going, stream: __mbt_su_b_24679.stream, cancel: __mbt_su_b_24679.cancel, sign_in: __mbt_su_b_24679.sign_in, signing_in: __mbt_su_b_24679.signing_in, sign_in_step: __mbt_su_b_24679.sign_in_step, picture: __mbt_su_b_24679.picture, picture_waits: __mbt_su_b_24679.picture_waits, fatal: __mbt_su_b_24679.fatal, file: __mbt_su_b_24679.file, poster: fn(_, _, name) { sffixture::fixture_file(name) }, draft_picture: __mbt_su_b_24679.draft_picture, images: __mbt_su_b_24679.images, now: __mbt_su_b_24679.now, leave: __mbt_su_b_24679.leave, release: __mbt_su_b_24679.release, refresh: __mbt_su_b_24679.refresh, read_only: __mbt_su_b_24679.read_only, reads_ahead: __mbt_su_b_24679.reads_ahead, asks_devices: __mbt_su_b_24679.asks_devices, asks_outline: __mbt_su_b_24679.asks_outline, switches_ahead: __mbt_su_b_24679.switches_ahead, asks_station_updates: __mbt_su_b_24679.asks_station_updates, asks_station_move: __mbt_su_b_24679.asks_station_move, asks_station_workspaces: __mbt_su_b_24679.asks_station_workspaces, asks_terminals: __mbt_su_b_24679.asks_terminals, asks_agent_rates: __mbt_su_b_24679.asks_agent_rates, swr_views: __mbt_su_b_24679.swr_views, gates_opens: __mbt_su_b_24679.gates_opens } }
+  let src : sfbase::Source = { let __mbt_su_b_24688 : sfbase::Source = sffixture::fixture("chat-download"); sfbase::Source::{ topic_read: __mbt_su_b_24688.topic_read, topic_key: __mbt_su_b_24688.topic_key, topic_keyed: __mbt_su_b_24688.topic_keyed, topic_scope: __mbt_su_b_24688.topic_scope, topic_alive: __mbt_su_b_24688.topic_alive, topic_lease_own: __mbt_su_b_24688.topic_lease_own, waits: __mbt_su_b_24688.waits, generation: __mbt_su_b_24688.generation, call: __mbt_su_b_24688.call, call_bytes: __mbt_su_b_24688.call_bytes, read_bytes: __mbt_su_b_24688.read_bytes, read_going: __mbt_su_b_24688.read_going, stream: __mbt_su_b_24688.stream, cancel: __mbt_su_b_24688.cancel, sign_in: __mbt_su_b_24688.sign_in, signing_in: __mbt_su_b_24688.signing_in, sign_in_step: __mbt_su_b_24688.sign_in_step, picture: __mbt_su_b_24688.picture, picture_waits: __mbt_su_b_24688.picture_waits, fatal: __mbt_su_b_24688.fatal, file: __mbt_su_b_24688.file, poster: fn(_, _, name) { sffixture::fixture_file(name) }, draft_picture: __mbt_su_b_24688.draft_picture, images: __mbt_su_b_24688.images, now: __mbt_su_b_24688.now, leave: __mbt_su_b_24688.leave, release: __mbt_su_b_24688.release, refresh: __mbt_su_b_24688.refresh, read_only: __mbt_su_b_24688.read_only, reads_ahead: __mbt_su_b_24688.reads_ahead, asks_devices: __mbt_su_b_24688.asks_devices, asks_outline: __mbt_su_b_24688.asks_outline, switches_ahead: __mbt_su_b_24688.switches_ahead, asks_station_updates: __mbt_su_b_24688.asks_station_updates, asks_station_move: __mbt_su_b_24688.asks_station_move, asks_station_workspaces: __mbt_su_b_24688.asks_station_workspaces, asks_terminals: __mbt_su_b_24688.asks_terminals, asks_agent_rates: __mbt_su_b_24688.asks_agent_rates, swr_views: __mbt_su_b_24688.swr_views, gates_opens: __mbt_su_b_24688.gates_opens } }
   let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=1280.0, h=800.0, platform=0, loc="src/sfapp/quote_image_wbtest.mbt:676:11-676:101@stillfail")
   open_fixture_mode("chat-download")
   t.run_for(ui::move_most_ms)
@@ -634,7 +634,7 @@ test "a video quoted and sent: its still in its card in the message concentric w
   t.draw()
   let (a, b, c, d) = lowest_picture_corners(t)
   for k in [a, b, c, d] {
-    { let __mbt_aa_24680 = (k - sf::quote_picture_corner).abs() < 0.5; let __mbt_aa_24681 : String = "corners \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = (a, b, c, d); mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.3))]) })}, its card's \{mbt_compat::double_to_string(sf::quote_picture_corner)}"; if !(__mbt_aa_24680) { panic("assertion failed at quote_image_wbtest.mbt:689: " + __mbt_aa_24681) } }
+    { let __mbt_aa_24689 = (k - sf::quote_picture_corner).abs() < 0.5; let __mbt_aa_24690 : String = "corners \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = (a, b, c, d); mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.3))]) })}, its card's \{mbt_compat::double_to_string(sf::quote_picture_corner)}"; if !(__mbt_aa_24689) { panic("assertion failed at quote_image_wbtest.mbt:689: " + __mbt_aa_24690) } }
   }
 }
 
@@ -650,7 +650,7 @@ test "an agent's video and file card right clicked: 引用 quotes each, its file
   for card in [false, true] {
     let (x, y) = if card {
       let words = mbt_compat::arr_filter(t.words(), fn(w) { w.0.starts_with("发布包") })
-      { let __mbt_aa_24682 = words.length() > 0; if !(__mbt_aa_24682) { panic("assertion failed at quote_image_wbtest.mbt:705: expected true") } }
+      { let __mbt_aa_24691 = words.length() > 0; if !(__mbt_aa_24691) { panic("assertion failed at quote_image_wbtest.mbt:705: expected true") } }
       (words[0].1 + 4.0, words[0].2 + 4.0)
     } else {
       demo_video_at(t)
@@ -661,22 +661,22 @@ test "an agent's video and file card right clicked: 引用 quotes each, its file
     t.frame()
     t.run_for(ui::move_most_ms)
   }
-  { let __mbt_aa_24683 = sfbase::viewer.get() is Option::None; if !(__mbt_aa_24683) { panic("assertion failed at quote_image_wbtest.mbt:716: expected true") } }
+  { let __mbt_aa_24692 = sfbase::viewer.get() is Option::None; if !(__mbt_aa_24692) { panic("assertion failed at quote_image_wbtest.mbt:716: expected true") } }
   let d = chat_draft()
-  { let __mbt_aa_24684 = mbt_compat::arr_map(d.quotes.get(), fn(q) { settings::text(settings::field(Some(q), "own"), "name") }); let __mbt_aa_24685 = ["演示录屏.mp4", "发布包.zip"]; if !(__mbt_aa_24684 == __mbt_aa_24685) { panic("assert_eq failed at quote_image_wbtest.mbt:718") } }
-  { let __mbt_aa_24686 = settings::text(Some(d.quotes.get()[0]), "role"); let __mbt_aa_24687 = "agent"; if !(__mbt_aa_24686 == __mbt_aa_24687) { panic("assert_eq failed at quote_image_wbtest.mbt:719") } }
-  { let __mbt_aa_24688 = d.files.get().length(); let __mbt_aa_24689 = 0; if !(__mbt_aa_24688 == __mbt_aa_24689) { panic("assert_eq failed at quote_image_wbtest.mbt:720") } }
+  { let __mbt_aa_24693 = mbt_compat::arr_map(d.quotes.get(), fn(q) { settings::text(settings::field(Some(q), "own"), "name") }); let __mbt_aa_24694 = ["演示录屏.mp4", "发布包.zip"]; if !(__mbt_aa_24693 == __mbt_aa_24694) { panic("assert_eq failed at quote_image_wbtest.mbt:718") } }
+  { let __mbt_aa_24695 = settings::text(Some(d.quotes.get()[0]), "role"); let __mbt_aa_24696 = "agent"; if !(__mbt_aa_24695 == __mbt_aa_24696) { panic("assert_eq failed at quote_image_wbtest.mbt:719") } }
+  { let __mbt_aa_24697 = d.files.get().length(); let __mbt_aa_24698 = 0; if !(__mbt_aa_24697 == __mbt_aa_24698) { panic("assert_eq failed at quote_image_wbtest.mbt:720") } }
 }
 
 ///|
 test "an agent's image held: quoted, not a passage of its words picked; whose it is the agent's" {
   let (t, x, y) = image_in_chat("compare.png")
   hold_quote(t, x, y)
-  { let __mbt_aa_24690 = sfbase::pk.ts; let __mbt_aa_24691 = ""; if !(__mbt_aa_24690 == __mbt_aa_24691) { panic("assert_eq failed at quote_image_wbtest.mbt:727") } }
+  { let __mbt_aa_24699 = sfbase::pk.ts; let __mbt_aa_24700 = ""; if !(__mbt_aa_24699 == __mbt_aa_24700) { panic("assert_eq failed at quote_image_wbtest.mbt:727") } }
   let d = chat_draft()
-  { let __mbt_aa_24692 = d.quotes.get().length(); let __mbt_aa_24693 = 1; if !(__mbt_aa_24692 == __mbt_aa_24693) { panic("assert_eq failed at quote_image_wbtest.mbt:729") } }
-  { let __mbt_aa_24694 = settings::text(Some(d.quotes.get()[0]), "role"); let __mbt_aa_24695 = "agent"; if !(__mbt_aa_24694 == __mbt_aa_24695) { panic("assert_eq failed at quote_image_wbtest.mbt:730") } }
-  { let __mbt_aa_24696 = settings::text(settings::field(Some(d.quotes.get()[0]), "own"), "name"); let __mbt_aa_24697 = "compare.png"; if !(__mbt_aa_24696 == __mbt_aa_24697) { panic("assert_eq failed at quote_image_wbtest.mbt:731") } }
+  { let __mbt_aa_24701 = d.quotes.get().length(); let __mbt_aa_24702 = 1; if !(__mbt_aa_24701 == __mbt_aa_24702) { panic("assert_eq failed at quote_image_wbtest.mbt:729") } }
+  { let __mbt_aa_24703 = settings::text(Some(d.quotes.get()[0]), "role"); let __mbt_aa_24704 = "agent"; if !(__mbt_aa_24703 == __mbt_aa_24704) { panic("assert_eq failed at quote_image_wbtest.mbt:730") } }
+  { let __mbt_aa_24705 = settings::text(settings::field(Some(d.quotes.get()[0]), "own"), "name"); let __mbt_aa_24706 = "compare.png"; if !(__mbt_aa_24705 == __mbt_aa_24706) { panic("assert_eq failed at quote_image_wbtest.mbt:731") } }
 }
 
 ///|
@@ -687,33 +687,33 @@ test "an image right clicked: its one menu, again on that menu still the one; in
   let quotes = fn() { t.reachable("引用").length() }
   let before = quotes()
   t.right_click(x, y)
-  { let __mbt_aa_24698 = quotes(); let __mbt_aa_24699 = before + 1; if !(__mbt_aa_24698 == __mbt_aa_24699) { panic("assert_eq failed at quote_image_wbtest.mbt:742") } }
+  { let __mbt_aa_24707 = quotes(); let __mbt_aa_24708 = before + 1; if !(__mbt_aa_24707 == __mbt_aa_24708) { panic("assert_eq failed at quote_image_wbtest.mbt:742") } }
   let menu = sf::last_presented()
   // on the menu, which opened over the image: the menu's, no second menu of the image's over it
   t.right_click(x + 10.0, y + 10.0)
   t.draw()
-  { let __mbt_aa_24700 = sf::last_presented(); let __mbt_aa_24701 = menu; if !(__mbt_aa_24700 == __mbt_aa_24701) { panic("assert_eq failed at quote_image_wbtest.mbt:747") } }
-  { let __mbt_aa_24702 = sf::presented_open_of(menu); if !(__mbt_aa_24702) { panic("assertion failed at quote_image_wbtest.mbt:748: expected true") } }
-  { let __mbt_aa_24703 = quotes(); let __mbt_aa_24704 = before + 1; if !(__mbt_aa_24703 == __mbt_aa_24704) { panic("assert_eq failed at quote_image_wbtest.mbt:749") } }
+  { let __mbt_aa_24709 = sf::last_presented(); let __mbt_aa_24710 = menu; if !(__mbt_aa_24709 == __mbt_aa_24710) { panic("assert_eq failed at quote_image_wbtest.mbt:747") } }
+  { let __mbt_aa_24711 = sf::presented_open_of(menu); if !(__mbt_aa_24711) { panic("assertion failed at quote_image_wbtest.mbt:748: expected true") } }
+  { let __mbt_aa_24712 = quotes(); let __mbt_aa_24713 = before + 1; if !(__mbt_aa_24712 == __mbt_aa_24713) { panic("assert_eq failed at quote_image_wbtest.mbt:749") } }
   // closed, and the image opened over the whole window (the whole window's viewer, as a press opens it on 大屏)
   t.key(ui::key_escape)
   t.draw()
   t.tap(x, y)
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_24705 = sfbase::viewer.get() is Option::Some(_); if !(__mbt_aa_24705) { panic("assertion failed at quote_image_wbtest.mbt:755: expected true") } }
+  { let __mbt_aa_24714 = sfbase::viewer.get() is Option::Some(_); if !(__mbt_aa_24714) { panic("assertion failed at quote_image_wbtest.mbt:755: expected true") } }
   // where the chat's image is under it: never that image's menu (its 引用 into the draft the preview covers)
   t.right_click(x, y)
-  { let __mbt_aa_24706 = quotes(); let __mbt_aa_24707 = 0; if !(__mbt_aa_24706 == __mbt_aa_24707) { panic("assert_eq failed at quote_image_wbtest.mbt:758") } }
+  { let __mbt_aa_24715 = quotes(); let __mbt_aa_24716 = 0; if !(__mbt_aa_24715 == __mbt_aa_24716) { panic("assert_eq failed at quote_image_wbtest.mbt:758") } }
   // (the picture's own, if it was on the picture there, closed)
   if sf::presenting() {
     t.key(ui::key_escape)
     t.draw()
   }
-  { let __mbt_aa_24708 = sfbase::viewer.get() is Option::Some(_); if !(__mbt_aa_24708) { panic("assertion failed at quote_image_wbtest.mbt:764: expected true") } }
+  { let __mbt_aa_24717 = sfbase::viewer.get() is Option::Some(_); if !(__mbt_aa_24717) { panic("assertion failed at quote_image_wbtest.mbt:764: expected true") } }
   // on its picture, in the middle: its own menu, 复制图片 (as its bar's 复制)
   t.right_click(640.0, 422.0)
-  { let __mbt_aa_24709 = t.reachable("复制图片").length() > 0; if !(__mbt_aa_24709) { panic("assertion failed at quote_image_wbtest.mbt:767: expected true") } }
-  { let __mbt_aa_24710 = quotes(); let __mbt_aa_24711 = 0; if !(__mbt_aa_24710 == __mbt_aa_24711) { panic("assert_eq failed at quote_image_wbtest.mbt:768") } }
+  { let __mbt_aa_24718 = t.reachable("复制图片").length() > 0; if !(__mbt_aa_24718) { panic("assertion failed at quote_image_wbtest.mbt:767: expected true") } }
+  { let __mbt_aa_24719 = quotes(); let __mbt_aa_24720 = 0; if !(__mbt_aa_24719 == __mbt_aa_24720) { panic("assert_eq failed at quote_image_wbtest.mbt:768") } }
 }
 
 ///|
@@ -733,8 +733,8 @@ test "quoting a held image on Small never draws the original image above compose
     }
   }
   let open_orig = mbt_compat::arr_filter((match picture_instances(t, "mem:fixture/插画参考.png") { Ok(__mbt_ok_254) => __mbt_ok_254, Err(__mbt_err_255) => panic((__mbt_err_255).to_string()) }), fn(p) { p.1[2] > 100.0 })
-  { let __mbt_aa_24712 = open_orig.length() > 0; let __mbt_aa_24713 : String = "original image not drawn while menu is open"; if !(__mbt_aa_24712) { panic("assertion failed at quote_image_wbtest.mbt:788: " + __mbt_aa_24713) } }
-  { let __mbt_aa_24714 = scrim_idx is Some(si) && open_orig[0].0 > si; let __mbt_aa_24715 : String = "held image must be drawn above scrim while menu is open: scrim=\{mbt_compat::mbt_debug_render(match (scrim_idx) { Some(__mbt_dbg_o_0) => mbt_compat::mbt_debug_some(mbt_compat::mbt_debug_leaf((__mbt_dbg_o_0).to_string())), None => mbt_compat::mbt_debug_none() })}, image=\{open_orig[0].0}"; if !(__mbt_aa_24714) { panic("assertion failed at quote_image_wbtest.mbt:789: " + __mbt_aa_24715) } }
+  { let __mbt_aa_24721 = open_orig.length() > 0; let __mbt_aa_24722 : String = "original image not drawn while menu is open"; if !(__mbt_aa_24721) { panic("assertion failed at quote_image_wbtest.mbt:788: " + __mbt_aa_24722) } }
+  { let __mbt_aa_24723 = scrim_idx is Some(si) && open_orig[0].0 > si; let __mbt_aa_24724 : String = "held image must be drawn above scrim while menu is open: scrim=\{mbt_compat::mbt_debug_render(match (scrim_idx) { Some(__mbt_dbg_o_0) => mbt_compat::mbt_debug_some(mbt_compat::mbt_debug_leaf((__mbt_dbg_o_0).to_string())), None => mbt_compat::mbt_debug_none() })}, image=\{open_orig[0].0}"; if !(__mbt_aa_24723) { panic("assertion failed at quote_image_wbtest.mbt:789: " + __mbt_aa_24724) } }
   // Tap 引用 and simulate the soft keyboard rising while the bottom menu sheet dismisses.
   t.tap_text("引用")
   let tap_at = t.time()
@@ -749,14 +749,14 @@ test "quoting a held image on Small never draws the original image above compose
     let pics = (match picture_instances(t, "mem:fixture/插画参考.png") { Ok(__mbt_ok_256) => __mbt_ok_256, Err(__mbt_err_257) => panic((__mbt_err_257).to_string()) })
     let orig = mbt_compat::arr_filter(pics, fn(p) { p.1[2] > 100.0 })
     let thumb = mbt_compat::arr_filter(pics, fn(p) { p.1[2] > 20.0 && p.1[2] <= 60.0 })
-    { let __mbt_aa_24716 = orig.length() > 0; let __mbt_aa_24717 : String = "at +\{mbt_compat::double_to_string(dt)}ms: original image missing"; if !(__mbt_aa_24716) { panic("assertion failed at quote_image_wbtest.mbt:811: " + __mbt_aa_24717) } }
+    { let __mbt_aa_24725 = orig.length() > 0; let __mbt_aa_24726 : String = "at +\{mbt_compat::double_to_string(dt)}ms: original image missing"; if !(__mbt_aa_24725) { panic("assertion failed at quote_image_wbtest.mbt:811: " + __mbt_aa_24726) } }
     let orig_idx = orig[0].0
     if thumb.length() > 0 {
       if sf::presented_drawn() {
         checked_during_exit += 1
       }
       let thumb_idx = thumb[0].0
-      { let __mbt_aa_24718 = orig_idx < thumb_idx; let __mbt_aa_24719 : String = "at +\{mbt_compat::double_to_string(dt)}ms: original image (\{orig_idx}) drawn above quote card thumbnail (\{thumb_idx})"; if !(__mbt_aa_24718) { panic("assertion failed at quote_image_wbtest.mbt:818: " + __mbt_aa_24719) } }
+      { let __mbt_aa_24727 = orig_idx < thumb_idx; let __mbt_aa_24728 : String = "at +\{mbt_compat::double_to_string(dt)}ms: original image (\{orig_idx}) drawn above quote card thumbnail (\{thumb_idx})"; if !(__mbt_aa_24727) { panic("assertion failed at quote_image_wbtest.mbt:818: " + __mbt_aa_24728) } }
       // Composer glass covering the quote card / composer area must be drawn after the original image.
       let mut composer_glass_idx : Option[Int] = Option::None
       let thumb_cx = thumb[0].1[0] + thumb[0].1[2] / 2.0
@@ -772,7 +772,7 @@ test "quoting a held image on Small never draws the original image above compose
           break
         }
       }
-      { let __mbt_aa_24720 = composer_glass_idx is Some(gi) && orig_idx < gi; let __mbt_aa_24721 : String = "at +\{mbt_compat::double_to_string(dt)}ms: original image (\{orig_idx}) drawn above composer glass (\{mbt_compat::mbt_debug_render(match (composer_glass_idx) { Some(__mbt_dbg_o_0) => mbt_compat::mbt_debug_some(mbt_compat::mbt_debug_leaf((__mbt_dbg_o_0).to_string())), None => mbt_compat::mbt_debug_none() })})"; if !(__mbt_aa_24720) { panic("assertion failed at quote_image_wbtest.mbt:837: " + __mbt_aa_24721) } }
+      { let __mbt_aa_24729 = composer_glass_idx is Some(gi) && orig_idx < gi; let __mbt_aa_24730 : String = "at +\{mbt_compat::double_to_string(dt)}ms: original image (\{orig_idx}) drawn above composer glass (\{mbt_compat::mbt_debug_render(match (composer_glass_idx) { Some(__mbt_dbg_o_0) => mbt_compat::mbt_debug_some(mbt_compat::mbt_debug_leaf((__mbt_dbg_o_0).to_string())), None => mbt_compat::mbt_debug_none() })})"; if !(__mbt_aa_24729) { panic("assertion failed at quote_image_wbtest.mbt:837: " + __mbt_aa_24730) } }
     }
     // Floating station capsule ("Willow"), once visible, must also be drawn after the original image.
     let willow = t.locate("Willow")
@@ -791,11 +791,11 @@ test "quoting a held image on Small never draws the original image above compose
         }
       }
       if capsule_idx is Some(ci) {
-        { let __mbt_aa_24722 = orig_idx < ci; let __mbt_aa_24723 : String = "at +\{mbt_compat::double_to_string(dt)}ms: original image (\{orig_idx}) drawn above floating capsule (\{ci})"; if !(__mbt_aa_24722) { panic("assertion failed at quote_image_wbtest.mbt:859: " + __mbt_aa_24723) } }
+        { let __mbt_aa_24731 = orig_idx < ci; let __mbt_aa_24732 : String = "at +\{mbt_compat::double_to_string(dt)}ms: original image (\{orig_idx}) drawn above floating capsule (\{ci})"; if !(__mbt_aa_24731) { panic("assertion failed at quote_image_wbtest.mbt:859: " + __mbt_aa_24732) } }
       }
     }
   }
-  { let __mbt_aa_24724 = checked_during_exit > 0; let __mbt_aa_24725 : String = "expected quote card to be visible while the menu sheet is still dismissing"; if !(__mbt_aa_24724) { panic("assertion failed at quote_image_wbtest.mbt:866: " + __mbt_aa_24725) } }
+  { let __mbt_aa_24733 = checked_during_exit > 0; let __mbt_aa_24734 : String = "expected quote card to be visible while the menu sheet is still dismissing"; if !(__mbt_aa_24733) { panic("assertion failed at quote_image_wbtest.mbt:866: " + __mbt_aa_24734) } }
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_24726 = t.audit(); if !(__mbt_aa_24726 == []) { panic("assert_eq failed at quote_image_wbtest.mbt:871") } }
+  { let __mbt_aa_24735 = t.audit(); if !(__mbt_aa_24735 == []) { panic("assert_eq failed at quote_image_wbtest.mbt:871") } }
 }

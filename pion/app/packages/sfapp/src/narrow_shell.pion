@@ -682,7 +682,7 @@ fn narrow_made_as(src : sfbase::Source, page : sfbase::Page, place : Bool) -> Op
       let under = sfbase::app.nav.under()
       sfpages::drive_page_node(p, src, w.id, fn() { at }, frame=fn() {
         let f : sf::PageFrame = frame()
-        { let __mbt_su_b_17354 : sf::PageFrame = f; sf::PageFrame::{ back: mbt_compat::opt_map(under, fn(u) { drive_back_label(src, w, u) }), top: __mbt_su_b_17354.top, foot: __mbt_su_b_17354.foot, named: __mbt_su_b_17354.named } }
+        { let __mbt_su_b_17363 : sf::PageFrame = f; sf::PageFrame::{ back: mbt_compat::opt_map(under, fn(u) { drive_back_label(src, w, u) }), top: __mbt_su_b_17363.top, foot: __mbt_su_b_17363.foot, named: __mbt_su_b_17363.named } }
       }, width=fn() { p.window_w() }, on_back=fn() { sfbase::go_back() |> ignore }, go=drive_go_back_to, shown=fn() { sfbase::app.nav.shows(serial) })
     })
     // a drive's text read: the whole window, the reader's own bars over it (sfpages' reader_page_node)

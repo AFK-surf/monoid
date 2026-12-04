@@ -61,11 +61,11 @@ fn table_slid(again : Bool) -> (Array[Array[String]], Array[(Int, Int)]) {
 test "a table dragged across and flung on 小屏: its message's row kept, drawn as building every row draws it" {
   let (kept, built) = table_slid(true)
   // (nothing of the list built for it: the rows drawn again, the table moved as they are painted)
-  { let __mbt_aa_29014 = built; if !(__mbt_aa_29014 == []) { panic("assert_eq failed at table_slid_wbtest.mbt:50") } }
+  { let __mbt_aa_29023 = built; if !(__mbt_aa_29023 == []) { panic("assert_eq failed at table_slid_wbtest.mbt:50") } }
   let (whole, _) = table_slid(false)
-  { let __mbt_aa_29015 = kept.length(); let __mbt_aa_29016 = whole.length(); if !(__mbt_aa_29015 == __mbt_aa_29016) { panic("assert_eq failed at table_slid_wbtest.mbt:52") } }
+  { let __mbt_aa_29024 = kept.length(); let __mbt_aa_29025 = whole.length(); if !(__mbt_aa_29024 == __mbt_aa_29025) { panic("assert_eq failed at table_slid_wbtest.mbt:52") } }
   for k in 0..<kept.length() {
-    { let __mbt_aa_29017 = kept[k] == whole[k]; let __mbt_aa_29018 : String = "moment \{k} drawn otherwise kept than built"; if !(__mbt_aa_29017) { panic("assertion failed at table_slid_wbtest.mbt:54: " + __mbt_aa_29018) } }
+    { let __mbt_aa_29026 = kept[k] == whole[k]; let __mbt_aa_29027 : String = "moment \{k} drawn otherwise kept than built"; if !(__mbt_aa_29026) { panic("assertion failed at table_slid_wbtest.mbt:54: " + __mbt_aa_29027) } }
   }
 }
 
@@ -85,7 +85,7 @@ test "a table dragged across on 小屏: it moves under the finger and back" {
   t.release(40.0, y)
   t.run_for(kept_rows_step_ms)
   let (x1, _) = mbt_compat::opt_unwrap(t.drawn_of(cell))
-  { let __mbt_aa_29019 = x1 < x0; let __mbt_aa_29020 : String = "\{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = (x0, x1); mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1))]) })}"; if !(__mbt_aa_29019) { panic("assertion failed at table_slid_wbtest.mbt:74: " + __mbt_aa_29020) } }
+  { let __mbt_aa_29028 = x1 < x0; let __mbt_aa_29029 : String = "\{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = (x0, x1); mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1))]) })}"; if !(__mbt_aa_29028) { panic("assertion failed at table_slid_wbtest.mbt:74: " + __mbt_aa_29029) } }
   t.press_at(40.0, y)
   for step in 1..=8 {
     t.move_to(40.0 + step.to_double() * 40.0, y)
@@ -94,5 +94,5 @@ test "a table dragged across on 小屏: it moves under the finger and back" {
   t.release(360.0, y)
   t.run_for(kept_rows_step_ms)
   let (x2, _) = mbt_compat::opt_unwrap(t.drawn_of(cell))
-  { let __mbt_aa_29021 = x2; let __mbt_aa_29022 = x0; if !(__mbt_aa_29021 == __mbt_aa_29022) { panic("assert_eq failed at table_slid_wbtest.mbt:83") } }
+  { let __mbt_aa_29030 = x2; let __mbt_aa_29031 = x0; if !(__mbt_aa_29030 == __mbt_aa_29031) { panic("assert_eq failed at table_slid_wbtest.mbt:83") } }
 }

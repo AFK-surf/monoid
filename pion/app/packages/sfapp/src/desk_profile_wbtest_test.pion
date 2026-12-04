@@ -31,22 +31,22 @@ test "wide: the profile list's rows say an account's name, its plan and its allo
   let side = mbt_compat::arr_filter(t.text_runs(), fn(r) { r.x0 < 300.0 })
   let names = mbt_compat::arr_filter(side, fn(r) { r.text == "Claude 主账号" })
   let plans = mbt_compat::arr_filter(side, fn(r) { r.text == "Ultra" })
-  { let __mbt_aa_12028 = names.length(); let __mbt_aa_12029 = 1; let __mbt_aa_12030 : String = "\{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = mbt_compat::arr_map(side, fn(r) { r.text }); let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_12028 == __mbt_aa_12029) { panic("assert_eq failed at desk_profile_wbtest.mbt:15" + ": " + __mbt_aa_12030) } }
-  { let __mbt_aa_12031 = plans.length(); let __mbt_aa_12032 = 1; let __mbt_aa_12033 : String = "\{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = mbt_compat::arr_map(side, fn(r) { r.text }); let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_12031 == __mbt_aa_12032) { panic("assert_eq failed at desk_profile_wbtest.mbt:16" + ": " + __mbt_aa_12033) } }
+  { let __mbt_aa_12037 = names.length(); let __mbt_aa_12038 = 1; let __mbt_aa_12039 : String = "\{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = mbt_compat::arr_map(side, fn(r) { r.text }); let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_12037 == __mbt_aa_12038) { panic("assert_eq failed at desk_profile_wbtest.mbt:15" + ": " + __mbt_aa_12039) } }
+  { let __mbt_aa_12040 = plans.length(); let __mbt_aa_12041 = 1; let __mbt_aa_12042 : String = "\{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = mbt_compat::arr_map(side, fn(r) { r.text }); let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_12040 == __mbt_aa_12041) { panic("assert_eq failed at desk_profile_wbtest.mbt:16" + ": " + __mbt_aa_12042) } }
   let (name, plan) = (names[0], plans[0])
-  { let __mbt_aa_12034 = plan.x0 > name.x1 && plan.x0 - name.x1 < 12.0; let __mbt_aa_12035 : String = "name \{mbt_compat::mbt_debug_render(((name).__mbt_debug_repr()))}, plan \{mbt_compat::mbt_debug_render(((plan).__mbt_debug_repr()))}"; if !(__mbt_aa_12034) { panic("assertion failed at desk_profile_wbtest.mbt:18: " + __mbt_aa_12035) } }
-  { let __mbt_aa_12036 = plan.top < name.bottom && plan.bottom > name.top; let __mbt_aa_12037 : String = "on the name's line: \{mbt_compat::mbt_debug_render(((name).__mbt_debug_repr()))}, \{mbt_compat::mbt_debug_render(((plan).__mbt_debug_repr()))}"; if !(__mbt_aa_12036) { panic("assertion failed at desk_profile_wbtest.mbt:19: " + __mbt_aa_12037) } }
-  { let __mbt_aa_12038 = mbt_compat::arr_iter(side).all(fn(r) { !r.text.contains("可用") }); let __mbt_aa_12039 : String = "\{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = mbt_compat::arr_map(side, fn(r) { r.text }); let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_12038) { panic("assertion failed at desk_profile_wbtest.mbt:20: " + __mbt_aa_12039) } }
+  { let __mbt_aa_12043 = plan.x0 > name.x1 && plan.x0 - name.x1 < 12.0; let __mbt_aa_12044 : String = "name \{mbt_compat::mbt_debug_render(((name).__mbt_debug_repr()))}, plan \{mbt_compat::mbt_debug_render(((plan).__mbt_debug_repr()))}"; if !(__mbt_aa_12043) { panic("assertion failed at desk_profile_wbtest.mbt:18: " + __mbt_aa_12044) } }
+  { let __mbt_aa_12045 = plan.top < name.bottom && plan.bottom > name.top; let __mbt_aa_12046 : String = "on the name's line: \{mbt_compat::mbt_debug_render(((name).__mbt_debug_repr()))}, \{mbt_compat::mbt_debug_render(((plan).__mbt_debug_repr()))}"; if !(__mbt_aa_12045) { panic("assertion failed at desk_profile_wbtest.mbt:19: " + __mbt_aa_12046) } }
+  { let __mbt_aa_12047 = mbt_compat::arr_iter(side).all(fn(r) { !r.text.contains("可用") }); let __mbt_aa_12048 : String = "\{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = mbt_compat::arr_map(side, fn(r) { r.text }); let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_12047) { panic("assertion failed at desk_profile_wbtest.mbt:20: " + __mbt_aa_12048) } }
   // (a station's own login offered under them: its plan after its runtime the same way)
   let codex = mbt_compat::arr_filter(side, fn(r) { r.text == "Codex" })
   let plus = mbt_compat::arr_filter(side, fn(r) { r.text == "Plus" })
-  { let __mbt_aa_12040 = codex.length() == 1 && plus.length() == 1; let __mbt_aa_12041 : String = "\{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = mbt_compat::arr_map(side, fn(r) { r.text }); let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_12040) { panic("assertion failed at desk_profile_wbtest.mbt:24: " + __mbt_aa_12041) } }
-  { let __mbt_aa_12042 = plus[0].x0 > codex[0].x1 && plus[0].x0 - codex[0].x1 < 12.0; let __mbt_aa_12043 : String = "\{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = codex; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(((__mbt_dbg_a_0[__mbt_dbg_i_0]).__mbt_debug_repr())); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}, \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = plus; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(((__mbt_dbg_a_0[__mbt_dbg_i_0]).__mbt_debug_repr())); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_12042) { panic("assertion failed at desk_profile_wbtest.mbt:25: " + __mbt_aa_12043) } }
+  { let __mbt_aa_12049 = codex.length() == 1 && plus.length() == 1; let __mbt_aa_12050 : String = "\{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = mbt_compat::arr_map(side, fn(r) { r.text }); let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_12049) { panic("assertion failed at desk_profile_wbtest.mbt:24: " + __mbt_aa_12050) } }
+  { let __mbt_aa_12051 = plus[0].x0 > codex[0].x1 && plus[0].x0 - codex[0].x1 < 12.0; let __mbt_aa_12052 : String = "\{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = codex; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(((__mbt_dbg_a_0[__mbt_dbg_i_0]).__mbt_debug_repr())); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}, \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = plus; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(((__mbt_dbg_a_0[__mbt_dbg_i_0]).__mbt_debug_repr())); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_12051) { panic("assertion failed at desk_profile_wbtest.mbt:25: " + __mbt_aa_12052) } }
   // (what the rules find of its name and its plan: none)
   let faults = mbt_compat::arr_filter(t.audit(), fn(f) { f.contains("Ultra") || f.contains("Claude 主账号") })
-  { let __mbt_aa_12044 = faults.is_empty(); let __mbt_aa_12045 : String = "\{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = faults; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_12044) { panic("assertion failed at desk_profile_wbtest.mbt:28: " + __mbt_aa_12045) } }
+  { let __mbt_aa_12053 = faults.is_empty(); let __mbt_aa_12054 : String = "\{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = faults; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_12053) { panic("assertion failed at desk_profile_wbtest.mbt:28: " + __mbt_aa_12054) } }
   // Each profile row in the sidebar displays its attached station name without returning the old wordy "可用" line.
-  { let __mbt_aa_12046 = mbt_compat::arr_iter(side).any(fn(r) { r.text == "Willow" }); let __mbt_aa_12047 : String = "sidebar shows profile station: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = mbt_compat::arr_map(side, fn(r) { r.text }); let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_12046) { panic("assertion failed at desk_profile_wbtest.mbt:30: " + __mbt_aa_12047) } }
+  { let __mbt_aa_12055 = mbt_compat::arr_iter(side).any(fn(r) { r.text == "Willow" }); let __mbt_aa_12056 : String = "sidebar shows profile station: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = mbt_compat::arr_map(side, fn(r) { r.text }); let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_12055) { panic("assertion failed at desk_profile_wbtest.mbt:30: " + __mbt_aa_12056) } }
 }
 
 ///|
@@ -60,8 +60,8 @@ test "wide: an account's plan leaves the sidebar's row before its name is cut sh
   t.draw()
   // (a run's words as they are, cut short or not: by where they start)
   let side = mbt_compat::arr_filter(t.text_runs(), fn(r) { r.x0 < 300.0 })
-  { let __mbt_aa_12048 = mbt_compat::arr_iter(side).all(fn(r) { r.text != "Ultra" }); let __mbt_aa_12049 : String = "\{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = mbt_compat::arr_map(side, fn(r) { r.text }); let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_12048) { panic("assertion failed at desk_profile_wbtest.mbt:44: " + __mbt_aa_12049) } }
-  { let __mbt_aa_12050 = mbt_compat::arr_iter(side).any(fn(r) { r.text.starts_with("someone.with") }); let __mbt_aa_12051 : String = "\{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = mbt_compat::arr_map(side, fn(r) { r.text }); let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_12050) { panic("assertion failed at desk_profile_wbtest.mbt:45: " + __mbt_aa_12051) } }
+  { let __mbt_aa_12057 = mbt_compat::arr_iter(side).all(fn(r) { r.text != "Ultra" }); let __mbt_aa_12058 : String = "\{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = mbt_compat::arr_map(side, fn(r) { r.text }); let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_12057) { panic("assertion failed at desk_profile_wbtest.mbt:44: " + __mbt_aa_12058) } }
+  { let __mbt_aa_12059 = mbt_compat::arr_iter(side).any(fn(r) { r.text.starts_with("someone.with") }); let __mbt_aa_12060 : String = "\{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = mbt_compat::arr_map(side, fn(r) { r.text }); let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_12059) { panic("assertion failed at desk_profile_wbtest.mbt:45: " + __mbt_aa_12060) } }
 }
 
 ///|
@@ -101,33 +101,33 @@ test "deleting a profile or removing a station in its place stays in the place i
       _ => v
     }
   }
-  let src : sfbase::Source = { let __mbt_su_b_12052 : sfbase::Source = base; sfbase::Source::{ topic_read: fn(name, params) {
+  let src : sfbase::Source = { let __mbt_su_b_12061 : sfbase::Source = base; sfbase::Source::{ topic_read: fn(name, params) {
     let r = base.topic(name, params).get().snapshot()
     let gone = deleted.get()
     if name == "profiles" || name == "station" {
-      { let __mbt_su_b_12053 : sfbase::Topic = r; sfbase::Topic::{ value: mbt_compat::opt_map(r.value, fn(v) { drop_profiles(v, gone) }), error: __mbt_su_b_12053.error, version: __mbt_su_b_12053.version } }
+      { let __mbt_su_b_12062 : sfbase::Topic = r; sfbase::Topic::{ value: mbt_compat::opt_map(r.value, fn(v) { drop_profiles(v, gone) }), error: __mbt_su_b_12062.error, version: __mbt_su_b_12062.version } }
     } else {
       r
     }
-  }, topic_key: __mbt_su_b_12052.topic_key, topic_keyed: __mbt_su_b_12052.topic_keyed, topic_scope: __mbt_su_b_12052.topic_scope, topic_alive: __mbt_su_b_12052.topic_alive, topic_lease_own: __mbt_su_b_12052.topic_lease_own, waits: __mbt_su_b_12052.waits, generation: __mbt_su_b_12052.generation, call: fn(name, params, done) {
+  }, topic_key: __mbt_su_b_12061.topic_key, topic_keyed: __mbt_su_b_12061.topic_keyed, topic_scope: __mbt_su_b_12061.topic_scope, topic_alive: __mbt_su_b_12061.topic_alive, topic_lease_own: __mbt_su_b_12061.topic_lease_own, waits: __mbt_su_b_12061.waits, generation: __mbt_su_b_12061.generation, call: fn(name, params, done) {
     calls.push((name, params))
     if name == "profile.delete" {
       let id = settings::text(Some(params), "id")
-      deleted.set(({ let __mbt_sp_12054 : Array[String] = []; let __mbt_sps_12056 : Array[String] = deleted.untracked(); for __mbt_spe_12055 in __mbt_sps_12056 { __mbt_sp_12054.push(__mbt_spe_12055) }; __mbt_sp_12054.push(id); __mbt_sp_12054 }))
+      deleted.set(({ let __mbt_sp_12063 : Array[String] = []; let __mbt_sps_12065 : Array[String] = deleted.untracked(); for __mbt_spe_12064 in __mbt_sps_12065 { __mbt_sp_12063.push(__mbt_spe_12064) }; __mbt_sp_12063.push(id); __mbt_sp_12063 }))
       done(Ok(mbt_compat::MbtJson::Object(mbt_compat::ordered_map_new())))
     } else if name == "workspace.removeStation" {
       done(Ok(mbt_compat::MbtJson::Object(mbt_compat::ordered_map_new())))
     } else {
       (base.call)(name, params, done)
     }
-  }, call_bytes: __mbt_su_b_12052.call_bytes, read_bytes: __mbt_su_b_12052.read_bytes, read_going: __mbt_su_b_12052.read_going, stream: __mbt_su_b_12052.stream, cancel: __mbt_su_b_12052.cancel, sign_in: __mbt_su_b_12052.sign_in, signing_in: __mbt_su_b_12052.signing_in, sign_in_step: __mbt_su_b_12052.sign_in_step, picture: __mbt_su_b_12052.picture, picture_waits: __mbt_su_b_12052.picture_waits, fatal: __mbt_su_b_12052.fatal, file: __mbt_su_b_12052.file, poster: __mbt_su_b_12052.poster, draft_picture: __mbt_su_b_12052.draft_picture, images: __mbt_su_b_12052.images, now: __mbt_su_b_12052.now, leave: __mbt_su_b_12052.leave, release: __mbt_su_b_12052.release, refresh: __mbt_su_b_12052.refresh, read_only: __mbt_su_b_12052.read_only, reads_ahead: __mbt_su_b_12052.reads_ahead, asks_devices: __mbt_su_b_12052.asks_devices, asks_outline: __mbt_su_b_12052.asks_outline, switches_ahead: __mbt_su_b_12052.switches_ahead, asks_station_updates: __mbt_su_b_12052.asks_station_updates, asks_station_move: __mbt_su_b_12052.asks_station_move, asks_station_workspaces: __mbt_su_b_12052.asks_station_workspaces, asks_terminals: __mbt_su_b_12052.asks_terminals, asks_agent_rates: __mbt_su_b_12052.asks_agent_rates, swr_views: __mbt_su_b_12052.swr_views, gates_opens: __mbt_su_b_12052.gates_opens } }
+  }, call_bytes: __mbt_su_b_12061.call_bytes, read_bytes: __mbt_su_b_12061.read_bytes, read_going: __mbt_su_b_12061.read_going, stream: __mbt_su_b_12061.stream, cancel: __mbt_su_b_12061.cancel, sign_in: __mbt_su_b_12061.sign_in, signing_in: __mbt_su_b_12061.signing_in, sign_in_step: __mbt_su_b_12061.sign_in_step, picture: __mbt_su_b_12061.picture, picture_waits: __mbt_su_b_12061.picture_waits, fatal: __mbt_su_b_12061.fatal, file: __mbt_su_b_12061.file, poster: __mbt_su_b_12061.poster, draft_picture: __mbt_su_b_12061.draft_picture, images: __mbt_su_b_12061.images, now: __mbt_su_b_12061.now, leave: __mbt_su_b_12061.leave, release: __mbt_su_b_12061.release, refresh: __mbt_su_b_12061.refresh, read_only: __mbt_su_b_12061.read_only, reads_ahead: __mbt_su_b_12061.reads_ahead, asks_devices: __mbt_su_b_12061.asks_devices, asks_outline: __mbt_su_b_12061.asks_outline, switches_ahead: __mbt_su_b_12061.switches_ahead, asks_station_updates: __mbt_su_b_12061.asks_station_updates, asks_station_move: __mbt_su_b_12061.asks_station_move, asks_station_workspaces: __mbt_su_b_12061.asks_station_workspaces, asks_terminals: __mbt_su_b_12061.asks_terminals, asks_agent_rates: __mbt_su_b_12061.asks_agent_rates, swr_views: __mbt_su_b_12061.swr_views, gates_opens: __mbt_su_b_12061.gates_opens } }
   let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=1280.0, h=800.0, platform=0, loc="src/sfapp/desk_profile_wbtest.mbt:111:11-111:101@stillfail")
   sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" })
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_12057 = sfbase::app.nav.top() is .Chat(_); if !(__mbt_aa_12057) { panic("assertion failed at desk_profile_wbtest.mbt:114: expected true") } }
+  { let __mbt_aa_12066 = sfbase::app.nav.top() is .Chat(_); if !(__mbt_aa_12066) { panic("assertion failed at desk_profile_wbtest.mbt:114: expected true") } }
   sfbase::go_place("profiles") |> ignore
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_12058 = sfbase::app.nav.pages() == [.Place("profiles")]; if !(__mbt_aa_12058) { panic("assertion failed at desk_profile_wbtest.mbt:117: expected true") } }
+  { let __mbt_aa_12067 = sfbase::app.nav.pages() == [.Place("profiles")]; if !(__mbt_aa_12067) { panic("assertion failed at desk_profile_wbtest.mbt:117: expected true") } }
   // Pick ChatGPT 团队 in the sidebar, then delete it: stays on Place("profiles"), moves to the remaining profile
   t.tap_text("ChatGPT 团队")
   t.run_for(ui::move_most_ms)
@@ -137,35 +137,35 @@ test "deleting a profile or removing a station in its place stays in the place i
   t.run_for(ui::move_most_ms)
   t.click(.Button, label="删除 Profile")
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_12059 = sfbase::app.nav.pages() == [.Place("profiles")]; let __mbt_aa_12060 : String = "stayed in Place(profiles), depth=\{sfbase::app.nav.depth()}"; if !(__mbt_aa_12059) { panic("assertion failed at desk_profile_wbtest.mbt:127: " + __mbt_aa_12060) } }
-  { let __mbt_aa_12061 = mbt_compat::arr_filter(calls, fn(c) { c.0 == "profile.delete" && settings::text(Some(c.1), "id") == "cx" }).length(); let __mbt_aa_12062 = 1; if !(__mbt_aa_12061 == __mbt_aa_12062) { panic("assert_eq failed at desk_profile_wbtest.mbt:131") } }
-  { let __mbt_aa_12063 = t.find("备用 key") is Some(_); let __mbt_aa_12064 : String = "switched to the first remaining profile"; if !(__mbt_aa_12063) { panic("assertion failed at desk_profile_wbtest.mbt:132: " + __mbt_aa_12064) } }
+  { let __mbt_aa_12068 = sfbase::app.nav.pages() == [.Place("profiles")]; let __mbt_aa_12069 : String = "stayed in Place(profiles), depth=\{sfbase::app.nav.depth()}"; if !(__mbt_aa_12068) { panic("assertion failed at desk_profile_wbtest.mbt:127: " + __mbt_aa_12069) } }
+  { let __mbt_aa_12070 = mbt_compat::arr_filter(calls, fn(c) { c.0 == "profile.delete" && settings::text(Some(c.1), "id") == "cx" }).length(); let __mbt_aa_12071 = 1; if !(__mbt_aa_12070 == __mbt_aa_12071) { panic("assert_eq failed at desk_profile_wbtest.mbt:131") } }
+  { let __mbt_aa_12072 = t.find("备用 key") is Some(_); let __mbt_aa_12073 : String = "switched to the first remaining profile"; if !(__mbt_aa_12072) { panic("assertion failed at desk_profile_wbtest.mbt:132: " + __mbt_aa_12073) } }
 
   // 2. Pushed Setting(Profile(...)) on the stack: deleting it closes that page back to what was under it
   sfbase::open_page(.Setting(settings::Route::Profile("ws1/st1", "cc")))
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_12065 = sfbase::app.nav.top() == sfbase::Page::Setting(settings::Route::Profile("ws1/st1", "cc")); if !(__mbt_aa_12065) { panic("assertion failed at desk_profile_wbtest.mbt:137: expected true") } }
+  { let __mbt_aa_12074 = sfbase::app.nav.top() == sfbase::Page::Setting(settings::Route::Profile("ws1/st1", "cc")); if !(__mbt_aa_12074) { panic("assertion failed at desk_profile_wbtest.mbt:137: expected true") } }
   t.click(.Button, label="更多")
   t.run_for(ui::move_most_ms)
   t.tap_text("删除 Profile")
   t.run_for(ui::move_most_ms)
   t.click(.Button, label="删除 Profile")
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_12066 = sfbase::app.nav.pages() == [.Place("profiles")]; let __mbt_aa_12067 : String = "pushed Profile page closed back to Place(profiles), depth=\{sfbase::app.nav.depth()}"; if !(__mbt_aa_12066) { panic("assertion failed at desk_profile_wbtest.mbt:144: " + __mbt_aa_12067) } }
-  { let __mbt_aa_12068 = mbt_compat::arr_filter(calls, fn(c) { c.0 == "profile.delete" && settings::text(Some(c.1), "id") == "cc" }).length(); let __mbt_aa_12069 = 1; if !(__mbt_aa_12068 == __mbt_aa_12069) { panic("assert_eq failed at desk_profile_wbtest.mbt:148") } }
+  { let __mbt_aa_12075 = sfbase::app.nav.pages() == [.Place("profiles")]; let __mbt_aa_12076 : String = "pushed Profile page closed back to Place(profiles), depth=\{sfbase::app.nav.depth()}"; if !(__mbt_aa_12075) { panic("assertion failed at desk_profile_wbtest.mbt:144: " + __mbt_aa_12076) } }
+  { let __mbt_aa_12077 = mbt_compat::arr_filter(calls, fn(c) { c.0 == "profile.delete" && settings::text(Some(c.1), "id") == "cc" }).length(); let __mbt_aa_12078 = 1; if !(__mbt_aa_12077 == __mbt_aa_12078) { panic("assert_eq failed at desk_profile_wbtest.mbt:148") } }
 
   // 3. 大屏 Place("stations") come to from Place("profiles"): removing a station stays in Place("stations")
   sfbase::go_place("stations") |> ignore
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_12070 = sfbase::app.nav.pages() == [.Place("stations")]; if !(__mbt_aa_12070) { panic("assertion failed at desk_profile_wbtest.mbt:153: expected true") } }
+  { let __mbt_aa_12079 = sfbase::app.nav.pages() == [.Place("stations")]; if !(__mbt_aa_12079) { panic("assertion failed at desk_profile_wbtest.mbt:153: expected true") } }
   t.click(.Button, label="更多")
   t.run_for(ui::move_most_ms)
   t.tap_text("从 workspace 移除")
   t.run_for(ui::move_most_ms)
   t.click(.Button, label="移除 station")
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_12071 = sfbase::app.nav.pages() == [.Place("stations")]; let __mbt_aa_12072 : String = "stayed in Place(stations), depth=\{sfbase::app.nav.depth()}"; if !(__mbt_aa_12071) { panic("assertion failed at desk_profile_wbtest.mbt:160: " + __mbt_aa_12072) } }
-  { let __mbt_aa_12073 = mbt_compat::arr_filter(calls, fn(c) { c.0 == "workspace.removeStation" }).length(); let __mbt_aa_12074 = 1; if !(__mbt_aa_12073 == __mbt_aa_12074) { panic("assert_eq failed at desk_profile_wbtest.mbt:164") } }
+  { let __mbt_aa_12080 = sfbase::app.nav.pages() == [.Place("stations")]; let __mbt_aa_12081 : String = "stayed in Place(stations), depth=\{sfbase::app.nav.depth()}"; if !(__mbt_aa_12080) { panic("assertion failed at desk_profile_wbtest.mbt:160: " + __mbt_aa_12081) } }
+  { let __mbt_aa_12082 = mbt_compat::arr_filter(calls, fn(c) { c.0 == "workspace.removeStation" }).length(); let __mbt_aa_12083 = 1; if !(__mbt_aa_12082 == __mbt_aa_12083) { panic("assert_eq failed at desk_profile_wbtest.mbt:164") } }
 }
 
 ///|
@@ -190,18 +190,18 @@ test "wide: Anthropic authorization in either browser waits for confirmation" {
   t.run_for(ui::move_most_ms)
   t.click(.Button, label="打开授权页面")
   sheet_rested(t, "sf-present")
-  { let __mbt_aa_12075 = t.find("请确认登录环境") is Some(_); if !(__mbt_aa_12075) { panic("assertion failed at desk_profile_wbtest.mbt:189: expected true") } }
-  { let __mbt_aa_12076 = t.find(sf::t("common.login.confirmClaudeWarning")) is Some(_); if !(__mbt_aa_12076) { panic("assertion failed at desk_profile_wbtest.mbt:190: expected true") } }
-  { let __mbt_aa_12077 = t.opened().is_empty(); if !(__mbt_aa_12077) { panic("assertion failed at desk_profile_wbtest.mbt:191: expected true") } }
+  { let __mbt_aa_12084 = t.find("请确认登录环境") is Some(_); if !(__mbt_aa_12084) { panic("assertion failed at desk_profile_wbtest.mbt:189: expected true") } }
+  { let __mbt_aa_12085 = t.find(sf::t("common.login.confirmClaudeWarning")) is Some(_); if !(__mbt_aa_12085) { panic("assertion failed at desk_profile_wbtest.mbt:190: expected true") } }
+  { let __mbt_aa_12086 = t.opened().is_empty(); if !(__mbt_aa_12086) { panic("assertion failed at desk_profile_wbtest.mbt:191: expected true") } }
   t.back()
   sheet_rested(t, "sf-present")
   t.click(.Button, label="在 Willow 的浏览器中打开")
   sheet_rested(t, "sf-present")
-  { let __mbt_aa_12078 = t.find("请确认登录环境") is Some(_); if !(__mbt_aa_12078) { panic("assertion failed at desk_profile_wbtest.mbt:196: expected true") } }
-  { let __mbt_aa_12079 = t.find(sf::t("common.login.confirmClaudeWarning")) is Some(_); if !(__mbt_aa_12079) { panic("assertion failed at desk_profile_wbtest.mbt:197: expected true") } }
-  { let __mbt_aa_12080 = named(calls, "login.browser").is_empty(); if !(__mbt_aa_12080) { panic("assertion failed at desk_profile_wbtest.mbt:198: expected true") } }
+  { let __mbt_aa_12087 = t.find("请确认登录环境") is Some(_); if !(__mbt_aa_12087) { panic("assertion failed at desk_profile_wbtest.mbt:196: expected true") } }
+  { let __mbt_aa_12088 = t.find(sf::t("common.login.confirmClaudeWarning")) is Some(_); if !(__mbt_aa_12088) { panic("assertion failed at desk_profile_wbtest.mbt:197: expected true") } }
+  { let __mbt_aa_12089 = named(calls, "login.browser").is_empty(); if !(__mbt_aa_12089) { panic("assertion failed at desk_profile_wbtest.mbt:198: expected true") } }
   t.tap_text("确认并登录")
-  { let __mbt_aa_12081 = named(calls, "login.browser").length(); let __mbt_aa_12082 = 1; if !(__mbt_aa_12081 == __mbt_aa_12082) { panic("assert_eq failed at desk_profile_wbtest.mbt:200") } }
+  { let __mbt_aa_12090 = named(calls, "login.browser").length(); let __mbt_aa_12091 = 1; if !(__mbt_aa_12090 == __mbt_aa_12091) { panic("assert_eq failed at desk_profile_wbtest.mbt:200") } }
 }
 
 ///|
@@ -211,17 +211,17 @@ test "station browser button sits beside 打开授权页面 and wraps cleanly at
       let label = if lang == "zh" { "在 Willow 的浏览器中打开" } else { "Open in Willow's browser" }
       for win in corner_windows {
         let t = screen_in(mode, win, lang, loc="src/sfapp/desk_profile_wbtest.mbt:209:17-209:43@stillfail")
-        { let __mbt_aa_12083 = t.query(.Button, label=label) is Some(_); let __mbt_aa_12084 : String = "\{win.0}-\{lang} \{mode}"; if !(__mbt_aa_12083) { panic("assertion failed at desk_profile_wbtest.mbt:210: " + __mbt_aa_12084) } }
-        { let __mbt_aa_12085 = mbt_compat::arr_concat(mbt_compat::arr_concat(t.squeeze_faults(), t.words_over_now()), t.fixed_outgrown()); let __mbt_aa_12086 : String = "\{win.0}-\{lang} \{mode}"; if !(__mbt_aa_12085 == []) { panic("assert_eq failed at desk_profile_wbtest.mbt:211" + ": " + __mbt_aa_12086) } }
+        { let __mbt_aa_12092 = t.query(.Button, label=label) is Some(_); let __mbt_aa_12093 : String = "\{win.0}-\{lang} \{mode}"; if !(__mbt_aa_12092) { panic("assertion failed at desk_profile_wbtest.mbt:210: " + __mbt_aa_12093) } }
+        { let __mbt_aa_12094 = mbt_compat::arr_concat(mbt_compat::arr_concat(t.squeeze_faults(), t.words_over_now()), t.fixed_outgrown()); let __mbt_aa_12095 : String = "\{win.0}-\{lang} \{mode}"; if !(__mbt_aa_12094 == []) { panic("assert_eq failed at desk_profile_wbtest.mbt:211" + ": " + __mbt_aa_12095) } }
       }
       match mbt_compat::arr_search_by(corner_windows, fn(w) { w.0 == "phone" }) {
         Some(i) => {
 
           let t_large = screen_in(mode, corner_windows[i], lang, font_scale=words_large_scale, loc="src/sfapp/desk_profile_wbtest.mbt:214:21-214:91@stillfail")
-          { let __mbt_aa_12088 = t_large.query(.Button, label=label) is Some(_); let __mbt_aa_12089 : String = "phone-\{lang}-1.3 \{mode}"; if !(__mbt_aa_12088) { panic("assertion failed at desk_profile_wbtest.mbt:215: " + __mbt_aa_12089) } }
-          { let __mbt_aa_12090 = mbt_compat::arr_concat(mbt_compat::arr_concat(t_large.squeeze_faults(), t_large.words_over_now()), t_large.fixed_outgrown()); let __mbt_aa_12091 : String = "phone-\{lang}-1.3 \{mode}"; if !(__mbt_aa_12090 == []) { panic("assert_eq failed at desk_profile_wbtest.mbt:216" + ": " + __mbt_aa_12091) } }
+          { let __mbt_aa_12097 = t_large.query(.Button, label=label) is Some(_); let __mbt_aa_12098 : String = "phone-\{lang}-1.3 \{mode}"; if !(__mbt_aa_12097) { panic("assertion failed at desk_profile_wbtest.mbt:215: " + __mbt_aa_12098) } }
+          { let __mbt_aa_12099 = mbt_compat::arr_concat(mbt_compat::arr_concat(t_large.squeeze_faults(), t_large.words_over_now()), t_large.fixed_outgrown()); let __mbt_aa_12100 : String = "phone-\{lang}-1.3 \{mode}"; if !(__mbt_aa_12099 == []) { panic("assert_eq failed at desk_profile_wbtest.mbt:216" + ": " + __mbt_aa_12100) } }
         }
-        _ => { { let __mbt_aa_12087 = "no phone window"; panic("abort: fail at desk_profile_wbtest.mbt:213: " + __mbt_aa_12087) } }
+        _ => { { let __mbt_aa_12096 = "no phone window"; panic("abort: fail at desk_profile_wbtest.mbt:213: " + __mbt_aa_12096) } }
       }
     }
   }
@@ -235,18 +235,18 @@ test "wide: adding a profile picks its provider from the core's groups, the mach
   sfbase::app.nav.push(sfbase::Page::Setting(settings::Route::NewProfile("ws1/st1")))
   t.run_for(ui::move_most_ms)
   // the core's step: its title and hint, its groups and their providers
-  { let __mbt_aa_12092 = t.find("选择服务商") is Some(_); if !(__mbt_aa_12092) { panic("assertion failed at desk_profile_wbtest.mbt:229: expected true") } }
-  { let __mbt_aa_12093 = t.find("模型厂商") is Some(_) && t.find("中转站") is Some(_); if !(__mbt_aa_12093) { panic("assertion failed at desk_profile_wbtest.mbt:230: expected true") } }
-  { let __mbt_aa_12094 = t.find("OpenRouter") is Some(_); if !(__mbt_aa_12094) { panic("assertion failed at desk_profile_wbtest.mbt:231: expected true") } }
+  { let __mbt_aa_12101 = t.find("选择服务商") is Some(_); if !(__mbt_aa_12101) { panic("assertion failed at desk_profile_wbtest.mbt:229: expected true") } }
+  { let __mbt_aa_12102 = t.find("模型厂商") is Some(_) && t.find("中转站") is Some(_); if !(__mbt_aa_12102) { panic("assertion failed at desk_profile_wbtest.mbt:230: expected true") } }
+  { let __mbt_aa_12103 = t.find("OpenRouter") is Some(_); if !(__mbt_aa_12103) { panic("assertion failed at desk_profile_wbtest.mbt:231: expected true") } }
   // Willow's own Codex login, used as it is
-  { let __mbt_aa_12095 = t.find("使用此账号") is Some(_); let __mbt_aa_12096 : String = "the machine's login offered"; if !(__mbt_aa_12095) { panic("assertion failed at desk_profile_wbtest.mbt:233: " + __mbt_aa_12096) } }
+  { let __mbt_aa_12104 = t.find("使用此账号") is Some(_); let __mbt_aa_12105 : String = "the machine's login offered"; if !(__mbt_aa_12104) { panic("assertion failed at desk_profile_wbtest.mbt:233: " + __mbt_aa_12105) } }
   // a provider picked: told to the core
   match t.find("DeepSeek") {
     Some((x, y)) => t.tap(x, y)
     Option::None => halt::saying("no DeepSeek", loc="src/sfapp/desk_profile_wbtest.mbt:237:13-237:40@stillfail")
   }
   t.draw()
-  { let __mbt_aa_12097 = mbt_compat::arr_iter(calls).any(fn(m) { m.name == "profile.flow.edit" && settings::text(settings::field(Some(m.params), "input"), "provider") == "deepseek" }); let __mbt_aa_12098 : String = "the provider told to the core"; if !(__mbt_aa_12097) { panic("assertion failed at desk_profile_wbtest.mbt:240: " + __mbt_aa_12098) } }
+  { let __mbt_aa_12106 = mbt_compat::arr_iter(calls).any(fn(m) { m.name == "profile.flow.edit" && settings::text(settings::field(Some(m.params), "input"), "provider") == "deepseek" }); let __mbt_aa_12107 : String = "the provider told to the core"; if !(__mbt_aa_12106) { panic("assertion failed at desk_profile_wbtest.mbt:240: " + __mbt_aa_12107) } }
 }
 
 ///|
@@ -262,7 +262,7 @@ test "the add page lists the machine's own logins a row each, its button on its 
       let t = screen_in("settings-new-profile-offers", win, lang, loc="src/sfapp/desk_profile_wbtest.mbt:256:15-256:66@stillfail")
       let words = t.words()
       let buttons = mbt_compat::arr_filter(words, fn(w) { w.0 == use_words })
-      { let __mbt_aa_12099 = buttons.length(); let __mbt_aa_12100 = names.length(); let __mbt_aa_12101 : String = "\{at}: a button each"; if !(__mbt_aa_12099 == __mbt_aa_12100) { panic("assert_eq failed at desk_profile_wbtest.mbt:259" + ": " + __mbt_aa_12101) } }
+      { let __mbt_aa_12108 = buttons.length(); let __mbt_aa_12109 = names.length(); let __mbt_aa_12110 : String = "\{at}: a button each"; if !(__mbt_aa_12108 == __mbt_aa_12109) { panic("assert_eq failed at desk_profile_wbtest.mbt:259" + ": " + __mbt_aa_12110) } }
       let tops = mbt_compat::arr_map(names, fn(n) {
         match mbt_compat::arr_search_by(words, fn(w) { w.0 == n }) {
           Some(i) => words[i]
@@ -272,14 +272,14 @@ test "the add page lists the machine's own logins a row each, its button on its 
       for i, n in tops {
         // (its button on its name's line: the first's in the card's top end corner, the rest at their rows' ends)
         let b = buttons[i]
-        { let __mbt_aa_12102 = (b.2 + b.4 / 2.0 - (n.2 + n.4 / 2.0)).abs() <= 8.0; let __mbt_aa_12103 : String = "\{at}: \{n.0}'s button on its line"; if !(__mbt_aa_12102) { panic("assertion failed at desk_profile_wbtest.mbt:269: " + __mbt_aa_12103) } }
+        { let __mbt_aa_12111 = (b.2 + b.4 / 2.0 - (n.2 + n.4 / 2.0)).abs() <= 8.0; let __mbt_aa_12112 : String = "\{at}: \{n.0}'s button on its line"; if !(__mbt_aa_12111) { panic("assertion failed at desk_profile_wbtest.mbt:269: " + __mbt_aa_12112) } }
         if i > 0 {
           // (a row each, as dense as an account's: never a card of its own with its button under it)
-          { let __mbt_aa_12104 = n.2 - tops[i - 1].2 <= 80.0; let __mbt_aa_12105 : String = "\{at}: \{n.0} \{mbt_compat::double_to_string(n.2 - tops[i - 1].2)} under the one before"; if !(__mbt_aa_12104) { panic("assertion failed at desk_profile_wbtest.mbt:272: " + __mbt_aa_12105) } }
+          { let __mbt_aa_12113 = n.2 - tops[i - 1].2 <= 80.0; let __mbt_aa_12114 : String = "\{at}: \{n.0} \{mbt_compat::double_to_string(n.2 - tops[i - 1].2)} under the one before"; if !(__mbt_aa_12113) { panic("assertion failed at desk_profile_wbtest.mbt:272: " + __mbt_aa_12114) } }
         }
       }
-      { let __mbt_aa_12106 = t.query(.Button, label=use_words) is Some(_); let __mbt_aa_12107 : String = "\{at}: its button named"; if !(__mbt_aa_12106) { panic("assertion failed at desk_profile_wbtest.mbt:275: " + __mbt_aa_12107) } }
-      { let __mbt_aa_12108 = mbt_compat::arr_concat(mbt_compat::arr_concat(t.squeeze_faults(), t.words_over_now()), t.fixed_outgrown()); let __mbt_aa_12109 : String = at; if !(__mbt_aa_12108 == []) { panic("assert_eq failed at desk_profile_wbtest.mbt:276" + ": " + __mbt_aa_12109) } }
+      { let __mbt_aa_12115 = t.query(.Button, label=use_words) is Some(_); let __mbt_aa_12116 : String = "\{at}: its button named"; if !(__mbt_aa_12115) { panic("assertion failed at desk_profile_wbtest.mbt:275: " + __mbt_aa_12116) } }
+      { let __mbt_aa_12117 = mbt_compat::arr_concat(mbt_compat::arr_concat(t.squeeze_faults(), t.words_over_now()), t.fixed_outgrown()); let __mbt_aa_12118 : String = at; if !(__mbt_aa_12117 == []) { panic("assert_eq failed at desk_profile_wbtest.mbt:276" + ": " + __mbt_aa_12118) } }
     }
   }
 }
@@ -292,21 +292,21 @@ test "wide: Command Code and Open Design are offered among the gateways with mar
   sfbase::app.nav.push(sfbase::Page::Setting(settings::Route::NewProfile("ws1/st1")))
   t.run_for(ui::move_most_ms)
   for name in ["Command Code", "Open Design"] {
-    { let __mbt_aa_12110 = t.find(name) is Some(_); let __mbt_aa_12111 : String = "\{name} offered"; if !(__mbt_aa_12110) { panic("assertion failed at desk_profile_wbtest.mbt:289: " + __mbt_aa_12111) } }
+    { let __mbt_aa_12119 = t.find(name) is Some(_); let __mbt_aa_12120 : String = "\{name} offered"; if !(__mbt_aa_12119) { panic("assertion failed at desk_profile_wbtest.mbt:289: " + __mbt_aa_12120) } }
   }
   // (their marks drawn from their own drawables, in the page's ink)
   for mark in ["maker_command_code", "maker_open_design"] {
-    { let __mbt_aa_12112 = sf::has_drawable(mark); let __mbt_aa_12113 : String = "\{mark} registered"; if !(__mbt_aa_12112) { panic("assertion failed at desk_profile_wbtest.mbt:293: " + __mbt_aa_12113) } }
+    { let __mbt_aa_12121 = sf::has_drawable(mark); let __mbt_aa_12122 : String = "\{mark} registered"; if !(__mbt_aa_12121) { panic("assertion failed at desk_profile_wbtest.mbt:293: " + __mbt_aa_12122) } }
   }
   // (what the rules find of their tiles: none)
   let faults = mbt_compat::arr_filter(t.audit(), fn(f) { f.contains("Command Code") || f.contains("Open Design") || f.contains("中转站") })
-  { let __mbt_aa_12114 = faults.is_empty(); let __mbt_aa_12115 : String = "\{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = faults; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_12114) { panic("assertion failed at desk_profile_wbtest.mbt:297: " + __mbt_aa_12115) } }
+  { let __mbt_aa_12123 = faults.is_empty(); let __mbt_aa_12124 : String = "\{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = faults; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_12123) { panic("assertion failed at desk_profile_wbtest.mbt:297: " + __mbt_aa_12124) } }
   match t.find("Command Code") {
     Some((x, y)) => t.tap(x, y)
     Option::None => halt::saying("no Command Code", loc="src/sfapp/desk_profile_wbtest.mbt:300:13-300:44@stillfail")
   }
   t.draw()
-  { let __mbt_aa_12116 = mbt_compat::arr_iter(calls).any(fn(m) { m.name == "profile.flow.edit" && settings::text(settings::field(Some(m.params), "input"), "provider") == "command-code" }); let __mbt_aa_12117 : String = "the provider told to the core"; if !(__mbt_aa_12116) { panic("assertion failed at desk_profile_wbtest.mbt:303: " + __mbt_aa_12117) } }
+  { let __mbt_aa_12125 = mbt_compat::arr_iter(calls).any(fn(m) { m.name == "profile.flow.edit" && settings::text(settings::field(Some(m.params), "input"), "provider") == "command-code" }); let __mbt_aa_12126 : String = "the provider told to the core"; if !(__mbt_aa_12125) { panic("assertion failed at desk_profile_wbtest.mbt:303: " + __mbt_aa_12126) } }
 }
 
 ///|
@@ -322,7 +322,7 @@ test "wide: the station's Hermes profile can be selected from its custom variabl
     Option::None => halt::saying("no Hermes Agent", loc="src/sfapp/desk_profile_wbtest.mbt:319:13-319:44@stillfail")
   }
   t.draw()
-  { let __mbt_aa_12118 = mbt_compat::arr_iter(calls).any(fn(m) { m.name == "profile.flow.edit" && settings::text(settings::field(Some(m.params), "input"), "provider") == "env-hermes" }); let __mbt_aa_12119 : String = "the selected Hermes profile told to the core"; if !(__mbt_aa_12118) { panic("assertion failed at desk_profile_wbtest.mbt:322: " + __mbt_aa_12119) } }
+  { let __mbt_aa_12127 = mbt_compat::arr_iter(calls).any(fn(m) { m.name == "profile.flow.edit" && settings::text(settings::field(Some(m.params), "input"), "provider") == "env-hermes" }); let __mbt_aa_12128 : String = "the selected Hermes profile told to the core"; if !(__mbt_aa_12127) { panic("assertion failed at desk_profile_wbtest.mbt:322: " + __mbt_aa_12128) } }
 }
 
 ///|
@@ -332,26 +332,26 @@ test "wide: Google Vertex AI way shows and pasting multi-line service account JS
   t.draw()
   sfbase::app.nav.push(sfbase::Page::Setting(settings::Route::NewProfile("ws1/st1")))
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_12120 = t.find("Vertex AI") is Some(_); let __mbt_aa_12121 : String = "Vertex AI way shown"; if !(__mbt_aa_12120) { panic("assertion failed at desk_profile_wbtest.mbt:335: " + __mbt_aa_12121) } }
+  { let __mbt_aa_12129 = t.find("Vertex AI") is Some(_); let __mbt_aa_12130 : String = "Vertex AI way shown"; if !(__mbt_aa_12129) { panic("assertion failed at desk_profile_wbtest.mbt:335: " + __mbt_aa_12130) } }
   let ways_audit = mbt_compat::arr_filter(t.audit(), fn(f) { f.contains("new_profile") || f.contains("ways") || f.contains("field_node") })
   let ways_msg = ways_audit.join("; ")
-  { let __mbt_aa_12122 = mbt_compat::arr_concat(mbt_compat::arr_concat(mbt_compat::arr_concat(ways_audit, t.squeeze_faults()), t.words_over_now()), t.fixed_outgrown()); let __mbt_aa_12123 : String = "vertex ways audit: \{ways_msg}"; if !(__mbt_aa_12122 == []) { panic("assert_eq failed at desk_profile_wbtest.mbt:338" + ": " + __mbt_aa_12123) } }
+  { let __mbt_aa_12131 = mbt_compat::arr_concat(mbt_compat::arr_concat(mbt_compat::arr_concat(ways_audit, t.squeeze_faults()), t.words_over_now()), t.fixed_outgrown()); let __mbt_aa_12132 : String = "vertex ways audit: \{ways_msg}"; if !(__mbt_aa_12131 == []) { panic("assert_eq failed at desk_profile_wbtest.mbt:338" + ": " + __mbt_aa_12132) } }
   match t.find("Vertex AI") {
     Some((x, y)) => t.tap(x, y)
     Option::None => halt::saying("no Vertex AI", loc="src/sfapp/desk_profile_wbtest.mbt:341:13-341:41@stillfail")
   }
   t.draw()
-  { let __mbt_aa_12124 = mbt_compat::arr_iter(calls).any(fn(m) { m.name == "profile.flow.edit" && settings::text(settings::field(Some(m.params), "input"), "method") == "vertex" }); let __mbt_aa_12125 : String = "choosing vertex tells the core"; if !(__mbt_aa_12124) { panic("assertion failed at desk_profile_wbtest.mbt:344: " + __mbt_aa_12125) } }
+  { let __mbt_aa_12133 = mbt_compat::arr_iter(calls).any(fn(m) { m.name == "profile.flow.edit" && settings::text(settings::field(Some(m.params), "input"), "method") == "vertex" }); let __mbt_aa_12134 : String = "choosing vertex tells the core"; if !(__mbt_aa_12133) { panic("assertion failed at desk_profile_wbtest.mbt:344: " + __mbt_aa_12134) } }
 
   let calls2 : Array[Made] = []
   let t2 = wide_tester(calls2, mode="settings-new-profile-google-vertex-key")
   t2.draw()
   sfbase::app.nav.push(sfbase::Page::Setting(settings::Route::NewProfile("ws1/st1")))
   t2.run_for(ui::move_most_ms)
-  { let __mbt_aa_12126 = t2.find("服务账号密钥（JSON）") is Some(_); let __mbt_aa_12127 : String = "vertex key label shown"; if !(__mbt_aa_12126) { panic("assertion failed at desk_profile_wbtest.mbt:354: " + __mbt_aa_12127) } }
+  { let __mbt_aa_12135 = t2.find("服务账号密钥（JSON）") is Some(_); let __mbt_aa_12136 : String = "vertex key label shown"; if !(__mbt_aa_12135) { panic("assertion failed at desk_profile_wbtest.mbt:354: " + __mbt_aa_12136) } }
   let key_audit = mbt_compat::arr_filter(t2.audit(), fn(f) { f.contains("new_profile") || f.contains("ways") || f.contains("field_node") })
   let key_msg = key_audit.join("; ")
-  { let __mbt_aa_12128 = mbt_compat::arr_concat(mbt_compat::arr_concat(mbt_compat::arr_concat(key_audit, t2.squeeze_faults()), t2.words_over_now()), t2.fixed_outgrown()); let __mbt_aa_12129 : String = "vertex key audit: \{key_msg}"; if !(__mbt_aa_12128 == []) { panic("assert_eq failed at desk_profile_wbtest.mbt:357" + ": " + __mbt_aa_12129) } }
+  { let __mbt_aa_12137 = mbt_compat::arr_concat(mbt_compat::arr_concat(mbt_compat::arr_concat(key_audit, t2.squeeze_faults()), t2.words_over_now()), t2.fixed_outgrown()); let __mbt_aa_12138 : String = "vertex key audit: \{key_msg}"; if !(__mbt_aa_12137 == []) { panic("assert_eq failed at desk_profile_wbtest.mbt:357" + ": " + __mbt_aa_12138) } }
   let sa = "{\n  \"type\": \"service_account\",\n  \"project_id\": \"demo-proj\",\n  \"client_email\": \"bot@demo-proj.iam.gserviceaccount.com\",\n  \"private_key\": \"-----BEGIN PRIVATE KEY-----\\nabc\\n-----END PRIVATE KEY-----\\n\"\n}"
   match t2.find(sf::t("android-settings.profile.keyPlaceholder")) {
     Some((x, y)) => {
@@ -362,12 +362,12 @@ test "wide: Google Vertex AI way shows and pasting multi-line service account JS
   }
   t2.draw()
   let sent = mbt_compat::arr_filter(calls2, fn(m) { m.name == "profile.flow.edit" && settings::field(settings::field(Some(m.params), "input"), "key") is Some(_) })
-  { let __mbt_aa_12130 = sent.length() > 0; let __mbt_aa_12131 : String = "pasting multi-line JSON sent profile.flow.edit"; if !(__mbt_aa_12130) { panic("assertion failed at desk_profile_wbtest.mbt:368: " + __mbt_aa_12131) } }
+  { let __mbt_aa_12139 = sent.length() > 0; let __mbt_aa_12140 : String = "pasting multi-line JSON sent profile.flow.edit"; if !(__mbt_aa_12139) { panic("assertion failed at desk_profile_wbtest.mbt:368: " + __mbt_aa_12140) } }
   let got = settings::text(settings::field(Some(sent[sent.length() - 1].params), "input"), "key")
-  { let __mbt_aa_12132 = got; let __mbt_aa_12133 = sa; let __mbt_aa_12134 : String = "multi-line JSON reached profile.flow.edit verbatim"; if !(__mbt_aa_12132 == __mbt_aa_12133) { panic("assert_eq failed at desk_profile_wbtest.mbt:370" + ": " + __mbt_aa_12134) } }
+  { let __mbt_aa_12141 = got; let __mbt_aa_12142 = sa; let __mbt_aa_12143 : String = "multi-line JSON reached profile.flow.edit verbatim"; if !(__mbt_aa_12141 == __mbt_aa_12142) { panic("assert_eq failed at desk_profile_wbtest.mbt:370" + ": " + __mbt_aa_12143) } }
   let parsed = match mbt_compat::mbt_json_parse(got) { Ok(__mbt_ok_75) => __mbt_ok_75, Err(_) => halt::saying("pasted key did not parse as JSON", loc="src/sfapp/desk_profile_wbtest.mbt:371:98-371:146@stillfail") }
-  { let __mbt_aa_12135 = settings::text(Some(parsed), "type"); let __mbt_aa_12136 = "service_account"; if !(__mbt_aa_12135 == __mbt_aa_12136) { panic("assert_eq failed at desk_profile_wbtest.mbt:372") } }
-  { let __mbt_aa_12137 = settings::text(Some(parsed), "project_id"); let __mbt_aa_12138 = "demo-proj"; if !(__mbt_aa_12137 == __mbt_aa_12138) { panic("assert_eq failed at desk_profile_wbtest.mbt:373") } }
+  { let __mbt_aa_12144 = settings::text(Some(parsed), "type"); let __mbt_aa_12145 = "service_account"; if !(__mbt_aa_12144 == __mbt_aa_12145) { panic("assert_eq failed at desk_profile_wbtest.mbt:372") } }
+  { let __mbt_aa_12146 = settings::text(Some(parsed), "project_id"); let __mbt_aa_12147 = "demo-proj"; if !(__mbt_aa_12146 == __mbt_aa_12147) { panic("assert_eq failed at desk_profile_wbtest.mbt:373") } }
 }
 
 ///|
@@ -376,14 +376,14 @@ test "wide: a secret's page says what it is, how agents may get it and when they
   t.draw()
   sfbase::app.nav.push(sfbase::Page::Setting(settings::Route::VaultItem("v1", "it1")))
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_12139 = t.find("GitHub token") is Some(_); if !(__mbt_aa_12139) { panic("assertion failed at desk_profile_wbtest.mbt:382: expected true") } }
+  { let __mbt_aa_12148 = t.find("GitHub token") is Some(_); if !(__mbt_aa_12148) { panic("assertion failed at desk_profile_wbtest.mbt:382: expected true") } }
   // the core's words of it
-  { let __mbt_aa_12140 = t.find("代理 · 限 api.github.com") is Some(_); let __mbt_aa_12141 : String = "how it is given"; if !(__mbt_aa_12140) { panic("assertion failed at desk_profile_wbtest.mbt:384: " + __mbt_aa_12141) } }
-  { let __mbt_aa_12142 = t.find("跟随默认 · 直到对话归档") is Some(_); let __mbt_aa_12143 : String = "its longest grant"; if !(__mbt_aa_12142) { panic("assertion failed at desk_profile_wbtest.mbt:385: " + __mbt_aa_12143) } }
-  { let __mbt_aa_12144 = t.find("git push origin main · 代理") is Some(_); let __mbt_aa_12145 : String = "a use, how"; if !(__mbt_aa_12144) { panic("assertion failed at desk_profile_wbtest.mbt:386: " + __mbt_aa_12145) } }
+  { let __mbt_aa_12149 = t.find("代理 · 限 api.github.com") is Some(_); let __mbt_aa_12150 : String = "how it is given"; if !(__mbt_aa_12149) { panic("assertion failed at desk_profile_wbtest.mbt:384: " + __mbt_aa_12150) } }
+  { let __mbt_aa_12151 = t.find("跟随默认 · 直到对话归档") is Some(_); let __mbt_aa_12152 : String = "its longest grant"; if !(__mbt_aa_12151) { panic("assertion failed at desk_profile_wbtest.mbt:385: " + __mbt_aa_12152) } }
+  { let __mbt_aa_12153 = t.find("git push origin main · 代理") is Some(_); let __mbt_aa_12154 : String = "a use, how"; if !(__mbt_aa_12153) { panic("assertion failed at desk_profile_wbtest.mbt:386: " + __mbt_aa_12154) } }
   // not opened: its field's name over dots
-  { let __mbt_aa_12146 = t.find("值") is Some(_); if !(__mbt_aa_12146) { panic("assertion failed at desk_profile_wbtest.mbt:388: expected true") } }
-  { let __mbt_aa_12147 = t.find("ghp_") is Option::None; let __mbt_aa_12148 : String = "nothing of it shown"; if !(__mbt_aa_12147) { panic("assertion failed at desk_profile_wbtest.mbt:389: " + __mbt_aa_12148) } }
+  { let __mbt_aa_12155 = t.find("值") is Some(_); if !(__mbt_aa_12155) { panic("assertion failed at desk_profile_wbtest.mbt:388: expected true") } }
+  { let __mbt_aa_12156 = t.find("ghp_") is Option::None; let __mbt_aa_12157 : String = "nothing of it shown"; if !(__mbt_aa_12156) { panic("assertion failed at desk_profile_wbtest.mbt:389: " + __mbt_aa_12157) } }
 }
 
 ///|
@@ -393,7 +393,7 @@ test "wide: the Station place with none in the workspace is the first to add, no
   sfbase::app.nav.replace(.Place("stations"))
   t.run_for(ui::move_most_ms)
   // its scene and its one thing to do (the sidebar's 添加 station too)
-  { let __mbt_aa_12149 = t.find_last("添加 station") is Some(_); if !(__mbt_aa_12149) { panic("assertion failed at desk_profile_wbtest.mbt:399: expected true") } }
+  { let __mbt_aa_12158 = t.find_last("添加 station") is Some(_); if !(__mbt_aa_12158) { panic("assertion failed at desk_profile_wbtest.mbt:399: expected true") } }
 }
 
 ///|
@@ -409,15 +409,15 @@ test "wide, by touch: the profiles' place opens on a page placed as it is laid o
   settings::fixture_page("settings-profile-fable") |> ignore
   sfbase::app.nav.replace(.Place("profiles"))
   t.draw()
-  { let __mbt_aa_12150 = t.placed_faults(); if !(__mbt_aa_12150 == []) { panic("assert_eq failed at desk_profile_wbtest.mbt:415") } }
-  { let __mbt_aa_12151 = t.find("额度与恢复") is Some(_); if !(__mbt_aa_12151) { panic("assertion failed at desk_profile_wbtest.mbt:416: expected true") } }
+  { let __mbt_aa_12159 = t.placed_faults(); if !(__mbt_aa_12159 == []) { panic("assert_eq failed at desk_profile_wbtest.mbt:415") } }
+  { let __mbt_aa_12160 = t.find("额度与恢复") is Some(_); if !(__mbt_aa_12160) { panic("assertion failed at desk_profile_wbtest.mbt:416: expected true") } }
   t.tap_text("Claude 主账号")
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_12152 = t.placed_faults(); if !(__mbt_aa_12152 == []) { panic("assert_eq failed at desk_profile_wbtest.mbt:419") } }
+  { let __mbt_aa_12161 = t.placed_faults(); if !(__mbt_aa_12161 == []) { panic("assert_eq failed at desk_profile_wbtest.mbt:419") } }
   // (its sections' titles each across the page's column, none in a box of a few points)
   for words in ["设置"] {
     let wide = mbt_compat::arr_map(mbt_compat::arr_filter(t.words(), fn(w) { w.0 == words }), fn(w) { w.3 })
-    { let __mbt_aa_12153 = wide.length() == 1 && wide[0] > 200.0; let __mbt_aa_12154 : String = "\{words}: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = wide; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })} wide"; if !(__mbt_aa_12153) { panic("assertion failed at desk_profile_wbtest.mbt:423: " + __mbt_aa_12154) } }
+    { let __mbt_aa_12162 = wide.length() == 1 && wide[0] > 200.0; let __mbt_aa_12163 : String = "\{words}: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = wide; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })} wide"; if !(__mbt_aa_12162) { panic("assertion failed at desk_profile_wbtest.mbt:423: " + __mbt_aa_12163) } }
   }
 }
 
@@ -431,12 +431,12 @@ test "wide: a machine's login not made a profile yet shows its allowance in the 
   // Willow's own Codex login, last in the sidebar: its week's capsule under its row as a profile's row has it
   let side = fn() { mbt_compat::arr_filter(t.text_runs(), fn(r) { r.x0 < 300.0 }) }
   let offered = mbt_compat::arr_filter(side(), fn(r) { r.text == "使用此账号" })
-  { let __mbt_aa_12155 = offered.length(); let __mbt_aa_12156 = 1; let __mbt_aa_12157 : String = "the machine's login offered: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = mbt_compat::arr_map(side(), fn(r) { r.text }); let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_12155 == __mbt_aa_12156) { panic("assert_eq failed at desk_profile_wbtest.mbt:437" + ": " + __mbt_aa_12157) } }
+  { let __mbt_aa_12164 = offered.length(); let __mbt_aa_12165 = 1; let __mbt_aa_12166 : String = "the machine's login offered: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = mbt_compat::arr_map(side(), fn(r) { r.text }); let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_12164 == __mbt_aa_12165) { panic("assert_eq failed at desk_profile_wbtest.mbt:437" + ": " + __mbt_aa_12166) } }
   let under = mbt_compat::arr_map(mbt_compat::arr_filter(side(), fn(r) { r.top >= offered[0].bottom }), fn(r) { r.text })
   for words in ["5h", "62%", "周", "19%"] {
-    { let __mbt_aa_12158 = under.contains(words); let __mbt_aa_12159 : String = "\{words} under the offered login: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = under; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_12158) { panic("assertion failed at desk_profile_wbtest.mbt:440: " + __mbt_aa_12159) } }
+    { let __mbt_aa_12167 = under.contains(words); let __mbt_aa_12168 : String = "\{words} under the offered login: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = under; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_12167) { panic("assertion failed at desk_profile_wbtest.mbt:440: " + __mbt_aa_12168) } }
   }
-  { let __mbt_aa_12160 = t.squeeze_faults(); if !(__mbt_aa_12160 == []) { panic("assert_eq failed at desk_profile_wbtest.mbt:442") } }
+  { let __mbt_aa_12169 = t.squeeze_faults(); if !(__mbt_aa_12169 == []) { panic("assert_eq failed at desk_profile_wbtest.mbt:442") } }
 }
 
 ///|
@@ -463,10 +463,10 @@ fn station_press_rest_ms(ms : Double) -> Double {
 fn station_press_tester(s : Screen, pace : mbt_compat::Ref[Double], heard : Array[String], calls : Array[(String, mbt_compat::MbtJson)]) -> ui::Tester {
   new_run()
   let base = fixture_app("settings-new-profile-stations")
-  let counted : sfbase::Source = { let __mbt_su_b_12161 : sfbase::Source = base; sfbase::Source::{ topic_read: __mbt_su_b_12161.topic_read, topic_key: __mbt_su_b_12161.topic_key, topic_keyed: __mbt_su_b_12161.topic_keyed, topic_scope: __mbt_su_b_12161.topic_scope, topic_alive: __mbt_su_b_12161.topic_alive, topic_lease_own: __mbt_su_b_12161.topic_lease_own, waits: __mbt_su_b_12161.waits, generation: __mbt_su_b_12161.generation, call: fn(name, params, done) {
+  let counted : sfbase::Source = { let __mbt_su_b_12170 : sfbase::Source = base; sfbase::Source::{ topic_read: __mbt_su_b_12170.topic_read, topic_key: __mbt_su_b_12170.topic_key, topic_keyed: __mbt_su_b_12170.topic_keyed, topic_scope: __mbt_su_b_12170.topic_scope, topic_alive: __mbt_su_b_12170.topic_alive, topic_lease_own: __mbt_su_b_12170.topic_lease_own, waits: __mbt_su_b_12170.waits, generation: __mbt_su_b_12170.generation, call: fn(name, params, done) {
     calls.push((name, params))
     (base.call)(name, params, done)
-  }, call_bytes: __mbt_su_b_12161.call_bytes, read_bytes: __mbt_su_b_12161.read_bytes, read_going: __mbt_su_b_12161.read_going, stream: __mbt_su_b_12161.stream, cancel: __mbt_su_b_12161.cancel, sign_in: __mbt_su_b_12161.sign_in, signing_in: __mbt_su_b_12161.signing_in, sign_in_step: __mbt_su_b_12161.sign_in_step, picture: __mbt_su_b_12161.picture, picture_waits: __mbt_su_b_12161.picture_waits, fatal: __mbt_su_b_12161.fatal, file: __mbt_su_b_12161.file, poster: __mbt_su_b_12161.poster, draft_picture: __mbt_su_b_12161.draft_picture, images: __mbt_su_b_12161.images, now: __mbt_su_b_12161.now, leave: __mbt_su_b_12161.leave, release: __mbt_su_b_12161.release, refresh: __mbt_su_b_12161.refresh, read_only: __mbt_su_b_12161.read_only, reads_ahead: __mbt_su_b_12161.reads_ahead, asks_devices: __mbt_su_b_12161.asks_devices, asks_outline: __mbt_su_b_12161.asks_outline, switches_ahead: __mbt_su_b_12161.switches_ahead, asks_station_updates: __mbt_su_b_12161.asks_station_updates, asks_station_move: __mbt_su_b_12161.asks_station_move, asks_station_workspaces: __mbt_su_b_12161.asks_station_workspaces, asks_terminals: __mbt_su_b_12161.asks_terminals, asks_agent_rates: __mbt_su_b_12161.asks_agent_rates, swr_views: __mbt_su_b_12161.swr_views, gates_opens: __mbt_su_b_12161.gates_opens } }
+  }, call_bytes: __mbt_su_b_12170.call_bytes, read_bytes: __mbt_su_b_12170.read_bytes, read_going: __mbt_su_b_12170.read_going, stream: __mbt_su_b_12170.stream, cancel: __mbt_su_b_12170.cancel, sign_in: __mbt_su_b_12170.sign_in, signing_in: __mbt_su_b_12170.signing_in, sign_in_step: __mbt_su_b_12170.sign_in_step, picture: __mbt_su_b_12170.picture, picture_waits: __mbt_su_b_12170.picture_waits, fatal: __mbt_su_b_12170.fatal, file: __mbt_su_b_12170.file, poster: __mbt_su_b_12170.poster, draft_picture: __mbt_su_b_12170.draft_picture, images: __mbt_su_b_12170.images, now: __mbt_su_b_12170.now, leave: __mbt_su_b_12170.leave, release: __mbt_su_b_12170.release, refresh: __mbt_su_b_12170.refresh, read_only: __mbt_su_b_12170.read_only, reads_ahead: __mbt_su_b_12170.reads_ahead, asks_devices: __mbt_su_b_12170.asks_devices, asks_outline: __mbt_su_b_12170.asks_outline, switches_ahead: __mbt_su_b_12170.switches_ahead, asks_station_updates: __mbt_su_b_12170.asks_station_updates, asks_station_move: __mbt_su_b_12170.asks_station_move, asks_station_workspaces: __mbt_su_b_12170.asks_station_workspaces, asks_terminals: __mbt_su_b_12170.asks_terminals, asks_agent_rates: __mbt_su_b_12170.asks_agent_rates, swr_views: __mbt_su_b_12170.swr_views, gates_opens: __mbt_su_b_12170.gates_opens } }
   let src = sffixture::round_trip_again(sffixture::round_trip_by(counted, fn() { pace.v }), 0.0, heard=fn(h) { heard.push(h) }, late=fn(_, _) {
     pace.v
   })
@@ -565,15 +565,15 @@ fn station_pressed(t : ui::Tester, at : String, heard : Array[String], calls : A
     }
   }
   mbt_compat::mbt_println(("STATION_PRESS \{at}: the page at +\{mbt_compat::double_to_string(mbt_compat::double_round(came))} ms, ways after the press \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = ways; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}").to_string())
-  { let __mbt_aa_12162 = faults; let __mbt_aa_12163 : String = "\{at}: every frame from the press"; if !(__mbt_aa_12162 == []) { panic("assert_eq failed at desk_profile_wbtest.mbt:582" + ": " + __mbt_aa_12163) } }
-  { let __mbt_aa_12164 = ways; let __mbt_aa_12165 : String = "\{at}: ways set out after the press"; if !(__mbt_aa_12164 == []) { panic("assert_eq failed at desk_profile_wbtest.mbt:583" + ": " + __mbt_aa_12165) } }
-  { let __mbt_aa_12166 = sfbase::app.nav.top() is .Setting(.NewProfile(a)) && a == address; let __mbt_aa_12167 : String = "\{at}: its page at rest"; if !(__mbt_aa_12166) { panic("assertion failed at desk_profile_wbtest.mbt:584: " + __mbt_aa_12167) } }
-  let opened = mbt_compat::arr_filter(({ let __mbt_sl_12168 = calls; mbt_compat::array_slice_clamp(__mbt_sl_12168, calls_from, __mbt_sl_12168.length()) }), fn(c) { c.0 == "profile.flow.open" && settings::text(Some(c.1), "station") == address })
-  { let __mbt_aa_12169 = opened.length(); let __mbt_aa_12170 = 1; let __mbt_aa_12171 : String = "\{at}: its draft opened: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = mbt_compat::arr_map(opened, fn(c) { c.1.stringify() }); let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_12169 == __mbt_aa_12170) { panic("assert_eq failed at desk_profile_wbtest.mbt:586" + ": " + __mbt_aa_12171) } }
+  { let __mbt_aa_12171 = faults; let __mbt_aa_12172 : String = "\{at}: every frame from the press"; if !(__mbt_aa_12171 == []) { panic("assert_eq failed at desk_profile_wbtest.mbt:582" + ": " + __mbt_aa_12172) } }
+  { let __mbt_aa_12173 = ways; let __mbt_aa_12174 : String = "\{at}: ways set out after the press"; if !(__mbt_aa_12173 == []) { panic("assert_eq failed at desk_profile_wbtest.mbt:583" + ": " + __mbt_aa_12174) } }
+  { let __mbt_aa_12175 = sfbase::app.nav.top() is .Setting(.NewProfile(a)) && a == address; let __mbt_aa_12176 : String = "\{at}: its page at rest"; if !(__mbt_aa_12175) { panic("assertion failed at desk_profile_wbtest.mbt:584: " + __mbt_aa_12176) } }
+  let opened = mbt_compat::arr_filter(({ let __mbt_sl_12177 = calls; mbt_compat::array_slice_clamp(__mbt_sl_12177, calls_from, __mbt_sl_12177.length()) }), fn(c) { c.0 == "profile.flow.open" && settings::text(Some(c.1), "station") == address })
+  { let __mbt_aa_12178 = opened.length(); let __mbt_aa_12179 = 1; let __mbt_aa_12180 : String = "\{at}: its draft opened: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = mbt_compat::arr_map(opened, fn(c) { c.1.stringify() }); let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_12178 == __mbt_aa_12179) { panic("assert_eq failed at desk_profile_wbtest.mbt:586" + ": " + __mbt_aa_12180) } }
   let form = settings::text(Some(opened[0].1), "form")
-  let since = ({ let __mbt_sl_12172 = heard; mbt_compat::array_slice_clamp(__mbt_sl_12172, heard_from, __mbt_sl_12172.length()) })
-  { let __mbt_aa_12173 = asked_held(since, "profileFlow", ({ let __mbt_pairs_590_38 : Array[(String, mbt_compat::MbtJson)] = [("station", mbt_compat::MbtJson::String(address)), ("form", mbt_compat::MbtJson::String(form))]; mbt_compat::ordered_map_from_array(__mbt_pairs_590_38) })); let __mbt_aa_12174 = (1, 0); let __mbt_aa_12175 : String = "\{at}: its flow asked and let go"; if !(__mbt_aa_12173 == __mbt_aa_12174) { panic("assert_eq failed at desk_profile_wbtest.mbt:589" + ": " + __mbt_aa_12175) } }
-  { let __mbt_aa_12176 = asked_held(since, "station", ({ let __mbt_pairs_595_34 : Array[(String, mbt_compat::MbtJson)] = [("scope", mbt_compat::MbtJson::String("ws1")), ("station", mbt_compat::MbtJson::String(address))]; mbt_compat::ordered_map_from_array(__mbt_pairs_595_34) })); let __mbt_aa_12177 = (1, 0); let __mbt_aa_12178 : String = "\{at}: its station asked and let go"; if !(__mbt_aa_12176 == __mbt_aa_12177) { panic("assert_eq failed at desk_profile_wbtest.mbt:594" + ": " + __mbt_aa_12178) } }
+  let since = ({ let __mbt_sl_12181 = heard; mbt_compat::array_slice_clamp(__mbt_sl_12181, heard_from, __mbt_sl_12181.length()) })
+  { let __mbt_aa_12182 = asked_held(since, "profileFlow", ({ let __mbt_pairs_590_38 : Array[(String, mbt_compat::MbtJson)] = [("station", mbt_compat::MbtJson::String(address)), ("form", mbt_compat::MbtJson::String(form))]; mbt_compat::ordered_map_from_array(__mbt_pairs_590_38) })); let __mbt_aa_12183 = (1, 0); let __mbt_aa_12184 : String = "\{at}: its flow asked and let go"; if !(__mbt_aa_12182 == __mbt_aa_12183) { panic("assert_eq failed at desk_profile_wbtest.mbt:589" + ": " + __mbt_aa_12184) } }
+  { let __mbt_aa_12185 = asked_held(since, "station", ({ let __mbt_pairs_595_34 : Array[(String, mbt_compat::MbtJson)] = [("scope", mbt_compat::MbtJson::String("ws1")), ("station", mbt_compat::MbtJson::String(address))]; mbt_compat::ordered_map_from_array(__mbt_pairs_595_34) })); let __mbt_aa_12186 = (1, 0); let __mbt_aa_12187 : String = "\{at}: its station asked and let go"; if !(__mbt_aa_12185 == __mbt_aa_12186) { panic("assert_eq failed at desk_profile_wbtest.mbt:594" + ": " + __mbt_aa_12187) } }
 }
 
 ///|
@@ -590,13 +590,13 @@ test "the add page's station choice opens the other station's page whole, the pa
       let pace = mbt_compat::ref_new(0.0)
       let t = station_press_tester(s, pace, heard, calls)
       pace.v = ms
-      { let __mbt_aa_12179 = station_chosen(t, "Willow"); let __mbt_aa_12180 : String = "\{at}: Willow chosen at first"; if !(__mbt_aa_12179) { panic("assertion failed at desk_profile_wbtest.mbt:615: " + __mbt_aa_12180) } }
-      { let __mbt_aa_12181 = t.find(station_press_hint) is Some(_); let __mbt_aa_12182 : String = "\{at}: the hint at first"; if !(__mbt_aa_12181) { panic("assertion failed at desk_profile_wbtest.mbt:616: " + __mbt_aa_12182) } }
-      { let __mbt_aa_12183 = t.find("使用此账号") is Some(_); let __mbt_aa_12184 : String = "\{at}: Willow's machine's login offered"; if !(__mbt_aa_12183) { panic("assertion failed at desk_profile_wbtest.mbt:617: " + __mbt_aa_12184) } }
+      { let __mbt_aa_12188 = station_chosen(t, "Willow"); let __mbt_aa_12189 : String = "\{at}: Willow chosen at first"; if !(__mbt_aa_12188) { panic("assertion failed at desk_profile_wbtest.mbt:615: " + __mbt_aa_12189) } }
+      { let __mbt_aa_12190 = t.find(station_press_hint) is Some(_); let __mbt_aa_12191 : String = "\{at}: the hint at first"; if !(__mbt_aa_12190) { panic("assertion failed at desk_profile_wbtest.mbt:616: " + __mbt_aa_12191) } }
+      { let __mbt_aa_12192 = t.find("使用此账号") is Some(_); let __mbt_aa_12193 : String = "\{at}: Willow's machine's login offered"; if !(__mbt_aa_12192) { panic("assertion failed at desk_profile_wbtest.mbt:617: " + __mbt_aa_12193) } }
       station_pressed(t, at, heard, calls, "ws1/st1", ("Maple", "ws1/st2"), ms)
-      { let __mbt_aa_12185 = t.find("使用此账号") is Option::None; let __mbt_aa_12186 : String = "\{at}: none of Maple's offered"; if !(__mbt_aa_12185) { panic("assertion failed at desk_profile_wbtest.mbt:619: " + __mbt_aa_12186) } }
+      { let __mbt_aa_12194 = t.find("使用此账号") is Option::None; let __mbt_aa_12195 : String = "\{at}: none of Maple's offered"; if !(__mbt_aa_12194) { panic("assertion failed at desk_profile_wbtest.mbt:619: " + __mbt_aa_12195) } }
       station_pressed(t, at, heard, calls, "ws1/st2", ("Willow", "ws1/st1"), ms)
-      { let __mbt_aa_12187 = t.find("使用此账号") is Some(_); let __mbt_aa_12188 : String = "\{at}: Willow's offered again"; if !(__mbt_aa_12187) { panic("assertion failed at desk_profile_wbtest.mbt:621: " + __mbt_aa_12188) } }
+      { let __mbt_aa_12196 = t.find("使用此账号") is Some(_); let __mbt_aa_12197 : String = "\{at}: Willow's offered again"; if !(__mbt_aa_12196) { panic("assertion failed at desk_profile_wbtest.mbt:621: " + __mbt_aa_12197) } }
     }
   }
 }
@@ -608,85 +608,85 @@ test "profiles overview: wide defaults to 概览 with pool switching; narrow def
   settings::fixture_page("settings-profiles-sum-a") |> ignore
   sfbase::app.nav.replace(.Place("profiles"))
   t_wide.run_for(ui::move_most_ms)
-  { let __mbt_aa_12189 = t_wide.find("额度与恢复") is Some(_); if !(__mbt_aa_12189) { panic("assertion failed at desk_profile_wbtest.mbt:633: expected true") } }
-  { let __mbt_aa_12190 = t_wide.find("消耗速度") is Some(_); if !(__mbt_aa_12190) { panic("assertion failed at desk_profile_wbtest.mbt:634: expected true") } }
+  { let __mbt_aa_12198 = t_wide.find("额度与恢复") is Some(_); if !(__mbt_aa_12198) { panic("assertion failed at desk_profile_wbtest.mbt:633: expected true") } }
+  { let __mbt_aa_12199 = t_wide.find("消耗速度") is Some(_); if !(__mbt_aa_12199) { panic("assertion failed at desk_profile_wbtest.mbt:634: expected true") } }
   // (the tightest pool first: Claude's, going without in 12 hours, spending 1.8%/h over what it could keep up, its last
   // and next 24 hours each against that, either way from 0)
-  { let __mbt_aa_12191 = t_wide.find("18% · 12h后断档") is Some(_); if !(__mbt_aa_12191) { panic("assertion failed at desk_profile_wbtest.mbt:637: expected true") } }
-  { let __mbt_aa_12192 = t_wide.find("-1.8%/h") is Some(_); if !(__mbt_aa_12192) { panic("assertion failed at desk_profile_wbtest.mbt:638: expected true") } }
-  { let __mbt_aa_12193 = t_wide.find("+4%/h") is Some(_) && t_wide.find("-4%/h") is Some(_); if !(__mbt_aa_12193) { panic("assertion failed at desk_profile_wbtest.mbt:639: expected true") } }
-  { let __mbt_aa_12194 = t_wide.find("-24h") is Some(_) && t_wide.find("+24h") is Some(_) && t_wide.find("-12h") is Some(_); if !(__mbt_aa_12194) { panic("assertion failed at desk_profile_wbtest.mbt:640: expected true") } }
-  { let __mbt_aa_12195 = t_wide.find("3 项需处理") is Some(_); if !(__mbt_aa_12195) { panic("assertion failed at desk_profile_wbtest.mbt:641: expected true") } }
-  { let __mbt_aa_12196 = t_wide.find("重新登录") is Some(_); if !(__mbt_aa_12196) { panic("assertion failed at desk_profile_wbtest.mbt:642: expected true") } }
-  { let __mbt_aa_12197 = t_wide.find("更换 key") is Some(_); if !(__mbt_aa_12197) { panic("assertion failed at desk_profile_wbtest.mbt:643: expected true") } }
+  { let __mbt_aa_12200 = t_wide.find("18% · 12h后断档") is Some(_); if !(__mbt_aa_12200) { panic("assertion failed at desk_profile_wbtest.mbt:637: expected true") } }
+  { let __mbt_aa_12201 = t_wide.find("-1.8%/h") is Some(_); if !(__mbt_aa_12201) { panic("assertion failed at desk_profile_wbtest.mbt:638: expected true") } }
+  { let __mbt_aa_12202 = t_wide.find("+4%/h") is Some(_) && t_wide.find("-4%/h") is Some(_); if !(__mbt_aa_12202) { panic("assertion failed at desk_profile_wbtest.mbt:639: expected true") } }
+  { let __mbt_aa_12203 = t_wide.find("-24h") is Some(_) && t_wide.find("+24h") is Some(_) && t_wide.find("-12h") is Some(_); if !(__mbt_aa_12203) { panic("assertion failed at desk_profile_wbtest.mbt:640: expected true") } }
+  { let __mbt_aa_12204 = t_wide.find("3 项需处理") is Some(_); if !(__mbt_aa_12204) { panic("assertion failed at desk_profile_wbtest.mbt:641: expected true") } }
+  { let __mbt_aa_12205 = t_wide.find("重新登录") is Some(_); if !(__mbt_aa_12205) { panic("assertion failed at desk_profile_wbtest.mbt:642: expected true") } }
+  { let __mbt_aa_12206 = t_wide.find("更换 key") is Some(_); if !(__mbt_aa_12206) { panic("assertion failed at desk_profile_wbtest.mbt:643: expected true") } }
   // (alerts are virtualized one row per block: scroll down so the 3rd row enters the viewport, then return to top)
   t_wide.wheel(640.0, 400.0, 160.0)
   // (why jiachen@cue.surf is there: its week's allowance mostly unused, gone when the week resets)
-  { let __mbt_aa_12198 = t_wide.find("周额度剩 84% 未用 · 14h后重置清零") is Some(_); if !(__mbt_aa_12198) { panic("assertion failed at desk_profile_wbtest.mbt:647: expected true") } }
+  { let __mbt_aa_12207 = t_wide.find("周额度剩 84% 未用 · 14h后重置清零") is Some(_); if !(__mbt_aa_12207) { panic("assertion failed at desk_profile_wbtest.mbt:647: expected true") } }
   t_wide.wheel(640.0, 400.0, -160.0)
   t_wide.run_for(ui::scrollbar_fade_ms)
   // (Claude's pool going without: how many more of its plan would keep it going, naming the tier under its charts)
-  { let __mbt_aa_12199 = t_wide.find("按当前消耗速度，还需约 3 个 Max 20x 账号才能不断档") is Some(_); if !(__mbt_aa_12199) { panic("assertion failed at desk_profile_wbtest.mbt:651: expected true") } }
-  { let __mbt_aa_12200 = t_wide.corner_faults(); if !(__mbt_aa_12200 == []) { panic("assert_eq failed at desk_profile_wbtest.mbt:652") } }
-  { let __mbt_aa_12201 = t_wide.lit_all_faults(); if !(__mbt_aa_12201 == []) { panic("assert_eq failed at desk_profile_wbtest.mbt:653") } }
-  { let __mbt_aa_12202 = t_wide.room_faults(); if !(__mbt_aa_12202 == []) { panic("assert_eq failed at desk_profile_wbtest.mbt:654") } }
-  { let __mbt_aa_12203 = t_wide.hover_only_faults(); if !(__mbt_aa_12203 == []) { panic("assert_eq failed at desk_profile_wbtest.mbt:655") } }
-  { let __mbt_aa_12204 = t_wide.height_faults(); if !(__mbt_aa_12204 == []) { panic("assert_eq failed at desk_profile_wbtest.mbt:656") } }
-  { let __mbt_aa_12205 = t_wide.first_line_faults(); if !(__mbt_aa_12205 == []) { panic("assert_eq failed at desk_profile_wbtest.mbt:657") } }
-  { let __mbt_aa_12206 = t_wide.line_start_faults(); if !(__mbt_aa_12206 == []) { panic("assert_eq failed at desk_profile_wbtest.mbt:658") } }
-  { let __mbt_aa_12207 = t_wide.fixed_outgrown(); if !(__mbt_aa_12207 == []) { panic("assert_eq failed at desk_profile_wbtest.mbt:659") } }
-  { let __mbt_aa_12208 = t_wide.hand_moves(); if !(__mbt_aa_12208 == []) { panic("assert_eq failed at desk_profile_wbtest.mbt:660") } }
-  { let __mbt_aa_12209 = t_wide.squeeze_faults(); if !(__mbt_aa_12209 == []) { panic("assert_eq failed at desk_profile_wbtest.mbt:661") } }
+  { let __mbt_aa_12208 = t_wide.find("按当前消耗速度，还需约 3 个 Max 20x 账号才能不断档") is Some(_); if !(__mbt_aa_12208) { panic("assertion failed at desk_profile_wbtest.mbt:651: expected true") } }
+  { let __mbt_aa_12209 = t_wide.corner_faults(); if !(__mbt_aa_12209 == []) { panic("assert_eq failed at desk_profile_wbtest.mbt:652") } }
+  { let __mbt_aa_12210 = t_wide.lit_all_faults(); if !(__mbt_aa_12210 == []) { panic("assert_eq failed at desk_profile_wbtest.mbt:653") } }
+  { let __mbt_aa_12211 = t_wide.room_faults(); if !(__mbt_aa_12211 == []) { panic("assert_eq failed at desk_profile_wbtest.mbt:654") } }
+  { let __mbt_aa_12212 = t_wide.hover_only_faults(); if !(__mbt_aa_12212 == []) { panic("assert_eq failed at desk_profile_wbtest.mbt:655") } }
+  { let __mbt_aa_12213 = t_wide.height_faults(); if !(__mbt_aa_12213 == []) { panic("assert_eq failed at desk_profile_wbtest.mbt:656") } }
+  { let __mbt_aa_12214 = t_wide.first_line_faults(); if !(__mbt_aa_12214 == []) { panic("assert_eq failed at desk_profile_wbtest.mbt:657") } }
+  { let __mbt_aa_12215 = t_wide.line_start_faults(); if !(__mbt_aa_12215 == []) { panic("assert_eq failed at desk_profile_wbtest.mbt:658") } }
+  { let __mbt_aa_12216 = t_wide.fixed_outgrown(); if !(__mbt_aa_12216 == []) { panic("assert_eq failed at desk_profile_wbtest.mbt:659") } }
+  { let __mbt_aa_12217 = t_wide.hand_moves(); if !(__mbt_aa_12217 == []) { panic("assert_eq failed at desk_profile_wbtest.mbt:660") } }
+  { let __mbt_aa_12218 = t_wide.squeeze_faults(); if !(__mbt_aa_12218 == []) { panic("assert_eq failed at desk_profile_wbtest.mbt:661") } }
   t_wide.click(.Button, label="Codex 2/3")
   t_wide.draw()
-  { let __mbt_aa_12210 = t_wide.find("72%") is Some(_); if !(__mbt_aa_12210) { panic("assertion failed at desk_profile_wbtest.mbt:664: expected true") } }
-  { let __mbt_aa_12211 = t_wide.find("+0.6%/h") is Some(_); if !(__mbt_aa_12211) { panic("assertion failed at desk_profile_wbtest.mbt:665: expected true") } }
-  { let __mbt_aa_12212 = t_wide.find("18% · 12h后断档") is Option::None; if !(__mbt_aa_12212) { panic("assertion failed at desk_profile_wbtest.mbt:666: expected true") } }
+  { let __mbt_aa_12219 = t_wide.find("72%") is Some(_); if !(__mbt_aa_12219) { panic("assertion failed at desk_profile_wbtest.mbt:664: expected true") } }
+  { let __mbt_aa_12220 = t_wide.find("+0.6%/h") is Some(_); if !(__mbt_aa_12220) { panic("assertion failed at desk_profile_wbtest.mbt:665: expected true") } }
+  { let __mbt_aa_12221 = t_wide.find("18% · 12h后断档") is Option::None; if !(__mbt_aa_12221) { panic("assertion failed at desk_profile_wbtest.mbt:666: expected true") } }
   // (Codex's keeps up: nothing said of more accounts, gone as it is picked)
-  { let __mbt_aa_12213 = t_wide.find("才能不断档") is Option::None; if !(__mbt_aa_12213) { panic("assertion failed at desk_profile_wbtest.mbt:668: expected true") } }
+  { let __mbt_aa_12222 = t_wide.find("才能不断档") is Option::None; if !(__mbt_aa_12222) { panic("assertion failed at desk_profile_wbtest.mbt:668: expected true") } }
   t_wide.tap_text("ChatGPT 团队")
   t_wide.run_for(ui::move_most_ms)
-  { let __mbt_aa_12214 = t_wide.find("额度与恢复") is Option::None; if !(__mbt_aa_12214) { panic("assertion failed at desk_profile_wbtest.mbt:671: expected true") } }
+  { let __mbt_aa_12223 = t_wide.find("额度与恢复") is Option::None; if !(__mbt_aa_12223) { panic("assertion failed at desk_profile_wbtest.mbt:671: expected true") } }
   t_wide.tap_text("概览")
   t_wide.run_for(ui::move_most_ms)
-  { let __mbt_aa_12215 = t_wide.find("额度与恢复") is Some(_); if !(__mbt_aa_12215) { panic("assertion failed at desk_profile_wbtest.mbt:674: expected true") } }
+  { let __mbt_aa_12224 = t_wide.find("额度与恢复") is Some(_); if !(__mbt_aa_12224) { panic("assertion failed at desk_profile_wbtest.mbt:674: expected true") } }
 
   // 2. Narrow Place("profiles") (bottom bar) three-tier list pushes 概览 and 批量管理 cleanly:
   new_run()
   let src = fixture_app("place-profiles-sum-a")
   let t_phone = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=390.0, h=844.0, platform=2, loc="src/sfapp/desk_profile_wbtest.mbt:679:17-679:106@stillfail")
   t_phone.run_for(ui::move_most_ms)
-  { let __mbt_aa_12216 = t_phone.find("Claude 主账号") is Some(_); if !(__mbt_aa_12216) { panic("assertion failed at desk_profile_wbtest.mbt:681: expected true") } }
-  { let __mbt_aa_12217 = t_phone.find("概览") is Some(_); if !(__mbt_aa_12217) { panic("assertion failed at desk_profile_wbtest.mbt:682: expected true") } }
-  { let __mbt_aa_12218 = t_phone.find("批量管理") is Some(_); if !(__mbt_aa_12218) { panic("assertion failed at desk_profile_wbtest.mbt:683: expected true") } }
+  { let __mbt_aa_12225 = t_phone.find("Claude 主账号") is Some(_); if !(__mbt_aa_12225) { panic("assertion failed at desk_profile_wbtest.mbt:681: expected true") } }
+  { let __mbt_aa_12226 = t_phone.find("概览") is Some(_); if !(__mbt_aa_12226) { panic("assertion failed at desk_profile_wbtest.mbt:682: expected true") } }
+  { let __mbt_aa_12227 = t_phone.find("批量管理") is Some(_); if !(__mbt_aa_12227) { panic("assertion failed at desk_profile_wbtest.mbt:683: expected true") } }
   // Bottom bar owns the floating ＋ action on Place("profiles"), so no duplicate in-page card.
-  { let __mbt_aa_12219 = t_phone.find("添加 Profile") is Option::None; if !(__mbt_aa_12219) { panic("assertion failed at desk_profile_wbtest.mbt:685: expected true") } }
-  { let __mbt_aa_12220 = mbt_compat::opt_map(bar.told, fn(b) { b.action }); if !(__mbt_aa_12220 == Some("plus")) { panic("assert_eq failed at desk_profile_wbtest.mbt:686") } }
-  { let __mbt_aa_12221 = t_phone.find("额度与恢复") is Option::None; if !(__mbt_aa_12221) { panic("assertion failed at desk_profile_wbtest.mbt:687: expected true") } }
+  { let __mbt_aa_12228 = t_phone.find("添加 Profile") is Option::None; if !(__mbt_aa_12228) { panic("assertion failed at desk_profile_wbtest.mbt:685: expected true") } }
+  { let __mbt_aa_12229 = mbt_compat::opt_map(bar.told, fn(b) { b.action }); if !(__mbt_aa_12229 == Some("plus")) { panic("assert_eq failed at desk_profile_wbtest.mbt:686") } }
+  { let __mbt_aa_12230 = t_phone.find("额度与恢复") is Option::None; if !(__mbt_aa_12230) { panic("assertion failed at desk_profile_wbtest.mbt:687: expected true") } }
   t_phone.tap_text("概览")
   t_phone.run_for(page_local_ms + ui::move_most_ms)
-  { let __mbt_aa_12222 = t_phone.find("额度与恢复") is Some(_); let __mbt_aa_12223 : String = "Place(\"profiles\") pushes 概览"; if !(__mbt_aa_12222) { panic("assertion failed at desk_profile_wbtest.mbt:690: " + __mbt_aa_12223) } }
-  { let __mbt_aa_12224 = t_phone.find("消耗速度") is Some(_); if !(__mbt_aa_12224) { panic("assertion failed at desk_profile_wbtest.mbt:691: expected true") } }
-  { let __mbt_aa_12225 = t_phone.corner_faults(); if !(__mbt_aa_12225 == []) { panic("assert_eq failed at desk_profile_wbtest.mbt:692") } }
-  { let __mbt_aa_12226 = t_phone.lit_all_faults(); if !(__mbt_aa_12226 == []) { panic("assert_eq failed at desk_profile_wbtest.mbt:693") } }
-  { let __mbt_aa_12227 = t_phone.room_faults(); if !(__mbt_aa_12227 == []) { panic("assert_eq failed at desk_profile_wbtest.mbt:694") } }
-  { let __mbt_aa_12228 = t_phone.hover_only_faults(); if !(__mbt_aa_12228 == []) { panic("assert_eq failed at desk_profile_wbtest.mbt:695") } }
-  { let __mbt_aa_12229 = t_phone.height_faults(); if !(__mbt_aa_12229 == []) { panic("assert_eq failed at desk_profile_wbtest.mbt:696") } }
-  { let __mbt_aa_12230 = t_phone.first_line_faults(); if !(__mbt_aa_12230 == []) { panic("assert_eq failed at desk_profile_wbtest.mbt:697") } }
-  { let __mbt_aa_12231 = t_phone.line_start_faults(); if !(__mbt_aa_12231 == []) { panic("assert_eq failed at desk_profile_wbtest.mbt:698") } }
-  { let __mbt_aa_12232 = t_phone.fixed_outgrown(); if !(__mbt_aa_12232 == []) { panic("assert_eq failed at desk_profile_wbtest.mbt:699") } }
-  { let __mbt_aa_12233 = t_phone.hand_moves(); if !(__mbt_aa_12233 == []) { panic("assert_eq failed at desk_profile_wbtest.mbt:700") } }
-  { let __mbt_aa_12234 = t_phone.squeeze_faults(); if !(__mbt_aa_12234 == []) { panic("assert_eq failed at desk_profile_wbtest.mbt:701") } }
+  { let __mbt_aa_12231 = t_phone.find("额度与恢复") is Some(_); let __mbt_aa_12232 : String = "Place(\"profiles\") pushes 概览"; if !(__mbt_aa_12231) { panic("assertion failed at desk_profile_wbtest.mbt:690: " + __mbt_aa_12232) } }
+  { let __mbt_aa_12233 = t_phone.find("消耗速度") is Some(_); if !(__mbt_aa_12233) { panic("assertion failed at desk_profile_wbtest.mbt:691: expected true") } }
+  { let __mbt_aa_12234 = t_phone.corner_faults(); if !(__mbt_aa_12234 == []) { panic("assert_eq failed at desk_profile_wbtest.mbt:692") } }
+  { let __mbt_aa_12235 = t_phone.lit_all_faults(); if !(__mbt_aa_12235 == []) { panic("assert_eq failed at desk_profile_wbtest.mbt:693") } }
+  { let __mbt_aa_12236 = t_phone.room_faults(); if !(__mbt_aa_12236 == []) { panic("assert_eq failed at desk_profile_wbtest.mbt:694") } }
+  { let __mbt_aa_12237 = t_phone.hover_only_faults(); if !(__mbt_aa_12237 == []) { panic("assert_eq failed at desk_profile_wbtest.mbt:695") } }
+  { let __mbt_aa_12238 = t_phone.height_faults(); if !(__mbt_aa_12238 == []) { panic("assert_eq failed at desk_profile_wbtest.mbt:696") } }
+  { let __mbt_aa_12239 = t_phone.first_line_faults(); if !(__mbt_aa_12239 == []) { panic("assert_eq failed at desk_profile_wbtest.mbt:697") } }
+  { let __mbt_aa_12240 = t_phone.line_start_faults(); if !(__mbt_aa_12240 == []) { panic("assert_eq failed at desk_profile_wbtest.mbt:698") } }
+  { let __mbt_aa_12241 = t_phone.fixed_outgrown(); if !(__mbt_aa_12241 == []) { panic("assert_eq failed at desk_profile_wbtest.mbt:699") } }
+  { let __mbt_aa_12242 = t_phone.hand_moves(); if !(__mbt_aa_12242 == []) { panic("assert_eq failed at desk_profile_wbtest.mbt:700") } }
+  { let __mbt_aa_12243 = t_phone.squeeze_faults(); if !(__mbt_aa_12243 == []) { panic("assert_eq failed at desk_profile_wbtest.mbt:701") } }
   // Back to three-tier list, then push 批量管理
   mbt_compat::opt_unwrap(ui::view_tree()).event(t_phone.time(), fn() { sfbase::go_back() |> ignore })
   t_phone.run_for(page_local_ms + ui::move_most_ms)
-  { let __mbt_aa_12235 = t_phone.find("Claude 主账号") is Some(_); if !(__mbt_aa_12235) { panic("assertion failed at desk_profile_wbtest.mbt:705: expected true") } }
+  { let __mbt_aa_12244 = t_phone.find("Claude 主账号") is Some(_); if !(__mbt_aa_12244) { panic("assertion failed at desk_profile_wbtest.mbt:705: expected true") } }
   t_phone.tap_text("批量管理")
   t_phone.run_for(page_local_ms + ui::move_most_ms)
-  { let __mbt_aa_12236 = t_phone.find("未分享") is Some(_) || t_phone.find("白名单") is Some(_) || t_phone.find("全部") is Some(_); if !(__mbt_aa_12236) { panic("assertion failed at desk_profile_wbtest.mbt:708: expected true") } }
-  { let __mbt_aa_12237 = t_phone.corner_faults(); if !(__mbt_aa_12237 == []) { panic("assert_eq failed at desk_profile_wbtest.mbt:709") } }
-  { let __mbt_aa_12238 = t_phone.room_faults(); if !(__mbt_aa_12238 == []) { panic("assert_eq failed at desk_profile_wbtest.mbt:710") } }
-  { let __mbt_aa_12239 = t_phone.squeeze_faults(); if !(__mbt_aa_12239 == []) { panic("assert_eq failed at desk_profile_wbtest.mbt:711") } }
+  { let __mbt_aa_12245 = t_phone.find("未分享") is Some(_) || t_phone.find("白名单") is Some(_) || t_phone.find("全部") is Some(_); if !(__mbt_aa_12245) { panic("assertion failed at desk_profile_wbtest.mbt:708: expected true") } }
+  { let __mbt_aa_12246 = t_phone.corner_faults(); if !(__mbt_aa_12246 == []) { panic("assert_eq failed at desk_profile_wbtest.mbt:709") } }
+  { let __mbt_aa_12247 = t_phone.room_faults(); if !(__mbt_aa_12247 == []) { panic("assert_eq failed at desk_profile_wbtest.mbt:710") } }
+  { let __mbt_aa_12248 = t_phone.squeeze_faults(); if !(__mbt_aa_12248 == []) { panic("assert_eq failed at desk_profile_wbtest.mbt:711") } }
 
   // 3. Every corner_windows tier (zh & en) + 1.3x font scale on phone for three-tier profiles, overview, and sharing
   for win in corner_windows {
@@ -702,32 +702,32 @@ test "profiles overview: wide defaults to 概览 with pool switching; narrow def
           }
         }
         let c_joined = c_faults.join("; ")
-        { let __mbt_aa_12240 = c_faults.length(); let __mbt_aa_12241 = expected_corners; let __mbt_aa_12242 : String = "\{at} corners: \{c_joined}"; if !(__mbt_aa_12240 == __mbt_aa_12241) { panic("assert_eq failed at desk_profile_wbtest.mbt:727" + ": " + __mbt_aa_12242) } }
+        { let __mbt_aa_12249 = c_faults.length(); let __mbt_aa_12250 = expected_corners; let __mbt_aa_12251 : String = "\{at} corners: \{c_joined}"; if !(__mbt_aa_12249 == __mbt_aa_12250) { panic("assert_eq failed at desk_profile_wbtest.mbt:727" + ": " + __mbt_aa_12251) } }
         if lang == "zh" {
-          { let __mbt_aa_12243 = t.room_faults(); let __mbt_aa_12244 : String = "\{at} room"; if !(__mbt_aa_12243 == []) { panic("assert_eq failed at desk_profile_wbtest.mbt:729" + ": " + __mbt_aa_12244) } }
-          { let __mbt_aa_12245 = t.hover_only_faults(); let __mbt_aa_12246 : String = "\{at} hover"; if !(__mbt_aa_12245 == []) { panic("assert_eq failed at desk_profile_wbtest.mbt:730" + ": " + __mbt_aa_12246) } }
-          { let __mbt_aa_12247 = contrast_wrong("\{win.0}-light \{mode}", t.contrast_faults()); let __mbt_aa_12248 : String = "\{at} contrast"; if !(__mbt_aa_12247 == Option::None) { panic("assert_eq failed at desk_profile_wbtest.mbt:731" + ": " + __mbt_aa_12248) } }
+          { let __mbt_aa_12252 = t.room_faults(); let __mbt_aa_12253 : String = "\{at} room"; if !(__mbt_aa_12252 == []) { panic("assert_eq failed at desk_profile_wbtest.mbt:729" + ": " + __mbt_aa_12253) } }
+          { let __mbt_aa_12254 = t.hover_only_faults(); let __mbt_aa_12255 : String = "\{at} hover"; if !(__mbt_aa_12254 == []) { panic("assert_eq failed at desk_profile_wbtest.mbt:730" + ": " + __mbt_aa_12255) } }
+          { let __mbt_aa_12256 = contrast_wrong("\{win.0}-light \{mode}", t.contrast_faults()); let __mbt_aa_12257 : String = "\{at} contrast"; if !(__mbt_aa_12256 == Option::None) { panic("assert_eq failed at desk_profile_wbtest.mbt:731" + ": " + __mbt_aa_12257) } }
         }
-        { let __mbt_aa_12249 = t.height_faults(); let __mbt_aa_12250 : String = "\{at} height"; if !(__mbt_aa_12249 == []) { panic("assert_eq failed at desk_profile_wbtest.mbt:733" + ": " + __mbt_aa_12250) } }
-        { let __mbt_aa_12251 = t.first_line_faults(); let __mbt_aa_12252 : String = "\{at} first_line"; if !(__mbt_aa_12251 == []) { panic("assert_eq failed at desk_profile_wbtest.mbt:734" + ": " + __mbt_aa_12252) } }
-        { let __mbt_aa_12253 = t.line_start_faults(); let __mbt_aa_12254 : String = "\{at} line_start"; if !(__mbt_aa_12253 == []) { panic("assert_eq failed at desk_profile_wbtest.mbt:735" + ": " + __mbt_aa_12254) } }
-        { let __mbt_aa_12255 = t.fixed_outgrown(); let __mbt_aa_12256 : String = "\{at} outgrown"; if !(__mbt_aa_12255 == []) { panic("assert_eq failed at desk_profile_wbtest.mbt:736" + ": " + __mbt_aa_12256) } }
-        { let __mbt_aa_12257 = t.hand_moves(); let __mbt_aa_12258 : String = "\{at} hand_moves"; if !(__mbt_aa_12257 == []) { panic("assert_eq failed at desk_profile_wbtest.mbt:737" + ": " + __mbt_aa_12258) } }
+        { let __mbt_aa_12258 = t.height_faults(); let __mbt_aa_12259 : String = "\{at} height"; if !(__mbt_aa_12258 == []) { panic("assert_eq failed at desk_profile_wbtest.mbt:733" + ": " + __mbt_aa_12259) } }
+        { let __mbt_aa_12260 = t.first_line_faults(); let __mbt_aa_12261 : String = "\{at} first_line"; if !(__mbt_aa_12260 == []) { panic("assert_eq failed at desk_profile_wbtest.mbt:734" + ": " + __mbt_aa_12261) } }
+        { let __mbt_aa_12262 = t.line_start_faults(); let __mbt_aa_12263 : String = "\{at} line_start"; if !(__mbt_aa_12262 == []) { panic("assert_eq failed at desk_profile_wbtest.mbt:735" + ": " + __mbt_aa_12263) } }
+        { let __mbt_aa_12264 = t.fixed_outgrown(); let __mbt_aa_12265 : String = "\{at} outgrown"; if !(__mbt_aa_12264 == []) { panic("assert_eq failed at desk_profile_wbtest.mbt:736" + ": " + __mbt_aa_12265) } }
+        { let __mbt_aa_12266 = t.hand_moves(); let __mbt_aa_12267 : String = "\{at} hand_moves"; if !(__mbt_aa_12266 == []) { panic("assert_eq failed at desk_profile_wbtest.mbt:737" + ": " + __mbt_aa_12267) } }
         if squeeze_windows.contains(win.0) {
-          { let __mbt_aa_12259 = t.squeeze_faults(); let __mbt_aa_12260 : String = "\{at} squeeze"; if !(__mbt_aa_12259 == []) { panic("assert_eq failed at desk_profile_wbtest.mbt:739" + ": " + __mbt_aa_12260) } }
+          { let __mbt_aa_12268 = t.squeeze_faults(); let __mbt_aa_12269 : String = "\{at} squeeze"; if !(__mbt_aa_12268 == []) { panic("assert_eq failed at desk_profile_wbtest.mbt:739" + ": " + __mbt_aa_12269) } }
         }
         let g_faults = t.gap_faults()
         let g_joined = g_faults.join("; ")
-        { let __mbt_aa_12261 = g_faults.length(); let __mbt_aa_12262 = 0; let __mbt_aa_12263 : String = "\{at} gaps: \{g_joined}"; if !(__mbt_aa_12261 == __mbt_aa_12262) { panic("assert_eq failed at desk_profile_wbtest.mbt:743" + ": " + __mbt_aa_12263) } }
+        { let __mbt_aa_12270 = g_faults.length(); let __mbt_aa_12271 = 0; let __mbt_aa_12272 : String = "\{at} gaps: \{g_joined}"; if !(__mbt_aa_12270 == __mbt_aa_12271) { panic("assert_eq failed at desk_profile_wbtest.mbt:743" + ": " + __mbt_aa_12272) } }
       }
       if win.0 == "phone" {
         for mode in ["place-profiles", "place-profiles-sum-overview", "place-profiles-manage", "settings-profiles", "settings-profiles-sum-a", "settings-profiles-manage"] {
           let at = "phone-\{lang}-1.3 \{mode}"
           let tl = screen_in(mode, win, lang, font_scale=1.3, loc="src/sfapp/desk_profile_wbtest.mbt:748:20-748:62@stillfail")
-          { let __mbt_aa_12264 = tl.fixed_outgrown(); let __mbt_aa_12265 : String = "\{at} outgrown"; if !(__mbt_aa_12264 == []) { panic("assert_eq failed at desk_profile_wbtest.mbt:749" + ": " + __mbt_aa_12265) } }
+          { let __mbt_aa_12273 = tl.fixed_outgrown(); let __mbt_aa_12274 : String = "\{at} outgrown"; if !(__mbt_aa_12273 == []) { panic("assert_eq failed at desk_profile_wbtest.mbt:749" + ": " + __mbt_aa_12274) } }
           let wl = mbt_compat::arr_concat(tl.squeeze_faults(), tl.words_over_now())
           let wl_joined = wl.join("; ")
-          { let __mbt_aa_12266 = wl; let __mbt_aa_12267 : String = "\{at} words_large: \{wl_joined}"; if !(__mbt_aa_12266 == []) { panic("assert_eq failed at desk_profile_wbtest.mbt:752" + ": " + __mbt_aa_12267) } }
+          { let __mbt_aa_12275 = wl; let __mbt_aa_12276 : String = "\{at} words_large: \{wl_joined}"; if !(__mbt_aa_12275 == []) { panic("assert_eq failed at desk_profile_wbtest.mbt:752" + ": " + __mbt_aa_12276) } }
         }
       }
     }
@@ -750,29 +750,29 @@ test "wide & phone: API key sorting toggles sort mode, moves keys via arrows, pe
       runs[0].top
     }
   }
-  { let __mbt_aa_12268 = y_of("DeepSeek") > 0.0 && y_of("DeepSeek") < y_of("Google Vertex AI"); let __mbt_aa_12269 : String = "initial order DeepSeek before Vertex"; if !(__mbt_aa_12268) { panic("assertion failed at desk_profile_wbtest.mbt:775: " + __mbt_aa_12269) } }
-  { let __mbt_aa_12270 = y_of("Google Vertex AI") < y_of("OpenRouter"); let __mbt_aa_12271 : String = "initial order Vertex before OpenRouter"; if !(__mbt_aa_12270) { panic("assertion failed at desk_profile_wbtest.mbt:776: " + __mbt_aa_12271) } }
+  { let __mbt_aa_12277 = y_of("DeepSeek") > 0.0 && y_of("DeepSeek") < y_of("Google Vertex AI"); let __mbt_aa_12278 : String = "initial order DeepSeek before Vertex"; if !(__mbt_aa_12277) { panic("assertion failed at desk_profile_wbtest.mbt:775: " + __mbt_aa_12278) } }
+  { let __mbt_aa_12279 = y_of("Google Vertex AI") < y_of("OpenRouter"); let __mbt_aa_12280 : String = "initial order Vertex before OpenRouter"; if !(__mbt_aa_12279) { panic("assertion failed at desk_profile_wbtest.mbt:776: " + __mbt_aa_12280) } }
 
   t.click(.Button, label="排序")
   t.run_for(ui::move_most_ms)
   // Click 下移 on the first key (DeepSeek) to swap it below Google Vertex AI
   let downs = t.all(.Button, label="下移")
-  { let __mbt_aa_12272 = downs.length() >= 2; let __mbt_aa_12273 : String = "expected moveDown buttons in sort mode"; if !(__mbt_aa_12272) { panic("assertion failed at desk_profile_wbtest.mbt:782: " + __mbt_aa_12273) } }
+  { let __mbt_aa_12281 = downs.length() >= 2; let __mbt_aa_12282 : String = "expected moveDown buttons in sort mode"; if !(__mbt_aa_12281) { panic("assertion failed at desk_profile_wbtest.mbt:782: " + __mbt_aa_12282) } }
   let (dx, dy, dw, dh) = downs[0].rect
   t.tap(dx + dw / 2.0, dy + dh / 2.0)
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_12274 = y_of("Google Vertex AI") < y_of("DeepSeek"); let __mbt_aa_12275 : String = "Vertex moved ahead of DeepSeek"; if !(__mbt_aa_12274) { panic("assertion failed at desk_profile_wbtest.mbt:786: " + __mbt_aa_12275) } }
-  { let __mbt_aa_12276 = t.corner_faults(); let __mbt_aa_12277 : String = "wide sort mode corners"; if !(__mbt_aa_12276 == []) { panic("assert_eq failed at desk_profile_wbtest.mbt:787" + ": " + __mbt_aa_12277) } }
-  { let __mbt_aa_12278 = t.room_faults(); let __mbt_aa_12279 : String = "wide sort mode room"; if !(__mbt_aa_12278 == []) { panic("assert_eq failed at desk_profile_wbtest.mbt:788" + ": " + __mbt_aa_12279) } }
-  { let __mbt_aa_12280 = mbt_compat::arr_filter(t.tree_room_faults(), fn(f) { f.starts_with("room:") && f.contains("places_side_node.mbt") }); let __mbt_aa_12281 : String = "wide sort mode tree room"; if !(__mbt_aa_12280 == []) { panic("assert_eq failed at desk_profile_wbtest.mbt:789" + ": " + __mbt_aa_12281) } }
-  { let __mbt_aa_12282 = t.contrast_faults(); let __mbt_aa_12283 : String = "wide sort mode contrast"; if !(__mbt_aa_12282 == []) { panic("assert_eq failed at desk_profile_wbtest.mbt:790" + ": " + __mbt_aa_12283) } }
-  { let __mbt_aa_12284 = t.squeeze_faults(); let __mbt_aa_12285 : String = "wide sort mode squeeze"; if !(__mbt_aa_12284 == []) { panic("assert_eq failed at desk_profile_wbtest.mbt:791" + ": " + __mbt_aa_12285) } }
-  { let __mbt_aa_12286 = t.fixed_outgrown(); let __mbt_aa_12287 : String = "wide sort mode outgrown"; if !(__mbt_aa_12286 == []) { panic("assert_eq failed at desk_profile_wbtest.mbt:792" + ": " + __mbt_aa_12287) } }
-  { let __mbt_aa_12288 = t.gap_faults(); let __mbt_aa_12289 : String = "wide sort mode gaps"; if !(__mbt_aa_12288 == []) { panic("assert_eq failed at desk_profile_wbtest.mbt:793" + ": " + __mbt_aa_12289) } }
+  { let __mbt_aa_12283 = y_of("Google Vertex AI") < y_of("DeepSeek"); let __mbt_aa_12284 : String = "Vertex moved ahead of DeepSeek"; if !(__mbt_aa_12283) { panic("assertion failed at desk_profile_wbtest.mbt:786: " + __mbt_aa_12284) } }
+  { let __mbt_aa_12285 = t.corner_faults(); let __mbt_aa_12286 : String = "wide sort mode corners"; if !(__mbt_aa_12285 == []) { panic("assert_eq failed at desk_profile_wbtest.mbt:787" + ": " + __mbt_aa_12286) } }
+  { let __mbt_aa_12287 = t.room_faults(); let __mbt_aa_12288 : String = "wide sort mode room"; if !(__mbt_aa_12287 == []) { panic("assert_eq failed at desk_profile_wbtest.mbt:788" + ": " + __mbt_aa_12288) } }
+  { let __mbt_aa_12289 = mbt_compat::arr_filter(t.tree_room_faults(), fn(f) { f.starts_with("room:") && f.contains("places_side_node.mbt") }); let __mbt_aa_12290 : String = "wide sort mode tree room"; if !(__mbt_aa_12289 == []) { panic("assert_eq failed at desk_profile_wbtest.mbt:789" + ": " + __mbt_aa_12290) } }
+  { let __mbt_aa_12291 = t.contrast_faults(); let __mbt_aa_12292 : String = "wide sort mode contrast"; if !(__mbt_aa_12291 == []) { panic("assert_eq failed at desk_profile_wbtest.mbt:790" + ": " + __mbt_aa_12292) } }
+  { let __mbt_aa_12293 = t.squeeze_faults(); let __mbt_aa_12294 : String = "wide sort mode squeeze"; if !(__mbt_aa_12293 == []) { panic("assert_eq failed at desk_profile_wbtest.mbt:791" + ": " + __mbt_aa_12294) } }
+  { let __mbt_aa_12295 = t.fixed_outgrown(); let __mbt_aa_12296 : String = "wide sort mode outgrown"; if !(__mbt_aa_12295 == []) { panic("assert_eq failed at desk_profile_wbtest.mbt:792" + ": " + __mbt_aa_12296) } }
+  { let __mbt_aa_12297 = t.gap_faults(); let __mbt_aa_12298 : String = "wide sort mode gaps"; if !(__mbt_aa_12297 == []) { panic("assert_eq failed at desk_profile_wbtest.mbt:793" + ": " + __mbt_aa_12298) } }
 
   t.click(.Button, label="完成")
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_12290 = y_of("Google Vertex AI") < y_of("DeepSeek"); let __mbt_aa_12291 : String = "order persists after exiting sort mode"; if !(__mbt_aa_12290) { panic("assertion failed at desk_profile_wbtest.mbt:797: " + __mbt_aa_12291) } }
+  { let __mbt_aa_12299 = y_of("Google Vertex AI") < y_of("DeepSeek"); let __mbt_aa_12300 : String = "order persists after exiting sort mode"; if !(__mbt_aa_12299) { panic("assertion failed at desk_profile_wbtest.mbt:797: " + __mbt_aa_12300) } }
 
   // 2. Phone narrow list: enters sort mode, shows priority hint, moves key up, passes all audit checks
   let p_src = fixture_app("settings-profiles-keys")
@@ -780,17 +780,17 @@ test "wide & phone: API key sorting toggles sort mode, moves keys via arrows, pe
   p.draw()
   p.click(.Button, label="排序")
   p.run_for(ui::move_most_ms)
-  { let __mbt_aa_12292 = mbt_compat::arr_iter(p.text_runs()).any(fn(r) { r.text.contains("402") }); let __mbt_aa_12293 : String = "sort mode shows 402 fallback hint"; if !(__mbt_aa_12292) { panic("assertion failed at desk_profile_wbtest.mbt:805: " + __mbt_aa_12293) } }
+  { let __mbt_aa_12301 = mbt_compat::arr_iter(p.text_runs()).any(fn(r) { r.text.contains("402") }); let __mbt_aa_12302 : String = "sort mode shows 402 fallback hint"; if !(__mbt_aa_12301) { panic("assertion failed at desk_profile_wbtest.mbt:805: " + __mbt_aa_12302) } }
   let ups = p.all(.Button, label="上移")
-  { let __mbt_aa_12294 = ups.length() >= 2; let __mbt_aa_12295 : String = "expected moveUp buttons in phone sort mode"; if !(__mbt_aa_12294) { panic("assertion failed at desk_profile_wbtest.mbt:807: " + __mbt_aa_12295) } }
+  { let __mbt_aa_12303 = ups.length() >= 2; let __mbt_aa_12304 : String = "expected moveUp buttons in phone sort mode"; if !(__mbt_aa_12303) { panic("assertion failed at desk_profile_wbtest.mbt:807: " + __mbt_aa_12304) } }
   let (ux, uy, uw, uh) = ups[1].rect
   p.tap(ux + uw / 2.0, uy + uh / 2.0)
   p.run_for(ui::move_most_ms)
-  { let __mbt_aa_12296 = p.corner_faults(); let __mbt_aa_12297 : String = "phone sort mode corners"; if !(__mbt_aa_12296 == []) { panic("assert_eq failed at desk_profile_wbtest.mbt:811" + ": " + __mbt_aa_12297) } }
-  { let __mbt_aa_12298 = p.room_faults(); let __mbt_aa_12299 : String = "phone sort mode room"; if !(__mbt_aa_12298 == []) { panic("assert_eq failed at desk_profile_wbtest.mbt:812" + ": " + __mbt_aa_12299) } }
-  { let __mbt_aa_12300 = p.contrast_faults(); let __mbt_aa_12301 : String = "phone sort mode contrast"; if !(__mbt_aa_12300 == []) { panic("assert_eq failed at desk_profile_wbtest.mbt:813" + ": " + __mbt_aa_12301) } }
-  { let __mbt_aa_12302 = p.squeeze_faults(); let __mbt_aa_12303 : String = "phone sort mode squeeze"; if !(__mbt_aa_12302 == []) { panic("assert_eq failed at desk_profile_wbtest.mbt:814" + ": " + __mbt_aa_12303) } }
-  { let __mbt_aa_12304 = p.fixed_outgrown(); let __mbt_aa_12305 : String = "phone sort mode outgrown"; if !(__mbt_aa_12304 == []) { panic("assert_eq failed at desk_profile_wbtest.mbt:815" + ": " + __mbt_aa_12305) } }
+  { let __mbt_aa_12305 = p.corner_faults(); let __mbt_aa_12306 : String = "phone sort mode corners"; if !(__mbt_aa_12305 == []) { panic("assert_eq failed at desk_profile_wbtest.mbt:811" + ": " + __mbt_aa_12306) } }
+  { let __mbt_aa_12307 = p.room_faults(); let __mbt_aa_12308 : String = "phone sort mode room"; if !(__mbt_aa_12307 == []) { panic("assert_eq failed at desk_profile_wbtest.mbt:812" + ": " + __mbt_aa_12308) } }
+  { let __mbt_aa_12309 = p.contrast_faults(); let __mbt_aa_12310 : String = "phone sort mode contrast"; if !(__mbt_aa_12309 == []) { panic("assert_eq failed at desk_profile_wbtest.mbt:813" + ": " + __mbt_aa_12310) } }
+  { let __mbt_aa_12311 = p.squeeze_faults(); let __mbt_aa_12312 : String = "phone sort mode squeeze"; if !(__mbt_aa_12311 == []) { panic("assert_eq failed at desk_profile_wbtest.mbt:814" + ": " + __mbt_aa_12312) } }
+  { let __mbt_aa_12313 = p.fixed_outgrown(); let __mbt_aa_12314 : String = "phone sort mode outgrown"; if !(__mbt_aa_12313 == []) { panic("assert_eq failed at desk_profile_wbtest.mbt:815" + ": " + __mbt_aa_12314) } }
   p.click(.Button, label="完成")
   p.run_for(ui::move_most_ms)
 }
@@ -815,23 +815,23 @@ test "wide: profile sidebar shows station name beyond 120pt when the meta line h
       _ => v
     }
   }
-  let src : sfbase::Source = { let __mbt_su_b_12306 : sfbase::Source = base; sfbase::Source::{ topic_read: fn(name, params) {
+  let src : sfbase::Source = { let __mbt_su_b_12315 : sfbase::Source = base; sfbase::Source::{ topic_read: fn(name, params) {
     let r = base.topic(name, params).get().snapshot()
     if name == "stations" {
-      { let __mbt_su_b_12307 : sfbase::Topic = r; sfbase::Topic::{ value: mbt_compat::opt_map(r.value, rename_willow), error: __mbt_su_b_12307.error, version: __mbt_su_b_12307.version } }
+      { let __mbt_su_b_12316 : sfbase::Topic = r; sfbase::Topic::{ value: mbt_compat::opt_map(r.value, rename_willow), error: __mbt_su_b_12316.error, version: __mbt_su_b_12316.version } }
     } else {
       r
     }
-  }, topic_key: __mbt_su_b_12306.topic_key, topic_keyed: __mbt_su_b_12306.topic_keyed, topic_scope: __mbt_su_b_12306.topic_scope, topic_alive: __mbt_su_b_12306.topic_alive, topic_lease_own: __mbt_su_b_12306.topic_lease_own, waits: __mbt_su_b_12306.waits, generation: __mbt_su_b_12306.generation, call: __mbt_su_b_12306.call, call_bytes: __mbt_su_b_12306.call_bytes, read_bytes: __mbt_su_b_12306.read_bytes, read_going: __mbt_su_b_12306.read_going, stream: __mbt_su_b_12306.stream, cancel: __mbt_su_b_12306.cancel, sign_in: __mbt_su_b_12306.sign_in, signing_in: __mbt_su_b_12306.signing_in, sign_in_step: __mbt_su_b_12306.sign_in_step, picture: __mbt_su_b_12306.picture, picture_waits: __mbt_su_b_12306.picture_waits, fatal: __mbt_su_b_12306.fatal, file: __mbt_su_b_12306.file, poster: __mbt_su_b_12306.poster, draft_picture: __mbt_su_b_12306.draft_picture, images: __mbt_su_b_12306.images, now: __mbt_su_b_12306.now, leave: __mbt_su_b_12306.leave, release: __mbt_su_b_12306.release, refresh: __mbt_su_b_12306.refresh, read_only: __mbt_su_b_12306.read_only, reads_ahead: __mbt_su_b_12306.reads_ahead, asks_devices: __mbt_su_b_12306.asks_devices, asks_outline: __mbt_su_b_12306.asks_outline, switches_ahead: __mbt_su_b_12306.switches_ahead, asks_station_updates: __mbt_su_b_12306.asks_station_updates, asks_station_move: __mbt_su_b_12306.asks_station_move, asks_station_workspaces: __mbt_su_b_12306.asks_station_workspaces, asks_terminals: __mbt_su_b_12306.asks_terminals, asks_agent_rates: __mbt_su_b_12306.asks_agent_rates, swr_views: __mbt_su_b_12306.swr_views, gates_opens: __mbt_su_b_12306.gates_opens } }
+  }, topic_key: __mbt_su_b_12315.topic_key, topic_keyed: __mbt_su_b_12315.topic_keyed, topic_scope: __mbt_su_b_12315.topic_scope, topic_alive: __mbt_su_b_12315.topic_alive, topic_lease_own: __mbt_su_b_12315.topic_lease_own, waits: __mbt_su_b_12315.waits, generation: __mbt_su_b_12315.generation, call: __mbt_su_b_12315.call, call_bytes: __mbt_su_b_12315.call_bytes, read_bytes: __mbt_su_b_12315.read_bytes, read_going: __mbt_su_b_12315.read_going, stream: __mbt_su_b_12315.stream, cancel: __mbt_su_b_12315.cancel, sign_in: __mbt_su_b_12315.sign_in, signing_in: __mbt_su_b_12315.signing_in, sign_in_step: __mbt_su_b_12315.sign_in_step, picture: __mbt_su_b_12315.picture, picture_waits: __mbt_su_b_12315.picture_waits, fatal: __mbt_su_b_12315.fatal, file: __mbt_su_b_12315.file, poster: __mbt_su_b_12315.poster, draft_picture: __mbt_su_b_12315.draft_picture, images: __mbt_su_b_12315.images, now: __mbt_su_b_12315.now, leave: __mbt_su_b_12315.leave, release: __mbt_su_b_12315.release, refresh: __mbt_su_b_12315.refresh, read_only: __mbt_su_b_12315.read_only, reads_ahead: __mbt_su_b_12315.reads_ahead, asks_devices: __mbt_su_b_12315.asks_devices, asks_outline: __mbt_su_b_12315.asks_outline, switches_ahead: __mbt_su_b_12315.switches_ahead, asks_station_updates: __mbt_su_b_12315.asks_station_updates, asks_station_move: __mbt_su_b_12315.asks_station_move, asks_station_workspaces: __mbt_su_b_12315.asks_station_workspaces, asks_terminals: __mbt_su_b_12315.asks_terminals, asks_agent_rates: __mbt_su_b_12315.asks_agent_rates, swr_views: __mbt_su_b_12315.swr_views, gates_opens: __mbt_su_b_12315.gates_opens } }
   let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=1440.0, h=900.0, platform=0, loc="src/sfapp/desk_profile_wbtest.mbt:853:11-853:101@stillfail")
   sfbase::app.nav.replace(.Place("profiles"))
   t.draw()
   let side = mbt_compat::arr_filter(t.text_runs(), fn(r) { r.x0 < 320.0 })
-  { let __mbt_aa_12308 = mbt_compat::arr_iter(side).any(fn(r) { r.text == "mac-studio-east-01" }); let __mbt_aa_12309 : String = "wide sidebar must show full station name: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = mbt_compat::arr_map(side, fn(r) { r.text }); let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_12308) { panic("assertion failed at desk_profile_wbtest.mbt:857: " + __mbt_aa_12309) } }
+  { let __mbt_aa_12317 = mbt_compat::arr_iter(side).any(fn(r) { r.text == "mac-studio-east-01" }); let __mbt_aa_12318 : String = "wide sidebar must show full station name: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = mbt_compat::arr_map(side, fn(r) { r.text }); let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_12317) { panic("assertion failed at desk_profile_wbtest.mbt:857: " + __mbt_aa_12318) } }
   let faults = mbt_compat::arr_filter(t.audit(), fn(f) { f.contains("mac-studio-east-01") })
-  { let __mbt_aa_12310 = faults; let __mbt_aa_12311 : String = "wide sidebar station faults: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = faults; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_12310 == []) { panic("assert_eq failed at desk_profile_wbtest.mbt:859" + ": " + __mbt_aa_12311) } }
-  { let __mbt_aa_12312 = t.room_faults(); let __mbt_aa_12313 : String = "wide sidebar room faults"; if !(__mbt_aa_12312 == []) { panic("assert_eq failed at desk_profile_wbtest.mbt:860" + ": " + __mbt_aa_12313) } }
-  { let __mbt_aa_12314 = t.fixed_outgrown(); let __mbt_aa_12315 : String = "wide sidebar outgrown"; if !(__mbt_aa_12314 == []) { panic("assert_eq failed at desk_profile_wbtest.mbt:861" + ": " + __mbt_aa_12315) } }
+  { let __mbt_aa_12319 = faults; let __mbt_aa_12320 : String = "wide sidebar station faults: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = faults; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_12319 == []) { panic("assert_eq failed at desk_profile_wbtest.mbt:859" + ": " + __mbt_aa_12320) } }
+  { let __mbt_aa_12321 = t.room_faults(); let __mbt_aa_12322 : String = "wide sidebar room faults"; if !(__mbt_aa_12321 == []) { panic("assert_eq failed at desk_profile_wbtest.mbt:860" + ": " + __mbt_aa_12322) } }
+  { let __mbt_aa_12323 = t.fixed_outgrown(); let __mbt_aa_12324 : String = "wide sidebar outgrown"; if !(__mbt_aa_12323 == []) { panic("assert_eq failed at desk_profile_wbtest.mbt:861" + ": " + __mbt_aa_12324) } }
 }
 
 ///|
@@ -849,21 +849,21 @@ test "profiles list account name and plan tag share the same typographic baselin
       for pair in pairs {
         let names = mbt_compat::arr_filter(runs, fn(r) { r.text == pair.0 })
         let tags = mbt_compat::arr_filter(runs, fn(r) { r.text == pair.1 })
-        { let __mbt_aa_12316 = names.length() >= 1 && tags.length() >= 1; let __mbt_aa_12317 : String = "\{cfg.0} scale=\{mbt_compat::double_to_string(scale)}: missing \{pair.0} or \{pair.1}"; if !(__mbt_aa_12316) { panic("assertion failed at desk_profile_wbtest.mbt:879: " + __mbt_aa_12317) } }
+        { let __mbt_aa_12325 = names.length() >= 1 && tags.length() >= 1; let __mbt_aa_12326 : String = "\{cfg.0} scale=\{mbt_compat::double_to_string(scale)}: missing \{pair.0} or \{pair.1}"; if !(__mbt_aa_12325) { panic("assertion failed at desk_profile_wbtest.mbt:879: " + __mbt_aa_12326) } }
         // Match the tag on the same row as the name (closest vertical position)
         let mut matched = false
         for nr in names {
           for tr_run in tags {
             if (nr.top - tr_run.top).abs() < 12.0 {
-              { let __mbt_aa_12318 = (nr.base - tr_run.base).abs() < 0.05; let __mbt_aa_12319 : String = "\{cfg.0} scale=\{mbt_compat::double_to_string(scale)} \{pair.0} vs \{pair.1}: base \{mbt_compat::double_to_string(nr.base)} vs \{mbt_compat::double_to_string(tr_run.base)}"; if !(__mbt_aa_12318) { panic("assertion failed at desk_profile_wbtest.mbt:885: " + __mbt_aa_12319) } }
+              { let __mbt_aa_12327 = (nr.base - tr_run.base).abs() < 0.05; let __mbt_aa_12328 : String = "\{cfg.0} scale=\{mbt_compat::double_to_string(scale)} \{pair.0} vs \{pair.1}: base \{mbt_compat::double_to_string(nr.base)} vs \{mbt_compat::double_to_string(tr_run.base)}"; if !(__mbt_aa_12327) { panic("assertion failed at desk_profile_wbtest.mbt:885: " + __mbt_aa_12328) } }
               matched = true
             }
           }
         }
-        { let __mbt_aa_12320 = matched; let __mbt_aa_12321 : String = "\{cfg.0} scale=\{mbt_compat::double_to_string(scale)}: no paired row for \{pair.0} / \{pair.1}"; if !(__mbt_aa_12320) { panic("assertion failed at desk_profile_wbtest.mbt:893: " + __mbt_aa_12321) } }
+        { let __mbt_aa_12329 = matched; let __mbt_aa_12330 : String = "\{cfg.0} scale=\{mbt_compat::double_to_string(scale)}: no paired row for \{pair.0} / \{pair.1}"; if !(__mbt_aa_12329) { panic("assertion failed at desk_profile_wbtest.mbt:893: " + __mbt_aa_12330) } }
       }
       if scale == 1.0 {
-        { let __mbt_aa_12322 = t.corner_faults(); let __mbt_aa_12323 : String = "\{cfg.0} scale=\{mbt_compat::double_to_string(scale)}: corner_faults"; if !(__mbt_aa_12322 == []) { panic("assert_eq failed at desk_profile_wbtest.mbt:896" + ": " + __mbt_aa_12323) } }
+        { let __mbt_aa_12331 = t.corner_faults(); let __mbt_aa_12332 : String = "\{cfg.0} scale=\{mbt_compat::double_to_string(scale)}: corner_faults"; if !(__mbt_aa_12331 == []) { panic("assert_eq failed at desk_profile_wbtest.mbt:896" + ": " + __mbt_aa_12332) } }
       }
       t.set_font_scale(1.0)
     }

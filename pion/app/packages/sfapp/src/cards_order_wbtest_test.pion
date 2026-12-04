@@ -81,7 +81,7 @@ test "words sent after a card's answer stay under it: from the press to rest no 
         }, None => break } } }
       }
       // (a frame's step of the list's own way is a few points: one row's whole height is 40 and more)
-      { let __mbt_aa_2620 = worst < 40.0; let __mbt_aa_2621 : String = "a word drawn went \{mbt_compat::double_to_string(worst)} in one frame: \{worst_at}"; if !(__mbt_aa_2620) { panic("assertion failed at cards_order_wbtest.mbt:66: " + __mbt_aa_2621) } }
+      { let __mbt_aa_2629 = worst < 40.0; let __mbt_aa_2630 : String = "a word drawn went \{mbt_compat::double_to_string(worst)} in one frame: \{worst_at}"; if !(__mbt_aa_2629) { panic("assertion failed at cards_order_wbtest.mbt:66: " + __mbt_aa_2630) } }
       // the words sent stand under the card's answer
       let at = fn(words : String) {
         let mut y = -1.0
@@ -92,7 +92,7 @@ test "words sent after a card's answer stay under it: from the press to rest no 
         }
         y
       }
-      { let __mbt_aa_2622 = at(answer) >= 0.0 && at("看一下列表") > at(answer); let __mbt_aa_2623 : String = "answer at \{mbt_compat::double_to_string(at(answer))}, the words sent at \{mbt_compat::double_to_string(at("看一下列表"))}"; if !(__mbt_aa_2622) { panic("assertion failed at cards_order_wbtest.mbt:77: " + __mbt_aa_2623) } }
+      { let __mbt_aa_2631 = at(answer) >= 0.0 && at("看一下列表") > at(answer); let __mbt_aa_2632 : String = "answer at \{mbt_compat::double_to_string(at(answer))}, the words sent at \{mbt_compat::double_to_string(at("看一下列表"))}"; if !(__mbt_aa_2631) { panic("assertion failed at cards_order_wbtest.mbt:77: " + __mbt_aa_2632) } }
     }
     _ => { halt::saying("no answer to the card: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = mbt_compat::arr_map(t.words(), fn(w) { w.0 }); let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}", loc="src/sfapp/cards_order_wbtest.mbt:21:42-21:118@stillfail") }
   }

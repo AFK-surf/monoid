@@ -115,33 +115,33 @@ fn csa_read_up(t : ui::Tester, screen : (String, Double, Double, Int)) -> Unit {
 /// pinned foot's top; the answer come after followed there.
 fn csa_sent_lands(t : ui::Tester, name : String, send : () -> Unit) -> Unit {
   let before = csa_list(t, name)
-  { let __mbt_aa_7295 = before.at_foot; let __mbt_aa_7296 : String = "\{name}: at its end before sending"; if __mbt_aa_7295 { panic("assertion failed at chat_send_from_above_wbtest.mbt:97: " + __mbt_aa_7296) } }
+  { let __mbt_aa_7304 = before.at_foot; let __mbt_aa_7305 : String = "\{name}: at its end before sending"; if __mbt_aa_7304 { panic("assertion failed at chat_send_from_above_wbtest.mbt:97: " + __mbt_aa_7305) } }
   send()
   let pressed = csa_list(t, name)
-  { let __mbt_aa_7297 = pressed.at_foot; let __mbt_aa_7298 : String = "\{name}: not at its end in the press's frame (at \{mbt_compat::double_to_string(pressed.at)})"; if !(__mbt_aa_7297) { panic("assertion failed at chat_send_from_above_wbtest.mbt:100: " + __mbt_aa_7298) } }
+  { let __mbt_aa_7306 = pressed.at_foot; let __mbt_aa_7307 : String = "\{name}: not at its end in the press's frame (at \{mbt_compat::double_to_string(pressed.at)})"; if !(__mbt_aa_7306) { panic("assertion failed at chat_send_from_above_wbtest.mbt:100: " + __mbt_aa_7307) } }
   let seen : Array[CsaList] = []
   t.each_frame(Some(fn() { seen.push(csa_list(t, name)) }))
   t.run_shown(csa_rest_ms)
   t.each_frame(Option::None)
   let mut was = pressed.at
   for i, s in seen {
-    { let __mbt_aa_7299 = s.at >= was - 0.01; let __mbt_aa_7300 : String = "\{name}, frame \{i}: up again, \{mbt_compat::double_to_string(was)} to \{mbt_compat::double_to_string(s.at)}"; if !(__mbt_aa_7299) { panic("assertion failed at chat_send_from_above_wbtest.mbt:107: " + __mbt_aa_7300) } }
+    { let __mbt_aa_7308 = s.at >= was - 0.01; let __mbt_aa_7309 : String = "\{name}, frame \{i}: up again, \{mbt_compat::double_to_string(was)} to \{mbt_compat::double_to_string(s.at)}"; if !(__mbt_aa_7308) { panic("assertion failed at chat_send_from_above_wbtest.mbt:107: " + __mbt_aa_7309) } }
     was = s.at
   }
   let rest = csa_list(t, name)
-  { let __mbt_aa_7301 = rest.count > before.count; let __mbt_aa_7302 : String = "\{name}: nothing sent (\{before.count} keys before, \{rest.count} at rest)"; if !(__mbt_aa_7301) { panic("assertion failed at chat_send_from_above_wbtest.mbt:111: " + __mbt_aa_7302) } }
-  { let __mbt_aa_7303 = rest.at_foot; let __mbt_aa_7304 : String = "\{name}: not at its foot at rest (at \{mbt_compat::double_to_string(rest.at)})"; if !(__mbt_aa_7303) { panic("assertion failed at chat_send_from_above_wbtest.mbt:112: " + __mbt_aa_7304) } }
+  { let __mbt_aa_7310 = rest.count > before.count; let __mbt_aa_7311 : String = "\{name}: nothing sent (\{before.count} keys before, \{rest.count} at rest)"; if !(__mbt_aa_7310) { panic("assertion failed at chat_send_from_above_wbtest.mbt:111: " + __mbt_aa_7311) } }
+  { let __mbt_aa_7312 = rest.at_foot; let __mbt_aa_7313 : String = "\{name}: not at its foot at rest (at \{mbt_compat::double_to_string(rest.at)})"; if !(__mbt_aa_7312) { panic("assertion failed at chat_send_from_above_wbtest.mbt:112: " + __mbt_aa_7313) } }
   let gap = csa_gap(t, name)
-  { let __mbt_aa_7305 = gap.abs() <= csa_half_px(); let __mbt_aa_7306 : String = "\{name}: the sent row's foot \{mbt_compat::double_to_string(gap)} over the pinned foot's top at rest"; if !(__mbt_aa_7305) { panic("assertion failed at chat_send_from_above_wbtest.mbt:114: " + __mbt_aa_7306) } }
+  { let __mbt_aa_7314 = gap.abs() <= csa_half_px(); let __mbt_aa_7315 : String = "\{name}: the sent row's foot \{mbt_compat::double_to_string(gap)} over the pinned foot's top at rest"; if !(__mbt_aa_7314) { panic("assertion failed at chat_send_from_above_wbtest.mbt:114: " + __mbt_aa_7315) } }
   // (delivered, its line come, its answer after: followed at its foot; its turn over after the answer, its line gone
   // leaving its room under the answer, list_foot_room_test's rule: the answer over the pinned foot, never under it)
   let (deliver, answer, end) = csa_pace
   t.run_for(deliver + answer + end + csa_after_ms - csa_rest_ms)
   let after = csa_list(t, name)
-  { let __mbt_aa_7307 = after.at_foot; let __mbt_aa_7308 : String = "\{name}: not at its foot after the answer"; if !(__mbt_aa_7307) { panic("assertion failed at chat_send_from_above_wbtest.mbt:123: " + __mbt_aa_7308) } }
-  { let __mbt_aa_7309 = after.count > rest.count; let __mbt_aa_7310 : String = "\{name}: no answer come (\{rest.count} keys at rest, \{after.count} after)"; if !(__mbt_aa_7309) { panic("assertion failed at chat_send_from_above_wbtest.mbt:124: " + __mbt_aa_7310) } }
+  { let __mbt_aa_7316 = after.at_foot; let __mbt_aa_7317 : String = "\{name}: not at its foot after the answer"; if !(__mbt_aa_7316) { panic("assertion failed at chat_send_from_above_wbtest.mbt:123: " + __mbt_aa_7317) } }
+  { let __mbt_aa_7318 = after.count > rest.count; let __mbt_aa_7319 : String = "\{name}: no answer come (\{rest.count} keys at rest, \{after.count} after)"; if !(__mbt_aa_7318) { panic("assertion failed at chat_send_from_above_wbtest.mbt:124: " + __mbt_aa_7319) } }
   let gap = csa_gap(t, name)
-  { let __mbt_aa_7311 = gap >= -csa_half_px(); let __mbt_aa_7312 : String = "\{name}: the answer's foot \{mbt_compat::double_to_string(-gap)} under the pinned foot's top"; if !(__mbt_aa_7311) { panic("assertion failed at chat_send_from_above_wbtest.mbt:126: " + __mbt_aa_7312) } }
+  { let __mbt_aa_7320 = gap >= -csa_half_px(); let __mbt_aa_7321 : String = "\{name}: the answer's foot \{mbt_compat::double_to_string(-gap)} under the pinned foot's top"; if !(__mbt_aa_7320) { panic("assertion failed at chat_send_from_above_wbtest.mbt:126: " + __mbt_aa_7321) } }
 }
 
 ///|
@@ -150,7 +150,7 @@ test "a chat's page made with its inside nodes, on 小屏 and 大屏, read above
     for screen in csa_screens {
       let name = screen.0
       let t = csa_open(screen)
-      { let __mbt_aa_7313 = csa_list(t, name).at_foot; let __mbt_aa_7314 : String = "\{name}: not at its end as it opened"; if !(__mbt_aa_7313) { panic("assertion failed at chat_send_from_above_wbtest.mbt:135: " + __mbt_aa_7314) } }
+      { let __mbt_aa_7322 = csa_list(t, name).at_foot; let __mbt_aa_7323 : String = "\{name}: not at its end as it opened"; if !(__mbt_aa_7322) { panic("assertion failed at chat_send_from_above_wbtest.mbt:135: " + __mbt_aa_7323) } }
       csa_read_up(t, screen)
       match composer_field(t) {
         Some((fx, fy, fw, fh)) => {
@@ -160,7 +160,7 @@ test "a chat's page made with its inside nodes, on 小屏 and 大屏, read above
           t.run_for(ui::move_most_ms)
           csa_sent_lands(t, name, fn() { tap_send(t) })
         }
-        _ => { { let __mbt_aa_7315 = "\{name}: no composer's field"; panic("abort: fail at chat_send_from_above_wbtest.mbt:137: " + __mbt_aa_7315) } }
+        _ => { { let __mbt_aa_7324 = "\{name}: no composer's field"; panic("abort: fail at chat_send_from_above_wbtest.mbt:137: " + __mbt_aa_7324) } }
       }
     }
   })
@@ -173,7 +173,7 @@ test "a chat's page made with its inside nodes, on 小屏 and 大屏: the list h
       let name = screen.0
       let (t, clock, _) = rp_answer(screen, sffixture::long_reply + "\n\n" + rp_paras(30), "work")
       let held = csa_list(t, name)
-      { let __mbt_aa_7316 = held.at_foot; let __mbt_aa_7317 : String = "\{name}: at its foot, the answer's top not holding it"; if __mbt_aa_7316 { panic("assertion failed at chat_send_from_above_wbtest.mbt:153: " + __mbt_aa_7317) } }
+      { let __mbt_aa_7325 = held.at_foot; let __mbt_aa_7326 : String = "\{name}: at its foot, the answer's top not holding it"; if __mbt_aa_7325 { panic("assertion failed at chat_send_from_above_wbtest.mbt:153: " + __mbt_aa_7326) } }
       let seen : Array[CsaList] = []
       t.each_frame(Some(fn() { seen.push(csa_list(t, name)) }))
       rp_send(t, "收到，我先看")
@@ -181,17 +181,17 @@ test "a chat's page made with its inside nodes, on 小屏 and 大屏: the list h
       t.each_frame(Option::None)
       let mut was = held.at
       for i, s in seen {
-        { let __mbt_aa_7318 = s.at >= was - 0.01; let __mbt_aa_7319 : String = "\{name}, frame \{i}: up again, \{mbt_compat::double_to_string(was)} to \{mbt_compat::double_to_string(s.at)}"; if !(__mbt_aa_7318) { panic("assertion failed at chat_send_from_above_wbtest.mbt:161: " + __mbt_aa_7319) } }
+        { let __mbt_aa_7327 = s.at >= was - 0.01; let __mbt_aa_7328 : String = "\{name}, frame \{i}: up again, \{mbt_compat::double_to_string(was)} to \{mbt_compat::double_to_string(s.at)}"; if !(__mbt_aa_7327) { panic("assertion failed at chat_send_from_above_wbtest.mbt:161: " + __mbt_aa_7328) } }
         was = s.at
       }
       let rest = csa_list(t, name)
-      { let __mbt_aa_7320 = rest.at_foot; let __mbt_aa_7321 : String = "\{name}: not at its foot at rest (at \{mbt_compat::double_to_string(rest.at)})"; if !(__mbt_aa_7320) { panic("assertion failed at chat_send_from_above_wbtest.mbt:165: " + __mbt_aa_7321) } }
+      { let __mbt_aa_7329 = rest.at_foot; let __mbt_aa_7330 : String = "\{name}: not at its foot at rest (at \{mbt_compat::double_to_string(rest.at)})"; if !(__mbt_aa_7329) { panic("assertion failed at chat_send_from_above_wbtest.mbt:165: " + __mbt_aa_7330) } }
       let gap = csa_gap(t, name)
-      { let __mbt_aa_7322 = gap.abs() <= csa_half_px(); let __mbt_aa_7323 : String = "\{name}: its last row's foot \{mbt_compat::double_to_string(gap)} over the pinned foot's top at rest"; if !(__mbt_aa_7322) { panic("assertion failed at chat_send_from_above_wbtest.mbt:167: " + __mbt_aa_7323) } }
+      { let __mbt_aa_7331 = gap.abs() <= csa_half_px(); let __mbt_aa_7332 : String = "\{name}: its last row's foot \{mbt_compat::double_to_string(gap)} over the pinned foot's top at rest"; if !(__mbt_aa_7331) { panic("assertion failed at chat_send_from_above_wbtest.mbt:167: " + __mbt_aa_7332) } }
       // (the limit gone: the next message followed at its foot)
       let _ = rp_frames(t, clock, fn() { rp_said(171, rp_next) }, rp_next, rp_rest_ms)
       let after = csa_list(t, name)
-      { let __mbt_aa_7324 = after.at_foot && t.drawn_of(rp_next) is Some(_); let __mbt_aa_7325 : String = "\{name}: the next message not followed (at \{mbt_compat::double_to_string(after.at)})"; if !(__mbt_aa_7324) { panic("assertion failed at chat_send_from_above_wbtest.mbt:171: " + __mbt_aa_7325) } }
+      { let __mbt_aa_7333 = after.at_foot && t.drawn_of(rp_next) is Some(_); let __mbt_aa_7334 : String = "\{name}: the next message not followed (at \{mbt_compat::double_to_string(after.at)})"; if !(__mbt_aa_7333) { panic("assertion failed at chat_send_from_above_wbtest.mbt:171: " + __mbt_aa_7334) } }
     }
     sffixture::fix_clock.v = Option::None
   })
@@ -212,16 +212,16 @@ test "a chat's page made with its inside nodes, on 小屏 and 大屏: the list h
       t.draw()
       t.run_for(rp_rest_ms)
       let rest = csa_list(t, name)
-      { let __mbt_aa_7326 = rest.at_foot; let __mbt_aa_7327 : String = "\{name}: not at its foot at rest after the send (at \{mbt_compat::double_to_string(rest.at)})"; if !(__mbt_aa_7326) { panic("assertion failed at chat_send_from_above_wbtest.mbt:192: " + __mbt_aa_7327) } }
+      { let __mbt_aa_7335 = rest.at_foot; let __mbt_aa_7336 : String = "\{name}: not at its foot at rest after the send (at \{mbt_compat::double_to_string(rest.at)})"; if !(__mbt_aa_7335) { panic("assertion failed at chat_send_from_above_wbtest.mbt:192: " + __mbt_aa_7336) } }
       // (at its foot by the glide the send asked: the answer followed no further than its top a margin under the bar)
       let ys = rp_frames(t, clock, fn() { rp_said(190, csa_second + "\n\n" + sffixture::long_reply + "\n\n" + rp_paras(30)) }, csa_second, rp_rest_ms)
       let (wrong, at) = rp_never_over(name, ys)
       if wrong is Some(w) {
-        { let __mbt_aa_7328 = "\{name}: \{w}"; panic("abort: fail at chat_send_from_above_wbtest.mbt:197: " + __mbt_aa_7328) }
+        { let __mbt_aa_7337 = "\{name}: \{w}"; panic("abort: fail at chat_send_from_above_wbtest.mbt:197: " + __mbt_aa_7337) }
       }
-      { let __mbt_aa_7329 = (at - rp_held_at(name)).abs() < rp_half_px; let __mbt_aa_7330 : String = "\{name}: its words rest at \{mbt_compat::double_to_string(at)}"; if !(__mbt_aa_7329) { panic("assertion failed at chat_send_from_above_wbtest.mbt:199: " + __mbt_aa_7330) } }
+      { let __mbt_aa_7338 = (at - rp_held_at(name)).abs() < rp_half_px; let __mbt_aa_7339 : String = "\{name}: its words rest at \{mbt_compat::double_to_string(at)}"; if !(__mbt_aa_7338) { panic("assertion failed at chat_send_from_above_wbtest.mbt:199: " + __mbt_aa_7339) } }
       let held = csa_list(t, name)
-      { let __mbt_aa_7331 = held.at_foot; let __mbt_aa_7332 : String = "\{name}: at its foot, the answer's top not holding it (at \{mbt_compat::double_to_string(held.at)})"; if __mbt_aa_7331 { panic("assertion failed at chat_send_from_above_wbtest.mbt:201: " + __mbt_aa_7332) } }
+      { let __mbt_aa_7340 = held.at_foot; let __mbt_aa_7341 : String = "\{name}: at its foot, the answer's top not holding it (at \{mbt_compat::double_to_string(held.at)})"; if __mbt_aa_7340 { panic("assertion failed at chat_send_from_above_wbtest.mbt:201: " + __mbt_aa_7341) } }
     }
     sffixture::fix_clock.v = Option::None
   })

@@ -17,11 +17,11 @@ import "ui"
 test "the account: 注销账号 at its foot asks first, saying what goes" {
   let t = settings_tester("me")
   shown_on_page(t, "注销账号")
-  { let __mbt_aa_16972 = !sf::presenting(); if !(__mbt_aa_16972) { panic("assertion failed at me_legal_wbtest.mbt:7: expected true") } }
+  { let __mbt_aa_16981 = !sf::presenting(); if !(__mbt_aa_16981) { panic("assertion failed at me_legal_wbtest.mbt:7: expected true") } }
   t.tap_text("注销账号")
   t.frame()
-  { let __mbt_aa_16973 = sf::presenting(); let __mbt_aa_16974 : String = "asked first"; if !(__mbt_aa_16973) { panic("assertion failed at me_legal_wbtest.mbt:10: " + __mbt_aa_16974) } }
-  { let __mbt_aa_16975 = t.find("注销后无法恢复") is Some(_); if !(__mbt_aa_16975) { panic("assertion failed at me_legal_wbtest.mbt:11: expected true") } }
+  { let __mbt_aa_16982 = sf::presenting(); let __mbt_aa_16983 : String = "asked first"; if !(__mbt_aa_16982) { panic("assertion failed at me_legal_wbtest.mbt:10: " + __mbt_aa_16983) } }
+  { let __mbt_aa_16984 = t.find("注销后无法恢复") is Some(_); if !(__mbt_aa_16984) { panic("assertion failed at me_legal_wbtest.mbt:11: expected true") } }
 }
 
 ///|
@@ -29,9 +29,9 @@ test "关于: 服务条款 and 隐私政策 open still.fail's pages" {
   let t = settings_tester("about")
   shown_on_page(t, "隐私政策")
   t.tap_text("服务条款")
-  { let __mbt_aa_16976 = t.opened().contains("https://still.fail/terms"); if !(__mbt_aa_16976) { panic("assertion failed at me_legal_wbtest.mbt:19: expected true") } }
+  { let __mbt_aa_16985 = t.opened().contains("https://still.fail/terms"); if !(__mbt_aa_16985) { panic("assertion failed at me_legal_wbtest.mbt:19: expected true") } }
   t.tap_text("隐私政策")
-  { let __mbt_aa_16977 = t.opened().contains("https://still.fail/privacy"); if !(__mbt_aa_16977) { panic("assertion failed at me_legal_wbtest.mbt:21: expected true") } }
+  { let __mbt_aa_16986 = t.opened().contains("https://still.fail/privacy"); if !(__mbt_aa_16986) { panic("assertion failed at me_legal_wbtest.mbt:21: expected true") } }
 }
 
 ///|

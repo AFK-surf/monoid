@@ -23,5 +23,5 @@ test "a test that makes no Tester puts the app back by hand and changes it after
 ///|
 test "the next Tester starts from the app as at the start, whatever the test before it left" {
   let _t = ui::Tester::new(fn(_c) { () }, loc="src/sfapp/reset_by_hand_wbtest.mbt:13:12-13:42@stillfail")
-  { let __mbt_aa_25782 = files_cornered.v; let __mbt_aa_25783 : String = "the app as the test before left it"; if __mbt_aa_25782 { panic("assertion failed at reset_by_hand_wbtest.mbt:14: " + __mbt_aa_25783) } }
+  { let __mbt_aa_25791 = files_cornered.v; let __mbt_aa_25792 : String = "the app as the test before left it"; if __mbt_aa_25791 { panic("assertion failed at reset_by_hand_wbtest.mbt:14: " + __mbt_aa_25792) } }
 }
