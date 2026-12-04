@@ -259,7 +259,7 @@ function startMockStation(handler) {
       const jsonBody = rawBody ? (() => { try { return JSON.parse(rawBody); } catch { return rawBody; } })() : null;
       requests.push({ method: req.method, url: req.url, body: jsonBody });
 
-      if (req.method === "GET" && req.url === "/events") {
+      if (req.method === "GET" && req.url.split("?")[0] === "/events") {
         res.writeHead(200, {
           "Content-Type": "text/event-stream",
           "Cache-Control": "no-cache",
@@ -367,7 +367,7 @@ test("Gate #1 Trace 1: agent-reply.trace full-pipeline 0-diff replay in Pion cor
       );
       return true;
     }
-    if (req.method === "GET" && req.url === "/lock") {
+    if (req.method === "GET" && req.url.split("?")[0] === "/lock") {
       res.writeHead(404, { "Content-Type": "application/json" });
       res.end("{}");
       return true;
@@ -521,7 +521,7 @@ test("Gate #1 Trace 2: answer-option.trace interactive card + decision.answer 0-
       );
       return true;
     }
-    if (req.method === "GET" && req.url === "/lock") {
+    if (req.method === "GET" && req.url.split("?")[0] === "/lock") {
       res.writeHead(404, { "Content-Type": "application/json" });
       res.end("{}");
       return true;
@@ -662,7 +662,7 @@ test("Gate #1 Trace 3: draft-restart.trace SQLite draft persistence across resta
       );
       return true;
     }
-    if (req.method === "GET" && req.url === "/lock") {
+    if (req.method === "GET" && req.url.split("?")[0] === "/lock") {
       res.writeHead(404, { "Content-Type": "application/json" });
       res.end("{}");
       return true;

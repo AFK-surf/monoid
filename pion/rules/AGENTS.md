@@ -8,6 +8,7 @@
 - `shared/rules-runtime.ts` defaults to `pion` in Node when `PION_RULES_AT` (`pion/rules/js/rules-wasm.mjs`, or the bundled `pion-rules` copy beside `main.js`) is present, and keeps `moonbit` as the default in Cloudflare Workers / non-Node (zero `fs`/RNG at load) and as the instant rollback path via `STILLFAIL_RULES_MODE=moonbit` (`shadow` + `STILLFAIL_RULES_SHADOW_STRICT=1` diffs both ports).
 - String ordering in `roster`, `chain`, and `supersedes` matches MoonBit's `String::compare` (UTF-16 length first, then UTF-16 code units); canonical JSON key ordering matches JS `Array.prototype.sort()` (lexicographical UTF-16 code units). Lone surrogates are preserved via WTF-8 in `form::Json`.
 - `packages/{fork,history,role}` and the 3 pure security/algorithm kernels in `pion/client-core/packages/views` (`admit_member_role` / `admit_member_role_by_actor`, `vault_allows_scope`, `merge_ranges` / `missing_ranges`) are annotated with `#verify` and formally proved in Lean 4 under `proofs/` (zero `sorry`/`admit`/`bv_decide`/`native_decide`, standard axioms only, differential-tested against native Pion).
+- No package calls `debug_assert`, which `pionc test --release` leaves out whole (`pion/client-core/scripts/check-structure.mjs` refuses it here too): tests check with a `panic` of the file's own (`<package>_must`), and `pion-ui.yml` runs them as `--release` builds alone.
 - Run fast checks after any edit:
   - `pionc fmt --check pion/rules`
   - `pionc check --json pion/rules`

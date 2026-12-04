@@ -2489,8 +2489,8 @@ jobs:
   # `--release` builds (what ships; no package of `pion/client-core` calls `debug_assert`, which `check-structure.mjs`
   # refuses, so a debug build would test nothing more there, and a test build type-checks every package of the
   # workspace, `parity_cli` and the `#verify` kernels among them, so no `pionc check` runs beside it), the rules'
-  # (CPace `pair` among them) as debug builds too (their tests assert with `debug_assert`, which `--release` leaves out)
-  # and as `--release` builds, the POSIX and Android `secure.*` natives (Android's over a made-up JavaVM, under ASan and
+  # (CPace `pair` among them) as `--release` builds alone (no package of `pion/rules` calls `debug_assert` either,
+  # refused by the same gate), the POSIX and Android `secure.*` natives (Android's over a made-up JavaVM, under ASan and
   # UBSan), the structure gate, and `chat_tag` on real SQLite against `client/core-ts`'s schema. The rules and the
   # natives run beside the client core.
   pion-client-core-test:
@@ -2605,8 +2605,8 @@ jobs:
           (
             set -euo pipefail
             "$PIONC" fmt --check pion/rules
-            # (debug too: the rules' tests assert with `debug_assert`, which `--release` leaves out)
-            "$PIONC" test pion/rules
+            # (release alone: the rules' tests check with a panic of each file's own (`<file>_must`), kept in every build;
+            # check-structure.mjs refuses a `debug_assert` under pion/rules/packages/, which `--release` would leave out)
             "$PIONC" test --release pion/rules
           ) > "$RUNNER_TEMP/rules.log" 2>&1 &
           PID_RULES=$!
@@ -2627,7 +2627,7 @@ jobs:
           RC_NATIVE=0
           wait "$PID_NATIVE" || RC_NATIVE=$?
           T3="$(date +%s)"
-          echo "::group::pion/rules (fmt, debug and release tests)"; cat "$RUNNER_TEMP/rules.log"; echo "::endgroup::"
+          echo "::group::pion/rules (fmt, release tests)"; cat "$RUNNER_TEMP/rules.log"; echo "::endgroup::"
           echo "::group::structure gate, secure natives, chat_tag"; cat "$RUNNER_TEMP/native.log"; echo "::endgroup::"
           echo "Phase client-core + core_runtime (fmt, release tests): $((T1 - T0))s, rules tail: $((T2 - T1))s, native C + chat_tag tail: $((T3 - T2))s"
           [ "$RC_RULES" -eq 0 ] || echo "::error::pion/rules fmt or tests failed ($RC_RULES)"

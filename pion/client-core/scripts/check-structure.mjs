@@ -7,7 +7,8 @@
 //    as it fits (a stale entry fails too).
 // 2. The vault is always encrypted: no production source reads or writes a plain `vault_secrets` account document
 //    (`get_account_doc(…, "vault_secrets")` / `put_account_doc(…, "vault_secrets")`).
-// 3. No `.pion` file under `packages/` (sources and `*_test.pion` alike) calls `debug_assert`: `pionc test --release`
+// 3. No `.pion` file under `packages/`, nor under `pion/rules/packages/` (sources and `*_test.pion` alike), calls
+//    `debug_assert`: `pionc test --release`
 //    and `pionc build` leave it out whole, its condition and any call inside it too, so a check written with it passes
 //    unseen in a release build. Check with a `panic` of the file's own (`<file>_must(cond, msg)`), kept in every build.
 //
@@ -27,6 +28,8 @@ const ACCOUNT_DOC_CALL = /\b(get|put)_account_doc\s*\(/g;
 const DEBUG_ASSERT_CALL = /(?<![A-Za-z0-9_])debug_assert\s*\(/g;
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+// `pion/rules`, whose tests CI runs with `--release` alone (`pion-ui.yml`), so held to the same `debug_assert` rule.
+const rulesRoot = path.resolve(root, "..", "rules");
 
 function lineCount(text) {
   if (text.length === 0) return 0;
@@ -50,8 +53,8 @@ function productionSources(base = root) {
   return out;
 }
 
-// Every `.pion` file under `packages/`, tests too.
-function allSources(base = root) {
+// Every `.pion` file under `packages/`, tests too, each named as `prefix` + its path under `base`.
+function allSources(base = root, prefix = "") {
   const out = [];
   const walk = (dir, rel) => {
     for (const e of fs.readdirSync(dir, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))) {
@@ -59,8 +62,13 @@ function allSources(base = root) {
       else if (e.name.endsWith(".pion")) out.push(`${rel}/${e.name}`);
     }
   };
-  walk(path.join(base, "packages"), "packages");
+  walk(path.join(base, "packages"), `${prefix}packages`);
   return out;
+}
+
+// The `.pion` files checked for `debug_assert`: this workspace's, then `pion/rules`' (named from this workspace).
+function assertSources(base = root, rules = rulesRoot) {
+  return [...allSources(base), ...allSources(rules, "../rules/")];
 }
 
 // The text with every string literal, char literal and `//` comment blanked out (newlines kept), so a
@@ -200,11 +208,13 @@ function selfTest() {
   assert(plainVaultReads('store::get_account_doc(db, name) // "vault_secrets"').length === 0, "a name outside the call passes");
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "check-structure-"));
   try {
-    for (const f of ["packages/a/src/a.pion", "packages/a/src/a_test.pion", "packages/a/src/deep/b.pion", "packages/a/native/c.pion", "packages/a/README.md"]) {
+    for (const f of ["packages/a/src/a.pion", "packages/a/src/a_test.pion", "packages/a/src/deep/b.pion", "packages/a/native/c.pion", "packages/a/README.md", "rules/packages/r/src/r.pion", "rules/packages/r/r_test.pion"]) {
       fs.mkdirSync(path.dirname(path.join(tmp, f)), { recursive: true });
       fs.writeFileSync(path.join(tmp, f), "");
     }
     const found = productionSources(tmp).join(",");
+    const ruled = assertSources(tmp, path.join(tmp, "rules")).join(",");
+    assert(ruled === "packages/a/native/c.pion,packages/a/src/a_test.pion,packages/a/src/a.pion,packages/a/src/deep/b.pion,../rules/packages/r/r_test.pion,../rules/packages/r/src/r.pion", `pion/rules walked for debug_assert too, tests at a package's top too: ${ruled}`);
     assert(found === "packages/a/src/a.pion,packages/a/src/deep/b.pion", `sources walked at any depth under src/, tests left out: ${found}`);
     const every = allSources(tmp).join(",");
     assert(every === "packages/a/native/c.pion,packages/a/src/a_test.pion,packages/a/src/a.pion,packages/a/src/deep/b.pion", `every .pion walked for debug_assert, tests too: ${every}`);
@@ -222,6 +232,9 @@ function selfTest() {
   assert(debugAsserts('my_debug_assert(x, "y")\nfoo.debug_assert_ok(z)').length === 0, "other names pass");
   assert(debugAsserts('fn_must(x, "debug_assert(")').length === 0, "a message naming it passes");
   assert(checkAsserts(["packages/a/src/a_test.pion"], () => 'test "t" {\n  debug_assert(true, "x")\n}').length === 1, "a test file is checked too");
+  assert(checkAsserts(["../rules/packages/r/r_test.pion"], () => 'test "t" {\n  debug_assert(true, "x")\n}').join() === "../rules/packages/r/r_test.pion:2: debug_assert is left out of release builds; check with a panic of the file's own (<file>_must)", "a pion/rules test file is checked too");
+  const real = assertSources();
+  assert(real.some((f) => f.startsWith("../rules/packages/") && f.endsWith("_test.pion")), "the real pion/rules tests are walked");
   console.log("check-structure self-test: ok");
 }
 
@@ -230,12 +243,12 @@ if (process.argv.includes("--self-test")) {
 } else {
   const files = productionSources();
   const read = (rel) => fs.readFileSync(path.join(root, rel), "utf8");
-  const every = allSources();
+  const every = assertSources();
   const errors = [...check(files, read), ...checkAsserts(every, read)];
   if (errors.length > 0) {
     console.error(errors.join("\n"));
     process.exit(1);
   }
   const listed = Object.keys(OVER).length;
-  console.log(`check-structure: ${files.length} production .pion files within ${MAX_LINES} lines (${listed} listed in OVER), no plain vault_secrets reads, no debug_assert in ${every.length} .pion files`);
+  console.log(`check-structure: ${files.length} production .pion files within ${MAX_LINES} lines (${listed} listed in OVER), no plain vault_secrets reads, no debug_assert in ${every.length} .pion files (pion/rules' among them)`);
 }
