@@ -21,10 +21,13 @@ env:
   # private repository, read by its deploy key). Stable runs this file from main against an older release's checkout;
   # remove once no release before #8534 is published.
   FARVIEW_DEPLOY_KEY: ${{ secrets.FARVIEW_DEPLOY_KEY }}
-  # Stable's apps are mbui's (apps/mbui), each built here from the release's checkout: the betas' pure-Pion UI
-  # (pipeline.yml's DESKTOP_UI, WIN_UI, android; mbui-testflight.yml's ui; preview.yml's LINUX_UI, IOS_UI) never reaches
-  # them, no beta program being taken (only the web's cloud-web-<sha>, which a pure-Pion web is never named).
-  STILLFAIL_UI: mbui
+  # The UI of stable's apps and web: pion, the pure-Pion one every beta ships (pion/app: pipeline.yml's WEB_UI,
+  # DESKTOP_UI, WIN_UI, android; mbui-testflight.yml's ui; preview.yml's LINUX_UI, IOS_UI), or mbui to go back to
+  # apps/mbui's, this line alone. Each app is built here from the release's checkout, never taken from a beta; the web is
+  # the beta's own of that UI (cloud-web-pion-<sha>) where main kept it. plan's ui says what the release builds: this,
+  # where its checkout builds the pure-Pion UI with no MoonBit (.github/actions/pion-ui and #10130's Node fallbacks),
+  # else mbui's (a release branch picked onto an older base), and each job takes that (env STILLFAIL_UI), not this line.
+  STILLFAIL_UI: pion
 jobs:
   plan:
     if: github.repository_owner == 'AFK-surf' && github.ref == 'refs/heads/main'
@@ -34,6 +37,7 @@ jobs:
       sha: ${{ steps.plan.outputs.sha }}
       version: ${{ steps.plan.outputs.version }}
       web: ${{ steps.plan.outputs.web }}
+      ui: ${{ steps.plan.outputs.ui }}
     steps:
       - run: sudo -n sysctl -qw net.ipv4.tcp_syn_retries=3 || true
       - uses: actions/checkout@v5
@@ -46,9 +50,11 @@ jobs:
           RELEASE_REVISION: ${{ inputs.revision }}
         run: python3 .github/stable-plan.py
 
-  # The Android app is mbui's (apps/mbui, its `stable` variant: fail.still.android, signed as the Kotlin app was, so an
-  # installed one updates in place) since 2026-10-24, as asked; the Kotlin app stopped at 0.1.4520. 10 minutes (it runs
-  # by hand): on 2026-11-11 still.fail's took 2m09s and monoid's was cut at the job's 5, which skipped the release after.
+  # The Android app (apps/mbui/android/apk.json's `stable` variant: fail.still.android, signed as the Kotlin app was, so
+  # an installed one updates in place) since 2026-10-24, as asked; the Kotlin app stopped at 0.1.4520. Its UI is plan's
+  # ui: the pure-Pion one (STILLFAIL_UI=pion: apps/mbui/scripts/android-pion.sh, on the same core, identity and key,
+  # updating an installed mbui APK in place, as the beta's since #9837), monoid's with it. 10 minutes (it runs by hand):
+  # on 2026-11-11 still.fail's took 2m09s and monoid's was cut at the job's 5, which skipped the release after.
   android:
     needs: plan
     runs-on: [self-hosted, macos-ci]
@@ -59,6 +65,7 @@ jobs:
       monoid: ${{ steps.monoid-upload.outputs.key }}
     env:
       GH_TOKEN: ${{ github.token }} # read-only API fallback if the public release download fails
+      STILLFAIL_UI: ${{ needs.plan.outputs.ui }}
     steps:
       # (when the job is cut, less its setting up: monoid's below ends before it)
       - run: echo "JOB_END=$(( $(date +%s) + 10 * 60 - 15 ))" >> "$GITHUB_ENV"
@@ -66,7 +73,19 @@ jobs:
         with: { ref: '${{ needs.plan.outputs.sha }}', fetch-depth: 0 }
       - uses: ./.github/actions/setup-mac
       - uses: ./.github/actions/natives
-      - name: Build and sign stable Android (mbui's) with its original signing key
+      # pionc at the pure-Pion UI's pin (manifest.toml's mbt2pion_commit), bootstrapped once a pin on this machine's disk
+      # as pipeline.yml's beta android has it (pion/station/scripts/ensure-pionc.sh)
+      - name: The pure-Pion UI's pionc
+        if: env.STILLFAIL_UI == 'pion'
+        env:
+          PION_TOKEN: ${{ secrets.PION_TOKEN }}
+        run: |
+          sha=$(sed -n 's/^mbt2pion_commit *= *"\([0-9a-f]\{40\}\)".*/\1/p' pion/tools/mbt2pion-monoid/manifest.toml)
+          echo "$sha" > "$RUNNER_TEMP/pion-ui-toolchain"
+          pionc=$(PION_TOOLCHAIN_FILE="$RUNNER_TEMP/pion-ui-toolchain" sh pion/station/scripts/ensure-pionc.sh --print-path)
+          "$pionc" --version
+          echo "PIONC=$pionc" >> "$GITHUB_ENV"
+      - name: Build and sign the stable Android app with its original signing key
         env:
           ANDROID_DEBUG_KEYSTORE_B64: ${{ secrets.ANDROID_DEBUG_KEYSTORE_B64 }}
           POSTHOG_JSON: ${{ secrets.POSTHOG_JSON }}
@@ -159,10 +178,12 @@ jobs:
           # shellcheck disable=SC2086 # names, one word each
           sh scripts/release-put.sh --drop $HANDED
 
-  # The Mac app is mbui's (apps/mbui, its `stable` variant: fail.still.desktop, signed by the same team, so an installed
-  # Electron app's updater moves it over, its data and sign-in kept), as the beta's became on 2026-10-26. Built warm on
-  # Mini1 and handed to macos-26 (`desktop`) through R2 (`--hand`): Mini1's home uplink aborted Apple's notarytool S3
-  # uploads (45671338999, 2026-11-25), just as pipeline.yml's beta desktop moved signing and notarization to macos-26.
+  # The Mac app (apps/mbui/scripts/mac-app.sh's `stable` variant: fail.still.desktop, signed by the same team, so an
+  # installed Electron app's updater moves it over, its data and sign-in kept), as the beta's became on 2026-10-26. Its
+  # UI is plan's ui: the pure-Pion one (STILLFAIL_UI=pion: mac-app.sh links pion/app's over the same core's parts,
+  # Hermes and bytecode, as pipeline.yml's desktop-build does the beta's). Built warm on Mini1 and handed to macos-26
+  # (`desktop`) through R2 (`--hand`): Mini1's home uplink aborted Apple's notarytool S3 uploads (45671338999,
+  # 2026-11-25), just as pipeline.yml's beta desktop moved signing and notarization to macos-26.
   desktop-build:
     needs: plan
     runs-on: [self-hosted, macos-ci]
@@ -172,12 +193,24 @@ jobs:
       hand: ${{ steps.hand.outputs.key }}
     env:
       GH_TOKEN: ${{ github.token }} # read-only API fallback if the public release download fails
+      STILLFAIL_UI: ${{ needs.plan.outputs.ui }}
     steps:
       - uses: actions/checkout@v5
         with: { ref: '${{ needs.plan.outputs.sha }}', fetch-depth: 0 }
       - uses: ./.github/actions/setup-mac
       - uses: ./.github/actions/natives
-      - name: Build the unsigned stable Mac app (mbui's) warm on Mini1
+      # (as android's: pionc at manifest.toml's mbt2pion_commit, kept on Mini1's disk, for link-stillfail-ts.sh macos)
+      - name: The pure-Pion UI's pionc
+        if: env.STILLFAIL_UI == 'pion'
+        env:
+          PION_TOKEN: ${{ secrets.PION_TOKEN }}
+        run: |
+          sha=$(sed -n 's/^mbt2pion_commit *= *"\([0-9a-f]\{40\}\)".*/\1/p' pion/tools/mbt2pion-monoid/manifest.toml)
+          echo "$sha" > "$RUNNER_TEMP/pion-ui-toolchain"
+          pionc=$(PION_TOOLCHAIN_FILE="$RUNNER_TEMP/pion-ui-toolchain" sh pion/station/scripts/ensure-pionc.sh --print-path)
+          "$pionc" --version
+          echo "PIONC=$pionc" >> "$GITHUB_ENV"
+      - name: Build the unsigned stable Mac app warm on Mini1
         env:
           POSTHOG_JSON: ${{ secrets.POSTHOG_JSON }}
         run: |
@@ -198,6 +231,17 @@ jobs:
             bash apps/mbui/scripts/beta.sh mac
           # Remove the warm tree's ad-hoc zip copy now that beta.sh copied it into $RUNNER_TEMP/unsigned.
           rm -f "$mbui_cache/tree/apps/mbui/out/mac/stillfail-$build-arm64-mac.zip"
+          if [ "$STILLFAIL_UI" = pion ]; then
+            # (the pure-Pion UI's, not mbui's, as pipeline.yml's desktop-build checks the beta's: Pion's runtime in it,
+            # none of MoonBit's generated code)
+            check=$(mktemp -d "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/stillfail-ui.XXXXXX")
+            ditto -x -k "$RUNNER_TEMP/unsigned/mac/app-stable.zip" "$check"
+            exe="$check/still.fail.app/Contents/MacOS/still.fail"
+            syms=$(nm "$exe")
+            rm -rf "$check"
+            printf '%s\n' "$syms" | grep -q ' _pion_rc_inc$' || { echo "::error::$exe has no Pion runtime: not the pure-Pion UI"; exit 1; }
+            ! printf '%s\n' "$syms" | grep -q 'moonbitlang\$core' || { echo "::error::$exe has MoonBit's generated code: not the pure-Pion UI"; exit 1; }
+          fi
       - name: Hand the unsigned Mac app to desktop via R2
         id: hand
         env:
@@ -266,12 +310,15 @@ jobs:
           # shellcheck disable=SC2086 # names, one word each
           STILLFAIL_RELEASE_TOOLS_ROOT="$GITHUB_WORKSPACE" sh "$RUNNER_TEMP/release-put.sh" --drop $HANDED
 
-  # The Windows app is mbui's (apps/mbui, its `stable` variant: fail.still.desktop, its installer run by an installed
+  # The Windows app (apps/mbui/scripts/win.sh's `stable` variant: fail.still.desktop, its installer run by an installed
   # Electron app's updater, its data and sign-in kept), as the beta's became on 2026-10-26: built as the pipeline's
-  # desktop-win job builds the beta's, from main's build as preview.yml's windows job left it in the Actions cache, its
-  # installer's .sig signed (scripts/release-sign.ts), not code-signed. The release is the day before's main (#4929), whose
-  # build the cache has often lost by then: the build restored is a later commit's, and rebuilding from it took 3m44s
-  # on 2026-11-11 (48s from the commit's own), so the job has 10 minutes (it runs by hand).
+  # desktop-win job builds the beta's, its installer's .sig signed (scripts/release-sign.ts), not code-signed. Its UI is
+  # plan's ui: the pure-Pion one (STILLFAIL_UI=pion: win.sh links pion/app's with Visual Studio's clang, no MoonBit),
+  # its pionc, checkouts and CAS from .github/actions/pion-ui (desktop-win-x64's slot, which the pipeline's beta keeps
+  # warm on main; its CAS read here, never saved). mbui's is built from main's build as preview.yml's windows job left it in the
+  # Actions cache: the release is the day before's main (#4929), whose build the cache has often lost by then, and
+  # rebuilding from a later commit's took 3m44s on 2026-11-11 (48s from the commit's own), so the job has 10 minutes
+  # (it runs by hand).
   desktop-updater-win:
     needs: plan
     runs-on: ubuntu-24.04
@@ -350,14 +397,15 @@ jobs:
       GH_TOKEN: ${{ github.token }}
       MSYS: winsymlinks:nativestrict
       HBC_CACHE: ${{ github.workspace }}/.ci/hbc
-      # (main's units, the pipeline's and preview.yml's: read, never saved here)
+      # (main's units, the pipeline's and preview.yml's: read, never saved here; mbui's alone)
       MBC_STORE: ${{ github.workspace }}/.ci/mbc-store
+      STILLFAIL_UI: ${{ needs.plan.outputs.ui }}
     # (set up as the pipeline's desktop-win is: pnpm and the core's packages only for a core.hbc not kept)
     steps:
       - shell: pwsh
         run: |
           $t = Get-Date
-          Add-MpPreference -ExclusionPath $env:GITHUB_WORKSPACE, $env:RUNNER_TEMP, $env:RUNNER_TOOL_CACHE, $env:LOCALAPPDATA, "$env:USERPROFILE\.cargo", "$env:USERPROFILE\.rustup"
+          Add-MpPreference -ExclusionPath $env:GITHUB_WORKSPACE, $env:RUNNER_TEMP, $env:RUNNER_TOOL_CACHE, $env:LOCALAPPDATA, "$env:USERPROFILE\.cache", "$env:USERPROFILE\.cargo", "$env:USERPROFILE\.rustup"
           "Defender kept off them in $([int]((Get-Date) - $t).TotalMilliseconds) ms"
       # (the natives' keys are git's blobs: the checkout as git has it)
       - run: git config --global core.autocrlf false
@@ -379,8 +427,10 @@ jobs:
           path: ${{ runner.temp }}/updater
       - run: echo "MBUI_UPDATER_BIN=$(cygpath -u "$RUNNER_TEMP")/updater/stillfail-updater-win32-x64.exe" >> "$GITHUB_ENV"
       - uses: ./.github/actions/msvc
-      # (the tools win.sh runs: mbc, chk and its packager, pack; not detlint, apk or testexe)
-      - uses: ./.github/actions/mbui-moonbit
+      # (the tools win.sh runs: mbc, chk and its packager, pack; not detlint, apk or testexe; the pure-Pion UI's win.sh
+      # reads mbui.json with node and needs no MoonBit)
+      - if: env.STILLFAIL_UI != 'pion'
+        uses: ./.github/actions/mbui-moonbit
         with: { tools: 'mbc chk pack' }
       # (ghostty-vt's too where the release's checkout names it; win.sh gets it itself otherwise)
       - name: The Windows natives' keys
@@ -395,19 +445,36 @@ jobs:
           node scripts/native.ts fetch shell win32-x64
           node scripts/native.ts fetch engine win32-x64
           node scripts/native.ts fetch ghostty-vt win32-x64 || echo "(ghostty-vt not fetched: win.sh gets it)"
-      # (main's build and units, the pipeline's and preview.yml's; read here, never saved)
-      - uses: actions/cache/restore@v4
+      # (main's build and units, the pipeline's and preview.yml's; read here, never saved; mbui's alone)
+      - if: env.STILLFAIL_UI != 'pion'
+        uses: actions/cache/restore@v4
         with:
           path: |
             libs/ui/_build
             libs/ui/out
           key: mbui-win-build-mono-${{ needs.plan.outputs.sha }}
           restore-keys: mbui-win-build-mono-
-      - uses: actions/cache/restore@v4
+      - if: env.STILLFAIL_UI != 'pion'
+        uses: actions/cache/restore@v4
         with:
           path: .ci/mbc-store
           key: mbui-win-store-m-${{ needs.plan.outputs.sha }}
           restore-keys: mbui-win-store-m-
+      # The pure-Pion UI's pionc, its checkouts and the CAS the beta's desktop-win keeps (.github/actions/pion-ui; its
+      # CAS read alone: no save step here), and Visual Studio's own clang, whose MSVC STL alone it takes, for the UI's C and C++
+      # and lld-link (win.sh's link), as pipeline.yml's desktop-win has them
+      - if: env.STILLFAIL_UI == 'pion'
+        uses: ./.github/actions/pion-ui
+        with: { slot: desktop-win-x64, seed: pion-ui-cas-host-win-x64-v2-, token: "${{ secrets.PION_TOKEN }}" }
+      - name: Visual Studio's clang for the pure-Pion UI
+        if: env.STILLFAIL_UI == 'pion'
+        run: |
+          VS="$("/c/Program Files (x86)/Microsoft Visual Studio/Installer/vswhere.exe" -latest -products '*' -property installationPath | tr -d '\r')"
+          LLVM="$(cygpath -u "$VS")/VC/Tools/Llvm/x64/bin"
+          test -x "$LLVM/clang.exe"
+          cygpath -w "$LLVM" >> "$GITHUB_PATH"
+          { echo "CC=clang"; echo "CXX=clang++"; echo "AR=llvm-ar"; } >> "$GITHUB_ENV"
+          "$LLVM/clang.exe" --version | head -n 1
       # (the pipeline's desktop-win's, with PostHog's project in it as this one's; preview.yml's, without, for monoid's)
       - uses: actions/cache/restore@v4
         with:
@@ -501,9 +568,11 @@ jobs:
           sh scripts/release-put.sh "$RUNNER_TEMP/release"
 
   # The stable Windows app for Windows on ARM64 (fail.still.desktop's, MBUI_WIN_ARCH=arm64), on win-arm64/latest.json
-  # alone: built as desktop-win builds x64's, cross on x64 Windows (apps/mbui/scripts/win.sh), from main's ARM64 build and
-  # units (preview.yml's windows-arm64, the pipeline's desktop-win-arm64: read here, never saved). A release from before
-  # it was made (its checkout's release.sh with no desktop-win-arm64) makes none, said so.
+  # alone: built as desktop-win builds x64's, cross on x64 Windows (apps/mbui/scripts/win.sh). The pure-Pion UI's with
+  # Visual Studio's x64 clang named aarch64-pc-windows-msvc-clang(++) (pionc's arm64_win) and desktop-win-arm64's CAS
+  # slot, as pipeline.yml's desktop-win-arm64; mbui's from main's ARM64 build and units (preview.yml's windows-arm64:
+  # read here, never saved). A release from before it was made (its checkout's release.sh with no desktop-win-arm64)
+  # makes none, said so.
   desktop-win-arm64:
     needs: [plan, desktop-updater-win]
     runs-on: windows-2025
@@ -521,9 +590,10 @@ jobs:
       HBC_CACHE: ${{ github.workspace }}/.ci/hbc
       MBC_STORE: ${{ github.workspace }}/.ci/mbc-store
       MBUI_WIN_ARCH: arm64
+      STILLFAIL_UI: ${{ needs.plan.outputs.ui }}
     steps:
       - shell: pwsh
-        run: Add-MpPreference -ExclusionPath $env:GITHUB_WORKSPACE, $env:RUNNER_TEMP, $env:RUNNER_TOOL_CACHE, $env:LOCALAPPDATA
+        run: Add-MpPreference -ExclusionPath $env:GITHUB_WORKSPACE, $env:RUNNER_TEMP, $env:RUNNER_TOOL_CACHE, $env:LOCALAPPDATA, "$env:USERPROFILE\.cache"
       - run: git config --global core.autocrlf false
       - uses: actions/checkout@v5
         with: { ref: '${{ needs.plan.outputs.sha }}' }
@@ -536,7 +606,7 @@ jobs:
         uses: ./.github/actions/node
       - if: steps.made.outputs.made == '1'
         uses: ./.github/actions/msvc
-      - if: steps.made.outputs.made == '1'
+      - if: steps.made.outputs.made == '1' && env.STILLFAIL_UI != 'pion'
         uses: ./.github/actions/mbui-moonbit
         with: { tools: 'mbc chk pack' }
       - name: The Windows natives' keys
@@ -562,7 +632,7 @@ jobs:
           node scripts/native.ts fetch engine win32-arm64
           node scripts/native.ts fetch ghostty-vt win32-arm64
           node scripts/native.ts fetch engine win32-x64
-      - if: steps.made.outputs.made == '1'
+      - if: steps.made.outputs.made == '1' && env.STILLFAIL_UI != 'pion'
         uses: actions/cache/restore@v4
         with:
           path: |
@@ -571,12 +641,27 @@ jobs:
             libs/ui/out/webview2
           key: mbui-win-arm64-build-${{ needs.plan.outputs.sha }}
           restore-keys: mbui-win-arm64-build-
-      - if: steps.made.outputs.made == '1'
+      - if: steps.made.outputs.made == '1' && env.STILLFAIL_UI != 'pion'
         uses: actions/cache/restore@v4
         with:
           path: .ci/mbc-store
           key: mbui-win-arm64-store-m-${{ needs.plan.outputs.sha }}
           restore-keys: mbui-win-arm64-store-m-
+      - if: steps.made.outputs.made == '1' && env.STILLFAIL_UI == 'pion'
+        uses: ./.github/actions/pion-ui
+        with: { slot: desktop-win-arm64, seed: pion-ui-cas-ui-win-arm64-v2-, token: "${{ secrets.PION_TOKEN }}" }
+      - name: Visual Studio's clang for the pure-Pion UI, for ARM64
+        if: steps.made.outputs.made == '1' && env.STILLFAIL_UI == 'pion'
+        run: |
+          VS="$("/c/Program Files (x86)/Microsoft Visual Studio/Installer/vswhere.exe" -latest -products '*' -property installationPath | tr -d '\r')"
+          LLVM="$(cygpath -u "$VS")/VC/Tools/Llvm/x64/bin"
+          test -x "$LLVM/clang.exe"
+          for n in clang clang++; do
+            ln -f "$LLVM/clang.exe" "$LLVM/aarch64-pc-windows-msvc-$n.exe" 2>/dev/null || cp -f "$LLVM/clang.exe" "$LLVM/aarch64-pc-windows-msvc-$n.exe"
+          done
+          cygpath -w "$LLVM" >> "$GITHUB_PATH"
+          { echo "CC=aarch64-pc-windows-msvc-clang"; echo "CXX=aarch64-pc-windows-msvc-clang++"; echo "AR=llvm-ar"; } >> "$GITHUB_ENV"
+          test "$("$LLVM/aarch64-pc-windows-msvc-clang.exe" -dumpmachine | tr -d '\r')" = aarch64-pc-windows-msvc
       - if: steps.made.outputs.made == '1'
         uses: actions/cache/restore@v4
         with:
@@ -757,19 +842,132 @@ jobs:
           sh scripts/release-put.sh "$RUNNER_TEMP/monoid"
 
   # The app's page for a web built here (plan's web=build: a release branch's commit, never on beta, or a main commit
-  # whose run changed no web and so kept no artifact), as the pipeline's mbui-web job builds it.
+  # whose run changed no web and so kept no artifact), as the pipeline's mbui-web job builds it: of plan's ui, the
+  # pure-Pion one (apps/mbui/scripts/web-app.sh STILLFAIL_UI=pion: pionc at manifest.toml's mbt2pion_commit, binaryen's
+  # wasm-opt and esbuild, its core round trips checked in Node, no MoonBit or pnpm), else mbui's.
   mbui-web:
     needs: plan
     if: needs.plan.outputs.web == 'build'
     runs-on: ubuntu-24.04
     timeout-minutes: 5
+    env:
+      STILLFAIL_UI: ${{ needs.plan.outputs.ui }}
+      PION_CACHE_MAX_MB: "1024"
     steps:
       - run: sudo -n sysctl -qw net.ipv4.tcp_syn_retries=3 || true
       - uses: actions/checkout@v5
         with: { ref: '${{ needs.plan.outputs.sha }}' }
-      - uses: ./.github/actions/setup
-      - uses: ./.github/actions/mbui-moonbit
-      - run: bash apps/mbui/scripts/web-app.sh
+      - if: env.STILLFAIL_UI == 'pion'
+        uses: ./.github/actions/node
+      - if: env.STILLFAIL_UI != 'pion'
+        uses: ./.github/actions/setup
+      - if: env.STILLFAIL_UI != 'pion'
+        uses: ./.github/actions/mbui-moonbit
+      # (the toolchain, checkouts and CAS the pipeline's mbui-web keeps on main, read alone here)
+      - id: pin
+        if: env.STILLFAIL_UI == 'pion'
+        run: |
+          sha="$(sed -n 's/^mbt2pion_commit *= *"\([0-9a-f]\{40\}\)".*/\1/p' pion/tools/mbt2pion-monoid/manifest.toml | head -n 1)"
+          seed_sha="$(sed -n 's/^mbt2pion_seed_commit *= *"\([0-9a-f]\{40\}\)".*/\1/p' pion/tools/mbt2pion-monoid/manifest.toml | head -n 1)"
+          test "${#sha}" -eq 40
+          echo "pion_sha=$sha" >> "$GITHUB_OUTPUT"
+          if [ "$sha" = "$seed_sha" ]; then echo "use_seed=true" >> "$GITHUB_OUTPUT"; else echo "use_seed=false" >> "$GITHUB_OUTPUT"; fi
+      - if: env.STILLFAIL_UI == 'pion'
+        uses: actions/cache/restore@v4
+        with:
+          path: ~/.cache/pion-ui-toolchain/${{ steps.pin.outputs.pion_sha }}
+          key: pion-ui-toolchain-linux-x64-v8-${{ steps.pin.outputs.pion_sha }}
+      - if: env.STILLFAIL_UI == 'pion'
+        uses: actions/cache/restore@v4
+        with:
+          path: ~/.cache/pion-web-tools
+          key: pion-web-tools-linux-x64-binaryen125-esbuild0.24.2
+      - name: The pure-Pion UI's pionc, wasm-opt and esbuild
+        if: env.STILLFAIL_UI == 'pion'
+        env:
+          PION_TOKEN: ${{ secrets.PION_TOKEN }}
+        run: |
+          set -eu
+          T="$HOME/.cache/pion-web-tools"
+          if [ ! -x "$T/wasm-opt" ] || [ ! -x "$T/esbuild" ]; then
+            mkdir -p "$T"
+            D="$RUNNER_TEMP/web-tools"
+            mkdir -p "$D"
+            curl -fsSL --retry 3 -o "$D/binaryen.tar.gz" \
+              https://github.com/WebAssembly/binaryen/releases/download/version_125/binaryen-version_125-x86_64-linux.tar.gz
+            echo "7c3bc16599c8274a04d34a504fe4be2047884f900e0e2da2f6fb9cd667183be4  $D/binaryen.tar.gz" | sha256sum -c -
+            tar -xzf "$D/binaryen.tar.gz" -C "$D" binaryen-version_125/bin/wasm-opt
+            curl -fsSL --retry 3 -o "$D/esbuild.tgz" https://registry.npmjs.org/@esbuild/linux-x64/-/linux-x64-0.24.2.tgz
+            echo "aa469e907204bade7c37df6376f7ce3562574e937a61984ba8b89db63e03883a  $D/esbuild.tgz" | sha256sum -c -
+            tar -xzf "$D/esbuild.tgz" -C "$D" package/bin/esbuild
+            install -m 755 "$D/binaryen-version_125/bin/wasm-opt" "$T/wasm-opt"
+            install -m 755 "$D/package/bin/esbuild" "$T/esbuild"
+            rm -rf "$D"
+          fi
+          { echo "PION_WASM_OPT=$T/wasm-opt"; echo "ESBUILD=$T/esbuild"; echo "STILLFAIL_WEB_JS_MINIFY=1"; } >> "$GITHUB_ENV"
+          if [ -n "${PION_TOKEN:-}" ]; then
+            auth_b64="$(printf 'x-access-token:%s' "$PION_TOKEN" | base64 | tr -d '\n\r')"
+            git config --global http.https://github.com/.extraheader "AUTHORIZATION: basic $auth_b64"
+          fi
+          PREFIX="$HOME/.cache/pion-ui-toolchain/${{ steps.pin.outputs.pion_sha }}"
+          if [ ! -x "$PREFIX/bin/pionc" ]; then
+            PION_SRC="$RUNNER_TEMP/pion-src"
+            mkdir -p "$PION_SRC"
+            git -C "$PION_SRC" init -q
+            git -C "$PION_SRC" remote add origin https://github.com/AFK-surf/pion.git
+            git -C "$PION_SRC" fetch --depth 1 origin "${{ steps.pin.outputs.pion_sha }}"
+            git -C "$PION_SRC" checkout -q FETCH_HEAD
+            SEED_FLAG=""
+            [ "${{ steps.pin.outputs.use_seed }}" != "true" ] || SEED_FLAG="--use-seed"
+            # (the fast linker, lld or else gold, for this build alone, as pipeline.yml's mbui-web builds it)
+            TOOLCHAIN_CC=cc
+            for ld_name in lld gold; do
+              if printf 'int main(void){return 0;}\n' | cc -x c - -fuse-ld="$ld_name" -o "$RUNNER_TEMP/ld_probe" 2>/dev/null; then
+                rm -f "$RUNNER_TEMP/ld_probe"
+                printf '#!/bin/sh\nexec cc -fuse-ld=%s "$@"\n' "$ld_name" > "$RUNNER_TEMP/cc-fast"
+                chmod +x "$RUNNER_TEMP/cc-fast"
+                TOOLCHAIN_CC="$RUNNER_TEMP/cc-fast"
+                echo "Using fast linker: $ld_name"
+                break
+              fi
+            done
+            CC="$TOOLCHAIN_CC" sh pion/tools/mbt2pion-monoid/ci_build_pion_toolchain.sh "$PION_SRC" "$PREFIX" $SEED_FLAG
+            rm -rf "$PION_SRC"
+          fi
+          "$PREFIX/bin/pionc" --version
+          echo "PIONC=$PREFIX/bin/pionc" >> "$GITHUB_ENV"
+      - if: env.STILLFAIL_UI == 'pion'
+        uses: actions/cache/restore@v4
+        with:
+          path: ~/.cache/pion/git
+          key: pion-ui-git-v6-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}
+          restore-keys: |
+            pion-ui-git-v6-
+      - if: env.STILLFAIL_UI == 'pion'
+        uses: actions/cache/restore@v4
+        with:
+          path: ~/.cache/pion/cas
+          key: pion-ui-cas-web-linux-x64-v1-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}
+          restore-keys: |
+            pion-ui-cas-web-linux-x64-v1-${{ steps.pin.outputs.pion_sha }}-
+      - run: |
+          if [ "$STILLFAIL_UI" = pion ]; then "$PIONC" fetch pion/app > /dev/null; fi
+          bash apps/mbui/scripts/web-app.sh
+      # (the pure-Pion bundle as it is served, checked as the pipeline's mbui-web checks the beta's: its core round
+      # trips in Node, and a wasm over 20 MiB refused as one wasm-opt did not run on)
+      - if: env.STILLFAIL_UI == 'pion'
+        run: |
+          set -eu
+          node pion/app/scripts/test-stillfail-web.mjs web/public/mbui
+          wasm=web/public/mbui/stillfail_web.wasm
+          size=$(stat -c %s "$wasm")
+          ( cd web/public/mbui && for f in stillfail_web.wasm *.js *.mjs; do
+              printf '%-24s raw %10d  gz9 %10d\n' "$f" "$(wc -c < "$f")" "$(gzip -9 -c "$f" | wc -c)"
+            done )
+          if [ "$size" -gt $((20 * 1024 * 1024)) ]; then
+            echo "::error::$wasm is $size bytes: over 20 MiB, wasm-opt did not run on it (PION_WASM_OPT=${PION_WASM_OPT:-})"
+            exit 1
+          fi
       - uses: actions/upload-artifact@v4
         with: { name: "mbui-web-stable-${{ needs.plan.outputs.sha }}", path: web/public/mbui, retention-days: 1 }
 
@@ -779,6 +977,9 @@ jobs:
     runs-on: ubuntu-24.04
     environment: production
     timeout-minutes: 5
+    env:
+      # (web=artifact: scripts/promote-web.py takes the beta's web of this UI, cloud-web-pion-<sha> for the pure-Pion one)
+      STILLFAIL_UI: ${{ needs.plan.outputs.ui }}
     steps:
       - run: sudo -n sysctl -qw net.ipv4.tcp_syn_retries=3 || true
       - uses: actions/checkout@v5
@@ -818,13 +1019,20 @@ jobs:
           sh .github/deploy.sh --dry-run web-beta
           test "$(node -p 'require("./dist/cloud-web/build.json").revision')" = "${{ needs.plan.outputs.sha }}"
           cd cloud && python3 deploy.py promote-web ../dist/cloud-web
+      # (this workflow's promote-web.py, which names the artifact of plan's ui, cloud-web-pion-<sha>: the release's
+      # checkout can be older; its cloud/deploy.py deploys it, STILLFAIL_REPO_ROOT)
+      - name: This workflow's promote-web.py
+        if: needs.plan.outputs.web == 'artifact'
+        run: |
+          git cat-file -e "$GITHUB_SHA:scripts/promote-web.py" 2>/dev/null || git fetch --depth=1 --filter=blob:none origin "$GITHUB_SHA"
+          git show "$GITHUB_SHA:scripts/promote-web.py" > "$RUNNER_TEMP/promote-web.py"
       - name: Promote the same revision's original beta web artifact
         if: needs.plan.outputs.web == 'artifact'
         env:
           GH_TOKEN: ${{ github.token }}
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           RELEASE_REVISION: ${{ needs.plan.outputs.sha }}
-        run: python3 scripts/promote-web.py --revision "$RELEASE_REVISION"
+        run: STILLFAIL_REPO_ROOT="$GITHUB_WORKSPACE" python3 "$RUNNER_TEMP/promote-web.py" --revision "$RELEASE_REVISION"
       # monoid's web app (deploy.py CLOUDS), its own build of the same revision (pipeline.yml monoid-static). A revision
       # from before monoid has none: not a reason to hold still.fail's release back.
       - name: Promote the same revision's monoid web artifact
@@ -839,7 +1047,7 @@ jobs:
           # An older release's deploy.py gives `r2 object put` no CLOUDFLARE_ACCOUNT_ID: drop still.fail's account that
           # the step before cached for wrangler, else monoid's web.json put goes to still.fail's account (403).
           rm -rf cloud/node_modules/.cache/wrangler
-          python3 scripts/promote-web.py --revision "$RELEASE_REVISION"
+          STILLFAIL_REPO_ROOT="$GITHUB_WORKSPACE" python3 "$RUNNER_TEMP/promote-web.py" --revision "$RELEASE_REVISION"
 
   # The station's native parts of the release's revision, each where the release or the store (natives/: main's
   # natives-store copies the release's there, which keeps only 10 of a part, a few hours of main's) has it or else

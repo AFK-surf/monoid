@@ -72,6 +72,9 @@ test("a relay token the cloud gives goes to every relay the endpoint is on, and 
   await settle(10);
   assert.deepEqual(asked.slice(0, 2), [`insert ${THEIRS}`, `keep ${OURS} ${THEIRS}`]);
   asked.length = 0;
+  // (every token heard, the same again too: what hands it on to the rescue, mesh.ts)
+  const heard: string[] = [];
+  t.after(relayTokensOf(cloud).hear((given) => heard.push(given.token)));
   applyState(cloud as never, JSON.stringify({ type: "relay_token", token: "fresh", expires_at: 4_102_444_800 }));
   await settle(10);
   assert.deepEqual(asked.filter((a) => a.startsWith("insert")).sort(), [`insert ${OURS} with fresh`, `insert ${THEIRS} with fresh`]);
@@ -82,6 +85,7 @@ test("a relay token the cloud gives goes to every relay the endpoint is on, and 
   applyState(cloud as never, JSON.stringify({ type: "relay_token", token: 7, expires_at: 4_102_444_800 }));
   await settle(10);
   assert.deepEqual(asked.filter((a) => a.startsWith("insert")), []);
+  assert.deepEqual(heard, ["fresh", "fresh"]);
   const path = join(data, "mesh", "relay-token.json");
   await relayTokensOf(cloud).written();
   assert.deepEqual(JSON.parse(readFileSync(path, "utf8")), { token: "fresh", expires_at: 4_102_444_800 });

@@ -210,6 +210,7 @@ fn main() {
                         secret_key,
                         bind_addr,
                         disable_relays: test_no_relays,
+                        relay_token: identity::read_relay_token(&data),
                     },
                     &trust,
                 )
@@ -387,6 +388,7 @@ mod tests {
                 secret_key: sk.clone(),
                 bind_addr: Some("127.0.0.1:0".parse().unwrap()),
                 disable_relays: true,
+                relay_token: None,
             },
             &trust,
         )
@@ -414,6 +416,7 @@ mod tests {
                 secret_key: sk,
                 bind_addr: Some("127.0.0.1:0".parse().unwrap()),
                 disable_relays: true,
+                relay_token: None,
             },
             &trust,
         )

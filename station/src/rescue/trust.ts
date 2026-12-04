@@ -88,6 +88,13 @@ export const rescueDirectAddrsPath = (data: string) => join(rescueDir(data), "di
 export const rescueTrustPath = (data: string) => join(rescueDir(data), "trust.json");
 export const rescueTrustBakPath = (data: string) => join(rescueDir(data), "trust.json.bak");
 export const rescuePeersPath = (data: string) => join(rescueDir(data), "peers.json");
+/// The station's relay token handed on to its rescue daemon (`rescueRelayToken`), which `stillfail-rescue` reads and
+/// gives its relays (station/native/rescue/src/mesh.rs): it never reads the station's key.
+export const rescueRelayTokenPath = (data: string) => join(rescueDir(data), "relay-token");
+
+/// What still.fail's relays check a token handed on by its owner's key to another endpoint against (zzj3720/iroh
+/// `iroh_relay::delegate`): `<RELAY_HAND_ON>:<endpoint id hex>:<token>`.
+export const RELAY_HAND_ON = "stillfail-relay-delegate/1";
 
 function parseStrictPort(portStr: string): { port: number } | { error: string } {
   if (portStr.length === 0 || portStr.length > 5 || !/^[0-9]+$/.test(portStr)) {
@@ -461,6 +468,66 @@ export async function readOwnRescueId(data: string): Promise<string | null> {
     return isValidRescueNodeId(raw) ? raw : null;
   } catch {
     return null;
+  }
+}
+
+/// The station's relay token handed on to its rescue daemon `rescueId`: `<token>~<the station key's signature over
+/// RELAY_HAND_ON:rescueId:token, base64url>`, which the relays take from that endpoint alone and only while the token
+/// holds.
+export function rescueRelayToken(key: StationKey, rescueId: string, token: string): string {
+  return `${token}~${Buffer.from(key.sign(`${RELAY_HAND_ON}:${rescueId}:${token}`), "hex").toString("base64url")}`;
+}
+
+/// How often the station looks whether this machine's rescue said a new id (`<data>/rescue/node_id`): one installed or
+/// given a new key after the last token came is handed it then.
+export const RESCUE_ID_LOOK_MS = 60_000;
+
+/// The station's relay token handed on to this machine's rescue daemon (mesh.ts): written to `<data>/rescue/relay-token`
+/// (0600) as each token comes, the same again too, and as the rescue's id (`<data>/rescue/node_id`) is seen to be new;
+/// nothing where the rescue said no id. The rescue keeps reaching still.fail's relays only while the last one written
+/// holds: a station stopped for longer than a token's life leaves it with none they take.
+export class RescueRelayToken {
+  #token: string | null = null;
+  #handedTo: string | null = null;
+  #writing: Promise<boolean> = Promise.resolve(false);
+  readonly #data: string;
+  readonly #key: StationKey;
+
+  constructor(data: string, key: StationKey) {
+    this.#data = data;
+    this.#key = key;
+  }
+
+  /// A token come (or the one kept, at start): handed on.
+  hand(token: string): Promise<boolean> {
+    if (token.length === 0) return this.#writing;
+    this.#token = token;
+    return this.#turn(true);
+  }
+
+  /// The rescue's id read again: handed on where it is not the one handed to.
+  look(): Promise<boolean> {
+    return this.#turn(false);
+  }
+
+  /// One write at a time, the newest token last: each runs whatever the one before it came to. One that fails leaves
+  /// the rescue handed nothing known, so the next look hands it the token again.
+  #turn(always: boolean): Promise<boolean> {
+    const run = async (): Promise<boolean> => {
+      const token = this.#token;
+      if (token === null) return false;
+      const rescueId = await readOwnRescueId(this.#data);
+      if (rescueId === null || (!always && rescueId === this.#handedTo)) return false;
+      try {
+        await writeAtomicPrivate(rescueRelayTokenPath(this.#data), Buffer.from(`${rescueRelayToken(this.#key, rescueId, token)}\n`));
+      } catch (e) {
+        this.#handedTo = null;
+        throw e;
+      }
+      this.#handedTo = rescueId;
+      return true;
+    };
+    return (this.#writing = this.#writing.catch(() => false).then(run));
   }
 }
 

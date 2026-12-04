@@ -28,6 +28,28 @@ pub fn direct_addrs_path(data: &Path) -> PathBuf {
     rescue_dir(data).join("direct_addrs.json")
 }
 
+/// The station's relay token handed on to this daemon, which the station writes as each comes (Node
+/// `station/src/rescue/trust.ts` `RescueRelayToken`, Pion `daemon_rescue.pion` `rescue_hand_relay_token`):
+/// the daemon never reads the station's key.
+pub fn relay_token_path(data: &Path) -> PathBuf {
+    rescue_dir(data).join("relay-token")
+}
+
+/// The longest relay token file read.
+const RELAY_TOKEN_MOST: u64 = 8192;
+
+/// The relay token the station handed on (`relay_token_path`): none where there is none, or it is a link, not a plain
+/// file, too long, empty or not one line of ASCII.
+pub fn read_relay_token(data: &Path) -> Option<String> {
+    let path = relay_token_path(data);
+    let meta = fs::symlink_metadata(&path).ok()?;
+    if !meta.file_type().is_file() || meta.len() > RELAY_TOKEN_MOST {
+        return None;
+    }
+    let token = fs::read_to_string(&path).ok()?.trim().to_string();
+    (!token.is_empty() && token.bytes().all(|b| b.is_ascii_graphic())).then_some(token)
+}
+
 pub fn lock_path(data: &Path) -> PathBuf {
     rescue_dir(data).join("rescue.lock")
 }
@@ -202,6 +224,28 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("sf-rescue-id-{tag}-{}", hex::encode(r)));
         fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    #[test]
+    fn reads_the_relay_token_the_station_handed_on() {
+        let data = temp_data("relay-token");
+        ensure_rescue_dir(&data).unwrap();
+        assert_eq!(read_relay_token(&data), None, "none written");
+        fs::write(relay_token_path(&data), "h.p.s~sig\n").unwrap();
+        assert_eq!(read_relay_token(&data).as_deref(), Some("h.p.s~sig"));
+        fs::write(relay_token_path(&data), "two words\n").unwrap();
+        assert_eq!(read_relay_token(&data), None, "not one token");
+        fs::write(relay_token_path(&data), "a".repeat(9000)).unwrap();
+        assert_eq!(read_relay_token(&data), None, "too long");
+        #[cfg(unix)]
+        {
+            let real = data.join("real-token");
+            fs::write(&real, "h.p.s~sig").unwrap();
+            fs::remove_file(relay_token_path(&data)).unwrap();
+            std::os::unix::fs::symlink(&real, relay_token_path(&data)).unwrap();
+            assert_eq!(read_relay_token(&data), None, "a link");
+        }
+        let _ = fs::remove_dir_all(&data);
     }
 
     #[test]
