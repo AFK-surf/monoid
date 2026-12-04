@@ -6,6 +6,7 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle | Android idle PSS |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [fe5676e89](https://github.com/AFK-surf/monoid/commit/fe5676e8945733da6b410cd4e9aa5f73f273590a) feat(pion-core): filter and group the chats list a | 0 | 0 | 0 | 32.1 |  | 30.92 | 59.37 | 125.19 | 123.86 |
 | [5f0582d7f](https://github.com/AFK-surf/monoid/commit/5f0582d7f5200ba77f2c512074c56bb593e8f08b) feat(station-host): serve member session attachmen | 0 | 0 | 0 | 32.1 |  | 30.92 | 59.37 | 125.19 | 123.86 |
 | [09d980f57](https://github.com/AFK-surf/monoid/commit/09d980f57be016ac32f81e401c05cc8f0014a9ad) feat(pion-core): carry a station's link words and  | 0 | 0 | 0 | 32.1 |  | 30.92 | 59.37 | 125.19 | 123.86 |
 | [24ac8ee58](https://github.com/AFK-surf/monoid/commit/24ac8ee588b29a822edaeb1c505c7301f3bae79a) feat(station-host): close the last four cutover ga | 0 | 0 | 0 | 32.1 |  | 30.92 | 59.37 | 125.19 | 123.86 |
@@ -45,12 +46,12 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [53dd41401](https://github.com/AFK-surf/monoid/commit/53dd414014767ae5d7f4a42ad622eedbb8383601) feat(pion/client-core): answer device.add, device. | 0 | 0 | 0 | 32.09 |  | 30.91 | 59.35 | 125.06 | 119.79 |
 | [c3d20e4e2](https://github.com/AFK-surf/monoid/commit/c3d20e4e2238ecf18d0b7bc453768fdd9560bed2) fix(station): roll back previous release and servi | 0 | 0 | 0 | 32.09 |  | 30.91 | 59.35 | 125.06 | 119.79 |
 | [0dcdf058b](https://github.com/AFK-surf/monoid/commit/0dcdf058bfcfd95602a14da596055e5ca13f4d34) feat(core,ui): add unread-only filter to chat list | 0 | 0 | 0 | 32.09 |  | 30.91 | 59.35 | 125.31 | 117.54 |
-| [766bc7a2d](https://github.com/AFK-surf/monoid/commit/766bc7a2dda523e1015ddb892a80fe82970cb2ce) fix(ci): restore same-toolchain pion-ui seed CAS b | 0 | 0 | 0 | 32.08 |  | 30.9 | 59.35 | 124.9 | 122.49 |
 
 ## Minimal framework baseline (`libs/ui` `demo`)
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [fe5676e89](https://github.com/AFK-surf/monoid/commit/fe5676e8945733da6b410cd4e9aa5f73f273590a) feat(pion-core): filter and group the chats list a | 0.63 | 0.82 | 3.18 | 4.18 | 7.79 | 2.36 | 6.58 | 57.92 |
 | [5f0582d7f](https://github.com/AFK-surf/monoid/commit/5f0582d7f5200ba77f2c512074c56bb593e8f08b) feat(station-host): serve member session attachmen | 0.63 | 0.82 | 3.18 | 4.18 | 7.79 | 2.36 | 6.58 | 66.45 |
 | [09d980f57](https://github.com/AFK-surf/monoid/commit/09d980f57be016ac32f81e401c05cc8f0014a9ad) feat(pion-core): carry a station's link words and  | 0.63 | 0.82 | 3.18 | 4.18 | 7.79 | 2.36 | 6.58 | 66.45 |
 | [24ac8ee58](https://github.com/AFK-surf/monoid/commit/24ac8ee588b29a822edaeb1c505c7301f3bae79a) feat(station-host): close the last four cutover ga | 0.63 | 0.82 | 3.18 | 4.18 | 7.79 | 2.36 | 6.58 | 58.03 |
@@ -90,4 +91,3 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [53dd41401](https://github.com/AFK-surf/monoid/commit/53dd414014767ae5d7f4a42ad622eedbb8383601) feat(pion/client-core): answer device.add, device. | 0.63 | 0.82 | 3.18 | 4.18 | 7.79 | 2.36 | 6.58 | 58.16 |
 | [c3d20e4e2](https://github.com/AFK-surf/monoid/commit/c3d20e4e2238ecf18d0b7bc453768fdd9560bed2) fix(station): roll back previous release and servi | 0.63 | 0.82 | 3.18 | 4.18 | 7.79 | 2.36 | 6.58 | 58.02 |
 | [0dcdf058b](https://github.com/AFK-surf/monoid/commit/0dcdf058bfcfd95602a14da596055e5ca13f4d34) feat(core,ui): add unread-only filter to chat list | 0.63 | 0.82 | 3.18 | 4.18 | 7.79 | 2.36 | 6.58 | 57.74 |
-| [766bc7a2d](https://github.com/AFK-surf/monoid/commit/766bc7a2dda523e1015ddb892a80fe82970cb2ce) fix(ci): restore same-toolchain pion-ui seed CAS b | 0.63 | 0.82 | 3.18 | 4.18 | 7.79 | 2.36 | 6.58 | 58.1 |
