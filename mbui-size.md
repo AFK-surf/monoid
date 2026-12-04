@@ -6,6 +6,7 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle | Android idle PSS |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [2f1da605d](https://github.com/AFK-surf/monoid/commit/2f1da605d47e3be4978b7be3295094763962efbd) fix(ios,pion,core): filter utun churn, honor still | 0 | 0 | 0 | 31.87 |  | 30.69 | 58.53 | 126.21 | 134.44 |
 | [5af8c649c](https://github.com/AFK-surf/monoid/commit/5af8c649cab32ccc2106cde3c6c2a2e92e38e4c5) feat(mesh): minimal-invasion Monoid Hub station cl | 0 | 0 | 0 | 31.87 |  | 30.69 | 58.53 | 125.98 | 126.26 |
 | [8f69869fe](https://github.com/AFK-surf/monoid/commit/8f69869fe0edb9b95a34272b48f1b06650303513) fix(station,core,pion): preserve handover names, s | 0 | 0 | 0 | 31.87 |  | 30.68 | 58.51 | 122.03 | 139.86 |
 | [c046234c4](https://github.com/AFK-surf/monoid/commit/c046234c43b22b6ba373b3125c62cea8660503a0) feat(station-host): give the relay token to the en | 0 | 0 | 0 | 31.87 |  | 30.68 | 58.51 | 126.22 | 128.58 |
@@ -45,12 +46,12 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [79e3e89b4](https://github.com/AFK-surf/monoid/commit/79e3e89b417475ddf271a44bab4735afc0ff07da) perf(mbui,pion-app): eliminate Android cold-start  | 0 | 0 | 0 | 32.1 |  | 30.91 | 59.37 | 124.9 | 130.85 |
 | [649da0a2a](https://github.com/AFK-surf/monoid/commit/649da0a2a595aa81b3b15710a56193d397fc540e) feat(client-core): take a first vault's trust on f | 0 | 0 | 0 | 32.1 |  | 30.91 | 59.37 | 124.99 | 133.48 |
 | [ebc8dc2fb](https://github.com/AFK-surf/monoid/commit/ebc8dc2fb62b65e6ae8c06840dbf572e98a42b62) fix(pion-ui): bump AFK-surf/invar pin to 0c2802fee | 0 | 0 | 0 | 32.1 |  | 30.91 | 59.37 | 124.99 | 133.48 |
-| [10179fb26](https://github.com/AFK-surf/monoid/commit/10179fb2632ffb5cd12f36e7aac97b2969a7091c) ci(ios): gate pure-Pion TestFlight on pion-ui and  | 0 | 0 | 0 | 32.1 |  | 30.91 | 59.37 | 125.08 | 151.82 |
 
 ## Minimal framework baseline (`libs/ui` `demo`)
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [2f1da605d](https://github.com/AFK-surf/monoid/commit/2f1da605d47e3be4978b7be3295094763962efbd) fix(ios,pion,core): filter utun churn, honor still | 0.63 | 0.82 | 3.18 | 4.18 | 7.79 | 2.36 | 6.58 | 57.82 |
 | [5af8c649c](https://github.com/AFK-surf/monoid/commit/5af8c649cab32ccc2106cde3c6c2a2e92e38e4c5) feat(mesh): minimal-invasion Monoid Hub station cl | 0.63 | 0.82 | 3.18 | 4.18 | 7.79 | 2.36 | 6.58 | 58.05 |
 | [8f69869fe](https://github.com/AFK-surf/monoid/commit/8f69869fe0edb9b95a34272b48f1b06650303513) fix(station,core,pion): preserve handover names, s | 0.63 | 0.82 | 3.18 | 4.18 | 7.79 | 2.36 | 6.58 | 58.05 |
 | [c046234c4](https://github.com/AFK-surf/monoid/commit/c046234c43b22b6ba373b3125c62cea8660503a0) feat(station-host): give the relay token to the en | 0.63 | 0.82 | 3.18 | 4.18 | 7.79 | 2.36 | 6.58 | 58.05 |
@@ -90,4 +91,3 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [79e3e89b4](https://github.com/AFK-surf/monoid/commit/79e3e89b417475ddf271a44bab4735afc0ff07da) perf(mbui,pion-app): eliminate Android cold-start  | 0.63 | 0.82 | 3.18 | 4.18 | 7.79 | 2.36 | 6.58 | 58.08 |
 | [649da0a2a](https://github.com/AFK-surf/monoid/commit/649da0a2a595aa81b3b15710a56193d397fc540e) feat(client-core): take a first vault's trust on f | 0.63 | 0.82 | 3.18 | 4.18 | 7.79 | 2.36 | 6.58 | 57.74 |
 | [ebc8dc2fb](https://github.com/AFK-surf/monoid/commit/ebc8dc2fb62b65e6ae8c06840dbf572e98a42b62) fix(pion-ui): bump AFK-surf/invar pin to 0c2802fee | 0.63 | 0.82 | 3.18 | 4.18 | 7.79 | 2.36 | 6.58 | 58.12 |
-| [10179fb26](https://github.com/AFK-surf/monoid/commit/10179fb2632ffb5cd12f36e7aac97b2969a7091c) ci(ios): gate pure-Pion TestFlight on pion-ui and  | 0.63 | 0.82 | 3.18 | 4.18 | 7.79 | 2.36 | 6.58 | 57.93 |
