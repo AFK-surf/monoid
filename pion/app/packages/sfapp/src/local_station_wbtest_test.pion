@@ -35,30 +35,30 @@ test "本机 Station, none here: 添加这台 Mac asks the cloud for this worksp
   t.set_app_said("local_station", "")
   sfbase::app.nav.replace(sfbase::Page::Setting(settings::Route::LocalStation))
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_15921 = t.find("本机没有单独安装的 station") is Some(_); if !(__mbt_aa_15921) { panic("assertion failed at local_station_wbtest.mbt:20: expected true") } }
+  { let __mbt_aa_15959 = t.find("本机没有单独安装的 station") is Some(_); if !(__mbt_aa_15959) { panic("assertion failed at local_station_wbtest.mbt:20: expected true") } }
   // nothing run before it is asked for
-  { let __mbt_aa_15922 = t.app_told("local_station_act"); if !(__mbt_aa_15922 == []) { panic("assert_eq failed at local_station_wbtest.mbt:22") } }
+  { let __mbt_aa_15960 = t.app_told("local_station_act"); if !(__mbt_aa_15960 == []) { panic("assert_eq failed at local_station_wbtest.mbt:22") } }
   let (x, y) = mbt_compat::opt_unwrap(t.find("添加这台 Mac"))
   t.tap(x, y)
   t.frame()
   let made = mbt_compat::arr_iter(calls).filter(fn(m) { m.name == "workspace.enroll" }).collect()
-  { let __mbt_aa_15923 = made.length(); let __mbt_aa_15924 = 1; if !(__mbt_aa_15923 == __mbt_aa_15924) { panic("assert_eq failed at local_station_wbtest.mbt:27") } }
-  { let __mbt_aa_15925 = settings::text(Some(made[0].params), "workspace") != ""; if !(__mbt_aa_15925) { panic("assertion failed at local_station_wbtest.mbt:28: expected true") } }
+  { let __mbt_aa_15961 = made.length(); let __mbt_aa_15962 = 1; if !(__mbt_aa_15961 == __mbt_aa_15962) { panic("assert_eq failed at local_station_wbtest.mbt:27") } }
+  { let __mbt_aa_15963 = settings::text(Some(made[0].params), "workspace") != ""; if !(__mbt_aa_15963) { panic("assertion failed at local_station_wbtest.mbt:28: expected true") } }
   // named as the cloud wants it (an enrollment without a name is refused: invalid_name), asked as the account the
   // workspace is reached through (none: the core refuses it, 缺少 account)
-  { let __mbt_aa_15926 = settings::text(Some(made[0].params), "name") != ""; if !(__mbt_aa_15926) { panic("assertion failed at local_station_wbtest.mbt:31: expected true") } }
-  { let __mbt_aa_15927 = settings::text(Some(made[0].params), "account") != ""; if !(__mbt_aa_15927) { panic("assertion failed at local_station_wbtest.mbt:32: expected true") } }
+  { let __mbt_aa_15964 = settings::text(Some(made[0].params), "name") != ""; if !(__mbt_aa_15964) { panic("assertion failed at local_station_wbtest.mbt:31: expected true") } }
+  { let __mbt_aa_15965 = settings::text(Some(made[0].params), "account") != ""; if !(__mbt_aa_15965) { panic("assertion failed at local_station_wbtest.mbt:32: expected true") } }
   // (the made-up core answers with its token: settings/fixture.mbt)
   t.frame()
   let acts = t.app_told("local_station_act")
-  { let __mbt_aa_15928 = acts.length(); let __mbt_aa_15929 = 1; if !(__mbt_aa_15928 == __mbt_aa_15929) { panic("assert_eq failed at local_station_wbtest.mbt:36") } }
+  { let __mbt_aa_15966 = acts.length(); let __mbt_aa_15967 = 1; if !(__mbt_aa_15966 == __mbt_aa_15967) { panic("assert_eq failed at local_station_wbtest.mbt:36") } }
   let (verb, ask) = local_ask_of(acts[0])
-  { let __mbt_aa_15930 = verb; let __mbt_aa_15931 = "install"; if !(__mbt_aa_15930 == __mbt_aa_15931) { panic("assert_eq failed at local_station_wbtest.mbt:38") } }
-  { let __mbt_aa_15932 = settings::text(ask, "token"); let __mbt_aa_15933 = "made-up"; if !(__mbt_aa_15932 == __mbt_aa_15933) { panic("assert_eq failed at local_station_wbtest.mbt:39") } }
-  { let __mbt_aa_15934 = settings::text(ask, "channel"); let __mbt_aa_15935 = "stable"; if !(__mbt_aa_15934 == __mbt_aa_15935) { panic("assert_eq failed at local_station_wbtest.mbt:40") } }
-  { let __mbt_aa_15936 = settings::text(ask, "origin").starts_with("http"); if !(__mbt_aa_15936) { panic("assertion failed at local_station_wbtest.mbt:41: expected true") } }
+  { let __mbt_aa_15968 = verb; let __mbt_aa_15969 = "install"; if !(__mbt_aa_15968 == __mbt_aa_15969) { panic("assert_eq failed at local_station_wbtest.mbt:38") } }
+  { let __mbt_aa_15970 = settings::text(ask, "token"); let __mbt_aa_15971 = "made-up"; if !(__mbt_aa_15970 == __mbt_aa_15971) { panic("assert_eq failed at local_station_wbtest.mbt:39") } }
+  { let __mbt_aa_15972 = settings::text(ask, "channel"); let __mbt_aa_15973 = "stable"; if !(__mbt_aa_15972 == __mbt_aa_15973) { panic("assert_eq failed at local_station_wbtest.mbt:40") } }
+  { let __mbt_aa_15974 = settings::text(ask, "origin").starts_with("http"); if !(__mbt_aa_15974) { panic("assertion failed at local_station_wbtest.mbt:41: expected true") } }
   // (the fixture's workspace not in safe mode: its answer has no lock, so none is pinned)
-  { let __mbt_aa_15937 = settings::field(ask, "lock") is Option::None; if !(__mbt_aa_15937) { panic("assertion failed at local_station_wbtest.mbt:43: expected true") } }
+  { let __mbt_aa_15975 = settings::field(ask, "lock") is Option::None; if !(__mbt_aa_15975) { panic("assertion failed at local_station_wbtest.mbt:43: expected true") } }
 }
 
 ///|
@@ -67,7 +67,7 @@ test "添加这台 Mac in a workspace in safe mode: the installer is handed the 
   new_run()
   let base = sffixture::fixture("home")
   let hash = "3b9f0c2e7d41a8566e0f1c2d3e4f5a6b7c8d9e0f1a2b3c4d5e6f708192a3b4c5"
-  let src : sfbase::Source = { let __mbt_su_b_15938 : sfbase::Source = base; sfbase::Source::{ topic_read: __mbt_su_b_15938.topic_read, topic_key: __mbt_su_b_15938.topic_key, topic_keyed: __mbt_su_b_15938.topic_keyed, topic_scope: __mbt_su_b_15938.topic_scope, topic_alive: __mbt_su_b_15938.topic_alive, topic_lease_own: __mbt_su_b_15938.topic_lease_own, waits: __mbt_su_b_15938.waits, generation: __mbt_su_b_15938.generation, call: fn(name, params, done) {
+  let src : sfbase::Source = { let __mbt_su_b_15976 : sfbase::Source = base; sfbase::Source::{ topic_read: __mbt_su_b_15976.topic_read, topic_key: __mbt_su_b_15976.topic_key, topic_keyed: __mbt_su_b_15976.topic_keyed, topic_scope: __mbt_su_b_15976.topic_scope, topic_alive: __mbt_su_b_15976.topic_alive, topic_lease_own: __mbt_su_b_15976.topic_lease_own, waits: __mbt_su_b_15976.waits, generation: __mbt_su_b_15976.generation, call: fn(name, params, done) {
     calls.push(Made::{ name: name, params: params, bytes: Option::None, done: done })
     if name == "workspace.enroll" {
       // (as the core's views/lock.ts `enrolled` answers in a locked workspace)
@@ -75,7 +75,7 @@ test "添加这台 Mac in a workspace in safe mode: the installer is handed the 
     } else {
       (base.call)(name, params, done)
     }
-  }, call_bytes: __mbt_su_b_15938.call_bytes, read_bytes: __mbt_su_b_15938.read_bytes, read_going: __mbt_su_b_15938.read_going, stream: __mbt_su_b_15938.stream, cancel: __mbt_su_b_15938.cancel, sign_in: __mbt_su_b_15938.sign_in, signing_in: __mbt_su_b_15938.signing_in, sign_in_step: __mbt_su_b_15938.sign_in_step, picture: __mbt_su_b_15938.picture, picture_waits: __mbt_su_b_15938.picture_waits, fatal: __mbt_su_b_15938.fatal, file: __mbt_su_b_15938.file, poster: __mbt_su_b_15938.poster, draft_picture: __mbt_su_b_15938.draft_picture, images: __mbt_su_b_15938.images, now: __mbt_su_b_15938.now, leave: __mbt_su_b_15938.leave, release: __mbt_su_b_15938.release, refresh: __mbt_su_b_15938.refresh, read_only: __mbt_su_b_15938.read_only, reads_ahead: __mbt_su_b_15938.reads_ahead, asks_devices: __mbt_su_b_15938.asks_devices, asks_outline: __mbt_su_b_15938.asks_outline, switches_ahead: __mbt_su_b_15938.switches_ahead, asks_station_updates: __mbt_su_b_15938.asks_station_updates, asks_station_move: __mbt_su_b_15938.asks_station_move, asks_station_workspaces: __mbt_su_b_15938.asks_station_workspaces, asks_terminals: __mbt_su_b_15938.asks_terminals, asks_agent_rates: __mbt_su_b_15938.asks_agent_rates, swr_views: __mbt_su_b_15938.swr_views, gates_opens: __mbt_su_b_15938.gates_opens } }
+  }, call_bytes: __mbt_su_b_15976.call_bytes, read_bytes: __mbt_su_b_15976.read_bytes, read_going: __mbt_su_b_15976.read_going, stream: __mbt_su_b_15976.stream, cancel: __mbt_su_b_15976.cancel, sign_in: __mbt_su_b_15976.sign_in, signing_in: __mbt_su_b_15976.signing_in, sign_in_step: __mbt_su_b_15976.sign_in_step, picture: __mbt_su_b_15976.picture, picture_waits: __mbt_su_b_15976.picture_waits, fatal: __mbt_su_b_15976.fatal, file: __mbt_su_b_15976.file, poster: __mbt_su_b_15976.poster, draft_picture: __mbt_su_b_15976.draft_picture, images: __mbt_su_b_15976.images, now: __mbt_su_b_15976.now, leave: __mbt_su_b_15976.leave, release: __mbt_su_b_15976.release, refresh: __mbt_su_b_15976.refresh, read_only: __mbt_su_b_15976.read_only, reads_ahead: __mbt_su_b_15976.reads_ahead, asks_devices: __mbt_su_b_15976.asks_devices, asks_outline: __mbt_su_b_15976.asks_outline, switches_ahead: __mbt_su_b_15976.switches_ahead, asks_station_updates: __mbt_su_b_15976.asks_station_updates, asks_station_move: __mbt_su_b_15976.asks_station_move, asks_station_workspaces: __mbt_su_b_15976.asks_station_workspaces, asks_terminals: __mbt_su_b_15976.asks_terminals, asks_agent_rates: __mbt_su_b_15976.asks_agent_rates, swr_views: __mbt_su_b_15976.swr_views, gates_opens: __mbt_su_b_15976.gates_opens } }
   let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=1280.0, h=800.0, loc="src/sfapp/local_station_wbtest.mbt:64:11-64:89@stillfail")
   t.set_app_said("local_station", "")
   sfbase::app.nav.replace(sfbase::Page::Setting(settings::Route::LocalStation))
@@ -84,11 +84,11 @@ test "添加这台 Mac in a workspace in safe mode: the installer is handed the 
   t.tap(x, y)
   t.frame()
   let acts = t.app_told("local_station_act")
-  { let __mbt_aa_15939 = acts.length(); let __mbt_aa_15940 = 1; if !(__mbt_aa_15939 == __mbt_aa_15940) { panic("assert_eq failed at local_station_wbtest.mbt:72") } }
+  { let __mbt_aa_15977 = acts.length(); let __mbt_aa_15978 = 1; if !(__mbt_aa_15977 == __mbt_aa_15978) { panic("assert_eq failed at local_station_wbtest.mbt:72") } }
   let (verb, ask) = local_ask_of(acts[0])
-  { let __mbt_aa_15941 = verb; let __mbt_aa_15942 = "install"; if !(__mbt_aa_15941 == __mbt_aa_15942) { panic("assert_eq failed at local_station_wbtest.mbt:74") } }
-  { let __mbt_aa_15943 = settings::text(ask, "token"); let __mbt_aa_15944 = "made-up"; if !(__mbt_aa_15943 == __mbt_aa_15944) { panic("assert_eq failed at local_station_wbtest.mbt:75") } }
-  { let __mbt_aa_15945 = settings::text(ask, "lock"); let __mbt_aa_15946 = hash; if !(__mbt_aa_15945 == __mbt_aa_15946) { panic("assert_eq failed at local_station_wbtest.mbt:76") } }
+  { let __mbt_aa_15979 = verb; let __mbt_aa_15980 = "install"; if !(__mbt_aa_15979 == __mbt_aa_15980) { panic("assert_eq failed at local_station_wbtest.mbt:74") } }
+  { let __mbt_aa_15981 = settings::text(ask, "token"); let __mbt_aa_15982 = "made-up"; if !(__mbt_aa_15981 == __mbt_aa_15982) { panic("assert_eq failed at local_station_wbtest.mbt:75") } }
+  { let __mbt_aa_15983 = settings::text(ask, "lock"); let __mbt_aa_15984 = hash; if !(__mbt_aa_15983 == __mbt_aa_15984) { panic("assert_eq failed at local_station_wbtest.mbt:76") } }
 }
 
 ///|
@@ -103,7 +103,7 @@ test "添加这台 Mac names the station after this machine, its .local cut" {
   t.tap(x, y)
   t.frame()
   let made = mbt_compat::arr_iter(calls).filter(fn(m) { m.name == "workspace.enroll" }).collect()
-  { let __mbt_aa_15947 = settings::text(Some(made[0].params), "name"); let __mbt_aa_15948 = "Pengs-Mac-Mini-2"; if !(__mbt_aa_15947 == __mbt_aa_15948) { panic("assert_eq failed at local_station_wbtest.mbt:91") } }
+  { let __mbt_aa_15985 = settings::text(Some(made[0].params), "name"); let __mbt_aa_15986 = "Pengs-Mac-Mini-2"; if !(__mbt_aa_15985 == __mbt_aa_15986) { panic("assert_eq failed at local_station_wbtest.mbt:91") } }
 }
 
 ///|
@@ -111,14 +111,14 @@ test "添加这台 Mac refused by the cloud: said why, nothing installed" {
   let calls : Array[Made] = []
   new_run()
   let base = sffixture::fixture("home")
-  let src : sfbase::Source = { let __mbt_su_b_15949 : sfbase::Source = base; sfbase::Source::{ topic_read: __mbt_su_b_15949.topic_read, topic_key: __mbt_su_b_15949.topic_key, topic_keyed: __mbt_su_b_15949.topic_keyed, topic_scope: __mbt_su_b_15949.topic_scope, topic_alive: __mbt_su_b_15949.topic_alive, topic_lease_own: __mbt_su_b_15949.topic_lease_own, waits: __mbt_su_b_15949.waits, generation: __mbt_su_b_15949.generation, call: fn(name, params, done) {
+  let src : sfbase::Source = { let __mbt_su_b_15987 : sfbase::Source = base; sfbase::Source::{ topic_read: __mbt_su_b_15987.topic_read, topic_key: __mbt_su_b_15987.topic_key, topic_keyed: __mbt_su_b_15987.topic_keyed, topic_scope: __mbt_su_b_15987.topic_scope, topic_alive: __mbt_su_b_15987.topic_alive, topic_lease_own: __mbt_su_b_15987.topic_lease_own, waits: __mbt_su_b_15987.waits, generation: __mbt_su_b_15987.generation, call: fn(name, params, done) {
     calls.push(Made::{ name: name, params: params, bytes: Option::None, done: done })
     if name == "workspace.enroll" {
       done(Err(mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("code", mbt_compat::MbtJson::String("forbidden")), ("message", mbt_compat::MbtJson::String("只有 owner 和 admin 可以添加 station"))]))))
     } else {
       (base.call)(name, params, done)
     }
-  }, call_bytes: __mbt_su_b_15949.call_bytes, read_bytes: __mbt_su_b_15949.read_bytes, read_going: __mbt_su_b_15949.read_going, stream: __mbt_su_b_15949.stream, cancel: __mbt_su_b_15949.cancel, sign_in: __mbt_su_b_15949.sign_in, signing_in: __mbt_su_b_15949.signing_in, sign_in_step: __mbt_su_b_15949.sign_in_step, picture: __mbt_su_b_15949.picture, picture_waits: __mbt_su_b_15949.picture_waits, fatal: __mbt_su_b_15949.fatal, file: __mbt_su_b_15949.file, poster: __mbt_su_b_15949.poster, draft_picture: __mbt_su_b_15949.draft_picture, images: __mbt_su_b_15949.images, now: __mbt_su_b_15949.now, leave: __mbt_su_b_15949.leave, release: __mbt_su_b_15949.release, refresh: __mbt_su_b_15949.refresh, read_only: __mbt_su_b_15949.read_only, reads_ahead: __mbt_su_b_15949.reads_ahead, asks_devices: __mbt_su_b_15949.asks_devices, asks_outline: __mbt_su_b_15949.asks_outline, switches_ahead: __mbt_su_b_15949.switches_ahead, asks_station_updates: __mbt_su_b_15949.asks_station_updates, asks_station_move: __mbt_su_b_15949.asks_station_move, asks_station_workspaces: __mbt_su_b_15949.asks_station_workspaces, asks_terminals: __mbt_su_b_15949.asks_terminals, asks_agent_rates: __mbt_su_b_15949.asks_agent_rates, swr_views: __mbt_su_b_15949.swr_views, gates_opens: __mbt_su_b_15949.gates_opens } }
+  }, call_bytes: __mbt_su_b_15987.call_bytes, read_bytes: __mbt_su_b_15987.read_bytes, read_going: __mbt_su_b_15987.read_going, stream: __mbt_su_b_15987.stream, cancel: __mbt_su_b_15987.cancel, sign_in: __mbt_su_b_15987.sign_in, signing_in: __mbt_su_b_15987.signing_in, sign_in_step: __mbt_su_b_15987.sign_in_step, picture: __mbt_su_b_15987.picture, picture_waits: __mbt_su_b_15987.picture_waits, fatal: __mbt_su_b_15987.fatal, file: __mbt_su_b_15987.file, poster: __mbt_su_b_15987.poster, draft_picture: __mbt_su_b_15987.draft_picture, images: __mbt_su_b_15987.images, now: __mbt_su_b_15987.now, leave: __mbt_su_b_15987.leave, release: __mbt_su_b_15987.release, refresh: __mbt_su_b_15987.refresh, read_only: __mbt_su_b_15987.read_only, reads_ahead: __mbt_su_b_15987.reads_ahead, asks_devices: __mbt_su_b_15987.asks_devices, asks_outline: __mbt_su_b_15987.asks_outline, switches_ahead: __mbt_su_b_15987.switches_ahead, asks_station_updates: __mbt_su_b_15987.asks_station_updates, asks_station_move: __mbt_su_b_15987.asks_station_move, asks_station_workspaces: __mbt_su_b_15987.asks_station_workspaces, asks_terminals: __mbt_su_b_15987.asks_terminals, asks_agent_rates: __mbt_su_b_15987.asks_agent_rates, swr_views: __mbt_su_b_15987.swr_views, gates_opens: __mbt_su_b_15987.gates_opens } }
   let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=1280.0, h=800.0, loc="src/sfapp/local_station_wbtest.mbt:110:11-110:89@stillfail")
   t.set_app_said("local_station", "")
   sfbase::app.nav.replace(sfbase::Page::Setting(settings::Route::LocalStation))
@@ -126,8 +126,8 @@ test "添加这台 Mac refused by the cloud: said why, nothing installed" {
   let (x, y) = mbt_compat::opt_unwrap(t.find("添加这台 Mac"))
   t.tap(x, y)
   t.frame()
-  { let __mbt_aa_15950 = sfbase::app.toast.get().words; let __mbt_aa_15951 = "无法添加这台 Mac：只有 owner 和 admin 可以添加 station"; if !(__mbt_aa_15950 == __mbt_aa_15951) { panic("assert_eq failed at local_station_wbtest.mbt:117") } }
-  { let __mbt_aa_15952 = t.app_told("local_station_act"); if !(__mbt_aa_15952 == []) { panic("assert_eq failed at local_station_wbtest.mbt:118") } }
+  { let __mbt_aa_15988 = sfbase::app.toast.get().words; let __mbt_aa_15989 = "无法添加这台 Mac：只有 owner 和 admin 可以添加 station"; if !(__mbt_aa_15988 == __mbt_aa_15989) { panic("assert_eq failed at local_station_wbtest.mbt:117") } }
+  { let __mbt_aa_15990 = t.app_told("local_station_act"); if !(__mbt_aa_15990 == []) { panic("assert_eq failed at local_station_wbtest.mbt:118") } }
 }
 
 ///|
@@ -139,16 +139,16 @@ test "添加 station's sheet offers 添加这台 Mac while this machine has none
   t.run_for(ui::move_most_ms)
   t.click(.Button, label="添加 station")
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_15953 = t.find("也可以直接添加这台 Mac：在这里下载 station 并加入这个 workspace，不用到终端里执行命令。") is Some(_); if !(__mbt_aa_15953) { panic("assertion failed at local_station_wbtest.mbt:130: expected true") } }
+  { let __mbt_aa_15991 = t.find("也可以直接添加这台 Mac：在这里下载 station 并加入这个 workspace，不用到终端里执行命令。") is Some(_); if !(__mbt_aa_15991) { panic("assertion failed at local_station_wbtest.mbt:130: expected true") } }
   t.click(.Button, label="添加这台 Mac")
   t.run_for(ui::move_most_ms)
   let made = mbt_compat::arr_iter(calls).filter(fn(m) { m.name == "workspace.enroll" }).collect()
-  { let __mbt_aa_15954 = made.length(); let __mbt_aa_15955 = 1; if !(__mbt_aa_15954 == __mbt_aa_15955) { panic("assert_eq failed at local_station_wbtest.mbt:134") } }
-  { let __mbt_aa_15956 = settings::text(Some(made[0].params), "name") != ""; if !(__mbt_aa_15956) { panic("assertion failed at local_station_wbtest.mbt:135: expected true") } }
+  { let __mbt_aa_15992 = made.length(); let __mbt_aa_15993 = 1; if !(__mbt_aa_15992 == __mbt_aa_15993) { panic("assert_eq failed at local_station_wbtest.mbt:134") } }
+  { let __mbt_aa_15994 = settings::text(Some(made[0].params), "name") != ""; if !(__mbt_aa_15994) { panic("assertion failed at local_station_wbtest.mbt:135: expected true") } }
   let acts = t.app_told("local_station_act")
-  { let __mbt_aa_15957 = acts.length(); let __mbt_aa_15958 = 1; if !(__mbt_aa_15957 == __mbt_aa_15958) { panic("assert_eq failed at local_station_wbtest.mbt:137") } }
-  { let __mbt_aa_15959 = local_ask_of(acts[0]).0; let __mbt_aa_15960 = "install"; if !(__mbt_aa_15959 == __mbt_aa_15960) { panic("assert_eq failed at local_station_wbtest.mbt:138") } }
-  { let __mbt_aa_15961 = t.find("本机 Station") is Some(_); if !(__mbt_aa_15961) { panic("assertion failed at local_station_wbtest.mbt:139: expected true") } }
+  { let __mbt_aa_15995 = acts.length(); let __mbt_aa_15996 = 1; if !(__mbt_aa_15995 == __mbt_aa_15996) { panic("assert_eq failed at local_station_wbtest.mbt:137") } }
+  { let __mbt_aa_15997 = local_ask_of(acts[0]).0; let __mbt_aa_15998 = "install"; if !(__mbt_aa_15997 == __mbt_aa_15998) { panic("assert_eq failed at local_station_wbtest.mbt:138") } }
+  { let __mbt_aa_15999 = t.find("本机 Station") is Some(_); if !(__mbt_aa_15999) { panic("assertion failed at local_station_wbtest.mbt:139: expected true") } }
 }
 
 ///|
@@ -162,8 +162,8 @@ test "添加 station's sheet: no 添加这台 Mac where this machine has a stati
   t.run_for(ui::move_most_ms)
   t.click(.Button, label="添加 station")
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_15962 = t.find("生成命令") is Some(_); if !(__mbt_aa_15962) { panic("assertion failed at local_station_wbtest.mbt:154: expected true") } }
-  { let __mbt_aa_15963 = t.find("添加这台 Mac") is Option::None; if !(__mbt_aa_15963) { panic("assertion failed at local_station_wbtest.mbt:155: expected true") } }
+  { let __mbt_aa_16000 = t.find("生成命令") is Some(_); if !(__mbt_aa_16000) { panic("assertion failed at local_station_wbtest.mbt:154: expected true") } }
+  { let __mbt_aa_16001 = t.find("添加这台 Mac") is Option::None; if !(__mbt_aa_16001) { panic("assertion failed at local_station_wbtest.mbt:155: expected true") } }
 }
 
 ///|
@@ -181,11 +181,11 @@ test "本机 Station: the one here brought up to the latest release from its car
   t.tap(x, y)
   t.frame()
   let acts = t.app_told("local_station_act")
-  { let __mbt_aa_15964 = acts.length(); let __mbt_aa_15965 = 1; if !(__mbt_aa_15964 == __mbt_aa_15965) { panic("assert_eq failed at local_station_wbtest.mbt:174") } }
+  { let __mbt_aa_16002 = acts.length(); let __mbt_aa_16003 = 1; if !(__mbt_aa_16002 == __mbt_aa_16003) { panic("assert_eq failed at local_station_wbtest.mbt:174") } }
   let (verb, ask) = local_ask_of(acts[0])
-  { let __mbt_aa_15966 = verb; let __mbt_aa_15967 = "update"; if !(__mbt_aa_15966 == __mbt_aa_15967) { panic("assert_eq failed at local_station_wbtest.mbt:176") } }
-  { let __mbt_aa_15968 = settings::text(ask, "token"); let __mbt_aa_15969 = ""; if !(__mbt_aa_15968 == __mbt_aa_15969) { panic("assert_eq failed at local_station_wbtest.mbt:177") } }
-  { let __mbt_aa_15970 = settings::field(ask, "lock") is Option::None; if !(__mbt_aa_15970) { panic("assertion failed at local_station_wbtest.mbt:178: expected true") } }
+  { let __mbt_aa_16004 = verb; let __mbt_aa_16005 = "update"; if !(__mbt_aa_16004 == __mbt_aa_16005) { panic("assert_eq failed at local_station_wbtest.mbt:176") } }
+  { let __mbt_aa_16006 = settings::text(ask, "token"); let __mbt_aa_16007 = ""; if !(__mbt_aa_16006 == __mbt_aa_16007) { panic("assert_eq failed at local_station_wbtest.mbt:177") } }
+  { let __mbt_aa_16008 = settings::field(ask, "lock") is Option::None; if !(__mbt_aa_16008) { panic("assertion failed at local_station_wbtest.mbt:178: expected true") } }
 }
 
 ///|
@@ -197,10 +197,10 @@ test "本机 Station while the installer runs: how far, as a bar and its percent
   ))
   sfbase::app.nav.replace(sfbase::Page::Setting(settings::Route::LocalStation))
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_15971 = t.find("正在下载并安装 · 42%") is Some(_); if !(__mbt_aa_15971) { panic("assertion failed at local_station_wbtest.mbt:191: expected true") } }
-  { let __mbt_aa_15972 = t.find("正在下载 still.fail station") is Some(_); if !(__mbt_aa_15972) { panic("assertion failed at local_station_wbtest.mbt:192: expected true") } }
+  { let __mbt_aa_16009 = t.find("正在下载并安装 · 42%") is Some(_); if !(__mbt_aa_16009) { panic("assertion failed at local_station_wbtest.mbt:191: expected true") } }
+  { let __mbt_aa_16010 = t.find("正在下载 still.fail station") is Some(_); if !(__mbt_aa_16010) { panic("assertion failed at local_station_wbtest.mbt:192: expected true") } }
   // nothing to tap while it runs
-  { let __mbt_aa_15973 = t.find("添加这台 Mac") is Option::None; if !(__mbt_aa_15973) { panic("assertion failed at local_station_wbtest.mbt:194: expected true") } }
+  { let __mbt_aa_16011 = t.find("添加这台 Mac") is Option::None; if !(__mbt_aa_16011) { panic("assertion failed at local_station_wbtest.mbt:194: expected true") } }
 }
 
 ///|
@@ -222,11 +222,11 @@ test "built in still.fail's desktop app's place, the station that app ran here i
   t.set_app_said("local_station", desktop_apps_station(mbt_compat::ordered_map_new()))
   sfbase::local_station_carry_on()
   let acts = t.app_told("local_station_act")
-  { let __mbt_aa_15974 = acts.length(); let __mbt_aa_15975 = 1; if !(__mbt_aa_15974 == __mbt_aa_15975) { panic("assert_eq failed at local_station_wbtest.mbt:220") } }
+  { let __mbt_aa_16012 = acts.length(); let __mbt_aa_16013 = 1; if !(__mbt_aa_16012 == __mbt_aa_16013) { panic("assert_eq failed at local_station_wbtest.mbt:220") } }
   let (verb, ask) = local_ask_of(acts[0])
-  { let __mbt_aa_15976 = verb; let __mbt_aa_15977 = "update"; if !(__mbt_aa_15976 == __mbt_aa_15977) { panic("assert_eq failed at local_station_wbtest.mbt:222") } }
-  { let __mbt_aa_15978 = settings::text(ask, "token"); let __mbt_aa_15979 = ""; if !(__mbt_aa_15978 == __mbt_aa_15979) { panic("assert_eq failed at local_station_wbtest.mbt:223") } }
-  { let __mbt_aa_15980 = settings::text(ask, "channel"); let __mbt_aa_15981 = "stable"; if !(__mbt_aa_15980 == __mbt_aa_15981) { panic("assert_eq failed at local_station_wbtest.mbt:224") } }
+  { let __mbt_aa_16014 = verb; let __mbt_aa_16015 = "update"; if !(__mbt_aa_16014 == __mbt_aa_16015) { panic("assert_eq failed at local_station_wbtest.mbt:222") } }
+  { let __mbt_aa_16016 = settings::text(ask, "token"); let __mbt_aa_16017 = ""; if !(__mbt_aa_16016 == __mbt_aa_16017) { panic("assert_eq failed at local_station_wbtest.mbt:223") } }
+  { let __mbt_aa_16018 = settings::text(ask, "channel"); let __mbt_aa_16019 = "stable"; if !(__mbt_aa_16018 == __mbt_aa_16019) { panic("assert_eq failed at local_station_wbtest.mbt:224") } }
 }
 
 ///|
@@ -241,7 +241,7 @@ test "a station carried on only when still.fail's desktop app alone ran it" {
     t.set_app_said("local_station", desktop_apps_station(more))
     sfbase::local_station_carry_on()
     if t.app_told("local_station_act") != [] {
-      { let __mbt_aa_15982 = "carried on, \{why}"; panic("abort: fail at local_station_wbtest.mbt:247: " + __mbt_aa_15982) }
+      { let __mbt_aa_16020 = "carried on, \{why}"; panic("abort: fail at local_station_wbtest.mbt:247: " + __mbt_aa_16020) }
     }
   }
   // nor by an app of its own (still.fail mbui), whatever is here
@@ -250,7 +250,7 @@ test "a station carried on only when still.fail's desktop app alone ran it" {
   let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=1280.0, h=800.0, loc="src/sfapp/local_station_wbtest.mbt:253:11-253:89@stillfail")
   t.set_app_said("local_station", desktop_apps_station(mbt_compat::ordered_map_new()))
   sfbase::local_station_carry_on()
-  { let __mbt_aa_15983 = t.app_told("local_station_act"); if !(__mbt_aa_15983 == []) { panic("assert_eq failed at local_station_wbtest.mbt:256") } }
+  { let __mbt_aa_16021 = t.app_told("local_station_act"); if !(__mbt_aa_16021 == []) { panic("assert_eq failed at local_station_wbtest.mbt:256") } }
 }
 
 ///|
@@ -261,17 +261,17 @@ test "添加 station's sheet offers 添加这台 Mac when local data exists but 
     let (label, ws) = one
     let calls : Array[Made] = []
     let t = wide_tester(calls)
-    t.set_app_said("local_station", ({ let __mbt_asc_15984 : mbt_compat::MbtJson = mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("data", mbt_compat::MbtJson::String("/Users/test/.stillfail")), ("runner", mbt_compat::MbtJson::String("none")), ("installed", mbt_compat::MbtJson::True), ("workspace", ws)])); __mbt_asc_15984 }).stringify())
+    t.set_app_said("local_station", ({ let __mbt_asc_16022 : mbt_compat::MbtJson = mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("data", mbt_compat::MbtJson::String("/Users/test/.stillfail")), ("runner", mbt_compat::MbtJson::String("none")), ("installed", mbt_compat::MbtJson::True), ("workspace", ws)])); __mbt_asc_16022 }).stringify())
     sfbase::app.nav.replace(.Place("stations"))
     t.run_for(ui::move_most_ms)
     t.click(.Button, label="添加 station")
     t.run_for(ui::move_most_ms)
-    { let __mbt_aa_15985 = t.find("把本机已有的 station 加入这个 workspace") is Some(_); let __mbt_aa_15986 : String = label; if !(__mbt_aa_15985) { panic("assertion failed at local_station_wbtest.mbt:278: " + __mbt_aa_15986) } }
+    { let __mbt_aa_16023 = t.find("把本机已有的 station 加入这个 workspace") is Some(_); let __mbt_aa_16024 : String = label; if !(__mbt_aa_16023) { panic("assertion failed at local_station_wbtest.mbt:278: " + __mbt_aa_16024) } }
     t.click(.Button, label="添加这台 Mac")
     t.run_for(ui::move_most_ms)
     let made = mbt_compat::arr_iter(calls).filter(fn(m) { m.name == "workspace.enroll" }).collect()
-    { let __mbt_aa_15987 = made.length(); let __mbt_aa_15988 = 1; let __mbt_aa_15989 : String = label; if !(__mbt_aa_15987 == __mbt_aa_15988) { panic("assert_eq failed at local_station_wbtest.mbt:282" + ": " + __mbt_aa_15989) } }
-    { let __mbt_aa_15990 = sfbase::app.nav.top() == sfbase::Page::Setting(settings::Route::LocalStation); let __mbt_aa_15991 : String = label; if !(__mbt_aa_15990) { panic("assertion failed at local_station_wbtest.mbt:283: " + __mbt_aa_15991) } }
+    { let __mbt_aa_16025 = made.length(); let __mbt_aa_16026 = 1; let __mbt_aa_16027 : String = label; if !(__mbt_aa_16025 == __mbt_aa_16026) { panic("assert_eq failed at local_station_wbtest.mbt:282" + ": " + __mbt_aa_16027) } }
+    { let __mbt_aa_16028 = sfbase::app.nav.top() == sfbase::Page::Setting(settings::Route::LocalStation); let __mbt_aa_16029 : String = label; if !(__mbt_aa_16028) { panic("assertion failed at local_station_wbtest.mbt:283: " + __mbt_aa_16029) } }
   }
 }
 
@@ -280,56 +280,56 @@ test "添加 station's sheet joins via station.join when this machine is online 
   new_run()
   let calls : Array[Made] = []
   let base = sffixture::fixture("home")
-  let src = { let __mbt_su_b_15992 : sfbase::Source = base; sfbase::Source::{ topic_read: __mbt_su_b_15992.topic_read, topic_key: __mbt_su_b_15992.topic_key, topic_keyed: __mbt_su_b_15992.topic_keyed, topic_scope: __mbt_su_b_15992.topic_scope, topic_alive: __mbt_su_b_15992.topic_alive, topic_lease_own: __mbt_su_b_15992.topic_lease_own, waits: __mbt_su_b_15992.waits, generation: __mbt_su_b_15992.generation, call: fn(name, params, done) {
+  let src = { let __mbt_su_b_16030 : sfbase::Source = base; sfbase::Source::{ topic_read: __mbt_su_b_16030.topic_read, topic_key: __mbt_su_b_16030.topic_key, topic_keyed: __mbt_su_b_16030.topic_keyed, topic_scope: __mbt_su_b_16030.topic_scope, topic_alive: __mbt_su_b_16030.topic_alive, topic_lease_own: __mbt_su_b_16030.topic_lease_own, waits: __mbt_su_b_16030.waits, generation: __mbt_su_b_16030.generation, call: fn(name, params, done) {
     calls.push(Made::{ name: name, params: params, bytes: Option::None, done: done })
     if name == "station.join" {
       done(Ok(mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("joined", mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("name", mbt_compat::MbtJson::String("家里的 mini"))])))]))))
     } else {
       (base.call)(name, params, done)
     }
-  }, call_bytes: __mbt_su_b_15992.call_bytes, read_bytes: __mbt_su_b_15992.read_bytes, read_going: __mbt_su_b_15992.read_going, stream: __mbt_su_b_15992.stream, cancel: __mbt_su_b_15992.cancel, sign_in: __mbt_su_b_15992.sign_in, signing_in: __mbt_su_b_15992.signing_in, sign_in_step: __mbt_su_b_15992.sign_in_step, picture: __mbt_su_b_15992.picture, picture_waits: __mbt_su_b_15992.picture_waits, fatal: __mbt_su_b_15992.fatal, file: __mbt_su_b_15992.file, poster: __mbt_su_b_15992.poster, draft_picture: __mbt_su_b_15992.draft_picture, images: __mbt_su_b_15992.images, now: __mbt_su_b_15992.now, leave: __mbt_su_b_15992.leave, release: __mbt_su_b_15992.release, refresh: __mbt_su_b_15992.refresh, read_only: __mbt_su_b_15992.read_only, reads_ahead: __mbt_su_b_15992.reads_ahead, asks_devices: __mbt_su_b_15992.asks_devices, asks_outline: __mbt_su_b_15992.asks_outline, switches_ahead: __mbt_su_b_15992.switches_ahead, asks_station_updates: __mbt_su_b_15992.asks_station_updates, asks_station_move: __mbt_su_b_15992.asks_station_move, asks_station_workspaces: __mbt_su_b_15992.asks_station_workspaces, asks_terminals: __mbt_su_b_15992.asks_terminals, asks_agent_rates: __mbt_su_b_15992.asks_agent_rates, swr_views: __mbt_su_b_15992.swr_views, gates_opens: __mbt_su_b_15992.gates_opens } }
+  }, call_bytes: __mbt_su_b_16030.call_bytes, read_bytes: __mbt_su_b_16030.read_bytes, read_going: __mbt_su_b_16030.read_going, stream: __mbt_su_b_16030.stream, cancel: __mbt_su_b_16030.cancel, sign_in: __mbt_su_b_16030.sign_in, signing_in: __mbt_su_b_16030.signing_in, sign_in_step: __mbt_su_b_16030.sign_in_step, picture: __mbt_su_b_16030.picture, picture_waits: __mbt_su_b_16030.picture_waits, fatal: __mbt_su_b_16030.fatal, file: __mbt_su_b_16030.file, poster: __mbt_su_b_16030.poster, draft_picture: __mbt_su_b_16030.draft_picture, images: __mbt_su_b_16030.images, now: __mbt_su_b_16030.now, leave: __mbt_su_b_16030.leave, release: __mbt_su_b_16030.release, refresh: __mbt_su_b_16030.refresh, read_only: __mbt_su_b_16030.read_only, reads_ahead: __mbt_su_b_16030.reads_ahead, asks_devices: __mbt_su_b_16030.asks_devices, asks_outline: __mbt_su_b_16030.asks_outline, switches_ahead: __mbt_su_b_16030.switches_ahead, asks_station_updates: __mbt_su_b_16030.asks_station_updates, asks_station_move: __mbt_su_b_16030.asks_station_move, asks_station_workspaces: __mbt_su_b_16030.asks_station_workspaces, asks_terminals: __mbt_su_b_16030.asks_terminals, asks_agent_rates: __mbt_su_b_16030.asks_agent_rates, swr_views: __mbt_su_b_16030.swr_views, gates_opens: __mbt_su_b_16030.gates_opens } }
   let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=1280.0, h=800.0, loc="src/sfapp/local_station_wbtest.mbt:303:11-303:89@stillfail")
-  t.set_app_said("local_station", ({ let __mbt_asc_15993 : mbt_compat::MbtJson = mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("data", mbt_compat::MbtJson::String("/Users/test/.stillfail")), ("runner", mbt_compat::MbtJson::String("service")), ("installed", mbt_compat::MbtJson::True), ("workspace", mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("id", mbt_compat::MbtJson::String("ws2")), ("name", mbt_compat::MbtJson::String("个人")), ("station", mbt_compat::MbtJson::String("st9")), ("stationName", mbt_compat::MbtJson::String("家里的 mini")), ("removed", mbt_compat::MbtJson::False)])))])); __mbt_asc_15993 }).stringify())
+  t.set_app_said("local_station", ({ let __mbt_asc_16031 : mbt_compat::MbtJson = mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("data", mbt_compat::MbtJson::String("/Users/test/.stillfail")), ("runner", mbt_compat::MbtJson::String("service")), ("installed", mbt_compat::MbtJson::True), ("workspace", mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("id", mbt_compat::MbtJson::String("ws2")), ("name", mbt_compat::MbtJson::String("个人")), ("station", mbt_compat::MbtJson::String("st9")), ("stationName", mbt_compat::MbtJson::String("家里的 mini")), ("removed", mbt_compat::MbtJson::False)])))])); __mbt_asc_16031 }).stringify())
   sfbase::app.nav.replace(.Place("stations"))
   t.run_for(ui::move_most_ms)
   t.click(.Button, label="添加 station")
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_15994 = t.find("把本机已有的 station 加入这个 workspace") is Some(_); if !(__mbt_aa_15994) { panic("assertion failed at local_station_wbtest.mbt:316: expected true") } }
+  { let __mbt_aa_16032 = t.find("把本机已有的 station 加入这个 workspace") is Some(_); if !(__mbt_aa_16032) { panic("assertion failed at local_station_wbtest.mbt:316: expected true") } }
   t.click(.Button, label="添加这台 Mac")
   t.run_for(ui::move_most_ms)
   let joins = mbt_compat::arr_iter(calls).filter(fn(m) { m.name == "station.join" }).collect()
-  { let __mbt_aa_15995 = joins.length(); let __mbt_aa_15996 = 1; if !(__mbt_aa_15995 == __mbt_aa_15996) { panic("assert_eq failed at local_station_wbtest.mbt:320") } }
-  { let __mbt_aa_15997 = settings::text(Some(joins[0].params), "station"); let __mbt_aa_15998 = "ws2/st9"; if !(__mbt_aa_15997 == __mbt_aa_15998) { panic("assert_eq failed at local_station_wbtest.mbt:321") } }
-  { let __mbt_aa_15999 = settings::text(Some(joins[0].params), "workspace"); let __mbt_aa_16000 = "ws1"; if !(__mbt_aa_15999 == __mbt_aa_16000) { panic("assert_eq failed at local_station_wbtest.mbt:322") } }
-  { let __mbt_aa_16001 = mbt_compat::arr_iter(calls).filter(fn(m) { m.name == "workspace.enroll" }).collect().length(); let __mbt_aa_16002 = 0; if !(__mbt_aa_16001 == __mbt_aa_16002) { panic("assert_eq failed at local_station_wbtest.mbt:323") } }
-  { let __mbt_aa_16003 = sf::presenting(); if __mbt_aa_16003 { panic("assertion failed at local_station_wbtest.mbt:324: expected false") } }
+  { let __mbt_aa_16033 = joins.length(); let __mbt_aa_16034 = 1; if !(__mbt_aa_16033 == __mbt_aa_16034) { panic("assert_eq failed at local_station_wbtest.mbt:320") } }
+  { let __mbt_aa_16035 = settings::text(Some(joins[0].params), "station"); let __mbt_aa_16036 = "ws2/st9"; if !(__mbt_aa_16035 == __mbt_aa_16036) { panic("assert_eq failed at local_station_wbtest.mbt:321") } }
+  { let __mbt_aa_16037 = settings::text(Some(joins[0].params), "workspace"); let __mbt_aa_16038 = "ws1"; if !(__mbt_aa_16037 == __mbt_aa_16038) { panic("assert_eq failed at local_station_wbtest.mbt:322") } }
+  { let __mbt_aa_16039 = mbt_compat::arr_iter(calls).filter(fn(m) { m.name == "workspace.enroll" }).collect().length(); let __mbt_aa_16040 = 0; if !(__mbt_aa_16039 == __mbt_aa_16040) { panic("assert_eq failed at local_station_wbtest.mbt:323") } }
+  { let __mbt_aa_16041 = sf::presenting(); if __mbt_aa_16041 { panic("assertion failed at local_station_wbtest.mbt:324: expected false") } }
 }
 
 ///|
 test "添加 station's sheet disables 添加这台 Mac with reason when this machine's home needs security mode" {
   let calls : Array[Made] = []
   let t = wide_tester(calls)
-  t.set_app_said("local_station", ({ let __mbt_asc_16004 : mbt_compat::MbtJson = mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("data", mbt_compat::MbtJson::String("/Users/test/.stillfail")), ("runner", mbt_compat::MbtJson::String("service")), ("installed", mbt_compat::MbtJson::True), ("workspace", mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("id", mbt_compat::MbtJson::String("ws3")), ("name", mbt_compat::MbtJson::String("实验室")), ("station", mbt_compat::MbtJson::String("st7")), ("stationName", mbt_compat::MbtJson::String("实验机")), ("removed", mbt_compat::MbtJson::False)])))])); __mbt_asc_16004 }).stringify())
+  t.set_app_said("local_station", ({ let __mbt_asc_16042 : mbt_compat::MbtJson = mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("data", mbt_compat::MbtJson::String("/Users/test/.stillfail")), ("runner", mbt_compat::MbtJson::String("service")), ("installed", mbt_compat::MbtJson::True), ("workspace", mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("id", mbt_compat::MbtJson::String("ws3")), ("name", mbt_compat::MbtJson::String("实验室")), ("station", mbt_compat::MbtJson::String("st7")), ("stationName", mbt_compat::MbtJson::String("实验机")), ("removed", mbt_compat::MbtJson::False)])))])); __mbt_asc_16042 }).stringify())
   sfbase::app.nav.replace(.Place("stations"))
   t.run_for(ui::move_most_ms)
   t.click(.Button, label="添加 station")
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_16005 = t.find("所属 workspace「实验室」已开启安全模式，请先在当前 workspace 开启安全模式后再添加") is Some(_); if !(__mbt_aa_16005) { panic("assertion failed at local_station_wbtest.mbt:343: expected true") } }
+  { let __mbt_aa_16043 = t.find("所属 workspace「实验室」已开启安全模式，请先在当前 workspace 开启安全模式后再添加") is Some(_); if !(__mbt_aa_16043) { panic("assertion failed at local_station_wbtest.mbt:343: expected true") } }
   let btn = t.query(.Button, label="添加这台 Mac")
-  { let __mbt_aa_16006 = btn is Some(_); if !(__mbt_aa_16006) { panic("assertion failed at local_station_wbtest.mbt:345: expected true") } }
-  { let __mbt_aa_16007 = mbt_compat::opt_unwrap(btn).disabled; if !(__mbt_aa_16007) { panic("assertion failed at local_station_wbtest.mbt:346: expected true") } }
+  { let __mbt_aa_16044 = btn is Some(_); if !(__mbt_aa_16044) { panic("assertion failed at local_station_wbtest.mbt:345: expected true") } }
+  { let __mbt_aa_16045 = mbt_compat::opt_unwrap(btn).disabled; if !(__mbt_aa_16045) { panic("assertion failed at local_station_wbtest.mbt:346: expected true") } }
 }
 
 ///|
 test "添加 station's sheet hides 添加这台 Mac when station id is already in this workspace" {
   let calls : Array[Made] = []
   let t = wide_tester(calls)
-  t.set_app_said("local_station", ({ let __mbt_asc_16008 : mbt_compat::MbtJson = mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("data", mbt_compat::MbtJson::String("/Users/test/.stillfail")), ("runner", mbt_compat::MbtJson::String("service")), ("installed", mbt_compat::MbtJson::True), ("workspace", mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("id", mbt_compat::MbtJson::String("ws2")), ("name", mbt_compat::MbtJson::String("个人")), ("station", mbt_compat::MbtJson::String("st1")), ("stationName", mbt_compat::MbtJson::String("Willow")), ("removed", mbt_compat::MbtJson::False)])))])); __mbt_asc_16008 }).stringify())
+  t.set_app_said("local_station", ({ let __mbt_asc_16046 : mbt_compat::MbtJson = mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("data", mbt_compat::MbtJson::String("/Users/test/.stillfail")), ("runner", mbt_compat::MbtJson::String("service")), ("installed", mbt_compat::MbtJson::True), ("workspace", mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("id", mbt_compat::MbtJson::String("ws2")), ("name", mbt_compat::MbtJson::String("个人")), ("station", mbt_compat::MbtJson::String("st1")), ("stationName", mbt_compat::MbtJson::String("Willow")), ("removed", mbt_compat::MbtJson::False)])))])); __mbt_asc_16046 }).stringify())
   sfbase::app.nav.replace(.Place("stations"))
   t.run_for(ui::move_most_ms)
   t.click(.Button, label="添加 station")
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_16009 = t.query(.Button, label="添加这台 Mac") is Option::None; if !(__mbt_aa_16009) { panic("assertion failed at local_station_wbtest.mbt:365: expected true") } }
+  { let __mbt_aa_16047 = t.query(.Button, label="添加这台 Mac") is Option::None; if !(__mbt_aa_16047) { panic("assertion failed at local_station_wbtest.mbt:365: expected true") } }
 }
 
 ///|
@@ -374,8 +374,8 @@ test "添加 station's sheet: no 添加这台 Mac where it is in this workspace 
     t.run_for(ui::move_most_ms)
     t.click(.Button, label="添加 station")
     t.run_for(ui::move_most_ms)
-    { let __mbt_aa_16010 = t.find("生成命令") is Some(_); let __mbt_aa_16011 : String = label; if !(__mbt_aa_16010) { panic("assertion failed at local_station_wbtest.mbt:409: " + __mbt_aa_16011) } }
-    { let __mbt_aa_16012 = t.query(.Button, label="添加这台 Mac") is Option::None; let __mbt_aa_16013 : String = label; if !(__mbt_aa_16012) { panic("assertion failed at local_station_wbtest.mbt:410: " + __mbt_aa_16013) } }
+    { let __mbt_aa_16048 = t.find("生成命令") is Some(_); let __mbt_aa_16049 : String = label; if !(__mbt_aa_16048) { panic("assertion failed at local_station_wbtest.mbt:409: " + __mbt_aa_16049) } }
+    { let __mbt_aa_16050 = t.query(.Button, label="添加这台 Mac") is Option::None; let __mbt_aa_16051 : String = label; if !(__mbt_aa_16050) { panic("assertion failed at local_station_wbtest.mbt:410: " + __mbt_aa_16051) } }
   }
 }
 
@@ -388,7 +388,7 @@ test "添加 station's sheet: a rig taken out of its workspace may be added as a
   t.run_for(ui::move_most_ms)
   t.click(.Button, label="添加 station")
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_16014 = t.query(.Button, label="添加这台 Mac") is Some(_); if !(__mbt_aa_16014) { panic("assertion failed at local_station_wbtest.mbt:423: expected true") } }
+  { let __mbt_aa_16052 = t.query(.Button, label="添加这台 Mac") is Some(_); if !(__mbt_aa_16052) { panic("assertion failed at local_station_wbtest.mbt:423: expected true") } }
 }
 
 ///|
@@ -396,17 +396,17 @@ test "添加 station's sheet: this machine among joinable but its station not ru
   new_run()
   let calls : Array[Made] = []
   let base = sffixture::fixture("home")
-  let src = { let __mbt_su_b_16015 : sfbase::Source = base; sfbase::Source::{ topic_read: __mbt_su_b_16015.topic_read, topic_key: __mbt_su_b_16015.topic_key, topic_keyed: __mbt_su_b_16015.topic_keyed, topic_scope: __mbt_su_b_16015.topic_scope, topic_alive: __mbt_su_b_16015.topic_alive, topic_lease_own: __mbt_su_b_16015.topic_lease_own, waits: __mbt_su_b_16015.waits, generation: __mbt_su_b_16015.generation, call: fn(name, params, done) {
+  let src = { let __mbt_su_b_16053 : sfbase::Source = base; sfbase::Source::{ topic_read: __mbt_su_b_16053.topic_read, topic_key: __mbt_su_b_16053.topic_key, topic_keyed: __mbt_su_b_16053.topic_keyed, topic_scope: __mbt_su_b_16053.topic_scope, topic_alive: __mbt_su_b_16053.topic_alive, topic_lease_own: __mbt_su_b_16053.topic_lease_own, waits: __mbt_su_b_16053.waits, generation: __mbt_su_b_16053.generation, call: fn(name, params, done) {
     calls.push(Made::{ name: name, params: params, bytes: Option::None, done: done })
     (base.call)(name, params, done)
-  }, call_bytes: __mbt_su_b_16015.call_bytes, read_bytes: __mbt_su_b_16015.read_bytes, read_going: __mbt_su_b_16015.read_going, stream: __mbt_su_b_16015.stream, cancel: __mbt_su_b_16015.cancel, sign_in: __mbt_su_b_16015.sign_in, signing_in: __mbt_su_b_16015.signing_in, sign_in_step: __mbt_su_b_16015.sign_in_step, picture: __mbt_su_b_16015.picture, picture_waits: __mbt_su_b_16015.picture_waits, fatal: __mbt_su_b_16015.fatal, file: __mbt_su_b_16015.file, poster: __mbt_su_b_16015.poster, draft_picture: __mbt_su_b_16015.draft_picture, images: __mbt_su_b_16015.images, now: __mbt_su_b_16015.now, leave: __mbt_su_b_16015.leave, release: __mbt_su_b_16015.release, refresh: __mbt_su_b_16015.refresh, read_only: __mbt_su_b_16015.read_only, reads_ahead: __mbt_su_b_16015.reads_ahead, asks_devices: __mbt_su_b_16015.asks_devices, asks_outline: __mbt_su_b_16015.asks_outline, switches_ahead: __mbt_su_b_16015.switches_ahead, asks_station_updates: __mbt_su_b_16015.asks_station_updates, asks_station_move: __mbt_su_b_16015.asks_station_move, asks_station_workspaces: __mbt_su_b_16015.asks_station_workspaces, asks_terminals: __mbt_su_b_16015.asks_terminals, asks_agent_rates: __mbt_su_b_16015.asks_agent_rates, swr_views: __mbt_su_b_16015.swr_views, gates_opens: __mbt_su_b_16015.gates_opens } }
+  }, call_bytes: __mbt_su_b_16053.call_bytes, read_bytes: __mbt_su_b_16053.read_bytes, read_going: __mbt_su_b_16053.read_going, stream: __mbt_su_b_16053.stream, cancel: __mbt_su_b_16053.cancel, sign_in: __mbt_su_b_16053.sign_in, signing_in: __mbt_su_b_16053.signing_in, sign_in_step: __mbt_su_b_16053.sign_in_step, picture: __mbt_su_b_16053.picture, picture_waits: __mbt_su_b_16053.picture_waits, fatal: __mbt_su_b_16053.fatal, file: __mbt_su_b_16053.file, poster: __mbt_su_b_16053.poster, draft_picture: __mbt_su_b_16053.draft_picture, images: __mbt_su_b_16053.images, now: __mbt_su_b_16053.now, leave: __mbt_su_b_16053.leave, release: __mbt_su_b_16053.release, refresh: __mbt_su_b_16053.refresh, read_only: __mbt_su_b_16053.read_only, reads_ahead: __mbt_su_b_16053.reads_ahead, asks_devices: __mbt_su_b_16053.asks_devices, asks_outline: __mbt_su_b_16053.asks_outline, switches_ahead: __mbt_su_b_16053.switches_ahead, asks_station_updates: __mbt_su_b_16053.asks_station_updates, asks_station_move: __mbt_su_b_16053.asks_station_move, asks_station_workspaces: __mbt_su_b_16053.asks_station_workspaces, asks_terminals: __mbt_su_b_16053.asks_terminals, asks_agent_rates: __mbt_su_b_16053.asks_agent_rates, swr_views: __mbt_su_b_16053.swr_views, gates_opens: __mbt_su_b_16053.gates_opens } }
   let t = add_sheet_over(src, local_with(mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("id", mbt_compat::MbtJson::String("ws2")), ("name", mbt_compat::MbtJson::String("个人")), ("station", mbt_compat::MbtJson::String("st9")), ("removed", mbt_compat::MbtJson::False)]))))
   t.click(.Button, label="添加这台 Mac")
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_16016 = mbt_compat::arr_iter(calls).filter(fn(m) { m.name == "station.join" }).collect().length(); let __mbt_aa_16017 = 0; if !(__mbt_aa_16016 == __mbt_aa_16017) { panic("assert_eq failed at local_station_wbtest.mbt:441") } }
-  { let __mbt_aa_16018 = mbt_compat::arr_iter(calls).filter(fn(m) { m.name == "workspace.enroll" }).collect().length(); let __mbt_aa_16019 = 1; if !(__mbt_aa_16018 == __mbt_aa_16019) { panic("assert_eq failed at local_station_wbtest.mbt:442") } }
-  { let __mbt_aa_16020 = local_ask_of(t.app_told("local_station_act")[0]).0; let __mbt_aa_16021 = "install"; if !(__mbt_aa_16020 == __mbt_aa_16021) { panic("assert_eq failed at local_station_wbtest.mbt:443") } }
-  { let __mbt_aa_16022 = sfbase::app.nav.top() == sfbase::Page::Setting(settings::Route::LocalStation); if !(__mbt_aa_16022) { panic("assertion failed at local_station_wbtest.mbt:444: expected true") } }
+  { let __mbt_aa_16054 = mbt_compat::arr_iter(calls).filter(fn(m) { m.name == "station.join" }).collect().length(); let __mbt_aa_16055 = 0; if !(__mbt_aa_16054 == __mbt_aa_16055) { panic("assert_eq failed at local_station_wbtest.mbt:441") } }
+  { let __mbt_aa_16056 = mbt_compat::arr_iter(calls).filter(fn(m) { m.name == "workspace.enroll" }).collect().length(); let __mbt_aa_16057 = 1; if !(__mbt_aa_16056 == __mbt_aa_16057) { panic("assert_eq failed at local_station_wbtest.mbt:442") } }
+  { let __mbt_aa_16058 = local_ask_of(t.app_told("local_station_act")[0]).0; let __mbt_aa_16059 = "install"; if !(__mbt_aa_16058 == __mbt_aa_16059) { panic("assert_eq failed at local_station_wbtest.mbt:443") } }
+  { let __mbt_aa_16060 = sfbase::app.nav.top() == sfbase::Page::Setting(settings::Route::LocalStation); if !(__mbt_aa_16060) { panic("assertion failed at local_station_wbtest.mbt:444: expected true") } }
 }
 
 ///|
@@ -414,21 +414,21 @@ test "添加 station's sheet: station.join refused, said under 添加这台 Mac,
   new_run()
   let calls : Array[Made] = []
   let base = sffixture::fixture("home")
-  let src = { let __mbt_su_b_16023 : sfbase::Source = base; sfbase::Source::{ topic_read: __mbt_su_b_16023.topic_read, topic_key: __mbt_su_b_16023.topic_key, topic_keyed: __mbt_su_b_16023.topic_keyed, topic_scope: __mbt_su_b_16023.topic_scope, topic_alive: __mbt_su_b_16023.topic_alive, topic_lease_own: __mbt_su_b_16023.topic_lease_own, waits: __mbt_su_b_16023.waits, generation: __mbt_su_b_16023.generation, call: fn(name, params, done) {
+  let src = { let __mbt_su_b_16061 : sfbase::Source = base; sfbase::Source::{ topic_read: __mbt_su_b_16061.topic_read, topic_key: __mbt_su_b_16061.topic_key, topic_keyed: __mbt_su_b_16061.topic_keyed, topic_scope: __mbt_su_b_16061.topic_scope, topic_alive: __mbt_su_b_16061.topic_alive, topic_lease_own: __mbt_su_b_16061.topic_lease_own, waits: __mbt_su_b_16061.waits, generation: __mbt_su_b_16061.generation, call: fn(name, params, done) {
     calls.push(Made::{ name: name, params: params, bytes: Option::None, done: done })
     if name == "station.join" {
       done(Err(mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("code", mbt_compat::MbtJson::String("forbidden")), ("message", mbt_compat::MbtJson::String("这台 station 暂时连不上，等它上线后再试"))]))))
     } else {
       (base.call)(name, params, done)
     }
-  }, call_bytes: __mbt_su_b_16023.call_bytes, read_bytes: __mbt_su_b_16023.read_bytes, read_going: __mbt_su_b_16023.read_going, stream: __mbt_su_b_16023.stream, cancel: __mbt_su_b_16023.cancel, sign_in: __mbt_su_b_16023.sign_in, signing_in: __mbt_su_b_16023.signing_in, sign_in_step: __mbt_su_b_16023.sign_in_step, picture: __mbt_su_b_16023.picture, picture_waits: __mbt_su_b_16023.picture_waits, fatal: __mbt_su_b_16023.fatal, file: __mbt_su_b_16023.file, poster: __mbt_su_b_16023.poster, draft_picture: __mbt_su_b_16023.draft_picture, images: __mbt_su_b_16023.images, now: __mbt_su_b_16023.now, leave: __mbt_su_b_16023.leave, release: __mbt_su_b_16023.release, refresh: __mbt_su_b_16023.refresh, read_only: __mbt_su_b_16023.read_only, reads_ahead: __mbt_su_b_16023.reads_ahead, asks_devices: __mbt_su_b_16023.asks_devices, asks_outline: __mbt_su_b_16023.asks_outline, switches_ahead: __mbt_su_b_16023.switches_ahead, asks_station_updates: __mbt_su_b_16023.asks_station_updates, asks_station_move: __mbt_su_b_16023.asks_station_move, asks_station_workspaces: __mbt_su_b_16023.asks_station_workspaces, asks_terminals: __mbt_su_b_16023.asks_terminals, asks_agent_rates: __mbt_su_b_16023.asks_agent_rates, swr_views: __mbt_su_b_16023.swr_views, gates_opens: __mbt_su_b_16023.gates_opens } }
+  }, call_bytes: __mbt_su_b_16061.call_bytes, read_bytes: __mbt_su_b_16061.read_bytes, read_going: __mbt_su_b_16061.read_going, stream: __mbt_su_b_16061.stream, cancel: __mbt_su_b_16061.cancel, sign_in: __mbt_su_b_16061.sign_in, signing_in: __mbt_su_b_16061.signing_in, sign_in_step: __mbt_su_b_16061.sign_in_step, picture: __mbt_su_b_16061.picture, picture_waits: __mbt_su_b_16061.picture_waits, fatal: __mbt_su_b_16061.fatal, file: __mbt_su_b_16061.file, poster: __mbt_su_b_16061.poster, draft_picture: __mbt_su_b_16061.draft_picture, images: __mbt_su_b_16061.images, now: __mbt_su_b_16061.now, leave: __mbt_su_b_16061.leave, release: __mbt_su_b_16061.release, refresh: __mbt_su_b_16061.refresh, read_only: __mbt_su_b_16061.read_only, reads_ahead: __mbt_su_b_16061.reads_ahead, asks_devices: __mbt_su_b_16061.asks_devices, asks_outline: __mbt_su_b_16061.asks_outline, switches_ahead: __mbt_su_b_16061.switches_ahead, asks_station_updates: __mbt_su_b_16061.asks_station_updates, asks_station_move: __mbt_su_b_16061.asks_station_move, asks_station_workspaces: __mbt_su_b_16061.asks_station_workspaces, asks_terminals: __mbt_su_b_16061.asks_terminals, asks_agent_rates: __mbt_su_b_16061.asks_agent_rates, swr_views: __mbt_su_b_16061.swr_views, gates_opens: __mbt_su_b_16061.gates_opens } }
   let t = add_sheet_over(src, local_with(mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("id", mbt_compat::MbtJson::String("ws2")), ("name", mbt_compat::MbtJson::String("个人")), ("station", mbt_compat::MbtJson::String("st9")), ("removed", mbt_compat::MbtJson::False)])), runner="service"))
   t.click(.Button, label="添加这台 Mac")
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_16024 = mbt_compat::arr_iter(calls).filter(fn(m) { m.name == "station.join" }).collect().length(); let __mbt_aa_16025 = 1; if !(__mbt_aa_16024 == __mbt_aa_16025) { panic("assert_eq failed at local_station_wbtest.mbt:466") } }
-  { let __mbt_aa_16026 = t.find("这台 station 暂时连不上，等它上线后再试") is Some(_); if !(__mbt_aa_16026) { panic("assertion failed at local_station_wbtest.mbt:467: expected true") } }
-  { let __mbt_aa_16027 = sf::presenting(); if !(__mbt_aa_16027) { panic("assertion failed at local_station_wbtest.mbt:468: expected true") } }
-  { let __mbt_aa_16028 = t.app_told("local_station_act"); if !(__mbt_aa_16028 == []) { panic("assert_eq failed at local_station_wbtest.mbt:469") } }
+  { let __mbt_aa_16062 = mbt_compat::arr_iter(calls).filter(fn(m) { m.name == "station.join" }).collect().length(); let __mbt_aa_16063 = 1; if !(__mbt_aa_16062 == __mbt_aa_16063) { panic("assert_eq failed at local_station_wbtest.mbt:466") } }
+  { let __mbt_aa_16064 = t.find("这台 station 暂时连不上，等它上线后再试") is Some(_); if !(__mbt_aa_16064) { panic("assertion failed at local_station_wbtest.mbt:467: expected true") } }
+  { let __mbt_aa_16065 = sf::presenting(); if !(__mbt_aa_16065) { panic("assertion failed at local_station_wbtest.mbt:468: expected true") } }
+  { let __mbt_aa_16066 = t.app_told("local_station_act"); if !(__mbt_aa_16066 == []) { panic("assert_eq failed at local_station_wbtest.mbt:469") } }
 }
 
 ///|
@@ -441,8 +441,8 @@ test "添加 station's sheet on Windows and Linux: 添加这台电脑, its words
     t.run_for(ui::move_most_ms)
     t.click(.Button, label="添加 station")
     t.run_for(ui::move_most_ms)
-    { let __mbt_aa_16029 = t.find("也可以直接添加这台电脑：把本机已有的 station 加入这个 workspace") is Some(_); let __mbt_aa_16030 : String = "platform \{platform}"; if !(__mbt_aa_16029) { panic("assertion failed at local_station_wbtest.mbt:482: " + __mbt_aa_16030) } }
-    { let __mbt_aa_16031 = t.query(.Button, label="添加这台电脑") is Some(_); let __mbt_aa_16032 : String = "platform \{platform}"; if !(__mbt_aa_16031) { panic("assertion failed at local_station_wbtest.mbt:483: " + __mbt_aa_16032) } }
+    { let __mbt_aa_16067 = t.find("也可以直接添加这台电脑：把本机已有的 station 加入这个 workspace") is Some(_); let __mbt_aa_16068 : String = "platform \{platform}"; if !(__mbt_aa_16067) { panic("assertion failed at local_station_wbtest.mbt:482: " + __mbt_aa_16068) } }
+    { let __mbt_aa_16069 = t.query(.Button, label="添加这台电脑") is Some(_); let __mbt_aa_16070 : String = "platform \{platform}"; if !(__mbt_aa_16069) { panic("assertion failed at local_station_wbtest.mbt:483: " + __mbt_aa_16070) } }
   }
 }
 
@@ -451,28 +451,28 @@ test "a workspace's first station: 添加这台 Mac for a station here in anothe
   new_run()
   let calls : Array[Made] = []
   let base = sffixture::fixture("home")
-  let src : sfbase::Source = { let __mbt_su_b_16033 : sfbase::Source = base; sfbase::Source::{ topic_read: fn(name, params) {
+  let src : sfbase::Source = { let __mbt_su_b_16071 : sfbase::Source = base; sfbase::Source::{ topic_read: fn(name, params) {
     let tp = base.topic(name, params).get().snapshot()
-    if name == "stations" { { let __mbt_su_b_16034 : sfbase::Topic = tp; sfbase::Topic::{ value: Some(mbt_compat::MbtJson::Array([])), error: __mbt_su_b_16034.error, version: __mbt_su_b_16034.version } } } else { tp }
-  }, topic_key: __mbt_su_b_16033.topic_key, topic_keyed: __mbt_su_b_16033.topic_keyed, topic_scope: __mbt_su_b_16033.topic_scope, topic_alive: __mbt_su_b_16033.topic_alive, topic_lease_own: __mbt_su_b_16033.topic_lease_own, waits: __mbt_su_b_16033.waits, generation: __mbt_su_b_16033.generation, call: fn(name, params, done) {
+    if name == "stations" { { let __mbt_su_b_16072 : sfbase::Topic = tp; sfbase::Topic::{ value: Some(mbt_compat::MbtJson::Array([])), error: __mbt_su_b_16072.error, version: __mbt_su_b_16072.version } } } else { tp }
+  }, topic_key: __mbt_su_b_16071.topic_key, topic_keyed: __mbt_su_b_16071.topic_keyed, topic_scope: __mbt_su_b_16071.topic_scope, topic_alive: __mbt_su_b_16071.topic_alive, topic_lease_own: __mbt_su_b_16071.topic_lease_own, waits: __mbt_su_b_16071.waits, generation: __mbt_su_b_16071.generation, call: fn(name, params, done) {
     calls.push(Made::{ name: name, params: params, bytes: Option::None, done: done })
     if name == "station.join" {
       done(Ok(mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("joined", mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("name", mbt_compat::MbtJson::String("家里的 mini"))])))]))))
     } else {
       (base.call)(name, params, done)
     }
-  }, call_bytes: __mbt_su_b_16033.call_bytes, read_bytes: __mbt_su_b_16033.read_bytes, read_going: __mbt_su_b_16033.read_going, stream: __mbt_su_b_16033.stream, cancel: __mbt_su_b_16033.cancel, sign_in: __mbt_su_b_16033.sign_in, signing_in: __mbt_su_b_16033.signing_in, sign_in_step: __mbt_su_b_16033.sign_in_step, picture: __mbt_su_b_16033.picture, picture_waits: __mbt_su_b_16033.picture_waits, fatal: __mbt_su_b_16033.fatal, file: __mbt_su_b_16033.file, poster: __mbt_su_b_16033.poster, draft_picture: __mbt_su_b_16033.draft_picture, images: __mbt_su_b_16033.images, now: __mbt_su_b_16033.now, leave: __mbt_su_b_16033.leave, release: __mbt_su_b_16033.release, refresh: __mbt_su_b_16033.refresh, read_only: __mbt_su_b_16033.read_only, reads_ahead: __mbt_su_b_16033.reads_ahead, asks_devices: __mbt_su_b_16033.asks_devices, asks_outline: __mbt_su_b_16033.asks_outline, switches_ahead: __mbt_su_b_16033.switches_ahead, asks_station_updates: __mbt_su_b_16033.asks_station_updates, asks_station_move: __mbt_su_b_16033.asks_station_move, asks_station_workspaces: __mbt_su_b_16033.asks_station_workspaces, asks_terminals: __mbt_su_b_16033.asks_terminals, asks_agent_rates: __mbt_su_b_16033.asks_agent_rates, swr_views: __mbt_su_b_16033.swr_views, gates_opens: __mbt_su_b_16033.gates_opens } }
+  }, call_bytes: __mbt_su_b_16071.call_bytes, read_bytes: __mbt_su_b_16071.read_bytes, read_going: __mbt_su_b_16071.read_going, stream: __mbt_su_b_16071.stream, cancel: __mbt_su_b_16071.cancel, sign_in: __mbt_su_b_16071.sign_in, signing_in: __mbt_su_b_16071.signing_in, sign_in_step: __mbt_su_b_16071.sign_in_step, picture: __mbt_su_b_16071.picture, picture_waits: __mbt_su_b_16071.picture_waits, fatal: __mbt_su_b_16071.fatal, file: __mbt_su_b_16071.file, poster: __mbt_su_b_16071.poster, draft_picture: __mbt_su_b_16071.draft_picture, images: __mbt_su_b_16071.images, now: __mbt_su_b_16071.now, leave: __mbt_su_b_16071.leave, release: __mbt_su_b_16071.release, refresh: __mbt_su_b_16071.refresh, read_only: __mbt_su_b_16071.read_only, reads_ahead: __mbt_su_b_16071.reads_ahead, asks_devices: __mbt_su_b_16071.asks_devices, asks_outline: __mbt_su_b_16071.asks_outline, switches_ahead: __mbt_su_b_16071.switches_ahead, asks_station_updates: __mbt_su_b_16071.asks_station_updates, asks_station_move: __mbt_su_b_16071.asks_station_move, asks_station_workspaces: __mbt_su_b_16071.asks_station_workspaces, asks_terminals: __mbt_su_b_16071.asks_terminals, asks_agent_rates: __mbt_su_b_16071.asks_agent_rates, swr_views: __mbt_su_b_16071.swr_views, gates_opens: __mbt_su_b_16071.gates_opens } }
   let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=1280.0, h=800.0, loc="src/sfapp/local_station_wbtest.mbt:507:11-507:89@stillfail")
   t.set_app_said("local_station", local_with(mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("id", mbt_compat::MbtJson::String("ws2")), ("name", mbt_compat::MbtJson::String("个人")), ("station", mbt_compat::MbtJson::String("st9")), ("removed", mbt_compat::MbtJson::False)])), runner="service"))
   sfbase::app.nav.replace(sfbase::Page::Setting(settings::Route::Stations))
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_16035 = t.find("把本机已有的 station 加入这个 workspace") is Some(_); if !(__mbt_aa_16035) { panic("assertion failed at local_station_wbtest.mbt:511: expected true") } }
+  { let __mbt_aa_16073 = t.find("把本机已有的 station 加入这个 workspace") is Some(_); if !(__mbt_aa_16073) { panic("assertion failed at local_station_wbtest.mbt:511: expected true") } }
   t.click(.Button, label="添加这台 Mac")
   t.run_for(ui::move_most_ms)
   let joins = mbt_compat::arr_iter(calls).filter(fn(m) { m.name == "station.join" }).collect()
-  { let __mbt_aa_16036 = joins.length(); let __mbt_aa_16037 = 1; if !(__mbt_aa_16036 == __mbt_aa_16037) { panic("assert_eq failed at local_station_wbtest.mbt:515") } }
-  { let __mbt_aa_16038 = settings::text(Some(joins[0].params), "station"); let __mbt_aa_16039 = "ws2/st9"; if !(__mbt_aa_16038 == __mbt_aa_16039) { panic("assert_eq failed at local_station_wbtest.mbt:516") } }
-  { let __mbt_aa_16040 = mbt_compat::arr_iter(calls).filter(fn(m) { m.name == "workspace.enroll" }).collect().length(); let __mbt_aa_16041 = 0; if !(__mbt_aa_16040 == __mbt_aa_16041) { panic("assert_eq failed at local_station_wbtest.mbt:517") } }
+  { let __mbt_aa_16074 = joins.length(); let __mbt_aa_16075 = 1; if !(__mbt_aa_16074 == __mbt_aa_16075) { panic("assert_eq failed at local_station_wbtest.mbt:515") } }
+  { let __mbt_aa_16076 = settings::text(Some(joins[0].params), "station"); let __mbt_aa_16077 = "ws2/st9"; if !(__mbt_aa_16076 == __mbt_aa_16077) { panic("assert_eq failed at local_station_wbtest.mbt:516") } }
+  { let __mbt_aa_16078 = mbt_compat::arr_iter(calls).filter(fn(m) { m.name == "workspace.enroll" }).collect().length(); let __mbt_aa_16079 = 0; if !(__mbt_aa_16078 == __mbt_aa_16079) { panic("assert_eq failed at local_station_wbtest.mbt:517") } }
 }
 
 ///|
@@ -493,30 +493,30 @@ test "大屏: 本机 Station taken away from its card's menu, asked first; 正�
   t.frame()
   t.run_for(ui::move_most_ms)
   // (the inline confirm slides inside the same menu: menu stays open, nothing told yet)
-  { let __mbt_aa_16042 = sfpages::local_menu_open(); if !(__mbt_aa_16042) { panic("assertion failed at local_station_wbtest.mbt:539: expected true") } }
-  { let __mbt_aa_16043 = t.app_told("local_station_act"); if !(__mbt_aa_16043 == []) { panic("assert_eq failed at local_station_wbtest.mbt:540") } }
-  { let __mbt_aa_16044 = t.find("将停止运行并移除开机自启服务与程序文件；本地对话、记忆和密钥数据仍保留在 ~/.stillfail。") is Some(_); if !(__mbt_aa_16044) { panic("assertion failed at local_station_wbtest.mbt:541: expected true") } }
+  { let __mbt_aa_16080 = sfpages::local_menu_open(); if !(__mbt_aa_16080) { panic("assertion failed at local_station_wbtest.mbt:539: expected true") } }
+  { let __mbt_aa_16081 = t.app_told("local_station_act"); if !(__mbt_aa_16081 == []) { panic("assert_eq failed at local_station_wbtest.mbt:540") } }
+  { let __mbt_aa_16082 = t.find("将停止运行并移除开机自启服务与程序文件；本地对话、记忆和密钥数据仍保留在 ~/.stillfail。") is Some(_); if !(__mbt_aa_16082) { panic("assertion failed at local_station_wbtest.mbt:541: expected true") } }
   t.click(.Button, label="卸载")
   t.frame()
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_16045 = t.app_told("local_station_act"); let __mbt_aa_16046 = ["uninstall"]; if !(__mbt_aa_16045 == __mbt_aa_16046) { panic("assert_eq failed at local_station_wbtest.mbt:545") } }
+  { let __mbt_aa_16083 = t.app_told("local_station_act"); let __mbt_aa_16084 = ["uninstall"]; if !(__mbt_aa_16083 == __mbt_aa_16084) { panic("assert_eq failed at local_station_wbtest.mbt:545") } }
   // (the menu and the question it opened both gone)
-  { let __mbt_aa_16047 = sfpages::local_menu_open(); if __mbt_aa_16047 { panic("assertion failed at local_station_wbtest.mbt:547: expected false") } }
+  { let __mbt_aa_16085 = sfpages::local_menu_open(); if __mbt_aa_16085 { panic("assertion failed at local_station_wbtest.mbt:547: expected false") } }
   // the host at it, then done (its data kept, said taken away)
   t.set_app_said("local_station", (
     #|{"data":"~/.stillfail","runner":"service","doing":"uninstall","installed":true,"service":{"kind":"launchd","name":"fail.still.station"},"workspace":{"id":"ws1","name":"星火工作室","stationName":"Willow","removed":false}}
   ))
   t.run_for(settings::local_read_ms)
-  { let __mbt_aa_16048 = t.find("正在卸载") is Some(_); if !(__mbt_aa_16048) { panic("assertion failed at local_station_wbtest.mbt:554: expected true") } }
+  { let __mbt_aa_16086 = t.find("正在卸载") is Some(_); if !(__mbt_aa_16086) { panic("assertion failed at local_station_wbtest.mbt:554: expected true") } }
   let gone =
   #|{"data":"~/.stillfail","runner":"none","uninstalled":true,"workspace":{"id":"ws1","name":"星火工作室","stationName":"Willow","removed":false}}
   t.set_app_said("local_station", gone)
   t.run_for(settings::local_read_ms)
-  { let __mbt_aa_16049 = t.find("已卸载") is Some(_); if !(__mbt_aa_16049) { panic("assertion failed at local_station_wbtest.mbt:559: expected true") } }
-  { let __mbt_aa_16050 = t.find("正在卸载") is Option::None; if !(__mbt_aa_16050) { panic("assertion failed at local_station_wbtest.mbt:560: expected true") } }
+  { let __mbt_aa_16087 = t.find("已卸载") is Some(_); if !(__mbt_aa_16087) { panic("assertion failed at local_station_wbtest.mbt:559: expected true") } }
+  { let __mbt_aa_16088 = t.find("正在卸载") is Option::None; if !(__mbt_aa_16088) { panic("assertion failed at local_station_wbtest.mbt:560: expected true") } }
   // the app started again (built in still.fail's desktop app's place): left taken away
   sfbase::local_station_carry_on()
-  { let __mbt_aa_16051 = t.app_told("local_station_act"); let __mbt_aa_16052 = ["uninstall"]; if !(__mbt_aa_16051 == __mbt_aa_16052) { panic("assert_eq failed at local_station_wbtest.mbt:563") } }
+  { let __mbt_aa_16089 = t.app_told("local_station_act"); let __mbt_aa_16090 = ["uninstall"]; if !(__mbt_aa_16089 == __mbt_aa_16090) { panic("assert_eq failed at local_station_wbtest.mbt:563") } }
 }
 
 ///|
@@ -528,26 +528,26 @@ test "Station's list: this machine's station first, tagged 本机 after its name
   sfbase::app.nav.replace(sfbase::Page::Setting(settings::Route::Stations))
   t.run_for(ui::move_most_ms)
   let tags = mbt_compat::arr_filter(t.words(), fn(w) { w.0 == "本机" })
-  { let __mbt_aa_16053 = tags.length(); let __mbt_aa_16054 = 1; if !(__mbt_aa_16053 == __mbt_aa_16054) { panic("assert_eq failed at local_station_wbtest.mbt:575") } }
+  { let __mbt_aa_16091 = tags.length(); let __mbt_aa_16092 = 1; if !(__mbt_aa_16091 == __mbt_aa_16092) { panic("assert_eq failed at local_station_wbtest.mbt:575") } }
   // (st2 is the fixture's Maple, st1 its Willow: Maple first now, its tag beside its name)
   let y_of = fn(s : String) { mbt_compat::opt_map(mbt_compat::arr_iter(t.words()).find_first(fn(w) { w.0 == s }), fn(w) { w.2 }).unwrap_or(-1.0) }
-  { let __mbt_aa_16055 = y_of("Maple") >= 0.0 && y_of("Maple") < y_of("Willow"); if !(__mbt_aa_16055) { panic("assertion failed at local_station_wbtest.mbt:578: expected true") } }
-  { let __mbt_aa_16056 = (tags[0].2 - y_of("Maple")).abs() < 6.0; if !(__mbt_aa_16056) { panic("assertion failed at local_station_wbtest.mbt:579: expected true") } }
+  { let __mbt_aa_16093 = y_of("Maple") >= 0.0 && y_of("Maple") < y_of("Willow"); if !(__mbt_aa_16093) { panic("assertion failed at local_station_wbtest.mbt:578: expected true") } }
+  { let __mbt_aa_16094 = (tags[0].2 - y_of("Maple")).abs() < 6.0; if !(__mbt_aa_16094) { panic("assertion failed at local_station_wbtest.mbt:579: expected true") } }
   let t = wide_tester(calls)
   t.set_app_said("local_station", local_with(mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("id", mbt_compat::MbtJson::String("ws1")), ("name", mbt_compat::MbtJson::String("Acme")), ("station", mbt_compat::MbtJson::String("st9")), ("removed", mbt_compat::MbtJson::False)])), runner="service"))
   sfbase::app.nav.replace(sfbase::Page::Setting(settings::Route::Stations))
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_16057 = mbt_compat::arr_filter(t.words(), fn(w) { w.0 == "本机" }).length(); let __mbt_aa_16058 = 0; if !(__mbt_aa_16057 == __mbt_aa_16058) { panic("assert_eq failed at local_station_wbtest.mbt:584") } }
+  { let __mbt_aa_16095 = mbt_compat::arr_filter(t.words(), fn(w) { w.0 == "本机" }).length(); let __mbt_aa_16096 = 0; if !(__mbt_aa_16095 == __mbt_aa_16096) { panic("assert_eq failed at local_station_wbtest.mbt:584") } }
   // the host says it only once the list shows (a station 添加这台 Mac just added): its card is tagged, put first
   let t = wide_tester(calls)
   t.set_app_said("local_station", "")
   sfbase::app.nav.replace(sfbase::Page::Setting(settings::Route::Stations))
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_16059 = mbt_compat::arr_filter(t.words(), fn(w) { w.0 == "本机" }).length(); let __mbt_aa_16060 = 0; if !(__mbt_aa_16059 == __mbt_aa_16060) { panic("assert_eq failed at local_station_wbtest.mbt:590") } }
+  { let __mbt_aa_16097 = mbt_compat::arr_filter(t.words(), fn(w) { w.0 == "本机" }).length(); let __mbt_aa_16098 = 0; if !(__mbt_aa_16097 == __mbt_aa_16098) { panic("assert_eq failed at local_station_wbtest.mbt:590") } }
   // (heard as 本机 Station's page or this machine's station's page reads the host again on its own time)
   let said = local_with(mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("id", mbt_compat::MbtJson::String("ws1")), ("name", mbt_compat::MbtJson::String("Acme")), ("station", mbt_compat::MbtJson::String("st2")), ("removed", mbt_compat::MbtJson::False)])), runner="service")
   t.set_app_said("local_station", said)
   settings::local_station_heard(said)
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_16061 = mbt_compat::arr_filter(t.words(), fn(w) { w.0 == "本机" }).length(); let __mbt_aa_16062 = 1; if !(__mbt_aa_16061 == __mbt_aa_16062) { panic("assert_eq failed at local_station_wbtest.mbt:596") } }
+  { let __mbt_aa_16099 = mbt_compat::arr_filter(t.words(), fn(w) { w.0 == "本机" }).length(); let __mbt_aa_16100 = 1; if !(__mbt_aa_16099 == __mbt_aa_16100) { panic("assert_eq failed at local_station_wbtest.mbt:596") } }
 }

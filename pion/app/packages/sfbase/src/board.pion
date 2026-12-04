@@ -15,7 +15,7 @@ import "sf"
 import "signals"
 
 // The chats as a board (看板), a way of showing Home's chats beside the list (列表): the workspace's chats in columns
-// by where each stands (待派发, 等你处理, 进行中, 待收口, 监控中), by the station it runs on, or by who is in it. What a
+// by where each stands (待派发, 等你处理, 进行中, 待收口, 监控中), by the station it runs on, by who is in it, or by project. What a
 // chat stands at is the core's (its row's state, tone, lead): the board only sorts by it, so a card goes to another
 // column only as its chat goes on. Whether a workspace shows its board and how it is grouped are this device's, kept in
 // the core's prefs (`boardViews`, `boardGroups`, `boardShowEmpty`) by workspace; the drafts of its 待派发 are the person's,
@@ -270,7 +270,7 @@ pub fn board_on_now(src : Source) -> Bool {
 
 ///|
 /// How workspace `ws`'s board is grouped: by where each chat stands (`state`), by its station (`station`), by who is in
-/// it (`person`).
+/// it (`person`), or by its project (`project`, while `workspace_projects_on` holds).
 pub fn board_group_of(src : Source, ws : String) -> String {
   board_rev.get() |> ignore
   let g = match mbt_compat::ordered_map_get_mapkey(board_groups_here, ws) {
@@ -283,6 +283,8 @@ pub fn board_group_of(src : Source, ws : String) -> String {
   }
   if g == "station" || g == "person" {
     g
+  } else if g == "project" && workspace_projects_on(src, ws) {
+    "project"
   } else {
     "state"
   }
@@ -326,7 +328,7 @@ pub fn set_board_show_empty(src : Source, ws : String, on : Bool) -> Unit {
 ///|
 /// What the core says of workspace `ws`'s drafts (its `boardDrafts` topic's `drafts`), as it is now.
 fn board_drafts_told(src : Source, ws : String) -> Option[mbt_compat::MbtJson] {
-  settings::field(src.topic("boardDrafts", ({ let __mbt_pairs_299_34 : Array[(String, mbt_compat::MbtJson)] = [("scope", mbt_compat::MbtJson::String(ws))]; mbt_compat::ordered_map_from_array(__mbt_pairs_299_34) })).get().value, "drafts")
+  settings::field(src.topic("boardDrafts", ({ let __mbt_pairs_301_34 : Array[(String, mbt_compat::MbtJson)] = [("scope", mbt_compat::MbtJson::String(ws))]; mbt_compat::ordered_map_from_array(__mbt_pairs_301_34) })).get().value, "drafts")
 }
 
 ///|
@@ -814,7 +816,7 @@ pub fn set_board_chat_w(src : Source, w : Option[Double], save~ : Bool) -> Unit 
       if save {
         (src.call)(
           "prefs.set",
-          mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("sidebars", mbt_compat::MbtJson::Object(({ let __mbt_pairs_813_38 : Array[(String, mbt_compat::MbtJson)] = [(board_chat_key, mbt_compat::MbtJson::String(n.to_int().to_string()))]; mbt_compat::ordered_map_from_array(__mbt_pairs_813_38) })))])),
+          mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("sidebars", mbt_compat::MbtJson::Object(({ let __mbt_pairs_815_38 : Array[(String, mbt_compat::MbtJson)] = [(board_chat_key, mbt_compat::MbtJson::String(n.to_int().to_string()))]; mbt_compat::ordered_map_from_array(__mbt_pairs_815_38) })))])),
           answer_unread,
         )
       }
@@ -822,7 +824,7 @@ pub fn set_board_chat_w(src : Source, w : Option[Double], save~ : Bool) -> Unit 
     Option::None => {
       board_chat_w_here.set(Some(0.0))
       if save {
-        (src.call)("prefs.set", mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("sidebars", mbt_compat::MbtJson::Object(({ let __mbt_pairs_821_60 : Array[(String, mbt_compat::MbtJson)] = [(board_chat_key, mbt_compat::MbtJson::Null)]; mbt_compat::ordered_map_from_array(__mbt_pairs_821_60) })))])), answer_unread)
+        (src.call)("prefs.set", mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("sidebars", mbt_compat::MbtJson::Object(({ let __mbt_pairs_823_60 : Array[(String, mbt_compat::MbtJson)] = [(board_chat_key, mbt_compat::MbtJson::Null)]; mbt_compat::ordered_map_from_array(__mbt_pairs_823_60) })))])), answer_unread)
       }
     }
   }
@@ -834,7 +836,7 @@ pub fn set_board_chat_w(src : Source, w : Option[Double], save~ : Bool) -> Unit 
 fn board_whole_of(s : String) -> Option[Int] {
   guard mbt_compat::utf16_len(s) > 0 && mbt_compat::utf16_len(s) <= 4 else { return Option::None }
   let mut n = 0
-  { let __mbt_s_845 = s; let __mbt_sn_845 = mbt_compat::str_byte_len(__mbt_s_845); let mut __mbt_sp_845 = 0; while __mbt_sp_845 < __mbt_sn_845 { let (__mbt_ch_845, __mbt_spn_845) = mbt_compat::str_cursor_step(__mbt_s_845, __mbt_sp_845); __mbt_sp_845 = __mbt_spn_845; let c = __mbt_ch_845;
+  { let __mbt_s_847 = s; let __mbt_sn_847 = mbt_compat::str_byte_len(__mbt_s_847); let mut __mbt_sp_847 = 0; while __mbt_sp_847 < __mbt_sn_847 { let (__mbt_ch_847, __mbt_spn_847) = mbt_compat::str_cursor_step(__mbt_s_847, __mbt_sp_847); __mbt_sp_847 = __mbt_spn_847; let c = __mbt_ch_847;
     guard c >= '0' && c <= '9' else { return Option::None }
     n = n * 10 + (c.to_int() - '0'.to_int())
   } }

@@ -120,6 +120,7 @@ fn board_words(key : String) -> String {
     "by-state" => @sf.t("web-main.board.by_state")
     "by-station" => @sf.t("web-main.board.by_station")
     "by-person" => @sf.t("web-main.board.by_person")
+    "by-project" => @sf.t("web-main.board.by_project")
     "display" => @sf.t("web-main.board.display")
     "group-by" => @sf.t("web-main.board.group_by")
     "show-empty" => @sf.t("web-main.board.show_empty")
@@ -181,7 +182,8 @@ fn card_key_in() -> Double {
 
 ///|
 /// The lanes the board shows now by how it is grouped, each its key and words: by state the five; by station each
-/// station a draft or a chat is on; by person each one in a chat.
+/// station a draft or a chat is on; by person each one in a chat; by project unclassified first then each project in the
+/// board's chats sorted by name.
 fn board_columns(own : BoardOwn, items : Array[ChatItem], drafts : Array[@sfbase.BoardDraft]) -> Array[(String, String)] {
   match (own.group)() {
     "station" => {
@@ -220,13 +222,38 @@ fn board_columns(own : BoardOwn, items : Array[ChatItem], drafts : Array[@sfbase
       }
       cols
     }
+    "project" => {
+      let cols : Array[(String, String)] = []
+      let ws = (own.ws)()
+      let unclass = @sf.t("web-main.projects.unclassified")
+      match @sfbase.project_filter_of(ws) {
+        Named(p) => cols.push(("project:" + p, p))
+        Unclassified => cols.push(("project:", unclass))
+        All => {
+          cols.push(("project:", unclass))
+          let names : Array[String] = []
+          for i in items {
+            match i.project {
+              Some(p) if p != "" && !names.contains(p) => names.push(p)
+              _ => ()
+            }
+          }
+          names.sort()
+          for p in names {
+            cols.push(("project:" + p, p))
+          }
+        }
+      }
+      cols
+    }
     _ => @sfbase.board_lanes.map(fn(l) { (l, @sfbase.board_lane_words(l)) })
   }
 }
 
 ///|
 /// Whether column `col` (board_columns') lists chat `i`: 待派发 none; by station those on it; by person those of its
-/// one (`me` the viewer as the board names them, asked only there); by state those standing in it.
+/// one (`me` the viewer as the board names them, asked only there); by project those of that project (or unclassified);
+/// by state those standing in it.
 fn board_holds(col : String, i : ChatItem, me : () -> String) -> Bool {
   if col == "draft" {
     false
@@ -234,6 +261,16 @@ fn board_holds(col : String, i : ChatItem, me : () -> String) -> Bool {
     i.station == col.exact_view(start=8).to_owned()
   } else if col.has_prefix("person:") {
     @sfbase.board_people_of(i, me()).contains(col.exact_view(start=7).to_owned())
+  } else if col == "project:" {
+    match i.project {
+      Some(p) => p == ""
+      None => true
+    }
+  } else if col.has_prefix("project:") {
+    match i.project {
+      Some(p) => p == col.exact_view(start=8).to_owned()
+      None => false
+    }
   } else {
     @sfbase.board_lane_of(i) == col
   }
@@ -265,6 +302,10 @@ fn board_cards(
       for d in drafts {
         out.push(DraftKey(d.id))
       }
+    }
+  } else if col == "project:" {
+    for d in drafts {
+      out.push(DraftKey(d.id))
     }
   }
   let chats = items.filter(fn(i) { board_holds(col, i, me) })
@@ -839,7 +880,7 @@ fn board_bar(p : @view.View, own : BoardOwn) -> Unit {
 /// What the board's bar holds, in `bar` (its own, or a frame's bar it is given: the tape's page's), all at its end, as
 /// Linear's board has it: the filter, a quiet key; 显示, what opens how the board is shown (board_display); 新待办 (the
 /// list again is the rail's 对话 on 中屏 and 大屏, Home's own key on 小屏). The filter and 显示 say on themselves what is chosen otherwise than as the board starts
-/// (我参与的; 按机器 or 按成员, the empty columns left out). `apart`: the rest of the bar left empty before them.
+/// (我参与的; 按机器, 按成员 or 按项目, the empty columns left out). `apart`: the rest of the bar left empty before them.
 fn board_bar_items(bar : @view.View, own : BoardOwn, apart~ : Bool) -> Unit {
   bar.box(fn(row) {
     // (新待办 the one to leave where the bar has not the room for all of it: 待派发's ＋ writes one as well)
@@ -951,6 +992,7 @@ fn board_display_key(bar : @view.View, own : BoardOwn) -> Unit {
         match (own.group)() {
           "station" => board_words("by-station")
           "person" => board_words("by-person")
+          "project" => board_words("by-project")
           _ => board_words("display")
         }
       },
@@ -966,6 +1008,7 @@ fn board_display_key(bar : @view.View, own : BoardOwn) -> Unit {
 /// 显示's panel beside it (Linear's Display): how the board is grouped, whether its empty columns show. Each changes the
 /// board behind it at once, the panel left open.
 fn board_display(own : BoardOwn, btn : @view.View) -> Unit {
+  let projects_on = fn() { @sfbase.workspace_projects_on(own.src, (own.ws)()) }
   @sf.panel_nodes(
     board_words("display"),
     fn(held, _close) {
@@ -980,28 +1023,38 @@ fn board_display(own : BoardOwn, btn : @view.View) -> Unit {
           @sf.words_node(t, fn() { board_words("group-by") }, fn() { display_head_look }) |> ignore
         })
         |> ignore
-        @sf.seg_fill_node(
-          g,
-          fn() { [board_words("by-state"), board_words("by-station"), board_words("by-person")] },
-          fn() {
-            match (own.group)() {
-              "station" => 1
-              "person" => 2
-              _ => 0
-            }
-          },
-          fn(i) {
-            @sfbase.board_pick.set(None)
-            (own.to_start)()
-            @sfbase.set_board_group(own.src, @signals.untracked(own.ws), match i {
-              1 => "station"
-              2 => "person"
-              _ => "state"
-            })
-          },
-          said=board_words("group-by"),
-        )
-        |> ignore
+        g.pick(projects_on, at_once=true, fn(sg, has_proj) {
+          @sf.seg_fill_node(
+            sg,
+            fn() {
+              if has_proj {
+                [board_words("by-state"), board_words("by-station"), board_words("by-person"), board_words("by-project")]
+              } else {
+                [board_words("by-state"), board_words("by-station"), board_words("by-person")]
+              }
+            },
+            fn() {
+              match (own.group)() {
+                "station" => 1
+                "person" => 2
+                "project" if has_proj => 3
+                _ => 0
+              }
+            },
+            fn(i) {
+              @sfbase.board_pick.set(None)
+              (own.to_start)()
+              @sfbase.set_board_group(own.src, @signals.untracked(own.ws), match i {
+                1 => "station"
+                2 => "person"
+                3 if has_proj => "project"
+                _ => "state"
+              })
+            },
+            said=board_words("group-by"),
+          )
+          |> ignore
+        })
       })
       |> ignore
       // a line, then whether its empty columns show
@@ -1025,7 +1078,7 @@ fn board_display(own : BoardOwn, btn : @view.View) -> Unit {
       |> ignore
     },
     from=Node(btn),
-    w=board_display_w,
+    w=if @signals.untracked(projects_on) { board_display_projects_w } else { board_display_w },
     heads_itself=true,
     side=Bottom,
     along=End,
@@ -1033,8 +1086,11 @@ fn board_display(own : BoardOwn, btn : @view.View) -> Unit {
 }
 
 ///|
-/// How wide 显示's panel is.
+/// How wide 显示's panel is (3 options, and widened for 4 options when projects grouping is available).
 let board_display_w : Double = 288.0
+
+///|
+let board_display_projects_w : Double = 340.0
 
 ///|
 /// How far in from the cards' edges 显示's words and its switch stand: the switch (36 × 22, its corner 11) as far from
@@ -1240,8 +1296,15 @@ fn board_column(
     col.box(fn(h) {
       h.row(Is(true)).gap(Is(8.0)).lines_up(Is(Some(Middle))).min_height(Is(Some(44.0))).padding(Is((4.0, 0.0, 0.0, 0.0)))
       |> ignore
-      @sf.words_node(h, name, fn() { lane_title_look }) |> ignore
-      @sf.words_node(h, fn() { cards().length().to_string() }, fn() { lane_count_look }) |> ignore
+      @sf.words_node(h, name, fn() { lane_title_look })
+      .shrink(Is(1.0))
+      .min_width(Is(Some(0.0)))
+      .cuts(Is(true))
+      .allow_ellipsis(Is(true))
+      |> ignore
+      @sf.words_node(h, fn() { cards().length().to_string() }, fn() { lane_count_look })
+      .shrink(Is(0.0))
+      |> ignore
       h.box(fn(g) { g.grow(Is(1.0)) |> ignore }) |> ignore
       if key == "draft" {
         @sf.icon_button_node(h, "plus", fn() { board_words("new-here") }, fn() { board_open_add(own) |> ignore }, tips~)

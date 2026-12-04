@@ -31,9 +31,9 @@ test "chat bar over messages: pressing and dragging from its buttons picks no wo
           let (cx, cy) = (x + bw / 2.0, y + bh / 2.0)
           let made = t.ctx().selection_made()
           t.press_at(cx, cy)
-          { let __mbt_aa_3230 = t.ctx().selection_made(); let __mbt_aa_3231 = made; let __mbt_aa_3232 : String = "\{label} at scroll \{mbt_compat::double_to_string(d)} began a selection"; if !(__mbt_aa_3230 == __mbt_aa_3231) { panic("assert_eq failed at chat_bar_select_wbtest.mbt:20" + ": " + __mbt_aa_3232) } }
+          { let __mbt_aa_3268 = t.ctx().selection_made(); let __mbt_aa_3269 = made; let __mbt_aa_3270 : String = "\{label} at scroll \{mbt_compat::double_to_string(d)} began a selection"; if !(__mbt_aa_3268 == __mbt_aa_3269) { panic("assert_eq failed at chat_bar_select_wbtest.mbt:20" + ": " + __mbt_aa_3270) } }
           t.move_to(cx - 80.0, cy + 3.0)
-          { let __mbt_aa_3233 = t.ctx().selected_text(); let __mbt_aa_3234 = ""; let __mbt_aa_3235 : String = "\{label} at scroll \{mbt_compat::double_to_string(d)}"; if !(__mbt_aa_3233 == __mbt_aa_3234) { panic("assert_eq failed at chat_bar_select_wbtest.mbt:22" + ": " + __mbt_aa_3235) } }
+          { let __mbt_aa_3271 = t.ctx().selected_text(); let __mbt_aa_3272 = ""; let __mbt_aa_3273 : String = "\{label} at scroll \{mbt_compat::double_to_string(d)}"; if !(__mbt_aa_3271 == __mbt_aa_3272) { panic("assert_eq failed at chat_bar_select_wbtest.mbt:22" + ": " + __mbt_aa_3273) } }
           t.release(cx - 80.0, cy + 3.0)
           t.run_for(motion::presence_out_ms)
           t.key(ui::key_escape)
@@ -44,16 +44,16 @@ test "chat bar over messages: pressing and dragging from its buttons picks no wo
       }
     }
   }
-  { let __mbt_aa_3236 = probed > 0; if !(__mbt_aa_3236) { panic("assertion failed at chat_bar_select_wbtest.mbt:33: expected true") } }
+  { let __mbt_aa_3274 = probed > 0; if !(__mbt_aa_3274) { panic("assertion failed at chat_bar_select_wbtest.mbt:33: expected true") } }
   // the messages below the bar are still picked with the pointer
   for _ in 0..<12 {
     match t.run_rects("第二屏的插画") {
-      __mbt_ap_3237 => if __mbt_ap_3237.length() >= 1 { let __mbt_el_3239 = __mbt_ap_3237[0]; match (match __mbt_el_3239 { (_, y, _, _) => if (y > 100.0 && y < 600.0) { Option::Some(y) } else { Option::None }, _ => Option::None }) { Option::Some(y) => break, Option::None => match __mbt_ap_3237 { _ => t.wheel(900.0, 400.0, -200.0) } } } else { match __mbt_ap_3237 { _ => t.wheel(900.0, 400.0, -200.0) } }
+      __mbt_ap_3275 => if __mbt_ap_3275.length() >= 1 { let __mbt_el_3277 = __mbt_ap_3275[0]; match (match __mbt_el_3277 { (_, y, _, _) => if (y > 100.0 && y < 600.0) { Option::Some(y) } else { Option::None }, _ => Option::None }) { Option::Some(y) => break, Option::None => match __mbt_ap_3275 { _ => t.wheel(900.0, 400.0, -200.0) } } } else { match __mbt_ap_3275 { _ => t.wheel(900.0, 400.0, -200.0) } }
     }
     t.run_for(ui::wheel_ease_ms)
   }
   let (px, py, pw, ph) = words_rect(t, "第二屏的插画")
   t.drag(px + 1.0, py + ph / 2.0, px + pw - 1.0, py + ph / 2.0)
   t.frame()
-  { let __mbt_aa_3240 = t.ctx().selected_text(); let __mbt_aa_3241 = "第二屏的插画"; if !(__mbt_aa_3240 == __mbt_aa_3241) { panic("assert_eq failed at chat_bar_select_wbtest.mbt:45") } }
+  { let __mbt_aa_3278 = t.ctx().selected_text(); let __mbt_aa_3279 = "第二屏的插画"; if !(__mbt_aa_3278 == __mbt_aa_3279) { panic("assert_eq failed at chat_bar_select_wbtest.mbt:45") } }
 }

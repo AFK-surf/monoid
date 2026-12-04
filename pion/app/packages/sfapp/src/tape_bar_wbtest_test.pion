@@ -39,7 +39,7 @@ fn tape_bar_in(mode : String, lang : signals::Signal[String], platform? : Int, w
       Some(s) => s
       Option::None => {
         let base = wrap(fixture_app(mode))
-        let s : sfbase::Source = { let __mbt_su_b_29010 : sfbase::Source = base; sfbase::Source::{ topic_read: fn(name, params) {
+        let s : sfbase::Source = { let __mbt_su_b_29048 : sfbase::Source = base; sfbase::Source::{ topic_read: fn(name, params) {
           let got = base.topic(name, params).get().snapshot()
           if name != "prefs" || lang.get() == "" {
             return got
@@ -49,8 +49,8 @@ fn tape_bar_in(mode : String, lang : signals::Signal[String], platform? : Int, w
             _ => mbt_compat::ordered_map_new()
           }
           o.set("lang", mbt_compat::MbtJson::String(lang.get()))
-          { let __mbt_su_b_29011 : sfbase::Topic = got; sfbase::Topic::{ value: Some(mbt_compat::MbtJson::Object(o)), error: __mbt_su_b_29011.error, version: __mbt_su_b_29011.version } }
-        }, topic_key: __mbt_su_b_29010.topic_key, topic_keyed: __mbt_su_b_29010.topic_keyed, topic_scope: __mbt_su_b_29010.topic_scope, topic_alive: __mbt_su_b_29010.topic_alive, topic_lease_own: __mbt_su_b_29010.topic_lease_own, waits: __mbt_su_b_29010.waits, generation: __mbt_su_b_29010.generation, call: __mbt_su_b_29010.call, call_bytes: __mbt_su_b_29010.call_bytes, read_bytes: __mbt_su_b_29010.read_bytes, read_going: __mbt_su_b_29010.read_going, stream: __mbt_su_b_29010.stream, cancel: __mbt_su_b_29010.cancel, sign_in: __mbt_su_b_29010.sign_in, signing_in: __mbt_su_b_29010.signing_in, sign_in_step: __mbt_su_b_29010.sign_in_step, picture: __mbt_su_b_29010.picture, picture_waits: __mbt_su_b_29010.picture_waits, fatal: __mbt_su_b_29010.fatal, file: __mbt_su_b_29010.file, poster: __mbt_su_b_29010.poster, draft_picture: __mbt_su_b_29010.draft_picture, images: __mbt_su_b_29010.images, now: __mbt_su_b_29010.now, leave: __mbt_su_b_29010.leave, release: __mbt_su_b_29010.release, refresh: __mbt_su_b_29010.refresh, read_only: __mbt_su_b_29010.read_only, reads_ahead: __mbt_su_b_29010.reads_ahead, asks_devices: __mbt_su_b_29010.asks_devices, asks_outline: __mbt_su_b_29010.asks_outline, switches_ahead: __mbt_su_b_29010.switches_ahead, asks_station_updates: __mbt_su_b_29010.asks_station_updates, asks_station_move: __mbt_su_b_29010.asks_station_move, asks_station_workspaces: __mbt_su_b_29010.asks_station_workspaces, asks_terminals: __mbt_su_b_29010.asks_terminals, asks_agent_rates: __mbt_su_b_29010.asks_agent_rates, swr_views: __mbt_su_b_29010.swr_views, gates_opens: __mbt_su_b_29010.gates_opens } }
+          { let __mbt_su_b_29049 : sfbase::Topic = got; sfbase::Topic::{ value: Some(mbt_compat::MbtJson::Object(o)), error: __mbt_su_b_29049.error, version: __mbt_su_b_29049.version } }
+        }, topic_key: __mbt_su_b_29048.topic_key, topic_keyed: __mbt_su_b_29048.topic_keyed, topic_scope: __mbt_su_b_29048.topic_scope, topic_alive: __mbt_su_b_29048.topic_alive, topic_lease_own: __mbt_su_b_29048.topic_lease_own, waits: __mbt_su_b_29048.waits, generation: __mbt_su_b_29048.generation, call: __mbt_su_b_29048.call, call_bytes: __mbt_su_b_29048.call_bytes, read_bytes: __mbt_su_b_29048.read_bytes, read_going: __mbt_su_b_29048.read_going, stream: __mbt_su_b_29048.stream, cancel: __mbt_su_b_29048.cancel, sign_in: __mbt_su_b_29048.sign_in, signing_in: __mbt_su_b_29048.signing_in, sign_in_step: __mbt_su_b_29048.sign_in_step, picture: __mbt_su_b_29048.picture, picture_waits: __mbt_su_b_29048.picture_waits, fatal: __mbt_su_b_29048.fatal, file: __mbt_su_b_29048.file, poster: __mbt_su_b_29048.poster, draft_picture: __mbt_su_b_29048.draft_picture, images: __mbt_su_b_29048.images, now: __mbt_su_b_29048.now, leave: __mbt_su_b_29048.leave, release: __mbt_su_b_29048.release, refresh: __mbt_su_b_29048.refresh, read_only: __mbt_su_b_29048.read_only, reads_ahead: __mbt_su_b_29048.reads_ahead, asks_devices: __mbt_su_b_29048.asks_devices, asks_outline: __mbt_su_b_29048.asks_outline, switches_ahead: __mbt_su_b_29048.switches_ahead, asks_station_updates: __mbt_su_b_29048.asks_station_updates, asks_station_move: __mbt_su_b_29048.asks_station_move, asks_station_workspaces: __mbt_su_b_29048.asks_station_workspaces, asks_terminals: __mbt_su_b_29048.asks_terminals, asks_agent_rates: __mbt_su_b_29048.asks_agent_rates, swr_views: __mbt_su_b_29048.swr_views, gates_opens: __mbt_su_b_29048.gates_opens } }
         src.v = Some(s)
         s
       }
@@ -106,24 +106,24 @@ fn bar_words_old(t : ui::Tester, words : String) -> Array[(Double, Double)] {
 test "on the tape a settings page's bar is the tree's: its title the same node as the core's language changes it; one with a head of its own, what it is of" {
   let lang = signals::signal("")
   let t = tape_bar_in("settings-appearance", lang)
-  { let __mbt_aa_29012 = sfdesk::wide.tape_at.get(); let __mbt_aa_29013 = sfdesk::TapePane::Page; if !(__mbt_aa_29012 == __mbt_aa_29013) { panic("assert_eq failed at tape_bar_wbtest.mbt:101") } }
+  { let __mbt_aa_29050 = sfdesk::wide.tape_at.get(); let __mbt_aa_29051 = sfdesk::TapePane::Page; if !(__mbt_aa_29050 == __mbt_aa_29051) { panic("assert_eq failed at tape_bar_wbtest.mbt:101") } }
   let zh = bar_words_drawn(t, "外观")
-  { let __mbt_aa_29014 = zh.length(); let __mbt_aa_29015 = 1; let __mbt_aa_29016 : String = "外观 in the bar: \{zh.length()}"; if !(__mbt_aa_29014 == __mbt_aa_29015) { panic("assert_eq failed at tape_bar_wbtest.mbt:103" + ": " + __mbt_aa_29016) } }
+  { let __mbt_aa_29052 = zh.length(); let __mbt_aa_29053 = 1; let __mbt_aa_29054 : String = "外观 in the bar: \{zh.length()}"; if !(__mbt_aa_29052 == __mbt_aa_29053) { panic("assert_eq failed at tape_bar_wbtest.mbt:103" + ": " + __mbt_aa_29054) } }
   // (the old view's none: one bar)
-  { let __mbt_aa_29017 = bar_words_old(t, "外观").length(); let __mbt_aa_29018 = 0; if !(__mbt_aa_29017 == __mbt_aa_29018) { panic("assert_eq failed at tape_bar_wbtest.mbt:105") } }
+  { let __mbt_aa_29055 = bar_words_old(t, "外观").length(); let __mbt_aa_29056 = 0; if !(__mbt_aa_29055 == __mbt_aa_29056) { panic("assert_eq failed at tape_bar_wbtest.mbt:105") } }
   lang.set("en")
   // The made-up prefs notify readers as the core would when the language changes.
   t.stepped()
   t.run_for(ui::move_most_ms)
   let en = bar_words_drawn(t, "Appearance")
-  { let __mbt_aa_29019 = en.length(); let __mbt_aa_29020 = 1; let __mbt_aa_29021 : String = "Appearance in the bar: \{en.length()}"; if !(__mbt_aa_29019 == __mbt_aa_29020) { panic("assert_eq failed at tape_bar_wbtest.mbt:111" + ": " + __mbt_aa_29021) } }
-  { let __mbt_aa_29022 = en[0].id; let __mbt_aa_29023 = zh[0].id; if !(__mbt_aa_29022 == __mbt_aa_29023) { panic("assert_eq failed at tape_bar_wbtest.mbt:112") } }
-  { let __mbt_aa_29024 = bar_words_drawn(t, "外观").length(); let __mbt_aa_29025 = 0; if !(__mbt_aa_29024 == __mbt_aa_29025) { panic("assert_eq failed at tape_bar_wbtest.mbt:113") } }
+  { let __mbt_aa_29057 = en.length(); let __mbt_aa_29058 = 1; let __mbt_aa_29059 : String = "Appearance in the bar: \{en.length()}"; if !(__mbt_aa_29057 == __mbt_aa_29058) { panic("assert_eq failed at tape_bar_wbtest.mbt:111" + ": " + __mbt_aa_29059) } }
+  { let __mbt_aa_29060 = en[0].id; let __mbt_aa_29061 = zh[0].id; if !(__mbt_aa_29060 == __mbt_aa_29061) { panic("assert_eq failed at tape_bar_wbtest.mbt:112") } }
+  { let __mbt_aa_29062 = bar_words_drawn(t, "外观").length(); let __mbt_aa_29063 = 0; if !(__mbt_aa_29062 == __mbt_aa_29063) { panic("assert_eq failed at tape_bar_wbtest.mbt:113") } }
   // a head of its own: the bar says what it is of
   for page in [("settings-station", "Station"), ("settings-profile", "Profile")] {
     let t = tape_bar_in(page.0, signals::signal(""))
-    { let __mbt_aa_29026 = bar_words_drawn(t, page.1).length(); let __mbt_aa_29027 = 1; let __mbt_aa_29028 : String = "\{page.0}"; if !(__mbt_aa_29026 == __mbt_aa_29027) { panic("assert_eq failed at tape_bar_wbtest.mbt:117" + ": " + __mbt_aa_29028) } }
-    { let __mbt_aa_29029 = bar_words_old(t, page.1).length(); let __mbt_aa_29030 = 0; let __mbt_aa_29031 : String = "\{page.0}"; if !(__mbt_aa_29029 == __mbt_aa_29030) { panic("assert_eq failed at tape_bar_wbtest.mbt:118" + ": " + __mbt_aa_29031) } }
+    { let __mbt_aa_29064 = bar_words_drawn(t, page.1).length(); let __mbt_aa_29065 = 1; let __mbt_aa_29066 : String = "\{page.0}"; if !(__mbt_aa_29064 == __mbt_aa_29065) { panic("assert_eq failed at tape_bar_wbtest.mbt:117" + ": " + __mbt_aa_29066) } }
+    { let __mbt_aa_29067 = bar_words_old(t, page.1).length(); let __mbt_aa_29068 = 0; let __mbt_aa_29069 : String = "\{page.0}"; if !(__mbt_aa_29067 == __mbt_aa_29068) { panic("assert_eq failed at tape_bar_wbtest.mbt:118" + ": " + __mbt_aa_29069) } }
   }
 }
 
@@ -137,7 +137,7 @@ test "on the tape 用量 made once: its bar the tree's, its title where a chat's
       let listed = signals::signal(true)
       let shared : Array[String] = []
       let share_card_before = sfbase::share_card_of.v
-      let __mbt_defer_fn_29033 = fn() -> Unit {
+      let __mbt_defer_fn_29071 = fn() -> Unit {
         { sfbase::share_card_of.v = share_card_before }
         ()
       }
@@ -145,29 +145,29 @@ test "on the tape 用量 made once: its bar the tree's, its title where a chat's
       sfbase::share_card_of.v = fn(_, w) { shared.push(w.id) }
       let src : mbt_compat::Ref[Option[sfbase::Source]] = mbt_compat::ref_new(Option::None)
       let t = tape_bar_in("settings-usage", signals::signal(""), wrap=fn(base) {
-        let s : sfbase::Source = { let __mbt_su_b_29034 : sfbase::Source = base; sfbase::Source::{ topic_read: fn(name, params) {
+        let s : sfbase::Source = { let __mbt_su_b_29072 : sfbase::Source = base; sfbase::Source::{ topic_read: fn(name, params) {
           let got = base.topic(name, params).get().snapshot()
           if name == "workspaces" && !listed.get() {
-            return { let __mbt_su_b_29035 : sfbase::Topic = got; sfbase::Topic::{ value: Some(mbt_compat::MbtJson::Array([])), error: __mbt_su_b_29035.error, version: __mbt_su_b_29035.version } }
+            return { let __mbt_su_b_29073 : sfbase::Topic = got; sfbase::Topic::{ value: Some(mbt_compat::MbtJson::Array([])), error: __mbt_su_b_29073.error, version: __mbt_su_b_29073.version } }
           }
           got
-        }, topic_key: __mbt_su_b_29034.topic_key, topic_keyed: __mbt_su_b_29034.topic_keyed, topic_scope: __mbt_su_b_29034.topic_scope, topic_alive: __mbt_su_b_29034.topic_alive, topic_lease_own: __mbt_su_b_29034.topic_lease_own, waits: __mbt_su_b_29034.waits, generation: __mbt_su_b_29034.generation, call: __mbt_su_b_29034.call, call_bytes: __mbt_su_b_29034.call_bytes, read_bytes: __mbt_su_b_29034.read_bytes, read_going: __mbt_su_b_29034.read_going, stream: __mbt_su_b_29034.stream, cancel: __mbt_su_b_29034.cancel, sign_in: __mbt_su_b_29034.sign_in, signing_in: __mbt_su_b_29034.signing_in, sign_in_step: __mbt_su_b_29034.sign_in_step, picture: __mbt_su_b_29034.picture, picture_waits: __mbt_su_b_29034.picture_waits, fatal: __mbt_su_b_29034.fatal, file: __mbt_su_b_29034.file, poster: __mbt_su_b_29034.poster, draft_picture: __mbt_su_b_29034.draft_picture, images: __mbt_su_b_29034.images, now: __mbt_su_b_29034.now, leave: __mbt_su_b_29034.leave, release: __mbt_su_b_29034.release, refresh: __mbt_su_b_29034.refresh, read_only: __mbt_su_b_29034.read_only, reads_ahead: __mbt_su_b_29034.reads_ahead, asks_devices: __mbt_su_b_29034.asks_devices, asks_outline: __mbt_su_b_29034.asks_outline, switches_ahead: __mbt_su_b_29034.switches_ahead, asks_station_updates: __mbt_su_b_29034.asks_station_updates, asks_station_move: __mbt_su_b_29034.asks_station_move, asks_station_workspaces: __mbt_su_b_29034.asks_station_workspaces, asks_terminals: __mbt_su_b_29034.asks_terminals, asks_agent_rates: __mbt_su_b_29034.asks_agent_rates, swr_views: __mbt_su_b_29034.swr_views, gates_opens: __mbt_su_b_29034.gates_opens } }
+        }, topic_key: __mbt_su_b_29072.topic_key, topic_keyed: __mbt_su_b_29072.topic_keyed, topic_scope: __mbt_su_b_29072.topic_scope, topic_alive: __mbt_su_b_29072.topic_alive, topic_lease_own: __mbt_su_b_29072.topic_lease_own, waits: __mbt_su_b_29072.waits, generation: __mbt_su_b_29072.generation, call: __mbt_su_b_29072.call, call_bytes: __mbt_su_b_29072.call_bytes, read_bytes: __mbt_su_b_29072.read_bytes, read_going: __mbt_su_b_29072.read_going, stream: __mbt_su_b_29072.stream, cancel: __mbt_su_b_29072.cancel, sign_in: __mbt_su_b_29072.sign_in, signing_in: __mbt_su_b_29072.signing_in, sign_in_step: __mbt_su_b_29072.sign_in_step, picture: __mbt_su_b_29072.picture, picture_waits: __mbt_su_b_29072.picture_waits, fatal: __mbt_su_b_29072.fatal, file: __mbt_su_b_29072.file, poster: __mbt_su_b_29072.poster, draft_picture: __mbt_su_b_29072.draft_picture, images: __mbt_su_b_29072.images, now: __mbt_su_b_29072.now, leave: __mbt_su_b_29072.leave, release: __mbt_su_b_29072.release, refresh: __mbt_su_b_29072.refresh, read_only: __mbt_su_b_29072.read_only, reads_ahead: __mbt_su_b_29072.reads_ahead, asks_devices: __mbt_su_b_29072.asks_devices, asks_outline: __mbt_su_b_29072.asks_outline, switches_ahead: __mbt_su_b_29072.switches_ahead, asks_station_updates: __mbt_su_b_29072.asks_station_updates, asks_station_move: __mbt_su_b_29072.asks_station_move, asks_station_workspaces: __mbt_su_b_29072.asks_station_workspaces, asks_terminals: __mbt_su_b_29072.asks_terminals, asks_agent_rates: __mbt_su_b_29072.asks_agent_rates, swr_views: __mbt_su_b_29072.swr_views, gates_opens: __mbt_su_b_29072.gates_opens } }
         src.v = Some(s)
         s
       })
-      { let __mbt_aa_29036 = sfdesk::wide.tape_at.get(); let __mbt_aa_29037 = sfdesk::TapePane::Page; if !(__mbt_aa_29036 == __mbt_aa_29037) { panic("assert_eq failed at tape_bar_wbtest.mbt:147") } }
-      { let __mbt_aa_29038 = bar_words_drawn(t, "用量").length(); let __mbt_aa_29039 = 1; if !(__mbt_aa_29038 == __mbt_aa_29039) { panic("assert_eq failed at tape_bar_wbtest.mbt:148") } }
-      { let __mbt_aa_29040 = bar_words_old(t, "用量").length(); let __mbt_aa_29041 = 0; if !(__mbt_aa_29040 == __mbt_aa_29041) { panic("assert_eq failed at tape_bar_wbtest.mbt:149") } }
-      let __mbt_defer_res_29062 = match words_in_page(t, "用量") {
+      { let __mbt_aa_29074 = sfdesk::wide.tape_at.get(); let __mbt_aa_29075 = sfdesk::TapePane::Page; if !(__mbt_aa_29074 == __mbt_aa_29075) { panic("assert_eq failed at tape_bar_wbtest.mbt:147") } }
+      { let __mbt_aa_29076 = bar_words_drawn(t, "用量").length(); let __mbt_aa_29077 = 1; if !(__mbt_aa_29076 == __mbt_aa_29077) { panic("assert_eq failed at tape_bar_wbtest.mbt:148") } }
+      { let __mbt_aa_29078 = bar_words_old(t, "用量").length(); let __mbt_aa_29079 = 0; if !(__mbt_aa_29078 == __mbt_aa_29079) { panic("assert_eq failed at tape_bar_wbtest.mbt:149") } }
+      let __mbt_defer_res_29100 = match words_in_page(t, "用量") {
         Some((x, y, _)) => {
 
-          { let __mbt_aa_29043 = (x - cx).abs() < 0.5 && (y - cy).abs() < 0.5; let __mbt_aa_29044 : String = "its title at \{mbt_compat::double_to_string(x)}, \{mbt_compat::double_to_string(y)}; a chat's at \{mbt_compat::double_to_string(cx)}, \{mbt_compat::double_to_string(cy)}"; if !(__mbt_aa_29043) { panic("assertion failed at tape_bar_wbtest.mbt:151: " + __mbt_aa_29044) } }
+          { let __mbt_aa_29081 = (x - cx).abs() < 0.5 && (y - cy).abs() < 0.5; let __mbt_aa_29082 : String = "its title at \{mbt_compat::double_to_string(x)}, \{mbt_compat::double_to_string(y)}; a chat's at \{mbt_compat::double_to_string(cx)}, \{mbt_compat::double_to_string(cy)}"; if !(__mbt_aa_29081) { panic("assertion failed at tape_bar_wbtest.mbt:151: " + __mbt_aa_29082) } }
           // (its days and its share in the bar)
-          { let __mbt_aa_29045 = bar_words_drawn(t, "7 天").length(); let __mbt_aa_29046 = 1; let __mbt_aa_29047 : String = "its days in the bar"; if !(__mbt_aa_29045 == __mbt_aa_29046) { panic("assert_eq failed at tape_bar_wbtest.mbt:153" + ": " + __mbt_aa_29047) } }
+          { let __mbt_aa_29083 = bar_words_drawn(t, "7 天").length(); let __mbt_aa_29084 = 1; let __mbt_aa_29085 : String = "its days in the bar"; if !(__mbt_aa_29083 == __mbt_aa_29084) { panic("assert_eq failed at tape_bar_wbtest.mbt:153" + ": " + __mbt_aa_29085) } }
           let share = fn() {
             mbt_compat::arr_filter(t.semantics(), fn(s) { s.role == view::Role::Button && s.label == sf::t("web-main.stations.shareCard") && !s.hidden })
           }
-          match ({ let __mbt_ap_29049 = share(); if __mbt_ap_29049.length() == 1 { let b = __mbt_ap_29049[0]; Option::Some({
+          match ({ let __mbt_ap_29087 = share(); if __mbt_ap_29087.length() == 1 { let b = __mbt_ap_29087[0]; Option::Some({
 
             t.tap(b.rect.0 + b.rect.2 / 2.0, b.rect.1 + b.rect.3 / 2.0)
             t.run_for(ui::move_most_ms)
@@ -176,25 +176,25 @@ test "on the tape 用量 made once: its bar the tree's, its title where a chat's
             t.run_for(ui::move_most_ms)
             sfdesk::bring_page()
             t.run_for(ui::move_most_ms)
-            match ({ let __mbt_ap_29051 = share(); if __mbt_ap_29051.length() == 1 { let b2 = __mbt_ap_29051[0]; Option::Some({
+            match ({ let __mbt_ap_29089 = share(); if __mbt_ap_29089.length() == 1 { let b2 = __mbt_ap_29089[0]; Option::Some({
 
               t.tap(b2.rect.0 + b2.rect.2 / 2.0, b2.rect.1 + b2.rect.3 / 2.0)
               t.run_for(ui::move_most_ms)
-              { let __mbt_aa_29052 = shared; let __mbt_aa_29053 = ["ws1", "ws2"]; if !(__mbt_aa_29052 == __mbt_aa_29053) { panic("assert_eq failed at tape_bar_wbtest.mbt:168") } }
+              { let __mbt_aa_29090 = shared; let __mbt_aa_29091 = ["ws1", "ws2"]; if !(__mbt_aa_29090 == __mbt_aa_29091) { panic("assert_eq failed at tape_bar_wbtest.mbt:168") } }
               // (no workspace in view: nothing of the page's in the bar)
               listed.set(false)
               t.run_for(ui::move_most_ms)
-              { let __mbt_aa_29054 = share().length(); let __mbt_aa_29055 = 0; let __mbt_aa_29056 : String = "its share left over"; if !(__mbt_aa_29054 == __mbt_aa_29055) { panic("assert_eq failed at tape_bar_wbtest.mbt:172" + ": " + __mbt_aa_29056) } }
-              { let __mbt_aa_29057 = bar_words_drawn(t, "7 天").length(); let __mbt_aa_29058 = 0; let __mbt_aa_29059 : String = "its days left over"; if !(__mbt_aa_29057 == __mbt_aa_29058) { panic("assert_eq failed at tape_bar_wbtest.mbt:173" + ": " + __mbt_aa_29059) } }
-            }) } else { Option::None } }) { Option::Some(__mbt_gv_29060) => __mbt_gv_29060, Option::None => { { let __mbt_aa_29050 = "its share read out \{share().length()} times in ws2"; panic("abort: fail at tape_bar_wbtest.mbt:165: " + __mbt_aa_29050) } } }
-          }) } else { Option::None } }) { Option::Some(__mbt_gv_29061) => __mbt_gv_29061, Option::None => { { let __mbt_aa_29048 = "its share read out \{share().length()} times"; panic("abort: fail at tape_bar_wbtest.mbt:157: " + __mbt_aa_29048) } } }
+              { let __mbt_aa_29092 = share().length(); let __mbt_aa_29093 = 0; let __mbt_aa_29094 : String = "its share left over"; if !(__mbt_aa_29092 == __mbt_aa_29093) { panic("assert_eq failed at tape_bar_wbtest.mbt:172" + ": " + __mbt_aa_29094) } }
+              { let __mbt_aa_29095 = bar_words_drawn(t, "7 天").length(); let __mbt_aa_29096 = 0; let __mbt_aa_29097 : String = "its days left over"; if !(__mbt_aa_29095 == __mbt_aa_29096) { panic("assert_eq failed at tape_bar_wbtest.mbt:173" + ": " + __mbt_aa_29097) } }
+            }) } else { Option::None } }) { Option::Some(__mbt_gv_29098) => __mbt_gv_29098, Option::None => { { let __mbt_aa_29088 = "its share read out \{share().length()} times in ws2"; panic("abort: fail at tape_bar_wbtest.mbt:165: " + __mbt_aa_29088) } } }
+          }) } else { Option::None } }) { Option::Some(__mbt_gv_29099) => __mbt_gv_29099, Option::None => { { let __mbt_aa_29086 = "its share read out \{share().length()} times"; panic("abort: fail at tape_bar_wbtest.mbt:157: " + __mbt_aa_29086) } } }
         }
-        _ => { { let __mbt_aa_29042 = "no title"; panic("abort: fail at tape_bar_wbtest.mbt:150: " + __mbt_aa_29042) } }
+        _ => { { let __mbt_aa_29080 = "no title"; panic("abort: fail at tape_bar_wbtest.mbt:150: " + __mbt_aa_29080) } }
       }
-      __mbt_defer_fn_29033()
-      __mbt_defer_res_29062
+      __mbt_defer_fn_29071()
+      __mbt_defer_res_29100
     }
-    _ => { { let __mbt_aa_29032 = "no chat's title"; panic("abort: fail at tape_bar_wbtest.mbt:125: " + __mbt_aa_29032) } }
+    _ => { { let __mbt_aa_29070 = "no chat's title"; panic("abort: fail at tape_bar_wbtest.mbt:125: " + __mbt_aa_29070) } }
   }
 }
 
@@ -211,7 +211,7 @@ fn about_shows() -> Bool {
 test "on the tape a finger's tap on the bar's mark shows what the page is for till the next tap: on it, on the bar, on the page; held, dragged or called off it stays" {
   let t = tape_bar_in("settings-local-station", signals::signal(""))
   let marks = mbt_compat::arr_filter(t.semantics(), fn(s) { s.role == view::Role::Button && s.label == "说明" && !s.hidden })
-  { let __mbt_aa_29063 = marks.length(); let __mbt_aa_29064 = 1; if !(__mbt_aa_29063 == __mbt_aa_29064) { panic("assert_eq failed at tape_bar_wbtest.mbt:189") } }
+  { let __mbt_aa_29101 = marks.length(); let __mbt_aa_29102 = 1; if !(__mbt_aa_29101 == __mbt_aa_29102) { panic("assert_eq failed at tape_bar_wbtest.mbt:189") } }
   let (mx, my, mw, mh) = marks[0].rect
   let tap_mark = fn() {
     t.tap(mx + mw / 2.0, my + mh / 2.0)
@@ -219,47 +219,47 @@ test "on the tape a finger's tap on the bar's mark shows what the page is for ti
   }
   // (on the bar, past the title and the mark: nothing there takes it)
   let (bx, by) = (mx + mw + 80.0, my + mh / 2.0)
-  { let __mbt_aa_29065 = about_shows(); if __mbt_aa_29065 { panic("assertion failed at tape_bar_wbtest.mbt:197: expected false") } }
+  { let __mbt_aa_29103 = about_shows(); if __mbt_aa_29103 { panic("assertion failed at tape_bar_wbtest.mbt:197: expected false") } }
   tap_mark()
-  { let __mbt_aa_29066 = about_shows(); let __mbt_aa_29067 : String = "tapped open"; if !(__mbt_aa_29066) { panic("assertion failed at tape_bar_wbtest.mbt:199: " + __mbt_aa_29067) } }
+  { let __mbt_aa_29104 = about_shows(); let __mbt_aa_29105 : String = "tapped open"; if !(__mbt_aa_29104) { panic("assertion failed at tape_bar_wbtest.mbt:199: " + __mbt_aa_29105) } }
   // held on the bar, then called off: shown still
   t.touch(0, bx, by)
   t.run_for(ui::long_press_ms + 100.0)
-  { let __mbt_aa_29068 = about_shows(); let __mbt_aa_29069 : String = "held"; if !(__mbt_aa_29068) { panic("assertion failed at tape_bar_wbtest.mbt:203: " + __mbt_aa_29069) } }
+  { let __mbt_aa_29106 = about_shows(); let __mbt_aa_29107 : String = "held"; if !(__mbt_aa_29106) { panic("assertion failed at tape_bar_wbtest.mbt:203: " + __mbt_aa_29107) } }
   t.touch(3, bx, by)
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_29070 = about_shows(); let __mbt_aa_29071 : String = "called off"; if !(__mbt_aa_29070) { panic("assertion failed at tape_bar_wbtest.mbt:206: " + __mbt_aa_29071) } }
+  { let __mbt_aa_29108 = about_shows(); let __mbt_aa_29109 : String = "called off"; if !(__mbt_aa_29108) { panic("assertion failed at tape_bar_wbtest.mbt:206: " + __mbt_aa_29109) } }
   // dragged past the slop and back to where it went down, let go there: shown still
   t.touch(0, bx, by)
   t.touch(1, bx + 60.0, by)
   t.touch(1, bx, by)
   t.touch(2, bx, by)
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_29072 = about_shows(); let __mbt_aa_29073 : String = "dragged and back"; if !(__mbt_aa_29072) { panic("assertion failed at tape_bar_wbtest.mbt:213: " + __mbt_aa_29073) } }
+  { let __mbt_aa_29110 = about_shows(); let __mbt_aa_29111 : String = "dragged and back"; if !(__mbt_aa_29110) { panic("assertion failed at tape_bar_wbtest.mbt:213: " + __mbt_aa_29111) } }
   // let go away from where it went down, no move told: the page under the bar is made as nodes (no old view's room
   // there whose rule a tap is), so a finger let go past the slop from where it went down is no tap: shown still
   t.touch(0, bx, by)
   t.touch(2, bx + 60.0, by)
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_29074 = about_shows(); let __mbt_aa_29075 : String = "let go away past slop, not a tap"; if !(__mbt_aa_29074) { panic("assertion failed at tape_bar_wbtest.mbt:219: " + __mbt_aa_29075) } }
+  { let __mbt_aa_29112 = about_shows(); let __mbt_aa_29113 : String = "let go away past slop, not a tap"; if !(__mbt_aa_29112) { panic("assertion failed at tape_bar_wbtest.mbt:219: " + __mbt_aa_29113) } }
   // a tap on the bar: gone
   t.tap(bx, by)
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_29076 = about_shows(); let __mbt_aa_29077 : String = "a tap on the bar"; if __mbt_aa_29076 { panic("assertion failed at tape_bar_wbtest.mbt:223: " + __mbt_aa_29077) } }
+  { let __mbt_aa_29114 = about_shows(); let __mbt_aa_29115 : String = "a tap on the bar"; if __mbt_aa_29114 { panic("assertion failed at tape_bar_wbtest.mbt:223: " + __mbt_aa_29115) } }
   // open again; a tap on it again: gone, and again: shown
   tap_mark()
-  { let __mbt_aa_29078 = about_shows(); let __mbt_aa_29079 : String = "tapped open again"; if !(__mbt_aa_29078) { panic("assertion failed at tape_bar_wbtest.mbt:226: " + __mbt_aa_29079) } }
+  { let __mbt_aa_29116 = about_shows(); let __mbt_aa_29117 : String = "tapped open again"; if !(__mbt_aa_29116) { panic("assertion failed at tape_bar_wbtest.mbt:226: " + __mbt_aa_29117) } }
   tap_mark()
-  { let __mbt_aa_29080 = about_shows(); let __mbt_aa_29081 : String = "a tap on it again"; if __mbt_aa_29080 { panic("assertion failed at tape_bar_wbtest.mbt:228: " + __mbt_aa_29081) } }
+  { let __mbt_aa_29118 = about_shows(); let __mbt_aa_29119 : String = "a tap on it again"; if __mbt_aa_29118 { panic("assertion failed at tape_bar_wbtest.mbt:228: " + __mbt_aa_29119) } }
   tap_mark()
-  { let __mbt_aa_29082 = about_shows(); let __mbt_aa_29083 : String = "and again"; if !(__mbt_aa_29082) { panic("assertion failed at tape_bar_wbtest.mbt:230: " + __mbt_aa_29083) } }
+  { let __mbt_aa_29120 = about_shows(); let __mbt_aa_29121 : String = "and again"; if !(__mbt_aa_29120) { panic("assertion failed at tape_bar_wbtest.mbt:230: " + __mbt_aa_29121) } }
   // a tap on the page under the bar (its old view's words): gone
   match t.rect_of(local_none) {
     Some((x, y, w, h)) => t.tap(x + w / 2.0, y + h / 2.0)
-    Option::None => { let __mbt_aa_29084 = "no \{local_none}"; panic("abort: fail at tape_bar_wbtest.mbt:234: " + __mbt_aa_29084) }
+    Option::None => { let __mbt_aa_29122 = "no \{local_none}"; panic("abort: fail at tape_bar_wbtest.mbt:234: " + __mbt_aa_29122) }
   }
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_29085 = about_shows(); let __mbt_aa_29086 : String = "a tap on the page"; if __mbt_aa_29085 { panic("assertion failed at tape_bar_wbtest.mbt:237: " + __mbt_aa_29086) } }
+  { let __mbt_aa_29123 = about_shows(); let __mbt_aa_29124 : String = "a tap on the page"; if __mbt_aa_29123 { panic("assertion failed at tape_bar_wbtest.mbt:237: " + __mbt_aa_29124) } }
   // pressed by a screen reader: shown; again: gone; shown, then the next tap anywhere: gone
   let press = fn() {
     let id = mbt_compat::arr_filter(t.semantics(), fn(s) { s.role == view::Role::Button && s.label == "说明" && !s.hidden })[0].id
@@ -268,13 +268,13 @@ test "on the tape a finger's tap on the bar's mark shows what the page is for ti
     t.run_for(ui::move_most_ms)
   }
   press()
-  { let __mbt_aa_29087 = about_shows(); let __mbt_aa_29088 : String = "a screen reader's press"; if !(__mbt_aa_29087) { panic("assertion failed at tape_bar_wbtest.mbt:246: " + __mbt_aa_29088) } }
+  { let __mbt_aa_29125 = about_shows(); let __mbt_aa_29126 : String = "a screen reader's press"; if !(__mbt_aa_29125) { panic("assertion failed at tape_bar_wbtest.mbt:246: " + __mbt_aa_29126) } }
   press()
-  { let __mbt_aa_29089 = about_shows(); let __mbt_aa_29090 : String = "a screen reader's press again"; if __mbt_aa_29089 { panic("assertion failed at tape_bar_wbtest.mbt:248: " + __mbt_aa_29090) } }
+  { let __mbt_aa_29127 = about_shows(); let __mbt_aa_29128 : String = "a screen reader's press again"; if __mbt_aa_29127 { panic("assertion failed at tape_bar_wbtest.mbt:248: " + __mbt_aa_29128) } }
   press()
   t.tap(bx, by)
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_29091 = about_shows(); let __mbt_aa_29092 : String = "the next tap after a screen reader's press"; if __mbt_aa_29091 { panic("assertion failed at tape_bar_wbtest.mbt:252: " + __mbt_aa_29092) } }
+  { let __mbt_aa_29129 = about_shows(); let __mbt_aa_29130 : String = "the next tap after a screen reader's press"; if __mbt_aa_29129 { panic("assertion failed at tape_bar_wbtest.mbt:252: " + __mbt_aa_29130) } }
 }
 
 ///|
@@ -306,7 +306,7 @@ fn tape_station_memory(platform? : Int, said? : Bool, font? : Double, w? : Doubl
   sfbase::open_page(.Setting(settings::Route::Memory("ws1/st1")))
   t.run_for(ui::move_most_ms)
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_29093 = settings_page_whole(t, "发布流程", w); if !(__mbt_aa_29093) { panic("assertion failed at tape_bar_wbtest.mbt:279: expected true") } }
+  { let __mbt_aa_29131 = settings_page_whole(t, "发布流程", w); if !(__mbt_aa_29131) { panic("assertion failed at tape_bar_wbtest.mbt:279: expected true") } }
   t
 }
 
@@ -318,14 +318,14 @@ fn tape_bar_back(t : ui::Tester) -> (Double, Double, Double, Double) {
     Some(p) => {
 
       let backs = mbt_compat::arr_filter(t.semantics(), fn(s) { s.role == view::Role::Button && s.label == "记忆" && !s.hidden })
-      match ({ let __mbt_ap_29096 = backs; if __mbt_ap_29096.length() == 1 { let b = __mbt_ap_29096[0]; Option::Some({
+      match ({ let __mbt_ap_29134 = backs; if __mbt_ap_29134.length() == 1 { let b = __mbt_ap_29134[0]; Option::Some({
 
         let (x, y, w, h) = b.rect
-        { let __mbt_aa_29097 = x >= p.x && x + w < p.x + 80.0 && y >= p.y && y + h <= p.y + 60.0; let __mbt_aa_29098 : String = "back at \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = b.rect; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.3))]) })}"; if !(__mbt_aa_29097) { panic("assertion failed at tape_bar_wbtest.mbt:291: " + __mbt_aa_29098) } }
+        { let __mbt_aa_29135 = x >= p.x && x + w < p.x + 80.0 && y >= p.y && y + h <= p.y + 60.0; let __mbt_aa_29136 : String = "back at \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = b.rect; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.3))]) })}"; if !(__mbt_aa_29135) { panic("assertion failed at tape_bar_wbtest.mbt:291: " + __mbt_aa_29136) } }
         b.rect
-      }) } else { Option::None } }) { Option::Some(__mbt_gv_29099) => __mbt_gv_29099, Option::None => { { let __mbt_aa_29095 = "back read out \{backs.length()} times"; panic("abort: fail at tape_bar_wbtest.mbt:289: " + __mbt_aa_29095) } } }
+      }) } else { Option::None } }) { Option::Some(__mbt_gv_29137) => __mbt_gv_29137, Option::None => { { let __mbt_aa_29133 = "back read out \{backs.length()} times"; panic("abort: fail at tape_bar_wbtest.mbt:289: " + __mbt_aa_29133) } } }
     }
-    _ => { { let __mbt_aa_29094 = "no page"; panic("abort: fail at tape_bar_wbtest.mbt:287: " + __mbt_aa_29094) } }
+    _ => { { let __mbt_aa_29132 = "no page"; panic("abort: fail at tape_bar_wbtest.mbt:287: " + __mbt_aa_29132) } }
   }
 }
 
@@ -337,7 +337,7 @@ test "on the tape back in a page's bar pressed, or a swipe from its edge over th
   let (x, y, w, h) = tape_bar_back(t)
   t.tap(x + w / 2.0, y + h / 2.0)
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_29100 = sfbase::app.nav.depth(); let __mbt_aa_29101 = depth - 1; if !(__mbt_aa_29100 == __mbt_aa_29101) { panic("assert_eq failed at tape_bar_wbtest.mbt:303") } }
+  { let __mbt_aa_29138 = sfbase::app.nav.depth(); let __mbt_aa_29139 = depth - 1; if !(__mbt_aa_29138 == __mbt_aa_29139) { panic("assert_eq failed at tape_bar_wbtest.mbt:303") } }
   // swiped from its left edge, from the bar, by a finger where the app takes it (an iPad's: Android's is the system's,
   // a Mac's top row moves the window)
   let t = tape_station_memory(platform=1)
@@ -357,13 +357,13 @@ test "on the tape back in a page's bar pressed, or a swipe from its edge over th
       }
       t.touch(2, p.x + 6.0, y)
       t.run_for(ui::move_most_ms)
-      { let __mbt_aa_29103 = sfbase::app.nav.depth(); let __mbt_aa_29104 = depth; let __mbt_aa_29105 : String = "let go where it began"; if !(__mbt_aa_29103 == __mbt_aa_29104) { panic("assert_eq failed at tape_bar_wbtest.mbt:321" + ": " + __mbt_aa_29105) } }
-      { let __mbt_aa_29106 = settings_page_whole(t, "发布流程", 600.0); if !(__mbt_aa_29106) { panic("assertion failed at tape_bar_wbtest.mbt:322: expected true") } }
+      { let __mbt_aa_29141 = sfbase::app.nav.depth(); let __mbt_aa_29142 = depth; let __mbt_aa_29143 : String = "let go where it began"; if !(__mbt_aa_29141 == __mbt_aa_29142) { panic("assert_eq failed at tape_bar_wbtest.mbt:321" + ": " + __mbt_aa_29143) } }
+      { let __mbt_aa_29144 = settings_page_whole(t, "发布流程", 600.0); if !(__mbt_aa_29144) { panic("assertion failed at tape_bar_wbtest.mbt:322: expected true") } }
       t.drag(p.x + 6.0, y, p.x + 400.0, y, steps=10)
       t.run_for(ui::move_most_ms)
-      { let __mbt_aa_29107 = sfbase::app.nav.depth(); let __mbt_aa_29108 = depth - 1; let __mbt_aa_29109 : String = "swiped across"; if !(__mbt_aa_29107 == __mbt_aa_29108) { panic("assert_eq failed at tape_bar_wbtest.mbt:325" + ": " + __mbt_aa_29109) } }
+      { let __mbt_aa_29145 = sfbase::app.nav.depth(); let __mbt_aa_29146 = depth - 1; let __mbt_aa_29147 : String = "swiped across"; if !(__mbt_aa_29145 == __mbt_aa_29146) { panic("assert_eq failed at tape_bar_wbtest.mbt:325" + ": " + __mbt_aa_29147) } }
     }
-    _ => { { let __mbt_aa_29102 = "no page"; panic("abort: fail at tape_bar_wbtest.mbt:307: " + __mbt_aa_29102) } }
+    _ => { { let __mbt_aa_29140 = "no page"; panic("abort: fail at tape_bar_wbtest.mbt:307: " + __mbt_aa_29140) } }
   }
 }
 
@@ -373,12 +373,12 @@ test "on the tape a page's bar read out while its panel is the one in use, none 
   let said = fn() {
     mbt_compat::arr_filter(t.semantics(), fn(s) { s.role == view::Role::Button && s.label == "说明" && !s.hidden }).length()
   }
-  { let __mbt_aa_29110 = sfdesk::wide.tape_at.get(); let __mbt_aa_29111 = sfdesk::TapePane::Page; if !(__mbt_aa_29110 == __mbt_aa_29111) { panic("assert_eq failed at tape_bar_wbtest.mbt:334") } }
-  { let __mbt_aa_29112 = said(); let __mbt_aa_29113 = 1; if !(__mbt_aa_29112 == __mbt_aa_29113) { panic("assert_eq failed at tape_bar_wbtest.mbt:335") } }
+  { let __mbt_aa_29148 = sfdesk::wide.tape_at.get(); let __mbt_aa_29149 = sfdesk::TapePane::Page; if !(__mbt_aa_29148 == __mbt_aa_29149) { panic("assert_eq failed at tape_bar_wbtest.mbt:334") } }
+  { let __mbt_aa_29150 = said(); let __mbt_aa_29151 = 1; if !(__mbt_aa_29150 == __mbt_aa_29151) { panic("assert_eq failed at tape_bar_wbtest.mbt:335") } }
   t.back()
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_29114 = sfdesk::wide.tape_at.get(); let __mbt_aa_29115 = sfdesk::TapePane::Side; if !(__mbt_aa_29114 == __mbt_aa_29115) { panic("assert_eq failed at tape_bar_wbtest.mbt:338") } }
-  { let __mbt_aa_29116 = said(); let __mbt_aa_29117 = 0; if !(__mbt_aa_29116 == __mbt_aa_29117) { panic("assert_eq failed at tape_bar_wbtest.mbt:339") } }
+  { let __mbt_aa_29152 = sfdesk::wide.tape_at.get(); let __mbt_aa_29153 = sfdesk::TapePane::Side; if !(__mbt_aa_29152 == __mbt_aa_29153) { panic("assert_eq failed at tape_bar_wbtest.mbt:338") } }
+  { let __mbt_aa_29154 = said(); let __mbt_aa_29155 = 0; if !(__mbt_aa_29154 == __mbt_aa_29155) { panic("assert_eq failed at tape_bar_wbtest.mbt:339") } }
 }
 
 ///|
@@ -389,22 +389,22 @@ test "on the tape a page's bar with a long title in words twice as large: the ti
 
       let (bx, _, bw, _) = tape_bar_back(t)
       let marks = mbt_compat::arr_filter(t.semantics(), fn(s) { s.role == view::Role::Button && s.label == "说明" && !s.hidden })
-      { let __mbt_aa_29119 = marks.length(); let __mbt_aa_29120 = 1; if !(__mbt_aa_29119 == __mbt_aa_29120) { panic("assert_eq failed at tape_bar_wbtest.mbt:348") } }
+      { let __mbt_aa_29157 = marks.length(); let __mbt_aa_29158 = 1; if !(__mbt_aa_29157 == __mbt_aa_29158) { panic("assert_eq failed at tape_bar_wbtest.mbt:348") } }
       let (mx, _, mw, _) = marks[0].rect
       // (back and the mark as large as they are, the mark after back, both in the panel short of its end)
-      { let __mbt_aa_29121 = bw >= 32.0 && mw >= 20.0; let __mbt_aa_29122 : String = "back \{mbt_compat::double_to_string(bw)}, the mark \{mbt_compat::double_to_string(mw)}"; if !(__mbt_aa_29121) { panic("assertion failed at tape_bar_wbtest.mbt:351: " + __mbt_aa_29122) } }
-      { let __mbt_aa_29123 = bx + bw <= mx && mx + mw <= p.x + p.w; let __mbt_aa_29124 : String = "back to \{mbt_compat::double_to_string(bx + bw)}, the mark \{mbt_compat::double_to_string(mx)} to \{mbt_compat::double_to_string(mx + mw)}, the panel to \{mbt_compat::double_to_string(p.x + p.w)}"; if !(__mbt_aa_29123) { panic("assertion failed at tape_bar_wbtest.mbt:352: " + __mbt_aa_29124) } }
+      { let __mbt_aa_29159 = bw >= 32.0 && mw >= 20.0; let __mbt_aa_29160 : String = "back \{mbt_compat::double_to_string(bw)}, the mark \{mbt_compat::double_to_string(mw)}"; if !(__mbt_aa_29159) { panic("assertion failed at tape_bar_wbtest.mbt:351: " + __mbt_aa_29160) } }
+      { let __mbt_aa_29161 = bx + bw <= mx && mx + mw <= p.x + p.w; let __mbt_aa_29162 : String = "back to \{mbt_compat::double_to_string(bx + bw)}, the mark \{mbt_compat::double_to_string(mx)} to \{mbt_compat::double_to_string(mx + mw)}, the panel to \{mbt_compat::double_to_string(p.x + p.w)}"; if !(__mbt_aa_29161) { panic("assertion failed at tape_bar_wbtest.mbt:352: " + __mbt_aa_29162) } }
       // (the title cut between them: begun after back, ended before the mark)
       match ui::view_tree() {
         Some(tree) => {
           let titles = mbt_compat::arr_filter(tree.drawn(), fn(d) { !d.hosted && d.words.starts_with("Willow") && d.y < p.y + 60.0 })
-          { let __mbt_aa_29125 = titles.length(); let __mbt_aa_29126 = 1; if !(__mbt_aa_29125 == __mbt_aa_29126) { panic("assert_eq failed at tape_bar_wbtest.mbt:357") } }
-          { let __mbt_aa_29127 = titles[0].x >= bx + bw && titles[0].x + titles[0].w <= mx; let __mbt_aa_29128 : String = "the title \{mbt_compat::double_to_string(titles[0].x)} to \{mbt_compat::double_to_string(titles[0].x + titles[0].w)}"; if !(__mbt_aa_29127) { panic("assertion failed at tape_bar_wbtest.mbt:358: " + __mbt_aa_29128) } }
+          { let __mbt_aa_29163 = titles.length(); let __mbt_aa_29164 = 1; if !(__mbt_aa_29163 == __mbt_aa_29164) { panic("assert_eq failed at tape_bar_wbtest.mbt:357") } }
+          { let __mbt_aa_29165 = titles[0].x >= bx + bw && titles[0].x + titles[0].w <= mx; let __mbt_aa_29166 : String = "the title \{mbt_compat::double_to_string(titles[0].x)} to \{mbt_compat::double_to_string(titles[0].x + titles[0].w)}"; if !(__mbt_aa_29165) { panic("assertion failed at tape_bar_wbtest.mbt:358: " + __mbt_aa_29166) } }
         }
-        Option::None => { let __mbt_aa_29129 = "no tree"; panic("abort: fail at tape_bar_wbtest.mbt:360: " + __mbt_aa_29129) }
+        Option::None => { let __mbt_aa_29167 = "no tree"; panic("abort: fail at tape_bar_wbtest.mbt:360: " + __mbt_aa_29167) }
       }
     }
-    _ => { { let __mbt_aa_29118 = "no page"; panic("abort: fail at tape_bar_wbtest.mbt:345: " + __mbt_aa_29118) } }
+    _ => { { let __mbt_aa_29156 = "no page"; panic("abort: fail at tape_bar_wbtest.mbt:345: " + __mbt_aa_29156) } }
   }
 }
 
@@ -424,10 +424,10 @@ test "on the tape 关于 made once under the tape's bar, its page narrow or wide
   // (600 across: its page 530, narrow; 839: wider than a narrow page is, laid out wide)
   for win in [600.0, 839.0] {
     let t = tape_bar_in("settings-about", signals::signal(""), w=win, h=900.0)
-    { let __mbt_aa_29130 = sfdesk::wide.tape_at.get(); let __mbt_aa_29131 = sfdesk::TapePane::Page; if !(__mbt_aa_29130 == __mbt_aa_29131) { panic("assert_eq failed at tape_bar_wbtest.mbt:381") } }
-    { let __mbt_aa_29132 = page_words_made(t, "更新日志"); let __mbt_aa_29133 = 1; let __mbt_aa_29134 : String = "\{mbt_compat::double_to_string(win)}: its rows the tree's"; if !(__mbt_aa_29132 == __mbt_aa_29133) { panic("assert_eq failed at tape_bar_wbtest.mbt:382" + ": " + __mbt_aa_29134) } }
-    { let __mbt_aa_29135 = bar_words_drawn(t, "关于").length(); let __mbt_aa_29136 = 1; let __mbt_aa_29137 : String = "\{mbt_compat::double_to_string(win)}: the bar's title"; if !(__mbt_aa_29135 == __mbt_aa_29136) { panic("assert_eq failed at tape_bar_wbtest.mbt:383" + ": " + __mbt_aa_29137) } }
-    { let __mbt_aa_29138 = bar_words_old(t, "关于").length(); let __mbt_aa_29139 = 0; let __mbt_aa_29140 : String = "\{mbt_compat::double_to_string(win)}: no old bar"; if !(__mbt_aa_29138 == __mbt_aa_29139) { panic("assert_eq failed at tape_bar_wbtest.mbt:384" + ": " + __mbt_aa_29140) } }
+    { let __mbt_aa_29168 = sfdesk::wide.tape_at.get(); let __mbt_aa_29169 = sfdesk::TapePane::Page; if !(__mbt_aa_29168 == __mbt_aa_29169) { panic("assert_eq failed at tape_bar_wbtest.mbt:381") } }
+    { let __mbt_aa_29170 = page_words_made(t, "更新日志"); let __mbt_aa_29171 = 1; let __mbt_aa_29172 : String = "\{mbt_compat::double_to_string(win)}: its rows the tree's"; if !(__mbt_aa_29170 == __mbt_aa_29171) { panic("assert_eq failed at tape_bar_wbtest.mbt:382" + ": " + __mbt_aa_29172) } }
+    { let __mbt_aa_29173 = bar_words_drawn(t, "关于").length(); let __mbt_aa_29174 = 1; let __mbt_aa_29175 : String = "\{mbt_compat::double_to_string(win)}: the bar's title"; if !(__mbt_aa_29173 == __mbt_aa_29174) { panic("assert_eq failed at tape_bar_wbtest.mbt:383" + ": " + __mbt_aa_29175) } }
+    { let __mbt_aa_29176 = bar_words_old(t, "关于").length(); let __mbt_aa_29177 = 0; let __mbt_aa_29178 : String = "\{mbt_compat::double_to_string(win)}: no old bar"; if !(__mbt_aa_29176 == __mbt_aa_29177) { panic("assert_eq failed at tape_bar_wbtest.mbt:384" + ": " + __mbt_aa_29178) } }
   }
 }
 
@@ -435,27 +435,27 @@ test "on the tape 关于 made once under the tape's bar, its page narrow or wide
 test "on the tape 关于 as the window is made wider and narrower, its page told nothing: the same nodes while its arrangement stays, laid out again only as it changes (narrow, wide, narrow)" {
   let t = tape_bar_in("settings-about", signals::signal(""), w=600.0, h=900.0)
   let rows = fn() { mbt_compat::arr_map(mbt_compat::arr_filter(mbt_compat::opt_unwrap(ui::view_tree()).drawn(), fn(d) { !d.hosted && d.words == "更新日志" }), fn(d) { d.id }) }
-  { let __mbt_aa_29141 = page_words_made(t, "更新日志"); let __mbt_aa_29142 = 1; if !(__mbt_aa_29141 == __mbt_aa_29142) { panic("assert_eq failed at tape_bar_wbtest.mbt:392") } }
+  { let __mbt_aa_29179 = page_words_made(t, "更新日志"); let __mbt_aa_29180 = 1; if !(__mbt_aa_29179 == __mbt_aa_29180) { panic("assert_eq failed at tape_bar_wbtest.mbt:392") } }
   let narrow = rows()
   // (wider, its page still narrow: the same nodes; 590 would be no tape at all, a small screen's)
   t.resize(620.0, 900.0)
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_29143 = rows() == narrow; if !(__mbt_aa_29143) { panic("assertion failed at tape_bar_wbtest.mbt:397: expected true") } }
+  { let __mbt_aa_29181 = rows() == narrow; if !(__mbt_aa_29181) { panic("assertion failed at tape_bar_wbtest.mbt:397: expected true") } }
   // (wide, its page 650: laid out again, wide)
   t.resize(720.0, 900.0)
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_29144 = page_words_made(t, "更新日志"); let __mbt_aa_29145 = 1; if !(__mbt_aa_29144 == __mbt_aa_29145) { panic("assert_eq failed at tape_bar_wbtest.mbt:401") } }
+  { let __mbt_aa_29182 = page_words_made(t, "更新日志"); let __mbt_aa_29183 = 1; if !(__mbt_aa_29182 == __mbt_aa_29183) { panic("assert_eq failed at tape_bar_wbtest.mbt:401") } }
   let wide = rows()
-  { let __mbt_aa_29146 = wide != narrow; if !(__mbt_aa_29146) { panic("assertion failed at tape_bar_wbtest.mbt:403: expected true") } }
+  { let __mbt_aa_29184 = wide != narrow; if !(__mbt_aa_29184) { panic("assertion failed at tape_bar_wbtest.mbt:403: expected true") } }
   // (wider still, as wide as a tape is: the same nodes)
   t.resize(839.0, 900.0)
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_29147 = rows() == wide; if !(__mbt_aa_29147) { panic("assertion failed at tape_bar_wbtest.mbt:407: expected true") } }
+  { let __mbt_aa_29185 = rows() == wide; if !(__mbt_aa_29185) { panic("assertion failed at tape_bar_wbtest.mbt:407: expected true") } }
   // (narrow again: laid out again, narrow)
   t.resize(600.0, 900.0)
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_29148 = page_words_made(t, "更新日志"); let __mbt_aa_29149 = 1; if !(__mbt_aa_29148 == __mbt_aa_29149) { panic("assert_eq failed at tape_bar_wbtest.mbt:411") } }
-  { let __mbt_aa_29150 = rows() != wide; if !(__mbt_aa_29150) { panic("assertion failed at tape_bar_wbtest.mbt:412: expected true") } }
+  { let __mbt_aa_29186 = page_words_made(t, "更新日志"); let __mbt_aa_29187 = 1; if !(__mbt_aa_29186 == __mbt_aa_29187) { panic("assert_eq failed at tape_bar_wbtest.mbt:411") } }
+  { let __mbt_aa_29188 = rows() != wide; if !(__mbt_aa_29188) { panic("assertion failed at tape_bar_wbtest.mbt:412: expected true") } }
 }
 
 ///|
@@ -473,7 +473,7 @@ test "on the tape 关于 made once scrolled: what it holds goes under nothing of
         // the page's, come under it)
         mbt_compat::arr_filter(t.glyphs_seen(), fn(g) { g.0 >= p.x && g.0 < p.x + p.w && g.3 > foot - 10.0 && g.1 < foot - 0.5 })
       }
-      { let __mbt_aa_29152 = under_bar(); if !(__mbt_aa_29152 == []) { panic("assert_eq failed at tape_bar_wbtest.mbt:428") } }
+      { let __mbt_aa_29190 = under_bar(); if !(__mbt_aa_29190 == []) { panic("assert_eq failed at tape_bar_wbtest.mbt:428") } }
       let row = fn() {
         match ui::view_tree() {
           Some(tree) =>
@@ -488,10 +488,10 @@ test "on the tape 关于 made once scrolled: what it holds goes under nothing of
       t.drag(p.x + p.w / 2.0, 360.0, p.x + p.w / 2.0, 100.0, steps=8)
       t.run_for(ui::move_most_ms)
       // (scrolled: its rows gone up, those above the bar's foot cut there)
-      { let __mbt_aa_29153 = row() < y0 - 50.0; let __mbt_aa_29154 : String = "its row at \{mbt_compat::double_to_string(y0)}, then \{mbt_compat::double_to_string(row())}"; if !(__mbt_aa_29153) { panic("assertion failed at tape_bar_wbtest.mbt:443: " + __mbt_aa_29154) } }
-      { let __mbt_aa_29155 = under_bar(); if !(__mbt_aa_29155 == []) { panic("assert_eq failed at tape_bar_wbtest.mbt:444") } }
+      { let __mbt_aa_29191 = row() < y0 - 50.0; let __mbt_aa_29192 : String = "its row at \{mbt_compat::double_to_string(y0)}, then \{mbt_compat::double_to_string(row())}"; if !(__mbt_aa_29191) { panic("assertion failed at tape_bar_wbtest.mbt:443: " + __mbt_aa_29192) } }
+      { let __mbt_aa_29193 = under_bar(); if !(__mbt_aa_29193 == []) { panic("assert_eq failed at tape_bar_wbtest.mbt:444") } }
     }
-    _ => { { let __mbt_aa_29151 = "no page"; panic("abort: fail at tape_bar_wbtest.mbt:421: " + __mbt_aa_29151) } }
+    _ => { { let __mbt_aa_29189 = "no page"; panic("abort: fail at tape_bar_wbtest.mbt:421: " + __mbt_aa_29189) } }
   }
 }
 
@@ -499,12 +499,12 @@ test "on the tape 关于 made once scrolled: what it holds goes under nothing of
 /// `base` with the station Willow (ws1/st1) named `name` in what the core says of the stations and of it, as that is set ("" as
 /// it is): told as it changes, as the core tells it.
 fn station_named(base : sfbase::Source, name : signals::Signal[String]) -> sfbase::Source {
-  { let __mbt_su_b_29156 : sfbase::Source = base; sfbase::Source::{ topic_read: fn(topic, params) {
+  { let __mbt_su_b_29194 : sfbase::Source = base; sfbase::Source::{ topic_read: fn(topic, params) {
     let r = base.topic(topic, params).get().snapshot()
     let n = name.get()
     match (topic, r.value) {
       ("stations", Some(Array(a))) if n != "" =>
-      { let __mbt_su_b_29157 : sfbase::Topic = r; sfbase::Topic::{ value: Some(mbt_compat::MbtJson::Array(mbt_compat::arr_map(a, fn(st) {
+      { let __mbt_su_b_29195 : sfbase::Topic = r; sfbase::Topic::{ value: Some(mbt_compat::MbtJson::Array(mbt_compat::arr_map(a, fn(st) {
         match st {
           .Object(m) if mbt_compat::ordered_map_get_mapkey(m, "station") == Some(mbt_compat::MbtJson::String("ws1/st1")) => {
             let m2 = m.copy()
@@ -513,17 +513,17 @@ fn station_named(base : sfbase::Source, name : signals::Signal[String]) -> sfbas
           }
           _ => st
         }
-      })),), error: __mbt_su_b_29157.error, version: __mbt_su_b_29157.version } }
+      })),), error: __mbt_su_b_29195.error, version: __mbt_su_b_29195.version } }
       // (its own page's, whole, as its archiving's title says it)
       // (its own page's, whole, as its archiving's title says it)
       ("station", Some(.Object(m))) if n != "" && mbt_compat::ordered_map_get_mapkey(m, "station") == Some(mbt_compat::MbtJson::String("ws1/st1")) => {
         let m2 = m.copy()
         m2.set("name", mbt_compat::MbtJson::String(n))
-        { let __mbt_su_b_29158 : sfbase::Topic = r; sfbase::Topic::{ value: Some(mbt_compat::MbtJson::Object(m2)), error: __mbt_su_b_29158.error, version: __mbt_su_b_29158.version } }
+        { let __mbt_su_b_29196 : sfbase::Topic = r; sfbase::Topic::{ value: Some(mbt_compat::MbtJson::Object(m2)), error: __mbt_su_b_29196.error, version: __mbt_su_b_29196.version } }
       }
       _ => r
     }
-  }, topic_key: __mbt_su_b_29156.topic_key, topic_keyed: __mbt_su_b_29156.topic_keyed, topic_scope: __mbt_su_b_29156.topic_scope, topic_alive: __mbt_su_b_29156.topic_alive, topic_lease_own: __mbt_su_b_29156.topic_lease_own, waits: __mbt_su_b_29156.waits, generation: __mbt_su_b_29156.generation, call: __mbt_su_b_29156.call, call_bytes: __mbt_su_b_29156.call_bytes, read_bytes: __mbt_su_b_29156.read_bytes, read_going: __mbt_su_b_29156.read_going, stream: __mbt_su_b_29156.stream, cancel: __mbt_su_b_29156.cancel, sign_in: __mbt_su_b_29156.sign_in, signing_in: __mbt_su_b_29156.signing_in, sign_in_step: __mbt_su_b_29156.sign_in_step, picture: __mbt_su_b_29156.picture, picture_waits: __mbt_su_b_29156.picture_waits, fatal: __mbt_su_b_29156.fatal, file: __mbt_su_b_29156.file, poster: __mbt_su_b_29156.poster, draft_picture: __mbt_su_b_29156.draft_picture, images: __mbt_su_b_29156.images, now: __mbt_su_b_29156.now, leave: __mbt_su_b_29156.leave, release: __mbt_su_b_29156.release, refresh: __mbt_su_b_29156.refresh, read_only: __mbt_su_b_29156.read_only, reads_ahead: __mbt_su_b_29156.reads_ahead, asks_devices: __mbt_su_b_29156.asks_devices, asks_outline: __mbt_su_b_29156.asks_outline, switches_ahead: __mbt_su_b_29156.switches_ahead, asks_station_updates: __mbt_su_b_29156.asks_station_updates, asks_station_move: __mbt_su_b_29156.asks_station_move, asks_station_workspaces: __mbt_su_b_29156.asks_station_workspaces, asks_terminals: __mbt_su_b_29156.asks_terminals, asks_agent_rates: __mbt_su_b_29156.asks_agent_rates, swr_views: __mbt_su_b_29156.swr_views, gates_opens: __mbt_su_b_29156.gates_opens } }
+  }, topic_key: __mbt_su_b_29194.topic_key, topic_keyed: __mbt_su_b_29194.topic_keyed, topic_scope: __mbt_su_b_29194.topic_scope, topic_alive: __mbt_su_b_29194.topic_alive, topic_lease_own: __mbt_su_b_29194.topic_lease_own, waits: __mbt_su_b_29194.waits, generation: __mbt_su_b_29194.generation, call: __mbt_su_b_29194.call, call_bytes: __mbt_su_b_29194.call_bytes, read_bytes: __mbt_su_b_29194.read_bytes, read_going: __mbt_su_b_29194.read_going, stream: __mbt_su_b_29194.stream, cancel: __mbt_su_b_29194.cancel, sign_in: __mbt_su_b_29194.sign_in, signing_in: __mbt_su_b_29194.signing_in, sign_in_step: __mbt_su_b_29194.sign_in_step, picture: __mbt_su_b_29194.picture, picture_waits: __mbt_su_b_29194.picture_waits, fatal: __mbt_su_b_29194.fatal, file: __mbt_su_b_29194.file, poster: __mbt_su_b_29194.poster, draft_picture: __mbt_su_b_29194.draft_picture, images: __mbt_su_b_29194.images, now: __mbt_su_b_29194.now, leave: __mbt_su_b_29194.leave, release: __mbt_su_b_29194.release, refresh: __mbt_su_b_29194.refresh, read_only: __mbt_su_b_29194.read_only, reads_ahead: __mbt_su_b_29194.reads_ahead, asks_devices: __mbt_su_b_29194.asks_devices, asks_outline: __mbt_su_b_29194.asks_outline, switches_ahead: __mbt_su_b_29194.switches_ahead, asks_station_updates: __mbt_su_b_29194.asks_station_updates, asks_station_move: __mbt_su_b_29194.asks_station_move, asks_station_workspaces: __mbt_su_b_29194.asks_station_workspaces, asks_terminals: __mbt_su_b_29194.asks_terminals, asks_agent_rates: __mbt_su_b_29194.asks_agent_rates, swr_views: __mbt_su_b_29194.swr_views, gates_opens: __mbt_su_b_29194.gates_opens } }
 }
 
 ///|
@@ -537,8 +537,8 @@ fn tape_station_archiving(lang : signals::Signal[String], platform? : Int, name?
   t.tap_text("Willow")
   t.run_for(ui::move_most_ms)
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_29159 = sfbase::app.nav.top() == sfbase::Page::Setting(settings::Route::StationArchiving("ws1/st1")); let __mbt_aa_29160 : String = "on top \{sfbase::page_kind(sfbase::app.nav.top())}"; if !(__mbt_aa_29159) { panic("assertion failed at tape_bar_wbtest.mbt:499: " + __mbt_aa_29160) } }
-  { let __mbt_aa_29161 = sfdesk::wide.tape_at.get(); let __mbt_aa_29162 = sfdesk::TapePane::Page; if !(__mbt_aa_29161 == __mbt_aa_29162) { panic("assert_eq failed at tape_bar_wbtest.mbt:500") } }
+  { let __mbt_aa_29197 = sfbase::app.nav.top() == sfbase::Page::Setting(settings::Route::StationArchiving("ws1/st1")); let __mbt_aa_29198 : String = "on top \{sfbase::page_kind(sfbase::app.nav.top())}"; if !(__mbt_aa_29197) { panic("assertion failed at tape_bar_wbtest.mbt:499: " + __mbt_aa_29198) } }
+  { let __mbt_aa_29199 = sfdesk::wide.tape_at.get(); let __mbt_aa_29200 = sfdesk::TapePane::Page; if !(__mbt_aa_29199 == __mbt_aa_29200) { panic("assert_eq failed at tape_bar_wbtest.mbt:500") } }
   t
 }
 
@@ -546,19 +546,19 @@ fn tape_station_archiving(lang : signals::Signal[String], platform? : Int, name?
 test "on the tape a station's own archiving made once under the tape's bar: its title as the page says it, the same node as the language changes it; back to 归档 in the bar" {
   let lang = signals::signal("")
   let t = tape_station_archiving(lang)
-  { let __mbt_aa_29163 = page_words_made(t, sf::t("web-pages.archiving.mode")); let __mbt_aa_29164 = 1; let __mbt_aa_29165 : String = "its rows the tree's"; if !(__mbt_aa_29163 == __mbt_aa_29164) { panic("assert_eq failed at tape_bar_wbtest.mbt:508" + ": " + __mbt_aa_29165) } }
+  { let __mbt_aa_29201 = page_words_made(t, sf::t("web-pages.archiving.mode")); let __mbt_aa_29202 = 1; let __mbt_aa_29203 : String = "its rows the tree's"; if !(__mbt_aa_29201 == __mbt_aa_29202) { panic("assert_eq failed at tape_bar_wbtest.mbt:508" + ": " + __mbt_aa_29203) } }
   let zh = bar_words_drawn(t, "自动归档 · Willow")
-  { let __mbt_aa_29166 = zh.length(); let __mbt_aa_29167 = 1; let __mbt_aa_29168 : String = "the bar's title"; if !(__mbt_aa_29166 == __mbt_aa_29167) { panic("assert_eq failed at tape_bar_wbtest.mbt:510" + ": " + __mbt_aa_29168) } }
-  { let __mbt_aa_29169 = bar_words_old(t, "自动归档 · Willow").length(); let __mbt_aa_29170 = 0; if !(__mbt_aa_29169 == __mbt_aa_29170) { panic("assert_eq failed at tape_bar_wbtest.mbt:511") } }
+  { let __mbt_aa_29204 = zh.length(); let __mbt_aa_29205 = 1; let __mbt_aa_29206 : String = "the bar's title"; if !(__mbt_aa_29204 == __mbt_aa_29205) { panic("assert_eq failed at tape_bar_wbtest.mbt:510" + ": " + __mbt_aa_29206) } }
+  { let __mbt_aa_29207 = bar_words_old(t, "自动归档 · Willow").length(); let __mbt_aa_29208 = 0; if !(__mbt_aa_29207 == __mbt_aa_29208) { panic("assert_eq failed at tape_bar_wbtest.mbt:511") } }
   let backs = mbt_compat::arr_filter(t.semantics(), fn(s) { s.role == view::Role::Button && s.label == "归档" && !s.hidden })
-  { let __mbt_aa_29171 = backs.length(); let __mbt_aa_29172 = 1; let __mbt_aa_29173 : String = "back to 归档"; if !(__mbt_aa_29171 == __mbt_aa_29172) { panic("assert_eq failed at tape_bar_wbtest.mbt:513" + ": " + __mbt_aa_29173) } }
+  { let __mbt_aa_29209 = backs.length(); let __mbt_aa_29210 = 1; let __mbt_aa_29211 : String = "back to 归档"; if !(__mbt_aa_29209 == __mbt_aa_29210) { panic("assert_eq failed at tape_bar_wbtest.mbt:513" + ": " + __mbt_aa_29211) } }
   lang.set("en")
   // The made-up prefs notify readers as the core would when the language changes.
   t.stepped()
   t.run_for(ui::move_most_ms)
   let en = bar_words_drawn(t, "Automatic archiving · Willow")
-  { let __mbt_aa_29174 = en.length(); let __mbt_aa_29175 = 1; let __mbt_aa_29176 : String = "the bar's title in English"; if !(__mbt_aa_29174 == __mbt_aa_29175) { panic("assert_eq failed at tape_bar_wbtest.mbt:519" + ": " + __mbt_aa_29176) } }
-  { let __mbt_aa_29177 = en[0].id; let __mbt_aa_29178 = zh[0].id; if !(__mbt_aa_29177 == __mbt_aa_29178) { panic("assert_eq failed at tape_bar_wbtest.mbt:520") } }
+  { let __mbt_aa_29212 = en.length(); let __mbt_aa_29213 = 1; let __mbt_aa_29214 : String = "the bar's title in English"; if !(__mbt_aa_29212 == __mbt_aa_29213) { panic("assert_eq failed at tape_bar_wbtest.mbt:519" + ": " + __mbt_aa_29214) } }
+  { let __mbt_aa_29215 = en[0].id; let __mbt_aa_29216 = zh[0].id; if !(__mbt_aa_29215 == __mbt_aa_29216) { panic("assert_eq failed at tape_bar_wbtest.mbt:520") } }
 }
 
 ///|
@@ -566,17 +566,17 @@ test "on the tape a station's own archiving made once, its station renamed as th
   let name = signals::signal("")
   let t = tape_station_archiving(signals::signal(""), name=name)
   let title = bar_words_drawn(t, "自动归档 · Willow")
-  { let __mbt_aa_29179 = title.length(); let __mbt_aa_29180 = 1; if !(__mbt_aa_29179 == __mbt_aa_29180) { panic("assert_eq failed at tape_bar_wbtest.mbt:528") } }
+  { let __mbt_aa_29217 = title.length(); let __mbt_aa_29218 = 1; if !(__mbt_aa_29217 == __mbt_aa_29218) { panic("assert_eq failed at tape_bar_wbtest.mbt:528") } }
   let rows = mbt_compat::arr_map(mbt_compat::arr_filter(mbt_compat::opt_unwrap(ui::view_tree()).drawn(), fn(d) { !d.hosted && d.words == sf::t("web-pages.archiving.mode") }), fn(d) { d.id })
-  { let __mbt_aa_29181 = rows.length(); let __mbt_aa_29182 = 1; if !(__mbt_aa_29181 == __mbt_aa_29182) { panic("assert_eq failed at tape_bar_wbtest.mbt:530") } }
+  { let __mbt_aa_29219 = rows.length(); let __mbt_aa_29220 = 1; if !(__mbt_aa_29219 == __mbt_aa_29220) { panic("assert_eq failed at tape_bar_wbtest.mbt:530") } }
   let depth = sfbase::app.nav.depth()
   name.set("工作室")
   t.run_for(ui::move_most_ms)
   let renamed = bar_words_drawn(t, "自动归档 · 工作室")
-  { let __mbt_aa_29183 = renamed.length(); let __mbt_aa_29184 = 1; let __mbt_aa_29185 : String = "its title anew"; if !(__mbt_aa_29183 == __mbt_aa_29184) { panic("assert_eq failed at tape_bar_wbtest.mbt:535" + ": " + __mbt_aa_29185) } }
-  { let __mbt_aa_29186 = renamed[0].id; let __mbt_aa_29187 = title[0].id; let __mbt_aa_29188 : String = "the same bar"; if !(__mbt_aa_29186 == __mbt_aa_29187) { panic("assert_eq failed at tape_bar_wbtest.mbt:536" + ": " + __mbt_aa_29188) } }
-  { let __mbt_aa_29189 = mbt_compat::arr_map(mbt_compat::arr_filter(mbt_compat::opt_unwrap(ui::view_tree()).drawn(), fn(d) { !d.hosted && d.words == sf::t("web-pages.archiving.mode") }), fn(d) { d.id }) == rows; let __mbt_aa_29190 : String = "the same page"; if !(__mbt_aa_29189) { panic("assertion failed at tape_bar_wbtest.mbt:537: " + __mbt_aa_29190) } }
-  { let __mbt_aa_29191 = sfbase::app.nav.depth(); let __mbt_aa_29192 = depth; if !(__mbt_aa_29191 == __mbt_aa_29192) { panic("assert_eq failed at tape_bar_wbtest.mbt:538") } }
+  { let __mbt_aa_29221 = renamed.length(); let __mbt_aa_29222 = 1; let __mbt_aa_29223 : String = "its title anew"; if !(__mbt_aa_29221 == __mbt_aa_29222) { panic("assert_eq failed at tape_bar_wbtest.mbt:535" + ": " + __mbt_aa_29223) } }
+  { let __mbt_aa_29224 = renamed[0].id; let __mbt_aa_29225 = title[0].id; let __mbt_aa_29226 : String = "the same bar"; if !(__mbt_aa_29224 == __mbt_aa_29225) { panic("assert_eq failed at tape_bar_wbtest.mbt:536" + ": " + __mbt_aa_29226) } }
+  { let __mbt_aa_29227 = mbt_compat::arr_map(mbt_compat::arr_filter(mbt_compat::opt_unwrap(ui::view_tree()).drawn(), fn(d) { !d.hosted && d.words == sf::t("web-pages.archiving.mode") }), fn(d) { d.id }) == rows; let __mbt_aa_29228 : String = "the same page"; if !(__mbt_aa_29227) { panic("assertion failed at tape_bar_wbtest.mbt:537: " + __mbt_aa_29228) } }
+  { let __mbt_aa_29229 = sfbase::app.nav.depth(); let __mbt_aa_29230 = depth; if !(__mbt_aa_29229 == __mbt_aa_29230) { panic("assert_eq failed at tape_bar_wbtest.mbt:538") } }
 }
 
 ///|
@@ -585,20 +585,20 @@ test "on the tape a station's own archiving made once: back in its bar pressed, 
   let depth = sfbase::app.nav.depth()
   match said_at(t, "归档") {
     Some((x, y, w, h)) => t.tap(x + w / 2.0, y + h / 2.0)
-    Option::None => { let __mbt_aa_29193 = "no back"; panic("abort: fail at tape_bar_wbtest.mbt:547: " + __mbt_aa_29193) }
+    Option::None => { let __mbt_aa_29231 = "no back"; panic("abort: fail at tape_bar_wbtest.mbt:547: " + __mbt_aa_29231) }
   }
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_29194 = sfbase::app.nav.depth(); let __mbt_aa_29195 = depth - 1; if !(__mbt_aa_29194 == __mbt_aa_29195) { panic("assert_eq failed at tape_bar_wbtest.mbt:550") } }
-  { let __mbt_aa_29196 = sfbase::app.nav.top() == sfbase::Page::Setting(settings::Route::Archiving); if !(__mbt_aa_29196) { panic("assertion failed at tape_bar_wbtest.mbt:551: expected true") } }
+  { let __mbt_aa_29232 = sfbase::app.nav.depth(); let __mbt_aa_29233 = depth - 1; if !(__mbt_aa_29232 == __mbt_aa_29233) { panic("assert_eq failed at tape_bar_wbtest.mbt:550") } }
+  { let __mbt_aa_29234 = sfbase::app.nav.top() == sfbase::Page::Setting(settings::Route::Archiving); if !(__mbt_aa_29234) { panic("assertion failed at tape_bar_wbtest.mbt:551: expected true") } }
   let t = tape_station_archiving(signals::signal(""), platform=1)
   match tape_page_panel(t) {
     Some(p) => {
 
       t.drag(p.x + 6.0, p.y + 20.0, p.x + 400.0, p.y + 20.0, steps=10)
       t.run_for(ui::move_most_ms)
-      { let __mbt_aa_29198 = sfbase::app.nav.depth(); let __mbt_aa_29199 = depth - 1; let __mbt_aa_29200 : String = "swiped from the bar"; if !(__mbt_aa_29198 == __mbt_aa_29199) { panic("assert_eq failed at tape_bar_wbtest.mbt:556" + ": " + __mbt_aa_29200) } }
+      { let __mbt_aa_29236 = sfbase::app.nav.depth(); let __mbt_aa_29237 = depth - 1; let __mbt_aa_29238 : String = "swiped from the bar"; if !(__mbt_aa_29236 == __mbt_aa_29237) { panic("assert_eq failed at tape_bar_wbtest.mbt:556" + ": " + __mbt_aa_29238) } }
     }
-    _ => { { let __mbt_aa_29197 = "no page"; panic("abort: fail at tape_bar_wbtest.mbt:553: " + __mbt_aa_29197) } }
+    _ => { { let __mbt_aa_29235 = "no page"; panic("abort: fail at tape_bar_wbtest.mbt:553: " + __mbt_aa_29235) } }
   }
 }
 
@@ -609,17 +609,17 @@ test "on the tape a station's own archiving become another station's in its plac
   sfbase::app.nav.become(sfbase::Page::Setting(settings::Route::StationArchiving("ws1/st2")))
   t.run_for(ui::move_most_ms)
   let now = mbt_compat::arr_map(mbt_compat::arr_filter(mbt_compat::opt_unwrap(ui::view_tree()).drawn(), fn(d) { !d.hosted && d.words == sf::t("web-pages.archiving.mode") }), fn(d) { d.id })
-  { let __mbt_aa_29201 = now.length() <= 1 && now != rows; let __mbt_aa_29202 : String = "\{rows.length()} → \{now.length()}"; if !(__mbt_aa_29201) { panic("assertion failed at tape_bar_wbtest.mbt:566: " + __mbt_aa_29202) } }
-  { let __mbt_aa_29203 = bar_words_drawn(t, "自动归档 · Willow").length(); let __mbt_aa_29204 = 0; if !(__mbt_aa_29203 == __mbt_aa_29204) { panic("assert_eq failed at tape_bar_wbtest.mbt:567") } }
-  { let __mbt_aa_29205 = bar_words_drawn(t, "自动归档 · Maple").length(); let __mbt_aa_29206 = 1; let __mbt_aa_29207 : String = "that station's title"; if !(__mbt_aa_29205 == __mbt_aa_29206) { panic("assert_eq failed at tape_bar_wbtest.mbt:568" + ": " + __mbt_aa_29207) } }
+  { let __mbt_aa_29239 = now.length() <= 1 && now != rows; let __mbt_aa_29240 : String = "\{rows.length()} → \{now.length()}"; if !(__mbt_aa_29239) { panic("assertion failed at tape_bar_wbtest.mbt:566: " + __mbt_aa_29240) } }
+  { let __mbt_aa_29241 = bar_words_drawn(t, "自动归档 · Willow").length(); let __mbt_aa_29242 = 0; if !(__mbt_aa_29241 == __mbt_aa_29242) { panic("assert_eq failed at tape_bar_wbtest.mbt:567") } }
+  { let __mbt_aa_29243 = bar_words_drawn(t, "自动归档 · Maple").length(); let __mbt_aa_29244 = 1; let __mbt_aa_29245 : String = "that station's title"; if !(__mbt_aa_29243 == __mbt_aa_29244) { panic("assert_eq failed at tape_bar_wbtest.mbt:568" + ": " + __mbt_aa_29245) } }
   // (what that page shows under its bar, the tree's: something of its own)
   match tape_page_panel(t) {
     Some(p) => {
 
       let shown = mbt_compat::arr_filter(mbt_compat::opt_unwrap(ui::view_tree()).drawn(), fn(d) { !d.hosted && d.words != "" && d.x >= p.x && d.y >= p.y + 56.0 && d.alpha > 0.5 })
-      { let __mbt_aa_29209 = shown.length() > 0; let __mbt_aa_29210 : String = "that page empty"; if !(__mbt_aa_29209) { panic("assertion failed at tape_bar_wbtest.mbt:572: " + __mbt_aa_29210) } }
+      { let __mbt_aa_29247 = shown.length() > 0; let __mbt_aa_29248 : String = "that page empty"; if !(__mbt_aa_29247) { panic("assertion failed at tape_bar_wbtest.mbt:572: " + __mbt_aa_29248) } }
     }
-    _ => { { let __mbt_aa_29208 = "no page"; panic("abort: fail at tape_bar_wbtest.mbt:570: " + __mbt_aa_29208) } }
+    _ => { { let __mbt_aa_29246 = "no page"; panic("abort: fail at tape_bar_wbtest.mbt:570: " + __mbt_aa_29246) } }
   }
 }
 
@@ -627,19 +627,19 @@ test "on the tape a station's own archiving become another station's in its plac
 test "on the tape 记忆, 归档 and 自动决策 made once under the tape's bar where their page is narrow: their title the bar's alone, what they hold the tree's" {
   for page in [("settings-memories", "记忆"), ("settings-archiving", "归档"), ("settings-decisions", "自动决策")] {
     let t = tape_bar_in(page.0, signals::signal(""), w=600.0, h=900.0)
-    { let __mbt_aa_29211 = sfdesk::wide.tape_at.get(); let __mbt_aa_29212 = sfdesk::TapePane::Page; let __mbt_aa_29213 : String = "\{page.0}"; if !(__mbt_aa_29211 == __mbt_aa_29212) { panic("assert_eq failed at tape_bar_wbtest.mbt:579" + ": " + __mbt_aa_29213) } }
-    { let __mbt_aa_29214 = bar_words_drawn(t, page.1).length(); let __mbt_aa_29215 = 1; let __mbt_aa_29216 : String = "\{page.0}: the bar's title"; if !(__mbt_aa_29214 == __mbt_aa_29215) { panic("assert_eq failed at tape_bar_wbtest.mbt:580" + ": " + __mbt_aa_29216) } }
-    { let __mbt_aa_29217 = bar_words_old(t, page.1).length(); let __mbt_aa_29218 = 0; let __mbt_aa_29219 : String = "\{page.0}: no old bar"; if !(__mbt_aa_29217 == __mbt_aa_29218) { panic("assert_eq failed at tape_bar_wbtest.mbt:581" + ": " + __mbt_aa_29219) } }
+    { let __mbt_aa_29249 = sfdesk::wide.tape_at.get(); let __mbt_aa_29250 = sfdesk::TapePane::Page; let __mbt_aa_29251 : String = "\{page.0}"; if !(__mbt_aa_29249 == __mbt_aa_29250) { panic("assert_eq failed at tape_bar_wbtest.mbt:579" + ": " + __mbt_aa_29251) } }
+    { let __mbt_aa_29252 = bar_words_drawn(t, page.1).length(); let __mbt_aa_29253 = 1; let __mbt_aa_29254 : String = "\{page.0}: the bar's title"; if !(__mbt_aa_29252 == __mbt_aa_29253) { panic("assert_eq failed at tape_bar_wbtest.mbt:580" + ": " + __mbt_aa_29254) } }
+    { let __mbt_aa_29255 = bar_words_old(t, page.1).length(); let __mbt_aa_29256 = 0; let __mbt_aa_29257 : String = "\{page.0}: no old bar"; if !(__mbt_aa_29255 == __mbt_aa_29256) { panic("assert_eq failed at tape_bar_wbtest.mbt:581" + ": " + __mbt_aa_29257) } }
     match tape_page_panel(t) {
       Some(p) => {
 
         let held = mbt_compat::arr_filter(mbt_compat::opt_unwrap(ui::view_tree()).drawn(), fn(d) { !d.hosted && d.words != "" && d.x >= p.x && d.y >= p.y + 56.0 && d.alpha > 0.5 })
-        { let __mbt_aa_29221 = held.length() > 0; let __mbt_aa_29222 : String = "\{page.0}: what it holds the tree's"; if !(__mbt_aa_29221) { panic("assertion failed at tape_bar_wbtest.mbt:584: " + __mbt_aa_29222) } }
+        { let __mbt_aa_29259 = held.length() > 0; let __mbt_aa_29260 : String = "\{page.0}: what it holds the tree's"; if !(__mbt_aa_29259) { panic("assertion failed at tape_bar_wbtest.mbt:584: " + __mbt_aa_29260) } }
         // (what it is for by a mark in the bar where the page says so: 自动决策's, as its old bar has it)
         let marks = mbt_compat::arr_filter(t.semantics(), fn(s) { s.role == view::Role::Button && s.label == "说明" && !s.hidden }).length()
-        { let __mbt_aa_29223 = marks; let __mbt_aa_29224 = if page.0 == "settings-decisions" { 1 } else { 0 }; let __mbt_aa_29225 : String = "\{page.0}: its mark"; if !(__mbt_aa_29223 == __mbt_aa_29224) { panic("assert_eq failed at tape_bar_wbtest.mbt:587" + ": " + __mbt_aa_29225) } }
+        { let __mbt_aa_29261 = marks; let __mbt_aa_29262 = if page.0 == "settings-decisions" { 1 } else { 0 }; let __mbt_aa_29263 : String = "\{page.0}: its mark"; if !(__mbt_aa_29261 == __mbt_aa_29262) { panic("assert_eq failed at tape_bar_wbtest.mbt:587" + ": " + __mbt_aa_29263) } }
       }
-      _ => { { let __mbt_aa_29220 = "no page"; panic("abort: fail at tape_bar_wbtest.mbt:582: " + __mbt_aa_29220) } }
+      _ => { { let __mbt_aa_29258 = "no page"; panic("abort: fail at tape_bar_wbtest.mbt:582: " + __mbt_aa_29258) } }
     }
   }
 }
@@ -658,9 +658,9 @@ test "on the tape 一台 station 的记忆 swiped from its edge by a scripted ru
         let x = (p.x + 6.0).to_int()
         let y = (p.y + 300.0).to_int()
         t.drive("drag \{x} \{y} \{across.to_int()} 0 600\nwait 800\nexit") |> ignore
-        { let __mbt_aa_29227 = sfbase::app.nav.depth(); let __mbt_aa_29228 = depth + went; let __mbt_aa_29229 : String = "\{mbt_compat::double_to_string(across)} across at \{mbt_compat::double_to_string(w)}"; if !(__mbt_aa_29227 == __mbt_aa_29228) { panic("assert_eq failed at tape_bar_wbtest.mbt:603" + ": " + __mbt_aa_29229) } }
+        { let __mbt_aa_29265 = sfbase::app.nav.depth(); let __mbt_aa_29266 = depth + went; let __mbt_aa_29267 : String = "\{mbt_compat::double_to_string(across)} across at \{mbt_compat::double_to_string(w)}"; if !(__mbt_aa_29265 == __mbt_aa_29266) { panic("assert_eq failed at tape_bar_wbtest.mbt:603" + ": " + __mbt_aa_29267) } }
       }
-      _ => { { let __mbt_aa_29226 = "no page"; panic("abort: fail at tape_bar_wbtest.mbt:599: " + __mbt_aa_29226) } }
+      _ => { { let __mbt_aa_29264 = "no page"; panic("abort: fail at tape_bar_wbtest.mbt:599: " + __mbt_aa_29264) } }
     }
   }
 }

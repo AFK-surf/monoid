@@ -86,8 +86,8 @@ fn wide_history_back(framed : Bool) -> (String, Bool, String) {
 ///|
 test "大屏: another chat opened, then back at once, before a frame: the chat before it, as the history has it, as with frames all along" {
   let along = wide_history_back(true)
-  { let __mbt_aa_32850 = wide_history_back(false); let __mbt_aa_32851 = along; if !(__mbt_aa_32850 == __mbt_aa_32851) { panic("assert_eq failed at wide_back_wbtest.mbt:71") } }
-  { let __mbt_aa_32852 = along; let __mbt_aa_32853 = ("s-c2", true, "s-c1"); if !(__mbt_aa_32852 == __mbt_aa_32853) { panic("assert_eq failed at wide_back_wbtest.mbt:72") } }
+  { let __mbt_aa_32888 = wide_history_back(false); let __mbt_aa_32889 = along; if !(__mbt_aa_32888 == __mbt_aa_32889) { panic("assert_eq failed at wide_back_wbtest.mbt:71") } }
+  { let __mbt_aa_32890 = along; let __mbt_aa_32891 = ("s-c2", true, "s-c1"); if !(__mbt_aa_32890 == __mbt_aa_32891) { panic("assert_eq failed at wide_back_wbtest.mbt:72") } }
 }
 
 ///|
@@ -104,8 +104,8 @@ fn wide_history_gesture(framed : Bool, through : Bool) -> String {
 ///|
 test "大屏: back's entry chosen as its gesture begins: another chat opened as it goes, gone through, the one it began from (A); called off, the one opened stays; frames or none" {
   for framed in [false, true] {
-    { let __mbt_aa_32854 = wide_history_gesture(framed, true); let __mbt_aa_32855 = "s-c1"; let __mbt_aa_32856 : String = "framed \{framed}"; if !(__mbt_aa_32854 == __mbt_aa_32855) { panic("assert_eq failed at wide_back_wbtest.mbt:89" + ": " + __mbt_aa_32856) } }
-    { let __mbt_aa_32857 = wide_history_gesture(framed, false); let __mbt_aa_32858 = "s-c3"; let __mbt_aa_32859 : String = "framed \{framed}"; if !(__mbt_aa_32857 == __mbt_aa_32858) { panic("assert_eq failed at wide_back_wbtest.mbt:90" + ": " + __mbt_aa_32859) } }
+    { let __mbt_aa_32892 = wide_history_gesture(framed, true); let __mbt_aa_32893 = "s-c1"; let __mbt_aa_32894 : String = "framed \{framed}"; if !(__mbt_aa_32892 == __mbt_aa_32893) { panic("assert_eq failed at wide_back_wbtest.mbt:89" + ": " + __mbt_aa_32894) } }
+    { let __mbt_aa_32895 = wide_history_gesture(framed, false); let __mbt_aa_32896 = "s-c3"; let __mbt_aa_32897 : String = "framed \{framed}"; if !(__mbt_aa_32895 == __mbt_aa_32896) { panic("assert_eq failed at wide_back_wbtest.mbt:90" + ": " + __mbt_aa_32897) } }
   }
 }
 
@@ -135,10 +135,10 @@ fn wide_entries(framed : Bool) -> ((Array[String], String), String) {
 ///|
 test "大屏: two chats opened one after the other with no frame between: an entry each, as with frames; back twice, the first" {
   let along = wide_entries(true)
-  { let __mbt_aa_32860 = wide_entries(false); let __mbt_aa_32861 = along; if !(__mbt_aa_32860 == __mbt_aa_32861) { panic("assert_eq failed at wide_back_wbtest.mbt:120") } }
-  { let __mbt_aa_32862 = along.0 .1; let __mbt_aa_32863 = "s-c3"; if !(__mbt_aa_32862 == __mbt_aa_32863) { panic("assert_eq failed at wide_back_wbtest.mbt:121") } }
-  { let __mbt_aa_32865 = ({ let __mbt_sl_32864 = along.0 .0; mbt_compat::array_slice_clamp(__mbt_sl_32864, along.0 .0.length() - 2, __mbt_sl_32864.length()) }); let __mbt_aa_32866 = ["s-c1", "s-c2"]; if !(__mbt_aa_32865 == __mbt_aa_32866) { panic("assert_eq failed at wide_back_wbtest.mbt:122") } }
-  { let __mbt_aa_32867 = along.1; let __mbt_aa_32868 = "s-c1"; if !(__mbt_aa_32867 == __mbt_aa_32868) { panic("assert_eq failed at wide_back_wbtest.mbt:123") } }
+  { let __mbt_aa_32898 = wide_entries(false); let __mbt_aa_32899 = along; if !(__mbt_aa_32898 == __mbt_aa_32899) { panic("assert_eq failed at wide_back_wbtest.mbt:120") } }
+  { let __mbt_aa_32900 = along.0 .1; let __mbt_aa_32901 = "s-c3"; if !(__mbt_aa_32900 == __mbt_aa_32901) { panic("assert_eq failed at wide_back_wbtest.mbt:121") } }
+  { let __mbt_aa_32903 = ({ let __mbt_sl_32902 = along.0 .0; mbt_compat::array_slice_clamp(__mbt_sl_32902, along.0 .0.length() - 2, __mbt_sl_32902.length()) }); let __mbt_aa_32904 = ["s-c1", "s-c2"]; if !(__mbt_aa_32903 == __mbt_aa_32904) { panic("assert_eq failed at wide_back_wbtest.mbt:122") } }
+  { let __mbt_aa_32905 = along.1; let __mbt_aa_32906 = "s-c1"; if !(__mbt_aa_32905 == __mbt_aa_32906) { panic("assert_eq failed at wide_back_wbtest.mbt:123") } }
 }
 
 ///|
@@ -168,8 +168,8 @@ fn screen_closed(framed : Bool) -> (Bool, Bool, sfdesk::TapePane) {
 
 ///|
 test "中屏: a station's screen over the whole window and back at once, before a frame: the screen put away, the page still in use, as with frames" {
-  { let __mbt_aa_32869 = screen_closed(false); let __mbt_aa_32870 = screen_closed(true); if !(__mbt_aa_32869 == __mbt_aa_32870) { panic("assert_eq failed at wide_back_wbtest.mbt:153") } }
-  { let __mbt_aa_32871 = screen_closed(false); let __mbt_aa_32872 = (true, false, sfdesk::TapePane::Page); if !(__mbt_aa_32871 == __mbt_aa_32872) { panic("assert_eq failed at wide_back_wbtest.mbt:154") } }
+  { let __mbt_aa_32907 = screen_closed(false); let __mbt_aa_32908 = screen_closed(true); if !(__mbt_aa_32907 == __mbt_aa_32908) { panic("assert_eq failed at wide_back_wbtest.mbt:153") } }
+  { let __mbt_aa_32909 = screen_closed(false); let __mbt_aa_32910 = (true, false, sfdesk::TapePane::Page); if !(__mbt_aa_32909 == __mbt_aa_32910) { panic("assert_eq failed at wide_back_wbtest.mbt:154") } }
 }
 
 ///|
@@ -179,13 +179,13 @@ test "大屏: a question shown over the frame takes back first: closed, the chat
   t.run_for(ui::move_most_ms)
   sf::confirm("删除", "删除这个对话？", "删除", fn() { })
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_32873 = sf::presenting(); if !(__mbt_aa_32873) { panic("assertion failed at wide_back_wbtest.mbt:164: expected true") } }
+  { let __mbt_aa_32911 = sf::presenting(); if !(__mbt_aa_32911) { panic("assertion failed at wide_back_wbtest.mbt:164: expected true") } }
   t.back()
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_32874 = sf::presenting(); if __mbt_aa_32874 { panic("assertion failed at wide_back_wbtest.mbt:167: expected false") } }
-  { let __mbt_aa_32875 = top_session(); let __mbt_aa_32876 = "s-c2"; if !(__mbt_aa_32875 == __mbt_aa_32876) { panic("assert_eq failed at wide_back_wbtest.mbt:168") } }
+  { let __mbt_aa_32912 = sf::presenting(); if __mbt_aa_32912 { panic("assertion failed at wide_back_wbtest.mbt:167: expected false") } }
+  { let __mbt_aa_32913 = top_session(); let __mbt_aa_32914 = "s-c2"; if !(__mbt_aa_32913 == __mbt_aa_32914) { panic("assert_eq failed at wide_back_wbtest.mbt:168") } }
   t.back()
-  { let __mbt_aa_32877 = top_session(); let __mbt_aa_32878 = "s-c1"; if !(__mbt_aa_32877 == __mbt_aa_32878) { panic("assert_eq failed at wide_back_wbtest.mbt:170") } }
+  { let __mbt_aa_32915 = top_session(); let __mbt_aa_32916 = "s-c1"; if !(__mbt_aa_32915 == __mbt_aa_32916) { panic("assert_eq failed at wide_back_wbtest.mbt:170") } }
 }
 
 ///|
@@ -196,24 +196,24 @@ test "大屏: a chat's menu shown in the sidebar takes back first: closed, the c
   let (x, y, _, h) = mbt_compat::opt_unwrap(t.rect_of("整理发布清单"))
   t.right_click(x + 4.0, y + h / 2.0)
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_32879 = sf::presenting(); let __mbt_aa_32880 : String = "its menu"; if !(__mbt_aa_32879) { panic("assertion failed at wide_back_wbtest.mbt:181: " + __mbt_aa_32880) } }
+  { let __mbt_aa_32917 = sf::presenting(); let __mbt_aa_32918 : String = "its menu"; if !(__mbt_aa_32917) { panic("assertion failed at wide_back_wbtest.mbt:181: " + __mbt_aa_32918) } }
   t.back()
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_32881 = sf::presenting(); if __mbt_aa_32881 { panic("assertion failed at wide_back_wbtest.mbt:184: expected false") } }
-  { let __mbt_aa_32882 = top_session(); let __mbt_aa_32883 = "s-c2"; if !(__mbt_aa_32882 == __mbt_aa_32883) { panic("assert_eq failed at wide_back_wbtest.mbt:185") } }
+  { let __mbt_aa_32919 = sf::presenting(); if __mbt_aa_32919 { panic("assertion failed at wide_back_wbtest.mbt:184: expected false") } }
+  { let __mbt_aa_32920 = top_session(); let __mbt_aa_32921 = "s-c2"; if !(__mbt_aa_32920 == __mbt_aa_32921) { panic("assert_eq failed at wide_back_wbtest.mbt:185") } }
   t.back()
-  { let __mbt_aa_32884 = top_session(); let __mbt_aa_32885 = "s-c1"; if !(__mbt_aa_32884 == __mbt_aa_32885) { panic("assert_eq failed at wide_back_wbtest.mbt:187") } }
+  { let __mbt_aa_32922 = top_session(); let __mbt_aa_32923 = "s-c1"; if !(__mbt_aa_32922 == __mbt_aa_32923) { panic("assert_eq failed at wide_back_wbtest.mbt:187") } }
 }
 
 ///|
 test "中屏: the settings' sidebar opened from the chats' (back the system's there): back the app's at once; back to the chats', the system's at once; no frame between" {
   let t = tape_chat(2, 690.0, 840.0, width="medium", height="medium")
-  { let __mbt_aa_32886 = sfdesk::wide.tape_at.get(); let __mbt_aa_32887 = sfdesk::TapePane::Side; if !(__mbt_aa_32886 == __mbt_aa_32887) { panic("assert_eq failed at wide_back_wbtest.mbt:193") } }
-  { let __mbt_aa_32888 = t.takes_back(); if __mbt_aa_32888 { panic("assertion failed at wide_back_wbtest.mbt:194: expected false") } }
+  { let __mbt_aa_32924 = sfdesk::wide.tape_at.get(); let __mbt_aa_32925 = sfdesk::TapePane::Side; if !(__mbt_aa_32924 == __mbt_aa_32925) { panic("assert_eq failed at wide_back_wbtest.mbt:193") } }
+  { let __mbt_aa_32926 = t.takes_back(); if __mbt_aa_32926 { panic("assertion failed at wide_back_wbtest.mbt:194: expected false") } }
   sfdesk::open_settings()
-  { let __mbt_aa_32889 = (sfdesk::lit_place(), t.takes_back()); let __mbt_aa_32890 = ("settings", true); if !(__mbt_aa_32889 == __mbt_aa_32890) { panic("assert_eq failed at wide_back_wbtest.mbt:196") } }
+  { let __mbt_aa_32927 = (sfdesk::lit_place(), t.takes_back()); let __mbt_aa_32928 = ("settings", true); if !(__mbt_aa_32927 == __mbt_aa_32928) { panic("assert_eq failed at wide_back_wbtest.mbt:196") } }
   sfbase::go_place("chats") |> ignore
-  { let __mbt_aa_32891 = (sfdesk::lit_place(), t.takes_back()); let __mbt_aa_32892 = ("chats", false); if !(__mbt_aa_32891 == __mbt_aa_32892) { panic("assert_eq failed at wide_back_wbtest.mbt:198") } }
+  { let __mbt_aa_32929 = (sfdesk::lit_place(), t.takes_back()); let __mbt_aa_32930 = ("chats", false); if !(__mbt_aa_32929 == __mbt_aa_32930) { panic("assert_eq failed at wide_back_wbtest.mbt:198") } }
 }
 
 ///|
@@ -250,12 +250,12 @@ fn back_forward(how : Int) -> (String, String, (Array[String], String)) {
 ///|
 test "大屏: back then forward, no frame between, by the shell's back, the stack's own, the system's: forward to the chat back left" {
   let by_event = back_forward(2)
-  { let __mbt_aa_32893 = by_event.1; let __mbt_aa_32894 = "s-c2"; let __mbt_aa_32895 : String = "\{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = by_event; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_t_0.1)), { let __mbt_dbg_t_3 = __mbt_dbg_t_0.2; mbt_compat::mbt_debug_tuple([{ let __mbt_dbg_a_31 = __mbt_dbg_t_3.0; let __mbt_dbg_r_31 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_31 = 0; while __mbt_dbg_i_31 < __mbt_dbg_a_31.length() { __mbt_dbg_r_31.push(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_a_31[__mbt_dbg_i_31]))); __mbt_dbg_i_31 = __mbt_dbg_i_31 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_31) }, mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_t_3.1))]) }]) })}"; if !(__mbt_aa_32893 == __mbt_aa_32894) { panic("assert_eq failed at wide_back_wbtest.mbt:235" + ": " + __mbt_aa_32895) } }
+  { let __mbt_aa_32931 = by_event.1; let __mbt_aa_32932 = "s-c2"; let __mbt_aa_32933 : String = "\{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = by_event; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_t_0.1)), { let __mbt_dbg_t_3 = __mbt_dbg_t_0.2; mbt_compat::mbt_debug_tuple([{ let __mbt_dbg_a_31 = __mbt_dbg_t_3.0; let __mbt_dbg_r_31 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_31 = 0; while __mbt_dbg_i_31 < __mbt_dbg_a_31.length() { __mbt_dbg_r_31.push(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_a_31[__mbt_dbg_i_31]))); __mbt_dbg_i_31 = __mbt_dbg_i_31 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_31) }, mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_t_3.1))]) }]) })}"; if !(__mbt_aa_32931 == __mbt_aa_32932) { panic("assert_eq failed at wide_back_wbtest.mbt:235" + ": " + __mbt_aa_32933) } }
   for how in [0, 1] {
     let got = back_forward(how)
-    { let __mbt_aa_32896 = got.1; let __mbt_aa_32897 = "s-c2"; let __mbt_aa_32898 : String = "how \{how}: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = got; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_t_0.1)), { let __mbt_dbg_t_3 = __mbt_dbg_t_0.2; mbt_compat::mbt_debug_tuple([{ let __mbt_dbg_a_31 = __mbt_dbg_t_3.0; let __mbt_dbg_r_31 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_31 = 0; while __mbt_dbg_i_31 < __mbt_dbg_a_31.length() { __mbt_dbg_r_31.push(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_a_31[__mbt_dbg_i_31]))); __mbt_dbg_i_31 = __mbt_dbg_i_31 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_31) }, mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_t_3.1))]) }]) })}"; if !(__mbt_aa_32896 == __mbt_aa_32897) { panic("assert_eq failed at wide_back_wbtest.mbt:238" + ": " + __mbt_aa_32898) } }
+    { let __mbt_aa_32934 = got.1; let __mbt_aa_32935 = "s-c2"; let __mbt_aa_32936 : String = "how \{how}: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = got; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_t_0.1)), { let __mbt_dbg_t_3 = __mbt_dbg_t_0.2; mbt_compat::mbt_debug_tuple([{ let __mbt_dbg_a_31 = __mbt_dbg_t_3.0; let __mbt_dbg_r_31 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_31 = 0; while __mbt_dbg_i_31 < __mbt_dbg_a_31.length() { __mbt_dbg_r_31.push(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_a_31[__mbt_dbg_i_31]))); __mbt_dbg_i_31 = __mbt_dbg_i_31 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_31) }, mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_t_3.1))]) }]) })}"; if !(__mbt_aa_32934 == __mbt_aa_32935) { panic("assert_eq failed at wide_back_wbtest.mbt:238" + ": " + __mbt_aa_32936) } }
   }
-  { let __mbt_aa_32899 = back_forward(0); let __mbt_aa_32900 = by_event; if !(__mbt_aa_32899 == __mbt_aa_32900) { panic("assert_eq failed at wide_back_wbtest.mbt:240") } }
+  { let __mbt_aa_32937 = back_forward(0); let __mbt_aa_32938 = by_event; if !(__mbt_aa_32937 == __mbt_aa_32938) { panic("assert_eq failed at wide_back_wbtest.mbt:240") } }
 }
 
 ///|
@@ -264,12 +264,12 @@ test "大屏: the settings opened from a chat (another place, its pages), back a
   let at_first = entries_now()
   sfdesk::open_settings()
   let opened = entries_now()
-  { let __mbt_aa_32901 = opened; let __mbt_aa_32905 = (({ let __mbt_sp_32902 : Array[String] = []; let __mbt_sps_32904 : Array[String] = at_first.0; for __mbt_spe_32903 in __mbt_sps_32904 { __mbt_sp_32902.push(__mbt_spe_32903) }; __mbt_sp_32902.push("s-c1"); __mbt_sp_32902 }), "settings"); if !(__mbt_aa_32901 == __mbt_aa_32905) { panic("assert_eq failed at wide_back_wbtest.mbt:249") } }
+  { let __mbt_aa_32939 = opened; let __mbt_aa_32943 = (({ let __mbt_sp_32940 : Array[String] = []; let __mbt_sps_32942 : Array[String] = at_first.0; for __mbt_spe_32941 in __mbt_sps_32942 { __mbt_sp_32940.push(__mbt_spe_32941) }; __mbt_sp_32940.push("s-c1"); __mbt_sp_32940 }), "settings"); if !(__mbt_aa_32939 == __mbt_aa_32943) { panic("assert_eq failed at wide_back_wbtest.mbt:249") } }
   sfbase::go_back() |> ignore
-  { let __mbt_aa_32906 = (entries_now(), top_session()); let __mbt_aa_32907 = (at_first, "s-c1"); if !(__mbt_aa_32906 == __mbt_aa_32907) { panic("assert_eq failed at wide_back_wbtest.mbt:251") } }
+  { let __mbt_aa_32944 = (entries_now(), top_session()); let __mbt_aa_32945 = (at_first, "s-c1"); if !(__mbt_aa_32944 == __mbt_aa_32945) { panic("assert_eq failed at wide_back_wbtest.mbt:251") } }
   sfbase::go_forward(mbt_compat::opt_unwrap(wide_src.v)) |> ignore
-  { let __mbt_aa_32908 = entries_now(); let __mbt_aa_32909 = opened; if !(__mbt_aa_32908 == __mbt_aa_32909) { panic("assert_eq failed at wide_back_wbtest.mbt:253") } }
-  { let __mbt_aa_32910 = sfdesk::lit_place() == "settings"; if !(__mbt_aa_32910) { panic("assertion failed at wide_back_wbtest.mbt:254: expected true") } }
+  { let __mbt_aa_32946 = entries_now(); let __mbt_aa_32947 = opened; if !(__mbt_aa_32946 == __mbt_aa_32947) { panic("assert_eq failed at wide_back_wbtest.mbt:253") } }
+  { let __mbt_aa_32948 = sfdesk::lit_place() == "settings"; if !(__mbt_aa_32948) { panic("assertion failed at wide_back_wbtest.mbt:254: expected true") } }
 }
 
 ///|
@@ -278,9 +278,9 @@ test "大屏: the chat on top opened again: no entry for it; another opened then
   sfbase::open_chat(chat_b)
   let was = entries_now()
   sfbase::open_chat(chat_b)
-  { let __mbt_aa_32911 = entries_now(); let __mbt_aa_32912 = was; if !(__mbt_aa_32911 == __mbt_aa_32912) { panic("assert_eq failed at wide_back_wbtest.mbt:263") } }
+  { let __mbt_aa_32949 = entries_now(); let __mbt_aa_32950 = was; if !(__mbt_aa_32949 == __mbt_aa_32950) { panic("assert_eq failed at wide_back_wbtest.mbt:263") } }
   sfbase::open_chat(chat_c)
-  { let __mbt_aa_32913 = entries_now(); let __mbt_aa_32917 = (({ let __mbt_sp_32914 : Array[String] = []; let __mbt_sps_32916 : Array[String] = was.0; for __mbt_spe_32915 in __mbt_sps_32916 { __mbt_sp_32914.push(__mbt_spe_32915) }; __mbt_sp_32914.push("s-c2"); __mbt_sp_32914 }), "s-c3"); if !(__mbt_aa_32913 == __mbt_aa_32917) { panic("assert_eq failed at wide_back_wbtest.mbt:265") } }
+  { let __mbt_aa_32951 = entries_now(); let __mbt_aa_32955 = (({ let __mbt_sp_32952 : Array[String] = []; let __mbt_sps_32954 : Array[String] = was.0; for __mbt_spe_32953 in __mbt_sps_32954 { __mbt_sp_32952.push(__mbt_spe_32953) }; __mbt_sp_32952.push("s-c2"); __mbt_sp_32952 }), "s-c3"); if !(__mbt_aa_32951 == __mbt_aa_32955) { panic("assert_eq failed at wide_back_wbtest.mbt:265") } }
 }
 
 ///|
@@ -296,7 +296,7 @@ fn tape_back_forward() -> (String, String, (Array[String], String)) {
   t.run_for(ui::move_most_ms)
   page_over(t, 690.0)
   sfbase::open_chat(chat_b)
-  { let __mbt_aa_32918 = sfbase::app.nav.depth(); let __mbt_aa_32919 = 3; if !(__mbt_aa_32918 == __mbt_aa_32919) { panic("assert_eq failed at wide_back_wbtest.mbt:281") } }
+  { let __mbt_aa_32956 = sfbase::app.nav.depth(); let __mbt_aa_32957 = 3; if !(__mbt_aa_32956 == __mbt_aa_32957) { panic("assert_eq failed at wide_back_wbtest.mbt:281") } }
   sfbase::back_pop()
   let back = top_session()
   sfbase::go_forward(src) |> ignore
@@ -306,7 +306,7 @@ fn tape_back_forward() -> (String, String, (Array[String], String)) {
 ///|
 test "中屏: a chat opened over the page, the stack's own back then forward, no frame between: back to the one under it, forward to it again" {
   let got = tape_back_forward()
-  { let __mbt_aa_32920 = (got.0, got.1); let __mbt_aa_32921 = ("s-c1", "s-c2"); let __mbt_aa_32922 : String = "\{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = got; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_t_0.1)), { let __mbt_dbg_t_3 = __mbt_dbg_t_0.2; mbt_compat::mbt_debug_tuple([{ let __mbt_dbg_a_31 = __mbt_dbg_t_3.0; let __mbt_dbg_r_31 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_31 = 0; while __mbt_dbg_i_31 < __mbt_dbg_a_31.length() { __mbt_dbg_r_31.push(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_a_31[__mbt_dbg_i_31]))); __mbt_dbg_i_31 = __mbt_dbg_i_31 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_31) }, mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_t_3.1))]) }]) })}"; if !(__mbt_aa_32920 == __mbt_aa_32921) { panic("assert_eq failed at wide_back_wbtest.mbt:291" + ": " + __mbt_aa_32922) } }
+  { let __mbt_aa_32958 = (got.0, got.1); let __mbt_aa_32959 = ("s-c1", "s-c2"); let __mbt_aa_32960 : String = "\{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = got; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_t_0.1)), { let __mbt_dbg_t_3 = __mbt_dbg_t_0.2; mbt_compat::mbt_debug_tuple([{ let __mbt_dbg_a_31 = __mbt_dbg_t_3.0; let __mbt_dbg_r_31 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_31 = 0; while __mbt_dbg_i_31 < __mbt_dbg_a_31.length() { __mbt_dbg_r_31.push(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_a_31[__mbt_dbg_i_31]))); __mbt_dbg_i_31 = __mbt_dbg_i_31 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_31) }, mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_t_3.1))]) }]) })}"; if !(__mbt_aa_32958 == __mbt_aa_32959) { panic("assert_eq failed at wide_back_wbtest.mbt:291" + ": " + __mbt_aa_32960) } }
 }
 
 ///|
@@ -338,16 +338,16 @@ fn item_back_forward(framed : Bool, ws : String, station : String, session : Str
 ///|
 test "大屏: a chat of another workspace opened from outside, no frame between it, back and forward: one entry, back to A in its workspace, forward to it in its, as with frames" {
   let along = item_back_forward(true, "ws2", "ws2/st9", "s-x")
-  { let __mbt_aa_32923 = item_back_forward(false, "ws2", "ws2/st9", "s-x"); let __mbt_aa_32924 = along; if !(__mbt_aa_32923 == __mbt_aa_32924) { panic("assert_eq failed at wide_back_wbtest.mbt:324") } }
-  { let __mbt_aa_32925 = along; let __mbt_aa_32926 = (1, [("ws2", "s-x"), ("ws1", "s-c1"), ("ws2", "s-x")]); if !(__mbt_aa_32925 == __mbt_aa_32926) { panic("assert_eq failed at wide_back_wbtest.mbt:325") } }
+  { let __mbt_aa_32961 = item_back_forward(false, "ws2", "ws2/st9", "s-x"); let __mbt_aa_32962 = along; if !(__mbt_aa_32961 == __mbt_aa_32962) { panic("assert_eq failed at wide_back_wbtest.mbt:324") } }
+  { let __mbt_aa_32963 = along; let __mbt_aa_32964 = (1, [("ws2", "s-x"), ("ws1", "s-c1"), ("ws2", "s-x")]); if !(__mbt_aa_32963 == __mbt_aa_32964) { panic("assert_eq failed at wide_back_wbtest.mbt:325") } }
 }
 
 ///|
 test "大屏: a chat of the same workspace opened from outside over a chat opened over another, no frame between: one entry, back to the one over, forward to it, as with frames" {
   let along = item_back_forward(true, "ws1", "ws1/st1", "s-c2", over=true)
-  { let __mbt_aa_32927 = item_back_forward(false, "ws1", "ws1/st1", "s-c2", over=true); let __mbt_aa_32928 = along; if !(__mbt_aa_32927 == __mbt_aa_32928) { panic("assert_eq failed at wide_back_wbtest.mbt:331") } }
-  { let __mbt_aa_32929 = along.0; let __mbt_aa_32930 = 1; if !(__mbt_aa_32929 == __mbt_aa_32930) { panic("assert_eq failed at wide_back_wbtest.mbt:332") } }
-  { let __mbt_aa_32931 = mbt_compat::arr_map(along.1, fn(s) { s.1 }); let __mbt_aa_32932 = ["s-c2", "s-c3", "s-c2"]; if !(__mbt_aa_32931 == __mbt_aa_32932) { panic("assert_eq failed at wide_back_wbtest.mbt:333") } }
+  { let __mbt_aa_32965 = item_back_forward(false, "ws1", "ws1/st1", "s-c2", over=true); let __mbt_aa_32966 = along; if !(__mbt_aa_32965 == __mbt_aa_32966) { panic("assert_eq failed at wide_back_wbtest.mbt:331") } }
+  { let __mbt_aa_32967 = along.0; let __mbt_aa_32968 = 1; if !(__mbt_aa_32967 == __mbt_aa_32968) { panic("assert_eq failed at wide_back_wbtest.mbt:332") } }
+  { let __mbt_aa_32969 = mbt_compat::arr_map(along.1, fn(s) { s.1 }); let __mbt_aa_32970 = ["s-c2", "s-c3", "s-c2"]; if !(__mbt_aa_32969 == __mbt_aa_32970) { panic("assert_eq failed at wide_back_wbtest.mbt:333") } }
 }
 
 ///|
@@ -375,8 +375,8 @@ fn picked_back_forward(in_event : Bool) -> (Int, Array[String]) {
 ///|
 test "大屏: another workspace picked, in an event of the tree's or not, no frame between it, back and forward: one entry, back to the first, forward to the second" {
   let alone = picked_back_forward(false)
-  { let __mbt_aa_32933 = picked_back_forward(true); let __mbt_aa_32934 = alone; if !(__mbt_aa_32933 == __mbt_aa_32934) { panic("assert_eq failed at wide_back_wbtest.mbt:361") } }
-  { let __mbt_aa_32935 = alone; let __mbt_aa_32936 = (1, ["ws2", "ws1", "ws2"]); if !(__mbt_aa_32935 == __mbt_aa_32936) { panic("assert_eq failed at wide_back_wbtest.mbt:362") } }
+  { let __mbt_aa_32971 = picked_back_forward(true); let __mbt_aa_32972 = alone; if !(__mbt_aa_32971 == __mbt_aa_32972) { panic("assert_eq failed at wide_back_wbtest.mbt:361") } }
+  { let __mbt_aa_32973 = alone; let __mbt_aa_32974 = (1, ["ws2", "ws1", "ws2"]); if !(__mbt_aa_32973 == __mbt_aa_32974) { panic("assert_eq failed at wide_back_wbtest.mbt:362") } }
 }
 
 ///|
@@ -424,8 +424,8 @@ fn back_hint_audit(t : ui::Tester) -> Array[String] {
 ///|
 test "大屏: swipe-back hint follows across monotonically, retreats on reverse, turns accent at far, and does not eat hits" {
   let t = wide_desktop_pair()
-  { let __mbt_aa_32937 = top_session(); let __mbt_aa_32938 = "s-c2"; if !(__mbt_aa_32937 == __mbt_aa_32938) { panic("assert_eq failed at wide_back_wbtest.mbt:410") } }
-  { let __mbt_aa_32939 = back_hint_drawn() is Option::None; let __mbt_aa_32940 : String = "absent before gesture"; if !(__mbt_aa_32939) { panic("assertion failed at wide_back_wbtest.mbt:411: " + __mbt_aa_32940) } }
+  { let __mbt_aa_32975 = top_session(); let __mbt_aa_32976 = "s-c2"; if !(__mbt_aa_32975 == __mbt_aa_32976) { panic("assert_eq failed at wide_back_wbtest.mbt:410") } }
+  { let __mbt_aa_32977 = back_hint_drawn() is Option::None; let __mbt_aa_32978 : String = "absent before gesture"; if !(__mbt_aa_32977) { panic("assertion failed at wide_back_wbtest.mbt:411: " + __mbt_aa_32978) } }
   // (probe window drag / hit at the badge's future center before it shows)
   let probe_x = sf::card_pad + sf::float_button_side / 2.0
   let probe_y = 400.0
@@ -433,66 +433,66 @@ test "大屏: swipe-back hint follows across monotonically, retreats on reverse,
   // (start gesture past wheel_back_slop=10: across = 20, then 40)
   sweep_step(t, -20.0)
   let a1 = back_hint_audit(t).join("; ")
-  { let __mbt_aa_32941 = a1; let __mbt_aa_32942 = ""; let __mbt_aa_32943 : String = "audit at across=20: \{a1}"; if !(__mbt_aa_32941 == __mbt_aa_32942) { panic("assert_eq failed at wide_back_wbtest.mbt:419" + ": " + __mbt_aa_32943) } }
+  { let __mbt_aa_32979 = a1; let __mbt_aa_32980 = ""; let __mbt_aa_32981 : String = "audit at across=20: \{a1}"; if !(__mbt_aa_32979 == __mbt_aa_32980) { panic("assert_eq failed at wide_back_wbtest.mbt:419" + ": " + __mbt_aa_32981) } }
   let d1 = mbt_compat::opt_unwrap(back_hint_drawn())
   let cx1 = d1.x + d1.w / 2.0
   sweep_step(t, -20.0)
   let a2 = back_hint_audit(t).join("; ")
-  { let __mbt_aa_32944 = a2; let __mbt_aa_32945 = ""; let __mbt_aa_32946 : String = "audit at across=40: \{a2}"; if !(__mbt_aa_32944 == __mbt_aa_32945) { panic("assert_eq failed at wide_back_wbtest.mbt:424" + ": " + __mbt_aa_32946) } }
+  { let __mbt_aa_32982 = a2; let __mbt_aa_32983 = ""; let __mbt_aa_32984 : String = "audit at across=40: \{a2}"; if !(__mbt_aa_32982 == __mbt_aa_32983) { panic("assert_eq failed at wide_back_wbtest.mbt:424" + ": " + __mbt_aa_32984) } }
   let d2 = mbt_compat::opt_unwrap(back_hint_drawn())
   let cx2 = d2.x + d2.w / 2.0
-  { let __mbt_aa_32947 = cx2 > cx1; let __mbt_aa_32948 : String = "monotonic: \{mbt_compat::double_to_string(cx2)} > \{mbt_compat::double_to_string(cx1)}"; if !(__mbt_aa_32947) { panic("assertion failed at wide_back_wbtest.mbt:427: " + __mbt_aa_32948) } }
+  { let __mbt_aa_32985 = cx2 > cx1; let __mbt_aa_32986 : String = "monotonic: \{mbt_compat::double_to_string(cx2)} > \{mbt_compat::double_to_string(cx1)}"; if !(__mbt_aa_32985) { panic("assertion failed at wide_back_wbtest.mbt:427: " + __mbt_aa_32986) } }
   // (reverse sweep: across drops back from 40 to 25 -> badge retreats)
   sweep_step(t, 15.0)
   let a3 = back_hint_audit(t).join("; ")
-  { let __mbt_aa_32949 = a3; let __mbt_aa_32950 = ""; let __mbt_aa_32951 : String = "audit on reverse: \{a3}"; if !(__mbt_aa_32949 == __mbt_aa_32950) { panic("assert_eq failed at wide_back_wbtest.mbt:431" + ": " + __mbt_aa_32951) } }
+  { let __mbt_aa_32987 = a3; let __mbt_aa_32988 = ""; let __mbt_aa_32989 : String = "audit on reverse: \{a3}"; if !(__mbt_aa_32987 == __mbt_aa_32988) { panic("assert_eq failed at wide_back_wbtest.mbt:431" + ": " + __mbt_aa_32989) } }
   let d_rev = mbt_compat::opt_unwrap(back_hint_drawn())
   let cx_rev = d_rev.x + d_rev.w / 2.0
-  { let __mbt_aa_32952 = cx_rev < cx2; let __mbt_aa_32953 : String = "retreats on reverse: \{mbt_compat::double_to_string(cx_rev)} < \{mbt_compat::double_to_string(cx2)}"; if !(__mbt_aa_32952) { panic("assertion failed at wide_back_wbtest.mbt:434: " + __mbt_aa_32953) } }
+  { let __mbt_aa_32990 = cx_rev < cx2; let __mbt_aa_32991 : String = "retreats on reverse: \{mbt_compat::double_to_string(cx_rev)} < \{mbt_compat::double_to_string(cx2)}"; if !(__mbt_aa_32990) { panic("assertion failed at wide_back_wbtest.mbt:434: " + __mbt_aa_32991) } }
   // (advance past back_hint_far at steady speed for > dur_ms so ready_way completes without releasing)
   for _ in 0..<10 {
     sweep_step(t, -20.0)
   }
   let a4 = back_hint_audit(t).join("; ")
-  { let __mbt_aa_32954 = a4; let __mbt_aa_32955 = ""; let __mbt_aa_32956 : String = "audit at ready: \{a4}"; if !(__mbt_aa_32954 == __mbt_aa_32955) { panic("assert_eq failed at wide_back_wbtest.mbt:440" + ": " + __mbt_aa_32956) } }
+  { let __mbt_aa_32992 = a4; let __mbt_aa_32993 = ""; let __mbt_aa_32994 : String = "audit at ready: \{a4}"; if !(__mbt_aa_32992 == __mbt_aa_32993) { panic("assert_eq failed at wide_back_wbtest.mbt:440" + ": " + __mbt_aa_32994) } }
   let d_ready = mbt_compat::opt_unwrap(back_hint_drawn())
   let cx_ready = d_ready.x + d_ready.w / 2.0
   let max_cx = sf::card_pad + sf::corner_inset + sf::float_button_side / 2.0 + 0.5
-  { let __mbt_aa_32957 = cx_ready > cx2 && cx_ready < max_cx; let __mbt_aa_32958 : String = "past far and damped: \{mbt_compat::double_to_string(cx_ready)}"; if !(__mbt_aa_32957) { panic("assertion failed at wide_back_wbtest.mbt:444: " + __mbt_aa_32958) } }
-  { let __mbt_aa_32959 = mbt_compat::opt_map(d_ready.glass, fn(g) { g.tint }); let __mbt_aa_32960 = Some(sf::theme().p.accent); let __mbt_aa_32961 : String = "accent glass tint when ready"; if !(__mbt_aa_32959 == __mbt_aa_32960) { panic("assert_eq failed at wide_back_wbtest.mbt:445" + ": " + __mbt_aa_32961) } }
+  { let __mbt_aa_32995 = cx_ready > cx2 && cx_ready < max_cx; let __mbt_aa_32996 : String = "past far and damped: \{mbt_compat::double_to_string(cx_ready)}"; if !(__mbt_aa_32995) { panic("assertion failed at wide_back_wbtest.mbt:444: " + __mbt_aa_32996) } }
+  { let __mbt_aa_32997 = mbt_compat::opt_map(d_ready.glass, fn(g) { g.tint }); let __mbt_aa_32998 = Some(sf::theme().p.accent); let __mbt_aa_32999 : String = "accent glass tint when ready"; if !(__mbt_aa_32997 == __mbt_aa_32998) { panic("assert_eq failed at wide_back_wbtest.mbt:445" + ": " + __mbt_aa_32999) } }
   // (hit-testing / window drag at badge location unchanged)
-  { let __mbt_aa_32962 = t.drags_window_at(probe_x, probe_y); let __mbt_aa_32963 = drag_before; let __mbt_aa_32964 : String = "drags_window_at unchanged under badge"; if !(__mbt_aa_32962 == __mbt_aa_32963) { panic("assert_eq failed at wide_back_wbtest.mbt:447" + ": " + __mbt_aa_32964) } }
+  { let __mbt_aa_33000 = t.drags_window_at(probe_x, probe_y); let __mbt_aa_33001 = drag_before; let __mbt_aa_33002 : String = "drags_window_at unchanged under badge"; if !(__mbt_aa_33000 == __mbt_aa_33001) { panic("assert_eq failed at wide_back_wbtest.mbt:447" + ": " + __mbt_aa_33002) } }
   // (let go via stillness: commits back to s-c1, badge fades out and leaves)
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_32965 = top_session(); let __mbt_aa_32966 = "s-c1"; let __mbt_aa_32967 : String = "long swipe commits back"; if !(__mbt_aa_32965 == __mbt_aa_32966) { panic("assert_eq failed at wide_back_wbtest.mbt:450" + ": " + __mbt_aa_32967) } }
-  { let __mbt_aa_32968 = back_hint_drawn() is Option::None; let __mbt_aa_32969 : String = "absent after fade out"; if !(__mbt_aa_32968) { panic("assertion failed at wide_back_wbtest.mbt:451: " + __mbt_aa_32969) } }
-  { let __mbt_aa_32970 = back_hint_audit(t); let __mbt_aa_32971 : String = "audit after fade out"; if !(__mbt_aa_32970 == []) { panic("assert_eq failed at wide_back_wbtest.mbt:452" + ": " + __mbt_aa_32971) } }
+  { let __mbt_aa_33003 = top_session(); let __mbt_aa_33004 = "s-c1"; let __mbt_aa_33005 : String = "long swipe commits back"; if !(__mbt_aa_33003 == __mbt_aa_33004) { panic("assert_eq failed at wide_back_wbtest.mbt:450" + ": " + __mbt_aa_33005) } }
+  { let __mbt_aa_33006 = back_hint_drawn() is Option::None; let __mbt_aa_33007 : String = "absent after fade out"; if !(__mbt_aa_33006) { panic("assertion failed at wide_back_wbtest.mbt:451: " + __mbt_aa_33007) } }
+  { let __mbt_aa_33008 = back_hint_audit(t); let __mbt_aa_33009 : String = "audit after fade out"; if !(__mbt_aa_33008 == []) { panic("assert_eq failed at wide_back_wbtest.mbt:452" + ": " + __mbt_aa_33009) } }
 }
 
 ///|
 test "大屏: short swipe below back_hint_far cancels without navigating and hides hint after snap-back" {
   let t = wide_desktop_pair()
-  { let __mbt_aa_32972 = top_session(); let __mbt_aa_32973 = "s-c2"; if !(__mbt_aa_32972 == __mbt_aa_32973) { panic("assert_eq failed at wide_back_wbtest.mbt:458") } }
+  { let __mbt_aa_33010 = top_session(); let __mbt_aa_33011 = "s-c2"; if !(__mbt_aa_33010 == __mbt_aa_33011) { panic("assert_eq failed at wide_back_wbtest.mbt:458") } }
   // (across = 35 < back_hint_far = 60)
   sweep_step(t, -20.0)
   sweep_step(t, -15.0)
-  { let __mbt_aa_32974 = back_hint_drawn() is Some(_); let __mbt_aa_32975 : String = "hint visible during short swipe"; if !(__mbt_aa_32974) { panic("assertion failed at wide_back_wbtest.mbt:462: " + __mbt_aa_32975) } }
-  { let __mbt_aa_32976 = back_hint_audit(t); let __mbt_aa_32977 : String = "audit during short swipe"; if !(__mbt_aa_32976 == []) { panic("assert_eq failed at wide_back_wbtest.mbt:463" + ": " + __mbt_aa_32977) } }
+  { let __mbt_aa_33012 = back_hint_drawn() is Some(_); let __mbt_aa_33013 : String = "hint visible during short swipe"; if !(__mbt_aa_33012) { panic("assertion failed at wide_back_wbtest.mbt:462: " + __mbt_aa_33013) } }
+  { let __mbt_aa_33014 = back_hint_audit(t); let __mbt_aa_33015 : String = "audit during short swipe"; if !(__mbt_aa_33014 == []) { panic("assert_eq failed at wide_back_wbtest.mbt:463" + ": " + __mbt_aa_33015) } }
   // (let go via stillness: cancels without navigating, badge snaps back off-edge)
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_32978 = top_session(); let __mbt_aa_32979 = "s-c2"; let __mbt_aa_32980 : String = "short swipe does not navigate back"; if !(__mbt_aa_32978 == __mbt_aa_32979) { panic("assert_eq failed at wide_back_wbtest.mbt:466" + ": " + __mbt_aa_32980) } }
-  { let __mbt_aa_32981 = back_hint_drawn() is Option::None; let __mbt_aa_32982 : String = "hint gone after snap back"; if !(__mbt_aa_32981) { panic("assertion failed at wide_back_wbtest.mbt:467: " + __mbt_aa_32982) } }
-  { let __mbt_aa_32983 = back_hint_audit(t); let __mbt_aa_32984 : String = "audit after snap back"; if !(__mbt_aa_32983 == []) { panic("assert_eq failed at wide_back_wbtest.mbt:468" + ": " + __mbt_aa_32984) } }
+  { let __mbt_aa_33016 = top_session(); let __mbt_aa_33017 = "s-c2"; let __mbt_aa_33018 : String = "short swipe does not navigate back"; if !(__mbt_aa_33016 == __mbt_aa_33017) { panic("assert_eq failed at wide_back_wbtest.mbt:466" + ": " + __mbt_aa_33018) } }
+  { let __mbt_aa_33019 = back_hint_drawn() is Option::None; let __mbt_aa_33020 : String = "hint gone after snap back"; if !(__mbt_aa_33019) { panic("assertion failed at wide_back_wbtest.mbt:467: " + __mbt_aa_33020) } }
+  { let __mbt_aa_33021 = back_hint_audit(t); let __mbt_aa_33022 : String = "audit after snap back"; if !(__mbt_aa_33021 == []) { panic("assert_eq failed at wide_back_wbtest.mbt:468" + ": " + __mbt_aa_33022) } }
 }
 
 ///|
 test "大屏: non-gesture back navigates immediately without showing the swipe hint" {
   let t = wide_desktop_pair()
-  { let __mbt_aa_32985 = top_session(); let __mbt_aa_32986 = "s-c2"; if !(__mbt_aa_32985 == __mbt_aa_32986) { panic("assert_eq failed at wide_back_wbtest.mbt:474") } }
+  { let __mbt_aa_33023 = top_session(); let __mbt_aa_33024 = "s-c2"; if !(__mbt_aa_33023 == __mbt_aa_33024) { panic("assert_eq failed at wide_back_wbtest.mbt:474") } }
   t.back()
   t.draw()
-  { let __mbt_aa_32987 = top_session(); let __mbt_aa_32988 = "s-c1"; if !(__mbt_aa_32987 == __mbt_aa_32988) { panic("assert_eq failed at wide_back_wbtest.mbt:477") } }
-  { let __mbt_aa_32989 = back_hint_drawn() is Option::None; let __mbt_aa_32990 : String = "no hint for non-gesture back"; if !(__mbt_aa_32989) { panic("assertion failed at wide_back_wbtest.mbt:478: " + __mbt_aa_32990) } }
+  { let __mbt_aa_33025 = top_session(); let __mbt_aa_33026 = "s-c1"; if !(__mbt_aa_33025 == __mbt_aa_33026) { panic("assert_eq failed at wide_back_wbtest.mbt:477") } }
+  { let __mbt_aa_33027 = back_hint_drawn() is Option::None; let __mbt_aa_33028 : String = "no hint for non-gesture back"; if !(__mbt_aa_33027) { panic("assertion failed at wide_back_wbtest.mbt:478: " + __mbt_aa_33028) } }
 }
 
 ///|
@@ -501,14 +501,14 @@ test "大屏 (Android platform=2): predictive back does not draw our hint badge 
   to(0.0)
   sfbase::open_chat(chat_b)
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_32991 = top_session(); let __mbt_aa_32992 = "s-c2"; if !(__mbt_aa_32991 == __mbt_aa_32992) { panic("assert_eq failed at wide_back_wbtest.mbt:487") } }
+  { let __mbt_aa_33029 = top_session(); let __mbt_aa_33030 = "s-c2"; if !(__mbt_aa_33029 == __mbt_aa_33030) { panic("assert_eq failed at wide_back_wbtest.mbt:487") } }
   let at = t.time()
   t.back_raw(0, 0.0, at)
   t.back_raw(1, 80.0, at + wide_step_ms)
   t.draw()
-  { let __mbt_aa_32993 = back_hint_drawn() is Option::None; let __mbt_aa_32994 : String = "Android predictive back draws no app hint"; if !(__mbt_aa_32993) { panic("assertion failed at wide_back_wbtest.mbt:492: " + __mbt_aa_32994) } }
+  { let __mbt_aa_33031 = back_hint_drawn() is Option::None; let __mbt_aa_33032 : String = "Android predictive back draws no app hint"; if !(__mbt_aa_33031) { panic("assertion failed at wide_back_wbtest.mbt:492: " + __mbt_aa_33032) } }
   t.back_raw(2, 80.0, at + wide_step_ms * 2.0)
-  { let __mbt_aa_32995 = top_session(); let __mbt_aa_32996 = "s-c1"; let __mbt_aa_32997 : String = "Android predictive back still commits navigation"; if !(__mbt_aa_32995 == __mbt_aa_32996) { panic("assert_eq failed at wide_back_wbtest.mbt:494" + ": " + __mbt_aa_32997) } }
+  { let __mbt_aa_33033 = top_session(); let __mbt_aa_33034 = "s-c1"; let __mbt_aa_33035 : String = "Android predictive back still commits navigation"; if !(__mbt_aa_33033 == __mbt_aa_33034) { panic("assert_eq failed at wide_back_wbtest.mbt:494" + ": " + __mbt_aa_33035) } }
 }
 
 ///|
@@ -519,19 +519,19 @@ test "大屏: hint plays exit transition after release (fade+shrink on commit, s
   t.advance(wide_step_ms)
   t.back_raw(1, sfdesk::back_hint_far + 20.0, t.time())
   t.draw()
-  { let __mbt_aa_32998 = back_hint_drawn() is Some(_); let __mbt_aa_32999 : String = "hint drawn before commit release"; if !(__mbt_aa_32998) { panic("assertion failed at wide_back_wbtest.mbt:505: " + __mbt_aa_32999) } }
+  { let __mbt_aa_33036 = back_hint_drawn() is Some(_); let __mbt_aa_33037 : String = "hint drawn before commit release"; if !(__mbt_aa_33036) { panic("assertion failed at wide_back_wbtest.mbt:505: " + __mbt_aa_33037) } }
   t.advance(wide_step_ms)
   t.back_raw(2, sfdesk::back_hint_far + 20.0, t.time())
-  { let __mbt_aa_33000 = top_session(); let __mbt_aa_33001 = "s-c1"; let __mbt_aa_33002 : String = "commit navigates back"; if !(__mbt_aa_33000 == __mbt_aa_33001) { panic("assert_eq failed at wide_back_wbtest.mbt:508" + ": " + __mbt_aa_33002) } }
+  { let __mbt_aa_33038 = top_session(); let __mbt_aa_33039 = "s-c1"; let __mbt_aa_33040 : String = "commit navigates back"; if !(__mbt_aa_33038 == __mbt_aa_33039) { panic("assert_eq failed at wide_back_wbtest.mbt:508" + ": " + __mbt_aa_33040) } }
   t.advance(ui::input_step_ms)
   t.draw()
   let mid_commit = match back_hint_drawn() {
     Some(d) => d
-    Option::None => { let __mbt_aa_33003 = "hint vanished immediately on commit release instead of fading out"; panic("abort: fail at wide_back_wbtest.mbt:513: " + __mbt_aa_33003) }
+    Option::None => { let __mbt_aa_33041 = "hint vanished immediately on commit release instead of fading out"; panic("abort: fail at wide_back_wbtest.mbt:513: " + __mbt_aa_33041) }
   }
-  { let __mbt_aa_33004 = mid_commit.alpha > 0.0 && mid_commit.alpha < 1.0; let __mbt_aa_33005 : String = "commit exit alpha in (0, 1): \{mbt_compat::double_to_string(mid_commit.alpha)}"; if !(__mbt_aa_33004) { panic("assertion failed at wide_back_wbtest.mbt:515: " + __mbt_aa_33005) } }
+  { let __mbt_aa_33042 = mid_commit.alpha > 0.0 && mid_commit.alpha < 1.0; let __mbt_aa_33043 : String = "commit exit alpha in (0, 1): \{mbt_compat::double_to_string(mid_commit.alpha)}"; if !(__mbt_aa_33042) { panic("assertion failed at wide_back_wbtest.mbt:515: " + __mbt_aa_33043) } }
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_33006 = back_hint_drawn() is Option::None; let __mbt_aa_33007 : String = "hint gone after commit leave completes"; if !(__mbt_aa_33006) { panic("assertion failed at wide_back_wbtest.mbt:517: " + __mbt_aa_33007) } }
+  { let __mbt_aa_33044 = back_hint_drawn() is Option::None; let __mbt_aa_33045 : String = "hint gone after commit leave completes"; if !(__mbt_aa_33044) { panic("assertion failed at wide_back_wbtest.mbt:517: " + __mbt_aa_33045) } }
   // Cancel path: short release stays present on the next frame sliding back toward off-edge, then leaves after run_for.
   let t2 = wide_desktop_pair()
   t2.back_raw(0, 0.0, t2.time())
@@ -541,16 +541,16 @@ test "大屏: hint plays exit transition after release (fade+shrink on commit, s
   let before_cancel = mbt_compat::opt_unwrap(back_hint_drawn())
   t2.advance(wide_step_ms)
   t2.back_raw(3, sfdesk::back_hint_far / 2.0, t2.time())
-  { let __mbt_aa_33008 = top_session(); let __mbt_aa_33009 = "s-c2"; let __mbt_aa_33010 : String = "short release does not navigate"; if !(__mbt_aa_33008 == __mbt_aa_33009) { panic("assert_eq failed at wide_back_wbtest.mbt:527" + ": " + __mbt_aa_33010) } }
+  { let __mbt_aa_33046 = top_session(); let __mbt_aa_33047 = "s-c2"; let __mbt_aa_33048 : String = "short release does not navigate"; if !(__mbt_aa_33046 == __mbt_aa_33047) { panic("assert_eq failed at wide_back_wbtest.mbt:527" + ": " + __mbt_aa_33048) } }
   t2.advance(ui::input_step_ms)
   t2.draw()
   let mid_cancel = match back_hint_drawn() {
     Some(d) => d
-    Option::None => { let __mbt_aa_33011 = "hint vanished immediately on cancel release instead of sliding back"; panic("abort: fail at wide_back_wbtest.mbt:532: " + __mbt_aa_33011) }
+    Option::None => { let __mbt_aa_33049 = "hint vanished immediately on cancel release instead of sliding back"; panic("abort: fail at wide_back_wbtest.mbt:532: " + __mbt_aa_33049) }
   }
-  { let __mbt_aa_33012 = mid_cancel.x < before_cancel.x && mid_cancel.x > -sf::float_button_side; let __mbt_aa_33013 : String = "cancel exit x between release (\{mbt_compat::double_to_string(before_cancel.x)}) and off-edge (\{mbt_compat::double_to_string(-sf::float_button_side)}): \{mbt_compat::double_to_string(mid_cancel.x)}"; if !(__mbt_aa_33012) { panic("assertion failed at wide_back_wbtest.mbt:534: " + __mbt_aa_33013) } }
+  { let __mbt_aa_33050 = mid_cancel.x < before_cancel.x && mid_cancel.x > -sf::float_button_side; let __mbt_aa_33051 : String = "cancel exit x between release (\{mbt_compat::double_to_string(before_cancel.x)}) and off-edge (\{mbt_compat::double_to_string(-sf::float_button_side)}): \{mbt_compat::double_to_string(mid_cancel.x)}"; if !(__mbt_aa_33050) { panic("assertion failed at wide_back_wbtest.mbt:534: " + __mbt_aa_33051) } }
   t2.run_for(ui::move_most_ms)
-  { let __mbt_aa_33014 = back_hint_drawn() is Option::None; let __mbt_aa_33015 : String = "hint gone after cancel leave completes"; if !(__mbt_aa_33014) { panic("assertion failed at wide_back_wbtest.mbt:539: " + __mbt_aa_33015) } }
+  { let __mbt_aa_33052 = back_hint_drawn() is Option::None; let __mbt_aa_33053 : String = "hint gone after cancel leave completes"; if !(__mbt_aa_33052) { panic("assertion failed at wide_back_wbtest.mbt:539: " + __mbt_aa_33053) } }
 }
 
 ///|
@@ -567,56 +567,56 @@ fn forward_hint_drawn() -> Option[view::Drawn] {
 ///|
 test "大屏: swipe-forward hint slides from right edge monotonically, retreats on reverse, turns accent at far, does not eat hits, and navigates forward" {
   let t = wide_desktop_pair()
-  { let __mbt_aa_33016 = top_session(); let __mbt_aa_33017 = "s-c2"; if !(__mbt_aa_33016 == __mbt_aa_33017) { panic("assert_eq failed at wide_back_wbtest.mbt:556") } }
+  { let __mbt_aa_33054 = top_session(); let __mbt_aa_33055 = "s-c2"; if !(__mbt_aa_33054 == __mbt_aa_33055) { panic("assert_eq failed at wide_back_wbtest.mbt:556") } }
   // (no forward history yet: left swipe does nothing and draws no hint)
   sweep_step(t, 20.0)
   sweep_step(t, 20.0)
-  { let __mbt_aa_33018 = forward_hint_drawn() is Option::None; let __mbt_aa_33019 : String = "no forward hint without forward history"; if !(__mbt_aa_33018) { panic("assertion failed at wide_back_wbtest.mbt:560: " + __mbt_aa_33019) } }
+  { let __mbt_aa_33056 = forward_hint_drawn() is Option::None; let __mbt_aa_33057 : String = "no forward hint without forward history"; if !(__mbt_aa_33056) { panic("assertion failed at wide_back_wbtest.mbt:560: " + __mbt_aa_33057) } }
   t.run_for(ui::move_most_ms)
   // (go back to s-c1 so s-c2 is in forward history)
   t.back()
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_33020 = top_session(); let __mbt_aa_33021 = "s-c1"; if !(__mbt_aa_33020 == __mbt_aa_33021) { panic("assert_eq failed at wide_back_wbtest.mbt:565") } }
-  { let __mbt_aa_33022 = forward_hint_drawn() is Option::None; let __mbt_aa_33023 : String = "absent before forward gesture"; if !(__mbt_aa_33022) { panic("assertion failed at wide_back_wbtest.mbt:566: " + __mbt_aa_33023) } }
+  { let __mbt_aa_33058 = top_session(); let __mbt_aa_33059 = "s-c1"; if !(__mbt_aa_33058 == __mbt_aa_33059) { panic("assert_eq failed at wide_back_wbtest.mbt:565") } }
+  { let __mbt_aa_33060 = forward_hint_drawn() is Option::None; let __mbt_aa_33061 : String = "absent before forward gesture"; if !(__mbt_aa_33060) { panic("assertion failed at wide_back_wbtest.mbt:566: " + __mbt_aa_33061) } }
   let probe_x = 1280.0 - sf::card_pad - sf::float_button_side / 2.0
   let probe_y = 400.0
   let drag_before = t.drags_window_at(probe_x, probe_y)
   // (left swipe past wheel_back_slop=10: across = 20, then 40; badge moves leftward so x decreases)
   sweep_step(t, 20.0)
   let a1 = back_hint_audit(t).join("; ")
-  { let __mbt_aa_33024 = a1; let __mbt_aa_33025 = ""; let __mbt_aa_33026 : String = "audit at across=20: \{a1}"; if !(__mbt_aa_33024 == __mbt_aa_33025) { panic("assert_eq failed at wide_back_wbtest.mbt:573" + ": " + __mbt_aa_33026) } }
+  { let __mbt_aa_33062 = a1; let __mbt_aa_33063 = ""; let __mbt_aa_33064 : String = "audit at across=20: \{a1}"; if !(__mbt_aa_33062 == __mbt_aa_33063) { panic("assert_eq failed at wide_back_wbtest.mbt:573" + ": " + __mbt_aa_33064) } }
   let d1 = mbt_compat::opt_unwrap(forward_hint_drawn())
   let cx1 = d1.x + d1.w / 2.0
   sweep_step(t, 20.0)
   let a2 = back_hint_audit(t).join("; ")
-  { let __mbt_aa_33027 = a2; let __mbt_aa_33028 = ""; let __mbt_aa_33029 : String = "audit at across=40: \{a2}"; if !(__mbt_aa_33027 == __mbt_aa_33028) { panic("assert_eq failed at wide_back_wbtest.mbt:578" + ": " + __mbt_aa_33029) } }
+  { let __mbt_aa_33065 = a2; let __mbt_aa_33066 = ""; let __mbt_aa_33067 : String = "audit at across=40: \{a2}"; if !(__mbt_aa_33065 == __mbt_aa_33066) { panic("assert_eq failed at wide_back_wbtest.mbt:578" + ": " + __mbt_aa_33067) } }
   let d2 = mbt_compat::opt_unwrap(forward_hint_drawn())
   let cx2 = d2.x + d2.w / 2.0
-  { let __mbt_aa_33030 = cx2 < cx1; let __mbt_aa_33031 : String = "monotonic leftward from right edge: \{mbt_compat::double_to_string(cx2)} < \{mbt_compat::double_to_string(cx1)}"; if !(__mbt_aa_33030) { panic("assertion failed at wide_back_wbtest.mbt:581: " + __mbt_aa_33031) } }
+  { let __mbt_aa_33068 = cx2 < cx1; let __mbt_aa_33069 : String = "monotonic leftward from right edge: \{mbt_compat::double_to_string(cx2)} < \{mbt_compat::double_to_string(cx1)}"; if !(__mbt_aa_33068) { panic("assertion failed at wide_back_wbtest.mbt:581: " + __mbt_aa_33069) } }
   // (reverse sweep: dx < 0 reduces across from 40 to 25 -> badge retreats rightward)
   sweep_step(t, -15.0)
   let a3 = back_hint_audit(t).join("; ")
-  { let __mbt_aa_33032 = a3; let __mbt_aa_33033 = ""; let __mbt_aa_33034 : String = "audit on reverse: \{a3}"; if !(__mbt_aa_33032 == __mbt_aa_33033) { panic("assert_eq failed at wide_back_wbtest.mbt:585" + ": " + __mbt_aa_33034) } }
+  { let __mbt_aa_33070 = a3; let __mbt_aa_33071 = ""; let __mbt_aa_33072 : String = "audit on reverse: \{a3}"; if !(__mbt_aa_33070 == __mbt_aa_33071) { panic("assert_eq failed at wide_back_wbtest.mbt:585" + ": " + __mbt_aa_33072) } }
   let d_rev = mbt_compat::opt_unwrap(forward_hint_drawn())
   let cx_rev = d_rev.x + d_rev.w / 2.0
-  { let __mbt_aa_33035 = cx_rev > cx2; let __mbt_aa_33036 : String = "retreats rightward on reverse: \{mbt_compat::double_to_string(cx_rev)} > \{mbt_compat::double_to_string(cx2)}"; if !(__mbt_aa_33035) { panic("assertion failed at wide_back_wbtest.mbt:588: " + __mbt_aa_33036) } }
+  { let __mbt_aa_33073 = cx_rev > cx2; let __mbt_aa_33074 : String = "retreats rightward on reverse: \{mbt_compat::double_to_string(cx_rev)} > \{mbt_compat::double_to_string(cx2)}"; if !(__mbt_aa_33073) { panic("assertion failed at wide_back_wbtest.mbt:588: " + __mbt_aa_33074) } }
   // (advance past back_hint_far at steady speed for > dur_ms so ready_way completes)
   for _ in 0..<10 {
     sweep_step(t, 20.0)
   }
   let a4 = back_hint_audit(t).join("; ")
-  { let __mbt_aa_33037 = a4; let __mbt_aa_33038 = ""; let __mbt_aa_33039 : String = "audit at ready: \{a4}"; if !(__mbt_aa_33037 == __mbt_aa_33038) { panic("assert_eq failed at wide_back_wbtest.mbt:594" + ": " + __mbt_aa_33039) } }
+  { let __mbt_aa_33075 = a4; let __mbt_aa_33076 = ""; let __mbt_aa_33077 : String = "audit at ready: \{a4}"; if !(__mbt_aa_33075 == __mbt_aa_33076) { panic("assert_eq failed at wide_back_wbtest.mbt:594" + ": " + __mbt_aa_33077) } }
   let d_ready = mbt_compat::opt_unwrap(forward_hint_drawn())
   let cx_ready = d_ready.x + d_ready.w / 2.0
   let min_cx = 1280.0 - sf::card_pad - sf::corner_inset - sf::float_button_side / 2.0 - 0.5
-  { let __mbt_aa_33040 = cx_ready < cx2 && cx_ready > min_cx; let __mbt_aa_33041 : String = "past far and damped from right: \{mbt_compat::double_to_string(cx_ready)}"; if !(__mbt_aa_33040) { panic("assertion failed at wide_back_wbtest.mbt:598: " + __mbt_aa_33041) } }
-  { let __mbt_aa_33042 = mbt_compat::opt_map(d_ready.glass, fn(g) { g.tint }); let __mbt_aa_33043 = Some(sf::theme().p.accent); let __mbt_aa_33044 : String = "accent glass tint when ready"; if !(__mbt_aa_33042 == __mbt_aa_33043) { panic("assert_eq failed at wide_back_wbtest.mbt:599" + ": " + __mbt_aa_33044) } }
-  { let __mbt_aa_33045 = t.drags_window_at(probe_x, probe_y); let __mbt_aa_33046 = drag_before; let __mbt_aa_33047 : String = "drags_window_at unchanged under forward badge"; if !(__mbt_aa_33045 == __mbt_aa_33046) { panic("assert_eq failed at wide_back_wbtest.mbt:600" + ": " + __mbt_aa_33047) } }
+  { let __mbt_aa_33078 = cx_ready < cx2 && cx_ready > min_cx; let __mbt_aa_33079 : String = "past far and damped from right: \{mbt_compat::double_to_string(cx_ready)}"; if !(__mbt_aa_33078) { panic("assertion failed at wide_back_wbtest.mbt:598: " + __mbt_aa_33079) } }
+  { let __mbt_aa_33080 = mbt_compat::opt_map(d_ready.glass, fn(g) { g.tint }); let __mbt_aa_33081 = Some(sf::theme().p.accent); let __mbt_aa_33082 : String = "accent glass tint when ready"; if !(__mbt_aa_33080 == __mbt_aa_33081) { panic("assert_eq failed at wide_back_wbtest.mbt:599" + ": " + __mbt_aa_33082) } }
+  { let __mbt_aa_33083 = t.drags_window_at(probe_x, probe_y); let __mbt_aa_33084 = drag_before; let __mbt_aa_33085 : String = "drags_window_at unchanged under forward badge"; if !(__mbt_aa_33083 == __mbt_aa_33084) { panic("assert_eq failed at wide_back_wbtest.mbt:600" + ": " + __mbt_aa_33085) } }
   // (let go via stillness: commits forward to s-c2, badge fades out and leaves)
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_33048 = top_session(); let __mbt_aa_33049 = "s-c2"; let __mbt_aa_33050 : String = "long left swipe commits forward"; if !(__mbt_aa_33048 == __mbt_aa_33049) { panic("assert_eq failed at wide_back_wbtest.mbt:603" + ": " + __mbt_aa_33050) } }
-  { let __mbt_aa_33051 = forward_hint_drawn() is Option::None; let __mbt_aa_33052 : String = "absent after fade out"; if !(__mbt_aa_33051) { panic("assertion failed at wide_back_wbtest.mbt:604: " + __mbt_aa_33052) } }
-  { let __mbt_aa_33053 = back_hint_audit(t); let __mbt_aa_33054 : String = "audit after fade out"; if !(__mbt_aa_33053 == []) { panic("assert_eq failed at wide_back_wbtest.mbt:605" + ": " + __mbt_aa_33054) } }
+  { let __mbt_aa_33086 = top_session(); let __mbt_aa_33087 = "s-c2"; let __mbt_aa_33088 : String = "long left swipe commits forward"; if !(__mbt_aa_33086 == __mbt_aa_33087) { panic("assert_eq failed at wide_back_wbtest.mbt:603" + ": " + __mbt_aa_33088) } }
+  { let __mbt_aa_33089 = forward_hint_drawn() is Option::None; let __mbt_aa_33090 : String = "absent after fade out"; if !(__mbt_aa_33089) { panic("assertion failed at wide_back_wbtest.mbt:604: " + __mbt_aa_33090) } }
+  { let __mbt_aa_33091 = back_hint_audit(t); let __mbt_aa_33092 : String = "audit after fade out"; if !(__mbt_aa_33091 == []) { panic("assert_eq failed at wide_back_wbtest.mbt:605" + ": " + __mbt_aa_33092) } }
 }
 
 ///|
@@ -624,21 +624,21 @@ test "大屏: short left swipe below back_hint_far cancels without navigating fo
   let t = wide_desktop_pair()
   t.back()
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_33055 = top_session(); let __mbt_aa_33056 = "s-c1"; if !(__mbt_aa_33055 == __mbt_aa_33056) { panic("assert_eq failed at wide_back_wbtest.mbt:613") } }
+  { let __mbt_aa_33093 = top_session(); let __mbt_aa_33094 = "s-c1"; if !(__mbt_aa_33093 == __mbt_aa_33094) { panic("assert_eq failed at wide_back_wbtest.mbt:613") } }
   sweep_step(t, 20.0)
   sweep_step(t, 15.0)
   let before_cancel = mbt_compat::opt_unwrap(forward_hint_drawn())
-  { let __mbt_aa_33057 = back_hint_audit(t); let __mbt_aa_33058 : String = "audit during short forward swipe"; if !(__mbt_aa_33057 == []) { panic("assert_eq failed at wide_back_wbtest.mbt:617" + ": " + __mbt_aa_33058) } }
+  { let __mbt_aa_33095 = back_hint_audit(t); let __mbt_aa_33096 : String = "audit during short forward swipe"; if !(__mbt_aa_33095 == []) { panic("assert_eq failed at wide_back_wbtest.mbt:617" + ": " + __mbt_aa_33096) } }
   // (wait for wheel_back_still_ms release + one frame: badge slides back rightward before leaving)
   t.advance(120.0 + ui::input_step_ms)
   t.draw()
-  { let __mbt_aa_33059 = top_session(); let __mbt_aa_33060 = "s-c1"; let __mbt_aa_33061 : String = "short left swipe does not navigate forward"; if !(__mbt_aa_33059 == __mbt_aa_33060) { panic("assert_eq failed at wide_back_wbtest.mbt:621" + ": " + __mbt_aa_33061) } }
+  { let __mbt_aa_33097 = top_session(); let __mbt_aa_33098 = "s-c1"; let __mbt_aa_33099 : String = "short left swipe does not navigate forward"; if !(__mbt_aa_33097 == __mbt_aa_33098) { panic("assert_eq failed at wide_back_wbtest.mbt:621" + ": " + __mbt_aa_33099) } }
   match forward_hint_drawn() {
-    Some(mid) => { let __mbt_aa_33062 = mid.x > before_cancel.x; let __mbt_aa_33063 : String = "cancel exit slides rightward: \{mbt_compat::double_to_string(mid.x)} > \{mbt_compat::double_to_string(before_cancel.x)}"; if !(__mbt_aa_33062) { panic("assertion failed at wide_back_wbtest.mbt:623: " + __mbt_aa_33063) } }
+    Some(mid) => { let __mbt_aa_33100 = mid.x > before_cancel.x; let __mbt_aa_33101 : String = "cancel exit slides rightward: \{mbt_compat::double_to_string(mid.x)} > \{mbt_compat::double_to_string(before_cancel.x)}"; if !(__mbt_aa_33100) { panic("assertion failed at wide_back_wbtest.mbt:623: " + __mbt_aa_33101) } }
     Option::None => ()
   }
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_33064 = forward_hint_drawn() is Option::None; let __mbt_aa_33065 : String = "forward hint gone after snap back"; if !(__mbt_aa_33064) { panic("assertion failed at wide_back_wbtest.mbt:627: " + __mbt_aa_33065) } }
+  { let __mbt_aa_33102 = forward_hint_drawn() is Option::None; let __mbt_aa_33103 : String = "forward hint gone after snap back"; if !(__mbt_aa_33102) { panic("assertion failed at wide_back_wbtest.mbt:627: " + __mbt_aa_33103) } }
 }
 
 ///|
@@ -646,16 +646,16 @@ test "大屏: modal dialog blocks swipe-forward behind it" {
   let t = wide_desktop_pair()
   t.back()
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_33066 = top_session(); let __mbt_aa_33067 = "s-c1"; if !(__mbt_aa_33066 == __mbt_aa_33067) { panic("assert_eq failed at wide_back_wbtest.mbt:635") } }
+  { let __mbt_aa_33104 = top_session(); let __mbt_aa_33105 = "s-c1"; if !(__mbt_aa_33104 == __mbt_aa_33105) { panic("assert_eq failed at wide_back_wbtest.mbt:635") } }
   sf::confirm("删除", "删除这个对话？", "删除", fn() { })
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_33068 = sf::presenting(); if !(__mbt_aa_33068) { panic("assertion failed at wide_back_wbtest.mbt:638: expected true") } }
+  { let __mbt_aa_33106 = sf::presenting(); if !(__mbt_aa_33106) { panic("assertion failed at wide_back_wbtest.mbt:638: expected true") } }
   for _ in 0..<6 {
     sweep_step(t, 20.0)
   }
-  { let __mbt_aa_33069 = forward_hint_drawn() is Option::None; let __mbt_aa_33070 : String = "no forward hint behind modal"; if !(__mbt_aa_33069) { panic("assertion failed at wide_back_wbtest.mbt:642: " + __mbt_aa_33070) } }
+  { let __mbt_aa_33107 = forward_hint_drawn() is Option::None; let __mbt_aa_33108 : String = "no forward hint behind modal"; if !(__mbt_aa_33107) { panic("assertion failed at wide_back_wbtest.mbt:642: " + __mbt_aa_33108) } }
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_33071 = top_session(); let __mbt_aa_33072 = "s-c1"; let __mbt_aa_33073 : String = "modal prevents forward navigation"; if !(__mbt_aa_33071 == __mbt_aa_33072) { panic("assert_eq failed at wide_back_wbtest.mbt:644" + ": " + __mbt_aa_33073) } }
+  { let __mbt_aa_33109 = top_session(); let __mbt_aa_33110 = "s-c1"; let __mbt_aa_33111 : String = "modal prevents forward navigation"; if !(__mbt_aa_33109 == __mbt_aa_33110) { panic("assert_eq failed at wide_back_wbtest.mbt:644" + ": " + __mbt_aa_33111) } }
 }
 
 ///|
@@ -667,29 +667,29 @@ test "中屏 (tape): two-finger left swipe slides Side back to Page, and on Page
   say_room(t, "medium", "medium")
   t.run_for(ui::move_most_ms)
   // (starts on Side -> left swipe slides tape to Page)
-  { let __mbt_aa_33074 = sfdesk::wide.tape_at.get(); let __mbt_aa_33075 = sfdesk::TapePane::Side; if !(__mbt_aa_33074 == __mbt_aa_33075) { panic("assert_eq failed at wide_back_wbtest.mbt:656") } }
+  { let __mbt_aa_33112 = sfdesk::wide.tape_at.get(); let __mbt_aa_33113 = sfdesk::TapePane::Side; if !(__mbt_aa_33112 == __mbt_aa_33113) { panic("assert_eq failed at wide_back_wbtest.mbt:656") } }
   for _ in 0..<8 {
     t.advance(ui::input_step_ms)
     t.wheel_with(345.0, 420.0, 20.0, 0.0, 0)
     t.draw()
   }
   t.run_for(ui::move_most_ms * 2.0)
-  { let __mbt_aa_33076 = sfdesk::wide.tape_at.get(); let __mbt_aa_33077 = sfdesk::TapePane::Page; let __mbt_aa_33078 : String = "left swipe on Side brings Page over"; if !(__mbt_aa_33076 == __mbt_aa_33077) { panic("assert_eq failed at wide_back_wbtest.mbt:663" + ": " + __mbt_aa_33078) } }
+  { let __mbt_aa_33114 = sfdesk::wide.tape_at.get(); let __mbt_aa_33115 = sfdesk::TapePane::Page; let __mbt_aa_33116 : String = "left swipe on Side brings Page over"; if !(__mbt_aa_33114 == __mbt_aa_33115) { panic("assert_eq failed at wide_back_wbtest.mbt:663" + ": " + __mbt_aa_33116) } }
   // (open chat B over chat A on Page, swipe back to A, then swipe left to go forward to B)
   sfbase::open_chat(chat_b)
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_33079 = top_session(); let __mbt_aa_33080 = "s-c2"; if !(__mbt_aa_33079 == __mbt_aa_33080) { panic("assert_eq failed at wide_back_wbtest.mbt:667") } }
+  { let __mbt_aa_33117 = top_session(); let __mbt_aa_33118 = "s-c2"; if !(__mbt_aa_33117 == __mbt_aa_33118) { panic("assert_eq failed at wide_back_wbtest.mbt:667") } }
   sfbase::back_pop()
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_33081 = top_session(); let __mbt_aa_33082 = "s-c1"; if !(__mbt_aa_33081 == __mbt_aa_33082) { panic("assert_eq failed at wide_back_wbtest.mbt:670") } }
+  { let __mbt_aa_33119 = top_session(); let __mbt_aa_33120 = "s-c1"; if !(__mbt_aa_33119 == __mbt_aa_33120) { panic("assert_eq failed at wide_back_wbtest.mbt:670") } }
   for _ in 0..<6 {
     t.advance(ui::input_step_ms)
     t.wheel_with(345.0, 420.0, 20.0, 0.0, 0)
     t.draw()
   }
-  { let __mbt_aa_33083 = forward_hint_drawn() is Some(_); let __mbt_aa_33084 : String = "forward hint shown on tape Page"; if !(__mbt_aa_33083) { panic("assertion failed at wide_back_wbtest.mbt:676: " + __mbt_aa_33084) } }
+  { let __mbt_aa_33121 = forward_hint_drawn() is Some(_); let __mbt_aa_33122 : String = "forward hint shown on tape Page"; if !(__mbt_aa_33121) { panic("assertion failed at wide_back_wbtest.mbt:676: " + __mbt_aa_33122) } }
   t.run_for(ui::move_most_ms * 2.0)
-  { let __mbt_aa_33085 = top_session(); let __mbt_aa_33086 = "s-c2"; let __mbt_aa_33087 : String = "left swipe on tape Page navigates forward"; if !(__mbt_aa_33085 == __mbt_aa_33086) { panic("assert_eq failed at wide_back_wbtest.mbt:678" + ": " + __mbt_aa_33087) } }
+  { let __mbt_aa_33123 = top_session(); let __mbt_aa_33124 = "s-c2"; let __mbt_aa_33125 : String = "left swipe on tape Page navigates forward"; if !(__mbt_aa_33123 == __mbt_aa_33124) { panic("assert_eq failed at wide_back_wbtest.mbt:678" + ": " + __mbt_aa_33125) } }
 }
 
 ///|
@@ -700,17 +700,17 @@ test "小屏 (web/desktop): two-finger left swipe navigates forward with right-e
   t.run_for(ui::move_most_ms)
   sfbase::open_chat(chat_a)
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_33088 = top_session(); let __mbt_aa_33089 = "s-c1"; if !(__mbt_aa_33088 == __mbt_aa_33089) { panic("assert_eq failed at wide_back_wbtest.mbt:689") } }
+  { let __mbt_aa_33126 = top_session(); let __mbt_aa_33127 = "s-c1"; if !(__mbt_aa_33126 == __mbt_aa_33127) { panic("assert_eq failed at wide_back_wbtest.mbt:689") } }
   sfbase::back_pop()
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_33090 = sfbase::app.nav.top() == .Home; if !(__mbt_aa_33090) { panic("assertion failed at wide_back_wbtest.mbt:692: expected true") } }
+  { let __mbt_aa_33128 = sfbase::app.nav.top() == .Home; if !(__mbt_aa_33128) { panic("assertion failed at wide_back_wbtest.mbt:692: expected true") } }
   for _ in 0..<6 {
     t.advance(ui::input_step_ms)
     t.wheel_with(210.0, 400.0, 20.0, 0.0, 0)
     t.draw()
   }
-  { let __mbt_aa_33091 = forward_hint_drawn() is Some(_); let __mbt_aa_33092 : String = "forward hint shown on narrow web window"; if !(__mbt_aa_33091) { panic("assertion failed at wide_back_wbtest.mbt:698: " + __mbt_aa_33092) } }
+  { let __mbt_aa_33129 = forward_hint_drawn() is Some(_); let __mbt_aa_33130 : String = "forward hint shown on narrow web window"; if !(__mbt_aa_33129) { panic("assertion failed at wide_back_wbtest.mbt:698: " + __mbt_aa_33130) } }
   t.run_for(ui::move_most_ms * 2.0)
-  { let __mbt_aa_33093 = top_session(); let __mbt_aa_33094 = "s-c1"; let __mbt_aa_33095 : String = "left swipe on narrow web window navigates forward"; if !(__mbt_aa_33093 == __mbt_aa_33094) { panic("assert_eq failed at wide_back_wbtest.mbt:700" + ": " + __mbt_aa_33095) } }
-  { let __mbt_aa_33096 = forward_hint_drawn() is Option::None; let __mbt_aa_33097 : String = "forward hint leaves after commit"; if !(__mbt_aa_33096) { panic("assertion failed at wide_back_wbtest.mbt:701: " + __mbt_aa_33097) } }
+  { let __mbt_aa_33131 = top_session(); let __mbt_aa_33132 = "s-c1"; let __mbt_aa_33133 : String = "left swipe on narrow web window navigates forward"; if !(__mbt_aa_33131 == __mbt_aa_33132) { panic("assert_eq failed at wide_back_wbtest.mbt:700" + ": " + __mbt_aa_33133) } }
+  { let __mbt_aa_33134 = forward_hint_drawn() is Option::None; let __mbt_aa_33135 : String = "forward hint leaves after commit"; if !(__mbt_aa_33134) { panic("assertion failed at wide_back_wbtest.mbt:701: " + __mbt_aa_33135) } }
 }

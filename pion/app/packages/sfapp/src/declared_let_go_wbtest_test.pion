@@ -22,10 +22,10 @@ test "a declared topic no reader came to, let go of as another workspace comes i
   let client = core::Client::new(fn(s) { sent.push(s) })
   let src = batch_handoff_source(client)
   sfbase::declare_topic(src, "doing", mbt_compat::ordered_map_new()) |> ignore
-  { let __mbt_aa_11305 = client.peek_topic("doing") is Some(_); let __mbt_aa_11306 : String = "declared, not asked"; if !(__mbt_aa_11305) { panic("assertion failed at declared_let_go_wbtest.mbt:10: " + __mbt_aa_11306) } }
+  { let __mbt_aa_11343 = client.peek_topic("doing") is Some(_); let __mbt_aa_11344 : String = "declared, not asked"; if !(__mbt_aa_11343) { panic("assertion failed at declared_let_go_wbtest.mbt:10: " + __mbt_aa_11344) } }
   sfbase::declared_let_go()
-  { let __mbt_aa_11307 = client.peek_topic("doing") is Option::None; let __mbt_aa_11308 : String = "let go of, still subscribed"; if !(__mbt_aa_11307) { panic("assertion failed at declared_let_go_wbtest.mbt:12: " + __mbt_aa_11308) } }
-  { let __mbt_aa_11309 = mbt_compat::arr_filter(sent, fn(s) { s.contains("\"unsubscribe\":true") }).length(); let __mbt_aa_11310 = 1; if !(__mbt_aa_11309 == __mbt_aa_11310) { panic("assert_eq failed at declared_let_go_wbtest.mbt:13") } }
+  { let __mbt_aa_11345 = client.peek_topic("doing") is Option::None; let __mbt_aa_11346 : String = "let go of, still subscribed"; if !(__mbt_aa_11345) { panic("assertion failed at declared_let_go_wbtest.mbt:12: " + __mbt_aa_11346) } }
+  { let __mbt_aa_11347 = mbt_compat::arr_filter(sent, fn(s) { s.contains("\"unsubscribe\":true") }).length(); let __mbt_aa_11348 = 1; if !(__mbt_aa_11347 == __mbt_aa_11348) { panic("assert_eq failed at declared_let_go_wbtest.mbt:13") } }
 }
 
 ///|
@@ -37,7 +37,7 @@ test "a declared topic a reader took over and left: let go of by the graph as it
   let reader = signals::watch(fn() { })
   reader.read(fn() { src.topic("doing", mbt_compat::ordered_map_new()).get() }) |> ignore
   reader.stop()
-  { let __mbt_aa_11311 = client.peek_topic("doing") is Option::None; let __mbt_aa_11312 : String = "its last reader gone, still subscribed"; if !(__mbt_aa_11311) { panic("assertion failed at declared_let_go_wbtest.mbt:25: " + __mbt_aa_11312) } }
+  { let __mbt_aa_11349 = client.peek_topic("doing") is Option::None; let __mbt_aa_11350 : String = "its last reader gone, still subscribed"; if !(__mbt_aa_11349) { panic("assertion failed at declared_let_go_wbtest.mbt:25: " + __mbt_aa_11350) } }
   sfbase::declared_let_go()
-  { let __mbt_aa_11313 = mbt_compat::arr_filter(sent, fn(s) { s.contains("\"unsubscribe\":true") }).length(); let __mbt_aa_11314 = 1; if !(__mbt_aa_11313 == __mbt_aa_11314) { panic("assert_eq failed at declared_let_go_wbtest.mbt:27") } }
+  { let __mbt_aa_11351 = mbt_compat::arr_filter(sent, fn(s) { s.contains("\"unsubscribe\":true") }).length(); let __mbt_aa_11352 = 1; if !(__mbt_aa_11351 == __mbt_aa_11352) { panic("assert_eq failed at declared_let_go_wbtest.mbt:27") } }
 }

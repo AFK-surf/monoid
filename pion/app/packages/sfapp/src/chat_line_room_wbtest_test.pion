@@ -71,7 +71,7 @@ fn cr_open_field(t : ui::Tester) -> Unit {
       t.tap(fx + fw / 2.0, fy + fh / 2.0)
       t.run_for(ui::move_most_ms)
     }
-    _ => { { let __mbt_aa_4699 = "no composer's field"; panic("abort: fail at chat_line_room_wbtest.mbt:55: " + __mbt_aa_4699) } }
+    _ => { { let __mbt_aa_4737 = "no composer's field"; panic("abort: fail at chat_line_room_wbtest.mbt:55: " + __mbt_aa_4737) } }
   }
 }
 
@@ -175,7 +175,7 @@ fn cr_turn(screen : (String, Double, Double, Int), x : Double, answer? : Double)
   if first >= 0 {
 
     (t, seen, first + (ui::move_most_ms / cr_look_ms).to_int())
-  } else { { let __mbt_aa_4700 = "\{screen.0}, \{mbt_compat::double_to_string(x)} ms: the line never shown"; panic("abort: fail at chat_line_room_wbtest.mbt:148: " + __mbt_aa_4700) } }
+  } else { { let __mbt_aa_4738 = "\{screen.0}, \{mbt_compat::double_to_string(x)} ms: the line never shown"; panic("abort: fail at chat_line_room_wbtest.mbt:148: " + __mbt_aa_4738) } }
 }
 
 ///|
@@ -185,18 +185,18 @@ test "a chat's page made with its inside nodes, on 小屏 and 大屏: a message 
       let (t, seen, rest) = cr_turn(screen, x)
       let at = "\{screen.0}, the line \{mbt_compat::double_to_string(x)} ms"
       match cr_down(seen, 0) {
-        Some(d) => { let __mbt_aa_4701 = "\{at}: what was sent \{d}"; panic("abort: fail at chat_line_room_wbtest.mbt:159: " + __mbt_aa_4701) }
+        Some(d) => { let __mbt_aa_4739 = "\{at}: what was sent \{d}"; panic("abort: fail at chat_line_room_wbtest.mbt:159: " + __mbt_aa_4739) }
         Option::None => ()
       }
       let still = seen[mbt_compat::int_min(rest, seen.length() - 1)].0
       for i in rest..<seen.length() {
         match (still, seen[i].0) {
-          (Some(a), Some(y)) => { let __mbt_aa_4702 = (y - a).abs() <= 0.5; let __mbt_aa_4703 : String = "\{at}, look \{i}: what was sent at \{mbt_compat::double_to_string(y)}, \{mbt_compat::double_to_string(a)} at the line's rest"; if !(__mbt_aa_4702) { panic("assertion failed at chat_line_room_wbtest.mbt:165: " + __mbt_aa_4703) } }
-          _ => { let __mbt_aa_4704 = "\{at}, look \{i}: what was sent not drawn"; panic("abort: fail at chat_line_room_wbtest.mbt:166: " + __mbt_aa_4704) }
+          (Some(a), Some(y)) => { let __mbt_aa_4740 = (y - a).abs() <= 0.5; let __mbt_aa_4741 : String = "\{at}, look \{i}: what was sent at \{mbt_compat::double_to_string(y)}, \{mbt_compat::double_to_string(a)} at the line's rest"; if !(__mbt_aa_4740) { panic("assertion failed at chat_line_room_wbtest.mbt:165: " + __mbt_aa_4741) } }
+          _ => { let __mbt_aa_4742 = "\{at}, look \{i}: what was sent not drawn"; panic("abort: fail at chat_line_room_wbtest.mbt:166: " + __mbt_aa_4742) }
         }
       }
-      { let __mbt_aa_4705 = cr_line(t); let __mbt_aa_4706 : String = "\{at}: the line still shown"; if __mbt_aa_4705 { panic("assertion failed at chat_line_room_wbtest.mbt:169: " + __mbt_aa_4706) } }
-      { let __mbt_aa_4707 = t.at_end(); let __mbt_aa_4708 : String = "\{at}: not at its foot"; if !(__mbt_aa_4707) { panic("assertion failed at chat_line_room_wbtest.mbt:170: " + __mbt_aa_4708) } }
+      { let __mbt_aa_4743 = cr_line(t); let __mbt_aa_4744 : String = "\{at}: the line still shown"; if __mbt_aa_4743 { panic("assertion failed at chat_line_room_wbtest.mbt:169: " + __mbt_aa_4744) } }
+      { let __mbt_aa_4745 = t.at_end(); let __mbt_aa_4746 : String = "\{at}: not at its foot"; if !(__mbt_aa_4745) { panic("assertion failed at chat_line_room_wbtest.mbt:170: " + __mbt_aa_4746) } }
     }
   }
 }
@@ -216,11 +216,11 @@ test "a chat's page made with its inside nodes, on 小屏 and 大屏: the turn o
       t.run_for(ui::move_most_ms)
       seen.push((cr_sent_y(t), cr_line(t)))
     }
-    { let __mbt_aa_4709 = mbt_compat::arr_iter(seen).any(fn(s) { s.1 }); let __mbt_aa_4710 : String = "\{at}: the next turn's line never shown"; if !(__mbt_aa_4709) { panic("assertion failed at chat_line_room_wbtest.mbt:190: " + __mbt_aa_4710) } }
+    { let __mbt_aa_4747 = mbt_compat::arr_iter(seen).any(fn(s) { s.1 }); let __mbt_aa_4748 : String = "\{at}: the next turn's line never shown"; if !(__mbt_aa_4747) { panic("assertion failed at chat_line_room_wbtest.mbt:190: " + __mbt_aa_4748) } }
     for i, s in seen {
       match (was, s.0) {
-        (Some(a), Some(y)) => { let __mbt_aa_4711 = (y - a).abs() <= 0.5; let __mbt_aa_4712 : String = "\{at}, look \{i}: what was sent at \{mbt_compat::double_to_string(y)}, \{mbt_compat::double_to_string(a)} before"; if !(__mbt_aa_4711) { panic("assertion failed at chat_line_room_wbtest.mbt:193: " + __mbt_aa_4712) } }
-        _ => { let __mbt_aa_4713 = "\{at}, look \{i}: what was sent not drawn"; panic("abort: fail at chat_line_room_wbtest.mbt:194: " + __mbt_aa_4713) }
+        (Some(a), Some(y)) => { let __mbt_aa_4749 = (y - a).abs() <= 0.5; let __mbt_aa_4750 : String = "\{at}, look \{i}: what was sent at \{mbt_compat::double_to_string(y)}, \{mbt_compat::double_to_string(a)} before"; if !(__mbt_aa_4749) { panic("assertion failed at chat_line_room_wbtest.mbt:193: " + __mbt_aa_4750) } }
+        _ => { let __mbt_aa_4751 = "\{at}, look \{i}: what was sent not drawn"; panic("abort: fail at chat_line_room_wbtest.mbt:194: " + __mbt_aa_4751) }
       }
     }
   }
@@ -232,11 +232,11 @@ test "a chat's page made with its inside nodes, on 小屏 and 大屏: the turn o
     let (t, seen, _) = cr_turn(screen, 300.0, answer=800.0)
     let at = "\{screen.0}"
     match cr_down(seen, 0) {
-      Some(d) => { let __mbt_aa_4714 = "\{at}: what was sent \{d}"; panic("abort: fail at chat_line_room_wbtest.mbt:206: " + __mbt_aa_4714) }
+      Some(d) => { let __mbt_aa_4752 = "\{at}: what was sent \{d}"; panic("abort: fail at chat_line_room_wbtest.mbt:206: " + __mbt_aa_4752) }
       Option::None => ()
     }
-    { let __mbt_aa_4715 = t.find(cr_reply) is Some(_); let __mbt_aa_4716 : String = "\{at}: the reply not drawn"; if !(__mbt_aa_4715) { panic("assertion failed at chat_line_room_wbtest.mbt:209: " + __mbt_aa_4716) } }
-    { let __mbt_aa_4717 = t.at_end(); let __mbt_aa_4718 : String = "\{at}: not at its foot"; if !(__mbt_aa_4717) { panic("assertion failed at chat_line_room_wbtest.mbt:210: " + __mbt_aa_4718) } }
+    { let __mbt_aa_4753 = t.find(cr_reply) is Some(_); let __mbt_aa_4754 : String = "\{at}: the reply not drawn"; if !(__mbt_aa_4753) { panic("assertion failed at chat_line_room_wbtest.mbt:209: " + __mbt_aa_4754) } }
+    { let __mbt_aa_4755 = t.at_end(); let __mbt_aa_4756 : String = "\{at}: not at its foot"; if !(__mbt_aa_4755) { panic("assertion failed at chat_line_room_wbtest.mbt:210: " + __mbt_aa_4756) } }
   }
 }
 
@@ -333,22 +333,22 @@ test "a chat's page made with its inside nodes, on 小屏 and 大屏: the turn o
           // owner, 2026-11-15: 「没有飞行动效」); till then this held them at rest against what was sent from the first look,
           // the page with no flight: the coordinator of the migration, 2026-11-15)
           match looks[0].1 {
-            Some(b) => { let __mbt_aa_4721 = b >= field_y - 0.5 && b <= field_y + field_h + 0.5; let __mbt_aa_4722 : String = "\{at}: the new words at \{mbt_compat::double_to_string(b)} as sent, the field \{mbt_compat::double_to_string(field_y)}..\{mbt_compat::double_to_string(field_y + field_h)}"; if !(__mbt_aa_4721) { panic("assertion failed at chat_line_room_wbtest.mbt:304: " + __mbt_aa_4722) } }
-            Option::None => { let __mbt_aa_4723 = "\{at}: the new words not drawn as sent"; panic("abort: fail at chat_line_room_wbtest.mbt:305: " + __mbt_aa_4723) }
+            Some(b) => { let __mbt_aa_4759 = b >= field_y - 0.5 && b <= field_y + field_h + 0.5; let __mbt_aa_4760 : String = "\{at}: the new words at \{mbt_compat::double_to_string(b)} as sent, the field \{mbt_compat::double_to_string(field_y)}..\{mbt_compat::double_to_string(field_y + field_h)}"; if !(__mbt_aa_4759) { panic("assertion failed at chat_line_room_wbtest.mbt:304: " + __mbt_aa_4760) } }
+            Option::None => { let __mbt_aa_4761 = "\{at}: the new words not drawn as sent"; panic("abort: fail at chat_line_room_wbtest.mbt:305: " + __mbt_aa_4761) }
           }
           // (their room to what was sent going one way to its rest, never past it, never back)
           let mut left = -1.0
           for i, l in looks {
-            { let __mbt_aa_4724 = l.2; let __mbt_aa_4725 : String = "\{at}, look \{i}: the time line under what was sent drawn"; if __mbt_aa_4724 { panic("assertion failed at chat_line_room_wbtest.mbt:310: " + __mbt_aa_4725) } }
+            { let __mbt_aa_4762 = l.2; let __mbt_aa_4763 : String = "\{at}, look \{i}: the time line under what was sent drawn"; if __mbt_aa_4762 { panic("assertion failed at chat_line_room_wbtest.mbt:310: " + __mbt_aa_4763) } }
             match l.3 {
-              Some(w) => { let __mbt_aa_4726 = "\{at}, look \{i}: \{w}"; panic("abort: fail at chat_line_room_wbtest.mbt:312: " + __mbt_aa_4726) }
+              Some(w) => { let __mbt_aa_4764 = "\{at}, look \{i}: \{w}"; panic("abort: fail at chat_line_room_wbtest.mbt:312: " + __mbt_aa_4764) }
               Option::None => ()
             }
             match (l.0, l.1) {
               (Some(a), Some(b)) => {
                 let off = (b - a) - want
                 if left >= 0.0 {
-                  { let __mbt_aa_4727 = off.abs() <= left + 0.5; let __mbt_aa_4728 : String = "\{at}, look \{i}: the new words \{mbt_compat::double_to_string(off)} off their rest under what was sent, \{mbt_compat::double_to_string(left)} the look before"; if !(__mbt_aa_4727) { panic("assertion failed at chat_line_room_wbtest.mbt:319: " + __mbt_aa_4728) } }
+                  { let __mbt_aa_4765 = off.abs() <= left + 0.5; let __mbt_aa_4766 : String = "\{at}, look \{i}: the new words \{mbt_compat::double_to_string(off)} off their rest under what was sent, \{mbt_compat::double_to_string(left)} the look before"; if !(__mbt_aa_4765) { panic("assertion failed at chat_line_room_wbtest.mbt:319: " + __mbt_aa_4766) } }
                 }
                 left = off.abs()
               }
@@ -356,7 +356,7 @@ test "a chat's page made with its inside nodes, on 小屏 and 大屏: the turn o
             }
             match (high, l.0) {
               (Some(h), Some(y)) => {
-                { let __mbt_aa_4729 = y <= h + 0.5; let __mbt_aa_4730 : String = "\{at}, look \{i}: what was sent down from \{mbt_compat::double_to_string(h)} to \{mbt_compat::double_to_string(y)}"; if !(__mbt_aa_4729) { panic("assertion failed at chat_line_room_wbtest.mbt:327: " + __mbt_aa_4730) } }
+                { let __mbt_aa_4767 = y <= h + 0.5; let __mbt_aa_4768 : String = "\{at}, look \{i}: what was sent down from \{mbt_compat::double_to_string(h)} to \{mbt_compat::double_to_string(y)}"; if !(__mbt_aa_4767) { panic("assertion failed at chat_line_room_wbtest.mbt:327: " + __mbt_aa_4768) } }
                 if y < h {
                   high = Some(y)
                 }
@@ -364,10 +364,10 @@ test "a chat's page made with its inside nodes, on 小屏 and 大屏: the turn o
               _ => ()
             }
           }
-          { let __mbt_aa_4731 = t.at_end(); let __mbt_aa_4732 : String = "\{at}: not at its foot"; if !(__mbt_aa_4731) { panic("assertion failed at chat_line_room_wbtest.mbt:335: " + __mbt_aa_4732) } }
-        } else { { let __mbt_aa_4720 = "\{at}: not drawn at rest"; panic("abort: fail at chat_line_room_wbtest.mbt:297: " + __mbt_aa_4720) } }
+          { let __mbt_aa_4769 = t.at_end(); let __mbt_aa_4770 : String = "\{at}: not at its foot"; if !(__mbt_aa_4769) { panic("assertion failed at chat_line_room_wbtest.mbt:335: " + __mbt_aa_4770) } }
+        } else { { let __mbt_aa_4758 = "\{at}: not drawn at rest"; panic("abort: fail at chat_line_room_wbtest.mbt:297: " + __mbt_aa_4758) } }
       }
-      _ => { { let __mbt_aa_4719 = "\{at}: no composer's field"; panic("abort: fail at chat_line_room_wbtest.mbt:278: " + __mbt_aa_4719) } }
+      _ => { { let __mbt_aa_4757 = "\{at}: no composer's field"; panic("abort: fail at chat_line_room_wbtest.mbt:278: " + __mbt_aa_4757) } }
     }
   }
 }

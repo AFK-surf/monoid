@@ -260,7 +260,7 @@ fn home_top_bar_node(v : view::View, src : sfbase::Source, tips : sf::TipLayer, 
         keyed() ||
         stations_said() != "" ||
         (match view() {
-          Option::Some(__mbt_sp_14528) if (match __mbt_sp_14528.syncing { Some(_) => true, _ => false }) => true
+          Option::Some(__mbt_sp_14566) if (match __mbt_sp_14566.syncing { Some(_) => true, _ => false }) => true
           _ => false
         })
       }
@@ -352,7 +352,7 @@ fn home_top_bar_node(v : view::View, src : sfbase::Source, tips : sf::TipLayer, 
             return Option::None
           }
           match view() {
-            Option::Some(__mbt_sp_14529) if (match __mbt_sp_14529.syncing { Some(y) => true, _ => false }) => match __mbt_sp_14529.syncing { Some(y) => Some(y), _ => panic("unreachable") }
+            Option::Some(__mbt_sp_14567) if (match __mbt_sp_14567.syncing { Some(y) => true, _ => false }) => match __mbt_sp_14567.syncing { Some(y) => Some(y), _ => panic("unreachable") }
             _ => Option::None
           }
         }, grace_until=fn() {

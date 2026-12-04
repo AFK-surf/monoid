@@ -67,18 +67,18 @@ fn edited_core(calls : Array[Made], mode : String, edit : (String, mbt_compat::M
 
   new_run()
   let base = sffixture::fixture(mode)
-  let src : sfbase::Source = { let __mbt_su_b_6446 : sfbase::Source = base; sfbase::Source::{ topic_read: fn(name, params) {
+  let src : sfbase::Source = { let __mbt_su_b_6484 : sfbase::Source = base; sfbase::Source::{ topic_read: fn(name, params) {
     let t = base.topic(name, params).get().snapshot()
     // (a change the test makes is a new version of what the core says: `epoch` set as it makes it, followed as the
     // core's is)
     match t.value {
-      Some(v) => { let __mbt_su_b_6447 : sfbase::Topic = t; sfbase::Topic::{ value: Some(edit(name, v)), error: __mbt_su_b_6447.error, version: t.version + epoch.get() } }
+      Some(v) => { let __mbt_su_b_6485 : sfbase::Topic = t; sfbase::Topic::{ value: Some(edit(name, v)), error: __mbt_su_b_6485.error, version: t.version + epoch.get() } }
       Option::None => t
     }
-  }, topic_key: __mbt_su_b_6446.topic_key, topic_keyed: __mbt_su_b_6446.topic_keyed, topic_scope: __mbt_su_b_6446.topic_scope, topic_alive: __mbt_su_b_6446.topic_alive, topic_lease_own: __mbt_su_b_6446.topic_lease_own, waits: __mbt_su_b_6446.waits, generation: __mbt_su_b_6446.generation, call: fn(name, params, done) {
+  }, topic_key: __mbt_su_b_6484.topic_key, topic_keyed: __mbt_su_b_6484.topic_keyed, topic_scope: __mbt_su_b_6484.topic_scope, topic_alive: __mbt_su_b_6484.topic_alive, topic_lease_own: __mbt_su_b_6484.topic_lease_own, waits: __mbt_su_b_6484.waits, generation: __mbt_su_b_6484.generation, call: fn(name, params, done) {
     calls.push(Made::{ name: name, params: params, bytes: Option::None, done: done })
     done(Ok(answer(name)))
-  }, call_bytes: __mbt_su_b_6446.call_bytes, read_bytes: __mbt_su_b_6446.read_bytes, read_going: __mbt_su_b_6446.read_going, stream: __mbt_su_b_6446.stream, cancel: __mbt_su_b_6446.cancel, sign_in: __mbt_su_b_6446.sign_in, signing_in: __mbt_su_b_6446.signing_in, sign_in_step: __mbt_su_b_6446.sign_in_step, picture: __mbt_su_b_6446.picture, picture_waits: __mbt_su_b_6446.picture_waits, fatal: __mbt_su_b_6446.fatal, file: __mbt_su_b_6446.file, poster: __mbt_su_b_6446.poster, draft_picture: __mbt_su_b_6446.draft_picture, images: __mbt_su_b_6446.images, now: __mbt_su_b_6446.now, leave: __mbt_su_b_6446.leave, release: __mbt_su_b_6446.release, refresh: __mbt_su_b_6446.refresh, read_only: __mbt_su_b_6446.read_only, reads_ahead: __mbt_su_b_6446.reads_ahead, asks_devices: __mbt_su_b_6446.asks_devices, asks_outline: __mbt_su_b_6446.asks_outline, switches_ahead: __mbt_su_b_6446.switches_ahead, asks_station_updates: __mbt_su_b_6446.asks_station_updates, asks_station_move: __mbt_su_b_6446.asks_station_move, asks_station_workspaces: __mbt_su_b_6446.asks_station_workspaces, asks_terminals: __mbt_su_b_6446.asks_terminals, asks_agent_rates: __mbt_su_b_6446.asks_agent_rates, swr_views: __mbt_su_b_6446.swr_views, gates_opens: __mbt_su_b_6446.gates_opens } }
+  }, call_bytes: __mbt_su_b_6484.call_bytes, read_bytes: __mbt_su_b_6484.read_bytes, read_going: __mbt_su_b_6484.read_going, stream: __mbt_su_b_6484.stream, cancel: __mbt_su_b_6484.cancel, sign_in: __mbt_su_b_6484.sign_in, signing_in: __mbt_su_b_6484.signing_in, sign_in_step: __mbt_su_b_6484.sign_in_step, picture: __mbt_su_b_6484.picture, picture_waits: __mbt_su_b_6484.picture_waits, fatal: __mbt_su_b_6484.fatal, file: __mbt_su_b_6484.file, poster: __mbt_su_b_6484.poster, draft_picture: __mbt_su_b_6484.draft_picture, images: __mbt_su_b_6484.images, now: __mbt_su_b_6484.now, leave: __mbt_su_b_6484.leave, release: __mbt_su_b_6484.release, refresh: __mbt_su_b_6484.refresh, read_only: __mbt_su_b_6484.read_only, reads_ahead: __mbt_su_b_6484.reads_ahead, asks_devices: __mbt_su_b_6484.asks_devices, asks_outline: __mbt_su_b_6484.asks_outline, switches_ahead: __mbt_su_b_6484.switches_ahead, asks_station_updates: __mbt_su_b_6484.asks_station_updates, asks_station_move: __mbt_su_b_6484.asks_station_move, asks_station_workspaces: __mbt_su_b_6484.asks_station_workspaces, asks_terminals: __mbt_su_b_6484.asks_terminals, asks_agent_rates: __mbt_su_b_6484.asks_agent_rates, swr_views: __mbt_su_b_6484.swr_views, gates_opens: __mbt_su_b_6484.gates_opens } }
   open_fixture_over(mode, src)
   let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=390.0, h=844.0, platform=platform, loc="src/sfapp/chat_parity_wbtest.mbt:75:11-75:99@stillfail")
   t.run_for(ui::move_most_ms)
@@ -103,11 +103,11 @@ test "a chat with no agent in it: its station's tag in the bar opens the station
         _ => v
       }
     })
-    { let __mbt_aa_6448 = !sf::presenting(); if !(__mbt_aa_6448) { panic("assertion failed at chat_parity_wbtest.mbt:99: expected true") } }
+    { let __mbt_aa_6486 = !sf::presenting(); if !(__mbt_aa_6486) { panic("assertion failed at chat_parity_wbtest.mbt:99: expected true") } }
     t.tap_text("甲号机")
     t.frame()
-    { let __mbt_aa_6449 = sf::presenting(); let __mbt_aa_6450 : String = "the station's card"; if !(__mbt_aa_6449) { panic("assertion failed at chat_parity_wbtest.mbt:102: " + __mbt_aa_6450) } }
-    { let __mbt_aa_6451 = t.find("机器详情") is Some(_); if !(__mbt_aa_6451) { panic("assertion failed at chat_parity_wbtest.mbt:103: expected true") } }
+    { let __mbt_aa_6487 = sf::presenting(); let __mbt_aa_6488 : String = "the station's card"; if !(__mbt_aa_6487) { panic("assertion failed at chat_parity_wbtest.mbt:102: " + __mbt_aa_6488) } }
+    { let __mbt_aa_6489 = t.find("机器详情") is Some(_); if !(__mbt_aa_6489) { panic("assertion failed at chat_parity_wbtest.mbt:103: expected true") } }
   })
 }
 
@@ -130,8 +130,8 @@ test "a failure the viewer may report: 上报 asks first, then reports it and sa
     }
     t.tap_text("上报")
     t.frame()
-    { let __mbt_aa_6452 = sf::presenting(); let __mbt_aa_6453 : String = "asked first"; if !(__mbt_aa_6452) { panic("assertion failed at chat_parity_wbtest.mbt:135: " + __mbt_aa_6453) } }
-    { let __mbt_aa_6454 = named(calls, "chat.report").length() == 0; if !(__mbt_aa_6454) { panic("assertion failed at chat_parity_wbtest.mbt:136: expected true") } }
+    { let __mbt_aa_6490 = sf::presenting(); let __mbt_aa_6491 : String = "asked first"; if !(__mbt_aa_6490) { panic("assertion failed at chat_parity_wbtest.mbt:135: " + __mbt_aa_6491) } }
+    { let __mbt_aa_6492 = named(calls, "chat.report").length() == 0; if !(__mbt_aa_6492) { panic("assertion failed at chat_parity_wbtest.mbt:136: expected true") } }
     // (with a mouse: the web's confirm, come in)
     t.run_for(motion::presence_in_ms)
     // the confirm's own 上报: the last of the buttons so named (the notice's own is the page's, under it), where it is
@@ -143,13 +143,13 @@ test "a failure the viewer may report: 上报 asks first, then reports it and sa
     t.tap(x, y)
     t.frame()
     let sent = named(calls, "chat.report")
-    { let __mbt_aa_6455 = sent.length(); let __mbt_aa_6456 = 1; if !(__mbt_aa_6455 == __mbt_aa_6456) { panic("assert_eq failed at chat_parity_wbtest.mbt:148") } }
-    { let __mbt_aa_6458 = ({ let __mbt_sl_6457 = t.haptics(); mbt_compat::array_slice_clamp(__mbt_sl_6457, felt, __mbt_sl_6457.length()) }); let __mbt_aa_6459 = [ui::Confirm]; if !(__mbt_aa_6458 == __mbt_aa_6459) { panic("assert_eq failed at chat_parity_wbtest.mbt:149") } }
-    { let __mbt_aa_6460 = settings::number(Some(sent[0].params), "seq"); let __mbt_aa_6461 = 9.0; if !(__mbt_aa_6460 == __mbt_aa_6461) { panic("assert_eq failed at chat_parity_wbtest.mbt:150") } }
-    { let __mbt_aa_6462 = settings::number(Some(sent[0].params), "thread"); let __mbt_aa_6463 = 7.0; if !(__mbt_aa_6462 == __mbt_aa_6463) { panic("assert_eq failed at chat_parity_wbtest.mbt:151") } }
-    { let __mbt_aa_6464 = settings::text(Some(sent[0].params), "station"); let __mbt_aa_6465 = "ws1/st1"; if !(__mbt_aa_6464 == __mbt_aa_6465) { panic("assert_eq failed at chat_parity_wbtest.mbt:152") } }
+    { let __mbt_aa_6493 = sent.length(); let __mbt_aa_6494 = 1; if !(__mbt_aa_6493 == __mbt_aa_6494) { panic("assert_eq failed at chat_parity_wbtest.mbt:148") } }
+    { let __mbt_aa_6496 = ({ let __mbt_sl_6495 = t.haptics(); mbt_compat::array_slice_clamp(__mbt_sl_6495, felt, __mbt_sl_6495.length()) }); let __mbt_aa_6497 = [ui::Confirm]; if !(__mbt_aa_6496 == __mbt_aa_6497) { panic("assert_eq failed at chat_parity_wbtest.mbt:149") } }
+    { let __mbt_aa_6498 = settings::number(Some(sent[0].params), "seq"); let __mbt_aa_6499 = 9.0; if !(__mbt_aa_6498 == __mbt_aa_6499) { panic("assert_eq failed at chat_parity_wbtest.mbt:150") } }
+    { let __mbt_aa_6500 = settings::number(Some(sent[0].params), "thread"); let __mbt_aa_6501 = 7.0; if !(__mbt_aa_6500 == __mbt_aa_6501) { panic("assert_eq failed at chat_parity_wbtest.mbt:151") } }
+    { let __mbt_aa_6502 = settings::text(Some(sent[0].params), "station"); let __mbt_aa_6503 = "ws1/st1"; if !(__mbt_aa_6502 == __mbt_aa_6503) { panic("assert_eq failed at chat_parity_wbtest.mbt:152") } }
     t.frame()
-    { let __mbt_aa_6466 = t.find("已上报为 FB-42") is Some(_); if !(__mbt_aa_6466) { panic("assertion failed at chat_parity_wbtest.mbt:154: expected true") } }
+    { let __mbt_aa_6504 = t.find("已上报为 FB-42") is Some(_); if !(__mbt_aa_6504) { panic("assertion failed at chat_parity_wbtest.mbt:154: expected true") } }
   })
 }
 
@@ -179,16 +179,16 @@ test "an overload notice offers to cancel its retry at the notice" {
     }
     t.tap_text("取消")
     let sent = named(calls, "session.cancelRetry")
-    { let __mbt_aa_6467 = sent.length(); let __mbt_aa_6468 = 1; if !(__mbt_aa_6467 == __mbt_aa_6468) { panic("assert_eq failed at chat_parity_wbtest.mbt:189") } }
-    { let __mbt_aa_6469 = settings::text(Some(sent[0].params), "station"); let __mbt_aa_6470 = "ws1/st1"; if !(__mbt_aa_6469 == __mbt_aa_6470) { panic("assert_eq failed at chat_parity_wbtest.mbt:190") } }
-    { let __mbt_aa_6471 = settings::text(Some(sent[0].params), "key"); let __mbt_aa_6472 = "agent-a"; if !(__mbt_aa_6471 == __mbt_aa_6472) { panic("assert_eq failed at chat_parity_wbtest.mbt:191") } }
-    { let __mbt_aa_6473 = settings::number(Some(sent[0].params), "thread"); let __mbt_aa_6474 = 7.0; if !(__mbt_aa_6473 == __mbt_aa_6474) { panic("assert_eq failed at chat_parity_wbtest.mbt:192") } }
-    { let __mbt_aa_6475 = settings::number(Some(sent[0].params), "seq"); let __mbt_aa_6476 = 9.0; if !(__mbt_aa_6475 == __mbt_aa_6476) { panic("assert_eq failed at chat_parity_wbtest.mbt:193") } }
+    { let __mbt_aa_6505 = sent.length(); let __mbt_aa_6506 = 1; if !(__mbt_aa_6505 == __mbt_aa_6506) { panic("assert_eq failed at chat_parity_wbtest.mbt:189") } }
+    { let __mbt_aa_6507 = settings::text(Some(sent[0].params), "station"); let __mbt_aa_6508 = "ws1/st1"; if !(__mbt_aa_6507 == __mbt_aa_6508) { panic("assert_eq failed at chat_parity_wbtest.mbt:190") } }
+    { let __mbt_aa_6509 = settings::text(Some(sent[0].params), "key"); let __mbt_aa_6510 = "agent-a"; if !(__mbt_aa_6509 == __mbt_aa_6510) { panic("assert_eq failed at chat_parity_wbtest.mbt:191") } }
+    { let __mbt_aa_6511 = settings::number(Some(sent[0].params), "thread"); let __mbt_aa_6512 = 7.0; if !(__mbt_aa_6511 == __mbt_aa_6512) { panic("assert_eq failed at chat_parity_wbtest.mbt:192") } }
+    { let __mbt_aa_6513 = settings::number(Some(sent[0].params), "seq"); let __mbt_aa_6514 = 9.0; if !(__mbt_aa_6513 == __mbt_aa_6514) { panic("assert_eq failed at chat_parity_wbtest.mbt:193") } }
     retrying.v = false
     epoch.set(epoch.get() + 1)
     t.frame()
     t.run_for(ui::row_size_ms)
-    { let __mbt_aa_6477 = t.find("取消") is Option::None; let __mbt_aa_6478 : String = "the action leaves once the retry is over"; if !(__mbt_aa_6477) { panic("assertion failed at chat_parity_wbtest.mbt:198: " + __mbt_aa_6478) } }
+    { let __mbt_aa_6515 = t.find("取消") is Option::None; let __mbt_aa_6516 : String = "the action leaves once the retry is over"; if !(__mbt_aa_6515) { panic("assertion failed at chat_parity_wbtest.mbt:198: " + __mbt_aa_6516) } }
   })
 }
 
@@ -211,9 +211,9 @@ test "a notice that a runtime is missing: its word installs it (software.update)
     }
     t.tap_text("安装")
     let sent = named(calls, "software.update")
-    { let __mbt_aa_6479 = sent.length(); let __mbt_aa_6480 = 1; if !(__mbt_aa_6479 == __mbt_aa_6480) { panic("assert_eq failed at chat_parity_wbtest.mbt:225") } }
-    { let __mbt_aa_6481 = settings::text(Some(sent[0].params), "id"); let __mbt_aa_6482 = "codex"; if !(__mbt_aa_6481 == __mbt_aa_6482) { panic("assert_eq failed at chat_parity_wbtest.mbt:226") } }
-    { let __mbt_aa_6483 = settings::text(Some(sent[0].params), "station"); let __mbt_aa_6484 = "ws1/st1"; if !(__mbt_aa_6483 == __mbt_aa_6484) { panic("assert_eq failed at chat_parity_wbtest.mbt:227") } }
+    { let __mbt_aa_6517 = sent.length(); let __mbt_aa_6518 = 1; if !(__mbt_aa_6517 == __mbt_aa_6518) { panic("assert_eq failed at chat_parity_wbtest.mbt:225") } }
+    { let __mbt_aa_6519 = settings::text(Some(sent[0].params), "id"); let __mbt_aa_6520 = "codex"; if !(__mbt_aa_6519 == __mbt_aa_6520) { panic("assert_eq failed at chat_parity_wbtest.mbt:226") } }
+    { let __mbt_aa_6521 = settings::text(Some(sent[0].params), "station"); let __mbt_aa_6522 = "ws1/st1"; if !(__mbt_aa_6521 == __mbt_aa_6522) { panic("assert_eq failed at chat_parity_wbtest.mbt:227") } }
   })
 }
 
@@ -239,7 +239,7 @@ test "a notice about a profile: what went wrong (after its ：) leads to the pro
     let (x, y, w, h) = mbt_compat::opt_unwrap(t.rect_of("登录已失效"))
     t.tap(x + w - 20.0, y + h / 2.0)
     t.run_for(ui::move_most_ms)
-    { let __mbt_aa_6485 = sfbase::app.nav.top() == sfbase::Page::Setting(settings::Route::Profile("ws1/st1", "p1")); if !(__mbt_aa_6485) { panic("assertion failed at chat_parity_wbtest.mbt:256: expected true") } }
+    { let __mbt_aa_6523 = sfbase::app.nav.top() == sfbase::Page::Setting(settings::Route::Profile("ws1/st1", "p1")); if !(__mbt_aa_6523) { panic("assertion failed at chat_parity_wbtest.mbt:256: expected true") } }
   })
 }
 
@@ -262,7 +262,7 @@ test "a notice about a profile the station says what to do of: · 重新登录 a
     }
     t.tap_text("重新登录")
     t.run_for(ui::move_most_ms)
-    { let __mbt_aa_6486 = sfbase::app.nav.top() == sfbase::Page::Setting(settings::Route::Profile("ws1/st1", "p1")); if !(__mbt_aa_6486) { panic("assertion failed at chat_parity_wbtest.mbt:282: expected true") } }
+    { let __mbt_aa_6524 = sfbase::app.nav.top() == sfbase::Page::Setting(settings::Route::Profile("ws1/st1", "p1")); if !(__mbt_aa_6524) { panic("assertion failed at chat_parity_wbtest.mbt:282: expected true") } }
   })
 }
 
@@ -286,10 +286,10 @@ test "a harness failure notice: · 用 npm 修复 calls software.update with rep
     }
     t.tap_text("用 npm 修复")
     let sent = named(calls, "software.update")
-    { let __mbt_aa_6487 = sent.length(); let __mbt_aa_6488 = 1; if !(__mbt_aa_6487 == __mbt_aa_6488) { panic("assert_eq failed at chat_parity_wbtest.mbt:313") } }
-    { let __mbt_aa_6489 = settings::text(Some(sent[0].params), "id"); let __mbt_aa_6490 = "codex"; if !(__mbt_aa_6489 == __mbt_aa_6490) { panic("assert_eq failed at chat_parity_wbtest.mbt:314") } }
-    { let __mbt_aa_6491 = settings::text(Some(sent[0].params), "station"); let __mbt_aa_6492 = "ws1/st1"; if !(__mbt_aa_6491 == __mbt_aa_6492) { panic("assert_eq failed at chat_parity_wbtest.mbt:315") } }
-    { let __mbt_aa_6493 = settings::flag(Some(sent[0].params), "repair"); if !(__mbt_aa_6493) { panic("assertion failed at chat_parity_wbtest.mbt:316: expected true") } }
+    { let __mbt_aa_6525 = sent.length(); let __mbt_aa_6526 = 1; if !(__mbt_aa_6525 == __mbt_aa_6526) { panic("assert_eq failed at chat_parity_wbtest.mbt:313") } }
+    { let __mbt_aa_6527 = settings::text(Some(sent[0].params), "id"); let __mbt_aa_6528 = "codex"; if !(__mbt_aa_6527 == __mbt_aa_6528) { panic("assert_eq failed at chat_parity_wbtest.mbt:314") } }
+    { let __mbt_aa_6529 = settings::text(Some(sent[0].params), "station"); let __mbt_aa_6530 = "ws1/st1"; if !(__mbt_aa_6529 == __mbt_aa_6530) { panic("assert_eq failed at chat_parity_wbtest.mbt:315") } }
+    { let __mbt_aa_6531 = settings::flag(Some(sent[0].params), "repair"); if !(__mbt_aa_6531) { panic("assertion failed at chat_parity_wbtest.mbt:316: expected true") } }
 
     let calls2 : Array[Made] = []
     let t2 = edited_core(calls2, "chat", fn(name, v) {
@@ -307,7 +307,7 @@ test "a harness failure notice: · 用 npm 修复 calls software.update with rep
     }
     t2.tap_text("软件设置")
     t2.run_for(ui::move_most_ms)
-    { let __mbt_aa_6494 = sfbase::app.nav.top() == sfbase::Page::Setting(settings::Route::Station("ws1/st1")); if !(__mbt_aa_6494) { panic("assertion failed at chat_parity_wbtest.mbt:341: expected true") } }
+    { let __mbt_aa_6532 = sfbase::app.nav.top() == sfbase::Page::Setting(settings::Route::Station("ws1/st1")); if !(__mbt_aa_6532) { panic("assertion failed at chat_parity_wbtest.mbt:341: expected true") } }
   })
 }
 
@@ -332,13 +332,13 @@ test "a notice that a chat was opened: its line is its Markdown drawn, the chat'
       }
       t.wheel(195.0, 400.0, -300.0)
     }
-    { let __mbt_aa_6495 = t.find("已创建对话：@共享调试：配对后连不上") is Some(_); let __mbt_aa_6496 : String = "the chat's chip in its line"; if !(__mbt_aa_6495) { panic("assertion failed at chat_parity_wbtest.mbt:381: " + __mbt_aa_6496) } }
-    { let __mbt_aa_6497 = t.find("](") is Option::None; let __mbt_aa_6498 : String = "none of its Markdown"; if !(__mbt_aa_6497) { panic("assertion failed at chat_parity_wbtest.mbt:382: " + __mbt_aa_6498) } }
+    { let __mbt_aa_6533 = t.find("已创建对话：@共享调试：配对后连不上") is Some(_); let __mbt_aa_6534 : String = "the chat's chip in its line"; if !(__mbt_aa_6533) { panic("assertion failed at chat_parity_wbtest.mbt:381: " + __mbt_aa_6534) } }
+    { let __mbt_aa_6535 = t.find("](") is Option::None; let __mbt_aa_6536 : String = "none of its Markdown"; if !(__mbt_aa_6535) { panic("assertion failed at chat_parity_wbtest.mbt:382: " + __mbt_aa_6536) } }
     t.tap_run("共享调试：配对后连不上")
-    { let __mbt_aa_6499 = named(calls, "link.parse").length(); let __mbt_aa_6500 = 1; if !(__mbt_aa_6499 == __mbt_aa_6500) { panic("assert_eq failed at chat_parity_wbtest.mbt:384") } }
+    { let __mbt_aa_6537 = named(calls, "link.parse").length(); let __mbt_aa_6538 = 1; if !(__mbt_aa_6537 == __mbt_aa_6538) { panic("assert_eq failed at chat_parity_wbtest.mbt:384") } }
     match sfbase::app.nav.top() {
-      .Chat(r) => { let __mbt_aa_6501 = r.session; let __mbt_aa_6502 = "s-c2"; if !(__mbt_aa_6501 == __mbt_aa_6502) { panic("assert_eq failed at chat_parity_wbtest.mbt:386") } }
-      _ => { let __mbt_aa_6503 = "not a chat"; panic("abort: fail at chat_parity_wbtest.mbt:387: " + __mbt_aa_6503) }
+      .Chat(r) => { let __mbt_aa_6539 = r.session; let __mbt_aa_6540 = "s-c2"; if !(__mbt_aa_6539 == __mbt_aa_6540) { panic("assert_eq failed at chat_parity_wbtest.mbt:386") } }
+      _ => { let __mbt_aa_6541 = "not a chat"; panic("abort: fail at chat_parity_wbtest.mbt:387: " + __mbt_aa_6541) }
     }
   })
 }
@@ -357,13 +357,13 @@ test "an agent's link to an archived chat written bare: its title as the core sa
         v
       }
     }, platform=0)
-    { let __mbt_aa_6504 = t.find("看 @旧的对话") is Some(_); let __mbt_aa_6505 : String = "its title, not its link"; if !(__mbt_aa_6504) { panic("assertion failed at chat_parity_wbtest.mbt:416: " + __mbt_aa_6505) } }
-    { let __mbt_aa_6506 = t.find(link) is Option::None; if !(__mbt_aa_6506) { panic("assertion failed at chat_parity_wbtest.mbt:417: expected true") } }
-    { let __mbt_aa_6507 = t.find("已归档") is Option::None; if !(__mbt_aa_6507) { panic("assertion failed at chat_parity_wbtest.mbt:418: expected true") } }
+    { let __mbt_aa_6542 = t.find("看 @旧的对话") is Some(_); let __mbt_aa_6543 : String = "its title, not its link"; if !(__mbt_aa_6542) { panic("assertion failed at chat_parity_wbtest.mbt:416: " + __mbt_aa_6543) } }
+    { let __mbt_aa_6544 = t.find(link) is Option::None; if !(__mbt_aa_6544) { panic("assertion failed at chat_parity_wbtest.mbt:417: expected true") } }
+    { let __mbt_aa_6545 = t.find("已归档") is Option::None; if !(__mbt_aa_6545) { panic("assertion failed at chat_parity_wbtest.mbt:418: expected true") } }
     let (x, y, w, h) = t.run_rects("旧的对话")[0]
     t.move_to(x + w / 2.0, y + h / 2.0)
     t.run_for(sfpages::hover_open_ms * 2.0)
-    { let __mbt_aa_6508 = t.find("已归档") is Some(_); let __mbt_aa_6509 : String = "its card: that it is archived"; if !(__mbt_aa_6508) { panic("assertion failed at chat_parity_wbtest.mbt:422: " + __mbt_aa_6509) } }
+    { let __mbt_aa_6546 = t.find("已归档") is Some(_); let __mbt_aa_6547 : String = "its card: that it is archived"; if !(__mbt_aa_6546) { panic("assertion failed at chat_parity_wbtest.mbt:422: " + __mbt_aa_6547) } }
   })
 }
 
@@ -380,8 +380,8 @@ test "a link to one message of a chat written bare: the chat's title, not its ad
         v
       }
     })
-    { let __mbt_aa_6510 = t.find("看 @旧的对话") is Some(_); let __mbt_aa_6511 : String = "its title, not its link"; if !(__mbt_aa_6510) { panic("assertion failed at chat_parity_wbtest.mbt:443: " + __mbt_aa_6511) } }
-    { let __mbt_aa_6512 = t.find(link) is Option::None; if !(__mbt_aa_6512) { panic("assertion failed at chat_parity_wbtest.mbt:444: expected true") } }
+    { let __mbt_aa_6548 = t.find("看 @旧的对话") is Some(_); let __mbt_aa_6549 : String = "its title, not its link"; if !(__mbt_aa_6548) { panic("assertion failed at chat_parity_wbtest.mbt:443: " + __mbt_aa_6549) } }
+    { let __mbt_aa_6550 = t.find(link) is Option::None; if !(__mbt_aa_6550) { panic("assertion failed at chat_parity_wbtest.mbt:444: expected true") } }
   })
 }
 
@@ -414,22 +414,22 @@ test "a Slack user's name in a history: 这是我 binds them to the viewer (slac
     t.tap_text("林小满")
     // its menu, the presenters' sheet with a finger, up
     t.run_for(sf::presented_rest() - t.time())
-    { let __mbt_aa_6513 = t.find("这是我") is Some(_); let __mbt_aa_6514 : String = "its menu"; if !(__mbt_aa_6513) { panic("assertion failed at chat_parity_wbtest.mbt:477: " + __mbt_aa_6514) } }
+    { let __mbt_aa_6551 = t.find("这是我") is Some(_); let __mbt_aa_6552 : String = "its menu"; if !(__mbt_aa_6551) { panic("assertion failed at chat_parity_wbtest.mbt:477: " + __mbt_aa_6552) } }
     t.tap_text("这是我")
     let sent = named(calls, "slack.identity")
-    { let __mbt_aa_6515 = sent.length(); let __mbt_aa_6516 = 1; if !(__mbt_aa_6515 == __mbt_aa_6516) { panic("assert_eq failed at chat_parity_wbtest.mbt:480") } }
-    { let __mbt_aa_6517 = settings::text(Some(sent[0].params), "user"); let __mbt_aa_6518 = "U1"; if !(__mbt_aa_6517 == __mbt_aa_6518) { panic("assert_eq failed at chat_parity_wbtest.mbt:481") } }
-    { let __mbt_aa_6519 = settings::flag(Some(sent[0].params), "bound"); if !(__mbt_aa_6519) { panic("assertion failed at chat_parity_wbtest.mbt:482: expected true") } }
+    { let __mbt_aa_6553 = sent.length(); let __mbt_aa_6554 = 1; if !(__mbt_aa_6553 == __mbt_aa_6554) { panic("assert_eq failed at chat_parity_wbtest.mbt:480") } }
+    { let __mbt_aa_6555 = settings::text(Some(sent[0].params), "user"); let __mbt_aa_6556 = "U1"; if !(__mbt_aa_6555 == __mbt_aa_6556) { panic("assert_eq failed at chat_parity_wbtest.mbt:481") } }
+    { let __mbt_aa_6557 = settings::flag(Some(sent[0].params), "bound"); if !(__mbt_aa_6557) { panic("assertion failed at chat_parity_wbtest.mbt:482: expected true") } }
   })
 }
 
 ///|
 test "the chat's menu: one from Slack or Feishu opens there" {
   both_pages(fn() {
-    for __mbt_for_6522 in [
+    for __mbt_for_6560 in [
       ("在飞书中打开", "https://example.feishu.cn/client/chat/open?openChatId=oc_1"),
       ("在 Slack 中打开", "https://example.slack.com/archives/C1/p1"),
-    ] { let (words, url) = __mbt_for_6522;
+    ] { let (words, url) = __mbt_for_6560;
       let calls : Array[Made] = []
       let t = edited_core(calls, "chat-actions", fn(name, v) {
         if name == "chat" {
@@ -440,7 +440,7 @@ test "the chat's menu: one from Slack or Feishu opens there" {
       })
       open_share(t)
       t.tap_text(words)
-      { let __mbt_aa_6520 = t.opened().contains(url); let __mbt_aa_6521 : String = words; if !(__mbt_aa_6520) { panic("assertion failed at chat_parity_wbtest.mbt:506: " + __mbt_aa_6521) } }
+      { let __mbt_aa_6558 = t.opened().contains(url); let __mbt_aa_6559 : String = words; if !(__mbt_aa_6558) { panic("assertion failed at chat_parity_wbtest.mbt:506: " + __mbt_aa_6559) } }
     }
   })
 }
@@ -456,14 +456,14 @@ test "a station's failed update stays out of the chat bar even when its notice w
         v
       }
     })
-    { let __mbt_aa_6523 = t.find("更新失败") is Option::None; if !(__mbt_aa_6523) { panic("assertion failed at chat_parity_wbtest.mbt:539: expected true") } }
-    { let __mbt_aa_6524 = t.find("1.2.0 → 1.3.0") is Option::None; if !(__mbt_aa_6524) { panic("assertion failed at chat_parity_wbtest.mbt:540: expected true") } }
+    { let __mbt_aa_6561 = t.find("更新失败") is Option::None; if !(__mbt_aa_6561) { panic("assertion failed at chat_parity_wbtest.mbt:539: expected true") } }
+    { let __mbt_aa_6562 = t.find("1.2.0 → 1.3.0") is Option::None; if !(__mbt_aa_6562) { panic("assertion failed at chat_parity_wbtest.mbt:540: expected true") } }
     t.resize(1280.0, 800.0)
     t.draw()
-    { let __mbt_aa_6525 = t.find("更新失败") is Option::None; if !(__mbt_aa_6525) { panic("assertion failed at chat_parity_wbtest.mbt:543: expected true") } }
-    { let __mbt_aa_6526 = t.find("1.2.0 → 1.3.0") is Option::None; if !(__mbt_aa_6526) { panic("assertion failed at chat_parity_wbtest.mbt:544: expected true") } }
-    { let __mbt_aa_6527 = named(calls, "station.updateNotice").length(); let __mbt_aa_6528 = 0; if !(__mbt_aa_6527 == __mbt_aa_6528) { panic("assert_eq failed at chat_parity_wbtest.mbt:545") } }
-    { let __mbt_aa_6529 = named(calls, "software.update").length(); let __mbt_aa_6530 = 0; if !(__mbt_aa_6529 == __mbt_aa_6530) { panic("assert_eq failed at chat_parity_wbtest.mbt:546") } }
+    { let __mbt_aa_6563 = t.find("更新失败") is Option::None; if !(__mbt_aa_6563) { panic("assertion failed at chat_parity_wbtest.mbt:543: expected true") } }
+    { let __mbt_aa_6564 = t.find("1.2.0 → 1.3.0") is Option::None; if !(__mbt_aa_6564) { panic("assertion failed at chat_parity_wbtest.mbt:544: expected true") } }
+    { let __mbt_aa_6565 = named(calls, "station.updateNotice").length(); let __mbt_aa_6566 = 0; if !(__mbt_aa_6565 == __mbt_aa_6566) { panic("assert_eq failed at chat_parity_wbtest.mbt:545") } }
+    { let __mbt_aa_6567 = named(calls, "software.update").length(); let __mbt_aa_6568 = 0; if !(__mbt_aa_6567 == __mbt_aa_6568) { panic("assert_eq failed at chat_parity_wbtest.mbt:546") } }
   })
 }
 
@@ -549,8 +549,8 @@ test "a failure the viewer may report, its words too long for the line: they are
   both_pages(fn() {
     let short = report_drawn("这一轮没跑完")
     let long = report_drawn("本轮 agent 未在对话中回复，以下是它最后输出的文字，由 station 代为转发（并非它发出的消息），请留意")
-    { let __mbt_aa_6531 = short.0 > 0.0 && short.1 > 0.0; let __mbt_aa_6532 : String = "\{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = short; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1))]) })}"; if !(__mbt_aa_6531) { panic("assertion failed at chat_parity_wbtest.mbt:636: " + __mbt_aa_6532) } }
-    { let __mbt_aa_6533 = long; let __mbt_aa_6534 = short; if !(__mbt_aa_6533 == __mbt_aa_6534) { panic("assert_eq failed at chat_parity_wbtest.mbt:637") } }
+    { let __mbt_aa_6569 = short.0 > 0.0 && short.1 > 0.0; let __mbt_aa_6570 : String = "\{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = short; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1))]) })}"; if !(__mbt_aa_6569) { panic("assertion failed at chat_parity_wbtest.mbt:636: " + __mbt_aa_6570) } }
+    { let __mbt_aa_6571 = long; let __mbt_aa_6572 = short; if !(__mbt_aa_6571 == __mbt_aa_6572) { panic("assert_eq failed at chat_parity_wbtest.mbt:637") } }
   })
 }
 
@@ -572,42 +572,42 @@ test "right-clicking links in a message offers per-type menus for service, chat,
       v
     }
   }, answer=fn(name) { if name == "link.parse" { sffixture::fixture_link_parse(chat_url) } else { mbt_compat::MbtJson::Object(mbt_compat::ordered_map_new()) } }, platform=0)
-  { let __mbt_aa_6535 = t.find("集群监控") is Some(_); if !(__mbt_aa_6535) { panic("assertion failed at chat_parity_wbtest.mbt:686: expected true") } }
-  { let __mbt_aa_6536 = t.find(":8080") is Some(_); if !(__mbt_aa_6536) { panic("assertion failed at chat_parity_wbtest.mbt:687: expected true") } }
+  { let __mbt_aa_6573 = t.find("集群监控") is Some(_); if !(__mbt_aa_6573) { panic("assertion failed at chat_parity_wbtest.mbt:686: expected true") } }
+  { let __mbt_aa_6574 = t.find(":8080") is Some(_); if !(__mbt_aa_6574) { panic("assertion failed at chat_parity_wbtest.mbt:687: expected true") } }
   // 1. Right-click web service capsule: offers 打开服务, 在浏览器中打开链接, 复制链接 (not 打开对话).
   let (sx, sy, sw, sh) = t.run_rects("集群监控")[0]
   t.right_click(sx + sw / 2.0, sy + sh / 2.0)
   t.run_for(sf::presented_rest() - t.time())
-  { let __mbt_aa_6537 = t.find("打开服务") is Some(_); let __mbt_aa_6538 : String = "service menu offers 打开服务"; if !(__mbt_aa_6537) { panic("assertion failed at chat_parity_wbtest.mbt:692: " + __mbt_aa_6538) } }
-  { let __mbt_aa_6539 = t.find("在浏览器中打开链接") is Some(_); let __mbt_aa_6540 : String = "service menu offers 在浏览器中打开链接"; if !(__mbt_aa_6539) { panic("assertion failed at chat_parity_wbtest.mbt:693: " + __mbt_aa_6540) } }
-  { let __mbt_aa_6541 = t.find("复制链接") is Some(_); let __mbt_aa_6542 : String = "service menu offers 复制链接"; if !(__mbt_aa_6541) { panic("assertion failed at chat_parity_wbtest.mbt:694: " + __mbt_aa_6542) } }
-  { let __mbt_aa_6543 = t.find("打开对话") is Option::None; let __mbt_aa_6544 : String = "service menu must not offer 打开对话"; if !(__mbt_aa_6543) { panic("assertion failed at chat_parity_wbtest.mbt:695: " + __mbt_aa_6544) } }
+  { let __mbt_aa_6575 = t.find("打开服务") is Some(_); let __mbt_aa_6576 : String = "service menu offers 打开服务"; if !(__mbt_aa_6575) { panic("assertion failed at chat_parity_wbtest.mbt:692: " + __mbt_aa_6576) } }
+  { let __mbt_aa_6577 = t.find("在浏览器中打开链接") is Some(_); let __mbt_aa_6578 : String = "service menu offers 在浏览器中打开链接"; if !(__mbt_aa_6577) { panic("assertion failed at chat_parity_wbtest.mbt:693: " + __mbt_aa_6578) } }
+  { let __mbt_aa_6579 = t.find("复制链接") is Some(_); let __mbt_aa_6580 : String = "service menu offers 复制链接"; if !(__mbt_aa_6579) { panic("assertion failed at chat_parity_wbtest.mbt:694: " + __mbt_aa_6580) } }
+  { let __mbt_aa_6581 = t.find("打开对话") is Option::None; let __mbt_aa_6582 : String = "service menu must not offer 打开对话"; if !(__mbt_aa_6581) { panic("assertion failed at chat_parity_wbtest.mbt:695: " + __mbt_aa_6582) } }
   t.key_told(ui::key_escape, 0, t.time())
   t.run_for(sf::presented_rest() - t.time())
   // 2. Right-click chat link: offers 打开对话, 在浏览器中打开链接, 复制链接 (not 打开服务).
   let (cx, cy, cw, ch) = t.run_rects("目标对话")[0]
   t.right_click(cx + cw / 2.0, cy + ch / 2.0)
   t.run_for(sf::presented_rest() - t.time())
-  { let __mbt_aa_6545 = t.find("打开对话") is Some(_); let __mbt_aa_6546 : String = "chat menu offers 打开对话"; if !(__mbt_aa_6545) { panic("assertion failed at chat_parity_wbtest.mbt:702: " + __mbt_aa_6546) } }
-  { let __mbt_aa_6547 = t.find("在浏览器中打开链接") is Some(_); let __mbt_aa_6548 : String = "chat menu offers 在浏览器中打开链接"; if !(__mbt_aa_6547) { panic("assertion failed at chat_parity_wbtest.mbt:703: " + __mbt_aa_6548) } }
-  { let __mbt_aa_6549 = t.find("复制链接") is Some(_); let __mbt_aa_6550 : String = "chat menu offers 复制链接"; if !(__mbt_aa_6549) { panic("assertion failed at chat_parity_wbtest.mbt:704: " + __mbt_aa_6550) } }
-  { let __mbt_aa_6551 = t.find("打开服务") is Option::None; let __mbt_aa_6552 : String = "chat menu must not offer 打开服务"; if !(__mbt_aa_6551) { panic("assertion failed at chat_parity_wbtest.mbt:705: " + __mbt_aa_6552) } }
+  { let __mbt_aa_6583 = t.find("打开对话") is Some(_); let __mbt_aa_6584 : String = "chat menu offers 打开对话"; if !(__mbt_aa_6583) { panic("assertion failed at chat_parity_wbtest.mbt:702: " + __mbt_aa_6584) } }
+  { let __mbt_aa_6585 = t.find("在浏览器中打开链接") is Some(_); let __mbt_aa_6586 : String = "chat menu offers 在浏览器中打开链接"; if !(__mbt_aa_6585) { panic("assertion failed at chat_parity_wbtest.mbt:703: " + __mbt_aa_6586) } }
+  { let __mbt_aa_6587 = t.find("复制链接") is Some(_); let __mbt_aa_6588 : String = "chat menu offers 复制链接"; if !(__mbt_aa_6587) { panic("assertion failed at chat_parity_wbtest.mbt:704: " + __mbt_aa_6588) } }
+  { let __mbt_aa_6589 = t.find("打开服务") is Option::None; let __mbt_aa_6590 : String = "chat menu must not offer 打开服务"; if !(__mbt_aa_6589) { panic("assertion failed at chat_parity_wbtest.mbt:705: " + __mbt_aa_6590) } }
   t.key_told(ui::key_escape, 0, t.time())
   t.run_for(sf::presented_rest() - t.time())
   // 3. Right-click external web link: offers 在浏览器中打开链接, 复制链接 only.
   let (ex, ey, ew, eh) = t.run_rects("外部文档")[0]
   t.right_click(ex + ew / 2.0, ey + eh / 2.0)
   t.run_for(sf::presented_rest() - t.time())
-  { let __mbt_aa_6553 = t.find("在浏览器中打开链接") is Some(_); let __mbt_aa_6554 : String = "external menu offers 在浏览器中打开链接"; if !(__mbt_aa_6553) { panic("assertion failed at chat_parity_wbtest.mbt:712: " + __mbt_aa_6554) } }
-  { let __mbt_aa_6555 = t.find("复制链接") is Some(_); let __mbt_aa_6556 : String = "external menu offers 复制链接"; if !(__mbt_aa_6555) { panic("assertion failed at chat_parity_wbtest.mbt:713: " + __mbt_aa_6556) } }
-  { let __mbt_aa_6557 = t.find("打开服务") is Option::None && t.find("打开对话") is Option::None; let __mbt_aa_6558 : String = "external menu has no in-app open items"; if !(__mbt_aa_6557) { panic("assertion failed at chat_parity_wbtest.mbt:714: " + __mbt_aa_6558) } }
+  { let __mbt_aa_6591 = t.find("在浏览器中打开链接") is Some(_); let __mbt_aa_6592 : String = "external menu offers 在浏览器中打开链接"; if !(__mbt_aa_6591) { panic("assertion failed at chat_parity_wbtest.mbt:712: " + __mbt_aa_6592) } }
+  { let __mbt_aa_6593 = t.find("复制链接") is Some(_); let __mbt_aa_6594 : String = "external menu offers 复制链接"; if !(__mbt_aa_6593) { panic("assertion failed at chat_parity_wbtest.mbt:713: " + __mbt_aa_6594) } }
+  { let __mbt_aa_6595 = t.find("打开服务") is Option::None && t.find("打开对话") is Option::None; let __mbt_aa_6596 : String = "external menu has no in-app open items"; if !(__mbt_aa_6595) { panic("assertion failed at chat_parity_wbtest.mbt:714: " + __mbt_aa_6596) } }
   t.key_told(ui::key_escape, 0, t.time())
   t.run_for(sf::presented_rest() - t.time())
   // 4. Hovering the web service capsule shows its title once (never repeating the `:8080` status tag in the title).
   t.move_to(sx + sw / 2.0, sy + sh / 2.0)
   t.run_for(sfpages::hover_open_ms * 2.0)
-  { let __mbt_aa_6559 = mbt_compat::arr_iter(t.words()).any(fn(w) { w.0 == "集群监控" }); let __mbt_aa_6560 : String = "service hover card shows clean title 集群监控"; if !(__mbt_aa_6559) { panic("assertion failed at chat_parity_wbtest.mbt:720: " + __mbt_aa_6560) } }
-  { let __mbt_aa_6561 = mbt_compat::arr_iter(t.words()).any(fn(w) { w.0 == "集群监控:8080" }); let __mbt_aa_6562 : String = "service hover card must not repeat :8080 in title"; if __mbt_aa_6561 { panic("assertion failed at chat_parity_wbtest.mbt:721: " + __mbt_aa_6562) } }
+  { let __mbt_aa_6597 = mbt_compat::arr_iter(t.words()).any(fn(w) { w.0 == "集群监控" }); let __mbt_aa_6598 : String = "service hover card shows clean title 集群监控"; if !(__mbt_aa_6597) { panic("assertion failed at chat_parity_wbtest.mbt:720: " + __mbt_aa_6598) } }
+  { let __mbt_aa_6599 = mbt_compat::arr_iter(t.words()).any(fn(w) { w.0 == "集群监控:8080" }); let __mbt_aa_6600 : String = "service hover card must not repeat :8080 in title"; if __mbt_aa_6599 { panic("assertion failed at chat_parity_wbtest.mbt:721: " + __mbt_aa_6600) } }
 }
 
 ///|
@@ -619,35 +619,35 @@ test "service link new-window menu is gated on the job topic's own session and e
   // desktop right-click menu hides 在新窗口打开 rather than falling back to the current chat's session.
   new_run()
   let base_a = sffixture::fixture("chat")
-  let src_a : sfbase::Source = { let __mbt_su_b_6563 : sfbase::Source = base_a; sfbase::Source::{ topic_read: fn(name, params) {
+  let src_a : sfbase::Source = { let __mbt_su_b_6601 : sfbase::Source = base_a; sfbase::Source::{ topic_read: fn(name, params) {
     let t = base_a.topic(name, params).get().snapshot()
     if name == "chat" {
       match t.value {
         Some(v) => {
           let msg : mbt_compat::MbtJson = mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("seq", mbt_compat::MbtJson::Number(Double::from_bits(0x3FF0000000000000UL.reinterpret_as_int64()), Option::None)), ("ts", mbt_compat::MbtJson::String("t-err")), ("at", mbt_compat::MbtJson::Number(Double::from_bits(0x4278BCFE56800000UL.reinterpret_as_int64()), Option::None)), ("outgoing", mbt_compat::MbtJson::False), ("by", mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("agent", mbt_compat::MbtJson::String("a1")), ("name", mbt_compat::MbtJson::String("Claude · Opus 5.5"))]))), ("text", mbt_compat::MbtJson::String(words)), ("md", md), ("attachments", mbt_compat::MbtJson::Array([]))]))
-          { let __mbt_su_b_6564 : sfbase::Topic = t; sfbase::Topic::{ value: Some(with_fields(v, [("messages", mbt_compat::MbtJson::Array([msg]))])), error: __mbt_su_b_6564.error, version: __mbt_su_b_6564.version } }
+          { let __mbt_su_b_6602 : sfbase::Topic = t; sfbase::Topic::{ value: Some(with_fields(v, [("messages", mbt_compat::MbtJson::Array([msg]))])), error: __mbt_su_b_6602.error, version: __mbt_su_b_6602.version } }
         }
         Option::None => t
       }
     } else if name == "job" {
-      { let __mbt_su_b_6565 : sfbase::Topic = t; sfbase::Topic::{ value: Option::None, error: Some(mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("code", mbt_compat::MbtJson::String("offline")), ("message", mbt_compat::MbtJson::String("offline"))]))), version: __mbt_su_b_6565.version } }
+      { let __mbt_su_b_6603 : sfbase::Topic = t; sfbase::Topic::{ value: Option::None, error: Some(mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("code", mbt_compat::MbtJson::String("offline")), ("message", mbt_compat::MbtJson::String("offline"))]))), version: __mbt_su_b_6603.version } }
     } else {
       t
     }
-  }, topic_key: __mbt_su_b_6563.topic_key, topic_keyed: __mbt_su_b_6563.topic_keyed, topic_scope: __mbt_su_b_6563.topic_scope, topic_alive: __mbt_su_b_6563.topic_alive, topic_lease_own: __mbt_su_b_6563.topic_lease_own, waits: __mbt_su_b_6563.waits, generation: __mbt_su_b_6563.generation, call: __mbt_su_b_6563.call, call_bytes: __mbt_su_b_6563.call_bytes, read_bytes: __mbt_su_b_6563.read_bytes, read_going: __mbt_su_b_6563.read_going, stream: __mbt_su_b_6563.stream, cancel: __mbt_su_b_6563.cancel, sign_in: __mbt_su_b_6563.sign_in, signing_in: __mbt_su_b_6563.signing_in, sign_in_step: __mbt_su_b_6563.sign_in_step, picture: __mbt_su_b_6563.picture, picture_waits: __mbt_su_b_6563.picture_waits, fatal: __mbt_su_b_6563.fatal, file: __mbt_su_b_6563.file, poster: __mbt_su_b_6563.poster, draft_picture: __mbt_su_b_6563.draft_picture, images: __mbt_su_b_6563.images, now: __mbt_su_b_6563.now, leave: __mbt_su_b_6563.leave, release: __mbt_su_b_6563.release, refresh: __mbt_su_b_6563.refresh, read_only: __mbt_su_b_6563.read_only, reads_ahead: __mbt_su_b_6563.reads_ahead, asks_devices: __mbt_su_b_6563.asks_devices, asks_outline: __mbt_su_b_6563.asks_outline, switches_ahead: __mbt_su_b_6563.switches_ahead, asks_station_updates: __mbt_su_b_6563.asks_station_updates, asks_station_move: __mbt_su_b_6563.asks_station_move, asks_station_workspaces: __mbt_su_b_6563.asks_station_workspaces, asks_terminals: __mbt_su_b_6563.asks_terminals, asks_agent_rates: __mbt_su_b_6563.asks_agent_rates, swr_views: __mbt_su_b_6563.swr_views, gates_opens: __mbt_su_b_6563.gates_opens } }
+  }, topic_key: __mbt_su_b_6601.topic_key, topic_keyed: __mbt_su_b_6601.topic_keyed, topic_scope: __mbt_su_b_6601.topic_scope, topic_alive: __mbt_su_b_6601.topic_alive, topic_lease_own: __mbt_su_b_6601.topic_lease_own, waits: __mbt_su_b_6601.waits, generation: __mbt_su_b_6601.generation, call: __mbt_su_b_6601.call, call_bytes: __mbt_su_b_6601.call_bytes, read_bytes: __mbt_su_b_6601.read_bytes, read_going: __mbt_su_b_6601.read_going, stream: __mbt_su_b_6601.stream, cancel: __mbt_su_b_6601.cancel, sign_in: __mbt_su_b_6601.sign_in, signing_in: __mbt_su_b_6601.signing_in, sign_in_step: __mbt_su_b_6601.sign_in_step, picture: __mbt_su_b_6601.picture, picture_waits: __mbt_su_b_6601.picture_waits, fatal: __mbt_su_b_6601.fatal, file: __mbt_su_b_6601.file, poster: __mbt_su_b_6601.poster, draft_picture: __mbt_su_b_6601.draft_picture, images: __mbt_su_b_6601.images, now: __mbt_su_b_6601.now, leave: __mbt_su_b_6601.leave, release: __mbt_su_b_6601.release, refresh: __mbt_su_b_6601.refresh, read_only: __mbt_su_b_6601.read_only, reads_ahead: __mbt_su_b_6601.reads_ahead, asks_devices: __mbt_su_b_6601.asks_devices, asks_outline: __mbt_su_b_6601.asks_outline, switches_ahead: __mbt_su_b_6601.switches_ahead, asks_station_updates: __mbt_su_b_6601.asks_station_updates, asks_station_move: __mbt_su_b_6601.asks_station_move, asks_station_workspaces: __mbt_su_b_6601.asks_station_workspaces, asks_terminals: __mbt_su_b_6601.asks_terminals, asks_agent_rates: __mbt_su_b_6601.asks_agent_rates, swr_views: __mbt_su_b_6601.swr_views, gates_opens: __mbt_su_b_6601.gates_opens } }
   open_fixture_over("chat", src_a)
   let ta = ui::Tester::new(fn(c) { view(c, src_a) }, tree=app_tree(src_a), w=390.0, h=844.0, platform=0, loc="src/sfapp/chat_parity_wbtest.mbt:770:12-770:105@stillfail")
   ta.set_window_opens(true)
   ta.set_windows_in_process(true)
   ta.run_for(ui::move_most_ms)
   let p = sf::theme().p
-  { let __mbt_aa_6566 = mbt_compat::arr_iter(ta.drawn_rects()).any(fn(r) { r.4 == p.neutral_bg }); let __mbt_aa_6567 : String = "errored job capsule renders muted neutral_bg"; if !(__mbt_aa_6566) { panic("assertion failed at chat_parity_wbtest.mbt:775: " + __mbt_aa_6567) } }
-  { let __mbt_aa_6568 = mbt_compat::arr_iter(ta.drawn_rects()).any(fn(r) { r.4 == p.blue_bg }); let __mbt_aa_6569 : String = "errored job capsule must not render running blue_bg"; if __mbt_aa_6568 { panic("assertion failed at chat_parity_wbtest.mbt:776: " + __mbt_aa_6569) } }
+  { let __mbt_aa_6604 = mbt_compat::arr_iter(ta.drawn_rects()).any(fn(r) { r.4 == p.neutral_bg }); let __mbt_aa_6605 : String = "errored job capsule renders muted neutral_bg"; if !(__mbt_aa_6604) { panic("assertion failed at chat_parity_wbtest.mbt:775: " + __mbt_aa_6605) } }
+  { let __mbt_aa_6606 = mbt_compat::arr_iter(ta.drawn_rects()).any(fn(r) { r.4 == p.blue_bg }); let __mbt_aa_6607 : String = "errored job capsule must not render running blue_bg"; if __mbt_aa_6606 { panic("assertion failed at chat_parity_wbtest.mbt:776: " + __mbt_aa_6607) } }
   let (ax, ay, aw, ah) = ta.run_rects("远端监控")[0]
   ta.right_click(ax + aw / 2.0, ay + ah / 2.0)
   ta.run_for(sf::presented_rest() - ta.time())
-  { let __mbt_aa_6570 = ta.find("打开服务") is Some(_); let __mbt_aa_6571 : String = "errored job menu still offers 打开服务"; if !(__mbt_aa_6570) { panic("assertion failed at chat_parity_wbtest.mbt:780: " + __mbt_aa_6571) } }
-  { let __mbt_aa_6572 = ta.find("在新窗口打开") is Option::None; let __mbt_aa_6573 : String = "new-window item hidden when service session is unknown"; if !(__mbt_aa_6572) { panic("assertion failed at chat_parity_wbtest.mbt:781: " + __mbt_aa_6573) } }
+  { let __mbt_aa_6608 = ta.find("打开服务") is Some(_); let __mbt_aa_6609 : String = "errored job menu still offers 打开服务"; if !(__mbt_aa_6608) { panic("assertion failed at chat_parity_wbtest.mbt:780: " + __mbt_aa_6609) } }
+  { let __mbt_aa_6610 = ta.find("在新窗口打开") is Option::None; let __mbt_aa_6611 : String = "new-window item hidden when service session is unknown"; if !(__mbt_aa_6610) { panic("assertion failed at chat_parity_wbtest.mbt:781: " + __mbt_aa_6611) } }
   // Case B: job topic resolves with its own session: desktop right-click menu offers 在新窗口打开.
   let calls_b : Array[Made] = []
   let tb = edited_core(calls_b, "chat", fn(name, v) {
@@ -665,38 +665,38 @@ test "service link new-window menu is gated on the job topic's own session and e
   let (bx, by, bw, bh) = tb.run_rects("远端监控")[0]
   tb.right_click(bx + bw / 2.0, by + bh / 2.0)
   tb.run_for(sf::presented_rest() - tb.time())
-  { let __mbt_aa_6574 = tb.find("在新窗口打开") is Some(_); let __mbt_aa_6575 : String = "new-window item offered once service session is known"; if !(__mbt_aa_6574) { panic("assertion failed at chat_parity_wbtest.mbt:813: " + __mbt_aa_6575) } }
+  { let __mbt_aa_6612 = tb.find("在新窗口打开") is Some(_); let __mbt_aa_6613 : String = "new-window item offered once service session is known"; if !(__mbt_aa_6612) { panic("assertion failed at chat_parity_wbtest.mbt:813: " + __mbt_aa_6613) } }
   // Case C: job topic has BOTH a stale cached running value AND an error (station went offline):
   // capsule must render muted (neutral_bg, not blue_bg) and not show the stale :9090 running status.
   new_run()
   let base_c = sffixture::fixture("chat")
-  let src_c : sfbase::Source = { let __mbt_su_b_6576 : sfbase::Source = base_c; sfbase::Source::{ topic_read: fn(name, params) {
+  let src_c : sfbase::Source = { let __mbt_su_b_6614 : sfbase::Source = base_c; sfbase::Source::{ topic_read: fn(name, params) {
     let t = base_c.topic(name, params).get().snapshot()
     if name == "chat" {
       match t.value {
         Some(v) => {
           let msg : mbt_compat::MbtJson = mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("seq", mbt_compat::MbtJson::Number(Double::from_bits(0x3FF0000000000000UL.reinterpret_as_int64()), Option::None)), ("ts", mbt_compat::MbtJson::String("t-stale-err")), ("at", mbt_compat::MbtJson::Number(Double::from_bits(0x4278BCFE56800000UL.reinterpret_as_int64()), Option::None)), ("outgoing", mbt_compat::MbtJson::False), ("by", mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("agent", mbt_compat::MbtJson::String("a1")), ("name", mbt_compat::MbtJson::String("Claude · Opus 5.5"))]))), ("text", mbt_compat::MbtJson::String(words)), ("md", md), ("attachments", mbt_compat::MbtJson::Array([]))]))
-          { let __mbt_su_b_6577 : sfbase::Topic = t; sfbase::Topic::{ value: Some(with_fields(v, [("messages", mbt_compat::MbtJson::Array([msg]))])), error: __mbt_su_b_6577.error, version: __mbt_su_b_6577.version } }
+          { let __mbt_su_b_6615 : sfbase::Topic = t; sfbase::Topic::{ value: Some(with_fields(v, [("messages", mbt_compat::MbtJson::Array([msg]))])), error: __mbt_su_b_6615.error, version: __mbt_su_b_6615.version } }
         }
         Option::None => t
       }
     } else if name == "job" {
-      { let __mbt_su_b_6578 : sfbase::Topic = t; sfbase::Topic::{ value: Some(mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("id", mbt_compat::MbtJson::String("j-remote")), ("session", mbt_compat::MbtJson::String("s-other")), ("name", mbt_compat::MbtJson::String("远端监控")), ("port", mbt_compat::MbtJson::Number(Double::from_bits(0x40C1C10000000000UL.reinterpret_as_int64()), Option::None)), ("open", mbt_compat::MbtJson::True), ("word", mbt_compat::MbtJson::String("在线"))]))), error: Some(mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("code", mbt_compat::MbtJson::String("offline")), ("message", mbt_compat::MbtJson::String("offline"))]))), version: __mbt_su_b_6578.version } }
+      { let __mbt_su_b_6616 : sfbase::Topic = t; sfbase::Topic::{ value: Some(mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("id", mbt_compat::MbtJson::String("j-remote")), ("session", mbt_compat::MbtJson::String("s-other")), ("name", mbt_compat::MbtJson::String("远端监控")), ("port", mbt_compat::MbtJson::Number(Double::from_bits(0x40C1C10000000000UL.reinterpret_as_int64()), Option::None)), ("open", mbt_compat::MbtJson::True), ("word", mbt_compat::MbtJson::String("在线"))]))), error: Some(mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("code", mbt_compat::MbtJson::String("offline")), ("message", mbt_compat::MbtJson::String("offline"))]))), version: __mbt_su_b_6616.version } }
     } else {
       t
     }
-  }, topic_key: __mbt_su_b_6576.topic_key, topic_keyed: __mbt_su_b_6576.topic_keyed, topic_scope: __mbt_su_b_6576.topic_scope, topic_alive: __mbt_su_b_6576.topic_alive, topic_lease_own: __mbt_su_b_6576.topic_lease_own, waits: __mbt_su_b_6576.waits, generation: __mbt_su_b_6576.generation, call: __mbt_su_b_6576.call, call_bytes: __mbt_su_b_6576.call_bytes, read_bytes: __mbt_su_b_6576.read_bytes, read_going: __mbt_su_b_6576.read_going, stream: __mbt_su_b_6576.stream, cancel: __mbt_su_b_6576.cancel, sign_in: __mbt_su_b_6576.sign_in, signing_in: __mbt_su_b_6576.signing_in, sign_in_step: __mbt_su_b_6576.sign_in_step, picture: __mbt_su_b_6576.picture, picture_waits: __mbt_su_b_6576.picture_waits, fatal: __mbt_su_b_6576.fatal, file: __mbt_su_b_6576.file, poster: __mbt_su_b_6576.poster, draft_picture: __mbt_su_b_6576.draft_picture, images: __mbt_su_b_6576.images, now: __mbt_su_b_6576.now, leave: __mbt_su_b_6576.leave, release: __mbt_su_b_6576.release, refresh: __mbt_su_b_6576.refresh, read_only: __mbt_su_b_6576.read_only, reads_ahead: __mbt_su_b_6576.reads_ahead, asks_devices: __mbt_su_b_6576.asks_devices, asks_outline: __mbt_su_b_6576.asks_outline, switches_ahead: __mbt_su_b_6576.switches_ahead, asks_station_updates: __mbt_su_b_6576.asks_station_updates, asks_station_move: __mbt_su_b_6576.asks_station_move, asks_station_workspaces: __mbt_su_b_6576.asks_station_workspaces, asks_terminals: __mbt_su_b_6576.asks_terminals, asks_agent_rates: __mbt_su_b_6576.asks_agent_rates, swr_views: __mbt_su_b_6576.swr_views, gates_opens: __mbt_su_b_6576.gates_opens } }
+  }, topic_key: __mbt_su_b_6614.topic_key, topic_keyed: __mbt_su_b_6614.topic_keyed, topic_scope: __mbt_su_b_6614.topic_scope, topic_alive: __mbt_su_b_6614.topic_alive, topic_lease_own: __mbt_su_b_6614.topic_lease_own, waits: __mbt_su_b_6614.waits, generation: __mbt_su_b_6614.generation, call: __mbt_su_b_6614.call, call_bytes: __mbt_su_b_6614.call_bytes, read_bytes: __mbt_su_b_6614.read_bytes, read_going: __mbt_su_b_6614.read_going, stream: __mbt_su_b_6614.stream, cancel: __mbt_su_b_6614.cancel, sign_in: __mbt_su_b_6614.sign_in, signing_in: __mbt_su_b_6614.signing_in, sign_in_step: __mbt_su_b_6614.sign_in_step, picture: __mbt_su_b_6614.picture, picture_waits: __mbt_su_b_6614.picture_waits, fatal: __mbt_su_b_6614.fatal, file: __mbt_su_b_6614.file, poster: __mbt_su_b_6614.poster, draft_picture: __mbt_su_b_6614.draft_picture, images: __mbt_su_b_6614.images, now: __mbt_su_b_6614.now, leave: __mbt_su_b_6614.leave, release: __mbt_su_b_6614.release, refresh: __mbt_su_b_6614.refresh, read_only: __mbt_su_b_6614.read_only, reads_ahead: __mbt_su_b_6614.reads_ahead, asks_devices: __mbt_su_b_6614.asks_devices, asks_outline: __mbt_su_b_6614.asks_outline, switches_ahead: __mbt_su_b_6614.switches_ahead, asks_station_updates: __mbt_su_b_6614.asks_station_updates, asks_station_move: __mbt_su_b_6614.asks_station_move, asks_station_workspaces: __mbt_su_b_6614.asks_station_workspaces, asks_terminals: __mbt_su_b_6614.asks_terminals, asks_agent_rates: __mbt_su_b_6614.asks_agent_rates, swr_views: __mbt_su_b_6614.swr_views, gates_opens: __mbt_su_b_6614.gates_opens } }
   let inline_c = sfbase::service_inline_of(src_c, sf::LinkTo::{ ..sf::no_link_to, card: "service", station: "ws1/st1", job: "j-remote" })
   match inline_c {
-    Some(s) => { let __mbt_aa_6579 = (s.title, s.status, s.stopped); let __mbt_aa_6580 = ("远端监控", "", true); if !(__mbt_aa_6579 == __mbt_aa_6580) { panic("assert_eq failed at chat_parity_wbtest.mbt:852") } }
-    Option::None => { let __mbt_aa_6581 = "expected Some(ServiceInline)"; panic("abort: fail at chat_parity_wbtest.mbt:853: " + __mbt_aa_6581) }
+    Some(s) => { let __mbt_aa_6617 = (s.title, s.status, s.stopped); let __mbt_aa_6618 = ("远端监控", "", true); if !(__mbt_aa_6617 == __mbt_aa_6618) { panic("assert_eq failed at chat_parity_wbtest.mbt:852") } }
+    Option::None => { let __mbt_aa_6619 = "expected Some(ServiceInline)"; panic("abort: fail at chat_parity_wbtest.mbt:853: " + __mbt_aa_6619) }
   }
   open_fixture_over("chat", src_c)
   let tc = ui::Tester::new(fn(c) { view(c, src_c) }, tree=app_tree(src_c), w=390.0, h=844.0, platform=0, loc="src/sfapp/chat_parity_wbtest.mbt:856:12-856:105@stillfail")
   tc.run_for(ui::move_most_ms)
-  { let __mbt_aa_6582 = mbt_compat::arr_iter(tc.drawn_rects()).any(fn(r) { r.4 == p.neutral_bg }); let __mbt_aa_6583 : String = "stale-cached errored job capsule renders muted neutral_bg"; if !(__mbt_aa_6582) { panic("assertion failed at chat_parity_wbtest.mbt:858: " + __mbt_aa_6583) } }
-  { let __mbt_aa_6584 = mbt_compat::arr_iter(tc.drawn_rects()).any(fn(r) { r.4 == p.blue_bg }); let __mbt_aa_6585 : String = "stale-cached errored job capsule must not stay running blue_bg"; if __mbt_aa_6584 { panic("assertion failed at chat_parity_wbtest.mbt:859: " + __mbt_aa_6585) } }
-  { let __mbt_aa_6586 = mbt_compat::arr_iter(tc.words()).any(fn(w) { w.0.contains(":9090") }); let __mbt_aa_6587 : String = "stale-cached errored job capsule must not show stale :9090"; if __mbt_aa_6586 { panic("assertion failed at chat_parity_wbtest.mbt:860: " + __mbt_aa_6587) } }
+  { let __mbt_aa_6620 = mbt_compat::arr_iter(tc.drawn_rects()).any(fn(r) { r.4 == p.neutral_bg }); let __mbt_aa_6621 : String = "stale-cached errored job capsule renders muted neutral_bg"; if !(__mbt_aa_6620) { panic("assertion failed at chat_parity_wbtest.mbt:858: " + __mbt_aa_6621) } }
+  { let __mbt_aa_6622 = mbt_compat::arr_iter(tc.drawn_rects()).any(fn(r) { r.4 == p.blue_bg }); let __mbt_aa_6623 : String = "stale-cached errored job capsule must not stay running blue_bg"; if __mbt_aa_6622 { panic("assertion failed at chat_parity_wbtest.mbt:859: " + __mbt_aa_6623) } }
+  { let __mbt_aa_6624 = mbt_compat::arr_iter(tc.words()).any(fn(w) { w.0.contains(":9090") }); let __mbt_aa_6625 : String = "stale-cached errored job capsule must not show stale :9090"; if __mbt_aa_6624 { panic("assertion failed at chat_parity_wbtest.mbt:860: " + __mbt_aa_6625) } }
 }
 
 ///|
@@ -727,19 +727,19 @@ test "touch long-pressing links in a message offers per-type menus for service, 
     t.run_for(sf::presented_rest() - t.time())
   }
   hold_at("集群监控")
-  { let __mbt_aa_6588 = t.find("打开服务") is Some(_); let __mbt_aa_6589 : String = "touch hold service offers 打开服务"; if !(__mbt_aa_6588) { panic("assertion failed at chat_parity_wbtest.mbt:918: " + __mbt_aa_6589) } }
-  { let __mbt_aa_6590 = t.find("打开对话") is Option::None; let __mbt_aa_6591 : String = "touch hold service hides 打开对话"; if !(__mbt_aa_6590) { panic("assertion failed at chat_parity_wbtest.mbt:919: " + __mbt_aa_6591) } }
+  { let __mbt_aa_6626 = t.find("打开服务") is Some(_); let __mbt_aa_6627 : String = "touch hold service offers 打开服务"; if !(__mbt_aa_6626) { panic("assertion failed at chat_parity_wbtest.mbt:918: " + __mbt_aa_6627) } }
+  { let __mbt_aa_6628 = t.find("打开对话") is Option::None; let __mbt_aa_6629 : String = "touch hold service hides 打开对话"; if !(__mbt_aa_6628) { panic("assertion failed at chat_parity_wbtest.mbt:919: " + __mbt_aa_6629) } }
   t.key_told(ui::key_escape, 0, t.time())
   t.run_for(sf::presented_rest() - t.time())
   hold_at("目标对话")
-  { let __mbt_aa_6592 = t.find("打开对话") is Some(_); let __mbt_aa_6593 : String = "touch hold chat offers 打开对话"; if !(__mbt_aa_6592) { panic("assertion failed at chat_parity_wbtest.mbt:923: " + __mbt_aa_6593) } }
-  { let __mbt_aa_6594 = t.find("打开服务") is Option::None; let __mbt_aa_6595 : String = "touch hold chat hides 打开服务"; if !(__mbt_aa_6594) { panic("assertion failed at chat_parity_wbtest.mbt:924: " + __mbt_aa_6595) } }
+  { let __mbt_aa_6630 = t.find("打开对话") is Some(_); let __mbt_aa_6631 : String = "touch hold chat offers 打开对话"; if !(__mbt_aa_6630) { panic("assertion failed at chat_parity_wbtest.mbt:923: " + __mbt_aa_6631) } }
+  { let __mbt_aa_6632 = t.find("打开服务") is Option::None; let __mbt_aa_6633 : String = "touch hold chat hides 打开服务"; if !(__mbt_aa_6632) { panic("assertion failed at chat_parity_wbtest.mbt:924: " + __mbt_aa_6633) } }
   t.key_told(ui::key_escape, 0, t.time())
   t.run_for(sf::presented_rest() - t.time())
   hold_at("外部文档")
-  { let __mbt_aa_6596 = t.find(sf::t("common.link.open")) is Some(_); let __mbt_aa_6597 : String = "touch hold external offers common.link.open"; if !(__mbt_aa_6596) { panic("assertion failed at chat_parity_wbtest.mbt:928: " + __mbt_aa_6597) } }
-  { let __mbt_aa_6598 = t.find(sf::t("common.link.copy")) is Some(_); let __mbt_aa_6599 : String = "touch hold external offers common.link.copy"; if !(__mbt_aa_6598) { panic("assertion failed at chat_parity_wbtest.mbt:929: " + __mbt_aa_6599) } }
-  { let __mbt_aa_6600 = t.find("打开服务") is Option::None && t.find("打开对话") is Option::None; let __mbt_aa_6601 : String = "touch hold external has no in-app items"; if !(__mbt_aa_6600) { panic("assertion failed at chat_parity_wbtest.mbt:930: " + __mbt_aa_6601) } }
+  { let __mbt_aa_6634 = t.find(sf::t("common.link.open")) is Some(_); let __mbt_aa_6635 : String = "touch hold external offers common.link.open"; if !(__mbt_aa_6634) { panic("assertion failed at chat_parity_wbtest.mbt:928: " + __mbt_aa_6635) } }
+  { let __mbt_aa_6636 = t.find(sf::t("common.link.copy")) is Some(_); let __mbt_aa_6637 : String = "touch hold external offers common.link.copy"; if !(__mbt_aa_6636) { panic("assertion failed at chat_parity_wbtest.mbt:929: " + __mbt_aa_6637) } }
+  { let __mbt_aa_6638 = t.find("打开服务") is Option::None && t.find("打开对话") is Option::None; let __mbt_aa_6639 : String = "touch hold external has no in-app items"; if !(__mbt_aa_6638) { panic("assertion failed at chat_parity_wbtest.mbt:930: " + __mbt_aa_6639) } }
 }
 
 ///|
@@ -758,7 +758,7 @@ test "a web service capsule wider than a phone's line: its title cut with an ell
       v
     }
   }, platform=0)
-  { let __mbt_aa_6602 = t.find(":8443") is Some(_); let __mbt_aa_6603 : String = "the port kept"; if !(__mbt_aa_6602) { panic("assertion failed at chat_parity_wbtest.mbt:972: " + __mbt_aa_6603) } }
+  { let __mbt_aa_6640 = t.find(":8443") is Some(_); let __mbt_aa_6641 : String = "the port kept"; if !(__mbt_aa_6640) { panic("assertion failed at chat_parity_wbtest.mbt:972: " + __mbt_aa_6641) } }
   let (rl, _, _) = mbt_compat::opt_unwrap(t.rich_of("服务名很长时"))
   // (the capsule's runs: its globe, its title, the divider, the dot and the status, after the words before it)
   let k_title = {
@@ -770,24 +770,24 @@ test "a web service capsule wider than a phone's line: its title cut with an ell
     }
     k
   }
-  { let __mbt_aa_6604 = k_title > 0; let __mbt_aa_6605 : String = "the title's run"; if !(__mbt_aa_6604) { panic("assertion failed at chat_parity_wbtest.mbt:984: " + __mbt_aa_6605) } }
+  { let __mbt_aa_6642 = k_title > 0; let __mbt_aa_6643 : String = "the title's run"; if !(__mbt_aa_6642) { panic("assertion failed at chat_parity_wbtest.mbt:984: " + __mbt_aa_6643) } }
   let mut cut = 0
   for c in rl.run_c0[k_title]..<rl.run_c1[k_title] {
     if rl.keys[c] < 0 {
       cut += 1
     }
   }
-  { let __mbt_aa_6606 = cut > 0; let __mbt_aa_6607 : String = "its title cut"; if !(__mbt_aa_6606) { panic("assertion failed at chat_parity_wbtest.mbt:991: " + __mbt_aa_6607) } }
+  { let __mbt_aa_6644 = cut > 0; let __mbt_aa_6645 : String = "its title cut"; if !(__mbt_aa_6644) { panic("assertion failed at chat_parity_wbtest.mbt:991: " + __mbt_aa_6645) } }
   let c0 = rl.run_c0[k_title - 1]
   let c1 = rl.run_c1[k_title + 3]
-  { let __mbt_aa_6608 = rl.line_of[c0]; let __mbt_aa_6609 = rl.line_of[c1 - 1]; let __mbt_aa_6610 : String = "the capsule on one line"; if !(__mbt_aa_6608 == __mbt_aa_6609) { panic("assert_eq failed at chat_parity_wbtest.mbt:994" + ": " + __mbt_aa_6610) } }
+  { let __mbt_aa_6646 = rl.line_of[c0]; let __mbt_aa_6647 = rl.line_of[c1 - 1]; let __mbt_aa_6648 : String = "the capsule on one line"; if !(__mbt_aa_6646 == __mbt_aa_6647) { panic("assert_eq failed at chat_parity_wbtest.mbt:994" + ": " + __mbt_aa_6648) } }
   for c in rl.run_c0[k_title + 3]..<c1 {
-    { let __mbt_aa_6611 = rl.keys[c] >= 0 && rl.adv[c] > 0.0; let __mbt_aa_6612 : String = "status cluster \{c} drawn"; if !(__mbt_aa_6611) { panic("assertion failed at chat_parity_wbtest.mbt:996: " + __mbt_aa_6612) } }
+    { let __mbt_aa_6649 = rl.keys[c] >= 0 && rl.adv[c] > 0.0; let __mbt_aa_6650 : String = "status cluster \{c} drawn"; if !(__mbt_aa_6649) { panic("assertion failed at chat_parity_wbtest.mbt:996: " + __mbt_aa_6650) } }
   }
   // (the capsule no wider than the phone's line it is on: its words' column, inside the 390 window)
   let mut w = 0.0
   for c in c0..<c1 {
     w = w + rl.adv[c]
   }
-  { let __mbt_aa_6613 = w <= rl.w + 0.01 && rl.w < 390.0; let __mbt_aa_6614 : String = "capsule \{mbt_compat::double_to_string(w)} in a line of \{mbt_compat::double_to_string(rl.w)}"; if !(__mbt_aa_6613) { panic("assertion failed at chat_parity_wbtest.mbt:1003: " + __mbt_aa_6614) } }
+  { let __mbt_aa_6651 = w <= rl.w + 0.01 && rl.w < 390.0; let __mbt_aa_6652 : String = "capsule \{mbt_compat::double_to_string(w)} in a line of \{mbt_compat::double_to_string(rl.w)}"; if !(__mbt_aa_6651) { panic("assertion failed at chat_parity_wbtest.mbt:1003: " + __mbt_aa_6652) } }
 }

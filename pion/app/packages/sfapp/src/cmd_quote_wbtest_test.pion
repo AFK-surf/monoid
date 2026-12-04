@@ -50,30 +50,30 @@ test "cmdQuote: off by default does not highlight or quote; turning it on draws 
       t.hold_mods(ui::mod_cmd)
       t.move_to(px, py)
       t.run_for(cmd_quote_step_ms)
-      { let __mbt_aa_7952 = cmd_quote_rect_counts(t); let __mbt_aa_7953 = (0, 0); let __mbt_aa_7954 : String = "off by default: no highlight or underline drawn"; if !(__mbt_aa_7952 == __mbt_aa_7953) { panic("assert_eq failed at cmd_quote_wbtest.mbt:36" + ": " + __mbt_aa_7954) } }
+      { let __mbt_aa_7990 = cmd_quote_rect_counts(t); let __mbt_aa_7991 = (0, 0); let __mbt_aa_7992 : String = "off by default: no highlight or underline drawn"; if !(__mbt_aa_7990 == __mbt_aa_7991) { panic("assert_eq failed at cmd_quote_wbtest.mbt:36" + ": " + __mbt_aa_7992) } }
       t.press_at(px, py)
       t.release(px, py)
       t.run_for(cmd_quote_step_ms)
-      { let __mbt_aa_7955 = sfbase::writing(src, draft).quotes.get().length(); let __mbt_aa_7956 = 0; let __mbt_aa_7957 : String = "off by default: no quote added"; if !(__mbt_aa_7955 == __mbt_aa_7956) { panic("assert_eq failed at cmd_quote_wbtest.mbt:40" + ": " + __mbt_aa_7957) } }
+      { let __mbt_aa_7993 = sfbase::writing(src, draft).quotes.get().length(); let __mbt_aa_7994 = 0; let __mbt_aa_7995 : String = "off by default: no quote added"; if !(__mbt_aa_7993 == __mbt_aa_7994) { panic("assert_eq failed at cmd_quote_wbtest.mbt:40" + ": " + __mbt_aa_7995) } }
 
       // Turn on experimental switch cmdQuote.
       t.hold_mods(0)
       exp_set(t, src, ["cmdQuote"], true)
-      { let __mbt_aa_7958 = sfbase::cmd_quote_feature.get(); let __mbt_aa_7959 : String = "cmdQuote signal on"; if !(__mbt_aa_7958) { panic("assertion failed at cmd_quote_wbtest.mbt:45: " + __mbt_aa_7959) } }
+      { let __mbt_aa_7996 = sfbase::cmd_quote_feature.get(); let __mbt_aa_7997 : String = "cmdQuote signal on"; if !(__mbt_aa_7996) { panic("assertion failed at cmd_quote_wbtest.mbt:45: " + __mbt_aa_7997) } }
 
       // Hold Cmd and hover over the first sentence: actually paints tint + underline rects and sets Hand cursor.
       t.hold_mods(ui::mod_cmd)
       t.move_to(px, py)
       t.run_for(cmd_quote_step_ms)
       let (tints, lines) = cmd_quote_rect_counts(t)
-      { let __mbt_aa_7960 = tints >= 1 && lines >= 1; let __mbt_aa_7961 : String = "highlight tint (\{tints}) and underline (\{lines}) painted on Cmd+hover"; if !(__mbt_aa_7960) { panic("assertion failed at cmd_quote_wbtest.mbt:52: " + __mbt_aa_7961) } }
-      { let __mbt_aa_7962 = t.cursor(); let __mbt_aa_7963 = view::Cursor::Hand; let __mbt_aa_7964 : String = "hand cursor while Cmd-hovering sentence"; if !(__mbt_aa_7962 == __mbt_aa_7963) { panic("assert_eq failed at cmd_quote_wbtest.mbt:53" + ": " + __mbt_aa_7964) } }
+      { let __mbt_aa_7998 = tints >= 1 && lines >= 1; let __mbt_aa_7999 : String = "highlight tint (\{tints}) and underline (\{lines}) painted on Cmd+hover"; if !(__mbt_aa_7998) { panic("assertion failed at cmd_quote_wbtest.mbt:52: " + __mbt_aa_7999) } }
+      { let __mbt_aa_8000 = t.cursor(); let __mbt_aa_8001 = view::Cursor::Hand; let __mbt_aa_8002 : String = "hand cursor while Cmd-hovering sentence"; if !(__mbt_aa_8000 == __mbt_aa_8001) { panic("assert_eq failed at cmd_quote_wbtest.mbt:53" + ": " + __mbt_aa_8002) } }
 
       // Releasing Cmd while still hovering over the sentence clears highlight+underline and restores IBeam cursor.
       t.hold_mods(0)
       t.run_for(cmd_quote_step_ms)
-      { let __mbt_aa_7965 = cmd_quote_rect_counts(t); let __mbt_aa_7966 = (0, 0); let __mbt_aa_7967 : String = "releasing Cmd clears highlight and underline"; if !(__mbt_aa_7965 == __mbt_aa_7966) { panic("assert_eq failed at cmd_quote_wbtest.mbt:58" + ": " + __mbt_aa_7967) } }
-      { let __mbt_aa_7968 = t.cursor(); let __mbt_aa_7969 = view::Cursor::IBeam; let __mbt_aa_7970 : String = "releasing Cmd restores IBeam cursor"; if !(__mbt_aa_7968 == __mbt_aa_7969) { panic("assert_eq failed at cmd_quote_wbtest.mbt:59" + ": " + __mbt_aa_7970) } }
+      { let __mbt_aa_8003 = cmd_quote_rect_counts(t); let __mbt_aa_8004 = (0, 0); let __mbt_aa_8005 : String = "releasing Cmd clears highlight and underline"; if !(__mbt_aa_8003 == __mbt_aa_8004) { panic("assert_eq failed at cmd_quote_wbtest.mbt:58" + ": " + __mbt_aa_8005) } }
+      { let __mbt_aa_8006 = t.cursor(); let __mbt_aa_8007 = view::Cursor::IBeam; let __mbt_aa_8008 : String = "releasing Cmd restores IBeam cursor"; if !(__mbt_aa_8006 == __mbt_aa_8007) { panic("assert_eq failed at cmd_quote_wbtest.mbt:59" + ": " + __mbt_aa_8008) } }
 
       // Hold Cmd again and click: adds that exact sentence as a quote in the composer.
       t.hold_mods(ui::mod_cmd)
@@ -82,8 +82,8 @@ test "cmdQuote: off by default does not highlight or quote; turning it on draws 
       t.release(px, py)
       t.run_for(ui::move_most_ms)
       let quotes = sfbase::writing(src, draft).quotes.get()
-      { let __mbt_aa_7971 = quotes.length(); let __mbt_aa_7972 = 1; let __mbt_aa_7973 : String = "one quote added on Cmd+click"; if !(__mbt_aa_7971 == __mbt_aa_7972) { panic("assert_eq failed at cmd_quote_wbtest.mbt:68" + ": " + __mbt_aa_7973) } }
-      { let __mbt_aa_7974 = settings::text(Some(quotes[0]), "text"); let __mbt_aa_7975 = "高度先按 90 估"; let __mbt_aa_7976 : String = "quoted the hovered clause up to the comma"; if !(__mbt_aa_7974 == __mbt_aa_7975) { panic("assert_eq failed at cmd_quote_wbtest.mbt:69" + ": " + __mbt_aa_7976) } }
+      { let __mbt_aa_8009 = quotes.length(); let __mbt_aa_8010 = 1; let __mbt_aa_8011 : String = "one quote added on Cmd+click"; if !(__mbt_aa_8009 == __mbt_aa_8010) { panic("assert_eq failed at cmd_quote_wbtest.mbt:68" + ": " + __mbt_aa_8011) } }
+      { let __mbt_aa_8012 = settings::text(Some(quotes[0]), "text"); let __mbt_aa_8013 = "高度先按 90 估"; let __mbt_aa_8014 : String = "quoted the hovered clause up to the comma"; if !(__mbt_aa_8012 == __mbt_aa_8013) { panic("assert_eq failed at cmd_quote_wbtest.mbt:69" + ": " + __mbt_aa_8014) } }
 
       // Rapid second Cmd+click on the same sentence deduplicates.
       match t.rect_of(para) {
@@ -93,18 +93,18 @@ test "cmdQuote: off by default does not highlight or quote; turning it on draws 
           t.press_at(rx2 + 30.0, ry2 + 8.0)
           t.release(rx2 + 30.0, ry2 + 8.0)
           t.run_for(cmd_quote_step_ms)
-          { let __mbt_aa_7978 = sfbase::writing(src, draft).quotes.get().length(); let __mbt_aa_7979 = 1; let __mbt_aa_7980 : String = "duplicate Cmd+click deduplicated"; if !(__mbt_aa_7978 == __mbt_aa_7979) { panic("assert_eq failed at cmd_quote_wbtest.mbt:79" + ": " + __mbt_aa_7980) } }
+          { let __mbt_aa_8016 = sfbase::writing(src, draft).quotes.get().length(); let __mbt_aa_8017 = 1; let __mbt_aa_8018 : String = "duplicate Cmd+click deduplicated"; if !(__mbt_aa_8016 == __mbt_aa_8017) { panic("assert_eq failed at cmd_quote_wbtest.mbt:79" + ": " + __mbt_aa_8018) } }
           t.hold_mods(0)
           t.run_for(cmd_quote_step_ms)
-          { let __mbt_aa_7981 = cmd_quote_rect_counts(t); let __mbt_aa_7982 = (0, 0); let __mbt_aa_7983 : String = "final Cmd release clears highlight"; if !(__mbt_aa_7981 == __mbt_aa_7982) { panic("assert_eq failed at cmd_quote_wbtest.mbt:82" + ": " + __mbt_aa_7983) } }
+          { let __mbt_aa_8019 = cmd_quote_rect_counts(t); let __mbt_aa_8020 = (0, 0); let __mbt_aa_8021 : String = "final Cmd release clears highlight"; if !(__mbt_aa_8019 == __mbt_aa_8020) { panic("assert_eq failed at cmd_quote_wbtest.mbt:82" + ": " + __mbt_aa_8021) } }
         }
         _ => {
-          { let __mbt_aa_7977 = "target message disappeared after quote"; panic("abort: fail at cmd_quote_wbtest.mbt:73: " + __mbt_aa_7977) }
+          { let __mbt_aa_8015 = "target message disappeared after quote"; panic("abort: fail at cmd_quote_wbtest.mbt:73: " + __mbt_aa_8015) }
         }
       }
     }
     _ => {
-      { let __mbt_aa_7951 = "no target message drawn: " + mbt_compat::arr_map(t.words(), fn(x) { x.0 }).join("|"); panic("abort: fail at cmd_quote_wbtest.mbt:28: " + __mbt_aa_7951) }
+      { let __mbt_aa_7989 = "no target message drawn: " + mbt_compat::arr_map(t.words(), fn(x) { x.0 }).join("|"); panic("abort: fail at cmd_quote_wbtest.mbt:28: " + __mbt_aa_7989) }
     }
   }
 }
@@ -123,16 +123,16 @@ test "cmdQuote: on Windows/Linux (platform=3), Ctrl triggers highlight and click
       t.move_to(px, py)
       t.run_for(cmd_quote_step_ms)
       let (tints, lines) = cmd_quote_rect_counts(t)
-      { let __mbt_aa_7985 = tints >= 1 && lines >= 1; let __mbt_aa_7986 : String = "Ctrl+hover paints highlight (\{tints}) and underline (\{lines})"; if !(__mbt_aa_7985) { panic("assertion failed at cmd_quote_wbtest.mbt:99: " + __mbt_aa_7986) } }
+      { let __mbt_aa_8023 = tints >= 1 && lines >= 1; let __mbt_aa_8024 : String = "Ctrl+hover paints highlight (\{tints}) and underline (\{lines})"; if !(__mbt_aa_8023) { panic("assertion failed at cmd_quote_wbtest.mbt:99: " + __mbt_aa_8024) } }
       t.press_at(px, py)
       t.release(px, py)
       t.run_for(ui::move_most_ms)
       let quotes = sfbase::writing(src, draft).quotes.get()
-      { let __mbt_aa_7987 = quotes.length(); let __mbt_aa_7988 = 1; let __mbt_aa_7989 : String = "Ctrl+click quotes hovered sentence"; if !(__mbt_aa_7987 == __mbt_aa_7988) { panic("assert_eq failed at cmd_quote_wbtest.mbt:104" + ": " + __mbt_aa_7989) } }
-      { let __mbt_aa_7990 = settings::text(Some(quotes[0]), "text"); let __mbt_aa_7991 = "高度先按 90 估"; if !(__mbt_aa_7990 == __mbt_aa_7991) { panic("assert_eq failed at cmd_quote_wbtest.mbt:105") } }
+      { let __mbt_aa_8025 = quotes.length(); let __mbt_aa_8026 = 1; let __mbt_aa_8027 : String = "Ctrl+click quotes hovered sentence"; if !(__mbt_aa_8025 == __mbt_aa_8026) { panic("assert_eq failed at cmd_quote_wbtest.mbt:104" + ": " + __mbt_aa_8027) } }
+      { let __mbt_aa_8028 = settings::text(Some(quotes[0]), "text"); let __mbt_aa_8029 = "高度先按 90 估"; if !(__mbt_aa_8028 == __mbt_aa_8029) { panic("assert_eq failed at cmd_quote_wbtest.mbt:105") } }
     }
     _ => {
-      { let __mbt_aa_7984 = "no target message drawn"; panic("abort: fail at cmd_quote_wbtest.mbt:92: " + __mbt_aa_7984) }
+      { let __mbt_aa_8022 = "no target message drawn"; panic("abort: fail at cmd_quote_wbtest.mbt:92: " + __mbt_aa_8022) }
     }
   }
 }
@@ -155,17 +155,17 @@ test "cmdQuote: manually selected text shows underline when Cmd is pressed (even
       // Move cursor away from the text.
       t.move_to(rx + 20.0, ry + 200.0)
       t.run_for(cmd_quote_step_ms)
-      { let __mbt_aa_7993 = cmd_quote_rect_counts(t).1; let __mbt_aa_7994 = 0; let __mbt_aa_7995 : String = "no underline before pressing Cmd"; if !(__mbt_aa_7993 == __mbt_aa_7994) { panic("assert_eq failed at cmd_quote_wbtest.mbt:126" + ": " + __mbt_aa_7995) } }
+      { let __mbt_aa_8031 = cmd_quote_rect_counts(t).1; let __mbt_aa_8032 = 0; let __mbt_aa_8033 : String = "no underline before pressing Cmd"; if !(__mbt_aa_8031 == __mbt_aa_8032) { panic("assert_eq failed at cmd_quote_wbtest.mbt:126" + ": " + __mbt_aa_8033) } }
 
       // Press Cmd: manually selected text immediately shows the underline even though cursor is away.
       t.hold_mods(ui::mod_cmd)
       t.run_for(cmd_quote_step_ms)
-      { let __mbt_aa_7996 = cmd_quote_rect_counts(t).1 >= 1; let __mbt_aa_7997 : String = "manual selection shows underline when Cmd is pressed"; if !(__mbt_aa_7996) { panic("assertion failed at cmd_quote_wbtest.mbt:131: " + __mbt_aa_7997) } }
+      { let __mbt_aa_8034 = cmd_quote_rect_counts(t).1 >= 1; let __mbt_aa_8035 : String = "manual selection shows underline when Cmd is pressed"; if !(__mbt_aa_8034) { panic("assertion failed at cmd_quote_wbtest.mbt:131: " + __mbt_aa_8035) } }
 
       // Release Cmd: underline disappears while selection remains.
       t.hold_mods(0)
       t.run_for(cmd_quote_step_ms)
-      { let __mbt_aa_7998 = cmd_quote_rect_counts(t).1; let __mbt_aa_7999 = 0; let __mbt_aa_8000 : String = "releasing Cmd clears manual selection underline"; if !(__mbt_aa_7998 == __mbt_aa_7999) { panic("assert_eq failed at cmd_quote_wbtest.mbt:136" + ": " + __mbt_aa_8000) } }
+      { let __mbt_aa_8036 = cmd_quote_rect_counts(t).1; let __mbt_aa_8037 = 0; let __mbt_aa_8038 : String = "releasing Cmd clears manual selection underline"; if !(__mbt_aa_8036 == __mbt_aa_8037) { panic("assert_eq failed at cmd_quote_wbtest.mbt:136" + ": " + __mbt_aa_8038) } }
 
       // Press Cmd and click on the manually selected text: quotes the selected substring.
       t.hold_mods(ui::mod_cmd)
@@ -175,12 +175,12 @@ test "cmdQuote: manually selected text shows underline when Cmd is pressed (even
       t.release(rx + 60.0, y)
       t.run_for(ui::move_most_ms)
       let quotes = sfbase::writing(src, draft).quotes.get()
-      { let __mbt_aa_8001 = quotes.length(); let __mbt_aa_8002 = 1; let __mbt_aa_8003 : String = "Cmd+click on manual selection quotes it"; if !(__mbt_aa_8001 == __mbt_aa_8002) { panic("assert_eq failed at cmd_quote_wbtest.mbt:146" + ": " + __mbt_aa_8003) } }
-      { let __mbt_aa_8004 = settings::text(Some(quotes[0]), "text") != ""; let __mbt_aa_8005 : String = "quoted text is non-empty"; if !(__mbt_aa_8004) { panic("assertion failed at cmd_quote_wbtest.mbt:147: " + __mbt_aa_8005) } }
-      { let __mbt_aa_8006 = mbt_compat::utf16_len(settings::text(Some(quotes[0]), "text")) < mbt_compat::utf16_len("高度先按 90 估，量过一次就记住。"); let __mbt_aa_8007 : String = "quoted custom substring rather than full sentence"; if !(__mbt_aa_8006) { panic("assertion failed at cmd_quote_wbtest.mbt:148: " + __mbt_aa_8007) } }
+      { let __mbt_aa_8039 = quotes.length(); let __mbt_aa_8040 = 1; let __mbt_aa_8041 : String = "Cmd+click on manual selection quotes it"; if !(__mbt_aa_8039 == __mbt_aa_8040) { panic("assert_eq failed at cmd_quote_wbtest.mbt:146" + ": " + __mbt_aa_8041) } }
+      { let __mbt_aa_8042 = settings::text(Some(quotes[0]), "text") != ""; let __mbt_aa_8043 : String = "quoted text is non-empty"; if !(__mbt_aa_8042) { panic("assertion failed at cmd_quote_wbtest.mbt:147: " + __mbt_aa_8043) } }
+      { let __mbt_aa_8044 = mbt_compat::utf16_len(settings::text(Some(quotes[0]), "text")) < mbt_compat::utf16_len("高度先按 90 估，量过一次就记住。"); let __mbt_aa_8045 : String = "quoted custom substring rather than full sentence"; if !(__mbt_aa_8044) { panic("assertion failed at cmd_quote_wbtest.mbt:148: " + __mbt_aa_8045) } }
     }
     _ => {
-      { let __mbt_aa_7992 = "no target message drawn"; panic("abort: fail at cmd_quote_wbtest.mbt:115: " + __mbt_aa_7992) }
+      { let __mbt_aa_8030 = "no target message drawn"; panic("abort: fail at cmd_quote_wbtest.mbt:115: " + __mbt_aa_8030) }
     }
   }
 }
@@ -213,8 +213,8 @@ test "cmdQuote: a ⌘-drag picks whole words, the word under the press kept; wit
       if mbt_compat::str_find(para, words) is Some(a) && words != "" {
 
         let b = a + mbt_compat::utf16_len(words)
-        { let __mbt_aa_8010 = ui::word_at(para, a).0; let __mbt_aa_8011 = a; let __mbt_aa_8012 : String = "the pick begins where a word does: \{words}"; if !(__mbt_aa_8010 == __mbt_aa_8011) { panic("assert_eq failed at cmd_quote_wbtest.mbt:178" + ": " + __mbt_aa_8012) } }
-        { let __mbt_aa_8013 = ui::word_at(para, b - 1).1; let __mbt_aa_8014 = b; let __mbt_aa_8015 : String = "the pick ends where a word does: \{words}"; if !(__mbt_aa_8013 == __mbt_aa_8014) { panic("assert_eq failed at cmd_quote_wbtest.mbt:179" + ": " + __mbt_aa_8015) } }
+        { let __mbt_aa_8048 = ui::word_at(para, a).0; let __mbt_aa_8049 = a; let __mbt_aa_8050 : String = "the pick begins where a word does: \{words}"; if !(__mbt_aa_8048 == __mbt_aa_8049) { panic("assert_eq failed at cmd_quote_wbtest.mbt:178" + ": " + __mbt_aa_8050) } }
+        { let __mbt_aa_8051 = ui::word_at(para, b - 1).1; let __mbt_aa_8052 = b; let __mbt_aa_8053 : String = "the pick ends where a word does: \{words}"; if !(__mbt_aa_8051 == __mbt_aa_8052) { panic("assert_eq failed at cmd_quote_wbtest.mbt:179" + ": " + __mbt_aa_8053) } }
         t.hold_mods(0)
         t.press_at(rx + rw / 2.0, ry + 200.0)
         t.release(rx + rw / 2.0, ry + 200.0)
@@ -230,14 +230,14 @@ test "cmdQuote: a ⌘-drag picks whole words, the word under the press kept; wit
         t.run_for(cmd_quote_step_ms)
         t.release(x2, y)
         t.run_for(cmd_quote_step_ms)
-        { let __mbt_aa_8016 = ui::picked_words(); let __mbt_aa_8017 = "高度先按 90 估，量过一次就记住。深色模式我一起看。"; if !(__mbt_aa_8016 == __mbt_aa_8017) { panic("assert_eq failed at cmd_quote_wbtest.mbt:195") } }
+        { let __mbt_aa_8054 = ui::picked_words(); let __mbt_aa_8055 = "高度先按 90 估，量过一次就记住。深色模式我一起看。"; if !(__mbt_aa_8054 == __mbt_aa_8055) { panic("assert_eq failed at cmd_quote_wbtest.mbt:195") } }
         t.hold_mods(0)
         t.run_for(cmd_quote_step_ms)
-        { let __mbt_aa_8018 = sfbase::writing(src, "ws1/st1:s-c1").quotes.get().length(); let __mbt_aa_8019 = 0; let __mbt_aa_8020 : String = "a drag quotes nothing by itself"; if !(__mbt_aa_8018 == __mbt_aa_8019) { panic("assert_eq failed at cmd_quote_wbtest.mbt:198" + ": " + __mbt_aa_8020) } }
-      } else { { let __mbt_aa_8009 = "⌘-drag picked \{words}, not in the message"; panic("abort: fail at cmd_quote_wbtest.mbt:176: " + __mbt_aa_8009) } }
+        { let __mbt_aa_8056 = sfbase::writing(src, "ws1/st1:s-c1").quotes.get().length(); let __mbt_aa_8057 = 0; let __mbt_aa_8058 : String = "a drag quotes nothing by itself"; if !(__mbt_aa_8056 == __mbt_aa_8057) { panic("assert_eq failed at cmd_quote_wbtest.mbt:198" + ": " + __mbt_aa_8058) } }
+      } else { { let __mbt_aa_8047 = "⌘-drag picked \{words}, not in the message"; panic("abort: fail at cmd_quote_wbtest.mbt:176: " + __mbt_aa_8047) } }
     }
     _ => {
-      { let __mbt_aa_8008 = "no target message drawn"; panic("abort: fail at cmd_quote_wbtest.mbt:161: " + __mbt_aa_8008) }
+      { let __mbt_aa_8046 = "no target message drawn"; panic("abort: fail at cmd_quote_wbtest.mbt:161: " + __mbt_aa_8046) }
     }
   }
 }

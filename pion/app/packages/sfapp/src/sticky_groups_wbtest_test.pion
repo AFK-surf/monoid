@@ -81,30 +81,30 @@ test "flat mode zero intrusion: no sticky chrome and normal scroll behavior on s
   sticky_scroll_by(ts, 195.0, 400.0, 260.0)
   // In flat mode, "今天" scrolls off freely with the list (does not stick at top edge)
   match sticky_heading_y(ts, "今天") {
-    Some(y1) => { let __mbt_aa_28660 = y1 < y0 - 100.0; let __mbt_aa_28661 : String = "flat heading should scroll freely: y0=\{mbt_compat::double_to_string(y0)}, y1=\{mbt_compat::double_to_string(y1)}"; if !(__mbt_aa_28660) { panic("assertion failed at sticky_groups_wbtest.mbt:65: " + __mbt_aa_28661) } }
+    Some(y1) => { let __mbt_aa_28698 = y1 < y0 - 100.0; let __mbt_aa_28699 : String = "flat heading should scroll freely: y0=\{mbt_compat::double_to_string(y0)}, y1=\{mbt_compat::double_to_string(y1)}"; if !(__mbt_aa_28698) { panic("assertion failed at sticky_groups_wbtest.mbt:65: " + __mbt_aa_28699) } }
     Option::None => ()
   }
-  { let __mbt_aa_28662 = ts.audit(); if !(__mbt_aa_28662 == []) { panic("assert_eq failed at sticky_groups_wbtest.mbt:68") } }
+  { let __mbt_aa_28700 = ts.audit(); if !(__mbt_aa_28700 == []) { panic("assert_eq failed at sticky_groups_wbtest.mbt:68") } }
   ts.assert_idle()
 
   // Large screen flat mode
   let tl = sticky_tester("home", 1280.0, 800.0, 0)
-  { let __mbt_aa_28663 = sticky_desk_audit(tl); if !(__mbt_aa_28663 == []) { panic("assert_eq failed at sticky_groups_wbtest.mbt:73") } }
+  { let __mbt_aa_28701 = sticky_desk_audit(tl); if !(__mbt_aa_28701 == []) { panic("assert_eq failed at sticky_groups_wbtest.mbt:73") } }
   tl.assert_idle()
 }
 
 ///|
 test "large screen (h>=720): bidirectional 2+2 stacking, zero floating overflow pills, Above/Below jump without collapse, Active sticky collapse" {
   let t = sticky_tester("projects-sticky", 1280.0, 800.0, 0)
-  { let __mbt_aa_28664 = sticky_desk_audit(t); if !(__mbt_aa_28664 == []) { panic("assert_eq failed at sticky_groups_wbtest.mbt:80") } }
+  { let __mbt_aa_28702 = sticky_desk_audit(t); if !(__mbt_aa_28702 == []) { panic("assert_eq failed at sticky_groups_wbtest.mbt:80") } }
 
   // Mid-scroll so top has Above + Active (2 rows) and bottom has Below (2 rows)
   sticky_scroll_by(t, 150.0, 400.0, 620.0)
-  { let __mbt_aa_28665 = sticky_desk_audit(t); if !(__mbt_aa_28665 == []) { panic("assert_eq failed at sticky_groups_wbtest.mbt:84") } }
+  { let __mbt_aa_28703 = sticky_desk_audit(t); if !(__mbt_aa_28703 == []) { panic("assert_eq failed at sticky_groups_wbtest.mbt:84") } }
 
   // Verify no floating "+N" pill overlays chat rows on desktop
   for s in t.semantics() {
-    { let __mbt_aa_28666 = !s.hidden && s.role is view::Role::Button && s.label.contains("个分组"); let __mbt_aa_28667 : String = "desktop must not float overflow pills over chat rows"; if __mbt_aa_28666 { panic("assertion failed at sticky_groups_wbtest.mbt:88: " + __mbt_aa_28667) } }
+    { let __mbt_aa_28704 = !s.hidden && s.role is view::Role::Button && s.label.contains("个分组"); let __mbt_aa_28705 : String = "desktop must not float overflow pills over chat rows"; if __mbt_aa_28704 { panic("assertion failed at sticky_groups_wbtest.mbt:88: " + __mbt_aa_28705) } }
   }
 
   let top_groups = ["未归类", "alpha-api", "board", "design-system", "infra-ops", "mobile-shell", "monoid", "release-qa"]
@@ -117,12 +117,12 @@ test "large screen (h>=720): bidirectional 2+2 stacking, zero floating overflow 
       }
     }
   }
-  { let __mbt_aa_28668 = visible_heads.length() >= 4; let __mbt_aa_28669 : String = "expected >= 4 visible group headers at mid-scroll, got \{visible_heads.length()}"; if !(__mbt_aa_28668) { panic("assertion failed at sticky_groups_wbtest.mbt:101: " + __mbt_aa_28669) } }
+  { let __mbt_aa_28706 = visible_heads.length() >= 4; let __mbt_aa_28707 : String = "expected >= 4 visible group headers at mid-scroll, got \{visible_heads.length()}"; if !(__mbt_aa_28706) { panic("assertion failed at sticky_groups_wbtest.mbt:101: " + __mbt_aa_28707) } }
   mbt_compat::arr_sort_by(visible_heads, fn(a, b) { a.1 .1.compare(b.1 .1) })
   for i in 1..<visible_heads.length() {
     let prev = visible_heads[i - 1]
     let cur = visible_heads[i]
-    { let __mbt_aa_28670 = prev.1 .1 + prev.1 .3 <= cur.1 .1 + 0.5; let __mbt_aa_28671 : String = "sticky headers overlapped: \{prev.0} (\{mbt_compat::double_to_string(prev.1 .1)}+\{mbt_compat::double_to_string(prev.1 .3)}) vs \{cur.0} (\{mbt_compat::double_to_string(cur.1 .1)})"; if !(__mbt_aa_28670) { panic("assertion failed at sticky_groups_wbtest.mbt:106: " + __mbt_aa_28671) } }
+    { let __mbt_aa_28708 = prev.1 .1 + prev.1 .3 <= cur.1 .1 + 0.5; let __mbt_aa_28709 : String = "sticky headers overlapped: \{prev.0} (\{mbt_compat::double_to_string(prev.1 .1)}+\{mbt_compat::double_to_string(prev.1 .3)}) vs \{cur.0} (\{mbt_compat::double_to_string(cur.1 .1)})"; if !(__mbt_aa_28708) { panic("assertion failed at sticky_groups_wbtest.mbt:106: " + __mbt_aa_28709) } }
   }
 
   // Click the topmost Above header -> bring_section scrolls back to it, and its collapsed state MUST remain false!
@@ -131,9 +131,9 @@ test "large screen (h>=720): bidirectional 2+2 stacking, zero floating overflow 
   t.tap(above_rect.0 + above_rect.2 / 2.0, above_rect.1 + above_rect.3 / 2.0)
   t.run_for(ui::move_most_ms * 3.0)
   let above_btn_after = mbt_compat::arr_iter(t.semantics()).find_first(fn(s) { !s.hidden && s.role is view::Role::Button && s.label.starts_with(above_name + " ") })
-  { let __mbt_aa_28672 = above_btn_after is Some(_); let __mbt_aa_28673 : String = "Above header \{above_name} still visible after bring_section"; if !(__mbt_aa_28672) { panic("assertion failed at sticky_groups_wbtest.mbt:118: " + __mbt_aa_28673) } }
-  { let __mbt_aa_28674 = mbt_compat::opt_unwrap(above_btn_after).expanded; let __mbt_aa_28675 : String = "clicking Above header must NOT toggle collapse"; if !(__mbt_aa_28674 == Some(true)) { panic("assert_eq failed at sticky_groups_wbtest.mbt:119" + ": " + __mbt_aa_28675) } }
-  { let __mbt_aa_28676 = sticky_desk_audit(t); if !(__mbt_aa_28676 == []) { panic("assert_eq failed at sticky_groups_wbtest.mbt:120") } }
+  { let __mbt_aa_28710 = above_btn_after is Some(_); let __mbt_aa_28711 : String = "Above header \{above_name} still visible after bring_section"; if !(__mbt_aa_28710) { panic("assertion failed at sticky_groups_wbtest.mbt:118: " + __mbt_aa_28711) } }
+  { let __mbt_aa_28712 = mbt_compat::opt_unwrap(above_btn_after).expanded; let __mbt_aa_28713 : String = "clicking Above header must NOT toggle collapse"; if !(__mbt_aa_28712 == Some(true)) { panic("assert_eq failed at sticky_groups_wbtest.mbt:119" + ": " + __mbt_aa_28713) } }
+  { let __mbt_aa_28714 = sticky_desk_audit(t); if !(__mbt_aa_28714 == []) { panic("assert_eq failed at sticky_groups_wbtest.mbt:120") } }
 
   // Click a Below stacked header -> bring_section scrolls cleanly to it with zero overshoot and without collapsing!
   let below_btn = mbt_compat::arr_iter(t.semantics()).find_first(fn(s) {
@@ -143,13 +143,13 @@ test "large screen (h>=720): bidirectional 2+2 stacking, zero floating overflow 
     t.tap(bb.rect.0 + bb.rect.2 / 2.0, bb.rect.1 + bb.rect.3 / 2.0)
     t.run_for(ui::move_most_ms * 3.0)
     let after = mbt_compat::arr_iter(t.semantics()).find_first(fn(s) { !s.hidden && s.role is view::Role::Button && s.label.starts_with("release-qa ") })
-    { let __mbt_aa_28677 = after is Some(_); let __mbt_aa_28678 : String = "Below header release-qa visible after bring_section"; if !(__mbt_aa_28677) { panic("assertion failed at sticky_groups_wbtest.mbt:130: " + __mbt_aa_28678) } }
-    { let __mbt_aa_28679 = mbt_compat::opt_unwrap(after).expanded; let __mbt_aa_28680 : String = "clicking Below header must NOT toggle collapse"; if !(__mbt_aa_28679 == Some(true)) { panic("assert_eq failed at sticky_groups_wbtest.mbt:131" + ": " + __mbt_aa_28680) } }
-    { let __mbt_aa_28681 = mbt_compat::opt_unwrap(after).rect.1 < 400.0; let __mbt_aa_28682 : String = "Below header scrolled into upper viewport: \{mbt_compat::double_to_string(mbt_compat::opt_unwrap(after).rect.1)}"; if !(__mbt_aa_28681) { panic("assertion failed at sticky_groups_wbtest.mbt:132: " + __mbt_aa_28682) } }
+    { let __mbt_aa_28715 = after is Some(_); let __mbt_aa_28716 : String = "Below header release-qa visible after bring_section"; if !(__mbt_aa_28715) { panic("assertion failed at sticky_groups_wbtest.mbt:130: " + __mbt_aa_28716) } }
+    { let __mbt_aa_28717 = mbt_compat::opt_unwrap(after).expanded; let __mbt_aa_28718 : String = "clicking Below header must NOT toggle collapse"; if !(__mbt_aa_28717 == Some(true)) { panic("assert_eq failed at sticky_groups_wbtest.mbt:131" + ": " + __mbt_aa_28718) } }
+    { let __mbt_aa_28719 = mbt_compat::opt_unwrap(after).rect.1 < 400.0; let __mbt_aa_28720 : String = "Below header scrolled into upper viewport: \{mbt_compat::double_to_string(mbt_compat::opt_unwrap(after).rect.1)}"; if !(__mbt_aa_28719) { panic("assertion failed at sticky_groups_wbtest.mbt:132: " + __mbt_aa_28720) } }
     // First row of release-qa must remain intact below the header (zero overshoot!)
     match t.rect_of("发布前夜间回归失败排查") {
       Some((_, ry, _, _)) =>
-      { let __mbt_aa_28683 = ry >= mbt_compat::opt_unwrap(after).rect.1 + mbt_compat::opt_unwrap(after).rect.3 - 1.0; let __mbt_aa_28684 : String = "bring_section overshot first row of release-qa: head_bot=\{mbt_compat::double_to_string(mbt_compat::opt_unwrap(after).rect.1 + mbt_compat::opt_unwrap(after).rect.3)}, row_y=\{mbt_compat::double_to_string(ry)}"; if !(__mbt_aa_28683) { panic("assertion failed at sticky_groups_wbtest.mbt:136: " + __mbt_aa_28684) } }
+      { let __mbt_aa_28721 = ry >= mbt_compat::opt_unwrap(after).rect.1 + mbt_compat::opt_unwrap(after).rect.3 - 1.0; let __mbt_aa_28722 : String = "bring_section overshot first row of release-qa: head_bot=\{mbt_compat::double_to_string(mbt_compat::opt_unwrap(after).rect.1 + mbt_compat::opt_unwrap(after).rect.3)}, row_y=\{mbt_compat::double_to_string(ry)}"; if !(__mbt_aa_28721) { panic("assertion failed at sticky_groups_wbtest.mbt:136: " + __mbt_aa_28722) } }
       Option::None => ()
     }
   }
@@ -162,9 +162,9 @@ test "large screen (h>=720): bidirectional 2+2 stacking, zero floating overflow 
   t.tap(active_btn.rect.0 + active_btn.rect.2 / 2.0, active_btn.rect.1 + active_btn.rect.3 / 2.0)
   t.run_for(ui::move_most_ms * 3.0)
   let active_after = mbt_compat::opt_unwrap(mbt_compat::arr_iter(t.semantics()).find_first(fn(s) { !s.hidden && s.role is view::Role::Button && s.label.starts_with("未归类 ") }))
-  { let __mbt_aa_28685 = active_after.expanded; let __mbt_aa_28686 : String = "clicking Active header must collapse it"; if !(__mbt_aa_28685 == Some(false)) { panic("assert_eq failed at sticky_groups_wbtest.mbt:152" + ": " + __mbt_aa_28686) } }
-  { let __mbt_aa_28687 = (active_after.rect.1 - y_before).abs() <= 1.0; let __mbt_aa_28688 : String = "Active header jumped on collapse: \{mbt_compat::double_to_string(y_before)} -> \{mbt_compat::double_to_string(active_after.rect.1)}"; if !(__mbt_aa_28687) { panic("assertion failed at sticky_groups_wbtest.mbt:153: " + __mbt_aa_28688) } }
-  { let __mbt_aa_28689 = sticky_desk_audit(t); if !(__mbt_aa_28689 == []) { panic("assert_eq failed at sticky_groups_wbtest.mbt:154") } }
+  { let __mbt_aa_28723 = active_after.expanded; let __mbt_aa_28724 : String = "clicking Active header must collapse it"; if !(__mbt_aa_28723 == Some(false)) { panic("assert_eq failed at sticky_groups_wbtest.mbt:152" + ": " + __mbt_aa_28724) } }
+  { let __mbt_aa_28725 = (active_after.rect.1 - y_before).abs() <= 1.0; let __mbt_aa_28726 : String = "Active header jumped on collapse: \{mbt_compat::double_to_string(y_before)} -> \{mbt_compat::double_to_string(active_after.rect.1)}"; if !(__mbt_aa_28725) { panic("assertion failed at sticky_groups_wbtest.mbt:153: " + __mbt_aa_28726) } }
+  { let __mbt_aa_28727 = sticky_desk_audit(t); if !(__mbt_aa_28727 == []) { panic("assert_eq failed at sticky_groups_wbtest.mbt:154") } }
   t.assert_idle()
 }
 
@@ -176,8 +176,8 @@ test "short desktop window (h<720): degrades bottom stack to 2+1 with zero overl
   let bot_heads = mbt_compat::arr_filter(t.semantics(), fn(s) {
     !s.hidden && s.role is view::Role::Button && s.rect.0 < 320.0 && s.rect.1 > 510.0 && s.expanded is Some(_)
   })
-  { let __mbt_aa_28690 = bot_heads.length() <= 1; let __mbt_aa_28691 : String = "h=620 (<720) must degrade bot_cap to 1, got \{bot_heads.length()}"; if !(__mbt_aa_28690) { panic("assertion failed at sticky_groups_wbtest.mbt:166: " + __mbt_aa_28691) } }
-  { let __mbt_aa_28692 = sticky_desk_audit(t); if !(__mbt_aa_28692 == []) { panic("assert_eq failed at sticky_groups_wbtest.mbt:167") } }
+  { let __mbt_aa_28728 = bot_heads.length() <= 1; let __mbt_aa_28729 : String = "h=620 (<720) must degrade bot_cap to 1, got \{bot_heads.length()}"; if !(__mbt_aa_28728) { panic("assertion failed at sticky_groups_wbtest.mbt:166: " + __mbt_aa_28729) } }
+  { let __mbt_aa_28730 = sticky_desk_audit(t); if !(__mbt_aa_28730 == []) { panic("assert_eq failed at sticky_groups_wbtest.mbt:167") } }
   t.assert_idle()
 }
 
@@ -186,8 +186,8 @@ test "small screen (Whole 390x844): persistent bottom-left Liquid Glass group pi
   let t = sticky_tester("projects-sticky", 390.0, 844.0, 2)
   // At scroll = 0: persistent bottom-left group pill is immediately visible showing the topmost group ("未归类")
   let top_pill = sticky_find_floating_pill(t, "未归类")
-  { let __mbt_aa_28693 = top_pill is Some(_); let __mbt_aa_28694 : String = "expected persistent bottom-left group pill at scroll=0 showing topmost group"; if !(__mbt_aa_28693) { panic("assertion failed at sticky_groups_wbtest.mbt:176: " + __mbt_aa_28694) } }
-  { let __mbt_aa_28695 = t.audit(); if !(__mbt_aa_28695 == []) { panic("assert_eq failed at sticky_groups_wbtest.mbt:177") } }
+  { let __mbt_aa_28731 = top_pill is Some(_); let __mbt_aa_28732 : String = "expected persistent bottom-left group pill at scroll=0 showing topmost group"; if !(__mbt_aa_28731) { panic("assertion failed at sticky_groups_wbtest.mbt:176: " + __mbt_aa_28732) } }
+  { let __mbt_aa_28733 = t.audit(); if !(__mbt_aa_28733 == []) { panic("assert_eq failed at sticky_groups_wbtest.mbt:177") } }
 
   // Scroll deep into "board"
   sticky_scroll_by(t, 195.0, 400.0, 360.0)
@@ -196,16 +196,16 @@ test "small screen (Whole 390x844): persistent bottom-left Liquid Glass group pi
   let bot_group_heads = mbt_compat::arr_filter(t.semantics(), fn(s) {
     !s.hidden && s.role is view::Role::Button && s.expanded is Some(_) && s.rect.1 > 700.0 && s.rect.1 + s.rect.3 <= 844.0 - 22.0 - bar_track
   })
-  { let __mbt_aa_28696 = bot_group_heads.length(); let __mbt_aa_28697 = 0; let __mbt_aa_28698 : String = "small screen must have 0 bottom stacked headers"; if !(__mbt_aa_28696 == __mbt_aa_28697) { panic("assert_eq failed at sticky_groups_wbtest.mbt:186" + ": " + __mbt_aa_28698) } }
+  { let __mbt_aa_28734 = bot_group_heads.length(); let __mbt_aa_28735 = 0; let __mbt_aa_28736 : String = "small screen must have 0 bottom stacked headers"; if !(__mbt_aa_28734 == __mbt_aa_28735) { panic("assert_eq failed at sticky_groups_wbtest.mbt:186" + ": " + __mbt_aa_28736) } }
   // Compact left-aligned Liquid Glass floating pill sits cleanly above the bottom tab bar
   let pill = sticky_find_floating_pill(t, "board")
-  { let __mbt_aa_28699 = pill is Some(_); let __mbt_aa_28700 : String = "expected bottom-left floating Liquid Glass group pill for 'board'"; if !(__mbt_aa_28699) { panic("assertion failed at sticky_groups_wbtest.mbt:189: " + __mbt_aa_28700) } }
+  { let __mbt_aa_28737 = pill is Some(_); let __mbt_aa_28738 : String = "expected bottom-left floating Liquid Glass group pill for 'board'"; if !(__mbt_aa_28737) { panic("assertion failed at sticky_groups_wbtest.mbt:189: " + __mbt_aa_28738) } }
   let pr = mbt_compat::opt_unwrap(pill)
-  { let __mbt_aa_28701 = (pr.0 - bar_inset_edge).abs() <= 1.0; let __mbt_aa_28702 : String = "floating pill must align flush with bottom tab bar left: x=\{mbt_compat::double_to_string(pr.0)}"; if !(__mbt_aa_28701) { panic("assertion failed at sticky_groups_wbtest.mbt:191: " + __mbt_aa_28702) } }
-  { let __mbt_aa_28703 = pr.3 >= 44.0; let __mbt_aa_28704 : String = "floating pill touch target must be >= 44pt tall: h=\{mbt_compat::double_to_string(pr.3)}"; if !(__mbt_aa_28703) { panic("assertion failed at sticky_groups_wbtest.mbt:192: " + __mbt_aa_28704) } }
+  { let __mbt_aa_28739 = (pr.0 - bar_inset_edge).abs() <= 1.0; let __mbt_aa_28740 : String = "floating pill must align flush with bottom tab bar left: x=\{mbt_compat::double_to_string(pr.0)}"; if !(__mbt_aa_28739) { panic("assertion failed at sticky_groups_wbtest.mbt:191: " + __mbt_aa_28740) } }
+  { let __mbt_aa_28741 = pr.3 >= 44.0; let __mbt_aa_28742 : String = "floating pill touch target must be >= 44pt tall: h=\{mbt_compat::double_to_string(pr.3)}"; if !(__mbt_aa_28741) { panic("assertion failed at sticky_groups_wbtest.mbt:192: " + __mbt_aa_28742) } }
   let bar_top = 844.0 - bar_top_from_foot()
-  { let __mbt_aa_28705 = pr.1 + pr.3 <= bar_top - 4.0 && pr.1 + pr.3 >= bar_top - 16.0; let __mbt_aa_28706 : String = "floating pill must sit cleanly above bottom tab bar (bar_top=\{mbt_compat::double_to_string(bar_top)}): y=\{mbt_compat::double_to_string(pr.1)} h=\{mbt_compat::double_to_string(pr.3)}"; if !(__mbt_aa_28705) { panic("assertion failed at sticky_groups_wbtest.mbt:194: " + __mbt_aa_28706) } }
-  { let __mbt_aa_28707 = t.audit(); if !(__mbt_aa_28707 == []) { panic("assert_eq failed at sticky_groups_wbtest.mbt:198") } }
+  { let __mbt_aa_28743 = pr.1 + pr.3 <= bar_top - 4.0 && pr.1 + pr.3 >= bar_top - 16.0; let __mbt_aa_28744 : String = "floating pill must sit cleanly above bottom tab bar (bar_top=\{mbt_compat::double_to_string(bar_top)}): y=\{mbt_compat::double_to_string(pr.1)} h=\{mbt_compat::double_to_string(pr.3)}"; if !(__mbt_aa_28743) { panic("assertion failed at sticky_groups_wbtest.mbt:194: " + __mbt_aa_28744) } }
+  { let __mbt_aa_28745 = t.audit(); if !(__mbt_aa_28745 == []) { panic("assert_eq failed at sticky_groups_wbtest.mbt:198") } }
 
   // Sweep scrolling through subsequent groups: the persistent bottom-left pill must stay continuously visible
   // on every scroll step (never flickering on/off mid-scroll) while tracking active groups.
@@ -221,14 +221,14 @@ test "small screen (Whole 390x844): persistent bottom-left Liquid Glass group pi
       s.rect.2 <= 230.0 &&
       s.label.contains(" ")
     })
-    { let __mbt_aa_28708 = any_pill is Some(_); let __mbt_aa_28709 : String = "persistent bottom-left pill must remain continuously visible while scrolling"; if !(__mbt_aa_28708) { panic("assertion failed at sticky_groups_wbtest.mbt:214: " + __mbt_aa_28709) } }
+    { let __mbt_aa_28746 = any_pill is Some(_); let __mbt_aa_28747 : String = "persistent bottom-left pill must remain continuously visible while scrolling"; if !(__mbt_aa_28746) { panic("assertion failed at sticky_groups_wbtest.mbt:214: " + __mbt_aa_28747) } }
   }
 
   // Scroll back to "board" for touch & jump assertions
   sticky_scroll_by(t, 195.0, 400.0, -2000.0)
   sticky_scroll_by(t, 195.0, 400.0, 360.0)
   let pill = sticky_find_floating_pill(t, "board")
-  { let __mbt_aa_28710 = pill is Some(_); let __mbt_aa_28711 : String = "expected bottom-left floating pill restored for 'board'"; if !(__mbt_aa_28710) { panic("assertion failed at sticky_groups_wbtest.mbt:221: " + __mbt_aa_28711) } }
+  { let __mbt_aa_28748 = pill is Some(_); let __mbt_aa_28749 : String = "expected bottom-left floating pill restored for 'board'"; if !(__mbt_aa_28748) { panic("assertion failed at sticky_groups_wbtest.mbt:221: " + __mbt_aa_28749) } }
   let pr = mbt_compat::opt_unwrap(pill)
 
   // Verify real finger touches across the entire 44pt vertical span (top edge, center, bottom edge) hit the pill
@@ -238,7 +238,7 @@ test "small screen (Whole 390x844): persistent bottom-left Liquid Glass group pi
     t.touch(0, cx, pr.1 + dy)
     t.touch(2, cx, pr.1 + dy)
     t.run_for(ui::move_most_ms * 2.0)
-    { let __mbt_aa_28712 = t.find("release-qa  4") is Some(_); let __mbt_aa_28713 : String = "expected pill touch at dy=\{mbt_compat::double_to_string(dy)} to open group-jump sheet"; if !(__mbt_aa_28712) { panic("assertion failed at sticky_groups_wbtest.mbt:231: " + __mbt_aa_28713) } }
+    { let __mbt_aa_28750 = t.find("release-qa  4") is Some(_); let __mbt_aa_28751 : String = "expected pill touch at dy=\{mbt_compat::double_to_string(dy)} to open group-jump sheet"; if !(__mbt_aa_28750) { panic("assertion failed at sticky_groups_wbtest.mbt:231: " + __mbt_aa_28751) } }
     t.back()
     t.run_for(ui::move_most_ms * 2.0)
   }
@@ -246,24 +246,24 @@ test "small screen (Whole 390x844): persistent bottom-left Liquid Glass group pi
   // Tap center of bottom-left Liquid Glass pill -> opens native group-jump sheet listing all groups
   t.tap(cx, pr.1 + pr.3 / 2.0)
   t.run_for(ui::move_most_ms * 2.0)
-  { let __mbt_aa_28714 = t.find("release-qa  4") is Some(_); let __mbt_aa_28715 : String = "group-jump sheet must list release-qa"; if !(__mbt_aa_28714) { panic("assertion failed at sticky_groups_wbtest.mbt:239: " + __mbt_aa_28715) } }
+  { let __mbt_aa_28752 = t.find("release-qa  4") is Some(_); let __mbt_aa_28753 : String = "group-jump sheet must list release-qa"; if !(__mbt_aa_28752) { panic("assertion failed at sticky_groups_wbtest.mbt:239: " + __mbt_aa_28753) } }
   // Tap release-qa in sheet -> closes sheet and glides cleanly to release-qa with ZERO overshoot!
   t.tap_text("release-qa  4")
   t.run_for(ui::move_most_ms * 5.0)
   let rq_head = mbt_compat::arr_iter(t.semantics()).find_first(fn(s) { !s.hidden && s.role is view::Role::Button && s.expanded is Some(_) && s.label.starts_with("release-qa ") })
-  { let __mbt_aa_28716 = rq_head is Some(_); let __mbt_aa_28717 : String = "release-qa in-flow heading must be visible after jump"; if !(__mbt_aa_28716) { panic("assertion failed at sticky_groups_wbtest.mbt:244: " + __mbt_aa_28717) } }
+  { let __mbt_aa_28754 = rq_head is Some(_); let __mbt_aa_28755 : String = "release-qa in-flow heading must be visible after jump"; if !(__mbt_aa_28754) { panic("assertion failed at sticky_groups_wbtest.mbt:244: " + __mbt_aa_28755) } }
   let rqr = mbt_compat::opt_unwrap(rq_head).rect
-  { let __mbt_aa_28718 = rqr.1 >= 54.0 && rqr.1 <= 70.0; let __mbt_aa_28719 : String = "release-qa heading landed cleanly below top glass bar: y=\{mbt_compat::double_to_string(rqr.1)}"; if !(__mbt_aa_28718) { panic("assertion failed at sticky_groups_wbtest.mbt:246: " + __mbt_aa_28719) } }
+  { let __mbt_aa_28756 = rqr.1 >= 54.0 && rqr.1 <= 70.0; let __mbt_aa_28757 : String = "release-qa heading landed cleanly below top glass bar: y=\{mbt_compat::double_to_string(rqr.1)}"; if !(__mbt_aa_28756) { panic("assertion failed at sticky_groups_wbtest.mbt:246: " + __mbt_aa_28757) } }
   match t.rect_of("发布前夜间回归失败排查") {
     Some((_, ry, _, _)) =>
-    { let __mbt_aa_28720 = ry >= rqr.1 + rqr.3 - 1.0; let __mbt_aa_28721 : String = "menu jump overshot release-qa first row: head_bot=\{mbt_compat::double_to_string(rqr.1 + rqr.3)}, row_y=\{mbt_compat::double_to_string(ry)}"; if !(__mbt_aa_28720) { panic("assertion failed at sticky_groups_wbtest.mbt:249: " + __mbt_aa_28721) } }
-    Option::None => { let __mbt_aa_28722 = "first chat row of release-qa must be visible after jump"; panic("abort: fail at sticky_groups_wbtest.mbt:253: " + __mbt_aa_28722) }
+    { let __mbt_aa_28758 = ry >= rqr.1 + rqr.3 - 1.0; let __mbt_aa_28759 : String = "menu jump overshot release-qa first row: head_bot=\{mbt_compat::double_to_string(rqr.1 + rqr.3)}, row_y=\{mbt_compat::double_to_string(ry)}"; if !(__mbt_aa_28758) { panic("assertion failed at sticky_groups_wbtest.mbt:249: " + __mbt_aa_28759) } }
+    Option::None => { let __mbt_aa_28760 = "first chat row of release-qa must be visible after jump"; panic("abort: fail at sticky_groups_wbtest.mbt:253: " + __mbt_aa_28760) }
   }
   // Once release-qa lands at top_edge, the persistent bottom-left pill stays visible and immediately reports release-qa
   // (never lingering on the previous group infra-ops).
-  { let __mbt_aa_28723 = sticky_find_floating_pill(t, "release-qa") is Some(_) &&
-    sticky_find_floating_pill(t, "infra-ops") is Option::None; let __mbt_aa_28724 : String = "persistent bottom-left pill must immediately display target group 'release-qa' after jump"; if !(__mbt_aa_28723) { panic("assertion failed at sticky_groups_wbtest.mbt:257: " + __mbt_aa_28724) } }
-  { let __mbt_aa_28725 = t.audit(); if !(__mbt_aa_28725 == []) { panic("assert_eq failed at sticky_groups_wbtest.mbt:262") } }
+  { let __mbt_aa_28761 = sticky_find_floating_pill(t, "release-qa") is Some(_) &&
+    sticky_find_floating_pill(t, "infra-ops") is Option::None; let __mbt_aa_28762 : String = "persistent bottom-left pill must immediately display target group 'release-qa' after jump"; if !(__mbt_aa_28761) { panic("assertion failed at sticky_groups_wbtest.mbt:257: " + __mbt_aa_28762) } }
+  { let __mbt_aa_28763 = t.audit(); if !(__mbt_aa_28763 == []) { panic("assert_eq failed at sticky_groups_wbtest.mbt:262") } }
   t.assert_idle()
 }
 
@@ -275,13 +275,13 @@ test "small screen Android system_bars (380x872, top=44, bottom=28): bottom-left
   t.run_for(ui::move_most_ms)
   sticky_scroll_by(t, 190.0, 420.0, 420.0)
   let pill = sticky_find_floating_pill(t, "board")
-  { let __mbt_aa_28726 = pill is Some(_); let __mbt_aa_28727 : String = "expected bottom-left floating pill with realistic Android system_bars"; if !(__mbt_aa_28726) { panic("assertion failed at sticky_groups_wbtest.mbt:274: " + __mbt_aa_28727) } }
+  { let __mbt_aa_28764 = pill is Some(_); let __mbt_aa_28765 : String = "expected bottom-left floating pill with realistic Android system_bars"; if !(__mbt_aa_28764) { panic("assertion failed at sticky_groups_wbtest.mbt:274: " + __mbt_aa_28765) } }
   let pr = mbt_compat::opt_unwrap(pill)
   let bar_top = 872.0 - bar_top_from_foot()
-  { let __mbt_aa_28728 = (pr.0 - bar_inset_edge).abs() <= 1.0; let __mbt_aa_28729 : String = "pill left aligns flush with tab bar left: x=\{mbt_compat::double_to_string(pr.0)}"; if !(__mbt_aa_28728) { panic("assertion failed at sticky_groups_wbtest.mbt:277: " + __mbt_aa_28729) } }
-  { let __mbt_aa_28730 = pr.3 >= 44.0; let __mbt_aa_28731 : String = "pill touch height >= 44pt: h=\{mbt_compat::double_to_string(pr.3)}"; if !(__mbt_aa_28730) { panic("assertion failed at sticky_groups_wbtest.mbt:278: " + __mbt_aa_28731) } }
-  { let __mbt_aa_28732 = pr.1 + pr.3 <= bar_top - 4.0 && pr.1 + pr.3 >= bar_top - 16.0; let __mbt_aa_28733 : String = "pill clears Android nav_foot + bottom tab bar (bar_top=\{mbt_compat::double_to_string(bar_top)}): y=\{mbt_compat::double_to_string(pr.1)} h=\{mbt_compat::double_to_string(pr.3)}"; if !(__mbt_aa_28732) { panic("assertion failed at sticky_groups_wbtest.mbt:279: " + __mbt_aa_28733) } }
-  { let __mbt_aa_28734 = t.audit(); if !(__mbt_aa_28734 == []) { panic("assert_eq failed at sticky_groups_wbtest.mbt:283") } }
+  { let __mbt_aa_28766 = (pr.0 - bar_inset_edge).abs() <= 1.0; let __mbt_aa_28767 : String = "pill left aligns flush with tab bar left: x=\{mbt_compat::double_to_string(pr.0)}"; if !(__mbt_aa_28766) { panic("assertion failed at sticky_groups_wbtest.mbt:277: " + __mbt_aa_28767) } }
+  { let __mbt_aa_28768 = pr.3 >= 44.0; let __mbt_aa_28769 : String = "pill touch height >= 44pt: h=\{mbt_compat::double_to_string(pr.3)}"; if !(__mbt_aa_28768) { panic("assertion failed at sticky_groups_wbtest.mbt:278: " + __mbt_aa_28769) } }
+  { let __mbt_aa_28770 = pr.1 + pr.3 <= bar_top - 4.0 && pr.1 + pr.3 >= bar_top - 16.0; let __mbt_aa_28771 : String = "pill clears Android nav_foot + bottom tab bar (bar_top=\{mbt_compat::double_to_string(bar_top)}): y=\{mbt_compat::double_to_string(pr.1)} h=\{mbt_compat::double_to_string(pr.3)}"; if !(__mbt_aa_28770) { panic("assertion failed at sticky_groups_wbtest.mbt:279: " + __mbt_aa_28771) } }
+  { let __mbt_aa_28772 = t.audit(); if !(__mbt_aa_28772 == []) { panic("assert_eq failed at sticky_groups_wbtest.mbt:283") } }
   // Real Android finger touch with 2pt thumb jitter opens group-jump sheet cleanly
   let cx = pr.0 + pr.2 / 2.0
   let cy = pr.1 + pr.3 / 2.0
@@ -289,10 +289,10 @@ test "small screen Android system_bars (380x872, top=44, bottom=28): bottom-left
   t.touch(1, cx + 1.5, cy + 2.0)
   t.touch(2, cx + 1.5, cy + 2.0)
   t.run_for(ui::move_most_ms * 2.0)
-  { let __mbt_aa_28735 = t.find("release-qa  4") is Some(_); let __mbt_aa_28736 : String = "Android touch on bottom-left pill must open group-jump sheet"; if !(__mbt_aa_28735) { panic("assertion failed at sticky_groups_wbtest.mbt:291: " + __mbt_aa_28736) } }
+  { let __mbt_aa_28773 = t.find("release-qa  4") is Some(_); let __mbt_aa_28774 : String = "Android touch on bottom-left pill must open group-jump sheet"; if !(__mbt_aa_28773) { panic("assertion failed at sticky_groups_wbtest.mbt:291: " + __mbt_aa_28774) } }
   t.back()
   t.run_for(ui::move_most_ms * 2.0)
-  { let __mbt_aa_28737 = sticky_find_floating_pill(t, "board") is Some(_); let __mbt_aa_28738 : String = "pill restored after closing sheet"; if !(__mbt_aa_28737) { panic("assertion failed at sticky_groups_wbtest.mbt:294: " + __mbt_aa_28738) } }
+  { let __mbt_aa_28775 = sticky_find_floating_pill(t, "board") is Some(_); let __mbt_aa_28776 : String = "pill restored after closing sheet"; if !(__mbt_aa_28775) { panic("assertion failed at sticky_groups_wbtest.mbt:294: " + __mbt_aa_28776) } }
   t.assert_idle()
 }
 
@@ -302,35 +302,35 @@ test "small screen shell suppression: modal, board, search, and pushed page supp
   let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=390.0, h=844.0, platform=2, loc="src/sfapp/sticky_groups_wbtest.mbt:301:11-301:100@stillfail")
   t.run_for(ui::move_most_ms)
   sticky_scroll_by(t, 195.0, 400.0, 360.0)
-  { let __mbt_aa_28739 = sticky_find_floating_pill(t, "board") is Some(_); let __mbt_aa_28740 : String = "floating pill initially visible mid-board"; if !(__mbt_aa_28739) { panic("assertion failed at sticky_groups_wbtest.mbt:304: " + __mbt_aa_28740) } }
+  { let __mbt_aa_28777 = sticky_find_floating_pill(t, "board") is Some(_); let __mbt_aa_28778 : String = "floating pill initially visible mid-board"; if !(__mbt_aa_28777) { panic("assertion failed at sticky_groups_wbtest.mbt:304: " + __mbt_aa_28778) } }
 
   // 1. Workspace sheet presented (@sf.presented_drawn()) -> suppressed; dismissed -> restored
   t.tap_text("星火工作室")
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_28741 = sf::presented_drawn(); let __mbt_aa_28742 : String = "workspace sheet is drawn"; if !(__mbt_aa_28741) { panic("assertion failed at sticky_groups_wbtest.mbt:309: " + __mbt_aa_28742) } }
-  { let __mbt_aa_28743 = sticky_find_floating_pill(t, "board") is Option::None; let __mbt_aa_28744 : String = "pill suppressed while workspace sheet is drawn"; if !(__mbt_aa_28743) { panic("assertion failed at sticky_groups_wbtest.mbt:310: " + __mbt_aa_28744) } }
+  { let __mbt_aa_28779 = sf::presented_drawn(); let __mbt_aa_28780 : String = "workspace sheet is drawn"; if !(__mbt_aa_28779) { panic("assertion failed at sticky_groups_wbtest.mbt:309: " + __mbt_aa_28780) } }
+  { let __mbt_aa_28781 = sticky_find_floating_pill(t, "board") is Option::None; let __mbt_aa_28782 : String = "pill suppressed while workspace sheet is drawn"; if !(__mbt_aa_28781) { panic("assertion failed at sticky_groups_wbtest.mbt:310: " + __mbt_aa_28782) } }
   t.back()
   t.run_for(ui::move_most_ms * 2.0)
-  { let __mbt_aa_28745 = sticky_find_floating_pill(t, "board") is Some(_); let __mbt_aa_28746 : String = "pill restored after workspace sheet closes"; if !(__mbt_aa_28745) { panic("assertion failed at sticky_groups_wbtest.mbt:313: " + __mbt_aa_28746) } }
+  { let __mbt_aa_28783 = sticky_find_floating_pill(t, "board") is Some(_); let __mbt_aa_28784 : String = "pill restored after workspace sheet closes"; if !(__mbt_aa_28783) { panic("assertion failed at sticky_groups_wbtest.mbt:313: " + __mbt_aa_28784) } }
 
   // 2. Board mode enabled (@sfbase.board_on_now) -> suppressed; disabled -> restored
   sfbase::board_feature.set(true)
   sfbase::set_board_on(src, "ws1", true)
   t.run_for(ui::move_most_ms * 2.0)
-  { let __mbt_aa_28747 = sfbase::board_on_now(src); let __mbt_aa_28748 : String = "board mode enabled"; if !(__mbt_aa_28747) { panic("assertion failed at sticky_groups_wbtest.mbt:319: " + __mbt_aa_28748) } }
-  { let __mbt_aa_28749 = sticky_find_floating_pill(t, "board") is Option::None; let __mbt_aa_28750 : String = "pill suppressed in board mode"; if !(__mbt_aa_28749) { panic("assertion failed at sticky_groups_wbtest.mbt:320: " + __mbt_aa_28750) } }
+  { let __mbt_aa_28785 = sfbase::board_on_now(src); let __mbt_aa_28786 : String = "board mode enabled"; if !(__mbt_aa_28785) { panic("assertion failed at sticky_groups_wbtest.mbt:319: " + __mbt_aa_28786) } }
+  { let __mbt_aa_28787 = sticky_find_floating_pill(t, "board") is Option::None; let __mbt_aa_28788 : String = "pill suppressed in board mode"; if !(__mbt_aa_28787) { panic("assertion failed at sticky_groups_wbtest.mbt:320: " + __mbt_aa_28788) } }
   sfbase::set_board_on(src, "ws1", false)
   sfbase::board_feature.set(false)
   t.run_for(ui::move_most_ms * 2.0)
-  { let __mbt_aa_28751 = sticky_find_floating_pill(t, "board") is Some(_); let __mbt_aa_28752 : String = "pill restored after leaving board mode"; if !(__mbt_aa_28751) { panic("assertion failed at sticky_groups_wbtest.mbt:324: " + __mbt_aa_28752) } }
+  { let __mbt_aa_28789 = sticky_find_floating_pill(t, "board") is Some(_); let __mbt_aa_28790 : String = "pill restored after leaving board mode"; if !(__mbt_aa_28789) { panic("assertion failed at sticky_groups_wbtest.mbt:324: " + __mbt_aa_28790) } }
 
   // 3. Push secondary page (!watched) -> suppressed; pop -> restored
   sfbase::app.nav.push(sfbase::Page::Settings)
   t.run_for(ui::move_most_ms * 2.0)
-  { let __mbt_aa_28753 = sticky_find_floating_pill(t, "board") is Option::None; let __mbt_aa_28754 : String = "pill suppressed when secondary page pushed"; if !(__mbt_aa_28753) { panic("assertion failed at sticky_groups_wbtest.mbt:329: " + __mbt_aa_28754) } }
+  { let __mbt_aa_28791 = sticky_find_floating_pill(t, "board") is Option::None; let __mbt_aa_28792 : String = "pill suppressed when secondary page pushed"; if !(__mbt_aa_28791) { panic("assertion failed at sticky_groups_wbtest.mbt:329: " + __mbt_aa_28792) } }
   t.back()
   t.run_for(ui::move_most_ms * 2.0)
-  { let __mbt_aa_28755 = sticky_find_floating_pill(t, "board") is Some(_); let __mbt_aa_28756 : String = "pill restored after popping back to Home"; if !(__mbt_aa_28755) { panic("assertion failed at sticky_groups_wbtest.mbt:332: " + __mbt_aa_28756) } }
+  { let __mbt_aa_28793 = sticky_find_floating_pill(t, "board") is Some(_); let __mbt_aa_28794 : String = "pill restored after popping back to Home"; if !(__mbt_aa_28793) { panic("assertion failed at sticky_groups_wbtest.mbt:332: " + __mbt_aa_28794) } }
 
   // 4. Bottom bar menu open & toast shown -> suppressed; cleared -> restored
   mbt_compat::opt_unwrap(ui::view_tree()).event(t.time(), fn() {
@@ -338,31 +338,31 @@ test "small screen shell suppression: modal, board, search, and pushed page supp
     bar_retell(t.time())
   })
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_28757 = sticky_find_floating_pill(t, "board") is Option::None; let __mbt_aa_28758 : String = "pill suppressed while bottom bar menu is open"; if !(__mbt_aa_28757) { panic("assertion failed at sticky_groups_wbtest.mbt:340: " + __mbt_aa_28758) } }
+  { let __mbt_aa_28795 = sticky_find_floating_pill(t, "board") is Option::None; let __mbt_aa_28796 : String = "pill suppressed while bottom bar menu is open"; if !(__mbt_aa_28795) { panic("assertion failed at sticky_groups_wbtest.mbt:340: " + __mbt_aa_28796) } }
   mbt_compat::opt_unwrap(ui::view_tree()).event(t.time(), fn() {
     bar.close_menu(t.time())
     bar_retell(t.time())
   })
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_28759 = sticky_find_floating_pill(t, "board") is Some(_); let __mbt_aa_28760 : String = "pill restored after bottom bar menu closes"; if !(__mbt_aa_28759) { panic("assertion failed at sticky_groups_wbtest.mbt:346: " + __mbt_aa_28760) } }
+  { let __mbt_aa_28797 = sticky_find_floating_pill(t, "board") is Some(_); let __mbt_aa_28798 : String = "pill restored after bottom bar menu closes"; if !(__mbt_aa_28797) { panic("assertion failed at sticky_groups_wbtest.mbt:346: " + __mbt_aa_28798) } }
 
   sfbase::toast_later("已复制链接")
   t.run_for(motion::presence_in_ms)
-  { let __mbt_aa_28761 = sticky_find_floating_pill(t, "board") is Option::None; let __mbt_aa_28762 : String = "pill suppressed while toast is visible"; if !(__mbt_aa_28761) { panic("assertion failed at sticky_groups_wbtest.mbt:350: " + __mbt_aa_28762) } }
+  { let __mbt_aa_28799 = sticky_find_floating_pill(t, "board") is Option::None; let __mbt_aa_28800 : String = "pill suppressed while toast is visible"; if !(__mbt_aa_28799) { panic("assertion failed at sticky_groups_wbtest.mbt:350: " + __mbt_aa_28800) } }
   t.run_for(sf::toast_ms + motion::presence_out_ms + 200.0)
-  { let __mbt_aa_28763 = sticky_find_floating_pill(t, "board") is Some(_); let __mbt_aa_28764 : String = "pill restored after toast dismisses"; if !(__mbt_aa_28763) { panic("assertion failed at sticky_groups_wbtest.mbt:352: " + __mbt_aa_28764) } }
+  { let __mbt_aa_28801 = sticky_find_floating_pill(t, "board") is Some(_); let __mbt_aa_28802 : String = "pill restored after toast dismisses"; if !(__mbt_aa_28801) { panic("assertion failed at sticky_groups_wbtest.mbt:352: " + __mbt_aa_28802) } }
 
   // 5. Search open -> suppressed; closed -> restored
   sticky_scroll_by(t, 195.0, 400.0, -600.0)
   sticky_scroll_by(t, 195.0, 400.0, -300.0)
   t.tap_text("搜索全部内容")
   t.run_for(ui::move_most_ms * 2.0)
-  { let __mbt_aa_28765 = sfpages::search_on_lists(); let __mbt_aa_28766 : String = "search is open"; if !(__mbt_aa_28765) { panic("assertion failed at sticky_groups_wbtest.mbt:359: " + __mbt_aa_28766) } }
-  { let __mbt_aa_28767 = sticky_find_floating_pill(t, "未归类") is Option::None; let __mbt_aa_28768 : String = "pill suppressed while search is open"; if !(__mbt_aa_28767) { panic("assertion failed at sticky_groups_wbtest.mbt:360: " + __mbt_aa_28768) } }
+  { let __mbt_aa_28803 = sfpages::search_on_lists(); let __mbt_aa_28804 : String = "search is open"; if !(__mbt_aa_28803) { panic("assertion failed at sticky_groups_wbtest.mbt:359: " + __mbt_aa_28804) } }
+  { let __mbt_aa_28805 = sticky_find_floating_pill(t, "未归类") is Option::None; let __mbt_aa_28806 : String = "pill suppressed while search is open"; if !(__mbt_aa_28805) { panic("assertion failed at sticky_groups_wbtest.mbt:360: " + __mbt_aa_28806) } }
   t.back()
   t.run_for(ui::move_most_ms * 4.0)
 
-  { let __mbt_aa_28769 = t.audit(); if !(__mbt_aa_28769 == []) { panic("assert_eq failed at sticky_groups_wbtest.mbt:364") } }
+  { let __mbt_aa_28807 = t.audit(); if !(__mbt_aa_28807 == []) { panic("assert_eq failed at sticky_groups_wbtest.mbt:364") } }
   t.assert_idle()
 }
 
@@ -370,14 +370,14 @@ test "small screen shell suppression: modal, board, search, and pushed page supp
 test "1.3x large font scale: small screen floating pill and large screen sticky groups have zero fixed_outgrown and zero audit faults" {
   let ts = screen_in("projects-sticky", ("phone", 390.0, 844.0, 2, "small"), "zh", font_scale=1.3, loc="src/sfapp/sticky_groups_wbtest.mbt:370:12-370:99@stillfail")
   sticky_scroll_by(ts, 195.0, 400.0, 400.0)
-  { let __mbt_aa_28770 = ts.fixed_outgrown(); if !(__mbt_aa_28770 == []) { panic("assert_eq failed at sticky_groups_wbtest.mbt:372") } }
-  { let __mbt_aa_28771 = ts.audit(); if !(__mbt_aa_28771 == []) { panic("assert_eq failed at sticky_groups_wbtest.mbt:373") } }
+  { let __mbt_aa_28808 = ts.fixed_outgrown(); if !(__mbt_aa_28808 == []) { panic("assert_eq failed at sticky_groups_wbtest.mbt:372") } }
+  { let __mbt_aa_28809 = ts.audit(); if !(__mbt_aa_28809 == []) { panic("assert_eq failed at sticky_groups_wbtest.mbt:373") } }
   ts.assert_idle()
 
   let tl = screen_in("projects-sticky", ("desktop", 1280.0, 800.0, 0, "large"), "zh", font_scale=1.3, loc="src/sfapp/sticky_groups_wbtest.mbt:376:12-376:102@stillfail")
   sticky_scroll_by(tl, 150.0, 400.0, 520.0)
-  { let __mbt_aa_28772 = tl.fixed_outgrown(); if !(__mbt_aa_28772 == []) { panic("assert_eq failed at sticky_groups_wbtest.mbt:378") } }
-  { let __mbt_aa_28773 = sticky_desk_audit(tl); if !(__mbt_aa_28773 == []) { panic("assert_eq failed at sticky_groups_wbtest.mbt:379") } }
+  { let __mbt_aa_28810 = tl.fixed_outgrown(); if !(__mbt_aa_28810 == []) { panic("assert_eq failed at sticky_groups_wbtest.mbt:378") } }
+  { let __mbt_aa_28811 = sticky_desk_audit(tl); if !(__mbt_aa_28811 == []) { panic("assert_eq failed at sticky_groups_wbtest.mbt:379") } }
   tl.assert_idle()
 }
 
@@ -388,7 +388,7 @@ test "desktop & medium push-out: outgoing Above/Below headings dissolve smoothly
   // dissolves to alpha <= 0.001 before finishing push-out.
   let t = sticky_tester("projects-sticky", 1280.0, 800.0, 0)
   sticky_scroll_by(t, 150.0, 400.0, 396.0)
-  { let __mbt_aa_28774 = sticky_desk_audit(t); if !(__mbt_aa_28774 == []) { panic("assert_eq failed at sticky_groups_wbtest.mbt:390") } }
+  { let __mbt_aa_28812 = sticky_desk_audit(t); if !(__mbt_aa_28812 == []) { panic("assert_eq failed at sticky_groups_wbtest.mbt:390") } }
   // Resting slot-0 text y sits at `top_edge + S3_5`, so `clip_top = start_y - S3_5` is the exact `top_edge` clip line.
   let start_uncat = mbt_compat::opt_unwrap(mbt_compat::arr_iter(t.words()).find_first(fn(w) { w.0 == "未归类" && w.1 < 260.0 }))
   let clip_top = start_uncat.2 - ui::Space::S3_5.px()
@@ -403,17 +403,17 @@ test "desktop & medium push-out: outgoing Above/Below headings dissolve smoothly
     Option::None
   }
   let start_a = alpha_of_uncat(t)
-  { let __mbt_aa_28775 = start_a is Some(a) && a >= 0.999; let __mbt_aa_28776 : String = "未归类 should start fully opaque before push-out: \{mbt_compat::double_to_string(start_a.unwrap_or(-1.0))}"; if !(__mbt_aa_28775) { panic("assertion failed at sticky_groups_wbtest.mbt:405: " + __mbt_aa_28776) } }
+  { let __mbt_aa_28813 = start_a is Some(a) && a >= 0.999; let __mbt_aa_28814 : String = "未归类 should start fully opaque before push-out: \{mbt_compat::double_to_string(start_a.unwrap_or(-1.0))}"; if !(__mbt_aa_28813) { panic("assertion failed at sticky_groups_wbtest.mbt:405: " + __mbt_aa_28814) } }
   let mut prev_a = 1.0
   let mut saw_mid_fade = false
   let mut saw_dissolved = false
   let mut step = 0
   while step < 24 {
     sticky_scroll_by(t, 150.0, 400.0, 4.0)
-    { let __mbt_aa_28777 = sticky_desk_audit(t); if !(__mbt_aa_28777 == []) { panic("assert_eq failed at sticky_groups_wbtest.mbt:415") } }
+    { let __mbt_aa_28815 = sticky_desk_audit(t); if !(__mbt_aa_28815 == []) { panic("assert_eq failed at sticky_groups_wbtest.mbt:415") } }
     match alpha_of_uncat(t) {
       Some(a) => {
-        { let __mbt_aa_28778 = a <= prev_a + 1.0e-6; let __mbt_aa_28779 : String = "未归类 alpha must decrease monotonically during downward push-out: \{mbt_compat::double_to_string(prev_a)} -> \{mbt_compat::double_to_string(a)}"; if !(__mbt_aa_28778) { panic("assertion failed at sticky_groups_wbtest.mbt:418: " + __mbt_aa_28779) } }
+        { let __mbt_aa_28816 = a <= prev_a + 1.0e-6; let __mbt_aa_28817 : String = "未归类 alpha must decrease monotonically during downward push-out: \{mbt_compat::double_to_string(prev_a)} -> \{mbt_compat::double_to_string(a)}"; if !(__mbt_aa_28816) { panic("assertion failed at sticky_groups_wbtest.mbt:418: " + __mbt_aa_28817) } }
         if a > 0.01 && a < 0.99 {
           saw_mid_fade = true
         }
@@ -429,20 +429,20 @@ test "desktop & medium push-out: outgoing Above/Below headings dissolve smoothly
     }
     step = step + 1
   }
-  { let __mbt_aa_28780 = saw_mid_fade; let __mbt_aa_28781 : String = "expected to observe 未归类 in mid-fade (0 < alpha < 1) during push-out"; if !(__mbt_aa_28780) { panic("assertion failed at sticky_groups_wbtest.mbt:437: " + __mbt_aa_28781) } }
-  { let __mbt_aa_28782 = saw_dissolved; let __mbt_aa_28783 : String = "expected 未归类 to dissolve cleanly to alpha <= 0.001 during push-out"; if !(__mbt_aa_28782) { panic("assertion failed at sticky_groups_wbtest.mbt:438: " + __mbt_aa_28783) } }
+  { let __mbt_aa_28818 = saw_mid_fade; let __mbt_aa_28819 : String = "expected to observe 未归类 in mid-fade (0 < alpha < 1) during push-out"; if !(__mbt_aa_28818) { panic("assertion failed at sticky_groups_wbtest.mbt:437: " + __mbt_aa_28819) } }
+  { let __mbt_aa_28820 = saw_dissolved; let __mbt_aa_28821 : String = "expected 未归类 to dissolve cleanly to alpha <= 0.001 during push-out"; if !(__mbt_aa_28820) { panic("assertion failed at sticky_groups_wbtest.mbt:438: " + __mbt_aa_28821) } }
   let board_btn = mbt_compat::arr_iter(t.semantics()).find_first(fn(s) {
     !s.hidden && s.role is view::Role::Button && s.expanded is Some(_) && s.label.starts_with("board ")
   })
-  { let __mbt_aa_28784 = board_btn is Some(_); let __mbt_aa_28785 : String = "board header must remain cleanly visible at slot 0 after push-out"; if !(__mbt_aa_28784) { panic("assertion failed at sticky_groups_wbtest.mbt:442: " + __mbt_aa_28785) } }
+  { let __mbt_aa_28822 = board_btn is Some(_); let __mbt_aa_28823 : String = "board header must remain cleanly visible at slot 0 after push-out"; if !(__mbt_aa_28822) { panic("assertion failed at sticky_groups_wbtest.mbt:442: " + __mbt_aa_28823) } }
   t.assert_idle()
 
   // Medium Tape (800x800, fractional band_new_tape_over = 10.78): scroll across push-out with zero audit faults
   let tm = sticky_tester("projects-sticky", 800.0, 800.0, 0)
   sticky_scroll_by(tm, 150.0, 400.0, 456.0)
-  { let __mbt_aa_28786 = sticky_desk_audit(tm); if !(__mbt_aa_28786 == []) { panic("assert_eq failed at sticky_groups_wbtest.mbt:448") } }
+  { let __mbt_aa_28824 = sticky_desk_audit(tm); if !(__mbt_aa_28824 == []) { panic("assert_eq failed at sticky_groups_wbtest.mbt:448") } }
   sticky_scroll_by(tm, 150.0, 400.0, 64.0)
-  { let __mbt_aa_28787 = sticky_desk_audit(tm); if !(__mbt_aa_28787 == []) { panic("assert_eq failed at sticky_groups_wbtest.mbt:450") } }
+  { let __mbt_aa_28825 = sticky_desk_audit(tm); if !(__mbt_aa_28825 == []) { panic("assert_eq failed at sticky_groups_wbtest.mbt:450") } }
   tm.assert_idle()
 }
 
@@ -468,7 +468,7 @@ test "desktop & medium: switching between 所有对话 and 我参与的 clips pr
         }
       }
     }
-    { let __mbt_aa_28788 = side_x0 >= 40.0 && side_x1 <= 420.0 && side_x1 > side_x0; let __mbt_aa_28789 : String = "unexpected resting sidebar slab bounds at w=\{mbt_compat::double_to_string(win_w)}: \{mbt_compat::double_to_string(side_x0)}..\{mbt_compat::double_to_string(side_x1)}"; if !(__mbt_aa_28788) { panic("assertion failed at sticky_groups_wbtest.mbt:476: " + __mbt_aa_28789) } }
+    { let __mbt_aa_28826 = side_x0 >= 40.0 && side_x1 <= 420.0 && side_x1 > side_x0; let __mbt_aa_28827 : String = "unexpected resting sidebar slab bounds at w=\{mbt_compat::double_to_string(win_w)}: \{mbt_compat::double_to_string(side_x0)}..\{mbt_compat::double_to_string(side_x1)}"; if !(__mbt_aa_28826) { panic("assertion failed at sticky_groups_wbtest.mbt:476: " + __mbt_aa_28827) } }
 
     // Switch to 我参与的 via filter menu and let it settle, so both lanes are mounted and rail has 对话
     let filter_btn = mbt_compat::opt_unwrap(mbt_compat::arr_iter(t.semantics()).find_first(fn(s) {
@@ -494,7 +494,7 @@ test "desktop & medium: switching between 所有对话 and 我参与的 clips pr
           let vis_x0 = if inst[0] > inst[16] { inst[0] } else { inst[16] }
           let vis_x1 = if inst[0] + inst[2] < inst[18] { inst[0] + inst[2] } else { inst[18] }
           if vis_x1 > vis_x0 && inst[19] > inst[17] {
-            { let __mbt_aa_28790 = vis_x0 >= side_x0 - 1.0 && vis_x1 <= side_x1 + 1.0; let __mbt_aa_28791 : String = "w=\{mbt_compat::double_to_string(win_w)} dt=\{mbt_compat::double_to_string(dt)}: group header slab bled outside sidebar [\{mbt_compat::double_to_string(side_x0)}, \{mbt_compat::double_to_string(side_x1)}]: rect=(\{mbt_compat::double_to_string(inst[0])}, \{mbt_compat::double_to_string(inst[2])}) clip=[\{mbt_compat::double_to_string(inst[16])}, \{mbt_compat::double_to_string(inst[18])}]"; if !(__mbt_aa_28790) { panic("assertion failed at sticky_groups_wbtest.mbt:505: " + __mbt_aa_28791) } }
+            { let __mbt_aa_28828 = vis_x0 >= side_x0 - 1.0 && vis_x1 <= side_x1 + 1.0; let __mbt_aa_28829 : String = "w=\{mbt_compat::double_to_string(win_w)} dt=\{mbt_compat::double_to_string(dt)}: group header slab bled outside sidebar [\{mbt_compat::double_to_string(side_x0)}, \{mbt_compat::double_to_string(side_x1)}]: rect=(\{mbt_compat::double_to_string(inst[0])}, \{mbt_compat::double_to_string(inst[2])}) clip=[\{mbt_compat::double_to_string(inst[16])}, \{mbt_compat::double_to_string(inst[18])}]"; if !(__mbt_aa_28828) { panic("assertion failed at sticky_groups_wbtest.mbt:505: " + __mbt_aa_28829) } }
           }
         }
       }
@@ -502,7 +502,7 @@ test "desktop & medium: switching between 所有对话 and 我参与的 clips pr
     t.run_for(ui::move_most_ms * 2.0)
     t.check_looks(true)
     t.draw()
-    { let __mbt_aa_28792 = sticky_desk_audit(t); if !(__mbt_aa_28792 == []) { panic("assert_eq failed at sticky_groups_wbtest.mbt:516") } }
+    { let __mbt_aa_28830 = sticky_desk_audit(t); if !(__mbt_aa_28830 == []) { panic("assert_eq failed at sticky_groups_wbtest.mbt:516") } }
     t.assert_idle()
   }
 }

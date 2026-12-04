@@ -78,10 +78,10 @@ fn hold(t : ui::Tester, s : String) -> Unit {
 test "文件: favorites and each station with a drive, with an offline station said so" {
   let t = drive_tester("files")
   for words in ["文件", "个人收藏", "Station", "Willow", "离线", "文档", "照片"] {
-    { let __mbt_aa_12268 = t.find(words) is Some(_); let __mbt_aa_12269 : String = words; if !(__mbt_aa_12268) { panic("assertion failed at drive_wbtest.mbt:63: " + __mbt_aa_12269) } }
+    { let __mbt_aa_12306 = t.find(words) is Some(_); let __mbt_aa_12307 : String = words; if !(__mbt_aa_12306) { panic("assertion failed at drive_wbtest.mbt:63: " + __mbt_aa_12307) } }
   }
   // back says the page under it (icon-only circular back button preserves accessible Link label)
-  { let __mbt_aa_12270 = t.query(.Link, label="对话") is Some(_); if !(__mbt_aa_12270) { panic("assertion failed at drive_wbtest.mbt:66: expected true") } }
+  { let __mbt_aa_12308 = t.query(.Link, label="对话") is Some(_); if !(__mbt_aa_12308) { panic("assertion failed at drive_wbtest.mbt:66: expected true") } }
   t.assert_idle()
 }
 
@@ -90,21 +90,21 @@ test "a folder: what it holds in a line, folders first, hidden files left out; i
   let t = drive_tester("files")
   t.tap_text("文档")
   nav_rested(t)
-  { let __mbt_aa_12271 = t.find("2 个文件夹 · 6 个文件") is Some(_); if !(__mbt_aa_12271) { panic("assertion failed at drive_wbtest.mbt:75: expected true") } }
-  { let __mbt_aa_12272 = t.find(".草稿缓存") is Option::None; if !(__mbt_aa_12272) { panic("assertion failed at drive_wbtest.mbt:76: expected true") } }
+  { let __mbt_aa_12309 = t.find("2 个文件夹 · 6 个文件") is Some(_); if !(__mbt_aa_12309) { panic("assertion failed at drive_wbtest.mbt:75: expected true") } }
+  { let __mbt_aa_12310 = t.find(".草稿缓存") is Option::None; if !(__mbt_aa_12310) { panic("assertion failed at drive_wbtest.mbt:76: expected true") } }
   let (_, y1) = mbt_compat::opt_unwrap(t.find("设计稿"))
   let (_, y2) = mbt_compat::opt_unwrap(t.find("长篇小说.txt"))
-  { let __mbt_aa_12273 = y1 < y2; if !(__mbt_aa_12273) { panic("assertion failed at drive_wbtest.mbt:79: expected true") } }
-  { let __mbt_aa_12274 = t.find("14:05") is Some(_); if !(__mbt_aa_12274) { panic("assertion failed at drive_wbtest.mbt:80: expected true") } }
+  { let __mbt_aa_12311 = y1 < y2; if !(__mbt_aa_12311) { panic("assertion failed at drive_wbtest.mbt:79: expected true") } }
+  { let __mbt_aa_12312 = t.find("14:05") is Some(_); if !(__mbt_aa_12312) { panic("assertion failed at drive_wbtest.mbt:80: expected true") } }
   t.tap_text("设计稿")
-  { let __mbt_aa_12275 = sfbase::app.nav.depth(); let __mbt_aa_12276 = 4; if !(__mbt_aa_12275 == __mbt_aa_12276) { panic("assert_eq failed at drive_wbtest.mbt:82") } }
+  { let __mbt_aa_12313 = sfbase::app.nav.depth(); let __mbt_aa_12314 = 4; if !(__mbt_aa_12313 == __mbt_aa_12314) { panic("assert_eq failed at drive_wbtest.mbt:82") } }
   nav_rested(t)
-  { let __mbt_aa_12277 = t.find("配色说明.md") is Some(_); if !(__mbt_aa_12277) { panic("assertion failed at drive_wbtest.mbt:84: expected true") } }
+  { let __mbt_aa_12315 = t.find("配色说明.md") is Some(_); if !(__mbt_aa_12315) { panic("assertion failed at drive_wbtest.mbt:84: expected true") } }
   // the crumbs: 文档 › 设计稿, the root a way back
   t.tap_text("文档")
-  { let __mbt_aa_12278 = sfbase::app.nav.depth(); let __mbt_aa_12279 = 3; if !(__mbt_aa_12278 == __mbt_aa_12279) { panic("assert_eq failed at drive_wbtest.mbt:87") } }
+  { let __mbt_aa_12316 = sfbase::app.nav.depth(); let __mbt_aa_12317 = 3; if !(__mbt_aa_12316 == __mbt_aa_12317) { panic("assert_eq failed at drive_wbtest.mbt:87") } }
   nav_rested(t)
-  { let __mbt_aa_12280 = t.find("长篇小说.txt") is Some(_); if !(__mbt_aa_12280) { panic("assertion failed at drive_wbtest.mbt:89: expected true") } }
+  { let __mbt_aa_12318 = t.find("长篇小说.txt") is Some(_); if !(__mbt_aa_12318) { panic("assertion failed at drive_wbtest.mbt:89: expected true") } }
   // (the bottom bar comes back over the place's pages on its springs: run to where they said they rest)
   bar_rested(t)
   // the last tap's ripple shown whole, its way in and out
@@ -117,15 +117,15 @@ test "held: what can be done to it in a sheet (EntrySheet); 重命名 changes it
   let t = drive_tester("drive")
   hold(t, "季度数据.csv")
   let log = t.drive("until 复制路径\nuntil 移到废纸篓\ntap 重命名\nclear\ntype 年度数据.csv\nenter\nuntil 年度数据.csv\n")
-  { let __mbt_aa_12281 = log.contains("EXIT 0"); if !(__mbt_aa_12281) { panic("assertion failed at drive_wbtest.mbt:102: expected true") } }
-  { let __mbt_aa_12282 = !sf::presenting(); if !(__mbt_aa_12282) { panic("assertion failed at drive_wbtest.mbt:103: expected true") } }
+  { let __mbt_aa_12319 = log.contains("EXIT 0"); if !(__mbt_aa_12319) { panic("assertion failed at drive_wbtest.mbt:102: expected true") } }
+  { let __mbt_aa_12320 = !sf::presenting(); if !(__mbt_aa_12320) { panic("assertion failed at drive_wbtest.mbt:103: expected true") } }
   // (its sheet sunk away)
   sheet_rested(t, "sf-present")
   // (its row as it was closing where it was, the row named anew opening where it goes: their way over)
   t.run_for(ui::row_size_ms)
   t.draw()
-  { let __mbt_aa_12283 = t.find("年度数据.csv") is Some(_); if !(__mbt_aa_12283) { panic("assertion failed at drive_wbtest.mbt:109: expected true") } }
-  { let __mbt_aa_12284 = t.find("季度数据.csv") is Option::None; if !(__mbt_aa_12284) { panic("assertion failed at drive_wbtest.mbt:110: expected true") } }
+  { let __mbt_aa_12321 = t.find("年度数据.csv") is Some(_); if !(__mbt_aa_12321) { panic("assertion failed at drive_wbtest.mbt:109: expected true") } }
+  { let __mbt_aa_12322 = t.find("季度数据.csv") is Option::None; if !(__mbt_aa_12322) { panic("assertion failed at drive_wbtest.mbt:110: expected true") } }
   // (重命名's ripple, under the sheet that sank sooner than it fades)
   t.run_for(motion::ripple_tap_ms)
   t.assert_idle()
@@ -136,14 +136,14 @@ test "held: deleted to the station's trash, said so; 新建文件夹 makes one, 
   let t = drive_tester("drive")
   hold(t, "合同草稿.pdf")
   let log = t.drive("tap 移到废纸篓\ngone 合同草稿.pdf\nuntil 移到 station 的废纸篓\n")
-  { let __mbt_aa_12285 = log.contains("EXIT 0"); if !(__mbt_aa_12285) { panic("assertion failed at drive_wbtest.mbt:121: expected true") } }
+  { let __mbt_aa_12323 = log.contains("EXIT 0"); if !(__mbt_aa_12323) { panic("assertion failed at drive_wbtest.mbt:121: expected true") } }
   sheet_rested(t, "sf-present")
   t.click(.Button, label="新建文件夹")
   // (made as 未命名文件夹, its name's field in its row at once)
   t.frame()
   let log = t.drive("clear\ntype 新的文件夹\nenter\nuntil 新的文件夹\n")
-  { let __mbt_aa_12286 = log.contains("EXIT 0"); if !(__mbt_aa_12286) { panic("assertion failed at drive_wbtest.mbt:127: expected true") } }
-  { let __mbt_aa_12287 = t.find("新的文件夹") is Some(_); if !(__mbt_aa_12287) { panic("assertion failed at drive_wbtest.mbt:128: expected true") } }
+  { let __mbt_aa_12324 = log.contains("EXIT 0"); if !(__mbt_aa_12324) { panic("assertion failed at drive_wbtest.mbt:127: expected true") } }
+  { let __mbt_aa_12325 = t.find("新的文件夹") is Some(_); if !(__mbt_aa_12325) { panic("assertion failed at drive_wbtest.mbt:128: expected true") } }
   sheet_rested(t, "sf-present")
   // (a ripple pressed under the sheet that sank sooner than it fades)
   t.run_for(motion::ripple_tap_ms)
@@ -154,24 +154,24 @@ test "held: deleted to the station's trash, said so; 新建文件夹 makes one, 
 test "a picture goes to the preview, read by drive.read" {
   let t = drive_tester("drive")
   let log = t.drive("tap 首页截图.png\n")
-  { let __mbt_aa_12288 = log.contains("EXIT 0"); if !(__mbt_aa_12288) { panic("assertion failed at drive_wbtest.mbt:139: expected true") } }
+  { let __mbt_aa_12326 = log.contains("EXIT 0"); if !(__mbt_aa_12326) { panic("assertion failed at drive_wbtest.mbt:139: expected true") } }
   // (the run ends at its tap: the preview grows in from its row, and reads it as it does)
   t.run_for(ui::move_most_ms)
   let v = mbt_compat::opt_unwrap(sfbase::viewer.get())
-  { let __mbt_aa_12289 = v.file.name; let __mbt_aa_12290 = "首页截图.png"; if !(__mbt_aa_12289 == __mbt_aa_12290) { panic("assert_eq failed at drive_wbtest.mbt:143") } }
-  { let __mbt_aa_12291 = v.drive is Some(_); if !(__mbt_aa_12291) { panic("assertion failed at drive_wbtest.mbt:144: expected true") } }
-  { let __mbt_aa_12292 = v.bytes.get() is Some(_); if !(__mbt_aa_12292) { panic("assertion failed at drive_wbtest.mbt:145: expected true") } }
+  { let __mbt_aa_12327 = v.file.name; let __mbt_aa_12328 = "首页截图.png"; if !(__mbt_aa_12327 == __mbt_aa_12328) { panic("assert_eq failed at drive_wbtest.mbt:143") } }
+  { let __mbt_aa_12329 = v.drive is Some(_); if !(__mbt_aa_12329) { panic("assertion failed at drive_wbtest.mbt:144: expected true") } }
+  { let __mbt_aa_12330 = v.bytes.get() is Some(_); if !(__mbt_aa_12330) { panic("assertion failed at drive_wbtest.mbt:145: expected true") } }
   // kept on the device as read from its start, as its folder lists it (the core's drive-kept.ts)
   let asked = mbt_compat::arr_filter(sffixture::fix_reads, fn(p) { settings::text(Some(p), "path").ends_with("首页截图.png") })
-  { let __mbt_aa_12293 = asked.length() > 0; if !(__mbt_aa_12293) { panic("assertion failed at drive_wbtest.mbt:148: expected true") } }
+  { let __mbt_aa_12331 = asked.length() > 0; if !(__mbt_aa_12331) { panic("assertion failed at drive_wbtest.mbt:148: expected true") } }
   for p in asked {
-    { let __mbt_aa_12294 = settings::text(Some(p), "keep"); let __mbt_aa_12295 = "file"; if !(__mbt_aa_12294 == __mbt_aa_12295) { panic("assert_eq failed at drive_wbtest.mbt:150") } }
-    { let __mbt_aa_12296 = settings::number(Some(p), "size"); let __mbt_aa_12297 = 812345.0; if !(__mbt_aa_12296 == __mbt_aa_12297) { panic("assert_eq failed at drive_wbtest.mbt:151") } }
-    { let __mbt_aa_12298 = settings::number(Some(p), "mtime"); let __mbt_aa_12299 = 1792300000000.0 - 812345.0; if !(__mbt_aa_12298 == __mbt_aa_12299) { panic("assert_eq failed at drive_wbtest.mbt:152") } }
+    { let __mbt_aa_12332 = settings::text(Some(p), "keep"); let __mbt_aa_12333 = "file"; if !(__mbt_aa_12332 == __mbt_aa_12333) { panic("assert_eq failed at drive_wbtest.mbt:150") } }
+    { let __mbt_aa_12334 = settings::number(Some(p), "size"); let __mbt_aa_12335 = 812345.0; if !(__mbt_aa_12334 == __mbt_aa_12335) { panic("assert_eq failed at drive_wbtest.mbt:151") } }
+    { let __mbt_aa_12336 = settings::number(Some(p), "mtime"); let __mbt_aa_12337 = 1792300000000.0 - 812345.0; if !(__mbt_aa_12336 == __mbt_aa_12337) { panic("assert_eq failed at drive_wbtest.mbt:152") } }
   }
   // left alone a while, its bars there still (only a tap hides them)
   t.run_for(left_alone_ms)
-  { let __mbt_aa_12300 = v.bars_shown(); if !(__mbt_aa_12300) { panic("assertion failed at drive_wbtest.mbt:156: expected true") } }
+  { let __mbt_aa_12338 = v.bars_shown(); if !(__mbt_aa_12338) { panic("assertion failed at drive_wbtest.mbt:156: expected true") } }
   t.assert_idle()
 }
 
@@ -182,11 +182,11 @@ test "a text read: where it was left, a tap brings its bars, the contents go to 
   // in, and where it was left waited on (none here)
   nav_rested(t)
   t.run_for(sf::reader_place_ms)
-  { let __mbt_aa_12301 = t.find("上一章") is Option::None; if !(__mbt_aa_12301) { panic("assertion failed at drive_wbtest.mbt:167: expected true") } }
+  { let __mbt_aa_12339 = t.find("上一章") is Option::None; if !(__mbt_aa_12339) { panic("assertion failed at drive_wbtest.mbt:167: expected true") } }
   t.tap(195.0, 420.0)
   t.run_for(sf::reader_bars_ms)
-  { let __mbt_aa_12302 = t.find("上一章") is Some(_); if !(__mbt_aa_12302) { panic("assertion failed at drive_wbtest.mbt:170: expected true") } }
-  { let __mbt_aa_12303 = t.find("目录") is Some(_); if !(__mbt_aa_12303) { panic("assertion failed at drive_wbtest.mbt:171: expected true") } }
+  { let __mbt_aa_12340 = t.find("上一章") is Some(_); if !(__mbt_aa_12340) { panic("assertion failed at drive_wbtest.mbt:170: expected true") } }
+  { let __mbt_aa_12341 = t.find("目录") is Some(_); if !(__mbt_aa_12341) { panic("assertion failed at drive_wbtest.mbt:171: expected true") } }
   t.tap_text("目录")
   t.draw()
   // The same title can already be in the text behind the contents sheet; tap the sheet on top.
@@ -197,10 +197,10 @@ test "a text read: where it was left, a tap brings its bars, the contents go to 
       // the panel sunk away, the jump made, where it is kept once it is still
       t.draw()
       t.run_for(sf::reader_still_ms)
-      { let __mbt_aa_12305 = t.find("第四章 回程") is Some(_); if !(__mbt_aa_12305) { panic("assertion failed at drive_wbtest.mbt:180: expected true") } }
+      { let __mbt_aa_12343 = t.find("第四章 回程") is Some(_); if !(__mbt_aa_12343) { panic("assertion failed at drive_wbtest.mbt:180: expected true") } }
       // left: where it was, kept on this device
       t.back()
-      { let __mbt_aa_12306 = sfbase::app.nav.depth(); let __mbt_aa_12307 = 3; if !(__mbt_aa_12306 == __mbt_aa_12307) { panic("assert_eq failed at drive_wbtest.mbt:183") } }
+      { let __mbt_aa_12344 = sfbase::app.nav.depth(); let __mbt_aa_12345 = 3; if !(__mbt_aa_12344 == __mbt_aa_12345) { panic("assert_eq failed at drive_wbtest.mbt:183") } }
       nav_rested(t)
       t.draw()
       match mbt_compat::ordered_map_get_mapkey(sffixture::fix_places, "长篇小说.txt") {
@@ -209,14 +209,14 @@ test "a text read: where it was left, a tap brings its bars, the contents go to 
         Some(p) => {
           let ch4 = mbt_compat::opt_unwrap(mbt_compat::str_find(sffixture::novel_text(), "第四章")).to_double()
           let kept_at = settings::number(Some(p), "at")
-          { let __mbt_aa_12308 = kept_at >= ch4 - 300.0; let __mbt_aa_12309 : String = "kept \{mbt_compat::double_to_string(kept_at)}, chapter \{mbt_compat::double_to_string(ch4)}"; if !(__mbt_aa_12308) { panic("assertion failed at drive_wbtest.mbt:191: " + __mbt_aa_12309) } }
-          { let __mbt_aa_12310 = kept_at <= ch4 + 50.0; let __mbt_aa_12311 : String = "kept \{mbt_compat::double_to_string(kept_at)}, chapter \{mbt_compat::double_to_string(ch4)}"; if !(__mbt_aa_12310) { panic("assertion failed at drive_wbtest.mbt:192: " + __mbt_aa_12311) } }
+          { let __mbt_aa_12346 = kept_at >= ch4 - 300.0; let __mbt_aa_12347 : String = "kept \{mbt_compat::double_to_string(kept_at)}, chapter \{mbt_compat::double_to_string(ch4)}"; if !(__mbt_aa_12346) { panic("assertion failed at drive_wbtest.mbt:191: " + __mbt_aa_12347) } }
+          { let __mbt_aa_12348 = kept_at <= ch4 + 50.0; let __mbt_aa_12349 : String = "kept \{mbt_compat::double_to_string(kept_at)}, chapter \{mbt_compat::double_to_string(ch4)}"; if !(__mbt_aa_12348) { panic("assertion failed at drive_wbtest.mbt:192: " + __mbt_aa_12349) } }
         }
-        Option::None => { let __mbt_aa_12312 = "no place kept: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = mbt_compat::ordered_map_keys_iter(sffixture::fix_places).collect(); let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; panic("abort: fail at drive_wbtest.mbt:194: " + __mbt_aa_12312) }
+        Option::None => { let __mbt_aa_12350 = "no place kept: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = mbt_compat::ordered_map_keys_iter(sffixture::fix_places).collect(); let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; panic("abort: fail at drive_wbtest.mbt:194: " + __mbt_aa_12350) }
       }
       t.assert_idle()
     }
-    _ => { { let __mbt_aa_12304 = "chapter not in contents"; panic("abort: fail at drive_wbtest.mbt:175: " + __mbt_aa_12304) } }
+    _ => { { let __mbt_aa_12342 = "chapter not in contents"; panic("abort: fail at drive_wbtest.mbt:175: " + __mbt_aa_12342) } }
   }
 }
 
@@ -227,13 +227,13 @@ test "＋'s Station 文件: a file ticked in a folder lent goes into the chat's 
   sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" })
   let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=390.0, h=844.0, platform=2, loc="src/sfapp/drive_wbtest.mbt:204:11-204:100@stillfail")
   let log = t.drive("tap icon:plus\ntap Station 文件\nuntil 所有位置\nuntil 主目录\ntap =文档\nuntil 整个文件夹\ntap 发布清单.md\ntap 添加 1 个\ngone 所有位置\n")
-  { let __mbt_aa_12313 = log.contains("EXIT 0"); let __mbt_aa_12314 : String = "\{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = log; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_12313) { panic("assertion failed at drive_wbtest.mbt:208: " + __mbt_aa_12314) } }
+  { let __mbt_aa_12351 = log.contains("EXIT 0"); let __mbt_aa_12352 : String = "\{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = log; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_12351) { panic("assertion failed at drive_wbtest.mbt:208: " + __mbt_aa_12352) } }
   // in the draft as the core keeps it, where it is on the station (sent, the core names it in the message)
   t.draw()
   let files = sfbase::writing(src, "ws1/st1:s-c1").files.get()
-  { let __mbt_aa_12315 = files.length(); let __mbt_aa_12316 = 1; if !(__mbt_aa_12315 == __mbt_aa_12316) { panic("assert_eq failed at drive_wbtest.mbt:212") } }
-  { let __mbt_aa_12317 = settings::text(settings::field(Some(files[0]), "ref"), "path"); let __mbt_aa_12318 = "/Users/lin/文档/发布清单.md"; if !(__mbt_aa_12317 == __mbt_aa_12318) { panic("assert_eq failed at drive_wbtest.mbt:213") } }
-  { let __mbt_aa_12319 = t.find("发布清单") is Some(_); if !(__mbt_aa_12319) { panic("assertion failed at drive_wbtest.mbt:214: expected true") } }
+  { let __mbt_aa_12353 = files.length(); let __mbt_aa_12354 = 1; if !(__mbt_aa_12353 == __mbt_aa_12354) { panic("assert_eq failed at drive_wbtest.mbt:212") } }
+  { let __mbt_aa_12355 = settings::text(settings::field(Some(files[0]), "ref"), "path"); let __mbt_aa_12356 = "/Users/lin/文档/发布清单.md"; if !(__mbt_aa_12355 == __mbt_aa_12356) { panic("assert_eq failed at drive_wbtest.mbt:213") } }
+  { let __mbt_aa_12357 = t.find("发布清单") is Some(_); if !(__mbt_aa_12357) { panic("assertion failed at drive_wbtest.mbt:214: expected true") } }
   // its sheet sunk away
   sheet_rested(t, "sf-present")
 }
@@ -246,7 +246,7 @@ test "a text read where it was left goes there, then asks for no frame more" {
   nav_rested(t)
   t.run_for(sf::reader_still_ms)
   let r = sf::reading_for(sfbase::reader_key(sfbase::DriveAt::{ station: "ws1/st1", root: Some(sffixture::fix_docs), path: "长篇小说.txt" }))
-  { let __mbt_aa_12320 = r.place.get().0; let __mbt_aa_12321 = 2; if !(__mbt_aa_12320 == __mbt_aa_12321) { panic("assert_eq failed at drive_wbtest.mbt:227") } }
+  { let __mbt_aa_12358 = r.place.get().0; let __mbt_aa_12359 = 2; if !(__mbt_aa_12358 == __mbt_aa_12359) { panic("assert_eq failed at drive_wbtest.mbt:227") } }
   t.assert_idle()
 }
 
@@ -256,10 +256,10 @@ test "a Markdown file read as a chat's Markdown is drawn, its words searched whe
   nav_rested(t)
   t.run_for(sf::reader_place_ms)
   // its marks gone: a heading, a list, inline code, a quote, as Markdown draws them
-  { let __mbt_aa_12322 = t.find("发布清单") is Some(_); if !(__mbt_aa_12322) { panic("assertion failed at drive_wbtest.mbt:237: expected true") } }
-  { let __mbt_aa_12323 = t.find("# 发布清单") is Option::None; if !(__mbt_aa_12323) { panic("assertion failed at drive_wbtest.mbt:238: expected true") } }
-  { let __mbt_aa_12324 = t.find("**每一项**") is Option::None; if !(__mbt_aa_12324) { panic("assertion failed at drive_wbtest.mbt:239: expected true") } }
-  { let __mbt_aa_12325 = t.find("release.log") is Some(_); if !(__mbt_aa_12325) { panic("assertion failed at drive_wbtest.mbt:240: expected true") } }
+  { let __mbt_aa_12360 = t.find("发布清单") is Some(_); if !(__mbt_aa_12360) { panic("assertion failed at drive_wbtest.mbt:237: expected true") } }
+  { let __mbt_aa_12361 = t.find("# 发布清单") is Option::None; if !(__mbt_aa_12361) { panic("assertion failed at drive_wbtest.mbt:238: expected true") } }
+  { let __mbt_aa_12362 = t.find("**每一项**") is Option::None; if !(__mbt_aa_12362) { panic("assertion failed at drive_wbtest.mbt:239: expected true") } }
+  { let __mbt_aa_12363 = t.find("release.log") is Some(_); if !(__mbt_aa_12363) { panic("assertion failed at drive_wbtest.mbt:240: expected true") } }
   // searched: 每一项 is in bold in the text, found as drawn
   let r = sf::reading_for(sfbase::reader_key(sfbase::DriveAt::{ station: "ws1/st1", root: Some(sffixture::fix_docs), path: "发布清单.md" }))
   mbt_compat::opt_unwrap(ui::view_tree()).event(t.time(), fn() { sf::reader_open_panel(r, sf::ReaderPanel::Find) })
@@ -268,15 +268,15 @@ test "a Markdown file read as a chat's Markdown is drawn, its words searched whe
   t.run_for(sf::reader_search_ms)
   t.draw()
   let found = r.matches.get()
-  { let __mbt_aa_12326 = found.length(); let __mbt_aa_12327 = 1; if !(__mbt_aa_12326 == __mbt_aa_12327) { panic("assert_eq failed at drive_wbtest.mbt:249") } }
-  { let __mbt_aa_12328 = found[0].chunk; let __mbt_aa_12329 = 0; if !(__mbt_aa_12328 == __mbt_aa_12329) { panic("assert_eq failed at drive_wbtest.mbt:250") } }
-  { let __mbt_aa_12330 = mbt_compat::str_exact_view(sffixture::fixture_markdown(), start=found[0].start).starts_with("每一项"); let __mbt_aa_12331 = true; if !(__mbt_aa_12330 == __mbt_aa_12331) { panic("assert_eq failed at drive_wbtest.mbt:251") } }
+  { let __mbt_aa_12364 = found.length(); let __mbt_aa_12365 = 1; if !(__mbt_aa_12364 == __mbt_aa_12365) { panic("assert_eq failed at drive_wbtest.mbt:249") } }
+  { let __mbt_aa_12366 = found[0].chunk; let __mbt_aa_12367 = 0; if !(__mbt_aa_12366 == __mbt_aa_12367) { panic("assert_eq failed at drive_wbtest.mbt:250") } }
+  { let __mbt_aa_12368 = mbt_compat::str_exact_view(sffixture::fixture_markdown(), start=found[0].start).starts_with("每一项"); let __mbt_aa_12369 = true; if !(__mbt_aa_12368 == __mbt_aa_12369) { panic("assert_eq failed at drive_wbtest.mbt:251") } }
 }
 
 ///|
 test "a folder's buttons said to a screen reader: 上传文件, 新建文件夹, 更多操作" {
   let t = drive_tester("drive")
-  { let __mbt_aa_12332 = t.query(.Button, label="上传文件") is Some(_); if !(__mbt_aa_12332) { panic("assertion failed at drive_wbtest.mbt:257: expected true") } }
-  { let __mbt_aa_12333 = t.query(.Button, label="新建文件夹") is Some(_); if !(__mbt_aa_12333) { panic("assertion failed at drive_wbtest.mbt:258: expected true") } }
-  { let __mbt_aa_12334 = t.query(.Button, label="更多操作") is Some(_); if !(__mbt_aa_12334) { panic("assertion failed at drive_wbtest.mbt:259: expected true") } }
+  { let __mbt_aa_12370 = t.query(.Button, label="上传文件") is Some(_); if !(__mbt_aa_12370) { panic("assertion failed at drive_wbtest.mbt:257: expected true") } }
+  { let __mbt_aa_12371 = t.query(.Button, label="新建文件夹") is Some(_); if !(__mbt_aa_12371) { panic("assertion failed at drive_wbtest.mbt:258: expected true") } }
+  { let __mbt_aa_12372 = t.query(.Button, label="更多操作") is Some(_); if !(__mbt_aa_12372) { panic("assertion failed at drive_wbtest.mbt:259: expected true") } }
 }

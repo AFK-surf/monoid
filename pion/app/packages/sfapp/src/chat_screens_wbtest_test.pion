@@ -24,14 +24,14 @@ import "ui"
 test "a chat's screen button opens its station's display beside it" {
   let calls : Array[Made] = []
   let t = decide_core(calls, "chat-station-screen", wide=true)
-  { let __mbt_aa_7148 = t.query(.Button, label="Station 屏幕") is Some(_); let __mbt_aa_7149 : String = "its bar's button"; if !(__mbt_aa_7148) { panic("assertion failed at chat_screens_wbtest.mbt:12: " + __mbt_aa_7149) } }
+  { let __mbt_aa_7186 = t.query(.Button, label="Station 屏幕") is Some(_); let __mbt_aa_7187 : String = "its bar's button"; if !(__mbt_aa_7186) { panic("assertion failed at chat_screens_wbtest.mbt:12: " + __mbt_aa_7187) } }
   t.click(.Button, label="Station 屏幕")
   t.frame()
   t.frame()
-  { let __mbt_aa_7150 = sfbase::app.nav.top() == sfbase::Page::Chat(screens_chat); let __mbt_aa_7151 : String = "the chat's page"; if !(__mbt_aa_7150) { panic("assertion failed at chat_screens_wbtest.mbt:16: " + __mbt_aa_7151) } }
+  { let __mbt_aa_7188 = sfbase::app.nav.top() == sfbase::Page::Chat(screens_chat); let __mbt_aa_7189 : String = "the chat's page"; if !(__mbt_aa_7188) { panic("assertion failed at chat_screens_wbtest.mbt:16: " + __mbt_aa_7189) } }
   let opened = named(calls, "chat.tabs.open")
-  { let __mbt_aa_7152 = opened.length(); let __mbt_aa_7153 = 1; if !(__mbt_aa_7152 == __mbt_aa_7153) { panic("assert_eq failed at chat_screens_wbtest.mbt:18") } }
-  { let __mbt_aa_7154 = settings::text(Some(opened[0].params), "tab"); let __mbt_aa_7155 = "screen:[\"ws1/st1\",\"desktop\"]"; if !(__mbt_aa_7154 == __mbt_aa_7155) { panic("assert_eq failed at chat_screens_wbtest.mbt:19") } }
+  { let __mbt_aa_7190 = opened.length(); let __mbt_aa_7191 = 1; if !(__mbt_aa_7190 == __mbt_aa_7191) { panic("assert_eq failed at chat_screens_wbtest.mbt:18") } }
+  { let __mbt_aa_7192 = settings::text(Some(opened[0].params), "tab"); let __mbt_aa_7193 = "screen:[\"ws1/st1\",\"desktop\"]"; if !(__mbt_aa_7192 == __mbt_aa_7193) { panic("assert_eq failed at chat_screens_wbtest.mbt:19") } }
 }
 
 ///|
@@ -42,22 +42,22 @@ test "a chat's screen button with more of them: a menu, its display first, the o
   t.run_for(ui::move_most_ms)
   let (_, desk) = mbt_compat::opt_unwrap(t.find("Willow 的桌面"))
   let (_, tab) = mbt_compat::opt_unwrap(t.find("登录 - GitHub · agent 正在操作"))
-  { let __mbt_aa_7156 = desk < tab; let __mbt_aa_7157 : String = "its display first"; if !(__mbt_aa_7156) { panic("assertion failed at chat_screens_wbtest.mbt:30: " + __mbt_aa_7157) } }
+  { let __mbt_aa_7194 = desk < tab; let __mbt_aa_7195 : String = "its display first"; if !(__mbt_aa_7194) { panic("assertion failed at chat_screens_wbtest.mbt:30: " + __mbt_aa_7195) } }
   t.tap_text("登录 - GitHub · agent 正在操作")
   t.frame()
   t.frame()
   let opened = named(calls, "chat.tabs.open")
-  { let __mbt_aa_7158 = opened.length(); let __mbt_aa_7159 = 1; if !(__mbt_aa_7158 == __mbt_aa_7159) { panic("assert_eq failed at chat_screens_wbtest.mbt:35") } }
-  { let __mbt_aa_7160 = settings::text(Some(opened[0].params), "tab"); let __mbt_aa_7161 = "screen:[\"ws1/st1\",\"browser:T1\"]"; if !(__mbt_aa_7160 == __mbt_aa_7161) { panic("assert_eq failed at chat_screens_wbtest.mbt:36") } }
+  { let __mbt_aa_7196 = opened.length(); let __mbt_aa_7197 = 1; if !(__mbt_aa_7196 == __mbt_aa_7197) { panic("assert_eq failed at chat_screens_wbtest.mbt:35") } }
+  { let __mbt_aa_7198 = settings::text(Some(opened[0].params), "tab"); let __mbt_aa_7199 = "screen:[\"ws1/st1\",\"browser:T1\"]"; if !(__mbt_aa_7198 == __mbt_aa_7199) { panic("assert_eq failed at chat_screens_wbtest.mbt:36") } }
 }
 
 ///|
 test "a chat's screen button says no count on it, however many there are" {
   let calls : Array[Made] = []
   let t = decide_core(calls, "chat-station-screens", wide=true)
-  { let __mbt_aa_7162 = screen_count_on(t); if !(__mbt_aa_7162 == []) { panic("assert_eq failed at chat_screens_wbtest.mbt:43") } }
+  { let __mbt_aa_7200 = screen_count_on(t); if !(__mbt_aa_7200 == []) { panic("assert_eq failed at chat_screens_wbtest.mbt:43") } }
   let one = decide_core(calls, "chat-station-screen", wide=true)
-  { let __mbt_aa_7163 = screen_count_on(one); if !(__mbt_aa_7163 == []) { panic("assert_eq failed at chat_screens_wbtest.mbt:45") } }
+  { let __mbt_aa_7201 = screen_count_on(one); if !(__mbt_aa_7201 == []) { panic("assert_eq failed at chat_screens_wbtest.mbt:45") } }
 }
 
 ///|
@@ -74,7 +74,7 @@ fn screen_count_on(t : ui::Tester) -> Array[String] {
 test "a chat without screens has no screen button" {
   let calls : Array[Made] = []
   let t = decide_core(calls, "chat-info", wide=true)
-  { let __mbt_aa_7164 = t.query(.Button, label="Station 屏幕") is Option::None; if !(__mbt_aa_7164) { panic("assertion failed at chat_screens_wbtest.mbt:62: expected true") } }
+  { let __mbt_aa_7202 = t.query(.Button, label="Station 屏幕") is Option::None; if !(__mbt_aa_7202) { panic("assertion failed at chat_screens_wbtest.mbt:62: expected true") } }
 }
 
 ///|
@@ -83,15 +83,15 @@ test "an agent's card names its station's screen and opens it" {
   let t = decide_core(calls, "chat-station-screen")
   open_agent(mbt_compat::opt_unwrap(decide_src.v), screens_chat, "s-c1")
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_7165 = t.find("Willow 的桌面") is Some(_); let __mbt_aa_7166 : String = "its row says the display"; if !(__mbt_aa_7165) { panic("assertion failed at chat_screens_wbtest.mbt:71: " + __mbt_aa_7166) } }
+  { let __mbt_aa_7203 = t.find("Willow 的桌面") is Some(_); let __mbt_aa_7204 : String = "its row says the display"; if !(__mbt_aa_7203) { panic("assertion failed at chat_screens_wbtest.mbt:71: " + __mbt_aa_7204) } }
   t.tap_text("Willow 的桌面")
   t.run_for(ui::move_most_ms)
   match sfbase::app.nav.top() {
     sfbase::Page::Screen(at) => {
-      { let __mbt_aa_7167 = at.station; let __mbt_aa_7168 = "ws1/st1"; if !(__mbt_aa_7167 == __mbt_aa_7168) { panic("assert_eq failed at chat_screens_wbtest.mbt:76") } }
-      { let __mbt_aa_7169 = at.screen; let __mbt_aa_7170 = "desktop"; if !(__mbt_aa_7169 == __mbt_aa_7170) { panic("assert_eq failed at chat_screens_wbtest.mbt:77") } }
+      { let __mbt_aa_7205 = at.station; let __mbt_aa_7206 = "ws1/st1"; if !(__mbt_aa_7205 == __mbt_aa_7206) { panic("assert_eq failed at chat_screens_wbtest.mbt:76") } }
+      { let __mbt_aa_7207 = at.screen; let __mbt_aa_7208 = "desktop"; if !(__mbt_aa_7207 == __mbt_aa_7208) { panic("assert_eq failed at chat_screens_wbtest.mbt:77") } }
     }
-    _ => { let __mbt_aa_7171 = "not its screen"; panic("abort: fail at chat_screens_wbtest.mbt:79: " + __mbt_aa_7171) }
+    _ => { let __mbt_aa_7209 = "not its screen"; panic("abort: fail at chat_screens_wbtest.mbt:79: " + __mbt_aa_7209) }
   }
 }
 
@@ -103,11 +103,11 @@ test "an agent's card says an agent drives one of the screens, and its row opens
   t.run_for(ui::move_most_ms)
   t.tap_text("agent 正在操作")
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_7172 = t.find("Willow 的桌面") is Some(_); let __mbt_aa_7173 : String = "its display in the menu"; if !(__mbt_aa_7172) { panic("assertion failed at chat_screens_wbtest.mbt:91: " + __mbt_aa_7173) } }
+  { let __mbt_aa_7210 = t.find("Willow 的桌面") is Some(_); let __mbt_aa_7211 : String = "its display in the menu"; if !(__mbt_aa_7210) { panic("assertion failed at chat_screens_wbtest.mbt:91: " + __mbt_aa_7211) } }
   t.tap_text("登录 - GitHub · agent 正在操作")
   t.run_for(ui::move_most_ms)
   match sfbase::app.nav.top() {
-    sfbase::Page::Screen(at) => { let __mbt_aa_7174 = at.screen; let __mbt_aa_7175 = "browser:T1"; if !(__mbt_aa_7174 == __mbt_aa_7175) { panic("assert_eq failed at chat_screens_wbtest.mbt:95") } }
-    _ => { let __mbt_aa_7176 = "not its screen"; panic("abort: fail at chat_screens_wbtest.mbt:96: " + __mbt_aa_7176) }
+    sfbase::Page::Screen(at) => { let __mbt_aa_7212 = at.screen; let __mbt_aa_7213 = "browser:T1"; if !(__mbt_aa_7212 == __mbt_aa_7213) { panic("assert_eq failed at chat_screens_wbtest.mbt:95") } }
+    _ => { let __mbt_aa_7214 = "not its screen"; panic("abort: fail at chat_screens_wbtest.mbt:96: " + __mbt_aa_7214) }
   }
 }

@@ -200,7 +200,7 @@ test "one's own message sent in a chat: its time comes in on their flight's way,
 
     }
   }
-  { let __mbt_aa_26442 = bad.length(); let __mbt_aa_26443 = 0; let __mbt_aa_26444 : String = bad.join("\n"); if !(__mbt_aa_26442 == __mbt_aa_26443) { panic("assert_eq failed at sent_time_one_way_wbtest.mbt:197" + ": " + __mbt_aa_26444) } }
+  { let __mbt_aa_26480 = bad.length(); let __mbt_aa_26481 = 0; let __mbt_aa_26482 : String = bad.join("\n"); if !(__mbt_aa_26480 == __mbt_aa_26481) { panic("assert_eq failed at sent_time_one_way_wbtest.mbt:197" + ": " + __mbt_aa_26482) } }
 }
 
 ///|
@@ -212,7 +212,7 @@ test "one's own message the station has not taken sending_shows_ms after it went
     mbt_compat::arr_append(bad, sent_time_faults("\{screen.0}, taken \{mbt_compat::double_to_string(late)}ms after", frames, late))
 
   }
-  { let __mbt_aa_26445 = bad.length(); let __mbt_aa_26446 = 0; let __mbt_aa_26447 : String = bad.join("\n"); if !(__mbt_aa_26445 == __mbt_aa_26446) { panic("assert_eq failed at sent_time_one_way_wbtest.mbt:208" + ": " + __mbt_aa_26447) } }
+  { let __mbt_aa_26483 = bad.length(); let __mbt_aa_26484 = 0; let __mbt_aa_26485 : String = bad.join("\n"); if !(__mbt_aa_26483 == __mbt_aa_26484) { panic("assert_eq failed at sent_time_one_way_wbtest.mbt:208" + ": " + __mbt_aa_26485) } }
 }
 
 ///|
@@ -240,5 +240,5 @@ test "words sent: their bubble's ground comes round them as they go across, from
       was = f.ground
     }
   }
-  { let __mbt_aa_26448 = bad.length(); let __mbt_aa_26449 = 0; let __mbt_aa_26450 : String = bad.join("\n"); if !(__mbt_aa_26448 == __mbt_aa_26449) { panic("assert_eq failed at sent_time_one_way_wbtest.mbt:236" + ": " + __mbt_aa_26450) } }
+  { let __mbt_aa_26486 = bad.length(); let __mbt_aa_26487 = 0; let __mbt_aa_26488 : String = bad.join("\n"); if !(__mbt_aa_26486 == __mbt_aa_26487) { panic("assert_eq failed at sent_time_one_way_wbtest.mbt:236" + ": " + __mbt_aa_26488) } }
 }

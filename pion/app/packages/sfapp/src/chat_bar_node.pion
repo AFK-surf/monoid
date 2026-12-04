@@ -967,7 +967,7 @@ fn chat_composer_bar_node(o : view::View, src : sfbase::Source, r : sfbase::Chat
   // (going to another station: where, "" none)
   let moving = fn() {
     match view() {
-      Option::Some(__mbt_sp_2804) if (match __mbt_sp_2804.moving { Some((to, _)) => true, _ => false }) => match __mbt_sp_2804.moving { Some((to, _)) => to, _ => panic("unreachable") }
+      Option::Some(__mbt_sp_2842) if (match __mbt_sp_2842.moving { Some((to, _)) => true, _ => false }) => match __mbt_sp_2842.moving { Some((to, _)) => to, _ => panic("unreachable") }
       _ => ""
     }
   }

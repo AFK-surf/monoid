@@ -125,7 +125,7 @@ fn st_walk(screen : (String, Double, Double, Int), after : Double, deliver : Dou
       sffixture::fix_core_for.v = 0.0
       (frames, second)
     }
-    _ => { { let __mbt_aa_7317 = "no composer's field"; panic("abort: fail at chat_sent_twice_wbtest.mbt:90: " + __mbt_aa_7317) } }
+    _ => { { let __mbt_aa_7355 = "no composer's field"; panic("abort: fail at chat_sent_twice_wbtest.mbt:90: " + __mbt_aa_7355) } }
   }
 }
 
@@ -251,7 +251,7 @@ fn st_cases(after : Double, cases : Array[(Double, Double)]) -> Unit {
     mbt_compat::mbt_println(("SENTTWICE " + b).to_string())
   }
   if bad.length() > 0 {
-    { let __mbt_aa_7318 = "\{bad.length()} faults: " + mbt_compat::array_slice_clamp(bad, 0, mbt_compat::int_min(bad.length(), 8)).join("; "); panic("abort: fail at chat_sent_twice_wbtest.mbt:235: " + __mbt_aa_7318) }
+    { let __mbt_aa_7356 = "\{bad.length()} faults: " + mbt_compat::array_slice_clamp(bad, 0, mbt_compat::int_min(bad.length(), 8)).join("; "); panic("abort: fail at chat_sent_twice_wbtest.mbt:235: " + __mbt_aa_7356) }
   }
 }
 
@@ -293,9 +293,9 @@ test "words sent while the words sent before still stand in the field they set o
       tap_send(t)
       // (each frame drawn on to rest: words over words fail the Tester as they are drawn)
       t.run_shown(ui::move_most_ms + 1000.0)
-      { let __mbt_aa_7320 = st_row(st_first) is Some(_) && st_row(st_second) is Some(_); if !(__mbt_aa_7320) { panic("assertion failed at chat_sent_twice_wbtest.mbt:275: expected true") } }
+      { let __mbt_aa_7358 = st_row(st_first) is Some(_) && st_row(st_second) is Some(_); if !(__mbt_aa_7358) { panic("assertion failed at chat_sent_twice_wbtest.mbt:275: expected true") } }
     }
-    _ => { { let __mbt_aa_7319 = "no composer's field"; panic("abort: fail at chat_sent_twice_wbtest.mbt:264: " + __mbt_aa_7319) } }
+    _ => { { let __mbt_aa_7357 = "no composer's field"; panic("abort: fail at chat_sent_twice_wbtest.mbt:264: " + __mbt_aa_7357) } }
   }
 }
 
@@ -314,7 +314,7 @@ fn st_composer_open() -> ui::Tester {
       t.tap(fx + fw / 2.0, fy + fh / 2.0)
       t
     }
-    _ => { { let __mbt_aa_7321 = "no composer's field"; panic("abort: fail at chat_sent_twice_wbtest.mbt:287: " + __mbt_aa_7321) } }
+    _ => { { let __mbt_aa_7359 = "no composer's field"; panic("abort: fail at chat_sent_twice_wbtest.mbt:287: " + __mbt_aa_7359) } }
   }
 }
 
@@ -329,7 +329,7 @@ test "words sent as the composer still grows for a line just begun: its height s
   tap_send(t)
   // (each frame drawn on to rest: a height stopped dead or gone back fails the Tester as it is drawn)
   t.run_shown(ui::move_most_ms + 1000.0)
-  { let __mbt_aa_7322 = st_row(st_first) is Some(_); if !(__mbt_aa_7322) { panic("assertion failed at chat_sent_twice_wbtest.mbt:303: expected true") } }
+  { let __mbt_aa_7360 = st_row(st_first) is Some(_); if !(__mbt_aa_7360) { panic("assertion failed at chat_sent_twice_wbtest.mbt:303: expected true") } }
 }
 
 ///|
@@ -341,5 +341,5 @@ test "words of two lines sent with the cursor gone from the composer: its foot c
   t.run_for(ui::move_most_ms)
   tap_send(t)
   t.run_shown(ui::move_most_ms + 1000.0)
-  { let __mbt_aa_7323 = st_row(st_first) is Some(_); if !(__mbt_aa_7323) { panic("assertion failed at chat_sent_twice_wbtest.mbt:315: expected true") } }
+  { let __mbt_aa_7361 = st_row(st_first) is Some(_); if !(__mbt_aa_7361) { panic("assertion failed at chat_sent_twice_wbtest.mbt:315: expected true") } }
 }

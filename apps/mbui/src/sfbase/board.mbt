@@ -1,5 +1,5 @@
 // The chats as a board (看板), a way of showing Home's chats beside the list (列表): the workspace's chats in columns
-// by where each stands (待派发, 等你处理, 进行中, 待收口, 监控中), by the station it runs on, or by who is in it. What a
+// by where each stands (待派发, 等你处理, 进行中, 待收口, 监控中), by the station it runs on, by who is in it, or by project. What a
 // chat stands at is the core's (its row's state, tone, lead): the board only sorts by it, so a card goes to another
 // column only as its chat goes on. Whether a workspace shows its board and how it is grouped are this device's, kept in
 // the core's prefs (`boardViews`, `boardGroups`, `boardShowEmpty`) by workspace; the drafts of its 待派发 are the person's,
@@ -240,7 +240,7 @@ pub fn board_on_now(src : Source) -> Bool {
 
 ///|
 /// How workspace `ws`'s board is grouped: by where each chat stands (`state`), by its station (`station`), by who is in
-/// it (`person`).
+/// it (`person`), or by its project (`project`, while `workspace_projects_on` holds).
 pub fn board_group_of(src : Source, ws : String) -> String {
   board_rev.get() |> ignore
   let g = match board_groups_here.get(ws) {
@@ -253,6 +253,8 @@ pub fn board_group_of(src : Source, ws : String) -> String {
   }
   if g == "station" || g == "person" {
     g
+  } else if g == "project" && workspace_projects_on(src, ws) {
+    "project"
   } else {
     "state"
   }

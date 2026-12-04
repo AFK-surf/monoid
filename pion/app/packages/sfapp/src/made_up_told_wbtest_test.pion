@@ -38,22 +38,22 @@ test "a made-up topic answered late: told once to the reader that read it first 
   let early = signals::watch(fn() { told[0] += 1 })
   let late = signals::watch(fn() { told[1] += 1 })
   // the first reads it before its answer: none yet; the second after the first, the same
-  { let __mbt_aa_16483 = early.read(fn() { step.get() }); if !(__mbt_aa_16483 == None) { panic("assert_eq failed at made_up_told_wbtest.mbt:25") } }
-  { let __mbt_aa_16484 = late.read(fn() { step.get() }); if !(__mbt_aa_16484 == None) { panic("assert_eq failed at made_up_told_wbtest.mbt:26") } }
+  { let __mbt_aa_16521 = early.read(fn() { step.get() }); if !(__mbt_aa_16521 == None) { panic("assert_eq failed at made_up_told_wbtest.mbt:25") } }
+  { let __mbt_aa_16522 = late.read(fn() { step.get() }); if !(__mbt_aa_16522 == None) { panic("assert_eq failed at made_up_told_wbtest.mbt:26") } }
   // its answer comes late: both told, once
   sffixture::fix_clock_set(clock, 100.0)
-  { let __mbt_aa_16485 = told; let __mbt_aa_16486 = [1, 1]; if !(__mbt_aa_16485 == __mbt_aa_16486) { panic("assert_eq failed at made_up_told_wbtest.mbt:29") } }
+  { let __mbt_aa_16523 = told; let __mbt_aa_16524 = [1, 1]; if !(__mbt_aa_16523 == __mbt_aa_16524) { panic("assert_eq failed at made_up_told_wbtest.mbt:29") } }
   let first = early.read(fn() { step.get() })
-  { let __mbt_aa_16487 = first is Some(_); if !(__mbt_aa_16487) { panic("assertion failed at made_up_told_wbtest.mbt:31: expected true") } }
-  { let __mbt_aa_16488 = late.read(fn() { step.get() }); let __mbt_aa_16489 = first; if !(__mbt_aa_16488 == __mbt_aa_16489) { panic("assert_eq failed at made_up_told_wbtest.mbt:32") } }
+  { let __mbt_aa_16525 = first is Some(_); if !(__mbt_aa_16525) { panic("assertion failed at made_up_told_wbtest.mbt:31: expected true") } }
+  { let __mbt_aa_16526 = late.read(fn() { step.get() }); let __mbt_aa_16527 = first; if !(__mbt_aa_16526 == __mbt_aa_16527) { panic("assert_eq failed at made_up_told_wbtest.mbt:32") } }
   // it changes again: both told again
   sffixture::fix_now(fn() { sffixture::fix_working_now.v = ("call:2", "整理下一步") })
-  { let __mbt_aa_16490 = told; let __mbt_aa_16491 = [2, 2]; if !(__mbt_aa_16490 == __mbt_aa_16491) { panic("assert_eq failed at made_up_told_wbtest.mbt:35") } }
-  { let __mbt_aa_16492 = early.read(fn() { step.get() }); if !(__mbt_aa_16492 == Some("整理下一步")) { panic("assert_eq failed at made_up_told_wbtest.mbt:36") } }
-  { let __mbt_aa_16493 = late.read(fn() { step.get() }); if !(__mbt_aa_16493 == Some("整理下一步")) { panic("assert_eq failed at made_up_told_wbtest.mbt:37") } }
+  { let __mbt_aa_16528 = told; let __mbt_aa_16529 = [2, 2]; if !(__mbt_aa_16528 == __mbt_aa_16529) { panic("assert_eq failed at made_up_told_wbtest.mbt:35") } }
+  { let __mbt_aa_16530 = early.read(fn() { step.get() }); if !(__mbt_aa_16530 == Some("整理下一步")) { panic("assert_eq failed at made_up_told_wbtest.mbt:36") } }
+  { let __mbt_aa_16531 = late.read(fn() { step.get() }); if !(__mbt_aa_16531 == Some("整理下一步")) { panic("assert_eq failed at made_up_told_wbtest.mbt:37") } }
   // set as it was: the made-up core says it changed, what was made of it is the same, neither told
   sffixture::fix_now(fn() { sffixture::fix_working_now.v = ("call:2", "整理下一步") })
-  { let __mbt_aa_16494 = told; let __mbt_aa_16495 = [2, 2]; if !(__mbt_aa_16494 == __mbt_aa_16495) { panic("assert_eq failed at made_up_told_wbtest.mbt:40") } }
+  { let __mbt_aa_16532 = told; let __mbt_aa_16533 = [2, 2]; if !(__mbt_aa_16532 == __mbt_aa_16533) { panic("assert_eq failed at made_up_told_wbtest.mbt:40") } }
   early.stop()
   late.stop()
   step.dispose()

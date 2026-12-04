@@ -23,15 +23,15 @@ test "a draft as the core keeps it: its kept words read back into the field; wha
   fresh_app()
   let src = sffixture::fixture("chat-compose")
   let w = sfbase::writing(src, "ws1/st1:s-c1")
-  { let __mbt_aa_8230 = w.text.get().starts_with("把发布清单再过一遍"); if !(__mbt_aa_8230) { panic("assertion failed at compose_wbtest.mbt:9: expected true") } }
-  { let __mbt_aa_8231 = w.field.text(); let __mbt_aa_8232 = w.text.get(); if !(__mbt_aa_8231 == __mbt_aa_8232) { panic("assert_eq failed at compose_wbtest.mbt:10") } }
+  { let __mbt_aa_8268 = w.text.get().starts_with("把发布清单再过一遍"); if !(__mbt_aa_8268) { panic("assertion failed at compose_wbtest.mbt:9: expected true") } }
+  { let __mbt_aa_8269 = w.field.text(); let __mbt_aa_8270 = w.text.get(); if !(__mbt_aa_8269 == __mbt_aa_8270) { panic("assert_eq failed at compose_wbtest.mbt:10") } }
   // typed: the page's at once, the core told; its answer (the same words, no new rev) does not set the field again
   w.field.set("先看第三项")
   sfbase::writing_text(src, w, "先看第三项")
   let w2 = sfbase::writing(src, "ws1/st1:s-c1")
-  { let __mbt_aa_8233 = w2.text.get(); let __mbt_aa_8234 = "先看第三项"; if !(__mbt_aa_8233 == __mbt_aa_8234) { panic("assert_eq failed at compose_wbtest.mbt:15") } }
-  { let __mbt_aa_8235 = settings::text(src.topic("composer", ({ let __mbt_pairs_16_40 : Array[(String, mbt_compat::MbtJson)] = [("key", mbt_compat::MbtJson::String("ws1/st1:s-c1"))]; mbt_compat::ordered_map_from_array(__mbt_pairs_16_40) })).get().value, "text"); let __mbt_aa_8236 = "先看第三项"; if !(__mbt_aa_8235 == __mbt_aa_8236) { panic("assert_eq failed at compose_wbtest.mbt:16") } }
-  { let __mbt_aa_8237 = w2.ready.get(); if !(__mbt_aa_8237) { panic("assertion failed at compose_wbtest.mbt:17: expected true") } }
+  { let __mbt_aa_8271 = w2.text.get(); let __mbt_aa_8272 = "先看第三项"; if !(__mbt_aa_8271 == __mbt_aa_8272) { panic("assert_eq failed at compose_wbtest.mbt:15") } }
+  { let __mbt_aa_8273 = settings::text(src.topic("composer", ({ let __mbt_pairs_16_40 : Array[(String, mbt_compat::MbtJson)] = [("key", mbt_compat::MbtJson::String("ws1/st1:s-c1"))]; mbt_compat::ordered_map_from_array(__mbt_pairs_16_40) })).get().value, "text"); let __mbt_aa_8274 = "先看第三项"; if !(__mbt_aa_8273 == __mbt_aa_8274) { panic("assert_eq failed at compose_wbtest.mbt:16") } }
+  { let __mbt_aa_8275 = w2.ready.get(); if !(__mbt_aa_8275) { panic("assertion failed at compose_wbtest.mbt:17: expected true") } }
 }
 
 ///|
@@ -42,14 +42,14 @@ test "a draft taken to be sent is empty at once and the core answers what it too
   sfbase::writing_text(src, w, "  发一下  ")
   let took : mbt_compat::Ref[Option[mbt_compat::MbtJson]] = mbt_compat::ref_new(Option::None)
   sfbase::writing_take(src, w, fn(a) { took.v = a })
-  { let __mbt_aa_8238 = w.text.get(); let __mbt_aa_8239 = ""; if !(__mbt_aa_8238 == __mbt_aa_8239) { panic("assert_eq failed at compose_wbtest.mbt:28") } }
-  { let __mbt_aa_8240 = w.field.text(); let __mbt_aa_8241 = ""; if !(__mbt_aa_8240 == __mbt_aa_8241) { panic("assert_eq failed at compose_wbtest.mbt:29") } }
-  { let __mbt_aa_8242 = settings::text(took.v, "text"); let __mbt_aa_8243 = "发一下"; if !(__mbt_aa_8242 == __mbt_aa_8243) { panic("assert_eq failed at compose_wbtest.mbt:30") } }
+  { let __mbt_aa_8276 = w.text.get(); let __mbt_aa_8277 = ""; if !(__mbt_aa_8276 == __mbt_aa_8277) { panic("assert_eq failed at compose_wbtest.mbt:28") } }
+  { let __mbt_aa_8278 = w.field.text(); let __mbt_aa_8279 = ""; if !(__mbt_aa_8278 == __mbt_aa_8279) { panic("assert_eq failed at compose_wbtest.mbt:29") } }
+  { let __mbt_aa_8280 = settings::text(took.v, "text"); let __mbt_aa_8281 = "发一下"; if !(__mbt_aa_8280 == __mbt_aa_8281) { panic("assert_eq failed at compose_wbtest.mbt:30") } }
   sfbase::writing_restore(src, w, "发不出去")
   let w = sfbase::writing(src, "ws1/st1:s-c1")
-  { let __mbt_aa_8244 = w.text.get(); let __mbt_aa_8245 = "  发一下  "; if !(__mbt_aa_8244 == __mbt_aa_8245) { panic("assert_eq failed at compose_wbtest.mbt:33") } }
-  { let __mbt_aa_8246 = w.field.text(); let __mbt_aa_8247 = "  发一下  "; if !(__mbt_aa_8246 == __mbt_aa_8247) { panic("assert_eq failed at compose_wbtest.mbt:34") } }
-  { let __mbt_aa_8248 = w.error.get(); let __mbt_aa_8249 = "发不出去"; if !(__mbt_aa_8248 == __mbt_aa_8249) { panic("assert_eq failed at compose_wbtest.mbt:35") } }
+  { let __mbt_aa_8282 = w.text.get(); let __mbt_aa_8283 = "  发一下  "; if !(__mbt_aa_8282 == __mbt_aa_8283) { panic("assert_eq failed at compose_wbtest.mbt:33") } }
+  { let __mbt_aa_8284 = w.field.text(); let __mbt_aa_8285 = "  发一下  "; if !(__mbt_aa_8284 == __mbt_aa_8285) { panic("assert_eq failed at compose_wbtest.mbt:34") } }
+  { let __mbt_aa_8286 = w.error.get(); let __mbt_aa_8287 = "发不出去"; if !(__mbt_aa_8286 == __mbt_aa_8287) { panic("assert_eq failed at compose_wbtest.mbt:35") } }
 }
 
 ///|
@@ -59,16 +59,16 @@ test "a draft's quotes: added with the focus on its comment line, said about, le
   let w = sfbase::writing(src, "ws1/st1:s-c1")
   sfbase::writing_quote(src, w, mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("author", mbt_compat::MbtJson::String("Claude")), ("text", mbt_compat::MbtJson::String("其余的行按估计的高度占位")), ("ts", mbt_compat::MbtJson::String("ts8"))])))
   let w = sfbase::writing(src, "ws1/st1:s-c1")
-  { let __mbt_aa_8250 = w.quotes.get().length(); let __mbt_aa_8251 = 1; if !(__mbt_aa_8250 == __mbt_aa_8251) { panic("assert_eq failed at compose_wbtest.mbt:45") } }
+  { let __mbt_aa_8288 = w.quotes.get().length(); let __mbt_aa_8289 = 1; if !(__mbt_aa_8288 == __mbt_aa_8289) { panic("assert_eq failed at compose_wbtest.mbt:45") } }
   let id = settings::text(Some(w.quotes.get()[0]), "id")
-  { let __mbt_aa_8252 = w.focus.get(); let __mbt_aa_8253 = id; if !(__mbt_aa_8252 == __mbt_aa_8253) { panic("assert_eq failed at compose_wbtest.mbt:47") } }
+  { let __mbt_aa_8290 = w.focus.get(); let __mbt_aa_8291 = id; if !(__mbt_aa_8290 == __mbt_aa_8291) { panic("assert_eq failed at compose_wbtest.mbt:47") } }
   sfbase::writing_focused(src, w)
   sfbase::writing_comment(src, w, id, "这里改成量过再记")
   let w = sfbase::writing(src, "ws1/st1:s-c1")
-  { let __mbt_aa_8254 = w.focus.get(); let __mbt_aa_8255 = ""; if !(__mbt_aa_8254 == __mbt_aa_8255) { panic("assert_eq failed at compose_wbtest.mbt:51") } }
-  { let __mbt_aa_8256 = settings::text(Some(w.quotes.get()[0]), "comment"); let __mbt_aa_8257 = "这里改成量过再记"; if !(__mbt_aa_8256 == __mbt_aa_8257) { panic("assert_eq failed at compose_wbtest.mbt:52") } }
+  { let __mbt_aa_8292 = w.focus.get(); let __mbt_aa_8293 = ""; if !(__mbt_aa_8292 == __mbt_aa_8293) { panic("assert_eq failed at compose_wbtest.mbt:51") } }
+  { let __mbt_aa_8294 = settings::text(Some(w.quotes.get()[0]), "comment"); let __mbt_aa_8295 = "这里改成量过再记"; if !(__mbt_aa_8294 == __mbt_aa_8295) { panic("assert_eq failed at compose_wbtest.mbt:52") } }
   sfbase::writing_unquote(src, w, id)
-  { let __mbt_aa_8258 = sfbase::writing(src, "ws1/st1:s-c1").quotes.get().length(); let __mbt_aa_8259 = 0; if !(__mbt_aa_8258 == __mbt_aa_8259) { panic("assert_eq failed at compose_wbtest.mbt:54") } }
+  { let __mbt_aa_8296 = sfbase::writing(src, "ws1/st1:s-c1").quotes.get().length(); let __mbt_aa_8297 = 0; if !(__mbt_aa_8296 == __mbt_aa_8297) { panic("assert_eq failed at compose_wbtest.mbt:54") } }
 }
 
 ///|
@@ -81,12 +81,12 @@ test "an image of a message quoted is its quote's own picture, not among the fil
   sfbase::writing_quote(src, w, quote, file=image)
   sfbase::writing_quote(src, w, quote, file=image)
   let w = sfbase::writing(src, "ws1/st1:s-c1")
-  { let __mbt_aa_8260 = w.files.get().length(); let __mbt_aa_8261 = 0; if !(__mbt_aa_8260 == __mbt_aa_8261) { panic("assert_eq failed at compose_wbtest.mbt:67") } }
-  { let __mbt_aa_8262 = mbt_compat::arr_map(w.quotes.get(), fn(q) { settings::text(settings::field(Some(q), "own"), "name") }); let __mbt_aa_8263 = ["shot.png", "shot.png"]; if !(__mbt_aa_8262 == __mbt_aa_8263) { panic("assert_eq failed at compose_wbtest.mbt:68") } }
+  { let __mbt_aa_8298 = w.files.get().length(); let __mbt_aa_8299 = 0; if !(__mbt_aa_8298 == __mbt_aa_8299) { panic("assert_eq failed at compose_wbtest.mbt:67") } }
+  { let __mbt_aa_8300 = mbt_compat::arr_map(w.quotes.get(), fn(q) { settings::text(settings::field(Some(q), "own"), "name") }); let __mbt_aa_8301 = ["shot.png", "shot.png"]; if !(__mbt_aa_8300 == __mbt_aa_8301) { panic("assert_eq failed at compose_wbtest.mbt:68") } }
   sfbase::writing_unquote(src, w, settings::text(Some(w.quotes.get()[0]), "id"))
   let w = sfbase::writing(src, "ws1/st1:s-c1")
-  { let __mbt_aa_8264 = [w.quotes.get().length(), w.files.get().length()]; let __mbt_aa_8265 = [1, 0]; if !(__mbt_aa_8264 == __mbt_aa_8265) { panic("assert_eq failed at compose_wbtest.mbt:71") } }
-  { let __mbt_aa_8266 = settings::text(settings::field(Some(w.quotes.get()[0]), "own"), "name"); let __mbt_aa_8267 = "shot.png"; if !(__mbt_aa_8266 == __mbt_aa_8267) { panic("assert_eq failed at compose_wbtest.mbt:72") } }
+  { let __mbt_aa_8302 = [w.quotes.get().length(), w.files.get().length()]; let __mbt_aa_8303 = [1, 0]; if !(__mbt_aa_8302 == __mbt_aa_8303) { panic("assert_eq failed at compose_wbtest.mbt:71") } }
+  { let __mbt_aa_8304 = settings::text(settings::field(Some(w.quotes.get()[0]), "own"), "name"); let __mbt_aa_8305 = "shot.png"; if !(__mbt_aa_8304 == __mbt_aa_8305) { panic("assert_eq failed at compose_wbtest.mbt:72") } }
 }
 
 ///|
@@ -96,8 +96,8 @@ test "what is written in a new chat goes on into the chat it made (composer.carr
   let w = sfbase::writing(src, "new:ws1")
   sfbase::writing_text(src, w, "把发布说明写一下")
   sfbase::writing_carry(src, "new:ws1", "ws1/st1:s-new")
-  { let __mbt_aa_8268 = sfbase::writing(src, "ws1/st1:s-new").text.get(); let __mbt_aa_8269 = "把发布说明写一下"; if !(__mbt_aa_8268 == __mbt_aa_8269) { panic("assert_eq failed at compose_wbtest.mbt:82") } }
-  { let __mbt_aa_8270 = sfbase::writing(src, "new:ws1").text.get(); let __mbt_aa_8271 = ""; if !(__mbt_aa_8270 == __mbt_aa_8271) { panic("assert_eq failed at compose_wbtest.mbt:83") } }
+  { let __mbt_aa_8306 = sfbase::writing(src, "ws1/st1:s-new").text.get(); let __mbt_aa_8307 = "把发布说明写一下"; if !(__mbt_aa_8306 == __mbt_aa_8307) { panic("assert_eq failed at compose_wbtest.mbt:82") } }
+  { let __mbt_aa_8308 = sfbase::writing(src, "new:ws1").text.get(); let __mbt_aa_8309 = ""; if !(__mbt_aa_8308 == __mbt_aa_8309) { panic("assert_eq failed at compose_wbtest.mbt:83") } }
 }
 
 ///|
@@ -133,26 +133,26 @@ test "a picture sent and not taken in is put back whole, its bytes and its pictu
   let w = sfbase::writing(src, key)
   let id = settings::text(Some(w.files.get()[0]), "id")
   let picture = "mem:writing/" + id
-  { let __mbt_aa_8272 = sfbase::writing_picture_told(id); let __mbt_aa_8273 = Some(picture); if !(__mbt_aa_8272 == __mbt_aa_8273) { panic("assert_eq failed at compose_wbtest.mbt:119") } }
+  { let __mbt_aa_8310 = sfbase::writing_picture_told(id); let __mbt_aa_8311 = Some(picture); if !(__mbt_aa_8310 == __mbt_aa_8311) { panic("assert_eq failed at compose_wbtest.mbt:119") } }
   // taken, then not taken in (refused): put back whole, the bytes it goes up with again and its picture
   sfbase::writing_take(src, w, fn(_) { })
-  { let __mbt_aa_8274 = w.files.get().length(); let __mbt_aa_8275 = 0; if !(__mbt_aa_8274 == __mbt_aa_8275) { panic("assert_eq failed at compose_wbtest.mbt:122") } }
-  { let __mbt_aa_8276 = sfbase::writing_went_to(id) is Some(_); let __mbt_aa_8277 : String = "kept while it may yet come back"; if !(__mbt_aa_8276) { panic("assertion failed at compose_wbtest.mbt:123: " + __mbt_aa_8277) } }
+  { let __mbt_aa_8312 = w.files.get().length(); let __mbt_aa_8313 = 0; if !(__mbt_aa_8312 == __mbt_aa_8313) { panic("assert_eq failed at compose_wbtest.mbt:122") } }
+  { let __mbt_aa_8314 = sfbase::writing_went_to(id) is Some(_); let __mbt_aa_8315 : String = "kept while it may yet come back"; if !(__mbt_aa_8314) { panic("assertion failed at compose_wbtest.mbt:123: " + __mbt_aa_8315) } }
   sfbase::writing_restore(src, w, "发不出去")
   let w = sfbase::writing(src, key)
-  { let __mbt_aa_8278 = mbt_compat::arr_map(w.files.get(), fn(f) { settings::text(Some(f), "id") }); let __mbt_aa_8279 = [id]; if !(__mbt_aa_8278 == __mbt_aa_8279) { panic("assert_eq failed at compose_wbtest.mbt:126") } }
-  { let __mbt_aa_8280 = sfbase::writing_went_to(id) is Some((_, "a.png", _)); if !(__mbt_aa_8280) { panic("assertion failed at compose_wbtest.mbt:127: expected true") } }
-  { let __mbt_aa_8281 = sfbase::writing_picture_told(id); let __mbt_aa_8282 = Some(picture); if !(__mbt_aa_8281 == __mbt_aa_8282) { panic("assert_eq failed at compose_wbtest.mbt:128") } }
-  { let __mbt_aa_8283 = ui::has_image(picture); if !(__mbt_aa_8283) { panic("assertion failed at compose_wbtest.mbt:129: expected true") } }
+  { let __mbt_aa_8316 = mbt_compat::arr_map(w.files.get(), fn(f) { settings::text(Some(f), "id") }); let __mbt_aa_8317 = [id]; if !(__mbt_aa_8316 == __mbt_aa_8317) { panic("assert_eq failed at compose_wbtest.mbt:126") } }
+  { let __mbt_aa_8318 = sfbase::writing_went_to(id) is Some((_, "a.png", _)); if !(__mbt_aa_8318) { panic("assertion failed at compose_wbtest.mbt:127: expected true") } }
+  { let __mbt_aa_8319 = sfbase::writing_picture_told(id); let __mbt_aa_8320 = Some(picture); if !(__mbt_aa_8319 == __mbt_aa_8320) { panic("assert_eq failed at compose_wbtest.mbt:128") } }
+  { let __mbt_aa_8321 = ui::has_image(picture); if !(__mbt_aa_8321) { panic("assertion failed at compose_wbtest.mbt:129: expected true") } }
   // taken again, and taken in: its bytes let go of, its picture kept for its message
   sfbase::writing_take(src, w, fn(_) { })
   sfbase::writing_committed(w)
-  { let __mbt_aa_8284 = w.taken is Option::None; if !(__mbt_aa_8284) { panic("assertion failed at compose_wbtest.mbt:133: expected true") } }
-  { let __mbt_aa_8285 = sfbase::writing_went_to(id) is Option::None; let __mbt_aa_8286 : String = "its bytes let go of"; if !(__mbt_aa_8285) { panic("assertion failed at compose_wbtest.mbt:134: " + __mbt_aa_8286) } }
-  { let __mbt_aa_8287 = sfbase::writing_picture_told(id) is Option::None; if !(__mbt_aa_8287) { panic("assertion failed at compose_wbtest.mbt:135: expected true") } }
-  { let __mbt_aa_8288 = sfbase::writing_put_here(id); if __mbt_aa_8288 { panic("assertion failed at compose_wbtest.mbt:136: expected false") } }
-  { let __mbt_aa_8289 = ui::has_image(picture); let __mbt_aa_8290 : String = "its message is drawn by it"; if !(__mbt_aa_8289) { panic("assertion failed at compose_wbtest.mbt:137: " + __mbt_aa_8290) } }
-  { let __mbt_aa_8291 = sfbase::sent_picture("ws1/st1", compose_upload(id)); let __mbt_aa_8292 = Some(picture); if !(__mbt_aa_8291 == __mbt_aa_8292) { panic("assert_eq failed at compose_wbtest.mbt:138") } }
+  { let __mbt_aa_8322 = w.taken is Option::None; if !(__mbt_aa_8322) { panic("assertion failed at compose_wbtest.mbt:133: expected true") } }
+  { let __mbt_aa_8323 = sfbase::writing_went_to(id) is Option::None; let __mbt_aa_8324 : String = "its bytes let go of"; if !(__mbt_aa_8323) { panic("assertion failed at compose_wbtest.mbt:134: " + __mbt_aa_8324) } }
+  { let __mbt_aa_8325 = sfbase::writing_picture_told(id) is Option::None; if !(__mbt_aa_8325) { panic("assertion failed at compose_wbtest.mbt:135: expected true") } }
+  { let __mbt_aa_8326 = sfbase::writing_put_here(id); if __mbt_aa_8326 { panic("assertion failed at compose_wbtest.mbt:136: expected false") } }
+  { let __mbt_aa_8327 = ui::has_image(picture); let __mbt_aa_8328 : String = "its message is drawn by it"; if !(__mbt_aa_8327) { panic("assertion failed at compose_wbtest.mbt:137: " + __mbt_aa_8328) } }
+  { let __mbt_aa_8329 = sfbase::sent_picture("ws1/st1", compose_upload(id)); let __mbt_aa_8330 = Some(picture); if !(__mbt_aa_8329 == __mbt_aa_8330) { panic("assert_eq failed at compose_wbtest.mbt:138") } }
 }
 
 ///|
@@ -169,9 +169,9 @@ test "pictures of what was sent beyond 64: the least lately kept let go of, a se
   for i in 0..<64 {
     sfbase::sent_picture_kept("upload\u{1}other\{i}", "mem:other/\{i}")
   }
-  { let __mbt_aa_8293 = sfbase::sent_picture("ws1/st1", compose_upload(id)) is Option::None; let __mbt_aa_8294 : String = "the least lately kept let go of"; if !(__mbt_aa_8293) { panic("assertion failed at compose_wbtest.mbt:155: " + __mbt_aa_8294) } }
-  { let __mbt_aa_8295 = sfbase::sent_picture("ws1/st1", compose_upload("other63")); if !(__mbt_aa_8295 == Some("mem:other/63")) { panic("assert_eq failed at compose_wbtest.mbt:156") } }
-  { let __mbt_aa_8296 = ui::has_image(picture); let __mbt_aa_8297 : String = "nothing drawn by it: let go of"; if __mbt_aa_8296 { panic("assertion failed at compose_wbtest.mbt:157: " + __mbt_aa_8297) } }
+  { let __mbt_aa_8331 = sfbase::sent_picture("ws1/st1", compose_upload(id)) is Option::None; let __mbt_aa_8332 : String = "the least lately kept let go of"; if !(__mbt_aa_8331) { panic("assertion failed at compose_wbtest.mbt:155: " + __mbt_aa_8332) } }
+  { let __mbt_aa_8333 = sfbase::sent_picture("ws1/st1", compose_upload("other63")); if !(__mbt_aa_8333 == Some("mem:other/63")) { panic("assert_eq failed at compose_wbtest.mbt:156") } }
+  { let __mbt_aa_8334 = ui::has_image(picture); let __mbt_aa_8335 : String = "nothing drawn by it: let go of"; if __mbt_aa_8334 { panic("assertion failed at compose_wbtest.mbt:157: " + __mbt_aa_8335) } }
 }
 
 ///|
@@ -184,8 +184,8 @@ test "a picture of a draft still being written is kept, however many pictures of
   for i in 0..<70 {
     sfbase::sent_picture_kept("upload\u{1}other\{i}", "mem:other/\{i}")
   }
-  { let __mbt_aa_8298 = ui::has_image("mem:writing/" + id); let __mbt_aa_8299 : String = "its draft's tile shows it"; if !(__mbt_aa_8298) { panic("assertion failed at compose_wbtest.mbt:170: " + __mbt_aa_8299) } }
-  { let __mbt_aa_8300 = sfbase::writing_went_to(id) is Some(_); if !(__mbt_aa_8300) { panic("assertion failed at compose_wbtest.mbt:171: expected true") } }
+  { let __mbt_aa_8336 = ui::has_image("mem:writing/" + id); let __mbt_aa_8337 : String = "its draft's tile shows it"; if !(__mbt_aa_8336) { panic("assertion failed at compose_wbtest.mbt:170: " + __mbt_aa_8337) } }
+  { let __mbt_aa_8338 = sfbase::writing_went_to(id) is Some(_); if !(__mbt_aa_8338) { panic("assertion failed at compose_wbtest.mbt:171: expected true") } }
 }
 
 ///|
@@ -199,14 +199,14 @@ test "drafts kept beyond 32 let go of, the least lately asked for first, never o
   for i in 2..<40 {
     sfbase::writing(src, "ws1/st1:s-k\{i}") |> ignore
   }
-  { let __mbt_aa_8301 = sfbase::writings.length() <= 32; if !(__mbt_aa_8301) { panic("assertion failed at compose_wbtest.mbt:185: expected true") } }
-  { let __mbt_aa_8302 = mbt_compat::ordered_map_contains_mapkey(sfbase::writings, "ws1/st1:s-k0"); let __mbt_aa_8303 : String = "the least lately asked for let go of"; if __mbt_aa_8302 { panic("assertion failed at compose_wbtest.mbt:186: " + __mbt_aa_8303) } }
-  { let __mbt_aa_8304 = mbt_compat::ordered_map_get_mapkey(sfbase::writings, "ws1/st1:s-k1") is Some(w) && physical_equal(w, taken); let __mbt_aa_8305 : String = "taken: kept"; if !(__mbt_aa_8304) { panic("assertion failed at compose_wbtest.mbt:187: " + __mbt_aa_8305) } }
-  { let __mbt_aa_8306 = mbt_compat::ordered_map_contains_mapkey(sfbase::writings, "ws1/st1:s-k39"); if !(__mbt_aa_8306) { panic("assertion failed at compose_wbtest.mbt:188: expected true") } }
+  { let __mbt_aa_8339 = sfbase::writings.length() <= 32; if !(__mbt_aa_8339) { panic("assertion failed at compose_wbtest.mbt:185: expected true") } }
+  { let __mbt_aa_8340 = mbt_compat::ordered_map_contains_mapkey(sfbase::writings, "ws1/st1:s-k0"); let __mbt_aa_8341 : String = "the least lately asked for let go of"; if __mbt_aa_8340 { panic("assertion failed at compose_wbtest.mbt:186: " + __mbt_aa_8341) } }
+  { let __mbt_aa_8342 = mbt_compat::ordered_map_get_mapkey(sfbase::writings, "ws1/st1:s-k1") is Some(w) && physical_equal(w, taken); let __mbt_aa_8343 : String = "taken: kept"; if !(__mbt_aa_8342) { panic("assertion failed at compose_wbtest.mbt:187: " + __mbt_aa_8343) } }
+  { let __mbt_aa_8344 = mbt_compat::ordered_map_contains_mapkey(sfbase::writings, "ws1/st1:s-k39"); if !(__mbt_aa_8344) { panic("assertion failed at compose_wbtest.mbt:188: expected true") } }
   // (asked for again: made anew from what the core keeps)
   let again = sfbase::writing(src, "ws1/st1:s-k0")
-  { let __mbt_aa_8307 = again.text.get(); let __mbt_aa_8308 = "第一份"; if !(__mbt_aa_8307 == __mbt_aa_8308) { panic("assert_eq failed at compose_wbtest.mbt:191") } }
-  { let __mbt_aa_8309 = again.field.text(); let __mbt_aa_8310 = "第一份"; if !(__mbt_aa_8309 == __mbt_aa_8310) { panic("assert_eq failed at compose_wbtest.mbt:192") } }
+  { let __mbt_aa_8345 = again.text.get(); let __mbt_aa_8346 = "第一份"; if !(__mbt_aa_8345 == __mbt_aa_8346) { panic("assert_eq failed at compose_wbtest.mbt:191") } }
+  { let __mbt_aa_8347 = again.field.text(); let __mbt_aa_8348 = "第一份"; if !(__mbt_aa_8347 == __mbt_aa_8348) { panic("assert_eq failed at compose_wbtest.mbt:192") } }
 }
 
 ///|
@@ -215,30 +215,30 @@ test "writing_take restores local draft and surfaces error when composer.take fa
   let base = sffixture::fixture("chat")
   let key = "ws1/st1:s-c1"
   let take_done : mbt_compat::Ref[Option[(Result[mbt_compat::MbtJson, mbt_compat::MbtJson]) -> Unit]] = mbt_compat::ref_new(Option::None)
-  let src : sfbase::Source = { let __mbt_su_b_8311 : sfbase::Source = base; sfbase::Source::{ topic_read: __mbt_su_b_8311.topic_read, topic_key: __mbt_su_b_8311.topic_key, topic_keyed: __mbt_su_b_8311.topic_keyed, topic_scope: __mbt_su_b_8311.topic_scope, topic_alive: __mbt_su_b_8311.topic_alive, topic_lease_own: __mbt_su_b_8311.topic_lease_own, waits: __mbt_su_b_8311.waits, generation: __mbt_su_b_8311.generation, call: fn(name, params, done) {
+  let src : sfbase::Source = { let __mbt_su_b_8349 : sfbase::Source = base; sfbase::Source::{ topic_read: __mbt_su_b_8349.topic_read, topic_key: __mbt_su_b_8349.topic_key, topic_keyed: __mbt_su_b_8349.topic_keyed, topic_scope: __mbt_su_b_8349.topic_scope, topic_alive: __mbt_su_b_8349.topic_alive, topic_lease_own: __mbt_su_b_8349.topic_lease_own, waits: __mbt_su_b_8349.waits, generation: __mbt_su_b_8349.generation, call: fn(name, params, done) {
     if name == "composer.take" {
       take_done.v = Some(done)
     } else {
       (base.call)(name, params, done)
     }
-  }, call_bytes: __mbt_su_b_8311.call_bytes, read_bytes: __mbt_su_b_8311.read_bytes, read_going: __mbt_su_b_8311.read_going, stream: __mbt_su_b_8311.stream, cancel: __mbt_su_b_8311.cancel, sign_in: __mbt_su_b_8311.sign_in, signing_in: __mbt_su_b_8311.signing_in, sign_in_step: __mbt_su_b_8311.sign_in_step, picture: __mbt_su_b_8311.picture, picture_waits: __mbt_su_b_8311.picture_waits, fatal: __mbt_su_b_8311.fatal, file: __mbt_su_b_8311.file, poster: __mbt_su_b_8311.poster, draft_picture: __mbt_su_b_8311.draft_picture, images: __mbt_su_b_8311.images, now: __mbt_su_b_8311.now, leave: __mbt_su_b_8311.leave, release: __mbt_su_b_8311.release, refresh: __mbt_su_b_8311.refresh, read_only: __mbt_su_b_8311.read_only, reads_ahead: __mbt_su_b_8311.reads_ahead, asks_devices: __mbt_su_b_8311.asks_devices, asks_outline: __mbt_su_b_8311.asks_outline, switches_ahead: __mbt_su_b_8311.switches_ahead, asks_station_updates: __mbt_su_b_8311.asks_station_updates, asks_station_move: __mbt_su_b_8311.asks_station_move, asks_station_workspaces: __mbt_su_b_8311.asks_station_workspaces, asks_terminals: __mbt_su_b_8311.asks_terminals, asks_agent_rates: __mbt_su_b_8311.asks_agent_rates, swr_views: __mbt_su_b_8311.swr_views, gates_opens: __mbt_su_b_8311.gates_opens } }
+  }, call_bytes: __mbt_su_b_8349.call_bytes, read_bytes: __mbt_su_b_8349.read_bytes, read_going: __mbt_su_b_8349.read_going, stream: __mbt_su_b_8349.stream, cancel: __mbt_su_b_8349.cancel, sign_in: __mbt_su_b_8349.sign_in, signing_in: __mbt_su_b_8349.signing_in, sign_in_step: __mbt_su_b_8349.sign_in_step, picture: __mbt_su_b_8349.picture, picture_waits: __mbt_su_b_8349.picture_waits, fatal: __mbt_su_b_8349.fatal, file: __mbt_su_b_8349.file, poster: __mbt_su_b_8349.poster, draft_picture: __mbt_su_b_8349.draft_picture, images: __mbt_su_b_8349.images, now: __mbt_su_b_8349.now, leave: __mbt_su_b_8349.leave, release: __mbt_su_b_8349.release, refresh: __mbt_su_b_8349.refresh, read_only: __mbt_su_b_8349.read_only, reads_ahead: __mbt_su_b_8349.reads_ahead, asks_devices: __mbt_su_b_8349.asks_devices, asks_outline: __mbt_su_b_8349.asks_outline, switches_ahead: __mbt_su_b_8349.switches_ahead, asks_station_updates: __mbt_su_b_8349.asks_station_updates, asks_station_move: __mbt_su_b_8349.asks_station_move, asks_station_workspaces: __mbt_su_b_8349.asks_station_workspaces, asks_terminals: __mbt_su_b_8349.asks_terminals, asks_agent_rates: __mbt_su_b_8349.asks_agent_rates, swr_views: __mbt_su_b_8349.swr_views, gates_opens: __mbt_su_b_8349.gates_opens } }
   let w = sfbase::writing(src, key)
   sfbase::writing_text(src, w, "不能被吞的消息")
   let took : mbt_compat::Ref[Option[mbt_compat::MbtJson]] = mbt_compat::ref_new(Some(mbt_compat::MbtJson::Null))
   let err_seen : mbt_compat::Ref[String] = mbt_compat::ref_new("")
   sfbase::writing_take(src, w, on_error=fn(e) { err_seen.v = e }, fn(a) { took.v = a })
-  { let __mbt_aa_8312 = w.text.get(); let __mbt_aa_8313 = ""; if !(__mbt_aa_8312 == __mbt_aa_8313) { panic("assert_eq failed at compose_wbtest.mbt:216") } }
-  { let __mbt_aa_8314 = w.field.text(); let __mbt_aa_8315 = ""; if !(__mbt_aa_8314 == __mbt_aa_8315) { panic("assert_eq failed at compose_wbtest.mbt:217") } }
+  { let __mbt_aa_8350 = w.text.get(); let __mbt_aa_8351 = ""; if !(__mbt_aa_8350 == __mbt_aa_8351) { panic("assert_eq failed at compose_wbtest.mbt:216") } }
+  { let __mbt_aa_8352 = w.field.text(); let __mbt_aa_8353 = ""; if !(__mbt_aa_8352 == __mbt_aa_8353) { panic("assert_eq failed at compose_wbtest.mbt:217") } }
   // Core rejects composer.take with auth_stale
   match take_done.v {
     Some(done) => done(Err(mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("code", mbt_compat::MbtJson::String("auth_stale")), ("message", mbt_compat::MbtJson::String("授权或锁定状态已变化，请重试"))]))))
-    Option::None => { let __mbt_aa_8316 = "composer.take was not called"; panic("abort: fail at compose_wbtest.mbt:221: " + __mbt_aa_8316) }
+    Option::None => { let __mbt_aa_8354 = "composer.take was not called"; panic("abort: fail at compose_wbtest.mbt:221: " + __mbt_aa_8354) }
   }
-  { let __mbt_aa_8317 = took.v is Option::None; if !(__mbt_aa_8317) { panic("assertion failed at compose_wbtest.mbt:223: expected true") } }
-  { let __mbt_aa_8318 = err_seen.v; let __mbt_aa_8319 = "授权或锁定状态已变化，请重试"; if !(__mbt_aa_8318 == __mbt_aa_8319) { panic("assert_eq failed at compose_wbtest.mbt:224") } }
-  { let __mbt_aa_8320 = w.text.get(); let __mbt_aa_8321 = "不能被吞的消息"; let __mbt_aa_8322 : String = "failed composer.take must restore draft text"; if !(__mbt_aa_8320 == __mbt_aa_8321) { panic("assert_eq failed at compose_wbtest.mbt:225" + ": " + __mbt_aa_8322) } }
-  { let __mbt_aa_8323 = w.field.text(); let __mbt_aa_8324 = "不能被吞的消息"; let __mbt_aa_8325 : String = "failed composer.take must restore field text"; if !(__mbt_aa_8323 == __mbt_aa_8324) { panic("assert_eq failed at compose_wbtest.mbt:226" + ": " + __mbt_aa_8325) } }
-  { let __mbt_aa_8326 = w.ready.get(); let __mbt_aa_8327 : String = "failed composer.take must restore ready state"; if !(__mbt_aa_8326) { panic("assertion failed at compose_wbtest.mbt:227: " + __mbt_aa_8327) } }
+  { let __mbt_aa_8355 = took.v is Option::None; if !(__mbt_aa_8355) { panic("assertion failed at compose_wbtest.mbt:223: expected true") } }
+  { let __mbt_aa_8356 = err_seen.v; let __mbt_aa_8357 = "授权或锁定状态已变化，请重试"; if !(__mbt_aa_8356 == __mbt_aa_8357) { panic("assert_eq failed at compose_wbtest.mbt:224") } }
+  { let __mbt_aa_8358 = w.text.get(); let __mbt_aa_8359 = "不能被吞的消息"; let __mbt_aa_8360 : String = "failed composer.take must restore draft text"; if !(__mbt_aa_8358 == __mbt_aa_8359) { panic("assert_eq failed at compose_wbtest.mbt:225" + ": " + __mbt_aa_8360) } }
+  { let __mbt_aa_8361 = w.field.text(); let __mbt_aa_8362 = "不能被吞的消息"; let __mbt_aa_8363 : String = "failed composer.take must restore field text"; if !(__mbt_aa_8361 == __mbt_aa_8362) { panic("assert_eq failed at compose_wbtest.mbt:226" + ": " + __mbt_aa_8363) } }
+  { let __mbt_aa_8364 = w.ready.get(); let __mbt_aa_8365 : String = "failed composer.take must restore ready state"; if !(__mbt_aa_8364) { panic("assertion failed at compose_wbtest.mbt:227: " + __mbt_aa_8365) } }
 }
 
 ///|
@@ -247,13 +247,13 @@ test "writing_take failure does not overwrite newer text typed while composer.ta
   let base = sffixture::fixture("chat")
   let key = "ws1/st1:s-c1"
   let take_done : mbt_compat::Ref[Option[(Result[mbt_compat::MbtJson, mbt_compat::MbtJson]) -> Unit]] = mbt_compat::ref_new(Option::None)
-  let src : sfbase::Source = { let __mbt_su_b_8328 : sfbase::Source = base; sfbase::Source::{ topic_read: __mbt_su_b_8328.topic_read, topic_key: __mbt_su_b_8328.topic_key, topic_keyed: __mbt_su_b_8328.topic_keyed, topic_scope: __mbt_su_b_8328.topic_scope, topic_alive: __mbt_su_b_8328.topic_alive, topic_lease_own: __mbt_su_b_8328.topic_lease_own, waits: __mbt_su_b_8328.waits, generation: __mbt_su_b_8328.generation, call: fn(name, params, done) {
+  let src : sfbase::Source = { let __mbt_su_b_8366 : sfbase::Source = base; sfbase::Source::{ topic_read: __mbt_su_b_8366.topic_read, topic_key: __mbt_su_b_8366.topic_key, topic_keyed: __mbt_su_b_8366.topic_keyed, topic_scope: __mbt_su_b_8366.topic_scope, topic_alive: __mbt_su_b_8366.topic_alive, topic_lease_own: __mbt_su_b_8366.topic_lease_own, waits: __mbt_su_b_8366.waits, generation: __mbt_su_b_8366.generation, call: fn(name, params, done) {
     if name == "composer.take" {
       take_done.v = Some(done)
     } else {
       (base.call)(name, params, done)
     }
-  }, call_bytes: __mbt_su_b_8328.call_bytes, read_bytes: __mbt_su_b_8328.read_bytes, read_going: __mbt_su_b_8328.read_going, stream: __mbt_su_b_8328.stream, cancel: __mbt_su_b_8328.cancel, sign_in: __mbt_su_b_8328.sign_in, signing_in: __mbt_su_b_8328.signing_in, sign_in_step: __mbt_su_b_8328.sign_in_step, picture: __mbt_su_b_8328.picture, picture_waits: __mbt_su_b_8328.picture_waits, fatal: __mbt_su_b_8328.fatal, file: __mbt_su_b_8328.file, poster: __mbt_su_b_8328.poster, draft_picture: __mbt_su_b_8328.draft_picture, images: __mbt_su_b_8328.images, now: __mbt_su_b_8328.now, leave: __mbt_su_b_8328.leave, release: __mbt_su_b_8328.release, refresh: __mbt_su_b_8328.refresh, read_only: __mbt_su_b_8328.read_only, reads_ahead: __mbt_su_b_8328.reads_ahead, asks_devices: __mbt_su_b_8328.asks_devices, asks_outline: __mbt_su_b_8328.asks_outline, switches_ahead: __mbt_su_b_8328.switches_ahead, asks_station_updates: __mbt_su_b_8328.asks_station_updates, asks_station_move: __mbt_su_b_8328.asks_station_move, asks_station_workspaces: __mbt_su_b_8328.asks_station_workspaces, asks_terminals: __mbt_su_b_8328.asks_terminals, asks_agent_rates: __mbt_su_b_8328.asks_agent_rates, swr_views: __mbt_su_b_8328.swr_views, gates_opens: __mbt_su_b_8328.gates_opens } }
+  }, call_bytes: __mbt_su_b_8366.call_bytes, read_bytes: __mbt_su_b_8366.read_bytes, read_going: __mbt_su_b_8366.read_going, stream: __mbt_su_b_8366.stream, cancel: __mbt_su_b_8366.cancel, sign_in: __mbt_su_b_8366.sign_in, signing_in: __mbt_su_b_8366.signing_in, sign_in_step: __mbt_su_b_8366.sign_in_step, picture: __mbt_su_b_8366.picture, picture_waits: __mbt_su_b_8366.picture_waits, fatal: __mbt_su_b_8366.fatal, file: __mbt_su_b_8366.file, poster: __mbt_su_b_8366.poster, draft_picture: __mbt_su_b_8366.draft_picture, images: __mbt_su_b_8366.images, now: __mbt_su_b_8366.now, leave: __mbt_su_b_8366.leave, release: __mbt_su_b_8366.release, refresh: __mbt_su_b_8366.refresh, read_only: __mbt_su_b_8366.read_only, reads_ahead: __mbt_su_b_8366.reads_ahead, asks_devices: __mbt_su_b_8366.asks_devices, asks_outline: __mbt_su_b_8366.asks_outline, switches_ahead: __mbt_su_b_8366.switches_ahead, asks_station_updates: __mbt_su_b_8366.asks_station_updates, asks_station_move: __mbt_su_b_8366.asks_station_move, asks_station_workspaces: __mbt_su_b_8366.asks_station_workspaces, asks_terminals: __mbt_su_b_8366.asks_terminals, asks_agent_rates: __mbt_su_b_8366.asks_agent_rates, swr_views: __mbt_su_b_8366.swr_views, gates_opens: __mbt_su_b_8366.gates_opens } }
   let w = sfbase::writing(src, key)
   sfbase::writing_text(src, w, "旧草稿")
   sfbase::writing_take(src, w, fn(_) { })
@@ -262,10 +262,10 @@ test "writing_take failure does not overwrite newer text typed while composer.ta
   sfbase::writing_text(src, w, "新写的话")
   match take_done.v {
     Some(done) => done(Err(mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("code", mbt_compat::MbtJson::String("auth_stale")), ("message", mbt_compat::MbtJson::String("授权或锁定状态已变化，请重试"))]))))
-    Option::None => { let __mbt_aa_8329 = "composer.take was not called"; panic("abort: fail at compose_wbtest.mbt:254: " + __mbt_aa_8329) }
+    Option::None => { let __mbt_aa_8367 = "composer.take was not called"; panic("abort: fail at compose_wbtest.mbt:254: " + __mbt_aa_8367) }
   }
-  { let __mbt_aa_8330 = w.text.get(); let __mbt_aa_8331 = "新写的话"; if !(__mbt_aa_8330 == __mbt_aa_8331) { panic("assert_eq failed at compose_wbtest.mbt:256") } }
-  { let __mbt_aa_8332 = w.field.text(); let __mbt_aa_8333 = "新写的话"; if !(__mbt_aa_8332 == __mbt_aa_8333) { panic("assert_eq failed at compose_wbtest.mbt:257") } }
+  { let __mbt_aa_8368 = w.text.get(); let __mbt_aa_8369 = "新写的话"; if !(__mbt_aa_8368 == __mbt_aa_8369) { panic("assert_eq failed at compose_wbtest.mbt:256") } }
+  { let __mbt_aa_8370 = w.field.text(); let __mbt_aa_8371 = "新写的话"; if !(__mbt_aa_8370 == __mbt_aa_8371) { panic("assert_eq failed at compose_wbtest.mbt:257") } }
 }
 
 ///|
@@ -275,7 +275,7 @@ test "writing_back_or_said restores local backup when composer.restore itself fa
   let key = "ws1/st1:s-c1"
   let fail_restore = mbt_compat::ref_new(true)
   let drop_taken = mbt_compat::ref_new(false)
-  let src : sfbase::Source = { let __mbt_su_b_8334 : sfbase::Source = base; sfbase::Source::{ topic_read: __mbt_su_b_8334.topic_read, topic_key: __mbt_su_b_8334.topic_key, topic_keyed: __mbt_su_b_8334.topic_keyed, topic_scope: __mbt_su_b_8334.topic_scope, topic_alive: __mbt_su_b_8334.topic_alive, topic_lease_own: __mbt_su_b_8334.topic_lease_own, waits: __mbt_su_b_8334.waits, generation: __mbt_su_b_8334.generation, call: fn(name, params, done) {
+  let src : sfbase::Source = { let __mbt_su_b_8372 : sfbase::Source = base; sfbase::Source::{ topic_read: __mbt_su_b_8372.topic_read, topic_key: __mbt_su_b_8372.topic_key, topic_keyed: __mbt_su_b_8372.topic_keyed, topic_scope: __mbt_su_b_8372.topic_scope, topic_alive: __mbt_su_b_8372.topic_alive, topic_lease_own: __mbt_su_b_8372.topic_lease_own, waits: __mbt_su_b_8372.waits, generation: __mbt_su_b_8372.generation, call: fn(name, params, done) {
     if name == "composer.restore" {
       if fail_restore.v {
         done(Err(mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("code", mbt_compat::MbtJson::String("auth_stale")), ("message", mbt_compat::MbtJson::String("授权或锁定状态已变化，请重试"))]))))
@@ -287,21 +287,21 @@ test "writing_back_or_said restores local backup when composer.restore itself fa
     } else {
       (base.call)(name, params, done)
     }
-  }, call_bytes: __mbt_su_b_8334.call_bytes, read_bytes: __mbt_su_b_8334.read_bytes, read_going: __mbt_su_b_8334.read_going, stream: __mbt_su_b_8334.stream, cancel: __mbt_su_b_8334.cancel, sign_in: __mbt_su_b_8334.sign_in, signing_in: __mbt_su_b_8334.signing_in, sign_in_step: __mbt_su_b_8334.sign_in_step, picture: __mbt_su_b_8334.picture, picture_waits: __mbt_su_b_8334.picture_waits, fatal: __mbt_su_b_8334.fatal, file: __mbt_su_b_8334.file, poster: __mbt_su_b_8334.poster, draft_picture: __mbt_su_b_8334.draft_picture, images: __mbt_su_b_8334.images, now: __mbt_su_b_8334.now, leave: __mbt_su_b_8334.leave, release: __mbt_su_b_8334.release, refresh: __mbt_su_b_8334.refresh, read_only: __mbt_su_b_8334.read_only, reads_ahead: __mbt_su_b_8334.reads_ahead, asks_devices: __mbt_su_b_8334.asks_devices, asks_outline: __mbt_su_b_8334.asks_outline, switches_ahead: __mbt_su_b_8334.switches_ahead, asks_station_updates: __mbt_su_b_8334.asks_station_updates, asks_station_move: __mbt_su_b_8334.asks_station_move, asks_station_workspaces: __mbt_su_b_8334.asks_station_workspaces, asks_terminals: __mbt_su_b_8334.asks_terminals, asks_agent_rates: __mbt_su_b_8334.asks_agent_rates, swr_views: __mbt_su_b_8334.swr_views, gates_opens: __mbt_su_b_8334.gates_opens } }
+  }, call_bytes: __mbt_su_b_8372.call_bytes, read_bytes: __mbt_su_b_8372.read_bytes, read_going: __mbt_su_b_8372.read_going, stream: __mbt_su_b_8372.stream, cancel: __mbt_su_b_8372.cancel, sign_in: __mbt_su_b_8372.sign_in, signing_in: __mbt_su_b_8372.signing_in, sign_in_step: __mbt_su_b_8372.sign_in_step, picture: __mbt_su_b_8372.picture, picture_waits: __mbt_su_b_8372.picture_waits, fatal: __mbt_su_b_8372.fatal, file: __mbt_su_b_8372.file, poster: __mbt_su_b_8372.poster, draft_picture: __mbt_su_b_8372.draft_picture, images: __mbt_su_b_8372.images, now: __mbt_su_b_8372.now, leave: __mbt_su_b_8372.leave, release: __mbt_su_b_8372.release, refresh: __mbt_su_b_8372.refresh, read_only: __mbt_su_b_8372.read_only, reads_ahead: __mbt_su_b_8372.reads_ahead, asks_devices: __mbt_su_b_8372.asks_devices, asks_outline: __mbt_su_b_8372.asks_outline, switches_ahead: __mbt_su_b_8372.switches_ahead, asks_station_updates: __mbt_su_b_8372.asks_station_updates, asks_station_move: __mbt_su_b_8372.asks_station_move, asks_station_workspaces: __mbt_su_b_8372.asks_station_workspaces, asks_terminals: __mbt_su_b_8372.asks_terminals, asks_agent_rates: __mbt_su_b_8372.asks_agent_rates, swr_views: __mbt_su_b_8372.swr_views, gates_opens: __mbt_su_b_8372.gates_opens } }
   let w = sfbase::writing(src, key)
   sfbase::writing_text(src, w, "恢复兜底测试")
   sfbase::writing_take(src, w, fn(_) { })
-  { let __mbt_aa_8335 = w.text.get(); let __mbt_aa_8336 = ""; if !(__mbt_aa_8335 == __mbt_aa_8336) { panic("assert_eq failed at compose_wbtest.mbt:286") } }
+  { let __mbt_aa_8373 = w.text.get(); let __mbt_aa_8374 = ""; if !(__mbt_aa_8373 == __mbt_aa_8374) { panic("assert_eq failed at compose_wbtest.mbt:286") } }
   sfbase::writing_back_or_said(src, w, "发送失败：授权或锁定状态已变化，请重试")
-  { let __mbt_aa_8337 = w.text.get(); let __mbt_aa_8338 = "恢复兜底测试"; let __mbt_aa_8339 : String = "failed composer.restore must fall back to local taken snapshot"; if !(__mbt_aa_8337 == __mbt_aa_8338) { panic("assert_eq failed at compose_wbtest.mbt:288" + ": " + __mbt_aa_8339) } }
-  { let __mbt_aa_8340 = w.field.text(); let __mbt_aa_8341 = "恢复兜底测试"; if !(__mbt_aa_8340 == __mbt_aa_8341) { panic("assert_eq failed at compose_wbtest.mbt:289") } }
+  { let __mbt_aa_8375 = w.text.get(); let __mbt_aa_8376 = "恢复兜底测试"; let __mbt_aa_8377 : String = "failed composer.restore must fall back to local taken snapshot"; if !(__mbt_aa_8375 == __mbt_aa_8376) { panic("assert_eq failed at compose_wbtest.mbt:288" + ": " + __mbt_aa_8377) } }
+  { let __mbt_aa_8378 = w.field.text(); let __mbt_aa_8379 = "恢复兜底测试"; if !(__mbt_aa_8378 == __mbt_aa_8379) { panic("assert_eq failed at compose_wbtest.mbt:289") } }
   // Even if Core later reports back=false (e.g. Core restarted and lost s.taken), retrying writing_take
   // resyncs text via composer.text before taking so it never sends an empty message.
   fail_restore.v = false
   drop_taken.v = true
   let retaken : mbt_compat::Ref[Option[mbt_compat::MbtJson]] = mbt_compat::ref_new(Option::None)
   sfbase::writing_take(src, w, fn(v) { retaken.v = v })
-  { let __mbt_aa_8342 = settings::text(retaken.v, "text"); let __mbt_aa_8343 = "恢复兜底测试"; let __mbt_aa_8344 : String = "retry after local fallback must deliver original text, never empty"; if !(__mbt_aa_8342 == __mbt_aa_8343) { panic("assert_eq failed at compose_wbtest.mbt:296" + ": " + __mbt_aa_8344) } }
+  { let __mbt_aa_8380 = settings::text(retaken.v, "text"); let __mbt_aa_8381 = "恢复兜底测试"; let __mbt_aa_8382 : String = "retry after local fallback must deliver original text, never empty"; if !(__mbt_aa_8380 == __mbt_aa_8381) { panic("assert_eq failed at compose_wbtest.mbt:296" + ": " + __mbt_aa_8382) } }
 }
 
 ///|
@@ -310,22 +310,22 @@ test "an in-flight composer.text answering Ok after writing_take starts must not
   let base = sffixture::fixture("chat")
   let key = "ws1/st1:s-c1"
   let text_done : mbt_compat::Ref[Option[(Result[mbt_compat::MbtJson, mbt_compat::MbtJson]) -> Unit]] = mbt_compat::ref_new(Option::None)
-  let src : sfbase::Source = { let __mbt_su_b_8345 : sfbase::Source = base; sfbase::Source::{ topic_read: __mbt_su_b_8345.topic_read, topic_key: __mbt_su_b_8345.topic_key, topic_keyed: __mbt_su_b_8345.topic_keyed, topic_scope: __mbt_su_b_8345.topic_scope, topic_alive: __mbt_su_b_8345.topic_alive, topic_lease_own: __mbt_su_b_8345.topic_lease_own, waits: __mbt_su_b_8345.waits, generation: __mbt_su_b_8345.generation, call: fn(name, params, done) {
+  let src : sfbase::Source = { let __mbt_su_b_8383 : sfbase::Source = base; sfbase::Source::{ topic_read: __mbt_su_b_8383.topic_read, topic_key: __mbt_su_b_8383.topic_key, topic_keyed: __mbt_su_b_8383.topic_keyed, topic_scope: __mbt_su_b_8383.topic_scope, topic_alive: __mbt_su_b_8383.topic_alive, topic_lease_own: __mbt_su_b_8383.topic_lease_own, waits: __mbt_su_b_8383.waits, generation: __mbt_su_b_8383.generation, call: fn(name, params, done) {
     if name == "composer.text" {
       text_done.v = Some(done)
     } else {
       (base.call)(name, params, done)
     }
-  }, call_bytes: __mbt_su_b_8345.call_bytes, read_bytes: __mbt_su_b_8345.read_bytes, read_going: __mbt_su_b_8345.read_going, stream: __mbt_su_b_8345.stream, cancel: __mbt_su_b_8345.cancel, sign_in: __mbt_su_b_8345.sign_in, signing_in: __mbt_su_b_8345.signing_in, sign_in_step: __mbt_su_b_8345.sign_in_step, picture: __mbt_su_b_8345.picture, picture_waits: __mbt_su_b_8345.picture_waits, fatal: __mbt_su_b_8345.fatal, file: __mbt_su_b_8345.file, poster: __mbt_su_b_8345.poster, draft_picture: __mbt_su_b_8345.draft_picture, images: __mbt_su_b_8345.images, now: __mbt_su_b_8345.now, leave: __mbt_su_b_8345.leave, release: __mbt_su_b_8345.release, refresh: __mbt_su_b_8345.refresh, read_only: __mbt_su_b_8345.read_only, reads_ahead: __mbt_su_b_8345.reads_ahead, asks_devices: __mbt_su_b_8345.asks_devices, asks_outline: __mbt_su_b_8345.asks_outline, switches_ahead: __mbt_su_b_8345.switches_ahead, asks_station_updates: __mbt_su_b_8345.asks_station_updates, asks_station_move: __mbt_su_b_8345.asks_station_move, asks_station_workspaces: __mbt_su_b_8345.asks_station_workspaces, asks_terminals: __mbt_su_b_8345.asks_terminals, asks_agent_rates: __mbt_su_b_8345.asks_agent_rates, swr_views: __mbt_su_b_8345.swr_views, gates_opens: __mbt_su_b_8345.gates_opens } }
+  }, call_bytes: __mbt_su_b_8383.call_bytes, read_bytes: __mbt_su_b_8383.read_bytes, read_going: __mbt_su_b_8383.read_going, stream: __mbt_su_b_8383.stream, cancel: __mbt_su_b_8383.cancel, sign_in: __mbt_su_b_8383.sign_in, signing_in: __mbt_su_b_8383.signing_in, sign_in_step: __mbt_su_b_8383.sign_in_step, picture: __mbt_su_b_8383.picture, picture_waits: __mbt_su_b_8383.picture_waits, fatal: __mbt_su_b_8383.fatal, file: __mbt_su_b_8383.file, poster: __mbt_su_b_8383.poster, draft_picture: __mbt_su_b_8383.draft_picture, images: __mbt_su_b_8383.images, now: __mbt_su_b_8383.now, leave: __mbt_su_b_8383.leave, release: __mbt_su_b_8383.release, refresh: __mbt_su_b_8383.refresh, read_only: __mbt_su_b_8383.read_only, reads_ahead: __mbt_su_b_8383.reads_ahead, asks_devices: __mbt_su_b_8383.asks_devices, asks_outline: __mbt_su_b_8383.asks_outline, switches_ahead: __mbt_su_b_8383.switches_ahead, asks_station_updates: __mbt_su_b_8383.asks_station_updates, asks_station_move: __mbt_su_b_8383.asks_station_move, asks_station_workspaces: __mbt_su_b_8383.asks_station_workspaces, asks_terminals: __mbt_su_b_8383.asks_terminals, asks_agent_rates: __mbt_su_b_8383.asks_agent_rates, swr_views: __mbt_su_b_8383.swr_views, gates_opens: __mbt_su_b_8383.gates_opens } }
   let w = sfbase::writing(src, key)
   sfbase::writing_text(src, w, "快速发送")
   sfbase::writing_take(src, w, fn(_) { })
-  { let __mbt_aa_8346 = w.taken is Some(_); if !(__mbt_aa_8346) { panic("assertion failed at compose_wbtest.mbt:318: expected true") } }
+  { let __mbt_aa_8384 = w.taken is Some(_); if !(__mbt_aa_8384) { panic("assertion failed at compose_wbtest.mbt:318: expected true") } }
   match text_done.v {
     Some(done) => done(Ok(mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("version", mbt_compat::MbtJson::Number(Double::from_bits(0x3FF0000000000000UL.reinterpret_as_int64()), Option::None))]))))
-    Option::None => { let __mbt_aa_8347 = "composer.text was not called"; panic("abort: fail at compose_wbtest.mbt:321: " + __mbt_aa_8347) }
+    Option::None => { let __mbt_aa_8385 = "composer.text was not called"; panic("abort: fail at compose_wbtest.mbt:321: " + __mbt_aa_8385) }
   }
-  { let __mbt_aa_8348 = w.taken is Some(_); let __mbt_aa_8349 : String = "normal in-flight composer.text Ok must not clear w.taken"; if !(__mbt_aa_8348) { panic("assertion failed at compose_wbtest.mbt:323: " + __mbt_aa_8349) } }
+  { let __mbt_aa_8386 = w.taken is Some(_); let __mbt_aa_8387 : String = "normal in-flight composer.text Ok must not clear w.taken"; if !(__mbt_aa_8386) { panic("assertion failed at compose_wbtest.mbt:323: " + __mbt_aa_8387) } }
 }
 
 ///|
@@ -334,32 +334,32 @@ test "desynced draft with attachment preserves attachment and updated text when 
   let base = sffixture::fixture("chat")
   let key = "ws1/st1:s-c1"
   let fail_restore = mbt_compat::ref_new(true)
-  let src : sfbase::Source = { let __mbt_su_b_8350 : sfbase::Source = base; sfbase::Source::{ topic_read: __mbt_su_b_8350.topic_read, topic_key: __mbt_su_b_8350.topic_key, topic_keyed: __mbt_su_b_8350.topic_keyed, topic_scope: __mbt_su_b_8350.topic_scope, topic_alive: __mbt_su_b_8350.topic_alive, topic_lease_own: __mbt_su_b_8350.topic_lease_own, waits: __mbt_su_b_8350.waits, generation: __mbt_su_b_8350.generation, call: fn(name, params, done) {
+  let src : sfbase::Source = { let __mbt_su_b_8388 : sfbase::Source = base; sfbase::Source::{ topic_read: __mbt_su_b_8388.topic_read, topic_key: __mbt_su_b_8388.topic_key, topic_keyed: __mbt_su_b_8388.topic_keyed, topic_scope: __mbt_su_b_8388.topic_scope, topic_alive: __mbt_su_b_8388.topic_alive, topic_lease_own: __mbt_su_b_8388.topic_lease_own, waits: __mbt_su_b_8388.waits, generation: __mbt_su_b_8388.generation, call: fn(name, params, done) {
     if name == "composer.restore" && fail_restore.v {
       done(Err(mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("code", mbt_compat::MbtJson::String("auth_stale")), ("message", mbt_compat::MbtJson::String("授权或锁定状态已变化，请重试"))]))))
     } else {
       (base.call)(name, params, done)
     }
-  }, call_bytes: __mbt_su_b_8350.call_bytes, read_bytes: __mbt_su_b_8350.read_bytes, read_going: __mbt_su_b_8350.read_going, stream: __mbt_su_b_8350.stream, cancel: __mbt_su_b_8350.cancel, sign_in: __mbt_su_b_8350.sign_in, signing_in: __mbt_su_b_8350.signing_in, sign_in_step: __mbt_su_b_8350.sign_in_step, picture: __mbt_su_b_8350.picture, picture_waits: __mbt_su_b_8350.picture_waits, fatal: __mbt_su_b_8350.fatal, file: __mbt_su_b_8350.file, poster: __mbt_su_b_8350.poster, draft_picture: __mbt_su_b_8350.draft_picture, images: __mbt_su_b_8350.images, now: __mbt_su_b_8350.now, leave: __mbt_su_b_8350.leave, release: __mbt_su_b_8350.release, refresh: __mbt_su_b_8350.refresh, read_only: __mbt_su_b_8350.read_only, reads_ahead: __mbt_su_b_8350.reads_ahead, asks_devices: __mbt_su_b_8350.asks_devices, asks_outline: __mbt_su_b_8350.asks_outline, switches_ahead: __mbt_su_b_8350.switches_ahead, asks_station_updates: __mbt_su_b_8350.asks_station_updates, asks_station_move: __mbt_su_b_8350.asks_station_move, asks_station_workspaces: __mbt_su_b_8350.asks_station_workspaces, asks_terminals: __mbt_su_b_8350.asks_terminals, asks_agent_rates: __mbt_su_b_8350.asks_agent_rates, swr_views: __mbt_su_b_8350.swr_views, gates_opens: __mbt_su_b_8350.gates_opens } }
+  }, call_bytes: __mbt_su_b_8388.call_bytes, read_bytes: __mbt_su_b_8388.read_bytes, read_going: __mbt_su_b_8388.read_going, stream: __mbt_su_b_8388.stream, cancel: __mbt_su_b_8388.cancel, sign_in: __mbt_su_b_8388.sign_in, signing_in: __mbt_su_b_8388.signing_in, sign_in_step: __mbt_su_b_8388.sign_in_step, picture: __mbt_su_b_8388.picture, picture_waits: __mbt_su_b_8388.picture_waits, fatal: __mbt_su_b_8388.fatal, file: __mbt_su_b_8388.file, poster: __mbt_su_b_8388.poster, draft_picture: __mbt_su_b_8388.draft_picture, images: __mbt_su_b_8388.images, now: __mbt_su_b_8388.now, leave: __mbt_su_b_8388.leave, release: __mbt_su_b_8388.release, refresh: __mbt_su_b_8388.refresh, read_only: __mbt_su_b_8388.read_only, reads_ahead: __mbt_su_b_8388.reads_ahead, asks_devices: __mbt_su_b_8388.asks_devices, asks_outline: __mbt_su_b_8388.asks_outline, switches_ahead: __mbt_su_b_8388.switches_ahead, asks_station_updates: __mbt_su_b_8388.asks_station_updates, asks_station_move: __mbt_su_b_8388.asks_station_move, asks_station_workspaces: __mbt_su_b_8388.asks_station_workspaces, asks_terminals: __mbt_su_b_8388.asks_terminals, asks_agent_rates: __mbt_su_b_8388.asks_agent_rates, swr_views: __mbt_su_b_8388.swr_views, gates_opens: __mbt_su_b_8388.gates_opens } }
   let w = sfbase::writing(src, key)
   sfbase::writing_text(src, w, "带附件的原文")
   sfbase::writing_add(src, w, "ws1/st1", "a.txt", "hello".to_bytes())
   sfbase::writing_take(src, w, fn(_) { })
-  { let __mbt_aa_8351 = w.text.get(); let __mbt_aa_8352 = ""; if !(__mbt_aa_8351 == __mbt_aa_8352) { panic("assert_eq failed at compose_wbtest.mbt:346") } }
+  { let __mbt_aa_8389 = w.text.get(); let __mbt_aa_8390 = ""; if !(__mbt_aa_8389 == __mbt_aa_8390) { panic("assert_eq failed at compose_wbtest.mbt:346") } }
   // composer.restore fails -> local fallback rescues both text and attachment and sets core_desynced
   sfbase::writing_back_or_said(src, w, "发送失败：授权或锁定状态已变化，请重试")
-  { let __mbt_aa_8353 = w.text.get(); let __mbt_aa_8354 = "带附件的原文"; if !(__mbt_aa_8353 == __mbt_aa_8354) { panic("assert_eq failed at compose_wbtest.mbt:349") } }
-  { let __mbt_aa_8355 = w.files.get().length(); let __mbt_aa_8356 = 1; if !(__mbt_aa_8355 == __mbt_aa_8356) { panic("assert_eq failed at compose_wbtest.mbt:350") } }
+  { let __mbt_aa_8391 = w.text.get(); let __mbt_aa_8392 = "带附件的原文"; if !(__mbt_aa_8391 == __mbt_aa_8392) { panic("assert_eq failed at compose_wbtest.mbt:349") } }
+  { let __mbt_aa_8393 = w.files.get().length(); let __mbt_aa_8394 = 1; if !(__mbt_aa_8393 == __mbt_aa_8394) { panic("assert_eq failed at compose_wbtest.mbt:350") } }
   // Auth recovers; user edits text before tapping Send again
   fail_restore.v = false
   w.field.set("带附件的新文")
   sfbase::writing_text(src, w, "带附件的新文")
-  { let __mbt_aa_8357 = w.files.get().length(); let __mbt_aa_8358 = 1; let __mbt_aa_8359 : String = "editing text while desynced must keep rescued attachment"; if !(__mbt_aa_8357 == __mbt_aa_8358) { panic("assert_eq failed at compose_wbtest.mbt:355" + ": " + __mbt_aa_8359) } }
+  { let __mbt_aa_8395 = w.files.get().length(); let __mbt_aa_8396 = 1; let __mbt_aa_8397 : String = "editing text while desynced must keep rescued attachment"; if !(__mbt_aa_8395 == __mbt_aa_8396) { panic("assert_eq failed at compose_wbtest.mbt:355" + ": " + __mbt_aa_8397) } }
   // Retry Send -> force-restores attachment (`unlessWritten: false`), then applies edited text before take
   let retaken : mbt_compat::Ref[Option[mbt_compat::MbtJson]] = mbt_compat::ref_new(Option::None)
   sfbase::writing_take(src, w, fn(v) { retaken.v = v })
-  { let __mbt_aa_8360 = settings::text(retaken.v, "text"); let __mbt_aa_8361 = "带附件的新文"; if !(__mbt_aa_8360 == __mbt_aa_8361) { panic("assert_eq failed at compose_wbtest.mbt:359") } }
-  { let __mbt_aa_8362 = settings::items(retaken.v, "attachments").length() + settings::items(retaken.v, "uploads").length(); let __mbt_aa_8363 = 1; let __mbt_aa_8364 : String = "edited retry after desync must still carry the rescued attachment"; if !(__mbt_aa_8362 == __mbt_aa_8363) { panic("assert_eq failed at compose_wbtest.mbt:360" + ": " + __mbt_aa_8364) } }
+  { let __mbt_aa_8398 = settings::text(retaken.v, "text"); let __mbt_aa_8399 = "带附件的新文"; if !(__mbt_aa_8398 == __mbt_aa_8399) { panic("assert_eq failed at compose_wbtest.mbt:359") } }
+  { let __mbt_aa_8400 = settings::items(retaken.v, "attachments").length() + settings::items(retaken.v, "uploads").length(); let __mbt_aa_8401 = 1; let __mbt_aa_8402 : String = "edited retry after desync must still carry the rescued attachment"; if !(__mbt_aa_8400 == __mbt_aa_8401) { panic("assert_eq failed at compose_wbtest.mbt:360" + ": " + __mbt_aa_8402) } }
 }
 
 ///|
@@ -369,7 +369,7 @@ test "partial desync retry (composer.restore succeeds then composer.text fails) 
   let key = "ws1/st1:s-c1"
   let fail_restore = mbt_compat::ref_new(true)
   let fail_text = mbt_compat::ref_new(false)
-  let src : sfbase::Source = { let __mbt_su_b_8365 : sfbase::Source = base; sfbase::Source::{ topic_read: __mbt_su_b_8365.topic_read, topic_key: __mbt_su_b_8365.topic_key, topic_keyed: __mbt_su_b_8365.topic_keyed, topic_scope: __mbt_su_b_8365.topic_scope, topic_alive: __mbt_su_b_8365.topic_alive, topic_lease_own: __mbt_su_b_8365.topic_lease_own, waits: __mbt_su_b_8365.waits, generation: __mbt_su_b_8365.generation, call: fn(name, params, done) {
+  let src : sfbase::Source = { let __mbt_su_b_8403 : sfbase::Source = base; sfbase::Source::{ topic_read: __mbt_su_b_8403.topic_read, topic_key: __mbt_su_b_8403.topic_key, topic_keyed: __mbt_su_b_8403.topic_keyed, topic_scope: __mbt_su_b_8403.topic_scope, topic_alive: __mbt_su_b_8403.topic_alive, topic_lease_own: __mbt_su_b_8403.topic_lease_own, waits: __mbt_su_b_8403.waits, generation: __mbt_su_b_8403.generation, call: fn(name, params, done) {
     if name == "composer.restore" && fail_restore.v {
       done(Err(mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("code", mbt_compat::MbtJson::String("auth_stale")), ("message", mbt_compat::MbtJson::String("授权或锁定状态已变化，请重试"))]))))
     } else if name == "composer.text" && fail_text.v {
@@ -377,32 +377,32 @@ test "partial desync retry (composer.restore succeeds then composer.text fails) 
     } else {
       (base.call)(name, params, done)
     }
-  }, call_bytes: __mbt_su_b_8365.call_bytes, read_bytes: __mbt_su_b_8365.read_bytes, read_going: __mbt_su_b_8365.read_going, stream: __mbt_su_b_8365.stream, cancel: __mbt_su_b_8365.cancel, sign_in: __mbt_su_b_8365.sign_in, signing_in: __mbt_su_b_8365.signing_in, sign_in_step: __mbt_su_b_8365.sign_in_step, picture: __mbt_su_b_8365.picture, picture_waits: __mbt_su_b_8365.picture_waits, fatal: __mbt_su_b_8365.fatal, file: __mbt_su_b_8365.file, poster: __mbt_su_b_8365.poster, draft_picture: __mbt_su_b_8365.draft_picture, images: __mbt_su_b_8365.images, now: __mbt_su_b_8365.now, leave: __mbt_su_b_8365.leave, release: __mbt_su_b_8365.release, refresh: __mbt_su_b_8365.refresh, read_only: __mbt_su_b_8365.read_only, reads_ahead: __mbt_su_b_8365.reads_ahead, asks_devices: __mbt_su_b_8365.asks_devices, asks_outline: __mbt_su_b_8365.asks_outline, switches_ahead: __mbt_su_b_8365.switches_ahead, asks_station_updates: __mbt_su_b_8365.asks_station_updates, asks_station_move: __mbt_su_b_8365.asks_station_move, asks_station_workspaces: __mbt_su_b_8365.asks_station_workspaces, asks_terminals: __mbt_su_b_8365.asks_terminals, asks_agent_rates: __mbt_su_b_8365.asks_agent_rates, swr_views: __mbt_su_b_8365.swr_views, gates_opens: __mbt_su_b_8365.gates_opens } }
+  }, call_bytes: __mbt_su_b_8403.call_bytes, read_bytes: __mbt_su_b_8403.read_bytes, read_going: __mbt_su_b_8403.read_going, stream: __mbt_su_b_8403.stream, cancel: __mbt_su_b_8403.cancel, sign_in: __mbt_su_b_8403.sign_in, signing_in: __mbt_su_b_8403.signing_in, sign_in_step: __mbt_su_b_8403.sign_in_step, picture: __mbt_su_b_8403.picture, picture_waits: __mbt_su_b_8403.picture_waits, fatal: __mbt_su_b_8403.fatal, file: __mbt_su_b_8403.file, poster: __mbt_su_b_8403.poster, draft_picture: __mbt_su_b_8403.draft_picture, images: __mbt_su_b_8403.images, now: __mbt_su_b_8403.now, leave: __mbt_su_b_8403.leave, release: __mbt_su_b_8403.release, refresh: __mbt_su_b_8403.refresh, read_only: __mbt_su_b_8403.read_only, reads_ahead: __mbt_su_b_8403.reads_ahead, asks_devices: __mbt_su_b_8403.asks_devices, asks_outline: __mbt_su_b_8403.asks_outline, switches_ahead: __mbt_su_b_8403.switches_ahead, asks_station_updates: __mbt_su_b_8403.asks_station_updates, asks_station_move: __mbt_su_b_8403.asks_station_move, asks_station_workspaces: __mbt_su_b_8403.asks_station_workspaces, asks_terminals: __mbt_su_b_8403.asks_terminals, asks_agent_rates: __mbt_su_b_8403.asks_agent_rates, swr_views: __mbt_su_b_8403.swr_views, gates_opens: __mbt_su_b_8403.gates_opens } }
   let w = sfbase::writing(src, key)
   sfbase::writing_text(src, w, "半截重试测试")
   sfbase::writing_add(src, w, "ws1/st1", "b.txt", "hello".to_bytes())
   sfbase::writing_take(src, w, fn(_) { })
   // Double failure: composer.restore fails -> NeedRestore
   sfbase::writing_back_or_said(src, w, "发送失败：授权或锁定状态已变化，请重试")
-  { let __mbt_aa_8366 = w.text.get(); let __mbt_aa_8367 = "半截重试测试"; if !(__mbt_aa_8366 == __mbt_aa_8367) { panic("assert_eq failed at compose_wbtest.mbt:392") } }
-  { let __mbt_aa_8368 = w.files.get().length(); let __mbt_aa_8369 = 1; if !(__mbt_aa_8368 == __mbt_aa_8369) { panic("assert_eq failed at compose_wbtest.mbt:393") } }
+  { let __mbt_aa_8404 = w.text.get(); let __mbt_aa_8405 = "半截重试测试"; if !(__mbt_aa_8404 == __mbt_aa_8405) { panic("assert_eq failed at compose_wbtest.mbt:392") } }
+  { let __mbt_aa_8406 = w.files.get().length(); let __mbt_aa_8407 = 1; if !(__mbt_aa_8406 == __mbt_aa_8407) { panic("assert_eq failed at compose_wbtest.mbt:393") } }
   // First retry: composer.restore succeeds (consumes s.taken in core!), then composer.text fails!
   fail_restore.v = false
   fail_text.v = true
   let err1 : mbt_compat::Ref[String] = mbt_compat::ref_new("")
   let took1 : mbt_compat::Ref[Option[mbt_compat::MbtJson]] = mbt_compat::ref_new(Option::None)
   sfbase::writing_take(src, w, on_error=fn(e) { err1.v = e }, fn(v) { took1.v = v })
-  { let __mbt_aa_8370 = took1.v is Option::None; if !(__mbt_aa_8370) { panic("assertion failed at compose_wbtest.mbt:400: expected true") } }
-  { let __mbt_aa_8371 = err1.v; let __mbt_aa_8372 = "授权或锁定状态已变化，请重试"; if !(__mbt_aa_8371 == __mbt_aa_8372) { panic("assert_eq failed at compose_wbtest.mbt:401") } }
-  { let __mbt_aa_8373 = w.text.get(); let __mbt_aa_8374 = "半截重试测试"; if !(__mbt_aa_8373 == __mbt_aa_8374) { panic("assert_eq failed at compose_wbtest.mbt:402") } }
-  { let __mbt_aa_8375 = w.files.get().length(); let __mbt_aa_8376 = 1; if !(__mbt_aa_8375 == __mbt_aa_8376) { panic("assert_eq failed at compose_wbtest.mbt:403") } }
+  { let __mbt_aa_8408 = took1.v is Option::None; if !(__mbt_aa_8408) { panic("assertion failed at compose_wbtest.mbt:400: expected true") } }
+  { let __mbt_aa_8409 = err1.v; let __mbt_aa_8410 = "授权或锁定状态已变化，请重试"; if !(__mbt_aa_8409 == __mbt_aa_8410) { panic("assert_eq failed at compose_wbtest.mbt:401") } }
+  { let __mbt_aa_8411 = w.text.get(); let __mbt_aa_8412 = "半截重试测试"; if !(__mbt_aa_8411 == __mbt_aa_8412) { panic("assert_eq failed at compose_wbtest.mbt:402") } }
+  { let __mbt_aa_8413 = w.files.get().length(); let __mbt_aa_8414 = 1; if !(__mbt_aa_8413 == __mbt_aa_8414) { panic("assert_eq failed at compose_wbtest.mbt:403") } }
   // Second retry once auth recovers: must NOT re-call composer.restore (which would return back:false);
   // advances directly to composer.text -> composer.take and delivers BOTH text and attachment!
   fail_text.v = false
   let took2 : mbt_compat::Ref[Option[mbt_compat::MbtJson]] = mbt_compat::ref_new(Option::None)
   sfbase::writing_take(src, w, fn(v) { took2.v = v })
-  { let __mbt_aa_8377 = settings::text(took2.v, "text"); let __mbt_aa_8378 = "半截重试测试"; if !(__mbt_aa_8377 == __mbt_aa_8378) { panic("assert_eq failed at compose_wbtest.mbt:409") } }
-  { let __mbt_aa_8379 = settings::items(took2.v, "attachments").length() + settings::items(took2.v, "uploads").length(); let __mbt_aa_8380 = 1; let __mbt_aa_8381 : String = "second retry after partial restore must deliver both text and attachment"; if !(__mbt_aa_8379 == __mbt_aa_8380) { panic("assert_eq failed at compose_wbtest.mbt:410" + ": " + __mbt_aa_8381) } }
+  { let __mbt_aa_8415 = settings::text(took2.v, "text"); let __mbt_aa_8416 = "半截重试测试"; if !(__mbt_aa_8415 == __mbt_aa_8416) { panic("assert_eq failed at compose_wbtest.mbt:409") } }
+  { let __mbt_aa_8417 = settings::items(took2.v, "attachments").length() + settings::items(took2.v, "uploads").length(); let __mbt_aa_8418 = 1; let __mbt_aa_8419 : String = "second retry after partial restore must deliver both text and attachment"; if !(__mbt_aa_8417 == __mbt_aa_8418) { panic("assert_eq failed at compose_wbtest.mbt:410" + ": " + __mbt_aa_8419) } }
 }
 
 ///|
@@ -412,7 +412,7 @@ test "NeedRestore receiving back:false drops unrecoverable attachments, preserve
   let key = "ws1/st1:s-c1"
   let fail_restore = mbt_compat::ref_new(true)
   let lost_taken = mbt_compat::ref_new(false)
-  let src : sfbase::Source = { let __mbt_su_b_8382 : sfbase::Source = base; sfbase::Source::{ topic_read: __mbt_su_b_8382.topic_read, topic_key: __mbt_su_b_8382.topic_key, topic_keyed: __mbt_su_b_8382.topic_keyed, topic_scope: __mbt_su_b_8382.topic_scope, topic_alive: __mbt_su_b_8382.topic_alive, topic_lease_own: __mbt_su_b_8382.topic_lease_own, waits: __mbt_su_b_8382.waits, generation: __mbt_su_b_8382.generation, call: fn(name, params, done) {
+  let src : sfbase::Source = { let __mbt_su_b_8420 : sfbase::Source = base; sfbase::Source::{ topic_read: __mbt_su_b_8420.topic_read, topic_key: __mbt_su_b_8420.topic_key, topic_keyed: __mbt_su_b_8420.topic_keyed, topic_scope: __mbt_su_b_8420.topic_scope, topic_alive: __mbt_su_b_8420.topic_alive, topic_lease_own: __mbt_su_b_8420.topic_lease_own, waits: __mbt_su_b_8420.waits, generation: __mbt_su_b_8420.generation, call: fn(name, params, done) {
     if name == "composer.restore" {
       if fail_restore.v {
         done(Err(mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("code", mbt_compat::MbtJson::String("auth_stale")), ("message", mbt_compat::MbtJson::String("授权或锁定状态已变化，请重试"))]))))
@@ -424,25 +424,25 @@ test "NeedRestore receiving back:false drops unrecoverable attachments, preserve
     } else {
       (base.call)(name, params, done)
     }
-  }, call_bytes: __mbt_su_b_8382.call_bytes, read_bytes: __mbt_su_b_8382.read_bytes, read_going: __mbt_su_b_8382.read_going, stream: __mbt_su_b_8382.stream, cancel: __mbt_su_b_8382.cancel, sign_in: __mbt_su_b_8382.sign_in, signing_in: __mbt_su_b_8382.signing_in, sign_in_step: __mbt_su_b_8382.sign_in_step, picture: __mbt_su_b_8382.picture, picture_waits: __mbt_su_b_8382.picture_waits, fatal: __mbt_su_b_8382.fatal, file: __mbt_su_b_8382.file, poster: __mbt_su_b_8382.poster, draft_picture: __mbt_su_b_8382.draft_picture, images: __mbt_su_b_8382.images, now: __mbt_su_b_8382.now, leave: __mbt_su_b_8382.leave, release: __mbt_su_b_8382.release, refresh: __mbt_su_b_8382.refresh, read_only: __mbt_su_b_8382.read_only, reads_ahead: __mbt_su_b_8382.reads_ahead, asks_devices: __mbt_su_b_8382.asks_devices, asks_outline: __mbt_su_b_8382.asks_outline, switches_ahead: __mbt_su_b_8382.switches_ahead, asks_station_updates: __mbt_su_b_8382.asks_station_updates, asks_station_move: __mbt_su_b_8382.asks_station_move, asks_station_workspaces: __mbt_su_b_8382.asks_station_workspaces, asks_terminals: __mbt_su_b_8382.asks_terminals, asks_agent_rates: __mbt_su_b_8382.asks_agent_rates, swr_views: __mbt_su_b_8382.swr_views, gates_opens: __mbt_su_b_8382.gates_opens } }
+  }, call_bytes: __mbt_su_b_8420.call_bytes, read_bytes: __mbt_su_b_8420.read_bytes, read_going: __mbt_su_b_8420.read_going, stream: __mbt_su_b_8420.stream, cancel: __mbt_su_b_8420.cancel, sign_in: __mbt_su_b_8420.sign_in, signing_in: __mbt_su_b_8420.signing_in, sign_in_step: __mbt_su_b_8420.sign_in_step, picture: __mbt_su_b_8420.picture, picture_waits: __mbt_su_b_8420.picture_waits, fatal: __mbt_su_b_8420.fatal, file: __mbt_su_b_8420.file, poster: __mbt_su_b_8420.poster, draft_picture: __mbt_su_b_8420.draft_picture, images: __mbt_su_b_8420.images, now: __mbt_su_b_8420.now, leave: __mbt_su_b_8420.leave, release: __mbt_su_b_8420.release, refresh: __mbt_su_b_8420.refresh, read_only: __mbt_su_b_8420.read_only, reads_ahead: __mbt_su_b_8420.reads_ahead, asks_devices: __mbt_su_b_8420.asks_devices, asks_outline: __mbt_su_b_8420.asks_outline, switches_ahead: __mbt_su_b_8420.switches_ahead, asks_station_updates: __mbt_su_b_8420.asks_station_updates, asks_station_move: __mbt_su_b_8420.asks_station_move, asks_station_workspaces: __mbt_su_b_8420.asks_station_workspaces, asks_terminals: __mbt_su_b_8420.asks_terminals, asks_agent_rates: __mbt_su_b_8420.asks_agent_rates, swr_views: __mbt_su_b_8420.swr_views, gates_opens: __mbt_su_b_8420.gates_opens } }
   let w = sfbase::writing(src, key)
   sfbase::writing_text(src, w, "重启后不卡死")
   sfbase::writing_add(src, w, "ws1/st1", "c.txt", "hello".to_bytes())
   sfbase::writing_take(src, w, fn(_) { })
   sfbase::writing_back_or_said(src, w, "发送失败：授权或锁定状态已变化，请重试")
-  { let __mbt_aa_8383 = w.files.get().length(); let __mbt_aa_8384 = 1; if !(__mbt_aa_8383 == __mbt_aa_8384) { panic("assert_eq failed at compose_wbtest.mbt:445") } }
+  { let __mbt_aa_8421 = w.files.get().length(); let __mbt_aa_8422 = 1; if !(__mbt_aa_8421 == __mbt_aa_8422) { panic("assert_eq failed at compose_wbtest.mbt:445") } }
   // Core lost s.taken -> back:false drops dead attachment, keeps text, downgrades to NeedText
   fail_restore.v = false
   lost_taken.v = true
   let err1 : mbt_compat::Ref[String] = mbt_compat::ref_new("")
   let took1 : mbt_compat::Ref[Option[mbt_compat::MbtJson]] = mbt_compat::ref_new(Option::None)
   sfbase::writing_take(src, w, on_error=fn(e) { err1.v = e }, fn(v) { took1.v = v })
-  { let __mbt_aa_8385 = took1.v is Option::None; if !(__mbt_aa_8385) { panic("assertion failed at compose_wbtest.mbt:452: expected true") } }
-  { let __mbt_aa_8386 = err1.v != ""; if !(__mbt_aa_8386) { panic("assertion failed at compose_wbtest.mbt:453: expected true") } }
-  { let __mbt_aa_8387 = w.text.get(); let __mbt_aa_8388 = "重启后不卡死"; if !(__mbt_aa_8387 == __mbt_aa_8388) { panic("assert_eq failed at compose_wbtest.mbt:454") } }
-  { let __mbt_aa_8389 = w.files.get().length(); let __mbt_aa_8390 = 0; let __mbt_aa_8391 : String = "unrecoverable attachment dropped so UI matches core"; if !(__mbt_aa_8389 == __mbt_aa_8390) { panic("assert_eq failed at compose_wbtest.mbt:455" + ": " + __mbt_aa_8391) } }
+  { let __mbt_aa_8423 = took1.v is Option::None; if !(__mbt_aa_8423) { panic("assertion failed at compose_wbtest.mbt:452: expected true") } }
+  { let __mbt_aa_8424 = err1.v != ""; if !(__mbt_aa_8424) { panic("assertion failed at compose_wbtest.mbt:453: expected true") } }
+  { let __mbt_aa_8425 = w.text.get(); let __mbt_aa_8426 = "重启后不卡死"; if !(__mbt_aa_8425 == __mbt_aa_8426) { panic("assert_eq failed at compose_wbtest.mbt:454") } }
+  { let __mbt_aa_8427 = w.files.get().length(); let __mbt_aa_8428 = 0; let __mbt_aa_8429 : String = "unrecoverable attachment dropped so UI matches core"; if !(__mbt_aa_8427 == __mbt_aa_8428) { panic("assert_eq failed at compose_wbtest.mbt:455" + ": " + __mbt_aa_8429) } }
   // Retrying Send now succeeds directly via NeedText -> composer.text -> composer.take
   let took2 : mbt_compat::Ref[Option[mbt_compat::MbtJson]] = mbt_compat::ref_new(Option::None)
   sfbase::writing_take(src, w, fn(v) { took2.v = v })
-  { let __mbt_aa_8392 = settings::text(took2.v, "text"); let __mbt_aa_8393 = "重启后不卡死"; if !(__mbt_aa_8392 == __mbt_aa_8393) { panic("assert_eq failed at compose_wbtest.mbt:459") } }
+  { let __mbt_aa_8430 = settings::text(took2.v, "text"); let __mbt_aa_8431 = "重启后不卡死"; if !(__mbt_aa_8430 == __mbt_aa_8431) { panic("assert_eq failed at compose_wbtest.mbt:459") } }
 }

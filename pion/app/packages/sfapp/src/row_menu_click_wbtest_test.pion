@@ -36,11 +36,11 @@ fn rmc_check_rows(t : ui::Tester, phase : String, click_each? : Bool) -> Unit {
 
   let tree = mbt_compat::opt_unwrap(ui::view_tree())
   let labels = mbt_compat::arr_map(rmc_visible_rows(t), fn(s) { s.label })
-  { let __mbt_aa_25940 = labels.length() > 0; let __mbt_aa_25941 : String = "[\{phase}] expected visible chat rows in sidebar"; if !(__mbt_aa_25940) { panic("assertion failed at row_menu_click_wbtest.mbt:19: " + __mbt_aa_25941) } }
+  { let __mbt_aa_25978 = labels.length() > 0; let __mbt_aa_25979 : String = "[\{phase}] expected visible chat rows in sidebar"; if !(__mbt_aa_25978) { panic("assertion failed at row_menu_click_wbtest.mbt:19: " + __mbt_aa_25979) } }
   for label in labels {
     // Re-query current row rect so timer-driven list shifts never use stale coordinates
     let cur = mbt_compat::arr_filter(rmc_visible_rows(t), fn(s) { s.label == label })
-    { let __mbt_aa_25942 = !cur.is_empty(); let __mbt_aa_25943 : String = "[\{phase}] expected visible row '\{label}' to remain in sidebar"; if !(__mbt_aa_25942) { panic("assertion failed at row_menu_click_wbtest.mbt:23: " + __mbt_aa_25943) } }
+    { let __mbt_aa_25980 = !cur.is_empty(); let __mbt_aa_25981 : String = "[\{phase}] expected visible row '\{label}' to remain in sidebar"; if !(__mbt_aa_25980) { panic("assertion failed at row_menu_click_wbtest.mbt:23: " + __mbt_aa_25981) } }
     let s = cur[0]
     let cx = s.rect.0 + s.rect.2 * 0.45
     let cy = s.rect.1 + s.rect.3 * 0.5
@@ -50,7 +50,7 @@ fn rmc_check_rows(t : ui::Tester, phase : String, click_each? : Bool) -> Unit {
       match target {
         .Dragged(_) => ()
         other =>
-        { let __mbt_aa_25944 = false; let __mbt_aa_25945 : String = "[\{phase}] row '\{s.label}' at (\{mbt_compat::double_to_string(px)}, \{mbt_compat::double_to_string(cy)}) frac=\{mbt_compat::double_to_string(frac)} rect=\{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = s.rect; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.3))]) })} target_at=\{mbt_compat::mbt_debug_render(((other).__mbt_debug_repr()))}"; if !(__mbt_aa_25944) { panic("assertion failed at row_menu_click_wbtest.mbt:33: " + __mbt_aa_25945) } }
+        { let __mbt_aa_25982 = false; let __mbt_aa_25983 : String = "[\{phase}] row '\{s.label}' at (\{mbt_compat::double_to_string(px)}, \{mbt_compat::double_to_string(cy)}) frac=\{mbt_compat::double_to_string(frac)} rect=\{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = s.rect; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.3))]) })} target_at=\{mbt_compat::mbt_debug_render(((other).__mbt_debug_repr()))}"; if !(__mbt_aa_25982) { panic("assertion failed at row_menu_click_wbtest.mbt:33: " + __mbt_aa_25983) } }
       }
     }
     if click_each {
@@ -62,7 +62,7 @@ fn rmc_check_rows(t : ui::Tester, phase : String, click_each? : Bool) -> Unit {
         .Chat(r) => r.title
         _ => "<not-chat>"
       }
-      { let __mbt_aa_25946 = opened; let __mbt_aa_25947 = s.label; let __mbt_aa_25948 : String = "[\{phase}] clicking row '\{s.label}' opened '\{opened}'"; if !(__mbt_aa_25946 == __mbt_aa_25947) { panic("assert_eq failed at row_menu_click_wbtest.mbt:48" + ": " + __mbt_aa_25948) } }
+      { let __mbt_aa_25984 = opened; let __mbt_aa_25985 = s.label; let __mbt_aa_25986 : String = "[\{phase}] clicking row '\{s.label}' opened '\{opened}'"; if !(__mbt_aa_25984 == __mbt_aa_25985) { panic("assert_eq failed at row_menu_click_wbtest.mbt:48" + ": " + __mbt_aa_25986) } }
     }
   }
 }
@@ -70,7 +70,7 @@ fn rmc_check_rows(t : ui::Tester, phase : String, click_each? : Bool) -> Unit {
 ///|
 fn rmc_make_source(order : signals::Signal[Array[Int]], ver : mbt_compat::Ref[Int]) -> sfbase::Source {
   let base = fixture_app("home")
-  { let __mbt_su_b_25949 : sfbase::Source = base; sfbase::Source::{ topic_read: fn(name, params) {
+  { let __mbt_su_b_25987 : sfbase::Source = base; sfbase::Source::{ topic_read: fn(name, params) {
     if name == "chats" {
       let items : Array[mbt_compat::MbtJson] = []
       for idx in order.get() {
@@ -106,7 +106,7 @@ fn rmc_make_source(order : signals::Signal[Array[Int]], ver : mbt_compat::Ref[In
       }
     }
     (base.topic_read)(name, params)
-  }, topic_key: __mbt_su_b_25949.topic_key, topic_keyed: __mbt_su_b_25949.topic_keyed, topic_scope: __mbt_su_b_25949.topic_scope, topic_alive: __mbt_su_b_25949.topic_alive, topic_lease_own: __mbt_su_b_25949.topic_lease_own, waits: __mbt_su_b_25949.waits, generation: __mbt_su_b_25949.generation, call: __mbt_su_b_25949.call, call_bytes: __mbt_su_b_25949.call_bytes, read_bytes: __mbt_su_b_25949.read_bytes, read_going: __mbt_su_b_25949.read_going, stream: __mbt_su_b_25949.stream, cancel: __mbt_su_b_25949.cancel, sign_in: __mbt_su_b_25949.sign_in, signing_in: __mbt_su_b_25949.signing_in, sign_in_step: __mbt_su_b_25949.sign_in_step, picture: __mbt_su_b_25949.picture, picture_waits: __mbt_su_b_25949.picture_waits, fatal: __mbt_su_b_25949.fatal, file: __mbt_su_b_25949.file, poster: __mbt_su_b_25949.poster, draft_picture: __mbt_su_b_25949.draft_picture, images: __mbt_su_b_25949.images, now: __mbt_su_b_25949.now, leave: __mbt_su_b_25949.leave, release: __mbt_su_b_25949.release, refresh: __mbt_su_b_25949.refresh, read_only: __mbt_su_b_25949.read_only, reads_ahead: __mbt_su_b_25949.reads_ahead, asks_devices: __mbt_su_b_25949.asks_devices, asks_outline: __mbt_su_b_25949.asks_outline, switches_ahead: __mbt_su_b_25949.switches_ahead, asks_station_updates: __mbt_su_b_25949.asks_station_updates, asks_station_move: __mbt_su_b_25949.asks_station_move, asks_station_workspaces: __mbt_su_b_25949.asks_station_workspaces, asks_terminals: __mbt_su_b_25949.asks_terminals, asks_agent_rates: __mbt_su_b_25949.asks_agent_rates, swr_views: __mbt_su_b_25949.swr_views, gates_opens: __mbt_su_b_25949.gates_opens } }
+  }, topic_key: __mbt_su_b_25987.topic_key, topic_keyed: __mbt_su_b_25987.topic_keyed, topic_scope: __mbt_su_b_25987.topic_scope, topic_alive: __mbt_su_b_25987.topic_alive, topic_lease_own: __mbt_su_b_25987.topic_lease_own, waits: __mbt_su_b_25987.waits, generation: __mbt_su_b_25987.generation, call: __mbt_su_b_25987.call, call_bytes: __mbt_su_b_25987.call_bytes, read_bytes: __mbt_su_b_25987.read_bytes, read_going: __mbt_su_b_25987.read_going, stream: __mbt_su_b_25987.stream, cancel: __mbt_su_b_25987.cancel, sign_in: __mbt_su_b_25987.sign_in, signing_in: __mbt_su_b_25987.signing_in, sign_in_step: __mbt_su_b_25987.sign_in_step, picture: __mbt_su_b_25987.picture, picture_waits: __mbt_su_b_25987.picture_waits, fatal: __mbt_su_b_25987.fatal, file: __mbt_su_b_25987.file, poster: __mbt_su_b_25987.poster, draft_picture: __mbt_su_b_25987.draft_picture, images: __mbt_su_b_25987.images, now: __mbt_su_b_25987.now, leave: __mbt_su_b_25987.leave, release: __mbt_su_b_25987.release, refresh: __mbt_su_b_25987.refresh, read_only: __mbt_su_b_25987.read_only, reads_ahead: __mbt_su_b_25987.reads_ahead, asks_devices: __mbt_su_b_25987.asks_devices, asks_outline: __mbt_su_b_25987.asks_outline, switches_ahead: __mbt_su_b_25987.switches_ahead, asks_station_updates: __mbt_su_b_25987.asks_station_updates, asks_station_move: __mbt_su_b_25987.asks_station_move, asks_station_workspaces: __mbt_su_b_25987.asks_station_workspaces, asks_terminals: __mbt_su_b_25987.asks_terminals, asks_agent_rates: __mbt_su_b_25987.asks_agent_rates, swr_views: __mbt_su_b_25987.swr_views, gates_opens: __mbt_su_b_25987.gates_opens } }
 }
 
 ///|
@@ -128,7 +128,7 @@ test "desktop chat row remains clickable after repeated right-click menus and in
     t.right_click(r2.rect.0 + r2.rect.2 * 0.45, r2.rect.1 + r2.rect.3 * 0.5)
     t.run_for(ui::move_most_ms * 2.0)
     let menu_items = mbt_compat::arr_filter(t.semantics(), fn(s) { !s.hidden && s.label.contains("重命名") })
-    { let __mbt_aa_25950 = !menu_items.is_empty(); let __mbt_aa_25951 : String = "cycle \{cycle}: expected context menu to open on right-click"; if !(__mbt_aa_25950) { panic("assertion failed at row_menu_click_wbtest.mbt:134: " + __mbt_aa_25951) } }
+    { let __mbt_aa_25988 = !menu_items.is_empty(); let __mbt_aa_25989 : String = "cycle \{cycle}: expected context menu to open on right-click"; if !(__mbt_aa_25988) { panic("assertion failed at row_menu_click_wbtest.mbt:134: " + __mbt_aa_25989) } }
     t.tap(900.0, 400.0)
     t.run_for(ui::move_most_ms * 2.0)
     rmc_check_rows(t, "after-rc-dismiss-cycle-\{cycle}", click_each=cycle == 3)

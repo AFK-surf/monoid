@@ -43,14 +43,14 @@ fn remote_faults(t : ui::Tester) -> Array[String] {
 /// closed (no ＋ there besides theirs); no fault of 远程's own.
 fn remote_small_clean(t : ui::Tester, msg : String) -> Result[Unit, MbtFailure] {
   for st in ["Willow", "Maple"] {
-    { let __mbt_aa_25490 = t.find(st) is Some(_); let __mbt_aa_25491 : String = msg + ": heading " + st; if !(__mbt_aa_25490) { return Err(Failure("assertion failed at remote_wbtest.mbt:27" + ": " + __mbt_aa_25491)) } }
-    { let __mbt_aa_25492 = t.query(.Button, label="在 " + st + " 新建视图") is Some(_); let __mbt_aa_25493 : String = msg + ": " + st + "'s ＋"; if !(__mbt_aa_25492) { return Err(Failure("assertion failed at remote_wbtest.mbt:28" + ": " + __mbt_aa_25493)) } }
+    { let __mbt_aa_25528 = t.find(st) is Some(_); let __mbt_aa_25529 : String = msg + ": heading " + st; if !(__mbt_aa_25528) { return Err(Failure("assertion failed at remote_wbtest.mbt:27" + ": " + __mbt_aa_25529)) } }
+    { let __mbt_aa_25530 = t.query(.Button, label="在 " + st + " 新建视图") is Some(_); let __mbt_aa_25531 : String = msg + ": " + st + "'s ＋"; if !(__mbt_aa_25530) { return Err(Failure("assertion failed at remote_wbtest.mbt:28" + ": " + __mbt_aa_25531)) } }
   }
-  { let __mbt_aa_25494 = mbt_compat::opt_map(bar.told, fn(b) { b.action }); let __mbt_aa_25495 : String = msg + ": the notch's ＋"; if !(__mbt_aa_25494 == Some("")) { return Err(Failure("assert_eq failed at remote_wbtest.mbt:30" + ": " + __mbt_aa_25495)) } }
-  { let __mbt_aa_25496 = t.corner_faults(); let __mbt_aa_25497 : String = msg; if !(__mbt_aa_25496 == []) { return Err(Failure("assert_eq failed at remote_wbtest.mbt:31" + ": " + __mbt_aa_25497)) } }
-  { let __mbt_aa_25498 = t.first_line_faults(); let __mbt_aa_25499 : String = msg; if !(__mbt_aa_25498 == []) { return Err(Failure("assert_eq failed at remote_wbtest.mbt:32" + ": " + __mbt_aa_25499)) } }
+  { let __mbt_aa_25532 = mbt_compat::opt_map(bar.told, fn(b) { b.action }); let __mbt_aa_25533 : String = msg + ": the notch's ＋"; if !(__mbt_aa_25532 == Some("")) { return Err(Failure("assert_eq failed at remote_wbtest.mbt:30" + ": " + __mbt_aa_25533)) } }
+  { let __mbt_aa_25534 = t.corner_faults(); let __mbt_aa_25535 : String = msg; if !(__mbt_aa_25534 == []) { return Err(Failure("assert_eq failed at remote_wbtest.mbt:31" + ": " + __mbt_aa_25535)) } }
+  { let __mbt_aa_25536 = t.first_line_faults(); let __mbt_aa_25537 : String = msg; if !(__mbt_aa_25536 == []) { return Err(Failure("assert_eq failed at remote_wbtest.mbt:32" + ": " + __mbt_aa_25537)) } }
   let faults = remote_faults(t)
-  { let __mbt_aa_25500 = faults; let __mbt_aa_25501 : String = msg + ":\n" + faults.join("\n"); if !(__mbt_aa_25500 == []) { return Err(Failure("assert_eq failed at remote_wbtest.mbt:34" + ": " + __mbt_aa_25501)) } }
+  { let __mbt_aa_25538 = faults; let __mbt_aa_25539 : String = msg + ":\n" + faults.join("\n"); if !(__mbt_aa_25538 == []) { return Err(Failure("assert_eq failed at remote_wbtest.mbt:34" + ": " + __mbt_aa_25539)) } }
   Ok(())
 }
 
@@ -60,30 +60,30 @@ test "小屏 Place(\"remote\"): each station under its heading with its ＋, its
   let src = fixture_app("place-remote")
   let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=390.0, h=844.0, platform=2, loc="src/sfapp/remote_wbtest.mbt:42:11-42:100@stillfail")
   t.run_for(first_page_ms + ui::move_most_ms)
-  { let __mbt_aa_25502 = sfbase::app.nav.top() == .Place("remote"); if !(__mbt_aa_25502) { panic("assertion failed at remote_wbtest.mbt:44: expected true") } }
+  { let __mbt_aa_25540 = sfbase::app.nav.top() == .Place("remote"); if !(__mbt_aa_25540) { panic("assertion failed at remote_wbtest.mbt:44: expected true") } }
   // (each station's heading, then its rows: the display always there, the simulator, the tabs, the terminals)
   for row in ["桌面", "iPhone 17 Pro", "发布清单 - localhost:5173", "收件箱 - Proton Mail", "station", "still.fail", "~", "maple-worker"] {
-    { let __mbt_aa_25503 = t.query(.Link, label=row) is Some(_); let __mbt_aa_25504 : String = "row " + row; if !(__mbt_aa_25503) { panic("assertion failed at remote_wbtest.mbt:47: " + __mbt_aa_25504) } }
+    { let __mbt_aa_25541 = t.query(.Link, label=row) is Some(_); let __mbt_aa_25542 : String = "row " + row; if !(__mbt_aa_25541) { panic("assertion failed at remote_wbtest.mbt:47: " + __mbt_aa_25542) } }
   }
   // (under each name what it is, never its name again: the display's size, the agent driving, the folder whole)
-  { let __mbt_aa_25505 = t.find("3024 × 1964 · 无人在看") is Some(_); if !(__mbt_aa_25505) { panic("assertion failed at remote_wbtest.mbt:50: expected true") } }
-  { let __mbt_aa_25506 = t.find("2560 × 1440 · 无人在看") is Some(_); let __mbt_aa_25507 : String = "Maple's display"; if !(__mbt_aa_25506) { panic("assertion failed at remote_wbtest.mbt:51: " + __mbt_aa_25507) } }
-  { let __mbt_aa_25508 = t.find("Agent 正在操作 · localhost:5173") is Some(_); if !(__mbt_aa_25508) { panic("assertion failed at remote_wbtest.mbt:52: expected true") } }
-  { let __mbt_aa_25509 = t.find("~/still.fail/station · 左子健 控制中") is Some(_); if !(__mbt_aa_25509) { panic("assertion failed at remote_wbtest.mbt:53: expected true") } }
+  { let __mbt_aa_25543 = t.find("3024 × 1964 · 无人在看") is Some(_); if !(__mbt_aa_25543) { panic("assertion failed at remote_wbtest.mbt:50: expected true") } }
+  { let __mbt_aa_25544 = t.find("2560 × 1440 · 无人在看") is Some(_); let __mbt_aa_25545 : String = "Maple's display"; if !(__mbt_aa_25544) { panic("assertion failed at remote_wbtest.mbt:51: " + __mbt_aa_25545) } }
+  { let __mbt_aa_25546 = t.find("Agent 正在操作 · localhost:5173") is Some(_); if !(__mbt_aa_25546) { panic("assertion failed at remote_wbtest.mbt:52: expected true") } }
+  { let __mbt_aa_25547 = t.find("~/still.fail/station · 左子健 控制中") is Some(_); if !(__mbt_aa_25547) { panic("assertion failed at remote_wbtest.mbt:53: expected true") } }
   // (no card's pills nor chevrons of before)
-  { let __mbt_aa_25510 = t.query(.Button, label="浏览器") is Option::None; if !(__mbt_aa_25510) { panic("assertion failed at remote_wbtest.mbt:55: expected true") } }
-  { let __mbt_aa_25511 = t.query(.Button, label="终端") is Option::None; if !(__mbt_aa_25511) { panic("assertion failed at remote_wbtest.mbt:56: expected true") } }
+  { let __mbt_aa_25548 = t.query(.Button, label="浏览器") is Option::None; if !(__mbt_aa_25548) { panic("assertion failed at remote_wbtest.mbt:55: expected true") } }
+  { let __mbt_aa_25549 = t.query(.Button, label="终端") is Option::None; if !(__mbt_aa_25549) { panic("assertion failed at remote_wbtest.mbt:56: expected true") } }
   (match remote_small_clean(t, "at rest") { Ok(__mbt_ok_260) => __mbt_ok_260, Err(__mbt_err_261) => panic((__mbt_err_261).to_string()) })
   // Willow's ＋: 新建终端 and 新建浏览器标签页 from it; 新建终端 picked, a new terminal's page on Willow
   t.click(.Button, label="在 Willow 新建视图")
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_25512 = t.find("新建终端") is Some(_); if !(__mbt_aa_25512) { panic("assertion failed at remote_wbtest.mbt:61: expected true") } }
-  { let __mbt_aa_25513 = t.find("新建浏览器标签页") is Some(_); if !(__mbt_aa_25513) { panic("assertion failed at remote_wbtest.mbt:62: expected true") } }
+  { let __mbt_aa_25550 = t.find("新建终端") is Some(_); if !(__mbt_aa_25550) { panic("assertion failed at remote_wbtest.mbt:61: expected true") } }
+  { let __mbt_aa_25551 = t.find("新建浏览器标签页") is Some(_); if !(__mbt_aa_25551) { panic("assertion failed at remote_wbtest.mbt:62: expected true") } }
   t.tap_text("新建终端")
   t.run_for(ui::move_most_ms)
   match sfbase::app.nav.top() {
-    sfbase::Page::Terminal(at) => { let __mbt_aa_25514 = (at.station, at.terminal); let __mbt_aa_25515 = ("ws1/st1", "new"); if !(__mbt_aa_25514 == __mbt_aa_25515) { panic("assert_eq failed at remote_wbtest.mbt:66") } }
-    _ => { let __mbt_aa_25516 = "not a terminal on top"; panic("abort: fail at remote_wbtest.mbt:67: " + __mbt_aa_25516) }
+    sfbase::Page::Terminal(at) => { let __mbt_aa_25552 = (at.station, at.terminal); let __mbt_aa_25553 = ("ws1/st1", "new"); if !(__mbt_aa_25552 == __mbt_aa_25553) { panic("assert_eq failed at remote_wbtest.mbt:66") } }
+    _ => { let __mbt_aa_25554 = "not a terminal on top"; panic("abort: fail at remote_wbtest.mbt:67: " + __mbt_aa_25554) }
   }
 }
 
@@ -98,10 +98,10 @@ test "小屏 Place(\"remote\"): Maple's ＋, 新建浏览器标签页: a new tab
   t.tap_text("新建浏览器标签页")
   t.run_for(ui::move_most_ms)
   match sfbase::app.nav.top() {
-    sfbase::Page::Screen(at) => { let __mbt_aa_25517 = at.station == "ws1/st2" && at.screen.starts_with("browser:u_"); let __mbt_aa_25518 : String = at.station + " " + at.screen; if !(__mbt_aa_25517) { panic("assertion failed at remote_wbtest.mbt:82: " + __mbt_aa_25518) } }
-    _ => { let __mbt_aa_25519 = "not a screen on top"; panic("abort: fail at remote_wbtest.mbt:83: " + __mbt_aa_25519) }
+    sfbase::Page::Screen(at) => { let __mbt_aa_25555 = at.station == "ws1/st2" && at.screen.starts_with("browser:u_"); let __mbt_aa_25556 : String = at.station + " " + at.screen; if !(__mbt_aa_25555) { panic("assertion failed at remote_wbtest.mbt:82: " + __mbt_aa_25556) } }
+    _ => { let __mbt_aa_25557 = "not a screen on top"; panic("abort: fail at remote_wbtest.mbt:83: " + __mbt_aa_25557) }
   }
-  { let __mbt_aa_25520 = t.find("无法打开新标签页") is Option::None; let __mbt_aa_25521 : String = "the new tab made, nothing failed"; if !(__mbt_aa_25520) { panic("assertion failed at remote_wbtest.mbt:85: " + __mbt_aa_25521) } }
+  { let __mbt_aa_25558 = t.find("无法打开新标签页") is Option::None; let __mbt_aa_25559 : String = "the new tab made, nothing failed"; if !(__mbt_aa_25558) { panic("assertion failed at remote_wbtest.mbt:85: " + __mbt_aa_25559) } }
 }
 
 ///|
@@ -113,8 +113,8 @@ test "小屏 Place(\"remote\"): a row pressed opens its page" {
   t.click(.Link, label="still.fail")
   t.run_for(ui::move_most_ms)
   match sfbase::app.nav.top() {
-    sfbase::Page::Terminal(at) => { let __mbt_aa_25522 = at.terminal; let __mbt_aa_25523 = "term-2"; if !(__mbt_aa_25522 == __mbt_aa_25523) { panic("assert_eq failed at remote_wbtest.mbt:97") } }
-    _ => { let __mbt_aa_25524 = "not term-2 on top"; panic("abort: fail at remote_wbtest.mbt:98: " + __mbt_aa_25524) }
+    sfbase::Page::Terminal(at) => { let __mbt_aa_25560 = at.terminal; let __mbt_aa_25561 = "term-2"; if !(__mbt_aa_25560 == __mbt_aa_25561) { panic("assert_eq failed at remote_wbtest.mbt:97") } }
+    _ => { let __mbt_aa_25562 = "not term-2 on top"; panic("abort: fail at remote_wbtest.mbt:98: " + __mbt_aa_25562) }
   }
 }
 
@@ -122,14 +122,14 @@ test "小屏 Place(\"remote\"): a row pressed opens its page" {
 /// 大屏's 远程 at rest, held: the list beside the pane, the pane's own bar alone at its top (no row of tabs over it,
 /// the list being that row), the row shown selected, no fault of 远程's own.
 fn remote_wide_clean(t : ui::Tester, msg : String) -> Unit {
-  { let __mbt_aa_25525 = t.query(.Button, label="新建远程标签") is Option::None; let __mbt_aa_25526 : String = msg + ": no row of tabs' ＋"; if !(__mbt_aa_25525) { panic("assertion failed at remote_wbtest.mbt:106: " + __mbt_aa_25526) } }
+  { let __mbt_aa_25563 = t.query(.Button, label="新建远程标签") is Option::None; let __mbt_aa_25564 : String = msg + ": no row of tabs' ＋"; if !(__mbt_aa_25563) { panic("assertion failed at remote_wbtest.mbt:106: " + __mbt_aa_25564) } }
   for title in ["桌面", "iPhone 17 Pro", "发布清单 - localhost:5173", "收件箱 - Proton Mail", "still.fail"] {
-    { let __mbt_aa_25527 = t.query(.Button, label="关闭 " + title) is Option::None; let __mbt_aa_25528 : String = msg + ": no tab's × for " + title; if !(__mbt_aa_25527) { panic("assertion failed at remote_wbtest.mbt:108: " + __mbt_aa_25528) } }
+    { let __mbt_aa_25565 = t.query(.Button, label="关闭 " + title) is Option::None; let __mbt_aa_25566 : String = msg + ": no tab's × for " + title; if !(__mbt_aa_25565) { panic("assertion failed at remote_wbtest.mbt:108: " + __mbt_aa_25566) } }
   }
-  { let __mbt_aa_25529 = t.corner_faults(); let __mbt_aa_25530 : String = msg; if !(__mbt_aa_25529 == []) { panic("assert_eq failed at remote_wbtest.mbt:110" + ": " + __mbt_aa_25530) } }
-  { let __mbt_aa_25531 = t.first_line_faults(); let __mbt_aa_25532 : String = msg; if !(__mbt_aa_25531 == []) { panic("assert_eq failed at remote_wbtest.mbt:111" + ": " + __mbt_aa_25532) } }
+  { let __mbt_aa_25567 = t.corner_faults(); let __mbt_aa_25568 : String = msg; if !(__mbt_aa_25567 == []) { panic("assert_eq failed at remote_wbtest.mbt:110" + ": " + __mbt_aa_25568) } }
+  { let __mbt_aa_25569 = t.first_line_faults(); let __mbt_aa_25570 : String = msg; if !(__mbt_aa_25569 == []) { panic("assert_eq failed at remote_wbtest.mbt:111" + ": " + __mbt_aa_25570) } }
   let faults = remote_faults(t)
-  { let __mbt_aa_25533 = faults; let __mbt_aa_25534 : String = msg + ":\n" + faults.join("\n"); if !(__mbt_aa_25533 == []) { panic("assert_eq failed at remote_wbtest.mbt:113" + ": " + __mbt_aa_25534) } }
+  { let __mbt_aa_25571 = faults; let __mbt_aa_25572 : String = msg + ":\n" + faults.join("\n"); if !(__mbt_aa_25571 == []) { panic("assert_eq failed at remote_wbtest.mbt:113" + ": " + __mbt_aa_25572) } }
 }
 
 ///|
@@ -157,11 +157,11 @@ fn remote_front_station(src : sfbase::Source) -> String {
 /// 中屏 and 大屏's 远程 sidebar, held: no row of its own over the list (no band's 新建终端 nor browser key), each
 /// station's heading with its ＋.
 fn remote_side_heads(t : ui::Tester, msg : String) -> Unit {
-  { let __mbt_aa_25535 = t.query(.Button, label="新建终端") is Option::None; let __mbt_aa_25536 : String = msg + ": no band's 新建终端"; if !(__mbt_aa_25535) { panic("assertion failed at remote_wbtest.mbt:141: " + __mbt_aa_25536) } }
-  { let __mbt_aa_25537 = t.query(.Button, label="打开浏览器") is Option::None; let __mbt_aa_25538 : String = msg + ": no band's browser key"; if !(__mbt_aa_25537) { panic("assertion failed at remote_wbtest.mbt:142: " + __mbt_aa_25538) } }
+  { let __mbt_aa_25573 = t.query(.Button, label="新建终端") is Option::None; let __mbt_aa_25574 : String = msg + ": no band's 新建终端"; if !(__mbt_aa_25573) { panic("assertion failed at remote_wbtest.mbt:141: " + __mbt_aa_25574) } }
+  { let __mbt_aa_25575 = t.query(.Button, label="打开浏览器") is Option::None; let __mbt_aa_25576 : String = msg + ": no band's browser key"; if !(__mbt_aa_25575) { panic("assertion failed at remote_wbtest.mbt:142: " + __mbt_aa_25576) } }
   for st in ["Willow", "Maple"] {
-    { let __mbt_aa_25539 = t.find(st) is Some(_); let __mbt_aa_25540 : String = msg + ": heading " + st; if !(__mbt_aa_25539) { panic("assertion failed at remote_wbtest.mbt:144: " + __mbt_aa_25540) } }
-    { let __mbt_aa_25541 = t.query(.Button, label="在 " + st + " 新建视图") is Some(_); let __mbt_aa_25542 : String = msg + ": " + st + "'s ＋"; if !(__mbt_aa_25541) { panic("assertion failed at remote_wbtest.mbt:145: " + __mbt_aa_25542) } }
+    { let __mbt_aa_25577 = t.find(st) is Some(_); let __mbt_aa_25578 : String = msg + ": heading " + st; if !(__mbt_aa_25577) { panic("assertion failed at remote_wbtest.mbt:144: " + __mbt_aa_25578) } }
+    { let __mbt_aa_25579 = t.query(.Button, label="在 " + st + " 新建视图") is Some(_); let __mbt_aa_25580 : String = msg + ": " + st + "'s ＋"; if !(__mbt_aa_25579) { panic("assertion failed at remote_wbtest.mbt:145: " + __mbt_aa_25580) } }
   }
 }
 
@@ -171,15 +171,15 @@ test "大屏 Place(\"remote\"): the stations' headings and their ＋ beside the 
   let src = fixture_app("place-remote-tabs")
   let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=1280.0, h=820.0, platform=0, loc="src/sfapp/remote_wbtest.mbt:153:11-153:101@stillfail")
   t.run_for(first_page_ms + ui::move_most_ms)
-  { let __mbt_aa_25543 = sfbase::app.nav.top() == .Place("remote"); if !(__mbt_aa_25543) { panic("assertion failed at remote_wbtest.mbt:155: expected true") } }
+  { let __mbt_aa_25581 = sfbase::app.nav.top() == .Place("remote"); if !(__mbt_aa_25581) { panic("assertion failed at remote_wbtest.mbt:155: expected true") } }
   remote_side_heads(t, "at first")
   for row in ["桌面", "iPhone 17 Pro", "发布清单 - localhost:5173", "收件箱 - Proton Mail", "still.fail", "maple-worker"] {
-    { let __mbt_aa_25544 = t.query(.Link, label=row) is Some(_); let __mbt_aa_25545 : String = "row " + row; if !(__mbt_aa_25544) { panic("assertion failed at remote_wbtest.mbt:158: " + __mbt_aa_25545) } }
+    { let __mbt_aa_25582 = t.query(.Link, label=row) is Some(_); let __mbt_aa_25583 : String = "row " + row; if !(__mbt_aa_25582) { panic("assertion failed at remote_wbtest.mbt:158: " + __mbt_aa_25583) } }
   }
   // (the tab in front as the fixture left it: the terminal, its bar's folder and 控制中心 at the pane's top)
-  { let __mbt_aa_25546 = remote_front_now(src); let __mbt_aa_25547 = "terminal term-2"; if !(__mbt_aa_25546 == __mbt_aa_25547) { panic("assert_eq failed at remote_wbtest.mbt:161") } }
-  { let __mbt_aa_25548 = sfbase::remote_tabs_of(src, "ws1").0.length(); let __mbt_aa_25549 = 3; if !(__mbt_aa_25548 == __mbt_aa_25549) { panic("assert_eq failed at remote_wbtest.mbt:162") } }
-  { let __mbt_aa_25550 = t.query(.Button, label="控制中心") is Some(_); let __mbt_aa_25551 : String = "the terminal's 控制中心"; if !(__mbt_aa_25550) { panic("assertion failed at remote_wbtest.mbt:163: " + __mbt_aa_25551) } }
+  { let __mbt_aa_25584 = remote_front_now(src); let __mbt_aa_25585 = "terminal term-2"; if !(__mbt_aa_25584 == __mbt_aa_25585) { panic("assert_eq failed at remote_wbtest.mbt:161") } }
+  { let __mbt_aa_25586 = sfbase::remote_tabs_of(src, "ws1").0.length(); let __mbt_aa_25587 = 3; if !(__mbt_aa_25586 == __mbt_aa_25587) { panic("assert_eq failed at remote_wbtest.mbt:162") } }
+  { let __mbt_aa_25588 = t.query(.Button, label="控制中心") is Some(_); let __mbt_aa_25589 : String = "the terminal's 控制中心"; if !(__mbt_aa_25588) { panic("assertion failed at remote_wbtest.mbt:163: " + __mbt_aa_25589) } }
   remote_wide_clean(t, "at first")
   // each row pressed, Willow's and Maple's: shown in the pane at once, under its own one bar; what was shown kept
   let steps : Array[(String, String, String, Int)] = [("iPhone 17 Pro", "ws1/st1", "screen sim:iphone", 4), ("maple-worker", "ws1/st2", "terminal term-m1", 5), ("收件箱 - Proton Mail", "ws1/st1", "screen browser:u_mail", 6), ("still.fail", "ws1/st1", "terminal term-2", 6)]
@@ -187,35 +187,35 @@ test "大屏 Place(\"remote\"): the stations' headings and their ＋ beside the 
     let (row, station, front, kept) = step
     t.click(.Link, label=row)
     t.run_for(ui::move_most_ms)
-    { let __mbt_aa_25552 = remote_front_now(src); let __mbt_aa_25553 = front; let __mbt_aa_25554 : String = row; if !(__mbt_aa_25552 == __mbt_aa_25553) { panic("assert_eq failed at remote_wbtest.mbt:176" + ": " + __mbt_aa_25554) } }
-    { let __mbt_aa_25555 = remote_front_station(src); let __mbt_aa_25556 = station; let __mbt_aa_25557 : String = row; if !(__mbt_aa_25555 == __mbt_aa_25556) { panic("assert_eq failed at remote_wbtest.mbt:177" + ": " + __mbt_aa_25557) } }
-    { let __mbt_aa_25558 = sfbase::remote_tabs_of(src, "ws1").0.length(); let __mbt_aa_25559 = kept; let __mbt_aa_25560 : String = row; if !(__mbt_aa_25558 == __mbt_aa_25559) { panic("assert_eq failed at remote_wbtest.mbt:178" + ": " + __mbt_aa_25560) } }
+    { let __mbt_aa_25590 = remote_front_now(src); let __mbt_aa_25591 = front; let __mbt_aa_25592 : String = row; if !(__mbt_aa_25590 == __mbt_aa_25591) { panic("assert_eq failed at remote_wbtest.mbt:176" + ": " + __mbt_aa_25592) } }
+    { let __mbt_aa_25593 = remote_front_station(src); let __mbt_aa_25594 = station; let __mbt_aa_25595 : String = row; if !(__mbt_aa_25593 == __mbt_aa_25594) { panic("assert_eq failed at remote_wbtest.mbt:177" + ": " + __mbt_aa_25595) } }
+    { let __mbt_aa_25596 = sfbase::remote_tabs_of(src, "ws1").0.length(); let __mbt_aa_25597 = kept; let __mbt_aa_25598 : String = row; if !(__mbt_aa_25596 == __mbt_aa_25597) { panic("assert_eq failed at remote_wbtest.mbt:178" + ": " + __mbt_aa_25598) } }
     remote_wide_clean(t, row)
   }
   // ⌘⇧] and ⌘⇧[: the list's next row, then back to the one before (still.fail's terminal)
   sfpages::remote_row_step(src, "ws1", 1)
   t.run_for(ui::move_most_ms)
   let next = remote_front_now(src)
-  { let __mbt_aa_25561 = next != "terminal term-2" && next != ""; let __mbt_aa_25562 : String = "⌘⇧] from still.fail: " + next; if !(__mbt_aa_25561) { panic("assertion failed at remote_wbtest.mbt:185: " + __mbt_aa_25562) } }
+  { let __mbt_aa_25599 = next != "terminal term-2" && next != ""; let __mbt_aa_25600 : String = "⌘⇧] from still.fail: " + next; if !(__mbt_aa_25599) { panic("assertion failed at remote_wbtest.mbt:185: " + __mbt_aa_25600) } }
   remote_wide_clean(t, "⌘⇧]")
   sfpages::remote_row_step(src, "ws1", -1)
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_25563 = remote_front_now(src); let __mbt_aa_25564 = "terminal term-2"; let __mbt_aa_25565 : String = "⌘⇧[ back"; if !(__mbt_aa_25563 == __mbt_aa_25564) { panic("assert_eq failed at remote_wbtest.mbt:189" + ": " + __mbt_aa_25565) } }
+  { let __mbt_aa_25601 = remote_front_now(src); let __mbt_aa_25602 = "terminal term-2"; let __mbt_aa_25603 : String = "⌘⇧[ back"; if !(__mbt_aa_25601 == __mbt_aa_25602) { panic("assert_eq failed at remote_wbtest.mbt:189" + ": " + __mbt_aa_25603) } }
   // Willow's ＋, 新建终端: a new terminal on Willow shown, another tab
   let before = sfbase::remote_tabs_of(src, "ws1").0.length()
   t.click(.Button, label="在 Willow 新建视图")
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_25566 = t.find("新建浏览器标签页") is Some(_); let __mbt_aa_25567 : String = "Willow's ＋ menu"; if !(__mbt_aa_25566) { panic("assertion failed at remote_wbtest.mbt:194: " + __mbt_aa_25567) } }
+  { let __mbt_aa_25604 = t.find("新建浏览器标签页") is Some(_); let __mbt_aa_25605 : String = "Willow's ＋ menu"; if !(__mbt_aa_25604) { panic("assertion failed at remote_wbtest.mbt:194: " + __mbt_aa_25605) } }
   remote_wide_clean(t, "Willow's ＋ menu")
   t.tap_text("新建终端")
   t.run_for(ui::move_most_ms)
   let made = remote_front_now(src)
-  { let __mbt_aa_25568 = made.starts_with("terminal ") && made != "terminal term-2"; let __mbt_aa_25569 : String = "新建终端: " + made; if !(__mbt_aa_25568) { panic("assertion failed at remote_wbtest.mbt:199: " + __mbt_aa_25569) } }
-  { let __mbt_aa_25570 = remote_front_station(src); let __mbt_aa_25571 = "ws1/st1"; if !(__mbt_aa_25570 == __mbt_aa_25571) { panic("assert_eq failed at remote_wbtest.mbt:200") } }
+  { let __mbt_aa_25606 = made.starts_with("terminal ") && made != "terminal term-2"; let __mbt_aa_25607 : String = "新建终端: " + made; if !(__mbt_aa_25606) { panic("assertion failed at remote_wbtest.mbt:199: " + __mbt_aa_25607) } }
+  { let __mbt_aa_25608 = remote_front_station(src); let __mbt_aa_25609 = "ws1/st1"; if !(__mbt_aa_25608 == __mbt_aa_25609) { panic("assert_eq failed at remote_wbtest.mbt:200") } }
   // (made on Willow and listed there at once: its row, under Willow's heading, its folder's name)
-  { let __mbt_aa_25572 = made; let __mbt_aa_25573 = "terminal term-9"; if !(__mbt_aa_25572 == __mbt_aa_25573) { panic("assert_eq failed at remote_wbtest.mbt:202") } }
-  { let __mbt_aa_25574 = t.query(.Link, label="app") is Some(_); let __mbt_aa_25575 : String = "新建终端's row"; if !(__mbt_aa_25574) { panic("assertion failed at remote_wbtest.mbt:203: " + __mbt_aa_25575) } }
-  { let __mbt_aa_25576 = sfbase::remote_tabs_of(src, "ws1").0.length(); let __mbt_aa_25577 = before + 1; if !(__mbt_aa_25576 == __mbt_aa_25577) { panic("assert_eq failed at remote_wbtest.mbt:204") } }
+  { let __mbt_aa_25610 = made; let __mbt_aa_25611 = "terminal term-9"; if !(__mbt_aa_25610 == __mbt_aa_25611) { panic("assert_eq failed at remote_wbtest.mbt:202") } }
+  { let __mbt_aa_25612 = t.query(.Link, label="app") is Some(_); let __mbt_aa_25613 : String = "新建终端's row"; if !(__mbt_aa_25612) { panic("assertion failed at remote_wbtest.mbt:203: " + __mbt_aa_25613) } }
+  { let __mbt_aa_25614 = sfbase::remote_tabs_of(src, "ws1").0.length(); let __mbt_aa_25615 = before + 1; if !(__mbt_aa_25614 == __mbt_aa_25615) { panic("assert_eq failed at remote_wbtest.mbt:204") } }
   remote_wide_clean(t, "新建终端")
   // Maple's ＋, 新建浏览器标签页: a new tab of Maple's browser shown, another tab
   t.click(.Button, label="在 Maple 新建视图")
@@ -223,12 +223,12 @@ test "大屏 Place(\"remote\"): the stations' headings and their ＋ beside the 
   t.tap_text("新建浏览器标签页")
   t.run_for(ui::move_most_ms)
   let tab = remote_front_now(src)
-  { let __mbt_aa_25578 = tab.starts_with("screen browser:u_"); let __mbt_aa_25579 : String = "新建浏览器标签页: " + tab; if !(__mbt_aa_25578) { panic("assertion failed at remote_wbtest.mbt:212: " + __mbt_aa_25579) } }
-  { let __mbt_aa_25580 = remote_front_station(src); let __mbt_aa_25581 = "ws1/st2"; if !(__mbt_aa_25580 == __mbt_aa_25581) { panic("assert_eq failed at remote_wbtest.mbt:213") } }
+  { let __mbt_aa_25616 = tab.starts_with("screen browser:u_"); let __mbt_aa_25617 : String = "新建浏览器标签页: " + tab; if !(__mbt_aa_25616) { panic("assertion failed at remote_wbtest.mbt:212: " + __mbt_aa_25617) } }
+  { let __mbt_aa_25618 = remote_front_station(src); let __mbt_aa_25619 = "ws1/st2"; if !(__mbt_aa_25618 == __mbt_aa_25619) { panic("assert_eq failed at remote_wbtest.mbt:213") } }
   // (made on Maple and listed there at once: a blank tab's row, under Maple's heading)
-  { let __mbt_aa_25582 = t.query(.Link, label="新标签页") is Some(_); let __mbt_aa_25583 : String = "新建浏览器标签页's row"; if !(__mbt_aa_25582) { panic("assertion failed at remote_wbtest.mbt:215: " + __mbt_aa_25583) } }
-  { let __mbt_aa_25584 = sfbase::remote_tabs_of(src, "ws1").0.length(); let __mbt_aa_25585 = before + 2; if !(__mbt_aa_25584 == __mbt_aa_25585) { panic("assert_eq failed at remote_wbtest.mbt:216") } }
-  { let __mbt_aa_25586 = t.find("无法打开新标签页") is Option::None; let __mbt_aa_25587 : String = "the new tab made, nothing failed"; if !(__mbt_aa_25586) { panic("assertion failed at remote_wbtest.mbt:217: " + __mbt_aa_25587) } }
+  { let __mbt_aa_25620 = t.query(.Link, label="新标签页") is Some(_); let __mbt_aa_25621 : String = "新建浏览器标签页's row"; if !(__mbt_aa_25620) { panic("assertion failed at remote_wbtest.mbt:215: " + __mbt_aa_25621) } }
+  { let __mbt_aa_25622 = sfbase::remote_tabs_of(src, "ws1").0.length(); let __mbt_aa_25623 = before + 2; if !(__mbt_aa_25622 == __mbt_aa_25623) { panic("assert_eq failed at remote_wbtest.mbt:216") } }
+  { let __mbt_aa_25624 = t.find("无法打开新标签页") is Option::None; let __mbt_aa_25625 : String = "the new tab made, nothing failed"; if !(__mbt_aa_25624) { panic("assertion failed at remote_wbtest.mbt:217: " + __mbt_aa_25625) } }
   remote_wide_clean(t, "新建浏览器标签页")
   // a mouse over a tab's row: its × at its top end
   match t.query(.Link, label="收件箱 - Proton Mail") {
@@ -236,10 +236,10 @@ test "大屏 Place(\"remote\"): the stations' headings and their ＋ beside the 
       let (x, y, w, h) = s.rect
       t.move_to(x + w / 2.0, y + h / 2.0)
     }
-    Option::None => { let __mbt_aa_25588 = "the mail tab's row"; panic("abort: fail at remote_wbtest.mbt:225: " + __mbt_aa_25588) }
+    Option::None => { let __mbt_aa_25626 = "the mail tab's row"; panic("abort: fail at remote_wbtest.mbt:225: " + __mbt_aa_25626) }
   }
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_25589 = t.query(.Button, label="关闭标签页 收件箱 - Proton Mail") is Some(_); let __mbt_aa_25590 : String = "the row's ×"; if !(__mbt_aa_25589) { panic("assertion failed at remote_wbtest.mbt:228: " + __mbt_aa_25590) } }
+  { let __mbt_aa_25627 = t.query(.Button, label="关闭标签页 收件箱 - Proton Mail") is Some(_); let __mbt_aa_25628 : String = "the row's ×"; if !(__mbt_aa_25627) { panic("assertion failed at remote_wbtest.mbt:228: " + __mbt_aa_25628) } }
   remote_wide_clean(t, "a row's ×")
   // a mouse over Maple's ＋: its ground, clear of the corners
   match t.query(.Button, label="在 Maple 新建视图") {
@@ -247,7 +247,7 @@ test "大屏 Place(\"remote\"): the stations' headings and their ＋ beside the 
       let (x, y, w, h) = s.rect
       t.move_to(x + w / 2.0, y + h / 2.0)
     }
-    Option::None => { let __mbt_aa_25591 = "Maple's ＋"; panic("abort: fail at remote_wbtest.mbt:236: " + __mbt_aa_25591) }
+    Option::None => { let __mbt_aa_25629 = "Maple's ＋"; panic("abort: fail at remote_wbtest.mbt:236: " + __mbt_aa_25629) }
   }
   t.run_for(ui::move_most_ms)
   remote_wide_clean(t, "Maple's ＋ under the mouse")
@@ -261,17 +261,17 @@ test "中屏 Place(\"remote\"): the stations' headings and their ＋ on the tape
     let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=900.0, h=720.0, platform=platform, loc="src/sfapp/remote_wbtest.mbt:247:13-247:101@stillfail")
     t.run_for(first_page_ms + ui::move_most_ms)
     let msg = "中屏 platform \{platform}"
-    { let __mbt_aa_25592 = sfbase::app.nav.top() == .Place("remote"); let __mbt_aa_25593 : String = msg; if !(__mbt_aa_25592) { panic("assertion failed at remote_wbtest.mbt:250: " + __mbt_aa_25593) } }
+    { let __mbt_aa_25630 = sfbase::app.nav.top() == .Place("remote"); let __mbt_aa_25631 : String = msg; if !(__mbt_aa_25630) { panic("assertion failed at remote_wbtest.mbt:250: " + __mbt_aa_25631) } }
     remote_side_heads(t, msg)
     remote_wide_clean(t, msg)
     t.click(.Button, label="在 Willow 新建视图")
     t.run_for(ui::move_most_ms)
-    { let __mbt_aa_25594 = t.find("新建终端") is Some(_); let __mbt_aa_25595 : String = msg + ": Willow's ＋ menu"; if !(__mbt_aa_25594) { panic("assertion failed at remote_wbtest.mbt:255: " + __mbt_aa_25595) } }
+    { let __mbt_aa_25632 = t.find("新建终端") is Some(_); let __mbt_aa_25633 : String = msg + ": Willow's ＋ menu"; if !(__mbt_aa_25632) { panic("assertion failed at remote_wbtest.mbt:255: " + __mbt_aa_25633) } }
     remote_wide_clean(t, msg + ": Willow's ＋ menu")
     t.tap_text("新建终端")
     t.run_for(ui::move_most_ms)
-    { let __mbt_aa_25596 = remote_front_station(src); let __mbt_aa_25597 = "ws1/st1"; let __mbt_aa_25598 : String = msg; if !(__mbt_aa_25596 == __mbt_aa_25597) { panic("assert_eq failed at remote_wbtest.mbt:259" + ": " + __mbt_aa_25598) } }
-    { let __mbt_aa_25599 = remote_front_now(src).starts_with("terminal "); let __mbt_aa_25600 : String = msg + ": " + remote_front_now(src); if !(__mbt_aa_25599) { panic("assertion failed at remote_wbtest.mbt:260: " + __mbt_aa_25600) } }
+    { let __mbt_aa_25634 = remote_front_station(src); let __mbt_aa_25635 = "ws1/st1"; let __mbt_aa_25636 : String = msg; if !(__mbt_aa_25634 == __mbt_aa_25635) { panic("assert_eq failed at remote_wbtest.mbt:259" + ": " + __mbt_aa_25636) } }
+    { let __mbt_aa_25637 = remote_front_now(src).starts_with("terminal "); let __mbt_aa_25638 : String = msg + ": " + remote_front_now(src); if !(__mbt_aa_25637) { panic("assertion failed at remote_wbtest.mbt:260: " + __mbt_aa_25638) } }
     remote_wide_clean(t, msg + ": 新建终端")
   }
 }
@@ -284,21 +284,21 @@ test "大屏 Place(\"remote\"): the sidebar folded and shown a while over the pa
   t.run_for(first_page_ms + ui::move_most_ms)
   sfdesk::wide.folded.set(true)
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_25601 = t.corner_faults(); let __mbt_aa_25602 : String = "folded"; if !(__mbt_aa_25601 == []) { panic("assert_eq failed at remote_wbtest.mbt:273" + ": " + __mbt_aa_25602) } }
+  { let __mbt_aa_25639 = t.corner_faults(); let __mbt_aa_25640 : String = "folded"; if !(__mbt_aa_25639 == []) { panic("assert_eq failed at remote_wbtest.mbt:273" + ": " + __mbt_aa_25640) } }
   sfdesk::wide.peeking.set(true)
   // (the mouse kept over it, so it stays shown)
   t.move_to(150.0, 400.0)
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_25603 = sfdesk::wide.peeking.get(); let __mbt_aa_25604 : String = "shown a while"; if !(__mbt_aa_25603) { panic("assertion failed at remote_wbtest.mbt:278: " + __mbt_aa_25604) } }
+  { let __mbt_aa_25641 = sfdesk::wide.peeking.get(); let __mbt_aa_25642 : String = "shown a while"; if !(__mbt_aa_25641) { panic("assertion failed at remote_wbtest.mbt:278: " + __mbt_aa_25642) } }
   remote_side_heads(t, "shown a while")
-  { let __mbt_aa_25605 = t.corner_faults(); let __mbt_aa_25606 : String = "shown a while"; if !(__mbt_aa_25605 == []) { panic("assert_eq failed at remote_wbtest.mbt:280" + ": " + __mbt_aa_25606) } }
-  { let __mbt_aa_25607 = t.first_line_faults(); let __mbt_aa_25608 : String = "shown a while"; if !(__mbt_aa_25607 == []) { panic("assert_eq failed at remote_wbtest.mbt:281" + ": " + __mbt_aa_25608) } }
+  { let __mbt_aa_25643 = t.corner_faults(); let __mbt_aa_25644 : String = "shown a while"; if !(__mbt_aa_25643 == []) { panic("assert_eq failed at remote_wbtest.mbt:280" + ": " + __mbt_aa_25644) } }
+  { let __mbt_aa_25645 = t.first_line_faults(); let __mbt_aa_25646 : String = "shown a while"; if !(__mbt_aa_25645 == []) { panic("assert_eq failed at remote_wbtest.mbt:281" + ": " + __mbt_aa_25646) } }
   // (the sidebar shown a while lies over the page beside it, whose own presses it covers there: the frame's, not 远程's;
   // two of 远程's own drawn over each other still are)
   let faults = mbt_compat::arr_filter(remote_faults(t), fn(f) {
     !f.starts_with("apart: ") || f.split("stillfail/src/sfpages/remote_node.mbt").length() > 2
   })
-  { let __mbt_aa_25609 = faults; let __mbt_aa_25610 : String = "shown a while:\n" + faults.join("\n"); if !(__mbt_aa_25609 == []) { panic("assert_eq failed at remote_wbtest.mbt:287" + ": " + __mbt_aa_25610) } }
+  { let __mbt_aa_25647 = faults; let __mbt_aa_25648 : String = "shown a while:\n" + faults.join("\n"); if !(__mbt_aa_25647 == []) { panic("assert_eq failed at remote_wbtest.mbt:287" + ": " + __mbt_aa_25648) } }
 }
 
 ///|
@@ -307,62 +307,62 @@ test "大屏 Place(\"remote\") with no tab opened: the list's first row shown an
   let src = fixture_app("place-remote")
   let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=1280.0, h=820.0, platform=0, loc="src/sfapp/remote_wbtest.mbt:294:11-294:101@stillfail")
   t.run_for(first_page_ms + ui::move_most_ms)
-  { let __mbt_aa_25611 = sfbase::app.nav.top() == .Place("remote"); if !(__mbt_aa_25611) { panic("assertion failed at remote_wbtest.mbt:296: expected true") } }
-  { let __mbt_aa_25612 = sfbase::remote_tabs_of(src, "ws1").0.length(); let __mbt_aa_25613 = 0; if !(__mbt_aa_25612 == __mbt_aa_25613) { panic("assert_eq failed at remote_wbtest.mbt:297") } }
+  { let __mbt_aa_25649 = sfbase::app.nav.top() == .Place("remote"); if !(__mbt_aa_25649) { panic("assertion failed at remote_wbtest.mbt:296: expected true") } }
+  { let __mbt_aa_25650 = sfbase::remote_tabs_of(src, "ws1").0.length(); let __mbt_aa_25651 = 0; if !(__mbt_aa_25650 == __mbt_aa_25651) { panic("assert_eq failed at remote_wbtest.mbt:297") } }
   // (the desktop's viewer at the pane's top: its 控制中心; no words of an empty workbench)
-  { let __mbt_aa_25614 = t.query(.Button, label="控制中心") is Some(_); let __mbt_aa_25615 : String = "the desktop shown"; if !(__mbt_aa_25614) { panic("assertion failed at remote_wbtest.mbt:299: " + __mbt_aa_25615) } }
-  { let __mbt_aa_25616 = t.find("从左侧打开桌面、浏览器或终端，或点选活跃会话") is Option::None; if !(__mbt_aa_25616) { panic("assertion failed at remote_wbtest.mbt:300: expected true") } }
+  { let __mbt_aa_25652 = t.query(.Button, label="控制中心") is Some(_); let __mbt_aa_25653 : String = "the desktop shown"; if !(__mbt_aa_25652) { panic("assertion failed at remote_wbtest.mbt:299: " + __mbt_aa_25653) } }
+  { let __mbt_aa_25654 = t.find("从左侧打开桌面、浏览器或终端，或点选活跃会话") is Option::None; if !(__mbt_aa_25654) { panic("assertion failed at remote_wbtest.mbt:300: expected true") } }
   remote_wide_clean(t, "first row")
   t.click(.Link, label="iPhone 17 Pro")
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_25617 = remote_front_now(src); let __mbt_aa_25618 = "screen sim:iphone"; if !(__mbt_aa_25617 == __mbt_aa_25618) { panic("assert_eq failed at remote_wbtest.mbt:304") } }
+  { let __mbt_aa_25655 = remote_front_now(src); let __mbt_aa_25656 = "screen sim:iphone"; if !(__mbt_aa_25655 == __mbt_aa_25656) { panic("assert_eq failed at remote_wbtest.mbt:304") } }
   // (the desktop shown till then kept among the tabs, its screen covered, not let go)
   let kept = mbt_compat::arr_map(sfbase::remote_tabs_of(src, "ws1").0, fn(p) { p.0 })
-  { let __mbt_aa_25619 = kept.length(); let __mbt_aa_25620 = 2; let __mbt_aa_25621 : String = kept.join(", "); if !(__mbt_aa_25619 == __mbt_aa_25620) { panic("assert_eq failed at remote_wbtest.mbt:307" + ": " + __mbt_aa_25621) } }
+  { let __mbt_aa_25657 = kept.length(); let __mbt_aa_25658 = 2; let __mbt_aa_25659 : String = kept.join(", "); if !(__mbt_aa_25657 == __mbt_aa_25658) { panic("assert_eq failed at remote_wbtest.mbt:307" + ": " + __mbt_aa_25659) } }
   // (wide simulator in 远程 workbench: unified Proposal C top bar, pure stage, collapsible 调试 drawer, zero layout/contrast/height faults)
-  { let __mbt_aa_25622 = t.query(.Button, label="主屏幕") is Some(_); let __mbt_aa_25623 : String = "simulator top-bar home button"; if !(__mbt_aa_25622) { panic("assertion failed at remote_wbtest.mbt:309: " + __mbt_aa_25623) } }
-  { let __mbt_aa_25624 = t.query(.Button, label="旋转") is Some(_); let __mbt_aa_25625 : String = "simulator top-bar rotate button"; if !(__mbt_aa_25624) { panic("assertion failed at remote_wbtest.mbt:310: " + __mbt_aa_25625) } }
-  { let __mbt_aa_25626 = t.query(.Button, label="截图") is Some(_); let __mbt_aa_25627 : String = "simulator top-bar screenshot button"; if !(__mbt_aa_25626) { panic("assertion failed at remote_wbtest.mbt:311: " + __mbt_aa_25627) } }
-  { let __mbt_aa_25628 = t.query(.Button, label="展开右栏") is Some(_); let __mbt_aa_25629 : String = "simulator top-bar 调试 toggle collapsed"; if !(__mbt_aa_25628) { panic("assertion failed at remote_wbtest.mbt:312: " + __mbt_aa_25629) } }
-  { let __mbt_aa_25630 = t.find("在设备里打开") is Option::None; let __mbt_aa_25631 : String = "debug drawer collapsed by default"; if !(__mbt_aa_25630) { panic("assertion failed at remote_wbtest.mbt:313: " + __mbt_aa_25631) } }
-  { let __mbt_aa_25632 = t.height_faults(); let __mbt_aa_25633 : String = "iPhone 17 Pro height faults"; if !(__mbt_aa_25632 == []) { panic("assert_eq failed at remote_wbtest.mbt:314" + ": " + __mbt_aa_25633) } }
-  { let __mbt_aa_25634 = t.contrast_faults(); let __mbt_aa_25635 : String = "iPhone 17 Pro contrast faults"; if !(__mbt_aa_25634 == []) { panic("assert_eq failed at remote_wbtest.mbt:315" + ": " + __mbt_aa_25635) } }
+  { let __mbt_aa_25660 = t.query(.Button, label="主屏幕") is Some(_); let __mbt_aa_25661 : String = "simulator top-bar home button"; if !(__mbt_aa_25660) { panic("assertion failed at remote_wbtest.mbt:309: " + __mbt_aa_25661) } }
+  { let __mbt_aa_25662 = t.query(.Button, label="旋转") is Some(_); let __mbt_aa_25663 : String = "simulator top-bar rotate button"; if !(__mbt_aa_25662) { panic("assertion failed at remote_wbtest.mbt:310: " + __mbt_aa_25663) } }
+  { let __mbt_aa_25664 = t.query(.Button, label="截图") is Some(_); let __mbt_aa_25665 : String = "simulator top-bar screenshot button"; if !(__mbt_aa_25664) { panic("assertion failed at remote_wbtest.mbt:311: " + __mbt_aa_25665) } }
+  { let __mbt_aa_25666 = t.query(.Button, label="展开右栏") is Some(_); let __mbt_aa_25667 : String = "simulator top-bar 调试 toggle collapsed"; if !(__mbt_aa_25666) { panic("assertion failed at remote_wbtest.mbt:312: " + __mbt_aa_25667) } }
+  { let __mbt_aa_25668 = t.find("在设备里打开") is Option::None; let __mbt_aa_25669 : String = "debug drawer collapsed by default"; if !(__mbt_aa_25668) { panic("assertion failed at remote_wbtest.mbt:313: " + __mbt_aa_25669) } }
+  { let __mbt_aa_25670 = t.height_faults(); let __mbt_aa_25671 : String = "iPhone 17 Pro height faults"; if !(__mbt_aa_25670 == []) { panic("assert_eq failed at remote_wbtest.mbt:314" + ": " + __mbt_aa_25671) } }
+  { let __mbt_aa_25672 = t.contrast_faults(); let __mbt_aa_25673 : String = "iPhone 17 Pro contrast faults"; if !(__mbt_aa_25672 == []) { panic("assert_eq failed at remote_wbtest.mbt:315" + ": " + __mbt_aa_25673) } }
   remote_wide_clean(t, "iPhone 17 Pro")
   t.click(.Button, label="展开右栏")
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_25636 = t.find("在设备里打开") is Some(_); let __mbt_aa_25637 : String = "debug drawer opened"; if !(__mbt_aa_25636) { panic("assertion failed at remote_wbtest.mbt:319: " + __mbt_aa_25637) } }
-  { let __mbt_aa_25638 = t.query(.Button, label="收起右栏") is Some(_); let __mbt_aa_25639 : String = "simulator top-bar 调试 toggle open"; if !(__mbt_aa_25638) { panic("assertion failed at remote_wbtest.mbt:320: " + __mbt_aa_25639) } }
-  { let __mbt_aa_25640 = t.height_faults(); let __mbt_aa_25641 : String = "iPhone 17 Pro drawer open height faults"; if !(__mbt_aa_25640 == []) { panic("assert_eq failed at remote_wbtest.mbt:321" + ": " + __mbt_aa_25641) } }
-  { let __mbt_aa_25642 = t.contrast_faults(); let __mbt_aa_25643 : String = "iPhone 17 Pro drawer open contrast faults"; if !(__mbt_aa_25642 == []) { panic("assert_eq failed at remote_wbtest.mbt:322" + ": " + __mbt_aa_25643) } }
+  { let __mbt_aa_25674 = t.find("在设备里打开") is Some(_); let __mbt_aa_25675 : String = "debug drawer opened"; if !(__mbt_aa_25674) { panic("assertion failed at remote_wbtest.mbt:319: " + __mbt_aa_25675) } }
+  { let __mbt_aa_25676 = t.query(.Button, label="收起右栏") is Some(_); let __mbt_aa_25677 : String = "simulator top-bar 调试 toggle open"; if !(__mbt_aa_25676) { panic("assertion failed at remote_wbtest.mbt:320: " + __mbt_aa_25677) } }
+  { let __mbt_aa_25678 = t.height_faults(); let __mbt_aa_25679 : String = "iPhone 17 Pro drawer open height faults"; if !(__mbt_aa_25678 == []) { panic("assert_eq failed at remote_wbtest.mbt:321" + ": " + __mbt_aa_25679) } }
+  { let __mbt_aa_25680 = t.contrast_faults(); let __mbt_aa_25681 : String = "iPhone 17 Pro drawer open contrast faults"; if !(__mbt_aa_25680 == []) { panic("assert_eq failed at remote_wbtest.mbt:322" + ": " + __mbt_aa_25681) } }
   remote_wide_clean(t, "iPhone 17 Pro drawer open")
   t.click(.Button, label="收起右栏")
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_25644 = t.find("在设备里打开") is Option::None; let __mbt_aa_25645 : String = "debug drawer closed"; if !(__mbt_aa_25644) { panic("assertion failed at remote_wbtest.mbt:326: " + __mbt_aa_25645) } }
+  { let __mbt_aa_25682 = t.find("在设备里打开") is Option::None; let __mbt_aa_25683 : String = "debug drawer closed"; if !(__mbt_aa_25682) { panic("assertion failed at remote_wbtest.mbt:326: " + __mbt_aa_25683) } }
 }
 
 ///|
 test "对话内统一远程入口：顶栏打开统一菜单并支持在对话目录打开右侧栏终端" {
   let calls : Array[Made] = []
   let t = decide_core(calls, "chat-remote", wide=true)
-  { let __mbt_aa_25646 = t.query(.Button, label="Station 屏幕") is Some(_); if !(__mbt_aa_25646) { panic("assertion failed at remote_wbtest.mbt:333: expected true") } }
+  { let __mbt_aa_25684 = t.query(.Button, label="Station 屏幕") is Some(_); if !(__mbt_aa_25684) { panic("assertion failed at remote_wbtest.mbt:333: expected true") } }
   t.click(.Button, label="Station 屏幕")
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_25647 = t.find("Willow 的桌面") is Some(_); if !(__mbt_aa_25647) { panic("assertion failed at remote_wbtest.mbt:336: expected true") } }
-  { let __mbt_aa_25648 = t.find("在此对话目录打开终端") is Some(_); if !(__mbt_aa_25648) { panic("assertion failed at remote_wbtest.mbt:337: expected true") } }
+  { let __mbt_aa_25685 = t.find("Willow 的桌面") is Some(_); if !(__mbt_aa_25685) { panic("assertion failed at remote_wbtest.mbt:336: expected true") } }
+  { let __mbt_aa_25686 = t.find("在此对话目录打开终端") is Some(_); if !(__mbt_aa_25686) { panic("assertion failed at remote_wbtest.mbt:337: expected true") } }
   t.tap_text("在此对话目录打开终端")
   t.frame()
   t.frame()
   let opened = named(calls, "chat.tabs.open")
-  { let __mbt_aa_25649 = opened.length(); let __mbt_aa_25650 = 1; if !(__mbt_aa_25649 == __mbt_aa_25650) { panic("assert_eq failed at remote_wbtest.mbt:342") } }
-  { let __mbt_aa_25651 = settings::text(Some(opened[0].params), "tab").starts_with("terminal:[\"ws1/st1\",\"new\""); if !(__mbt_aa_25651) { panic("assertion failed at remote_wbtest.mbt:343: expected true") } }
+  { let __mbt_aa_25687 = opened.length(); let __mbt_aa_25688 = 1; if !(__mbt_aa_25687 == __mbt_aa_25688) { panic("assert_eq failed at remote_wbtest.mbt:342") } }
+  { let __mbt_aa_25689 = settings::text(Some(opened[0].params), "tab").starts_with("terminal:[\"ws1/st1\",\"new\""); if !(__mbt_aa_25689) { panic("assertion failed at remote_wbtest.mbt:343: expected true") } }
 }
 
 ///|
 test "独立窗口参数编解码支持 Terminal 会话零重连移交" {
   let p = sfbase::Page::Terminal(sfbase::TerminalAt::{ station: "ws1/st1", terminal: "term-2", watch: false, cwd: "~/still.fail" })
   let encoded = sfbase::window_text(p)
-  { let __mbt_aa_25652 = encoded is Some(_); if !(__mbt_aa_25652) { panic("assertion failed at remote_wbtest.mbt:350: expected true") } }
-  { let __mbt_aa_25653 = sfbase::window_page(mbt_compat::opt_unwrap(encoded)) == Some(p); if !(__mbt_aa_25653) { panic("assertion failed at remote_wbtest.mbt:351: expected true") } }
+  { let __mbt_aa_25690 = encoded is Some(_); if !(__mbt_aa_25690) { panic("assertion failed at remote_wbtest.mbt:350: expected true") } }
+  { let __mbt_aa_25691 = sfbase::window_page(mbt_compat::opt_unwrap(encoded)) == Some(p); if !(__mbt_aa_25691) { panic("assertion failed at remote_wbtest.mbt:351: expected true") } }
 }
 
 ///|
@@ -371,36 +371,36 @@ test "小屏下方栏: Profile and Station fill the first bar's 2nd and 3rd slot
   let src = fixture_app("home")
   sfbase::bars_picked.set(Option::None)
   let (sets, cur) = sfbase::bars_in(src, "ws1")
-  { let __mbt_aa_25654 = sets[0]; let __mbt_aa_25655 = ["chats", "profiles", "stations", "files"]; if !(__mbt_aa_25654 == __mbt_aa_25655) { panic("assert_eq failed at remote_wbtest.mbt:360") } }
-  { let __mbt_aa_25656 = sets[1][0]; let __mbt_aa_25657 = "remote"; if !(__mbt_aa_25656 == __mbt_aa_25657) { panic("assert_eq failed at remote_wbtest.mbt:361") } }
-  { let __mbt_aa_25658 = cur; let __mbt_aa_25659 = 0; if !(__mbt_aa_25658 == __mbt_aa_25659) { panic("assert_eq failed at remote_wbtest.mbt:362") } }
+  { let __mbt_aa_25692 = sets[0]; let __mbt_aa_25693 = ["chats", "profiles", "stations", "files"]; if !(__mbt_aa_25692 == __mbt_aa_25693) { panic("assert_eq failed at remote_wbtest.mbt:360") } }
+  { let __mbt_aa_25694 = sets[1][0]; let __mbt_aa_25695 = "remote"; if !(__mbt_aa_25694 == __mbt_aa_25695) { panic("assert_eq failed at remote_wbtest.mbt:361") } }
+  { let __mbt_aa_25696 = cur; let __mbt_aa_25697 = 0; if !(__mbt_aa_25696 == __mbt_aa_25697) { panic("assert_eq failed at remote_wbtest.mbt:362") } }
   // (远程 opened as from the second bar: that bar in view)
   fresh_app()
   let src = fixture_app("place-remote")
   let (sets, cur) = sfbase::bars_in(src, "ws1")
-  { let __mbt_aa_25660 = sets[1]; let __mbt_aa_25661 = ["remote", "archive", "usage", "connects"]; if !(__mbt_aa_25660 == __mbt_aa_25661) { panic("assert_eq failed at remote_wbtest.mbt:367") } }
-  { let __mbt_aa_25662 = cur; let __mbt_aa_25663 = 1; if !(__mbt_aa_25662 == __mbt_aa_25663) { panic("assert_eq failed at remote_wbtest.mbt:368") } }
+  { let __mbt_aa_25698 = sets[1]; let __mbt_aa_25699 = ["remote", "archive", "usage", "connects"]; if !(__mbt_aa_25698 == __mbt_aa_25699) { panic("assert_eq failed at remote_wbtest.mbt:367") } }
+  { let __mbt_aa_25700 = cur; let __mbt_aa_25701 = 1; if !(__mbt_aa_25700 == __mbt_aa_25701) { panic("assert_eq failed at remote_wbtest.mbt:368") } }
 }
 
 ///|
 test "设置 → 下方栏: 远程 among the places a bar can take" {
-  { let __mbt_aa_25664 = settings::all_places.contains("remote"); if !(__mbt_aa_25664) { panic("assertion failed at remote_wbtest.mbt:373: expected true") } }
+  { let __mbt_aa_25702 = settings::all_places.contains("remote"); if !(__mbt_aa_25702) { panic("assertion failed at remote_wbtest.mbt:373: expected true") } }
   let t = settings_tester("bars")
   sfbase::bars_picked.set(Option::None)
   // remove 远程 from the menu section, then reopen the picker via 添加 and verify 远程 is offered
   let (rx, ry, rw, rh) = mbt_compat::opt_unwrap(t.query(.Button, label="从此栏移除远程")).rect
   t.tap(rx + rw / 2.0, ry + rh / 2.0)
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_25665 = t.query(.Button, label="从此栏移除远程") is Option::None; if !(__mbt_aa_25665) { panic("assertion failed at remote_wbtest.mbt:380: expected true") } }
+  { let __mbt_aa_25703 = t.query(.Button, label="从此栏移除远程") is Option::None; if !(__mbt_aa_25703) { panic("assertion failed at remote_wbtest.mbt:380: expected true") } }
   t.tap_text("添加")
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_25666 = t.find("添加位置") is Some(_); if !(__mbt_aa_25666) { panic("assertion failed at remote_wbtest.mbt:383: expected true") } }
-  { let __mbt_aa_25667 = t.find("远程") is Some(_); let __mbt_aa_25668 : String = "远程 offered"; if !(__mbt_aa_25667) { panic("assertion failed at remote_wbtest.mbt:384: " + __mbt_aa_25668) } }
+  { let __mbt_aa_25704 = t.find("添加位置") is Some(_); if !(__mbt_aa_25704) { panic("assertion failed at remote_wbtest.mbt:383: expected true") } }
+  { let __mbt_aa_25705 = t.find("远程") is Some(_); let __mbt_aa_25706 : String = "远程 offered"; if !(__mbt_aa_25705) { panic("assertion failed at remote_wbtest.mbt:384: " + __mbt_aa_25706) } }
   t.tap_text("远程")
   t.run_for(ui::move_most_ms)
   match sfbase::bars_picked.get() {
-    Some((sets, _)) => { let __mbt_aa_25669 = sfbase::bars_flat(sets).contains("remote"); let __mbt_aa_25670 : String = "远程 added back from picker"; if !(__mbt_aa_25669) { panic("assertion failed at remote_wbtest.mbt:388: " + __mbt_aa_25670) } }
-    Option::None => { let __mbt_aa_25671 = "bars not updated after picking 远程"; panic("abort: fail at remote_wbtest.mbt:389: " + __mbt_aa_25671) }
+    Some((sets, _)) => { let __mbt_aa_25707 = sfbase::bars_flat(sets).contains("remote"); let __mbt_aa_25708 : String = "远程 added back from picker"; if !(__mbt_aa_25707) { panic("assertion failed at remote_wbtest.mbt:388: " + __mbt_aa_25708) } }
+    Option::None => { let __mbt_aa_25709 = "bars not updated after picking 远程"; panic("abort: fail at remote_wbtest.mbt:389: " + __mbt_aa_25709) }
   }
 }
 
@@ -423,36 +423,36 @@ test "大屏切换会话时远程红点不闪烁：新会话 chat topic 未返�
       other => other
     }
   }
-  let src : sfbase::Source = { let __mbt_su_b_25672 : sfbase::Source = base; sfbase::Source::{ topic_read: fn(name, params) {
+  let src : sfbase::Source = { let __mbt_su_b_25710 : sfbase::Source = base; sfbase::Source::{ topic_read: fn(name, params) {
     let topic = base.topic(name, params).get().snapshot()
     if name == "chat" {
       let sess = settings::text(Some(mbt_compat::MbtJson::Object(params)), "session")
       if sess == "s-c2" && !b_ready.get() {
         return sfbase::Topic::{ value: Option::None, error: Option::None, version: 0 }
       }
-      return { let __mbt_su_b_25673 : sfbase::Topic = topic; sfbase::Topic::{ value: patch_screens(topic.value), error: __mbt_su_b_25673.error, version: topic.version + (if driven.get() { 1 } else { 2 }) } }
+      return { let __mbt_su_b_25711 : sfbase::Topic = topic; sfbase::Topic::{ value: patch_screens(topic.value), error: __mbt_su_b_25711.error, version: topic.version + (if driven.get() { 1 } else { 2 }) } }
     }
     topic
-  }, topic_key: __mbt_su_b_25672.topic_key, topic_keyed: __mbt_su_b_25672.topic_keyed, topic_scope: __mbt_su_b_25672.topic_scope, topic_alive: __mbt_su_b_25672.topic_alive, topic_lease_own: __mbt_su_b_25672.topic_lease_own, waits: __mbt_su_b_25672.waits, generation: __mbt_su_b_25672.generation, call: __mbt_su_b_25672.call, call_bytes: __mbt_su_b_25672.call_bytes, read_bytes: __mbt_su_b_25672.read_bytes, read_going: __mbt_su_b_25672.read_going, stream: __mbt_su_b_25672.stream, cancel: __mbt_su_b_25672.cancel, sign_in: __mbt_su_b_25672.sign_in, signing_in: __mbt_su_b_25672.signing_in, sign_in_step: __mbt_su_b_25672.sign_in_step, picture: __mbt_su_b_25672.picture, picture_waits: __mbt_su_b_25672.picture_waits, fatal: __mbt_su_b_25672.fatal, file: __mbt_su_b_25672.file, poster: __mbt_su_b_25672.poster, draft_picture: __mbt_su_b_25672.draft_picture, images: __mbt_su_b_25672.images, now: __mbt_su_b_25672.now, leave: __mbt_su_b_25672.leave, release: __mbt_su_b_25672.release, refresh: __mbt_su_b_25672.refresh, read_only: __mbt_su_b_25672.read_only, reads_ahead: __mbt_su_b_25672.reads_ahead, asks_devices: __mbt_su_b_25672.asks_devices, asks_outline: __mbt_su_b_25672.asks_outline, switches_ahead: __mbt_su_b_25672.switches_ahead, asks_station_updates: __mbt_su_b_25672.asks_station_updates, asks_station_move: __mbt_su_b_25672.asks_station_move, asks_station_workspaces: __mbt_su_b_25672.asks_station_workspaces, asks_terminals: __mbt_su_b_25672.asks_terminals, asks_agent_rates: __mbt_su_b_25672.asks_agent_rates, swr_views: __mbt_su_b_25672.swr_views, gates_opens: __mbt_su_b_25672.gates_opens } }
+  }, topic_key: __mbt_su_b_25710.topic_key, topic_keyed: __mbt_su_b_25710.topic_keyed, topic_scope: __mbt_su_b_25710.topic_scope, topic_alive: __mbt_su_b_25710.topic_alive, topic_lease_own: __mbt_su_b_25710.topic_lease_own, waits: __mbt_su_b_25710.waits, generation: __mbt_su_b_25710.generation, call: __mbt_su_b_25710.call, call_bytes: __mbt_su_b_25710.call_bytes, read_bytes: __mbt_su_b_25710.read_bytes, read_going: __mbt_su_b_25710.read_going, stream: __mbt_su_b_25710.stream, cancel: __mbt_su_b_25710.cancel, sign_in: __mbt_su_b_25710.sign_in, signing_in: __mbt_su_b_25710.signing_in, sign_in_step: __mbt_su_b_25710.sign_in_step, picture: __mbt_su_b_25710.picture, picture_waits: __mbt_su_b_25710.picture_waits, fatal: __mbt_su_b_25710.fatal, file: __mbt_su_b_25710.file, poster: __mbt_su_b_25710.poster, draft_picture: __mbt_su_b_25710.draft_picture, images: __mbt_su_b_25710.images, now: __mbt_su_b_25710.now, leave: __mbt_su_b_25710.leave, release: __mbt_su_b_25710.release, refresh: __mbt_su_b_25710.refresh, read_only: __mbt_su_b_25710.read_only, reads_ahead: __mbt_su_b_25710.reads_ahead, asks_devices: __mbt_su_b_25710.asks_devices, asks_outline: __mbt_su_b_25710.asks_outline, switches_ahead: __mbt_su_b_25710.switches_ahead, asks_station_updates: __mbt_su_b_25710.asks_station_updates, asks_station_move: __mbt_su_b_25710.asks_station_move, asks_station_workspaces: __mbt_su_b_25710.asks_station_workspaces, asks_terminals: __mbt_su_b_25710.asks_terminals, asks_agent_rates: __mbt_su_b_25710.asks_agent_rates, swr_views: __mbt_su_b_25710.swr_views, gates_opens: __mbt_su_b_25710.gates_opens } }
   let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=1280.0, h=820.0, platform=0, loc="src/sfapp/remote_wbtest.mbt:434:11-434:101@stillfail")
   t.run_for(first_page_ms + ui::move_most_ms)
   let chat_a : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "Chat A", station_name: "Willow" }
   let chat_b : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c2", title: "Chat B", station_name: "Willow" }
   mbt_compat::opt_unwrap(ui::view_tree()).event(t.time(), fn() { sfbase::open_page(.Chat(chat_a)) })
   t.frame()
-  { let __mbt_aa_25674 = sfpages::remote_agent_lit(src, "ws1"); let __mbt_aa_25675 : String = "lit on chat A"; if !(__mbt_aa_25674) { panic("assertion failed at remote_wbtest.mbt:440: " + __mbt_aa_25675) } }
+  { let __mbt_aa_25712 = sfpages::remote_agent_lit(src, "ws1"); let __mbt_aa_25713 : String = "lit on chat A"; if !(__mbt_aa_25712) { panic("assertion failed at remote_wbtest.mbt:440: " + __mbt_aa_25713) } }
   // Switch to chat B while its chat topic has not answered yet: dot must stay lit without flickering off.
   mbt_compat::opt_unwrap(ui::view_tree()).event(t.time(), fn() { sfbase::open_page(.Chat(chat_b)) })
   t.frame()
-  { let __mbt_aa_25676 = sfpages::remote_agent_lit(src, "ws1"); let __mbt_aa_25677 : String = "stays lit while chat B is loading"; if !(__mbt_aa_25676) { panic("assertion failed at remote_wbtest.mbt:444: " + __mbt_aa_25677) } }
+  { let __mbt_aa_25714 = sfpages::remote_agent_lit(src, "ws1"); let __mbt_aa_25715 : String = "stays lit while chat B is loading"; if !(__mbt_aa_25714) { panic("assertion failed at remote_wbtest.mbt:444: " + __mbt_aa_25715) } }
   // Chat B answers with agent still driving: remains lit.
   b_ready.set(true)
   t.frame()
-  { let __mbt_aa_25678 = sfpages::remote_agent_lit(src, "ws1"); let __mbt_aa_25679 : String = "still lit once chat B answers"; if !(__mbt_aa_25678) { panic("assertion failed at remote_wbtest.mbt:448: " + __mbt_aa_25679) } }
+  { let __mbt_aa_25716 = sfpages::remote_agent_lit(src, "ws1"); let __mbt_aa_25717 : String = "still lit once chat B answers"; if !(__mbt_aa_25716) { panic("assertion failed at remote_wbtest.mbt:448: " + __mbt_aa_25717) } }
   // Agent stops driving the screen: dot turns off.
   driven.set(false)
   t.frame()
-  { let __mbt_aa_25680 = sfpages::remote_agent_lit(src, "ws1"); let __mbt_aa_25681 : String = "turns off when agent stops driving"; if __mbt_aa_25680 { panic("assertion failed at remote_wbtest.mbt:452: " + __mbt_aa_25681) } }
+  { let __mbt_aa_25718 = sfpages::remote_agent_lit(src, "ws1"); let __mbt_aa_25719 : String = "turns off when agent stops driving"; if __mbt_aa_25718 { panic("assertion failed at remote_wbtest.mbt:452: " + __mbt_aa_25719) } }
 }
 
 ///|
@@ -502,7 +502,7 @@ test "remote workbench and simulator keep zero new layout, corner, contrast, roo
     }
   }
   if !wrong.is_empty() {
-    { let __mbt_aa_25682 = wrong.join("\n"); panic("abort: fail at remote_wbtest.mbt:502: " + __mbt_aa_25682) }
+    { let __mbt_aa_25720 = wrong.join("\n"); panic("abort: fail at remote_wbtest.mbt:502: " + __mbt_aa_25720) }
   }
 }
 
@@ -515,39 +515,39 @@ test "大屏 Place(\"remote\") 在新窗口打开: workbench switches away from 
   t.set_windows_in_process(true)
   t.set_window_beside_size(1, 1440.0, 900.0)
   t.run_for(first_page_ms + ui::move_most_ms)
-  { let __mbt_aa_25683 = sfbase::app.nav.top() == .Place("remote"); if !(__mbt_aa_25683) { panic("assertion failed at remote_wbtest.mbt:515: expected true") } }
+  { let __mbt_aa_25721 = sfbase::app.nav.top() == .Place("remote"); if !(__mbt_aa_25721) { panic("assertion failed at remote_wbtest.mbt:515: expected true") } }
   // Initial default front is Willow's display (`desktop`), shown without being saved in remote_tabs_raw yet.
-  { let __mbt_aa_25684 = remote_front_now(src); let __mbt_aa_25685 = ""; let __mbt_aa_25686 : String = "default first row not yet in remote_tabs_raw"; if !(__mbt_aa_25684 == __mbt_aa_25685) { panic("assert_eq failed at remote_wbtest.mbt:517" + ": " + __mbt_aa_25686) } }
-  { let __mbt_aa_25687 = t.query(.Button, label=sf::t("web-pages.screen.panel")) is Some(_); if !(__mbt_aa_25687) { panic("assertion failed at remote_wbtest.mbt:518: expected true") } }
+  { let __mbt_aa_25722 = remote_front_now(src); let __mbt_aa_25723 = ""; let __mbt_aa_25724 : String = "default first row not yet in remote_tabs_raw"; if !(__mbt_aa_25722 == __mbt_aa_25723) { panic("assert_eq failed at remote_wbtest.mbt:517" + ": " + __mbt_aa_25724) } }
+  { let __mbt_aa_25725 = t.query(.Button, label=sf::t("web-pages.screen.panel")) is Some(_); if !(__mbt_aa_25725) { panic("assertion failed at remote_wbtest.mbt:518: expected true") } }
   // Pop out the default first screen via 控制中心 -> 在新窗口打开.
   t.click(.Button, label=sf::t("web-pages.screen.panel"))
   t.run_for(ui::move_most_ms)
   t.tap_text("在新窗口打开")
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_25688 = t.windows_beside().length(); let __mbt_aa_25689 = 1; let __mbt_aa_25690 : String = "standalone window opened for Willow's display"; if !(__mbt_aa_25688 == __mbt_aa_25689) { panic("assert_eq failed at remote_wbtest.mbt:524" + ": " + __mbt_aa_25690) } }
+  { let __mbt_aa_25726 = t.windows_beside().length(); let __mbt_aa_25727 = 1; let __mbt_aa_25728 : String = "standalone window opened for Willow's display"; if !(__mbt_aa_25726 == __mbt_aa_25727) { panic("assert_eq failed at remote_wbtest.mbt:524" + ": " + __mbt_aa_25728) } }
   let wid = t.windows_beside()[0].0
   // Window 0 switched away from `desktop` to the next confirmed row (iPhone 17 Pro simulator), never duplicating.
-  { let __mbt_aa_25691 = t.query(.Button, label="主屏幕") is Some(_); let __mbt_aa_25692 : String = "Window 0 moved to next non-windowed row (iPhone 17 Pro)"; if !(__mbt_aa_25691) { panic("assertion failed at remote_wbtest.mbt:527: " + __mbt_aa_25692) } }
+  { let __mbt_aa_25729 = t.query(.Button, label="主屏幕") is Some(_); let __mbt_aa_25730 : String = "Window 0 moved to next non-windowed row (iPhone 17 Pro)"; if !(__mbt_aa_25729) { panic("assertion failed at remote_wbtest.mbt:527: " + __mbt_aa_25730) } }
   // Clicking Willow's display row in Window 0's sidebar fronts Window 1 and keeps Window 0 on iPhone 17 Pro.
   let desktop_rows = t.all(.Link, label="桌面")
-  { let __mbt_aa_25693 = desktop_rows.length() >= 1; if !(__mbt_aa_25693) { panic("assertion failed at remote_wbtest.mbt:530: expected true") } }
+  { let __mbt_aa_25731 = desktop_rows.length() >= 1; if !(__mbt_aa_25731) { panic("assertion failed at remote_wbtest.mbt:530: expected true") } }
   t.tap(desktop_rows[0].rect.0 + 10.0, desktop_rows[0].rect.1 + 10.0)
   t.draw()
-  { let __mbt_aa_25694 = t.window_ids_fronted(); let __mbt_aa_25695 = [wid]; let __mbt_aa_25696 : String = "sidebar click fronts standalone window"; if !(__mbt_aa_25694 == __mbt_aa_25695) { panic("assert_eq failed at remote_wbtest.mbt:533" + ": " + __mbt_aa_25696) } }
-  { let __mbt_aa_25697 = sfbase::toast_words(); let __mbt_aa_25698 = sf::t("web-pages.screen.windowOpen"); if !(__mbt_aa_25697 == __mbt_aa_25698) { panic("assert_eq failed at remote_wbtest.mbt:534") } }
-  { let __mbt_aa_25699 = t.query(.Button, label="主屏幕") is Some(_); let __mbt_aa_25700 : String = "Window 0 did not reopen popped-out display"; if !(__mbt_aa_25699) { panic("assertion failed at remote_wbtest.mbt:535: " + __mbt_aa_25700) } }
+  { let __mbt_aa_25732 = t.window_ids_fronted(); let __mbt_aa_25733 = [wid]; let __mbt_aa_25734 : String = "sidebar click fronts standalone window"; if !(__mbt_aa_25732 == __mbt_aa_25733) { panic("assert_eq failed at remote_wbtest.mbt:533" + ": " + __mbt_aa_25734) } }
+  { let __mbt_aa_25735 = sfbase::toast_words(); let __mbt_aa_25736 = sf::t("web-pages.screen.windowOpen"); if !(__mbt_aa_25735 == __mbt_aa_25736) { panic("assert_eq failed at remote_wbtest.mbt:534") } }
+  { let __mbt_aa_25737 = t.query(.Button, label="主屏幕") is Some(_); let __mbt_aa_25738 : String = "Window 0 did not reopen popped-out display"; if !(__mbt_aa_25737) { panic("assertion failed at remote_wbtest.mbt:535: " + __mbt_aa_25738) } }
   // Stepping backward from iPhone 17 Pro skips the popped-out display and wraps to the last confirmed row (Maple's term-m1).
   sfpages::remote_row_step(src, "ws1", -1)
   t.draw()
-  { let __mbt_aa_25701 = remote_front_now(src); let __mbt_aa_25702 = "terminal term-m1"; let __mbt_aa_25703 : String = "step -1 skips standalone-windowed display"; if !(__mbt_aa_25701 == __mbt_aa_25702) { panic("assert_eq failed at remote_wbtest.mbt:539" + ": " + __mbt_aa_25703) } }
-  { let __mbt_aa_25704 = remote_front_station(src); let __mbt_aa_25705 = "ws1/st2"; let __mbt_aa_25706 : String = "step -1 wraps to Maple's last row"; if !(__mbt_aa_25704 == __mbt_aa_25705) { panic("assert_eq failed at remote_wbtest.mbt:540" + ": " + __mbt_aa_25706) } }
+  { let __mbt_aa_25739 = remote_front_now(src); let __mbt_aa_25740 = "terminal term-m1"; let __mbt_aa_25741 : String = "step -1 skips standalone-windowed display"; if !(__mbt_aa_25739 == __mbt_aa_25740) { panic("assert_eq failed at remote_wbtest.mbt:539" + ": " + __mbt_aa_25741) } }
+  { let __mbt_aa_25742 = remote_front_station(src); let __mbt_aa_25743 = "ws1/st2"; let __mbt_aa_25744 : String = "step -1 wraps to Maple's last row"; if !(__mbt_aa_25742 == __mbt_aa_25743) { panic("assert_eq failed at remote_wbtest.mbt:540" + ": " + __mbt_aa_25744) } }
   // Stepping forward from the last confirmed row skips the popped-out display and returns to iPhone 17 Pro.
   sfpages::remote_row_step(src, "ws1", 1)
   t.draw()
-  { let __mbt_aa_25707 = remote_front_now(src); let __mbt_aa_25708 = "screen sim:iphone"; let __mbt_aa_25709 : String = "step +1 skips standalone-windowed display"; if !(__mbt_aa_25707 == __mbt_aa_25708) { panic("assert_eq failed at remote_wbtest.mbt:544" + ": " + __mbt_aa_25709) } }
-  { let __mbt_aa_25710 = remote_front_station(src); let __mbt_aa_25711 = "ws1/st1"; let __mbt_aa_25712 : String = "step +1 returns to Willow's iPhone 17 Pro"; if !(__mbt_aa_25710 == __mbt_aa_25711) { panic("assert_eq failed at remote_wbtest.mbt:545" + ": " + __mbt_aa_25712) } }
+  { let __mbt_aa_25745 = remote_front_now(src); let __mbt_aa_25746 = "screen sim:iphone"; let __mbt_aa_25747 : String = "step +1 skips standalone-windowed display"; if !(__mbt_aa_25745 == __mbt_aa_25746) { panic("assert_eq failed at remote_wbtest.mbt:544" + ": " + __mbt_aa_25747) } }
+  { let __mbt_aa_25748 = remote_front_station(src); let __mbt_aa_25749 = "ws1/st1"; let __mbt_aa_25750 : String = "step +1 returns to Willow's iPhone 17 Pro"; if !(__mbt_aa_25748 == __mbt_aa_25749) { panic("assert_eq failed at remote_wbtest.mbt:545" + ": " + __mbt_aa_25750) } }
   // Closing Window 1 clears standalone ownership cleanly.
   t.close_window_beside(wid)
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_25713 = t.windows_beside(); if !(__mbt_aa_25713 == []) { panic("assert_eq failed at remote_wbtest.mbt:549") } }
+  { let __mbt_aa_25751 = t.windows_beside(); if !(__mbt_aa_25751 == []) { panic("assert_eq failed at remote_wbtest.mbt:549") } }
 }

@@ -113,10 +113,10 @@ fn rs_band(s : (String, Double, Double, Int)) -> Array[String] {
 
 ///|
 test "read up on a chat's page made as nodes, 小屏: a message's words start in the room under the bar, then it and the row over it are told longer and the page before comes; that message stays where it is in every frame" {
-  { let __mbt_aa_5337 = rs_band(long_screens[0]); if !(__mbt_aa_5337 == []) { panic("assert_eq failed at chat_nodes_read_stays_band_wbtest.mbt:113") } }
+  { let __mbt_aa_5375 = rs_band(long_screens[0]); if !(__mbt_aa_5375 == []) { panic("assert_eq failed at chat_nodes_read_stays_band_wbtest.mbt:113") } }
 }
 
 ///|
 test "read up on a chat's page made as nodes, 大屏: a message's words start in the room under the bar, then it and the row over it are told longer and the page before comes; that message stays where it is in every frame" {
-  { let __mbt_aa_5338 = rs_band(long_screens[1]); if !(__mbt_aa_5338 == []) { panic("assert_eq failed at chat_nodes_read_stays_band_wbtest.mbt:118") } }
+  { let __mbt_aa_5376 = rs_band(long_screens[1]); if !(__mbt_aa_5376 == []) { panic("assert_eq failed at chat_nodes_read_stays_band_wbtest.mbt:118") } }
 }

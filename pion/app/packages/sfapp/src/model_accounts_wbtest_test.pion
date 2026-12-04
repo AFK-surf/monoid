@@ -19,77 +19,77 @@ import "ui"
 
 ///|
 fn check_model_accounts(t : ui::Tester, name : String, max_row_h : Double) -> Unit {
-  { let __mbt_aa_17101 = t.corner_faults(); let __mbt_aa_17102 : String = "\{name}: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = t.corner_faults(); let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_17101 == []) { panic("assert_eq failed at model_accounts_wbtest.mbt:7" + ": " + __mbt_aa_17102) } }
-  { let __mbt_aa_17103 = t.contrast_faults(); let __mbt_aa_17104 : String = "\{name}: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = t.contrast_faults(); let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_17103 == []) { panic("assert_eq failed at model_accounts_wbtest.mbt:8" + ": " + __mbt_aa_17104) } }
-  { let __mbt_aa_17105 = t.find("全选") is Some(_); let __mbt_aa_17106 : String = name; if !(__mbt_aa_17105) { panic("assertion failed at model_accounts_wbtest.mbt:9: " + __mbt_aa_17106) } }
-  { let __mbt_aa_17107 = t.find("重新分配") is Some(_); let __mbt_aa_17108 : String = name; if !(__mbt_aa_17107) { panic("assertion failed at model_accounts_wbtest.mbt:10: " + __mbt_aa_17108) } }
-  { let __mbt_aa_17109 = t.find("当前") is Some(_); let __mbt_aa_17110 : String = name; if !(__mbt_aa_17109) { panic("assertion failed at model_accounts_wbtest.mbt:11: " + __mbt_aa_17110) } }
-  { let __mbt_aa_17111 = t.find("仅此") is Option::None; let __mbt_aa_17112 : String = "\{name}: no 仅此 button"; if !(__mbt_aa_17111) { panic("assertion failed at model_accounts_wbtest.mbt:12: " + __mbt_aa_17112) } }
+  { let __mbt_aa_17139 = t.corner_faults(); let __mbt_aa_17140 : String = "\{name}: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = t.corner_faults(); let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_17139 == []) { panic("assert_eq failed at model_accounts_wbtest.mbt:7" + ": " + __mbt_aa_17140) } }
+  { let __mbt_aa_17141 = t.contrast_faults(); let __mbt_aa_17142 : String = "\{name}: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = t.contrast_faults(); let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_17141 == []) { panic("assert_eq failed at model_accounts_wbtest.mbt:8" + ": " + __mbt_aa_17142) } }
+  { let __mbt_aa_17143 = t.find("全选") is Some(_); let __mbt_aa_17144 : String = name; if !(__mbt_aa_17143) { panic("assertion failed at model_accounts_wbtest.mbt:9: " + __mbt_aa_17144) } }
+  { let __mbt_aa_17145 = t.find("重新分配") is Some(_); let __mbt_aa_17146 : String = name; if !(__mbt_aa_17145) { panic("assertion failed at model_accounts_wbtest.mbt:10: " + __mbt_aa_17146) } }
+  { let __mbt_aa_17147 = t.find("当前") is Some(_); let __mbt_aa_17148 : String = name; if !(__mbt_aa_17147) { panic("assertion failed at model_accounts_wbtest.mbt:11: " + __mbt_aa_17148) } }
+  { let __mbt_aa_17149 = t.find("仅此") is Option::None; let __mbt_aa_17150 : String = "\{name}: no 仅此 button"; if !(__mbt_aa_17149) { panic("assertion failed at model_accounts_wbtest.mbt:12: " + __mbt_aa_17150) } }
 
   // Middle row with 3-window quota line stays on two single lines (never wraps to 3-4 lines).
   let backup_init = t.get(.Button, label="Claude 备用订阅").rect
   let tier = mbt_compat::opt_unwrap(t.find("Max 5x"))
-  { let __mbt_aa_17113 = tier.1 >= backup_init.1 && tier.1 < backup_init.1 + backup_init.3; let __mbt_aa_17114 : String = "\{name}: tier on the account row"; if !(__mbt_aa_17113) { panic("assertion failed at model_accounts_wbtest.mbt:17: " + __mbt_aa_17114) } }
-  { let __mbt_aa_17115 = backup_init.3 <= max_row_h; let __mbt_aa_17116 : String = "\{name}: middle row height \{mbt_compat::double_to_string(backup_init.3)} <= \{mbt_compat::double_to_string(max_row_h)}"; if !(__mbt_aa_17115) { panic("assertion failed at model_accounts_wbtest.mbt:18: " + __mbt_aa_17116) } }
+  { let __mbt_aa_17151 = tier.1 >= backup_init.1 && tier.1 < backup_init.1 + backup_init.3; let __mbt_aa_17152 : String = "\{name}: tier on the account row"; if !(__mbt_aa_17151) { panic("assertion failed at model_accounts_wbtest.mbt:17: " + __mbt_aa_17152) } }
+  { let __mbt_aa_17153 = backup_init.3 <= max_row_h; let __mbt_aa_17154 : String = "\{name}: middle row height \{mbt_compat::double_to_string(backup_init.3)} <= \{mbt_compat::double_to_string(max_row_h)}"; if !(__mbt_aa_17153) { panic("assertion failed at model_accounts_wbtest.mbt:18: " + __mbt_aa_17154) } }
 
   // 1) 全选 -> 全不选 -> 点一个: tapping 全选 while all are checked clears all checkboxes into 全不选,
   // then tapping 团队 API key pins p2 immediately.
   let sel_all0 = mbt_compat::opt_unwrap(mbt_compat::arr_last(t.all(.Button, label="全选"))).rect
   t.tap(sel_all0.0 + sel_all0.2 / 2.0, sel_all0.1 + sel_all0.3 / 2.0)
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_17117 = sffixture::new_fix.d_none; let __mbt_aa_17118 = true; let __mbt_aa_17119 : String = "\{name}: 全不选 active"; if !(__mbt_aa_17117 == __mbt_aa_17118) { panic("assert_eq failed at model_accounts_wbtest.mbt:25" + ": " + __mbt_aa_17119) } }
-  { let __mbt_aa_17120 = t.find("请选择至少一个账号") is Some(_); let __mbt_aa_17121 : String = "\{name}: 全不选 prompt"; if !(__mbt_aa_17120) { panic("assertion failed at model_accounts_wbtest.mbt:26: " + __mbt_aa_17121) } }
-  { let __mbt_aa_17122 = t.find("重新分配") is Option::None; let __mbt_aa_17123 : String = "\{name}: 重新分配 hidden in 全不选"; if !(__mbt_aa_17122) { panic("assertion failed at model_accounts_wbtest.mbt:27: " + __mbt_aa_17123) } }
-  { let __mbt_aa_17124 = t.corner_faults(); let __mbt_aa_17125 : String = "\{name} none: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = t.corner_faults(); let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_17124 == []) { panic("assert_eq failed at model_accounts_wbtest.mbt:28" + ": " + __mbt_aa_17125) } }
-  { let __mbt_aa_17126 = t.contrast_faults(); let __mbt_aa_17127 : String = "\{name} none: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = t.contrast_faults(); let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_17126 == []) { panic("assert_eq failed at model_accounts_wbtest.mbt:29" + ": " + __mbt_aa_17127) } }
+  { let __mbt_aa_17155 = sffixture::new_fix.d_none; let __mbt_aa_17156 = true; let __mbt_aa_17157 : String = "\{name}: 全不选 active"; if !(__mbt_aa_17155 == __mbt_aa_17156) { panic("assert_eq failed at model_accounts_wbtest.mbt:25" + ": " + __mbt_aa_17157) } }
+  { let __mbt_aa_17158 = t.find("请选择至少一个账号") is Some(_); let __mbt_aa_17159 : String = "\{name}: 全不选 prompt"; if !(__mbt_aa_17158) { panic("assertion failed at model_accounts_wbtest.mbt:26: " + __mbt_aa_17159) } }
+  { let __mbt_aa_17160 = t.find("重新分配") is Option::None; let __mbt_aa_17161 : String = "\{name}: 重新分配 hidden in 全不选"; if !(__mbt_aa_17160) { panic("assertion failed at model_accounts_wbtest.mbt:27: " + __mbt_aa_17161) } }
+  { let __mbt_aa_17162 = t.corner_faults(); let __mbt_aa_17163 : String = "\{name} none: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = t.corner_faults(); let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_17162 == []) { panic("assert_eq failed at model_accounts_wbtest.mbt:28" + ": " + __mbt_aa_17163) } }
+  { let __mbt_aa_17164 = t.contrast_faults(); let __mbt_aa_17165 : String = "\{name} none: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = t.contrast_faults(); let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_17164 == []) { panic("assert_eq failed at model_accounts_wbtest.mbt:29" + ": " + __mbt_aa_17165) } }
 
   let api0 = t.get(.Button, label="团队 API key").rect
   t.tap(api0.0 + api0.2 / 2.0, api0.1 + api0.3 / 2.0)
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_17128 = sffixture::new_fix.d_none; let __mbt_aa_17129 = false; let __mbt_aa_17130 : String = "\{name}: 点一个 leaves 全不选"; if !(__mbt_aa_17128 == __mbt_aa_17129) { panic("assert_eq failed at model_accounts_wbtest.mbt:34" + ": " + __mbt_aa_17130) } }
-  { let __mbt_aa_17131 = sffixture::new_fix.d_profile; let __mbt_aa_17132 = "p2"; let __mbt_aa_17133 : String = "\{name}: 点一个 pinned p2"; if !(__mbt_aa_17131 == __mbt_aa_17132) { panic("assert_eq failed at model_accounts_wbtest.mbt:35" + ": " + __mbt_aa_17133) } }
-  { let __mbt_aa_17134 = t.corner_faults(); let __mbt_aa_17135 : String = "\{name} pinned: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = t.corner_faults(); let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_17134 == []) { panic("assert_eq failed at model_accounts_wbtest.mbt:36" + ": " + __mbt_aa_17135) } }
-  { let __mbt_aa_17136 = t.contrast_faults(); let __mbt_aa_17137 : String = "\{name} pinned: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = t.contrast_faults(); let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_17136 == []) { panic("assert_eq failed at model_accounts_wbtest.mbt:37" + ": " + __mbt_aa_17137) } }
+  { let __mbt_aa_17166 = sffixture::new_fix.d_none; let __mbt_aa_17167 = false; let __mbt_aa_17168 : String = "\{name}: 点一个 leaves 全不选"; if !(__mbt_aa_17166 == __mbt_aa_17167) { panic("assert_eq failed at model_accounts_wbtest.mbt:34" + ": " + __mbt_aa_17168) } }
+  { let __mbt_aa_17169 = sffixture::new_fix.d_profile; let __mbt_aa_17170 = "p2"; let __mbt_aa_17171 : String = "\{name}: 点一个 pinned p2"; if !(__mbt_aa_17169 == __mbt_aa_17170) { panic("assert_eq failed at model_accounts_wbtest.mbt:35" + ": " + __mbt_aa_17171) } }
+  { let __mbt_aa_17172 = t.corner_faults(); let __mbt_aa_17173 : String = "\{name} pinned: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = t.corner_faults(); let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_17172 == []) { panic("assert_eq failed at model_accounts_wbtest.mbt:36" + ": " + __mbt_aa_17173) } }
+  { let __mbt_aa_17174 = t.contrast_faults(); let __mbt_aa_17175 : String = "\{name} pinned: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = t.contrast_faults(); let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_17174 == []) { panic("assert_eq failed at model_accounts_wbtest.mbt:37" + ": " + __mbt_aa_17175) } }
 
   // Restore 全选 by tapping 全选.
   let sel_all1 = mbt_compat::opt_unwrap(mbt_compat::arr_last(t.all(.Button, label="全选"))).rect
   t.tap(sel_all1.0 + sel_all1.2 / 2.0, sel_all1.1 + sel_all1.3 / 2.0)
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_17138 = sffixture::new_fix.d_profile; let __mbt_aa_17139 = ""; let __mbt_aa_17140 : String = "\{name}: restored 全选"; if !(__mbt_aa_17138 == __mbt_aa_17139) { panic("assert_eq failed at model_accounts_wbtest.mbt:43" + ": " + __mbt_aa_17140) } }
-  { let __mbt_aa_17141 = sffixture::new_fix.d_none; let __mbt_aa_17142 = false; let __mbt_aa_17143 : String = "\{name}: 全选 not none"; if !(__mbt_aa_17141 == __mbt_aa_17142) { panic("assert_eq failed at model_accounts_wbtest.mbt:44" + ": " + __mbt_aa_17143) } }
+  { let __mbt_aa_17176 = sffixture::new_fix.d_profile; let __mbt_aa_17177 = ""; let __mbt_aa_17178 : String = "\{name}: restored 全选"; if !(__mbt_aa_17176 == __mbt_aa_17177) { panic("assert_eq failed at model_accounts_wbtest.mbt:43" + ": " + __mbt_aa_17178) } }
+  { let __mbt_aa_17179 = sffixture::new_fix.d_none; let __mbt_aa_17180 = false; let __mbt_aa_17181 : String = "\{name}: 全选 not none"; if !(__mbt_aa_17179 == __mbt_aa_17180) { panic("assert_eq failed at model_accounts_wbtest.mbt:44" + ": " + __mbt_aa_17181) } }
 
   // 2) Unchecking one account from 全选 keeps the other two checked ("2 个账号").
   let api = t.get(.Button, label="团队 API key").rect
   t.tap(api.0 + api.2 / 2.0, api.1 + api.3 / 2.0)
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_17144 = t.find("在已选账号间自动切换") is Some(_); let __mbt_aa_17145 : String = "\{name}: subset note"; if !(__mbt_aa_17144) { panic("assertion failed at model_accounts_wbtest.mbt:50: " + __mbt_aa_17145) } }
-  { let __mbt_aa_17146 = t.corner_faults(); let __mbt_aa_17147 : String = "\{name} subset: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = t.corner_faults(); let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_17146 == []) { panic("assert_eq failed at model_accounts_wbtest.mbt:51" + ": " + __mbt_aa_17147) } }
-  { let __mbt_aa_17148 = t.contrast_faults(); let __mbt_aa_17149 : String = "\{name} subset: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = t.contrast_faults(); let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_17148 == []) { panic("assert_eq failed at model_accounts_wbtest.mbt:52" + ": " + __mbt_aa_17149) } }
+  { let __mbt_aa_17182 = t.find("在已选账号间自动切换") is Some(_); let __mbt_aa_17183 : String = "\{name}: subset note"; if !(__mbt_aa_17182) { panic("assertion failed at model_accounts_wbtest.mbt:50: " + __mbt_aa_17183) } }
+  { let __mbt_aa_17184 = t.corner_faults(); let __mbt_aa_17185 : String = "\{name} subset: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = t.corner_faults(); let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_17184 == []) { panic("assert_eq failed at model_accounts_wbtest.mbt:51" + ": " + __mbt_aa_17185) } }
+  { let __mbt_aa_17186 = t.contrast_faults(); let __mbt_aa_17187 : String = "\{name} subset: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = t.contrast_faults(); let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_17186 == []) { panic("assert_eq failed at model_accounts_wbtest.mbt:52" + ": " + __mbt_aa_17187) } }
 
   // 3) Unchecking down to 0 accounts also enters 全不选, and tapping another account pins it; checking all collapses to 全选.
   let backup = t.get(.Button, label="Claude 备用订阅").rect
   t.tap(backup.0 + backup.2 / 2.0, backup.1 + backup.3 / 2.0)
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_17150 = sffixture::new_fix.d_profile; let __mbt_aa_17151 = "p1"; let __mbt_aa_17152 : String = "\{name}: sole account p1"; if !(__mbt_aa_17150 == __mbt_aa_17151) { panic("assert_eq failed at model_accounts_wbtest.mbt:58" + ": " + __mbt_aa_17152) } }
+  { let __mbt_aa_17188 = sffixture::new_fix.d_profile; let __mbt_aa_17189 = "p1"; let __mbt_aa_17190 : String = "\{name}: sole account p1"; if !(__mbt_aa_17188 == __mbt_aa_17189) { panic("assert_eq failed at model_accounts_wbtest.mbt:58" + ": " + __mbt_aa_17190) } }
   let main_acc = t.get(.Button, label="Claude 订阅").rect
   t.tap(main_acc.0 + main_acc.2 / 2.0, main_acc.1 + main_acc.3 / 2.0)
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_17153 = sffixture::new_fix.d_none; let __mbt_aa_17154 = true; let __mbt_aa_17155 : String = "\{name}: unchecking last enters 全不选"; if !(__mbt_aa_17153 == __mbt_aa_17154) { panic("assert_eq failed at model_accounts_wbtest.mbt:62" + ": " + __mbt_aa_17155) } }
+  { let __mbt_aa_17191 = sffixture::new_fix.d_none; let __mbt_aa_17192 = true; let __mbt_aa_17193 : String = "\{name}: unchecking last enters 全不选"; if !(__mbt_aa_17191 == __mbt_aa_17192) { panic("assert_eq failed at model_accounts_wbtest.mbt:62" + ": " + __mbt_aa_17193) } }
   let main_acc2 = t.get(.Button, label="Claude 订阅").rect
   t.tap(main_acc2.0 + main_acc2.2 / 2.0, main_acc2.1 + main_acc2.3 / 2.0)
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_17156 = sffixture::new_fix.d_profile; let __mbt_aa_17157 = "p1"; let __mbt_aa_17158 : String = "\{name}: re-checking p1 pins p1"; if !(__mbt_aa_17156 == __mbt_aa_17157) { panic("assert_eq failed at model_accounts_wbtest.mbt:66" + ": " + __mbt_aa_17158) } }
+  { let __mbt_aa_17194 = sffixture::new_fix.d_profile; let __mbt_aa_17195 = "p1"; let __mbt_aa_17196 : String = "\{name}: re-checking p1 pins p1"; if !(__mbt_aa_17194 == __mbt_aa_17195) { panic("assert_eq failed at model_accounts_wbtest.mbt:66" + ": " + __mbt_aa_17196) } }
 
   let backup2 = t.get(.Button, label="Claude 备用订阅").rect
   t.tap(backup2.0 + backup2.2 / 2.0, backup2.1 + backup2.3 / 2.0)
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_17159 = sffixture::new_fix.d_profiles; let __mbt_aa_17160 = ["p1", "p3"]; let __mbt_aa_17161 : String = "\{name}: two checked"; if !(__mbt_aa_17159 == __mbt_aa_17160) { panic("assert_eq failed at model_accounts_wbtest.mbt:71" + ": " + __mbt_aa_17161) } }
+  { let __mbt_aa_17197 = sffixture::new_fix.d_profiles; let __mbt_aa_17198 = ["p1", "p3"]; let __mbt_aa_17199 : String = "\{name}: two checked"; if !(__mbt_aa_17197 == __mbt_aa_17198) { panic("assert_eq failed at model_accounts_wbtest.mbt:71" + ": " + __mbt_aa_17199) } }
   let api2 = t.get(.Button, label="团队 API key").rect
   t.tap(api2.0 + api2.2 / 2.0, api2.1 + api2.3 / 2.0)
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_17162 = sffixture::new_fix.d_profile; let __mbt_aa_17163 = ""; let __mbt_aa_17164 : String = "\{name}: collapsed to 全选"; if !(__mbt_aa_17162 == __mbt_aa_17163) { panic("assert_eq failed at model_accounts_wbtest.mbt:75" + ": " + __mbt_aa_17164) } }
-  { let __mbt_aa_17165 = sffixture::new_fix.d_profiles.length(); let __mbt_aa_17166 = 0; let __mbt_aa_17167 : String = "\{name}: collapsed profiles empty"; if !(__mbt_aa_17165 == __mbt_aa_17166) { panic("assert_eq failed at model_accounts_wbtest.mbt:76" + ": " + __mbt_aa_17167) } }
-  { let __mbt_aa_17168 = t.find("由 station 选择：现在是 Claude 订阅") is Some(_); let __mbt_aa_17169 : String = "\{name}: back to 全选 note"; if !(__mbt_aa_17168) { panic("assertion failed at model_accounts_wbtest.mbt:77: " + __mbt_aa_17169) } }
+  { let __mbt_aa_17200 = sffixture::new_fix.d_profile; let __mbt_aa_17201 = ""; let __mbt_aa_17202 : String = "\{name}: collapsed to 全选"; if !(__mbt_aa_17200 == __mbt_aa_17201) { panic("assert_eq failed at model_accounts_wbtest.mbt:75" + ": " + __mbt_aa_17202) } }
+  { let __mbt_aa_17203 = sffixture::new_fix.d_profiles.length(); let __mbt_aa_17204 = 0; let __mbt_aa_17205 : String = "\{name}: collapsed profiles empty"; if !(__mbt_aa_17203 == __mbt_aa_17204) { panic("assert_eq failed at model_accounts_wbtest.mbt:76" + ": " + __mbt_aa_17205) } }
+  { let __mbt_aa_17206 = t.find("由 station 选择：现在是 Claude 订阅") is Some(_); let __mbt_aa_17207 : String = "\{name}: back to 全选 note"; if !(__mbt_aa_17206) { panic("assertion failed at model_accounts_wbtest.mbt:77: " + __mbt_aa_17207) } }
 }
 
 ///|
@@ -97,7 +97,7 @@ test "model accounts: 全不选 + 点一个, subset toggling, single-line quota 
   let wide = screen_in("chat-history-side", corner_windows[5], "zh", loc="src/sfapp/model_accounts_wbtest.mbt:82:14-82:69@stillfail")
   // Right side panel's model control (x=953, y=55.5; skip left chat composer capsule at x<800 and top tab bar at y<40).
   let opus_words = mbt_compat::arr_filter(wide.words(), fn(w) { (w.0 == "Opus 5.5" || w.0 == "Opus") && w.1 > 800.0 && w.2 > 40.0 && w.2 < 600.0 })
-  match ({ let __mbt_ap_17171 = opus_words; if __mbt_ap_17171.length() >= 1 { let w = __mbt_ap_17171[0]; Option::Some({
+  match ({ let __mbt_ap_17209 = opus_words; if __mbt_ap_17209.length() >= 1 { let w = __mbt_ap_17209[0]; Option::Some({
 
     let ctrl = (w.1, w.2, w.3, w.4)
     wide.tap(ctrl.0 + ctrl.2 / 2.0, ctrl.1 + ctrl.3 / 2.0)
@@ -106,46 +106,46 @@ test "model accounts: 全不选 + 点一个, subset toggling, single-line quota 
     wide.click(.Button, label="全选")
     wide.run_for(ui::move_most_ms)
     let accounts_panel = wide.get(.Dialog, label="账号").rect
-    { let __mbt_aa_17172 = accounts_panel.0; let __mbt_aa_17173 = model_panel.0; let __mbt_aa_17174 : String = "wide: 账号 left matches 模型 left"; if !(__mbt_aa_17172 == __mbt_aa_17173) { panic("assert_eq failed at model_accounts_wbtest.mbt:96" + ": " + __mbt_aa_17174) } }
-    { let __mbt_aa_17175 = accounts_panel.2; let __mbt_aa_17176 = 340.0; let __mbt_aa_17177 : String = "wide: 账号 keeps its own width"; if !(__mbt_aa_17175 == __mbt_aa_17176) { panic("assert_eq failed at model_accounts_wbtest.mbt:97" + ": " + __mbt_aa_17177) } }
-    { let __mbt_aa_17178 = accounts_panel.1; let __mbt_aa_17179 = model_panel.1 + model_panel.3 + sf::panel_offset; let __mbt_aa_17180 : String = "wide: 账号 stands panel_offset below 模型"; if !(__mbt_aa_17178 == __mbt_aa_17179) { panic("assert_eq failed at model_accounts_wbtest.mbt:98" + ": " + __mbt_aa_17180) } }
+    { let __mbt_aa_17210 = accounts_panel.0; let __mbt_aa_17211 = model_panel.0; let __mbt_aa_17212 : String = "wide: 账号 left matches 模型 left"; if !(__mbt_aa_17210 == __mbt_aa_17211) { panic("assert_eq failed at model_accounts_wbtest.mbt:96" + ": " + __mbt_aa_17212) } }
+    { let __mbt_aa_17213 = accounts_panel.2; let __mbt_aa_17214 = 340.0; let __mbt_aa_17215 : String = "wide: 账号 keeps its own width"; if !(__mbt_aa_17213 == __mbt_aa_17214) { panic("assert_eq failed at model_accounts_wbtest.mbt:97" + ": " + __mbt_aa_17215) } }
+    { let __mbt_aa_17216 = accounts_panel.1; let __mbt_aa_17217 = model_panel.1 + model_panel.3 + sf::panel_offset; let __mbt_aa_17218 : String = "wide: 账号 stands panel_offset below 模型"; if !(__mbt_aa_17216 == __mbt_aa_17217) { panic("assert_eq failed at model_accounts_wbtest.mbt:98" + ": " + __mbt_aa_17218) } }
     check_model_accounts(wide, "wide", 56.0)
 
     // Entering 全不选 and dismissing the 账号 popover reverts the incomplete 0-account draft back to saved selection.
     let sel_all = mbt_compat::opt_unwrap(mbt_compat::arr_last(wide.all(.Button, label="全选"))).rect
     wide.tap(sel_all.0 + sel_all.2 / 2.0, sel_all.1 + sel_all.3 / 2.0)
     wide.run_for(ui::move_most_ms)
-    { let __mbt_aa_17181 = sffixture::new_fix.d_none; let __mbt_aa_17182 = true; let __mbt_aa_17183 : String = "wide: entered 全不选 before dismiss"; if !(__mbt_aa_17181 == __mbt_aa_17182) { panic("assert_eq failed at model_accounts_wbtest.mbt:105" + ": " + __mbt_aa_17183) } }
+    { let __mbt_aa_17219 = sffixture::new_fix.d_none; let __mbt_aa_17220 = true; let __mbt_aa_17221 : String = "wide: entered 全不选 before dismiss"; if !(__mbt_aa_17219 == __mbt_aa_17220) { panic("assert_eq failed at model_accounts_wbtest.mbt:105" + ": " + __mbt_aa_17221) } }
     wide.key(ui::key_escape)
     wide.run_for(ui::move_most_ms)
-    { let __mbt_aa_17184 = sffixture::new_fix.d_none; let __mbt_aa_17185 = false; let __mbt_aa_17186 : String = "wide: Escape from 账号 reverts 全不选"; if !(__mbt_aa_17184 == __mbt_aa_17185) { panic("assert_eq failed at model_accounts_wbtest.mbt:108" + ": " + __mbt_aa_17186) } }
-    { let __mbt_aa_17187 = wide.find("未选择") is Option::None; let __mbt_aa_17188 : String = "wide: chip reverted from 未选择"; if !(__mbt_aa_17187) { panic("assertion failed at model_accounts_wbtest.mbt:109: " + __mbt_aa_17188) } }
+    { let __mbt_aa_17222 = sffixture::new_fix.d_none; let __mbt_aa_17223 = false; let __mbt_aa_17224 : String = "wide: Escape from 账号 reverts 全不选"; if !(__mbt_aa_17222 == __mbt_aa_17223) { panic("assert_eq failed at model_accounts_wbtest.mbt:108" + ": " + __mbt_aa_17224) } }
+    { let __mbt_aa_17225 = wide.find("未选择") is Option::None; let __mbt_aa_17226 : String = "wide: chip reverted from 未选择"; if !(__mbt_aa_17225) { panic("assertion failed at model_accounts_wbtest.mbt:109: " + __mbt_aa_17226) } }
 
     // Widening the parent model panel (全部模型 in newchat-providers-model) aligns 账号 left & gap while keeping its own width.
     let crowded = model_pop("newchat-providers-model")
     crowded.click(.Button, label="全部模型")
     crowded.run_for(ui::move_most_ms)
     let crowded_model = crowded.get(.Dialog, label="模型").rect
-    { let __mbt_aa_17189 = crowded_model.2 > model_panel.2; let __mbt_aa_17190 : String = "crowded 全部模型 panel is wider than narrow model panel"; if !(__mbt_aa_17189) { panic("assertion failed at model_accounts_wbtest.mbt:116: " + __mbt_aa_17190) } }
+    { let __mbt_aa_17227 = crowded_model.2 > model_panel.2; let __mbt_aa_17228 : String = "crowded 全部模型 panel is wider than narrow model panel"; if !(__mbt_aa_17227) { panic("assertion failed at model_accounts_wbtest.mbt:116: " + __mbt_aa_17228) } }
     crowded.click(.Button, label="全选")
     crowded.run_for(ui::move_most_ms)
     let crowded_accounts = crowded.get(.Dialog, label="账号").rect
-    { let __mbt_aa_17191 = crowded_accounts.0; let __mbt_aa_17192 = crowded_model.0; let __mbt_aa_17193 : String = "crowded: 账号 left matches 模型 left"; if !(__mbt_aa_17191 == __mbt_aa_17192) { panic("assert_eq failed at model_accounts_wbtest.mbt:120" + ": " + __mbt_aa_17193) } }
-    { let __mbt_aa_17194 = crowded_accounts.2; let __mbt_aa_17195 = 340.0; let __mbt_aa_17196 : String = "crowded: 账号 keeps its own width"; if !(__mbt_aa_17194 == __mbt_aa_17195) { panic("assert_eq failed at model_accounts_wbtest.mbt:121" + ": " + __mbt_aa_17196) } }
+    { let __mbt_aa_17229 = crowded_accounts.0; let __mbt_aa_17230 = crowded_model.0; let __mbt_aa_17231 : String = "crowded: 账号 left matches 模型 left"; if !(__mbt_aa_17229 == __mbt_aa_17230) { panic("assert_eq failed at model_accounts_wbtest.mbt:120" + ": " + __mbt_aa_17231) } }
+    { let __mbt_aa_17232 = crowded_accounts.2; let __mbt_aa_17233 = 340.0; let __mbt_aa_17234 : String = "crowded: 账号 keeps its own width"; if !(__mbt_aa_17232 == __mbt_aa_17233) { panic("assert_eq failed at model_accounts_wbtest.mbt:121" + ": " + __mbt_aa_17234) } }
     let crowded_gap = if crowded_accounts.1 >= crowded_model.1 + crowded_model.3 {
       crowded_accounts.1 - (crowded_model.1 + crowded_model.3)
     } else {
       crowded_model.1 - (crowded_accounts.1 + crowded_accounts.3)
     }
-    { let __mbt_aa_17197 = crowded_gap; let __mbt_aa_17198 = sf::panel_offset; let __mbt_aa_17199 : String = "crowded: 账号 stands panel_offset from 模型"; if !(__mbt_aa_17197 == __mbt_aa_17198) { panic("assert_eq failed at model_accounts_wbtest.mbt:127" + ": " + __mbt_aa_17199) } }
+    { let __mbt_aa_17235 = crowded_gap; let __mbt_aa_17236 = sf::panel_offset; let __mbt_aa_17237 : String = "crowded: 账号 stands panel_offset from 模型"; if !(__mbt_aa_17235 == __mbt_aa_17236) { panic("assert_eq failed at model_accounts_wbtest.mbt:127" + ": " + __mbt_aa_17237) } }
 
     let phone = phone_agent_card(loc="src/sfapp/model_accounts_wbtest.mbt:129:15-129:33@stillfail")
     phone.click(.Button, label="账号 林的 Max · 自动 5h 62% W 18%")
     phone.run_for(ui::move_most_ms)
     phone.run_for(ui::move_most_ms)
     check_model_accounts(phone, "phone", 66.0)
-  }) } else { Option::None } }) { Option::Some(__mbt_gv_17200) => __mbt_gv_17200, Option::None => {
+  }) } else { Option::None } }) { Option::Some(__mbt_gv_17238) => __mbt_gv_17238, Option::None => {
     let all_opus = mbt_compat::arr_filter(wide.words(), fn(w) { w.0.contains("Opus") })
-    { let __mbt_aa_17170 = "no side-panel Opus control: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = all_opus; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push({ let __mbt_dbg_t_1 = __mbt_dbg_a_0[__mbt_dbg_i_0]; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_t_1.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.3)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.4)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.5))]) }); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; panic("abort: fail at model_accounts_wbtest.mbt:87: " + __mbt_aa_17170) }
+    { let __mbt_aa_17208 = "no side-panel Opus control: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = all_opus; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push({ let __mbt_dbg_t_1 = __mbt_dbg_a_0[__mbt_dbg_i_0]; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_t_1.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.3)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.4)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.5))]) }); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; panic("abort: fail at model_accounts_wbtest.mbt:87: " + __mbt_aa_17208) }
   } }
 }

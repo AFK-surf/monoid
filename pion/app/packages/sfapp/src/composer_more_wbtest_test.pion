@@ -24,16 +24,16 @@ test "desk composer: pasted words kept as a file, 展开到输入框 puts them b
   t.paste(long_paste())
   t.frame()
   t.frame()
-  { let __mbt_aa_8668 = sfbase::writing(src, "ws1/st1:s-c1").files.get().length(); let __mbt_aa_8669 = 1; if !(__mbt_aa_8668 == __mbt_aa_8669) { panic("assert_eq failed at composer_more_wbtest.mbt:13") } }
+  { let __mbt_aa_8706 = sfbase::writing(src, "ws1/st1:s-c1").files.get().length(); let __mbt_aa_8707 = 1; if !(__mbt_aa_8706 == __mbt_aa_8707) { panic("assert_eq failed at composer_more_wbtest.mbt:13") } }
   t.frame()
   t.click(.Button, label="展开到输入框")
   t.frame()
   t.frame()
-  { let __mbt_aa_8670 = desk_words(src); let __mbt_aa_8671 = long_paste(); if !(__mbt_aa_8670 == __mbt_aa_8671) { panic("assert_eq failed at composer_more_wbtest.mbt:18") } }
-  { let __mbt_aa_8672 = sfbase::writing(src, "ws1/st1:s-c1").files.get().length(); let __mbt_aa_8673 = 0; if !(__mbt_aa_8672 == __mbt_aa_8673) { panic("assert_eq failed at composer_more_wbtest.mbt:19") } }
-  { let __mbt_aa_8674 = t.find("展开到输入框") is Option::None; if !(__mbt_aa_8674) { panic("assertion failed at composer_more_wbtest.mbt:20: expected true") } }
+  { let __mbt_aa_8708 = desk_words(src); let __mbt_aa_8709 = long_paste(); if !(__mbt_aa_8708 == __mbt_aa_8709) { panic("assert_eq failed at composer_more_wbtest.mbt:18") } }
+  { let __mbt_aa_8710 = sfbase::writing(src, "ws1/st1:s-c1").files.get().length(); let __mbt_aa_8711 = 0; if !(__mbt_aa_8710 == __mbt_aa_8711) { panic("assert_eq failed at composer_more_wbtest.mbt:19") } }
+  { let __mbt_aa_8712 = t.find("展开到输入框") is Option::None; if !(__mbt_aa_8712) { panic("assertion failed at composer_more_wbtest.mbt:20: expected true") } }
   // (the field has the keyboard: what is typed goes on after them)
-  { let __mbt_aa_8675 = composer_focused(); if !(__mbt_aa_8675) { panic("assertion failed at composer_more_wbtest.mbt:22: expected true") } }
+  { let __mbt_aa_8713 = composer_focused(); if !(__mbt_aa_8713) { panic("assertion failed at composer_more_wbtest.mbt:22: expected true") } }
 }
 
 ///|
@@ -45,14 +45,14 @@ test "desk composer: the `@` menu while the core has found nothing yet says 正�
   desk_focus(t)
   t.type_text("看 @首页")
   t.run_for(ui::move_most_ms * 3.0)
-  { let __mbt_aa_8676 = t.find("正在读取") is Some(_); let __mbt_aa_8677 : String = mbt_compat::arr_map(t.words(), fn(x) { x.0 }).join("|"); if !(__mbt_aa_8676) { panic("assertion failed at composer_more_wbtest.mbt:34: " + __mbt_aa_8677) } }
+  { let __mbt_aa_8714 = t.find("正在读取") is Some(_); let __mbt_aa_8715 : String = mbt_compat::arr_map(t.words(), fn(x) { x.0 }).join("|"); if !(__mbt_aa_8714) { panic("assertion failed at composer_more_wbtest.mbt:34: " + __mbt_aa_8715) } }
   let calls : Array[Made] = []
   let (t, _) = desk_composer_tester(calls, over=fn(name, tp) {
-    if name == "chatSearch" { { let __mbt_su_b_8678 : sfbase::Topic = tp; sfbase::Topic::{ value: Option::None, error: Some(mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("message", mbt_compat::MbtJson::String("unknown topic"))]))), version: __mbt_su_b_8678.version } } } else { tp }
+    if name == "chatSearch" { { let __mbt_su_b_8716 : sfbase::Topic = tp; sfbase::Topic::{ value: Option::None, error: Some(mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("message", mbt_compat::MbtJson::String("unknown topic"))]))), version: __mbt_su_b_8716.version } } } else { tp }
   })
   desk_focus(t)
   t.type_text("看 @首页")
   t.frame()
-  { let __mbt_aa_8679 = t.find("更新 still.fail 后才能引用对话") is Some(_); let __mbt_aa_8680 : String = mbt_compat::arr_map(t.words(), fn(x) { x.0 }).join("|"); if !(__mbt_aa_8679) { panic("assertion failed at composer_more_wbtest.mbt:42: " + __mbt_aa_8680) } }
-  { let __mbt_aa_8681 = t.find("正在读取") is Option::None; if !(__mbt_aa_8681) { panic("assertion failed at composer_more_wbtest.mbt:43: expected true") } }
+  { let __mbt_aa_8717 = t.find("更新 still.fail 后才能引用对话") is Some(_); let __mbt_aa_8718 : String = mbt_compat::arr_map(t.words(), fn(x) { x.0 }).join("|"); if !(__mbt_aa_8717) { panic("assertion failed at composer_more_wbtest.mbt:42: " + __mbt_aa_8718) } }
+  { let __mbt_aa_8719 = t.find("正在读取") is Option::None; if !(__mbt_aa_8719) { panic("assertion failed at composer_more_wbtest.mbt:43: expected true") } }
 }

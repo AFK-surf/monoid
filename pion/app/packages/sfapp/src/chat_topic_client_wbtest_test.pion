@@ -20,14 +20,14 @@ import "ui"
 /// A source whose chat topic uses the real client's subscription and change signal.
 fn chat_client_source(client : core::Client) -> sfbase::Source {
   let base = sffixture::fixture("chat")
-  { let __mbt_su_b_7356 : sfbase::Source = base; sfbase::Source::{ topic_read: fn(name, params) {
+  { let __mbt_su_b_7394 : sfbase::Source = base; sfbase::Source::{ topic_read: fn(name, params) {
     if name == "chat" {
       let s = client.follow_topic(name, params=sfbase::core_topic_params(name, params))
       sfbase::Topic::{ value: s.value, error: s.error, version: s.version }
     } else {
       base.topic(name, params).get().snapshot()
     }
-  }, topic_key: __mbt_su_b_7356.topic_key, topic_keyed: __mbt_su_b_7356.topic_keyed, topic_scope: __mbt_su_b_7356.topic_scope, topic_alive: __mbt_su_b_7356.topic_alive, topic_lease_own: __mbt_su_b_7356.topic_lease_own, waits: __mbt_su_b_7356.waits, generation: __mbt_su_b_7356.generation, call: __mbt_su_b_7356.call, call_bytes: __mbt_su_b_7356.call_bytes, read_bytes: __mbt_su_b_7356.read_bytes, read_going: __mbt_su_b_7356.read_going, stream: __mbt_su_b_7356.stream, cancel: __mbt_su_b_7356.cancel, sign_in: __mbt_su_b_7356.sign_in, signing_in: __mbt_su_b_7356.signing_in, sign_in_step: __mbt_su_b_7356.sign_in_step, picture: __mbt_su_b_7356.picture, picture_waits: __mbt_su_b_7356.picture_waits, fatal: __mbt_su_b_7356.fatal, file: __mbt_su_b_7356.file, poster: __mbt_su_b_7356.poster, draft_picture: __mbt_su_b_7356.draft_picture, images: __mbt_su_b_7356.images, now: __mbt_su_b_7356.now, leave: fn(name, params, __reason) {
+  }, topic_key: __mbt_su_b_7394.topic_key, topic_keyed: __mbt_su_b_7394.topic_keyed, topic_scope: __mbt_su_b_7394.topic_scope, topic_alive: __mbt_su_b_7394.topic_alive, topic_lease_own: __mbt_su_b_7394.topic_lease_own, waits: __mbt_su_b_7394.waits, generation: __mbt_su_b_7394.generation, call: __mbt_su_b_7394.call, call_bytes: __mbt_su_b_7394.call_bytes, read_bytes: __mbt_su_b_7394.read_bytes, read_going: __mbt_su_b_7394.read_going, stream: __mbt_su_b_7394.stream, cancel: __mbt_su_b_7394.cancel, sign_in: __mbt_su_b_7394.sign_in, signing_in: __mbt_su_b_7394.signing_in, sign_in_step: __mbt_su_b_7394.sign_in_step, picture: __mbt_su_b_7394.picture, picture_waits: __mbt_su_b_7394.picture_waits, fatal: __mbt_su_b_7394.fatal, file: __mbt_su_b_7394.file, poster: __mbt_su_b_7394.poster, draft_picture: __mbt_su_b_7394.draft_picture, images: __mbt_su_b_7394.images, now: __mbt_su_b_7394.now, leave: fn(name, params, __reason) {
     if __reason is sfbase::TopicLeave::Owned(__stop) { __stop(); return }
     if name == "chat" {
       client.leave_topic(name, params=sfbase::core_topic_params(name, params))
@@ -40,7 +40,7 @@ fn chat_client_source(client : core::Client) -> sfbase::Source {
     } else {
       (base.release)(name, params)
     }
-  }, refresh: __mbt_su_b_7356.refresh, read_only: __mbt_su_b_7356.read_only, reads_ahead: __mbt_su_b_7356.reads_ahead, asks_devices: __mbt_su_b_7356.asks_devices, asks_outline: __mbt_su_b_7356.asks_outline, switches_ahead: __mbt_su_b_7356.switches_ahead, asks_station_updates: __mbt_su_b_7356.asks_station_updates, asks_station_move: __mbt_su_b_7356.asks_station_move, asks_station_workspaces: __mbt_su_b_7356.asks_station_workspaces, asks_terminals: __mbt_su_b_7356.asks_terminals, asks_agent_rates: __mbt_su_b_7356.asks_agent_rates, swr_views: __mbt_su_b_7356.swr_views, gates_opens: __mbt_su_b_7356.gates_opens } }
+  }, refresh: __mbt_su_b_7394.refresh, read_only: __mbt_su_b_7394.read_only, reads_ahead: __mbt_su_b_7394.reads_ahead, asks_devices: __mbt_su_b_7394.asks_devices, asks_outline: __mbt_su_b_7394.asks_outline, switches_ahead: __mbt_su_b_7394.switches_ahead, asks_station_updates: __mbt_su_b_7394.asks_station_updates, asks_station_move: __mbt_su_b_7394.asks_station_move, asks_station_workspaces: __mbt_su_b_7394.asks_station_workspaces, asks_terminals: __mbt_su_b_7394.asks_terminals, asks_agent_rates: __mbt_su_b_7394.asks_agent_rates, swr_views: __mbt_su_b_7394.swr_views, gates_opens: __mbt_su_b_7394.gates_opens } }
 }
 
 ///|
@@ -65,16 +65,16 @@ test "a real client follows a chat still watched as its page leaves" {
   let first = mbt_compat::opt_unwrap(client.peek_topic("chat", params=params))
   client.receive_json(mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("id", mbt_compat::MbtJson::Number(first.id.to_double(), Option::None)), ("value", mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("title", mbt_compat::MbtJson::String("first")), ("messages", mbt_compat::MbtJson::Array([]))])))])))
   t.draw()
-  { let __mbt_aa_7357 = seen.v; let __mbt_aa_7358 = "first"; if !(__mbt_aa_7357 == __mbt_aa_7358) { panic("assert_eq failed at chat_topic_client_wbtest.mbt:55") } }
+  { let __mbt_aa_7395 = seen.v; let __mbt_aa_7396 = "first"; if !(__mbt_aa_7395 == __mbt_aa_7396) { panic("assert_eq failed at chat_topic_client_wbtest.mbt:55") } }
   sent.clear()
   chat_left(src, r)
   t.draw()
-  { let __mbt_aa_7359 = sent.length(); let __mbt_aa_7360 = 0; let __mbt_aa_7361 : String = "the remaining watcher keeps the same subscription"; if !(__mbt_aa_7359 == __mbt_aa_7360) { panic("assert_eq failed at chat_topic_client_wbtest.mbt:59" + ": " + __mbt_aa_7361) } }
+  { let __mbt_aa_7397 = sent.length(); let __mbt_aa_7398 = 0; let __mbt_aa_7399 : String = "the remaining watcher keeps the same subscription"; if !(__mbt_aa_7397 == __mbt_aa_7398) { panic("assert_eq failed at chat_topic_client_wbtest.mbt:59" + ": " + __mbt_aa_7399) } }
   client.receive_json(mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("id", mbt_compat::MbtJson::Number(first.id.to_double(), Option::None)), ("value", mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("title", mbt_compat::MbtJson::String("second")), ("messages", mbt_compat::MbtJson::Array([]))])))])))
   t.draw()
-  { let __mbt_aa_7362 = seen.v; let __mbt_aa_7363 = "second"; if !(__mbt_aa_7362 == __mbt_aa_7363) { panic("assert_eq failed at chat_topic_client_wbtest.mbt:62") } }
+  { let __mbt_aa_7400 = seen.v; let __mbt_aa_7401 = "second"; if !(__mbt_aa_7400 == __mbt_aa_7401) { panic("assert_eq failed at chat_topic_client_wbtest.mbt:62") } }
   watcher.stop()
-  { let __mbt_aa_7364 = mbt_compat::arr_any(sent, fn(s) { s.contains("\"unsubscribe\":true") }); let __mbt_aa_7365 : String = "the final watcher released the subscription"; if !(__mbt_aa_7364) { panic("assertion failed at chat_topic_client_wbtest.mbt:64: " + __mbt_aa_7365) } }
+  { let __mbt_aa_7402 = mbt_compat::arr_any(sent, fn(s) { s.contains("\"unsubscribe\":true") }); let __mbt_aa_7403 : String = "the final watcher released the subscription"; if !(__mbt_aa_7402) { panic("assertion failed at chat_topic_client_wbtest.mbt:64: " + __mbt_aa_7403) } }
 }
 
 ///|
@@ -91,12 +91,12 @@ test "a real client does not resubscribe after its last chat watcher stops" {
   sent.clear()
   watcher.stop()
   chat_left(src, r)
-  { let __mbt_aa_7366 = mbt_compat::arr_filter(sent, fn(s) { s.contains("\"unsubscribe\":true") }).length(); let __mbt_aa_7367 = 1; let __mbt_aa_7368 : String = "the last reader releases the topic once"; if !(__mbt_aa_7366 == __mbt_aa_7367) { panic("assert_eq failed at chat_topic_client_wbtest.mbt:81" + ": " + __mbt_aa_7368) } }
+  { let __mbt_aa_7404 = mbt_compat::arr_filter(sent, fn(s) { s.contains("\"unsubscribe\":true") }).length(); let __mbt_aa_7405 = 1; let __mbt_aa_7406 : String = "the last reader releases the topic once"; if !(__mbt_aa_7404 == __mbt_aa_7405) { panic("assert_eq failed at chat_topic_client_wbtest.mbt:81" + ": " + __mbt_aa_7406) } }
   let this_unsubscribe = mbt_compat::arr_filter(sent, fn(s) {
     let message = match mbt_compat::mbt_json_parse(s) { Ok(__mbt_ok_30) => Some(__mbt_ok_30), Err(_) => None }
     settings::flag(message, "unsubscribe") && settings::number(message, "id") == sub.id.to_double()
   })
-  { let __mbt_aa_7369 = this_unsubscribe.length(); let __mbt_aa_7370 = 1; let __mbt_aa_7371 : String = "that chat subscription was released"; if !(__mbt_aa_7369 == __mbt_aa_7370) { panic("assert_eq failed at chat_topic_client_wbtest.mbt:86" + ": " + __mbt_aa_7371) } }
-  { let __mbt_aa_7372 = mbt_compat::arr_any(sent, fn(s) { s.contains("\"subscribe\":") }); let __mbt_aa_7373 : String = "no reader asked for it again"; if __mbt_aa_7372 { panic("assertion failed at chat_topic_client_wbtest.mbt:87: " + __mbt_aa_7373) } }
-  { let __mbt_aa_7374 = client.peek_topic("chat", params=sfbase::core_topic_params("chat", sfbase::chat_params(r))) is Option::None; let __mbt_aa_7375 : String = "no chat subscription remains"; if !(__mbt_aa_7374) { panic("assertion failed at chat_topic_client_wbtest.mbt:88: " + __mbt_aa_7375) } }
+  { let __mbt_aa_7407 = this_unsubscribe.length(); let __mbt_aa_7408 = 1; let __mbt_aa_7409 : String = "that chat subscription was released"; if !(__mbt_aa_7407 == __mbt_aa_7408) { panic("assert_eq failed at chat_topic_client_wbtest.mbt:86" + ": " + __mbt_aa_7409) } }
+  { let __mbt_aa_7410 = mbt_compat::arr_any(sent, fn(s) { s.contains("\"subscribe\":") }); let __mbt_aa_7411 : String = "no reader asked for it again"; if __mbt_aa_7410 { panic("assertion failed at chat_topic_client_wbtest.mbt:87: " + __mbt_aa_7411) } }
+  { let __mbt_aa_7412 = client.peek_topic("chat", params=sfbase::core_topic_params("chat", sfbase::chat_params(r))) is Option::None; let __mbt_aa_7413 : String = "no chat subscription remains"; if !(__mbt_aa_7412) { panic("assertion failed at chat_topic_client_wbtest.mbt:88: " + __mbt_aa_7413) } }
 }

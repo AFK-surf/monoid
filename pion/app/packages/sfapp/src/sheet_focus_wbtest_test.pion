@@ -60,41 +60,41 @@ fn card_over_field(t : ui::Tester, first : String) -> Unit {
   let (x, y, w, h) = agent.rect
   t.tap(x + w / 2.0, y + h / 2.0)
   sheet_rested(t, "sf-present")
-  { let __mbt_aa_27115 = t.find("历史") is Some(_); let __mbt_aa_27116 : String = "the agent's card"; if !(__mbt_aa_27115) { panic("assertion failed at sheet_focus_wbtest.mbt:44: " + __mbt_aa_27116) } }
+  { let __mbt_aa_27153 = t.find("历史") is Some(_); let __mbt_aa_27154 : String = "the agent's card"; if !(__mbt_aa_27153) { panic("assertion failed at sheet_focus_wbtest.mbt:44: " + __mbt_aa_27154) } }
 }
 
 ///|
 test "小屏 keyboard and mouse: the agent's card over the message field takes the focus from it, what is typed not the field's; Escape gives it back, its words still there" {
   let t = sheet_focus_chat(0)
   card_over_field(t, "甲")
-  { let __mbt_aa_27117 = focus_state(t); let __mbt_aa_27118 = ("none", false, "甲"); if !(__mbt_aa_27117 == __mbt_aa_27118) { panic("assert_eq failed at sheet_focus_wbtest.mbt:51") } }
+  { let __mbt_aa_27155 = focus_state(t); let __mbt_aa_27156 = ("none", false, "甲"); if !(__mbt_aa_27155 == __mbt_aa_27156) { panic("assert_eq failed at sheet_focus_wbtest.mbt:51") } }
   t.type_text("q")
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_27119 = focus_state(t); let __mbt_aa_27120 = ("none", false, "甲"); if !(__mbt_aa_27119 == __mbt_aa_27120) { panic("assert_eq failed at sheet_focus_wbtest.mbt:54") } }
+  { let __mbt_aa_27157 = focus_state(t); let __mbt_aa_27158 = ("none", false, "甲"); if !(__mbt_aa_27157 == __mbt_aa_27158) { panic("assert_eq failed at sheet_focus_wbtest.mbt:54") } }
   t.key(ui::key_escape)
   sheet_rested(t, "sf-present")
-  { let __mbt_aa_27121 = t.find("历史") is Option::None; let __mbt_aa_27122 : String = "the card gone"; if !(__mbt_aa_27121) { panic("assertion failed at sheet_focus_wbtest.mbt:57: " + __mbt_aa_27122) } }
-  { let __mbt_aa_27123 = focus_state(t); let __mbt_aa_27124 = ("TextField 发消息", true, "甲"); if !(__mbt_aa_27123 == __mbt_aa_27124) { panic("assert_eq failed at sheet_focus_wbtest.mbt:58") } }
+  { let __mbt_aa_27159 = t.find("历史") is Option::None; let __mbt_aa_27160 : String = "the card gone"; if !(__mbt_aa_27159) { panic("assertion failed at sheet_focus_wbtest.mbt:57: " + __mbt_aa_27160) } }
+  { let __mbt_aa_27161 = focus_state(t); let __mbt_aa_27162 = ("TextField 发消息", true, "甲"); if !(__mbt_aa_27161 == __mbt_aa_27162) { panic("assert_eq failed at sheet_focus_wbtest.mbt:58") } }
   t.type_text("乙")
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_27125 = focus_state(t); let __mbt_aa_27126 = ("TextField 发消息", true, "甲乙"); if !(__mbt_aa_27125 == __mbt_aa_27126) { panic("assert_eq failed at sheet_focus_wbtest.mbt:61") } }
+  { let __mbt_aa_27163 = focus_state(t); let __mbt_aa_27164 = ("TextField 发消息", true, "甲乙"); if !(__mbt_aa_27163 == __mbt_aa_27164) { panic("assert_eq failed at sheet_focus_wbtest.mbt:61") } }
 }
 
 ///|
 test "小屏 touch: the agent's card over the message field puts its input method away, what is typed not the field's; the system's back gives them back" {
   let t = sheet_focus_chat(2)
   card_over_field(t, "字")
-  { let __mbt_aa_27127 = focus_state(t); let __mbt_aa_27128 = ("none", false, "字"); if !(__mbt_aa_27127 == __mbt_aa_27128) { panic("assert_eq failed at sheet_focus_wbtest.mbt:68") } }
+  { let __mbt_aa_27165 = focus_state(t); let __mbt_aa_27166 = ("none", false, "字"); if !(__mbt_aa_27165 == __mbt_aa_27166) { panic("assert_eq failed at sheet_focus_wbtest.mbt:68") } }
   t.type_text("y")
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_27129 = focus_state(t); let __mbt_aa_27130 = ("none", false, "字"); if !(__mbt_aa_27129 == __mbt_aa_27130) { panic("assert_eq failed at sheet_focus_wbtest.mbt:71") } }
+  { let __mbt_aa_27167 = focus_state(t); let __mbt_aa_27168 = ("none", false, "字"); if !(__mbt_aa_27167 == __mbt_aa_27168) { panic("assert_eq failed at sheet_focus_wbtest.mbt:71") } }
   t.back()
   sheet_rested(t, "sf-present")
-  { let __mbt_aa_27131 = t.find("历史") is Option::None; let __mbt_aa_27132 : String = "the card gone"; if !(__mbt_aa_27131) { panic("assertion failed at sheet_focus_wbtest.mbt:74: " + __mbt_aa_27132) } }
-  { let __mbt_aa_27133 = focus_state(t); let __mbt_aa_27134 = ("TextField 发消息", true, "字"); if !(__mbt_aa_27133 == __mbt_aa_27134) { panic("assert_eq failed at sheet_focus_wbtest.mbt:75") } }
+  { let __mbt_aa_27169 = t.find("历史") is Option::None; let __mbt_aa_27170 : String = "the card gone"; if !(__mbt_aa_27169) { panic("assertion failed at sheet_focus_wbtest.mbt:74: " + __mbt_aa_27170) } }
+  { let __mbt_aa_27171 = focus_state(t); let __mbt_aa_27172 = ("TextField 发消息", true, "字"); if !(__mbt_aa_27171 == __mbt_aa_27172) { panic("assert_eq failed at sheet_focus_wbtest.mbt:75") } }
   t.type_text("字")
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_27135 = focus_state(t); let __mbt_aa_27136 = ("TextField 发消息", true, "字字"); if !(__mbt_aa_27135 == __mbt_aa_27136) { panic("assert_eq failed at sheet_focus_wbtest.mbt:78") } }
+  { let __mbt_aa_27173 = focus_state(t); let __mbt_aa_27174 = ("TextField 发消息", true, "字字"); if !(__mbt_aa_27173 == __mbt_aa_27174) { panic("assert_eq failed at sheet_focus_wbtest.mbt:78") } }
 }
 
 ///|
@@ -106,7 +106,7 @@ test "小屏 keyboard and mouse: 上下文 opened from the agent's card in its p
   // (the panel of nodes in the card's place: from where the card stood to its own height on a Move, move_most_ms at
   // most; the card's own sheet gone at that moment)
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_27137 = t.find("清空上下文") is Some(_); let __mbt_aa_27138 : String = "its context"; if !(__mbt_aa_27137) { panic("assertion failed at sheet_focus_wbtest.mbt:90: " + __mbt_aa_27138) } }
+  { let __mbt_aa_27175 = t.find("清空上下文") is Some(_); let __mbt_aa_27176 : String = "its context"; if !(__mbt_aa_27175) { panic("assertion failed at sheet_focus_wbtest.mbt:90: " + __mbt_aa_27176) } }
   t.type_text("q")
   t.run_for(ui::move_most_ms)
   // (上下文 is a panel of nodes in the card's place: the old sheet gone, the field the focus's again as the tree has it,
@@ -115,20 +115,20 @@ test "小屏 keyboard and mouse: 上下文 opened from the agent's card in its p
   seen.push(("context, q typed", ("-", told, words)))
   t.key(ui::key_escape)
   sheet_rested(t, "sf-present")
-  { let __mbt_aa_27139 = t.find("清空上下文") is Option::None && t.find("历史") is Some(_); let __mbt_aa_27140 : String = "back to the card"; if !(__mbt_aa_27139) { panic("assertion failed at sheet_focus_wbtest.mbt:99: " + __mbt_aa_27140) } }
+  { let __mbt_aa_27177 = t.find("清空上下文") is Option::None && t.find("历史") is Some(_); let __mbt_aa_27178 : String = "back to the card"; if !(__mbt_aa_27177) { panic("assertion failed at sheet_focus_wbtest.mbt:99: " + __mbt_aa_27178) } }
   t.type_text("r")
   t.run_for(ui::move_most_ms)
   seen.push(("card again, r typed", focus_state(t)))
   t.key(ui::key_escape)
   sheet_rested(t, "sf-present")
-  { let __mbt_aa_27141 = t.find("历史") is Option::None; let __mbt_aa_27142 : String = "the card gone"; if !(__mbt_aa_27141) { panic("assertion failed at sheet_focus_wbtest.mbt:105: " + __mbt_aa_27142) } }
+  { let __mbt_aa_27179 = t.find("历史") is Option::None; let __mbt_aa_27180 : String = "the card gone"; if !(__mbt_aa_27179) { panic("assertion failed at sheet_focus_wbtest.mbt:105: " + __mbt_aa_27180) } }
   seen.push(("closed", focus_state(t)))
-  { let __mbt_aa_27143 = seen; let __mbt_aa_27144 = [
+  { let __mbt_aa_27181 = seen; let __mbt_aa_27182 = [
     ("card", ("none", false, "甲")),
     ("context, q typed", ("-", false, "甲")),
     ("card again, r typed", ("none", false, "甲")),
     ("closed", ("TextField 发消息", true, "甲")),
-  ]; if !(__mbt_aa_27143 == __mbt_aa_27144) { panic("assert_eq failed at sheet_focus_wbtest.mbt:107") } }
+  ]; if !(__mbt_aa_27181 == __mbt_aa_27182) { panic("assert_eq failed at sheet_focus_wbtest.mbt:107") } }
 }
 
 ///|
@@ -140,14 +140,14 @@ test "小屏 keyboard and mouse: with nothing focused, the agent's card opens an
   let (x, y, w, h) = agent.rect
   t.tap(x + w / 2.0, y + h / 2.0)
   sheet_rested(t, "sf-present")
-  { let __mbt_aa_27145 = t.find("历史") is Some(_); let __mbt_aa_27146 : String = "the agent's card"; if !(__mbt_aa_27145) { panic("assertion failed at sheet_focus_wbtest.mbt:124: " + __mbt_aa_27146) } }
+  { let __mbt_aa_27183 = t.find("历史") is Some(_); let __mbt_aa_27184 : String = "the agent's card"; if !(__mbt_aa_27183) { panic("assertion failed at sheet_focus_wbtest.mbt:124: " + __mbt_aa_27184) } }
   t.type_text("p")
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_27147 = focus_state(t); let __mbt_aa_27148 = ("none", false, ""); if !(__mbt_aa_27147 == __mbt_aa_27148) { panic("assert_eq failed at sheet_focus_wbtest.mbt:127") } }
+  { let __mbt_aa_27185 = focus_state(t); let __mbt_aa_27186 = ("none", false, ""); if !(__mbt_aa_27185 == __mbt_aa_27186) { panic("assert_eq failed at sheet_focus_wbtest.mbt:127") } }
   t.key(ui::key_escape)
   sheet_rested(t, "sf-present")
-  { let __mbt_aa_27149 = focus_state(t); let __mbt_aa_27150 = ("none", false, ""); if !(__mbt_aa_27149 == __mbt_aa_27150) { panic("assert_eq failed at sheet_focus_wbtest.mbt:130") } }
-  { let __mbt_aa_27151 = t.ctx().focused_id(); let __mbt_aa_27152 = 0; if !(__mbt_aa_27151 == __mbt_aa_27152) { panic("assert_eq failed at sheet_focus_wbtest.mbt:131") } }
+  { let __mbt_aa_27187 = focus_state(t); let __mbt_aa_27188 = ("none", false, ""); if !(__mbt_aa_27187 == __mbt_aa_27188) { panic("assert_eq failed at sheet_focus_wbtest.mbt:130") } }
+  { let __mbt_aa_27189 = t.ctx().focused_id(); let __mbt_aa_27190 = 0; if !(__mbt_aa_27189 == __mbt_aa_27190) { panic("assert_eq failed at sheet_focus_wbtest.mbt:131") } }
 }
 
 ///|
@@ -159,12 +159,12 @@ test "小屏 touch: 新对话's 模型 sheet over the focused composer rises at 
   t.run_for(ui::move_most_ms)
   t.set_ime_inset(300.0)
   t.resize(390.0, 544.0)
-  { let __mbt_aa_27153 = t.ime().0; let __mbt_aa_27154 : String = "composer has the soft keyboard"; if !(__mbt_aa_27153) { panic("assertion failed at sheet_focus_wbtest.mbt:143: " + __mbt_aa_27154) } }
+  { let __mbt_aa_27191 = t.ime().0; let __mbt_aa_27192 : String = "composer has the soft keyboard"; if !(__mbt_aa_27191) { panic("assertion failed at sheet_focus_wbtest.mbt:143: " + __mbt_aa_27192) } }
   t.tap_text("V4.1 Flash")
   t.draw()
-  { let __mbt_aa_27155 = t.ime().0; let __mbt_aa_27156 : String = "opening 模型 puts the composer's keyboard away"; if __mbt_aa_27155 { panic("assertion failed at sheet_focus_wbtest.mbt:146: " + __mbt_aa_27156) } }
+  { let __mbt_aa_27193 = t.ime().0; let __mbt_aa_27194 : String = "opening 模型 puts the composer's keyboard away"; if __mbt_aa_27193 { panic("assertion failed at sheet_focus_wbtest.mbt:146: " + __mbt_aa_27194) } }
   let (_, y0, _, h0) = t.get(view::Role::Dialog).rect
-  { let __mbt_aa_27157 = h0 > 550.0; let __mbt_aa_27158 : String = "模型 sheet opens at full natural height \{mbt_compat::double_to_string(h0)}, not squeezed above 544px keyboard room"; if !(__mbt_aa_27157) { panic("assertion failed at sheet_focus_wbtest.mbt:148: " + __mbt_aa_27158) } }
+  { let __mbt_aa_27195 = h0 > 550.0; let __mbt_aa_27196 : String = "模型 sheet opens at full natural height \{mbt_compat::double_to_string(h0)}, not squeezed above 544px keyboard room"; if !(__mbt_aa_27195) { panic("assertion failed at sheet_focus_wbtest.mbt:148: " + __mbt_aa_27196) } }
   let mut prev_y = y0
   for i in 1..=6 {
     let kb = 300.0 - i.to_double() * 50.0
@@ -172,18 +172,18 @@ test "小屏 touch: 新对话's 模型 sheet over the focused composer rises at 
     t.resize_next(390.0, 844.0 - kb)
     t.run_for(ui::frame_period_default)
     let (_, y, _, h) = t.get(view::Role::Dialog).rect
-    { let __mbt_aa_27159 = (h - h0).abs() < 1.0; let __mbt_aa_27160 : String = "step \{i}: 模型 height \{mbt_compat::double_to_string(h)} vs \{mbt_compat::double_to_string(h0)}"; if !(__mbt_aa_27159) { panic("assertion failed at sheet_focus_wbtest.mbt:156: " + __mbt_aa_27160) } }
-    { let __mbt_aa_27161 = y <= prev_y + 0.5; let __mbt_aa_27162 : String = "step \{i}: 模型 top \{mbt_compat::double_to_string(y)} after \{mbt_compat::double_to_string(prev_y)}"; if !(__mbt_aa_27161) { panic("assertion failed at sheet_focus_wbtest.mbt:157: " + __mbt_aa_27162) } }
+    { let __mbt_aa_27197 = (h - h0).abs() < 1.0; let __mbt_aa_27198 : String = "step \{i}: 模型 height \{mbt_compat::double_to_string(h)} vs \{mbt_compat::double_to_string(h0)}"; if !(__mbt_aa_27197) { panic("assertion failed at sheet_focus_wbtest.mbt:156: " + __mbt_aa_27198) } }
+    { let __mbt_aa_27199 = y <= prev_y + 0.5; let __mbt_aa_27200 : String = "step \{i}: 模型 top \{mbt_compat::double_to_string(y)} after \{mbt_compat::double_to_string(prev_y)}"; if !(__mbt_aa_27199) { panic("assertion failed at sheet_focus_wbtest.mbt:157: " + __mbt_aa_27200) } }
     prev_y = y
   }
   sheet_rested(t, "sf-present")
-  { let __mbt_aa_27163 = t.find("常用搭配") is Some(_); let __mbt_aa_27164 : String = "常用搭配 stays in view at top of 模型 sheet"; if !(__mbt_aa_27163) { panic("assertion failed at sheet_focus_wbtest.mbt:161: " + __mbt_aa_27164) } }
-  { let __mbt_aa_27165 = t.ime().0; if __mbt_aa_27165 { panic("assertion failed at sheet_focus_wbtest.mbt:162: expected false") } }
+  { let __mbt_aa_27201 = t.find("常用搭配") is Some(_); let __mbt_aa_27202 : String = "常用搭配 stays in view at top of 模型 sheet"; if !(__mbt_aa_27201) { panic("assertion failed at sheet_focus_wbtest.mbt:161: " + __mbt_aa_27202) } }
+  { let __mbt_aa_27203 = t.ime().0; if __mbt_aa_27203 { panic("assertion failed at sheet_focus_wbtest.mbt:162: expected false") } }
   // backdrop tap: 模型 sheet holds the composer's keyboard off until it has sunk completely away
   t.tap(195.0, 20.0)
   // (a sheet of the window's tree since the model's panel is made of nodes: what it holds still drawn as it sinks)
-  { let __mbt_aa_27166 = t.find("常用搭配") is Some(_); let __mbt_aa_27167 : String = "模型 sheet sinking"; if !(__mbt_aa_27166) { panic("assertion failed at sheet_focus_wbtest.mbt:166: " + __mbt_aa_27167) } }
-  { let __mbt_aa_27168 = t.ime().0; let __mbt_aa_27169 : String = "composer's keyboard held off as 模型 starts to sink"; if __mbt_aa_27168 { panic("assertion failed at sheet_focus_wbtest.mbt:167: " + __mbt_aa_27169) } }
+  { let __mbt_aa_27204 = t.find("常用搭配") is Some(_); let __mbt_aa_27205 : String = "模型 sheet sinking"; if !(__mbt_aa_27204) { panic("assertion failed at sheet_focus_wbtest.mbt:166: " + __mbt_aa_27205) } }
+  { let __mbt_aa_27206 = t.ime().0; let __mbt_aa_27207 : String = "composer's keyboard held off as 模型 starts to sink"; if __mbt_aa_27206 { panic("assertion failed at sheet_focus_wbtest.mbt:167: " + __mbt_aa_27207) } }
   let early_ime = mbt_compat::ref_new(0)
   t.each_frame(Some(fn() {
     if t.find("常用搭配") is Some(_) && t.ime().0 {
@@ -192,9 +192,9 @@ test "小屏 touch: 新对话's 模型 sheet over the focused composer rises at 
   }))
   sheet_rested(t, "sf-present")
   t.each_frame(Option::None)
-  { let __mbt_aa_27170 = early_ime.v; let __mbt_aa_27171 = 0; if !(__mbt_aa_27170 == __mbt_aa_27171) { panic("assert_eq failed at sheet_focus_wbtest.mbt:176") } }
-  { let __mbt_aa_27172 = t.find("常用搭配") is Option::None; if !(__mbt_aa_27172) { panic("assertion failed at sheet_focus_wbtest.mbt:177: expected true") } }
-  { let __mbt_aa_27173 = t.ime().0; let __mbt_aa_27174 : String = "composer's keyboard given back once 模型 has sunk off"; if !(__mbt_aa_27173) { panic("assertion failed at sheet_focus_wbtest.mbt:178: " + __mbt_aa_27174) } }
+  { let __mbt_aa_27208 = early_ime.v; let __mbt_aa_27209 = 0; if !(__mbt_aa_27208 == __mbt_aa_27209) { panic("assert_eq failed at sheet_focus_wbtest.mbt:176") } }
+  { let __mbt_aa_27210 = t.find("常用搭配") is Option::None; if !(__mbt_aa_27210) { panic("assertion failed at sheet_focus_wbtest.mbt:177: expected true") } }
+  { let __mbt_aa_27211 = t.ime().0; let __mbt_aa_27212 : String = "composer's keyboard given back once 模型 has sunk off"; if !(__mbt_aa_27211) { panic("assertion failed at sheet_focus_wbtest.mbt:178: " + __mbt_aa_27212) } }
   // 搜索模型 inside the open sheet raises the keyboard and keeps the sheet above it
   t.set_ime_inset(300.0)
   t.resize(390.0, 544.0)
@@ -204,7 +204,7 @@ test "小屏 touch: 新对话's 模型 sheet over the focused composer rises at 
   sheet_rested(t, "sf-present")
   t.tap_text("搜索模型")
   t.draw()
-  { let __mbt_aa_27175 = t.ime().0; let __mbt_aa_27176 : String = "搜索模型 asks for the keyboard"; if !(__mbt_aa_27175) { panic("assertion failed at sheet_focus_wbtest.mbt:188: " + __mbt_aa_27176) } }
+  { let __mbt_aa_27213 = t.ime().0; let __mbt_aa_27214 : String = "搜索模型 asks for the keyboard"; if !(__mbt_aa_27213) { panic("assertion failed at sheet_focus_wbtest.mbt:188: " + __mbt_aa_27214) } }
   t.set_ime_inset(300.0)
   t.resize(390.0, 544.0)
   sheet_rested(t, "sf-present")
@@ -212,22 +212,22 @@ test "小屏 touch: 新对话's 模型 sheet over the focused composer rises at 
   // (where its search's words are as it rests: what its top's way down is read by as it sinks)
   let words_y = fn() { mbt_compat::opt_map(t.find("搜索模型"), fn(p) { p.1 }) }
   let search_at = mbt_compat::opt_unwrap(words_y())
-  { let __mbt_aa_27177 = y_search + h_search <= 544.5; let __mbt_aa_27178 : String = "模型 sheet \{mbt_compat::double_to_string(y_search)}+\{mbt_compat::double_to_string(h_search)} rides above keyboard"; if !(__mbt_aa_27177) { panic("assertion failed at sheet_focus_wbtest.mbt:196: " + __mbt_aa_27178) } }
+  { let __mbt_aa_27215 = y_search + h_search <= 544.5; let __mbt_aa_27216 : String = "模型 sheet \{mbt_compat::double_to_string(y_search)}+\{mbt_compat::double_to_string(h_search)} rides above keyboard"; if !(__mbt_aa_27215) { panic("assertion failed at sheet_focus_wbtest.mbt:196: " + __mbt_aa_27216) } }
   // tapping a row inside the sheet while 搜索模型 has the keyboard up keeps the rows still under the finger and picks it
   let (bx, by, bw, bh) = t.get(view::Role::Button, label="Sonnet 5").rect
   t.press_at(bx + bw / 2.0, by + bh / 2.0)
   let (_, y_down, _, h_down) = t.get(view::Role::Dialog).rect
-  { let __mbt_aa_27179 = (y_down - y_search).abs() < 1.0 && (h_down - h_search).abs() < 1.0; let __mbt_aa_27180 : String = "pointer-down keeps sheet at \{mbt_compat::double_to_string(y_search)}+\{mbt_compat::double_to_string(h_search)}, got \{mbt_compat::double_to_string(y_down)}+\{mbt_compat::double_to_string(h_down)}"; if !(__mbt_aa_27179) { panic("assertion failed at sheet_focus_wbtest.mbt:201: " + __mbt_aa_27180) } }
+  { let __mbt_aa_27217 = (y_down - y_search).abs() < 1.0 && (h_down - h_search).abs() < 1.0; let __mbt_aa_27218 : String = "pointer-down keeps sheet at \{mbt_compat::double_to_string(y_search)}+\{mbt_compat::double_to_string(h_search)}, got \{mbt_compat::double_to_string(y_down)}+\{mbt_compat::double_to_string(h_down)}"; if !(__mbt_aa_27217) { panic("assertion failed at sheet_focus_wbtest.mbt:201: " + __mbt_aa_27218) } }
   t.release(bx + bw / 2.0, by + bh / 2.0)
   let y_leave = y_search + mbt_compat::opt_unwrap(words_y()) - search_at
-  { let __mbt_aa_27181 = y_leave >= y_search - 1.0 && y_leave < y_search + 90.0; let __mbt_aa_27182 : String = "smooth sink from \{mbt_compat::double_to_string(y_search)}, got \{mbt_compat::double_to_string(y_leave)}"; if !(__mbt_aa_27181) { panic("assertion failed at sheet_focus_wbtest.mbt:204: " + __mbt_aa_27182) } }
-  { let __mbt_aa_27183 = sffixture::new_fix.model; let __mbt_aa_27184 = "claude-sonnet-5"; if !(__mbt_aa_27183 == __mbt_aa_27184) { panic("assert_eq failed at sheet_focus_wbtest.mbt:205") } }
-  { let __mbt_aa_27185 = t.ime().0; if __mbt_aa_27185 { panic("assertion failed at sheet_focus_wbtest.mbt:206: expected false") } }
+  { let __mbt_aa_27219 = y_leave >= y_search - 1.0 && y_leave < y_search + 90.0; let __mbt_aa_27220 : String = "smooth sink from \{mbt_compat::double_to_string(y_search)}, got \{mbt_compat::double_to_string(y_leave)}"; if !(__mbt_aa_27219) { panic("assertion failed at sheet_focus_wbtest.mbt:204: " + __mbt_aa_27220) } }
+  { let __mbt_aa_27221 = sffixture::new_fix.model; let __mbt_aa_27222 = "claude-sonnet-5"; if !(__mbt_aa_27221 == __mbt_aa_27222) { panic("assert_eq failed at sheet_focus_wbtest.mbt:205") } }
+  { let __mbt_aa_27223 = t.ime().0; if __mbt_aa_27223 { panic("assertion failed at sheet_focus_wbtest.mbt:206: expected false") } }
   t.set_ime_inset(0.0)
   t.resize_next(390.0, 844.0)
   sheet_rested(t, "sf-present")
-  { let __mbt_aa_27186 = t.find("常用搭配") is Option::None; if !(__mbt_aa_27186) { panic("assertion failed at sheet_focus_wbtest.mbt:210: expected true") } }
-  { let __mbt_aa_27187 = t.ime().0; if !(__mbt_aa_27187) { panic("assertion failed at sheet_focus_wbtest.mbt:211: expected true") } }
+  { let __mbt_aa_27224 = t.find("常用搭配") is Option::None; if !(__mbt_aa_27224) { panic("assertion failed at sheet_focus_wbtest.mbt:210: expected true") } }
+  { let __mbt_aa_27225 = t.ime().0; if !(__mbt_aa_27225) { panic("assertion failed at sheet_focus_wbtest.mbt:211: expected true") } }
 }
 
 ///|
@@ -236,11 +236,11 @@ test "小屏 touch: a node sheet (上下文) dismissed over a focused message fi
   card_over_field(t, "字")
   t.tap_text("上下文")
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_27188 = t.find("清空上下文") is Some(_); if !(__mbt_aa_27188) { panic("assertion failed at sheet_focus_wbtest.mbt:220: expected true") } }
-  { let __mbt_aa_27189 = t.ime().0; if __mbt_aa_27189 { panic("assertion failed at sheet_focus_wbtest.mbt:221: expected false") } }
+  { let __mbt_aa_27226 = t.find("清空上下文") is Some(_); if !(__mbt_aa_27226) { panic("assertion failed at sheet_focus_wbtest.mbt:220: expected true") } }
+  { let __mbt_aa_27227 = t.ime().0; if __mbt_aa_27227 { panic("assertion failed at sheet_focus_wbtest.mbt:221: expected false") } }
   t.tap(195.0, 20.0)
-  { let __mbt_aa_27190 = t.find("清空上下文") is Some(_); let __mbt_aa_27191 : String = "node sheet still sinking"; if !(__mbt_aa_27190) { panic("assertion failed at sheet_focus_wbtest.mbt:223: " + __mbt_aa_27191) } }
-  { let __mbt_aa_27192 = t.ime().0; let __mbt_aa_27193 : String = "node sheet holds keyboard off while sinking"; if __mbt_aa_27192 { panic("assertion failed at sheet_focus_wbtest.mbt:224: " + __mbt_aa_27193) } }
+  { let __mbt_aa_27228 = t.find("清空上下文") is Some(_); let __mbt_aa_27229 : String = "node sheet still sinking"; if !(__mbt_aa_27228) { panic("assertion failed at sheet_focus_wbtest.mbt:223: " + __mbt_aa_27229) } }
+  { let __mbt_aa_27230 = t.ime().0; let __mbt_aa_27231 : String = "node sheet holds keyboard off while sinking"; if __mbt_aa_27230 { panic("assertion failed at sheet_focus_wbtest.mbt:224: " + __mbt_aa_27231) } }
   let early_ime = mbt_compat::ref_new(0)
   t.each_frame(Some(fn() {
     if t.find("清空上下文") is Some(_) && t.ime().0 {
@@ -249,9 +249,9 @@ test "小屏 touch: a node sheet (上下文) dismissed over a focused message fi
   }))
   sheet_rested(t, "sf-present")
   t.each_frame(Option::None)
-  { let __mbt_aa_27194 = early_ime.v; let __mbt_aa_27195 = 0; if !(__mbt_aa_27194 == __mbt_aa_27195) { panic("assert_eq failed at sheet_focus_wbtest.mbt:233") } }
-  { let __mbt_aa_27196 = t.find("清空上下文") is Option::None; if !(__mbt_aa_27196) { panic("assertion failed at sheet_focus_wbtest.mbt:234: expected true") } }
-  { let __mbt_aa_27197 = focus_state(t); let __mbt_aa_27198 = ("TextField 发消息", true, "字"); if !(__mbt_aa_27197 == __mbt_aa_27198) { panic("assert_eq failed at sheet_focus_wbtest.mbt:235") } }
+  { let __mbt_aa_27232 = early_ime.v; let __mbt_aa_27233 = 0; if !(__mbt_aa_27232 == __mbt_aa_27233) { panic("assert_eq failed at sheet_focus_wbtest.mbt:233") } }
+  { let __mbt_aa_27234 = t.find("清空上下文") is Option::None; if !(__mbt_aa_27234) { panic("assertion failed at sheet_focus_wbtest.mbt:234: expected true") } }
+  { let __mbt_aa_27235 = focus_state(t); let __mbt_aa_27236 = ("TextField 发消息", true, "字"); if !(__mbt_aa_27235 == __mbt_aa_27236) { panic("assert_eq failed at sheet_focus_wbtest.mbt:235") } }
 }
 
 ///|
@@ -262,16 +262,16 @@ test "小屏 touch: an empty focused composer stays parked and expanded under a 
   t.tap(cx + cw / 2.0, cy + ch / 2.0)
   t.run_for(ui::move_most_ms)
   let expanded_h = mbt_compat::arr_filter(t.semantics(), fn(s) { s.role is .TextField })[0].rect.3
-  { let __mbt_aa_27199 = t.ime().0; if !(__mbt_aa_27199) { panic("assertion failed at sheet_focus_wbtest.mbt:246: expected true") } }
+  { let __mbt_aa_27237 = t.ime().0; if !(__mbt_aa_27237) { panic("assertion failed at sheet_focus_wbtest.mbt:246: expected true") } }
   // Open 新预设 dialog (a window-tree sheet_node with Unanchored focus return) over the empty focused composer.
   t.by_hand(fn() { sfpages::new_chat_ask("preset-new") })
   t.draw()
   // Run well past composer's let_go_ms: Field::parked() keeps the empty composer expanded underneath.
   t.run_for(sfpages::let_go_ms + ui::move_most_ms)
-  { let __mbt_aa_27200 = t.find("添加目录") is Some(_); let __mbt_aa_27201 : String = "预设 node sheet open"; if !(__mbt_aa_27200) { panic("assertion failed at sheet_focus_wbtest.mbt:252: " + __mbt_aa_27201) } }
-  { let __mbt_aa_27202 = t.ime().0; let __mbt_aa_27203 : String = "touch node sheet does not auto-raise keyboard"; if __mbt_aa_27202 { panic("assertion failed at sheet_focus_wbtest.mbt:253: " + __mbt_aa_27203) } }
+  { let __mbt_aa_27238 = t.find("添加目录") is Some(_); let __mbt_aa_27239 : String = "预设 node sheet open"; if !(__mbt_aa_27238) { panic("assertion failed at sheet_focus_wbtest.mbt:252: " + __mbt_aa_27239) } }
+  { let __mbt_aa_27240 = t.ime().0; let __mbt_aa_27241 : String = "touch node sheet does not auto-raise keyboard"; if __mbt_aa_27240 { panic("assertion failed at sheet_focus_wbtest.mbt:253: " + __mbt_aa_27241) } }
   let under_h = mbt_compat::arr_filter(t.semantics(), fn(s) { s.role is .TextField })[0].rect.3
-  { let __mbt_aa_27204 = (under_h - expanded_h).abs() < 1.0; let __mbt_aa_27205 : String = "empty composer stayed expanded (\{mbt_compat::double_to_string(under_h)} vs \{mbt_compat::double_to_string(expanded_h)})"; if !(__mbt_aa_27204) { panic("assertion failed at sheet_focus_wbtest.mbt:255: " + __mbt_aa_27205) } }
+  { let __mbt_aa_27242 = (under_h - expanded_h).abs() < 1.0; let __mbt_aa_27243 : String = "empty composer stayed expanded (\{mbt_compat::double_to_string(under_h)} vs \{mbt_compat::double_to_string(expanded_h)})"; if !(__mbt_aa_27242) { panic("assertion failed at sheet_focus_wbtest.mbt:255: " + __mbt_aa_27243) } }
   // Backdrop tap: node sheet sinks while holding IME off, and the composer height never jumps on any frame.
   t.tap(195.0, 20.0)
   let jumped = mbt_compat::ref_new(0)
@@ -287,7 +287,7 @@ test "小屏 touch: an empty focused composer stays parked and expanded under a 
   }))
   sheet_rested(t, "sf-present")
   t.each_frame(Option::None)
-  { let __mbt_aa_27206 = (jumped.v, early_ime.v); let __mbt_aa_27207 = (0, 0); if !(__mbt_aa_27206 == __mbt_aa_27207) { panic("assert_eq failed at sheet_focus_wbtest.mbt:271") } }
-  { let __mbt_aa_27208 = t.find("添加目录") is Option::None; if !(__mbt_aa_27208) { panic("assertion failed at sheet_focus_wbtest.mbt:272: expected true") } }
-  { let __mbt_aa_27209 = t.ime().0; let __mbt_aa_27210 : String = "composer's keyboard restored once 预设 node sheet is gone"; if !(__mbt_aa_27209) { panic("assertion failed at sheet_focus_wbtest.mbt:273: " + __mbt_aa_27210) } }
+  { let __mbt_aa_27244 = (jumped.v, early_ime.v); let __mbt_aa_27245 = (0, 0); if !(__mbt_aa_27244 == __mbt_aa_27245) { panic("assert_eq failed at sheet_focus_wbtest.mbt:271") } }
+  { let __mbt_aa_27246 = t.find("添加目录") is Option::None; if !(__mbt_aa_27246) { panic("assertion failed at sheet_focus_wbtest.mbt:272: expected true") } }
+  { let __mbt_aa_27247 = t.ime().0; let __mbt_aa_27248 : String = "composer's keyboard restored once 预设 node sheet is gone"; if !(__mbt_aa_27247) { panic("assertion failed at sheet_focus_wbtest.mbt:273: " + __mbt_aa_27248) } }
 }

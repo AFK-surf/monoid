@@ -37,7 +37,7 @@ fn elsewhere_chat(e : mbt_compat::MbtJson) -> ui::Tester {
     let o = m.copy()
     o.set("messages", mbt_compat::MbtJson::Array(all))
     o.set("askClear", mbt_compat::MbtJson::False)
-    { let __mbt_su_b_13099 : sfbase::Topic = tp; sfbase::Topic::{ value: Some(mbt_compat::MbtJson::Object(o)), error: __mbt_su_b_13099.error, version: __mbt_su_b_13099.version } }
+    { let __mbt_su_b_13137 : sfbase::Topic = tp; sfbase::Topic::{ value: Some(mbt_compat::MbtJson::Object(o)), error: __mbt_su_b_13137.error, version: __mbt_su_b_13137.version } }
   })
 }
 
@@ -54,14 +54,14 @@ fn elsewhere_said(failed? : Bool, received? : Bool, url? : String) -> mbt_compat
 test "what an agent said in a Slack thread instead of the chat: its words as its message, 发送到 and the thread after its name" {
   let t = elsewhere_chat(elsewhere_said())
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_13100 = t.find("安装包签名已经核对完了") is Some(_); if !(__mbt_aa_13100) { panic("assertion failed at elsewhere_wbtest.mbt:44: expected true") } }
+  { let __mbt_aa_13138 = t.find("安装包签名已经核对完了") is Some(_); if !(__mbt_aa_13138) { panic("assertion failed at elsewhere_wbtest.mbt:44: expected true") } }
   let (_, wy) = mbt_compat::opt_unwrap(t.find("安装包签名已经核对完了"))
   let (rx, ry) = mbt_compat::opt_unwrap(t.find("发送到"))
   let (px, py) = mbt_compat::opt_unwrap(t.find("星火#发布"))
   // (its route on its head's line, over its words; the place after 发送到)
-  { let __mbt_aa_13101 = ry < wy && (py - ry).abs() < 4.0 && px > rx; let __mbt_aa_13102 : String = "\{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = (rx, ry); mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1))]) })} \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = (px, py); mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1))]) })} \{mbt_compat::double_to_string(wy)}"; if !(__mbt_aa_13101) { panic("assertion failed at elsewhere_wbtest.mbt:49: " + __mbt_aa_13102) } }
-  { let __mbt_aa_13103 = t.find("发送失败") is Option::None; if !(__mbt_aa_13103) { panic("assertion failed at elsewhere_wbtest.mbt:50: expected true") } }
-  { let __mbt_aa_13104 = t.find("来自") is Option::None; if !(__mbt_aa_13104) { panic("assertion failed at elsewhere_wbtest.mbt:51: expected true") } }
+  { let __mbt_aa_13139 = ry < wy && (py - ry).abs() < 4.0 && px > rx; let __mbt_aa_13140 : String = "\{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = (rx, ry); mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1))]) })} \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = (px, py); mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1))]) })} \{mbt_compat::double_to_string(wy)}"; if !(__mbt_aa_13139) { panic("assertion failed at elsewhere_wbtest.mbt:49: " + __mbt_aa_13140) } }
+  { let __mbt_aa_13141 = t.find("发送失败") is Option::None; if !(__mbt_aa_13141) { panic("assertion failed at elsewhere_wbtest.mbt:50: expected true") } }
+  { let __mbt_aa_13142 = t.find("来自") is Option::None; if !(__mbt_aa_13142) { panic("assertion failed at elsewhere_wbtest.mbt:51: expected true") } }
 }
 
 ///|
@@ -74,12 +74,12 @@ test "what failed to go to Slack says 发送失败 after where it was for" {
       match t.find("发送失败") {
         Some((fx, fy)) => {
 
-          { let __mbt_aa_13107 = fx > px && (fy - py).abs() < 4.0; let __mbt_aa_13108 : String = "\{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = (px, py); mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1))]) })} \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = (fx, fy); mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1))]) })}"; if !(__mbt_aa_13107) { panic("assertion failed at elsewhere_wbtest.mbt:60: " + __mbt_aa_13108) } }
+          { let __mbt_aa_13145 = fx > px && (fy - py).abs() < 4.0; let __mbt_aa_13146 : String = "\{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = (px, py); mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1))]) })} \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = (fx, fy); mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1))]) })}"; if !(__mbt_aa_13145) { panic("assertion failed at elsewhere_wbtest.mbt:60: " + __mbt_aa_13146) } }
         }
-        _ => { { let __mbt_aa_13106 = "no 发送失败: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = mbt_compat::arr_map(t.words(), fn(w) { w.0 }); let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; panic("abort: fail at elsewhere_wbtest.mbt:59: " + __mbt_aa_13106) } }
+        _ => { { let __mbt_aa_13144 = "no 发送失败: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = mbt_compat::arr_map(t.words(), fn(w) { w.0 }); let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; panic("abort: fail at elsewhere_wbtest.mbt:59: " + __mbt_aa_13144) } }
       }
     }
-    _ => { { let __mbt_aa_13105 = "no place: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = mbt_compat::arr_map(t.words(), fn(w) { w.0 }); let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; panic("abort: fail at elsewhere_wbtest.mbt:58: " + __mbt_aa_13105) } }
+    _ => { { let __mbt_aa_13143 = "no place: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = mbt_compat::arr_map(t.words(), fn(w) { w.0 }); let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; panic("abort: fail at elsewhere_wbtest.mbt:58: " + __mbt_aa_13143) } }
   }
 }
 
@@ -87,9 +87,9 @@ test "what failed to go to Slack says 发送失败 after where it was for" {
 test "a person's message in the Slack thread the chat was given says 来自 and the thread, not 发送到" {
   let t = elsewhere_chat(elsewhere_said(received=true))
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_13109 = t.find("来自") is Some(_); if !(__mbt_aa_13109) { panic("assertion failed at elsewhere_wbtest.mbt:67: expected true") } }
-  { let __mbt_aa_13110 = t.find("发送到") is Option::None; if !(__mbt_aa_13110) { panic("assertion failed at elsewhere_wbtest.mbt:68: expected true") } }
-  { let __mbt_aa_13111 = t.find("星火#发布") is Some(_); if !(__mbt_aa_13111) { panic("assertion failed at elsewhere_wbtest.mbt:69: expected true") } }
+  { let __mbt_aa_13147 = t.find("来自") is Some(_); if !(__mbt_aa_13147) { panic("assertion failed at elsewhere_wbtest.mbt:67: expected true") } }
+  { let __mbt_aa_13148 = t.find("发送到") is Option::None; if !(__mbt_aa_13148) { panic("assertion failed at elsewhere_wbtest.mbt:68: expected true") } }
+  { let __mbt_aa_13149 = t.find("星火#发布") is Some(_); if !(__mbt_aa_13149) { panic("assertion failed at elsewhere_wbtest.mbt:69: expected true") } }
 }
 
 ///|
@@ -102,14 +102,14 @@ test "the thread named after 发送到 pressed opens it where it has its link; w
 
       t.tap_text("星火#发布")
       t.draw()
-      { let __mbt_aa_13113 = t.opened().contains(url); let __mbt_aa_13114 : String = "\{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = t.opened(); let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_13113) { panic("assertion failed at elsewhere_wbtest.mbt:80: " + __mbt_aa_13114) } }
+      { let __mbt_aa_13151 = t.opened().contains(url); let __mbt_aa_13152 : String = "\{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = t.opened(); let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_13151) { panic("assertion failed at elsewhere_wbtest.mbt:80: " + __mbt_aa_13152) } }
       let t = elsewhere_chat(elsewhere_said())
       t.run_for(ui::move_most_ms)
       t.tap_text("星火#发布")
       t.draw()
-      { let __mbt_aa_13115 = t.opened().is_empty(); let __mbt_aa_13116 : String = "\{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = t.opened(); let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_13115) { panic("assertion failed at elsewhere_wbtest.mbt:85: " + __mbt_aa_13116) } }
+      { let __mbt_aa_13153 = t.opened().is_empty(); let __mbt_aa_13154 : String = "\{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = t.opened(); let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_13153) { panic("assertion failed at elsewhere_wbtest.mbt:85: " + __mbt_aa_13154) } }
     }
-    _ => { { let __mbt_aa_13112 = "no place: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = mbt_compat::arr_map(t.words(), fn(w) { w.0 }); let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; panic("abort: fail at elsewhere_wbtest.mbt:77: " + __mbt_aa_13112) } }
+    _ => { { let __mbt_aa_13150 = "no place: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = mbt_compat::arr_map(t.words(), fn(w) { w.0 }); let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; panic("abort: fail at elsewhere_wbtest.mbt:77: " + __mbt_aa_13150) } }
   }
 }
 
@@ -128,27 +128,27 @@ test "its time pressed says when it was, and pressed again how long ago" {
   match t.find("3 分钟前") {
     Some((x, y)) => {
 
-      { let __mbt_aa_13118 = t.find("2026-11-11 21:04") is Option::None; let __mbt_aa_13119 : String = "\{mbt_compat::double_to_string(x)}"; if !(__mbt_aa_13118) { panic("assertion failed at elsewhere_wbtest.mbt:101: " + __mbt_aa_13119) } }
+      { let __mbt_aa_13156 = t.find("2026-11-11 21:04") is Option::None; let __mbt_aa_13157 : String = "\{mbt_compat::double_to_string(x)}"; if !(__mbt_aa_13156) { panic("assertion failed at elsewhere_wbtest.mbt:101: " + __mbt_aa_13157) } }
       t.tap_text("3 分钟前")
       t.run_for(ui::move_most_ms)
       match t.find("2026-11-11 21:04") {
         Some((_, ay)) => {
 
-          { let __mbt_aa_13121 = (ay - y).abs() < 4.0; let __mbt_aa_13122 : String = "\{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = (y, ay); mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1))]) })}"; if !(__mbt_aa_13121) { panic("assertion failed at elsewhere_wbtest.mbt:105: " + __mbt_aa_13122) } }
+          { let __mbt_aa_13159 = (ay - y).abs() < 4.0; let __mbt_aa_13160 : String = "\{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = (y, ay); mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1))]) })}"; if !(__mbt_aa_13159) { panic("assertion failed at elsewhere_wbtest.mbt:105: " + __mbt_aa_13160) } }
           t.tap_text("2026-11-11 21:04")
           t.run_for(ui::move_most_ms)
           match t.find("3 分钟前") {
             Some((_, by)) => {
 
-              { let __mbt_aa_13124 = (by - y).abs() < 4.0; let __mbt_aa_13125 : String = "\{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = (y, by); mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1))]) })}"; if !(__mbt_aa_13124) { panic("assertion failed at elsewhere_wbtest.mbt:109: " + __mbt_aa_13125) } }
+              { let __mbt_aa_13162 = (by - y).abs() < 4.0; let __mbt_aa_13163 : String = "\{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = (y, by); mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1))]) })}"; if !(__mbt_aa_13162) { panic("assertion failed at elsewhere_wbtest.mbt:109: " + __mbt_aa_13163) } }
             }
-            _ => { { let __mbt_aa_13123 = "not how long ago: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = mbt_compat::arr_map(t.words(), fn(w) { w.0 }); let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; panic("abort: fail at elsewhere_wbtest.mbt:108: " + __mbt_aa_13123) } }
+            _ => { { let __mbt_aa_13161 = "not how long ago: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = mbt_compat::arr_map(t.words(), fn(w) { w.0 }); let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; panic("abort: fail at elsewhere_wbtest.mbt:108: " + __mbt_aa_13161) } }
           }
         }
-        _ => { { let __mbt_aa_13120 = "not when: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = mbt_compat::arr_map(t.words(), fn(w) { w.0 }); let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; panic("abort: fail at elsewhere_wbtest.mbt:104: " + __mbt_aa_13120) } }
+        _ => { { let __mbt_aa_13158 = "not when: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = mbt_compat::arr_map(t.words(), fn(w) { w.0 }); let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; panic("abort: fail at elsewhere_wbtest.mbt:104: " + __mbt_aa_13158) } }
       }
     }
-    _ => { { let __mbt_aa_13117 = "no time: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = mbt_compat::arr_map(t.words(), fn(w) { w.0 }); let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; panic("abort: fail at elsewhere_wbtest.mbt:100: " + __mbt_aa_13117) } }
+    _ => { { let __mbt_aa_13155 = "no time: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = mbt_compat::arr_map(t.words(), fn(w) { w.0 }); let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; panic("abort: fail at elsewhere_wbtest.mbt:100: " + __mbt_aa_13155) } }
   }
 }
 
@@ -164,8 +164,8 @@ test "a Comma Task named after 发送到 pressed opens its app link on macOS/iOS
 
       t.tap_text("Comma")
       t.draw()
-      { let __mbt_aa_13127 = t.opened().contains(app); let __mbt_aa_13128 : String = "\{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = t.opened(); let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_13127) { panic("assertion failed at elsewhere_wbtest.mbt:129: " + __mbt_aa_13128) } }
+      { let __mbt_aa_13165 = t.opened().contains(app); let __mbt_aa_13166 : String = "\{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = t.opened(); let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_13165) { panic("assertion failed at elsewhere_wbtest.mbt:129: " + __mbt_aa_13166) } }
     }
-    _ => { { let __mbt_aa_13126 = "no Comma place: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = mbt_compat::arr_map(t.words(), fn(w) { w.0 }); let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; panic("abort: fail at elsewhere_wbtest.mbt:126: " + __mbt_aa_13126) } }
+    _ => { { let __mbt_aa_13164 = "no Comma place: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = mbt_compat::arr_map(t.words(), fn(w) { w.0 }); let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; panic("abort: fail at elsewhere_wbtest.mbt:126: " + __mbt_aa_13164) } }
   }
 }

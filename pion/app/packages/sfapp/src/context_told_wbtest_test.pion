@@ -27,7 +27,7 @@ fn context_dismissed(how : (ui::Tester, Double) -> Unit) -> Array[Bool] {
   let t = wide_tester([], mode="chat")
   for _ in 0..<12 {
     match t.run_rects("example.com/review/42") {
-      __mbt_ap_9942 => if __mbt_ap_9942.length() >= 1 { let __mbt_el_9944 = __mbt_ap_9942[0]; match (match __mbt_el_9944 { (_, y, _, _) => if (y > 100.0 && y < 600.0) { Option::Some(y) } else { Option::None }, _ => Option::None }) { Option::Some(y) => break, Option::None => match __mbt_ap_9942 { _ => t.wheel(900.0, 400.0, -200.0) } } } else { match __mbt_ap_9942 { _ => t.wheel(900.0, 400.0, -200.0) } }
+      __mbt_ap_9980 => if __mbt_ap_9980.length() >= 1 { let __mbt_el_9982 = __mbt_ap_9980[0]; match (match __mbt_el_9982 { (_, y, _, _) => if (y > 100.0 && y < 600.0) { Option::Some(y) } else { Option::None }, _ => Option::None }) { Option::Some(y) => break, Option::None => match __mbt_ap_9980 { _ => t.wheel(900.0, 400.0, -200.0) } } } else { match __mbt_ap_9980 { _ => t.wheel(900.0, 400.0, -200.0) } }
     }
   }
   let (x, y, w, h) = words_rect(t, "第二屏的插画")
@@ -46,13 +46,13 @@ fn context_dismissed(how : (ui::Tester, Double) -> Unit) -> Array[Bool] {
   seen.push(open())
   t.draw()
   seen.push(open())
-  { let __mbt_aa_9945 = shown; let __mbt_aa_9946 : String = "its menu shown: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = seen; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf((__mbt_dbg_a_0[__mbt_dbg_i_0]).to_string())); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_9945) { panic("assertion failed at context_told_wbtest.mbt:33: " + __mbt_aa_9946) } }
+  { let __mbt_aa_9983 = shown; let __mbt_aa_9984 : String = "its menu shown: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = seen; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf((__mbt_dbg_a_0[__mbt_dbg_i_0]).to_string())); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_9983) { panic("assertion failed at context_told_wbtest.mbt:33: " + __mbt_aa_9984) } }
   seen
 }
 
 ///|
 test "大屏: a right click's menu in a chat dismissed by Escape: closed as the key is taken; the frame after closes nothing more, opened again its own" {
-  { let __mbt_aa_9947 = context_dismissed(fn(t, _) { t.key_told(ui::key_escape, 0, t.time()) }); let __mbt_aa_9948 = [true, false, false, true, true]; if !(__mbt_aa_9947 == __mbt_aa_9948) { panic("assert_eq failed at context_told_wbtest.mbt:39") } }
+  { let __mbt_aa_9985 = context_dismissed(fn(t, _) { t.key_told(ui::key_escape, 0, t.time()) }); let __mbt_aa_9986 = [true, false, false, true, true]; if !(__mbt_aa_9985 == __mbt_aa_9986) { panic("assert_eq failed at context_told_wbtest.mbt:39") } }
 }
 
 ///|
@@ -63,7 +63,7 @@ test "大屏: a right click's menu in a chat dismissed by a press beside it: clo
     down.push(sfdesk::context.open)
     t.touch_at(2, 600.0, beside, t.time())
   })
-  { let __mbt_aa_9949 = (down, seen); let __mbt_aa_9950 = ([false], [true, false, false, true, true]); if !(__mbt_aa_9949 == __mbt_aa_9950) { panic("assert_eq failed at context_told_wbtest.mbt:50") } }
+  { let __mbt_aa_9987 = (down, seen); let __mbt_aa_9988 = ([false], [true, false, false, true, true]); if !(__mbt_aa_9987 == __mbt_aa_9988) { panic("assert_eq failed at context_told_wbtest.mbt:50") } }
 }
 
 ///|
@@ -72,7 +72,7 @@ test "大屏聊天页与右侧执行历史面板同开：从左栏消息拖入�
   t.run_for(ui::move_most_ms)
   for _ in 0..<12 {
     match t.run_rects("example.com/review/42") {
-      __mbt_ap_9951 => if __mbt_ap_9951.length() >= 1 { let __mbt_el_9953 = __mbt_ap_9951[0]; match (match __mbt_el_9953 { (_, y, _, _) => if (y > 100.0 && y < 600.0) { Option::Some(y) } else { Option::None }, _ => Option::None }) { Option::Some(y) => break, Option::None => match __mbt_ap_9951 { _ => t.wheel(500.0, 400.0, -200.0) } } } else { match __mbt_ap_9951 { _ => t.wheel(500.0, 400.0, -200.0) } }
+      __mbt_ap_9989 => if __mbt_ap_9989.length() >= 1 { let __mbt_el_9991 = __mbt_ap_9989[0]; match (match __mbt_el_9991 { (_, y, _, _) => if (y > 100.0 && y < 600.0) { Option::Some(y) } else { Option::None }, _ => Option::None }) { Option::Some(y) => break, Option::None => match __mbt_ap_9989 { _ => t.wheel(500.0, 400.0, -200.0) } } } else { match __mbt_ap_9989 { _ => t.wheel(500.0, 400.0, -200.0) } }
     }
   }
   t.run_for(ui::move_most_ms)
@@ -91,21 +91,21 @@ test "大屏聊天页与右侧执行历史面板同开：从左栏消息拖入�
       t.drag(lx + 2.0, ly + lh / 2.0, rx + rw / 2.0, ry + rh / 2.0)
       t.run_for(ui::move_most_ms)
       let picked = t.ctx().selected_text()
-      { let __mbt_aa_9955 = picked != ""; let __mbt_aa_9956 : String = "expected selection in left chat starting from 第二屏的插画"; if !(__mbt_aa_9955) { panic("assertion failed at context_told_wbtest.mbt:77: " + __mbt_aa_9956) } }
-      { let __mbt_aa_9957 = !picked.contains(rtxt); let __mbt_aa_9958 : String = "selection leaked into right history panel (\{rtxt}): \{picked}"; if !(__mbt_aa_9957) { panic("assertion failed at context_told_wbtest.mbt:78: " + __mbt_aa_9958) } }
+      { let __mbt_aa_9993 = picked != ""; let __mbt_aa_9994 : String = "expected selection in left chat starting from 第二屏的插画"; if !(__mbt_aa_9993) { panic("assertion failed at context_told_wbtest.mbt:77: " + __mbt_aa_9994) } }
+      { let __mbt_aa_9995 = !picked.contains(rtxt); let __mbt_aa_9996 : String = "selection leaked into right history panel (\{rtxt}): \{picked}"; if !(__mbt_aa_9995) { panic("assertion failed at context_told_wbtest.mbt:78: " + __mbt_aa_9996) } }
       // No 引用 pill may appear over the right panel (x > 800)
       for w in t.words() {
         if w.0 == "引用" {
-          { let __mbt_aa_9959 = w.1 < 800.0; let __mbt_aa_9960 : String = "引用 pill floated over right panel at x=\{mbt_compat::double_to_string(w.1)}"; if !(__mbt_aa_9959) { panic("assertion failed at context_told_wbtest.mbt:82: " + __mbt_aa_9960) } }
+          { let __mbt_aa_9997 = w.1 < 800.0; let __mbt_aa_9998 : String = "引用 pill floated over right panel at x=\{mbt_compat::double_to_string(w.1)}"; if !(__mbt_aa_9997) { panic("assertion failed at context_told_wbtest.mbt:82: " + __mbt_aa_9998) } }
         }
       }
       // 2. Right-click inside the right panel while left chat has selection: must NOT offer 复制 of left pane's words
       t.right_click(rx + rw / 2.0, ry + rh / 2.0)
       t.frame()
-      { let __mbt_aa_9961 = t.find("复制") is Option::None; let __mbt_aa_9962 : String = "right-clicking right panel offered 复制 for left chat selection: words=\{sfdesk::context.words}"; if !(__mbt_aa_9961) { panic("assertion failed at context_told_wbtest.mbt:88: " + __mbt_aa_9962) } }
-      { let __mbt_aa_9963 = sfdesk::context.words; let __mbt_aa_9964 = ""; if !(__mbt_aa_9963 == __mbt_aa_9964) { panic("assert_eq failed at context_told_wbtest.mbt:89") } }
+      { let __mbt_aa_9999 = t.find("复制") is Option::None; let __mbt_aa_10000 : String = "right-clicking right panel offered 复制 for left chat selection: words=\{sfdesk::context.words}"; if !(__mbt_aa_9999) { panic("assertion failed at context_told_wbtest.mbt:88: " + __mbt_aa_10000) } }
+      { let __mbt_aa_10001 = sfdesk::context.words; let __mbt_aa_10002 = ""; if !(__mbt_aa_10001 == __mbt_aa_10002) { panic("assert_eq failed at context_told_wbtest.mbt:89") } }
     }
-    _ => { { let __mbt_aa_9954 = "no right history word found: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = mbt_compat::arr_map(words, fn(w) { (w.0, w.1, w.2) }); let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push({ let __mbt_dbg_t_1 = __mbt_dbg_a_0[__mbt_dbg_i_0]; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_t_1.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.2))]) }); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; panic("abort: fail at context_told_wbtest.mbt:72: " + __mbt_aa_9954) } }
+    _ => { { let __mbt_aa_9992 = "no right history word found: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = mbt_compat::arr_map(words, fn(w) { (w.0, w.1, w.2) }); let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push({ let __mbt_dbg_t_1 = __mbt_dbg_a_0[__mbt_dbg_i_0]; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_t_1.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.2))]) }); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; panic("abort: fail at context_told_wbtest.mbt:72: " + __mbt_aa_9992) } }
   }
 }
 
@@ -115,7 +115,7 @@ test "大屏: 划词浮条并列「引用 | 分享图」，右键菜单与浮条
   t.run_for(ui::move_most_ms)
   for _ in 0..<12 {
     match t.run_rects("example.com/review/42") {
-      __mbt_ap_9965 => if __mbt_ap_9965.length() >= 1 { let __mbt_el_9967 = __mbt_ap_9965[0]; match (match __mbt_el_9967 { (_, y, _, _) => if (y > 100.0 && y < 600.0) { Option::Some(y) } else { Option::None }, _ => Option::None }) { Option::Some(y) => break, Option::None => match __mbt_ap_9965 { _ => t.wheel(900.0, 400.0, -200.0) } } } else { match __mbt_ap_9965 { _ => t.wheel(900.0, 400.0, -200.0) } }
+      __mbt_ap_10003 => if __mbt_ap_10003.length() >= 1 { let __mbt_el_10005 = __mbt_ap_10003[0]; match (match __mbt_el_10005 { (_, y, _, _) => if (y > 100.0 && y < 600.0) { Option::Some(y) } else { Option::None }, _ => Option::None }) { Option::Some(y) => break, Option::None => match __mbt_ap_10003 { _ => t.wheel(900.0, 400.0, -200.0) } } } else { match __mbt_ap_10003 { _ => t.wheel(900.0, 400.0, -200.0) } }
     }
   }
   t.run_for(ui::move_most_ms)
@@ -123,49 +123,49 @@ test "大屏: 划词浮条并列「引用 | 分享图」，右键菜单与浮条
   // 0. Right-clicking message without selection shows ONLY whole-message items (no 分享为图片).
   t.right_click(x + w / 2.0, y + h / 2.0)
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_9968 = t.find("复制消息") is Some(_); let __mbt_aa_9969 : String = "expected 复制消息 when right-clicking without selection"; if !(__mbt_aa_9968) { panic("assertion failed at context_told_wbtest.mbt:107: " + __mbt_aa_9969) } }
-  { let __mbt_aa_9970 = t.find("多选") is Some(_); let __mbt_aa_9971 : String = "expected 多选 when right-clicking without selection"; if !(__mbt_aa_9970) { panic("assertion failed at context_told_wbtest.mbt:108: " + __mbt_aa_9971) } }
-  { let __mbt_aa_9972 = t.find("分享为图片") is Option::None; let __mbt_aa_9973 : String = "expected no 分享为图片 when right-clicking without selection"; if !(__mbt_aa_9972) { panic("assertion failed at context_told_wbtest.mbt:109: " + __mbt_aa_9973) } }
+  { let __mbt_aa_10006 = t.find("复制消息") is Some(_); let __mbt_aa_10007 : String = "expected 复制消息 when right-clicking without selection"; if !(__mbt_aa_10006) { panic("assertion failed at context_told_wbtest.mbt:107: " + __mbt_aa_10007) } }
+  { let __mbt_aa_10008 = t.find("多选") is Some(_); let __mbt_aa_10009 : String = "expected 多选 when right-clicking without selection"; if !(__mbt_aa_10008) { panic("assertion failed at context_told_wbtest.mbt:108: " + __mbt_aa_10009) } }
+  { let __mbt_aa_10010 = t.find("分享为图片") is Option::None; let __mbt_aa_10011 : String = "expected no 分享为图片 when right-clicking without selection"; if !(__mbt_aa_10010) { panic("assertion failed at context_told_wbtest.mbt:109: " + __mbt_aa_10011) } }
   t.key_told(ui::key_escape, 0, t.time())
   t.run_for(ui::move_most_ms)
   // 1. Drag-selecting text shows the floating pill with both 引用 and 分享图; clicking 分享图 opens the card directly.
   t.drag(x + 2.0, y + h / 2.0, x + w - 2.0, y + h / 2.0)
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_9974 = t.find("引用") is Some(_); let __mbt_aa_9975 : String = "expected 引用 on floating selection pill"; if !(__mbt_aa_9974) { panic("assertion failed at context_told_wbtest.mbt:115: " + __mbt_aa_9975) } }
-  { let __mbt_aa_9976 = t.find("分享图") is Some(_); let __mbt_aa_9977 : String = "expected 分享图 on floating selection pill"; if !(__mbt_aa_9976) { panic("assertion failed at context_told_wbtest.mbt:116: " + __mbt_aa_9977) } }
+  { let __mbt_aa_10012 = t.find("引用") is Some(_); let __mbt_aa_10013 : String = "expected 引用 on floating selection pill"; if !(__mbt_aa_10012) { panic("assertion failed at context_told_wbtest.mbt:115: " + __mbt_aa_10013) } }
+  { let __mbt_aa_10014 = t.find("分享图") is Some(_); let __mbt_aa_10015 : String = "expected 分享图 on floating selection pill"; if !(__mbt_aa_10014) { panic("assertion failed at context_told_wbtest.mbt:116: " + __mbt_aa_10015) } }
   t.tap_text("分享图")
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_9978 = t.find("保存图片") is Some(_); let __mbt_aa_9979 : String = "expected share card stage opened from floating pill 分享图"; if !(__mbt_aa_9978) { panic("assertion failed at context_told_wbtest.mbt:119: " + __mbt_aa_9979) } }
-  { let __mbt_aa_9980 = t.audit(); if !(__mbt_aa_9980 == []) { panic("assert_eq failed at context_told_wbtest.mbt:120") } }
+  { let __mbt_aa_10016 = t.find("保存图片") is Some(_); let __mbt_aa_10017 : String = "expected share card stage opened from floating pill 分享图"; if !(__mbt_aa_10016) { panic("assertion failed at context_told_wbtest.mbt:119: " + __mbt_aa_10017) } }
+  { let __mbt_aa_10018 = t.audit(); if !(__mbt_aa_10018 == []) { panic("assert_eq failed at context_told_wbtest.mbt:120") } }
   t.key_told(ui::key_escape, 0, t.time())
   t.run_for(ui::move_most_ms)
   // 2. Drag again, then right-click inside selection: floating pill hides, row is NOT whole-message-lit, and only 3 selection actions appear.
   t.drag(x + 2.0, y + h / 2.0, x + w - 2.0, y + h / 2.0)
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_9981 = t.find("分享图") is Some(_); let __mbt_aa_9982 : String = "expected floating pill 分享图 before right-click"; if !(__mbt_aa_9981) { panic("assertion failed at context_told_wbtest.mbt:126: " + __mbt_aa_9982) } }
+  { let __mbt_aa_10019 = t.find("分享图") is Some(_); let __mbt_aa_10020 : String = "expected floating pill 分享图 before right-click"; if !(__mbt_aa_10019) { panic("assertion failed at context_told_wbtest.mbt:126: " + __mbt_aa_10020) } }
   t.right_click(x + w / 2.0, y + h / 2.0)
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_9983 = t.find("分享图") is Option::None; let __mbt_aa_9984 : String = "floating pill 分享图 must hide while right-click menu is open"; if !(__mbt_aa_9983) { panic("assertion failed at context_told_wbtest.mbt:129: " + __mbt_aa_9984) } }
-  { let __mbt_aa_9985 = sfbase::message_menu.get(); let __mbt_aa_9986 = ""; let __mbt_aa_9987 : String = "selection menu must not highlight the whole message row"; if !(__mbt_aa_9985 == __mbt_aa_9986) { panic("assert_eq failed at context_told_wbtest.mbt:130" + ": " + __mbt_aa_9987) } }
-  { let __mbt_aa_9988 = mbt_compat::arr_filter(t.words(), fn(wd) { wd.0 == "引用" }).length(); let __mbt_aa_9989 = 1; let __mbt_aa_9990 : String = "expected single 引用 inside context menu (pill hidden)"; if !(__mbt_aa_9988 == __mbt_aa_9989) { panic("assert_eq failed at context_told_wbtest.mbt:131" + ": " + __mbt_aa_9990) } }
-  { let __mbt_aa_9991 = t.find("复制") is Some(_); let __mbt_aa_9992 : String = "expected 复制 in selection context menu"; if !(__mbt_aa_9991) { panic("assertion failed at context_told_wbtest.mbt:132: " + __mbt_aa_9992) } }
-  { let __mbt_aa_9993 = t.find("分享为图片") is Some(_); let __mbt_aa_9994 : String = "expected 分享为图片 in selection context menu"; if !(__mbt_aa_9993) { panic("assertion failed at context_told_wbtest.mbt:133: " + __mbt_aa_9994) } }
+  { let __mbt_aa_10021 = t.find("分享图") is Option::None; let __mbt_aa_10022 : String = "floating pill 分享图 must hide while right-click menu is open"; if !(__mbt_aa_10021) { panic("assertion failed at context_told_wbtest.mbt:129: " + __mbt_aa_10022) } }
+  { let __mbt_aa_10023 = sfbase::message_menu.get(); let __mbt_aa_10024 = ""; let __mbt_aa_10025 : String = "selection menu must not highlight the whole message row"; if !(__mbt_aa_10023 == __mbt_aa_10024) { panic("assert_eq failed at context_told_wbtest.mbt:130" + ": " + __mbt_aa_10025) } }
+  { let __mbt_aa_10026 = mbt_compat::arr_filter(t.words(), fn(wd) { wd.0 == "引用" }).length(); let __mbt_aa_10027 = 1; let __mbt_aa_10028 : String = "expected single 引用 inside context menu (pill hidden)"; if !(__mbt_aa_10026 == __mbt_aa_10027) { panic("assert_eq failed at context_told_wbtest.mbt:131" + ": " + __mbt_aa_10028) } }
+  { let __mbt_aa_10029 = t.find("复制") is Some(_); let __mbt_aa_10030 : String = "expected 复制 in selection context menu"; if !(__mbt_aa_10029) { panic("assertion failed at context_told_wbtest.mbt:132: " + __mbt_aa_10030) } }
+  { let __mbt_aa_10031 = t.find("分享为图片") is Some(_); let __mbt_aa_10032 : String = "expected 分享为图片 in selection context menu"; if !(__mbt_aa_10031) { panic("assertion failed at context_told_wbtest.mbt:133: " + __mbt_aa_10032) } }
   // Whole-message items must NOT clutter the focused text-selection menu.
-  { let __mbt_aa_9995 = t.find("复制消息") is Option::None; let __mbt_aa_9996 : String = "expected no 复制消息 in text-selection context menu"; if !(__mbt_aa_9995) { panic("assertion failed at context_told_wbtest.mbt:135: " + __mbt_aa_9996) } }
-  { let __mbt_aa_9997 = t.find("多选") is Option::None; let __mbt_aa_9998 : String = "expected no 多选 in text-selection context menu"; if !(__mbt_aa_9997) { panic("assertion failed at context_told_wbtest.mbt:136: " + __mbt_aa_9998) } }
+  { let __mbt_aa_10033 = t.find("复制消息") is Option::None; let __mbt_aa_10034 : String = "expected no 复制消息 in text-selection context menu"; if !(__mbt_aa_10033) { panic("assertion failed at context_told_wbtest.mbt:135: " + __mbt_aa_10034) } }
+  { let __mbt_aa_10035 = t.find("多选") is Option::None; let __mbt_aa_10036 : String = "expected no 多选 in text-selection context menu"; if !(__mbt_aa_10035) { panic("assertion failed at context_told_wbtest.mbt:136: " + __mbt_aa_10036) } }
   // 2b. Dismissing the menu via Escape restores the floating pill (no stuck hidden state).
   t.key_told(ui::key_escape, 0, t.time())
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_9999 = t.find("分享图") is Some(_); let __mbt_aa_10000 : String = "floating pill 分享图 must reappear after Escape closes context menu"; if !(__mbt_aa_9999) { panic("assertion failed at context_told_wbtest.mbt:140: " + __mbt_aa_10000) } }
-  { let __mbt_aa_10001 = t.find("引用") is Some(_); let __mbt_aa_10002 : String = "floating pill 引用 must reappear after Escape closes context menu"; if !(__mbt_aa_10001) { panic("assertion failed at context_told_wbtest.mbt:141: " + __mbt_aa_10002) } }
+  { let __mbt_aa_10037 = t.find("分享图") is Some(_); let __mbt_aa_10038 : String = "floating pill 分享图 must reappear after Escape closes context menu"; if !(__mbt_aa_10037) { panic("assertion failed at context_told_wbtest.mbt:140: " + __mbt_aa_10038) } }
+  { let __mbt_aa_10039 = t.find("引用") is Some(_); let __mbt_aa_10040 : String = "floating pill 引用 must reappear after Escape closes context menu"; if !(__mbt_aa_10039) { panic("assertion failed at context_told_wbtest.mbt:141: " + __mbt_aa_10040) } }
   // 2c. Selecting text in message A, then right-clicking a DIFFERENT message B must show B's whole-message menu (never A's selection menu).
   let (bx, by, bw, bh) = words_rect(t, "改好后的样子：")
   t.right_click(bx + bw / 2.0, by + bh / 2.0)
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_10003 = t.find("复制消息") is Some(_); let __mbt_aa_10004 : String = "right-clicking another message B while A has selection must show B's 复制消息"; if !(__mbt_aa_10003) { panic("assertion failed at context_told_wbtest.mbt:146: " + __mbt_aa_10004) } }
-  { let __mbt_aa_10005 = t.find("多选") is Some(_); let __mbt_aa_10006 : String = "right-clicking another message B while A has selection must show B's 多选"; if !(__mbt_aa_10005) { panic("assertion failed at context_told_wbtest.mbt:147: " + __mbt_aa_10006) } }
-  { let __mbt_aa_10007 = t.find("分享为图片") is Option::None; let __mbt_aa_10008 : String = "right-clicking another message B must not show A's 分享为图片"; if !(__mbt_aa_10007) { panic("assertion failed at context_told_wbtest.mbt:148: " + __mbt_aa_10008) } }
-  { let __mbt_aa_10009 = sfbase::message_menu.get() != ""; let __mbt_aa_10010 : String = "whole-message menu on B should highlight B's row"; if !(__mbt_aa_10009) { panic("assertion failed at context_told_wbtest.mbt:149: " + __mbt_aa_10010) } }
+  { let __mbt_aa_10041 = t.find("复制消息") is Some(_); let __mbt_aa_10042 : String = "right-clicking another message B while A has selection must show B's 复制消息"; if !(__mbt_aa_10041) { panic("assertion failed at context_told_wbtest.mbt:146: " + __mbt_aa_10042) } }
+  { let __mbt_aa_10043 = t.find("多选") is Some(_); let __mbt_aa_10044 : String = "right-clicking another message B while A has selection must show B's 多选"; if !(__mbt_aa_10043) { panic("assertion failed at context_told_wbtest.mbt:147: " + __mbt_aa_10044) } }
+  { let __mbt_aa_10045 = t.find("分享为图片") is Option::None; let __mbt_aa_10046 : String = "right-clicking another message B must not show A's 分享为图片"; if !(__mbt_aa_10045) { panic("assertion failed at context_told_wbtest.mbt:148: " + __mbt_aa_10046) } }
+  { let __mbt_aa_10047 = sfbase::message_menu.get() != ""; let __mbt_aa_10048 : String = "whole-message menu on B should highlight B's row"; if !(__mbt_aa_10047) { panic("assertion failed at context_told_wbtest.mbt:149: " + __mbt_aa_10048) } }
   t.key_told(ui::key_escape, 0, t.time())
   t.run_for(ui::move_most_ms)
   // 2d. Right-clicking A's selection again and clicking 复制 copies selection, resets context_menu_window cleanly,
@@ -174,36 +174,36 @@ test "大屏: 划词浮条并列「引用 | 分享图」，右键菜单与浮条
   t.run_for(ui::move_most_ms)
   t.tap_text("复制")
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_10011 = t.clipboard().contains("第二屏"); let __mbt_aa_10012 : String = "expected 复制 to copy selected words"; if !(__mbt_aa_10011) { panic("assertion failed at context_told_wbtest.mbt:158: " + __mbt_aa_10012) } }
-  { let __mbt_aa_10013 = sfpages::context_menu_window.get(); let __mbt_aa_10014 : String = "context_menu_window must reset after 复制 closes menu"; if !(__mbt_aa_10013 == Option::None) { panic("assert_eq failed at context_told_wbtest.mbt:159" + ": " + __mbt_aa_10014) } }
+  { let __mbt_aa_10049 = t.clipboard().contains("第二屏"); let __mbt_aa_10050 : String = "expected 复制 to copy selected words"; if !(__mbt_aa_10049) { panic("assertion failed at context_told_wbtest.mbt:158: " + __mbt_aa_10050) } }
+  { let __mbt_aa_10051 = sfpages::context_menu_window.get(); let __mbt_aa_10052 : String = "context_menu_window must reset after 复制 closes menu"; if !(__mbt_aa_10051 == Option::None) { panic("assert_eq failed at context_told_wbtest.mbt:159" + ": " + __mbt_aa_10052) } }
   // 3. Drag A again (pill reappears cleanly), right-click A's selection and open 分享为图片.
   t.drag(x + 2.0, y + h / 2.0, x + w - 2.0, y + h / 2.0)
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_10015 = t.find("分享图") is Some(_); let __mbt_aa_10016 : String = "floating pill must appear cleanly on next selection after 复制"; if !(__mbt_aa_10015) { panic("assertion failed at context_told_wbtest.mbt:163: " + __mbt_aa_10016) } }
+  { let __mbt_aa_10053 = t.find("分享图") is Some(_); let __mbt_aa_10054 : String = "floating pill must appear cleanly on next selection after 复制"; if !(__mbt_aa_10053) { panic("assertion failed at context_told_wbtest.mbt:163: " + __mbt_aa_10054) } }
   t.right_click(x + w / 2.0, y + h / 2.0)
   t.run_for(ui::move_most_ms)
   t.tap_text("分享为图片")
   t.run_for(ui::move_most_ms)
   // Share card stage opened with Copy image & Save image buttons and zero audit faults.
-  { let __mbt_aa_10017 = t.find("复制图片") is Some(_); let __mbt_aa_10018 : String = "expected 复制图片 on excerpt share stage"; if !(__mbt_aa_10017) { panic("assertion failed at context_told_wbtest.mbt:169: " + __mbt_aa_10018) } }
-  { let __mbt_aa_10019 = t.find("保存图片") is Some(_); let __mbt_aa_10020 : String = "expected 保存图片 on excerpt share stage"; if !(__mbt_aa_10019) { panic("assertion failed at context_told_wbtest.mbt:170: " + __mbt_aa_10020) } }
-  { let __mbt_aa_10021 = t.audit(); if !(__mbt_aa_10021 == []) { panic("assert_eq failed at context_told_wbtest.mbt:171") } }
+  { let __mbt_aa_10055 = t.find("复制图片") is Some(_); let __mbt_aa_10056 : String = "expected 复制图片 on excerpt share stage"; if !(__mbt_aa_10055) { panic("assertion failed at context_told_wbtest.mbt:169: " + __mbt_aa_10056) } }
+  { let __mbt_aa_10057 = t.find("保存图片") is Some(_); let __mbt_aa_10058 : String = "expected 保存图片 on excerpt share stage"; if !(__mbt_aa_10057) { panic("assertion failed at context_told_wbtest.mbt:170: " + __mbt_aa_10058) } }
+  { let __mbt_aa_10059 = t.audit(); if !(__mbt_aa_10059 == []) { panic("assert_eq failed at context_told_wbtest.mbt:171") } }
   // Copy image triggers a take_picture shot; tapping Save immediately after while Copy is in flight must not deadlock.
   let shots_before = t.shot_drawn().length()
   t.tap_text("复制图片")
   t.tap_text("保存图片")
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_10022 = t.shot_drawn().length() > shots_before; let __mbt_aa_10023 : String = "expected 复制图片 to render PNG shot"; if !(__mbt_aa_10022) { panic("assertion failed at context_told_wbtest.mbt:177: " + __mbt_aa_10023) } }
-  { let __mbt_aa_10024 = t.find("已复制") is Some(_); let __mbt_aa_10025 : String = "expected 已复制 state/toast after copying share image"; if !(__mbt_aa_10024) { panic("assertion failed at context_told_wbtest.mbt:178: " + __mbt_aa_10025) } }
+  { let __mbt_aa_10060 = t.shot_drawn().length() > shots_before; let __mbt_aa_10061 : String = "expected 复制图片 to render PNG shot"; if !(__mbt_aa_10060) { panic("assertion failed at context_told_wbtest.mbt:177: " + __mbt_aa_10061) } }
+  { let __mbt_aa_10062 = t.find("已复制") is Some(_); let __mbt_aa_10063 : String = "expected 已复制 state/toast after copying share image"; if !(__mbt_aa_10062) { panic("assertion failed at context_told_wbtest.mbt:178: " + __mbt_aa_10063) } }
   // Save works cleanly right after Copy completes (no stuck busy state).
   let shots_after_copy = t.shot_drawn().length()
   t.tap_text("保存图片")
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_10026 = t.shot_drawn().length() > shots_after_copy; let __mbt_aa_10027 : String = "expected 保存图片 to render PNG shot after copy completes"; if !(__mbt_aa_10026) { panic("assertion failed at context_told_wbtest.mbt:183: " + __mbt_aa_10027) } }
+  { let __mbt_aa_10064 = t.shot_drawn().length() > shots_after_copy; let __mbt_aa_10065 : String = "expected 保存图片 to render PNG shot after copy completes"; if !(__mbt_aa_10064) { panic("assertion failed at context_told_wbtest.mbt:183: " + __mbt_aa_10065) } }
   // Close via Escape.
   t.key_told(ui::key_escape, 0, t.time())
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_10028 = t.find("保存图片") is Option::None; let __mbt_aa_10029 : String = "expected Escape to dismiss excerpt share stage"; if !(__mbt_aa_10028) { panic("assertion failed at context_told_wbtest.mbt:187: " + __mbt_aa_10029) } }
+  { let __mbt_aa_10066 = t.find("保存图片") is Option::None; let __mbt_aa_10067 : String = "expected Escape to dismiss excerpt share stage"; if !(__mbt_aa_10066) { panic("assertion failed at context_told_wbtest.mbt:187: " + __mbt_aa_10067) } }
 }
 
 ///|
@@ -225,11 +225,11 @@ test "大屏: 本机刚发出的消息（o: 行 key 送达后）划词右键仍�
       t.run_for(ui::move_most_ms)
       t.right_click(mx + mw / 2.0, my + mh / 2.0)
       t.run_for(ui::move_most_ms)
-      { let __mbt_aa_10031 = t.find("分享为图片") is Some(_); let __mbt_aa_10032 : String = "locally-sent delivered message (o: row key) must show 分享为图片 on selection right-click"; if !(__mbt_aa_10031) { panic("assertion failed at context_told_wbtest.mbt:207: " + __mbt_aa_10032) } }
-      { let __mbt_aa_10033 = t.find("引用") is Some(_); let __mbt_aa_10034 : String = "expected 引用 for locally-sent message selection"; if !(__mbt_aa_10033) { panic("assertion failed at context_told_wbtest.mbt:208: " + __mbt_aa_10034) } }
-      { let __mbt_aa_10035 = t.find("复制") is Some(_); let __mbt_aa_10036 : String = "expected 复制 for locally-sent message selection"; if !(__mbt_aa_10035) { panic("assertion failed at context_told_wbtest.mbt:209: " + __mbt_aa_10036) } }
-      { let __mbt_aa_10037 = t.find("复制消息") is Option::None; let __mbt_aa_10038 : String = "expected no 复制消息 when right-clicking selection on locally-sent message"; if !(__mbt_aa_10037) { panic("assertion failed at context_told_wbtest.mbt:210: " + __mbt_aa_10038) } }
-      { let __mbt_aa_10039 = sfbase::message_menu.get(); let __mbt_aa_10040 = ""; let __mbt_aa_10041 : String = "selection menu on locally-sent message must not light whole row"; if !(__mbt_aa_10039 == __mbt_aa_10040) { panic("assert_eq failed at context_told_wbtest.mbt:211" + ": " + __mbt_aa_10041) } }
+      { let __mbt_aa_10069 = t.find("分享为图片") is Some(_); let __mbt_aa_10070 : String = "locally-sent delivered message (o: row key) must show 分享为图片 on selection right-click"; if !(__mbt_aa_10069) { panic("assertion failed at context_told_wbtest.mbt:207: " + __mbt_aa_10070) } }
+      { let __mbt_aa_10071 = t.find("引用") is Some(_); let __mbt_aa_10072 : String = "expected 引用 for locally-sent message selection"; if !(__mbt_aa_10071) { panic("assertion failed at context_told_wbtest.mbt:208: " + __mbt_aa_10072) } }
+      { let __mbt_aa_10073 = t.find("复制") is Some(_); let __mbt_aa_10074 : String = "expected 复制 for locally-sent message selection"; if !(__mbt_aa_10073) { panic("assertion failed at context_told_wbtest.mbt:209: " + __mbt_aa_10074) } }
+      { let __mbt_aa_10075 = t.find("复制消息") is Option::None; let __mbt_aa_10076 : String = "expected no 复制消息 when right-clicking selection on locally-sent message"; if !(__mbt_aa_10075) { panic("assertion failed at context_told_wbtest.mbt:210: " + __mbt_aa_10076) } }
+      { let __mbt_aa_10077 = sfbase::message_menu.get(); let __mbt_aa_10078 = ""; let __mbt_aa_10079 : String = "selection menu on locally-sent message must not light whole row"; if !(__mbt_aa_10077 == __mbt_aa_10078) { panic("assert_eq failed at context_told_wbtest.mbt:211" + ": " + __mbt_aa_10079) } }
       t.key_told(ui::key_escape, 0, t.time())
       t.run_for(ui::move_most_ms)
       // Cross-message selection (from Claude's message into our newly sent message):
@@ -242,19 +242,19 @@ test "大屏: 本机刚发出的消息（o: 行 key 送达后）划词右键仍�
       // Right-click message outside cross-message selection -> whole-message menu.
       t.right_click(ox + ow / 2.0, oy + oh / 2.0)
       t.run_for(ui::move_most_ms)
-      { let __mbt_aa_10042 = t.find("复制消息") is Some(_); let __mbt_aa_10043 : String = "right-clicking message outside cross-message selection must show 复制消息"; if !(__mbt_aa_10042) { panic("assertion failed at context_told_wbtest.mbt:224: " + __mbt_aa_10043) } }
-      { let __mbt_aa_10044 = t.find("多选") is Some(_); let __mbt_aa_10045 : String = "right-clicking message outside cross-message selection must show 多选"; if !(__mbt_aa_10044) { panic("assertion failed at context_told_wbtest.mbt:225: " + __mbt_aa_10045) } }
-      { let __mbt_aa_10046 = t.find("分享为图片") is Option::None; if !(__mbt_aa_10046) { panic("assertion failed at context_told_wbtest.mbt:226: expected true") } }
+      { let __mbt_aa_10080 = t.find("复制消息") is Some(_); let __mbt_aa_10081 : String = "right-clicking message outside cross-message selection must show 复制消息"; if !(__mbt_aa_10080) { panic("assertion failed at context_told_wbtest.mbt:224: " + __mbt_aa_10081) } }
+      { let __mbt_aa_10082 = t.find("多选") is Some(_); let __mbt_aa_10083 : String = "right-clicking message outside cross-message selection must show 多选"; if !(__mbt_aa_10082) { panic("assertion failed at context_told_wbtest.mbt:225: " + __mbt_aa_10083) } }
+      { let __mbt_aa_10084 = t.find("分享为图片") is Option::None; if !(__mbt_aa_10084) { panic("assertion failed at context_told_wbtest.mbt:226: expected true") } }
       t.key_told(ui::key_escape, 0, t.time())
       t.run_for(ui::move_most_ms)
       // Right-click message inside cross-message selection -> 复制 only (no 分享为图片, no 复制消息).
       t.right_click(ax + aw / 2.0, ay + ah / 2.0)
       t.run_for(ui::move_most_ms)
-      { let __mbt_aa_10047 = t.find("复制") is Some(_); let __mbt_aa_10048 : String = "right-clicking inside cross-message selection must offer 复制"; if !(__mbt_aa_10047) { panic("assertion failed at context_told_wbtest.mbt:232: " + __mbt_aa_10048) } }
-      { let __mbt_aa_10049 = t.find("复制消息") is Option::None; let __mbt_aa_10050 : String = "cross-message selection menu must not mix 复制消息"; if !(__mbt_aa_10049) { panic("assertion failed at context_told_wbtest.mbt:233: " + __mbt_aa_10050) } }
-      { let __mbt_aa_10051 = t.find("分享为图片") is Option::None; let __mbt_aa_10052 : String = "cross-message selection must not offer single-message 分享为图片"; if !(__mbt_aa_10051) { panic("assertion failed at context_told_wbtest.mbt:234: " + __mbt_aa_10052) } }
+      { let __mbt_aa_10085 = t.find("复制") is Some(_); let __mbt_aa_10086 : String = "right-clicking inside cross-message selection must offer 复制"; if !(__mbt_aa_10085) { panic("assertion failed at context_told_wbtest.mbt:232: " + __mbt_aa_10086) } }
+      { let __mbt_aa_10087 = t.find("复制消息") is Option::None; let __mbt_aa_10088 : String = "cross-message selection menu must not mix 复制消息"; if !(__mbt_aa_10087) { panic("assertion failed at context_told_wbtest.mbt:233: " + __mbt_aa_10088) } }
+      { let __mbt_aa_10089 = t.find("分享为图片") is Option::None; let __mbt_aa_10090 : String = "cross-message selection must not offer single-message 分享为图片"; if !(__mbt_aa_10089) { panic("assertion failed at context_told_wbtest.mbt:234: " + __mbt_aa_10090) } }
     }
-    _ => { { let __mbt_aa_10030 = "no composer's field"; panic("abort: fail at context_told_wbtest.mbt:195: " + __mbt_aa_10030) } }
+    _ => { { let __mbt_aa_10068 = "no composer's field"; panic("abort: fail at context_told_wbtest.mbt:195: " + __mbt_aa_10068) } }
   }
 }
 
@@ -278,19 +278,19 @@ test "超长选中文本分享图：支持单图节选与分页卡片切换、�
     date_label: "2026.11.27",
   })
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_10053 = t.find("单图节选") is Some(_); let __mbt_aa_10054 : String = "expected 单图节选 tab for long selection"; if !(__mbt_aa_10053) { panic("assertion failed at context_told_wbtest.mbt:257: " + __mbt_aa_10054) } }
-  { let __mbt_aa_10055 = t.find("分页卡片") is Some(_); let __mbt_aa_10056 : String = "expected 分页卡片 tab for long selection"; if !(__mbt_aa_10055) { panic("assertion failed at context_told_wbtest.mbt:258: " + __mbt_aa_10056) } }
-  { let __mbt_aa_10057 = t.audit(); if !(__mbt_aa_10057 == []) { panic("assert_eq failed at context_told_wbtest.mbt:259") } }
+  { let __mbt_aa_10091 = t.find("单图节选") is Some(_); let __mbt_aa_10092 : String = "expected 单图节选 tab for long selection"; if !(__mbt_aa_10091) { panic("assertion failed at context_told_wbtest.mbt:257: " + __mbt_aa_10092) } }
+  { let __mbt_aa_10093 = t.find("分页卡片") is Some(_); let __mbt_aa_10094 : String = "expected 分页卡片 tab for long selection"; if !(__mbt_aa_10093) { panic("assertion failed at context_told_wbtest.mbt:258: " + __mbt_aa_10094) } }
+  { let __mbt_aa_10095 = t.audit(); if !(__mbt_aa_10095 == []) { panic("assert_eq failed at context_told_wbtest.mbt:259") } }
   // Switch to paginated mode.
   t.tap_text("分页卡片")
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_10058 = t.find("01 / ") is Some(_); let __mbt_aa_10059 : String = "expected page indicator 01 / N"; if !(__mbt_aa_10058) { panic("assertion failed at context_told_wbtest.mbt:263: " + __mbt_aa_10059) } }
-  { let __mbt_aa_10060 = t.find("保存全部") is Some(_); let __mbt_aa_10061 : String = "expected 保存全部 primary button in paged mode"; if !(__mbt_aa_10060) { panic("assertion failed at context_told_wbtest.mbt:264: " + __mbt_aa_10061) } }
-  { let __mbt_aa_10062 = t.audit(); if !(__mbt_aa_10062 == []) { panic("assert_eq failed at context_told_wbtest.mbt:265") } }
+  { let __mbt_aa_10096 = t.find("01 / ") is Some(_); let __mbt_aa_10097 : String = "expected page indicator 01 / N"; if !(__mbt_aa_10096) { panic("assertion failed at context_told_wbtest.mbt:263: " + __mbt_aa_10097) } }
+  { let __mbt_aa_10098 = t.find("保存全部") is Some(_); let __mbt_aa_10099 : String = "expected 保存全部 primary button in paged mode"; if !(__mbt_aa_10098) { panic("assertion failed at context_told_wbtest.mbt:264: " + __mbt_aa_10099) } }
+  { let __mbt_aa_10100 = t.audit(); if !(__mbt_aa_10100 == []) { panic("assert_eq failed at context_told_wbtest.mbt:265") } }
   // Step to page 2 via keyboard Right Arrow.
   t.key_told(ui::key_code_right, 0, t.time())
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_10063 = t.find("02 / ") is Some(_); let __mbt_aa_10064 : String = "expected page indicator 02 / N after Right Arrow"; if !(__mbt_aa_10063) { panic("assertion failed at context_told_wbtest.mbt:269: " + __mbt_aa_10064) } }
+  { let __mbt_aa_10101 = t.find("02 / ") is Some(_); let __mbt_aa_10102 : String = "expected page indicator 02 / N after Right Arrow"; if !(__mbt_aa_10101) { panic("assertion failed at context_told_wbtest.mbt:269: " + __mbt_aa_10102) } }
 }
 
 ///|
@@ -301,12 +301,12 @@ test "小屏 390x844 与 1.3x 字号下分享图预览（常规与超长分页�
       let t = screen_in(mode, phone, lang, font_scale=1.3, loc="src/sfapp/context_told_wbtest.mbt:277:15-277:59@stillfail")
       t.run_for(ui::move_most_ms)
       let faults = t.audit()
-      { let __mbt_aa_10065 = faults; let __mbt_aa_10066 : String = "audit failed for \{mode} \{lang} at 390x844 1.3x: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = faults; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_10065 == []) { panic("assert_eq failed at context_told_wbtest.mbt:280" + ": " + __mbt_aa_10066) } }
+      { let __mbt_aa_10103 = faults; let __mbt_aa_10104 : String = "audit failed for \{mode} \{lang} at 390x844 1.3x: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = faults; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_10103 == []) { panic("assert_eq failed at context_told_wbtest.mbt:280" + ": " + __mbt_aa_10104) } }
       if mode == "chat-share-excerpt-long" {
         t.tap_text(if lang == "zh" { "分页卡片" } else { "Series" })
         t.run_for(ui::move_most_ms)
         let paged_faults = t.audit()
-        { let __mbt_aa_10067 = paged_faults; let __mbt_aa_10068 : String = "paged audit failed for \{lang} at 390x844 1.3x: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = paged_faults; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_10067 == []) { panic("assert_eq failed at context_told_wbtest.mbt:285" + ": " + __mbt_aa_10068) } }
+        { let __mbt_aa_10105 = paged_faults; let __mbt_aa_10106 : String = "paged audit failed for \{lang} at 390x844 1.3x: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = paged_faults; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_10105 == []) { panic("assert_eq failed at context_told_wbtest.mbt:285" + ": " + __mbt_aa_10106) } }
       }
     }
   }

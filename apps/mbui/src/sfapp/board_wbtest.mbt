@@ -54,7 +54,7 @@ fn board_tap_words(t : @ui.Tester, w : String) -> Unit raise {
 /// 显示 in the wide board's bar (its words what the board is grouped by, where that is not by state) pressed: its panel
 /// open, settled.
 fn board_display_open(t : @ui.Tester) -> Unit raise {
-  for w in ["显示", "按机器", "按成员"] {
+  for w in ["显示", "按机器", "按成员", "按项目"] {
     if t.query(Button, label=w) is Some(_) {
       t.click(Button, label=w)
       t.run_for(@ui.move_most_ms)
@@ -2354,4 +2354,108 @@ test "待派发: a draft's picture the device reads late comes to its tile, and 
   assert_true(s[22] == 1.0 && s[21] == 1.0 && s[8] == 0.0 && s[9] == 0.0 && s[10] == 0.0, msg="\{Repr(s)}")
   let marks = t.locate("icon:play-mark").filter(fn(p) { (p.0 - vx).abs() < 28.0 && (p.1 - vy).abs() < 28.0 })
   assert_true(marks.length() > 0, msg="no play mark on the video's tile: \{Repr(t.locate("icon:play-mark"))} at \{vx},\{vy}")
+}
+
+
+///|
+test "大屏: 看板按项目分组：仅在 workspace 开启 projects 时出现，按未归类与项目名分列并持久化，长项目名与筛选/显示空列/1.3x 字号/英文下审计全清" {
+  // projects 未开启的 workspace：不展示按项目，直接写入 project 也安全回退为按状态
+  let (t0, src0) = board_at("board", 1440.0, 900.0)
+  board_display_open(t0)
+  assert_true(t0.query(Radio, label="按项目") is None)
+  @sfbase.set_board_group(src0, "ws1", "project")
+  t0.run_for(@ui.move_most_ms)
+  assert_eq(@signals.untracked(fn() { @sfbase.board_group_of(src0, "ws1") }), "state")
+  assert_eq(board_faults(t0), [])
+
+  // projects 已开启：显示面板出现 4 个分组选项，切换到按项目后分列并持久化
+  let (t, src) = board_at("board-projects", 1440.0, 900.0)
+  board_display_open(t)
+  for w in ["分组方式", "按状态", "按机器", "按成员", "按项目", "显示空列"] {
+    assert_true(board_words_at(t, w) is Some(_), msg="\{w} in 显示's panel")
+  }
+  assert_eq(board_faults(t), [])
+  t.click(Radio, label="按项目")
+  t.run_for(@ui.move_most_ms)
+  assert_eq(@signals.untracked(fn() { @sfbase.board_group_of(src, "ws1") }), "project")
+  assert_true(@sffixture.board_prefs["boardGroups"].get("ws1") is Some(String("project")))
+  assert_eq(board_faults(t), [])
+  t.key(@ui.key_escape)
+  t.run_for(@ui.move_most_ms)
+  assert_true(t.query(Button, label="按项目") is Some(_))
+  // 列序：未归类在最左（含本地待派发），其次按项目名排序（board < monoid < 80字长项目名）
+  let x_unclass = board_words_at(t, "未归类").map(fn(r) { r.0 }).unwrap_or(-1.0)
+  let x_board = board_words_at(t, "board").map(fn(r) { r.0 }).unwrap_or(-1.0)
+  let x_monoid = board_words_at(t, "monoid").map(fn(r) { r.0 }).unwrap_or(-1.0)
+  assert_true(x_unclass >= 0.0 && x_board > x_unclass && x_monoid > x_board, msg="unclass=\{x_unclass} board=\{x_board} monoid=\{x_monoid}")
+  assert_true(board_words_at(t, "Willow · 待派发") is Some(_))
+  assert_eq(board_faults(t), [])
+
+  // 重启恢复：从 core prefs 读回 project 分组
+  @sfbase.board_reset()
+  t.run_for(@ui.move_most_ms)
+  assert_eq(@signals.untracked(fn() { @sfbase.board_group_of(src, "ws1") }), "project")
+
+  // 按单项目筛选：仅展示该项目列，不冒出空的未归类列
+  @sfbase.set_project_filter("ws1", Named("monoid"))
+  t.run_for(@ui.move_most_ms)
+  assert_true(board_words_at(t, "monoid") is Some(_))
+  assert_true(board_words_at(t, "未归类") is None)
+  assert_true(board_words_at(t, "board") is None)
+  assert_eq(board_faults(t), [])
+
+  // 按未归类筛选：仅展示未归类列
+  @sfbase.set_project_filter("ws1", Unclassified)
+  t.run_for(@ui.move_most_ms)
+  assert_true(board_words_at(t, "未归类") is Some(_))
+  assert_true(board_words_at(t, "monoid") is None)
+  assert_eq(board_faults(t), [])
+  @sfbase.set_project_filter("ws1", All)
+  t.run_for(@ui.move_most_ms)
+
+  // 在按项目分组下按 ⌘N 切回按状态并打开待派发输入框
+  t.ctx().blur()
+  t.key(@ui.key_of_char('n'), mods=@ui.mod_cmd)
+  t.run_for(@ui.move_most_ms)
+  assert_eq(@signals.untracked(fn() { @sfbase.board_group_of(src, "ws1") }), "state")
+  assert_true(@sfbase.board_adding.untracked())
+  assert_eq(board_faults(t), [])
+}
+
+///|
+test "大屏: 看板按项目分组在 1.3x 字号与英文界面下无截断溢出与审计报错" {
+  let (t, _) = board_at("board-projects-grouped", 1440.0, 900.0)
+  t.set_font_scale(1.3)
+  t.run_for(@ui.move_most_ms)
+  board_display_open(t)
+  assert_true(board_words_at(t, "按项目") is Some(_))
+  assert_eq(board_faults(t), [])
+  // 英文界面：通过 prefs.lang = "en" 验证 4 项分组按钮与未归类列均无截断溢出
+  new_run()
+  let base = fixture("board-projects-grouped")
+  let en_src : Source = {
+    ..base,
+    topic_read: fn(topic, params) {
+      let got = base.topic(topic, params).get().snapshot()
+      match (topic, got.value) {
+        ("prefs", Some(Object(m))) => {
+          let m = m.copy()
+          m["lang"] = Json::string("en")
+          { ..got, value: Some(Json::object(m)) }
+        }
+        _ => got
+      }
+    },
+  }
+  open_fixture_over("board-projects-grouped", en_src)
+  let t_en = @ui.Tester::new(fn(c) { view(c, en_src) }, tree=app_tree(en_src), w=1440.0, h=900.0, platform=0, corners_held=true)
+  t_en.run_for(@ui.move_most_ms)
+  assert_true(board_words_at(t_en, "Unclassified") is Some(_))
+  assert_true(t_en.query(Button, label="Project") is Some(_))
+  t_en.click(Button, label="Project")
+  t_en.run_for(@ui.move_most_ms)
+  for w in ["Grouping", "Status", "Station", "People", "Project", "Show empty columns"] {
+    assert_true(board_words_at(t_en, w) is Some(_), msg="\{w} in en Display panel")
+  }
+  assert_eq(board_faults(t_en), [])
 }

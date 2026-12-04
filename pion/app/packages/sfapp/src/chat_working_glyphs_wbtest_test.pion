@@ -30,10 +30,10 @@ test "chat as nodes: an agent's line come by data: its first words arrive a glyp
   let words = sfbase::tr("android-chat.chat.working")
   // (as the line is first seen: some of its glyphs further in than others)
   let alphas = activity_first_alphas(t, words)
-  { let __mbt_aa_7675 = alphas.length() > 1 && mbt_compat::arr_iter(alphas).any(fn(a) { a != alphas[0] }); let __mbt_aa_7676 : String = "\{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = alphas; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf((__mbt_dbg_a_0[__mbt_dbg_i_0]).to_string())); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_7675) { panic("assertion failed at chat_working_glyphs_wbtest.mbt:18: " + __mbt_aa_7676) } }
+  { let __mbt_aa_7713 = alphas.length() > 1 && mbt_compat::arr_iter(alphas).any(fn(a) { a != alphas[0] }); let __mbt_aa_7714 : String = "\{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = alphas; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf((__mbt_dbg_a_0[__mbt_dbg_i_0]).to_string())); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_7713) { panic("assertion failed at chat_working_glyphs_wbtest.mbt:18: " + __mbt_aa_7714) } }
   t.run_for(ui::move_most_ms + sfbase::glyph_line_in_ms)
   let alphas = activity_glyph_alphas(t, words)
-  { let __mbt_aa_7677 = alphas.length() > 1 && mbt_compat::arr_iter(alphas).all(fn(a) { a == alphas[0] && a > 0L }); let __mbt_aa_7678 : String = "\{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = alphas; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf((__mbt_dbg_a_0[__mbt_dbg_i_0]).to_string())); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_7677) { panic("assertion failed at chat_working_glyphs_wbtest.mbt:21: " + __mbt_aa_7678) } }
+  { let __mbt_aa_7715 = alphas.length() > 1 && mbt_compat::arr_iter(alphas).all(fn(a) { a == alphas[0] && a > 0L }); let __mbt_aa_7716 : String = "\{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = alphas; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf((__mbt_dbg_a_0[__mbt_dbg_i_0]).to_string())); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_7715) { panic("assertion failed at chat_working_glyphs_wbtest.mbt:21: " + __mbt_aa_7716) } }
 }
 
 ///|
@@ -46,9 +46,9 @@ test "chat as nodes: an agent's line there as the chat opened: its words whole f
     t.run_for(activity_look_ms)
     let alphas = activity_glyph_alphas(t, words)
     if alphas.length() > 1 {
-      { let __mbt_aa_7679 = mbt_compat::arr_iter(alphas).all(fn(a) { a == alphas[0] }); let __mbt_aa_7680 : String = "\{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = alphas; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf((__mbt_dbg_a_0[__mbt_dbg_i_0]).to_string())); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_7679) { panic("assertion failed at chat_working_glyphs_wbtest.mbt:34: " + __mbt_aa_7680) } }
+      { let __mbt_aa_7717 = mbt_compat::arr_iter(alphas).all(fn(a) { a == alphas[0] }); let __mbt_aa_7718 : String = "\{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = alphas; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf((__mbt_dbg_a_0[__mbt_dbg_i_0]).to_string())); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_7717) { panic("assertion failed at chat_working_glyphs_wbtest.mbt:34: " + __mbt_aa_7718) } }
       seen = true
     }
   }
-  { let __mbt_aa_7681 = seen; let __mbt_aa_7682 : String = "its words never drawn"; if !(__mbt_aa_7681) { panic("assertion failed at chat_working_glyphs_wbtest.mbt:38: " + __mbt_aa_7682) } }
+  { let __mbt_aa_7719 = seen; let __mbt_aa_7720 : String = "its words never drawn"; if !(__mbt_aa_7719) { panic("assertion failed at chat_working_glyphs_wbtest.mbt:38: " + __mbt_aa_7720) } }
 }

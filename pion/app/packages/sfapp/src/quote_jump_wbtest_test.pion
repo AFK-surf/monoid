@@ -22,14 +22,14 @@ fn grounds_in(t : ui::Tester, colour : Int64) -> Array[(Double, Double, Double, 
 ///|
 test "a passage found in words, its spaces and line breaks aside; none where it is not" {
   let text = "先说结论：只建屏幕上看得见的行，其余的行按估计的高度占位。\n做了什么"
-  { let __mbt_aa_24659 = sf::find_passage(text, "其余的行按估计的高度占位"); if !(__mbt_aa_24659 == Some((16, 28))) { panic("assert_eq failed at quote_jump_wbtest.mbt:10") } }
+  { let __mbt_aa_24697 = sf::find_passage(text, "其余的行按估计的高度占位"); if !(__mbt_aa_24697 == Some((16, 28))) { panic("assert_eq failed at quote_jump_wbtest.mbt:10") } }
   // its line break and spaces as one space, either side
-  { let __mbt_aa_24660 = sf::find_passage("one two\nthree", "two   three"); if !(__mbt_aa_24660 == Some((4, 13))) { panic("assert_eq failed at quote_jump_wbtest.mbt:12") } }
-  { let __mbt_aa_24661 = sf::find_passage("one two\nthree", " two\n\nthree "); if !(__mbt_aa_24661 == Some((4, 13))) { panic("assert_eq failed at quote_jump_wbtest.mbt:13") } }
+  { let __mbt_aa_24698 = sf::find_passage("one two\nthree", "two   three"); if !(__mbt_aa_24698 == Some((4, 13))) { panic("assert_eq failed at quote_jump_wbtest.mbt:12") } }
+  { let __mbt_aa_24699 = sf::find_passage("one two\nthree", " two\n\nthree "); if !(__mbt_aa_24699 == Some((4, 13))) { panic("assert_eq failed at quote_jump_wbtest.mbt:13") } }
   // a letter in two code units (an emoji) kept whole
-  { let __mbt_aa_24662 = sf::find_passage("看 🎉 这里", "🎉 这里"); if !(__mbt_aa_24662 == Some((2, 7))) { panic("assert_eq failed at quote_jump_wbtest.mbt:15") } }
-  { let __mbt_aa_24663 = sf::find_passage(text, "没有这一段"); if !(__mbt_aa_24663 == Option::None) { panic("assert_eq failed at quote_jump_wbtest.mbt:16") } }
-  { let __mbt_aa_24664 = sf::find_passage(text, " \n "); if !(__mbt_aa_24664 == Option::None) { panic("assert_eq failed at quote_jump_wbtest.mbt:17") } }
+  { let __mbt_aa_24700 = sf::find_passage("看 🎉 这里", "🎉 这里"); if !(__mbt_aa_24700 == Some((2, 7))) { panic("assert_eq failed at quote_jump_wbtest.mbt:15") } }
+  { let __mbt_aa_24701 = sf::find_passage(text, "没有这一段"); if !(__mbt_aa_24701 == Option::None) { panic("assert_eq failed at quote_jump_wbtest.mbt:16") } }
+  { let __mbt_aa_24702 = sf::find_passage(text, " \n "); if !(__mbt_aa_24702 == Option::None) { panic("assert_eq failed at quote_jump_wbtest.mbt:17") } }
 }
 
 ///|
@@ -47,21 +47,21 @@ test "a quote's card pressed: the list goes to the message it quotes, and only t
     t.run_for(held - t.time())
   }
   let rd = mbt_compat::opt_unwrap(mbt_compat::ordered_map_get_mapkey(sfbase::readings, "ws1/st1\u{1}s-c1"))
-  { let __mbt_aa_24665 = rd.flash; let __mbt_aa_24666 = "ts3"; if !(__mbt_aa_24665 == __mbt_aa_24666) { panic("assert_eq failed at quote_jump_wbtest.mbt:35") } }
+  { let __mbt_aa_24703 = rd.flash; let __mbt_aa_24704 = "ts3"; if !(__mbt_aa_24703 == __mbt_aa_24704) { panic("assert_eq failed at quote_jump_wbtest.mbt:35") } }
   let p = sf::theme().p
   // no band across the list: the message is not lit whole
-  { let __mbt_aa_24667 = grounds_in(t, sf::theme().flash_bg()).length(); let __mbt_aa_24668 = 0; if !(__mbt_aa_24667 == __mbt_aa_24668) { panic("assert_eq failed at quote_jump_wbtest.mbt:38") } }
+  { let __mbt_aa_24705 = grounds_in(t, sf::theme().flash_bg()).length(); let __mbt_aa_24706 = 0; if !(__mbt_aa_24705 == __mbt_aa_24706) { panic("assert_eq failed at quote_jump_wbtest.mbt:38") } }
   // the passage's lines on the accent's ground, as a passage picked is, over the words that have it
   let marks = grounds_in(t, p.accent)
-  { let __mbt_aa_24669 = marks.length() >= 1; if !(__mbt_aa_24669) { panic("assertion failed at quote_jump_wbtest.mbt:41: expected true") } }
+  { let __mbt_aa_24707 = marks.length() >= 1; if !(__mbt_aa_24707) { panic("assertion failed at quote_jump_wbtest.mbt:41: expected true") } }
   let (wx, wy, ww, wh) = mbt_compat::opt_unwrap(t.rect_of("其余的行按估计的高度占位"))
   for m in marks {
     let (mx, my, mw, mh, colour) = m
-    { let __mbt_aa_24670 = mx >= wx - 0.5 && mx + mw <= wx + ww + 0.5; if !(__mbt_aa_24670) { panic("assertion failed at quote_jump_wbtest.mbt:45: expected true") } }
-    { let __mbt_aa_24671 = my >= wy - 0.5 && my + mh <= wy + wh + 0.5; if !(__mbt_aa_24671) { panic("assertion failed at quote_jump_wbtest.mbt:46: expected true") } }
+    { let __mbt_aa_24708 = mx >= wx - 0.5 && mx + mw <= wx + ww + 0.5; if !(__mbt_aa_24708) { panic("assertion failed at quote_jump_wbtest.mbt:45: expected true") } }
+    { let __mbt_aa_24709 = my >= wy - 0.5 && my + mh <= wy + wh + 0.5; if !(__mbt_aa_24709) { panic("assertion failed at quote_jump_wbtest.mbt:46: expected true") } }
     // (narrower than the words' paragraph: the passage, not the whole of it)
-    { let __mbt_aa_24672 = mw < ww - 1.0 || marks.length() > 1; if !(__mbt_aa_24672) { panic("assertion failed at quote_jump_wbtest.mbt:48: expected true") } }
-    { let __mbt_aa_24673 = ((colour & 0xFFL).to_double() / 255.0 - sfbase::picked_alpha).abs() < 0.02; if !(__mbt_aa_24673) { panic("assertion failed at quote_jump_wbtest.mbt:49: expected true") } }
+    { let __mbt_aa_24710 = mw < ww - 1.0 || marks.length() > 1; if !(__mbt_aa_24710) { panic("assertion failed at quote_jump_wbtest.mbt:48: expected true") } }
+    { let __mbt_aa_24711 = ((colour & 0xFFL).to_double() / 255.0 - sfbase::picked_alpha).abs() < 0.02; if !(__mbt_aa_24711) { panic("assertion failed at quote_jump_wbtest.mbt:49: expected true") } }
   }
   // a ground a line, round at the passage's two ends alone: its first line's start, its last line's end (here it runs
   // on over two lines, square where it does)
@@ -69,14 +69,14 @@ test "a quote's card pressed: the list goes to the message it quotes, and only t
   let lines = mbt_compat::arr_map(mbt_compat::arr_filter(t
     .drawn_rect_corners(), fn(r) { r.4 >> 8 == p.accent >> 8 && (r.4 & 0xFFL) != 0L }), fn(r) { r.5 })
 
-  { let __mbt_aa_24674 = lines.length(); let __mbt_aa_24675 = 2; if !(__mbt_aa_24674 == __mbt_aa_24675) { panic("assert_eq failed at quote_jump_wbtest.mbt:57") } }
+  { let __mbt_aa_24712 = lines.length(); let __mbt_aa_24713 = 2; if !(__mbt_aa_24712 == __mbt_aa_24713) { panic("assert_eq failed at quote_jump_wbtest.mbt:57") } }
   let round = sf::ui_theme().corner(.Md)
-  { let __mbt_aa_24676 = lines[0]; let __mbt_aa_24677 = (round, 0.0, 0.0, round); if !(__mbt_aa_24676 == __mbt_aa_24677) { panic("assert_eq failed at quote_jump_wbtest.mbt:59") } }
-  { let __mbt_aa_24678 = lines[1]; let __mbt_aa_24679 = (0.0, round, round, 0.0); if !(__mbt_aa_24678 == __mbt_aa_24679) { panic("assert_eq failed at quote_jump_wbtest.mbt:60") } }
+  { let __mbt_aa_24714 = lines[0]; let __mbt_aa_24715 = (round, 0.0, 0.0, round); if !(__mbt_aa_24714 == __mbt_aa_24715) { panic("assert_eq failed at quote_jump_wbtest.mbt:59") } }
+  { let __mbt_aa_24716 = lines[1]; let __mbt_aa_24717 = (0.0, round, round, 0.0); if !(__mbt_aa_24716 == __mbt_aa_24717) { panic("assert_eq failed at quote_jump_wbtest.mbt:60") } }
   // then gone, nothing of it after
   t.run_for(sfbase::flash_ms)
   t.draw()
-  { let __mbt_aa_24680 = grounds_in(t, p.accent).length(); let __mbt_aa_24681 = 0; if !(__mbt_aa_24680 == __mbt_aa_24681) { panic("assert_eq failed at quote_jump_wbtest.mbt:64") } }
+  { let __mbt_aa_24718 = grounds_in(t, p.accent).length(); let __mbt_aa_24719 = 0; if !(__mbt_aa_24718 == __mbt_aa_24719) { panic("assert_eq failed at quote_jump_wbtest.mbt:64") } }
   // (over: what a test runs to is still its end as it was told)
-  { let __mbt_aa_24682 = sfbase::flash_rest(); let __mbt_aa_24683 = flashed; if !(__mbt_aa_24682 == __mbt_aa_24683) { panic("assert_eq failed at quote_jump_wbtest.mbt:66") } }
+  { let __mbt_aa_24720 = sfbase::flash_rest(); let __mbt_aa_24721 = flashed; if !(__mbt_aa_24720 == __mbt_aa_24721) { panic("assert_eq failed at quote_jump_wbtest.mbt:66") } }
 }

@@ -24,26 +24,26 @@ test "大屏: the stations' list has those that only run tasks after the whole o
   let t = wide_tester(calls, mode="settings-stations-tasks")
   sfbase::app.nav.replace(.Place("stations"))
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_28354 = t.find("Willow") is Some(_); if !(__mbt_aa_28354) { panic("assertion failed at station_tasks_wbtest.mbt:11: expected true") } }
-  { let __mbt_aa_28355 = t.find("build-box") is Some(_); if !(__mbt_aa_28355) { panic("assertion failed at station_tasks_wbtest.mbt:12: expected true") } }
+  { let __mbt_aa_28392 = t.find("Willow") is Some(_); if !(__mbt_aa_28392) { panic("assertion failed at station_tasks_wbtest.mbt:11: expected true") } }
+  { let __mbt_aa_28393 = t.find("build-box") is Some(_); if !(__mbt_aa_28393) { panic("assertion failed at station_tasks_wbtest.mbt:12: expected true") } }
   // (under their heading: whose each is, how one not up is at its name's end)
-  { let __mbt_aa_28356 = t.find("只执行任务") is Some(_); if !(__mbt_aa_28356) { panic("assertion failed at station_tasks_wbtest.mbt:14: expected true") } }
-  { let __mbt_aa_28357 = t.find("我的") is Some(_); if !(__mbt_aa_28357) { panic("assertion failed at station_tasks_wbtest.mbt:15: expected true") } }
-  { let __mbt_aa_28358 = t.find("gpu-01") is Some(_); if !(__mbt_aa_28358) { panic("assertion failed at station_tasks_wbtest.mbt:16: expected true") } }
-  { let __mbt_aa_28359 = t.find("所有者：陈") is Some(_); if !(__mbt_aa_28359) { panic("assertion failed at station_tasks_wbtest.mbt:17: expected true") } }
-  { let __mbt_aa_28360 = t.find("离线") is Some(_); if !(__mbt_aa_28360) { panic("assertion failed at station_tasks_wbtest.mbt:18: expected true") } }
+  { let __mbt_aa_28394 = t.find("只执行任务") is Some(_); if !(__mbt_aa_28394) { panic("assertion failed at station_tasks_wbtest.mbt:14: expected true") } }
+  { let __mbt_aa_28395 = t.find("我的") is Some(_); if !(__mbt_aa_28395) { panic("assertion failed at station_tasks_wbtest.mbt:15: expected true") } }
+  { let __mbt_aa_28396 = t.find("gpu-01") is Some(_); if !(__mbt_aa_28396) { panic("assertion failed at station_tasks_wbtest.mbt:16: expected true") } }
+  { let __mbt_aa_28397 = t.find("所有者：陈") is Some(_); if !(__mbt_aa_28397) { panic("assertion failed at station_tasks_wbtest.mbt:17: expected true") } }
+  { let __mbt_aa_28398 = t.find("离线") is Some(_); if !(__mbt_aa_28398) { panic("assertion failed at station_tasks_wbtest.mbt:18: expected true") } }
   let (x, y) = mbt_compat::opt_unwrap(t.find("build-box"))
   t.tap(x, y)
   t.run_for(ui::move_most_ms)
   // its page beside the list, which stays
-  { let __mbt_aa_28361 = t.find("谁可以使用") is Some(_); if !(__mbt_aa_28361) { panic("assertion failed at station_tasks_wbtest.mbt:23: expected true") } }
-  { let __mbt_aa_28362 = t.find("改为完整 station") is Some(_); if !(__mbt_aa_28362) { panic("assertion failed at station_tasks_wbtest.mbt:24: expected true") } }
-  { let __mbt_aa_28363 = t.find("Willow") is Some(_); if !(__mbt_aa_28363) { panic("assertion failed at station_tasks_wbtest.mbt:25: expected true") } }
+  { let __mbt_aa_28399 = t.find("谁可以使用") is Some(_); if !(__mbt_aa_28399) { panic("assertion failed at station_tasks_wbtest.mbt:23: expected true") } }
+  { let __mbt_aa_28400 = t.find("改为完整 station") is Some(_); if !(__mbt_aa_28400) { panic("assertion failed at station_tasks_wbtest.mbt:24: expected true") } }
+  { let __mbt_aa_28401 = t.find("Willow") is Some(_); if !(__mbt_aa_28401) { panic("assertion failed at station_tasks_wbtest.mbt:25: expected true") } }
   // a whole one picked again (its row in the list, a button by its name: the page beside it names Willow too): its page
   // back
   t.click(.Button, label="Willow")
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_28364 = t.find("谁可以使用") is Option::None; if !(__mbt_aa_28364) { panic("assertion failed at station_tasks_wbtest.mbt:30: expected true") } }
+  { let __mbt_aa_28402 = t.find("谁可以使用") is Option::None; if !(__mbt_aa_28402) { panic("assertion failed at station_tasks_wbtest.mbt:30: expected true") } }
 }
 
 ///|
@@ -54,13 +54,13 @@ test "小屏: the stations' page lists those that only run tasks; pressed, its p
   t.run_for(ui::move_most_ms)
   t.wheel(195.0, 500.0, 2000.0)
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_28365 = t.find("只执行任务 · 我的 · 在线") is Some(_); if !(__mbt_aa_28365) { panic("assertion failed at station_tasks_wbtest.mbt:41: expected true") } }
-  { let __mbt_aa_28366 = t.find("只执行任务 · 所有者：陈 · 离线") is Some(_); if !(__mbt_aa_28366) { panic("assertion failed at station_tasks_wbtest.mbt:42: expected true") } }
+  { let __mbt_aa_28403 = t.find("只执行任务 · 我的 · 在线") is Some(_); if !(__mbt_aa_28403) { panic("assertion failed at station_tasks_wbtest.mbt:41: expected true") } }
+  { let __mbt_aa_28404 = t.find("只执行任务 · 所有者：陈 · 离线") is Some(_); if !(__mbt_aa_28404) { panic("assertion failed at station_tasks_wbtest.mbt:42: expected true") } }
   let (x, y) = mbt_compat::opt_unwrap(t.find("build-box"))
   t.tap(x, y)
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_28367 = t.find("谁可以使用") is Some(_); if !(__mbt_aa_28367) { panic("assertion failed at station_tasks_wbtest.mbt:46: expected true") } }
-  { let __mbt_aa_28368 = t.find("模式") is Some(_); if !(__mbt_aa_28368) { panic("assertion failed at station_tasks_wbtest.mbt:47: expected true") } }
+  { let __mbt_aa_28405 = t.find("谁可以使用") is Some(_); if !(__mbt_aa_28405) { panic("assertion failed at station_tasks_wbtest.mbt:46: expected true") } }
+  { let __mbt_aa_28406 = t.find("模式") is Some(_); if !(__mbt_aa_28406) { panic("assertion failed at station_tasks_wbtest.mbt:47: expected true") } }
 }
 
 ///|
@@ -71,11 +71,11 @@ test "添加 station: its mode chosen as it is named; 只执行任务 makes a co
   t.run_for(ui::move_most_ms)
   t.click(.Button, label="添加 station")
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_28369 = t.find("完整") is Some(_); if !(__mbt_aa_28369) { panic("assertion failed at station_tasks_wbtest.mbt:58: expected true") } }
+  { let __mbt_aa_28407 = t.find("完整") is Some(_); if !(__mbt_aa_28407) { panic("assertion failed at station_tasks_wbtest.mbt:58: expected true") } }
   // (the mode's option, as a screen reader finds it: not the page's rows under the panel that say it too)
   t.click(.Radio, label="只执行任务")
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_28370 = t.find("只执行任务的 station 不运行 agent，也不保存对话，agent 可以在上面跑构建和测试。它归你所有，哪些对话能用由你批准。") is Some(_); if !(__mbt_aa_28370) { panic("assertion failed at station_tasks_wbtest.mbt:62: expected true") } }
+  { let __mbt_aa_28408 = t.find("只执行任务的 station 不运行 agent，也不保存对话，agent 可以在上面跑构建和测试。它归你所有，哪些对话能用由你批准。") is Some(_); if !(__mbt_aa_28408) { panic("assertion failed at station_tasks_wbtest.mbt:62: expected true") } }
   let (x, y) = mbt_compat::opt_unwrap(t.find("例如机器名：willow、cedar"))
   t.tap(x, y)
   t.run_for(ui::move_most_ms)
@@ -85,13 +85,13 @@ test "添加 station: its mode chosen as it is named; 只执行任务 makes a co
   t.tap(x, y)
   t.run_for(ui::move_most_ms)
   let made = mbt_compat::arr_iter(calls).filter(fn(m) { m.name == "rig.add" }).collect()
-  { let __mbt_aa_28371 = made.length(); let __mbt_aa_28372 = 1; if !(__mbt_aa_28371 == __mbt_aa_28372) { panic("assert_eq failed at station_tasks_wbtest.mbt:72") } }
-  { let __mbt_aa_28373 = settings::text(Some(made[0].params), "name"); let __mbt_aa_28374 = "build-box-2"; if !(__mbt_aa_28373 == __mbt_aa_28374) { panic("assert_eq failed at station_tasks_wbtest.mbt:73") } }
-  { let __mbt_aa_28375 = mbt_compat::arr_iter(calls).filter(fn(m) { m.name == "workspace.enroll" }).count(); let __mbt_aa_28376 = 0; if !(__mbt_aa_28375 == __mbt_aa_28376) { panic("assert_eq failed at station_tasks_wbtest.mbt:74") } }
-  { let __mbt_aa_28377 = t.find("curl -fsSL https://still.fail/install.sh | sh -s -- 4f7c2a9e1b rig:9d2e6a41c07b") is Some(_); if !(__mbt_aa_28377) { panic("assertion failed at station_tasks_wbtest.mbt:75: expected true") } }
-  { let __mbt_aa_28378 = t.find("& ([scriptblock]::Create((irm https://still.fail/install.ps1))) 4f7c2a9e1b rig:9d2e6a41c07b") is Some(_); if !(__mbt_aa_28378) { panic("assertion failed at station_tasks_wbtest.mbt:76: expected true") } }
-  { let __mbt_aa_28379 = t.find("docker run -d --restart unless-stopped -v stillfail:/home/stillfail -e STILLFAIL_ORIGIN=https://still.fail ghcr.io/afk-surf/stillfail-station 4f7c2a9e1b rig:9d2e6a41c07b")
-    is Some(_); if !(__mbt_aa_28379) { panic("assertion failed at station_tasks_wbtest.mbt:77: expected true") } }
+  { let __mbt_aa_28409 = made.length(); let __mbt_aa_28410 = 1; if !(__mbt_aa_28409 == __mbt_aa_28410) { panic("assert_eq failed at station_tasks_wbtest.mbt:72") } }
+  { let __mbt_aa_28411 = settings::text(Some(made[0].params), "name"); let __mbt_aa_28412 = "build-box-2"; if !(__mbt_aa_28411 == __mbt_aa_28412) { panic("assert_eq failed at station_tasks_wbtest.mbt:73") } }
+  { let __mbt_aa_28413 = mbt_compat::arr_iter(calls).filter(fn(m) { m.name == "workspace.enroll" }).count(); let __mbt_aa_28414 = 0; if !(__mbt_aa_28413 == __mbt_aa_28414) { panic("assert_eq failed at station_tasks_wbtest.mbt:74") } }
+  { let __mbt_aa_28415 = t.find("curl -fsSL https://still.fail/install.sh | sh -s -- 4f7c2a9e1b rig:9d2e6a41c07b") is Some(_); if !(__mbt_aa_28415) { panic("assertion failed at station_tasks_wbtest.mbt:75: expected true") } }
+  { let __mbt_aa_28416 = t.find("& ([scriptblock]::Create((irm https://still.fail/install.ps1))) 4f7c2a9e1b rig:9d2e6a41c07b") is Some(_); if !(__mbt_aa_28416) { panic("assertion failed at station_tasks_wbtest.mbt:76: expected true") } }
+  { let __mbt_aa_28417 = t.find("docker run -d --restart unless-stopped -v stillfail:/home/stillfail -e STILLFAIL_ORIGIN=https://still.fail ghcr.io/afk-surf/stillfail-station 4f7c2a9e1b rig:9d2e6a41c07b")
+    is Some(_); if !(__mbt_aa_28417) { panic("assertion failed at station_tasks_wbtest.mbt:77: expected true") } }
 }
 
 ///|
@@ -113,12 +113,12 @@ test "添加 station on a device not approved yet: 只执行任务 says what fir
   let (x, y) = mbt_compat::opt_unwrap(t.find_last("生成命令"))
   t.tap(x, y)
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_28380 = t.find("此设备尚未获批：先在这台设备的「设置 › 安全」发送批准请求，输入你的受信任设备上显示的安全码") is Some(_); if !(__mbt_aa_28380) { panic("assertion failed at station_tasks_wbtest.mbt:102: expected true") } }
+  { let __mbt_aa_28418 = t.find("此设备尚未获批：先在这台设备的「设置 › 安全」发送批准请求，输入你的受信任设备上显示的安全码") is Some(_); if !(__mbt_aa_28418) { panic("assertion failed at station_tasks_wbtest.mbt:102: expected true") } }
   // (no dead end: the step is 安全's, one press away, the panel closed as it goes)
   t.click(.Button, label="去安全设置")
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_28381 = sfbase::app.nav.top() == sfbase::Page::Setting(.Security); if !(__mbt_aa_28381) { panic("assertion failed at station_tasks_wbtest.mbt:106: expected true") } }
-  { let __mbt_aa_28382 = t.find("生成命令") is Option::None; if !(__mbt_aa_28382) { panic("assertion failed at station_tasks_wbtest.mbt:107: expected true") } }
+  { let __mbt_aa_28419 = sfbase::app.nav.top() == sfbase::Page::Setting(.Security); if !(__mbt_aa_28419) { panic("assertion failed at station_tasks_wbtest.mbt:106: expected true") } }
+  { let __mbt_aa_28420 = t.find("生成命令") is Option::None; if !(__mbt_aa_28420) { panic("assertion failed at station_tasks_wbtest.mbt:107: expected true") } }
 }
 
 ///|
@@ -139,12 +139,12 @@ test "添加 station refused by the person's own lock, the mode switched: the re
   let (x, y) = mbt_compat::opt_unwrap(t.find_last("生成命令"))
   t.tap(x, y)
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_28383 = t.query(.Button, label="去安全设置") is Some(_); if !(__mbt_aa_28383) { panic("assertion failed at station_tasks_wbtest.mbt:128: expected true") } }
+  { let __mbt_aa_28421 = t.query(.Button, label="去安全设置") is Some(_); if !(__mbt_aa_28421) { panic("assertion failed at station_tasks_wbtest.mbt:128: expected true") } }
   // (a whole station chosen instead: what was refused is no longer said, nor where to go for it)
   t.click(.Radio, label="完整")
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_28384 = t.query(.Button, label="去安全设置") is Option::None; if !(__mbt_aa_28384) { panic("assertion failed at station_tasks_wbtest.mbt:132: expected true") } }
-  { let __mbt_aa_28385 = t.find("此设备尚未获批：先在这台设备的「设置 › 安全」发送批准请求，输入你的受信任设备上显示的安全码") is Option::None; if !(__mbt_aa_28385) { panic("assertion failed at station_tasks_wbtest.mbt:133: expected true") } }
+  { let __mbt_aa_28422 = t.query(.Button, label="去安全设置") is Option::None; if !(__mbt_aa_28422) { panic("assertion failed at station_tasks_wbtest.mbt:132: expected true") } }
+  { let __mbt_aa_28423 = t.find("此设备尚未获批：先在这台设备的「设置 › 安全」发送批准请求，输入你的受信任设备上显示的安全码") is Option::None; if !(__mbt_aa_28423) { panic("assertion failed at station_tasks_wbtest.mbt:133: expected true") } }
 }
 
 ///|
@@ -154,21 +154,21 @@ test "a whole station made one that only runs tasks from its ⋯, asked first wi
   sfbase::app.nav.replace(.Place("stations"))
   t.run_for(ui::move_most_ms)
   let more = mbt_compat::arr_filter(t.words(), fn(w) { w.0 == "改为只执行任务" })
-  { let __mbt_aa_28386 = more.length(); let __mbt_aa_28387 = 0; if !(__mbt_aa_28386 == __mbt_aa_28387) { panic("assert_eq failed at station_tasks_wbtest.mbt:143") } }
+  { let __mbt_aa_28424 = more.length(); let __mbt_aa_28425 = 0; if !(__mbt_aa_28424 == __mbt_aa_28425) { panic("assert_eq failed at station_tasks_wbtest.mbt:143") } }
   t.click(.Button, label="更多")
   t.run_for(ui::move_most_ms)
   let (x, y) = mbt_compat::opt_unwrap(t.find("改为只执行任务"))
   t.tap(x, y)
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_28388 = t.find("仅运行任务") is Some(_) && t.find("Willow") is Some(_); if !(__mbt_aa_28388) { panic("assertion failed at station_tasks_wbtest.mbt:149: expected true") } }
+  { let __mbt_aa_28426 = t.find("仅运行任务") is Some(_) && t.find("Willow") is Some(_); if !(__mbt_aa_28426) { panic("assertion failed at station_tasks_wbtest.mbt:149: expected true") } }
   let (x, y) = mbt_compat::opt_unwrap(t.find_last("改为只执行任务"))
   t.tap(x, y)
   t.run_for(ui::move_most_ms)
   let made = mbt_compat::arr_iter(calls).filter(fn(m) { m.name == "rig.setMode" }).collect()
-  { let __mbt_aa_28389 = made.length(); let __mbt_aa_28390 = 1; if !(__mbt_aa_28389 == __mbt_aa_28390) { panic("assert_eq failed at station_tasks_wbtest.mbt:154") } }
-  { let __mbt_aa_28391 = settings::text(Some(made[0].params), "station"); let __mbt_aa_28392 = "st1"; if !(__mbt_aa_28391 == __mbt_aa_28392) { panic("assert_eq failed at station_tasks_wbtest.mbt:155") } }
-  { let __mbt_aa_28393 = settings::text(Some(made[0].params), "mode"); let __mbt_aa_28394 = "tasks"; if !(__mbt_aa_28393 == __mbt_aa_28394) { panic("assert_eq failed at station_tasks_wbtest.mbt:156") } }
-  { let __mbt_aa_28395 = settings::text(Some(made[0].params), "workspace"); let __mbt_aa_28396 = "ws1"; if !(__mbt_aa_28395 == __mbt_aa_28396) { panic("assert_eq failed at station_tasks_wbtest.mbt:157") } }
+  { let __mbt_aa_28427 = made.length(); let __mbt_aa_28428 = 1; if !(__mbt_aa_28427 == __mbt_aa_28428) { panic("assert_eq failed at station_tasks_wbtest.mbt:154") } }
+  { let __mbt_aa_28429 = settings::text(Some(made[0].params), "station"); let __mbt_aa_28430 = "st1"; if !(__mbt_aa_28429 == __mbt_aa_28430) { panic("assert_eq failed at station_tasks_wbtest.mbt:155") } }
+  { let __mbt_aa_28431 = settings::text(Some(made[0].params), "mode"); let __mbt_aa_28432 = "tasks"; if !(__mbt_aa_28431 == __mbt_aa_28432) { panic("assert_eq failed at station_tasks_wbtest.mbt:156") } }
+  { let __mbt_aa_28433 = settings::text(Some(made[0].params), "workspace"); let __mbt_aa_28434 = "ws1"; if !(__mbt_aa_28433 == __mbt_aa_28434) { panic("assert_eq failed at station_tasks_wbtest.mbt:157") } }
 }
 
 ///|
@@ -179,12 +179,12 @@ test "a station another member added has no 改为只执行任务 in a plain mem
   settings::fixture_page("settings-stations-tasks-theirs") |> ignore
   sfbase::app.nav.replace(.Place("stations"))
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_28397 = t.find("Willow") is Some(_); if !(__mbt_aa_28397) { panic("assertion failed at station_tasks_wbtest.mbt:168: expected true") } }
+  { let __mbt_aa_28435 = t.find("Willow") is Some(_); if !(__mbt_aa_28435) { panic("assertion failed at station_tasks_wbtest.mbt:168: expected true") } }
   t.click(.Button, label="更多")
   t.run_for(ui::move_most_ms)
   // its ⋯ open, the rest of it there
-  { let __mbt_aa_28398 = t.find("重命名") is Some(_); if !(__mbt_aa_28398) { panic("assertion failed at station_tasks_wbtest.mbt:172: expected true") } }
-  { let __mbt_aa_28399 = t.find("改为只执行任务") is Option::None; if !(__mbt_aa_28399) { panic("assertion failed at station_tasks_wbtest.mbt:173: expected true") } }
+  { let __mbt_aa_28436 = t.find("重命名") is Some(_); if !(__mbt_aa_28436) { panic("assertion failed at station_tasks_wbtest.mbt:172: expected true") } }
+  { let __mbt_aa_28437 = t.find("改为只执行任务") is Option::None; if !(__mbt_aa_28437) { panic("assertion failed at station_tasks_wbtest.mbt:173: expected true") } }
 }
 
 ///|
@@ -206,13 +206,13 @@ test "a station's mode changing: under way in its page's head, 改为只执行�
   sfbase::app.nav.replace(.Place("stations"))
   t.run_for(ui::move_most_ms)
   // Willow's page: a spinner in its head beside its ⋯, as a rename shows
-  { let __mbt_aa_28400 = lines_drawn(t) > resting; let __mbt_aa_28401 : String = "\{lines_drawn(t)} \{resting}"; if !(__mbt_aa_28400) { panic("assertion failed at station_tasks_wbtest.mbt:195: " + __mbt_aa_28401) } }
+  { let __mbt_aa_28438 = lines_drawn(t) > resting; let __mbt_aa_28439 : String = "\{lines_drawn(t)} \{resting}"; if !(__mbt_aa_28438) { panic("assertion failed at station_tasks_wbtest.mbt:195: " + __mbt_aa_28439) } }
   t.click(.Button, label="更多")
   t.run_for(ui::move_most_ms)
   let (x, y) = mbt_compat::opt_unwrap(t.find("改为只执行任务"))
   t.tap(x, y)
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_28402 = t.find("仅运行任务") is Option::None; let __mbt_aa_28403 : String = "pressed again while it goes"; if !(__mbt_aa_28402) { panic("assertion failed at station_tasks_wbtest.mbt:201: " + __mbt_aa_28403) } }
+  { let __mbt_aa_28440 = t.find("仅运行任务") is Option::None; let __mbt_aa_28441 : String = "pressed again while it goes"; if !(__mbt_aa_28440) { panic("assertion failed at station_tasks_wbtest.mbt:201: " + __mbt_aa_28441) } }
   t.key(ui::key_escape)
   t.run_for(ui::move_most_ms)
   // build-box's page: its 改为完整 station pressed none while it goes
@@ -222,8 +222,8 @@ test "a station's mode changing: under way in its page's head, 改为只执行�
   let (x, y) = mbt_compat::opt_unwrap(t.find("改为完整 station"))
   t.tap(x, y)
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_28404 = t.find("转为完整 Station") is Option::None; if !(__mbt_aa_28404) { panic("assertion failed at station_tasks_wbtest.mbt:211: expected true") } }
-  { let __mbt_aa_28405 = mbt_compat::arr_filter(calls, fn(m) { m.name == "rig.setMode" }).length(); let __mbt_aa_28406 = 0; if !(__mbt_aa_28405 == __mbt_aa_28406) { panic("assert_eq failed at station_tasks_wbtest.mbt:212") } }
+  { let __mbt_aa_28442 = t.find("转为完整 Station") is Option::None; if !(__mbt_aa_28442) { panic("assertion failed at station_tasks_wbtest.mbt:211: expected true") } }
+  { let __mbt_aa_28443 = mbt_compat::arr_filter(calls, fn(m) { m.name == "rig.setMode" }).length(); let __mbt_aa_28444 = 0; if !(__mbt_aa_28443 == __mbt_aa_28444) { panic("assert_eq failed at station_tasks_wbtest.mbt:212") } }
 }
 
 ///|
@@ -236,7 +236,7 @@ test "the workspace's first station made one that only runs tasks: its page stay
   t.click(.Button, label="Willow")
   t.run_for(ui::move_most_ms)
   let maples = fn() { mbt_compat::arr_filter(t.words(), fn(w) { w.0 == "Maple" }).length() }
-  { let __mbt_aa_28407 = maples(); let __mbt_aa_28408 = 1; if !(__mbt_aa_28407 == __mbt_aa_28408) { panic("assert_eq failed at station_tasks_wbtest.mbt:225") } }
+  { let __mbt_aa_28445 = maples(); let __mbt_aa_28446 = 1; if !(__mbt_aa_28445 == __mbt_aa_28446) { panic("assert_eq failed at station_tasks_wbtest.mbt:225") } }
   t.click(.Button, label="更多")
   t.run_for(ui::move_most_ms)
   let (x, y) = mbt_compat::opt_unwrap(t.find("改为只执行任务"))
@@ -246,8 +246,8 @@ test "the workspace's first station made one that only runs tasks: its page stay
   t.tap(x, y)
   t.run_for(ui::move_most_ms)
   // the workspace lists it among its rigs, the `rigs` topic not yet: Willow's page still the place's, not Maple's
-  { let __mbt_aa_28409 = mbt_compat::arr_filter(calls, fn(m) { m.name == "rig.setMode" }).length(); let __mbt_aa_28410 = 1; if !(__mbt_aa_28409 == __mbt_aa_28410) { panic("assert_eq failed at station_tasks_wbtest.mbt:235") } }
-  { let __mbt_aa_28411 = maples(); let __mbt_aa_28412 = 1; let __mbt_aa_28413 : String = "Maple's page not taken for it"; if !(__mbt_aa_28411 == __mbt_aa_28412) { panic("assert_eq failed at station_tasks_wbtest.mbt:236" + ": " + __mbt_aa_28413) } }
+  { let __mbt_aa_28447 = mbt_compat::arr_filter(calls, fn(m) { m.name == "rig.setMode" }).length(); let __mbt_aa_28448 = 1; if !(__mbt_aa_28447 == __mbt_aa_28448) { panic("assert_eq failed at station_tasks_wbtest.mbt:235") } }
+  { let __mbt_aa_28449 = maples(); let __mbt_aa_28450 = 1; let __mbt_aa_28451 : String = "Maple's page not taken for it"; if !(__mbt_aa_28449 == __mbt_aa_28450) { panic("assert_eq failed at station_tasks_wbtest.mbt:236" + ": " + __mbt_aa_28451) } }
 }
 
 ///|
@@ -261,13 +261,13 @@ test "Station overview page shows Workspace section with mixed-mode tasks-only l
   t.run_for(ui::move_most_ms)
   t.wheel(700.0, 400.0, 2500.0)
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_28414 = t.find("Workspace") is Some(_); if !(__mbt_aa_28414) { panic("assertion failed at station_tasks_wbtest.mbt:250: expected true") } }
-  { let __mbt_aa_28415 = t.find("此 station 属于以下 workspace；完整模式下的管理员可管理它，只执行任务模式下仅按批准运行任务") is Some(_); if !(__mbt_aa_28415) { panic("assertion failed at station_tasks_wbtest.mbt:251: expected true") } }
-  { let __mbt_aa_28416 = t.find("星火工作室") is Some(_); if !(__mbt_aa_28416) { panic("assertion failed at station_tasks_wbtest.mbt:252: expected true") } }
-  { let __mbt_aa_28417 = t.find("主 workspace · 当前 · Owner: 林深 (lin@spark.test)") is Some(_); if !(__mbt_aa_28417) { panic("assertion failed at station_tasks_wbtest.mbt:253: expected true") } }
-  { let __mbt_aa_28418 = t.find("个人") is Some(_); if !(__mbt_aa_28418) { panic("assertion failed at station_tasks_wbtest.mbt:254: expected true") } }
-  { let __mbt_aa_28419 = t.find("加入的 workspace · Owner: 周宁 (zhou@lab.test)") is Some(_); if !(__mbt_aa_28419) { panic("assertion failed at station_tasks_wbtest.mbt:255: expected true") } }
-  { let __mbt_aa_28420 = mbt_compat::arr_filter(t.audit(), fn(f) { !f.contains("edge_node.mbt") }); if !(__mbt_aa_28420 == []) { panic("assert_eq failed at station_tasks_wbtest.mbt:256") } }
+  { let __mbt_aa_28452 = t.find("Workspace") is Some(_); if !(__mbt_aa_28452) { panic("assertion failed at station_tasks_wbtest.mbt:250: expected true") } }
+  { let __mbt_aa_28453 = t.find("此 station 属于以下 workspace；完整模式下的管理员可管理它，只执行任务模式下仅按批准运行任务") is Some(_); if !(__mbt_aa_28453) { panic("assertion failed at station_tasks_wbtest.mbt:251: expected true") } }
+  { let __mbt_aa_28454 = t.find("星火工作室") is Some(_); if !(__mbt_aa_28454) { panic("assertion failed at station_tasks_wbtest.mbt:252: expected true") } }
+  { let __mbt_aa_28455 = t.find("主 workspace · 当前 · Owner: 林深 (lin@spark.test)") is Some(_); if !(__mbt_aa_28455) { panic("assertion failed at station_tasks_wbtest.mbt:253: expected true") } }
+  { let __mbt_aa_28456 = t.find("个人") is Some(_); if !(__mbt_aa_28456) { panic("assertion failed at station_tasks_wbtest.mbt:254: expected true") } }
+  { let __mbt_aa_28457 = t.find("加入的 workspace · Owner: 周宁 (zhou@lab.test)") is Some(_); if !(__mbt_aa_28457) { panic("assertion failed at station_tasks_wbtest.mbt:255: expected true") } }
+  { let __mbt_aa_28458 = mbt_compat::arr_filter(t.audit(), fn(f) { !f.contains("edge_node.mbt") }); if !(__mbt_aa_28458 == []) { panic("assert_eq failed at station_tasks_wbtest.mbt:256") } }
 }
 
 ///|
@@ -275,7 +275,7 @@ test "a joined full station offers 改为只执行任务 in its ⋯ menu when mi
   new_run()
   let calls : Array[Made] = []
   let base = sffixture::fixture("settings-stations-tasks")
-  let src : sfbase::Source = { let __mbt_su_b_28421 : sfbase::Source = base; sfbase::Source::{ topic_read: fn(name, params) {
+  let src : sfbase::Source = { let __mbt_su_b_28459 : sfbase::Source = base; sfbase::Source::{ topic_read: fn(name, params) {
     let tp = base.topic(name, params).get().snapshot()
     if name == "station" {
       match tp.value {
@@ -283,21 +283,21 @@ test "a joined full station offers 改为只执行任务 in its ⋯ menu when mi
           let m2 = m.copy()
           m2.set("joined", mbt_compat::MbtJson::True)
           m2.set("home", mbt_compat::MbtJson::String("个人"))
-          { let __mbt_su_b_28422 : sfbase::Topic = tp; sfbase::Topic::{ value: Some(mbt_compat::MbtJson::Object(m2)), error: __mbt_su_b_28422.error, version: __mbt_su_b_28422.version } }
+          { let __mbt_su_b_28460 : sfbase::Topic = tp; sfbase::Topic::{ value: Some(mbt_compat::MbtJson::Object(m2)), error: __mbt_su_b_28460.error, version: __mbt_su_b_28460.version } }
         }
         _ => tp
       }
     } else {
       tp
     }
-  }, topic_key: __mbt_su_b_28421.topic_key, topic_keyed: __mbt_su_b_28421.topic_keyed, topic_scope: __mbt_su_b_28421.topic_scope, topic_alive: __mbt_su_b_28421.topic_alive, topic_lease_own: __mbt_su_b_28421.topic_lease_own, waits: __mbt_su_b_28421.waits, generation: __mbt_su_b_28421.generation, call: fn(name, params, done) {
+  }, topic_key: __mbt_su_b_28459.topic_key, topic_keyed: __mbt_su_b_28459.topic_keyed, topic_scope: __mbt_su_b_28459.topic_scope, topic_alive: __mbt_su_b_28459.topic_alive, topic_lease_own: __mbt_su_b_28459.topic_lease_own, waits: __mbt_su_b_28459.waits, generation: __mbt_su_b_28459.generation, call: fn(name, params, done) {
     calls.push(Made::{ name: name, params: params, bytes: Option::None, done: done })
     (base.call)(name, params, done)
-  }, call_bytes: __mbt_su_b_28421.call_bytes, read_bytes: __mbt_su_b_28421.read_bytes, read_going: __mbt_su_b_28421.read_going, stream: __mbt_su_b_28421.stream, cancel: __mbt_su_b_28421.cancel, sign_in: __mbt_su_b_28421.sign_in, signing_in: __mbt_su_b_28421.signing_in, sign_in_step: __mbt_su_b_28421.sign_in_step, picture: __mbt_su_b_28421.picture, picture_waits: __mbt_su_b_28421.picture_waits, fatal: __mbt_su_b_28421.fatal, file: __mbt_su_b_28421.file, poster: __mbt_su_b_28421.poster, draft_picture: __mbt_su_b_28421.draft_picture, images: __mbt_su_b_28421.images, now: __mbt_su_b_28421.now, leave: __mbt_su_b_28421.leave, release: __mbt_su_b_28421.release, refresh: __mbt_su_b_28421.refresh, read_only: __mbt_su_b_28421.read_only, reads_ahead: __mbt_su_b_28421.reads_ahead, asks_devices: __mbt_su_b_28421.asks_devices, asks_outline: __mbt_su_b_28421.asks_outline, switches_ahead: __mbt_su_b_28421.switches_ahead, asks_station_updates: __mbt_su_b_28421.asks_station_updates, asks_station_move: __mbt_su_b_28421.asks_station_move, asks_station_workspaces: __mbt_su_b_28421.asks_station_workspaces, asks_terminals: __mbt_su_b_28421.asks_terminals, asks_agent_rates: __mbt_su_b_28421.asks_agent_rates, swr_views: __mbt_su_b_28421.swr_views, gates_opens: __mbt_su_b_28421.gates_opens } }
+  }, call_bytes: __mbt_su_b_28459.call_bytes, read_bytes: __mbt_su_b_28459.read_bytes, read_going: __mbt_su_b_28459.read_going, stream: __mbt_su_b_28459.stream, cancel: __mbt_su_b_28459.cancel, sign_in: __mbt_su_b_28459.sign_in, signing_in: __mbt_su_b_28459.signing_in, sign_in_step: __mbt_su_b_28459.sign_in_step, picture: __mbt_su_b_28459.picture, picture_waits: __mbt_su_b_28459.picture_waits, fatal: __mbt_su_b_28459.fatal, file: __mbt_su_b_28459.file, poster: __mbt_su_b_28459.poster, draft_picture: __mbt_su_b_28459.draft_picture, images: __mbt_su_b_28459.images, now: __mbt_su_b_28459.now, leave: __mbt_su_b_28459.leave, release: __mbt_su_b_28459.release, refresh: __mbt_su_b_28459.refresh, read_only: __mbt_su_b_28459.read_only, reads_ahead: __mbt_su_b_28459.reads_ahead, asks_devices: __mbt_su_b_28459.asks_devices, asks_outline: __mbt_su_b_28459.asks_outline, switches_ahead: __mbt_su_b_28459.switches_ahead, asks_station_updates: __mbt_su_b_28459.asks_station_updates, asks_station_move: __mbt_su_b_28459.asks_station_move, asks_station_workspaces: __mbt_su_b_28459.asks_station_workspaces, asks_terminals: __mbt_su_b_28459.asks_terminals, asks_agent_rates: __mbt_su_b_28459.asks_agent_rates, swr_views: __mbt_su_b_28459.swr_views, gates_opens: __mbt_su_b_28459.gates_opens } }
   let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=1280.0, h=800.0, loc="src/sfapp/station_tasks_wbtest.mbt:287:11-287:89@stillfail")
   sfbase::app.nav.replace(sfbase::Page::Setting(settings::Route::Station("ws1/st1")))
   t.run_for(ui::move_most_ms)
   t.click(.Button, label="更多")
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_28423 = t.find("改为只执行任务") is Some(_); if !(__mbt_aa_28423) { panic("assertion failed at station_tasks_wbtest.mbt:292: expected true") } }
+  { let __mbt_aa_28461 = t.find("改为只执行任务") is Some(_); if !(__mbt_aa_28461) { panic("assertion failed at station_tasks_wbtest.mbt:292: expected true") } }
 }
