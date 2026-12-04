@@ -20,7 +20,7 @@ sits between a `*_request` and its `*_answer`.
 - Argon2id never allocates past `ARGON2_MOST_KIB` (Bitwarden's 1,024 MiB); the KDF's own bounds (`kdf_ok`) are checked
   before any derivation.
 - `site_match.pion` runs no expression a server gives (Regular expression URIs are skipped, as the TypeScript core skips
-  them) and reads every input in linear time. `psl_data.pion` is `pion/station-main/packages/station_browser/src/psl_data.pion`
+  them) and reads every input in linear time. `psl_data.pion` holds the Public Suffix List data
   (`tldts@7.5.4`'s list) as it is: refresh both together.
 - Letters' case is folded as V8's `toLowerCase` folds it, by `vault_core`'s `js_lower` (never a copy of its own).
 - A server's JSON is refused past `JSON_DEPTH_MOST` levels of nesting, looked at in one pass before `base_codec` parses
