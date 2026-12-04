@@ -6,6 +6,7 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle | Android idle PSS |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [c046234c4](https://github.com/AFK-surf/monoid/commit/c046234c43b22b6ba373b3125c62cea8660503a0) feat(station-host): give the relay token to the en | 0 | 0 | 0 | 31.87 |  | 30.68 | 58.51 | 126.22 | 128.58 |
 | [597341b43](https://github.com/AFK-surf/monoid/commit/597341b4318da12c23e355f53bf959df40d57f14) test(station-host): reap detached runners in rig_t | 0 | 0 | 0 | 31.87 |  | 30.68 | 58.51 | 125.91 | 120.02 |
 | [97467116c](https://github.com/AFK-surf/monoid/commit/97467116c3598c7969d22d65a3295795cf681fda) fix(rigs): omit --lock for rig enrollments in move | 0 | 0 | 0 | 31.87 |  | 30.68 | 58.51 | 106.58 | 125.5 |
 | [a2f2f2bd5](https://github.com/AFK-surf/monoid/commit/a2f2f2bd511935cb01c21e1366cefedfc438dcfb) feat(station,core,pion): send station notices as c | 0 | 0 | 0 | 31.87 |  | 30.68 | 58.51 | 125.42 | 128.48 |
@@ -45,12 +46,12 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [10179fb26](https://github.com/AFK-surf/monoid/commit/10179fb2632ffb5cd12f36e7aac97b2969a7091c) ci(ios): gate pure-Pion TestFlight on pion-ui and  | 0 | 0 | 0 | 32.1 |  | 30.91 | 59.37 | 125.08 | 151.82 |
 | [8642d92a1](https://github.com/AFK-surf/monoid/commit/8642d92a1a2247166304d4ede31792ffb3a8c3f6) feat(pion/client-core): answer every device and ri | 0 | 0 | 0 | 32.1 |  | 30.91 | 59.37 | 125.08 | 151.82 |
 | [f76cc3ed7](https://github.com/AFK-surf/monoid/commit/f76cc3ed7f9c65321b85d57be777a3cfddb9205f) fix(mbui): fix touch multi-line selection bubble,  | 0 | 0 | 0 | 32.1 |  | 30.91 | 59.37 | 125.08 | 151.82 |
-| [450b2f2c8](https://github.com/AFK-surf/monoid/commit/450b2f2c88baf8ac6d93a4d0c86dad234d1f5b2d) feat(pion/client-core): answer every password.* ca | 0 | 0 | 0 | 32.09 |  | 30.91 | 59.35 | 125.19 | 118.28 |
 
 ## Minimal framework baseline (`libs/ui` `demo`)
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [c046234c4](https://github.com/AFK-surf/monoid/commit/c046234c43b22b6ba373b3125c62cea8660503a0) feat(station-host): give the relay token to the en | 0.63 | 0.82 | 3.18 | 4.18 | 7.79 | 2.36 | 6.58 | 58.05 |
 | [597341b43](https://github.com/AFK-surf/monoid/commit/597341b4318da12c23e355f53bf959df40d57f14) test(station-host): reap detached runners in rig_t | 0.63 | 0.82 | 3.18 | 4.18 | 7.79 | 2.36 | 6.58 | 58.05 |
 | [97467116c](https://github.com/AFK-surf/monoid/commit/97467116c3598c7969d22d65a3295795cf681fda) fix(rigs): omit --lock for rig enrollments in move | 0.63 | 0.82 | 3.18 | 4.18 | 7.79 | 2.36 | 6.58 | 58.05 |
 | [a2f2f2bd5](https://github.com/AFK-surf/monoid/commit/a2f2f2bd511935cb01c21e1366cefedfc438dcfb) feat(station,core,pion): send station notices as c | 0.63 | 0.82 | 3.18 | 4.18 | 7.79 | 2.36 | 6.58 | 58.05 |
@@ -90,4 +91,3 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [10179fb26](https://github.com/AFK-surf/monoid/commit/10179fb2632ffb5cd12f36e7aac97b2969a7091c) ci(ios): gate pure-Pion TestFlight on pion-ui and  | 0.63 | 0.82 | 3.18 | 4.18 | 7.79 | 2.36 | 6.58 | 57.93 |
 | [8642d92a1](https://github.com/AFK-surf/monoid/commit/8642d92a1a2247166304d4ede31792ffb3a8c3f6) feat(pion/client-core): answer every device and ri | 0.63 | 0.82 | 3.18 | 4.18 | 7.79 | 2.36 | 6.58 | 58.07 |
 | [f76cc3ed7](https://github.com/AFK-surf/monoid/commit/f76cc3ed7f9c65321b85d57be777a3cfddb9205f) fix(mbui): fix touch multi-line selection bubble,  | 0.63 | 0.82 | 3.18 | 4.18 | 7.79 | 2.36 | 6.58 | 57.95 |
-| [450b2f2c8](https://github.com/AFK-surf/monoid/commit/450b2f2c88baf8ac6d93a4d0c86dad234d1f5b2d) feat(pion/client-core): answer every password.* ca | 0.63 | 0.82 | 3.18 | 4.18 | 7.79 | 2.36 | 6.58 | 58.05 |
