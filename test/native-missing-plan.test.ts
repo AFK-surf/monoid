@@ -113,8 +113,10 @@ test("plan splits one missing by what its lists name, as each list asked alone d
     "BRANCH_MAC_SHELL_STATION",
     "BRANCH_MAC_STATION_PION",
     "BRANCH_NATIVES",
+    "BRANCH_STATION_HARNESS",
     "BRANCH_WIN_READER",
   ]);
+  assert.deepEqual(BRANCH.BRANCH_STATION_HARNESS, ["station-test-harness:linux-x64"]);
   assert.deepEqual(BRANCH.BRANCH_MAC_READER, ["pion-reader:darwin-arm64"]);
   assert.deepEqual(BRANCH.BRANCH_MAC_SHELL_STATION, ["shell-apple-station:darwin-arm64"]);
   assert.deepEqual(BRANCH.BRANCH_MAC_STATION_PION, ["station-pion:darwin-arm64"]);

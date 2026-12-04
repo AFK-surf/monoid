@@ -514,7 +514,10 @@ async function main() {
           detail: `${check.detail}; direct pion bin via STILLFAIL_MB_STATION_BIN`,
         });
       } else if (suite.kind === "side-script") {
-        const suiteWork = mkdtempSync(join(tmpdir(), `pion-e2e-${suite.id}-`));
+        // (a short name: each station's agent runner listens on <WORK>/<station>/data/run/runners/<id>.sock, and a
+        // Unix socket's path is at most 107 bytes; under /tmp/pion-e2e-login-peer-e2e-XXXXXX a Claude Code chat's was
+        // 108, its runner refusing it, the turn failing before the agent started)
+        const suiteWork = mkdtempSync(join(tmpdir(), "pe2e-"));
         cleanupDirs.add(suiteWork);
         const basePort = await allocateConsecutivePorts(5);
         try {

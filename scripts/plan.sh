@@ -141,6 +141,13 @@ decide() {
   # Run the Windows on ARM64 PowerShell installer tests when the test file itself changes (without triggering a station release on main).
   win_installer_test=false
   if has '^cloud/test/install-windows\.test\.ts$'; then win_installer_test=true; fi
+  # G3 (scripts/check.sh's g3_paths, read from there): check-base runs it, and natives-harness builds its harness.
+  g3=false
+  g3_paths=$(sed -n "s/^ *g3_paths='\(.*\)'\$/\1/p" "$(dirname "${BASH_SOURCE[0]}")/check.sh")
+  [ -n "$g3_paths" ] || { echo "scripts/plan.sh: no g3_paths in scripts/check.sh" >&2; exit 1; }
+  g3_paths_but=$(sed -n "s/^ *g3_paths_but='\(.*\)'\$/\1/p" "$(dirname "${BASH_SOURCE[0]}")/check.sh")
+  [ -n "$g3_paths_but" ] || { echo "scripts/plan.sh: no g3_paths_but in scripts/check.sh" >&2; exit 1; }
+  if has_but "$g3_paths" "$g3_paths_but"; then g3=true; fi
   # macOS arm64 station-host gate (check, unit tests, host_main Mach-O build, and 14/14 host_upkeep contract).
   station_host_macos=false
   if has '^(pion/station-host/|pion/station/(TOOLCHAIN$|scripts/ensure-pionc\.sh$|packages/)|pion/station-main/|pion/rules/packages/|pion/base/packages/base_codec/|client/shell/|client/Cargo\.(toml|lock)$|libs/mesh-transport/|vendor/|scripts/native\.ts$|\.github/workflows/(pipeline|pion-station-main)\.yml$|\.github/actions/pion-cas/)'; then station_host_macos=true; fi
@@ -173,6 +180,7 @@ print() {
     echo "side_core=$side_core"
     echo "win_installer_test=$win_installer_test"
     echo "station_host_macos=$station_host_macos"
+    echo "g3=$g3"
   }
 }
 

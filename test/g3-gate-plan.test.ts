@@ -39,6 +39,7 @@ const cases: [string, boolean, boolean][] = [
   ["pion/station-main/pion.lock", true, true],
   ["pion/station-main/scripts/build.sh", true, true],
   ["pion/station-host/scripts/build.sh", true, true],
+  ["pion/station-test-harness/packages/station_test_harness/src/main.pion", true, false],
   ["pion/station-host/pion.lock", true, true],
   ["pion/station-host/host_sessions/src/member_reads.pion", true, true],
   ["pion/station/packages/js_json/src/date_and_ops.pion", true, true],
@@ -74,7 +75,7 @@ test("G3 runs for every change to what it runs, and plan builds the binaries a c
 test("G3 runs for a change to any file the binaries it runs are built from (scripts/native.ts's inputs)", () => {
   // (in one grep: every input file of station-pion, pion-reader, the shell they link, mesh and runner g3_paths leaves
   // out, or g3_paths_but takes back)
-  const files = [...new Set(["station-pion", "pion-reader", "shell-station", "mesh", "runner"]
+  const files = [...new Set(["station-pion", "station-test-harness", "pion-reader", "shell-station", "mesh", "runner"]
     .flatMap((part) => inputsByGit(inputsOf(part)).map(([file]) => file)))];
   assert.ok(files.length > 500, `${files.length} input files`);
   const run = spawnSync("sh", ["-c", '{ grep -vE "$1"; } ; true', "_", g3Paths], { input: `${files.join("\n")}\n`, encoding: "utf8" });
@@ -98,7 +99,11 @@ test("G3 runs in check-base, in gate.needs, with the binaries this run built and
   const base = job("check-base");
   assert.match(base, /STILLFAIL_CHECK_PART: station core/);
   assert.match(base, /uses: \.\/\.github\/actions\/natives\n/);
-  assert.match(base, /if: \$\{\{ !cancelled\(\) && needs\.plan\.result == 'success' && contains\(fromJSON\('\["success","skipped"\]'\), needs\.natives\.result\) \}\}/);
+  assert.match(base, /if: \$\{\{ !cancelled\(\) && needs\.plan\.result == 'success' && contains\(fromJSON\('\["success","skipped"\]'\), needs\.natives\.result\) && contains\(fromJSON\('\["success","skipped"\]'\), needs\.natives-harness\.result\) \}\}/);
+  // (its harness: natives-harness builds it when plan's g3 says G3 runs, and check-base takes it)
+  assert.match(base, /with: \{ harness: 'true',/);
+  assert.match(pipeline, /if grep -qE '\^g3=true\$' "\$RUNNER_TEMP\/plan"; then missing_harness="\$missing_harness \$\(pick \$BRANCH_STATION_HARNESS\)"; fi/);
+  assert.match(pipeline, /^ {2}BRANCH_STATION_HARNESS: station-test-harness:linux-x64$/m);
   // (a branch's natives: what station=true wants of Linux, and the runner and mesh always)
   const want = /if grep -qE '\^station=true\$' "\$RUNNER_TEMP\/plan"; then\n\s+want="\$want ([^"]+)"/.exec(pipeline);
   assert.ok(want, "plan's natives step wants the station's parts when station=true");
@@ -109,8 +114,9 @@ test("G3 runs in check-base, in gate.needs, with the binaries this run built and
   const step = check.split("\n").find((l) => l.includes('remembered "tests: Pion station sessions host (G3)"'));
   assert.ok(step, "check.sh runs G3");
   assert.match(step, /\bpart station\b|after station/);
-  assert.match(step, /STILLFAIL_PION_SESSIONS_HOST=1 STILLFAIL_STATION_HOST=1 node \.\.\/scripts\/native\.ts run mesh runner pion-reader station-pion -- /);
-  assert.match(step, /--import \.\/test\/setup-env\.mjs --test --test-timeout=15000 side\/pion-station-sessions-host-e2e\.test\.ts'/);
+  assert.match(step, /STILLFAIL_PION_SESSIONS_HOST=1 STILLFAIL_STATION_HOST=1 node \.\.\/scripts\/native\.ts run mesh runner pion-reader station-pion station-test-harness -- /);
+  assert.match(step, /--import \.\/test\/setup-env\.mjs --test --test-reporter=tap --test-timeout=15000 side\/pion-station-sessions-host-e2e\.test\.ts > "\$tap"/);
+  assert.match(step, /grep -qx "# skipped 0" "\$tap" \|\| \{/);
   assert.match(check, /if part station && \[ -n "\$g3_host" \] && touches_but "\$g3_paths" "\$g3_paths_but"; then/);
 });
 

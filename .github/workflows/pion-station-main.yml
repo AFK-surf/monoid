@@ -289,6 +289,15 @@ jobs:
             ldd "$bin"
             "$bin" --version | grep -E '^stillfail-station-pion '
           fi
+      # (the release's binary on Linux x64, scripts/native.ts station-pion: pion-station-real-e2e-linux runs it)
+      - name: Upload the portable host for the real-binary E2E gate
+        if: matrix.target == 'linux-x64'
+        uses: actions/upload-artifact@v4
+        with:
+          name: stillfail-station-host-linux-x64-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/stillfail-station-host-linux-x64
+          if-no-files-found: error
+          retention-days: 1
       - if: always() && !cancelled()
         uses: ./.github/actions/pion-cas
         timeout-minutes: 1
@@ -998,8 +1007,6 @@ jobs:
     if: ${{ !cancelled() && needs.pion-main-unit.result == 'success' && contains(fromJSON('["success","skipped"]'), needs.wait-shell.result) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 3
-    outputs:
-      pion_bin_artifact: ${{ steps.pion-bin-meta.outputs.name }}
     steps:
       - name: Record job start time
         run: |
@@ -1102,18 +1109,6 @@ jobs:
           echo "$harness_out"
           printf '%s\n' "$harness_out" | grep -q '"ok":true'
 
-      - id: pion-bin-meta
-        name: Record stillfail-station-pion artifact name
-        run: echo "name=stillfail-station-pion-linux-x64-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}" >> "$GITHUB_OUTPUT"
-
-      - name: Upload stillfail-station-pion binary for real-binary E2E gate
-        uses: actions/upload-artifact@v4
-        with:
-          name: ${{ steps.pion-bin-meta.outputs.name }}
-          path: ${{ runner.temp }}/stillfail-station-pion-linux-x64
-          retention-days: 1
-          if-no-files-found: error
-
       - name: Save Pion CAS & git checkouts (linux-x64)
         if: always() && !cancelled()
         uses: ./.github/actions/pion-cas
@@ -1149,9 +1144,11 @@ jobs:
             echo "::warning title=CI duration > 60s::build-linux-x64 took ${ELAPSED}s (> 60s budget)"
           fi
 
+  # The real-binary gate on what Linux x64 releases ship as stillfail-station-pion: station-host-portable's build of
+  # pion/station-host (scripts/native.ts station-pion), never the full Pion station's.
   pion-station-real-e2e-linux:
-    needs: [build-linux-x64]
-    if: ${{ !cancelled() && needs.build-linux-x64.result == 'success' }}
+    needs: [station-host-portable]
+    if: ${{ !cancelled() && needs.station-host-portable.result == 'success' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 3
     steps:
@@ -1169,15 +1166,15 @@ jobs:
         with:
           pnpm-save: 'false'
 
-      - name: Download compiled stillfail-station-pion (linux-x64)
+      - name: Download the portable host (linux-x64)
         uses: actions/download-artifact@v4
         with:
-          name: ${{ needs.build-linux-x64.outputs.pion_bin_artifact }}
+          name: stillfail-station-host-linux-x64-${{ github.run_id }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/pion-bin
 
       - name: Install station, cloud, and core-ts dependencies
         run: |
-          chmod +x "$RUNNER_TEMP/pion-bin/stillfail-station-pion-linux-x64"
+          chmod +x "$RUNNER_TEMP/pion-bin/stillfail-station-host-linux-x64"
           pnpm --dir station install --frozen-lockfile --prefer-offline > /dev/null
           pnpm --dir cloud install --frozen-lockfile --prefer-offline > /dev/null
           pnpm --dir client/core-ts install --frozen-lockfile --prefer-offline > /dev/null
@@ -1204,7 +1201,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          bash scripts/with-timeout.sh @$((JOB_END - 5)) node scripts/pion-station-e2e-gate.mjs --bin "$RUNNER_TEMP/pion-bin/stillfail-station-pion-linux-x64"
+          bash scripts/with-timeout.sh @$((JOB_END - 5)) node scripts/pion-station-e2e-gate.mjs --bin "$RUNNER_TEMP/pion-bin/stillfail-station-host-linux-x64"
 
       - name: Warn if job exceeded 60s budget
         if: always()
