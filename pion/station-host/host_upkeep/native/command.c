@@ -127,6 +127,60 @@ static int cmd_entry_named(const wchar_t *entry, const wchar_t *name) {
     return _wcsnicmp(entry, name, n) == 0 && entry[n] == L'=';
 }
 
+/* An environment variable as UTF-8, read through the wide API (NULL: not set): the C runtime's getenv answers in
+   the system's code page, which has no letters for a directory named outside it (a Chinese user name under 1252). */
+static char *cmd_env_utf8(const char *name) {
+    wchar_t *wname = cmd_wide(name);
+    if (!wname) return NULL;
+    DWORD need = GetEnvironmentVariableW(wname, NULL, 0);
+    wchar_t *wval = need > 0 ? (wchar_t *)malloc((size_t)need * sizeof(wchar_t)) : NULL;
+    DWORD got = wval ? GetEnvironmentVariableW(wname, wval, need) : 0;
+    free(wname);
+    char *out = NULL;
+    if (wval && got < need) {
+        int n = WideCharToMultiByte(CP_UTF8, 0, wval, (int)got + 1, NULL, 0, NULL, NULL);
+        out = n > 0 ? (char *)malloc((size_t)n) : NULL;
+        if (out && WideCharToMultiByte(CP_UTF8, 0, wval, (int)got + 1, out, n, NULL, NULL) <= 0) { free(out); out = NULL; }
+    }
+    free(wval);
+    return out;
+}
+
+/* Program `name` on `path` (`;` between its directories, UTF-8) as an .exe, else an npm shim (.cmd, .bat), each looked
+   at through the wide API: its path in `found` (`cap` bytes), else 0. */
+static int cmd_find_on(const char *path, const char *name, char *found, size_t cap) {
+    static const char *const exts[] = { ".exe", ".cmd", ".bat" };
+    found[0] = 0;
+    for (const char *dir = path; *dir; ) {
+        const char *end = strchr(dir, ';');
+        size_t dn = end ? (size_t)(end - dir) : strlen(dir);
+        for (int k = 0; k < 3 && dn > 0; ++k) {
+            if (dn + 1 + strlen(name) + 4 >= cap) break;
+            snprintf(found, cap, "%.*s\\%s%s", (int)dn, dir, name, exts[k]);
+            wchar_t *wf = cmd_wide(found);
+            DWORD at = wf ? GetFileAttributesW(wf) : INVALID_FILE_ATTRIBUTES;
+            free(wf);
+            if (at != INVALID_FILE_ATTRIBUTES && !(at & FILE_ATTRIBUTE_DIRECTORY)) return 1;
+        }
+        dir += dn + (end ? 1 : 0);
+    }
+    found[0] = 0;
+    return 0;
+}
+
+/* What machine_logins.pion reads on Windows (as cmd_launch_env reads and looks): a variable of this process's
+   environment, UTF-8 (NULL: not set), and whether program `name` is on `path`. */
+char *upkeep_env(const char *name, int *length) {
+    char *v = cmd_env_utf8(name);
+    if (v && length) *length = (int)strlen(v);
+    return v;
+}
+
+int upkeep_program_on(const char *path, const char *name) {
+    char found[MAX_PATH * 3 + 1];
+    return path && name && cmd_find_on(path, name, found, sizeof found);
+}
+
 /* POSIX env(1)'s front as the callers write it, Windows having no env program:
    `env [-i] [-u NAME]... [NAME=VALUE]... program args... [2>&1]`, the last word a shell's merging of errors. The
    program is found on the PATH it is given (else this process's) as an .exe, else an npm shim (.cmd, .bat), which
@@ -203,35 +257,11 @@ static int cmd_launch_env(char **argv, int argc, cmd_launch_t *l) {
         if (strlen(name) >= sizeof found) return 0;
         strcpy(found, name);
     } else {
-        /* UTF-8 throughout, looked at through the wide API: the ANSI one (GetEnvironmentVariableA,
-           GetFileAttributesA) reads a directory named outside the system's code page (a Chinese user name
-           under 1252) as another, and finds nothing there. */
-        char *own = NULL;
-        if (!path) {
-            wchar_t *wown = (wchar_t *)malloc(32767 * sizeof(wchar_t));
-            own = (char *)malloc(32767 * 3 + 1);
-            DWORD n = wown && own ? GetEnvironmentVariableW(L"PATH", wown, 32767) : 0;
-            int u = n > 0 && n < 32767 ? WideCharToMultiByte(CP_UTF8, 0, wown, (int)n, own, 32767 * 3, NULL, NULL) : 0;
-            if (own) own[u > 0 ? u : 0] = 0;
-            free(wown);
-            path = own ? own : "";
-        }
-        static const char *const exts[] = { ".exe", ".cmd", ".bat" };
-        for (const char *dir = path; *dir && !found[0]; ) {
-            const char *end = strchr(dir, ';');
-            size_t dn = end ? (size_t)(end - dir) : strlen(dir);
-            for (int k = 0; k < 3 && dn > 0 && !found[0]; ++k) {
-                if (dn + 1 + strlen(name) + 4 >= sizeof found) break;
-                snprintf(found, sizeof found, "%.*s\\%s%s", (int)dn, dir, name, exts[k]);
-                wchar_t *wf = cmd_wide(found);
-                DWORD at = wf ? GetFileAttributesW(wf) : INVALID_FILE_ATTRIBUTES;
-                free(wf);
-                if (at == INVALID_FILE_ATTRIBUTES || (at & FILE_ATTRIBUTE_DIRECTORY)) found[0] = 0;
-            }
-            dir += dn + (end ? 1 : 0);
-        }
+        /* UTF-8 throughout, looked at through the wide API (cmd_env_utf8, cmd_find_on). */
+        char *own = path ? NULL : cmd_env_utf8("PATH");
+        int on = cmd_find_on(path ? path : own ? own : "", name, found, sizeof found);
         free(own);
-        if (!found[0]) return 0;
+        if (!on) return 0;
     }
     size_t fl = strlen(found);
     int shim = fl > 4 && (_stricmp(found + fl - 4, ".cmd") == 0 || _stricmp(found + fl - 4, ".bat") == 0);
@@ -682,5 +712,18 @@ pipes_done:
 done:
     free(argv);
     return out;
+}
+
+/* (Windows' alone: machine_logins.pion reads the C runtime's environment and the file system here) */
+char *upkeep_env(const char *name, int *length) {
+    (void)name;
+    (void)length;
+    return NULL;
+}
+
+int upkeep_program_on(const char *path, const char *name) {
+    (void)path;
+    (void)name;
+    return 0;
 }
 #endif

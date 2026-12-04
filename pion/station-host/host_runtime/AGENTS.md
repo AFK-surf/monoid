@@ -15,4 +15,6 @@ as it is made (WSA_FLAG_NO_HANDLE_INHERIT, AcceptEx into such a socket), never c
 command (`sh -c`) runs under Git's sh, found as Node's `posixShell` finds it (`posix_shell`). The shell adopts no listening descriptor there
 (host_native `sock_listen_local`); an SSH grant's agent is a named pipe carried to an AF_UNIX listener in its private
 directory (host_vault `run_socket.c`). Private files, directories, pipes and sockets take
-`host_owner_only_security`'s DACL in place of 0600 and 0700.
+`host_owner_only_security`'s DACL in place of 0600 and 0700. A child's tree ended from a thread other than its owner's (proc::Child is not
+Send) is a `ChildTree`: a Job Object of the host's own the child joins as it starts (its process group on Unix), since a
+kill by the exited child's id reaches nothing of what it left running.

@@ -1,6 +1,5 @@
 import "base_codec"
 import "host_runtime"
-import "station_sys"
 import "proc"
 import "station_drivers"
 import "net"
@@ -55,7 +54,7 @@ fn run_child(w : World, spec : station_drivers::DriverLaunchSpec, prompt : Strin
     let finished = host_runtime::CancelToken::new()
     let fd = host_runtime::subscribe(stop)
     if fd < 0 { return Err("cannot register runner stop") }
-    let pgid = child.pid
+    let tree = host_runtime::child_tree(child)
     let ready : Channel[Bool] = Channel::new(1)
     let outcome : Channel[Result[Unit,String]] = Channel::new(1)
     scope(w,fn(s : Scope) -> Unit {
@@ -70,9 +69,7 @@ fn run_child(w : World, spec : station_drivers::DriverLaunchSpec, prompt : Strin
             let _ = ready.send(ok)
             if ok {
               let _ = r.wait(w,-1)
-              if host_runtime::cancelled(stop) {
-                let _ = station_sys::proc_kill(pgid,station_sys::SIG_KILL,true)
-              }
+              if host_runtime::cancelled(stop) { tree.kill() }
             }
             r.close(w)
           }
@@ -82,6 +79,7 @@ fn run_child(w : World, spec : station_drivers::DriverLaunchSpec, prompt : Strin
       let _ = outcome.send(result)
       host_runtime::cancel(finished)
     })
+    tree.close()
     host_runtime::unsubscribe(w,stop,fd)
     outcome.recv().unwrap_or(Err("agent stopped"))
   })

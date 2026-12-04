@@ -114,7 +114,7 @@ decide() {
   # Run the station host's tests on Windows (ui-windows, station-win-arm64) when only those tests change, which plan no
   # station (and release none on main).
   station_windows_test=false
-  if has '^pion/station-host/(tests/windows_lifecycle\.mjs|host_upkeep/native/command_win_test\.c)$'; then station_windows_test=true; fi
+  if has '^pion/station-host/(tests/windows_lifecycle\.mjs|host_upkeep/native/command_win_test\.c|host_runtime/native/tree_win_test\.c)$'; then station_windows_test=true; fi
   # G3 (scripts/check.sh's g3_paths, read from there): check-base runs it, and natives-harness builds its harness.
   g3=false
   g3_paths=$(sed -n "s/^ *g3_paths='\(.*\)'\$/\1/p" "$(dirname "${BASH_SOURCE[0]}")/check.sh")

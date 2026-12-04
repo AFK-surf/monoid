@@ -275,8 +275,11 @@ this workspace, the packages it links and its pion.lock's compiler). Its pion.lo
 of them, and the link fails). `tests/windows_lifecycle.mjs` runs it where Windows runs it (`pipeline.yml`'s `ui-windows`
 on x64, `station-win-arm64` on ARM64): its id, a start on the launcher's named pipe with its status socket and run
 lock, two hand-overs (what the launcher gave each handed on as it came) and a stop ending 0. `ui-windows` also runs
-`host_upkeep/native/command_win_test.c` (a program found on a PATH of Chinese directory names under code page 1252:
-the wide API throughout); a change to either test alone runs both jobs (`scripts/plan.sh` `station_windows_test`).
+`host_upkeep/native/command_win_test.c` (a program found on an inherited PATH of Chinese directory names under code
+page 1252: the wide API throughout, machine_logins.pion's `env_of` and `found_on` too, the C runtime's getenv giving
+`?`s) and `host_runtime/native/tree_win_test.c` (a stop's watcher ends a turn's agent's whole tree by `ChildTree`, a
+Job Object of its own, the agent exited and a write to what it left blocked); a change to these tests alone runs both
+jobs (`scripts/plan.sh` `station_windows_test`).
 
 The native stream contract uses small socket buffers, real OS threads and a
 child process group. Run it with assertions enabled. Set

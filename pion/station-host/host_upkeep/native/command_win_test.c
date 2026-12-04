@@ -24,7 +24,42 @@ static char *utf8(const wchar_t *w) {
     return s;
 }
 
-int main(void) {
+/* A process started with `PATH` naming the Chinese directory, as the station inherits it: what machine_logins.pion
+   reads of it (upkeep_env) and finds on it (upkeep_program_on), where the C runtime's getenv has `?`s. */
+static int inherited(void) {
+    int n = 0;
+    char *path = upkeep_env("PATH", &n);
+    const char *crt = getenv("PATH");
+    printf("  (the C runtime's PATH: %s)\n", crt ? crt : "(none)");
+    expect(path != NULL && n == (int)strlen(path) && strstr(path, "\xe5\xbc\xa0\xe4\xb8\x89 bin") != NULL, "an inherited PATH read whole, in UTF-8");
+    expect(path != NULL && upkeep_program_on(path, "probe"), "a program found on the inherited PATH");
+    expect(path != NULL && !upkeep_program_on(path, "absent"), "and no other");
+    expect(upkeep_env("STILLFAIL_NOT_SET_HERE", &n) == NULL, "a variable not set: none");
+    free(path);
+    return failed;
+}
+
+static int run_inheriting(const wchar_t *path) {
+    wchar_t self[MAX_PATH];
+    GetModuleFileNameW(NULL, self, MAX_PATH);
+    wchar_t line[MAX_PATH + 16];
+    swprintf(line, MAX_PATH + 16, L"\"%ls\" inherited", self);
+    SetEnvironmentVariableW(L"PATH", path);
+    STARTUPINFOW si;
+    PROCESS_INFORMATION pi;
+    memset(&si, 0, sizeof si);
+    si.cb = sizeof si;
+    if (!CreateProcessW(NULL, line, NULL, NULL, FALSE, 0, NULL, NULL, &si, &pi)) return 1;
+    WaitForSingleObject(pi.hProcess, INFINITE);
+    DWORD code = 1;
+    GetExitCodeProcess(pi.hProcess, &code);
+    CloseHandle(pi.hThread);
+    CloseHandle(pi.hProcess);
+    return (int)code;
+}
+
+int main(int argc, char **argv) {
+    if (argc > 1 && strcmp(argv[1], "inherited") == 0) return inherited();
     wchar_t tmp[MAX_PATH], dir[MAX_PATH], bin[MAX_PATH], exe[MAX_PATH], shim_dir[MAX_PATH], shim[MAX_PATH];
     GetTempPathW(MAX_PATH, tmp);
     swprintf(dir, MAX_PATH, L"%ls\u7ad9\u70b9-%lu", tmp, (unsigned long)GetCurrentProcessId());
@@ -67,6 +102,11 @@ int main(void) {
         cmd_launch_t a = { 0 };
         expect(!cmd_launch_env(argv3, 2, &a), "a program on no directory of the PATH is not found");
         cmd_launch_free(&a);
+    }
+    {
+        wchar_t own[2 * MAX_PATH];
+        swprintf(own, 2 * MAX_PATH, L"C:\\nowhere;%ls", bin);
+        expect(run_inheriting(own) == 0, "a process inheriting that PATH reads and finds as the station does");
     }
     DeleteFileW(exe);
     DeleteFileW(shim);

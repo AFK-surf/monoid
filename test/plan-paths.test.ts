@@ -39,7 +39,7 @@ test("the core's end to end runs run on a branch", () => {
 });
 
 test("the station host's Windows tests alone run them on Windows, releasing no station", () => {
-  for (const f of ["pion/station-host/tests/windows_lifecycle.mjs", "pion/station-host/host_upkeep/native/command_win_test.c"]) {
+  for (const f of ["pion/station-host/tests/windows_lifecycle.mjs", "pion/station-host/host_upkeep/native/command_win_test.c", "pion/station-host/host_runtime/native/tree_win_test.c"]) {
     const p = plan(f);
     assert.equal(p.station_windows_test, "true", f);
     assert.equal(p.station, "false", f);
