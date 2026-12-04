@@ -318,7 +318,7 @@ fn ClientCore::choose_on_station_for(self : ClientCore, addr : String, of_name :
     Some(o) => o
     None => base_codec::Json::Null
   }
-  let options = present::station_models(raw, self.choose_now(), self.lang)
+  let options = self.choose_models_of(addr, raw, choose_scope_of(addr), None)
   let subsets = overview.is_none() || present::cj_true(raw, "accountSubsets")
   match self.choose_choice_of(addr, of_name) {
     Ok(c) => Ok((options, present::resolve_choice(options, c, self.lang, subsets=subsets)))

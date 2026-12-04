@@ -643,6 +643,8 @@ fn StationEvents::process_sse_chunk_with_cap(
 }
 
 fn StationEvents::stream_loop_k(self : StationEvents, rt : effect::Runtime, k : (effect::Exit[Unit]) -> Unit) -> Unit {
+  // (what a stream before said it tells again is that stream's alone: one whose heads never come tells nothing again)
+  self.woke.told_head = None
   if self.stopped || effect::is_interrupted() {
     self.set_state(ConnectionState::Disconnected("stopped"))
     k(effect::Exit::Interrupted)

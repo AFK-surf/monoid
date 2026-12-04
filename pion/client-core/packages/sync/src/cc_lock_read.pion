@@ -301,11 +301,12 @@ struct LockServed {
   read_no : Int
   // (what it was asked of a moved chain's making by its heads, `givenOf`'s `still`: none of it may still be lacked here
   // once what it gave is taken for its read to stand)
-  asked : MovedAsked
+  mut asked : MovedAsked
   given_later : Option[Array[String]]
-  /// What it gave of a moved chain's making came whole (`MovedGiven.complete`; true where none was asked of it): one
-  /// thing a read's end and `given_later` both go by.
-  complete : Bool
+  /// What it gave of a moved chain's making came whole and was kept (`MovedGiven.complete`; true where none was asked
+  /// of it; of a `given_later` station only once that read came whole and was kept, `lock_read_given_later_k`): one
+  /// thing a read's end and whether its read stands both go by.
+  mut complete : Bool
 }
 
 /// How a keeper's chain of the lock held stands to it (`ahead`).
@@ -609,7 +610,8 @@ fn ClientCore::lock_read_ask_k(
             read_no,
             asked: g.asked,
             given_later: later,
-            complete: !asked || g.complete,
+            // (what a chain held only now is made of not read yet: whole only once it is, and kept)
+            complete: later.is_none() && (!asked || g.complete),
           }))
         }
         let nothing = MovedGiven::{ bodies: [], lacking: [], logs: [], answered: false, complete: false, asked: moved_asked_none() }
@@ -771,10 +773,14 @@ fn ClientCore::read_lock_once_k(self : ClientCore, ws : String, stations : Array
           LockRecordState::None | LockRecordState::Absent => !self.lock_head_unheld(ws)
           LockRecordState::Undecided => false
         }
-        self.lock_read_part(ws).known = out.err.is_none() && given_failed[0].is_none() && decided
+        let whole = out.err.is_none() && given_failed[0].is_none()
+        self.lock_read_part(ws).known = whole && decided
         // (what each station gave whole is taken now: its read stands, nothing of it read again as its stream goes on;
-        // the latest read of it begun, and none of what it was asked for still lacked here)
-        self.lock_reads_stood(ws, served)
+        // the latest read of it begun, and none of what it was asked for still lacked here; none of it where what the
+        // read brought could not be held or kept)
+        if whole {
+          self.lock_reads_stood(ws, served)
+        }
         self.own_lock_soon(ws)
       }
       k(LockReadOut::{ got: out.got, err: if out.err.is_some() { out.err } else { given_failed[0] }, cloud: out.cloud })
@@ -887,6 +893,13 @@ pub fn ClientCore::lock_station_read_stands(self : ClientCore, address : String)
   }
   if p.stood.get(id).is_none() || p.unreachable.get(id).is_some() {
     return false
+  }
+  // (found behind as the draft asked it, `probes`' `old`: read again)
+  match self.lock_writes.drafts.get(ws) {
+    Some(d) => if d.probes.get(id) == Some("old") {
+      return false
+    }
+    None => ()
   }
   match p.heads.get(id) {
     Some(h) => same_head_said(h, self.lock_was(ws).head)

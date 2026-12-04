@@ -210,8 +210,9 @@ fn autodial_waited(sess : RuntimeSession, canon : String, turn : Int, gen : Int6
         return
       }
       sess.autodial_waiting.remove(canon)
-      sess.core.dialed_changed()
+      // (those waiting for it to be dialed told only once it is, or once it will not be: never before its link is up)
       if !autodial_enabled(sess) || sess.mesh_transports.get(canon).is_some() || sess.desired_mesh_stations.get(canon).is_some() {
+        sess.core.dialed_changed()
         return
       }
       let targets = sess.core.autodial_targets()
@@ -224,7 +225,10 @@ fn autodial_waited(sess : RuntimeSession, canon : String, turn : Int, gen : Int6
       }
       let t = match found {
         Some(t) => t
-        None => return
+        None => {
+          sess.core.dialed_changed()
+          return
+        }
       }
       let (theirs, off) = workspace_ways(sess, t.workspace)
       runtime_attach_mesh_station(sess, t.workspace, canon, t.peer_id, t.relays)
@@ -235,14 +239,55 @@ fn autodial_waited(sess : RuntimeSession, canon : String, turn : Int, gen : Int6
         sess.live_sync_enabled = true
         sess.core.start()
       }
+      sess.core.dialed_changed()
       let _ = drain_and_emit(sess)
 }
 
-/// Every wait behind the workspace in view let go of (the session or the account it waited under ended): none dials.
+/// Every wait behind the workspace in view let go of (the session or the account it waited under ended): none dials,
+/// and what waited for them to be dialed is let go of too, never told they were (no read of them sent as it stops).
 fn autodial_waits_let_go(sess : RuntimeSession) -> Unit {
   sess.autodial_waiting.clear()
   sess.autodial_wait_turn += 1
-  sess.core.dialed_changed()
+  sess.core.in_view_waits_let_go()
+}
+
+/// The workspace in view moved (`client.focus`, `prefs.set`'s `workspace`): a station waiting behind it whose own
+/// workspace no longer waits is dialed at once, its first `OTHER_WORKSPACE_DELAY_MS` too (`link.ts` `focusChanged`).
+fn autodial_focus_moved(sess : RuntimeSession) -> Unit {
+  let waiting = sess.autodial_waiting.keys()
+  for canon in waiting {
+    let slash = canon.index_of("/")
+    let ws = if slash >= 0 { canon.slice(0, slash) } else { canon }
+    if sess.core.workspace_later(ws) {
+      continue
+    }
+    match sess.autodial_waiting.get(canon) {
+      Some(turn) => autodial_waited(sess, canon, turn, sess.session_gen, sess.core.account_epoch)
+      None => ()
+    }
+  }
+}
+
+/// `ws`'s stations known now (its view committed): those to wait behind the workspace in view said to wait before
+/// anything reads them in the background (`ClientCore::set_on_stations_known`), the rest left to the reconcile after.
+fn autodial_note_waits(sess : RuntimeSession, ws : String) -> Unit {
+  if !autodial_enabled(sess) || !autodial_later(sess, ws) {
+    return
+  }
+  let targets = sess.core.autodial_targets()
+  for t in targets {
+    if t.workspace != ws {
+      continue
+    }
+    let canon = match sess.core.membership.bind_station_checked(t.workspace, t.address) {
+      Ok(c) => c
+      Err(_) => continue
+    }
+    if sess.desired_mesh_stations.get(canon).is_some() || sess.mesh_transports.get(canon).is_some() {
+      continue
+    }
+    autodial_wait(sess, canon)
+  }
 }
 
 /// Whether a station of `ws` (of any, `""`) waits to be dialed behind the workspace in view (`link.ts` `waitsIn`): what

@@ -1012,7 +1012,12 @@ pub fn ClientCore::personal_read_soon(self : ClientCore, at : Option[String], jo
     if waits.length() > 0 {
       for st in self.personal_stations() {
         if !waits.contains(st.0) {
-          self.personal_refresh_k(fence, Some(st.0 + "/" + st.1), fn(_ : Result[Option[LockRead], protocol::CoreError]) -> Unit { () }, join=true)
+          // (what it lets this phone lend for said again as each comes, not only once the others were dialed)
+          self.personal_refresh_k(fence, Some(st.0 + "/" + st.1), fn(_ : Result[Option[LockRead], protocol::CoreError]) -> Unit {
+            if self.personal_fence_broken(fence).is_none() {
+              self.adb_lock_changed()
+            }
+          }, join=true)
         }
       }
       self.personal_read_after_dials(fence, waits, 0)

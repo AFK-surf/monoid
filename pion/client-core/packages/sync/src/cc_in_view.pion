@@ -59,8 +59,8 @@ fn ClientCore::links_moved(self : ClientCore) -> Unit {
   }
   let waits = self.in_view.link_waits.copy()
   self.in_view.link_waits.clear()
-  for go in waits {
-    go()
+  for w in waits {
+    (w.1)()
   }
 }
 
@@ -71,14 +71,15 @@ fn ClientCore::focus_changed(self : ClientCore) -> Unit {
   }
   let waits = self.in_view.focus_waits.copy()
   self.in_view.focus_waits.clear()
-  for go in waits {
-    go()
+  for w in waits {
+    (w.1)()
   }
 }
 
 /// `go` once the workspace in view had its first round (`Told.inViewFirst`), looked at again as each link moves.
-/// `done`: its wait ended another way (the caller's shared mark): let go of, never waiting again.
-pub fn ClientCore::in_view_first_k(self : ClientCore, go : () -> Unit, done : Array[Bool]) -> Unit {
+/// `done`: its wait ended another way (the caller's shared mark): let go of, never waiting again. `id`: whose wait it
+/// is, by which it is taken out as that ends (`behind_in_view_k`).
+pub fn ClientCore::in_view_first_k(self : ClientCore, go : () -> Unit, done : Array[Bool], id~ : Int = 0) -> Unit {
   if done[0] {
     return
   }
@@ -86,11 +87,11 @@ pub fn ClientCore::in_view_first_k(self : ClientCore, go : () -> Unit, done : Ar
     go()
     return
   }
-  self.in_view.link_waits.push(fn() { self.in_view_first_k(go, done) })
+  self.in_view.link_waits.push((id, fn() { self.in_view_first_k(go, done, id~) }))
 }
 
 /// `go` once `ws`'s stations no longer wait behind another workspace (`#untilInView`): it is switched to.
-fn ClientCore::until_in_view_k(self : ClientCore, ws : String, go : () -> Unit, done : Array[Bool]) -> Unit {
+fn ClientCore::until_in_view_k(self : ClientCore, ws : String, go : () -> Unit, done : Array[Bool], id~ : Int = 0) -> Unit {
   if done[0] {
     return
   }
@@ -98,12 +99,27 @@ fn ClientCore::until_in_view_k(self : ClientCore, ws : String, go : () -> Unit, 
     go()
     return
   }
-  self.in_view.focus_waits.push(fn() { self.until_in_view_k(ws, go, done) })
+  self.in_view.focus_waits.push((id, fn() { self.until_in_view_k(ws, go, done, id~) }))
+}
+
+/// Wait `id`'s looks taken out of what waits on the links and the focus (its wait ended one way: the others go too).
+fn in_view_drop_of(ws : Array[(Int, () -> Unit)], id : Int) -> Unit {
+  let left : Array[(Int, () -> Unit)] = []
+  for w in ws {
+    if w.0 != id {
+      left.push(w)
+    }
+  }
+  ws.clear()
+  for w in left {
+    ws.push(w)
+  }
 }
 
 /// `go` behind the workspace in view having its first round (`#behindInView`), `most` ms at most: past it, on as if it
 /// had (never waiting on it for good). `ws`: the one that waits, whose wait ends at once as it is switched to, and that
 /// waits for nothing where it is in view already; none, it waits whatever is in view (a dial's own wait, `reconcile`).
+/// Whichever way it ends, its other looks and its deadline are let go of at once.
 pub fn ClientCore::behind_in_view_k(self : ClientCore, ws : Option[String], most : Int, go : () -> Unit) -> Unit {
   match ws {
     Some(w) => if !self.workspace_later(w) {
@@ -112,43 +128,87 @@ pub fn ClientCore::behind_in_view_k(self : ClientCore, ws : Option[String], most
     }
     None => ()
   }
-  let done : Array[Bool] = [false]
-  let once = fn() {
-    if !done[0] {
-      done[0] = true
-      go()
+  self.in_view.next_id += 1
+  let id = self.in_view.next_id
+  let wait = BehindWait::{ done: [false], deadline: None }
+  self.in_view.behinds.set(id, wait)
+  // (`timed`: ended by its own deadline, whose task is ending as it does and is not interrupted)
+  let end = fn(timed : Bool) {
+    if wait.done[0] {
+      return
     }
+    wait.done[0] = true
+    self.in_view.behinds.remove(id)
+    in_view_drop_of(self.in_view.link_waits, id)
+    in_view_drop_of(self.in_view.focus_waits, id)
+    if !timed {
+      match wait.deadline {
+        Some(f) => f.interrupt()
+        None => ()
+      }
+    }
+    wait.deadline = None
+    go()
   }
-  self.in_view_first_k(once, done)
-  if done[0] {
+  self.in_view_first_k(fn() { end(false) }, wait.done, id~)
+  if wait.done[0] {
     return
   }
   match ws {
-    Some(w) => self.until_in_view_k(w, once, done)
+    Some(w) => self.until_in_view_k(w, fn() { end(false) }, wait.done, id~)
     None => ()
   }
-  if done[0] {
+  if wait.done[0] {
     return
   }
-  let _ = self.rt.fork_quiet_named("behind-in-view", fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
-    // timer: a deadline, behind the workspace in view (`OTHER_WORKSPACE_MOST_MS`)
-    effect::sleep_k(most, fn(_ex : effect::Exit[Unit]) -> Unit {
-      once()
-      fk(effect::Exit::Succeeded(()))
-    })
-  })
+  wait.deadline = Some(
+    self.rt.fork_quiet_named("behind-in-view", fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
+      // timer: a deadline, behind the workspace in view (`OTHER_WORKSPACE_MOST_MS`)
+      effect::sleep_k(most, fn(ex : effect::Exit[Unit]) -> Unit {
+        match ex {
+          effect::Exit::Succeeded(_) => end(true)
+          _ => ()
+        }
+        fk(effect::Exit::Succeeded(()))
+      })
+    }),
+  )
 }
 
-/// What waits behind the workspace in view (`#dialedNow`, `#focusNow`, `#anyLinkChange`).
+/// One wait behind the workspace in view (`behind_in_view_k`): whether it ended, and its deadline's task.
+struct BehindWait {
+  done : Array[Bool]
+  mut deadline : Option[effect::Fiber[Unit]]
+}
+
+/// What waits behind the workspace in view (`#dialedNow`, `#focusNow`, `#anyLinkChange`), each look by its wait's id.
 struct InViewWaits {
-  link_waits : Array[() -> Unit]
-  focus_waits : Array[() -> Unit]
+  link_waits : Array[(Int, () -> Unit)]
+  focus_waits : Array[(Int, () -> Unit)]
   dial_waits : Array[() -> Unit]
+  behinds : Map[Int, BehindWait]
+  mut next_id : Int
   mut dials_later : Option[(String) -> Bool]
+  mut stations_known : Option[(String) -> Unit]
 }
 
 fn InViewWaits::new() -> InViewWaits {
-  InViewWaits::{ link_waits: [], focus_waits: [], dial_waits: [], dials_later: None }
+  InViewWaits::{ link_waits: [], focus_waits: [], dial_waits: [], behinds: Map::new(), next_id: 0, dials_later: None, stations_known: None }
+}
+
+/// How the runtime that dials stations hears that a workspace's stations are known now (its view committed), before
+/// anything reads them in the background (`read_lock_said`): those to wait behind the workspace in view are said to
+/// wait first (`core_runtime`'s `reconcile_station_autodial`), so nothing of them is read before they are dialed.
+pub fn ClientCore::set_on_stations_known(self : ClientCore, f : (String) -> Unit) -> Unit {
+  self.in_view.stations_known = Some(f)
+}
+
+/// `ws`'s stations known now (its view committed): told to the runtime that dials them (`set_on_stations_known`).
+fn ClientCore::stations_known(self : ClientCore, ws : String) -> Unit {
+  match self.in_view.stations_known {
+    Some(f) => f(ws)
+    None => ()
+  }
 }
 
 /// Whether a station of `ws` (of any, `""`) waits to be dialed behind the workspace in view (`link.ts` `waitsIn`), as
@@ -189,8 +249,23 @@ pub fn ClientCore::dialed_k(self : ClientCore, ws : String, go : () -> Unit) -> 
 }
 
 /// What waits behind the workspace in view let go of (the session stopping, the account going): none of it goes on;
-/// how the runtime says which stations wait to be dialed stays, a stop and start keeping it.
+/// how the runtime says which stations wait to be dialed, and hears they are known, stays, a stop and start keeping it.
 pub fn ClientCore::in_view_waits_let_go(self : ClientCore) -> Unit {
+  // (each wait ended, its deadline's task interrupted: none of it goes on, nor holds this core)
+  for id in self.in_view.behinds.keys() {
+    match self.in_view.behinds.get(id) {
+      Some(w) => {
+        w.done[0] = true
+        match w.deadline {
+          Some(f) => f.interrupt()
+          None => ()
+        }
+        w.deadline = None
+      }
+      None => ()
+    }
+  }
+  self.in_view.behinds.clear()
   self.in_view.link_waits.clear()
   self.in_view.focus_waits.clear()
   self.in_view.dial_waits.clear()

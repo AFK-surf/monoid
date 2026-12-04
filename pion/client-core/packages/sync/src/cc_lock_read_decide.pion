@@ -682,6 +682,11 @@ fn ClientCore::lock_read_given_later_k(self : ClientCore, ws : String, served : 
               Err(e) => Some(e)
               Ok(_) => if !g.complete { Some("what the moved chain is made of not read whole of " + a.id) } else { None }
             }
+            // (whole and kept: that station's read may stand, by what it was asked)
+            if why.is_none() {
+              a.complete = true
+              a.asked = g.asked
+            }
             if failed[0].is_none() {
               failed[0] = why
             }

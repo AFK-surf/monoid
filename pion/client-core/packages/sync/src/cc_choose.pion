@@ -46,6 +46,8 @@ struct ChooseState {
   /// `<station>\u{1}<workspace>\u{1}<joined>`: made again only where the overview it was made of, the minute or the
   /// language moved, never once a page and again for each station's filter.
   models_made : Map[String, ChooseModelsMade]
+  /// How many times a station's models were made (`choose_models_of` not answered of `models_made`).
+  mut models_runs : Int
   mut touched : Bool
   /// What the host keeps as `device/choice`, whole (other parts of it are other readers').
   mut device : base_codec::Json
@@ -64,6 +66,8 @@ struct ChooseState {
 /// A station's models as made of one overview (`stationModels`' `stationMade`): the overview as written, the minute and
 /// the language they were made in.
 struct ChooseModelsMade {
+  // (the overview they were made of, as read, and as written: the same object needs no words to say it is the same)
+  raw : base_codec::Json
   of : String
   minute : Int64
   lang : String
@@ -86,6 +90,7 @@ fn ChooseState::new() -> ChooseState {
     auto_shown: Map::new(),
     checked: Map::new(),
     models_made: Map::new(),
+    models_runs: 0,
     touched: false,
     device: base_codec::json_obj([]),
     device_unread: false,
@@ -1208,17 +1213,30 @@ fn ClientCore::choose_stations_for_models(self : ClientCore, scope_ws : String) 
 fn ClientCore::choose_models_of(self : ClientCore, addr : String, raw : base_codec::Json, ws : String, joined : Option[Bool]) -> Array[base_codec::Json] {
   let now = self.choose_now()
   let minute = now / 60000L
-  let of = base_codec::json_stringify(raw)
   let key = addr + "\u{1}" + ws + "\u{1}" + (match joined { Some(true) => "1"; Some(false) => "0"; None => "-" })
+  // (the overview read as the same object: kept without saying it in words; another, said and compared)
+  let mut of = ""
   match self.choose.models_made.get(key) {
-    Some(m) => if m.minute == minute && m.lang == self.lang && m.of == of { return m.list }
+    Some(m) => if m.minute == minute && m.lang == self.lang {
+      if physical_equal(m.raw, raw) {
+        return m.list
+      }
+      of = base_codec::json_stringify(raw)
+      if m.of == of {
+        return m.list
+      }
+    }
     None => ()
   }
+  if of.length() == 0 {
+    of = base_codec::json_stringify(raw)
+  }
+  self.choose.models_runs += 1
   let served = match joined {
     Some(j) => present::serving_in(raw, ws, j)
     None => raw
   }
   let list = present::station_models(served, now, self.lang)
-  self.choose.models_made.set(key, ChooseModelsMade::{ of, minute, lang: self.lang, list })
+  self.choose.models_made.set(key, ChooseModelsMade::{ raw, of, minute, lang: self.lang, list })
   list
 }

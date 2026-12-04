@@ -167,10 +167,20 @@ test "b3b1: an operator's admin.* call names the workspace it changes, never its
   b3_must(shook.contains("\"ok\""), "handshake")
   let conn = core.auth.conn_seq().to_string()
   let global = core.auth.global_gen().to_string()
-  // what an operator's app says of it (no workspace): owner checks not asked of a workspace not theirs
+  let params = ca_json("{\"workspace\":\"ws-other\",\"enabled\":true}")
+  // what an operator's app says of it (no workspace): it stands, owner checks not asked of a workspace not theirs
+  core.note_call_auth(ca_json("{\"auth\":{\"conn\":" + conn + ",\"authGen\":" + global + "}}"))
+  b3_must(core.verify_call_auth("admin.workspaceSetHub", params).is_none(), "an admin call of no workspace's scope stands")
+  // scoped to the workspace it changes, as an app from before said it: refused by the owner check
+  core.note_call_auth(ca_json("{\"auth\":{\"conn\":" + conn + ",\"workspace\":\"ws-other\",\"account\":\"op\",\"authGen\":" + global + "}}"))
+  match core.verify_call_auth("admin.workspaceSetHub", params) {
+    Some(e) => b3_must(e.code == "auth_stale", "refused stale: " + e.code)
+    None => b3_must(false, "a workspace scope not the operator's is refused")
+  }
+  // through the wire: past the check, then answered as an operation this app has none of (the console's alone)
   match core.handle_wire("{\"id\":2,\"call\":\"admin.workspaceSetHub\",\"params\":{\"workspace\":\"ws-other\",\"enabled\":true},\"auth\":{\"conn\":" + conn + ",\"authGen\":" + global + "}}") {
-    Some((s, _)) => b3_must(!s.contains("auth_stale"), "not refused for its scope: " + s)
-    None => ()
+    Some((s, _)) => b3_must(s.contains("unknown_call") && !s.contains("auth_stale"), "past the check, no such operation here: " + s)
+    None => b3_must(false, "answered at once")
   }
   // scoped to the workspace it changes, as an app from before said it: refused (the owner check fails)
   match core.handle_wire("{\"id\":3,\"call\":\"admin.workspaceSetHub\",\"params\":{\"workspace\":\"ws-other\",\"enabled\":true},\"auth\":{\"conn\":" + conn + ",\"workspace\":\"ws-other\",\"account\":\"op\",\"authGen\":" + global + "}}") {

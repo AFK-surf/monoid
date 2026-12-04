@@ -1309,3 +1309,67 @@ fn settle_storage(h : Harness) -> Unit {
     }
   }
 }
+
+// ── Core Wave B3b-1, its third look: what waits for a station of a workspace not in view to be dialed ──
+
+test "runtime b3b1 r3: a workspace's view read first says how far its lock went: read once its stations behind the one in view are dialed, never before" {
+  let h = Harness::new()
+  let sess = signed_in_session(h)
+  send(h, sess, "{\"id\":3,\"call\":\"prefs.set\",\"params\":{\"workspace\":\"" + IT_WS1 + "\"}}")
+  read_me(h, sess)
+  answer_me(h, [IT_WS1, IT_WS2])
+  answer_workspace(h, IT_WS1, [IT_ST1])
+  let hash = "abababababababababababababababababababababababababababababababab"
+  match h.take_fetch(IT_ORIGIN + "/v1/workspaces/" + IT_WS2) {
+    Some(c) => {
+      let v = workspace_json(IT_WS2, [IT_ST2])
+      h.reply(c, 200, v.slice(0, v.length() - 1) + ",\"lock\":{\"hash\":\"" + hash + "\"}}")
+    }
+    None => panic("no GET /v1/workspaces/<ws2> held")
+  }
+  runtime_integration_must(!linked(sess, IT_WS2, IT_ST2) && sess.autodial_waiting.get(IT_WS2 + "/" + IT_ST2).is_some(), "its station waits")
+  runtime_integration_must(sess.core.dials_later_in(IT_WS2), "said to wait before its lock is read")
+  runtime_integration_must(h.fetches_of(IT_ORIGIN + "/v1/workspaces/" + IT_WS2 + "/lock") == 0, "nothing of its lock read of the cloud while its station waits")
+  // dialed: what waited for it goes once its link is there
+  let at_go : Array[Bool] = []
+  sess.core.dialed_k(IT_WS2, fn() { at_go.push(linked(sess, IT_WS2, IT_ST2)) })
+  sess.core.note_station_link(IT_WS1 + "/" + IT_ST1, sync::ConnectionState::Disconnected("offline"))
+  h.rt.advance(views::OTHER_WORKSPACE_DELAY_MS)
+  let _ = h.rt.run_ready()
+  runtime_integration_must(linked(sess, IT_WS2, IT_ST2), "dialed")
+  runtime_integration_must(at_go.length() == 1 && at_go[0], "what waited went once its station was linked, never before")
+}
+
+test "runtime b3b1 r3: a session ending lets what waits for a dial go, never telling it the station was dialed" {
+  let h = Harness::new()
+  let sess = signed_in_session(h)
+  send(h, sess, "{\"id\":3,\"call\":\"prefs.set\",\"params\":{\"workspace\":\"" + IT_WS1 + "\"}}")
+  read_me(h, sess)
+  answer_me(h, [IT_WS1, IT_WS2])
+  answer_workspace(h, IT_WS1, [IT_ST1])
+  answer_workspace(h, IT_WS2, [IT_ST2])
+  let went = [0]
+  sess.core.dialed_k(IT_WS2, fn() { went[0] = went[0] + 1 })
+  runtime_integration_must(went[0] == 0, "waits for the dial")
+  let _ = bump_runtime_session_gen(sess)
+  h.rt.advance(views::OTHER_WORKSPACE_MOST_MS)
+  let _ = h.rt.run_ready()
+  runtime_integration_must(went[0] == 0, "let go of: nothing read as it stops")
+}
+
+test "runtime b3b1 r3: switched to by client.focus within OTHER_WORKSPACE_DELAY_MS, a workspace's stations are dialed at once" {
+  let h = Harness::new()
+  let sess = signed_in_session(h)
+  send(h, sess, "{\"id\":3,\"call\":\"prefs.set\",\"params\":{\"workspace\":\"" + IT_WS1 + "\"}}")
+  read_me(h, sess)
+  answer_me(h, [IT_WS1, IT_WS2])
+  answer_workspace(h, IT_WS1, [IT_ST1])
+  answer_workspace(h, IT_WS2, [IT_ST2])
+  runtime_integration_must(!linked(sess, IT_WS2, IT_ST2), "waits")
+  h.rt.advance(100)
+  send(h, sess, "{\"id\":4,\"call\":\"client.focus\",\"params\":{\"workspace\":\"" + IT_WS2 + "\"}}")
+  runtime_integration_must(linked(sess, IT_WS2, IT_ST2) && sess.autodial_waiting.keys().length() == 0, "dialed at once as it is looked at")
+  h.rt.advance(views::OTHER_WORKSPACE_MOST_MS)
+  let _ = h.rt.run_ready()
+  runtime_integration_must(sess.autodialed.keys().length() == 2, "dialed once each")
+}
