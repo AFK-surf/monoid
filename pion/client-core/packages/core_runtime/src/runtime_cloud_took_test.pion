@@ -468,3 +468,30 @@ test "runtime: 4H-26 R3 a write answered at the same rev with nothing new reads 
   rgn_settle(h, sess)
   rcw_must(st.count("GET", "/workspaces") == before, "the same rev again is no hint: " + before.to_string() + " -> " + st.count("GET", "/workspaces").to_string())
 }
+
+test "runtime: 4H-26 R5 a /v1/me sent before a write that lowered the role never puts the role back nor ends PendingAuthConfirm" {
+  let h = Harness::new()
+  let (sess, _, _) = rgn_session(h)
+  let out : Array[String] = []
+  // `/v1/me` sent first (saying admin), then the write lowering the viewer to member, answered first
+  read_me(h, sess)
+  rct_write(h, sess, "PATCH", "/v1/workspaces/" + IT_WS1 + "/members/u-a", "{\"role\":\"member\"}", true, out)
+  rct_reply_m(h, "PATCH", rct_ws_url() + "/members/u-a", 200, rct_view(2, "full", role="member"))
+  rgn_settle(h, sess)
+  rcw_must(sess.core.membership.role_of(IT_WS1) == Some("member"), "lowered by the write")
+  rcw_must(sess.core.membership.pending_auth_confirm_of(IT_WS1).is_some(), "confirming again")
+  // the older `/v1/me` lands before the whole read does
+  match h.take_fetch(IT_ORIGIN + "/v1/me") {
+    Some(c) =>
+    h.reply(
+      c,
+      200,
+      "{\"user\":{\"sub\":\"u-a\",\"email\":\"alice@example.com\",\"name\":\"Alice\"},\"workspaces\":[{\"id\":\"" + IT_WS1 +
+      "\",\"name\":\"W0\",\"role\":\"admin\",\"created_at\":1700000000,\"stations\":1,\"members\":1}],\"relay_urls\":[\"https://r1.example\"]}",
+    )
+    None => panic("no GET /v1/me held")
+  }
+  rgn_settle(h, sess)
+  rcw_must(sess.core.membership.role_of(IT_WS1) == Some("member"), "the role not put back by the older /v1/me")
+  rcw_must(sess.core.membership.pending_auth_confirm_of(IT_WS1).is_some(), "still confirming again")
+}

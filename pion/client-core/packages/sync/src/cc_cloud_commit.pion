@@ -610,6 +610,9 @@ pub fn ClientCore::commit_cloud_workspace(
   // answered after it is still taken where it is newer)
   if full_read {
     self.membership.advance_workspace_seq(ws.id, req_seq)
+  } else if req_seq > 0L {
+    // (a `/v1/me` sent before the write says nothing of its workspace over it, `should_apply_me_workspace`)
+    self.membership.advance_workspace_write_seq(ws.id, req_seq)
   }
 
   let mut role_changed = false
