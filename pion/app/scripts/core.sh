@@ -508,11 +508,18 @@ print(" ".join(out))' $OUT/shell-$1.libs
 }
 
 # A command-line program of core/FILE.m with the engine (libmbui_core.a: Hermes on the shell), for macOS: out/core/NAME.
-# Its listener (listen.*) is the UI host's: APPLE_LISTEN, invar's packages/host apple_listen.m of the checkout
-# `pionc fetch pion/app` keeps.
+# Its listener (listen.*) is the UI host's: invar's packages/host/native/apple_listen.m of the checkout
+# `pionc fetch pion/app` keeps, at the rev pion/app/pion.lock pins (APPLE_LISTEN: another file).
 apple_listen() {
-  [ -f "${APPLE_LISTEN:-}" ] || { echo "core.sh: APPLE_LISTEN (invar's packages/host apple_listen.m) is not a file" >&2; return 1; }
-  echo "$APPLE_LISTEN"
+  local f=${APPLE_LISTEN:-}
+  if [ -z "$f" ]; then
+    local rev
+    rev=$(sed -n '/AFK-surf\/invar\.git/,/^subdir/ s/^rev = "\([0-9a-f]\{40\}\)"/\1/p' "$A/pion.lock" | head -n 1)
+    f="${PION_CACHE_DIR:-$HOME/.cache/pion}/git/checkouts/$rev/packages/host/native/apple_listen.m"
+    [ -f "$f" ] || { [ -n "${PIONC:-}" ] && "$PIONC" fetch "$A" > /dev/null 2>&1; }
+  fi
+  [ -f "$f" ] || { echo "core.sh: no $f (invar's packages/host apple_listen.m: pionc fetch pion/app, or APPLE_LISTEN)" >&2; return 1; }
+  echo "$f"
 }
 core_program() {
   local target=aarch64-apple-darwin fw=$(hermes_fw aarch64-apple-darwin)

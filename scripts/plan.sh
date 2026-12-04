@@ -60,7 +60,7 @@ decide() {
   # and how its APK is made (android-pion.sh, pion/app/scripts, and the pionc it is built with: pion/app/TOOLCHAIN,
   # bootstrapped by pion/station/scripts/ensure-pionc.sh) are what it is made of too.
   android_beta=false
-  if has '^(pion/app/(android|ios|native|assets|tools/apk)/|pion/app/mbui\.json$|client/|libs/mesh-transport/|rules/js/|shared/(release-keys|moved-from|station-busy|tofu-form|bitwarden-match)\.ts$|web/public/avatars/index\.json$|media/|vendor/|scripts/(release\.sh|native\.ts|delta\.ts|delta-fast\.c|release-deltas\.ts)$|\.github/release\.sh$|pion/(app|ui)/(packages/|scripts/|pion\.(toml|lock)$)|pion/app/TOOLCHAIN(_SEED)?$|pion/station/scripts/ensure-pionc\.sh$)'; then android_beta=true; fi
+  if has '^(pion/app/(android|ios|native|assets|tools)/|pion/app/mbui\.json$|client/|libs/mesh-transport/|rules/js/|shared/(release-keys|moved-from|station-busy|tofu-form|bitwarden-match)\.ts$|web/public/avatars/index\.json$|media/|vendor/|scripts/(release\.sh|native\.ts|delta\.ts|delta-fast\.c|release-deltas\.ts)$|\.github/release\.sh$|pion/(app|ui)/(packages/|scripts/|pion\.(toml|lock)$)|pion/app/TOOLCHAIN(_SEED)?$|pion/station/scripts/ensure-pionc\.sh$)'; then android_beta=true; fi
   # The beta Mac app: pion/app's in the Electron one's place (scripts/release.sh --beta desktop), released, as the
   # Android one, for a change to what its Mac app is made of (its code, its Mac host, the client's, media's, vendor's)
   # or to how it is built and released, as Windows' below: pion/app and pion/ui, their invar pin and the pionc they are
@@ -104,7 +104,7 @@ decide() {
   # left from before by proc_listpids and KERN_PROCARGS2; `check` runs them on Linux): only when one of them or CI's
   # own files changed.
   check_mac=false
-  if has '^(station/native/helper/|station/native/launcher/|vendor/(PermissionFlow|serve-sim)/|pion/app/scripts/(ios-product-test\.(sh|m)|ios-bundle\.sh)$|pion/app/native/apple_product\.h$)' || has_but '^\.github/' '^\.github/workflows/(mbui-|preview\.yml$|cache-prune\.yml$|side\.yml$)'; then check_mac=true; fi
+  if has '^(station/native/helper/|station/native/launcher/|vendor/(PermissionFlow|serve-sim)/|pion/app/scripts/(ios-product-test\.(sh|m)|ios-bundle\.sh)$|pion/app/native/apple_product\.h$|pion/app/ios/)' || has_but '^\.github/' '^\.github/workflows/(mbui-|preview\.yml$|cache-prune\.yml$|side\.yml$)'; then check_mac=true; fi
   # Queue the Rust test shards when their sources, vendored crates or build setup changed.
   check_rust=false
   if has '^(station/native/(launcher|runner|mesh|rescue|screen|screen-linux)/|libs/mesh-transport/|client/(shell|iroh-wasm)/|client/Cargo\.(toml|lock)$|vendor/|\.github/actions/setup-(native-linux|linux|mac)/)'; then check_rust=true; fi

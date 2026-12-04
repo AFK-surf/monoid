@@ -40,7 +40,7 @@ CC="$(xcrun --sdk $IOS_SDK -f clang) -arch arm64 $MIN -isysroot $SDK"
 # the asset catalog: the icon (scripts/mac-icon.swift, still.fail's black face and, for a dark Home Screen, its white
 # one; made once for each version of its script) and the launch screen's ground (Paper: the page's paper, light and
 # dark, as Android's windowBackground is, so opening does not flash white or black)
-ASSETS=$A/out/ios-assets-$(cat "$D/mac-icon.swift" "$0" | shasum -a 256 | cut -c1-12)/Assets.xcassets
+ASSETS=$A/out/ios-assets-$(cat "$D/mac-icon.swift" "$D/ios.sh" | shasum -a 256 | cut -c1-12)/Assets.xcassets
 if [ ! -f "$ASSETS/AppIcon.appiconset/icon.png" ]; then
   mkdir -p "$ASSETS/AppIcon.appiconset" "$ASSETS/Paper.colorset"
   echo '{"info":{"author":"xcode","version":1}}' > "$ASSETS/Contents.json"

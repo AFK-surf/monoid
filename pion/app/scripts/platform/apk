@@ -28,4 +28,5 @@ if [ ! -f "$B" ] || [ "$(cat "$B.src" 2>/dev/null)" != "$src" ]; then
   echo "$src" > "$B.src"
 fi
 [ "${1:-}" != path ] || { echo "$B"; exit 0; }
-APK_HOME=$D tool_exec "$B" "$@"
+# (APK_HOME: where the default manifest is found, ../android/app/src/main/AndroidManifest.xml of it: pion/app's)
+APK_HOME=$(cd "$D/.." && pwd) tool_exec "$B" "$@"

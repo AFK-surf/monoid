@@ -83,7 +83,7 @@ const PARTS: [RegExp, Part[]][] = [
 // and docs.
 const CHANGES_NOTHING = new RegExp(
   [
-    /^client\/core-ts\/(test|bench|harness|side|scripts)\//,
+    /^client\/core-ts\/(test|bench|harness|side|scripts|e2e)\//,
     /^apps\/android\/[^/]+\/src\/(androidTest|test)\/|^apps\/android\/(carries\.sh|not-carried\.txt)$/,
     /^client\/core-ts\/src\/shapes\/schema\.ts$|^web\/src\/core\/(shapes|operations)\.ts$|^apps\/android\/.*\/data\/(Shapes|Operations)\.kt$/,
     /^pion\/(app|ui)\/(e2e|screens|scripts|tools)\/|^pion\/(app|ui)\/packages\/(sffilm|sfreplay|sfreplay_flows|sfkept|sfscreens|sfapptest|sfapp_realsize|sfapp_pages_test|sfrealsize|sffixture|sfstorybook|sf_smoke|sf_test)\/|_test\.pion$/,
