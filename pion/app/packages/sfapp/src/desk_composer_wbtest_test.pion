@@ -6,7 +6,7 @@
 // source_commit: ea2f6be96149cfe5ddb109105dde9063c74d3e8e
 // api_map_sha256: 5353ca3b09bc2d76765310b5aa04e253d1d8a1c44dfc9e7dcc0cf6f2b2b5599c
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
-// abi-sha256: 6d34ca399f01d23a1a0d5d06d7eaeafc3b117be7f0d9dc6141d0019a94467bd8
+// abi-sha256: 4c5ba787bcce12611adef46772d51d6929c2105ac2fcfd53327e37deb1a323ff
 
 import "halt"
 import "hostapi"
@@ -34,13 +34,13 @@ fn desk_composer_tester(calls : Array[Made], pointing? : ui::Pointing, platform?
 
   new_run()
   let base = sffixture::fixture("chat")
-  let src : sfbase::Source = { let __mbt_su_b_11468 = base; let __mbt_su_f_11469 : (String, String) -> String = kept.unwrap_or(base.draft_picture); let __mbt_su_f_11470 : (String, mbt_compat::OrderedMap[String, mbt_compat::MbtJson]) -> sfbase::Topic = fn(name, params) { over(name, base.topic(name, params).get().snapshot()) }; let __mbt_su_f_11471 : (String, mbt_compat::MbtJson, (Result[mbt_compat::MbtJson, mbt_compat::MbtJson]) -> Unit) -> Unit = fn(name, params, done) {
+  let src : sfbase::Source = { let __mbt_su_b_11470 = base; let __mbt_su_f_11471 : (String, String) -> String = kept.unwrap_or(base.draft_picture); let __mbt_su_f_11472 : (String, mbt_compat::OrderedMap[String, mbt_compat::MbtJson]) -> sfbase::Topic = fn(name, params) { over(name, base.topic(name, params).get().snapshot()) }; let __mbt_su_f_11473 : (String, mbt_compat::MbtJson, (Result[mbt_compat::MbtJson, mbt_compat::MbtJson]) -> Unit) -> Unit = fn(name, params, done) {
     calls.push(Made::{ name: name, params: params, bytes: Option::None, done: done })
     (base.call)(name, params, done)
-  }; let __mbt_su_f_11472 : (String, mbt_compat::MbtJson, Bytes, (Result[mbt_compat::MbtJson, mbt_compat::MbtJson]) -> Unit) -> Unit = fn(name, params, bytes, done) {
+  }; let __mbt_su_f_11474 : (String, mbt_compat::MbtJson, Bytes, (Result[mbt_compat::MbtJson, mbt_compat::MbtJson]) -> Unit) -> Unit = fn(name, params, bytes, done) {
     calls.push(Made::{ name: name, params: params, bytes: Some(bytes), done: done })
     (base.call_bytes)(name, params, bytes, done)
-  }; sfbase::Source::{ ..__mbt_su_b_11468, draft_picture: __mbt_su_f_11469, topic_read: __mbt_su_f_11470, call: __mbt_su_f_11471, call_bytes: __mbt_su_f_11472 } }
+  }; sfbase::Source::{ ..__mbt_su_b_11470, draft_picture: __mbt_su_f_11471, topic_read: __mbt_su_f_11472, call: __mbt_su_f_11473, call_bytes: __mbt_su_f_11474 } }
   let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" }
   // (the chat's composer made as nodes (sfpages' chat_composer_node)
   // drawn on its own in the window, over what the presenters show)
@@ -76,16 +76,16 @@ test "desk composer: typed words are the core's draft (composer.text); Enter sen
     t.draw()
     // (with a mouse and nothing focused it says which key brings the cursor there: pressed in its middle)
     desk_field_tap(t)
-    { let __mbt_aa_11473 = composer_focused(); if !(__mbt_aa_11473) { panic("assertion failed at desk_composer_wbtest.mbt:70: expected true") } }
+    { let __mbt_aa_11475 = composer_focused(); if !(__mbt_aa_11475) { panic("assertion failed at desk_composer_wbtest.mbt:70: expected true") } }
     t.type_text("先看第三项")
     t.frame()
-    { let __mbt_aa_11474 = named(calls, "composer.text").length() > 0; if !(__mbt_aa_11474) { panic("assertion failed at desk_composer_wbtest.mbt:73: expected true") } }
+    { let __mbt_aa_11476 = named(calls, "composer.text").length() > 0; if !(__mbt_aa_11476) { panic("assertion failed at desk_composer_wbtest.mbt:73: expected true") } }
     t.enter()
     t.frame()
     let sends = named(calls, "chat.send")
-    { let __mbt_aa_11475 = sends.length(); let __mbt_aa_11476 = 1; if !(__mbt_aa_11475 == __mbt_aa_11476) { panic("assert_eq failed at desk_composer_wbtest.mbt:77") } }
-    { let __mbt_aa_11477 = settings::text(Some(sends[0].params), "text"); let __mbt_aa_11478 = "先看第三项"; if !(__mbt_aa_11477 == __mbt_aa_11478) { panic("assert_eq failed at desk_composer_wbtest.mbt:78") } }
-    { let __mbt_aa_11479 = sfbase::writing(src, "ws1/st1:s-c1").text.get(); let __mbt_aa_11480 = ""; if !(__mbt_aa_11479 == __mbt_aa_11480) { panic("assert_eq failed at desk_composer_wbtest.mbt:79") } }
+    { let __mbt_aa_11477 = sends.length(); let __mbt_aa_11478 = 1; if !(__mbt_aa_11477 == __mbt_aa_11478) { panic("assert_eq failed at desk_composer_wbtest.mbt:77") } }
+    { let __mbt_aa_11479 = settings::text(Some(sends[0].params), "text"); let __mbt_aa_11480 = "先看第三项"; if !(__mbt_aa_11479 == __mbt_aa_11480) { panic("assert_eq failed at desk_composer_wbtest.mbt:78") } }
+    { let __mbt_aa_11481 = sfbase::writing(src, "ws1/st1:s-c1").text.get(); let __mbt_aa_11482 = ""; if !(__mbt_aa_11481 == __mbt_aa_11482) { panic("assert_eq failed at desk_composer_wbtest.mbt:79") } }
   })
 }
 
@@ -100,11 +100,11 @@ test "desk composer: ⌘Z and ⇧⌘Z undo and redo one word at a time in the fi
     t.type_text(ch.to_string())
   } }
   t.key(ui::key_of_char('z'), mods=ui::mod_cmd)
-  { let __mbt_aa_11481 = w.field.text(); let __mbt_aa_11482 = "hello "; if !(__mbt_aa_11481 == __mbt_aa_11482) { panic("assert_eq failed at desk_composer_wbtest.mbt:94") } }
-  { let __mbt_aa_11483 = w.text.get(); let __mbt_aa_11484 = "hello "; if !(__mbt_aa_11483 == __mbt_aa_11484) { panic("assert_eq failed at desk_composer_wbtest.mbt:95") } }
+  { let __mbt_aa_11483 = w.field.text(); let __mbt_aa_11484 = "hello "; if !(__mbt_aa_11483 == __mbt_aa_11484) { panic("assert_eq failed at desk_composer_wbtest.mbt:94") } }
+  { let __mbt_aa_11485 = w.text.get(); let __mbt_aa_11486 = "hello "; if !(__mbt_aa_11485 == __mbt_aa_11486) { panic("assert_eq failed at desk_composer_wbtest.mbt:95") } }
   t.key(ui::key_of_char('z'), mods=ui::mod_cmd | ui::mod_shift_key)
-  { let __mbt_aa_11485 = w.field.text(); let __mbt_aa_11486 = "hello world"; if !(__mbt_aa_11485 == __mbt_aa_11486) { panic("assert_eq failed at desk_composer_wbtest.mbt:97") } }
-  { let __mbt_aa_11487 = w.text.get(); let __mbt_aa_11488 = "hello world"; if !(__mbt_aa_11487 == __mbt_aa_11488) { panic("assert_eq failed at desk_composer_wbtest.mbt:98") } }
+  { let __mbt_aa_11487 = w.field.text(); let __mbt_aa_11488 = "hello world"; if !(__mbt_aa_11487 == __mbt_aa_11488) { panic("assert_eq failed at desk_composer_wbtest.mbt:97") } }
+  { let __mbt_aa_11489 = w.text.get(); let __mbt_aa_11490 = "hello world"; if !(__mbt_aa_11489 == __mbt_aa_11490) { panic("assert_eq failed at desk_composer_wbtest.mbt:98") } }
 }
 
 ///|
@@ -117,19 +117,19 @@ test "desk composer: ⌘Enter 发送 chosen in 快捷键 (prefs sendKey), Enter 
       (src.call)("prefs.set", mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("sendKey", mbt_compat::MbtJson::String("mod"))])), fn(_) { })
       t.draw()
       desk_field_tap(t)
-      { let __mbt_aa_11489 = composer_focused(); if !(__mbt_aa_11489) { panic("assertion failed at desk_composer_wbtest.mbt:111: expected true") } }
+      { let __mbt_aa_11491 = composer_focused(); if !(__mbt_aa_11491) { panic("assertion failed at desk_composer_wbtest.mbt:111: expected true") } }
       t.type_text("先看第三项")
       t.enter()
       t.key(ui::key_code_enter, mods=ui::mod_shift_key)
       t.type_text("再看第四项")
       t.frame()
-      { let __mbt_aa_11490 = named(calls, "chat.send").length(); let __mbt_aa_11491 = 0; let __mbt_aa_11492 : String = "platform \{platform}"; if !(__mbt_aa_11490 == __mbt_aa_11491) { panic("assert_eq failed at desk_composer_wbtest.mbt:117" + ": " + __mbt_aa_11492) } }
-      { let __mbt_aa_11493 = sfbase::writing(src, "ws1/st1:s-c1").text.get(); let __mbt_aa_11494 = "先看第三项\n\n再看第四项"; if !(__mbt_aa_11493 == __mbt_aa_11494) { panic("assert_eq failed at desk_composer_wbtest.mbt:118") } }
+      { let __mbt_aa_11492 = named(calls, "chat.send").length(); let __mbt_aa_11493 = 0; let __mbt_aa_11494 : String = "platform \{platform}"; if !(__mbt_aa_11492 == __mbt_aa_11493) { panic("assert_eq failed at desk_composer_wbtest.mbt:117" + ": " + __mbt_aa_11494) } }
+      { let __mbt_aa_11495 = sfbase::writing(src, "ws1/st1:s-c1").text.get(); let __mbt_aa_11496 = "先看第三项\n\n再看第四项"; if !(__mbt_aa_11495 == __mbt_aa_11496) { panic("assert_eq failed at desk_composer_wbtest.mbt:118") } }
       t.key(ui::key_code_enter, mods=command)
       t.frame()
       let sends = named(calls, "chat.send")
-      { let __mbt_aa_11495 = sends.length(); let __mbt_aa_11496 = 1; let __mbt_aa_11497 : String = "platform \{platform}"; if !(__mbt_aa_11495 == __mbt_aa_11496) { panic("assert_eq failed at desk_composer_wbtest.mbt:122" + ": " + __mbt_aa_11497) } }
-      { let __mbt_aa_11498 = settings::text(Some(sends[0].params), "text"); let __mbt_aa_11499 = "先看第三项\n\n再看第四项"; if !(__mbt_aa_11498 == __mbt_aa_11499) { panic("assert_eq failed at desk_composer_wbtest.mbt:123") } }
+      { let __mbt_aa_11497 = sends.length(); let __mbt_aa_11498 = 1; let __mbt_aa_11499 : String = "platform \{platform}"; if !(__mbt_aa_11497 == __mbt_aa_11498) { panic("assert_eq failed at desk_composer_wbtest.mbt:122" + ": " + __mbt_aa_11499) } }
+      { let __mbt_aa_11500 = settings::text(Some(sends[0].params), "text"); let __mbt_aa_11501 = "先看第三项\n\n再看第四项"; if !(__mbt_aa_11500 == __mbt_aa_11501) { panic("assert_eq failed at desk_composer_wbtest.mbt:123") } }
     }
   })
 }
@@ -147,11 +147,11 @@ test "desk composer: a quote waiting is its card over the words, its comment tol
     // (made as nodes, its height on its way as the quote came, from that moment: come to rest before its ✕ is pressed,
     // what this test holds (a way turned back as it sets out slows as flex's come_turned has it, steep, known and taken))
     t.run_for(ui::move_most_ms)
-    { let __mbt_aa_11500 = t.find("其余的行按估计的高度占位") is Some(_); let __mbt_aa_11501 : String = mbt_compat::arr_map(t.words(), fn(x) { x.0 }).join("|"); if !(__mbt_aa_11500) { panic("assertion failed at desk_composer_wbtest.mbt:141: " + __mbt_aa_11501) } }
+    { let __mbt_aa_11502 = t.find("其余的行按估计的高度占位") is Some(_); let __mbt_aa_11503 : String = mbt_compat::arr_map(t.words(), fn(x) { x.0 }).join("|"); if !(__mbt_aa_11502) { panic("assertion failed at desk_composer_wbtest.mbt:141: " + __mbt_aa_11503) } }
     let (x, y, bw, bh) = mbt_compat::opt_unwrap(t.query(.Button, label="移除引用")).rect
     t.tap(x + bw / 2.0, y + bh / 2.0)
     t.frame()
-    { let __mbt_aa_11502 = named(calls, "composer.unquote").length() > 0; if !(__mbt_aa_11502) { panic("assertion failed at desk_composer_wbtest.mbt:145: expected true") } }
+    { let __mbt_aa_11504 = named(calls, "composer.unquote").length() > 0; if !(__mbt_aa_11504) { panic("assertion failed at desk_composer_wbtest.mbt:145: expected true") } }
   })
 }
 
@@ -172,10 +172,10 @@ test "desk composer: Enter in a quote's comment keeps the comment and goes back 
     t.frame()
     // (the core has what its line holds, told every frame it differs: emptied, it would say "")
     let w = sfbase::writing(src, "ws1/st1:s-c1")
-    { let __mbt_aa_11503 = w.quotes.get().length(); let __mbt_aa_11504 = 1; if !(__mbt_aa_11503 == __mbt_aa_11504) { panic("assert_eq failed at desk_composer_wbtest.mbt:166") } }
-    { let __mbt_aa_11505 = settings::text(Some(w.quotes.get()[0]), "comment"); let __mbt_aa_11506 = "这里要对齐"; if !(__mbt_aa_11505 == __mbt_aa_11506) { panic("assert_eq failed at desk_composer_wbtest.mbt:167") } }
-    { let __mbt_aa_11507 = composer_focused(); if !(__mbt_aa_11507) { panic("assertion failed at desk_composer_wbtest.mbt:168: expected true") } }
-    { let __mbt_aa_11508 = named(calls, "chat.send").length(); let __mbt_aa_11509 = 0; if !(__mbt_aa_11508 == __mbt_aa_11509) { panic("assert_eq failed at desk_composer_wbtest.mbt:169") } }
+    { let __mbt_aa_11505 = w.quotes.get().length(); let __mbt_aa_11506 = 1; if !(__mbt_aa_11505 == __mbt_aa_11506) { panic("assert_eq failed at desk_composer_wbtest.mbt:166") } }
+    { let __mbt_aa_11507 = settings::text(Some(w.quotes.get()[0]), "comment"); let __mbt_aa_11508 = "这里要对齐"; if !(__mbt_aa_11507 == __mbt_aa_11508) { panic("assert_eq failed at desk_composer_wbtest.mbt:167") } }
+    { let __mbt_aa_11509 = composer_focused(); if !(__mbt_aa_11509) { panic("assertion failed at desk_composer_wbtest.mbt:168: expected true") } }
+    { let __mbt_aa_11510 = named(calls, "chat.send").length(); let __mbt_aa_11511 = 0; if !(__mbt_aa_11510 == __mbt_aa_11511) { panic("assert_eq failed at desk_composer_wbtest.mbt:169") } }
   })
 }
 
@@ -231,7 +231,7 @@ fn desk_field_tap(t : ui::Tester) -> Unit {
 fn desk_focus(t : ui::Tester) -> Unit {
   t.draw()
   desk_field_tap(t)
-  { let __mbt_aa_11510 = composer_focused(); if !(__mbt_aa_11510) { panic("assertion failed at desk_composer_wbtest.mbt:223: expected true") } }
+  { let __mbt_aa_11512 = composer_focused(); if !(__mbt_aa_11512) { panic("assertion failed at desk_composer_wbtest.mbt:223: expected true") } }
 }
 
 ///|
@@ -242,31 +242,31 @@ test "desk composer: `@` and words offer the chats they find over it (ChatRefMen
     desk_focus(t)
     t.type_text("看 @首页")
     t.frame()
-    { let __mbt_aa_11511 = t.find("引用对话") is Some(_); let __mbt_aa_11512 : String = mbt_compat::arr_map(t.words(), fn(x) { x.0 }).join("|"); if !(__mbt_aa_11511) { panic("assertion failed at desk_composer_wbtest.mbt:234: " + __mbt_aa_11512) } }
-    { let __mbt_aa_11513 = t.find("首页的列表改成按天分组") is Some(_); if !(__mbt_aa_11513) { panic("assertion failed at desk_composer_wbtest.mbt:235: expected true") } }
+    { let __mbt_aa_11513 = t.find("引用对话") is Some(_); let __mbt_aa_11514 : String = mbt_compat::arr_map(t.words(), fn(x) { x.0 }).join("|"); if !(__mbt_aa_11513) { panic("assertion failed at desk_composer_wbtest.mbt:234: " + __mbt_aa_11514) } }
+    { let __mbt_aa_11515 = t.find("首页的列表改成按天分组") is Some(_); if !(__mbt_aa_11515) { panic("assertion failed at desk_composer_wbtest.mbt:235: expected true") } }
     // (↓ goes round the chats found, not the field's lines)
     t.key(ui::key_code_down)
     t.key(ui::key_code_up)
-    { let __mbt_aa_11514 = sfbase::writing(src, "ws1/st1:s-c1").field.selection(); let __mbt_aa_11515 = (5, 5); if !(__mbt_aa_11514 == __mbt_aa_11515) { panic("assert_eq failed at desk_composer_wbtest.mbt:239") } }
-    { let __mbt_aa_11516 = composer_focused(); if !(__mbt_aa_11516) { panic("assertion failed at desk_composer_wbtest.mbt:240: expected true") } }
-    { let __mbt_aa_11517 = t.find("引用对话") is Some(_); if !(__mbt_aa_11517) { panic("assertion failed at desk_composer_wbtest.mbt:241: expected true") } }
+    { let __mbt_aa_11516 = sfbase::writing(src, "ws1/st1:s-c1").field.selection(); let __mbt_aa_11517 = (5, 5); if !(__mbt_aa_11516 == __mbt_aa_11517) { panic("assert_eq failed at desk_composer_wbtest.mbt:239") } }
+    { let __mbt_aa_11518 = composer_focused(); if !(__mbt_aa_11518) { panic("assertion failed at desk_composer_wbtest.mbt:240: expected true") } }
+    { let __mbt_aa_11519 = t.find("引用对话") is Some(_); if !(__mbt_aa_11519) { panic("assertion failed at desk_composer_wbtest.mbt:241: expected true") } }
     t.enter()
     t.frame()
-    { let __mbt_aa_11518 = named(calls, "chat.send").length(); let __mbt_aa_11519 = 0; if !(__mbt_aa_11518 == __mbt_aa_11519) { panic("assert_eq failed at desk_composer_wbtest.mbt:244") } }
+    { let __mbt_aa_11520 = named(calls, "chat.send").length(); let __mbt_aa_11521 = 0; if !(__mbt_aa_11520 == __mbt_aa_11521) { panic("assert_eq failed at desk_composer_wbtest.mbt:244") } }
     let made = named(calls, "chat.ref")
-    { let __mbt_aa_11520 = made.length(); let __mbt_aa_11521 = 1; if !(__mbt_aa_11520 == __mbt_aa_11521) { panic("assert_eq failed at desk_composer_wbtest.mbt:246") } }
-    { let __mbt_aa_11522 = settings::text(Some(made[0].params), "into"); let __mbt_aa_11523 = "ws1"; if !(__mbt_aa_11522 == __mbt_aa_11523) { panic("assert_eq failed at desk_composer_wbtest.mbt:247") } }
-    { let __mbt_aa_11524 = desk_words(src); let __mbt_aa_11525 = "看 @[首页的列表改成按天分组] "; if !(__mbt_aa_11524 == __mbt_aa_11525) { panic("assert_eq failed at desk_composer_wbtest.mbt:248") } }
+    { let __mbt_aa_11522 = made.length(); let __mbt_aa_11523 = 1; if !(__mbt_aa_11522 == __mbt_aa_11523) { panic("assert_eq failed at desk_composer_wbtest.mbt:246") } }
+    { let __mbt_aa_11524 = settings::text(Some(made[0].params), "into"); let __mbt_aa_11525 = "ws1"; if !(__mbt_aa_11524 == __mbt_aa_11525) { panic("assert_eq failed at desk_composer_wbtest.mbt:247") } }
+    { let __mbt_aa_11526 = desk_words(src); let __mbt_aa_11527 = "看 @[首页的列表改成按天分组] "; if !(__mbt_aa_11526 == __mbt_aa_11527) { panic("assert_eq failed at desk_composer_wbtest.mbt:248") } }
     // (made as nodes, the menu going out on its way: pop_out_ms, offers_node's)
     t.run_for(motion::pop_out_ms)
-    { let __mbt_aa_11526 = t.find("引用对话") is Option::None; if !(__mbt_aa_11526) { panic("assertion failed at desk_composer_wbtest.mbt:251: expected true") } }
+    { let __mbt_aa_11528 = t.find("引用对话") is Option::None; if !(__mbt_aa_11528) { panic("assertion failed at desk_composer_wbtest.mbt:251: expected true") } }
     // drawn as the mark: `[@…]`, its brackets clear
     t.backspace()
     t.frame()
-    { let __mbt_aa_11527 = desk_words(src); let __mbt_aa_11528 = "看 @[首页的列表改成按天分组]"; if !(__mbt_aa_11527 == __mbt_aa_11528) { panic("assert_eq failed at desk_composer_wbtest.mbt:255") } }
+    { let __mbt_aa_11529 = desk_words(src); let __mbt_aa_11530 = "看 @[首页的列表改成按天分组]"; if !(__mbt_aa_11529 == __mbt_aa_11530) { panic("assert_eq failed at desk_composer_wbtest.mbt:255") } }
     t.backspace()
     t.frame()
-    { let __mbt_aa_11529 = desk_words(src); let __mbt_aa_11530 = "看 "; if !(__mbt_aa_11529 == __mbt_aa_11530) { panic("assert_eq failed at desk_composer_wbtest.mbt:258") } }
+    { let __mbt_aa_11531 = desk_words(src); let __mbt_aa_11532 = "看 "; if !(__mbt_aa_11531 == __mbt_aa_11532) { panic("assert_eq failed at desk_composer_wbtest.mbt:258") } }
   })
 }
 
@@ -280,11 +280,11 @@ test "desk composer: the `@` menu offers the workspace's other stations' chats t
     t.type_text("@的")
     t.frame()
     // (then when it was last active)
-    { let __mbt_aa_11531 = after_on_its_row(t, "夜里的构建又失败了") == ["Maple", "15 分钟前"]; let __mbt_aa_11532 : String = about_its_row(t, "夜里的构建又失败了"); if !(__mbt_aa_11531) { panic("assertion failed at desk_composer_wbtest.mbt:272: " + __mbt_aa_11532) } }
-    { let __mbt_aa_11533 = after_on_its_row(t, "首页的列表改成按天分组") == ["8 分钟前"]; let __mbt_aa_11534 : String = about_its_row(t, "首页的列表改成按天分组"); if !(__mbt_aa_11533) { panic("assertion failed at desk_composer_wbtest.mbt:273: " + __mbt_aa_11534) } }
+    { let __mbt_aa_11533 = after_on_its_row(t, "夜里的构建又失败了") == ["Maple", "15 分钟前"]; let __mbt_aa_11534 : String = about_its_row(t, "夜里的构建又失败了"); if !(__mbt_aa_11533) { panic("assertion failed at desk_composer_wbtest.mbt:272: " + __mbt_aa_11534) } }
+    { let __mbt_aa_11535 = after_on_its_row(t, "首页的列表改成按天分组") == ["8 分钟前"]; let __mbt_aa_11536 : String = about_its_row(t, "首页的列表改成按天分组"); if !(__mbt_aa_11535) { panic("assertion failed at desk_composer_wbtest.mbt:273: " + __mbt_aa_11536) } }
     // keyboard and mouse's row: a menu's 34 (a finger's 44: chat_refs_wbtest)
     let (_, _, _, high) = t.get(at_row(), label="夜里的构建又失败了").rect
-    { let __mbt_aa_11535 = high >= 34.0 && high < 44.0; let __mbt_aa_11536 : String = "\{mbt_compat::double_to_string(high)}"; if !(__mbt_aa_11535) { panic("assertion failed at desk_composer_wbtest.mbt:276: " + __mbt_aa_11536) } }
+    { let __mbt_aa_11537 = high >= 34.0 && high < 44.0; let __mbt_aa_11538 : String = "\{mbt_compat::double_to_string(high)}"; if !(__mbt_aa_11537) { panic("assertion failed at desk_composer_wbtest.mbt:276: " + __mbt_aa_11538) } }
   })
 }
 
@@ -302,16 +302,16 @@ test "desk composer: the pointer moving over the `@` menu's chats chooses them; 
     let (x, y, w, h) = t.get(at_row(), label=b).rect
     t.move_to(x + w / 2.0, y + h / 2.0)
     t.frame()
-    { let __mbt_aa_11537 = chosen(); if !(__mbt_aa_11537 == Some(true)) { panic("assert_eq failed at desk_composer_wbtest.mbt:294") } }
+    { let __mbt_aa_11539 = chosen(); if !(__mbt_aa_11539 == Some(true)) { panic("assert_eq failed at desk_composer_wbtest.mbt:294") } }
     // the keys move the choice to another, the pointer resting where it was
     t.key(ui::key_code_up)
     t.frame()
     t.frame()
-    { let __mbt_aa_11538 = chosen(); if !(__mbt_aa_11538 == Some(false)) { panic("assert_eq failed at desk_composer_wbtest.mbt:299") } }
+    { let __mbt_aa_11540 = chosen(); if !(__mbt_aa_11540 == Some(false)) { panic("assert_eq failed at desk_composer_wbtest.mbt:299") } }
     // moved again over it: chosen again
     t.move_to(x + w / 2.0 + 4.0, y + h / 2.0)
     t.frame()
-    { let __mbt_aa_11539 = chosen(); if !(__mbt_aa_11539 == Some(true)) { panic("assert_eq failed at desk_composer_wbtest.mbt:303") } }
+    { let __mbt_aa_11541 = chosen(); if !(__mbt_aa_11541 == Some(true)) { panic("assert_eq failed at desk_composer_wbtest.mbt:303") } }
   })
 }
 
@@ -331,12 +331,12 @@ test "desk composer: while the core looks up the `@` menu's next words, the chat
     desk_focus(t)
     t.type_text("@首页")
     t.frame()
-    { let __mbt_aa_11540 = t.find("首页的列表改成按天分组") is Some(_); if !(__mbt_aa_11540) { panic("assertion failed at desk_composer_wbtest.mbt:323: expected true") } }
+    { let __mbt_aa_11542 = t.find("首页的列表改成按天分组") is Some(_); if !(__mbt_aa_11542) { panic("assertion failed at desk_composer_wbtest.mbt:323: expected true") } }
     held.set(true)
     t.type_text("的")
     t.frame()
-    { let __mbt_aa_11541 = t.find("引用对话") is Some(_); if !(__mbt_aa_11541) { panic("assertion failed at desk_composer_wbtest.mbt:327: expected true") } }
-    { let __mbt_aa_11542 = t.find("首页的列表改成按天分组") is Some(_); let __mbt_aa_11543 : String = mbt_compat::arr_map(t.words(), fn(x) { x.0 }).join("|"); if !(__mbt_aa_11542) { panic("assertion failed at desk_composer_wbtest.mbt:328: " + __mbt_aa_11543) } }
+    { let __mbt_aa_11543 = t.find("引用对话") is Some(_); if !(__mbt_aa_11543) { panic("assertion failed at desk_composer_wbtest.mbt:327: expected true") } }
+    { let __mbt_aa_11544 = t.find("首页的列表改成按天分组") is Some(_); let __mbt_aa_11545 : String = mbt_compat::arr_map(t.words(), fn(x) { x.0 }).join("|"); if !(__mbt_aa_11544) { panic("assertion failed at desk_composer_wbtest.mbt:328: " + __mbt_aa_11545) } }
   })
 }
 
@@ -348,17 +348,17 @@ test "desk composer: Escape closes the `@` menu for that `@`; the words stay, En
     desk_focus(t)
     t.type_text("问 @发版")
     t.frame()
-    { let __mbt_aa_11544 = t.find("引用对话") is Some(_); if !(__mbt_aa_11544) { panic("assertion failed at desk_composer_wbtest.mbt:340: expected true") } }
+    { let __mbt_aa_11546 = t.find("引用对话") is Some(_); if !(__mbt_aa_11546) { panic("assertion failed at desk_composer_wbtest.mbt:340: expected true") } }
     t.key(ui::key_escape)
     t.frame()
     // (made as nodes, the menu going out on its way: pop_out_ms, offers_node's)
     t.run_for(motion::pop_out_ms)
-    { let __mbt_aa_11545 = t.find("引用对话") is Option::None; if !(__mbt_aa_11545) { panic("assertion failed at desk_composer_wbtest.mbt:345: expected true") } }
+    { let __mbt_aa_11547 = t.find("引用对话") is Option::None; if !(__mbt_aa_11547) { panic("assertion failed at desk_composer_wbtest.mbt:345: expected true") } }
     t.enter()
     t.frame()
     let sends = named(calls, "chat.send")
-    { let __mbt_aa_11546 = sends.length(); let __mbt_aa_11547 = 1; if !(__mbt_aa_11546 == __mbt_aa_11547) { panic("assert_eq failed at desk_composer_wbtest.mbt:349") } }
-    { let __mbt_aa_11548 = settings::text(Some(sends[0].params), "text"); let __mbt_aa_11549 = "问 @发版"; if !(__mbt_aa_11548 == __mbt_aa_11549) { panic("assert_eq failed at desk_composer_wbtest.mbt:350") } }
+    { let __mbt_aa_11548 = sends.length(); let __mbt_aa_11549 = 1; if !(__mbt_aa_11548 == __mbt_aa_11549) { panic("assert_eq failed at desk_composer_wbtest.mbt:349") } }
+    { let __mbt_aa_11550 = settings::text(Some(sends[0].params), "text"); let __mbt_aa_11551 = "问 @发版"; if !(__mbt_aa_11550 == __mbt_aa_11551) { panic("assert_eq failed at desk_composer_wbtest.mbt:350") } }
   })
 }
 
@@ -372,9 +372,9 @@ test "desk composer: a chat's link pasted as it is copied goes in as its mark" {
     t.frame()
     t.frame()
     let made = named(calls, "chat.ref")
-    { let __mbt_aa_11550 = made.length(); let __mbt_aa_11551 = 1; if !(__mbt_aa_11550 == __mbt_aa_11551) { panic("assert_eq failed at desk_composer_wbtest.mbt:364") } }
-    { let __mbt_aa_11552 = settings::text(Some(made[0].params), "id"); let __mbt_aa_11553 = "s-c2"; if !(__mbt_aa_11552 == __mbt_aa_11553) { panic("assert_eq failed at desk_composer_wbtest.mbt:365") } }
-    { let __mbt_aa_11554 = desk_words(src); let __mbt_aa_11555 = "先看 @[首页] 再说"; if !(__mbt_aa_11554 == __mbt_aa_11555) { panic("assert_eq failed at desk_composer_wbtest.mbt:366") } }
+    { let __mbt_aa_11552 = made.length(); let __mbt_aa_11553 = 1; if !(__mbt_aa_11552 == __mbt_aa_11553) { panic("assert_eq failed at desk_composer_wbtest.mbt:364") } }
+    { let __mbt_aa_11554 = settings::text(Some(made[0].params), "id"); let __mbt_aa_11555 = "s-c2"; if !(__mbt_aa_11554 == __mbt_aa_11555) { panic("assert_eq failed at desk_composer_wbtest.mbt:365") } }
+    { let __mbt_aa_11556 = desk_words(src); let __mbt_aa_11557 = "先看 @[首页] 再说"; if !(__mbt_aa_11556 == __mbt_aa_11557) { panic("assert_eq failed at desk_composer_wbtest.mbt:366") } }
   })
 }
 
@@ -389,17 +389,17 @@ test "desk composer: words dragged in from another app go into its field: let go
     t.drop_words(fx + 4.0, fy + fh / 2.0, "对话 ID：c1")
     t.frame()
     t.frame()
-    { let __mbt_aa_11556 = composer_focused(); if !(__mbt_aa_11556) { panic("assertion failed at desk_composer_wbtest.mbt:381: expected true") } }
-    { let __mbt_aa_11557 = desk_words(src); let __mbt_aa_11558 = "对话 ID：c1"; if !(__mbt_aa_11557 == __mbt_aa_11558) { panic("assert_eq failed at desk_composer_wbtest.mbt:382") } }
+    { let __mbt_aa_11558 = composer_focused(); if !(__mbt_aa_11558) { panic("assertion failed at desk_composer_wbtest.mbt:381: expected true") } }
+    { let __mbt_aa_11559 = desk_words(src); let __mbt_aa_11560 = "对话 ID：c1"; if !(__mbt_aa_11559 == __mbt_aa_11560) { panic("assert_eq failed at desk_composer_wbtest.mbt:382") } }
     // on ＋ (the composer opened now), beside the field: at its caret, after them
     let (px, py, pw, ph) = mbt_compat::opt_unwrap(t.query(.Button, label=sf::t("web-main.composer.attach"))).rect
     t.drop_words(px + pw / 2.0, py + ph / 2.0, "，消息 ID：m9")
     t.frame()
     t.frame()
-    { let __mbt_aa_11559 = desk_words(src); let __mbt_aa_11560 = "对话 ID：c1，消息 ID：m9"; if !(__mbt_aa_11559 == __mbt_aa_11560) { panic("assert_eq failed at desk_composer_wbtest.mbt:388") } }
+    { let __mbt_aa_11561 = desk_words(src); let __mbt_aa_11562 = "对话 ID：c1，消息 ID：m9"; if !(__mbt_aa_11561 == __mbt_aa_11562) { panic("assert_eq failed at desk_composer_wbtest.mbt:388") } }
     // the core keeps them as typed words (composer.text)
     let kept = named(calls, "composer.text")
-    { let __mbt_aa_11561 = settings::text(Some(kept[kept.length() - 1].params), "text"); let __mbt_aa_11562 = "对话 ID：c1，消息 ID：m9"; if !(__mbt_aa_11561 == __mbt_aa_11562) { panic("assert_eq failed at desk_composer_wbtest.mbt:391") } }
+    { let __mbt_aa_11563 = settings::text(Some(kept[kept.length() - 1].params), "text"); let __mbt_aa_11564 = "对话 ID：c1，消息 ID：m9"; if !(__mbt_aa_11563 == __mbt_aa_11564) { panic("assert_eq failed at desk_composer_wbtest.mbt:391") } }
   })
 }
 
@@ -422,21 +422,21 @@ test "desk composer: words pasted at once past the core's bound go as a file of 
     desk_focus(t)
     // (the bound asked of the core once the field is drawn)
     t.frame()
-    { let __mbt_aa_11563 = mbt_compat::utf16_len(long_paste()) >= 5000; if !(__mbt_aa_11563) { panic("assertion failed at desk_composer_wbtest.mbt:414: expected true") } }
+    { let __mbt_aa_11565 = mbt_compat::utf16_len(long_paste()) >= 5000; if !(__mbt_aa_11565) { panic("assertion failed at desk_composer_wbtest.mbt:414: expected true") } }
     t.paste(long_paste())
     t.frame()
     t.frame()
-    { let __mbt_aa_11564 = desk_words(src); let __mbt_aa_11565 = ""; if !(__mbt_aa_11564 == __mbt_aa_11565) { panic("assert_eq failed at desk_composer_wbtest.mbt:418") } }
+    { let __mbt_aa_11566 = desk_words(src); let __mbt_aa_11567 = ""; if !(__mbt_aa_11566 == __mbt_aa_11567) { panic("assert_eq failed at desk_composer_wbtest.mbt:418") } }
     // (waiting with the draft: composer.add, its bytes beside it)
     let files = sfbase::writing(src, "ws1/st1:s-c1").files.get()
-    { let __mbt_aa_11566 = files.length(); let __mbt_aa_11567 = 1; if !(__mbt_aa_11566 == __mbt_aa_11567) { panic("assert_eq failed at desk_composer_wbtest.mbt:421") } }
+    { let __mbt_aa_11568 = files.length(); let __mbt_aa_11569 = 1; if !(__mbt_aa_11568 == __mbt_aa_11569) { panic("assert_eq failed at desk_composer_wbtest.mbt:421") } }
     let one = files[0]
-    { let __mbt_aa_11568 = settings::text(Some(one), "name").starts_with("pasted-text-"); if !(__mbt_aa_11568) { panic("assertion failed at desk_composer_wbtest.mbt:423: expected true") } }
-    { let __mbt_aa_11569 = settings::text(settings::field(Some(one), "pasted"), "preview"); let __mbt_aa_11570 = "发布前要核对的条目"; if !(__mbt_aa_11569 == __mbt_aa_11570) { panic("assert_eq failed at desk_composer_wbtest.mbt:424") } }
+    { let __mbt_aa_11570 = settings::text(Some(one), "name").starts_with("pasted-text-"); if !(__mbt_aa_11570) { panic("assertion failed at desk_composer_wbtest.mbt:423: expected true") } }
+    { let __mbt_aa_11571 = settings::text(settings::field(Some(one), "pasted"), "preview"); let __mbt_aa_11572 = "发布前要核对的条目"; if !(__mbt_aa_11571 == __mbt_aa_11572) { panic("assert_eq failed at desk_composer_wbtest.mbt:424") } }
     // its card: what they begin with and how many, not the file's name
     t.frame()
-    { let __mbt_aa_11571 = t.find("发布前要核对的条目") is Some(_); let __mbt_aa_11572 : String = mbt_compat::arr_map(t.words(), fn(x) { x.0 }).join("|"); if !(__mbt_aa_11571) { panic("assertion failed at desk_composer_wbtest.mbt:427: " + __mbt_aa_11572) } }
-    { let __mbt_aa_11573 = t.find("pasted-text-") is Option::None; if !(__mbt_aa_11573) { panic("assertion failed at desk_composer_wbtest.mbt:428: expected true") } }
+    { let __mbt_aa_11573 = t.find("发布前要核对的条目") is Some(_); let __mbt_aa_11574 : String = mbt_compat::arr_map(t.words(), fn(x) { x.0 }).join("|"); if !(__mbt_aa_11573) { panic("assertion failed at desk_composer_wbtest.mbt:427: " + __mbt_aa_11574) } }
+    { let __mbt_aa_11575 = t.find("pasted-text-") is Option::None; if !(__mbt_aa_11575) { panic("assertion failed at desk_composer_wbtest.mbt:428: expected true") } }
   })
 }
 
@@ -450,11 +450,11 @@ test "desk composer: a file waiting and no words, Enter sends it (as send does)"
     t.paste(long_paste())
     t.frame()
     t.frame()
-    { let __mbt_aa_11574 = desk_words(src); let __mbt_aa_11575 = ""; if !(__mbt_aa_11574 == __mbt_aa_11575) { panic("assert_eq failed at desk_composer_wbtest.mbt:442") } }
-    { let __mbt_aa_11576 = sfbase::writing(src, "ws1/st1:s-c1").files.get().length(); let __mbt_aa_11577 = 1; if !(__mbt_aa_11576 == __mbt_aa_11577) { panic("assert_eq failed at desk_composer_wbtest.mbt:443") } }
+    { let __mbt_aa_11576 = desk_words(src); let __mbt_aa_11577 = ""; if !(__mbt_aa_11576 == __mbt_aa_11577) { panic("assert_eq failed at desk_composer_wbtest.mbt:442") } }
+    { let __mbt_aa_11578 = sfbase::writing(src, "ws1/st1:s-c1").files.get().length(); let __mbt_aa_11579 = 1; if !(__mbt_aa_11578 == __mbt_aa_11579) { panic("assert_eq failed at desk_composer_wbtest.mbt:443") } }
     t.enter()
     t.frame()
-    { let __mbt_aa_11578 = named(calls, "chat.send").length(); let __mbt_aa_11579 = 1; if !(__mbt_aa_11578 == __mbt_aa_11579) { panic("assert_eq failed at desk_composer_wbtest.mbt:446") } }
+    { let __mbt_aa_11580 = named(calls, "chat.send").length(); let __mbt_aa_11581 = 1; if !(__mbt_aa_11580 == __mbt_aa_11581) { panic("assert_eq failed at desk_composer_wbtest.mbt:446") } }
   })
 }
 
@@ -497,15 +497,15 @@ test "desk composer: a file up after the page last heard of it goes once as Ente
         heard.set(Some(sfbase::Topic::{ value: Some(mbt_compat::MbtJson::Object(before)), error: Option::None, version: now.version + 1 }))
         t.frame()
         let drawn = sfbase::writing(src, "ws1/st1:s-c1").files.get()
-        { let __mbt_aa_11580 = drawn.length(); let __mbt_aa_11581 = 1; if !(__mbt_aa_11580 == __mbt_aa_11581) { panic("assert_eq failed at desk_composer_wbtest.mbt:482") } }
-        { let __mbt_aa_11582 = settings::field(Some(drawn[0]), "done") is Option::None; if !(__mbt_aa_11582) { panic("assertion failed at desk_composer_wbtest.mbt:483: expected true") } }
+        { let __mbt_aa_11582 = drawn.length(); let __mbt_aa_11583 = 1; if !(__mbt_aa_11582 == __mbt_aa_11583) { panic("assert_eq failed at desk_composer_wbtest.mbt:482") } }
+        { let __mbt_aa_11584 = settings::field(Some(drawn[0]), "done") is Option::None; if !(__mbt_aa_11584) { panic("assertion failed at desk_composer_wbtest.mbt:483: expected true") } }
         t.enter()
         t.frame()
         let sends = named(calls, "chat.send")
-        { let __mbt_aa_11583 = sends.length(); let __mbt_aa_11584 = 1; if !(__mbt_aa_11583 == __mbt_aa_11584) { panic("assert_eq failed at desk_composer_wbtest.mbt:487") } }
+        { let __mbt_aa_11585 = sends.length(); let __mbt_aa_11586 = 1; if !(__mbt_aa_11585 == __mbt_aa_11586) { panic("assert_eq failed at desk_composer_wbtest.mbt:487") } }
         let p = Some(sends[0].params)
-        { let __mbt_aa_11585 = mbt_compat::arr_map(settings::items(p, "attachments"), fn(a) { settings::text(Some(a), "name") }); let __mbt_aa_11586 = ["notes.txt"]; if !(__mbt_aa_11585 == __mbt_aa_11586) { panic("assert_eq failed at desk_composer_wbtest.mbt:489") } }
-        { let __mbt_aa_11587 = settings::items(p, "uploads").length(); let __mbt_aa_11588 = 0; if !(__mbt_aa_11587 == __mbt_aa_11588) { panic("assert_eq failed at desk_composer_wbtest.mbt:490") } }
+        { let __mbt_aa_11587 = mbt_compat::arr_map(settings::items(p, "attachments"), fn(a) { settings::text(Some(a), "name") }); let __mbt_aa_11588 = ["notes.txt"]; if !(__mbt_aa_11587 == __mbt_aa_11588) { panic("assert_eq failed at desk_composer_wbtest.mbt:489") } }
+        { let __mbt_aa_11589 = settings::items(p, "uploads").length(); let __mbt_aa_11590 = 0; if !(__mbt_aa_11589 == __mbt_aa_11590) { panic("assert_eq failed at desk_composer_wbtest.mbt:490") } }
       }
       _ => { halt::saying("no draft", loc="src/sfapp/desk_composer_wbtest.mbt:475:47-475:71@stillfail") }
     }
@@ -529,16 +529,16 @@ test "desk composer: the same file picked or pasted again while it is in the dra
     sfbase::writing_add(src, w, "ws1/st1", "build.log", "abcd".to_bytes())
     t.frame()
     let names = fn() { mbt_compat::arr_map(sfbase::writing(src, "ws1/st1:s-c1").files.get(), fn(f) { settings::text(Some(f), "name") }) }
-    { let __mbt_aa_11589 = names(); let __mbt_aa_11590 = ["照片.png", "录屏.mov", "照片2.png", "build.log", "build.log"]; if !(__mbt_aa_11589 == __mbt_aa_11590) { panic("assert_eq failed at desk_composer_wbtest.mbt:511") } }
-    { let __mbt_aa_11591 = named(calls, "composer.add").length(); let __mbt_aa_11592 = 5; if !(__mbt_aa_11591 == __mbt_aa_11592) { panic("assert_eq failed at desk_composer_wbtest.mbt:512") } }
+    { let __mbt_aa_11591 = names(); let __mbt_aa_11592 = ["照片.png", "录屏.mov", "照片2.png", "build.log", "build.log"]; if !(__mbt_aa_11591 == __mbt_aa_11592) { panic("assert_eq failed at desk_composer_wbtest.mbt:511") } }
+    { let __mbt_aa_11593 = named(calls, "composer.add").length(); let __mbt_aa_11594 = 5; if !(__mbt_aa_11593 == __mbt_aa_11594) { panic("assert_eq failed at desk_composer_wbtest.mbt:512") } }
     // taken out, the same goes in again
     let photo = settings::text(Some(sfbase::writing(src, "ws1/st1:s-c1").files.get()[0]), "id")
     sfbase::writing_remove(src, sfbase::writing(src, "ws1/st1:s-c1"), photo)
     t.frame()
     sfbase::writing_add(src, sfbase::writing(src, "ws1/st1:s-c1"), "ws1/st1", "照片.png", png_head())
     t.frame()
-    { let __mbt_aa_11593 = names(); let __mbt_aa_11594 = ["录屏.mov", "照片2.png", "build.log", "build.log", "照片.png"]; if !(__mbt_aa_11593 == __mbt_aa_11594) { panic("assert_eq failed at desk_composer_wbtest.mbt:519") } }
-    { let __mbt_aa_11595 = named(calls, "composer.add").length(); let __mbt_aa_11596 = 6; if !(__mbt_aa_11595 == __mbt_aa_11596) { panic("assert_eq failed at desk_composer_wbtest.mbt:520") } }
+    { let __mbt_aa_11595 = names(); let __mbt_aa_11596 = ["录屏.mov", "照片2.png", "build.log", "build.log", "照片.png"]; if !(__mbt_aa_11595 == __mbt_aa_11596) { panic("assert_eq failed at desk_composer_wbtest.mbt:519") } }
+    { let __mbt_aa_11597 = named(calls, "composer.add").length(); let __mbt_aa_11598 = 6; if !(__mbt_aa_11597 == __mbt_aa_11598) { panic("assert_eq failed at desk_composer_wbtest.mbt:520") } }
   })
 }
 
@@ -587,16 +587,16 @@ test "desk composer: an image or a video sent while it goes up is among its mess
         t.frame()
         // in the list from the frame it is sent (sent_local), as the core's outbox will have it (views.ts goingUp)
         let sent = sfbase::sending_of("ws1/st1\u{1}s-c1")
-        { let __mbt_aa_11597 = sent.length(); let __mbt_aa_11598 = 1; if !(__mbt_aa_11597 == __mbt_aa_11598) { panic("assert_eq failed at desk_composer_wbtest.mbt:562") } }
+        { let __mbt_aa_11599 = sent.length(); let __mbt_aa_11600 = 1; if !(__mbt_aa_11599 == __mbt_aa_11600) { panic("assert_eq failed at desk_composer_wbtest.mbt:562") } }
         let row = sent[0].row
         // (a video too, its still as picked: not a card first, then a video once the core's row comes)
-        { let __mbt_aa_11599 = mbt_compat::arr_map(row.attachments, fn(a) { (a.name, a.path, a.upload) }); let __mbt_aa_11600 = [
+        { let __mbt_aa_11601 = mbt_compat::arr_map(row.attachments, fn(a) { (a.name, a.path, a.upload) }); let __mbt_aa_11602 = [
           ("照片.png", "upload:" + id, id),
           ("录屏.mov", "upload:" + clip, clip),
-        ]; if !(__mbt_aa_11599 == __mbt_aa_11600) { panic("assert_eq failed at desk_composer_wbtest.mbt:565") } }
-        { let __mbt_aa_11601 = sfbase::sent_picture("ws1/st1", row.attachments[0]) is Some(_); if !(__mbt_aa_11601) { panic("assertion failed at desk_composer_wbtest.mbt:569: expected true") } }
-        { let __mbt_aa_11602 = sfbase::sent_picture("ws1/st1", row.attachments[1]); if !(__mbt_aa_11602 == Some("clip.png")) { panic("assert_eq failed at desk_composer_wbtest.mbt:570") } }
-        { let __mbt_aa_11603 = mbt_compat::arr_map(row.uploads, fn(u) { u.0 }); let __mbt_aa_11604 = ["build.log"]; if !(__mbt_aa_11603 == __mbt_aa_11604) { panic("assert_eq failed at desk_composer_wbtest.mbt:571") } }
+        ]; if !(__mbt_aa_11601 == __mbt_aa_11602) { panic("assert_eq failed at desk_composer_wbtest.mbt:565") } }
+        { let __mbt_aa_11603 = sfbase::sent_picture("ws1/st1", row.attachments[0]) is Some(_); if !(__mbt_aa_11603) { panic("assertion failed at desk_composer_wbtest.mbt:569: expected true") } }
+        { let __mbt_aa_11604 = sfbase::sent_picture("ws1/st1", row.attachments[1]); if !(__mbt_aa_11604 == Some("clip.png")) { panic("assert_eq failed at desk_composer_wbtest.mbt:570") } }
+        { let __mbt_aa_11605 = mbt_compat::arr_map(row.uploads, fn(u) { u.0 }); let __mbt_aa_11606 = ["build.log"]; if !(__mbt_aa_11605 == __mbt_aa_11606) { panic("assert_eq failed at desk_composer_wbtest.mbt:571") } }
       }
       _ => { halt::saying("no draft", loc="src/sfapp/desk_composer_wbtest.mbt:550:47-550:71@stillfail") }
     }
@@ -631,12 +631,12 @@ test "desk composer: a restored picture sent while uploading keeps the picture s
       "mem:test/kept"
     }))
     t.run_for(ui::move_most_ms + ui::image_fade_ms)
-    { let __mbt_aa_11605 = loaded_sources(t); let __mbt_aa_11606 = 1; if !(__mbt_aa_11605 == __mbt_aa_11606) { panic("assert_eq failed at desk_composer_wbtest.mbt:607") } }
+    { let __mbt_aa_11607 = loaded_sources(t); let __mbt_aa_11608 = 1; if !(__mbt_aa_11607 == __mbt_aa_11608) { panic("assert_eq failed at desk_composer_wbtest.mbt:607") } }
     desk_focus(t)
     t.enter()
     let row = sfbase::sending_of("ws1/st1\u{1}s-c1")[0].row
-    { let __mbt_aa_11607 = row.attachments.length(); let __mbt_aa_11608 = 1; if !(__mbt_aa_11607 == __mbt_aa_11608) { panic("assert_eq failed at desk_composer_wbtest.mbt:611") } }
-    { let __mbt_aa_11609 = sfbase::sent_picture("ws1/st1", row.attachments[0]); if !(__mbt_aa_11609 == Some("mem:test/kept")) { panic("assert_eq failed at desk_composer_wbtest.mbt:612") } }
+    { let __mbt_aa_11609 = row.attachments.length(); let __mbt_aa_11610 = 1; if !(__mbt_aa_11609 == __mbt_aa_11610) { panic("assert_eq failed at desk_composer_wbtest.mbt:611") } }
+    { let __mbt_aa_11611 = sfbase::sent_picture("ws1/st1", row.attachments[0]); if !(__mbt_aa_11611 == Some("mem:test/kept")) { panic("assert_eq failed at desk_composer_wbtest.mbt:612") } }
     // (the old page's flight, send_flight: made as nodes, its row flies from the composer by itself, View::flies_in,
     // where it is drawn every frame held by chat_motion_frames_wbtest)
   })
@@ -657,12 +657,12 @@ test "desk composer: a restored picture already uploaded stays visible when sent
       "mem:test/kept"
     }))
     t.run_for(ui::move_most_ms + ui::image_fade_ms)
-    { let __mbt_aa_11610 = loaded_sources(t); let __mbt_aa_11611 = 1; if !(__mbt_aa_11610 == __mbt_aa_11611) { panic("assert_eq failed at desk_composer_wbtest.mbt:637") } }
+    { let __mbt_aa_11612 = loaded_sources(t); let __mbt_aa_11613 = 1; if !(__mbt_aa_11612 == __mbt_aa_11613) { panic("assert_eq failed at desk_composer_wbtest.mbt:637") } }
     desk_focus(t)
     t.enter()
     let row = sfbase::sending_of("ws1/st1\u{1}s-c1")[0].row
-    { let __mbt_aa_11612 = row.attachments.length(); let __mbt_aa_11613 = 1; if !(__mbt_aa_11612 == __mbt_aa_11613) { panic("assert_eq failed at desk_composer_wbtest.mbt:641") } }
-    { let __mbt_aa_11614 = sfbase::sent_picture("ws1/st1", row.attachments[0]); if !(__mbt_aa_11614 == Some("mem:test/kept")) { panic("assert_eq failed at desk_composer_wbtest.mbt:642") } }
+    { let __mbt_aa_11614 = row.attachments.length(); let __mbt_aa_11615 = 1; if !(__mbt_aa_11614 == __mbt_aa_11615) { panic("assert_eq failed at desk_composer_wbtest.mbt:641") } }
+    { let __mbt_aa_11616 = sfbase::sent_picture("ws1/st1", row.attachments[0]); if !(__mbt_aa_11616 == Some("mem:test/kept")) { panic("assert_eq failed at desk_composer_wbtest.mbt:642") } }
     // (the old page's flight, send_flight: made as nodes, its row flies from the composer by itself, View::flies_in,
     // where it is drawn every frame held by chat_motion_frames_wbtest)
   })
@@ -683,12 +683,12 @@ test "desk composer: a restored quote's picture stays with it when sent" {
       "mem:test/kept"
     }))
     t.run_for(ui::move_most_ms + ui::image_fade_ms)
-    { let __mbt_aa_11615 = loaded_sources(t); let __mbt_aa_11616 = 1; if !(__mbt_aa_11615 == __mbt_aa_11616) { panic("assert_eq failed at desk_composer_wbtest.mbt:670") } }
+    { let __mbt_aa_11617 = loaded_sources(t); let __mbt_aa_11618 = 1; if !(__mbt_aa_11617 == __mbt_aa_11618) { panic("assert_eq failed at desk_composer_wbtest.mbt:670") } }
     desk_focus(t)
     t.enter()
     let row = sfbase::sending_of("ws1/st1\u{1}s-c1")[0].row
-    { let __mbt_aa_11617 = row.attachments.length(); let __mbt_aa_11618 = 1; if !(__mbt_aa_11617 == __mbt_aa_11618) { panic("assert_eq failed at desk_composer_wbtest.mbt:674") } }
-    { let __mbt_aa_11619 = sfbase::sent_picture("ws1/st1", row.attachments[0]); if !(__mbt_aa_11619 == Some("mem:test/kept")) { panic("assert_eq failed at desk_composer_wbtest.mbt:675") } }
+    { let __mbt_aa_11619 = row.attachments.length(); let __mbt_aa_11620 = 1; if !(__mbt_aa_11619 == __mbt_aa_11620) { panic("assert_eq failed at desk_composer_wbtest.mbt:674") } }
+    { let __mbt_aa_11621 = sfbase::sent_picture("ws1/st1", row.attachments[0]); if !(__mbt_aa_11621 == Some("mem:test/kept")) { panic("assert_eq failed at desk_composer_wbtest.mbt:675") } }
     // (the old page's flight, send_flight: made as nodes, its row flies from the composer by itself, View::flies_in,
     // where it is drawn every frame held by chat_motion_frames_wbtest)
   })
@@ -718,13 +718,13 @@ test "desk composer: a draft kept, read again as the app starts, shows its pictu
       "mem:test/kept"
     }))
     t.frame()
-    { let __mbt_aa_11620 = asked.length() > 0 && mbt_compat::arr_iter(asked).all(fn(a) { a == "ws1/st1:s-c1 kept-1" }); let __mbt_aa_11621 : String = "\{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = asked; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_11620) { panic("assertion failed at desk_composer_wbtest.mbt:709: " + __mbt_aa_11621) } }
+    { let __mbt_aa_11622 = asked.length() > 0 && mbt_compat::arr_iter(asked).all(fn(a) { a == "ws1/st1:s-c1 kept-1" }); let __mbt_aa_11623 : String = "\{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = asked; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_11622) { panic("assertion failed at desk_composer_wbtest.mbt:709: " + __mbt_aa_11623) } }
     // (its picture, the one image drawn)
-    { let __mbt_aa_11622 = loaded_sources(t); let __mbt_aa_11623 = 1; if !(__mbt_aa_11622 == __mbt_aa_11623) { panic("assert_eq failed at desk_composer_wbtest.mbt:711") } }
+    { let __mbt_aa_11624 = loaded_sources(t); let __mbt_aa_11625 = 1; if !(__mbt_aa_11624 == __mbt_aa_11625) { panic("assert_eq failed at desk_composer_wbtest.mbt:711") } }
     // a tile, not a card naming it; the other file a card
     let words = mbt_compat::arr_map(t.words(), fn(w) { w.0 })
-    { let __mbt_aa_11624 = !mbt_compat::arr_iter(words).any(fn(w) { w.contains("照片") }); let __mbt_aa_11625 : String = "\{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = words; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_11624) { panic("assertion failed at desk_composer_wbtest.mbt:714: " + __mbt_aa_11625) } }
-    { let __mbt_aa_11626 = mbt_compat::arr_iter(words).any(fn(w) { w.contains("说明") }); let __mbt_aa_11627 : String = "\{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = words; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_11626) { panic("assertion failed at desk_composer_wbtest.mbt:715: " + __mbt_aa_11627) } }
+    { let __mbt_aa_11626 = !mbt_compat::arr_iter(words).any(fn(w) { w.contains("照片") }); let __mbt_aa_11627 : String = "\{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = words; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_11626) { panic("assertion failed at desk_composer_wbtest.mbt:714: " + __mbt_aa_11627) } }
+    { let __mbt_aa_11628 = mbt_compat::arr_iter(words).any(fn(w) { w.contains("说明") }); let __mbt_aa_11629 : String = "\{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = words; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_11628) { panic("assertion failed at desk_composer_wbtest.mbt:715: " + __mbt_aa_11629) } }
   })
 }
 
@@ -739,22 +739,22 @@ test "desk composer: a reference to another workspace's chat is asked about firs
     t.enter()
     t.frame()
     // not sent: the core asked what it refers to, the dialog saying whose
-    { let __mbt_aa_11628 = named(calls, "chat.outsideRefs").length(); let __mbt_aa_11629 = 1; if !(__mbt_aa_11628 == __mbt_aa_11629) { panic("assert_eq failed at desk_composer_wbtest.mbt:730") } }
-    { let __mbt_aa_11630 = named(calls, "chat.send").length(); let __mbt_aa_11631 = 0; if !(__mbt_aa_11630 == __mbt_aa_11631) { panic("assert_eq failed at desk_composer_wbtest.mbt:731") } }
-    { let __mbt_aa_11632 = t.find("分享对话") is Some(_); let __mbt_aa_11633 : String = mbt_compat::arr_map(t.words(), fn(x) { x.0 }).join("|"); if !(__mbt_aa_11632) { panic("assertion failed at desk_composer_wbtest.mbt:732: " + __mbt_aa_11633) } }
+    { let __mbt_aa_11630 = named(calls, "chat.outsideRefs").length(); let __mbt_aa_11631 = 1; if !(__mbt_aa_11630 == __mbt_aa_11631) { panic("assert_eq failed at desk_composer_wbtest.mbt:730") } }
+    { let __mbt_aa_11632 = named(calls, "chat.send").length(); let __mbt_aa_11633 = 0; if !(__mbt_aa_11632 == __mbt_aa_11633) { panic("assert_eq failed at desk_composer_wbtest.mbt:731") } }
+    { let __mbt_aa_11634 = t.find("分享对话") is Some(_); let __mbt_aa_11635 : String = mbt_compat::arr_map(t.words(), fn(x) { x.0 }).join("|"); if !(__mbt_aa_11634) { panic("assertion failed at desk_composer_wbtest.mbt:732: " + __mbt_aa_11635) } }
     // whose: 来自, then that workspace's mark (its letter, 个, where it has none) and its name
-    { let __mbt_aa_11634 = t.find("来自 ") is Some(_) && t.find("个") is Some(_) && t.find("个人") is Some(_); if !(__mbt_aa_11634) { panic("assertion failed at desk_composer_wbtest.mbt:734: expected true") } }
-    { let __mbt_aa_11635 = t.find("分享并发送") is Some(_); if !(__mbt_aa_11635) { panic("assertion failed at desk_composer_wbtest.mbt:735: expected true") } }
+    { let __mbt_aa_11636 = t.find("来自 ") is Some(_) && t.find("个") is Some(_) && t.find("个人") is Some(_); if !(__mbt_aa_11636) { panic("assertion failed at desk_composer_wbtest.mbt:734: expected true") } }
+    { let __mbt_aa_11637 = t.find("分享并发送") is Some(_); if !(__mbt_aa_11637) { panic("assertion failed at desk_composer_wbtest.mbt:735: expected true") } }
     // Enter again: shared by the core (which of them, with which workspace: its), then it goes
     t.enter()
     t.frame()
     t.frame()
     let shared = named(calls, "chat.outsideShare")
-    { let __mbt_aa_11636 = shared.length(); let __mbt_aa_11637 = 1; if !(__mbt_aa_11636 == __mbt_aa_11637) { panic("assert_eq failed at desk_composer_wbtest.mbt:741") } }
-    { let __mbt_aa_11638 = settings::text(Some(shared[0].params), "station"); let __mbt_aa_11639 = "ws1/st1"; if !(__mbt_aa_11638 == __mbt_aa_11639) { panic("assert_eq failed at desk_composer_wbtest.mbt:742") } }
-    { let __mbt_aa_11640 = named(calls, "chat.send").length(); let __mbt_aa_11641 = 1; if !(__mbt_aa_11640 == __mbt_aa_11641) { panic("assert_eq failed at desk_composer_wbtest.mbt:743") } }
-    { let __mbt_aa_11642 = settings::text(Some(named(calls, "chat.send")[0].params), "text"); let __mbt_aa_11643 = "先看 @[季度路线图] 再定"; if !(__mbt_aa_11642 == __mbt_aa_11643) { panic("assert_eq failed at desk_composer_wbtest.mbt:744") } }
-    { let __mbt_aa_11644 = mbt_compat::ordered_map_contains_mapkey(sffixture::fix_xshared, "s-p1"); if !(__mbt_aa_11644) { panic("assertion failed at desk_composer_wbtest.mbt:745: expected true") } }
+    { let __mbt_aa_11638 = shared.length(); let __mbt_aa_11639 = 1; if !(__mbt_aa_11638 == __mbt_aa_11639) { panic("assert_eq failed at desk_composer_wbtest.mbt:741") } }
+    { let __mbt_aa_11640 = settings::text(Some(shared[0].params), "station"); let __mbt_aa_11641 = "ws1/st1"; if !(__mbt_aa_11640 == __mbt_aa_11641) { panic("assert_eq failed at desk_composer_wbtest.mbt:742") } }
+    { let __mbt_aa_11642 = named(calls, "chat.send").length(); let __mbt_aa_11643 = 1; if !(__mbt_aa_11642 == __mbt_aa_11643) { panic("assert_eq failed at desk_composer_wbtest.mbt:743") } }
+    { let __mbt_aa_11644 = settings::text(Some(named(calls, "chat.send")[0].params), "text"); let __mbt_aa_11645 = "先看 @[季度路线图] 再定"; if !(__mbt_aa_11644 == __mbt_aa_11645) { panic("assert_eq failed at desk_composer_wbtest.mbt:744") } }
+    { let __mbt_aa_11646 = mbt_compat::ordered_map_contains_mapkey(sffixture::fix_xshared, "s-p1"); if !(__mbt_aa_11646) { panic("assertion failed at desk_composer_wbtest.mbt:745: expected true") } }
     ignore(src)
   })
 }
@@ -768,8 +768,8 @@ test "desk composer: words with no reference go at once, the core not asked what
     t.type_text("没有引用的话")
     t.enter()
     t.frame()
-    { let __mbt_aa_11645 = named(calls, "chat.outsideRefs").length(); let __mbt_aa_11646 = 0; if !(__mbt_aa_11645 == __mbt_aa_11646) { panic("assert_eq failed at desk_composer_wbtest.mbt:759") } }
-    { let __mbt_aa_11647 = named(calls, "chat.send").length(); let __mbt_aa_11648 = 1; if !(__mbt_aa_11647 == __mbt_aa_11648) { panic("assert_eq failed at desk_composer_wbtest.mbt:760") } }
+    { let __mbt_aa_11647 = named(calls, "chat.outsideRefs").length(); let __mbt_aa_11648 = 0; if !(__mbt_aa_11647 == __mbt_aa_11648) { panic("assert_eq failed at desk_composer_wbtest.mbt:759") } }
+    { let __mbt_aa_11649 = named(calls, "chat.send").length(); let __mbt_aa_11650 = 1; if !(__mbt_aa_11649 == __mbt_aa_11650) { panic("assert_eq failed at desk_composer_wbtest.mbt:760") } }
   })
 }
 
@@ -784,20 +784,20 @@ test "a phone's ＋: the sheet of what can go in (Attach.kt); 照片和视频 as
     let pressed = t.time()
     t.click(.Button, label=sf::t("web-main.composer.attach"))
     t.run_for(pressed + motion::pop_ms - t.time())
-    { let __mbt_aa_11649 = t.find("照片") is Some(_); if !(__mbt_aa_11649) { panic("assertion failed at desk_composer_wbtest.mbt:775: expected true") } }
-    { let __mbt_aa_11650 = t.find("Station 文件") is Some(_); if !(__mbt_aa_11650) { panic("assertion failed at desk_composer_wbtest.mbt:776: expected true") } }
+    { let __mbt_aa_11651 = t.find("照片") is Some(_); if !(__mbt_aa_11651) { panic("assertion failed at desk_composer_wbtest.mbt:775: expected true") } }
+    { let __mbt_aa_11652 = t.find("Station 文件") is Some(_); if !(__mbt_aa_11652) { panic("assertion failed at desk_composer_wbtest.mbt:776: expected true") } }
     // (what the system's picker answers, said before it is asked; the tile, not the strip's last, which asks for the
     // gallery's 最近照片)
     t.picks([("photo.jpg", "abcd".to_bytes())])
     let (x, y) = t.locate("=照片和视频")[0]
     t.tap(x, y)
-    { let __mbt_aa_11651 = t.pick_asks().length(); let __mbt_aa_11652 = 1; if !(__mbt_aa_11651 == __mbt_aa_11652) { panic("assert_eq failed at desk_composer_wbtest.mbt:782") } }
-    { let __mbt_aa_11653 = t.pick_asks()[0] == .Photos; if !(__mbt_aa_11653) { panic("assertion failed at desk_composer_wbtest.mbt:783: expected true") } }
+    { let __mbt_aa_11653 = t.pick_asks().length(); let __mbt_aa_11654 = 1; if !(__mbt_aa_11653 == __mbt_aa_11654) { panic("assert_eq failed at desk_composer_wbtest.mbt:782") } }
+    { let __mbt_aa_11655 = t.pick_asks()[0] == .Photos; if !(__mbt_aa_11655) { panic("assertion failed at desk_composer_wbtest.mbt:783: expected true") } }
     t.draw()
     t.draw()
     let added = named(calls, "composer.add")
-    { let __mbt_aa_11654 = added.length(); let __mbt_aa_11655 = 1; if !(__mbt_aa_11654 == __mbt_aa_11655) { panic("assert_eq failed at desk_composer_wbtest.mbt:787") } }
-    { let __mbt_aa_11656 = settings::text(Some(settings::items(Some(added[0].params), "files")[0]), "name"); let __mbt_aa_11657 = "photo.jpg"; if !(__mbt_aa_11656 == __mbt_aa_11657) { panic("assert_eq failed at desk_composer_wbtest.mbt:788") } }
+    { let __mbt_aa_11656 = added.length(); let __mbt_aa_11657 = 1; if !(__mbt_aa_11656 == __mbt_aa_11657) { panic("assert_eq failed at desk_composer_wbtest.mbt:787") } }
+    { let __mbt_aa_11658 = settings::text(Some(settings::items(Some(added[0].params), "files")[0]), "name"); let __mbt_aa_11659 = "photo.jpg"; if !(__mbt_aa_11658 == __mbt_aa_11659) { panic("assert_eq failed at desk_composer_wbtest.mbt:788") } }
   })
 }
 
@@ -819,7 +819,7 @@ test "a phone's ＋ opened again shows the gallery as it is then: a screenshot t
     t.click(.Button, label=sf::t("web-main.composer.attach"))
     // (the gallery read, its photos' pictures decoded and faded in)
     t.run_for(ui::image_fade_ms)
-    { let __mbt_aa_11658 = strip_photos(t); let __mbt_aa_11659 = [earlier.src]; if !(__mbt_aa_11658 == __mbt_aa_11659) { panic("assert_eq failed at desk_composer_wbtest.mbt:810") } }
+    { let __mbt_aa_11660 = strip_photos(t); let __mbt_aa_11661 = [earlier.src]; if !(__mbt_aa_11660 == __mbt_aa_11661) { panic("assert_eq failed at desk_composer_wbtest.mbt:810") } }
     // put away by one of its tiles (照片, the system's picker called off), as a photo or the camera puts it away too
     t.picks([])
     let (x, y) = t.locate("=照片和视频")[0]
@@ -829,7 +829,7 @@ test "a phone's ＋ opened again shows the gallery as it is then: a screenshot t
     t.gallery([earlier, taken])
     t.click(.Button, label=sf::t("web-main.composer.attach"))
     t.run_for(ui::image_fade_ms)
-    { let __mbt_aa_11660 = strip_photos(t); let __mbt_aa_11661 = [taken.src, earlier.src]; if !(__mbt_aa_11660 == __mbt_aa_11661) { panic("assert_eq failed at desk_composer_wbtest.mbt:820") } }
+    { let __mbt_aa_11662 = strip_photos(t); let __mbt_aa_11663 = [taken.src, earlier.src]; if !(__mbt_aa_11662 == __mbt_aa_11663) { panic("assert_eq failed at desk_composer_wbtest.mbt:820") } }
   })
 }
 
@@ -838,7 +838,7 @@ test "iOS: the open attachment sheet refreshes after the limited Photos selectio
   let calls : Array[Made] = []
   let (t, _) = desk_composer_tester(calls, pointing=.Finger, platform=1)
   let old : hostapi::GalleryPhoto = hostapi::GalleryPhoto::{ id: 1L, src: "ph://old", added: 1_792_200_000L, modified: -1L, taken: -1L, video: false }
-  let added : hostapi::GalleryPhoto = { let __mbt_su_b_11662 : hostapi::GalleryPhoto = old; hostapi::GalleryPhoto::{ id: 2L, src: "ph://added", added: old.added + 60L, modified: __mbt_su_b_11662.modified, taken: __mbt_su_b_11662.taken, video: __mbt_su_b_11662.video } }
+  let added : hostapi::GalleryPhoto = { let __mbt_su_b_11664 : hostapi::GalleryPhoto = old; hostapi::GalleryPhoto::{ id: 2L, src: "ph://added", added: old.added + 60L, modified: __mbt_su_b_11664.modified, taken: __mbt_su_b_11664.taken, video: __mbt_su_b_11664.video } }
   for photo in [old, added] {
     t.add_image(photo.src, 1080, 2400)
   }
@@ -847,13 +847,13 @@ test "iOS: the open attachment sheet refreshes after the limited Photos selectio
   t.draw()
   t.click(.Button, label=sf::t("web-main.composer.attach"))
   t.run_for(ui::image_fade_ms)
-  { let __mbt_aa_11663 = strip_photos(t); let __mbt_aa_11664 = [old.src]; if !(__mbt_aa_11663 == __mbt_aa_11664) { panic("assert_eq failed at desk_composer_wbtest.mbt:838") } }
+  { let __mbt_aa_11665 = strip_photos(t); let __mbt_aa_11666 = [old.src]; if !(__mbt_aa_11665 == __mbt_aa_11666) { panic("assert_eq failed at desk_composer_wbtest.mbt:838") } }
   t.click(.Button, label=sf::t("android-chat.attach.recent.more"))
   t.gallery([old, added], limited=true, changed=true)
   // The fake host completes the gallery read on its next frame.
   t.frame()
   t.run_for(ui::image_fade_ms)
-  { let __mbt_aa_11665 = strip_photos(t); let __mbt_aa_11666 = [added.src, old.src]; if !(__mbt_aa_11665 == __mbt_aa_11666) { panic("assert_eq failed at desk_composer_wbtest.mbt:844") } }
+  { let __mbt_aa_11667 = strip_photos(t); let __mbt_aa_11668 = [added.src, old.src]; if !(__mbt_aa_11667 == __mbt_aa_11668) { panic("assert_eq failed at desk_composer_wbtest.mbt:844") } }
 }
 
 ///|
@@ -877,12 +877,12 @@ test "a finger's tap outside the composer keeps the keyboard until it is put awa
     let (t, _) = desk_composer_tester(calls, pointing=.Finger, platform=2)
     t.draw()
     desk_field_tap(t)
-    { let __mbt_aa_11667 = composer_focused(); if !(__mbt_aa_11667) { panic("assertion failed at desk_composer_wbtest.mbt:868: expected true") } }
+    { let __mbt_aa_11669 = composer_focused(); if !(__mbt_aa_11669) { panic("assertion failed at desk_composer_wbtest.mbt:868: expected true") } }
     t.tap(450.0, 60.0)
     t.draw()
-    { let __mbt_aa_11668 = composer_focused(); if !(__mbt_aa_11668) { panic("assertion failed at desk_composer_wbtest.mbt:871: expected true") } }
+    { let __mbt_aa_11670 = composer_focused(); if !(__mbt_aa_11670) { panic("assertion failed at desk_composer_wbtest.mbt:871: expected true") } }
     t.keyboard_gone()
-    { let __mbt_aa_11669 = !composer_focused(); if !(__mbt_aa_11669) { panic("assertion failed at desk_composer_wbtest.mbt:873: expected true") } }
+    { let __mbt_aa_11671 = !composer_focused(); if !(__mbt_aa_11671) { panic("assertion failed at desk_composer_wbtest.mbt:873: expected true") } }
   })
 }
 
@@ -898,7 +898,7 @@ test "the room a list keeps for the composer opened with one line is as tall as 
       let room = fn() { sfpages::composer_node_room("ws1/st1:s-c1", t.time()) }
       let shut = room()
       desk_field_tap(t)
-      { let __mbt_aa_11670 = composer_focused(); if !(__mbt_aa_11670) { panic("assertion failed at desk_composer_wbtest.mbt:889: expected true") } }
+      { let __mbt_aa_11672 = composer_focused(); if !(__mbt_aa_11672) { panic("assertion failed at desk_composer_wbtest.mbt:889: expected true") } }
       // (its box come to its opened shape)
       let opened = t.rest_of("composer")
       if opened > t.time() && opened < mbt_compat::double_inf() {
@@ -909,11 +909,11 @@ test "the room a list keeps for the composer opened with one line is as tall as 
       // (opened with one line: as tall as the room kept for it, none more; let go, the same room, so the messages
       // over it stand where they did)
       let (_, _, _, h) = mbt_compat::opt_unwrap(sfpages::composer_node_box("ws1/st1:s-c1"))
-      { let __mbt_aa_11671 = shut is Some(_) && room() == shut; let __mbt_aa_11672 : String = "\{mbt_compat::mbt_debug_render(match (shut) { Some(__mbt_dbg_o_0) => mbt_compat::mbt_debug_some(mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_o_0))), None => mbt_compat::mbt_debug_none() })} let go, \{mbt_compat::mbt_debug_render(match (room()) { Some(__mbt_dbg_o_0) => mbt_compat::mbt_debug_some(mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_o_0))), None => mbt_compat::mbt_debug_none() })} opened"; if !(__mbt_aa_11671) { panic("assertion failed at desk_composer_wbtest.mbt:900: " + __mbt_aa_11672) } }
-      { let __mbt_aa_11673 = mbt_compat::opt_unwrap(room()) >= h + 12.0; let __mbt_aa_11674 : String = "\{mbt_compat::double_to_string(h)} opened in \{mbt_compat::mbt_debug_render(match (room()) { Some(__mbt_dbg_o_0) => mbt_compat::mbt_debug_some(mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_o_0))), None => mbt_compat::mbt_debug_none() })}"; if !(__mbt_aa_11673) { panic("assertion failed at desk_composer_wbtest.mbt:901: " + __mbt_aa_11674) } }
+      { let __mbt_aa_11673 = shut is Some(_) && room() == shut; let __mbt_aa_11674 : String = "\{mbt_compat::mbt_debug_render(match (shut) { Some(__mbt_dbg_o_0) => mbt_compat::mbt_debug_some(mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_o_0))), None => mbt_compat::mbt_debug_none() })} let go, \{mbt_compat::mbt_debug_render(match (room()) { Some(__mbt_dbg_o_0) => mbt_compat::mbt_debug_some(mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_o_0))), None => mbt_compat::mbt_debug_none() })} opened"; if !(__mbt_aa_11673) { panic("assertion failed at desk_composer_wbtest.mbt:900: " + __mbt_aa_11674) } }
+      { let __mbt_aa_11675 = mbt_compat::opt_unwrap(room()) >= h + 12.0; let __mbt_aa_11676 : String = "\{mbt_compat::double_to_string(h)} opened in \{mbt_compat::mbt_debug_render(match (room()) { Some(__mbt_dbg_o_0) => mbt_compat::mbt_debug_some(mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_o_0))), None => mbt_compat::mbt_debug_none() })}"; if !(__mbt_aa_11675) { panic("assertion failed at desk_composer_wbtest.mbt:901: " + __mbt_aa_11676) } }
       t.ctx().blur()
       t.run_for(sfpages::let_go_ms + ui::move_most_ms)
-      { let __mbt_aa_11675 = room(); let __mbt_aa_11676 = shut; let __mbt_aa_11677 : String = "let go again"; if !(__mbt_aa_11675 == __mbt_aa_11676) { panic("assert_eq failed at desk_composer_wbtest.mbt:904" + ": " + __mbt_aa_11677) } }
+      { let __mbt_aa_11677 = room(); let __mbt_aa_11678 = shut; let __mbt_aa_11679 : String = "let go again"; if !(__mbt_aa_11677 == __mbt_aa_11678) { panic("assert_eq failed at desk_composer_wbtest.mbt:904" + ": " + __mbt_aa_11679) } }
     }
   })
 }
@@ -938,15 +938,15 @@ test "the composer growing a line as it is typed in draws none of its words over
           .glyphs_shown(), fn(g) { g.1 < cy + half && g.3 > cy - half })
         .length()
       }
-      { let __mbt_aa_11678 = over(); let __mbt_aa_11679 = 0; let __mbt_aa_11680 : String = "at rest, platform \{platform}"; if !(__mbt_aa_11678 == __mbt_aa_11679) { panic("assert_eq failed at desk_composer_wbtest.mbt:929" + ": " + __mbt_aa_11680) } }
+      { let __mbt_aa_11680 = over(); let __mbt_aa_11681 = 0; let __mbt_aa_11682 : String = "at rest, platform \{platform}"; if !(__mbt_aa_11680 == __mbt_aa_11681) { panic("assert_eq failed at desk_composer_wbtest.mbt:929" + ": " + __mbt_aa_11682) } }
       let lines = shown_lines(t)
       // (words enough for a line more)
       t.type_text("，然后把第四项里每一个还没有人认领的条目都分给明天值班的同事，再把结果写进发布清单的最后一节里面，并在周五之前把截图重新生成一遍")
       t.frame()
-      { let __mbt_aa_11681 = shown_lines(t) > lines; let __mbt_aa_11682 : String = "no line more: \{shown_lines(t)} lines"; if !(__mbt_aa_11681) { panic("assertion failed at desk_composer_wbtest.mbt:934: " + __mbt_aa_11682) } }
-      { let __mbt_aa_11683 = over(); let __mbt_aa_11684 = 0; let __mbt_aa_11685 : String = "as it sets off, platform \{platform}"; if !(__mbt_aa_11683 == __mbt_aa_11684) { panic("assert_eq failed at desk_composer_wbtest.mbt:935" + ": " + __mbt_aa_11685) } }
+      { let __mbt_aa_11683 = shown_lines(t) > lines; let __mbt_aa_11684 : String = "no line more: \{shown_lines(t)} lines"; if !(__mbt_aa_11683) { panic("assertion failed at desk_composer_wbtest.mbt:934: " + __mbt_aa_11684) } }
+      { let __mbt_aa_11685 = over(); let __mbt_aa_11686 = 0; let __mbt_aa_11687 : String = "as it sets off, platform \{platform}"; if !(__mbt_aa_11685 == __mbt_aa_11686) { panic("assert_eq failed at desk_composer_wbtest.mbt:935" + ": " + __mbt_aa_11687) } }
       t.run_for(ui::move_most_ms / 2.0)
-      { let __mbt_aa_11686 = over(); let __mbt_aa_11687 = 0; let __mbt_aa_11688 : String = "half way, platform \{platform}"; if !(__mbt_aa_11686 == __mbt_aa_11687) { panic("assert_eq failed at desk_composer_wbtest.mbt:937" + ": " + __mbt_aa_11688) } }
+      { let __mbt_aa_11688 = over(); let __mbt_aa_11689 = 0; let __mbt_aa_11690 : String = "half way, platform \{platform}"; if !(__mbt_aa_11688 == __mbt_aa_11689) { panic("assert_eq failed at desk_composer_wbtest.mbt:937" + ": " + __mbt_aa_11690) } }
     }
   })
 }
@@ -976,12 +976,12 @@ test "a chat's composer growing a line as it is typed in keeps its send whole on
       }), fn(d) { d.5 })
 
     }
-    { let __mbt_aa_11689 = send(); let __mbt_aa_11690 = [1.0]; let __mbt_aa_11691 : String = "at rest"; if !(__mbt_aa_11689 == __mbt_aa_11690) { panic("assert_eq failed at desk_composer_wbtest.mbt:967" + ": " + __mbt_aa_11691) } }
+    { let __mbt_aa_11691 = send(); let __mbt_aa_11692 = [1.0]; let __mbt_aa_11693 : String = "at rest"; if !(__mbt_aa_11691 == __mbt_aa_11692) { panic("assert_eq failed at desk_composer_wbtest.mbt:967" + ": " + __mbt_aa_11693) } }
     t.type_text("，然后把第四项里每一个还没有人认领的条目都分给明天值班的同事，再把结果写进发布清单的最后一节里面，并在周五之前把截图重新生成一遍")
     t.frame()
-    { let __mbt_aa_11692 = send(); let __mbt_aa_11693 = [1.0]; let __mbt_aa_11694 : String = "as it sets off"; if !(__mbt_aa_11692 == __mbt_aa_11693) { panic("assert_eq failed at desk_composer_wbtest.mbt:970" + ": " + __mbt_aa_11694) } }
+    { let __mbt_aa_11694 = send(); let __mbt_aa_11695 = [1.0]; let __mbt_aa_11696 : String = "as it sets off"; if !(__mbt_aa_11694 == __mbt_aa_11695) { panic("assert_eq failed at desk_composer_wbtest.mbt:970" + ": " + __mbt_aa_11696) } }
     t.run_for(ui::move_most_ms / 4.0)
-    { let __mbt_aa_11695 = send(); let __mbt_aa_11696 = [1.0]; let __mbt_aa_11697 : String = "a quarter of the way"; if !(__mbt_aa_11695 == __mbt_aa_11696) { panic("assert_eq failed at desk_composer_wbtest.mbt:972" + ": " + __mbt_aa_11697) } }
+    { let __mbt_aa_11697 = send(); let __mbt_aa_11698 = [1.0]; let __mbt_aa_11699 : String = "a quarter of the way"; if !(__mbt_aa_11697 == __mbt_aa_11698) { panic("assert_eq failed at desk_composer_wbtest.mbt:972" + ": " + __mbt_aa_11699) } }
   })
 }
 
@@ -1009,14 +1009,14 @@ test "a composer growing a line as it is typed in fades none of its words on its
         })
         .length()
       }
-      { let __mbt_aa_11698 = faded(); let __mbt_aa_11699 = 0; let __mbt_aa_11700 : String = "at rest, platform \{platform}"; if !(__mbt_aa_11698 == __mbt_aa_11699) { panic("assert_eq failed at desk_composer_wbtest.mbt:1000" + ": " + __mbt_aa_11700) } }
+      { let __mbt_aa_11700 = faded(); let __mbt_aa_11701 = 0; let __mbt_aa_11702 : String = "at rest, platform \{platform}"; if !(__mbt_aa_11700 == __mbt_aa_11701) { panic("assert_eq failed at desk_composer_wbtest.mbt:1000" + ": " + __mbt_aa_11702) } }
       t.type_text("，然后把第四项里每一个还没有人认领的条目都分给明天值班的同事，再把结果写进发布清单的最后一节里面，并在周五之前把截图重新生成一遍")
       t.frame()
-      { let __mbt_aa_11701 = faded(); let __mbt_aa_11702 = 0; let __mbt_aa_11703 : String = "as it sets off, platform \{platform}"; if !(__mbt_aa_11701 == __mbt_aa_11702) { panic("assert_eq failed at desk_composer_wbtest.mbt:1003" + ": " + __mbt_aa_11703) } }
+      { let __mbt_aa_11703 = faded(); let __mbt_aa_11704 = 0; let __mbt_aa_11705 : String = "as it sets off, platform \{platform}"; if !(__mbt_aa_11703 == __mbt_aa_11704) { panic("assert_eq failed at desk_composer_wbtest.mbt:1003" + ": " + __mbt_aa_11705) } }
       t.run_for(ui::move_most_ms / 4.0)
-      { let __mbt_aa_11704 = faded(); let __mbt_aa_11705 = 0; let __mbt_aa_11706 : String = "a quarter of the way, platform \{platform}"; if !(__mbt_aa_11704 == __mbt_aa_11705) { panic("assert_eq failed at desk_composer_wbtest.mbt:1005" + ": " + __mbt_aa_11706) } }
+      { let __mbt_aa_11706 = faded(); let __mbt_aa_11707 = 0; let __mbt_aa_11708 : String = "a quarter of the way, platform \{platform}"; if !(__mbt_aa_11706 == __mbt_aa_11707) { panic("assert_eq failed at desk_composer_wbtest.mbt:1005" + ": " + __mbt_aa_11708) } }
       t.run_for(ui::move_most_ms / 2.0)
-      { let __mbt_aa_11707 = faded(); let __mbt_aa_11708 = 0; let __mbt_aa_11709 : String = "three quarters of the way, platform \{platform}"; if !(__mbt_aa_11707 == __mbt_aa_11708) { panic("assert_eq failed at desk_composer_wbtest.mbt:1007" + ": " + __mbt_aa_11709) } }
+      { let __mbt_aa_11709 = faded(); let __mbt_aa_11710 = 0; let __mbt_aa_11711 : String = "three quarters of the way, platform \{platform}"; if !(__mbt_aa_11709 == __mbt_aa_11710) { panic("assert_eq failed at desk_composer_wbtest.mbt:1007" + ": " + __mbt_aa_11711) } }
     }
   })
 }
@@ -1049,7 +1049,7 @@ test "the line a composer grows by comes out fading to its foot pixel by pixel, 
         let lowest = mbt_compat::arr_fold(gs, -1.0e9, fn(m, g) { if g.0 > m { g.0 } else { m } })
         for g in gs {
           if g.0 < lowest - 1.0 {
-            { let __mbt_aa_11710 = g.3 <= 0.0 || g.0 + g.1 <= g.2 - g.3 + 0.001; let __mbt_aa_11711 : String = "\{at}: a line that showed faded \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = g; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.3))]) })}, platform \{platform}"; if !(__mbt_aa_11710) { panic("assertion failed at desk_composer_wbtest.mbt:1040: " + __mbt_aa_11711) } }
+            { let __mbt_aa_11712 = g.3 <= 0.0 || g.0 + g.1 <= g.2 - g.3 + 0.001; let __mbt_aa_11713 : String = "\{at}: a line that showed faded \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = g; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.3))]) })}, platform \{platform}"; if !(__mbt_aa_11712) { panic("assertion failed at desk_composer_wbtest.mbt:1040: " + __mbt_aa_11713) } }
           }
         }
         mbt_compat::arr_iter(gs).any(fn(g) { g.0 == lowest && g.3 > 0.0 })
@@ -1058,11 +1058,11 @@ test "the line a composer grows by comes out fading to its foot pixel by pixel, 
       t.frame()
       untouched("as it sets off") |> ignore
       t.run_for(ui::move_most_ms / 4.0)
-      { let __mbt_aa_11712 = untouched("a quarter of the way"); let __mbt_aa_11713 : String = "the new line not fading on its way, platform \{platform}"; if !(__mbt_aa_11712) { panic("assertion failed at desk_composer_wbtest.mbt:1049: " + __mbt_aa_11713) } }
+      { let __mbt_aa_11714 = untouched("a quarter of the way"); let __mbt_aa_11715 : String = "the new line not fading on its way, platform \{platform}"; if !(__mbt_aa_11714) { panic("assertion failed at desk_composer_wbtest.mbt:1049: " + __mbt_aa_11715) } }
       t.run_for(ui::move_most_ms / 2.0)
       untouched("three quarters of the way") |> ignore
       t.run_for(2.0 * ui::move_most_ms)
-      { let __mbt_aa_11714 = mbt_compat::arr_filter(glyphs(), fn(g) { g.3 > 0.0 }).length(); let __mbt_aa_11715 = 0; let __mbt_aa_11716 : String = "once it is there, platform \{platform}"; if !(__mbt_aa_11714 == __mbt_aa_11715) { panic("assert_eq failed at desk_composer_wbtest.mbt:1053" + ": " + __mbt_aa_11716) } }
+      { let __mbt_aa_11716 = mbt_compat::arr_filter(glyphs(), fn(g) { g.3 > 0.0 }).length(); let __mbt_aa_11717 = 0; let __mbt_aa_11718 : String = "once it is there, platform \{platform}"; if !(__mbt_aa_11716 == __mbt_aa_11717) { panic("assert_eq failed at desk_composer_wbtest.mbt:1053" + ": " + __mbt_aa_11718) } }
     }
   })
 }
@@ -1088,7 +1088,7 @@ test "on a phone a finger 3 off the send button, beside it or over it, sends: th
       let half = sf::theme().round.side / 2.0
       t.tap(cx + off.0 * (half + 3.0), cy + off.1 * (half + 3.0))
       t.frame()
-      { let __mbt_aa_11717 = named(calls, "chat.send").length(); let __mbt_aa_11718 = 1; let __mbt_aa_11719 : String = "pressed \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = off; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1))]) })}"; if !(__mbt_aa_11717 == __mbt_aa_11718) { panic("assert_eq failed at desk_composer_wbtest.mbt:1079" + ": " + __mbt_aa_11719) } }
+      { let __mbt_aa_11719 = named(calls, "chat.send").length(); let __mbt_aa_11720 = 1; let __mbt_aa_11721 : String = "pressed \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = off; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1))]) })}"; if !(__mbt_aa_11719 == __mbt_aa_11720) { panic("assert_eq failed at desk_composer_wbtest.mbt:1079" + ": " + __mbt_aa_11721) } }
     }
   })
 }
@@ -1109,20 +1109,20 @@ test "desk composer: where 抄送 copies to is said just before send in either s
       while t.time() < until {
         match t.drawn_of("#still-fail") {
           Some((x, _)) => xs.push(x)
-          Option::None => { let __mbt_aa_11720 = "where it copies to not drawn at \{mbt_compat::double_to_string(t.time())}"; panic("abort: fail at desk_composer_wbtest.mbt:1100: " + __mbt_aa_11720) }
+          Option::None => { let __mbt_aa_11722 = "where it copies to not drawn at \{mbt_compat::double_to_string(t.time())}"; panic("abort: fail at desk_composer_wbtest.mbt:1100: " + __mbt_aa_11722) }
         }
         t.frame()
       }
     }
     // opened: where it copies to just before send, 抄送 just before that, not at the row's start
     let (cc_x, _) = t.locate("=抄送")[0]
-    { let __mbt_aa_11721 = cc_x > send_x - 200.0; let __mbt_aa_11722 : String = "抄送 at \{mbt_compat::double_to_string(cc_x)}, send at \{mbt_compat::double_to_string(send_x)}"; if !(__mbt_aa_11721) { panic("assertion failed at desk_composer_wbtest.mbt:1107: " + __mbt_aa_11722) } }
+    { let __mbt_aa_11723 = cc_x > send_x - 200.0; let __mbt_aa_11724 : String = "抄送 at \{mbt_compat::double_to_string(cc_x)}, send at \{mbt_compat::double_to_string(send_x)}"; if !(__mbt_aa_11723) { panic("assertion failed at desk_composer_wbtest.mbt:1107: " + __mbt_aa_11724) } }
     watch(ui::move_most_ms)
     // let go of (one line): the place said just before send, where it was; nothing to press
     t.ctx().blur()
     // (its shape changing once it is let go of, and as long again after)
     watch(sfpages::let_go_ms + 2.0 * ui::move_most_ms)
-    { let __mbt_aa_11724 = { let __mbt_ap_11723 = t.locate("=抄送"); if __mbt_ap_11723.length() == 0 { true } else { false } }; let __mbt_aa_11725 : String = "抄送 only once opened"; if !(__mbt_aa_11724) { panic("assertion failed at desk_composer_wbtest.mbt:1113: " + __mbt_aa_11725) } }
+    { let __mbt_aa_11726 = { let __mbt_ap_11725 = t.locate("=抄送"); if __mbt_ap_11725.length() == 0 { true } else { false } }; let __mbt_aa_11727 : String = "抄送 only once opened"; if !(__mbt_aa_11726) { panic("assertion failed at desk_composer_wbtest.mbt:1113: " + __mbt_aa_11727) } }
     // opened again
     let (px, py) = t.locate("icon:plus")[0]
     t.tap(px + 200.0, py)
@@ -1130,7 +1130,7 @@ test "desk composer: where 抄送 copies to is said just before send in either s
     // (going with send, which stands 2 further in on one line: each concentric with its own corner, 8 in the capsule's
     // 24 and 10 in the box's 26, a card's)
     let moved = mbt_compat::arr_filter(xs, fn(x) { (x - xs[0]).abs() > 2.5 })
-    { let __mbt_aa_11726 = moved.is_empty(); let __mbt_aa_11727 : String = "went across: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = xs; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_11726) { panic("assertion failed at desk_composer_wbtest.mbt:1121: " + __mbt_aa_11727) } }
+    { let __mbt_aa_11728 = moved.is_empty(); let __mbt_aa_11729 : String = "went across: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = xs; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_11728) { panic("assertion failed at desk_composer_wbtest.mbt:1121: " + __mbt_aa_11729) } }
   })
 }
 
@@ -1162,7 +1162,7 @@ fn ime_shown(t : ui::Tester, key : String) -> (Double, Double, Double, Array[(Do
   let mut first = 1.0e9
   let cut = []
   for g in t.glyph_clips() {
-    let (__mbt_tup_11728, __mbt_tup_11729) = g; let (x0, y0, x1, y1) = __mbt_tup_11728; let (_, cy0, _, cy1) = __mbt_tup_11729
+    let (__mbt_tup_11730, __mbt_tup_11731) = g; let (x0, y0, x1, y1) = __mbt_tup_11730; let (_, cy0, _, cy1) = __mbt_tup_11731
     guard x0 >= bx - 1.0 && x1 <= bx + bw + 1.0 && y0 >= by - 1.0 && y0 < by + bh else { continue }
     if y0 < first {
       first = y0
@@ -1197,15 +1197,15 @@ fn ime_fill(t : ui::Tester, key : String) -> Unit {
           words = words + "测"
         }
       }
-      { let __mbt_aa_11731 = wrapped; let __mbt_aa_11732 : String = "never a line more: \{ime_lines(key)}"; if !(__mbt_aa_11731) { panic("assertion failed at desk_composer_wbtest.mbt:1192: " + __mbt_aa_11732) } }
+      { let __mbt_aa_11733 = wrapped; let __mbt_aa_11734 : String = "never a line more: \{ime_lines(key)}"; if !(__mbt_aa_11733) { panic("assertion failed at desk_composer_wbtest.mbt:1192: " + __mbt_aa_11734) } }
       w.field.set("")
       t.draw()
       t.run_for(2.0 * ui::move_most_ms)
       t.type_text(words)
       t.run_for(2.0 * ui::move_most_ms)
-      { let __mbt_aa_11733 = ime_lines(key); let __mbt_aa_11734 = 1; if !(__mbt_aa_11733 == __mbt_aa_11734) { panic("assert_eq failed at desk_composer_wbtest.mbt:1198") } }
+      { let __mbt_aa_11735 = ime_lines(key); let __mbt_aa_11736 = 1; if !(__mbt_aa_11735 == __mbt_aa_11736) { panic("assert_eq failed at desk_composer_wbtest.mbt:1198") } }
     }
-    _ => { { let __mbt_aa_11730 = "no draft \{key}"; panic("abort: fail at desk_composer_wbtest.mbt:1175: " + __mbt_aa_11730) } }
+    _ => { { let __mbt_aa_11732 = "no draft \{key}"; panic("abort: fail at desk_composer_wbtest.mbt:1175: " + __mbt_aa_11732) } }
   }
 }
 
@@ -1219,16 +1219,16 @@ test "an input method's words coming out a line more grow the composer its way, 
     let in1 = first1 - top1
     // its words composed by the input method a line more: grown its way, its words kept to its top
     t.compose("a")
-    { let __mbt_aa_11735 = ime_lines(key); let __mbt_aa_11736 = 2; let __mbt_aa_11737 : String = name; if !(__mbt_aa_11735 == __mbt_aa_11736) { panic("assert_eq failed at desk_composer_wbtest.mbt:1211" + ": " + __mbt_aa_11737) } }
+    { let __mbt_aa_11737 = ime_lines(key); let __mbt_aa_11738 = 2; let __mbt_aa_11739 : String = name; if !(__mbt_aa_11737 == __mbt_aa_11738) { panic("assert_eq failed at desk_composer_wbtest.mbt:1211" + ": " + __mbt_aa_11739) } }
     let (top0, _, first0, _) = ime_shown(t, key)
-    { let __mbt_aa_11738 = (first0 - top0 - in1).abs() < 0.5; let __mbt_aa_11739 : String = "\{name}: words moved in it as it sets off: \{mbt_compat::double_to_string(first0 - top0)} not \{mbt_compat::double_to_string(in1)}"; if !(__mbt_aa_11738) { panic("assertion failed at desk_composer_wbtest.mbt:1213: " + __mbt_aa_11739) } }
+    { let __mbt_aa_11740 = (first0 - top0 - in1).abs() < 0.5; let __mbt_aa_11741 : String = "\{name}: words moved in it as it sets off: \{mbt_compat::double_to_string(first0 - top0)} not \{mbt_compat::double_to_string(in1)}"; if !(__mbt_aa_11740) { panic("assertion failed at desk_composer_wbtest.mbt:1213: " + __mbt_aa_11741) } }
     t.run_for(ui::row_size_ms / 2.0)
     let (top_mid, h_mid, first_mid, _) = ime_shown(t, key)
-    { let __mbt_aa_11740 = (first_mid - top_mid - in1).abs() < 0.5; let __mbt_aa_11741 : String = "\{name}: words moved in it half way: \{mbt_compat::double_to_string(first_mid - top_mid)} not \{mbt_compat::double_to_string(in1)}"; if !(__mbt_aa_11740) { panic("assertion failed at desk_composer_wbtest.mbt:1216: " + __mbt_aa_11741) } }
+    { let __mbt_aa_11742 = (first_mid - top_mid - in1).abs() < 0.5; let __mbt_aa_11743 : String = "\{name}: words moved in it half way: \{mbt_compat::double_to_string(first_mid - top_mid)} not \{mbt_compat::double_to_string(in1)}"; if !(__mbt_aa_11742) { panic("assertion failed at desk_composer_wbtest.mbt:1216: " + __mbt_aa_11743) } }
     t.run_for(2.0 * ui::move_most_ms)
     let (_, h2, _, cut2) = ime_shown(t, key)
-    { let __mbt_aa_11742 = h1 + 0.5 < h_mid && h_mid < h2 - 0.5; let __mbt_aa_11743 : String = "\{name}: half way \{mbt_compat::double_to_string(h_mid)}, not between \{mbt_compat::double_to_string(h1)} and \{mbt_compat::double_to_string(h2)}"; if !(__mbt_aa_11742) { panic("assertion failed at desk_composer_wbtest.mbt:1219: " + __mbt_aa_11743) } }
-    { let __mbt_aa_11744 = cut2; let __mbt_aa_11745 : String = "\{name}: at rest"; if !(__mbt_aa_11744 == []) { panic("assert_eq failed at desk_composer_wbtest.mbt:1220" + ": " + __mbt_aa_11745) } }
+    { let __mbt_aa_11744 = h1 + 0.5 < h_mid && h_mid < h2 - 0.5; let __mbt_aa_11745 : String = "\{name}: half way \{mbt_compat::double_to_string(h_mid)}, not between \{mbt_compat::double_to_string(h1)} and \{mbt_compat::double_to_string(h2)}"; if !(__mbt_aa_11744) { panic("assertion failed at desk_composer_wbtest.mbt:1219: " + __mbt_aa_11745) } }
+    { let __mbt_aa_11746 = cut2; let __mbt_aa_11747 : String = "\{name}: at rest"; if !(__mbt_aa_11746 == []) { panic("assert_eq failed at desk_composer_wbtest.mbt:1220" + ": " + __mbt_aa_11747) } }
   }
 }
 
@@ -1240,11 +1240,11 @@ test "an input method's words a line more, chosen (the same two lines), move non
     ime_fill(t, key)
     t.compose("a")
     t.run_for(2.0 * ui::move_most_ms)
-    { let __mbt_aa_11746 = ime_lines(key); let __mbt_aa_11747 = 2; let __mbt_aa_11748 : String = name; if !(__mbt_aa_11746 == __mbt_aa_11747) { panic("assert_eq failed at desk_composer_wbtest.mbt:1232" + ": " + __mbt_aa_11748) } }
+    { let __mbt_aa_11748 = ime_lines(key); let __mbt_aa_11749 = 2; let __mbt_aa_11750 : String = name; if !(__mbt_aa_11748 == __mbt_aa_11749) { panic("assert_eq failed at desk_composer_wbtest.mbt:1232" + ": " + __mbt_aa_11750) } }
     let (_, h2, first2, _) = ime_shown(t, key)
     // chosen (the same two lines): nothing moves, nothing cut, as tall
     t.type_text("啊")
-    { let __mbt_aa_11749 = ime_lines(key); let __mbt_aa_11750 = 2; let __mbt_aa_11751 : String = name; if !(__mbt_aa_11749 == __mbt_aa_11750) { panic("assert_eq failed at desk_composer_wbtest.mbt:1236" + ": " + __mbt_aa_11751) } }
+    { let __mbt_aa_11751 = ime_lines(key); let __mbt_aa_11752 = 2; let __mbt_aa_11753 : String = name; if !(__mbt_aa_11751 == __mbt_aa_11752) { panic("assert_eq failed at desk_composer_wbtest.mbt:1236" + ": " + __mbt_aa_11753) } }
     // (as it is chosen, a quarter of the way a line takes, half and all of it)
     let moments = [0.0, ui::row_size_ms / 4.0, ui::row_size_ms / 4.0, ui::row_size_ms / 2.0]
     let mut at = 0.0
@@ -1254,9 +1254,9 @@ test "an input method's words a line more, chosen (the same two lines), move non
       }
       at = at + ms
       let (_, h, first, cut) = ime_shown(t, key)
-      { let __mbt_aa_11752 = (h - h2).abs() < 0.5; let __mbt_aa_11753 : String = "\{name}: \{mbt_compat::double_to_string(at)} ms after it was chosen \{mbt_compat::double_to_string(h)} tall, not \{mbt_compat::double_to_string(h2)}"; if !(__mbt_aa_11752) { panic("assertion failed at desk_composer_wbtest.mbt:1246: " + __mbt_aa_11753) } }
-      { let __mbt_aa_11754 = (first - first2).abs() < 0.5; let __mbt_aa_11755 : String = "\{name}: \{mbt_compat::double_to_string(at)} ms after it was chosen its first line at \{mbt_compat::double_to_string(first)}, not \{mbt_compat::double_to_string(first2)}"; if !(__mbt_aa_11754) { panic("assertion failed at desk_composer_wbtest.mbt:1247: " + __mbt_aa_11755) } }
-      { let __mbt_aa_11756 = cut; let __mbt_aa_11757 : String = "\{name}: \{mbt_compat::double_to_string(at)} ms after it was chosen"; if !(__mbt_aa_11756 == []) { panic("assert_eq failed at desk_composer_wbtest.mbt:1248" + ": " + __mbt_aa_11757) } }
+      { let __mbt_aa_11754 = (h - h2).abs() < 0.5; let __mbt_aa_11755 : String = "\{name}: \{mbt_compat::double_to_string(at)} ms after it was chosen \{mbt_compat::double_to_string(h)} tall, not \{mbt_compat::double_to_string(h2)}"; if !(__mbt_aa_11754) { panic("assertion failed at desk_composer_wbtest.mbt:1246: " + __mbt_aa_11755) } }
+      { let __mbt_aa_11756 = (first - first2).abs() < 0.5; let __mbt_aa_11757 : String = "\{name}: \{mbt_compat::double_to_string(at)} ms after it was chosen its first line at \{mbt_compat::double_to_string(first)}, not \{mbt_compat::double_to_string(first2)}"; if !(__mbt_aa_11756) { panic("assertion failed at desk_composer_wbtest.mbt:1247: " + __mbt_aa_11757) } }
+      { let __mbt_aa_11758 = cut; let __mbt_aa_11759 : String = "\{name}: \{mbt_compat::double_to_string(at)} ms after it was chosen"; if !(__mbt_aa_11758 == []) { panic("assert_eq failed at desk_composer_wbtest.mbt:1248" + ": " + __mbt_aa_11759) } }
     }
   }
 }
@@ -1265,23 +1265,23 @@ test "an input method's words a line more, chosen (the same two lines), move non
 /// Draft `key`'s composer, from its words composed a line more and at rest, as `then` leaves it a line fewer: shrinking
 /// its way from where its words were, never at once (half way between), its words kept to its top.
 fn ime_shrinks(t : ui::Tester, key : String, name : String, h1 : Double, then : () -> Unit) -> Unit {
-  { let __mbt_aa_11758 = ime_lines(key); let __mbt_aa_11759 = 2; let __mbt_aa_11760 : String = name; if !(__mbt_aa_11758 == __mbt_aa_11759) { panic("assert_eq failed at desk_composer_wbtest.mbt:1257" + ": " + __mbt_aa_11760) } }
+  { let __mbt_aa_11760 = ime_lines(key); let __mbt_aa_11761 = 2; let __mbt_aa_11762 : String = name; if !(__mbt_aa_11760 == __mbt_aa_11761) { panic("assert_eq failed at desk_composer_wbtest.mbt:1257" + ": " + __mbt_aa_11762) } }
   let (top2, h2, first2, _) = ime_shown(t, key)
   let in2 = first2 - top2
   then()
-  { let __mbt_aa_11761 = ime_lines(key); let __mbt_aa_11762 = 1; let __mbt_aa_11763 : String = name; if !(__mbt_aa_11761 == __mbt_aa_11762) { panic("assert_eq failed at desk_composer_wbtest.mbt:1261" + ": " + __mbt_aa_11763) } }
+  { let __mbt_aa_11763 = ime_lines(key); let __mbt_aa_11764 = 1; let __mbt_aa_11765 : String = name; if !(__mbt_aa_11763 == __mbt_aa_11764) { panic("assert_eq failed at desk_composer_wbtest.mbt:1261" + ": " + __mbt_aa_11765) } }
   let (top0, _, first0, cut0) = ime_shown(t, key)
-  { let __mbt_aa_11764 = (first0 - first2).abs() < 0.5; let __mbt_aa_11765 : String = "\{name}: its first line at \{mbt_compat::double_to_string(first0)} as it sets off, not \{mbt_compat::double_to_string(first2)}"; if !(__mbt_aa_11764) { panic("assertion failed at desk_composer_wbtest.mbt:1263: " + __mbt_aa_11765) } }
-  { let __mbt_aa_11766 = (first0 - top0 - in2).abs() < 0.5; let __mbt_aa_11767 : String = "\{name}: words moved in it as it sets off"; if !(__mbt_aa_11766) { panic("assertion failed at desk_composer_wbtest.mbt:1264: " + __mbt_aa_11767) } }
-  { let __mbt_aa_11768 = cut0; let __mbt_aa_11769 : String = "\{name}: as it sets off"; if !(__mbt_aa_11768 == []) { panic("assert_eq failed at desk_composer_wbtest.mbt:1265" + ": " + __mbt_aa_11769) } }
+  { let __mbt_aa_11766 = (first0 - first2).abs() < 0.5; let __mbt_aa_11767 : String = "\{name}: its first line at \{mbt_compat::double_to_string(first0)} as it sets off, not \{mbt_compat::double_to_string(first2)}"; if !(__mbt_aa_11766) { panic("assertion failed at desk_composer_wbtest.mbt:1263: " + __mbt_aa_11767) } }
+  { let __mbt_aa_11768 = (first0 - top0 - in2).abs() < 0.5; let __mbt_aa_11769 : String = "\{name}: words moved in it as it sets off"; if !(__mbt_aa_11768) { panic("assertion failed at desk_composer_wbtest.mbt:1264: " + __mbt_aa_11769) } }
+  { let __mbt_aa_11770 = cut0; let __mbt_aa_11771 : String = "\{name}: as it sets off"; if !(__mbt_aa_11770 == []) { panic("assert_eq failed at desk_composer_wbtest.mbt:1265" + ": " + __mbt_aa_11771) } }
   t.run_for(ui::row_size_ms / 2.0)
   let (top_mid, h_mid, first_mid, _) = ime_shown(t, key)
-  { let __mbt_aa_11770 = h1 + 0.5 < h_mid && h_mid < h2 - 0.5; let __mbt_aa_11771 : String = "\{name}: half way \{mbt_compat::double_to_string(h_mid)}, not between \{mbt_compat::double_to_string(h1)} and \{mbt_compat::double_to_string(h2)}"; if !(__mbt_aa_11770) { panic("assertion failed at desk_composer_wbtest.mbt:1268: " + __mbt_aa_11771) } }
-  { let __mbt_aa_11772 = (first_mid - top_mid - in2).abs() < 0.5; let __mbt_aa_11773 : String = "\{name}: words moved in it half way"; if !(__mbt_aa_11772) { panic("assertion failed at desk_composer_wbtest.mbt:1269: " + __mbt_aa_11773) } }
+  { let __mbt_aa_11772 = h1 + 0.5 < h_mid && h_mid < h2 - 0.5; let __mbt_aa_11773 : String = "\{name}: half way \{mbt_compat::double_to_string(h_mid)}, not between \{mbt_compat::double_to_string(h1)} and \{mbt_compat::double_to_string(h2)}"; if !(__mbt_aa_11772) { panic("assertion failed at desk_composer_wbtest.mbt:1268: " + __mbt_aa_11773) } }
+  { let __mbt_aa_11774 = (first_mid - top_mid - in2).abs() < 0.5; let __mbt_aa_11775 : String = "\{name}: words moved in it half way"; if !(__mbt_aa_11774) { panic("assertion failed at desk_composer_wbtest.mbt:1269: " + __mbt_aa_11775) } }
   t.run_for(2.0 * ui::move_most_ms)
   let (_, h, _, cut) = ime_shown(t, key)
-  { let __mbt_aa_11774 = (h - h1).abs() < 0.5; let __mbt_aa_11775 : String = "\{name}: \{mbt_compat::double_to_string(h)} tall at rest, not \{mbt_compat::double_to_string(h1)}"; if !(__mbt_aa_11774) { panic("assertion failed at desk_composer_wbtest.mbt:1272: " + __mbt_aa_11775) } }
-  { let __mbt_aa_11776 = cut; let __mbt_aa_11777 : String = "\{name}: at rest"; if !(__mbt_aa_11776 == []) { panic("assert_eq failed at desk_composer_wbtest.mbt:1273" + ": " + __mbt_aa_11777) } }
+  { let __mbt_aa_11776 = (h - h1).abs() < 0.5; let __mbt_aa_11777 : String = "\{name}: \{mbt_compat::double_to_string(h)} tall at rest, not \{mbt_compat::double_to_string(h1)}"; if !(__mbt_aa_11776) { panic("assertion failed at desk_composer_wbtest.mbt:1272: " + __mbt_aa_11777) } }
+  { let __mbt_aa_11778 = cut; let __mbt_aa_11779 : String = "\{name}: at rest"; if !(__mbt_aa_11778 == []) { panic("assert_eq failed at desk_composer_wbtest.mbt:1273" + ": " + __mbt_aa_11779) } }
 }
 
 ///|
@@ -1323,14 +1323,14 @@ test "a draft's words set from the core (another device's) a line more lay the c
     let w = mbt_compat::opt_unwrap(mbt_compat::ordered_map_get_mapkey(sfbase::writings, key))
     w.field.set(w.field.text() + "测测测测")
     t.draw()
-    { let __mbt_aa_11778 = ime_lines(key); let __mbt_aa_11779 = 2; let __mbt_aa_11780 : String = name; if !(__mbt_aa_11778 == __mbt_aa_11779) { panic("assert_eq failed at desk_composer_wbtest.mbt:1315" + ": " + __mbt_aa_11780) } }
+    { let __mbt_aa_11780 = ime_lines(key); let __mbt_aa_11781 = 2; let __mbt_aa_11782 : String = name; if !(__mbt_aa_11780 == __mbt_aa_11781) { panic("assert_eq failed at desk_composer_wbtest.mbt:1315" + ": " + __mbt_aa_11782) } }
     let (_, h0, first0, cut0) = ime_shown(t, key)
-    { let __mbt_aa_11781 = cut0; let __mbt_aa_11782 : String = "\{name}: as it is set"; if !(__mbt_aa_11781 == []) { panic("assert_eq failed at desk_composer_wbtest.mbt:1317" + ": " + __mbt_aa_11782) } }
+    { let __mbt_aa_11783 = cut0; let __mbt_aa_11784 : String = "\{name}: as it is set"; if !(__mbt_aa_11783 == []) { panic("assert_eq failed at desk_composer_wbtest.mbt:1317" + ": " + __mbt_aa_11784) } }
     t.run_for(2.0 * ui::move_most_ms)
     let (_, h, first, cut) = ime_shown(t, key)
-    { let __mbt_aa_11783 = (h - h0).abs() < 0.5; let __mbt_aa_11784 : String = "\{name}: \{mbt_compat::double_to_string(h0)} tall as it is set, \{mbt_compat::double_to_string(h)} at rest"; if !(__mbt_aa_11783) { panic("assertion failed at desk_composer_wbtest.mbt:1320: " + __mbt_aa_11784) } }
-    { let __mbt_aa_11785 = (first - first0).abs() < 0.5; let __mbt_aa_11786 : String = "\{name}: its first line at \{mbt_compat::double_to_string(first0)} as it is set, \{mbt_compat::double_to_string(first)} at rest"; if !(__mbt_aa_11785) { panic("assertion failed at desk_composer_wbtest.mbt:1321: " + __mbt_aa_11786) } }
-    { let __mbt_aa_11787 = cut; let __mbt_aa_11788 : String = "\{name}: at rest"; if !(__mbt_aa_11787 == []) { panic("assert_eq failed at desk_composer_wbtest.mbt:1322" + ": " + __mbt_aa_11788) } }
+    { let __mbt_aa_11785 = (h - h0).abs() < 0.5; let __mbt_aa_11786 : String = "\{name}: \{mbt_compat::double_to_string(h0)} tall as it is set, \{mbt_compat::double_to_string(h)} at rest"; if !(__mbt_aa_11785) { panic("assertion failed at desk_composer_wbtest.mbt:1320: " + __mbt_aa_11786) } }
+    { let __mbt_aa_11787 = (first - first0).abs() < 0.5; let __mbt_aa_11788 : String = "\{name}: its first line at \{mbt_compat::double_to_string(first0)} as it is set, \{mbt_compat::double_to_string(first)} at rest"; if !(__mbt_aa_11787) { panic("assertion failed at desk_composer_wbtest.mbt:1321: " + __mbt_aa_11788) } }
+    { let __mbt_aa_11789 = cut; let __mbt_aa_11790 : String = "\{name}: at rest"; if !(__mbt_aa_11789 == []) { panic("assert_eq failed at desk_composer_wbtest.mbt:1322" + ": " + __mbt_aa_11790) } }
   }
 }
 
@@ -1354,10 +1354,10 @@ fn ime_still(t : ui::Tester, key : String, name : String, first_in? : Double, th
     }
     at = at + ms
     let (top, h, first, cut) = ime_shown(t, key)
-    { let __mbt_aa_11789 = (h - h0).abs() < 0.5; let __mbt_aa_11790 : String = "\{name}: \{mbt_compat::double_to_string(at)} ms after it \{mbt_compat::double_to_string(h)} tall, not \{mbt_compat::double_to_string(h0)}"; if !(__mbt_aa_11789) { panic("assertion failed at desk_composer_wbtest.mbt:1352: " + __mbt_aa_11790) } }
-    { let __mbt_aa_11791 = (top - top0).abs() < 0.5; let __mbt_aa_11792 : String = "\{name}: \{mbt_compat::double_to_string(at)} ms after it its top at \{mbt_compat::double_to_string(top)}, not \{mbt_compat::double_to_string(top0)}"; if !(__mbt_aa_11791) { panic("assertion failed at desk_composer_wbtest.mbt:1353: " + __mbt_aa_11792) } }
-    { let __mbt_aa_11793 = (first - first0).abs() < 0.5; let __mbt_aa_11794 : String = "\{name}: \{mbt_compat::double_to_string(at)} ms after it its first line at \{mbt_compat::double_to_string(first)}, not \{mbt_compat::double_to_string(first0)}"; if !(__mbt_aa_11793) { panic("assertion failed at desk_composer_wbtest.mbt:1354: " + __mbt_aa_11794) } }
-    { let __mbt_aa_11795 = cut; let __mbt_aa_11796 : String = "\{name}: \{mbt_compat::double_to_string(at)} ms after it"; if !(__mbt_aa_11795 == []) { panic("assert_eq failed at desk_composer_wbtest.mbt:1355" + ": " + __mbt_aa_11796) } }
+    { let __mbt_aa_11791 = (h - h0).abs() < 0.5; let __mbt_aa_11792 : String = "\{name}: \{mbt_compat::double_to_string(at)} ms after it \{mbt_compat::double_to_string(h)} tall, not \{mbt_compat::double_to_string(h0)}"; if !(__mbt_aa_11791) { panic("assertion failed at desk_composer_wbtest.mbt:1352: " + __mbt_aa_11792) } }
+    { let __mbt_aa_11793 = (top - top0).abs() < 0.5; let __mbt_aa_11794 : String = "\{name}: \{mbt_compat::double_to_string(at)} ms after it its top at \{mbt_compat::double_to_string(top)}, not \{mbt_compat::double_to_string(top0)}"; if !(__mbt_aa_11793) { panic("assertion failed at desk_composer_wbtest.mbt:1353: " + __mbt_aa_11794) } }
+    { let __mbt_aa_11795 = (first - first0).abs() < 0.5; let __mbt_aa_11796 : String = "\{name}: \{mbt_compat::double_to_string(at)} ms after it its first line at \{mbt_compat::double_to_string(first)}, not \{mbt_compat::double_to_string(first0)}"; if !(__mbt_aa_11795) { panic("assertion failed at desk_composer_wbtest.mbt:1354: " + __mbt_aa_11796) } }
+    { let __mbt_aa_11797 = cut; let __mbt_aa_11798 : String = "\{name}: \{mbt_compat::double_to_string(at)} ms after it"; if !(__mbt_aa_11797 == []) { panic("assert_eq failed at desk_composer_wbtest.mbt:1355" + ": " + __mbt_aa_11798) } }
   }
 }
 
@@ -1370,10 +1370,10 @@ test "a word typed on the line the composer grew by keeps it as it is: nothing g
     // (a word typed a line more: grown its way, then at rest)
     t.type_text("啊")
     t.run_for(2.0 * ui::move_most_ms)
-    { let __mbt_aa_11797 = ime_lines(key); let __mbt_aa_11798 = 2; let __mbt_aa_11799 : String = name; if !(__mbt_aa_11797 == __mbt_aa_11798) { panic("assert_eq failed at desk_composer_wbtest.mbt:1368" + ": " + __mbt_aa_11799) } }
+    { let __mbt_aa_11799 = ime_lines(key); let __mbt_aa_11800 = 2; let __mbt_aa_11801 : String = name; if !(__mbt_aa_11799 == __mbt_aa_11800) { panic("assert_eq failed at desk_composer_wbtest.mbt:1368" + ": " + __mbt_aa_11801) } }
     // (another on that line: the same two lines)
     ime_still(t, key, name, fn() { t.type_text("啊") })
-    { let __mbt_aa_11800 = ime_lines(key); let __mbt_aa_11801 = 2; let __mbt_aa_11802 : String = name; if !(__mbt_aa_11800 == __mbt_aa_11801) { panic("assert_eq failed at desk_composer_wbtest.mbt:1371" + ": " + __mbt_aa_11802) } }
+    { let __mbt_aa_11802 = ime_lines(key); let __mbt_aa_11803 = 2; let __mbt_aa_11804 : String = name; if !(__mbt_aa_11802 == __mbt_aa_11803) { panic("assert_eq failed at desk_composer_wbtest.mbt:1371" + ": " + __mbt_aa_11804) } }
   }
 }
 
@@ -1387,14 +1387,14 @@ test "words of a line typed after a draft of lines is set empty (sent: writing_t
     let (top1, _, first1, _) = ime_shown(t, key)
     t.type_text("啊啊")
     t.run_for(2.0 * ui::move_most_ms)
-    { let __mbt_aa_11803 = ime_lines(key); let __mbt_aa_11804 = 2; let __mbt_aa_11805 : String = name; if !(__mbt_aa_11803 == __mbt_aa_11804) { panic("assert_eq failed at desk_composer_wbtest.mbt:1385" + ": " + __mbt_aa_11805) } }
+    { let __mbt_aa_11805 = ime_lines(key); let __mbt_aa_11806 = 2; let __mbt_aa_11807 : String = name; if !(__mbt_aa_11805 == __mbt_aa_11806) { panic("assert_eq failed at desk_composer_wbtest.mbt:1385" + ": " + __mbt_aa_11807) } }
     // (set empty as sending takes it: no edit told)
     let w = mbt_compat::opt_unwrap(mbt_compat::ordered_map_get_mapkey(sfbase::writings, key))
     w.field.set("")
     t.draw()
     t.run_for(2.0 * ui::move_most_ms)
-    { let __mbt_aa_11806 = ime_lines(key); let __mbt_aa_11807 = 1; let __mbt_aa_11808 : String = name; if !(__mbt_aa_11806 == __mbt_aa_11807) { panic("assert_eq failed at desk_composer_wbtest.mbt:1391" + ": " + __mbt_aa_11808) } }
+    { let __mbt_aa_11808 = ime_lines(key); let __mbt_aa_11809 = 1; let __mbt_aa_11810 : String = name; if !(__mbt_aa_11808 == __mbt_aa_11809) { panic("assert_eq failed at desk_composer_wbtest.mbt:1391" + ": " + __mbt_aa_11810) } }
     ime_still(t, key, name, first_in=first1 - top1, fn() { t.type_text("引用了一个词") })
-    { let __mbt_aa_11809 = ime_lines(key); let __mbt_aa_11810 = 1; let __mbt_aa_11811 : String = name; if !(__mbt_aa_11809 == __mbt_aa_11810) { panic("assert_eq failed at desk_composer_wbtest.mbt:1393" + ": " + __mbt_aa_11811) } }
+    { let __mbt_aa_11811 = ime_lines(key); let __mbt_aa_11812 = 1; let __mbt_aa_11813 : String = name; if !(__mbt_aa_11811 == __mbt_aa_11812) { panic("assert_eq failed at desk_composer_wbtest.mbt:1393" + ": " + __mbt_aa_11813) } }
   }
 }

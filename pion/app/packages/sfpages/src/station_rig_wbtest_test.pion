@@ -6,7 +6,7 @@
 // source_commit: ea2f6be96149cfe5ddb109105dde9063c74d3e8e
 // api_map_sha256: 5353ca3b09bc2d76765310b5aa04e253d1d8a1c44dfc9e7dcc0cf6f2b2b5599c
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
-// abi-sha256: 1a18b7943b460acb63edbcd2f6e83bb3edd47d1685aeb08ecfb083d0286a679f
+// abi-sha256: 0f3d100f71e71b04a7d1a651af8b2aba1d39e9f67282079d7737016417fbda09
 
 import "mbt_compat"
 import "sf"
@@ -22,22 +22,22 @@ test "a station that only runs tasks, at each width and with either hand: its mo
     let (w, platform) = case
     let at = "\{mbt_compat::double_to_string(w)} platform \{platform}"
     let t = setting_tester(.Station("ws1/aa11"), w, platform=platform, mode="settings-station-tasks")
-    { let __mbt_aa_13648 = t.find("build-box") is Some(_); let __mbt_aa_13649 : String = at; if !(__mbt_aa_13648) { panic("assertion failed at station_rig_wbtest.mbt:11: " + __mbt_aa_13649) } }
-    { let __mbt_aa_13650 = t.find("我的 · 在线") is Some(_); let __mbt_aa_13651 : String = at; if !(__mbt_aa_13650) { panic("assertion failed at station_rig_wbtest.mbt:12: " + __mbt_aa_13651) } }
-    { let __mbt_aa_13652 = t.find("模式") is Some(_); let __mbt_aa_13653 : String = at; if !(__mbt_aa_13652) { panic("assertion failed at station_rig_wbtest.mbt:13: " + __mbt_aa_13653) } }
-    { let __mbt_aa_13654 = t.find("只执行任务") is Some(_); let __mbt_aa_13655 : String = at; if !(__mbt_aa_13654) { panic("assertion failed at station_rig_wbtest.mbt:14: " + __mbt_aa_13655) } }
-    { let __mbt_aa_13656 = t.find("不运行 agent，也不保存对话，只执行对话里的 agent 发来的任务。") is Some(_); let __mbt_aa_13657 : String = at; if !(__mbt_aa_13656) { panic("assertion failed at station_rig_wbtest.mbt:15: " + __mbt_aa_13657) } }
+    { let __mbt_aa_13688 = t.find("build-box") is Some(_); let __mbt_aa_13689 : String = at; if !(__mbt_aa_13688) { panic("assertion failed at station_rig_wbtest.mbt:11: " + __mbt_aa_13689) } }
+    { let __mbt_aa_13690 = t.find("我的 · 在线") is Some(_); let __mbt_aa_13691 : String = at; if !(__mbt_aa_13690) { panic("assertion failed at station_rig_wbtest.mbt:12: " + __mbt_aa_13691) } }
+    { let __mbt_aa_13692 = t.find("模式") is Some(_); let __mbt_aa_13693 : String = at; if !(__mbt_aa_13692) { panic("assertion failed at station_rig_wbtest.mbt:13: " + __mbt_aa_13693) } }
+    { let __mbt_aa_13694 = t.find("只执行任务") is Some(_); let __mbt_aa_13695 : String = at; if !(__mbt_aa_13694) { panic("assertion failed at station_rig_wbtest.mbt:14: " + __mbt_aa_13695) } }
+    { let __mbt_aa_13696 = t.find("不运行 agent，也不保存对话，只执行对话里的 agent 发来的任务。") is Some(_); let __mbt_aa_13697 : String = at; if !(__mbt_aa_13696) { panic("assertion failed at station_rig_wbtest.mbt:15: " + __mbt_aa_13697) } }
     // its person manages the workspace: theirs to make whole again
-    { let __mbt_aa_13658 = t.find("改为完整 station") is Some(_); let __mbt_aa_13659 : String = at; if !(__mbt_aa_13658) { panic("assertion failed at station_rig_wbtest.mbt:17: " + __mbt_aa_13659) } }
-    { let __mbt_aa_13660 = t.find("谁可以使用") is Some(_); let __mbt_aa_13661 : String = at; if !(__mbt_aa_13660) { panic("assertion failed at station_rig_wbtest.mbt:18: " + __mbt_aa_13661) } }
-    { let __mbt_aa_13662 = t.find("免批准") is Some(_); let __mbt_aa_13663 : String = at; if !(__mbt_aa_13662) { panic("assertion failed at station_rig_wbtest.mbt:19: " + __mbt_aa_13663) } }
+    { let __mbt_aa_13698 = t.find("改为完整 station") is Some(_); let __mbt_aa_13699 : String = at; if !(__mbt_aa_13698) { panic("assertion failed at station_rig_wbtest.mbt:17: " + __mbt_aa_13699) } }
+    { let __mbt_aa_13700 = t.find("谁可以使用") is Some(_); let __mbt_aa_13701 : String = at; if !(__mbt_aa_13700) { panic("assertion failed at station_rig_wbtest.mbt:18: " + __mbt_aa_13701) } }
+    { let __mbt_aa_13702 = t.find("免批准") is Some(_); let __mbt_aa_13703 : String = at; if !(__mbt_aa_13702) { panic("assertion failed at station_rig_wbtest.mbt:19: " + __mbt_aa_13703) } }
     scrolled_to(t, w, "修 CI")
-    { let __mbt_aa_13664 = t.find("修 CI") is Some(_); let __mbt_aa_13665 : String = at; if !(__mbt_aa_13664) { panic("assertion failed at station_rig_wbtest.mbt:21: " + __mbt_aa_13665) } }
-    { let __mbt_aa_13666 = t.find("zhou@example.com 发起 · Willow · 闲置 1 小时后失效") is Some(_); let __mbt_aa_13667 : String = at; if !(__mbt_aa_13666) { panic("assertion failed at station_rig_wbtest.mbt:22: " + __mbt_aa_13667) } }
-    { let __mbt_aa_13668 = t.find("跑一遍发布前的测试") is Some(_); let __mbt_aa_13669 : String = at; if !(__mbt_aa_13668) { panic("assertion failed at station_rig_wbtest.mbt:23: " + __mbt_aa_13669) } }
-    { let __mbt_aa_13670 = t.find("在 Linux 上跑完整的 station 测试") is Some(_); let __mbt_aa_13671 : String = at; if !(__mbt_aa_13670) { panic("assertion failed at station_rig_wbtest.mbt:24: " + __mbt_aa_13671) } }
+    { let __mbt_aa_13704 = t.find("修 CI") is Some(_); let __mbt_aa_13705 : String = at; if !(__mbt_aa_13704) { panic("assertion failed at station_rig_wbtest.mbt:21: " + __mbt_aa_13705) } }
+    { let __mbt_aa_13706 = t.find("zhou@example.com 发起 · Willow · 闲置 1 小时后失效") is Some(_); let __mbt_aa_13707 : String = at; if !(__mbt_aa_13706) { panic("assertion failed at station_rig_wbtest.mbt:22: " + __mbt_aa_13707) } }
+    { let __mbt_aa_13708 = t.find("跑一遍发布前的测试") is Some(_); let __mbt_aa_13709 : String = at; if !(__mbt_aa_13708) { panic("assertion failed at station_rig_wbtest.mbt:23: " + __mbt_aa_13709) } }
+    { let __mbt_aa_13710 = t.find("在 Linux 上跑完整的 station 测试") is Some(_); let __mbt_aa_13711 : String = at; if !(__mbt_aa_13710) { panic("assertion failed at station_rig_wbtest.mbt:24: " + __mbt_aa_13711) } }
     let faults = t.audit()
-    { let __mbt_aa_13672 = faults.is_empty(); let __mbt_aa_13673 : String = at + ": " + faults.join(" | "); if !(__mbt_aa_13672) { panic("assertion failed at station_rig_wbtest.mbt:26: " + __mbt_aa_13673) } }
+    { let __mbt_aa_13712 = faults.is_empty(); let __mbt_aa_13713 : String = at + ": " + faults.join(" | "); if !(__mbt_aa_13712) { panic("assertion failed at station_rig_wbtest.mbt:26: " + __mbt_aa_13713) } }
   }
 }
 
@@ -47,13 +47,13 @@ test "another's station that only runs tasks: read only, said open, and who make
     let (w, platform) = case
     let at = "\{mbt_compat::double_to_string(w)} platform \{platform}"
     let t = setting_tester(.Station("ws1/bb22"), w, platform=platform, mode="settings-station-tasks-other")
-    { let __mbt_aa_13674 = t.find("gpu-01") is Some(_); let __mbt_aa_13675 : String = at; if !(__mbt_aa_13674) { panic("assertion failed at station_rig_wbtest.mbt:36: " + __mbt_aa_13675) } }
-    { let __mbt_aa_13676 = t.find("所有者：陈 · 离线") is Some(_); let __mbt_aa_13677 : String = at; if !(__mbt_aa_13676) { panic("assertion failed at station_rig_wbtest.mbt:37: " + __mbt_aa_13677) } }
-    { let __mbt_aa_13678 = t.find("免批准：workspace 的所有对话都可以使用") is Some(_); let __mbt_aa_13679 : String = at; if !(__mbt_aa_13678) { panic("assertion failed at station_rig_wbtest.mbt:38: " + __mbt_aa_13679) } }
-    { let __mbt_aa_13680 = t.find("由它的所有者改为完整 station，所有者须是 workspace 的 owner 或 admin。") is Some(_); let __mbt_aa_13681 : String = at; if !(__mbt_aa_13680) { panic("assertion failed at station_rig_wbtest.mbt:39: " + __mbt_aa_13681) } }
-    { let __mbt_aa_13682 = t.find("开启后，这个 workspace 的所有对话都能直接使用它，不用逐个批准，也没有时限。") is Option::None; let __mbt_aa_13683 : String = at; if !(__mbt_aa_13682) { panic("assertion failed at station_rig_wbtest.mbt:40: " + __mbt_aa_13683) } }
+    { let __mbt_aa_13714 = t.find("gpu-01") is Some(_); let __mbt_aa_13715 : String = at; if !(__mbt_aa_13714) { panic("assertion failed at station_rig_wbtest.mbt:36: " + __mbt_aa_13715) } }
+    { let __mbt_aa_13716 = t.find("所有者：陈 · 离线") is Some(_); let __mbt_aa_13717 : String = at; if !(__mbt_aa_13716) { panic("assertion failed at station_rig_wbtest.mbt:37: " + __mbt_aa_13717) } }
+    { let __mbt_aa_13718 = t.find("免批准：workspace 的所有对话都可以使用") is Some(_); let __mbt_aa_13719 : String = at; if !(__mbt_aa_13718) { panic("assertion failed at station_rig_wbtest.mbt:38: " + __mbt_aa_13719) } }
+    { let __mbt_aa_13720 = t.find("由它的所有者改为完整 station，所有者须是 workspace 的 owner 或 admin。") is Some(_); let __mbt_aa_13721 : String = at; if !(__mbt_aa_13720) { panic("assertion failed at station_rig_wbtest.mbt:39: " + __mbt_aa_13721) } }
+    { let __mbt_aa_13722 = t.find("开启后，这个 workspace 的所有对话都能直接使用它，不用逐个批准，也没有时限。") is Option::None; let __mbt_aa_13723 : String = at; if !(__mbt_aa_13722) { panic("assertion failed at station_rig_wbtest.mbt:40: " + __mbt_aa_13723) } }
     let faults = t.audit()
-    { let __mbt_aa_13684 = faults.is_empty(); let __mbt_aa_13685 : String = at + ": " + faults.join(" | "); if !(__mbt_aa_13684) { panic("assertion failed at station_rig_wbtest.mbt:42: " + __mbt_aa_13685) } }
+    { let __mbt_aa_13724 = faults.is_empty(); let __mbt_aa_13725 : String = at + ": " + faults.join(" | "); if !(__mbt_aa_13724) { panic("assertion failed at station_rig_wbtest.mbt:42: " + __mbt_aa_13725) } }
   }
 }
 
@@ -66,11 +66,11 @@ test "its person takes a grant back, answers a request and turns 免批准 on" {
     scrolled_to(t, w, "修 CI")
     (match tap_words(t, "收回") { Ok(__mbt_ok_198) => __mbt_ok_198, Err(__mbt_err_199) => panic((__mbt_err_199).to_string()) })
     t.run_for(ui::move_most_ms)
-    { let __mbt_aa_13686 = t.find("修 CI") is Option::None; let __mbt_aa_13687 : String = at; if !(__mbt_aa_13686) { panic("assertion failed at station_rig_wbtest.mbt:55: " + __mbt_aa_13687) } }
+    { let __mbt_aa_13726 = t.find("修 CI") is Option::None; let __mbt_aa_13727 : String = at; if !(__mbt_aa_13726) { panic("assertion failed at station_rig_wbtest.mbt:55: " + __mbt_aa_13727) } }
     (match tap_words(t, "允许") { Ok(__mbt_ok_200) => __mbt_ok_200, Err(__mbt_err_201) => panic((__mbt_err_201).to_string()) })
     t.run_for(ui::move_most_ms)
-    { let __mbt_aa_13688 = t.find("跑一遍发布前的测试") is Option::None; let __mbt_aa_13689 : String = at; if !(__mbt_aa_13688) { panic("assertion failed at station_rig_wbtest.mbt:58: " + __mbt_aa_13689) } }
-    { let __mbt_aa_13690 = t.find("没有对话在使用") is Some(_); let __mbt_aa_13691 : String = at; if !(__mbt_aa_13690) { panic("assertion failed at station_rig_wbtest.mbt:59: " + __mbt_aa_13691) } }
+    { let __mbt_aa_13728 = t.find("跑一遍发布前的测试") is Option::None; let __mbt_aa_13729 : String = at; if !(__mbt_aa_13728) { panic("assertion failed at station_rig_wbtest.mbt:58: " + __mbt_aa_13729) } }
+    { let __mbt_aa_13730 = t.find("没有对话在使用") is Some(_); let __mbt_aa_13731 : String = at; if !(__mbt_aa_13730) { panic("assertion failed at station_rig_wbtest.mbt:59: " + __mbt_aa_13731) } }
   }
 }
 
@@ -79,32 +79,32 @@ test "made a whole station again by its person, asked first: a station's page in
   let t = setting_tester(.Station("ws1/aa11"), 390.0, platform=2, mode="settings-station-tasks")
   (match tap_words(t, "改为完整 station") { Ok(__mbt_ok_202) => __mbt_ok_202, Err(__mbt_err_203) => panic((__mbt_err_203).to_string()) })
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_13692 = sf::presenting(); if !(__mbt_aa_13692) { panic("assertion failed at station_rig_wbtest.mbt:68: expected true") } }
-  { let __mbt_aa_13693 = t.find("转为完整 Station") is Some(_) && t.find("build-box") is Some(_); if !(__mbt_aa_13693) { panic("assertion failed at station_rig_wbtest.mbt:69: expected true") } }
-  { let __mbt_aa_13694 = t.find("它会开始运行 agent、保存对话，workspace 的所有对话都能直接使用它，现有的授权不再需要。") is Some(_); if !(__mbt_aa_13694) { panic("assertion failed at station_rig_wbtest.mbt:70: expected true") } }
+  { let __mbt_aa_13732 = sf::presenting(); if !(__mbt_aa_13732) { panic("assertion failed at station_rig_wbtest.mbt:68: expected true") } }
+  { let __mbt_aa_13733 = t.find("转为完整 Station") is Some(_) && t.find("build-box") is Some(_); if !(__mbt_aa_13733) { panic("assertion failed at station_rig_wbtest.mbt:69: expected true") } }
+  { let __mbt_aa_13734 = t.find("它会开始运行 agent、保存对话，workspace 的所有对话都能直接使用它，现有的授权不再需要。") is Some(_); if !(__mbt_aa_13734) { panic("assertion failed at station_rig_wbtest.mbt:70: expected true") } }
   (match tap_words(t, "改为完整 station") { Ok(__mbt_ok_204) => __mbt_ok_204, Err(__mbt_err_205) => panic((__mbt_err_205).to_string()) })
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_13695 = t.find("谁可以使用") is Option::None; if !(__mbt_aa_13695) { panic("assertion failed at station_rig_wbtest.mbt:73: expected true") } }
-  { let __mbt_aa_13696 = t.find("只执行任务") is Option::None; if !(__mbt_aa_13696) { panic("assertion failed at station_rig_wbtest.mbt:74: expected true") } }
+  { let __mbt_aa_13735 = t.find("谁可以使用") is Option::None; if !(__mbt_aa_13735) { panic("assertion failed at station_rig_wbtest.mbt:73: expected true") } }
+  { let __mbt_aa_13736 = t.find("只执行任务") is Option::None; if !(__mbt_aa_13736) { panic("assertion failed at station_rig_wbtest.mbt:74: expected true") } }
 }
 
 ///|
 test "in security mode: its person's own waits for its code; compared, it is taken and its switch shows" {
   let t = setting_tester(.Station("ws1/aa11"), 390.0, platform=2, mode="settings-station-tasks-locked")
-  { let __mbt_aa_13697 = t.find("我的 · 待核对安全码") is Some(_); if !(__mbt_aa_13697) { panic("assertion failed at station_rig_wbtest.mbt:80: expected true") } }
+  { let __mbt_aa_13737 = t.find("我的 · 待核对安全码") is Some(_); if !(__mbt_aa_13737) { panic("assertion failed at station_rig_wbtest.mbt:80: expected true") } }
   // (nothing to list yet: no empty 谁可以使用 under its title)
-  { let __mbt_aa_13698 = t.find("谁可以使用") is Option::None; if !(__mbt_aa_13698) { panic("assertion failed at station_rig_wbtest.mbt:82: expected true") } }
-  { let __mbt_aa_13699 = t.find("开启后，这个 workspace 的所有对话都能直接使用它，不用逐个批准，也没有时限。") is Option::None; if !(__mbt_aa_13699) { panic("assertion failed at station_rig_wbtest.mbt:83: expected true") } }
-  { let __mbt_aa_13700 = t.find("改为完整 station") is Option::None; if !(__mbt_aa_13700) { panic("assertion failed at station_rig_wbtest.mbt:84: expected true") } }
+  { let __mbt_aa_13738 = t.find("谁可以使用") is Option::None; if !(__mbt_aa_13738) { panic("assertion failed at station_rig_wbtest.mbt:82: expected true") } }
+  { let __mbt_aa_13739 = t.find("开启后，这个 workspace 的所有对话都能直接使用它，不用逐个批准，也没有时限。") is Option::None; if !(__mbt_aa_13739) { panic("assertion failed at station_rig_wbtest.mbt:83: expected true") } }
+  { let __mbt_aa_13740 = t.find("改为完整 station") is Option::None; if !(__mbt_aa_13740) { panic("assertion failed at station_rig_wbtest.mbt:84: expected true") } }
   (match tap_words(t, "核对安全码") { Ok(__mbt_ok_206) => __mbt_ok_206, Err(__mbt_err_207) => panic((__mbt_err_207).to_string()) })
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_13701 = sf::presenting(); if !(__mbt_aa_13701) { panic("assertion failed at station_rig_wbtest.mbt:87: expected true") } }
+  { let __mbt_aa_13741 = sf::presenting(); if !(__mbt_aa_13741) { panic("assertion failed at station_rig_wbtest.mbt:87: expected true") } }
   t.type_text("k7q-2mx")
   t.enter()
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_13702 = t.find("我的 · 在线") is Some(_); if !(__mbt_aa_13702) { panic("assertion failed at station_rig_wbtest.mbt:91: expected true") } }
-  { let __mbt_aa_13703 = t.find("谁可以使用") is Some(_); if !(__mbt_aa_13703) { panic("assertion failed at station_rig_wbtest.mbt:92: expected true") } }
-  { let __mbt_aa_13704 = t.find("开启后，这个 workspace 的所有对话都能直接使用它，不用逐个批准，也没有时限。") is Some(_); if !(__mbt_aa_13704) { panic("assertion failed at station_rig_wbtest.mbt:93: expected true") } }
+  { let __mbt_aa_13742 = t.find("我的 · 在线") is Some(_); if !(__mbt_aa_13742) { panic("assertion failed at station_rig_wbtest.mbt:91: expected true") } }
+  { let __mbt_aa_13743 = t.find("谁可以使用") is Some(_); if !(__mbt_aa_13743) { panic("assertion failed at station_rig_wbtest.mbt:92: expected true") } }
+  { let __mbt_aa_13744 = t.find("开启后，这个 workspace 的所有对话都能直接使用它，不用逐个批准，也没有时限。") is Some(_); if !(__mbt_aa_13744) { panic("assertion failed at station_rig_wbtest.mbt:93: expected true") } }
 }
 
 ///|
@@ -115,20 +115,20 @@ test "核对安全码 at each width and with either hand: where the code is read
     let t = setting_tester(.Station("ws1/aa11"), w, platform=platform, mode="settings-station-tasks-locked")
     (match tap_words(t, "核对安全码") { Ok(__mbt_ok_208) => __mbt_ok_208, Err(__mbt_err_209) => panic((__mbt_err_209).to_string()) })
     t.run_for(ui::move_most_ms)
-    { let __mbt_aa_13705 = sf::presenting(); let __mbt_aa_13706 : String = at; if !(__mbt_aa_13705) { panic("assertion failed at station_rig_wbtest.mbt:104: " + __mbt_aa_13706) } }
-    { let __mbt_aa_13707 = t.find("stillfail lock status") is Some(_); let __mbt_aa_13708 : String = at; if !(__mbt_aa_13707) { panic("assertion failed at station_rig_wbtest.mbt:105: " + __mbt_aa_13708) } }
-    { let __mbt_aa_13709 = t.find("XXX-XXX") is Some(_); let __mbt_aa_13710 : String = at; if !(__mbt_aa_13709) { panic("assertion failed at station_rig_wbtest.mbt:106: " + __mbt_aa_13710) } }
+    { let __mbt_aa_13745 = sf::presenting(); let __mbt_aa_13746 : String = at; if !(__mbt_aa_13745) { panic("assertion failed at station_rig_wbtest.mbt:104: " + __mbt_aa_13746) } }
+    { let __mbt_aa_13747 = t.find("stillfail lock status") is Some(_); let __mbt_aa_13748 : String = at; if !(__mbt_aa_13747) { panic("assertion failed at station_rig_wbtest.mbt:105: " + __mbt_aa_13748) } }
+    { let __mbt_aa_13749 = t.find("XXX-XXX") is Some(_); let __mbt_aa_13750 : String = at; if !(__mbt_aa_13749) { panic("assertion failed at station_rig_wbtest.mbt:106: " + __mbt_aa_13750) } }
     let faults = t.audit()
-    { let __mbt_aa_13711 = faults.is_empty(); let __mbt_aa_13712 : String = at + ": " + faults.join(" | "); if !(__mbt_aa_13711) { panic("assertion failed at station_rig_wbtest.mbt:108: " + __mbt_aa_13712) } }
+    { let __mbt_aa_13751 = faults.is_empty(); let __mbt_aa_13752 : String = at + ": " + faults.join(" | "); if !(__mbt_aa_13751) { panic("assertion failed at station_rig_wbtest.mbt:108: " + __mbt_aa_13752) } }
     // (nothing typed: 确认 does nothing)
     t.click(.Button, label="确认")
     t.run_for(ui::move_most_ms)
-    { let __mbt_aa_13713 = sf::presenting(); let __mbt_aa_13714 : String = at; if !(__mbt_aa_13713) { panic("assertion failed at station_rig_wbtest.mbt:112: " + __mbt_aa_13714) } }
+    { let __mbt_aa_13753 = sf::presenting(); let __mbt_aa_13754 : String = at; if !(__mbt_aa_13753) { panic("assertion failed at station_rig_wbtest.mbt:112: " + __mbt_aa_13754) } }
     t.type_text("k7q-2mx")
     t.click(.Button, label="确认")
     t.run_for(ui::move_most_ms)
-    { let __mbt_aa_13715 = !sf::presenting(); let __mbt_aa_13716 : String = at; if !(__mbt_aa_13715) { panic("assertion failed at station_rig_wbtest.mbt:116: " + __mbt_aa_13716) } }
-    { let __mbt_aa_13717 = t.find("我的 · 在线") is Some(_); let __mbt_aa_13718 : String = at; if !(__mbt_aa_13717) { panic("assertion failed at station_rig_wbtest.mbt:117: " + __mbt_aa_13718) } }
+    { let __mbt_aa_13755 = !sf::presenting(); let __mbt_aa_13756 : String = at; if !(__mbt_aa_13755) { panic("assertion failed at station_rig_wbtest.mbt:116: " + __mbt_aa_13756) } }
+    { let __mbt_aa_13757 = t.find("我的 · 在线") is Some(_); let __mbt_aa_13758 : String = at; if !(__mbt_aa_13757) { panic("assertion failed at station_rig_wbtest.mbt:117: " + __mbt_aa_13758) } }
   }
 }
 
@@ -138,9 +138,9 @@ test "its person takes it out of the workspace, asked first" {
   scrolled_to(t, 390.0, "移出 workspace")
   (match tap_words(t, "移出 workspace") { Ok(__mbt_ok_210) => __mbt_ok_210, Err(__mbt_err_211) => panic((__mbt_err_211).to_string()) })
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_13719 = sf::presenting(); if !(__mbt_aa_13719) { panic("assertion failed at station_rig_wbtest.mbt:127: expected true") } }
-  { let __mbt_aa_13720 = t.find("移出工作区") is Some(_) && t.find("build-box") is Some(_); if !(__mbt_aa_13720) { panic("assertion failed at station_rig_wbtest.mbt:128: expected true") } }
+  { let __mbt_aa_13759 = sf::presenting(); if !(__mbt_aa_13759) { panic("assertion failed at station_rig_wbtest.mbt:127: expected true") } }
+  { let __mbt_aa_13760 = t.find("移出工作区") is Some(_) && t.find("build-box") is Some(_); if !(__mbt_aa_13760) { panic("assertion failed at station_rig_wbtest.mbt:128: expected true") } }
   (match tap_words(t, "移出 workspace") { Ok(__mbt_ok_212) => __mbt_ok_212, Err(__mbt_err_213) => panic((__mbt_err_213).to_string()) })
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_13721 = t.find("谁可以使用") is Option::None; if !(__mbt_aa_13721) { panic("assertion failed at station_rig_wbtest.mbt:131: expected true") } }
+  { let __mbt_aa_13761 = t.find("谁可以使用") is Option::None; if !(__mbt_aa_13761) { panic("assertion failed at station_rig_wbtest.mbt:131: expected true") } }
 }

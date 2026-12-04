@@ -6,7 +6,7 @@
 // source_commit: ea2f6be96149cfe5ddb109105dde9063c74d3e8e
 // api_map_sha256: 5353ca3b09bc2d76765310b5aa04e253d1d8a1c44dfc9e7dcc0cf6f2b2b5599c
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
-// abi-sha256: 6d34ca399f01d23a1a0d5d06d7eaeafc3b117be7f0d9dc6141d0019a94467bd8
+// abi-sha256: 4c5ba787bcce12611adef46772d51d6929c2105ac2fcfd53327e37deb1a323ff
 
 import "halt"
 import "mbt_compat"
@@ -207,7 +207,7 @@ fn today_held(name : String, told : Array[String]) -> Unit {
       let b = want.copy()
       mbt_compat::arr_sort_string(a)
       mbt_compat::arr_sort_string(b)
-      { let __mbt_aa_1460 = a; let __mbt_aa_1461 = b; let __mbt_aa_1462 : String = "\{name}: what the client told the core"; if !(__mbt_aa_1460 == __mbt_aa_1461) { panic("assert_eq failed at bar_places_today_wbtest.mbt:235" + ": " + __mbt_aa_1462) } }
+      { let __mbt_aa_1462 = a; let __mbt_aa_1463 = b; let __mbt_aa_1464 : String = "\{name}: what the client told the core"; if !(__mbt_aa_1462 == __mbt_aa_1463) { panic("assert_eq failed at bar_places_today_wbtest.mbt:235" + ": " + __mbt_aa_1464) } }
     }
     _ => {
       halt::saying("bar-today: no baseline for \{name}", loc="src/sfapp/bar_places_today_wbtest.mbt:222:5-222:55@stillfail")
@@ -261,7 +261,7 @@ test "bar places today: each switch's nodes made and let go, the stack's entry, 
       mbt_compat::mbt_println(("bar-today:   \{line}").to_string())
     }
     let name = "\{from_place}→\{place}"
-    { let __mbt_aa_1463 = (made, let_go); let __mbt_aa_1464 = works[k]; let __mbt_aa_1465 : String = name; if !(__mbt_aa_1463 == __mbt_aa_1464) { panic("assert_eq failed at bar_places_today_wbtest.mbt:295" + ": " + __mbt_aa_1465) } }
+    { let __mbt_aa_1465 = (made, let_go); let __mbt_aa_1466 = works[k]; let __mbt_aa_1467 : String = name; if !(__mbt_aa_1465 == __mbt_aa_1466) { panic("assert_eq failed at bar_places_today_wbtest.mbt:295" + ": " + __mbt_aa_1467) } }
     today_held(name, today_told(heard, mark))
     // (what the place left alone held let go of, none of it told while it rests)
     let live = today_live(heard)
@@ -273,7 +273,7 @@ test "bar places today: each switch's nodes made and let go, the stack's entry, 
           None => false
         }
         if !shown_holds {
-          { let __mbt_aa_1466 = live.contains(topic); let __mbt_aa_1467 : String = "\{name}: \{topic} held as \{from_place} rests"; if __mbt_aa_1466 { panic("assertion failed at bar_places_today_wbtest.mbt:307: " + __mbt_aa_1467) } }
+          { let __mbt_aa_1468 = live.contains(topic); let __mbt_aa_1469 : String = "\{name}: \{topic} held as \{from_place} rests"; if __mbt_aa_1468 { panic("assertion failed at bar_places_today_wbtest.mbt:307: " + __mbt_aa_1469) } }
         }
       } }
       None => ()
@@ -365,7 +365,7 @@ test "bar places today: each place made as nodes left for another and come back 
     }
     t.run_for(kept_switch_over_ms)
     if place == "connects" {
-      { let __mbt_aa_1468 = settings::connects_mine.v; let __mbt_aa_1469 : String = "连接's 我的 chosen"; if !(__mbt_aa_1468) { panic("assertion failed at bar_places_today_wbtest.mbt:399: " + __mbt_aa_1469) } }
+      { let __mbt_aa_1470 = settings::connects_mine.v; let __mbt_aa_1471 : String = "连接's 我的 chosen"; if !(__mbt_aa_1470) { panic("assertion failed at bar_places_today_wbtest.mbt:399: " + __mbt_aa_1471) } }
     }
     // scrolled: a finger up the page
     t.drag(195.0, 650.0, 195.0, 350.0, steps=20)
@@ -405,19 +405,19 @@ test "bar places today: each place made as nodes left for another and come back 
     // Home's list, filter and search, 用量's list and its days, 连接's list and its 我的; the owner, 2026-11-12:
     // 「三样都记得」. Only the keyboard's focus is lost at the switch)
     let what = fn(looks : String) { mbt_compat::arr_to_array(looks.split(" focus "))[0] }
-    { let __mbt_aa_1470 = mark_y(); let __mbt_aa_1471 = left_y; let __mbt_aa_1472 : String = "\{place}: its list where it was left"; if !(__mbt_aa_1470 == __mbt_aa_1471) { panic("assert_eq failed at bar_places_today_wbtest.mbt:439" + ": " + __mbt_aa_1472) } }
-    { let __mbt_aa_1473 = what(back); let __mbt_aa_1474 = what(left); let __mbt_aa_1475 : String = "\{place}: what shows and what is chosen as left"; if !(__mbt_aa_1473 == __mbt_aa_1474) { panic("assert_eq failed at bar_places_today_wbtest.mbt:440" + ": " + __mbt_aa_1475) } }
+    { let __mbt_aa_1472 = mark_y(); let __mbt_aa_1473 = left_y; let __mbt_aa_1474 : String = "\{place}: its list where it was left"; if !(__mbt_aa_1472 == __mbt_aa_1473) { panic("assert_eq failed at bar_places_today_wbtest.mbt:439" + ": " + __mbt_aa_1474) } }
+    { let __mbt_aa_1475 = what(back); let __mbt_aa_1476 = what(left); let __mbt_aa_1477 : String = "\{place}: what shows and what is chosen as left"; if !(__mbt_aa_1475 == __mbt_aa_1476) { panic("assert_eq failed at bar_places_today_wbtest.mbt:440" + ": " + __mbt_aa_1477) } }
     match place {
-      "chats" => { let __mbt_aa_1476 = mark_y(); let __mbt_aa_1477 = "[316]"; let __mbt_aa_1478 : String = "Home's list where it was left"; if !(__mbt_aa_1476 == __mbt_aa_1477) { panic("assert_eq failed at bar_places_today_wbtest.mbt:442" + ": " + __mbt_aa_1478) } }
+      "chats" => { let __mbt_aa_1478 = mark_y(); let __mbt_aa_1479 = "[316]"; let __mbt_aa_1480 : String = "Home's list where it was left"; if !(__mbt_aa_1478 == __mbt_aa_1479) { panic("assert_eq failed at bar_places_today_wbtest.mbt:442" + ": " + __mbt_aa_1480) } }
       "usage" => {
         // (scrolled as left: not at its top, where 用量 opens on its activity at 340)
-        { let __mbt_aa_1479 = left.starts_with("mid Some((\"Token 活跃度\", 340))"); let __mbt_aa_1480 : String = "用量 scrolled before it was left: \{left}"; if __mbt_aa_1479 { panic("assertion failed at bar_places_today_wbtest.mbt:445: " + __mbt_aa_1480) } }
-        { let __mbt_aa_1481 = back.contains("\"30 天\""); let __mbt_aa_1482 : String = "用量's days as chosen: \{back}"; if !(__mbt_aa_1481) { panic("assertion failed at bar_places_today_wbtest.mbt:446: " + __mbt_aa_1482) } }
+        { let __mbt_aa_1481 = left.starts_with("mid Some((\"Token 活跃度\", 340))"); let __mbt_aa_1482 : String = "用量 scrolled before it was left: \{left}"; if __mbt_aa_1481 { panic("assertion failed at bar_places_today_wbtest.mbt:445: " + __mbt_aa_1482) } }
+        { let __mbt_aa_1483 = back.contains("\"30 天\""); let __mbt_aa_1484 : String = "用量's days as chosen: \{back}"; if !(__mbt_aa_1483) { panic("assertion failed at bar_places_today_wbtest.mbt:446: " + __mbt_aa_1484) } }
       }
       _ => {
-        { let __mbt_aa_1483 = settings::connects_mine.v; let __mbt_aa_1484 : String = "连接's 我的 still on"; if !(__mbt_aa_1483) { panic("assertion failed at bar_places_today_wbtest.mbt:449: " + __mbt_aa_1484) } }
+        { let __mbt_aa_1485 = settings::connects_mine.v; let __mbt_aa_1486 : String = "连接's 我的 still on"; if !(__mbt_aa_1485) { panic("assertion failed at bar_places_today_wbtest.mbt:449: " + __mbt_aa_1486) } }
         let mine_label = sf::t("web-main.filter.connects.named", args=[("named", sf::t("web-main.filter.connects.mine"))])
-        { let __mbt_aa_1485 = t.query(.Button, label=mine_label) is Some(_); let __mbt_aa_1486 : String = "连接's filter shows 我的"; if !(__mbt_aa_1485) { panic("assertion failed at bar_places_today_wbtest.mbt:451: " + __mbt_aa_1486) } }
+        { let __mbt_aa_1487 = t.query(.Button, label=mine_label) is Some(_); let __mbt_aa_1488 : String = "连接's filter shows 我的"; if !(__mbt_aa_1487) { panic("assertion failed at bar_places_today_wbtest.mbt:451: " + __mbt_aa_1488) } }
       }
     }
     // a layer opened from the page (a menu), then the place switched with no finger (the menu's scrim over the bar),

@@ -6,7 +6,7 @@
 // source_commit: ea2f6be96149cfe5ddb109105dde9063c74d3e8e
 // api_map_sha256: 5353ca3b09bc2d76765310b5aa04e253d1d8a1c44dfc9e7dcc0cf6f2b2b5599c
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
-// abi-sha256: 1a18b7943b460acb63edbcd2f6e83bb3edd47d1685aeb08ecfb083d0286a679f
+// abi-sha256: 0f3d100f71e71b04a7d1a651af8b2aba1d39e9f67282079d7737016417fbda09
 
 import "hostapi"
 import "mbt_compat"
@@ -17,47 +17,47 @@ test "a terminal is opened as many cells as the window holds under its bar" {
   // (the code face measured as a host measures it: a Tester's)
   ui::Tester::new(fn(_) { () }, w=390.0, h=844.0, loc="src/sfpages/terminal_view_wbtest.mbt:4:3-4:50@stillfail") |> ignore
   let (cols, rows) = terminal_cells(390.0, 844.0, 0.0)
-  { let __mbt_aa_14131 = cols >= 40 && cols <= 60; let __mbt_aa_14132 : String = "\{cols} across a phone"; if !(__mbt_aa_14131) { panic("assertion failed at terminal_view_wbtest.mbt:6: " + __mbt_aa_14132) } }
-  { let __mbt_aa_14133 = rows >= 30; let __mbt_aa_14134 : String = "\{rows} down a phone"; if !(__mbt_aa_14133) { panic("assertion failed at terminal_view_wbtest.mbt:7: " + __mbt_aa_14134) } }
+  { let __mbt_aa_14171 = cols >= 40 && cols <= 60; let __mbt_aa_14172 : String = "\{cols} across a phone"; if !(__mbt_aa_14171) { panic("assertion failed at terminal_view_wbtest.mbt:6: " + __mbt_aa_14172) } }
+  { let __mbt_aa_14173 = rows >= 30; let __mbt_aa_14174 : String = "\{rows} down a phone"; if !(__mbt_aa_14173) { panic("assertion failed at terminal_view_wbtest.mbt:7: " + __mbt_aa_14174) } }
   let (wide, _) = terminal_cells(1280.0, 800.0, 0.0)
-  { let __mbt_aa_14135 = wide > 2 * cols; let __mbt_aa_14136 : String = "\{wide} across a wide window, \{cols} a phone's"; if !(__mbt_aa_14135) { panic("assertion failed at terminal_view_wbtest.mbt:9: " + __mbt_aa_14136) } }
+  { let __mbt_aa_14175 = wide > 2 * cols; let __mbt_aa_14176 : String = "\{wide} across a wide window, \{cols} a phone's"; if !(__mbt_aa_14175) { panic("assertion failed at terminal_view_wbtest.mbt:9: " + __mbt_aa_14176) } }
   // (at least 20 × 6, however small)
-  { let __mbt_aa_14137 = terminal_cells(100.0, 100.0, 0.0); let __mbt_aa_14138 = (20, 6); if !(__mbt_aa_14137 == __mbt_aa_14138) { panic("assert_eq failed at terminal_view_wbtest.mbt:11") } }
+  { let __mbt_aa_14177 = terminal_cells(100.0, 100.0, 0.0); let __mbt_aa_14178 = (20, 6); if !(__mbt_aa_14177 == __mbt_aa_14178) { panic("assert_eq failed at terminal_view_wbtest.mbt:11") } }
 }
 
 ///|
 test "what the keyboard sends a terminal: words as they are, keys as xterm sends them, modes as bitflags" {
   let down = fn(key : String, code : String, mods : Int) -> ui::KeyIn { .Key(true, key, code, mods) }
-  { let __mbt_aa_14139 = terminal_keys_of(ui::KeyIn::Text("ls -la"), false); let __mbt_aa_14140 = "ls -la"; if !(__mbt_aa_14139 == __mbt_aa_14140) { panic("assert_eq failed at terminal_view_wbtest.mbt:17") } }
-  { let __mbt_aa_14141 = terminal_keys_of(down("Enter", "Enter", 0), false); let __mbt_aa_14142 = "\r"; if !(__mbt_aa_14141 == __mbt_aa_14142) { panic("assert_eq failed at terminal_view_wbtest.mbt:18") } }
-  { let __mbt_aa_14143 = terminal_keys_of(down("Backspace", "Backspace", 0), false); let __mbt_aa_14144 = "\u{7f}"; if !(__mbt_aa_14143 == __mbt_aa_14144) { panic("assert_eq failed at terminal_view_wbtest.mbt:19") } }
-  { let __mbt_aa_14145 = terminal_keys_of(down("ArrowUp", "ArrowUp", 0), false); let __mbt_aa_14146 = "\u{1b}[A"; if !(__mbt_aa_14145 == __mbt_aa_14146) { panic("assert_eq failed at terminal_view_wbtest.mbt:20") } }
+  { let __mbt_aa_14179 = terminal_keys_of(ui::KeyIn::Text("ls -la"), false); let __mbt_aa_14180 = "ls -la"; if !(__mbt_aa_14179 == __mbt_aa_14180) { panic("assert_eq failed at terminal_view_wbtest.mbt:17") } }
+  { let __mbt_aa_14181 = terminal_keys_of(down("Enter", "Enter", 0), false); let __mbt_aa_14182 = "\r"; if !(__mbt_aa_14181 == __mbt_aa_14182) { panic("assert_eq failed at terminal_view_wbtest.mbt:18") } }
+  { let __mbt_aa_14183 = terminal_keys_of(down("Backspace", "Backspace", 0), false); let __mbt_aa_14184 = "\u{7f}"; if !(__mbt_aa_14183 == __mbt_aa_14184) { panic("assert_eq failed at terminal_view_wbtest.mbt:19") } }
+  { let __mbt_aa_14185 = terminal_keys_of(down("ArrowUp", "ArrowUp", 0), false); let __mbt_aa_14186 = "\u{1b}[A"; if !(__mbt_aa_14185 == __mbt_aa_14186) { panic("assert_eq failed at terminal_view_wbtest.mbt:20") } }
   // (the application cursor keys, as the program asked)
-  { let __mbt_aa_14147 = terminal_keys_of(down("ArrowUp", "ArrowUp", 0), true); let __mbt_aa_14148 = "\u{1b}OA"; if !(__mbt_aa_14147 == __mbt_aa_14148) { panic("assert_eq failed at terminal_view_wbtest.mbt:22") } }
-  { let __mbt_aa_14149 = terminal_keys_of(down("ArrowLeft", "ArrowLeft", ui::key_in_ctrl), false); let __mbt_aa_14150 = "\u{1b}[1;5D"; if !(__mbt_aa_14149 == __mbt_aa_14150) { panic("assert_eq failed at terminal_view_wbtest.mbt:23") } }
-  { let __mbt_aa_14151 = terminal_keys_of(down("c", "KeyC", ui::key_in_ctrl), false); let __mbt_aa_14152 = "\u{03}"; if !(__mbt_aa_14151 == __mbt_aa_14152) { panic("assert_eq failed at terminal_view_wbtest.mbt:24") } }
-  { let __mbt_aa_14153 = terminal_keys_of(down("b", "KeyB", ui::key_in_alt), false); let __mbt_aa_14154 = "\u{1b}b"; if !(__mbt_aa_14153 == __mbt_aa_14154) { panic("assert_eq failed at terminal_view_wbtest.mbt:25") } }
-  { let __mbt_aa_14155 = terminal_keys_of(down("Tab", "Tab", ui::key_in_shift), false); let __mbt_aa_14156 = "\u{1b}[Z"; if !(__mbt_aa_14155 == __mbt_aa_14156) { panic("assert_eq failed at terminal_view_wbtest.mbt:26") } }
-  { let __mbt_aa_14157 = terminal_keys_of(down("PageDown", "PageDown", 0), false); let __mbt_aa_14158 = "\u{1b}[6~"; if !(__mbt_aa_14157 == __mbt_aa_14158) { panic("assert_eq failed at terminal_view_wbtest.mbt:27") } }
+  { let __mbt_aa_14187 = terminal_keys_of(down("ArrowUp", "ArrowUp", 0), true); let __mbt_aa_14188 = "\u{1b}OA"; if !(__mbt_aa_14187 == __mbt_aa_14188) { panic("assert_eq failed at terminal_view_wbtest.mbt:22") } }
+  { let __mbt_aa_14189 = terminal_keys_of(down("ArrowLeft", "ArrowLeft", ui::key_in_ctrl), false); let __mbt_aa_14190 = "\u{1b}[1;5D"; if !(__mbt_aa_14189 == __mbt_aa_14190) { panic("assert_eq failed at terminal_view_wbtest.mbt:23") } }
+  { let __mbt_aa_14191 = terminal_keys_of(down("c", "KeyC", ui::key_in_ctrl), false); let __mbt_aa_14192 = "\u{03}"; if !(__mbt_aa_14191 == __mbt_aa_14192) { panic("assert_eq failed at terminal_view_wbtest.mbt:24") } }
+  { let __mbt_aa_14193 = terminal_keys_of(down("b", "KeyB", ui::key_in_alt), false); let __mbt_aa_14194 = "\u{1b}b"; if !(__mbt_aa_14193 == __mbt_aa_14194) { panic("assert_eq failed at terminal_view_wbtest.mbt:25") } }
+  { let __mbt_aa_14195 = terminal_keys_of(down("Tab", "Tab", ui::key_in_shift), false); let __mbt_aa_14196 = "\u{1b}[Z"; if !(__mbt_aa_14195 == __mbt_aa_14196) { panic("assert_eq failed at terminal_view_wbtest.mbt:26") } }
+  { let __mbt_aa_14197 = terminal_keys_of(down("PageDown", "PageDown", 0), false); let __mbt_aa_14198 = "\u{1b}[6~"; if !(__mbt_aa_14197 == __mbt_aa_14198) { panic("assert_eq failed at terminal_view_wbtest.mbt:27") } }
   // (⌘ with a key: this device's shortcut; a key let go: nothing)
-  { let __mbt_aa_14159 = terminal_keys_of(down("v", "KeyV", ui::key_in_meta), false); let __mbt_aa_14160 = ""; if !(__mbt_aa_14159 == __mbt_aa_14160) { panic("assert_eq failed at terminal_view_wbtest.mbt:29") } }
-  { let __mbt_aa_14161 = terminal_keys_of(.Key(false, "a", "KeyA", 0), false); let __mbt_aa_14162 = ""; if !(__mbt_aa_14161 == __mbt_aa_14162) { panic("assert_eq failed at terminal_view_wbtest.mbt:30") } }
-  { let __mbt_aa_14163 = terminal_paste_key(down("v", "KeyV", ui::key_in_meta)); if !(__mbt_aa_14163) { panic("assertion failed at terminal_view_wbtest.mbt:31: expected true") } }
-  { let __mbt_aa_14164 = terminal_paste_key(down("V", "KeyV", ui::key_in_ctrl | ui::key_in_shift)); if !(__mbt_aa_14164) { panic("assertion failed at terminal_view_wbtest.mbt:32: expected true") } }
-  { let __mbt_aa_14165 = terminal_paste_key(down("v", "KeyV", ui::key_in_ctrl)); if __mbt_aa_14165 { panic("assertion failed at terminal_view_wbtest.mbt:33: expected false") } }
-  { let __mbt_aa_14166 = terminal_copy_key(down("c", "KeyC", ui::key_in_meta)); if !(__mbt_aa_14166) { panic("assertion failed at terminal_view_wbtest.mbt:34: expected true") } }
-  { let __mbt_aa_14167 = terminal_copy_key(down("C", "KeyC", ui::key_in_ctrl | ui::key_in_shift)); if !(__mbt_aa_14167) { panic("assertion failed at terminal_view_wbtest.mbt:35: expected true") } }
-  { let __mbt_aa_14168 = terminal_copy_key(down("c", "KeyC", ui::key_in_ctrl)); if __mbt_aa_14168 { panic("assertion failed at terminal_view_wbtest.mbt:36: expected false") } }
-  { let __mbt_aa_14169 = terminal_select_all_key(down("a", "KeyA", ui::key_in_meta)); if !(__mbt_aa_14169) { panic("assertion failed at terminal_view_wbtest.mbt:37: expected true") } }
-  { let __mbt_aa_14170 = terminal_select_all_key(down("A", "KeyA", ui::key_in_ctrl | ui::key_in_shift)); if !(__mbt_aa_14170) { panic("assertion failed at terminal_view_wbtest.mbt:38: expected true") } }
-  { let __mbt_aa_14171 = terminal_select_all_key(down("a", "KeyA", ui::key_in_ctrl)); if __mbt_aa_14171 { panic("assertion failed at terminal_view_wbtest.mbt:39: expected false") } }
-  { let __mbt_aa_14172 = terminal_pasted_of("echo hi", false); let __mbt_aa_14173 = "echo hi"; if !(__mbt_aa_14172 == __mbt_aa_14173) { panic("assert_eq failed at terminal_view_wbtest.mbt:40") } }
-  { let __mbt_aa_14174 = terminal_pasted_of("echo hi", true); let __mbt_aa_14175 = "\u{1b}[200~echo hi\u{1b}[201~"; if !(__mbt_aa_14174 == __mbt_aa_14175) { panic("assert_eq failed at terminal_view_wbtest.mbt:41") } }
-  { let __mbt_aa_14176 = terminal_keys_of(terminal_held(ui::KeyIn::Text("cd"), ui::key_in_ctrl), false); let __mbt_aa_14177 = "\u{03}d"; if !(__mbt_aa_14176 == __mbt_aa_14177) { panic("assert_eq failed at terminal_view_wbtest.mbt:42") } }
-  { let __mbt_aa_14178 = terminal_app_keys_mode(hostapi::term_mode_decckm); if !(__mbt_aa_14178) { panic("assertion failed at terminal_view_wbtest.mbt:43: expected true") } }
-  { let __mbt_aa_14179 = terminal_app_keys_mode(0); if __mbt_aa_14179 { panic("assertion failed at terminal_view_wbtest.mbt:44: expected false") } }
-  { let __mbt_aa_14180 = terminal_bracketed_paste_mode(hostapi::term_mode_bracketed_paste); if !(__mbt_aa_14180) { panic("assertion failed at terminal_view_wbtest.mbt:45: expected true") } }
-  { let __mbt_aa_14181 = terminal_bracketed_paste_mode(0); if __mbt_aa_14181 { panic("assertion failed at terminal_view_wbtest.mbt:46: expected false") } }
+  { let __mbt_aa_14199 = terminal_keys_of(down("v", "KeyV", ui::key_in_meta), false); let __mbt_aa_14200 = ""; if !(__mbt_aa_14199 == __mbt_aa_14200) { panic("assert_eq failed at terminal_view_wbtest.mbt:29") } }
+  { let __mbt_aa_14201 = terminal_keys_of(.Key(false, "a", "KeyA", 0), false); let __mbt_aa_14202 = ""; if !(__mbt_aa_14201 == __mbt_aa_14202) { panic("assert_eq failed at terminal_view_wbtest.mbt:30") } }
+  { let __mbt_aa_14203 = terminal_paste_key(down("v", "KeyV", ui::key_in_meta)); if !(__mbt_aa_14203) { panic("assertion failed at terminal_view_wbtest.mbt:31: expected true") } }
+  { let __mbt_aa_14204 = terminal_paste_key(down("V", "KeyV", ui::key_in_ctrl | ui::key_in_shift)); if !(__mbt_aa_14204) { panic("assertion failed at terminal_view_wbtest.mbt:32: expected true") } }
+  { let __mbt_aa_14205 = terminal_paste_key(down("v", "KeyV", ui::key_in_ctrl)); if __mbt_aa_14205 { panic("assertion failed at terminal_view_wbtest.mbt:33: expected false") } }
+  { let __mbt_aa_14206 = terminal_copy_key(down("c", "KeyC", ui::key_in_meta)); if !(__mbt_aa_14206) { panic("assertion failed at terminal_view_wbtest.mbt:34: expected true") } }
+  { let __mbt_aa_14207 = terminal_copy_key(down("C", "KeyC", ui::key_in_ctrl | ui::key_in_shift)); if !(__mbt_aa_14207) { panic("assertion failed at terminal_view_wbtest.mbt:35: expected true") } }
+  { let __mbt_aa_14208 = terminal_copy_key(down("c", "KeyC", ui::key_in_ctrl)); if __mbt_aa_14208 { panic("assertion failed at terminal_view_wbtest.mbt:36: expected false") } }
+  { let __mbt_aa_14209 = terminal_select_all_key(down("a", "KeyA", ui::key_in_meta)); if !(__mbt_aa_14209) { panic("assertion failed at terminal_view_wbtest.mbt:37: expected true") } }
+  { let __mbt_aa_14210 = terminal_select_all_key(down("A", "KeyA", ui::key_in_ctrl | ui::key_in_shift)); if !(__mbt_aa_14210) { panic("assertion failed at terminal_view_wbtest.mbt:38: expected true") } }
+  { let __mbt_aa_14211 = terminal_select_all_key(down("a", "KeyA", ui::key_in_ctrl)); if __mbt_aa_14211 { panic("assertion failed at terminal_view_wbtest.mbt:39: expected false") } }
+  { let __mbt_aa_14212 = terminal_pasted_of("echo hi", false); let __mbt_aa_14213 = "echo hi"; if !(__mbt_aa_14212 == __mbt_aa_14213) { panic("assert_eq failed at terminal_view_wbtest.mbt:40") } }
+  { let __mbt_aa_14214 = terminal_pasted_of("echo hi", true); let __mbt_aa_14215 = "\u{1b}[200~echo hi\u{1b}[201~"; if !(__mbt_aa_14214 == __mbt_aa_14215) { panic("assert_eq failed at terminal_view_wbtest.mbt:41") } }
+  { let __mbt_aa_14216 = terminal_keys_of(terminal_held(ui::KeyIn::Text("cd"), ui::key_in_ctrl), false); let __mbt_aa_14217 = "\u{03}d"; if !(__mbt_aa_14216 == __mbt_aa_14217) { panic("assert_eq failed at terminal_view_wbtest.mbt:42") } }
+  { let __mbt_aa_14218 = terminal_app_keys_mode(hostapi::term_mode_decckm); if !(__mbt_aa_14218) { panic("assertion failed at terminal_view_wbtest.mbt:43: expected true") } }
+  { let __mbt_aa_14219 = terminal_app_keys_mode(0); if __mbt_aa_14219 { panic("assertion failed at terminal_view_wbtest.mbt:44: expected false") } }
+  { let __mbt_aa_14220 = terminal_bracketed_paste_mode(hostapi::term_mode_bracketed_paste); if !(__mbt_aa_14220) { panic("assertion failed at terminal_view_wbtest.mbt:45: expected true") } }
+  { let __mbt_aa_14221 = terminal_bracketed_paste_mode(0); if __mbt_aa_14221 { panic("assertion failed at terminal_view_wbtest.mbt:46: expected false") } }
 }
 
 ///|
@@ -66,37 +66,37 @@ test "binary host terminal: incremental dirty rows, scrollback, selection copy, 
   match hostapi::Terminal::open(40, 6) {
     Some(t) => {
 
-      let __mbt_defer_fn_14183 = fn() -> Unit {
+      let __mbt_defer_fn_14223 = fn() -> Unit {
         t.close()
         ()
       }
 
       t.write(mbt_compat::utf8_encode("line-1\r\nline-2\r\nline-3\r\nline-4\r\nline-5\r\nline-6\r\nline-7  \r\n中文对齐 ok"))
       let f1 = t.frame()
-      { let __mbt_aa_14184 = f1.length() > 42; let __mbt_aa_14185 : String = "initial full frame"; if !(__mbt_aa_14184) { panic("assertion failed at terminal_view_wbtest.mbt:56: " + __mbt_aa_14185) } }
+      { let __mbt_aa_14224 = f1.length() > 42; let __mbt_aa_14225 : String = "initial full frame"; if !(__mbt_aa_14224) { panic("assertion failed at terminal_view_wbtest.mbt:56: " + __mbt_aa_14225) } }
       // Second frame with no output should emit 0 dirty rows (exact 42-byte header)
       let f2 = t.frame()
-      { let __mbt_aa_14186 = f2.length(); let __mbt_aa_14187 = 42; if !(__mbt_aa_14186 == __mbt_aa_14187) { panic("assert_eq failed at terminal_view_wbtest.mbt:59") } }
-      { let __mbt_aa_14188 = t.text(); let __mbt_aa_14189 = "line-3\nline-4\nline-5\nline-6\nline-7\n中文对齐 ok"; if !(__mbt_aa_14188 == __mbt_aa_14189) { panic("assert_eq failed at terminal_view_wbtest.mbt:60") } }
+      { let __mbt_aa_14226 = f2.length(); let __mbt_aa_14227 = 42; if !(__mbt_aa_14226 == __mbt_aa_14227) { panic("assert_eq failed at terminal_view_wbtest.mbt:59") } }
+      { let __mbt_aa_14228 = t.text(); let __mbt_aa_14229 = "line-3\nline-4\nline-5\nline-6\nline-7\n中文对齐 ok"; if !(__mbt_aa_14228 == __mbt_aa_14229) { panic("assert_eq failed at terminal_view_wbtest.mbt:60") } }
       // Scroll up 2 rows into scrollback
       t.scroll(0, -2)
-      { let __mbt_aa_14190 = t.modes() & hostapi::term_mode_viewport_active; let __mbt_aa_14191 = 0; if !(__mbt_aa_14190 == __mbt_aa_14191) { panic("assert_eq failed at terminal_view_wbtest.mbt:63") } }
-      { let __mbt_aa_14192 = t.text(); let __mbt_aa_14193 = "line-1\nline-2\nline-3\nline-4\nline-5\nline-6"; if !(__mbt_aa_14192 == __mbt_aa_14193) { panic("assert_eq failed at terminal_view_wbtest.mbt:64") } }
+      { let __mbt_aa_14230 = t.modes() & hostapi::term_mode_viewport_active; let __mbt_aa_14231 = 0; if !(__mbt_aa_14230 == __mbt_aa_14231) { panic("assert_eq failed at terminal_view_wbtest.mbt:63") } }
+      { let __mbt_aa_14232 = t.text(); let __mbt_aa_14233 = "line-1\nline-2\nline-3\nline-4\nline-5\nline-6"; if !(__mbt_aa_14232 == __mbt_aa_14233) { panic("assert_eq failed at terminal_view_wbtest.mbt:64") } }
       // Word select "line-2" on row 1 and copy trimmed selection
       t.select(2, 2, 1, 2, 1) |> ignore
-      { let __mbt_aa_14194 = (t.modes() & hostapi::term_mode_has_selection) != 0; if !(__mbt_aa_14194) { panic("assertion failed at terminal_view_wbtest.mbt:67: expected true") } }
-      { let __mbt_aa_14195 = t.text(selection_only=true); let __mbt_aa_14196 = "line-2"; if !(__mbt_aa_14195 == __mbt_aa_14196) { panic("assert_eq failed at terminal_view_wbtest.mbt:68") } }
+      { let __mbt_aa_14234 = (t.modes() & hostapi::term_mode_has_selection) != 0; if !(__mbt_aa_14234) { panic("assertion failed at terminal_view_wbtest.mbt:67: expected true") } }
+      { let __mbt_aa_14235 = t.text(selection_only=true); let __mbt_aa_14236 = "line-2"; if !(__mbt_aa_14235 == __mbt_aa_14236) { panic("assert_eq failed at terminal_view_wbtest.mbt:68") } }
       // Scroll back to bottom
       t.scroll(2, 0)
-      { let __mbt_aa_14197 = (t.modes() & hostapi::term_mode_viewport_active) != 0; if !(__mbt_aa_14197) { panic("assertion failed at terminal_view_wbtest.mbt:71: expected true") } }
+      { let __mbt_aa_14237 = (t.modes() & hostapi::term_mode_viewport_active) != 0; if !(__mbt_aa_14237) { panic("assertion failed at terminal_view_wbtest.mbt:71: expected true") } }
       // Enable SGR mouse tracking (?1000h?1006h) and verify click encoding
       t.write(mbt_compat::utf8_encode("\u{1b}[?1000h\u{1b}[?1006h"))
-      { let __mbt_aa_14198 = (t.modes() & hostapi::term_mode_mouse_tracking) != 0; if !(__mbt_aa_14198) { panic("assertion failed at terminal_view_wbtest.mbt:74: expected true") } }
-      let m = mbt_compat::utf8_decode_lossy(({ let __mbt_sl_14199 = t.mouse(0, 1, 0, 32, 40, 320, 120, 8, 20); mbt_compat::bytes_slice(__mbt_sl_14199, 0, __mbt_sl_14199.length()) }))
-      let __mbt_defer_res_14202 = { let __mbt_aa_14200 = m; let __mbt_aa_14201 = "\u{1b}[<0;5;3M"; if !(__mbt_aa_14200 == __mbt_aa_14201) { panic("assert_eq failed at terminal_view_wbtest.mbt:76") } }
-      __mbt_defer_fn_14183()
-      __mbt_defer_res_14202
+      { let __mbt_aa_14238 = (t.modes() & hostapi::term_mode_mouse_tracking) != 0; if !(__mbt_aa_14238) { panic("assertion failed at terminal_view_wbtest.mbt:74: expected true") } }
+      let m = mbt_compat::utf8_decode_lossy(({ let __mbt_sl_14239 = t.mouse(0, 1, 0, 32, 40, 320, 120, 8, 20); mbt_compat::bytes_slice(__mbt_sl_14239, 0, __mbt_sl_14239.length()) }))
+      let __mbt_defer_res_14242 = { let __mbt_aa_14240 = m; let __mbt_aa_14241 = "\u{1b}[<0;5;3M"; if !(__mbt_aa_14240 == __mbt_aa_14241) { panic("assert_eq failed at terminal_view_wbtest.mbt:76") } }
+      __mbt_defer_fn_14223()
+      __mbt_defer_res_14242
     }
-    _ => { { let __mbt_aa_14182 = "expected FakeHost terminal"; panic("abort: fail at terminal_view_wbtest.mbt:52: " + __mbt_aa_14182) } }
+    _ => { { let __mbt_aa_14222 = "expected FakeHost terminal"; panic("abort: fail at terminal_view_wbtest.mbt:52: " + __mbt_aa_14222) } }
   }
 }

@@ -2113,7 +2113,7 @@ pub fn pick_bar_action(() -> String, icon? : String, ((Double, Double, Double, D
 pub fn pick_bar_desk_node(@view.View, Array[PickBarAction], loc~ : SourceLoc) -> @view.View
 
 #callsite(autofill(loc))
-pub fn pick_bar_node(@view.View, Array[PickBarItem], compact? : Bool, loc~ : SourceLoc) -> @view.View
+pub fn pick_bar_node(@view.View, Array[PickBarItem], compact? : Bool, max_w? : Double, loc~ : SourceLoc) -> @view.View
 
 pub fn pick_high() -> @ui.Style
 

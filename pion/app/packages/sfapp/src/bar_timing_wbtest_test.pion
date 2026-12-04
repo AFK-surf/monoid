@@ -6,7 +6,7 @@
 // source_commit: ea2f6be96149cfe5ddb109105dde9063c74d3e8e
 // api_map_sha256: 5353ca3b09bc2d76765310b5aa04e253d1d8a1c44dfc9e7dcc0cf6f2b2b5599c
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
-// abi-sha256: 6d34ca399f01d23a1a0d5d06d7eaeafc3b117be7f0d9dc6141d0019a94467bd8
+// abi-sha256: 4c5ba787bcce12611adef46772d51d6929c2105ac2fcfd53327e37deb1a323ff
 
 import "mbt_compat"
 import "sf"
@@ -47,7 +47,7 @@ test "bar timing: Profile tapped is told placed from the chats, then built once"
   let (xs, y) = bar_places_at()
   t.tap(xs[1], y)
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_1586 = told; let __mbt_aa_1587 = ["placed chats → profiles", "built profiles"]; if !(__mbt_aa_1586 == __mbt_aa_1587) { panic("assert_eq failed at bar_timing_wbtest.mbt:32") } }
+  { let __mbt_aa_1588 = told; let __mbt_aa_1589 = ["placed chats → profiles", "built profiles"]; if !(__mbt_aa_1588 == __mbt_aa_1589) { panic("assert_eq failed at bar_timing_wbtest.mbt:32") } }
   to_bar_rest(t)
   t.assert_idle()
 }
@@ -62,7 +62,7 @@ test "bar timing: back to the chats is a switch too; the same place again is non
   t.run_for(ui::move_most_ms)
   t.back()
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_1588 = told; let __mbt_aa_1589 = ["placed chats → profiles", "built profiles", "placed profiles → chats", "built chats"]; if !(__mbt_aa_1588 == __mbt_aa_1589) { panic("assert_eq failed at bar_timing_wbtest.mbt:47") } }
+  { let __mbt_aa_1590 = told; let __mbt_aa_1591 = ["placed chats → profiles", "built profiles", "placed profiles → chats", "built chats"]; if !(__mbt_aa_1590 == __mbt_aa_1591) { panic("assert_eq failed at bar_timing_wbtest.mbt:47") } }
   to_bar_rest(t)
   t.assert_idle()
 }
@@ -73,7 +73,7 @@ test "bar timing: none set (a Tester's, the web's), a switch tells nothing and w
   let (xs, y) = bar_places_at()
   t.tap(xs[1], y)
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_1590 = sfbase::bar_timed.v is Option::None; if !(__mbt_aa_1590) { panic("assertion failed at bar_timing_wbtest.mbt:58: expected true") } }
+  { let __mbt_aa_1592 = sfbase::bar_timed.v is Option::None; if !(__mbt_aa_1592) { panic("assertion failed at bar_timing_wbtest.mbt:58: expected true") } }
   to_bar_rest(t)
   t.assert_idle()
 }
@@ -94,7 +94,7 @@ test "大屏 W5: bar_switch 上报字面量 place，跳过同页重复点击与 
   // Attention overlay must not fire bar_switch
   mbt_compat::opt_unwrap(ui::view_tree()).event(t.time(), fn() { sfdesk::rail_go(t.ctx(), base, w, "attention") })
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_1591 = told; let __mbt_aa_1592 : String = "attention overlay must not report bar_switch"; if !(__mbt_aa_1591 == []) { panic("assert_eq failed at bar_timing_wbtest.mbt:79" + ": " + __mbt_aa_1592) } }
+  { let __mbt_aa_1593 = told; let __mbt_aa_1594 : String = "attention overlay must not report bar_switch"; if !(__mbt_aa_1593 == []) { panic("assert_eq failed at bar_timing_wbtest.mbt:79" + ": " + __mbt_aa_1594) } }
   // Same-place click and chat-list filter switches ("chats" <-> "mine" / "watching" / "hidden") must not fire bar_switch
   mbt_compat::opt_unwrap(ui::view_tree()).event(t.time(), fn() { sfdesk::rail_go(t.ctx(), base, w, "chats") })
   t.run_for(ui::move_most_ms)
@@ -104,20 +104,20 @@ test "大屏 W5: bar_switch 上报字面量 place，跳过同页重复点击与 
   t.run_for(ui::move_most_ms)
   mbt_compat::opt_unwrap(ui::view_tree()).event(t.time(), fn() { sfdesk::rail_go(t.ctx(), base, w, "chats") })
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_1593 = told; let __mbt_aa_1594 : String = "same-place and chat-list filter switches must not report bar_switch"; if !(__mbt_aa_1593 == []) { panic("assert_eq failed at bar_timing_wbtest.mbt:89" + ": " + __mbt_aa_1594) } }
+  { let __mbt_aa_1595 = told; let __mbt_aa_1596 : String = "same-place and chat-list filter switches must not report bar_switch"; if !(__mbt_aa_1595 == []) { panic("assert_eq failed at bar_timing_wbtest.mbt:89" + ": " + __mbt_aa_1596) } }
   // Switch chats -> stations -> chats
   mbt_compat::opt_unwrap(ui::view_tree()).event(t.time(), fn() { sfdesk::rail_go(t.ctx(), base, w, "stations") })
   t.run_for(ui::move_most_ms)
   mbt_compat::opt_unwrap(ui::view_tree()).event(t.time(), fn() { sfdesk::rail_go(t.ctx(), base, w, "chats") })
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_1595 = told; let __mbt_aa_1596 = ["placed chats → stations", "built stations", "placed stations → chats", "built chats"]; if !(__mbt_aa_1595 == __mbt_aa_1596) { panic("assert_eq failed at bar_timing_wbtest.mbt:95") } }
+  { let __mbt_aa_1597 = told; let __mbt_aa_1598 = ["placed chats → stations", "built stations", "placed stations → chats", "built chats"]; if !(__mbt_aa_1597 == __mbt_aa_1598) { panic("assert_eq failed at bar_timing_wbtest.mbt:95") } }
   // Settings gear enter & exit from chats
   told.clear()
   t.click(.Button, label=sf::t("web-pages.settings.title"))
   t.run_for(ui::move_most_ms)
   t.click(.Button, label=sf::t("web-pages.settings.title"))
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_1597 = told; let __mbt_aa_1598 = ["placed chats → settings", "built settings", "placed settings → chats", "built chats"]; if !(__mbt_aa_1597 == __mbt_aa_1598) { panic("assert_eq failed at bar_timing_wbtest.mbt:105") } }
+  { let __mbt_aa_1599 = told; let __mbt_aa_1600 = ["placed chats → settings", "built settings", "placed settings → chats", "built chats"]; if !(__mbt_aa_1599 == __mbt_aa_1600) { panic("assert_eq failed at bar_timing_wbtest.mbt:105") } }
   // Settings gear enter & exit from non-Home root (Place("profiles")) must report actual destination "profiles"
   mbt_compat::opt_unwrap(ui::view_tree()).event(t.time(), fn() { sfdesk::rail_go(t.ctx(), base, w, "profiles") })
   t.run_for(ui::move_most_ms)
@@ -126,13 +126,13 @@ test "大屏 W5: bar_switch 上报字面量 place，跳过同页重复点击与 
   t.run_for(ui::move_most_ms)
   t.click(.Button, label=sf::t("web-pages.settings.title"))
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_1599 = told; let __mbt_aa_1600 = ["placed profiles → settings", "built settings", "placed settings → profiles", "built profiles"]; if !(__mbt_aa_1599 == __mbt_aa_1600) { panic("assert_eq failed at bar_timing_wbtest.mbt:117") } }
+  { let __mbt_aa_1601 = told; let __mbt_aa_1602 = ["placed profiles → settings", "built settings", "placed settings → profiles", "built profiles"]; if !(__mbt_aa_1601 == __mbt_aa_1602) { panic("assert_eq failed at bar_timing_wbtest.mbt:117") } }
   // Dynamic ID rejected by bar_place_literal; filter aliases normalize to "chats"; "vault" accepted
-  { let __mbt_aa_1601 = sfbase::bar_place_literal("ws1/st1:s-c1") is Option::None; if !(__mbt_aa_1601) { panic("assertion failed at bar_timing_wbtest.mbt:122: expected true") } }
-  { let __mbt_aa_1602 = sfbase::bar_place_literal("mine"); if !(__mbt_aa_1602 == Some("chats")) { panic("assert_eq failed at bar_timing_wbtest.mbt:123") } }
-  { let __mbt_aa_1603 = sfbase::bar_place_literal("watching"); if !(__mbt_aa_1603 == Some("chats")) { panic("assert_eq failed at bar_timing_wbtest.mbt:124") } }
-  { let __mbt_aa_1604 = sfbase::bar_place_literal("hidden"); if !(__mbt_aa_1604 == Some("chats")) { panic("assert_eq failed at bar_timing_wbtest.mbt:125") } }
-  { let __mbt_aa_1605 = sfbase::bar_place_literal("vault"); if !(__mbt_aa_1605 == Some("vault")) { panic("assert_eq failed at bar_timing_wbtest.mbt:126") } }
+  { let __mbt_aa_1603 = sfbase::bar_place_literal("ws1/st1:s-c1") is Option::None; if !(__mbt_aa_1603) { panic("assertion failed at bar_timing_wbtest.mbt:122: expected true") } }
+  { let __mbt_aa_1604 = sfbase::bar_place_literal("mine"); if !(__mbt_aa_1604 == Some("chats")) { panic("assert_eq failed at bar_timing_wbtest.mbt:123") } }
+  { let __mbt_aa_1605 = sfbase::bar_place_literal("watching"); if !(__mbt_aa_1605 == Some("chats")) { panic("assert_eq failed at bar_timing_wbtest.mbt:124") } }
+  { let __mbt_aa_1606 = sfbase::bar_place_literal("hidden"); if !(__mbt_aa_1606 == Some("chats")) { panic("assert_eq failed at bar_timing_wbtest.mbt:125") } }
+  { let __mbt_aa_1607 = sfbase::bar_place_literal("vault"); if !(__mbt_aa_1607 == Some("vault")) { panic("assert_eq failed at bar_timing_wbtest.mbt:126") } }
   sfbase::bar_timing.v = Option::None
 }
 
@@ -142,7 +142,7 @@ test "大屏切换计时: page_wait 扣住首值期间只报 placed 不报 built
   let base0 = sffixture::fixture("chat")
   let hold_profiles : signals::Signal[Bool] = signals::signal(true)
   let hold_chat_z : signals::Signal[Bool] = signals::signal(false)
-  let base : sfbase::Source = { let __mbt_su_b_1606 = base0; let __mbt_su_f_1607 : () -> Bool = fn() { true }; let __mbt_su_f_1608 : (String, mbt_compat::OrderedMap[String, mbt_compat::MbtJson]) -> sfbase::Topic = fn(name, params) {
+  let base : sfbase::Source = { let __mbt_su_b_1608 = base0; let __mbt_su_f_1609 : () -> Bool = fn() { true }; let __mbt_su_f_1610 : (String, mbt_compat::OrderedMap[String, mbt_compat::MbtJson]) -> sfbase::Topic = fn(name, params) {
     if name == "profilesOverview" && hold_profiles.get() {
       sfbase::Topic::{ value: Option::None, error: Option::None, version: 0 }
     } else if name == "chat" && hold_chat_z.get() && mbt_compat::ordered_map_get_mapkey(params, "session") == Some(mbt_compat::MbtJson::String("s-c1")) {
@@ -156,7 +156,7 @@ test "大屏切换计时: page_wait 扣住首值期间只报 placed 不报 built
     } else {
       (base0.topic_read)(name, params)
     }
-  }; sfbase::Source::{ ..__mbt_su_b_1606, gates_opens: __mbt_su_f_1607, topic_read: __mbt_su_f_1608 } }
+  }; sfbase::Source::{ ..__mbt_su_b_1608, gates_opens: __mbt_su_f_1609, topic_read: __mbt_su_f_1610 } }
   let told : Array[String] = []
   { let __mbt_r = sfbase::bar_timing; __mbt_r.v = (Some(sfbase::BarTiming::{
     placed: fn(from, place) { told.push("placed \{from} → \{place}") },
@@ -169,12 +169,12 @@ test "大屏切换计时: page_wait 扣住首值期间只报 placed 不报 built
   // 1. Switch to profiles while profilesOverview first value is held (wait half move_most_ms): placed fires, built waits
   mbt_compat::opt_unwrap(ui::view_tree()).event(t.time(), fn() { sfdesk::rail_go(t.ctx(), base, w, "profiles") })
   t.run_for(ui::move_most_ms / 2.0)
-  { let __mbt_aa_1609 = told; let __mbt_aa_1610 = ["placed chats → profiles"]; let __mbt_aa_1611 : String = "must not report built while page_wait holds old page"; if !(__mbt_aa_1609 == __mbt_aa_1610) { panic("assert_eq failed at bar_timing_wbtest.mbt:169" + ": " + __mbt_aa_1611) } }
+  { let __mbt_aa_1611 = told; let __mbt_aa_1612 = ["placed chats → profiles"]; let __mbt_aa_1613 : String = "must not report built while page_wait holds old page"; if !(__mbt_aa_1611 == __mbt_aa_1612) { panic("assert_eq failed at bar_timing_wbtest.mbt:169" + ": " + __mbt_aa_1613) } }
   // Release first value: profiles is presented and built fires after drawn frame
   hold_profiles.set(false)
   t.frame()
   t.frame()
-  { let __mbt_aa_1612 = told; let __mbt_aa_1613 = ["placed chats → profiles", "built profiles"]; if !(__mbt_aa_1612 == __mbt_aa_1613) { panic("assert_eq failed at bar_timing_wbtest.mbt:174") } }
+  { let __mbt_aa_1614 = told; let __mbt_aa_1615 = ["placed chats → profiles", "built profiles"]; if !(__mbt_aa_1614 == __mbt_aa_1615) { panic("assert_eq failed at bar_timing_wbtest.mbt:174") } }
   // 2. Hold profiles again, switch chats -> profiles (held) -> stations (ready): only stations builds
   mbt_compat::opt_unwrap(ui::view_tree()).event(t.time(), fn() { sfdesk::rail_go(t.ctx(), base, w, "chats") })
   t.run_for(ui::move_most_ms)
@@ -182,22 +182,22 @@ test "大屏切换计时: page_wait 扣住首值期间只报 placed 不报 built
   hold_profiles.set(true)
   mbt_compat::opt_unwrap(ui::view_tree()).event(t.time(), fn() { sfdesk::rail_go(t.ctx(), base, w, "profiles") })
   t.run_for(ui::move_most_ms / 2.0)
-  { let __mbt_aa_1614 = told; let __mbt_aa_1615 = ["placed chats → profiles"]; if !(__mbt_aa_1614 == __mbt_aa_1615) { panic("assert_eq failed at bar_timing_wbtest.mbt:182") } }
+  { let __mbt_aa_1616 = told; let __mbt_aa_1617 = ["placed chats → profiles"]; if !(__mbt_aa_1616 == __mbt_aa_1617) { panic("assert_eq failed at bar_timing_wbtest.mbt:182") } }
   mbt_compat::opt_unwrap(ui::view_tree()).event(t.time(), fn() { sfdesk::rail_go(t.ctx(), base, w, "stations") })
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_1616 = told; let __mbt_aa_1617 = ["placed chats → profiles", "placed profiles → stations", "built stations"]; if !(__mbt_aa_1616 == __mbt_aa_1617) { panic("assert_eq failed at bar_timing_wbtest.mbt:185") } }
+  { let __mbt_aa_1618 = told; let __mbt_aa_1619 = ["placed chats → profiles", "placed profiles → stations", "built stations"]; if !(__mbt_aa_1618 == __mbt_aa_1619) { panic("assert_eq failed at bar_timing_wbtest.mbt:185") } }
   // 3. Interrupted by non-rail navigation (direct nav.push): clears stale bar_timed
   told.clear()
   hold_profiles.set(true)
   mbt_compat::opt_unwrap(ui::view_tree()).event(t.time(), fn() { sfdesk::rail_go(t.ctx(), base, w, "profiles") })
   t.frame()
-  { let __mbt_aa_1618 = told; let __mbt_aa_1619 = ["placed stations → profiles"]; if !(__mbt_aa_1618 == __mbt_aa_1619) { panic("assert_eq failed at bar_timing_wbtest.mbt:191") } }
+  { let __mbt_aa_1620 = told; let __mbt_aa_1621 = ["placed stations → profiles"]; if !(__mbt_aa_1620 == __mbt_aa_1621) { panic("assert_eq failed at bar_timing_wbtest.mbt:191") } }
   mbt_compat::opt_unwrap(ui::view_tree()).event(t.time(), fn() { sfbase::app.nav.push(.Place("connects")) })
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_1620 = sfbase::bar_timed.v is Option::None; let __mbt_aa_1621 : String = "non-rail navigation must cancel pending bar_timed"; if !(__mbt_aa_1620) { panic("assertion failed at bar_timing_wbtest.mbt:194: " + __mbt_aa_1621) } }
+  { let __mbt_aa_1622 = sfbase::bar_timed.v is Option::None; let __mbt_aa_1623 : String = "non-rail navigation must cancel pending bar_timed"; if !(__mbt_aa_1622) { panic("assertion failed at bar_timing_wbtest.mbt:194: " + __mbt_aa_1623) } }
   hold_profiles.set(false)
   t.frame()
-  { let __mbt_aa_1622 = told; let __mbt_aa_1623 = ["placed stations → profiles"]; let __mbt_aa_1624 : String = "cancelled timer must not fire later"; if !(__mbt_aa_1622 == __mbt_aa_1623) { panic("assert_eq failed at bar_timing_wbtest.mbt:197" + ": " + __mbt_aa_1624) } }
+  { let __mbt_aa_1624 = told; let __mbt_aa_1625 = ["placed stations → profiles"]; let __mbt_aa_1626 : String = "cancelled timer must not fire later"; if !(__mbt_aa_1624 == __mbt_aa_1625) { panic("assert_eq failed at bar_timing_wbtest.mbt:197" + ": " + __mbt_aa_1626) } }
   // 4. Archive Chat y -> Chats Chat z while Chat z first value is held: old Chat y must NOT satisfy built("chats")
   let chat_y : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c2", title: "归档对话", station_name: "Willow" }
   mbt_compat::opt_unwrap(ui::view_tree()).event(t.time(), fn() {
@@ -208,11 +208,11 @@ test "大屏切换计时: page_wait 扣住首值期间只报 placed 不报 built
   hold_chat_z.set(true)
   mbt_compat::opt_unwrap(ui::view_tree()).event(t.time(), fn() { sfdesk::rail_go(t.ctx(), base, w, "chats") })
   t.run_for(ui::move_most_ms / 2.0)
-  { let __mbt_aa_1625 = told; let __mbt_aa_1626 = ["placed archive → chats"]; let __mbt_aa_1627 : String = "held Chat z must not trigger premature built from old Chat y"; if !(__mbt_aa_1625 == __mbt_aa_1626) { panic("assert_eq failed at bar_timing_wbtest.mbt:208" + ": " + __mbt_aa_1627) } }
+  { let __mbt_aa_1627 = told; let __mbt_aa_1628 = ["placed archive → chats"]; let __mbt_aa_1629 : String = "held Chat z must not trigger premature built from old Chat y"; if !(__mbt_aa_1627 == __mbt_aa_1628) { panic("assert_eq failed at bar_timing_wbtest.mbt:208" + ": " + __mbt_aa_1629) } }
   hold_chat_z.set(false)
   t.frame()
   t.frame()
-  { let __mbt_aa_1628 = told; let __mbt_aa_1629 = ["placed archive → chats", "built chats"]; if !(__mbt_aa_1628 == __mbt_aa_1629) { panic("assert_eq failed at bar_timing_wbtest.mbt:212") } }
+  { let __mbt_aa_1630 = told; let __mbt_aa_1631 = ["placed archive → chats", "built chats"]; if !(__mbt_aa_1630 == __mbt_aa_1631) { panic("assert_eq failed at bar_timing_wbtest.mbt:212") } }
   // 5. Archive Chat y -> Chats Chat z (held), interrupted by direct nav.push(Chat x) (ready):
   //    Chat x must NOT satisfy built("chats") for target Chat z, and pending timer must be cancelled
   mbt_compat::opt_unwrap(ui::view_tree()).event(t.time(), fn() {
@@ -223,12 +223,12 @@ test "大屏切换计时: page_wait 扣住首值期间只报 placed 不报 built
   hold_chat_z.set(true)
   mbt_compat::opt_unwrap(ui::view_tree()).event(t.time(), fn() { sfdesk::rail_go(t.ctx(), base, w, "chats") })
   t.frame()
-  { let __mbt_aa_1630 = told; let __mbt_aa_1631 = ["placed archive → chats"]; if !(__mbt_aa_1630 == __mbt_aa_1631) { panic("assert_eq failed at bar_timing_wbtest.mbt:223") } }
+  { let __mbt_aa_1632 = told; let __mbt_aa_1633 = ["placed archive → chats"]; if !(__mbt_aa_1632 == __mbt_aa_1633) { panic("assert_eq failed at bar_timing_wbtest.mbt:223") } }
   let chat_x : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c2", title: "另一对话", station_name: "Willow" }
   mbt_compat::opt_unwrap(ui::view_tree()).event(t.time(), fn() { sfbase::app.nav.push(sfbase::Page::Chat(chat_x)) })
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_1632 = sfbase::bar_timed.v is Option::None; let __mbt_aa_1633 : String = "pushing another ready Chat must cancel pending bar_timed for held Chat z"; if !(__mbt_aa_1632) { panic("assertion failed at bar_timing_wbtest.mbt:227: " + __mbt_aa_1633) } }
-  { let __mbt_aa_1634 = told; let __mbt_aa_1635 = ["placed archive → chats"]; let __mbt_aa_1636 : String = "ready Chat x must not report built(chats) for held Chat z"; if !(__mbt_aa_1634 == __mbt_aa_1635) { panic("assert_eq failed at bar_timing_wbtest.mbt:228" + ": " + __mbt_aa_1636) } }
+  { let __mbt_aa_1634 = sfbase::bar_timed.v is Option::None; let __mbt_aa_1635 : String = "pushing another ready Chat must cancel pending bar_timed for held Chat z"; if !(__mbt_aa_1634) { panic("assertion failed at bar_timing_wbtest.mbt:227: " + __mbt_aa_1635) } }
+  { let __mbt_aa_1636 = told; let __mbt_aa_1637 = ["placed archive → chats"]; let __mbt_aa_1638 : String = "ready Chat x must not report built(chats) for held Chat z"; if !(__mbt_aa_1636 == __mbt_aa_1637) { panic("assert_eq failed at bar_timing_wbtest.mbt:228" + ": " + __mbt_aa_1638) } }
   hold_chat_z.set(false)
   sfbase::bar_timing.v = Option::None
 }
