@@ -45,7 +45,7 @@ test "the window resized: nothing moves for it, in a chat or on Home" {
       let t = daily_open(mode, scr, 1.0)
       // (the page's opening over first: its slide in, the pictures of its messages brushed in as they are decoded)
       t.run_for(ui::move_most_ms + sf::reveal_ms)
-      { let __mbt_aa_25754 = ui::some_text(t.idle_said()); let __mbt_aa_25755 : String = "\{scr.name} \{mode}: still moving as it opened"; if !(__mbt_aa_25754 == "None") { panic("assert_eq failed at resize_still_wbtest.mbt:34" + ": " + __mbt_aa_25755) } }
+      { let __mbt_aa_25783 = ui::some_text(t.idle_said()); let __mbt_aa_25784 : String = "\{scr.name} \{mode}: still moving as it opened"; if !(__mbt_aa_25783 == "None") { panic("assert_eq failed at resize_still_wbtest.mbt:34" + ": " + __mbt_aa_25784) } }
       let mut was = scr.w
       for w in [1100.0, 900.0, 700.0, 500.0, 1280.0] {
         t.resize(w, scr.h)
@@ -74,5 +74,5 @@ test "the window resized: nothing moves for it, in a chat or on Home" {
       }
     }
   }
-  { let __mbt_aa_25756 = faults.join("\n"); let __mbt_aa_25757 = ""; if !(__mbt_aa_25756 == __mbt_aa_25757) { panic("assert_eq failed at resize_still_wbtest.mbt:65") } }
+  { let __mbt_aa_25785 = faults.join("\n"); let __mbt_aa_25786 = ""; if !(__mbt_aa_25785 == __mbt_aa_25786) { panic("assert_eq failed at resize_still_wbtest.mbt:65") } }
 }

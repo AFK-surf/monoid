@@ -402,7 +402,8 @@ pub fn pane_scroll_key(src : Source, ws : String, filter : String) -> String {
 }
 
 ///|
-/// Active `ListQuery` for workspace `ws`'s board view (inherits unread/project/tag filters without `groupBy`).
+/// Active `ListQuery` for workspace `ws`'s board view (inherits unread/project/tag filters, and requests
+/// `groupBy: "project"` when the board is grouped by project so column ordering matches the chat list's collator).
 pub fn board_list_query(src : Source, ws : String) -> ListQuery {
   let filter = board_filter_of(src, ws)
   if projects_cap(src, ws) != On {
@@ -410,7 +411,7 @@ pub fn board_list_query(src : Source, ws : String) -> ListQuery {
   }
   {
     filter,
-    group_by: "",
+    group_by: if board_group_of(src, ws) == "project" { "project" } else { "" },
     project: project_filter_of(ws),
     tag: tag_filter_of(ws),
     unread: unread_filter_of(ws),

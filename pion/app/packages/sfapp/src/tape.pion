@@ -118,7 +118,7 @@ fn tape_topic_key(name : String, params : mbt_compat::OrderedMap[String, mbt_com
 /// `base` (a made-up core's, the caller's: the app's own code links none). `at` read where it is followed (a signal's):
 /// what reads a topic of it follows the moment as it moves on.
 fn tape_source(tape : Tape, at : () -> Double, base : sfbase::Source) -> sfbase::Source {
-  { let __mbt_su_b_29042 = base; let __mbt_su_f_29043 : () -> Double = fn() { tape.wall + at() }; let __mbt_su_f_29044 : (String, mbt_compat::OrderedMap[String, mbt_compat::MbtJson]) -> sfbase::Topic = fn(name, params) {
+  { let __mbt_su_b_29071 = base; let __mbt_su_f_29072 : () -> Double = fn() { tape.wall + at() }; let __mbt_su_f_29073 : (String, mbt_compat::OrderedMap[String, mbt_compat::MbtJson]) -> sfbase::Topic = fn(name, params) {
     let want = tape_topic_key(name, params)
     let mut value : Option[mbt_compat::MbtJson] = Option::None
     let mut version = 0
@@ -149,11 +149,11 @@ fn tape_source(tape : Tape, at : () -> Double, base : sfbase::Source) -> sfbase:
     }
     // (its values as the tape set them by now: followed by its moment as it moves on, `at`)
     sfbase::Topic::{ value: value, error: Option::None, version: version }
-  }; let __mbt_su_f_29045 : (String, mbt_compat::MbtJson, (Result[mbt_compat::MbtJson, mbt_compat::MbtJson]) -> Unit) -> Unit = fn(name, params, done) {
+  }; let __mbt_su_f_29074 : (String, mbt_compat::MbtJson, (Result[mbt_compat::MbtJson, mbt_compat::MbtJson]) -> Unit) -> Unit = fn(name, params, done) {
     // answered as the core's answer comes: an event from outside, here at once
     let rt = ui::runtime()
     let ticket = rt.outside_start("core: " + name)
-    let __mbt_defer_fn_29046 = fn() -> Unit {
+    let __mbt_defer_fn_29075 = fn() -> Unit {
       rt.outside_end(ticket)
       ()
     }
@@ -163,7 +163,7 @@ fn tape_source(tape : Tape, at : () -> Double, base : sfbase::Source) -> sfbase:
       Some(c) => Some(c)
       None => mbt_compat::arr_get(calls, 0)
     }
-    let __mbt_defer_res_29047 = match said {
+    let __mbt_defer_res_29076 = match said {
       Some(c) =>
       match settings::field(Some(c), "error") {
         Some(err) => done(Err(err))
@@ -171,9 +171,9 @@ fn tape_source(tape : Tape, at : () -> Double, base : sfbase::Source) -> sfbase:
       }
       Option::None => done(Ok(mbt_compat::MbtJson::Null))
     }
-    __mbt_defer_fn_29046()
-    __mbt_defer_res_29047
-  }; sfbase::Source::{ ..__mbt_su_b_29042, now: __mbt_su_f_29043, topic_read: __mbt_su_f_29044, call: __mbt_su_f_29045 } }
+    __mbt_defer_fn_29075()
+    __mbt_defer_res_29076
+  }; sfbase::Source::{ ..__mbt_su_b_29071, now: __mbt_su_f_29072, topic_read: __mbt_su_f_29073, call: __mbt_su_f_29074 } }
 }
 
 ///|

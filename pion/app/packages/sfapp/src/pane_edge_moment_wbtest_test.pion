@@ -42,7 +42,7 @@ fn pane_edge_seen(frames : Bool) -> PaneEdgeSeen {
   let t = wide_tester(calls)
   // (each event a mouse's, as the host says it)
   t.host_says_finger(Some(false))
-  { let __mbt_aa_20180 = (sfdesk::wide.folded.get(), sfdesk::wide.side_w.get()); let __mbt_aa_20181 = (false, 240.0); if !(__mbt_aa_20180 == __mbt_aa_20181) { panic("assert_eq failed at pane_edge_moment_wbtest.mbt:27") } }
+  { let __mbt_aa_20209 = (sfdesk::wide.folded.get(), sfdesk::wide.side_w.get()); let __mbt_aa_20210 = (false, 240.0); if !(__mbt_aa_20209 == __mbt_aa_20210) { panic("assert_eq failed at pane_edge_moment_wbtest.mbt:27") } }
   let (ex, ey, ew, eh) = mbt_compat::opt_unwrap(t.query(.Button, label="调整侧边栏宽度 · 收起侧边栏")).rect
   let (x, y) = (ex + ew / 2.0, ey + eh / 2.0)
   let t0 = t.time() + between_frames_ms
@@ -58,7 +58,7 @@ fn pane_edge_seen(frames : Bool) -> PaneEdgeSeen {
   }
   to(t0)
   t.touch_at(0, x, y, t0)
-  { let __mbt_aa_20182 = ui::pointing() is .Mouse; let __mbt_aa_20183 : String = "a mouse's"; if !(__mbt_aa_20182) { panic("assertion failed at pane_edge_moment_wbtest.mbt:43: " + __mbt_aa_20183) } }
+  { let __mbt_aa_20211 = ui::pointing() is .Mouse; let __mbt_aa_20212 : String = "a mouse's"; if !(__mbt_aa_20211) { panic("assertion failed at pane_edge_moment_wbtest.mbt:43: " + __mbt_aa_20212) } }
   let down = sfdesk::wide.edge_held.get()
   let widths = []
   for i in 1..=6 {
@@ -92,8 +92,8 @@ test "大屏: the sidebar's edge held, dragged and let go by a mouse, then press
   }
   let stepped = pane_edge_seen(true)
   let none = pane_edge_seen(false)
-  { let __mbt_aa_20184 = stepped; let __mbt_aa_20185 = want; let __mbt_aa_20186 : String = "frames all along: \{mbt_compat::mbt_debug_render(((stepped).__mbt_debug_repr()))}; no frame: \{mbt_compat::mbt_debug_render(((none).__mbt_debug_repr()))}"; if !(__mbt_aa_20184 == __mbt_aa_20185) { panic("assert_eq failed at pane_edge_moment_wbtest.mbt:77" + ": " + __mbt_aa_20186) } }
-  { let __mbt_aa_20187 = none; let __mbt_aa_20188 = want; let __mbt_aa_20189 : String = "no frame: \{mbt_compat::mbt_debug_render(((none).__mbt_debug_repr()))}"; if !(__mbt_aa_20187 == __mbt_aa_20188) { panic("assert_eq failed at pane_edge_moment_wbtest.mbt:78" + ": " + __mbt_aa_20189) } }
+  { let __mbt_aa_20213 = stepped; let __mbt_aa_20214 = want; let __mbt_aa_20215 : String = "frames all along: \{mbt_compat::mbt_debug_render(((stepped).__mbt_debug_repr()))}; no frame: \{mbt_compat::mbt_debug_render(((none).__mbt_debug_repr()))}"; if !(__mbt_aa_20213 == __mbt_aa_20214) { panic("assert_eq failed at pane_edge_moment_wbtest.mbt:77" + ": " + __mbt_aa_20215) } }
+  { let __mbt_aa_20216 = none; let __mbt_aa_20217 = want; let __mbt_aa_20218 : String = "no frame: \{mbt_compat::mbt_debug_render(((none).__mbt_debug_repr()))}"; if !(__mbt_aa_20216 == __mbt_aa_20217) { panic("assert_eq failed at pane_edge_moment_wbtest.mbt:78" + ": " + __mbt_aa_20218) } }
 }
 
 ///|
@@ -110,7 +110,7 @@ test "大屏: the sidebar's list's thumb shown where the edge's strip is: a mous
       let g = 4.0
       let x0 = if tx - g > ex { tx - g } else { ex }
       let x1 = if tx + tw + g < ex + ew { tx + tw + g } else { ex + ew }
-      { let __mbt_aa_20191 = x1 > x0 && ty + th / 2.0 > ey && ty + th / 2.0 < ey + eh; let __mbt_aa_20192 : String = "thumb \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = (tx, ty, tw, th); mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.3))]) })} edge \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = (ex, ey, ew, eh); mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.3))]) })}"; if !(__mbt_aa_20191) { panic("assertion failed at pane_edge_moment_wbtest.mbt:93: " + __mbt_aa_20192) } }
+      { let __mbt_aa_20220 = x1 > x0 && ty + th / 2.0 > ey && ty + th / 2.0 < ey + eh; let __mbt_aa_20221 : String = "thumb \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = (tx, ty, tw, th); mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.3))]) })} edge \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = (ex, ey, ew, eh); mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.3))]) })}"; if !(__mbt_aa_20220) { panic("assertion failed at pane_edge_moment_wbtest.mbt:93: " + __mbt_aa_20221) } }
       let (px, py) = ((x0 + x1) / 2.0, ty + th / 2.0)
       // (where the list is, by its thumb: down it as the list scrolls on)
       let before = ty
@@ -124,9 +124,9 @@ test "大屏: the sidebar's list's thumb shown where the edge's strip is: a mous
       t.release(px, py + 40.0)
       t.frame()
       let after = mbt_compat::opt_map(side_thumb(t), fn(b) { b.1 }).unwrap_or(before)
-      { let __mbt_aa_20193 = after > before; let __mbt_aa_20194 : String = "the list scrolled: its thumb from \{mbt_compat::double_to_string(before)} to \{mbt_compat::double_to_string(after)}"; if !(__mbt_aa_20193) { panic("assertion failed at pane_edge_moment_wbtest.mbt:107: " + __mbt_aa_20194) } }
-      { let __mbt_aa_20195 = (sfdesk::wide.side_w.get(), sfdesk::wide.edge_held.get(), sfdesk::wide.folded.get()); let __mbt_aa_20196 = (240.0, false, false); if !(__mbt_aa_20195 == __mbt_aa_20196) { panic("assert_eq failed at pane_edge_moment_wbtest.mbt:108") } }
+      { let __mbt_aa_20222 = after > before; let __mbt_aa_20223 : String = "the list scrolled: its thumb from \{mbt_compat::double_to_string(before)} to \{mbt_compat::double_to_string(after)}"; if !(__mbt_aa_20222) { panic("assertion failed at pane_edge_moment_wbtest.mbt:107: " + __mbt_aa_20223) } }
+      { let __mbt_aa_20224 = (sfdesk::wide.side_w.get(), sfdesk::wide.edge_held.get(), sfdesk::wide.folded.get()); let __mbt_aa_20225 = (240.0, false, false); if !(__mbt_aa_20224 == __mbt_aa_20225) { panic("assert_eq failed at pane_edge_moment_wbtest.mbt:108") } }
     }
-    _ => { { let __mbt_aa_20190 = "no thumb"; panic("abort: fail at pane_edge_moment_wbtest.mbt:88: " + __mbt_aa_20190) } }
+    _ => { { let __mbt_aa_20219 = "no thumb"; panic("abort: fail at pane_edge_moment_wbtest.mbt:88: " + __mbt_aa_20219) } }
   }
 }

@@ -66,7 +66,7 @@ test "大屏: the side panel opened and shut, someone's message's name goes with
     return
   }
   let heads = panel_way_heads()
-  { let __mbt_aa_20379 = heads.length() > 200; let __mbt_aa_20380 : String = "frames with the message seen: \{heads.length()}"; if !(__mbt_aa_20379) { panic("assertion failed at panel_inline_way_wbtest.mbt:59: " + __mbt_aa_20380) } }
+  { let __mbt_aa_20408 = heads.length() > 200; let __mbt_aa_20409 : String = "frames with the message seen: \{heads.length()}"; if !(__mbt_aa_20408) { panic("assertion failed at panel_inline_way_wbtest.mbt:59: " + __mbt_aa_20409) } }
   let steps = []
   for i in 1..<heads.length() {
     let (at, nx, bx) = heads[i]
@@ -76,9 +76,9 @@ test "大屏: the side panel opened and shut, someone's message's name goes with
       steps.push("@\{mbt_compat::double_to_string(mbt_compat::double_round(at))}: name \{mbt_compat::double_to_string(nx0)} → \{mbt_compat::double_to_string(nx)}, words \{mbt_compat::double_to_string(bx0)} → \{mbt_compat::double_to_string(bx)}")
     }
   }
-  { let __mbt_aa_20381 = steps; if !(__mbt_aa_20381 == []) { panic("assert_eq failed at panel_inline_way_wbtest.mbt:69") } }
+  { let __mbt_aa_20410 = steps; if !(__mbt_aa_20410 == []) { panic("assert_eq failed at panel_inline_way_wbtest.mbt:69") } }
   // (and where it rests, as wide as the column is laid out once each way is over: inline beside the panel, the name in
   // past the picture, 25 more than its words; out in the margin with it shut, at its words' start)
   let (_, nx, bx) = heads[heads.length() - 1]
-  { let __mbt_aa_20382 = (nx - bx).abs() < 0.5; let __mbt_aa_20383 : String = "at rest, the panel shut: name at \{mbt_compat::double_to_string(nx)}, words at \{mbt_compat::double_to_string(bx)}"; if !(__mbt_aa_20382) { panic("assertion failed at panel_inline_way_wbtest.mbt:73: " + __mbt_aa_20383) } }
+  { let __mbt_aa_20411 = (nx - bx).abs() < 0.5; let __mbt_aa_20412 : String = "at rest, the panel shut: name at \{mbt_compat::double_to_string(nx)}, words at \{mbt_compat::double_to_string(bx)}"; if !(__mbt_aa_20411) { panic("assertion failed at panel_inline_way_wbtest.mbt:73: " + __mbt_aa_20412) } }
 }

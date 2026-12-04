@@ -23,15 +23,15 @@ test "desk: a page's marks waiting for the chat go into its composer's draft, ea
   sfbase::draft_give("ws1/st1:s-c1", .Marked("首页-标注1-120000.png", "\x89PNG".to_bytes(), [("网页 首页 标注 1", "按钮「发送」", "颜色太浅")], "page"))
   t.frame()
   t.frame()
-  { let __mbt_aa_11852 = sfbase::draft_waiting("ws1/st1:s-c1").is_empty(); let __mbt_aa_11853 : String = "taken once"; if !(__mbt_aa_11852) { panic("assertion failed at desk_marks_wbtest.mbt:12: " + __mbt_aa_11853) } }
+  { let __mbt_aa_11881 = sfbase::draft_waiting("ws1/st1:s-c1").is_empty(); let __mbt_aa_11882 : String = "taken once"; if !(__mbt_aa_11881) { panic("assertion failed at desk_marks_wbtest.mbt:12: " + __mbt_aa_11882) } }
   let quoted = named(calls, "composer.quote")
-  { let __mbt_aa_11854 = quoted.length(); let __mbt_aa_11855 = 1; if !(__mbt_aa_11854 == __mbt_aa_11855) { panic("assert_eq failed at desk_marks_wbtest.mbt:14") } }
+  { let __mbt_aa_11883 = quoted.length(); let __mbt_aa_11884 = 1; if !(__mbt_aa_11883 == __mbt_aa_11884) { panic("assert_eq failed at desk_marks_wbtest.mbt:14") } }
   let q = settings::field(Some(quoted[0].params), "quote")
-  { let __mbt_aa_11856 = settings::text(q, "comment"); let __mbt_aa_11857 = "颜色太浅"; if !(__mbt_aa_11856 == __mbt_aa_11857) { panic("assert_eq failed at desk_marks_wbtest.mbt:16") } }
-  { let __mbt_aa_11858 = settings::text(Some(quoted[0].params), "key"); let __mbt_aa_11859 = "ws1/st1:s-c1"; if !(__mbt_aa_11858 == __mbt_aa_11859) { panic("assert_eq failed at desk_marks_wbtest.mbt:17") } }
+  { let __mbt_aa_11885 = settings::text(q, "comment"); let __mbt_aa_11886 = "颜色太浅"; if !(__mbt_aa_11885 == __mbt_aa_11886) { panic("assert_eq failed at desk_marks_wbtest.mbt:16") } }
+  { let __mbt_aa_11887 = settings::text(Some(quoted[0].params), "key"); let __mbt_aa_11888 = "ws1/st1:s-c1"; if !(__mbt_aa_11887 == __mbt_aa_11888) { panic("assert_eq failed at desk_marks_wbtest.mbt:17") } }
   // its screenshot the quote's own picture, not among the files
   t.frame()
   let w = mbt_compat::opt_unwrap(mbt_compat::ordered_map_get_mapkey(sfbase::writings, "ws1/st1:s-c1"))
-  { let __mbt_aa_11860 = settings::text(settings::field(Some(w.quotes.get()[0]), "own"), "name"); let __mbt_aa_11861 = "首页-标注1-120000.png"; if !(__mbt_aa_11860 == __mbt_aa_11861) { panic("assert_eq failed at desk_marks_wbtest.mbt:21") } }
-  { let __mbt_aa_11862 = w.files.get().length(); let __mbt_aa_11863 = 0; if !(__mbt_aa_11862 == __mbt_aa_11863) { panic("assert_eq failed at desk_marks_wbtest.mbt:22") } }
+  { let __mbt_aa_11889 = settings::text(settings::field(Some(w.quotes.get()[0]), "own"), "name"); let __mbt_aa_11890 = "首页-标注1-120000.png"; if !(__mbt_aa_11889 == __mbt_aa_11890) { panic("assert_eq failed at desk_marks_wbtest.mbt:21") } }
+  { let __mbt_aa_11891 = w.files.get().length(); let __mbt_aa_11892 = 0; if !(__mbt_aa_11891 == __mbt_aa_11892) { panic("assert_eq failed at desk_marks_wbtest.mbt:22") } }
 }

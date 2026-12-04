@@ -55,10 +55,10 @@ fn typed_builds(w : Double, h : Double, n : Int) -> Array[String] {
 
 ///|
 test "words typed into a long chat's composer on 小屏: its old view alone built, the rows kept" {
-  { let __mbt_aa_30515 = typed_builds(390.0, 844.0, 3); if !(__mbt_aa_30515 == []) { panic("assert_eq failed at typed_keeps_wbtest.mbt:44") } }
+  { let __mbt_aa_30544 = typed_builds(390.0, 844.0, 3); if !(__mbt_aa_30544 == []) { panic("assert_eq failed at typed_keeps_wbtest.mbt:44") } }
 }
 
 ///|
 test "words typed into a long chat's composer on 大屏: its old view alone built, the rows kept" {
-  { let __mbt_aa_30516 = typed_builds(1280.0, 800.0, 3); if !(__mbt_aa_30516 == []) { panic("assert_eq failed at typed_keeps_wbtest.mbt:49") } }
+  { let __mbt_aa_30545 = typed_builds(1280.0, 800.0, 3); if !(__mbt_aa_30545 == []) { panic("assert_eq failed at typed_keeps_wbtest.mbt:49") } }
 }

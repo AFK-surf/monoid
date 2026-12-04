@@ -231,15 +231,32 @@ fn board_columns(own : BoardOwn, items : Array[ChatItem], drafts : Array[@sfbase
         Unclassified => cols.push(("project:", unclass))
         All => {
           cols.push(("project:", unclass))
-          let names : Array[String] = []
+          let present : Map[String, Bool] = Map([])
           for i in items {
             match i.project {
-              Some(p) if p != "" && !names.contains(p) => names.push(p)
+              Some(p) if p != "" => present[p] = true
               _ => ()
             }
           }
-          names.sort()
-          for p in names {
+          let emitted : Map[String, Bool] = Map([])
+          for p in @sfbase.board_project_order(own.src, ws) {
+            if present.contains(p) && !emitted.contains(p) {
+              emitted[p] = true
+              cols.push(("project:" + p, p))
+            }
+          }
+          let extra : Array[String] = []
+          for i in items {
+            match i.project {
+              Some(p) if p != "" && !emitted.contains(p) && !extra.contains(p) => extra.push(p)
+              _ => ()
+            }
+          }
+          extra.sort_by(fn(a, b) {
+            let c = a.to_lower().compare(b.to_lower())
+            if c != 0 { c } else { a.compare(b) }
+          })
+          for p in extra {
             cols.push(("project:" + p, p))
           }
         }
@@ -1012,9 +1029,11 @@ fn board_display(own : BoardOwn, btn : @view.View) -> Unit {
   @sf.panel_nodes(
     board_words("display"),
     fn(held, _close) {
-      // (in a column of its own, down the panel: the panel lays what it holds out as it says)
+      // (in a column of its own, down the panel: width reacts to projects_on so 4 options never crowd 288pt)
       held.box(fn(col) {
-      col.row(Is(false)).gap(Is(10.0)).width_share(Is(1.0)) |> ignore
+      col.row(Is(false)).gap(Is(10.0)).width(By(fn() {
+        Some((if projects_on() { board_display_projects_w } else { board_display_w }) - 2.0 * @sf.panel_pad)
+      })) |> ignore
       // how it is grouped: its words over a choice the panel's width
       col.box(fn(g) {
         g.row(Is(false)).gap(Is(6.0)).width_share(Is(1.0)) |> ignore
@@ -1078,7 +1097,8 @@ fn board_display(own : BoardOwn, btn : @view.View) -> Unit {
       |> ignore
     },
     from=Node(btn),
-    w=if @signals.untracked(projects_on) { board_display_projects_w } else { board_display_w },
+    w=board_display_projects_w,
+    fits=true,
     heads_itself=true,
     side=Bottom,
     along=End,

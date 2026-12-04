@@ -2389,6 +2389,15 @@ test "大屏: 看板按项目分组：仅在 workspace 开启 projects 时出现
   let x_monoid = board_words_at(t, "monoid").map(fn(r) { r.0 }).unwrap_or(-1.0)
   assert_true(x_unclass >= 0.0 && x_board > x_unclass && x_monoid > x_board, msg="unclass=\{x_unclass} board=\{x_board} monoid=\{x_monoid}")
   assert_true(board_words_at(t, "Willow · 待派发") is Some(_))
+  // 长 80 字项目名列头被省略号截断，且右侧计数「2」未被压缩、不与标题重叠
+  let long_heads = t.words().filter(fn(w) { w.0.has_prefix("monoid-cross-platform-") && w.2 < 120.0 })
+  guard long_heads is [lh, ..] else { fail("missing ellipsized long project column header") }
+  assert_true(lh.0.has_suffix("…") || lh.0.has_suffix("..."), msg="long header should ellipsize: \{lh.0}")
+  assert_true(lh.0.length() < 80, msg="long header should be shorter than full 80-char name: \{lh.0}")
+  let long_counts = t.words().filter(fn(w) {
+    w.0 == "2" && (w.2 - lh.2).abs() < 12.0 && w.1 >= lh.1 + lh.3 - 1.0 && w.1 < lh.1 + lh.3 + 40.0
+  })
+  assert_true(long_counts.length() > 0 && long_counts[0].3 > 0.0, msg="long column count missing or shrunk near \{lh.0}")
   assert_eq(board_faults(t), [])
 
   // 重启恢复：从 core prefs 读回 project 分组
@@ -2427,6 +2436,11 @@ test "大屏: 看板按项目分组在 1.3x 字号与英文界面下无截断溢
   let (t, _) = board_at("board-projects-grouped", 1440.0, 900.0)
   t.set_font_scale(1.3)
   t.run_for(@ui.move_most_ms)
+  // 1.3x 字号下先验按项目分列的列视图本身无截断溢出与审计报错
+  assert_true(board_words_at(t, "未归类") is Some(_))
+  assert_true(board_words_at(t, "board") is Some(_))
+  assert_true(board_words_at(t, "monoid") is Some(_))
+  assert_eq(board_faults(t), [])
   board_display_open(t)
   assert_true(board_words_at(t, "按项目") is Some(_))
   assert_eq(board_faults(t), [])
@@ -2458,4 +2472,105 @@ test "大屏: 看板按项目分组在 1.3x 字号与英文界面下无截断溢
     assert_true(board_words_at(t_en, w) is Some(_), msg="\{w} in en Display panel")
   }
   assert_eq(board_faults(t_en), [])
+}
+
+
+///|
+test "大屏: 看板按项目分列遵循核心 collator 排序（混合大小写与中文）且显示面板宽度随能力响应更新" {
+  // 1. 核心 chats(groupBy="project") 返回混合大小写 + 中文拼音 collator 顺序：
+  //    AFFiNE < board < group < Monoid < 阿波罗 < 中文项目
+  //    （若用码位排序，小写 board/group 会排到 Monoid 后，且 中(U+4E2D) 会排到 阿(U+963F) 前）
+  new_run()
+  let base = fixture("board-projects-grouped")
+  let ordered_projects = ["AFFiNE", "board", "group", "Monoid", "阿波罗", "中文项目"]
+  let collated_src : Source = {
+    ..base,
+    topic_read: fn(topic, params) {
+      let got = base.topic(topic, params).get().snapshot()
+      if topic == "chats" && params.get("groupBy") == Some(Json::string("project")) {
+        match got.value {
+          Some(Object(m)) => {
+            let mk_row = fn(idx : Int, proj : String) -> Json {
+              {
+                "id": Json::string("ws1/st1/coll-" + idx.to_string()),
+                "session": Json::string("coll-" + idx.to_string()),
+                "station": Json::string("ws1/st1"),
+                "stationName": Json::string("Willow"),
+                "title": Json::string("会话 " + proj),
+                "project": Json::string(proj),
+                "state": Json::string("idle"),
+                "unread": Json::boolean(false),
+                "time": { "lastActiveAt": Json::number((1796300000 - idx * 60).to_double()) },
+              }
+            }
+            let groups : Array[Json] = []
+            for idx, proj in ordered_projects {
+              groups.push({
+                "key": Json::string("project:" + proj),
+                "kind": Json::string("project"),
+                "label": Json::string(proj),
+                "project": Json::string(proj),
+                "chatCount": Json::number(1.0),
+                "items": Json::array([mk_row(idx, proj)]),
+              })
+            }
+            let m2 = m.copy()
+            m2["days"] = Json::array([])
+            m2["groups"] = Json::array(groups)
+            { ..got, value: Some(Json::object(m2)) }
+          }
+          _ => got
+        }
+      } else {
+        got
+      }
+    },
+  }
+  open_fixture_over("board-projects-grouped", collated_src)
+  let t = @ui.Tester::new(fn(c) { view(c, collated_src) }, tree=app_tree(collated_src), w=2200.0, h=900.0, platform=0, corners_held=true)
+  t.run_for(@ui.move_most_ms)
+  let mut prev_x = board_words_at(t, "未归类").map(fn(r) { r.0 }).unwrap_or(-1.0)
+  assert_true(prev_x >= 0.0, msg="未归类 column missing")
+  for proj in ordered_projects {
+    let x = board_words_at(t, proj).map(fn(r) { r.0 }).unwrap_or(-1.0)
+    assert_true(x > prev_x, msg="project \{proj} x=\{x} should be > prev_x=\{prev_x}")
+    prev_x = x
+  }
+  assert_eq(board_faults(t), [])
+
+  // 2. 显示面板打开期间 projects 能力从 Off -> On 时，面板宽度响应式扩展而不挤压 4 个分段选项
+  let cap_on : @signals.Signal[Bool] = @signals.signal(false)
+  new_run()
+  let base2 = fixture("board")
+  let dyn_src : Source = {
+    ..base2,
+    topic_read: fn(topic, params) {
+      let got = base2.topic(topic, params).get().snapshot()
+      if topic == "chats" && cap_on.get() {
+        match got.value {
+          Some(Object(m)) => {
+            let m2 = m.copy()
+            m2["projects"] = Json::boolean(true)
+            { ..got, value: Some(Json::object(m2)) }
+          }
+          _ => got
+        }
+      } else {
+        got
+      }
+    },
+  }
+  open_fixture_over("board", dyn_src)
+  let t2 = @ui.Tester::new(fn(c) { view(c, dyn_src) }, tree=app_tree(dyn_src), w=1440.0, h=900.0, platform=0, corners_held=true)
+  t2.run_for(@ui.move_most_ms)
+  board_display_open(t2)
+  let w_before = t2.get(Dialog, label="显示").rect.2
+  assert_true(w_before >= 284.0 && w_before <= 292.0, msg="3-option panel width=\{w_before}")
+  assert_true(t2.query(Radio, label="按项目") is None)
+  cap_on.set(true)
+  t2.run_for(@ui.move_most_ms)
+  let w_after = t2.get(Dialog, label="显示").rect.2
+  assert_true(w_after >= 336.0 && w_after <= 344.0, msg="4-option panel width=\{w_after}")
+  assert_true(t2.query(Radio, label="按项目") is Some(_))
+  assert_eq(board_faults(t2), [])
 }

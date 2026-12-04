@@ -40,7 +40,7 @@ fn side_edge_at(t : ui::Tester) -> (Double, Double) {
       let (x, y, w, h) = s.rect
       (x + w / 2.0, y + h / 2.0)
     }
-    _ => { { let __mbt_aa_20197 = "no edge"; panic("abort: fail at pane_edge_said_wbtest.mbt:21: " + __mbt_aa_20197) } }
+    _ => { { let __mbt_aa_20226 = "no edge"; panic("abort: fail at pane_edge_said_wbtest.mbt:21: " + __mbt_aa_20226) } }
   }
 }
 
@@ -53,10 +53,10 @@ test "大屏: the sidebar's edge with the focus: Enter, Space and a screen reade
 
       t.ctx().ask_action(s.id, .Focus)
       t.draw()
-      { let __mbt_aa_20199 = mbt_compat::opt_map(t.focused(), fn(f) { f.id }); let __mbt_aa_20200 = Some(s.id); let __mbt_aa_20201 : String = "the edge has the focus"; if !(__mbt_aa_20199 == __mbt_aa_20200) { panic("assert_eq failed at pane_edge_said_wbtest.mbt:33" + ": " + __mbt_aa_20201) } }
+      { let __mbt_aa_20228 = mbt_compat::opt_map(t.focused(), fn(f) { f.id }); let __mbt_aa_20229 = Some(s.id); let __mbt_aa_20230 : String = "the edge has the focus"; if !(__mbt_aa_20228 == __mbt_aa_20229) { panic("assert_eq failed at pane_edge_said_wbtest.mbt:33" + ": " + __mbt_aa_20230) } }
       let tree = mbt_compat::opt_unwrap(ui::view_tree())
       let edge = tree.focused_now().0
-      { let __mbt_aa_20202 = edge is Some(_); let __mbt_aa_20203 : String = "the tree's focus on a node"; if !(__mbt_aa_20202) { panic("assertion failed at pane_edge_said_wbtest.mbt:36: " + __mbt_aa_20203) } }
+      { let __mbt_aa_20231 = edge is Some(_); let __mbt_aa_20232 : String = "the tree's focus on a node"; if !(__mbt_aa_20231) { panic("assertion failed at pane_edge_said_wbtest.mbt:36: " + __mbt_aa_20232) } }
       // (folded, the focus where it is: as each is told, no frame after it; then once its frame is drawn)
       let seen = []
       let look = fn() { (sfdesk::wide.folded.get(), tree.focused_now().0 == edge) }
@@ -72,11 +72,11 @@ test "大屏: the sidebar's edge with the focus: Enter, Space and a screen reade
       seen.push(look())
       t.draw()
       seen.push(look())
-      { let __mbt_aa_20204 = seen; let __mbt_aa_20205 = [(true, true), (true, true), (false, true), (false, true), (true, true), (true, true)]; if !(__mbt_aa_20204 == __mbt_aa_20205) { panic("assert_eq failed at pane_edge_said_wbtest.mbt:52") } }
+      { let __mbt_aa_20233 = seen; let __mbt_aa_20234 = [(true, true), (true, true), (false, true), (false, true), (true, true), (true, true)]; if !(__mbt_aa_20233 == __mbt_aa_20234) { panic("assert_eq failed at pane_edge_said_wbtest.mbt:52") } }
       // (read out with the focus, its words what a press does now)
-      { let __mbt_aa_20206 = mbt_compat::opt_map(t.focused(), fn(f) { f.label }); let __mbt_aa_20207 = Some(sf::t("web-main.sidebar.open")); if !(__mbt_aa_20206 == __mbt_aa_20207) { panic("assert_eq failed at pane_edge_said_wbtest.mbt:54") } }
+      { let __mbt_aa_20235 = mbt_compat::opt_map(t.focused(), fn(f) { f.label }); let __mbt_aa_20236 = Some(sf::t("web-main.sidebar.open")); if !(__mbt_aa_20235 == __mbt_aa_20236) { panic("assert_eq failed at pane_edge_said_wbtest.mbt:54") } }
     }
-    _ => { { let __mbt_aa_20198 = "no edge"; panic("abort: fail at pane_edge_said_wbtest.mbt:30: " + __mbt_aa_20198) } }
+    _ => { { let __mbt_aa_20227 = "no edge"; panic("abort: fail at pane_edge_said_wbtest.mbt:30: " + __mbt_aa_20227) } }
   }
 }
 
@@ -100,9 +100,9 @@ test "大屏: the sidebar's edge folded: the hand, as what takes presses, read o
       let folded = t.cursor()
       t.ctx().ask_action(s.id, .Focus)
       t.draw()
-      { let __mbt_aa_20209 = (open, folded, s.label, s.actions.contains(view::Action::Activate), mbt_compat::opt_map(t.focused(), fn(f) { f.id })); let __mbt_aa_20210 = (view::Cursor::ResizeX, view::Cursor::Hand, sf::t("web-main.sidebar.open"), true, Some(s.id)); if !(__mbt_aa_20209 == __mbt_aa_20210) { panic("assert_eq failed at pane_edge_said_wbtest.mbt:75") } }
+      { let __mbt_aa_20238 = (open, folded, s.label, s.actions.contains(view::Action::Activate), mbt_compat::opt_map(t.focused(), fn(f) { f.id })); let __mbt_aa_20239 = (view::Cursor::ResizeX, view::Cursor::Hand, sf::t("web-main.sidebar.open"), true, Some(s.id)); if !(__mbt_aa_20238 == __mbt_aa_20239) { panic("assert_eq failed at pane_edge_said_wbtest.mbt:75") } }
     }
-    _ => { { let __mbt_aa_20208 = "no edge folded"; panic("abort: fail at pane_edge_said_wbtest.mbt:68: " + __mbt_aa_20208) } }
+    _ => { { let __mbt_aa_20237 = "no edge folded"; panic("abort: fail at pane_edge_said_wbtest.mbt:68: " + __mbt_aa_20237) } }
   }
 }
 
@@ -136,17 +136,17 @@ fn side_edge_off(folded : Bool, off : (ui::Tester) -> Unit, back : (ui::Tester) 
 test "大屏: the sidebar's edge held and dragged, the window put out of front: called off as the sidebar was, nothing after it the edge's" {
   let off = fn(t : ui::Tester) { t.app_state(true, false) }
   let back = fn(t : ui::Tester) { t.app_state(true, true) }
-  { let __mbt_aa_20211 = side_edge_off(false, off, back); let __mbt_aa_20212 = ((260.0, false, false), (260.0, false, false)); if !(__mbt_aa_20211 == __mbt_aa_20212) { panic("assert_eq failed at pane_edge_said_wbtest.mbt:115") } }
+  { let __mbt_aa_20240 = side_edge_off(false, off, back); let __mbt_aa_20241 = ((260.0, false, false), (260.0, false, false)); if !(__mbt_aa_20240 == __mbt_aa_20241) { panic("assert_eq failed at pane_edge_said_wbtest.mbt:115") } }
   // (folded: its moves nothing, its end no press)
-  { let __mbt_aa_20213 = side_edge_off(true, off, back); let __mbt_aa_20214 = ((240.0, true, false), (240.0, true, false)); if !(__mbt_aa_20213 == __mbt_aa_20214) { panic("assert_eq failed at pane_edge_said_wbtest.mbt:117") } }
+  { let __mbt_aa_20242 = side_edge_off(true, off, back); let __mbt_aa_20243 = ((240.0, true, false), (240.0, true, false)); if !(__mbt_aa_20242 == __mbt_aa_20243) { panic("assert_eq failed at pane_edge_said_wbtest.mbt:117") } }
 }
 
 ///|
 test "大屏: the sidebar's edge held and dragged, the window narrowed to 中屏 under it: the hold gone with it, nothing after it the edge's" {
   let off = fn(t : ui::Tester) { t.resize(700.0, 800.0) }
   let back = fn(t : ui::Tester) { t.resize(1280.0, 800.0) }
-  { let __mbt_aa_20215 = side_edge_off(false, off, back); let __mbt_aa_20216 = ((260.0, false, false), (260.0, false, false)); if !(__mbt_aa_20215 == __mbt_aa_20216) { panic("assert_eq failed at pane_edge_said_wbtest.mbt:124") } }
-  { let __mbt_aa_20217 = side_edge_off(true, off, back); let __mbt_aa_20218 = ((240.0, true, false), (240.0, true, false)); if !(__mbt_aa_20217 == __mbt_aa_20218) { panic("assert_eq failed at pane_edge_said_wbtest.mbt:125") } }
+  { let __mbt_aa_20244 = side_edge_off(false, off, back); let __mbt_aa_20245 = ((260.0, false, false), (260.0, false, false)); if !(__mbt_aa_20244 == __mbt_aa_20245) { panic("assert_eq failed at pane_edge_said_wbtest.mbt:124") } }
+  { let __mbt_aa_20246 = side_edge_off(true, off, back); let __mbt_aa_20247 = ((240.0, true, false), (240.0, true, false)); if !(__mbt_aa_20246 == __mbt_aa_20247) { panic("assert_eq failed at pane_edge_said_wbtest.mbt:125") } }
 }
 
 ///|
@@ -172,7 +172,7 @@ test "大屏: the sidebar's edge pressed by a mouse and held long where it went 
     t.touch_at(2, x, y, up_at)
     seen.push((sfdesk::wide.folded.get(), sfdesk::wide.edge_held.get(), sfdesk::wide.side_w.get()))
   }
-  { let __mbt_aa_20219 = seen; let __mbt_aa_20220 = [(true, false, 240.0), (true, false, 240.0)]; if !(__mbt_aa_20219 == __mbt_aa_20220) { panic("assert_eq failed at pane_edge_said_wbtest.mbt:151") } }
+  { let __mbt_aa_20248 = seen; let __mbt_aa_20249 = [(true, false, 240.0), (true, false, 240.0)]; if !(__mbt_aa_20248 == __mbt_aa_20249) { panic("assert_eq failed at pane_edge_said_wbtest.mbt:151") } }
 }
 
 ///|
@@ -190,5 +190,5 @@ test "大屏: the sidebar's edge pressed by a mouse and let go far from there, n
     t.touch_at(2, x + to.0, y + to.1, t0 + slow_drag_ms)
     seen.push((sfdesk::wide.side_w.get(), sfdesk::wide.folded.get(), sfdesk::wide.edge_held.get()))
   }
-  { let __mbt_aa_20221 = seen; let __mbt_aa_20222 = [(300.0, false, false), (240.0, false, false)]; if !(__mbt_aa_20221 == __mbt_aa_20222) { panic("assert_eq failed at pane_edge_said_wbtest.mbt:169") } }
+  { let __mbt_aa_20250 = seen; let __mbt_aa_20251 = [(300.0, false, false), (240.0, false, false)]; if !(__mbt_aa_20250 == __mbt_aa_20251) { panic("assert_eq failed at pane_edge_said_wbtest.mbt:169") } }
 }

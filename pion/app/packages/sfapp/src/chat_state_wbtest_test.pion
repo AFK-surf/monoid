@@ -27,8 +27,8 @@ import "ui"
 fn state_under_last(t : ui::Tester, words : String, width : Double) -> Unit {
   let (_, last_y, _, last_h) = mbt_compat::opt_unwrap(t.rect_of(state_last_said))
   let (x, y, w, _) = mbt_compat::opt_unwrap(t.rect_of(words))
-  { let __mbt_aa_7362 = y >= last_y + last_h; let __mbt_aa_7363 : String = "under the last message"; if !(__mbt_aa_7362) { panic("assertion failed at chat_state_wbtest.mbt:12: " + __mbt_aa_7363) } }
-  { let __mbt_aa_7364 = x >= 0.0 && x + w <= width; let __mbt_aa_7365 : String = "whole on the page"; if !(__mbt_aa_7364) { panic("assertion failed at chat_state_wbtest.mbt:13: " + __mbt_aa_7365) } }
+  { let __mbt_aa_7391 = y >= last_y + last_h; let __mbt_aa_7392 : String = "under the last message"; if !(__mbt_aa_7391) { panic("assertion failed at chat_state_wbtest.mbt:12: " + __mbt_aa_7392) } }
+  { let __mbt_aa_7393 = x >= 0.0 && x + w <= width; let __mbt_aa_7394 : String = "whole on the page"; if !(__mbt_aa_7393) { panic("assertion failed at chat_state_wbtest.mbt:13: " + __mbt_aa_7394) } }
 }
 
 ///|
@@ -56,7 +56,7 @@ test "where a chat stands gone from its end (a person wrote): what is over it st
     }
     match tp.value {
       Some(v) =>
-      { let __mbt_su_b_7366 : sfbase::Topic = tp; sfbase::Topic::{ value: Some(sffixture::with_state(v, ("需要你处理：" + need, "need", need))), error: __mbt_su_b_7366.error, version: tp.version + 1 } }
+      { let __mbt_su_b_7395 : sfbase::Topic = tp; sfbase::Topic::{ value: Some(sffixture::with_state(v, ("需要你处理：" + need, "need", need))), error: __mbt_su_b_7395.error, version: tp.version + 1 } }
       Option::None => tp
     }
   })
@@ -64,7 +64,7 @@ test "where a chat stands gone from its end (a person wrote): what is over it st
   t.draw()
   let (_, need_y) = mbt_compat::opt_unwrap(t.find(need))
   let (_, last_y) = mbt_compat::opt_unwrap(t.find("做完了：列表、跳到最新的按钮"))
-  { let __mbt_aa_7367 = need_y > last_y; if !(__mbt_aa_7367) { panic("assertion failed at chat_state_wbtest.mbt:49: expected true") } }
+  { let __mbt_aa_7396 = need_y > last_y; if !(__mbt_aa_7396) { panic("assertion failed at chat_state_wbtest.mbt:49: expected true") } }
   // the core no longer says it: it fades as its room closes (mbui's view/list_motion.mbt), what is over it coming down with
   // it, a step of the way each frame, never at once
   said.set(false)
@@ -73,10 +73,10 @@ test "where a chat stands gone from its end (a person wrote): what is over it st
   for _ in 0..<8 {
     t.run_for(ui::move_most_ms / 8.0)
     let (_, y) = mbt_compat::opt_unwrap(t.find("做完了：列表、跳到最新的按钮"))
-    { let __mbt_aa_7368 = y >= was - 0.5 && y - was < 60.0; let __mbt_aa_7369 : String = "\{mbt_compat::double_to_string(y)} \{mbt_compat::double_to_string(was)}"; if !(__mbt_aa_7368) { panic("assertion failed at chat_state_wbtest.mbt:58: " + __mbt_aa_7369) } }
+    { let __mbt_aa_7397 = y >= was - 0.5 && y - was < 60.0; let __mbt_aa_7398 : String = "\{mbt_compat::double_to_string(y)} \{mbt_compat::double_to_string(was)}"; if !(__mbt_aa_7397) { panic("assertion failed at chat_state_wbtest.mbt:58: " + __mbt_aa_7398) } }
     was = y
   }
-  { let __mbt_aa_7370 = was > last_y + 1.0; let __mbt_aa_7371 : String = "\{mbt_compat::double_to_string(was)} \{mbt_compat::double_to_string(last_y)}"; if !(__mbt_aa_7370) { panic("assertion failed at chat_state_wbtest.mbt:61: " + __mbt_aa_7371) } }
+  { let __mbt_aa_7399 = was > last_y + 1.0; let __mbt_aa_7400 : String = "\{mbt_compat::double_to_string(was)} \{mbt_compat::double_to_string(last_y)}"; if !(__mbt_aa_7399) { panic("assertion failed at chat_state_wbtest.mbt:61: " + __mbt_aa_7400) } }
 }
 
 ///|
@@ -88,11 +88,11 @@ test "what a chat's agent needs is said under its last message" {
       return tp
     }
     match tp.value {
-      Some(v) => { let __mbt_su_b_7372 : sfbase::Topic = tp; sfbase::Topic::{ value: Some(sffixture::with_state(v, ("需要你处理：" + need, "need", need))), error: __mbt_su_b_7372.error, version: __mbt_su_b_7372.version } }
+      Some(v) => { let __mbt_su_b_7401 : sfbase::Topic = tp; sfbase::Topic::{ value: Some(sffixture::with_state(v, ("需要你处理：" + need, "need", need))), error: __mbt_su_b_7401.error, version: __mbt_su_b_7401.version } }
       Option::None => tp
     }
   })
-  { let __mbt_aa_7373 = t.find(need) is Some(_); if !(__mbt_aa_7373) { panic("assertion failed at chat_state_wbtest.mbt:77: expected true") } }
+  { let __mbt_aa_7402 = t.find(need) is Some(_); if !(__mbt_aa_7402) { panic("assertion failed at chat_state_wbtest.mbt:77: expected true") } }
   // its bell's middle the middle of the words' first line: the bell's column as high as their line, whatever line the
   // theme gives them (on 18 the bell stood a point under the words, 2026-10-27)
   let run = mbt_compat::arr_filter(t.text_runs(), fn(r) { need.starts_with(r.text) })[0]
@@ -103,10 +103,10 @@ test "what a chat's agent needs is said under its last message" {
   })
 
   // (its place and the icon in it: one square)
-  { let __mbt_aa_7374 = bell.length() > 0 && mbt_compat::arr_all(bell, fn(b) { b.y == bell[0].y }); let __mbt_aa_7375 : String = "\{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = mbt_compat::arr_map(bell, fn(b) { (b.x, b.y, b.w, b.h) }); let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push({ let __mbt_dbg_t_1 = __mbt_dbg_a_0[__mbt_dbg_i_0]; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.3))]) }); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_7374) { panic("assertion failed at chat_state_wbtest.mbt:88: " + __mbt_aa_7375) } }
+  { let __mbt_aa_7403 = bell.length() > 0 && mbt_compat::arr_all(bell, fn(b) { b.y == bell[0].y }); let __mbt_aa_7404 : String = "\{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = mbt_compat::arr_map(bell, fn(b) { (b.x, b.y, b.w, b.h) }); let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push({ let __mbt_dbg_t_1 = __mbt_dbg_a_0[__mbt_dbg_i_0]; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.3))]) }); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_7403) { panic("assertion failed at chat_state_wbtest.mbt:88: " + __mbt_aa_7404) } }
   let line_mid = (run.top + run.bottom) / 2.0
   let bell_mid = bell[0].y + bell[0].h / 2.0
-  { let __mbt_aa_7376 = (bell_mid - line_mid).abs() < 0.01; let __mbt_aa_7377 : String = "bell \{mbt_compat::double_to_string(bell_mid)}, line \{mbt_compat::double_to_string(line_mid)}"; if !(__mbt_aa_7376) { panic("assertion failed at chat_state_wbtest.mbt:91: " + __mbt_aa_7377) } }
+  { let __mbt_aa_7405 = (bell_mid - line_mid).abs() < 0.01; let __mbt_aa_7406 : String = "bell \{mbt_compat::double_to_string(bell_mid)}, line \{mbt_compat::double_to_string(line_mid)}"; if !(__mbt_aa_7405) { panic("assertion failed at chat_state_wbtest.mbt:91: " + __mbt_aa_7406) } }
 }
 
 ///|
@@ -143,7 +143,7 @@ test "a state ask added without changing its words moves the ask to the state an
         if !asking {
           obj.remove("stateAsk") |> ignore
         }
-        { let __mbt_su_b_7378 : sfbase::Topic = topic; sfbase::Topic::{ value: Some(mbt_compat::MbtJson::Object(obj)), error: __mbt_su_b_7378.error, version: topic.version + (if asking { 1 } else { 0 }) } }
+        { let __mbt_su_b_7407 : sfbase::Topic = topic; sfbase::Topic::{ value: Some(mbt_compat::MbtJson::Object(obj)), error: __mbt_su_b_7407.error, version: topic.version + (if asking { 1 } else { 0 }) } }
       }
       Option::None => topic
     }
@@ -152,27 +152,27 @@ test "a state ask added without changing its words moves the ask to the state an
   let (before_view, before, _) = sfbase::view_of_chat(mbt_compat::opt_unwrap(src.v), r)
   let old = mbt_compat::opt_unwrap(before_view)
   let old_ask = sfbase::ask_rows_of(old, before)[0]
-  { let __mbt_aa_7379 = before[old_ask] is sfbase::Entry::Said(_); let __mbt_aa_7380 : String = "the ask was at its message"; if !(__mbt_aa_7379) { panic("assertion failed at chat_state_wbtest.mbt:137: " + __mbt_aa_7380) } }
+  { let __mbt_aa_7408 = before[old_ask] is sfbase::Entry::Said(_); let __mbt_aa_7409 : String = "the ask was at its message"; if !(__mbt_aa_7408) { panic("assertion failed at chat_state_wbtest.mbt:137: " + __mbt_aa_7409) } }
   let words = old.state
   active.set(true)
   t.draw()
   t.run_for(ui::move_most_ms)
   let (after_view, after, _) = sfbase::view_of_chat(mbt_compat::opt_unwrap(src.v), r)
   let current = mbt_compat::opt_unwrap(after_view)
-  { let __mbt_aa_7381 = current.state; let __mbt_aa_7382 = words; if !(__mbt_aa_7381 == __mbt_aa_7382) { panic("assert_eq failed at chat_state_wbtest.mbt:144") } }
+  { let __mbt_aa_7410 = current.state; let __mbt_aa_7411 = words; if !(__mbt_aa_7410 == __mbt_aa_7411) { panic("assert_eq failed at chat_state_wbtest.mbt:144") } }
   let new_ask = sfbase::ask_rows_of(current, after)[0]
-  { let __mbt_aa_7383 = after[new_ask] is .State(_, _, _); let __mbt_aa_7384 : String = "the ask moved to the state"; if !(__mbt_aa_7383) { panic("assertion failed at chat_state_wbtest.mbt:146: " + __mbt_aa_7384) } }
-  { let __mbt_aa_7385 = t.find(sffixture::need_state.2) is Some(_); if !(__mbt_aa_7385) { panic("assertion failed at chat_state_wbtest.mbt:147: expected true") } }
+  { let __mbt_aa_7412 = after[new_ask] is .State(_, _, _); let __mbt_aa_7413 : String = "the ask moved to the state"; if !(__mbt_aa_7412) { panic("assertion failed at chat_state_wbtest.mbt:146: " + __mbt_aa_7413) } }
+  { let __mbt_aa_7414 = t.find(sffixture::need_state.2) is Some(_); if !(__mbt_aa_7414) { panic("assertion failed at chat_state_wbtest.mbt:147: expected true") } }
   let (x, y) = mbt_compat::opt_unwrap(t.find_last("忽略"))
   t.tap(x, y)
   let made = named(calls, "decision.dismiss")
-  { let __mbt_aa_7386 = made.length(); let __mbt_aa_7387 = 1; if !(__mbt_aa_7386 == __mbt_aa_7387) { panic("assert_eq failed at chat_state_wbtest.mbt:151") } }
-  { let __mbt_aa_7388 = settings::number(Some(made[0].params), "seq"); let __mbt_aa_7389 = 12.0; if !(__mbt_aa_7388 == __mbt_aa_7389) { panic("assert_eq failed at chat_state_wbtest.mbt:152") } }
+  { let __mbt_aa_7415 = made.length(); let __mbt_aa_7416 = 1; if !(__mbt_aa_7415 == __mbt_aa_7416) { panic("assert_eq failed at chat_state_wbtest.mbt:151") } }
+  { let __mbt_aa_7417 = settings::number(Some(made[0].params), "seq"); let __mbt_aa_7418 = 12.0; if !(__mbt_aa_7417 == __mbt_aa_7418) { panic("assert_eq failed at chat_state_wbtest.mbt:152") } }
   active.set(false)
   t.draw()
   let (again_view, again, _) = sfbase::view_of_chat(mbt_compat::opt_unwrap(src.v), r)
   let after_dismiss = mbt_compat::opt_unwrap(again_view)
-  { let __mbt_aa_7390 = after_dismiss.state; let __mbt_aa_7391 = words; if !(__mbt_aa_7390 == __mbt_aa_7391) { panic("assert_eq failed at chat_state_wbtest.mbt:157") } }
+  { let __mbt_aa_7419 = after_dismiss.state; let __mbt_aa_7420 = words; if !(__mbt_aa_7419 == __mbt_aa_7420) { panic("assert_eq failed at chat_state_wbtest.mbt:157") } }
   let again_ask = sfbase::ask_rows_of(after_dismiss, again)[0]
-  { let __mbt_aa_7392 = again[again_ask] is sfbase::Entry::Said(_); let __mbt_aa_7393 : String = "the ask returned to its message"; if !(__mbt_aa_7392) { panic("assertion failed at chat_state_wbtest.mbt:159: " + __mbt_aa_7393) } }
+  { let __mbt_aa_7421 = again[again_ask] is sfbase::Entry::Said(_); let __mbt_aa_7422 : String = "the ask returned to its message"; if !(__mbt_aa_7421) { panic("assertion failed at chat_state_wbtest.mbt:159: " + __mbt_aa_7422) } }
 }

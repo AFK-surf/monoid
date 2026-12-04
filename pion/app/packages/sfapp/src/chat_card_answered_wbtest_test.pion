@@ -40,13 +40,13 @@ fn ca_open(screen : (String, Double, Double, Int), answered : signals::Signal[Bo
   let (_, w, h, platform) = screen
   new_run()
   let base = sffixture::fixture("chat")
-  let src : sfbase::Source = { let __mbt_su_b_3749 = base; let __mbt_su_f_3750 : (String, mbt_compat::MbtJson, (Result[mbt_compat::MbtJson, mbt_compat::MbtJson]) -> Unit) -> Unit = fn(name, params, done) {
+  let src : sfbase::Source = { let __mbt_su_b_3778 = base; let __mbt_su_f_3779 : (String, mbt_compat::MbtJson, (Result[mbt_compat::MbtJson, mbt_compat::MbtJson]) -> Unit) -> Unit = fn(name, params, done) {
     match name {
       "decision.answer" | "session.warm" | "client.focus" | "chat.place" | "draft.get" | "draft.put" =>
       done(Ok(mbt_compat::MbtJson::Object(mbt_compat::ordered_map_new())))
       _ => (base.call)(name, params, done)
     }
-  }; let __mbt_su_f_3751 : (String, mbt_compat::OrderedMap[String, mbt_compat::MbtJson]) -> sfbase::Topic = fn(name, params) {
+  }; let __mbt_su_f_3780 : (String, mbt_compat::OrderedMap[String, mbt_compat::MbtJson]) -> sfbase::Topic = fn(name, params) {
     let tp = base.topic(name, params).get().snapshot()
     guard name == "chat" && tp.value is Some(mbt_compat::MbtJson::Object(m)) else { return tp }
     let o = m.copy()
@@ -69,8 +69,8 @@ fn ca_open(screen : (String, Double, Double, Int), answered : signals::Signal[Bo
       all.push(sffixture::msg(13, "person", sffixture::by_person("林"), ca_answer, "刚刚", ({ let __mbt_pairs_66_90 : Array[(String, mbt_compat::MbtJson)] = [("mine", mbt_compat::MbtJson::True), ("said", mbt_compat::MbtJson::True)]; mbt_compat::ordered_map_from_array(__mbt_pairs_66_90) })))
     }
     o.set("messages", mbt_compat::MbtJson::Array(all))
-    { let __mbt_su_b_3752 : sfbase::Topic = tp; sfbase::Topic::{ value: Some(mbt_compat::MbtJson::Object(o)), error: __mbt_su_b_3752.error, version: tp.version + (if done { 1 } else { 0 }) } }
-  }; sfbase::Source::{ ..__mbt_su_b_3749, call: __mbt_su_f_3750, topic_read: __mbt_su_f_3751 } }
+    { let __mbt_su_b_3781 : sfbase::Topic = tp; sfbase::Topic::{ value: Some(mbt_compat::MbtJson::Object(o)), error: __mbt_su_b_3781.error, version: tp.version + (if done { 1 } else { 0 }) } }
+  }; sfbase::Source::{ ..__mbt_su_b_3778, call: __mbt_su_f_3779, topic_read: __mbt_su_f_3780 } }
   sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" })
   let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=w, h=h, platform=platform, loc="src/sfapp/chat_card_answered_wbtest.mbt:74:11-74:89@stillfail")
   t.set_rows_on_pixels(true)
@@ -153,22 +153,22 @@ test "an options card answered at the list's foot, rows on pixels, 小屏 and �
           t.run_for(cr_look_ms)
         }
         if post[0] is None || over[0] is None {
-          { let __mbt_aa_3754 = "\{screen.0}, its key \{key}: the post's words or the row over the card not drawn in the chat's list"; panic("abort: fail at chat_card_answered_wbtest.mbt:153: " + __mbt_aa_3754) }
+          { let __mbt_aa_3783 = "\{screen.0}, its key \{key}: the post's words or the row over the card not drawn in the chat's list"; panic("abort: fail at chat_card_answered_wbtest.mbt:153: " + __mbt_aa_3783) }
         }
         match ca_back(post) {
-          Some(w) => { let __mbt_aa_3755 = "\{screen.0}, its key \{key}: the post's words in the card's row, \{w}"; panic("abort: fail at chat_card_answered_wbtest.mbt:156: " + __mbt_aa_3755) }
+          Some(w) => { let __mbt_aa_3784 = "\{screen.0}, its key \{key}: the post's words in the card's row, \{w}"; panic("abort: fail at chat_card_answered_wbtest.mbt:156: " + __mbt_aa_3784) }
           Option::None => ()
         }
         match ca_back(over) {
-          Some(w) => { let __mbt_aa_3756 = "\{screen.0}, its key \{key}: the row over the card, \{w}"; panic("abort: fail at chat_card_answered_wbtest.mbt:160: " + __mbt_aa_3756) }
+          Some(w) => { let __mbt_aa_3785 = "\{screen.0}, its key \{key}: the row over the card, \{w}"; panic("abort: fail at chat_card_answered_wbtest.mbt:160: " + __mbt_aa_3785) }
           Option::None => ()
         }
         match ca_back(said) {
-          Some(w) => { let __mbt_aa_3757 = "\{screen.0}, its key \{key}: \{ca_said}, \{w}"; panic("abort: fail at chat_card_answered_wbtest.mbt:164: " + __mbt_aa_3757) }
+          Some(w) => { let __mbt_aa_3786 = "\{screen.0}, its key \{key}: \{ca_said}, \{w}"; panic("abort: fail at chat_card_answered_wbtest.mbt:164: " + __mbt_aa_3786) }
           Option::None => ()
         }
       }
-      _ => { { let __mbt_aa_3753 = "\{screen.0}: no option \{ca_answer}"; panic("abort: fail at chat_card_answered_wbtest.mbt:131: " + __mbt_aa_3753) } }
+      _ => { { let __mbt_aa_3782 = "\{screen.0}: no option \{ca_answer}"; panic("abort: fail at chat_card_answered_wbtest.mbt:131: " + __mbt_aa_3782) } }
     }
   }
 }

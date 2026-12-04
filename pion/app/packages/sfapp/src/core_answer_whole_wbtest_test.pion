@@ -56,5 +56,5 @@ test "a call's answer whose callback pushes a page and writes something else: wh
   t.post("core", "{\"id\":\{id},\"ok\":{}}")
   t.frame(ms=0.0)
   core::serve_end()
-  { let __mbt_aa_10108 = seen; let __mbt_aa_10109 = [(1, ""), (2, "cc")]; if !(__mbt_aa_10108 == __mbt_aa_10109) { panic("assert_eq failed at core_answer_whole_wbtest.mbt:44") } }
+  { let __mbt_aa_10137 = seen; let __mbt_aa_10138 = [(1, ""), (2, "cc")]; if !(__mbt_aa_10137 == __mbt_aa_10138) { panic("assert_eq failed at core_answer_whole_wbtest.mbt:44") } }
 }

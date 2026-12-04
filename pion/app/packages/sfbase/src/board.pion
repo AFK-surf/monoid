@@ -6,7 +6,7 @@
 // source_commit: f76cc3ed7f9c65321b85d57be777a3cfddb9205f
 // api_map_sha256: 5353ca3b09bc2d76765310b5aa04e253d1d8a1c44dfc9e7dcc0cf6f2b2b5599c
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
-// abi-sha256: 440511389acdf6367df42a37b944853832b399cd94e92b26998288ce740fb466
+// abi-sha256: 8d2625778ebebe6eb1dc0cc5c163aae42423cb824d9e16ca698579284b049aee
 
 import "hostapi"
 import "mbt_compat"
@@ -682,9 +682,36 @@ pub fn board_card_own(i : ChatItem) -> Bool {
 /// The chats of workspace `ws` the board shows: every one listed (as board_filter_of narrows them), the newest first,
 /// and a draft started whose chat the core does not list yet as that chat's card (under the key it is made under: the
 /// same card as its pending row and the station's row after it).
+/// Ordered project names for workspace `ws`'s board when grouped by project, straight from the core's
+/// `chats` (`groupBy: "project"`) view so column order matches the chat list's `host.collate` order.
+pub fn board_project_order(src : Source, ws : String) -> Array[String] {
+  let out : Array[String] = []
+  match chats_of_query(src, ws, board_list_query(src, ws)).0 {
+    Some(v) if v.grouped =>
+    { for d in v.days {
+      if d.group_kind == "project" {
+        match d.group_project {
+          Some(p) if p != "" && !out.contains(p) => out.push(p)
+          _ => ()
+        }
+      }
+    } }
+    _ => ()
+  }
+  out
+}
+
+///|
 pub fn board_items(src : Source, ws : String) -> Array[ChatItem] {
   let all : Array[ChatItem] = []
-  match chats_of_query(src, ws, board_list_query(src, ws)).0 {
+  let q = board_list_query(src, ws)
+  let view = match chats_of_query(src, ws, q).0 {
+    Some(v) => Some(v)
+    Option::None if q.group_by == "project" =>
+    chats_of_query(src, ws, ListQuery::{ ..q, group_by: "" }).0
+    Option::None => Option::None
+  }
+  match view {
     Some(v) =>
     { for d in v.days {
       for i in d.items {
@@ -816,7 +843,7 @@ pub fn set_board_chat_w(src : Source, w : Option[Double], save~ : Bool) -> Unit 
       if save {
         (src.call)(
           "prefs.set",
-          mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("sidebars", mbt_compat::MbtJson::Object(({ let __mbt_pairs_815_38 : Array[(String, mbt_compat::MbtJson)] = [(board_chat_key, mbt_compat::MbtJson::String(n.to_int().to_string()))]; mbt_compat::ordered_map_from_array(__mbt_pairs_815_38) })))])),
+          mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("sidebars", mbt_compat::MbtJson::Object(({ let __mbt_pairs_842_38 : Array[(String, mbt_compat::MbtJson)] = [(board_chat_key, mbt_compat::MbtJson::String(n.to_int().to_string()))]; mbt_compat::ordered_map_from_array(__mbt_pairs_842_38) })))])),
           answer_unread,
         )
       }
@@ -824,7 +851,7 @@ pub fn set_board_chat_w(src : Source, w : Option[Double], save~ : Bool) -> Unit 
     Option::None => {
       board_chat_w_here.set(Some(0.0))
       if save {
-        (src.call)("prefs.set", mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("sidebars", mbt_compat::MbtJson::Object(({ let __mbt_pairs_823_60 : Array[(String, mbt_compat::MbtJson)] = [(board_chat_key, mbt_compat::MbtJson::Null)]; mbt_compat::ordered_map_from_array(__mbt_pairs_823_60) })))])), answer_unread)
+        (src.call)("prefs.set", mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("sidebars", mbt_compat::MbtJson::Object(({ let __mbt_pairs_850_60 : Array[(String, mbt_compat::MbtJson)] = [(board_chat_key, mbt_compat::MbtJson::Null)]; mbt_compat::ordered_map_from_array(__mbt_pairs_850_60) })))])), answer_unread)
       }
     }
   }
@@ -836,7 +863,7 @@ pub fn set_board_chat_w(src : Source, w : Option[Double], save~ : Bool) -> Unit 
 fn board_whole_of(s : String) -> Option[Int] {
   guard mbt_compat::utf16_len(s) > 0 && mbt_compat::utf16_len(s) <= 4 else { return Option::None }
   let mut n = 0
-  { let __mbt_s_847 = s; let __mbt_sn_847 = mbt_compat::str_byte_len(__mbt_s_847); let mut __mbt_sp_847 = 0; while __mbt_sp_847 < __mbt_sn_847 { let (__mbt_ch_847, __mbt_spn_847) = mbt_compat::str_cursor_step(__mbt_s_847, __mbt_sp_847); __mbt_sp_847 = __mbt_spn_847; let c = __mbt_ch_847;
+  { let __mbt_s_874 = s; let __mbt_sn_874 = mbt_compat::str_byte_len(__mbt_s_874); let mut __mbt_sp_874 = 0; while __mbt_sp_874 < __mbt_sn_874 { let (__mbt_ch_874, __mbt_spn_874) = mbt_compat::str_cursor_step(__mbt_s_874, __mbt_sp_874); __mbt_sp_874 = __mbt_spn_874; let c = __mbt_ch_874;
     guard c >= '0' && c <= '9' else { return Option::None }
     n = n * 10 + (c.to_int() - '0'.to_int())
   } }

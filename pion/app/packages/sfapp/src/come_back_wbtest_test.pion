@@ -103,20 +103,20 @@ fn come_back_holds(centred : Bool, after : Double) -> Unit {
   let rest = ys[0]
   // (closing: up, each frame from the first it moved)
   for i in 2..=turn {
-    { let __mbt_aa_8237 = ys[i] < ys[i - 1]; let __mbt_aa_8238 : String = "\{centred} \{mbt_compat::double_to_string(after)}: closing at \{i}: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = ys; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_8237) { panic("assertion failed at come_back_wbtest.mbt:89: " + __mbt_aa_8238) } }
+    { let __mbt_aa_8266 = ys[i] < ys[i - 1]; let __mbt_aa_8267 : String = "\{centred} \{mbt_compat::double_to_string(after)}: closing at \{i}: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = ys; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_8266) { panic("assertion failed at come_back_wbtest.mbt:89: " + __mbt_aa_8267) } }
   }
   // (called back: up a little more first, from as fast as it went; not still, not down at once)
-  { let __mbt_aa_8239 = ys[turn + 1] < ys[turn]; let __mbt_aa_8240 : String = "\{centred} \{mbt_compat::double_to_string(after)}: on from its speed as it is called back: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = ys; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_8239) { panic("assertion failed at come_back_wbtest.mbt:92: " + __mbt_aa_8240) } }
+  { let __mbt_aa_8268 = ys[turn + 1] < ys[turn]; let __mbt_aa_8269 : String = "\{centred} \{mbt_compat::double_to_string(after)}: on from its speed as it is called back: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = ys; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_8268) { panic("assertion failed at come_back_wbtest.mbt:92: " + __mbt_aa_8269) } }
   // (then down to where it stood, never up again)
   let mut down = false
   for i in (turn + 2)..<ys.length() {
     if ys[i] > ys[i - 1] {
       down = true
     } else {
-      { let __mbt_aa_8241 = !down || ys[i] == ys[i - 1]; let __mbt_aa_8242 : String = "\{centred} \{mbt_compat::double_to_string(after)}: up again at \{i}: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = ys; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_8241) { panic("assertion failed at come_back_wbtest.mbt:99: " + __mbt_aa_8242) } }
+      { let __mbt_aa_8270 = !down || ys[i] == ys[i - 1]; let __mbt_aa_8271 : String = "\{centred} \{mbt_compat::double_to_string(after)}: up again at \{i}: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = ys; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_8270) { panic("assertion failed at come_back_wbtest.mbt:99: " + __mbt_aa_8271) } }
     }
   }
-  { let __mbt_aa_8243 = ys[ys.length() - 1]; let __mbt_aa_8244 = rest; if !(__mbt_aa_8243 == __mbt_aa_8244) { panic("assert_eq failed at come_back_wbtest.mbt:102") } }
+  { let __mbt_aa_8272 = ys[ys.length() - 1]; let __mbt_aa_8273 = rest; if !(__mbt_aa_8272 == __mbt_aa_8273) { panic("assert_eq failed at come_back_wbtest.mbt:102") } }
 }
 
 ///|
@@ -172,7 +172,7 @@ test "a show's node called back: where its way has it at each moment the same ho
   for after in [come_back_frame_ms, come_back_close_ms() / 2.0, come_back_close_ms() * come_back_late] {
     let walked = come_back_at(after, moments, true)
     let jumped = come_back_at(after, moments, false)
-    { let __mbt_aa_8245 = walked; let __mbt_aa_8246 = jumped; let __mbt_aa_8247 : String = "called back \{mbt_compat::double_to_string(after)} on"; if !(__mbt_aa_8245 == __mbt_aa_8246) { panic("assert_eq failed at come_back_wbtest.mbt:158" + ": " + __mbt_aa_8247) } }
+    { let __mbt_aa_8274 = walked; let __mbt_aa_8275 = jumped; let __mbt_aa_8276 : String = "called back \{mbt_compat::double_to_string(after)} on"; if !(__mbt_aa_8274 == __mbt_aa_8275) { panic("assert_eq failed at come_back_wbtest.mbt:158" + ": " + __mbt_aa_8276) } }
   }
 }
 
@@ -221,7 +221,7 @@ fn hung_at_turn(ys : Array[Double], ms : Double) -> Double {
 /// Hanging at its turn as `ys` (on frames `ms` apart) has it, called `what`: none, frames still as long as turn_hung_ms.
 fn assert_not_hung(ys : Array[Double], ms : Double, what : String) -> Unit {
   let hung = hung_at_turn(ys, ms)
-  { let __mbt_aa_8248 = hung + 0.01 < turn_hung_ms; let __mbt_aa_8249 : String = "\{what}: still \{mbt_compat::double_to_string(hung)} ms at its turn: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = ys; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_8248) { panic("assertion failed at come_back_wbtest.mbt:207: " + __mbt_aa_8249) } }
+  { let __mbt_aa_8277 = hung + 0.01 < turn_hung_ms; let __mbt_aa_8278 : String = "\{what}: still \{mbt_compat::double_to_string(hung)} ms at its turn: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = ys; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_8277) { panic("assertion failed at come_back_wbtest.mbt:207: " + __mbt_aa_8278) } }
 }
 
 ///|
@@ -231,7 +231,7 @@ test "a show's node called back as it closes its room: never hanging near still 
       let (ys, turn) = come_back_walk(false, after, ms=ms)
       let v = (ys[turn] - ys[turn - 1]) / ms
       if v.abs() > turn_judged_from {
-        assert_not_hung(({ let __mbt_sl_8250 = ys; mbt_compat::array_slice_clamp(__mbt_sl_8250, turn, __mbt_sl_8250.length()) }), ms, "called back \{mbt_compat::double_to_string(after)} ms on, frames \{mbt_compat::double_to_string(ms)} ms apart")
+        assert_not_hung(({ let __mbt_sl_8279 = ys; mbt_compat::array_slice_clamp(__mbt_sl_8279, turn, __mbt_sl_8279.length()) }), ms, "called back \{mbt_compat::double_to_string(after)} ms on, frames \{mbt_compat::double_to_string(ms)} ms apart")
       }
     }
   }

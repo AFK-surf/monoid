@@ -75,7 +75,7 @@ fn chat_corners(w : Double, h : Double, scale : Double) -> Int {
   }
   // the pictures' frames, as they cut each picture once it is in
   let pictures = mbt_compat::arr_filter(t.drawn_instances(), fn(a) { a[5] == 4.0 && a[24] >= 10.0 && a[2] > 40.0 })
-  { let __mbt_aa_15159 = pictures.length() > 0; let __mbt_aa_15160 : String = "no picture whole in its frame"; if !(__mbt_aa_15159) { panic("assertion failed at image_corners_chat_wbtest.mbt:82: " + __mbt_aa_15160) } }
+  { let __mbt_aa_15188 = pictures.length() > 0; let __mbt_aa_15189 : String = "no picture whole in its frame"; if !(__mbt_aa_15188) { panic("assertion failed at image_corners_chat_wbtest.mbt:82: " + __mbt_aa_15189) } }
   let side = 16.0
   let n = (side * scale).to_int()
   let mut bad = 0
@@ -125,5 +125,5 @@ fn chat_corners(w : Double, h : Double, scale : Double) -> Int {
 test "the chat's pictures coming in never show past their frames' rounded corners" {
   let small = chat_corners(390.0, 844.0, 3.25)
   let medium = chat_corners(690.0, 763.0, 3.25)
-  { let __mbt_aa_15161 = (small, medium); let __mbt_aa_15162 = (0, 0); if !(__mbt_aa_15161 == __mbt_aa_15162) { panic("assert_eq failed at image_corners_chat_wbtest.mbt:134") } }
+  { let __mbt_aa_15190 = (small, medium); let __mbt_aa_15191 = (0, 0); if !(__mbt_aa_15190 == __mbt_aa_15191) { panic("assert_eq failed at image_corners_chat_wbtest.mbt:134") } }
 }

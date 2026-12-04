@@ -665,9 +665,36 @@ pub fn board_card_own(i : ChatItem) -> Bool {
 /// The chats of workspace `ws` the board shows: every one listed (as board_filter_of narrows them), the newest first,
 /// and a draft started whose chat the core does not list yet as that chat's card (under the key it is made under: the
 /// same card as its pending row and the station's row after it).
+/// Ordered project names for workspace `ws`'s board when grouped by project, straight from the core's
+/// `chats` (`groupBy: "project"`) view so column order matches the chat list's `host.collate` order.
+pub fn board_project_order(src : Source, ws : String) -> Array[String] {
+  let out : Array[String] = []
+  match chats_of_query(src, ws, board_list_query(src, ws)).0 {
+    Some(v) if v.grouped =>
+      for d in v.days {
+        if d.group_kind == "project" {
+          match d.group_project {
+            Some(p) if p != "" && !out.contains(p) => out.push(p)
+            _ => ()
+          }
+        }
+      }
+    _ => ()
+  }
+  out
+}
+
+///|
 pub fn board_items(src : Source, ws : String) -> Array[ChatItem] {
   let all : Array[ChatItem] = []
-  match chats_of_query(src, ws, board_list_query(src, ws)).0 {
+  let q = board_list_query(src, ws)
+  let view = match chats_of_query(src, ws, q).0 {
+    Some(v) => Some(v)
+    None if q.group_by == "project" =>
+      chats_of_query(src, ws, { ..q, group_by: "" }).0
+    None => None
+  }
+  match view {
     Some(v) =>
       for d in v.days {
         for i in d.items {

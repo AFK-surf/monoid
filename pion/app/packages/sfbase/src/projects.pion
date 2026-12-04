@@ -6,7 +6,7 @@
 // source_commit: f76cc3ed7f9c65321b85d57be777a3cfddb9205f
 // api_map_sha256: 5353ca3b09bc2d76765310b5aa04e253d1d8a1c44dfc9e7dcc0cf6f2b2b5599c
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
-// abi-sha256: 440511389acdf6367df42a37b944853832b399cd94e92b26998288ce740fb466
+// abi-sha256: 8d2625778ebebe6eb1dc0cc5c163aae42423cb824d9e16ca698579284b049aee
 
 import "mbt_compat"
 import "settings"
@@ -417,7 +417,8 @@ pub fn pane_scroll_key(src : Source, ws : String, filter : String) -> String {
 }
 
 ///|
-/// Active `ListQuery` for workspace `ws`'s board view (inherits unread/project/tag filters without `groupBy`).
+/// Active `ListQuery` for workspace `ws`'s board view (inherits unread/project/tag filters, and requests
+/// `groupBy: "project"` when the board is grouped by project so column ordering matches the chat list's collator).
 pub fn board_list_query(src : Source, ws : String) -> ListQuery {
   let filter = board_filter_of(src, ws)
   if projects_cap(src, ws) != On {
@@ -425,7 +426,7 @@ pub fn board_list_query(src : Source, ws : String) -> ListQuery {
   }
   ListQuery::{
     filter: filter,
-    group_by: "",
+    group_by: if board_group_of(src, ws) == "project" { "project" } else { "" },
     project: project_filter_of(ws),
     tag: tag_filter_of(ws),
     unread: unread_filter_of(ws),
@@ -444,7 +445,7 @@ pub fn board_list_query(src : Source, ws : String) -> ListQuery {
 ///|
 fn utf8_byte_len(s : String) -> Int {
   let mut n = 0
-  { let __mbt_s_451 = s; let __mbt_sn_451 = mbt_compat::str_byte_len(__mbt_s_451); let mut __mbt_sp_451 = 0; while __mbt_sp_451 < __mbt_sn_451 { let (__mbt_ch_451, __mbt_spn_451) = mbt_compat::str_cursor_step(__mbt_s_451, __mbt_sp_451); __mbt_sp_451 = __mbt_spn_451; let c = __mbt_ch_451;
+  { let __mbt_s_452 = s; let __mbt_sn_452 = mbt_compat::str_byte_len(__mbt_s_452); let mut __mbt_sp_452 = 0; while __mbt_sp_452 < __mbt_sn_452 { let (__mbt_ch_452, __mbt_spn_452) = mbt_compat::str_cursor_step(__mbt_s_452, __mbt_sp_452); __mbt_sp_452 = __mbt_spn_452; let c = __mbt_ch_452;
     let cp = c.to_int()
     if cp <= 0x7F {
       n += 1
@@ -461,7 +462,7 @@ fn utf8_byte_len(s : String) -> Int {
 
 ///|
 fn collapse_state_encode_str(def : Bool, exc : Array[String]) -> String {
-  mbt_compat::MbtJson::Object(({ let __mbt_pairs_449_16 : Array[(String, mbt_compat::MbtJson)] = [("d", (if def { mbt_compat::MbtJson::True } else { mbt_compat::MbtJson::False })), ("x", mbt_compat::MbtJson::Array(mbt_compat::arr_map(exc, mbt_compat::MbtJson::string)))]; mbt_compat::ordered_map_from_array(__mbt_pairs_449_16) })).stringify()
+  mbt_compat::MbtJson::Object(({ let __mbt_pairs_450_16 : Array[(String, mbt_compat::MbtJson)] = [("d", (if def { mbt_compat::MbtJson::True } else { mbt_compat::MbtJson::False })), ("x", mbt_compat::MbtJson::Array(mbt_compat::arr_map(exc, mbt_compat::MbtJson::string)))]; mbt_compat::ordered_map_from_array(__mbt_pairs_450_16) })).stringify()
 }
 
 ///|
@@ -574,7 +575,7 @@ fn collapse_state_has_exc(st : CollapseState, group_key : String) -> Bool {
 fn flush_group_collapse(src : Source, ws : String, state : CollapseState, run_id : Int) -> Unit {
   group_collapse_inflight.set(ws, true)
   let patch_val = encode_group_collapsed(state)
-  let body = mbt_compat::MbtJson::Object(({ let __mbt_pairs_564_27 : Array[(String, mbt_compat::MbtJson)] = [("groupCollapsed", mbt_compat::MbtJson::Object(({ let __mbt_pairs_564_60 : Array[(String, mbt_compat::MbtJson)] = [(ws, patch_val)]; mbt_compat::ordered_map_from_array(__mbt_pairs_564_60) })))]; mbt_compat::ordered_map_from_array(__mbt_pairs_564_27) }))
+  let body = mbt_compat::MbtJson::Object(({ let __mbt_pairs_565_27 : Array[(String, mbt_compat::MbtJson)] = [("groupCollapsed", mbt_compat::MbtJson::Object(({ let __mbt_pairs_565_60 : Array[(String, mbt_compat::MbtJson)] = [(ws, patch_val)]; mbt_compat::ordered_map_from_array(__mbt_pairs_565_60) })))]; mbt_compat::ordered_map_from_array(__mbt_pairs_565_27) }))
   (src.call)("prefs.set", body, fn(res) {
     if group_collapse_run_seq.v != run_id {
       return
@@ -766,7 +767,7 @@ pub fn trigger_all_groups_collapse(src : Source, ws : String, collapsed : Bool) 
 ///|
 /// True if `s` contains `,` or ASCII control characters (`0x00..=0x1f`, `0x7f`).
 pub fn has_forbidden_class_chars(s : String) -> Bool {
-  { let __mbt_s_776 = s; let __mbt_sn_776 = mbt_compat::str_byte_len(__mbt_s_776); let mut __mbt_sp_776 = 0; while __mbt_sp_776 < __mbt_sn_776 { let (__mbt_ch_776, __mbt_spn_776) = mbt_compat::str_cursor_step(__mbt_s_776, __mbt_sp_776); __mbt_sp_776 = __mbt_spn_776; let ch = __mbt_ch_776;
+  { let __mbt_s_777 = s; let __mbt_sn_777 = mbt_compat::str_byte_len(__mbt_s_777); let mut __mbt_sp_777 = 0; while __mbt_sp_777 < __mbt_sn_777 { let (__mbt_ch_777, __mbt_spn_777) = mbt_compat::str_cursor_step(__mbt_s_777, __mbt_sp_777); __mbt_sp_777 = __mbt_spn_777; let ch = __mbt_ch_777;
     let cp = ch.to_int()
     if cp == 44 || cp <= 0x1f || cp == 0x7f {
       return true
@@ -2278,7 +2279,7 @@ pub fn preset_set_project(src : Source, scope_ : String, preset_id : String, pro
       Ok(valid) => mbt_compat::MbtJson::String(valid)
     }
   }
-  let body = mbt_compat::MbtJson::Object(({ let __mbt_pairs_2291_27 : Array[(String, mbt_compat::MbtJson)] = [("scope", mbt_compat::MbtJson::String(scope_)), ("presetId", mbt_compat::MbtJson::String(preset_id)), ("project", proj_json)]; mbt_compat::ordered_map_from_array(__mbt_pairs_2291_27) }))
+  let body = mbt_compat::MbtJson::Object(({ let __mbt_pairs_2292_27 : Array[(String, mbt_compat::MbtJson)] = [("scope", mbt_compat::MbtJson::String(scope_)), ("presetId", mbt_compat::MbtJson::String(preset_id)), ("project", proj_json)]; mbt_compat::ordered_map_from_array(__mbt_pairs_2292_27) }))
   (src.call)("preset.setProject", body, fn(res) {
     match res {
       Ok(v) => {
@@ -2404,7 +2405,7 @@ pub fn project_rename(src : Source, scope_ : String, from : String, to : String,
     }
     Ok(v) => v
   }
-  let body = mbt_compat::MbtJson::Object(({ let __mbt_pairs_2431_27 : Array[(String, mbt_compat::MbtJson)] = [("scope", mbt_compat::MbtJson::String(scope_)), ("from", mbt_compat::MbtJson::String(from)), ("to", mbt_compat::MbtJson::String(valid_to))]; mbt_compat::ordered_map_from_array(__mbt_pairs_2431_27) }))
+  let body = mbt_compat::MbtJson::Object(({ let __mbt_pairs_2432_27 : Array[(String, mbt_compat::MbtJson)] = [("scope", mbt_compat::MbtJson::String(scope_)), ("from", mbt_compat::MbtJson::String(from)), ("to", mbt_compat::MbtJson::String(valid_to))]; mbt_compat::ordered_map_from_array(__mbt_pairs_2432_27) }))
   (src.call)("project.rename", body, fn(res) {
     match res {
       Ok(v) => on_done(parse_mutation_ok(v))
@@ -2430,7 +2431,7 @@ pub fn project_merge(src : Source, scope_ : String, from : String, to : String, 
       Ok(v) => v
     }
   }
-  let body = mbt_compat::MbtJson::Object(({ let __mbt_pairs_2465_27 : Array[(String, mbt_compat::MbtJson)] = [("scope", mbt_compat::MbtJson::String(scope_)), ("from", mbt_compat::MbtJson::String(from)), ("to", mbt_compat::MbtJson::String(valid_to))]; mbt_compat::ordered_map_from_array(__mbt_pairs_2465_27) }))
+  let body = mbt_compat::MbtJson::Object(({ let __mbt_pairs_2466_27 : Array[(String, mbt_compat::MbtJson)] = [("scope", mbt_compat::MbtJson::String(scope_)), ("from", mbt_compat::MbtJson::String(from)), ("to", mbt_compat::MbtJson::String(valid_to))]; mbt_compat::ordered_map_from_array(__mbt_pairs_2466_27) }))
   (src.call)("project.merge", body, fn(res) {
     match res {
       Ok(v) => on_done(parse_mutation_ok(v))

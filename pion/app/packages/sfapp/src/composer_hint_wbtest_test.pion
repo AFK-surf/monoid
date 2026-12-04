@@ -62,9 +62,9 @@ fn hint_watch(t : ui::Tester, hint : String, ms : Double) -> Array[(Double, Doub
 ///|
 /// The hint shown from where it was before it was hidden only: nowhere else in any frame, and there at the end.
 fn assert_hint_still(seen : Array[(Double, Double)], at : (Double, Double)) -> Unit {
-  { let __mbt_aa_8671 = seen.length() > 0; let __mbt_aa_8672 : String = "the hint never came back"; if !(__mbt_aa_8671) { panic("assertion failed at composer_hint_wbtest.mbt:50: " + __mbt_aa_8672) } }
+  { let __mbt_aa_8700 = seen.length() > 0; let __mbt_aa_8701 : String = "the hint never came back"; if !(__mbt_aa_8700) { panic("assertion failed at composer_hint_wbtest.mbt:50: " + __mbt_aa_8701) } }
   for s in seen {
-    { let __mbt_aa_8673 = (s.0 - at.0).abs() < 0.5 && (s.1 - at.1).abs() < 0.5; let __mbt_aa_8674 : String = "the hint at \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = s; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1))]) })}, not \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = at; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1))]) })}: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = seen; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push({ let __mbt_dbg_t_1 = __mbt_dbg_a_0[__mbt_dbg_i_0]; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.1))]) }); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_8673) { panic("assertion failed at composer_hint_wbtest.mbt:52: " + __mbt_aa_8674) } }
+    { let __mbt_aa_8702 = (s.0 - at.0).abs() < 0.5 && (s.1 - at.1).abs() < 0.5; let __mbt_aa_8703 : String = "the hint at \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = s; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1))]) })}, not \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = at; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1))]) })}: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = seen; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push({ let __mbt_dbg_t_1 = __mbt_dbg_a_0[__mbt_dbg_i_0]; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.1))]) }); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_8702) { panic("assertion failed at composer_hint_wbtest.mbt:52: " + __mbt_aa_8703) } }
   }
 }
 
@@ -76,8 +76,8 @@ test "desk composer: its hint gone as its field takes the cursor, back once it i
     t.draw()
     // (the cursor in it as it is first drawn, the keyboard at hand): not shown; let go of, a capsule, it is (saying
     // which key brings the cursor back: what it says then, the only words in it)
-    { let __mbt_aa_8675 = composer_focused(); if !(__mbt_aa_8675) { panic("assertion failed at composer_hint_wbtest.mbt:64: expected true") } }
-    { let __mbt_aa_8676 = hint_shown_at(t, "发消息"); if !(__mbt_aa_8676 == Option::None) { panic("assert_eq failed at composer_hint_wbtest.mbt:65") } }
+    { let __mbt_aa_8704 = composer_focused(); if !(__mbt_aa_8704) { panic("assertion failed at composer_hint_wbtest.mbt:64: expected true") } }
+    { let __mbt_aa_8705 = hint_shown_at(t, "发消息"); if !(__mbt_aa_8705 == Option::None) { panic("assert_eq failed at composer_hint_wbtest.mbt:65") } }
     t.ctx().blur()
     let rest = sfpages::let_go_ms + ui::move_most_ms + sf::hint_back_ms
     hint_watch(t, "发消息", rest) |> ignore
@@ -85,15 +85,15 @@ test "desk composer: its hint gone as its field takes the cursor, back once it i
     let at = mbt_compat::opt_unwrap(hint_shown_at(t, hint))
     let (x, y) = mbt_compat::opt_unwrap(t.find(hint))
     t.tap(x, y)
-    { let __mbt_aa_8677 = composer_focused(); if !(__mbt_aa_8677) { panic("assertion failed at composer_hint_wbtest.mbt:73: expected true") } }
+    { let __mbt_aa_8706 = composer_focused(); if !(__mbt_aa_8706) { panic("assertion failed at composer_hint_wbtest.mbt:73: expected true") } }
     // opened to a box with the cursor in it: not shown at all, in any frame
     let opened = hint_watch(t, "发消息", ui::move_most_ms + sf::hint_back_ms)
-    { let __mbt_aa_8678 = opened; if !(__mbt_aa_8678 == []) { panic("assert_eq failed at composer_hint_wbtest.mbt:76") } }
+    { let __mbt_aa_8707 = opened; if !(__mbt_aa_8707 == []) { panic("assert_eq failed at composer_hint_wbtest.mbt:76") } }
     // let go of: a box a moment longer, then a capsule again; the hint only once it is one, where it was
     t.ctx().blur()
     let shut = hint_watch(t, hint, rest)
     assert_hint_still(shut, at)
-    { let __mbt_aa_8679 = hint_shown_at(t, hint) is Some(_); if !(__mbt_aa_8679) { panic("assertion failed at composer_hint_wbtest.mbt:81: expected true") } }
+    { let __mbt_aa_8708 = hint_shown_at(t, hint) is Some(_); if !(__mbt_aa_8708) { panic("assertion failed at composer_hint_wbtest.mbt:81: expected true") } }
   })
 }
 
@@ -106,7 +106,7 @@ test "a phone's composer: its hint gone as its field takes the cursor, back once
     let at = mbt_compat::opt_unwrap(hint_shown_at(t, "发消息"))
     t.tap_text("发消息")
     let opened = hint_watch(t, "发消息", ui::move_most_ms + sf::hint_back_ms)
-    { let __mbt_aa_8680 = opened; if !(__mbt_aa_8680 == []) { panic("assert_eq failed at composer_hint_wbtest.mbt:94") } }
+    { let __mbt_aa_8709 = opened; if !(__mbt_aa_8709 == []) { panic("assert_eq failed at composer_hint_wbtest.mbt:94") } }
     t.ctx().blur()
     // (a box a moment longer, then a capsule again, as on a computer)
     let shut = hint_watch(t, "发消息", sfpages::let_go_ms + ui::move_most_ms + sf::hint_back_ms)
@@ -140,8 +140,8 @@ test "a phone's composer opened by a tap keeps its ＋ and send whole on their w
     while t.time() < until {
       let (px, py) = t.locate("icon:plus")[0]
       let (sx, sy) = t.locate("icon:arrow-up")[0]
-      { let __mbt_aa_8681 = drawn_whole_at(t, px, py, side / 2.0); let __mbt_aa_8682 : String = "＋ cut at \{mbt_compat::double_to_string(t.time())}"; if !(__mbt_aa_8681) { panic("assertion failed at composer_hint_wbtest.mbt:128: " + __mbt_aa_8682) } }
-      { let __mbt_aa_8683 = drawn_whole_at(t, sx, sy, side / 2.0 + 1.0); let __mbt_aa_8684 : String = "send cut at \{mbt_compat::double_to_string(t.time())}"; if !(__mbt_aa_8683) { panic("assertion failed at composer_hint_wbtest.mbt:129: " + __mbt_aa_8684) } }
+      { let __mbt_aa_8710 = drawn_whole_at(t, px, py, side / 2.0); let __mbt_aa_8711 : String = "＋ cut at \{mbt_compat::double_to_string(t.time())}"; if !(__mbt_aa_8710) { panic("assertion failed at composer_hint_wbtest.mbt:128: " + __mbt_aa_8711) } }
+      { let __mbt_aa_8712 = drawn_whole_at(t, sx, sy, side / 2.0 + 1.0); let __mbt_aa_8713 : String = "send cut at \{mbt_compat::double_to_string(t.time())}"; if !(__mbt_aa_8712) { panic("assertion failed at composer_hint_wbtest.mbt:129: " + __mbt_aa_8713) } }
       t.frame()
     }
   })
@@ -167,5 +167,5 @@ test "大屏: what the composer's field says while empty changing fades by its p
     }
   }
   // (the frame after the words it says are swapped, the fade in told there, at most: none of the fade's other frames)
-  { let __mbt_aa_8685 = built.length() <= 1; let __mbt_aa_8686 : String = "built by the fade: " + built.join("; "); if !(__mbt_aa_8685) { panic("assertion failed at composer_hint_wbtest.mbt:155: " + __mbt_aa_8686) } }
+  { let __mbt_aa_8714 = built.length() <= 1; let __mbt_aa_8715 : String = "built by the fade: " + built.join("; "); if !(__mbt_aa_8714) { panic("assertion failed at composer_hint_wbtest.mbt:155: " + __mbt_aa_8715) } }
 }

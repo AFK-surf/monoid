@@ -29,7 +29,7 @@ fn width_known_case(w : Double, platform : Int, home : String) -> Bool {
 ///|
 test "the window tree made with no width yet, then its frames: Home drawn by the shell for the width given (a phone's and a desktop's)" {
   // (Home as each draws it: the phone's its workspace's name at its top; the desktop's 新建对话 beside the sidebar)
-  { let __mbt_aa_35086 = (width_known_case(390.0, 2, "星火工作室"), width_known_case(1280.0, 0, "新建对话")); let __mbt_aa_35087 = (true, true); if !(__mbt_aa_35086 == __mbt_aa_35087) { panic("assert_eq failed at width_known_wbtest.mbt:19") } }
+  { let __mbt_aa_35115 = (width_known_case(390.0, 2, "星火工作室"), width_known_case(1280.0, 0, "新建对话")); let __mbt_aa_35116 = (true, true); if !(__mbt_aa_35115 == __mbt_aa_35116) { panic("assert_eq failed at width_known_wbtest.mbt:19") } }
 }
 
 ///|
@@ -48,5 +48,5 @@ fn width_none_case(w : Double, platform : Int, home : String) -> (Bool, Bool) {
 
 ///|
 test "a window 0 wide, its frames drawn so, then made as wide as a phone's or a desktop's: Home drawn once it has a width" {
-  { let __mbt_aa_35088 = (width_none_case(390.0, 2, "星火工作室"), width_none_case(1280.0, 0, "新建对话")); let __mbt_aa_35089 = ((false, true), (false, true)); if !(__mbt_aa_35088 == __mbt_aa_35089) { panic("assert_eq failed at width_known_wbtest.mbt:38") } }
+  { let __mbt_aa_35117 = (width_none_case(390.0, 2, "星火工作室"), width_none_case(1280.0, 0, "新建对话")); let __mbt_aa_35118 = ((false, true), (false, true)); if !(__mbt_aa_35117 == __mbt_aa_35118) { panic("assert_eq failed at width_known_wbtest.mbt:38") } }
 }

@@ -25,7 +25,7 @@ test "a row's mark comes as the core says its chat needs handling (需要处理)
   let changes = signals::signal(0)
   let base = sffixture::fixture("home")
   let first_id = mbt_compat::ref_new("")
-  let src : sfbase::Source = { let __mbt_su_b_25951 : sfbase::Source = base; sfbase::Source::{ topic_read: fn(name, params) {
+  let src : sfbase::Source = { let __mbt_su_b_25980 : sfbase::Source = base; sfbase::Source::{ topic_read: fn(name, params) {
     let tp = base.topic(name, params).get().snapshot()
     guard name == "chats" && tp.value is Some(mbt_compat::MbtJson::Object(v)) else { return tp }
     let days = settings::items(tp.value, "days").copy()
@@ -43,8 +43,8 @@ test "a row's mark comes as the core says its chat needs handling (需要处理)
     days[0] = mbt_compat::MbtJson::Object(d)
     let o = v.copy()
     o.set("days", mbt_compat::MbtJson::Array(days))
-    { let __mbt_su_b_25952 : sfbase::Topic = tp; sfbase::Topic::{ value: Some(mbt_compat::MbtJson::Object(o)), error: __mbt_su_b_25952.error, version: tp.version + changes.get() } }
-  }, topic_key: __mbt_su_b_25951.topic_key, topic_keyed: __mbt_su_b_25951.topic_keyed, topic_scope: __mbt_su_b_25951.topic_scope, topic_alive: __mbt_su_b_25951.topic_alive, topic_lease_own: __mbt_su_b_25951.topic_lease_own, waits: __mbt_su_b_25951.waits, generation: __mbt_su_b_25951.generation, call: __mbt_su_b_25951.call, call_bytes: __mbt_su_b_25951.call_bytes, read_bytes: __mbt_su_b_25951.read_bytes, read_going: __mbt_su_b_25951.read_going, stream: __mbt_su_b_25951.stream, cancel: __mbt_su_b_25951.cancel, sign_in: __mbt_su_b_25951.sign_in, signing_in: __mbt_su_b_25951.signing_in, sign_in_step: __mbt_su_b_25951.sign_in_step, picture: __mbt_su_b_25951.picture, picture_waits: __mbt_su_b_25951.picture_waits, fatal: __mbt_su_b_25951.fatal, file: __mbt_su_b_25951.file, poster: __mbt_su_b_25951.poster, draft_picture: __mbt_su_b_25951.draft_picture, images: __mbt_su_b_25951.images, now: __mbt_su_b_25951.now, leave: __mbt_su_b_25951.leave, release: __mbt_su_b_25951.release, refresh: __mbt_su_b_25951.refresh, read_only: __mbt_su_b_25951.read_only, reads_ahead: __mbt_su_b_25951.reads_ahead, asks_devices: __mbt_su_b_25951.asks_devices, asks_outline: __mbt_su_b_25951.asks_outline, switches_ahead: __mbt_su_b_25951.switches_ahead, asks_station_updates: __mbt_su_b_25951.asks_station_updates, asks_station_move: __mbt_su_b_25951.asks_station_move, asks_station_workspaces: __mbt_su_b_25951.asks_station_workspaces, asks_terminals: __mbt_su_b_25951.asks_terminals, asks_agent_rates: __mbt_su_b_25951.asks_agent_rates, swr_views: __mbt_su_b_25951.swr_views, gates_opens: __mbt_su_b_25951.gates_opens } }
+    { let __mbt_su_b_25981 : sfbase::Topic = tp; sfbase::Topic::{ value: Some(mbt_compat::MbtJson::Object(o)), error: __mbt_su_b_25981.error, version: tp.version + changes.get() } }
+  }, topic_key: __mbt_su_b_25980.topic_key, topic_keyed: __mbt_su_b_25980.topic_keyed, topic_scope: __mbt_su_b_25980.topic_scope, topic_alive: __mbt_su_b_25980.topic_alive, topic_lease_own: __mbt_su_b_25980.topic_lease_own, waits: __mbt_su_b_25980.waits, generation: __mbt_su_b_25980.generation, call: __mbt_su_b_25980.call, call_bytes: __mbt_su_b_25980.call_bytes, read_bytes: __mbt_su_b_25980.read_bytes, read_going: __mbt_su_b_25980.read_going, stream: __mbt_su_b_25980.stream, cancel: __mbt_su_b_25980.cancel, sign_in: __mbt_su_b_25980.sign_in, signing_in: __mbt_su_b_25980.signing_in, sign_in_step: __mbt_su_b_25980.sign_in_step, picture: __mbt_su_b_25980.picture, picture_waits: __mbt_su_b_25980.picture_waits, fatal: __mbt_su_b_25980.fatal, file: __mbt_su_b_25980.file, poster: __mbt_su_b_25980.poster, draft_picture: __mbt_su_b_25980.draft_picture, images: __mbt_su_b_25980.images, now: __mbt_su_b_25980.now, leave: __mbt_su_b_25980.leave, release: __mbt_su_b_25980.release, refresh: __mbt_su_b_25980.refresh, read_only: __mbt_su_b_25980.read_only, reads_ahead: __mbt_su_b_25980.reads_ahead, asks_devices: __mbt_su_b_25980.asks_devices, asks_outline: __mbt_su_b_25980.asks_outline, switches_ahead: __mbt_su_b_25980.switches_ahead, asks_station_updates: __mbt_su_b_25980.asks_station_updates, asks_station_move: __mbt_su_b_25980.asks_station_move, asks_station_workspaces: __mbt_su_b_25980.asks_station_workspaces, asks_terminals: __mbt_su_b_25980.asks_terminals, asks_agent_rates: __mbt_su_b_25980.asks_agent_rates, swr_views: __mbt_su_b_25980.swr_views, gates_opens: __mbt_su_b_25980.gates_opens } }
   let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=390.0, h=844.0, platform=2, loc="src/sfapp/row_mark_wbtest.mbt:34:11-34:100@stillfail")
   t.run_for(ui::move_most_ms)
   let alerts = fn() { mbt_compat::arr_filter(t.all(.Image), fn(s) { s.label == "需要处理" }).length() }
@@ -53,12 +53,12 @@ test "a row's mark comes as the core says its chat needs handling (需要处理)
   changes.set(1)
   t.draw()
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_25953 = alerts(); let __mbt_aa_25954 = was + 1; let __mbt_aa_25955 : String = first_id.v; if !(__mbt_aa_25953 == __mbt_aa_25954) { panic("assert_eq failed at row_mark_wbtest.mbt:42" + ": " + __mbt_aa_25955) } }
+  { let __mbt_aa_25982 = alerts(); let __mbt_aa_25983 = was + 1; let __mbt_aa_25984 : String = first_id.v; if !(__mbt_aa_25982 == __mbt_aa_25983) { panic("assert_eq failed at row_mark_wbtest.mbt:42" + ": " + __mbt_aa_25984) } }
   tone.set("")
   changes.set(2)
   t.draw()
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_25956 = alerts(); let __mbt_aa_25957 = was; if !(__mbt_aa_25956 == __mbt_aa_25957) { panic("assert_eq failed at row_mark_wbtest.mbt:47") } }
+  { let __mbt_aa_25985 = alerts(); let __mbt_aa_25986 = was; if !(__mbt_aa_25985 == __mbt_aa_25986) { panic("assert_eq failed at row_mark_wbtest.mbt:47") } }
 }
 
 ///|
@@ -69,12 +69,12 @@ fn row_mark_lines_seen(t : ui::Tester) -> Int {
 
 ///|
 test "a row's mark come while a page covers Home (工作中 as a chat opened over it works): nothing asked for it meanwhile, seen whole once Home is back" {
-  for __mbt_for_25977 in [(sfbase::Settings, "设置", 50.0), (sfbase::Settings, "设置", 1000.0), (sfbase::NewChat, "新对话", 50.0), (sfbase::NewChat, "新对话", 1000.0)] { let (over, said, back_ms) = __mbt_for_25977;
+  for __mbt_for_26006 in [(sfbase::Settings, "设置", 50.0), (sfbase::Settings, "设置", 1000.0), (sfbase::NewChat, "新对话", 50.0), (sfbase::NewChat, "新对话", 1000.0)] { let (over, said, back_ms) = __mbt_for_26006;
     new_run()
     let tone = signals::signal("")
     let changes = signals::signal(0)
     let base = sffixture::fixture("home")
-    let src : sfbase::Source = { let __mbt_su_b_25958 : sfbase::Source = base; sfbase::Source::{ topic_read: fn(name, params) {
+    let src : sfbase::Source = { let __mbt_su_b_25987 : sfbase::Source = base; sfbase::Source::{ topic_read: fn(name, params) {
       let tp = base.topic(name, params).get().snapshot()
       guard name == "chats" && tp.value is Some(mbt_compat::MbtJson::Object(v)) else { return tp }
       let days = settings::items(tp.value, "days").copy()
@@ -91,11 +91,11 @@ test "a row's mark come while a page covers Home (工作中 as a chat opened ove
       days[0] = mbt_compat::MbtJson::Object(d)
       let o = v.copy()
       o.set("days", mbt_compat::MbtJson::Array(days))
-      { let __mbt_su_b_25959 : sfbase::Topic = tp; sfbase::Topic::{ value: Some(mbt_compat::MbtJson::Object(o)), error: __mbt_su_b_25959.error, version: tp.version + changes.get() } }
-    }, topic_key: __mbt_su_b_25958.topic_key, topic_keyed: __mbt_su_b_25958.topic_keyed, topic_scope: __mbt_su_b_25958.topic_scope, topic_alive: __mbt_su_b_25958.topic_alive, topic_lease_own: __mbt_su_b_25958.topic_lease_own, waits: __mbt_su_b_25958.waits, generation: __mbt_su_b_25958.generation, call: __mbt_su_b_25958.call, call_bytes: __mbt_su_b_25958.call_bytes, read_bytes: __mbt_su_b_25958.read_bytes, read_going: __mbt_su_b_25958.read_going, stream: __mbt_su_b_25958.stream, cancel: __mbt_su_b_25958.cancel, sign_in: __mbt_su_b_25958.sign_in, signing_in: __mbt_su_b_25958.signing_in, sign_in_step: __mbt_su_b_25958.sign_in_step, picture: __mbt_su_b_25958.picture, picture_waits: __mbt_su_b_25958.picture_waits, fatal: __mbt_su_b_25958.fatal, file: __mbt_su_b_25958.file, poster: __mbt_su_b_25958.poster, draft_picture: __mbt_su_b_25958.draft_picture, images: __mbt_su_b_25958.images, now: __mbt_su_b_25958.now, leave: __mbt_su_b_25958.leave, release: __mbt_su_b_25958.release, refresh: __mbt_su_b_25958.refresh, read_only: __mbt_su_b_25958.read_only, reads_ahead: __mbt_su_b_25958.reads_ahead, asks_devices: __mbt_su_b_25958.asks_devices, asks_outline: __mbt_su_b_25958.asks_outline, switches_ahead: __mbt_su_b_25958.switches_ahead, asks_station_updates: __mbt_su_b_25958.asks_station_updates, asks_station_move: __mbt_su_b_25958.asks_station_move, asks_station_workspaces: __mbt_su_b_25958.asks_station_workspaces, asks_terminals: __mbt_su_b_25958.asks_terminals, asks_agent_rates: __mbt_su_b_25958.asks_agent_rates, swr_views: __mbt_su_b_25958.swr_views, gates_opens: __mbt_su_b_25958.gates_opens } }
+      { let __mbt_su_b_25988 : sfbase::Topic = tp; sfbase::Topic::{ value: Some(mbt_compat::MbtJson::Object(o)), error: __mbt_su_b_25988.error, version: tp.version + changes.get() } }
+    }, topic_key: __mbt_su_b_25987.topic_key, topic_keyed: __mbt_su_b_25987.topic_keyed, topic_scope: __mbt_su_b_25987.topic_scope, topic_alive: __mbt_su_b_25987.topic_alive, topic_lease_own: __mbt_su_b_25987.topic_lease_own, waits: __mbt_su_b_25987.waits, generation: __mbt_su_b_25987.generation, call: __mbt_su_b_25987.call, call_bytes: __mbt_su_b_25987.call_bytes, read_bytes: __mbt_su_b_25987.read_bytes, read_going: __mbt_su_b_25987.read_going, stream: __mbt_su_b_25987.stream, cancel: __mbt_su_b_25987.cancel, sign_in: __mbt_su_b_25987.sign_in, signing_in: __mbt_su_b_25987.signing_in, sign_in_step: __mbt_su_b_25987.sign_in_step, picture: __mbt_su_b_25987.picture, picture_waits: __mbt_su_b_25987.picture_waits, fatal: __mbt_su_b_25987.fatal, file: __mbt_su_b_25987.file, poster: __mbt_su_b_25987.poster, draft_picture: __mbt_su_b_25987.draft_picture, images: __mbt_su_b_25987.images, now: __mbt_su_b_25987.now, leave: __mbt_su_b_25987.leave, release: __mbt_su_b_25987.release, refresh: __mbt_su_b_25987.refresh, read_only: __mbt_su_b_25987.read_only, reads_ahead: __mbt_su_b_25987.reads_ahead, asks_devices: __mbt_su_b_25987.asks_devices, asks_outline: __mbt_su_b_25987.asks_outline, switches_ahead: __mbt_su_b_25987.switches_ahead, asks_station_updates: __mbt_su_b_25987.asks_station_updates, asks_station_move: __mbt_su_b_25987.asks_station_move, asks_station_workspaces: __mbt_su_b_25987.asks_station_workspaces, asks_terminals: __mbt_su_b_25987.asks_terminals, asks_agent_rates: __mbt_su_b_25987.asks_agent_rates, swr_views: __mbt_su_b_25987.swr_views, gates_opens: __mbt_su_b_25987.gates_opens } }
     let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=390.0, h=844.0, platform=2, loc="src/sfapp/row_mark_wbtest.mbt:85:13-85:102@stillfail")
     t.run_for(ui::move_most_ms)
-    { let __mbt_aa_25960 = row_mark_lines_seen(t); let __mbt_aa_25961 = 0; if !(__mbt_aa_25960 == __mbt_aa_25961) { panic("assert_eq failed at row_mark_wbtest.mbt:87") } }
+    { let __mbt_aa_25989 = row_mark_lines_seen(t); let __mbt_aa_25990 = 0; if !(__mbt_aa_25989 == __mbt_aa_25990) { panic("assert_eq failed at row_mark_wbtest.mbt:87") } }
     mbt_compat::opt_unwrap(ui::view_tree()).event(t.time(), fn() { sfbase::open_page(over) })
     t.run_for(kept_switch_over_ms)
     let rest_was = t.rest_why()
@@ -103,20 +103,20 @@ test "a row's mark come while a page covers Home (工作中 as a chat opened ove
     changes.set(1)
     t.draw()
     // (under the page over it: its mark made at once, no way of it asking for frames)
-    { let __mbt_aa_25962 = t.rest_why(); let __mbt_aa_25963 = rest_was; let __mbt_aa_25964 : String = "over \{said}"; if !(__mbt_aa_25962 == __mbt_aa_25963) { panic("assert_eq failed at row_mark_wbtest.mbt:95" + ": " + __mbt_aa_25964) } }
+    { let __mbt_aa_25991 = t.rest_why(); let __mbt_aa_25992 = rest_was; let __mbt_aa_25993 : String = "over \{said}"; if !(__mbt_aa_25991 == __mbt_aa_25992) { panic("assert_eq failed at row_mark_wbtest.mbt:95" + ": " + __mbt_aa_25993) } }
     t.run_for(back_ms)
     mbt_compat::opt_unwrap(ui::view_tree()).event(t.time(), fn() { sfbase::go_back() |> ignore })
     t.run_for(kept_switch_over_ms)
-    { let __mbt_aa_25965 = row_mark_lines_seen(t); let __mbt_aa_25966 = 8; let __mbt_aa_25967 : String = "the spokes drawn, over \{said}, back after \{mbt_compat::double_to_string(back_ms)}"; if !(__mbt_aa_25965 == __mbt_aa_25966) { panic("assert_eq failed at row_mark_wbtest.mbt:99" + ": " + __mbt_aa_25967) } }
+    { let __mbt_aa_25994 = row_mark_lines_seen(t); let __mbt_aa_25995 = 8; let __mbt_aa_25996 : String = "the spokes drawn, over \{said}, back after \{mbt_compat::double_to_string(back_ms)}"; if !(__mbt_aa_25994 == __mbt_aa_25995) { panic("assert_eq failed at row_mark_wbtest.mbt:99" + ": " + __mbt_aa_25996) } }
     // (their ink as the theme is now: amber by day, #f2b01e at night, told again in place as the theme changes)
     // (the theme the system's, its night come while the chats show: bar_moment_wbtest's bar_theme_switch_drawlist)
-    { let __mbt_aa_25968 = row_mark_inked(t, day_ink); let __mbt_aa_25969 = 1; let __mbt_aa_25970 : String = "the brightest spoke by day, over \{said}"; if !(__mbt_aa_25968 == __mbt_aa_25969) { panic("assert_eq failed at row_mark_wbtest.mbt:102" + ": " + __mbt_aa_25970) } }
+    { let __mbt_aa_25997 = row_mark_inked(t, day_ink); let __mbt_aa_25998 = 1; let __mbt_aa_25999 : String = "the brightest spoke by day, over \{said}"; if !(__mbt_aa_25997 == __mbt_aa_25998) { panic("assert_eq failed at row_mark_wbtest.mbt:102" + ": " + __mbt_aa_25999) } }
     (src.call)("prefs.set", mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("appearance", mbt_compat::MbtJson::String("system"))])), sfbase::answer_unread)
     t.set_dark(true)
     t.draw()
     t.run_for(ui::move_most_ms)
-    { let __mbt_aa_25971 = row_mark_inked(t, day_ink); let __mbt_aa_25972 = 0; let __mbt_aa_25973 : String = "at night, over \{said}"; if !(__mbt_aa_25971 == __mbt_aa_25972) { panic("assert_eq failed at row_mark_wbtest.mbt:107" + ": " + __mbt_aa_25973) } }
-    { let __mbt_aa_25974 = row_mark_inked(t, night_ink); let __mbt_aa_25975 = 1; let __mbt_aa_25976 : String = "the brightest spoke at night, over \{said}"; if !(__mbt_aa_25974 == __mbt_aa_25975) { panic("assert_eq failed at row_mark_wbtest.mbt:108" + ": " + __mbt_aa_25976) } }
+    { let __mbt_aa_26000 = row_mark_inked(t, day_ink); let __mbt_aa_26001 = 0; let __mbt_aa_26002 : String = "at night, over \{said}"; if !(__mbt_aa_26000 == __mbt_aa_26001) { panic("assert_eq failed at row_mark_wbtest.mbt:107" + ": " + __mbt_aa_26002) } }
+    { let __mbt_aa_26003 = row_mark_inked(t, night_ink); let __mbt_aa_26004 = 1; let __mbt_aa_26005 : String = "the brightest spoke at night, over \{said}"; if !(__mbt_aa_26003 == __mbt_aa_26004) { panic("assert_eq failed at row_mark_wbtest.mbt:108" + ": " + __mbt_aa_26005) } }
   }
 }
 

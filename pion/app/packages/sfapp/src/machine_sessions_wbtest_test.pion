@@ -27,22 +27,22 @@ fn machine_dialog() -> ui::Tester {
 test "machine sessions: the terminal's under their days, still.fail's own apart; a runtime and a folder choose among them" {
   let t = machine_dialog()
   // the terminal's, under their days' headings, each when at its end; still.fail's own not among them
-  { let __mbt_aa_16471 = t.find("检查线程并操作应用内浏览器") is Some(_); if !(__mbt_aa_16471) { panic("assertion failed at machine_sessions_wbtest.mbt:16: expected true") } }
-  { let __mbt_aa_16472 = t.find("3 分钟前") is Some(_); if !(__mbt_aa_16472) { panic("assertion failed at machine_sessions_wbtest.mbt:17: expected true") } }
-  { let __mbt_aa_16473 = t.find("Use your image generation tool to make the app icon") is Option::None; let __mbt_aa_16474 : String = "still.fail's own among the terminal's"; if !(__mbt_aa_16473) { panic("assertion failed at machine_sessions_wbtest.mbt:18: " + __mbt_aa_16474) } }
+  { let __mbt_aa_16500 = t.find("检查线程并操作应用内浏览器") is Some(_); if !(__mbt_aa_16500) { panic("assertion failed at machine_sessions_wbtest.mbt:16: expected true") } }
+  { let __mbt_aa_16501 = t.find("3 分钟前") is Some(_); if !(__mbt_aa_16501) { panic("assertion failed at machine_sessions_wbtest.mbt:17: expected true") } }
+  { let __mbt_aa_16502 = t.find("Use your image generation tool to make the app icon") is Option::None; let __mbt_aa_16503 : String = "still.fail's own among the terminal's"; if !(__mbt_aa_16502) { panic("assertion failed at machine_sessions_wbtest.mbt:18: " + __mbt_aa_16503) } }
   // the runtimes of those shown, each with how many
-  { let __mbt_aa_16475 = t.find("全部 7") is Some(_); let __mbt_aa_16476 : String = "all of the terminal's counted"; if !(__mbt_aa_16475) { panic("assertion failed at machine_sessions_wbtest.mbt:20: " + __mbt_aa_16476) } }
+  { let __mbt_aa_16504 = t.find("全部 7") is Some(_); let __mbt_aa_16505 : String = "all of the terminal's counted"; if !(__mbt_aa_16504) { panic("assertion failed at machine_sessions_wbtest.mbt:20: " + __mbt_aa_16505) } }
   t.tap_text("Claude Code 3")
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_16477 = t.find("整理构建脚本，把 Windows 的打包也接进 CI") is Some(_); if !(__mbt_aa_16477) { panic("assertion failed at machine_sessions_wbtest.mbt:23: expected true") } }
-  { let __mbt_aa_16478 = t.find("检查线程并操作应用内浏览器") is Option::None; let __mbt_aa_16479 : String = "a Codex session under Claude Code"; if !(__mbt_aa_16478) { panic("assertion failed at machine_sessions_wbtest.mbt:24: " + __mbt_aa_16479) } }
+  { let __mbt_aa_16506 = t.find("整理构建脚本，把 Windows 的打包也接进 CI") is Some(_); if !(__mbt_aa_16506) { panic("assertion failed at machine_sessions_wbtest.mbt:23: expected true") } }
+  { let __mbt_aa_16507 = t.find("检查线程并操作应用内浏览器") is Option::None; let __mbt_aa_16508 : String = "a Codex session under Claude Code"; if !(__mbt_aa_16507) { panic("assertion failed at machine_sessions_wbtest.mbt:24: " + __mbt_aa_16508) } }
   // still.fail's own, chosen as a folder: they alone, all their runtimes (the one chosen not among them)
   t.tap_text("所有目录")
   t.run_for(ui::move_most_ms)
   t.tap_text("still.fail 运行的")
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_16480 = t.find("Use your image generation tool to make the app icon") is Some(_); let __mbt_aa_16481 : String = "still.fail's own chosen"; if !(__mbt_aa_16480) { panic("assertion failed at machine_sessions_wbtest.mbt:30: " + __mbt_aa_16481) } }
-  { let __mbt_aa_16482 = t.find("整理构建脚本，把 Windows 的打包也接进 CI") is Option::None; let __mbt_aa_16483 : String = "a terminal's among still.fail's own"; if !(__mbt_aa_16482) { panic("assertion failed at machine_sessions_wbtest.mbt:31: " + __mbt_aa_16483) } }
+  { let __mbt_aa_16509 = t.find("Use your image generation tool to make the app icon") is Some(_); let __mbt_aa_16510 : String = "still.fail's own chosen"; if !(__mbt_aa_16509) { panic("assertion failed at machine_sessions_wbtest.mbt:30: " + __mbt_aa_16510) } }
+  { let __mbt_aa_16511 = t.find("整理构建脚本，把 Windows 的打包也接进 CI") is Option::None; let __mbt_aa_16512 : String = "a terminal's among still.fail's own"; if !(__mbt_aa_16511) { panic("assertion failed at machine_sessions_wbtest.mbt:31: " + __mbt_aa_16512) } }
 }
 
 ///|
@@ -54,13 +54,13 @@ test "machine sessions: one looked at is a step of the same dialog, back from it
     t.run_for(ui::move_most_ms)
     t.tap_text("Claude Code 3")
     t.run_for(ui::move_most_ms)
-    { let __mbt_aa_16484 = t.find("检查线程并操作应用内浏览器") is Option::None; let __mbt_aa_16485 : String = at; if !(__mbt_aa_16484) { panic("assertion failed at machine_sessions_wbtest.mbt:43: " + __mbt_aa_16485) } }
+    { let __mbt_aa_16513 = t.find("检查线程并操作应用内浏览器") is Option::None; let __mbt_aa_16514 : String = at; if !(__mbt_aa_16513) { panic("assertion failed at machine_sessions_wbtest.mbt:43: " + __mbt_aa_16514) } }
     t.tap_text("整理构建脚本，把 Windows 的打包也接进 CI")
     t.run_for(ui::move_most_ms)
     // the look: its own foot, the list's filters gone, the same presenter
-    { let __mbt_aa_16486 = sf::presenting(); let __mbt_aa_16487 : String = at; if !(__mbt_aa_16486) { panic("assertion failed at machine_sessions_wbtest.mbt:47: " + __mbt_aa_16487) } }
-    { let __mbt_aa_16488 = t.find("继续此会话") is Some(_); let __mbt_aa_16489 : String = at; if !(__mbt_aa_16488) { panic("assertion failed at machine_sessions_wbtest.mbt:48: " + __mbt_aa_16489) } }
-    { let __mbt_aa_16490 = t.find("Claude Code 3") is Option::None; let __mbt_aa_16491 : String = at; if !(__mbt_aa_16490) { panic("assertion failed at machine_sessions_wbtest.mbt:49: " + __mbt_aa_16491) } }
+    { let __mbt_aa_16515 = sf::presenting(); let __mbt_aa_16516 : String = at; if !(__mbt_aa_16515) { panic("assertion failed at machine_sessions_wbtest.mbt:47: " + __mbt_aa_16516) } }
+    { let __mbt_aa_16517 = t.find("继续此会话") is Some(_); let __mbt_aa_16518 : String = at; if !(__mbt_aa_16517) { panic("assertion failed at machine_sessions_wbtest.mbt:48: " + __mbt_aa_16518) } }
+    { let __mbt_aa_16519 = t.find("Claude Code 3") is Option::None; let __mbt_aa_16520 : String = at; if !(__mbt_aa_16519) { panic("assertion failed at machine_sessions_wbtest.mbt:49: " + __mbt_aa_16520) } }
     // back (its head's back key; the system's back): the list, the runtime chosen in it still chosen
     if win.2 == 0 {
       t.click(.Button, label="返回")
@@ -68,14 +68,14 @@ test "machine sessions: one looked at is a step of the same dialog, back from it
       t.back()
     }
     t.run_for(ui::move_most_ms)
-    { let __mbt_aa_16492 = sf::presenting(); let __mbt_aa_16493 : String = at; if !(__mbt_aa_16492) { panic("assertion failed at machine_sessions_wbtest.mbt:57: " + __mbt_aa_16493) } }
-    { let __mbt_aa_16494 = t.find("继续此会话") is Option::None; let __mbt_aa_16495 : String = at; if !(__mbt_aa_16494) { panic("assertion failed at machine_sessions_wbtest.mbt:58: " + __mbt_aa_16495) } }
-    { let __mbt_aa_16496 = t.find("Claude Code 3") is Some(_); let __mbt_aa_16497 : String = at; if !(__mbt_aa_16496) { panic("assertion failed at machine_sessions_wbtest.mbt:59: " + __mbt_aa_16497) } }
-    { let __mbt_aa_16498 = t.find("检查线程并操作应用内浏览器") is Option::None; let __mbt_aa_16499 : String = "\{at}: the runtime chosen forgotten"; if !(__mbt_aa_16498) { panic("assertion failed at machine_sessions_wbtest.mbt:60: " + __mbt_aa_16499) } }
+    { let __mbt_aa_16521 = sf::presenting(); let __mbt_aa_16522 : String = at; if !(__mbt_aa_16521) { panic("assertion failed at machine_sessions_wbtest.mbt:57: " + __mbt_aa_16522) } }
+    { let __mbt_aa_16523 = t.find("继续此会话") is Option::None; let __mbt_aa_16524 : String = at; if !(__mbt_aa_16523) { panic("assertion failed at machine_sessions_wbtest.mbt:58: " + __mbt_aa_16524) } }
+    { let __mbt_aa_16525 = t.find("Claude Code 3") is Some(_); let __mbt_aa_16526 : String = at; if !(__mbt_aa_16525) { panic("assertion failed at machine_sessions_wbtest.mbt:59: " + __mbt_aa_16526) } }
+    { let __mbt_aa_16527 = t.find("检查线程并操作应用内浏览器") is Option::None; let __mbt_aa_16528 : String = "\{at}: the runtime chosen forgotten"; if !(__mbt_aa_16527) { panic("assertion failed at machine_sessions_wbtest.mbt:60: " + __mbt_aa_16528) } }
     // back from the list: closed
     t.back()
     t.run_for(ui::move_most_ms * 2.0)
-    { let __mbt_aa_16500 = !sf::presenting(); let __mbt_aa_16501 : String = at; if !(__mbt_aa_16500) { panic("assertion failed at machine_sessions_wbtest.mbt:64: " + __mbt_aa_16501) } }
+    { let __mbt_aa_16529 = !sf::presenting(); let __mbt_aa_16530 : String = at; if !(__mbt_aa_16529) { panic("assertion failed at machine_sessions_wbtest.mbt:64: " + __mbt_aa_16530) } }
   }
 }
 
@@ -101,7 +101,7 @@ test "machine sessions at 大屏 with a mouse: the folders' pick over the dialog
     t.run_for(ui::move_most_ms)
     seen.push((step, up, dialog_and_pick(t)))
   }
-  { let __mbt_aa_16502 = seen; let __mbt_aa_16503 = mbt_compat::arr_map(steps, fn(s) { (s, (true, true), (true, false)) }); if !(__mbt_aa_16502 == __mbt_aa_16503) { panic("assert_eq failed at machine_sessions_wbtest.mbt:90") } }
+  { let __mbt_aa_16531 = seen; let __mbt_aa_16532 = mbt_compat::arr_map(steps, fn(s) { (s, (true, true), (true, false)) }); if !(__mbt_aa_16531 == __mbt_aa_16532) { panic("assert_eq failed at machine_sessions_wbtest.mbt:90") } }
 }
 
 ///|
@@ -116,18 +116,18 @@ test "machine sessions at 大屏: one looked at slides in within the same dialog
   t.wheel(rx, ry, 120.0)
   t.run_for(ui::move_most_ms)
   let at = t.get(.Button, label=row).rect
-  { let __mbt_aa_16504 = at.1 < unscrolled.1; let __mbt_aa_16505 : String = "scrolled: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = at; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.3))]) })} from \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = unscrolled; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.3))]) })}"; if !(__mbt_aa_16504) { panic("assertion failed at machine_sessions_wbtest.mbt:105: " + __mbt_aa_16505) } }
+  { let __mbt_aa_16533 = at.1 < unscrolled.1; let __mbt_aa_16534 : String = "scrolled: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = at; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.3))]) })} from \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = unscrolled; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.3))]) })}"; if !(__mbt_aa_16533) { panic("assertion failed at machine_sessions_wbtest.mbt:105: " + __mbt_aa_16534) } }
   t.click(.Button, label=row)
   // (half way: one dialog, the look sliding in over the list)
   t.run_for(ui::move_most_ms / 2.0)
-  { let __mbt_aa_16506 = mbt_compat::arr_filter(t.semantics(), fn(n) { n.role == .Dialog }).length(); let __mbt_aa_16507 = 1; if !(__mbt_aa_16506 == __mbt_aa_16507) { panic("assert_eq failed at machine_sessions_wbtest.mbt:109") } }
+  { let __mbt_aa_16535 = mbt_compat::arr_filter(t.semantics(), fn(n) { n.role == .Dialog }).length(); let __mbt_aa_16536 = 1; if !(__mbt_aa_16535 == __mbt_aa_16536) { panic("assert_eq failed at machine_sessions_wbtest.mbt:109") } }
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_16508 = t.get(.Dialog).id; let __mbt_aa_16509 = dialog; let __mbt_aa_16510 : String = "the same dialog"; if !(__mbt_aa_16508 == __mbt_aa_16509) { panic("assert_eq failed at machine_sessions_wbtest.mbt:111" + ": " + __mbt_aa_16510) } }
-  { let __mbt_aa_16511 = t.find("继续此会话") is Some(_); if !(__mbt_aa_16511) { panic("assertion failed at machine_sessions_wbtest.mbt:112: expected true") } }
-  { let __mbt_aa_16512 = t.query(.Button, label=row) is Option::None; let __mbt_aa_16513 : String = "the list off to its side, not read out"; if !(__mbt_aa_16512) { panic("assertion failed at machine_sessions_wbtest.mbt:113: " + __mbt_aa_16513) } }
+  { let __mbt_aa_16537 = t.get(.Dialog).id; let __mbt_aa_16538 = dialog; let __mbt_aa_16539 : String = "the same dialog"; if !(__mbt_aa_16537 == __mbt_aa_16538) { panic("assert_eq failed at machine_sessions_wbtest.mbt:111" + ": " + __mbt_aa_16539) } }
+  { let __mbt_aa_16540 = t.find("继续此会话") is Some(_); if !(__mbt_aa_16540) { panic("assertion failed at machine_sessions_wbtest.mbt:112: expected true") } }
+  { let __mbt_aa_16541 = t.query(.Button, label=row) is Option::None; let __mbt_aa_16542 : String = "the list off to its side, not read out"; if !(__mbt_aa_16541) { panic("assertion failed at machine_sessions_wbtest.mbt:113: " + __mbt_aa_16542) } }
   t.back()
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_16514 = t.get(.Dialog).id; let __mbt_aa_16515 = dialog; let __mbt_aa_16516 : String = "the same dialog, back"; if !(__mbt_aa_16514 == __mbt_aa_16515) { panic("assert_eq failed at machine_sessions_wbtest.mbt:116" + ": " + __mbt_aa_16516) } }
-  { let __mbt_aa_16517 = t.find("继续此会话") is Option::None; if !(__mbt_aa_16517) { panic("assertion failed at machine_sessions_wbtest.mbt:117: expected true") } }
-  { let __mbt_aa_16518 = t.get(.Button, label=row).rect; let __mbt_aa_16519 = at; let __mbt_aa_16520 : String = "the list as it was left, scrolled"; if !(__mbt_aa_16518 == __mbt_aa_16519) { panic("assert_eq failed at machine_sessions_wbtest.mbt:118" + ": " + __mbt_aa_16520) } }
+  { let __mbt_aa_16543 = t.get(.Dialog).id; let __mbt_aa_16544 = dialog; let __mbt_aa_16545 : String = "the same dialog, back"; if !(__mbt_aa_16543 == __mbt_aa_16544) { panic("assert_eq failed at machine_sessions_wbtest.mbt:116" + ": " + __mbt_aa_16545) } }
+  { let __mbt_aa_16546 = t.find("继续此会话") is Option::None; if !(__mbt_aa_16546) { panic("assertion failed at machine_sessions_wbtest.mbt:117: expected true") } }
+  { let __mbt_aa_16547 = t.get(.Button, label=row).rect; let __mbt_aa_16548 = at; let __mbt_aa_16549 : String = "the list as it was left, scrolled"; if !(__mbt_aa_16547 == __mbt_aa_16548) { panic("assert_eq failed at machine_sessions_wbtest.mbt:118" + ": " + __mbt_aa_16549) } }
 }

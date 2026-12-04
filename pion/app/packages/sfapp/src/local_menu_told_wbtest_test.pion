@@ -55,13 +55,13 @@ fn local_menu_dismissed(how : (ui::Tester) -> Unit) -> Array[Bool] {
       seen.push(open())
       seen
     }
-    _ => { { let __mbt_aa_15947 = "no ⋯"; panic("abort: fail at local_menu_told_wbtest.mbt:24: " + __mbt_aa_15947) } }
+    _ => { { let __mbt_aa_15976 = "no ⋯"; panic("abort: fail at local_menu_told_wbtest.mbt:24: " + __mbt_aa_15976) } }
   }
 }
 
 ///|
 test "大屏: 本机 Station's menu dismissed by Escape: closed as the key is taken; the frame after closes nothing more, opened again its own" {
-  { let __mbt_aa_15948 = local_menu_dismissed(fn(t) { t.key_told(ui::key_escape, 0, t.time()) }); let __mbt_aa_15949 = [true, false, false, true, true]; if !(__mbt_aa_15948 == __mbt_aa_15949) { panic("assert_eq failed at local_menu_told_wbtest.mbt:44") } }
+  { let __mbt_aa_15977 = local_menu_dismissed(fn(t) { t.key_told(ui::key_escape, 0, t.time()) }); let __mbt_aa_15978 = [true, false, false, true, true]; if !(__mbt_aa_15977 == __mbt_aa_15978) { panic("assert_eq failed at local_menu_told_wbtest.mbt:44") } }
 }
 
 ///|
@@ -72,7 +72,7 @@ test "大屏: 本机 Station's menu dismissed by a press on the page: closed as 
     down.push(sfpages::local_menu_open())
     t.touch_at(2, 1200.0, 760.0, t.time())
   })
-  { let __mbt_aa_15950 = (down, seen); let __mbt_aa_15951 = ([false], [true, false, false, true, true]); if !(__mbt_aa_15950 == __mbt_aa_15951) { panic("assert_eq failed at local_menu_told_wbtest.mbt:55") } }
+  { let __mbt_aa_15979 = (down, seen); let __mbt_aa_15980 = ([false], [true, false, false, true, true]); if !(__mbt_aa_15979 == __mbt_aa_15980) { panic("assert_eq failed at local_menu_told_wbtest.mbt:55") } }
 }
 
 ///|
@@ -80,7 +80,7 @@ test "大屏: 本机 Station's ⋯ pressed again with its menu open, then Escape
   let run = fn(frames : Bool) {
     button_then_escape(local_tester(), "更多操作", fn() { sfpages::local_menu_open() }, frames)
   }
-  { let __mbt_aa_15952 = (run(false), run(true)); let __mbt_aa_15953 = ([false, false, false], [false, false, false]); if !(__mbt_aa_15952 == __mbt_aa_15953) { panic("assert_eq failed at local_menu_told_wbtest.mbt:63") } }
+  { let __mbt_aa_15981 = (run(false), run(true)); let __mbt_aa_15982 = ([false, false, false], [false, false, false]); if !(__mbt_aa_15981 == __mbt_aa_15982) { panic("assert_eq failed at local_menu_told_wbtest.mbt:63") } }
 }
 
 ///|
@@ -89,12 +89,12 @@ test "大屏: 本机 Station's menu chosen from (停止): closed as it is chosen
   t.click(.Button, label="更多操作")
   t.frame()
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_15954 = sfpages::local_menu_open(); if !(__mbt_aa_15954) { panic("assertion failed at local_menu_told_wbtest.mbt:72: expected true") } }
+  { let __mbt_aa_15983 = sfpages::local_menu_open(); if !(__mbt_aa_15983) { panic("assertion failed at local_menu_told_wbtest.mbt:72: expected true") } }
   let (x, y) = mbt_compat::opt_unwrap(t.find_last("停止"))
   t.tap(x, y)
   t.frame()
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_15955 = t.app_told("local_station_act"); let __mbt_aa_15956 = ["stop"]; if !(__mbt_aa_15955 == __mbt_aa_15956) { panic("assert_eq failed at local_menu_told_wbtest.mbt:77") } }
-  { let __mbt_aa_15957 = sfpages::local_menu_open(); if __mbt_aa_15957 { panic("assertion failed at local_menu_told_wbtest.mbt:78: expected false") } }
-  { let __mbt_aa_15958 = t.query(.Button, label="更多操作", expanded=false) is Some(_); if !(__mbt_aa_15958) { panic("assertion failed at local_menu_told_wbtest.mbt:79: expected true") } }
+  { let __mbt_aa_15984 = t.app_told("local_station_act"); let __mbt_aa_15985 = ["stop"]; if !(__mbt_aa_15984 == __mbt_aa_15985) { panic("assert_eq failed at local_menu_told_wbtest.mbt:77") } }
+  { let __mbt_aa_15986 = sfpages::local_menu_open(); if __mbt_aa_15986 { panic("assertion failed at local_menu_told_wbtest.mbt:78: expected false") } }
+  { let __mbt_aa_15987 = t.query(.Button, label="更多操作", expanded=false) is Some(_); if !(__mbt_aa_15987) { panic("assertion failed at local_menu_told_wbtest.mbt:79: expected true") } }
 }

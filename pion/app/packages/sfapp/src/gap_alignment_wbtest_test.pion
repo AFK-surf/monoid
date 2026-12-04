@@ -30,18 +30,18 @@ test "row alignment catches words too far out on a list card" {
   }, w=400.0, h=300.0, corners_held=false, loc="src/sfapp/gap_alignment_wbtest.mbt:5:11-17:43@stillfail")
   t.draw()
   let faults = mbt_compat::arr_filter(t.gap_faults(), fn(f) { f.contains("rule 8:") })
-  { let __mbt_aa_14316 = faults.length() > 0; let __mbt_aa_14317 : String = "\{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = faults; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_14316) { panic("assertion failed at gap_alignment_wbtest.mbt:20: " + __mbt_aa_14317) } }
+  { let __mbt_aa_14345 = faults.length() > 0; let __mbt_aa_14346 : String = "\{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = faults; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_14345) { panic("assertion failed at gap_alignment_wbtest.mbt:20: " + __mbt_aa_14346) } }
 }
 
 ///|
 test "row alignment does not mistake a page or side panel for a list card" {
   let found : Array[String] = []
-  for __mbt_for_14318 in [("drive", corner_windows[0]), ("history", corner_windows[5]), ("reader-contents", corner_windows[1]), ("place-stations", corner_windows[2]), ("place-stations", corner_windows[3])] { let (mode, window) = __mbt_for_14318;
+  for __mbt_for_14347 in [("drive", corner_windows[0]), ("history", corner_windows[5]), ("reader-contents", corner_windows[1]), ("place-stations", corner_windows[2]), ("place-stations", corner_windows[3])] { let (mode, window) = __mbt_for_14347;
     let t = screen_in(mode, window, "zh", loc="src/sfapp/gap_alignment_wbtest.mbt:27:13-27:42@stillfail")
     let faults = mbt_compat::arr_filter(t.gap_faults(), fn(f) { f.contains("rule 8:") })
     for fault in faults {
       found.push("\{mode}: \{fault}")
     }
   }
-  { let __mbt_aa_14319 = found.is_empty(); let __mbt_aa_14320 : String = found.join("\n"); if !(__mbt_aa_14319) { panic("assertion failed at gap_alignment_wbtest.mbt:33: " + __mbt_aa_14320) } }
+  { let __mbt_aa_14348 = found.is_empty(); let __mbt_aa_14349 : String = found.join("\n"); if !(__mbt_aa_14348) { panic("assertion failed at gap_alignment_wbtest.mbt:33: " + __mbt_aa_14349) } }
 }

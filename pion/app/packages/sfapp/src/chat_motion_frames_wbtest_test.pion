@@ -68,15 +68,15 @@ test "a chat's page made as nodes, 小屏 and 大屏, every frame: three lines s
           if t.time() - press < away_ms {
             away_seen = true
             match mf_caret(t, fx, fw) {
-              Some(r) => { let __mbt_aa_4889 = "\{at}, \{mbt_compat::double_to_string(t.time() - press)} ms after the press: a caret drawn at \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = r; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.3))]) })} under the words leaving"; panic("abort: fail at chat_motion_frames_wbtest.mbt:52: " + __mbt_aa_4889) }
+              Some(r) => { let __mbt_aa_4918 = "\{at}, \{mbt_compat::double_to_string(t.time() - press)} ms after the press: a caret drawn at \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = r; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.3))]) })} under the words leaving"; panic("abort: fail at chat_motion_frames_wbtest.mbt:52: " + __mbt_aa_4918) }
               Option::None => ()
             }
           }
           t.run_for(mf_frame_ms)
         }
-        { let __mbt_aa_4890 = away_seen; let __mbt_aa_4891 : String = "\{at}: the field's hint and caret never away as the words left it"; if !(__mbt_aa_4890) { panic("assertion failed at chat_motion_frames_wbtest.mbt:58: " + __mbt_aa_4891) } }
+        { let __mbt_aa_4919 = away_seen; let __mbt_aa_4920 : String = "\{at}: the field's hint and caret never away as the words left it"; if !(__mbt_aa_4919) { panic("assertion failed at chat_motion_frames_wbtest.mbt:58: " + __mbt_aa_4920) } }
       }
-      _ => { { let __mbt_aa_4888 = "\{at}: no composer's field"; panic("abort: fail at chat_motion_frames_wbtest.mbt:43: " + __mbt_aa_4888) } }
+      _ => { { let __mbt_aa_4917 = "\{at}: no composer's field"; panic("abort: fail at chat_motion_frames_wbtest.mbt:43: " + __mbt_aa_4917) } }
     }
   }
 }
@@ -88,7 +88,7 @@ test "a chat's page made as nodes, 小屏, every frame: three lines sent, the co
   t.type_text("\n第二行\n第三行")
   t.run_for(ui::move_most_ms)
   let room_three = sent_nodes_room(t, sent_nodes_draft)
-  { let __mbt_aa_4892 = room_three > room + 1.0; let __mbt_aa_4893 : String = "three lines' room \{mbt_compat::double_to_string(room_three)}, one line's \{mbt_compat::double_to_string(room)}"; if !(__mbt_aa_4892) { panic("assertion failed at chat_motion_frames_wbtest.mbt:69: " + __mbt_aa_4893) } }
+  { let __mbt_aa_4921 = room_three > room + 1.0; let __mbt_aa_4922 : String = "three lines' room \{mbt_compat::double_to_string(room_three)}, one line's \{mbt_compat::double_to_string(room)}"; if !(__mbt_aa_4921) { panic("assertion failed at chat_motion_frames_wbtest.mbt:69: " + __mbt_aa_4922) } }
   tap_send(t)
   let press = t.time()
   let hold = sfbase::sent_out_hold_ms
@@ -97,14 +97,14 @@ test "a chat's page made as nodes, 小屏, every frame: three lines sent, the co
     let ms = t.time() - press
     let r = sent_nodes_room(t, sent_nodes_draft)
     if ms < hold - 0.001 {
-      { let __mbt_aa_4894 = r >= room_three - 0.5; let __mbt_aa_4895 : String = "\{mbt_compat::double_to_string(ms)} ms after the press: its room \{mbt_compat::double_to_string(r)}, \{mbt_compat::double_to_string(room_three)} with the three lines"; if !(__mbt_aa_4894) { panic("assertion failed at chat_motion_frames_wbtest.mbt:78: " + __mbt_aa_4895) } }
+      { let __mbt_aa_4923 = r >= room_three - 0.5; let __mbt_aa_4924 : String = "\{mbt_compat::double_to_string(ms)} ms after the press: its room \{mbt_compat::double_to_string(r)}, \{mbt_compat::double_to_string(room_three)} with the three lines"; if !(__mbt_aa_4923) { panic("assertion failed at chat_motion_frames_wbtest.mbt:78: " + __mbt_aa_4924) } }
     }
-    { let __mbt_aa_4896 = r <= was + 0.01; let __mbt_aa_4897 : String = "\{mbt_compat::double_to_string(ms)} ms after the press: its room up again, \{mbt_compat::double_to_string(was)} to \{mbt_compat::double_to_string(r)}"; if !(__mbt_aa_4896) { panic("assertion failed at chat_motion_frames_wbtest.mbt:80: " + __mbt_aa_4897) } }
+    { let __mbt_aa_4925 = r <= was + 0.01; let __mbt_aa_4926 : String = "\{mbt_compat::double_to_string(ms)} ms after the press: its room up again, \{mbt_compat::double_to_string(was)} to \{mbt_compat::double_to_string(r)}"; if !(__mbt_aa_4925) { panic("assertion failed at chat_motion_frames_wbtest.mbt:80: " + __mbt_aa_4926) } }
     was = r
     t.run_for(mf_frame_ms)
   }
   let rest = sent_nodes_room(t, sent_nodes_draft)
-  { let __mbt_aa_4898 = (rest - room).abs() <= 0.5; let __mbt_aa_4899 : String = "its room \{mbt_compat::double_to_string(rest)} by move_most_ms, \{mbt_compat::double_to_string(room)} with one line"; if !(__mbt_aa_4898) { panic("assertion failed at chat_motion_frames_wbtest.mbt:85: " + __mbt_aa_4899) } }
+  { let __mbt_aa_4927 = (rest - room).abs() <= 0.5; let __mbt_aa_4928 : String = "its room \{mbt_compat::double_to_string(rest)} by move_most_ms, \{mbt_compat::double_to_string(room)} with one line"; if !(__mbt_aa_4927) { panic("assertion failed at chat_motion_frames_wbtest.mbt:85: " + __mbt_aa_4928) } }
 }
 
 ///|
@@ -136,23 +136,23 @@ test "a chat's page made as nodes, 小屏 and 大屏, every frame: the reply com
     if gap > 0.0 {
       t.run_for(gap)
     }
-    { let __mbt_aa_4900 = cr_line(t); let __mbt_aa_4901 : String = "\{screen.0}: the agent's line not shown as the reply comes"; if !(__mbt_aa_4900) { panic("assertion failed at chat_motion_frames_wbtest.mbt:117: " + __mbt_aa_4901) } }
+    { let __mbt_aa_4929 = cr_line(t); let __mbt_aa_4930 : String = "\{screen.0}: the agent's line not shown as the reply comes"; if !(__mbt_aa_4929) { panic("assertion failed at chat_motion_frames_wbtest.mbt:117: " + __mbt_aa_4930) } }
     let mut above = cr_sent_y(t)
     while t.time() < comes + 600.0 {
       let at = "\{screen.0}, \{mbt_compat::double_to_string(t.time() - comes)} ms"
       let rings = mf_rings()
-      { let __mbt_aa_4902 = rings <= 1; let __mbt_aa_4903 : String = "\{at}: \{rings} rings drawn"; if !(__mbt_aa_4902) { panic("assertion failed at chat_motion_frames_wbtest.mbt:122: " + __mbt_aa_4903) } }
+      { let __mbt_aa_4931 = rings <= 1; let __mbt_aa_4932 : String = "\{at}: \{rings} rings drawn"; if !(__mbt_aa_4931) { panic("assertion failed at chat_motion_frames_wbtest.mbt:122: " + __mbt_aa_4932) } }
       let y = cr_sent_y(t)
       match (above, y) {
-        (Some(a), Some(y)) => { let __mbt_aa_4904 = y <= a + 0.01; let __mbt_aa_4905 : String = "\{at}: the message over it down from \{mbt_compat::double_to_string(a)} to \{mbt_compat::double_to_string(y)}"; if !(__mbt_aa_4904) { panic("assertion failed at chat_motion_frames_wbtest.mbt:125: " + __mbt_aa_4905) } }
-        (Some(_), None) => { let __mbt_aa_4906 = "\{at}: the message over it not drawn"; panic("abort: fail at chat_motion_frames_wbtest.mbt:126: " + __mbt_aa_4906) }
+        (Some(a), Some(y)) => { let __mbt_aa_4933 = y <= a + 0.01; let __mbt_aa_4934 : String = "\{at}: the message over it down from \{mbt_compat::double_to_string(a)} to \{mbt_compat::double_to_string(y)}"; if !(__mbt_aa_4933) { panic("assertion failed at chat_motion_frames_wbtest.mbt:125: " + __mbt_aa_4934) } }
+        (Some(_), None) => { let __mbt_aa_4935 = "\{at}: the message over it not drawn"; panic("abort: fail at chat_motion_frames_wbtest.mbt:126: " + __mbt_aa_4935) }
         _ => ()
       }
       above = y
       t.run_for(mf_frame_ms)
     }
     t.run_for(ui::move_most_ms + sfbase::emit_out_ms_most)
-    { let __mbt_aa_4907 = t.find(cr_reply) is Some(_); let __mbt_aa_4908 : String = "\{screen.0}: the reply not drawn at rest"; if !(__mbt_aa_4907) { panic("assertion failed at chat_motion_frames_wbtest.mbt:133: " + __mbt_aa_4908) } }
+    { let __mbt_aa_4936 = t.find(cr_reply) is Some(_); let __mbt_aa_4937 : String = "\{screen.0}: the reply not drawn at rest"; if !(__mbt_aa_4936) { panic("assertion failed at chat_motion_frames_wbtest.mbt:133: " + __mbt_aa_4937) } }
   }
 }
 
@@ -223,13 +223,13 @@ test "a chat's page made as nodes, 小屏 and 大屏, every frame: a picture sen
         while t.time() - press <= ui::move_most_ms {
           let ms = t.time() - press
           match mf_new_pictures(before) {
-            __mbt_ap_4910 if __mbt_ap_4910.length() == 1 && (match __mbt_ap_4910[0] { (w, h) => true, _ => false }) => match __mbt_ap_4910[0] { (w, h) => seen.push((ms, w, h)), _ => panic("unreachable") }
-            all => { let __mbt_aa_4911 = "\{screen.0}, \{mbt_compat::double_to_string(ms)} ms after the press: \{all.length()} pictures sent drawn, \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = all; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push({ let __mbt_dbg_t_1 = __mbt_dbg_a_0[__mbt_dbg_i_0]; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.1))]) }); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; panic("abort: fail at chat_motion_frames_wbtest.mbt:203: " + __mbt_aa_4911) }
+            __mbt_ap_4939 if __mbt_ap_4939.length() == 1 && (match __mbt_ap_4939[0] { (w, h) => true, _ => false }) => match __mbt_ap_4939[0] { (w, h) => seen.push((ms, w, h)), _ => panic("unreachable") }
+            all => { let __mbt_aa_4940 = "\{screen.0}, \{mbt_compat::double_to_string(ms)} ms after the press: \{all.length()} pictures sent drawn, \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = all; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push({ let __mbt_dbg_t_1 = __mbt_dbg_a_0[__mbt_dbg_i_0]; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.1))]) }); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; panic("abort: fail at chat_motion_frames_wbtest.mbt:203: " + __mbt_aa_4940) }
           }
           t.run_for(mf_frame_ms)
         }
         t.run_for(ui::move_most_ms)
-        match ({ let __mbt_ap_4913 = mf_new_pictures(before); if __mbt_ap_4913.length() == 1 { let __mbt_el_4914 = __mbt_ap_4913[0]; { let (rw, rh) = __mbt_el_4914; Option::Some({
+        match ({ let __mbt_ap_4942 = mf_new_pictures(before); if __mbt_ap_4942.length() == 1 { let __mbt_el_4943 = __mbt_ap_4942[0]; { let (rw, rh) = __mbt_el_4943; Option::Some({
 
           let (_, w0, h0) = seen[0]
           let (lo_w, hi_w) = if w0 < rw { (w0, rw) } else { (rw, w0) }
@@ -237,17 +237,17 @@ test "a chat's page made as nodes, 小屏 and 大屏, every frame: a picture sen
           for i, s in seen {
             let (ms, w, h) = s
             let at = "\{screen.0}, \{mbt_compat::double_to_string(ms)} ms after the press"
-            { let __mbt_aa_4915 = w >= lo_w - 1.0 && w <= hi_w + 1.0; let __mbt_aa_4916 : String = "\{at}: \{mbt_compat::double_to_string(w)} wide, from \{mbt_compat::double_to_string(w0)} to \{mbt_compat::double_to_string(rw)}"; if !(__mbt_aa_4915) { panic("assertion failed at chat_motion_frames_wbtest.mbt:215: " + __mbt_aa_4916) } }
-            { let __mbt_aa_4917 = h >= lo_h - 1.0 && h <= hi_h + 1.0; let __mbt_aa_4918 : String = "\{at}: \{mbt_compat::double_to_string(h)} tall, from \{mbt_compat::double_to_string(h0)} to \{mbt_compat::double_to_string(rh)}"; if !(__mbt_aa_4917) { panic("assertion failed at chat_motion_frames_wbtest.mbt:216: " + __mbt_aa_4918) } }
+            { let __mbt_aa_4944 = w >= lo_w - 1.0 && w <= hi_w + 1.0; let __mbt_aa_4945 : String = "\{at}: \{mbt_compat::double_to_string(w)} wide, from \{mbt_compat::double_to_string(w0)} to \{mbt_compat::double_to_string(rw)}"; if !(__mbt_aa_4944) { panic("assertion failed at chat_motion_frames_wbtest.mbt:215: " + __mbt_aa_4945) } }
+            { let __mbt_aa_4946 = h >= lo_h - 1.0 && h <= hi_h + 1.0; let __mbt_aa_4947 : String = "\{at}: \{mbt_compat::double_to_string(h)} tall, from \{mbt_compat::double_to_string(h0)} to \{mbt_compat::double_to_string(rh)}"; if !(__mbt_aa_4946) { panic("assertion failed at chat_motion_frames_wbtest.mbt:216: " + __mbt_aa_4947) } }
             if i > 0 {
               let (_, pw, ph) = seen[i - 1]
-              { let __mbt_aa_4919 = (w - pw) * (rw - w0) >= -0.25; let __mbt_aa_4920 : String = "\{at}: its width back from \{mbt_compat::double_to_string(pw)} to \{mbt_compat::double_to_string(w)}, from \{mbt_compat::double_to_string(w0)} to \{mbt_compat::double_to_string(rw)}"; if !(__mbt_aa_4919) { panic("assertion failed at chat_motion_frames_wbtest.mbt:219: " + __mbt_aa_4920) } }
-              { let __mbt_aa_4921 = (h - ph) * (rh - h0) >= -0.25; let __mbt_aa_4922 : String = "\{at}: its height back from \{mbt_compat::double_to_string(ph)} to \{mbt_compat::double_to_string(h)}, from \{mbt_compat::double_to_string(h0)} to \{mbt_compat::double_to_string(rh)}"; if !(__mbt_aa_4921) { panic("assertion failed at chat_motion_frames_wbtest.mbt:220: " + __mbt_aa_4922) } }
+              { let __mbt_aa_4948 = (w - pw) * (rw - w0) >= -0.25; let __mbt_aa_4949 : String = "\{at}: its width back from \{mbt_compat::double_to_string(pw)} to \{mbt_compat::double_to_string(w)}, from \{mbt_compat::double_to_string(w0)} to \{mbt_compat::double_to_string(rw)}"; if !(__mbt_aa_4948) { panic("assertion failed at chat_motion_frames_wbtest.mbt:219: " + __mbt_aa_4949) } }
+              { let __mbt_aa_4950 = (h - ph) * (rh - h0) >= -0.25; let __mbt_aa_4951 : String = "\{at}: its height back from \{mbt_compat::double_to_string(ph)} to \{mbt_compat::double_to_string(h)}, from \{mbt_compat::double_to_string(h0)} to \{mbt_compat::double_to_string(rh)}"; if !(__mbt_aa_4950) { panic("assertion failed at chat_motion_frames_wbtest.mbt:220: " + __mbt_aa_4951) } }
             }
           }
-        }) } } else { Option::None } }) { Option::Some(__mbt_gv_4923) => __mbt_gv_4923, Option::None => { { let __mbt_aa_4912 = "\{screen.0}: the picture sent not drawn at rest"; panic("abort: fail at chat_motion_frames_wbtest.mbt:208: " + __mbt_aa_4912) } } }
+        }) } } else { Option::None } }) { Option::Some(__mbt_gv_4952) => __mbt_gv_4952, Option::None => { { let __mbt_aa_4941 = "\{screen.0}: the picture sent not drawn at rest"; panic("abort: fail at chat_motion_frames_wbtest.mbt:208: " + __mbt_aa_4941) } } }
       }
-      _ => { { let __mbt_aa_4909 = "\{screen.0}: no composer's field"; panic("abort: fail at chat_motion_frames_wbtest.mbt:190: " + __mbt_aa_4909) } }
+      _ => { { let __mbt_aa_4938 = "\{screen.0}: no composer's field"; panic("abort: fail at chat_motion_frames_wbtest.mbt:190: " + __mbt_aa_4938) } }
     }
   }
 }
@@ -267,14 +267,14 @@ test "a chat's page made as nodes, 小屏 and 大屏, every frame: read up, a re
         seen.push((n, y))
       }
     }
-    { let __mbt_aa_4924 = seen.length() > 0; let __mbt_aa_4925 : String = "\{name}: nothing read in the middle of the list"; if !(__mbt_aa_4924) { panic("assertion failed at chat_motion_frames_wbtest.mbt:241: " + __mbt_aa_4925) } }
+    { let __mbt_aa_4953 = seen.length() > 0; let __mbt_aa_4954 : String = "\{name}: nothing read in the middle of the list"; if !(__mbt_aa_4953) { panic("assertion failed at chat_motion_frames_wbtest.mbt:241: " + __mbt_aa_4954) } }
     l.last.set(l.last.get() + 1)
     let from = t.time()
     while t.time() - from <= ui::move_most_ms {
       long_frame(t, l)
       for p in seen {
         let now = mbt_compat::opt_map(t.rect_of("第\{p.0}条："), fn(r) { r.1 })
-        { let __mbt_aa_4926 = now is Some(y) && (y - p.1).abs() <= 0.5; let __mbt_aa_4927 : String = "\{name}, \{mbt_compat::double_to_string(t.time() - from)} ms after the reply came: 第\{p.0}条 at \{mbt_compat::mbt_debug_render(match (now) { Some(__mbt_dbg_o_0) => mbt_compat::mbt_debug_some(mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_o_0))), None => mbt_compat::mbt_debug_none() })}, \{mbt_compat::double_to_string(p.1)} as it was read"; if !(__mbt_aa_4926) { panic("assertion failed at chat_motion_frames_wbtest.mbt:248: " + __mbt_aa_4927) } }
+        { let __mbt_aa_4955 = now is Some(y) && (y - p.1).abs() <= 0.5; let __mbt_aa_4956 : String = "\{name}, \{mbt_compat::double_to_string(t.time() - from)} ms after the reply came: 第\{p.0}条 at \{mbt_compat::mbt_debug_render(match (now) { Some(__mbt_dbg_o_0) => mbt_compat::mbt_debug_some(mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_o_0))), None => mbt_compat::mbt_debug_none() })}, \{mbt_compat::double_to_string(p.1)} as it was read"; if !(__mbt_aa_4955) { panic("assertion failed at chat_motion_frames_wbtest.mbt:248: " + __mbt_aa_4956) } }
       }
     }
   }
@@ -337,19 +337,19 @@ test "a chat's page made as nodes, 小屏 and 大屏, every frame of a picture a
             if t.time() > settled {
               match was {
                 Some(p) => {
-                  { let __mbt_aa_4930 = (now.2 - p.2).abs() <= 1.0 && (now.3 - p.3).abs() <= 1.0; let __mbt_aa_4931 : String = "\{at}: the picture \{mbt_compat::double_to_string(now.2)}×\{mbt_compat::double_to_string(now.3)}, \{mbt_compat::double_to_string(p.2)}×\{mbt_compat::double_to_string(p.3)} the frame before"; if !(__mbt_aa_4930) { panic("assertion failed at chat_motion_frames_wbtest.mbt:311: " + __mbt_aa_4931) } }
-                  { let __mbt_aa_4932 = now.1 <= p.1 + 1.0; let __mbt_aa_4933 : String = "\{at}: the picture down from \{mbt_compat::double_to_string(p.1)} to \{mbt_compat::double_to_string(now.1)}"; if !(__mbt_aa_4932) { panic("assertion failed at chat_motion_frames_wbtest.mbt:315: " + __mbt_aa_4933) } }
+                  { let __mbt_aa_4959 = (now.2 - p.2).abs() <= 1.0 && (now.3 - p.3).abs() <= 1.0; let __mbt_aa_4960 : String = "\{at}: the picture \{mbt_compat::double_to_string(now.2)}×\{mbt_compat::double_to_string(now.3)}, \{mbt_compat::double_to_string(p.2)}×\{mbt_compat::double_to_string(p.3)} the frame before"; if !(__mbt_aa_4959) { panic("assertion failed at chat_motion_frames_wbtest.mbt:311: " + __mbt_aa_4960) } }
+                  { let __mbt_aa_4961 = now.1 <= p.1 + 1.0; let __mbt_aa_4962 : String = "\{at}: the picture down from \{mbt_compat::double_to_string(p.1)} to \{mbt_compat::double_to_string(now.1)}"; if !(__mbt_aa_4961) { panic("assertion failed at chat_motion_frames_wbtest.mbt:315: " + __mbt_aa_4962) } }
                 }
                 Option::None => ()
               }
               was = Some(now)
             }
             t.run_for(mf_frame_ms)
-          } else { { let __mbt_aa_4929 = "\{at}: \{boxes.length()} pictures sent drawn, \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = boxes; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push({ let __mbt_dbg_t_1 = __mbt_dbg_a_0[__mbt_dbg_i_0]; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.3))]) }); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; panic("abort: fail at chat_motion_frames_wbtest.mbt:306: " + __mbt_aa_4929) } }
+          } else { { let __mbt_aa_4958 = "\{at}: \{boxes.length()} pictures sent drawn, \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = boxes; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push({ let __mbt_dbg_t_1 = __mbt_dbg_a_0[__mbt_dbg_i_0]; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.3))]) }); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; panic("abort: fail at chat_motion_frames_wbtest.mbt:306: " + __mbt_aa_4958) } }
         }
-        { let __mbt_aa_4934 = t.placed_faults().is_empty(); let __mbt_aa_4935 : String = "\{screen.0}: at rest \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = t.placed_faults(); let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_4934) { panic("assertion failed at chat_motion_frames_wbtest.mbt:323: " + __mbt_aa_4935) } }
+        { let __mbt_aa_4963 = t.placed_faults().is_empty(); let __mbt_aa_4964 : String = "\{screen.0}: at rest \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = t.placed_faults(); let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_4963) { panic("assertion failed at chat_motion_frames_wbtest.mbt:323: " + __mbt_aa_4964) } }
       }
-      _ => { { let __mbt_aa_4928 = "\{screen.0}: no composer's field"; panic("abort: fail at chat_motion_frames_wbtest.mbt:289: " + __mbt_aa_4928) } }
+      _ => { { let __mbt_aa_4957 = "\{screen.0}: no composer's field"; panic("abort: fail at chat_motion_frames_wbtest.mbt:289: " + __mbt_aa_4957) } }
     }
   }
 }
@@ -379,24 +379,24 @@ fn mf_hold_composer_uncovered(t : ui::Tester, gy0 : Double, ms : Double, at : St
   match back_round_ground(t) {
     Some((_, gy, _, gh, _, _)) => {
 
-      { let __mbt_aa_4937 = gy >= gy0 - 1.5; let __mbt_aa_4938 : String = "\{at}: composer white ground top \{mbt_compat::double_to_string(gy)} rose above pre-send top \{mbt_compat::double_to_string(gy0)}"; if !(__mbt_aa_4937) { panic("assertion failed at chat_motion_frames_wbtest.mbt:355: " + __mbt_aa_4938) } }
+      { let __mbt_aa_4966 = gy >= gy0 - 1.5; let __mbt_aa_4967 : String = "\{at}: composer white ground top \{mbt_compat::double_to_string(gy)} rose above pre-send top \{mbt_compat::double_to_string(gy0)}"; if !(__mbt_aa_4966) { panic("assertion failed at chat_motion_frames_wbtest.mbt:355: " + __mbt_aa_4967) } }
       if ms >= 160.0 {
-        { let __mbt_aa_4939 = gy > gy0 + 2.0; let __mbt_aa_4940 : String = "\{at}: composer white ground top \{mbt_compat::double_to_string(gy)} still stuck at pre-send top \{mbt_compat::double_to_string(gy0)}"; if !(__mbt_aa_4939) { panic("assertion failed at chat_motion_frames_wbtest.mbt:360: " + __mbt_aa_4940) } }
+        { let __mbt_aa_4968 = gy > gy0 + 2.0; let __mbt_aa_4969 : String = "\{at}: composer white ground top \{mbt_compat::double_to_string(gy)} still stuck at pre-send top \{mbt_compat::double_to_string(gy0)}"; if !(__mbt_aa_4968) { panic("assertion failed at chat_motion_frames_wbtest.mbt:360: " + __mbt_aa_4969) } }
       }
       if ms >= ui::move_most_ms + 32.0 {
-        { let __mbt_aa_4941 = gy >= gy0 + 36.0; let __mbt_aa_4942 : String = "\{at}: composer white ground top \{mbt_compat::double_to_string(gy)} did not settle down from \{mbt_compat::double_to_string(gy0)} by move_most_ms"; if !(__mbt_aa_4941) { panic("assertion failed at chat_motion_frames_wbtest.mbt:366: " + __mbt_aa_4942) } }
+        { let __mbt_aa_4970 = gy >= gy0 + 36.0; let __mbt_aa_4971 : String = "\{at}: composer white ground top \{mbt_compat::double_to_string(gy)} did not settle down from \{mbt_compat::double_to_string(gy0)} by move_most_ms"; if !(__mbt_aa_4970) { panic("assertion failed at chat_motion_frames_wbtest.mbt:366: " + __mbt_aa_4971) } }
       }
       for s in ["做完了：列表、跳到最新的按钮", "刚刚", "处理中"] {
         for w in t.words() {
           let (txt, _, wy, _, wh, a) = w
           if a > 0.1 && txt.contains(s) && wy < gy + gh - 1.0 {
-            { let __mbt_aa_4943 = wy + wh <= gy + 1.5; let __mbt_aa_4944 : String = "\{at}: composer white ground \{mbt_compat::double_to_string(gy)}..\{mbt_compat::double_to_string(gy + gh)} covers list content 「\{s}」 at \{mbt_compat::double_to_string(wy)}..\{mbt_compat::double_to_string(wy + wh)}"; if !(__mbt_aa_4943) { panic("assertion failed at chat_motion_frames_wbtest.mbt:375: " + __mbt_aa_4944) } }
+            { let __mbt_aa_4972 = wy + wh <= gy + 1.5; let __mbt_aa_4973 : String = "\{at}: composer white ground \{mbt_compat::double_to_string(gy)}..\{mbt_compat::double_to_string(gy + gh)} covers list content 「\{s}」 at \{mbt_compat::double_to_string(wy)}..\{mbt_compat::double_to_string(wy + wh)}"; if !(__mbt_aa_4972) { panic("assertion failed at chat_motion_frames_wbtest.mbt:375: " + __mbt_aa_4973) } }
           }
         }
       }
     }
     _ => {
-      { let __mbt_aa_4936 = "\{at}: composer ground not drawn"; panic("abort: fail at chat_motion_frames_wbtest.mbt:353: " + __mbt_aa_4936) }
+      { let __mbt_aa_4965 = "\{at}: composer ground not drawn"; panic("abort: fail at chat_motion_frames_wbtest.mbt:353: " + __mbt_aa_4965) }
     }
   }
 }
@@ -530,7 +530,7 @@ fn mf_hold_no_overlap(at : String, aname : String, a : (Double, Double, Double, 
 
   let ox = (if a.0 + a.2 < b.0 + b.2 { a.0 + a.2 } else { b.0 + b.2 }) - (if a.0 > b.0 { a.0 } else { b.0 })
   let oy = (if a.1 + a.3 < b.1 + b.3 { a.1 + a.3 } else { b.1 + b.3 }) - (if a.1 > b.1 { a.1 } else { b.1 })
-  { let __mbt_aa_4945 = ox <= tol || oy <= tol; let __mbt_aa_4946 : String = "\{at}: flying \{aname} \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = a; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.3))]) })} overlaps \{bname} \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = b; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.3))]) })} by \{mbt_compat::double_to_string(ox)}×\{mbt_compat::double_to_string(oy)}"; if !(__mbt_aa_4945) { panic("assertion failed at chat_motion_frames_wbtest.mbt:516: " + __mbt_aa_4946) } }
+  { let __mbt_aa_4974 = ox <= tol || oy <= tol; let __mbt_aa_4975 : String = "\{at}: flying \{aname} \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = a; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.3))]) })} overlaps \{bname} \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = b; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.3))]) })} by \{mbt_compat::double_to_string(ox)}×\{mbt_compat::double_to_string(oy)}"; if !(__mbt_aa_4974) { panic("assertion failed at chat_motion_frames_wbtest.mbt:516: " + __mbt_aa_4975) } }
 }
 
 ///|
@@ -544,7 +544,7 @@ test "every frame, old page and nodes page: send-picture — composer white grou
   sfbase::writing_add(src, draft, "ws1/st1", "看图.png", png_head())
   sfbase::writing_add(src, draft, "ws1/st1", "夜构建日志.log", mbt_compat::utf8_encode("夜里的构建日志"))
   t.run_for(ui::move_most_ms + ui::image_fade_ms)
-  { let __mbt_aa_4947 = draft.field.text(); let __mbt_aa_4948 = "看一下列表"; if !(__mbt_aa_4947 == __mbt_aa_4948) { panic("assert_eq failed at chat_motion_frames_wbtest.mbt:533") } }
+  { let __mbt_aa_4976 = draft.field.text(); let __mbt_aa_4977 = "看一下列表"; if !(__mbt_aa_4976 == __mbt_aa_4977) { panic("assert_eq failed at chat_motion_frames_wbtest.mbt:533") } }
   match back_round_ground(t) {
     Some((_, gy0, _, _, _, _)) => {
 
@@ -570,7 +570,7 @@ test "every frame, old page and nodes page: send-picture — composer white grou
                         // (the picture flies out of its square tile as that tile, 56 by 56, never its own 3:2 shape scaled to the tile's
                         // width, 56 by 37 with its foot cut flat: mbui's Tree::fills_lifted)
                         if frame_idx == 0 {
-                          { let __mbt_aa_4954 = pic.3 >= 52.0 && pic.2 >= 52.0; let __mbt_aa_4955 : String = "\{at}: the picture set out \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = pic; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.3))]) })}, not as its composer tile \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = pic0; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.3))]) })}"; if !(__mbt_aa_4954) { panic("assertion failed at chat_motion_frames_wbtest.mbt:551: " + __mbt_aa_4955) } }
+                          { let __mbt_aa_4983 = pic.3 >= 52.0 && pic.2 >= 52.0; let __mbt_aa_4984 : String = "\{at}: the picture set out \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = pic; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.3))]) })}, not as its composer tile \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = pic0; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.3))]) })}"; if !(__mbt_aa_4983) { panic("assertion failed at chat_motion_frames_wbtest.mbt:551: " + __mbt_aa_4984) } }
                         }
                         match mf_drawn_part_box(t, "夜构建") {
                           Some(file) => {
@@ -579,14 +579,14 @@ test "every frame, old page and nodes page: send-picture — composer white grou
                               Some(words) => {
 
                                 if frame_idx <= 1 {
-                                  { let __mbt_aa_4958 = (pic.0 - pic0.0).abs() <= 28.0 && (pic.1 - pic0.1).abs() <= 28.0; let __mbt_aa_4959 : String = "\{at}: picture started at \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = pic; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.3))]) })}, composer tile was \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = pic0; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.3))]) })}"; if !(__mbt_aa_4958) { panic("assertion failed at chat_motion_frames_wbtest.mbt:559: " + __mbt_aa_4959) } }
-                                  { let __mbt_aa_4960 = (file.0 - file0.0).abs() <= 28.0 && (file.1 - file0.1).abs() <= 28.0; let __mbt_aa_4961 : String = "\{at}: file card started at \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = file; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.3))]) })}, composer card was \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = file0; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.3))]) })}"; if !(__mbt_aa_4960) { panic("assertion failed at chat_motion_frames_wbtest.mbt:563: " + __mbt_aa_4961) } }
-                                  { let __mbt_aa_4962 = (words.0 - words0.0).abs() <= 28.0 && (words.1 - words0.1).abs() <= 28.0; let __mbt_aa_4963 : String = "\{at}: words started at \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = words; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.3))]) })}, composer field was \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = words0; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.3))]) })}"; if !(__mbt_aa_4962) { panic("assertion failed at chat_motion_frames_wbtest.mbt:567: " + __mbt_aa_4963) } }
+                                  { let __mbt_aa_4987 = (pic.0 - pic0.0).abs() <= 28.0 && (pic.1 - pic0.1).abs() <= 28.0; let __mbt_aa_4988 : String = "\{at}: picture started at \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = pic; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.3))]) })}, composer tile was \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = pic0; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.3))]) })}"; if !(__mbt_aa_4987) { panic("assertion failed at chat_motion_frames_wbtest.mbt:559: " + __mbt_aa_4988) } }
+                                  { let __mbt_aa_4989 = (file.0 - file0.0).abs() <= 28.0 && (file.1 - file0.1).abs() <= 28.0; let __mbt_aa_4990 : String = "\{at}: file card started at \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = file; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.3))]) })}, composer card was \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = file0; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.3))]) })}"; if !(__mbt_aa_4989) { panic("assertion failed at chat_motion_frames_wbtest.mbt:563: " + __mbt_aa_4990) } }
+                                  { let __mbt_aa_4991 = (words.0 - words0.0).abs() <= 28.0 && (words.1 - words0.1).abs() <= 28.0; let __mbt_aa_4992 : String = "\{at}: words started at \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = words; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.3))]) })}, composer field was \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = words0; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.3))]) })}"; if !(__mbt_aa_4991) { panic("assertion failed at chat_motion_frames_wbtest.mbt:567: " + __mbt_aa_4992) } }
                                 }
                                 // (picture and file card unwrap from side-by-side in composer to stacked in message: picture stays above or level
                                 // with file card all the way, and neither ever overlaps words; at start and at rest picture and file card are
                                 // completely separate)
-                                { let __mbt_aa_4964 = pic.1 <= file.1 + 2.0; let __mbt_aa_4965 : String = "\{at}: flying picture \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = pic; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.3))]) })} dropped below file card \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = file; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.3))]) })}"; if !(__mbt_aa_4964) { panic("assertion failed at chat_motion_frames_wbtest.mbt:575: " + __mbt_aa_4965) } }
+                                { let __mbt_aa_4993 = pic.1 <= file.1 + 2.0; let __mbt_aa_4994 : String = "\{at}: flying picture \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = pic; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.3))]) })} dropped below file card \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = file; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.3))]) })}"; if !(__mbt_aa_4993) { panic("assertion failed at chat_motion_frames_wbtest.mbt:575: " + __mbt_aa_4994) } }
                                 if ms <= 80.0 || ms >= 360.0 {
                                   mf_hold_no_overlap(at, "picture", pic, "file card", file)
                                 }
@@ -597,28 +597,28 @@ test "every frame, old page and nodes page: send-picture — composer white grou
                                 frame_idx = frame_idx + 1
                                 t.run_for(mf_frame_ms)
                               }
-                              _ => { { let __mbt_aa_4957 = "\{at}: words not drawn"; panic("abort: fail at chat_motion_frames_wbtest.mbt:557: " + __mbt_aa_4957) } }
+                              _ => { { let __mbt_aa_4986 = "\{at}: words not drawn"; panic("abort: fail at chat_motion_frames_wbtest.mbt:557: " + __mbt_aa_4986) } }
                             }
                           }
-                          _ => { { let __mbt_aa_4956 = "\{at}: file card not drawn"; panic("abort: fail at chat_motion_frames_wbtest.mbt:556: " + __mbt_aa_4956) } }
+                          _ => { { let __mbt_aa_4985 = "\{at}: file card not drawn"; panic("abort: fail at chat_motion_frames_wbtest.mbt:556: " + __mbt_aa_4985) } }
                         }
                       }
-                      _ => { { let __mbt_aa_4953 = "\{at}: picture not drawn"; panic("abort: fail at chat_motion_frames_wbtest.mbt:547: " + __mbt_aa_4953) } }
+                      _ => { { let __mbt_aa_4982 = "\{at}: picture not drawn"; panic("abort: fail at chat_motion_frames_wbtest.mbt:547: " + __mbt_aa_4982) } }
                     }
                   }
                 }
                 _ => {
-                  { let __mbt_aa_4952 = "\{mode}: composer field not found"; panic("abort: fail at chat_motion_frames_wbtest.mbt:538: " + __mbt_aa_4952) }
+                  { let __mbt_aa_4981 = "\{mode}: composer field not found"; panic("abort: fail at chat_motion_frames_wbtest.mbt:538: " + __mbt_aa_4981) }
                 }
               }
             }
-            _ => { { let __mbt_aa_4951 = "\{mode}: file card not drawn in composer"; panic("abort: fail at chat_motion_frames_wbtest.mbt:536: " + __mbt_aa_4951) } }
+            _ => { { let __mbt_aa_4980 = "\{mode}: file card not drawn in composer"; panic("abort: fail at chat_motion_frames_wbtest.mbt:536: " + __mbt_aa_4980) } }
           }
         }
-        _ => { { let __mbt_aa_4950 = "\{mode}: picture tile not drawn in composer"; panic("abort: fail at chat_motion_frames_wbtest.mbt:535: " + __mbt_aa_4950) } }
+        _ => { { let __mbt_aa_4979 = "\{mode}: picture tile not drawn in composer"; panic("abort: fail at chat_motion_frames_wbtest.mbt:535: " + __mbt_aa_4979) } }
       }
     }
-    _ => { { let __mbt_aa_4949 = "\{mode}: composer ground not drawn"; panic("abort: fail at chat_motion_frames_wbtest.mbt:534: " + __mbt_aa_4949) } }
+    _ => { { let __mbt_aa_4978 = "\{mode}: composer ground not drawn"; panic("abort: fail at chat_motion_frames_wbtest.mbt:534: " + __mbt_aa_4978) } }
   }
 }
 
@@ -632,7 +632,7 @@ test "every frame, old page and nodes page: send-quote — composer white ground
   let draft = sfbase::writing(src, sent_nodes_draft)
   sfbase::writing_quote(src, draft, mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("author", mbt_compat::MbtJson::String("Claude")), ("text", mbt_compat::MbtJson::String("推送截图前要先登录 gh。")), ("ts", mbt_compat::MbtJson::String("ts10"))])))
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_4966 = draft.field.text(); let __mbt_aa_4967 = "看一下列表"; if !(__mbt_aa_4966 == __mbt_aa_4967) { panic("assert_eq failed at chat_motion_frames_wbtest.mbt:601") } }
+  { let __mbt_aa_4995 = draft.field.text(); let __mbt_aa_4996 = "看一下列表"; if !(__mbt_aa_4995 == __mbt_aa_4996) { panic("assert_eq failed at chat_motion_frames_wbtest.mbt:601") } }
   match back_round_ground(t) {
     Some((_, gy0, _, _, _, _)) => {
 
@@ -656,35 +656,35 @@ test "every frame, old page and nodes page: send-quote — composer white ground
                       Some(words) => {
 
                         if frame_idx <= 1 {
-                          { let __mbt_aa_4973 = (quote.0 - quote0.0).abs() <= 28.0 && (quote.1 - quote0.1).abs() <= 28.0; let __mbt_aa_4974 : String = "\{at}: quote card started at \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = quote; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.3))]) })}, composer card was \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = quote0; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.3))]) })}"; if !(__mbt_aa_4973) { panic("assertion failed at chat_motion_frames_wbtest.mbt:623: " + __mbt_aa_4974) } }
-                          { let __mbt_aa_4975 = (words.0 - words0.0).abs() <= 28.0 && (words.1 - words0.1).abs() <= 28.0; let __mbt_aa_4976 : String = "\{at}: words started at \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = words; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.3))]) })}, composer field was \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = words0; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.3))]) })}"; if !(__mbt_aa_4975) { panic("assertion failed at chat_motion_frames_wbtest.mbt:627: " + __mbt_aa_4976) } }
+                          { let __mbt_aa_5002 = (quote.0 - quote0.0).abs() <= 28.0 && (quote.1 - quote0.1).abs() <= 28.0; let __mbt_aa_5003 : String = "\{at}: quote card started at \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = quote; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.3))]) })}, composer card was \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = quote0; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.3))]) })}"; if !(__mbt_aa_5002) { panic("assertion failed at chat_motion_frames_wbtest.mbt:623: " + __mbt_aa_5003) } }
+                          { let __mbt_aa_5004 = (words.0 - words0.0).abs() <= 28.0 && (words.1 - words0.1).abs() <= 28.0; let __mbt_aa_5005 : String = "\{at}: words started at \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = words; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.3))]) })}, composer field was \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = words0; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.3))]) })}"; if !(__mbt_aa_5004) { panic("assertion failed at chat_motion_frames_wbtest.mbt:627: " + __mbt_aa_5005) } }
                         }
                         mf_hold_no_overlap(at, "quote", quote, "words", words)
                         frame_idx = frame_idx + 1
                         t.run_for(mf_frame_ms)
                       }
                       _ => {
-                        { let __mbt_aa_4972 = "\{at}: words not drawn"; panic("abort: fail at chat_motion_frames_wbtest.mbt:620: " + __mbt_aa_4972) }
+                        { let __mbt_aa_5001 = "\{at}: words not drawn"; panic("abort: fail at chat_motion_frames_wbtest.mbt:620: " + __mbt_aa_5001) }
                       }
                     }
                   }
                   _ => {
-                    { let __mbt_aa_4971 = "\{at}: quote card not drawn"; panic("abort: fail at chat_motion_frames_wbtest.mbt:617: " + __mbt_aa_4971) }
+                    { let __mbt_aa_5000 = "\{at}: quote card not drawn"; panic("abort: fail at chat_motion_frames_wbtest.mbt:617: " + __mbt_aa_5000) }
                   }
                 }
               }
             }
             _ => {
-              { let __mbt_aa_4970 = "\{mode}: composer field not found"; panic("abort: fail at chat_motion_frames_wbtest.mbt:607: " + __mbt_aa_4970) }
+              { let __mbt_aa_4999 = "\{mode}: composer field not found"; panic("abort: fail at chat_motion_frames_wbtest.mbt:607: " + __mbt_aa_4999) }
             }
           }
         }
         _ => {
-          { let __mbt_aa_4969 = "\{mode}: quote card not drawn in composer"; panic("abort: fail at chat_motion_frames_wbtest.mbt:604: " + __mbt_aa_4969) }
+          { let __mbt_aa_4998 = "\{mode}: quote card not drawn in composer"; panic("abort: fail at chat_motion_frames_wbtest.mbt:604: " + __mbt_aa_4998) }
         }
       }
     }
-    _ => { { let __mbt_aa_4968 = "\{mode}: composer ground not drawn"; panic("abort: fail at chat_motion_frames_wbtest.mbt:602: " + __mbt_aa_4968) } }
+    _ => { { let __mbt_aa_4997 = "\{mode}: composer ground not drawn"; panic("abort: fail at chat_motion_frames_wbtest.mbt:602: " + __mbt_aa_4997) } }
   }
 }
 
@@ -707,7 +707,7 @@ test "every frame, old page and nodes page: decide 一起换 — card closing an
         prev.set(s, y)
       }
       _ => {
-        { let __mbt_aa_4977 = "\{mode}: 「\{s}」 not drawn before tapping 一起换"; panic("abort: fail at chat_motion_frames_wbtest.mbt:652: " + __mbt_aa_4977) }
+        { let __mbt_aa_5006 = "\{mode}: 「\{s}」 not drawn before tapping 一起换"; panic("abort: fail at chat_motion_frames_wbtest.mbt:652: " + __mbt_aa_5006) }
       }
     }
   }
@@ -721,14 +721,14 @@ test "every frame, old page and nodes page: decide 一起换 — card closing an
         Some((_, y, _, _)) => {
           match mbt_compat::ordered_map_get_mapkey(prev, s) {
             Some(py) =>
-            { let __mbt_aa_4978 = (y - py).abs() <= 32.0; let __mbt_aa_4979 : String = "\{at}: 「\{s}」 jumped \{mbt_compat::double_to_string(y - py)} in one 16 ms frame (from \{mbt_compat::double_to_string(py)} to \{mbt_compat::double_to_string(y)})"; if !(__mbt_aa_4978) { panic("assertion failed at chat_motion_frames_wbtest.mbt:666: " + __mbt_aa_4979) } }
+            { let __mbt_aa_5007 = (y - py).abs() <= 32.0; let __mbt_aa_5008 : String = "\{at}: 「\{s}」 jumped \{mbt_compat::double_to_string(y - py)} in one 16 ms frame (from \{mbt_compat::double_to_string(py)} to \{mbt_compat::double_to_string(y)})"; if !(__mbt_aa_5007) { panic("assertion failed at chat_motion_frames_wbtest.mbt:666: " + __mbt_aa_5008) } }
             Option::None => ()
           }
           prev.set(s, y)
         }
         Option::None =>
         if s != "要不要把旧的截图也一起换掉？" {
-          { let __mbt_aa_4980 = "\{at}: 「\{s}」 vanished for a frame while the card closed"; panic("abort: fail at chat_motion_frames_wbtest.mbt:676: " + __mbt_aa_4980) }
+          { let __mbt_aa_5009 = "\{at}: 「\{s}」 vanished for a frame while the card closed"; panic("abort: fail at chat_motion_frames_wbtest.mbt:676: " + __mbt_aa_5009) }
         } else {
           prev.remove(s)
         }
@@ -736,5 +736,5 @@ test "every frame, old page and nodes page: decide 一起换 — card closing an
     }
     t.run_for(mf_frame_ms)
   }
-  { let __mbt_aa_4981 = t.find("你 选择了「一起换」") is Some(_); let __mbt_aa_4982 : String = "\{mode}: card answer not shown after 一起换"; if !(__mbt_aa_4981) { panic("assertion failed at chat_motion_frames_wbtest.mbt:684: " + __mbt_aa_4982) } }
+  { let __mbt_aa_5010 = t.find("你 选择了「一起换」") is Some(_); let __mbt_aa_5011 : String = "\{mode}: card answer not shown after 一起换"; if !(__mbt_aa_5010) { panic("assertion failed at chat_motion_frames_wbtest.mbt:684: " + __mbt_aa_5011) } }
 }

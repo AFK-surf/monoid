@@ -84,10 +84,10 @@ fn menu_press(t : ui::Tester, label : String) -> Result[Unit, MbtFailure] {
 /// The fixture's source for `mode` with each call kept in `calls`.
 fn preset_calls(mode : String, calls : Array[Made]) -> sfbase::Source {
   let base = sffixture::fixture(mode)
-  { let __mbt_su_b_21840 : sfbase::Source = base; sfbase::Source::{ topic_read: __mbt_su_b_21840.topic_read, topic_key: __mbt_su_b_21840.topic_key, topic_keyed: __mbt_su_b_21840.topic_keyed, topic_scope: __mbt_su_b_21840.topic_scope, topic_alive: __mbt_su_b_21840.topic_alive, topic_lease_own: __mbt_su_b_21840.topic_lease_own, waits: __mbt_su_b_21840.waits, generation: __mbt_su_b_21840.generation, call: fn(name, params, done) {
+  { let __mbt_su_b_21869 : sfbase::Source = base; sfbase::Source::{ topic_read: __mbt_su_b_21869.topic_read, topic_key: __mbt_su_b_21869.topic_key, topic_keyed: __mbt_su_b_21869.topic_keyed, topic_scope: __mbt_su_b_21869.topic_scope, topic_alive: __mbt_su_b_21869.topic_alive, topic_lease_own: __mbt_su_b_21869.topic_lease_own, waits: __mbt_su_b_21869.waits, generation: __mbt_su_b_21869.generation, call: fn(name, params, done) {
     calls.push(Made::{ name: name, params: params, bytes: Option::None, done: done })
     (base.call)(name, params, done)
-  }, call_bytes: __mbt_su_b_21840.call_bytes, read_bytes: __mbt_su_b_21840.read_bytes, read_going: __mbt_su_b_21840.read_going, stream: __mbt_su_b_21840.stream, cancel: __mbt_su_b_21840.cancel, sign_in: __mbt_su_b_21840.sign_in, signing_in: __mbt_su_b_21840.signing_in, sign_in_step: __mbt_su_b_21840.sign_in_step, picture: __mbt_su_b_21840.picture, picture_waits: __mbt_su_b_21840.picture_waits, fatal: __mbt_su_b_21840.fatal, file: __mbt_su_b_21840.file, poster: __mbt_su_b_21840.poster, draft_picture: __mbt_su_b_21840.draft_picture, images: __mbt_su_b_21840.images, now: __mbt_su_b_21840.now, leave: __mbt_su_b_21840.leave, release: __mbt_su_b_21840.release, refresh: __mbt_su_b_21840.refresh, read_only: __mbt_su_b_21840.read_only, reads_ahead: __mbt_su_b_21840.reads_ahead, asks_devices: __mbt_su_b_21840.asks_devices, asks_outline: __mbt_su_b_21840.asks_outline, switches_ahead: __mbt_su_b_21840.switches_ahead, asks_station_updates: __mbt_su_b_21840.asks_station_updates, asks_station_move: __mbt_su_b_21840.asks_station_move, asks_station_workspaces: __mbt_su_b_21840.asks_station_workspaces, asks_terminals: __mbt_su_b_21840.asks_terminals, asks_agent_rates: __mbt_su_b_21840.asks_agent_rates, swr_views: __mbt_su_b_21840.swr_views, gates_opens: __mbt_su_b_21840.gates_opens } }
+  }, call_bytes: __mbt_su_b_21869.call_bytes, read_bytes: __mbt_su_b_21869.read_bytes, read_going: __mbt_su_b_21869.read_going, stream: __mbt_su_b_21869.stream, cancel: __mbt_su_b_21869.cancel, sign_in: __mbt_su_b_21869.sign_in, signing_in: __mbt_su_b_21869.signing_in, sign_in_step: __mbt_su_b_21869.sign_in_step, picture: __mbt_su_b_21869.picture, picture_waits: __mbt_su_b_21869.picture_waits, fatal: __mbt_su_b_21869.fatal, file: __mbt_su_b_21869.file, poster: __mbt_su_b_21869.poster, draft_picture: __mbt_su_b_21869.draft_picture, images: __mbt_su_b_21869.images, now: __mbt_su_b_21869.now, leave: __mbt_su_b_21869.leave, release: __mbt_su_b_21869.release, refresh: __mbt_su_b_21869.refresh, read_only: __mbt_su_b_21869.read_only, reads_ahead: __mbt_su_b_21869.reads_ahead, asks_devices: __mbt_su_b_21869.asks_devices, asks_outline: __mbt_su_b_21869.asks_outline, switches_ahead: __mbt_su_b_21869.switches_ahead, asks_station_updates: __mbt_su_b_21869.asks_station_updates, asks_station_move: __mbt_su_b_21869.asks_station_move, asks_station_workspaces: __mbt_su_b_21869.asks_station_workspaces, asks_terminals: __mbt_su_b_21869.asks_terminals, asks_agent_rates: __mbt_su_b_21869.asks_agent_rates, swr_views: __mbt_su_b_21869.swr_views, gates_opens: __mbt_su_b_21869.gates_opens } }
 }
 
 ///|
@@ -132,26 +132,26 @@ fn runs(t : ui::Tester) -> String {
 test "添加目录 opens before the station's folders are said, its two ways first, and they come into it as they are" {
   let t = (match preset_add(true) { Ok(__mbt_ok_153) => __mbt_ok_153, Err(__mbt_err_154) => panic((__mbt_err_154).to_string()) })
   // open already: browsing a station's folders there and cloning one, nothing else to pick yet
-  { let __mbt_aa_21841 = shows(t, "浏览文件夹") && shows(t, "从 Git 克隆"); let __mbt_aa_21842 : String = runs(t); if !(__mbt_aa_21841) { panic("assertion failed at presets_wbtest.mbt:115: " + __mbt_aa_21842) } }
-  { let __mbt_aa_21843 = shows(t, "web-app"); if __mbt_aa_21843 { panic("assertion failed at presets_wbtest.mbt:116: expected false") } }
+  { let __mbt_aa_21870 = shows(t, "浏览文件夹") && shows(t, "从 Git 克隆"); let __mbt_aa_21871 : String = runs(t); if !(__mbt_aa_21870) { panic("assertion failed at presets_wbtest.mbt:115: " + __mbt_aa_21871) } }
+  { let __mbt_aa_21872 = shows(t, "web-app"); if __mbt_aa_21872 { panic("assertion failed at presets_wbtest.mbt:116: expected false") } }
   // said: in the pick that is open, not one opened again
   sffixture::fix_presets_say()
   t.draw()
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_21844 = shows(t, "web-app"); let __mbt_aa_21845 : String = runs(t); if !(__mbt_aa_21844) { panic("assertion failed at presets_wbtest.mbt:121: " + __mbt_aa_21845) } }
-  { let __mbt_aa_21846 = shows(t, "浏览文件夹"); if !(__mbt_aa_21846) { panic("assertion failed at presets_wbtest.mbt:122: expected true") } }
+  { let __mbt_aa_21873 = shows(t, "web-app"); let __mbt_aa_21874 : String = runs(t); if !(__mbt_aa_21873) { panic("assertion failed at presets_wbtest.mbt:121: " + __mbt_aa_21874) } }
+  { let __mbt_aa_21875 = shows(t, "浏览文件夹"); if !(__mbt_aa_21875) { panic("assertion failed at presets_wbtest.mbt:122: expected true") } }
 }
 
 ///|
 test "wide, 添加目录 shows the other stations' folders while its own says nothing, and its own as they come, frames going on" {
   let t = (match preset_add(true, wide=true) { Ok(__mbt_ok_155) => __mbt_ok_155, Err(__mbt_err_156) => panic((__mbt_err_156).to_string()) })
-  { let __mbt_aa_21847 = shows(t, "浏览文件夹"); let __mbt_aa_21848 : String = runs(t); if !(__mbt_aa_21847) { panic("assertion failed at presets_wbtest.mbt:128: " + __mbt_aa_21848) } }
+  { let __mbt_aa_21876 = shows(t, "浏览文件夹"); let __mbt_aa_21877 : String = runs(t); if !(__mbt_aa_21876) { panic("assertion failed at presets_wbtest.mbt:128: " + __mbt_aa_21877) } }
   // (Maple's, said: there whatever the preset's station says)
-  { let __mbt_aa_21849 = shows(t, "still.fail 设计稿"); let __mbt_aa_21850 : String = runs(t); if !(__mbt_aa_21849) { panic("assertion failed at presets_wbtest.mbt:130: " + __mbt_aa_21850) } }
+  { let __mbt_aa_21878 = shows(t, "still.fail 设计稿"); let __mbt_aa_21879 : String = runs(t); if !(__mbt_aa_21878) { panic("assertion failed at presets_wbtest.mbt:130: " + __mbt_aa_21879) } }
   // said: the frames that follow show it, none drawn on purpose
   sffixture::fix_presets_say()
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_21851 = shows(t, "web-app"); let __mbt_aa_21852 : String = runs(t); if !(__mbt_aa_21851) { panic("assertion failed at presets_wbtest.mbt:134: " + __mbt_aa_21852) } }
+  { let __mbt_aa_21880 = shows(t, "web-app"); let __mbt_aa_21881 : String = runs(t); if !(__mbt_aa_21880) { panic("assertion failed at presets_wbtest.mbt:134: " + __mbt_aa_21881) } }
 }
 
 ///|
@@ -162,12 +162,12 @@ test "adding directories groups them by station, including the same repository o
   t.type_text("still.fail")
   // (what the change brings or takes away makes its way, the list's: looked at once that is over)
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_21853 = shows(t, "Willow") && shows(t, "Maple"); let __mbt_aa_21854 : String = runs(t); if !(__mbt_aa_21853) { panic("assertion failed at presets_wbtest.mbt:145: " + __mbt_aa_21854) } }
-  { let __mbt_aa_21855 = t.all(.Button, label="still.fail").length(); let __mbt_aa_21856 = 2; let __mbt_aa_21857 : String = t.semantics_dump(); if !(__mbt_aa_21855 == __mbt_aa_21856) { panic("assert_eq failed at presets_wbtest.mbt:146" + ": " + __mbt_aa_21857) } }
-  { let __mbt_aa_21858 = shows(t, "~/projects/still.fail · 12 个对话用过"); if !(__mbt_aa_21858) { panic("assertion failed at presets_wbtest.mbt:147: expected true") } }
-  { let __mbt_aa_21859 = shows(t, "~/code/still.fail · 2 个对话用过"); if !(__mbt_aa_21859) { panic("assertion failed at presets_wbtest.mbt:148: expected true") } }
-  { let __mbt_aa_21860 = shows(t, "浏览文件夹") && shows(t, "从 Git 克隆"); let __mbt_aa_21861 : String = runs(t); if !(__mbt_aa_21860) { panic("assertion failed at presets_wbtest.mbt:149: " + __mbt_aa_21861) } }
-  { let __mbt_aa_21862 = shows(t, "web-app"); if __mbt_aa_21862 { panic("assertion failed at presets_wbtest.mbt:150: expected false") } }
+  { let __mbt_aa_21882 = shows(t, "Willow") && shows(t, "Maple"); let __mbt_aa_21883 : String = runs(t); if !(__mbt_aa_21882) { panic("assertion failed at presets_wbtest.mbt:145: " + __mbt_aa_21883) } }
+  { let __mbt_aa_21884 = t.all(.Button, label="still.fail").length(); let __mbt_aa_21885 = 2; let __mbt_aa_21886 : String = t.semantics_dump(); if !(__mbt_aa_21884 == __mbt_aa_21885) { panic("assert_eq failed at presets_wbtest.mbt:146" + ": " + __mbt_aa_21886) } }
+  { let __mbt_aa_21887 = shows(t, "~/projects/still.fail · 12 个对话用过"); if !(__mbt_aa_21887) { panic("assertion failed at presets_wbtest.mbt:147: expected true") } }
+  { let __mbt_aa_21888 = shows(t, "~/code/still.fail · 2 个对话用过"); if !(__mbt_aa_21888) { panic("assertion failed at presets_wbtest.mbt:148: expected true") } }
+  { let __mbt_aa_21889 = shows(t, "浏览文件夹") && shows(t, "从 Git 克隆"); let __mbt_aa_21890 : String = runs(t); if !(__mbt_aa_21889) { panic("assertion failed at presets_wbtest.mbt:149: " + __mbt_aa_21890) } }
+  { let __mbt_aa_21891 = shows(t, "web-app"); if __mbt_aa_21891 { panic("assertion failed at presets_wbtest.mbt:150: expected false") } }
 }
 
 ///|
@@ -175,20 +175,20 @@ test "a phone's new chat shows its preset's control, the composer a capsule as t
   new_run()
   let t = (match preset_mode("newchat") { Ok(__mbt_ok_159) => __mbt_ok_159, Err(__mbt_err_160) => panic((__mbt_err_160).to_string()) })
   // (a round beside the composer's ＋, on its one line as when it is opened; where it runs and on what over it whole)
-  { let __mbt_aa_21863 = t.query(.Button, label="预设") is Some(_); let __mbt_aa_21864 : String = t.semantics_dump(); if !(__mbt_aa_21863) { panic("assertion failed at presets_wbtest.mbt:158: " + __mbt_aa_21864) } }
-  { let __mbt_aa_21865 = shows(t, "Willow"); if !(__mbt_aa_21865) { panic("assertion failed at presets_wbtest.mbt:159: expected true") } }
+  { let __mbt_aa_21892 = t.query(.Button, label="预设") is Some(_); let __mbt_aa_21893 : String = t.semantics_dump(); if !(__mbt_aa_21892) { panic("assertion failed at presets_wbtest.mbt:158: " + __mbt_aa_21893) } }
+  { let __mbt_aa_21894 = shows(t, "Willow"); if !(__mbt_aa_21894) { panic("assertion failed at presets_wbtest.mbt:159: expected true") } }
   // pressed: the presets to pick, from the foot
   (match press(t, "预设") { Ok(__mbt_ok_161) => __mbt_ok_161, Err(__mbt_err_162) => panic((__mbt_err_162).to_string()) })
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_21866 = shows(t, "不用预设"); let __mbt_aa_21867 : String = runs(t); if __mbt_aa_21866 { panic("assertion failed at presets_wbtest.mbt:163: " + __mbt_aa_21867) } }
-  { let __mbt_aa_21868 = shows(t, "still.fail 开发") && shows(t, "新预设"); let __mbt_aa_21869 : String = runs(t); if !(__mbt_aa_21868) { panic("assertion failed at presets_wbtest.mbt:164: " + __mbt_aa_21869) } }
+  { let __mbt_aa_21895 = shows(t, "不用预设"); let __mbt_aa_21896 : String = runs(t); if __mbt_aa_21895 { panic("assertion failed at presets_wbtest.mbt:163: " + __mbt_aa_21896) } }
+  { let __mbt_aa_21897 = shows(t, "still.fail 开发") && shows(t, "新预设"); let __mbt_aa_21898 : String = runs(t); if !(__mbt_aa_21897) { panic("assertion failed at presets_wbtest.mbt:164: " + __mbt_aa_21898) } }
 }
 
 ///|
 test "a preset that names its model and its station shows them as its own, a press saying the preset holds it and the ways to change it" {
   // (the same page with a preset that names neither: each opens its pick)
   for bound in [false, true] {
-    for __mbt_for_21878 in [("Opus 5.5", "模型已被 "), ("Willow", "Station 已被 ")] { let (words, held) = __mbt_for_21878;
+    for __mbt_for_21907 in [("Opus 5.5", "模型已被 "), ("Willow", "Station 已被 ")] { let (words, held) = __mbt_for_21907;
       new_run()
       let t = (match preset_mode(if bound { "newchat-preset-bound" } else { "newchat-preset-picked" }) { Ok(__mbt_ok_163) => __mbt_ok_163, Err(__mbt_err_164) => panic((__mbt_err_164).to_string()) })
       // (the control by its role: the page's subtitle names the station too)
@@ -198,14 +198,14 @@ test "a preset that names its model and its station shows them as its own, a pre
           t.click(.Button, has=words)
           t.run_for(ui::move_most_ms)
           let said = shows_start(t, held)
-          { let __mbt_aa_21871 = said; let __mbt_aa_21872 = bound; let __mbt_aa_21873 : String = "\{words}, bound \{bound}: \{runs(t)}"; if !(__mbt_aa_21871 == __mbt_aa_21872) { panic("assert_eq failed at presets_wbtest.mbt:179" + ": " + __mbt_aa_21873) } }
+          { let __mbt_aa_21900 = said; let __mbt_aa_21901 = bound; let __mbt_aa_21902 : String = "\{words}, bound \{bound}: \{runs(t)}"; if !(__mbt_aa_21900 == __mbt_aa_21901) { panic("assert_eq failed at presets_wbtest.mbt:179" + ": " + __mbt_aa_21902) } }
           if bound {
-            { let __mbt_aa_21874 = shows_start(t, "编辑「") && shows(t, "不用预设"); let __mbt_aa_21875 : String = runs(t); if !(__mbt_aa_21874) { panic("assertion failed at presets_wbtest.mbt:181: " + __mbt_aa_21875) } }
+            { let __mbt_aa_21903 = shows_start(t, "编辑「") && shows(t, "不用预设"); let __mbt_aa_21904 : String = runs(t); if !(__mbt_aa_21903) { panic("assertion failed at presets_wbtest.mbt:181: " + __mbt_aa_21904) } }
           } else {
-            { let __mbt_aa_21876 = t.query(view::Role::Dialog) is Some(_); let __mbt_aa_21877 : String = "\{words}: \{runs(t)}"; if !(__mbt_aa_21876) { panic("assertion failed at presets_wbtest.mbt:183: " + __mbt_aa_21877) } }
+            { let __mbt_aa_21905 = t.query(view::Role::Dialog) is Some(_); let __mbt_aa_21906 : String = "\{words}: \{runs(t)}"; if !(__mbt_aa_21905) { panic("assertion failed at presets_wbtest.mbt:183: " + __mbt_aa_21906) } }
           }
         }
-        _ => { { let __mbt_aa_21870 = "no \{words}: \{runs(t)}\n\{t.semantics_dump()}"; panic("abort: fail at presets_wbtest.mbt:175: " + __mbt_aa_21870) } }
+        _ => { { let __mbt_aa_21899 = "no \{words}: \{runs(t)}\n\{t.semantics_dump()}"; panic("abort: fail at presets_wbtest.mbt:175: " + __mbt_aa_21899) } }
       }
     }
   }
@@ -225,9 +225,9 @@ test "不用预设 from a held control lets go of the preset" {
       (match press(t, "不用预设") { Ok(__mbt_ok_167) => __mbt_ok_167, Err(__mbt_err_168) => panic((__mbt_err_168).to_string()) })
       t.frame()
       let picked = Some(mbt_compat::opt_unwrap(mbt_compat::arr_last(named(calls, "newChat.pick"))).params)
-      { let __mbt_aa_21880 = settings::text(picked, "preset"); let __mbt_aa_21881 = ""; if !(__mbt_aa_21880 == __mbt_aa_21881) { panic("assert_eq failed at presets_wbtest.mbt:201") } }
+      { let __mbt_aa_21909 = settings::text(picked, "preset"); let __mbt_aa_21910 = ""; if !(__mbt_aa_21909 == __mbt_aa_21910) { panic("assert_eq failed at presets_wbtest.mbt:201") } }
     }
-    _ => { { let __mbt_aa_21879 = "no Willow: \{runs(t)}\n\{t.semantics_dump()}"; panic("abort: fail at presets_wbtest.mbt:195: " + __mbt_aa_21879) } }
+    _ => { { let __mbt_aa_21908 = "no Willow: \{runs(t)}\n\{t.semantics_dump()}"; panic("abort: fail at presets_wbtest.mbt:195: " + __mbt_aa_21908) } }
   }
 }
 
@@ -238,12 +238,12 @@ test "with none of one's own, the capsule opens 新预设 and 其他成员的预
   let t = (match preset_mode("newchat") { Ok(__mbt_ok_169) => __mbt_ok_169, Err(__mbt_err_170) => panic((__mbt_err_170).to_string()) })
   (match press(t, "预设") { Ok(__mbt_ok_171) => __mbt_ok_171, Err(__mbt_err_172) => panic((__mbt_err_172).to_string()) })
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_21882 = shows(t, "不用预设"); let __mbt_aa_21883 : String = runs(t); if __mbt_aa_21882 { panic("assertion failed at presets_wbtest.mbt:211: " + __mbt_aa_21883) } }
-  { let __mbt_aa_21884 = shows(t, "新预设") && shows(t, "其他成员的预设"); let __mbt_aa_21885 : String = runs(t); if !(__mbt_aa_21884) { panic("assertion failed at presets_wbtest.mbt:212: " + __mbt_aa_21885) } }
+  { let __mbt_aa_21911 = shows(t, "不用预设"); let __mbt_aa_21912 : String = runs(t); if __mbt_aa_21911 { panic("assertion failed at presets_wbtest.mbt:211: " + __mbt_aa_21912) } }
+  { let __mbt_aa_21913 = shows(t, "新预设") && shows(t, "其他成员的预设"); let __mbt_aa_21914 : String = runs(t); if !(__mbt_aa_21913) { panic("assertion failed at presets_wbtest.mbt:212: " + __mbt_aa_21914) } }
   // (新预设: the new one's dialog)
   t.tap_text("新预设")
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_21886 = shows(t, "名字") && shows(t, "添加目录"); let __mbt_aa_21887 : String = runs(t); if !(__mbt_aa_21886) { panic("assertion failed at presets_wbtest.mbt:216: " + __mbt_aa_21887) } }
+  { let __mbt_aa_21915 = shows(t, "名字") && shows(t, "添加目录"); let __mbt_aa_21916 : String = runs(t); if !(__mbt_aa_21915) { panic("assertion failed at presets_wbtest.mbt:216: " + __mbt_aa_21916) } }
 }
 
 ///|
@@ -256,19 +256,19 @@ test "an own preset's ⋯ in the picker deletes it, asked first, without going i
     t.run_for(ui::move_most_ms)
     (match press(t, "still.fail 开发 的更多操作") { Ok(__mbt_ok_177) => __mbt_ok_177, Err(__mbt_err_178) => panic((__mbt_err_178).to_string()) })
     t.run_for(ui::move_most_ms)
-    { let __mbt_aa_21888 = shows(t, "编辑") && shows(t, "删除"); let __mbt_aa_21889 : String = runs(t); if !(__mbt_aa_21888) { panic("assertion failed at presets_wbtest.mbt:229: " + __mbt_aa_21889) } }
+    { let __mbt_aa_21917 = shows(t, "编辑") && shows(t, "删除"); let __mbt_aa_21918 : String = runs(t); if !(__mbt_aa_21917) { panic("assertion failed at presets_wbtest.mbt:229: " + __mbt_aa_21918) } }
     let faults = mbt_compat::arr_filter(t.audit(), fn(f) { !f.contains("in an old view made at") })
-    { let __mbt_aa_21890 = faults; if !(__mbt_aa_21890 == []) { panic("assert_eq failed at presets_wbtest.mbt:231") } }
+    { let __mbt_aa_21919 = faults; if !(__mbt_aa_21919 == []) { panic("assert_eq failed at presets_wbtest.mbt:231") } }
     (match menu_press(t, "删除") { Ok(__mbt_ok_179) => __mbt_ok_179, Err(__mbt_err_180) => panic((__mbt_err_180).to_string()) })
     t.run_for(ui::move_most_ms)
-    { let __mbt_aa_21891 = shows(t, "删除预设") && shows(t, "still.fail 开发"); let __mbt_aa_21892 : String = runs(t); if !(__mbt_aa_21891) { panic("assertion failed at presets_wbtest.mbt:234: " + __mbt_aa_21892) } }
-    { let __mbt_aa_21893 = named(calls, "preset.delete").is_empty(); if !(__mbt_aa_21893) { panic("assertion failed at presets_wbtest.mbt:235: expected true") } }
+    { let __mbt_aa_21920 = shows(t, "删除预设") && shows(t, "still.fail 开发"); let __mbt_aa_21921 : String = runs(t); if !(__mbt_aa_21920) { panic("assertion failed at presets_wbtest.mbt:234: " + __mbt_aa_21921) } }
+    { let __mbt_aa_21922 = named(calls, "preset.delete").is_empty(); if !(__mbt_aa_21922) { panic("assertion failed at presets_wbtest.mbt:235: expected true") } }
     (match press(t, "删除") { Ok(__mbt_ok_181) => __mbt_ok_181, Err(__mbt_err_182) => panic((__mbt_err_182).to_string()) })
     t.run_for(ui::move_most_ms)
     let del = named(calls, "preset.delete")
-    { let __mbt_aa_21894 = del.length(); let __mbt_aa_21895 = 1; if !(__mbt_aa_21894 == __mbt_aa_21895) { panic("assert_eq failed at presets_wbtest.mbt:239") } }
-    { let __mbt_aa_21896 = settings::text(Some(del[0].params), "id"); let __mbt_aa_21897 = "p-sf"; if !(__mbt_aa_21896 == __mbt_aa_21897) { panic("assert_eq failed at presets_wbtest.mbt:240") } }
-    { let __mbt_aa_21898 = shows(t, "添加目录"); let __mbt_aa_21899 : String = runs(t); if __mbt_aa_21898 { panic("assertion failed at presets_wbtest.mbt:241: " + __mbt_aa_21899) } }
+    { let __mbt_aa_21923 = del.length(); let __mbt_aa_21924 = 1; if !(__mbt_aa_21923 == __mbt_aa_21924) { panic("assert_eq failed at presets_wbtest.mbt:239") } }
+    { let __mbt_aa_21925 = settings::text(Some(del[0].params), "id"); let __mbt_aa_21926 = "p-sf"; if !(__mbt_aa_21925 == __mbt_aa_21926) { panic("assert_eq failed at presets_wbtest.mbt:240") } }
+    { let __mbt_aa_21927 = shows(t, "添加目录"); let __mbt_aa_21928 : String = runs(t); if __mbt_aa_21927 { panic("assertion failed at presets_wbtest.mbt:241: " + __mbt_aa_21928) } }
   }
 }
 
@@ -278,8 +278,8 @@ test "browsing starts on the station picked in the new chat composer" {
   sffixture::new_fix.station = "st2"
   let calls : Array[Made] = []
   let t = (match preset_mode("newchat-preset-new-browse", wide=true, src=preset_calls("newchat-preset-new-browse", calls)) { Ok(__mbt_ok_183) => __mbt_ok_183, Err(__mbt_err_184) => panic((__mbt_err_184).to_string()) })
-  { let __mbt_aa_21900 = t.query(.Button, label="选择文件夹所在的 station: Maple") is Some(_); let __mbt_aa_21901 : String = t.semantics_dump(); if !(__mbt_aa_21900) { panic("assertion failed at presets_wbtest.mbt:251: " + __mbt_aa_21901) } }
-  { let __mbt_aa_21902 = settings::text(Some(named(calls, "drive.folders")[0].params), "station"); let __mbt_aa_21903 = "ws1/st2"; if !(__mbt_aa_21902 == __mbt_aa_21903) { panic("assert_eq failed at presets_wbtest.mbt:252") } }
+  { let __mbt_aa_21929 = t.query(.Button, label="选择文件夹所在的 station: Maple") is Some(_); let __mbt_aa_21930 : String = t.semantics_dump(); if !(__mbt_aa_21929) { panic("assertion failed at presets_wbtest.mbt:251: " + __mbt_aa_21930) } }
+  { let __mbt_aa_21931 = settings::text(Some(named(calls, "drive.folders")[0].params), "station"); let __mbt_aa_21932 = "ws1/st2"; if !(__mbt_aa_21931 == __mbt_aa_21932) { panic("assert_eq failed at presets_wbtest.mbt:252") } }
 }
 
 ///|
@@ -287,10 +287,10 @@ test "switching the browsing station starts at its home and saves the chosen fol
   new_run()
   let calls : Array[Made] = []
   let t = (match preset_mode("newchat-preset-new-browse", wide=true, src=preset_calls("newchat-preset-new-browse", calls)) { Ok(__mbt_ok_185) => __mbt_ok_185, Err(__mbt_err_186) => panic((__mbt_err_186).to_string()) })
-  { let __mbt_aa_21904 = settings::text(Some(named(calls, "drive.folders")[0].params), "station"); let __mbt_aa_21905 = "ws1/st1"; if !(__mbt_aa_21904 == __mbt_aa_21905) { panic("assert_eq failed at presets_wbtest.mbt:260") } }
+  { let __mbt_aa_21933 = settings::text(Some(named(calls, "drive.folders")[0].params), "station"); let __mbt_aa_21934 = "ws1/st1"; if !(__mbt_aa_21933 == __mbt_aa_21934) { panic("assert_eq failed at presets_wbtest.mbt:260") } }
   (match press(t, "项目") { Ok(__mbt_ok_187) => __mbt_ok_187, Err(__mbt_err_188) => panic((__mbt_err_188).to_string()) })
   t.frame()
-  { let __mbt_aa_21906 = settings::text(Some(named(calls, "drive.folders")[1].params), "path"); let __mbt_aa_21907 = "/Users/lin/项目"; if !(__mbt_aa_21906 == __mbt_aa_21907) { panic("assert_eq failed at presets_wbtest.mbt:263") } }
+  { let __mbt_aa_21935 = settings::text(Some(named(calls, "drive.folders")[1].params), "path"); let __mbt_aa_21936 = "/Users/lin/项目"; if !(__mbt_aa_21935 == __mbt_aa_21936) { panic("assert_eq failed at presets_wbtest.mbt:263") } }
   (match press(t, "选择文件夹所在的 station: Willow") { Ok(__mbt_ok_189) => __mbt_ok_189, Err(__mbt_err_190) => panic((__mbt_err_190).to_string()) })
   t.run_for(ui::move_most_ms)
   // (the stations' menu, the one browsed checked)
@@ -300,26 +300,26 @@ test "switching the browsing station starts at its home and saves the chosen fol
       t.click(.MenuItemRadio, label="Maple")
       t.run_for(ui::move_most_ms)
       let asks = named(calls, "drive.folders")
-      { let __mbt_aa_21909 = asks.length(); let __mbt_aa_21910 = 3; let __mbt_aa_21911 : String = "\{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = mbt_compat::arr_map(asks, fn(m) { m.params.stringify() }); let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_21909 == __mbt_aa_21910) { panic("assert_eq failed at presets_wbtest.mbt:271" + ": " + __mbt_aa_21911) } }
-      { let __mbt_aa_21912 = settings::text(Some(asks[2].params), "station"); let __mbt_aa_21913 = "ws1/st2"; if !(__mbt_aa_21912 == __mbt_aa_21913) { panic("assert_eq failed at presets_wbtest.mbt:272") } }
-      { let __mbt_aa_21914 = settings::text(Some(asks[2].params), "path"); let __mbt_aa_21915 = ""; if !(__mbt_aa_21914 == __mbt_aa_21915) { panic("assert_eq failed at presets_wbtest.mbt:273") } }
+      { let __mbt_aa_21938 = asks.length(); let __mbt_aa_21939 = 3; let __mbt_aa_21940 : String = "\{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = mbt_compat::arr_map(asks, fn(m) { m.params.stringify() }); let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_21938 == __mbt_aa_21939) { panic("assert_eq failed at presets_wbtest.mbt:271" + ": " + __mbt_aa_21940) } }
+      { let __mbt_aa_21941 = settings::text(Some(asks[2].params), "station"); let __mbt_aa_21942 = "ws1/st2"; if !(__mbt_aa_21941 == __mbt_aa_21942) { panic("assert_eq failed at presets_wbtest.mbt:272") } }
+      { let __mbt_aa_21943 = settings::text(Some(asks[2].params), "path"); let __mbt_aa_21944 = ""; if !(__mbt_aa_21943 == __mbt_aa_21944) { panic("assert_eq failed at presets_wbtest.mbt:273") } }
       (match press(t, "项目") { Ok(__mbt_ok_191) => __mbt_ok_191, Err(__mbt_err_192) => panic((__mbt_err_192).to_string()) })
       t.frame()
       (match press(t, "选择「项目」") { Ok(__mbt_ok_193) => __mbt_ok_193, Err(__mbt_err_194) => panic((__mbt_err_194).to_string()) })
       t.run_for(ui::move_most_ms)
       // (back in the dialog, two steps out, the folder among its own)
-      { let __mbt_aa_21916 = shows(t, "名字") && shows(t, "项目"); let __mbt_aa_21917 : String = runs(t); if !(__mbt_aa_21916) { panic("assertion failed at presets_wbtest.mbt:279: " + __mbt_aa_21917) } }
+      { let __mbt_aa_21945 = shows(t, "名字") && shows(t, "项目"); let __mbt_aa_21946 : String = runs(t); if !(__mbt_aa_21945) { panic("assertion failed at presets_wbtest.mbt:279: " + __mbt_aa_21946) } }
       (match press(t, "创建") { Ok(__mbt_ok_195) => __mbt_ok_195, Err(__mbt_err_196) => panic((__mbt_err_196).to_string()) })
       t.frame()
       let made = Some(named(calls, "preset.add")[0].params)
       let folder = Some(settings::items(made, "dirs")[0])
-      { let __mbt_aa_21918 = settings::text(folder, "path"); let __mbt_aa_21919 = "/Users/lin/项目"; if !(__mbt_aa_21918 == __mbt_aa_21919) { panic("assert_eq failed at presets_wbtest.mbt:284") } }
-      { let __mbt_aa_21920 = settings::text(folder, "station"); let __mbt_aa_21921 = "ws1/st2"; if !(__mbt_aa_21920 == __mbt_aa_21921) { panic("assert_eq failed at presets_wbtest.mbt:285") } }
-      { let __mbt_aa_21922 = settings::text(folder, "stationName"); let __mbt_aa_21923 = "Maple"; if !(__mbt_aa_21922 == __mbt_aa_21923) { panic("assert_eq failed at presets_wbtest.mbt:286") } }
+      { let __mbt_aa_21947 = settings::text(folder, "path"); let __mbt_aa_21948 = "/Users/lin/项目"; if !(__mbt_aa_21947 == __mbt_aa_21948) { panic("assert_eq failed at presets_wbtest.mbt:284") } }
+      { let __mbt_aa_21949 = settings::text(folder, "station"); let __mbt_aa_21950 = "ws1/st2"; if !(__mbt_aa_21949 == __mbt_aa_21950) { panic("assert_eq failed at presets_wbtest.mbt:285") } }
+      { let __mbt_aa_21951 = settings::text(folder, "stationName"); let __mbt_aa_21952 = "Maple"; if !(__mbt_aa_21951 == __mbt_aa_21952) { panic("assert_eq failed at presets_wbtest.mbt:286") } }
       let picked = Some(mbt_compat::opt_unwrap(mbt_compat::arr_last(named(calls, "newChat.pick"))).params)
-      { let __mbt_aa_21924 = settings::text(picked, "presetStation"); let __mbt_aa_21925 = "ws1/st1"; if !(__mbt_aa_21924 == __mbt_aa_21925) { panic("assert_eq failed at presets_wbtest.mbt:288") } }
+      { let __mbt_aa_21953 = settings::text(picked, "presetStation"); let __mbt_aa_21954 = "ws1/st1"; if !(__mbt_aa_21953 == __mbt_aa_21954) { panic("assert_eq failed at presets_wbtest.mbt:288") } }
     }
-    _ => { { let __mbt_aa_21908 = "no Maple: \{runs(t)}\n\{t.semantics_dump()}"; panic("abort: fail at presets_wbtest.mbt:267: " + __mbt_aa_21908) } }
+    _ => { { let __mbt_aa_21937 = "no Maple: \{runs(t)}\n\{t.semantics_dump()}"; panic("abort: fail at presets_wbtest.mbt:267: " + __mbt_aa_21937) } }
   }
 }
 
@@ -330,13 +330,13 @@ test "a preset's folder comes from the chosen station when its first read is lat
     let calls : Array[Made] = []
     let base = preset_calls("newchat-preset-new-browse-repos", calls)
     let held : mbt_compat::Ref[Option[(Result[mbt_compat::MbtJson, mbt_compat::MbtJson]) -> Unit]] = mbt_compat::ref_new(Option::None)
-    let src : sfbase::Source = { let __mbt_su_b_21926 : sfbase::Source = base; sfbase::Source::{ topic_read: __mbt_su_b_21926.topic_read, topic_key: __mbt_su_b_21926.topic_key, topic_keyed: __mbt_su_b_21926.topic_keyed, topic_scope: __mbt_su_b_21926.topic_scope, topic_alive: __mbt_su_b_21926.topic_alive, topic_lease_own: __mbt_su_b_21926.topic_lease_own, waits: __mbt_su_b_21926.waits, generation: __mbt_su_b_21926.generation, call: fn(name, params, done) {
+    let src : sfbase::Source = { let __mbt_su_b_21955 : sfbase::Source = base; sfbase::Source::{ topic_read: __mbt_su_b_21955.topic_read, topic_key: __mbt_su_b_21955.topic_key, topic_keyed: __mbt_su_b_21955.topic_keyed, topic_scope: __mbt_su_b_21955.topic_scope, topic_alive: __mbt_su_b_21955.topic_alive, topic_lease_own: __mbt_su_b_21955.topic_lease_own, waits: __mbt_su_b_21955.waits, generation: __mbt_su_b_21955.generation, call: fn(name, params, done) {
       if name == "drive.folders" && settings::text(Some(params), "station") == "ws1/st2" && held.v is Option::None {
         held.v = Some(done)
       } else {
         (base.call)(name, params, done)
       }
-    }, call_bytes: __mbt_su_b_21926.call_bytes, read_bytes: __mbt_su_b_21926.read_bytes, read_going: __mbt_su_b_21926.read_going, stream: __mbt_su_b_21926.stream, cancel: __mbt_su_b_21926.cancel, sign_in: __mbt_su_b_21926.sign_in, signing_in: __mbt_su_b_21926.signing_in, sign_in_step: __mbt_su_b_21926.sign_in_step, picture: __mbt_su_b_21926.picture, picture_waits: __mbt_su_b_21926.picture_waits, fatal: __mbt_su_b_21926.fatal, file: __mbt_su_b_21926.file, poster: __mbt_su_b_21926.poster, draft_picture: __mbt_su_b_21926.draft_picture, images: __mbt_su_b_21926.images, now: __mbt_su_b_21926.now, leave: __mbt_su_b_21926.leave, release: __mbt_su_b_21926.release, refresh: __mbt_su_b_21926.refresh, read_only: __mbt_su_b_21926.read_only, reads_ahead: __mbt_su_b_21926.reads_ahead, asks_devices: __mbt_su_b_21926.asks_devices, asks_outline: __mbt_su_b_21926.asks_outline, switches_ahead: __mbt_su_b_21926.switches_ahead, asks_station_updates: __mbt_su_b_21926.asks_station_updates, asks_station_move: __mbt_su_b_21926.asks_station_move, asks_station_workspaces: __mbt_su_b_21926.asks_station_workspaces, asks_terminals: __mbt_su_b_21926.asks_terminals, asks_agent_rates: __mbt_su_b_21926.asks_agent_rates, swr_views: __mbt_su_b_21926.swr_views, gates_opens: __mbt_su_b_21926.gates_opens } }
+    }, call_bytes: __mbt_su_b_21955.call_bytes, read_bytes: __mbt_su_b_21955.read_bytes, read_going: __mbt_su_b_21955.read_going, stream: __mbt_su_b_21955.stream, cancel: __mbt_su_b_21955.cancel, sign_in: __mbt_su_b_21955.sign_in, signing_in: __mbt_su_b_21955.signing_in, sign_in_step: __mbt_su_b_21955.sign_in_step, picture: __mbt_su_b_21955.picture, picture_waits: __mbt_su_b_21955.picture_waits, fatal: __mbt_su_b_21955.fatal, file: __mbt_su_b_21955.file, poster: __mbt_su_b_21955.poster, draft_picture: __mbt_su_b_21955.draft_picture, images: __mbt_su_b_21955.images, now: __mbt_su_b_21955.now, leave: __mbt_su_b_21955.leave, release: __mbt_su_b_21955.release, refresh: __mbt_su_b_21955.refresh, read_only: __mbt_su_b_21955.read_only, reads_ahead: __mbt_su_b_21955.reads_ahead, asks_devices: __mbt_su_b_21955.asks_devices, asks_outline: __mbt_su_b_21955.asks_outline, switches_ahead: __mbt_su_b_21955.switches_ahead, asks_station_updates: __mbt_su_b_21955.asks_station_updates, asks_station_move: __mbt_su_b_21955.asks_station_move, asks_station_workspaces: __mbt_su_b_21955.asks_station_workspaces, asks_terminals: __mbt_su_b_21955.asks_terminals, asks_agent_rates: __mbt_su_b_21955.asks_agent_rates, swr_views: __mbt_su_b_21955.swr_views, gates_opens: __mbt_su_b_21955.gates_opens } }
     let t = (match preset_mode("newchat-preset-new-browse-repos", wide=wide, src=src) { Ok(__mbt_ok_197) => __mbt_ok_197, Err(__mbt_err_198) => panic((__mbt_err_198).to_string()) })
     (match press(t, "选择文件夹所在的 station: Willow") { Ok(__mbt_ok_199) => __mbt_ok_199, Err(__mbt_err_200) => panic((__mbt_err_200).to_string()) })
     t.run_for(ui::move_most_ms)
@@ -346,18 +346,18 @@ test "a preset's folder comes from the chosen station when its first read is lat
       Some(answer) => {
 
         let reads = named(calls, "drive.folders").length()
-        { let __mbt_aa_21928 = t.query(.Button, label="选择文件夹所在的 station: Maple") is Some(_); if !(__mbt_aa_21928) { panic("assertion failed at presets_wbtest.mbt:315: expected true") } }
-        { let __mbt_aa_21929 = t.get(.Button, label="新建文件夹").disabled; if !(__mbt_aa_21929) { panic("assertion failed at presets_wbtest.mbt:316: expected true") } }
-        { let __mbt_aa_21930 = t.get(.Button, label="选择「项目」").disabled; if !(__mbt_aa_21930) { panic("assertion failed at presets_wbtest.mbt:317: expected true") } }
+        { let __mbt_aa_21957 = t.query(.Button, label="选择文件夹所在的 station: Maple") is Some(_); if !(__mbt_aa_21957) { panic("assertion failed at presets_wbtest.mbt:315: expected true") } }
+        { let __mbt_aa_21958 = t.get(.Button, label="新建文件夹").disabled; if !(__mbt_aa_21958) { panic("assertion failed at presets_wbtest.mbt:316: expected true") } }
+        { let __mbt_aa_21959 = t.get(.Button, label="选择「项目」").disabled; if !(__mbt_aa_21959) { panic("assertion failed at presets_wbtest.mbt:317: expected true") } }
         for label in ["lin", "web-app", "新建文件夹", "选择「项目」"] {
           let (x, y) = mbt_compat::opt_unwrap(t.find(label))
           t.tap(x, y)
         }
-        { let __mbt_aa_21931 = named(calls, "drive.folders").length(); let __mbt_aa_21932 = reads; if !(__mbt_aa_21931 == __mbt_aa_21932) { panic("assert_eq failed at presets_wbtest.mbt:322") } }
-        { let __mbt_aa_21933 = t.query(.Button, label="选择文件夹所在的 station: Maple") is Some(_); if !(__mbt_aa_21933) { panic("assertion failed at presets_wbtest.mbt:323: expected true") } }
+        { let __mbt_aa_21960 = named(calls, "drive.folders").length(); let __mbt_aa_21961 = reads; if !(__mbt_aa_21960 == __mbt_aa_21961) { panic("assert_eq failed at presets_wbtest.mbt:322") } }
+        { let __mbt_aa_21962 = t.query(.Button, label="选择文件夹所在的 station: Maple") is Some(_); if !(__mbt_aa_21962) { panic("assertion failed at presets_wbtest.mbt:323: expected true") } }
         answer(Err(mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("code", mbt_compat::MbtJson::String("offline")), ("message", mbt_compat::MbtJson::String("Maple offline"))]))))
         t.frame()
-        { let __mbt_aa_21934 = shows(t, "lin"); let __mbt_aa_21935 : String = "the old station's path after Maple failed"; if __mbt_aa_21934 { panic("assertion failed at presets_wbtest.mbt:326: " + __mbt_aa_21935) } }
+        { let __mbt_aa_21963 = shows(t, "lin"); let __mbt_aa_21964 : String = "the old station's path after Maple failed"; if __mbt_aa_21963 { panic("assertion failed at presets_wbtest.mbt:326: " + __mbt_aa_21964) } }
         (match press(t, "重试") { Ok(__mbt_ok_201) => __mbt_ok_201, Err(__mbt_err_202) => panic((__mbt_err_202).to_string()) })
         t.frame()
         (match press(t, "选择「主目录」") { Ok(__mbt_ok_203) => __mbt_ok_203, Err(__mbt_err_204) => panic((__mbt_err_204).to_string()) })
@@ -365,10 +365,10 @@ test "a preset's folder comes from the chosen station when its first read is lat
         (match press(t, "创建") { Ok(__mbt_ok_205) => __mbt_ok_205, Err(__mbt_err_206) => panic((__mbt_err_206).to_string()) })
         t.frame()
         let folder = Some(settings::items(Some(named(calls, "preset.add")[0].params), "dirs")[0])
-        { let __mbt_aa_21936 = settings::text(folder, "station"); let __mbt_aa_21937 = "ws1/st2"; if !(__mbt_aa_21936 == __mbt_aa_21937) { panic("assert_eq failed at presets_wbtest.mbt:334") } }
-        { let __mbt_aa_21938 = settings::text(folder, "path"); let __mbt_aa_21939 = "/Users/lin"; if !(__mbt_aa_21938 == __mbt_aa_21939) { panic("assert_eq failed at presets_wbtest.mbt:335") } }
+        { let __mbt_aa_21965 = settings::text(folder, "station"); let __mbt_aa_21966 = "ws1/st2"; if !(__mbt_aa_21965 == __mbt_aa_21966) { panic("assert_eq failed at presets_wbtest.mbt:334") } }
+        { let __mbt_aa_21967 = settings::text(folder, "path"); let __mbt_aa_21968 = "/Users/lin"; if !(__mbt_aa_21967 == __mbt_aa_21968) { panic("assert_eq failed at presets_wbtest.mbt:335") } }
       }
-      _ => { { let __mbt_aa_21927 = "Maple was not asked for its home"; panic("abort: fail at presets_wbtest.mbt:313: " + __mbt_aa_21927) } }
+      _ => { { let __mbt_aa_21956 = "Maple was not asked for its home"; panic("abort: fail at presets_wbtest.mbt:313: " + __mbt_aa_21956) } }
     }
   }
 }
@@ -380,20 +380,20 @@ test "editing another station's preset still starts browsing on the composer's s
   sffixture::new_fix.preset = "p-sf"
   let calls : Array[Made] = []
   let base = sffixture::fixture("newchat")
-  let src : sfbase::Source = { let __mbt_su_b_21940 : sfbase::Source = base; sfbase::Source::{ topic_read: fn(name, params) {
+  let src : sfbase::Source = { let __mbt_su_b_21969 : sfbase::Source = base; sfbase::Source::{ topic_read: fn(name, params) {
     let got = base.topic(name, params).get().snapshot()
     match got.value {
       Some(mbt_compat::MbtJson::Object(m)) if name == "newChat" => {
         let v = m.copy()
         v.set("presetStation", mbt_compat::MbtJson::String("ws1/st1"))
-        { let __mbt_su_b_21941 : sfbase::Topic = got; sfbase::Topic::{ value: Some(mbt_compat::MbtJson::Object(v)), error: __mbt_su_b_21941.error, version: __mbt_su_b_21941.version } }
+        { let __mbt_su_b_21970 : sfbase::Topic = got; sfbase::Topic::{ value: Some(mbt_compat::MbtJson::Object(v)), error: __mbt_su_b_21970.error, version: __mbt_su_b_21970.version } }
       }
       _ => got
     }
-  }, topic_key: __mbt_su_b_21940.topic_key, topic_keyed: __mbt_su_b_21940.topic_keyed, topic_scope: __mbt_su_b_21940.topic_scope, topic_alive: __mbt_su_b_21940.topic_alive, topic_lease_own: __mbt_su_b_21940.topic_lease_own, waits: __mbt_su_b_21940.waits, generation: __mbt_su_b_21940.generation, call: fn(name, params, done) {
+  }, topic_key: __mbt_su_b_21969.topic_key, topic_keyed: __mbt_su_b_21969.topic_keyed, topic_scope: __mbt_su_b_21969.topic_scope, topic_alive: __mbt_su_b_21969.topic_alive, topic_lease_own: __mbt_su_b_21969.topic_lease_own, waits: __mbt_su_b_21969.waits, generation: __mbt_su_b_21969.generation, call: fn(name, params, done) {
     calls.push(Made::{ name: name, params: params, bytes: Option::None, done: done })
     (base.call)(name, params, done)
-  }, call_bytes: __mbt_su_b_21940.call_bytes, read_bytes: __mbt_su_b_21940.read_bytes, read_going: __mbt_su_b_21940.read_going, stream: __mbt_su_b_21940.stream, cancel: __mbt_su_b_21940.cancel, sign_in: __mbt_su_b_21940.sign_in, signing_in: __mbt_su_b_21940.signing_in, sign_in_step: __mbt_su_b_21940.sign_in_step, picture: __mbt_su_b_21940.picture, picture_waits: __mbt_su_b_21940.picture_waits, fatal: __mbt_su_b_21940.fatal, file: __mbt_su_b_21940.file, poster: __mbt_su_b_21940.poster, draft_picture: __mbt_su_b_21940.draft_picture, images: __mbt_su_b_21940.images, now: __mbt_su_b_21940.now, leave: __mbt_su_b_21940.leave, release: __mbt_su_b_21940.release, refresh: __mbt_su_b_21940.refresh, read_only: __mbt_su_b_21940.read_only, reads_ahead: __mbt_su_b_21940.reads_ahead, asks_devices: __mbt_su_b_21940.asks_devices, asks_outline: __mbt_su_b_21940.asks_outline, switches_ahead: __mbt_su_b_21940.switches_ahead, asks_station_updates: __mbt_su_b_21940.asks_station_updates, asks_station_move: __mbt_su_b_21940.asks_station_move, asks_station_workspaces: __mbt_su_b_21940.asks_station_workspaces, asks_terminals: __mbt_su_b_21940.asks_terminals, asks_agent_rates: __mbt_su_b_21940.asks_agent_rates, swr_views: __mbt_su_b_21940.swr_views, gates_opens: __mbt_su_b_21940.gates_opens } }
+  }, call_bytes: __mbt_su_b_21969.call_bytes, read_bytes: __mbt_su_b_21969.read_bytes, read_going: __mbt_su_b_21969.read_going, stream: __mbt_su_b_21969.stream, cancel: __mbt_su_b_21969.cancel, sign_in: __mbt_su_b_21969.sign_in, signing_in: __mbt_su_b_21969.signing_in, sign_in_step: __mbt_su_b_21969.sign_in_step, picture: __mbt_su_b_21969.picture, picture_waits: __mbt_su_b_21969.picture_waits, fatal: __mbt_su_b_21969.fatal, file: __mbt_su_b_21969.file, poster: __mbt_su_b_21969.poster, draft_picture: __mbt_su_b_21969.draft_picture, images: __mbt_su_b_21969.images, now: __mbt_su_b_21969.now, leave: __mbt_su_b_21969.leave, release: __mbt_su_b_21969.release, refresh: __mbt_su_b_21969.refresh, read_only: __mbt_su_b_21969.read_only, reads_ahead: __mbt_su_b_21969.reads_ahead, asks_devices: __mbt_su_b_21969.asks_devices, asks_outline: __mbt_su_b_21969.asks_outline, switches_ahead: __mbt_su_b_21969.switches_ahead, asks_station_updates: __mbt_su_b_21969.asks_station_updates, asks_station_move: __mbt_su_b_21969.asks_station_move, asks_station_workspaces: __mbt_su_b_21969.asks_station_workspaces, asks_terminals: __mbt_su_b_21969.asks_terminals, asks_agent_rates: __mbt_su_b_21969.asks_agent_rates, swr_views: __mbt_su_b_21969.swr_views, gates_opens: __mbt_su_b_21969.gates_opens } }
   let t = (match preset_mode("newchat", wide=true, src=src) { Ok(__mbt_ok_207) => __mbt_ok_207, Err(__mbt_err_208) => panic((__mbt_err_208).to_string()) })
   (match press(t, "still.fail 开发") { Ok(__mbt_ok_209) => __mbt_ok_209, Err(__mbt_err_210) => panic((__mbt_err_210).to_string()) })
   t.run_for(ui::move_most_ms)
@@ -403,8 +403,8 @@ test "editing another station's preset still starts browsing on the composer's s
   t.run_for(ui::move_most_ms)
   (match press(t, "浏览文件夹") { Ok(__mbt_ok_215) => __mbt_ok_215, Err(__mbt_err_216) => panic((__mbt_err_216).to_string()) })
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_21942 = t.query(.Button, label="选择文件夹所在的 station: Maple") is Some(_); let __mbt_aa_21943 : String = t.semantics_dump(); if !(__mbt_aa_21942) { panic("assertion failed at presets_wbtest.mbt:373: " + __mbt_aa_21943) } }
-  { let __mbt_aa_21944 = settings::text(Some(named(calls, "drive.folders")[0].params), "station"); let __mbt_aa_21945 = "ws1/st2"; if !(__mbt_aa_21944 == __mbt_aa_21945) { panic("assert_eq failed at presets_wbtest.mbt:374") } }
+  { let __mbt_aa_21971 = t.query(.Button, label="选择文件夹所在的 station: Maple") is Some(_); let __mbt_aa_21972 : String = t.semantics_dump(); if !(__mbt_aa_21971) { panic("assertion failed at presets_wbtest.mbt:373: " + __mbt_aa_21972) } }
+  { let __mbt_aa_21973 = settings::text(Some(named(calls, "drive.folders")[0].params), "station"); let __mbt_aa_21974 = "ws1/st2"; if !(__mbt_aa_21973 == __mbt_aa_21974) { panic("assert_eq failed at presets_wbtest.mbt:374") } }
 }
 
 ///|
@@ -414,7 +414,7 @@ test "editing a preset made on a station no longer up picks its model of the com
   sffixture::new_fix.preset = "p-sf"
   let calls : Array[Made] = []
   let base = sffixture::fixture("newchat")
-  let src : sfbase::Source = { let __mbt_su_b_21946 : sfbase::Source = base; sfbase::Source::{ topic_read: fn(name, params) {
+  let src : sfbase::Source = { let __mbt_su_b_21975 : sfbase::Source = base; sfbase::Source::{ topic_read: fn(name, params) {
     let got = base.topic(name, params).get().snapshot()
     match got.value {
       Some(mbt_compat::MbtJson::Object(m)) if name == "newChat" => {
@@ -434,17 +434,17 @@ test "editing a preset made on a station no longer up picks its model of the com
           })))
           _ => ()
         }
-        { let __mbt_su_b_21947 : sfbase::Topic = got; sfbase::Topic::{ value: Some(mbt_compat::MbtJson::Object(v)), error: __mbt_su_b_21947.error, version: __mbt_su_b_21947.version } }
+        { let __mbt_su_b_21976 : sfbase::Topic = got; sfbase::Topic::{ value: Some(mbt_compat::MbtJson::Object(v)), error: __mbt_su_b_21976.error, version: __mbt_su_b_21976.version } }
       }
       // (as the core: a station it has no overview of offers no pick)
       // (as the core: a station it has no overview of offers no pick)
       Some(_) if name == "pick" && mbt_compat::ordered_map_get_mapkey(params, "station") == Some(mbt_compat::MbtJson::String("ws1/gone")) => sfbase::Topic::{ ..got, value: Option::None }
       _ => got
     }
-  }, topic_key: __mbt_su_b_21946.topic_key, topic_keyed: __mbt_su_b_21946.topic_keyed, topic_scope: __mbt_su_b_21946.topic_scope, topic_alive: __mbt_su_b_21946.topic_alive, topic_lease_own: __mbt_su_b_21946.topic_lease_own, waits: __mbt_su_b_21946.waits, generation: __mbt_su_b_21946.generation, call: fn(name, params, done) {
+  }, topic_key: __mbt_su_b_21975.topic_key, topic_keyed: __mbt_su_b_21975.topic_keyed, topic_scope: __mbt_su_b_21975.topic_scope, topic_alive: __mbt_su_b_21975.topic_alive, topic_lease_own: __mbt_su_b_21975.topic_lease_own, waits: __mbt_su_b_21975.waits, generation: __mbt_su_b_21975.generation, call: fn(name, params, done) {
     calls.push(Made::{ name: name, params: params, bytes: Option::None, done: done })
     (base.call)(name, params, done)
-  }, call_bytes: __mbt_su_b_21946.call_bytes, read_bytes: __mbt_su_b_21946.read_bytes, read_going: __mbt_su_b_21946.read_going, stream: __mbt_su_b_21946.stream, cancel: __mbt_su_b_21946.cancel, sign_in: __mbt_su_b_21946.sign_in, signing_in: __mbt_su_b_21946.signing_in, sign_in_step: __mbt_su_b_21946.sign_in_step, picture: __mbt_su_b_21946.picture, picture_waits: __mbt_su_b_21946.picture_waits, fatal: __mbt_su_b_21946.fatal, file: __mbt_su_b_21946.file, poster: __mbt_su_b_21946.poster, draft_picture: __mbt_su_b_21946.draft_picture, images: __mbt_su_b_21946.images, now: __mbt_su_b_21946.now, leave: __mbt_su_b_21946.leave, release: __mbt_su_b_21946.release, refresh: __mbt_su_b_21946.refresh, read_only: __mbt_su_b_21946.read_only, reads_ahead: __mbt_su_b_21946.reads_ahead, asks_devices: __mbt_su_b_21946.asks_devices, asks_outline: __mbt_su_b_21946.asks_outline, switches_ahead: __mbt_su_b_21946.switches_ahead, asks_station_updates: __mbt_su_b_21946.asks_station_updates, asks_station_move: __mbt_su_b_21946.asks_station_move, asks_station_workspaces: __mbt_su_b_21946.asks_station_workspaces, asks_terminals: __mbt_su_b_21946.asks_terminals, asks_agent_rates: __mbt_su_b_21946.asks_agent_rates, swr_views: __mbt_su_b_21946.swr_views, gates_opens: __mbt_su_b_21946.gates_opens } }
+  }, call_bytes: __mbt_su_b_21975.call_bytes, read_bytes: __mbt_su_b_21975.read_bytes, read_going: __mbt_su_b_21975.read_going, stream: __mbt_su_b_21975.stream, cancel: __mbt_su_b_21975.cancel, sign_in: __mbt_su_b_21975.sign_in, signing_in: __mbt_su_b_21975.signing_in, sign_in_step: __mbt_su_b_21975.sign_in_step, picture: __mbt_su_b_21975.picture, picture_waits: __mbt_su_b_21975.picture_waits, fatal: __mbt_su_b_21975.fatal, file: __mbt_su_b_21975.file, poster: __mbt_su_b_21975.poster, draft_picture: __mbt_su_b_21975.draft_picture, images: __mbt_su_b_21975.images, now: __mbt_su_b_21975.now, leave: __mbt_su_b_21975.leave, release: __mbt_su_b_21975.release, refresh: __mbt_su_b_21975.refresh, read_only: __mbt_su_b_21975.read_only, reads_ahead: __mbt_su_b_21975.reads_ahead, asks_devices: __mbt_su_b_21975.asks_devices, asks_outline: __mbt_su_b_21975.asks_outline, switches_ahead: __mbt_su_b_21975.switches_ahead, asks_station_updates: __mbt_su_b_21975.asks_station_updates, asks_station_move: __mbt_su_b_21975.asks_station_move, asks_station_workspaces: __mbt_su_b_21975.asks_station_workspaces, asks_terminals: __mbt_su_b_21975.asks_terminals, asks_agent_rates: __mbt_su_b_21975.asks_agent_rates, swr_views: __mbt_su_b_21975.swr_views, gates_opens: __mbt_su_b_21975.gates_opens } }
   let t = (match preset_mode("newchat", src=src) { Ok(__mbt_ok_217) => __mbt_ok_217, Err(__mbt_err_218) => panic((__mbt_err_218).to_string()) })
   (match press(t, "still.fail 开发") { Ok(__mbt_ok_219) => __mbt_ok_219, Err(__mbt_err_220) => panic((__mbt_err_220).to_string()) })
   t.run_for(ui::move_most_ms)
@@ -452,11 +452,11 @@ test "editing a preset made on a station no longer up picks its model of the com
   t.run_for(ui::move_most_ms)
   (match press(t, "不限模型") { Ok(__mbt_ok_223) => __mbt_ok_223, Err(__mbt_err_224) => panic((__mbt_err_224).to_string()) })
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_21948 = shows(t, "常用搭配") && shows(t, "思考深度"); let __mbt_aa_21949 : String = runs(t); if !(__mbt_aa_21948) { panic("assertion failed at presets_wbtest.mbt:427: " + __mbt_aa_21949) } }
+  { let __mbt_aa_21977 = shows(t, "常用搭配") && shows(t, "思考深度"); let __mbt_aa_21978 : String = runs(t); if !(__mbt_aa_21977) { panic("assertion failed at presets_wbtest.mbt:427: " + __mbt_aa_21978) } }
   (match press(t, "Opus 5.5") { Ok(__mbt_ok_225) => __mbt_ok_225, Err(__mbt_err_226) => panic((__mbt_err_226).to_string()) })
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_21950 = shows_start(t, "Opus 5.5 · "); let __mbt_aa_21951 : String = runs(t); if !(__mbt_aa_21950) { panic("assertion failed at presets_wbtest.mbt:430: " + __mbt_aa_21951) } }
-  { let __mbt_aa_21952 = mbt_compat::arr_iter(calls).all(fn(c) { settings::text(Some(c.params), "station") != "ws1/gone" }); let __mbt_aa_21953 : String = "\{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = mbt_compat::arr_map(calls, fn(c) { c.name }); let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_21952) { panic("assertion failed at presets_wbtest.mbt:431: " + __mbt_aa_21953) } }
+  { let __mbt_aa_21979 = shows_start(t, "Opus 5.5 · "); let __mbt_aa_21980 : String = runs(t); if !(__mbt_aa_21979) { panic("assertion failed at presets_wbtest.mbt:430: " + __mbt_aa_21980) } }
+  { let __mbt_aa_21981 = mbt_compat::arr_iter(calls).all(fn(c) { settings::text(Some(c.params), "station") != "ws1/gone" }); let __mbt_aa_21982 : String = "\{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = mbt_compat::arr_map(calls, fn(c) { c.name }); let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_21981) { panic("assertion failed at presets_wbtest.mbt:431: " + __mbt_aa_21982) } }
 }
 
 ///|
@@ -477,7 +477,7 @@ fn preset_browse_on(asked : Array[String], wide : Bool, folders : Int) -> Result
     place("E:", "E:\\", true),
     place("F:", "F:\\", true),
   ]
-  let src : sfbase::Source = { let __mbt_su_b_21954 : sfbase::Source = base; sfbase::Source::{ topic_read: __mbt_su_b_21954.topic_read, topic_key: __mbt_su_b_21954.topic_key, topic_keyed: __mbt_su_b_21954.topic_keyed, topic_scope: __mbt_su_b_21954.topic_scope, topic_alive: __mbt_su_b_21954.topic_alive, topic_lease_own: __mbt_su_b_21954.topic_lease_own, waits: __mbt_su_b_21954.waits, generation: __mbt_su_b_21954.generation, call: fn(name, params, done) {
+  let src : sfbase::Source = { let __mbt_su_b_21983 : sfbase::Source = base; sfbase::Source::{ topic_read: __mbt_su_b_21983.topic_read, topic_key: __mbt_su_b_21983.topic_key, topic_keyed: __mbt_su_b_21983.topic_keyed, topic_scope: __mbt_su_b_21983.topic_scope, topic_alive: __mbt_su_b_21983.topic_alive, topic_lease_own: __mbt_su_b_21983.topic_lease_own, waits: __mbt_su_b_21983.waits, generation: __mbt_su_b_21983.generation, call: fn(name, params, done) {
     if name != "drive.folders" {
       (base.call)(name, params, done)
       return
@@ -491,7 +491,7 @@ fn preset_browse_on(asked : Array[String], wide : Bool, folders : Int) -> Result
       []
     }
     done(Ok(mbt_compat::MbtJson::Object(({ let __mbt_pairs_467_28 : Array[(String, mbt_compat::MbtJson)] = [("path", mbt_compat::MbtJson::String(here)), ("home", mbt_compat::MbtJson::String(home)), ("entries", mbt_compat::MbtJson::Array(entries)), ("crumbs", mbt_compat::MbtJson::Array([])), ("places", mbt_compat::MbtJson::Array(places))]; mbt_compat::ordered_map_from_array(__mbt_pairs_467_28) }))))
-  }, call_bytes: __mbt_su_b_21954.call_bytes, read_bytes: __mbt_su_b_21954.read_bytes, read_going: __mbt_su_b_21954.read_going, stream: __mbt_su_b_21954.stream, cancel: __mbt_su_b_21954.cancel, sign_in: __mbt_su_b_21954.sign_in, signing_in: __mbt_su_b_21954.signing_in, sign_in_step: __mbt_su_b_21954.sign_in_step, picture: __mbt_su_b_21954.picture, picture_waits: __mbt_su_b_21954.picture_waits, fatal: __mbt_su_b_21954.fatal, file: __mbt_su_b_21954.file, poster: __mbt_su_b_21954.poster, draft_picture: __mbt_su_b_21954.draft_picture, images: __mbt_su_b_21954.images, now: __mbt_su_b_21954.now, leave: __mbt_su_b_21954.leave, release: __mbt_su_b_21954.release, refresh: __mbt_su_b_21954.refresh, read_only: __mbt_su_b_21954.read_only, reads_ahead: __mbt_su_b_21954.reads_ahead, asks_devices: __mbt_su_b_21954.asks_devices, asks_outline: __mbt_su_b_21954.asks_outline, switches_ahead: __mbt_su_b_21954.switches_ahead, asks_station_updates: __mbt_su_b_21954.asks_station_updates, asks_station_move: __mbt_su_b_21954.asks_station_move, asks_station_workspaces: __mbt_su_b_21954.asks_station_workspaces, asks_terminals: __mbt_su_b_21954.asks_terminals, asks_agent_rates: __mbt_su_b_21954.asks_agent_rates, swr_views: __mbt_su_b_21954.swr_views, gates_opens: __mbt_su_b_21954.gates_opens } }
+  }, call_bytes: __mbt_su_b_21983.call_bytes, read_bytes: __mbt_su_b_21983.read_bytes, read_going: __mbt_su_b_21983.read_going, stream: __mbt_su_b_21983.stream, cancel: __mbt_su_b_21983.cancel, sign_in: __mbt_su_b_21983.sign_in, signing_in: __mbt_su_b_21983.signing_in, sign_in_step: __mbt_su_b_21983.sign_in_step, picture: __mbt_su_b_21983.picture, picture_waits: __mbt_su_b_21983.picture_waits, fatal: __mbt_su_b_21983.fatal, file: __mbt_su_b_21983.file, poster: __mbt_su_b_21983.poster, draft_picture: __mbt_su_b_21983.draft_picture, images: __mbt_su_b_21983.images, now: __mbt_su_b_21983.now, leave: __mbt_su_b_21983.leave, release: __mbt_su_b_21983.release, refresh: __mbt_su_b_21983.refresh, read_only: __mbt_su_b_21983.read_only, reads_ahead: __mbt_su_b_21983.reads_ahead, asks_devices: __mbt_su_b_21983.asks_devices, asks_outline: __mbt_su_b_21983.asks_outline, switches_ahead: __mbt_su_b_21983.switches_ahead, asks_station_updates: __mbt_su_b_21983.asks_station_updates, asks_station_move: __mbt_su_b_21983.asks_station_move, asks_station_workspaces: __mbt_su_b_21983.asks_station_workspaces, asks_terminals: __mbt_su_b_21983.asks_terminals, asks_agent_rates: __mbt_su_b_21983.asks_agent_rates, swr_views: __mbt_su_b_21983.swr_views, gates_opens: __mbt_su_b_21983.gates_opens } }
   preset_mode("newchat-preset-new-browse", wide=wide, src=src)?
 }) }
 
@@ -502,10 +502,10 @@ test "wide, a machine's last disk is reached at its home, after its folders, und
   let (x, y) = mbt_compat::opt_unwrap(t.find("文件夹 1"))
   t.wheel(x, y, 3000.0)
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_21955 = shows(t, "磁盘"); let __mbt_aa_21956 : String = runs(t); if !(__mbt_aa_21955) { panic("assertion failed at presets_wbtest.mbt:486: " + __mbt_aa_21956) } }
+  { let __mbt_aa_21984 = shows(t, "磁盘"); let __mbt_aa_21985 : String = runs(t); if !(__mbt_aa_21984) { panic("assertion failed at presets_wbtest.mbt:486: " + __mbt_aa_21985) } }
   t.tap_text("F:")
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_21957 = mbt_compat::arr_last(asked); if !(__mbt_aa_21957 == Some("F:\\")) { panic("assert_eq failed at presets_wbtest.mbt:489") } }
+  { let __mbt_aa_21986 = mbt_compat::arr_last(asked); if !(__mbt_aa_21986 == Some("F:\\")) { panic("assert_eq failed at presets_wbtest.mbt:489") } }
 }
 
 ///|
@@ -519,15 +519,15 @@ test "narrow, a machine's last disk is reached by a finger, its folders' room th
   t.run_for(ui::move_most_ms)
   t.tap_text("F:")
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_21958 = mbt_compat::arr_last(asked); if !(__mbt_aa_21958 == Some("F:\\")) { panic("assert_eq failed at presets_wbtest.mbt:503") } }
-  { let __mbt_aa_21959 = shows(t, "此处没有文件夹"); let __mbt_aa_21960 : String = runs(t); if !(__mbt_aa_21959) { panic("assertion failed at presets_wbtest.mbt:504: " + __mbt_aa_21960) } }
+  { let __mbt_aa_21987 = mbt_compat::arr_last(asked); if !(__mbt_aa_21987 == Some("F:\\")) { panic("assert_eq failed at presets_wbtest.mbt:503") } }
+  { let __mbt_aa_21988 = shows(t, "此处没有文件夹"); let __mbt_aa_21989 : String = runs(t); if !(__mbt_aa_21988) { panic("assertion failed at presets_wbtest.mbt:504: " + __mbt_aa_21989) } }
 }
 
 ///|
 test "a finger drags the picker's folders on a phone: a later one comes into view, its head and foot where they were" {
   let asked : Array[String] = []
   let t = (match preset_browse_on(asked, false, 40) { Ok(__mbt_ok_231) => __mbt_ok_231, Err(__mbt_err_232) => panic((__mbt_err_232).to_string()) })
-  { let __mbt_aa_21961 = t.find("文件夹 30") is Option::None; let __mbt_aa_21962 : String = runs(t); if !(__mbt_aa_21961) { panic("assertion failed at presets_wbtest.mbt:511: " + __mbt_aa_21962) } }
+  { let __mbt_aa_21990 = t.find("文件夹 30") is Option::None; let __mbt_aa_21991 : String = runs(t); if !(__mbt_aa_21990) { panic("assertion failed at presets_wbtest.mbt:511: " + __mbt_aa_21991) } }
   let head = mbt_compat::opt_unwrap(t.find("筛选文件夹"))
   let foot = mbt_compat::opt_unwrap(t.find("新建文件夹"))
   let (x, y) = mbt_compat::opt_unwrap(t.find("文件夹 4"))
@@ -535,11 +535,11 @@ test "a finger drags the picker's folders on a phone: a later one comes into vie
   t.run_for(ui::move_most_ms)
   t.drag(x, y, x, y - 500.0)
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_21963 = shows(t, "文件夹 38") && !shows(t, "文件夹 4"); let __mbt_aa_21964 : String = runs(t); if !(__mbt_aa_21963) { panic("assertion failed at presets_wbtest.mbt:519: " + __mbt_aa_21964) } }
-  { let __mbt_aa_21965 = t.find("筛选文件夹"); let __mbt_aa_21966 = Some(head); if !(__mbt_aa_21965 == __mbt_aa_21966) { panic("assert_eq failed at presets_wbtest.mbt:520") } }
-  { let __mbt_aa_21967 = t.find("新建文件夹"); let __mbt_aa_21968 = Some(foot); if !(__mbt_aa_21967 == __mbt_aa_21968) { panic("assert_eq failed at presets_wbtest.mbt:521") } }
+  { let __mbt_aa_21992 = shows(t, "文件夹 38") && !shows(t, "文件夹 4"); let __mbt_aa_21993 : String = runs(t); if !(__mbt_aa_21992) { panic("assertion failed at presets_wbtest.mbt:519: " + __mbt_aa_21993) } }
+  { let __mbt_aa_21994 = t.find("筛选文件夹"); let __mbt_aa_21995 = Some(head); if !(__mbt_aa_21994 == __mbt_aa_21995) { panic("assert_eq failed at presets_wbtest.mbt:520") } }
+  { let __mbt_aa_21996 = t.find("新建文件夹"); let __mbt_aa_21997 = Some(foot); if !(__mbt_aa_21996 == __mbt_aa_21997) { panic("assert_eq failed at presets_wbtest.mbt:521") } }
   // (scrolled, not gone into one)
-  { let __mbt_aa_21969 = asked.length(); let __mbt_aa_21970 = 1; if !(__mbt_aa_21969 == __mbt_aa_21970) { panic("assert_eq failed at presets_wbtest.mbt:523") } }
+  { let __mbt_aa_21998 = asked.length(); let __mbt_aa_21999 = 1; if !(__mbt_aa_21998 == __mbt_aa_21999) { panic("assert_eq failed at presets_wbtest.mbt:523") } }
 }
 
 ///|
@@ -555,22 +555,22 @@ test "新建文件夹 asks its name, makes it in the folder shown and goes into 
   (match press(t, "新建") { Ok(__mbt_ok_239) => __mbt_ok_239, Err(__mbt_err_240) => panic((__mbt_err_240).to_string()) })
   t.run_for(ui::move_most_ms)
   let made = Some(named(calls, "drive.mkdir")[0].params)
-  { let __mbt_aa_21971 = settings::text(made, "station"); let __mbt_aa_21972 = "ws1/st1"; if !(__mbt_aa_21971 == __mbt_aa_21972) { panic("assert_eq failed at presets_wbtest.mbt:539") } }
-  { let __mbt_aa_21973 = settings::text(made, "root"); let __mbt_aa_21974 = "/Users/lin/项目"; if !(__mbt_aa_21973 == __mbt_aa_21974) { panic("assert_eq failed at presets_wbtest.mbt:540") } }
-  { let __mbt_aa_21975 = settings::text(made, "path"); let __mbt_aa_21976 = "新的"; if !(__mbt_aa_21975 == __mbt_aa_21976) { panic("assert_eq failed at presets_wbtest.mbt:541") } }
-  { let __mbt_aa_21977 = settings::text(Some(mbt_compat::opt_unwrap(mbt_compat::arr_last(named(calls, "drive.folders"))).params), "path"); let __mbt_aa_21978 = "/Users/lin/项目/新的"; if !(__mbt_aa_21977 == __mbt_aa_21978) { panic("assert_eq failed at presets_wbtest.mbt:542") } }
-  { let __mbt_aa_21979 = t.query(.Button, label="选择「新的」") is Some(_); let __mbt_aa_21980 : String = t.semantics_dump(); if !(__mbt_aa_21979) { panic("assertion failed at presets_wbtest.mbt:543: " + __mbt_aa_21980) } }
+  { let __mbt_aa_22000 = settings::text(made, "station"); let __mbt_aa_22001 = "ws1/st1"; if !(__mbt_aa_22000 == __mbt_aa_22001) { panic("assert_eq failed at presets_wbtest.mbt:539") } }
+  { let __mbt_aa_22002 = settings::text(made, "root"); let __mbt_aa_22003 = "/Users/lin/项目"; if !(__mbt_aa_22002 == __mbt_aa_22003) { panic("assert_eq failed at presets_wbtest.mbt:540") } }
+  { let __mbt_aa_22004 = settings::text(made, "path"); let __mbt_aa_22005 = "新的"; if !(__mbt_aa_22004 == __mbt_aa_22005) { panic("assert_eq failed at presets_wbtest.mbt:541") } }
+  { let __mbt_aa_22006 = settings::text(Some(mbt_compat::opt_unwrap(mbt_compat::arr_last(named(calls, "drive.folders"))).params), "path"); let __mbt_aa_22007 = "/Users/lin/项目/新的"; if !(__mbt_aa_22006 == __mbt_aa_22007) { panic("assert_eq failed at presets_wbtest.mbt:542") } }
+  { let __mbt_aa_22008 = t.query(.Button, label="选择「新的」") is Some(_); let __mbt_aa_22009 : String = t.semantics_dump(); if !(__mbt_aa_22008) { panic("assertion failed at presets_wbtest.mbt:543: " + __mbt_aa_22009) } }
 }
 
 ///|
 test "a repository among the folders is marked by its letter's tile, a folder by the folder's" {
   new_run()
   let t = (match preset_mode("newchat-preset-new-browse-repos") { Ok(__mbt_ok_241) => __mbt_ok_241, Err(__mbt_err_242) => panic((__mbt_err_242).to_string()) })
-  { let __mbt_aa_21981 = shows(t, "still.fail") && shows(t, "web-app") && shows(t, "素材"); let __mbt_aa_21982 : String = runs(t); if !(__mbt_aa_21981) { panic("assertion failed at presets_wbtest.mbt:550: " + __mbt_aa_21982) } }
+  { let __mbt_aa_22010 = shows(t, "still.fail") && shows(t, "web-app") && shows(t, "素材"); let __mbt_aa_22011 : String = runs(t); if !(__mbt_aa_22010) { panic("assertion failed at presets_wbtest.mbt:550: " + __mbt_aa_22011) } }
   // (their letters, on their tiles; none for the plain folder)
-  { let __mbt_aa_21983 = shows(t, "S") && shows(t, "W"); let __mbt_aa_21984 : String = runs(t); if !(__mbt_aa_21983) { panic("assertion failed at presets_wbtest.mbt:552: " + __mbt_aa_21984) } }
-  { let __mbt_aa_21985 = shows(t, "素"); let __mbt_aa_21986 : String = runs(t); if __mbt_aa_21985 { panic("assertion failed at presets_wbtest.mbt:553: " + __mbt_aa_21986) } }
-  { let __mbt_aa_21987 = t.query(.Button, label="选择「项目」") is Some(_); let __mbt_aa_21988 : String = t.semantics_dump(); if !(__mbt_aa_21987) { panic("assertion failed at presets_wbtest.mbt:554: " + __mbt_aa_21988) } }
+  { let __mbt_aa_22012 = shows(t, "S") && shows(t, "W"); let __mbt_aa_22013 : String = runs(t); if !(__mbt_aa_22012) { panic("assertion failed at presets_wbtest.mbt:552: " + __mbt_aa_22013) } }
+  { let __mbt_aa_22014 = shows(t, "素"); let __mbt_aa_22015 : String = runs(t); if __mbt_aa_22014 { panic("assertion failed at presets_wbtest.mbt:553: " + __mbt_aa_22015) } }
+  { let __mbt_aa_22016 = t.query(.Button, label="选择「项目」") is Some(_); let __mbt_aa_22017 : String = t.semantics_dump(); if !(__mbt_aa_22016) { panic("assertion failed at presets_wbtest.mbt:554: " + __mbt_aa_22017) } }
 }
 
 ///|
@@ -586,30 +586,30 @@ fn preset_clone_step(calls : Array[Made], wide? : Bool) -> Result[ui::Tester, Mb
 test "a clone started shows 正在克隆… among the folders, 创建 waiting for it, then the folder once the station says it is there" {
   let calls : Array[Made] = []
   let t = (match preset_clone_step(calls) { Ok(__mbt_ok_243) => __mbt_ok_243, Err(__mbt_err_244) => panic((__mbt_err_244).to_string()) })
-  { let __mbt_aa_21989 = shows(t, "从 Git 克隆") && shows(t, "仓库地址"); let __mbt_aa_21990 : String = runs(t); if !(__mbt_aa_21989) { panic("assertion failed at presets_wbtest.mbt:568: " + __mbt_aa_21990) } }
-  { let __mbt_aa_21991 = shows(t, "克隆到 Willow 的仓库缓存，agent 在它的工作树里改"); let __mbt_aa_21992 : String = runs(t); if !(__mbt_aa_21991) { panic("assertion failed at presets_wbtest.mbt:569: " + __mbt_aa_21992) } }
+  { let __mbt_aa_22018 = shows(t, "从 Git 克隆") && shows(t, "仓库地址"); let __mbt_aa_22019 : String = runs(t); if !(__mbt_aa_22018) { panic("assertion failed at presets_wbtest.mbt:568: " + __mbt_aa_22019) } }
+  { let __mbt_aa_22020 = shows(t, "克隆到 Willow 的仓库缓存，agent 在它的工作树里改"); let __mbt_aa_22021 : String = runs(t); if !(__mbt_aa_22020) { panic("assertion failed at presets_wbtest.mbt:569: " + __mbt_aa_22021) } }
   // (its field the keys' as it opens)
   t.type_text("acme/shop")
   (match press(t, "克隆") { Ok(__mbt_ok_245) => __mbt_ok_245, Err(__mbt_err_246) => panic((__mbt_err_246).to_string()) })
   t.run_for(ui::move_most_ms)
   let asked = Some(named(calls, "preset.clone")[0].params)
-  { let __mbt_aa_21993 = settings::text(asked, "station"); let __mbt_aa_21994 = "ws1/st1"; if !(__mbt_aa_21993 == __mbt_aa_21994) { panic("assert_eq failed at presets_wbtest.mbt:575") } }
-  { let __mbt_aa_21995 = settings::text(asked, "url"); let __mbt_aa_21996 = "acme/shop"; if !(__mbt_aa_21995 == __mbt_aa_21996) { panic("assert_eq failed at presets_wbtest.mbt:576") } }
+  { let __mbt_aa_22022 = settings::text(asked, "station"); let __mbt_aa_22023 = "ws1/st1"; if !(__mbt_aa_22022 == __mbt_aa_22023) { panic("assert_eq failed at presets_wbtest.mbt:575") } }
+  { let __mbt_aa_22024 = settings::text(asked, "url"); let __mbt_aa_22025 = "acme/shop"; if !(__mbt_aa_22024 == __mbt_aa_22025) { panic("assert_eq failed at presets_wbtest.mbt:576") } }
   // back in the dialog: the clone a row of its folders, under way
-  { let __mbt_aa_21997 = shows(t, "名字") && shows(t, "shop") && shows(t, "正在克隆…"); let __mbt_aa_21998 : String = runs(t); if !(__mbt_aa_21997) { panic("assertion failed at presets_wbtest.mbt:578: " + __mbt_aa_21998) } }
+  { let __mbt_aa_22026 = shows(t, "名字") && shows(t, "shop") && shows(t, "正在克隆…"); let __mbt_aa_22027 : String = runs(t); if !(__mbt_aa_22026) { panic("assertion failed at presets_wbtest.mbt:578: " + __mbt_aa_22027) } }
   t.tap_text("比如：still.fail 开发")
   t.type_text("商店")
   (match press(t, "创建") { Ok(__mbt_ok_247) => __mbt_ok_247, Err(__mbt_err_248) => panic((__mbt_err_248).to_string()) })
   t.frame()
-  { let __mbt_aa_21999 = named(calls, "preset.add").length(); let __mbt_aa_22000 = 0; if !(__mbt_aa_21999 == __mbt_aa_22000) { panic("assert_eq failed at presets_wbtest.mbt:583") } }
+  { let __mbt_aa_22028 = named(calls, "preset.add").length(); let __mbt_aa_22029 = 0; if !(__mbt_aa_22028 == __mbt_aa_22029) { panic("assert_eq failed at presets_wbtest.mbt:583") } }
   // there: a folder of the preset's, 创建 makes it with it
   sffixture::fix_clone_ends("c-1")
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_22001 = shows(t, "shop") && !shows(t, "正在克隆…"); let __mbt_aa_22002 : String = runs(t); if !(__mbt_aa_22001) { panic("assertion failed at presets_wbtest.mbt:587: " + __mbt_aa_22002) } }
+  { let __mbt_aa_22030 = shows(t, "shop") && !shows(t, "正在克隆…"); let __mbt_aa_22031 : String = runs(t); if !(__mbt_aa_22030) { panic("assertion failed at presets_wbtest.mbt:587: " + __mbt_aa_22031) } }
   (match press(t, "创建") { Ok(__mbt_ok_249) => __mbt_ok_249, Err(__mbt_err_250) => panic((__mbt_err_250).to_string()) })
   t.frame()
   let made = Some(named(calls, "preset.add")[0].params)
-  { let __mbt_aa_22003 = mbt_compat::arr_map(settings::items(made, "dirs"), fn(d) { (if d is mbt_compat::MbtJson::String(s) { Some(s) } else { None }).unwrap_or("") }); let __mbt_aa_22004 = ["/Users/me/.stillfail/repos/shop"]; if !(__mbt_aa_22003 == __mbt_aa_22004) { panic("assert_eq failed at presets_wbtest.mbt:591") } }
+  { let __mbt_aa_22032 = mbt_compat::arr_map(settings::items(made, "dirs"), fn(d) { (if d is mbt_compat::MbtJson::String(s) { Some(s) } else { None }).unwrap_or("") }); let __mbt_aa_22033 = ["/Users/me/.stillfail/repos/shop"]; if !(__mbt_aa_22032 == __mbt_aa_22033) { panic("assert_eq failed at presets_wbtest.mbt:591") } }
 }
 
 ///|
@@ -628,13 +628,13 @@ test "a clone that failed says why in its row, its × lets go of it there and he
   // (git's last words, as a station keeps them: the row says the last line, their conclusion)
   sffixture::fix_clone_ends("c-1", error="remote: Repository not found.\n仓库不存在或没有权限")
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_22005 = shows(t, "克隆失败：仓库不存在或没有权限") && !shows(t, "正在克隆…"); let __mbt_aa_22006 : String = runs(t); if !(__mbt_aa_22005) { panic("assertion failed at presets_wbtest.mbt:610: " + __mbt_aa_22006) } }
+  { let __mbt_aa_22034 = shows(t, "克隆失败：仓库不存在或没有权限") && !shows(t, "正在克隆…"); let __mbt_aa_22035 : String = runs(t); if !(__mbt_aa_22034) { panic("assertion failed at presets_wbtest.mbt:610: " + __mbt_aa_22035) } }
   (match press(t, "移除") { Ok(__mbt_ok_257) => __mbt_ok_257, Err(__mbt_err_258) => panic((__mbt_err_258).to_string()) })
   t.run_for(ui::move_most_ms)
   let dropped = Some(named(calls, "preset.cloneDrop")[0].params)
-  { let __mbt_aa_22007 = settings::text(dropped, "station"); let __mbt_aa_22008 = "ws1/st1"; if !(__mbt_aa_22007 == __mbt_aa_22008) { panic("assert_eq failed at presets_wbtest.mbt:614") } }
-  { let __mbt_aa_22009 = settings::text(dropped, "id"); let __mbt_aa_22010 = "c-1"; if !(__mbt_aa_22009 == __mbt_aa_22010) { panic("assert_eq failed at presets_wbtest.mbt:615") } }
-  { let __mbt_aa_22011 = shows(t, "shop"); let __mbt_aa_22012 : String = runs(t); if __mbt_aa_22011 { panic("assertion failed at presets_wbtest.mbt:616: " + __mbt_aa_22012) } }
+  { let __mbt_aa_22036 = settings::text(dropped, "station"); let __mbt_aa_22037 = "ws1/st1"; if !(__mbt_aa_22036 == __mbt_aa_22037) { panic("assert_eq failed at presets_wbtest.mbt:614") } }
+  { let __mbt_aa_22038 = settings::text(dropped, "id"); let __mbt_aa_22039 = "c-1"; if !(__mbt_aa_22038 == __mbt_aa_22039) { panic("assert_eq failed at presets_wbtest.mbt:615") } }
+  { let __mbt_aa_22040 = shows(t, "shop"); let __mbt_aa_22041 : String = runs(t); if __mbt_aa_22040 { panic("assertion failed at presets_wbtest.mbt:616: " + __mbt_aa_22041) } }
 }
 
 ///|
@@ -644,20 +644,20 @@ test "an address the station will not clone is said under its field, the step st
   t.type_text("bad")
   (match press(t, "克隆") { Ok(__mbt_ok_261) => __mbt_ok_261, Err(__mbt_err_262) => panic((__mbt_err_262).to_string()) })
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_22013 = shows(t, "无法克隆这个地址") && shows(t, "仓库地址"); let __mbt_aa_22014 : String = runs(t); if !(__mbt_aa_22013) { panic("assertion failed at presets_wbtest.mbt:626: " + __mbt_aa_22014) } }
+  { let __mbt_aa_22042 = shows(t, "无法克隆这个地址") && shows(t, "仓库地址"); let __mbt_aa_22043 : String = runs(t); if !(__mbt_aa_22042) { panic("assertion failed at presets_wbtest.mbt:626: " + __mbt_aa_22043) } }
   let t = (match preset_clone_step(calls) { Ok(__mbt_ok_263) => __mbt_ok_263, Err(__mbt_err_264) => panic((__mbt_err_264).to_string()) })
   t.type_text("acme/notes")
   (match press(t, "克隆") { Ok(__mbt_ok_265) => __mbt_ok_265, Err(__mbt_err_266) => panic((__mbt_err_266).to_string()) })
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_22015 = shows(t, "名字") && shows(t, "notes") && !shows(t, "正在克隆…"); let __mbt_aa_22016 : String = runs(t); if !(__mbt_aa_22015) { panic("assertion failed at presets_wbtest.mbt:631: " + __mbt_aa_22016) } }
+  { let __mbt_aa_22044 = shows(t, "名字") && shows(t, "notes") && !shows(t, "正在克隆…"); let __mbt_aa_22045 : String = runs(t); if !(__mbt_aa_22044) { panic("assertion failed at presets_wbtest.mbt:631: " + __mbt_aa_22045) } }
 }
 
 ///|
 test "a dialog with a clone under way and one failed, as its station tells them" {
   new_run()
   let t = (match preset_mode("newchat-preset-new-clones") { Ok(__mbt_ok_267) => __mbt_ok_267, Err(__mbt_err_268) => panic((__mbt_err_268).to_string()) })
-  { let __mbt_aa_22017 = shows(t, "shop") && shows(t, "正在克隆…"); let __mbt_aa_22018 : String = runs(t); if !(__mbt_aa_22017) { panic("assertion failed at presets_wbtest.mbt:638: " + __mbt_aa_22018) } }
-  { let __mbt_aa_22019 = shows(t, "private") && shows(t, "克隆失败：仓库不存在或没有权限"); let __mbt_aa_22020 : String = runs(t); if !(__mbt_aa_22019) { panic("assertion failed at presets_wbtest.mbt:639: " + __mbt_aa_22020) } }
+  { let __mbt_aa_22046 = shows(t, "shop") && shows(t, "正在克隆…"); let __mbt_aa_22047 : String = runs(t); if !(__mbt_aa_22046) { panic("assertion failed at presets_wbtest.mbt:638: " + __mbt_aa_22047) } }
+  { let __mbt_aa_22048 = shows(t, "private") && shows(t, "克隆失败：仓库不存在或没有权限"); let __mbt_aa_22049 : String = runs(t); if !(__mbt_aa_22048) { panic("assertion failed at presets_wbtest.mbt:639: " + __mbt_aa_22049) } }
 }
 
 ///|
@@ -668,31 +668,31 @@ test "by touch in the window's middle (a fold laid open) the preset's dialog, �
   open_mode("newchat-preset-new")
   t.draw()
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_22021 = shows(t, "新预设"); let __mbt_aa_22022 : String = runs(t); if !(__mbt_aa_22021) { panic("assertion failed at presets_wbtest.mbt:650: " + __mbt_aa_22022) } }
-  { let __mbt_aa_22023 = t.ime().0; let __mbt_aa_22024 : String = "the dialog: \{t.focus_said()}"; if __mbt_aa_22023 { panic("assertion failed at presets_wbtest.mbt:651: " + __mbt_aa_22024) } }
+  { let __mbt_aa_22050 = shows(t, "新预设"); let __mbt_aa_22051 : String = runs(t); if !(__mbt_aa_22050) { panic("assertion failed at presets_wbtest.mbt:650: " + __mbt_aa_22051) } }
+  { let __mbt_aa_22052 = t.ime().0; let __mbt_aa_22053 : String = "the dialog: \{t.focus_said()}"; if __mbt_aa_22052 { panic("assertion failed at presets_wbtest.mbt:651: " + __mbt_aa_22053) } }
   (match press(t, "添加目录") { Ok(__mbt_ok_269) => __mbt_ok_269, Err(__mbt_err_270) => panic((__mbt_err_270).to_string()) })
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_22025 = shows(t, "浏览文件夹"); let __mbt_aa_22026 : String = runs(t); if !(__mbt_aa_22025) { panic("assertion failed at presets_wbtest.mbt:654: " + __mbt_aa_22026) } }
-  { let __mbt_aa_22027 = t.ime().0; let __mbt_aa_22028 : String = "添加目录: \{t.focus_said()}"; if __mbt_aa_22027 { panic("assertion failed at presets_wbtest.mbt:655: " + __mbt_aa_22028) } }
+  { let __mbt_aa_22054 = shows(t, "浏览文件夹"); let __mbt_aa_22055 : String = runs(t); if !(__mbt_aa_22054) { panic("assertion failed at presets_wbtest.mbt:654: " + __mbt_aa_22055) } }
+  { let __mbt_aa_22056 = t.ime().0; let __mbt_aa_22057 : String = "添加目录: \{t.focus_said()}"; if __mbt_aa_22056 { panic("assertion failed at presets_wbtest.mbt:655: " + __mbt_aa_22057) } }
   (match press(t, "浏览文件夹") { Ok(__mbt_ok_271) => __mbt_ok_271, Err(__mbt_err_272) => panic((__mbt_err_272).to_string()) })
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_22029 = shows(t, "选择文件夹"); let __mbt_aa_22030 : String = runs(t); if !(__mbt_aa_22029) { panic("assertion failed at presets_wbtest.mbt:658: " + __mbt_aa_22030) } }
-  { let __mbt_aa_22031 = t.ime().0; let __mbt_aa_22032 : String = "the picker: \{t.focus_said()}"; if __mbt_aa_22031 { panic("assertion failed at presets_wbtest.mbt:659: " + __mbt_aa_22032) } }
+  { let __mbt_aa_22058 = shows(t, "选择文件夹"); let __mbt_aa_22059 : String = runs(t); if !(__mbt_aa_22058) { panic("assertion failed at presets_wbtest.mbt:658: " + __mbt_aa_22059) } }
+  { let __mbt_aa_22060 = t.ime().0; let __mbt_aa_22061 : String = "the picker: \{t.focus_said()}"; if __mbt_aa_22060 { panic("assertion failed at presets_wbtest.mbt:659: " + __mbt_aa_22061) } }
   // (back a step, then the clone's: a field the panel is for)
   t.key(ui::key_escape)
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_22033 = t.ime().0; let __mbt_aa_22034 : String = "添加目录 again: \{t.focus_said()}"; if __mbt_aa_22033 { panic("assertion failed at presets_wbtest.mbt:663: " + __mbt_aa_22034) } }
+  { let __mbt_aa_22062 = t.ime().0; let __mbt_aa_22063 : String = "添加目录 again: \{t.focus_said()}"; if __mbt_aa_22062 { panic("assertion failed at presets_wbtest.mbt:663: " + __mbt_aa_22063) } }
   (match press(t, "从 Git 克隆") { Ok(__mbt_ok_273) => __mbt_ok_273, Err(__mbt_err_274) => panic((__mbt_err_274).to_string()) })
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_22035 = t.focus_said().starts_with("TextField"); let __mbt_aa_22036 : String = "the clone's: \{t.focus_said()}"; if !(__mbt_aa_22035) { panic("assertion failed at presets_wbtest.mbt:666: " + __mbt_aa_22036) } }
-  { let __mbt_aa_22037 = t.ime().0; let __mbt_aa_22038 : String = "the clone's input method"; if !(__mbt_aa_22037) { panic("assertion failed at presets_wbtest.mbt:667: " + __mbt_aa_22038) } }
+  { let __mbt_aa_22064 = t.focus_said().starts_with("TextField"); let __mbt_aa_22065 : String = "the clone's: \{t.focus_said()}"; if !(__mbt_aa_22064) { panic("assertion failed at presets_wbtest.mbt:666: " + __mbt_aa_22065) } }
+  { let __mbt_aa_22066 = t.ime().0; let __mbt_aa_22067 : String = "the clone's input method"; if !(__mbt_aa_22066) { panic("assertion failed at presets_wbtest.mbt:667: " + __mbt_aa_22067) } }
   // with keys and a mouse: new preset opens on its name field, picker on its filter
   new_run()
   let dialog = (match preset_mode("newchat-preset-new", wide=true) { Ok(__mbt_ok_275) => __mbt_ok_275, Err(__mbt_err_276) => panic((__mbt_err_276).to_string()) })
-  { let __mbt_aa_22039 = dialog.focus_said().starts_with("TextField"); let __mbt_aa_22040 : String = "the dialog: \{dialog.focus_said()}"; if !(__mbt_aa_22039) { panic("assertion failed at presets_wbtest.mbt:671: " + __mbt_aa_22040) } }
+  { let __mbt_aa_22068 = dialog.focus_said().starts_with("TextField"); let __mbt_aa_22069 : String = "the dialog: \{dialog.focus_said()}"; if !(__mbt_aa_22068) { panic("assertion failed at presets_wbtest.mbt:671: " + __mbt_aa_22069) } }
   new_run()
   let picker = (match preset_mode("newchat-preset-new-browse", wide=true) { Ok(__mbt_ok_277) => __mbt_ok_277, Err(__mbt_err_278) => panic((__mbt_err_278).to_string()) })
-  { let __mbt_aa_22041 = picker.focus_said().starts_with("TextField \"筛选文件夹\""); let __mbt_aa_22042 : String = "the picker: \{picker.focus_said()}"; if !(__mbt_aa_22041) { panic("assertion failed at presets_wbtest.mbt:674: " + __mbt_aa_22042) } }
+  { let __mbt_aa_22070 = picker.focus_said().starts_with("TextField \"筛选文件夹\""); let __mbt_aa_22071 : String = "the picker: \{picker.focus_said()}"; if !(__mbt_aa_22070) { panic("assertion failed at presets_wbtest.mbt:674: " + __mbt_aa_22071) } }
 }
 
 ///|
@@ -700,24 +700,24 @@ test "a preset can leave directories, station, and model unrestricted, or bind a
   new_run()
   let calls : Array[Made] = []
   let t = (match preset_mode("newchat-preset-new", wide=true, src=preset_calls("newchat-preset-new", calls)) { Ok(__mbt_ok_279) => __mbt_ok_279, Err(__mbt_err_280) => panic((__mbt_err_280).to_string()) })
-  { let __mbt_aa_22043 = shows(t, "不限 Station") && shows(t, "不限模型"); let __mbt_aa_22044 : String = runs(t); if !(__mbt_aa_22043) { panic("assertion failed at presets_wbtest.mbt:682: " + __mbt_aa_22044) } }
+  { let __mbt_aa_22072 = shows(t, "不限 Station") && shows(t, "不限模型"); let __mbt_aa_22073 : String = runs(t); if !(__mbt_aa_22072) { panic("assertion failed at presets_wbtest.mbt:682: " + __mbt_aa_22073) } }
   t.tap_text("比如：still.fail 开发")
   t.type_text("代码审查")
   t.frame()
   // Pick Station via multi-select panel, clear it with ×, then pick Willow
   (match press(t, "不限 Station") { Ok(__mbt_ok_281) => __mbt_ok_281, Err(__mbt_err_282) => panic((__mbt_err_282).to_string()) })
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_22045 = shows(t, "自动分配"); let __mbt_aa_22046 : String = runs(t); if !(__mbt_aa_22045) { panic("assertion failed at presets_wbtest.mbt:689: " + __mbt_aa_22046) } }
+  { let __mbt_aa_22074 = shows(t, "自动分配"); let __mbt_aa_22075 : String = runs(t); if !(__mbt_aa_22074) { panic("assertion failed at presets_wbtest.mbt:689: " + __mbt_aa_22075) } }
   (match press(t, "自动分配") { Ok(__mbt_ok_283) => __mbt_ok_283, Err(__mbt_err_284) => panic((__mbt_err_284).to_string()) })
   t.frame()
   (match press(t, "Maple") { Ok(__mbt_ok_285) => __mbt_ok_285, Err(__mbt_err_286) => panic((__mbt_err_286).to_string()) })
   t.frame()
   t.key(ui::key_escape)
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_22047 = shows(t, "Willow"); let __mbt_aa_22048 : String = runs(t); if !(__mbt_aa_22047) { panic("assertion failed at presets_wbtest.mbt:696: " + __mbt_aa_22048) } }
+  { let __mbt_aa_22076 = shows(t, "Willow"); let __mbt_aa_22077 : String = runs(t); if !(__mbt_aa_22076) { panic("assertion failed at presets_wbtest.mbt:696: " + __mbt_aa_22077) } }
   (match press(t, "清除 Station") { Ok(__mbt_ok_287) => __mbt_ok_287, Err(__mbt_err_288) => panic((__mbt_err_288).to_string()) })
   t.frame()
-  { let __mbt_aa_22049 = shows(t, "不限 Station"); let __mbt_aa_22050 : String = runs(t); if !(__mbt_aa_22049) { panic("assertion failed at presets_wbtest.mbt:699: " + __mbt_aa_22050) } }
+  { let __mbt_aa_22078 = shows(t, "不限 Station"); let __mbt_aa_22079 : String = runs(t); if !(__mbt_aa_22078) { panic("assertion failed at presets_wbtest.mbt:699: " + __mbt_aa_22079) } }
   (match press(t, "不限 Station") { Ok(__mbt_ok_289) => __mbt_ok_289, Err(__mbt_err_290) => panic((__mbt_err_290).to_string()) })
   t.run_for(ui::move_most_ms)
   (match press(t, "Willow") { Ok(__mbt_ok_291) => __mbt_ok_291, Err(__mbt_err_292) => panic((__mbt_err_292).to_string()) })
@@ -727,13 +727,13 @@ test "a preset can leave directories, station, and model unrestricted, or bind a
   // Pick Model via the real triple model picker, clear it with ×, then pick Opus 5.5
   (match press(t, "不限模型") { Ok(__mbt_ok_293) => __mbt_ok_293, Err(__mbt_err_294) => panic((__mbt_err_294).to_string()) })
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_22051 = shows(t, "常用搭配") && shows(t, "思考深度") && shows(t, "Low") && shows(t, "Medium") && shows(t, "High") && shows(t, "自动分配"); let __mbt_aa_22052 : String = runs(t); if !(__mbt_aa_22051) { panic("assertion failed at presets_wbtest.mbt:709: " + __mbt_aa_22052) } }
+  { let __mbt_aa_22080 = shows(t, "常用搭配") && shows(t, "思考深度") && shows(t, "Low") && shows(t, "Medium") && shows(t, "High") && shows(t, "自动分配"); let __mbt_aa_22081 : String = runs(t); if !(__mbt_aa_22080) { panic("assertion failed at presets_wbtest.mbt:709: " + __mbt_aa_22081) } }
   (match press(t, "Opus 5.5") { Ok(__mbt_ok_295) => __mbt_ok_295, Err(__mbt_err_296) => panic((__mbt_err_296).to_string()) })
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_22053 = shows(t, "Opus 5.5 · High · 自动分配"); let __mbt_aa_22054 : String = runs(t); if !(__mbt_aa_22053) { panic("assertion failed at presets_wbtest.mbt:712: " + __mbt_aa_22054) } }
+  { let __mbt_aa_22082 = shows(t, "Opus 5.5 · High · 自动分配"); let __mbt_aa_22083 : String = runs(t); if !(__mbt_aa_22082) { panic("assertion failed at presets_wbtest.mbt:712: " + __mbt_aa_22083) } }
   (match press(t, "清除模型") { Ok(__mbt_ok_297) => __mbt_ok_297, Err(__mbt_err_298) => panic((__mbt_err_298).to_string()) })
   t.frame()
-  { let __mbt_aa_22055 = shows(t, "不限模型"); let __mbt_aa_22056 : String = runs(t); if !(__mbt_aa_22055) { panic("assertion failed at presets_wbtest.mbt:715: " + __mbt_aa_22056) } }
+  { let __mbt_aa_22084 = shows(t, "不限模型"); let __mbt_aa_22085 : String = runs(t); if !(__mbt_aa_22084) { panic("assertion failed at presets_wbtest.mbt:715: " + __mbt_aa_22085) } }
   (match press(t, "不限模型") { Ok(__mbt_ok_299) => __mbt_ok_299, Err(__mbt_err_300) => panic((__mbt_err_300).to_string()) })
   t.run_for(ui::move_most_ms)
   (match press(t, "Opus 5.5") { Ok(__mbt_ok_301) => __mbt_ok_301, Err(__mbt_err_302) => panic((__mbt_err_302).to_string()) })
@@ -742,10 +742,10 @@ test "a preset can leave directories, station, and model unrestricted, or bind a
   (match press(t, "创建") { Ok(__mbt_ok_303) => __mbt_ok_303, Err(__mbt_err_304) => panic((__mbt_err_304).to_string()) })
   t.frame()
   let made = Some(named(calls, "preset.add")[0].params)
-  { let __mbt_aa_22057 = settings::text(made, "name"); let __mbt_aa_22058 = "代码审查"; if !(__mbt_aa_22057 == __mbt_aa_22058) { panic("assert_eq failed at presets_wbtest.mbt:724") } }
-  { let __mbt_aa_22059 = settings::items(made, "dirs").length(); let __mbt_aa_22060 = 0; if !(__mbt_aa_22059 == __mbt_aa_22060) { panic("assert_eq failed at presets_wbtest.mbt:725") } }
-  { let __mbt_aa_22061 = settings::items(made, "stations"); let __mbt_aa_22062 = [mbt_compat::MbtJson::String("st1")]; if !(__mbt_aa_22061 == __mbt_aa_22062) { panic("assert_eq failed at presets_wbtest.mbt:726") } }
-  { let __mbt_aa_22063 = settings::text(settings::field(made, "model"), "model"); let __mbt_aa_22064 = "claude-opus-5-5"; if !(__mbt_aa_22063 == __mbt_aa_22064) { panic("assert_eq failed at presets_wbtest.mbt:727") } }
+  { let __mbt_aa_22086 = settings::text(made, "name"); let __mbt_aa_22087 = "代码审查"; if !(__mbt_aa_22086 == __mbt_aa_22087) { panic("assert_eq failed at presets_wbtest.mbt:724") } }
+  { let __mbt_aa_22088 = settings::items(made, "dirs").length(); let __mbt_aa_22089 = 0; if !(__mbt_aa_22088 == __mbt_aa_22089) { panic("assert_eq failed at presets_wbtest.mbt:725") } }
+  { let __mbt_aa_22090 = settings::items(made, "stations"); let __mbt_aa_22091 = [mbt_compat::MbtJson::String("st1")]; if !(__mbt_aa_22090 == __mbt_aa_22091) { panic("assert_eq failed at presets_wbtest.mbt:726") } }
+  { let __mbt_aa_22092 = settings::text(settings::field(made, "model"), "model"); let __mbt_aa_22093 = "claude-opus-5-5"; if !(__mbt_aa_22092 == __mbt_aa_22093) { panic("assert_eq failed at presets_wbtest.mbt:727") } }
 }
 
 ///|
@@ -778,53 +778,53 @@ fn station_ticked(t : ui::Tester, name : String) -> Bool {
 test "with many stations a preset's stations are picked in the new chat's table, many at once, the panel kept open" {
   let calls : Array[Made] = []
   let t = (match preset_many_stations(calls, true) { Ok(__mbt_ok_305) => __mbt_ok_305, Err(__mbt_err_306) => panic((__mbt_err_306).to_string()) })
-  { let __mbt_aa_22065 = t.audit(); if !(__mbt_aa_22065 == []) { panic("assert_eq failed at presets_wbtest.mbt:760") } }
+  { let __mbt_aa_22094 = t.audit(); if !(__mbt_aa_22094 == []) { panic("assert_eq failed at presets_wbtest.mbt:760") } }
   // (the new chat's wide table: centred, its search and columns; 不限 and 自动分配 over it)
   let dlg = t.get(view::Role::Dialog)
-  { let __mbt_aa_22066 = dlg.rect.2 >= 720.0; let __mbt_aa_22067 : String = "expected the wide table, got w=\{mbt_compat::double_to_string(dlg.rect.2)}"; if !(__mbt_aa_22066) { panic("assertion failed at presets_wbtest.mbt:763: " + __mbt_aa_22067) } }
-  { let __mbt_aa_22068 = shows(t, "运行中") && shows(t, "自动分配 (11)") && shows(t, "不限 Station"); let __mbt_aa_22069 : String = runs(t); if !(__mbt_aa_22068) { panic("assertion failed at presets_wbtest.mbt:764: " + __mbt_aa_22069) } }
-  { let __mbt_aa_22070 = t.focused() is Some(f) && f.role == view::Role::TextField; let __mbt_aa_22071 : String = "its search takes the keys"; if !(__mbt_aa_22070) { panic("assertion failed at presets_wbtest.mbt:765: " + __mbt_aa_22071) } }
+  { let __mbt_aa_22095 = dlg.rect.2 >= 720.0; let __mbt_aa_22096 : String = "expected the wide table, got w=\{mbt_compat::double_to_string(dlg.rect.2)}"; if !(__mbt_aa_22095) { panic("assertion failed at presets_wbtest.mbt:763: " + __mbt_aa_22096) } }
+  { let __mbt_aa_22097 = shows(t, "运行中") && shows(t, "自动分配 (11)") && shows(t, "不限 Station"); let __mbt_aa_22098 : String = runs(t); if !(__mbt_aa_22097) { panic("assertion failed at presets_wbtest.mbt:764: " + __mbt_aa_22098) } }
+  { let __mbt_aa_22099 = t.focused() is Some(f) && f.role == view::Role::TextField; let __mbt_aa_22100 : String = "its search takes the keys"; if !(__mbt_aa_22099) { panic("assertion failed at presets_wbtest.mbt:765: " + __mbt_aa_22100) } }
   // (↓ lights the keys' row; the hand come onto another row lights that one alone)
   t.key(ui::key_code_down)
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_22072 = panel_row_highlighted(t, "Maple"); let __mbt_aa_22073 : String = "↓ lights Maple"; if !(__mbt_aa_22072) { panic("assertion failed at presets_wbtest.mbt:769: " + __mbt_aa_22073) } }
+  { let __mbt_aa_22101 = panel_row_highlighted(t, "Maple"); let __mbt_aa_22102 : String = "↓ lights Maple"; if !(__mbt_aa_22101) { panic("assertion failed at presets_wbtest.mbt:769: " + __mbt_aa_22102) } }
   let (ox, oy, ow, oh) = t.get(.Button, label="Office-Host-2").rect
   t.move_to(ox + ow / 2.0, oy + oh / 2.0)
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_22074 = panel_row_highlighted(t, "Office-Host-2"); let __mbt_aa_22075 : String = "the hand's row lit"; if !(__mbt_aa_22074) { panic("assertion failed at presets_wbtest.mbt:773: " + __mbt_aa_22075) } }
-  { let __mbt_aa_22076 = panel_row_highlighted(t, "Maple"); let __mbt_aa_22077 : String = "the keys' row let go of"; if __mbt_aa_22076 { panic("assertion failed at presets_wbtest.mbt:774: " + __mbt_aa_22077) } }
-  { let __mbt_aa_22078 = t.audit(); if !(__mbt_aa_22078 == []) { panic("assert_eq failed at presets_wbtest.mbt:775") } }
+  { let __mbt_aa_22103 = panel_row_highlighted(t, "Office-Host-2"); let __mbt_aa_22104 : String = "the hand's row lit"; if !(__mbt_aa_22103) { panic("assertion failed at presets_wbtest.mbt:773: " + __mbt_aa_22104) } }
+  { let __mbt_aa_22105 = panel_row_highlighted(t, "Maple"); let __mbt_aa_22106 : String = "the keys' row let go of"; if __mbt_aa_22105 { panic("assertion failed at presets_wbtest.mbt:774: " + __mbt_aa_22106) } }
+  { let __mbt_aa_22107 = t.audit(); if !(__mbt_aa_22107 == []) { panic("assert_eq failed at presets_wbtest.mbt:775") } }
   // (two found by their names: each pressed ticks it, the table still open)
   t.type_text("hyper")
   t.frame()
   (match press(t, "pvg-office-hyper-build-node-01") { Ok(__mbt_ok_307) => __mbt_ok_307, Err(__mbt_err_308) => panic((__mbt_err_308).to_string()) })
   t.frame()
-  { let __mbt_aa_22079 = station_ticked(t, "pvg-office-hyper-build-node-01"); let __mbt_aa_22080 : String = t.semantics_dump(); if !(__mbt_aa_22079) { panic("assertion failed at presets_wbtest.mbt:781: " + __mbt_aa_22080) } }
-  { let __mbt_aa_22081 = t.query(view::Role::Dialog) is Some(_); let __mbt_aa_22082 : String = "a press keeps it open"; if !(__mbt_aa_22081) { panic("assertion failed at presets_wbtest.mbt:782: " + __mbt_aa_22082) } }
+  { let __mbt_aa_22108 = station_ticked(t, "pvg-office-hyper-build-node-01"); let __mbt_aa_22109 : String = t.semantics_dump(); if !(__mbt_aa_22108) { panic("assertion failed at presets_wbtest.mbt:781: " + __mbt_aa_22109) } }
+  { let __mbt_aa_22110 = t.query(view::Role::Dialog) is Some(_); let __mbt_aa_22111 : String = "a press keeps it open"; if !(__mbt_aa_22110) { panic("assertion failed at presets_wbtest.mbt:782: " + __mbt_aa_22111) } }
   // (↓ to the second, Enter: ticked too)
   t.key(ui::key_code_down)
   t.run_for(ui::move_most_ms)
   // (one row lit: the keys' new one, the hand's let go of)
-  { let __mbt_aa_22083 = t.audit(); if !(__mbt_aa_22083 == []) { panic("assert_eq failed at presets_wbtest.mbt:787") } }
+  { let __mbt_aa_22112 = t.audit(); if !(__mbt_aa_22112 == []) { panic("assert_eq failed at presets_wbtest.mbt:787") } }
   t.key(ui::key_code_enter)
   t.frame()
-  { let __mbt_aa_22084 = station_ticked(t, "sgp-edge-hyper-worker-04"); let __mbt_aa_22085 : String = t.semantics_dump(); if !(__mbt_aa_22084) { panic("assertion failed at presets_wbtest.mbt:790: " + __mbt_aa_22085) } }
-  { let __mbt_aa_22086 = station_ticked(t, "pvg-office-hyper-build-node-01"); if !(__mbt_aa_22086) { panic("assertion failed at presets_wbtest.mbt:791: expected true") } }
+  { let __mbt_aa_22113 = station_ticked(t, "sgp-edge-hyper-worker-04"); let __mbt_aa_22114 : String = t.semantics_dump(); if !(__mbt_aa_22113) { panic("assertion failed at presets_wbtest.mbt:790: " + __mbt_aa_22114) } }
+  { let __mbt_aa_22115 = station_ticked(t, "pvg-office-hyper-build-node-01"); if !(__mbt_aa_22115) { panic("assertion failed at presets_wbtest.mbt:791: expected true") } }
   // (pressed again: let go of)
   (match press(t, "sgp-edge-hyper-worker-04") { Ok(__mbt_ok_309) => __mbt_ok_309, Err(__mbt_err_310) => panic((__mbt_err_310).to_string()) })
   t.frame()
-  { let __mbt_aa_22087 = station_ticked(t, "sgp-edge-hyper-worker-04"); if __mbt_aa_22087 { panic("assertion failed at presets_wbtest.mbt:795: expected false") } }
+  { let __mbt_aa_22116 = station_ticked(t, "sgp-edge-hyper-worker-04"); if __mbt_aa_22116 { panic("assertion failed at presets_wbtest.mbt:795: expected false") } }
   (match press(t, "sgp-edge-hyper-worker-04") { Ok(__mbt_ok_311) => __mbt_ok_311, Err(__mbt_err_312) => panic((__mbt_err_312).to_string()) })
   t.frame()
-  { let __mbt_aa_22088 = t.audit(); if !(__mbt_aa_22088 == []) { panic("assert_eq failed at presets_wbtest.mbt:798") } }
+  { let __mbt_aa_22117 = t.audit(); if !(__mbt_aa_22117 == []) { panic("assert_eq failed at presets_wbtest.mbt:798") } }
   // (自动分配: every one ticked, and pressed again none; then the two again)
   (match press(t, "自动分配 (11)") { Ok(__mbt_ok_313) => __mbt_ok_313, Err(__mbt_err_314) => panic((__mbt_err_314).to_string()) })
   t.frame()
-  { let __mbt_aa_22089 = t.query(view::Role::Button, label="自动分配 (11)", checked=view::Check::On) is Some(_); let __mbt_aa_22090 : String = t.semantics_dump(); if !(__mbt_aa_22089) { panic("assertion failed at presets_wbtest.mbt:802: " + __mbt_aa_22090) } }
-  { let __mbt_aa_22091 = station_ticked(t, "pvg-office-hyper-build-node-01") && station_ticked(t, "sgp-edge-hyper-worker-04"); if !(__mbt_aa_22091) { panic("assertion failed at presets_wbtest.mbt:803: expected true") } }
+  { let __mbt_aa_22118 = t.query(view::Role::Button, label="自动分配 (11)", checked=view::Check::On) is Some(_); let __mbt_aa_22119 : String = t.semantics_dump(); if !(__mbt_aa_22118) { panic("assertion failed at presets_wbtest.mbt:802: " + __mbt_aa_22119) } }
+  { let __mbt_aa_22120 = station_ticked(t, "pvg-office-hyper-build-node-01") && station_ticked(t, "sgp-edge-hyper-worker-04"); if !(__mbt_aa_22120) { panic("assertion failed at presets_wbtest.mbt:803: expected true") } }
   (match press(t, "自动分配 (11)") { Ok(__mbt_ok_315) => __mbt_ok_315, Err(__mbt_err_316) => panic((__mbt_err_316).to_string()) })
   t.frame()
-  { let __mbt_aa_22092 = station_ticked(t, "pvg-office-hyper-build-node-01"); if __mbt_aa_22092 { panic("assertion failed at presets_wbtest.mbt:806: expected false") } }
+  { let __mbt_aa_22121 = station_ticked(t, "pvg-office-hyper-build-node-01"); if __mbt_aa_22121 { panic("assertion failed at presets_wbtest.mbt:806: expected false") } }
   (match press(t, "pvg-office-hyper-build-node-01") { Ok(__mbt_ok_317) => __mbt_ok_317, Err(__mbt_err_318) => panic((__mbt_err_318).to_string()) })
   t.frame()
   (match press(t, "sgp-edge-hyper-worker-04") { Ok(__mbt_ok_319) => __mbt_ok_319, Err(__mbt_err_320) => panic((__mbt_err_320).to_string()) })
@@ -834,45 +834,45 @@ test "with many stations a preset's stations are picked in the new chat's table,
   t.frame()
   t.key(ui::key_escape)
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_22093 = shows(t, "2 台 station"); let __mbt_aa_22094 : String = runs(t); if !(__mbt_aa_22093) { panic("assertion failed at presets_wbtest.mbt:816: " + __mbt_aa_22094) } }
+  { let __mbt_aa_22122 = shows(t, "2 台 station"); let __mbt_aa_22123 : String = runs(t); if !(__mbt_aa_22122) { panic("assertion failed at presets_wbtest.mbt:816: " + __mbt_aa_22123) } }
   t.tap_text("比如：still.fail 开发")
   t.type_text("构建")
   t.frame()
   (match press(t, "创建") { Ok(__mbt_ok_321) => __mbt_ok_321, Err(__mbt_err_322) => panic((__mbt_err_322).to_string()) })
   t.frame()
   let made = Some(named(calls, "preset.add")[0].params)
-  { let __mbt_aa_22095 = settings::items(made, "stations"); let __mbt_aa_22096 = [mbt_compat::MbtJson::String("st4"), mbt_compat::MbtJson::String("st8")]; if !(__mbt_aa_22095 == __mbt_aa_22096) { panic("assert_eq failed at presets_wbtest.mbt:823") } }
+  { let __mbt_aa_22124 = settings::items(made, "stations"); let __mbt_aa_22125 = [mbt_compat::MbtJson::String("st4"), mbt_compat::MbtJson::String("st8")]; if !(__mbt_aa_22124 == __mbt_aa_22125) { panic("assert_eq failed at presets_wbtest.mbt:823") } }
 }
 
 ///|
 test "with many stations on a phone a preset's stations are picked in a searchable sheet, 不限 and 自动分配 first" {
   let calls : Array[Made] = []
   let t = (match preset_many_stations(calls, false) { Ok(__mbt_ok_323) => __mbt_ok_323, Err(__mbt_err_324) => panic((__mbt_err_324).to_string()) })
-  { let __mbt_aa_22097 = t.audit(); if !(__mbt_aa_22097 == []) { panic("assert_eq failed at presets_wbtest.mbt:830") } }
-  { let __mbt_aa_22098 = shows(t, "不限 Station") && shows(t, "自动分配") && shows(t, "Willow"); let __mbt_aa_22099 : String = runs(t); if !(__mbt_aa_22098) { panic("assertion failed at presets_wbtest.mbt:831: " + __mbt_aa_22099) } }
+  { let __mbt_aa_22126 = t.audit(); if !(__mbt_aa_22126 == []) { panic("assert_eq failed at presets_wbtest.mbt:830") } }
+  { let __mbt_aa_22127 = shows(t, "不限 Station") && shows(t, "自动分配") && shows(t, "Willow"); let __mbt_aa_22128 : String = runs(t); if !(__mbt_aa_22127) { panic("assertion failed at presets_wbtest.mbt:831: " + __mbt_aa_22128) } }
   (match press(t, "Willow") { Ok(__mbt_ok_325) => __mbt_ok_325, Err(__mbt_err_326) => panic((__mbt_err_326).to_string()) })
   t.frame()
   (match press(t, "Maple") { Ok(__mbt_ok_327) => __mbt_ok_327, Err(__mbt_err_328) => panic((__mbt_err_328).to_string()) })
   t.frame()
-  { let __mbt_aa_22100 = t.query(view::Role::Dialog, label="选择运行的 station") is Some(_); let __mbt_aa_22101 : String = "a press keeps it open"; if !(__mbt_aa_22100) { panic("assertion failed at presets_wbtest.mbt:836: " + __mbt_aa_22101) } }
-  { let __mbt_aa_22102 = t.audit(); if !(__mbt_aa_22102 == []) { panic("assert_eq failed at presets_wbtest.mbt:837") } }
+  { let __mbt_aa_22129 = t.query(view::Role::Dialog, label="选择运行的 station") is Some(_); let __mbt_aa_22130 : String = "a press keeps it open"; if !(__mbt_aa_22129) { panic("assertion failed at presets_wbtest.mbt:836: " + __mbt_aa_22130) } }
+  { let __mbt_aa_22131 = t.audit(); if !(__mbt_aa_22131 == []) { panic("assert_eq failed at presets_wbtest.mbt:837") } }
   // (searched: 不限 and 自动分配 out of the way of what is found, which is pressed as any)
   t.tap_text("搜索 station")
   t.type_text("tokyo")
   t.frame()
-  { let __mbt_aa_22103 = shows(t, "自动分配"); let __mbt_aa_22104 : String = runs(t); if __mbt_aa_22103 { panic("assertion failed at presets_wbtest.mbt:842: " + __mbt_aa_22104) } }
-  { let __mbt_aa_22105 = shows(t, "Willow"); let __mbt_aa_22106 : String = runs(t); if __mbt_aa_22105 { panic("assertion failed at presets_wbtest.mbt:843: " + __mbt_aa_22106) } }
+  { let __mbt_aa_22132 = shows(t, "自动分配"); let __mbt_aa_22133 : String = runs(t); if __mbt_aa_22132 { panic("assertion failed at presets_wbtest.mbt:842: " + __mbt_aa_22133) } }
+  { let __mbt_aa_22134 = shows(t, "Willow"); let __mbt_aa_22135 : String = runs(t); if __mbt_aa_22134 { panic("assertion failed at presets_wbtest.mbt:843: " + __mbt_aa_22135) } }
   // (the one found lit for the keys, Enter ticks it, the sheet kept open)
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_22107 = panel_row_highlighted(t, "tokyo-mac-studio-0"); let __mbt_aa_22108 : String = "the first found lit"; if !(__mbt_aa_22107) { panic("assertion failed at presets_wbtest.mbt:846: " + __mbt_aa_22108) } }
+  { let __mbt_aa_22136 = panel_row_highlighted(t, "tokyo-mac-studio-0"); let __mbt_aa_22137 : String = "the first found lit"; if !(__mbt_aa_22136) { panic("assertion failed at presets_wbtest.mbt:846: " + __mbt_aa_22137) } }
   t.key(ui::key_code_enter)
   t.frame()
-  { let __mbt_aa_22109 = t.query(view::Role::Dialog, label="选择运行的 station") is Some(_); let __mbt_aa_22110 : String = "Enter keeps it open"; if !(__mbt_aa_22109) { panic("assertion failed at presets_wbtest.mbt:849: " + __mbt_aa_22110) } }
+  { let __mbt_aa_22138 = t.query(view::Role::Dialog, label="选择运行的 station") is Some(_); let __mbt_aa_22139 : String = "Enter keeps it open"; if !(__mbt_aa_22138) { panic("assertion failed at presets_wbtest.mbt:849: " + __mbt_aa_22139) } }
   t.key(ui::key_escape)
   t.frame()
   t.key(ui::key_escape)
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_22111 = shows(t, "3 台 station"); let __mbt_aa_22112 : String = runs(t); if !(__mbt_aa_22111) { panic("assertion failed at presets_wbtest.mbt:854: " + __mbt_aa_22112) } }
+  { let __mbt_aa_22140 = shows(t, "3 台 station"); let __mbt_aa_22141 : String = runs(t); if !(__mbt_aa_22140) { panic("assertion failed at presets_wbtest.mbt:854: " + __mbt_aa_22141) } }
   // (不限 Station: every one let go of, the sheet closed on it)
   (match press(t, "3 台 station") { Ok(__mbt_ok_329) => __mbt_ok_329, Err(__mbt_err_330) => panic((__mbt_err_330).to_string()) })
   t.run_for(ui::move_most_ms)
@@ -882,10 +882,10 @@ test "with many stations on a phone a preset's stations are picked in a searchab
 
       t.tap(any.rect.0 + any.rect.2 / 2.0, any.rect.1 + any.rect.3 / 2.0)
       t.run_for(ui::move_most_ms)
-      { let __mbt_aa_22114 = t.query(view::Role::Dialog, label="选择运行的 station") is Option::None; let __mbt_aa_22115 : String = "不限 closes it"; if !(__mbt_aa_22114) { panic("assertion failed at presets_wbtest.mbt:862: " + __mbt_aa_22115) } }
-      { let __mbt_aa_22116 = shows(t, "不限 Station"); let __mbt_aa_22117 : String = runs(t); if !(__mbt_aa_22116) { panic("assertion failed at presets_wbtest.mbt:863: " + __mbt_aa_22117) } }
+      { let __mbt_aa_22143 = t.query(view::Role::Dialog, label="选择运行的 station") is Option::None; let __mbt_aa_22144 : String = "不限 closes it"; if !(__mbt_aa_22143) { panic("assertion failed at presets_wbtest.mbt:862: " + __mbt_aa_22144) } }
+      { let __mbt_aa_22145 = shows(t, "不限 Station"); let __mbt_aa_22146 : String = runs(t); if !(__mbt_aa_22145) { panic("assertion failed at presets_wbtest.mbt:863: " + __mbt_aa_22146) } }
     }
-    _ => { { let __mbt_aa_22113 = t.semantics_dump(); panic("abort: fail at presets_wbtest.mbt:859: " + __mbt_aa_22113) } }
+    _ => { { let __mbt_aa_22142 = t.semantics_dump(); panic("abort: fail at presets_wbtest.mbt:859: " + __mbt_aa_22142) } }
   }
 }
 
@@ -908,7 +908,7 @@ test "the preset's screens keep every rule, on a phone and on a desk" {
       }
     }
   }
-  { let __mbt_aa_22118 = faults; if !(__mbt_aa_22118 == []) { panic("assert_eq failed at presets_wbtest.mbt:885") } }
+  { let __mbt_aa_22147 = faults; if !(__mbt_aa_22147 == []) { panic("assert_eq failed at presets_wbtest.mbt:885") } }
 }
 
 ///|
@@ -946,14 +946,14 @@ test "wide, the dialog's 添加目录 under a mouse is lit round, out past its t
     let (x, y, w, h) = rows[0].rect
     t.move_to(x + w / 2.0, y + h / 2.0)
     t.run_for(sf::dur_ms)
-    { let __mbt_aa_22120 = t.corner_faults(); if !(__mbt_aa_22120 == []) { panic("assert_eq failed at presets_wbtest.mbt:922") } }
+    { let __mbt_aa_22149 = t.corner_faults(); if !(__mbt_aa_22149 == []) { panic("assert_eq failed at presets_wbtest.mbt:922") } }
     let lit = mbt_compat::arr_filter(t.boxes_held(), fn(b) { (b.x - x).abs() < 0.5 && (b.y - y).abs() < 0.5 && (b.w - w).abs() < 0.5 && b.bg != 0L })
-    { let __mbt_aa_22121 = lit.length() == 1 && (lit[0].radius - sf::quiet_row_corner).abs() < 0.5; let __mbt_aa_22122 : String = "\{lit.length()} lit"; if !(__mbt_aa_22121) { panic("assertion failed at presets_wbtest.mbt:924: " + __mbt_aa_22122) } }
+    { let __mbt_aa_22150 = lit.length() == 1 && (lit[0].radius - sf::quiet_row_corner).abs() < 0.5; let __mbt_aa_22151 : String = "\{lit.length()} lit"; if !(__mbt_aa_22150) { panic("assertion failed at presets_wbtest.mbt:924: " + __mbt_aa_22151) } }
     // (its tile a corner's inset in from its ground's every side)
     let preset_dir_mark_seen = h - 2.0 * sf::corner_inset
     let tiles = mbt_compat::arr_filter(t.boxes_held(), fn(b) { (b.w - preset_dir_mark_seen).abs() < 0.5 && (b.h - preset_dir_mark_seen).abs() < 0.5 && b.y > y && b.y + b.h < y + h })
-    { let __mbt_aa_22123 = tiles.length() >= 1 && (tiles[0].x - x - sf::corner_inset).abs() < 0.5; let __mbt_aa_22124 : String = "\{tiles.length()} tiles"; if !(__mbt_aa_22123) { panic("assertion failed at presets_wbtest.mbt:928: " + __mbt_aa_22124) } }
-  } else { { let __mbt_aa_22119 = "no 添加目录"; panic("abort: fail at presets_wbtest.mbt:918: " + __mbt_aa_22119) } }
+    { let __mbt_aa_22152 = tiles.length() >= 1 && (tiles[0].x - x - sf::corner_inset).abs() < 0.5; let __mbt_aa_22153 : String = "\{tiles.length()} tiles"; if !(__mbt_aa_22152) { panic("assertion failed at presets_wbtest.mbt:928: " + __mbt_aa_22153) } }
+  } else { { let __mbt_aa_22148 = "no 添加目录"; panic("abort: fail at presets_wbtest.mbt:918: " + __mbt_aa_22148) } }
 }
 
 ///|
@@ -1070,15 +1070,15 @@ fn picker_pressed(t : ui::Tester, at : String, calls : Array[Made], press : () -
     }
   }
   mbt_compat::mbt_println(("PICKER_PRESS \{at}: come at +\{mbt_compat::double_to_string(mbt_compat::double_round(came))} ms, ways after the press \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = ways; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}").to_string())
-  { let __mbt_aa_22125 = faults; let __mbt_aa_22126 : String = "\{at}: every frame from the press"; if !(__mbt_aa_22125 == []) { panic("assert_eq failed at presets_wbtest.mbt:1059" + ": " + __mbt_aa_22126) } }
-  { let __mbt_aa_22127 = ways; let __mbt_aa_22128 : String = "\{at}: ways set out after the press"; if !(__mbt_aa_22127 == []) { panic("assert_eq failed at presets_wbtest.mbt:1060" + ": " + __mbt_aa_22128) } }
+  { let __mbt_aa_22154 = faults; let __mbt_aa_22155 : String = "\{at}: every frame from the press"; if !(__mbt_aa_22154 == []) { panic("assert_eq failed at presets_wbtest.mbt:1059" + ": " + __mbt_aa_22155) } }
+  { let __mbt_aa_22156 = ways; let __mbt_aa_22157 : String = "\{at}: ways set out after the press"; if !(__mbt_aa_22156 == []) { panic("assert_eq failed at presets_wbtest.mbt:1060" + ": " + __mbt_aa_22157) } }
   for w in want {
-    { let __mbt_aa_22129 = shows(t, w); let __mbt_aa_22130 : String = "\{at}: \{w} at rest: \{runs(t)}"; if !(__mbt_aa_22129) { panic("assertion failed at presets_wbtest.mbt:1062: " + __mbt_aa_22130) } }
+    { let __mbt_aa_22158 = shows(t, w); let __mbt_aa_22159 : String = "\{at}: \{w} at rest: \{runs(t)}"; if !(__mbt_aa_22158) { panic("assertion failed at presets_wbtest.mbt:1062: " + __mbt_aa_22159) } }
   }
-  let asks = named(({ let __mbt_sl_22131 = calls; mbt_compat::array_slice_clamp(__mbt_sl_22131, calls_from, __mbt_sl_22131.length()) }), "drive.folders")
-  { let __mbt_aa_22132 = asks.length(); let __mbt_aa_22133 = 1; let __mbt_aa_22134 : String = "\{at}: asked once: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = mbt_compat::arr_map(asks, fn(m) { m.params.stringify() }); let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_22132 == __mbt_aa_22133) { panic("assert_eq failed at presets_wbtest.mbt:1065" + ": " + __mbt_aa_22134) } }
-  { let __mbt_aa_22135 = settings::text(Some(asks[0].params), "station"); let __mbt_aa_22136 = station.1; let __mbt_aa_22137 : String = at; if !(__mbt_aa_22135 == __mbt_aa_22136) { panic("assert_eq failed at presets_wbtest.mbt:1066" + ": " + __mbt_aa_22137) } }
-  { let __mbt_aa_22138 = settings::text(Some(asks[0].params), "path"); let __mbt_aa_22139 = path; let __mbt_aa_22140 : String = at; if !(__mbt_aa_22138 == __mbt_aa_22139) { panic("assert_eq failed at presets_wbtest.mbt:1067" + ": " + __mbt_aa_22140) } }
+  let asks = named(({ let __mbt_sl_22160 = calls; mbt_compat::array_slice_clamp(__mbt_sl_22160, calls_from, __mbt_sl_22160.length()) }), "drive.folders")
+  { let __mbt_aa_22161 = asks.length(); let __mbt_aa_22162 = 1; let __mbt_aa_22163 : String = "\{at}: asked once: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = mbt_compat::arr_map(asks, fn(m) { m.params.stringify() }); let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_22161 == __mbt_aa_22162) { panic("assert_eq failed at presets_wbtest.mbt:1065" + ": " + __mbt_aa_22163) } }
+  { let __mbt_aa_22164 = settings::text(Some(asks[0].params), "station"); let __mbt_aa_22165 = station.1; let __mbt_aa_22166 : String = at; if !(__mbt_aa_22164 == __mbt_aa_22165) { panic("assert_eq failed at presets_wbtest.mbt:1066" + ": " + __mbt_aa_22166) } }
+  { let __mbt_aa_22167 = settings::text(Some(asks[0].params), "path"); let __mbt_aa_22168 = path; let __mbt_aa_22169 : String = at; if !(__mbt_aa_22167 == __mbt_aa_22168) { panic("assert_eq failed at presets_wbtest.mbt:1067" + ": " + __mbt_aa_22169) } }
 }
 
 ///|
@@ -1094,12 +1094,12 @@ test "the folder picker's station, way and rows pressed: the picker as it was ti
       let pace = mbt_compat::ref_new(0.0)
       let t = (match picker_press_tester(s, pace, calls) { Ok(__mbt_ok_335) => __mbt_ok_335, Err(__mbt_err_336) => panic((__mbt_err_336).to_string()) })
       let at = "\{s.name}, \{mbt_compat::double_to_string(ms)} ms"
-      { let __mbt_aa_22141 = shows(t, "web-app"); let __mbt_aa_22142 : String = "\{at}: in 项目: \{runs(t)}"; if !(__mbt_aa_22141) { panic("assertion failed at presets_wbtest.mbt:1083: " + __mbt_aa_22142) } }
+      { let __mbt_aa_22170 = shows(t, "web-app"); let __mbt_aa_22171 : String = "\{at}: in 项目: \{runs(t)}"; if !(__mbt_aa_22170) { panic("assertion failed at presets_wbtest.mbt:1083: " + __mbt_aa_22171) } }
       // Maple picked: its menu opened (no ask), then the press (the choice's line read before: under the menu it is
       // not to be found)
       let line = match t.query(.Button, label="选择文件夹所在的 station: Willow") {
         Some(c) => Some((c.rect.1, c.rect.1 + c.rect.3))
-        Option::None => { let __mbt_aa_22143 = "\{at}: no choice"; panic("abort: fail at presets_wbtest.mbt:1088: " + __mbt_aa_22143) }
+        Option::None => { let __mbt_aa_22172 = "\{at}: no choice"; panic("abort: fail at presets_wbtest.mbt:1088: " + __mbt_aa_22172) }
       }
       let shut = mbt_compat::arr_map(t.words(), fn(w) { w.0 })
       (match press(t, "选择文件夹所在的 station: Willow") { Ok(__mbt_ok_337) => __mbt_ok_337, Err(__mbt_err_338) => panic((__mbt_err_338).to_string()) })
@@ -1113,13 +1113,13 @@ test "the folder picker's station, way and rows pressed: the picker as it was ti
           t.ways_set_out() |> ignore
           pace.v = ms
           picker_pressed(t, "\{at}, Maple", calls, fn() { t.click(.MenuItemRadio, label="Maple") }, line, menu, ("Maple", "ws1/st2"), "", ["文档", "项目", "下载"], ms)
-          { let __mbt_aa_22145 = shows(t, "web-app"); let __mbt_aa_22146 : String = "\{at}: Maple's home"; if __mbt_aa_22145 { panic("assertion failed at presets_wbtest.mbt:1102: " + __mbt_aa_22146) } }
+          { let __mbt_aa_22174 = shows(t, "web-app"); let __mbt_aa_22175 : String = "\{at}: Maple's home"; if __mbt_aa_22174 { panic("assertion failed at presets_wbtest.mbt:1102: " + __mbt_aa_22175) } }
           // a folder's row
           picker_pressed(t, "\{at}, 项目", calls, fn() { t.click(.Button, label="项目") }, Option::None, [], ("Maple", "ws1/st2"), "/Users/lin/项目", ["still.fail", "web-app", "素材"], ms)
           // a step of the way back
           picker_pressed(t, "\{at}, lin", calls, fn() { t.click(.Link, label="lin") }, Option::None, [], ("Maple", "ws1/st2"), "/Users/lin", ["文档", "项目", "下载"], ms)
         }
-        _ => { { let __mbt_aa_22144 = "\{at}: no Maple: \{runs(t)}"; panic("abort: fail at presets_wbtest.mbt:1093: " + __mbt_aa_22144) } }
+        _ => { { let __mbt_aa_22173 = "\{at}: no Maple: \{runs(t)}"; panic("abort: fail at presets_wbtest.mbt:1093: " + __mbt_aa_22173) } }
       }
     }
   }
@@ -1131,40 +1131,40 @@ test "editing a preset preserves speed, fast, context, and tui across model pill
   let calls : Array[Made] = []
   let base = sffixture::fixture("newchat-preset-edit")
   let rich_model : mbt_compat::MbtJson = mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("model", mbt_compat::MbtJson::String("claude-opus-5-5")), ("runtime", mbt_compat::MbtJson::String("claude")), ("effort", mbt_compat::MbtJson::String("high")), ("speed", mbt_compat::MbtJson::String("ultrafast")), ("fast", mbt_compat::MbtJson::True), ("context", mbt_compat::MbtJson::Number(Double::from_bits(0x411E848000000000UL.reinterpret_as_int64()), Option::None)), ("tui", mbt_compat::MbtJson::True)]))
-  let src : sfbase::Source = { let __mbt_su_b_22147 : sfbase::Source = base; sfbase::Source::{ topic_read: fn(name, params) {
+  let src : sfbase::Source = { let __mbt_su_b_22176 : sfbase::Source = base; sfbase::Source::{ topic_read: fn(name, params) {
     let got = base.topic(name, params).get().snapshot()
     match got.value {
       Some(mbt_compat::MbtJson::Object(m)) if name == "preset" => {
         let v = m.copy()
         v.set("model", rich_model)
-        { let __mbt_su_b_22148 : sfbase::Topic = got; sfbase::Topic::{ value: Some(mbt_compat::MbtJson::Object(v)), error: __mbt_su_b_22148.error, version: __mbt_su_b_22148.version } }
+        { let __mbt_su_b_22177 : sfbase::Topic = got; sfbase::Topic::{ value: Some(mbt_compat::MbtJson::Object(v)), error: __mbt_su_b_22177.error, version: __mbt_su_b_22177.version } }
       }
       _ => got
     }
-  }, topic_key: __mbt_su_b_22147.topic_key, topic_keyed: __mbt_su_b_22147.topic_keyed, topic_scope: __mbt_su_b_22147.topic_scope, topic_alive: __mbt_su_b_22147.topic_alive, topic_lease_own: __mbt_su_b_22147.topic_lease_own, waits: __mbt_su_b_22147.waits, generation: __mbt_su_b_22147.generation, call: fn(name, params, done) {
+  }, topic_key: __mbt_su_b_22176.topic_key, topic_keyed: __mbt_su_b_22176.topic_keyed, topic_scope: __mbt_su_b_22176.topic_scope, topic_alive: __mbt_su_b_22176.topic_alive, topic_lease_own: __mbt_su_b_22176.topic_lease_own, waits: __mbt_su_b_22176.waits, generation: __mbt_su_b_22176.generation, call: fn(name, params, done) {
     calls.push(Made::{ name: name, params: params, bytes: Option::None, done: done })
     (base.call)(name, params, done)
-  }, call_bytes: __mbt_su_b_22147.call_bytes, read_bytes: __mbt_su_b_22147.read_bytes, read_going: __mbt_su_b_22147.read_going, stream: __mbt_su_b_22147.stream, cancel: __mbt_su_b_22147.cancel, sign_in: __mbt_su_b_22147.sign_in, signing_in: __mbt_su_b_22147.signing_in, sign_in_step: __mbt_su_b_22147.sign_in_step, picture: __mbt_su_b_22147.picture, picture_waits: __mbt_su_b_22147.picture_waits, fatal: __mbt_su_b_22147.fatal, file: __mbt_su_b_22147.file, poster: __mbt_su_b_22147.poster, draft_picture: __mbt_su_b_22147.draft_picture, images: __mbt_su_b_22147.images, now: __mbt_su_b_22147.now, leave: __mbt_su_b_22147.leave, release: __mbt_su_b_22147.release, refresh: __mbt_su_b_22147.refresh, read_only: __mbt_su_b_22147.read_only, reads_ahead: __mbt_su_b_22147.reads_ahead, asks_devices: __mbt_su_b_22147.asks_devices, asks_outline: __mbt_su_b_22147.asks_outline, switches_ahead: __mbt_su_b_22147.switches_ahead, asks_station_updates: __mbt_su_b_22147.asks_station_updates, asks_station_move: __mbt_su_b_22147.asks_station_move, asks_station_workspaces: __mbt_su_b_22147.asks_station_workspaces, asks_terminals: __mbt_su_b_22147.asks_terminals, asks_agent_rates: __mbt_su_b_22147.asks_agent_rates, swr_views: __mbt_su_b_22147.swr_views, gates_opens: __mbt_su_b_22147.gates_opens } }
+  }, call_bytes: __mbt_su_b_22176.call_bytes, read_bytes: __mbt_su_b_22176.read_bytes, read_going: __mbt_su_b_22176.read_going, stream: __mbt_su_b_22176.stream, cancel: __mbt_su_b_22176.cancel, sign_in: __mbt_su_b_22176.sign_in, signing_in: __mbt_su_b_22176.signing_in, sign_in_step: __mbt_su_b_22176.sign_in_step, picture: __mbt_su_b_22176.picture, picture_waits: __mbt_su_b_22176.picture_waits, fatal: __mbt_su_b_22176.fatal, file: __mbt_su_b_22176.file, poster: __mbt_su_b_22176.poster, draft_picture: __mbt_su_b_22176.draft_picture, images: __mbt_su_b_22176.images, now: __mbt_su_b_22176.now, leave: __mbt_su_b_22176.leave, release: __mbt_su_b_22176.release, refresh: __mbt_su_b_22176.refresh, read_only: __mbt_su_b_22176.read_only, reads_ahead: __mbt_su_b_22176.reads_ahead, asks_devices: __mbt_su_b_22176.asks_devices, asks_outline: __mbt_su_b_22176.asks_outline, switches_ahead: __mbt_su_b_22176.switches_ahead, asks_station_updates: __mbt_su_b_22176.asks_station_updates, asks_station_move: __mbt_su_b_22176.asks_station_move, asks_station_workspaces: __mbt_su_b_22176.asks_station_workspaces, asks_terminals: __mbt_su_b_22176.asks_terminals, asks_agent_rates: __mbt_su_b_22176.asks_agent_rates, swr_views: __mbt_su_b_22176.swr_views, gates_opens: __mbt_su_b_22176.gates_opens } }
   let t = (match preset_mode("newchat-preset-edit", wide=true, src=src) { Ok(__mbt_ok_339) => __mbt_ok_339, Err(__mbt_err_340) => panic((__mbt_err_340).to_string()) })
   // Initial state (model_state == 0) shows Ultrafast and 500K in the model capsule.
-  { let __mbt_aa_22149 = shows(t, "Opus 5.5 · High · Ultrafast · 500K"); let __mbt_aa_22150 : String = runs(t); if !(__mbt_aa_22149) { panic("assertion failed at presets_wbtest.mbt:1149: " + __mbt_aa_22150) } }
+  { let __mbt_aa_22178 = shows(t, "Opus 5.5 · High · Ultrafast · 500K"); let __mbt_aa_22179 : String = runs(t); if !(__mbt_aa_22178) { panic("assertion failed at presets_wbtest.mbt:1149: " + __mbt_aa_22179) } }
   // Saving directly without touching the model picker preserves speed, fast, context, tui.
   (match press(t, "保存") { Ok(__mbt_ok_341) => __mbt_ok_341, Err(__mbt_err_342) => panic((__mbt_err_342).to_string()) })
   t.frame()
   let saved = Some(named(calls, "preset.put")[0].params)
   let saved_model = settings::field(saved, "model")
-  { let __mbt_aa_22151 = settings::text(saved_model, "model"); let __mbt_aa_22152 = "claude-opus-5-5"; if !(__mbt_aa_22151 == __mbt_aa_22152) { panic("assert_eq failed at presets_wbtest.mbt:1155") } }
-  { let __mbt_aa_22153 = settings::text(saved_model, "speed"); let __mbt_aa_22154 = "ultrafast"; if !(__mbt_aa_22153 == __mbt_aa_22154) { panic("assert_eq failed at presets_wbtest.mbt:1156") } }
-  { let __mbt_aa_22155 = settings::field(saved_model, "fast"); let __mbt_aa_22156 = Some(mbt_compat::MbtJson::True); if !(__mbt_aa_22155 == __mbt_aa_22156) { panic("assert_eq failed at presets_wbtest.mbt:1157") } }
-  { let __mbt_aa_22157 = settings::field(saved_model, "tui"); let __mbt_aa_22158 = Some(mbt_compat::MbtJson::True); if !(__mbt_aa_22157 == __mbt_aa_22158) { panic("assert_eq failed at presets_wbtest.mbt:1158") } }
-  { let __mbt_aa_22159 = settings::field(saved_model, "context"); let __mbt_aa_22160 = Some(mbt_compat::MbtJson::Number(500000.0, Option::None)); if !(__mbt_aa_22159 == __mbt_aa_22160) { panic("assert_eq failed at presets_wbtest.mbt:1159") } }
+  { let __mbt_aa_22180 = settings::text(saved_model, "model"); let __mbt_aa_22181 = "claude-opus-5-5"; if !(__mbt_aa_22180 == __mbt_aa_22181) { panic("assert_eq failed at presets_wbtest.mbt:1155") } }
+  { let __mbt_aa_22182 = settings::text(saved_model, "speed"); let __mbt_aa_22183 = "ultrafast"; if !(__mbt_aa_22182 == __mbt_aa_22183) { panic("assert_eq failed at presets_wbtest.mbt:1156") } }
+  { let __mbt_aa_22184 = settings::field(saved_model, "fast"); let __mbt_aa_22185 = Some(mbt_compat::MbtJson::True); if !(__mbt_aa_22184 == __mbt_aa_22185) { panic("assert_eq failed at presets_wbtest.mbt:1157") } }
+  { let __mbt_aa_22186 = settings::field(saved_model, "tui"); let __mbt_aa_22187 = Some(mbt_compat::MbtJson::True); if !(__mbt_aa_22186 == __mbt_aa_22187) { panic("assert_eq failed at presets_wbtest.mbt:1158") } }
+  { let __mbt_aa_22188 = settings::field(saved_model, "context"); let __mbt_aa_22189 = Some(mbt_compat::MbtJson::Number(500000.0, Option::None)); if !(__mbt_aa_22188 == __mbt_aa_22189) { panic("assert_eq failed at presets_wbtest.mbt:1159") } }
   // Opening the model picker forwards speed, fast, context, tui to pick.save.
   new_run()
   let calls2 : Array[Made] = []
-  let src2 : sfbase::Source = { let __mbt_su_b_22161 : sfbase::Source = src; sfbase::Source::{ topic_read: __mbt_su_b_22161.topic_read, topic_key: __mbt_su_b_22161.topic_key, topic_keyed: __mbt_su_b_22161.topic_keyed, topic_scope: __mbt_su_b_22161.topic_scope, topic_alive: __mbt_su_b_22161.topic_alive, topic_lease_own: __mbt_su_b_22161.topic_lease_own, waits: __mbt_su_b_22161.waits, generation: __mbt_su_b_22161.generation, call: fn(name, params, done) {
+  let src2 : sfbase::Source = { let __mbt_su_b_22190 : sfbase::Source = src; sfbase::Source::{ topic_read: __mbt_su_b_22190.topic_read, topic_key: __mbt_su_b_22190.topic_key, topic_keyed: __mbt_su_b_22190.topic_keyed, topic_scope: __mbt_su_b_22190.topic_scope, topic_alive: __mbt_su_b_22190.topic_alive, topic_lease_own: __mbt_su_b_22190.topic_lease_own, waits: __mbt_su_b_22190.waits, generation: __mbt_su_b_22190.generation, call: fn(name, params, done) {
     calls2.push(Made::{ name: name, params: params, bytes: Option::None, done: done })
     (base.call)(name, params, done)
-  }, call_bytes: __mbt_su_b_22161.call_bytes, read_bytes: __mbt_su_b_22161.read_bytes, read_going: __mbt_su_b_22161.read_going, stream: __mbt_su_b_22161.stream, cancel: __mbt_su_b_22161.cancel, sign_in: __mbt_su_b_22161.sign_in, signing_in: __mbt_su_b_22161.signing_in, sign_in_step: __mbt_su_b_22161.sign_in_step, picture: __mbt_su_b_22161.picture, picture_waits: __mbt_su_b_22161.picture_waits, fatal: __mbt_su_b_22161.fatal, file: __mbt_su_b_22161.file, poster: __mbt_su_b_22161.poster, draft_picture: __mbt_su_b_22161.draft_picture, images: __mbt_su_b_22161.images, now: __mbt_su_b_22161.now, leave: __mbt_su_b_22161.leave, release: __mbt_su_b_22161.release, refresh: __mbt_su_b_22161.refresh, read_only: __mbt_su_b_22161.read_only, reads_ahead: __mbt_su_b_22161.reads_ahead, asks_devices: __mbt_su_b_22161.asks_devices, asks_outline: __mbt_su_b_22161.asks_outline, switches_ahead: __mbt_su_b_22161.switches_ahead, asks_station_updates: __mbt_su_b_22161.asks_station_updates, asks_station_move: __mbt_su_b_22161.asks_station_move, asks_station_workspaces: __mbt_su_b_22161.asks_station_workspaces, asks_terminals: __mbt_su_b_22161.asks_terminals, asks_agent_rates: __mbt_su_b_22161.asks_agent_rates, swr_views: __mbt_su_b_22161.swr_views, gates_opens: __mbt_su_b_22161.gates_opens } }
+  }, call_bytes: __mbt_su_b_22190.call_bytes, read_bytes: __mbt_su_b_22190.read_bytes, read_going: __mbt_su_b_22190.read_going, stream: __mbt_su_b_22190.stream, cancel: __mbt_su_b_22190.cancel, sign_in: __mbt_su_b_22190.sign_in, signing_in: __mbt_su_b_22190.signing_in, sign_in_step: __mbt_su_b_22190.sign_in_step, picture: __mbt_su_b_22190.picture, picture_waits: __mbt_su_b_22190.picture_waits, fatal: __mbt_su_b_22190.fatal, file: __mbt_su_b_22190.file, poster: __mbt_su_b_22190.poster, draft_picture: __mbt_su_b_22190.draft_picture, images: __mbt_su_b_22190.images, now: __mbt_su_b_22190.now, leave: __mbt_su_b_22190.leave, release: __mbt_su_b_22190.release, refresh: __mbt_su_b_22190.refresh, read_only: __mbt_su_b_22190.read_only, reads_ahead: __mbt_su_b_22190.reads_ahead, asks_devices: __mbt_su_b_22190.asks_devices, asks_outline: __mbt_su_b_22190.asks_outline, switches_ahead: __mbt_su_b_22190.switches_ahead, asks_station_updates: __mbt_su_b_22190.asks_station_updates, asks_station_move: __mbt_su_b_22190.asks_station_move, asks_station_workspaces: __mbt_su_b_22190.asks_station_workspaces, asks_terminals: __mbt_su_b_22190.asks_terminals, asks_agent_rates: __mbt_su_b_22190.asks_agent_rates, swr_views: __mbt_su_b_22190.swr_views, gates_opens: __mbt_su_b_22190.gates_opens } }
   let t2 = (match preset_mode("newchat-preset-edit", wide=true, src=src2) { Ok(__mbt_ok_343) => __mbt_ok_343, Err(__mbt_err_344) => panic((__mbt_err_344).to_string()) })
   (match press(t2, "Opus 5.5 · High · Ultrafast · 500K") { Ok(__mbt_ok_345) => __mbt_ok_345, Err(__mbt_err_346) => panic((__mbt_err_346).to_string()) })
   t2.run_for(ui::move_most_ms)
@@ -1172,28 +1172,28 @@ test "editing a preset preserves speed, fast, context, and tui across model pill
   if pick_saves.length() >= 1 {
 
     let sp = Some(pick_saves[0].params)
-    { let __mbt_aa_22163 = settings::text(sp, "speed"); let __mbt_aa_22164 = "ultrafast"; if !(__mbt_aa_22163 == __mbt_aa_22164) { panic("assert_eq failed at presets_wbtest.mbt:1176") } }
-    { let __mbt_aa_22165 = settings::field(sp, "fast"); let __mbt_aa_22166 = Some(mbt_compat::MbtJson::True); if !(__mbt_aa_22165 == __mbt_aa_22166) { panic("assert_eq failed at presets_wbtest.mbt:1177") } }
-    { let __mbt_aa_22167 = settings::field(sp, "tui"); let __mbt_aa_22168 = Some(mbt_compat::MbtJson::True); if !(__mbt_aa_22167 == __mbt_aa_22168) { panic("assert_eq failed at presets_wbtest.mbt:1178") } }
-    { let __mbt_aa_22169 = settings::field(sp, "context"); let __mbt_aa_22170 = Some(mbt_compat::MbtJson::Number(500000.0, Option::None)); if !(__mbt_aa_22169 == __mbt_aa_22170) { panic("assert_eq failed at presets_wbtest.mbt:1179") } }
-  } else { { let __mbt_aa_22162 = "no pick.save: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = mbt_compat::arr_map(calls2, fn(c) { c.name }); let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; panic("abort: fail at presets_wbtest.mbt:1174: " + __mbt_aa_22162) } }
+    { let __mbt_aa_22192 = settings::text(sp, "speed"); let __mbt_aa_22193 = "ultrafast"; if !(__mbt_aa_22192 == __mbt_aa_22193) { panic("assert_eq failed at presets_wbtest.mbt:1176") } }
+    { let __mbt_aa_22194 = settings::field(sp, "fast"); let __mbt_aa_22195 = Some(mbt_compat::MbtJson::True); if !(__mbt_aa_22194 == __mbt_aa_22195) { panic("assert_eq failed at presets_wbtest.mbt:1177") } }
+    { let __mbt_aa_22196 = settings::field(sp, "tui"); let __mbt_aa_22197 = Some(mbt_compat::MbtJson::True); if !(__mbt_aa_22196 == __mbt_aa_22197) { panic("assert_eq failed at presets_wbtest.mbt:1178") } }
+    { let __mbt_aa_22198 = settings::field(sp, "context"); let __mbt_aa_22199 = Some(mbt_compat::MbtJson::Number(500000.0, Option::None)); if !(__mbt_aa_22198 == __mbt_aa_22199) { panic("assert_eq failed at presets_wbtest.mbt:1179") } }
+  } else { { let __mbt_aa_22191 = "no pick.save: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = mbt_compat::arr_map(calls2, fn(c) { c.name }); let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; panic("abort: fail at presets_wbtest.mbt:1174: " + __mbt_aa_22191) } }
 }
 
 ///|
 test "preset edit dialog and station picker show localized English copy with no hardcoded Chinese" {
   new_run()
   let t = screen_in("newchat-preset-edit", ("wide", 1280.0, 800.0, 0, ""), "en", loc="src/sfapp/presets_wbtest.mbt:1185:11-1185:81@stillfail")
-  { let __mbt_aa_22171 = shows(t, "Station & model"); let __mbt_aa_22172 : String = runs(t); if !(__mbt_aa_22171) { panic("assertion failed at presets_wbtest.mbt:1186: " + __mbt_aa_22172) } }
-  { let __mbt_aa_22173 = shows(t, "Any station"); let __mbt_aa_22174 : String = runs(t); if !(__mbt_aa_22173) { panic("assertion failed at presets_wbtest.mbt:1187: " + __mbt_aa_22174) } }
-  { let __mbt_aa_22175 = shows(t, "Any model"); let __mbt_aa_22176 : String = runs(t); if !(__mbt_aa_22175) { panic("assertion failed at presets_wbtest.mbt:1188: " + __mbt_aa_22176) } }
-  { let __mbt_aa_22177 = shows(t, "Instructions"); let __mbt_aa_22178 : String = runs(t); if !(__mbt_aa_22177) { panic("assertion failed at presets_wbtest.mbt:1189: " + __mbt_aa_22178) } }
-  { let __mbt_aa_22179 = shows(t, "Station 与模型（可选）") || shows(t, "不限 Station") || shows(t, "不限模型"); let __mbt_aa_22180 : String = runs(t); if __mbt_aa_22179 { panic("assertion failed at presets_wbtest.mbt:1190: " + __mbt_aa_22180) } }
+  { let __mbt_aa_22200 = shows(t, "Station & model"); let __mbt_aa_22201 : String = runs(t); if !(__mbt_aa_22200) { panic("assertion failed at presets_wbtest.mbt:1186: " + __mbt_aa_22201) } }
+  { let __mbt_aa_22202 = shows(t, "Any station"); let __mbt_aa_22203 : String = runs(t); if !(__mbt_aa_22202) { panic("assertion failed at presets_wbtest.mbt:1187: " + __mbt_aa_22203) } }
+  { let __mbt_aa_22204 = shows(t, "Any model"); let __mbt_aa_22205 : String = runs(t); if !(__mbt_aa_22204) { panic("assertion failed at presets_wbtest.mbt:1188: " + __mbt_aa_22205) } }
+  { let __mbt_aa_22206 = shows(t, "Instructions"); let __mbt_aa_22207 : String = runs(t); if !(__mbt_aa_22206) { panic("assertion failed at presets_wbtest.mbt:1189: " + __mbt_aa_22207) } }
+  { let __mbt_aa_22208 = shows(t, "Station 与模型（可选）") || shows(t, "不限 Station") || shows(t, "不限模型"); let __mbt_aa_22209 : String = runs(t); if __mbt_aa_22208 { panic("assertion failed at presets_wbtest.mbt:1190: " + __mbt_aa_22209) } }
   (match press(t, "Any station") { Ok(__mbt_ok_347) => __mbt_ok_347, Err(__mbt_err_348) => panic((__mbt_err_348).to_string()) })
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_22181 = shows(t, "Auto station"); let __mbt_aa_22182 : String = runs(t); if !(__mbt_aa_22181) { panic("assertion failed at presets_wbtest.mbt:1193: " + __mbt_aa_22182) } }
-  { let __mbt_aa_22183 = shows(t, "Keep the station picked in the new chat"); let __mbt_aa_22184 : String = runs(t); if !(__mbt_aa_22183) { panic("assertion failed at presets_wbtest.mbt:1194: " + __mbt_aa_22184) } }
-  { let __mbt_aa_22185 = shows(t, "Balance by load across 2 allowlisted stations"); let __mbt_aa_22186 : String = runs(t); if !(__mbt_aa_22185) { panic("assertion failed at presets_wbtest.mbt:1195: " + __mbt_aa_22186) } }
-  { let __mbt_aa_22187 = shows(t, "全选") || shows(t, "保持新对话当前选中的 station") || shows(t, "仅在工作区白名单"); let __mbt_aa_22188 : String = runs(t); if __mbt_aa_22187 { panic("assertion failed at presets_wbtest.mbt:1196: " + __mbt_aa_22188) } }
+  { let __mbt_aa_22210 = shows(t, "Auto station"); let __mbt_aa_22211 : String = runs(t); if !(__mbt_aa_22210) { panic("assertion failed at presets_wbtest.mbt:1193: " + __mbt_aa_22211) } }
+  { let __mbt_aa_22212 = shows(t, "Keep the station picked in the new chat"); let __mbt_aa_22213 : String = runs(t); if !(__mbt_aa_22212) { panic("assertion failed at presets_wbtest.mbt:1194: " + __mbt_aa_22213) } }
+  { let __mbt_aa_22214 = shows(t, "Balance by load across 2 allowlisted stations"); let __mbt_aa_22215 : String = runs(t); if !(__mbt_aa_22214) { panic("assertion failed at presets_wbtest.mbt:1195: " + __mbt_aa_22215) } }
+  { let __mbt_aa_22216 = shows(t, "全选") || shows(t, "保持新对话当前选中的 station") || shows(t, "仅在工作区白名单"); let __mbt_aa_22217 : String = runs(t); if __mbt_aa_22216 { panic("assertion failed at presets_wbtest.mbt:1196: " + __mbt_aa_22217) } }
 }
 
 ///|
@@ -1214,14 +1214,14 @@ test "browsing a folder from 新预设 opened via the preset panel returns to th
     t.frame()
     (match press(t, "选择「项目」") { Ok(__mbt_ok_361) => __mbt_ok_361, Err(__mbt_err_362) => panic((__mbt_err_362).to_string()) })
     t.run_for(ui::move_most_ms)
-    { let __mbt_aa_22189 = shows(t, "名字") && shows(t, "项目"); let __mbt_aa_22190 : String = "wide \{wide}: \{runs(t)}"; if !(__mbt_aa_22189) { panic("assertion failed at presets_wbtest.mbt:1220: " + __mbt_aa_22190) } }
-    { let __mbt_aa_22191 = shows(t, "其他成员的预设"); let __mbt_aa_22192 : String = "wide \{wide}: \{runs(t)}"; if __mbt_aa_22191 { panic("assertion failed at presets_wbtest.mbt:1221: " + __mbt_aa_22192) } }
+    { let __mbt_aa_22218 = shows(t, "名字") && shows(t, "项目"); let __mbt_aa_22219 : String = "wide \{wide}: \{runs(t)}"; if !(__mbt_aa_22218) { panic("assertion failed at presets_wbtest.mbt:1220: " + __mbt_aa_22219) } }
+    { let __mbt_aa_22220 = shows(t, "其他成员的预设"); let __mbt_aa_22221 : String = "wide \{wide}: \{runs(t)}"; if __mbt_aa_22220 { panic("assertion failed at presets_wbtest.mbt:1221: " + __mbt_aa_22221) } }
     (match press(t, "创建") { Ok(__mbt_ok_363) => __mbt_ok_363, Err(__mbt_err_364) => panic((__mbt_err_364).to_string()) })
     t.frame()
     let added = named(calls, "preset.add")
-    { let __mbt_aa_22193 = added.length(); let __mbt_aa_22194 = 1; let __mbt_aa_22195 : String = "wide \{wide}: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = mbt_compat::arr_map(calls, fn(c) { c.name }); let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_22193 == __mbt_aa_22194) { panic("assert_eq failed at presets_wbtest.mbt:1225" + ": " + __mbt_aa_22195) } }
+    { let __mbt_aa_22222 = added.length(); let __mbt_aa_22223 = 1; let __mbt_aa_22224 : String = "wide \{wide}: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = mbt_compat::arr_map(calls, fn(c) { c.name }); let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_22222 == __mbt_aa_22223) { panic("assert_eq failed at presets_wbtest.mbt:1225" + ": " + __mbt_aa_22224) } }
     let made = Some(added[0].params)
-    { let __mbt_aa_22196 = mbt_compat::arr_map(settings::items(made, "dirs"), fn(d) { (if d is mbt_compat::MbtJson::String(s) { Some(s) } else { None }).unwrap_or("") }); let __mbt_aa_22197 = ["/Users/lin/项目"]; let __mbt_aa_22198 : String = "wide \{wide}"; if !(__mbt_aa_22196 == __mbt_aa_22197) { panic("assert_eq failed at presets_wbtest.mbt:1227" + ": " + __mbt_aa_22198) } }
+    { let __mbt_aa_22225 = mbt_compat::arr_map(settings::items(made, "dirs"), fn(d) { (if d is mbt_compat::MbtJson::String(s) { Some(s) } else { None }).unwrap_or("") }); let __mbt_aa_22226 = ["/Users/lin/项目"]; let __mbt_aa_22227 : String = "wide \{wide}"; if !(__mbt_aa_22225 == __mbt_aa_22226) { panic("assert_eq failed at presets_wbtest.mbt:1227" + ": " + __mbt_aa_22227) } }
   }
 }
 
@@ -1246,8 +1246,8 @@ test "cloning a repository from 新预设 opened via the preset panel returns to
     t.type_text("acme/notes")
     (match press(t, "克隆") { Ok(__mbt_ok_375) => __mbt_ok_375, Err(__mbt_err_376) => panic((__mbt_err_376).to_string()) })
     t.run_for(ui::move_most_ms)
-    { let __mbt_aa_22199 = shows(t, "名字") && shows(t, "notes") && !shows(t, "正在克隆…"); let __mbt_aa_22200 : String = "wide \{wide}: \{runs(t)}"; if !(__mbt_aa_22199) { panic("assertion failed at presets_wbtest.mbt:1256: " + __mbt_aa_22200) } }
-    { let __mbt_aa_22201 = shows(t, "其他成员的预设"); let __mbt_aa_22202 : String = "wide \{wide}: \{runs(t)}"; if __mbt_aa_22201 { panic("assertion failed at presets_wbtest.mbt:1257: " + __mbt_aa_22202) } }
+    { let __mbt_aa_22228 = shows(t, "名字") && shows(t, "notes") && !shows(t, "正在克隆…"); let __mbt_aa_22229 : String = "wide \{wide}: \{runs(t)}"; if !(__mbt_aa_22228) { panic("assertion failed at presets_wbtest.mbt:1256: " + __mbt_aa_22229) } }
+    { let __mbt_aa_22230 = shows(t, "其他成员的预设"); let __mbt_aa_22231 : String = "wide \{wide}: \{runs(t)}"; if __mbt_aa_22230 { panic("assertion failed at presets_wbtest.mbt:1257: " + __mbt_aa_22231) } }
   }
 }
 
@@ -1260,25 +1260,25 @@ test "preset picker delete stays in preset panel, backs to menu, cancels back to
     let t = (match preset_mode("newchat", wide=wide, src=preset_calls("newchat", calls)) { Ok(__mbt_ok_377) => __mbt_ok_377, Err(__mbt_err_378) => panic((__mbt_err_378).to_string()) })
     (match press(t, "still.fail 开发") { Ok(__mbt_ok_379) => __mbt_ok_379, Err(__mbt_err_380) => panic((__mbt_err_380).to_string()) })
     t.run_for(ui::move_most_ms)
-    { let __mbt_aa_22203 = shows(t, "不用预设"); let __mbt_aa_22204 : String = "wide \{wide}: clear button visible when picked"; if !(__mbt_aa_22203) { panic("assertion failed at presets_wbtest.mbt:1270: " + __mbt_aa_22204) } }
+    { let __mbt_aa_22232 = shows(t, "不用预设"); let __mbt_aa_22233 : String = "wide \{wide}: clear button visible when picked"; if !(__mbt_aa_22232) { panic("assertion failed at presets_wbtest.mbt:1270: " + __mbt_aa_22233) } }
     // Open ⋯ -> 删除: preset panel stays open, inline confirm shows `<` back
     (match press(t, "still.fail 开发 的更多操作") { Ok(__mbt_ok_381) => __mbt_ok_381, Err(__mbt_err_382) => panic((__mbt_err_382).to_string()) })
     t.run_for(ui::move_most_ms)
     (match menu_press(t, "删除") { Ok(__mbt_ok_383) => __mbt_ok_383, Err(__mbt_err_384) => panic((__mbt_err_384).to_string()) })
     t.run_for(ui::move_most_ms)
-    { let __mbt_aa_22205 = shows(t, "删除预设") && shows(t, "still.fail 开发"); let __mbt_aa_22206 : String = "wide \{wide}: inline confirm visible"; if !(__mbt_aa_22205) { panic("assertion failed at presets_wbtest.mbt:1276: " + __mbt_aa_22206) } }
-    { let __mbt_aa_22207 = shows(t, "新预设"); let __mbt_aa_22208 : String = "wide \{wide}: preset panel stays open behind inline confirm"; if !(__mbt_aa_22207) { panic("assertion failed at presets_wbtest.mbt:1277: " + __mbt_aa_22208) } }
+    { let __mbt_aa_22234 = shows(t, "删除预设") && shows(t, "still.fail 开发"); let __mbt_aa_22235 : String = "wide \{wide}: inline confirm visible"; if !(__mbt_aa_22234) { panic("assertion failed at presets_wbtest.mbt:1276: " + __mbt_aa_22235) } }
+    { let __mbt_aa_22236 = shows(t, "新预设"); let __mbt_aa_22237 : String = "wide \{wide}: preset panel stays open behind inline confirm"; if !(__mbt_aa_22236) { panic("assertion failed at presets_wbtest.mbt:1277: " + __mbt_aa_22237) } }
     // `<` returns to ⋯ menu
     (match press(t, sf::t("common.back")) { Ok(__mbt_ok_385) => __mbt_ok_385, Err(__mbt_err_386) => panic((__mbt_err_386).to_string()) })
     t.run_for(ui::move_most_ms)
-    { let __mbt_aa_22209 = shows(t, "编辑") && shows(t, "删除"); let __mbt_aa_22210 : String = "wide \{wide}: back returned to ⋯ menu"; if !(__mbt_aa_22209) { panic("assertion failed at presets_wbtest.mbt:1281: " + __mbt_aa_22210) } }
+    { let __mbt_aa_22238 = shows(t, "编辑") && shows(t, "删除"); let __mbt_aa_22239 : String = "wide \{wide}: back returned to ⋯ menu"; if !(__mbt_aa_22238) { panic("assertion failed at presets_wbtest.mbt:1281: " + __mbt_aa_22239) } }
     // Re-enter delete and click 取消: returns to preset panel, no delete call
     (match menu_press(t, "删除") { Ok(__mbt_ok_387) => __mbt_ok_387, Err(__mbt_err_388) => panic((__mbt_err_388).to_string()) })
     t.run_for(ui::move_most_ms)
     (match press(t, sf::t("common.cancel")) { Ok(__mbt_ok_389) => __mbt_ok_389, Err(__mbt_err_390) => panic((__mbt_err_390).to_string()) })
     t.run_for(ui::move_most_ms)
-    { let __mbt_aa_22211 = named(calls, "preset.delete").is_empty(); let __mbt_aa_22212 : String = "wide \{wide}: cancel sends no delete"; if !(__mbt_aa_22211) { panic("assertion failed at presets_wbtest.mbt:1287: " + __mbt_aa_22212) } }
-    { let __mbt_aa_22213 = shows(t, "still.fail 开发") && shows(t, "新预设"); let __mbt_aa_22214 : String = "wide \{wide}: preset panel still open after cancel"; if !(__mbt_aa_22213) { panic("assertion failed at presets_wbtest.mbt:1288: " + __mbt_aa_22214) } }
+    { let __mbt_aa_22240 = named(calls, "preset.delete").is_empty(); let __mbt_aa_22241 : String = "wide \{wide}: cancel sends no delete"; if !(__mbt_aa_22240) { panic("assertion failed at presets_wbtest.mbt:1287: " + __mbt_aa_22241) } }
+    { let __mbt_aa_22242 = shows(t, "still.fail 开发") && shows(t, "新预设"); let __mbt_aa_22243 : String = "wide \{wide}: preset panel still open after cancel"; if !(__mbt_aa_22242) { panic("assertion failed at presets_wbtest.mbt:1288: " + __mbt_aa_22243) } }
     // Re-enter delete and confirm: stays in preset panel, picked cleared -> 不用预设 hidden, row removed
     (match press(t, "still.fail 开发 的更多操作") { Ok(__mbt_ok_391) => __mbt_ok_391, Err(__mbt_err_392) => panic((__mbt_err_392).to_string()) })
     t.run_for(ui::move_most_ms)
@@ -1286,12 +1286,12 @@ test "preset picker delete stays in preset panel, backs to menu, cancels back to
     t.run_for(ui::move_most_ms)
     (match press(t, "删除") { Ok(__mbt_ok_395) => __mbt_ok_395, Err(__mbt_err_396) => panic((__mbt_err_396).to_string()) })
     t.run_for(ui::move_most_ms)
-    { let __mbt_aa_22215 = named(calls, "preset.delete").length(); let __mbt_aa_22216 = 1; if !(__mbt_aa_22215 == __mbt_aa_22216) { panic("assert_eq failed at presets_wbtest.mbt:1296") } }
-    { let __mbt_aa_22217 = shows(t, "still.fail 开发"); let __mbt_aa_22218 : String = "wide \{wide}: deleted row removed"; if __mbt_aa_22217 { panic("assertion failed at presets_wbtest.mbt:1297: " + __mbt_aa_22218) } }
-    { let __mbt_aa_22219 = shows(t, "不用预设"); let __mbt_aa_22220 : String = "wide \{wide}: clear button hidden after deleting picked preset"; if __mbt_aa_22219 { panic("assertion failed at presets_wbtest.mbt:1298: " + __mbt_aa_22220) } }
-    { let __mbt_aa_22221 = shows(t, "新预设"); let __mbt_aa_22222 : String = "wide \{wide}: preset panel remains open after delete"; if !(__mbt_aa_22221) { panic("assertion failed at presets_wbtest.mbt:1299: " + __mbt_aa_22222) } }
-    { let __mbt_aa_22223 = t.get(.Button, label="web-app + backend").focused; let __mbt_aa_22224 : String = "wide \{wide}: focus landed on adjacent surviving row"; if !(__mbt_aa_22223) { panic("assertion failed at presets_wbtest.mbt:1300: " + __mbt_aa_22224) } }
-    { let __mbt_aa_22225 = t.audit(); let __mbt_aa_22226 : String = "wide \{wide}: audit clean after delete"; if !(__mbt_aa_22225 == []) { panic("assert_eq failed at presets_wbtest.mbt:1301" + ": " + __mbt_aa_22226) } }
+    { let __mbt_aa_22244 = named(calls, "preset.delete").length(); let __mbt_aa_22245 = 1; if !(__mbt_aa_22244 == __mbt_aa_22245) { panic("assert_eq failed at presets_wbtest.mbt:1296") } }
+    { let __mbt_aa_22246 = shows(t, "still.fail 开发"); let __mbt_aa_22247 : String = "wide \{wide}: deleted row removed"; if __mbt_aa_22246 { panic("assertion failed at presets_wbtest.mbt:1297: " + __mbt_aa_22247) } }
+    { let __mbt_aa_22248 = shows(t, "不用预设"); let __mbt_aa_22249 : String = "wide \{wide}: clear button hidden after deleting picked preset"; if __mbt_aa_22248 { panic("assertion failed at presets_wbtest.mbt:1298: " + __mbt_aa_22249) } }
+    { let __mbt_aa_22250 = shows(t, "新预设"); let __mbt_aa_22251 : String = "wide \{wide}: preset panel remains open after delete"; if !(__mbt_aa_22250) { panic("assertion failed at presets_wbtest.mbt:1299: " + __mbt_aa_22251) } }
+    { let __mbt_aa_22252 = t.get(.Button, label="web-app + backend").focused; let __mbt_aa_22253 : String = "wide \{wide}: focus landed on adjacent surviving row"; if !(__mbt_aa_22252) { panic("assertion failed at presets_wbtest.mbt:1300: " + __mbt_aa_22253) } }
+    { let __mbt_aa_22254 = t.audit(); let __mbt_aa_22255 : String = "wide \{wide}: audit clean after delete"; if !(__mbt_aa_22254 == []) { panic("assert_eq failed at presets_wbtest.mbt:1301" + ": " + __mbt_aa_22255) } }
     // Delete last remaining row: focus lands on 新预设 and only 暂无预设 shows
     (match press(t, "web-app + backend 的更多操作") { Ok(__mbt_ok_397) => __mbt_ok_397, Err(__mbt_err_398) => panic((__mbt_err_398).to_string()) })
     t.run_for(ui::move_most_ms)
@@ -1299,9 +1299,9 @@ test "preset picker delete stays in preset panel, backs to menu, cancels back to
     t.run_for(ui::move_most_ms)
     (match press(t, "删除") { Ok(__mbt_ok_401) => __mbt_ok_401, Err(__mbt_err_402) => panic((__mbt_err_402).to_string()) })
     t.run_for(ui::move_most_ms)
-    { let __mbt_aa_22227 = shows(t, "还没有预设"); let __mbt_aa_22228 : String = "wide \{wide}: empty state visible after deleting last row"; if !(__mbt_aa_22227) { panic("assertion failed at presets_wbtest.mbt:1309: " + __mbt_aa_22228) } }
-    { let __mbt_aa_22229 = shows(t, "没有匹配的预设"); let __mbt_aa_22230 : String = "wide \{wide}: no-match state mutually exclusive with empty state"; if __mbt_aa_22229 { panic("assertion failed at presets_wbtest.mbt:1310: " + __mbt_aa_22230) } }
-    { let __mbt_aa_22231 = t.get(.Button, label="新预设").focused; let __mbt_aa_22232 : String = "wide \{wide}: focus landed on 新预设 when list emptied"; if !(__mbt_aa_22231) { panic("assertion failed at presets_wbtest.mbt:1311: " + __mbt_aa_22232) } }
+    { let __mbt_aa_22256 = shows(t, "还没有预设"); let __mbt_aa_22257 : String = "wide \{wide}: empty state visible after deleting last row"; if !(__mbt_aa_22256) { panic("assertion failed at presets_wbtest.mbt:1309: " + __mbt_aa_22257) } }
+    { let __mbt_aa_22258 = shows(t, "没有匹配的预设"); let __mbt_aa_22259 : String = "wide \{wide}: no-match state mutually exclusive with empty state"; if __mbt_aa_22258 { panic("assertion failed at presets_wbtest.mbt:1310: " + __mbt_aa_22259) } }
+    { let __mbt_aa_22260 = t.get(.Button, label="新预设").focused; let __mbt_aa_22261 : String = "wide \{wide}: focus landed on 新预设 when list emptied"; if !(__mbt_aa_22260) { panic("assertion failed at presets_wbtest.mbt:1311: " + __mbt_aa_22261) } }
   }
 
   // 2) Search bar (5 -> 4 stays visible without jumping), search -> ⋯ -> 删除 -> 取消 returns focus to ⋯,
@@ -1312,7 +1312,7 @@ test "preset picker delete stays in preset panel, backs to menu, cancels back to
   let pending_delete : mbt_compat::Ref[Option[() -> Unit]] = mbt_compat::ref_new(Option::None)
   let base5 = sffixture::fixture("newchat")
   let list_ver = signals::signal(0)
-  let src5 : sfbase::Source = { let __mbt_su_b_22233 : sfbase::Source = base5; sfbase::Source::{ topic_read: fn(name, params) {
+  let src5 : sfbase::Source = { let __mbt_su_b_22262 : sfbase::Source = base5; sfbase::Source::{ topic_read: fn(name, params) {
     let got = base5.topic(name, params).get().snapshot()
     if name == "newChat" {
       let _ = list_ver.get()
@@ -1321,14 +1321,14 @@ test "preset picker delete stays in preset panel, backs to menu, cancels back to
           let v = m.copy()
           v.set("presets", mbt_compat::MbtJson::Array(cur_list.v))
           v.set("preset", mbt_compat::MbtJson::String(""))
-          { let __mbt_su_b_22234 : sfbase::Topic = got; sfbase::Topic::{ value: Some(mbt_compat::MbtJson::Object(v)), error: __mbt_su_b_22234.error, version: __mbt_su_b_22234.version } }
+          { let __mbt_su_b_22263 : sfbase::Topic = got; sfbase::Topic::{ value: Some(mbt_compat::MbtJson::Object(v)), error: __mbt_su_b_22263.error, version: __mbt_su_b_22263.version } }
         }
         _ => got
       }
     } else {
       got
     }
-  }, topic_key: __mbt_su_b_22233.topic_key, topic_keyed: __mbt_su_b_22233.topic_keyed, topic_scope: __mbt_su_b_22233.topic_scope, topic_alive: __mbt_su_b_22233.topic_alive, topic_lease_own: __mbt_su_b_22233.topic_lease_own, waits: __mbt_su_b_22233.waits, generation: __mbt_su_b_22233.generation, call: fn(name, params, done) {
+  }, topic_key: __mbt_su_b_22262.topic_key, topic_keyed: __mbt_su_b_22262.topic_keyed, topic_scope: __mbt_su_b_22262.topic_scope, topic_alive: __mbt_su_b_22262.topic_alive, topic_lease_own: __mbt_su_b_22262.topic_lease_own, waits: __mbt_su_b_22262.waits, generation: __mbt_su_b_22262.generation, call: fn(name, params, done) {
     if name == "preset.delete" {
       let del_id = settings::text(Some(params), "id")
       pending_delete.v = Some(fn() {
@@ -1339,12 +1339,12 @@ test "preset picker delete stays in preset panel, backs to menu, cancels back to
     } else {
       (base5.call)(name, params, done)
     }
-  }, call_bytes: __mbt_su_b_22233.call_bytes, read_bytes: __mbt_su_b_22233.read_bytes, read_going: __mbt_su_b_22233.read_going, stream: __mbt_su_b_22233.stream, cancel: __mbt_su_b_22233.cancel, sign_in: __mbt_su_b_22233.sign_in, signing_in: __mbt_su_b_22233.signing_in, sign_in_step: __mbt_su_b_22233.sign_in_step, picture: __mbt_su_b_22233.picture, picture_waits: __mbt_su_b_22233.picture_waits, fatal: __mbt_su_b_22233.fatal, file: __mbt_su_b_22233.file, poster: __mbt_su_b_22233.poster, draft_picture: __mbt_su_b_22233.draft_picture, images: __mbt_su_b_22233.images, now: __mbt_su_b_22233.now, leave: __mbt_su_b_22233.leave, release: __mbt_su_b_22233.release, refresh: __mbt_su_b_22233.refresh, read_only: __mbt_su_b_22233.read_only, reads_ahead: __mbt_su_b_22233.reads_ahead, asks_devices: __mbt_su_b_22233.asks_devices, asks_outline: __mbt_su_b_22233.asks_outline, switches_ahead: __mbt_su_b_22233.switches_ahead, asks_station_updates: __mbt_su_b_22233.asks_station_updates, asks_station_move: __mbt_su_b_22233.asks_station_move, asks_station_workspaces: __mbt_su_b_22233.asks_station_workspaces, asks_terminals: __mbt_su_b_22233.asks_terminals, asks_agent_rates: __mbt_su_b_22233.asks_agent_rates, swr_views: __mbt_su_b_22233.swr_views, gates_opens: __mbt_su_b_22233.gates_opens } }
+  }, call_bytes: __mbt_su_b_22262.call_bytes, read_bytes: __mbt_su_b_22262.read_bytes, read_going: __mbt_su_b_22262.read_going, stream: __mbt_su_b_22262.stream, cancel: __mbt_su_b_22262.cancel, sign_in: __mbt_su_b_22262.sign_in, signing_in: __mbt_su_b_22262.signing_in, sign_in_step: __mbt_su_b_22262.sign_in_step, picture: __mbt_su_b_22262.picture, picture_waits: __mbt_su_b_22262.picture_waits, fatal: __mbt_su_b_22262.fatal, file: __mbt_su_b_22262.file, poster: __mbt_su_b_22262.poster, draft_picture: __mbt_su_b_22262.draft_picture, images: __mbt_su_b_22262.images, now: __mbt_su_b_22262.now, leave: __mbt_su_b_22262.leave, release: __mbt_su_b_22262.release, refresh: __mbt_su_b_22262.refresh, read_only: __mbt_su_b_22262.read_only, reads_ahead: __mbt_su_b_22262.reads_ahead, asks_devices: __mbt_su_b_22262.asks_devices, asks_outline: __mbt_su_b_22262.asks_outline, switches_ahead: __mbt_su_b_22262.switches_ahead, asks_station_updates: __mbt_su_b_22262.asks_station_updates, asks_station_move: __mbt_su_b_22262.asks_station_move, asks_station_workspaces: __mbt_su_b_22262.asks_station_workspaces, asks_terminals: __mbt_su_b_22262.asks_terminals, asks_agent_rates: __mbt_su_b_22262.asks_agent_rates, swr_views: __mbt_su_b_22262.swr_views, gates_opens: __mbt_su_b_22262.gates_opens } }
   let t5 = (match preset_mode("newchat", wide=true, src=src5) { Ok(__mbt_ok_403) => __mbt_ok_403, Err(__mbt_err_404) => panic((__mbt_err_404).to_string()) })
   (match press(t5, "预设") { Ok(__mbt_ok_405) => __mbt_ok_405, Err(__mbt_err_406) => panic((__mbt_err_406).to_string()) })
   t5.run_for(ui::move_most_ms)
   let search_label = sf::t("web-main.preset.searchPresets")
-  { let __mbt_aa_22235 = shows(t5, search_label); let __mbt_aa_22236 : String = "search bar visible with 5 presets"; if !(__mbt_aa_22235) { panic("assertion failed at presets_wbtest.mbt:1364: " + __mbt_aa_22236) } }
+  { let __mbt_aa_22264 = shows(t5, search_label); let __mbt_aa_22265 : String = "search bar visible with 5 presets"; if !(__mbt_aa_22264) { panic("assertion failed at presets_wbtest.mbt:1364: " + __mbt_aa_22265) } }
   // Type in search box, click ⋯ -> 删除 -> 取消: focus returns to that row's ⋯ button
   let search_box = t5.get(.TextField, label=search_label)
   t5.tap(search_box.rect.0 + 20.0, search_box.rect.1 + search_box.rect.3 / 2.0)
@@ -1356,7 +1356,7 @@ test "preset picker delete stays in preset panel, backs to menu, cancels back to
   t5.run_for(ui::move_most_ms)
   (match press(t5, sf::t("common.cancel")) { Ok(__mbt_ok_411) => __mbt_ok_411, Err(__mbt_err_412) => panic((__mbt_err_412).to_string()) })
   t5.run_for(ui::move_most_ms)
-  { let __mbt_aa_22237 = t5.get(.Button, label="Beta 的更多操作").focused; let __mbt_aa_22238 : String = "cancel after search returns focus to Beta ⋯ button"; if !(__mbt_aa_22237) { panic("assertion failed at presets_wbtest.mbt:1376: " + __mbt_aa_22238) } }
+  { let __mbt_aa_22266 = t5.get(.Button, label="Beta 的更多操作").focused; let __mbt_aa_22267 : String = "cancel after search returns focus to Beta ⋯ button"; if !(__mbt_aa_22266) { panic("assertion failed at presets_wbtest.mbt:1376: " + __mbt_aa_22267) } }
   // Clear search ("Beta") by tapping past text and pressing Backspace 4 times
   let search_box2 = t5.get(.TextField, label=search_label)
   t5.tap(search_box2.rect.0 + 120.0, search_box2.rect.1 + search_box2.rect.3 / 2.0)
@@ -1364,7 +1364,7 @@ test "preset picker delete stays in preset panel, backs to menu, cancels back to
     t5.backspace()
   }
   t5.frame()
-  { let __mbt_aa_22239 = shows(t5, "Alpha") && shows(t5, "Beta"); let __mbt_aa_22240 : String = "all 5 presets visible after clearing search"; if !(__mbt_aa_22239) { panic("assertion failed at presets_wbtest.mbt:1384: " + __mbt_aa_22240) } }
+  { let __mbt_aa_22268 = shows(t5, "Alpha") && shows(t5, "Beta"); let __mbt_aa_22269 : String = "all 5 presets visible after clearing search"; if !(__mbt_aa_22268) { panic("assertion failed at presets_wbtest.mbt:1384: " + __mbt_aa_22269) } }
   // Confirm delete on Beta, THEN before delayed projection arrives, user clicks search box and types "a"
   // (matches both Beta and Gamma so Beta stays mounted until projection arrives):
   // when delayed projection arrives removing Beta, Beta's on_leaving fires and MUST NOT steal focus from search box!
@@ -1378,21 +1378,21 @@ test "preset picker delete stays in preset panel, backs to menu, cancels back to
   t5.tap(sb3.rect.0 + 120.0, sb3.rect.1 + sb3.rect.3 / 2.0)
   t5.type_text("a")
   t5.frame()
-  { let __mbt_aa_22241 = t5.get(.TextField, label=search_label).focused; let __mbt_aa_22242 : String = "search box focused before delayed delete arrives"; if !(__mbt_aa_22241) { panic("assertion failed at presets_wbtest.mbt:1398: " + __mbt_aa_22242) } }
-  { let __mbt_aa_22243 = shows(t5, "Beta") && shows(t5, "Gamma"); let __mbt_aa_22244 : String = "Beta and Gamma both visible for query 'a'"; if !(__mbt_aa_22243) { panic("assertion failed at presets_wbtest.mbt:1399: " + __mbt_aa_22244) } }
+  { let __mbt_aa_22270 = t5.get(.TextField, label=search_label).focused; let __mbt_aa_22271 : String = "search box focused before delayed delete arrives"; if !(__mbt_aa_22270) { panic("assertion failed at presets_wbtest.mbt:1398: " + __mbt_aa_22271) } }
+  { let __mbt_aa_22272 = shows(t5, "Beta") && shows(t5, "Gamma"); let __mbt_aa_22273 : String = "Beta and Gamma both visible for query 'a'"; if !(__mbt_aa_22272) { panic("assertion failed at presets_wbtest.mbt:1399: " + __mbt_aa_22273) } }
   (mbt_compat::opt_unwrap(pending_delete.v))()
   t5.run_for(ui::move_most_ms)
-  { let __mbt_aa_22245 = shows(t5, "Beta"); let __mbt_aa_22246 : String = "Beta removed after delayed projection"; if __mbt_aa_22245 { panic("assertion failed at presets_wbtest.mbt:1402: " + __mbt_aa_22246) } }
-  { let __mbt_aa_22247 = t5.get(.TextField, label=search_label).focused; let __mbt_aa_22248 : String = "delayed delete must NOT steal focus from search box"; if !(__mbt_aa_22247) { panic("assertion failed at presets_wbtest.mbt:1403: " + __mbt_aa_22248) } }
+  { let __mbt_aa_22274 = shows(t5, "Beta"); let __mbt_aa_22275 : String = "Beta removed after delayed projection"; if __mbt_aa_22274 { panic("assertion failed at presets_wbtest.mbt:1402: " + __mbt_aa_22275) } }
+  { let __mbt_aa_22276 = t5.get(.TextField, label=search_label).focused; let __mbt_aa_22277 : String = "delayed delete must NOT steal focus from search box"; if !(__mbt_aa_22276) { panic("assertion failed at presets_wbtest.mbt:1403: " + __mbt_aa_22277) } }
   t5.type_text("mm")
   t5.frame()
-  { let __mbt_aa_22249 = shows(t5, "Gamma") && !shows(t5, "Alpha"); let __mbt_aa_22250 : String = "typing 'amm' in search box continues uninterrupted after delayed delete"; if !(__mbt_aa_22249) { panic("assertion failed at presets_wbtest.mbt:1406: " + __mbt_aa_22250) } }
+  { let __mbt_aa_22278 = shows(t5, "Gamma") && !shows(t5, "Alpha"); let __mbt_aa_22279 : String = "typing 'amm' in search box continues uninterrupted after delayed delete"; if !(__mbt_aa_22278) { panic("assertion failed at presets_wbtest.mbt:1406: " + __mbt_aa_22279) } }
   // Clear search ("amm") while 4 items remain: search bar smoothly collapses once query is empty
   for _ in 0..<3 {
     t5.backspace()
   }
   t5.run_for(ui::move_most_ms)
-  { let __mbt_aa_22251 = shows(t5, search_label); let __mbt_aa_22252 : String = "search bar collapses smoothly when < 5 presets and query empty"; if __mbt_aa_22251 { panic("assertion failed at presets_wbtest.mbt:1412: " + __mbt_aa_22252) } }
+  { let __mbt_aa_22280 = shows(t5, search_label); let __mbt_aa_22281 : String = "search bar collapses smoothly when < 5 presets and query empty"; if __mbt_aa_22280 { panic("assertion failed at presets_wbtest.mbt:1412: " + __mbt_aa_22281) } }
   // Now delete Gamma (with focus on Gamma's ⋯) via delayed projection: focus lands on adjacent row Delta
   (match press(t5, "Gamma 的更多操作") { Ok(__mbt_ok_419) => __mbt_ok_419, Err(__mbt_err_420) => panic((__mbt_err_420).to_string()) })
   t5.run_for(ui::move_most_ms)
@@ -1402,8 +1402,8 @@ test "preset picker delete stays in preset panel, backs to menu, cancels back to
   t5.run_for(ui::move_most_ms)
   (mbt_compat::opt_unwrap(pending_delete.v))()
   t5.run_for(ui::move_most_ms)
-  { let __mbt_aa_22253 = shows(t5, "Gamma"); let __mbt_aa_22254 : String = "Gamma removed after delayed projection"; if __mbt_aa_22253 { panic("assertion failed at presets_wbtest.mbt:1422: " + __mbt_aa_22254) } }
-  { let __mbt_aa_22255 = t5.get(.Button, label="Delta").focused; let __mbt_aa_22256 : String = "delayed delete focuses adjacent row Delta"; if !(__mbt_aa_22255) { panic("assertion failed at presets_wbtest.mbt:1423: " + __mbt_aa_22256) } }
+  { let __mbt_aa_22282 = shows(t5, "Gamma"); let __mbt_aa_22283 : String = "Gamma removed after delayed projection"; if __mbt_aa_22282 { panic("assertion failed at presets_wbtest.mbt:1422: " + __mbt_aa_22283) } }
+  { let __mbt_aa_22284 = t5.get(.Button, label="Delta").focused; let __mbt_aa_22285 : String = "delayed delete focuses adjacent row Delta"; if !(__mbt_aa_22284) { panic("assertion failed at presets_wbtest.mbt:1423: " + __mbt_aa_22285) } }
   // Confirm delete on Delta, THEN before delayed projection arrives, move focus via Tab to footer "新预设":
   // when delayed projection arrives removing Delta, focus MUST stay on "新预设" (foot container protected)
   (match press(t5, "Delta 的更多操作") { Ok(__mbt_ok_425) => __mbt_ok_425, Err(__mbt_err_426) => panic((__mbt_err_426).to_string()) })
@@ -1419,22 +1419,22 @@ test "preset picker delete stays in preset panel, backs to menu, cancels back to
     }
     t5.tab()
   }
-  { let __mbt_aa_22257 = t5.get(.Button, label=new_row_label).focused; let __mbt_aa_22258 : String = "moved focus to footer 新预设 before delayed delete"; if !(__mbt_aa_22257) { panic("assertion failed at presets_wbtest.mbt:1439: " + __mbt_aa_22258) } }
+  { let __mbt_aa_22286 = t5.get(.Button, label=new_row_label).focused; let __mbt_aa_22287 : String = "moved focus to footer 新预设 before delayed delete"; if !(__mbt_aa_22286) { panic("assertion failed at presets_wbtest.mbt:1439: " + __mbt_aa_22287) } }
   (mbt_compat::opt_unwrap(pending_delete.v))()
   t5.run_for(ui::move_most_ms)
-  { let __mbt_aa_22259 = shows(t5, "Delta"); let __mbt_aa_22260 : String = "Delta removed after delayed projection"; if __mbt_aa_22259 { panic("assertion failed at presets_wbtest.mbt:1442: " + __mbt_aa_22260) } }
-  { let __mbt_aa_22261 = t5.get(.Button, label=new_row_label).focused; let __mbt_aa_22262 : String = "delayed delete must NOT steal focus from footer 新预设"; if !(__mbt_aa_22261) { panic("assertion failed at presets_wbtest.mbt:1443: " + __mbt_aa_22262) } }
+  { let __mbt_aa_22288 = shows(t5, "Delta"); let __mbt_aa_22289 : String = "Delta removed after delayed projection"; if __mbt_aa_22288 { panic("assertion failed at presets_wbtest.mbt:1442: " + __mbt_aa_22289) } }
+  { let __mbt_aa_22290 = t5.get(.Button, label=new_row_label).focused; let __mbt_aa_22291 : String = "delayed delete must NOT steal focus from footer 新预设"; if !(__mbt_aa_22290) { panic("assertion failed at presets_wbtest.mbt:1443: " + __mbt_aa_22291) } }
 
   // 3) Error path: preset.delete returning Err keeps row and shows toast exactly once
   new_run()
   let base = sffixture::fixture("newchat")
-  let err_src : sfbase::Source = { let __mbt_su_b_22263 : sfbase::Source = base; sfbase::Source::{ topic_read: __mbt_su_b_22263.topic_read, topic_key: __mbt_su_b_22263.topic_key, topic_keyed: __mbt_su_b_22263.topic_keyed, topic_scope: __mbt_su_b_22263.topic_scope, topic_alive: __mbt_su_b_22263.topic_alive, topic_lease_own: __mbt_su_b_22263.topic_lease_own, waits: __mbt_su_b_22263.waits, generation: __mbt_su_b_22263.generation, call: fn(name, params, done) {
+  let err_src : sfbase::Source = { let __mbt_su_b_22292 : sfbase::Source = base; sfbase::Source::{ topic_read: __mbt_su_b_22292.topic_read, topic_key: __mbt_su_b_22292.topic_key, topic_keyed: __mbt_su_b_22292.topic_keyed, topic_scope: __mbt_su_b_22292.topic_scope, topic_alive: __mbt_su_b_22292.topic_alive, topic_lease_own: __mbt_su_b_22292.topic_lease_own, waits: __mbt_su_b_22292.waits, generation: __mbt_su_b_22292.generation, call: fn(name, params, done) {
     if name == "preset.delete" {
       done(Err(mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("code", mbt_compat::MbtJson::String("denied")), ("message", mbt_compat::MbtJson::String("删除失败：权限不足"))]))))
     } else {
       (base.call)(name, params, done)
     }
-  }, call_bytes: __mbt_su_b_22263.call_bytes, read_bytes: __mbt_su_b_22263.read_bytes, read_going: __mbt_su_b_22263.read_going, stream: __mbt_su_b_22263.stream, cancel: __mbt_su_b_22263.cancel, sign_in: __mbt_su_b_22263.sign_in, signing_in: __mbt_su_b_22263.signing_in, sign_in_step: __mbt_su_b_22263.sign_in_step, picture: __mbt_su_b_22263.picture, picture_waits: __mbt_su_b_22263.picture_waits, fatal: __mbt_su_b_22263.fatal, file: __mbt_su_b_22263.file, poster: __mbt_su_b_22263.poster, draft_picture: __mbt_su_b_22263.draft_picture, images: __mbt_su_b_22263.images, now: __mbt_su_b_22263.now, leave: __mbt_su_b_22263.leave, release: __mbt_su_b_22263.release, refresh: __mbt_su_b_22263.refresh, read_only: __mbt_su_b_22263.read_only, reads_ahead: __mbt_su_b_22263.reads_ahead, asks_devices: __mbt_su_b_22263.asks_devices, asks_outline: __mbt_su_b_22263.asks_outline, switches_ahead: __mbt_su_b_22263.switches_ahead, asks_station_updates: __mbt_su_b_22263.asks_station_updates, asks_station_move: __mbt_su_b_22263.asks_station_move, asks_station_workspaces: __mbt_su_b_22263.asks_station_workspaces, asks_terminals: __mbt_su_b_22263.asks_terminals, asks_agent_rates: __mbt_su_b_22263.asks_agent_rates, swr_views: __mbt_su_b_22263.swr_views, gates_opens: __mbt_su_b_22263.gates_opens } }
+  }, call_bytes: __mbt_su_b_22292.call_bytes, read_bytes: __mbt_su_b_22292.read_bytes, read_going: __mbt_su_b_22292.read_going, stream: __mbt_su_b_22292.stream, cancel: __mbt_su_b_22292.cancel, sign_in: __mbt_su_b_22292.sign_in, signing_in: __mbt_su_b_22292.signing_in, sign_in_step: __mbt_su_b_22292.sign_in_step, picture: __mbt_su_b_22292.picture, picture_waits: __mbt_su_b_22292.picture_waits, fatal: __mbt_su_b_22292.fatal, file: __mbt_su_b_22292.file, poster: __mbt_su_b_22292.poster, draft_picture: __mbt_su_b_22292.draft_picture, images: __mbt_su_b_22292.images, now: __mbt_su_b_22292.now, leave: __mbt_su_b_22292.leave, release: __mbt_su_b_22292.release, refresh: __mbt_su_b_22292.refresh, read_only: __mbt_su_b_22292.read_only, reads_ahead: __mbt_su_b_22292.reads_ahead, asks_devices: __mbt_su_b_22292.asks_devices, asks_outline: __mbt_su_b_22292.asks_outline, switches_ahead: __mbt_su_b_22292.switches_ahead, asks_station_updates: __mbt_su_b_22292.asks_station_updates, asks_station_move: __mbt_su_b_22292.asks_station_move, asks_station_workspaces: __mbt_su_b_22292.asks_station_workspaces, asks_terminals: __mbt_su_b_22292.asks_terminals, asks_agent_rates: __mbt_su_b_22292.asks_agent_rates, swr_views: __mbt_su_b_22292.swr_views, gates_opens: __mbt_su_b_22292.gates_opens } }
   let te = (match preset_mode("newchat", wide=true, src=err_src) { Ok(__mbt_ok_431) => __mbt_ok_431, Err(__mbt_err_432) => panic((__mbt_err_432).to_string()) })
   (match press(te, "预设") { Ok(__mbt_ok_433) => __mbt_ok_433, Err(__mbt_err_434) => panic((__mbt_err_434).to_string()) })
   te.run_for(ui::move_most_ms)
@@ -1444,7 +1444,7 @@ test "preset picker delete stays in preset panel, backs to menu, cancels back to
   te.run_for(ui::move_most_ms)
   (match press(te, "删除") { Ok(__mbt_ok_439) => __mbt_ok_439, Err(__mbt_err_440) => panic((__mbt_err_440).to_string()) })
   te.run_for(ui::move_most_ms)
-  { let __mbt_aa_22264 = shows(te, "still.fail 开发"); let __mbt_aa_22265 : String = "row kept when delete fails"; if !(__mbt_aa_22264) { panic("assertion failed at presets_wbtest.mbt:1467: " + __mbt_aa_22265) } }
+  { let __mbt_aa_22293 = shows(te, "still.fail 开发"); let __mbt_aa_22294 : String = "row kept when delete fails"; if !(__mbt_aa_22293) { panic("assertion failed at presets_wbtest.mbt:1467: " + __mbt_aa_22294) } }
   let toast_hits = mbt_compat::arr_filter(te.words(), fn(w) { w.5 > 0.5 && w.0 == "删除失败：权限不足" }).length()
-  { let __mbt_aa_22266 = toast_hits; let __mbt_aa_22267 = 1; let __mbt_aa_22268 : String = "toast shown exactly once on delete error: \{toast_hits}"; if !(__mbt_aa_22266 == __mbt_aa_22267) { panic("assert_eq failed at presets_wbtest.mbt:1469" + ": " + __mbt_aa_22268) } }
+  { let __mbt_aa_22295 = toast_hits; let __mbt_aa_22296 = 1; let __mbt_aa_22297 : String = "toast shown exactly once on delete error: \{toast_hits}"; if !(__mbt_aa_22295 == __mbt_aa_22296) { panic("assert_eq failed at presets_wbtest.mbt:1469" + ": " + __mbt_aa_22297) } }
 }

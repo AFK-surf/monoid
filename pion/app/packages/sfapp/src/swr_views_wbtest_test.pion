@@ -32,7 +32,7 @@ fn swr_jobs_at(late : signals::Signal[Bool], swr : Bool, w? : Double) -> ui::Tes
 
   new_run()
   let base = sffixture::fixture("chat-jobs-pop")
-  let src : sfbase::Source = { let __mbt_su_b_28913 = base; let __mbt_su_f_28914 : (String, mbt_compat::MbtJson, (Result[mbt_compat::MbtJson, mbt_compat::MbtJson]) -> Unit) -> Unit = fn(_, _, done) { done(Ok(mbt_compat::MbtJson::Object(mbt_compat::ordered_map_new()))) }; let __mbt_su_f_28915 : (String, mbt_compat::OrderedMap[String, mbt_compat::MbtJson]) -> sfbase::Topic = fn(name, params) {
+  let src : sfbase::Source = { let __mbt_su_b_28942 = base; let __mbt_su_f_28943 : (String, mbt_compat::MbtJson, (Result[mbt_compat::MbtJson, mbt_compat::MbtJson]) -> Unit) -> Unit = fn(_, _, done) { done(Ok(mbt_compat::MbtJson::Object(mbt_compat::ordered_map_new()))) }; let __mbt_su_f_28944 : (String, mbt_compat::OrderedMap[String, mbt_compat::MbtJson]) -> sfbase::Topic = fn(name, params) {
     match (name, mbt_compat::ordered_map_contains_mapkey(params, "summary")) {
       ("chatJobs", false) if late.get() => sfbase::Topic::{ value: Option::None, error: Option::None, version: 0 }
       // (the bar's summary as the core says it: whether it has any, none of them listed)
@@ -41,7 +41,7 @@ fn swr_jobs_at(late : signals::Signal[Bool], swr : Bool, w? : Double) -> ui::Tes
       sfbase::Topic::{ value: Some(mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("jobs", mbt_compat::MbtJson::Array([])), ("hasJobs", mbt_compat::MbtJson::True), ("hasServices", mbt_compat::MbtJson::True), ("alarm", mbt_compat::MbtJson::Null), ("serviceAlarm", mbt_compat::MbtJson::Null)]))), error: Option::None, version: 1 }
       _ => base.topic(name, params).get().snapshot()
     }
-  }; let __mbt_su_f_28916 : () -> Bool = fn() { swr }; sfbase::Source::{ ..__mbt_su_b_28913, call: __mbt_su_f_28914, topic_read: __mbt_su_f_28915, swr_views: __mbt_su_f_28916 } }
+  }; let __mbt_su_f_28945 : () -> Bool = fn() { swr }; sfbase::Source::{ ..__mbt_su_b_28942, call: __mbt_su_f_28943, topic_read: __mbt_su_f_28944, swr_views: __mbt_su_f_28945 } }
   open_fixture_over("chat-jobs-pop", src)
   let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=w, h=800.0, platform=0, loc="src/sfapp/swr_views_wbtest.mbt:28:11-28:95@stillfail")
   t.run_for(ui::move_most_ms)
@@ -71,9 +71,9 @@ test "大屏: the services' popover over a core that says its jobs late never sa
         let till = t.time() + ui::move_most_ms
         while t.time() < till {
           t.frame_as_host() |> ignore
-          { let __mbt_aa_28918 = t.shown_of(swr_jobs_none()) is Option::None; let __mbt_aa_28919 : String = "\{swr}: said to be none before the core said anything"; if !(__mbt_aa_28918) { panic("assertion failed at swr_views_wbtest.mbt:56: " + __mbt_aa_28919) } }
+          { let __mbt_aa_28947 = t.shown_of(swr_jobs_none()) is Option::None; let __mbt_aa_28948 : String = "\{swr}: said to be none before the core said anything"; if !(__mbt_aa_28947) { panic("assertion failed at swr_views_wbtest.mbt:56: " + __mbt_aa_28948) } }
           if swr {
-            { let __mbt_aa_28920 = wide_bar_dialog(t) is Option::None; let __mbt_aa_28921 : String = "opened before what it lists came"; if !(__mbt_aa_28920) { panic("assertion failed at swr_views_wbtest.mbt:58: " + __mbt_aa_28921) } }
+            { let __mbt_aa_28949 = wide_bar_dialog(t) is Option::None; let __mbt_aa_28950 : String = "opened before what it lists came"; if !(__mbt_aa_28949) { panic("assertion failed at swr_views_wbtest.mbt:58: " + __mbt_aa_28950) } }
           }
         }
         late.set(false)
@@ -89,8 +89,8 @@ test "大屏: the services' popover over a core that says its jobs late never sa
           Some(first) => {
 
             t.run_for(ui::move_most_ms)
-            { let __mbt_aa_28923 = t.find("web") is Some(_); let __mbt_aa_28924 : String = "\{swr}: its service there"; if !(__mbt_aa_28923) { panic("assertion failed at swr_views_wbtest.mbt:72: " + __mbt_aa_28924) } }
-            { let __mbt_aa_28925 = t.shown_of(swr_jobs_none()) is Option::None; let __mbt_aa_28926 : String = "\{swr}"; if !(__mbt_aa_28925) { panic("assertion failed at swr_views_wbtest.mbt:73: " + __mbt_aa_28926) } }
+            { let __mbt_aa_28952 = t.find("web") is Some(_); let __mbt_aa_28953 : String = "\{swr}: its service there"; if !(__mbt_aa_28952) { panic("assertion failed at swr_views_wbtest.mbt:72: " + __mbt_aa_28953) } }
+            { let __mbt_aa_28954 = t.shown_of(swr_jobs_none()) is Option::None; let __mbt_aa_28955 : String = "\{swr}"; if !(__mbt_aa_28954) { panic("assertion failed at swr_views_wbtest.mbt:73: " + __mbt_aa_28955) } }
             match wide_bar_dialog(t) {
               Some(at_rest) => {
 
@@ -98,11 +98,11 @@ test "大屏: the services' popover over a core that says its jobs late never sa
                 // as at rest); before it, opened empty and grown as they came
                 let shape = fn(r : (Double, Double, Double, Double)) { r.3 / r.2 }
                 if swr {
-                  { let __mbt_aa_28928 = (shape(first) - shape(at_rest)).abs() < 0.01; let __mbt_aa_28929 : String = "whole from its first frame \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = first; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.3))]) })} \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = at_rest; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.3))]) })}"; if !(__mbt_aa_28928) { panic("assertion failed at swr_views_wbtest.mbt:79: " + __mbt_aa_28929) } }
+                  { let __mbt_aa_28957 = (shape(first) - shape(at_rest)).abs() < 0.01; let __mbt_aa_28958 : String = "whole from its first frame \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = first; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.3))]) })} \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = at_rest; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.3))]) })}"; if !(__mbt_aa_28957) { panic("assertion failed at swr_views_wbtest.mbt:79: " + __mbt_aa_28958) } }
                 } else {
-                  { let __mbt_aa_28930 = shape(first) < shape(at_rest) * 0.5; let __mbt_aa_28931 : String = "before: grown as its jobs came \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = first; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.3))]) })} \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = at_rest; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.3))]) })}"; if !(__mbt_aa_28930) { panic("assertion failed at swr_views_wbtest.mbt:81: " + __mbt_aa_28931) } }
+                  { let __mbt_aa_28959 = shape(first) < shape(at_rest) * 0.5; let __mbt_aa_28960 : String = "before: grown as its jobs came \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = first; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.3))]) })} \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = at_rest; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.3))]) })}"; if !(__mbt_aa_28959) { panic("assertion failed at swr_views_wbtest.mbt:81: " + __mbt_aa_28960) } }
                 }
-                { let __mbt_aa_28932 = pops_faults(t); let __mbt_aa_28933 : String = "\{swr}"; if !(__mbt_aa_28932 == []) { panic("assert_eq failed at swr_views_wbtest.mbt:83" + ": " + __mbt_aa_28933) } }
+                { let __mbt_aa_28961 = pops_faults(t); let __mbt_aa_28962 : String = "\{swr}"; if !(__mbt_aa_28961 == []) { panic("assert_eq failed at swr_views_wbtest.mbt:83" + ": " + __mbt_aa_28962) } }
                 // opened again over a core that has said them: open whole on the frame of the press, as tall as it rests
                 t.key(ui::key_escape)
                 t.run_for(ui::move_most_ms)
@@ -111,21 +111,21 @@ test "大屏: the services' popover over a core that says its jobs late never sa
                 match wide_bar_dialog(t) {
                   Some(again) => {
 
-                    { let __mbt_aa_28935 = again.3; let __mbt_aa_28936 = at_rest.3; let __mbt_aa_28937 : String = "\{swr}: as tall as it was"; if !(__mbt_aa_28935 == __mbt_aa_28936) { panic("assert_eq failed at swr_views_wbtest.mbt:90" + ": " + __mbt_aa_28937) } }
+                    { let __mbt_aa_28964 = again.3; let __mbt_aa_28965 = at_rest.3; let __mbt_aa_28966 : String = "\{swr}: as tall as it was"; if !(__mbt_aa_28964 == __mbt_aa_28965) { panic("assert_eq failed at swr_views_wbtest.mbt:90" + ": " + __mbt_aa_28966) } }
                     t.key(ui::key_escape)
                     t.run_for(ui::move_most_ms)
                   }
-                  _ => { { let __mbt_aa_28934 = "\{swr}: not opened again"; panic("abort: fail at swr_views_wbtest.mbt:89: " + __mbt_aa_28934) } }
+                  _ => { { let __mbt_aa_28963 = "\{swr}: not opened again"; panic("abort: fail at swr_views_wbtest.mbt:89: " + __mbt_aa_28963) } }
                 }
               }
-              _ => { { let __mbt_aa_28927 = "\{swr}: closed"; panic("abort: fail at swr_views_wbtest.mbt:74: " + __mbt_aa_28927) } }
+              _ => { { let __mbt_aa_28956 = "\{swr}: closed"; panic("abort: fail at swr_views_wbtest.mbt:74: " + __mbt_aa_28956) } }
             }
           }
-          _ => { { let __mbt_aa_28922 = "\{swr}: the popover is not open once its jobs came"; panic("abort: fail at swr_views_wbtest.mbt:70: " + __mbt_aa_28922) } }
+          _ => { { let __mbt_aa_28951 = "\{swr}: the popover is not open once its jobs came"; panic("abort: fail at swr_views_wbtest.mbt:70: " + __mbt_aa_28951) } }
         }
       }
       _ => {
-        { let __mbt_aa_28917 = "\{swr}: no services' button"; panic("abort: fail at swr_views_wbtest.mbt:49: " + __mbt_aa_28917) }
+        { let __mbt_aa_28946 = "\{swr}: no services' button"; panic("abort: fail at swr_views_wbtest.mbt:49: " + __mbt_aa_28946) }
       }
     }
   }
@@ -139,31 +139,31 @@ test "对话目录 opened again with MBUI_SWR_VIEWS: the rows it had at once, no
     let t = outline_tester(calls, held=held, swr=swr)
     t.key(ui::key_of_char('g'), mods=ui::mod_cmd)
     t.run_for(ui::move_most_ms)
-    { let __mbt_aa_28938 = outline_panel(t) is Some(_); let __mbt_aa_28939 : String = "\{swr}: open"; if !(__mbt_aa_28938) { panic("assertion failed at swr_views_wbtest.mbt:104: " + __mbt_aa_28939) } }
-    { let __mbt_aa_28940 = t.bones_drawn() > 0; let __mbt_aa_28941 : String = "\{swr}: bones till its rows come, the first time"; if !(__mbt_aa_28940) { panic("assertion failed at swr_views_wbtest.mbt:105: " + __mbt_aa_28941) } }
+    { let __mbt_aa_28967 = outline_panel(t) is Some(_); let __mbt_aa_28968 : String = "\{swr}: open"; if !(__mbt_aa_28967) { panic("assertion failed at swr_views_wbtest.mbt:104: " + __mbt_aa_28968) } }
+    { let __mbt_aa_28969 = t.bones_drawn() > 0; let __mbt_aa_28970 : String = "\{swr}: bones till its rows come, the first time"; if !(__mbt_aa_28969) { panic("assertion failed at swr_views_wbtest.mbt:105: " + __mbt_aa_28970) } }
     held.on = false
     outline_let_go(held)
     t.run_for(ui::move_most_ms)
-    { let __mbt_aa_28942 = t.bones_drawn(); let __mbt_aa_28943 = 0; let __mbt_aa_28944 : String = "\{swr}"; if !(__mbt_aa_28942 == __mbt_aa_28943) { panic("assert_eq failed at swr_views_wbtest.mbt:109" + ": " + __mbt_aa_28944) } }
+    { let __mbt_aa_28971 = t.bones_drawn(); let __mbt_aa_28972 = 0; let __mbt_aa_28973 : String = "\{swr}"; if !(__mbt_aa_28971 == __mbt_aa_28972) { panic("assert_eq failed at swr_views_wbtest.mbt:109" + ": " + __mbt_aa_28973) } }
     let rows = mbt_compat::arr_filter(t.words(), fn(w) { w.0 == "截图初稿我看了，iPad 那几张字还是小，第三张的状态栏也没隐藏，我标出来发你" }).length()
-    { let __mbt_aa_28945 = rows > 0; let __mbt_aa_28946 : String = "\{swr}: its rows"; if !(__mbt_aa_28945) { panic("assertion failed at swr_views_wbtest.mbt:111: " + __mbt_aa_28946) } }
+    { let __mbt_aa_28974 = rows > 0; let __mbt_aa_28975 : String = "\{swr}: its rows"; if !(__mbt_aa_28974) { panic("assertion failed at swr_views_wbtest.mbt:111: " + __mbt_aa_28975) } }
     t.key(ui::key_escape)
     t.run_for(ui::move_most_ms)
-    { let __mbt_aa_28947 = outline_panel(t) is Option::None; let __mbt_aa_28948 : String = "\{swr}: closed"; if !(__mbt_aa_28947) { panic("assertion failed at swr_views_wbtest.mbt:114: " + __mbt_aa_28948) } }
+    { let __mbt_aa_28976 = outline_panel(t) is Option::None; let __mbt_aa_28977 : String = "\{swr}: closed"; if !(__mbt_aa_28976) { panic("assertion failed at swr_views_wbtest.mbt:114: " + __mbt_aa_28977) } }
     // opened again, the core's rows held back: the frame it opens in
     held.on = true
     let asked = outline_rows_asked(calls).length()
     t.key(ui::key_of_char('g'), mods=ui::mod_cmd)
     t.run_for(ui::frame_period_default)
     if swr {
-      { let __mbt_aa_28949 = t.bones_drawn(); let __mbt_aa_28950 = 0; let __mbt_aa_28951 : String = "opened again: no bones, the rows it had"; if !(__mbt_aa_28949 == __mbt_aa_28950) { panic("assert_eq failed at swr_views_wbtest.mbt:121" + ": " + __mbt_aa_28951) } }
+      { let __mbt_aa_28978 = t.bones_drawn(); let __mbt_aa_28979 = 0; let __mbt_aa_28980 : String = "opened again: no bones, the rows it had"; if !(__mbt_aa_28978 == __mbt_aa_28979) { panic("assert_eq failed at swr_views_wbtest.mbt:121" + ": " + __mbt_aa_28980) } }
       t.run_for(ui::move_most_ms)
-      { let __mbt_aa_28952 = t.bones_drawn(); let __mbt_aa_28953 = 0; let __mbt_aa_28954 : String = "opened again, at rest: no bones"; if !(__mbt_aa_28952 == __mbt_aa_28953) { panic("assert_eq failed at swr_views_wbtest.mbt:123" + ": " + __mbt_aa_28954) } }
-      { let __mbt_aa_28955 = outline_rows_asked(calls).length(); let __mbt_aa_28956 = asked; let __mbt_aa_28957 : String = "nothing asked again of what it had"; if !(__mbt_aa_28955 == __mbt_aa_28956) { panic("assert_eq failed at swr_views_wbtest.mbt:124" + ": " + __mbt_aa_28957) } }
-      { let __mbt_aa_28958 = outline_faults(t); if !(__mbt_aa_28958 == []) { panic("assert_eq failed at swr_views_wbtest.mbt:125") } }
+      { let __mbt_aa_28981 = t.bones_drawn(); let __mbt_aa_28982 = 0; let __mbt_aa_28983 : String = "opened again, at rest: no bones"; if !(__mbt_aa_28981 == __mbt_aa_28982) { panic("assert_eq failed at swr_views_wbtest.mbt:123" + ": " + __mbt_aa_28983) } }
+      { let __mbt_aa_28984 = outline_rows_asked(calls).length(); let __mbt_aa_28985 = asked; let __mbt_aa_28986 : String = "nothing asked again of what it had"; if !(__mbt_aa_28984 == __mbt_aa_28985) { panic("assert_eq failed at swr_views_wbtest.mbt:124" + ": " + __mbt_aa_28986) } }
+      { let __mbt_aa_28987 = outline_faults(t); if !(__mbt_aa_28987 == []) { panic("assert_eq failed at swr_views_wbtest.mbt:125") } }
     } else {
       t.run_for(ui::move_most_ms)
-      { let __mbt_aa_28959 = t.bones_drawn() > 0; let __mbt_aa_28960 : String = "before MBUI_SWR_VIEWS: bones again till the core answers"; if !(__mbt_aa_28959) { panic("assertion failed at swr_views_wbtest.mbt:128: " + __mbt_aa_28960) } }
+      { let __mbt_aa_28988 = t.bones_drawn() > 0; let __mbt_aa_28989 : String = "before MBUI_SWR_VIEWS: bones again till the core answers"; if !(__mbt_aa_28988) { panic("assertion failed at swr_views_wbtest.mbt:128: " + __mbt_aa_28989) } }
     }
     held.on = false
     outline_let_go(held)
@@ -214,30 +214,30 @@ test "a view's own topic let go of and read again by a page (MBUI_SWR_VIEWS): it
   client.receive_json(mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("id", mbt_compat::MbtJson::Number((id).to_double(), Option::None)), ("value", mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("latest", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("key", mbt_compat::MbtJson::String("l1")), ("text", mbt_compat::MbtJson::String("读文件"))]))]))])))])))
   let had = first[first.length() - 1].value
   stop()
-  { let __mbt_aa_28961 = mbt_compat::arr_iter(sent).any(fn(s) { s.contains("\"id\":\{id},\"unsubscribe\":true,\"keep\":true") }); let __mbt_aa_28962 : String = sent.join("\n"); if !(__mbt_aa_28961) { panic("assertion failed at swr_views_wbtest.mbt:179: " + __mbt_aa_28962) } }
+  { let __mbt_aa_28990 = mbt_compat::arr_iter(sent).any(fn(s) { s.contains("\"id\":\{id},\"unsubscribe\":true,\"keep\":true") }); let __mbt_aa_28991 : String = sent.join("\n"); if !(__mbt_aa_28990) { panic("assertion failed at swr_views_wbtest.mbt:179: " + __mbt_aa_28991) } }
   client.receive_json(mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("id", mbt_compat::MbtJson::Number((id).to_double(), Option::None)), ("v", mbt_compat::MbtJson::String("a:1"))])))
   // Read again: its first read the value kept, the same object, said kept (TopicState's `kept`), asked with its version.
   let second : Array[sfbase::TopicState] = []
   let made_before = made.v
   let stop = follow(second)
   let (again, said) = last_id()
-  { let __mbt_aa_28963 = said.contains("\"have\":\"a:1\""); let __mbt_aa_28964 : String = said; if !(__mbt_aa_28963) { panic("assertion failed at swr_views_wbtest.mbt:186: " + __mbt_aa_28964) } }
-  { let __mbt_aa_28965 = second.length(); let __mbt_aa_28966 = 1; if !(__mbt_aa_28965 == __mbt_aa_28966) { panic("assert_eq failed at swr_views_wbtest.mbt:187") } }
-  { let __mbt_aa_28967 = physical_equal(second[0].value, had); let __mbt_aa_28968 : String = "shown on the first read as it was"; if !(__mbt_aa_28967) { panic("assertion failed at swr_views_wbtest.mbt:188: " + __mbt_aa_28968) } }
-  { let __mbt_aa_28969 = second[0].kept(); let __mbt_aa_28970 : String = "said to be what was kept till the core answers"; if !(__mbt_aa_28969) { panic("assertion failed at swr_views_wbtest.mbt:189: " + __mbt_aa_28970) } }
+  { let __mbt_aa_28992 = said.contains("\"have\":\"a:1\""); let __mbt_aa_28993 : String = said; if !(__mbt_aa_28992) { panic("assertion failed at swr_views_wbtest.mbt:186: " + __mbt_aa_28993) } }
+  { let __mbt_aa_28994 = second.length(); let __mbt_aa_28995 = 1; if !(__mbt_aa_28994 == __mbt_aa_28995) { panic("assert_eq failed at swr_views_wbtest.mbt:187") } }
+  { let __mbt_aa_28996 = physical_equal(second[0].value, had); let __mbt_aa_28997 : String = "shown on the first read as it was"; if !(__mbt_aa_28996) { panic("assertion failed at swr_views_wbtest.mbt:188: " + __mbt_aa_28997) } }
+  { let __mbt_aa_28998 = second[0].kept(); let __mbt_aa_28999 : String = "said to be what was kept till the core answers"; if !(__mbt_aa_28998) { panic("assertion failed at swr_views_wbtest.mbt:189: " + __mbt_aa_28999) } }
   // The core's `same`: nothing worked out of it made again.
   client.receive_json(mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("id", mbt_compat::MbtJson::Number((again).to_double(), Option::None)), ("same", mbt_compat::MbtJson::True)])))
-  { let __mbt_aa_28971 = made.v; let __mbt_aa_28972 = made_before + 1; let __mbt_aa_28973 : String = "the same value said again makes nothing again"; if !(__mbt_aa_28971 == __mbt_aa_28972) { panic("assert_eq failed at swr_views_wbtest.mbt:192" + ": " + __mbt_aa_28973) } }
+  { let __mbt_aa_29000 = made.v; let __mbt_aa_29001 = made_before + 1; let __mbt_aa_29002 : String = "the same value said again makes nothing again"; if !(__mbt_aa_29000 == __mbt_aa_29001) { panic("assert_eq failed at swr_views_wbtest.mbt:192" + ": " + __mbt_aa_29002) } }
   stop()
   client.receive_json(mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("id", mbt_compat::MbtJson::Number((again).to_double(), Option::None)), ("v", mbt_compat::MbtJson::String("a:1"))])))
   // Read a third time: what changed from what it kept, taken as the core's first answer, applied to it.
   let third : Array[sfbase::TopicState] = []
   let stop = follow(third)
   let (third_id, _) = last_id()
-  { let __mbt_aa_28974 = physical_equal(third[0].value, had); let __mbt_aa_28975 : String = "shown at once again"; if !(__mbt_aa_28974) { panic("assertion failed at swr_views_wbtest.mbt:199: " + __mbt_aa_28975) } }
+  { let __mbt_aa_29003 = physical_equal(third[0].value, had); let __mbt_aa_29004 : String = "shown at once again"; if !(__mbt_aa_29003) { panic("assertion failed at swr_views_wbtest.mbt:199: " + __mbt_aa_29004) } }
   client.receive_json(mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("id", mbt_compat::MbtJson::Number((third_id).to_double(), Option::None)), ("kept", mbt_compat::MbtJson::True), ("delta", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("path", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::String("latest"), mbt_compat::MbtJson::Number(Double::from_bits(0x0000000000000000UL.reinterpret_as_int64()), Option::None), mbt_compat::MbtJson::String("text")])), ("set", mbt_compat::MbtJson::String("改文件"))]))]))])))
   let now = third[third.length() - 1]
-  { let __mbt_aa_28976 = mbt_compat::opt_unwrap(now.value).stringify(); let __mbt_aa_28977 = "{\"latest\":[{\"key\":\"l1\",\"text\":\"改文件\"}]}"; if !(__mbt_aa_28976 == __mbt_aa_28977) { panic("assert_eq failed at swr_views_wbtest.mbt:202") } }
-  { let __mbt_aa_28978 = now.kept(); let __mbt_aa_28979 : String = "the core's now"; if __mbt_aa_28978 { panic("assertion failed at swr_views_wbtest.mbt:203: " + __mbt_aa_28979) } }
+  { let __mbt_aa_29005 = mbt_compat::opt_unwrap(now.value).stringify(); let __mbt_aa_29006 = "{\"latest\":[{\"key\":\"l1\",\"text\":\"改文件\"}]}"; if !(__mbt_aa_29005 == __mbt_aa_29006) { panic("assert_eq failed at swr_views_wbtest.mbt:202") } }
+  { let __mbt_aa_29007 = now.kept(); let __mbt_aa_29008 : String = "the core's now"; if __mbt_aa_29007 { panic("assertion failed at swr_views_wbtest.mbt:203: " + __mbt_aa_29008) } }
   stop()
 }

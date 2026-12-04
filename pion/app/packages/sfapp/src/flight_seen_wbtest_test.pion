@@ -33,12 +33,12 @@ test "words sent while the agent works: nothing of the page over them on their w
   tap_send(t)
   // its agent at work, its line under the words sent, its answer out of its avatar meanwhile
   t.run_for(sfbase::flight_ms + sffixture::fix_deliver_ms)
-  { let __mbt_aa_14206 = t.find(sfbase::tr("android-chat.chat.working")) is Some(_); if !(__mbt_aa_14206) { panic("assertion failed at flight_seen_wbtest.mbt:22: expected true") } }
+  { let __mbt_aa_14235 = t.find(sfbase::tr("android-chat.chat.working")) is Some(_); if !(__mbt_aa_14235) { panic("assertion failed at flight_seen_wbtest.mbt:22: expected true") } }
   t.tap_text("发消息")
   t.type_text(seen_words_sent)
   t.hold_seen_whole(seen_words_sent)
   tap_send(t)
   t.run_for(sfbase::flight_ms + sffixture::fix_answer_ms)
   t.hold_seen_whole("")
-  { let __mbt_aa_14207 = t.find(seen_words_sent) is Some(_); if !(__mbt_aa_14207) { panic("assertion failed at flight_seen_wbtest.mbt:29: expected true") } }
+  { let __mbt_aa_14236 = t.find(seen_words_sent) is Some(_); if !(__mbt_aa_14236) { panic("assertion failed at flight_seen_wbtest.mbt:29: expected true") } }
 }

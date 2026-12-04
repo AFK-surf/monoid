@@ -31,7 +31,7 @@ fn composer_tap_tester() -> ui::Tester {
 test "Android composer: a quick tap takes it" {
   let t = composer_tap_tester()
   t.tap_text("发消息")
-  { let __mbt_aa_9645 = t.ime().0; if !(__mbt_aa_9645) { panic("assertion failed at composer_tap_wbtest.mbt:18: expected true") } }
+  { let __mbt_aa_9674 = t.ime().0; if !(__mbt_aa_9674) { panic("assertion failed at composer_tap_wbtest.mbt:18: expected true") } }
 }
 
 ///|
@@ -42,7 +42,7 @@ test "Android composer: a tap held a while takes it too" {
   t.run_for(ui::long_press_ms * 2.0)
   t.touch(2, x, y)
   t.draw()
-  { let __mbt_aa_9646 = t.ime().0; if !(__mbt_aa_9646) { panic("assertion failed at composer_tap_wbtest.mbt:29: expected true") } }
+  { let __mbt_aa_9675 = t.ime().0; if !(__mbt_aa_9675) { panic("assertion failed at composer_tap_wbtest.mbt:29: expected true") } }
 }
 
 ///|
@@ -55,7 +55,7 @@ test "Android composer: a tap that wobbles a little takes it" {
   t.run_for(ui::tap_indication_ms)
   t.touch(2, x + 2.0, y + 2.0)
   t.draw()
-  { let __mbt_aa_9647 = t.ime().0; if !(__mbt_aa_9647) { panic("assertion failed at composer_tap_wbtest.mbt:42: expected true") } }
+  { let __mbt_aa_9676 = t.ime().0; if !(__mbt_aa_9676) { panic("assertion failed at composer_tap_wbtest.mbt:42: expected true") } }
 }
 
 ///|
@@ -63,7 +63,7 @@ test "Android composer: a tap on the capsule beside the words takes it" {
   let t = composer_tap_tester()
   let (_, y) = mbt_compat::opt_unwrap(t.find("发消息"))
   t.tap(250.0, y)
-  { let __mbt_aa_9648 = t.ime().0; if !(__mbt_aa_9648) { panic("assertion failed at composer_tap_wbtest.mbt:50: expected true") } }
+  { let __mbt_aa_9677 = t.ime().0; if !(__mbt_aa_9677) { panic("assertion failed at composer_tap_wbtest.mbt:50: expected true") } }
 }
 
 ///|
@@ -79,6 +79,6 @@ test "Android composer: a tap anywhere on the capsule nothing in it takes puts t
   for at in points {
     let t = composer_tap_tester()
     t.tap(at.0, at.1)
-    { let __mbt_aa_9649 = t.ime().0; let __mbt_aa_9650 : String = "a tap at \{mbt_compat::double_to_string(at.0)}, \{mbt_compat::double_to_string(at.1)}"; if !(__mbt_aa_9649) { panic("assertion failed at composer_tap_wbtest.mbt:66: " + __mbt_aa_9650) } }
+    { let __mbt_aa_9678 = t.ime().0; let __mbt_aa_9679 : String = "a tap at \{mbt_compat::double_to_string(at.0)}, \{mbt_compat::double_to_string(at.1)}"; if !(__mbt_aa_9678) { panic("assertion failed at composer_tap_wbtest.mbt:66: " + __mbt_aa_9679) } }
   }
 }

@@ -27,5 +27,5 @@ test "system_said: async url_failed event shows cantOpen toast" {
   t.post(hostapi::system_channel, "{\"url_failed\":true}")
   t.frame()
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_30517 = t.find(sf::t("android-misc.link.cantOpen")) is Some(_); let __mbt_aa_30518 : String = "expected cantOpen toast after url_failed event"; if !(__mbt_aa_30517) { panic("assertion failed at url_open_failed_wbtest.mbt:14: " + __mbt_aa_30518) } }
+  { let __mbt_aa_30546 = t.find(sf::t("android-misc.link.cantOpen")) is Some(_); let __mbt_aa_30547 : String = "expected cantOpen toast after url_failed event"; if !(__mbt_aa_30546) { panic("assertion failed at url_open_failed_wbtest.mbt:14: " + __mbt_aa_30547) } }
 }

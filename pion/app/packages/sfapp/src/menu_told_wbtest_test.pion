@@ -53,13 +53,13 @@ fn message_menu_dismissed(how : (ui::Tester) -> Unit) -> Array[Bool] {
   seen.push(open())
   t.draw()
   seen.push(open())
-  { let __mbt_aa_17074 = shown; let __mbt_aa_17075 : String = "its menu shown: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = seen; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf((__mbt_dbg_a_0[__mbt_dbg_i_0]).to_string())); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_17074) { panic("assertion failed at menu_told_wbtest.mbt:40: " + __mbt_aa_17075) } }
+  { let __mbt_aa_17103 = shown; let __mbt_aa_17104 : String = "its menu shown: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = seen; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf((__mbt_dbg_a_0[__mbt_dbg_i_0]).to_string())); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_17103) { panic("assertion failed at menu_told_wbtest.mbt:40: " + __mbt_aa_17104) } }
   seen
 }
 
 ///|
 test "大屏: a message's ⋯ menu dismissed by Escape: closed as the key is taken; the frame after closes nothing more" {
-  { let __mbt_aa_17076 = message_menu_dismissed(fn(t) { t.key_told(ui::key_escape, 0, t.time()) }); let __mbt_aa_17077 = [true, false, false]; if !(__mbt_aa_17076 == __mbt_aa_17077) { panic("assert_eq failed at menu_told_wbtest.mbt:46") } }
+  { let __mbt_aa_17105 = message_menu_dismissed(fn(t) { t.key_told(ui::key_escape, 0, t.time()) }); let __mbt_aa_17106 = [true, false, false]; if !(__mbt_aa_17105 == __mbt_aa_17106) { panic("assert_eq failed at menu_told_wbtest.mbt:46") } }
 }
 
 ///|
@@ -70,7 +70,7 @@ test "大屏: a message's ⋯ menu dismissed by a press beside it: closed as it 
     down.push(message_menu_open())
     t.touch_at(2, 600.0, 300.0, t.time())
   })
-  { let __mbt_aa_17078 = (down, seen); let __mbt_aa_17079 = ([false], [true, false, false]); if !(__mbt_aa_17078 == __mbt_aa_17079) { panic("assert_eq failed at menu_told_wbtest.mbt:57") } }
+  { let __mbt_aa_17107 = (down, seen); let __mbt_aa_17108 = ([false], [true, false, false]); if !(__mbt_aa_17107 == __mbt_aa_17108) { panic("assert_eq failed at menu_told_wbtest.mbt:57") } }
 }
 
 ///|
@@ -78,7 +78,7 @@ test "大屏: a message's ⋯ pressed again with its menu open, then Escape at o
   let open = fn() { message_menu_open() }
   let none = button_then_escape(message_menu_tester(), "更多操作", open, false)
   let framed = button_then_escape(message_menu_tester(), "更多操作", open, true)
-  { let __mbt_aa_17080 = (none, framed); let __mbt_aa_17081 = ([false, false, false], [false, false, false]); if !(__mbt_aa_17080 == __mbt_aa_17081) { panic("assert_eq failed at menu_told_wbtest.mbt:65") } }
+  { let __mbt_aa_17109 = (none, framed); let __mbt_aa_17110 = ([false, false, false], [false, false, false]); if !(__mbt_aa_17109 == __mbt_aa_17110) { panic("assert_eq failed at menu_told_wbtest.mbt:65") } }
 }
 
 ///|
@@ -86,10 +86,10 @@ test "大屏: a message's ⋯ menu, a key it does not take then Escape, no frame
   let t = message_menu_tester()
   t.click(.Button, label="更多操作")
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_17082 = message_menu_open(); let __mbt_aa_17083 : String = "opened"; if !(__mbt_aa_17082) { panic("assertion failed at menu_told_wbtest.mbt:73: " + __mbt_aa_17083) } }
+  { let __mbt_aa_17111 = message_menu_open(); let __mbt_aa_17112 : String = "opened"; if !(__mbt_aa_17111) { panic("assertion failed at menu_told_wbtest.mbt:73: " + __mbt_aa_17112) } }
   t.key_told(ui::key_code_left, 0, t.time())
   t.key_told(ui::key_escape, 0, t.time())
-  { let __mbt_aa_17084 = message_menu_open(); if __mbt_aa_17084 { panic("assertion failed at menu_told_wbtest.mbt:76: expected false") } }
+  { let __mbt_aa_17113 = message_menu_open(); if __mbt_aa_17113 { panic("assertion failed at menu_told_wbtest.mbt:76: expected false") } }
 }
 
 ///|
@@ -102,5 +102,5 @@ test "大屏: a message's ⋯ menu, two keys then a press beside it, no frame be
   t.touch_at(0, 600.0, 300.0, t.time())
   let down = message_menu_open()
   t.touch_at(2, 600.0, 300.0, t.time())
-  { let __mbt_aa_17085 = down; if __mbt_aa_17085 { panic("assertion failed at menu_told_wbtest.mbt:89: expected false") } }
+  { let __mbt_aa_17114 = down; if __mbt_aa_17114 { panic("assertion failed at menu_told_wbtest.mbt:89: expected false") } }
 }
