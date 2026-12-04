@@ -67,7 +67,7 @@ esac
 data=${STILLFAIL_DATA:-$own}
 station=${STILLFAIL_STATION_BIN:-$here/mesh/target/release/stillfail-station}
 
-# The station here taken away (the app's 卸载本机 Station does the same: apps/mbui/src/host/*_station.*). Its service as
+# The station here taken away (the app's 卸载本机 Station does the same: pion/app/packages/stillfail_host/native/stillfail_station_*). Its service as
 # the installer named it (cloud/src/install.ts): for a data directory of its own ($STILLFAIL_DATA, a test's, Monoid
 # Machine's), only a service that runs that directory, never the person's own station beside it, whichever product's
 # it is (the installer keeps the service such a directory had when it moves to another product's cloud).

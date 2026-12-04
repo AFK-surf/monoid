@@ -1,6 +1,6 @@
 // Every way the app asks each topic, and a rig holding the workspace of real size (real-size.ts) as the app holds it:
-// what topic-bytes.test.ts weighs, and what real-size-app.test.ts writes for the app's sweep of its screens at that
-// size (apps/mbui/src/sfrealsize).
+// what topic-bytes.test.ts weighs, and what the app's sweep of its screens at that size was given (pion/app's
+// sfrealsize keeps it).
 import { Effect } from "effect";
 import { Changelog } from "../src/changelog.ts";
 import { Choose } from "../src/choose.ts";
@@ -464,7 +464,7 @@ let lastBase = 0;
 /// made, as the sync would on what its station or the cloud said (what it sets, what the sync sets; where a change goes
 /// through the core's own code, that code: log-lines.ts `logged`, notices.ts `changed`, devices.ts `heard`); then `ms`
 /// of the clock pass (1 s). `long`: done again with the chat's six pages loaded. Each on a rig of its own, so what it
-/// sends is what changed from the values sent whole (real-size-app.test.ts writes it for the app as that).
+/// sends is what changed from the values sent whole.
 /// What changes one item of a station's list is told by that item's key, as the sync takes the station's event
 /// (`listTold`): a chat's row as a list its station makes is written (every station since build 7143, sync.ts `#made`,
 /// one row by its key at its place), a thread as its `thread` event puts it, a session as its `session` event; never the

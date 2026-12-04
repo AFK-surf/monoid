@@ -848,7 +848,8 @@ test "sfreplay_p1: settings progressPrefs nested sub check & profiles canBatchSh
   let st_match = sf_sub_val(core, 501L, "settings", [("scope", base_codec::json_str("ws-1"))])
   sf_expect_int(st_match, "progressMinutes", 30)
   sf_expect_str(st_match, "progressStrength", "remind")
-  sf_expect_int(st_match, "progressSeq", 4)
+  // (`progressSeq` is this run's publication of the choice, `views/progress.ts` `#seq`, never its `rev`: none here yet)
+  sf_expect_int(st_match, "progressSeq", 1)
 
   // Another person's `progressPrefs` (`sub != viewer_sub`) MUST fall back to PROGRESS_DEFAULT
   // (account DB remains immutably bound to `sub-alice`).

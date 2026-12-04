@@ -1,5 +1,5 @@
 #!/bin/sh
-# The Mac app's two feeds for its zip (scripts/release.sh desktop; apps/mbui/scripts/handoff.sh tries them): mbui's own
+# The Mac app's two feeds for its zip (scripts/release.sh desktop): mbui's own
 # updater's, an AppRelease (versionCode, versionName, its file under /releases/, sha256, size: what the core's
 # app.update reads), and electron-updater's (version, the file's sha512 and size, as electron-builder writes it), which
 # moves an installed Electron app over to it.

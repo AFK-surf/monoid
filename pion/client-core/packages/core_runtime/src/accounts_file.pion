@@ -138,13 +138,36 @@ fn filter_rejected_tuples_from_doc(
   }
 }
 
-fn read_accounts_file_sync(dir : String) -> Array[AccountInfo] {
+/// `<dir>/accounts` as a start reads it (`accounts.ts` `load`): the accounts it holds, none there, or not read (its file
+/// there and not readable, or not JSON), which is never taken as none.
+enum AccountsRead {
+  Found(Array[AccountInfo])
+  Absent
+  ReadError(String)
+}
+
+fn read_accounts_file_sync(dir : String) -> AccountsRead {
   match read_accounts_file_state(dir) {
-    sync::HostStorageRead::Found(j) => parse_stored_accounts(j)
-    sync::HostStorageRead::Absent => []
-    sync::HostStorageRead::ReadError(reason) => {
-      log_runtime_warn("startup accounts read failed (" + reason + "); staying fail-closed unauthenticated")
-      []
+    sync::HostStorageRead::Found(j) => AccountsRead::Found(parse_stored_accounts(j))
+    sync::HostStorageRead::Absent => AccountsRead::Absent
+    sync::HostStorageRead::ReadError(reason) => AccountsRead::ReadError(reason)
+  }
+}
+
+/// What a start goes on with: the accounts read, and whether they are still to be read (`accounts.isUnloaded()`: the
+/// data directory not synced, or `<dir>/accounts` not read), so nothing is decided of them meanwhile (the owners kept
+/// in `device/choice` among it, `keep_runtime_workspace_owners`) and they are read again (`start_startup_dir_sync_retry`).
+fn startup_accounts(dir_synced : Bool, read : () -> AccountsRead) -> (Array[AccountInfo], Bool) {
+  if !dir_synced {
+    log_runtime_warn("startup data_dir fsync failed; staying fail-closed unauthenticated with backoff retry")
+    return ([], true)
+  }
+  match read() {
+    AccountsRead::Found(accounts) => (accounts, false)
+    AccountsRead::Absent => ([], false)
+    AccountsRead::ReadError(reason) => {
+      log_runtime_warn("startup accounts read failed (" + reason + "); staying fail-closed unauthenticated, read again with backoff")
+      ([], true)
     }
   }
 }

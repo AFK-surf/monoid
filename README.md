@@ -90,20 +90,19 @@ Free for now. Agents use your own subscriptions or API keys.
 
 - **Station (`station/`).** TypeScript on bundled Node with prebuilt native parts (Rust launcher, runner, mesh, and screen, plus Swift Helper on macOS) and a MoonBit reader/builder. It keeps agent sessions alive across restarts, connects outbound to Slack, Feishu, and Comma, and stores chats in local SQLite. Nothing reaches a station from outside except over the encrypted iroh mesh.
 - **Workspace and cloud (`cloud/`).** A workspace groups people and stations. The cloud (Cloudflare Workers or self-hosted `workerd`) is the account system and nothing else: accounts, workspaces, member credentials, station registry, and encrypted relays. Chat content never passes through its database.
-- **Clients (`apps/mbui/`, `client/core-ts/`).** One cross-platform app for Android, iOS, macOS, Windows, Linux, and the web, built in MoonBit on `libs/ui` (`ui.monoid`). Every client shares the TypeScript client core (`client/core-ts/`), which caches workspace state locally and syncs with stations over the mesh.
+- **Clients (`pion/app/`, `pion/ui/`, `client/core-ts/`).** One cross-platform app for Android, iOS, macOS, Windows, Linux, and the web, written in Pion on `AFK-surf/invar`. Every client shares the TypeScript client core (`client/core-ts/`), which caches workspace state locally and syncs with stations over the mesh.
 
 ## Repository
 
 | Path | Contents |
 | --- | --- |
 | `station/` | Station daemon (agent runtimes, Slack/Feishu/Comma, jobs, files, screens, vault), native parts (`station/native/`), Pion reader (`pion/station/`), and Docker setup (`station/docker/`) |
-| `client/` | Shared client core (`core-ts/`), Rust native shell (`shell/`), browser iroh (`iroh-wasm/`), and translations (`i18n/`) |
-| `apps/mbui/` | Cross-platform app (Android, iOS, macOS, Windows, Linux, web) built on `libs/ui` ([README](apps/mbui/README.md)) |
+| `client/` | Shared client core (`core-ts/`), its Hermes host (`hermes-host/`), Rust native shell (`shell/`), browser iroh (`iroh-wasm/`), and translations (`i18n/`) |
 | `apps/extension/` | Chrome and Edge extension to send browser pages, links, and selections to a chat ([README](apps/extension/README.md)) |
-| `libs/` | `ui` (mbui framework and component library), `comma-ui`, `base` (MoonBit base), `client-core`, and `mesh-transport` |
-| `pion/` | Active Pion migration workspaces (`app`, `station`, `ui`, `client-core`, `rules`, `base`, `tools`) |
-| `web/` | Web host for the mbui app plus sign-in, share, preview, and admin pages |
-| `website/` | Official sites: [monoid.build](https://monoid.build) and [ui.monoid.build](https://ui.monoid.build) |
+| `libs/` | `base` (MoonBit base), `client-core`, and `mesh-transport` |
+| `pion/` | Pion workspaces: the cross-platform app (`app`, Android, iOS, macOS, Windows, Linux, web) and its component library (`ui`), `station`, `client-core`, `rules`, `base`, `tools` |
+| `web/` | Web host for the app plus sign-in, share, preview, and admin pages |
+| `website/` | Official site: [monoid.build](https://monoid.build) |
 | `cloud/` | Accounts, workspaces, relays, releases on Cloudflare Workers, and [self-hosted `workerd`](cloud/selfhost/README.md) |
 | `rules/` | Shared lock and vault verification rules for station, cloud, and core (MoonBit compiled to JS, plus Tamarin protocol model) |
 | `shared/` | Shared TypeScript modules (locks, deltas, release signing, rules runtime) |

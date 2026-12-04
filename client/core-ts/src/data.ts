@@ -2367,6 +2367,13 @@ export class Data {
     return this.of(station)?.overviewRow(station);
   }
 
+  /// A station's active cloud origin (`mesh.origin` when not `removed`, account.ts overviewOrigin), kept apart so
+  /// readers like `lockView` do not re-run on chat/count overview ticks.
+  overviewOrigin(station: string): unknown {
+    this.#readQuery({ topic: "$overview-origin", station });
+    return this.of(station)?.overviewOrigin(station);
+  }
+
   /// What a chat's page reads of a station's overview (account.ts overviewChat, schema.ts OVERVIEW_CHAT), kept beside
   /// it: read in a computed, it is made again only as that changes, not with the rest of the overview. Where the
   /// overview is shown with what is being done to it here (overlaid), made of that, anew.

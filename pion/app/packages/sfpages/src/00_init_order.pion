@@ -6,7 +6,7 @@
 // source_commit: 15051b8ee7240f4589d0692dd0edc599456b0bf2
 // api_map_sha256: 5353ca3b09bc2d76765310b5aa04e253d1d8a1c44dfc9e7dcc0cf6f2b2b5599c
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
-// abi-sha256: 1a18b7943b460acb63edbcd2f6e83bb3edd47d1685aeb08ecfb083d0286a679f
+// abi-sha256: 4bc6caaa080e61d3788d65a42784ba35b0dbbf6986558a41d2912c0fa210d2fc
 
 import "mbt_compat"
 import "motion"
@@ -665,7 +665,10 @@ let lane_count_look : ui::TextStyle = ui::text_style(size=.Meta, color=.Muted, w
 // origin: changelog.mbt:8:1:42:64
 let news_gone : signals::Signal[Option[mbt_compat::MbtJson]] = signals::signal(Option::None)
 
-// origin: changelog.mbt:34:1:29:29
+// origin: changelog.mbt:13:1:48:48
+let monoid_hint_gone : signals::Signal[Bool] = signals::signal(false)
+
+// origin: changelog.mbt:40:1:29:29
 let news_lines_most : Int = 3
 
 // origin: changelog_node.mbt:17:1:28:28
@@ -4880,64 +4883,64 @@ let pf_first_offline : ui::TextStyle = ui::text_style(size=.Meta, leading=.L6, c
 // origin: news_node.mbt:156:1:40:40
 let stale_build_progress : ui::Style = ui::css("w=Full pt=S1_5")
 
-// origin: news_node.mbt:160:1:35:35
+// origin: news_node.mbt:271:1:35:35
 let restart_preview_limit : Int = 3
 
-// origin: news_node.mbt:373:1:37:37
+// origin: news_node.mbt:484:1:37:37
 let restart_card_room : ui::Style = ui::css("w=Full pt=S1 pb=S2_5")
 
-// origin: news_node.mbt:377:1:40:40
+// origin: news_node.mbt:488:1:40:40
 let restart_card_surface : ui::Style = ui::css("w=Full gap=S2_5")
 
-// origin: news_node.mbt:381:1:37:37
+// origin: news_node.mbt:492:1:37:37
 let restart_card_body : ui::Style = ui::css("w=Full px=S4 pt=S3_5 gap=S1_5")
 
-// origin: news_node.mbt:385:1:37:37
+// origin: news_node.mbt:496:1:37:37
 let restart_card_full : ui::Style = ui::css("w=Full")
 
-// origin: news_node.mbt:389:1:36:36
+// origin: news_node.mbt:500:1:36:36
 let restart_card_top : ui::Style = ui::css("row w=Full gap=S1_5 align=AStart")
 
-// origin: news_node.mbt:393:1:40:40
+// origin: news_node.mbt:504:1:40:40
 let restart_card_dot_box : ui::Style = ui::css("align=ACenter justify=JCenter")
 
-// origin: news_node.mbt:397:1:36:36
+// origin: news_node.mbt:508:1:36:36
 let restart_card_dot : ui::Style = ui::style(w=sf::attention_dot, h=sf::attention_dot, radius=ui::Radius::Full)
 
-// origin: news_node.mbt:401:1:44:44
+// origin: news_node.mbt:512:1:44:44
 let restart_card_station : ui::TextStyle = ui::text_style(size=.Ui, weight=.Semibold, color=.Fg, leading=.L5, wrap=false, max_lines=1, w=.Cut)
 
-// origin: news_node.mbt:405:1:44:44
+// origin: news_node.mbt:516:1:44:44
 let restart_card_summary_row : ui::Style = ui::css("row w=Full gap=S1_5 align=AStart")
 
-// origin: news_node.mbt:409:1:44:44
+// origin: news_node.mbt:520:1:44:44
 let restart_card_summary : ui::TextStyle = ui::text_style(size=.Meta, color=.Muted, leading=.L5, w=sf::grow)
 
-// origin: news_node.mbt:413:1:48:48
+// origin: news_node.mbt:524:1:48:48
 let restart_card_summary_lit : ui::TextStyle = ui::text_style(size=.Meta, color=.Fg, leading=.L5, w=sf::grow)
 
-// origin: news_node.mbt:417:1:51:51
+// origin: news_node.mbt:528:1:51:51
 let restart_card_summary_static : ui::TextStyle = ui::text_style(size=.Meta, color=.Muted, leading=.L5, w=ui::Len::Full)
 
-// origin: news_node.mbt:421:1:37:37
+// origin: news_node.mbt:532:1:37:37
 let restart_card_chev : ui::Style = ui::css("align=ACenter justify=JCenter")
 
-// origin: news_node.mbt:425:1:37:37
+// origin: news_node.mbt:536:1:37:37
 let restart_card_list : ui::Style = ui::css("w=Full gap=S0_5")
 
-// origin: news_node.mbt:429:1:41:41
+// origin: news_node.mbt:540:1:41:41
 let restart_card_item_row : ui::Style = ui::css("row w=Full py=S0_5 align=ACenter")
 
-// origin: news_node.mbt:433:1:41:41
+// origin: news_node.mbt:544:1:41:41
 let restart_card_item : ui::TextStyle = ui::text_style(size=.Meta, color=.Muted, leading=.L5, wrap=false, max_lines=1, w=.Cut)
 
-// origin: news_node.mbt:437:1:45:45
+// origin: news_node.mbt:548:1:45:45
 let restart_card_item_lit : ui::TextStyle = ui::text_style(size=.Meta, color=.Fg, leading=.L5, wrap=false, max_lines=1, w=.Cut)
 
-// origin: news_node.mbt:441:1:41:41
+// origin: news_node.mbt:552:1:41:41
 let restart_card_more : ui::TextStyle = ui::text_style(size=.Caption, color=.Muted, leading=.L4_75, w=ui::Len::Full)
 
-// origin: news_node.mbt:445:1:37:37
+// origin: news_node.mbt:556:1:37:37
 let restart_card_foot : ui::Style = ui::css("row w=Full gap=S2 align=ACenter")
 
 // origin: notifications.mbt:16:1:36:36
@@ -6869,64 +6872,64 @@ let found_last_step : Int = 12
 // origin: search_marks.mbt:13:5:34:34
 pub let found_draw_ms : Double = sf::strokes_ms(found_last_step)
 
-// origin: security.mbt:426:1:28:28
+// origin: security.mbt:430:1:28:28
 let upgrade_key : String = "upgrade/"
 
-// origin: security.mbt:541:1:28:28
+// origin: security.mbt:545:1:28:28
 let pending_key : String = "pending/"
 
-// origin: security.mbt:793:1:25:25
+// origin: security.mbt:825:1:25:25
 let mine_key : String = "mine/"
 
-// origin: security.mbt:796:1:27:27
+// origin: security.mbt:828:1:27:27
 let member_key : String = "member/"
 
-// origin: security.mbt:799:1:28:28
+// origin: security.mbt:831:1:28:28
 let station_key : String = "station/"
 
-// origin: security.mbt:1341:1:25:25
+// origin: security.mbt:1373:1:25:25
 let sec_spin : Double = 14.0
 
-// origin: security.mbt:1345:1:32:32
+// origin: security.mbt:1377:1:32:32
 let sec_actions_gap : Double = 10.0
 
-// origin: security.mbt:1348:1:34:34
+// origin: security.mbt:1380:1:34:34
 let sec_open_foot_gap : Double = 12.0
 
-// origin: security.mbt:1353:1:33:33
+// origin: security.mbt:1385:1:33:33
 let sec_state : ui::TextStyle = ui::text_style(size=.Body, leading=.L7, weight=.Medium, color=.Fg, wrap=false)
 
-// origin: security.mbt:1359:1:39:39
+// origin: security.mbt:1391:1:39:39
 let sec_state_lines : ui::TextStyle = sec_state.then(sf::in_lines)
 
-// origin: security.mbt:1363:1:38:38
+// origin: security.mbt:1395:1:38:38
 let sec_state_meta : ui::TextStyle = ui::text_style(size=.Meta, leading=.L6, color=.Muted, w=ui::Len::Full)
 
-// origin: security.mbt:1367:1:32:32
+// origin: security.mbt:1399:1:32:32
 let sec_note : ui::TextStyle = ui::text_style(size=.Meta, leading=.L5, color=.Muted, w=ui::Len::Full)
 
-// origin: security.mbt:1371:1:31:31
+// origin: security.mbt:1403:1:31:31
 let sec_actions : ui::Style = ui::css("row gap=S2_5 align=ACenter")
 
-// origin: security.mbt:1375:1:29:29
+// origin: security.mbt:1407:1:29:29
 let sec_rows_gap : Double = 12.0
 
-// origin: security.mbt:1380:1:40:40
+// origin: security.mbt:1412:1:40:40
 let sec_station_lead_row : ui::Style = ui::css("row gap=S2 align=ACenter")
 
-// origin: security.mbt:1385:1:32:32
+// origin: security.mbt:1417:1:32:32
 let sec_said : ui::TextStyle = sf::card_muted
 
-// origin: security.mbt:1390:1:37:37
+// origin: security.mbt:1422:1:37:37
 let sec_note_line : ui::TextStyle = ui::text_style(size=.Meta, leading=.L5, color=.Muted)
 
-// origin: security.mbt:1394:1:42:42
+// origin: security.mbt:1426:1:42:42
 let sec_open_foot_note : ui::TextStyle = ui::text_style(size=.Meta, leading=.L5, color=.Muted)
 
-// origin: security.mbt:1399:1:39:39
+// origin: security.mbt:1431:1:39:39
 let lock_devices_carded : ui::Style = ui::css("w=Full align=AStart")
 
-// origin: security.mbt:1404:1:37:37
+// origin: security.mbt:1436:1:37:37
 let lock_devices_rows : ui::Style = ui::css("gap=S3")
 
 // origin: selection_intent_node.mbt:254:1:33:33
@@ -14483,7 +14486,7 @@ let terminal_asked : mbt_compat::Ref[String] = mbt_compat::ref_new("")
 // origin-probes: mbt_val_set_probe=170:20,171:20
 let __mbt_init_terminal_view_node_mbt_1 : Unit = {
   ui::on_reset(fn() {
-    { let __mbt_mit_14467 = mbt_compat::ordered_map_iter_lazy(terminal_sessions); while true { match (__mbt_mit_14467.next)() { Some((_, sess)) => {
+    { let __mbt_mit_14470 = mbt_compat::ordered_map_iter_lazy(terminal_sessions); while true { match (__mbt_mit_14470.next)() { Some((_, sess)) => {
       sess.close()
     }, None => break } } }
     terminal_sessions.clear()

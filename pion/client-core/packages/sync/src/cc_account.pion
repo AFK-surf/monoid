@@ -186,6 +186,8 @@ pub fn ClientCore::clear_account_scoped_runtime_state(self : ClientCore) -> Unit
   self.other_presets_held.clear()
   self.stars_held.clear()
   self.board_drafts_held.clear()
+  // (the drafts' files going up are the account's: the next one's are asked anew)
+  self.board_going.clear()
   // (what was chosen, drafted, borrowed or checked is the account's; the device's own records stay)
   self.choose.clear()
   self.forms.clear()

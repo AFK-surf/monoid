@@ -3,6 +3,9 @@
 
 pub fn catalog_entries_2(key : String) -> Option[LangEntries] {
   match key {
+    "core-views.rates.offline" => Some(LangEntries::{ zh: CatalogEntry::Plain("{n} 台 station 未连接，未计入合计。"), zh_tw: CatalogEntry::Plain("{n} 台 station 未連線，未計入合計。"), en: CatalogEntry::Plain("{n} stations are disconnected and excluded from the total."), ja: CatalogEntry::Plain("{n} 台の station が未接続のため、合計に含まれていません。"), ko: CatalogEntry::Plain("{n}대의 station이 연결되지 않아 합계에서 제외되었습니다.") })
+    "core-views.rates.title" => Some(LangEntries::{ zh: CatalogEntry::Plain("实时输出速度"), zh_tw: CatalogEntry::Plain("即時輸出速度"), en: CatalogEntry::Plain("Live output speed"), ja: CatalogEntry::Plain("リアルタイム出力速度"), ko: CatalogEntry::Plain("실시간 출력 속도") })
+    "core-views.rates.unavailable" => Some(LangEntries::{ zh: CatalogEntry::Plain("暂时无法读取输出速度"), zh_tw: CatalogEntry::Plain("暫時無法讀取輸出速度"), en: CatalogEntry::Plain("Output speed is unavailable right now"), ja: CatalogEntry::Plain("現在、出力速度を取得できません"), ko: CatalogEntry::Plain("현재 출력 속도를 불러올 수 없습니다") })
     "core-views.rates.untitled" => Some(LangEntries::{ zh: CatalogEntry::Plain("未命名的对话"), zh_tw: CatalogEntry::Plain("未命名的對話"), en: CatalogEntry::Plain("Untitled chat"), ja: CatalogEntry::Plain("無題のチャット"), ko: CatalogEntry::Plain("제목 없는 대화") })
     "core-views.rates.value" => Some(LangEntries::{ zh: CatalogEntry::Plain("≈ {n} token/s"), zh_tw: CatalogEntry::Plain("≈ {n} token/s"), en: CatalogEntry::Plain("≈ {n} token/s"), ja: CatalogEntry::Plain("≈ {n} token/s"), ko: CatalogEntry::Plain("≈ {n} token/s") })
     "core-views.screen.agent" => Some(LangEntries::{ zh: CatalogEntry::Plain("Agent「{title}」"), zh_tw: CatalogEntry::Plain("Agent「{title}」"), en: CatalogEntry::Plain("Agent “{title}”"), ja: CatalogEntry::Plain("Agent「{title}」"), ko: CatalogEntry::Plain("Agent “{title}”") })
@@ -1400,9 +1403,6 @@ pub fn catalog_entries_2(key : String) -> Option[LangEntries] {
     "web-main.keymap.chat.latest" => Some(LangEntries::{ zh: CatalogEntry::Plain("跳到最新"), zh_tw: CatalogEntry::Plain("跳到最新"), en: CatalogEntry::Plain("Jump to latest"), ja: CatalogEntry::Plain("最新へ移動"), ko: CatalogEntry::Plain("최신 메시지로 이동") })
     "web-main.keymap.chat.new" => Some(LangEntries::{ zh: CatalogEntry::Plain("新建对话"), zh_tw: CatalogEntry::Plain("新增對話"), en: CatalogEntry::Plain("New chat"), ja: CatalogEntry::Plain("新規チャット"), ko: CatalogEntry::Plain("새 대화") })
     "web-main.keymap.chat.next" => Some(LangEntries::{ zh: CatalogEntry::Plain("下一个对话"), zh_tw: CatalogEntry::Plain("下一個對話"), en: CatalogEntry::Plain("Next chat"), ja: CatalogEntry::Plain("次のチャット"), ko: CatalogEntry::Plain("다음 대화") })
-    "web-main.keymap.chat.outline" => Some(LangEntries::{ zh: CatalogEntry::Plain("目录"), zh_tw: CatalogEntry::Plain("目錄"), en: CatalogEntry::Plain("Outline"), ja: CatalogEntry::Plain("目次"), ko: CatalogEntry::Plain("목차") })
-    "web-main.keymap.chat.prev" => Some(LangEntries::{ zh: CatalogEntry::Plain("上一个对话"), zh_tw: CatalogEntry::Plain("上一個對話"), en: CatalogEntry::Plain("Previous chat"), ja: CatalogEntry::Plain("前のチャット"), ko: CatalogEntry::Plain("이전 대화") })
-    "web-main.keymap.chat.said.next" => Some(LangEntries::{ zh: CatalogEntry::Plain("下一条发言"), zh_tw: CatalogEntry::Plain("下一則發言"), en: CatalogEntry::Plain("Next message from a person"), ja: CatalogEntry::Plain("次の発言"), ko: CatalogEntry::Plain("다음 사용자 메시지") })
     _ => catalog_entries_3(key)
   }
 }

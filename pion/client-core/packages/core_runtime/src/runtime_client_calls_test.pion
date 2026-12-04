@@ -604,8 +604,10 @@ test "runtime client calls: device/choice that could not be read is never writte
   // read again: what it holds kept, the owners written beside it
   reply_storage(h, "device/choice", Some("{\"last\":\"kept\",\"workspaceOwners\":{\"01ZX5ZZKBKACTAV9WEVGEMMVRZ\":\"u-z\"}}".to_bytes()))
   rcc_must(sess.core.device_choice_read(), "read now")
-  rcc_must(saved.length() == 1, "written once: " + saved.length().to_string())
-  let doc = saved[0]
+  // (what this run changed meanwhile written back over it, then the owners as decided now: `#applyLoadedTable`, then
+  // `recomputeOwners`)
+  rcc_must(saved.length() == 2, "written back, then with the owners: " + saved.length().to_string())
+  let doc = saved[1]
   let last = match base_codec::json_get(doc, "last") {
     Some(base_codec::Json::Str(v)) => v
     _ => ""
@@ -632,4 +634,101 @@ test "runtime client calls: while the accounts are not read (the data directory 
   sess.startup_sync_pending = false
   sess.core.set_device_choice(base_codec::json_obj([]))
   rcc_must(sess.core.workspace_owner(IT_WS1) == Some("u-a"), "every account read: A's")
+}
+
+test "B1a R7 P2-1: <dir>/accounts there and not read is none of the accounts read: the start waits on it, never takes it as signed out" {
+  // (a file that is there and no JSON is a read error, never no accounts)
+  let bad = "{not json".to_bytes()
+  pion_rt_test_accounts_set(bytes_data_ptr(bad), bad.length().to_int64())
+  match read_accounts_file_sync("d") {
+    AccountsRead::ReadError(_) => ()
+    _ => rcc_must(false, "a file not read is a read error")
+  }
+  let asked : Array[Bool] = []
+  let (none_synced, unsynced) = startup_accounts(false, fn() -> AccountsRead {
+    asked.push(true)
+    AccountsRead::Absent
+  })
+  rcc_must(none_synced.length() == 0 && unsynced && asked.length() == 0, "a directory not synced: not read, still to be read")
+  let (none_read, unread) = startup_accounts(true, fn() -> AccountsRead { AccountsRead::ReadError("EIO") })
+  rcc_must(none_read.length() == 0 && unread, "a read error: still to be read")
+  let (none_there, absent_unread) = startup_accounts(true, fn() -> AccountsRead { AccountsRead::Absent })
+  rcc_must(none_there.length() == 0 && !absent_unread, "none there: read, signed out")
+  let good = "[]".to_bytes()
+  pion_rt_test_accounts_set(bytes_data_ptr(good), good.length().to_int64())
+}
+
+test "B1a R7 P2-1: while <dir>/accounts is not read the owners kept are never written; read again at last, decided then" {
+  let h = Harness::new()
+  let sess = signed_in_session(h)
+  read_me(h, sess)
+  answer_me(h, [IT_WS1])
+  answer_workspace(h, IT_WS1, [])
+  let saved : Array[base_codec::Json] = []
+  wire_device_choice(sess.core, StorageRead::Found(base_codec::json_obj([("last", base_codec::json_str("kept")), ("workspaceOwners", base_codec::json_obj([(IT_WS1, base_codec::json_str("u-a")), (IT_WS2, base_codec::json_str("u-b"))]))])), fn(doc : base_codec::Json) -> Result[Unit, String] {
+    saved.push(doc)
+    Ok(())
+  })
+  // (as a start whose directory synced but whose accounts could not be read leaves it: signed out, still to read them)
+  runtime_switch_to_unauth_memory_db(sess)
+  let bad = "{not json".to_bytes()
+  pion_rt_test_accounts_set(bytes_data_ptr(bad), bad.length().to_int64())
+  let (_, unread) = startup_accounts(true, fn() -> AccountsRead { read_accounts_file_sync(sess.dir) })
+  sess.startup_sync_pending = unread
+  keep_runtime_workspace_owners(sess)
+  let _ = reconcile_station_autodial(sess)
+  rcc_must(saved.length() == 0, "nothing written while the accounts are not read: " + saved.length().to_string())
+  rcc_must(sess.core.kept_workspace_owner(IT_WS1) == Some("u-a") && sess.core.kept_workspace_owner(IT_WS2) == Some("u-b"), "never cleared to {}")
+  // still not read: tried again, nothing written
+  start_startup_dir_sync_retry(sess)
+  h.rt.advance(100)
+  rgn_settle(h, sess)
+  rcc_must(saved.length() == 0 && sess.startup_sync_pending, "a read failing again writes nothing")
+  // read at last, none there: the owners decided now, the other fields kept
+  let dname = "d".to_bytes()
+  let _ = pion_core_accounts_remove_atomic(bytes_data_ptr(dname), 1L)
+  h.rt.advance(400)
+  rgn_settle(h, sess)
+  rcc_must(!sess.startup_sync_pending, "read")
+  rcc_must(saved.length() == 1, "written once, as decided now: " + saved.length().to_string())
+  rcc_must(base_codec::json_stringify(saved[0]).contains("\"last\":\"kept\""), "its other fields kept: " + base_codec::json_stringify(saved[0]))
+}
+
+test "B1a R7 P2-2: pick.defaultTui while device/choice is unread writes nothing; read again, the new value goes over the disk's, its other fields kept" {
+  let h = Harness::new()
+  let sess = signed_in_session(h)
+  read_me(h, sess)
+  answer_me(h, [IT_WS1])
+  answer_workspace(h, IT_WS1, [])
+  let saved : Array[base_codec::Json] = []
+  wire_device_choice(sess.core, StorageRead::ReadError("busy"), fn(doc : base_codec::Json) -> Result[Unit, String] {
+    saved.push(doc)
+    Ok(())
+  })
+  send(h, sess, "{\"id\":71,\"call\":\"pick.defaultTui\",\"params\":{\"tui\":true}}")
+  rcc_must(saved.length() == 0, "nothing written over device/choice not read: " + saved.length().to_string())
+  rcc_must(base_codec::json_stringify(sess.core.choose.device).contains("\"defaultTui\":true"), "held in this run")
+  try_hydrate_device_choice(sess)
+  let _ = h.rt.run_ready()
+  reply_storage(h, "device/choice", Some("{\"defaultTui\":false,\"last\":\"kept\",\"scope:x\":\"st\"}".to_bytes()))
+  rcc_must(sess.core.device_choice_read(), "read now")
+  rcc_must(saved.length() >= 1, "written back once read")
+  let doc = base_codec::json_stringify(saved[saved.length() - 1])
+  rcc_must(doc.contains("\"defaultTui\":true") && doc.contains("\"last\":\"kept\"") && doc.contains("\"scope:x\":\"st\""), "this run's value over the disk's, its other fields kept: " + doc)
+}
+
+test "B1a R7 P2-2: device/choice found absent on its read again takes this run's changes whole" {
+  let h = Harness::new()
+  let sess = signed_in_session(h)
+  let saved : Array[base_codec::Json] = []
+  wire_device_choice(sess.core, StorageRead::ReadError("busy"), fn(doc : base_codec::Json) -> Result[Unit, String] {
+    saved.push(doc)
+    Ok(())
+  })
+  send(h, sess, "{\"id\":72,\"call\":\"pick.defaultTui\",\"params\":{\"tui\":true}}")
+  rcc_must(saved.length() == 0, "nothing written before")
+  try_hydrate_device_choice(sess)
+  let _ = h.rt.run_ready()
+  reply_storage(h, "device/choice", None)
+  rcc_must(saved.length() >= 1 && base_codec::json_stringify(saved[0]).contains("\"defaultTui\":true"), "written as this run holds it")
 }

@@ -720,8 +720,8 @@ if "$BIN" stage-slot --root "$T18/root" --state-dir "$T18/state" --build 1502 --
 fi
 echo "E2E 4q PASS: stage-slot + launch-slot --wait-pid happy commit, GC, rollback, and quarantine verified"
 
-if [ "$(uname -s)" = "Linux" ] && [ -f "$ROOT/apps/mbui/linux/install.sh" ]; then
-  echo "=== [4r] Linux E2E: apps/mbui/linux/install.sh rollbackable legacy migration -> immutable slots -> rollback + quarantine + reinstall ==="
+if [ "$(uname -s)" = "Linux" ] && [ -f "$ROOT/pion/app/linux/install.sh" ]; then
+  echo "=== [4r] Linux E2E: pion/app/linux/install.sh rollbackable legacy migration -> immutable slots -> rollback + quarantine + reinstall ==="
   T19="$work/e2e-linux-install"
   XDG_TEST="$T19/xdg"
   mkdir -p "$XDG_TEST/fail.still.mbui/app" "$T19/pkg200" "$T19/pkg201" "$T19/pkg202"
@@ -732,7 +732,7 @@ if [ "$(uname -s)" = "Linux" ] && [ -f "$ROOT/apps/mbui/linux/install.sh" ]; the
 
   make_linux_pkg() {
     dir="$1"; ver="$2"; body="$3"
-    cp "$ROOT/apps/mbui/linux/install.sh" "$dir/install.sh"
+    cp "$ROOT/pion/app/linux/install.sh" "$dir/install.sh"
     cp "$BIN" "$dir/stillfail-updater"
     chmod +x "$dir/install.sh" "$dir/stillfail-updater"
     printf '%s\n' "$body" > "$dir/stillfail"

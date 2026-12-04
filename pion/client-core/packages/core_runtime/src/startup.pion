@@ -47,13 +47,8 @@ fn start_runtime(dir : String, origin : String, beta : Bool = false) -> Int {
   // reading `<dir>/accounts` so any prior `-2` rename/unlink is durable before any token is used.
   // If `<dir>` cannot be fsynced transiently, stay fail-closed in `:memory:` and arm an in-instance
   // exponential-backoff retry fiber until `sync_accounts_dir` succeeds.
-  let startup_dir_sync_ok = sync_accounts_dir(dir) == 0
-  let accounts = if startup_dir_sync_ok {
-    read_accounts_file_sync(dir)
-  } else {
-    log_runtime_warn("startup data_dir fsync failed; staying fail-closed unauthenticated with backoff retry")
-    []
-  }
+  // (`<dir>/accounts` there and not read is no account: nothing decided of the accounts until it is read again)
+  let (accounts, accounts_unread) = startup_accounts(sync_accounts_dir(dir) == 0, fn() -> AccountsRead { read_accounts_file_sync(dir) })
   let prefs_map = read_device_prefs_map(sh)
   // Account-owned DB lifecycle (Invariant 1):
   // - Single persisted source of truth is `<dir>/accounts` under exclusive `<dir>/.core.lock`.
@@ -148,7 +143,7 @@ fn start_runtime(dir : String, origin : String, beta : Bool = false) -> Int {
     cloud_opt,
     origin,
     device_conn_seq,
-    !startup_dir_sync_ok,
+    accounts_unread,
   )
   wire_core_session_hooks(sess)
   // (every other account signed in here has its database opened beside the one mounted, `data.ts` `open`)
@@ -594,6 +589,14 @@ fn cancel_startup_dir_sync_retry(sess : RuntimeSession) -> Unit {
   sess.startup_sync_fiber = None
 }
 
+/// The accounts read again at last and none there: read, so the owners kept are decided now (`recomputeOwners`).
+fn startup_accounts_none(sess : RuntimeSession, fk : (effect::Exit[Unit]) -> Unit) -> Unit {
+  sess.startup_sync_pending = false
+  sess.startup_sync_fiber = None
+  keep_runtime_workspace_owners(sess)
+  fk(effect::Exit::Succeeded(()))
+}
+
 fn startup_dir_sync_retry_step(
   sess : RuntimeSession,
   start_account_gen : Int64,
@@ -628,9 +631,7 @@ fn startup_dir_sync_retry_step(
     let raw_doc = match read_accounts_file_state(sess.dir) {
       sync::HostStorageRead::Found(j) => filter_rejected_tuples_from_doc(sess.rejected_tuples_in_memory, j)
       sync::HostStorageRead::Absent => {
-        sess.startup_sync_pending = false
-        sess.startup_sync_fiber = None
-        fk(effect::Exit::Succeeded(()))
+        startup_accounts_none(sess, fk)
         return
       }
       sync::HostStorageRead::ReadError(_) => {
@@ -640,9 +641,7 @@ fn startup_dir_sync_retry_step(
     }
     let recovered = parse_stored_accounts(raw_doc)
     if recovered.length() == 0 {
-      sess.startup_sync_pending = false
-      sess.startup_sync_fiber = None
-      fk(effect::Exit::Succeeded(()))
+      startup_accounts_none(sess, fk)
       return
     }
     let a0 = recovered[0]
@@ -672,9 +671,7 @@ fn startup_dir_sync_retry_step(
         sync::HostStorageRead::Found(j) => filter_rejected_tuples_from_doc(sess.rejected_tuples_in_memory, j)
         sync::HostStorageRead::Absent => {
           release_staged_db(sess, staged_opt)
-          sess.startup_sync_pending = false
-          sess.startup_sync_fiber = None
-          fk(effect::Exit::Succeeded(()))
+          startup_accounts_none(sess, fk)
           return
         }
         sync::HostStorageRead::ReadError(_) => {
@@ -686,9 +683,7 @@ fn startup_dir_sync_retry_step(
       let rechecked = parse_stored_accounts(rechecked_doc)
       if rechecked.length() == 0 {
         release_staged_db(sess, staged_opt)
-        sess.startup_sync_pending = false
-        sess.startup_sync_fiber = None
-        fk(effect::Exit::Succeeded(()))
+        startup_accounts_none(sess, fk)
         return
       }
       let r0 = rechecked[0]

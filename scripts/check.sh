@@ -295,8 +295,8 @@ TS
 core_station='^station/test/fake-control-plane\.ts$|^station/src/(api/(admin|request|oldest|routes/(presets|stars|board|vault))|cloud/(state|key|vault-lock)|mesh/(credential|device-builds|serve|leaf|enrollment-door|scope-sync)|ops/fibers|sessions/(presets|board-drafts)|vault/(crypto|store))\.ts$|^shared/(lock|moved-from|release-keys|rules-runtime|station-busy|tofu-form)\.ts$|^station/test/lock-(chains|fork-choice-model|fork-pool|moved-world|oracle|roster-model|roster4-model|world-sim)\.ts$'
 # The core's tests read these (core_test_paths: scripts/plan.sh reads it from this line for CI's check-core; one line,
 # in single quotes) and are remembered by these (core_test_inputs).
-core_test_paths='^station/test/fake-control-plane\.ts$|^client/core-ts/|^client/i18n/|^web/src/core/|^web/public/avatars/|^station/native/mesh/|^station/src/(api/(admin|request|oldest|routes/(presets|stars|board|vault))|cloud/(state|key|vault-lock)|mesh/(credential|device-builds|serve|leaf|enrollment-door|scope-sync)|ops/fibers|sessions/(presets|board-drafts)|vault/(crypto|store))\.ts$|^vendor/|^rules/js/|^pion/rules/js/|^shared/(lock|moved-from|release-keys|rules-runtime|station-busy|tofu-form)\.ts$|^station/test/lock-(chains|fork-choice-model|fork-pool|moved-world|oracle|roster-model|roster4-model|world-sim)\.ts$|^pion/station-main/|^pion/station-test-harness/(build\.sh$|pion\.(toml|lock)$|packages/station_core_harness/)|^pion/station/(TOOLCHAIN$|scripts/ensure-pionc\.sh$|packages/)|^pion/rules/packages/|^pion/base/packages/base_codec/|^scripts/native\.ts$|^scripts/core-slice\.sh$'
-core_test_inputs="client/core-ts client/i18n web/src/core web/public/avatars station/native/mesh station/src/api/admin.ts station/src/api/request.ts station/src/api/oldest.ts station/src/api/routes/presets.ts station/src/api/routes/stars.ts station/src/api/routes/board.ts station/src/api/routes/vault.ts station/src/cloud/state.ts station/src/cloud/key.ts station/src/cloud/vault-lock.ts station/src/mesh/credential.ts station/src/mesh/device-builds.ts station/src/mesh/serve.ts station/src/mesh/leaf.ts station/src/mesh/enrollment-door.ts station/src/mesh/scope-sync.ts station/src/ops/fibers.ts station/src/sessions/presets.ts station/src/sessions/board-drafts.ts station/src/vault/crypto.ts station/src/vault/store.ts vendor rules/js pion/rules/js shared/lock.ts shared/rules-runtime.ts shared/moved-from.ts shared/release-keys.ts shared/station-busy.ts shared/tofu-form.ts station/test/fake-control-plane.ts station/test/lock-chains.ts station/test/lock-fork-choice-model.ts station/test/lock-fork-pool.ts station/test/lock-moved-world.ts station/test/lock-oracle.ts station/test/lock-roster-model.ts station/test/lock-roster4-model.ts station/test/lock-world-sim.ts pion/station-main pion/station-test-harness/build.sh pion/station-test-harness/pion.toml pion/station-test-harness/pion.lock pion/station-test-harness/packages/station_core_harness pion/station/TOOLCHAIN pion/station/scripts/ensure-pionc.sh pion/station/packages pion/rules/packages pion/base/packages/base_codec scripts/native.ts scripts/core-slice.sh"
+core_test_paths='^station/test/fake-control-plane\.ts$|^client/core-ts/|^pion/app/packages/settings/src/usage_real\.pion$|^pion/app/packages/sfrealsize/src/|^client/i18n/|^web/src/core/|^web/public/avatars/|^station/native/mesh/|^station/src/(api/(admin|request|oldest|routes/(presets|stars|board|vault))|cloud/(state|key|vault-lock)|mesh/(credential|device-builds|serve|leaf|enrollment-door|scope-sync)|ops/fibers|sessions/(presets|board-drafts)|vault/(crypto|store))\.ts$|^vendor/|^rules/js/|^pion/rules/js/|^shared/(lock|moved-from|release-keys|rules-runtime|station-busy|tofu-form)\.ts$|^station/test/lock-(chains|fork-choice-model|fork-pool|moved-world|oracle|roster-model|roster4-model|world-sim)\.ts$|^pion/station-main/|^pion/station-test-harness/(build\.sh$|pion\.(toml|lock)$|packages/station_core_harness/)|^pion/station/(TOOLCHAIN$|scripts/ensure-pionc\.sh$|packages/)|^pion/rules/packages/|^pion/base/packages/base_codec/|^scripts/native\.ts$|^scripts/core-slice\.sh$'
+core_test_inputs="client/core-ts pion/app/packages/settings/src/usage_real.pion pion/app/packages/sfrealsize/src client/i18n web/src/core web/public/avatars station/native/mesh station/src/api/admin.ts station/src/api/request.ts station/src/api/oldest.ts station/src/api/routes/presets.ts station/src/api/routes/stars.ts station/src/api/routes/board.ts station/src/api/routes/vault.ts station/src/cloud/state.ts station/src/cloud/key.ts station/src/cloud/vault-lock.ts station/src/mesh/credential.ts station/src/mesh/device-builds.ts station/src/mesh/serve.ts station/src/mesh/leaf.ts station/src/mesh/enrollment-door.ts station/src/mesh/scope-sync.ts station/src/ops/fibers.ts station/src/sessions/presets.ts station/src/sessions/board-drafts.ts station/src/vault/crypto.ts station/src/vault/store.ts vendor rules/js pion/rules/js shared/lock.ts shared/rules-runtime.ts shared/moved-from.ts shared/release-keys.ts shared/station-busy.ts shared/tofu-form.ts station/test/fake-control-plane.ts station/test/lock-chains.ts station/test/lock-fork-choice-model.ts station/test/lock-fork-pool.ts station/test/lock-moved-world.ts station/test/lock-oracle.ts station/test/lock-roster-model.ts station/test/lock-roster4-model.ts station/test/lock-world-sim.ts pion/station-main pion/station-test-harness/build.sh pion/station-test-harness/pion.toml pion/station-test-harness/pion.lock pion/station-test-harness/packages/station_core_harness pion/station/TOOLCHAIN pion/station/scripts/ensure-pionc.sh pion/station/packages pion/rules/packages pion/base/packages/base_codec scripts/native.ts scripts/core-slice.sh"
 
 if part ts; then
   ts_root='^(scripts|test|spike|shared|bin)/.*\.ts$|^(tsconfig\.json|package\.json|pnpm-lock\.yaml)$'
@@ -316,21 +316,10 @@ if part ts; then
     step "clients' types" after core node client/core-ts/scripts/shapes.ts --check
     step "operation bindings" after core node client/core-ts/scripts/operations.ts --check
   fi
-  # still.fail's colours are web/ui/src/palette.ts's (the app's palette made from it) and its type scale, lines and
-  # corners web/ui/src/tokens.ts's (the app's tokens made from it), every ink on its grounds held to its contrast
-  # floor (scripts/tokens.ts); the web's curves are the app's.
-  if touches '^web/ui/src/(palette|tokens|curves-data)\.ts$|^scripts/(palette|tokens|curves)\.ts$|^libs/ui/src/controls/(palette_data|tokens_data|tokens)\.mbt$|^libs/ui/src/ui/motion\.mbt$'; then
-    step "palette, tokens and curves" sh -c 'node scripts/palette.ts --check && node scripts/tokens.ts --check && node scripts/curves.ts --check'
+  # still.fail's colours (web/ui/src/palette.ts), every ink on its grounds held to its contrast floor (scripts/tokens.ts).
+  if touches '^web/ui/src/palette\.ts$|^scripts/tokens\.ts$'; then
+    step "colours: each ink on its grounds" node scripts/tokens.ts --check
   fi
-  # The app's UI fault categories are the core's (client/core-ts/src/ui-faults.ts).
-  if touches '^client/core-ts/(src/ui-faults\.ts|scripts/ui-faults\.ts)$|^apps/mbui/src/stillfail/ui_faults\.mbt$'; then
-    step "UI fault categories" node client/core-ts/scripts/ui-faults.ts --check
-  fi
-  # The app's topic policy is the core's (client/core-ts/src/topic-policy.ts).
-  if touches '^client/core-ts/src/(protocol|topic-policy)\.ts$|^apps/mbui/(scripts/gen-topic-policy\.mjs|src/sfbase/topic_policy_gen\.mbt)$'; then
-    step "topic policy" node apps/mbui/scripts/gen-topic-policy.mjs --check
-  fi
-
   # The agents' rules name only what is there (AGENTS.md: These files are kept true): any change may move what one names.
   step "AGENTS.md paths" node scripts/agents-paths.ts
   # A front is kept across updates: a change to its source closure raises GENERATION in
@@ -346,25 +335,15 @@ if part ts; then
   # none read once gone (client/core-ts/src/features.ts): any change may add or leave a branch on one.
   step "features: one registry, no dead switch or branch left" node scripts/features-check.ts
 
-  if touches '^design/(station-)?icons/|^apps/mbui/(tools/icons/|scripts/icons$)|^web/ui/src/icons\.tsx$'; then
-    step icons bash apps/mbui/scripts/icons . --check
-  fi
-  # Pion's sf_assets_native stays in sync with libs/ui/src/controls assets (checked in pipeline's check and pre-commit).
-  if touches '^libs/ui/src/controls/(font_assets|math_glyphs|icon_data|palette_data)\.mbt$|^libs/ui/src/controls/math(\.json|-mac\.textrec)$|^pion/ui/packages/sf_assets_native/|^pion/tools/mbt2pion-monoid/gen_assets\.mjs$'; then
-    step "pion-ui assets" node pion/tools/mbt2pion-monoid/gen_assets.mjs --check
-  fi
-  # Upstream libs/ui -> AFK-surf/invar sync manifest coverage and sync script self-tests.
-  if touches '^libs/ui/src/|^scripts/invar-sync-manifest\.json$|^scripts/sync-invar\.py$|^scripts/sync_invar_test\.py$'; then
-    step "invar sync manifest and self-test" sh -c 'python3 scripts/sync-invar.py --check && python3 -m unittest scripts/sync_invar_test.py'
-  fi
   # Every file cloud's api, the station and the beta apps' core are built from deploys them (scripts/plan.sh).
-  if touches '^(cloud/src/|station/src/|shared/|client/|apps/mbui/core/|rules/|scripts/plan)'; then
+  if touches '^(cloud/src/|station/src/|shared/|client/|rules/|scripts/plan)'; then
     prep station deps station
     step "what is deployed for each file" after station node scripts/plan-covers.ts
   fi
   # Every CI job may take 5 minutes at most (only scripts/ci-timeouts.py's LONGER 10), and says so (timeout-minutes).
-  if touches '^\.github/workflows/|^scripts/ci-timeouts\.py$'; then
+  if touches '^\.github/workflows/|^scripts/ci-(timeouts|needs)\.py$'; then
     step "CI jobs: 5 minutes at most" python3 scripts/ci-timeouts.py
+    step "CI jobs: every needs.<job> read is a job named in needs" sh -c 'python3 scripts/ci-needs.py --self-test && python3 scripts/ci-needs.py'
   fi
   # A CI step's limit to the second (its own timeout-minutes is whole minutes).
   if touches '^scripts/with-timeout'; then
@@ -396,8 +375,8 @@ if part ts; then
   if touches '^scripts/(native\.ts|plan\.sh|acquire-shell-station\.sh)$|^test/native-(missing-plan|release-fallback)\.test\.ts$'; then
     step "natives: missing/status via GraphQL, release fallback, and shell-station wait" node --test test/native-missing-plan.test.ts test/native-release-fallback.test.ts
   fi
-  # A release's deltas within the job's end, the package and its feed put after them (apps/mbui/scripts/beta.sh publish).
-  if touches '^apps/mbui/scripts/beta\.sh$|^scripts/beta-deadline'; then
+  # A release's deltas within the job's end, the package and its feed put after them (pion/app/scripts/beta.sh publish).
+  if touches '^pion/app/scripts/beta\.sh$|^scripts/beta-deadline'; then
     step "preview publish: deltas bounded by the job's end" bash scripts/beta-deadline-test.sh
   fi
   # Reversible-undo guard (scripts/undone.sh) self-tests when the check or its test suite changes.
@@ -408,18 +387,14 @@ if part ts; then
   if touches '^scripts/release-(included(\.test)?|prune|sign)\.ts$|^shared/release-signed\.ts$'; then
     step "release included manifests and pruning" node --test scripts/release-included.test.ts
   fi
-  # MoonBit-free Node fallbacks for STILLFAIL_UI=pion Windows/Web release scripts (win.sh variant() and scripts/assets).
-  if touches '^apps/mbui/(mbui\.json|scripts/(win\.sh|mac-app\.sh|assets|mbui-meta-test\.sh)|tools/assets/)|^libs/ui/tools/pack/|^test/mbui-nomoon-fallbacks\.test\.ts$'; then
-    step "mbui MoonBit-free fallbacks (win.sh variant and scripts/assets)" node --test test/mbui-nomoon-fallbacks.test.ts
+  # The app's variants and carried files read with no MoonBit (win.sh variant(), mac-app.sh load_variant, scripts/assets).
+  if touches '^pion/app/(mbui\.json|scripts/(win\.sh|mac-app\.sh|assets))$|^test/app-nomoon-fallbacks\.test\.ts$'; then
+    step "the app's variants and carried files with no MoonBit" node --test test/app-nomoon-fallbacks.test.ts
   fi
   # The UIs never make a request of a station or still.fail cloud themselves: they name what they want done
   # (client/core-ts/src/ops.ts), and the core, which knows what it changes, brings every topic that shows it up to date.
-  # the Wasm side of the native host's calls as their declarations make it
-  if touches '^libs/ui/src/host/.*native\.mbt$|^apps/mbui/src/(core|stillfail|pinyin|sfreplay)/.*native\.mbt$|^libs/ui/tools/wasmhost/'; then
-    step "wasm host calls" bash apps/mbui/scripts/wasm-app.sh check
-  fi
-  if touches '^(web/src|web/ui|apps/mbui/src)/'; then
-    step "no requests from the UIs" sh -c '! git grep -nE "(station|cloud)\.request" -- web/src web/ui apps/mbui/src'
+  if touches '^(web/src|web/ui|pion/app/packages|pion/ui/packages)/'; then
+    step "no requests from the UIs" sh -c '! git grep -nE "(station|cloud)\.request\(" -- web/src web/ui pion/app/packages pion/ui/packages'
   fi
   # The design system (web/ui, @stillfail/ui) stands on its own: nothing of the app's (web/src: its core, station,
   # cloud, preferences), so the share page and anything else can draw with it. The app gives it what it needs (words,
@@ -603,6 +578,23 @@ if part ts; then
     prep core deps client/core-ts
     step "pion client core topic policy parity data from client/core-ts" after core node pion/client-core/scripts/gen-topic-policy-parity.mjs --check
   fi
+  # And the app's own table (pion/app/packages/sfbase's topic_policy_gen.pion: what the UI keeps and shows kept) is held to
+  # the same answers by its parity test (pion/app/scripts/gen-topic-policy-parity.mjs, run by pionc test there).
+  if touches '^client/core-ts/src/topic-policy\.ts$|^client/core-ts/src/protocol\.ts$|^pion/app/scripts/gen-topic-policy-parity\.mjs$|^pion/app/packages/sfbase/src/topic_policy_(gen|parity_test)\.pion$'; then
+    prep core deps client/core-ts
+    step "the app's topic policy parity data from client/core-ts" after core node pion/app/scripts/gen-topic-policy-parity.mjs --check
+  fi
+  # The core's bytecode and its cache (pion/app/scripts/core.sh hermes, HBC_CACHE) held to what it is made of, on a
+  # made-up compiler and bundler.
+  if touches '^pion/app/scripts/(core|core-cache-test|env)\.sh$'; then
+    step "the core's bytecode cache follows its inputs (core.sh hermes)" bash pion/app/scripts/core-cache-test.sh
+  fi
+  # The app's words (sfbase's and settings' five tables) are client/i18n/catalog's, and the web's files a page of it
+  # carries (viz.css, bridge.js, components.js, design/icons, the preview's page.js) are those files as they are
+  # (pion/app/scripts/gen-carried.mjs: written again by it).
+  if touches '^client/i18n/catalog/|^web/src/viz/(viz\.css|bridge\.js|components\.js)$|^design/icons/|^pion/app/assets/preview/page\.js$|^pion/app/packages/(sfbase|settings)/src/00_init_order\.pion$|^pion/app/scripts/gen-carried\.mjs$'; then
+    step "the app's words from client/i18n/catalog and the web's files it carries" node pion/app/scripts/gen-carried.mjs --check
+  fi
   if touches '^scripts/gen-pion-i18n\.mjs$|^test/gen-pion-i18n\.test\.ts$'; then
     step "pion catalogs' generator's own test" node --test test/gen-pion-i18n.test.ts
   fi
@@ -785,12 +777,10 @@ if part ts; then
       }
     '
   fi
-  # The base in MoonBit (libs/base/AGENTS.md) knows no program: its packages import their own, mbui's effect and
-  # MoonBit's core, and say neither still.fail's name nor a program's but where the script's NAMED lets one be. And its
-  # mesh's words are what the device base's own make (client/core-ts/src/lang.zh.json, lang.en.json).
-  # (the first for a change to an mbui package's imports too: it holds which of them the base is built with, the ones
-  # the moon step below is run for)
-  if touches '^libs/base/|^scripts/mb-base\.ts$|^libs/ui/src/[^/]+/moon\.pkg$'; then
+  # The base in MoonBit (libs/base/AGENTS.md) knows no program: its packages import their own and MoonBit's core, and
+  # say neither still.fail's name nor a program's but where the script's NAMED lets one be. And its mesh's words are
+  # what the device base's own make (client/core-ts/src/lang.zh.json, lang.en.json).
+  if touches '^libs/base/|^scripts/mb-base\.ts$'; then
     step "the base in MoonBit knows no program" node scripts/mb-base.ts
   fi
   if touches '^libs/base/|^client/core-ts/src/lang\.(zh|en)\.json$|^scripts/mb-base-words\.ts$'; then
@@ -807,13 +797,6 @@ if part ts; then
   if [ $full = 1 ] && touches '^(test|client|web/src/core)/|^package\.json$'; then core_tests=1; fi
   if touches "$ts_root" || touches "$ts_web" || touches "$web_reads" || touches "$ts_cloud" || [ $core_tests = 1 ]; then prep root deps .; fi
   if touches "$ts_root" || touches "$ts_web" || touches "$web_reads" || [ $core_tests = 1 ]; then wasm_pkg; fi
-  # The mbui app's budgets only fall (scripts/mbui-budgets.ts): a raise says why in its commit's message. A commit's own
-  # is checked as its message is written (.githooks/commit-msg); a push's and CI's, here, by the range's messages or
-  # newly added `// Budget-raise:` comments in each raised table file.
-  if { [ "$mode" = push ] || [ "$mode" = full ]; } && touches '^apps/mbui/src/sfapp(_realsize)?/(real_size(_change|_bindings)?_known|chat_nodes_open_budget)_(wb)?test\.mbt$|^scripts/mbui-budgets\.ts$'; then
-    step "mbui budgets only fall" node scripts/mbui-budgets.ts "$range"
-  fi
-  if touches '^scripts/mbui-budgets\.ts$|^test/mbui-budgets\.test\.ts$'; then step "mbui budgets test" node --test test/mbui-budgets.test.ts; fi
   # Stop unilateral drift in station/src while cutting over to pion/station-main (scripts/station-pion-sync.ts).
   if { [ "$mode" = push ] || [ "$mode" = full ]; } && touches '^station/src/|^scripts/station-pion-sync\.ts$'; then
     step "station/src synced with pion/station-main" node scripts/station-pion-sync.ts "$range"
@@ -838,19 +821,17 @@ if part ts; then
   # The TypeScript core: its own tsconfig.
   # (with the station's deps: what the core imports of the station's imports its packages, effect among them)
   if touches "$ts_core" || touches "$core_station"; then prep core deps client/core-ts; prep station deps station; step "typecheck: core-ts" after core after station sh -c 'cd client/core-ts && pnpm exec tsgo --noEmit'; fi
-  if touches "$ts_core|^client/math/|^libs/ui/src/controls/math_glyphs\\.mbt$"; then prep core deps client/core-ts; step "shared math alphabet" after core node client/core-ts/scripts/math-font.ts --check; fi
-  if touches "$ts_core|^client/fixtures/math\\.json$|^libs/ui/src/controls/math\\.json$"; then prep core deps client/core-ts; step "shared math fixture" after core node client/core-ts/scripts/math-fixture.ts --check; fi
-  # The core's pure answers the mbui app's runs without a core keep (apps/mbui/src/sfkept), as the core answers them now.
-  if touches "$ts_core|^apps/mbui/src/sfkept/kept\\.mbt$"; then prep core deps client/core-ts; step "kept core answers" after core node client/core-ts/scripts/kept-answers.ts --check; fi
+  if touches "$ts_core|^client/math/|^pion/ui/packages/sf_assets_data/src/math_glyphs\\.pion$"; then prep core deps client/core-ts; step "shared math alphabet" after core node client/core-ts/scripts/math-font.ts --check; fi
+  if touches "$ts_core|^client/fixtures/math\\.json$"; then prep core deps client/core-ts; step "shared math fixture" after core node client/core-ts/scripts/math-fixture.ts --check; fi
   # What makes the views writes only on what it made, never on what it was given (「谁能改什么」).
   if touches '^client/core-ts/(src|scripts)/'; then prep core deps client/core-ts; step "core writes on its own" after core node client/core-ts/scripts/writes.ts --check; fi
   # Nothing that answers the app reads a station's chats whole: the chat table is read by what a view shows.
   if touches '^client/core-ts/(src|scripts)/'; then step "core reads no chat list whole" after core node client/core-ts/scripts/whole-lists.ts --check; fi
   # The core's base (the device's mesh, what runs a client) imports nothing of what still.fail does with it; what is
-  # built into the apps with the core (the mbui app's core entry, the web's sources) imports its words through i18n.ts;
+  # built into the apps with the core (the apps' core entry, client/hermes-host/core, and the web's sources) imports its words through i18n.ts;
   # and no code file of the repository loads the base's own words without still.fail's over them (i18n.ts): any of
   # them may come to, a station's too, so it is run for a change to any (it parses only the few that name such a file).
-  if touches '^client/core-ts/(src|scripts)/|^client/i18n/|^apps/mbui/core/|^web/src/|\.[cm]?[jt]sx?$'; then prep core deps client/core-ts; step "core base stands apart" after core node client/core-ts/scripts/base.ts --check; fi
+  if touches '^client/core-ts/(src|scripts)/|^client/i18n/|^client/hermes-host/core/|^web/src/|\.[cm]?[jt]sx?$'; then prep core deps client/core-ts; step "core base stands apart" after core node client/core-ts/scripts/base.ts --check; fi
 
 fi
 
@@ -863,22 +844,20 @@ if [ $full = 1 ]; then
   if part ts && [ $core_tests = 0 ] && touches '^bin/(stillfail|stillfail\.ps1|admin-cli\.ts)$'; then step "stillfail admin wrapper test" node --test test/stillfail-admin-wrapper.test.ts; fi
   # The base in MoonBit (libs/base): every package under its src/ (each directory with a moon.pkg) type-checked for
   # native and for js, and every package's tests run on both (wire's; the mesh's, on a shell stood in for it; on js
-  # the turning of the page's shell); for a change to it or to
-  # what it is built with of mbui: effect, and halt, which effect imports (scripts/mb-base.ts holds that list to
-  # effect's moon.pkg and to the line below). By package, never the workspace, and writing no interface (--no-mbti):
-  # mbui is a member of its workspace, and moon would write mbui's pkg.generated.mbti files too. No Rust shell is
+  # the turning of the page's shell); for a change to it. By package, never the workspace, and writing no interface
+  # (--no-mbti): libs/client-core is a member of its workspace, and moon would write its pkg.generated.mbti files too. No Rust shell is
   # linked here: a native test that reaches the shell's C does not link, and says so (libs/base/AGENTS.md). No test
   # opens a link to a peer, and nothing reads what the page's shell's JavaScript does with iroh.
-  if part ts && touches '^libs/base/|^libs/ui/src/(effect|halt)/|^libs/ui/moon\.(mod|work)$'; then
+  if part ts && touches '^libs/base/'; then
     if has moon; then
       # shellcheck disable=SC2016 # the command's own variable, expanded by its shell
       step "the base in MoonBit: every package checked for native and js, its tests on both" sh -c 'cd libs/base && pkgs=$(find src -name moon.pkg -exec dirname {} \; | sort) && [ -n "$pkgs" ] && moon check --no-mbti --target native $pkgs && moon check --no-mbti --target js $pkgs && moon test --target native $pkgs && moon test --target js $pkgs'
     else later "the base in MoonBit"; fi
   fi
   # The client core in MoonBit (libs/client-core): every package checked for native and js, its tests on both (on a
-  # database stood in, no SQLite linked), for a change to it, to the base it stands on, or to what that is built with
-  # of mbui. By package, writing no interface, as the base's.
-  if part ts && touches '^libs/client-core/|^libs/base/|^libs/ui/src/(effect|halt|signals)/|^libs/ui/moon\.(mod|work)$'; then
+  # database stood in, no SQLite linked), for a change to it or to the base it stands on. By package, writing no
+  # interface, as the base's.
+  if part ts && touches '^libs/client-core/|^libs/base/'; then
     if has moon; then
       # shellcheck disable=SC2016 # the command's own variable, expanded by its shell
       step "the client core in MoonBit: every package checked for native and js, its tests on both" sh -c 'cd libs/client-core && pkgs=$(find src -name moon.pkg -exec dirname {} \; | sort) && [ -n "$pkgs" ] && moon check --no-mbti --target native $pkgs && moon check --no-mbti --target js $pkgs && moon test --target native $pkgs && moon test --target js $pkgs'
@@ -933,16 +912,18 @@ if [ $full = 1 ]; then
     remembered "tests: station${slice:+ $slice}" "station shared client/i18n client/shell libs/mesh-transport vendor rules/js pion/rules/js rules/src rules/moon.mod scripts/native.ts scripts/station-slice.sh pion/station pion/base/packages/base_codec client/Cargo.toml client/Cargo.lock" after station env STATION_SLICE="$slice" STATION_NATIVES="$station_natives" sh -c 'cd station && files=$(sh ../scripts/station-slice.sh "${STATION_SLICE:-0/1}") && [ -n "$files" ] && node ../scripts/native.ts run $STATION_NATIVES -- node ./test/run-files.mjs $files'
   fi
   # The full Pion station's real-process closed loop (G3, station/side/pion-station-sessions-host-e2e.test.ts): the
-  # prebuilt stillfail-station-pion with STILLFAIL_PION_SESSIONS_HOST=1 (said here too, whatever its default) running
+  # prebuilt stillfail-station-pion (the station host on the Linux and macOS machines it runs on, so
+  # STILLFAIL_STATION_HOST=1 holds it to what the host does) with STILLFAIL_PION_SESSIONS_HOST=1 (said here too, whatever its default) running
   # a real `stillfail-pion --sessions` worker and real stillfail-runner turns, a handover and a fail-stop, in seconds
+  # (its SQLite cases on the prebuilt station-test-harness, none of them skipped: a skip fails it)
   # (each test held to 15). Part station: CI's check-base, in gate.needs, runs it on every branch where what it runs
   # changed (g3_paths; the binaries come from this run's natives jobs when their keys changed, plan.sh's station).
-  g3_paths='^pion/station-main/|^pion/station/(TOOLCHAIN$|pion\.(toml|lock)$|scripts/|packages/)|^pion/rules/packages/|^pion/base/packages/base_codec/|^station/side/pion-station-sessions-host-e2e\.test\.ts$|^station/native/(runner|mesh)/|^station/src/mesh/endpoint\.ts$|^station/test/(setup-env\.mjs|left-running\.ts|pion-pinned\.ts|sessions-host-ops\.json)$|^client/shell/|^client/Cargo\.(toml|lock)$|^libs/mesh-transport/|^client/i18n/(catalog/[^/]+/station\.json|brand\.ts)$|^vendor/|^scripts/(native\.ts|check\.sh)$'
-  g3_paths_but='^pion/.*(_test\.(pion|c)|/(README|AGENTS|CLAUDE)\.md)$'
+  g3_paths='^pion/station-main/|^pion/station-host/|^pion/station-test-harness/(build\.sh$|pion\.(toml|lock)$|packages/station_test_harness/)|^pion/station/(TOOLCHAIN$|pion\.(toml|lock)$|scripts/|packages/)|^pion/rules/packages/|^pion/base/packages/base_codec/|^station/side/pion-station-sessions-host-e2e\.test\.ts$|^station/native/(runner|mesh)/|^station/src/mesh/endpoint\.ts$|^station/test/(setup-env\.mjs|left-running\.ts|pion-pinned\.ts|sessions-host-ops\.json)$|^client/shell/|^client/Cargo\.(toml|lock)$|^libs/mesh-transport/|^client/i18n/(catalog/[^/]+/station\.json|brand\.ts)$|^vendor/|^scripts/(native\.ts|check\.sh)$'
+  g3_paths_but='^pion/.*(_test\.(pion|c)|/(README|AGENTS|CLAUDE)\.md)$|^pion/station-host/(.*/)?(tests|integration)/'
   case "$(uname -s)-$(uname -m)" in Darwin-arm64|Linux-x86_64) g3_host=1 ;; *) g3_host="" ;; esac
   if part station && [ -n "$g3_host" ] && touches_but "$g3_paths" "$g3_paths_but"; then
     prep station deps station
-    remembered "tests: Pion station sessions host (G3)" "pion/station-main pion/station pion/rules/packages pion/base/packages/base_codec station/side/pion-station-sessions-host-e2e.test.ts station/native/runner station/native/mesh station/src/mesh/endpoint.ts station/test/setup-env.mjs station/test/left-running.ts station/test/pion-pinned.ts station/test/sessions-host-ops.json client/shell client/Cargo.toml client/Cargo.lock libs/mesh-transport client/i18n vendor scripts/native.ts" after station sh -c 'cd station && STILLFAIL_PION_SESSIONS_HOST=1 node ../scripts/native.ts run mesh runner pion-reader station-pion -- node --disable-warning=ExperimentalWarning --import ./test/setup-env.mjs --test --test-timeout=15000 side/pion-station-sessions-host-e2e.test.ts'
+    remembered "tests: Pion station sessions host (G3)" "pion/station-main pion/station-host pion/station-test-harness pion/station pion/rules/packages pion/base/packages/base_codec station/side/pion-station-sessions-host-e2e.test.ts station/native/runner station/native/mesh station/src/mesh/endpoint.ts station/test/setup-env.mjs station/test/left-running.ts station/test/pion-pinned.ts station/test/sessions-host-ops.json client/shell client/Cargo.toml client/Cargo.lock libs/mesh-transport client/i18n vendor scripts/native.ts" after station sh -c 'cd station && tap=$(mktemp) && STILLFAIL_PION_SESSIONS_HOST=1 STILLFAIL_STATION_HOST=1 node ../scripts/native.ts run mesh runner pion-reader station-pion station-test-harness -- node --disable-warning=ExperimentalWarning --import ./test/setup-env.mjs --test --test-reporter=tap --test-timeout=15000 side/pion-station-sessions-host-e2e.test.ts > "$tap" 2>&1; rc=$?; cat "$tap"; grep -qx "# skipped 0" "$tap" || { echo "G3: a case was skipped, none may be"; rc=1; }; rm -f "$tap"; exit $rc'
   fi
   # The usage stream exercises the real station reader and the client together. Keep it out of either side's own
   # typecheck and prepare both sides before checking and running it, including on a fresh checkout.
@@ -963,10 +944,6 @@ if [ $full = 1 ]; then
   # still.fail Helper (Swift, station/native/helper and the PermissionFlow/serve-sim it uses): built where it changed, on a Mac
   # (Linux runners ship a swift too, but the Helper only builds for macOS).
   if part station && [ "$(uname -s)" = Darwin ] && touches '^station/native/helper/|^vendor/(PermissionFlow|serve-sim)/' && has swift; then step "Swift: station/native/helper" node scripts/native.ts path helper; fi
-  # The iOS app's crash reports as PostHog is sent them (apps/mbui/src/host/apple_reports.m), where they changed, on a Mac.
-  if [ "$(uname -s)" = Darwin ] && touches '^apps/mbui/(src/host/apple_reports\.m|scripts/ios-reports-test\.sh|scripts/ios_reports_test\.m)$' && has xcrun; then
-    step "iOS crash reports" bash apps/mbui/scripts/ios-reports-test.sh
-  fi
   if rust_part core && rust_tests && rust_crate mesh-transport && touches '^libs/mesh-transport/'; then
     if has cargo; then remembered "Rust: mesh transport" "libs/mesh-transport vendor/noq-udp" heavy cargo_test libs/mesh-transport --lib -q; else later "Rust: mesh transport"; fi
   fi

@@ -10,6 +10,7 @@
 
 import "mbt_compat"
 import "settings"
+import "sf"
 import "sfbase"
 import "sfpages"
 import "ui"
@@ -146,4 +147,76 @@ test "stale station over 7 days shows detail in stationUpdates dialog with zero 
   { let __mbt_aa_40 = t.find("版本已超过 7 天，请尽快升级") is Some(_); let __mbt_aa_41 : String = mbt_compat::arr_map(t.words(), fn(x) { x.0 }).join("|"); if !(__mbt_aa_40) { panic("assertion failed at stale_build_wbtest.mbt:141: " + __mbt_aa_41) } }
   let faults = mbt_compat::arr_filter(t.audit(), fn(f) { !known.contains(f) && !f.contains("panel_centred_node.mbt:147") })
   { let __mbt_aa_42 = faults.is_empty(); let __mbt_aa_43 : String = faults.join(" | "); if !(__mbt_aa_42) { panic("assertion failed at stale_build_wbtest.mbt:143: " + __mbt_aa_43) } }
+}
+
+///|
+test "monoid migration hint card appears on Small and Large with zero new audit faults, opens guide dialog, and dismisses via close button" {
+  for win in [(390.0, 844.0, 2, "下载 monoid", "https://app.monoid.build/releases/latest/android"), (1280.0, 800.0, 0, "下载 monoid", "https://app.monoid.build/releases/latest/mac"), (1280.0, 800.0, 4, "打开 app.monoid.build", "https://app.monoid.build"), (390.0, 844.0, 1, "前往 monoid.build", "https://monoid.build/")] {
+    let (w, h, platform, action_label, expected_url) = win
+    let at = "\{mbt_compat::double_to_string(w)} platform \{platform}"
+    let base = wide_tester([], mode="home", w=w, h=h, platform=platform)
+    base.run_for(ui::move_most_ms)
+    let known = base.audit()
+    let added = fn(faults : Array[String]) {
+      mbt_compat::arr_filter(faults, fn(f) {
+        !known.contains(f) && !(f.contains("sfapp/bar.mbt:") && f.contains("drawn over each other"))
+      })
+    }
+
+    let t = wide_tester([], mode="home-monoid-hint", w=w, h=h, platform=platform)
+    t.run_for(ui::move_most_ms)
+    { let __mbt_aa_44 = t.query(.Button, label="迁移至 monoid") is Some(_); let __mbt_aa_45 : String = at; if !(__mbt_aa_44) { panic("assertion failed at stale_build_wbtest.mbt:162: " + __mbt_aa_45) } }
+    { let __mbt_aa_46 = t.find("密钥与授权已在 monoid，在新客户端用当前设备批准一次即可。点击查看指引。") is Some(_); let __mbt_aa_47 : String = at; if !(__mbt_aa_46) { panic("assertion failed at stale_build_wbtest.mbt:163: " + __mbt_aa_47) } }
+    { let __mbt_aa_48 = t.query(.Button, label="暂不提示") is Some(_); let __mbt_aa_49 : String = at; if !(__mbt_aa_48) { panic("assertion failed at stale_build_wbtest.mbt:164: " + __mbt_aa_49) } }
+    let faults = added(t.audit())
+    { let __mbt_aa_50 = faults.is_empty(); let __mbt_aa_51 : String = at + ": " + faults.join(" | "); if !(__mbt_aa_50) { panic("assertion failed at stale_build_wbtest.mbt:166: " + __mbt_aa_51) } }
+
+    // Pressing the card opens the migration guide dialog with all 3 points and platform-adaptive primary button
+    t.click(.Button, label="迁移至 monoid")
+    t.run_for(ui::move_most_ms)
+    { let __mbt_aa_52 = sf::presenting(); let __mbt_aa_53 : String = at; if !(__mbt_aa_52) { panic("assertion failed at stale_build_wbtest.mbt:171: " + __mbt_aa_53) } }
+    { let __mbt_aa_54 = t.find("无需迁移数据") is Some(_); let __mbt_aa_55 : String = at; if !(__mbt_aa_54) { panic("assertion failed at stale_build_wbtest.mbt:172: " + __mbt_aa_55) } }
+    { let __mbt_aa_56 = t.find("批准一次即完成") is Some(_); let __mbt_aa_57 : String = at; if !(__mbt_aa_56) { panic("assertion failed at stale_build_wbtest.mbt:173: " + __mbt_aa_57) } }
+    { let __mbt_aa_58 = t.find("不要混用两个客户端") is Some(_); let __mbt_aa_59 : String = at; if !(__mbt_aa_58) { panic("assertion failed at stale_build_wbtest.mbt:174: " + __mbt_aa_59) } }
+    { let __mbt_aa_60 = t.query(.Button, label=action_label) is Some(_); let __mbt_aa_61 : String = at; if !(__mbt_aa_60) { panic("assertion failed at stale_build_wbtest.mbt:175: " + __mbt_aa_61) } }
+    t.click(.Button, label=action_label)
+    t.run_for(ui::move_most_ms)
+    { let __mbt_aa_62 = t.opened().contains(expected_url); let __mbt_aa_63 : String = at + ": " + t.opened().join(","); if !(__mbt_aa_62) { panic("assertion failed at stale_build_wbtest.mbt:178: " + __mbt_aa_63) } }
+    { let __mbt_aa_64 = sf::presenting(); let __mbt_aa_65 : String = at; if __mbt_aa_64 { panic("assertion failed at stale_build_wbtest.mbt:179: " + __mbt_aa_65) } }
+
+    // Dismissing the workspace hint card removes it immediately
+    t.click(.Button, label="暂不提示")
+    t.run_for(ui::move_most_ms)
+    { let __mbt_aa_66 = t.query(.Button, label="迁移至 monoid") is Option::None; let __mbt_aa_67 : String = at; if !(__mbt_aa_66) { panic("assertion failed at stale_build_wbtest.mbt:184: " + __mbt_aa_67) } }
+  }
+}
+
+///|
+test "monoid mixed-brand hint card stays non-dismissible on still.fail and is suppressed on monoid" {
+  for win in [(390.0, 844.0, 2), (1280.0, 800.0, 0)] {
+    let (w, h, platform) = win
+    let at = "\{mbt_compat::double_to_string(w)} platform \{platform}"
+    let base = wide_tester([], mode="home", w=w, h=h, platform=platform)
+    base.run_for(ui::move_most_ms)
+    let known = base.audit()
+    let added = fn(faults : Array[String]) {
+      mbt_compat::arr_filter(faults, fn(f) {
+        !known.contains(f) && !(f.contains("sfapp/bar.mbt:") && f.contains("drawn over each other"))
+      })
+    }
+
+    let t = wide_tester([], mode="home-monoid-mixed", w=w, h=h, platform=platform)
+    t.run_for(ui::move_most_ms)
+    { let __mbt_aa_68 = t.query(.Button, label="请勿混用两个客户端") is Some(_); let __mbt_aa_69 : String = at; if !(__mbt_aa_68) { panic("assertion failed at stale_build_wbtest.mbt:204: " + __mbt_aa_69) } }
+    { let __mbt_aa_70 = t.find("检测到你已有 monoid 设备，混用 still.fail 与 monoid 会导致审批发错应用。确认正常后请停用 still.fail。") is Some(_); let __mbt_aa_71 : String = at; if !(__mbt_aa_70) { panic("assertion failed at stale_build_wbtest.mbt:205: " + __mbt_aa_71) } }
+    { let __mbt_aa_72 = t.query(.Button, label="暂不提示") is Option::None; let __mbt_aa_73 : String = at + ": mixed hint must not be dismissible"; if !(__mbt_aa_72) { panic("assertion failed at stale_build_wbtest.mbt:206: " + __mbt_aa_73) } }
+    let faults = added(t.audit())
+    { let __mbt_aa_74 = faults.is_empty(); let __mbt_aa_75 : String = at + ": " + faults.join(" | "); if !(__mbt_aa_74) { panic("assertion failed at stale_build_wbtest.mbt:208: " + __mbt_aa_75) } }
+
+    // Never shown on monoid builds
+    let on_monoid = wide_tester([], mode="home-monoid-mixed", w=w, h=h, platform=platform, env=[("MBUI_PRODUCT", "monoid")])
+    on_monoid.run_for(ui::move_most_ms)
+    { let __mbt_aa_76 = on_monoid.query(.Button, label="请勿混用两个客户端") is Option::None; let __mbt_aa_77 : String = at + ": suppressed on monoid"; if !(__mbt_aa_76) { panic("assertion failed at stale_build_wbtest.mbt:213: " + __mbt_aa_77) } }
+    { let __mbt_aa_78 = on_monoid.query(.Button, label="迁移至 monoid") is Option::None; let __mbt_aa_79 : String = at + ": suppressed on monoid"; if !(__mbt_aa_78) { panic("assertion failed at stale_build_wbtest.mbt:214: " + __mbt_aa_79) } }
+  }
 }

@@ -1,6 +1,6 @@
 # Working on the client core (for agents)
 
-The client core holds all client logic, running in Hermes for the app (`apps/mbui/engine`, `apps/mbui/src/host/apple_core.mm`) and in a tab worker on the web (`client/core-ts/src/hosts/web.ts`). UIs send named calls, subscribe to topics, and render pushed values. UIs never contact stations or cloud directly.
+The client core holds all client logic, running in Hermes for the app (`client/hermes-host/engine`, `client/hermes-host/apple_core.mm`) and in a tab worker on the web (`client/core-ts/src/hosts/web.ts`). UIs send named calls, subscribe to topics, and render pushed values. UIs never contact stations or cloud directly.
 
 Subsystem rules live in narrower `AGENTS.md` files loaded when touching those directories:
 
@@ -26,7 +26,7 @@ Subsystem rules live in narrower `AGENTS.md` files loaded when touching those di
 - List items carry only what their rows show. Detail pages subscribe to per-item topics. Never add a detail-page field to a shared list topic.
 - Fetch press-only data on press from local SQLite and open the panel whole once answered (for example `chatRow` menu, `pick` model panel).
 - When the app drops a topic (`keep`) and re-subscribes (`have`), send `same` or a delta against what it kept (`store.ts` `#first`), held to the delta bar (`OVER_AGAIN`).
-- Every topic query has a measured change cause in `client/core-ts/test/real-size-asked.ts` `CAUSES` (or an explained entry in `STILL`, which only falls) and exports device ops for the app sweep (`client/core-ts/test/real-size-app.test.ts`, `apps/mbui/src/sfrealsize/c_*.mbt`).
+- Every topic query has a measured change cause in `client/core-ts/test/real-size-asked.ts` `CAUSES` (or an explained entry in `STILL`, which only falls) (`pion/app/packages/sfrealsize` keeps what it sent for the app's sweep).
 - Outgoing values conform strictly to declared topic shapes (`client/core-ts/src/conform.ts`, `views.ts` `asShaped`, `conform.ts` `reshaped`), stripping fields only the core reads (`store.value`, such as `src/choose.ts` reading `views.agent`). Give topics with different fields separate shapes (`ListedProfile`, `StationProfile` beside `Profile`).
 - Populate every list and map in the real-size fixture (`EMPTY`, `OVER`, `OVER_AGAIN`, and `STILL` only fall, and `NOT_MEASURED` requires a named cap or fixed shape).
 - `src/notice.ts` text regexes are frozen (entries from before notice codes and older stations only): every new station notice is coded and rendered via `src/notice-code.ts`.
@@ -47,6 +47,7 @@ Subsystem rules live in narrower `AGENTS.md` files loaded when touching those di
 
 ## Contracts made from here
 
-- `client/core-ts/src/ops.ts` `PARAMS` generates UI operation bindings via `client/core-ts/scripts/operations.ts`. `client/core-ts/src/shapes/schema.ts` (composed from domain modules in `client/core-ts/src/shapes/`) generates client types and app `said` paths via `client/core-ts/scripts/shapes.ts`. `client/core-ts/src/topic-policy.ts` (keyed by `TopicName` from `protocol.ts` `TOPICS`) generates `apps/mbui/src/sfbase/topic_policy_gen.mbt` via `apps/mbui/scripts/gen-topic-policy.mjs`. Edit the source and run the script. Never edit generated outputs.
+- `client/core-ts/src/ops.ts` `PARAMS` generates UI operation bindings via `client/core-ts/scripts/operations.ts`. `client/core-ts/src/shapes/schema.ts` (composed from domain modules in `client/core-ts/src/shapes/`) generates client types via `client/core-ts/scripts/shapes.ts`. Edit the source and run the script. Never edit generated outputs.
 - The core runs on Hermes 0.81: avoid newer methods like `toSorted` and avoid `Intl` outside `src/hosts/` (sort names via host `collate`). Bundle with `client/core-ts/scripts/hermes-bundle.ts`. A change that only runs in Node is not done.
+- End to end (`client/core-ts/e2e`: this core in Node as devices, against a local cloud, relay and stations started by `scripts/e2e-local.sh`): the locks, a moved workspace, rigs and the move drill, run by `scripts/side.sh` (`locks`, `locks-moved`, `locks-as-moved`, `rigs`, `rigs-as-moved`, `move`) and on a branch that touches what they read by `pipeline.yml`'s `check-side-core`. They run from the checkout's root.
 - Tests: `pnpm test`, or one file with `node ../../scripts/native.ts run mesh pion-harness -- node --import ./test/setup-env.mjs --test test/<file>.test.ts` (`client/core-ts/test/setup-env.mjs` makes a file stopped at CI's time report which test hung). Networks run simulated on `TestClock` (`client/core-ts/test/sim-iroh.ts`, seeds in `test/sim-seeds.ts`, `SIM_SEED=` selects one).

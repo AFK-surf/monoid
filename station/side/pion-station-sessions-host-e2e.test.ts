@@ -1045,6 +1045,10 @@ test("W3-A2 fail-fast: STILLFAIL_PION_SESSIONS_HOST=0 exits non-zero immediately
 
 test("W3-A1 R8 SQLite: node.notice selects active thread with latest delivery over newer-joined and left threads", { timeout: 15_000 }, async (t) => {
   const harnessBin = resolveStationTestHarnessBinary();
+  // (CI's G3, scripts/check.sh, gives the harness and says STILLFAIL_STATION_HOST: missing there, it fails rather than skips)
+  if (!harnessBin && (process.env.CI || process.env.STILLFAIL_STATION_HOST === "1")) {
+    assert.fail("station-test-harness binary not given (STILLFAIL_STATION_TEST_HARNESS: scripts/native.ts station-test-harness)");
+  }
   if (!harnessBin) {
     t.skip("station-test-harness binary not built (set STILLFAIL_STATION_TEST_HARNESS or run pion/station-test-harness/build.sh)");
     return;

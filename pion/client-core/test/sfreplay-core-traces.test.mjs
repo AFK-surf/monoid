@@ -1,4 +1,4 @@
-// Gate #1: Real `apps/mbui/e2e/traces/` core end-to-end 0-diff replay through
+// Gate #1: Real `pion/app/e2e/traces/` core end-to-end 0-diff replay through
 // the compiled native Pion `core_runtime` (`core_api.h` + real Rust `libstillfail_shell` SQLite WAL +
 // real loopback HTTP/SSE station + real keyed deltas).
 //
@@ -24,7 +24,7 @@ const pioncBin = process.env.PIONC || path.join(os.homedir(), ".pion/bin/pionc")
 const pionRtDir = process.env.PION_RT_DIR || path.join(os.homedir(), ".pion/share/pion/runtime");
 
 function loadTraceBaselines(traceFile) {
-  const fullPath = path.join(repoRoot, "apps/mbui/e2e/traces", traceFile);
+  const fullPath = path.join(repoRoot, "pion/app/e2e/traces", traceFile);
   const lines = fs.readFileSync(fullPath, "utf8").trim().split("\n");
   const subs = new Map();
   const state = new Map();
@@ -56,12 +56,12 @@ function findShellLib() {
     { lib: path.join(repoRoot, "client/target/debug/libstillfail_shell.so"), libsFile: null },
     { lib: path.join(repoRoot, "client/target/debug/libstillfail_shell.dylib"), libsFile: null },
     {
-      lib: path.join(repoRoot, "apps/mbui/out/core/aarch64-apple-darwin/libstillfail_shell.a"),
-      libsFile: path.join(repoRoot, "apps/mbui/out/core/shell-aarch64-apple-darwin.libs"),
+      lib: path.join(repoRoot, "pion/app/out/core/aarch64-apple-darwin/libstillfail_shell.a"),
+      libsFile: path.join(repoRoot, "pion/app/out/core/shell-aarch64-apple-darwin.libs"),
     },
     {
-      lib: path.join(repoRoot, "apps/mbui/out/core/x86_64-unknown-linux-gnu/libstillfail_shell.a"),
-      libsFile: path.join(repoRoot, "apps/mbui/out/core/shell-x86_64-unknown-linux-gnu.libs"),
+      lib: path.join(repoRoot, "pion/app/out/core/x86_64-unknown-linux-gnu/libstillfail_shell.a"),
+      libsFile: path.join(repoRoot, "pion/app/out/core/shell-x86_64-unknown-linux-gnu.libs"),
     },
   ];
   for (const c of candidates) {
@@ -85,7 +85,7 @@ function findShellLib() {
     }
   } catch {}
   throw new Error(
-    "libstillfail_shell not found; run `sh apps/mbui/scripts/pion-core.sh build darwin-arm64` first",
+    "libstillfail_shell not found; run `sh pion/app/scripts/core.sh apple` first",
   );
 }
 
@@ -124,23 +124,23 @@ before(() => {
   compileC(path.join(pionRtDir, "pion_rt.c"), pionRtO, [`-I${pionRtDir}`]);
   compileC(path.join(repoRoot, "pion/base/packages/shell/native/shell_pion.c"), shellO, ["-Wall", "-Wextra", "-Werror"]);
   compileC(path.join(repoRoot, "pion/client-core/packages/core_abi/native/core_pion.c"), coreO, [
-    "-Wall", "-Wextra", "-Werror", `-I${path.join(repoRoot, "apps/mbui/src/host")}`, `-I${pionRtDir}`,
+    "-Wall", "-Wextra", "-Werror", `-I${path.join(repoRoot, "client/hermes-host")}`, `-I${path.join(repoRoot, "pion/app/native")}`, `-I${pionRtDir}`,
   ]);
   compileC(path.join(repoRoot, "pion/client-core/packages/core_runtime/native/core_runtime_bridge.c"), bridgeO, [
-    "-Wall", "-Wextra", "-Werror", `-I${path.join(repoRoot, "apps/mbui/src/host")}`,
+    "-Wall", "-Wextra", "-Werror", `-I${path.join(repoRoot, "client/hermes-host")}`, `-I${path.join(repoRoot, "pion/app/native")}`,
   ]);
   // secure.* (native/core_secure.h): the Keychain on macOS, files elsewhere
   const secureO = path.join(buildDir, "core_secure.o");
   const secureLibs = process.platform === "darwin" ? ["-framework", "Foundation", "-framework", "Security", "-framework", "LocalAuthentication"] : [];
   if (process.platform === "darwin") {
     compileC(path.join(repoRoot, "pion/client-core/packages/core_runtime/native/core_secure_apple.m"), secureO, [
-      "-Wall", "-Wextra", "-Werror", "-fobjc-arc", `-I${path.join(repoRoot, "apps/mbui/src/host")}`,
+      "-Wall", "-Wextra", "-Werror", "-fobjc-arc", `-I${path.join(repoRoot, "client/hermes-host")}`, `-I${path.join(repoRoot, "pion/app/native")}`,
     ]);
   } else {
     compileC(path.join(repoRoot, "pion/client-core/packages/core_runtime/native/core_secure_posix.c"), secureO, ["-Wall", "-Wextra", "-Werror"]);
   }
   compileC(path.join(repoRoot, "pion/client-core/packages/core_runtime/native/core_runtime_stdio.c"), stdioO, [
-    "-Wall", "-Wextra", "-Werror", `-I${path.join(repoRoot, "apps/mbui/src/host")}`,
+    "-Wall", "-Wextra", "-Werror", `-I${path.join(repoRoot, "client/hermes-host")}`, `-I${path.join(repoRoot, "pion/app/native")}`,
   ]);
 
   driverBin = path.join(buildDir, "core_runtime_stdio");

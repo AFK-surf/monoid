@@ -112,6 +112,34 @@ class StablePlanTest(unittest.TestCase):
             self.pion_release('.github/actions/pion-ui/action.yml', gone=['apps/mbui/scripts/assets'])
             self.assertEqual(module.plan()['ui'], 'pion')
 
+    def test_a_release_after_apps_mbui_went_builds_the_pure_pion_ui(self):
+        # (apps/mbui, libs/ui and pion/tools/mbt2pion-monoid gone: the app's scripts and toolchain pin in pion/app, no
+        # apps/mbui/scripts/assets and no test/mbui-nomoon-fallbacks.test.ts)
+        Path('apps/mbui/scripts').mkdir(parents=True)
+        Path('apps/mbui/scripts/assets').write_text('x\n')
+        Path('pion/tools/mbt2pion-monoid').mkdir(parents=True)
+        Path('pion/tools/mbt2pion-monoid/manifest.toml').write_text('x\n')
+        self.release = self.commit('mbui and its transpiler')
+        after = ('.github/actions/pion-ui/action.yml', 'pion/app/scripts/beta.sh', 'pion/app/scripts/ci_build_pion_toolchain.sh',
+                 'pion/app/TOOLCHAIN', 'pion/app/TOOLCHAIN_SEED')
+        gone = ['apps/mbui/scripts/assets', 'pion/tools/mbt2pion-monoid/manifest.toml']
+        with patch.dict(os.environ, {'STILLFAIL_UI': 'pion'}):
+            a3 = self.pion_release(*after, gone=gone)
+            self.assertEqual(module.plan(), {'sha': a3, 'version': '5', 'web': 'build', 'ui': 'pion'})
+            self.artifact = 'cloud-web-pion'
+            self.assertEqual(module.plan(), {'sha': a3, 'version': '5', 'web': 'artifact', 'ui': 'pion'})
+        # (nor mbui's where STILLFAIL_UI asks for it: the release has none to build)
+        with patch.dict(os.environ, {'STILLFAIL_UI': 'mbui'}):
+            self.assertEqual(module.plan()['ui'], 'pion')
+
+    def test_a_release_before_apps_mbui_went_keeps_its_own_ui(self):
+        # (apps/mbui still there with pion/app/scripts/beta.sh absent: the pre-A3 rules decide, mbui's where asked)
+        with patch.dict(os.environ, {'STILLFAIL_UI': 'mbui'}):
+            self.pion_release('.github/actions/pion-ui/action.yml', 'apps/mbui/scripts/win.sh', 'test/mbui-nomoon-fallbacks.test.ts')
+            self.assertEqual(module.plan()['ui'], 'mbui')
+        with patch.dict(os.environ, {'STILLFAIL_UI': 'pion'}):
+            self.assertEqual(module.plan()['ui'], 'pion')
+
     def test_failed_pipeline_is_not_publishable(self):
         self.conclusion = 'failure'
         with self.assertRaisesRegex(SystemExit, 'No successful'):
@@ -239,3 +267,62 @@ elif a[:2] == ['run', 'download']:
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class StablePinTest(unittest.TestCase):
+    """stable.yml's mbui-web pin step, run as it is over a release's files."""
+    A = ('0123456789abcdef' * 3)[:40]
+    B = ('fedcba9876543210' * 3)[:40]
+
+    @classmethod
+    def setUpClass(cls):
+        text = Path(__file__).with_name('workflows').joinpath('stable.yml').read_text()
+        job = text[text.index('\n  mbui-web:\n'):]
+        at = job.index('      - id: pin\n')
+        body = job[job.index('        run: |\n', at) + len('        run: |\n'):]
+        lines = []
+        for line in body.split('\n'):
+            if line.strip() and not line.startswith('          '):
+                break
+            lines.append(line[10:])
+        cls.script = '\n'.join(lines)
+
+    def run_pin(self, files):
+        with tempfile.TemporaryDirectory() as d:
+            for name, content in files.items():
+                Path(d, name).parent.mkdir(parents=True, exist_ok=True)
+                Path(d, name).write_bytes(content.encode())
+            out = Path(d, 'out')
+            out.write_text('')
+            r = subprocess.run(['bash', '-e', '-c', self.script], cwd=d, env={**os.environ, 'GITHUB_OUTPUT': str(out)}, capture_output=True, text=True)
+            said = dict(l.split('=', 1) for l in out.read_text().split('\n') if '=' in l)
+            return r.returncode, said
+
+    def manifest(self, *lines):
+        return {'pion/tools/mbt2pion-monoid/manifest.toml': ''.join(l + '\n' for l in lines)}
+
+    def test_toolchain_and_its_seed(self):
+        self.assertEqual(self.run_pin({'pion/app/TOOLCHAIN': self.A + '\n', 'pion/app/TOOLCHAIN_SEED': self.A + '\n'}), (0, {'pion_sha': self.A, 'use_seed': 'true'}))
+        self.assertEqual(self.run_pin({'pion/app/TOOLCHAIN': self.A, 'pion/app/TOOLCHAIN_SEED': self.B}), (0, {'pion_sha': self.A, 'use_seed': 'false'}))
+
+    def test_toolchain_without_a_good_seed_fails(self):
+        for seed in (None, '', '\n', self.A + '\n\n', self.A.upper(), self.A + '\x00'):
+            files = {'pion/app/TOOLCHAIN': self.A + '\n'}
+            if seed is not None:
+                files['pion/app/TOOLCHAIN_SEED'] = seed
+            rc, said = self.run_pin(files)
+            self.assertNotEqual(rc, 0, repr(seed))
+            self.assertEqual(said, {}, repr(seed))
+
+    def test_old_manifest_with_no_seed_builds_without_one(self):
+        self.assertEqual(self.run_pin(self.manifest(f'mbt2pion_commit = "{self.A}"')), (0, {'pion_sha': self.A, 'use_seed': 'false'}))
+
+    def test_old_manifest_with_a_bad_seed_fails(self):
+        for bad in ('"xyz"', '""', f'"{self.A[:39]}"', f'"{self.A.upper()}"'):
+            rc, said = self.run_pin(self.manifest(f'mbt2pion_commit = "{self.A}"', f'mbt2pion_seed_commit = {bad}'))
+            self.assertNotEqual(rc, 0, bad)
+            self.assertEqual(said, {}, bad)
+
+    def test_old_manifest_with_a_seed(self):
+        self.assertEqual(self.run_pin(self.manifest(f'mbt2pion_commit = "{self.A}"', f'mbt2pion_seed_commit = "{self.A}"')), (0, {'pion_sha': self.A, 'use_seed': 'true'}))
+        self.assertEqual(self.run_pin(self.manifest(f'mbt2pion_commit = "{self.A}"', f'mbt2pion_seed_commit = "{self.B}"')), (0, {'pion_sha': self.A, 'use_seed': 'false'}))

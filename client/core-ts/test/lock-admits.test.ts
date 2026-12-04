@@ -18,7 +18,9 @@ import { CoreError } from "../src/error.ts";
 import { type Entry, type Head, type Signer, WEB_DEVICE_SECS, entryHash, next, shortCode } from "../src/lock.ts";
 import { bodyHash, inForce, wsTag } from "../src/lock-moved.ts";
 import { added, enrolled, held, inForceOf, lockView, offOwnLock, outOf, pairs, read, roster } from "../src/views/lock.ts";
+import * as brand from "../src/brand.ts";
 import * as format from "../src/format.ts";
+import * as prefs from "../src/prefs.ts";
 import { hooks } from "../src/core/execute.ts";
 import { t } from "../src/i18n.ts";
 import { buildPairHello, buildPairHelloForPeer, dialer, ownLogFor, ownLogsFor, serveTrusted, tryOne, waitingIn } from "../src/views/pair.ts";
@@ -1694,4 +1696,88 @@ test("lock.pair on a moved first-admission workspace asks only that member's own
   } finally {
     dialer.open = prevOpen;
   }
+});
+
+test("monoidHint and mixedBrands follow Scheme A (still.fail-only migration hint on migrated workspace/station or mixed devices; mixedBrands on both brands)", async () => {
+  // 1. deviceBrand classifies brands across locales and keeps legacy "still.fail mbui" as still.fail even on monoid.
+  brand.setCloud("https://app.monoid.build");
+  try {
+    assert.equal(prefs.deviceBrand("monoid 桌面版 · Lin Mac"), "monoid");
+    assert.equal(prefs.deviceBrand("monoid.zone Android · Pixel"), "monoid");
+    assert.equal(prefs.deviceBrand("monoid Web · Chrome · macOS"), "monoid");
+    assert.equal(prefs.deviceBrand("still.fail 桌面版 · Lin Mac"), "still.fail");
+    assert.equal(prefs.deviceBrand("youdid.wtf Desktop · Lin Mac"), "still.fail");
+    assert.equal(prefs.deviceBrand("still.fail mbui 桌面版 · Lin Mac"), "still.fail");
+    assert.equal(prefs.deviceBrand("Custom App 桌面版 · Mac"), null);
+    assert.equal(prefs.deviceBrand("My Laptop"), null);
+  } finally {
+    brand.setCloud("https://app.still.fail");
+  }
+
+  // 2. Pure still.fail workspace (legacy origin, no monoid station/device) emits neither monoidHint nor mixedBrands.
+  const w = await setUp({ origins: ["https://app.still.fail"], rp_id: "app.still.fail" });
+  const pure = lockView(w.inner, "ws");
+  assert.equal(pure.monoidHint, undefined);
+  assert.equal(pure.mixedBrands, undefined);
+
+  // 3. Switching workspace safe mode to monoid triggers monoidHint="workspace" on still.fail, absent on monoid.
+  const sw = await w.ask("lock.switchToMonoid", { workspace: "ws" });
+  assert.equal(sw.error, undefined, sw.error?.message);
+  await w.run(read(w.inner, "ws"));
+  assert.equal(lockView(w.inner, "ws").monoidHint, "workspace");
+  brand.setCloud("https://app.monoid.build");
+  try {
+    assert.equal(lockView(w.inner, "ws").monoidHint, undefined);
+  } finally {
+    brand.setCloud("https://app.still.fail");
+  }
+
+  // 4. Safe mode off: station connected to app.monoid.build triggers monoidHint="workspace"; removed station does not.
+  const off = await w.ask("lock.disable", { workspace: "ws" });
+  assert.equal(off.error, undefined, off.error?.message);
+  await w.run(read(w.inner, "ws"));
+  assert.equal(lockView(w.inner, "ws").monoidHint, undefined);
+  w.inner.data.set({ topic: "overview", station: `ws/${A}` }, { mesh: { origin: "https://app.monoid.build", state: "connected" } });
+  assert.equal(lockView(w.inner, "ws").monoidHint, "workspace");
+  w.inner.data.set({ topic: "overview", station: `ws/${A}` }, { mesh: { origin: "https://app.monoid.build", state: "removed" } });
+  assert.equal(lockView(w.inner, "ws").monoidHint, undefined);
+  w.inner.data.set({ topic: "overview", station: `ws/${A}` }, { mesh: { origin: "https://app.still.fail", state: "connected" } });
+  assert.equal(lockView(w.inner, "ws").monoidHint, undefined);
+
+  // 5. Adding a monoid device on the viewer's personal lock triggers monoidHint="mixed" even with safe mode off,
+  //    and triggers both monoidHint="mixed" (still.fail only) and mixedBrands=true (both brands) when safe mode is on.
+  const monoidDevId = key(6701).hex;
+  const monoidDevKey = key(6702).id;
+  const addedDev = await w.run(w.inner.adb.personal().addDevice("s1", { key: monoidDevKey, id: monoidDevId, label: "monoid 桌面版 · Lin Mac" }, "test", null));
+  assert.equal(addedDev.error, undefined, addedDev.error?.message);
+  assert.equal(lockView(w.inner, "ws").monoidHint, "mixed", "personal-lock monoid device triggers mixed even when safe mode is off");
+
+  // Also add an explicitly branded still.fail device (in real life every app registers its brand in its label)
+  // so that switching brand.setCloud to monoid still sees both a still.fail and a monoid device.
+  const sfDevId = key(6703).hex;
+  const sfDevKey = key(6704).id;
+  const addedSf = await w.run(w.inner.adb.personal().addDevice("s1", { key: sfDevKey, id: sfDevId, label: "still.fail 桌面版 · Old Mac" }, "test", null));
+  assert.equal(addedSf.error, undefined, addedSf.error?.message);
+
+  // Re-open safe mode so both devices appear in members[you].
+  const reopened = await w.ask("lock.open", { workspace: "ws" });
+  assert.equal(reopened.error, undefined, reopened.error?.message);
+  await w.run(read(w.inner, "ws"));
+  const mixedStillFail = lockView(w.inner, "ws");
+  assert.equal(mixedStillFail.monoidHint, "mixed");
+  assert.equal(mixedStillFail.mixedBrands, true);
+
+  brand.setCloud("https://app.monoid.build");
+  try {
+    const mixedMonoid = lockView(w.inner, "ws");
+    assert.equal(mixedMonoid.monoidHint, undefined, "monoid client never shows list-top migration hint");
+    assert.equal(mixedMonoid.mixedBrands, true, "monoid client still shows mixed-brands reminder in Security");
+  } finally {
+    brand.setCloud("https://app.still.fail");
+  }
+
+  // 6. monoidHintDismissed pref round-trips cleanly.
+  prefs.set(w.inner.data, { monoidHintDismissed: true }, false, 1000);
+  const shownPrefs = prefs.shown(w.inner.data.shared({ topic: "prefs" })) as { monoidHintDismissed?: boolean };
+  assert.equal(shownPrefs.monoidHintDismissed, true);
 });

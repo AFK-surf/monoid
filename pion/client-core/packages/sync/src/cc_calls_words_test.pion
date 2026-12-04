@@ -207,6 +207,62 @@ fn ww_host(kept : Map[String, Bytes]) -> AsksHost {
   }
 }
 
+test "B1a push.register: checked, kept, given to each account signed in here with its language and what it shows; again only where those moved" {
+  let rt = effect::Runtime::new()
+  let core = ops_core(rt, SimAccountDb::new(rt), HeldStation::new())
+  core.auth_store.register_account(views::StoredAccount::{ sub: "u-bob", email: "bo@example.com", name: "Bo", picture: "", access: "a", refresh: "r", access_expires: 0L })
+  let kept : Map[String, Bytes] = Map::new()
+  core.set_asks_host(ww_host(kept))
+  let asked : Array[String] = []
+  let held : Array[(Result[base_codec::Json, protocol::CoreError]) -> Unit] = []
+  core.set_cloud_op_executor(fn(sub : String, m : String, p : String, b : Option[base_codec::Json], after : Bool, _may : () -> Bool, k : (Result[base_codec::Json, protocol::CoreError]) -> Unit) -> Unit {
+    asked.push(sub + " " + m + " " + p + " " + after.to_string() + " " + match b { Some(j) => base_codec::json_stringify(j); None => "" })
+    held.push(k)
+  })
+  // refused unless whole: a web push's endpoint and keys, an fcm or apns token
+  for bad in ["{\"kind\":\"web\",\"endpoint\":\"https://e\",\"keys\":{\"p256dh\":\"p\"}}", "{\"kind\":\"fcm\",\"token\":\"\"}", "{\"kind\":\"sms\",\"token\":\"t\"}", "{}"] {
+    let f = ww_now(core, "{\"id\":1,\"call\":\"push.register\",\"params\":" + bad + "}")
+    ww_must(base_codec::json_stringify(f).contains("invalid_params"), "refused: " + bad + " " + base_codec::json_stringify(f))
+  }
+  ww_must(asked.length() == 0 && kept.get(PUSH_KEY).is_none(), "nothing kept or asked of a refused one")
+  // notices off here: nothing done
+  core.notify_on = false
+  let off = ww_now(core, "{\"id\":2,\"call\":\"push.register\",\"params\":{\"kind\":\"fcm\",\"token\":\"tok-1\"}}")
+  ww_must(ww_ok(off) == "null" && kept.get(PUSH_KEY).is_none() && asked.length() == 0, "off: nothing kept")
+  core.notify_on = true
+  ww_later(core, "{\"id\":3,\"call\":\"push.register\",\"params\":{\"kind\":\"fcm\",\"token\":\"tok-1\"}}")
+  ww_must(asked.length() == 1 && asked[0].starts_with("u-alice POST /v1/push false {\"kind\":\"fcm\",\"token\":\"tok-1\",\"lang\":\"" + core.lang + "\",\"kinds\":{"), "first account given it with its language and kinds: " + asked.join(" | "))
+  ww_must(asked[0].contains("\"preview\":true,\"muted\":[]"), "what it shows: " + asked[0])
+  held[0](Err(protocol::CoreError::{ code: "network", message: "down" }))
+  ww_must(asked.length() == 2 && asked[1].starts_with("u-bob POST /v1/push"), "then the next, whatever the first answered: " + asked.join(" | "))
+  ww_must(frame_of(ops_frames(core), 3).is_none(), "answered once all were asked")
+  held[1](Ok(base_codec::json_null()))
+  match frame_of(ops_frames(core), 3) {
+    Some(x) => ww_must(base_codec::json_stringify(x).contains("network"), "the refusal said: " + base_codec::json_stringify(x))
+    None => panic("no answer to 3")
+  }
+  let k1 = match kept.get(PUSH_KEY) { Some(b) => bytes_to_str(b); None => "" }
+  ww_must(k1.contains("\"with\":[\"u-bob\"]") && k1.contains("\"shows\":{"), "who took it kept, with what it shows: " + k1)
+  // given again: only the one that does not have it
+  core.push_registered_k(fn(_r : Result[Unit, protocol::CoreError]) -> Unit { () })
+  ww_must(asked.length() == 3 && asked[2].starts_with("u-alice POST"), "only the one lacking it: " + asked.join(" | "))
+  held[2](Ok(base_codec::json_null()))
+  core.push_registered_k(fn(_r : Result[Unit, protocol::CoreError]) -> Unit { () })
+  ww_must(asked.length() == 3, "nothing asked where all have it")
+  // what it shows changed: given to every account again
+  let _ = ww_now(core, "{\"id\":4,\"call\":\"notify.set\",\"params\":{\"preview\":false}}")
+  ww_must(asked.length() == 4 && asked[3].contains("\"preview\":false"), "given again as it shows now: " + asked.join(" | "))
+  held[3](Ok(base_codec::json_null()))
+  ww_must(asked.length() == 5 && asked[4].starts_with("u-bob POST"), "every account: " + asked.join(" | "))
+  held[4](Ok(base_codec::json_null()))
+  // turned off: let go of before notify.set is answered
+  ww_later(core, "{\"id\":5,\"call\":\"notify.set\",\"params\":{\"on\":false}}")
+  ww_must(kept.get(PUSH_KEY).is_none() && asked.length() == 6 && asked[5].starts_with("u-alice DELETE /v1/push false {\"token\":\"tok-1\"}"), "let go of: " + asked.join(" | "))
+  held[5](Ok(base_codec::json_null()))
+  held[6](Ok(base_codec::json_null()))
+  ww_must(frame_of(ops_frames(core), 5).is_some(), "answered once all were told")
+}
+
 test "4H-18 push.unregister: the registration kept let go, then said gone to the cloud as each account signed in here, one after another" {
   let rt = effect::Runtime::new()
   let core = ops_core(rt, SimAccountDb::new(rt), HeldStation::new())
@@ -367,4 +423,42 @@ test "4H-18 cache.clear: what the pages showing all of the chat read is let go, 
       None => panic("cache.clear left without an answer")
     }
   }
+}
+
+test "B1a push R2: an account signed out meanwhile is given nothing; a letting go meanwhile writes nothing back; #pushing follows" {
+  let rt = effect::Runtime::new()
+  let core = ops_core(rt, SimAccountDb::new(rt), HeldStation::new())
+  core.auth_store.register_account(views::StoredAccount::{ sub: "u-bob", email: "bo@example.com", name: "Bo", picture: "", access: "a", refresh: "r", access_expires: 0L })
+  let kept : Map[String, Bytes] = Map::new()
+  core.set_asks_host(ww_host(kept))
+  let asked : Array[String] = []
+  let held : Array[(Result[base_codec::Json, protocol::CoreError]) -> Unit] = []
+  core.set_cloud_op_executor(fn(sub : String, m : String, p : String, _b : Option[base_codec::Json], _after : Bool, _may : () -> Bool, k : (Result[base_codec::Json, protocol::CoreError]) -> Unit) -> Unit {
+    asked.push(sub + " " + m + " " + p)
+    held.push(k)
+  })
+  ww_later(core, "{\"id\":1,\"call\":\"push.register\",\"params\":{\"kind\":\"fcm\",\"token\":\"tok-1\"}}")
+  ww_must(asked == ["u-alice POST /v1/push"], "the first asked: " + asked.join(" | "))
+  // u-bob signs out while u-alice's answer is out: given nothing
+  let left : Array[views::StoredAccount] = []
+  for a in core.auth_store.accounts {
+    if a.sub != "u-bob" {
+      left.push(a)
+    }
+  }
+  core.auth_store.accounts.clear()
+  for a in left {
+    core.auth_store.accounts.push(a)
+  }
+  held[0](Ok(base_codec::json_null()))
+  ww_must(asked.length() == 1, "nothing given to one signed out: " + asked.join(" | "))
+  ww_must(core.push_pushing, "given: pushing")
+  // given again, let go of while its answer is out: nothing written back
+  core.auth_store.register_account(views::StoredAccount::{ sub: "u-bob", email: "bo@example.com", name: "Bo", picture: "", access: "a", refresh: "r", access_expires: 0L })
+  core.push_registered_k(fn(_r : Result[Unit, protocol::CoreError]) -> Unit { () })
+  ww_must(asked.length() == 2 && asked[1] == "u-bob POST /v1/push", "u-bob asked: " + asked.join(" | "))
+  ww_later(core, "{\"id\":2,\"call\":\"push.unregister\",\"params\":{}}")
+  ww_must(!core.push_pushing && kept.get(PUSH_KEY).is_none(), "let go of: " + asked.join(" | "))
+  held[1](Ok(base_codec::json_null()))
+  ww_must(kept.get(PUSH_KEY).is_none(), "the giving begun before writes nothing back")
 }
