@@ -163,9 +163,10 @@ pub fn shell_http_transport(
             }
             effect::Exit::Failed(e) => k(effect::Exit::Failed(e))
             effect::Exit::Succeeded(head) => {
-              if head.status < 200 || head.status >= 300 {
+              let status = if station_too_old(head.headers, path) { 426 } else { head.status }
+              if status < 200 || status >= 300 {
                 sh.stream_close(head.id)
-                k(effect::Exit::Failed(effect::EffectError::Custom("events stream status " + head.status.to_string())))
+                k(effect::Exit::Failed(effect::EffectError::Custom("events stream status " + status.to_string())))
                 return
               }
               pump_stream_reads_k(sh, head.id, on_chunk, k)

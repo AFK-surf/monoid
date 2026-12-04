@@ -6,7 +6,7 @@
 // source_commit: ea2f6be96149cfe5ddb109105dde9063c74d3e8e
 // api_map_sha256: 5353ca3b09bc2d76765310b5aa04e253d1d8a1c44dfc9e7dcc0cf6f2b2b5599c
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
-// abi-sha256: 6d34ca399f01d23a1a0d5d06d7eaeafc3b117be7f0d9dc6141d0019a94467bd8
+// abi-sha256: 4c5ba787bcce12611adef46772d51d6929c2105ac2fcfd53327e37deb1a323ff
 
 import "mbt_compat"
 import "settings"
@@ -682,7 +682,7 @@ fn narrow_made_as(src : sfbase::Source, page : sfbase::Page, place : Bool) -> Op
       let under = sfbase::app.nav.under()
       sfpages::drive_page_node(p, src, w.id, fn() { at }, frame=fn() {
         let f : sf::PageFrame = frame()
-        { let __mbt_su_b_17248 : sf::PageFrame = f; sf::PageFrame::{ back: mbt_compat::opt_map(under, fn(u) { drive_back_label(src, w, u) }), top: __mbt_su_b_17248.top, foot: __mbt_su_b_17248.foot, named: __mbt_su_b_17248.named } }
+        { let __mbt_su_b_17258 : sf::PageFrame = f; sf::PageFrame::{ back: mbt_compat::opt_map(under, fn(u) { drive_back_label(src, w, u) }), top: __mbt_su_b_17258.top, foot: __mbt_su_b_17258.foot, named: __mbt_su_b_17258.named } }
       }, width=fn() { p.window_w() }, on_back=fn() { sfbase::go_back() |> ignore }, go=drive_go_back_to, shown=fn() { sfbase::app.nav.shows(serial) })
     })
     // a drive's text read: the whole window, the reader's own bars over it (sfpages' reader_page_node)

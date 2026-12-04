@@ -6,7 +6,7 @@
 // source_commit: ea2f6be96149cfe5ddb109105dde9063c74d3e8e
 // api_map_sha256: 5353ca3b09bc2d76765310b5aa04e253d1d8a1c44dfc9e7dcc0cf6f2b2b5599c
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
-// abi-sha256: 1a18b7943b460acb63edbcd2f6e83bb3edd47d1685aeb08ecfb083d0286a679f
+// abi-sha256: 0f3d100f71e71b04a7d1a651af8b2aba1d39e9f67282079d7737016417fbda09
 
 import "hostapi"
 import "mbt_compat"
@@ -21,7 +21,7 @@ import "ui"
 ///|
 /// The pointer and buttons of the inputs sent from `from` on (keys left out).
 fn pointers_since(r : ScreenRig, from : Int) -> Array[mbt_compat::MbtJson] {
-  mbt_compat::arr_filter(({ let __mbt_sl_8542 = r.inputs(); mbt_compat::array_slice_clamp(__mbt_sl_8542, from, __mbt_sl_8542.length()) }), fn(j) { settings::text(Some(j), "t") == "pointer" })
+  mbt_compat::arr_filter(({ let __mbt_sl_8582 = r.inputs(); mbt_compat::array_slice_clamp(__mbt_sl_8582, from, __mbt_sl_8582.length()) }), fn(j) { settings::text(Some(j), "t") == "pointer" })
 }
 
 ///|
@@ -34,22 +34,22 @@ test "1440p and 2160p ask for 2560×1440 and 3840×2160; bitrate and 4:4:4 go in
   sfbase::app.nav.push(.Screen({ station: "ws-1/st-1", screen: "browser:tab-1", title: "Chrome", until_gone: false }))
   nav_rested(r.t)
   let asked = r.told("screen.view")
-  { let __mbt_aa_8543 = settings::number(Some(asked[asked.length() - 1]), "maxWidth"); let __mbt_aa_8544 = 2560.0; if !(__mbt_aa_8543 == __mbt_aa_8544) { panic("assert_eq failed at screen_buttons_wbtest.mbt:21") } }
-  { let __mbt_aa_8545 = settings::number(Some(asked[asked.length() - 1]), "maxHeight"); let __mbt_aa_8546 = 1440.0; if !(__mbt_aa_8545 == __mbt_aa_8546) { panic("assert_eq failed at screen_buttons_wbtest.mbt:22") } }
-  { let __mbt_aa_8547 = settings::text(Some(asked[asked.length() - 1]), "quality"); let __mbt_aa_8548 = "qhd"; if !(__mbt_aa_8547 == __mbt_aa_8548) { panic("assert_eq failed at screen_buttons_wbtest.mbt:23") } }
-  { let __mbt_aa_8549 = settings::number(Some(asked[asked.length() - 1]), "bitrate"); let __mbt_aa_8550 = 35_000_000.0; if !(__mbt_aa_8549 == __mbt_aa_8550) { panic("assert_eq failed at screen_buttons_wbtest.mbt:24") } }
-  { let __mbt_aa_8551 = settings::field(Some(asked[asked.length() - 1]), "chroma444") is Option::None; if !(__mbt_aa_8551) { panic("assertion failed at screen_buttons_wbtest.mbt:25: expected true") } }
+  { let __mbt_aa_8583 = settings::number(Some(asked[asked.length() - 1]), "maxWidth"); let __mbt_aa_8584 = 2560.0; if !(__mbt_aa_8583 == __mbt_aa_8584) { panic("assert_eq failed at screen_buttons_wbtest.mbt:21") } }
+  { let __mbt_aa_8585 = settings::number(Some(asked[asked.length() - 1]), "maxHeight"); let __mbt_aa_8586 = 1440.0; if !(__mbt_aa_8585 == __mbt_aa_8586) { panic("assert_eq failed at screen_buttons_wbtest.mbt:22") } }
+  { let __mbt_aa_8587 = settings::text(Some(asked[asked.length() - 1]), "quality"); let __mbt_aa_8588 = "qhd"; if !(__mbt_aa_8587 == __mbt_aa_8588) { panic("assert_eq failed at screen_buttons_wbtest.mbt:23") } }
+  { let __mbt_aa_8589 = settings::number(Some(asked[asked.length() - 1]), "bitrate"); let __mbt_aa_8590 = 35_000_000.0; if !(__mbt_aa_8589 == __mbt_aa_8590) { panic("assert_eq failed at screen_buttons_wbtest.mbt:24") } }
+  { let __mbt_aa_8591 = settings::field(Some(asked[asked.length() - 1]), "chroma444") is Option::None; if !(__mbt_aa_8591) { panic("assertion failed at screen_buttons_wbtest.mbt:25: expected true") } }
   // 2160p (uhd) asks 3840x2160
   r.quality.set("uhd")
   r.t.run_for(ui::move_most_ms)
   let bounds = mbt_compat::opt_unwrap(mbt_compat::arr_last(r.told("screen.bounds")))
-  { let __mbt_aa_8552 = settings::number(Some(bounds), "maxWidth"); let __mbt_aa_8553 = 3840.0; if !(__mbt_aa_8552 == __mbt_aa_8553) { panic("assert_eq failed at screen_buttons_wbtest.mbt:30") } }
-  { let __mbt_aa_8554 = settings::number(Some(bounds), "maxHeight"); let __mbt_aa_8555 = 2160.0; if !(__mbt_aa_8554 == __mbt_aa_8555) { panic("assert_eq failed at screen_buttons_wbtest.mbt:31") } }
-  { let __mbt_aa_8556 = settings::text(Some(bounds), "quality"); let __mbt_aa_8557 = "uhd"; if !(__mbt_aa_8556 == __mbt_aa_8557) { panic("assert_eq failed at screen_buttons_wbtest.mbt:32") } }
-  { let __mbt_aa_8558 = settings::number(Some(bounds), "bitrate"); let __mbt_aa_8559 = 35_000_000.0; if !(__mbt_aa_8558 == __mbt_aa_8559) { panic("assert_eq failed at screen_buttons_wbtest.mbt:33") } }
-  { let __mbt_aa_8560 = mbt_compat::arr_map(screen_qualities, fn(q) { q.0 }); let __mbt_aa_8561 = ["", "smooth", "hd", "qhd", "uhd", "original"]; if !(__mbt_aa_8560 == __mbt_aa_8561) { panic("assert_eq failed at screen_buttons_wbtest.mbt:34") } }
-  { let __mbt_aa_8562 = tr("web-pages.screen.quality.qhd"); let __mbt_aa_8563 = "1440p"; if !(__mbt_aa_8562 == __mbt_aa_8563) { panic("assert_eq failed at screen_buttons_wbtest.mbt:35") } }
-  { let __mbt_aa_8564 = tr("web-pages.screen.quality.uhd"); let __mbt_aa_8565 = "2160p"; if !(__mbt_aa_8564 == __mbt_aa_8565) { panic("assert_eq failed at screen_buttons_wbtest.mbt:36") } }
+  { let __mbt_aa_8592 = settings::number(Some(bounds), "maxWidth"); let __mbt_aa_8593 = 3840.0; if !(__mbt_aa_8592 == __mbt_aa_8593) { panic("assert_eq failed at screen_buttons_wbtest.mbt:30") } }
+  { let __mbt_aa_8594 = settings::number(Some(bounds), "maxHeight"); let __mbt_aa_8595 = 2160.0; if !(__mbt_aa_8594 == __mbt_aa_8595) { panic("assert_eq failed at screen_buttons_wbtest.mbt:31") } }
+  { let __mbt_aa_8596 = settings::text(Some(bounds), "quality"); let __mbt_aa_8597 = "uhd"; if !(__mbt_aa_8596 == __mbt_aa_8597) { panic("assert_eq failed at screen_buttons_wbtest.mbt:32") } }
+  { let __mbt_aa_8598 = settings::number(Some(bounds), "bitrate"); let __mbt_aa_8599 = 35_000_000.0; if !(__mbt_aa_8598 == __mbt_aa_8599) { panic("assert_eq failed at screen_buttons_wbtest.mbt:33") } }
+  { let __mbt_aa_8600 = mbt_compat::arr_map(screen_qualities, fn(q) { q.0 }); let __mbt_aa_8601 = ["", "smooth", "hd", "qhd", "uhd", "original"]; if !(__mbt_aa_8600 == __mbt_aa_8601) { panic("assert_eq failed at screen_buttons_wbtest.mbt:34") } }
+  { let __mbt_aa_8602 = tr("web-pages.screen.quality.qhd"); let __mbt_aa_8603 = "1440p"; if !(__mbt_aa_8602 == __mbt_aa_8603) { panic("assert_eq failed at screen_buttons_wbtest.mbt:35") } }
+  { let __mbt_aa_8604 = tr("web-pages.screen.quality.uhd"); let __mbt_aa_8605 = "2160p"; if !(__mbt_aa_8604 == __mbt_aa_8605) { panic("assert_eq failed at screen_buttons_wbtest.mbt:36") } }
   screen_done(r.t)
 }
 
@@ -60,9 +60,9 @@ test "input goes with the view's call, as its acks do; nobody reads its answer" 
   let (mx, my) = r.at(0.25, 0.5)
   r.t.move_to(mx, my)
   let told = r.told("screen.input")
-  { let __mbt_aa_8566 = told.length(); let __mbt_aa_8567 = 1; if !(__mbt_aa_8566 == __mbt_aa_8567) { panic("assert_eq failed at screen_buttons_wbtest.mbt:47") } }
-  { let __mbt_aa_8568 = settings::number(Some(told[0]), "call"); let __mbt_aa_8569 = r.sess().call.to_double(); if !(__mbt_aa_8568 == __mbt_aa_8569) { panic("assert_eq failed at screen_buttons_wbtest.mbt:48") } }
-  { let __mbt_aa_8570 = screen_unread_calls().contains("screen.input"); if !(__mbt_aa_8570) { panic("assertion failed at screen_buttons_wbtest.mbt:49: expected true") } }
+  { let __mbt_aa_8606 = told.length(); let __mbt_aa_8607 = 1; if !(__mbt_aa_8606 == __mbt_aa_8607) { panic("assert_eq failed at screen_buttons_wbtest.mbt:47") } }
+  { let __mbt_aa_8608 = settings::number(Some(told[0]), "call"); let __mbt_aa_8609 = r.sess().call.to_double(); if !(__mbt_aa_8608 == __mbt_aa_8609) { panic("assert_eq failed at screen_buttons_wbtest.mbt:48") } }
+  { let __mbt_aa_8610 = screen_unread_calls().contains("screen.input"); if !(__mbt_aa_8610) { panic("assertion failed at screen_buttons_wbtest.mbt:49: expected true") } }
   mouse_done(r)
 }
 
@@ -81,17 +81,17 @@ test "the right button held aims while the left fires: down 2, moves held 2, the
   r.t.release(bx, by)
   r.t.button_up(bx, by, 2)
   let ins = mbt_compat::arr_filter(pointers_since(r, from), fn(j) { kind_of_input(j) != "move" || settings::number(Some(j), "buttons") != 0.0 })
-  { let __mbt_aa_8571 = mbt_compat::arr_map(ins, fn(j) { (kind_of_input(j), settings::number(Some(j), "buttons")) }); let __mbt_aa_8572 = [
+  { let __mbt_aa_8611 = mbt_compat::arr_map(ins, fn(j) { (kind_of_input(j), settings::number(Some(j), "buttons")) }); let __mbt_aa_8612 = [
     ("down", 2.0),
     ("move", 2.0),
     ("down", 3.0),
     ("up", 2.0),
     ("up", 0.0),
-  ]; if !(__mbt_aa_8571 == __mbt_aa_8572) { panic("assert_eq failed at screen_buttons_wbtest.mbt:68") } }
-  { let __mbt_aa_8573 = close_to(settings::number(Some(ins[1]), "x"), 0.5); if !(__mbt_aa_8573) { panic("assertion failed at screen_buttons_wbtest.mbt:75: expected true") } }
-  { let __mbt_aa_8574 = close_to(settings::number(Some(ins[4]), "y"), 0.45); if !(__mbt_aa_8574) { panic("assertion failed at screen_buttons_wbtest.mbt:76: expected true") } }
+  ]; if !(__mbt_aa_8611 == __mbt_aa_8612) { panic("assert_eq failed at screen_buttons_wbtest.mbt:68") } }
+  { let __mbt_aa_8613 = close_to(settings::number(Some(ins[1]), "x"), 0.5); if !(__mbt_aa_8613) { panic("assertion failed at screen_buttons_wbtest.mbt:75: expected true") } }
+  { let __mbt_aa_8614 = close_to(settings::number(Some(ins[4]), "y"), 0.45); if !(__mbt_aa_8614) { panic("assertion failed at screen_buttons_wbtest.mbt:76: expected true") } }
   // no menu came of it, nothing else held
-  { let __mbt_aa_8575 = r.sess().phase(); let __mbt_aa_8576 = "live"; if !(__mbt_aa_8575 == __mbt_aa_8576) { panic("assert_eq failed at screen_buttons_wbtest.mbt:78") } }
+  { let __mbt_aa_8615 = r.sess().phase(); let __mbt_aa_8616 = "live"; if !(__mbt_aa_8615 == __mbt_aa_8616) { panic("assert_eq failed at screen_buttons_wbtest.mbt:78") } }
   mouse_done(r)
 }
 
@@ -108,14 +108,14 @@ test "the middle button held drags: down 4, moves 4, up 0; dragged past the pict
   let (cx, cy) = r.at(1.4, 0.5)
   r.t.move_to(cx, cy)
   r.t.button_up(cx, cy, 3)
-  let ins = ({ let __mbt_sl_8577 = pointers_since(r, from); mbt_compat::array_slice_clamp(__mbt_sl_8577, 1, __mbt_sl_8577.length()) })
-  { let __mbt_aa_8578 = mbt_compat::arr_map(ins, fn(j) { (kind_of_input(j), settings::number(Some(j), "buttons")) }); let __mbt_aa_8579 = [
+  let ins = ({ let __mbt_sl_8617 = pointers_since(r, from); mbt_compat::array_slice_clamp(__mbt_sl_8617, 1, __mbt_sl_8617.length()) })
+  { let __mbt_aa_8618 = mbt_compat::arr_map(ins, fn(j) { (kind_of_input(j), settings::number(Some(j), "buttons")) }); let __mbt_aa_8619 = [
     ("down", 4.0),
     ("move", 4.0),
     ("move", 4.0),
     ("up", 0.0),
-  ]; if !(__mbt_aa_8578 == __mbt_aa_8579) { panic("assert_eq failed at screen_buttons_wbtest.mbt:96") } }
-  { let __mbt_aa_8580 = close_to(settings::number(Some(ins[2]), "x"), 1.0); if !(__mbt_aa_8580) { panic("assertion failed at screen_buttons_wbtest.mbt:102: expected true") } }
+  ]; if !(__mbt_aa_8618 == __mbt_aa_8619) { panic("assert_eq failed at screen_buttons_wbtest.mbt:96") } }
+  { let __mbt_aa_8620 = close_to(settings::number(Some(ins[2]), "x"), 1.0); if !(__mbt_aa_8620) { panic("assertion failed at screen_buttons_wbtest.mbt:102: expected true") } }
   mouse_done(r)
 }
 
@@ -127,7 +127,7 @@ test "a middle button where nothing takes it does nothing; a right click elsewhe
   // (the viewer's bar, above the picture)
   r.t.button_down(200.0, 10.0, 3)
   r.t.button_up(200.0, 10.0, 3)
-  { let __mbt_aa_8581 = pointers_since(r, from).length(); let __mbt_aa_8582 = 0; if !(__mbt_aa_8581 == __mbt_aa_8582) { panic("assert_eq failed at screen_buttons_wbtest.mbt:114") } }
+  { let __mbt_aa_8621 = pointers_since(r, from).length(); let __mbt_aa_8622 = 0; if !(__mbt_aa_8621 == __mbt_aa_8622) { panic("assert_eq failed at screen_buttons_wbtest.mbt:114") } }
   mouse_done(r)
 }
 
@@ -138,39 +138,39 @@ test "an app there holding the pointer: a press holds this window's, its moves g
   r.state("live", others=[], more=({ let __mbt_pairs_122_35 : Array[(String, mbt_compat::MbtJson)] = [("pointerLock", mbt_compat::MbtJson::True)]; mbt_compat::ordered_map_from_array(__mbt_pairs_122_35) }))
   let (ax, ay) = r.at(0.5, 0.5)
   r.t.move_to(ax, ay)
-  { let __mbt_aa_8583 = r.t.pointer_locked().0; let __mbt_aa_8584 = false; if !(__mbt_aa_8583 == __mbt_aa_8584) { panic("assert_eq failed at screen_buttons_wbtest.mbt:125") } }
+  { let __mbt_aa_8623 = r.t.pointer_locked().0; let __mbt_aa_8624 = false; if !(__mbt_aa_8623 == __mbt_aa_8624) { panic("assert_eq failed at screen_buttons_wbtest.mbt:125") } }
   let from = r.inputs().length()
   r.tap_at(0.5, 0.5)
-  { let __mbt_aa_8585 = r.t.pointer_locked().0; let __mbt_aa_8586 = true; if !(__mbt_aa_8585 == __mbt_aa_8586) { panic("assert_eq failed at screen_buttons_wbtest.mbt:128") } }
+  { let __mbt_aa_8625 = r.t.pointer_locked().0; let __mbt_aa_8626 = true; if !(__mbt_aa_8625 == __mbt_aa_8626) { panic("assert_eq failed at screen_buttons_wbtest.mbt:128") } }
   let click = pointers_since(r, from)
-  { let __mbt_aa_8587 = mbt_compat::arr_map(click, fn(j) { (kind_of_input(j), settings::field(Some(j), "relative") is Some(mbt_compat::MbtJson::True)) }); let __mbt_aa_8588 = [
+  { let __mbt_aa_8627 = mbt_compat::arr_map(click, fn(j) { (kind_of_input(j), settings::field(Some(j), "relative") is Some(mbt_compat::MbtJson::True)) }); let __mbt_aa_8628 = [
     ("down", true),
     ("up", true),
-  ]; if !(__mbt_aa_8587 == __mbt_aa_8588) { panic("assert_eq failed at screen_buttons_wbtest.mbt:130") } }
+  ]; if !(__mbt_aa_8627 == __mbt_aa_8628) { panic("assert_eq failed at screen_buttons_wbtest.mbt:130") } }
   // moved: how far it went, where the pointer stays; held still, nothing
   let from = r.inputs().length()
   r.t.locked_move(ax, ay, 12.0, -3.0)
   r.t.locked_move(ax, ay, 0.0, 0.0)
   let moves = pointers_since(r, from)
-  { let __mbt_aa_8589 = moves.length(); let __mbt_aa_8590 = 1; if !(__mbt_aa_8589 == __mbt_aa_8590) { panic("assert_eq failed at screen_buttons_wbtest.mbt:139") } }
-  { let __mbt_aa_8591 = (settings::number(Some(moves[0]), "dx"), settings::number(Some(moves[0]), "dy")); let __mbt_aa_8592 = (12.0, -3.0); if !(__mbt_aa_8591 == __mbt_aa_8592) { panic("assert_eq failed at screen_buttons_wbtest.mbt:140") } }
-  { let __mbt_aa_8593 = settings::field(Some(moves[0]), "relative") is Some(mbt_compat::MbtJson::True); if !(__mbt_aa_8593) { panic("assertion failed at screen_buttons_wbtest.mbt:141: expected true") } }
+  { let __mbt_aa_8629 = moves.length(); let __mbt_aa_8630 = 1; if !(__mbt_aa_8629 == __mbt_aa_8630) { panic("assert_eq failed at screen_buttons_wbtest.mbt:139") } }
+  { let __mbt_aa_8631 = (settings::number(Some(moves[0]), "dx"), settings::number(Some(moves[0]), "dy")); let __mbt_aa_8632 = (12.0, -3.0); if !(__mbt_aa_8631 == __mbt_aa_8632) { panic("assert_eq failed at screen_buttons_wbtest.mbt:140") } }
+  { let __mbt_aa_8633 = settings::field(Some(moves[0]), "relative") is Some(mbt_compat::MbtJson::True); if !(__mbt_aa_8633) { panic("assertion failed at screen_buttons_wbtest.mbt:141: expected true") } }
   // the right button held while it is: relative too, its moves how far
   let from = r.inputs().length()
   r.t.button_down(ax, ay, 2)
   r.t.locked_move(ax, ay, 5.0, 1.0)
   r.t.button_up(ax, ay, 2)
-  { let __mbt_aa_8594 = mbt_compat::arr_map(pointers_since(r, from), fn(j) { (kind_of_input(j), settings::number(Some(j), "buttons"), settings::number(Some(j), "dx")) }); let __mbt_aa_8595 = [
+  { let __mbt_aa_8634 = mbt_compat::arr_map(pointers_since(r, from), fn(j) { (kind_of_input(j), settings::number(Some(j), "buttons"), settings::number(Some(j), "dx")) }); let __mbt_aa_8635 = [
     ("down", 2.0, 0.0),
     ("move", 2.0, 5.0),
     ("up", 0.0, 0.0),
-  ]; if !(__mbt_aa_8594 == __mbt_aa_8595) { panic("assert_eq failed at screen_buttons_wbtest.mbt:147") } }
+  ]; if !(__mbt_aa_8634 == __mbt_aa_8635) { panic("assert_eq failed at screen_buttons_wbtest.mbt:147") } }
   // ⌃Esc: let go of, the key not sent
   let from = r.inputs().length()
   r.key_in(true, "Escape", "Escape", mod_ctrl)
   r.key_in(false, "Escape", "Escape", mod_ctrl)
-  { let __mbt_aa_8596 = r.t.pointer_locked().0; let __mbt_aa_8597 = false; if !(__mbt_aa_8596 == __mbt_aa_8597) { panic("assert_eq failed at screen_buttons_wbtest.mbt:156") } }
-  { let __mbt_aa_8599 = mbt_compat::arr_iter(({ let __mbt_sl_8598 = r.inputs(); mbt_compat::array_slice_clamp(__mbt_sl_8598, from, __mbt_sl_8598.length()) })).all(fn(j) { settings::text(Some(j), "code") != "Escape" }); if !(__mbt_aa_8599) { panic("assertion failed at screen_buttons_wbtest.mbt:157: expected true") } }
+  { let __mbt_aa_8636 = r.t.pointer_locked().0; let __mbt_aa_8637 = false; if !(__mbt_aa_8636 == __mbt_aa_8637) { panic("assert_eq failed at screen_buttons_wbtest.mbt:156") } }
+  { let __mbt_aa_8639 = mbt_compat::arr_iter(({ let __mbt_sl_8638 = r.inputs(); mbt_compat::array_slice_clamp(__mbt_sl_8638, from, __mbt_sl_8638.length()) })).all(fn(j) { settings::text(Some(j), "code") != "Escape" }); if !(__mbt_aa_8639) { panic("assertion failed at screen_buttons_wbtest.mbt:157: expected true") } }
   mouse_done(r)
 }
 
@@ -180,27 +180,27 @@ test "the pointer held is let go of as the app there lets it go, as driving stop
   r.live(others=[])
   r.state("live", others=[], more=({ let __mbt_pairs_165_35 : Array[(String, mbt_compat::MbtJson)] = [("pointerLock", mbt_compat::MbtJson::True)]; mbt_compat::ordered_map_from_array(__mbt_pairs_165_35) }))
   r.tap_at(0.5, 0.5)
-  { let __mbt_aa_8600 = r.t.pointer_locked().0; let __mbt_aa_8601 = true; if !(__mbt_aa_8600 == __mbt_aa_8601) { panic("assert_eq failed at screen_buttons_wbtest.mbt:167") } }
+  { let __mbt_aa_8640 = r.t.pointer_locked().0; let __mbt_aa_8641 = true; if !(__mbt_aa_8640 == __mbt_aa_8641) { panic("assert_eq failed at screen_buttons_wbtest.mbt:167") } }
   // the app there lets it go
   r.state("live", others=[])
-  { let __mbt_aa_8602 = r.t.pointer_locked().0; let __mbt_aa_8603 = false; if !(__mbt_aa_8602 == __mbt_aa_8603) { panic("assert_eq failed at screen_buttons_wbtest.mbt:170") } }
+  { let __mbt_aa_8642 = r.t.pointer_locked().0; let __mbt_aa_8643 = false; if !(__mbt_aa_8642 == __mbt_aa_8643) { panic("assert_eq failed at screen_buttons_wbtest.mbt:170") } }
   // held again, then the window out of focus: the system lets it go, moves are the pointer's own again
   r.state("live", others=[], more=({ let __mbt_pairs_172_35 : Array[(String, mbt_compat::MbtJson)] = [("pointerLock", mbt_compat::MbtJson::True)]; mbt_compat::ordered_map_from_array(__mbt_pairs_172_35) }))
   r.tap_at(0.5, 0.5)
-  { let __mbt_aa_8604 = r.t.pointer_locked().0; let __mbt_aa_8605 = true; if !(__mbt_aa_8604 == __mbt_aa_8605) { panic("assert_eq failed at screen_buttons_wbtest.mbt:174") } }
+  { let __mbt_aa_8644 = r.t.pointer_locked().0; let __mbt_aa_8645 = true; if !(__mbt_aa_8644 == __mbt_aa_8645) { panic("assert_eq failed at screen_buttons_wbtest.mbt:174") } }
   r.t.pointer_lock_lost()
   let from = r.inputs().length()
   let (bx, by) = r.at(0.25, 0.25)
   r.t.move_to(bx, by)
   let moves = pointers_since(r, from)
-  { let __mbt_aa_8606 = moves.length(); let __mbt_aa_8607 = 1; if !(__mbt_aa_8606 == __mbt_aa_8607) { panic("assert_eq failed at screen_buttons_wbtest.mbt:180") } }
-  { let __mbt_aa_8608 = settings::field(Some(moves[0]), "relative") is Option::None; if !(__mbt_aa_8608) { panic("assertion failed at screen_buttons_wbtest.mbt:181: expected true") } }
-  { let __mbt_aa_8609 = close_to(settings::number(Some(moves[0]), "x"), 0.25); if !(__mbt_aa_8609) { panic("assertion failed at screen_buttons_wbtest.mbt:182: expected true") } }
+  { let __mbt_aa_8646 = moves.length(); let __mbt_aa_8647 = 1; if !(__mbt_aa_8646 == __mbt_aa_8647) { panic("assert_eq failed at screen_buttons_wbtest.mbt:180") } }
+  { let __mbt_aa_8648 = settings::field(Some(moves[0]), "relative") is Option::None; if !(__mbt_aa_8648) { panic("assertion failed at screen_buttons_wbtest.mbt:181: expected true") } }
+  { let __mbt_aa_8649 = close_to(settings::number(Some(moves[0]), "x"), 0.25); if !(__mbt_aa_8649) { panic("assertion failed at screen_buttons_wbtest.mbt:182: expected true") } }
   // held again, then only looking: let go of
   r.tap_at(0.5, 0.5)
-  { let __mbt_aa_8610 = r.t.pointer_locked().0; let __mbt_aa_8611 = true; if !(__mbt_aa_8610 == __mbt_aa_8611) { panic("assert_eq failed at screen_buttons_wbtest.mbt:185") } }
+  { let __mbt_aa_8650 = r.t.pointer_locked().0; let __mbt_aa_8651 = true; if !(__mbt_aa_8650 == __mbt_aa_8651) { panic("assert_eq failed at screen_buttons_wbtest.mbt:185") } }
   r.state("live", control=false, others=[], more=({ let __mbt_pairs_186_50 : Array[(String, mbt_compat::MbtJson)] = [("pointerLock", mbt_compat::MbtJson::True)]; mbt_compat::ordered_map_from_array(__mbt_pairs_186_50) }))
-  { let __mbt_aa_8612 = r.t.pointer_locked().0; let __mbt_aa_8613 = false; if !(__mbt_aa_8612 == __mbt_aa_8613) { panic("assert_eq failed at screen_buttons_wbtest.mbt:187") } }
+  { let __mbt_aa_8652 = r.t.pointer_locked().0; let __mbt_aa_8653 = false; if !(__mbt_aa_8652 == __mbt_aa_8653) { panic("assert_eq failed at screen_buttons_wbtest.mbt:187") } }
   mouse_done(r)
 }
 
@@ -211,32 +211,32 @@ test "a controller's state goes as it changes, a stick held over 60 times a seco
   let pads = fn() { mbt_compat::arr_filter(r.inputs(), fn(j) { settings::text(Some(j), "t") == "gamepad" }) }
   // none connected: nothing
   r.t.run_for(ui::gamepads_looked_ms * 2.0)
-  { let __mbt_aa_8614 = pads().length(); let __mbt_aa_8615 = 0; if !(__mbt_aa_8614 == __mbt_aa_8615) { panic("assert_eq failed at screen_buttons_wbtest.mbt:198") } }
+  { let __mbt_aa_8654 = pads().length(); let __mbt_aa_8655 = 0; if !(__mbt_aa_8654 == __mbt_aa_8655) { panic("assert_eq failed at screen_buttons_wbtest.mbt:198") } }
   // one connected, A held: said within the second it is looked for
   r.t.set_gamepads([hostapi::Gamepad::{ index: 0, buttons: 1, lx: 0.0, ly: 0.0, rx: 0.0, ry: 0.0, lt: 0.0, rt: 0.0 }])
   r.t.run_for(ui::gamepads_looked_ms)
-  { let __mbt_aa_8616 = pads().length(); let __mbt_aa_8617 = 1; if !(__mbt_aa_8616 == __mbt_aa_8617) { panic("assert_eq failed at screen_buttons_wbtest.mbt:202") } }
-  { let __mbt_aa_8618 = settings::number(Some(pads()[0]), "buttons"); let __mbt_aa_8619 = 1.0; if !(__mbt_aa_8618 == __mbt_aa_8619) { panic("assert_eq failed at screen_buttons_wbtest.mbt:203") } }
-  { let __mbt_aa_8620 = settings::field(Some(pads()[0]), "connected") is Some(mbt_compat::MbtJson::True); if !(__mbt_aa_8620) { panic("assertion failed at screen_buttons_wbtest.mbt:204: expected true") } }
+  { let __mbt_aa_8656 = pads().length(); let __mbt_aa_8657 = 1; if !(__mbt_aa_8656 == __mbt_aa_8657) { panic("assert_eq failed at screen_buttons_wbtest.mbt:202") } }
+  { let __mbt_aa_8658 = settings::number(Some(pads()[0]), "buttons"); let __mbt_aa_8659 = 1.0; if !(__mbt_aa_8658 == __mbt_aa_8659) { panic("assert_eq failed at screen_buttons_wbtest.mbt:203") } }
+  { let __mbt_aa_8660 = settings::field(Some(pads()[0]), "connected") is Some(mbt_compat::MbtJson::True); if !(__mbt_aa_8660) { panic("assertion failed at screen_buttons_wbtest.mbt:204: expected true") } }
   // the same, at rest: nothing more
   r.t.run_for(ui::gamepad_ms * 30.0)
-  { let __mbt_aa_8621 = pads().length(); let __mbt_aa_8622 = 1; if !(__mbt_aa_8621 == __mbt_aa_8622) { panic("assert_eq failed at screen_buttons_wbtest.mbt:207") } }
+  { let __mbt_aa_8661 = pads().length(); let __mbt_aa_8662 = 1; if !(__mbt_aa_8661 == __mbt_aa_8662) { panic("assert_eq failed at screen_buttons_wbtest.mbt:207") } }
   // a stick held over: again @ui.gamepad_ms apart (30 in 30 of them, give or take one)
   r.t.set_gamepads([hostapi::Gamepad::{ index: 0, buttons: 0, lx: 0.5, ly: -1.0, rx: 0.0, ry: 0.0, lt: 0.0, rt: 0.25 }])
   let held_from = pads().length()
   r.t.run_for(ui::gamepad_ms * 30.0)
   let held = pads().length() - held_from
-  { let __mbt_aa_8623 = held >= 29 && held <= 31; let __mbt_aa_8624 : String = "\{held}"; if !(__mbt_aa_8623) { panic("assertion failed at screen_buttons_wbtest.mbt:213: " + __mbt_aa_8624) } }
+  { let __mbt_aa_8663 = held >= 29 && held <= 31; let __mbt_aa_8664 : String = "\{held}"; if !(__mbt_aa_8663) { panic("assertion failed at screen_buttons_wbtest.mbt:213: " + __mbt_aa_8664) } }
   let last = mbt_compat::opt_unwrap(mbt_compat::arr_last(pads()))
-  { let __mbt_aa_8625 = (settings::number(Some(last), "lx"), settings::number(Some(last), "ly"), settings::number(Some(last), "rt")); let __mbt_aa_8626 = (0.5, -1.0, 0.25); if !(__mbt_aa_8625 == __mbt_aa_8626) { panic("assert_eq failed at screen_buttons_wbtest.mbt:215") } }
+  { let __mbt_aa_8665 = (settings::number(Some(last), "lx"), settings::number(Some(last), "ly"), settings::number(Some(last), "rt")); let __mbt_aa_8666 = (0.5, -1.0, 0.25); if !(__mbt_aa_8665 == __mbt_aa_8666) { panic("assert_eq failed at screen_buttons_wbtest.mbt:215") } }
   // let go of: said once, connected false
   r.t.set_gamepads([])
   r.t.run_for(ui::gamepad_ms * 6.0)
   let gone = mbt_compat::opt_unwrap(mbt_compat::arr_last(pads()))
-  { let __mbt_aa_8627 = settings::field(Some(gone), "connected") is Some(mbt_compat::MbtJson::False); if !(__mbt_aa_8627) { panic("assertion failed at screen_buttons_wbtest.mbt:220: expected true") } }
+  { let __mbt_aa_8667 = settings::field(Some(gone), "connected") is Some(mbt_compat::MbtJson::False); if !(__mbt_aa_8667) { panic("assertion failed at screen_buttons_wbtest.mbt:220: expected true") } }
   let n = pads().length()
   r.t.run_for(ui::gamepads_looked_ms * 2.0)
-  { let __mbt_aa_8628 = pads().length(); let __mbt_aa_8629 = n; if !(__mbt_aa_8628 == __mbt_aa_8629) { panic("assert_eq failed at screen_buttons_wbtest.mbt:223") } }
+  { let __mbt_aa_8668 = pads().length(); let __mbt_aa_8669 = n; if !(__mbt_aa_8668 == __mbt_aa_8669) { panic("assert_eq failed at screen_buttons_wbtest.mbt:223") } }
   r.t.set_gamepads([])
   mouse_done(r)
 }

@@ -65,6 +65,21 @@ test "pick_bar_node and float_button_node use single-layer liquid glass with sha
           (dark, want.blur, want.tint & 0xFFL, want.bezel, want.refraction, want.adaptive),
           (dark, 1.2, 0x67L, 20.0, 28.0, true),
         )
+      } else {
+        let want = @glass.liquid_popover_pill_glass(solid=panel_ground())
+        let ch = fn(v : Double) { (v * 255.0).round().to_int64() }
+        let insts = t.drawn_instances().filter(fn(a) { a.length() > 22 && a[5] == 6.0 })
+        let said = insts.map(fn(a) {
+          (a[7], (ch(a[8]) << 24) | (ch(a[9]) << 16) | (ch(a[10]) << 8) | ch(a[11]), a[13], a[21], a[14] < 0.0)
+        })
+        assert_eq(
+          (dark, said),
+          (dark, [(want.blur, want.tint, want.bezel, want.refraction, want.adaptive)]),
+        )
+        assert_eq(
+          (dark, want.blur, want.tint & 0xFFL, want.bezel, want.refraction, want.adaptive, want.chroma),
+          (dark, 14.0, 0x80L, 14.0, 14.0, false, 0.0),
+        )
       }
       let has_shell_solid_fill = match glass.get(0) {
         Some(g) =>
@@ -435,5 +450,114 @@ test "pick_bar_desk_node: 30pt liquid_bar_pill_glass capsule matching composer-t
     }
   }
   @ui.set_glass_solid(None)
+  set_dark(None)
+}
+
+///|
+test "pick_bar_node measured-width degradation keeps icons when fitting and drops labeled icons only on real overflow" {
+  set_dark(Some(false))
+  let cases : Array[(String, Double, Double, Array[PickBarItem], Bool)] = [
+    (
+      "390pt-1.0x-4items",
+      390.0,
+      1.0,
+      [
+        { label: "引用", icon: "quote", mark: false, press: fn() {  } },
+        { label: "复制", icon: "copy", mark: false, press: fn() {  } },
+        { label: "分享", icon: "share", mark: false, press: fn() {  } },
+        { label: "全选", icon: "select-all", mark: false, press: fn() {  } },
+        { label: "更多", icon: "more", mark: true, press: fn() {  } },
+      ],
+      true,
+    ),
+    (
+      "320pt-1.0x-4items-keeps-icons-compact",
+      320.0,
+      1.0,
+      [
+        { label: "引用", icon: "quote", mark: false, press: fn() {  } },
+        { label: "复制", icon: "copy", mark: false, press: fn() {  } },
+        { label: "分享", icon: "share", mark: false, press: fn() {  } },
+        { label: "全选", icon: "select-all", mark: false, press: fn() {  } },
+        { label: "更多", icon: "more", mark: true, press: fn() {  } },
+      ],
+      true,
+    ),
+    (
+      "390pt-1.3x-4items-keeps-icons-compact",
+      390.0,
+      1.3,
+      [
+        { label: "引用", icon: "quote", mark: false, press: fn() {  } },
+        { label: "复制", icon: "copy", mark: false, press: fn() {  } },
+        { label: "分享", icon: "share", mark: false, press: fn() {  } },
+        { label: "全选", icon: "select-all", mark: false, press: fn() {  } },
+        { label: "更多", icon: "more", mark: true, press: fn() {  } },
+      ],
+      true,
+    ),
+    (
+      "390pt-1.0x-5items-intent-fits-without-overflow",
+      390.0,
+      1.0,
+      [
+        { label: "引用", icon: "quote", mark: false, press: fn() {  } },
+        { label: "理解意图", icon: "poke", mark: false, press: fn() {  } },
+        { label: "复制", icon: "copy", mark: false, press: fn() {  } },
+        { label: "分享", icon: "share", mark: false, press: fn() {  } },
+        { label: "全选", icon: "select-all", mark: false, press: fn() {  } },
+        { label: "更多", icon: "more", mark: true, press: fn() {  } },
+      ],
+      false,
+    ),
+    (
+      "320pt-1.0x-english-4items-drops-labeled-icons-keeps-mark",
+      320.0,
+      1.0,
+      [
+        { label: "Quote", icon: "quote", mark: false, press: fn() {  } },
+        { label: "Copy", icon: "copy", mark: false, press: fn() {  } },
+        { label: "Share", icon: "share", mark: false, press: fn() {  } },
+        { label: "Select all", icon: "select-all", mark: false, press: fn() {  } },
+        { label: "More", icon: "more", mark: true, press: fn() {  } },
+      ],
+      false,
+    ),
+  ]
+  for tc in cases {
+    let (tag, vp_w, fscale, items, expect_labeled_icons) = tc
+    let max_w = vp_w - 16.0
+    let ts = @ui.Tester::new(fn(_c) {  }, w=vp_w, h=300.0, dark=false, platform=1)
+    ts.set_font_scale(fscale)
+    let bar_ref : Ref[@view.View?] = { val: None }
+    @ui.set_view_app(
+      fn(root) {
+        root.box(fn(page) {
+          let mid : @view.Along = Middle
+          page.grow(Is(1.0)).padding(Is((8.0, 8.0, 8.0, 8.0))).lines_up(Is(Some(mid))).ground(By(fn() { theme().p.bg }))
+          |> ignore
+          bar_ref.val = Some(pick_bar_node(page, items, compact=vp_w < 420.0, max_w~))
+        })
+        |> ignore
+      },
+      theme=ui_theme_now,
+    )
+    ts.draw()
+    ts.run_for(@ui.move_most_ms)
+    guard bar_ref.val is Some(bar) else { fail("\{tag}: missing bar") }
+    let (_, _, bw, _) = bar.placed_window_now()
+    assert_true(bw <= max_w + 1.0, msg="\{tag}: bar width \{bw} exceeded max_w \{max_w}")
+    // Count rendered icon nodes (15x15) inside bar:
+    // mark button always keeps its icon (1); labeled buttons add 1 each when expect_labeled_icons is true.
+    let expected_icons = if expect_labeled_icons { items.length() } else { 1 }
+    let icon_count = ts
+      .boxes_held()
+      .filter(fn(b) { (b.w - pick_bar_icon).abs() < 0.6 && (b.h - pick_bar_icon).abs() < 0.6 })
+      .length()
+    assert_eq(icon_count, expected_icons, msg="\{tag}: icon_count=\{icon_count} expected=\{expected_icons} bw=\{bw}")
+    if ts.audit().length() > 0 {
+      fail("\{tag}: audit faults=" + ts.audit().map(fn(f) { f.to_string() }).join("; "))
+    }
+  }
   set_dark(None)
 }

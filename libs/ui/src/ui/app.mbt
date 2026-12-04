@@ -852,6 +852,7 @@ fn frame_paint(c : Ctx, root : Int, alone? : Bool = false) -> Unit {
   // ahead before the painting asks for any of it: glyphs_ahead)
   glyphs_ahead()
   // (the window's tree in its order, the old frame or its old views in their places in it: view_host.mbt)
+  finger_ends_done.val = false
   c.view_paint(root)
   // what flies that no stratum over it took (strata.mbt), then what is over everything of the page wherever it was
   // painted (an editor's handles), after the rest of it (a layer's after the rest of the layer: Ctx::paint)
@@ -861,10 +862,12 @@ fn frame_paint(c : Ctx, root : Int, alone? : Bool = false) -> Unit {
   c.paint_raised()
   c.paint_over_cover()
   c.raise_tops()
+  // (fallback for selections whose stack had no higher tree layer: paint handles strictly below over_all overlays)
+  if !finger_ends_done.val {
+    c.paint_finger_ends()
+  }
   // (what is over everything, the layers over the page too)
   c.paint_over_layers()
-  // (the handles of words a finger picked, over everything, as a field's: finger_select.mbt)
-  c.paint_finger_ends()
   // what was shaped as it was painted and not drawn, for the host to draw ahead while it presents this frame (text.mbt)
   glyphs_ahead()
   c.emit_segs()

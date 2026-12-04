@@ -231,6 +231,8 @@ fn chat_quote_node(
       guard @ui.view_tree().bind(fn(tree) { tree.view_of(p.ends_in) }) is Some(end) && !end.shown_nowhere() else { return }
       // (all of the message picked by 全选: its words whole, quoted and copied)
       let whole = alled.val == p.made
+      let bar_w = @signals.untracked(here.width)
+      let has_intent = @sfbase.selection_intent_feature.get() && @signals.untracked(fn() { (here.view)().thread }) is Some(_)
       let items : Array[@sf.PickBarItem] = [
         {
           label: @sf.t("android-chat.pick.quote"),
@@ -239,7 +241,7 @@ fn chat_quote_node(
           press: fn() { chat_quote_of(src, draft, p, m, whole~) },
         },
       ]
-      if @sfbase.selection_intent_feature.get() {
+      if has_intent {
         match @signals.untracked(fn() { (here.view)().thread }) {
           Some(thread) =>
             items.push({
@@ -269,7 +271,7 @@ fn chat_quote_node(
       if !whole {
         items.push({
           label: @sf.t("android-chat.annotate.selectAll"),
-          icon: "",
+          icon: "select-all",
           mark: false,
           press: fn() {
             alled.val = p.made
@@ -323,9 +325,9 @@ fn chat_quote_node(
       holds.box(fn(b) {
         bar_box.val = Some(b)
         @ui.keeps_picked(b)
-        .beside(p.ends_in, side=Top, offset=chat_pick_bar_over, piece=@ui.picked_end_piece(p), while_seen=true)
+        .beside(p.ends_in, side=Top, offset=chat_pick_bar_over, piece=@ui.picked_box_piece(p), while_seen=true)
         |> ignore
-        @sf.pick_bar_node(b, items, compact=@signals.untracked(here.width) < 420.0) |> ignore
+        @sf.pick_bar_node(b, items, compact=bar_w < 420.0, max_w=if bar_w > 16.0 { bar_w - 16.0 } else { 0.0 }) |> ignore
       })
       |> ignore
     })

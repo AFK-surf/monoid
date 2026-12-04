@@ -6,7 +6,7 @@
 // source_commit: ea2f6be96149cfe5ddb109105dde9063c74d3e8e
 // api_map_sha256: 5353ca3b09bc2d76765310b5aa04e253d1d8a1c44dfc9e7dcc0cf6f2b2b5599c
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
-// abi-sha256: 16290165742e90658c05596132392d49b9ba28586c14d41ba105cafad427c338
+// abi-sha256: 428b5c9519c7f635278231d888bf80672e6f3b3a1e950adac072063e5b70aeac
 
 import "mbt_compat"
 import "signals"
@@ -209,7 +209,7 @@ pub fn switch_workspace_to(src : Source, ws : String, closes? : () -> Unit) -> U
   switch_closes.v = []
   switch_called_off()
   switch_wait.v = Some(wait)
-  switch_closes.v = ({ let __mbt_sp_1621 : Array[() -> Unit] = []; let __mbt_sps_1623 : Array[() -> Unit] = carried; for __mbt_spe_1622 in __mbt_sps_1623 { __mbt_sp_1621.push(__mbt_spe_1622) }; __mbt_sp_1621.push(closes); __mbt_sp_1621 })
+  switch_closes.v = ({ let __mbt_sp_1639 : Array[() -> Unit] = []; let __mbt_sps_1641 : Array[() -> Unit] = carried; for __mbt_spe_1640 in __mbt_sps_1641 { __mbt_sp_1639.push(__mbt_spe_1640) }; __mbt_sp_1639.push(closes); __mbt_sp_1639 })
   if done {
     switch_pick(v)
   } else {

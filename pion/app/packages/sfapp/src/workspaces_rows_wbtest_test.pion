@@ -6,7 +6,7 @@
 // source_commit: ea2f6be96149cfe5ddb109105dde9063c74d3e8e
 // api_map_sha256: 5353ca3b09bc2d76765310b5aa04e253d1d8a1c44dfc9e7dcc0cf6f2b2b5599c
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
-// abi-sha256: 6d34ca399f01d23a1a0d5d06d7eaeafc3b117be7f0d9dc6141d0019a94467bd8
+// abi-sha256: 4c5ba787bcce12611adef46772d51d6929c2105ac2fcfd53327e37deb1a323ff
 
 import "mbt_compat"
 import "settings"
@@ -41,21 +41,21 @@ test "the workspace sheet: every row's mark in one column and its words on one l
 
             xs.push(w.1)
           }
-          _ => { { let __mbt_aa_35271 = "no \{n} in the sheet"; panic("abort: fail at workspaces_rows_wbtest.mbt:19: " + __mbt_aa_35271) } }
+          _ => { { let __mbt_aa_35324 = "no \{n} in the sheet"; panic("abort: fail at workspaces_rows_wbtest.mbt:19: " + __mbt_aa_35324) } }
         }
       }
       for i, x in xs {
-        { let __mbt_aa_35272 = x; let __mbt_aa_35273 = xs[0]; let __mbt_aa_35274 : String = "\{names[i]} at \{mbt_compat::double_to_string(x)}, \{names[0]} at \{mbt_compat::double_to_string(xs[0])}"; if !(__mbt_aa_35272 == __mbt_aa_35273) { panic("assert_eq failed at workspaces_rows_wbtest.mbt:23" + ": " + __mbt_aa_35274) } }
+        { let __mbt_aa_35325 = x; let __mbt_aa_35326 = xs[0]; let __mbt_aa_35327 : String = "\{names[i]} at \{mbt_compat::double_to_string(x)}, \{names[0]} at \{mbt_compat::double_to_string(xs[0])}"; if !(__mbt_aa_35325 == __mbt_aa_35326) { panic("assert_eq failed at workspaces_rows_wbtest.mbt:23" + ": " + __mbt_aa_35327) } }
       }
       // their marks: the squares before them, one column
       let leads = mbt_compat::arr_filter(t.boxes_held(), fn(b) { b.w == 24.0 && b.h == 24.0 && within(b.x, b.y) })
-      { let __mbt_aa_35275 = leads.length(); let __mbt_aa_35276 = names.length(); let __mbt_aa_35277 : String = "\{leads.length()} marks"; if !(__mbt_aa_35275 == __mbt_aa_35276) { panic("assert_eq failed at workspaces_rows_wbtest.mbt:27" + ": " + __mbt_aa_35277) } }
+      { let __mbt_aa_35328 = leads.length(); let __mbt_aa_35329 = names.length(); let __mbt_aa_35330 : String = "\{leads.length()} marks"; if !(__mbt_aa_35328 == __mbt_aa_35329) { panic("assert_eq failed at workspaces_rows_wbtest.mbt:27" + ": " + __mbt_aa_35330) } }
       for b in leads {
-        { let __mbt_aa_35278 = b.x; let __mbt_aa_35279 = leads[0].x; if !(__mbt_aa_35278 == __mbt_aa_35279) { panic("assert_eq failed at workspaces_rows_wbtest.mbt:29") } }
+        { let __mbt_aa_35331 = b.x; let __mbt_aa_35332 = leads[0].x; if !(__mbt_aa_35331 == __mbt_aa_35332) { panic("assert_eq failed at workspaces_rows_wbtest.mbt:29") } }
       }
     }
     _ => {
-      { let __mbt_aa_35270 = "no sheet"; panic("abort: fail at workspaces_rows_wbtest.mbt:12: " + __mbt_aa_35270) }
+      { let __mbt_aa_35323 = "no sheet"; panic("abort: fail at workspaces_rows_wbtest.mbt:12: " + __mbt_aa_35323) }
     }
   }
 }
@@ -70,12 +70,12 @@ fn ws_told(calls : Array[Made], invited : signals::Signal[Bool], left : signals:
   let mode = match mode { Some(__mbt_v) => __mbt_v, None => "home" }
 
   let base = sffixture::fixture(mode)
-  { let __mbt_su_b_35280 : sfbase::Source = base; sfbase::Source::{ topic_read: fn(name, params) {
+  { let __mbt_su_b_35333 : sfbase::Source = base; sfbase::Source::{ topic_read: fn(name, params) {
     let t = (base.topic_read)(name, params)
     guard name == "workspaces" && t.value is Some(mbt_compat::MbtJson::Array(a)) else { return t }
     let inv = invited.get()
     let out = left.get()
-    { let __mbt_su_b_35281 = t; let __mbt_su_f_35282 : Int = t.version * 100 + (if inv { 1 } else { 0 }) + 2 * out.length(); let __mbt_su_f_35283 : Option[mbt_compat::MbtJson] = Some(mbt_compat::MbtJson::Array(mbt_compat::arr_map(a, fn(e) {
+    { let __mbt_su_b_35334 = t; let __mbt_su_f_35335 : Int = t.version * 100 + (if inv { 1 } else { 0 }) + 2 * out.length(); let __mbt_su_f_35336 : Option[mbt_compat::MbtJson] = Some(mbt_compat::MbtJson::Array(mbt_compat::arr_map(a, fn(e) {
       let ws = mbt_compat::arr_filter(settings::items(Some(e), "workspaces"), fn(w) { !out.contains(settings::text(Some(w), "id")) })
       let invitations : mbt_compat::MbtJson = if inv {
         mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("id", mbt_compat::MbtJson::String("inv2")), ("name", mbt_compat::MbtJson::String("开源")), ("inviter", mbt_compat::MbtJson::String("安娜")), ("role", mbt_compat::MbtJson::String("member"))]))])
@@ -83,13 +83,13 @@ fn ws_told(calls : Array[Made], invited : signals::Signal[Bool], left : signals:
         mbt_compat::MbtJson::Array([])
       }
       with_fields(e, [("workspaces", mbt_compat::MbtJson::Array(ws)), ("invitations", invitations)])
-    })),); sfbase::Topic::{ ..__mbt_su_b_35281, version: __mbt_su_f_35282, value: __mbt_su_f_35283 } }
-  }, topic_key: __mbt_su_b_35280.topic_key, topic_keyed: __mbt_su_b_35280.topic_keyed, topic_scope: __mbt_su_b_35280.topic_scope, topic_alive: __mbt_su_b_35280.topic_alive, topic_lease_own: __mbt_su_b_35280.topic_lease_own, waits: __mbt_su_b_35280.waits, generation: __mbt_su_b_35280.generation, call: fn(name, params, done) {
+    })),); sfbase::Topic::{ ..__mbt_su_b_35334, version: __mbt_su_f_35335, value: __mbt_su_f_35336 } }
+  }, topic_key: __mbt_su_b_35333.topic_key, topic_keyed: __mbt_su_b_35333.topic_keyed, topic_scope: __mbt_su_b_35333.topic_scope, topic_alive: __mbt_su_b_35333.topic_alive, topic_lease_own: __mbt_su_b_35333.topic_lease_own, waits: __mbt_su_b_35333.waits, generation: __mbt_su_b_35333.generation, call: fn(name, params, done) {
     match name {
       "invitation.accept" | "invitation.decline" => calls.push(Made::{ name: name, params: params, bytes: Option::None, done: done })
       _ => (base.call)(name, params, done)
     }
-  }, call_bytes: __mbt_su_b_35280.call_bytes, read_bytes: __mbt_su_b_35280.read_bytes, read_going: __mbt_su_b_35280.read_going, stream: __mbt_su_b_35280.stream, cancel: __mbt_su_b_35280.cancel, sign_in: fn() { signed.v += 1 }, signing_in: __mbt_su_b_35280.signing_in, sign_in_step: __mbt_su_b_35280.sign_in_step, picture: __mbt_su_b_35280.picture, picture_waits: __mbt_su_b_35280.picture_waits, fatal: __mbt_su_b_35280.fatal, file: __mbt_su_b_35280.file, poster: __mbt_su_b_35280.poster, draft_picture: __mbt_su_b_35280.draft_picture, images: __mbt_su_b_35280.images, now: __mbt_su_b_35280.now, leave: __mbt_su_b_35280.leave, release: __mbt_su_b_35280.release, refresh: __mbt_su_b_35280.refresh, read_only: __mbt_su_b_35280.read_only, reads_ahead: __mbt_su_b_35280.reads_ahead, asks_devices: __mbt_su_b_35280.asks_devices, asks_outline: __mbt_su_b_35280.asks_outline, switches_ahead: __mbt_su_b_35280.switches_ahead, asks_station_updates: __mbt_su_b_35280.asks_station_updates, asks_station_move: __mbt_su_b_35280.asks_station_move, asks_station_workspaces: __mbt_su_b_35280.asks_station_workspaces, asks_terminals: __mbt_su_b_35280.asks_terminals, asks_agent_rates: __mbt_su_b_35280.asks_agent_rates, swr_views: __mbt_su_b_35280.swr_views, gates_opens: __mbt_su_b_35280.gates_opens } }
+  }, call_bytes: __mbt_su_b_35333.call_bytes, read_bytes: __mbt_su_b_35333.read_bytes, read_going: __mbt_su_b_35333.read_going, stream: __mbt_su_b_35333.stream, cancel: __mbt_su_b_35333.cancel, sign_in: fn() { signed.v += 1 }, signing_in: __mbt_su_b_35333.signing_in, sign_in_step: __mbt_su_b_35333.sign_in_step, picture: __mbt_su_b_35333.picture, picture_waits: __mbt_su_b_35333.picture_waits, fatal: __mbt_su_b_35333.fatal, file: __mbt_su_b_35333.file, poster: __mbt_su_b_35333.poster, draft_picture: __mbt_su_b_35333.draft_picture, images: __mbt_su_b_35333.images, now: __mbt_su_b_35333.now, leave: __mbt_su_b_35333.leave, release: __mbt_su_b_35333.release, refresh: __mbt_su_b_35333.refresh, read_only: __mbt_su_b_35333.read_only, reads_ahead: __mbt_su_b_35333.reads_ahead, asks_devices: __mbt_su_b_35333.asks_devices, asks_outline: __mbt_su_b_35333.asks_outline, switches_ahead: __mbt_su_b_35333.switches_ahead, asks_station_updates: __mbt_su_b_35333.asks_station_updates, asks_station_move: __mbt_su_b_35333.asks_station_move, asks_station_workspaces: __mbt_su_b_35333.asks_station_workspaces, asks_terminals: __mbt_su_b_35333.asks_terminals, asks_agent_rates: __mbt_su_b_35333.asks_agent_rates, swr_views: __mbt_su_b_35333.swr_views, gates_opens: __mbt_su_b_35333.gates_opens } }
 }
 
 ///|
@@ -136,7 +136,7 @@ fn ws_at(t : ui::Tester, words : String, at : String) -> (Double, Double) {
         Some(p) => "panel at \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = p.rect; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.3))]) })}: " + mbt_compat::arr_map(t.words(), fn(w) { "\{w.0}@\{mbt_compat::double_to_string(w.1)},\{mbt_compat::double_to_string(w.2)} a\{mbt_compat::double_to_string(w.5)}" }).join("|")
         Option::None => "no panel"
       }
-      { let __mbt_aa_35284 = "\{at}: no \{words} in the panel; \{said}"; panic("abort: fail at workspaces_rows_wbtest.mbt:123: " + __mbt_aa_35284) }
+      { let __mbt_aa_35337 = "\{at}: no \{words} in the panel; \{said}"; panic("abort: fail at workspaces_rows_wbtest.mbt:123: " + __mbt_aa_35337) }
     }
   }
 }
@@ -157,28 +157,28 @@ test "the workspaces: an invitation that comes while they are up shows over the 
     let calls : Array[Made] = []
     let t = ws_list_over(ws_told(calls, invited, left), platform=platform, wide=wide)
     t.run_for(ui::move_most_ms)
-    { let __mbt_aa_35285 = ws_in_panel(t, "安娜邀请你加入「开源」") is Option::None; let __mbt_aa_35286 : String = at; if !(__mbt_aa_35285) { panic("assertion failed at workspaces_rows_wbtest.mbt:144: " + __mbt_aa_35286) } }
+    { let __mbt_aa_35338 = ws_in_panel(t, "安娜邀请你加入「开源」") is Option::None; let __mbt_aa_35339 : String = at; if !(__mbt_aa_35338) { panic("assertion failed at workspaces_rows_wbtest.mbt:144: " + __mbt_aa_35339) } }
     invited.set(true)
     t.frame()
     t.run_for(ui::move_most_ms)
     let (_, iy) = ws_at(t, "安娜邀请你加入「开源」", at)
     let (_, cy) = ws_at(t, "星火工作室", at)
     let (_, oy) = ws_at(t, "个人", at)
-    { let __mbt_aa_35287 = iy < cy && cy < oy; let __mbt_aa_35288 : String = "\{at}: \{mbt_compat::double_to_string(iy)} \{mbt_compat::double_to_string(cy)} \{mbt_compat::double_to_string(oy)}"; if !(__mbt_aa_35287) { panic("assertion failed at workspaces_rows_wbtest.mbt:151: " + __mbt_aa_35288) } }
-    { let __mbt_aa_35289 = ws_in_panel(t, "邀请") is Some(_); let __mbt_aa_35290 : String = at; if !(__mbt_aa_35289) { panic("assertion failed at workspaces_rows_wbtest.mbt:152: " + __mbt_aa_35290) } }
+    { let __mbt_aa_35340 = iy < cy && cy < oy; let __mbt_aa_35341 : String = "\{at}: \{mbt_compat::double_to_string(iy)} \{mbt_compat::double_to_string(cy)} \{mbt_compat::double_to_string(oy)}"; if !(__mbt_aa_35340) { panic("assertion failed at workspaces_rows_wbtest.mbt:151: " + __mbt_aa_35341) } }
+    { let __mbt_aa_35342 = ws_in_panel(t, "邀请") is Some(_); let __mbt_aa_35343 : String = at; if !(__mbt_aa_35342) { panic("assertion failed at workspaces_rows_wbtest.mbt:152: " + __mbt_aa_35343) } }
     // 忽略: asked, then answered and told so: gone
     let (x, y) = ws_at(t, "忽略", at)
     t.tap(x, y)
     t.frame()
-    { let __mbt_aa_35291 = calls.length(); let __mbt_aa_35292 = 1; let __mbt_aa_35293 : String = at; if !(__mbt_aa_35291 == __mbt_aa_35292) { panic("assert_eq failed at workspaces_rows_wbtest.mbt:157" + ": " + __mbt_aa_35293) } }
-    { let __mbt_aa_35294 = calls[0].name; let __mbt_aa_35295 = "invitation.decline"; let __mbt_aa_35296 : String = at; if !(__mbt_aa_35294 == __mbt_aa_35295) { panic("assert_eq failed at workspaces_rows_wbtest.mbt:158" + ": " + __mbt_aa_35296) } }
+    { let __mbt_aa_35344 = calls.length(); let __mbt_aa_35345 = 1; let __mbt_aa_35346 : String = at; if !(__mbt_aa_35344 == __mbt_aa_35345) { panic("assert_eq failed at workspaces_rows_wbtest.mbt:157" + ": " + __mbt_aa_35346) } }
+    { let __mbt_aa_35347 = calls[0].name; let __mbt_aa_35348 = "invitation.decline"; let __mbt_aa_35349 : String = at; if !(__mbt_aa_35347 == __mbt_aa_35348) { panic("assert_eq failed at workspaces_rows_wbtest.mbt:158" + ": " + __mbt_aa_35349) } }
     (calls[0].done)(Ok(mbt_compat::MbtJson::Object(mbt_compat::ordered_map_new())))
     invited.set(false)
     t.frame()
     t.run_for(ui::move_most_ms)
-    { let __mbt_aa_35297 = ws_in_panel(t, "安娜邀请你加入「开源」") is Option::None; let __mbt_aa_35298 : String = at; if !(__mbt_aa_35297) { panic("assertion failed at workspaces_rows_wbtest.mbt:163: " + __mbt_aa_35298) } }
-    { let __mbt_aa_35299 = ws_in_panel(t, "邀请") is Option::None; let __mbt_aa_35300 : String = at; if !(__mbt_aa_35299) { panic("assertion failed at workspaces_rows_wbtest.mbt:164: " + __mbt_aa_35300) } }
-    { let __mbt_aa_35301 = ws_in_panel(t, "个人") is Some(_); let __mbt_aa_35302 : String = at; if !(__mbt_aa_35301) { panic("assertion failed at workspaces_rows_wbtest.mbt:165: " + __mbt_aa_35302) } }
+    { let __mbt_aa_35350 = ws_in_panel(t, "安娜邀请你加入「开源」") is Option::None; let __mbt_aa_35351 : String = at; if !(__mbt_aa_35350) { panic("assertion failed at workspaces_rows_wbtest.mbt:163: " + __mbt_aa_35351) } }
+    { let __mbt_aa_35352 = ws_in_panel(t, "邀请") is Option::None; let __mbt_aa_35353 : String = at; if !(__mbt_aa_35352) { panic("assertion failed at workspaces_rows_wbtest.mbt:164: " + __mbt_aa_35353) } }
+    { let __mbt_aa_35354 = ws_in_panel(t, "个人") is Some(_); let __mbt_aa_35355 : String = at; if !(__mbt_aa_35354) { panic("assertion failed at workspaces_rows_wbtest.mbt:165: " + __mbt_aa_35355) } }
   }
 }
 
@@ -192,17 +192,17 @@ test "the workspaces: one taken out while they are up goes from the list" {
     let left : signals::Signal[Array[String]] = signals::signal([])
     let t = ws_list_over(ws_told([], invited, left), platform=platform, wide=wide)
     t.run_for(ui::move_most_ms)
-    { let __mbt_aa_35303 = ws_in_panel(t, "个人") is Some(_); let __mbt_aa_35304 : String = at; if !(__mbt_aa_35303) { panic("assertion failed at workspaces_rows_wbtest.mbt:179: " + __mbt_aa_35304) } }
+    { let __mbt_aa_35356 = ws_in_panel(t, "个人") is Some(_); let __mbt_aa_35357 : String = at; if !(__mbt_aa_35356) { panic("assertion failed at workspaces_rows_wbtest.mbt:179: " + __mbt_aa_35357) } }
     let (_, foot_was) = ws_at(t, "登录其他账号", at)
     left.set(["ws2"])
     t.frame()
     t.run_for(ui::move_most_ms)
-    { let __mbt_aa_35305 = ws_in_panel(t, "个人") is Option::None; let __mbt_aa_35306 : String = at; if !(__mbt_aa_35305) { panic("assertion failed at workspaces_rows_wbtest.mbt:184: " + __mbt_aa_35306) } }
-    { let __mbt_aa_35307 = ws_in_panel(t, "星火工作室") is Some(_); let __mbt_aa_35308 : String = at; if !(__mbt_aa_35307) { panic("assertion failed at workspaces_rows_wbtest.mbt:185: " + __mbt_aa_35308) } }
+    { let __mbt_aa_35358 = ws_in_panel(t, "个人") is Option::None; let __mbt_aa_35359 : String = at; if !(__mbt_aa_35358) { panic("assertion failed at workspaces_rows_wbtest.mbt:184: " + __mbt_aa_35359) } }
+    { let __mbt_aa_35360 = ws_in_panel(t, "星火工作室") is Some(_); let __mbt_aa_35361 : String = at; if !(__mbt_aa_35360) { panic("assertion failed at workspaces_rows_wbtest.mbt:185: " + __mbt_aa_35361) } }
     // its foot under what is left of the list, no further down than it was: the panel as tall as what it holds
     let (_, foot) = ws_at(t, "登录其他账号", at)
     let (_, first) = ws_at(t, "星火工作室", at)
-    { let __mbt_aa_35309 = first < foot && foot <= foot_was; let __mbt_aa_35310 : String = "\{at}: 登录其他账号 at \{mbt_compat::double_to_string(foot)}, was \{mbt_compat::double_to_string(foot_was)}"; if !(__mbt_aa_35309) { panic("assertion failed at workspaces_rows_wbtest.mbt:189: " + __mbt_aa_35310) } }
+    { let __mbt_aa_35362 = first < foot && foot <= foot_was; let __mbt_aa_35363 : String = "\{at}: 登录其他账号 at \{mbt_compat::double_to_string(foot)}, was \{mbt_compat::double_to_string(foot_was)}"; if !(__mbt_aa_35362) { panic("assertion failed at workspaces_rows_wbtest.mbt:189: " + __mbt_aa_35363) } }
   }
 }
 
@@ -217,13 +217,13 @@ test "the workspaces: the one in use changed while they are up is the one checke
     let t = ws_list_over(ws_told([], invited, left), platform=platform, wide=wide)
     t.run_for(ui::move_most_ms)
     let was = (ws_at(t, "星火工作室", at), ws_at(t, "个人", at))
-    { let __mbt_aa_35311 = ws_selected(t, "星火工作室") && !ws_selected(t, "个人"); let __mbt_aa_35312 : String = at; if !(__mbt_aa_35311) { panic("assertion failed at workspaces_rows_wbtest.mbt:204: " + __mbt_aa_35312) } }
+    { let __mbt_aa_35364 = ws_selected(t, "星火工作室") && !ws_selected(t, "个人"); let __mbt_aa_35365 : String = at; if !(__mbt_aa_35364) { panic("assertion failed at workspaces_rows_wbtest.mbt:204: " + __mbt_aa_35365) } }
     // (switched as a press switches it: a cause, what it changes making its way)
     view::transition(fn() { sfbase::app.picked.set("ws2") })
     t.frame()
     t.run_for(ui::move_most_ms)
-    { let __mbt_aa_35313 = (ws_at(t, "星火工作室", at), ws_at(t, "个人", at)); let __mbt_aa_35314 = was; let __mbt_aa_35315 : String = at; if !(__mbt_aa_35313 == __mbt_aa_35314) { panic("assert_eq failed at workspaces_rows_wbtest.mbt:209" + ": " + __mbt_aa_35315) } }
-    { let __mbt_aa_35316 = ws_selected(t, "个人") && !ws_selected(t, "星火工作室"); let __mbt_aa_35317 : String = at; if !(__mbt_aa_35316) { panic("assertion failed at workspaces_rows_wbtest.mbt:210: " + __mbt_aa_35317) } }
+    { let __mbt_aa_35366 = (ws_at(t, "星火工作室", at), ws_at(t, "个人", at)); let __mbt_aa_35367 = was; let __mbt_aa_35368 : String = at; if !(__mbt_aa_35366 == __mbt_aa_35367) { panic("assert_eq failed at workspaces_rows_wbtest.mbt:209" + ": " + __mbt_aa_35368) } }
+    { let __mbt_aa_35369 = ws_selected(t, "个人") && !ws_selected(t, "星火工作室"); let __mbt_aa_35370 : String = at; if !(__mbt_aa_35369) { panic("assertion failed at workspaces_rows_wbtest.mbt:210: " + __mbt_aa_35370) } }
   }
 }
 
@@ -245,17 +245,17 @@ test "the workspaces: 加入 pressed, both its buttons wait, a second press noth
   let (x, y) = ws_at(t, "加入", at)
   t.tap(x, y)
   t.frame()
-  { let __mbt_aa_35318 = calls.length(); let __mbt_aa_35319 = 1; if !(__mbt_aa_35318 == __mbt_aa_35319) { panic("assert_eq failed at workspaces_rows_wbtest.mbt:232") } }
-  { let __mbt_aa_35320 = calls[0].name; let __mbt_aa_35321 = "invitation.accept"; if !(__mbt_aa_35320 == __mbt_aa_35321) { panic("assert_eq failed at workspaces_rows_wbtest.mbt:233") } }
+  { let __mbt_aa_35371 = calls.length(); let __mbt_aa_35372 = 1; if !(__mbt_aa_35371 == __mbt_aa_35372) { panic("assert_eq failed at workspaces_rows_wbtest.mbt:232") } }
+  { let __mbt_aa_35373 = calls[0].name; let __mbt_aa_35374 = "invitation.accept"; if !(__mbt_aa_35373 == __mbt_aa_35374) { panic("assert_eq failed at workspaces_rows_wbtest.mbt:233") } }
   let (x, y) = ws_at(t, "忽略", at)
   t.tap(x, y)
   t.frame()
-  { let __mbt_aa_35322 = calls.length(); let __mbt_aa_35323 = 1; if !(__mbt_aa_35322 == __mbt_aa_35323) { panic("assert_eq failed at workspaces_rows_wbtest.mbt:237") } }
+  { let __mbt_aa_35375 = calls.length(); let __mbt_aa_35376 = 1; if !(__mbt_aa_35375 == __mbt_aa_35376) { panic("assert_eq failed at workspaces_rows_wbtest.mbt:237") } }
   (calls[0].done)(Ok(mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("id", mbt_compat::MbtJson::String("ws2"))]))))
   t.frame()
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_35324 = ws_panel(t) is Option::None; if !(__mbt_aa_35324) { panic("assertion failed at workspaces_rows_wbtest.mbt:241: expected true") } }
-  { let __mbt_aa_35325 = sfbase::app.picked.get(); let __mbt_aa_35326 = "ws2"; if !(__mbt_aa_35325 == __mbt_aa_35326) { panic("assert_eq failed at workspaces_rows_wbtest.mbt:242") } }
+  { let __mbt_aa_35377 = ws_panel(t) is Option::None; if !(__mbt_aa_35377) { panic("assertion failed at workspaces_rows_wbtest.mbt:241: expected true") } }
+  { let __mbt_aa_35378 = sfbase::app.picked.get(); let __mbt_aa_35379 = "ws2"; if !(__mbt_aa_35378 == __mbt_aa_35379) { panic("assert_eq failed at workspaces_rows_wbtest.mbt:242") } }
 }
 
 ///|
@@ -274,8 +274,8 @@ test "the workspaces: the one in use pressed closes them; 登录其他账号 clo
     t.tap(x, y)
     t.frame()
     t.run_for(ui::move_most_ms)
-    { let __mbt_aa_35327 = ws_panel(t) is Option::None; let __mbt_aa_35328 : String = at; if !(__mbt_aa_35327) { panic("assertion failed at workspaces_rows_wbtest.mbt:261: " + __mbt_aa_35328) } }
-    { let __mbt_aa_35329 = sfbase::app.picked.get() == "ws2"; let __mbt_aa_35330 = false; let __mbt_aa_35331 : String = at; if !(__mbt_aa_35329 == __mbt_aa_35330) { panic("assert_eq failed at workspaces_rows_wbtest.mbt:262" + ": " + __mbt_aa_35331) } }
+    { let __mbt_aa_35380 = ws_panel(t) is Option::None; let __mbt_aa_35381 : String = at; if !(__mbt_aa_35380) { panic("assertion failed at workspaces_rows_wbtest.mbt:261: " + __mbt_aa_35381) } }
+    { let __mbt_aa_35382 = sfbase::app.picked.get() == "ws2"; let __mbt_aa_35383 = false; let __mbt_aa_35384 : String = at; if !(__mbt_aa_35382 == __mbt_aa_35383) { panic("assert_eq failed at workspaces_rows_wbtest.mbt:262" + ": " + __mbt_aa_35384) } }
     sfpages::open_workspaces(src, sf::Anchor::At(32.0, 16.0, 150.0, 38.0))
     t.frame()
     t.run_for(ui::move_most_ms)
@@ -283,8 +283,8 @@ test "the workspaces: the one in use pressed closes them; 登录其他账号 clo
     t.tap(x, y)
     t.frame()
     t.run_for(ui::move_most_ms)
-    { let __mbt_aa_35332 = ws_panel(t) is Option::None; let __mbt_aa_35333 : String = at; if !(__mbt_aa_35332) { panic("assertion failed at workspaces_rows_wbtest.mbt:270: " + __mbt_aa_35333) } }
-    { let __mbt_aa_35334 = signed.v; let __mbt_aa_35335 = 1; let __mbt_aa_35336 : String = at; if !(__mbt_aa_35334 == __mbt_aa_35335) { panic("assert_eq failed at workspaces_rows_wbtest.mbt:271" + ": " + __mbt_aa_35336) } }
+    { let __mbt_aa_35385 = ws_panel(t) is Option::None; let __mbt_aa_35386 : String = at; if !(__mbt_aa_35385) { panic("assertion failed at workspaces_rows_wbtest.mbt:270: " + __mbt_aa_35386) } }
+    { let __mbt_aa_35387 = signed.v; let __mbt_aa_35388 = 1; let __mbt_aa_35389 : String = at; if !(__mbt_aa_35387 == __mbt_aa_35388) { panic("assert_eq failed at workspaces_rows_wbtest.mbt:271" + ": " + __mbt_aa_35389) } }
   }
 }
 
@@ -303,7 +303,7 @@ test "the workspaces, compact or as a sheet: a few as tall as what they hold, no
       // its foot under its list, in it
       let (_, foot) = ws_at(t, "新建 workspace", at)
       let (_, others) = ws_at(t, "个人", at)
-      { let __mbt_aa_35337 = foot > others; let __mbt_aa_35338 : String = at; if !(__mbt_aa_35337) { panic("assertion failed at workspaces_rows_wbtest.mbt:290: " + __mbt_aa_35338) } }
+      { let __mbt_aa_35390 = foot > others; let __mbt_aa_35391 : String = at; if !(__mbt_aa_35390) { panic("assertion failed at workspaces_rows_wbtest.mbt:290: " + __mbt_aa_35391) } }
       p.rect.3
     }
     // (less than the share of the window a long list takes: 0.7 of 800, the shortest window here; beside what opened
@@ -311,7 +311,7 @@ test "the workspaces, compact or as a sheet: a few as tall as what they hold, no
     let kinds = if wide { [true] } else { [true, false] }
     for compact in kinds {
       let h = tall(compact)
-      { let __mbt_aa_35339 = h < 0.7 * 800.0 - 100.0; let __mbt_aa_35340 : String = "\{at}: compact \{compact}, \{mbt_compat::double_to_string(h)} tall"; if !(__mbt_aa_35339) { panic("assertion failed at workspaces_rows_wbtest.mbt:298: " + __mbt_aa_35340) } }
+      { let __mbt_aa_35392 = h < 0.7 * 800.0 - 100.0; let __mbt_aa_35393 : String = "\{at}: compact \{compact}, \{mbt_compat::double_to_string(h)} tall"; if !(__mbt_aa_35392) { panic("assertion failed at workspaces_rows_wbtest.mbt:298: " + __mbt_aa_35393) } }
     }
   }
 }
@@ -330,14 +330,14 @@ test "the workspaces on each screen: 邀请 and its invitation, the workspaces i
       mbt_compat::opt_map(ws_in_panel(t, w), fn(p) { p.1 }).unwrap_or(-1.0)
     })
     for i in 1..<ys.length() {
-      { let __mbt_aa_35341 = ys[i - 1] >= 0.0 && ys[i - 1] < ys[i]; let __mbt_aa_35342 : String = "\{at}: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = ys; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_35341) { panic("assertion failed at workspaces_rows_wbtest.mbt:317: " + __mbt_aa_35342) } }
+      { let __mbt_aa_35394 = ys[i - 1] >= 0.0 && ys[i - 1] < ys[i]; let __mbt_aa_35395 : String = "\{at}: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = ys; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_35394) { panic("assertion failed at workspaces_rows_wbtest.mbt:317: " + __mbt_aa_35395) } }
     }
     // the invitation's buttons beside its words, 加入 before 忽略
     let (jx, jy) = mbt_compat::opt_unwrap(ws_in_panel(t, "加入"))
     let (ix, iy) = mbt_compat::opt_unwrap(ws_in_panel(t, "忽略"))
-    { let __mbt_aa_35343 = jy == iy && jx < ix; let __mbt_aa_35344 : String = at; if !(__mbt_aa_35343) { panic("assertion failed at workspaces_rows_wbtest.mbt:322: " + __mbt_aa_35344) } }
+    { let __mbt_aa_35396 = jy == iy && jx < ix; let __mbt_aa_35397 : String = at; if !(__mbt_aa_35396) { panic("assertion failed at workspaces_rows_wbtest.mbt:322: " + __mbt_aa_35397) } }
     // the one in use checked
-    { let __mbt_aa_35345 = ws_selected(t, "星火工作室"); let __mbt_aa_35346 : String = at; if !(__mbt_aa_35345) { panic("assertion failed at workspaces_rows_wbtest.mbt:324: " + __mbt_aa_35346) } }
+    { let __mbt_aa_35398 = ws_selected(t, "星火工作室"); let __mbt_aa_35399 : String = at; if !(__mbt_aa_35398) { panic("assertion failed at workspaces_rows_wbtest.mbt:324: " + __mbt_aa_35399) } }
   }
 }
 
@@ -349,15 +349,15 @@ test "the workspaces on each screen: 邀请 and its invitation, the workspaces i
 /// The fixture's core (home's) telling nine workspaces: 星火工作室 in use, then ws_many_others.
 fn ws_many() -> sfbase::Source {
   let base = sffixture::fixture("home")
-  { let __mbt_su_b_35347 : sfbase::Source = base; sfbase::Source::{ topic_read: fn(name, params) {
+  { let __mbt_su_b_35400 : sfbase::Source = base; sfbase::Source::{ topic_read: fn(name, params) {
     let t = (base.topic_read)(name, params)
     guard name == "workspaces" && t.value is Some(mbt_compat::MbtJson::Array(a)) else { return t }
     let ws : Array[mbt_compat::MbtJson] = [mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("id", mbt_compat::MbtJson::String("ws1")), ("name", mbt_compat::MbtJson::String("星火工作室")), ("stations", mbt_compat::MbtJson::Number(Double::from_bits(0x4000000000000000UL.reinterpret_as_int64()), Option::None)), ("members", mbt_compat::MbtJson::Number(Double::from_bits(0x4008000000000000UL.reinterpret_as_int64()), Option::None))]))]
     for i, n in ws_many_others {
       ws.push(mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("id", mbt_compat::MbtJson::String("ws\{i + 2}")), ("name", mbt_compat::MbtJson::String(n)), ("stations", mbt_compat::MbtJson::Number(Double::from_bits(0x3FF0000000000000UL.reinterpret_as_int64()), Option::None)), ("members", mbt_compat::MbtJson::Number(Double::from_bits(0x3FF0000000000000UL.reinterpret_as_int64()), Option::None))])))
     }
-    { let __mbt_su_b_35348 : sfbase::Topic = t; sfbase::Topic::{ value: Some(mbt_compat::MbtJson::Array(mbt_compat::arr_map(a, fn(e) { with_fields(e, [("workspaces", mbt_compat::MbtJson::Array(ws))]) }))), error: __mbt_su_b_35348.error, version: __mbt_su_b_35348.version } }
-  }, topic_key: __mbt_su_b_35347.topic_key, topic_keyed: __mbt_su_b_35347.topic_keyed, topic_scope: __mbt_su_b_35347.topic_scope, topic_alive: __mbt_su_b_35347.topic_alive, topic_lease_own: __mbt_su_b_35347.topic_lease_own, waits: __mbt_su_b_35347.waits, generation: __mbt_su_b_35347.generation, call: __mbt_su_b_35347.call, call_bytes: __mbt_su_b_35347.call_bytes, read_bytes: __mbt_su_b_35347.read_bytes, read_going: __mbt_su_b_35347.read_going, stream: __mbt_su_b_35347.stream, cancel: __mbt_su_b_35347.cancel, sign_in: __mbt_su_b_35347.sign_in, signing_in: __mbt_su_b_35347.signing_in, sign_in_step: __mbt_su_b_35347.sign_in_step, picture: __mbt_su_b_35347.picture, picture_waits: __mbt_su_b_35347.picture_waits, fatal: __mbt_su_b_35347.fatal, file: __mbt_su_b_35347.file, poster: __mbt_su_b_35347.poster, draft_picture: __mbt_su_b_35347.draft_picture, images: __mbt_su_b_35347.images, now: __mbt_su_b_35347.now, leave: __mbt_su_b_35347.leave, release: __mbt_su_b_35347.release, refresh: __mbt_su_b_35347.refresh, read_only: __mbt_su_b_35347.read_only, reads_ahead: __mbt_su_b_35347.reads_ahead, asks_devices: __mbt_su_b_35347.asks_devices, asks_outline: __mbt_su_b_35347.asks_outline, switches_ahead: __mbt_su_b_35347.switches_ahead, asks_station_updates: __mbt_su_b_35347.asks_station_updates, asks_station_move: __mbt_su_b_35347.asks_station_move, asks_station_workspaces: __mbt_su_b_35347.asks_station_workspaces, asks_terminals: __mbt_su_b_35347.asks_terminals, asks_agent_rates: __mbt_su_b_35347.asks_agent_rates, swr_views: __mbt_su_b_35347.swr_views, gates_opens: __mbt_su_b_35347.gates_opens } }
+    { let __mbt_su_b_35401 : sfbase::Topic = t; sfbase::Topic::{ value: Some(mbt_compat::MbtJson::Array(mbt_compat::arr_map(a, fn(e) { with_fields(e, [("workspaces", mbt_compat::MbtJson::Array(ws))]) }))), error: __mbt_su_b_35401.error, version: __mbt_su_b_35401.version } }
+  }, topic_key: __mbt_su_b_35400.topic_key, topic_keyed: __mbt_su_b_35400.topic_keyed, topic_scope: __mbt_su_b_35400.topic_scope, topic_alive: __mbt_su_b_35400.topic_alive, topic_lease_own: __mbt_su_b_35400.topic_lease_own, waits: __mbt_su_b_35400.waits, generation: __mbt_su_b_35400.generation, call: __mbt_su_b_35400.call, call_bytes: __mbt_su_b_35400.call_bytes, read_bytes: __mbt_su_b_35400.read_bytes, read_going: __mbt_su_b_35400.read_going, stream: __mbt_su_b_35400.stream, cancel: __mbt_su_b_35400.cancel, sign_in: __mbt_su_b_35400.sign_in, signing_in: __mbt_su_b_35400.signing_in, sign_in_step: __mbt_su_b_35400.sign_in_step, picture: __mbt_su_b_35400.picture, picture_waits: __mbt_su_b_35400.picture_waits, fatal: __mbt_su_b_35400.fatal, file: __mbt_su_b_35400.file, poster: __mbt_su_b_35400.poster, draft_picture: __mbt_su_b_35400.draft_picture, images: __mbt_su_b_35400.images, now: __mbt_su_b_35400.now, leave: __mbt_su_b_35400.leave, release: __mbt_su_b_35400.release, refresh: __mbt_su_b_35400.refresh, read_only: __mbt_su_b_35400.read_only, reads_ahead: __mbt_su_b_35400.reads_ahead, asks_devices: __mbt_su_b_35400.asks_devices, asks_outline: __mbt_su_b_35400.asks_outline, switches_ahead: __mbt_su_b_35400.switches_ahead, asks_station_updates: __mbt_su_b_35400.asks_station_updates, asks_station_move: __mbt_su_b_35400.asks_station_move, asks_station_workspaces: __mbt_su_b_35400.asks_station_workspaces, asks_terminals: __mbt_su_b_35400.asks_terminals, asks_agent_rates: __mbt_su_b_35400.asks_agent_rates, swr_views: __mbt_su_b_35400.swr_views, gates_opens: __mbt_su_b_35400.gates_opens } }
 }
 
 ///|
@@ -434,28 +434,28 @@ test "the workspaces, nine on a phone: more than the list's share, a line at its
     let t = ws_many_over(win.0, win.1, platform=2)
     // one line, between the list and 登录其他账号
     let rules = ws_rules(t)
-    { let __mbt_aa_35349 = rules.length(); let __mbt_aa_35350 = 1; let __mbt_aa_35351 : String = "\{at}: lines \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = rules; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_35349 == __mbt_aa_35350) { panic("assert_eq failed at workspaces_rows_wbtest.mbt:427" + ": " + __mbt_aa_35351) } }
+    { let __mbt_aa_35402 = rules.length(); let __mbt_aa_35403 = 1; let __mbt_aa_35404 : String = "\{at}: lines \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = rules; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_35402 == __mbt_aa_35403) { panic("assert_eq failed at workspaces_rows_wbtest.mbt:427" + ": " + __mbt_aa_35404) } }
     let rule = rules[0]
     let (_, add) = ws_at(t, "登录其他账号", at)
-    { let __mbt_aa_35352 = rule < add; let __mbt_aa_35353 : String = "\{at}: line \{mbt_compat::double_to_string(rule)}, 登录其他账号 \{mbt_compat::double_to_string(add)}"; if !(__mbt_aa_35352) { panic("assertion failed at workspaces_rows_wbtest.mbt:430: " + __mbt_aa_35353) } }
+    { let __mbt_aa_35405 = rule < add; let __mbt_aa_35406 : String = "\{at}: line \{mbt_compat::double_to_string(rule)}, 登录其他账号 \{mbt_compat::double_to_string(add)}"; if !(__mbt_aa_35405) { panic("assertion failed at workspaces_rows_wbtest.mbt:430: " + __mbt_aa_35406) } }
     // the fourth other's words and mark show over it: there is more
     let (_, fourth) = ws_at(t, ws_many_others[3], at)
-    { let __mbt_aa_35354 = fourth < rule; let __mbt_aa_35355 : String = "\{at}: \{ws_many_others[3]} at \{mbt_compat::double_to_string(fourth)}, the line at \{mbt_compat::double_to_string(rule)}"; if !(__mbt_aa_35354) { panic("assertion failed at workspaces_rows_wbtest.mbt:433: " + __mbt_aa_35355) } }
+    { let __mbt_aa_35407 = fourth < rule; let __mbt_aa_35408 : String = "\{at}: \{ws_many_others[3]} at \{mbt_compat::double_to_string(fourth)}, the line at \{mbt_compat::double_to_string(rule)}"; if !(__mbt_aa_35407) { panic("assertion failed at workspaces_rows_wbtest.mbt:433: " + __mbt_aa_35408) } }
     let mark = mbt_compat::arr_filter(t.boxes_held(), fn(b) { b.w == 24.0 && b.h == 24.0 && (b.y - fourth).abs() < 24.0 })
-    { let __mbt_aa_35356 = mark.length() == 1 && mark[0].y < rule; let __mbt_aa_35357 : String = "\{at}: its mark \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = mbt_compat::arr_map(mark, fn(b) { b.y }); let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_35356) { panic("assertion failed at workspaces_rows_wbtest.mbt:435: " + __mbt_aa_35357) } }
-    { let __mbt_aa_35358 = ws_softs(t); let __mbt_aa_35359 = (0.0, 24.0); let __mbt_aa_35360 : String = "\{at}: at its top"; if !(__mbt_aa_35358 == __mbt_aa_35359) { panic("assert_eq failed at workspaces_rows_wbtest.mbt:436" + ": " + __mbt_aa_35360) } }
-    { let __mbt_aa_35361 = t.audit(); let __mbt_aa_35362 : String = "\{at}: at its top"; if !(__mbt_aa_35361 == []) { panic("assert_eq failed at workspaces_rows_wbtest.mbt:437" + ": " + __mbt_aa_35362) } }
+    { let __mbt_aa_35409 = mark.length() == 1 && mark[0].y < rule; let __mbt_aa_35410 : String = "\{at}: its mark \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = mbt_compat::arr_map(mark, fn(b) { b.y }); let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_35409) { panic("assertion failed at workspaces_rows_wbtest.mbt:435: " + __mbt_aa_35410) } }
+    { let __mbt_aa_35411 = ws_softs(t); let __mbt_aa_35412 = (0.0, 24.0); let __mbt_aa_35413 : String = "\{at}: at its top"; if !(__mbt_aa_35411 == __mbt_aa_35412) { panic("assert_eq failed at workspaces_rows_wbtest.mbt:436" + ": " + __mbt_aa_35413) } }
+    { let __mbt_aa_35414 = t.audit(); let __mbt_aa_35415 : String = "\{at}: at its top"; if !(__mbt_aa_35414 == []) { panic("assert_eq failed at workspaces_rows_wbtest.mbt:437" + ": " + __mbt_aa_35415) } }
     // in its middle: faded at both ends
     ws_dragged(t, 80.0)
     let (top, foot) = ws_softs(t)
-    { let __mbt_aa_35363 = top > 0.0 && foot > 0.0; let __mbt_aa_35364 : String = "\{at}: in its middle \{mbt_compat::double_to_string(top)} \{mbt_compat::double_to_string(foot)}"; if !(__mbt_aa_35363) { panic("assertion failed at workspaces_rows_wbtest.mbt:441: " + __mbt_aa_35364) } }
+    { let __mbt_aa_35416 = top > 0.0 && foot > 0.0; let __mbt_aa_35417 : String = "\{at}: in its middle \{mbt_compat::double_to_string(top)} \{mbt_compat::double_to_string(foot)}"; if !(__mbt_aa_35416) { panic("assertion failed at workspaces_rows_wbtest.mbt:441: " + __mbt_aa_35417) } }
     // at its end: the last whole over the line, faded at its top alone
     ws_dragged(t, 600.0)
-    { let __mbt_aa_35365 = ws_softs(t); let __mbt_aa_35366 = (24.0, 0.0); let __mbt_aa_35367 : String = "\{at}: at its end"; if !(__mbt_aa_35365 == __mbt_aa_35366) { panic("assert_eq failed at workspaces_rows_wbtest.mbt:444" + ": " + __mbt_aa_35367) } }
+    { let __mbt_aa_35418 = ws_softs(t); let __mbt_aa_35419 = (24.0, 0.0); let __mbt_aa_35420 : String = "\{at}: at its end"; if !(__mbt_aa_35418 == __mbt_aa_35419) { panic("assert_eq failed at workspaces_rows_wbtest.mbt:444" + ": " + __mbt_aa_35420) } }
     let last_name = ws_many_others[ws_many_others.length() - 1]
     let (_, last) = ws_at(t, last_name, at)
-    { let __mbt_aa_35368 = last < rule - 24.0; let __mbt_aa_35369 : String = "\{at}: \{last_name} at \{mbt_compat::double_to_string(last)}, the line at \{mbt_compat::double_to_string(rule)}"; if !(__mbt_aa_35368) { panic("assertion failed at workspaces_rows_wbtest.mbt:447: " + __mbt_aa_35369) } }
-    { let __mbt_aa_35370 = ws_rules(t); let __mbt_aa_35371 = [rule]; let __mbt_aa_35372 : String = "\{at}: at its end"; if !(__mbt_aa_35370 == __mbt_aa_35371) { panic("assert_eq failed at workspaces_rows_wbtest.mbt:448" + ": " + __mbt_aa_35372) } }
+    { let __mbt_aa_35421 = last < rule - 24.0; let __mbt_aa_35422 : String = "\{at}: \{last_name} at \{mbt_compat::double_to_string(last)}, the line at \{mbt_compat::double_to_string(rule)}"; if !(__mbt_aa_35421) { panic("assertion failed at workspaces_rows_wbtest.mbt:447: " + __mbt_aa_35422) } }
+    { let __mbt_aa_35423 = ws_rules(t); let __mbt_aa_35424 = [rule]; let __mbt_aa_35425 : String = "\{at}: at its end"; if !(__mbt_aa_35423 == __mbt_aa_35424) { panic("assert_eq failed at workspaces_rows_wbtest.mbt:448" + ": " + __mbt_aa_35425) } }
   }
 }
 
@@ -475,16 +475,16 @@ fn ws_on_first_line(t : ui::Tester, words : String, at : String) -> Unit {
           let lead = mbt_compat::arr_filter(t
             .boxes_held(), fn(b) { b.w == 24.0 && b.h == 24.0 && b.x < w.1 && b.x > w.1 - 60.0 && (b.y + 12.0 - line).abs() < 24.0 })
 
-          { let __mbt_aa_35375 = lead.length() > 0; let __mbt_aa_35376 : String = "\{at}: no square before \{words}"; if !(__mbt_aa_35375) { panic("assertion failed at workspaces_rows_wbtest.mbt:467: " + __mbt_aa_35376) } }
+          { let __mbt_aa_35428 = lead.length() > 0; let __mbt_aa_35429 : String = "\{at}: no square before \{words}"; if !(__mbt_aa_35428) { panic("assertion failed at workspaces_rows_wbtest.mbt:467: " + __mbt_aa_35429) } }
           let off = mbt_compat::arr_fold(lead, lead[0].y + 12.0 - line, fn(o, b) { if (b.y + 12.0 - line).abs() < o.abs() { b.y + 12.0 - line } else { o } })
-          { let __mbt_aa_35377 = off.abs() <= 1.5; let __mbt_aa_35378 : String = "\{at}: the square before \{words} \{mbt_compat::double_to_string(off)} off its line's middle"; if !(__mbt_aa_35377) { panic("assertion failed at workspaces_rows_wbtest.mbt:469: " + __mbt_aa_35378) } }
+          { let __mbt_aa_35430 = off.abs() <= 1.5; let __mbt_aa_35431 : String = "\{at}: the square before \{words} \{mbt_compat::double_to_string(off)} off its line's middle"; if !(__mbt_aa_35430) { panic("assertion failed at workspaces_rows_wbtest.mbt:469: " + __mbt_aa_35431) } }
         }
         _ => {
-          { let __mbt_aa_35374 = "\{at}: no \{words} in the panel"; panic("abort: fail at workspaces_rows_wbtest.mbt:460: " + __mbt_aa_35374) }
+          { let __mbt_aa_35427 = "\{at}: no \{words} in the panel"; panic("abort: fail at workspaces_rows_wbtest.mbt:460: " + __mbt_aa_35427) }
         }
       }
     }
-    _ => { { let __mbt_aa_35373 = "\{at}: no panel"; panic("abort: fail at workspaces_rows_wbtest.mbt:456: " + __mbt_aa_35373) } }
+    _ => { { let __mbt_aa_35426 = "\{at}: no panel"; panic("abort: fail at workspaces_rows_wbtest.mbt:456: " + __mbt_aa_35426) } }
   }
 }
 
@@ -492,23 +492,23 @@ fn ws_on_first_line(t : ui::Tester, words : String, at : String) -> Unit {
 /// Fails where the workspaces' panel of `t` breaks a rule or cuts words short, or lacks one of them (`at`: which screen).
 fn ws_kept(t : ui::Tester, at : String) -> Unit {
   let faults = t.audit()
-  { let __mbt_aa_35379 = faults.is_empty(); let __mbt_aa_35380 : String = "\{at}: \{faults.join("\n")}"; if !(__mbt_aa_35379) { panic("assertion failed at workspaces_rows_wbtest.mbt:476: " + __mbt_aa_35380) } }
+  { let __mbt_aa_35432 = faults.is_empty(); let __mbt_aa_35433 : String = "\{at}: \{faults.join("\n")}"; if !(__mbt_aa_35432) { panic("assertion failed at workspaces_rows_wbtest.mbt:476: " + __mbt_aa_35433) } }
   match ws_panel(t) {
     Some(p) => {
 
       let (sx, sy, sw, sh) = p.rect
       for w in t.words() {
         if w.1 >= sx && w.1 <= sx + sw && w.2 >= sy && w.2 <= sy + sh && w.5 > 0.0 {
-          { let __mbt_aa_35382 = !w.0.contains("…"); let __mbt_aa_35383 : String = "\{at}: \{w.0} cut short"; if !(__mbt_aa_35382) { panic("assertion failed at workspaces_rows_wbtest.mbt:481: " + __mbt_aa_35383) } }
+          { let __mbt_aa_35435 = !w.0.contains("…"); let __mbt_aa_35436 : String = "\{at}: \{w.0} cut short"; if !(__mbt_aa_35435) { panic("assertion failed at workspaces_rows_wbtest.mbt:481: " + __mbt_aa_35436) } }
         }
       }
-      { let __mbt_aa_35384 = ws_in_panel(t, ws_many_others[0]) is Some(_); let __mbt_aa_35385 : String = at; if !(__mbt_aa_35384) { panic("assertion failed at workspaces_rows_wbtest.mbt:484: " + __mbt_aa_35385) } }
-      { let __mbt_aa_35386 = ws_rules(t).length(); let __mbt_aa_35387 = 1; let __mbt_aa_35388 : String = "\{at}: lines"; if !(__mbt_aa_35386 == __mbt_aa_35387) { panic("assert_eq failed at workspaces_rows_wbtest.mbt:485" + ": " + __mbt_aa_35388) } }
+      { let __mbt_aa_35437 = ws_in_panel(t, ws_many_others[0]) is Some(_); let __mbt_aa_35438 : String = at; if !(__mbt_aa_35437) { panic("assertion failed at workspaces_rows_wbtest.mbt:484: " + __mbt_aa_35438) } }
+      { let __mbt_aa_35439 = ws_rules(t).length(); let __mbt_aa_35440 = 1; let __mbt_aa_35441 : String = "\{at}: lines"; if !(__mbt_aa_35439 == __mbt_aa_35440) { panic("assert_eq failed at workspaces_rows_wbtest.mbt:485" + ": " + __mbt_aa_35441) } }
       // (beside a name and the line under it, its mark or icon on the name's line)
       ws_on_first_line(t, "星火工作室", at)
       ws_on_first_line(t, sf::t("android-misc.workspace.addAccount"), at)
     }
-    _ => { { let __mbt_aa_35381 = "\{at}: no panel"; panic("abort: fail at workspaces_rows_wbtest.mbt:477: " + __mbt_aa_35381) } }
+    _ => { { let __mbt_aa_35434 = "\{at}: no panel"; panic("abort: fail at workspaces_rows_wbtest.mbt:477: " + __mbt_aa_35434) } }
   }
 }
 
@@ -552,18 +552,18 @@ test "home workspace pull-down emits TextHandleMove haptic once per crossed work
       let (ax, ay) = in_panel("星火工作室")
       let (bx, by) = in_panel("个人")
       t.touch(1, ax, ay)
-      { let __mbt_aa_35390 = ticks() - before; let __mbt_aa_35391 = 1; let __mbt_aa_35392 : String = "entering first workspace row emits 1 TextHandleMove haptic"; if !(__mbt_aa_35390 == __mbt_aa_35391) { panic("assert_eq failed at workspaces_rows_wbtest.mbt:529" + ": " + __mbt_aa_35392) } }
+      { let __mbt_aa_35443 = ticks() - before; let __mbt_aa_35444 = 1; let __mbt_aa_35445 : String = "entering first workspace row emits 1 TextHandleMove haptic"; if !(__mbt_aa_35443 == __mbt_aa_35444) { panic("assert_eq failed at workspaces_rows_wbtest.mbt:529" + ": " + __mbt_aa_35445) } }
       t.touch(1, ax + 4.0, ay)
-      { let __mbt_aa_35393 = ticks() - before; let __mbt_aa_35394 = 1; let __mbt_aa_35395 : String = "staying on same row must not duplicate haptic"; if !(__mbt_aa_35393 == __mbt_aa_35394) { panic("assert_eq failed at workspaces_rows_wbtest.mbt:531" + ": " + __mbt_aa_35395) } }
+      { let __mbt_aa_35446 = ticks() - before; let __mbt_aa_35447 = 1; let __mbt_aa_35448 : String = "staying on same row must not duplicate haptic"; if !(__mbt_aa_35446 == __mbt_aa_35447) { panic("assert_eq failed at workspaces_rows_wbtest.mbt:531" + ": " + __mbt_aa_35448) } }
       t.touch(1, bx, by)
-      { let __mbt_aa_35396 = ticks() - before; let __mbt_aa_35397 = 2; let __mbt_aa_35398 : String = "crossing to second workspace row emits 2nd haptic"; if !(__mbt_aa_35396 == __mbt_aa_35397) { panic("assert_eq failed at workspaces_rows_wbtest.mbt:533" + ": " + __mbt_aa_35398) } }
+      { let __mbt_aa_35449 = ticks() - before; let __mbt_aa_35450 = 2; let __mbt_aa_35451 : String = "crossing to second workspace row emits 2nd haptic"; if !(__mbt_aa_35449 == __mbt_aa_35450) { panic("assert_eq failed at workspaces_rows_wbtest.mbt:533" + ": " + __mbt_aa_35451) } }
       // Release outside to dismiss without switching
       t.touch(1, 10.0, 800.0)
       t.touch(2, 10.0, 800.0)
       t.draw()
-      { let __mbt_aa_35399 = sf::presenting(); if __mbt_aa_35399 { panic("assertion failed at workspaces_rows_wbtest.mbt:538: expected false") } }
-      { let __mbt_aa_35400 = ticks() - before; let __mbt_aa_35401 = 2; let __mbt_aa_35402 : String = "leaving and releasing outside must not emit extra haptic"; if !(__mbt_aa_35400 == __mbt_aa_35401) { panic("assert_eq failed at workspaces_rows_wbtest.mbt:539" + ": " + __mbt_aa_35402) } }
+      { let __mbt_aa_35452 = sf::presenting(); if __mbt_aa_35452 { panic("assertion failed at workspaces_rows_wbtest.mbt:538: expected false") } }
+      { let __mbt_aa_35453 = ticks() - before; let __mbt_aa_35454 = 2; let __mbt_aa_35455 : String = "leaving and releasing outside must not emit extra haptic"; if !(__mbt_aa_35453 == __mbt_aa_35454) { panic("assert_eq failed at workspaces_rows_wbtest.mbt:539" + ": " + __mbt_aa_35455) } }
     }
-    _ => { { let __mbt_aa_35389 = "expected workspace popover after pull-down"; panic("abort: fail at workspaces_rows_wbtest.mbt:516: " + __mbt_aa_35389) } }
+    _ => { { let __mbt_aa_35442 = "expected workspace popover after pull-down"; panic("abort: fail at workspaces_rows_wbtest.mbt:516: " + __mbt_aa_35442) } }
   }
 }

@@ -239,7 +239,8 @@ fn ClientCore::answer_chat_view(self : ClientCore, id : Int64, topic : protocol:
       // (the chats its agent opened, each where it stands: `views.ts` `#opened`)
       let shown = self.with_opened(j, final_st, eff_th, final_sess, host.lang)
       // (its messages' vault cards answered as this device can: `views.ts` `#vaultCards`)
-      let carded = self.with_vault_cards(shown, final_st)
+      // (and its password cards: `views.ts` `#passwordCard`)
+      let carded = self.with_password_cards(self.with_vault_cards(shown, final_st), final_st)
       return Some(protocol::CoreEvent::Value(id, self.with_xshare(carded, final_st, host.viewer_email, host.lang), None))
     }
     sql::SqlResult::Err(e) => return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "sql_error", message: e.to_string() }))

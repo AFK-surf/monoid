@@ -47,6 +47,8 @@ fn ClientCore::purge_workspace_memory(self : ClientCore, ws : String, stations :
   self.md_store.clear()
   // (its vaults' keys unsealed here wiped, what was refused of them let go of)
   self.vault_let_go_workspace(ws)
+  // (its password requests forgotten, what the password manager unlocked wiped)
+  self.passwords_drop_workspace(ws)
   // (its lock's reads let go of: one joined again never takes up a read, a head or a carry of before)
   self.lock_writes.reads.remove(ws)
   self.lock_writes.said_read.remove(ws)
@@ -191,14 +193,7 @@ fn ClientCore::purge_workspace_memory(self : ClientCore, ws : String, stations :
     self.lock_read_pending = false
     self.lock_effective = None
   }
-  let kept_notices : Array[views::NoticeItemInput] = []
-  for i in 0..<self.notices_held.length() {
-    if self.notices_held[i].workspace != ws {
-      kept_notices.push(self.notices_held[i])
-    }
-  }
-  self.notices_held.clear()
-  for i in 0..<kept_notices.length() { self.notices_held.push(kept_notices[i]) }
+  self.notices_drop_workspace(ws)
   let kept_prompts : Array[views::LockPairingPromptInput] = []
   for i in 0..<self.lock_pairing_prompts.length() {
     let pr = self.lock_pairing_prompts[i]

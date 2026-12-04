@@ -84,7 +84,51 @@ variant() {
   local MBUI_APP_ID MBUI_APP_NAME MBUI_EXECUTABLE MBUI_VERSION MBUI_BUILD MBUI_VARIANT \
     MBUI_RUNTIME MBUI_MODULE_DIR MBUI_ENTRY MBUI_SCHEMES MBUI_UPDATE_FEED MBUI_UPDATE_CHANNEL \
     MBUI_ENV_KV MBUI_MAC_MIN_VERSION MBUI_WIN_INSTALL_DIR MBUI_WIN_COMPANY
-  meta=$("$MBUI_DIR/scripts/ui" meta "$A/mbui.json" --variant "$v" --format sh) || {
+  # mbui meta builds tools/pack with moon; STILLFAIL_UI=pion Windows release jobs have no MoonBit, so fall back to
+  # reading mbui.json directly with node (the variant deep-merged over the top level, matching tools/pack/manifest.mbt
+  # and mac-app.sh's python3 fallback).
+  if [ -n "${MBUI_REAL_MOON:-}" ]; then
+    meta=$("$MBUI_DIR/scripts/ui" meta "$A/mbui.json" --variant "$v" --format sh)
+  else
+    local manifest_path
+    manifest_path=$(cygpath -w "$A/mbui.json" 2>/dev/null || printf '%s' "$A/mbui.json")
+    meta=$(node - "$manifest_path" "$v" <<'JS'
+const fs = require("node:fs");
+const root = JSON.parse(fs.readFileSync(process.argv[2], "utf8"));
+const variants = root && typeof root.variants === "object" && !Array.isArray(root.variants) ? root.variants : {};
+const v = variants[process.argv[3]];
+if (!v || typeof v !== "object" || Array.isArray(v)) process.exit(1);
+const isObj = (x) => x !== null && typeof x === "object" && !Array.isArray(x);
+const merge = (b, o) => {
+  if (isObj(b) && isObj(o)) {
+    const out = { ...b };
+    for (const [k, x] of Object.entries(o)) out[k] = k in out ? merge(out[k], x) : x;
+    return out;
+  }
+  return o;
+};
+const base = {};
+for (const [k, x] of Object.entries(root)) if (k !== "variants") base[k] = x;
+const m = merge(base, v);
+const obj = (k) => (isObj(m[k]) ? m[k] : {});
+const env = obj("env");
+const quote = (s) => `'${String(s).replace(/'/g, "'\\''")}'`;
+for (const [k, x] of [
+  ["MBUI_APP_ID", m.appId ?? ""],
+  ["MBUI_APP_NAME", m.name ?? ""],
+  ["MBUI_EXECUTABLE", m.executable ?? ""],
+  ["MBUI_SCHEMES", Array.isArray(m.urlSchemes) ? m.urlSchemes.join(",") : ""],
+  ["MBUI_UPDATE_FEED", obj("updater").feed ?? ""],
+  ["MBUI_ENV_KV", Object.keys(env).sort().map((ek) => `${ek}=${env[ek]}`).join(";")],
+  ["MBUI_MAC_MIN_VERSION", obj("macos").minVersion ?? "13.0"],
+  ["MBUI_WIN_INSTALL_DIR", obj("windows").installDir ?? ""],
+  ["MBUI_WIN_COMPANY", obj("windows").company ?? ""],
+]) {
+  process.stdout.write(`${k}=${quote(x)}\n`);
+}
+JS
+)
+  fi || {
     echo "win.sh: MBUI_VARIANT is preview, stable, beta, monoid or monoid-beta, not $v" >&2
     return 1
   }

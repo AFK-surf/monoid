@@ -6,7 +6,7 @@
 // source_commit: ea2f6be96149cfe5ddb109105dde9063c74d3e8e
 // api_map_sha256: 5353ca3b09bc2d76765310b5aa04e253d1d8a1c44dfc9e7dcc0cf6f2b2b5599c
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
-// abi-sha256: 1a18b7943b460acb63edbcd2f6e83bb3edd47d1685aeb08ecfb083d0286a679f
+// abi-sha256: 0f3d100f71e71b04a7d1a651af8b2aba1d39e9f67282079d7737016417fbda09
 
 import "mbt_compat"
 import "settings"
@@ -54,30 +54,30 @@ test "a link card's pictures read by nodes: none asked as they are drawn; asked 
   let page = Some(sffixture::fixture_link_preview(url))
   let runs = [0, 0]
   let t = told_pictures_tester([fn() { sfbase::link_picture_told(src, "ws1/st1", url, page, "icon") }, fn() { sfbase::link_picture_told(src, "ws1/st1", url, page, "image") }], runs)
-  { let __mbt_aa_7144 = asked.length(); let __mbt_aa_7145 = 0; let __mbt_aa_7146 : String = "nothing asked as they are drawn"; if !(__mbt_aa_7144 == __mbt_aa_7145) { panic("assert_eq failed at peek_pictures_told_wbtest.mbt:51" + ": " + __mbt_aa_7146) } }
-  { let __mbt_aa_7147 = t.find("[]") is Some(_); let __mbt_aa_7148 : String = "neither here"; if !(__mbt_aa_7147) { panic("assertion failed at peek_pictures_told_wbtest.mbt:52: " + __mbt_aa_7148) } }
-  { let __mbt_aa_7149 = sfbase::link_pictures_here_told(src, "ws1/st1", url, page); if __mbt_aa_7149 { panic("assertion failed at peek_pictures_told_wbtest.mbt:53: expected false") } }
-  { let __mbt_aa_7150 = asked.length(); let __mbt_aa_7151 = 0; let __mbt_aa_7152 : String = "nor as whether they are here is read"; if !(__mbt_aa_7150 == __mbt_aa_7151) { panic("assert_eq failed at peek_pictures_told_wbtest.mbt:54" + ": " + __mbt_aa_7152) } }
+  { let __mbt_aa_7184 = asked.length(); let __mbt_aa_7185 = 0; let __mbt_aa_7186 : String = "nothing asked as they are drawn"; if !(__mbt_aa_7184 == __mbt_aa_7185) { panic("assert_eq failed at peek_pictures_told_wbtest.mbt:51" + ": " + __mbt_aa_7186) } }
+  { let __mbt_aa_7187 = t.find("[]") is Some(_); let __mbt_aa_7188 : String = "neither here"; if !(__mbt_aa_7187) { panic("assertion failed at peek_pictures_told_wbtest.mbt:52: " + __mbt_aa_7188) } }
+  { let __mbt_aa_7189 = sfbase::link_pictures_here_told(src, "ws1/st1", url, page); if __mbt_aa_7189 { panic("assertion failed at peek_pictures_told_wbtest.mbt:53: expected false") } }
+  { let __mbt_aa_7190 = asked.length(); let __mbt_aa_7191 = 0; let __mbt_aa_7192 : String = "nor as whether they are here is read"; if !(__mbt_aa_7190 == __mbt_aa_7191) { panic("assert_eq failed at peek_pictures_told_wbtest.mbt:54" + ": " + __mbt_aa_7192) } }
   // (asked as something reacts to the value read: each once)
   sfbase::link_pictures_ask(src, "ws1/st1", url, page)
   sfbase::link_pictures_ask(src, "ws1/st1", url, page)
-  { let __mbt_aa_7153 = mbt_compat::arr_map(asked, fn(a) { settings::text(Some(a.1), "which") }); let __mbt_aa_7154 = ["icon", "image"]; if !(__mbt_aa_7153 == __mbt_aa_7154) { panic("assert_eq failed at peek_pictures_told_wbtest.mbt:58") } }
+  { let __mbt_aa_7193 = mbt_compat::arr_map(asked, fn(a) { settings::text(Some(a.1), "which") }); let __mbt_aa_7194 = ["icon", "image"]; if !(__mbt_aa_7193 == __mbt_aa_7194) { panic("assert_eq failed at peek_pictures_told_wbtest.mbt:58") } }
   t.draw()
   let before = runs.copy()
-  { let __mbt_aa_7155 = before; let __mbt_aa_7156 = [1, 1]; let __mbt_aa_7157 : String = "asking tells none"; if !(__mbt_aa_7155 == __mbt_aa_7156) { panic("assert_eq failed at peek_pictures_told_wbtest.mbt:61" + ": " + __mbt_aa_7157) } }
+  { let __mbt_aa_7195 = before; let __mbt_aa_7196 = [1, 1]; let __mbt_aa_7197 : String = "asking tells none"; if !(__mbt_aa_7195 == __mbt_aa_7196) { panic("assert_eq failed at peek_pictures_told_wbtest.mbt:61" + ": " + __mbt_aa_7197) } }
   // (the icon's answer, between frames: its node alone, in the next frame)
   let icon = mbt_compat::opt_unwrap(mbt_compat::arr_iter(asked).find_first(fn(a) { settings::text(Some(a.1), "which") == "icon" }))
   (icon.2)(mbt_compat::opt_unwrap(sffixture::fixture_peek_picture(icon.0, icon.1)))
   ui::came_from_outside()
-  { let __mbt_aa_7158 = runs; let __mbt_aa_7159 = before; let __mbt_aa_7160 : String = "nothing worked out before the frame"; if !(__mbt_aa_7158 == __mbt_aa_7159) { panic("assert_eq failed at peek_pictures_told_wbtest.mbt:66" + ": " + __mbt_aa_7160) } }
+  { let __mbt_aa_7198 = runs; let __mbt_aa_7199 = before; let __mbt_aa_7200 : String = "nothing worked out before the frame"; if !(__mbt_aa_7198 == __mbt_aa_7199) { panic("assert_eq failed at peek_pictures_told_wbtest.mbt:66" + ": " + __mbt_aa_7200) } }
   t.draw()
-  { let __mbt_aa_7161 = runs; let __mbt_aa_7162 = [before[0] + 1, before[1]]; if !(__mbt_aa_7161 == __mbt_aa_7162) { panic("assert_eq failed at peek_pictures_told_wbtest.mbt:68") } }
+  { let __mbt_aa_7201 = runs; let __mbt_aa_7202 = [before[0] + 1, before[1]]; if !(__mbt_aa_7201 == __mbt_aa_7202) { panic("assert_eq failed at peek_pictures_told_wbtest.mbt:68") } }
   let key = sfbase::link_picture_told(src, "ws1/st1", url, page, "icon")
-  { let __mbt_aa_7163 = key != "" && key != "!"; let __mbt_aa_7164 : String = key; if !(__mbt_aa_7163) { panic("assertion failed at peek_pictures_told_wbtest.mbt:70: " + __mbt_aa_7164) } }
-  { let __mbt_aa_7165 = t.find("[" + key + "]") is Some(_); if !(__mbt_aa_7165) { panic("assertion failed at peek_pictures_told_wbtest.mbt:71: expected true") } }
-  { let __mbt_aa_7166 = sfbase::link_pictures_here_told(src, "ws1/st1", url, page); let __mbt_aa_7167 : String = "the image still coming"; if __mbt_aa_7166 { panic("assertion failed at peek_pictures_told_wbtest.mbt:72: " + __mbt_aa_7167) } }
+  { let __mbt_aa_7203 = key != "" && key != "!"; let __mbt_aa_7204 : String = key; if !(__mbt_aa_7203) { panic("assertion failed at peek_pictures_told_wbtest.mbt:70: " + __mbt_aa_7204) } }
+  { let __mbt_aa_7205 = t.find("[" + key + "]") is Some(_); if !(__mbt_aa_7205) { panic("assertion failed at peek_pictures_told_wbtest.mbt:71: expected true") } }
+  { let __mbt_aa_7206 = sfbase::link_pictures_here_told(src, "ws1/st1", url, page); let __mbt_aa_7207 : String = "the image still coming"; if __mbt_aa_7206 { panic("assertion failed at peek_pictures_told_wbtest.mbt:72: " + __mbt_aa_7207) } }
   t.draw()
-  { let __mbt_aa_7168 = runs; let __mbt_aa_7169 = [before[0] + 1, before[1]]; let __mbt_aa_7170 : String = "nothing again"; if !(__mbt_aa_7168 == __mbt_aa_7169) { panic("assert_eq failed at peek_pictures_told_wbtest.mbt:74" + ": " + __mbt_aa_7170) } }
+  { let __mbt_aa_7208 = runs; let __mbt_aa_7209 = [before[0] + 1, before[1]]; let __mbt_aa_7210 : String = "nothing again"; if !(__mbt_aa_7208 == __mbt_aa_7209) { panic("assert_eq failed at peek_pictures_told_wbtest.mbt:74" + ": " + __mbt_aa_7210) } }
 }
 
 ///|
@@ -88,17 +88,17 @@ test "a file peek's picture read by a node: none asked as it is drawn; told as i
   let peek = Some(sffixture::fixture_file_peek("shots/list.png"))
   let runs = [0]
   let t = told_pictures_tester([fn() { sfbase::file_peek_picture_told(src, "ws1/st1", "s-c1", "shots/list.png", Option::None, peek) }], runs)
-  { let __mbt_aa_7171 = asked.length(); let __mbt_aa_7172 = 0; if !(__mbt_aa_7171 == __mbt_aa_7172) { panic("assert_eq failed at peek_pictures_told_wbtest.mbt:85") } }
+  { let __mbt_aa_7211 = asked.length(); let __mbt_aa_7212 = 0; if !(__mbt_aa_7211 == __mbt_aa_7212) { panic("assert_eq failed at peek_pictures_told_wbtest.mbt:85") } }
   sfbase::file_peek_picture_ask(src, "ws1/st1", "s-c1", "shots/list.png", Option::None, peek)
-  { let __mbt_aa_7173 = mbt_compat::arr_map(asked, fn(a) { a.0 }); let __mbt_aa_7174 = ["file.peek.picture"]; if !(__mbt_aa_7173 == __mbt_aa_7174) { panic("assert_eq failed at peek_pictures_told_wbtest.mbt:87") } }
+  { let __mbt_aa_7213 = mbt_compat::arr_map(asked, fn(a) { a.0 }); let __mbt_aa_7214 = ["file.peek.picture"]; if !(__mbt_aa_7213 == __mbt_aa_7214) { panic("assert_eq failed at peek_pictures_told_wbtest.mbt:87") } }
   peek_pictures_answer(asked)
   t.draw()
-  { let __mbt_aa_7175 = runs; let __mbt_aa_7176 = [2]; if !(__mbt_aa_7175 == __mbt_aa_7176) { panic("assert_eq failed at peek_pictures_told_wbtest.mbt:90") } }
+  { let __mbt_aa_7215 = runs; let __mbt_aa_7216 = [2]; if !(__mbt_aa_7215 == __mbt_aa_7216) { panic("assert_eq failed at peek_pictures_told_wbtest.mbt:90") } }
   let shot = sfbase::file_peek_picture_told(src, "ws1/st1", "s-c1", "shots/list.png", Option::None, peek)
-  { let __mbt_aa_7177 = shot != "" && shot != "!"; let __mbt_aa_7178 : String = shot; if !(__mbt_aa_7177) { panic("assertion failed at peek_pictures_told_wbtest.mbt:92: " + __mbt_aa_7178) } }
+  { let __mbt_aa_7217 = shot != "" && shot != "!"; let __mbt_aa_7218 : String = shot; if !(__mbt_aa_7217) { panic("assertion failed at peek_pictures_told_wbtest.mbt:92: " + __mbt_aa_7218) } }
   // (the old views' read: the same key, asked no more)
-  { let __mbt_aa_7179 = sfbase::file_peek_picture(src, "ws1/st1", "s-c1", "shots/list.png", Option::None, peek); let __mbt_aa_7180 = shot; if !(__mbt_aa_7179 == __mbt_aa_7180) { panic("assert_eq failed at peek_pictures_told_wbtest.mbt:94") } }
-  { let __mbt_aa_7181 = asked.length(); let __mbt_aa_7182 = 0; if !(__mbt_aa_7181 == __mbt_aa_7182) { panic("assert_eq failed at peek_pictures_told_wbtest.mbt:95") } }
+  { let __mbt_aa_7219 = sfbase::file_peek_picture(src, "ws1/st1", "s-c1", "shots/list.png", Option::None, peek); let __mbt_aa_7220 = shot; if !(__mbt_aa_7219 == __mbt_aa_7220) { panic("assert_eq failed at peek_pictures_told_wbtest.mbt:94") } }
+  { let __mbt_aa_7221 = asked.length(); let __mbt_aa_7222 = 0; if !(__mbt_aa_7221 == __mbt_aa_7222) { panic("assert_eq failed at peek_pictures_told_wbtest.mbt:95") } }
   // (a picture its value names none of: none, asked of nothing)
-  { let __mbt_aa_7183 = sfbase::file_peek_picture_told(src, "ws1/st1", "s-c1", "a.txt", Option::None, Some(mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("kind", mbt_compat::MbtJson::String("text"))])))); let __mbt_aa_7184 = "!"; if !(__mbt_aa_7183 == __mbt_aa_7184) { panic("assert_eq failed at peek_pictures_told_wbtest.mbt:97") } }
+  { let __mbt_aa_7223 = sfbase::file_peek_picture_told(src, "ws1/st1", "s-c1", "a.txt", Option::None, Some(mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("kind", mbt_compat::MbtJson::String("text"))])))); let __mbt_aa_7224 = "!"; if !(__mbt_aa_7223 == __mbt_aa_7224) { panic("assert_eq failed at peek_pictures_told_wbtest.mbt:97") } }
 }

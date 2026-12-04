@@ -6,7 +6,7 @@
 // source_commit: ea2f6be96149cfe5ddb109105dde9063c74d3e8e
 // api_map_sha256: 5353ca3b09bc2d76765310b5aa04e253d1d8a1c44dfc9e7dcc0cf6f2b2b5599c
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
-// abi-sha256: 6d34ca399f01d23a1a0d5d06d7eaeafc3b117be7f0d9dc6141d0019a94467bd8
+// abi-sha256: 4c5ba787bcce12611adef46772d51d6929c2105ac2fcfd53327e37deb1a323ff
 
 import "sfbase"
 import "sffixture"
@@ -32,12 +32,12 @@ test "an agent's history a page asks of its chat: laid out Small its page over t
   let (t, src, r) = open_tester(390.0, 844.0, 2)
   sfbase::open_detail(src, r, "s-c1")
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_18904 = sfbase::app.nav.top() is .History(_, "s-c1", Option::None); let __mbt_aa_18905 : String = "the history's page"; if !(__mbt_aa_18904) { panic("assertion failed at open_wbtest.mbt:21: " + __mbt_aa_18905) } }
+  { let __mbt_aa_18914 = sfbase::app.nav.top() is .History(_, "s-c1", Option::None); let __mbt_aa_18915 : String = "the history's page"; if !(__mbt_aa_18914) { panic("assertion failed at open_wbtest.mbt:21: " + __mbt_aa_18915) } }
   let (t, src, r) = open_tester(1280.0, 800.0, 0)
   sfbase::open_detail(src, r, "s-c1")
   t.frame()
-  { let __mbt_aa_18906 = sfbase::app.nav.top() == sfbase::Page::Chat(r); let __mbt_aa_18907 : String = "the chat's page still"; if !(__mbt_aa_18906) { panic("assertion failed at open_wbtest.mbt:25: " + __mbt_aa_18907) } }
-  { let __mbt_aa_18908 = side_now(r); let __mbt_aa_18909 = (["s-c1"], "s-c1"); if !(__mbt_aa_18908 == __mbt_aa_18909) { panic("assert_eq failed at open_wbtest.mbt:26") } }
+  { let __mbt_aa_18916 = sfbase::app.nav.top() == sfbase::Page::Chat(r); let __mbt_aa_18917 : String = "the chat's page still"; if !(__mbt_aa_18916) { panic("assertion failed at open_wbtest.mbt:25: " + __mbt_aa_18917) } }
+  { let __mbt_aa_18918 = side_now(r); let __mbt_aa_18919 = (["s-c1"], "s-c1"); if !(__mbt_aa_18918 == __mbt_aa_18919) { panic("assert_eq failed at open_wbtest.mbt:26") } }
 }
 
 ///|
@@ -45,9 +45,9 @@ test "a new chat opened: laid out Small it rises from the foot over the page; wi
   let (t, _, _) = open_tester(390.0, 844.0, 2)
   sfbase::open_page(.NewChat)
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_18910 = sfbase::app.nav.top() is .NewChat && sfbase::app.nav.risen(); if !(__mbt_aa_18910) { panic("assertion failed at open_wbtest.mbt:34: expected true") } }
+  { let __mbt_aa_18920 = sfbase::app.nav.top() is .NewChat && sfbase::app.nav.risen(); if !(__mbt_aa_18920) { panic("assertion failed at open_wbtest.mbt:34: expected true") } }
   let (t, _, _) = open_tester(1280.0, 800.0, 0)
   sfbase::open_page(.NewChat)
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_18911 = sfbase::app.nav.top() is .NewChat && !sfbase::app.nav.risen(); if !(__mbt_aa_18911) { panic("assertion failed at open_wbtest.mbt:38: expected true") } }
+  { let __mbt_aa_18921 = sfbase::app.nav.top() is .NewChat && !sfbase::app.nav.risen(); if !(__mbt_aa_18921) { panic("assertion failed at open_wbtest.mbt:38: expected true") } }
 }

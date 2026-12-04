@@ -188,4 +188,62 @@ if mac_variant bogus nomoon > /dev/null 2>&1; then
 fi
 echo "ok: mac-app.sh load_variant without moon rejects bogus"
 
+# Verify win.sh variant() without MoonBit (STILLFAIL_UI=pion Windows release jobs have none: node reads mbui.json)
+# gives what it gives through mbui meta, for every variant, and rejects an unknown one
+win_variant() { # $1 variant, $2 "nomoon" to take MoonBit away
+  (
+    if [ "${2:-}" = nomoon ]; then
+      unset MBUI_REAL_MOON MOON_HOME
+      export MBUI_TOOLS=/nonexistent
+      local p= dir
+      IFS=: read -r -a dirs <<< "$PATH"
+      for dir in "${dirs[@]}"; do
+        [ -x "$dir/moon" ] || p=${p:+$p:}$dir
+      done
+      export PATH=$p
+    fi
+    export MBUI_IN_WIN_SH=1 MBUI_BUILD=9999 MBUI_VARIANT=$1
+    # shellcheck source=/dev/null
+    . "$A/scripts/win.sh" > /dev/null 2>&1
+    if [ "${2:-}" = nomoon ] && [ -n "${MBUI_REAL_MOON:-}" ]; then
+      echo "MoonBit still found: $MBUI_REAL_MOON" >&2
+      exit 1
+    fi
+    local id name exe dir company schemes extra
+    variant
+    printf '%s\n' "id=$id" "name=$name" "exe=$exe" "dir=$dir" "company=$company" "schemes=$schemes" "extra=$extra"
+  )
+}
+for v in preview stable beta monoid monoid-beta; do
+  with=$(win_variant "$v") || fail "win.sh variant $v (with moon) failed"
+  without=$(win_variant "$v" nomoon) || fail "win.sh variant $v (without moon) failed"
+  assert_eq "win.nomoon.$v" "$without" "$with"
+  echo "ok: win.sh variant $v without moon"
+done
+if win_variant bogus nomoon > /dev/null 2>&1; then
+  fail "win.sh variant bogus (without moon) unexpectedly succeeded"
+fi
+echo "ok: win.sh variant without moon rejects bogus"
+
+# Verify scripts/assets without MoonBit produces identical output and bytes to tools/assets/main.mbt
+assets_tmp=$(mktemp -d)
+trap 'rm -rf "$assets_tmp"' EXIT
+with_assets_out=$(bash "$A/scripts/assets" "$A" "$assets_tmp/with") || fail "scripts/assets (with moon) failed"
+without_assets_out=$(
+  unset MBUI_REAL_MOON MOON_HOME
+  export MBUI_TOOLS=/nonexistent
+  p=
+  IFS=: read -r -a dirs <<< "$PATH"
+  for dir in "${dirs[@]}"; do
+    [ -x "$dir/moon" ] || p=${p:+$p:}$dir
+  done
+  export PATH=$p
+  bash "$A/scripts/assets" "$A" "$assets_tmp/without"
+) || fail "scripts/assets (without moon) failed"
+assert_eq "assets.stdout" "$without_assets_out" "$with_assets_out"
+for f in jetbrains_mono.ttf math_glyphs.gz share_400.gz share_600.gz; do
+  cmp -s "$assets_tmp/with/$f" "$assets_tmp/without/$f" || fail "assets.$f differs without moon"
+done
+echo "ok: scripts/assets without moon matches moon byte for byte"
+
 echo "mbui-meta-test.sh: all checks passed"

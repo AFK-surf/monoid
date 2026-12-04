@@ -705,6 +705,8 @@ pub fn picked_bar(@view.View) -> @view.View
 
 pub fn picked_end_piece(WordsPicked) -> (Double, Double) -> (Double, Double, Double, Double)?
 
+pub fn picked_box_piece(WordsPicked) -> (Double, Double) -> (Double, Double, Double, Double)?
+
 pub fn picked_let_go() -> Unit
 
 pub fn picked_menu(@view.View, (WordsPicked) -> Array[(String, () -> Unit)]) -> @view.View

@@ -6,7 +6,7 @@
 // source_commit: ea2f6be96149cfe5ddb109105dde9063c74d3e8e
 // api_map_sha256: 5353ca3b09bc2d76765310b5aa04e253d1d8a1c44dfc9e7dcc0cf6f2b2b5599c
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
-// abi-sha256: 6d34ca399f01d23a1a0d5d06d7eaeafc3b117be7f0d9dc6141d0019a94467bd8
+// abi-sha256: 4c5ba787bcce12611adef46772d51d6929c2105ac2fcfd53327e37deb1a323ff
 
 import "mbt_compat"
 import "sfbase"
@@ -83,7 +83,7 @@ fn ow_keep_words(j : mbt_compat::MbtJson) -> Unit {
 ///|
 /// `base` with the words of a chat's messages and agents kept as it gives them.
 fn ow_source(base : sfbase::Source) -> sfbase::Source {
-  { let __mbt_su_b_5606 : sfbase::Source = base; sfbase::Source::{ topic_read: fn(name, params) {
+  { let __mbt_su_b_5608 : sfbase::Source = base; sfbase::Source::{ topic_read: fn(name, params) {
     let got = (base.topic_read)(name, params)
     // (not an archived chat's, which 已归档 reads for its rows: words of another page)
     let archived = match mbt_compat::ordered_map_get_mapkey(params, "session") {
@@ -101,7 +101,7 @@ fn ow_source(base : sfbase::Source) -> sfbase::Source {
       }
     }
     got
-  }, topic_key: __mbt_su_b_5606.topic_key, topic_keyed: __mbt_su_b_5606.topic_keyed, topic_scope: __mbt_su_b_5606.topic_scope, topic_alive: __mbt_su_b_5606.topic_alive, topic_lease_own: __mbt_su_b_5606.topic_lease_own, waits: __mbt_su_b_5606.waits, generation: __mbt_su_b_5606.generation, call: __mbt_su_b_5606.call, call_bytes: __mbt_su_b_5606.call_bytes, read_bytes: __mbt_su_b_5606.read_bytes, read_going: __mbt_su_b_5606.read_going, stream: __mbt_su_b_5606.stream, cancel: __mbt_su_b_5606.cancel, sign_in: __mbt_su_b_5606.sign_in, signing_in: __mbt_su_b_5606.signing_in, sign_in_step: __mbt_su_b_5606.sign_in_step, picture: __mbt_su_b_5606.picture, picture_waits: __mbt_su_b_5606.picture_waits, fatal: __mbt_su_b_5606.fatal, file: __mbt_su_b_5606.file, poster: __mbt_su_b_5606.poster, draft_picture: __mbt_su_b_5606.draft_picture, images: __mbt_su_b_5606.images, now: __mbt_su_b_5606.now, leave: __mbt_su_b_5606.leave, release: __mbt_su_b_5606.release, refresh: __mbt_su_b_5606.refresh, read_only: __mbt_su_b_5606.read_only, reads_ahead: __mbt_su_b_5606.reads_ahead, asks_devices: __mbt_su_b_5606.asks_devices, asks_outline: __mbt_su_b_5606.asks_outline, switches_ahead: __mbt_su_b_5606.switches_ahead, asks_station_updates: __mbt_su_b_5606.asks_station_updates, asks_station_move: __mbt_su_b_5606.asks_station_move, asks_station_workspaces: __mbt_su_b_5606.asks_station_workspaces, asks_terminals: __mbt_su_b_5606.asks_terminals, asks_agent_rates: __mbt_su_b_5606.asks_agent_rates, swr_views: __mbt_su_b_5606.swr_views, gates_opens: __mbt_su_b_5606.gates_opens } }
+  }, topic_key: __mbt_su_b_5608.topic_key, topic_keyed: __mbt_su_b_5608.topic_keyed, topic_scope: __mbt_su_b_5608.topic_scope, topic_alive: __mbt_su_b_5608.topic_alive, topic_lease_own: __mbt_su_b_5608.topic_lease_own, waits: __mbt_su_b_5608.waits, generation: __mbt_su_b_5608.generation, call: __mbt_su_b_5608.call, call_bytes: __mbt_su_b_5608.call_bytes, read_bytes: __mbt_su_b_5608.read_bytes, read_going: __mbt_su_b_5608.read_going, stream: __mbt_su_b_5608.stream, cancel: __mbt_su_b_5608.cancel, sign_in: __mbt_su_b_5608.sign_in, signing_in: __mbt_su_b_5608.signing_in, sign_in_step: __mbt_su_b_5608.sign_in_step, picture: __mbt_su_b_5608.picture, picture_waits: __mbt_su_b_5608.picture_waits, fatal: __mbt_su_b_5608.fatal, file: __mbt_su_b_5608.file, poster: __mbt_su_b_5608.poster, draft_picture: __mbt_su_b_5608.draft_picture, images: __mbt_su_b_5608.images, now: __mbt_su_b_5608.now, leave: __mbt_su_b_5608.leave, release: __mbt_su_b_5608.release, refresh: __mbt_su_b_5608.refresh, read_only: __mbt_su_b_5608.read_only, reads_ahead: __mbt_su_b_5608.reads_ahead, asks_devices: __mbt_su_b_5608.asks_devices, asks_outline: __mbt_su_b_5608.asks_outline, switches_ahead: __mbt_su_b_5608.switches_ahead, asks_station_updates: __mbt_su_b_5608.asks_station_updates, asks_station_move: __mbt_su_b_5608.asks_station_move, asks_station_workspaces: __mbt_su_b_5608.asks_station_workspaces, asks_terminals: __mbt_su_b_5608.asks_terminals, asks_agent_rates: __mbt_su_b_5608.asks_agent_rates, swr_views: __mbt_su_b_5608.swr_views, gates_opens: __mbt_su_b_5608.gates_opens } }
 }
 
 ///|
@@ -463,13 +463,13 @@ fn ow_switched(s : (String, Double, Double, Int), ms : Double, core? : (sfbase::
 /// `base` with its login's `machineLogin` answered as the core answers one it cannot read soon (its station down, not
 /// in the list, or whose list it would not give: client/core-ts station/topics.ts `#logins`): an error, at once.
 fn ow_login_unread(base : sfbase::Source) -> sfbase::Source {
-  { let __mbt_su_b_5607 : sfbase::Source = base; sfbase::Source::{ topic_read: fn(name, params) {
+  { let __mbt_su_b_5609 : sfbase::Source = base; sfbase::Source::{ topic_read: fn(name, params) {
     if name == "machineLogin" {
       sfbase::Topic::{ value: Option::None, error: Some(mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("code", mbt_compat::MbtJson::String("offline")), ("message", mbt_compat::MbtJson::String("Willow 连不上"))]))), version: 1 }
     } else {
       (base.topic_read)(name, params)
     }
-  }, topic_key: __mbt_su_b_5607.topic_key, topic_keyed: __mbt_su_b_5607.topic_keyed, topic_scope: __mbt_su_b_5607.topic_scope, topic_alive: __mbt_su_b_5607.topic_alive, topic_lease_own: __mbt_su_b_5607.topic_lease_own, waits: __mbt_su_b_5607.waits, generation: __mbt_su_b_5607.generation, call: __mbt_su_b_5607.call, call_bytes: __mbt_su_b_5607.call_bytes, read_bytes: __mbt_su_b_5607.read_bytes, read_going: __mbt_su_b_5607.read_going, stream: __mbt_su_b_5607.stream, cancel: __mbt_su_b_5607.cancel, sign_in: __mbt_su_b_5607.sign_in, signing_in: __mbt_su_b_5607.signing_in, sign_in_step: __mbt_su_b_5607.sign_in_step, picture: __mbt_su_b_5607.picture, picture_waits: __mbt_su_b_5607.picture_waits, fatal: __mbt_su_b_5607.fatal, file: __mbt_su_b_5607.file, poster: __mbt_su_b_5607.poster, draft_picture: __mbt_su_b_5607.draft_picture, images: __mbt_su_b_5607.images, now: __mbt_su_b_5607.now, leave: __mbt_su_b_5607.leave, release: __mbt_su_b_5607.release, refresh: __mbt_su_b_5607.refresh, read_only: __mbt_su_b_5607.read_only, reads_ahead: __mbt_su_b_5607.reads_ahead, asks_devices: __mbt_su_b_5607.asks_devices, asks_outline: __mbt_su_b_5607.asks_outline, switches_ahead: __mbt_su_b_5607.switches_ahead, asks_station_updates: __mbt_su_b_5607.asks_station_updates, asks_station_move: __mbt_su_b_5607.asks_station_move, asks_station_workspaces: __mbt_su_b_5607.asks_station_workspaces, asks_terminals: __mbt_su_b_5607.asks_terminals, asks_agent_rates: __mbt_su_b_5607.asks_agent_rates, swr_views: __mbt_su_b_5607.swr_views, gates_opens: __mbt_su_b_5607.gates_opens } }
+  }, topic_key: __mbt_su_b_5609.topic_key, topic_keyed: __mbt_su_b_5609.topic_keyed, topic_scope: __mbt_su_b_5609.topic_scope, topic_alive: __mbt_su_b_5609.topic_alive, topic_lease_own: __mbt_su_b_5609.topic_lease_own, waits: __mbt_su_b_5609.waits, generation: __mbt_su_b_5609.generation, call: __mbt_su_b_5609.call, call_bytes: __mbt_su_b_5609.call_bytes, read_bytes: __mbt_su_b_5609.read_bytes, read_going: __mbt_su_b_5609.read_going, stream: __mbt_su_b_5609.stream, cancel: __mbt_su_b_5609.cancel, sign_in: __mbt_su_b_5609.sign_in, signing_in: __mbt_su_b_5609.signing_in, sign_in_step: __mbt_su_b_5609.sign_in_step, picture: __mbt_su_b_5609.picture, picture_waits: __mbt_su_b_5609.picture_waits, fatal: __mbt_su_b_5609.fatal, file: __mbt_su_b_5609.file, poster: __mbt_su_b_5609.poster, draft_picture: __mbt_su_b_5609.draft_picture, images: __mbt_su_b_5609.images, now: __mbt_su_b_5609.now, leave: __mbt_su_b_5609.leave, release: __mbt_su_b_5609.release, refresh: __mbt_su_b_5609.refresh, read_only: __mbt_su_b_5609.read_only, reads_ahead: __mbt_su_b_5609.reads_ahead, asks_devices: __mbt_su_b_5609.asks_devices, asks_outline: __mbt_su_b_5609.asks_outline, switches_ahead: __mbt_su_b_5609.switches_ahead, asks_station_updates: __mbt_su_b_5609.asks_station_updates, asks_station_move: __mbt_su_b_5609.asks_station_move, asks_station_workspaces: __mbt_su_b_5609.asks_station_workspaces, asks_terminals: __mbt_su_b_5609.asks_terminals, asks_agent_rates: __mbt_su_b_5609.asks_agent_rates, swr_views: __mbt_su_b_5609.swr_views, gates_opens: __mbt_su_b_5609.gates_opens } }
 }
 
 ///|

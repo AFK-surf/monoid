@@ -6,7 +6,7 @@
 // source_commit: ea2f6be96149cfe5ddb109105dde9063c74d3e8e
 // api_map_sha256: 5353ca3b09bc2d76765310b5aa04e253d1d8a1c44dfc9e7dcc0cf6f2b2b5599c
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
-// abi-sha256: 16290165742e90658c05596132392d49b9ba28586c14d41ba105cafad427c338
+// abi-sha256: 428b5c9519c7f635278231d888bf80672e6f3b3a1e950adac072063e5b70aeac
 
 import "codec"
 import "dmath"
@@ -1971,7 +1971,7 @@ pub fn Viewer::shut(self : Viewer, c : ui::Ctx) -> Unit {
     pv_leaving.set(Some(self))
     // (said to move from its cause on, as what moves is: what waits on it, Tester::moving, and once it is gone a
     // test's preview_rest)
-    c.moving(pv_out_mover, ({ let __mbt_asc_1399 : PreviewOut = PreviewOut::{ v: self }; __mbt_asc_1399 }).as_moving(), what="the preview's way out", loc="src/sfbase/viewer.mbt:2131:5-2131:97@stillfail")
+    c.moving(pv_out_mover, ({ let __mbt_asc_1417 : PreviewOut = PreviewOut::{ v: self }; __mbt_asc_1417 }).as_moving(), what="the preview's way out", loc="src/sfbase/viewer.mbt:2131:5-2131:97@stillfail")
     // the views under the canvas go at once (they cannot fade)
     match self.view() {
       // (once the frame's builds are over: closed as the back is taken or the marks are put, once)

@@ -344,3 +344,35 @@ test "a phone: all of the file picked by Cmd+A has its bar above the reader's ow
   let (_, ly, _, _) = layout.rect
   assert_true(cy + ch <= ly, msg="the bar (\{cy}..\{cy + ch}) above the reader's controls (\{ly})")
 }
+
+
+///|
+test "a phone: md selection bar stays above with room and flips below near floating top bar" {
+  let t = preview_tester("md", platform=2)
+  t.run_for(@ui.move_most_ms)
+  // 1) Mid-page line with plenty of headroom: bar stays ABOVE the selected line (no unexpected flip).
+  let (mx, my, _, mh) = md_words_at(t, "会把新截图和旧的比一遍")
+  t.press_at(mx + 4.0, my + mh / 2.0)
+  t.run_for(@ui.long_press_ms + md_hold_extra_ms)
+  t.release(mx + 4.0, my + mh / 2.0)
+  t.frame()
+  guard t.query(Button, label="引用") is Some(mid_btn) else { fail("missing mid-page md selection bar") }
+  let (_, mby, _, mbh) = mid_btn.rect
+  assert_true(
+    mby + mbh <= my + 1.0,
+    msg="mid-page md bar (\{mby}..\{mby + mbh}) should stay above line (\{my})",
+  )
+  // 2) Scroll selected line up near the top of the reader: bar flips cleanly BELOW the line, never clipping off top.
+  t.wheel(mx + 4.0, 300.0, my - 24.0)
+  t.run_for(@ui.move_most_ms)
+  let (_, ty, _, th) = md_words_at(t, "会把新截图和旧的比一遍")
+  guard t.query(Button, label="引用") is Some(top_btn) else { fail("missing near-top md selection bar") }
+  let (_, tby, _, _) = top_btn.rect
+  if ty <= 48.0 {
+    assert_true(
+      tby >= ty + th - 1.0,
+      msg="near-top md bar (y=\{tby}) should flip below line (\{ty}..\{ty + th})",
+    )
+  }
+  assert_true(tby >= 0.0, msg="md bar should never clip past top edge (y=\{tby})")
+}
