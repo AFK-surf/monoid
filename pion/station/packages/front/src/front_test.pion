@@ -1252,6 +1252,58 @@ fn flush_outbox(env : MockEnv, runner : MeshRunner) -> Unit {
   }
 }
 
+test "mesh: a bind of the same identity puts the relays it lacks in with the relay token it names" {
+  let env = MockEnv::new()
+  let ended : Array[Bool] = []
+  let (runner, accept_id) = boot_mesh(env, ended)
+  env.push_done(accept_id, "{\"id\":101}")
+  drain_mesh(runner)
+  let r1 = match env.find_last_op("tcp.read") {
+    Some(c) => c
+    None => panic("expected r1")
+  }
+  let b1 = "{\"id\":1,\"op\":\"bind\",\"streams\":\"/tmp/s1.sock\",\"key\":\"aa\",\"options\":{\"discovery\":false,\"relayUrls\":[\"https://r1.example\"],\"relayToken\":\"t-0\"}}\n"
+  env.push_done(r1.id, "{}", bytes=Some(b1.to_bytes()))
+  drain_mesh(runner)
+  let ib1 = match env.find_last_op("iroh.bind") {
+    Some(c) => c
+    None => panic("expected iroh.bind")
+  }
+  if !ib1.json.contains("\"relayToken\":\"t-0\"") {
+    panic("iroh.bind carries the relay token: " + ib1.json)
+  }
+  env.push_done(ib1.id, "{\"id\":501}")
+  drain_mesh(runner)
+  let sub1 = match env.find_last_op("iroh.meshSubscribe") {
+    Some(c) => c
+    None => panic("expected sub1")
+  }
+  env.push_done(sub1.id, "{}")
+  drain_mesh(runner)
+  let w1 = match env.find_last_op("tcp.write") {
+    Some(c) => c
+    None => panic("expected w1")
+  }
+  env.push_done(w1.id, "{}")
+  drain_mesh(runner)
+  // A Node from after it binds the same identity, a relay more and a new token: the relay put in with that token.
+  let r2 = match env.find_last_op("tcp.read") {
+    Some(c) => c
+    None => panic("expected r2")
+  }
+  let b2 = "{\"id\":2,\"op\":\"bind\",\"streams\":\"/tmp/s1.sock\",\"key\":\"aa\",\"options\":{\"discovery\":false,\"relayUrls\":[\"https://r1.example\",\"https://r2.example\"],\"relayToken\":\"t-1\"}}\n"
+  env.push_done(r2.id, "{}", bytes=Some(b2.to_bytes()))
+  drain_mesh(runner)
+  assert(env.count_op("iroh.bind") == 1)
+  let ins = match env.find_last_op("iroh.insertRelay") {
+    Some(c) => c
+    None => panic("expected iroh.insertRelay")
+  }
+  if !ins.json.contains("\"url\":\"https://r2.example\"") || !ins.json.contains("\"token\":\"t-1\"") {
+    panic("the relay it lacked put in with the token: " + ins.json)
+  }
+}
+
 test "G1 golden fixture: front_wire decodes and re-encodes all 32 ops byte-for-byte with station/test/front-wire-golden.json" {
   let raw = read_golden_fixture()
   let root = match base_codec::json_parse(raw) {

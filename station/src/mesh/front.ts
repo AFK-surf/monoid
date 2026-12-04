@@ -645,6 +645,7 @@ class FrontEndpoint implements Endpoint {
         ...(options.relayOnly ? { relayOnly: true } : {}),
         ...(options.congestion ? { congestion: options.congestion } : {}),
         ...(options.dscp !== undefined ? { dscp: options.dscp } : {}),
+        ...(options.relayToken ? { relayToken: options.relayToken } : {}),
       },
     };
     const { front, said } = await FrontEndpoint.#link(socket, bind);
@@ -803,7 +804,13 @@ class FrontEndpoint implements Endpoint {
   async meshRemove(scope: string): Promise<void> {
     await this.#meshChange(scope, null);
   }
-  insertRelay(url: string) { return this.#ask("insertRelay", { args: { url } }).then(() => this.#relayUrls((urls) => urls.some((u) => bare(u) === bare(url)) ? urls : [...urls, url])); }
+  insertRelay(url: string, token?: string) {
+    return this.#ask("insertRelay", { args: { url, ...(token ? { token } : {}) } }).then(() => {
+      this.#relayUrls((urls) => urls.some((u) => bare(u) === bare(url)) ? urls : [...urls, url]);
+      // (a front linked to anew is bound with it)
+      if (token) (this.#bind.options as { relayToken?: string }).relayToken = token;
+    });
+  }
   removeRelay(url: string) { return this.#ask("removeRelay", { args: { url } }).then(() => this.#relayUrls((urls) => urls.filter((u) => bare(u) !== bare(url)))); }
   #relayUrls(change: (urls: string[]) => string[]) {
     const options = this.#bind.options as { relayUrls: string[] };

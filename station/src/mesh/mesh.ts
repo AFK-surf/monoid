@@ -28,6 +28,7 @@ import { deviceBuildsOf } from "./device-builds.ts";
 import { Traces } from "./traces.ts";
 import { SubscriptionRef } from "effect";
 import { fileRecoverStore, keepRelays, wantedRelays } from "./relays.ts";
+import { relayTokensOf } from "./relay-token.ts";
 import { screenSeen } from "../api/seen.ts";
 import { ALPN, type Members, answerGiven, handledGiven, sawBuild, seenDevicesOf, serve } from "./serve.ts";
 import { SERVED_ROUTES, Served } from "./served.ts";
@@ -75,7 +76,11 @@ export const MeshLive = Layer.effectDiscard(
       // The order is the one the endpoint prefers: a station asking for web requests offers the station transport's
       // protocol after it (to tell a station from before it), and is to be answered in the first (peer-http.ts).
       const bound = wantedRelays(cloud.state);
-      const bind = Effect.tryPromise(() => bindStation(native, { secretKey: key.seed, alpns: [ALPN, PEER_HTTP_ALPN, PEER_BYTES_ALPN, PEER_ALPN, TOOLS_ALPN, ENROLLMENT_ALPN], relayUrls: bound, discovery: process.env.STILLFAIL_NO_DISCOVERY !== "1", dht: process.env.STILLFAIL_NO_DHT !== "1", congestion: congestionOf(config.raw()) }));
+      // (the relay token kept from before, so the endpoint carries it from its first connect: relay-token.ts)
+      const tokens = relayTokensOf(cloud.state);
+      yield* Effect.promise(() => tokens.load());
+      const relayToken = tokens.current(yield* Clock.currentTimeMillis)?.token;
+      const bind = Effect.tryPromise(() => bindStation(native, { secretKey: key.seed, alpns: [ALPN, PEER_HTTP_ALPN, PEER_BYTES_ALPN, PEER_ALPN, TOOLS_ALPN, ENROLLMENT_ALPN], relayUrls: bound, discovery: process.env.STILLFAIL_NO_DISCOVERY !== "1", dht: process.env.STILLFAIL_NO_DHT !== "1", congestion: congestionOf(config.raw()), ...(relayToken ? { relayToken } : {}) }));
       const acquire = Effect.acquireRelease(
         bind,
         // iroh closes gracefully, waiting on every connection (the keepers' too): up to ~12 s. A station stopping or

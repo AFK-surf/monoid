@@ -250,3 +250,28 @@ test("the relays handed out: the cloud's own first, then its list, each once; en
   // Named as the list says, only those handed out; the cloud's own too.
   assert.deepEqual(relays(r([{ url: own, name: "Cloudflare" }, { url: "https://39.105.157.122", name: "北京" }])).relay_names, { [own]: "Cloudflare", "https://39.105.157.122": "北京" });
 });
+
+test("a client's relay token goes on to the relay process; its account's token does not", async () => {
+  const h = await harness({ noGoogle: true });
+  try {
+    const relays: any = await h.mf.getDurableObjectNamespace("RELAY", "relay");
+    const relay = relays.get(relays.idFromName("primary"));
+    const b64 = (value: unknown) => Buffer.from(JSON.stringify(value)).toString("base64url");
+    const token = (typ: string) => `${b64({ alg: "EdDSA", typ })}.${b64({ sub: "ab".repeat(32), exp: 2_000_000_000 })}.${"A".repeat(86)}`;
+    const relayToken = token("stillfail-relay+jwt");
+    const open = async (headers: Record<string, string>, query = "") => {
+      const response = await h.fetch(`/relay${query}`, { headers: { ...upgrade, ...headers } });
+      assert.equal(response.status, 101);
+      response.webSocket!.accept();
+      response.webSocket!.close();
+    };
+    await open({ authorization: `Bearer ${relayToken}` });
+    await open({}, `?token=${relayToken}`);
+    await open({ authorization: `Bearer ${token("stillfail-member+jwt")}` });
+    await open({ authorization: "Bearer an-account-access-token" });
+    await open({}, "?token=not-a-relay-token");
+    assert.deepEqual(await relay.heardAuthorizations(), [`Bearer ${relayToken}`, `Bearer ${relayToken}`, null, null, null]);
+  } finally {
+    await h.close();
+  }
+});

@@ -71,6 +71,7 @@ fn bind_k(
   entries : Array[RelayEntry],
   secret : Bytes,
   k : (effect::Exit[base_codec::Json]) -> Unit,
+  relay_token : String = "",
 ) -> Unit {
   let fields : Array[(String, base_codec::Json)] = [
     ("relayUrls", json_strings(relays)),
@@ -86,6 +87,10 @@ fn bind_k(
   }
   if entries.length() > 0 {
     fields.push(("relayEntries", entries_json(entries)))
+  }
+  // (the relay token the relays ask of this endpoint, on every relay from its first connect: `Mesh::relay_token`)
+  if relay_token.length() > 0 {
+    fields.push(("relayToken", base_codec::json_str(relay_token)))
   }
   sh.call_k(
     "iroh.bind",

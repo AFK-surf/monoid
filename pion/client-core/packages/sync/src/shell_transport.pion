@@ -950,6 +950,15 @@ pub fn MeshStationTransport::is_lock_unconfirmed(self : MeshStationTransport) ->
   }
 }
 
+/// The device endpoint's relay token as a credential brought it, given its mesh (`mesh::Mesh::relay_token`: one for
+/// another key changes nothing).
+pub fn MeshStationTransport::relay_token(self : MeshStationTransport, for_key : String, token : String, expires_at : Int64) -> Unit {
+  match self.mesh_inst {
+    Some(m) => m.relay_token(for_key, token, expires_at)
+    None => ()
+  }
+}
+
 pub fn MeshStationTransport::device_id(self : MeshStationTransport) -> Option[String] {
   match self.mesh_inst {
     Some(m) => Some(m.device_id())

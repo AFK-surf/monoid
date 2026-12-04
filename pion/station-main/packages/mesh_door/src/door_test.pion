@@ -127,6 +127,12 @@ test "direct iroh envelopes match client/shell ABI" {
     }
     _ => panic("expected hex-encoded alpns")
   }
+  assert(base_codec::json_get(bind_env.args, "relayToken") is None)
+  let tok_env = direct_iroh_bind(sk, ["proto/1"], [], false, false, "cubic", relay_token="t-1")
+  match base_codec::json_get(tok_env.args, "relayToken") {
+    Some(base_codec::Json::Str(t)) => assert(t == "t-1")
+    _ => panic("expected relayToken in iroh.bind args")
+  }
 
   let conn_env = direct_iroh_connect(1.to_int64(), "abcd", "proto/2", ["proto/1"], [], ips=["127.0.0.1:1234"])
   assert(conn_env.op == "iroh.connect")

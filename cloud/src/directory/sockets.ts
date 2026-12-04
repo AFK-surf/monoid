@@ -1,7 +1,7 @@
 import type { Env } from "../env";
 import { denied, nowSeconds } from "../auth";
 import { header } from "../compat";
-import { grantKeys, verifyKeySignature } from "../grants";
+import { grantKeys, relayTokenFrame, verifyKeySignature } from "../grants";
 import { watchMessage, watchRequest, type MeshRelayEvents } from "../mesh-relay-events";
 import { personalHead, type PersonalEntry } from "../personal-lock";
 import { MAX_RELAYS, parseRelays, relays, relayUrls, sameUrl, WAY_KINDS, waysOf } from "../relays";
@@ -533,6 +533,9 @@ export class DirectorySockets {
     this.#db.ctx.acceptWebSocket(pair[1], [`station:${station}`]);
     pair[1].serializeAttachment({ station, at: Date.now() } satisfies Attachment);
     this.sendState(station);
+    // Its relay token (grants.ts), given again as it connects again.
+    const relayToken = await relayTokenFrame(this.#db.env, station);
+    if (pair[1].readyState === WebSocket.OPEN) pair[1].send(relayToken);
     if ((await this.#db.ctx.storage.getAlarm()) === null) await this.#db.ctx.storage.setAlarm(Date.now() + SILENT_MS);
     return new Response(null, { status: 101, webSocket: pair[0] });
   }

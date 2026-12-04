@@ -72,6 +72,8 @@ fn DaemonLoop::on_front_ctrl_read_done(self : DaemonLoop, owner_id : Int, kind :
                 if init_entries.length() > 0 {
                   let _ = self.front_send_ask(build_front_set_relay_entries_ask(init_entries), "relay_sync", 0L)
                 }
+                // (a front kept across a handover may hold its relays without the token: given it)
+                self.give_relay_token()
                 let _ = self.front_send_ask(front_wire::accept_ask(), "accept", 0L)
               } else if k == "accept" {
                 let is_end = match base_codec::json_get(ok_val, "en" + "d") {

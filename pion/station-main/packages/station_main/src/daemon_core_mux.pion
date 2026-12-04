@@ -128,8 +128,28 @@ pub fn should_requeue_local_handoff(attempts : Int) -> Bool {
   attempts < MAX_LOCAL_HANDOFF_RETRIES
 }
 
-pub fn build_front_insert_relay_ask(url : String) -> front_wire::FrontAsk {
-  front_wire::FrontAsk::InsertRelay(base_codec::json_obj([("url", base_codec::json_str(url))]))
+/// `token`: the station's relay token, given the relay (none when empty: front.ts `insertRelay`).
+pub fn build_front_insert_relay_ask(url : String, token : String = "") -> front_wire::FrontAsk {
+  front_wire::FrontAsk::InsertRelay(base_codec::json_obj(insert_relay_fields(url, token)))
+}
+
+/// `iroh.insertRelay`'s args on an endpoint of this process's own (`{ id, url, token? }`).
+pub fn direct_insert_relay_args(ep : Int64, url : String, token : String) -> base_codec::Json {
+  let fields : Array[(String, base_codec::Json)] = [("id", base_codec::json_int64(ep))]
+  let rest = insert_relay_fields(url, token)
+  for i in 0..<rest.length() {
+    fields.push(rest[i])
+  }
+  base_codec::json_obj(fields)
+}
+
+/// `{ url, token? }`: what `insertRelay` is asked, by the front or the shell (`iroh.insertRelay`, with `id`).
+pub fn insert_relay_fields(url : String, token : String) -> Array[(String, base_codec::Json)] {
+  let fields : Array[(String, base_codec::Json)] = [("url", base_codec::json_str(url))]
+  if token.length() > 0 {
+    fields.push(("token", base_codec::json_str(token)))
+  }
+  fields
 }
 
 pub fn build_front_remove_relay_ask(url : String) -> front_wire::FrontAsk {

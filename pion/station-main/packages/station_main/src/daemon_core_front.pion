@@ -358,6 +358,10 @@ fn DaemonLoop::on_front_open_done(self : DaemonLoop, owner_id : Int, kind : Int,
         if !dht {
           opt_fields.push(("dht", base_codec::json_bool(false)))
         }
+        if self.relay_token.length() > 0 {
+          opt_fields.push(("relayToken", base_codec::json_str(self.relay_token)))
+        }
+        self.relay_token_bound = self.relay_token
         match bind_addr {
           Some(ba) => if ba.length() > 0 { opt_fields.push(("bindAddr", base_codec::json_str(ba))) }
           None => ()

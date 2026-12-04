@@ -144,6 +144,8 @@ export class CloudSync {
   readonly #askTurn = new Map<string, ReturnType<typeof Semaphore.makeUnsafe>>();
   /// Until when (ms) an account asks no credential, the cloud having refused one for too many (`CREDENTIAL_429_COOLDOWN_MS`).
   readonly #credentialBackoff = new Map<string, number>();
+  /// The credentials kept with no relay token that were asked for again this run (`#credential`).
+  readonly #relayTokenAsked = new Set<string>();
   /// Last observed persistent session ID per account sub so in-place re-login (same sub, new session) is detected
   /// even when `AccountView` fields are identical.
   readonly #shownSessions = new Map<string, string>();
@@ -2029,7 +2031,11 @@ export class CloudSync {
         keptOne && keptOne.expires_at > now + 60 && !fresh && !this.#isPendingCredentialDelete(targetKey)
           ? strip(keptOne)
           : null;
-      if (kept && now - kept.issued_at < CREDENTIAL_FOR_S) return kept;
+      // (one kept with no relay token, as from before the cloud gave them, serves still but is asked for again beside,
+      // once a run: the relays ask the token now, and a day is too long to go without it)
+      const tokenAskedKey = `${device}/${key}`;
+      const lacksToken = kept !== null && kept.relay_token === undefined && !this.#relayTokenAsked.has(tokenAskedKey);
+      if (kept && now - kept.issued_at < CREDENTIAL_FOR_S && !lacksToken) return kept;
       const said = claim === null ? undefined : { base: claim.device, proof: claim.proof, kind: core.host.appKeys ? "app" : "web", label: prefs.deviceName(core.data) ?? "" };
       const keeping = this.#keepingOf(key);
       const turn = this.#askTurnOf(sub);
@@ -2054,6 +2060,8 @@ export class CloudSync {
       );
       const ask = Effect.gen(function* () {
         const c = yield* asked;
+        // (asked this run: one the cloud gave with no token is not asked for again for it)
+        self.#relayTokenAsked.add(tokenAskedKey);
         if (!stillSignedIn()) return yield* Effect.fail(CoreError.signedOut(t("core-misc.account.none")));
         const k: KeptCredential = sid.length > 0 ? { device, session: sid, ...c } : { device, ...c };
         // (the keeping takes turns of its own, apart from the asks': a write waits on no ask)
@@ -2674,7 +2682,8 @@ function readKept(v: unknown): KeptCredential | null {
 }
 
 function strip(k: KeptCredential): Credential {
-  return { credential: k.credential, issued_at: k.issued_at, expires_at: k.expires_at, relay_url: k.relay_url };
+  const c: Credential = { credential: k.credential, issued_at: k.issued_at, expires_at: k.expires_at, relay_url: k.relay_url };
+  return k.relay_token !== undefined && k.relay_token_expires_at !== undefined ? { ...c, relay_token: k.relay_token, relay_token_expires_at: k.relay_token_expires_at } : c;
 }
 
 /// A failure that may pass if asked again: no answer, or still.fail cloud's own trouble (a 5xx, 429), not the account's.

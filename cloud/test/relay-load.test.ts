@@ -3,7 +3,7 @@ import test from "node:test";
 import { harness } from "./harness.ts";
 import { LIMITS } from "../src/limits.ts";
 import { relayConns, relayLoad, type Load } from "../src/relay-metrics.ts";
-import { relayLoadView, type Sample } from "../src/relay-load-view.ts";
+import { relayLoadView, relayMinute, type Sample } from "../src/relay-load-view.ts";
 
 // A cron at a minute that is only the every-minute one's (not the hourly models' at :07, not a probe's): the real
 // clock's minute made the hourly catalog's fetch of models.dev run in the test at :07 (2026-11-08, run 42469996303).
@@ -26,6 +26,18 @@ test("a relay's load is read from iroh-relay's metrics and the lines relay-load.
   assert.deepEqual(relayLoad(METRICS), { sent: 1000, recv: 2000, frames: 185, packets: 90, dropped: 10, accepts: 7, disconnects: 2 });
   assert.deepEqual(relayLoad(`${METRICS}\nnode_rx 500\nnode_tx 600\nnode_load1 0.25\n`), { sent: 1000, recv: 2000, frames: 185, packets: 90, dropped: 10, accepts: 7, disconnects: 2, rx: 500, tx: 600, load1: 0.25 });
   assert.deepEqual(relayLoad(""), load({}));
+});
+
+test("a relay that checks relay tokens says how they went, each minute", () => {
+  const tokens = (valid: number, missing: number, invalid: number, denied: number) =>
+    [`relayserver_access_token_valid_total ${valid}`, `relayserver_access_token_missing_total ${missing}`, `relayserver_access_token_invalid_total ${invalid}`, `relayserver_access_token_denied_total ${denied}`].join("\n");
+  assert.equal(relayLoad(METRICS).tokens, undefined, "a relay from before them says none");
+  const before = relayLoad(`${METRICS}\n${tokens(10, 5, 1, 0)}`);
+  const after = relayLoad(`${METRICS}\n${tokens(14, 6, 3, 2)}`);
+  assert.deepEqual(after.tokens, { valid: 14, missing: 6, invalid: 3, denied: 2 });
+  const minute = relayMinute({ at: 1_800_000_000, load: before }, { at: 1_800_000_060, load: after });
+  assert.deepEqual([minute?.token_valid, minute?.token_missing, minute?.token_invalid, minute?.token_denied], [4, 1, 2, 2]);
+  assert.equal(relayMinute({ at: 1_800_000_000, load: relayLoad(METRICS) }, { at: 1_800_000_060, load: after })?.token_valid, undefined, "not across a relay from before them");
 });
 
 test("rates come from what the counters grew by, a restart counting from zero and a gap counting nothing", () => {
