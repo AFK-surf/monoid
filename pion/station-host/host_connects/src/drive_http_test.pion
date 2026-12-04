@@ -118,3 +118,23 @@ test "P1-4: Drive ZIP refuses escaping symlinks, same-path replace preserves sou
 
   let _ = remove_path_tree_strict(base, [])
 }
+
+test "a folder's zip never goes through a link in the temporary files, nor empties what it points to" {
+  let base = make_temp_dir("drv-zip-link")
+  let data = base + "/data"
+  let root = base + "/root"
+  let tmp = base + "/tmp"
+  let target = base + "/precious"
+  debug_assert(hc_mkdir_p(data.as_cstr()) == 0 && hc_mkdir_p((root + "/Report").as_cstr()) == 0 && hc_mkdir_p(tmp.as_cstr()) == 0 && hc_mkdir_p((target + "/old").as_cstr()) == 0, "mkdir test dirs")
+  debug_assert(write_atomic_bytes(root + "/Report/a.txt", "inside".to_bytes()), "write a.txt")
+  debug_assert(write_atomic_bytes(target + "/old/keep.txt", "keep".to_bytes()), "write keep.txt")
+  debug_assert(write_atomic_bytes(data + "/config.json", ("{\"drive\":{\"roots\":[\"" + root + "\"]}}").to_bytes()), "write config")
+  debug_assert(hc_symlink(target.as_cstr(), (tmp + "/stillfail-zips").as_cstr()) == 0, "plant the link")
+  let prot = protected_dirs_in_data(data, "")
+  // (swept as if its folders were a day old: none of the target's may go)
+  let res = drive_op_zip_with_prot(data, prot, DriveViewer::local_home(), root, "Report", true, tmp, 1700000000000L + 86400000L * 365L * 100L)
+  debug_assert(res.is_err(), "a zip through a link is refused")
+  debug_assert(read_dir_names(target).unwrap_or([]) == ["old"], "nothing written where the link points")
+  debug_assert(read_file_bytes(target + "/old/keep.txt").is_ok(), "nothing removed where the link points")
+  let _ = remove_path_tree_strict(base, [])
+}

@@ -168,15 +168,23 @@ fn zips_drop(dir : String) -> Unit {
 
 // The zips' folders made more than an hour ago, removed (drive.ts `sweep`).
 fn zips_sweep(zips : String, now : Int64) -> Unit {
+  // (only the zips' own folder, never one a link there points to: the temporary files are everyone's)
+  match stat_nofollow(zips) { Ok(st) if st.is_dir && !st.is_symlink => (); _ => return }
   match read_dir_names(zips) {
     Some(names) => { for n in names { match stat_nofollow(zips + "/" + n) { Ok(st) if st.is_dir && now - st.mtime_ms > ZIPS_KEPT_MS => zips_drop(zips + "/" + n); _ => () } } }
     None => ()
   }
 }
 
+// The zips' folder (a real folder, never a link: the temporary files are everyone's; made by another request at the
+// same time is as good), then one of its own.
 fn hc_path_mkdirs_private(dir : String) -> Bool {
   let parent = drive_parent_dir(dir)
-  match stat_follow(parent) { Ok(st) if st.is_dir => (); _ => { if hc_path_mkdir(parent.as_cstr(), 448) != 0 { return false } } }
+  let real_dir = fn() -> Bool { match stat_nofollow(parent) { Ok(st) => st.is_dir && !st.is_symlink; Err(_) => false } }
+  if !real_dir() {
+    let _ = hc_path_mkdir(parent.as_cstr(), 448)
+    if !real_dir() { return false }
+  }
   hc_path_mkdir(dir.as_cstr(), 448) == 0
 }
 
