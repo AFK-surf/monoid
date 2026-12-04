@@ -259,17 +259,13 @@ fn ClientCore::joined(self : ClientCore, id : Int64, st : String, home : String,
   ])
   let _ = store::put_workspace_pref(self.db, home, "memberships:" + st, base_codec::json_stringify(held))
   self.push_memberships(st)
-  // (listed in the workspace it joined: `cloudSync.refreshAll`)
-  match self.on_workspace_refresh {
-    Some(f) => {
-      f(ws)
-      f(home)
-    }
-    None => ()
-  }
-  self.read_memberships(st)
+  // (listed in the workspace it joined: `cloudSync.refreshAll`, waited on before it is answered, so what the page
+  // goes to next lists it)
   let joined = match present::cj_get(said, "joined") { Some(j) => j; None => base_codec::Json::Null }
-  self.reply_later(protocol::CoreEvent::Ok(id, base_codec::json_obj([("joined", joined)]), None))
+  self.refresh_workspaces_k([ws, home], fn() -> Unit {
+    self.read_memberships(st)
+    self.reply_later(protocol::CoreEvent::Ok(id, base_codec::json_obj([("joined", joined)]), None))
+  })
 }
 
 /// `join`'s rig branch: a rig of the person's (`sid` of `home`) enrolled in `ws` as a rig, as the account that reaches
@@ -321,15 +317,10 @@ fn ClientCore::join_rig(self : ClientCore, id : Int64, home : String, sid : Stri
           (_, Some(e)) => fail(e)
           (Err((e, status)), None) => fail(self.join_error(e, status))
           (Ok(answer), None) => {
-            // (listed in the workspace it joined: `cloudSync.refreshAll`)
-            match self.on_workspace_refresh {
-              Some(r) => {
-                r(ws)
-                r(home)
-              }
-              None => ()
-            }
-            self.reply_later(protocol::CoreEvent::Ok(id, base_codec::json_obj([("joined", rig_joined(answer, name))]), None))
+            // (listed in the workspace it joined: `cloudSync.refreshAll`, waited on before it is answered)
+            self.refresh_workspaces_k([ws, home], fn() -> Unit {
+              self.reply_later(protocol::CoreEvent::Ok(id, base_codec::json_obj([("joined", rig_joined(answer, name))]), None))
+            })
           }
         }
       })

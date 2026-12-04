@@ -155,8 +155,15 @@ pub fn StationTransport::from_link(link : mesh::Link) -> StationTransport {
               let resp_headers = reply.headers
               reply.rest_k(fn(bex : effect::Exit[Bytes]) -> Unit {
                 match bex {
-                  effect::Exit::Interrupted => k(effect::Exit::Interrupted)
-                  effect::Exit::Failed(e) => k(effect::Exit::Failed(e))
+                  // (let go of as its task is: the stream under it reset, never left open till the station ends it)
+                  effect::Exit::Interrupted => {
+                    reply.cancel()
+                    k(effect::Exit::Interrupted)
+                  }
+                  effect::Exit::Failed(e) => {
+                    reply.cancel()
+                    k(effect::Exit::Failed(e))
+                  }
                   effect::Exit::Succeeded(bytes) =>
                   k(effect::Exit::Succeeded(HttpReply::{ status: status, headers: resp_headers, body: bytes }))
                 }
@@ -182,9 +189,11 @@ pub fn StationTransport::from_link(link : mesh::Link) -> StationTransport {
             effect::Exit::Interrupted => k(effect::Exit::Interrupted)
             effect::Exit::Failed(e) => k(effect::Exit::Failed(e))
             effect::Exit::Succeeded(reply) => {
-              if reply.status < 200 || reply.status >= 300 {
+              // (a station too old refused as one refusing this core is: `requests.ts` `stream`'s `stationTooOld`)
+              let status = if station_too_old(reply.headers, path) { 426 } else { reply.status }
+              if status < 200 || status >= 300 {
                 reply.cancel()
-                k(effect::Exit::Failed(effect::EffectError::Custom("events stream status " + reply.status.to_string())))
+                k(effect::Exit::Failed(effect::EffectError::Custom("events stream status " + status.to_string())))
                 return
               }
               read_reply_chunks_k(reply, on_chunk, k)
