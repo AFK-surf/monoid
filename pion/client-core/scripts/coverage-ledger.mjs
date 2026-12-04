@@ -316,9 +316,9 @@ function scanPionRouting(repoRoot) {
 
 /**
  * The topics the native app subscribes to somewhere in its own sources: the pure-Pion app (`pion/app/packages`,
- * `.pion`) and, while it stands, the MoonBit app it is made of (`apps/mbui/src`, `.mbt`); tests, fixtures, real-size
+ * `.pion`); tests, fixtures, real-size
  * and replay sweeps and the storybook left out. A subscription reads `topic("<name>"`, `(core.topic)("<name>"`,
- * `hold(src, scope, "<name>"` or `sub…(…, "<name>"`. Throws where neither tree holds a source, so a tree moved or
+ * `hold(src, scope, "<name>"` or `sub…(…, "<name>"`. Throws where it holds no source, so a tree moved or
  * deleted is never read as an app that subscribes to nothing.
  */
 function scanUiSubscribedTopics(repoRoot, names) {
@@ -336,8 +336,7 @@ function scanUiSubscribedTopics(repoRoot, names) {
     }
   };
   walk(path.join(repoRoot, "pion/app/packages"), ".pion");
-  walk(path.join(repoRoot, "apps/mbui/src"), ".mbt");
-  if (texts.length === 0) throw new Error("coverage-ledger: no app source found under pion/app/packages or apps/mbui/src");
+  if (texts.length === 0) throw new Error("coverage-ledger: no app source found under pion/app/packages");
   const all = texts.join("\n");
   const out = new Set();
   for (const name of names) {
@@ -349,7 +348,7 @@ function scanUiSubscribedTopics(repoRoot, names) {
 }
 
 /**
- * What a protocol item missing here is to the native app (`apps/mbui`, `pion/app`): `admin_web_only` (the operator's
+ * What a protocol item missing here is to the native app (`pion/app`): `admin_web_only` (the operator's
  * console, `web/src/admin/`, alone asks `admin*` topics and `admin.*` operations), `core_ts_internal_source` (a topic
  * the TypeScript core's own views read, `protocol.ts` `STATION_TOPICS` / `VIEWS` among them, that the app never
  * subscribes to and no recording asks), else null: one the app asks and this core does not answer yet.
