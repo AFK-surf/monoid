@@ -19,59 +19,42 @@ function envWithoutMoon(): NodeJS.ProcessEnv {
   return env;
 }
 
-test("win.sh variant() without MoonBit resolves all 5 release variants and rejects bogus", () => {
-  const expected: Record<string, Record<string, string>> = {
-    preview: {
-      id: "fail.still.mbui",
-      name: "still.fail preview",
-      exe: "stillfail",
-      dir: "stillfail-mbui",
-      company: "AFK AI, Inc.",
-      schemes: "",
-      extra: "MBUI_UPDATE_FEED=win/mbui\nMBUI_BETA=1",
-    },
-    stable: {
-      id: "fail.still.desktop",
-      name: "still.fail",
-      exe: "still.fail",
-      dir: "stillfail",
-      company: "AFK AI, Inc.",
-      schemes: "stillfail",
-      extra: "MBUI_UPDATE_FEED=win\nMBUI_OWN=1",
-    },
-    beta: {
-      id: "fail.still.desktop.beta",
-      name: "youdid.wtf",
-      exe: "youdid.wtf",
-      dir: "stillfail-beta",
-      company: "AFK AI, Inc.",
-      schemes: "stillfail-beta",
-      extra: "MBUI_UPDATE_FEED=win\nMBUI_BETA=1\nMBUI_OWN=1",
-    },
-    monoid: {
-      id: "build.monoid.desktop",
-      name: "monoid",
-      exe: "monoid",
-      dir: "monoid",
-      company: "AFK AI, Inc.",
-      schemes: "monoid",
-      extra:
-        "MBUI_UPDATE_FEED=win\nMBUI_CLOUD=https://app.monoid.build\nMBUI_OWN=1\nMBUI_PRODUCT=monoid\nMBUI_STATION_ID=monoid\nMBUI_STATION_NAME=monoid",
-    },
-    "monoid-beta": {
-      id: "build.monoid.desktop.beta",
-      name: "monoid.zone",
-      exe: "monoid.zone",
-      dir: "monoid-beta",
-      company: "AFK AI, Inc.",
-      schemes: "monoid-beta",
-      extra:
-        "MBUI_UPDATE_FEED=win\nMBUI_BETA=1\nMBUI_CLOUD=https://app.monoid.build\nMBUI_OWN=1\nMBUI_PRODUCT=monoid\nMBUI_STATION_ID=monoid\nMBUI_STATION_NAME=monoid",
-    },
+test("win.sh variant() without MoonBit matches mac-app.sh python fallback across all mbui.json variants and rejects bogus", () => {
+  const manifest = JSON.parse(readFileSync(join(appDir, "mbui.json"), "utf8")) as {
+    windows?: { company?: string };
+    variants: Record<string, { windows?: { company?: string } }>;
   };
+  const variantNames = Object.keys(manifest.variants);
+  assert.ok(variantNames.length >= 5, `expected release variants in mbui.json, got ${variantNames.length}`);
 
-  for (const [variantName, want] of Object.entries(expected)) {
-    const out = execFileSync(
+  for (const variantName of variantNames) {
+    const macOut = execFileSync(
+      "bash",
+      [
+        "-c",
+        `set -euo pipefail
+export MBUI_IN_MAC_APP_SH=1 MBUI_VARIANT="$1"
+. "$2/scripts/mac-app.sh"
+[ -z "\${MBUI_REAL_MOON:-}" ] || { echo "unexpected MBUI_REAL_MOON=\$MBUI_REAL_MOON" >&2; exit 2; }
+load_variant
+node -e 'process.stdout.write(JSON.stringify({id:process.argv[1],name:process.argv[2],exe:process.argv[3],feed:process.argv[4],zipName:process.argv[5],envKv:process.argv[6],schemes:process.argv[7]}))' "$ID" "$NAME" "$EXE" "$FEED" "$ZIP_NAME" "$ENV_KV" "\${SCHEMES[*]:-}"`,
+        "_",
+        variantName,
+        appDir,
+      ],
+      { env: envWithoutMoon(), encoding: "utf8" },
+    );
+    const mac = JSON.parse(macOut) as {
+      id: string;
+      name: string;
+      exe: string;
+      feed: string;
+      zipName: string;
+      envKv: string;
+      schemes: string;
+    };
+
+    const winOut = execFileSync(
       "bash",
       [
         "-c",
@@ -87,7 +70,31 @@ node -e 'process.stdout.write(JSON.stringify({id:process.argv[1],name:process.ar
       ],
       { env: envWithoutMoon(), encoding: "utf8" },
     );
-    assert.deepEqual(JSON.parse(out), want, `variant ${variantName}`);
+    const win = JSON.parse(winOut) as {
+      id: string;
+      name: string;
+      exe: string;
+      dir: string;
+      company: string;
+      schemes: string;
+      extra: string;
+    };
+
+    const expectedExtraLines = [
+      `MBUI_UPDATE_FEED=${mac.feed.replace(/^mac/, "win")}`,
+      ...(mac.envKv
+        ? mac.envKv.split(";").filter((kv) => kv.includes("=") && !kv.startsWith("MBUI_STATION_LABEL="))
+        : []),
+    ];
+    const expectedCompany = manifest.variants[variantName]?.windows?.company ?? manifest.windows?.company ?? "";
+
+    assert.equal(win.id, mac.id, `${variantName}.id`);
+    assert.equal(win.name, mac.name, `${variantName}.name`);
+    assert.equal(win.exe, variantName === "preview" ? "stillfail" : mac.exe, `${variantName}.exe`);
+    assert.equal(win.dir, mac.zipName, `${variantName}.dir`);
+    assert.equal(win.company, expectedCompany, `${variantName}.company`);
+    assert.equal(win.schemes, mac.schemes.split(" ").filter(Boolean).join(","), `${variantName}.schemes`);
+    assert.equal(win.extra, expectedExtraLines.join("\n"), `${variantName}.extra`);
   }
 
   assert.throws(

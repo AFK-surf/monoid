@@ -522,10 +522,7 @@ jobs:
           sha="$(sed -n 's/^mbt2pion_commit *= *"\([0-9a-f]\{40\}\)".*/\1/p' pion/tools/mbt2pion-monoid/manifest.toml | head -n 1)"
           seed_sha="$(sed -n 's/^mbt2pion_seed_commit *= *"\([0-9a-f]\{40\}\)".*/\1/p' pion/tools/mbt2pion-monoid/manifest.toml | head -n 1)"
           test "${#sha}" -eq 40
-          hour="$(date -u +%H)"
-          bucket="$(date -u +%Y%m%d)-$(( 10#$hour / 4 ))"
           echo "pion_sha=$sha" >> "$GITHUB_OUTPUT"
-          echo "bucket=$bucket" >> "$GITHUB_OUTPUT"
           if [ "$sha" = "$seed_sha" ]; then
             echo "use_seed=true" >> "$GITHUB_OUTPUT"
           else
@@ -636,11 +633,10 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: ~/.cache/pion/cas
-          key: pion-ui-cas-web-linux-x64-v2-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}-${{ steps.pin.outputs.bucket }}
+          key: pion-ui-cas-web-linux-x64-v1-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}
           restore-keys: |
-            pion-ui-cas-web-linux-x64-v2-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}-
-            pion-ui-cas-web-linux-x64-v2-${{ steps.pin.outputs.pion_sha }}-
             pion-ui-cas-web-linux-x64-v1-${{ steps.pin.outputs.pion_sha }}-
+            pion-ui-cas-linux-x64-v10-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}
             pion-ui-cas-linux-x64-v10-${{ steps.pin.outputs.pion_sha }}-
 
       - name: Build the stillfail_web wasm32 bundle and run test-stillfail-web.mjs
@@ -669,19 +665,14 @@ jobs:
 
       - name: Check web cache save budget (main / workflow_dispatch)
         id: save-budget
-        if: (github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch') && steps.cas-cache.outputs.cache-hit != 'true'
+        if: github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch'
         run: |
           left=$(( JOB_END - $(date +%s) ))
-          if [ "$left" -ge 20 ]; then
+          if [ "$left" -ge 25 ]; then
             rm -rf ~/.cache/pion/cas/testbin ~/.cache/pion/cas/bin ~/.cache/pion/cas/ssa \
               ~/.cache/pion/cas/pins ~/.cache/pion/cas/ssa_tmp ~/.cache/pion/cas/ws_stage 2>/dev/null || true
-            before=$(du -sh ~/.cache/pion/cas 2>/dev/null | cut -f1 || echo 0)
-            PION_CACHE_MAX_MB=400 "$PIONC" cache prune || true
-            after=$(du -sh ~/.cache/pion/cas 2>/dev/null | cut -f1 || echo 0)
-            echo "Pruned web CAS: $before -> $after (cap 400 MB, ${left}s left)"
             echo "ok=true" >> "$GITHUB_OUTPUT"
           else
-            echo "Skipping web CAS save (${left}s left, 20s needed)"
             echo "ok=false" >> "$GITHUB_OUTPUT"
           fi
 
@@ -692,7 +683,7 @@ jobs:
         continue-on-error: true
         with:
           path: ~/.cache/pion/cas
-          key: pion-ui-cas-web-linux-x64-v2-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}-${{ steps.pin.outputs.bucket }}
+          key: pion-ui-cas-web-linux-x64-v1-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}
 
       - name: Warn if job exceeded 60s budget
         if: always()

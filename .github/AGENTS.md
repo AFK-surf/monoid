@@ -92,7 +92,7 @@
   take main's `cloud-web-<sha>` (monoid's `monoid-cloud-web-<sha>`) when there is one. A beta-only web (the pure-Pion UI,
   `pipeline.yml`'s `WEB_UI: pion`) uploads under another name (`cloud-web-pion-<sha>`), so stable builds its own
   (`stable.yml`'s `mbui-web`, `web=build`); leaving `stable.yml` alone does not keep a beta's web off stable.
-- Every beta ships the pure-Pion UI (`STILLFAIL_UI=pion`): `pipeline.yml`'s `WEB_UI` (`mbui-web` uses sparse checkout, `actions/node`, `apps/mbui/scripts/assets`'s Node fallback without MoonBit/pnpm, and shares a 4-hour UTC bucketed `pion-ui-cas-web-linux-x64-v2-*` CAS with `pion-ui.yml`'s `pion-app-web-build`; `mbui-kit` builds `kit-web.sh` in parallel for `monoid-kit`), `DESKTOP_UI` (`desktop-build`
+- Every beta ships the pure-Pion UI (`STILLFAIL_UI=pion`): `pipeline.yml`'s `WEB_UI` (`mbui-web` uses sparse checkout, `actions/node`, and `apps/mbui/scripts/assets`'s Node fallback without MoonBit/pnpm; `mbui-kit` builds `kit-web.sh` in parallel for `monoid-kit`), `DESKTOP_UI` (`desktop-build`
   links it in its bundling step and runs none of mbui's MoonBit prebuild), `WIN_UI` (`desktop-win`, `desktop-win-arm64`:
   no MoonBit installed — `win.sh variant()` reads `mbui.json` via Node — no mbui units or build saved, `setup-bare.exe` cached by exact source hash and shared with `preview.yml`'s `windows`/`windows-arm64`, the posthog core.hbc still saved, which `stable.yml` restores) and `android`, `mbui-testflight.yml`'s
   `ui` and `preview.yml`'s `LINUX_UI`, each one line back to `mbui`. Their pionc, the lockfiles' checkouts and each
