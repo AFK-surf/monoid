@@ -432,9 +432,13 @@ pub fn ClientCore::commit_cloud_me(
 /// - On role change, updates `ws_roles`, bumps `auth.bump_workspace(ws)` + `cred_epoch`, and
 ///   triggers `fresh=true` credential refresh.
 /// - Never older than the view held (`rev`, `sync/cloud.ts` `#took`'s `nextRev < heldRev`), a read's or a write's.
-/// - `full_read`: a whole `GET /v1/workspaces/<ws>` (`#took`'s `fullRead`). A write's answer (false) that lowers the
-///   viewer's role or enters safe mode confirms nothing under the new `authGen` and has the workspace read whole
-///   (`core.ts` `syncWorkspaceAuth`: `refreshWorkspace` where nothing is pre-confirmed).
+/// - `full_read`: a whole `GET /v1/workspaces/<ws>` (`#took`'s `fullRead`). A write's answer (false) is not ordered
+///   by `req_seq` (its fence, `took_cloud_write`, and `rev` order it: a read or `/v1/me` asked after the write went
+///   is never held back by it, `advance_workspace_seq` taking the higher), and where it lowers the viewer's role, or
+///   enters safe mode while a lowering is still unconfirmed, confirms nothing under the new `authGen` and has the
+///   workspace read whole (`core.ts` `syncWorkspaceAuth`'s `preconfirm`, `refreshWorkspace`).
+/// - The list the TypeScript core keeps beside the view (`workspace_pref` `station_memberships`, `db/docs.ts`
+///   `putWorkspace`) is let go of in the same transaction by a whole read, or where the viewer manages it no more.
 pub fn ClientCore::commit_cloud_workspace(
   self : ClientCore,
   ws : CloudWorkspace,
@@ -449,7 +453,7 @@ pub fn ClientCore::commit_cloud_workspace(
   if self.membership.is_session_invalidated() {
     return Err("session_invalidated")
   }
-  if !self.membership.can_commit_workspace(ws.id, req_seq) {
+  if full_read && !self.membership.can_commit_workspace(ws.id, req_seq) {
     return Ok(false)
   }
   // Reject pre-boundary `/v1/workspaces/<ws>` responses captured under an older cred_epoch or seq
@@ -564,6 +568,7 @@ pub fn ClientCore::commit_cloud_workspace(
   }
   let eff_now = if now_ms > 0L { now_ms } else { self.rt.now() }
   let raw_json = base_codec::json_stringify(ws.raw)
+  let kept_goes = full_read || !(merged_role_opt == Some("owner") || merged_role_opt == Some("admin"))
   let burst = sql::Burst::new(self.db)
   let tx_res = burst.in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
     match b.run(sql_workspace_put(), params=[
@@ -584,6 +589,12 @@ pub fn ClientCore::commit_cloud_workspace(
         sql::SqlResult::Ok(_) => ()
       }
       None => ()
+    }
+    if kept_goes {
+      match b.run(store::sql_pref_delete(), params=[base_codec::json_str(ws.id), base_codec::json_str("station_memberships")]) {
+        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+        sql::SqlResult::Ok(_) => ()
+      }
     }
     self.membership.persist_station_bindings_in_burst(b)
   })
@@ -626,6 +637,16 @@ pub fn ClientCore::commit_cloud_workspace(
   let mut resume_streams_after = false
   let mut re_fetch_ws_after = false
   if downgraded || enter_safe_cloud {
+    // (`core.ts` `syncWorkspaceAuth`: a whole read pre-confirms; a write's answer only where it lowers no role and no
+    // lowering before it is still unconfirmed, else nothing and the workspace read whole)
+    let preconfirm = full_read ||
+    (
+      !downgraded &&
+      (match self.membership.pending_auth_confirm_of(ws.id) {
+        None => true
+        Some(p) => p.confirmed_keys.get("workspace:" + ws.id).is_some() && p.confirmed_keys.get("stations:" + ws.id).is_some()
+      })
+    )
     let req_ep = self.membership.bump_cred_epoch(ws.id)
     let next_ag = (self.auth.workspace_auth_gen(ws.id) + 1).to_int64()
     let alloc_seq = self.membership.next_cloud_seq()
@@ -633,15 +654,15 @@ pub fn ClientCore::commit_cloud_workspace(
     // Aligned with `cloud.ts:1432-1436`: this full `/v1/workspaces/<ws>` response IS the
     // authoritative post-downgrade workspace view, so pre-confirm `workspace:<ws>` & `stations:<ws>`
     // while keeping ALL station keys gated until `admitted_cred_epoch >= required_cred_epoch`!
-    // A write's answer is not: nothing confirmed under the new gen, the workspace read whole.
+    // A write's answer lowering a role is not: nothing confirmed under the new gen, the workspace read whole.
     let _ = self.membership.install_pending_auth_confirm(
       ws.id,
       next_ag,
       req_ep,
       boundary_seq=bseq,
-      preconfirm_keys=if full_read { ["workspace:" + ws.id, "stations:" + ws.id] } else { [] },
+      preconfirm_keys=if preconfirm { ["workspace:" + ws.id, "stations:" + ws.id] } else { [] },
     )
-    if !full_read {
+    if !preconfirm {
       re_fetch_ws_after = true
     }
     let _ = self.auth.bump_workspace(ws.id)
@@ -954,12 +975,14 @@ fn workspace_rev_older(held : sql::SqlResult[Option[store::WorkspaceRow]], next 
 
 /// A workspace's view as a write of this device's answered with it, held at once (`sync/cloud.ts` `#took`, not a
 /// full read): only for the workspace `f` was taken of, while the account's turn and that workspace's `authGen`
-/// stand and no `PendingAuthConfirm` came after `f` was taken (its seq and credential epoch); never stamped with
+/// stand; never stamped with
 /// `station_memberships` of its own (a write's answer is not a full read: those it says are dropped, the ones held
 /// kept while the viewer manages the workspace, and the TypeScript core's beside it let go of where it does not,
-/// `db/docs.ts` `putWorkspace`); then committed as a read is (`commit_cloud_workspace` with `full_read` false: never
-/// older than the view held) under a commit seq taken now, so a read or `/v1/me` that went in while it was on its
-/// way does not hold it back where the fence still stands. `Ok(true)` once held.
+/// `db/docs.ts` `putWorkspace`, in the commit's own transaction); then committed as a write's answer
+/// (`commit_cloud_workspace` with `full_read` false: never older than the view held, not held back by a read or
+/// `/v1/me` that went in while it was on its way, refused by a `PendingAuthConfirm` that came after `f` was taken as
+/// a read from before is, by `f`'s seq and credential epoch, and under that seq, so it never holds back a read or
+/// `/v1/me` asked after the write went). `Ok(true)` once held.
 pub fn ClientCore::took_cloud_write(
   self : ClientCore,
   f : CloudWriteFence,
@@ -968,12 +991,6 @@ pub fn ClientCore::took_cloud_write(
 ) -> Result[Bool, String] {
   if f.ws.length() == 0 || self.account_epoch != f.account_epoch || self.auth.workspace_auth_gen(f.ws) != f.read_gen {
     return Ok(false)
-  }
-  match self.membership.pending_auth_confirm_of(f.ws) {
-    Some(p) => if f.cred_epoch < p.required_cred_epoch || (p.boundary_seq > 0L && f.req_seq <= p.boundary_seq) {
-      return Ok(false)
-    }
-    None => ()
   }
   let held = match store::get_workspace(self.db, f.ws) {
     sql::SqlResult::Ok(Some(row)) => match base_codec::json_parse(row.json) {
@@ -1020,12 +1037,5 @@ pub fn ClientCore::took_cloud_write(
     Err(msg) => return Err(msg)
     Ok(w) => w
   }
-  let r = self.commit_cloud_workspace(w, req_seq=self.membership.next_cloud_seq(), now_ms=now_ms, captured_cred_epoch=f.cred_epoch, full_read=false)
-  match r {
-    Ok(true) => if !manages {
-      let _ = store::delete_workspace_pref(self.db, f.ws, "station_memberships")
-    }
-    _ => ()
-  }
-  r
+  self.commit_cloud_workspace(w, req_seq=f.req_seq, now_ms=now_ms, captured_cred_epoch=f.cred_epoch, full_read=false)
 }

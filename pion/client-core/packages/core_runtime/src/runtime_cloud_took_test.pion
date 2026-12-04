@@ -27,8 +27,8 @@ fn rct_ws_url() -> String {
 }
 
 /// The workspace's view as the cloud answers a write in it: `rev`, its station in `mode`, its name.
-fn rct_view(rev : Int, mode : String, name : String = "W", role : String = "owner", memberships : String = "") -> String {
-  "{\"id\":\"" + IT_WS1 + "\",\"name\":\"" + name + "\",\"rev\":" + rev.to_string() + ",\"role\":\"" + role +
+fn rct_view(rev : Int, mode : String, name : String = "W", role : String = "owner", memberships : String = "", locked : Bool = false) -> String {
+  "{\"id\":\"" + IT_WS1 + "\",\"name\":\"" + name + "\"," + (if locked { "\"locked\":true," } else { "" }) + "\"rev\":" + rev.to_string() + ",\"role\":\"" + role +
   "\",\"members\":[{\"sub\":\"u-a\",\"email\":\"alice@example.com\",\"role\":\"" + role + "\"}],\"stations\":[{\"id\":\"" + IT_ST1 +
   "\",\"name\":\"S0\",\"online\":true,\"mode\":\"" + mode + "\"}]" + (if memberships.length() > 0 { ",\"station_memberships\":" + memberships } else { "" }) + "}"
 }
@@ -323,4 +323,94 @@ test "runtime: 4H-26 R2 a PendingAuthConfirm installed after the write went hold
   rct_reply(h, rct_station_url(), 200, rct_view(2, "tasks"))
   rgn_settle(h, sess)
   rcw_must(!rct_held(sess).contains("\"mode\":\"tasks\""), "not held across the boundary: " + rct_held(sess))
+}
+
+test "runtime: 4H-26 R3 a write's view never holds back a read or /v1/me asked after the write went" {
+  let h = Harness::new()
+  let (sess, _, _) = rgn_session(h)
+  let out : Array[String] = []
+  let path = "/v1/workspaces/" + IT_WS1 + "/stations/" + IT_ST1
+  // a newer view read after it
+  rct_write(h, sess, "PATCH", path, "{\"mode\":\"tasks\"}", true, out)
+  rct_read(h, sess)
+  rct_reply(h, rct_station_url(), 200, rct_view(5, "tasks"))
+  rgn_settle(h, sess)
+  rct_reply(h, rct_ws_url(), 200, rct_view(6, "full"))
+  rgn_settle(h, sess)
+  rcw_must(rct_held(sess).contains("\"rev\":6") && rct_held(sess).contains("\"mode\":\"full\""), "the later read held: " + rct_held(sess))
+  // the same rev read after it, with the cloud's station_memberships: held
+  let sm = "[{\"id\":\"" + IT_ST1 + "\",\"workspaces\":[{\"workspace_name\":\"W\",\"home\":true,\"here\":true,\"owners\":[{\"name\":\"Alice\",\"email\":\"alice@example.com\"}]}]}]"
+  rct_write(h, sess, "PATCH", path, "{\"mode\":\"tasks\"}", true, out)
+  rct_read(h, sess)
+  rct_reply(h, rct_station_url(), 200, rct_view(7, "tasks"))
+  rgn_settle(h, sess)
+  rct_reply(h, rct_ws_url(), 200, rct_view(7, "tasks", memberships=sm))
+  rgn_settle(h, sess)
+  rcw_must(rct_held(sess).contains(sm), "the whole read's memberships held: " + rct_held(sess))
+  // `/v1/me` asked after it saying the viewer's role lowered: it takes
+  rct_write(h, sess, "PATCH", path, "{\"mode\":\"full\"}", true, out)
+  read_me(h, sess)
+  rct_reply(h, rct_station_url(), 200, rct_view(8, "full"))
+  rgn_settle(h, sess)
+  match h.take_fetch(IT_ORIGIN + "/v1/me") {
+    Some(c) =>
+    h.reply(
+      c,
+      200,
+      "{\"user\":{\"sub\":\"u-a\",\"email\":\"alice@example.com\",\"name\":\"Alice\"},\"workspaces\":[{\"id\":\"" + IT_WS1 +
+      "\",\"name\":\"W0\",\"role\":\"member\",\"created_at\":1700000000,\"stations\":1,\"members\":1}],\"relay_urls\":[\"https://r1.example\"]}",
+    )
+    None => panic("no GET /v1/me held")
+  }
+  rgn_settle(h, sess)
+  rcw_must(sess.core.membership.role_of(IT_WS1) == Some("member"), "the role lowered by /v1/me")
+  // `/v1/me` asked after another write saying the workspace is gone: it goes
+  rct_write(h, sess, "PATCH", "/v1/workspaces/" + IT_WS1, "{\"name\":\"N\"}", true, out)
+  read_me(h, sess)
+  rct_reply(h, rct_ws_url(), 200, rct_view(9, "full", name="N", role="member"))
+  rgn_settle(h, sess)
+  answer_me(h, [])
+  rgn_settle(h, sess)
+  rcw_must(!sess.core.can_read_workspace(IT_WS1) && sess.core.membership.role_of(IT_WS1).is_none(), "the workspace let go of by /v1/me: " + rct_held(sess))
+}
+
+test "runtime: 4H-26 R3 a write's answer entering safe mode alone confirms as a read does; the same rev again reads no station's memberships" {
+  let h = Harness::new()
+  let (sess, st, station) = rgn_session(h)
+  let out : Array[String] = []
+  let path = "/v1/workspaces/" + IT_WS1 + "/stations/" + IT_ST1
+  let locked = fn(rev : Int) -> String { rct_view(rev, "full", locked=true) }
+  let n = h.fetches_of(rct_ws_url())
+  rct_write(h, sess, "PATCH", path, "{\"mode\":\"full\"}", true, out)
+  rct_reply(h, rct_station_url(), 200, locked(2))
+  rgn_settle(h, sess)
+  match sess.core.membership.pending_auth_confirm_of(IT_WS1) {
+    Some(p) => rcw_must(p.confirmed_keys.get("workspace:" + IT_WS1).is_some(), "the workspace confirmed as the lock alone moved")
+    None => rcw_must(false, "safe mode entered")
+  }
+  rcw_must(h.fetches_of(rct_ws_url()) == n, "no whole read for safe mode alone")
+}
+
+test "runtime: 4H-26 R3 a write answered at the same rev with nothing new reads no station's memberships again" {
+  let h = Harness::new()
+  let (sess, st, station) = rgn_session(h)
+  let out : Array[String] = []
+  let path = "/v1/workspaces/" + IT_WS1 + "/stations/" + IT_ST1
+  let sm = "[{\"id\":\"" + IT_ST1 + "\",\"workspaces\":[{\"workspace_name\":\"W\",\"home\":true,\"here\":true,\"owners\":[{\"name\":\"Alice\",\"email\":\"alice@example.com\"}]}]}]"
+  let _ = sess.core.db.run(sync::sql_workspace_put(), params=[base_codec::json_str(IT_WS1), base_codec::json_str(rct_view(2, "full", memberships=sm)), base_codec::json_int64(2000L)])
+  sess.core.memberships_workspace_committed(IT_WS1)
+  // the memberships shown; a write answered at the same rev with nothing new: no station asked again
+  pion_rt_test_emitted_clear()
+  send(h, sess, "{\"id\":94,\"subscribe\":{\"topic\":\"memberships\",\"station\":\"" + station + "\"}}")
+  rgn_settle(h, sess)
+  for _ in 0..<st.count("GET", "/workspaces") {
+    let _ = st.answer("GET", "/workspaces", 200, "{\"workspaces\":[],\"canJoin\":true}")
+  }
+  rgn_settle(h, sess)
+  rcw_must(st.count("GET", "/workspaces") >= 1, "read as shown")
+  let before = st.count("GET", "/workspaces")
+  rct_write(h, sess, "PATCH", path, "{\"mode\":\"full\"}", true, out)
+  rct_reply(h, rct_station_url(), 200, rct_view(2, "full"))
+  rgn_settle(h, sess)
+  rcw_must(st.count("GET", "/workspaces") == before, "the same rev again is no hint: " + before.to_string() + " -> " + st.count("GET", "/workspaces").to_string())
 }

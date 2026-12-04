@@ -233,14 +233,15 @@ fn ClientCore::memberships_station_back(self : ClientCore, st : String) -> Unit 
 /// A workspace's view committed (`data.onChange` of `workspace`, and `membershipsHint` where it came again at the same
 /// `rev`): each station shown is read again where it should be and was never read (nor failed), or where what it is
 /// shown with changed, or, of that workspace, where the cloud said again what it said (a peer's change it does not
-/// patch); its topic is told either way. `clear_kept_pref` false for a write's answer (`#took`, not a full read), which
-/// leaves the list the TypeScript core kept beside the view as `took_cloud_write` leaves it.
-pub fn ClientCore::memberships_workspace_committed(self : ClientCore, ws : String, clear_kept_pref : Bool = true) -> Unit {
+/// patch); its topic is told either way. `from_full_read` false for a write's answer (`#took`, not a full read): the
+/// list the TypeScript core kept beside the view left as the commit left it, and the same `rev` again no hint of a
+/// peer's change (a station read only where never read or what it is shown with changed, `views/memberships.ts`).
+pub fn ClientCore::memberships_workspace_committed(self : ClientCore, ws : String, from_full_read : Bool = true) -> Unit {
   // (the stations no longer of a workspace's view: what notices heard of them forgotten, `attention.ts`)
   self.notices_keep()
   // (the view committed whole is the cloud's word now: a list the TypeScript core kept beside an older view of it, as
   // `db/docs.ts` `putWorkspace` keeps it, would otherwise outlive it)
-  if clear_kept_pref && self.can_read_workspace(ws) {
+  if from_full_read && self.can_read_workspace(ws) {
     let _ = store::delete_workspace_pref(self.db, ws, "station_memberships")
   }
   let rev = match self.mb_workspace(ws) {
@@ -250,10 +251,11 @@ pub fn ClientCore::memberships_workspace_committed(self : ClientCore, ws : Strin
     }
     None => None
   }
-  let hint = match rev {
+  let hint = from_full_read &&
+  (match rev {
     Some(r) => self.memberships.revs.get(ws) == Some(r)
     None => true
-  }
+  })
   match rev {
     Some(r) => self.memberships.revs.set(ws, r)
     None => self.memberships.revs.remove(ws)
