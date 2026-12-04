@@ -3,6 +3,12 @@ import "station_replica"
 
 extern "C" fn hn_http_bytes(method : Ptr, url : Ptr, headers : Ptr, body : Ptr, body_len : Int, wake : Int, timeout_ms : Int, most : Int, status : Ptr, received : Ptr) -> Ptr
 
+fn s3_request_timeout_ms(method : String, size : Int) -> Int {
+  // The native deadline includes the request body. Allow 16 bytes/ms for the
+  // upload plus 30 seconds for connecting and receiving the response.
+  if method == "PUT" { 30000 + ((size.to_int64() + 15L) / 16L).to_int() } else { 30000 }
+}
+
 fn s3_send(w : World, stop : host_runtime::CancelToken, method : String, url : String, headers : Map[String, String], body : Bytes) -> Result[station_replica::S3HttpResponse, String] {
   if host_runtime::cancelled(stop) { return Err("S3 request cancelled") }
   let lines = StringBuilder()
@@ -18,7 +24,7 @@ fn s3_send(w : World, stop : host_runtime::CancelToken, method : String, url : S
   if wake < 0 { return Err("cannot watch S3 request cancellation") }
   let out = ptr_alloc(8L)
   let most = if method == "GET" && url.contains("list-type=2") { station_replica::S3_KNOWN_MAX_PAGE_BYTES } else { PLACE_MOST }
-  let raw = hn_http_bytes(method.as_cstr(), url.as_cstr(), raw_headers.as_cstr(), bytes_data_ptr(body), body.length(), wake, 30000, most, out, ptr_offset(out, 4L))
+  let raw = hn_http_bytes(method.as_cstr(), url.as_cstr(), raw_headers.as_cstr(), bytes_data_ptr(body), body.length(), wake, s3_request_timeout_ms(method, body.length()), most, out, ptr_offset(out, 4L))
   let _ = body.length()
   host_runtime::unsubscribe(w, stop, wake)
   if ptr_is_null(raw) {

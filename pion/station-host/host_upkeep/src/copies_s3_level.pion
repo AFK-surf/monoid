@@ -89,11 +89,20 @@ fn s3_replica_bytes(path : String) -> Result[Bytes, S3Failure] {
   }
 }
 
+fn s3_file_bytes(path : String, hash : String) -> Result[Option[Bytes], S3Failure] {
+  match read_own(path, PLACE_MOST) {
+    Ok(Some(bytes)) if crypto::sha256_hex(bytes) == hash => Ok(Some(bytes))
+    Ok(_) => Ok(None)
+    Err(e) if e.starts_with("a link") || e.starts_with("not a file") => Ok(None)
+    Err(_) => Err(s3_failed("Cannot read a file from the local copy"))
+  }
+}
+
 fn level_s3(
   level : S3Level, data : String, head : station_replica::Head, known : S3Holding,
   sources : (Array[String]) -> Result[Map[String,String], String],
   published : (Int64) -> Unit,
-) -> Result[Unit, S3Failure] {
+) -> Result[Int, S3Failure] {
   // A restarted host can be running from an older local copy. Keep the head that S3 already holds.
   match known.head {
     Some(h) if h.to > head.to || (h.to == head.to && h.made > head.made) =>
@@ -114,6 +123,7 @@ fn level_s3(
   let tf = if tx {
     match own_transcripts(data, head) { Ok(v) => v; Err(_) => return Err(s3_failed("Cannot read the local transcript manifest")) }
   } else { None }
+  let chunks = tf.unwrap_or(Map::new())
   let lacking_chats : Array[(String, String)] = []
   let lacking_transcripts : Array[(String, String)] = []
   let held_transcripts : Map[String, Bool] = Map::new()
@@ -126,25 +136,26 @@ fn level_s3(
       needed.push(hash)
     }
   }
-  match tf {
-    Some(chunks) => { for hash in chunks.keys() {
-      if host_runtime::cancelled(level.stop) { return Err(s3_failed("S3 backup cancelled")) }
-      if head.files.contains(hash) { continue }
-      let tag = station_replica::s3_file_tag(level.key, hash)
-      if known.files.contains(tag) { held_transcripts.set(hash, true) }
-      else { lacking_transcripts.push((hash, tag)); needed.push(hash) }
-    } }
-    None => ()
+  for hash in chunks.keys() {
+    if host_runtime::cancelled(level.stop) { return Err(s3_failed("S3 backup cancelled")) }
+    if head.files.contains(hash) { continue }
+    let tag = station_replica::s3_file_tag(level.key, hash)
+    if known.files.contains(tag) { held_transcripts.set(hash, true) }
+    else { lacking_transcripts.push((hash, tag)); needed.push(hash) }
   }
   let paths = if needed.length() == 0 { Map::new() } else {
     match sources(needed) { Ok(v) => v; Err(_) => return Err(s3_failed("Cannot find files for the local copy")) }
   }
+  let mut missing = 0
   let send = fn(item : (String, String)) -> Result[Unit, S3Failure] {
     if host_runtime::cancelled(level.stop) { return Err(s3_failed("S3 backup cancelled")) }
     let (hash, tag) = item
-    let path = match paths.get(hash) { Some(p) => p; None => return Err(s3_failed("A file in the local copy is unavailable")) }
-    let bytes = s3_replica_bytes(path)?
-    if crypto::sha256_hex(bytes) != hash { return Err(s3_failed("A file in the local copy changed before upload")) }
+    let found = match paths.get(hash) { Some(path) => s3_file_bytes(path, hash)?; None => None }
+    let bytes = match found {
+      Some(b) => b
+      None if chunks.contains(hash) => return Err(s3_failed("A transcript chunk in the local copy is unavailable or changed"))
+      None => { missing += 1; return Ok(()) }
+    }
     level.put(ws, origin, "files/" + hash, "files/" + tag, bytes)?
     known.files.set(tag, true)
     Ok(())
@@ -169,5 +180,5 @@ fn level_s3(
     level.put_head(wire_head(head, tf, None), known)?
   }
   published(head.to)
-  Ok(())
+  Ok(missing)
 }

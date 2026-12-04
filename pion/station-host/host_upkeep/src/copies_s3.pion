@@ -159,7 +159,7 @@ fn S3Backup::sync(
   let level = S3Level::{client:client,key:key,base:base,stop:stop,pace:fn(n : Int) -> Unit {
     pace_upload(w,stop,mbps,paced,n)
   }}
-  let result = fn() -> Result[Unit,S3Failure] {
+  let result = fn() -> Result[Int,S3Failure] {
     let held = match state.known {
       Some(h) => h
       None => list_s3(client,base)?
@@ -178,7 +178,8 @@ fn S3Backup::sync(
   }()
   if host_runtime::cancelled(stop) { state.known = None; return }
   match result {
-    Ok(_) => {
+    Ok(missing) => {
+      if missing > 0 { io_eprintln(w,"copies: S3 " + target.id + " skipped " + missing.to_string() + " unavailable attachments") }
       state.done = head_said(head)
       state.tries = 0
       state.again = -1L

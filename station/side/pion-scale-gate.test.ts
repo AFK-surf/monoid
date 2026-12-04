@@ -496,11 +496,12 @@ function freshS3Stats(): MockS3Stats {
 }
 
 const MOCK_S3_BUCKET = "synthetic-scale-bucket";
+const S3_STOP_FILE_BYTES = 4 * 1024 * 1024;
 
 /// A bucket in memory: keeps every PUT key (path or virtual-host style) and pages `ListObjectsV2` by
 /// `continuation-token`, so a restarted station's listing (`places.ts` `Known`, `s3_known.pion`) sees what it sent.
 async function startMockS3Server() {
-  let heldList: { prefix: string; arrived: boolean; closed: boolean } | undefined;
+  let heldPut: { prefix: string; bytes: number; closedAt: number | null } | undefined;
   let stats = freshS3Stats();
   const held = new Map<string, Buffer>();
   const keyOf = (req: { url?: string; headers: Record<string, string | string[] | undefined> }): { key: string; query: URLSearchParams } => {
@@ -536,6 +537,13 @@ async function startMockS3Server() {
     });
     req.on("end", () => {
       if (req.method === "PUT") {
+        if (heldPut && key.startsWith(heldPut.prefix) && Number(req.headers["content-length"]) >= S3_STOP_FILE_BYTES) {
+          const stalled = heldPut;
+          heldPut = undefined;
+          stalled.bytes = parts.reduce((size, part) => size + part.length, 0);
+          res.once("close", () => { stalled.closedAt = performance.now(); });
+          return;
+        }
         stats.puts++;
         const seen = held.has(key);
         if (/\/files\/[^/]+\.enc$/.test(key)) {
@@ -555,13 +563,6 @@ async function startMockS3Server() {
       if (req.method === "GET" && query.get("list-type") === "2") {
         stats.lists++;
         const prefix = query.get("prefix") ?? "";
-        if (heldList && prefix.startsWith(heldList.prefix)) {
-          const stalled = heldList;
-          heldList = undefined;
-          stalled.arrived = true;
-          res.once("close", () => { stalled.closed = true; });
-          return;
-        }
         const max = Math.max(1, Math.min(1000, Number(query.get("max-keys") ?? 1000) || 1000));
         const after = query.get("continuation-token") ?? query.get("start-after") ?? "";
         const keys = [...held.keys()].filter((k) => k.startsWith(prefix) && k > after).sort();
@@ -614,9 +615,9 @@ async function startMockS3Server() {
   const handle = {
     server,
     port: addr.port,
-    holdList(prefix: string) {
-      const state = { prefix, arrived: false, closed: false };
-      heldList = state;
+    holdLargePut(prefix: string) {
+      const state = { prefix, bytes: 0, closedAt: null as number | null };
+      heldPut = state;
       return state;
     },
     get stats() {
@@ -960,6 +961,18 @@ async function runEngineScaleBaseline(
   });
   const thread = seededStore.openThread("chat", "CHAT", "1700000000.000001", "Scale Probe", "lin@example.com");
   seededStore.joinThread(thread.id, "chat:scale-probe-01", "chat");
+  const uploads = join(sessWs, "uploads");
+  const attachment = join(uploads, "scale-attachment.bin");
+  mkdirSync(uploads, { recursive: true });
+  writeFileSync(attachment, Buffer.alloc(S3_STOP_FILE_BYTES, 0x73));
+  seededStore.insertMessage({
+    thread: thread.id,
+    ts: "1700000000.000002",
+    authorKind: "person",
+    author: "lin@example.com",
+    text: "Scale attachment",
+    attachments: [{ name: "scale-attachment.bin", path: attachment, size: S3_STOP_FILE_BYTES }],
+  });
   seededStore.close();
 
   // Seed 20,000 transcriptManifest chunks (files under replica/chunks/), the session's 200 real transcripts and
@@ -1104,7 +1117,7 @@ async function runEngineScaleBaseline(
     // Wait for the listing, then (while chunks are still to send) for the first `files/` PUT after it, then count
     // PUTs a little longer. A wait that runs out is not thrown here: the assertions on the counts say what is missing.
     const restartUntil = Date.now() + RESTART_WAIT_MAX_MS;
-    const resumeExpected = first.putFiles < SCALE_CHUNKS;
+    const resumeExpected = first.putFiles < SCALE_CHUNKS + 1;
     const waitRestart = async (done: () => boolean) => {
       while (!done() && Date.now() < restartUntil) await new Promise((r) => setTimeout(r, PROBE_INTERVAL_MS));
     };
@@ -1114,21 +1127,22 @@ async function runEngineScaleBaseline(
     const restart = { ...s3.stats };
     process.stderr.write(`[scale-gate] ${engine}: after restart s3=${JSON.stringify(restart)}\n`);
     if (engine === "pion") {
-      // A config change wakes the backup worker without a store write. Stall its new
-      // request so the process must cancel the transport to shut down before its HTTP deadline.
-      const stalled = s3.holdList("scale-reconfigured/");
+      // A config change wakes the backup worker without a store write. The bucket
+      // receives the large attachment and withholds the PUT response until shutdown.
+      const stalled = s3.holdLargePut("scale-reconfigured/");
       baseConfig.backup.s3[0]!.prefix = stalled.prefix;
       writeFileSync(join(dataDir, "config.json"), JSON.stringify(baseConfig) + "\n");
-      await until("S3 starts listing the updated prefix", () => stalled.arrived, 5_000);
+      await until("S3 receives the large PUT under the updated prefix", () => stalled.bytes >= S3_STOP_FILE_BYTES, 5_000);
       const stoppingAt = performance.now();
       // Let the launcher send its normal stop command. Killing its process group
       // also signals the exporter before the station can close it.
       assert.ok(station.lc.kill("SIGTERM"));
-      await until("S3 closes its stalled request on stop", () => stalled.closed, 1_000);
-      const cancelledMs = (performance.now() - stoppingAt).toFixed(0);
+      const closedAt = await until("S3 closes its stalled PUT on stop", () => stalled.closedAt, 1_000);
+      const cancelledMs = closedAt - stoppingAt;
+      assert.ok(cancelledMs < 100, `stalled S3 PUT took ${cancelledMs.toFixed(1)}ms to cancel`);
       await until("launcher finishes exporter and mesh teardown", () => station.lc.exitCode !== null || station.lc.signalCode !== null, 6_000);
       assert.equal(station.lc.exitCode, 0, station.stderr());
-      process.stderr.write(`[scale-gate] pion: S3 request cancelled after ${cancelledMs}ms, launcher exited after ${(performance.now() - stoppingAt).toFixed(0)}ms\n`);
+      process.stderr.write(`[scale-gate] pion: S3 PUT of ${stalled.bytes} bytes cancelled after ${cancelledMs.toFixed(1)}ms, launcher exited after ${(performance.now() - stoppingAt).toFixed(0)}ms\n`);
       await stopChild(station.lc, dataDir);
     } else {
       await stopChild(station.lc, dataDir);
@@ -1215,7 +1229,7 @@ function assertReplicaUpload(m: ScaleMetrics): void {
 /// again. Node's `S3Place.held` takes a listed file as held only when a verified head names it, so chunks sent
 /// before the first whole head (behind a `partial` one) go again after a restart: reported, not held to this.
 function assertRestartSendsNothingHeld(m: ScaleMetrics): void {
-  if (m.s3_put_files_observed < SCALE_CHUNKS) {
+  if (m.s3_put_files_observed < SCALE_CHUNKS + 1) {
     assert.ok(m.restart_s3_put_files > 0, `${m.engine}: a restarted station goes on sending what the bucket lacks`);
   }
   assert.equal(m.restart_dup_put_files, 0, `${m.engine}: restart re-PUT ${m.restart_dup_put_files} files/ keys the bucket held`);

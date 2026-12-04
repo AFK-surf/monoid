@@ -374,7 +374,6 @@ pub fn read_backup_config(raw_config : base_codec::Json) -> NormalizedBackupConf
     Some(base_codec::Json::Arr(xs)) => {
       let seen : Map[String, Bool] = Map::new()
       for i in 0..<xs.length() {
-        if base_codec::json_get(xs[i], "enabled") is Some(base_codec::Json::Bool(false)) { continue }
         match normalize_s3_target(xs[i], i) {
           Ok(t) =>
           match seen.get(t.id) {
