@@ -282,7 +282,9 @@ win() {
   # (signed in a directory of this run's own: two runs on one MBUI_CACHE, of either core, never write over each other)
   local sig
   sig=$(mktemp -d "$C/$part-sig.XXXXXX")
-  trap "rm -rf '$sig'" EXIT
+  local cleanup
+  printf -v cleanup 'rm -rf -- %q' "$sig"
+  trap "$cleanup" EXIT
   rm -rf "$RELEASE_DIR/$part" && mkdir -p "$RELEASE_DIR/$part/win"
   name=win/stillfail-mbui-$n-$arch-win.exe
   exe=$sig/$(basename "$name")
@@ -323,7 +325,9 @@ linux() {
   # (staged in a directory of this run's own: two runs on one MBUI_CACHE, of either core, never write over each other)
   local stage_root
   stage_root=$(mktemp -d "$C/linux-stage.XXXXXX")
-  trap "rm -rf '$stage_root'" EXIT
+  local cleanup
+  printf -v cleanup 'rm -rf -- %q' "$stage_root"
+  trap "$cleanup" EXIT
   stage=$stage_root/still.fail-mbui
   mkdir -p "$stage"
   cp "$exe" "$stage/stillfail"

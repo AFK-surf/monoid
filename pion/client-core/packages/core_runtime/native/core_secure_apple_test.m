@@ -518,6 +518,27 @@ static void keychain_migration(NSString *root) {
 }
 #pragma clang diagnostic pop
 
+// kept.read: a range read back off the core's thread; one past CA_KEPT_MOST refused at once, nothing read.
+static void kept_read_most(NSString *root) {
+  open_dir(root);
+  NSString *file = [root stringByAppendingPathComponent:@"saved.bin"];
+  [[NSData dataWithBytes:"0123456789" length:10] writeToFile:file atomically:YES];
+  const char *at = file.fileSystemRepresentation;
+  pion_core_kept_read(70, at, (int64_t)strlen(at), 2, 6);
+  dispatch_semaphore_wait(woken, dispatch_time(DISPATCH_TIME_NOW, 3 * NSEC_PER_SEC));
+  dispatch_semaphore_signal(woken);
+  taken t = take_one(70);
+  CHECK(t.kind == 1 && [t.bytes isEqualToData:[NSData dataWithBytes:"2345" length:4]], "kept.read 2..6: %d %s", t.kind, t.text.UTF8String);
+  pion_core_kept_read(71, at, (int64_t)strlen(at), 0, CA_KEPT_MOST + 1);
+  t = take_one(71);
+  CHECK(t.kind == 2 && [t.text containsString:@"kept.read"], "past CA_KEPT_MOST refused: %d %s", t.kind, t.text.UTF8String);
+  pion_core_kept_read(72, at, (int64_t)strlen(at), 5, 5 + CA_KEPT_MOST);
+  dispatch_semaphore_wait(woken, dispatch_time(DISPATCH_TIME_NOW, 3 * NSEC_PER_SEC));
+  dispatch_semaphore_signal(woken);
+  t = take_one(72);
+  CHECK(t.kind == 1 && t.bytes.length == 5, "CA_KEPT_MOST itself read: %d %lu", t.kind, (unsigned long)t.bytes.length);
+}
+
 int main(void) {
   woken = dispatch_semaphore_create(0);
   @autoreleasepool {
@@ -528,6 +549,7 @@ int main(void) {
     reopened_meanwhile(root);
     sealed_errors(root);
     unreadable_files(root);
+    kept_read_most(root);
     const char *kc = getenv("CORE_SECURE_TEST_KEYCHAIN");
     if (kc && strcmp(kc, "1") == 0) keychain_migration(root);
     else printf("keychain electron_sealed migration: not run (CORE_SECURE_TEST_KEYCHAIN=1 runs it)\n");

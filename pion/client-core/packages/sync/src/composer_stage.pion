@@ -79,9 +79,11 @@ fn ref_moded(r : ComposerRef, mode : String) -> ComposerRef {
   ComposerRef::{ station: r.station, station_name: r.station_name, path: r.path, dir: r.dir, mode, drive: r.drive }
 }
 
-/// `composer.mode` to a file: a file dragged in from a station's drive goes up (its station copies it); one with no
-/// drive location said (its bytes would come of the page) is refused as before.
-fn ComposerManager::mode_file(self : ComposerManager, key : String, id : String) -> Result[Int, String] {
+/// `composer.mode` to a file: a file dragged in from a station's drive goes up (its station copies it); one whose content
+/// came with it (`held`: `#held`) goes up of that, too big said so; one with neither, whose bytes this core never held
+/// (a path's), says on its card that it has nothing to send (`upload_missing`, `mode`'s `!held`); a folder with none
+/// stays a path.
+fn ComposerManager::mode_file(self : ComposerManager, key : String, id : String, lang : String = "zh", held : Bool = false) -> Result[Int, String] {
   let s = self.state_for(key)
   let mut updated = false
   for i in 0..<s.files.length() {
@@ -95,7 +97,19 @@ fn ComposerManager::mode_file(self : ComposerManager, key : String, id : String)
           return Ok(s.version)
         }
         if r.drive.is_none() {
-          return Err("station file upload (mode=file) is not yet wired in Pion core")
+          if r.dir {
+            return Ok(s.version)
+          }
+          let error = if !held {
+            Some(i18n::tr(lang, "core-misc.composer.upload_missing", [("name", f.name)]))
+          } else if f.size > COMPOSER_MAX_FILE_BYTES {
+            Some(i18n::tr(lang, "core-misc.composer.too_big"))
+          } else {
+            None
+          }
+          s.files[i] = file_with_ref(f, ref_moded(r, "file"), None, f.done, error)
+          updated = true
+          continue
         }
         s.files[i] = file_with_ref(f, ref_moded(r, "file"), None, f.done, None)
         updated = true
@@ -173,7 +187,7 @@ fn ClientCore::composer_stage(self : ClientCore, st : String, f : ComposerFile, 
   let id = f.id
   self.composer_uploads.turn += 1
   let turn = self.composer_uploads.turn
-  let upload = ComposerUpload::{ station: st, name: f.name, size: f.size, bytes: None, turn, done: None, error: None, waiters: [] }
+  let upload = ComposerUpload::{ station: st, name: f.name, size: f.size, source: None, turn, done: None, error: None, waiters: [] }
   self.composer_uploads.uploads.set(id, upload)
   let epoch = self.account_epoch
   // (staged again since, or let go of: what this one does says nothing of the file)
@@ -457,7 +471,7 @@ fn ClientCore::composer_remote_step(self : ClientCore, r : RemoteRead) -> Unit {
     return
   }
   if r.at >= r.size {
-    let up = self.composer_upload(r.st, r.id, r.name, join_pieces(r.pieces))
+    let up = self.composer_upload(r.st, r.id, r.name, upload_source_of(join_pieces(r.pieces)))
     // (who waited on the read waits on what went up)
     let waiting = r.upload.waiters.copy()
     r.upload.waiters.clear()

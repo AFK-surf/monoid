@@ -1,6 +1,7 @@
 // A station's logins as `machine-logins.ts` and `topics.ts` `#logins` show them, through their shapes.
 
 import "base_codec"
+import "i18n"
 
 fn mlt_must(cond : Bool, msg : String) -> Unit {
   if !cond {
@@ -105,7 +106,7 @@ test "machine logins: under way first, then ended newest first; ended ones a row
     ),
   )
   mlt_must(held.logins.length() == 5, "objects alone kept")
-  let v = machine_logins_value("zh", held, "w/st1", "willow", true, MLT_NOW, 480)
+  let v = machine_logins_value("zh", held, "w/st1", "willow", true, MLT_NOW, 480, false, mlt_no_relay)
   mlt_must(mlt_f(v, "supported") == "true" && mlt_f(v, "loaded") == "true" && mlt_f(v, "canLogin") == "true" && mlt_f(v, "canRelay") == "false", "the list: " + base_codec::json_stringify(v))
   let ls = mlt_list(v, "logins")
   let ids : Array[String] = []
@@ -118,14 +119,14 @@ test "machine logins: under way first, then ended newest first; ended ones a row
   mlt_must(mlt_f(tools[0], "summaryText") == "\"没有登录成功过 · 最近一次已取消 · 1/1 08:00\"" && mlt_f(tools[0], "failed") == "false" && mlt_f(tools[0], "chatTitle") == "\"Deploy\"", "none went through: " + base_codec::json_stringify(tools[0]))
   mlt_must(mlt_f(tools[1], "summaryText") == "\"Lin 登录 · 1/1 08:00\"" && mlt_f(tools[1], "mark") == "\"github\"" && mlt_f(tools[1], "countText") == "\"2 次\"", "its success: " + base_codec::json_stringify(tools[1]))
   mlt_must(mlt_f(tools[0], "mark") == "\"azure\"" && mlt_list(tools[1], "tries").length() == 2, "its mark and tries: " + base_codec::json_stringify(tools[1]))
-  let en = machine_logins_value("en", logins_put_list(mlt_j("{\"logins\":[{\"id\":\"a\",\"name\":\"zzz\",\"state\":\"failed\",\"endedAt\":2}]}")), "w/st1", "willow", false, MLT_NOW, 0)
+  let en = machine_logins_value("en", logins_put_list(mlt_j("{\"logins\":[{\"id\":\"a\",\"name\":\"zzz\",\"state\":\"failed\",\"endedAt\":2}]}")), "w/st1", "willow", false, MLT_NOW, 0, false, mlt_no_relay)
   let t = mlt_list(en, "tools")[0]
   mlt_must(mlt_f(t, "countText") == "\"1 try\"" && mlt_f(t, "failed") == "true" && mlt_f(t, "mark") == "absent" && mlt_f(en, "canLogin") == "false", "one try, in red, no mark: " + base_codec::json_stringify(en))
-  let old = machine_logins_value("zh", LoginsHeld::{ supported: Some(false), logins: [] }, "w/st1", "willow", true, MLT_NOW, 0)
+  let old = machine_logins_value("zh", LoginsHeld::{ supported: Some(false), logins: [] }, "w/st1", "willow", true, MLT_NOW, 0, false, mlt_no_relay)
   mlt_must(mlt_f(old, "supported") == "false" && mlt_f(old, "loaded") == "true", "a station from before: " + base_codec::json_stringify(old))
-  let none = machine_logins_value("zh", LoginsHeld::{ supported: None, logins: [] }, "w/st1", "willow", true, MLT_NOW, 0)
+  let none = machine_logins_value("zh", LoginsHeld::{ supported: None, logins: [] }, "w/st1", "willow", true, MLT_NOW, 0, false, mlt_no_relay)
   mlt_must(mlt_f(none, "supported") == "true" && mlt_f(none, "loaded") == "false", "never read: " + base_codec::json_stringify(none))
-  mlt_must(machine_login_value("zh", held, "d", "w/st1", "willow", MLT_NOW, 0).is_some() && machine_login_value("zh", held, "zz", "w/st1", "willow", MLT_NOW, 0).is_none(), "one by its id")
+  mlt_must(machine_login_value("zh", held, "d", "w/st1", "willow", MLT_NOW, 0, mlt_no_relay).is_some() && machine_login_value("zh", held, "zz", "w/st1", "willow", MLT_NOW, 0, mlt_no_relay).is_none(), "one by its id")
 }
 
 test "machine logins: one told in place or first, a screen's rows put over what was held, all of it when full" {
@@ -144,4 +145,38 @@ test "machine logins: one told in place or first, a screen's rows put over what 
   let (_, s3) = mlt_some(logins_put_screen(Some(s2), mlt_j("{\"id\":\"l1\",\"full\":true,\"rows\":{\"0\":\"new\"}}")))
   mlt_must(base_codec::json_stringify(mlt_list(s3, "rows")[0]) == "\"new\"" && mlt_list(s3, "rows").length() == 1, "all of it: " + base_codec::json_stringify(s3))
   mlt_must(logins_put_screen(None, mlt_j("{\"rows\":{}}")).is_none(), "a screen of no login")
+}
+
+fn mlt_said(v : base_codec::Json, k : String) -> String {
+  match ml_get(v, k) {
+    Some(x) => base_codec::json_stringify(x)
+    None => "absent"
+  }
+}
+
+fn mlt_found(v : Option[base_codec::Json]) -> base_codec::Json {
+  match v {
+    Some(x) => x
+    None => panic("none")
+  }
+}
+
+fn mlt_no_relay(_ : String) -> (Bool, Option[String]) {
+  (false, None)
+}
+
+test "a login this device listens for, and one it could not (loginShown's listening and relayText)" {
+  let held = logins_put_list(mlt_j("{\"logins\":[{\"id\":\"a\",\"name\":\"gcloud\",\"state\":\"browser\",\"step\":\"loopback\",\"callback\":{\"port\":8085,\"state\":\"S\"},\"startedAt\":2},{\"id\":\"b\",\"name\":\"az\",\"state\":\"browser\",\"step\":\"loopback\",\"startedAt\":1}]}"))
+  let relay = fn(id : String) -> (Bool, Option[String]) { if id == "a" { (true, Some("taken")) } else { (false, Some("本机 8085 端口被占用")) } }
+  let v = machine_logins_value("zh", held, "w/st1", "willow", true, MLT_NOW, 480, true, relay)
+  mlt_must(mlt_said(v, "canRelay") == "true", "canRelay said")
+  let a = mlt_found(machine_login_value("zh", held, "a", "w/st1", "willow", MLT_NOW, 480, relay))
+  mlt_must(mlt_said(a, "listening") == "true", "listening")
+  mlt_must(mlt_said(a, "relayText") == "absent", "no relayText while listening")
+  mlt_must(ml_str(ml_get(a, "statusText")) == Some(i18n::tr("zh", "core-logic.machineLogin.comingBack")), "coming back said")
+  let b = mlt_found(machine_login_value("zh", held, "b", "w/st1", "willow", MLT_NOW, 480, relay))
+  mlt_must(mlt_said(b, "listening") == "false", "not listening")
+  mlt_must(ml_str(ml_get(b, "relayText")) == Some("本机 8085 端口被占用"), "why it could not")
+  let off = machine_logins_value("zh", held, "w/st1", "willow", true, MLT_NOW, 480, false, mlt_no_relay)
+  mlt_must(mlt_said(off, "canRelay") == "false", "no relay where none listens")
 }

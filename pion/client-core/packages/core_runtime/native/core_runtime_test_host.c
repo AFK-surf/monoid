@@ -6,9 +6,14 @@
 // - `<dir>/accounts`: one in-memory file (`pion_rt_test_accounts_*` to set and read it);
 // - `secure.*`: one value kept (`pion_rt_test_secure_keep`), every other get answered `{"none":true}`, each set `{}`,
 //   answered on the next `pion_core_secure_take` as `core_secure.h` frames them;
-// - the clock: `pion_rt_test_set_now_ms`.
+// - the clock: `pion_rt_test_set_now_ms`;
+// - `kept.read`: the file read as it is on the disk; `picked.*`: one file held in memory (`pion_rt_test_picked_put`),
+//   its reads and releases counted; `listen.*`: listeners in memory, on only once `pion_rt_test_listen_on` says so
+//   (none listening: `canRelay` false), a request put to one by `pion_rt_test_listen_request` and what it was answered
+//   read back by `pion_rt_test_listen_answered`.
 
 #include <stdint.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -322,4 +327,243 @@ void pion_core_secure_free(uint8_t *p, int64_t len) {
 
 int32_t pion_core_secure_test_asked(void) {
     return 0;
+}
+
+// ── `kept.read`, `picked.*`, `listen.*` (core_app_calls.h's calls) ──
+
+void pion_core_kept_read(int64_t id, const char *at, int64_t at_len, int64_t start, int64_t end) {
+    if (at == NULL || at_len <= 0 || start < 0 || end < start) {
+        secure_answer_bytes(id, "kept.read: at, start and end", NULL, 0);
+        g_secure_tail->frame[8] = 2;
+        return;
+    }
+    char path[1024];
+    if (at_len >= (int64_t)sizeof(path)) {
+        secure_answer(id, "{\"none\":true}");
+        return;
+    }
+    memcpy(path, at, (size_t)at_len);
+    path[at_len] = '\0';
+    FILE *f = fopen(path, "rb");
+    if (f == NULL || fseek(f, (long)start, SEEK_SET) != 0) {
+        if (f != NULL) {
+            fclose(f);
+        }
+        secure_answer(id, "{\"none\":true}");
+        return;
+    }
+    size_t want = (size_t)(end - start);
+    uint8_t *buf = (uint8_t *)malloc(want ? want : 1);
+    if (buf == NULL) {
+        abort();
+    }
+    size_t got = fread(buf, 1, want, f);
+    fclose(f);
+    secure_answer_bytes(id, "{}", buf, (int64_t)got);
+    free(buf);
+}
+
+static uint8_t *g_picked = NULL;
+static int64_t g_picked_len = 0;
+static int32_t g_picked_file = -1;
+static int32_t g_picked_reads = 0;
+static int32_t g_picked_released = 0;
+
+void pion_rt_test_picked_put(int32_t file, const uint8_t *bytes, int64_t len) {
+    free(g_picked);
+    g_picked = (uint8_t *)malloc(len > 0 ? (size_t)len : 1);
+    if (g_picked == NULL) {
+        abort();
+    }
+    if (len > 0) {
+        memcpy(g_picked, bytes, (size_t)len);
+    }
+    g_picked_len = len;
+    g_picked_file = file;
+    g_picked_reads = 0;
+    g_picked_released = 0;
+}
+
+int32_t pion_rt_test_picked_reads(void) {
+    return g_picked_reads;
+}
+
+int32_t pion_rt_test_picked_released(void) {
+    return g_picked_released;
+}
+
+static void app_error(int64_t id, const char *why) {
+    secure_answer_bytes(id, why, NULL, 0);
+    g_secure_tail->frame[8] = 2;
+}
+
+void pion_core_picked_read(int64_t id, int32_t file, int64_t start, int64_t end) {
+    g_picked_reads++;
+    if (file != g_picked_file || start < 0 || end < start || end > g_picked_len) {
+        app_error(id, "picked.read: not readable");
+        return;
+    }
+    static const uint8_t none = 0;
+    secure_answer_bytes(id, "{}", end > start ? g_picked + start : &none, end - start);
+}
+
+void pion_core_picked_hash(int64_t id, int32_t file) {
+    (void)file;
+    app_error(id, "picked.hash: not readable");
+}
+
+void pion_core_picked_release(int64_t id, int32_t file) {
+    if (file == g_picked_file) {
+        g_picked_released++;
+    }
+    secure_answer(id, "{}");
+}
+
+static int32_t g_listen_on = 0;
+static int32_t g_listen_lids = 0;
+static int32_t g_listen_open_count = 0;
+static int32_t g_listen_refuse_port = -1;
+// each listener: whether it is open, a listen.next waiting (its id, 0 none) and a request kept for one
+static int32_t g_listen_open[16];
+static int64_t g_listen_waiting[16];
+static char *g_listen_kept[16];
+static char *g_listen_answered = NULL;
+
+void pion_rt_test_listen_on(int32_t on, int32_t refuse_port) {
+    g_listen_on = on;
+    g_listen_refuse_port = refuse_port;
+}
+
+int32_t pion_rt_test_listen_count(void) {
+    return g_listen_open_count;
+}
+
+int32_t pion_core_listen_can(void) {
+    return g_listen_on;
+}
+
+void pion_core_listen_open(int64_t id, const char *host, int64_t host_len, int32_t port) {
+    (void)host;
+    (void)host_len;
+    if (!g_listen_on) {
+        app_error(id, "unsupported");
+        return;
+    }
+    if (port == g_listen_refuse_port || g_listen_lids >= 15) {
+        app_error(id, "Address already in use");
+        return;
+    }
+    int32_t lid = ++g_listen_lids;
+    g_listen_open[lid] = 1;
+    g_listen_open_count++;
+    char json[64];
+    snprintf(json, sizeof json, "{\"id\":%d,\"port\":%d}", lid, port);
+    secure_answer(id, json);
+}
+
+// Request `json` (its body none) put to listener `lid`: to its listen.next waiting, else kept for the next.
+void pion_rt_test_listen_request(int32_t lid, const char *json, int64_t len) {
+    if (lid <= 0 || lid >= 16 || !g_listen_open[lid]) {
+        return;
+    }
+    char *j = (char *)malloc((size_t)len + 1);
+    if (j == NULL) {
+        abort();
+    }
+    memcpy(j, json, (size_t)len);
+    j[len] = '\0';
+    if (g_listen_waiting[lid] != 0) {
+        static const uint8_t none = 0;
+        secure_answer_bytes(g_listen_waiting[lid], j, &none, 0);
+        g_listen_waiting[lid] = 0;
+        free(j);
+        return;
+    }
+    free(g_listen_kept[lid]);
+    g_listen_kept[lid] = j;
+}
+
+void pion_core_listen_next(int64_t id, int32_t lid) {
+    if (lid <= 0 || lid >= 16 || !g_listen_open[lid]) {
+        secure_answer(id, "{\"end\":true}");
+        return;
+    }
+    if (g_listen_kept[lid] != NULL) {
+        static const uint8_t none = 0;
+        secure_answer_bytes(id, g_listen_kept[lid], &none, 0);
+        free(g_listen_kept[lid]);
+        g_listen_kept[lid] = NULL;
+        return;
+    }
+    g_listen_waiting[lid] = id;
+}
+
+void pion_core_listen_respond(int64_t id, int32_t lid, int64_t request, int32_t status, const char *heads, int64_t heads_len,
+                              const uint8_t *body, int64_t body_len) {
+    // "<lid> <request> <status>|<name>=<value>;…|<body>"
+    size_t cap = 96 + (size_t)(heads_len > 0 ? heads_len : 0) + (size_t)(body_len > 0 ? body_len : 0);
+    char *out = (char *)malloc(cap);
+    if (out == NULL) {
+        abort();
+    }
+    int at = snprintf(out, cap, "%d %lld %d|", lid, (long long)request, status);
+    for (int64_t i = 0; i < heads_len; i++) {
+        char c = heads[i];
+        out[at++] = c == '\0' ? ';' : c;
+    }
+    out[at++] = '|';
+    for (int64_t i = 0; i < body_len; i++) {
+        out[at++] = (char)body[i];
+    }
+    out[at] = '\0';
+    free(g_listen_answered);
+    g_listen_answered = out;
+    secure_answer(id, "{}");
+}
+
+// What the last request was answered (see pion_core_listen_respond), "" none; its length in `*len`.
+const char *pion_rt_test_listen_answered(int64_t *len) {
+    *len = g_listen_answered != NULL ? (int64_t)strlen(g_listen_answered) : 0;
+    return g_listen_answered != NULL ? g_listen_answered : "";
+}
+
+void pion_core_listen_close(int64_t id, int32_t lid) {
+    if (lid > 0 && lid < 16 && g_listen_open[lid]) {
+        g_listen_open[lid] = 0;
+        g_listen_open_count--;
+        if (g_listen_waiting[lid] != 0) {
+            secure_answer(g_listen_waiting[lid], "{\"end\":true}");
+            g_listen_waiting[lid] = 0;
+        }
+    }
+    secure_answer(id, "{}");
+}
+
+void pion_core_listen_close_all(void) {}
+
+// A file written whole at `path` (for `kept.read`'s tests); 1 once written.
+int32_t pion_rt_test_file_put(const char *path, int64_t path_len, const uint8_t *bytes, int64_t len) {
+    char p[1024];
+    if (path_len <= 0 || path_len >= (int64_t)sizeof(p)) {
+        return 0;
+    }
+    memcpy(p, path, (size_t)path_len);
+    p[path_len] = '\0';
+    FILE *f = fopen(p, "wb");
+    if (f == NULL) {
+        return 0;
+    }
+    size_t n = len > 0 ? fwrite(bytes, 1, (size_t)len, f) : 0;
+    fclose(f);
+    return n == (size_t)(len > 0 ? len : 0) ? 1 : 0;
+}
+
+int32_t pion_rt_test_file_gone(const char *path, int64_t path_len) {
+    char p[1024];
+    if (path_len <= 0 || path_len >= (int64_t)sizeof(p)) {
+        return 0;
+    }
+    memcpy(p, path, (size_t)path_len);
+    p[path_len] = '\0';
+    return remove(p) == 0 ? 1 : 0;
 }

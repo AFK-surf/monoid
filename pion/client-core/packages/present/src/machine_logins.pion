@@ -2,8 +2,8 @@
 // `client/core-ts/src/station/machine-logins.ts` (`putList`, `putLogin`, `putScreen`, `when`, `loginShown`,
 // `endedText`, `toolMark`, `toolsShown`) and `client/core-ts/src/station/topics.ts` `#logins`' list, put through
 // `MachineLoginsView` and `MachineLoginShown` as the TypeScript core's output puts every topic's value through its
-// shape. Made only of what it is given. This core takes no loopback callback (`canRelay` false): a login is never
-// `listening` here, and no relay was ever refused here.
+// shape. Made only of what it is given: whether this device listens for a login's callback (`canRelay`), takes one now
+// (`listening`) and why it could not the last time it was opened here (`relayText`), `sync`'s `cc_login_relay.pion`.
 
 import "base_codec"
 import "i18n"
@@ -331,8 +331,18 @@ fn js_lines_n(s : String) -> Array[String] {
   out
 }
 
-/// A login as the panel and the card show it (`loginShown`), never listening and never refused here.
-pub fn login_shown(lang : String, l : base_codec::Json, station : String, station_name : String, now : Int64, offset_min : Int) -> base_codec::Json {
+/// A login as the panel and the card show it (`loginShown`): `listening`, this device takes its callback now;
+/// `refused`, why it could not the last time it was opened here.
+pub fn login_shown(
+  lang : String,
+  l : base_codec::Json,
+  station : String,
+  station_name : String,
+  now : Int64,
+  offset_min : Int,
+  listening : Bool = false,
+  refused : Option[String] = None,
+) -> base_codec::Json {
   let state = ml_str(ml_get(l, "state")).unwrap_or("starting")
   let step = ml_str(ml_get(l, "step"))
   let active = match ml_get(l, "endedAt") {
@@ -349,7 +359,6 @@ pub fn login_shown(lang : String, l : base_codec::Json, station : String, statio
   // A page to open that is not one to open here (a login command's own page on the station's loopback, rclone's start
   // page, or an http one): only the station's browser opens it; with none, the person is told what to ask for instead.
   let station_only = active && step == Some("open") && ml_str(ml_get(l, "url")).is_some() && url.is_none()
-  let listening = false
   let status_text = if !active {
     if state == "done" {
       i18n::tr(lang, "core-logic.machineLogin.done")
@@ -367,7 +376,11 @@ pub fn login_shown(lang : String, l : base_codec::Json, station : String, statio
   } else if step == Some("device") && code.is_some() {
     i18n::tr(lang, "core-logic.machineLogin.code", [("code", code.unwrap_or(""))])
   } else if step == Some("loopback") {
-    i18n::tr(lang, "core-logic.machineLogin.openBrowser")
+    if listening {
+      i18n::tr(lang, "core-logic.machineLogin.comingBack")
+    } else {
+      i18n::tr(lang, "core-logic.machineLogin.openBrowser")
+    }
   } else if step == Some("open") {
     if paste {
       i18n::tr(lang, "core-logic.machineLogin.paste")
@@ -474,6 +487,10 @@ pub fn login_shown(lang : String, l : base_codec::Json, station : String, statio
   f.push(("listening", base_codec::json_bool(listening && active)))
   if ml_true(ml_get(l, "byCode")) && active && step == Some("loopback") {
     f.push(("byCode", base_codec::json_bool(true)))
+  }
+  match refused {
+    Some(why) => if active && !listening && step == Some("loopback") { f.push(("relayText", base_codec::json_str(why))) }
+    None => ()
   }
   f.push(("statusText", base_codec::json_str(status_text)))
   match ml_str(ml_get(l, "error")) {
@@ -630,8 +647,18 @@ pub fn tools_shown(lang : String, ended : Array[(base_codec::Json, base_codec::J
   out
 }
 
+/// A login's id as `loginShown` says it (`String(l.id)`).
+fn ml_id_of(l : base_codec::Json) -> String {
+  match ml_get(l, "id") {
+    Some(base_codec::Json::Str(s)) => s
+    Some(base_codec::Json::Num(_, r)) => r
+    _ => "undefined"
+  }
+}
+
 /// The `machineLogins` topic's value (`#logins`' list), shaped as `MachineLoginsView`: under way first, then those
-/// ended, newest first, each as shown; `can_login`: the viewer is no read-only member.
+/// ended, newest first, each as shown; `can_login`: the viewer is no read-only member; `can_relay`: this device listens
+/// for a login's callback; `relay`: of a login's id, whether it listens for it now and why it could not before.
 pub fn machine_logins_value(
   lang : String,
   held : LoginsHeld,
@@ -640,6 +667,8 @@ pub fn machine_logins_value(
   can_login : Bool,
   now : Int64,
   offset_min : Int,
+  can_relay : Bool,
+  relay : (String) -> (Bool, Option[String]),
 ) -> base_codec::Json {
   let sorted : Array[base_codec::Json] = []
   for i in 0..<held.logins.length() {
@@ -665,7 +694,8 @@ pub fn machine_logins_value(
   let all : Array[base_codec::Json] = []
   let ended : Array[(base_codec::Json, base_codec::Json)] = []
   for i in 0..<sorted.length() {
-    let shown = as_shaped("MachineLoginShown", login_shown(lang, sorted[i], station, station_name, now, offset_min))
+    let (listening, refused) = relay(ml_id_of(sorted[i]))
+    let shown = as_shaped("MachineLoginShown", login_shown(lang, sorted[i], station, station_name, now, offset_min, listening=listening, refused=refused))
     all.push(shown)
     if !ml_true(ml_get(shown, "active")) {
       ended.push((sorted[i], shown))
@@ -677,7 +707,7 @@ pub fn machine_logins_value(
       ("supported", base_codec::json_bool(match held.supported { Some(false) => false; _ => true })),
       ("loaded", base_codec::json_bool(held.supported.is_some())),
       ("canLogin", base_codec::json_bool(can_login)),
-      ("canRelay", base_codec::json_bool(false)),
+      ("canRelay", base_codec::json_bool(can_relay)),
       ("logins", base_codec::json_arr(all)),
       ("tools", base_codec::json_arr(tools_shown(lang, ended))),
     ]),
@@ -685,10 +715,20 @@ pub fn machine_logins_value(
 }
 
 /// The `machineLogin` topic's value: the login `id` as shown, shaped as `MachineLoginShown`; none where not held.
-pub fn machine_login_value(lang : String, held : LoginsHeld, id : String, station : String, station_name : String, now : Int64, offset_min : Int) -> Option[base_codec::Json] {
+pub fn machine_login_value(
+  lang : String,
+  held : LoginsHeld,
+  id : String,
+  station : String,
+  station_name : String,
+  now : Int64,
+  offset_min : Int,
+  relay : (String) -> (Bool, Option[String]),
+) -> Option[base_codec::Json] {
   for i in 0..<held.logins.length() {
     if ml_str(ml_get(held.logins[i], "id")) == Some(id) {
-      return Some(as_shaped("MachineLoginShown", login_shown(lang, held.logins[i], station, station_name, now, offset_min)))
+      let (listening, refused) = relay(id)
+      return Some(as_shaped("MachineLoginShown", login_shown(lang, held.logins[i], station, station_name, now, offset_min, listening=listening, refused=refused)))
     }
   }
   None

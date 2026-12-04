@@ -461,7 +461,8 @@ fn split_by_char(s : String, sep : Byte) -> Array[String] {
   out
 }
 
-fn query_param(query : String, name : String) -> Option[String] {
+/// `name`'s value in a query or a form posted (`asks.ts` `param`), percent-decoded, `+` a space.
+pub fn query_param(query : String, name : String) -> Option[String] {
   if query.length() == 0 {
     return None
   }

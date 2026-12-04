@@ -6,8 +6,8 @@
 // before answers 404 and has none), read as its stream opens only where a topic showing them is in use or one was
 // shown before it opened, else owed till one is (`views::owed_shown_by`, #9935); told as they change. A login's
 // terminal is told by its stream while its screen is shown (`login=` asked of the stream), held in memory alone. A
-// list that could not be read says why on its topics while nothing is held. Not here: the loopback relay (`Relays`),
-// which needs a host that listens on this device; and what is held kept on the disk across a restart (memory.ts).
+// list that could not be read says why on its topics while nothing is held. The loopback relay (`Relays`) is
+// `cc_login_relay.pion`'s. Not here: what is held kept on the disk across a restart (memory.ts).
 
 import "base_codec"
 import "i18n"
@@ -202,6 +202,8 @@ fn ClientCore::put_machine_login(self : ClientCore, st : String, login : base_co
       // (the latest word: a read begun before it lands for nothing)
       let _ = self.ml_next_seq(st)
       self.machine_logins.said.set(st, LoginsSaid::{ held: next, gen: self.station_gen(st) })
+      // (ended: its relay stops, `putMachineLogin`)
+      self.relay_login_put(st, login)
       self.push_machine_logins(st)
     }
     None => ()
@@ -418,7 +420,7 @@ fn ClientCore::evaluate_machine_logins_topic(self : ClientCore, id : Int64, topi
   let name = self.station_display_name(st)
   let now = self.rt.now()
   if topic.name == "machineLogin" {
-    return match present::machine_login_value(self.lang, held, topic_text(topic, "id"), st, name, now, self.utc_offset_min) {
+    return match present::machine_login_value(self.lang, held, topic_text(topic, "id"), st, name, now, self.utc_offset_min, fn(i : String) -> (Bool, Option[String]) { self.relay_said(st, i) }) {
       Some(v) => Some(protocol::CoreEvent::Value(id, v, None))
       None =>
       if held.supported.is_none() {
@@ -429,6 +431,6 @@ fn ClientCore::evaluate_machine_logins_topic(self : ClientCore, id : Int64, topi
     }
   }
   // (never read and coming: `loaded` false, made again as they come)
-  let value = present::machine_logins_value(self.lang, held, st, name, self.machine_logins_can_login(st), now, self.utc_offset_min)
+  let value = present::machine_logins_value(self.lang, held, st, name, self.machine_logins_can_login(st), now, self.utc_offset_min, self.relay_can(), fn(i : String) -> (Bool, Option[String]) { self.relay_said(st, i) })
   Some(protocol::CoreEvent::Value(id, value, None))
 }

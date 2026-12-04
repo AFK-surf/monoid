@@ -3,7 +3,10 @@
 
 import "base_codec"
 import "effect"
+import "i18n"
 import "store"
+import "protocol"
+import "views"
 
 /// A station that keeps what each request sent, answered by the test.
 struct CarryStation {
@@ -236,7 +239,7 @@ test "B1a board.drafts: what the prefs kept taken in once as the person's; a sta
   bp_must(held.contains("\"met\":[\"st1\"]") && !held.contains("\"owed\":[\"st2\",\"st1\"]"), "from before: met, owed nothing: " + held)
 }
 
-test "B1a board.drafts: a draft's file this device holds put up to its station once it keeps none of it (POST /uploads, then POST /board/files)" {
+test "B1a board.drafts: a draft's file this device holds put up to its station once it keeps none of it (POST /uploads/parts, then POST /board/files)" {
   let rt = effect::Runtime::new()
   let st = CarryStation::new()
   let core = bp_core(rt, st)
@@ -257,8 +260,9 @@ test "B1a board.drafts: a draft's file this device holds put up to its station o
   st.answer("PUT /board/drafts", 200, "{\"drafts\":[],\"files\":[]}")
   let _ = rt.run_ready()
   let ups = st.seen.length()
-  bp_must(ups > before && st.seen[ups - 1] == "POST /uploads?name=a.png" && st.bodies[ups - 1] == "PIC", "its bytes put up: " + st.seen.join(" | "))
-  st.answer("POST /uploads?name=a.png", 200, "{\"path\":\"/srv/uploads/a.png\",\"name\":\"a.png\",\"size\":3}")
+  let part = st.seen[ups - 1]
+  bp_must(ups > before && part.starts_with("POST /uploads/parts?") && part.contains("&name=a.png&size=3&offset=0") && st.bodies[ups - 1] == "PIC", "its bytes put up a part at a time: " + st.seen.join(" | "))
+  st.answer(part, 200, "{\"file\":{\"path\":\"/srv/uploads/a.png\",\"name\":\"a.png\",\"size\":3}}")
   let _ = rt.run_ready()
   bp_must(st.seen[st.seen.length() - 1] == "POST /board/files" && st.body_of("POST /board/files") == "{\"draft\":\"d1\",\"file\":\"f1\",\"path\":\"/srv/uploads/a.png\"}", "named to the station: " + st.body_of("POST /board/files"))
   st.answer("POST /board/files", 200, "{\"files\":[\"f1\"]}")
@@ -293,11 +297,11 @@ test "B1a R2 board.drafts: a draft's file read of the device for an account gone
   let line = "{\"id\":9,\"call\":\"composer.add\",\"params\":{\"key\":\"new:" + ws + ":board:d1\",\"station\":\"" + ws + "/st1\",\"files\":[{\"id\":\"f1\",\"name\":\"a.png\",\"size\":3,\"blob\":{\"hostBytes\":[0,3]}}]}}"
   let _ = core.handle_wire(line, bytes=Some("PIC".to_bytes()))
   let _ = rt.run_ready()
-  core.composer_uploads.sources.remove("f1")
   core.note_station_link(ws + "/st1", ConnectionState::Connected)
   let _ = rt.run_ready()
   let _ = bp_call(core, 1, "board.drafts", "{\"workspace\":\"" + ws + "\",\"drafts\":[{\"id\":\"d1\",\"title\":\"x\",\"station\":\"" + ws + "/st1\",\"files\":[{\"id\":\"f1\",\"name\":\"a.png\"}]}]}")
   let _ = rt.run_ready()
+  core.composer_uploads.clear()
   kept.hold_gets = true
   st.answer("GET /board/drafts", 200, "{\"drafts\":[],\"files\":[]}")
   let _ = rt.run_ready()
@@ -312,7 +316,7 @@ test "B1a R2 board.drafts: a draft's file read of the device for an account gone
   }
   kept.held_gets.clear()
   let _ = rt.run_ready()
-  bp_must(!st.seen.contains("POST /uploads?name=a.png"), "nothing put up for an account gone: " + st.seen.join(" | "))
+  bp_must(bp_upload_count(st) == 0 && !st.seen.contains("POST /board/files"), "nothing put up for an account gone: " + st.seen.join(" | "))
   // the account's switch lets go of what was going
   core.board_going.set("f9", true)
   core.clear_account_scoped_runtime_state()
@@ -331,16 +335,17 @@ test "B1a R2 board.drafts: a draft's file read of the device after its workspace
   let line = "{\"id\":9,\"call\":\"composer.add\",\"params\":{\"key\":\"new:" + ws + ":board:d1\",\"station\":\"" + ws + "/st1\",\"files\":[{\"id\":\"f1\",\"name\":\"a.png\",\"size\":3,\"blob\":{\"hostBytes\":[0,3]}}]}}"
   let _ = core.handle_wire(line, bytes=Some("PIC".to_bytes()))
   let _ = rt.run_ready()
-  core.composer_uploads.sources.remove("f1")
   core.note_station_link(ws + "/st1", ConnectionState::Connected)
   let _ = rt.run_ready()
   let _ = bp_call(core, 1, "board.drafts", "{\"workspace\":\"" + ws + "\",\"drafts\":[{\"id\":\"d1\",\"title\":\"x\",\"station\":\"" + ws + "/st1\",\"files\":[{\"id\":\"f1\",\"name\":\"a.png\"}]}]}")
   let _ = rt.run_ready()
+  core.composer_uploads.clear()
   kept.hold_gets = true
   st.answer("GET /board/drafts", 200, "{\"drafts\":[],\"files\":[]}")
   let _ = rt.run_ready()
   st.answer("PUT /board/drafts", 200, "{\"drafts\":[],\"files\":[]}")
   let _ = rt.run_ready()
+  bp_must(kept.held_gets.length() == 1, "first part read in flight")
   let _ = core.auth.bump_workspace(ws)
   kept.hold_gets = false
   for g in kept.held_gets {
@@ -348,5 +353,175 @@ test "B1a R2 board.drafts: a draft's file read of the device after its workspace
   }
   kept.held_gets.clear()
   let _ = rt.run_ready()
-  bp_must(!st.seen.contains("POST /uploads?name=a.png") && core.board_going.get("f1").is_none(), "let go of, nothing put up: " + st.seen.join(" | "))
+  bp_must(bp_upload_count(st) == 0 && !st.seen.contains("POST /board/files") && core.board_going.get("f1").is_none(), "let go of, nothing put up: " + st.seen.join(" | "))
+}
+
+test "B1a board.drafts: a draft's file its host holds put up a part at a time as the station says where it goes on from, never read whole" {
+  let rt = effect::Runtime::new()
+  let st = CarryStation::new()
+  let core = bp_core(rt, st)
+  let ws = OPS_WS
+  let size = views::UPLOAD_PART + 5
+  let held = FakePicked::new(7, size)
+  core.set_picked_host(held.host())
+  let _ = cp_add_held(core, 1, "new:" + ws + ":board:d1", ws + "/st1", "f1", 7, size.to_int64())
+  let _ = rt.run_ready()
+  let _ = bp_call(core, 2, "board.drafts", "{\"workspace\":\"" + ws + "\",\"drafts\":[{\"id\":\"d1\",\"title\":\"\",\"station\":\"" + ws + "/st1\",\"files\":[{\"id\":\"f1\",\"name\":\"f1.mov\"}]}]}")
+  let _ = rt.run_ready()
+  st.answer("GET /board/drafts", 200, "{\"drafts\":[],\"files\":[]}")
+  let _ = rt.run_ready()
+  st.answer("PUT /board/drafts", 200, "{\"drafts\":[],\"files\":[]}")
+  let _ = rt.run_ready()
+  let first = st.seen[st.seen.length() - 1]
+  bp_must(first.starts_with("POST /uploads/parts?") && first.contains("&size=" + size.to_string() + "&offset=0") && st.bodies[st.seen.length() - 1].length() == views::UPLOAD_PART, "its first part: " + st.seen.join(" | "))
+  st.answer(first, 200, "{\"have\":" + views::UPLOAD_PART.to_string() + "}")
+  let _ = rt.run_ready()
+  let second = st.seen[st.seen.length() - 1]
+  bp_must(second.contains("&offset=" + views::UPLOAD_PART.to_string()) && st.bodies[st.seen.length() - 1].length() == 5, "then the rest from what the station has: " + second)
+  st.answer(second, 200, "{\"file\":{\"path\":\"/srv/uploads/f1.mov\"}}")
+  let _ = rt.run_ready()
+  bp_must(st.body_of("POST /board/files").contains("/srv/uploads/f1.mov"), "named to the station: " + st.seen.join(" | "))
+  for r in held.reads {
+    bp_must(r.1 - r.0 <= views::UPLOAD_PART.to_int64(), "never read whole of its host: " + r.0.to_string() + ".." + r.1.to_string())
+  }
+}
+
+fn bp_upload_count(st : CarryStation) -> Int {
+  let mut count = 0
+  for request in st.seen {
+    if request.starts_with("POST /uploads?") || request.starts_with("POST /uploads/parts?") {
+      count += 1
+    }
+  }
+  count
+}
+
+test "R4 cached upload: a missing part prevents both board and composer uploads" {
+  let rt = effect::Runtime::new()
+  let st = CarryStation::new()
+  let core = bp_core(rt, st)
+  let kept = KeptSim::new(rt)
+  core.drive_kept = kept.drive_kept(rt)
+  let ws = OPS_WS
+  let address = ws + "/st1"
+  let size = 3L * views::UPLOAD_PART.to_int64()
+  let held = FakePicked::new(7, size.to_int())
+  core.set_picked_host(held.host())
+  let _ = cp_add_held(core, 1, "new:" + ws + ":board:d1", address, "f1", 7, size)
+  let _ = rt.run_ready()
+  let _ = bp_call(core, 2, "board.drafts", "{\"workspace\":\"" + ws + "\",\"drafts\":[{\"id\":\"d1\",\"title\":\"x\",\"station\":\"" + address + "\",\"files\":[{\"id\":\"f1\",\"name\":\"f1.mov\"}]}]}")
+  let _ = rt.run_ready()
+  let key = outbox_kept_id("f1")
+  bp_must(kept.parts_of(key).length() == 3, "all parts initially kept")
+  core.composer_uploads.clear()
+  kept.drop_parts_where(fn(p : KeptPartRow) -> Bool { p.id == key && p.at > 0L })
+  st.answer("GET /board/drafts", 200, "{\"drafts\":[],\"files\":[]}")
+  let _ = rt.run_ready()
+  st.answer("PUT /board/drafts", 200, "{\"drafts\":[],\"files\":[]}")
+  let _ = rt.run_ready()
+  bp_must(bp_upload_count(st) == 0 && !st.seen.contains("POST /board/files"), "incomplete cached file never posted")
+  let errors : Array[String] = []
+  core.composer_from_kept_k(address, "f1", "f1.mov", fn(r : Result[base_codec::Json, protocol::CoreError]) -> Unit {
+    match r { Err(e) => errors.push(e.message); Ok(_) => panic("uploaded without the missing parts") }
+  })
+  let _ = rt.run_ready()
+  bp_must(errors == [i18n::tr(core.lang, "core-misc.composer.upload_missing", [("name", "f1.mov")])], "composer says to add the missing file again")
+  bp_must(bp_upload_count(st) == 0 && kept.read_ranges.length() == 0, "metadata alone rejects the gap")
+}
+
+test "R4 cached upload: a restarted board reads and posts one part at a time and registers the file" {
+  let rt = effect::Runtime::new()
+  let st = CarryStation::new()
+  let core = bp_core(rt, st)
+  let ws = OPS_WS
+  let address = ws + "/st1"
+  let kept = KeptSim::new(rt)
+  core.drive_kept = kept.drive_kept(rt)
+  let part_size = views::UPLOAD_PART
+  let size = part_size + 5
+  let held = FakePicked::new(7, size)
+  core.set_picked_host(held.host())
+  let _ = cp_add_held(core, 1, "new:" + ws + ":board:d1", address, "f1", 7, size.to_int64())
+  let _ = rt.run_ready()
+  let _ = bp_call(core, 2, "board.drafts", "{\"workspace\":\"" + ws + "\",\"drafts\":[{\"id\":\"d1\",\"title\":\"x\",\"station\":\"" + address + "\",\"files\":[{\"id\":\"f1\",\"name\":\"f1.mov\"}]}]}")
+  let _ = rt.run_ready()
+  core.composer_uploads.clear()
+  st.answer("GET /board/drafts", 200, "{\"drafts\":[],\"files\":[]}")
+  let _ = rt.run_ready()
+  st.answer("PUT /board/drafts", 200, "{\"drafts\":[],\"files\":[]}")
+  let _ = rt.run_ready()
+  let first = st.seen[st.seen.length() - 1]
+  bp_must(first.starts_with("POST /uploads/parts?") && first.contains("&offset=0"), "first part posted: " + first)
+  bp_must(kept.read_ranges == [(0L, part_size.to_int64())], "only the first part read so far")
+  st.answer(first, 200, "{\"have\":" + part_size.to_string() + "}")
+  let _ = rt.run_ready()
+  let second = st.seen[st.seen.length() - 1]
+  bp_must(second.contains("&offset=" + part_size.to_string()), "last part posted: " + second)
+  bp_must(kept.read_ranges == [(0L, part_size.to_int64()), (part_size.to_int64(), size.to_int64())], "only the requested range read each time")
+  st.answer(second, 200, "{\"file\":{\"path\":\"/srv/uploads/f1.mov\"}}")
+  let _ = rt.run_ready()
+  bp_must(st.body_of("POST /board/files") == "{\"draft\":\"d1\",\"file\":\"f1\",\"path\":\"/srv/uploads/f1.mov\"}", "the station receives the uploaded path")
+  st.answer("POST /board/files", 200, "{\"files\":[\"f1\"]}")
+  let _ = rt.run_ready()
+  bp_must(bp_pref(core, "boardDrafts").contains("\"files\":{\"st1\":[\"f1\"]}"), "registration receipt kept")
+}
+
+test "R4 cached upload: station reads can resume while board uploads are still refused" {
+  let rt = effect::Runtime::new()
+  let st = CarryStation::new()
+  let core = bp_core(rt, st)
+  let ws = OPS_WS
+  let address = ws + "/st1"
+  let line = "{\"id\":2,\"call\":\"composer.add\",\"params\":{\"key\":\"new:" + ws + ":board:d1\",\"station\":\"" + address + "\",\"files\":[{\"id\":\"f2\",\"name\":\"a.png\",\"size\":3,\"blob\":{\"hostBytes\":[0,3]}}]}}"
+  let _ = core.handle_wire(line, bytes=Some("PIC".to_bytes()))
+  let _ = bp_call(core, 3, "board.drafts", "{\"workspace\":\"" + ws + "\",\"drafts\":[{\"id\":\"d1\",\"title\":\"x\",\"station\":\"" + address + "\",\"files\":[{\"id\":\"f2\",\"name\":\"a.png\"}]}]}")
+  let _ = rt.run_ready()
+  let gen = core.auth.workspace_auth_gen(ws).to_int64()
+  let _ = core.membership.install_pending_auth_confirm(ws, gen, 2L)
+  let _ = core.membership.confirm_station_auth_key(ws, "chats:" + address, gen, 2L)
+  bp_must(core.station_read_open(address) && core.write_refused(address).is_some(), "reads allowed while writes are pending")
+  core.board_put_up(ws, address)
+  let _ = rt.run_ready()
+  bp_must(bp_upload_count(st) == 0 && !st.seen.contains("POST /board/files"), "no upload writes while authorization is pending")
+}
+
+test "independent board restored with size unavailable at board.drafts" {
+  let rt = effect::Runtime::new()
+  let st = CarryStation::new()
+  let core = bp_core(rt, st)
+  let ws = OPS_WS
+  let address = ws + "/st1"
+  let kept = KeptSim::new(rt)
+  core.drive_kept = kept.drive_kept(rt)
+  let part_size = views::UPLOAD_PART
+  let size = part_size + 5
+  let held = FakePicked::new(7, size)
+  core.set_picked_host(held.host())
+  let _ = cp_add_held(core, 1, "new:" + ws + ":board:d1", address, "f1", 7, size.to_int64())
+  let _ = rt.run_ready()
+  core.composer_uploads.clear()
+  let _ = bp_call(core, 2, "board.drafts", "{\"workspace\":\"" + ws + "\",\"drafts\":[{\"id\":\"d1\",\"title\":\"x\",\"station\":\"" + address + "\",\"files\":[{\"id\":\"f1\",\"name\":\"f1.mov\"}]}]}")
+  let _ = rt.run_ready()
+  st.answer("GET /board/drafts", 200, "{\"drafts\":[],\"files\":[]}")
+  let _ = rt.run_ready()
+  st.answer("PUT /board/drafts", 200, "{\"drafts\":[],\"files\":[]}")
+  let _ = rt.run_ready()
+  let cached = core.drive_kept.complete_size(outbox_kept_id("f1"))
+  let listed = core.board_held(ws).drafts[0].files[0].size
+  bp_must(cached == Some(size.to_int64()) && listed == 0L, "fixture has full cache and legacy size=0")
+  bp_must(bp_upload_count(st) == 1, "complete cache " + size.to_string() + " bytes; board size " + listed.to_string() + "; upload POSTs " + bp_upload_count(st).to_string())
+  let first = st.seen[st.seen.length() - 1]
+  bp_must(first.starts_with("POST /uploads/parts?") && first.contains("&offset=0"), "first part posted: " + first)
+  bp_must(kept.read_ranges == [(0L, part_size.to_int64())], "only the first part read so far")
+  st.answer(first, 200, "{\"have\":" + part_size.to_string() + "}")
+  let _ = rt.run_ready()
+  let second = st.seen[st.seen.length() - 1]
+  bp_must(second.contains("&offset=" + part_size.to_string()), "last part posted: " + second)
+  bp_must(kept.read_ranges == [(0L, part_size.to_int64()), (part_size.to_int64(), size.to_int64())], "only the requested range read each time")
+  st.answer(second, 200, "{\"file\":{\"path\":\"/srv/uploads/f1.mov\"}}")
+  let _ = rt.run_ready()
+  bp_must(st.body_of("POST /board/files") == "{\"draft\":\"d1\",\"file\":\"f1\",\"path\":\"/srv/uploads/f1.mov\"}", "the station receives the uploaded path")
+  st.answer("POST /board/files", 200, "{\"files\":[\"f1\"]}")
+  let _ = rt.run_ready()
+  bp_must(bp_pref(core, "boardDrafts").contains("\"files\":{\"st1\":[\"f1\"]}"), "registration receipt kept")
 }

@@ -39,6 +39,7 @@ struct KeptSim {
   unknown : Array[String]
   mut sets : Int
   /// Host storage reads held until the test lets them go (`release_gets`).
+  read_ranges : Array[(Int64, Int64)]
   mut hold_gets : Bool
   held_gets : Array[() -> Unit]
   /// Host storage writes held until the test lets them go (`release_sets`).
@@ -75,6 +76,7 @@ fn KeptSim::new(rt : effect::Runtime) -> KeptSim {
     storage: Map::new(),
     unknown: [],
     sets: 0,
+    read_ranges: [],
     hold_gets: false,
     held_gets: [],
     hold_sets: false,
@@ -235,6 +237,7 @@ fn KeptSim::answer(self : KeptSim, op : String, args : base_codec::Json) -> shel
     let ps = self.parts_of(p_str(p, 0))
     let end = p_int64(p, 1)
     let offset = p_int64(p, 2)
+    self.read_ranges.push((offset, end))
     let rows : Array[Array[base_codec::Json]] = []
     for i in 0..<ps.length() {
       if ps[i].at < end && ps[i].at + ps[i].length > offset {
@@ -343,8 +346,30 @@ fn KeptSim::answer(self : KeptSim, op : String, args : base_codec::Json) -> shel
     }
     return kj_rows(rows)
   }
+  // (where each was saved: `[at, size, type, mtime]` by id)
   if q == KEPT_SAVED_ROW || q == KEPT_SAVED_AT || q == KEPT_SAVED_TYPE {
-    return kj_rows(none)
+    return match self.saved.get(p_str(p, 0)) {
+      Some(r) =>
+      if q == KEPT_SAVED_ROW {
+        kj_rows([[r[0], r[1], r[2], r[3]]])
+      } else if q == KEPT_SAVED_AT {
+        kj_rows([[r[0]]])
+      } else {
+        kj_rows([[r[2]]])
+      }
+      None => kj_rows(none)
+    }
+  }
+  if q == KEPT_SAVED_PUT {
+    self.saved.set(p_str(p, 0), [p[1], p[2], p[3], p[4]])
+    return shell::AskResult::Ok(base_codec::json_int(1))
+  }
+  if q == KEPT_SAVED_GONE {
+    match self.saved.get(p_str(p, 0)) {
+      Some(r) => if base_codec::json_stringify(r[0]) == base_codec::json_stringify(p[1]) { self.saved.remove(p_str(p, 0)) }
+      None => ()
+    }
+    return shell::AskResult::Ok(base_codec::json_int(1))
   }
   if q == KEPT_DOWNLOADS {
     let rows : Array[Array[base_codec::Json]] = []

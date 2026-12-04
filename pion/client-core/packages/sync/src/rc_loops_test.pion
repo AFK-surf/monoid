@@ -198,7 +198,7 @@ test "rc loops: a file sent up a part at a time goes on from what the station ha
         k(effect::Exit::Succeeded(()))
       },
     }
-    station_upload_k(rt, tr, "up", "key" + round.to_string(), "a.bin", bytes, fn(n : Int) -> Unit { went.push(n) }, fn(o : UploadOut) -> Unit { out.push(o) })
+    station_upload_k(rt, tr, "up", "key" + round.to_string(), "a.bin", upload_source_of(bytes), fn(n : Int) -> Unit { went.push(n) }, fn(o : UploadOut) -> Unit { out.push(o) })
     let _ = rt.run_ready()
     rc_must(out.length() == 1, "answered once")
     match out[0] {

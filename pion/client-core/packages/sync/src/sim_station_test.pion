@@ -661,17 +661,20 @@ fn SimAccountDb::answer(self : SimAccountDb, op : String, args : base_codec::Jso
       Some(j) => rows.push(base_codec::json_arr([base_codec::json_str(st), base_codec::json_int(th), base_codec::json_str(j)]))
       None => ()
     }
-  } else if stmt == store::sql_outbox_by_station() {
-    let st = p_str(p, 0)
-    let prefix = st + ":"
-    let ks = self.outbox_rows.keys()
-    for i in 0..<ks.length() {
-      let k = ks[i]
-      if k.starts_with(prefix) {
-        let th_s = k.slice(prefix.length(), k.length())
-        let th = match base_codec::parse_int64_str(th_s) { Some(v) => v.to_int(); None => 0 }
-        match self.outbox_rows.get(k) {
-          Some(j) => rows.push(base_codec::json_arr([base_codec::json_str(st), base_codec::json_int(th), base_codec::json_str(j)]))
+  } else if stmt == store::sql_outbox_by_station() || stmt == store::sql_outbox_all() {
+    let all = stmt == store::sql_outbox_all()
+    let asked = p_str(p, 0)
+    for key in self.outbox_rows.keys() {
+      let mut colon = key.length() - 1
+      while colon >= 0 && key.slice(colon, colon + 1) != ":" { colon -= 1 }
+      if colon < 0 {
+        continue
+      }
+      let st = key.slice(0, colon)
+      if all || st == asked {
+        let th = base_codec::parse_int64_str(key.slice(colon + 1, key.length())).unwrap_or(0L)
+        match self.outbox_rows.get(key) {
+          Some(j) => rows.push(base_codec::json_arr([base_codec::json_str(st), base_codec::json_int64(th), base_codec::json_str(j)]))
           None => ()
         }
       }
@@ -1196,7 +1199,7 @@ fn SimAccountDb::answer(self : SimAccountDb, op : String, args : base_codec::Jso
       }
       None => ()
     }
-  } else if stmt == store::sql_outbox_all() || stmt == store::sql_pending_all() || stmt == store::sql_changing_all() || stmt == store::sql_entry_by_seq() {
+  } else if stmt == store::sql_pending_all() || stmt == store::sql_changing_all() || stmt == store::sql_entry_by_seq() {
     ()
   } else if stmt == "INSERT OR REPLACE INTO shared_mark (station, kind, k, v) VALUES (?, ?, ?, ?)" {
     self.shared_marks.set(p_str(p, 0) + ":" + p_str(p, 1) + ":" + p_str(p, 2), p_str(p, 3))
