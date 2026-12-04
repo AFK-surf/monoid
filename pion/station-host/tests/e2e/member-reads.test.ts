@@ -107,6 +107,13 @@ test("a member reads their own workspace's chats, jobs and status on a fresh sto
     const rows2 = new DatabaseSync(join(a.data, "stillfail.db"), { readOnly: true });
     assert.equal((rows2.prepare("SELECT COUNT(*) AS c FROM entries WHERE thread = ? AND text = 'twice at once'").get(thread) as { c: number }).c, 1, "written once");
     rows2.close();
+    // A write the member door answers itself is answered once too: A, then B, then A's retry under A's key is given
+    // A's answer and leaves B kept (mesh/ways.ts behind admin.ts `once`).
+    const wayA = await ask(home, "POST", "/ways", { "idempotency-key": "wa" }, { relays: ["https://a.relay.invalid"] });
+    assert.equal(wayA.status, 200, wayA.text);
+    assert.equal((await ask(home, "POST", "/ways", { "idempotency-key": "wb" }, { relays: ["https://b.relay.invalid"] })).status, 200);
+    assert.equal((await ask(home, "POST", "/ways", { "idempotency-key": "wa" }, { relays: ["https://a.relay.invalid"] })).text, wayA.text, "A's retry: A's answer");
+    assert.deepEqual((await ask(home, "GET", "/ways")).json.relays.map((r: { url: string }) => r.url), ["https://b.relay.invalid"], "B kept, not A again");
     // Every answer says it, a read's and another part's too: a core keeps it for the station (mesh-wire.ts).
     for (const r of [await ask(home, "GET", "/rigs"), await ask(home, "GET", "/status"), await ask(joined, "GET", "/jobs/job-home")]) {
       assert.equal(r.headers["stillfail-idempotent"], "1", JSON.stringify(r.headers));

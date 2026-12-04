@@ -55,8 +55,6 @@ pub struct MemberAsk {
   pub body : String
   token : Int64
   inbox : PlaneInbox
-  // A keyed write's slot, and where its answer is told as it is given (`MemberAsk::keep_to`).
-  tap : Option[(String, Channel[MemberNote], Int64)]
 }
 
 // Who asked: the device's door the plane told a stream of theirs went with (`MemberNote::Gone`).
@@ -65,16 +63,6 @@ pub fn MemberAsk::token(self : MemberAsk) -> Int64 { self.token }
 pub fn MemberAsk::answer(self : MemberAsk, status : Int, content_type : String, body : String) -> Unit {
   let message = PlaneMessage::Told(self.token,status,content_type,body)
   let _ = self.inbox.input.send(move message)
-  match self.tap {
-    Some((slot,to,wake)) => { let note = MemberNote::Kept(slot,status,content_type,body); if to.send(move note) && wake != 0L { sth_push_sys(wake,ptr_null(),0L) } }
-    None => ()
-  }
-}
-
-// The same request, its answer, whichever thread gives it, told back as `MemberNote::Kept` under `slot` (api/admin.ts
-// `once`: the part keeps it for a retry).
-pub fn MemberAsk::keep_to(self : MemberAsk, slot : String, to : Channel[MemberNote], wake : Int64) -> MemberAsk {
-  MemberAsk::{viewer:self.viewer,method:self.method,path:self.path,headers:self.headers,body:self.body,token:self.token,inbox:self.inbox,tap:Some((slot,to,wake))}
 }
 
 pub fn MemberAsk::json(self : MemberAsk) -> base_codec::Json {
@@ -88,8 +76,6 @@ pub enum MemberNote {
   Gone(Int64)
   // An event for the members' streams of a workspace the plane keeps (its name, data JSON, workspace, key).
   Told(String, String, String, String)
-  // A keyed write's answer as it was given (its slot, status, content type and body: `MemberAsk::keep_to`).
-  Kept(String, Int, String, String)
 }
 
 // Members' requests go to `queue`, each followed by the system event `wake` (0: none). Give it room for 64.
@@ -158,9 +144,11 @@ struct Members {
   quarantined : Map[String,Array[form::Json]]
   // Per-device release builds and moved-workspace floor cache (member_builds.pion).
   builds : DeviceBuilds
+  // Members' keyed writes, answered once (member_once.pion).
+  once : MemberOnce
 }
 
-fn Members::new() -> Members { Members::{doors:Map::new(),calls:Map::new(),frames:Map::new(),frame_conns:Map::new(),buffered:0,asked:Map::new(),joins:Map::new(),streams:Map::new(),duplex:Map::new(),duplex_sink:None,reverse_reqs:Channel::new(64),reverse_pending:Map::new(),sink:None,recheck:false,quarantined:Map::new(),builds:DeviceBuilds::new()} }
+fn Members::new() -> Members { Members::{doors:Map::new(),calls:Map::new(),frames:Map::new(),frame_conns:Map::new(),buffered:0,asked:Map::new(),joins:Map::new(),streams:Map::new(),duplex:Map::new(),duplex_sink:None,reverse_reqs:Channel::new(64),reverse_pending:Map::new(),sink:None,recheck:false,quarantined:Map::new(),builds:DeviceBuilds::new(),once:MemberOnce::new()} }
 
 fn Plane::member_issue(self : Plane, conn : Int64, step : MemberStep, call : mesh_door::ShellEnvelope) -> Unit {
   let id = self.issue(call)
@@ -547,6 +535,10 @@ fn Plane::member_ask(self : Plane, door : Door, sid : Int64, frame : Frame, now 
     }
   }
   let api = if path.starts_with("/admin/api/") { path.slice(10,path.length()) } else if path == "/admin/api" { "/" } else { path }
+  let headers = base_codec::json_stringify(base_codec::json_get(head,"headers").unwrap_or(base_codec::json_obj([])))
+  // (a keyed write answered once, whatever answers it: member_once.pion)
+  let slot = self.member_once(door,sid,viewer,method,headers,api,now)
+  if slot == "\u{0}" { return }
   if api == "/lock" || api.starts_with("/lock?") || api == "/lock/entries" {
     let at = api.index_of("?")
     let (status,answer) = self.lock_route(viewer,method,if at >= 0 { api.slice(at+1,api.length()) } else { "" },frame.body().to_string(),now,secs)
@@ -576,17 +568,24 @@ fn Plane::member_ask(self : Plane, door : Door, sid : Int64, frame : Frame, now 
   self.serial -= 1L
   let token = self.serial
   self.members.asked.set(token,MemberAsked::{conn:door.conn,stream:sid,deadline:now+ASKED_MS,key:viewer_key(viewer)})
-  let ask = MemberAsk::{viewer:viewer,method:method,path:api,headers:base_codec::json_stringify(base_codec::json_get(head,"headers").unwrap_or(base_codec::json_obj([]))),body:frame.body().to_string(),token:token,inbox:self.inbox,tap:None}
+  // (a keyed write the part answers is settled by its own answer however late, past its asker's deadline too)
+  if slot != "" { let _ = self.members.once.by_stream.remove(stream_key(door.conn,sid)); self.members.once.by_token.set(token,slot) }
+  let ask = MemberAsk::{viewer:viewer,method:method,path:api,headers:headers,body:frame.body().to_string(),token:token,inbox:self.inbox}
   let note = MemberNote::Asked(ask)
   if queue.send(move note) {
     if wake != 0L { sth_push_sys(wake,ptr_null(),0L) }
   } else {
     let _ = self.members.asked.remove(token)
+    let _ = self.members.once.by_token.remove(token)
+    if slot != "" { self.members.once.by_stream.set(stream_key(door.conn,sid),slot) }
     self.member_reply(door,sid,503,"application/json","{\"error\":\"the station is stopping\"}")
   }
 }
 
 fn Plane::member_reply(self : Plane, door : Door, sid : Int64, status : Int, content_type : String, body : String) -> Unit {
+  // (the plane's own answer to a keyed write: member_once.pion)
+  let key = stream_key(door.conn,sid)
+  match self.members.once.by_stream.get(key) { Some(slot) => { let _ = self.members.once.by_stream.remove(key); self.once_settled(slot,status,content_type,body) }; None => () }
   // (every answer says this station keeps keyed writes to once, and its build, as admin.ts `handle`: a core then sends
   // such a write again after a broken link, and takes the mark said with no build for a station too old, oldest.ts)
   let headers = [("content-type",base_codec::json_str(content_type)),("stillfail-idempotent",base_codec::json_str("1")),("stillfail-build",base_codec::json_str(self.version))]
@@ -596,6 +595,12 @@ fn Plane::member_reply(self : Plane, door : Door, sid : Int64, status : Int, con
 
 // An answer of the part that serves members' requests.
 fn Plane::member_told(self : Plane, token : Int64, status : Int, content_type : String, body : String) -> Unit {
+  match self.members.once.by_token.get(token) { Some(slot) => { let _ = self.members.once.by_token.remove(token); self.once_settled(slot,status,content_type,body) }; None => () }
+  self.member_answered(token,status,content_type,body)
+}
+
+// An answer to the request `token` (the part's, or its deadline's), to its stream if it is still there.
+fn Plane::member_answered(self : Plane, token : Int64, status : Int, content_type : String, body : String) -> Unit {
   let asked = match self.members.asked.get(token) { Some(a) => a; None => return }
   let _ = self.members.asked.remove(token)
   match self.members.doors.get(asked.conn) { Some(door) => self.member_reply(door,asked.stream,status,content_type,body); None => () }
@@ -610,7 +615,7 @@ fn Plane::members_tick(self : Plane, now : Int64, secs : Int64) -> Unit {
   }
   for token in self.members.asked.keys() {
     let a = self.members.asked[token]
-    if a.deadline <= now { self.member_told(token,504,"application/json","{\"error\":\"the station did not answer in time; try again\"}") }
+    if a.deadline <= now { self.member_answered(token,504,"application/json","{\"error\":\"the station did not answer in time; try again\"}") }
   }
 }
 
