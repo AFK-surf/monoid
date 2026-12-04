@@ -1,7 +1,7 @@
 // A station's one outbound connection to its workspace's hub (mesh/hub-protocol.ts): opened by the station, never
 // listened for, kept up with a ping and opened again after a backoff when it drops. What the station was told last
-// (its mailbox cursor, each workspace's state cursor, its boot epoch) is kept in `<data>/mesh/hub-cursor.json`, so a
-// station started again says where it was and the hub sends only what came after.
+// (its mailbox cursor, its boot epoch) is kept in `<data>/mesh/hub-cursor.json`, so a station started again says where
+// it was and the hub sends only what came after.
 //
 // Messages in its mailbox (`inbox.msg`) are taken once each (by `msgId`, a bounded table kept with the cursor) and
 // acknowledged cumulatively only once each one up to that seq was handled: one lost between handling and the ack is
@@ -11,8 +11,8 @@ import { log } from "../ops/log.ts";
 import { wall } from "../ops/fibers.ts";
 import { PrivateFile } from "../ops/files.ts";
 import {
-  HUB_PROTOCOL, type AskErrCode, type FanoutAnswer, type FromHub, type InboxMsg, type AskIn, type KickReason, type LiveEvent, type Mode,
-  type StateEvent, type StateItem, type StateKind, type StateSnapshotOk, type ToHub, decodeFromHub, encode,
+  HUB_PROTOCOL, type AskErrCode, type FanoutAnswer, type FromHub, type InboxMsg, type AskIn, type KickReason, type Mode,
+  type StateEvent, type StateItem, type StateKind, type ToHub, decodeFromHub, encode,
 } from "./hub-protocol.ts";
 
 /// The socket a client speaks on: a WebSocket's text frames (Node's own `WebSocket`, or a test's in-memory one).
@@ -78,7 +78,7 @@ export const REQUEST_MS = 30_000;
 /// The messages of the mailbox remembered as taken (by msgId), most recent.
 export const SEEN_MOST = 1024;
 
-export type HubCursor = { epoch: number; lastInboxSeq: number; lastStateSeq: Record<string, number>; seen: string[] };
+export type HubCursor = { epoch: number; lastInboxSeq: number; seen: string[] };
 
 export type HubClientOptions = {
   url: string;
@@ -87,14 +87,11 @@ export type HubClientOptions = {
   workspaces: () => string[];
   mode?: Mode;
   token?: string;
-  instanceId?: string;
   /// Where the cursor is kept (null: in memory only, as in tests).
   cursorPath: string | null;
   dial?: HubDial;
   /// `f` once, `ms` from now; gives what calls it off (wall.after; a test's clock).
   after?: (ms: number, f: () => void) => () => void;
-  /// What this station says of itself as it connects (`describe`).
-  describe?: () => any;
   /// The clock the keepalive goes by (wall.now; a test's clock with its `after`).
   now?: () => number;
   pingMs?: number;
@@ -138,7 +135,6 @@ export class HubClient {
     connected: new Set<() => void>(),
     disconnected: new Set<() => void>(),
     state: new Set<(e: StateEvent) => void>(),
-    live: new Set<(e: LiveEvent) => void>(),
     kicked: new Set<(reason: KickReason) => void>(),
   };
   /// The workspaces said in the last hello (the hub fans out to this station each of them alone).
@@ -179,7 +175,7 @@ export class HubClient {
     return this.#welcomed && this.#socket !== null;
   }
   cursor(): HubCursor {
-    return { ...this.#cursor, lastStateSeq: { ...this.#cursor.lastStateSeq }, seen: [...this.#seen] };
+    return { ...this.#cursor, seen: [...this.#seen] };
   }
 
   // ── listeners ──
@@ -193,9 +189,6 @@ export class HubClient {
   onStateEvent(f: (e: StateEvent) => void): () => void {
     return this.#on("state", f);
   }
-  onLiveEvent(f: (e: LiveEvent) => void): () => void {
-    return this.#on("live", f);
-  }
   onKicked(f: (reason: KickReason) => void): () => void {
     return this.#on("kicked", f);
   }
@@ -208,12 +201,12 @@ export class HubClient {
   onAskIn(f: AskHandler): void {
     this.#ask = f;
   }
-  #on(k: "connected" | "disconnected" | "state" | "live" | "kicked", f: any): () => void {
+  #on(k: "connected" | "disconnected" | "state" | "kicked", f: any): () => void {
     const set = (this.#listeners as any)[k] as Set<any>;
     set.add(f);
     return () => set.delete(f);
   }
-  #tell<K extends "connected" | "disconnected" | "state" | "live" | "kicked">(k: K, ...args: any[]): void {
+  #tell<K extends "connected" | "disconnected" | "state" | "kicked">(k: K, ...args: any[]): void {
     for (const f of [...(this.#listeners as any)[k] as Set<(...a: any[]) => void>]) {
       try {
         f(...args);
@@ -274,15 +267,12 @@ export class HubClient {
       open: () => {
         if (this.#socket !== me) return;
         this.#heardAt = this.#now();
-        const describe = this.#opts.describe?.();
         const workspaces = this.#opts.workspaces();
         this.#said = wordOf(workspaces);
         this.#write({
           type: "hello", protocol: HUB_PROTOCOL, role: "station", station: this.station, workspaces, mode: this.mode,
-          epoch: this.#cursor.epoch, lastInboxSeq: this.#cursor.lastInboxSeq, lastStateSeq: { ...this.#cursor.lastStateSeq },
+          epoch: this.#cursor.epoch, lastInboxSeq: this.#cursor.lastInboxSeq,
           ...(this.#opts.token ? { token: this.#opts.token } : {}),
-          ...(this.#opts.instanceId ? { instanceId: this.#opts.instanceId } : {}),
-          ...(describe !== undefined ? { describe } : {}),
         });
       },
       message: (text) => {
@@ -388,11 +378,7 @@ export class HubClient {
         this.#drop(`kicked: ${f.reason}`);
         return;
       case "state.event":
-        this.#stateSeen(f.workspace, f.seq);
         this.#tell("state", f);
-        return;
-      case "live.event":
-        this.#tell("live", f);
         return;
       case "inbox.msg":
         this.#inboxMsg(f);
@@ -448,12 +434,6 @@ export class HubClient {
 
   // ── state ──
 
-  #stateSeen(ws: string, seq: number): void {
-    if (seq <= (this.#cursor.lastStateSeq[ws] ?? 0)) return;
-    this.#cursor.lastStateSeq[ws] = seq;
-    this.#save();
-  }
-
   /// Writes (or with `deleted`, tombstones) `kind/key` in `ws`; `expectedSeq` makes it a compare-and-set (a HubError
   /// `cas_mismatch` carrying `currentSeq` and `currentValue` when another write came first). Its seq.
   async statePut(ws: string, kind: StateKind, key: string, value: any, opts: { expectedSeq?: number; deleted?: boolean } = {}): Promise<number> {
@@ -465,30 +445,10 @@ export class HubClient {
   }
 
   /// What changed in `ws` after `afterSeq` (or with `full`, the newest of every key), of `kinds` (all when none said).
-  async stateSync(ws: string, afterSeq: number, kinds?: StateKind[], full = false): Promise<{ headSeq: number; items: StateItem[]; full: boolean }> {
-    const ok = await this.#request<{ headSeq: number; items: StateItem[]; full: boolean }>({
+  stateSync(ws: string, afterSeq: number, kinds?: StateKind[], full = false): Promise<{ headSeq: number; items: StateItem[]; full: boolean }> {
+    return this.#request<{ headSeq: number; items: StateItem[]; full: boolean }>({
       type: "state.sync", id: this.#id(), workspace: ws, afterSeq, ...(kinds ? { kinds } : {}), ...(full ? { full: true } : {}),
     });
-    for (const i of ok.items) this.#stateSeen(ws, i.seq);
-    this.#stateSeen(ws, ok.headSeq);
-    return ok;
-  }
-
-  /// Every key of `kind` in `ws` as it is now: one request, however many stations wrote them.
-  stateSnapshot(ws: string, kind: StateKind): Promise<StateSnapshotOk> {
-    return this.#request<StateSnapshotOk>({ type: "state.snapshot", id: this.#id(), workspace: ws, kind });
-  }
-
-  // ── live ──
-
-  livePub(ws: string, topic: string, key: string, value: any): void {
-    if (this.connected()) this.#write({ type: "live.pub", workspace: ws, topic, key, value });
-  }
-  liveSub(ws: string, topics: string[]): void {
-    if (this.connected()) this.#write({ type: "live.sub", workspace: ws, topics });
-  }
-  liveUnsub(ws: string, topics: string[]): void {
-    if (this.connected()) this.#write({ type: "live.unsub", workspace: ws, topics });
   }
 
   // ── tell, ask ──
@@ -564,15 +524,16 @@ export class HubClient {
   /// Acknowledges the highest seq with every one before it handled, as far as this connection knows them: the hub's
   /// seqs of one station's mailbox go up but may skip (a seq of another subject between), so only those heard count.
   #ackUpTo(_seq: number): void {
+    let minGoing = Infinity;
+    for (const g of this.#inboxGoing) if (g < minGoing) minGoing = g;
     let top = this.#acked;
-    const done = [...this.#inboxDone].sort((a, b) => a - b);
-    const going = [...this.#inboxGoing];
-    for (const s of done) {
-      if (going.some((g) => g < s)) break;
-      top = s;
+    for (const s of this.#inboxDone) {
+      if (s < minGoing) {
+        if (s > top) top = s;
+        this.#inboxDone.delete(s);
+      }
     }
     if (top <= this.#acked) return;
-    for (const s of done) if (s <= top) this.#inboxDone.delete(s);
     this.#acked = top;
     this.#cursor.lastInboxSeq = top;
     this.#save();
@@ -615,18 +576,15 @@ const wordOf = (workspaces: string[]) => [...new Set(workspaces)].sort().join("\
 
 /// The cursor as kept, or one from nothing.
 export function readCursor(path: string | null): HubCursor {
-  const empty: HubCursor = { epoch: 0, lastInboxSeq: 0, lastStateSeq: {}, seen: [] };
+  const empty: HubCursor = { epoch: 0, lastInboxSeq: 0, seen: [] };
   if (path === null) return empty;
   try {
     if (!existsSync(path)) return empty; // sync: read once, as the hub client is made at start
     const raw = JSON.parse(readFileSync(path, "utf8")); // sync: read once, as the hub client is made at start
     const nat = (v: unknown) => (Number.isSafeInteger(v) && (v as number) >= 0 ? (v as number) : 0);
-    const seqs: Record<string, number> = {};
-    for (const [ws, s] of Object.entries(raw?.lastStateSeq ?? {})) if (nat(s) > 0) seqs[ws] = nat(s);
     return {
       epoch: nat(raw?.epoch),
       lastInboxSeq: nat(raw?.lastInboxSeq),
-      lastStateSeq: seqs,
       seen: Array.isArray(raw?.seen) ? raw.seen.filter((s: unknown): s is string => typeof s === "string").slice(-SEEN_MOST) : [],
     };
   } catch (e) {

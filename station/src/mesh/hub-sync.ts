@@ -128,7 +128,7 @@ export class HubMirror {
   async load(ws: string): Promise<void> {
     const full = !this.knows(ws);
     const got = await this.#hub.stateSync(ws, full ? 0 : this.head(ws), SYNCED_KINDS, full);
-    this.take(ws, got.items.map((i) => ({ ...i })), false);
+    this.take(ws, got.items, false);
     if (got.headSeq > this.head(ws)) this.#heads.set(ws, got.headSeq);
     this.#loaded.add(ws);
     for (const k of SYNCED_KINDS) this.#told(ws, k);
@@ -158,7 +158,7 @@ export class HubMirror {
   }
 
   /// A directory exchange (scope-exchange.ts) answered as a station answers it: the versions kept, the records wanted
-  /// (16 at most), those given written where newer.
+  /// (16 at most, matching scope-exchange.ts's wire batch), those given written where newer.
   async #exchange(ws: string, kind: "scope" | "relays", field: "revision" | "generation", request: any): Promise<Json> {
     const versionOf = (signed: any): { node: string; v: number } | null => {
       try {
@@ -168,17 +168,19 @@ export class HubMirror {
         return null;
       }
     };
+    const byKey = this.#of(ws, kind);
     for (const signed of Array.isArray(request?.give) ? request.give.slice(0, 16) : []) {
       const said = versionOf(signed);
       if (said === null) continue;
-      const kept = this.values(ws, kind).get(said.node);
-      if (kept !== undefined && (versionOf(kept.value)?.v ?? 0) >= said.v) continue;
+      const kept = byKey.get(said.node);
+      if (kept !== undefined && !kept.deleted && (versionOf(kept.value)?.v ?? 0) >= said.v) continue;
       await this.put(ws, kind, said.node, signed);
     }
     const versions: Record<string, number> = {};
     const records: unknown[] = [];
     const want = new Set(Array.isArray(request?.want) ? request.want : []);
-    for (const [node, k] of this.values(ws, kind)) {
+    for (const [node, k] of byKey) {
+      if (k.deleted) continue;
       const v = versionOf(k.value);
       if (v === null) continue;
       versions[node] = v.v;
@@ -199,14 +201,31 @@ export class HubMirror {
     switch (method) {
       // The workspace lock: every entry kept by any station, by its hash (lock-sync.ts).
       case "lock.kept": {
-        const entries = [...this.values(ws, "lock").values()].map((k) => k.value as Entry);
-        const genesis = entries.find((e) => e?.prev === null);
+        let seq = 0;
+        let genesis: string | null = null;
+        const hashes: string[] = [];
+        for (const k of this.#of(ws, "lock").values()) {
+          if (k.deleted) continue;
+          const e = k.value as Entry;
+          if (Number.isSafeInteger(e?.seq) && e.seq > seq) seq = e.seq;
+          const h = hashOf(e);
+          if (genesis === null && e?.prev === null) genesis = h;
+          hashes.push(h);
+        }
         // (none yet is a lock with nothing in it, which every station gives what it keeps: never one with no lock)
-        return { seq: Math.max(0, ...entries.map((e) => (Number.isSafeInteger(e?.seq) ? e.seq : 0))), hash: null, genesis: genesis ? hashOf(genesis) : null, hashes: entries.map(hashOf) };
+        return { seq, hash: null, genesis, hashes };
       }
       case "lock.get": {
-        const want = new Set(Array.isArray(request.hashes) ? request.hashes : []);
-        return { entries: [...this.values(ws, "lock").entries()].filter(([h]) => want.has(h)).map(([, k]) => k.value) };
+        const byKey = this.#of(ws, "lock");
+        const entries: unknown[] = [];
+        const seen = new Set<string>();
+        for (const h of Array.isArray(request.hashes) ? request.hashes : []) {
+          if (typeof h !== "string" || seen.has(h)) continue;
+          seen.add(h);
+          const k = byKey.get(h);
+          if (k !== undefined && !k.deleted) entries.push(k.value);
+        }
+        return { entries };
       }
       case "lock.offer": {
         const entries = (Array.isArray(request.entries) ? request.entries : []).map(asEntry).filter((e: Entry | null): e is Entry => e !== null);
@@ -217,7 +236,8 @@ export class HubMirror {
       // Each person's own lock heard in the workspace: every entry of each log, by its genesis and hash.
       case "lock.person.kept": {
         const logs: Record<string, string[]> = {};
-        for (const key of this.values(ws, "person").keys()) {
+        for (const [key, k] of this.#of(ws, "person")) {
+          if (k.deleted) continue;
           const [genesis, hash] = key.split(":");
           if (genesis && hash) (logs[genesis] ??= []).push(hash);
         }
@@ -225,11 +245,14 @@ export class HubMirror {
       }
       case "lock.person.get": {
         const genesis = String(request.genesis ?? "");
-        const want = new Set(Array.isArray(request.hashes) ? request.hashes : []);
+        const byKey = this.#of(ws, "person");
         const entries: unknown[] = [];
-        for (const [key, k] of this.values(ws, "person")) {
-          const [g, hash] = key.split(":");
-          if (g === genesis && want.has(hash)) entries.push(k.value);
+        const seen = new Set<string>();
+        for (const h of Array.isArray(request.hashes) ? request.hashes : []) {
+          if (typeof h !== "string" || seen.has(h)) continue;
+          seen.add(h);
+          const k = byKey.get(`${genesis}:${h}`);
+          if (k !== undefined && !k.deleted) entries.push(k.value);
         }
         return { entries };
       }
@@ -242,11 +265,22 @@ export class HubMirror {
         return { taken: fresh.length, head: { seq: -1, hash: null } };
       }
       // The statements' bodies, by their hash.
-      case "lock.bodies.kept":
-        return { hashes: [...this.values(ws, "bodies").keys()] };
+      case "lock.bodies.kept": {
+        const hashes: string[] = [];
+        for (const [h, k] of this.#of(ws, "bodies")) if (!k.deleted) hashes.push(h);
+        return { hashes };
+      }
       case "lock.bodies.get": {
-        const want = new Set(Array.isArray(request.hashes) ? request.hashes : []);
-        return { bodies: [...this.values(ws, "bodies").entries()].filter(([h]) => want.has(h)).map(([, k]) => k.value) };
+        const byKey = this.#of(ws, "bodies");
+        const bodies: unknown[] = [];
+        const seen = new Set<string>();
+        for (const h of Array.isArray(request.hashes) ? request.hashes : []) {
+          if (typeof h !== "string" || seen.has(h)) continue;
+          seen.add(h);
+          const k = byKey.get(h);
+          if (k !== undefined && !k.deleted) bodies.push(k.value);
+        }
+        return { bodies };
       }
       case "lock.bodies.offer": {
         const fresh: [string, unknown][] = [];
@@ -258,15 +292,17 @@ export class HubMirror {
         return { taken: fresh.length };
       }
       // The workspace's ways: one record.
-      case "ways.get":
-        return { record: this.values(ws, "ways").get("record")?.value ?? null };
+      case "ways.get": {
+        const rec = this.#of(ws, "ways").get("record");
+        return { record: rec !== undefined && !rec.deleted ? rec.value : null };
+      }
       case "ways.put":
         await this.put(ws, "ways", "record", request.record ?? null);
         return { taken: true };
       // The stations' marks: one record a station.
       case "stationMarks.get": {
         const marks: Record<string, unknown> = {};
-        for (const [id, k] of this.values(ws, "marks")) marks[id] = k.value;
+        for (const [id, k] of this.#of(ws, "marks")) if (!k.deleted) marks[id] = k.value;
         return { marks };
       }
       case "stationMarks.put": {
@@ -284,13 +320,14 @@ export class HubMirror {
       // was made from (a compare-and-set): one written meanwhile by another station is taken and merged first.
       case "memory.get": {
         const files: Record<string, unknown> = {};
-        for (const [path, k] of this.values(ws, "memory")) if (isObj(k.value?.rec)) files[path] = k.value.rec;
+        for (const [path, k] of this.#of(ws, "memory")) if (!k.deleted && isObj(k.value?.rec)) files[path] = k.value.rec;
         return { files, supports: ["PROJECTS.jsonl"] };
       }
       case "memory.blobs": {
         const want = new Set(Array.isArray(request.hashes) ? request.hashes : []);
         const blobs: Record<string, string> = {};
-        for (const k of this.values(ws, "memory").values()) {
+        for (const k of this.#of(ws, "memory").values()) {
+          if (k.deleted) continue;
           const h = k.value?.rec?.hash;
           if (typeof h === "string" && want.has(h) && typeof k.value?.content === "string") blobs[h] = k.value.content;
         }

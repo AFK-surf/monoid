@@ -6,7 +6,6 @@
 // instead of N(N-1)/2 and one change costs one write out and N-1 events in:
 // - `state.*`: replicated slow-changing state (locks, persons' logs, statement bodies, ways, marks, memory, describe),
 //   one value a key, each write getting a per-workspace `seq` (`expectedSeq` makes it a compare-and-set);
-// - `live.*`: hot state (load, share slots) told only to who asked for its topic;
 // - `tell` / `inbox.*`: a durable mailbox a station reads on reconnect from its own cursor (`lastInboxSeq`);
 // - `ask` / `fanout.ask`: requests answered now by stations online;
 // - `sleep.*` / `wake.*`: a serverless station sleeping without losing a message told it meanwhile.
@@ -23,11 +22,11 @@ export const STATE_MAX_BYTES = 768 * 1024;
 /// Any other frame at most.
 export const MSG_MAX_BYTES = 256 * 1024;
 
-export const STATE_KINDS = ["lock", "person", "bodies", "ways", "marks", "scope", "relays", "memory", "share", "describe", "chat", "viewer_marks", "life"] as const;
+export const STATE_KINDS = ["lock", "person", "bodies", "ways", "marks", "scope", "relays", "memory", "describe", "life"] as const;
 export type StateKind = (typeof STATE_KINDS)[number];
 export const isStateKind = (k: unknown): k is StateKind => typeof k === "string" && (STATE_KINDS as readonly string[]).includes(k);
 
-export const ROLES = ["station", "client", "waker"] as const;
+export const ROLES = ["station", "waker"] as const;
 export type Role = (typeof ROLES)[number];
 export type Mode = "resident" | "serverless";
 
@@ -43,7 +42,7 @@ type Json = any;
 
 export type Hello = {
   type: "hello"; protocol: number; role: Role; station: string; workspaces: string[]; mode?: Mode; epoch: number;
-  instanceId?: string; token?: string; lastInboxSeq?: number; lastStateSeq?: Record<string, number>; describe?: Json; irohAddr?: Json;
+  token?: string; lastInboxSeq?: number;
 };
 export type Welcome = { type: "welcome"; protocol: number; hubId: string; station: string; epoch: number; shardCount?: number; serverTime?: number };
 export type Ping = { type: "ping"; id: string };
@@ -57,13 +56,6 @@ export type StateItem = { kind: StateKind; key: string; seq: number; from: strin
 export type StateEvent = { type: "state.event"; workspace: string } & StateItem;
 export type StateSync = { type: "state.sync"; id: string; workspace: string; afterSeq: number; kinds?: StateKind[]; full?: boolean };
 export type StateSyncOk = { type: "state.sync.ok"; id: string; workspace: string; full: boolean; headSeq: number; items: StateItem[] };
-export type StateSnapshot = { type: "state.snapshot"; id: string; workspace: string; kind: StateKind };
-export type StateSnapshotOk = { type: "state.snapshot.ok"; id: string; workspace: string; kind: StateKind; headSeq: number; items: Omit<StateItem, "kind">[] };
-
-export type LivePub = { type: "live.pub"; workspace: string; topic: string; key: string; value: Json };
-export type LiveSub = { type: "live.sub"; workspace: string; topics: string[] };
-export type LiveUnsub = { type: "live.unsub"; workspace: string; topics: string[] };
-export type LiveEvent = { type: "live.event"; workspace: string; topic: string; key: string; from: string; value: Json; at?: number };
 
 export type Tell = { type: "tell"; id: string; msgId: string; workspace: string; to: string; request: Json };
 export type TellOk = { type: "tell.ok"; id: string; seq: number; waking?: boolean };
@@ -90,8 +82,8 @@ export type WakeFail = { type: "wake.fail"; taskId: string; error: string };
 /// A generic refusal of a frame (a malformed or too large one, `code: "too_large"`).
 export type FrameErr = { type: "error"; id?: string; code: string; error?: string };
 
-export type ToHub = Hello | Ping | Pong | StatePut | StateSync | StateSnapshot | LivePub | LiveSub | LiveUnsub | Tell | InboxAck | Ask | Reply | FanoutAsk | SleepReq | WakePending | WakeFail;
-export type FromHub = Welcome | Ping | Pong | Kicked | StatePutOk | StatePutErr | StateEvent | StateSyncOk | StateSnapshotOk | LiveEvent | TellOk | TellErr | InboxMsg | AskIn | AskOk | AskErr | FanoutAskOk | SleepOk | SleepRejected | WakeTask | FrameErr;
+export type ToHub = Hello | Ping | Pong | StatePut | StateSync | Tell | InboxAck | Ask | Reply | FanoutAsk | SleepReq | WakePending | WakeFail;
+export type FromHub = Welcome | Ping | Pong | Kicked | StatePutOk | StatePutErr | StateEvent | StateSyncOk | TellOk | TellErr | InboxMsg | AskIn | AskOk | AskErr | FanoutAskOk | SleepOk | SleepRejected | WakeTask | FrameErr;
 
 // ── checks ──
 
@@ -105,24 +97,21 @@ export const frameBytes = (text: string): number => Buffer.byteLength(text, "utf
 
 /// The most a frame of `type` may carry (`state.*` items get STATE_MAX_BYTES, all else MSG_MAX_BYTES).
 export function capOf(type: string): number {
-  return type === "state.put" || type === "state.event" || type === "state.sync.ok" || type === "state.snapshot.ok" ? STATE_MAX_BYTES : MSG_MAX_BYTES;
+  return type === "state.put" || type === "state.event" || type === "state.sync.ok" ? STATE_MAX_BYTES : MSG_MAX_BYTES;
 }
-
-/// A sync answer carries many items, each up to STATE_MAX_BYTES: a whole answer is only bounded per item.
-const PER_ITEM = new Set(["state.sync.ok", "state.snapshot.ok"]);
 
 /// A frame encoded, or why it may not go (too large: `too_large`).
 export function encode(frame: ToHub | FromHub): { text: string } | { error: "too_large"; bytes: number; most: number } {
-  const text = JSON.stringify(frame);
   const most = capOf(frame.type);
-  const bytes = frameBytes(text);
-  if (PER_ITEM.has(frame.type)) {
-    for (const item of (frame as StateSyncOk).items ?? []) {
+  if (frame.type === "state.sync.ok") {
+    for (const item of frame.items ?? []) {
       const b = frameBytes(JSON.stringify(item));
       if (b > most) return { error: "too_large", bytes: b, most };
     }
-    return { text };
+    return { text: JSON.stringify(frame) };
   }
+  const text = JSON.stringify(frame);
+  const bytes = frameBytes(text);
   if (bytes > most) return { error: "too_large", bytes, most };
   return { text };
 }
@@ -149,8 +138,6 @@ export function isFromHub(f: any): f is FromHub {
     case "state.put.err": return str(f.id) && typeof f.code === "string";
     case "state.event": return str(f.workspace) && isStateKind(f.kind) && typeof f.key === "string" && nat(f.seq) && typeof f.from === "string";
     case "state.sync.ok": return str(f.id) && str(f.workspace) && nat(f.headSeq) && Array.isArray(f.items) && f.items.every(isItem);
-    case "state.snapshot.ok": return str(f.id) && str(f.workspace) && isStateKind(f.kind) && nat(f.headSeq) && Array.isArray(f.items) && f.items.every((i: any) => isObj(i) && typeof i.key === "string" && nat(i.seq));
-    case "live.event": return str(f.workspace) && str(f.topic) && typeof f.key === "string" && typeof f.from === "string";
     case "tell.ok": return str(f.id) && nat(f.seq);
     case "tell.err": return str(f.id) && typeof f.code === "string";
     case "inbox.msg": return nat(f.seq) && str(f.msgId) && str(f.workspace) && typeof f.from === "string" && "request" in f;
@@ -188,9 +175,6 @@ export function isToHub(f: any): f is ToHub {
     case "ping": case "pong": return typeof f.id === "string";
     case "state.put": return str(f.id) && str(f.workspace) && isStateKind(f.kind) && typeof f.key === "string" && (f.expectedSeq === undefined || nat(f.expectedSeq));
     case "state.sync": return str(f.id) && str(f.workspace) && nat(f.afterSeq) && (f.kinds === undefined || (Array.isArray(f.kinds) && f.kinds.every(isStateKind)));
-    case "state.snapshot": return str(f.id) && str(f.workspace) && isStateKind(f.kind);
-    case "live.pub": return str(f.workspace) && str(f.topic) && typeof f.key === "string";
-    case "live.sub": case "live.unsub": return str(f.workspace) && strs(f.topics);
     case "tell": return str(f.id) && str(f.msgId) && str(f.workspace) && str(f.to) && "request" in f;
     case "inbox.ack": return nat(f.seq);
     case "ask": return str(f.id) && str(f.workspace) && str(f.to) && "request" in f;

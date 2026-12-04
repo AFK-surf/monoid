@@ -165,13 +165,9 @@ test "the cursor: kept and read again, a later epoch at each start" {
   let c = HubCursor::empty()
   c.epoch = 3L
   c.last_inbox_seq = 7L
-  check(c.state_seen("w1", 5L), "first seq")
-  check(!c.state_seen("w1", 4L), "older seq")
-  check(c.state_seen("w1", 9L), "newer seq")
   c.seen = ["m1", "m2"]
   let back = hub_cursor_parse(c.to_json())
   check(back.epoch == 3L && back.last_inbox_seq == 7L, "numbers")
-  check(back.last_state_seq.length() == 1 && back.last_state_seq[0] == ("w1", 9L), "state seq")
   check(back.seen == ["m1", "m2"], "seen")
   let bad = hub_cursor_parse("{broken")
   check(bad.epoch == 0L && bad.last_inbox_seq == 0L, "from nothing")

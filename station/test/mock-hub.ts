@@ -3,11 +3,11 @@
 // order, so a test runs the same way every time and waits on `settle()`.
 //
 // It keeps what the spec says a hub keeps: each workspace's STATE (one value a key, a per-workspace seq, compare-and-set
-// by `expectedSeq`, tombstones), LIVE topics told only to who asked for them, each station's INBOX (one seq a station
-// across its workspaces, at-least-once until acknowledged, a msgId taken once), asks answered now by stations online,
-// and SLEEP as one compare-and-set on the mailbox's seq: a station is let sleep only when nothing came to it after what
-// it says it took and no ask to it is under way. A station asleep told something is woken (`waker`), and as it says
-// hello again (a later epoch) it is given what it missed, the connection of its earlier epoch let go (`kicked`).
+// by `expectedSeq`, tombstones), each station's INBOX (one seq a station across its workspaces, at-least-once until
+// acknowledged, a msgId taken once), asks answered now by stations online, and SLEEP as one compare-and-set on the
+// mailbox's seq: a station is let sleep only when nothing came to it after what it says it took and no ask to it is
+// under way. A station asleep told something is woken (`waker`), and as it says hello again (a later epoch) it is given
+// what it missed, the connection of its earlier epoch let go (`kicked`).
 import { HUB_PROTOCOL, decodeToHub, encode, type FromHub, type StateItem, type StateKind, type ToHub } from "../src/mesh/hub-protocol.ts";
 import type { HubDial, HubSocket, HubSocketEvents } from "../src/mesh/hub-client.ts";
 
@@ -24,7 +24,6 @@ type Conn = {
   epoch: number;
   workspaces: string[];
   mode: "resident" | "serverless";
-  subs: Map<string, Set<string>>;
 };
 
 type Station = {
@@ -68,7 +67,7 @@ export class MockHub {
 
   /// A HubDial onto this hub.
   readonly dial: HubDial = (_url, on) => {
-    const conn: Conn = { id: ++this.#ids, on, open: true, station: null, epoch: 0, workspaces: [], mode: "resident", subs: new Map() };
+    const conn: Conn = { id: ++this.#ids, on, open: true, station: null, epoch: 0, workspaces: [], mode: "resident" };
     this.counts.dials++;
     this.#conns.add(conn);
     this.#later(() => conn.open && on.open());
@@ -166,23 +165,6 @@ export class MockHub {
       case "pong": return;
       case "state.put": return this.#put(conn, f);
       case "state.sync": return this.#sync(conn, f);
-      case "state.snapshot": {
-        const s = this.#ws(f.workspace);
-        const items = [...s.kept.values()].filter((k) => k.kind === f.kind).map(({ workspace: _w, kind: _k, ...i }) => i);
-        return this.#send(conn, { type: "state.snapshot.ok", id: f.id, workspace: f.workspace, kind: f.kind, headSeq: s.seq, items });
-      }
-      case "live.sub": case "live.unsub": {
-        let topics = conn.subs.get(f.workspace);
-        if (topics === undefined) conn.subs.set(f.workspace, (topics = new Set()));
-        for (const t of f.topics) f.type === "live.sub" ? topics.add(t) : topics.delete(t);
-        return;
-      }
-      case "live.pub":
-        for (const c of this.#conns) {
-          if (c === conn || !c.open || c.station === null || !c.subs.get(f.workspace)?.has(f.topic)) continue;
-          this.#send(c, { type: "live.event", workspace: f.workspace, topic: f.topic, key: f.key, from: conn.station!, value: f.value });
-        }
-        return;
       case "tell": return this.#tell(conn, f);
       case "inbox.ack": {
         const st = this.#stations.get(conn.station!)!;

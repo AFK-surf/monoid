@@ -883,11 +883,12 @@ export const AgentsLive = (control: Control) =>
       // (through the hub where the station is connected to one: mesh/hub-sync.ts)
       const useHub = (hub: HubNow | null) => {
         memorySync.useHub(hub?.mirror ?? null);
-        // (station_list: every station's describe in one read of the hub's)
+        // (station_list: read every station's describe straight from the live mirror, 0 RPC)
         remote.setDescribedAll(hub === null ? null : async (ws) => {
-          if (!hub.client.connected()) return null;
-          const got = await hub.client.stateSnapshot(ws, "describe");
-          return new Map(got.items.filter((i) => !i.deleted && i.value != null).map((i) => [i.key, i.value]));
+          if (!hub.mirror.knows(ws)) return null;
+          const out = new Map();
+          for (const [k, v] of hub.mirror.values(ws, "describe")) if (v.value != null) out.set(k, v.value);
+          return out;
         });
       };
       meshSide.hub?.listeners.add(useHub);

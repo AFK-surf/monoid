@@ -1,8 +1,8 @@
 // A workspace of 100 stations kept level through one hub (src/mesh/hub-sync.ts) against the mock hub
 // (test/mock-hub.ts): 100 connections rather than 100·99/2 = 4950, a change made on one station costs one write to the
 // hub and 99 events out of it (O(N), not O(N²)), what each station runs to keep level (ways.ts `levelWays`,
-// station-marks.ts `levelMarks`) is the same it runs with any peer and writes nothing back, station_list reads every
-// station's describe in one request, and hot state reaches only who asked for its topic.
+// station-marks.ts `levelMarks`) is the same it runs with any peer and writes nothing back, and station_list reads
+// every station's describe straight from the local live mirror (0 RPC).
 import assert from "node:assert/strict";
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -43,7 +43,7 @@ function workspace(hub: MockHub) {
   });
 }
 
-test("100 stations through one hub: N connections, O(N) messages a change, one read for station_list, live to subscribers only", async () => {
+test("100 stations through one hub: N connections, O(N) messages a change, local mirror read for station_list", async () => {
   const hub = new MockHub();
   const stations = workspace(hub);
   for (const s of stations) {
@@ -104,27 +104,13 @@ test("100 stations through one hub: N connections, O(N) messages a change, one r
   await settle(hub);
   assert.equal(hub.frames("in") + hub.frames("out"), 0);
 
-  // ③ station_list: every station's describe in one request and one answer.
+  // ③ station_list: every station's describe is already live in the local mirror (0 RPCs).
   hub.resetCounts();
-  const snap = await stations[0]!.client.stateSnapshot(WS, "describe");
-  assert.equal(snap.items.length, N);
-  assert.deepEqual(snap.items.find((i) => i.key === stations[63]!.id)?.value, { version: "0.1.1", name: "s63", load: { cpu: 63 } });
-  assert.equal(hub.frames("in"), 1);
-  assert.equal(hub.frames("out"), 1);
-
-  // ④ Hot state to subscribers only: K of them, not N.
-  const K = 5;
-  const heard: string[] = [];
-  for (const s of stations.slice(10, 10 + K)) {
-    s.client.liveSub(WS, ["load"]);
-    s.client.onLiveEvent((e) => heard.push(`${s.id.slice(-2)}<${e.from.slice(-2)}:${e.key}`));
-  }
-  await settle(hub);
-  hub.resetCounts();
-  stations[0]!.client.livePub(WS, "load", stations[0]!.id, { cpu: 3 });
-  await settle(hub);
-  assert.equal(hub.frames("out", "live.event"), K);
-  assert.equal(heard.length, K);
+  const described = stations[0]!.bridge.mirror.values(WS, "describe");
+  assert.equal(described.size, N);
+  assert.deepEqual(described.get(stations[63]!.id)?.value, { version: "0.1.1", name: "s63", load: { cpu: 63 } });
+  assert.equal(hub.frames("in"), 0);
+  assert.equal(hub.frames("out"), 0);
 
   for (const s of stations) {
     s.bridge.stop();

@@ -25,8 +25,7 @@ pub let HUB_PING_MS : Int64 = 25000L
 pub let HUB_IDLE_MS : Int64 = 300000L
 
 pub let HUB_STATE_KINDS : Array[String] = [
-  "lock", "person", "bodies", "ways", "marks", "scope", "relays", "memory", "share", "describe", "chat", "viewer_marks",
-  "life",
+  "lock", "person", "bodies", "ways", "marks", "scope", "relays", "memory", "describe", "life",
 ]
 
 pub fn hub_is_state_kind(k : String) -> Bool {
@@ -258,8 +257,7 @@ pub fn hub_settings_of(config : base_codec::Json, env_url : String) -> Option[Hu
 
 /// The most a frame of `type` may carry.
 pub fn hub_cap_of(frame_type : String) -> Int {
-  if frame_type == "state.put" || frame_type == "state.event" || frame_type == "state.sync.ok" ||
-  frame_type == "state.snapshot.ok" {
+  if frame_type == "state.put" || frame_type == "state.event" || frame_type == "state.sync.ok" {
     HUB_STATE_MAX_BYTES
   } else {
     HUB_MSG_MAX_BYTES
@@ -269,9 +267,8 @@ pub fn hub_cap_of(frame_type : String) -> Int {
 /// A frame encoded, or (bytes, most) when it is too large to go (`too_large`). A sync answer is bounded per item.
 pub fn hub_encode(frame : base_codec::Json) -> Result[String, (Int, Int)] {
   let t = station_common::json_str_field(frame, "type").unwrap_or("")
-  let text = base_codec::json_stringify(frame)
   let most = hub_cap_of(t)
-  if t == "state.sync.ok" || t == "state.snapshot.ok" {
+  if t == "state.sync.ok" {
     match base_codec::json_get(frame, "items") {
       Some(base_codec::Json::Arr(items)) => {
         for i in 0..<items.length() {
@@ -283,8 +280,9 @@ pub fn hub_encode(frame : base_codec::Json) -> Result[String, (Int, Int)] {
       }
       _ => ()
     }
-    return Ok(text)
+    return Ok(base_codec::json_stringify(frame))
   }
+  let text = base_codec::json_stringify(frame)
   let n = text.to_bytes().length()
   if n > most {
     return Err((n, most))
@@ -361,22 +359,6 @@ pub fn hub_decode_from_hub(text : String) -> Option[base_codec::Json] {
       }
       _ => false
     })
-  } else if t == "state.snapshot.ok" {
-    str_field(f, "id") && str_field(f, "workspace") && kind_field(f) && nat_field(f, "headSeq") &&
-    (match base_codec::json_get(f, "items") {
-      Some(base_codec::Json::Arr(items)) => {
-        let mut all = true
-        for i in 0..<items.length() {
-          if !(any_str_field(items[i], "key") && nat_field(items[i], "seq")) {
-            all = false
-          }
-        }
-        all
-      }
-      _ => false
-    })
-  } else if t == "live.event" {
-    str_field(f, "workspace") && str_field(f, "topic") && any_str_field(f, "key") && any_str_field(f, "from")
   } else if t == "inbox.msg" {
     nat_field(f, "seq") && str_field(f, "msgId") && str_field(f, "workspace") && any_str_field(f, "from") &&
     has_field(f, "request")
@@ -420,11 +402,6 @@ pub fn hub_hello(
   cursor : HubCursor,
   token : Option[String],
 ) -> base_codec::Json {
-  let seqs : Array[(String, base_codec::Json)] = []
-  for i in 0..<cursor.last_state_seq.length() {
-    let (ws, n) = cursor.last_state_seq[i]
-    seqs.push((ws, base_codec::json_int64(n)))
-  }
   let f = [
     ("type", s("hello")),
     ("protocol", base_codec::json_int(HUB_PROTOCOL)),
@@ -434,7 +411,6 @@ pub fn hub_hello(
     ("mode", s(mode)),
     ("epoch", base_codec::json_int64(cursor.epoch)),
     ("lastInboxSeq", base_codec::json_int64(cursor.last_inbox_seq)),
-    ("lastStateSeq", obj(seqs)),
   ]
   match token {
     Some(t) => f.push(("token", s(t)))
@@ -468,10 +444,6 @@ pub fn hub_state_sync(id : String, ws : String, after_seq : Int64, kinds : Array
     ("kinds", station_common::json_str_arr(kinds)),
     ("full", base_codec::json_bool(full)),
   ])
-}
-
-pub fn hub_state_snapshot(id : String, ws : String, kind : String) -> base_codec::Json {
-  obj([("type", s("state.snapshot")), ("id", s(id)), ("workspace", s(ws)), ("kind", s(kind))])
 }
 
 pub fn hub_ask(id : String, ws : String, to : String, request : base_codec::Json, timeout_ms : Int64, wake : Bool) -> base_codec::Json {
@@ -527,14 +499,6 @@ pub fn hub_sleep_req(id : String, last_inbox_seq : Int64, epoch : Int64) -> base
   ])
 }
 
-pub fn hub_live(frame_type : String, ws : String, topics : Array[String]) -> base_codec::Json {
-  obj([("type", s(frame_type)), ("workspace", s(ws)), ("topics", station_common::json_str_arr(topics))])
-}
-
-pub fn hub_live_pub(ws : String, topic : String, key : String, value : base_codec::Json) -> base_codec::Json {
-  obj([("type", s("live.pub")), ("workspace", s(ws)), ("topic", s(topic)), ("key", s(key)), ("value", value)])
-}
-
 pub fn hub_ping(id : String) -> base_codec::Json {
   obj([("type", s("ping")), ("id", s(id))])
 }
@@ -548,12 +512,11 @@ pub fn hub_pong(id : String) -> base_codec::Json {
 pub struct HubCursor {
   pub mut epoch : Int64
   pub mut last_inbox_seq : Int64
-  pub mut last_state_seq : Array[(String, Int64)]
   pub mut seen : Array[String]
 }
 
 pub fn HubCursor::empty() -> HubCursor {
-  HubCursor::{ epoch: 0L, last_inbox_seq: 0L, last_state_seq: [], seen: [] }
+  HubCursor::{ epoch: 0L, last_inbox_seq: 0L, seen: [] }
 }
 
 /// The cursor as kept (the file's text), or one from nothing where it is not one.
@@ -568,19 +531,6 @@ pub fn hub_cursor_parse(text : String) -> HubCursor {
       None => 0L
     }
   }
-  let seqs : Array[(String, Int64)] = []
-  match base_codec::json_get(raw, "lastStateSeq") {
-    Some(base_codec::Json::Obj(fields)) => {
-      for i in 0..<fields.length() {
-        let (ws, v) = fields[i]
-        match v {
-          base_codec::Json::Num(n, _) => if n > 0.0 { seqs.push((ws, n.to_int64())) }
-          _ => ()
-        }
-      }
-    }
-    _ => ()
-  }
   let seen = station_common::json_str_list(raw, "seen")
   let kept = if seen.length() > HUB_SEEN_MOST {
     let out : Array[String] = []
@@ -591,40 +541,18 @@ pub fn hub_cursor_parse(text : String) -> HubCursor {
   } else {
     seen
   }
-  HubCursor::{ epoch: nat("epoch"), last_inbox_seq: nat("lastInboxSeq"), last_state_seq: seqs, seen: kept }
+  HubCursor::{ epoch: nat("epoch"), last_inbox_seq: nat("lastInboxSeq"), seen: kept }
 }
 
 pub fn HubCursor::to_json(self : HubCursor) -> String {
-  let seqs : Array[(String, base_codec::Json)] = []
-  for i in 0..<self.last_state_seq.length() {
-    let (ws, n) = self.last_state_seq[i]
-    seqs.push((ws, base_codec::json_int64(n)))
-  }
   base_codec::json_stringify(
     obj([
       ("epoch", base_codec::json_int64(self.epoch)),
       ("lastInboxSeq", base_codec::json_int64(self.last_inbox_seq)),
-      ("lastStateSeq", obj(seqs)),
       ("seen", station_common::json_str_arr(self.seen)),
     ]),
   ) +
   "\n"
-}
-
-/// What was heard of `ws` up to `seq` (a state event, a sync's head): kept where it is past what was.
-pub fn HubCursor::state_seen(self : HubCursor, ws : String, seq : Int64) -> Bool {
-  for i in 0..<self.last_state_seq.length() {
-    let (w, n) = self.last_state_seq[i]
-    if w == ws {
-      if seq <= n {
-        return false
-      }
-      self.last_state_seq[i] = (ws, seq)
-      return true
-    }
-  }
-  self.last_state_seq.push((ws, seq))
-  true
 }
 
 // ── the mailbox: each message taken once, acknowledged cumulatively ──
@@ -643,15 +571,31 @@ pub struct HubInbox {
   pub mut acked : Int64
   mut going : Array[Int64]
   mut done : Array[Int64]
-  mut seen : Array[String]
+  mut seen_order : Array[String]
+  mut seen_head : Int
+  mut seen_pos : Map[String, Int]
 }
 
 pub fn HubInbox::new(cursor : HubCursor) -> HubInbox {
-  HubInbox::{ acked: cursor.last_inbox_seq, going: [], done: [], seen: cursor.seen.copy() }
+  let order : Array[String] = []
+  let pos : Map[String, Int] = Map::new()
+  for i in 0..<cursor.seen.length() {
+    let id = cursor.seen[i]
+    pos.set(id, order.length())
+    order.push(id)
+  }
+  HubInbox::{ acked: cursor.last_inbox_seq, going: [], done: [], seen_order: order, seen_head: 0, seen_pos: pos }
 }
 
 pub fn HubInbox::seen(self : HubInbox) -> Array[String] {
-  self.seen.copy()
+  let out : Array[String] = []
+  for i in self.seen_head..<self.seen_order.length() {
+    let id = self.seen_order[i]
+    if self.seen_pos.get(id) == Some(i) {
+      out.push(id)
+    }
+  }
+  out
 }
 
 pub fn HubInbox::busy(self : HubInbox) -> Bool {
@@ -681,7 +625,7 @@ pub fn HubInbox::take(self : HubInbox, seq : Int64, msg_id : String) -> InboxSte
   if seq <= self.acked || has_seq(self.going, seq) || has_seq(self.done, seq) {
     return InboxStep::Skip
   }
-  if station_common::str_array_contains(self.seen, msg_id) {
+  if self.seen_pos.contains(msg_id) {
     self.done.push(seq)
     return InboxStep::Ack(self.ack_top())
   }
@@ -707,50 +651,59 @@ pub fn HubInbox::lost(self : HubInbox) -> Unit {
 }
 
 fn HubInbox::remember(self : HubInbox, msg_id : String) -> Unit {
-  let out : Array[String] = []
-  for i in 0..<self.seen.length() {
-    if self.seen[i] != msg_id {
-      out.push(self.seen[i])
+  let idx = self.seen_order.length()
+  self.seen_order.push(msg_id)
+  self.seen_pos.set(msg_id, idx)
+  while self.seen_pos.length() > HUB_SEEN_MOST && self.seen_head < self.seen_order.length() {
+    let old = self.seen_order[self.seen_head]
+    if self.seen_pos.get(old) == Some(self.seen_head) {
+      self.seen_pos.remove(old)
     }
+    self.seen_head = self.seen_head + 1
   }
-  out.push(msg_id)
-  if out.length() > HUB_SEEN_MOST {
-    let cut : Array[String] = []
-    for i in (out.length() - HUB_SEEN_MOST)..<out.length() {
-      cut.push(out[i])
+  if self.seen_head >= HUB_SEEN_MOST {
+    let compact : Array[String] = []
+    let pos : Map[String, Int] = Map::new()
+    for i in self.seen_head..<self.seen_order.length() {
+      let id = self.seen_order[i]
+      if self.seen_pos.get(id) == Some(i) {
+        pos.set(id, compact.length())
+        compact.push(id)
+      }
     }
-    self.seen = cut
-  } else {
-    self.seen = out
+    self.seen_order = compact
+    self.seen_head = 0
+    self.seen_pos = pos
   }
 }
 
 /// The highest seq with every one before it handled, as far as this connection heard them (seqs may skip).
+/// Single-pass O(|going| + |done|) without sorting.
 fn HubInbox::ack_top(self : HubInbox) -> Option[Int64] {
-  let sorted = self.done.copy()
-  sorted.sort()
-  let mut top = self.acked
-  for i in 0..<sorted.length() {
-    let d = sorted[i]
-    let mut before = false
-    for j in 0..<self.going.length() {
-      if self.going[j] < d {
-        before = true
+  let has_going = self.going.length() > 0
+  let mut min_going = 0L
+  if has_going {
+    min_going = self.going[0]
+    for i in 1..<self.going.length() {
+      if self.going[i] < min_going {
+        min_going = self.going[i]
       }
     }
-    if before {
-      break
+  }
+  let mut top = self.acked
+  let left : Array[Int64] = []
+  for i in 0..<self.done.length() {
+    let d = self.done[i]
+    if !has_going || d < min_going {
+      if d > top {
+        top = d
+      }
+    } else {
+      left.push(d)
     }
-    top = d
   }
   if top <= self.acked {
     return None
-  }
-  let left : Array[Int64] = []
-  for i in 0..<self.done.length() {
-    if self.done[i] > top {
-      left.push(self.done[i])
-    }
   }
   self.done = left
   self.acked = top
