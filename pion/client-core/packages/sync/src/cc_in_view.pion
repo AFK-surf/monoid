@@ -77,21 +77,28 @@ fn ClientCore::focus_changed(self : ClientCore) -> Unit {
 }
 
 /// `go` once the workspace in view had its first round (`Told.inViewFirst`), looked at again as each link moves.
-pub fn ClientCore::in_view_first_k(self : ClientCore, go : () -> Unit) -> Unit {
+/// `done`: its wait ended another way (the caller's shared mark): let go of, never waiting again.
+pub fn ClientCore::in_view_first_k(self : ClientCore, go : () -> Unit, done : Array[Bool]) -> Unit {
+  if done[0] {
+    return
+  }
   if self.in_view_had_first() {
     go()
     return
   }
-  self.in_view.link_waits.push(fn() { self.in_view_first_k(go) })
+  self.in_view.link_waits.push(fn() { self.in_view_first_k(go, done) })
 }
 
 /// `go` once `ws`'s stations no longer wait behind another workspace (`#untilInView`): it is switched to.
-fn ClientCore::until_in_view_k(self : ClientCore, ws : String, go : () -> Unit) -> Unit {
+fn ClientCore::until_in_view_k(self : ClientCore, ws : String, go : () -> Unit, done : Array[Bool]) -> Unit {
+  if done[0] {
+    return
+  }
   if !self.workspace_later(ws) {
     go()
     return
   }
-  self.in_view.focus_waits.push(fn() { self.until_in_view_k(ws, go) })
+  self.in_view.focus_waits.push(fn() { self.until_in_view_k(ws, go, done) })
 }
 
 /// `go` behind the workspace in view having its first round (`#behindInView`), `most` ms at most: past it, on as if it
@@ -112,12 +119,12 @@ pub fn ClientCore::behind_in_view_k(self : ClientCore, ws : Option[String], most
       go()
     }
   }
-  self.in_view_first_k(once)
+  self.in_view_first_k(once, done)
   if done[0] {
     return
   }
   match ws {
-    Some(w) => self.until_in_view_k(w, once)
+    Some(w) => self.until_in_view_k(w, once, done)
     None => ()
   }
   if done[0] {
@@ -179,4 +186,12 @@ pub fn ClientCore::dialed_k(self : ClientCore, ws : String, go : () -> Unit) -> 
     return
   }
   self.in_view.dial_waits.push(fn() { self.dialed_k(ws, go) })
+}
+
+/// What waits behind the workspace in view let go of (the session stopping, the account going): none of it goes on;
+/// how the runtime says which stations wait to be dialed stays, a stop and start keeping it.
+pub fn ClientCore::in_view_waits_let_go(self : ClientCore) -> Unit {
+  self.in_view.link_waits.clear()
+  self.in_view.focus_waits.clear()
+  self.in_view.dial_waits.clear()
 }

@@ -479,3 +479,53 @@ test "b3b1: a person event told again as a stream came back reads nothing where 
   let _ = w.rt.run_ready()
   b3_must(w.s1.count("GET /lock/person") == 2, "a read from before the stream opened does not hear it: " + w.s1.seen.join(" | "))
 }
+
+// ── review: nothing left waiting or held once a wait ended, the session stopped or the stream was let go of ──
+
+test "b3b1: a wait behind the workspace in view ended one way leaves nothing waiting the others; a stop lets every wait go" {
+  let rt = effect::Runtime::new()
+  let core = ch_core(rt, ChStation::new())
+  let st = ch_st("st1")
+  core.history_focus(b3_json("{\"workspace\":\"" + CH_WS + "\"}"))
+  core.note_station_link(st, ConnectionState::Connecting)
+  let went = [0]
+  core.behind_in_view_k(Some("ws-2"), 1000, fn() { went[0] = went[0] + 1 })
+  b3_must(core.in_view.link_waits.length() == 1 && core.in_view.focus_waits.length() == 1, "waits on both")
+  rt.advance(1000)
+  b3_must(went[0] == 1, "ended by its most")
+  // the links and the focus moving while the one in view still has not had its first round: nothing waits again
+  core.note_station_link(st, ConnectionState::Connecting)
+  core.history_focus(b3_json("{\"workspace\":\"" + CH_WS + "\",\"chat\":null}"))
+  core.focus_changed()
+  b3_must(core.in_view.link_waits.length() == 0 && core.in_view.focus_waits.length() == 0, "a wait ended leaves none behind: " + core.in_view.link_waits.length().to_string() + "/" + core.in_view.focus_waits.length().to_string())
+  b3_must(went[0] == 1, "once")
+  // a stop lets every wait go, how the runtime says its dials staying
+  core.set_dials_later(fn(_ws : String) -> Bool { true })
+  core.behind_in_view_k(Some("ws-2"), views::OTHER_WORKSPACE_MOST_MS, fn() { went[0] = went[0] + 1 })
+  core.dialed_k("ws-2", fn() { went[0] = went[0] + 1 })
+  b3_must(core.in_view.link_waits.length() == 1 && core.in_view.focus_waits.length() == 1 && core.in_view.dial_waits.length() == 1, "waiting")
+  core.stop()
+  b3_must(core.in_view.link_waits.length() == 0 && core.in_view.focus_waits.length() == 0 && core.in_view.dial_waits.length() == 0, "let go of with the stop")
+  b3_must(core.dials_later_in("ws-2"), "the runtime's word kept")
+  core.dialed_k("ws-3", fn() { went[0] = went[0] + 1 })
+  core.behind_in_view_k(Some("ws-2"), views::OTHER_WORKSPACE_MOST_MS, fn() { went[0] = went[0] + 1 })
+  core.clear_account_scoped_runtime_state()
+  b3_must(core.in_view.link_waits.length() == 0 && core.in_view.focus_waits.length() == 0 && core.in_view.dial_waits.length() == 0, "let go of with the account")
+}
+
+test "b3b1: a station's stream let go of holds nothing of its core behind the workspace in view; a stop ends a wait at once" {
+  let env = wk_env()
+  env.ev.set_behind_in_view(fn(_go : () -> Unit) -> Unit { () })
+  b3_must(env.ev.woke.behind_in_view.is_some(), "set")
+  // a stop while it waits ends the wait in the stream's own task: nothing opened, never later
+  wk_end(env, 0, Some("events stream status 500"))
+  wk_wake(env, 1)
+  env.ev.stop()
+  let _ = env.rt.run_ready()
+  env.rt.advance(views::OTHER_WORKSPACE_MOST_MS)
+  b3_must(env.streams.length() == 1, "stopped while waiting: nothing opened")
+  env.ev.stop()
+  b3_must(env.ev.woke.behind_in_view.is_some(), "a stop keeps it for a start")
+  env.ev.dispose()
+  b3_must(env.ev.woke.behind_in_view.is_none(), "let go of as the stream is")
+}

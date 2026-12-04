@@ -193,7 +193,10 @@ fn autodial_wait(sess : RuntimeSession, canon : String) -> Unit {
       }
       // (then, as long as the workspace in view is still having its first round, until it has had it: never past
       // OTHER_WORKSPACE_MOST_MS in all, `link.ts` `reconcile`'s `#behindInView`)
-      sess.core.behind_in_view_k(None, views::OTHER_WORKSPACE_MOST_MS - views::OTHER_WORKSPACE_DELAY_MS, fn() {
+      // (its own workspace named: switched to meanwhile, by `client.focus` too, its wait ends at once, `focus_changed`)
+      let slash = canon.index_of("/")
+      let ws = if slash >= 0 { canon.slice(0, slash) } else { canon }
+      sess.core.behind_in_view_k(Some(ws), views::OTHER_WORKSPACE_MOST_MS - views::OTHER_WORKSPACE_DELAY_MS, fn() {
         autodial_waited(sess, canon, turn, gen, epoch)
       })
     })

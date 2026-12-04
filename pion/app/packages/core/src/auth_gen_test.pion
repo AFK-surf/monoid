@@ -614,3 +614,26 @@ test "native shell-tapped screen.view progress frames are accepted without wire 
   { let __mbt_aa_262 = c.receive("{\"id\":" + id6.to_string() + ",\"value\":{\"cursor\":{\"x\":0.1,\"y\":0.2,\"shape\":\"arrow\"}}}"); if !(__mbt_aa_262) { panic("assertion failed at auth_gen_test.mbt:717: expected true") } }
   { let __mbt_aa_263 = got6.length(); let __mbt_aa_264 = 0; let __mbt_aa_265 : String = "late tapped frame after stream completion must be dropped"; if !(__mbt_aa_263 == __mbt_aa_264) { panic("assert_eq failed at auth_gen_test.mbt:722" + ": " + __mbt_aa_265) } }
 }
+
+///|
+test "an operator's admin.* call carries no workspace scope, its account still (#10241, client-auth.ts)" {
+  let (c, sent) = auth_client()
+  if !c.receive("{\"auth\":{\"conn\":1,\"global\":1,\"vaultGlobal\":1,\"scopes\":{\"ws-other\":3},\"vaults\":{}}}") {
+    panic("handshake")
+  }
+  let params = mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("account", mbt_compat::MbtJson::String("op")), ("workspace", mbt_compat::MbtJson::String("ws-other")), ("enabled", mbt_compat::MbtJson::String("on"))]))
+  c.call("admin.workspaceSetHub", params=params) |> ignore
+  let rpc = sent[sent.length() - 1].stringify()
+  if !rpc.contains("\"auth\"") || !rpc.contains("\"account\":\"op\"") || !rpc.contains("\"authGen\":1") {
+    panic("admin call attaches auth of no workspace: " + rpc)
+  }
+  if rpc.contains("\"authGen\":1,\"workspace\"") || rpc.contains("\"authGen\":3") {
+    panic("admin call scoped to the workspace it changes: " + rpc)
+  }
+  // another call naming that workspace is scoped to it
+  c.call("workspace.rename", params=mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("account", mbt_compat::MbtJson::String("op")), ("workspace", mbt_compat::MbtJson::String("ws-other")), ("name", mbt_compat::MbtJson::String("n"))]))) |> ignore
+  let other = sent[sent.length() - 1].stringify()
+  if !other.contains("\"authGen\":3") {
+    panic("a workspace's call scoped to it: " + other)
+  }
+}
