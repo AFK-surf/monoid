@@ -1,7 +1,8 @@
-// A program's `linked` over the links the mesh admits (`mesh.ts` `#adopt`'s `env.linked`, `isFenced`): a link on the
-// main endpoint followed; where the station's workspace turned the main endpoint off, a link on a relay's own endpoint
-// followed with that endpoint; a hedge on a relay beside a main endpoint still on never. Every check panics, kept in
-// `--release`.
+// A program's `linked` over the links the mesh admits (`mesh.ts` `#adopt`'s `env.linked`, `isFenced`, `#fence`): a
+// link on the main endpoint followed; where the station's workspace turned one of the main endpoint's relays off with
+// direct ways left on, a link on a relay's own endpoint (this mesh's stand-in for the fenced endpoint) followed with
+// that endpoint, the one a later dial on it is prepared on; a relay pinned with direct ways off never. Every check
+// panics, kept in `--release`.
 
 fn lfx_must(ok : Bool, what : String) -> Unit {
   if !ok {
@@ -32,8 +33,8 @@ fn lfx_link(net : SimNet, client : Mesh, peer : String, tag : String, off : Opti
   }
 }
 
-test "linked fenced: a link on the main endpoint followed; one on a relay's own endpoint followed where the main one is off, with that endpoint" {
-  let net = SimNet::new()
+/// A client on r1 and r2 whose `linked` and `prepare` are recorded, linked to a server on both.
+fn lfx_pair(net : SimNet, seen : Array[(Int, String)], prepared : Array[String]) -> (Mesh, Mesh) {
   let _ = net.relay(sim_r1, 40)
   let _ = net.relay(sim_r2, 20)
   let (c_store, _) = make_mem_store()
@@ -44,10 +45,13 @@ test "linked fenced: a link on the main endpoint followed; one on a relay's own 
     effect::Exit::Succeeded(m) => m
     _ => panic()
   }
-  let seen : Array[(Int, String)] = []
   let opts = Options::new(
     sim_alpn,
     [sim_r1, sim_r2],
+    prepare=Some(fn(_a : String, ep : base_codec::Json, k : (effect::Exit[Option[String]]) -> Unit) -> Unit {
+      prepared.push(base_codec::json_stringify(ep))
+      k(effect::Exit::Succeeded(None))
+    }),
     linked=Some(fn(_a : String, l : Link, ep : base_codec::Json, _ans : base_codec::Json, k : (effect::Exit[Unit]) -> Unit) -> Unit {
       seen.push((l.uid, base_codec::json_stringify(ep)))
       k(effect::Exit::Succeeded(()))
@@ -60,24 +64,58 @@ test "linked fenced: a link on the main endpoint followed; one on a relay's own 
   let door = SimDoor::new(server)
   let _ = door.start(net.rt)
   let _ = net.rt.run_ready()
+  (client, server)
+}
+
+fn lfx_close(net : SimNet, client : Mesh, server : Mesh) -> Unit {
+  let _ = net.rt.fork_quiet(fn(k : (effect::Exit[Unit]) -> Unit) -> Unit { client.close_k(k) })
+  let _ = net.rt.fork_quiet(fn(k : (effect::Exit[Unit]) -> Unit) -> Unit { server.close_k(k) })
+  net.rt.advance(300)
+}
+
+test "linked fenced: the main link followed; a relay's own endpoint followed with direct left on and one relay off, its dial prepared on it" {
+  let net = SimNet::new()
+  let seen : Array[(Int, String)] = []
+  let prepared : Array[String] = []
+  let (client, server) = lfx_pair(net, seen, prepared)
   let peer = server.device_id()
   let main = lfx_link(net, client, peer, "main", None)
   lfx_must(seen.length() == 1 && seen[0].0 == main.uid, "the main link followed: " + seen.length().to_string())
   let main_ep = seen[0].1
   client.drop_link(peer)
   net.rt.advance(300)
-  // the main endpoint off for this station (direct and r1): its link on r2's own endpoint, followed
-  let pinned = lfx_link(net, client, peer, "fenced", Some(["direct", sim_r1]))
+  // r1 turned off, direct ways left on: the main endpoint off for this station, its link on r2's own endpoint followed
+  let before = prepared.length()
+  let pinned = lfx_link(net, client, peer, "fenced", Some([sim_r1]))
   lfx_must(opt_str_is(pinned.via(), sim_r2), "dialled on r2's endpoint")
-  let mut found = false
+  let mut ep = ""
   for s in seen {
     if s.0 == pinned.uid {
-      found = true
-      lfx_must(s.1 != main_ep, "followed with its own endpoint, not the main one: " + s.1)
+      ep = s.1
     }
   }
-  lfx_must(found, "the fenced link followed")
-  let _ = net.rt.fork_quiet(fn(k : (effect::Exit[Unit]) -> Unit) -> Unit { client.close_k(k) })
-  let _ = net.rt.fork_quiet(fn(k : (effect::Exit[Unit]) -> Unit) -> Unit { server.close_k(k) })
+  lfx_must(ep.length() > 0, "the fenced link followed: " + seen.length().to_string())
+  lfx_must(ep != main_ep, "followed with its own endpoint, not the main one: " + ep)
+  // its dial was prepared on that very endpoint: what the leaf policy it follows says scopes the dials made on it
+  let mut on_it = false
+  for i in before..<prepared.length() {
+    if prepared[i] == ep {
+      on_it = true
+    }
+  }
+  lfx_must(on_it, "dialled on the endpoint followed, prepared there: " + prepared.length().to_string())
+  lfx_close(net, client, server)
+}
+
+test "linked fenced: a relay pinned with direct ways off is a plain pin, never followed" {
+  let net = SimNet::new()
+  let seen : Array[(Int, String)] = []
+  let prepared : Array[String] = []
+  let (client, server) = lfx_pair(net, seen, prepared)
+  let peer = server.device_id()
+  let pinned = lfx_link(net, client, peer, "plain", Some(["direct", sim_r1]))
+  lfx_must(opt_str_is(pinned.via(), sim_r2), "dialled on r2's endpoint")
   net.rt.advance(300)
+  lfx_must(seen.length() == 0, "nothing followed: " + seen.length().to_string())
+  lfx_close(net, client, server)
 }

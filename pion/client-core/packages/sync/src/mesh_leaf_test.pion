@@ -802,5 +802,101 @@ test "screen over the mesh: the link replaced while a view opens has it asked ag
   lf_must(now_uid >= 0 && now_uid != first.uid, "replaced after " + waited.to_string() + "ms")
   lf_must(first.ended().is_none() && lf_screen_asks(net) == 2, "asked on the new link at once, the old one still open (retired later)")
   net.settle()
-  lf_must(lf_screen_asks(net) == 2 && out.length() == 0, "asked again on the new link, waiting on it: " + lf_screen_asks(net).to_string())
+  let asks = lf_screens(net)
+  lf_must(asks.length() == 2 && out.length() == 0, "asked again, waiting on it: " + asks.length().to_string())
+  lf_must(lf_conn_of(net, asks[1]) != lf_conn_of(net, asks[0]), "asked on the new connection, not the old one")
+  // the new connection answers: the view opened there
+  net.answer(asks[1], 200, "", hold=true)
+  net.settle()
+  lf_must(out.length() == 1 && lf_opened(out[0]), "opened on the new connection")
+}
+
+fn lf_screens(net : LfNet) -> Array[LfReq] {
+  let out : Array[LfReq] = []
+  for r in net.reqs {
+    if r.path.contains("/screens/") {
+      out.push(r)
+    }
+  }
+  out
+}
+
+fn lf_conn_of(net : LfNet, r : LfReq) -> Int {
+  net.conn_of.get(r.sid).unwrap_or(-1)
+}
+
+fn lf_opened(ex : effect::Exit[ScreenSocket]) -> Bool {
+  match ex {
+    effect::Exit::Succeeded(_) => true
+    _ => false
+  }
+}
+
+test "screen over the mesh: a view watched as its link is replaced opens its next stream on the new connection" {
+  let net = lf_net()
+  let (sm, _) = lf_linked(net, lf_config(LF_SCOPE1))
+  let c = lf_station(net, sm, LF_C)
+  let first = match lf_connect(net, c) {
+    Some(effect::Exit::Succeeded(l)) => l
+    _ => panic("leaf: C linked")
+  }
+  let open = match c.streams().screen_k {
+    Some(o) => o
+    None => panic("leaf: a mesh station's streams open screens")
+  }
+  let opened : Array[effect::Exit[ScreenSocket]] = []
+  let ask = fn() -> Unit {
+    let _ = net.rt.fork_quiet(fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
+      open("/screens/s1/view", [], false, fn(_d : Bool, _t : Int64) -> base_codec::Json { base_codec::json_obj([]) }, fn(ex : effect::Exit[ScreenSocket]) -> Unit {
+        opened.push(ex)
+        fk(effect::Exit::Succeeded(()))
+      })
+    })
+    net.settle()
+  }
+  ask()
+  net.answer(lf_screens(net)[0], 200, "", hold=true)
+  net.settle()
+  lf_must(opened.length() == 1 && lf_opened(opened[0]), "watched")
+  let sock = match opened[0] {
+    effect::Exit::Succeeded(so) => so
+    _ => panic("leaf: watched")
+  }
+  let replaced : Array[Bool] = []
+  match sock.replaced_k {
+    Some(rk) => {
+      let _ = net.rt.fork_quiet(fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
+        rk(fn(_ex : effect::Exit[Unit]) -> Unit {
+          replaced.push(true)
+          fk(effect::Exit::Succeeded(()))
+        })
+      })
+    }
+    None => panic("leaf: a mesh view tells its link's replacement")
+  }
+  net.settle()
+  lf_must(replaced.length() == 0, "not replaced yet")
+  for cid in net.conns.keys() {
+    if net.conns.get(cid) == Some(LF_C) {
+      net.muted.set(cid, true)
+    }
+  }
+  match sm.now() {
+    Some(m) => m.wake(network=true)
+    None => panic("leaf: the mesh up")
+  }
+  let mut waited = 0
+  while waited < 20000 && replaced.length() == 0 {
+    net.settle(ms=20)
+    waited += 20
+  }
+  lf_must(replaced.length() == 1 && first.ended().is_none(), "told of its replacement, the old link still open")
+  // the next stream (`screen_again`) asked on the new connection, the first still held meanwhile
+  ask()
+  let asks = lf_screens(net)
+  lf_must(asks.length() == 2, "the next asked: " + asks.length().to_string())
+  lf_must(lf_conn_of(net, asks[1]) != lf_conn_of(net, asks[0]), "on the new connection, not the replaced one")
+  net.answer(asks[1], 200, "", hold=true)
+  net.settle()
+  lf_must(opened.length() == 2 && lf_opened(opened[1]), "the next opened on the new connection")
 }

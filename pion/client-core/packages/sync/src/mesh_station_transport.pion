@@ -688,6 +688,16 @@ fn MeshStationTransport::ensure_mesh_k(
   )
 }
 
+/// Whether the link held is still the one to use: open, and the mesh's link for the station still (`mesh.ts` `link`
+/// answers the current one): one the mesh replaced, though open till it is retired, is never dialled on again.
+fn MeshStationTransport::link_still_current(self : MeshStationTransport, link : mesh::Link) -> Bool {
+  link.usable() &&
+  match self.mesh_inst {
+    Some(m) => m.is_current(link)
+    None => true
+  }
+}
+
 /// Dial or reuse the authenticated `mesh::Link` for this station, awaiting control-stream
 /// admission (`Link::admitted_k`) and surfacing `lock_unconfirmed` / station metadata.
 pub fn MeshStationTransport::connect_k(
@@ -700,7 +710,7 @@ pub fn MeshStationTransport::connect_k(
   }
   match self.active_link {
     Some(link) =>
-    if link.usable() {
+    if self.link_still_current(link) {
       k(effect::Exit::Succeeded(link))
       return
     } else {
@@ -718,7 +728,7 @@ pub fn MeshStationTransport::connect_k(
       }
       match self.active_link {
         Some(link) =>
-        if link.usable() {
+        if self.link_still_current(link) {
           pk(effect::Exit::Succeeded(link))
           return
         } else {

@@ -743,7 +743,8 @@ pub fn Mesh::current(self : Mesh, peer : String, link_scope : String = "") -> Op
   }
 }
 
-fn Mesh::is_current(self : Mesh, link : Link) -> Bool {
+/// Whether `link` is still its station's link here: not replaced by another nor let go of.
+pub fn Mesh::is_current(self : Mesh, link : Link) -> Bool {
   match self.current(link.peer, link_scope=link.link_scope) {
     Some(now) => now.uid == link.uid
     None => false
@@ -1720,13 +1721,20 @@ fn Mesh::follow_linked(self : Mesh, place : Place, link : Link) -> Unit {
     Some(f) => f
     None => return
   }
-  // (a link on the main endpoint, or, where the station's workspace turned the main endpoint off, one on a relay's own
-  // endpoint: this mesh's stand-in for `mesh.ts`' fenced endpoint (`isFenced`), whose ingress follows its own endpoint)
-  let fenced = match link.pin {
+  // (a link on the main endpoint, or one on a relay's own endpoint where `mesh.ts` would dial the station on its fenced
+  // endpoint (`#fence`: the main endpoint off for it, direct ways left on, not a mesh through relays alone), this
+  // mesh's stand-in for it, whose ingress follows its own endpoint; a relay pinned with direct ways off is a plain pin,
+  // never followed)
+  let follows = match link.pin {
     None => true
-    Some(p) => p != lan_name && p != tailnet_name && !self.main_on(place)
+    Some(p) =>
+    p != lan_name &&
+    p != tailnet_name &&
+    !self.main_on(place) &&
+    !self.is_off(place, direct_name) &&
+    !self.options.relay_only
   }
-  if !fenced || self.linked_ended.contains(link.uid) || link.ended().is_some() {
+  if !follows || self.linked_ended.contains(link.uid) || link.ended().is_some() {
     return
   }
   let ended : effect::Deferred[Unit] = effect::Deferred::new()
