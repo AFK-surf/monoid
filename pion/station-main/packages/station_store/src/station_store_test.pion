@@ -251,3 +251,25 @@ test "a notice's code is kept failed exactly when its text begins with the warni
   expect(notice_kept("x", "\"station.notice.stopped\"") is None, "no object, no code")
   expect(notice_kept("x", "{\"key\":1}") is None, "no string key, no code")
 }
+
+test "said_state_triggers_ddl covers modern and legacy triggers and version markers" {
+  let modern = said_state_triggers_ddl(false)
+  expect(
+    modern.contains("CREATE TRIGGER thread_state_add") &&
+    modern.contains("CREATE TRIGGER said_state_before_insert") &&
+    modern.contains("CREATE TRIGGER said_state_before_delete") &&
+    modern.contains("CREATE TRIGGER said_state_before_update") &&
+    modern.contains("said_after_insert_v2") &&
+    modern.contains("said_rowid_v2") &&
+    modern.contains("entries_said"),
+    "modern said-state DDL includes all required triggers and markers",
+  )
+  let legacy = said_state_triggers_ddl(true)
+  expect(
+    legacy.contains("said_write_probe") &&
+    legacy.contains("legacy_said_meta") &&
+    legacy.contains("said_after_insert_v2") &&
+    legacy.contains("said_rowid_v2"),
+    "legacy said-state DDL includes legacy_said and said_write_probe markers",
+  )
+}

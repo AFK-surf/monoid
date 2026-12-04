@@ -20,7 +20,6 @@ extern "C" fn sts_proc_spawn(
   err_cap : Int64,
 ) -> Int64
 extern "C" fn sts_proc_write_stdin(handle : Int64, data : Ptr, len : Int64) -> Int
-extern "C" fn sts_proc_stdin_queued(handle : Int64) -> Int64
 extern "C" fn sts_proc_close_stdin(handle : Int64) -> Int
 extern "C" fn sts_proc_kill_handle(handle : Int64, sig : Int, group : Int) -> Int
 extern "C" fn sts_proc_close(handle : Int64) -> Int
@@ -28,8 +27,6 @@ extern "C" fn sts_proc_kill(pid : Int, sig : Int, group : Int) -> Int
 extern "C" fn sts_proc_start_time_ms(pid : Int) -> Int64
 extern "C" fn sts_proc_start_ticks(pid : Int) -> Int64
 extern "C" fn sts_proc_ppid() -> Int
-extern "C" fn sts_proc_cmdline(pid : Int, out_len : Ptr) -> Ptr
-extern "C" fn sts_is_child_pgroup_leader(child_pid : Int, expected_ppid : Int, expected_pgid : Int) -> Int
 extern "C" fn sts_boot_id(out_len : Ptr) -> Ptr
 
 extern "C" fn sts_ctrl_open_fd(event_id : Int64, fd : Int) -> Int64
@@ -55,15 +52,6 @@ extern "C" fn sts_stat_err(path : Ptr, out_len : Ptr, out_err : Ptr) -> Ptr
 extern "C" fn sts_chmod(path : Ptr, mode : Int) -> Int
 extern "C" fn sts_truncate_in_place(path : Ptr, size : Int64) -> Int
 extern "C" fn sts_read_range(path : Ptr, offset : Int64, len : Int64, out_len : Ptr) -> Ptr
-extern "C" fn sts_read_range_meta(
-  path : Ptr,
-  offset : Int64,
-  len : Int64,
-  out_len : Ptr,
-  out_total_size : Ptr,
-  out_mtime_ms : Ptr,
-  out_err : Ptr,
-) -> Ptr
 extern "C" fn sts_write_at(
   path : Ptr,
   offset : Int64,
@@ -78,7 +66,6 @@ extern "C" fn sts_write_at(
   out_size : Ptr,
   out_short : Ptr,
 ) -> Int
-extern "C" fn sts_sync_file(path : Ptr) -> Int
 extern "C" fn sts_create_excl_under_nofollow(root : Ptr, rel : Ptr, mode : Int) -> Int
 extern "C" fn sts_write_at_under_nofollow(
   root : Ptr,
@@ -120,7 +107,6 @@ extern "C" fn sts_file_pread(
 extern "C" fn sts_file_close(handle : Int64) -> Int
 extern "C" fn sts_getuid() -> Int
 extern "C" fn sts_geteuid() -> Int
-extern "C" fn sts_getpgrp() -> Int
 extern "C" fn sts_write_file_mode(
   path : Ptr,
   data : Ptr,
@@ -140,48 +126,11 @@ extern "C" fn sts_read_file_strict_capped(path : Ptr, max_bytes : Int64, out_len
 extern "C" fn sts_write_file_atomic(path : Ptr, data : Ptr, len : Int64, mode : Int) -> Int
 extern "C" fn sts_rename(old_path : Ptr, new_path : Ptr) -> Int
 extern "C" fn sts_random_bytes(buf : Ptr, len : Int64) -> Int
-extern "C" fn sts_clones_at(dir_path : Ptr) -> Int
 extern "C" fn sts_same_cloneable_volume(dir_a : Ptr, dir_b : Ptr) -> Int
 extern "C" fn sts_clone_file(src : Ptr, dst : Ptr, excl : Int) -> Int
-extern "C" fn sts_clone_file_only(src : Ptr, dst : Ptr, excl : Int) -> Int
 extern "C" fn sts_clone_tree(src_dir : Ptr, dst_dir : Ptr) -> Int
-extern "C" fn sts_runner_sock_send_verified(sock_path : Ptr, expected_pid : Int, data : Ptr, len : Int64, timeout_ms : Int) -> Int
-extern "C" fn sts_selftest_verified_send_cancel() -> Int
-extern "C" fn sts_win_ask_launcher(pid : Int, op : Ptr) -> Int
 
-extern "C" fn sts_peer_process(fd : Int, out_len : Ptr) -> Ptr
 extern "C" fn sts_process_usage(pids : Ptr, count : Int, out_len : Ptr) -> Ptr
-
-extern "C" fn sts_pty_spawn(
-  event_id : Int64,
-  program : Ptr,
-  args_nul : Ptr,
-  args_len : Int64,
-  env_nul : Ptr,
-  env_len : Int64,
-  cwd : Ptr,
-  cols : Int,
-  rows : Int,
-  flags : Int,
-  out_pid : Ptr,
-  err_buf : Ptr,
-  err_cap : Int64,
-) -> Int64
-extern "C" fn sts_pty_write(handle : Int64, data : Ptr, len : Int64) -> Int
-extern "C" fn sts_pty_resize(handle : Int64, cols : Int, rows : Int) -> Int
-extern "C" fn sts_pty_kill(handle : Int64, sig : Int) -> Int
-extern "C" fn sts_pty_close(handle : Int64) -> Int
-
-extern "C" fn sts_udp_bind(event_id : Int64, addr : Ptr, port : Int, out_port : Ptr) -> Int64
-extern "C" fn sts_udp_send_to(
-  handle : Int64,
-  addr : Ptr,
-  port : Int,
-  data : Ptr,
-  len : Int64,
-) -> Int
-extern "C" fn sts_udp_close(handle : Int64) -> Int
-extern "C" fn sts_udp_send_once(addr : Ptr, port : Int, data : Ptr, len : Int64) -> Int
 
 extern "C" fn sts_os_kind() -> Int
 extern "C" fn sts_arch_kind() -> Int
@@ -191,14 +140,10 @@ extern "C" fn sts_homedir(out_len : Ptr) -> Ptr
 extern "C" fn sts_tmpdir(out_len : Ptr) -> Ptr
 extern "C" fn sts_env_all(out_len : Ptr) -> Ptr
 extern "C" fn sts_env_get(name : Ptr, out_len : Ptr) -> Ptr
-extern "C" fn sts_env_set(name : Ptr, value : Ptr) -> Int
-extern "C" fn sts_env_unset(name : Ptr) -> Int
 extern "C" fn sts_is_executable(path : Ptr) -> Int
 extern "C" fn sts_disk_of(path : Ptr, out_len : Ptr) -> Ptr
 extern "C" fn sts_machine_stats(out_len : Ptr) -> Ptr
 extern "C" fn sts_psi_pressure(out_len : Ptr) -> Ptr
-extern "C" fn sts_network_interfaces(out_len : Ptr) -> Ptr
-extern "C" fn sts_active_workers() -> Int
 extern "C" fn sts_read_dir_under_nofollow(root : Ptr, rel : Ptr, out_len : Ptr) -> Ptr
 extern "C" fn sts_read_public_under_nofollow(
   root : Ptr,
@@ -216,46 +161,16 @@ extern "C" fn sts_read_under_nofollow(
   out_len : Ptr,
   out_size : Ptr,
 ) -> Ptr
-extern "C" fn sts_write_under_nofollow(
-  root : Ptr,
-  rel : Ptr,
-  data : Ptr,
-  len : Int64,
-  offset : Int64,
-  mode : Int,
-  truncate_end : Int,
-) -> Int
 extern "C" fn sts_resolve_host_for_tunnel(
   host : Ptr,
   reject_loopback_or_unspec : Int,
   out_ip : Ptr,
   out_cap : Int64,
 ) -> Int
-extern "C" fn sts_resolve_host_for_tunnel_async(
-  event_id : Int64,
-  host : Ptr,
-  reject_loopback_or_unspec : Int,
-) -> Int
-extern "C" fn sts_resolve_host_all_async(event_id : Int64, host : Ptr) -> Int
 extern "C" fn sts_open_ro_under_nofollow(root : Ptr, rel : Ptr, out_size : Ptr, out_err : Ptr) -> Int64
 extern "C" fn sts_create_excl_open_under_nofollow(root : Ptr, rel : Ptr, mode : Int, out_err : Ptr) -> Int64
 extern "C" fn sts_file_pwrite(handle : Int64, data : Ptr, len : Int64, offset : Int64) -> Int
 extern "C" fn sts_file_rw_close(handle : Int64) -> Int
-extern "C" fn sts_file_fsync_close_async(event_id : Int64, handle : Int64) -> Int
-extern "C" fn sts_file_fsync_publish_noreplace_async(
-  event_id : Int64,
-  handle : Int64,
-  root : Ptr,
-  part_rel : Ptr,
-  dst_rel : Ptr,
-) -> Int
-extern "C" fn sts_fsync_cancel(event_id : Int64) -> Int
-extern "C" fn sts_fsync_slot_active(event_id : Int64) -> Int
-extern "C" fn sts_sys_fs_hooks() -> Ptr
-extern "C" fn sts_fs_register_sys_hooks(hooks : Ptr) -> Unit
-extern "C" fn sts_exec_replace(program : Ptr, argv_nul : Ptr, argv_len : Int64) -> Int
-extern "C" fn sts_utimes_dir_children_now(dir_path : Ptr) -> Int
-extern "C" fn sts_cleanup_stale_tar_extracts_dir(tmp_dir : Ptr, now_ms : Int64, min_age_ms : Int64) -> Int
 extern "C" fn sts_free(ptr : Ptr) -> Unit
 
 pub let SIG_PROBE : Int = 0
@@ -265,11 +180,6 @@ pub let SIG_KILL : Int = 9
 pub let SIG_TERM : Int = 15
 pub let SIG_USR1 : Int = 101
 pub let SIG_USR2 : Int = 102
-pub let SIG_STOP : Int = 103
-pub let SIG_CONT : Int = 104
-
-pub let ERR_NETUNREACH : Int = -101
-pub let ERR_HOSTUNREACH : Int = -113
 
 pub let PROC_NEW_PGID : Int = 1
 pub let PROC_STRIP_MALLOC_SE : Int = 2
@@ -291,12 +201,6 @@ pub struct ExitStatus {
   pub signal_name : String
 }
 
-pub struct UdpPacket {
-  pub addr : String
-  pub port : Int
-  pub data : Bytes
-}
-
 pub enum SysEvent {
   FsChange(FsChangeKind, String)
   FsClosed
@@ -308,14 +212,6 @@ pub enum SysEvent {
   CtrlLine(String)
   CtrlEof
   Signal(Int, String)
-  PtyData(Bytes)
-  PtyEof
-  PtyExit(ExitStatus)
-  UdpRecv(UdpPacket)
-  UdpClosed
-  DnsResolved(Int, String)
-  FsyncDone(Int)
-  DedupDone(String)
 }
 
 fn bytes_to_str(b : Bytes) -> String {
@@ -328,12 +224,6 @@ fn slice_bytes(b : Bytes, start : Int, len : Int) -> Bytes {
   }
   let end = if start + len > b.length() { b.length() } else { start + len }
   b.slice(start, end)
-}
-
-fn read_u16_le(b : Bytes, off : Int) -> Int {
-  let b0 = b[off].to_int() & 0xFF
-  let b1 = b[off + 1].to_int() & 0xFF
-  b0 | (b1 << 8)
 }
 
 fn read_i32_le(b : Bytes, off : Int) -> Int {
@@ -448,54 +338,6 @@ pub fn decode_sys_event(payload : Bytes) -> Option[SysEvent] {
     let sig = read_i32_le(payload, 1)
     let sname = bytes_to_str(slice_bytes(payload, 5, n - 5))
     Some(SysEvent::Signal(sig, sname))
-  } else if tag == 40 {
-    Some(SysEvent::PtyData(slice_bytes(payload, 1, n - 1)))
-  } else if tag == 41 {
-    if n != 1 {
-      return None
-    }
-    Some(SysEvent::PtyEof)
-  } else if tag == 42 {
-    if n < 9 {
-      return None
-    }
-    let code = read_i32_le(payload, 1)
-    let sig = read_i32_le(payload, 5)
-    let sname = bytes_to_str(slice_bytes(payload, 9, n - 9))
-    Some(SysEvent::PtyExit(ExitStatus::{ code: code, signal: sig, signal_name: sname }))
-  } else if tag == 50 {
-    if n < 5 {
-      return None
-    }
-    let port = read_u16_le(payload, 1)
-    let alen = read_u16_le(payload, 3)
-    if 5 + alen > n {
-      return None
-    }
-    let addr = bytes_to_str(slice_bytes(payload, 5, alen))
-    let data = slice_bytes(payload, 5 + alen, n - (5 + alen))
-    Some(SysEvent::UdpRecv(UdpPacket::{ addr: addr, port: port, data: data }))
-  } else if tag == 51 {
-    if n != 1 {
-      return None
-    }
-    Some(SysEvent::UdpClosed)
-  } else if tag == 60 {
-    if n < 5 {
-      return None
-    }
-    let rc = read_i32_le(payload, 1)
-    let ip = bytes_to_str(slice_bytes(payload, 5, n - 5))
-    Some(SysEvent::DnsResolved(rc, ip))
-  } else if tag == 61 {
-    if n < 5 {
-      return None
-    }
-    let rc = read_i32_le(payload, 1)
-    Some(SysEvent::FsyncDone(rc))
-  } else if tag == 62 {
-    let report = bytes_to_str(slice_bytes(payload, 1, n - 1))
-    Some(SysEvent::DedupDone(report))
   } else {
     None
   }
@@ -650,7 +492,6 @@ pub fn ChildProcess::close(self : ChildProcess) -> Bool {
 }
 
 pub let ERR_ESRCH : Int = -3
-pub let ERR_EPERM : Int = -1
 
 pub fn proc_kill(pid : Int, sig : Int, group : Bool) -> Int {
   sts_proc_kill(pid, sig, if group { 1 } else { 0 })
@@ -672,15 +513,6 @@ pub fn proc_start_ticks(pid : Int) -> Option[Int64] {
 
 pub fn proc_ppid() -> Int {
   sts_proc_ppid()
-}
-
-pub fn proc_cmdline(pid : Int) -> Option[String] {
-  let out_len = ptr_alloc(8.to_int64())
-  ptr_write_i64(out_len, 0.to_int64(), 0.to_int64())
-  let p = sts_proc_cmdline(pid, out_len)
-  let n = ptr_read_i64(out_len, 0.to_int64())
-  sts_free(out_len)
-  take_owned_string(p, n)
 }
 
 pub fn boot_id() -> Option[String] {
@@ -968,29 +800,6 @@ fn read_under_nofollow_as(
   Some((raw, sz))
 }
 
-pub fn write_under_nofollow(
-  root : String,
-  rel : String,
-  data : Bytes,
-  offset : Int64,
-  mode : Int = 384,
-  truncate_end : Bool = true,
-) -> Int {
-  let rc = sts_write_under_nofollow(
-    root.as_cstr(),
-    rel.as_cstr(),
-    bytes_data_ptr(data),
-    data.length().to_int64(),
-    offset,
-    mode,
-    if truncate_end { 1 } else { 0 },
-  )
-  let _ = root.length()
-  let _ = rel.length()
-  let _ = data.length()
-  rc
-}
-
 /// The entries of the directory `rel` under `root` (`root` itself where `rel` is ""), each `(name, kind, mode)` with
 /// kind `file`, `dir`, `link` or `other`: listed and stat'd on one descriptor reached with no link (or reparse point) on
 /// the way followed, never by path again. `None` when a part of `rel` is a link or no directory.
@@ -1231,41 +1040,6 @@ pub fn geteuid() -> Int {
   sts_geteuid()
 }
 
-pub fn getpgrp() -> Int {
-  sts_getpgrp()
-}
-
-pub fn read_range_meta(path : String, offset : Int64, len : Int64) -> Result[(Bytes, Int64, Int64), Int] {
-  let out_len = ptr_alloc(8.to_int64())
-  let out_total = ptr_alloc(8.to_int64())
-  let out_mtime = ptr_alloc(8.to_int64())
-  let out_err = ptr_alloc(8.to_int64())
-  ptr_write_i64(out_len, 0.to_int64(), 0.to_int64())
-  ptr_write_i64(out_total, 0.to_int64(), 0.to_int64())
-  ptr_write_i64(out_mtime, 0.to_int64(), 0.to_int64())
-  ptr_write_i64(out_err, 0.to_int64(), 0.to_int64())
-  let p = sts_read_range_meta(path.as_cstr(), offset, len, out_len, out_total, out_mtime, out_err)
-  let _ = path.length()
-  let n = ptr_read_i64(out_len, 0.to_int64())
-  let total = ptr_read_i64(out_total, 0.to_int64())
-  let mtime = ptr_read_i64(out_mtime, 0.to_int64())
-  let err_i = ptr_read_i32(out_err, 0.to_int64())
-  sts_free(out_len)
-  sts_free(out_total)
-  sts_free(out_mtime)
-  sts_free(out_err)
-  if ptr_is_null(p) {
-    return Err(if err_i != 0 { err_i } else { -1 })
-  }
-  if n <= 0.to_int64() {
-    sts_free(p)
-    return Ok((Bytes::new(0), total, mtime))
-  }
-  let raw = bytes_from_ptr(p, n.to_int())
-  sts_free(p)
-  Ok((raw, total, mtime))
-}
-
 pub fn write_at(
   path : String,
   offset : Int64,
@@ -1311,15 +1085,6 @@ pub fn write_at(
     return Err(rc)
   }
   Ok((sz, is_short))
-}
-
-pub fn sync_file(path : String) -> Result[Unit, Int] {
-  let rc = sts_sync_file(path.as_cstr())
-  let _ = path.length()
-  if rc != 0 {
-    return Err(rc)
-  }
-  Ok(())
 }
 
 pub fn file_open_ro_under_nofollow(root : String, rel : String) -> Result[ReadOnlyFile, Int] {
@@ -1425,31 +1190,6 @@ pub fn file_pwrite(handle : Int64, offset : Int64, data : Bytes) -> Result[Unit,
 
 pub fn file_rw_close(handle : Int64) -> Bool {
   sts_file_rw_close(handle) != 0
-}
-
-pub fn file_fsync_publish_noreplace_async(
-  event_id : Int64,
-  handle : Int64,
-  root : String,
-  part_rel : String,
-  dst_rel : String,
-) -> Bool {
-  sts_fs_register_sys_hooks(sts_sys_fs_hooks())
-  let ok = sts_file_fsync_publish_noreplace_async(
-    event_id,
-    handle,
-    root.as_cstr(),
-    part_rel.as_cstr(),
-    dst_rel.as_cstr(),
-  )
-  let _ = root.length()
-  let _ = part_rel.length()
-  let _ = dst_rel.length()
-  ok != 0
-}
-
-pub fn fsync_cancel(event_id : Int64) -> Bool {
-  sts_fsync_cancel(event_id) != 0
 }
 
 pub fn write_at_put_under_nofollow(
@@ -1677,101 +1417,6 @@ pub fn process_usage_json(pids : Array[Int]) -> String {
   }
 }
 
-pub struct PtyHandle {
-  pub handle : Int64
-  pub pid : Int
-}
-
-pub fn pty_spawn(
-  event_id : Int64,
-  program : String,
-  args : Array[String],
-  env : Option[Array[String]],
-  cwd : String,
-  cols : Int,
-  rows : Int,
-  strip_malloc_space_efficient : Bool = true,
-) -> Result[PtyHandle, String] {
-  let args_buf = encode_nul_list(args)
-  let env_buf = match env {
-    Some(pairs) => encode_nul_list(pairs)
-    None => Bytes::new(0)
-  }
-  let out_pid = ptr_alloc(8.to_int64())
-  ptr_write_i64(out_pid, 0.to_int64(), 0.to_int64())
-  let err_cap = 256
-  let err_buf = ptr_alloc(err_cap.to_int64())
-  let base_flags = if strip_malloc_space_efficient { PROC_STRIP_MALLOC_SE } else { 0 }
-  let flags = match env {
-    Some(_) => base_flags | PROC_EXPLICIT_ENV
-    None => base_flags
-  }
-
-  let h = sts_pty_spawn(
-    event_id,
-    program.as_cstr(),
-    bytes_data_ptr(args_buf),
-    args_buf.length().to_int64(),
-    bytes_data_ptr(env_buf),
-    env_buf.length().to_int64(),
-    cwd.as_cstr(),
-    cols,
-    rows,
-    flags,
-    out_pid,
-    err_buf,
-    err_cap.to_int64(),
-  )
-  let _ = program.length()
-  let _ = cwd.length()
-  let _ = args_buf.length()
-  let _ = env_buf.length()
-
-  let pid = ptr_read_i64(out_pid, 0.to_int64()).to_int()
-  sts_free(out_pid)
-  if h <= 0.to_int64() {
-    let msg = read_cstr_from_buf(err_buf, err_cap)
-    sts_free(err_buf)
-    return Err(if msg.length() > 0 { msg } else { "pty spawn failed" })
-  }
-  sts_free(err_buf)
-  Ok(PtyHandle::{ handle: h, pid: pid })
-}
-
-pub fn PtyHandle::write(self : PtyHandle, data : Bytes) -> Bool {
-  if data.length() == 0 {
-    return true
-  }
-  let ok = sts_pty_write(self.handle, bytes_data_ptr(data), data.length().to_int64())
-  let _ = data.length()
-  ok != 0
-}
-
-pub fn PtyHandle::resize(self : PtyHandle, cols : Int, rows : Int) -> Bool {
-  sts_pty_resize(self.handle, cols, rows) != 0
-}
-
-pub fn PtyHandle::kill(self : PtyHandle, sig : Int) -> Bool {
-  sts_pty_kill(self.handle, sig) > 0
-}
-
-pub fn PtyHandle::close(self : PtyHandle) -> Bool {
-  sts_pty_close(self.handle) != 0
-}
-
-pub struct UdpSocket {
-  pub handle : Int64
-  pub port : Int
-}
-
-pub fn UdpSocket::close(self : UdpSocket) -> Bool {
-  sts_udp_close(self.handle) != 0
-}
-
-pub fn active_workers() -> Int {
-  sts_active_workers()
-}
-
 pub fn os_name() -> String {
   let k = sts_os_kind()
   if k == 0 {
@@ -1859,13 +1504,6 @@ pub fn env_get(name : String) -> Option[String] {
   take_owned_string(p, n)
 }
 
-pub fn env_set(name : String, value : String) -> Bool {
-  let ok = sts_env_set(name.as_cstr(), value.as_cstr())
-  let _ = name.length()
-  let _ = value.length()
-  ok != 0
-}
-
 pub fn is_executable(path : String) -> Bool {
   let ok = sts_is_executable(path.as_cstr())
   let _ = path.length()
@@ -1901,18 +1539,6 @@ pub fn psi_pressure_json() -> Option[String] {
   let n = ptr_read_i64(out_len, 0.to_int64())
   sts_free(out_len)
   take_owned_string(p, n)
-}
-
-pub fn network_interfaces_json() -> String {
-  let out_len = ptr_alloc(8.to_int64())
-  ptr_write_i64(out_len, 0.to_int64(), 0.to_int64())
-  let p = sts_network_interfaces(out_len)
-  let n = ptr_read_i64(out_len, 0.to_int64())
-  sts_free(out_len)
-  match take_owned_string(p, n) {
-    Some(s) => s
-    None => "[]"
-  }
 }
 
 pub fn register_sqlite_js_lower() -> Result[Unit, String] {
@@ -1961,50 +1587,6 @@ pub fn resolve_host_for_tunnel(
   }
 }
 
-pub fn resolve_host_for_tunnel_async(
-  event_id : Int64,
-  host : String,
-  reject_loopback_or_unspec : Bool,
-) -> Bool {
-  let ok = sts_resolve_host_for_tunnel_async(
-    event_id,
-    host.as_cstr(),
-    if reject_loopback_or_unspec { 1 } else { 0 },
-  )
-  let _ = host.length()
-  ok != 0
-}
-
-pub fn resolve_host_all_async(event_id : Int64, host : String) -> Bool {
-  let ok = sts_resolve_host_all_async(event_id, host.as_cstr())
-  let _ = host.length()
-  ok != 0
-}
-
-pub fn utimes_dir_children_now(dir_path : String) -> Bool {
-  let rc = sts_utimes_dir_children_now(dir_path.as_cstr())
-  let _ = dir_path.length()
-  rc == 1
-}
-
-pub fn cleanup_stale_tar_extracts_dir(tmp_dir : String, now_ms : Int64, min_age_ms : Int64) -> Int {
-  let rc = sts_cleanup_stale_tar_extracts_dir(tmp_dir.as_cstr(), now_ms, min_age_ms)
-  let _ = tmp_dir.length()
-  rc
-}
-
-pub fn clones_at(dir_path : String) -> Option[Bool] {
-  let rc = sts_clones_at(dir_path.as_cstr())
-  let _ = dir_path.length()
-  if rc == 1 {
-    Some(true)
-  } else if rc == 0 {
-    Some(false)
-  } else {
-    None
-  }
-}
-
 pub fn same_cloneable_volume(dir_a : String, dir_b : String) -> Bool {
   let rc = sts_same_cloneable_volume(dir_a.as_cstr(), dir_b.as_cstr())
   let _ = dir_a.length()
@@ -2025,17 +1607,6 @@ pub fn clone_file(src : String, dst : String, excl : Bool) -> Result[Bool, Int] 
   }
 }
 
-pub fn clone_file_only(src : String, dst : String, excl : Bool) -> Result[Unit, Int] {
-  let rc = sts_clone_file_only(src.as_cstr(), dst.as_cstr(), if excl { 1 } else { 0 })
-  let _ = src.length()
-  let _ = dst.length()
-  if rc == 1 {
-    Ok(())
-  } else {
-    Err(rc)
-  }
-}
-
 pub fn clone_tree(src_dir : String, dst_dir : String) -> Result[Unit, Int] {
   let rc = sts_clone_tree(src_dir.as_cstr(), dst_dir.as_cstr())
   let _ = src_dir.length()
@@ -2047,25 +1618,6 @@ pub fn clone_tree(src_dir : String, dst_dir : String) -> Result[Unit, Int] {
   }
 }
 
-pub let RUNNER_SEND_OK : Int = 0
-
-pub let RUNNER_SEND_NOT_SUBMITTED : Int = -1
-
-pub let RUNNER_SEND_PEER_MISMATCH : Int = -2
-
-pub let RUNNER_SEND_OUTCOME_UNKNOWN : Int = -3
-
-pub fn runner_sock_send_verified(sock_path : String, expected_pid : Int, payload : Bytes, timeout_ms : Int) -> Int {
-  let rc = sts_runner_sock_send_verified(sock_path.as_cstr(), expected_pid, bytes_data_ptr(payload), payload.length().to_int64(), timeout_ms)
-  let _ = sock_path.length()
-  let _ = payload.length()
-  rc
-}
-
-pub fn selftest_verified_send_cancel() -> Int {
-  sts_selftest_verified_send_cancel()
-}
-
 extern "C" fn sts_unlink_private_short_socket(short_dir : Ptr, sock_path : Ptr) -> Int
 
 pub fn unlink_private_short_socket(short_dir : String, sock_path : String) -> Bool {
@@ -2073,10 +1625,4 @@ pub fn unlink_private_short_socket(short_dir : String, sock_path : String) -> Bo
   let _ = short_dir.length()
   let _ = sock_path.length()
   rc != 0
-}
-
-pub fn win_ask_launcher(pid : Int, op : String) -> Int {
-  let rc = sts_win_ask_launcher(pid, op.as_cstr())
-  let _ = op.length()
-  rc
 }

@@ -327,8 +327,8 @@ test("password_use -> fake device denial, cancel, handover carry, and HTTP route
 });
 
 test("cross-layer fixed vector: Node PasswordKeeper accepts client-format grant & denial, and vault ids never start with p_", async () => {
-  // Deterministic vector shared verbatim with `client/core-ts/test/passwords.test.ts` and
-  // `pion/station-main/packages/station_passwords/src/passwords_test.pion`.
+  // Deterministic vector shared verbatim with `client/core-ts/test/passwords.test.ts`
+  // (and historical `git show 487d755fb9:pion/station-main/packages/station_passwords/src/passwords_test.pion`).
   // Fixed keys: Ed25519 seed = 32x0x11, box priv = 32x0x22, eph priv = 32x0x33.
   const edKeyId = "ed25519:d04ab232742bb4ab3a1368bd4615e4e6d0224ab71a016baf8520a332c9778737";
   const boxPub = "x25519:0faa684ed28867b97f4a6a2dee5df8ce974e76b7018e3f22a1c4cf2678570f20";

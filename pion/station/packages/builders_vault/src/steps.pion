@@ -69,7 +69,7 @@ fn last_id(
   }
 }
 
-// ── Decided uses (`use-index.ts`) ──
+// ── Decided uses (`use-index.ts`; keep in sync with `vault_use_ambiguous_*_v2` triggers in `pion/station-host/host_vault/src/schema.pion`) ──
 
 fn ambiguous_use(body : String) -> String {
   "CASE WHEN json_valid(" +
