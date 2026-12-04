@@ -430,7 +430,8 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ~/.cache/pion-station-toolchain
-          key: pion-station-toolchain-linux-x64-v1-${{ hashFiles('pion/station/TOOLCHAIN') }}
+          key: pion-station-toolchain-linux-x64-v1-${{ hashFiles('pion/station/TOOLCHAIN', 'pion/station-host/pion.lock') }}
+          restore-keys: pion-station-toolchain-linux-x64-v1-
       # (pionc's compiled packages and pion.lock's checkouts, so the Pion reader and station compile only what changed:
       # .github/actions/pion-cas)
       - id: pion-cas
@@ -550,7 +551,8 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ~/.cache/pion-station-toolchain
-          key: pion-station-toolchain-linux-x64-v1-${{ hashFiles('pion/station/TOOLCHAIN') }}
+          key: pion-station-toolchain-linux-x64-v1-${{ hashFiles('pion/station/TOOLCHAIN', 'pion/station-host/pion.lock') }}
+          restore-keys: pion-station-toolchain-linux-x64-v1-
       - id: pion-cas
         if: contains(env.PARTS, 'pion-reader:') || contains(env.PARTS, 'station-pion:') || contains(env.PARTS, 'pion-harness:')
         uses: ./.github/actions/pion-cas
@@ -751,7 +753,8 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ~/.cache/pion-station-toolchain
-          key: pion-station-toolchain-darwin-arm64-v1-${{ hashFiles('pion/station/TOOLCHAIN') }}
+          key: pion-station-toolchain-darwin-arm64-v1-${{ hashFiles('pion/station/TOOLCHAIN', 'pion/station-host/pion.lock') }}
+          restore-keys: pion-station-toolchain-darwin-arm64-v1-
       - id: pion-cas
         if: runner.environment != 'self-hosted' && contains(needs.plan.outputs.missing_mac_reader_list, 'pion-reader:')
         uses: ./.github/actions/pion-cas
@@ -890,7 +893,8 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ~/.cache/pion-station-toolchain
-          key: pion-station-toolchain-darwin-arm64-v1-${{ hashFiles('pion/station/TOOLCHAIN') }}
+          key: pion-station-toolchain-darwin-arm64-v1-${{ hashFiles('pion/station/TOOLCHAIN', 'pion/station-host/pion.lock') }}
+          restore-keys: pion-station-toolchain-darwin-arm64-v1-
       - id: pion-cas
         if: runner.environment != 'self-hosted'
         uses: ./.github/actions/pion-cas

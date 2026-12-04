@@ -6,29 +6,11 @@ on:
     paths:
       - "pion/station-main/**"
       - "pion/station-host/**"
-      - "pion/station/packages/builders_replica/**"
+      - "pion/station/packages/**"
       - "pion/station-test-harness/**"
       - "pion/tools/codecgen/**"
       - "pion/station/TOOLCHAIN"
       - "pion/station/scripts/ensure-pionc.sh"
-      - "pion/station/packages/host_shim/**"
-      - "pion/station/packages/sqlite_ffi/**"
-      - "pion/station/packages/sql_db/**"
-      - "pion/station/packages/js_json/**"
-      - "pion/station/packages/jscase/**"
-      - "pion/station/packages/nodepath/**"
-      - "pion/station/packages/station_conv/**"
-      - "pion/station/packages/builders_core/**"
-      - "pion/station/packages/front_wire/**"
-      - "pion/station/packages/admit/**"
-      - "pion/station/packages/live_wire/**"
-      - "pion/station/packages/pieces/**"
-      - "pion/station/packages/sessions_core/**"
-      - "pion/station/packages/sessions_actors/**"
-      - "pion/station/packages/sessions_agents/**"
-      - "pion/station/packages/sessions_jobs_live/**"
-      - "pion/station/packages/sessions_remote/**"
-      - "pion/station/packages/reader_sessions/**"
       - "pion/rules/packages/**"
       - "pion/base/packages/base_codec/**"
       - "client/shell/**"
@@ -641,6 +623,7 @@ jobs:
           engines pion/station-host/tests/e2e/cross-engine-move.test.ts > "$RUNNER_TEMP/moves.tap" 2>&1 & p_mov=$!
           engines pion/station-host/tests/e2e/whole-move-workspaces.test.ts > "$RUNNER_TEMP/workspaces.tap" 2>&1 & p_ws=$!
           engines pion/station-host/tests/e2e/waiting-timers-handover.test.ts > "$RUNNER_TEMP/waiting.tap" 2>&1 & p_wait=$!
+          engines pion/station-host/tests/e2e/warm-runners-handover.test.ts > "$RUNNER_TEMP/warm.tap" 2>&1 & p_warm=$!
           rc=0
           wait "$p_hops" || { cat "$RUNNER_TEMP/hops.tap"; rc=1; }
           wait "$p_ret" || { cat "$RUNNER_TEMP/retired.tap"; rc=1; }
@@ -648,6 +631,7 @@ jobs:
           wait "$p_mov" || { cat "$RUNNER_TEMP/moves.tap"; rc=1; }
           wait "$p_ws" || { cat "$RUNNER_TEMP/workspaces.tap"; rc=1; }
           wait "$p_wait" || { cat "$RUNNER_TEMP/waiting.tap"; rc=1; }
+          wait "$p_warm" || { cat "$RUNNER_TEMP/warm.tap"; rc=1; }
           at "engines ended"
           if [ "$rc" -ne 0 ]; then exit "$rc"; fi
           grep -Fx '# pass 2' "$RUNNER_TEMP/hops.tap"
@@ -656,7 +640,8 @@ jobs:
           grep -Fx '# pass 1' "$RUNNER_TEMP/moves.tap"
           grep -Fx '# pass 1' "$RUNNER_TEMP/workspaces.tap"
           grep -Fx '# pass 1' "$RUNNER_TEMP/waiting.tap"
-          for f in hops retired turns moves workspaces waiting; do grep -Fx '# fail 0' "$RUNNER_TEMP/$f.tap"; done
+          grep -Fx '# pass 5' "$RUNNER_TEMP/warm.tap"
+          for f in hops retired turns moves workspaces waiting warm; do grep -Fx '# fail 0' "$RUNNER_TEMP/$f.tap"; done
       - if: always() && !cancelled()
         uses: ./.github/actions/pion-cas
         timeout-minutes: 1

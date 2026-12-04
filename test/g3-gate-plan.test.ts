@@ -38,6 +38,9 @@ const cases: [string, boolean, boolean][] = [
   ["pion/station-main/packages/station_sessions_host/src/actors_host.pion", true, true],
   ["pion/station-main/pion.lock", true, true],
   ["pion/station-main/scripts/build.sh", true, true],
+  ["pion/station-host/scripts/build.sh", true, true],
+  ["pion/station-host/pion.lock", true, true],
+  ["pion/station-host/host_sessions/src/member_reads.pion", true, true],
   ["pion/station/packages/js_json/src/date_and_ops.pion", true, true],
   ["pion/station/TOOLCHAIN", true, true],
   ["pion/station/scripts/ensure-pionc.sh", true, true],
@@ -55,6 +58,8 @@ const cases: [string, boolean, boolean][] = [
   ["pion/station-main/packages/station_main/src/daemon_core_test.pion", false, false],
   ["pion/station/packages/js_json/src/js_json_test.pion", false, false],
   ["pion/station-main/AGENTS.md", false, false],
+  ["pion/station-host/AGENTS.md", false, false],
+  ["pion/station-host/tests/e2e/comma-worker.test.ts", false, false],
   ["station/side/pion-station-e2e.test.ts", false, false],
   ["client/core-ts/src/core.ts", false, false],
 ];
@@ -104,7 +109,7 @@ test("G3 runs in check-base, in gate.needs, with the binaries this run built and
   const step = check.split("\n").find((l) => l.includes('remembered "tests: Pion station sessions host (G3)"'));
   assert.ok(step, "check.sh runs G3");
   assert.match(step, /\bpart station\b|after station/);
-  assert.match(step, /STILLFAIL_PION_SESSIONS_HOST=1 node \.\.\/scripts\/native\.ts run mesh runner pion-reader station-pion -- /);
+  assert.match(step, /STILLFAIL_PION_SESSIONS_HOST=1 STILLFAIL_STATION_HOST=1 node \.\.\/scripts\/native\.ts run mesh runner pion-reader station-pion -- /);
   assert.match(step, /--import \.\/test\/setup-env\.mjs --test --test-timeout=15000 side\/pion-station-sessions-host-e2e\.test\.ts'/);
   assert.match(check, /if part station && \[ -n "\$g3_host" \] && touches_but "\$g3_paths" "\$g3_paths_but"; then/);
 });

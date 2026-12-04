@@ -1143,7 +1143,8 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ~/.cache/pion-station-toolchain
-          key: pion-station-toolchain-linux-x64-v1-${{ hashFiles('pion/station/TOOLCHAIN') }}
+          key: pion-station-toolchain-linux-x64-v1-${{ hashFiles('pion/station/TOOLCHAIN', 'pion/station-host/pion.lock') }}
+          restore-keys: pion-station-toolchain-linux-x64-v1-
       - &station-natives-ensure
         name: Build and publish what neither has
         if: steps.missing.outputs.list != ''
