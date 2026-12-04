@@ -2767,7 +2767,7 @@ test "大屏: 看板按项目分列遵循核心 collator 排序（混合大小�
   // 1b. 宽屏处于「按项目」分组时缩成窄屏：窄屏按状态分列，卡片仍保持全局置顶优先 + 最近活动倒序，不被项目分组打散
   t.resize(420.0, 900.0)
   t.run_for(ui::move_most_ms)
-  t.click(.Tab, label="待收口 6")
+  t.click(.Tab, label="进行中 6")
   t.run_for(ui::move_most_ms)
   let y_zh = mbt_compat::opt_map(board_words_at(t, "会话 中文项目"), fn(r) { r.1 }).unwrap_or(-1.0)
   let y_apollo = mbt_compat::opt_map(board_words_at(t, "会话 阿波罗"), fn(r) { r.1 }).unwrap_or(-1.0)
