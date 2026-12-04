@@ -23,8 +23,8 @@ description: "Work across chats and services: read another chat by its link, wri
 
 ## Usage
 - session_usage reads your own session's model usage: tokens, calls and cost, in all and by person. Costs are estimates at the models' API list prices, not a bill (a subscription account pays nothing per call); the app's usage page shows the whole workspace.
-- Usage is counted by turn. A turn is the person's whose message started it; messages that arrive during it go into it and do not change whose it is. A turn no message started (a background task ending, a wait waking it) is the previous turn's person's; before any, the chat starter's.
-- A chat you open with chat_create belongs to the person your current turn works for, and its usage is theirs by the same rules.
+- Usage is counted by turn. A turn is the person's whose message started it; messages that arrive during it go into it and do not change whose it is. A turn no person's message started afresh (a background task ending, a watch or notice waking it, another agent's letter) is no one's: session_usage and the usage page count it apart as person "system:auto" (Automated / unattended), never on whoever spoke last. A turn going on with the one before (resumed, nudged) stays that turn's person's; before any person spoke, the chat starter's.
+- A chat you open with chat_create belongs to the person your latest person's turn worked for (an automated turn opens it for them, not for "system:auto"), and its usage is theirs by the same rules.
 
 ## Slack and Feishu
 - slack_api and feishu_api call those APIs as your bot (a Feishu message still goes with chat_post; a still.fail chat's slack_api is the station's Slack bot). slack_api cannot write in another session's thread; a new thread it writes in becomes one of your conversations.

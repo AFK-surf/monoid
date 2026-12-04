@@ -13,7 +13,7 @@
 //   agents go by; none when it has none.
 // Words are in the language the request asks in (`stillfail-lang`, else Accept-Language, else Chinese).
 import type { Viewer } from "../../src/mesh/credential.ts";
-import { sees, seesMissing } from "../../src/store/rows.ts";
+import { AUTOMATED_PERSON, sees, seesMissing } from "../../src/store/rows.ts";
 import * as store from "./store.ts";
 import { Refused as HttpError } from "../../src/api/request.ts";
 import * as titles from "../../../client/core-ts/src/titles.ts";
@@ -102,7 +102,7 @@ export function shownTitleOf(thread: ThreadRow, firstText: string | null, channe
 let cloudNames = new Map<string, string>();
 
 export function creator(reference: string | null): Json | null {
-  if (reference === null) return null;
+  if (reference === null || reference === AUTOMATED_PERSON) return null;
   // (the local page named by the client: core-ts present.ts `person`)
   if (reference === "local") return { id: "local", name: null, email: null, via: "local" };
   if (reference.startsWith("slack:") && currentStore !== null) {

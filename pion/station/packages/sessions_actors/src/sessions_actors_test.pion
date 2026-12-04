@@ -1624,3 +1624,58 @@ test "sessions_actors: store_k and store_direct_k retry SQLITE_BUSY with exponen
   assert(st.tx_commits == 1)
   assert_rt_clean(host.rt)
 }
+
+test "sessions_actors: startTurnFor gives a turn nothing a person said started to AUTOMATED_PERSON, never the last person who spoke" {
+  let mem = sessions_core::MemHostTransport::new()
+  let host = sessions_core::SessionHost::for_test(mem)
+  let gen = sessions_core::HubGen::new(host, 0)
+  let persons : Array[base_codec::Json] = []
+  let threads : Array[base_codec::Json] = []
+  let db = StoreDb::{
+    all: fn(_s : String, _p : Array[base_codec::Json]) -> Result[Array[Map[String, base_codec::Json]], sql_db::SqlError] {
+      Ok([])
+    },
+    run: fn(_s : String, p : Array[base_codec::Json]) -> Result[Int, sql_db::SqlError] {
+      persons.push(p[5])
+      threads.push(p[6])
+      Ok(1)
+    },
+    tx_err: fn(
+      _body : (StoreDb) -> Result[base_codec::Json, sql_db::SqlError],
+    ) -> Result[base_codec::Json, sql_db::SqlError] {
+      Err(sql_db::sql_error(1, "no tx here"))
+    },
+  }
+  let ctx = ActorsGen::new_with_store(host, gen, "/", ActorRunHandlers::stub(), Some(db))
+  let start = fn(id : String, kind : String, by : base_codec::Json) {
+    match ctx.local_store("startTurnFor", [sessions_core::jstr(id), sessions_core::jstr("s1"), sessions_core::jstr(kind), by]) {
+      Ok(Some(_)) => ()
+      _ => panic("startTurnFor failed")
+    }
+  }
+  let alice = base_codec::json_obj([
+    ("profile", base_codec::json_null()),
+    ("person", sessions_core::jstr("alice@example.com")),
+    ("thread", sessions_core::jint(7)),
+  ])
+  // Alice's message starts turn 1; a job ending starts turn 2; an agent's letter turn 3; a nudge goes on (4); a
+  // person's message whose person is not known goes on with the turn before as ever (5).
+  start("t1", "input", alice)
+  start("t2", "job", turn_for_nobody())
+  start("t3", "input", turn_for_nobody())
+  start("t4", "nudge", turn_for_nobody())
+  start("t5", "input", base_codec::json_obj([
+    ("profile", base_codec::json_null()),
+    ("person", base_codec::json_null()),
+    ("thread", sessions_core::jint(7)),
+  ]))
+  assert(persons.length() == 5)
+  assert(base_codec::json_eq(persons[0], sessions_core::jstr("alice@example.com")))
+  assert(base_codec::json_eq(persons[1], sessions_core::jstr(AUTOMATED_PERSON)))
+  assert(base_codec::json_eq(persons[2], sessions_core::jstr(AUTOMATED_PERSON)))
+  assert(base_codec::json_eq(persons[3], base_codec::json_null()))
+  assert(base_codec::json_eq(persons[4], base_codec::json_null()))
+  // (the thread is never made up: one not given is the turn before's)
+  assert(base_codec::json_eq(threads[1], base_codec::json_null()))
+  assert(AUTOMATED_PERSON == "system:auto")
+}

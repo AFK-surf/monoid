@@ -90,9 +90,10 @@ function keyOr(args: Json): string | null {
   }
 }
 
-/// Whom a chat session `key` opens goes to: the person its turn now works for (store.ts `startTurnFor`: whose message
-/// it answers, or, a turn no one's message started, the one before it's), so a chat opened in a chat of several people
-/// is the asker's, not whoever started the chat first; one whose turns never worked for anyone, its chat's starter.
+/// Whom a chat session `key` opens goes to: the person its latest turn of a person's works for (store.ts `startTurnFor`:
+/// whose message it answers; the automated turns no one's message started are passed over), so a chat opened in a
+/// chat of several people is the asker's, not whoever started the chat first; one whose turns never worked for anyone,
+/// its chat's starter.
 function openerOf(hub: Hub, key: string): string {
   const person = hub.store.latestTurnPerson(key);
   return person !== null && person !== "" ? person : starterOf(hub, key);

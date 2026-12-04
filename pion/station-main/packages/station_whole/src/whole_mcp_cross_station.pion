@@ -461,11 +461,12 @@ pub fn cs_starter_of(st : station_store::Store, session : String) -> String {
 }
 
 /// Whom a chat session `session` opens goes to (`station/src/sessions/opened.ts` `openerOf`): the person its latest
-/// turn works for (whose message it answers, or a background turn's, the one before it's), so a chat opened in a chat
-/// of several people is the asker's; one whose turns never worked for anyone, its chat's starter.
+/// turn of a person's works for (whose message it answers; the automated turns no one's message started passed over),
+/// so a chat opened in a chat of several people is the asker's; one whose turns never worked for anyone, its chat's
+/// starter.
 pub fn cs_opener_of(st : station_store::Store, session : String) -> String {
   match st.db.first(
-    "SELECT person FROM turns WHERE session_key = ?1 ORDER BY started_at DESC LIMIT 1",
+    "SELECT person FROM turns WHERE session_key = ?1 AND person IS NOT NULL AND person NOT IN ('', 'system:auto') ORDER BY started_at DESC LIMIT 1",
     [base_codec::json_str(session)],
   ) {
     Ok(Some(row)) => match row.get("person") {

@@ -13,7 +13,7 @@ import { join } from "node:path";
 import type { Lang } from "../../src/ops/i18n.ts";
 import { type Json, STILLFAIL_SURFACE, type Store, REMOTE_RUNS_PENDING, USAGE_CHATS_PENDING, remoteRunCount, remoteRunsSince, sessionThreads, usageChatTotals, usageGroups, usageSince, usageThreads } from "./store.ts";
 import { usageCardOutcomesComplete } from "../../src/store/usage-chat-stats.ts";
-import { type InWorkspace, sees } from "../../src/store/rows.ts";
+import { AUTOMATED_PERSON, type InWorkspace, sees } from "../../src/store/rows.ts";
 import { HISTORY_AFTER, HISTORY_DAYS, HISTORY_SCOPES, HISTORY_TOTAL, hasUsage15m, quarter, usage15mSince } from "../../src/store/usage-15m.ts";
 import { shownTitleOf } from "./views.ts";
 import { profileRuntimes } from "../../src/agents/profiles.ts";
@@ -90,6 +90,8 @@ export function configProfiles(dataDir: string): Record<string, Json> {
 
 /// A creator reference in words. No Slack connection knows anyone: a Slack user goes by their id, with no email.
 function creator(s: Store, lang: Lang, reference: string): Json {
+  // (the turns no person started: no person to say, the client names them)
+  if (reference === AUTOMATED_PERSON) return null;
   if (reference === "local") return { id: "local", name: null, email: null, via: "local" };
   const slack = slackCreator(s, reference);
   if (slack !== null) return slack;

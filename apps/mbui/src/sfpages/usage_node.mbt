@@ -339,12 +339,20 @@ fn usage_overview_node(
         .wraps(Is(Some(12.0)))
         |> ignore
         f.box(fn(left) {
-          left.row(Is(true)).grow(Is(1.0)).basis(Is(Some(160.0))).shrink(Is(1.0)).min_width(Is(Some(0.0))).gap(Is(12.0)).lines_up(Is(Some(End))).wraps(Is(Some(8.0))) |> ignore
-          @sf.words_node(left, fn() { if v() is None { "…" } else { text(cost(), "value") } }, fn() { ug_hero_value }) |> ignore
-          left.show(fn() { text(cost(), "change") != "" }, fn(c) {
-            c.row(Is(true)).gap(Is(4.0)).padding(Is((0.0, 0.0, 0.0, 6.0))).lines_up(Is(Some(Middle))) |> ignore
-            @sf.words_node(c, fn() { text(cost(), "change") }, fn() { ug_change }) |> ignore
-            @sf.words_node(c, fn() { text(v(), "versus") }, fn() { ug_change_versus }) |> ignore
+          left.grow(Is(1.0)).basis(Is(Some(160.0))).shrink(Is(1.0)).min_width(Is(Some(0.0))).gap(Is(4.0)) |> ignore
+          left.box(fn(top) {
+            top.row(Is(true)).gap(Is(12.0)).lines_up(Is(Some(End))).wraps(Is(Some(8.0))) |> ignore
+            @sf.words_node(top, fn() { if v() is None { "…" } else { text(cost(), "value") } }, fn() { ug_hero_value }) |> ignore
+            top.show(fn() { text(cost(), "change") != "" }, fn(c) {
+              c.row(Is(true)).gap(Is(4.0)).padding(Is((0.0, 0.0, 0.0, 6.0))).lines_up(Is(Some(Middle))) |> ignore
+              @sf.words_node(c, fn() { text(cost(), "change") }, fn() { ug_change }) |> ignore
+              @sf.words_node(c, fn() { text(v(), "versus") }, fn() { ug_change_versus }) |> ignore
+            })
+          })
+          |> ignore
+          // (what the core says of it under it: an estimate at list prices, and the calls it leaves out)
+          left.show(fn() { v() is Some(_) && text(cost(), "sub") != "" }, fn(u) {
+            @sf.words_node(u, fn() { text(cost(), "sub") }, fn() { ug_row_sub_lines }) |> ignore
           })
         })
         |> ignore
