@@ -3,6 +3,8 @@
 
 pub fn catalog_entries_3(key : String) -> Option[LangEntries] {
   match key {
+    "web-main.keymap.chat.screen" => Some(LangEntries::{ zh: CatalogEntry::Plain("Station 屏幕"), zh_tw: CatalogEntry::Plain("Station 螢幕"), en: CatalogEntry::Plain("Station screen"), ja: CatalogEntry::Plain("Station 画面"), ko: CatalogEntry::Plain("Station 화면") })
+    "web-main.keymap.chat.stop" => Some(LangEntries::{ zh: CatalogEntry::Plain("停止当前任务"), zh_tw: CatalogEntry::Plain("停止目前任務"), en: CatalogEntry::Plain("Stop current turn"), ja: CatalogEntry::Plain("現在の処理を停止"), ko: CatalogEntry::Plain("현재 작업 중지") })
     "web-main.keymap.chat.switch" => Some(LangEntries::{ zh: CatalogEntry::Plain("快速切换对话"), zh_tw: CatalogEntry::Plain("快速切換對話"), en: CatalogEntry::Plain("Switch chat"), ja: CatalogEntry::Plain("チャットを切り替え"), ko: CatalogEntry::Plain("대화 전환") })
     "web-main.keymap.composer.file" => Some(LangEntries::{ zh: CatalogEntry::Plain("发送文件"), zh_tw: CatalogEntry::Plain("傳送檔案"), en: CatalogEntry::Plain("Attach file"), ja: CatalogEntry::Plain("ファイルを添付"), ko: CatalogEntry::Plain("파일 첨부") })
     "web-main.keymap.composer.focus" => Some(LangEntries::{ zh: CatalogEntry::Plain("回到输入框"), zh_tw: CatalogEntry::Plain("回到輸入框"), en: CatalogEntry::Plain("Focus composer"), ja: CatalogEntry::Plain("入力欄にフォーカス"), ko: CatalogEntry::Plain("입력창으로 포커스 이동") })

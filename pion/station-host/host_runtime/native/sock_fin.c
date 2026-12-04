@@ -43,3 +43,12 @@ int host_socketpair(int *out_a, int *out_b, int nonblock) {
     if (out_b) *out_b = fds[1];
     return 0;
 }
+
+// Keeps a descriptor from every process this one starts (FD_CLOEXEC). The runtime makes its sockets without it, and
+// an agent that inherited the station's listener kept its port taking connections no one answered once the station
+// had gone.
+int host_keep_from_children(int fd) {
+    int flags = fcntl(fd, F_GETFD);
+    if (flags < 0) return -1;
+    return fcntl(fd, F_SETFD, flags | FD_CLOEXEC);
+}

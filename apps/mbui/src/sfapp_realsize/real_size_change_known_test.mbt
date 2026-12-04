@@ -2962,7 +2962,7 @@ let real_size_change_known : Map[String, (Int, Int, Int, Int, Int, Int)] = {
   "wide settings-prices usage/usage": (0, 0, 0, 0, 0, 0),
   // Budget-raise: a station that goes down keeps its usage as last read (usage.ts heldOffline): the page
   // changes its notes alone.
-  "wide settings-usage usage/down": (2, 0, 31, 2, 0, 0),
+  "wide settings-usage usage/down": (2, 131, 32, 2, 0, 0),
   "wide settings-prices usage/down": (0, 0, 0, 0, 0, 0),
   "wide settings-archive archive/down": (67, 65, 82, 14, 0, 0),
   "wide settings-archive archive/archived": (9, 0, 45, 6, 0, 0),

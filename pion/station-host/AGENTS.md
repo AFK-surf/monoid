@@ -48,16 +48,34 @@ local-admin `GET /admin-api/events` (via hijack) and `PUT /admin-api/threads/:id
 handed on as it came. It runs the machine's CLI logins (`logins.pion`, the `login` tool and `login.call`/`login.told`
 between stations), admin profile sign-ins (`profile_logins.pion`: `POST /admin-api/logins`, `DELETE /admin-api/logins/:id`,
 `overview.logins`), and machine-login profiles (`host_upkeep::MachineLogins::overview_json`/`refresh_now`,
-`POST /admin-api/profiles/machine`). At a handover it leaves agents' runners running and takes up those it finds
-(`warm.pion` `left_runner`), and adopts jobs the store lists as running. A turn under way is handed over both ways, never
+`POST /admin-api/profiles/machine`). Claude Code's, Antigravity CLI's and DeepSeek Harness's processes run under
+`stillfail-runner`, kept warm between turns (`warm_agents.pion`: a turn on one whose session is open is prompted at
+once, over `agent_io.pion`'s lines whether a runner or a child carries them); every other runtime's process is the
+turn's. At a handover it leaves those runners running and takes up those it finds (`warm.pion` `left_runner`, checked
+to run as the session would now: `runner_identity.pion` `runs_as`, by the 0600 `<id>.who` digest this host writes
+beside a runner it starts, else, for a Node station's, the agent's environment and directory as the system says them:
+Linux `/proc`, macOS the kernel's; a DeepSeek Harness process with no digest is not taken up idle, its model and level
+told in its open and said nowhere else, its session opened again on the settings asked now; one told the station's
+tools at another port is not taken up, hub.ts `toolsAt`; the digest carries the settings it was started for, `warm_signature`, so a process here and one taken
+up are kept for the same settings alone), and adopts jobs
+the store lists as running. A process still opening its session, its prompt not written, is ended at a handover, never
+left: no next process could follow its turn. A turn followed on a process told the station's tools at a door that
+moved since goes on to its end, its process not kept, and one that ended with no state goes on once in a process told
+this door with the TOOLS_LOST words (`nudge.pion`, a `resume` turn), or with a nudge where its reply is in the thread. An Antigravity CLI process is handed over in Node's agent snapshot both
+ways (`acp_warm.pion`: its session, the request its turn under way answers, its models, the station's tools it was
+opened with): its model is set in the running process when another is asked (agy.ts `retune`), and its session opened
+again on it when the station's tools are told elsewhere since. The station's listeners and
+its launcher's channel are kept from every process it starts (`host_runtime::keep_from_children`): an agent that
+inherited the agents' door kept its port taking connections no one answered once the station had handed over. A turn under way is handed over both ways, never
 ended or given again: as it stops, the host lets its warm runners go and settles what their turns said (the input written
 acknowledged) before the store and the sessions' transport close, ends every other turn under way, and writes
-`<data>/run/handover.json` in Node's format (`handover_file.pion`): each session whose runner it leaves, with no agent and
-the turn under way on it by its id, which Node takes up as a runner found after a crash (hub.ts `adopt`). As it starts it
+`<data>/run/handover.json` in Node's format (`handover_file.pion`): each session whose runner it leaves, with the turn
+under way on it by its id and no agent (an Antigravity CLI one's agent snapshot), which Node takes up as a runner found
+after a crash (hub.ts `adopt`), or as handed over. As it starts it
 claims the newest snapshot (`handover.json`, or a claim a dead process left: station_sessions_host `discover_handover_os`),
 follows each turn it names (or a running session's open one) on its runner to its end (`adopt_turn.pion`, ending one whose
 runner is gone, and every other turn the store says was under way, as cut off, after it ended the runners of every
-runtime it follows no turn on), and only then lets the
+runtime it keeps no process of), and only then lets the
 file go; a corrupt or oversized one is set aside as Node sets it aside. What is left of a wait a session's last turn
 ended in goes in its snapshot (`waitingMs`, `waitingSeconds`) both ways, and `waiting_timers.pion` arms monotonic
 waiting-turn timers (including `watch: true`, defaulting to 60 s; when due, re-arming while `has_session_active_watch`
@@ -263,7 +281,8 @@ assertions unchanged (`fault-replica-retire-faults.test.ts`: a 48 MiB room chang
 killed mid-transfer); `pion-station-main.yml`'s `station-host-e2e` job (two shards, apart from `station-host`'s build and
 CLI cases, to keep each in its 3 minutes) runs the cases the host passes, skipping by name those it does not do yet; `copies-named-data.test.ts`, on the same harness, has a chat's files where they may be (data
 directories named through links, a room outside the data directory, uploads linked to another disk). The cross-engine ones (`cross-engine-*.test.ts`: the real launcher handing a station between
-Node and this host, a chat moved between a Node station and this host) run in its `station-host-engines` job, as does
+Node and this host, a chat moved between a Node station and this host; `warm-runners-handover.test.ts`: Antigravity
+CLI's and DeepSeek Harness's processes, idle, opening and under way, handed both ways on their runners) run in its `station-host-engines` job, as does
 `whole-move-workspaces.test.ts`, whose member's door takes the mesh addon (STILLFAIL_MESH_NATIVE); Node's reader is
 given in the release's `main.js`, never as STILLFAIL_PION_READER, which the launcher takes for a front's. `station/side/claude-token-e2e.ts`
 with `STILLFAIL_MB_STATION_BIN` (a dev cloud, a real iroh relay, the owner's real core) runs in its own

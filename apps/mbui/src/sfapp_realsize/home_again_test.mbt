@@ -386,7 +386,7 @@ test "home again: Home come back to in a taller phone's window, and from a page 
         // block its list's end_room, no block of it; -3 laid from seg_fill_node delegating to liquid_segmented_node;
         // +17 made/+27 laid (487→504 +3.5% made, 393→420 +6.9% laid): moving live output rates to the tail block brings
         // the workload card into the tall phone (412×915) initial viewport ahead of rates)
-        (504, 0, 420)
+        (508, 0, 423)
       }
       assert_eq(home_again_peak.val, first, msg="\{tag} home→\{place}")
       t.run_for(@sfapptest.kept_switch_over_ms)

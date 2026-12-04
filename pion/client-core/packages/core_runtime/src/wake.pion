@@ -1,6 +1,6 @@
 // The UI coming back after being away, or the network changing under it (`client.wake`), 1:1 with
 // `client/core-ts/src/wake.ts` `Wake` and `client/core-ts/src/core/execute.ts`' `wake`: one wake, the same for every
-// station, told to each station's mesh (`Mesh::wake`, `client/core-ts/src/mesh.ts` `#watch`) and to each station's
+// station, told to the stations' one mesh once (`Mesh::wake`, `client/core-ts/src/mesh.ts` `#watch`) and to each station's
 // stream (`StationEvents::note_wake`, `client/core-ts/src/station/link.ts` `#noteWake`), the stations of the workspace in
 // view first (#9818: active stations ahead of idle ones).
 
@@ -118,11 +118,21 @@ pub fn runtime_wake(sess : RuntimeSession, wake : Wake) -> Unit {
   if wake.suspects_connections() {
     sess.sh.tell("reset", base_codec::json_obj([]))
   }
+  // (the stations' one mesh told once, whatever the stations on it: `mesh.ts` `#watch`; a wake that neither checks nor
+  // suspects them leaves the links be)
+  if counts {
+    match sess.station_mesh {
+      Some(sm) => {
+        let _ = sm.wake(wake.network, wake.retry, wake.away, checks)
+      }
+      None => ()
+    }
+  }
   for st in wake_stations(sess) {
-    // (a wake that neither checks nor suspects them leaves the links be: `#watch`)
+    // (a transport on a mesh of its own told as its own: one on the shared mesh tells nothing more)
     if counts {
       match sess.mesh_transports.get(st) {
-        Some(ctrl) => {
+        Some(ctrl) => if !ctrl.shares_mesh() {
           let _ = ctrl.wake(wake.network, wake.retry, wake.away, checks)
         }
         None => ()

@@ -2,8 +2,8 @@
 // `store`'s `event_cursor.pion`; `link.ts` `new Cursor(heard)`, `toKeep` with each burst, `sync.ts` `snapshot`'s
 // `reading`/`owe`/`read` and `#paid`): written down in the burst of what its events changed, never while the station
 // is read afresh or a list of that reading could not be read; read back as the station's stream is first wired, the
-// next stream going on from it (`since=`). This core reads the station's lists afresh as every stream opens (its
-// transport says nothing of the station's `stillfail-resumed`), so a cursor kept never stands in for those reads.
+// next stream going on from it (`since=`). When a stream opens with `stillfail-resumed: 1` (and no reading is open or
+// owed), the core skips re-reading the station's lists afresh and preserves the cursor.
 
 import "store"
 
@@ -44,6 +44,18 @@ pub fn StationEvents::heard_restore(self : StationEvents) -> Unit {
 /// Whether a core before this one wrote down where the device was, and no stream has opened since.
 pub fn StationEvents::heard_restored(self : StationEvents) -> Bool {
   self.cursor.restored
+}
+
+/// Whether a reading afresh is still under way or left a list owed (so the next stream must still read afresh).
+pub fn StationEvents::heard_needs_refresh(self : StationEvents) -> Bool {
+  self.cursor.busy() || self.cursor.has_owed()
+}
+
+/// Take and clear `cursor.restored` when a resumed stream opens (`link.ts` `restored = false`).
+pub fn StationEvents::take_restored(self : StationEvents) -> Bool {
+  let was = self.cursor.restored
+  self.cursor.restored = false
+  was
 }
 
 /// The station is read afresh (`snapshot`): where the device is is written down again only once `HEARD_LISTS` are

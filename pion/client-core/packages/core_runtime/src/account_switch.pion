@@ -282,13 +282,17 @@ fn handle_sign_out_call(sess : RuntimeSession, id : Int64, params : base_codec::
       break
     }
   }
-  let acct = match found {
-    Some(a) => a
-    None => {
-      emit_reply(protocol::CoreEvent::Ok(id, base_codec::json_null(), None))
-      return
-    }
+  match found {
+    Some(acct) => sign_out_found(sess, id, acct)
+    None => emit_reply(protocol::CoreEvent::Ok(id, base_codec::json_null(), None))
   }
+}
+
+/// Sign `acct` out as `auth.signOut` does once it is found (`accounts.ts` `signOut`): at the cloud, whatever it answers,
+/// then forgotten by its session alone, the first account left mounted in its place where it was the one mounted, its
+/// database deleted; answered `null` (`auth.deleteAccount` after the cloud deleted it too).
+fn sign_out_found(sess : RuntimeSession, id : Int64, acct : AccountInfo) -> Unit {
+  let sub = acct.sub
   let req_session_gen = sess.session_gen
   // (the account's pre-registration for a first vault taken back at once, mounted or not, never waiting on the cloud:
   // `clearAccountPreReg`, `cc_vault_prereg.pion`; the stations told only while that account is mounted)

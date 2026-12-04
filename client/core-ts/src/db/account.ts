@@ -930,6 +930,7 @@ export class AccountDb {
   hasKeptFile(station: string, session: string, name: string, kind: string): boolean { return this.#keptCache.hasKeptFile(station, session, name, kind); }
   keepFile(station: string, session: string, name: string, kind: string, type: string, bytes: string, at: number): void { this.#keptCache.keepFile(station, session, name, kind, type, bytes, at); }
   hasMd(station: string, key: string): boolean { return this.#keptCache.hasMd(station, key); }
+  hasMdMany(station: string, keys: readonly string[]): Set<string> { return this.#keptCache.hasMdMany(station, keys); }
   oldMdOwners(reading: number, after: { station: string; of: string }): { station: string; of: string }[] { return this.#keptCache.oldMdOwners(reading, after); }
   hasOldMd(station: string, of: string, reading: number): boolean { return this.#keptCache.hasOldMd(station, of, reading); }
   mdSourcePage(station: string, of: string, before: number): { n: number; json: unknown }[] { return this.#keptCache.mdSourcePage(station, of, before); }

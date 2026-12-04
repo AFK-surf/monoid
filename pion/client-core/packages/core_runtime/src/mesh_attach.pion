@@ -3,6 +3,7 @@
 
 import "base_codec"
 import "effect"
+import "mesh"
 import "protocol"
 import "sync"
 
@@ -42,26 +43,109 @@ fn runtime_mesh_admitted(sess : RuntimeSession, target_ws : String, target_st : 
   }
 }
 
-/// The relay token a credential for `dev_id` brought, given every station's mesh of that device key and the pairing
-/// endpoint's (`client/core-ts/src/station/mesh-wire.ts` `credentialsFor`).
+/// The relay token a credential for `dev_id` brought, given the session's one mesh once (the stations' and the pairing
+/// endpoint), whichever credential brought it, kept for a mesh still coming up
+/// (`client/core-ts/src/station/mesh-wire.ts` `credentialsFor`).
 fn give_relay_token(sess : RuntimeSession, dev_id : String, mc : sync::MemberCredential) -> Unit {
-  if mc.relay_token.length() == 0 {
+  // (never a mesh made again for a credential landing after the session stopped)
+  if sess.stopped || mc.relay_token.length() == 0 {
     return
   }
-  let keys = sess.mesh_transports.keys()
-  for i in 0..<keys.length() {
-    match sess.mesh_transports.get(keys[i]) {
-      Some(ctrl) => ctrl.relay_token(dev_id, mc.relay_token, mc.relay_token_expires_at)
-      None => ()
+  station_mesh_of(sess).relay_token(dev_id, mc.relay_token, mc.relay_token_expires_at)
+}
+
+fn relay_among(relays : Array[String], r : String) -> Bool {
+  for m in relays {
+    if sync::same_relay(m, r) {
+      return true
     }
   }
-  // (the pairing endpoint is of the same device key: a new device's first credential reaches it too, kept for it
-  // where it is being made: `pair_mesh.pion`)
-  sess.pair_mesh.token = (dev_id, mc.relay_token, mc.relay_token_expires_at)
-  match sess.pair_mesh.mesh {
-    Some(m) => m.relay_token(dev_id, mc.relay_token, mc.relay_token_expires_at)
+  false
+}
+
+/// The session's one mesh to its stations (`mesh-wire.ts` `meshWire`), made as it is first needed (and again after it
+/// was closed with the account it was made under).
+fn station_mesh_of(sess : RuntimeSession) -> sync::StationMesh {
+  match sess.station_mesh {
+    Some(sm) => if !sm.is_closed() {
+      return sm
+    }
     None => ()
   }
+  // (an app's takes a new device met face to face: `mesh-wire.ts` `takes`)
+  let app = sess.core.device_kind == "app"
+  sess.station_mesh_gen += 1
+  let gen = sess.station_mesh_gen
+  let sm = sync::StationMesh::new(sess.sh, runtime_mesh_store(sess), takes=if app { [sync::pair_alpn_text()] } else { [] })
+  sm.set_on_made(fn(m : mesh::Mesh) -> Unit {
+    // (its id is this device's base key: known now even before a station is linked)
+    publish_mesh_device_id(sess, m.device_id())
+    if app {
+      // (taken while this mesh is the session's still: never by the mesh itself, which would keep it for good)
+      sess.core.pair_take_loop(m, fn() -> Bool { !sess.stopped && sess.station_mesh_gen == gen && sess.station_mesh.is_some() }, fn() -> Unit {
+        let _ = drain_and_emit(sess)
+      })
+    }
+  })
+  sess.station_mesh = Some(sm)
+  sm
+}
+
+/// The stations' one mesh closed (the session stopping, its account let go of): its links with it, made again by the
+/// next station attached.
+fn close_station_mesh(sess : RuntimeSession) -> Unit {
+  match sess.station_mesh {
+    Some(sm) => {
+      sess.station_mesh = None
+      sess.station_mesh_gen += 1
+      sm.close_k(fn(_ : effect::Exit[Unit]) -> Unit {})
+    }
+    None => ()
+  }
+}
+
+/// The session's one mesh told the relays and relay entries the mounted account's `/v1/me` names now (`cloud.ts`
+/// `onRelays` -> `Mesh.retune`: fewer or others as well as more); the endpoint homes on those alone (`mesh.ts`
+/// `relaysFor`: a workspace's own relays are each station's ways, a pairing try's its dial's). Where `/v1/me` names
+/// none: the relays a host connected a station with (`fallback`) only as its first home, never in place of one; else,
+/// on an app, its followed workspaces' steady relays (`pair_relays` with no try's) so that it has a home to be dialled
+/// at for a new device's approval, retuned as they move; none of them, as it is.
+fn retune_station_mesh(sess : RuntimeSession, fallback : Array[String] = []) -> Unit {
+  let (me_relays, entries) = sess.core.station_mesh_ways()
+  let sm = station_mesh_of(sess)
+  if me_relays.length() > 0 {
+    sm.retune(me_relays, entries)
+    return
+  }
+  if fallback.length() > 0 {
+    if sm.relays().length() == 0 {
+      sm.retune(fallback, [])
+    }
+    return
+  }
+  if sess.core.device_kind == "app" {
+    let home = pair_relays(sess, trying=false)
+    if home.length() > 0 && home != sm.relays() {
+      sm.retune(home, [])
+    }
+  }
+}
+
+/// The ways a station is dialled through beside the mesh's home, the one rule its attaching and every retune of its
+/// workspace's ways go by: its workspace's own relays and the ways it turned off (`workspace_ways`), and the relays it
+/// was connected with (`station.connect`'s, or those the cloud lists it with), always, as the home may move off them.
+fn station_dial_ways(sess : RuntimeSession, ws : String, relays : Array[String]) -> (Array[String], Array[String]) {
+  let (ws_theirs, off) = workspace_ways(sess, ws)
+  let theirs : Array[String] = []
+  for r in ws_theirs {
+    theirs.push(r)
+  }
+  for r in relays {
+    if r.length() > 0 && !theirs.contains(r) {
+      theirs.push(r)
+    }
+  }
+  (theirs, off)
 }
 
 fn runtime_attach_mesh_station(
@@ -70,6 +154,9 @@ fn runtime_attach_mesh_station(
   target_st : String,
   peer_id : String,
   relays : Array[String],
+  // (the relays a host connected it with, the mesh's home while `/v1/me` names none: `station.connect` alone; a
+  // reconcile retuned the mesh once before its stations)
+  home_on_relays : Bool = false,
 ) -> Unit {
   let core_ref = sess.core
   let get_cred = fn(dev_id : String, fresh : Bool, claim : sync::EndpointClaim, ck : (effect::Exit[String]) -> Unit) -> Unit {
@@ -116,7 +203,13 @@ fn runtime_attach_mesh_station(
       None => ck(effect::Exit::Failed(effect::EffectError::Custom("missing cloud client for credential")))
     }
   }
-  let (theirs, off) = workspace_ways(sess, target_ws)
+  // (on the session's one mesh, its links to this workspace's stations kept apart from another workspace's: `mesh.link`
+  // by the station's address)
+  if home_on_relays {
+    retune_station_mesh(sess, fallback=relays)
+  }
+  let sm = station_mesh_of(sess)
+  let (theirs, off) = station_dial_ways(sess, target_ws, relays)
   let cfg = sync::MeshStationConfig::new(
     target_ws,
     peer_id,
@@ -136,6 +229,8 @@ fn runtime_attach_mesh_station(
     }),
     // (one base key for every endpoint of this device: drawn once, never by each link on a first start)
     store=Some(runtime_mesh_store(sess)),
+    link_scope=target_ws,
+    get_mesh_k=Some(fn(k : (effect::Exit[mesh::Mesh]) -> Unit) -> Unit { sm.get_k(k) }),
   )
   match sess.mesh_transports.get(target_st) {
     Some(old_ctrl) => {
@@ -154,11 +249,14 @@ fn runtime_attach_mesh_station(
     serving_link_getter=Some(fn() -> (Int, Int64) { ctrl.live_link_identity() }),
     // (a part of a file read as it comes, a view's stream both ways: over the same link)
     streams=Some(ctrl.streams()),
+    event_stream=Some(ctrl.event_stream()),
   )
   // (how it is reached: the current link's way, read while what shows it is shown, `topics.ts` `#sampleNet`)
   sess.core.set_station_way_reader(target_st, fn() -> Option[(Option[String], Option[String])] { ctrl.way() })
   // (its figures, sampled while its connection's card is shown: `#sampleNet`'s `net`)
   sess.core.set_station_net_reader(target_st, fn() -> Option[base_codec::Json] { ctrl.net() })
+  // (its ways dialled and pinged again as a person asks, `station.measure`: `mesh.ts` `remeasure`)
+  sess.core.set_station_measurer(target_st, fn(k : (effect::Exit[Unit]) -> Unit) -> Unit { ctrl.measure_k(k) })
   sess.core.host_wants_again_all()
 }
 
@@ -241,7 +339,7 @@ fn handle_station_connect_call(sess : RuntimeSession, id : Int64, params : base_
         peer_id: peer_id,
         relays: relays,
       })
-      runtime_attach_mesh_station(sess, target_ws, target_st, peer_id, relays)
+      runtime_attach_mesh_station(sess, target_ws, target_st, peer_id, relays, home_on_relays=true)
       mode = "mesh"
     }
     None => if attach_loopback_transport(sess) {
@@ -410,7 +508,7 @@ fn reattach_desired_mesh_stations(sess : RuntimeSession) -> Unit {
     match sess.desired_mesh_stations.get(st_addr) {
       Some(dm) => {
         if sess.core.can_read_workspace(dm.workspace) {
-          runtime_attach_mesh_station(sess, dm.workspace, st_addr, dm.peer_id, dm.relays)
+          runtime_attach_mesh_station(sess, dm.workspace, st_addr, dm.peer_id, dm.relays, home_on_relays=true)
         }
       }
       None => ()

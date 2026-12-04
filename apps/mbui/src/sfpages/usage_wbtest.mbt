@@ -424,9 +424,10 @@ test "用量 of a workspace spread over stations, as the core makes it and shape
     // (but where the parts of a day's bar meet, as a stacked bar's do by design)
     let faults = t.audit().filter(fn(f) { !(f.has_prefix("rule 3:") && f.contains(" meet, in a box in ")) })
     assert_true(faults.length() == 0, msg="\{at} 7 days: \{faults.join("\n")}")
-    // what the core says under each figure, kept as it goes out (UsageTile `sub`): drawn
+    // what the core says under each figure, kept as it goes out (UsageTile `sub`): drawn, the cost's (an estimate, and
+    // what it leaves out) under it on the first screen too
     let tiles = items(value, "tiles")
-    for i in 1..<tiles.length() {
+    for i in 0..<tiles.length() {
       let tile = tiles[i]
       let sub = text(Some(tile), "sub")
       assert_true(sub != "" && t.find(sub) is Some(_), msg="\{at}: \{sub} \{t.drawn_text()}")

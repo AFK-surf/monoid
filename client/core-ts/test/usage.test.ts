@@ -68,7 +68,8 @@ test("days_split_by_who_and_lists_ranked_by_cost", () => {
   const chats = list(1);
   assert.deepEqual([chats[0].title, chats[0].chat], ["修登录", { station: "ws/st", session: "chat:c-1" }]);
   // each chat said with who it was for and its model, the most of each, then where it is
-  assert.deepEqual([chats[0].sub, chats[1].sub, chats[1].chat], ["阿一 · Opus 5.5", "阿一 · Opus 5.5 · Slack · 已归档", { station: "ws/st", session: "chat:c-2" }]);
+  // (a chat of several people says the most of them and how many, so what it cost is not taken for theirs alone)
+  assert.deepEqual([chats[0].sub, chats[1].sub, chats[1].chat], ["阿一 等 2 人 · Opus 5.5", "阿一 · Opus 5.5 · Slack · 已归档", { station: "ws/st", session: "chat:c-2" }]);
   // one person, one model: neither said of a chat, nor any list of one told apart
   const one = usageView([{ address: "ws/st", name: "studio", online: true, value: ok(station([row("2026-10-02", "a@x", 7, "cc", "claude-opus-5-5", 10, 3.0)])) }], 7, NOW, 480, { id: "a@x", email: "a@x" }, []);
   assert.deepEqual([one.lists[1].items[0].sub, one.lists.map((l: J) => l.parts.length)], [null, [0, 0, 0, 0]]);
@@ -269,8 +270,72 @@ test("what_goes_out_keeps_each_tiles_words_under_it_and_each_parts_cost", () => 
   const shaped = conform("UsageView", v) as J;
   assert.ok("ok" in shaped);
   // (the tiles' words under them: dropped by the shape before, the page drew none)
-  assert.deepEqual(shaped.ok.tiles.map((x: J) => x.sub), ["按 API 标准单价估算", "日均 2 次", "缓存命中 90%", "平均每次 1"]);
+  assert.deepEqual(shaped.ok.tiles.map((x: J) => x.sub), ["按 API 公开单价估算，订阅账号不实际扣费", "日均 2 次", "缓存命中 90%", "平均每次 1"]);
   assert.deepEqual(shaped.ok.series.map((x: J) => [x.key, x.costText]), [["a@x", "$3.00"], ["b@x", "$1.00"]]);
+});
+
+test("turns_no_person_started_are_their_own_row_never_the_last_who_spoke_and_the_whole_adds_up", () => {
+  const rows = [
+    row("2026-10-02", "a@x", 7, "cc", "gpt-6", 3, 3),
+    // a job ending, a watch waking the chat: Alice spoke last, but it is not hers
+    row("2026-10-02", "system:auto", 7, "cc", "gpt-6", 2, 2),
+    row("2026-10-02", "b@x", 7, "cc", "gpt-6", 1, 1),
+  ];
+  // (an older station names the sentinel as a cloud person: it is still the automated row)
+  const said = station(rows);
+  said.people = { ...said.people, "system:auto": { id: "system:auto", name: "system:auto", email: "system:auto", via: "cloud" } };
+  const v = usageView([{ address: "ws/st", name: "studio", online: true, value: ok(said) }], 7, NOW, 480, {}, []);
+  const people = v.lists[0].items;
+  assert.deepEqual(people.map((p: J) => [p.key, p.title, p.costText]), [["a@x", "a@x", "$3.00"], ["system:auto", "自动任务 / 无人值守", "$2.00"], ["b@x", "b@x", "$1.00"]]);
+  assert.equal(people[1].person, null);
+  assert.equal(people[1].sub, "定时任务、监听唤醒、通知与 agent 来信触发的轮次");
+  assert.equal(people.reduce((n: number, p: J) => n + p.cost, 0), 6, "every call someone's row: the whole adds up");
+  // (of the chat: the people it was for, the automated row not among them)
+  assert.equal(v.lists[1].items[0].sub, "a@x 等 2 人");
+  assert.equal(tr("en", "core-views.usage.chat_people", { name: "Alice", n: 3 }), "Alice + others (3 people)");
+  assert.equal(tr("en", "core-views.usage.automated"), "Automated / unattended");
+  // seen alone, by its key
+  const alone = usageView([{ address: "ws/st", name: "studio", online: true, value: ok(said) }], 7, NOW, 480, {}, [], { only: { list: "people", key: "system:auto" } });
+  assert.equal(alone.tiles[0].value, "$2.00");
+  assert.ok("ok" in (conform("UsageView", v) as J));
+});
+
+test("comma_for_teams_managed_chats_are_one_row_among_people_and_chats_and_their_accounts_stay_whole", () => {
+  const managed = (person: string | null, thread: number, cost: number): J => ({ ...row("2026-10-02", "", thread, "team", "gpt-6", 1, cost), session: "channel:cmft:t-1", person });
+  const rows = [row("2026-10-02", "a@x", 7, "cc", "gpt-6", 1, 1), managed(null, 99, 4), managed("system:auto", 99, 2), managed("a@x", 98, 3)];
+  const said = station(rows);
+  said.threads = { ...said.threads, "98": { title: "客户群答疑", surface: "chat", home: "channel:cmft:t-1", archived: false } };
+  const v = usageView([{ address: "ws/st", name: "studio", online: true, value: ok(said) }], 7, NOW, 480, {}, []);
+  const [people, chats, profiles] = [v.lists[0].items, v.lists[1].items, v.lists[2].items];
+  // a managed chat's person not known here (or none, its background) is the managed row, never 未知用户
+  assert.deepEqual(people.map((p: J) => [p.key, p.title, p.costText]), [["cmft/managed", "Comma for Teams 托管任务", "$6.00"], ["a@x", "a@x", "$4.00"]]);
+  assert.ok(!people.some((p: J) => p.title === "未知用户"));
+  // its chats the station does not name are one row, never 已删除的对话; one it names is itself
+  assert.deepEqual(chats.map((c: J) => [c.key, c.title, c.costText, c.deleted ?? false]), [
+    ["cmft/managed", "Comma for Teams 托管任务", "$6.00", false], ["ws/st/98", "客户群答疑", "$3.00", false], ["ws/st/7", "修登录", "$1.00", false],
+  ]);
+  assert.equal(chats[1].sub, "a@x · Comma for Teams");
+  // the accounts' list keeps everything, as each account spent it
+  assert.deepEqual(profiles.map((p: J) => [p.key, p.costText]), [["ws/st/team", "$9.00"], ["ws/st/cc", "$1.00"]]);
+  assert.equal(tr("en", "core-views.usage.cmft_managed"), "Comma for Teams managed");
+});
+
+test("a_chat_says_where_it_is_by_its_own_platform", () => {
+  const said = station([row("2026-10-02", "a@x", 9, "cc", "gpt-6", 1, 3), row("2026-10-02", "a@x", 10, "cc", "gpt-6", 1, 2), row("2026-10-02", "a@x", 11, "cc", "gpt-6", 1, 1), row("2026-10-02", "a@x", 8, "cc", "gpt-6", 1, 0.5)]);
+  said.threads = {
+    ...said.threads,
+    "9": { title: "周报", surface: "feishu:tenant", home: "chat:c-9", archived: false },
+    "10": { title: "群里", surface: "group:g1", home: "chat:c-10", archived: false },
+    "11": { title: "任务", surface: "comma:c1", home: "chat:c-11", archived: false },
+  };
+  const v = usageView([{ address: "ws/st", name: "studio", online: true, value: ok(said) }], 7, NOW, 480, {}, []);
+  assert.deepEqual(v.lists[1].items.map((c: J) => c.sub), ["飞书", "Group", "Comma", "Slack · 已归档"]);
+});
+
+test("an_estimate_says_so_beside_it_and_what_it_leaves_out", () => {
+  const v = usageView([{ address: "ws/st", name: "studio", online: true, value: ok(station([row("2026-10-02", "a@x", 7, "cc", "gpt-6", 3, 3), row("2026-10-02", "a@x", 7, "cc", "mystery", 2, null)])) }], 7, NOW, 480, {}, []);
+  assert.deepEqual([v.tiles[0].value, v.tiles[0].sub], ["≥$3.00", "按 API 公开单价估算，2 次调用无价目未计入"]);
+  assert.equal(tr("en", "core-views.usage.tile.cost_sub"), "Estimated at API list prices; subscription accounts are not billed per call");
 });
 
 test("unknown_people_keep_their_usage_and_the_view_decodes", () => {

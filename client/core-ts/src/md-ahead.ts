@@ -120,16 +120,21 @@ export class MdAhead {
               const page = db.mdSourcePage(owner.station, owner.of, before);
               if (page.length === 0) break;
               before = page[page.length - 1]!.n;
+              const candidates: { text: string; key: string }[] = [];
               for (const row of page) {
                 for (const text of sourceTexts(row.json)) {
                   if (text === "") continue;
-                  yield* Effect.yieldNow;
-                  if (!this.#data.dbs().includes(db)) continue dbs;
-                  const key = mdKey(text);
-                  if (store.has(key)) continue;
-                  const old = oldMdKey(store, key, 1);
-                  if (old !== null) timed("md.upgrade", () => refreshMarkdown(text, store, old));
+                  candidates.push({ text, key: mdKey(text) });
                 }
+              }
+              const kept = store.hasMany && candidates.length > 0 ? store.hasMany(candidates.map((c) => c.key)) : null;
+              for (const c of candidates) {
+                if (kept !== null && kept.has(c.key)) continue;
+                yield* Effect.yieldNow;
+                if (!this.#data.dbs().includes(db)) continue dbs;
+                if (store.has(c.key)) continue;
+                const old = oldMdKey(store, c.key, 1);
+                if (old !== null) timed("md.upgrade", () => refreshMarkdown(c.text, store, old));
               }
               // (a page's trees written in one transaction, before its owner is looked at again: `hasOldMd`)
               this.#data.flushMd();
@@ -156,6 +161,7 @@ export class MdAhead {
       // (what the latest page reads already left out)
       if (from < ranges[0]![0]) ranges.push([from, Math.min(to, ranges[0]![0] - 1)]);
     }
+    const candidates: { text: string; key: string }[] = [];
     for (const [from, to] of ranges) {
       const page = this.#data.logRange("entry", station, id, from, to);
       const sources = new Map<number, object>();
@@ -170,7 +176,13 @@ export class MdAhead {
           key = mdKey(text);
           if (source !== undefined) this.#keys.set(source, { lang: lang(), key });
         }
-        if (!store.has(key)) this.#enqueue({ station, of: `t:${thread}`, text, key });
+        candidates.push({ text, key });
+      }
+    }
+    if (candidates.length > 0) {
+      const kept = store.hasMany ? store.hasMany(candidates.map((c) => c.key)) : null;
+      for (const c of candidates) {
+        if (kept !== null ? !kept.has(c.key) : !store.has(c.key)) this.#enqueue({ station, of: `t:${thread}`, text: c.text, key: c.key });
       }
     }
     this.#run();

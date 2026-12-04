@@ -37,11 +37,13 @@ struct TarInflight {
   on_shell_done : (host_shim::ShellDone, Option[(Result[String, String]) -> Unit]) -> Unit
 }
 
-// A runner left running: when it is ended unless its session goes on first, and its session ("" where not known), for
-// the handover file this process leaves (handover_file.pion).
+// A runner left running: when it is ended unless its session goes on first, its session ("" where not known) and what
+// was said of its process, for the handover file this process leaves (handover_file.pion).
 struct LeftRunner {
   due : Int64
   key : String
+  // What was said of its process as it was left (Node's agent snapshot), "" for nothing.
+  agent : String
 }
 
 struct TurnOwner {
@@ -221,13 +223,17 @@ fn start_runner(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner 
   let steer : host_runtime::Mailbox[String] = host_runtime::Mailbox::new(4)?
   let profile_id = text_column(row,"profile")
   prior.push(profile_id)
-  let run = Running::{progress_post:false,pending:None,tried:prior,profile:profile_id,prompt:prompt,steerable:!compact && (spec.runtime is Claude || is_bridge_wire_runtime(text_column(row,"runtime"))),stop:stop,turn:turn,input:steer,unread:false,held:Map::new(),next_held:0,thread_id:0L,trigger_ts:""}
-  let input = RunnerInput::{compact:compact,data:owner.data,profile_home:home,mcp_url:"http://127.0.0.1:"+owner.port.to_string()+"/mcp",credential:text_column(row,"token"),model:text_column(row,"model"),effort:text_column(row,"effort"),instructions:instructions,resume:text_column(row,"runtime_session_id"),sessions:owner.box,inbox:steer,events:owner.events,key:key,turn:turn}
-  if spec.runtime is Claude {
+  let steerable = !compact && (spec.runtime is Claude || is_bridge_wire_runtime(text_column(row,"runtime")))
+  let run = Running::{progress_post:false,pending:None,tried:prior,profile:profile_id,prompt:prompt,steerable:steerable,stop:stop,turn:turn,input:steer,unread:false,held:Map::new(),next_held:0,thread_id:0L,trigger_ts:""}
+  let input = RunnerInput::{compact:compact,data:owner.data,profile_home:home,mcp_url:"http://127.0.0.1:"+owner.port.to_string()+"/mcp",credential:text_column(row,"token"),model:asked_model(w,owner.data,row),effort:text_column(row,"effort"),instructions:instructions,resume:text_column(row,"runtime_session_id"),sessions:owner.box,inbox:steer,events:owner.events,key:key,turn:turn}
+  // (a runtime kept warm runs its turns on its process under a runner: warm_agents.pion)
+  if is_warm_kind(spec.runtime) {
     match runner_binary(w,owner.assets) {
       Some(bin) if bin != "" => {
-        match warm_start(w,s,owner,row,bin,spec,ClaudeTurn::{input:input,prompt:prompt}) { Err(e) => { steer.release(w); return Err(e) }; Ok(_) => () }
-        owner.active.set(key,run)
+        let claude = spec.runtime is Claude
+        match warm_start(w,s,owner,row,bin,spec,WarmTurn::{input:input,prompt:prompt}) { Err(e) => { steer.release(w); return Err(e) }; Ok(_) => () }
+        // (the turn asked to stop ends with its process, as one started for it would: Claude Code's goes on warm)
+        owner.active.set(key,if claude { run } else { Running::{..run,stop:owner.warm[key].stop} })
         return Ok(())
       }
       _ => ()

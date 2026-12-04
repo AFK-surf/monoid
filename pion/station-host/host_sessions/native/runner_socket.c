@@ -3,6 +3,7 @@
 #include <fcntl.h>
 #include <poll.h>
 #include <stddef.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/socket.h>
@@ -362,4 +363,75 @@ void host_awake_release(int pid) {
     kill(pid, SIGKILL);
     int st = 0;
     waitpid(pid, &st, 0);
+}
+
+#ifdef __APPLE__
+#include <libproc.h>
+#include <sys/sysctl.h>
+#endif
+
+/* What a process of this user's runs as, for taking up an agent a station before left: its environment
+ * (`NAME=value\0` each, `what` 0) or its working directory (`what` 1), copied into `buf`. Returns the length, or -1
+ * where the system does not say it. Linux reads /proc; macOS asks the kernel (KERN_PROCARGS2, PROC_PIDVNODEPATHINFO). */
+int host_proc_said(int pid, int what, char *buf, int cap) {
+    if (pid <= 1 || cap <= 0) return -1;
+#ifdef __APPLE__
+    if (what == 1) {
+        struct proc_vnodepathinfo vpi;
+        if (proc_pidinfo(pid, PROC_PIDVNODEPATHINFO, 0, &vpi, (int)sizeof vpi) != (int)sizeof vpi) return -1;
+        size_t n = strnlen(vpi.pvi_cdir.vip_path, sizeof vpi.pvi_cdir.vip_path);
+        if ((int)n > cap) return -1;
+        memcpy(buf, vpi.pvi_cdir.vip_path, n);
+        return (int)n;
+    }
+    int mib[3] = { CTL_KERN, KERN_PROCARGS2, pid };
+    size_t size = 0;
+    if (sysctl(mib, 3, NULL, &size, NULL, 0) < 0 || size < sizeof(int)) return -1;
+    char *raw = malloc(size);
+    if (raw == NULL) return -1;
+    if (sysctl(mib, 3, raw, &size, NULL, 0) < 0 || size < sizeof(int)) { free(raw); return -1; }
+    /* argc, the executable's path, padding, argv[argc], then the environment, each NUL-ended */
+    int argc;
+    memcpy(&argc, raw, sizeof argc);
+    size_t at = sizeof argc;
+    while (at < size && raw[at] != '\0') at++;
+    while (at < size && raw[at] == '\0') at++;
+    for (int i = 0; i < argc && at < size; i++) {
+        while (at < size && raw[at] != '\0') at++;
+        at++;
+    }
+    /* (the environment after argv, past any padding) */
+    while (at < size && raw[at] == '\0') at++;
+    int out = 0;
+    while (at < size && raw[at] != '\0') {
+        size_t n = strnlen(raw + at, size - at);
+        if (out + (int)n + 1 > cap) { free(raw); return -1; }
+        memcpy(buf + out, raw + at, n);
+        out += (int)n;
+        buf[out++] = '\0';
+        at += n + 1;
+    }
+    free(raw);
+    return out;
+#else
+    char path[64];
+    if (what == 1) {
+        snprintf(path, sizeof path, "/proc/%d/cwd", pid);
+        ssize_t n = readlink(path, buf, (size_t)cap);
+        return n < 0 || n >= cap ? -1 : (int)n;
+    }
+    snprintf(path, sizeof path, "/proc/%d/environ", pid);
+    int fd = open(path, O_RDONLY | O_CLOEXEC);
+    if (fd < 0) return -1;
+    int out = 0;
+    for (;;) {
+        if (out >= cap) { close(fd); return -1; }
+        ssize_t n = read(fd, buf + out, (size_t)(cap - out));
+        if (n < 0) { if (errno == EINTR) continue; close(fd); return -1; }
+        if (n == 0) break;
+        out += (int)n;
+    }
+    close(fd);
+    return out;
+#endif
 }

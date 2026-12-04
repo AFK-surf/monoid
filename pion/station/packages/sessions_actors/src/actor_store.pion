@@ -192,6 +192,23 @@ fn is_json_true(v : Option[base_codec::Json]) -> Bool {
   }
 }
 
+/// Whom a turn no person started works for (`station/src/store/rows.ts` `AUTOMATED_PERSON`): its own row in usage,
+/// never the last person who spoke.
+pub let AUTOMATED_PERSON : String = "system:auto"
+
+/// Whether a turn is started afresh by something other than a person (`store.ts` `startTurnFor`): no person and no
+/// thread given, of a kind that does not go on with the turn before it (`AUTOMATED_TURN_KINDS`: a job ending, a watch
+/// or notice, another agent's letter, the runtime starting one by itself).
+pub fn turn_is_automated(kind : String, person : base_codec::Json, thread : base_codec::Json) -> Bool {
+  let unsaid = fn(v : base_codec::Json) -> Bool {
+    match v {
+      base_codec::Json::Null => true
+      _ => false
+    }
+  }
+  unsaid(person) && unsaid(thread) && (kind == "input" || kind == "job")
+}
+
 pub fn default_sql_store_db(gen : sessions_core::HubGen) -> Option[StoreDb] {
   match gen.resources.db {
     Some(db) => Some(StoreDb::from_db(db))
@@ -391,6 +408,13 @@ pub fn ActorsGen::local_store_with_db(
   if f == "startTurnFor" {
     let by = arg_at(args, 3)
     let sql = "INSERT INTO turns (id, session_key, kind, started_at, profile, person, thread) VALUES (?1, ?2, ?3, ?4, ?5, COALESCE(?6, (SELECT person FROM turns WHERE session_key = ?2 ORDER BY started_at DESC LIMIT 1)), COALESCE(?7, (SELECT thread FROM turns WHERE session_key = ?2 ORDER BY started_at DESC LIMIT 1)))"
+    let person = sessions_core::field_of(by, "person")
+    let thread = sessions_core::field_of(by, "thread")
+    let person_given = if turn_is_automated(str_val(arg_at(args, 2)), person, thread) {
+      base_codec::json_str(AUTOMATED_PERSON)
+    } else {
+      person
+    }
     match (sdb.run)(
       sql,
       [
@@ -399,8 +423,8 @@ pub fn ActorsGen::local_store_with_db(
         arg_at(args, 2),
         now,
         sessions_core::field_of(by, "profile"),
-        sessions_core::field_of(by, "person"),
-        sessions_core::field_of(by, "thread"),
+        person_given,
+        thread,
       ],
     ) {
       Ok(_) => ()

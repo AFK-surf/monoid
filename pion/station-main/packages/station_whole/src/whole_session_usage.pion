@@ -8,7 +8,7 @@ import "readops_local"
 import "sql_db"
 
 /// What `session_usage` says of the calls behind it (`station/src/tools/chat.ts` `USAGE_ESTIMATE`).
-pub let SESSION_USAGE_ESTIMATE : String = "cost: estimated at the models' API list prices (a Fast call twice its model's), not a bill; a subscription account pays none of it per call. unpricedCalls: calls of a model with no list price, counted in tokens only."
+pub let SESSION_USAGE_ESTIMATE : String = "cost: estimated at the models' API list prices (a Fast call twice its model's), not a bill; a subscription account pays none of it per call. unpricedCalls: calls of a model with no list price, counted in tokens only. person \"system:auto\": automated / unattended turns no person's message started (a job ending, a watch or notice waking the chat, another agent's letter), never put on whoever spoke last."
 
 /// The people a session's calls worked for, at most, by model (`station/src/store/usage.ts` `usageOfSessionByPerson`).
 let SESSION_USAGE_ROWS_MOST : Int = 1600

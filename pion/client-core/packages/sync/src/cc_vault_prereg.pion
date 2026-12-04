@@ -73,6 +73,11 @@ pub fn ClientCore::prereg_unblock(self : ClientCore, sub : String) -> Unit {
   }
 }
 
+/// Whether `sub`'s pre-registration is held back now (a sign-out or a deletion of the account under way).
+pub fn ClientCore::prereg_blocked(self : ClientCore, sub : String) -> Bool {
+  self.vault.prereg.blocks(sub)
+}
+
 fn PreRegMem::blocks(self : PreRegMem, sub : String) -> Bool {
   match self.blocked.get(sub) { Some(n) => n > 0; None => false }
 }

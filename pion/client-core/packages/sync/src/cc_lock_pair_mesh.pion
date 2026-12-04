@@ -267,9 +267,16 @@ fn ClientCore::pair_serve_incoming(self : ClientCore, inc : mesh::Incoming, afte
 
 /// The new device's way to trusted device `id` (`dialer.open`): connected on `pair_alpn` by `m` (its own key, which
 /// the trusted device takes as who it is), its first stream opened, within PAIR_DIAL_MS.
-pub fn pair_connect_k(rt : effect::Runtime, m : mesh::Mesh, id : String, after : () -> Unit, k : (Result[PairDuplex, String]) -> Unit) -> Unit {
+pub fn pair_connect_k(
+  rt : effect::Runtime,
+  m : mesh::Mesh,
+  id : String,
+  after : () -> Unit,
+  k : (Result[PairDuplex, String]) -> Unit,
+  relays : Array[String] = [],
+) -> Unit {
   let _ = rt.fork_quiet_named("pair dial", fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
-    m.connect_k(id, pair_alpn_text(), fn(ex : effect::Exit[mesh::Incoming]) -> Unit {
+    m.connect_k(id, pair_alpn_text(), relays=relays, fn(ex : effect::Exit[mesh::Incoming]) -> Unit {
       match ex {
         effect::Exit::Succeeded(inc) =>
         inc.open_k(fn(oex : effect::Exit[mesh::Inbound]) -> Unit {
