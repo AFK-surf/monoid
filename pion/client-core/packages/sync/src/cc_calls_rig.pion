@@ -277,6 +277,8 @@ fn ClientCore::rig_call_k(
   may : () -> Option[protocol::CoreError] = fn() -> Option[protocol::CoreError] { None },
 ) -> Unit {
   let read = method == "GET"
+  // (a write with no body is sent bare, as `requests.call` sends one: no bytes, no content type)
+  let bare = read || body is base_codec::Json::Null
   let refused = fn() -> protocol::CoreError {
     match self.write_refused(st) {
       Some(e) => e
@@ -298,12 +300,14 @@ fn ClientCore::rig_call_k(
   let gen = self.auth.workspace_auth_gen(ws)
   let epoch = self.account_epoch
   let headers : Array[(String, String)] = [("accept", "application/json")]
-  if !read {
+  if !bare {
     headers.push(("content-type", "application/json"))
+  }
+  if !read {
     headers.push(("idempotency-key", base_codec::hex_encode(self.db.shell.random(16))))
   }
   headers.push(("stillfail-lang", self.lang))
-  let bytes = if read { Bytes::new(0) } else { base_codec::json_stringify(body).to_bytes() }
+  let bytes = if bare { Bytes::new(0) } else { base_codec::json_stringify(body).to_bytes() }
   // (what it was asked under gone: the caller's own words for it where it has them, else the gate's)
   let gone = fn() -> Option[protocol::CoreError] {
     match may() {
@@ -673,13 +677,20 @@ fn ClientCore::call_device(self : ClientCore, id : Int64, name : String, params 
       self.rig_call_k(ws + "/" + st, "POST", "/devices/pair/finish", base_codec::json_obj(body), "device-pair-finish", later)
       None
     }
-    _ => refused(protocol::CoreError::{ code: "unknown_call", message: name })
+    _ => self.call_device_more(id, name, params)
   }
 }
 
-/// `rigs.device` (`removed` false): a device attached to a rig of this person's as they sign it (`DeviceBody`),
-/// carried to the rig by a station; answered `{device: {...device, station: rig}}`.
-fn ClientCore::rig_device_k(self : ClientCore, ws : String, rig : String, device : present::RigDevice, k : (Result[base_codec::Json, (protocol::CoreError, Int)]) -> Unit) -> Unit {
+/// `rigs.device`: a device attached to a rig of this person's as they sign it (`DeviceBody`),
+/// or taken off it again (`removed`), carried to the rig by a station; answered `{device: {...device, station: rig}}`.
+fn ClientCore::rig_device_k(
+  self : ClientCore,
+  ws : String,
+  rig : String,
+  device : present::RigDevice,
+  k : (Result[base_codec::Json, (protocol::CoreError, Int)]) -> Unit,
+  removed : Bool = false,
+) -> Unit {
   let f = self.rig_fence(ws)
   let (_, rname) = match self.rig_mine(ws, rig) {
     Ok(m) => m
@@ -693,10 +704,11 @@ fn ClientCore::rig_device_k(self : ClientCore, ws : String, rig : String, device
     ("ws", base_codec::json_str(ws)),
     ("rig", base_codec::json_str(rig)),
     ("device", dj),
-    ("removed", base_codec::json_bool(false)),
+    ("removed", base_codec::json_bool(removed)),
     ("at", base_codec::json_int64(self.rig_now())),
   ]
-  let reason = i18n::tr(self.lang, "core-misc.device.reason.add", [("name", device.name), ("station", rname)])
+  let words = [("name", device.name), ("station", rname)]
+  let reason = if removed { i18n::tr(self.lang, "core-misc.device.reason.remove", words) } else { i18n::tr(self.lang, "core-misc.device.reason.add", words) }
   self.rig_sign_k(f, "device", fields, reason, None, fn(s : Result[base_codec::Json, protocol::CoreError]) -> Unit {
     match s {
       Err(e) => k(Err((e, 0)))
@@ -800,7 +812,7 @@ fn ClientCore::call_rig(self : ClientCore, id : Int64, name : String, params : b
       self.rig_via_k(f, "GET", "/rigs/" + present::encode_uri_component(rig) + "/log?limit=100", base_codec::json_null(), "rig-log", later)
       None
     }
-    _ => refused(protocol::CoreError::{ code: "unknown_call", message: name })
+    _ => self.call_rig_more(id, name, params)
   }
 }
 
