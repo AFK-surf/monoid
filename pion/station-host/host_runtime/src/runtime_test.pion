@@ -50,7 +50,8 @@ test "git_shell: Git's sh as Node's posixShell finds it on Windows" {
   debug_assert(git_shell(env([("CLAUDE_CODE_GIT_BASH_PATH", "D:\\git\\bin\\bash.exe"), ("PATH", "C:\\Git\\cmd")]), files(["D:\\git\\bin\\bash.exe", "C:\\Git\\cmd\\git.exe", "C:\\Git\\bin\\sh.exe"])) == Some("D:\\git\\bin\\bash.exe"), "named")
   // Git's cmd\ on PATH: its bin\sh.exe, never System32's.
   debug_assert(git_shell(env([("PATH", "C:\\Windows\\System32;C:\\Git\\cmd\\")]), files(["C:\\Windows\\System32\\sh.exe", "C:\\Git\\cmd\\git.exe", "C:\\Git\\bin\\sh.exe"])) == Some("C:\\Git\\bin\\sh.exe"), "beside git")
-  // An sh.exe on PATH.
+  // An sh.exe on PATH; one that is not a file there (a directory of that name) passed over for the next.
+  debug_assert(git_shell(env([("PATH", "C:\\tools;C:\\msys\\usr\\bin")]), files(["C:\\msys\\usr\\bin\\sh.exe"])) == Some("C:\\msys\\usr\\bin\\sh.exe"), "past a directory")
   debug_assert(git_shell(env([("PATH", ";C:\\msys\\usr\\bin")]), files(["C:\\msys\\usr\\bin\\sh.exe"])) == Some("C:\\msys\\usr\\bin\\sh.exe"), "on PATH")
   // Where Git installs by default.
   debug_assert(git_shell(env([("PATH", ""), ("LOCALAPPDATA", "C:\\Users\\lin\\AppData\\Local")]), files(["C:\\Users\\lin\\AppData\\Local\\Programs\\Git\\bin\\sh.exe"])) == Some("C:\\Users\\lin\\AppData\\Local\\Programs\\Git\\bin\\sh.exe"), "per user")

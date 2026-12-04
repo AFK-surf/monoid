@@ -150,6 +150,8 @@ fn runners_seen(w : World, data : String, sessions : Array[String]) -> Array[Run
 
 // One look: the machine's table, the store's running jobs and live chats, the runners, what each used.
 fn look_once(w : World, data : String, token : host_runtime::CancelToken, watch : ProcessWatch) -> Unit {
+  // (Windows has no ps: no table there, as Node's windows.ts `processTable` gives none)
+  if station_sys::os_name() == "win32" { return }
   let table = match command(w, token, ["/bin/ps", "-axo", "pid=,ppid=,pgid=,rss=,comm="], 5000) {
     Ok(t) => parse_ps_table(t)
     Err(_) => return

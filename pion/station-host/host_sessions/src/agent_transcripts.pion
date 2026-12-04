@@ -118,9 +118,9 @@ fn share(say : (String) -> Unit, dir : String, shared : String, gathers : Bool) 
   }
 }
 
-extern "C" fn link(old : Ptr, new : Ptr) -> Int
+extern "C" fn host_hard_link(old : Ptr, new : Ptr) -> Int
 
-fn hard_link(from : String, to : String) -> Bool { link(from.as_cstr(),to.as_cstr()) == 0 }
+fn hard_link(from : String, to : String) -> Bool { host_hard_link(from.as_cstr(),to.as_cstr()) == 0 }
 
 fn stat_of(path : String) -> Option[station_jobs::FsStat] {
   match station_sys::lstat_raw(path) { Some(raw) => station_jobs::parse_lstat_str(raw); None => None }

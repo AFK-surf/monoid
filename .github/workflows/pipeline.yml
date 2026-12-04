@@ -97,6 +97,7 @@ jobs:
       check_mac: ${{ steps.plan.outputs.check_mac }}
       check_rust: ${{ steps.plan.outputs.check_rust }}
       win_installer_test: ${{ steps.plan.outputs.win_installer_test }}
+      station_windows_test: ${{ steps.plan.outputs.station_windows_test }}
       side_core: ${{ steps.plan.outputs.side_core }}
       cold_start: ${{ steps.plan.outputs.cold_start }}
       station_host_macos: ${{ steps.plan.outputs.station_host_macos }}
@@ -1065,7 +1066,7 @@ jobs:
   # whose runner has a signed-in person's session as a station's machine does. For a change to the station.
   ui-windows:
     needs: [plan, natives, natives-win-reader, natives-win-reader-main]
-    if: ${{ !cancelled() && !failure() && contains(fromJSON('["success","skipped"]'), needs.natives.result) && contains(fromJSON('["success","skipped"]'), needs.natives-win-reader.result) && contains(fromJSON('["success","skipped"]'), needs.natives-win-reader-main.result) && needs.plan.outputs.station == 'true' }}
+    if: ${{ !cancelled() && !failure() && contains(fromJSON('["success","skipped"]'), needs.natives.result) && contains(fromJSON('["success","skipped"]'), needs.natives-win-reader.result) && contains(fromJSON('["success","skipped"]'), needs.natives-win-reader-main.result) && (needs.plan.outputs.station == 'true' || needs.plan.outputs.station_windows_test == 'true') }}
     runs-on: windows-2025
     timeout-minutes: 5
     defaults:
@@ -1105,6 +1106,24 @@ jobs:
           echo "$out"
           echo "$out" | grep -q 'modes:'
           echo "$out" | grep -q 'target=win32-x64'
+      # `stillfail-station-pion.exe`, the station host cross-built on Linux (pion/station-host/scripts/build.sh), as
+      # Windows' launcher runs it: its id, a start on the launcher's named pipe (its AF_UNIX status socket and host.lock),
+      # a hand-over to the next and a stop ending 0.
+      - name: The station host's program lookup under a Chinese directory (the runner's code page 1252), a stop's end of an agent's tree, and first starts racing for the identity
+        run: |
+          cc=gcc; command -v gcc > /dev/null || cc=clang
+          "$cc" -std=c11 -O1 -o "$RUNNER_TEMP/command_win_test.exe" pion/station-host/host_upkeep/native/command_win_test.c -lws2_32
+          "$RUNNER_TEMP/command_win_test.exe"
+          # (with std/proc's own spawn, of the revision the workspace links)
+          rev=$(sed -n 's/^proc = .*rev = "\([0-9a-f]\{40\}\)".*/\1/p' pion/station-host/pion.toml)
+          mkdir -p "$RUNNER_TEMP/std-proc"
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/std-proc/proc_win.c" "https://raw.githubusercontent.com/AFK-surf/pion/$rev/std/proc/csrc/proc_win.c"
+          "$cc" -std=c11 -O1 -I"$RUNNER_TEMP/std-proc" -o "$RUNNER_TEMP/tree_win_test.exe" pion/station-host/host_runtime/native/tree_win_test.c -lws2_32 -ladvapi32
+          "$RUNNER_TEMP/tree_win_test.exe"
+          "$cc" -std=c11 -O1 -o "$RUNNER_TEMP/identity_win_test.exe" pion/station-host/host_main/native/identity_win_test.c -lws2_32 -ladvapi32 -lbcrypt
+          "$RUNNER_TEMP/identity_win_test.exe"
+      - name: The Pion station on Windows
+        run: node pion/station-host/tests/windows_lifecycle.mjs "$(cygpath -w "$(node scripts/native.ts file station-pion win32-x64)")"
       # What the job started that is still running as it ends: the runner's clean-up of them took 52-237 s after the
       # last step of some runs (the rest 2-9 s), the release's job at 282 of its 300 (main 08c83003, 41537791777).
       - name: What it left running
@@ -1121,7 +1140,7 @@ jobs:
   # (the runner's ghostty-vt.dll found beside it, and missed without it). For a change to the station.
   station-win-arm64:
     needs: [plan, natives]
-    if: ${{ !cancelled() && !failure() && contains(fromJSON('["success","skipped"]'), needs.natives.result) && github.ref != 'refs/heads/main' && needs.plan.outputs.station == 'true' }}
+    if: ${{ !cancelled() && !failure() && contains(fromJSON('["success","skipped"]'), needs.natives.result) && github.ref != 'refs/heads/main' && (needs.plan.outputs.station == 'true' || needs.plan.outputs.station_windows_test == 'true') }}
     runs-on: windows-11-arm
     timeout-minutes: 5
     defaults:
@@ -1179,6 +1198,9 @@ jobs:
           alone="$RUNNER_TEMP/runner-alone"
           mkdir -p "$alone" && cp "$app/station/stillfail-runner.exe" "$alone/"
           expect 3221225781 "$alone/stillfail-runner.exe"
+      # The station host as Windows on ARM64's launcher runs it (pion/station-host/tests/windows_lifecycle.mjs).
+      - name: The Pion station on Windows on ARM64
+        run: node pion/station-host/tests/windows_lifecycle.mjs "$(cygpath -w "$RUNNER_TEMP/bundle/stillfail/station/stillfail-station-pion.exe")"
       - name: The release's station run by its launcher, as installed
         run: |
           set -euo pipefail

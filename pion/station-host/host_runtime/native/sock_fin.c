@@ -165,6 +165,28 @@ void *host_owner_only_security(void) {
 }
 
 // Process groups are macOS's question alone (child.pion): never empty here.
+/* A child's whole tree, to end from any thread: std/proc's handle of it (a slot taken by generation, so one closed
+   since is none), whose Job Object std/proc made and put the child in before it ran: what the child started is in it,
+   whichever of them exited since. */
+int32_t pion_proc_signal_tree(void *h, int32_t force, char *err_buf, int32_t err_cap);
+
+int64_t host_tree_open(void *proc, int pid) {
+    (void)pid;
+    return (int64_t)(intptr_t)proc;
+}
+
+/* Ends it: TerminateJobObject (std/proc's, the child not reaped yet: its owner reaps it after). */
+int host_tree_kill(int64_t tree, int pid) {
+    (void)pid;
+    char error[128];
+    return pion_proc_signal_tree((void *)(intptr_t)tree, 1, error, (int32_t)sizeof error) == 0 ? 0 : -1;
+}
+
+/* (std/proc's to let go, with the child) */
+void host_tree_close(int64_t tree) {
+    (void)tree;
+}
+
 int host_macos_pgrp_is_empty(int pgid) {
     (void)pgid;
     return 0;
@@ -237,6 +259,21 @@ int host_keep_from_children(int fd) {
 // Returns 1 ONLY on macOS when process group `pgid` has no remaining members
 // (`kill(-pgid, 0) == -1 && errno == ESRCH`). Returns 0 on non-macOS platforms
 // or whenever any member remains / signaling fails with a non-ESRCH error.
+/* (Windows' Job Object above) The child's process group, SIGKILLed: what it started is in it. */
+int64_t host_tree_open(void *proc, int pid) {
+    (void)proc;
+    return pid;
+}
+
+int host_tree_kill(int64_t tree, int pid) {
+    (void)tree;
+    return pid > 0 && kill(-(pid_t)pid, SIGKILL) == 0 ? 0 : -1;
+}
+
+void host_tree_close(int64_t tree) {
+    (void)tree;
+}
+
 int host_macos_pgrp_is_empty(int pgid) {
 #ifdef __APPLE__
     if (pgid <= 0) return 0;

@@ -227,22 +227,21 @@ const STATION_PION_INPUTS = [
   ":(exclude,glob)pion/base/packages/base_codec/**/CLAUDE.md",
   ":(exclude,glob)pion/base/packages/base_codec/**/README.md",
 ];
-/// The station host (`pion/station-host`, built as `stillfail-station-pion` for Linux and macOS): its own workspace and
+/// The station host (`pion/station-host`, built as `stillfail-station-pion` on every platform): its own workspace and
 /// pion.lock (whose std/net revision is its compiler), the station-main and pion/station packages it links, and every
-/// input of the Windows build above, so a change to either engine's shared code builds both again.
+/// input of the full Pion station above, so a change to either engine's shared code builds it again.
 const STATION_HOST_INPUTS = [
   ...STATION_PION_INPUTS,
   "pion/station-host",
   "pion/station/packages",
   ":(exclude,glob)pion/station-host/**/*_test.pion",
+  ":(exclude,glob)pion/station-host/**/*_test.c",
   ":(exclude,glob)pion/station-host/**/tests/**",
   ":(exclude,glob)pion/station-host/**/integration/**",
   ":(exclude,glob)pion/station-host/**/AGENTS.md",
   ":(exclude,glob)pion/station-host/**/CLAUDE.md",
   ":(exclude,glob)pion/station-host/**/README.md",
 ];
-/// Windows keeps the full Pion station (pion/station-main) until the station host is ported there.
-const stationHostOn = (t: Target) => !t.startsWith("win32-");
 /// The core tests' stand-in station in Pion (`stillfail-pion-harness`): the full station's packages it drives and its own.
 const PION_HARNESS_INPUTS = [
   ...STATION_PION_INPUTS,
@@ -584,9 +583,8 @@ const PARTS: Record<string, Part> = {
     },
   },
   // The station in Pion, `stillfail-station-pion`: the station host (pion/station-host/scripts/build.sh, its pion.lock's
-  // compiler) on Linux and macOS, the full Pion station (pion/station-main/scripts/build.sh, pion/station/TOOLCHAIN's)
-  // on Windows until the host runs there. Linked against libstillfail_shell.a (`shell-apple-station` on macOS,
-  // `shell-station` elsewhere); each build.sh refuses a binary that links anything but the system's. Bundled beside
+  // compiler) on every platform. Linked against libstillfail_shell.a (`shell-apple-station` on macOS, `shell-station`
+  // elsewhere); build.sh refuses a binary that links anything but the system's. Bundled beside
   // Node and enabled only on explicit `config.json` `"engine": "pion"` opt-in.
   "station-pion": {
     files: (t) => [exe("stillfail-station-pion")(t)],
@@ -594,9 +592,9 @@ const PARTS: Record<string, Part> = {
     publish: STATION_BINS,
     env: "STILLFAIL_STATION_PION",
     rust: false,
-    inputs: (t) => (stationHostOn(t) ? STATION_HOST_INPUTS : STATION_PION_INPUTS),
+    inputs: STATION_HOST_INPUTS,
     recipe: (t) => ({
-      ...(stationHostOn(t) ? { pionStationHost: "native release" } : { pionStationMain: "native release" }),
+      pionStationHost: "native release",
       shell: t === "darwin-arm64" ? key("shell-apple-station", t) : key("shell-station", t),
     }),
     build(t, out) {
@@ -608,13 +606,12 @@ const PARTS: Record<string, Part> = {
       const shell = ensure(t === "darwin-arm64" ? "shell-apple-station" : "shell-station", t);
       const env: NodeJS.ProcessEnv = { ...process.env, SHELL_LIB: join(shell, "libstillfail_shell.a"), PION_REQUIRE_PINNED: "1" };
       for (const k of ["PIONC", "PION_QBE", "PION_RT_DIR", "PION_REPO_URL", "PION_TOOLCHAIN_FILE", "ZIG_BIN"]) delete env[k];
-      const script = stationHostOn(t) ? "pion/station-host/scripts/build.sh" : "pion/station-main/scripts/build.sh";
-      run("bash", [join(ROOT, script), t, join(out, exe("stillfail-station-pion")(t))], { env });
+      run("bash", [join(ROOT, "pion/station-host/scripts/build.sh"), t, join(out, exe("stillfail-station-pion")(t))], { env });
     },
   },
   // The station's SQLite cases in Pion (pion/station-test-harness/packages/station_test_harness), which G3
-  // (scripts/check.sh, station/side/pion-station-sessions-host-e2e.test.ts) runs beside the station: built as station-pion's
-  // Windows build is (pion/station-test-harness/build.sh), for this machine's tests and CI's check-base alone.
+  // (scripts/check.sh, station/side/pion-station-sessions-host-e2e.test.ts) runs beside the station: built as the full Pion
+  // station's packages build (pion/station-test-harness/build.sh), for this machine's tests and CI's check-base alone.
   "station-test-harness": {
     files: (t) => [exe("stillfail-station-test-harness")(t)],
     targets: ["darwin-arm64", "linux-x64"],

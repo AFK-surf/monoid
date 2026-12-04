@@ -12,13 +12,14 @@ pub fn posix_shell(w : World, env : Map[String, String], windows : Bool) -> Resu
     }
     env_get(w, name).unwrap_or("")
   }
-  match git_shell(value, fn(path : String) -> Bool { fs_exists(w, path) }) {
+  // A file alone (windows.ts `isFile`): a directory of that name never hides a shell further on.
+  match git_shell(value, fn(path : String) -> Bool { fs_exists(w, path) && !fs_is_dir(w, path) }) {
     Some(sh) => Ok(sh)
     None => Err(NO_SHELL)
   }
 }
 
-// Where Git's sh may be, the first there: CLAUDE_CODE_GIT_BASH_PATH (Claude Code's own setting), else Git's sh beside a
+// Where Git's sh may be, the first file there (`there`): CLAUDE_CODE_GIT_BASH_PATH (Claude Code's own setting), else Git's sh beside a
 // git on PATH (Git's cmd\ is what its installer puts there; its sh is in bin\), else an sh.exe on PATH, else where Git
 // installs by default; never System32's bash (WSL's, another machine's files).
 pub fn git_shell(value : (String) -> String, there : (String) -> Bool) -> Option[String] {
