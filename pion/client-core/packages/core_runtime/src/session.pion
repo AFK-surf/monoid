@@ -38,7 +38,10 @@ struct RuntimeSession {
   dir : String
   owner_lock_handle : Int64
   sh : shell::Shell
+  /// The database mounted (`sess.core.db`'s): borrowed of `pool`, which alone closes it.
   mut db : sql::Sql
+  /// Every database the session holds open, one a signed-in account and the signed-out one (`account_pool.pion`).
+  pool : AccountDbPool
   core : sync::ClientCore
   refresh_coord : sync::AccountRefreshCoordinator
   accounts : Array[AccountInfo]
@@ -278,7 +281,7 @@ fn stop_runtime_session(sess : RuntimeSession) -> Unit {
     None => ()
   }
   sess.core.stop()
-  sess.db.close()
+  close_session_dbs(sess)
   match sess.identity {
     Some(identity) => identity.forget()
     None => ()
@@ -287,6 +290,15 @@ fn stop_runtime_session(sess : RuntimeSession) -> Unit {
   shell_native::stop()
   pion_core_dir_owner_lock_release(sess.owner_lock_handle)
   g_session[0] = None
+}
+
+/// Every database the session holds closed as it stops: each account's and the signed-out one, once each, by the
+/// pool that holds them (the one mounted among them, borrowed by `sess.db`).
+fn close_session_dbs(sess : RuntimeSession) -> Unit {
+  sess.pool.close_all(sess.sh)
+  if !sess.db.is_closed() {
+    sess.db.close()
+  }
 }
 
 /// The session state of a just-started runtime, before its hooks are wired.
@@ -304,11 +316,14 @@ fn new_runtime_session(
   startup_sync_pending : Bool,
 ) -> RuntimeSession {
   let refresh_coord = sync::AccountRefreshCoordinator::new()
+  let pool = AccountDbPool::new()
+  pool.adopt(core.db_account_sub, db)
   RuntimeSession::{
     dir: dir,
     owner_lock_handle: owner_lock,
     sh: sh,
     db: db,
+    pool: pool,
     core: core,
     refresh_coord: refresh_coord,
     accounts: accounts,

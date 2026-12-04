@@ -4,6 +4,7 @@
 
 import "base_codec"
 import "effect"
+import "shell"
 import "sql"
 
 /// The prefix of a chat asked for here (`views/local.ts` `PENDING_PREFIX`).
@@ -87,6 +88,10 @@ fn pending_row_json(op : PendingChatOp) -> String {
 }
 
 fn LocalOutbox::keep_pending(self : LocalOutbox, op : PendingChatOp) -> sql::SqlResult[Unit] {
+  match self.keep_refused() {
+    Some(e) => return sql::SqlResult::Err(e)
+    None => ()
+  }
   let burst = sql::Burst::new(self.db)
   burst.in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
     match b.run(sql_pending_put(), params=[base_codec::json_str(op.client_key), base_codec::json_str(op.station), base_codec::json_str(pending_row_json(op))]) {
@@ -132,6 +137,10 @@ pub fn LocalOutbox::ask_new_chat(
 }
 
 fn LocalOutbox::add_pending(self : LocalOutbox, rt : effect::Runtime, op : PendingChatOp) -> sql::SqlResult[Unit] {
+  match self.keep_refused() {
+    Some(e) => return sql::SqlResult::Err(e)
+    None => ()
+  }
   self.queued_pending.push(op)
   match self.keep_pending(op) {
     sql::SqlResult::Err(e) => {
@@ -175,24 +184,37 @@ pub fn LocalOutbox::pending_thread(self : LocalOutbox, station : String, key : S
 }
 
 /// Ask the station again for a chat asked for here and not made (`chat.retry` of its message: `makeChat`).
-pub fn LocalOutbox::make_pending_again(self : LocalOutbox, rt : effect::Runtime, key : String) -> Bool {
-  match self.pending_of(key) {
-    Some(op) =>
-    if op.made.is_none() {
-      op.failed = None
-      op.making = true
-      op.queue = queue_marked(op.queue, "sending", None, false)
-      let _ = self.keep_pending(op)
-      self.outbox.tell(CoreEvent::OverlayApplied(op.station, op.client_key, "pending_chat"))
-      if self.online {
-        self.dispatch_pending_chat(rt, op)
-      }
-      true
-    } else {
-      false
-    }
-    None => false
+pub fn LocalOutbox::make_pending_again(self : LocalOutbox, rt : effect::Runtime, key : String) -> Result[Bool, shell::ShellError] {
+  let op = match self.pending_of(key) {
+    Some(o) => o
+    None => return Ok(false)
   }
+  if op.made.is_some() {
+    return Ok(false)
+  }
+  match self.keep_refused() {
+    Some(e) => return Err(e)
+    None => ()
+  }
+  // (kept first, held as kept: what it was put back where the write fails)
+  let (was_failed, was_making, was_queue) = (op.failed, op.making, op.queue)
+  op.failed = None
+  op.making = true
+  op.queue = queue_marked(op.queue, "sending", None, false)
+  match self.keep_pending(op) {
+    sql::SqlResult::Err(e) => {
+      op.failed = was_failed
+      op.making = was_making
+      op.queue = was_queue
+      return Err(e)
+    }
+    sql::SqlResult::Ok(_) => ()
+  }
+  self.outbox.tell(CoreEvent::OverlayApplied(op.station, op.client_key, "pending_chat"))
+  if self.online {
+    self.dispatch_pending_chat(rt, op)
+  }
+  Ok(true)
 }
 
 /// Why a chat asked for here could not be made (`views/local.ts` `pendingFailed`): kept, said, asked for again once
@@ -377,18 +399,25 @@ fn queue_marked(entries : Array[base_codec::Json], state : String, error : Optio
 }
 
 /// A message sent to a chat asked for here and not made yet (`views/local.ts` `pendingQueue`): kept with it, oldest
-/// first, failed at once where the chat's asking failed; its id, or None where there is no such chat or it is made.
-pub fn LocalOutbox::pending_queue(self : LocalOutbox, key : String, message : base_codec::Json, now : Int64) -> Option[String] {
+/// first, failed at once where the chat's asking failed; its id, or None where there is no such chat or it is made;
+/// refused, nothing held, where it cannot be kept (`keep_refused`, a write that fails). With `again`, a chat whose
+/// asking failed is asked for again with it (`chatSendTo`'s `pendingQueue` then `makeChat`), the message and the asking
+/// again kept in the one write, and both taken back together where that write fails.
+pub fn LocalOutbox::pending_queue(self : LocalOutbox, key : String, message : base_codec::Json, now : Int64, again : Option[effect::Runtime] = None) -> Result[Option[String], shell::ShellError] {
   let op = match self.pending_of(key) {
     Some(o) => o
-    None => return None
+    None => return Ok(None)
   }
   if op.made.is_some() {
-    return None
+    return Ok(None)
   }
   let id = j_str(message, "idem")
   if id.length() == 0 {
-    return None
+    return Ok(None)
+  }
+  match self.keep_refused() {
+    Some(e) => return Err(e)
+    None => ()
   }
   let fields : Array[(String, base_codec::Json)] = []
   match message {
@@ -406,20 +435,52 @@ pub fn LocalOutbox::pending_queue(self : LocalOutbox, key : String, message : ba
   fields.push(("after", base_codec::json_int(0)))
   fields.push(("createdAt", base_codec::json_int64(now)))
   let entry = base_codec::json_obj(fields)
-  let marked = match op.failed {
-    Some(f) => queue_marked([entry], "failed", Some(f), op.making)
-    None => queue_marked([entry], "sending", None, false)
+  let (was_failed, was_making, was_queue) = (op.failed, op.making, op.queue)
+  let asked_again = match again {
+    Some(_) => op.failed.is_some()
+    None => false
   }
-  op.queue.push(marked[0])
+  if asked_again {
+    let all : Array[base_codec::Json] = []
+    for q in op.queue {
+      all.push(q)
+    }
+    all.push(entry)
+    op.failed = None
+    op.making = true
+    op.queue = queue_marked(all, "sending", None, false)
+  } else {
+    let marked = match op.failed {
+      Some(f) => queue_marked([entry], "failed", Some(f), op.making)
+      None => queue_marked([entry], "sending", None, false)
+    }
+    let all : Array[base_codec::Json] = []
+    for q in op.queue {
+      all.push(q)
+    }
+    all.push(marked[0])
+    op.queue = all
+  }
   match self.keep_pending(op) {
-    sql::SqlResult::Err(_) => {
-      let _ = op.queue.pop()
-      return None
+    sql::SqlResult::Err(e) => {
+      op.failed = was_failed
+      op.making = was_making
+      op.queue = was_queue
+      return Err(e)
     }
     sql::SqlResult::Ok(_) => ()
   }
   self.outbox.tell(CoreEvent::OverlayApplied(op.station, op.client_key, "pending_queue"))
-  Some(id)
+  match again {
+    Some(rt) => if asked_again {
+      self.outbox.tell(CoreEvent::OverlayApplied(op.station, op.client_key, "pending_chat"))
+      if self.online {
+        self.dispatch_pending_chat(rt, op)
+      }
+    }
+    None => ()
+  }
+  Ok(Some(id))
 }
 
 /// Whether `key` is the key of a message queued here, in a chat's outbox or waiting for its chat to be made.
@@ -442,40 +503,72 @@ pub fn LocalOutbox::message_key_used(self : LocalOutbox, key : String) -> Bool {
 
 /// A message waiting for its chat to be made dropped (`pendingDiscard`); a chat whose every message is dropped after it
 /// failed is given up (true then). False where there is no such chat or it is made.
-pub fn LocalOutbox::pending_discard(self : LocalOutbox, key : String, id : String) -> Bool {
+pub fn LocalOutbox::pending_discard(self : LocalOutbox, key : String, id : String) -> Result[Bool, shell::ShellError] {
   let op = match self.pending_of(key) {
     Some(o) => o
-    None => return false
+    None => return Ok(false)
   }
   if op.made.is_some() {
-    return false
+    return Ok(false)
+  }
+  match self.keep_refused() {
+    Some(e) => return Err(e)
+    None => ()
   }
   let kept : Array[base_codec::Json] = []
+  let dropped : Array[base_codec::Json] = []
   for i in 0..<op.queue.length() {
     if j_str(op.queue[i], "id") != id {
       kept.push(op.queue[i])
     } else {
-      // (its files let go of with it: `pendingDiscard`'s `release`)
-      (self.on_uploads_sent)(upload_ids_of(op.queue[i]))
+      dropped.push(op.queue[i])
     }
   }
-  op.queue = kept
   let gone = kept.length() == 0 && op.failed.is_some()
+  // (written first; held as written only once it is, and its files let go of only then: `pendingDiscard`'s `release`)
   if gone {
+    let before : Array[PendingChatOp] = []
+    for p in self.queued_pending {
+      before.push(p)
+    }
     let _ = self.remove_queued_pending(op.station, op.client_key)
     let burst = sql::Burst::new(self.db)
-    let _ = burst.in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
+    match burst.in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
       match b.run(sql_pending_delete(), params=[base_codec::json_str(op.client_key), base_codec::json_str(op.station)]) {
         sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
         sql::SqlResult::Ok(_) => sql::SqlResult::Ok(())
       }
-    })
+    }) {
+      sql::SqlResult::Err(e) => {
+        self.queued_pending.clear()
+        for p in before {
+          self.queued_pending.push(p)
+        }
+        return Err(e)
+      }
+      sql::SqlResult::Ok(_) => ()
+    }
+    op.queue = kept
+  } else {
+    let was_queue = op.queue
+    op.queue = kept
+    match self.keep_pending(op) {
+      sql::SqlResult::Err(e) => {
+        op.queue = was_queue
+        return Err(e)
+      }
+      sql::SqlResult::Ok(_) => ()
+    }
+  }
+  for d in dropped {
+    (self.on_uploads_sent)(upload_ids_of(d))
+  }
+  if gone {
     self.outbox.tell(CoreEvent::OverlayRolledBack(op.station, op.client_key, "session.new", "pending_gone", ""))
   } else {
-    let _ = self.keep_pending(op)
     self.outbox.tell(CoreEvent::OverlayApplied(op.station, op.client_key, "pending_queue"))
   }
-  gone
+  Ok(gone)
 }
 
 /// Its station made it (`pendingMade`): what waited goes to the chat's outbox, in order, each by its own key (one
@@ -541,13 +634,27 @@ pub fn LocalOutbox::retry_message(self : LocalOutbox, rt : effect::Runtime, stat
   if m.final_failed {
     return Err("refused_for_good")
   }
+  match self.keep_refused() {
+    Some(e) => return Err(OUTBOX_STORAGE + e.message)
+    None => ()
+  }
+  // (written first; what it was put back where the write fails)
+  let (was_state, was_unreached, was_error) = (m.state, m.unreached, m.error)
   m.state = "sending"
   m.unreached = false
   m.error = None
   let burst = sql::Burst::new(self.db)
-  let _ = burst.in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
+  match burst.in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
     self.write_thread_outbox_in_burst(b, station, thread)
-  })
+  }) {
+    sql::SqlResult::Err(e) => {
+      m.state = was_state
+      m.unreached = was_unreached
+      m.error = was_error
+      return Err(OUTBOX_STORAGE + e.message)
+    }
+    sql::SqlResult::Ok(_) => ()
+  }
   self.outbox.tell(CoreEvent::OutboxQueued(station, thread, m.client_key, m.text))
   if self.online {
     self.pump_thread(rt, station, thread)
@@ -571,11 +678,29 @@ pub fn LocalOutbox::discard_message(self : LocalOutbox, rt : effect::Runtime, st
   if m.state == "failed" && m.unreached && !m.final_failed && m.error == Some("network_error") {
     return Err("discard_unsure")
   }
+  match self.keep_refused() {
+    Some(e) => return Err(OUTBOX_STORAGE + e.message)
+    None => ()
+  }
+  // (written without it first; taken out of what is held, and its files let go of, only once that is written)
+  let before : Array[OutboxMessage] = []
+  for q in self.queued_messages {
+    before.push(q)
+  }
   let _ = self.remove_queued_message(station, m.client_key)
   let burst = sql::Burst::new(self.db)
-  let _ = burst.in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
+  match burst.in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
     self.write_thread_outbox_in_burst(b, station, thread)
-  })
+  }) {
+    sql::SqlResult::Err(e) => {
+      self.queued_messages.clear()
+      for q in before {
+        self.queued_messages.push(q)
+      }
+      return Err(OUTBOX_STORAGE + e.message)
+    }
+    sql::SqlResult::Ok(_) => ()
+  }
   // (its files let go of with it: `chatDiscard`'s `release`)
   (self.on_uploads_sent)(upload_ids_of(m.raw_json))
   self.outbox.tell(CoreEvent::OverlayRolledBack(station, m.client_key, "chat.send", "discarded", ""))
@@ -585,3 +710,7 @@ pub fn LocalOutbox::discard_message(self : LocalOutbox, rt : effect::Runtime, st
   }
   Ok(())
 }
+
+/// The start of a refusal of `retry_message` / `discard_message` where what it changes could not be kept (a read-only
+/// database or a failed write); the rest is its words.
+pub let OUTBOX_STORAGE : String = "storage: "

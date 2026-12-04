@@ -133,7 +133,8 @@ pub fn ClientCore::jobs_pruning(self : ClientCore) -> Bool {
 /// its own transaction and a turn of its own after what was being answered, those shown spared; the room they took given back to the device after. One at a time; the count of those
 /// written taken as it begins.
 pub fn ClientCore::jobs_prune(self : ClientCore) -> Unit {
-  if self.jobs_kept.pruning || self.membership.is_unauthenticated() {
+  // (nothing let go of in a newer core's database, held read-only: `data.ts` `#pruneClosedJobs`' `readOnly`)
+  if self.jobs_kept.pruning || self.membership.is_unauthenticated() || self.db.is_read_only() {
     return
   }
   self.jobs_kept.pruning = true

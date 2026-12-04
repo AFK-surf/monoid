@@ -301,10 +301,15 @@ pub fn AccountRefreshCoordinator::rollback_account_cas_k(
   )
 }
 
+/// What `promote_account_cas_k` answers where the account is no longer on disk with the session it was asked with:
+/// signed out (or signed in again) meanwhile, so nothing is written and the caller lets its mount go.
+pub let ACCOUNT_GONE : String = "account_gone"
+
 /// Serialized move of `account` to the head of host `accounts` (the account a restart mounts): the entry disk holds
-/// for its `sub` kept as it is there (its tokens may be newer than `account`'s, rotated by a refresh), `account` itself
-/// written only where disk holds none; sibling accounts kept verbatim, aborting on `ReadError`. Answers the whole list,
-/// the sessions, and the entry and session now at its head.
+/// for its `sub` kept as it is there (its tokens may be newer than `account`'s, rotated by a refresh); one disk no
+/// longer holds, or holds with another session than `session_id`, is never written back (`ACCOUNT_GONE`: an
+/// `auth.signOut` or a refused refresh that took it off meanwhile stands); sibling accounts kept verbatim, aborting on
+/// `ReadError`. Answers the whole list, the sessions, and the entry and session now at its head.
 pub fn AccountRefreshCoordinator::promote_account_cas_k(
   self : AccountRefreshCoordinator,
   read_accounts_k : ((HostStorageRead) -> Unit) -> Unit,
@@ -331,10 +336,14 @@ pub fn AccountRefreshCoordinator::promote_account_cas_k(
           }
         }
         let idx = find_stored_idx(disk_list, account.sub)
-        let head = if idx >= 0 { disk_list[idx] } else { account }
-        if idx < 0 && session_id.length() > 0 {
-          disk_sessions.set(account.sub, session_id)
+        // (signed out, or signed in again with another session, while the promotion waited: never written back
+        // from what was read before, `ACCOUNT_GONE`)
+        let disk_sid = match disk_sessions.get(account.sub) { Some(s) => s; None => "" }
+        if idx < 0 || disk_sid != session_id {
+          lk(effect::Exit::Succeeded(Err(ACCOUNT_GONE + ": " + account.sub)))
+          return
         }
+        let head = disk_list[idx]
         let head_sid = match disk_sessions.get(account.sub) { Some(s) => s; None => session_id }
         let next_list : Array[views::StoredAccount] = [head]
         for i in 0..<disk_list.length() {

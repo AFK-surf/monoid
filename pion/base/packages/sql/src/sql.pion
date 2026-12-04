@@ -12,6 +12,9 @@ pub struct Sql {
   pub shell : shell::Shell
   pub id : Int
   mut closed : Bool
+  /// Held read-only (a database another, newer program wrote): every `exec` and `run` is answered as done and never
+  /// sent, so nothing is written through this handle; reads go as ever.
+  mut read_only : Bool
 }
 
 fn handle_of(op : String, answer : base_codec::Json) -> SqlResult[Int] {
@@ -27,7 +30,7 @@ pub fn Sql::open(sh : shell::Shell, name : String) -> SqlResult[Sql] {
     shell::AskResult::Ok(ans) =>
     match handle_of("sql.open", ans) {
       SqlResult::Err(e) => SqlResult::Err(e)
-      SqlResult::Ok(id) => SqlResult::Ok(Sql::{ shell: sh, id: id, closed: false })
+      SqlResult::Ok(id) => SqlResult::Ok(Sql::{ shell: sh, id: id, closed: false, read_only: false })
     }
   }
 }
@@ -48,13 +51,22 @@ pub fn Sql::attach(
     shell::AskResult::Ok(ans) =>
     match handle_of("sql.attach", ans) {
       SqlResult::Err(e) => SqlResult::Err(e)
-      SqlResult::Ok(id) => SqlResult::Ok(Sql::{ shell: sh, id: id, closed: false })
+      SqlResult::Ok(id) => SqlResult::Ok(Sql::{ shell: sh, id: id, closed: false, read_only: false })
     }
   }
 }
 
 pub fn Sql::is_closed(self : Sql) -> Bool {
   self.closed
+}
+
+/// Hold this handle read-only from now (or writable again): see `read_only`.
+pub fn Sql::set_read_only(self : Sql, read_only : Bool) -> Unit {
+  self.read_only = read_only
+}
+
+pub fn Sql::is_read_only(self : Sql) -> Bool {
+  self.read_only
 }
 
 pub fn Sql::in_transaction(self : Sql) -> SqlResult[Bool] {
@@ -71,6 +83,9 @@ pub fn Sql::in_transaction(self : Sql) -> SqlResult[Bool] {
 }
 
 pub fn Sql::exec(self : Sql, sql : String) -> SqlResult[Unit] {
+  if self.read_only {
+    return SqlResult::Ok(())
+  }
   let args = base_codec::json_obj([("id", base_codec::json_int(self.id)), ("sql", base_codec::json_str(sql))])
   match self.shell.ask("sql.exec", args) {
     shell::AskResult::Err(e) => SqlResult::Err(e)
@@ -79,6 +94,9 @@ pub fn Sql::exec(self : Sql, sql : String) -> SqlResult[Unit] {
 }
 
 pub fn Sql::run(self : Sql, sql : String, params : Array[base_codec::Json] = []) -> SqlResult[Int] {
+  if self.read_only {
+    return SqlResult::Ok(0)
+  }
   let args = base_codec::json_obj([
     ("id", base_codec::json_int(self.id)),
     ("sql", base_codec::json_str(sql)),
