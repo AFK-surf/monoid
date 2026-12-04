@@ -1897,6 +1897,7 @@ test("R11: Pion whole MCP -> Pion rig E2E (station_list, station_task by name & 
   };
 
   let enrollRequests = [];
+  const rigJoinedWorkspaces = [];
   const httpServer = createHttpServer((req, res) => {
     if (req.method === "POST" && req.url === "/v1/stations/join") {
       const chunks = [];
@@ -1904,6 +1905,18 @@ test("R11: Pion whole MCP -> Pion rig E2E (station_list, station_task by name & 
       req.on("end", () => {
         const body = JSON.parse(Buffer.concat(chunks).toString("utf8"));
         enrollRequests.push(body);
+        if (!rigJoinedWorkspaces.some((w) => w.workspace === "ws-r11-joined")) {
+          rigJoinedWorkspaces.push({
+            workspace: "ws-r11-joined",
+            workspace_name: "Joined R11 WS",
+            name: "pion-rig-joined",
+            peers: [],
+            rigs: [],
+            revocations: [],
+            grant_keys: null,
+            rig: rigSelfB,
+          });
+        }
         res.statusCode = 200;
         res.setHeader("content-type", "application/json");
         res.end(JSON.stringify({
@@ -1924,7 +1937,7 @@ test("R11: Pion whole MCP -> Pion rig E2E (station_list, station_task by name & 
   wss.on("connection", (ws, req) => {
     const auth = String(req.headers.authorization || "");
     const st = auth.includes(rigId) ? rigState : wholeState;
-    ws.send(JSON.stringify({ type: "state", ...st, workspaces: [] }));
+    ws.send(JSON.stringify({ type: "state", ...st, workspaces: auth.includes(rigId) ? rigJoinedWorkspaces : [] }));
     ws.on("message", (m) => { if (String(m) === "ping") ws.send("pong"); });
   });
   httpServer.listen(0, "127.0.0.1");
