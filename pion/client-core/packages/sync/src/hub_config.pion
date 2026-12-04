@@ -1,0 +1,38 @@
+import "base_codec"
+
+/// Hub URLs are normalized by the Cloud. A locked or unconfirmed workspace stays on its mesh.
+pub fn ClientCore::hub_routes(self : ClientCore) -> Map[String, String] {
+  let routes : Map[String, String] = Map::new()
+  let me = match account_doc_json(self.db, "me") {
+    Some(value) => value
+    None => return routes
+  }
+  match base_codec::json_get(me, "workspaces") {
+    Some(base_codec::Json::Arr(workspaces)) => {
+      for row in workspaces {
+        let ws = j_str(row, "id")
+        if !self.hub_workspace_allowed(ws) {
+          continue
+        }
+        let view = match self.lock_workspace_view(ws) {
+          Some(value) => value
+          None => continue
+        }
+        if j_bool(view, "locked") {
+          continue
+        }
+        let address = j_opt_str(row, "hub_url").unwrap_or(j_opt_str(view, "hub_url").unwrap_or(j_str(me, "hub_url")))
+        if address.starts_with("wss://") && !address.contains("@") && !address.contains("#") {
+          routes.set(ws, address)
+        }
+      }
+    }
+    _ => ()
+  }
+  routes
+}
+
+pub fn ClientCore::hub_workspace_allowed(self : ClientCore, ws : String) -> Bool {
+  ws != "" && self.can_read_workspace(ws) && !self.membership.has_pending_auth_confirm(ws)
+  && !self.vault_safe(ws) && !self.lock_head_unheld(ws)
+}

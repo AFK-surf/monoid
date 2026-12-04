@@ -1,0 +1,92 @@
+import "base_codec"
+import "effect"
+import "mesh"
+import "protocol"
+import "sync"
+
+fn hub_client_pool(sess : RuntimeSession) -> sync::HubClientPool {
+  match sess.hub_pool {
+    Some(pool) => pool
+    None => {
+      let account = sess.core.db_account_sub.unwrap_or("")
+      let gen = sess.session_gen
+      let pool = sync::HubClientPool::new(sess.sh, fn(
+        hash : String, link_current : () -> Bool, k : (effect::Exit[base_codec::Json]) -> Unit,
+      ) -> Unit {
+        let current = fn() -> Bool { !sess.stopped && sess.session_gen == gen && link_current() }
+        let (origin, _, auth) = match runtime_cloud_auth(sess, account, fence=Some(current)) {
+          Some(values) => values
+          None => {
+            k(effect::Exit::Failed(effect::EffectError::Custom("hub_unavailable")))
+            return
+          }
+        }
+        sync::cloud_raw_k(sess.sh, origin, sess_lang(sess), "POST", "/v1/hub/token",
+          Some(base_codec::json_obj([("pk_sha256", base_codec::json_str(hash))])), auth,
+          fn(result : Result[sync::CloudReply, protocol::CoreError]) -> Unit {
+            if !current() {
+              k(effect::Exit::Interrupted)
+            } else {
+              match result {
+                Ok(reply) if reply.status == 200 => k(effect::Exit::Succeeded(reply.body))
+                _ => k(effect::Exit::Failed(effect::EffectError::Custom("hub_unavailable")))
+              }
+            }
+          }, may_send=current)
+      })
+      pool.configure(sess.core.hub_routes())
+      sess.hub_pool = Some(pool)
+      pool
+    }
+  }
+}
+
+fn clear_hub_pool(sess : RuntimeSession) -> Unit {
+  let pool = sess.hub_pool
+  sess.hub_pool = None
+  match pool {
+    Some(value) => value.close()
+    None => ()
+  }
+}
+
+fn reconcile_hub_routes(sess : RuntimeSession) -> Unit {
+  match sess.hub_pool {
+    Some(pool) => pool.configure(sess.core.hub_routes())
+    None => ()
+  }
+}
+
+fn wrap_hub_station(
+  sess : RuntimeSession,
+  sm : sync::StationMesh,
+  ctrl : sync::MeshStationTransport,
+  workspace : String,
+  address : String,
+  station : String,
+  mesh_transport : sync::StationTransport,
+  get_cred : (String, Bool, sync::EndpointClaim, (effect::Exit[String]) -> Unit) -> Unit,
+) -> sync::HubWrappedStation {
+  let gen = sess.session_gen
+  let eligible = fn() -> Bool {
+    !sess.stopped && sess.session_gen == gen && sess.core.can_read_station(address)
+    && sess.core.hub_workspace_allowed(workspace)
+  }
+  sync::HubWrappedStation::new(hub_client_pool(sess), workspace, station, eligible, fn(fresh : Bool, k : (effect::Exit[String]) -> Unit) -> Unit {
+    // Use the account's device credential for the same endpoint identity as iroh.
+    sm.get_k(fn(ex : effect::Exit[mesh::Mesh]) -> Unit {
+      if !eligible() {
+        k(effect::Exit::Interrupted)
+        return
+      }
+      match ex {
+        effect::Exit::Succeeded(m) => {
+          let device = m.device_id()
+          get_cred(device, fresh, sync::endpoint_claim(m, workspace, device), k)
+        }
+        effect::Exit::Failed(e) => k(effect::Exit::Failed(e))
+        effect::Exit::Interrupted => k(effect::Exit::Interrupted)
+      }
+    })
+  }, mesh_transport, ctrl.streams(), ctrl.event_stream())
+}

@@ -61,6 +61,7 @@ fn reconcile_station_autodial(sess : RuntimeSession) -> Int {
   if !autodial_enabled(sess) {
     return 0
   }
+  reconcile_hub_routes(sess)
   let targets = sess.core.autodial_targets()
   // (whose each workspace is, kept for a later start whose earlier account is not read yet: `recomputeOwners`)
   keep_runtime_workspace_owners(sess)
@@ -195,41 +196,41 @@ fn autodial_wait(sess : RuntimeSession, canon : String) -> Unit {
 /// Station `canon`'s wait behind the workspace in view ended: dialed where its wait is the latest still, the session
 /// and the account it waited under stand and the cloud still lists it, as listed then.
 fn autodial_waited(sess : RuntimeSession, canon : String, turn : Int, gen : Int64, epoch : Int64) -> Unit {
-      if sess.autodial_waiting.get(canon) != Some(turn) || sess.session_gen != gen || sess.core.account_epoch != epoch {
-        return
-      }
-      sess.autodial_waiting.remove(canon)
-      // (those waiting for it to be dialed told only once it is, or once it will not be: never before its link is up)
-      if !autodial_enabled(sess) || sess.mesh_transports.get(canon).is_some() || sess.desired_mesh_stations.get(canon).is_some() {
-        sess.core.dialed_changed()
-        return
-      }
-      let targets = sess.core.autodial_targets()
-      let mut found : Option[sync::AutodialTarget] = None
-      for i in 0..<targets.length() {
-        match sess.core.membership.bind_station_checked(targets[i].workspace, targets[i].address) {
-          Ok(c) => if c == canon { found = Some(targets[i]) }
-          Err(_) => ()
-        }
-      }
-      let t = match found {
-        Some(t) => t
-        None => {
-          sess.core.dialed_changed()
-          return
-        }
-      }
-      let (theirs, off) = workspace_ways(sess, t.workspace)
-      runtime_attach_mesh_station(sess, t.workspace, canon, t.peer_id, t.relays)
-      sess.autodialed.set(canon, autodial_sig(t.peer_id, t.relays, theirs, off))
-      let _ = sess.core.membership.persist_station_bindings(sess.db)
-      sess.desired_live_sync = true
-      if !sess.live_sync_enabled {
-        sess.live_sync_enabled = true
-        sess.core.start()
-      }
+  if sess.autodial_waiting.get(canon) != Some(turn) || sess.session_gen != gen || sess.core.account_epoch != epoch {
+    return
+  }
+  sess.autodial_waiting.remove(canon)
+  // (those waiting for it to be dialed told only once it is, or once it will not be: never before its link is up)
+  if !autodial_enabled(sess) || sess.mesh_transports.get(canon).is_some() || sess.desired_mesh_stations.get(canon).is_some() {
+    sess.core.dialed_changed()
+    return
+  }
+  let targets = sess.core.autodial_targets()
+  let mut found : Option[sync::AutodialTarget] = None
+  for i in 0..<targets.length() {
+    match sess.core.membership.bind_station_checked(targets[i].workspace, targets[i].address) {
+      Ok(c) => if c == canon { found = Some(targets[i]) }
+      Err(_) => ()
+    }
+  }
+  let t = match found {
+    Some(t) => t
+    None => {
       sess.core.dialed_changed()
-      let _ = drain_and_emit(sess)
+      return
+    }
+  }
+  let (theirs, off) = workspace_ways(sess, t.workspace)
+  runtime_attach_mesh_station(sess, t.workspace, canon, t.peer_id, t.relays)
+  sess.autodialed.set(canon, autodial_sig(t.peer_id, t.relays, theirs, off))
+  let _ = sess.core.membership.persist_station_bindings(sess.db)
+  sess.desired_live_sync = true
+  if !sess.live_sync_enabled {
+    sess.live_sync_enabled = true
+    sess.core.start()
+  }
+  sess.core.dialed_changed()
+  let _ = drain_and_emit(sess)
 }
 
 /// Every wait behind the workspace in view let go of (the session or the account it waited under ended): none dials,
