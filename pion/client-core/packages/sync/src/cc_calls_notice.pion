@@ -19,6 +19,8 @@ pub fn ClientCore::attend_focus(self : ClientCore, params : base_codec::Json) ->
     Some(base_codec::Json::Bool(b)) => self.attend_visible = b
     _ => ()
   }
+  // (whether it is in front, and the chat it shows: a notice of it not shown there, `noticed`'s `looking`)
+  self.notices_focus(params)
 }
 
 /// `notice.claim {id}`: `{show}`, whether this page took it (a notice no page took before, still to be shown).
@@ -27,19 +29,8 @@ fn ClientCore::call_notice_claim(self : ClientCore, id : Int64, params : base_co
     Ok(p) => p
     Err(e) => return Some(protocol::CoreEvent::Err(id, e))
   }
-  let which = param_str(p, "id")
-  let kept : Array[views::NoticeItemInput] = []
-  for n in self.notices_held {
-    if n.id != which {
-      kept.push(n)
-    }
-  }
-  let show = kept.length() < self.notices_held.length()
+  let show = self.notice_claim(param_str(p, "id"))
   if show {
-    self.notices_held.clear()
-    for n in kept {
-      self.notices_held.push(n)
-    }
     self.push_subs_where(fn(t : protocol::Topic) -> Bool { t.name == "notify" })
   }
   Some(protocol::CoreEvent::Ok(id, base_codec::json_obj([("show", base_codec::json_bool(show))]), None))

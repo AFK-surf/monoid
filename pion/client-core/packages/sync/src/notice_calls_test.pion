@@ -32,10 +32,10 @@ fn nc_notice(id : String, ws : String) -> views::NoticeItemInput {
 test "notice.claim: the first page to ask takes a notice; asked again, or of none, nothing; its id a string" {
   let rt = effect::Runtime::new()
   let core = ch_core(rt, ChStation::new())
-  core.notices_held.push(nc_notice("n1", CH_WS))
-  core.notices_held.push(nc_notice("n2", CH_WS))
+  core.notify_show_now(nc_notice("n1", CH_WS))
+  core.notify_show_now(nc_notice("n2", CH_WS))
   ch_must(base_codec::json_stringify(ch_ok(core, 1, "notice.claim", "{\"id\":\"n1\"}")) == "{\"show\":true}", "taken")
-  ch_must(core.notices_held.length() == 1 && core.notices_held[0].id == "n2", "the other left")
+  ch_must(core.notices.show.length() == 1 && core.notices.show[0].notice.id == "n2", "the other left")
   ch_must(base_codec::json_stringify(ch_ok(core, 2, "notice.claim", "{\"id\":\"n1\"}")) == "{\"show\":false}", "taken once")
   ch_must(base_codec::json_stringify(ch_ok(core, 3, "notice.claim", "{\"id\":\"nope\"}")) == "{\"show\":false}", "none")
   let (c1, m1) = ch_refused(core, 4, "notice.claim", "{}")
