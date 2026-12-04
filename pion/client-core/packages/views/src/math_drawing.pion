@@ -163,7 +163,8 @@ fn md_math_italic(cp : Int) -> Int {
   }
 }
 
-///| A math bold letter's or digit's code point (U+1D400…, U+1D7CE…), else the character itself.
+///| A math bold letter's, capital Greek letter's or digit's code point (U+1D400…, U+1D6A8…, U+1D7CE…), else the
+/// character itself: `\mathbf` leaves small Greek letters and ∇ as they are, as MathJax draws them.
 fn md_math_bold(cp : Int) -> Int {
   if cp >= 0x41 && cp <= 0x5A {
     0x1D400 + (cp - 0x41)
@@ -172,7 +173,44 @@ fn md_math_bold(cp : Int) -> Int {
   } else if cp >= 0x30 && cp <= 0x39 {
     0x1D7CE + (cp - 0x30)
   } else {
+    md_bold_capital_greek(cp)
+  }
+}
+
+///| A capital Greek letter's bold code point (U+1D6A8…, Σ on from U+1D6BA past ϴ), else the character itself.
+fn md_bold_capital_greek(cp : Int) -> Int {
+  if cp >= 0x391 && cp <= 0x3A1 {
+    0x1D6A8 + (cp - 0x391)
+  } else if cp >= 0x3A3 && cp <= 0x3A9 {
+    0x1D6BA + (cp - 0x3A3)
+  } else {
     cp
+  }
+}
+
+///| `\boldsymbol`'s code point of `cp`, as MathJax draws it: Latin and small Greek letters bold italic (U+1D468…,
+/// U+1D736…, their variants and ∂), capital Greek letters and ∇ bold upright, digits bold; else the character itself.
+fn md_bold_italic(cp : Int) -> Int {
+  if cp >= 0x41 && cp <= 0x5A {
+    0x1D468 + (cp - 0x41)
+  } else if cp >= 0x61 && cp <= 0x7A {
+    0x1D482 + (cp - 0x61)
+  } else if cp >= 0x3B1 && cp <= 0x3C9 {
+    0x1D736 + (cp - 0x3B1)
+  } else if cp >= 0x30 && cp <= 0x39 {
+    0x1D7CE + (cp - 0x30)
+  } else {
+    match cp {
+      0x2202 => 0x1D74F
+      0x3F5 => 0x1D750
+      0x3D1 => 0x1D751
+      0x3F0 => 0x1D752
+      0x3D5 => 0x1D753
+      0x3F1 => 0x1D754
+      0x3D6 => 0x1D755
+      0x2207 => 0x1D6C1
+      _ => md_bold_capital_greek(cp)
+    }
   }
 }
 
@@ -236,7 +274,8 @@ fn md_fraktur(cp : Int) -> Int {
 fn md_places(font : String, cp : Int) -> Array[(String, Int)] {
   match font {
     "Math-Italic" => [("normal", md_math_italic(cp)), ("-tex-mathit", cp), ("normal", cp)]
-    "Main-Bold" => [("bold", cp), ("normal", md_math_bold(cp)), ("normal", cp)]
+    "Main-Bold" => [("bold", cp), ("normal", md_math_bold(cp)), ("normal", cp), ("normal", md_math_italic(cp))]
+    "Bold-Italic" => [("normal", md_bold_italic(cp)), ("bold", cp), ("normal", md_math_bold(cp)), ("normal", cp)]
     "AMS-Regular" => [("normal", md_double_struck(cp)), ("normal", cp)]
     "Caligraphic-Regular" => [("-tex-calligraphic", cp), ("normal", cp)]
     "Fraktur-Regular" => [("fraktur", cp), ("normal", md_fraktur(cp)), ("normal", cp)]
@@ -246,7 +285,8 @@ fn md_places(font : String, cp : Int) -> Array[(String, Int)] {
     "Size2-Regular" => [("-largeop", cp), ("-smallop", cp), ("normal", cp)]
     "Size3-Regular" => [("-size3", cp), ("-largeop", cp), ("-smallop", cp), ("normal", cp)]
     "Size4-Regular" => [("-size4", cp), ("-size3", cp), ("-largeop", cp), ("-smallop", cp), ("normal", cp)]
-    _ => [("normal", cp)]
+    // A small Greek letter upright (`\mathrm{\alpha}`) the font has only as an italic one, as MathJax draws it.
+    _ => [("normal", cp), ("normal", md_math_italic(cp))]
   }
 }
 
@@ -334,6 +374,8 @@ struct MdOut {
   mut top : Double
   mut bottom : Double
   mut ok : Bool
+  /// Within `\boldsymbol` (`MD_BOLD_ITALIC`): `texmath`'s bold drawn bold italic.
+  mut bold_italic : Bool
 }
 
 ///|
@@ -347,7 +389,32 @@ fn md_out() -> MdOut {
     top: 0.0,
     bottom: 0.0,
     ok: true,
+    bold_italic: false,
   }
+}
+
+///| A buffer of its own for a part laid out apart, drawn as `o` draws (within `\boldsymbol` or not).
+fn md_out_of(o : MdOut) -> MdOut {
+  MdOut::{
+    draws: [],
+    rects: [],
+    texts: [],
+    left: 0.0,
+    right: 0.0,
+    top: 0.0,
+    bottom: 0.0,
+    ok: true,
+    bold_italic: o.bold_italic,
+  }
+}
+
+///| The mark a `\boldsymbol`'s body is wrapped in (as a colour, which `texmath` carries as it is and lays out nothing
+/// of): `texmath` lays it out as `\mathbf`, in `Main-Bold`, which draws its letters upright.
+let MD_BOLD_ITALIC : String = "\u{0}boldsymbol"
+
+///| Everything drawn of a formula: glyphs, rectangles and words, at most `MD_DRAW_MOST` in all.
+fn md_drawn_count(o : MdOut) -> Int {
+  o.draws.length() + o.rects.length() + o.texts.length()
 }
 
 ///|
@@ -393,7 +460,7 @@ fn md_put_glyph(o : MdOut, g : MdGlyph, sx : Double, sy : Double, x : Double, y 
 ///|
 fn md_put_draw(o : MdOut, id : String, sx : Double, sy : Double, x : Double, y : Double) -> Unit {
   o.draws.push(MdDraw::{ id, sx, sy, x, y })
-  if o.draws.length() > MD_DRAW_MOST {
+  if md_drawn_count(o) > MD_DRAW_MOST {
     o.ok = false
   }
 }
@@ -428,6 +495,9 @@ fn md_put_rect(o : MdOut, x : Double, y : Double, w : Double, h : Double) -> Uni
   }
   md_ink(o, x, x + w, y, y + h)
   o.rects.push(MdRect::{ x, y, w, h })
+  if md_drawn_count(o) > MD_DRAW_MOST {
+    o.ok = false
+  }
 }
 
 ///| The code point starting at byte `i` of `s` and the byte after it.
@@ -462,12 +532,16 @@ fn md_put_words(o : MdOut, words : String, chars : Int, s : Double, x : Double, 
     }
   }
   o.texts.push(MdText::{ words, chars, s, x, y })
+  if md_drawn_count(o) > MD_DRAW_MOST {
+    o.ok = false
+  }
   w
 }
 
 ///| `ch` drawn in `font` at scale `s` from `(x, y)`: each character the font has as its glyph, those it has not as
 /// words. Its width drawn.
-fn md_chars(o : MdOut, ch : String, font : String, s : Double, x : Double, y : Double) -> Double {
+fn md_chars(o : MdOut, ch : String, given : String, s : Double, x : Double, y : Double) -> Double {
+  let font = if o.bold_italic && given == "Main-Bold" { "Bold-Italic" } else { given }
   let n = ch.length()
   let mut cx = x
   let mut i = 0
@@ -627,14 +701,14 @@ fn md_append(o : MdOut, src : MdOut, dx : Double, dy : Double) -> Unit {
   for d in src.draws {
     o.draws.push(MdDraw::{ id: d.id, sx: d.sx, sy: d.sy, x: d.x + dx, y: d.y + dy })
   }
-  if o.draws.length() > MD_DRAW_MOST {
-    o.ok = false
-  }
   for r in src.rects {
     o.rects.push(MdRect::{ x: r.x + dx, y: r.y + dy, w: r.w, h: r.h })
   }
   for t in src.texts {
     o.texts.push(MdText::{ words: t.words, chars: t.chars, s: t.s, x: t.x + dx, y: t.y + dy })
+  }
+  if md_drawn_count(o) > MD_DRAW_MOST {
+    o.ok = false
   }
   if src.draws.length() + src.rects.length() + src.texts.length() > 0 || src.right > src.left {
     md_ink(o, src.left + dx, src.right + dx, src.bottom + dy, src.top + dy)
@@ -678,9 +752,15 @@ fn md_box(o : MdOut, b : texmath::LayoutBox, x : Double, y : Double) -> Double {
       0.0
     }
     Kern(_, _) => 0.0
-    ColorBox(_, inner, _) => {
+    ColorBox(c, inner, _) => {
       let ig = texmath::box_geom(inner)
-      md_box(o, inner, x + ig.x, y + ig.y)
+      let was = o.bold_italic
+      if c == MD_BOLD_ITALIC {
+        o.bold_italic = true
+      }
+      let e = md_box(o, inner, x + ig.x, y + ig.y)
+      o.bold_italic = was
+      e
     }
     ShiftBox(sh, inner, _) => {
       let ig = texmath::box_geom(inner)
@@ -703,10 +783,18 @@ fn md_hbox(o : MdOut, children : Array[texmath::LayoutBox], x : Double, y : Doub
   for i in 0..<children.length() {
     let c = children[i]
     let cg = texmath::box_geom(c)
+    // Moved on as the latest child wholly before it was: the one before it in a row, a script's base (its
+    // superscript, which a subscript at the same place does not end before). Nothing drawn wider yet: nothing to
+    // look for, so a row stays linear.
     let mut shift = 0.0
-    for j in 0..<ends.length() {
-      if ends[j] <= cg.x + 0.000001 && moved[j] > shift {
-        shift = moved[j]
+    if most > 0.0 {
+      let mut j = ends.length() - 1
+      while j >= 0 {
+        if ends[j] <= cg.x + 0.000001 {
+          shift = moved[j]
+          break
+        }
+        j -= 1
       }
     }
     if i > 0 && cg.y > 0.0 {
@@ -751,7 +839,7 @@ fn md_vbox(o : MdOut, children : Array[texmath::LayoutBox], width : Double, x : 
   let mut most = 0.0
   let mut at_left = true
   for c in children {
-    let sub = md_out()
+    let sub = md_out_of(o)
     let e = match c {
       Rule(_) => 0.0
       _ => md_box(sub, c, 0.0, 0.0)
@@ -791,12 +879,16 @@ fn md_radical(
   let theta = texmath::get_global_metrics(if s >= 1.0 { 0 } else if s >= 0.7 { 1 } else { 2 }).sqrt_rule_thickness * s
   // The index (scriptscript), laid out apart to know its width, over the surd's first 0.3 em.
   let mut ix = 0.0
+  // What the index drew wider than `texmath` laid it out (its words an em a character) widens the root by as much.
+  let mut index_wider = 0.0
   match index {
     Some(ib) => {
-      let sub = md_out()
+      let sub = md_out_of(o)
       let ie = md_box(sub, ib, 0.0, 0.0)
-      let iw = texmath::box_geom(ib).width + ie
+      let laid = texmath::box_geom(ib).width
+      let iw = laid + ie
       ix = md_max(0.0, iw - 0.3 * s)
+      index_wider = ix - md_max(0.0, laid - 0.3 * s)
       md_append(o, sub, x + ix + 0.3 * s - iw, y + 0.6 * (g.height - g.depth))
     }
     None => ()
@@ -807,7 +899,7 @@ fn md_radical(
   let e = md_box(o, inner, bx + ig.x, y + ig.y)
   md_put_rect(o, bx, y + g.height - theta, ig.width + e, theta)
   // texmath leaves the surd 0.833 em (the font's smallest): a larger one is wider.
-  md_max(0.0, sw - 0.833 * s) + e
+  index_wider + md_max(0.0, sw - 0.833 * s) + e
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -959,6 +1051,8 @@ fn md_fix_node(n : texmath::MathNode) -> texmath::MathNode {
       texmath::MathNode::Rel(st.slice(10, st.length()))
     } else if body.length() == 0 && st.starts_with("op_normal_nospace:") {
       texmath::MathNode::Ord(st.slice(18, st.length()), "textord")
+    } else if st == "boldsymbol" {
+      texmath::MathNode::Color(MD_BOLD_ITALIC, [texmath::MathNode::Styled(st, md_fix_nodes(body))])
     } else {
       texmath::MathNode::Styled(st, md_fix_nodes(body))
     }
@@ -1117,14 +1211,20 @@ fn md_units(s : String) -> Int {
   units
 }
 
-///| The order's entries past those let go of dropped, once they are most of it.
+///| The order made again of the entries still kept as they are (their own latest), once those let go of or asked
+/// again since are most of it: as many entries as formulas kept, and a few more, whatever is asked again and again.
 fn md_compact(k : MdKeep) -> Unit {
-  if k.head < 64 || k.head * 2 < k.order.length() {
+  let n = k.order.length()
+  if n < 64 || !(k.head * 2 >= n || n - k.head > k.count * 2 + 64) {
     return
   }
   let rest : Array[(String, Int)] = []
-  for i in k.head..<k.order.length() {
-    rest.push(k.order[i])
+  for i in k.head..<n {
+    let (key, turn) = k.order[i]
+    match k.kept.get(key) {
+      Some(e) => if e.turn == turn { rest.push((key, turn)) }
+      None => ()
+    }
   }
   k.order.clear()
   for r in rest {
@@ -1133,11 +1233,20 @@ fn md_compact(k : MdKeep) -> Unit {
   k.head = 0
 }
 
-///| `key` kept as the latest.
+///| `key` kept as the latest (already so: nothing to note).
 fn md_keep_touch(k : MdKeep, key : String, entry : MdKept) -> Unit {
+  if entry.turn == k.turn && k.turn > 0 {
+    return
+  }
   k.turn += 1
   k.kept.set(key, MdKept::{ drawing: entry.drawing, cost: entry.cost, turn: k.turn })
   k.order.push((key, k.turn))
+}
+
+///| How long the order of what is kept is, for the tests.
+pub fn math_kept_order() -> Int {
+  let k = g_md_keep[0]
+  k.order.length() - k.head
 }
 
 ///| A typeset formula of `source`, inline or `display` (`math.ts` `mathDrawing`): `null` where it is longer than

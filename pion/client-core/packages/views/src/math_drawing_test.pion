@@ -435,3 +435,110 @@ test "math_drawing: a glyph the font makes of others is drawn as its parts" {
     panic(base_codec::json_stringify(d))
   }
 }
+
+test "math_drawing: formulas asked again and again keep the order of what is kept bounded" {
+  math_forget()
+  let _ = math_drawing("a", false)
+  let _ = math_drawing("b", false)
+  // A thousand turns between two formulas kept: each one asked is the latest again, its old place let go of.
+  for i in 0..<1000 {
+    let _ = math_drawing(if i % 2 == 0 { "a" } else { "b" }, false)
+    if math_kept_order() > 2 * 2 + 64 {
+      panic("order grew to " + math_kept_order().to_string() + " at " + i.to_string())
+    }
+  }
+  // The same asked again at once notes nothing.
+  let _ = math_drawing("b", false)
+  let once = math_kept_order()
+  let _ = math_drawing("b", false)
+  if math_kept_order() != once {
+    panic("asked again at once grew the order")
+  }
+  let (n, _) = math_kept()
+  if n != 2 || !math_is_kept("a", false) || !math_is_kept("b", false) {
+    panic("kept " + n.to_string())
+  }
+}
+
+test "math_drawing: bold and upright Greek drawn in the alphabets MathJax draws them in" {
+  math_forget()
+  // \boldsymbol: Latin and small Greek bold italic, capital Greek and ∇ bold upright; \mathbf: capital Greek bold
+  // upright, small Greek and ∇ as they are; \mathrm: a small Greek letter italic, the font's only one.
+  let cases = [
+    ("\\boldsymbol{\\alpha}", "85e229b9"),
+    ("\\boldsymbol{\\varepsilon}", "acf3d799"),
+    ("\\boldsymbol{\\partial}", "a2fe9813"),
+    ("\\boldsymbol{\\Gamma}", "b22cf37"),
+    ("\\boldsymbol{\\Sigma}", "d62bccbe"),
+    ("\\boldsymbol{\\nabla}", "f75afb45"),
+    ("\\boldsymbol{x}", "76261d1d"),
+    ("\\boldsymbol{A}", "aaf72a7f"),
+    ("\\mathbf{\\Gamma}", "b22cf37"),
+    ("\\mathbf{\\Sigma}", "d62bccbe"),
+    ("\\mathbf{\\alpha}", "ae3e80bd"),
+    ("\\mathbf{\\nabla}", "f998b3b5"),
+    ("\\mathbf{x}", "4de215e1"),
+    ("\\mathrm{\\alpha}", "ae3e80bd"),
+  ]
+  for c in cases {
+    let (source, id) = c
+    let d = mdt_drawn(source, false)
+    let draws = mdt_arr(mdt_field(d, "draw"))
+    if draws.length() != 1 || mdt_str(mdt_arr(draws[0])[0]) != id || mdt_count(d, "text") != 0 {
+      panic(source + ": " + base_codec::json_stringify(d))
+    }
+  }
+  // Bold italic within \boldsymbol alone: what follows it is drawn as it is.
+  let d = mdt_drawn("\\boldsymbol{x} x", false)
+  let draws = mdt_arr(mdt_field(d, "draw"))
+  if mdt_str(mdt_arr(draws[1])[0]) != "53e30bf3" {
+    panic(base_codec::json_stringify(d))
+  }
+}
+
+test "math_drawing: at most 4096 things drawn, rules and words counted with the glyphs" {
+  math_forget()
+  // 3988 glyphs in four rows and a row of 110 rules: within 4096 glyphs, past 4096 things drawn in all, refused; with
+  // 100 rules, drawn.
+  let made = fn(rules : Int) {
+    let sb = StringBuilder::new()
+    sb.write_string("\\begin{matrix}")
+    for _ in 0..<4 {
+      for _ in 0..<997 {
+        sb.write_string("x")
+      }
+      sb.write_string("\\\\")
+    }
+    for _ in 0..<rules {
+      sb.write_string("\\rule{1pt}{1pt}")
+    }
+    sb.write_string("\\end{matrix}")
+    sb.to_string()
+  }
+  match math_drawing(made(110), false) {
+    base_codec::Json::Null => ()
+    d => panic("4098 things drawn: " + mdt_count(d, "rects").to_string())
+  }
+  let d = mdt_drawn(made(100), false)
+  if mdt_count(d, "rects") != 100 || mdt_count(d, "draw") != 3988 {
+    panic("4088 things: " + mdt_count(d, "rects").to_string() + " " + mdt_count(d, "draw").to_string())
+  }
+}
+
+test "math_drawing: a root's index wider than laid out widens the root" {
+  math_forget()
+  // Its index's words an em a character: what follows the root starts past the bar, which starts past the surd.
+  let d = mdt_drawn("\\sqrt[\\text{最大}]{x}y", false) // non-ui: a formula's words
+  let rects = mdt_arr(mdt_field(d, "rects"))
+  let draws = mdt_arr(mdt_field(d, "draw"))
+  let bar = mdt_arr(rects[rects.length() - 1])
+  let y = mdt_arr(draws[draws.length() - 1])
+  if !(mdt_num(y[3]) >= mdt_num(bar[0]) + mdt_num(bar[2]) - 0.5) {
+    panic(base_codec::json_stringify(d))
+  }
+  // The index's words end before the bar begins.
+  let t = mdt_arr(mdt_arr(mdt_field(d, "text"))[0])
+  if !(mdt_num(t[3]) + 2.0 * mdt_num(t[1]) * 1000.0 <= mdt_num(bar[0]) + 0.5) {
+    panic(base_codec::json_stringify(d))
+  }
+}
