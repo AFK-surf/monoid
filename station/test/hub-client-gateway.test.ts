@@ -51,6 +51,9 @@ function fakeEvents() {
         spare,
         closed: false,
         push(chunk: string) {
+          // As the station's Events does (events.ts `spare`): a non-null spare passes `live` only for the keys it names.
+          const live = /^event: live$/m.test(chunk) ? /"key":"([^"]*)"/.exec(chunk)?.[1] : undefined;
+          if (live !== undefined && spare !== null && !spare.includes(live)) return;
           queue.push(Buffer.from(chunk, "utf8"));
           wake?.();
           wake = null;
@@ -231,9 +234,9 @@ test("HubClientBridge: fans out workspace SSE once, skips private events, and fo
   const c2 = connectMockClient(hub, { id: "cli-2", account: "b@example.com", workspaces: ["ws-1"] });
   await settle(hub);
 
-  // Exactly 1 internal events.open stream for ws-1 despite 2 clients, with spare=[] and host=false.
+  // Exactly 1 internal events.open stream for ws-1 despite 2 clients, unfiltered (spare=null) and host=false.
   assert.equal(opens.length, 1);
-  assert.deepEqual(opens[0]!.spare, []);
+  assert.equal(opens[0]!.spare, null);
   assert.equal(opens[0]!.host, false);
 
   // Push workspace event + private event + control event.
@@ -255,11 +258,11 @@ test("HubClientBridge: fans out workspace SSE once, skips private events, and fo
   c1.send({ type: "client.focus", workspace: "ws-1", station: "st-a", open: ["sess-9"], host: true });
   await settle(hub);
 
-  // Stream reopened immediately with since="1.3", spare=["sess-9"], host=true; old stream closed.
+  // Stream reopened immediately with since="1.3", still unfiltered, host=true; old stream closed.
   assert.equal(opens.length, 2);
   assert.equal(opens[0]!.closed, true);
   assert.equal(opens[1]!.since, "1.3");
-  assert.deepEqual(opens[1]!.spare, ["sess-9"]);
+  assert.equal(opens[1]!.spare, null);
   assert.equal(opens[1]!.host, true);
 
   // Rapid switch while already focused IS debounced until timer fires.
@@ -280,13 +283,13 @@ test("HubClientBridge: fans out workspace SSE once, skips private events, and fo
   assert.equal(c1Lives[0].channel, "host");
   assert.equal(c2Lives.length, 0);
 
-  // c1 disconnects -> MockHub sends empty client.watch -> bridge reopens stream back to idle (spare=[], host=false).
+  // c1 disconnects -> MockHub sends empty client.watch -> bridge reopens stream back to idle (host=false).
   c1.close();
   await settle(hub);
   timers.fire(100);
   await settle(hub);
   assert.equal(opens.length, 3);
-  assert.deepEqual(opens[2]!.spare, []);
+  assert.equal(opens[2]!.spare, null);
   assert.equal(opens[2]!.host, false);
 
   c2.close();
