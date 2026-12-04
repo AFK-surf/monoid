@@ -144,6 +144,20 @@ test("a member reads their own workspace's chats, jobs and status on a fresh sto
     assert.equal(later.json.thread.id, next, later.text);
     const early = await ask(home, "POST", `/threads/${next}/messages`, { "idempotency-key": "k-404" }, { text: "early" });
     assert.equal(early.status, 200, early.text);
+    // A thread's entries read in the window asked, as the core asks them (channel-kinds.ts `ENTRIES`), its last said.
+    const paged = await ask(home, "POST", "/sessions", {}, { runtime: "claude", profile: "p", title: "Paged chat" });
+    const pt = paged.json.thread.id as number;
+    const pdb = new DatabaseSync(join(a.data, "stillfail.db"), { timeout: 5000 });
+    const put = pdb.prepare("INSERT INTO entries (thread, n, kind, author_kind, author, text, at) VALUES (?, ?, 'message', 'person', 'lin@example.com', ?, ?)");
+    for (let i = 1; i <= 125; i++) put.run(pt, i, `m${i}`, Date.now());
+    pdb.close();
+    for (const [q, first, last] of [["limit=50", 76, 125], ["before=76&limit=50", 26, 75], ["after=120&limit=50", 121, 125], ["from=5&to=5", 5, 5]] as const) {
+      const r = await ask(home, "GET", `/threads/${pt}/entries?${q}`);
+      assert.equal(r.status, 200, `${q}: ${r.text}`);
+      const ns = (r.json.entries as { n: number }[]).map((e) => e.n);
+      assert.deepEqual([ns[0], ns.at(-1), ns.length, r.json.last], [first, last, last - first + 1, 125], `${q}: ${r.text.slice(0, 300)}`);
+    }
+
     // That chat handed to another station of the workspace and shown there (Store.handOff): a write to it is told where
     // it went (409, `moved`: client requests.ts), its kept answer not given again; a read of it is none.
     const moved = new DatabaseSync(join(a.data, "stillfail.db"), { timeout: 5000 });
