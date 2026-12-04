@@ -28,6 +28,8 @@ pub struct DriveViewer {
   pub manage : Bool
   pub who : String
   pub watch : Bool
+  // Their language (`stillfail-lang`), "" for the station's: the folder picker's words.
+  pub lang : String
 }
 
 pub fn DriveViewer::local_home() -> DriveViewer {
@@ -43,13 +45,14 @@ pub fn DriveViewer::for_workspace(ws : String, is_home : Bool, allow_anywhere : 
     manage: is_home,
     who: "",
     watch: true,
+    lang: "",
   }
 }
 
 // A member over the mesh's door: every folder only for one of the home workspace who may write; no watch, an event
 // stream the door does not carry here, so their app reads a folder again as it shows it.
-pub fn DriveViewer::member(ws : String, is_home : Bool, write : Bool, manage : Bool, who : String) -> DriveViewer {
-  DriveViewer::{ ..DriveViewer::for_workspace(ws, is_home, write), write: write, manage: manage, who: who, watch: false }
+pub fn DriveViewer::member(ws : String, is_home : Bool, write : Bool, manage : Bool, who : String, lang : String) -> DriveViewer {
+  DriveViewer::{ ..DriveViewer::for_workspace(ws, is_home, write), write: write, manage: manage, who: who, watch: false, lang: lang }
 }
 
 pub struct DriveErr {

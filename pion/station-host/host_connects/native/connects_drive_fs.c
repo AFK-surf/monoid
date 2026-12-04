@@ -155,6 +155,10 @@ int hc_path_unlink(const char *path) {
   return (path && unlink(path) == 0) ? 0 : -errno;
 }
 
+int hc_path_mkdir(const char *path, int mode) {
+  return (path && mkdir(path, (mode_t)mode) == 0) ? 0 : -errno;
+}
+
 int hc_path_rmdir(const char *path) {
   return (path && rmdir(path) == 0) ? 0 : -errno;
 }

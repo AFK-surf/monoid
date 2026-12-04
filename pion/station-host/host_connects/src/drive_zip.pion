@@ -1,5 +1,7 @@
 import "base_codec"
 
+extern "C" fn hc_path_mkdir(path : Ptr, mode : Int) -> Int
+
 // Pure-Pion PK ZIP (Store Method 0 + IEEE CRC32) with symlink & protected-dir confinement.
 
 fn crc32_bytes(b : Bytes) -> UInt {
@@ -129,30 +131,58 @@ fn build_zip_bytes(entries : Array[(String, Bytes)]) -> Bytes {
   out
 }
 
-fn drive_op_zip_with_prot(data : String, prot : Array[String], viewer : DriveViewer, root : String, rel : String, anywhere : Bool) -> Result[base_codec::Json, DriveErr] {
-  let (root_real, clean_rel, full) = resolve_drive_target_with_prot(data, prot, viewer, root, rel, anywhere, true)?
-  let name = drive_base_name(full)
-  let zip_name = name + ".zip"
-  let zip_full = drive_parent_dir(full) + "/" + zip_name
-  let zip_rel = if clean_rel.contains("/") {
-    let idx = clean_rel.length() - name.length()
-    clean_rel.slice(0, idx) + zip_name
-  } else { zip_name }
+// How long a zip made for a download is kept (drive.ts `ZIPS_KEPT_MS`).
+let ZIPS_KEPT_MS : Int64 = 3600000L
+
+// A folder zipped to download (drive.ts `zip`): made in a folder of its own among the machine's temporary files, never
+// beside the folder (a file of the same name there stays as it was), read from there as any file of the drive is
+// (`root`, `path`); those made more than an hour ago let go as another is made. For a member who reaches every folder.
+fn drive_op_zip_with_prot(data : String, prot : Array[String], viewer : DriveViewer, root : String, rel : String, anywhere : Bool, tmp : String, now : Int64) -> Result[base_codec::Json, DriveErr] {
+  if !anywhere { return Err(d_err(403, "permission", "a read-only member does not download folders")) }
+  let (root_real, _, full) = resolve_drive_target_with_prot(data, prot, viewer, root, rel, anywhere, true)?
+  match stat_follow(full) { Ok(st) if !st.is_dir => return Err(d_err(409, "not_a_directory", "that is a file")); _ => () }
+  let name = drive_base_name(full) + ".zip"
+  let zips = tmp + "/stillfail-zips"
+  zips_sweep(zips, now)
+  let dir = zips + "/" + random_hex_str(16)
   let files : Array[(String, Bytes)] = []
-  collect_zip_files_safe(full, name, root_real, prot, files)?
+  collect_zip_files_safe(full, drive_base_name(full), root_real, prot, files)?
   let raw = build_zip_bytes(files)
-  if !write_atomic_bytes(zip_full, raw) {
-    return Err(d_err(500, "io_error", "cannot write zip"))
+  if !hc_path_mkdirs_private(dir) || !write_atomic_bytes(dir + "/" + name, raw) {
+    zips_drop(dir)
+    return Err(d_err(500, "io", "cannot write zip"))
   }
   Ok(base_codec::json_obj([
-    ("name", base_codec::json_str(zip_name)),
-    ("path", base_codec::json_str(zip_rel)),
+    ("root", base_codec::json_str(dir)),
+    ("path", base_codec::json_str(name)),
+    ("name", base_codec::json_str(name)),
     ("size", base_codec::json_int(raw.length())),
   ]))
 }
 
+// A zip's folder and what is in it, gone.
+fn zips_drop(dir : String) -> Unit {
+  match read_dir_names(dir) { Some(names) => { for n in names { let _ = hc_path_unlink((dir + "/" + n).as_cstr()) } }; None => () }
+  let _ = hc_path_rmdir(dir.as_cstr())
+}
+
+// The zips' folders made more than an hour ago, removed (drive.ts `sweep`).
+fn zips_sweep(zips : String, now : Int64) -> Unit {
+  match read_dir_names(zips) {
+    Some(names) => { for n in names { match stat_nofollow(zips + "/" + n) { Ok(st) if st.is_dir && now - st.mtime_ms > ZIPS_KEPT_MS => zips_drop(zips + "/" + n); _ => () } } }
+    None => ()
+  }
+}
+
+fn hc_path_mkdirs_private(dir : String) -> Bool {
+  let parent = drive_parent_dir(dir)
+  match stat_follow(parent) { Ok(st) if st.is_dir => (); _ => { if hc_path_mkdir(parent.as_cstr(), 448) != 0 { return false } } }
+  hc_path_mkdir(dir.as_cstr(), 448) == 0
+}
+
 pub fn drive_op_zip(w : World, data : String, viewer : DriveViewer, root : String, rel : String, anywhere : Bool) -> Result[base_codec::Json, DriveErr] {
-  drive_op_zip_with_prot(data, protected_dirs(w, data), viewer, root, rel, anywhere)
+  let tmp = match env_get(w, "TMPDIR") { Some(t) if t.trim() != "" => { let t2 = t.trim(); if t2.ends_with("/") { t2.slice(0, t2.length() - 1) } else { t2 } }; _ => "/tmp" }
+  drive_op_zip_with_prot(data, protected_dirs(w, data), viewer, root, rel, anywhere, tmp, clock_now_ms(w))
 }
 
 pub fn drive_op_stage(w : World, data : String, viewer : DriveViewer, root : String, rel : String, zip : Bool, anywhere : Bool) -> Result[base_codec::Json, DriveErr] {

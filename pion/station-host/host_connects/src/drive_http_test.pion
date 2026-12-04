@@ -48,7 +48,7 @@ test "P1-4: Drive ZIP refuses escaping symlinks, same-path replace preserves sou
 
   // 3. Symlink inside directory refused by ZIP (never leaks outside.txt).
   debug_assert(hc_symlink((base + "/outside.txt").as_cstr(), (folder + "/escape.txt").as_cstr()) == 0, "create escape symlink")
-  let zip_res = drive_op_zip_with_prot(data, prot, v_home, root, "sub", true)
+  let zip_res = drive_op_zip_with_prot(data, prot, v_home, root, "sub", true, base + "/tmp", 1700000000000L)
   debug_assert(zip_res.is_err(), "ZIP must refuse folder containing symlink")
 
   // 4. Real grant issuance & verification: valid succeeds, wrong path/root/ws/move/expired/unknown refused.

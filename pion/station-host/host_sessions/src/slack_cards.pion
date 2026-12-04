@@ -236,6 +236,11 @@ struct SlackPressJob {
   payload : String
   said : String
   words : host_upkeep::Words
+  // A card that stopped waiting other than by its button (card-ends.ts `CardEnd.why`, "" for a press), and its own
+  // words and kind; `user` then who wrote the message that ended it.
+  ended : String
+  card_type : String
+  text : String
 }
 
 fn SlackPressJob::run(self : SlackPressJob, w : World) -> Unit {
@@ -249,20 +254,44 @@ fn SlackPressJob::run(self : SlackPressJob, w : World) -> Unit {
     let _ = call("chat.postEphemeral", [("channel", sj(self.channel)), ("user", sj(self.user)), ("thread_ts", sj(self.thread)), ("text", sj(self.tell))])
     return
   }
-  let payload = match base_codec::json_parse(self.payload) { Ok(p) => p; Err(_) => return }
-  let who = match call("users.info", [("user", sj(self.user))]) {
-    Some(j) => {
-      let u = base_codec::json_get(j, "user").unwrap_or(base_codec::json_null())
-      let profile = base_codec::json_get(u, "profile").unwrap_or(base_codec::json_null())
-      let mut name = ""
-      for n in [sfield(profile, "display_name"), sfield(u, "real_name"), sfield(profile, "real_name")] { if name == "" && n.trim() != "" { name = n } }
-      name
+  let name_of = fn(user : String) -> String {
+    match call("users.info", [("user", sj(user))]) {
+      Some(j) => {
+        let u = base_codec::json_get(j, "user").unwrap_or(base_codec::json_null())
+        let profile = base_codec::json_get(u, "profile").unwrap_or(base_codec::json_null())
+        let mut name = ""
+        for n in [sfield(profile, "display_name"), sfield(u, "real_name"), sfield(profile, "real_name")] { if name == "" && n.trim() != "" { name = n } }
+        name
+      }
+      None => ""
     }
-    None => ""
   }
-  let blocks = slack_answered_blocks(payload, who, self.said, self.words)
+  if self.ended != "" {
+    // (surface.ts `cardEnded`: its words, and why it is closed; nothing to press any more)
+    let said = slack_ended_words(self.card_type, self.ended, if self.ended == "message" && self.user != "" { name_of(self.user) } else { "" }, self.words)
+    let blocks : Array[base_codec::Json] = slack_markdown_of(if self.text.trim() == "" { [] } else { [self.text] })
+    blocks.push(slack_context(slack_escape(said)))
+    let _ = call("chat.update", [("channel", sj(self.channel)), ("ts", sj(self.asked)), ("text", sj(slack_cut(self.text, 3000))), ("blocks", base_codec::json_arr(blocks))])
+    return
+  }
+  let payload = match base_codec::json_parse(self.payload) { Ok(p) => p; Err(_) => return }
+  let blocks = slack_answered_blocks(payload, name_of(self.user), self.said, self.words)
   let text = sfield(base_codec::json_get(payload, "message").unwrap_or(base_codec::json_null()), "text")
   let _ = call("chat.update", [("channel", sj(self.channel)), ("ts", sj(self.asked)), ("text", sj(slack_cut(text, 3000))), ("blocks", base_codec::json_arr(blocks))])
+}
+
+// What a card that stopped waiting says under its words (card-ends.ts `endedWords`): why it is closed, `name` who wrote
+// the message that closed it when known; a text card's answer is that message, so it says they replied.
+fn slack_ended_words(card_type : String, why : String, name : String, words : host_upkeep::Words) -> String {
+  match why {
+    "message" => {
+      let key = if card_type == "text" { "station.card.replied" } else { "station.card.endedByMessage" }
+      if name != "" { words.tr(key, [("name", name)]) } else { words.tr(key + "Bare", []) }
+    }
+    "replaced" => words.tr("station.card.endedReplaced", [])
+    "withdrawn" => words.tr("station.card.endedWithdrawn", [])
+    _ => words.tr("station.card.endedClosed", [])
+  }
 }
 
 // A card's send button pressed (surface.ts `answer`): said in its thread as the person's message, and the card changed
@@ -276,10 +305,11 @@ fn slack_pressed(w : World, db : sql_db::Db, data : String, pool : WaitPool, ans
   let words = host_upkeep::config_lang(w, data)
   let home = home_workspace(w, data).unwrap_or("")
   let job = fn(tell : String, said : String) -> Unit {
-    let _ = pool.submit(SlackPress(SlackPressJob::{ data: data, connect_id: ev.connect_id, workspace: ev.workspace, home_ws: home, channel: channel, user: user, thread: thread, asked: asked, tell: tell, payload: ev.text, said: said, words: words }))
+    let _ = pool.submit(SlackPress(SlackPressJob::{ data: data, connect_id: ev.connect_id, workspace: ev.workspace, home_ws: home, channel: channel, user: user, thread: thread, asked: asked, tell: tell, payload: ev.text, said: said, words: words, ended: "", card_type: "", text: "" }))
   }
   if said == "" { job(words.tr(if field { "station.feishu.answerEmpty" } else { "station.slack.chooseFirst" }, []), ""); return false }
-  if answered.seen.contains(asked) { job(words.tr("station.feishu.answeredBefore", []), ""); return false }
+  // (answered before, or no longer waiting in the store: answered by a message, replaced, withdrawn or closed)
+  if answered.seen.contains(asked) || !slack_card_open(db, channel, thread, asked) { job(words.tr("station.feishu.answeredBefore", []), ""); return false }
   answered.add(asked)
   // (the press's own time, else now as Slack says a ts: `(wall.now() / 1000).toFixed(6)`, the wall clock's)
   let ts = { let t = slack_press_ts(payload); if t != "" { t } else { let ms = host_shim::wall_ms(); (ms / 1000L).to_string() + "." + (1000000L + (ms % 1000L) * 1000L).to_string().slice(1, 7) } }
@@ -312,4 +342,84 @@ fn slack_post_with_card(w : World, job : ConnectPostJob) -> Result[String, Strin
   let blocks = slack_question_blocks(asking, question, host_upkeep::config_lang(w, job.data))
   let ts = host_connects::slack_post_message(w, job.data, job.connect_id, job.want_ws, job.home_ws, job.channel, reply, if asking == "" { "…" } else { asking }, blocks=Some(base_codec::json_arr(blocks)))?
   Ok(first.unwrap_or(ts))
+}
+
+// Whether the card posted as `asked` in a Slack thread still waits for its answer (store.ts `pendingCard`).
+fn slack_card_open(db : sql_db::Db, channel : String, thread : String, asked : String) -> Bool {
+  match db.first("SELECT 1 FROM pending_cards p JOIN entries e ON e.thread=p.thread AND e.n=p.n JOIN threads t ON t.id=p.thread WHERE t.channel=?1 AND t.thread_ts=?2 AND t.surface LIKE 'slack:%' AND e.ts=?3", [sj(channel), sj(thread), sj(asked)]) {
+    Ok(Some(_)) => true
+    _ => false
+  }
+}
+
+// The Slack cards that stopped waiting since the sessions actor last looked (card-ends.ts `showEnded`): answered by a
+// person's message after it, replaced by a newer card, withdrawn by its agent or closed; each changed where it shows,
+// its buttons gone, and taken as answered so a later press of them is refused. Each card posted in a Slack thread is
+// followed from the entry that holds it (`after`, the entries' rowid looked at so far), so one replaced before a look
+// is still found; those waiting as the station starts are followed too.
+struct SlackCardsShown {
+  mut after : Int64
+  mut looked : Bool
+  // The cards followed: their entry's rowid, thread and number.
+  open : Map[Int64, (Int64, Int64)]
+}
+
+fn SlackCardsShown::new() -> SlackCardsShown { SlackCardsShown::{ after: 0L, looked: false, open: Map::new() } }
+
+fn slack_int(row : Map[String, base_codec::Json], k : String) -> Int64 {
+  match sql_db::row_val(row, k) { Num(d, r) => sql_db::parse_int64_strict(r).unwrap_or(d.to_int64()); _ => 0L }
+}
+
+fn SlackCardsShown::look(self : SlackCardsShown, w : World, db : sql_db::Db, data : String, pool : WaitPool, answered : SlackAnswered) -> Unit {
+  if !self.looked {
+    self.looked = true
+    self.after = match db.first("SELECT COALESCE(MAX(rowid), 0) AS m FROM entries", []) { Ok(Some(r)) => slack_int(r, "m"); _ => 0L }
+    match db.all("SELECT e.rowid AS id, p.thread AS thread, p.n AS n FROM pending_cards p JOIN threads t ON t.id=p.thread JOIN entries e ON e.thread=p.thread AND e.n=p.n WHERE t.surface LIKE 'slack:%'", []) {
+      Ok(rows) => { for r in rows { self.open.set(slack_int(r, "id"), (slack_int(r, "thread"), slack_int(r, "n"))) } }
+      Err(_) => ()
+    }
+    return
+  }
+  match db.all("SELECT e.rowid AS id, e.thread AS thread, e.n AS n FROM entries e JOIN threads t ON t.id=e.thread WHERE e.rowid>?1 AND e.kind='message' AND e.author_kind='agent' AND e.card IS NOT NULL AND t.surface LIKE 'slack:%' ORDER BY e.rowid LIMIT 500", [sql_db::int64_to_json(self.after)]) {
+    Ok(rows) => {
+      for r in rows { self.open.set(slack_int(r, "id"), (slack_int(r, "thread"), slack_int(r, "n"))) }
+      // (a page full: the next look goes on from its last; else from what the store holds now)
+      self.after = if rows.length() == 500 { slack_int(rows[499], "id") } else { match db.first("SELECT COALESCE(MAX(rowid), 0) AS m FROM entries", []) { Ok(Some(r)) => slack_int(r, "m"); _ => self.after } }
+    }
+    Err(_) => return
+  }
+  let gone : Array[Int64] = []
+  for id in self.open.keys() {
+    let (thread, n) = self.open[id]
+    let waits = match db.first("SELECT 1 FROM pending_cards WHERE thread=?1 AND n=?2", [sql_db::int64_to_json(thread), sql_db::int64_to_json(n)]) { Ok(Some(_)) => true; Ok(None) => false; Err(_) => true }
+    if !waits { gone.push(id); slack_card_ended(w, db, data, pool, answered, thread, n) }
+  }
+  for id in gone { let _ = self.open.remove(id) }
+}
+
+fn slack_card_ended(w : World, db : sql_db::Db, data : String, pool : WaitPool, answered : SlackAnswered, thread : Int64, n : Int64) -> Unit {
+  let t = sql_db::int64_to_json(thread)
+  let k = sql_db::int64_to_json(n)
+  let row = match db.first("SELECT e.ts AS ts, e.text AS text, e.card AS card, e.author AS author, th.channel AS channel, th.thread_ts AS thread_ts, m.connect AS connect, COALESCE(s.ws, '') AS ws FROM entries e JOIN threads th ON th.id=e.thread JOIN thread_sessions m ON m.thread=th.id JOIN sessions s ON s.key=m.session WHERE e.thread=?1 AND e.n=?2 ORDER BY m.joined_at DESC LIMIT 1", [t, k]) { Ok(Some(r)) => r; _ => return }
+  let card = match base_codec::json_parse(text_column(row, "card")) { Ok(c) => c; Err(_) => return }
+  let ts = text_column(row, "ts")
+  if !slack_asks(card) || ts == "" || answered.seen.contains(ts) { return }
+  answered.add(ts)
+  let (why, by) = match db.first("SELECT viewer FROM closed_cards WHERE thread=?1 AND n=?2", [t, k]) {
+    Ok(Some(c)) => (if text_column(c, "viewer") == text_column(row, "author") { "withdrawn" } else { "closed" }, "")
+    _ => match db.first("SELECT 1 FROM entries WHERE thread=?1 AND n>?2 AND kind='message' AND (card IS NOT NULL OR options IS NOT NULL) LIMIT 1", [t, k]) {
+      Ok(Some(_)) => ("replaced", "")
+      _ => match db.first("SELECT author FROM entries WHERE thread=?1 AND n>?2 AND kind='message' AND author_kind='person' ORDER BY n LIMIT 1", [t, k]) {
+        Ok(Some(p)) => ("message", text_column(p, "author"))
+        _ => ("message", "")
+      }
+    }
+  }
+  let _ = pool.submit(SlackPress(SlackPressJob::{ data: data, connect_id: text_column(row, "connect"), workspace: text_column(row, "ws"), home_ws: home_workspace(w, data).unwrap_or(""), channel: text_column(row, "channel"), user: by, thread: text_column(row, "thread_ts"), asked: ts, tell: "", payload: "", said: "", words: host_upkeep::config_lang(w, data), ended: why, card_type: sfield(card, "type"), text: text_column(row, "text") }))
+}
+
+// `chat_post(withdraw=ts)` in a platform's thread (post.pion's in still.fail's): the agent's own card there closed.
+fn withdraw_card(w : World, db : sql_db::Db, session : String, thread : Map[String, base_codec::Json], ts : String) -> base_codec::Json {
+  let changed = db.run("INSERT OR IGNORE INTO closed_cards(thread,n,viewer,at) SELECT thread,n,?1,?2 FROM entries WHERE thread=?3 AND ts=?4 AND author_kind='agent' AND author=?1 AND (card IS NOT NULL OR options IS NOT NULL)", [sj(session), sql_db::int64_to_json(host_shim::wall_ms()), sql_db::row_val(thread, "id"), sj(ts)])
+  match changed { Ok(n) if n > 0 => text_result("Card withdrawn.", false); Ok(_) => text_result("no open card at that message", true); Err(e) => text_result(e.message, true) }
 }

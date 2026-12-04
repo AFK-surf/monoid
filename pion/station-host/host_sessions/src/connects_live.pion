@@ -633,6 +633,7 @@ fn try_post_connect_async(
   }
   let new_feishu = if existing.is_none() { parse_feishu_new_target(to) } else { None }
   if existing.is_none() && new_feishu.is_none() { return None }
+  match existing { Some(row) if field(args, "withdraw") != "" => return Some(Some(withdraw_card(w, db, session, row, field(args, "withdraw")))); _ => () }
 
   let text = field(args, "text")
   let kind = field(args, "kind")

@@ -67,6 +67,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
   // The pauses of connects asked and not told done yet, by the token their end comes back with.
   let pausing : Map[String,Channel[Bool]] = Map::new()
   let slack_answered = SlackAnswered::new()
+  let slack_shown = SlackCardsShown::new()
   scope(w,fn(s : Scope) -> Unit {
     waits.start(w,s,runs,devices=devices)
     grants.start(w,s,runs)
@@ -179,6 +180,8 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
         remoting.notified = false
         match deliver_pending(w,s,engine,db,owner) { Err(e) => io_eprintln(w,e); _ => () }
       }
+      // (Slack cards that stopped waiting since the last look, changed where they show: card-ends.ts)
+      slack_shown.look(w, db, data, connect_pool, slack_answered)
       let now_tick = clock_now_ms(w)
       if profiles.round(w,db,owner,now_tick,remoting.events.followed()) { publish() }
       awake.sync(w, data, jobs, owner)

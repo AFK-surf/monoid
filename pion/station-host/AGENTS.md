@@ -23,8 +23,11 @@ Members' devices reach the station only through host_mesh's member door: a busin
 viewer's workspace, answering with headers of its own where it has them (`MemberAsk::answer_headers`: a drive read's
 `stillfail-total`; a keyed write's retry given them again, host_mesh `told_headers`). Members' `/drive/*` (api/routes/drive.ts, routes/transfers.ts) is host_connects' drive on
 host_sessions' wait pool, sharing the station door's transfers and grants (`ConnectsHandle.drive`): a joined
-workspace has its own pinned folders (`drive.workspaces[<id>]`), every folder only a home member who may write, a
-member's transfers their own; no `/drive/watch` over the door (`watch: false`), the app reading a folder as it shows it.
+workspace has its own pinned folders (`drive.workspaces[<id>]`), every folder (the picker, pinning roots, zips) only a
+home member who may write, roots pinned through host_upkeep's `update_config`, a member's transfers their own, `GET
+/overview`'s drive `GET /drive`'s (host_connects `drive_view.pion`); a zip is made apart in the temporary files and read
+from its own `root`; `transfers: false` until copies between stations are made here; no `/drive/watch` over the door
+(`watch: false`), the app reading a folder as it shows it.
 Full-duplex member streams (`head.terminal`, `head.adb`) are classified on the first head line
 and dispatched via `DuplexQueue[MemberDuplexOpen]`; Phone `op: "share"` hands private `AF_UNIX` `socketpair(2)`
 endpoints directly from the authorized `host_devices` actor to reverse QUIC bi-streams (`ReverseBiOpener::open` on
@@ -176,7 +179,10 @@ for the same data directory and release it when their scan ends.
 A Slack connect's `chat_post` card (options, text) goes out as Block Kit (host_sessions `slack_cards.pion`, cards.ts),
 its words through station_connects' `slack_markdown_blocks`; a press (Socket Mode `interactive`, acknowledged by the
 worker at once and handed on as `slack-press`) is the person's message in the thread, the card changed to say who
-answered what, a second press told so to them alone.
+answered what, a second press told so to them alone. A card that stops waiting otherwise (a person's message after it,
+a newer card, withdrawn, closed: card-ends.ts) is changed there to say why, its buttons gone (`SlackCardsShown`, each
+card followed from its entry, looked at as the sessions actor goes round); a press of a card no longer waiting in the
+store is refused.
 
 As it stops, the host removes from `<data>/run` only what is still its own (`leave_run`): hub.json and health.json by
 the pid they name, ports.json, mcp.json and status.sock by the file it wrote (`host_file_id`), and never the

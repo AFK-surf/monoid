@@ -47,6 +47,9 @@ pub fn config_lang(w : World, data : String) -> Words {
   Words::{lang:lang,product:product}
 }
 
+// The same words in who asks' language (`stillfail-lang`), "" keeping the station's.
+pub fn Words::in_lang(self : Words, lang : String) -> Words { if lang == "" { self } else { Words::{ lang: station_ops::lang_of(Some(lang)), product: self.product } } }
+
 pub fn Words::tr(self : Words, key : String, args : Array[(String,String)]) -> String { station_ops::tr_with_product(self.lang,self.product,key,args) }
 
 pub fn handover_dir(data : String) -> String { data + "/replica/handover" }

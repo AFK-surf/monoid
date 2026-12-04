@@ -187,4 +187,45 @@ test("a Slack card goes out as Block Kit and a press answers it, acknowledged, s
   assert.equal(told.form.user, "U1");
   assert.equal(told.form.text, "This question was already answered");
   assert.equal(db.prepare("SELECT count(*) AS n FROM entries WHERE thread=? AND author='U1' AND text='Ship it'").get(bound.thread).n, 1);
+
+  // Cards that stop waiting other than by their button (card-ends.ts, surface.ts `cardEnded`): changed where they show,
+  // their buttons gone, why said under their words; a press of one then is refused.
+  const tool = async (args) => (await (await fetch(`http://127.0.0.1:${port}/mcp`, {
+    method: "POST", signal: AbortSignal.timeout(10000),
+    headers: { "content-type": "application/json", authorization: "Bearer " + bound.token },
+    body: JSON.stringify({ jsonrpc: "2.0", id: 2, method: "tools/call", params: { name: "chat_post", arguments: { to: "C1/100.000001", ...args } } }),
+  })).json()).result;
+  const options = { type: "options", options: [{ label: "Yes" }, { label: "No" }] };
+  const updated = (ts) => slack.until(`the card ${ts} changed`, () => api.calls.find((c) => c.method === "chat.update" && c.form.ts === ts));
+  const closedSaying = async (ts, words) => {
+    const blocks = JSON.parse((await updated(ts)).form.blocks);
+    assert.ok(blocks.every((b) => b.type !== "actions" && b.type !== "input"), `${ts}: nothing to press any more`);
+    assert.equal(blocks.at(-1).elements[0].text, words, `${ts}: why it is closed`);
+  };
+  // replaced by a newer card
+  assert.ok(!(await tool({ text: "Card B?", card: options })).isError);
+  assert.ok(!(await tool({ text: "Card C?", card: options })).isError);
+  await closedSaying("200.000002", "Closed: a newer question replaced it");
+  // withdrawn by its agent
+  const withdrawn = await tool({ withdraw: "200.000003" });
+  assert.ok(!withdrawn.isError, JSON.stringify(withdrawn));
+  await closedSaying("200.000003", "Withdrawn");
+  // answered by a person's message in the thread
+  assert.ok(!(await tool({ text: "Which branch?", card: { type: "text", placeholder: "a branch" } })).isError);
+  slack.send({ type: "events_api", envelope_id: "e-reply", payload: { team_id: "T1", event: { type: "message", channel: "C1", user: "U1", text: "main", ts: "100.000009", thread_ts: "100.000001" } } });
+  await slack.until("the reply acknowledged", () => slack.heard.find((m) => m.envelope_id === "e-reply"));
+  await closedSaying("200.000004", "Lin replied");
+  // a press of a card replaced: refused, nothing said
+  const ephemerals = () => api.calls.filter((c) => c.method === "chat.postEphemeral").length;
+  const before = ephemerals();
+  slack.send({ type: "interactive", envelope_id: "e-old", payload: {
+    type: "block_actions", team: { id: "T1" }, user: { id: "U1" }, channel: { id: "C1" },
+    container: { channel_id: "C1", message_ts: "200.000002", thread_ts: "100.000001" },
+    message: { ts: "200.000002", thread_ts: "100.000001", text: "Card B?", blocks: [] },
+    state: { values: { b1: { sf_pick: { selected_option: { text: { type: "plain_text", text: "Yes" }, value: "0" } } } } },
+    actions: [{ action_id: "sf_answer", value: JSON.stringify({ l: ["Yes", "No"] }), action_ts: "300.000009" }],
+  } });
+  await slack.until("the old press refused", () => ephemerals() > before);
+  assert.equal(api.calls.filter((c) => c.method === "chat.postEphemeral").at(-1).form.text, "This question was already answered");
+  assert.equal(db.prepare("SELECT count(*) AS n FROM entries WHERE thread=? AND author='U1' AND text='Yes'").get(bound.thread).n, 0);
 });

@@ -123,7 +123,8 @@ struct MemberDrive {
 
 fn MemberDrive::run(self : MemberDrive, w : World) -> Unit {
   let who = self.ask.viewer
-  let viewer = host_connects::DriveViewer::member(who.workspace,who.home,!who.read_only(),who.manages(),if who.email != "" { who.email } else { who.sub })
+  let lang = match base_codec::json_parse(self.ask.headers) { Ok(h) => match base_codec::json_get(h,"stillfail-lang") { Some(Str(l)) => l; _ => "" }; Err(_) => "" }
+  let viewer = host_connects::DriveViewer::member(who.workspace,who.home,!who.read_only(),who.manages(),if who.email != "" { who.email } else { who.sub },lang)
   let params : Map[String,String] = Map::new()
   for kv in self.query.split("&") {
     if kv == "" { continue }

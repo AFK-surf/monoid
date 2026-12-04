@@ -1,17 +1,17 @@
 // The station's drive as members ask it over the member door (api/routes/drive.ts, routes/transfers.ts): a home
 // workspace's member uploads a file of any bytes, lists it, reads it back whole with `stillfail-total` and its type;
 // a read-only member reads but writes nothing (403); a member of the workspace the station joined has its own pinned
-// folders alone, the home's refused (404 `not_a_root`), and pins its own. Under scripts/native.ts run (mesh runner), as
+// folders alone, the home's refused (404 `not_a_root`), and pins none of the machine's. A folder zipped to download is
+// made apart, never over a file beside it. Under scripts/native.ts run (mesh runner), as
 // overview-workspaces.test.ts.
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { join } from "node:path";
-import { mkdirSync, readFileSync } from "node:fs";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { randomBytes } from "node:crypto";
 import { loadAddon } from "../../../../station/src/mesh/endpoint.ts";
 import { adminRaw, makeGrantKeysAndSigner, openAdminConn } from "./member-door.ts";
 import { stationDir, fresh, plane, launch, given, readJson, binOf, setupRetireHarness, skip } from "./fault-replica-retire-harness.ts";
-import { writeFileSync } from "node:fs";
 
 setupRetireHarness();
 
@@ -55,6 +55,13 @@ test("members' drive over the member door: upload, list, read whole with its hea
     const joinedView = json((await adminRaw(joined.conn, "GET", "/drive")).body);
     assert.deepEqual(joinedView.roots.map((r: any) => r.path), [joinedRoot], "the joined workspace's own folders alone");
     assert.equal(joinedView.manage, false);
+    // (copies between stations are not made here yet: said so, as the overview's drive is GET /drive's)
+    for (const v of [view, lookerView, joinedView]) assert.equal(v.transfers, false);
+    const overview = JSON.parse((await adminRaw(home.conn, "GET", "/overview")).body.toString());
+    assert.deepEqual(overview.drive.roots, view.roots, "the overview's roots are GET /drive's");
+    assert.equal(overview.drive.anywhere, true);
+    assert.equal(overview.drive.home, view.home);
+    assert.deepEqual(JSON.parse((await adminRaw(joined.conn, "GET", "/overview")).body.toString()).drive, { roots: joinedView.roots });
 
     // Uploaded (bytes that are no UTF-8, a NUL among them), listed, read whole with its headers.
     const bytes = Buffer.concat([Buffer.from([0xff, 0xfe, 0x00, 0x80, 0xc3]), randomBytes(300_000)]);
@@ -105,13 +112,52 @@ test("members' drive over the member door: upload, list, read whole with its hea
       assert.equal(r.status, 403, r.body.toString());
       assert.ok(!("entries" in json(r.body)), r.body.toString());
     }
+    // The picker's first look (`path=`): the home, the way there and the places to start from (drive.ts `folders`).
+    const picked = await adminRaw(home.conn, "GET", "/drive/folders" + q({ path: "" }));
+    assert.equal(picked.status, 200, picked.body.toString());
+    const folders = json(picked.body);
+    assert.equal(folders.path, view.home);
+    assert.equal(folders.home, view.home);
+    assert.ok(Array.isArray(folders.entries) && Array.isArray(folders.folders), picked.body.toString());
+    assert.equal(folders.crumbs[0].path, view.home);
+    assert.equal(folders.places[0].path, view.home);
     assert.equal((await adminRaw(home.conn, "GET", "/drive/folders" + q({ path: homeRoot }))).status, 200);
-    // It pins its own (config.json `drive.workspaces.w2`), the home's left as they were.
+    // Only a home member who may write pins folders: a joined one pins none of the machine's (config.json unchanged).
+    const before = readFileSync(join(a.data, "config.json"), "utf8");
     const pinned = await adminRaw(joined.conn, "PUT", "/drive/roots", { "content-type": "application/json" }, Buffer.from(JSON.stringify({ roots: [joinedRoot, joinedNew] })));
-    assert.equal(pinned.status, 200, pinned.body.toString());
+    assert.equal(pinned.status, 403, pinned.body.toString());
+    assert.equal(readFileSync(join(a.data, "config.json"), "utf8"), before);
+    // A home member pins through the station's one writer of config.json, the rest of it kept; the answer is the drive.
+    const homeNew = fresh("home-new");
+    const pinnedHome = await adminRaw(home.conn, "PUT", "/drive/roots", { "content-type": "application/json" }, Buffer.from(JSON.stringify({ roots: [homeRoot, homeNew] })));
+    assert.equal(pinnedHome.status, 200, pinnedHome.body.toString());
+    assert.deepEqual(json(pinnedHome.body).roots.map((r: any) => r.path), [homeRoot, homeNew]);
     const cfg = JSON.parse(readFileSync(join(a.data, "config.json"), "utf8"));
-    assert.deepEqual(cfg.drive, { roots: [homeRoot], workspaces: { w2: [joinedRoot, joinedNew] } });
-    assert.deepEqual(json((await adminRaw(home.conn, "GET", "/drive")).body).roots.map((r: any) => r.path), [homeRoot]);
+    assert.deepEqual(cfg.drive, { roots: [homeRoot, homeNew], workspaces: { w2: [joinedRoot] } });
+    assert.equal(cfg.language, "en");
+    // A config.json that does not read is left as it is, nothing pinned.
+    writeFileSync(join(a.data, "config.json"), "{ not json");
+    const unread = await adminRaw(home.conn, "PUT", "/drive/roots", { "content-type": "application/json" }, Buffer.from(JSON.stringify({ roots: [homeRoot] })));
+    assert.equal(unread.status, 500, unread.body.toString());
+    assert.equal(readFileSync(join(a.data, "config.json"), "utf8"), "{ not json");
+    writeFileSync(join(a.data, "config.json"), JSON.stringify(cfg));
+    // A folder zipped to download: made apart (its own `root`), read back whole; a `Report.zip` beside it untouched.
+    mkdirSync(join(homeRoot, "Report"));
+    writeFileSync(join(homeRoot, "Report", "a.txt"), "inside the report\n");
+    const sentinel = Buffer.from("SENTINEL-not-a-zip");
+    writeFileSync(join(homeRoot, "Report.zip"), sentinel);
+    const zipped = await adminRaw(home.conn, "POST", "/drive/zip", { "content-type": "application/json" }, Buffer.from(JSON.stringify({ root: homeRoot, path: "Report" })));
+    assert.equal(zipped.status, 200, zipped.body.toString());
+    const z = json(zipped.body);
+    assert.equal(z.name, "Report.zip");
+    assert.notEqual(z.root, homeRoot);
+    const back = await adminRaw(home.conn, "GET", "/drive/read" + q({ root: z.root, path: z.path, offset: "0", length: String(z.size) }));
+    assert.equal(back.status, 200, back.body.toString());
+    assert.equal(back.body.length, z.size);
+    assert.equal(back.body.readUInt32LE(0), 0x04034b50, "a zip");
+    assert.ok(back.body.includes(Buffer.from("inside the report")));
+    assert.deepEqual(readFileSync(join(homeRoot, "Report.zip")), sentinel, "the file beside it untouched");
+    assert.equal((await adminRaw(looker.conn, "POST", "/drive/zip", { "content-type": "application/json" }, Buffer.from(JSON.stringify({ root: homeRoot, path: "Report" })))).status, 403);
     // Its transfers are its own: none yet.
     assert.deepEqual(json((await adminRaw(joined.conn, "GET", "/drive/transfers")).body), { transfers: [] });
   } finally {
