@@ -306,3 +306,38 @@ test "runtime client calls: push.key asked as nobody is answered though another 
   h.reply(c, 200, "{\"vapid\":\"BQz9\"}")
   rcc_must(emitted("{\"id\":120,\"ok\":{\"vapid\":\"BQz9\"}") == 1, "its key answered still: " + emitted_text())
 }
+
+test "runtime client calls: a write as another account signed in here goes for its own workspace, never across accounts" {
+  let h = Harness::new()
+  let sess = signed_in_session(h)
+  read_me(h, sess)
+  answer_me(h, [IT_WS1])
+  answer_workspace(h, IT_WS1, [])
+  rcc_two_accounts(sess)
+  send(h, sess, "{\"id\":130,\"call\":\"client.syncAuth\"}")
+  let conn = sess.core.auth.conn_seq().to_string()
+  // a workspace the mounted account's /v1/me does not name: another account's, its owner said by that account alone
+  let ws_b = IT_WS2
+  let auth_of = fn(acc : String, ws : String) -> String {
+    ",\"auth\":{\"conn\":" + conn + ",\"account\":\"" + acc + "\",\"workspace\":\"" + ws + "\",\"authGen\":" + sess.core.auth.workspace_auth_gen(ws).to_string() + "}"
+  }
+  let rename = fn(id : Int, acc : String, ws : String) -> Unit {
+    send(h, sess, "{\"id\":" + id.to_string() + ",\"call\":\"workspace.rename\",\"params\":{\"account\":\"" + acc + "\",\"workspace\":\"" + ws + "\",\"name\":\"N\"}" + auth_of(acc, ws) + "}")
+  }
+  // the mounted account naming B's workspace, B naming the mounted account's: refused, nothing sent
+  let held = h.held.length()
+  rename(131, "u-a", ws_b)
+  rename(132, "u-b", IT_WS1)
+  let _ = h.rt.run_ready()
+  rcc_must(emitted("{\"id\":131,\"error\":{\"code\":\"auth_stale\"") == 1 && emitted("{\"id\":132,\"error\":{\"code\":\"auth_stale\"") == 1, "across accounts refused: " + emitted_text().replace("\n", " | "))
+  rcc_must(h.held.length() == held, "nothing asked of the cloud")
+  // B renaming its own: goes, as B
+  rename(133, "u-b", ws_b)
+  let _ = h.rt.run_ready()
+  rcc_must(emitted("{\"id\":133,\"error\":{\"code\":\"auth_stale\"") == 0, "B's own workspace not refused: " + emitted_text().replace("\n", " | "))
+  rcc_must(h.held.length() > held, "asked of the cloud")
+  // and the mounted account renaming its own
+  rename(134, "u-a", IT_WS1)
+  let _ = h.rt.run_ready()
+  rcc_must(emitted("{\"id\":134,\"error\":{\"code\":\"auth_stale\"") == 0, "the mounted account's own not refused")
+}

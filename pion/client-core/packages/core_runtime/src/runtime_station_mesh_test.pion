@@ -215,6 +215,13 @@ test "runtime station mesh: an app's one endpoint homed on its workspaces' relay
   pr_answer_store_and_binds(h)
   let binds = rsm_station_binds(h)
   rsm_must(binds.length() == 1 && binds[0].contains("https://team.example.org"), "bound on the workspace's relay: " + binds.length().to_string() + " " + binds.join(" "))
+  // the workspace's relay replaced while /v1/me names none still: homed on the new one, never left on the old
+  h.workspaces.set(IT_WS1, "{\"id\":\"" + IT_WS1 + "\",\"name\":\"W\",\"stations\":[],\"relays\":[\"https://team2.example.org\"]}")
+  keep_pair_mesh(sess)
+  let _ = h.rt.run_ready()
+  pr_answer_store_and_binds(h)
+  let again = rsm_station_binds(h)
+  rsm_must(again.length() == 2 && again[1].contains("https://team2.example.org") && !again[1].contains("https://team.example.org"), "bound anew on the workspace's relay now: " + again.join(" "))
 }
 
 test "runtime station mesh: a pairing dial through another workspace's relay leaves the one endpoint and its stations' links as they are" {

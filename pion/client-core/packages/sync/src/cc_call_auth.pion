@@ -138,6 +138,18 @@ fn ClientCore::ca_bound_target(self : ClientCore, protected_write : Bool, kind :
   }
 }
 
+/// Whether account `acc` may be workspace `ws`'s owner (`workspaces.owner(ws)`): one the mounted account's `/v1/me`
+/// names is the mounted account's while it may read it; any other, whose owner only another account's `/v1/me` would
+/// say (never read here, `core_runtime` holding one account's database), may be another account signed in here, never
+/// the mounted one.
+fn ClientCore::ca_owner_may_be(self : ClientCore, ws : String, acc : String) -> Bool {
+  let mounted = self.membership.effective_sub()
+  if self.membership.known_workspaces().contains(ws) {
+    return acc == mounted && self.vault_ws_owned(ws)
+  }
+  acc != mounted && self.signed_in_here(acc)
+}
+
 /// What call `name` is asked of and whether it is a protected write (`core.ts` `callAuthTarget`, the call named as
 /// `core/calls.ts` `parseCall` names its kind).
 pub fn ClientCore::call_auth_target(self : ClientCore, name : String, params : base_codec::Json) -> CallAuthTarget {
@@ -241,9 +253,9 @@ fn ClientCore::verify_call_auth_for(self : ClientCore, t : CallAuthTarget) -> Op
   }
   match resolved_ws {
     Some(ws) => {
-      // (the workspace's owner the account it names: the one mounted, where the workspace is one of its own)
+      // (the workspace's owner the account it names: `ownerOf(ws) === auth.account`)
       match a.account {
-        Some(acc) => if acc != self.membership.effective_sub() || !self.vault_ws_owned(ws) {
+        Some(acc) => if !self.ca_owner_may_be(ws, acc) {
           return Some(self.auth_stale_err())
         }
         None => ()
