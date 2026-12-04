@@ -650,12 +650,14 @@ jobs:
           engines --test-name-pattern='a turn under way|a wait handed over|when Node crashed' pion/station-host/tests/e2e/cross-engine-handover.test.ts > "$RUNNER_TEMP/turns.tap" 2>&1 & p_turn=$!
           engines pion/station-host/tests/e2e/cross-engine-move.test.ts > "$RUNNER_TEMP/moves.tap" 2>&1 & p_mov=$!
           engines pion/station-host/tests/e2e/whole-move-workspaces.test.ts > "$RUNNER_TEMP/workspaces.tap" 2>&1 & p_ws=$!
+          engines pion/station-host/tests/e2e/waiting-timers-handover.test.ts > "$RUNNER_TEMP/waiting.tap" 2>&1 & p_wait=$!
           rc=0
           wait "$p_hops" || { cat "$RUNNER_TEMP/hops.tap"; rc=1; }
           wait "$p_ret" || { cat "$RUNNER_TEMP/retired.tap"; rc=1; }
           wait "$p_turn" || { cat "$RUNNER_TEMP/turns.tap"; rc=1; }
           wait "$p_mov" || { cat "$RUNNER_TEMP/moves.tap"; rc=1; }
           wait "$p_ws" || { cat "$RUNNER_TEMP/workspaces.tap"; rc=1; }
+          wait "$p_wait" || { cat "$RUNNER_TEMP/waiting.tap"; rc=1; }
           at "engines ended"
           if [ "$rc" -ne 0 ]; then exit "$rc"; fi
           grep -Fx '# pass 2' "$RUNNER_TEMP/hops.tap"
@@ -663,7 +665,8 @@ jobs:
           grep -Fx '# pass 3' "$RUNNER_TEMP/turns.tap"
           grep -Fx '# pass 1' "$RUNNER_TEMP/moves.tap"
           grep -Fx '# pass 1' "$RUNNER_TEMP/workspaces.tap"
-          for f in hops retired turns moves workspaces; do grep -Fx '# fail 0' "$RUNNER_TEMP/$f.tap"; done
+          grep -Fx '# pass 1' "$RUNNER_TEMP/waiting.tap"
+          for f in hops retired turns moves workspaces waiting; do grep -Fx '# fail 0' "$RUNNER_TEMP/$f.tap"; done
       - if: always() && !cancelled()
         uses: ./.github/actions/pion-cas
         timeout-minutes: 1
