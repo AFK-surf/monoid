@@ -2,9 +2,10 @@
 // one read of them (sync.ts `#marksRead`, EVENTS_COALESCE_MS).
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { EVENTS_COALESCE_MS, READ_RETRY_MS } from "../src/station/sync.ts";
+import { EVENTS_COALESCE_MS, MARKS_AWAY_COALESCE_MS, READ_RETRY_MS } from "../src/station/sync.ts";
+import { OTHER_WORKSPACE_MOST_MS } from "../src/station/link.ts";
 import { Priority } from "../src/sync/scheduler.ts";
-import { apply, subscribe } from "./helpers.ts";
+import { apply, call, subscribe } from "./helpers.ts";
 import { run } from "./run.ts";
 import { jsonResponse } from "../src/testing.ts";
 import { base, started, stationLater, stationReplies, status } from "./station-fixture.ts";
@@ -35,6 +36,50 @@ test("a burst of events naming the viewer's marks is one read of them, of all th
     assert.match(marks[0]!, /session=k1/);
     assert.match(marks[0]!, /thread=7/);
     assert.match(marks[0]!, /thread=8/);
+  } finally {
+    s.core.close();
+  }
+});
+
+test("events naming the viewer's marks on a station of a workspace not in view are one read of them over MARKS_AWAY_COALESCE_MS, in the background; in view, behind what is shown", async () => {
+  const s = await started(base());
+  const ui = s.core.connect();
+  const scheduler = s.core.inner.scheduler;
+  const enqueue = scheduler.enqueue.bind(scheduler);
+  const asks: number[] = [];
+  scheduler.enqueue = (lane, key, priority, work, owner) => {
+    if (key === "ws/st marks") asks.push(priority);
+    return enqueue(lane, key, priority, work, owner);
+  };
+  try {
+    call(s.core, ui, 1, "client.focus", { visible: true, focused: true, workspace: "other-ws" });
+    await s.host.time.pass(OTHER_WORKSPACE_MOST_MS + 5_000, 50);
+    assert.ok(s.core.inner.stations.link("ws/st"), "linked behind the workspace in view");
+    const person = (n: number) => ({ thread: 7, n, kind: "message", authorKind: "person", author: "a@x.com", text: `m${n}`, at: n });
+    const burst = async (from: number) => {
+      for (let n = from; n < from + 6; n++) {
+        s.push("said", { id: 7, entries: [person(n)] });
+        s.push("chat-mark", { session: "k1", thread: 7 });
+        await s.host.time.pass(250, 5);
+      }
+    };
+    let from = s.host.requests.length;
+    await burst(4);
+    const marks = () => asked(s.host, from).filter((p) => p.startsWith("/chats?marks=1&own=1"));
+    assert.deepEqual(marks(), [], "not read while the burst goes on");
+    await s.host.time.pass(MARKS_AWAY_COALESCE_MS, 50);
+    assert.equal(marks().length, 1, JSON.stringify(marks()));
+    assert.deepEqual(asks, [Priority.background], "in the background");
+    // In view: read EVENTS_COALESCE_MS after the first, behind what is shown.
+    call(s.core, ui, 2, "client.focus", { visible: true, focused: true, workspace: "ws" });
+    await s.host.time.pass(1_000, 50);
+    asks.length = 0;
+    from = s.host.requests.length;
+    s.push("said", { id: 7, entries: [person(10)] });
+    s.push("chat-mark", { session: "k1", thread: 7 });
+    await s.host.time.pass(EVENTS_COALESCE_MS + 100, 10);
+    assert.equal(marks().length, 1, JSON.stringify(marks()));
+    assert.deepEqual(asks, [Priority.shown]);
   } finally {
     s.core.close();
   }

@@ -169,6 +169,10 @@ export function mergePace(prev: unknown, said: unknown, prevRev: string | null):
 /// A burst of `thread` events becomes one read of each thread's summary, and a burst of events naming the viewer's
 /// marks one read of them.
 export const EVENTS_COALESCE_MS = 400;
+/// A burst of events naming the viewer's marks on a station of a workspace not in view (`#workspaceInView`) becomes one
+/// read of them over this long, asked in the background: nothing shows them, and every said of every chat of every
+/// station of every workspace asked again in the foreground took a phone's link and core thread from what it showed.
+export const MARKS_AWAY_COALESCE_MS = 2_000;
 export { PAGE, TRANSCRIPT_PAGE };
 export const RECHECK_MS = 5 * 60 * 1000;
 /// A read that failed in passing (a 5xx, the link dropping) is tried again after this, doubling, this many times.
@@ -584,6 +588,11 @@ export class StationsSync {
     // (a link of a workspace switched to, waiting behind the one in view after a wake: no longer)
     this.#links.focusChanged();
     this.#idleFollowsFocus();
+    // (the viewer's marks of a workspace switched to, waiting in the background: behind what it shows now)
+    for (const link of this.#links.values()) {
+      const address = link.addr.toString();
+      if (link.own && this.#core.scheduler.queued(address, `${address} marks`) && this.#workspaceInView(ofAddress(address))) this.#marksAsk(address);
+    }
     if (prefs.otherWorkspacesOn(this.#core.data)) {
       this.#linkedFor = "";
       // (a workspace switched to whose stations wait behind the one in view: dialed now)
@@ -3428,9 +3437,10 @@ export class StationsSync {
     if (of.whole) link.marksWanted.whole = true;
     if (link.marksFlushing) return;
     link.marksFlushing = true;
+    const wait = this.#workspaceInView(ofAddress(address)) ? EVENTS_COALESCE_MS : MARKS_AWAY_COALESCE_MS;
     // (the link's scope ends with it: a link made again gathers afresh, and reads all its marks as its stream opens)
     this.#core.runner.fork(
-      Effect.sleep(EVENTS_COALESCE_MS).pipe( // timer: debounce a burst of events naming the viewer's marks
+      Effect.sleep(wait).pipe( // timer: debounce a burst of events naming the viewer's marks
         Effect.andThen(
           Effect.sync(() => {
             link.marksFlushing = false;
@@ -3442,8 +3452,11 @@ export class StationsSync {
     );
   }
 
+  /// The viewer's marks gathered (`#marksRead`) read: behind what a UI shows of a workspace in view, in the background
+  /// of one not (asked again as it comes into view, `focusMoved`).
   #marksAsk(address: string): void {
-    this.#enqueue(address, "marks", Priority.shown, this.#asked((asked) => Effect.gen({ self: this }, function* () {
+    const priority = this.#workspaceInView(ofAddress(address)) ? Priority.shown : Priority.background;
+    this.#enqueue(address, "marks", priority, this.#asked((asked) => Effect.gen({ self: this }, function* () {
       const link = this.#links.get(address);
       if (!link?.own || !this.reachable(address)) return;
       const epoch = link.cursor.epoch;
