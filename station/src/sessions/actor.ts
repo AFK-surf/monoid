@@ -218,7 +218,7 @@ export type SessionDeps = {
   ownName?(): string;
   /// Whether moving to another station is on here (every station's; a test's may say not): its skill named in the instructions.
   moveOn?(): boolean;
-  /// Whether workspace project classification (`FEATURES.projects`) is active on this station.
+  /// Whether workspace project classification is active on this station (on by default since 2026-12-04; tests may opt out).
   projectsOn?(): boolean;
   /// The workspace of a session that says none of its own.
   homeWorkspace?(): string | null;
@@ -514,7 +514,7 @@ export async function openAgent(deps: SessionDeps, key: string, how: OpenHow): P
     const cm = deps.commaMemory?.(key) ?? null;
     const extra = deps.extraInstructions?.(key)?.trim() ?? "";
     if (wasCleared && row.cwd) {
-      const baseInstr = sessionInstructions(row.workspace, row.cwd, deps.reposDir(), deps.memoryPath(key), memory, deps.siteInstructions?.(), deps.ownName?.(), deps.moveOn?.() ?? true, deps.projectsOn?.() ?? false, person, cm);
+      const baseInstr = sessionInstructions(row.workspace, row.cwd, deps.reposDir(), deps.memoryPath(key), memory, deps.siteInstructions?.(), deps.ownName?.(), deps.moveOn?.() ?? true, deps.projectsOn?.() ?? true, person, cm);
       base.instructions = extra === "" ? baseInstr : `${baseInstr}\n\n${extra}`;
     }
     // A runtime started where the station may not read exits at once with nothing to say why (macOS privacy protection
@@ -611,7 +611,7 @@ export async function promptFor(deps: SessionDeps, key: string, now: number, han
   const person = () => (personAsked ??= row ? personOf(row, deps) : Promise.resolve(""));
   const cm = deps.commaMemory?.(key) ?? null;
   // A session begun in a terminal and continued here: its first turn here says so, with how still.fail works.
-  const continued = row && row.cwd && !store.hasTurns(key) ? continuedHere(sessionInstructions(row.workspace, row.cwd, deps.reposDir(), deps.memoryPath(key), await deps.linkSkills(row, await person()), deps.siteInstructions?.(), deps.ownName?.(), deps.moveOn?.() ?? true, deps.projectsOn?.() ?? false, await person(), cm)) : null;
+  const continued = row && row.cwd && !store.hasTurns(key) ? continuedHere(sessionInstructions(row.workspace, row.cwd, deps.reposDir(), deps.memoryPath(key), await deps.linkSkills(row, await person()), deps.siteInstructions?.(), deps.ownName?.(), deps.moveOn?.() ?? true, deps.projectsOn?.() ?? true, await person(), cm)) : null;
   let prompt = lost ? `${(await deps.resumeLost?.(key)) ?? resumeLost(key, [])}\n\n${handed}` : handed;
   if (stopped !== null) prompt = `${stopped}\n\n${prompt}`;
   // Gone on in a new conversation, or compacted: in a long chat, told to read back what people said in it.
@@ -620,7 +620,7 @@ export async function promptFor(deps: SessionDeps, key: string, now: number, han
   if (afresh !== null) prompt = `${afresh}\n\n${prompt}`;
   if (continued !== null) prompt = `${continued}\n\n${prompt}`;
   // What changed in how it works since it was last told (migrations): once, before what it is handed.
-  const projectsOn = deps.projectsOn?.() ?? false;
+  const projectsOn = deps.projectsOn?.() ?? true;
   const latest = latestNote({ projectsOn });
   const told = store.toldNotes(key) ?? latest;
   if (hasUntold(told, { projectsOn })) {
@@ -751,7 +751,7 @@ export async function formatDelivery(deps: SessionDeps, key: string, said: any[]
 export async function handedWithChoices(deps: SessionDeps, key: string, now: number, text: string): Promise<[string, () => void]> {
   const store = deps.store;
   const commaManaged = (deps.commaMemory?.(key) ?? null) !== null;
-  const projects = !commaManaged && deps.projectsOn?.() === true && deps.untoldProjects ? await deps.untoldProjects(key).catch(() => null) : null;
+  const projects = !commaManaged && (deps.projectsOn?.() ?? true) && deps.untoldProjects ? await deps.untoldProjects(key).catch(() => null) : null;
   const withProjects = (rest: string, told: () => void): [string, () => void] => {
     if (projects === null) return [rest, told];
     return [rest === "" ? projects.text : `${projects.text}\n\n${rest}`, () => (told(), projects.markTold())];
@@ -845,7 +845,7 @@ export async function openOptions(row: any, profile: Profile & { spelling?(model
   // its workspace already).
   const preset = row.cwd ? null : await presetCopyOf(row.workspace);
   const gitIdentity = person !== "" && deps.gitIdentity ? await deps.gitIdentity(person, row.key) : null;
-  const baseInstructions = row.cwd ? "" : sessionInstructions(row.workspace, null, deps.reposDir(), deps.memoryPath(row.key), memory, deps.siteInstructions?.(), deps.ownName?.(), deps.moveOn?.() ?? true, deps.projectsOn?.() ?? false, person, cm) + (preset ? presetInstructions(preset) : "");
+  const baseInstructions = row.cwd ? "" : sessionInstructions(row.workspace, null, deps.reposDir(), deps.memoryPath(row.key), memory, deps.siteInstructions?.(), deps.ownName?.(), deps.moveOn?.() ?? true, deps.projectsOn?.() ?? true, person, cm) + (preset ? presetInstructions(preset) : "");
   return {
     key: row.key,
     profile,

@@ -69,9 +69,9 @@ pub fn terminals_here() -> Bool {
 
 ///|
 /// Whether station `s` offers its terminals here: asked for (not in a replay of a run from before: the source's
-/// `asks_terminals`), and a `beta` feature of the station's that it runs (its overview's `features`: its own channel's).
+/// `asks_terminals`), and advertised by the station (its overview's `features`, graduated on every channel 2026-12-04).
 fn terminals_offered(core : Core, s : Json?) -> Bool {
-  (core.terminals_on)() && @settings.station_feature(s, "terminal")
+  (core.terminals_on)() && @settings.station_capability(s, "terminal")
 }
 
 ///|

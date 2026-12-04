@@ -2,7 +2,7 @@
 // source: page_pictures_wbtest.mbt
 // target: native
 // mbt2pion_commit: fec22e3e48e3077962e8613abb1db89de37c5acf
-// toolchain_lock: e326f72671daf5c7064c3b42fbb3caad768fcf3b8bd6a3fe197ec95713603657
+// toolchain_lock: 11b5cc63a05cfa8598f433beca8668d9be9e8e18b845811568c30c40ee447060
 // source_commit: f76cc3ed7f9c65321b85d57be777a3cfddb9205f
 // api_map_sha256: 5353ca3b09bc2d76765310b5aa04e253d1d8a1c44dfc9e7dcc0cf6f2b2b5599c
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
@@ -49,11 +49,11 @@ fn face_open(wide : Bool, waits : Bool, decode_ms : Double, mode : String, page 
       _ => done(Some(other))
     }
   })
-  let src : sfbase::Source = { let __mbt_su_b_19883 = sffixture::round_trip_again(sffixture::fixture(mode), 0.0); let __mbt_su_f_19884 : () -> Bool = fn() { true }; let __mbt_su_f_19885 : () -> Bool = fn() { true }; let __mbt_su_f_19886 : (String, Int) -> String = fn(url, stint) {
+  let src : sfbase::Source = { let __mbt_su_b_19887 = sffixture::round_trip_again(sffixture::fixture(mode), 0.0); let __mbt_su_f_19888 : () -> Bool = fn() { true }; let __mbt_su_f_19889 : () -> Bool = fn() { true }; let __mbt_su_f_19890 : (String, Int) -> String = fn(url, stint) {
     let key = (faces.shown)(url, stint)
     sfbase::picture_gated(key)
     key
-  }; let __mbt_su_f_19887 : (String) -> Bool = fn(url) { waits && (faces.waits)(url) }; sfbase::Source::{ ..__mbt_su_b_19883, reads_ahead: __mbt_su_f_19884, gates_opens: __mbt_su_f_19885, picture: __mbt_su_f_19886, picture_waits: __mbt_su_f_19887 } }
+  }; let __mbt_su_f_19891 : (String) -> Bool = fn(url) { waits && (faces.waits)(url) }; sfbase::Source::{ ..__mbt_su_b_19887, reads_ahead: __mbt_su_f_19888, gates_opens: __mbt_su_f_19889, picture: __mbt_su_f_19890, picture_waits: __mbt_su_f_19891 } }
   let (w, h) = if wide { (1280.0, 800.0) } else { (390.0, 844.0) }
   let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=w, h=h, loc="src/sfapp/page_pictures_wbtest.mbt:61:11-61:78@stillfail")
   t.decode_bytes_after(bytes, decode_ms)
@@ -117,5 +117,5 @@ test "a chat opened whose person's face the device holds but decodes 50 ms late:
       _ => faults.push("\{at}, not on the device: its words first drawn at \{mbt_compat::mbt_debug_render(match (words) { Some(__mbt_dbg_o_0) => mbt_compat::mbt_debug_some(mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_o_0))), None => mbt_compat::mbt_debug_none() })} (\{mbt_compat::mbt_debug_render(match (unheld) { Some(__mbt_dbg_o_0) => mbt_compat::mbt_debug_some(mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_o_0))), None => mbt_compat::mbt_debug_none() })} not waited for), the face at \{mbt_compat::mbt_debug_render(match (face) { Some(__mbt_dbg_o_0) => mbt_compat::mbt_debug_some(mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_o_0))), None => mbt_compat::mbt_debug_none() })}")
     }
   }
-  { let __mbt_aa_19888 = faults; if !(__mbt_aa_19888 == []) { panic("assert_eq failed at page_pictures_wbtest.mbt:131") } }
+  { let __mbt_aa_19892 = faults; if !(__mbt_aa_19892 == []) { panic("assert_eq failed at page_pictures_wbtest.mbt:131") } }
 }

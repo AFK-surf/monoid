@@ -2,7 +2,7 @@
 // source: held_order_wbtest.mbt
 // target: native
 // mbt2pion_commit: fec22e3e48e3077962e8613abb1db89de37c5acf
-// toolchain_lock: e326f72671daf5c7064c3b42fbb3caad768fcf3b8bd6a3fe197ec95713603657
+// toolchain_lock: 11b5cc63a05cfa8598f433beca8668d9be9e8e18b845811568c30c40ee447060
 // source_commit: f76cc3ed7f9c65321b85d57be777a3cfddb9205f
 // api_map_sha256: 5353ca3b09bc2d76765310b5aa04e253d1d8a1c44dfc9e7dcc0cf6f2b2b5599c
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
@@ -56,15 +56,15 @@ test "a chat the viewer writes in goes ahead at once, though a pointer rests on 
   ignore(sfbase::held_order(key, first.days, false))
   // someone else's news while the pointer rests on the list: the rows keep their places
   let news = held_rows([held_row("b", 6, false), held_row("a", 3, false)])
-  { let __mbt_aa_14464 = !sfbase::viewer_moved(key, news.days); if !(__mbt_aa_14464) { panic("assertion failed at held_order_wbtest.mbt:46: expected true") } }
-  { let __mbt_aa_14465 = held_ids(sfbase::held_order(key, news.days, true)); let __mbt_aa_14466 = ["a", "b"]; if !(__mbt_aa_14465 == __mbt_aa_14466) { panic("assert_eq failed at held_order_wbtest.mbt:47") } }
+  { let __mbt_aa_14468 = !sfbase::viewer_moved(key, news.days); if !(__mbt_aa_14468) { panic("assertion failed at held_order_wbtest.mbt:46: expected true") } }
+  { let __mbt_aa_14469 = held_ids(sfbase::held_order(key, news.days, true)); let __mbt_aa_14470 = ["a", "b"]; if !(__mbt_aa_14469 == __mbt_aa_14470) { panic("assert_eq failed at held_order_wbtest.mbt:47") } }
   // the viewer writes in b (its pointer still resting there, typing): b goes ahead
   let wrote = held_rows([held_row("b", 7, true), held_row("a", 3, false)])
-  { let __mbt_aa_14467 = sfbase::viewer_moved(key, wrote.days); if !(__mbt_aa_14467) { panic("assertion failed at held_order_wbtest.mbt:50: expected true") } }
+  { let __mbt_aa_14471 = sfbase::viewer_moved(key, wrote.days); if !(__mbt_aa_14471) { panic("assertion failed at held_order_wbtest.mbt:50: expected true") } }
   // nothing come since: not again
   let shown = sfbase::held_order(key, wrote.days, !sfbase::viewer_moved(key, wrote.days))
-  { let __mbt_aa_14468 = held_ids(shown); let __mbt_aa_14469 = ["b", "a"]; if !(__mbt_aa_14468 == __mbt_aa_14469) { panic("assert_eq failed at held_order_wbtest.mbt:53") } }
-  { let __mbt_aa_14470 = !sfbase::viewer_moved(key, wrote.days); if !(__mbt_aa_14470) { panic("assertion failed at held_order_wbtest.mbt:54: expected true") } }
+  { let __mbt_aa_14472 = held_ids(shown); let __mbt_aa_14473 = ["b", "a"]; if !(__mbt_aa_14472 == __mbt_aa_14473) { panic("assert_eq failed at held_order_wbtest.mbt:53") } }
+  { let __mbt_aa_14474 = !sfbase::viewer_moved(key, wrote.days); if !(__mbt_aa_14474) { panic("assertion failed at held_order_wbtest.mbt:54: expected true") } }
 }
 
 ///|
@@ -73,18 +73,18 @@ test "a held list's order is the very same while nothing comes, made again only 
   let key = "held/test"
   let first = held_view(["a", "b"])
   let shown = sfbase::held_order(key, first.days, false)
-  { let __mbt_aa_14471 = physical_equal(shown, first.days); if !(__mbt_aa_14471) { panic("assertion failed at held_order_wbtest.mbt:63: expected true") } }
+  { let __mbt_aa_14475 = physical_equal(shown, first.days); if !(__mbt_aa_14475) { panic("assertion failed at held_order_wbtest.mbt:63: expected true") } }
   // held, nothing new: the order shown, not made again
-  { let __mbt_aa_14472 = !sfbase::days_new(key, first.days); if !(__mbt_aa_14472) { panic("assertion failed at held_order_wbtest.mbt:65: expected true") } }
-  { let __mbt_aa_14473 = physical_equal(sfbase::held_order(key, first.days, true), shown); if !(__mbt_aa_14473) { panic("assertion failed at held_order_wbtest.mbt:66: expected true") } }
+  { let __mbt_aa_14476 = !sfbase::days_new(key, first.days); if !(__mbt_aa_14476) { panic("assertion failed at held_order_wbtest.mbt:65: expected true") } }
+  { let __mbt_aa_14477 = physical_equal(sfbase::held_order(key, first.days, true), shown); if !(__mbt_aa_14477) { panic("assertion failed at held_order_wbtest.mbt:66: expected true") } }
   // a new version while held: its rows keep their places, the new one comes where it would be
   let next = held_view(["c", "b", "a"])
-  { let __mbt_aa_14474 = sfbase::days_new(key, next.days); if !(__mbt_aa_14474) { panic("assertion failed at held_order_wbtest.mbt:69: expected true") } }
+  { let __mbt_aa_14478 = sfbase::days_new(key, next.days); if !(__mbt_aa_14478) { panic("assertion failed at held_order_wbtest.mbt:69: expected true") } }
   let held = sfbase::held_order(key, next.days, true)
-  { let __mbt_aa_14475 = held_ids(held); let __mbt_aa_14476 = ["c", "a", "b"]; if !(__mbt_aa_14475 == __mbt_aa_14476) { panic("assert_eq failed at held_order_wbtest.mbt:71") } }
+  { let __mbt_aa_14479 = held_ids(held); let __mbt_aa_14480 = ["c", "a", "b"]; if !(__mbt_aa_14479 == __mbt_aa_14480) { panic("assert_eq failed at held_order_wbtest.mbt:71") } }
   // and held on, nothing more come: that very order
-  { let __mbt_aa_14477 = !sfbase::days_new(key, next.days); if !(__mbt_aa_14477) { panic("assertion failed at held_order_wbtest.mbt:73: expected true") } }
-  { let __mbt_aa_14478 = physical_equal(sfbase::held_order(key, next.days, true), held); if !(__mbt_aa_14478) { panic("assertion failed at held_order_wbtest.mbt:74: expected true") } }
+  { let __mbt_aa_14481 = !sfbase::days_new(key, next.days); if !(__mbt_aa_14481) { panic("assertion failed at held_order_wbtest.mbt:73: expected true") } }
+  { let __mbt_aa_14482 = physical_equal(sfbase::held_order(key, next.days, true), held); if !(__mbt_aa_14482) { panic("assertion failed at held_order_wbtest.mbt:74: expected true") } }
   // let go: as the core has it
-  { let __mbt_aa_14479 = physical_equal(sfbase::held_order(key, next.days, false), next.days); if !(__mbt_aa_14479) { panic("assertion failed at held_order_wbtest.mbt:76: expected true") } }
+  { let __mbt_aa_14483 = physical_equal(sfbase::held_order(key, next.days, false), next.days); if !(__mbt_aa_14483) { panic("assertion failed at held_order_wbtest.mbt:76: expected true") } }
 }

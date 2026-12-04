@@ -2,7 +2,7 @@
 // source: fixture_open.mbt
 // target: native
 // mbt2pion_commit: fec22e3e48e3077962e8613abb1db89de37c5acf
-// toolchain_lock: e326f72671daf5c7064c3b42fbb3caad768fcf3b8bd6a3fe197ec95713603657
+// toolchain_lock: 11b5cc63a05cfa8598f433beca8668d9be9e8e18b845811568c30c40ee447060
 // source_commit: f76cc3ed7f9c65321b85d57be777a3cfddb9205f
 // api_map_sha256: 5353ca3b09bc2d76765310b5aa04e253d1d8a1c44dfc9e7dcc0cf6f2b2b5599c
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
@@ -592,7 +592,7 @@ pub fn fixture_json(json : String) -> sfbase::Source {
   let calls = settings::items(Some(screen), "calls")
   let fallback = settings::flag(Some(screen), "fallback")
   let base = sffixture::fixture("")
-  let src : sfbase::Source = { let __mbt_su_b_14159 : sfbase::Source = base; sfbase::Source::{ topic_read: fn(name, params) {
+  let src : sfbase::Source = { let __mbt_su_b_14163 : sfbase::Source = base; sfbase::Source::{ topic_read: fn(name, params) {
     let key : mbt_compat::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("topic", mbt_compat::MbtJson::String(name))])
     { let __mbt_mit_575 = mbt_compat::ordered_map_iter_lazy(params); while true { match (__mbt_mit_575.next)() { Some((k, v)) => {
       key.set(k, v)
@@ -602,7 +602,7 @@ pub fn fixture_json(json : String) -> sfbase::Source {
       Some((_, v)) => sfbase::Topic::{ value: Some(v), error: Option::None, version: 1 }
       None => if fallback { (base.topic_read)(name, params) } else { sfbase::Topic::{ value: Option::None, error: Option::None, version: 0 } }
     }
-  }, topic_key: __mbt_su_b_14159.topic_key, topic_keyed: __mbt_su_b_14159.topic_keyed, topic_scope: __mbt_su_b_14159.topic_scope, topic_alive: __mbt_su_b_14159.topic_alive, topic_lease_own: __mbt_su_b_14159.topic_lease_own, waits: __mbt_su_b_14159.waits, generation: __mbt_su_b_14159.generation, call: fn(name, params, done) {
+  }, topic_key: __mbt_su_b_14163.topic_key, topic_keyed: __mbt_su_b_14163.topic_keyed, topic_scope: __mbt_su_b_14163.topic_scope, topic_alive: __mbt_su_b_14163.topic_alive, topic_lease_own: __mbt_su_b_14163.topic_lease_own, waits: __mbt_su_b_14163.waits, generation: __mbt_su_b_14163.generation, call: fn(name, params, done) {
     let said = match
     mbt_compat::arr_iter(calls).find_first(fn(c) { settings::text(Some(c), "call") == name && settings::field(Some(c), "params") == Some(params) }) {
       Some(c) => Some(c)
@@ -614,30 +614,30 @@ pub fn fixture_json(json : String) -> sfbase::Source {
         // here at once
         let rt = ui::runtime()
         let ticket = rt.outside_start("core: " + name)
-        let __mbt_defer_fn_14160 = fn() -> Unit {
+        let __mbt_defer_fn_14164 = fn() -> Unit {
           rt.outside_end(ticket)
           ()
         }
 
-        let __mbt_defer_res_14161 = done(Ok(settings::field(Some(c), "ok").unwrap_or(mbt_compat::MbtJson::Null)))
-        __mbt_defer_fn_14160()
-        __mbt_defer_res_14161
+        let __mbt_defer_res_14165 = done(Ok(settings::field(Some(c), "ok").unwrap_or(mbt_compat::MbtJson::Null)))
+        __mbt_defer_fn_14164()
+        __mbt_defer_res_14165
       }
       None if fallback => (base.call)(name, params, done)
       None => {
         let rt = ui::runtime()
         let ticket = rt.outside_start("core: " + name)
-        let __mbt_defer_fn_14162 = fn() -> Unit {
+        let __mbt_defer_fn_14166 = fn() -> Unit {
           rt.outside_end(ticket)
           ()
         }
 
-        let __mbt_defer_res_14163 = done(Err(mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("code", mbt_compat::MbtJson::String("unknown_call")), ("message", mbt_compat::MbtJson::String("the screen's JSON has no " + name))]))))
-        __mbt_defer_fn_14162()
-        __mbt_defer_res_14163
+        let __mbt_defer_res_14167 = done(Err(mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("code", mbt_compat::MbtJson::String("unknown_call")), ("message", mbt_compat::MbtJson::String("the screen's JSON has no " + name))]))))
+        __mbt_defer_fn_14166()
+        __mbt_defer_res_14167
       }
     }
-  }, call_bytes: __mbt_su_b_14159.call_bytes, read_bytes: __mbt_su_b_14159.read_bytes, read_going: __mbt_su_b_14159.read_going, stream: __mbt_su_b_14159.stream, cancel: __mbt_su_b_14159.cancel, sign_in: __mbt_su_b_14159.sign_in, signing_in: __mbt_su_b_14159.signing_in, sign_in_step: __mbt_su_b_14159.sign_in_step, picture: __mbt_su_b_14159.picture, picture_waits: __mbt_su_b_14159.picture_waits, fatal: __mbt_su_b_14159.fatal, file: __mbt_su_b_14159.file, poster: __mbt_su_b_14159.poster, draft_picture: __mbt_su_b_14159.draft_picture, images: __mbt_su_b_14159.images, now: __mbt_su_b_14159.now, leave: __mbt_su_b_14159.leave, release: __mbt_su_b_14159.release, refresh: __mbt_su_b_14159.refresh, read_only: __mbt_su_b_14159.read_only, reads_ahead: __mbt_su_b_14159.reads_ahead, asks_devices: __mbt_su_b_14159.asks_devices, asks_outline: __mbt_su_b_14159.asks_outline, switches_ahead: __mbt_su_b_14159.switches_ahead, asks_station_updates: __mbt_su_b_14159.asks_station_updates, asks_station_move: __mbt_su_b_14159.asks_station_move, asks_station_workspaces: __mbt_su_b_14159.asks_station_workspaces, asks_terminals: __mbt_su_b_14159.asks_terminals, asks_agent_rates: __mbt_su_b_14159.asks_agent_rates, swr_views: __mbt_su_b_14159.swr_views, gates_opens: __mbt_su_b_14159.gates_opens } }
+  }, call_bytes: __mbt_su_b_14163.call_bytes, read_bytes: __mbt_su_b_14163.read_bytes, read_going: __mbt_su_b_14163.read_going, stream: __mbt_su_b_14163.stream, cancel: __mbt_su_b_14163.cancel, sign_in: __mbt_su_b_14163.sign_in, signing_in: __mbt_su_b_14163.signing_in, sign_in_step: __mbt_su_b_14163.sign_in_step, picture: __mbt_su_b_14163.picture, picture_waits: __mbt_su_b_14163.picture_waits, fatal: __mbt_su_b_14163.fatal, file: __mbt_su_b_14163.file, poster: __mbt_su_b_14163.poster, draft_picture: __mbt_su_b_14163.draft_picture, images: __mbt_su_b_14163.images, now: __mbt_su_b_14163.now, leave: __mbt_su_b_14163.leave, release: __mbt_su_b_14163.release, refresh: __mbt_su_b_14163.refresh, read_only: __mbt_su_b_14163.read_only, reads_ahead: __mbt_su_b_14163.reads_ahead, asks_devices: __mbt_su_b_14163.asks_devices, asks_outline: __mbt_su_b_14163.asks_outline, switches_ahead: __mbt_su_b_14163.switches_ahead, asks_station_updates: __mbt_su_b_14163.asks_station_updates, asks_station_move: __mbt_su_b_14163.asks_station_move, asks_station_workspaces: __mbt_su_b_14163.asks_station_workspaces, asks_terminals: __mbt_su_b_14163.asks_terminals, asks_agent_rates: __mbt_su_b_14163.asks_agent_rates, swr_views: __mbt_su_b_14163.swr_views, gates_opens: __mbt_su_b_14163.gates_opens } }
   for p in settings::items(Some(screen), "open") {
     let station = settings::text(Some(p), "station")
     let session = settings::text(Some(p), "session")

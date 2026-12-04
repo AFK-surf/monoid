@@ -372,7 +372,7 @@ async function sessionMade(hub: Hub, key: string, client: string | null, options
     runtimeSessionId: null,
     token: newToken(),
     createdAt: now,
-    toldNotes: latestNote({ projectsOn: hub.deps.projectsOn?.() ?? false }),
+    toldNotes: latestNote({ projectsOn: hub.deps.projectsOn?.() ?? true }),
     lastActiveAt: now,
     ws: options.ws ?? null,
   });
@@ -1707,7 +1707,7 @@ async function continueFound(hub: Hub, roots: Roots, found: MachineSession, crea
       runtimeSessionId: found.id,
       token: newToken(),
       createdAt: now,
-      toldNotes: latestNote({ projectsOn: hub.deps.projectsOn?.() ?? false }),
+      toldNotes: latestNote({ projectsOn: hub.deps.projectsOn?.() ?? true }),
       lastActiveAt: now,
       ...(ws !== null ? { ws } : {}),
     });

@@ -522,11 +522,6 @@ fn handle_member_duplex_open(
         return
       }
       let term_id = host_mesh::terminal_id_from_path(open.path).unwrap_or("new")
-      let offered = host_sessions::terminal_offered(w, data, app)
-      if term_id == "new" && !offered {
-        open.reply_error(w, 404, "no route: terminals are opened on stations updated on the test channel alone")
-        return
-      }
       let viewer_name = if open.viewer.name != "" { open.viewer.name } else { open.viewer.email }
       let term_viewer = host_connects::TerminalViewer::{
         name: viewer_name,
@@ -549,7 +544,7 @@ fn handle_member_duplex_open(
             resolve_session_chat_dir(chat_data, cid)
           }
           let _ = (move c_handle).serve_terminal_view(
-            w, app_fd, term_id, term_viewer, pty_cmd, cancel, 30000, offered=offered, initial_bytes=move initial, chat_dir=resolve_chat_dir,
+            w, app_fd, term_id, term_viewer, pty_cmd, cancel, 30000, offered=true, initial_bytes=move initial, chat_dir=resolve_chat_dir,
           )
           tcp_close(w, app_fd)
         })

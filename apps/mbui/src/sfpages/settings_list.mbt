@@ -203,7 +203,7 @@ fn settings_parts_of(core : Core, here : @settings.Here, bars~ : Bool, kept~ : S
   // how its agents work
   let work_rows : Array[SettingsRow] = []
   let has_projects = match stations {
-    Some(a) => a.iter().any(fn(x) { @settings.station_feature(Some(x), "projects") })
+    Some(a) => a.iter().any(fn(x) { @settings.station_capability(Some(x), "projects") })
     None => false
   }
   if has_projects {

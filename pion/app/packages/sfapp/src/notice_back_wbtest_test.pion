@@ -2,7 +2,7 @@
 // source: notice_back_wbtest.mbt
 // target: native
 // mbt2pion_commit: fec22e3e48e3077962e8613abb1db89de37c5acf
-// toolchain_lock: e326f72671daf5c7064c3b42fbb3caad768fcf3b8bd6a3fe197ec95713603657
+// toolchain_lock: 11b5cc63a05cfa8598f433beca8668d9be9e8e18b845811568c30c40ee447060
 // source_commit: f76cc3ed7f9c65321b85d57be777a3cfddb9205f
 // api_map_sha256: 5353ca3b09bc2d76765310b5aa04e253d1d8a1c44dfc9e7dcc0cf6f2b2b5599c
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
@@ -30,20 +30,20 @@ fn notice_back_case(w : Double, h : Double, opens : String, async_parse? : Bool,
   let base = sffixture::fixture("home")
   let chat_sig : signals::Signal[sfbase::Topic] = signals::signal(sfbase::Topic::{ value: Option::None, error: Option::None, version: 1 })
   let pending_parse : mbt_compat::Ref[Option[() -> Unit]] = mbt_compat::ref_new(Option::None)
-  let src : sfbase::Source = { let __mbt_su_b_18317 : sfbase::Source = base; sfbase::Source::{ topic_read: fn(name, params) {
+  let src : sfbase::Source = { let __mbt_su_b_18321 : sfbase::Source = base; sfbase::Source::{ topic_read: fn(name, params) {
     if delay_chat && name == "chat" && settings::text(Some(mbt_compat::MbtJson::Object(params)), "session") == "s-c2" {
       chat_sig.get()
     } else {
       base.topic(name, params).get().snapshot()
     }
-  }, topic_key: __mbt_su_b_18317.topic_key, topic_keyed: __mbt_su_b_18317.topic_keyed, topic_scope: __mbt_su_b_18317.topic_scope, topic_alive: __mbt_su_b_18317.topic_alive, topic_lease_own: __mbt_su_b_18317.topic_lease_own, waits: __mbt_su_b_18317.waits, generation: __mbt_su_b_18317.generation, call: fn(name, params, done) {
+  }, topic_key: __mbt_su_b_18321.topic_key, topic_keyed: __mbt_su_b_18321.topic_keyed, topic_scope: __mbt_su_b_18321.topic_scope, topic_alive: __mbt_su_b_18321.topic_alive, topic_lease_own: __mbt_su_b_18321.topic_lease_own, waits: __mbt_su_b_18321.waits, generation: __mbt_su_b_18321.generation, call: fn(name, params, done) {
     if async_parse && name == "link.parse" {
       let url = settings::text(Some(params), "url")
       pending_parse.v = Some(fn() { done(Ok(sffixture::fixture_link_parse(url))) })
     } else {
       (base.call)(name, params, done)
     }
-  }, call_bytes: __mbt_su_b_18317.call_bytes, read_bytes: __mbt_su_b_18317.read_bytes, read_going: __mbt_su_b_18317.read_going, stream: __mbt_su_b_18317.stream, cancel: __mbt_su_b_18317.cancel, sign_in: __mbt_su_b_18317.sign_in, signing_in: __mbt_su_b_18317.signing_in, sign_in_step: __mbt_su_b_18317.sign_in_step, picture: __mbt_su_b_18317.picture, picture_waits: __mbt_su_b_18317.picture_waits, fatal: __mbt_su_b_18317.fatal, file: __mbt_su_b_18317.file, poster: __mbt_su_b_18317.poster, draft_picture: __mbt_su_b_18317.draft_picture, images: __mbt_su_b_18317.images, now: __mbt_su_b_18317.now, leave: __mbt_su_b_18317.leave, release: __mbt_su_b_18317.release, refresh: __mbt_su_b_18317.refresh, read_only: __mbt_su_b_18317.read_only, reads_ahead: __mbt_su_b_18317.reads_ahead, asks_devices: __mbt_su_b_18317.asks_devices, asks_outline: __mbt_su_b_18317.asks_outline, switches_ahead: __mbt_su_b_18317.switches_ahead, asks_station_updates: __mbt_su_b_18317.asks_station_updates, asks_station_move: __mbt_su_b_18317.asks_station_move, asks_station_workspaces: __mbt_su_b_18317.asks_station_workspaces, asks_terminals: __mbt_su_b_18317.asks_terminals, asks_agent_rates: __mbt_su_b_18317.asks_agent_rates, swr_views: __mbt_su_b_18317.swr_views, gates_opens: __mbt_su_b_18317.gates_opens } }
+  }, call_bytes: __mbt_su_b_18321.call_bytes, read_bytes: __mbt_su_b_18321.read_bytes, read_going: __mbt_su_b_18321.read_going, stream: __mbt_su_b_18321.stream, cancel: __mbt_su_b_18321.cancel, sign_in: __mbt_su_b_18321.sign_in, signing_in: __mbt_su_b_18321.signing_in, sign_in_step: __mbt_su_b_18321.sign_in_step, picture: __mbt_su_b_18321.picture, picture_waits: __mbt_su_b_18321.picture_waits, fatal: __mbt_su_b_18321.fatal, file: __mbt_su_b_18321.file, poster: __mbt_su_b_18321.poster, draft_picture: __mbt_su_b_18321.draft_picture, images: __mbt_su_b_18321.images, now: __mbt_su_b_18321.now, leave: __mbt_su_b_18321.leave, release: __mbt_su_b_18321.release, refresh: __mbt_su_b_18321.refresh, read_only: __mbt_su_b_18321.read_only, reads_ahead: __mbt_su_b_18321.reads_ahead, asks_devices: __mbt_su_b_18321.asks_devices, asks_outline: __mbt_su_b_18321.asks_outline, switches_ahead: __mbt_su_b_18321.switches_ahead, asks_station_updates: __mbt_su_b_18321.asks_station_updates, asks_station_move: __mbt_su_b_18321.asks_station_move, asks_station_workspaces: __mbt_su_b_18321.asks_station_workspaces, asks_terminals: __mbt_su_b_18321.asks_terminals, asks_agent_rates: __mbt_su_b_18321.asks_agent_rates, swr_views: __mbt_su_b_18321.swr_views, gates_opens: __mbt_su_b_18321.gates_opens } }
   let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=w, h=h, platform=2, loc="src/sfapp/notice_back_wbtest.mbt:35:11-35:90@stillfail")
   t.run_for(ui::move_most_ms)
   setup(t)
@@ -60,7 +60,7 @@ fn notice_back_case(w : Double, h : Double, opens : String, async_parse? : Bool,
       t.draw()
     }
     (t, chat_sig)
-  } else { { let __mbt_aa_18318 = "notice not tapped"; panic("abort: fail at notice_back_wbtest.mbt:39: " + __mbt_aa_18318) } }
+  } else { { let __mbt_aa_18322 = "notice not tapped"; panic("abort: fail at notice_back_wbtest.mbt:39: " + __mbt_aa_18322) } }
 }
 
 ///|
@@ -91,14 +91,14 @@ test "foldable tape: notifications bring their page over from the sidebar and ta
     for c in cases {
       let (name, opens, async_parse, setup, back_pane, back_still_takes) = c
       let (t, _) = notice_back_case(w, 749.0, opens, async_parse=async_parse, setup=setup)
-      { let __mbt_aa_18319 = t.takes_back(); let __mbt_aa_18320 : String = "\{mbt_compat::double_to_string(w)} \{name}: takes back immediately"; if !(__mbt_aa_18319) { panic("assertion failed at notice_back_wbtest.mbt:80: " + __mbt_aa_18320) } }
+      { let __mbt_aa_18323 = t.takes_back(); let __mbt_aa_18324 : String = "\{mbt_compat::double_to_string(w)} \{name}: takes back immediately"; if !(__mbt_aa_18323) { panic("assertion failed at notice_back_wbtest.mbt:80: " + __mbt_aa_18324) } }
       t.run_for(ui::move_most_ms)
-      { let __mbt_aa_18321 = sfdesk::wide.tape_at.get(); let __mbt_aa_18322 = sfdesk::TapePane::Page; let __mbt_aa_18323 : String = "\{mbt_compat::double_to_string(w)} \{name}: page brought over"; if !(__mbt_aa_18321 == __mbt_aa_18322) { panic("assert_eq failed at notice_back_wbtest.mbt:82" + ": " + __mbt_aa_18323) } }
-      { let __mbt_aa_18324 = t.takes_back(); let __mbt_aa_18325 : String = "\{mbt_compat::double_to_string(w)} \{name}: takes back settled"; if !(__mbt_aa_18324) { panic("assertion failed at notice_back_wbtest.mbt:83: " + __mbt_aa_18325) } }
+      { let __mbt_aa_18325 = sfdesk::wide.tape_at.get(); let __mbt_aa_18326 = sfdesk::TapePane::Page; let __mbt_aa_18327 : String = "\{mbt_compat::double_to_string(w)} \{name}: page brought over"; if !(__mbt_aa_18325 == __mbt_aa_18326) { panic("assert_eq failed at notice_back_wbtest.mbt:82" + ": " + __mbt_aa_18327) } }
+      { let __mbt_aa_18328 = t.takes_back(); let __mbt_aa_18329 : String = "\{mbt_compat::double_to_string(w)} \{name}: takes back settled"; if !(__mbt_aa_18328) { panic("assertion failed at notice_back_wbtest.mbt:83: " + __mbt_aa_18329) } }
       t.back()
       t.run_for(ui::move_most_ms)
-      { let __mbt_aa_18326 = sfdesk::wide.tape_at.get(); let __mbt_aa_18327 = back_pane; let __mbt_aa_18328 : String = "\{mbt_compat::double_to_string(w)} \{name}: back to sidebar"; if !(__mbt_aa_18326 == __mbt_aa_18327) { panic("assert_eq failed at notice_back_wbtest.mbt:86" + ": " + __mbt_aa_18328) } }
-      { let __mbt_aa_18329 = t.takes_back(); let __mbt_aa_18330 = back_still_takes; let __mbt_aa_18331 : String = "\{mbt_compat::double_to_string(w)} \{name}: takes back after returning"; if !(__mbt_aa_18329 == __mbt_aa_18330) { panic("assert_eq failed at notice_back_wbtest.mbt:87" + ": " + __mbt_aa_18331) } }
+      { let __mbt_aa_18330 = sfdesk::wide.tape_at.get(); let __mbt_aa_18331 = back_pane; let __mbt_aa_18332 : String = "\{mbt_compat::double_to_string(w)} \{name}: back to sidebar"; if !(__mbt_aa_18330 == __mbt_aa_18331) { panic("assert_eq failed at notice_back_wbtest.mbt:86" + ": " + __mbt_aa_18332) } }
+      { let __mbt_aa_18333 = t.takes_back(); let __mbt_aa_18334 = back_still_takes; let __mbt_aa_18335 : String = "\{mbt_compat::double_to_string(w)} \{name}: takes back after returning"; if !(__mbt_aa_18333 == __mbt_aa_18334) { panic("assert_eq failed at notice_back_wbtest.mbt:87" + ": " + __mbt_aa_18335) } }
     }
   }
 }
@@ -106,26 +106,26 @@ test "foldable tape: notifications bring their page over from the sidebar and ta
 ///|
 test "foldable tape: back pressed while a notified chat is still loading cancels the bring instead of exiting" {
   let (t, chat_sig) = notice_back_case(826.0, 749.0, "/o/ws1/st1/s-c2\n2", delay_chat=true)
-  { let __mbt_aa_18332 = sfdesk::wide.tape_at.get(); let __mbt_aa_18333 = sfdesk::TapePane::Side; if !(__mbt_aa_18332 == __mbt_aa_18333) { panic("assert_eq failed at notice_back_wbtest.mbt:95") } }
-  { let __mbt_aa_18334 = sfdesk::wide.tape_ask.get(); let __mbt_aa_18335 = Option::Some(sfdesk::TapePane::Page); if !(__mbt_aa_18334 == __mbt_aa_18335) { panic("assert_eq failed at notice_back_wbtest.mbt:96") } }
-  { let __mbt_aa_18336 = t.takes_back(); let __mbt_aa_18337 : String = "takes back while waiting to bring page"; if !(__mbt_aa_18336) { panic("assertion failed at notice_back_wbtest.mbt:97: " + __mbt_aa_18337) } }
+  { let __mbt_aa_18336 = sfdesk::wide.tape_at.get(); let __mbt_aa_18337 = sfdesk::TapePane::Side; if !(__mbt_aa_18336 == __mbt_aa_18337) { panic("assert_eq failed at notice_back_wbtest.mbt:95") } }
+  { let __mbt_aa_18338 = sfdesk::wide.tape_ask.get(); let __mbt_aa_18339 = Option::Some(sfdesk::TapePane::Page); if !(__mbt_aa_18338 == __mbt_aa_18339) { panic("assert_eq failed at notice_back_wbtest.mbt:96") } }
+  { let __mbt_aa_18340 = t.takes_back(); let __mbt_aa_18341 : String = "takes back while waiting to bring page"; if !(__mbt_aa_18340) { panic("assertion failed at notice_back_wbtest.mbt:97: " + __mbt_aa_18341) } }
   t.back()
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_18338 = sfdesk::wide.tape_at.get(); let __mbt_aa_18339 = sfdesk::TapePane::Side; if !(__mbt_aa_18338 == __mbt_aa_18339) { panic("assert_eq failed at notice_back_wbtest.mbt:100") } }
-  { let __mbt_aa_18340 = sfdesk::wide.tape_ask.get(); if !(__mbt_aa_18340 == Option::None) { panic("assert_eq failed at notice_back_wbtest.mbt:101") } }
-  { let __mbt_aa_18341 = t.takes_back(); if __mbt_aa_18341 { panic("assertion failed at notice_back_wbtest.mbt:102: expected false") } }
+  { let __mbt_aa_18342 = sfdesk::wide.tape_at.get(); let __mbt_aa_18343 = sfdesk::TapePane::Side; if !(__mbt_aa_18342 == __mbt_aa_18343) { panic("assert_eq failed at notice_back_wbtest.mbt:100") } }
+  { let __mbt_aa_18344 = sfdesk::wide.tape_ask.get(); if !(__mbt_aa_18344 == Option::None) { panic("assert_eq failed at notice_back_wbtest.mbt:101") } }
+  { let __mbt_aa_18345 = t.takes_back(); if __mbt_aa_18345 { panic("assertion failed at notice_back_wbtest.mbt:102: expected false") } }
   // now let a second notice load its chat, wait for Page to arrive, and back returns to Side
   chat_sig.set(sffixture::fixture("home").topic("chat", ({ let __mbt_pairs_104_46 : Array[(String, mbt_compat::MbtJson)] = [("station", mbt_compat::MbtJson::String("ws1/st1")), ("session", mbt_compat::MbtJson::String("s-c2"))]; mbt_compat::ordered_map_from_array(__mbt_pairs_104_46) })).get().snapshot())
   ui::notice_show(channel="消息", tag="back2", title="通知", body="再打开", opens="/o/ws1/st1/s-c2\n2")
-  { let __mbt_aa_18342 = t.tap_notice("再打开"); if !(__mbt_aa_18342) { panic("assertion failed at notice_back_wbtest.mbt:106: expected true") } }
+  { let __mbt_aa_18346 = t.tap_notice("再打开"); if !(__mbt_aa_18346) { panic("assertion failed at notice_back_wbtest.mbt:106: expected true") } }
   t.draw()
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_18343 = sfdesk::wide.tape_at.get(); let __mbt_aa_18344 = sfdesk::TapePane::Page; if !(__mbt_aa_18343 == __mbt_aa_18344) { panic("assert_eq failed at notice_back_wbtest.mbt:109") } }
-  { let __mbt_aa_18345 = t.takes_back(); if !(__mbt_aa_18345) { panic("assertion failed at notice_back_wbtest.mbt:110: expected true") } }
+  { let __mbt_aa_18347 = sfdesk::wide.tape_at.get(); let __mbt_aa_18348 = sfdesk::TapePane::Page; if !(__mbt_aa_18347 == __mbt_aa_18348) { panic("assert_eq failed at notice_back_wbtest.mbt:109") } }
+  { let __mbt_aa_18349 = t.takes_back(); if !(__mbt_aa_18349) { panic("assertion failed at notice_back_wbtest.mbt:110: expected true") } }
   t.back()
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_18346 = sfdesk::wide.tape_at.get(); let __mbt_aa_18347 = sfdesk::TapePane::Side; if !(__mbt_aa_18346 == __mbt_aa_18347) { panic("assert_eq failed at notice_back_wbtest.mbt:113") } }
-  { let __mbt_aa_18348 = t.takes_back(); if __mbt_aa_18348 { panic("assertion failed at notice_back_wbtest.mbt:114: expected false") } }
+  { let __mbt_aa_18350 = sfdesk::wide.tape_at.get(); let __mbt_aa_18351 = sfdesk::TapePane::Side; if !(__mbt_aa_18350 == __mbt_aa_18351) { panic("assert_eq failed at notice_back_wbtest.mbt:113") } }
+  { let __mbt_aa_18352 = t.takes_back(); if __mbt_aa_18352 { panic("assertion failed at notice_back_wbtest.mbt:114: expected false") } }
 }
 
 ///|
@@ -136,8 +136,8 @@ test "foldable tape: choosing a chat from the sidebar itself still leaves the si
   t.run_for(ui::move_most_ms)
   t.tap_text("首页的列表改成按天分组")
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_18349 = sfdesk::wide.tape_at.get(); let __mbt_aa_18350 = sfdesk::TapePane::Side; if !(__mbt_aa_18349 == __mbt_aa_18350) { panic("assert_eq failed at notice_back_wbtest.mbt:125") } }
-  { let __mbt_aa_18351 = t.takes_back(); if __mbt_aa_18351 { panic("assertion failed at notice_back_wbtest.mbt:126: expected false") } }
+  { let __mbt_aa_18353 = sfdesk::wide.tape_at.get(); let __mbt_aa_18354 = sfdesk::TapePane::Side; if !(__mbt_aa_18353 == __mbt_aa_18354) { panic("assert_eq failed at notice_back_wbtest.mbt:125") } }
+  { let __mbt_aa_18355 = t.takes_back(); if __mbt_aa_18355 { panic("assertion failed at notice_back_wbtest.mbt:126: expected false") } }
 }
 
 ///|
@@ -155,13 +155,13 @@ test "phone: notifications open over Home and system back returns to Home withou
       t.draw()
       t.run_for(ui::move_most_ms)
     })
-    { let __mbt_aa_18352 = t.takes_back(); let __mbt_aa_18353 : String = opens; if !(__mbt_aa_18352) { panic("assertion failed at notice_back_wbtest.mbt:144: " + __mbt_aa_18353) } }
+    { let __mbt_aa_18356 = t.takes_back(); let __mbt_aa_18357 : String = opens; if !(__mbt_aa_18356) { panic("assertion failed at notice_back_wbtest.mbt:144: " + __mbt_aa_18357) } }
     t.run_for(ui::move_most_ms)
-    { let __mbt_aa_18354 = t.takes_back(); let __mbt_aa_18355 : String = opens; if !(__mbt_aa_18354) { panic("assertion failed at notice_back_wbtest.mbt:146: " + __mbt_aa_18355) } }
+    { let __mbt_aa_18358 = t.takes_back(); let __mbt_aa_18359 : String = opens; if !(__mbt_aa_18358) { panic("assertion failed at notice_back_wbtest.mbt:146: " + __mbt_aa_18359) } }
     t.back()
     t.run_for(ui::move_most_ms)
-    { let __mbt_aa_18356 = sfbase::app.nav.top() == .Home; let __mbt_aa_18357 : String = opens; if !(__mbt_aa_18356) { panic("assertion failed at notice_back_wbtest.mbt:149: " + __mbt_aa_18357) } }
-    { let __mbt_aa_18358 = t.takes_back(); let __mbt_aa_18359 : String = opens; if __mbt_aa_18358 { panic("assertion failed at notice_back_wbtest.mbt:150: " + __mbt_aa_18359) } }
+    { let __mbt_aa_18360 = sfbase::app.nav.top() == .Home; let __mbt_aa_18361 : String = opens; if !(__mbt_aa_18360) { panic("assertion failed at notice_back_wbtest.mbt:149: " + __mbt_aa_18361) } }
+    { let __mbt_aa_18362 = t.takes_back(); let __mbt_aa_18363 : String = opens; if __mbt_aa_18362 { panic("assertion failed at notice_back_wbtest.mbt:150: " + __mbt_aa_18363) } }
   }
 }
 
@@ -175,15 +175,15 @@ test "phone: cold start, overlays, and predictive back return to Home" {
     t.draw()
     t.run_for(ui::move_most_ms)
   })
-  { let __mbt_aa_18360 = t1.takes_back(); let __mbt_aa_18361 : String = "existing chat immediate"; if !(__mbt_aa_18360) { panic("assertion failed at notice_back_wbtest.mbt:164: " + __mbt_aa_18361) } }
+  { let __mbt_aa_18364 = t1.takes_back(); let __mbt_aa_18365 : String = "existing chat immediate"; if !(__mbt_aa_18364) { panic("assertion failed at notice_back_wbtest.mbt:164: " + __mbt_aa_18365) } }
   t1.run_for(ui::move_most_ms)
-  { let __mbt_aa_18362 = t1.takes_back(); let __mbt_aa_18363 : String = "existing chat settled"; if !(__mbt_aa_18362) { panic("assertion failed at notice_back_wbtest.mbt:166: " + __mbt_aa_18363) } }
+  { let __mbt_aa_18366 = t1.takes_back(); let __mbt_aa_18367 : String = "existing chat settled"; if !(__mbt_aa_18366) { panic("assertion failed at notice_back_wbtest.mbt:166: " + __mbt_aa_18367) } }
   t1.back_raw(0, 0.0, t1.time())
   t1.back_raw(1, 50.0, t1.time())
   t1.back_raw(2, 50.0, t1.time())
   t1.run_for(ui::move_most_ms)
-  { let __mbt_aa_18364 = sfbase::app.nav.top() == .Home; let __mbt_aa_18365 : String = "existing chat back -> Home"; if !(__mbt_aa_18364) { panic("assertion failed at notice_back_wbtest.mbt:171: " + __mbt_aa_18365) } }
-  { let __mbt_aa_18366 = t1.takes_back(); let __mbt_aa_18367 : String = "existing chat Home takes_back false"; if __mbt_aa_18366 { panic("assertion failed at notice_back_wbtest.mbt:172: " + __mbt_aa_18367) } }
+  { let __mbt_aa_18368 = sfbase::app.nav.top() == .Home; let __mbt_aa_18369 : String = "existing chat back -> Home"; if !(__mbt_aa_18368) { panic("assertion failed at notice_back_wbtest.mbt:171: " + __mbt_aa_18369) } }
+  { let __mbt_aa_18370 = t1.takes_back(); let __mbt_aa_18371 : String = "existing chat Home takes_back false"; if __mbt_aa_18370 { panic("assertion failed at notice_back_wbtest.mbt:172: " + __mbt_aa_18371) } }
 
   // Same chat -> notice -> predictive back
   let (t2, _) = notice_back_case(390.0, 844.0, "/o/ws1/st1/s-c2\n2", async_parse=true, setup=fn(t) {
@@ -193,63 +193,63 @@ test "phone: cold start, overlays, and predictive back return to Home" {
     t.draw()
     t.run_for(ui::move_most_ms)
   })
-  { let __mbt_aa_18368 = t2.takes_back(); let __mbt_aa_18369 : String = "same chat immediate"; if !(__mbt_aa_18368) { panic("assertion failed at notice_back_wbtest.mbt:182: " + __mbt_aa_18369) } }
+  { let __mbt_aa_18372 = t2.takes_back(); let __mbt_aa_18373 : String = "same chat immediate"; if !(__mbt_aa_18372) { panic("assertion failed at notice_back_wbtest.mbt:182: " + __mbt_aa_18373) } }
   t2.run_for(ui::move_most_ms)
-  { let __mbt_aa_18370 = t2.takes_back(); let __mbt_aa_18371 : String = "same chat settled"; if !(__mbt_aa_18370) { panic("assertion failed at notice_back_wbtest.mbt:184: " + __mbt_aa_18371) } }
+  { let __mbt_aa_18374 = t2.takes_back(); let __mbt_aa_18375 : String = "same chat settled"; if !(__mbt_aa_18374) { panic("assertion failed at notice_back_wbtest.mbt:184: " + __mbt_aa_18375) } }
   t2.back_raw(0, 0.0, t2.time())
   t2.back_raw(2, 50.0, t2.time())
   t2.run_for(ui::move_most_ms)
-  { let __mbt_aa_18372 = sfbase::app.nav.top() == .Home; let __mbt_aa_18373 : String = "same chat back -> Home"; if !(__mbt_aa_18372) { panic("assertion failed at notice_back_wbtest.mbt:188: " + __mbt_aa_18373) } }
+  { let __mbt_aa_18376 = sfbase::app.nav.top() == .Home; let __mbt_aa_18377 : String = "same chat back -> Home"; if !(__mbt_aa_18376) { panic("assertion failed at notice_back_wbtest.mbt:188: " + __mbt_aa_18377) } }
 
   // Delayed chat (still loading) on Small -> immediate back & after loaded
   let (t3, chat_sig) = notice_back_case(390.0, 844.0, "/o/ws1/st1/s-c2\n2", delay_chat=true, setup=fn(t) {
     t.check_looks(false)
   })
-  { let __mbt_aa_18374 = t3.takes_back(); let __mbt_aa_18375 : String = "delayed chat immediate"; if !(__mbt_aa_18374) { panic("assertion failed at notice_back_wbtest.mbt:194: " + __mbt_aa_18375) } }
+  { let __mbt_aa_18378 = t3.takes_back(); let __mbt_aa_18379 : String = "delayed chat immediate"; if !(__mbt_aa_18378) { panic("assertion failed at notice_back_wbtest.mbt:194: " + __mbt_aa_18379) } }
   chat_sig.set(sffixture::fixture("home").topic("chat", ({ let __mbt_pairs_195_46 : Array[(String, mbt_compat::MbtJson)] = [("station", mbt_compat::MbtJson::String("ws1/st1")), ("session", mbt_compat::MbtJson::String("s-c2"))]; mbt_compat::ordered_map_from_array(__mbt_pairs_195_46) })).get().snapshot())
   t3.run_for(ui::move_most_ms)
-  { let __mbt_aa_18376 = t3.takes_back(); let __mbt_aa_18377 : String = "delayed chat loaded"; if !(__mbt_aa_18376) { panic("assertion failed at notice_back_wbtest.mbt:197: " + __mbt_aa_18377) } }
+  { let __mbt_aa_18380 = t3.takes_back(); let __mbt_aa_18381 : String = "delayed chat loaded"; if !(__mbt_aa_18380) { panic("assertion failed at notice_back_wbtest.mbt:197: " + __mbt_aa_18381) } }
   t3.back()
   t3.run_for(ui::move_most_ms)
-  { let __mbt_aa_18378 = sfbase::app.nav.top() == .Home; let __mbt_aa_18379 : String = "delayed chat back -> Home"; if !(__mbt_aa_18378) { panic("assertion failed at notice_back_wbtest.mbt:200: " + __mbt_aa_18379) } }
+  { let __mbt_aa_18382 = sfbase::app.nav.top() == .Home; let __mbt_aa_18383 : String = "delayed chat back -> Home"; if !(__mbt_aa_18382) { panic("assertion failed at notice_back_wbtest.mbt:200: " + __mbt_aa_18383) } }
 
   // Cold start before first draw & with delayed workspaces
   new_run()
   let base = sffixture::fixture("home")
   let ws_ready = signals::signal(false)
-  let src_cold : sfbase::Source = { let __mbt_su_b_18380 : sfbase::Source = base; sfbase::Source::{ topic_read: fn(name, params) {
+  let src_cold : sfbase::Source = { let __mbt_su_b_18384 : sfbase::Source = base; sfbase::Source::{ topic_read: fn(name, params) {
     if name == "workspaces" && !ws_ready.get() {
       return sfbase::Topic::{ value: Option::None, error: Option::None, version: 0 }
     }
     base.topic(name, params).get().snapshot()
-  }, topic_key: __mbt_su_b_18380.topic_key, topic_keyed: __mbt_su_b_18380.topic_keyed, topic_scope: __mbt_su_b_18380.topic_scope, topic_alive: __mbt_su_b_18380.topic_alive, topic_lease_own: __mbt_su_b_18380.topic_lease_own, waits: __mbt_su_b_18380.waits, generation: __mbt_su_b_18380.generation, call: __mbt_su_b_18380.call, call_bytes: __mbt_su_b_18380.call_bytes, read_bytes: __mbt_su_b_18380.read_bytes, read_going: __mbt_su_b_18380.read_going, stream: __mbt_su_b_18380.stream, cancel: __mbt_su_b_18380.cancel, sign_in: __mbt_su_b_18380.sign_in, signing_in: __mbt_su_b_18380.signing_in, sign_in_step: __mbt_su_b_18380.sign_in_step, picture: __mbt_su_b_18380.picture, picture_waits: __mbt_su_b_18380.picture_waits, fatal: __mbt_su_b_18380.fatal, file: __mbt_su_b_18380.file, poster: __mbt_su_b_18380.poster, draft_picture: __mbt_su_b_18380.draft_picture, images: __mbt_su_b_18380.images, now: __mbt_su_b_18380.now, leave: __mbt_su_b_18380.leave, release: __mbt_su_b_18380.release, refresh: __mbt_su_b_18380.refresh, read_only: __mbt_su_b_18380.read_only, reads_ahead: __mbt_su_b_18380.reads_ahead, asks_devices: __mbt_su_b_18380.asks_devices, asks_outline: __mbt_su_b_18380.asks_outline, switches_ahead: __mbt_su_b_18380.switches_ahead, asks_station_updates: __mbt_su_b_18380.asks_station_updates, asks_station_move: __mbt_su_b_18380.asks_station_move, asks_station_workspaces: __mbt_su_b_18380.asks_station_workspaces, asks_terminals: __mbt_su_b_18380.asks_terminals, asks_agent_rates: __mbt_su_b_18380.asks_agent_rates, swr_views: __mbt_su_b_18380.swr_views, gates_opens: __mbt_su_b_18380.gates_opens } }
+  }, topic_key: __mbt_su_b_18384.topic_key, topic_keyed: __mbt_su_b_18384.topic_keyed, topic_scope: __mbt_su_b_18384.topic_scope, topic_alive: __mbt_su_b_18384.topic_alive, topic_lease_own: __mbt_su_b_18384.topic_lease_own, waits: __mbt_su_b_18384.waits, generation: __mbt_su_b_18384.generation, call: __mbt_su_b_18384.call, call_bytes: __mbt_su_b_18384.call_bytes, read_bytes: __mbt_su_b_18384.read_bytes, read_going: __mbt_su_b_18384.read_going, stream: __mbt_su_b_18384.stream, cancel: __mbt_su_b_18384.cancel, sign_in: __mbt_su_b_18384.sign_in, signing_in: __mbt_su_b_18384.signing_in, sign_in_step: __mbt_su_b_18384.sign_in_step, picture: __mbt_su_b_18384.picture, picture_waits: __mbt_su_b_18384.picture_waits, fatal: __mbt_su_b_18384.fatal, file: __mbt_su_b_18384.file, poster: __mbt_su_b_18384.poster, draft_picture: __mbt_su_b_18384.draft_picture, images: __mbt_su_b_18384.images, now: __mbt_su_b_18384.now, leave: __mbt_su_b_18384.leave, release: __mbt_su_b_18384.release, refresh: __mbt_su_b_18384.refresh, read_only: __mbt_su_b_18384.read_only, reads_ahead: __mbt_su_b_18384.reads_ahead, asks_devices: __mbt_su_b_18384.asks_devices, asks_outline: __mbt_su_b_18384.asks_outline, switches_ahead: __mbt_su_b_18384.switches_ahead, asks_station_updates: __mbt_su_b_18384.asks_station_updates, asks_station_move: __mbt_su_b_18384.asks_station_move, asks_station_workspaces: __mbt_su_b_18384.asks_station_workspaces, asks_terminals: __mbt_su_b_18384.asks_terminals, asks_agent_rates: __mbt_su_b_18384.asks_agent_rates, swr_views: __mbt_su_b_18384.swr_views, gates_opens: __mbt_su_b_18384.gates_opens } }
   let t4 = ui::Tester::new(fn(c) { view(c, src_cold) }, tree=app_tree(src_cold), w=390.0, h=844.0, platform=2, loc="src/sfapp/notice_back_wbtest.mbt:215:12-215:111@stillfail")
   ui::notice_show(channel="消息", tag="cold", title="通知", body="冷启动", opens="/o/ws1/st1/s-c2\n2")
-  { let __mbt_aa_18381 = t4.tap_notice("冷启动"); if !(__mbt_aa_18381) { panic("assertion failed at notice_back_wbtest.mbt:217: expected true") } }
+  { let __mbt_aa_18385 = t4.tap_notice("冷启动"); if !(__mbt_aa_18385) { panic("assertion failed at notice_back_wbtest.mbt:217: expected true") } }
   t4.draw()
   ws_ready.set(true)
   t4.draw()
-  { let __mbt_aa_18382 = t4.takes_back(); let __mbt_aa_18383 : String = "cold start immediate takes_back"; if !(__mbt_aa_18382) { panic("assertion failed at notice_back_wbtest.mbt:221: " + __mbt_aa_18383) } }
+  { let __mbt_aa_18386 = t4.takes_back(); let __mbt_aa_18387 : String = "cold start immediate takes_back"; if !(__mbt_aa_18386) { panic("assertion failed at notice_back_wbtest.mbt:221: " + __mbt_aa_18387) } }
   t4.run_for(ui::move_most_ms)
-  { let __mbt_aa_18384 = sfbase::app.nav.top() is .Chat(_); let __mbt_aa_18385 : String = "cold start opened chat"; if !(__mbt_aa_18384) { panic("assertion failed at notice_back_wbtest.mbt:223: " + __mbt_aa_18385) } }
-  { let __mbt_aa_18386 = t4.takes_back(); let __mbt_aa_18387 : String = "cold start chat takes_back"; if !(__mbt_aa_18386) { panic("assertion failed at notice_back_wbtest.mbt:224: " + __mbt_aa_18387) } }
+  { let __mbt_aa_18388 = sfbase::app.nav.top() is .Chat(_); let __mbt_aa_18389 : String = "cold start opened chat"; if !(__mbt_aa_18388) { panic("assertion failed at notice_back_wbtest.mbt:223: " + __mbt_aa_18389) } }
+  { let __mbt_aa_18390 = t4.takes_back(); let __mbt_aa_18391 : String = "cold start chat takes_back"; if !(__mbt_aa_18390) { panic("assertion failed at notice_back_wbtest.mbt:224: " + __mbt_aa_18391) } }
   t4.back()
   t4.run_for(ui::move_most_ms)
-  { let __mbt_aa_18388 = sfbase::app.nav.top() == .Home; let __mbt_aa_18389 : String = "cold start back -> Home"; if !(__mbt_aa_18388) { panic("assertion failed at notice_back_wbtest.mbt:227: " + __mbt_aa_18389) } }
+  { let __mbt_aa_18392 = sfbase::app.nav.top() == .Home; let __mbt_aa_18393 : String = "cold start back -> Home"; if !(__mbt_aa_18392) { panic("assertion failed at notice_back_wbtest.mbt:227: " + __mbt_aa_18393) } }
 
   // Tap before first frame when workspaces are already available
   new_run()
   let src_first = sffixture::fixture("home")
   let t5 = ui::Tester::new(fn(c) { view(c, src_first) }, tree=app_tree(src_first), w=390.0, h=844.0, platform=2, loc="src/sfapp/notice_back_wbtest.mbt:232:12-232:113@stillfail")
   ui::notice_show(channel="消息", tag="first", title="通知", body="首帧", opens="/o/ws1/st1/s-c2\n2")
-  { let __mbt_aa_18390 = t5.tap_notice("首帧"); if !(__mbt_aa_18390) { panic("assertion failed at notice_back_wbtest.mbt:234: expected true") } }
+  { let __mbt_aa_18394 = t5.tap_notice("首帧"); if !(__mbt_aa_18394) { panic("assertion failed at notice_back_wbtest.mbt:234: expected true") } }
   t5.draw()
-  { let __mbt_aa_18391 = t5.takes_back(); let __mbt_aa_18392 : String = "first frame takes_back"; if !(__mbt_aa_18391) { panic("assertion failed at notice_back_wbtest.mbt:236: " + __mbt_aa_18392) } }
+  { let __mbt_aa_18395 = t5.takes_back(); let __mbt_aa_18396 : String = "first frame takes_back"; if !(__mbt_aa_18395) { panic("assertion failed at notice_back_wbtest.mbt:236: " + __mbt_aa_18396) } }
   t5.run_for(ui::move_most_ms)
-  { let __mbt_aa_18393 = sfbase::app.nav.top() is .Chat(_); let __mbt_aa_18394 : String = "first frame opened chat"; if !(__mbt_aa_18393) { panic("assertion failed at notice_back_wbtest.mbt:238: " + __mbt_aa_18394) } }
+  { let __mbt_aa_18397 = sfbase::app.nav.top() is .Chat(_); let __mbt_aa_18398 : String = "first frame opened chat"; if !(__mbt_aa_18397) { panic("assertion failed at notice_back_wbtest.mbt:238: " + __mbt_aa_18398) } }
   t5.back()
   t5.run_for(ui::move_most_ms)
-  { let __mbt_aa_18395 = sfbase::app.nav.top() == .Home; let __mbt_aa_18396 : String = "first frame back -> Home"; if !(__mbt_aa_18395) { panic("assertion failed at notice_back_wbtest.mbt:241: " + __mbt_aa_18396) } }
+  { let __mbt_aa_18399 = sfbase::app.nav.top() == .Home; let __mbt_aa_18400 : String = "first frame back -> Home"; if !(__mbt_aa_18399) { panic("assertion failed at notice_back_wbtest.mbt:241: " + __mbt_aa_18400) } }
 }
 
 ///|
@@ -261,15 +261,15 @@ test "phone: mid-slide, pages, overlays, and menu return to Home on back" {
   t1.draw()
   ui::notice_show(channel="c", tag="p1", title="t", body="p1", opens="/o/ws1/st1/s-c2\n2")
   t1.draw()
-  { let __mbt_aa_18397 = t1.tap_notice("p1"); if !(__mbt_aa_18397) { panic("assertion failed at notice_back_wbtest.mbt:253: expected true") } }
+  { let __mbt_aa_18401 = t1.tap_notice("p1"); if !(__mbt_aa_18401) { panic("assertion failed at notice_back_wbtest.mbt:253: expected true") } }
   t1.draw()
-  { let __mbt_aa_18398 = t1.takes_back(); let __mbt_aa_18399 : String = "mid-slide immediate takes_back"; if !(__mbt_aa_18398) { panic("assertion failed at notice_back_wbtest.mbt:255: " + __mbt_aa_18399) } }
+  { let __mbt_aa_18402 = t1.takes_back(); let __mbt_aa_18403 : String = "mid-slide immediate takes_back"; if !(__mbt_aa_18402) { panic("assertion failed at notice_back_wbtest.mbt:255: " + __mbt_aa_18403) } }
   t1.run_for(ui::move_most_ms / 4.0)
-  { let __mbt_aa_18400 = t1.takes_back(); let __mbt_aa_18401 : String = "mid-slide takes_back"; if !(__mbt_aa_18400) { panic("assertion failed at notice_back_wbtest.mbt:257: " + __mbt_aa_18401) } }
+  { let __mbt_aa_18404 = t1.takes_back(); let __mbt_aa_18405 : String = "mid-slide takes_back"; if !(__mbt_aa_18404) { panic("assertion failed at notice_back_wbtest.mbt:257: " + __mbt_aa_18405) } }
   t1.back_gesture(150.0, true, steps=4)
   t1.run_for(ui::move_most_ms)
-  { let __mbt_aa_18402 = sfbase::app.nav.top() == .Home; let __mbt_aa_18403 : String = "mid-slide back -> Home"; if !(__mbt_aa_18402) { panic("assertion failed at notice_back_wbtest.mbt:260: " + __mbt_aa_18403) } }
-  { let __mbt_aa_18404 = t1.takes_back(); let __mbt_aa_18405 : String = "mid-slide Home takes_back false"; if __mbt_aa_18404 { panic("assertion failed at notice_back_wbtest.mbt:261: " + __mbt_aa_18405) } }
+  { let __mbt_aa_18406 = sfbase::app.nav.top() == .Home; let __mbt_aa_18407 : String = "mid-slide back -> Home"; if !(__mbt_aa_18406) { panic("assertion failed at notice_back_wbtest.mbt:260: " + __mbt_aa_18407) } }
+  { let __mbt_aa_18408 = t1.takes_back(); let __mbt_aa_18409 : String = "mid-slide Home takes_back false"; if __mbt_aa_18408 { panic("assertion failed at notice_back_wbtest.mbt:261: " + __mbt_aa_18409) } }
 
   // Search overlay, Confirm modal, InviteLink sheet, app.menu, Files, History -> notice -> Home
   for case_name in ["search", "confirm", "sheet", "menu", "files", "history"] {
@@ -309,15 +309,15 @@ test "phone: mid-slide, pages, overlays, and menu return to Home on back" {
     }
     ui::notice_show(channel="c", tag="ov", title="t", body="ov", opens="/w/ws1/s/st1/chats/s-c2")
     t.draw()
-    { let __mbt_aa_18406 = t.tap_notice("ov"); let __mbt_aa_18407 : String = case_name; if !(__mbt_aa_18406) { panic("assertion failed at notice_back_wbtest.mbt:301: " + __mbt_aa_18407) } }
+    { let __mbt_aa_18410 = t.tap_notice("ov"); let __mbt_aa_18411 : String = case_name; if !(__mbt_aa_18410) { panic("assertion failed at notice_back_wbtest.mbt:301: " + __mbt_aa_18411) } }
     t.draw()
-    { let __mbt_aa_18408 = t.takes_back(); let __mbt_aa_18409 : String = "\{case_name} immediate takes_back"; if !(__mbt_aa_18408) { panic("assertion failed at notice_back_wbtest.mbt:303: " + __mbt_aa_18409) } }
+    { let __mbt_aa_18412 = t.takes_back(); let __mbt_aa_18413 : String = "\{case_name} immediate takes_back"; if !(__mbt_aa_18412) { panic("assertion failed at notice_back_wbtest.mbt:303: " + __mbt_aa_18413) } }
     t.run_for(ui::move_most_ms)
-    { let __mbt_aa_18410 = sfbase::app.nav.top() is .Chat(_); let __mbt_aa_18411 : String = "\{case_name} opened chat"; if !(__mbt_aa_18410) { panic("assertion failed at notice_back_wbtest.mbt:305: " + __mbt_aa_18411) } }
-    { let __mbt_aa_18412 = t.takes_back(); let __mbt_aa_18413 : String = "\{case_name} settled takes_back"; if !(__mbt_aa_18412) { panic("assertion failed at notice_back_wbtest.mbt:306: " + __mbt_aa_18413) } }
+    { let __mbt_aa_18414 = sfbase::app.nav.top() is .Chat(_); let __mbt_aa_18415 : String = "\{case_name} opened chat"; if !(__mbt_aa_18414) { panic("assertion failed at notice_back_wbtest.mbt:305: " + __mbt_aa_18415) } }
+    { let __mbt_aa_18416 = t.takes_back(); let __mbt_aa_18417 : String = "\{case_name} settled takes_back"; if !(__mbt_aa_18416) { panic("assertion failed at notice_back_wbtest.mbt:306: " + __mbt_aa_18417) } }
     t.back()
     t.run_for(ui::move_most_ms)
-    { let __mbt_aa_18414 = sfbase::app.nav.top() == .Home; let __mbt_aa_18415 : String = "\{case_name} back -> Home"; if !(__mbt_aa_18414) { panic("assertion failed at notice_back_wbtest.mbt:309: " + __mbt_aa_18415) } }
+    { let __mbt_aa_18418 = sfbase::app.nav.top() == .Home; let __mbt_aa_18419 : String = "\{case_name} back -> Home"; if !(__mbt_aa_18418) { panic("assertion failed at notice_back_wbtest.mbt:309: " + __mbt_aa_18419) } }
   }
 
   // Bell (待处理) row -> chat -> back -> Home
@@ -332,15 +332,15 @@ test "phone: mid-slide, pages, overlays, and menu return to Home on back" {
   let (rx, ry, rw, rh) = t5.get(.Button, label="整理发布清单").rect
   t5.tap(rx + rw / 2.0, ry + rh / 2.0)
   t5.run_for(ui::move_most_ms)
-  { let __mbt_aa_18416 = sfbase::app.nav.top() is .Chat(_); let __mbt_aa_18417 : String = "attention opened chat"; if !(__mbt_aa_18416) { panic("assertion failed at notice_back_wbtest.mbt:324: " + __mbt_aa_18417) } }
-  { let __mbt_aa_18418 = t5.takes_back(); let __mbt_aa_18419 : String = "attention takes_back"; if !(__mbt_aa_18418) { panic("assertion failed at notice_back_wbtest.mbt:325: " + __mbt_aa_18419) } }
+  { let __mbt_aa_18420 = sfbase::app.nav.top() is .Chat(_); let __mbt_aa_18421 : String = "attention opened chat"; if !(__mbt_aa_18420) { panic("assertion failed at notice_back_wbtest.mbt:324: " + __mbt_aa_18421) } }
+  { let __mbt_aa_18422 = t5.takes_back(); let __mbt_aa_18423 : String = "attention takes_back"; if !(__mbt_aa_18422) { panic("assertion failed at notice_back_wbtest.mbt:325: " + __mbt_aa_18423) } }
   t5.back()
   t5.run_for(ui::move_most_ms)
   if sfbase::app.nav.top() != .Home {
     t5.back()
     t5.run_for(ui::move_most_ms)
   }
-  { let __mbt_aa_18420 = sfbase::app.nav.top() == .Home; let __mbt_aa_18421 : String = "attention back -> Home"; if !(__mbt_aa_18420) { panic("assertion failed at notice_back_wbtest.mbt:332: " + __mbt_aa_18421) } }
+  { let __mbt_aa_18424 = sfbase::app.nav.top() == .Home; let __mbt_aa_18425 : String = "attention back -> Home"; if !(__mbt_aa_18424) { panic("assertion failed at notice_back_wbtest.mbt:332: " + __mbt_aa_18425) } }
 
   // Service URL (?service=) & history link (?history=) pop through Chat to Home
   for opens in ["/o/ws1/st1/s-c2?service=j-web", "/w/ws1/s/st1/chats/s-c2?history=s-c2"] {
@@ -350,19 +350,19 @@ test "phone: mid-slide, pages, overlays, and menu return to Home on back" {
     t.draw()
     ui::notice_show(channel="c", tag="deep", title="t", body="deep", opens=opens)
     t.draw()
-    { let __mbt_aa_18422 = t.tap_notice("deep"); let __mbt_aa_18423 : String = opens; if !(__mbt_aa_18422) { panic("assertion failed at notice_back_wbtest.mbt:342: " + __mbt_aa_18423) } }
+    { let __mbt_aa_18426 = t.tap_notice("deep"); let __mbt_aa_18427 : String = opens; if !(__mbt_aa_18426) { panic("assertion failed at notice_back_wbtest.mbt:342: " + __mbt_aa_18427) } }
     t.draw()
-    { let __mbt_aa_18424 = t.takes_back(); let __mbt_aa_18425 : String = "\{opens} immediate"; if !(__mbt_aa_18424) { panic("assertion failed at notice_back_wbtest.mbt:344: " + __mbt_aa_18425) } }
+    { let __mbt_aa_18428 = t.takes_back(); let __mbt_aa_18429 : String = "\{opens} immediate"; if !(__mbt_aa_18428) { panic("assertion failed at notice_back_wbtest.mbt:344: " + __mbt_aa_18429) } }
     t.run_for(ui::move_most_ms)
-    { let __mbt_aa_18426 = t.takes_back(); let __mbt_aa_18427 : String = "\{opens} settled"; if !(__mbt_aa_18426) { panic("assertion failed at notice_back_wbtest.mbt:346: " + __mbt_aa_18427) } }
+    { let __mbt_aa_18430 = t.takes_back(); let __mbt_aa_18431 : String = "\{opens} settled"; if !(__mbt_aa_18430) { panic("assertion failed at notice_back_wbtest.mbt:346: " + __mbt_aa_18431) } }
     t.back()
     t.run_for(ui::move_most_ms)
     if sfbase::app.nav.top() != .Home {
-      { let __mbt_aa_18428 = t.takes_back(); let __mbt_aa_18429 : String = "\{opens} intermediate takes_back"; if !(__mbt_aa_18428) { panic("assertion failed at notice_back_wbtest.mbt:350: " + __mbt_aa_18429) } }
+      { let __mbt_aa_18432 = t.takes_back(); let __mbt_aa_18433 : String = "\{opens} intermediate takes_back"; if !(__mbt_aa_18432) { panic("assertion failed at notice_back_wbtest.mbt:350: " + __mbt_aa_18433) } }
       t.back()
       t.run_for(ui::move_most_ms)
     }
-    { let __mbt_aa_18430 = sfbase::app.nav.top() == .Home; let __mbt_aa_18431 : String = "\{opens} back -> Home"; if !(__mbt_aa_18430) { panic("assertion failed at notice_back_wbtest.mbt:354: " + __mbt_aa_18431) } }
+    { let __mbt_aa_18434 = sfbase::app.nav.top() == .Home; let __mbt_aa_18435 : String = "\{opens} back -> Home"; if !(__mbt_aa_18434) { panic("assertion failed at notice_back_wbtest.mbt:354: " + __mbt_aa_18435) } }
   }
 }
 
@@ -372,38 +372,38 @@ test "phone: tapping a notification for the currently open chat keeps its live p
   let base = sffixture::fixture("home")
   let chat_left_leaves : mbt_compat::Ref[Int] = mbt_compat::ref_new(0)
   let focus_left_calls : mbt_compat::Ref[Int] = mbt_compat::ref_new(0)
-  let src : sfbase::Source = { let __mbt_su_b_18432 = base; let __mbt_su_f_18433 : (String, mbt_compat::OrderedMap[String, mbt_compat::MbtJson], sfbase::TopicLeave) -> Unit = fn(name, params, how) {
+  let src : sfbase::Source = { let __mbt_su_b_18436 = base; let __mbt_su_f_18437 : (String, mbt_compat::OrderedMap[String, mbt_compat::MbtJson], sfbase::TopicLeave) -> Unit = fn(name, params, how) {
     if name == "chat" && settings::text(Some(mbt_compat::MbtJson::Object(params)), "session") == "s-c2" {
       chat_left_leaves.v = chat_left_leaves.v + 1
     }
     (base.leave)(name, params, how)
-  }; let __mbt_su_f_18434 : (String, mbt_compat::MbtJson, (Result[mbt_compat::MbtJson, mbt_compat::MbtJson]) -> Unit) -> Unit = fn(name, params, done) {
+  }; let __mbt_su_f_18438 : (String, mbt_compat::MbtJson, (Result[mbt_compat::MbtJson, mbt_compat::MbtJson]) -> Unit) -> Unit = fn(name, params, done) {
     if name == "client.focus" && settings::field(Some(params), "left") is Some(_) {
       focus_left_calls.v = focus_left_calls.v + 1
     }
     (base.call)(name, params, done)
-  }; sfbase::Source::{ ..__mbt_su_b_18432, leave: __mbt_su_f_18433, call: __mbt_su_f_18434 } }
+  }; sfbase::Source::{ ..__mbt_su_b_18436, leave: __mbt_su_f_18437, call: __mbt_su_f_18438 } }
   let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=390.0, h=844.0, platform=2, loc="src/sfapp/notice_back_wbtest.mbt:379:11-379:100@stillfail")
   t.check_looks(false)
   t.run_for(ui::move_most_ms)
   sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c2", title: "另一个", station_name: "Willow" })
   t.draw()
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_18435 = sfbase::app.nav.top() is .Chat(_); let __mbt_aa_18436 : String = "currently on s-c2"; if !(__mbt_aa_18435) { panic("assertion failed at notice_back_wbtest.mbt:385: " + __mbt_aa_18436) } }
+  { let __mbt_aa_18439 = sfbase::app.nav.top() is .Chat(_); let __mbt_aa_18440 : String = "currently on s-c2"; if !(__mbt_aa_18439) { panic("assertion failed at notice_back_wbtest.mbt:385: " + __mbt_aa_18440) } }
   chat_left_leaves.v = 0
   focus_left_calls.v = 0
 
   ui::notice_show(channel="消息", tag="same-chat", title="通知", body="同对话通知", opens="/o/ws1/st1/s-c2?message=2\n2")
-  { let __mbt_aa_18437 = t.tap_notice("同对话通知"); if !(__mbt_aa_18437) { panic("assertion failed at notice_back_wbtest.mbt:390: expected true") } }
+  { let __mbt_aa_18441 = t.tap_notice("同对话通知"); if !(__mbt_aa_18441) { panic("assertion failed at notice_back_wbtest.mbt:390: expected true") } }
   t.draw()
   // Before chat page consumes go_tos, or immediately after open_target_now:
   // tapping same chat notice must not trigger chat_left or wipe live chat subscription.
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_18438 = chat_left_leaves.v; let __mbt_aa_18439 = 0; let __mbt_aa_18440 : String = "same-chat notice must not leave active chat topic"; if !(__mbt_aa_18438 == __mbt_aa_18439) { panic("assert_eq failed at notice_back_wbtest.mbt:395" + ": " + __mbt_aa_18440) } }
-  { let __mbt_aa_18441 = focus_left_calls.v; let __mbt_aa_18442 = 0; let __mbt_aa_18443 : String = "same-chat notice must not emit client.focus left"; if !(__mbt_aa_18441 == __mbt_aa_18442) { panic("assert_eq failed at notice_back_wbtest.mbt:396" + ": " + __mbt_aa_18443) } }
-  { let __mbt_aa_18444 = sfbase::app.nav.top() is .Chat(r) && r.session == "s-c2"; let __mbt_aa_18445 : String = "still on s-c2"; if !(__mbt_aa_18444) { panic("assertion failed at notice_back_wbtest.mbt:397: " + __mbt_aa_18445) } }
-  { let __mbt_aa_18446 = t.takes_back(); let __mbt_aa_18447 : String = "same-chat notice keeps back to Home"; if !(__mbt_aa_18446) { panic("assertion failed at notice_back_wbtest.mbt:398: " + __mbt_aa_18447) } }
+  { let __mbt_aa_18442 = chat_left_leaves.v; let __mbt_aa_18443 = 0; let __mbt_aa_18444 : String = "same-chat notice must not leave active chat topic"; if !(__mbt_aa_18442 == __mbt_aa_18443) { panic("assert_eq failed at notice_back_wbtest.mbt:395" + ": " + __mbt_aa_18444) } }
+  { let __mbt_aa_18445 = focus_left_calls.v; let __mbt_aa_18446 = 0; let __mbt_aa_18447 : String = "same-chat notice must not emit client.focus left"; if !(__mbt_aa_18445 == __mbt_aa_18446) { panic("assert_eq failed at notice_back_wbtest.mbt:396" + ": " + __mbt_aa_18447) } }
+  { let __mbt_aa_18448 = sfbase::app.nav.top() is .Chat(r) && r.session == "s-c2"; let __mbt_aa_18449 : String = "still on s-c2"; if !(__mbt_aa_18448) { panic("assertion failed at notice_back_wbtest.mbt:397: " + __mbt_aa_18449) } }
+  { let __mbt_aa_18450 = t.takes_back(); let __mbt_aa_18451 : String = "same-chat notice keeps back to Home"; if !(__mbt_aa_18450) { panic("assertion failed at notice_back_wbtest.mbt:398: " + __mbt_aa_18451) } }
   t.back()
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_18448 = sfbase::app.nav.top() == .Home; let __mbt_aa_18449 : String = "back returns to Home"; if !(__mbt_aa_18448) { panic("assertion failed at notice_back_wbtest.mbt:401: " + __mbt_aa_18449) } }
+  { let __mbt_aa_18452 = sfbase::app.nav.top() == .Home; let __mbt_aa_18453 : String = "back returns to Home"; if !(__mbt_aa_18452) { panic("assertion failed at notice_back_wbtest.mbt:401: " + __mbt_aa_18453) } }
 }

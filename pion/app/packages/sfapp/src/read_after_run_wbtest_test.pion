@@ -2,7 +2,7 @@
 // source: read_after_run_wbtest.mbt
 // target: native
 // mbt2pion_commit: fec22e3e48e3077962e8613abb1db89de37c5acf
-// toolchain_lock: e326f72671daf5c7064c3b42fbb3caad768fcf3b8bd6a3fe197ec95713603657
+// toolchain_lock: 11b5cc63a05cfa8598f433beca8668d9be9e8e18b845811568c30c40ee447060
 // source_commit: f76cc3ed7f9c65321b85d57be777a3cfddb9205f
 // api_map_sha256: 5353ca3b09bc2d76765310b5aa04e253d1d8a1c44dfc9e7dcc0cf6f2b2b5599c
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
@@ -19,11 +19,11 @@ import "sf"
 ///|
 test "a run whose core's prefs say English leaves the app saying English" {
   let (_t, _) = gate_cold(lang="en", locale="zh-CN")
-  { let __mbt_aa_25017 = sf::language(); let __mbt_aa_25018 = "en"; if !(__mbt_aa_25017 == __mbt_aa_25018) { panic("assert_eq failed at read_after_run_wbtest.mbt:10") } }
+  { let __mbt_aa_25021 = sf::language(); let __mbt_aa_25022 = "en"; if !(__mbt_aa_25021 == __mbt_aa_25022) { panic("assert_eq failed at read_after_run_wbtest.mbt:10") } }
 }
 
 ///|
 test "the next test's landing, its words read in its own run: each title found, whatever the run before said" {
   let (seen, all) = landing_titles()
-  { let __mbt_aa_25019 = seen; let __mbt_aa_25020 = all; if !(__mbt_aa_25019 == __mbt_aa_25020) { panic("assert_eq failed at read_after_run_wbtest.mbt:16") } }
+  { let __mbt_aa_25023 = seen; let __mbt_aa_25024 = all; if !(__mbt_aa_25023 == __mbt_aa_25024) { panic("assert_eq failed at read_after_run_wbtest.mbt:16") } }
 }

@@ -2,7 +2,7 @@
 // source: reading_status_client_wbtest.mbt
 // target: native
 // mbt2pion_commit: fec22e3e48e3077962e8613abb1db89de37c5acf
-// toolchain_lock: e326f72671daf5c7064c3b42fbb3caad768fcf3b8bd6a3fe197ec95713603657
+// toolchain_lock: 11b5cc63a05cfa8598f433beca8668d9be9e8e18b845811568c30c40ee447060
 // source_commit: f76cc3ed7f9c65321b85d57be777a3cfddb9205f
 // api_map_sha256: 5353ca3b09bc2d76765310b5aa04e253d1d8a1c44dfc9e7dcc0cf6f2b2b5599c
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
@@ -25,19 +25,19 @@ fn reading_status_lifetime(legacy : Bool) -> Unit {
   let client = core::Client::new(fn(s) { sent.push(s) })
   let base = sffixture::fixture("landing")
   let workspaces = signals::signal(reading_topic(), same=fn(a, b) { physical_equal(a, b) })
-  let src : sfbase::Source = { let __mbt_su_b_25172 : sfbase::Source = base; sfbase::Source::{ topic_read: fn(name, params) {
+  let src : sfbase::Source = { let __mbt_su_b_25176 : sfbase::Source = base; sfbase::Source::{ topic_read: fn(name, params) {
     if name == "workspaces" { return workspaces.get() }
     if name != "status" || !params.is_empty() { return (base.topic_read)(name, params) }
     let sub = client.follow_topic(name, params=params)
     sfbase::Topic::{ value: sub.value, error: sub.error, version: sub.version }
-  }, topic_key: __mbt_su_b_25172.topic_key, topic_keyed: __mbt_su_b_25172.topic_keyed, topic_scope: __mbt_su_b_25172.topic_scope, topic_alive: __mbt_su_b_25172.topic_alive, topic_lease_own: __mbt_su_b_25172.topic_lease_own, waits: fn(name, params) {
+  }, topic_key: __mbt_su_b_25176.topic_key, topic_keyed: __mbt_su_b_25176.topic_keyed, topic_scope: __mbt_su_b_25176.topic_scope, topic_alive: __mbt_su_b_25176.topic_alive, topic_lease_own: __mbt_su_b_25176.topic_lease_own, waits: fn(name, params) {
     if name == "status" && params.is_empty() { client.follow_topic(name, params=params).waiting } else { (base.waits)(name, params) }
-  }, generation: __mbt_su_b_25172.generation, call: __mbt_su_b_25172.call, call_bytes: __mbt_su_b_25172.call_bytes, read_bytes: __mbt_su_b_25172.read_bytes, read_going: __mbt_su_b_25172.read_going, stream: __mbt_su_b_25172.stream, cancel: __mbt_su_b_25172.cancel, sign_in: __mbt_su_b_25172.sign_in, signing_in: __mbt_su_b_25172.signing_in, sign_in_step: __mbt_su_b_25172.sign_in_step, picture: __mbt_su_b_25172.picture, picture_waits: __mbt_su_b_25172.picture_waits, fatal: __mbt_su_b_25172.fatal, file: __mbt_su_b_25172.file, poster: __mbt_su_b_25172.poster, draft_picture: __mbt_su_b_25172.draft_picture, images: __mbt_su_b_25172.images, now: __mbt_su_b_25172.now, leave: fn(name, params, reason) {
+  }, generation: __mbt_su_b_25176.generation, call: __mbt_su_b_25176.call, call_bytes: __mbt_su_b_25176.call_bytes, read_bytes: __mbt_su_b_25176.read_bytes, read_going: __mbt_su_b_25176.read_going, stream: __mbt_su_b_25176.stream, cancel: __mbt_su_b_25176.cancel, sign_in: __mbt_su_b_25176.sign_in, signing_in: __mbt_su_b_25176.signing_in, sign_in_step: __mbt_su_b_25176.sign_in_step, picture: __mbt_su_b_25176.picture, picture_waits: __mbt_su_b_25176.picture_waits, fatal: __mbt_su_b_25176.fatal, file: __mbt_su_b_25176.file, poster: __mbt_su_b_25176.poster, draft_picture: __mbt_su_b_25176.draft_picture, images: __mbt_su_b_25176.images, now: __mbt_su_b_25176.now, leave: fn(name, params, reason) {
     if reason is sfbase::TopicLeave::Owned(stop) { stop(); return }
     if name == "status" && params.is_empty() { client.leave_topic(name, params=params) } else { (base.leave)(name, params, reason) }
   }, release: fn(name, params) {
     if name == "status" && params.is_empty() { client.release_topic(name, params=params) } else { (base.release)(name, params) }
-  }, refresh: __mbt_su_b_25172.refresh, read_only: __mbt_su_b_25172.read_only, reads_ahead: __mbt_su_b_25172.reads_ahead, asks_devices: __mbt_su_b_25172.asks_devices, asks_outline: __mbt_su_b_25172.asks_outline, switches_ahead: __mbt_su_b_25172.switches_ahead, asks_station_updates: __mbt_su_b_25172.asks_station_updates, asks_station_move: __mbt_su_b_25172.asks_station_move, asks_station_workspaces: __mbt_su_b_25172.asks_station_workspaces, asks_terminals: __mbt_su_b_25172.asks_terminals, asks_agent_rates: __mbt_su_b_25172.asks_agent_rates, swr_views: __mbt_su_b_25172.swr_views, gates_opens: __mbt_su_b_25172.gates_opens } }
+  }, refresh: __mbt_su_b_25176.refresh, read_only: __mbt_su_b_25176.read_only, reads_ahead: __mbt_su_b_25176.reads_ahead, asks_devices: __mbt_su_b_25176.asks_devices, asks_outline: __mbt_su_b_25176.asks_outline, switches_ahead: __mbt_su_b_25176.switches_ahead, asks_station_updates: __mbt_su_b_25176.asks_station_updates, asks_station_move: __mbt_su_b_25176.asks_station_move, asks_station_workspaces: __mbt_su_b_25176.asks_station_workspaces, asks_terminals: __mbt_su_b_25176.asks_terminals, asks_agent_rates: __mbt_su_b_25176.asks_agent_rates, swr_views: __mbt_su_b_25176.swr_views, gates_opens: __mbt_su_b_25176.gates_opens } }
   let old = if legacy { Some(signals::untracked(fn() { client.follow_topic("status") })) } else { None }
   let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=390.0, h=844.0, platform=2, loc="src/sfapp/reading_status_client_wbtest.mbt:30:11-30:100@stillfail")
   t.check_looks(false)
@@ -45,36 +45,36 @@ fn reading_status_lifetime(legacy : Bool) -> Unit {
   match client.peek_topic("status") {
     Some(original) => {
 
-      if old is Some(previous) { { let __mbt_aa_25174 = physical_equal(previous, original); if !(__mbt_aa_25174) { panic("assertion failed at reading_status_client_wbtest.mbt:34: expected true") } } }
+      if old is Some(previous) { { let __mbt_aa_25178 = physical_equal(previous, original); if !(__mbt_aa_25178) { panic("assertion failed at reading_status_client_wbtest.mbt:34: expected true") } } }
       client.receive_json(mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("id", mbt_compat::MbtJson::Number(original.id.to_double(), Option::None)), ("value", mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("lines", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::String("Connecting to the test station")]))])))])))
       t.frame()
-      { let __mbt_aa_25175 = t.find("Connecting to the test station") is Some(_); let __mbt_aa_25176 : String = "the reading splash shows the status value"; if !(__mbt_aa_25175) { panic("assertion failed at reading_status_client_wbtest.mbt:37: " + __mbt_aa_25176) } }
-      { let __mbt_aa_25177 = lease_ended(sent, original.id); let __mbt_aa_25178 = 0; if !(__mbt_aa_25177 == __mbt_aa_25178) { panic("assert_eq failed at reading_status_client_wbtest.mbt:38") } }
+      { let __mbt_aa_25179 = t.find("Connecting to the test station") is Some(_); let __mbt_aa_25180 : String = "the reading splash shows the status value"; if !(__mbt_aa_25179) { panic("assertion failed at reading_status_client_wbtest.mbt:37: " + __mbt_aa_25180) } }
+      { let __mbt_aa_25181 = lease_ended(sent, original.id); let __mbt_aa_25182 = 0; if !(__mbt_aa_25181 == __mbt_aa_25182) { panic("assert_eq failed at reading_status_client_wbtest.mbt:38") } }
       workspaces.set(sfbase::Topic::{
         value: Some(mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("account", mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("sub", mbt_compat::MbtJson::String("u1")), ("email", mbt_compat::MbtJson::String("lin@example.com")), ("name", mbt_compat::MbtJson::String("林"))]))), ("workspaces", mbt_compat::MbtJson::Array([])), ("invitations", mbt_compat::MbtJson::Array([])), ("loaded", mbt_compat::MbtJson::True)]))])),
         error: Option::None,
         version: 3,
       })
       t.frame()
-      { let __mbt_aa_25179 = t.find("尚未加入任何 workspace") is Some(_); let __mbt_aa_25180 : String = "the landing replaced the reading splash"; if !(__mbt_aa_25179) { panic("assertion failed at reading_status_client_wbtest.mbt:45: " + __mbt_aa_25180) } }
-      { let __mbt_aa_25181 = t.find("Connecting to the test station") is Option::None; let __mbt_aa_25182 : String = "the reading splash is gone"; if !(__mbt_aa_25181) { panic("assertion failed at reading_status_client_wbtest.mbt:46: " + __mbt_aa_25182) } }
+      { let __mbt_aa_25183 = t.find("尚未加入任何 workspace") is Some(_); let __mbt_aa_25184 : String = "the landing replaced the reading splash"; if !(__mbt_aa_25183) { panic("assertion failed at reading_status_client_wbtest.mbt:45: " + __mbt_aa_25184) } }
+      { let __mbt_aa_25185 = t.find("Connecting to the test station") is Option::None; let __mbt_aa_25186 : String = "the reading splash is gone"; if !(__mbt_aa_25185) { panic("assertion failed at reading_status_client_wbtest.mbt:46: " + __mbt_aa_25186) } }
       if old is Some(previous) {
-        { let __mbt_aa_25183 = client.peek_topic("status") is Some(s) && physical_equal(s, previous); let __mbt_aa_25184 : String = "the independent reader survives the splash"; if !(__mbt_aa_25183) { panic("assertion failed at reading_status_client_wbtest.mbt:48: " + __mbt_aa_25184) } }
-        { let __mbt_aa_25185 = lease_ended(sent, original.id); let __mbt_aa_25186 = 0; if !(__mbt_aa_25185 == __mbt_aa_25186) { panic("assert_eq failed at reading_status_client_wbtest.mbt:49") } }
+        { let __mbt_aa_25187 = client.peek_topic("status") is Some(s) && physical_equal(s, previous); let __mbt_aa_25188 : String = "the independent reader survives the splash"; if !(__mbt_aa_25187) { panic("assertion failed at reading_status_client_wbtest.mbt:48: " + __mbt_aa_25188) } }
+        { let __mbt_aa_25189 = lease_ended(sent, original.id); let __mbt_aa_25190 = 0; if !(__mbt_aa_25189 == __mbt_aa_25190) { panic("assert_eq failed at reading_status_client_wbtest.mbt:49") } }
         client.receive_json(mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("id", mbt_compat::MbtJson::Number(original.id.to_double(), Option::None)), ("value", mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("marker", mbt_compat::MbtJson::String("after splash"))])))])))
-        { let __mbt_aa_25187 = settings::text(previous.value, "marker"); let __mbt_aa_25188 = "after splash"; if !(__mbt_aa_25187 == __mbt_aa_25188) { panic("assert_eq failed at reading_status_client_wbtest.mbt:51") } }
+        { let __mbt_aa_25191 = settings::text(previous.value, "marker"); let __mbt_aa_25192 = "after splash"; if !(__mbt_aa_25191 == __mbt_aa_25192) { panic("assert_eq failed at reading_status_client_wbtest.mbt:51") } }
         client.leave_topic("status")
       }
-      { let __mbt_aa_25189 = client.peek_topic("status") is Option::None; let __mbt_aa_25190 : String = "the last status reader has left"; if !(__mbt_aa_25189) { panic("assertion failed at reading_status_client_wbtest.mbt:54: " + __mbt_aa_25190) } }
+      { let __mbt_aa_25193 = client.peek_topic("status") is Option::None; let __mbt_aa_25194 : String = "the last status reader has left"; if !(__mbt_aa_25193) { panic("assertion failed at reading_status_client_wbtest.mbt:54: " + __mbt_aa_25194) } }
       let subscribes = mbt_compat::arr_filter(sent, fn(s) {
         let msg = match mbt_compat::mbt_json_parse(s) { Ok(__mbt_ok_258) => Some(__mbt_ok_258), Err(_) => None }
         settings::text(settings::field(msg, "subscribe"), "topic") == "status"
       })
-      { let __mbt_aa_25191 = subscribes.length(); let __mbt_aa_25192 = 1; if !(__mbt_aa_25191 == __mbt_aa_25192) { panic("assert_eq failed at reading_status_client_wbtest.mbt:59") } }
-      { let __mbt_aa_25193 = lease_ended(sent, original.id); let __mbt_aa_25194 = 1; if !(__mbt_aa_25193 == __mbt_aa_25194) { panic("assert_eq failed at reading_status_client_wbtest.mbt:60") } }
+      { let __mbt_aa_25195 = subscribes.length(); let __mbt_aa_25196 = 1; if !(__mbt_aa_25195 == __mbt_aa_25196) { panic("assert_eq failed at reading_status_client_wbtest.mbt:59") } }
+      { let __mbt_aa_25197 = lease_ended(sent, original.id); let __mbt_aa_25198 = 1; if !(__mbt_aa_25197 == __mbt_aa_25198) { panic("assert_eq failed at reading_status_client_wbtest.mbt:60") } }
       ui::run_let_go()
     }
-    _ => { { let __mbt_aa_25173 = "the reading splash did not follow status"; panic("abort: fail at reading_status_client_wbtest.mbt:33: " + __mbt_aa_25173) } }
+    _ => { { let __mbt_aa_25177 = "the reading splash did not follow status"; panic("abort: fail at reading_status_client_wbtest.mbt:33: " + __mbt_aa_25177) } }
   }
 }
 
