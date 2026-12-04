@@ -487,7 +487,9 @@ pub fn Mesh::link_k(
 ) -> Unit {
   let place = Place::{ link_scope: link_scope, peer: peer }
   if theirs.is_some() || off.is_some() {
-    self.set_ways(peer, link_scope=link_scope, theirs=theirs, off=off)
+    if !self.closed {
+      self.apply_ways(place, theirs, off, false)
+    }
   }
   let mut fresh = false
   match self.links.get(place.map_key()) {

@@ -24,6 +24,8 @@ pub fn default_relay_key_prefix() -> Bytes {
 let lan_name : String = "lan"
 let tailnet_name : String = "tailnet"
 let direct_name : String = "direct"
+// (all of the mesh's own relays, as a way a station's workspace turns off)
+let ours_name : String = "ours"
 
 /// The `pin` of a link on the endpoint fenced to the relays a station's workspace left on, before them (`mesh.ts`
 /// `FENCED`, `fencedOf`): at home on those alone, never a relay turned off, and punching holes through them as the main
@@ -252,6 +254,17 @@ fn Mesh::is_off(self : Mesh, place : Place, way : String) -> Bool {
     None => return false
   }
   let key = relay_key(way)
+  // (`ours`: every relay of the mesh's own, and that kind of way itself)
+  if ws.off.contains(ours_name) {
+    if way == ours_name {
+      return true
+    }
+    for i in 0..<self.relays.length() {
+      if relay_key(self.relays[i]) == key {
+        return true
+      }
+    }
+  }
   for i in 0..<ws.off.length() {
     if ws.off[i] == way || ws.off[i] == key {
       return true
@@ -292,6 +305,9 @@ fn Mesh::relays_for(self : Mesh, place : Place) -> Array[String] {
 
 fn Mesh::ways_for(self : Mesh, place : Place) -> Array[String] {
   let out = self.relays_for(place)
+  if self.is_off(place, ours_name) {
+    return out
+  }
   for i in 0..<self.relays.length() {
     if self.is_off(place, self.relays[i]) {
       return out
@@ -316,6 +332,9 @@ fn Mesh::ways_for(self : Mesh, place : Place) -> Array[String] {
 
 fn Mesh::main_allowed(self : Mesh, place : Place) -> Bool {
   if self.is_off(place, direct_name) {
+    return false
+  }
+  if self.is_off(place, ours_name) {
     return false
   }
   for i in 0..<self.relays.length() {
@@ -1247,7 +1266,7 @@ fn Mesh::pinned_endpoint_k(self : Mesh, way : String, k : (effect::Exit[Option[b
   let handed = if at_address { "" } else { self.relay_token_for(key) }
   effect::uninterruptible_k(
     fn(uk : (effect::Exit[Option[base_codec::Json]]) -> Unit) -> Unit {
-      bind_k(self.sh, relays, relay_only, Binding::none(), [], key, relay_token=handed, fn(bex : effect::Exit[base_codec::Json]) -> Unit {
+      bind_k(self.sh, relays, relay_only, Binding::none(), [], key, relay_token=handed, relay_allowlist=Some(relays), dht=!at_address, fn(bex : effect::Exit[base_codec::Json]) -> Unit {
         let ours = !self.closed && match self.pinned.get(way) {
           Some(now) => now.uid == uid
           None => false
@@ -1547,16 +1566,58 @@ fn Mesh::dial_all_k(
   })
 }
 
-fn Mesh::turn_off(self : Mesh, place : Place, off : Array[String]) -> Unit {
+/// The peer's own relays (`theirs`) and the ways turned off for it (`off`) as they change (`mesh.ts` `#setWays`): with
+/// either changed, each way open to it that goes a way it may not now closed, the current one too (another chosen, or
+/// with `redial` the peer dialled again on the ways it may go), and a way more it may go off the main endpoint
+/// explored now, not at the next `explore_ms`. Not `redial` where a request is opening the link itself (`link_k`).
+fn Mesh::apply_ways(self : Mesh, place : Place, theirs : Option[Array[String]], off : Option[Array[String]], redial : Bool) -> Unit {
   let ws = self.ways_at(place)
-  let norm : Array[String] = []
-  for i in 0..<off.length() {
-    norm.push(relay_key(off[i]))
+  let was_main_on = self.main_on(place)
+  let mut changed = false
+  let mut more = false
+  match theirs {
+    Some(ts) => {
+      let norm : Array[String] = []
+      for i in 0..<ts.length() {
+        norm.push(relay_key(ts[i]))
+      }
+      if !str_array_eq(ws.theirs, norm) {
+        changed = true
+      }
+      for i in 0..<norm.length() {
+        if !ws.theirs.contains(norm[i]) {
+          more = true
+        }
+      }
+      ws.theirs = norm
+    }
+    None => ()
   }
-  if str_array_eq(ws.off, norm) {
+  match off {
+    Some(os) => {
+      let norm : Array[String] = []
+      for i in 0..<os.length() {
+        norm.push(relay_key(os[i]))
+      }
+      if !str_array_eq(ws.off, norm) {
+        changed = true
+        // (a way turned on again is one more to dial)
+        for i in 0..<ws.off.length() {
+          if !norm.contains(ws.off[i]) {
+            more = true
+          }
+        }
+        ws.off = norm
+      }
+    }
+    None => ()
+  }
+  if !changed {
     return
   }
-  ws.off = norm
+  if !was_main_on && self.main_on(place) {
+    ws.main_dialled_at = Some(self.now_ms())
+  }
   self.relax_station_state(place.peer)
   let cur = self.current(place.peer, link_scope=place.link_scope)
   for i in 0..<ws.all.length() {
@@ -1575,13 +1636,22 @@ fn Mesh::turn_off(self : Mesh, place : Place, off : Array[String]) -> Unit {
     if c.usable() && self.way_off(place, c) {
       c.close(reason="way turned off")
       self.choose(place, None)
-      match self.current(place.peer, link_scope=place.link_scope) {
-        Some(now) =>
-        if now.uid == c.uid {
-          let _ = self.dial(place, c.credentials, false, asker="again")
+      if redial && !self.closed {
+        match self.current(place.peer, link_scope=place.link_scope) {
+          Some(now) =>
+          if now.uid == c.uid {
+            let _ = self.dial(place, c.credentials, false, asker="again")
+          }
+          None => ()
         }
-        None => ()
       }
+    } else if redial && more && !self.closed && c.usable() && !self.main_on(place) {
+      // (a way more it may go off the main endpoint, a relay of its own added or one turned on again: dialled now)
+      ws.explored_at = None
+      let creds = c.credentials
+      let _ = self.fibers.fork_named("mesh explore", fn(efk : (effect::Exit[Unit]) -> Unit) -> Unit {
+        self.explore_k(place, creds, false, efk)
+      })
     }
     None => ()
   }
@@ -1600,21 +1670,7 @@ pub fn Mesh::set_ways(
   if self.closed {
     return
   }
-  let place = Place::{ link_scope: link_scope, peer: peer }
-  match theirs {
-    Some(ts) => {
-      let norm : Array[String] = []
-      for i in 0..<ts.length() {
-        norm.push(relay_key(ts[i]))
-      }
-      self.ways_at(place).theirs = norm
-    }
-    None => ()
-  }
-  match off {
-    Some(os) => self.turn_off(place, os)
-    None => ()
-  }
+  self.apply_ways(Place::{ link_scope: link_scope, peer: peer }, theirs, off, true)
 }
 
 pub fn Mesh::measured(self : Mesh, peer : String, link_scope : String = "") -> Array[MeasuredWay] {

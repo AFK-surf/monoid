@@ -104,6 +104,7 @@ struct SimNet {
   relay_ops : Array[String]
   keys : Array[Array[Bytes]]
   mut next_draw : Int
+  bind_args : Map[Int, base_codec::Json]
   // the `addr` of every `iroh.connect`, in order
   connects : Array[base_codec::Json]
 }
@@ -118,6 +119,7 @@ fn SimNet::new() -> SimNet {
     ways: Map::new(),
     dials: [],
     connects: [],
+    bind_args: Map::new(),
     said: [[], []],
     taps: None,
     tapped: [],
@@ -549,6 +551,7 @@ fn SimNet::call(self : SimNet, side : Int, id : Int64, op : String, args : base_
       conns: [],
     }
     let eid = self.give(side, SimHandle::End(end))
+    if side == 0 { self.bind_args.set(eid, args) }
     self.shells[side].answer(id, base_codec::json_obj([("id", base_codec::json_int(eid))]))
     return
   }

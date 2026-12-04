@@ -227,3 +227,170 @@ test "linked fenced: the relays left narrowed from r2 and r3 to r2: the old fenc
   lfx_must(lfx_fenced(lfx_end(net, new_ep), [sim_r2]), "on r2 alone, holes punched through it")
   lfx_close(net, client, server)
 }
+
+test "the fence passes its immutable allowlist to the native bind" {
+  let net = SimNet::new()
+  let seen : Array[(Int, String)] = []
+  let prepared : Array[String] = []
+  let (client, server) = lfx_pair(net, seen, prepared, three=true)
+  let _ = lfx_link(net, client, server.device_id(), "bind", Some([sim_r1]))
+  net.rt.advance(2000)
+  lfx_must(seen.length() == 1, "one fence")
+  let mut matched = false
+  for id in net.bind_args.keys() {
+    if id.to_string() == seen[0].1 {
+      let args = match net.bind_args.get(id) { Some(a) => a; None => panic() }
+      let allow = json_get_arr(args, "relayAllowlist")
+      let urls = json_get_arr(args, "relayUrls")
+      let same = match (allow, urls) {
+        (Some(a), Some(b)) => base_codec::json_stringify(base_codec::Json::Arr(a)) == base_codec::json_stringify(base_codec::Json::Arr(b))
+        _ => false
+      }
+      lfx_must(same, "fence bind " + base_codec::json_stringify(args))
+      matched = true
+    }
+  }
+  lfx_must(matched, "the bind was checked")
+  lfx_close(net, client, server)
+}
+
+test "updating only workspace relays retires the previous ingress" {
+  let net = SimNet::new()
+  let seen : Array[(Int, String)] = []
+  let prepared : Array[String] = []
+  let hold : effect::Deferred[Unit] = effect::Deferred::new()
+  let (client, server) = lfx_pair(net, seen, prepared, hold=Some(hold))
+  let peer = server.device_id()
+  let r3 = "https://r3.sim/"
+  let _ = net.relay(r3, 25)
+  client.set_ways(peer, theirs=Some([r3]), off=Some([sim_r1]))
+  let _ = lfx_link(net, client, peer, "workspace relays", None)
+  net.rt.advance(300)
+  lfx_must(seen.length() == 1, "one policy ingress")
+  let (uid, ep) = seen[0]
+  lfx_must(lfx_fenced(lfx_end(net, ep), [sim_r2, r3]), "original fence includes the workspace relay")
+  lfx_must(client.linked_ended.contains(uid), "active before change")
+  client.set_ways(peer, theirs=Some([]), off=Some([sim_r1]))
+  net.rt.advance(10)
+  lfx_must(!client.linked_ended.contains(uid), "removed workspace relay still belongs to active ingress")
+  lfx_close(net, client, server)
+}
+
+test "a workspace with all official relays disabled and one own relay gets its own fence" {
+  let net = SimNet::new()
+  let seen : Array[(Int, String)] = []
+  let prepared : Array[String] = []
+  let (client, server) = lfx_pair(net, seen, prepared)
+  let peer = server.device_id()
+  let r3 = "https://r3.sim/"
+  client.set_ways(peer, theirs=Some([r3]), off=Some(["ours"]))
+  let place = Place::{ peer: peer, link_scope: "" }
+  lfx_must(client.fence(place) == Some(fenced_of([r3])), "ours off, expected a fence of the workspace relay")
+  lfx_close(net, client, server)
+}
+
+/// The `iroh.bind` arguments of the pinned endpoint `way` binds (`Mesh::pinned_endpoint_k`).
+fn lfx_pinned_bind(net : SimNet, client : Mesh, way : String) -> base_codec::Json {
+  let ep = match run_sync(net.rt, fn(k : (effect::Exit[Option[base_codec::Json]]) -> Unit) -> Unit { client.pinned_endpoint_k(way, k) }) {
+    effect::Exit::Succeeded(Some(e)) => e
+    _ => panic("linked fenced: no pinned endpoint " + way)
+  }
+  for id in net.bind_args.keys() {
+    if id.to_string() == base_codec::json_stringify(ep) {
+      match net.bind_args.get(id) {
+        Some(a) => return a
+        None => ()
+      }
+    }
+  }
+  panic("linked fenced: no bind of " + way)
+}
+
+test "a pinned endpoint at an address binds on no relay, no DHT; a relay's own allows that relay alone, the DHT on" {
+  let net = SimNet::new()
+  let seen : Array[(Int, String)] = []
+  let prepared : Array[String] = []
+  let (client, server) = lfx_pair(net, seen, prepared)
+  for way in [lan_name, tailnet_name] {
+    let args = lfx_pinned_bind(net, client, way)
+    let text = base_codec::json_stringify(args)
+    lfx_must(
+      text.contains("\"relayAllowlist\":[]") && text.contains("\"allowPublicRelays\":false") && text.contains("\"dht\":false") && text.contains("\"relayOnly\":false"),
+      way + " bind " + text,
+    )
+  }
+  let args = lfx_pinned_bind(net, client, sim_r2)
+  let text = base_codec::json_stringify(args)
+  lfx_must(
+    text.contains("\"relayAllowlist\":[\"" + sim_r2 + "\"]") && text.contains("\"relayOnly\":true") && !text.contains("\"dht\""),
+    "relay bind " + text,
+  )
+  lfx_close(net, client, server)
+}
+
+test "ours turned off: no entry dialled, and the main endpoint off though the mesh is on no relay of its own" {
+  let net = SimNet::new()
+  let seen : Array[(Int, String)] = []
+  let prepared : Array[String] = []
+  let (client, server) = lfx_pair(net, seen, prepared)
+  let peer = server.device_id()
+  let place = Place::{ peer: peer, link_scope: "" }
+  let entry = "https://e1.sim/"
+  client.retune([sim_r1, sim_r2], entries=[RelayEntry::new(entry, sim_r1)])
+  net.rt.advance(10)
+  lfx_must(client.ways_for(place).contains(entry), "the entry dialled with nothing off")
+  client.set_ways(peer, off=Some([ours_name]))
+  lfx_must(!client.ways_for(place).contains(entry), "an entry dialled with ours off")
+  lfx_close(net, client, server)
+  let (store, _) = make_mem_store()
+  let bare = match run_sync(net.rt, fn(k : (effect::Exit[Mesh]) -> Unit) -> Unit { Mesh::make_k(net.shells[0], store, Options::new(sim_alpn, []), k) }) {
+    effect::Exit::Succeeded(m) => m
+    _ => panic()
+  }
+  lfx_must(bare.main_allowed(place), "main allowed with nothing off")
+  bare.set_ways(peer, off=Some([ours_name]))
+  lfx_must(!bare.main_allowed(place), "main allowed with ours off")
+  bare.retune([], entries=[RelayEntry::new(entry, sim_r1)])
+  net.rt.advance(10)
+  lfx_must(bare.ways_for(place).length() == 0, "on no relay of its own, an entry dialled with ours off")
+  let _ = net.rt.fork_quiet(fn(k : (effect::Exit[Unit]) -> Unit) -> Unit { bare.close_k(k) })
+  net.rt.advance(300)
+}
+
+/// How many endpoints the mesh bound on `relays` alone.
+fn lfx_bound_on(net : SimNet, relays : Array[String]) -> Int {
+  let want = base_codec::json_stringify(json_strings(relays))
+  let mut n = 0
+  for id in net.bind_args.keys() {
+    match net.bind_args.get(id) {
+      Some(a) =>
+      match base_codec::json_get(a, "relayUrls") {
+        Some(urls) => if base_codec::json_stringify(urls) == want { n += 1 }
+        None => ()
+      }
+      None => ()
+    }
+  }
+  n
+}
+
+test "a relay turned on again off the main endpoint is dialled at once, not at the next explore" {
+  let net = SimNet::new()
+  let seen : Array[(Int, String)] = []
+  let prepared : Array[String] = []
+  let (client, server) = lfx_pair(net, seen, prepared, three=true)
+  let peer = server.device_id()
+  let r3 = "https://r3.sim/"
+  let link = lfx_link(net, client, peer, "again", Some([sim_r1, r3]))
+  net.rt.advance(2000)
+  lfx_must(lfx_bound_on(net, [r3]) == 0, "r3 dialled while off")
+  let on_r2 = match client.current(peer) {
+    Some(c) => c.uid == link.uid && link.pin == Some(sim_r2)
+    None => false
+  }
+  lfx_must(on_r2, "on r2's own endpoint")
+  client.set_ways(peer, off=Some([sim_r1]))
+  net.rt.advance(10)
+  lfx_must(lfx_bound_on(net, [r3]) == 1, "r3 not dialled at once: " + lfx_bound_on(net, [r3]).to_string())
+  lfx_close(net, client, server)
+}
