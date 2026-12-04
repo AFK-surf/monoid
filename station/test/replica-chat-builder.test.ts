@@ -437,27 +437,36 @@ test("replica-chat: a reading called off is not counted; one called off as takin
 });
 
 test("replica-chat: a program that answered and does not end, called off as taking too long, is a failed reading; called off otherwise, its answer", { skip: process.platform === "win32" && "a shell script stands in for the program" }, async () => {
-  // (a program by the reader's name that answers a chat, then says so on a FIFO the test reads, then stays: its
-  // answer read by the time the FIFO's word is, as it came first on a pipe already read)
+  // (a program by the reader's name that answers a chat, then says so on its own FIFO, then stays: each call gets its
+  // own FIFO and waits for its ReadStream to close so an async close(fd) from the prior call can never accept the next
+  // child's O_WRONLY open and strand the next reader forever in open())
   const dir = dataDir("chat-answered");
   cleanup.push(dir);
-  const said = join(dir, "said");
-  execFileSync("mkfifo", [said]);
   const answer = JSON.stringify({ chat: { origin: ORIGIN, workspace: HOME, gen: "g1", name: "n", made: 1, to: 2, thread: null, entries: [], earlier: 0, sessions: [] } });
-  const stays = join(dir, "stillfail-pion");
-  writeFileSync(stays, `#!/bin/sh\nprintf '%s\\n' '${answer}'\nprintf x > ${JSON.stringify(said)}\nexec sleep 600\n`);
-  chmodSync(stays, 0o755);
+  let seq = 0;
   const calledOff = async (reason?: unknown) => {
+    const runDir = join(dir, `run-${++seq}`);
+    mkdirSync(runDir, { recursive: true });
+    const said = join(runDir, "said");
+    execFileSync("mkfifo", [said]);
+    const stays = join(runDir, "stillfail-pion");
+    writeFileSync(stays, `#!/bin/sh\nprintf '%s\\n' '${answer}'\nprintf x > ${JSON.stringify(said)}\nexec sleep 600\n`);
+    chmodSync(stays, 0o755);
     const heard = new Promise<void>((resolve, reject) => {
       const s = createReadStream(said);
+      let gotData = false;
       s.once("data", () => {
+        gotData = true;
         s.destroy();
-        resolve();
+      });
+      s.once("close", () => {
+        if (gotData) resolve();
+        else reject(new Error("said FIFO closed before data"));
       });
       s.once("error", reject);
     });
     const stop = new AbortController();
-    const reading = readChatSoon({ dir, work: join(dir, "chat.db"), thread: 1, shellDir: join(dir, "shell"), binary: stays, signal: stop.signal });
+    const reading = readChatSoon({ dir: runDir, work: join(runDir, "chat.db"), thread: 1, shellDir: join(runDir, "shell"), binary: stays, signal: stop.signal });
     await heard;
     await new Promise<void>((r) => setImmediate(r));
     stop.abort(reason);
