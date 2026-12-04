@@ -201,12 +201,35 @@ test "cloud_channel: CMFT v2 usage & draft frames + /v1/connect capabilities and
     status: "working",
     preview: "Checking logs...",
     at_ms: 1796183001000L,
+    step_name: "",
+    step_id: "",
   }
   let d_station = cc_t_json(encode_cmft_station_draft_frame(d))
   cc_t_assert(station_common::json_str_field(d_station, "type") == Some("cmft_draft"), "station draft type")
   cc_t_assert(station_common::json_str_field(d_station, "cft_session_id") == Some("cs1"), "draft cft_session_id")
   cc_t_assert(station_common::json_str_field(d_station, "status") == Some("working"), "draft status")
   cc_t_assert(station_common::json_str_field(d_station, "preview") == Some("Checking logs..."), "draft preview")
+  cc_t_assert(base_codec::json_get(d_station, "step").is_none(), "draft without a step names none")
+  let d_step = cc_t_json(encode_cmft_station_draft_frame(CmftDraftUpdate::{
+    thread_key: d.thread_key,
+    chat_key: d.chat_key,
+    project_id: d.project_id,
+    agent_id: d.agent_id,
+    cft_session_id: d.cft_session_id,
+    conversation_id: d.conversation_id,
+    status: "working",
+    preview: "",
+    at_ms: d.at_ms,
+    step_name: "Bash",
+    step_id: "toolu_1",
+  }))
+  match base_codec::json_get(d_step, "step") {
+    Some(step) => {
+      cc_t_assert(station_common::json_str_field(step, "name") == Some("Bash"), "draft step name")
+      cc_t_assert(station_common::json_str_field(step, "id") == Some("toolu_1"), "draft step id")
+    }
+    None => cc_t_assert(false, "draft with a step names it")
+  }
 
   // Connect session key namespacing roundtrip
   let ckey = cloud_channel_connect_session_key("conn-1", "cmft:router:p1")

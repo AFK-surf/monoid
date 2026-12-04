@@ -12,6 +12,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { WebSocketServer, type WebSocket } from "ws";
 import {
+  CMFT_DRAFT_HEARTBEAT_MS,
   CmftConnectRuntime,
   cmftConnectSessionKey,
   escapeCmftTags,
@@ -297,6 +298,9 @@ test("CmftConnectRuntime + CommaSurface + McpEndpoint full CMFT v2 lifecycle, is
   } as any;
 
   let surfaceRef: CommaSurface | null = null;
+  // The turn's heartbeat runs on this hand-driven clock: `beat()` is 2 minutes passing.
+  const heartbeats: { ms: number; f: () => void; stopped: boolean }[] = [];
+  const beat = () => heartbeats.filter((h) => !h.stopped).forEach((h) => h.f());
   const cmft = new CmftConnectRuntime({
     hub: fakeHub,
     store,
@@ -304,6 +308,11 @@ test("CmftConnectRuntime + CommaSurface + McpEndpoint full CMFT v2 lifecycle, is
     sendNotification: (connectId, method, params) => {
       notifications.push({ connectId, method, params });
       return surfaceRef?.sendNotification(method, params) ?? false;
+    },
+    every: (ms, f) => {
+      const h = { ms, f, stopped: false };
+      heartbeats.push(h);
+      return () => void (h.stopped = true);
     },
     connectServerUrl: (cid) => (cid === "comma-2" ? fakeWs.base : null),
     makeClient: (name, cfg) => {
@@ -527,6 +536,36 @@ test("CmftConnectRuntime + CommaSurface + McpEndpoint full CMFT v2 lifecycle, is
     assert.equal(sentMeta.thread_key, "cmft:worker:proj-1:agent-1");
     assert.deepEqual(sentMeta.source_message_ids, ["src-1", "src-2"]);
 
+    // The main agent's own tool is the turn's step; a tool of the session's Comma MCP server and a subagent's are not.
+    const draftsBefore = notifications.filter((n) => n.method === "cmft.draft").length;
+    for (const fn of heldListeners) {
+      fn(chatKey, { type: "step", event: { kind: "start", id: "tool-cft", step: "tool", tool: "mcp__stillfail__cft__reply_to_user" } });
+      fn(chatKey, { type: "step", event: { kind: "end", id: "tool-cft" } });
+      fn(chatKey, { type: "step", event: { kind: "start", id: "tool-sub", step: "tool", tool: "Read", subagent: true } });
+      fn(chatKey, { type: "step", event: { kind: "end", id: "tool-sub" } });
+      fn(chatKey, { type: "step", event: { kind: "start", id: "tool-1", step: "tool", tool: "Bash" } });
+    }
+    // A long silent tool: every 2 minutes the turn repeats its running step, which keeps it live in Comma.
+    assert.deepEqual(
+      heartbeats.map((h) => [h.ms, h.stopped]),
+      [[CMFT_DRAFT_HEARTBEAT_MS, false]],
+    );
+    beat();
+    beat();
+    for (const fn of heldListeners) fn(chatKey, { type: "step", event: { kind: "end", id: "tool-1" } });
+    beat();
+    const stepDrafts = notifications.filter((n) => n.method === "cmft.draft").slice(draftsBefore);
+    assert.deepEqual(
+      stepDrafts.map((n) => [n.params.status, n.params.preview, n.params.step ?? null]),
+      [
+        ["working", "", { name: "Bash", id: "tool-1" }],
+        ["working", "", { name: "Bash", id: "tool-1" }],
+        ["working", "", { name: "Bash", id: "tool-1" }],
+        ["working", "", null],
+        ["working", "", null],
+      ],
+    );
+
     // Stream thinking + subagent deltas BEFORE main-agent text step: MUST NOT leak into draft preview!
     // Router role MUST still emit drafts with status `"working"` (never `"streaming"`) and `"idle"`.
     for (const fn of heldListeners) {
@@ -547,6 +586,11 @@ test("CmftConnectRuntime + CommaSurface + McpEndpoint full CMFT v2 lifecycle, is
       () =>
         fakeWs.frames.some((f) => f.type === "notification" && f.method === "cmft.usage") &&
         fakeWs.frames.some((f) => f.type === "notification" && f.method === "cmft.draft" && f.params?.status === "idle"),
+    );
+    // The turn ended: its heartbeat stopped.
+    assert.deepEqual(
+      heartbeats.map((h) => h.stopped),
+      [true],
     );
     const allDrafts = fakeWs.frames.filter((f) => f.type === "notification" && f.method === "cmft.draft");
     assert.ok(allDrafts.length >= 2);
