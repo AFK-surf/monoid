@@ -201,7 +201,9 @@ fn ClientCore::call_chat_send_to(self : ClientCore, id : Int64, params : base_co
       }
     }
   }
-  let as_file = with_uploads(self.agy_as_file(text, None, self.agy_target(station, Some(thread), Some(session))), uploads)
+  // (copied to the chat's threads ticked, `chat.cc`: `send`'s `message.cc`)
+  let cc = self.cc_of_send(station, thread)
+  let as_file = with_uploads(self.agy_as_file(text, cc, self.agy_target(station, Some(thread), Some(session))), uploads)
   match self.local_outbox.send_message(
     self.rt,
     thread,
@@ -213,6 +215,7 @@ fn ClientCore::call_chat_send_to(self : ClientCore, id : Int64, params : base_co
     attachments=Some(attachments),
     quotes=Some(quotes),
     client=client,
+    cc=cc,
     extra=as_file,
   ) {
     sql::SqlResult::Ok(_) =>
@@ -364,7 +367,9 @@ fn ClientCore::call_decision_reply(self : ClientCore, id : Int64, params : base_
   }
   let ck = "reply-" + th.to_string() + "-" + seq.to_string() + "-" + base_codec::hex_encode(self.db.shell.random(6))
   let author = if self.viewer_marks.me.length() > 0 { self.viewer_marks.me } else { "me" }
-  let as_file = with_uploads(self.agy_as_file(text, None, self.agy_target(station, Some(th), None)), uploads)
+  // (copied to the chat's threads ticked, `chat.cc`: `send`'s `message.cc`)
+  let cc = self.cc_of_send(station, th)
+  let as_file = with_uploads(self.agy_as_file(text, cc, self.agy_target(station, Some(th), None)), uploads)
   match self.local_outbox.send_message(
     self.rt,
     th,
@@ -375,6 +380,7 @@ fn ClientCore::call_decision_reply(self : ClientCore, id : Int64, params : base_
     station=Some(station),
     attachments=Some(base_codec::json_arr(attachments)),
     quotes=Some(base_codec::json_arr(all_quotes)),
+    cc=cc,
     extra=as_file,
   ) {
     sql::SqlResult::Ok(_) =>
