@@ -32,6 +32,8 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
   let (handed, said) = claim_handover_file(data + "/run")
   match said { Some(x) => io_eprintln(w, x); None => () }
   let site_instructions = launch_site_instructions(fn(name : String) -> Option[String] { env_get(w, name) })
+  // (the plane's answers in their own lane before the presence starts on `ready`: run_shell_side takes them later)
+  match plane { Some(_) => host_mesh::open_shell_side(); None => () }
   let _ = ready.send(true)
   let (count,grace) = warm_policy(w,data)
   let rooms = RoomUses::{counts:Mutex::new(Map::new())}

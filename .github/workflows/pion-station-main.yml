@@ -674,7 +674,7 @@ jobs:
           grep -Fx '# pass 1' "$RUNNER_TEMP/waiting.tap"
           grep -Fx '# pass 5' "$RUNNER_TEMP/warm.tap"
           grep -Fx '# pass 1' "$RUNNER_TEMP/front.tap"
-          grep -Fx '# pass 1' "$RUNNER_TEMP/stall.tap"
+          grep -Fx '# pass 2' "$RUNNER_TEMP/stall.tap"
           for f in hops retired turns moves workspaces waiting warm front stall; do grep -Fx '# fail 0' "$RUNNER_TEMP/$f.tap"; done
       - if: always() && !cancelled()
         uses: ./.github/actions/pion-cas
