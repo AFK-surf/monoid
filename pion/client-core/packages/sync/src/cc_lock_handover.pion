@@ -565,8 +565,7 @@ fn ClientCore::hand_over_k(self : ClientCore, ws : String, k : (Result[base_code
           return
         }
       }
-      let round = [fn(_n : Int) -> Unit { () }]
-      round[0] = fn(n : Int) -> Unit {
+      let round = fn(n : Int, round_again : (Int) -> Unit) -> Unit {
         if n >= HAND_OVER_ROUNDS {
           k(Err(lock_err("lock_refused", i18n::tr(self.lang, "core-misc.lock.changedMeanwhile", [("what", self.pair_ws_name(ws))]))))
           return
@@ -600,7 +599,7 @@ fn ClientCore::hand_over_k(self : ClientCore, ws : String, k : (Result[base_code
                 }
               }
               Err(e) => if e.code == HAND_OVER_LACKING {
-                (round[0])(n + 1)
+                round_again(n + 1)
               } else if e.code == "lock_moved" && moved_here() {
                 k(Ok(base_codec::json_null()))
               } else {
@@ -610,7 +609,7 @@ fn ClientCore::hand_over_k(self : ClientCore, ws : String, k : (Result[base_code
           })
         })
       }
-      (round[0])(0)
+      loop_int(round, 0)
     })
   })
 }

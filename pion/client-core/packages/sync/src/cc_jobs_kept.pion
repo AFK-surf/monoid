@@ -135,56 +135,73 @@ pub fn ClientCore::jobs_prune(self : ClientCore) -> Unit {
   let db = self.db
   let epoch = self.account_epoch
   let turn = self.jobs_kept.epoch
-  let gone : Array[Bool] = [false]
-  let current = fn() -> Bool { self.account_epoch == epoch && self.jobs_kept.epoch == turn }
   let _ = self.rt.fork_quiet_named("jobs-prune", fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
-    // (the room given back after, a step a turn while more is left (`#giveBackRoom`); its flag let go of only while its
-    // account's turn stands: another's letting go may be under way by then)
-    let mut give_back : () -> Unit = fn() -> Unit { () }
-    give_back = fn() -> Unit {
-      effect::pause_k(fn(_ex : effect::Exit[Unit]) -> Unit {
-        if current() && store::give_back_room_step(db, store::ROOM_BACK_PAGES, 1L) {
-          give_back()
-        } else {
-          fk(effect::Exit::Succeeded(()))
-        }
-      })
-    }
-    let finish = fn() -> Unit {
-      if !current() {
-        fk(effect::Exit::Succeeded(()))
-        return
-      }
-      self.jobs_kept.pruning = false
-      if gone[0] && store::freelist_pages(db) >= store::ROOM_BACK_PAGES.to_int64() {
-        give_back()
-      } else {
-        fk(effect::Exit::Succeeded(()))
-      }
-    }
-    let mut step : (Int64) -> Unit = fn(_a : Int64) -> Unit { () }
-    step = fn(after : Int64) -> Unit {
-      effect::pause_k(fn(_ex : effect::Exit[Unit]) -> Unit {
-        if !current() {
-          finish()
-          return
-        }
-        // (each step a turn of its own: this core's writes are each one transaction run whole in its turn, so none is
-        // under way as a step begins, and none is hurried)
-        match store::prune_closed_jobs(db, after, store::CLOSED_JOBS_STEP, fn(st : String, id : String) -> Bool { self.job_shown(st, id) }) {
-          sql::SqlResult::Ok(store::PruneStep::Reached(at)) => {
-            self.jobs_kept.steps += 1
-            gone[0] = true
-            step(at)
-          }
-          _ => finish()
-        }
-      })
-    }
+    let p = JobsPrune::{ db, epoch, turn, gone: false, fk }
     effect::pause_k(fn(_ex : effect::Exit[Unit]) -> Unit {
       let _ = self.jobs_kept.count.count(true)
-      step(0L)
+      self.jobs_prune_step(p, 0L)
     })
+  })
+}
+
+/// What a letting go of jobs over carries from one step to the next: each step a call of its own over it, never a
+/// closure kept where it reads itself back, which would keep what it captured.
+struct JobsPrune {
+  db : sql::Sql
+  epoch : Int64
+  turn : Int64
+  /// Some were let go of: the room they took may be given back after.
+  mut gone : Bool
+  fk : (effect::Exit[Unit]) -> Unit
+}
+
+/// Whether the account's turn it began in stands.
+fn ClientCore::jobs_prune_current(self : ClientCore, p : JobsPrune) -> Bool {
+  self.account_epoch == p.epoch && self.jobs_kept.epoch == p.turn
+}
+
+/// The room given back after, a step a turn while more is left (`#giveBackRoom`).
+fn ClientCore::jobs_prune_give_back(self : ClientCore, p : JobsPrune) -> Unit {
+  effect::pause_k(fn(_ex : effect::Exit[Unit]) -> Unit {
+    if self.jobs_prune_current(p) && store::give_back_room_step(p.db, store::ROOM_BACK_PAGES, 1L) {
+      self.jobs_prune_give_back(p)
+    } else {
+      (p.fk)(effect::Exit::Succeeded(()))
+    }
+  })
+}
+
+/// Its flag let go of only while its account's turn stands: another's letting go may be under way by then.
+fn ClientCore::jobs_prune_finish(self : ClientCore, p : JobsPrune) -> Unit {
+  if !self.jobs_prune_current(p) {
+    (p.fk)(effect::Exit::Succeeded(()))
+    return
+  }
+  self.jobs_kept.pruning = false
+  if p.gone && store::freelist_pages(p.db) >= store::ROOM_BACK_PAGES.to_int64() {
+    self.jobs_prune_give_back(p)
+  } else {
+    (p.fk)(effect::Exit::Succeeded(()))
+  }
+}
+
+/// The next `CLOSED_JOBS_STEP` after `after` let go of, a turn of its own.
+fn ClientCore::jobs_prune_step(self : ClientCore, p : JobsPrune, after : Int64) -> Unit {
+  effect::pause_k(fn(_ex : effect::Exit[Unit]) -> Unit {
+    if !self.jobs_prune_current(p) {
+      self.jobs_prune_finish(p)
+      return
+    }
+    // (each step a turn of its own: this core's writes are each one transaction run whole in its turn, so none is
+    // under way as a step begins, and none is hurried)
+    match store::prune_closed_jobs(p.db, after, store::CLOSED_JOBS_STEP, fn(st : String, id : String) -> Bool { self.job_shown(st, id) }) {
+      sql::SqlResult::Ok(store::PruneStep::Reached(at)) => {
+        self.jobs_kept.steps += 1
+        p.gone = true
+        self.jobs_prune_step(p, at)
+      }
+      _ => self.jobs_prune_finish(p)
+    }
   })
 }
 

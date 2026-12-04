@@ -554,3 +554,15 @@ fn core_offline_transport() -> StationTransport {
     },
   }
 }
+
+/// `body(i, again)` run from `i`, `again(j)` running it from `j`: a loop of calls handed its next step, never a closure
+/// kept in a cell it reads itself back from (`next[0] = fn(i) { … (next[0])(i + 1) }`), which would keep it and all it
+/// captured for good (no cycle collector).
+fn loop_int(body : (Int, (Int) -> Unit) -> Unit, i : Int) -> Unit {
+  body(i, fn(j : Int) -> Unit { loop_int(body, j) })
+}
+
+/// `body(again)` run, `again()` running it once more; as `loop_int`.
+fn loop_unit(body : (() -> Unit) -> Unit) -> Unit {
+  body(fn() -> Unit { loop_unit(body) })
+}
