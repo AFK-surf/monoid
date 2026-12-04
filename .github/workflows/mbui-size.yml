@@ -16,7 +16,7 @@ on:
       run: { description: "a main pipeline run's id", required: true }
 concurrency:
   group: mbui-size
-  cancel-in-progress: true
+  cancel-in-progress: false
 permissions:
   contents: read
   actions: read # the pipeline run's artifacts

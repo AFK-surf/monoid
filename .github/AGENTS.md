@@ -5,7 +5,7 @@
   deployed part is built from deploys it. `contributions` runs forks' pull requests on GitHub's runners with no
   secrets; never give pipeline a fork's trigger.
 - A pull request merges once its own checks passed (`gh pr merge --squash`), no queue before it. What a branch's
-  pushes leave out, the mbui app's tests and mbui's own at 120, 60, 24 and 7 frames a second, runs on main (`workflows/mbui-ci.yml` on push; `workflows/mbui-check.yml` every 6 hours plus its daily one-process schedule now that all betas ship `STILLFAIL_UI=pion`, while branches and `release/*` still call it via `pipeline.yml`'s `check-mbui`); a branch runs at 120, 60 and 24 only the test files it changed of sfapp and of the small packages (sfpages, settings,
+  pushes leave out, the mbui app's tests and mbui's own at 120, 60, 24 and 7 frames a second, runs on main (`workflows/mbui-ci.yml` on push; `workflows/mbui-check.yml` runs only its 5 cache-warming build jobs on main push so branch `check-mbui` stays warm, and runs the full test/rates/switches suite every 6 hours plus its daily one-process schedule now that all betas ship `STILLFAIL_UI=pion`, while branches and `release/*` still call it via `pipeline.yml`'s `check-mbui`); a branch runs at 120, 60 and 24 only the test files it changed of sfapp and of the small packages (sfpages, settings,
   gallery, player, sfgraphic) (`rates-changed`; the user, 2026-11-14:
   「PR 上也跑改到文件的帧率检查」, after four pull requests' own changed tests went red at a rate on main). Red on main
   holds no one back and is mended forward by whoever brought it, never rolled back: the run's
