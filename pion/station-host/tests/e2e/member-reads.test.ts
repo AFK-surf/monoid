@@ -92,6 +92,8 @@ test("a member reads their own workspace's chats, jobs and status on a fresh sto
     assert.equal(again.text, first.text, "the retry gets the first answer");
     assert.equal(first.headers["stillfail-idempotent"], "1", JSON.stringify(first.headers));
     assert.equal(again.headers["stillfail-idempotent"], "1");
+    // (said with the station's build, or a core takes it for a station from before builds were said: oldest.ts)
+    assert.match(first.headers["stillfail-build"] ?? "", /^0\.\d+\.\d+$/, JSON.stringify(first.headers));
     const rows = new DatabaseSync(join(a.data, "stillfail.db"), { readOnly: true });
     const n = (rows.prepare("SELECT COUNT(*) AS c FROM entries WHERE thread = ? AND text = 'once'").get(thread) as { c: number }).c;
     rows.close();

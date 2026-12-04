@@ -19,7 +19,8 @@ fn open_schema(w : World, path : String) -> Result[Unit,String] {
   }
   let indexed = match check { Ok(_) => host_sessions::read_indexes(db); Err(e) => Err(e.message) }
   db.close()
-  match indexed { Err(e) => return Err("the store's read indexes: " + e); Ok(_) => () }
+  // (a store that cannot have them now still opens: a member's read that needs one is refused, never the station)
+  match indexed { Err(e) => io_eprintln(w,"the store's read indexes are not made yet: " + e); Ok(_) => () }
   match check { Ok(_) => (); Err(e) => return Err(e.message) }
   // (a lost station's chats, staged to be taken back, put in before the actors open the store: take_back.pion)
   let args = world_args(w)

@@ -188,7 +188,13 @@ pub fn read_indexes(db : sql_db::Db) -> Result[Unit,String] {
   match station_store::install_card_post_index(db) { Err(e) => return Err(e.message); Ok(_) => () }
   match station_store::install_cc_index(db) { Err(e) => return Err(e.message); Ok(_) => () }
   station_store::install_said_state_index(db)?
-  while true { match builders_index::session_list_step(db, limit=256) { Ok(true) => break; Ok(false) => (); Err(e) => return Err(step_err(e)) } }
-  while true { match builders_core::session_bindings_step(db, limit=256) { Ok(true) => break; Ok(false) => (); Err(e) => return Err(step_err(e)) } }
+  // (a store whose indexes are made is only read here: another process may hold its write lock, mb-station-e2e)
+  if !made(db,"session_list_meta") { while true { match builders_index::session_list_step(db, limit=256) { Ok(true) => break; Ok(false) => (); Err(e) => return Err(step_err(e)) } } }
+  if !made(db,"session_binding_meta") { while true { match builders_core::session_bindings_step(db, limit=256) { Ok(true) => break; Ok(false) => (); Err(e) => return Err(step_err(e)) } } }
   Ok(())
+}
+
+// An index whose builder went all the way (its meta row `complete`).
+fn made(db : sql_db::Db, meta : String) -> Bool {
+  match db.first("SELECT 1 FROM " + meta + " WHERE id=1 AND complete=1",[]) { Ok(Some(_)) => true; _ => false }
 }
