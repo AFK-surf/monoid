@@ -114,6 +114,8 @@ test "link: coming back, refused for a lock with its words, then up: the chat, t
   let tried = lt_chat(core, 8)
   lt_must(tried.contains("\"link\":{\"state\":\"connecting\",\"message\":\"" + words + "\",\"retrying\":true}") && tried.contains("\"offline\":true"), "tried again: " + tried)
   lt_must(tried.contains("\"connection\":{\"tone\":\"busy\""), "said coming back: " + tried)
+  let tried_page = lt_station(core, 12)
+  lt_must(tried_page.contains("\"link\":{\"state\":\"connecting\",\"message\":\"" + words + "\",\"retrying\":true}"), "the station's page turning its 重试: " + tried_page)
   // up again: what it said let go of
   ev.link.opened()
   core.note_station_link(DL_ST, ConnectionState::Connected)

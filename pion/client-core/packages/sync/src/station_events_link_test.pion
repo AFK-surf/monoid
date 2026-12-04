@@ -101,3 +101,19 @@ test "link: let go of by a stop or a reset, it says nothing" {
   lk_must(lk_said(env2) == "none", "reset (an account switched): " + lk_said(env2))
   let _ = effect::Runtime::new()
 }
+
+test "link: an open under way as a wake came that fails is opened again at once, no miss counted, its link as it was" {
+  let env = wk_env()
+  wk_end(env, 0, Some("mesh: way gone"))
+  let i = lk_next(env)
+  lk_must(lk_said(env) == "reconnecting|mesh: way gone|-|-|-" && env.ev.link.misses == 0, "coming back: " + lk_said(env))
+  // a wake while it opens; it fails right after: `{ again: true }` before `misses++` and `setLink`
+  wk_wake(env, 1)
+  wk_end(env, i, Some("connection reset by peer"))
+  lk_must(env.streams.length() == i + 2, "opened again at once")
+  lk_must(env.ev.link.misses == 0, "no miss counted: " + env.ev.link.misses.to_string())
+  lk_must(lk_said(env) == "reconnecting|mesh: way gone|-|-|-", "its link as it was: " + lk_said(env))
+  // failing again with no wake since: a miss, said
+  wk_end(env, i + 1, Some("dial failed"))
+  lk_must(env.ev.link.misses == 1 && lk_said(env) == "reconnecting|dial failed|-|-|-", "then a miss: " + lk_said(env))
+}

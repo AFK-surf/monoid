@@ -808,9 +808,13 @@ fn StationEvents::stream_loop_k(self : StationEvents, rt : effect::Runtime, k : 
       }
       effect::Exit::Succeeded(should_reconnect) => {
         if should_reconnect || (!self.paused_for_admission && self.is_admitted_for_current_auth()) {
-          // (how it ended says what the link is now: `link.ts`'s `setLink` as a stream ends or fails to open)
-          self.link.ended(opened_box[0], ended[0] == ENDED_IDLE || ended[0] == ENDED_IDLE_FROZEN, ended[0] == ENDED_REPLACED, ended_err[0])
-          if self.again_at_once(rt, start_wake_gen, ended[0], ended_err[0]) {
+          let again = self.again_at_once(rt, start_wake_gen, ended[0], ended_err[0])
+          // (how it ended says what the link is now: `link.ts`'s `setLink` as a stream ends, or fails to open but
+          // where it is opened again at once after a wake, `{ again: true }` before `misses++` and `setLink`)
+          if opened_box[0] || !again {
+            self.link.ended(opened_box[0], ended[0] == ENDED_IDLE || ended[0] == ENDED_IDLE_FROZEN, ended[0] == ENDED_REPLACED, ended_err[0])
+          }
+          if again {
             // (`link.ts` `again`: opened again now, its backoff neither waited nor counted)
             self.clear_handover()
             self.stream_loop_k(rt, k)

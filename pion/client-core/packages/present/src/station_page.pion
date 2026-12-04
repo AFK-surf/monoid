@@ -19,6 +19,8 @@ pub struct StationPageIn {
   link_cause : Option[String]
   /// Why, in words, as its stream said it last (a refusal's for a security mode among them: `blocked`).
   link_message : Option[String]
+  /// Found down and tried again now (`link.ts` `#retrying`): the page's 重试 turning.
+  link_retrying : Bool
   /// The safe-mode block of it (`views/lock.ts` `safeModeBlockFor`), null where safe mode is off or protects it.
   safe_mode_block : base_codec::Json
   mine : Bool
@@ -49,7 +51,11 @@ fn sp_link(input : StationPageIn) -> base_codec::Json {
     Some(m) => base_codec::json_str(m)
     None => base_codec::Json::Null
   }
-  base_codec::json_obj([("state", base_codec::json_str(input.link_state)), ("message", message)])
+  let fs : Array[(String, base_codec::Json)] = [("state", base_codec::json_str(input.link_state)), ("message", message)]
+  if input.link_retrying {
+    fs.push(("retrying", base_codec::json_bool(true)))
+  }
+  base_codec::json_obj(fs)
 }
 
 /// `#stationsOf`'s `page` item for one station.

@@ -184,6 +184,7 @@ fn ClientCore::evaluate_station_topic(self : ClientCore, id : Int64, topic : pro
         link_last: last,
         link_cause: cause,
         link_message: match self.station_links.get(s.address) { Some(seen) => seen.message; None => None },
+        link_retrying: match self.station_links.get(s.address) { Some(seen) => seen.retrying; None => false },
         safe_mode_block: self.choose_safe_mode_block(s.address, None),
         mine: self.station_mine(ws, s.id),
         in_beta: self.station_in_beta(),
