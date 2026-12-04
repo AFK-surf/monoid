@@ -116,6 +116,11 @@ struct ActiveCredential {
   mut known : Bool
 }
 
+// The token what the process tells of its allowance is put to: none while which one it holds is not known.
+fn ActiveCredential::usage_token(self : ActiveCredential) -> Option[String] {
+  if self.known { self.token } else { None }
+}
+
 // The token a renewal the process asks for is answered with (`got`: the profile's setup token now): one other than the
 // process holds, or, where what it holds is not known, the profile's; none twice, so a refused one is not asked again.
 fn ActiveCredential::renewal(self : ActiveCredential, got : Option[String]) -> Option[String] {
@@ -156,7 +161,7 @@ fn stream_turn(w : World, prompt : String, input : RunnerInput, credential : Act
           let frame = match base_codec::json_parse(raw) { Ok(f) => f; _ => continue }
           let kind = field(frame,"type")
           if kind == "rate_limit_event" {
-            match (credential.token, RateLimitInfo::from_json_value(prop(frame,"rate_limit_info"))) {
+            match (credential.usage_token(), RateLimitInfo::from_json_value(prop(frame,"rate_limit_info"))) {
               (Some(t),Ok(info)) => { let _ = input.report(Request::Usage(input.key,input.turn,crypto::sha256_hex(t.to_bytes()),info.to_json())) }
               _ => ()
             }

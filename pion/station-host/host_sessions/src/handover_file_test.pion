@@ -186,3 +186,26 @@ test "runners of the runtimes this host follows no turn on are ended as it start
   }
   let _ = (station_jobs::sys_fs().remove_dir_all)(data)
 }
+
+test "a turn taken up renews on the profile its process was started on, not the one its session moved to since" {
+  let data = scratch("handover-ran-on")
+  debug_assert(station_sys::mkdir_p(data), "dir")
+  let db = match sql_db::Db::create(data + "/stillfail.db") { Ok(d) => d; Err(e) => panic(e.message) }
+  let _ = db.run("CREATE TABLE runtime_sessions (session_key TEXT, id TEXT, profile TEXT, runtime TEXT)", [])
+  let _ = db.run("INSERT INTO runtime_sessions VALUES('k','rs-1','cc','claude'),('k','rs-0','old','claude'),('j','rs-2',NULL,'claude')", [])
+  debug_assert(ran_on(db, "k", "rs-1", "next") == "cc", "its process's profile, the session on `next` since")
+  debug_assert(ran_on(db, "k", "rs-9", "next") == "next", "none kept: the session's")
+  debug_assert(ran_on(db, "j", "rs-2", "next") == "next", "kept without one: the session's")
+  debug_assert(ran_on(db, "k", "", "next") == "next", "no runtime session yet: the session's")
+  db.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(data)
+}
+
+test "what a taken-up process tells of its allowance is put to no token until the one it holds is known" {
+  let adopted = ActiveCredential::{ token: Some("new"), known: false }
+  debug_assert(adopted.usage_token() == None, "not known: put to none, never the profile's token now")
+  let _ = adopted.renewal(Some("new"))
+  debug_assert(adopted.usage_token() == Some("new"), "renewed with it: known, put to it")
+  let own = ActiveCredential::{ token: Some("held"), known: true }
+  debug_assert(own.usage_token() == Some("held"), "a process started here: its token")
+}
