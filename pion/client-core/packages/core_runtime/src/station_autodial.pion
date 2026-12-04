@@ -227,18 +227,31 @@ fn retune_station_ways(sess : RuntimeSession) -> Unit {
     if ws.length() == 0 {
       continue
     }
-    let (theirs, off) = workspace_ways(sess, ws)
-    match sess.mesh_transports.get(addr) {
-      Some(ctrl) => ctrl.set_ways(theirs, off)
-      None => ()
-    }
+    // (the relays it was connected with: a `station.connect`'s, else those the cloud listed it with)
+    let mut listed : Option[(String, Array[String])] = None
     match sess.autodialed.get(addr) {
       Some(was) => {
         let parts = was.split("\n")
         if parts.length() >= 2 {
-          let relays = if parts[1].length() == 0 { [] } else { parts[1].split(" ") }
-          sess.autodialed.set(addr, autodial_sig(parts[0], relays, theirs, off))
+          listed = Some((parts[0], if parts[1].length() == 0 { [] } else { parts[1].split(" ") }))
         }
+      }
+      None => ()
+    }
+    let relays = match sess.desired_mesh_stations.get(addr) {
+      Some(dm) => dm.relays
+      None => match listed { Some((_, rs)) => rs; None => [] }
+    }
+    let (theirs, off) = station_dial_ways(sess, ws, relays)
+    match sess.mesh_transports.get(addr) {
+      Some(ctrl) => ctrl.set_ways(theirs, off)
+      None => ()
+    }
+    match listed {
+      // (its signature keeps the workspace's ways as `autodial_sig` reads them)
+      Some((peer, rs)) => {
+        let (ws_theirs, _) = workspace_ways(sess, ws)
+        sess.autodialed.set(addr, autodial_sig(peer, rs, ws_theirs, off))
       }
       None => ()
     }

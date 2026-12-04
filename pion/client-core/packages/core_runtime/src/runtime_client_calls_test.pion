@@ -382,3 +382,73 @@ test "runtime client calls: a write as another account signed in here goes for t
   }
   rcc_must(as_b, "asked of the cloud as B")
 }
+
+test "runtime client calls: a workspace two accounts name is the earlier one's in sign-in order, none while an earlier one's /v1/me is not known" {
+  let h = Harness::new()
+  let sess = signed_in_session(h)
+  read_me(h, sess)
+  answer_me(h, [IT_WS1])
+  answer_workspace(h, IT_WS1, [])
+  let shared = "01EX5ZZKBKACTAV9WEVGEMMVRE"
+  // B before C in sign-in order; B's /v1/me not kept yet, C's naming the shared workspace
+  let b_docs : Map[String, String] = Map::new()
+  let c_docs : Map[String, String] = Map::new()
+  c_docs.set("me", me_json("u-c", [shared]))
+  h.own_docs.set(encode_account_db_name("u-b"), b_docs)
+  h.own_docs.set(encode_account_db_name("u-c"), c_docs)
+  let sids : Map[String, String] = Map::new()
+  sids.set("u-a", "s-a")
+  sids.set("u-b", "s-b")
+  sids.set("u-c", "s-c")
+  let all = [so_stored("u-a", "ref-a"), so_stored("u-b", "ref-b"), so_stored("u-c", "ref-c")]
+  set_accounts_file(base_codec::json_stringify(sync::serialize_stored_accounts(all, sessions=Some(sids))))
+  sync_mem_accounts_from_list(sess, all, sids)
+  send(h, sess, "{\"id\":140,\"call\":\"client.syncAuth\"}")
+  let conn = sess.core.auth.conn_seq().to_string()
+  let rename = fn(id : Int, acc : String) -> Unit {
+    send(h, sess, "{\"id\":" + id.to_string() + ",\"call\":\"workspace.rename\",\"params\":{\"account\":\"" + acc + "\",\"workspace\":\"" + shared + "\",\"name\":\"N\"},\"auth\":{\"conn\":" + conn + ",\"account\":\"" + acc + "\",\"workspace\":\"" + shared + "\",\"authGen\":" + sess.core.auth.workspace_auth_gen(shared).to_string() + "}}")
+    let _ = h.rt.run_ready()
+  }
+  // 1. B not known yet: no owner, C refused, nothing sent
+  let held = h.held.length()
+  rcc_must(sess.core.workspace_owner(shared).is_none(), "no owner while B's /v1/me is not known")
+  rename(141, "u-c")
+  rcc_must(emitted("{\"id\":141,\"error\":{\"code\":\"auth_stale\"") == 1 && h.held.length() == held, "C refused while B is not known")
+  // 2. B's /v1/me naming it: B's, in sign-in order; C refused
+  b_docs.set("me", me_json("u-b", [shared]))
+  rcc_must(sess.core.workspace_owner(shared) == Some("u-b"), "the earlier account's")
+  rename(142, "u-c")
+  rcc_must(emitted("{\"id\":142,\"error\":{\"code\":\"auth_stale\"") == 1 && h.held.length() == held, "C refused once B names it")
+  rename(143, "u-b")
+  rcc_must(emitted("{\"id\":143,\"error\"") == 0 && h.held.length() > held, "B's goes")
+  // 3. B's /v1/me not naming it: C's
+  b_docs.set("me", me_json("u-b", []))
+  rcc_must(sess.core.workspace_owner(shared) == Some("u-c"), "C's once B names it not")
+  let held2 = h.held.length()
+  rename(144, "u-c")
+  rcc_must(emitted("{\"id\":144,\"error\"") == 0 && h.held.length() > held2, "C's goes")
+}
+
+test "runtime client calls: an earlier account whose database cannot be opened leaves a later account's workspace no owner" {
+  let h = Harness::new()
+  let sess = signed_in_session(h)
+  read_me(h, sess)
+  answer_me(h, [IT_WS1])
+  answer_workspace(h, IT_WS1, [])
+  let ws_c = "01EX5ZZKBKACTAV9WEVGEMMVRE"
+  let c_docs : Map[String, String] = Map::new()
+  c_docs.set("me", me_json("u-c", [ws_c]))
+  h.own_docs.set(encode_account_db_name("u-c"), c_docs)
+  // B's database will not open
+  h.fail_open.push(encode_account_db_name("u-b"))
+  let sids : Map[String, String] = Map::new()
+  sids.set("u-a", "s-a")
+  sids.set("u-b", "s-b")
+  sids.set("u-c", "s-c")
+  sync_mem_accounts_from_list(sess, [so_stored("u-a", "ref-a"), so_stored("u-b", "ref-b"), so_stored("u-c", "ref-c")], sids)
+  rcc_must(sess.core.workspace_owner(ws_c).is_none(), "never handed on past an account not read")
+  rcc_must(sess.core.workspace_owner(IT_WS1) == Some("u-a"), "the mounted account's own, before it")
+  // B signed in before the mounted account: even the mounted account's own waits for B's /v1/me, one rule for all
+  sync_mem_accounts_from_list(sess, [so_stored("u-b", "ref-b"), so_stored("u-a", "ref-a"), so_stored("u-c", "ref-c")], sids)
+  rcc_must(sess.core.workspace_owner(IT_WS1).is_none(), "no owner past B, the mounted account's own too")
+}

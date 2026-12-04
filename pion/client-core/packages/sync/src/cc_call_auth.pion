@@ -138,19 +138,17 @@ fn ClientCore::ca_bound_target(self : ClientCore, protected_write : Bool, kind :
   }
 }
 
-/// Which account signed in here workspace `ws` is (`workspaces.owner(ws)`): the mounted account's where its `/v1/me`
-/// names it and it may read it, else the account the host's reader finds naming it (`set_workspace_owner_reader`),
-/// none where no account here does.
+/// Which account signed in here workspace `ws` is (`workspaces.owner(ws)`): the host's word where it reads every
+/// account's `/v1/me` in sign-in order (`set_workspace_owner_reader`, `cloud.ts` `recomputeOwners`), the one rule
+/// whichever account is mounted; with no such host, the mounted account's where its `/v1/me` names it and it may read
+/// it, else none.
 pub fn ClientCore::workspace_owner(self : ClientCore, ws : String) -> Option[String] {
-  if self.vault_ws_owned(ws) {
-    return Some(self.membership.effective_sub())
-  }
   match self.workspace_owner_reader {
     Some(f) => match f(ws) {
-      Some(sub) => if sub != self.membership.effective_sub() && self.signed_in_here(sub) { Some(sub) } else { None }
+      Some(sub) => if self.signed_in_here(sub) { Some(sub) } else { None }
       None => None
     }
-    None => None
+    None => if self.vault_ws_owned(ws) { Some(self.membership.effective_sub()) } else { None }
   }
 }
 

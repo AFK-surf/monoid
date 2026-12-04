@@ -335,4 +335,18 @@ test "runtime station mesh: with /v1/me naming no relay, a second station.connec
   rsm_must(rsm_ops(h, "iroh.connect") > dials, "the first dialled again")
   let again = pr_connect_relays(h, IT_ST1)
   rsm_must(again.contains("https://r1.example") && again.contains("https://r5.example"), "the first through its own relay still: " + again)
+  // the workspace's ways told again (`retune_station_ways`): the second keeps its own relay among them, dialled again
+  retune_station_ways(sess)
+  let dials2 = rsm_ops(h, "iroh.connect")
+  match sess.mesh_transports.get(IT_WS1 + "/" + IT_ST2) {
+    Some(ctrl) => ctrl.drop_link(reason="lost")
+    None => panic("runtime station mesh: the second transport gone")
+  }
+  for _ in 0..<6 {
+    h.rt.advance(10000)
+    pr_answer_store_and_binds(h)
+  }
+  rsm_must(rsm_ops(h, "iroh.connect") > dials2, "the second dialled again")
+  let second = pr_connect_relays(h, IT_ST2)
+  rsm_must(second.contains("https://r2.example"), "the second through its own relay after its workspace's ways were told again: " + second)
 }

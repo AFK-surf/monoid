@@ -64,7 +64,7 @@ fn ClientCore::signed_in_here(self : ClientCore, sub : String) -> Bool {
 
 /// Whether workspace `ws` is one of the mounted account's own (`workspaces.owner(ws)` the account): readable and known
 /// of its `/v1/me` or view, never one merely not refused.
-fn ClientCore::vault_ws_owned(self : ClientCore, ws : String) -> Bool {
+pub fn ClientCore::vault_ws_owned(self : ClientCore, ws : String) -> Bool {
   ws.length() > 0 && self.can_read_workspace(ws) && self.membership.known_workspaces().contains(ws)
 }
 
