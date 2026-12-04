@@ -20,27 +20,32 @@ test "the handover names each session whose runner is left running, in Node's sh
   debug_assert(station_sys::mkdir_p(runners), "runners dir")
   let db = match sql_db::Db::create(data + "/stillfail.db") { Ok(d) => d; Err(e) => panic(e.message) }
   let _ = db.run("CREATE TABLE sessions (key TEXT PRIMARY KEY, runtime TEXT, last_active_at INTEGER, archived_at INTEGER)", [])
-  let _ = db.run("INSERT INTO sessions(key,runtime,last_active_at,archived_at) VALUES('chat:a',NULL,1000,NULL),('chat:b','claude',1000,NULL),('chat:gone','claude',1000,5),('chat:c','claude',2000,NULL)", [])
+  let _ = db.run("INSERT INTO sessions(key,runtime,last_active_at,archived_at) VALUES('chat:a',NULL,1000,NULL),('chat:b','claude',1000,NULL),('chat:gone','claude',1000,5),('chat:c','claude',2000,NULL),('chat:d','agy',3000,NULL)", [])
   let _ = db.run("CREATE TABLE turns (id TEXT PRIMARY KEY, session_key TEXT, declared TEXT, wait_seconds INTEGER, ended_at INTEGER)", [])
   let _ = db.run("INSERT INTO turns(id,session_key,declared,wait_seconds,ended_at) VALUES('t-c','chat:c','waiting',30,NULL)", [])
   // Runners left running for a and for the archived one (this process stands in for each), none for b.
   let me = "{\"runner\":" + host_shim::pid().to_string() + "}"
   for key in ["chat:a", "chat:gone", "chat:c"] {
-    let id = station_drivers::runner_id(station_drivers::RuntimeKind::Claude, key)
+    let id = claude_runner(key)
     debug_assert(station_sys::write_file_mode(runners + "/" + id + ".json", me.to_bytes(), 384, false), "runner file")
   }
+  let agy = station_drivers::runner_id(station_drivers::RuntimeKind::Agy, "chat:d")
+  debug_assert(station_sys::write_file_mode(runners + "/" + agy + ".json", me.to_bytes(), 384, false), "agy runner file")
   // Only the sessions this process knows a runner of are looked up (chat:c's not among them first).
   let handed : Map[String, String] = Map::new()
-  let left = left_running(db, data, 4000L, ["chat:a", "chat:b", "chat:gone", "chat:a"], handed)
+  let left = left_running(db, data, 4000L, [("chat:a", claude_runner("chat:a")), ("chat:b", claude_runner("chat:b")), ("chat:gone", claude_runner("chat:gone")), ("chat:a", claude_runner("chat:a"))], handed)
   debug_assert(left.length() == 1, "only the one not archived with a runner, once: " + left.length().to_string())
   // A turn under way handed over: named by its id, its state so far and its wait (hub.ts `takeUp`'s shape).
   handed.set("chat:c", "t-c")
-  let with_turn = left_running(db, data, 4000L, ["chat:c"], handed)
+  let with_turn = left_running(db, data, 4000L, [("chat:c", claude_runner("chat:c"))], handed)
   debug_assert(with_turn.length() == 1, "chat:c")
   let t = prop(with_turn[0], "turn")
   debug_assert(field(t, "id") == "t-c" && field(t, "declared") == "waiting" && base_codec::json_stringify(prop(t, "wait")) == "30", "its turn: " + base_codec::json_stringify(t))
   debug_assert(prop(t, "authRetried") is Bool(false) && field(prop(t, "by"), "profile") == "", "Node's fields: " + base_codec::json_stringify(t))
   debug_assert(prop(with_turn[0], "agent") is Null, "still no agent")
+  // Another runtime kept warm (Antigravity CLI): told as of its runner's runtime, never Claude Code's.
+  let warm_agy = left_running(db, data, 4000L, [("chat:d", agy)], Map::new())
+  debug_assert(warm_agy.length() == 1 && field(warm_agy[0], "runtime") == "agy", "agy: " + base_codec::json_stringify(base_codec::json_arr(warm_agy)))
   debug_assert(write_handover_file(data + "/run", left).is_ok(), "written")
   let path = data + "/run/handover.json"
   debug_assert(handover_mode_of(path) == 384, "0600: " + handover_mode_of(path).to_string())
@@ -56,6 +61,8 @@ test "the handover names each session whose runner is left running, in Node's sh
   debug_assert(handover_text(path) == "{\"sessions\":[]}", "empty: " + handover_text(path))
   let _ = (station_jobs::sys_fs().remove_dir_all)(data)
 }
+
+fn claude_runner(key : String) -> String { station_drivers::runner_id(station_drivers::RuntimeKind::Claude, key) }
 
 fn said_of(claimed : (ClaimedHandover, Option[String])) -> Option[String] { let (_, said) = claimed; said }
 
@@ -167,7 +174,7 @@ test "an acknowledgement says stdout where its whole lines stand and all of stde
   debug_assert(runner_ack(100L, 50L, 7L) == "{\"op\":\"ack\",\"out\":150,\"err\":7}\n", runner_ack(100L, 50L, 7L))
 }
 
-test "runners of the runtimes this host follows no turn on are ended as it starts; Claude's and terminals' are not" {
+test "runners of the runtimes this host keeps no process of are ended as it starts; those it keeps warm and terminals' are not" {
   let data = scratch("handover-foreign")
   let runners = data + "/run/runners"
   debug_assert(station_sys::mkdir_p(runners), "runners dir")
@@ -178,10 +185,10 @@ test "runners of the runtimes this host follows no turn on are ended as it start
   }
   let kept = end_foreign_runners(runners)
   debug_assert(kept.length() == 0, "every one ended: " + kept.length().to_string())
-  for id in ["dsh-chat_a", "codex-cc", "agy-chat_b"] {
+  for id in ["codex-cc"] {
     debug_assert(station_sys::lstat_raw(runners + "/" + id + ".json").is_none(), id + " let go")
   }
-  for id in ["claude-chat_c", "term-x"] {
+  for id in ["dsh-chat_a", "agy-chat_b", "claude-chat_c", "term-x"] {
     debug_assert(station_sys::lstat_raw(runners + "/" + id + ".json").is_some(), id + " untouched")
   }
   let _ = (station_jobs::sys_fs().remove_dir_all)(data)

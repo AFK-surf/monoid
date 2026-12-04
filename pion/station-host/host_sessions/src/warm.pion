@@ -7,15 +7,18 @@ import "sql_db"
 import "station_drivers"
 import "station_sys"
 
-struct ClaudeTurn {
+// A turn for a warm process: its input, and the prompt written to it ("" for one under way on it already, followed).
+struct WarmTurn {
   input : RunnerInput
   prompt : String
 }
 
 struct WarmRunner {
+  // Its runner's id (`<runtime>-<key hash>`), whose files are in the runners' directory.
+  id : String
   stamp : String
   signature : String
-  box : host_runtime::Mailbox[ClaudeTurn]
+  box : host_runtime::Mailbox[WarmTurn]
   stop : host_runtime::CancelToken
   // Cancelled as the station stops (before `stop`): its runner left running for the next process to take up.
   leave : host_runtime::CancelToken
@@ -75,17 +78,14 @@ fn trim_warm_runners(w : World, owner : TurnOwner, now : Int64) -> Int64 {
   -1L
 }
 
-fn warm_session(w : World, link : RunnerSocket, stop : host_runtime::CancelToken, leave : host_runtime::CancelToken, box : host_runtime::Mailbox[ClaudeTurn], first : ClaudeTurn, credential : ActiveCredential) -> (Result[Unit,String], Bool) {
+fn warm_session(w : World, link : RunnerSocket, stop : host_runtime::CancelToken, leave : host_runtime::CancelToken, box : host_runtime::Mailbox[WarmTurn], first : WarmTurn, agent : WarmAgent) -> (Result[Unit,String], Bool) {
   let reactor : Result[host_runtime::Reactor[Int],String] = host_runtime::Reactor::open(w,stop)
-  let wait = match reactor { Ok(r) => r; Err(err) => { let exited = link.close(w); return (Err(err), exited) } }
-  if !wait.add(w,box.fd,1,net::EV_READ) { wait.close(w); let exited = link.close(w); return (Err("cannot register warm runner"), exited) }
+  let wait = match reactor { Ok(r) => r; Err(err) => { (agent.close)(false); let exited = link.close(w); return (Err(err), exited) } }
+  if !wait.add(w,box.fd,1,net::EV_READ) { wait.close(w); (agent.close)(false); let exited = link.close(w); return (Err("cannot register warm runner"), exited) }
   let mut current = first
-  let parts = pieces::Pieces::new()
   while !host_runtime::cancelled(stop) {
     let t = current
-    let result = stream_turn(w,t.prompt,t.input,credential,fn(line : String) -> Result[Unit,String] {
-      link.send(RunnerWrite::{op:"write",data:base_codec::base64_encode(line.to_bytes())}.to_json()+"\n")
-    },fn() -> Result[AgentOutput,String] { link.read(w) },parts,fn(n : Int64) -> Unit { link.consumed(n) })
+    let result = (agent.turn)(t)
     t.input.inbox.stop()
     match result { Err(_) => host_runtime::cancel(stop); Ok(_) => () }
     let error = match result { Err(e) => Some(e); Ok(_) => None }
@@ -95,13 +95,15 @@ fn warm_session(w : World, link : RunnerSocket, stop : host_runtime::CancelToken
     match box.receive() { Some(req) => current=req; None => break }
   }
   wait.close(w)
-  let exited = if host_runtime::cancelled(leave) { link.leave(w); false } else { link.close(w) }
+  let left = host_runtime::cancelled(leave)
+  (agent.close)(left)
+  let exited = if left { link.leave(w); false } else { link.close(w) }
   (Ok(()), exited)
 }
 
-// The runner of `key`'s session left running, kept until `due` unless its session goes on first (`trim_left_runners`).
-fn TurnOwner::leave_runner(self : TurnOwner, key : String, due : Int64) -> Unit {
-  self.left.set(station_drivers::runner_id(station_drivers::RuntimeKind::Claude, key), LeftRunner::{ due: due, key: key })
+// Runner `id` of `key`'s session left running, kept until `due` unless its session goes on first (`trim_left_runners`).
+fn TurnOwner::leave_runner(self : TurnOwner, id : String, key : String, due : Int64) -> Unit {
+  self.left.set(id, LeftRunner::{ due: due, key: key })
 }
 
 // Runner `id` left running kept until `due`, whoever's it was known to be.
@@ -114,7 +116,7 @@ fn handle_warm_closed(owner : TurnOwner, key : String, stamp : String, retry_lef
   match owner.warm.get(key) {
     Some(r) if r.stamp == stamp => {
       let _ = owner.warm.remove(key)
-      if retry_left { owner.leave_runner(key, clock_monotonic_us() / 1000L) }
+      if retry_left { owner.leave_runner(r.id, key, clock_monotonic_us() / 1000L) }
     }
     _ => ()
   }
@@ -125,7 +127,7 @@ fn detach_warm_for_retry(owner : TurnOwner, key : String) -> Unit {
     Some(r) => {
       host_runtime::cancel(r.stop)
       let _ = owner.warm.remove(key)
-      owner.leave_runner(key, clock_monotonic_us() / 1000L)
+      owner.leave_runner(r.id, key, clock_monotonic_us() / 1000L)
     }
     None => ()
   }
@@ -163,12 +165,15 @@ fn finalize_spawned_exit(outcome : SpawnedOutcome, child_waited : Bool, runners 
 }
 
 // A new runner for the session's agent, its turns run on it.
-fn spawned(w : World, runners : String, id : String, argv : Array[String], options : proc::SpawnOptions, stop : host_runtime::CancelToken, leave : host_runtime::CancelToken, box : host_runtime::Mailbox[ClaudeTurn], first : ClaudeTurn, token : Option[String]) -> (Result[Unit,String], Bool) {
+fn spawned(w : World, runners : String, id : String, argv : Array[String], options : proc::SpawnOptions, stop : host_runtime::CancelToken, leave : host_runtime::CancelToken, box : host_runtime::Mailbox[WarmTurn], first : WarmTurn, agent_of : (RunnerSocket) -> Result[WarmAgent,String]) -> (Result[Unit,String], Bool) {
   let child = match proc::child_spawn(w,move argv,move options) { Ok(c) => c; Err(e) => return (Err(e), true) }
   let (ran, outcome) = match runner_attach_ex(w,child,stop) {
-    Attached(link) => {
-      let (r, ex) = warm_session(w,link,stop,leave,box,first,ActiveCredential::{token:token,known:true})
-      (r, SpawnedOutcome::AttachedLink(ex))
+    Attached(link) => match agent_of(link) {
+      Ok(agent) => {
+        let (r, ex) = warm_session(w,link,stop,leave,box,first,agent)
+        (r, SpawnedOutcome::AttachedLink(ex))
+      }
+      Err(e) => { let ex = link.close(w); (Err(e), SpawnedOutcome::AttachedLink(ex)) }
     }
     CancelledAttached(link) => {
       // Cancel drain received `ready`: immediately close the real daemon and use its exit confirmation!
@@ -197,15 +202,17 @@ fn forget_runner(w : World, runners : String, id : String) -> Unit {
   for suffix in [".json",".sock"] { let _ = fs_remove(w,runners + "/" + id + suffix) }
 }
 
-// The agents' runners the process before left running (`claude-…`, never a person's terminal's): each taken up as its
-// session goes on, or ended once it was not for as long as an idle one is kept (hub.ts `endOrphans`, `warmMs`).
+// The agents' runners the process before left running of the runtimes kept warm here (`claude-…`, `agy-…`, `dsh-…`,
+// never a person's terminal's): each taken up as its session goes on, or ended once it was not for as long as an idle
+// one is kept (hub.ts `endOrphans`, `warmMs`).
 // Fails closed: distinguishes ENOENT from unreadable dir, and includes unreadable/corrupt/invalid-PID records.
 fn left_runners_sys(runners : String) -> Result[Array[String], String] {
   let names = read_runners_dir_strict(runners)?
   let out : Array[String] = []
   for name in names {
-    if !name.starts_with("claude-") || !name.ends_with(".json") { continue }
+    if !name.ends_with(".json") { continue }
     let id = name.slice(0,name.length()-5)
+    if warm_kind_of_id(id).is_none() { continue }
     let raw = match station_sys::read_file_strict(runners + "/" + name) {
       Ok(b) => b.to_string()
       Err(NotFound) => continue
@@ -228,7 +235,7 @@ fn left_runners_sys(runners : String) -> Result[Array[String], String] {
   Ok(out)
 }
 
-// The runners of every other runtime the process before left (a Node station's `dsh-`, `codex-`, an ACP runtime's):
+// The runners of every other runtime the process before left (a Node station's `codex-`, another ACP runtime's):
 // this host follows no turn on them, so each is ended as nobody's (hub.ts `endOrphans`), before a turn it had is ended
 // here as cut off (adopt_turn.pion). Returns those that did not end, to be kept in `left` and tried again as due.
 fn end_foreign_runners(runners : String) -> Array[String] {
@@ -239,10 +246,7 @@ fn end_foreign_runners(runners : String) -> Array[String] {
     let id = name.slice(0,name.length()-5)
     let mut foreign = false
     for k in station_drivers::runtime_kinds() {
-      match k {
-        station_drivers::RuntimeKind::Claude => ()
-        _ => if id.starts_with(station_drivers::runtime_kind_to_str(k) + "-") { foreign = true }
-      }
+      if !is_warm_kind(k) && id.starts_with(station_drivers::runtime_kind_to_str(k) + "-") { foreign = true }
     }
     if foreign && end_left_runner_hard(runners,id).is_err() { kept.push(id) }
   }
@@ -255,8 +259,13 @@ fn take_up_left_from(db : sql_db::Db, owner : TurnOwner, keep : Int64, now : Int
   let left = match left_runners_sys(runners) { Ok(v) => v; Err(_) => return }
   if left.length() == 0 { return }
   let held : Map[String,String] = Map::new()
-  match db.all("SELECT key FROM sessions WHERE runtime='claude' AND archived_at IS NULL",[]) {
-    Ok(rows) => { for r in rows { let key = text_column(r,"key"); held.set(station_drivers::runner_id(station_drivers::RuntimeKind::Claude,key),key) } }
+  match db.all("SELECT key,runtime FROM sessions WHERE runtime IN ('claude','agy','dsh') AND archived_at IS NULL",[]) {
+    Ok(rows) => {
+      for r in rows {
+        let key = text_column(r,"key")
+        match warm_runner_id(text_column(r,"runtime"),key) { Some(id) => held.set(id,key); None => () }
+      }
+    }
     // (not read: none ended, each kept for its time, whose unknown)
     Err(_) => { for id in left { held.set(id,"") } }
   }
@@ -275,23 +284,6 @@ fn take_up_left_from(db : sql_db::Db, owner : TurnOwner, keep : Int64, now : Int
 // session is gone (archived, deleted, moved away) ended at once.
 fn take_up_left(_w : World, db : sql_db::Db, owner : TurnOwner, keep : Int64) -> Unit {
   take_up_left_from(db,owner,keep,clock_monotonic_us()/1000L)
-}
-
-// Whether the agent a runner left by the process before keeps runs as this session's would now: in its directory,
-// on the same account (its profile's home, its token or key, its endpoint). One that cannot be told is not taken up.
-fn runs_as(w : World, runners : String, id : String, spec : station_drivers::DriverLaunchSpec) -> Bool {
-  let info = match disk_json(w,runners + "/" + id + ".json") { Ok(j) => j; Err(_) => return false }
-  let pid = match prop(info,"pid") { Num(n,_) if n.to_int() > 1 => n.to_int(); _ => return false }
-  match station_sys::readlink("/proc/" + pid.to_string() + "/cwd") { Some(cwd) if cwd == spec.cwd => (); _ => return false }
-  let env = match station_sys::read_file_strict("/proc/" + pid.to_string() + "/environ") { Ok(b) => b.to_string().split("\u{0}"); Err(_) => return false }
-  for k in ["CLAUDE_CONFIG_DIR","CLAUDE_CODE_OAUTH_TOKEN","ANTHROPIC_API_KEY","ANTHROPIC_AUTH_TOKEN","ANTHROPIC_BASE_URL","STILLFAIL_MCP_TOKEN"] {
-    let mut wanted = ""
-    for pair in spec.env { let (key,v) = pair; if key == k { wanted = v } }
-    let mut has = ""
-    for e in env { if e.starts_with(k + "=") { has = e.slice(k.length()+1,e.length()) } }
-    if wanted != has { return false }
-  }
-  true
 }
 
 // A runner left by the process before that nothing took up: ended with its agent.
@@ -382,7 +374,7 @@ fn resolve_left_runner_from[T](owner : TurnOwner, runners : String, id : String,
   }
 }
 
-fn warm_start(w : World, s : Scope, owner : TurnOwner, row : Map[String,base_codec::Json], binary : String, spec : station_drivers::DriverLaunchSpec, first : ClaudeTurn) -> Result[Unit,String] {
+fn warm_start(w : World, s : Scope, owner : TurnOwner, row : Map[String,base_codec::Json], binary : String, spec : station_drivers::DriverLaunchSpec, first : WarmTurn) -> Result[Unit,String] {
   let key = first.input.key
   let fields : Array[base_codec::Json] = []
   for k in ["profile","runtime","model","effort","speed","fast","cwd","token"] { fields.push(sql_db::row_val(row,k)) }
@@ -395,17 +387,17 @@ fn warm_start(w : World, s : Scope, owner : TurnOwner, row : Map[String,base_cod
     }
     None => ()
   }
-  let box : host_runtime::Mailbox[ClaudeTurn] = host_runtime::Mailbox::new(1)?
-  let slot = WarmRunner::{stamp:first.input.turn,signature:signature,box:box,stop:host_runtime::CancelToken::new(),leave:host_runtime::CancelToken::new(),joined:Channel::new(1),idle_at:-1L}
+  let box : host_runtime::Mailbox[WarmTurn] = host_runtime::Mailbox::new(1)?
   let runners = station_drivers::runners_dir(owner.data,"/")
-  let id = station_drivers::runner_id(station_drivers::RuntimeKind::Claude,key)
+  let id = station_drivers::runner_id(spec.runtime,key)
+  let slot = WarmRunner::{id:id,stamp:first.input.turn,signature:signature,box:box,stop:host_runtime::CancelToken::new(),leave:host_runtime::CancelToken::new(),joined:Channel::new(1),idle_at:-1L}
   let adopted = match resolve_left_runner_from(
     owner,
     runners,
     id,
     clock_monotonic_us()/1000L,
     previous.is_none(),
-    fn() -> Bool { runs_as(w,runners,id,spec) },
+    fn() -> Bool { runs_as(w,runners,id,spec) && still_open(w,spec.runtime,first.input.profile_home,first.input.resume) },
     fn(socket : String, pid : Int) -> Result[RunnerSocket,String] { runner_link(w,socket,pid,slot.stop) },
   ) {
     Ok(v) => v
@@ -417,13 +409,13 @@ fn warm_start(w : World, s : Scope, owner : TurnOwner, row : Map[String,base_cod
   let env : Map[String,String] = Map::new()
   for pair in spec.env { let (k,v)=pair; env.set(k,v) }
   let options = proc::SpawnOptions::{..proc::spawn_options(),cwd:spec.cwd,env_set:env,clear_env:true}
-  let token = env.get("CLAUDE_CODE_OAUTH_TOKEN")
   let stop = slot.stop
   let leave = slot.leave
   let stamp = slot.stamp
   let joined = slot.joined
   let before = match previous { Some(old) => Some(old.joined); None => None }
   spawn(s,fn() -> Unit {
+    let spec = move spec
     let prev_ok = match before {
       Some(ch) => match ch.recv() { Some(true) => true; _ => false }
       None => true
@@ -439,8 +431,14 @@ fn warm_start(w : World, s : Scope, owner : TurnOwner, row : Map[String,base_cod
       return
     }
     let (result, exited) = match move adopted {
-      Adopted(link) => warm_session(w,link,stop,leave,box,first,ActiveCredential::{token:token,known:true})
-      SpawnFresh => spawned(w,runners,id,move argv,move options,stop,leave,box,first,token)
+      Adopted(link) => {
+        let env = match left_agent_env(w,runners,id) { Some((_,e)) => e; None => [] }
+        match warm_agent(w,spec,link,first,stop,leave,true,env,true) {
+          Ok(agent) => warm_session(w,link,stop,leave,box,first,agent)
+          Err(e) => { let ex = link.close(w); (Err(e), ex) }
+        }
+      }
+      SpawnFresh => spawned(w,runners,id,move argv,move options,stop,leave,box,first,fn(link : RunnerSocket) -> Result[WarmAgent,String] { warm_agent(w,spec,link,first,stop,leave,false,[],true) })
     }
     host_runtime::cancel(stop)
     box.stop()

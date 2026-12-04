@@ -1,6 +1,5 @@
 import "base_codec"
 import "host_runtime"
-import "pieces"
 import "sql_db"
 import "station_drivers"
 
@@ -101,16 +100,25 @@ fn end_cut_off(w : World, e : SessionEngine, db : sql_db::Db, owner : TurnOwner,
 // The turn `turn` of `key` under way on runner `id`: attached to and followed on a thread of its own, held as a warm
 // runner whose signature no turn matches, so nothing else is written to it but the turn's steers. Once it ends, the
 // runner is let go again and kept as one left (`Request::FollowedEnded`): the next turn takes it up as any left one,
-// checked to run as its session would now (warm.pion `runs_as`).
+// checked to run as its session would now (warm_agents.pion `runs_as`). Antigravity CLI and DeepSeek Harness are
+// followed as their session's launch now says them (`plan`), on the session open on their process.
 fn follow_left_turn(w : World, s : Scope, db : sql_db::Db, owner : TurnOwner, runners : String, id : String, key : String, turn : String) -> Result[Unit, String] {
   let row = match db.first("SELECT * FROM sessions WHERE key=?1 AND archived_at IS NULL", [base_codec::json_str(key)]) {
     Ok(Some(r)) => r
     Ok(None) => return Err("its session is gone")
     Err(err) => return Err(err.message)
   }
+  let kind = match warm_kind_of_id(id) { Some(k) => k; None => return Err("its runtime is not followed here") }
+  let profile = ran_on(db, key, text_column(row, "runtime_session_id"), text_column(row, "profile"))
+  // (Claude Code's login as the profile says it now; another runtime's whole launch, as a turn now would have it)
+  let (home, token, planned) = match kind {
+    station_drivers::RuntimeKind::Claude => { let (h, t) = login_of(w, owner.data, profile); (h, t, None) }
+    _ => { let (spec, h, _) = plan(w, db, owner.data, owner.assets, owner.port, row, None)?; (h, None, Some(spec)) }
+  }
+  if !still_open(w, kind, home, text_column(row, "runtime_session_id")) { return Err("its conversation is gone from its runtime's store") }
   let (socket, pid) = match read_left_runner(runners, id, true)? { Some(found) => found; None => return Err("its runner is gone") }
-  let slot_box : host_runtime::Mailbox[ClaudeTurn] = host_runtime::Mailbox::new(1)?
-  let slot = WarmRunner::{ stamp: turn, signature: "", box: slot_box, stop: host_runtime::CancelToken::new(), leave: host_runtime::CancelToken::new(), joined: Channel::new(1), idle_at: -1L }
+  let slot_box : host_runtime::Mailbox[WarmTurn] = host_runtime::Mailbox::new(1)?
+  let slot = WarmRunner::{ id: id, stamp: turn, signature: "", box: slot_box, stop: host_runtime::CancelToken::new(), leave: host_runtime::CancelToken::new(), joined: Channel::new(1), idle_at: -1L }
   let link = match runner_link(w, socket, pid, slot.stop) {
     Ok(l) => l
     Err(why) => { slot.box.release(w); return Err(why) }
@@ -120,8 +128,6 @@ fn follow_left_turn(w : World, s : Scope, db : sql_db::Db, owner : TurnOwner, ru
     Ok(m) => m
     Err(why) => { let _ = link.leave(w); slot.box.release(w); return Err(why) }
   }
-  let profile = ran_on(db, key, text_column(row, "runtime_session_id"), text_column(row, "profile"))
-  let (home, token) = login_of(w, owner.data, profile)
   let thread = match db.first("SELECT thread FROM turns WHERE id=?1", [base_codec::json_str(turn)]) {
     Ok(Some(r)) => match sql_db::row_val(r, "thread") { Num(d, _) if d > 0.0 => d.to_int64(); _ => 0L }
     _ => 0L
@@ -136,15 +142,19 @@ fn follow_left_turn(w : World, s : Scope, db : sql_db::Db, owner : TurnOwner, ru
   let joined = slot.joined
   spawn(s, fn() -> Unit {
     let link = move link
-    // (what the process holds is not known: the profile's token now may be one rotated since it started)
-    let credential = ActiveCredential::{ token: token, known: false }
-    let parts = pieces::Pieces::new()
-    let result = stream_turn(w, "", input, credential, fn(line : String) -> Result[Unit, String] {
-      link.send(RunnerWrite::{ op: "write", data: base_codec::base64_encode(line.to_bytes()) }.to_json() + "\n")
-    }, fn() -> Result[AgentOutput, String] { link.read(w) }, parts, fn(n : Int64) -> Unit { link.consumed(n) })
+    let planned = move planned
+    let env = match left_agent_env(w, runners, id) { Some((_, e)) => e; None => [] }
+    let followed = WarmTurn::{ input: input, prompt: "" }
+    // (what a Claude process holds is not known: the profile's token now may be one rotated since it started)
+    let agent = match planned {
+      Some(spec) => warm_agent(w, spec, link, followed, stop, leave, true, env, true)
+      None => Ok(claude_agent(w, link_io(w, link), token, false))
+    }
+    let result = match agent { Ok(a) => (a.turn)(followed); Err(why) => Err(why) }
     input.inbox.stop()
     // (done, or the station stopping: the runner let go for whoever takes it up next; else ended with its turn)
     let kept = result.is_ok() || host_runtime::cancelled(leave)
+    match agent { Ok(a) => (a.close)(kept); Err(_) => () }
     let exited = if kept { link.leave(w); false } else { link.close(w) }
     host_runtime::cancel(stop)
     box.stop()
@@ -179,7 +189,7 @@ fn left_followed(owner : TurnOwner, key : String, stamp : String) -> Unit {
   match owner.warm.get(key) {
     Some(r) if r.stamp == stamp => {
       let _ = owner.warm.remove(key)
-      owner.leave_runner(key, clock_monotonic_us() / 1000L + owner.warm_grace)
+      owner.leave_runner(r.id, key, clock_monotonic_us() / 1000L + owner.warm_grace)
     }
     _ => ()
   }

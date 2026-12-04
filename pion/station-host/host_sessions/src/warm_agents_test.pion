@@ -1,0 +1,72 @@
+import "host_http"
+import "host_runtime"
+import "station_drivers"
+
+// A warm agent's lines both ways, scripted: what it is to say (`said`, a line each read), what it was given (`given`),
+// and how much of what it said was acknowledged (`taken`). `answer` says a line of its own for a line given.
+struct ScriptedIo {
+  said : Array[String]
+  given : Array[String]
+  taken : Array[Int64]
+  answer : (String) -> Option[String]
+}
+
+fn ScriptedIo::new(said : Array[String], answer : (String) -> Option[String]) -> ScriptedIo {
+  ScriptedIo::{ said: said, given: [], taken: [0L], answer: answer }
+}
+
+fn ScriptedIo::io(self : ScriptedIo) -> AgentIo {
+  AgentIo::{
+    write: fn(line : String) -> Result[Unit, String] {
+      self.given.push(line)
+      match (self.answer)(line) { Some(back) => self.said.push(back); None => () }
+      Ok(())
+    },
+    read: fn() -> Result[AgentOutput, String] {
+      if self.said.length() == 0 { return Ok(Closed) }
+      let line = self.said[0]
+      for i in 1..<self.said.length() { self.said[i - 1] = self.said[i] }
+      let _ = self.said.pop()
+      Ok(Out((line + "\n").to_bytes()))
+    },
+    consumed: fn(n : Int64) -> Unit { self.taken[0] = self.taken[0] + n },
+    pid: 0,
+  }
+}
+
+fn warm_input(prompt_of : String) -> RunnerInput {
+  let made_inbox : Result[host_runtime::Mailbox[String], String] = host_runtime::Mailbox::new(4)
+  let made_sessions : Result[host_runtime::Mailbox[Request], String] = host_runtime::Mailbox::new(64)
+  let made_events : Result[host_runtime::Mailbox[host_http::Publication], String] = host_runtime::Mailbox::new(64)
+  let inbox = match made_inbox { Ok(m) => m; Err(e) => panic(e) }
+  let sessions = match made_sessions { Ok(m) => m; Err(e) => panic(e) }
+  let events = match made_events { Ok(m) => m; Err(e) => panic(e) }
+  RunnerInput::{ compact: false, resume: prompt_of, mcp_url: "http://127.0.0.1:1/mcp", credential: "", profile_home: "", model: "", effort: "", instructions: "", data: "", key: "chat:k", turn: "t-1", inbox: inbox, sessions: sessions, events: events }
+}
+
+fn warm_spec(kind : station_drivers::RuntimeKind) -> station_drivers::DriverLaunchSpec {
+  station_drivers::DriverLaunchSpec::{ runtime: kind, program: "x", args: [], env: [], cwd: "/w", bridge_script: None, mcp_config_json: None, settings_json: None, setup_json: None, patch_yaml: None, opening_meta_json: None, rules_dir: None, silent_subagents_enabled: false, pty_mode: false }
+}
+
+test "the runtimes kept warm, known by their runners' ids" {
+  debug_assert(warm_kind_of_id(station_drivers::runner_id(station_drivers::RuntimeKind::Agy, "chat:a")) is Some(Agy), "agy")
+  debug_assert(warm_kind_of_id(station_drivers::runner_id(station_drivers::RuntimeKind::Dsh, "chat:a")) is Some(Dsh), "dsh")
+  debug_assert(warm_kind_of_id(station_drivers::runner_id(station_drivers::RuntimeKind::Claude, "chat:a")) is Some(Claude), "claude")
+  debug_assert(warm_kind_of_id(station_drivers::runner_id(station_drivers::RuntimeKind::Codex, "chat:a")).is_none(), "codex: its turn's own process")
+  debug_assert(warm_kind_of_id("term-x").is_none(), "a person's terminal")
+  debug_assert(warm_runner_id("dsh", "chat:a") == Some(station_drivers::runner_id(station_drivers::RuntimeKind::Dsh, "chat:a")), "dsh's runner")
+  debug_assert(warm_runner_id("devin", "chat:a").is_none() && warm_runner_id("", "chat:a").is_none(), "none for another runtime")
+}
+
+test "a DeepSeek Harness process with its session open is prompted at once; one taken up under way is read to its end" {
+  let end = "{\"ev\":\"event\",\"type\":\"turn/end\",\"data\":{\"reason\":\"stop\"}}"
+  let script = ScriptedIo::new([], fn(line : String) -> Option[String] { if line.contains("\"op\":\"prompt\"") { Some(end) } else { None } })
+  let spec = warm_spec(station_drivers::RuntimeKind::Dsh)
+  let input = warm_input("")
+  let ran = dsh_exchange(DshProcess::new(script.io(), true), spec, user_line("hi"), host_runtime::CancelToken::new(), input)
+  debug_assert(ran.is_ok(), "ended: " + match ran { Err(e) => e; Ok(_) => "" })
+  debug_assert(script.given.length() == 1 && script.given[0].contains("\"op\":\"prompt\""), "only its prompt: " + script.given.join(""))
+  let followed = ScriptedIo::new(["{\"ev\":\"event\",\"type\":\"tool/call\",\"data\":{}}", end], fn(_ : String) -> Option[String] { None })
+  let again = dsh_exchange(DshProcess::new(followed.io(), true), spec, "", host_runtime::CancelToken::new(), warm_input(""))
+  debug_assert(again.is_ok() && followed.given.length() == 0, "followed to its end, nothing written")
+}

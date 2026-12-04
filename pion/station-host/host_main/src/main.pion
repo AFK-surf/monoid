@@ -134,6 +134,8 @@ fn run(w : World, args : Array[String], data : String, dir : String) -> Result[I
       None => ()
     }
   }
+  // (the station's listeners and its launcher's channel, never held by an agent it starts)
+  for fd in [mcp, api, control] { let _ = host_runtime::keep_from_children(fd) }
   let signals = host_signal_fd()
   let watch = host_watch_dir(dir.as_cstr())
   let channel = Launcher::{fd:control, ready:false, pending:"", carried:Mutex::new(default_carried()), ports_id:-1L, mcp_id:-1L}

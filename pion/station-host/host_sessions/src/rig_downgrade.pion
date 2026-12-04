@@ -391,8 +391,8 @@ fn wait_warm_runners_exited(owner : TurnOwner, wait_chs : Array[(String, Channel
       Ok(Some(true)) => { let _ = owner.warm.remove(key) }
       Ok(Some(false)) => {
         // Worker thread exited without confirming real runner exit: hand off atomically to `owner.left`.
+        match owner.warm.get(key) { Some(r) => owner.leave_runner(r.id, key, clock_monotonic_us() / 1000L); None => () }
         let _ = owner.warm.remove(key)
-        owner.leave_runner(key, clock_monotonic_us() / 1000L)
         unconfirmed = true
       }
       _ => { unconfirmed = true }
@@ -437,9 +437,9 @@ fn apply_rig_downgrade_in_actor(
       if !seen.contains(id) { seen.set(id, true); all_left.push(id) }
     }
     for name in disk_names {
-      if name.starts_with("claude-") && name.ends_with(".json") {
+      if name.ends_with(".json") {
         let id = name.slice(0, name.length() - 5)
-        if !seen.contains(id) { seen.set(id, true); all_left.push(id) }
+        if warm_kind_of_id(id).is_some() && !seen.contains(id) { seen.set(id, true); all_left.push(id) }
       }
     }
     for id in all_left {
@@ -479,9 +479,11 @@ fn apply_rig_downgrade_in_actor(
       for k in keys {
         match owner.active.get(k) { Some(r) => host_runtime::cancel(r.stop); None => () }
         stop_warm_runner_hard(owner, k, wait_chs)
-        let rid = station_drivers::runner_id(station_drivers::RuntimeKind::Claude, k)
-        end_left_runner_hard(runners, rid)?
-        let _ = owner.left.remove(rid)
+        for kind in warm_kinds() {
+          let rid = station_drivers::runner_id(kind, k)
+          end_left_runner_hard(runners, rid)?
+          let _ = owner.left.remove(rid)
+        }
       }
     }
     wait_warm_runners_exited(owner, wait_chs, timeout_ms=warm_wait_ms)?

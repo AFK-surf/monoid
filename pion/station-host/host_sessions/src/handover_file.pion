@@ -61,23 +61,26 @@ fn write_handover_file(run : String, sessions : Array[base_codec::Json]) -> Resu
 
 // The sessions whose runners are left running as this process stops (as the next one finds them, warm.pion
 // `left_runners_sys`), each idle since it was last active, as hub.ts `takeUp` counts it, with the turn `handed` names
-// under way on it. Only the sessions this process knows a runner of (`keys`) are looked up, one by one.
-fn left_running(db : sql_db::Db, data : String, now : Int64, keys : Array[String], handed : Map[String, String]) -> Array[base_codec::Json] {
+// under way on it. Only the sessions this process knows a runner of (`runners`: key and runner id) are looked up, one by
+// one, each told as of its runner's runtime.
+fn left_running(db : sql_db::Db, data : String, now : Int64, runners : Array[(String, String)], handed : Map[String, String]) -> Array[base_codec::Json] {
   let out : Array[base_codec::Json] = []
-  if keys.length() == 0 { return out }
+  if runners.length() == 0 { return out }
   let ids = match left_runners_sys(station_drivers::runners_dir(data, "/")) { Ok(v) => v; Err(_) => return out }
   let live : Map[String, Bool] = Map::new()
   for id in ids { live.set(id, true) }
   let seen : Map[String, Bool] = Map::new()
-  for key in keys {
-    if seen.contains(key) || !live.contains(station_drivers::runner_id(station_drivers::RuntimeKind::Claude, key)) { continue }
+  for pair in runners {
+    let (key, id) = pair
+    if seen.contains(key) || !live.contains(id) { continue }
+    let runtime = match warm_kind_of_id(id) { Some(k) => station_drivers::runtime_kind_to_str(k); None => continue }
     seen.set(key, true)
     let at = match db.first("SELECT last_active_at FROM sessions WHERE key=?1 AND archived_at IS NULL", [base_codec::json_str(key)]) {
       Ok(Some(r)) => match sql_db::row_val(r, "last_active_at") { Num(n, _) => n.to_int64(); _ => now }
       _ => continue
     }
     let turn = match handed.get(key) { Some(t) => handed_turn(db, key, t); None => base_codec::json_null() }
-    out.push(left_snapshot(key, "claude", now - at, turn, if turn is Null { wait_left(db, key, now) } else { None }))
+    out.push(left_snapshot(key, runtime, now - at, turn, if turn is Null { wait_left(db, key, now) } else { None }))
   }
   out
 }
@@ -97,11 +100,11 @@ fn wait_left(db : sql_db::Db, key : String, now : Int64) -> Option[(Int64, Int64
   Some((if left > 0L { left } else { 0L }, secs))
 }
 
-// The sessions this process knows a runner of: its warm ones and those left to it that it has not taken up.
-fn runner_keys(owner : TurnOwner) -> Array[String] {
-  let keys : Array[String] = []
-  for key in owner.warm.keys() { keys.push(key) }
-  for id in owner.left.keys() { let k = owner.left[id].key; if k != "" { keys.push(k) } }
+// The sessions this process knows a runner of, with its id: its warm ones and those left to it that it has not taken up.
+fn runner_keys(owner : TurnOwner) -> Array[(String, String)] {
+  let keys : Array[(String, String)] = []
+  for key in owner.warm.keys() { keys.push((key, owner.warm[key].id)) }
+  for id in owner.left.keys() { let k = owner.left[id].key; if k != "" { keys.push((k, id)) } }
   keys
 }
 
@@ -195,7 +198,7 @@ fn claim_handover_file(run : String) -> (ClaimedHandover, Option[String]) {
 // As the station stops, before its handover is written and while the store and the sessions' transport still take
 // writes (hub.ts `handOver` settles its actors first): every warm runner let go, left running (`leave` before `stop`),
 // and waited for a while; what its turn said meanwhile taken in (the input it wrote acknowledged, so the next process
-// gives none twice). A Claude turn under way on a runner left is handed over (returned, key to turn id) for the next
+// gives none twice). A turn under way on a runner left is handed over (returned, key to turn id) for the next
 // process to follow; every other turn under way is ended here, the runner's process ending with it.
 fn settle_for_handover(w : World, e : SessionEngine, db : sql_db::Db, owner : TurnOwner, box : host_runtime::Mailbox[Request]) -> Map[String, String] {
   let waiting : Array[(String, Channel[Bool])] = []
