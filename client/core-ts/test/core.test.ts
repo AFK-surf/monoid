@@ -237,8 +237,21 @@ test("a_kept_credential_reaches_the_stations_without_ember_cloud", async () => {
   await host.settle();
   assert.equal(asked, 3);
   assert.equal((await credential(false)).credential, "c3");
+  // Kept from before the cloud gave relay tokens, an hour old (a device key not asked for this run): served, and asked
+  // for again beside it once a run; the cloud giving none, nothing more asked.
+  const hourOld = { credential: "tokenless", issued_at: nowS(host) - 3600, expires_at: nowS(host) + 29 * 86400, relay_url: "https://relay.test" };
+  const other = () => run(inner.cloudSync.credential("ws", "dev2", false, null));
+  host.store(`${CREDENTIAL_KEY}/s1/ws`, kept(hourOld, "dev2"));
+  const askedBefore = asked;
+  assert.equal((await other()).credential, "tokenless");
+  await host.settle();
+  assert.equal(asked, askedBefore + 1, "asked again beside it");
+  host.store(`${CREDENTIAL_KEY}/s1/ws`, kept(hourOld, "dev2"));
+  assert.equal((await other()).credential, "tokenless");
+  await host.settle();
+  assert.equal(asked, askedBefore + 1, "once a run");
   host.store(`${CREDENTIAL_KEY}/s1/ws`, kept(old, "other"));
-  assert.equal((await credential(false)).credential, "c4");
+  assert.equal((await credential(false)).credential, "c5");
   await run(inner.accounts.signOut("s1"));
   await host.time.pass(10);
   assert.equal(host.stored(`${CREDENTIAL_KEY}/s1/ws`), undefined);
