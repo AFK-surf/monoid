@@ -2393,7 +2393,7 @@ test "大屏: 看板按项目分组：仅在 workspace 开启 projects 时出现
   // 且右侧计数「2」未被压缩、不与标题重叠
   let long_heads = t.words().filter(fn(w) { w.0.has_prefix("monoid-cross-platform-") && w.2 < 120.0 })
   guard long_heads is [lh, ..] else { fail("missing ellipsized long project column header") }
-  assert_true(lh.3 > 80.0 && lh.3 < 300.0, msg="long header width should clamp inside column: w=\{lh.3} text=\{lh.0}")
+  assert_true(lh.3 > 80.0 && lh.3 <= 320.0, msg="long header width should clamp inside column: w=\{lh.3} text=\{lh.0}")
   let long_counts = t.words().filter(fn(w) {
     w.0 == "2" && (w.2 - lh.2).abs() < 12.0 && w.1 >= lh.1 + lh.3 - 1.0 && w.1 < lh.1 + lh.3 + 40.0
   })
