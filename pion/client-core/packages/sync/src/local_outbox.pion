@@ -1157,6 +1157,14 @@ fn LocalOutbox::settle_overlay_reply(self : LocalOutbox, ov : ChangingOverlay, r
       }
     })
     self.outbox.tell(CoreEvent::ChatsChanged(ov.station, [ov.chat_id]))
+    // (a move or a move back asked, taken: what it stands at read again where shown, `afterWrite`'s `move`)
+    if ov.op_kind.starts_with("move.") {
+      self.outbox.tell(CoreEvent::OverlayApplied(ov.station, ov.chat_id, "move"))
+    }
+    // (a connect's or Slack's write taken: its connects' Slack apps read again, `afterWrite`'s `connect` / `slack`)
+    if ov.op_kind.starts_with("connect.") || ov.op_kind.starts_with("slack.") {
+      self.outbox.tell(CoreEvent::OverlayApplied(ov.station, ov.chat_id, "slackApp"))
+    }
   } else if reply.status >= 400 && reply.status < 500 {
     let (code, recovery) = parse_station_error(reply.body, reply.status)
     let _ = self.remove_queued_overlay(ov.station, ov.op_id)

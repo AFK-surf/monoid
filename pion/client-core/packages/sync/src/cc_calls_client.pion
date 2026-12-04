@@ -233,10 +233,36 @@ fn ClientCore::call_composer_picture(self : ClientCore, id : Int64, params : bas
   let key = match need("key") { Ok(k) => k; Err(e) => return client_params_err(id, e) }
   let fid = match need("id") { Ok(f) => f; Err(e) => return client_params_err(id, e) }
   let none = Some(protocol::CoreEvent::Ok(id, base_codec::Json::Null, None))
-  // (a board draft's written on another device is its station's: not kept here, so none)
+  // (a board draft's written on another device: as its station keeps it, `elsewhere`)
   let f = match self.composers.draft_file(key, fid) {
     Some(f) => f
-    None => return none
+    None => {
+      let mine = match self.board_held_draft(key) {
+        Some(d) => {
+          let mut of_it = false
+          for x in d.files {
+            of_it = of_it || x.id == fid
+          }
+          of_it
+        }
+        None => false
+      }
+      if !mine || self.composer_uploads.sources.get(fid).is_some() {
+        return none
+      }
+      let epoch = self.account_epoch
+      self.board_picture_k(key, fid, fn(got : Option[(String, Bytes)]) -> Unit {
+        if self.account_epoch != epoch {
+          self.reply_later(protocol::CoreEvent::Err(id, self.gate_err()))
+          return
+        }
+        self.reply_later(match got {
+          Some((t, b)) => if t.starts_with("image/") { protocol::CoreEvent::Ok(id, base_codec::json_obj([("type", base_codec::json_str(t))]), Some(b)) } else { protocol::CoreEvent::Ok(id, base_codec::Json::Null, None) }
+          None => protocol::CoreEvent::Ok(id, base_codec::Json::Null, None)
+        })
+      })
+      return None
+    }
   }
   if f.pasted.is_some() || f.link.is_some() {
     return none

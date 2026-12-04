@@ -462,3 +462,30 @@ test "B1a push R2: an account signed out meanwhile is given nothing; a letting g
   held[1](Ok(base_codec::json_null()))
   ww_must(kept.get(PUSH_KEY).is_none(), "the giving begun before writes nothing back")
 }
+
+test "B1b push: a push.register whose giving lands after a letting go puts no #pushing back" {
+  let rt = effect::Runtime::new()
+  let core = ops_core(rt, SimAccountDb::new(rt), HeldStation::new())
+  let kept : Map[String, Bytes] = Map::new()
+  core.set_asks_host(ww_host(kept))
+  let asked : Array[String] = []
+  let held : Array[(Result[base_codec::Json, protocol::CoreError]) -> Unit] = []
+  core.set_cloud_op_executor(fn(sub : String, m : String, p : String, _b : Option[base_codec::Json], _after : Bool, _may : () -> Bool, k : (Result[base_codec::Json, protocol::CoreError]) -> Unit) -> Unit {
+    asked.push(sub + " " + m + " " + p)
+    held.push(k)
+  })
+  ww_later(core, "{\"id\":1,\"call\":\"push.register\",\"params\":{\"kind\":\"fcm\",\"token\":\"tok-1\"}}")
+  ww_must(asked == ["u-alice POST /v1/push"], "asked: " + asked.join(" | "))
+  // let go of while its giving is out (`push.unregister`, or `notify.set` off)
+  ww_later(core, "{\"id\":2,\"call\":\"push.unregister\",\"params\":{}}")
+  ww_must(!core.push_pushing, "let go of: not pushing")
+  held[0](Ok(base_codec::json_null()))
+  ww_must(!core.push_pushing, "the giving begun before puts no #pushing back")
+  ww_must(kept.get(PUSH_KEY).is_none(), "nor writes its registration back")
+  // given again after: pushing
+  ww_later(core, "{\"id\":3,\"call\":\"push.register\",\"params\":{\"kind\":\"fcm\",\"token\":\"tok-2\"}}")
+  let last = held.length() - 1
+  ww_must(last >= 1, "given again: " + asked.join(" | "))
+  held[last](Ok(base_codec::json_null()))
+  ww_must(core.push_pushing, "given again: pushing")
+}

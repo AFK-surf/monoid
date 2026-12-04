@@ -1282,6 +1282,33 @@ pub fn ComposerManager::remove(self : ComposerManager, key : String, id : String
   self.changed(key, s, count=true)
 }
 
+/// A file of draft `key` this device has none of put in it as it is kept elsewhere (`take`'s board files): false where it
+/// is there already.
+pub fn ComposerManager::add_held_file(self : ComposerManager, key : String, id : String, name : String, size : Int64) -> Bool {
+  let s = self.state_for(key)
+  for f in s.files {
+    if f.id == id {
+      return false
+    }
+  }
+  s.files.push(ComposerFile::{
+    id,
+    name,
+    size,
+    sent: None,
+    width: None,
+    height: None,
+    done: None,
+    error: None,
+    waits: false,
+    pasted: None,
+    ref_: None,
+    link: None,
+    quote: None,
+  })
+  true
+}
+
 /// `composer.take` (`composer.ts take`)
 pub fn ComposerManager::take(
   self : ComposerManager,
