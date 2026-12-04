@@ -1042,7 +1042,13 @@ jobs:
           "$PIONC" fetch pion/ui >/dev/null
           T0="$(date +%s)"
           for fps in 60 120; do
-            MBUI_TEST_MOTION=judge MBUI_TEST_FPS="$fps" python3 pion/app/scripts/ci_run_sharded_tests.py pion/ui/packages/sf               --shard 1/1               --include-file-substr button_reshape               --include-file-substr menu_node_beside               --include-file-substr panel_live_motion               --include-file-substr panel_steps_motion               --chunk-size 4 --jobs 4
+            MBUI_TEST_MOTION=judge MBUI_TEST_FPS="$fps" python3 pion/app/scripts/ci_run_sharded_tests.py pion/ui/packages/sf \
+              --shard 1/1 \
+              --include-file-substr button_reshape \
+              --include-file-substr menu_node_beside \
+              --include-file-substr panel_live_motion \
+              --include-file-substr panel_steps_motion \
+              --chunk-size 4 --jobs 4
           done
           echo "Phase pion/ui motion judge (60+120fps): $(( $(date +%s) - T0 ))s"
 
@@ -1161,7 +1167,16 @@ jobs:
           export MBUI_APP_MOD="$PWD/pion/app"
           "$PIONC" fetch pion/app >/dev/null
           T0="$(date +%s)"
-          python3 pion/app/scripts/ci_run_sharded_tests.py pion/app/packages/sfapp             --shard "${{ matrix.shard }}"             --include-file-substr menu_node_wbtest             --include-file-substr daily_paths             --include-file-substr home_wbtest             --include-file-substr chat_bar_node_wbtest             --include-file-substr panel_live             --include-file-substr image_corners_chat             --include-file-substr preview_close_corners             --chunk-size 4 --jobs 4
+          python3 pion/app/scripts/ci_run_sharded_tests.py pion/app/packages/sfapp \
+            --shard "${{ matrix.shard }}" \
+            --include-file-substr menu_node_wbtest \
+            --include-file-substr daily_paths \
+            --include-file-substr home_wbtest \
+            --include-file-substr chat_bar_node_wbtest \
+            --include-file-substr panel_live \
+            --include-file-substr image_corners_chat \
+            --include-file-substr preview_close_corners \
+            --chunk-size 4 --jobs 4
           echo "Phase sfapp ui-craft (${{ matrix.shard }}): $(( $(date +%s) - T0 ))s"
 
       - name: Warn if job exceeded 60s budget
@@ -1180,6 +1195,7 @@ jobs:
       fail-fast: false
       matrix:
         fps: [60, 120]
+        shard: ["1/2", "2/2"]
     env:
       PION_CACHE_MAX_MB: "1024"
     steps:
@@ -1273,14 +1289,22 @@ jobs:
             pion-ui-cas-linux-x64-v10-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}
             pion-ui-cas-linux-x64-v10-${{ steps.pin.outputs.pion_sha }}-
 
-      - name: Run sfapp motion judge gates (${{ matrix.fps }}fps)
+      - name: Run sfapp motion judge gates (${{ matrix.fps }}fps, shard ${{ matrix.shard }})
         run: |
           set -euo pipefail
           export MBUI_APP_MOD="$PWD/pion/app"
           "$PIONC" fetch pion/app >/dev/null
           T0="$(date +%s)"
-          MBUI_TEST_MOTION=judge MBUI_TEST_FPS="${{ matrix.fps }}" python3 pion/app/scripts/ci_run_sharded_tests.py pion/app/packages/sfapp             --shard 1/1             --include-file-substr menu_node_wbtest             --include-file-substr daily_paths             --include-file-substr chat_bar_node_wbtest             --include-file-substr panel_live             --include-file-substr image_corners_chat             --include-file-substr preview_close_corners             --chunk-size 4 --jobs 4
-          echo "Phase sfapp ui-motion (${{ matrix.fps }}fps): $(( $(date +%s) - T0 ))s"
+          MBUI_TEST_MOTION=judge MBUI_TEST_FPS="${{ matrix.fps }}" python3 pion/app/scripts/ci_run_sharded_tests.py pion/app/packages/sfapp \
+            --shard "${{ matrix.shard }}" \
+            --include-file-substr menu_node_wbtest \
+            --include-file-substr daily_paths \
+            --include-file-substr chat_bar_node_wbtest \
+            --include-file-substr panel_live \
+            --include-file-substr image_corners_chat \
+            --include-file-substr preview_close_corners \
+            --chunk-size 4 --jobs 4
+          echo "Phase sfapp ui-motion (${{ matrix.fps }}fps, ${{ matrix.shard }}): $(( $(date +%s) - T0 ))s"
 
       - name: Warn if job exceeded 60s budget
         if: always()
@@ -1288,7 +1312,7 @@ jobs:
           ELAPSED=$(( $(date +%s) - ${JOB_START_EPOCH:-$(date +%s)} ))
           echo "Job elapsed: ${ELAPSED}s"
           if [ "$ELAPSED" -gt 60 ]; then
-            echo "::warning title=CI duration > 60s::pion-app-ui-motion (${{ matrix.fps }}fps) took ${ELAPSED}s (> 60s budget)"
+            echo "::warning title=CI duration > 60s::pion-app-ui-motion (${{ matrix.fps }}fps, ${{ matrix.shard }}) took ${ELAPSED}s (> 60s budget)"
           fi
 
   pion-app-replay-realsize:
