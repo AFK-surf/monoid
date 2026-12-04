@@ -29,16 +29,21 @@ pub enum Handler {
 }
 
 // A reply to a request held open: told to the HTTP actor that holds it (its `answers`, waking it), or to a
-// channel its caller waits on. One whose client went away meanwhile is dropped. One given while the `Later` handler
-// still runs on the HTTP actor is kept in `inline` and written there at once: the actor never sends to its own
-// `answers`, which it alone empties (full, that send would wait on itself).
+// channel its caller waits on (`headed`: with its headers, for an answer that goes on elsewhere). One whose client
+// went away meanwhile is dropped. One given while the `Later` handler still runs on the HTTP actor is kept in
+// `inline` and written there at once: the actor never sends to its own `answers`, which it alone empties (full, that
+// send would wait on itself).
 pub struct Pending {
   answers : Option[host_runtime::Mailbox[Answered]]
   client : Int
   serial : Int64
   wait : Option[Channel[Reply]]
+  headed : Option[Channel[Headed]]
   inline : Option[(AtomicInt, Channel[Answered])]
 }
+
+// A reply with the headers it was given (`Pending::headed`).
+pub struct Headed { pub status : Int; pub headers : ImmArray[(String, String)]; pub body : String }
 
 // Each reply counts one on `inline`'s count; the handler's return counts INLINE_SHUT. The first reply while the
 // handler runs (the count at nought) goes in the channel of one, for the actor; any other then is refused; after the
@@ -61,10 +66,13 @@ fn Pending::kept(self : Pending, a : Answered) -> Option[Bool] {
 
 pub struct Answered { client : Int; serial : Int64; reply : Reply; headers : ImmArray[(String, String)] }
 
-pub fn Pending::waiting(ch : Channel[Reply]) -> Pending { Pending::{answers:None,client:-1,serial:0L,wait:Some(ch),inline:None} }
+pub fn Pending::waiting(ch : Channel[Reply]) -> Pending { Pending::{answers:None,client:-1,serial:0L,wait:Some(ch),headed:None,inline:None} }
+
+pub fn Pending::headed(ch : Channel[Headed]) -> Pending { Pending::{answers:None,client:-1,serial:0L,wait:None,headed:Some(ch),inline:None} }
 
 pub fn Pending::send(self : Pending, r : Reply) -> Bool {
   match self.kept(Answered::{client:self.client,serial:self.serial,reply:r,headers:[]}) { Some(taken) => return taken; None => () }
+  match self.headed { Some(ch) => return ch.send(Headed::{status:r.status,headers:[],body:r.body}); None => () }
   match (self.answers, self.wait) {
     (Some(box), _) => box.send(Answered::{client:self.client,serial:self.serial,reply:r,headers:[]})
     (None, Some(ch)) => ch.send(r)
@@ -75,6 +83,7 @@ pub fn Pending::send(self : Pending, r : Reply) -> Bool {
 pub fn Pending::send_raw(self : Pending, status : Int, headers : Array[(String, String)], body : String) -> Bool {
   let r = Reply::{ status: status, body: body }
   match self.kept(Answered::{client:self.client,serial:self.serial,reply:r,headers:headers.to_imm()}) { Some(taken) => return taken; None => () }
+  match self.headed { Some(ch) => return ch.send(Headed::{status:status,headers:headers.to_imm(),body:body}); None => () }
   match (self.answers, self.wait) {
     (Some(box), _) => box.send(Answered::{client:self.client,serial:self.serial,reply:r,headers:headers.to_imm()})
     (None, Some(ch)) => ch.send(r)
@@ -134,7 +143,7 @@ fn held_later(c : Client, answers : host_runtime::Mailbox[Answered], serial : In
   let count = AtomicInt::new(0)
   let slot : Channel[Answered] = Channel::new(1)
   c.held = serial
-  f(Pending::{answers:Some(answers),client:c.out.fd,serial:serial,wait:None,inline:Some((count, slot))})
+  f(Pending::{answers:Some(answers),client:c.out.fd,serial:serial,wait:None,headed:None,inline:Some((count, slot))})
   // (a reply counted before the return is in the channel, or about to be: a send into a channel of one left empty)
   if count.fetch_add(INLINE_SHUT) == 0 { return }
   match slot.recv() {

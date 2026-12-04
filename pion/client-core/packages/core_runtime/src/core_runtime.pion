@@ -157,8 +157,10 @@ pub extern "C" fn pion_core_runtime_send(
   }
   sess.core.note_call_auth(raw)
   match req {
-    protocol::CoreRequest::Subscribe(id, topic, keyed, _from_id, have) => {
-      if runtime_subscribe(sess, id, topic, keyed, have) {
+    protocol::CoreRequest::Subscribe(id, topic, keyed, _from_id, have, gen) => {
+      // (a `have` of a value from before what it was asked under is not taken, `store.ts` `clientGenOk`)
+      let have_now = if sess.core.sub_gen_ok(topic, gen) { have } else { None }
+      if runtime_subscribe(sess, id, topic, keyed, have_now) {
         return
       }
     }

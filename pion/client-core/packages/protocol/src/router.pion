@@ -1140,7 +1140,7 @@ pub fn Slice1Router::handle(self : Slice1Router, req : CoreRequest) -> Option[Co
       }
       Some(CoreEvent::Err(id, CoreError::{ code: "unknown_call", message: "unknown call: " + call_name }))
     }
-    CoreRequest::Subscribe(id, topic, keyed, from_id, have) => {
+    CoreRequest::Subscribe(id, topic, keyed, from_id, have, _) => {
       let tk = topic_key(topic)
       let ev = self.evaluate_topic_value(id, topic)
       match ev {

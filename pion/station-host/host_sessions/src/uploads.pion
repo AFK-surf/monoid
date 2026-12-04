@@ -66,20 +66,26 @@ fn shown_upload_name(name : String) -> String {
   if s == "" { "file" } else { s }
 }
 
+// Where a file of `name` waits in the uploads (hub.ts `uploadPath`): its name as shown and its path there, made safe
+// and unique, the uploads swept of those a day old. A drive's file sent in a chat (`POST /drive/stage`) waits there too.
+pub fn upload_place(data : String, name : String, now : Int64) -> Result[(String, String), String] {
+  let dir = staged_dir(data)
+  if !station_sys::mkdir_p(dir) { return Err("cannot make the uploads folder") }
+  sweep_staged(dir, now)
+  let stamp = js_json::format_iso_ms(now).slice(0, 19).replace(":", "-").replace(".", "-")
+  let random = station_sys::random_hex(3).unwrap_or("000000")
+  let path = dir + "/" + stamp + "-" + random + "-" + safe_upload_name(name)
+  if station_sys::lstat_raw(path) is Some(_) { return Err("an upload of that name is there") }
+  Ok((shown_upload_name(name), path))
+}
+
 // `POST /uploads?name=`: the body kept in the uploads under its name, made safe and unique; its name, path and size.
 fn save_upload(data : String, name : String, body : String, now : Int64) -> host_http::Reply {
   let bytes = body.to_bytes()
   if bytes.length() > MAX_UPLOAD { return reply(413, "the file is too large") }
-  let safe = safe_upload_name(name)
-  let dir = staged_dir(data)
-  if !station_sys::mkdir_p(dir) { return reply(500, "cannot make the uploads folder") }
-  sweep_staged(dir, now)
-  let stamp = js_json::format_iso_ms(now).slice(0, 19).replace(":", "-").replace(".", "-")
-  let random = station_sys::random_hex(3).unwrap_or("000000")
-  let path = dir + "/" + stamp + "-" + random + "-" + safe
-  if station_sys::lstat_raw(path) is Some(_) { return reply(409, "an upload of that name is there") }
+  let (shown, path) = match upload_place(data, name, now) { Ok(p) => p; Err(e) => return reply(if e.starts_with("an upload") { 409 } else { 500 }, e) }
   if !station_sys::write_file_atomic(path, bytes, mode=420) { return reply(500, "cannot keep the upload") }
-  reply(200, base_codec::json_stringify(base_codec::json_obj([("name",base_codec::json_str(shown_upload_name(name))),("path",base_codec::json_str(path)),("size",base_codec::json_int(bytes.length()))])))
+  reply(200, base_codec::json_stringify(base_codec::json_obj([("name",base_codec::json_str(shown)),("path",base_codec::json_str(path)),("size",base_codec::json_int(bytes.length()))])))
 }
 
 // Files that waited a day in the uploads without a message taking them, gone (hub.ts `sweepStaged`).

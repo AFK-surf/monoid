@@ -156,6 +156,8 @@ test("a member reads their own workspace's chats, jobs and status on a fresh sto
       assert.equal(r.status, 200, `${q}: ${r.text}`);
       const ns = (r.json.entries as { n: number }[]).map((e) => e.n);
       assert.deepEqual([ns[0], ns.at(-1), ns.length, r.json.last], [first, last, last - first + 1, 125], `${q}: ${r.text.slice(0, 300)}`);
+      // (who wrote, by the name their credential says, admin.ts `names`: never their email)
+      assert.equal((r.json.entries as { authorName?: string }[])[0]!.authorName, "Lin", `${q}: ${r.text.slice(0, 300)}`);
     }
 
     // That chat handed to another station of the workspace and shown there (Store.handOff): a write to it is told where

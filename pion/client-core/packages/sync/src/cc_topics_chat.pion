@@ -139,7 +139,7 @@ pub fn ClientCore::answer_chats_topic(
     lang=host.lang,
     syncing=self.history_syncing(brief_addresses(briefs)),
   ) {
-    sql::SqlResult::Ok(j) => return Some(protocol::CoreEvent::Value(id, self.with_chats_projects(j, ws_scope, briefs), None))
+    sql::SqlResult::Ok(j) => return Some(protocol::CoreEvent::Value(id, self.with_chats_station(j, ws_scope, briefs, host), None))
     sql::SqlResult::Err(e) => return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "sql_error", message: e.to_string() }))
   }
 }
@@ -212,7 +212,7 @@ fn ClientCore::answer_chat_view(self : ClientCore, id : Int64, topic : protocol:
     Some(base_codec::Json::Bool(b)) => b
     _ => false
   }
-  let online = host_online(host, final_st)
+  let online = self.chat_online(host, final_st)
   let (rows_lim, at) = self.chat_page_window(final_st, eff_th, self.chat_sub_window_rows_for(id, final_st, eff_th, final_sess))
   match views::project_chat_by_params(
     self.db,
@@ -291,8 +291,12 @@ fn ClientCore::chat_reads(self : ClientCore, station : String, host : TopicHost)
   }
 }
 
-/// Whether the host's link to `station` is up (online where it knows no links).
-fn host_online(host : TopicHost, station : String) -> Bool {
+/// Whether a chat's station is taken for up (`views.ts` `stationOnline`: its link not `down`) as its stream said it
+/// last; where it said nothing yet, whether the host's link to it is up (online where the host knows no links).
+fn ClientCore::chat_online(self : ClientCore, host : TopicHost, station : String) -> Bool {
+  if self.station_link_told(station).is_some() {
+    return !self.station_down(station)
+  }
   match host.is_online {
     Some(f) => f(station)
     None => true
@@ -368,7 +372,7 @@ fn ClientCore::answer_pending_chat_topic(
         compact=compact,
         utc_offset_min=host.utc_offset_min,
         lang=host.lang,
-        online=host_online(host, st),
+        online=self.chat_online(host, st),
       )
       Some(protocol::CoreEvent::Value(id, self.with_chat_station(view, st, Some(key), outbox_kept_of(op.queue), [], host), None))
     }

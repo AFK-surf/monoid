@@ -493,7 +493,7 @@ fn run_connect_post_job(w : World, job : ConnectPostJob) -> Unit {
       }
       comma_post_message(w, job.comma_bridge, job.data, job.connect_id, job.want_ws, job.reply_ts_opt.unwrap_or(""), job.session, job.text, card_opt, job.files.to_array())
     } else if job.is_slack {
-      host_connects::slack_post_message(w, job.data, job.connect_id, job.want_ws, job.home_ws, job.channel, job.reply_ts_opt.unwrap_or(""), job.text)
+      slack_post_with_card(w, job)
     } else {
       let card_opt = match job.card_raw {
         Some(cr) => match base_codec::json_parse(cr) { Ok(v) => Some(v); Err(_) => None }
@@ -633,6 +633,7 @@ fn try_post_connect_async(
   }
   let new_feishu = if existing.is_none() { parse_feishu_new_target(to) } else { None }
   if existing.is_none() && new_feishu.is_none() { return None }
+  match existing { Some(row) if field(args, "withdraw") != "" => return Some(Some(withdraw_card(w, db, session, row, field(args, "withdraw")))); _ => () }
 
   let text = field(args, "text")
   let kind = field(args, "kind")

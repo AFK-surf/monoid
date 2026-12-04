@@ -18,6 +18,7 @@ let ONCE_KEY_MOST : Int = 200
 pub struct KeptWrite {
   at : Int64
   status : Int
+  // Its type, or the JSON text of its headers (member.pion `told_headers`).
   kind : String
   body : String
 }
@@ -135,7 +136,9 @@ fn MemberOnce::take_up(self : MemberOnce, data : String) -> Option[String] {
         let status = match base_codec::json_get(s, "status") { Some(Num(n, _)) => n.to_int(); _ => continue }
         let body = match base_codec::base64_decode(once_field(s, "body")) { Some(b) => b.to_string(); None => continue }
         let slot = once_field(s, "viewer") + "\u{0}" + once_field(s, "workspace") + "\u{0}POST\u{0}/threads/" + thread.to_string() + "/messages\u{0}" + once_field(s, "key")
-        if !self.slots.contains(slot) { self.slots.set(slot, KeptWrite::{ at: at, status: status, kind: "application/json", body: body }) }
+        // (its headers as Node kept them: `told_headers` gives them again)
+        let kind = match base_codec::json_get(s, "headers") { Some(Obj(h)) => base_codec::json_stringify(base_codec::json_obj(h)); _ => "application/json" }
+        if !self.slots.contains(slot) { self.slots.set(slot, KeptWrite::{ at: at, status: status, kind: kind, body: body }) }
       } }
       _ => ()
     }
@@ -160,7 +163,7 @@ fn MemberOnce::hand_over(self : MemberOnce, data : String, now : Int64) -> Unit 
     let fields : Array[(String, base_codec::Json)] = [
       ("viewer", base_codec::json_str(parts[0])), ("thread", base_codec::json_int64(thread)), ("key", base_codec::json_str(parts[4])),
       ("at", base_codec::json_int64(k.at)), ("status", base_codec::json_int(k.status)),
-      ("headers", base_codec::json_obj([("content-type", base_codec::json_str(k.kind))])),
+      ("headers", base_codec::json_obj(told_headers(k.kind))),
       ("body", base_codec::json_str(base_codec::base64_encode(k.body.to_bytes()))),
     ]
     if parts[1] != "" { fields.push(("workspace", base_codec::json_str(parts[1]))) }

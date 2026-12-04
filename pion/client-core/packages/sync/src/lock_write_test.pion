@@ -998,7 +998,7 @@ test "lock R2: another workspace's lock is read on demand, shown, and signed on 
   core.extra_locks.clear()
   lw_must(core.held_lock_state(ws2).is_some(), "restored on demand")
   lw_must(core.safe_mode_view_for(ws2).signs, "its lock shown: this device signs there")
-  let text = match core.handle_request(protocol::CoreRequest::Subscribe(50L, protocol::Topic::{ name: "lock", params: [("workspace", base_codec::json_str(ws2))] }, false, None, None)) {
+  let text = match core.handle_request(protocol::CoreRequest::Subscribe(50L, protocol::Topic::{ name: "lock", params: [("workspace", base_codec::json_str(ws2))] }, false, None, None, protocol::SubGen::none())) {
     Some(protocol::CoreEvent::Value(_, v, _)) => base_codec::json_stringify(v)
     _ => panic("no lock value")
   }

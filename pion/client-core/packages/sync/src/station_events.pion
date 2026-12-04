@@ -838,6 +838,8 @@ pub struct StationEvents {
   mut heard_wall_at : Int64
   // the wakes heard and what they let the stream do (`station_events_wake.pion`, `link.ts` `#noteWake`)
   woke : StreamWoke
+  // the link as its stream last said it (`station_events_link.pion`, `link.ts` `Link.state`)
+  link : StreamLink
   // where the device is in the station's log, written down with what its events changed (`station_events_heard.pion`)
   mut cursor : store::EventCursor
   // the readings afresh under way, by their epoch: the lists each has yet to read
@@ -922,6 +924,7 @@ pub fn StationEvents::new(
     heard_at: -1L,
     heard_wall_at: -1L,
     woke: StreamWoke::new(),
+    link: StreamLink::new(),
     cursor: store::EventCursor::new(None),
     heard_readings: Map::new(),
     job_shown: fn(_st : String, _id : String) -> Bool { false },
@@ -1141,6 +1144,7 @@ pub fn StationEvents::pause_for_admission(self : StationEvents) -> Unit {
     }
     None => ()
   }
+  self.link.held_for_lock(None)
   self.set_state(ConnectionState::Disconnected("awaiting_admission"))
 }
 
@@ -1165,6 +1169,7 @@ pub fn StationEvents::reset_state(self : StationEvents) -> Unit {
   self.cursor = store::EventCursor::new(None)
   self.heard_readings.clear()
   self.attempts = 0
+  self.link.forget()
   self.paused_for_admission = false
   self.sessions.clear()
   self.session_order.clear()

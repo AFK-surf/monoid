@@ -16,7 +16,7 @@ fn base_id_of(seed : Bytes) -> String {
 }
 
 fn lock_topic_text(core : ClientCore, id : Int64) -> String {
-  match core.handle_request(protocol::CoreRequest::Subscribe(id, protocol::Topic::{ name: "lock", params: [] }, false, None, None)) {
+  match core.handle_request(protocol::CoreRequest::Subscribe(id, protocol::Topic::{ name: "lock", params: [] }, false, None, None, protocol::SubGen::none())) {
     Some(protocol::CoreEvent::Value(_, v, _)) => base_codec::json_stringify(v)
     _ => panic("no lock value")
   }
@@ -91,7 +91,7 @@ test "device identity: the lock topic trusts this device only by its base key's 
   }
   core.set_viewer("alice@example.com", sub="alice", role="owner")
   // the vaults' page subscribed before the keys are read
-  let vaults_first = match core.handle_request(protocol::CoreRequest::Subscribe(9L, protocol::Topic::{ name: "vaults", params: [] }, false, None, None)) {
+  let vaults_first = match core.handle_request(protocol::CoreRequest::Subscribe(9L, protocol::Topic::{ name: "vaults", params: [] }, false, None, None, protocol::SubGen::none())) {
     Some(protocol::CoreEvent::Value(_, v, _)) => base_codec::json_stringify(v)
     Some(_) => "not a value"
     None => "none"

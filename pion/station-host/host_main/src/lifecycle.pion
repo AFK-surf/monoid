@@ -1,3 +1,5 @@
+import "base_codec"
+import "station_sys"
 import "host_http"
 import "net"
 import "host_runtime"
@@ -18,9 +20,11 @@ fn supervise_with(w : World, data : String, dir : String, ver : String, mcp : In
   let a = tcp_local_port(w, api).to_string()
   let m = tcp_local_port(w, mcp).to_string()
   fs_write_atomic_bytes(dir + "/ports.json", ("{\"admin\":" + a + "}").to_bytes())?
+  control.ports_id = file_id(dir + "/ports.json")
   fs_write_atomic_bytes(dir + "/hub.json", ("{\"pid\":" + pid + "}").to_bytes())?
   fs_write_atomic_bytes(dir + "/health.json", health(w,pid,ver).to_bytes())?
   fs_write_atomic_bytes(dir + "/mcp.json", ("{\"port\":" + m + "}").to_bytes())?
+  control.mcp_id = file_id(dir + "/mcp.json")
   host_clear_watch(watch)
   answer_requests(w,data,dir)
   // (as the Node station says it: what its agents and the side tests find the door by)
@@ -61,12 +65,16 @@ fn supervise_with(w : World, data : String, dir : String, ver : String, mcp : In
 extern "C" fn host_watch_dir(path : Ptr) -> Int
 extern "C" fn host_clear_watch(fd : Int) -> Unit
 extern "C" fn host_owner_fd(pid : Int) -> Int
+extern "C" fn host_file_id(path : Ptr) -> Int64
 
 struct Launcher {
   fd : Int
   mut pending : String
   mut ready : Bool
   carried : Mutex[json::JsonValue]
+  // (which files ports.json and mcp.json were as this process wrote them, -1 before: leave_run's)
+  mut ports_id : Int64
+  mut mcp_id : Int64
 }
 
 fn default_carried() -> json::JsonValue {
@@ -176,4 +184,29 @@ fn wait_for_owner(w : World, dir : String, control : Launcher, signals : Int, wa
     }
   }
   Err("takeover ended")
+}
+
+fn file_id(path : String) -> Int64 { host_file_id(path.as_cstr()) }
+
+fn pid_in(path : String) -> Int64 {
+  match station_sys::read_file_strict(path) {
+    Ok(b) => match base_codec::json_parse(b.to_string()) {
+      Ok(j) => match base_codec::json_get(j, "pid") { Some(base_codec::Json::Num(n, _)) => n.to_int64(); _ => -1L }
+      Err(_) => -1L
+    }
+    Err(_) => -1L
+  }
+}
+
+// What this process wrote in run/ goes as it stops, and only what is still its own: a station taking over writes its
+// own before this one has gone (a Node one renames its status.sock in and writes ports.json as it starts, hub.json as
+// it takes the sessions up), and the launcher's ports.json, its port, stays for the next (as Node leaves it). hub.json
+// and health.json are this process's by the pid they name (sessions/agents.ts), the rest by which file it wrote (`host_file_id`).
+fn leave_run(dir : String, pid : Int64, control : Launcher, status_id : Int64) -> Unit {
+  let gone = fn(name : String, mine : Bool) -> Unit { if mine { let _ = station_sys::unlink(dir + "/" + name) } }
+  gone("status.sock", status_id >= 0L && file_id(dir + "/status.sock") == status_id)
+  gone("health.json", pid_in(dir + "/health.json") == pid)
+  gone("mcp.json", control.mcp_id >= 0L && file_id(dir + "/mcp.json") == control.mcp_id)
+  gone("ports.json", control.fd < 0 && control.ports_id >= 0L && file_id(dir + "/ports.json") == control.ports_id)
+  gone("hub.json", pid_in(dir + "/hub.json") == pid)
 }

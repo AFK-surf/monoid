@@ -8,6 +8,7 @@ import "host_vault"
 import "sql_db"
 import "station_jobs"
 import "station_sessions_host"
+import "station_tools"
 import "station_sys"
 
 // Tasks of other stations run here and this station's sessions' tasks there (station_task, station_file): the
@@ -401,12 +402,15 @@ fn Remoting::serve(self : Remoting, w : World, s : Scope, engine : SessionEngine
   },recheck_peer_auth=Some(recheck),spooled_path=spooled_path)
 }
 
-// A tool of the remote tasks (station_task, station_file), answered on `done` once the program has.
+// A tool of the remote tasks (station_task, station_file), answered on `done` once the program has. station_task's
+// run is the tool's own, as tools/remote.ts `run`: prepare, then start under the same key, each the program's.
 fn Remoting::tool(self : Remoting, name : String, session : String, args : base_codec::Json, done : (Result[base_codec::Json,String]) -> Unit) -> Unit {
-  match self.hosts {
-    None => done(Err("station stopping"))
-    Some(h) => { let _ = h.remote.tool(name,session,args,done) }
-  }
+  let h = match self.hosts { Some(h) => h; None => { done(Err("station stopping")); return } }
+  let run = name == "station_task" && (match base_codec::json_get(args,"action") { Some(Str(a)) => a.trim() == "run"; _ => false })
+  if !run { let _ = h.remote.tool(name,session,args,done); return }
+  station_tools::run_station_task(args,fn(step : base_codec::Json, next : (Result[base_codec::Json,String]) -> Unit) -> Unit {
+    match self.hosts { Some(now) => { let _ = now.remote.tool(name,session,step,next) }; None => next(Err("station stopping")) }
+  },done)
 }
 
 // A session archived: its forwards closed.

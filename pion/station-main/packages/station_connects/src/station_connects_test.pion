@@ -443,6 +443,33 @@ test "CommaConnector: origin URL, explicit commit_put, seq sorting, task mismatc
   }
 }
 
+test "comma_question_of prompts with the message's question as one plain line, as station/src/comma/surface.ts" {
+  let card = base_codec::json_obj([
+    ("type", base_codec::json_str("options")),
+    (
+      "options",
+      base_codec::json_arr([
+        base_codec::json_obj([("label", base_codec::json_str("开"))]),
+        base_codec::json_obj([("label", base_codec::json_str("不开"))]),
+      ]),
+    ),
+  ])
+  let prompts : Array[(String, String)] = [
+    ("合不合？", "合不合？"),
+    ("## 改好了\n- **To decide** 卡片改好了，见 `surface.ts`：\n```ts\nconst ok = true?\n```\n测试都通过了。要我直接开 PR 吗？", "要我直接开 PR 吗？"),
+    ("Done on still.fail v1.2. Should I open the PR?", "Should I open the PR?"),
+    ("> 1. **真的**要删吗？？", "真的要删吗？？"),
+    ("- **To decide** 卡片改好了\n\n其余见上。", "To decide 卡片改好了"),
+    ("```\nonly code\n```", "开 / 不开"),
+  ]
+  for p in prompts {
+    match comma_question_of(card, p.0) {
+      Some(q) => debug_assert(json_str_or(q, "prompt") == p.1, "prompt of " + p.0 + ": " + json_str_or(q, "prompt"))
+      None => debug_assert(false, "options card -> question card")
+    }
+  }
+}
+
 // ---------------------------------------------------------------------------
 // 7. Group IM: UTF-16 Canonical JSON, Real Ed25519 Verify, `msg.edit` aseq,
 //    `POST /events` + `why=="dseq"` Sync Retry, and `POST /spaces/<id>/files`

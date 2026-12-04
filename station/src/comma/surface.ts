@@ -275,15 +275,43 @@ export function connectUrl(server: string, name: string, workspace: string | nul
   return url.toString();
 }
 
+// non-ui: question marks matched in an agent's message
+const QUESTION_END = /[?？]+$/;
+// non-ui: sentence ends matched in an agent's message
+const SENTENCE_END = /[。！；？]|[.!;?](?=\s)/g;
+
+/// The question `message` (Markdown) asks, as one plain line: of its lines outside code fences, with `**`, `__`,
+/// backticks and leading marks (`#`, `>`, `-`, `*`, `+`, `1.`) taken off, the last sentence of the last one ending in a
+/// question mark, else the first one.
+function questionLine(message: string): string {
+  let fenced = false;
+  let first = "";
+  let asked = "";
+  for (const raw of message.split("\n")) {
+    if (raw.trim().startsWith("```")) {
+      fenced = !fenced;
+      continue;
+    }
+    if (fenced) continue;
+    const line = raw.replace(/\*\*|__|`/g, "").replace(/^(?:[\s#>*+-]|\d+[.)](?=\s|$))+/, "").trim();
+    first ||= line;
+    if (QUESTION_END.test(line)) asked = line;
+  }
+  if (asked === "") return first;
+  const end = [...asked.replace(QUESTION_END, "").matchAll(SENTENCE_END)].at(-1);
+  return end === undefined ? asked : asked.slice(end.index + 1).trim();
+}
+
 /// A card as Comma's question card (SalixIM.ConversationQuestion), where it is one: options, two to six of them (the
-/// recommended one marked). A text card, or a single option, is said in the words alone.
-export function questionOf(card: Json | null | undefined, prompt: string): Json | null {
+/// recommended one marked). A text card, or a single option, is said in the words alone. Comma shows the prompt as one
+/// plain line under the message, so it is the question the message asks (`questionLine`), else the options' labels.
+export function questionOf(card: Json | null | undefined, message: string): Json | null {
   if (card?.type !== "options" || !Array.isArray(card.options)) return null;
   const options = card.options.filter((o: Json) => typeof o?.label === "string" && o.label.trim() !== "");
   if (options.length < QUESTION_CHOICES[0] || options.length > QUESTION_CHOICES[1]) return null;
   return {
     type: "question",
-    prompt: Array.from(prompt.trim() || options.map((o: Json) => o.label).join(" / ")).slice(0, 600).join(""),
+    prompt: Array.from(questionLine(message) || options.map((o: Json) => o.label).join(" / ")).slice(0, 600).join(""),
     choices: options.map((o: Json, i: number) => ({
       id: `o${i + 1}`,
       label: Array.from(o.label.trim()).slice(0, 100).join(""),
