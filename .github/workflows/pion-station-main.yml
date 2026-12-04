@@ -77,7 +77,10 @@ jobs:
         with:
           path: ~/.cache/pion-station-toolchain
           key: pion-station-host-toolchain-${{ runner.os }}-${{ hashFiles('pion/station-host/pion.lock') }}
-          restore-keys: pion-station-host-toolchain-${{ runner.os }}-
+          # (the host's pion.lock pins pion/station/TOOLCHAIN's compiler: the full station's jobs' cache has it built)
+          restore-keys: |
+            pion-station-toolchain-linux-x64-v1-${{ hashFiles('pion/station/TOOLCHAIN') }}
+            pion-station-host-toolchain-${{ runner.os }}-
       - name: Acquire shell-station:linux-x64 (wait for same-SHA pipeline natives when missing)
         env:
           GH_TOKEN: ${{ github.token }}
@@ -245,7 +248,10 @@ jobs:
         with:
           path: ~/.cache/pion-station-toolchain
           key: pion-station-host-toolchain-${{ runner.os }}-${{ hashFiles('pion/station-host/pion.lock') }}
-          restore-keys: pion-station-host-toolchain-${{ runner.os }}-
+          # (the host's pion.lock pins pion/station/TOOLCHAIN's compiler: the full station's jobs' cache has it built)
+          restore-keys: |
+            pion-station-toolchain-linux-x64-v1-${{ hashFiles('pion/station/TOOLCHAIN') }}
+            pion-station-host-toolchain-${{ runner.os }}-
       - name: Restore shared Zig 0.16.0 toolchain
         uses: actions/cache/restore@v4
         with:
@@ -355,7 +361,10 @@ jobs:
         with:
           path: ~/.cache/pion-station-toolchain
           key: pion-station-host-toolchain-${{ runner.os }}-${{ hashFiles('pion/station-host/pion.lock') }}
-          restore-keys: pion-station-host-toolchain-${{ runner.os }}-
+          # (the host's pion.lock pins pion/station/TOOLCHAIN's compiler: the full station's jobs' cache has it built)
+          restore-keys: |
+            pion-station-toolchain-linux-x64-v1-${{ hashFiles('pion/station/TOOLCHAIN') }}
+            pion-station-host-toolchain-${{ runner.os }}-
       - name: Build the host and move chats between two stations
         env:
           GH_TOKEN: ${{ github.token }}
@@ -438,7 +447,10 @@ jobs:
         with:
           path: ~/.cache/pion-station-toolchain
           key: pion-station-host-toolchain-${{ runner.os }}-${{ hashFiles('pion/station-host/pion.lock') }}
-          restore-keys: pion-station-host-toolchain-${{ runner.os }}-
+          # (the host's pion.lock pins pion/station/TOOLCHAIN's compiler: the full station's jobs' cache has it built)
+          restore-keys: |
+            pion-station-toolchain-linux-x64-v1-${{ hashFiles('pion/station/TOOLCHAIN') }}
+            pion-station-host-toolchain-${{ runner.os }}-
       - name: Build the host and sign a Claude subscription in by a token on two of them
         env:
           GH_TOKEN: ${{ github.token }}
@@ -517,7 +529,10 @@ jobs:
         with:
           path: ~/.cache/pion-station-toolchain
           key: pion-station-host-toolchain-${{ runner.os }}-${{ hashFiles('pion/station-host/pion.lock') }}
-          restore-keys: pion-station-host-toolchain-${{ runner.os }}-
+          # (the host's pion.lock pins pion/station/TOOLCHAIN's compiler: the full station's jobs' cache has it built)
+          restore-keys: |
+            pion-station-toolchain-linux-x64-v1-${{ hashFiles('pion/station/TOOLCHAIN') }}
+            pion-station-host-toolchain-${{ runner.os }}-
       - name: Acquire shell-station:linux-x64 (wait for same-SHA pipeline natives when missing)
         env:
           GH_TOKEN: ${{ github.token }}
@@ -580,7 +595,10 @@ jobs:
         with:
           path: ~/.cache/pion-station-toolchain
           key: pion-station-host-toolchain-${{ runner.os }}-${{ hashFiles('pion/station-host/pion.lock') }}
-          restore-keys: pion-station-host-toolchain-${{ runner.os }}-
+          # (the host's pion.lock pins pion/station/TOOLCHAIN's compiler: the full station's jobs' cache has it built)
+          restore-keys: |
+            pion-station-toolchain-linux-x64-v1-${{ hashFiles('pion/station/TOOLCHAIN') }}
+            pion-station-host-toolchain-${{ runner.os }}-
       - name: Build the host and hand stations between the engines
         env:
           GH_TOKEN: ${{ github.token }}
