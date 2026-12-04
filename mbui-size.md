@@ -6,6 +6,7 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle | Android idle PSS |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [b81bdd4bd](https://github.com/AFK-surf/monoid/commit/b81bdd4bdca59034e641e01882cbc8f9e044efc5) chore(pion-ui): bump invar to ab2b3eb197 (monoid#9 | 0 | 0 | 0 | 32.1 |  | 30.92 | 59.37 | 124.9 | 120.19 |
 | [6e77c1dd5](https://github.com/AFK-surf/monoid/commit/6e77c1dd51c0698c30c572abb6c3fd9c8f55b33a) fix(ios,win): move mb_core_pushed to apple_core.mm | 0 | 0 | 0 | 32.1 |  | 30.91 | 59.37 | 125.45 | 151.51 |
 | [95103fe67](https://github.com/AFK-surf/monoid/commit/95103fe67a3e5f28b561b5986f74cf4fe62d2eff) feat(pion/client-core): hold a cloud write's answe | 0 | 0 | 0 | 32.1 |  | 30.91 | 59.37 | 124.95 | 130.88 |
 | [823e56aed](https://github.com/AFK-surf/monoid/commit/823e56aed04b056319871efba6d5f292dac9ca2b) fix(pion-ui,win): bump invar to 88db86685d and emb | 0 | 0 | 0 | 32.1 |  | 30.91 | 59.37 | 125.21 | 121.08 |
@@ -45,12 +46,12 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [b2418cd8d](https://github.com/AFK-surf/monoid/commit/b2418cd8df36278b22722a871ee6e7862e04988c) feat(pion-core): vault set-up and recovery words,  | 0 | 0 | 0 | 32.03 |  | 30.84 | 59.21 | 125.91 | 131.65 |
 | [4c6babb2c](https://github.com/AFK-surf/monoid/commit/4c6babb2c040c42cd247a0f1fda3f5f5ab713b3b) fix(pion/station-host): preserve pending ways and  | 0 | 0 | 0 | 32.03 |  | 30.84 | 59.21 | 125.91 | 131.65 |
 | [f93c265ed](https://github.com/AFK-surf/monoid/commit/f93c265eddf1d526f3866f38a9c4a4ca8ed4bf8d) fix(station): pack no transcripts in the export wh | 0 | 0 | 0 | 32.03 |  | 30.84 | 59.21 | 125.91 | 131.65 |
-| [17dcd09a6](https://github.com/AFK-surf/monoid/commit/17dcd09a60021807890827a794ef32b0ba28cd20) fix(pion/station-host): fix ways_relays CloudRoste | 0 | 0 | 0 | 31.99 |  | 30.84 | 59.21 | 125.93 | 123.06 |
 
 ## Minimal framework baseline (`libs/ui` `demo`)
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [b81bdd4bd](https://github.com/AFK-surf/monoid/commit/b81bdd4bdca59034e641e01882cbc8f9e044efc5) chore(pion-ui): bump invar to ab2b3eb197 (monoid#9 | 0.63 | 0.82 | 3.18 | 4.18 | 7.79 | 2.36 | 6.58 | 57.97 |
 | [6e77c1dd5](https://github.com/AFK-surf/monoid/commit/6e77c1dd51c0698c30c572abb6c3fd9c8f55b33a) fix(ios,win): move mb_core_pushed to apple_core.mm | 0.63 | 0.82 | 3.18 | 4.18 | 7.79 | 2.36 | 6.58 | 58.33 |
 | [95103fe67](https://github.com/AFK-surf/monoid/commit/95103fe67a3e5f28b561b5986f74cf4fe62d2eff) feat(pion/client-core): hold a cloud write's answe | 0.63 | 0.82 | 3.18 | 4.18 | 7.79 | 2.36 | 6.58 | 58.03 |
 | [823e56aed](https://github.com/AFK-surf/monoid/commit/823e56aed04b056319871efba6d5f292dac9ca2b) fix(pion-ui,win): bump invar to 88db86685d and emb | 0.63 | 0.82 | 3.18 | 4.18 | 7.79 | 2.36 | 6.58 | 58.1 |
@@ -90,4 +91,3 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [b2418cd8d](https://github.com/AFK-surf/monoid/commit/b2418cd8df36278b22722a871ee6e7862e04988c) feat(pion-core): vault set-up and recovery words,  | 0.63 | 0.82 | 3.17 | 4.17 | 7.78 | 2.35 | 6.56 | 58.85 |
 | [4c6babb2c](https://github.com/AFK-surf/monoid/commit/4c6babb2c040c42cd247a0f1fda3f5f5ab713b3b) fix(pion/station-host): preserve pending ways and  | 0.63 | 0.82 | 3.17 | 4.17 | 7.78 | 2.35 | 6.56 | 58.82 |
 | [f93c265ed](https://github.com/AFK-surf/monoid/commit/f93c265eddf1d526f3866f38a9c4a4ca8ed4bf8d) fix(station): pack no transcripts in the export wh | 0.63 | 0.82 | 3.17 | 4.17 | 7.78 | 2.35 | 6.56 | 59.15 |
-| [17dcd09a6](https://github.com/AFK-surf/monoid/commit/17dcd09a60021807890827a794ef32b0ba28cd20) fix(pion/station-host): fix ways_relays CloudRoste | 0.63 | 0.82 | 3.17 | 4.17 | 7.78 | 2.35 | 6.56 | 59.13 |
