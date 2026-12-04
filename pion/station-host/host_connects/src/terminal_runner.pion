@@ -36,7 +36,7 @@ struct OutRec {
 }
 
 fn kill_spawned_runner(runner_pid : Int, pty_pgid : Int) -> Unit {
-  if pty_pgid > 1 { let _ = hc_kill_runner_pg(pty_pgid) }
+  if hc_is_windows() == 0 && pty_pgid > 1 { let _ = hc_kill_runner_pg(pty_pgid) }
   if runner_pid > 1 { let _ = hc_kill_runner_pg(runner_pid) }
 }
 
@@ -75,9 +75,10 @@ fn find_term_runner_binary(w : World) -> Option[String] {
   }
   match term_exe_dir() {
     Some(dir) => {
-      let sibling = dir + "/stillfail-runner"
+      let exe = if hc_is_windows() == 1 { "stillfail-runner.exe" } else { "stillfail-runner" }
+      let sibling = dir + "/" + exe
       if fs_exists(w, sibling) { return Some(sibling) }
-      let nested = dir + "/../station/stillfail-runner"
+      let nested = dir + "/../station/" + exe
       if fs_exists(w, nested) { return Some(nested) }
     }
     None => ()
@@ -236,7 +237,7 @@ fn adopt_live_runners(data_dir : String) -> Array[AdoptedRunner] {
       continue
     }
     if !runner_send_attach(sock_fd) {
-      let _ = hc_fs_close_root(sock_fd)
+      let _ = hc_terminal_close(sock_fd)
       continue
     }
     out.push(AdoptedRunner::{
@@ -280,7 +281,11 @@ fn build_term_runner_argv(
     cols.to_string() + "x" + rows.to_string(),
     "--",
   ]
-  if pty_cmd != "" {
+  if hc_is_windows() == 1 {
+    argv.push("powershell.exe")
+    argv.push("-NoLogo")
+    if pty_cmd != "" { argv.push("-Command"); argv.push(pty_cmd) }
+  } else if pty_cmd != "" {
     argv.push("/bin/sh")
     argv.push("-c")
     argv.push(pty_cmd)
@@ -305,7 +310,7 @@ fn spawn_term_runner(
     Some(p) => p
     None => return Err("stillfail-runner binary not found")
   }
-  let base_dir = if data_dir != "" { data_dir } else { "/tmp/stillfail-terminals" }
+  let base_dir = if data_dir != "" { data_dir } else { terminal_temp_dir(w) + "/stillfail-terminals" }
   let runners_dir = base_dir + "/run/runners"
   let _ = hc_mkdir_p(runners_dir.as_cstr())
   let user_shell = env_get(w, "SHELL").unwrap_or("")
@@ -373,7 +378,7 @@ fn spawn_term_runner(
     return Err("cannot connect to stillfail-runner socket")
   }
   if !runner_send_attach(sock_fd) {
-    let _ = hc_fs_close_root(sock_fd)
+    let _ = hc_terminal_close(sock_fd)
     kill_spawned_runner(runner_pid, pty_pgid)
     return Err("cannot attach to stillfail-runner")
   }
@@ -456,7 +461,7 @@ fn run_term_runner_io(
       } else {
         if cmds.send(HubCmd::RunnerDetached(own_str(id), ack)) { let _ = ack.recv() }
       }
-      let _ = hc_fs_close_root(sock_fd)
+      let _ = hc_terminal_close(sock_fd)
       return
     }
   }
@@ -730,7 +735,7 @@ fn run_term_runner_io(
   } else {
     if cmds.send(HubCmd::RunnerDetached(own_str(id), ack)) { let _ = ack.recv() }
   }
-  let _ = hc_fs_close_root(sock_fd)
+  let _ = hc_terminal_close(sock_fd)
 }
 
 // Coalescing, non-blocking per-workspace snapshot queue (Mutex + 1-slot wake channel).

@@ -33,3 +33,7 @@ libs = ["pthread", "util"]
 [link.macos]
 c_sources = ["native/connects_sys.c", "native/connects_net.c", "native/connects_drive_fs.c"]
 libs = ["pthread"]
+
+[link.windows]
+c_sources = ["native/connects_sys.c", "native/connects_net.c", "native/connects_drive_fs.c"]
+libs = ["advapi32", "bcrypt", "ntdll", "ws2_32"]

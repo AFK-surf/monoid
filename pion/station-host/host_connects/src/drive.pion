@@ -13,6 +13,12 @@ extern "C" fn hc_fs_unlink(root_fd : Int, rel : Ptr, is_dir : Int) -> Int
 extern "C" fn hc_fs_read_at(root_fd : Int, rel : Ptr, offset : Int64, length : Int, out_len : Ptr, out_total : Ptr) -> Ptr
 extern "C" fn hc_fs_write_at(root_fd : Int, rel : Ptr, offset : Int64, data : Ptr, len : Int, create_flag : Int, truncate_flag : Int) -> Int64
 extern "C" fn hc_fs_list(root_fd : Int, rel : Ptr, out_len : Ptr) -> Ptr
+extern "C" fn hc_is_windows() -> Int
+extern "C" fn hc_path_is_absolute(path : Ptr) -> Int
+extern "C" fn hc_win_path_compare(candidate : Ptr, base : Ptr, within : Int) -> Int
+extern "C" fn hc_win_valid_segment(segment : Ptr) -> Int
+extern "C" fn hc_win_path_key(path : Ptr, out_len : Ptr) -> Ptr
+extern "C" fn hc_watch_close(fd : Int) -> Unit
 extern "C" fn hc_watch_open() -> Int
 extern "C" fn hc_watch_add(ifd : Int, path : Ptr) -> Int
 extern "C" fn hc_watch_drain(ifd : Int) -> Int
@@ -109,7 +115,33 @@ pub fn DriveRootRegistry::close_all(self : DriveRootRegistry) -> Unit {
   self.roots.clear()
 }
 
+fn drive_absolute(path : String) -> Bool {
+  for i in 0..<path.length() {
+    if path.code_unit_at(i) == 0 { return false }
+  }
+  hc_path_is_absolute(path.as_cstr()) == 1
+}
+
+fn drive_same_path(a : String, b : String) -> Bool {
+  if hc_is_windows() == 1 { hc_win_path_compare(a.as_cstr(), b.as_cstr(), 0) == 1 } else { a == b }
+}
+
+fn drive_path_key(path : String) -> String {
+  if hc_is_windows() == 0 { return path }
+  let n = ptr_alloc(4L)
+  let p = hc_win_path_key(path.as_cstr(), n)
+  if ptr_is_null(p) {
+    ptr_free(n)
+    return path
+  }
+  let key = bytes_from_ptr(p, ptr_read_i32(n, 0L)).to_string()
+  ptr_free(p)
+  ptr_free(n)
+  key
+}
+
 pub fn path_within(candidate : String, base : String) -> Bool {
+  if hc_is_windows() == 1 { return hc_win_path_compare(candidate.as_cstr(), base.as_cstr(), 1) == 1 }
   if candidate == base { return true }
   if base == "/" { return candidate.starts_with("/") }
   candidate.starts_with(base + "/")
@@ -163,7 +195,7 @@ pub fn validate_drive_rel(rel : String, allow_empty : Bool) -> Result[String, St
   }
   let parts = rel.split("/")
   for seg in parts {
-    if seg == "" || seg == "." || seg == ".." {
+    if seg == "" || seg == "." || seg == ".." || (hc_is_windows() == 1 && hc_win_valid_segment(seg.as_cstr()) != 1) {
       return Err("path traversal: forbidden path segment")
     }
   }
@@ -172,6 +204,7 @@ pub fn validate_drive_rel(rel : String, allow_empty : Bool) -> Result[String, St
 
 pub fn validate_drive_name(name : String) -> Result[String, String] {
   if name == "" || name == "." || name == ".." { return Err("invalid name") }
+  if hc_is_windows() == 1 && hc_win_valid_segment(name.as_cstr()) != 1 { return Err("invalid Windows file name") }
   for i in 0..<name.length() {
     let c = name.code_unit_at(i)
     if c == 47 || c == 0 { return Err("invalid name: separator or NUL forbidden") }
@@ -184,7 +217,7 @@ fn join_rel(a : String, b : String) -> String {
 }
 
 fn canonical_of(root : TrustedRoot, rel : String) -> String {
-  if rel == "" { root.real_path } else { root.real_path + "/" + rel }
+  if rel == "" { root.real_path } else { drive_join(root.real_path, rel) }
 }
 
 fn stat_rel(root_fd : Int, rel : String) -> Result[(Int, Int64), String] {
@@ -387,7 +420,7 @@ fn pick_free_name_bounded(
     let cand = stem + " " + n.to_string() + ext
     let cand_rel = join_rel(base, cand)
     let cand_canon = canonical_of(to_root, cand_rel)
-    if reserved.get(cand_canon) != Some(true) {
+    if reserved.get(drive_path_key(cand_canon)) != Some(true) {
       match stat_rel(to_root.dirfd, cand_rel) {
         Err(_) => return Ok(cand)
         Ok(_) => ()
@@ -398,7 +431,7 @@ fn pick_free_name_bounded(
   let fallback = stem + " copy" + ext
   let fb_rel = join_rel(base, fallback)
   let fb_canon = canonical_of(to_root, fb_rel)
-  if reserved.get(fb_canon) != Some(true) {
+  if reserved.get(drive_path_key(fb_canon)) != Some(true) {
     match stat_rel(to_root.dirfd, fb_rel) {
       Err(_) => return Ok(fallback)
       Ok(_) => ()
@@ -500,14 +533,14 @@ pub fn DriveManager::transfers_post_with_reader(
   let to_remove : Array[String] = []
   let seen_src : Map[String, Bool] = Map::new()
   for name in req.names {
-    if seen_src.get(name) == Some(true) {
+    if seen_src.get(drive_path_key(name)) == Some(true) {
       return Err("invalid_request: duplicate source name in batch: " + name)
     }
-    seen_src.set(name, true)
+    seen_src.set(drive_path_key(name), true)
     let dest_rel = join_rel(to_base, name)
     let dest_canon = canonical_of(to_root, dest_rel)
     let on_disk = stat_rel(to_root.dirfd, dest_rel)
-    let taken_in_batch = reserved.get(dest_canon) == Some(true)
+    let taken_in_batch = reserved.get(drive_path_key(dest_canon)) == Some(true)
     let exists_or_taken = on_disk.is_ok() || taken_in_batch
     if exists_or_taken {
       let existing_is_dir = match on_disk { Ok((k, _)) => k == 2; Err(_) => false }
@@ -516,23 +549,23 @@ pub fn DriveManager::transfers_post_with_reader(
         Some(Keep) => {
           let free = pick_free_name(to_root, to_base, name, existing_is_dir, reserved)?
           let free_canon = canonical_of(to_root, join_rel(to_base, free))
-          if reserved.get(free_canon) == Some(true) {
+          if reserved.get(drive_path_key(free_canon)) == Some(true) {
             return Err("conflict: batch target collision for " + name)
           }
-          reserved.set(free_canon, true)
+          reserved.set(drive_path_key(free_canon), true)
           placed.set(name, free)
         }
         Some(Replace) => {
           if taken_in_batch { return Err("conflict: cannot replace a target already reserved in the same batch: " + name) }
           if is_protected_or_ancestor(dest_canon, roots.protected_paths) { return Err("protected: cannot replace protected station directory or its ancestor") }
-          reserved.set(dest_canon, true)
+          reserved.set(drive_path_key(dest_canon), true)
           to_remove.push(dest_rel)
           placed.set(name, name)
         }
         None => return Err("exists: destination " + name + " already exists or collides in batch without conflict decision")
       }
     } else {
-      reserved.set(dest_canon, true)
+      reserved.set(drive_path_key(dest_canon), true)
       placed.set(name, name)
     }
   }
@@ -631,7 +664,7 @@ pub fn DriveManager::transfers_post_with_reader(
   Ok(st)
 }
 
-// ── Directory Change Watcher (inotify + host_runtime::Reactor + CancelToken) ──
+// ── Directory Change Watcher (host_runtime::Reactor + CancelToken) ──
 
 pub fn watch_drive_dir(
   w : World,
@@ -645,11 +678,11 @@ pub fn watch_drive_dir(
   if ifd < 0 {
     let _ = ready.send(false)
     events.close()
-    return Err("cannot open inotify watcher")
+    return Err("cannot open directory watcher")
   }
   let wd = hc_watch_add(ifd, dir.as_cstr())
   if wd < 0 {
-    tcp_close(w, ifd)
+    hc_watch_close(ifd)
     let _ = ready.send(false)
     events.close()
     return Err("cannot watch directory: " + dir)
@@ -658,7 +691,7 @@ pub fn watch_drive_dir(
   let reactor = match opened {
     Ok(r) => r
     Err(e) => {
-      tcp_close(w, ifd)
+      hc_watch_close(ifd)
       let _ = ready.send(false)
       events.close()
       return Err(e)
@@ -666,7 +699,7 @@ pub fn watch_drive_dir(
   }
   if !reactor.add(w, ifd, 1, net::EV_READ) {
     reactor.close(w)
-    tcp_close(w, ifd)
+    hc_watch_close(ifd)
     let _ = ready.send(false)
     events.close()
     return Err("cannot register watcher in reactor")
@@ -685,6 +718,7 @@ pub fn watch_drive_dir(
         Timeout => { stop_now = true }
         Source(_, _) => {
           let n = hc_watch_drain(ifd)
+          if n < 0 { stop_now = true }
           if n > 0 {
             seq = seq + 1L
             let _ = events.send(drive_io_proto::DriveWatchEvent::{ dir: dir, seq: seq, changed: true })
@@ -695,14 +729,13 @@ pub fn watch_drive_dir(
     if stop_now { break }
   }
   reactor.close(w)
-  tcp_close(w, ifd)
+  hc_watch_close(ifd)
   events.close()
   Ok(())
 }
 
 // Serves a Drive directory watch directly on an accepted HTTP client fd (either SSE
-// stream or single-shot long-poll) using a single Reactor watching inotify, client
-// disconnect, and the station CancelToken — zero extra threads, instant teardown.
+// stream or single-shot long-poll) using a Reactor watching the directory, client disconnect, and the station CancelToken.
 pub fn serve_drive_watch_fd(
   w : World,
   dir : String,
@@ -713,14 +746,14 @@ pub fn serve_drive_watch_fd(
 ) -> Unit {
   let ifd = hc_watch_open()
   if ifd < 0 {
-    let body = "{\"error\":\"cannot open inotify watcher\"}"
+    let body = "{\"error\":\"cannot open directory watcher\"}"
     let resp = "HTTP/1.1 500 Internal Server Error\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: " + body.length().to_string() + "\r\n\r\n" + body
     let _ = tcp_write(w, client_fd, resp)
     return
   }
   let wd = hc_watch_add(ifd, dir.as_cstr())
   if wd < 0 {
-    tcp_close(w, ifd)
+    hc_watch_close(ifd)
     let body = "{\"error\":\"cannot watch directory\"}"
     let resp = "HTTP/1.1 404 Not Found\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: " + body.length().to_string() + "\r\n\r\n" + body
     let _ = tcp_write(w, client_fd, resp)
@@ -729,19 +762,19 @@ pub fn serve_drive_watch_fd(
   let opened : Result[host_runtime::Reactor[Int], String] = host_runtime::Reactor::open(w, token)
   let reactor = match opened {
     Ok(r) => r
-    Err(_) => { tcp_close(w, ifd); return }
+    Err(_) => { hc_watch_close(ifd); return }
   }
   let _ = tcp_set_nonblock(w, client_fd, true)
   if !reactor.add(w, ifd, 1, net::EV_READ) || !reactor.add(w, client_fd, 2, net::EV_READ) {
     reactor.close(w)
-    tcp_close(w, ifd)
+    hc_watch_close(ifd)
     return
   }
   if is_sse {
     let head = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-cache\r\nConnection: close\r\n\r\n: connected\n\n"
     if tcp_write(w, client_fd, head) != head.length() {
       reactor.close(w)
-      tcp_close(w, ifd)
+      hc_watch_close(ifd)
       return
     }
     while !host_runtime::cancelled(token) {
@@ -756,7 +789,9 @@ pub fn serve_drive_watch_fd(
             if n <= 0 && n != net::IO_AGAIN { stop_now = true }
           }
           Source(1, _) => {
-            if hc_watch_drain(ifd) > 0 {
+            let n = hc_watch_drain(ifd)
+            if n < 0 { stop_now = true }
+            if n > 0 {
               let frame = "event: changed\ndata: {\"changed\":true}\n\n"
               if tcp_write(w, client_fd, frame) != frame.length() { stop_now = true }
             }
@@ -780,7 +815,9 @@ pub fn serve_drive_watch_fd(
             if n <= 0 && n != net::IO_AGAIN { stop_now = true }
           }
           Source(1, _) => {
-            if hc_watch_drain(ifd) > 0 { changed = true; stop_now = true }
+            let n = hc_watch_drain(ifd)
+            if n < 0 { stop_now = true }
+            if n > 0 { changed = true; stop_now = true }
           }
           _ => ()
         }
@@ -792,5 +829,5 @@ pub fn serve_drive_watch_fd(
     let _ = tcp_write(w, client_fd, resp)
   }
   reactor.close(w)
-  tcp_close(w, ifd)
+  hc_watch_close(ifd)
 }

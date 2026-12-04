@@ -9,6 +9,7 @@ extern "C" fn hd_proc_ppid(pid : Int) -> Int
 extern "C" fn hd_proc_pgid(pid : Int) -> Int
 extern "C" fn hd_proc_cwd(pid : Int, out_buf : Ptr, cap : Int) -> Int
 extern "C" fn hd_realpath(path : Ptr, out_buf : Ptr, cap : Int) -> Int
+extern "C" fn hd_cwd_inside(dir : Ptr, own : Ptr) -> Int
 extern "C" fn hd_count_open_fds() -> Int
 
 pub fn os_self_pid() -> Int { hd_self_pid() }
@@ -17,9 +18,8 @@ pub fn os_local_port(fd : Int) -> Int { hd_local_port(fd) }
 pub fn os_peer_port(fd : Int) -> Int { hd_peer_port(fd) }
 pub fn os_count_open_fds() -> Int { hd_count_open_fds() }
 
-// Fail-closed exact-family 4-tuple process lookup via getsockname/getpeername on `accepted_fd`:
-// scans ONLY `/proc/net/tcp` (AF_INET) or `/proc/net/tcp6` (AF_INET6) matching full local & peer address bytes;
-// returns Err on non-Linux or probe failure.
+// The OS looks up the reverse TCP 4-tuple of the accepted socket. A probe
+// error fails the gate closed.
 pub fn os_tcp_fd_pids(accepted_fd : Int) -> Result[Array[Int], String] {
   let cap = 64
   let buf = ptr_alloc((cap * 4).to_int64())
@@ -109,12 +109,6 @@ fn array_contains_int(xs : Array[Int], target : Int) -> Bool {
     if x == target { return true }
   }
   false
-}
-
-fn dir_inside(dir : String, own : String) -> Bool {
-  if dir == own { return true }
-  let prefix = if own.ends_with("/") { own } else { own + "/" }
-  dir.starts_with(prefix)
 }
 
 // Strict fail-closed gate matching Node `adb/door.ts` + `adb/grants.ts:258` (1h idle expiry):
@@ -223,7 +217,7 @@ pub fn gate_check(
   }
   for pid in holders {
     match os_proc_cwd(pid) {
-      Ok(cwd) => if dir_inside(cwd, own) {
+      Ok(cwd) => if hd_cwd_inside(cwd.as_cstr(), own.as_cstr()) == 1 {
         store.touch_phone_grant(grant_id, now_ms)?
         return Ok(())
       }

@@ -8,6 +8,7 @@ extern "C" fn hc_path_read_dir(path : Ptr, out_len : Ptr) -> Ptr
 extern "C" fn hc_path_read_range(path : Ptr, offset : Int64, length : Int64, out_len : Ptr, out_total : Ptr, out_mtime_ms : Ptr) -> Ptr
 extern "C" fn hc_path_write_at(path : Ptr, offset : Int64, data : Ptr, len : Int, create_flag : Int, out_size : Ptr) -> Int
 extern "C" fn hc_path_write_atomic(path : Ptr, data : Ptr, len : Int) -> Int
+extern "C" fn hc_path_publish(src : Ptr, dst : Ptr, replace : Int) -> Int
 extern "C" fn hc_path_rename(src : Ptr, dst : Ptr) -> Int
 extern "C" fn hc_path_unlink(path : Ptr) -> Int
 extern "C" fn hc_path_rmdir(path : Ptr) -> Int
@@ -179,6 +180,7 @@ fn random_hex_str(nbytes : Int) -> String {
 }
 
 fn drive_base_name(path : String) -> String {
+  let path = if hc_is_windows() == 1 { path.replace("\\", "/") } else { path }
   let mut end = path.length()
   while end > 1 && path.code_unit_at(end - 1) == 47 { end = end - 1 }
   let trimmed = path.slice(0, end)
@@ -194,7 +196,7 @@ fn drive_parent_dir(path : String) -> String {
   for i in 0..<path.length() {
     if path.code_unit_at(i) == 47 { slash = i }
   }
-  if slash <= 0 { "/" } else { path.slice(0, slash) }
+  if slash <= 0 { "/" } else if hc_is_windows() == 1 && slash == 2 && path.code_unit_at(1) == 58 { path.slice(0, 3) } else { path.slice(0, slash) }
 }
 
 fn read_config_json(data : String) -> Option[base_codec::Json] {
@@ -260,6 +262,9 @@ fn validate_rel_http(rel : String) -> Result[String, DriveErr] {
   for seg in rel.split("/") {
     if seg == "" || seg == "." { continue }
     if seg == ".." { return Err(d_err(403, "path_escape", "path escapes root")) }
+    if hc_is_windows() == 1 && hc_win_valid_segment(seg.as_cstr()) != 1 {
+      return Err(d_err(403, "path_escape", "invalid path component"))
+    }
     clean.push(seg)
   }
   Ok(clean.join("/"))
@@ -314,7 +319,7 @@ fn resolve_drive_root_with_prot(data : String, prot : Array[String], viewer : Dr
     let mut matched = false
     for r in configured {
       let cr = path_realpath_opt(r).unwrap_or(r)
-      if cr == root_real || r == trimmed { matched = true; break }
+      if drive_same_path(cr, root_real) || drive_same_path(r, trimmed) { matched = true; break }
     }
     if !matched {
       return Err(d_err(404, "not_a_root", "path is not a configured drive root"))
@@ -342,7 +347,7 @@ fn resolve_drive_target_with_prot(
   let eff_anywhere = anywhere && viewer.home && viewer.allow_anywhere
   let root_real = resolve_drive_root_with_prot(data, prot, viewer, root, eff_anywhere)?
   let clean_rel = validate_rel_http(rel)?
-  let full = if clean_rel == "" { root_real } else { root_real + "/" + clean_rel }
+  let full = if clean_rel == "" { root_real } else { drive_join(root_real, clean_rel) }
   match path_realpath_opt(full) {
     Some(target_real) => {
       if is_protected_candidate(target_real, prot) {
@@ -630,7 +635,12 @@ pub fn drive_op_upload(
     }
   }
   let _ = hc_path_sync(tmp.as_cstr())
-  if hc_path_rename(tmp.as_cstr(), full.as_cstr()) != 0 {
+  let published = hc_path_publish(tmp.as_cstr(), full.as_cstr(), if replace { 1 } else { 0 })
+  if published == -17 {
+    let _ = hc_path_unlink(tmp.as_cstr())
+    return Err(d_err(409, "exists", "file already exists"))
+  }
+  if published != 0 {
     return Err(d_err(500, "io_error", "cannot commit upload"))
   }
   let st = stat_follow(full).unwrap_or(StatInfo::{ is_dir: false, is_symlink: false, size: total, mtime_ms: clock_now_ms(w) })

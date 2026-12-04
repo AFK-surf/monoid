@@ -1,3 +1,636 @@
+#ifdef _WIN32
+#define WIN32_LEAN_AND_MEAN
+#include <winsock2.h>
+#include <windows.h>
+#include <errno.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <wchar.h>
+
+wchar_t *hc_win_wide(const char *text);
+wchar_t *hc_win_path(const char *path);
+char *hc_win_utf8(const wchar_t *wide, int32_t *out_len);
+int hc_win_errno(DWORD error);
+int hc_win_kind(HANDLE h, int64_t *size, int64_t *mtime);
+HANDLE hc_win_open_path(const char *path, DWORD access, DWORD disposition, DWORD flags, DWORD share);
+int hc_win_write(HANDLE h, int64_t offset, const char *data, int32_t len, int truncate, int64_t *size);
+int hc_path_mkdir(const char *path, int mode);
+char *hc_random_hex(int32_t nbytes, int32_t *out_len);
+
+// Pion's poller accepts Winsock sockets. Reuse its authenticated local socket pair
+// and keep its Int descriptor contract for the two native pipes and the watcher.
+extern int64_t pion_poll_wakeup_open(void *world);
+extern int32_t pion_poll_wakeup_signal(void *world, int32_t fd);
+extern int32_t pion_poll_wakeup_drain(void *world, int32_t fd);
+
+static SOCKET hc_socket(int fd) { return (SOCKET)(uintptr_t)(uint32_t)fd; }
+
+static int hc_pair(int *read_fd, int *write_fd) {
+  int64_t pair = pion_poll_wakeup_open(NULL);
+  if (pair < 0) return -1;
+  int rd = (int)(pair >> 32), wr = (int)(uint32_t)pair;
+  if (!SetHandleInformation((HANDLE)hc_socket(rd), HANDLE_FLAG_INHERIT, 0) ||
+      !SetHandleInformation((HANDLE)hc_socket(wr), HANDLE_FLAG_INHERIT, 0)) {
+    closesocket(hc_socket(rd));
+    closesocket(hc_socket(wr));
+    return -1;
+  }
+  *read_fd = rd;
+  *write_fd = wr;
+  return 0;
+}
+
+int hc_is_windows(void) { return 1; }
+
+int hc_symlink(const char *target, const char *linkpath) {
+  wchar_t *to = hc_win_wide(target), *link = hc_win_path(linkpath);
+  if (!to || !link) { free(to); free(link); return -EINVAL; }
+  DWORD attrs = GetFileAttributesW(to);
+  DWORD flags = attrs != INVALID_FILE_ATTRIBUTES && (attrs & FILE_ATTRIBUTE_DIRECTORY) ? SYMBOLIC_LINK_FLAG_DIRECTORY : 0;
+  BOOL ok = CreateSymbolicLinkW(link, to, flags | SYMBOLIC_LINK_FLAG_ALLOW_UNPRIVILEGED_CREATE);
+  if (!ok && GetLastError() == ERROR_INVALID_PARAMETER) ok = CreateSymbolicLinkW(link, to, flags);
+  int rc = ok ? 0 : -hc_win_errno(GetLastError());
+  free(link);
+  free(to);
+  return rc;
+}
+
+int hc_mkdir_p(const char *path) {
+  wchar_t *wide = hc_win_path(path);
+  if (!wide) return -EINVAL;
+  wchar_t *start = wide + 7;
+  if (wcsncmp(wide, L"\\\\?\\UNC\\", 8) == 0) {
+    wchar_t *server = wcschr(wide + 8, L'\\');
+    start = server ? wcschr(server + 1, L'\\') : NULL;
+    if (start) ++start;
+  }
+  int rc = 0;
+  for (wchar_t *p = start; p; ++p) {
+    if (*p != L'\\' && *p != 0) continue;
+    wchar_t saved = *p;
+    *p = 0;
+    if (!CreateDirectoryW(wide, NULL)) {
+      DWORD error = GetLastError(), attrs = GetFileAttributesW(wide);
+      if (attrs == INVALID_FILE_ATTRIBUTES || !(attrs & FILE_ATTRIBUTE_DIRECTORY)) rc = -hc_win_errno(error);
+    }
+    *p = saved;
+    if (!saved || rc) break;
+  }
+  if (!start) {
+    DWORD attrs = GetFileAttributesW(wide);
+    if (attrs == INVALID_FILE_ATTRIBUTES || !(attrs & FILE_ATTRIBUTE_DIRECTORY)) rc = -ENOTDIR;
+  }
+  free(wide);
+  return rc;
+}
+
+int hc_write_raw(const char *path, const char *data, int32_t len) {
+  if (len < 0) return -EINVAL;
+  HANDLE file = hc_win_open_path(path, GENERIC_WRITE, OPEN_ALWAYS, FILE_FLAG_OPEN_REPARSE_POINT,
+      FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE);
+  if (file == INVALID_HANDLE_VALUE) return -hc_win_errno(GetLastError());
+  int result = hc_win_write(file, 0, data, len, 1, NULL);
+  CloseHandle(file);
+  return result;
+}
+
+typedef struct hc_watch {
+  struct hc_watch *next;
+  int rd, wr;
+  HANDLE dir, stop, ready, thread;
+  int armed;
+} hc_watch;
+
+static SRWLOCK hc_watch_lock = SRWLOCK_INIT;
+static hc_watch *hc_watches;
+
+static BOOL hc_wait_io(HANDLE file, OVERLAPPED *io, HANDLE stop, DWORD *bytes) {
+  HANDLE waits[] = { stop, io->hEvent };
+  if (WaitForMultipleObjects(2, waits, FALSE, INFINITE) == WAIT_OBJECT_0 + 1)
+    return GetOverlappedResult(file, io, bytes, FALSE);
+  CancelIoEx(file, io);
+  GetOverlappedResult(file, io, bytes, TRUE);
+  return FALSE;
+}
+
+static DWORD WINAPI hc_watch_loop(void *arg) {
+  hc_watch *watch = arg;
+  DWORD filter = FILE_NOTIFY_CHANGE_FILE_NAME | FILE_NOTIFY_CHANGE_DIR_NAME |
+      FILE_NOTIFY_CHANGE_ATTRIBUTES | FILE_NOTIFY_CHANGE_SIZE | FILE_NOTIFY_CHANGE_LAST_WRITE;
+  DWORD buf[8192];
+  HANDLE event = CreateEventW(NULL, TRUE, FALSE, NULL);
+  BOOL first = TRUE;
+  for (;;) {
+    OVERLAPPED io = { .hEvent = event };
+    BOOL ok = event && ReadDirectoryChangesW(watch->dir, buf, sizeof(buf), FALSE, filter, NULL, &io, NULL);
+    if (first) {
+      watch->armed = ok;
+      SetEvent(watch->ready);
+      first = FALSE;
+    }
+    if (!ok) break;
+    DWORD bytes = 0;
+    if (!hc_wait_io(watch->dir, &io, watch->stop, &bytes)) {
+      if (GetLastError() != ERROR_NOTIFY_ENUM_DIR || WaitForSingleObject(watch->stop, 0) == WAIT_OBJECT_0) break;
+    }
+    (void)pion_poll_wakeup_signal(NULL, watch->wr);
+    ResetEvent(event);
+  }
+  if (event) CloseHandle(event);
+  shutdown(hc_socket(watch->wr), SD_SEND);
+  return 0;
+}
+
+static hc_watch **hc_find_watch(int fd) {
+  hc_watch **p = &hc_watches;
+  while (*p && (*p)->rd != fd) p = &(*p)->next;
+  return p;
+}
+
+int hc_watch_open(void) {
+  hc_watch *watch = calloc(1, sizeof(*watch));
+  if (!watch) return -1;
+  watch->dir = INVALID_HANDLE_VALUE;
+  watch->stop = CreateEventW(NULL, TRUE, FALSE, NULL);
+  watch->ready = CreateEventW(NULL, TRUE, FALSE, NULL);
+  if (!watch->stop || !watch->ready || hc_pair(&watch->rd, &watch->wr)) {
+    if (watch->stop) CloseHandle(watch->stop);
+    if (watch->ready) CloseHandle(watch->ready);
+    free(watch);
+    return -1;
+  }
+  AcquireSRWLockExclusive(&hc_watch_lock);
+  watch->next = hc_watches;
+  hc_watches = watch;
+  ReleaseSRWLockExclusive(&hc_watch_lock);
+  return watch->rd;
+}
+
+int hc_watch_add(int fd, const char *path) {
+  int result = -1;
+  AcquireSRWLockExclusive(&hc_watch_lock);
+  hc_watch *watch = *hc_find_watch(fd);
+  if (watch && watch->dir == INVALID_HANDLE_VALUE) {
+    watch->dir = hc_win_open_path(path, FILE_LIST_DIRECTORY, OPEN_EXISTING,
+        FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OVERLAPPED | FILE_FLAG_OPEN_REPARSE_POINT,
+        FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE);
+    if (watch->dir != INVALID_HANDLE_VALUE && hc_win_kind(watch->dir, NULL, NULL) == 2) {
+      watch->thread = CreateThread(NULL, 0, hc_watch_loop, watch, 0, NULL);
+      if (watch->thread && WaitForSingleObject(watch->ready, INFINITE) == WAIT_OBJECT_0 && watch->armed)
+        result = fd;
+    }
+  }
+  ReleaseSRWLockExclusive(&hc_watch_lock);
+  return result;
+}
+
+int hc_watch_drain(int fd) {
+  char buf[256];
+  int n = 0, got;
+  while ((got = recv(hc_socket(fd), buf, sizeof(buf), 0)) > 0) n += got;
+  return n > 0 ? n : got == 0 || WSAGetLastError() != WSAEWOULDBLOCK ? -1 : 0;
+}
+
+void hc_watch_close(int fd) {
+  AcquireSRWLockExclusive(&hc_watch_lock);
+  hc_watch **p = hc_find_watch(fd), *watch = *p;
+  if (watch) *p = watch->next;
+  ReleaseSRWLockExclusive(&hc_watch_lock);
+  if (!watch) return;
+  SetEvent(watch->stop);
+  if (watch->thread) {
+    WaitForSingleObject(watch->thread, INFINITE);
+    CloseHandle(watch->thread);
+  }
+  if (watch->dir != INVALID_HANDLE_VALUE) CloseHandle(watch->dir);
+  CloseHandle(watch->stop);
+  CloseHandle(watch->ready);
+  closesocket(hc_socket(watch->rd));
+  closesocket(hc_socket(watch->wr));
+  free(watch);
+}
+
+typedef struct hc_bridge {
+  struct hc_bridge *next;
+  int fd, worker_fd;
+  HANDLE in, out, stop, sender, receiver, child, job, reaper;
+  HPCON console;
+  SRWLOCK console_lock;
+  DWORD pid;
+} hc_bridge;
+
+static SRWLOCK hc_bridge_lock = SRWLOCK_INIT;
+static hc_bridge *hc_bridges;
+
+static BOOL hc_pipe_io(hc_bridge *b, HANDLE h, HANDLE event, char *buf, DWORD len, DWORD *bytes, BOOL write) {
+  if (WaitForSingleObject(b->stop, 0) == WAIT_OBJECT_0) return FALSE;
+  OVERLAPPED io = { .hEvent = event };
+  ResetEvent(event);
+  BOOL ok = write ? WriteFile(h, buf, len, NULL, &io) : ReadFile(h, buf, len, NULL, &io);
+  if (ok) return GetOverlappedResult(h, &io, bytes, FALSE);
+  if (GetLastError() != ERROR_IO_PENDING) return FALSE;
+  return hc_wait_io(h, &io, b->stop, bytes);
+}
+
+static DWORD WINAPI hc_pipe_to_socket(void *arg) {
+  hc_bridge *b = arg;
+  HANDLE event = CreateEventW(NULL, TRUE, FALSE, NULL);
+  SOCKET s = hc_socket(b->worker_fd);
+  char buf[8192];
+  DWORD got;
+  while (event && hc_pipe_io(b, b->out, event, buf, sizeof(buf), &got, FALSE) && got) {
+    for (DWORD off = 0; off < got;) {
+      int n = send(s, buf + off, (int)(got - off), 0);
+      if (n <= 0) goto done;
+      off += (DWORD)n;
+    }
+  }
+done:
+  if (event) CloseHandle(event);
+  // ConPTY owns the other pipe end. Dropping our read end also releases a
+  // ClosePseudoConsole blocked trying to flush while the client has stopped.
+  if (b->out != b->in) CloseHandle(b->out);
+  shutdown(s, SD_SEND);
+  return 0;
+}
+
+static DWORD WINAPI hc_socket_to_pipe(void *arg) {
+  hc_bridge *b = arg;
+  HANDLE event = CreateEventW(NULL, TRUE, FALSE, NULL);
+  SOCKET s = hc_socket(b->worker_fd);
+  char buf[8192];
+  int got;
+  while (event && (got = recv(s, buf, sizeof(buf), 0)) > 0) {
+    for (int off = 0; off < got;) {
+      DWORD n;
+      if (!hc_pipe_io(b, b->in, event, buf + off, (DWORD)(got - off), &n, TRUE) || !n) goto done;
+      off += (int)n;
+    }
+  }
+done:
+  if (event) CloseHandle(event);
+  shutdown(s, SD_RECEIVE);
+  return 0;
+}
+
+static void hc_close_console(hc_bridge *b) {
+  AcquireSRWLockExclusive(&b->console_lock);
+  HPCON console = b->console;
+  b->console = NULL;
+  ReleaseSRWLockExclusive(&b->console_lock);
+  if (console) ClosePseudoConsole(console);
+}
+
+static DWORD WINAPI hc_wait_child(void *arg) {
+  hc_bridge *b = arg;
+  WaitForSingleObject(b->child, INFINITE);
+  TerminateJobObject(b->job, 1);
+  hc_close_console(b);
+  return 0;
+}
+
+static void hc_free_bridge(hc_bridge *b) {
+  if (b->stop) SetEvent(b->stop);
+  if (b->worker_fd >= 0) shutdown(hc_socket(b->worker_fd), SD_BOTH);
+  if (b->job) TerminateJobObject(b->job, 1);
+  if (b->receiver) {
+    WaitForSingleObject(b->receiver, INFINITE);
+    CloseHandle(b->receiver);
+  } else if (b->out && b->out != b->in) CloseHandle(b->out);
+  if (b->sender) {
+    WaitForSingleObject(b->sender, INFINITE);
+    CloseHandle(b->sender);
+  }
+  if (b->reaper) {
+    WaitForSingleObject(b->reaper, INFINITE);
+    CloseHandle(b->reaper);
+  }
+  hc_close_console(b);
+  if (b->in) CloseHandle(b->in);
+  if (b->child) CloseHandle(b->child);
+  if (b->job) CloseHandle(b->job);
+  if (b->stop) CloseHandle(b->stop);
+  if (b->fd >= 0) closesocket(hc_socket(b->fd));
+  if (b->worker_fd >= 0) closesocket(hc_socket(b->worker_fd));
+  free(b);
+}
+
+static hc_bridge *hc_new_bridge(void) {
+  hc_bridge *b = calloc(1, sizeof(*b));
+  if (b) {
+    b->fd = b->worker_fd = -1;
+    InitializeSRWLock(&b->console_lock);
+  }
+  return b;
+}
+
+static BOOL hc_start_bridge(hc_bridge *b) {
+  b->stop = CreateEventW(NULL, TRUE, FALSE, NULL);
+  if (!b->stop || hc_pair(&b->fd, &b->worker_fd)) return FALSE;
+  u_long blocking = 0;
+  if (ioctlsocket(hc_socket(b->worker_fd), FIONBIO, &blocking)) return FALSE;
+  b->receiver = CreateThread(NULL, 0, hc_pipe_to_socket, b, 0, NULL);
+  b->sender = CreateThread(NULL, 0, hc_socket_to_pipe, b, 0, NULL);
+  return b->receiver && b->sender;
+}
+
+static int hc_keep_bridge(hc_bridge *b) {
+  AcquireSRWLockExclusive(&hc_bridge_lock);
+  b->next = hc_bridges;
+  hc_bridges = b;
+  ReleaseSRWLockExclusive(&hc_bridge_lock);
+  return b->fd;
+}
+
+int hc_terminal_close(int fd) {
+  AcquireSRWLockExclusive(&hc_bridge_lock);
+  hc_bridge **p = &hc_bridges;
+  while (*p && (*p)->fd != fd) p = &(*p)->next;
+  hc_bridge *b = *p;
+  if (b) *p = b->next;
+  ReleaseSRWLockExclusive(&hc_bridge_lock);
+  if (!b) return -EBADF;
+  hc_free_bridge(b);
+  return 0;
+}
+
+static BOOL hc_console_pipe(HANDLE *parent, HANDLE *console, BOOL input) {
+  char *nonce = hc_random_hex(16, NULL);
+  if (!nonce) return FALSE;
+  wchar_t name[120];
+  swprintf(name, sizeof(name) / sizeof(*name), L"\\\\.\\pipe\\stillfail-conpty-%hs", nonce);
+  free(nonce);
+  DWORD access = input ? PIPE_ACCESS_OUTBOUND : PIPE_ACCESS_INBOUND;
+  HANDLE a = CreateNamedPipeW(name, access | FILE_FLAG_OVERLAPPED | FILE_FLAG_FIRST_PIPE_INSTANCE,
+      PIPE_TYPE_BYTE | PIPE_REJECT_REMOTE_CLIENTS, 1, 16384, 16384, 0, NULL);
+  if (a == INVALID_HANDLE_VALUE) return FALSE;
+  HANDLE b = CreateFileW(name, input ? GENERIC_READ : GENERIC_WRITE, 0, NULL, OPEN_EXISTING, 0, NULL);
+  if (b == INVALID_HANDLE_VALUE) { CloseHandle(a); return FALSE; }
+  // The local client may connect before ConnectNamedPipe runs.
+  OVERLAPPED io = { 0 };
+  if (!ConnectNamedPipe(a, &io) && GetLastError() != ERROR_PIPE_CONNECTED) {
+    CancelIoEx(a, &io);
+    DWORD ignored;
+    GetOverlappedResult(a, &io, &ignored, TRUE);
+    CloseHandle(b);
+    CloseHandle(a);
+    return FALSE;
+  }
+  *parent = a;
+  *console = b;
+  return TRUE;
+}
+
+static COORD hc_size(int cols, int rows) {
+  COORD size = { (SHORT)(cols <= 0 || cols > 32767 ? 80 : cols),
+                 (SHORT)(rows <= 0 || rows > 32767 ? 24 : rows) };
+  return size;
+}
+
+int hc_pty_spawn(const char *cmd, const char *cwd, int cols, int rows, int *out_pid) {
+  hc_bridge *b = hc_new_bridge();
+  HANDLE console_in = NULL, console_out = NULL;
+  wchar_t *wide_cmd = hc_win_wide(cmd ? cmd : ""), *dir = cwd && *cwd ? hc_win_wide(cwd) : NULL;
+  wchar_t *line = NULL;
+  PPROC_THREAD_ATTRIBUTE_LIST attr = NULL;
+  BOOL attr_ready = FALSE;
+  PROCESS_INFORMATION p = { 0 };
+  int fd = -EIO;
+  if (!b || !wide_cmd || (cwd && *cwd && !dir)) goto done;
+  const wchar_t *prefix = *wide_cmd ? L"powershell.exe -NoLogo -Command " : L"powershell.exe -NoLogo";
+  size_t n = wcslen(prefix) + wcslen(wide_cmd) + 1;
+  line = malloc(n * sizeof(*line));
+  if (!line) goto done;
+  swprintf(line, n, L"%ls%ls", prefix, wide_cmd);
+  if (!hc_console_pipe(&b->in, &console_in, TRUE) || !hc_console_pipe(&b->out, &console_out, FALSE) ||
+      FAILED(CreatePseudoConsole(hc_size(cols, rows), console_in, console_out, 0, &b->console))) goto done;
+  CloseHandle(console_in);
+  CloseHandle(console_out);
+  console_in = console_out = NULL;
+
+  b->job = CreateJobObjectW(NULL, NULL);
+  JOBOBJECT_EXTENDED_LIMIT_INFORMATION limits = { 0 };
+  limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+  if (!b->job || !SetInformationJobObject(b->job, JobObjectExtendedLimitInformation, &limits, sizeof(limits))) goto done;
+  SIZE_T attr_bytes = 0;
+  InitializeProcThreadAttributeList(NULL, 1, 0, &attr_bytes);
+  attr = attr_bytes ? malloc(attr_bytes) : NULL;
+  if (!attr || !InitializeProcThreadAttributeList(attr, 1, 0, &attr_bytes)) goto done;
+  attr_ready = TRUE;
+  if (!UpdateProcThreadAttribute(attr, 0, PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE, b->console, sizeof(b->console),
+                                 NULL, NULL)) goto done;
+  STARTUPINFOEXW startup = {
+    .StartupInfo = { .cb = sizeof(startup), .dwFlags = STARTF_USESTDHANDLES,
+      .hStdInput = INVALID_HANDLE_VALUE, .hStdOutput = INVALID_HANDLE_VALUE, .hStdError = INVALID_HANDLE_VALUE },
+    .lpAttributeList = attr
+  };
+  wchar_t powershell[32768];
+  const wchar_t shell_suffix[] = L"\\WindowsPowerShell\\v1.0\\powershell.exe";
+  UINT sys = GetSystemDirectoryW(powershell, (UINT)(sizeof(powershell) / sizeof(*powershell)));
+  if (!sys || sys + sizeof(shell_suffix) / sizeof(*shell_suffix) > sizeof(powershell) / sizeof(*powershell)) goto done;
+  wcscpy(powershell + sys, shell_suffix);
+  if (!CreateProcessW(powershell, line, NULL, NULL, FALSE,
+                     EXTENDED_STARTUPINFO_PRESENT | CREATE_NEW_PROCESS_GROUP | CREATE_SUSPENDED, NULL, dir,
+                     &startup.StartupInfo, &p)) goto done;
+  b->child = p.hProcess;
+  b->pid = p.dwProcessId;
+  // Assign before the first instruction, so no child can escape the job.
+  if (p.dwProcessId > INT32_MAX || !AssignProcessToJobObject(b->job, b->child) ||
+      !hc_start_bridge(b) || ResumeThread(p.hThread) == (DWORD)-1) {
+    TerminateProcess(b->child, 1);
+    goto done;
+  }
+  b->reaper = CreateThread(NULL, 0, hc_wait_child, b, 0, NULL);
+  if (!b->reaper) goto done;
+  if (out_pid) *out_pid = (int)b->pid;
+  fd = hc_keep_bridge(b);
+
+done:
+  if (p.hThread) CloseHandle(p.hThread);
+  if (attr_ready) DeleteProcThreadAttributeList(attr);
+  free(attr);
+  if (console_in) CloseHandle(console_in);
+  if (console_out) CloseHandle(console_out);
+  free(line);
+  free(dir);
+  free(wide_cmd);
+  if (fd < 0 && b) hc_free_bridge(b);
+  return fd;
+}
+
+int hc_pty_resize(int fd, int cols, int rows) {
+  int result = -EBADF;
+  AcquireSRWLockShared(&hc_bridge_lock);
+  for (hc_bridge *b = hc_bridges; b; b = b->next) {
+    if (b->fd != fd) continue;
+    AcquireSRWLockShared(&b->console_lock);
+    if (b->console) result = SUCCEEDED(ResizePseudoConsole(b->console, hc_size(cols, rows))) ? 0 : -EIO;
+    ReleaseSRWLockShared(&b->console_lock);
+    break;
+  }
+  ReleaseSRWLockShared(&hc_bridge_lock);
+  return result;
+}
+
+int hc_pty_poll_exit(int pid, int *out_code) {
+  int exited = 0;
+  AcquireSRWLockShared(&hc_bridge_lock);
+  for (hc_bridge *b = hc_bridges; pid > 0 && b; b = b->next) {
+    if (b->pid != (DWORD)pid || !b->child) continue;
+    DWORD code;
+    if (WaitForSingleObject(b->child, 0) == WAIT_OBJECT_0 && GetExitCodeProcess(b->child, &code)) {
+      if (out_code) *out_code = (int)code;
+      exited = 1;
+    }
+    break;
+  }
+  ReleaseSRWLockShared(&hc_bridge_lock);
+  return exited;
+}
+
+int hc_pty_kill_reap(int pid) {
+  AcquireSRWLockShared(&hc_bridge_lock);
+  for (hc_bridge *b = hc_bridges; pid > 0 && b; b = b->next) {
+    if (b->pid == (DWORD)pid && b->job) { TerminateJobObject(b->job, 1); break; }
+  }
+  ReleaseSRWLockShared(&hc_bridge_lock);
+  return 0;
+}
+
+static BOOL hc_same_user(HANDLE process) {
+  HANDLE other = NULL, own = NULL;
+  BYTE a[sizeof(TOKEN_USER) + SECURITY_MAX_SID_SIZE], b[sizeof(TOKEN_USER) + SECURITY_MAX_SID_SIZE];
+  DWORD n;
+  BOOL same = OpenProcessToken(process, TOKEN_QUERY, &other) &&
+      OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &own) &&
+      GetTokenInformation(other, TokenUser, a, sizeof(a), &n) &&
+      GetTokenInformation(own, TokenUser, b, sizeof(b), &n) &&
+      EqualSid(((TOKEN_USER *)a)->User.Sid, ((TOKEN_USER *)b)->User.Sid);
+  if (other) CloseHandle(other);
+  if (own) CloseHandle(own);
+  return same;
+}
+
+int hc_runner_connect(const char *path, int runner_pid) {
+  const wchar_t prefix[] = L"\\\\.\\pipe\\stillfail-runner-";
+  wchar_t *wide = hc_win_wide(path);
+  if (runner_pid <= 1 || !wide || wcsncmp(wide, prefix, wcslen(prefix)) != 0 || wcschr(wide + wcslen(prefix), L'\\')) {
+    free(wide);
+    return -1;
+  }
+  HANDLE pipe = CreateFileW(wide, GENERIC_READ | GENERIC_WRITE, 0, NULL, OPEN_EXISTING,
+      FILE_FLAG_OVERLAPPED | SECURITY_SQOS_PRESENT | SECURITY_IDENTIFICATION, NULL);
+  free(wide);
+  if (pipe == INVALID_HANDLE_VALUE) return -1;
+  ULONG pid;
+  HANDLE process = NULL;
+  if (GetNamedPipeServerProcessId(pipe, &pid) && pid == (ULONG)runner_pid)
+    process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | SYNCHRONIZE, FALSE, pid);
+  BOOL trusted = process && WaitForSingleObject(process, 0) == WAIT_TIMEOUT && hc_same_user(process);
+  if (process) CloseHandle(process);
+  if (!trusted) { CloseHandle(pipe); return -1; }
+  hc_bridge *b = hc_new_bridge();
+  if (!b) { CloseHandle(pipe); return -1; }
+  b->in = b->out = pipe;
+  if (!hc_start_bridge(b)) { hc_free_bridge(b); return -1; }
+  return hc_keep_bridge(b);
+}
+
+int hc_pid_gone(int pid) {
+  if (pid <= 1) return 1;
+  HANDLE p = OpenProcess(SYNCHRONIZE, FALSE, (DWORD)pid);
+  if (!p) return GetLastError() == ERROR_INVALID_PARAMETER;
+  int gone = WaitForSingleObject(p, 0) == WAIT_OBJECT_0;
+  CloseHandle(p);
+  return gone;
+}
+
+int hc_kill_runner_pg(int pid) {
+  if (pid <= 1) return -1;
+  HANDLE p = OpenProcess(PROCESS_TERMINATE | PROCESS_QUERY_LIMITED_INFORMATION, FALSE, (DWORD)pid);
+  if (!p) return -1;
+  wchar_t image[1024];
+  DWORD n = sizeof(image) / sizeof(*image);
+  BOOL ok = hc_same_user(p) && QueryFullProcessImageNameW(p, 0, image, &n);
+  if (ok) {
+    wchar_t *base = wcsrchr(image, L'\\');
+    ok = base && _wcsicmp(base + 1, L"stillfail-runner.exe") == 0 && TerminateProcess(p, 1);
+  }
+  CloseHandle(p);
+  return ok ? 0 : -1;
+}
+
+char *hc_fd_read_nb(int fd, int32_t max_len, int32_t *out_len) {
+  if (out_len) *out_len = 0;
+  if (fd < 0 || max_len <= 0) return NULL;
+  char *buf = malloc((size_t)max_len + 1);
+  if (!buf) return NULL;
+  int n = recv(hc_socket(fd), buf, max_len, 0);
+  if (n < 0) {
+    int error = WSAGetLastError();
+    if (out_len) *out_len = error == WSAEWOULDBLOCK || error == WSAEINTR ? -11 : -EIO;
+    free(buf);
+    return NULL;
+  }
+  buf[n] = 0;
+  if (out_len) *out_len = n;
+  return buf;
+}
+
+int32_t hc_sock_write_nb(int fd, const char *data, int32_t len) {
+  if (fd < 0 || (!data && len > 0)) return -EINVAL;
+  if (len <= 0) return 0;
+  int n = send(hc_socket(fd), data, len, 0);
+  if (n >= 0) return n ? n : -EPIPE;
+  int error = WSAGetLastError();
+  return error == WSAEWOULDBLOCK || error == WSAEINTR ? -11 : -EIO;
+}
+
+int32_t hc_fd_write_nb(int fd, const char *data, int32_t len) { return hc_sock_write_nb(fd, data, len); }
+
+int hc_runner_write(int fd, const char *data, int32_t len) {
+  ULONGLONG deadline = GetTickCount64() + 2000;
+  for (int32_t off = 0; off < len;) {
+    int n = hc_sock_write_nb(fd, data + off, len - off);
+    if (n == -11) {
+      ULONGLONG now = GetTickCount64();
+      WSAPOLLFD p = { .fd = hc_socket(fd), .events = POLLWRNORM };
+      if (now >= deadline || WSAPoll(&p, 1, (int)(deadline - now)) <= 0 ||
+          (p.revents & (POLLERR | POLLHUP | POLLNVAL))) return -1;
+    } else if (n < 0) return -1;
+    else off += n;
+  }
+  return 0;
+}
+
+// Winsock reports broken writes in its return value and never raises SIGPIPE.
+void hc_ignore_sigpipe(void) {}
+
+int64_t hc_wall_ms(void) {
+  FILETIME t;
+  GetSystemTimeAsFileTime(&t);
+  uint64_t ticks = ((uint64_t)t.dwHighDateTime << 32) | t.dwLowDateTime;
+  return (int64_t)(ticks / 10000) - INT64_C(11644473600000);
+}
+
+void hc_sleep_ms(int ms) { if (ms > 0) Sleep((DWORD)ms); }
+
+char *hc_exe_dir(int32_t *out_len) {
+  if (out_len) *out_len = 0;
+  wchar_t *path = malloc(32768 * sizeof(*path));
+  if (!path) return NULL;
+  DWORD n = GetModuleFileNameW(NULL, path, 32768);
+  wchar_t *slash = n && n < 32768 ? wcsrchr(path, L'\\') : NULL;
+  char *result = NULL;
+  if (slash) {
+    *slash = 0;
+    result = hc_win_utf8(path, out_len);
+  }
+  free(path);
+  return result;
+}
+#else
 #define _GNU_SOURCE
 #include <dirent.h>
 #include <errno.h>
@@ -28,6 +661,23 @@
 #include <termios.h>
 #include <time.h>
 #include <unistd.h>
+
+int hc_is_windows(void) { return 0; }
+// Only called on Windows; the Pion compiler still resolves the externs on POSIX.
+int hc_win_drive_mask(void) { return 0; }
+int hc_win_path_compare(const char *a, const char *b, int within) {
+  size_t n = strlen(b);
+  return strcmp(a, b) == 0 || (within && strncmp(a, b, n) == 0 && a[n] == '/');
+}
+int hc_win_valid_segment(const char *name) { return name && *name && !strchr(name, '/'); }
+char *hc_win_path_key(const char *path, int32_t *out_len) {
+  char *key = strdup(path);
+  if (key && out_len) *out_len = (int32_t)strlen(key);
+  return key;
+}
+int hc_path_is_absolute(const char *path) { return path && path[0] == '/'; }
+int hc_terminal_close(int fd) { return fd < 0 || close(fd) == 0 ? 0 : -errno; }
+void hc_watch_close(int fd) { if (fd >= 0) close(fd); }
 
 // Opens a trusted canonical root directory as a pinned dirfd.
 int hc_fs_open_root(const char *abs_path) {
@@ -858,3 +1508,4 @@ char *hc_exe_dir(int32_t *out_len) {
   if (out_len) *out_len = (int32_t)dlen;
   return res;
 }
+#endif
