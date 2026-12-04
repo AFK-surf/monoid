@@ -52,7 +52,16 @@ fn der_tlv(tag : Int, body : Bytes) -> Bytes {
 fn pkcs8_of_pkcs1(pkcs1 : Bytes) -> Bytes {
   let version = bytes_of([0x02, 0x01, 0x00])
   let alg = bytes_of([0x30, 0x0D, 0x06, 0x09, 0x2A, 0x86, 0x48, 0x86, 0xF7, 0x0D, 0x01, 0x01, 0x01, 0x05, 0x00])
-  der_tlv(0x30, joined([version, alg, der_tlv(0x04, pkcs1)]))
+  let key = der_tlv(0x04, pkcs1)
+  let body = joined([version, alg, key])
+  let out = der_tlv(0x30, body)
+  wipe(key)
+  wipe(body)
+  out
+}
+
+fn wipe(b : Bytes) -> Unit {
+  for i in 0..<b.length() { b[i] = 0 as Byte }
 }
 
 /// The SSH key an approved secret holds.
@@ -61,8 +70,8 @@ pub fn ssh_key(text : String) -> Result[station_vault::SshEd25519Key, String] {
   let pkcs1 = station_vault::pem_decode(text, "RSA PRIVATE KEY")?
   let pkcs8 = pkcs8_of_pkcs1(pkcs1)
   let pem = station_vault::pem_encode(pkcs8, label="PRIVATE KEY")
-  for i in 0..<pkcs1.length() { pkcs1[i] = 0 as Byte }
-  for i in 0..<pkcs8.length() { pkcs8[i] = 0 as Byte }
+  wipe(pkcs1)
+  wipe(pkcs8)
   station_vault::parse_ssh_private_key(pem)
 }
 

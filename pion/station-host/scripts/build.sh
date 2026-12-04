@@ -7,7 +7,8 @@
 #   linux-arm64   zig 0.16.0 aarch64-linux-gnu.2.28: the same
 #
 # Usage: bash pion/station-host/scripts/build.sh [target] [out]
-# Environment: SHELL_LIB (libstillfail_shell.a), ZIG_BIN (zig 0.16.0), PIONC (as ensure-pionc.sh takes it).
+# Environment: SHELL_LIB (libstillfail_shell.a), ZIG_BIN (zig 0.16.0), ZIG_URL (where zig 0.16.0 is downloaded from;
+# its pinned SHA-256 still decides), PIONC (as ensure-pionc.sh takes it).
 set -euo pipefail
 
 HOST_DIR="$(cd "$(dirname "$0")/.." && pwd)"
@@ -30,6 +31,40 @@ node -e 'const m = require("fs").readFileSync(process.argv[1], "utf8").match(/na
 ENV_OUT="$(PION_TOOLCHAIN_FILE="$work/toolchain" sh "$ROOT/pion/station/scripts/ensure-pionc.sh" --print-env)" || exit $?
 eval "$ENV_OUT"
 
+# One install at a time into the shared cache (pion/station-main/scripts/build.sh's): flock where there is one, else a
+# lock directory.
+with_lock() {
+  local lock="$1"; shift
+  mkdir -p "$(dirname "$lock")"
+  if command -v flock >/dev/null 2>&1; then
+    ( exec 9>"$lock" && flock 9 && "$@" )
+  else
+    until mkdir "$lock.d" 2>/dev/null; do sleep 1; done
+    local rc=0
+    "$@" || rc=$?
+    rmdir "$lock.d"
+    return "$rc"
+  fi
+}
+
+# Installs zig into `$zdir` only once its archive matched the pinned digest; any failed step leaves nothing behind.
+install_zig() {
+  local zver="$1" zsha="$2" zbase="$3" zdir="$4"
+  [ -x "$zdir/zig" ] && return 0
+  mkdir -p "$zbase" || return 1
+  local stage
+  stage="$(mktemp -d "$zbase/.stage.XXXXXX")" || return 1
+  echo "build.sh: downloading zig $zver..." >&2
+  curl -fsSL --retry 5 --retry-all-errors -o "$stage/zig.tar.xz" "${ZIG_URL:-https://ziglang.org/download/$zver/zig-x86_64-linux-$zver.tar.xz}" \
+    || { rm -rf "$stage"; echo "build.sh: zig download failed" >&2; return 1; }
+  echo "$zsha  $stage/zig.tar.xz" | sha256sum -c --quiet \
+    || { rm -rf "$stage"; echo "build.sh: zig archive does not match its pinned SHA-256" >&2; return 1; }
+  tar -xf "$stage/zig.tar.xz" -C "$stage" || { rm -rf "$stage"; return 1; }
+  rm -rf "$zdir"
+  mv "$stage/zig-x86_64-linux-$zver" "$zdir" || { rm -rf "$stage"; return 1; }
+  rm -rf "$stage"
+}
+
 ensure_zig() {
   local zver="0.16.0" zsha="70e49664a74374b48b51e6f3fdfbf437f6395d42509050588bd49abe52ba3d00"
   if [ -n "${ZIG_BIN:-}" ] && [ -x "$ZIG_BIN" ]; then printf '%s\n' "$ZIG_BIN"; return 0; fi
@@ -38,21 +73,10 @@ ensure_zig() {
     echo "build.sh: zig $zver is required for $target (install it or set ZIG_BIN)" >&2
     return 1
   fi
-  # (pion/station-main/scripts/build.sh's cache: one download serves both)
   local zbase="${XDG_CACHE_HOME:-$HOME/.cache}/pion-station-zig/$zver"
   local zdir="$zbase/zig-x86_64-linux-$zver"
-  if [ ! -x "$zdir/zig" ]; then
-    mkdir -p "$zbase"
-    local stage
-    stage="$(mktemp -d "$zbase/.stage.XXXXXX")"
-    echo "build.sh: downloading zig $zver..." >&2
-    curl -fsSL --retry 5 --retry-all-errors -o "$stage/zig.tar.xz" "https://ziglang.org/download/$zver/zig-x86_64-linux-$zver.tar.xz"
-    echo "$zsha  $stage/zig.tar.xz" | sha256sum -c --quiet
-    tar -xf "$stage/zig.tar.xz" -C "$stage"
-    rm -rf "$zdir"
-    mv "$stage/zig-x86_64-linux-$zver" "$zdir"
-    rm -rf "$stage"
-  fi
+  with_lock "$zbase.flock" install_zig "$zver" "$zsha" "$zbase" "$zdir" || return 1
+  [ -x "$zdir/zig" ] || return 1
   printf '%s\n' "$zdir/zig"
 }
 
@@ -66,7 +90,7 @@ case "$target" in
       -framework Foundation -liconv -lobjc -lpthread -lm -Wl,-dead_strip)
     ;;
   linux-x64|linux-arm64)
-    zig="$(ensure_zig)"
+    zig="$(ensure_zig)" || exit 1
     if [ "$target" = "linux-x64" ]; then
       qbe_target="amd64_sysv"; cc=("$zig" cc -target x86_64-linux-gnu.2.28)
     else

@@ -42,6 +42,9 @@ struct hn_call {
   uint8_t *bytes;
   size_t bytes_len;
   int has_bytes;
+  const char *close_op;  // what lets go of the handle a successful answer names (NULL: it names none)
+  atomic_int abandoned;  // released by its caller before its answer came
+  atomic_int closed;     // its handle let go of on its behalf (once, by whichever of the two sides comes last)
   struct hn_call *next;
 };
 
@@ -90,6 +93,29 @@ static char *copy(const uint8_t *p, size_t n) {
   return out;
 }
 
+// The operation that lets go of what `op` makes (a socket, a listener, a stream): a call given up before its answer
+// came still makes it, and nobody else would close it.
+static const char *close_op_of(const char *op) {
+  if (!strcmp(op, "tcp.listen")) return "listen.close";
+  if (!strcmp(op, "tcp.dial") || !strcmp(op, "tls.connect") || !strcmp(op, "tls.upgrade_server") ||
+      !strcmp(op, "tcp.accept") || !strcmp(op, "tcp.open"))
+    return "tcp.close";
+  if (!strcmp(op, "ws.open")) return "ws.close";
+  if (!strcmp(op, "stream.open")) return "stream.close";
+  return NULL;
+}
+
+// Lets go of an abandoned call's handle once both its answer came and its caller gave it up.
+static void close_abandoned(struct hn_call *c) {
+  if (!c->close_op || c->error || !atomic_load(&c->done) || !atomic_load(&c->abandoned)) return;
+  if (atomic_exchange(&c->closed, 1)) return;
+  int64_t id = hn_int(c->json ? c->json : "{}", c->json_len, "id", -1);
+  if (id < 0) return;
+  char j[40];
+  snprintf(j, sizeof j, "{\"id\":%lld}", (long long)id);
+  hn_tell(c->close_op, j);
+}
+
 static void completed(void *ctx, uint64_t id, const uint8_t *json, size_t json_len, const uint8_t *error,
                       size_t error_len, const uint8_t *bytes, size_t bytes_len, uint8_t has_bytes) {
   (void)ctx;
@@ -110,6 +136,7 @@ static void completed(void *ctx, uint64_t id, const uint8_t *json, size_t json_l
     c->has_bytes = c->bytes != NULL;
   }
   atomic_store(&c->done, 1);
+  close_abandoned(c);
   ssize_t w;
   do w = write(c->fds[1], "", 1); while (w < 0 && errno == EINTR);
   unref(c);
@@ -131,6 +158,9 @@ hn_call *hn_start(const char *op, const char *json, size_t json_len, const void 
   for (int i = 0; i < 2; ++i) fcntl(c->fds[i], F_SETFD, FD_CLOEXEC);
   atomic_init(&c->refs, 2);
   atomic_init(&c->done, 0);
+  atomic_init(&c->abandoned, 0);
+  atomic_init(&c->closed, 0);
+  c->close_op = close_op_of(op);
   pthread_mutex_lock(&calls_lock);
   c->id = next_id++;
   c->next = calls;
@@ -170,7 +200,14 @@ void hn_cancel(hn_call *c) {
   if (out) sf_free(out, len);
 }
 
-void hn_release(hn_call *c) { if (c) unref(c); }
+void hn_release(hn_call *c) {
+  if (!c) return;
+  if (!atomic_load(&c->done)) {
+    atomic_store(&c->abandoned, 1);
+    close_abandoned(c);
+  }
+  unref(c);
+}
 const char *hn_error(const hn_call *c) { return c->error; }
 const char *hn_json(const hn_call *c, size_t *len) { *len = c->json_len; return c->json ? c->json : "{}"; }
 const uint8_t *hn_bytes(const hn_call *c, size_t *len) { *len = c->bytes_len; return c->has_bytes ? c->bytes : NULL; }
@@ -387,17 +424,20 @@ char *hn_pairs_lines(const char *v, size_t vlen, size_t *out_len) {
   return b.p;
 }
 
-char *hn_env_ca(void) {
+int hn_env_ca(char **out) {
+  *out = NULL;
   const char *path = getenv("SSL_CERT_FILE");
   if (!path || !*path) path = getenv("NODE_EXTRA_CA_CERTS");
-  if (!path || !*path) return NULL;
+  if (!path || !*path) return 1;
   FILE *f = fopen(path, "rb");
-  if (!f) return NULL;
+  if (!f) return 0;
   hn_buf b = { 0 };
   char chunk[16384];
   size_t got;
   while ((got = fread(chunk, 1, sizeof chunk, f)) > 0 && b.len < (64u << 20)) hn_put(&b, chunk, got);
+  int ok = !ferror(f) && !b.oom && b.len > 0;
   fclose(f);
-  if (b.oom) { hn_buf_free(&b); return NULL; }
-  return b.p;
+  if (!ok) { hn_buf_free(&b); return 0; }
+  *out = b.p;
+  return 1;
 }

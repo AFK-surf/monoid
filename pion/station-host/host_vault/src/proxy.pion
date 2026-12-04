@@ -57,8 +57,8 @@ fn http_error(c : ShellConn, status : String) -> Result[Unit, String] {
 
 fn Proxy::serve(self : Proxy, w : World, c : ShellConn, trust : String, active : () -> Bool) -> Result[Unit, String] {
   let req = c.head()?
-  // (what came after the CONNECT head is the tunnel's: a ClientHello's first bytes)
-  c.pending = req.tail
+  // (what came after the CONNECT head, read with it or after it, is the tunnel's: a ClientHello's first bytes)
+  c.pending = joined([req.tail, c.pending])
   if req.method_name != "CONNECT" { return http_error(c, "405 Method Not Allowed") }
   if !equal_auth(req.header_first("proxy-authorization").unwrap_or(""), self.auth) {
     return http_error(c, "407 Proxy Authentication Required")

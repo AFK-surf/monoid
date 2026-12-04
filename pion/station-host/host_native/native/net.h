@@ -21,6 +21,8 @@ hn_call *hn_start(const char *op, const char *json, size_t json_len, const void 
 int hn_wait(hn_call *const *calls, int n, int wake, int64_t deadline_ms);
 // Gives up a call the shell can cancel (a fetch, a stream's head or piece, a dial, a handshake); its answer still comes.
 void hn_cancel(hn_call *c);
+// Lets go of a call. One released before its answer came is abandoned: a socket, listener or stream its answer still
+// makes is closed then, as nobody is left to close it.
 void hn_release(hn_call *c);
 // A call's answer once done: its error (NULL when it went well), its JSON and its bytes (NULL when it gave none).
 const char *hn_error(const hn_call *c);
@@ -53,8 +55,9 @@ char *hn_string(const char *v, size_t vlen, size_t *out_len);
 // Each [name, value] pair of an array of pairs as "name: value\n" lines (a response's headers).
 char *hn_pairs_lines(const char *v, size_t vlen, size_t *out_len);
 
-// The CA certificates the environment names (SSL_CERT_FILE, else NODE_EXTRA_CA_CERTS), read whole; NULL: none.
-char *hn_env_ca(void);
+// The CA certificates the environment names (SSL_CERT_FILE, else NODE_EXTRA_CA_CERTS), read whole into `*out` (NULL:
+// none named). 0 when one is named but cannot be read or is empty: a request then fails rather than trust less.
+int hn_env_ca(char **out);
 
 // One HTTP request through the shell. Redirects are followed here (at most 5, http and https alone, Authorization and
 // Cookie dropped for another host) so a cloud entry's race also holds for the URL a redirect names.

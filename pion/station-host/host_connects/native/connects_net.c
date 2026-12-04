@@ -8,6 +8,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
+#include <sys/stat.h>
 
 static char *answer(hn_response *rs, int ok, int32_t *out_status, int32_t *out_len) {
   if (!ok) { hn_response_free(rs); return NULL; }
@@ -70,6 +71,9 @@ static void part_name(hn_buf *b, const char *name, const char *filename) {
   hn_puts(b, "\r\n");
 }
 
+// The most a file sent this way may hold (chat_post's attachments).
+#define HC_UPLOAD_MOST ((size_t)50 << 20)
+
 // Multipart file upload (Feishu /open-apis/im/v1/files): file_type, file_name and the file's bytes.
 char *hc_http_multipart_upload(const char *url, const char *auth_header, const char *file_type, const char *file_name,
                                const char *file_path, int32_t timeout_ms, int32_t *out_status, int32_t *out_len) {
@@ -78,6 +82,8 @@ char *hc_http_multipart_upload(const char *url, const char *auth_header, const c
   if (!url || !file_path) return NULL;
   FILE *f = fopen(file_path, "rb");
   if (!f) return NULL;
+  struct stat st;
+  if (fstat(fileno(f), &st) != 0 || !S_ISREG(st.st_mode) || (uint64_t)st.st_size > HC_UPLOAD_MOST) { fclose(f); return NULL; }
   unsigned char r[12];
   char boundary[48];
   if (!hn_random(r, sizeof r)) { fclose(f); return NULL; }
@@ -102,8 +108,15 @@ char *hc_http_multipart_upload(const char *url, const char *auth_header, const c
   hn_puts(&body, "Content-Type: application/octet-stream\r\n\r\n");
   char chunk[65536];
   size_t got;
-  while ((got = fread(chunk, 1, sizeof chunk, f)) > 0) hn_put(&body, chunk, got);
-  int read_ok = !ferror(f);
+  size_t taken = 0;
+  int read_ok = 1;
+  while ((got = fread(chunk, 1, sizeof chunk, f)) > 0) {
+    taken += got;
+    if (taken > HC_UPLOAD_MOST) { read_ok = 0; break; }
+    hn_put(&body, chunk, got);
+    if (body.oom) { read_ok = 0; break; }
+  }
+  if (ferror(f)) read_ok = 0;
   fclose(f);
   hn_puts(&body, "\r\n--");
   hn_puts(&body, boundary);
@@ -133,12 +146,20 @@ typedef struct {
   hn_call *next;  // a `ws.next` still to answer, kept across a read that timed out
 } hc_ws_t;
 
+// Whether a ws:// URL's authority is exactly a loopback host with at most a numeric port: no userinfo (`ws://127.0.0.1:80@evil.com/`
+// names evil.com), nothing after the host.
 static int is_loopback_ws(const char *url) {
-  const char *h = url + 5;
+  const char *a = url + 5;
+  size_t n = strcspn(a, "/?#");
+  if (memchr(a, '@', n)) return 0;
   static const char *const hosts[] = { "127.0.0.1", "localhost", "[::1]" };
   for (size_t i = 0; i < sizeof hosts / sizeof *hosts; ++i) {
-    size_t n = strlen(hosts[i]);
-    if (strncasecmp(h, hosts[i], n) == 0 && (h[n] == '\0' || h[n] == ':' || h[n] == '/' || h[n] == '?')) return 1;
+    size_t h = strlen(hosts[i]);
+    if (n < h || strncasecmp(a, hosts[i], h) != 0) continue;
+    if (n == h) return 1;
+    if (a[h] != ':' || n == h + 1) return 0;
+    for (size_t k = h + 1; k < n; ++k) if (a[k] < '0' || a[k] > '9') return 0;
+    return 1;
   }
   return 0;
 }
@@ -155,7 +176,8 @@ int64_t hc_ws_connect_ex(const char *url, const char *headers_nl, int32_t timeou
   hn_put_str(&j, url, strlen(url));
   hn_puts(&j, ",\"binary\":true,\"timeoutMs\":");
   hn_put_int(&j, timeout_ms > 0 ? timeout_ms : 15000);
-  char *ca = hn_env_ca();
+  char *ca = NULL;
+  if (!hn_env_ca(&ca)) { hn_buf_free(&j); return 0; }
   if (ca) { hn_puts(&j, ",\"caPem\":"); hn_put_str(&j, ca, strlen(ca)); free(ca); }
   hn_puts(&j, ",\"headers\":[");
   int first = 1;

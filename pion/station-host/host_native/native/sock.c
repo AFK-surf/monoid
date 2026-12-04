@@ -42,19 +42,18 @@ static int64_t run_id(hn_buf *j, const void *bytes, size_t n, int has, const cha
   return id_answer(c);
 }
 
-// A listening socket handed to the shell (a duplicate of `fd`, which stays the caller's); its handle or -1.
+// A listening socket handed to the shell (a duplicate of `fd`, which stays the caller's); its handle or -1. Once the
+// call is made the duplicate is the shell's, closed by it whatever comes of the call, never here.
 int64_t host_sock_listen_fd(int fd) {
   int mine = fcntl(fd, F_DUPFD_CLOEXEC, 3);
   if (mine < 0) return -1;
-  hn_buf j = { 0 };
-  hn_puts(&j, "{\"fd\":");
-  hn_put_int(&j, mine);
-  hn_puts(&j, "}");
-  int64_t id = run_id(&j, NULL, 0, 0, "tcp.listen", -1, 10000);
-  if (id < 0) close(mine);
-  return id;
+  char j[40];
+  int n = snprintf(j, sizeof j, "{\"fd\":%d}", mine);
+  hn_call *c = hn_start("tcp.listen", j, (size_t)n, NULL, 0, 0);
+  if (!c) { close(mine); return -1; }
+  if (hn_wait(&c, 1, -1, hn_now_ms() + 10000) != 0) { hn_release(c); return -1; }
+  return id_answer(c);
 }
-
 int64_t host_sock_accept(int64_t listener, int wake, int ms) {
   char j[40];
   int n = snprintf(j, sizeof j, "{\"id\":%lld}", (long long)listener);

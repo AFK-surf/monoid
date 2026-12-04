@@ -84,7 +84,8 @@ static char *resolve(const char *base, const char *loc) {
 
 static int same_host(const char *a, const char *b) {
   url_parts x, y;
-  return parse_url(a, &x) && parse_url(b, &y) && strcmp(x.host, y.host) == 0 && x.port == y.port;
+  return parse_url(a, &x) && parse_url(b, &y) && strcmp(x.scheme, y.scheme) == 0 && strcmp(x.host, y.host) == 0 &&
+         x.port == y.port;
 }
 
 // The entry `connect_to` maps `url` to ("host:port:entry-host:entry-port"), as curl's CONNECT_TO takes it.
@@ -135,12 +136,21 @@ static const char *env_proxy(const char *url) {
   for (const char *p = no; p && *p;) {
     while (*p == ' ' || *p == ',') ++p;
     const char *e = p + strcspn(p, ", ");
+    const char *q = p;
     size_t n = (size_t)(e - p);
-    const char *colon = memchr(p, ':', n);
-    if (colon && !memchr(p, '[', n)) n = (size_t)(colon - p);
-    if (n && p[0] == '.') { ++p; --n; }
-    if (n == 1 && p[0] == '*') return NULL;
-    if (n && hl >= n && !strncasecmp(host + hl - n, p, n) && (hl == n || host[hl - n - 1] == '.')) return NULL;
+    if (n && q[0] == '[') {
+      // ([v6] with or without a port)
+      const char *close = memchr(q, ']', n);
+      ++q;
+      n = close ? (size_t)(close - q) : n - 1;
+    } else {
+      const char *colon = memchr(q, ':', n);
+      // (one colon: host:port; more: a bare IPv6 literal)
+      if (colon && !memchr(colon + 1, ':', (size_t)(q + n - colon - 1))) n = (size_t)(colon - q);
+    }
+    if (n && q[0] == '.') { ++q; --n; }
+    if (n == 1 && q[0] == '*') return NULL;
+    if (n && hl >= n && !strncasecmp(host + hl - n, q, n) && (hl == n || host[hl - n - 1] == '.')) return NULL;
     p = e;
   }
   return proxy;
@@ -290,7 +300,11 @@ static int exchange(const hn_request *rq, const char *method, const char *url, i
 
 int hn_http(const hn_request *rq, hn_response *rs) {
   memset(rs, 0, sizeof *rs);
-  char *env_ca = rq->ca_pem && *rq->ca_pem ? NULL : hn_env_ca();
+  char *env_ca = NULL;
+  if (!(rq->ca_pem && *rq->ca_pem) && !hn_env_ca(&env_ca)) {
+    fail(rs, "the CA file SSL_CERT_FILE or NODE_EXTRA_CA_CERTS names cannot be read");
+    return 0;
+  }
   const char *ca = rq->ca_pem && *rq->ca_pem ? rq->ca_pem : env_ca;
   int64_t deadline = rq->timeout_ms > 0 ? hn_now_ms() + rq->timeout_ms : 0;
   char *url = strdup(rq->url ? rq->url : "");
