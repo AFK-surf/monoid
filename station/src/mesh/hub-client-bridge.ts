@@ -60,6 +60,8 @@ export type HubClientBridgeDeps = {
 type ActiveStream = {
   ws: string;
   watchKey: string;
+  /// The sessions some client watches (`client.watch` open): only their `live` deltas are focus-gated.
+  open: ReadonlySet<string>;
   closed: boolean;
   cancel: () => void;
 };
@@ -342,6 +344,7 @@ export class HubClientBridge {
     const stream: ActiveStream = {
       ws,
       watchKey: key,
+      open: new Set(watch.open),
       closed: false,
       cancel: () => {
         if (closed) return;
@@ -412,7 +415,7 @@ export class HubClientBridge {
     } catch {
       return;
     }
-    const channel = liveChannelOf(event, data);
+    const channel = liveChannelOf(event, data, this.#streams.get(ws)?.open ?? new Set());
     if (channel !== null) {
       this.#hub.sendStationLive(ws, channel, event, data, id);
     } else {
@@ -436,8 +439,11 @@ function coalesceKeyOf(event: string, data: any): string {
 }
 
 /// Classifies an SSE event as a focus-gated live channel (`open:<key>`, `host`, `job:<id>`) or null (workspace-wide).
-export function liveChannelOf(event: string, data: any): string | null {
-  if (event === "live" && typeof data?.key === "string" && data.key !== "") return `open:${data.key}`;
+/// A `live` delta is gated only for a session in `watched`. The stream also follows every running session (`running`),
+/// as a direct `/events` stream does, and a client names in `open` only shown sessions that are not running: a running
+/// session's deltas go to every client, else no client would get them.
+export function liveChannelOf(event: string, data: any, watched: ReadonlySet<string>): string | null {
+  if (event === "live" && typeof data?.key === "string" && data.key !== "") return watched.has(data.key) ? `open:${data.key}` : null;
   if (event === "host") return "host";
   if (event === "job-log" && typeof data?.id === "string" && data.id !== "") return `job:${data.id}`;
   return null;
