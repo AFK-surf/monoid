@@ -19,17 +19,12 @@ import "view"
 /// as it changes) of a turn of it from the top, clockwise, on the icon family's 24-unit grid (ring_shapes). The node.
 
 pub fn progress_ring_node(parent : view::View, size : Double, part : () -> Double, color : () -> Int64, label? : () -> String, loc~ : String = "") -> view::View {
-  let label = match label { Some(__mbt_v) => __mbt_v, None => fn() { "" } }
-
-  headless::progress(parent, fn() { Some(part()) }, fn(v, _p) {
-    v
-    .width(.Is(Some(size)), loc="src/controls/progress_ring_node.mbt:20:7-21:29@ui")
-    .height(.Is(Some(size)), loc="src/controls/progress_ring_node.mbt:20:7-22:30@ui")
-    .shapes(.By(fn() { ring_shapes(size, part(), color()) }), loc="src/controls/progress_ring_node.mbt:20:7-23:63@ui")
-    |> ignore
-  }, min=0.0, max=1.0, label=label, made_for=loc, loc=loc)
+  progress_ring_live_node(parent, fn() { size }, part, color, label?=label, loc=loc)
 }
 
+///|
+/// Internal reactive-size backing for `progress_ring_node` and `bar_meter_button_node`, allowing callers such as
+/// toolbar buttons to track `theme().bars.icon` live without duplicating the progress ring view tree.
 fn progress_ring_live_node(parent : view::View, size : () -> Double, part : () -> Double, color : () -> Int64, label? : () -> String, loc~ : String = "") -> view::View {
   let label = match label { Some(__mbt_v) => __mbt_v, None => fn() { "" } }
 
