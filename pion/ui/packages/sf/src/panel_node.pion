@@ -86,7 +86,7 @@ fn panel_node(parent : view::View, open : () -> Bool, anchor : (view::View) -> v
       if layer.leaving() && x.fade_out_together {
         // Fade the whole panel from that appearance, retaining the popover's scale and curve.
         let fade = if leave_from.v > 0.0 { dmin(1.0, dmax(0.0, p / leave_from.v)) } else { 0.0 }
-        { let __mbt_su_b_5013 : ui::Look = pop_out_for(layer).at(p, p); ui::Look::{ alpha: leave_look.v.alpha * fade, dx: __mbt_su_b_5013.dx, dy: __mbt_su_b_5013.dy, sx: __mbt_su_b_5013.sx, sy: __mbt_su_b_5013.sy, ox: __mbt_su_b_5013.ox, oy: __mbt_su_b_5013.oy, rot: __mbt_su_b_5013.rot, circle: __mbt_su_b_5013.circle, words: leave_look.v.words } }
+        { let __mbt_su_b_5021 : ui::Look = pop_out_for(layer).at(p, p); ui::Look::{ alpha: leave_look.v.alpha * fade, dx: __mbt_su_b_5021.dx, dy: __mbt_su_b_5021.dy, sx: __mbt_su_b_5021.sx, sy: __mbt_su_b_5021.sy, ox: __mbt_su_b_5021.ox, oy: __mbt_su_b_5021.oy, rot: __mbt_su_b_5021.rot, circle: __mbt_su_b_5021.circle, words: leave_look.v.words } }
       } else if layer.leaving() {
         pop_out_for(layer).at(p, p)
       } else {
@@ -193,7 +193,7 @@ fn panel_node(parent : view::View, open : () -> Bool, anchor : (view::View) -> v
         // (out to the panel's edge under it where nothing is under it; over a ruled foot, the room its own, in it)
         let out_under = if footed { 0.0 } else { panel_pad }
         let fill = fn(host : view::View, own_alpha : Bool) {
-          // (its title, panel_head's: out to the panel's edges over it, on `v`'s node, its words as faint as the panel's
+          // (its title, panel_head's: out to the panel's sides, on `v`'s node, its words as faint as the panel's
           // look says)
           let head = fn(v : view::View) {
             v.box(fn(h) {

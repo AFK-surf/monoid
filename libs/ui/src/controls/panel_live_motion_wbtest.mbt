@@ -1,6 +1,7 @@
 // Live panel header motion (panel_centred_node and panel_node `live`): toggling title, step and says on an already-open
 // panel must animate smoothly under both transitions_only=false and transitions_only=true (real app trees), with no
-// single-frame height/horizontal snap and no negative-margin reversal on hide.
+// single-frame height/horizontal snap, no negative-margin reversal on hide, no close-button clipping during untitled <->
+// titled, and exact 428pt title wrapping width parity with non-live dialogs.
 
 ///|
 fn panel_live_motion_tester(
@@ -71,19 +72,21 @@ fn assert_smooth_monotonic(
       mid_count = mid_count + 1
     }
   }
-  // Must have intermediate frames (never a single-frame snap)
+  // Must have intermediate frames and never snap in a single frame.
+  // At 7fps a single frame spans ~143ms (~65-80% of a ~200ms move); at >=24fps max_step stays well under 55%.
   assert_true(
     mid_count >= 1,
     msg="\{name}: snapped without intermediate frames (\{first} -> \{last}, max_step=\{max_step})",
   )
+  let cap = if mid_count >= 3 { total * 0.55 } else { total * 0.90 }
   assert_true(
-    max_step < total * 0.95,
-    msg="\{name}: single-frame jump \{max_step} >= 95% of total \{total} (\{first} -> \{last})",
+    max_step < cap,
+    msg="\{name}: single-frame jump \{max_step} >= cap \{cap} of total \{total} (\{first} -> \{last}, mids=\{mid_count})",
   )
 }
 
 ///|
-test "panel_centred_node live header: smooth height and step-x motion across transitions_only false and true" {
+test "panel_centred_node live header: smooth height, step-x glide, unclipped close key, and 428pt title wrapping parity" {
   let step_ms = @ui.move_most_ms / 24.0
   for transitions_only in [false, true] {
     let title = @signals.signal("")
@@ -111,9 +114,37 @@ test "panel_centred_node live header: smooth height and step-x motion across tra
       let xs = t.words().filter(fn(w) { w.0 == "第 1 步" }).map(fn(w) { w.1 })
       if xs.length() > 0 { xs[0] } else { 0.0 }
     }
-    // 1. untitled -> titled: height grows smoothly (+22pt)
+    // 1. untitled -> titled: height grows smoothly (+22pt) AND close key stays full 36x36 unclipped on every frame
     title.set("任务")
-    let s1 = sample_live_frames(t, dialog_h)
+    let s1 : Array[Double] = []
+    s1.push(dialog_h())
+    for _ in 0..<24 {
+      t.run_for(step_ms)
+      s1.push(dialog_h())
+      let d = t.get(Dialog).rect
+      let closes = t.all(Button, label="关闭")
+      assert_eq(closes.length(), 1)
+      let c = closes[0].rect
+      let want_x = d.0 + d.2 - @ui.capsule_in(dialog_r, dialog_corner_key_side) - dialog_corner_key_side
+      let want_y = d.1 + @ui.capsule_in(dialog_r, dialog_corner_key_side)
+      assert_true(
+        (c.0 - want_x).abs() < 0.5 && (c.1 - want_y).abs() < 0.5 && (c.2 - dialog_corner_key_side).abs() < 0.5 && (c.3 - dialog_corner_key_side).abs() < 0.5,
+        msg="close key shifted/clipped during untitled->titled (to=\{transitions_only}): got (\{c.0}, \{c.1}, \{c.2}, \{c.3}), want (\{want_x}, \{want_y}, 36, 36)",
+      )
+      // Also verify the close key box clip rect does not slice its 36x36 circle
+      let close_boxes = t.boxes().filter(fn(b) { (b.x - want_x).abs() < 1.0 && (b.y - want_y).abs() < 1.0 && (b.w - dialog_corner_key_side).abs() < 1.0 && (b.h - dialog_corner_key_side).abs() < 1.0 })
+      for b in close_boxes {
+        let (_, cy, _, ch) = b.cut
+        if ch > 0.0 {
+          assert_true(
+            cy <= b.y + 0.5 && cy + ch >= b.y + b.h - 0.5,
+            msg="close key clipped by ancestor during untitled->titled (to=\{transitions_only}): box y=\{b.y}..\{b.y + b.h}, cut y=\{cy}..\{cy + ch}",
+          )
+        }
+      }
+    }
+    t.run_for(@ui.move_most_ms)
+    s1.push(dialog_h())
     assert_smooth_monotonic(s1, "centred show title (to=\{transitions_only})")
     // 2. add step + says: height grows smoothly (+26pt)
     step.set("第 1 步")
@@ -145,6 +176,38 @@ test "panel_centred_node live header: smooth height and step-x motion across tra
     let s4 = sample_live_frames(t, dialog_h)
     assert_smooth_monotonic(s4, "centred hide says-only (to=\{transitions_only})")
   }
+  // 5. Static 428pt title wrapping width parity: 25-char CJK title must fit on 1 line identically in live vs non-live
+  let long_title = "一二三四五六七八九十一二三四五六七八九十一二三四五"
+  let measure = fn(is_live : Bool) -> (Double, Double, Double) {
+    let t = panel_live_motion_tester(1280.0, 800.0, true, fn(_) {
+      if is_live {
+        panel_nodes(
+          "",
+          fn(v, _) { words_node(v, fn() { "面板里的话" }, fn() { paragraph }) |> ignore },
+          from=Unanchored,
+          live=fn() { (long_title, "", "") },
+        )
+      } else {
+        panel_nodes(
+          long_title,
+          fn(v, _) { words_node(v, fn() { "面板里的话" }, fn() { paragraph }) |> ignore },
+          from=Unanchored,
+        )
+      }
+    })
+    t.tap_text("打开")
+    t.run_for(@ui.move_most_ms)
+    let dh = t.get(Dialog).rect.3
+    let tw = t.words().filter(fn(w) { w.0 == long_title })
+    let (ww, wh) = if tw.length() > 0 { (tw[0].3, tw[0].4) } else { (0.0, 0.0) }
+    (dh, ww, wh)
+  }
+  let static_m = measure(false)
+  let live_m = measure(true)
+  assert_true(
+    (static_m.0 - live_m.0).abs() < 0.5 && (static_m.1 - live_m.1).abs() < 0.5 && (static_m.2 - live_m.2).abs() < 0.5,
+    msg="25-char live vs non-live title wrap parity mismatch: static=(\{static_m.0},\{static_m.1},\{static_m.2}), live=(\{live_m.0},\{live_m.1},\{live_m.2})",
+  )
 }
 
 ///|

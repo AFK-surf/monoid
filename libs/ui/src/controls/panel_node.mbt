@@ -214,7 +214,7 @@ fn panel_node(
         // (out to the panel's edge under it where nothing is under it; over a ruled foot, the room its own, in it)
         let out_under = if footed { 0.0 } else { panel_pad }
         let fill = fn(host : @view.View, own_alpha : Bool) {
-          // (its title, panel_head's: out to the panel's edges over it, on `v`'s node, its words as faint as the panel's
+          // (its title, panel_head's: out to the panel's sides, on `v`'s node, its words as faint as the panel's
           // look says)
           let head = fn(v : @view.View) {
             v.box(fn(h) {

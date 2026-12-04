@@ -9,12 +9,14 @@
 // abi-sha256: a3b0d1c7da176bd4da7615337390371371666535e645af98dc4c8bbd5bc41fae
 
 import "mbt_compat"
+import "paint"
 import "signals"
 import "ui"
 
 // Live panel header motion (panel_centred_node and panel_node `live`): toggling title, step and says on an already-open
 // panel must animate smoothly under both transitions_only=false and transitions_only=true (real app trees), with no
-// single-frame height/horizontal snap and no negative-margin reversal on hide.
+// single-frame height/horizontal snap, no negative-margin reversal on hide, no close-button clipping during untitled <->
+// titled, and exact 428pt title wrapping width parity with non-live dialogs.
 
 ///|
 fn panel_live_motion_tester(w : Double, h : Double, transitions_only : Bool, open : (Anchor) -> Unit) -> ui::Tester {
@@ -24,7 +26,7 @@ fn panel_live_motion_tester(w : Double, h : Double, transitions_only : Bool, ope
       root.transitions_only() |> ignore
     }
     presented_tree(presenting_view(open))(root)
-  }, w=w, h=h, platform=0, loc="src/controls/panel_live_motion_wbtest.mbt:13:11-24:4@ui")
+  }, w=w, h=h, platform=0, loc="src/controls/panel_live_motion_wbtest.mbt:14:11-25:4@ui")
   t.check_looks(false)
   t.draw()
   t
@@ -49,7 +51,7 @@ fn assert_smooth_monotonic(samples : Array[Double], name : String) -> Unit {
   let first = samples[0]
   let last = samples[samples.length() - 1]
   let total = (last - first).abs()
-  { let __mbt_aa_5005 = total > 5.0; let __mbt_aa_5006 : String = "\{name}: expected measurable delta, got \{mbt_compat::double_to_string(first)} -> \{mbt_compat::double_to_string(last)}"; if !(__mbt_aa_5005) { panic("assertion failed at panel_live_motion_wbtest.mbt:52: " + __mbt_aa_5006) } }
+  { let __mbt_aa_5005 = total > 5.0; let __mbt_aa_5006 : String = "\{name}: expected measurable delta, got \{mbt_compat::double_to_string(first)} -> \{mbt_compat::double_to_string(last)}"; if !(__mbt_aa_5005) { panic("assertion failed at panel_live_motion_wbtest.mbt:53: " + __mbt_aa_5006) } }
   let mut mid_count = 0
   let mut max_step = 0.0
   let dir = if last > first { 1.0 } else { -1.0 }
@@ -58,7 +60,7 @@ fn assert_smooth_monotonic(samples : Array[Double], name : String) -> Unit {
     let cur = samples[i]
     let d = cur - prev
     // No reversal against travel direction (catches negative-margin unmount snap / overshoot)
-    { let __mbt_aa_5007 = d * dir >= -0.75; let __mbt_aa_5008 : String = "\{name}: reversed at step \{i}: \{mbt_compat::double_to_string(prev)} -> \{mbt_compat::double_to_string(cur)} (first=\{mbt_compat::double_to_string(first)}, last=\{mbt_compat::double_to_string(last)})"; if !(__mbt_aa_5007) { panic("assertion failed at panel_live_motion_wbtest.mbt:61: " + __mbt_aa_5008) } }
+    { let __mbt_aa_5007 = d * dir >= -0.75; let __mbt_aa_5008 : String = "\{name}: reversed at step \{i}: \{mbt_compat::double_to_string(prev)} -> \{mbt_compat::double_to_string(cur)} (first=\{mbt_compat::double_to_string(first)}, last=\{mbt_compat::double_to_string(last)})"; if !(__mbt_aa_5007) { panic("assertion failed at panel_live_motion_wbtest.mbt:62: " + __mbt_aa_5008) } }
     if d.abs() > max_step {
       max_step = d.abs()
     }
@@ -68,13 +70,15 @@ fn assert_smooth_monotonic(samples : Array[Double], name : String) -> Unit {
       mid_count = mid_count + 1
     }
   }
-  // Must have intermediate frames (never a single-frame snap)
-  { let __mbt_aa_5009 = mid_count >= 1; let __mbt_aa_5010 : String = "\{name}: snapped without intermediate frames (\{mbt_compat::double_to_string(first)} -> \{mbt_compat::double_to_string(last)}, max_step=\{mbt_compat::double_to_string(max_step)})"; if !(__mbt_aa_5009) { panic("assertion failed at panel_live_motion_wbtest.mbt:75: " + __mbt_aa_5010) } }
-  { let __mbt_aa_5011 = max_step < total * 0.95; let __mbt_aa_5012 : String = "\{name}: single-frame jump \{mbt_compat::double_to_string(max_step)} >= 95% of total \{mbt_compat::double_to_string(total)} (\{mbt_compat::double_to_string(first)} -> \{mbt_compat::double_to_string(last)})"; if !(__mbt_aa_5011) { panic("assertion failed at panel_live_motion_wbtest.mbt:79: " + __mbt_aa_5012) } }
+  // Must have intermediate frames and never snap in a single frame.
+  // At 7fps a single frame spans ~143ms (~65-80% of a ~200ms move); at >=24fps max_step stays well under 55%.
+  { let __mbt_aa_5009 = mid_count >= 1; let __mbt_aa_5010 : String = "\{name}: snapped without intermediate frames (\{mbt_compat::double_to_string(first)} -> \{mbt_compat::double_to_string(last)}, max_step=\{mbt_compat::double_to_string(max_step)})"; if !(__mbt_aa_5009) { panic("assertion failed at panel_live_motion_wbtest.mbt:77: " + __mbt_aa_5010) } }
+  let cap = if mid_count >= 3 { total * 0.55 } else { total * 0.90 }
+  { let __mbt_aa_5011 = max_step < cap; let __mbt_aa_5012 : String = "\{name}: single-frame jump \{mbt_compat::double_to_string(max_step)} >= cap \{mbt_compat::double_to_string(cap)} of total \{mbt_compat::double_to_string(total)} (\{mbt_compat::double_to_string(first)} -> \{mbt_compat::double_to_string(last)}, mids=\{mid_count})"; if !(__mbt_aa_5011) { panic("assertion failed at panel_live_motion_wbtest.mbt:82: " + __mbt_aa_5012) } }
 }
 
 ///|
-test "panel_centred_node live header: smooth height and step-x motion across transitions_only false and true" {
+test "panel_centred_node live header: smooth height, step-x glide, unclipped close key, and 428pt title wrapping parity" {
   let step_ms = ui::move_most_ms / 24.0
   for transitions_only in [false, true] {
     let title = signals::signal("")
@@ -82,7 +86,7 @@ test "panel_centred_node live header: smooth height and step-x motion across tra
     let says = signals::signal("")
     let t = panel_live_motion_tester(1280.0, 800.0, transitions_only, fn(_) {
       panel_nodes("", fn(v, _) {
-        words_node(v, fn() { "面板里的话" }, fn() { paragraph }, loc="src/controls/panel_live_motion_wbtest.mbt:96:11-96:62@ui") |> ignore
+        words_node(v, fn() { "面板里的话" }, fn() { paragraph }, loc="src/controls/panel_live_motion_wbtest.mbt:99:11-99:62@ui") |> ignore
       }, from=.Unanchored, live=fn() { (title.get(), step.get(), says.get()) })
     })
     t.tap_text("打开")
@@ -97,9 +101,31 @@ test "panel_centred_node live header: smooth height and step-x motion across tra
       let xs = mbt_compat::arr_map(mbt_compat::arr_filter(t.words(), fn(w) { w.0 == "第 1 步" }), fn(w) { w.1 })
       if xs.length() > 0 { xs[0] } else { 0.0 }
     }
-    // 1. untitled -> titled: height grows smoothly (+22pt)
+    // 1. untitled -> titled: height grows smoothly (+22pt) AND close key stays full 36x36 unclipped on every frame
     title.set("任务")
-    let s1 = sample_live_frames(t, dialog_h)
+    let s1 : Array[Double] = []
+    s1.push(dialog_h())
+    for _ in 0..<24 {
+      t.run_for(step_ms)
+      s1.push(dialog_h())
+      let d = t.get(.Dialog).rect
+      let closes = t.all(.Button, label="关闭")
+      { let __mbt_aa_5013 = closes.length(); let __mbt_aa_5014 = 1; if !(__mbt_aa_5013 == __mbt_aa_5014) { panic("assert_eq failed at panel_live_motion_wbtest.mbt:126") } }
+      let c = closes[0].rect
+      let want_x = d.0 + d.2 - paint::capsule_in(dialog_r, dialog_corner_key_side) - dialog_corner_key_side
+      let want_y = d.1 + paint::capsule_in(dialog_r, dialog_corner_key_side)
+      { let __mbt_aa_5015 = (c.0 - want_x).abs() < 0.5 && (c.1 - want_y).abs() < 0.5 && (c.2 - dialog_corner_key_side).abs() < 0.5 && (c.3 - dialog_corner_key_side).abs() < 0.5; let __mbt_aa_5016 : String = "close key shifted/clipped during untitled->titled (to=\{transitions_only}): got (\{mbt_compat::double_to_string(c.0)}, \{mbt_compat::double_to_string(c.1)}, \{mbt_compat::double_to_string(c.2)}, \{mbt_compat::double_to_string(c.3)}), want (\{mbt_compat::double_to_string(want_x)}, \{mbt_compat::double_to_string(want_y)}, 36, 36)"; if !(__mbt_aa_5015) { panic("assertion failed at panel_live_motion_wbtest.mbt:130: " + __mbt_aa_5016) } }
+      // Also verify the close key box clip rect does not slice its 36x36 circle
+      let close_boxes = mbt_compat::arr_filter(t.boxes(), fn(b) { (b.x - want_x).abs() < 1.0 && (b.y - want_y).abs() < 1.0 && (b.w - dialog_corner_key_side).abs() < 1.0 && (b.h - dialog_corner_key_side).abs() < 1.0 })
+      for b in close_boxes {
+        let (_, cy, _, ch) = b.cut
+        if ch > 0.0 {
+          { let __mbt_aa_5017 = cy <= b.y + 0.5 && cy + ch >= b.y + b.h - 0.5; let __mbt_aa_5018 : String = "close key clipped by ancestor during untitled->titled (to=\{transitions_only}): box y=\{mbt_compat::double_to_string(b.y)}..\{mbt_compat::double_to_string(b.y + b.h)}, cut y=\{mbt_compat::double_to_string(cy)}..\{mbt_compat::double_to_string(cy + ch)}"; if !(__mbt_aa_5017) { panic("assertion failed at panel_live_motion_wbtest.mbt:139: " + __mbt_aa_5018) } }
+        }
+      }
+    }
+    t.run_for(ui::move_most_ms)
+    s1.push(dialog_h())
     assert_smooth_monotonic(s1, "centred show title (to=\{transitions_only})")
     // 2. add step + says: height grows smoothly (+26pt)
     step.set("第 1 步")
@@ -131,6 +157,26 @@ test "panel_centred_node live header: smooth height and step-x motion across tra
     let s4 = sample_live_frames(t, dialog_h)
     assert_smooth_monotonic(s4, "centred hide says-only (to=\{transitions_only})")
   }
+  // 5. Static 428pt title wrapping width parity: 25-char CJK title must fit on 1 line identically in live vs non-live
+  let long_title = "一二三四五六七八九十一二三四五六七八九十一二三四五"
+  let measure = fn(is_live : Bool) -> (Double, Double, Double) {
+    let t = panel_live_motion_tester(1280.0, 800.0, true, fn(_) {
+      if is_live {
+        panel_nodes("", fn(v, _) { words_node(v, fn() { "面板里的话" }, fn() { paragraph }, loc="src/controls/panel_live_motion_wbtest.mbt:186:22-186:73@ui") |> ignore }, from=.Unanchored, live=fn() { (long_title, "", "") })
+      } else {
+        panel_nodes(long_title, fn(v, _) { words_node(v, fn() { "面板里的话" }, fn() { paragraph }, loc="src/controls/panel_live_motion_wbtest.mbt:193:22-193:73@ui") |> ignore }, from=.Unanchored)
+      }
+    })
+    t.tap_text("打开")
+    t.run_for(ui::move_most_ms)
+    let dh = t.get(.Dialog).rect.3
+    let tw = mbt_compat::arr_filter(t.words(), fn(w) { w.0 == long_title })
+    let (ww, wh) = if tw.length() > 0 { (tw[0].3, tw[0].4) } else { (0.0, 0.0) }
+    (dh, ww, wh)
+  }
+  let static_m = measure(false)
+  let live_m = measure(true)
+  { let __mbt_aa_5019 = (static_m.0 - live_m.0).abs() < 0.5 && (static_m.1 - live_m.1).abs() < 0.5 && (static_m.2 - live_m.2).abs() < 0.5; let __mbt_aa_5020 : String = "25-char live vs non-live title wrap parity mismatch: static=(\{mbt_compat::double_to_string(static_m.0)},\{mbt_compat::double_to_string(static_m.1)},\{mbt_compat::double_to_string(static_m.2)}), live=(\{mbt_compat::double_to_string(live_m.0)},\{mbt_compat::double_to_string(live_m.1)},\{mbt_compat::double_to_string(live_m.2)})"; if !(__mbt_aa_5019) { panic("assertion failed at panel_live_motion_wbtest.mbt:207: " + __mbt_aa_5020) } }
 }
 
 ///|
@@ -141,7 +187,7 @@ test "panel_node beside live header: smooth monotonic height in tall and scrolle
       let t = panel_live_motion_tester(1280.0, win_h, transitions_only, fn(_) {
         panel_nodes("", fn(v, _) {
           for i in 0..<12 {
-            words_node(v, fn() { "第 \{i} 行" }, fn() { paragraph }, loc="src/controls/panel_live_motion_wbtest.mbt:160:15-160:69@ui") |> ignore
+            words_node(v, fn() { "第 \{i} 行" }, fn() { paragraph }, loc="src/controls/panel_live_motion_wbtest.mbt:223:15-223:69@ui") |> ignore
           }
         }, from=Anchor::At(600.0, 100.0, 0.0, 0.0), live=fn() { (title.get(), "", "") })
       })

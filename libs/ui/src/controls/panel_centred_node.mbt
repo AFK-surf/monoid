@@ -222,12 +222,17 @@ fn panel_centred_node(
           let build_line = fn(host : @view.View) {
             host.box(fn(line) {
               style_node(line, fn() {
-                let base = dialog_head.then(@ui.style(pl=room(words_in)))
-                if live_parts && close_above > 0.0 {
-                  base.then(@ui.style(pt=room(close_above), min_h=Fixed(dialog_corner_key_side + close_above)))
-                } else {
-                  base
+                let mut base = dialog_head.then(@ui.style(pl=room(words_in)))
+                if live_parts {
+                  if top_share == 0.0 {
+                    let close_room = @ui.capsule_in(dialog_r, dialog_corner_key_side) - dialog_pad + dialog_corner_key_side + @ui.Space::S3.px()
+                    base = base.then(@ui.style(pr=room(close_room)))
+                  }
+                  if close_above > 0.0 {
+                    base = base.then(@ui.style(pt=room(close_above), min_h=Fixed(dialog_corner_key_side + close_above)))
+                  }
                 }
+                base
               })
               if !live_parts {
                 line.laid_nowhere(By(untitled)) |> ignore
@@ -244,7 +249,12 @@ fn panel_centred_node(
               line.box(fn(l) {
                 style_node(l, fn() {
                   let d = @ui.capsule_in(dialog_r, dialog_corner_key_side)
-                  dialog_title_line.then(@ui.style(mt=room(d - dialog_pad + head_line_drop(l, Xl2, leading=L7, row=dialog_corner_key_side))))
+                  let base = dialog_title_line.then(@ui.style(mt=room(d - dialog_pad + head_line_drop(l, Xl2, leading=L7, row=dialog_corner_key_side))))
+                  if live_parts && now().1 == "" {
+                    base.then(@ui.style(gap=S0))
+                  } else {
+                    base
+                  }
                 }, in_row=true)
                 l.shrink(Is(1.0)).min_width(Is(Some(0.0))) |> ignore
                 if stepped {
@@ -263,11 +273,13 @@ fn panel_centred_node(
                 words_node(l, fn() { now().1 }, fn() { dialog_step }) |> ignore
               })
               |> ignore
-              line.box(fn(at) {
-                style_node(at, fn() { dialog_close_at(drop=head_line_drop(at, Xl2, leading=L7, h=dialog_corner_key_side, row=dialog_corner_key_side)) }, in_row=true)
-                close_node(at)
-              })
-              |> ignore
+              if !live_parts || top_share > 0.0 {
+                line.box(fn(at) {
+                  style_node(at, fn() { dialog_close_at(drop=head_line_drop(at, Xl2, leading=L7, h=dialog_corner_key_side, row=dialog_corner_key_side)) }, in_row=true)
+                  close_node(at)
+                })
+                |> ignore
+              }
             })
             |> ignore
           }
@@ -289,6 +301,27 @@ fn panel_centred_node(
           }
         })
         |> ignore
+        // (for a live dialog with top_share == 0, keep the titled close key over static `h` rather than inside clipped
+        // `part.show(build_line)` so the stationary corner close button never gets vertically sliced during untitled <-> titled)
+        if live_parts && top_share == 0.0 {
+          h.show(fn() { !untitled() }, fn(o) {
+            o.over(Is(true)).width(By(fn() { Some(w()) })) |> ignore
+            o.box(fn(row) {
+              style_node(row, fn() { dialog_close_row })
+              row.alpha(By(fn() { look().words })) |> ignore
+              row.box(fn(at) {
+                style_node(at, fn() {
+                  let d = @ui.capsule_in(dialog_r, dialog_corner_key_side)
+                  let drop = head_line_drop(at, Xl2, leading=L7, h=dialog_corner_key_side, row=dialog_corner_key_side)
+                  @ui.style(mt=room(d - dialog_pad + close_above + drop), mr=room(d))
+                }, in_row=true)
+                close_node(at)
+              })
+              |> ignore
+            })
+            |> ignore
+          })
+        }
       }
       if x.live is Some(_) {
         d.box(fn(h) { build_head(h, true) }) |> ignore

@@ -222,78 +222,111 @@ fn panel_centred_node(parent : view::View, open : () -> Bool, x : PanelOf, close
           let build_line = fn(host : view::View) {
             host.box(fn(line) {
               style_node(line, fn() {
-                let base = dialog_head.then(ui::style(pl=room(words_in)))
-                if live_parts && close_above > 0.0 {
-                  base.then(ui::style(pt=room(close_above), min_h=.Fixed(dialog_corner_key_side + close_above)))
-                } else {
-                  base
+                let mut base = dialog_head.then(ui::style(pl=room(words_in)))
+                if live_parts {
+                  if top_share == 0.0 {
+                    let close_room = paint::capsule_in(dialog_r, dialog_corner_key_side) - dialog_pad + dialog_corner_key_side + ui::Space::S3.px()
+                    base = base.then(ui::style(pr=room(close_room)))
+                  }
+                  if close_above > 0.0 {
+                    base = base.then(ui::style(pt=room(close_above), min_h=.Fixed(dialog_corner_key_side + close_above)))
+                  }
                 }
-              }, loc="src/controls/panel_centred_node.mbt:224:15-231:17@ui")
+                base
+              }, loc="src/controls/panel_centred_node.mbt:224:15-236:17@ui")
               if !live_parts {
-                line.laid_nowhere(.By(untitled), loc="src/controls/panel_centred_node.mbt:233:17-233:48@ui") |> ignore
+                line.laid_nowhere(.By(untitled), loc="src/controls/panel_centred_node.mbt:238:17-238:48@ui") |> ignore
               }
               // (a step further in from a panel: its back key before its title, back to that one)
               let stepped = keyed.under is Some(_)
               if stepped {
                 line.box(fn(k) {
-                  style_node(k, fn() { dialog_back_at(drop=head_line_drop(k, .Xl2, leading=.L7, h=dialog_corner_key_side, row=dialog_corner_key_side)) }, in_row=true, loc="src/controls/panel_centred_node.mbt:239:19-239:165@ui")
-                  dialog_step_back_node(k, fn() { back_under(keyed) |> ignore }, loc="src/controls/panel_centred_node.mbt:240:19-240:81@ui") |> ignore
-                }, loc="src/controls/panel_centred_node.mbt:238:17-241:19@ui")
+                  style_node(k, fn() { dialog_back_at(drop=head_line_drop(k, .Xl2, leading=.L7, h=dialog_corner_key_side, row=dialog_corner_key_side)) }, in_row=true, loc="src/controls/panel_centred_node.mbt:244:19-244:165@ui")
+                  dialog_step_back_node(k, fn() { back_under(keyed) |> ignore }, loc="src/controls/panel_centred_node.mbt:245:19-245:81@ui") |> ignore
+                }, loc="src/controls/panel_centred_node.mbt:243:17-246:19@ui")
                 |> ignore
               }
               line.box(fn(l) {
                 style_node(l, fn() {
                   let d = paint::capsule_in(dialog_r, dialog_corner_key_side)
-                  dialog_title_line.then(ui::style(mt=room(d - dialog_pad + head_line_drop(l, .Xl2, leading=.L7, row=dialog_corner_key_side))))
-                }, in_row=true, loc="src/controls/panel_centred_node.mbt:245:17-248:32@ui")
-                l.shrink(.Is(1.0), loc="src/controls/panel_centred_node.mbt:249:17-249:34@ui").min_width(.Is(Some(0.0)), loc="src/controls/panel_centred_node.mbt:249:17-249:59@ui") |> ignore
+                  let base = dialog_title_line.then(ui::style(mt=room(d - dialog_pad + head_line_drop(l, .Xl2, leading=.L7, row=dialog_corner_key_side))))
+                  if live_parts && now().1 == "" {
+                    base.then(ui::style(gap=.S0))
+                  } else {
+                    base
+                  }
+                }, in_row=true, loc="src/controls/panel_centred_node.mbt:250:17-258:32@ui")
+                l.shrink(.Is(1.0), loc="src/controls/panel_centred_node.mbt:259:17-259:34@ui").min_width(.Is(Some(0.0)), loc="src/controls/panel_centred_node.mbt:259:17-259:59@ui") |> ignore
                 if stepped {
-                  l.grow(.Is(1.0), loc="src/controls/panel_centred_node.mbt:251:19-251:34@ui") |> ignore
+                  l.grow(.Is(1.0), loc="src/controls/panel_centred_node.mbt:261:19-261:34@ui") |> ignore
                 }
                 if live_parts {
                   l.pick(along_row=true, fn() { now().0 }, fn(slot_v, text) {
-                    slot_v.shrink(.Is(1.0), loc="src/controls/panel_centred_node.mbt:255:21-255:43@ui").min_width(.Is(Some(0.0)), loc="src/controls/panel_centred_node.mbt:255:21-255:68@ui") |> ignore
-                    words_node(slot_v, fn() { text }, fn() { if now().1 != "" { dialog_title_one } else { dialog_title } }, loc="src/controls/panel_centred_node.mbt:256:21-256:124@ui")
+                    slot_v.shrink(.Is(1.0), loc="src/controls/panel_centred_node.mbt:265:21-265:43@ui").min_width(.Is(Some(0.0)), loc="src/controls/panel_centred_node.mbt:265:21-265:68@ui") |> ignore
+                    words_node(slot_v, fn() { text }, fn() { if now().1 != "" { dialog_title_one } else { dialog_title } }, loc="src/controls/panel_centred_node.mbt:266:21-266:124@ui")
                     |> ignore
-                  }, loc="src/controls/panel_centred_node.mbt:254:19-258:21@ui")
+                  }, loc="src/controls/panel_centred_node.mbt:264:19-268:21@ui")
                 } else {
-                  words_node(l, fn() { now().0 }, fn() { if now().1 != "" { dialog_title_one } else { dialog_title } }, loc="src/controls/panel_centred_node.mbt:260:19-260:120@ui")
+                  words_node(l, fn() { now().0 }, fn() { if now().1 != "" { dialog_title_one } else { dialog_title } }, loc="src/controls/panel_centred_node.mbt:270:19-270:120@ui")
                   |> ignore
                 }
-                words_node(l, fn() { now().1 }, fn() { dialog_step }, loc="src/controls/panel_centred_node.mbt:263:17-263:70@ui") |> ignore
-              }, loc="src/controls/panel_centred_node.mbt:244:15-264:17@ui")
+                words_node(l, fn() { now().1 }, fn() { dialog_step }, loc="src/controls/panel_centred_node.mbt:273:17-273:70@ui") |> ignore
+              }, loc="src/controls/panel_centred_node.mbt:249:15-274:17@ui")
               |> ignore
-              line.box(fn(at) {
-                style_node(at, fn() { dialog_close_at(drop=head_line_drop(at, .Xl2, leading=.L7, h=dialog_corner_key_side, row=dialog_corner_key_side)) }, in_row=true, loc="src/controls/panel_centred_node.mbt:267:17-267:166@ui")
-                close_node(at)
-              }, loc="src/controls/panel_centred_node.mbt:266:15-269:17@ui")
-              |> ignore
-            }, loc="src/controls/panel_centred_node.mbt:223:13-271:15@ui")
+              if !live_parts || top_share > 0.0 {
+                line.box(fn(at) {
+                  style_node(at, fn() { dialog_close_at(drop=head_line_drop(at, .Xl2, leading=.L7, h=dialog_corner_key_side, row=dialog_corner_key_side)) }, in_row=true, loc="src/controls/panel_centred_node.mbt:278:19-278:168@ui")
+                  close_node(at)
+                }, loc="src/controls/panel_centred_node.mbt:277:17-280:19@ui")
+                |> ignore
+              }
+            }, loc="src/controls/panel_centred_node.mbt:223:13-283:15@ui")
             |> ignore
           }
           if live_parts {
-            part.show(fn() { !untitled() }, build_line, loc="src/controls/panel_centred_node.mbt:275:13-275:56@ui")
+            part.show(fn() { !untitled() }, build_line, loc="src/controls/panel_centred_node.mbt:287:13-287:56@ui")
             if close_above > 0.0 {
-              part.show(untitled, fn(sp) { sp.height(.Is(Some(close_above)), loc="src/controls/panel_centred_node.mbt:277:44-277:76@ui") |> ignore }, loc="src/controls/panel_centred_node.mbt:277:15-277:89@ui")
+              part.show(untitled, fn(sp) { sp.height(.Is(Some(close_above)), loc="src/controls/panel_centred_node.mbt:289:44-289:76@ui") |> ignore }, loc="src/controls/panel_centred_node.mbt:289:15-289:89@ui")
             }
           } else {
             build_line(part)
           }
           part.show(fn() { now().2 != "" }, fn(lead) {
-            style_node(lead, fn() { dialog_lead_at.then(ui::style(pl=room(words_in))) }, loc="src/controls/panel_centred_node.mbt:283:13-283:89@ui")
-            words_node(lead, fn() { now().2 }, fn() { dialog_lead }, loc="src/controls/panel_centred_node.mbt:284:13-284:69@ui") |> ignore
-          }, loc="src/controls/panel_centred_node.mbt:282:11-285:13@ui")
+            style_node(lead, fn() { dialog_lead_at.then(ui::style(pl=room(words_in))) }, loc="src/controls/panel_centred_node.mbt:295:13-295:89@ui")
+            words_node(lead, fn() { now().2 }, fn() { dialog_lead }, loc="src/controls/panel_centred_node.mbt:296:13-296:69@ui") |> ignore
+          }, loc="src/controls/panel_centred_node.mbt:294:11-297:13@ui")
           if live_parts && !x.nodes.heads && top_share == 0.0 {
             let extra = paint::capsule_in(dialog_r, dialog_corner_key_side) + dialog_corner_key_side - dialog_pad - ui::Space::S4_5.px()
-            part.show(untitled, fn(sp) { sp.height(.Is(Some(extra)), loc="src/controls/panel_centred_node.mbt:288:42-288:68@ui") |> ignore }, loc="src/controls/panel_centred_node.mbt:288:13-288:81@ui")
+            part.show(untitled, fn(sp) { sp.height(.Is(Some(extra)), loc="src/controls/panel_centred_node.mbt:300:42-300:68@ui") |> ignore }, loc="src/controls/panel_centred_node.mbt:300:13-300:81@ui")
           }
-        }, loc="src/controls/panel_centred_node.mbt:217:9-290:11@ui")
+        }, loc="src/controls/panel_centred_node.mbt:217:9-302:11@ui")
         |> ignore
+        // (for a live dialog with top_share == 0, keep the titled close key over static `h` rather than inside clipped
+        // `part.show(build_line)` so the stationary corner close button never gets vertically sliced during untitled <-> titled)
+        if live_parts && top_share == 0.0 {
+          h.show(fn() { !untitled() }, fn(o) {
+            o.over(.Is(true), loc="src/controls/panel_centred_node.mbt:308:13-308:29@ui").width(.By(fn() { Some(w()) }), loc="src/controls/panel_centred_node.mbt:308:13-308:59@ui") |> ignore
+            o.box(fn(row) {
+              style_node(row, fn() { dialog_close_row }, loc="src/controls/panel_centred_node.mbt:310:15-310:57@ui")
+              row.alpha(.By(fn() { look().words }), loc="src/controls/panel_centred_node.mbt:311:15-311:51@ui") |> ignore
+              row.box(fn(at) {
+                style_node(at, fn() {
+                  let d = paint::capsule_in(dialog_r, dialog_corner_key_side)
+                  let drop = head_line_drop(at, .Xl2, leading=.L7, h=dialog_corner_key_side, row=dialog_corner_key_side)
+                  ui::style(mt=room(d - dialog_pad + close_above + drop), mr=room(d))
+                }, in_row=true, loc="src/controls/panel_centred_node.mbt:313:17-317:32@ui")
+                close_node(at)
+              }, loc="src/controls/panel_centred_node.mbt:312:15-319:17@ui")
+              |> ignore
+            }, loc="src/controls/panel_centred_node.mbt:309:13-321:15@ui")
+            |> ignore
+          }, loc="src/controls/panel_centred_node.mbt:307:11-323:13@ui")
+        }
       }
       if x.live is Some(_) {
-        d.box(fn(h) { build_head(h, true) }, loc="src/controls/panel_centred_node.mbt:294:9-294:45@ui") |> ignore
+        d.box(fn(h) { build_head(h, true) }, loc="src/controls/panel_centred_node.mbt:327:9-327:45@ui") |> ignore
       } else {
-        d.show(fn() { !untitled() || now().2 != "" }, fn(h) { build_head(h, false) }, loc="src/controls/panel_centred_node.mbt:296:9-296:86@ui")
+        d.show(fn() { !untitled() || now().2 != "" }, fn(h) { build_head(h, false) }, loc="src/controls/panel_centred_node.mbt:329:9-329:86@ui")
       }
       // (a share of the window tall, not a form (one as tall as what it holds, whatever its share): its share of the
       // window less its frame, its body's own room over and under it outside that; no taller than the dialog leaves it,
@@ -302,18 +335,18 @@ fn panel_centred_node(parent : view::View, open : () -> Bool, x : PanelOf, close
       let n = x.nodes
       if x.tall > 0.0 && !x.form {
         d.box(fn(b) {
-          style_node(b, fn() { centred_part_in(0.0, 0.0) }, loc="src/controls/panel_centred_node.mbt:305:11-305:60@ui")
+          style_node(b, fn() { centred_part_in(0.0, 0.0) }, loc="src/controls/panel_centred_node.mbt:338:11-338:60@ui")
           b
-          .shrink(.Is(1.0), loc="src/controls/panel_centred_node.mbt:306:11-307:27@ui")
-          .min_height(.Is(Some(0.0)), loc="src/controls/panel_centred_node.mbt:306:11-308:37@ui")
-          .margin(.Is((-dialog_pad, 0.0, -dialog_pad, 0.0)), loc="src/controls/panel_centred_node.mbt:306:11-309:60@ui")
-          .alpha(.By(fn() { look().words }), loc="src/controls/panel_centred_node.mbt:306:11-310:44@ui")
+          .shrink(.Is(1.0), loc="src/controls/panel_centred_node.mbt:339:11-340:27@ui")
+          .min_height(.Is(Some(0.0)), loc="src/controls/panel_centred_node.mbt:339:11-341:37@ui")
+          .margin(.Is((-dialog_pad, 0.0, -dialog_pad, 0.0)), loc="src/controls/panel_centred_node.mbt:339:11-342:60@ui")
+          .alpha(.By(fn() { look().words }), loc="src/controls/panel_centred_node.mbt:339:11-343:44@ui")
           |> ignore
           b.box(fn(col) {
             style_node(col, fn() {
               (if footed { dialog_body } else { dialog_body_end }).then(ui::style(px=room(words_in), pt=room(ui::Space::S4_5.px() - close_under()))).then(body_top())
-            }, loc="src/controls/panel_centred_node.mbt:313:13-315:15@ui")
-            col.grow(.Is(1.0), loc="src/controls/panel_centred_node.mbt:316:13-316:30@ui").shrink(.Is(1.0), loc="src/controls/panel_centred_node.mbt:316:13-316:46@ui").min_height(.Is(Some(0.0)), loc="src/controls/panel_centred_node.mbt:316:13-316:72@ui") |> ignore
+            }, loc="src/controls/panel_centred_node.mbt:346:13-348:15@ui")
+            col.grow(.Is(1.0), loc="src/controls/panel_centred_node.mbt:349:13-349:30@ui").shrink(.Is(1.0), loc="src/controls/panel_centred_node.mbt:349:13-349:46@ui").min_height(.Is(Some(0.0)), loc="src/controls/panel_centred_node.mbt:349:13-349:72@ui") |> ignore
             // (its rows out across the room the dialog leaves them)
             panel_in_lend(col, Look::Wide, 0.0, sides=dialog_pad + words_in, rows_out=panel_words - panel_card_in, centred=true, foot_room=dialog_foot_room(footed), clear=signals::untracked(fn() {
               if untitled() && top_share == 0.0 { dialog_close_clear() } else { 0.0 }
@@ -323,69 +356,69 @@ fn panel_centred_node(parent : view::View, open : () -> Bool, x : PanelOf, close
             col.box(fn(held) {
               let share = fn() { Some(dmax(0.0, x.tall * over_room(layer).1 - dialog_frame_h)) }
               if n.hugs || n.hugs_centred {
-                held.max_height(.By(share), loc="src/controls/panel_centred_node.mbt:326:17-326:43@ui") |> ignore
+                held.max_height(.By(share), loc="src/controls/panel_centred_node.mbt:359:17-359:43@ui") |> ignore
               } else {
-                held.height(.By(share), loc="src/controls/panel_centred_node.mbt:328:17-328:39@ui") |> ignore
+                held.height(.By(share), loc="src/controls/panel_centred_node.mbt:361:17-361:39@ui") |> ignore
               }
-              held.shrink(.Is(1.0), loc="src/controls/panel_centred_node.mbt:330:15-330:35@ui").min_height(.Is(Some(0.0)), loc="src/controls/panel_centred_node.mbt:330:15-330:61@ui") |> ignore
+              held.shrink(.Is(1.0), loc="src/controls/panel_centred_node.mbt:363:15-363:35@ui").min_height(.Is(Some(0.0)), loc="src/controls/panel_centred_node.mbt:363:15-363:61@ui") |> ignore
               (n.body)(held, close)
-            }, loc="src/controls/panel_centred_node.mbt:323:13-332:15@ui")
+            }, loc="src/controls/panel_centred_node.mbt:356:13-365:15@ui")
             |> ignore
-          }, loc="src/controls/panel_centred_node.mbt:312:11-334:13@ui")
+          }, loc="src/controls/panel_centred_node.mbt:345:11-367:13@ui")
           |> ignore
-        }, loc="src/controls/panel_centred_node.mbt:304:9-336:11@ui")
+        }, loc="src/controls/panel_centred_node.mbt:337:9-369:11@ui")
         |> ignore
       } else {
         // (what it holds: 18 under its head, scrolling in itself where the dialog is short of room, out to its sides,
         // what it holds as far in as without: dialog's capped body)
         d.box(fn(b) {
           let scroll = view::Scroll::new()
-          b.shrink(.Is(1.0), loc="src/controls/panel_centred_node.mbt:343:11-343:28@ui").min_height(.Is(Some(0.0)), loc="src/controls/panel_centred_node.mbt:343:11-343:54@ui").margin(.Is((-dialog_pad, 0.0, -dialog_pad, 0.0)), loc="src/controls/panel_centred_node.mbt:343:11-343:103@ui") |> ignore
+          b.shrink(.Is(1.0), loc="src/controls/panel_centred_node.mbt:376:11-376:28@ui").min_height(.Is(Some(0.0)), loc="src/controls/panel_centred_node.mbt:376:11-376:54@ui").margin(.Is((-dialog_pad, 0.0, -dialog_pad, 0.0)), loc="src/controls/panel_centred_node.mbt:376:11-376:103@ui") |> ignore
           // (holding nothing laid out, none of its room, its margin over it with it: what it holds gone_empty below)
-          b.gone_empty(.Is(true), loc="src/controls/panel_centred_node.mbt:345:11-345:33@ui") |> ignore
+          b.gone_empty(.Is(true), loc="src/controls/panel_centred_node.mbt:378:11-378:33@ui") |> ignore
           b.scrolls(scroll, slop=ui::touch_slop(), bar=ui::tree_scroll_bar(), fn(s) {
-            s.gone_empty(.Is(true), loc="src/controls/panel_centred_node.mbt:347:13-347:35@ui") |> ignore
+            s.gone_empty(.Is(true), loc="src/controls/panel_centred_node.mbt:380:13-380:35@ui") |> ignore
             // (what it holds: in a column on its words' line, its words as far in as its look says)
             s.box(fn(outer) {
-              style_node(outer, fn() { centred_part_in(0.0, 0.0) }, loc="src/controls/panel_centred_node.mbt:350:19-350:72@ui")
-              outer.alpha(.By(fn() { look().words }), loc="src/controls/panel_centred_node.mbt:351:19-351:57@ui").gone_empty(.Is(true), loc="src/controls/panel_centred_node.mbt:351:19-351:78@ui") |> ignore
+              style_node(outer, fn() { centred_part_in(0.0, 0.0) }, loc="src/controls/panel_centred_node.mbt:383:19-383:72@ui")
+              outer.alpha(.By(fn() { look().words }), loc="src/controls/panel_centred_node.mbt:384:19-384:57@ui").gone_empty(.Is(true), loc="src/controls/panel_centred_node.mbt:384:19-384:78@ui") |> ignore
               outer.box(fn(col) {
                 style_node(col, fn() {
                   (if footed { dialog_body } else { dialog_body_end }).then(ui::style(px=room(words_in), pt=room(ui::Space::S4_5.px() - close_under()))).then(body_top())
-                }, loc="src/controls/panel_centred_node.mbt:353:21-355:23@ui")
+                }, loc="src/controls/panel_centred_node.mbt:386:21-388:23@ui")
                 // (holding nothing laid out, none of its room: its title and what it says straight over its foot)
-                col.gone_empty(.Is(true), loc="src/controls/panel_centred_node.mbt:357:21-357:45@ui") |> ignore
+                col.gone_empty(.Is(true), loc="src/controls/panel_centred_node.mbt:390:21-390:45@ui") |> ignore
                 // (on its words' line already: none further in; its rows out across the room the dialog leaves them;
                 // clear of its close button while untitled)
                 panel_in_lend(col, Look::Wide, 0.0, sides=dialog_pad + words_in, rows_out=panel_words - panel_card_in, centred=true, foot_room=dialog_foot_room(footed), clear=signals::untracked(fn() {
                   if untitled() && top_share == 0.0 { dialog_close_clear() } else { 0.0 }
                 }))
                 (n.body)(col, close)
-              }, loc="src/controls/panel_centred_node.mbt:352:19-364:21@ui")
+              }, loc="src/controls/panel_centred_node.mbt:385:19-397:21@ui")
               |> ignore
-            }, loc="src/controls/panel_centred_node.mbt:349:13-366:19@ui")
+            }, loc="src/controls/panel_centred_node.mbt:382:13-399:19@ui")
             |> ignore
           })
           // (cut at its box while what it holds is taller than it, and taking presses within it alone then)
-          .clips(.By(fn() { scroll.goes() }), loc="src/controls/panel_centred_node.mbt:346:11-370:45@ui")
-          .bounds_input(.By(fn() { scroll.goes() }), loc="src/controls/panel_centred_node.mbt:346:11-371:52@ui")
+          .clips(.By(fn() { scroll.goes() }), loc="src/controls/panel_centred_node.mbt:379:11-403:45@ui")
+          .bounds_input(.By(fn() { scroll.goes() }), loc="src/controls/panel_centred_node.mbt:379:11-404:52@ui")
           |> ignore
-        }, loc="src/controls/panel_centred_node.mbt:341:9-373:11@ui")
+        }, loc="src/controls/panel_centred_node.mbt:374:9-406:11@ui")
         |> ignore
       }
       // (its foot nodes: its buttons at its end in its foot corner)
       match n.foot {
         Some(f) =>
         d.box(fn(fv) {
-          style_node(fv, fn() { centred_part_in(0.0, 0.0) }, loc="src/controls/panel_centred_node.mbt:380:13-380:63@ui")
-          fv.margin(.Is((-dialog_pad, 0.0, -dialog_pad, 0.0)), loc="src/controls/panel_centred_node.mbt:381:13-381:64@ui").alpha(.By(fn() { look().words }), loc="src/controls/panel_centred_node.mbt:381:13-381:97@ui") |> ignore
+          style_node(fv, fn() { centred_part_in(0.0, 0.0) }, loc="src/controls/panel_centred_node.mbt:413:13-413:63@ui")
+          fv.margin(.Is((-dialog_pad, 0.0, -dialog_pad, 0.0)), loc="src/controls/panel_centred_node.mbt:414:13-414:64@ui").alpha(.By(fn() { look().words }), loc="src/controls/panel_centred_node.mbt:414:13-414:97@ui") |> ignore
           fv.box(fn(row) {
-            style_node(row, fn() { dialog_foot.then(dialog_corner_foot(dialog_pad)) }, loc="src/controls/panel_centred_node.mbt:383:15-383:89@ui")
-            row.wraps(.By(fn() { Some(ask_foot_lines()) }), loc="src/controls/panel_centred_node.mbt:384:15-384:61@ui") |> ignore
+            style_node(row, fn() { dialog_foot.then(dialog_corner_foot(dialog_pad)) }, loc="src/controls/panel_centred_node.mbt:416:15-416:89@ui")
+            row.wraps(.By(fn() { Some(ask_foot_lines()) }), loc="src/controls/panel_centred_node.mbt:417:15-417:61@ui") |> ignore
             f(row, close)
-          }, loc="src/controls/panel_centred_node.mbt:382:13-386:15@ui")
+          }, loc="src/controls/panel_centred_node.mbt:415:13-419:15@ui")
           |> ignore
-        }, loc="src/controls/panel_centred_node.mbt:379:11-388:13@ui")
+        }, loc="src/controls/panel_centred_node.mbt:412:11-421:13@ui")
         |> ignore
         Option::None => ()
       }
@@ -393,8 +426,8 @@ fn panel_centred_node(parent : view::View, open : () -> Bool, x : PanelOf, close
         corner()
       }
       // (another dialog over it: dimmed over all of itself, its corners its own)
-      d.box(fn(v) { v.over(.Is(true), loc="src/controls/panel_centred_node.mbt:396:21-396:37@ui").radius(.Is(dialog_r), loc="src/controls/panel_centred_node.mbt:396:21-396:58@ui").ground(.By(veil), loc="src/controls/panel_centred_node.mbt:396:21-396:75@ui") |> ignore }, loc="src/controls/panel_centred_node.mbt:396:7-396:88@ui") |> ignore
-    }, loc="src/controls/panel_centred_node.mbt:113:5-397:7@ui")
+      d.box(fn(v) { v.over(.Is(true), loc="src/controls/panel_centred_node.mbt:429:21-429:37@ui").radius(.Is(dialog_r), loc="src/controls/panel_centred_node.mbt:429:21-429:58@ui").ground(.By(veil), loc="src/controls/panel_centred_node.mbt:429:21-429:75@ui") |> ignore }, loc="src/controls/panel_centred_node.mbt:429:7-429:88@ui") |> ignore
+    }, loc="src/controls/panel_centred_node.mbt:113:5-430:7@ui")
     |> ignore
     // (the focus on its own ground as it opens, back to what had it as it goes: on the field it opens to be typed in, or
     // the one of what it holds that said so, where one did (panel_opens_in_node, panel_search_at_hand_node,
