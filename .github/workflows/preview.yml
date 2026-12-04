@@ -869,11 +869,11 @@ jobs:
           fi
           [ "$GITHUB_REF" = refs/heads/main ] || exit 0
           [ ! -d .ci/hbc ] || echo "HBC_KEY=mbui-win-hbc-$(ls .ci/hbc | sha256sum | cut -c1-16)" >> "$GITHUB_ENV"
-      - if: always() && !cancelled() && github.ref == 'refs/heads/main'
+      - if: always() && !cancelled() && github.ref == 'refs/heads/main' && steps.started.outcome == 'success'
         uses: ./.github/actions/pion-ui
         timeout-minutes: 1
         continue-on-error: true
-        with: { mode: save, slot: preview-win-x64, key: "${{ steps.pion-ui.outputs.cas-key }}", hit: "${{ steps.pion-ui.outputs.cas-hit }}", git-hit: "${{ steps.pion-ui.outputs.git-hit }}" }
+        with: { mode: save, slot: preview-win-x64, key: "${{ steps.pion-ui.outputs.cas-key }}", hit: "${{ steps.pion-ui.outputs.cas-hit }}", git-hit: "${{ steps.pion-ui.outputs.git-hit }}", partial: "${{ steps.build.outcome != 'success' }}" }
       - if: always() && !cancelled() && github.ref == 'refs/heads/main' && env.HBC_KEY != '' && env.HBC_KEY != steps.hbc.outputs.cache-matched-key
         uses: actions/cache/save@v4
         with:
@@ -1158,11 +1158,11 @@ jobs:
           [ ! -s "$B/winpid" ] || taskkill //F //T //PID "$(cat "$B/winpid")" > /dev/null 2>&1 || true
           taskkill //F //IM pionc.exe //IM qbe.exe //IM clang.exe //IM clang++.exe //IM lld-link.exe > /dev/null 2>&1 || true
           sleep 1
-      - if: always() && !cancelled() && github.ref == 'refs/heads/main'
+      - if: always() && !cancelled() && github.ref == 'refs/heads/main' && steps.started.outcome == 'success'
         uses: ./.github/actions/pion-ui
         timeout-minutes: 1
         continue-on-error: true
-        with: { mode: save, slot: preview-win-arm64, key: "${{ steps.pion-ui.outputs.cas-key }}", hit: "${{ steps.pion-ui.outputs.cas-hit }}", git-hit: "${{ steps.pion-ui.outputs.git-hit }}", max-mb: '352' }
+        with: { mode: save, slot: preview-win-arm64, key: "${{ steps.pion-ui.outputs.cas-key }}", hit: "${{ steps.pion-ui.outputs.cas-hit }}", git-hit: "${{ steps.pion-ui.outputs.git-hit }}", max-mb: '352', partial: "${{ steps.build.outcome != 'success' }}" }
 
   # The ARM64 installer windows-arm64 made, run where it runs: on GitHub's windows-11-arm, put into a folder of this
   # run's, put again over it as an update and taken away (pion/app/e2e/win/setup.sh, as the windows job runs x64's);

@@ -1003,6 +1003,18 @@ jobs:
       run:
         shell: bash
     steps:
+      - name: Disable Defender real-time scan (or exclude workspace and Cargo cache)
+        shell: pwsh
+        run: |
+          $t = Get-Date
+          $paths = @($env:GITHUB_WORKSPACE, $env:RUNNER_TEMP, (Join-Path $env:USERPROFILE ".cargo"))
+          Add-MpPreference -ExclusionPath $paths
+          $rt = "exclusions-only"
+          try {
+            Set-MpPreference -DisableRealtimeMonitoring $true -ErrorAction Stop
+            if ((Get-MpPreference).DisableRealtimeMonitoring) { $rt = "disabled" }
+          } catch {}
+          "Defender real-time scan ($rt) configured in $([int]((Get-Date) - $t).TotalMilliseconds) ms"
       - run: git config --global core.autocrlf false
       - uses: actions/checkout@v5
       - uses: ./.github/actions/node
@@ -3232,11 +3244,11 @@ jobs:
           fi
           [ ! -d .ci/hbc ] || echo "HBC_KEY=mbui-win-posthog-hbc-$(ls .ci/hbc | sha256sum | cut -c1-16)" >> "$GITHUB_ENV"
       # (its CAS, main's, where it changed: after the step above stopped what a cut build left running)
-      - if: always() && !cancelled() && github.ref == 'refs/heads/main'
+      - if: always() && !cancelled() && github.ref == 'refs/heads/main' && steps.started.outcome == 'success'
         uses: ./.github/actions/pion-ui
         timeout-minutes: 1
         continue-on-error: true
-        with: { mode: save, slot: desktop-win-x64, key: "${{ steps.pion-ui.outputs.cas-key }}", hit: "${{ steps.pion-ui.outputs.cas-hit }}", git-hit: "${{ steps.pion-ui.outputs.git-hit }}" }
+        with: { mode: save, slot: desktop-win-x64, key: "${{ steps.pion-ui.outputs.cas-key }}", hit: "${{ steps.pion-ui.outputs.cas-hit }}", git-hit: "${{ steps.pion-ui.outputs.git-hit }}", partial: "${{ steps.build.outcome != 'success' }}" }
       - if: always() && github.ref == 'refs/heads/main' && env.HBC_KEY != '' && env.HBC_KEY != steps.hbc-cache.outputs.cache-matched-key
         uses: actions/cache/save@v4
         with:
@@ -3484,11 +3496,11 @@ jobs:
           [ ! -s "$B/winpid" ] || taskkill //F //T //PID "$(cat "$B/winpid")" > /dev/null 2>&1 || true
           taskkill //F //IM pionc.exe //IM qbe.exe //IM clang.exe //IM clang++.exe //IM lld-link.exe > /dev/null 2>&1 || true
           sleep 1
-      - if: always() && !cancelled() && github.ref == 'refs/heads/main'
+      - if: always() && !cancelled() && github.ref == 'refs/heads/main' && steps.started.outcome == 'success'
         uses: ./.github/actions/pion-ui
         timeout-minutes: 1
         continue-on-error: true
-        with: { mode: save, slot: desktop-win-arm64, key: "${{ steps.pion-ui.outputs.cas-key }}", hit: "${{ steps.pion-ui.outputs.cas-hit }}", git-hit: "${{ steps.pion-ui.outputs.git-hit }}", max-mb: '352' }
+        with: { mode: save, slot: desktop-win-arm64, key: "${{ steps.pion-ui.outputs.cas-key }}", hit: "${{ steps.pion-ui.outputs.cas-hit }}", git-hit: "${{ steps.pion-ui.outputs.git-hit }}", max-mb: '352', partial: "${{ steps.build.outcome != 'success' }}" }
     outputs:
       monoid: ${{ steps.monoid.outputs.packed == '1' && steps.monoid-upload.outcome == 'success' && '1' || '' }}
 

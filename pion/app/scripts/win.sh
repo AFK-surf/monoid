@@ -490,13 +490,18 @@ case ${1:-build} in
     res || exit 1
     mkdir -p "$dir"
     # invar's Windows host includes WebView2's SDK and links its static loader from its own checkout at the pin
-    # (pionc fetch puts it in the git cache): fetched there once, as check-native-host.sh does
-    fetched=$(cd "$SF_SRC" && "${PIONC:-pionc}" fetch pion/app) || exit 1
+    # (pionc fetch puts it in the git cache): fetched there once, as check-native-host.sh does.
+    # Fast-path when the locked checkout already has WebView2LoaderStatic.lib for $ARCH so we avoid a duplicate
+    # `pionc fetch pion/app` before link-stillfail-ts.sh runs its own.
     invar_rev=$(sed -n '/AFK-surf\/invar\.git/,/^subdir/ s/^rev = "\([0-9a-f]\{40\}\)"/\1/p' "$SF_SRC/pion/app/pion.lock" | head -n 1)
-    host_tools=$(printf '%s\n' "$fetched" | tr -d '\r' | grep -o "[^\"]*$invar_rev[^\"]*/packages/host" | head -n 1)
-    [ -n "$host_tools" ] || host_tools="${PION_CACHE_DIR:-$HOME/.cache/pion}/git/checkouts/$invar_rev/packages/host"
-    [ -f "$host_tools/tools/fetch-webview2.sh" ] || { echo "win.sh: no invar host at $host_tools (pionc fetch pion/app)" >&2; exit 1; }
-    ls "$host_tools"/native/webview2/*/build/native/*/WebView2LoaderStatic.lib > /dev/null 2>&1 || sh "$host_tools/tools/fetch-webview2.sh" || exit 1
+    host_tools="${PION_CACHE_DIR:-$HOME/.cache/pion}/git/checkouts/$invar_rev/packages/host"
+    if [ -z "$invar_rev" ] || ! ls "$host_tools"/native/webview2/*/build/native/"$ARCH"/WebView2LoaderStatic.lib > /dev/null 2>&1; then
+      fetched=$(cd "$SF_SRC" && "${PIONC:-pionc}" fetch pion/app) || exit 1
+      host_tools=$(printf '%s\n' "$fetched" | tr -d '\r' | grep -o "[^\"]*$invar_rev[^\"]*/packages/host" | head -n 1)
+      [ -n "$host_tools" ] || host_tools="${PION_CACHE_DIR:-$HOME/.cache/pion}/git/checkouts/$invar_rev/packages/host"
+      [ -f "$host_tools/tools/fetch-webview2.sh" ] || { echo "win.sh: no invar host at $host_tools (pionc fetch pion/app)" >&2; exit 1; }
+      ls "$host_tools"/native/webview2/*/build/native/"$ARCH"/WebView2LoaderStatic.lib > /dev/null 2>&1 || sh "$host_tools/tools/fetch-webview2.sh" || exit 1
+    fi
     # (Windows paths for clang's -I and -L: Git Bash turns a bare /c/… argument into one, not one after -I)
     ${CC:-clang} -O2 -D_CRT_SECURE_NO_WARNINGS -c "$HERMES_HOST/win_core.c" -I"$(cygpath -m "$HERMES_HOST")" \
       -I"$(cygpath -m "$HERMES_HOST/engine")" -I"$(cygpath -m "$NATIVE")" -o "$dir/win_core.obj" || exit 1
