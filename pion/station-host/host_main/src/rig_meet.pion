@@ -68,7 +68,7 @@ fn announce_rig_hello_from_cloud(
 }
 
 fn meet_waiting_rigs_ws(plane : host_mesh::PlaneInbox, ws : String) -> Bool {
-  let q : Channel[host_mesh::PeerReply] = Channel::new(1)
+  let q = host_mesh::ReplyQueue::new(1)
   if !plane.roster_to(Some(ws), host_mesh::Reply::{ queue: q, token: 0L, wake: 0L }) {
     return false
   }

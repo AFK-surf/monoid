@@ -12,7 +12,7 @@ import "upkeep_move_wire"
 
 // A request asked of station `peer` in workspace `ws`, how it failed told apart: refused there, or not answered.
 fn ask_peer(lang : host_upkeep::Words, plane : host_mesh::PlaneInbox, ws : String, peer : String, request : base_codec::Json) -> Result[base_codec::Json,host_upkeep::PeerFail] {
-  let queue : Channel[host_mesh::PeerReply] = Channel::new(1)
+  let queue = host_mesh::ReplyQueue::new(1)
   let _ = plane.ask_to(Some(ws),peer,request,None,host_mesh::Reply::{queue:queue,token:0L,wake:0L})
   match queue.recv_timeout(75000L) {
     Ok(Some(r)) => match r.result { Ok(a) => Ok(a.json()); Err(e) => Err(if r.unreached { host_upkeep::PeerFail::Unreached(move_words(lang,"station.move.why.unanswered",[])) } else { host_upkeep::PeerFail::Refused(e) }) }
@@ -31,7 +31,7 @@ fn stations_in(plane : host_mesh::PlaneInbox, ws : String) -> Array[String] {
 // What another station is told (`connect.moved`): asked, its answer never waited on (workspace.ts `handedOff`: `void`).
 fn tell_of(plane : host_mesh::PlaneInbox) -> (String,base_codec::Json) -> Unit {
   fn(peer : String, request : base_codec::Json) -> Unit {
-    let queue : Channel[host_mesh::PeerReply] = Channel::new(1)
+    let queue = host_mesh::ReplyQueue::new(1)
     let _ = plane.ask_to(Some(field(request,"workspace")),peer,request,None,host_mesh::Reply::{queue:queue,token:0L,wake:0L})
   }
 }

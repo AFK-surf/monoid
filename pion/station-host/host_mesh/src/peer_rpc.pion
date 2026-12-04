@@ -50,9 +50,68 @@ pub struct PeerReply {
   pub unreached : Bool
 }
 
+// Bounded, strictly non-blocking queue for `PeerReply`s: `send` / `try_send` never blocks the plane or
+// `PlaneInbox::stop` when a consumer stalls and its shared queue fills.
+pub struct ReplyQueue {
+  replies : Channel[PeerReply]
+  queued : AtomicInt
+  cap : Int
+}
+
+pub fn ReplyQueue::new(cap : Int) -> ReplyQueue {
+  let limit = if cap < 1 { 1 } else { cap }
+  ReplyQueue::{ replies: Channel::new(0), queued: AtomicInt::new(0), cap: limit }
+}
+
+pub fn ReplyQueue::try_send(self : ReplyQueue, r : PeerReply) -> Bool {
+  if self.queued.fetch_add(1) >= self.cap {
+    let _ = self.queued.fetch_add(-1)
+    return false
+  }
+  if self.replies.send(move r) {
+    true
+  } else {
+    let _ = self.queued.fetch_add(-1)
+    false
+  }
+}
+
+pub fn ReplyQueue::send(self : ReplyQueue, r : PeerReply) -> Bool {
+  self.try_send(move r)
+}
+
+pub fn ReplyQueue::recv(self : ReplyQueue) -> Option[PeerReply] {
+  match self.replies.recv() {
+    Some(r) => { let _ = self.queued.fetch_add(-1); Some(r) }
+    None => None
+  }
+}
+
+pub fn ReplyQueue::try_recv(self : ReplyQueue) -> Result[Option[PeerReply], Unit] {
+  let res = self.replies.try_recv()
+  match res {
+    Ok(Some(_)) => { let _ = self.queued.fetch_add(-1) }
+    _ => ()
+  }
+  res
+}
+
+pub fn ReplyQueue::recv_timeout(self : ReplyQueue, ms : Int64) -> Result[Option[PeerReply], Unit] {
+  let res = self.replies.recv_timeout(ms)
+  match res {
+    Ok(Some(_)) => { let _ = self.queued.fetch_add(-1) }
+    _ => ()
+  }
+  res
+}
+
+pub fn ReplyQueue::close(self : ReplyQueue) -> Unit {
+  self.replies.close()
+}
+
 // Where an ask's answer goes: `queue`, with the asker's `token`, then the system event `wake` (0: none).
 pub struct Reply {
-  pub queue : Channel[PeerReply]
+  pub queue : ReplyQueue
   pub token : Int64
   pub wake : Int64
 }
@@ -64,8 +123,7 @@ pub fn Reply::tell_unreached(self : Reply, why : String) -> Unit { self.told(Err
 
 fn Reply::told(self : Reply, result : Result[PeerAnswer,String], unreached : Bool) -> Unit {
   let r=PeerReply::{token:self.token,result:result,unreached:unreached}
-  let _=self.queue.send(move r)
-  if self.wake!=0L { sth_push_sys(self.wake,ptr_null(),0L) }
+  if self.queue.try_send(move r) && self.wake!=0L { sth_push_sys(self.wake,ptr_null(),0L) }
 }
 
 // A request of another station of a shared workspace, admitted by the roster. Answer it once.
@@ -98,6 +156,14 @@ pub fn PeerRequest::bytes(self : PeerRequest) -> Option[Bytes] { match self.raw 
 
 pub fn PeerRequest::is_cancelled(self : PeerRequest) -> Bool {
   self.cancelled.load() != 0
+}
+
+pub fn PeerRequest::cancel(self : PeerRequest) -> Unit {
+  self.cancelled.store(1)
+}
+
+pub fn PeerRequest::local(workspace : String, peer : String, request : String, inbox : PlaneInbox, spool : Option[Spooled] = None) -> PeerRequest {
+  PeerRequest::{ workspace: workspace, peer: peer, request: request, raw: None, spool: spool, allow_rig: false, bootstrap_peer: false, token: 0L, inbox: inbox, cancelled: AtomicInt::new(0) }
 }
 
 // Removes any spooled file owned by an expired or dropped request.

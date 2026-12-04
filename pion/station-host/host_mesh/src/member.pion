@@ -144,7 +144,8 @@ fn MemberQueue::put(self : MemberQueue, note : MemberNote) -> Bool {
       let keys = self.told_keys.lock()
       if keys.contains(key) {
         self.told_keys.unlock()
-        return true
+        // Coalesced with an already-queued untaken `Told` of the same key: return false so the caller skips a redundant wake.
+        return false
       }
       keys.set(key, true)
       self.told_keys.unlock()

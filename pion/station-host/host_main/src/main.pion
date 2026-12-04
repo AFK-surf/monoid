@@ -231,6 +231,7 @@ fn serve_doors(w : World, data : String, dir : String, ver : String, mcp : Int, 
   let sessions = match opened { Ok(b) => b; Err(e) => { for b in boxes { b.release(w) }; let _ = db.close(); return Err(e) } }
   let station_id = key.id
   let session_stop = host_runtime::CancelToken::new()
+  let shutdown_started = host_runtime::CancelToken::new()
   let session_ready : Channel[Bool] = Channel::new(1)
   let local_admin = env_get(w,"STILLFAIL_LOCAL_ADMIN") == Some("1")
   let parts = env_get(w,"STILLFAIL_PARTS_DOOR") == Some("1")
@@ -276,7 +277,7 @@ fn serve_doors(w : World, data : String, dir : String, ver : String, mcp : Int, 
     let sess_connects = connects.clone()
     let agents_port = shown_port(tcp_local_port(w,mcp),control.shown_mcp)
     spawn(owners, fn() -> Unit {
-      match host_sessions::run(w,data,assets,agents_port,admin_events,session_events,sessions,session_ready,session_stop,plane=Some(plane),upkeep=Some(upkeep),vault=Some(host_vault::VaultDoor::{data:data,actor:vault,stop:token,station:station_id}),devices=Some(move sess_devices),connects=Some(move sess_connects),share=Some(share),moves=Some(moves),copies=Some(copies),on_rig_yield=Some(token)) {
+      match host_sessions::run(w,data,assets,agents_port,admin_events,session_events,sessions,session_ready,session_stop,plane=Some(plane),upkeep=Some(upkeep),vault=Some(host_vault::VaultDoor::{data:data,actor:vault,stop:token,station:station_id}),devices=Some(move sess_devices),connects=Some(move sess_connects),share=Some(share),moves=Some(moves),copies=Some(copies),on_rig_yield=Some(token),shutdown_started=Some(shutdown_started)) {
         Err(e) => { io_eprintln(w,e); failed.store(1); host_runtime::cancel(token) }
         Ok(_) => ()
       }
@@ -345,6 +346,9 @@ fn serve_doors(w : World, data : String, dir : String, ver : String, mcp : Int, 
             Err(e) => { io_eprintln(w, e); failed.store(1) }
             Ok(_) => ()
           }
+          // Start the watchdog's total shutdown budget BEFORE `plane.stop(3000L)` so the 20 s limit covers
+          // plane teardown + sessions stop + all worker joins end-to-end.
+          host_runtime::cancel(shutdown_started)
           // (the mesh closed while the sessions actor still carries its shell calls: peers told at once)
           plane.stop(3000L)
           duplex_queue.close()

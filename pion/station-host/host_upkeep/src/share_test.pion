@@ -205,7 +205,7 @@ test "an account moved away stays here a copy borrowed from its new host, of the
   let state = empty_state()
   base_codec::json_obj_set(moved_of(state),"sh-0123456789",share_json("{\"to\":\"b\",\"tell\":[\"c\",\"d\"]}"))
   // (a station told is not told again; once all were, nothing is kept of it)
-  let fake = Sharing::{data:"",plane:host_mesh::PlaneInbox::new(),answers:Channel::new(1),state:state,rosters:no_rosters(),asks:Map::new(),next:0L,passing:false,again:false,outstanding:0,pending:false,retry_at:-1L,retry_ms:0L,checked:Map::new(),gens:Map::new(),lending:Lending::new(),sessions:None,auto_said:"",auto_untold:Map::new(),auto_told:Map::new(),seen:Mutex::new(Map::new()),statuses:None}
+  let fake = Sharing::{data:"",plane:host_mesh::PlaneInbox::new(),answers:host_mesh::ReplyQueue::new(1),state:state,rosters:no_rosters(),asks:Map::new(),next:0L,passing:false,again:false,outstanding:0,pending:false,retry_at:-1L,retry_ms:0L,checked:Map::new(),gens:Map::new(),lending:Lending::new(),sessions:None,auto_said:"",auto_untold:Map::new(),auto_told:Map::new(),seen:Mutex::new(Map::new()),statuses:None}
   fake.moved_told("sh-0123456789","c")
   debug_assert(base_codec::json_stringify(base_codec::json_obj(moved_of(state))) == "{\"sh-0123456789\":{\"to\":\"b\",\"tell\":[\"d\"]}}",base_codec::json_stringify(base_codec::json_obj(moved_of(state))))
   fake.moved_told("sh-0123456789","d")
@@ -228,12 +228,31 @@ test "an account moved keeps a Copilot login in its variables, lent it does not;
 
 test "the workspaces' stations the share actor heard are what a member is shown of a share" {
   let seen : Mutex[Map[String,String]] = Mutex::new(Map::new())
-  let fake = Sharing::{data:"",plane:host_mesh::PlaneInbox::new(),answers:Channel::new(1),state:empty_state(),rosters:no_rosters(),asks:Map::new(),next:0L,passing:false,again:false,outstanding:0,pending:false,retry_at:-1L,retry_ms:0L,checked:Map::new(),gens:Map::new(),lending:Lending::new(),sessions:None,auto_said:"",auto_untold:Map::new(),auto_told:Map::new(),seen:seen,statuses:None}
-  let h = ShareHandle::{input:Channel::new(1),peers:host_mesh::PeerQueue::new(),answers:Channel::new(1),seen:seen}
+  let fake = Sharing::{data:"",plane:host_mesh::PlaneInbox::new(),answers:host_mesh::ReplyQueue::new(1),state:empty_state(),rosters:no_rosters(),asks:Map::new(),next:0L,passing:false,again:false,outstanding:0,pending:false,retry_at:-1L,retry_ms:0L,checked:Map::new(),gens:Map::new(),lending:Lending::new(),sessions:None,auto_said:"",auto_untold:Map::new(),auto_told:Map::new(),seen:seen,statuses:None}
+  let h = ShareHandle::{input:Channel::new(1),peers:host_mesh::PeerQueue::new(),answers:host_mesh::ReplyQueue::new(1),seen:seen}
   debug_assert(h.seen().station == "" && !h.seen().shown("b",Some("w1")) && h.seen().shown("b",None), "none heard yet: none shown to a member, all to the station")
   fake.rosters = parse_rosters(share_json("{\"current\":true,\"station\":\"a\",\"home\":\"w1\",\"workspaces\":[{\"workspace\":\"w1\",\"stations\":[\"a\",\"b\"]},{\"workspace\":\"w2\",\"stations\":[\"a\",\"c\"]}]}"))
   fake.keep_seen()
   let now = h.seen()
   debug_assert(now.station == "a" && now.shown("a",Some("w2")), "this station: to every viewer")
   debug_assert(now.shown("b",Some("w1")) && !now.shown("b",Some("w2")) && now.shown("c",Some("w2")) && !now.shown("c",Some("w1")), "another: to its workspaces' viewers alone")
+}
+
+test "R4 P1-2: ShareMsg::Peer cancelled after entering input is skipped without Answered and unlinks spool" {
+  let plane = host_mesh::PlaneInbox::new()
+  let tmp = "/tmp/stillfail-share-cancel-r4.spool"
+  debug_assert(station_sys::write_file_mode(tmp, "payload".to_bytes(), 384, false), "create spool file")
+  let req = host_mesh::PeerRequest::local("w1", "st-b", "{\"method\":\"share.status\"}", plane, spool=Some(host_mesh::Spooled::{ path: tmp, sha256: "abc", error: "" }))
+  let input : Channel[ShareMsg] = Channel::new(4)
+  debug_assert(input.send(ShareMsg::Peer(req)), "enqueued into share input")
+  // Simulate request timing out after entering `h.input` before `Sharing::run` dequeues it.
+  req.cancel()
+  match input.try_recv() {
+    Ok(Some(Peer(got))) => {
+      debug_assert(take_peer_if_live(got) is None, "cancelled ShareMsg::Peer skipped before serve")
+      debug_assert(station_sys::lstat_raw(tmp).is_none(), "spooled file unlinked")
+      debug_assert(plane.input.try_recv().is_err(), "no Answered sent for cancelled request")
+    }
+    _ => debug_assert(false, "expected ShareMsg::Peer")
+  }
 }

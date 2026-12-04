@@ -327,12 +327,14 @@ test "the members' queue refuses a member's request busy once as many wait untak
   debug_assert(!q.full(), "room again once taken")
 }
 
-test "R3 P2-1: MemberQueue coalesces duplicate Told events by key while untaken" {
+test "R3 P2-1: MemberQueue coalesces duplicate Told events by key while untaken and suppresses redundant wakes" {
   let q = MemberQueue::new()
+  let mut wakes = 0
   for _i in 0..<20 {
-    debug_assert(q.put(MemberNote::Told("ways", "{\"workspace\":\"w1\"}", "w1", "ways\u{0}w1")), "w1 told")
+    if q.put(MemberNote::Told("ways", "{\"workspace\":\"w1\"}", "w1", "ways\u{0}w1")) { wakes += 1 }
   }
-  debug_assert(q.put(MemberNote::Told("ways", "{\"workspace\":\"w2\"}", "w2", "ways\u{0}w2")), "w2 told")
+  debug_assert(wakes == 1, "20 duplicate w1 Told events trigger only 1 wake")
+  debug_assert(q.put(MemberNote::Told("ways", "{\"workspace\":\"w2\"}", "w2", "ways\u{0}w2")), "w2 told triggers wake")
   debug_assert(q.queued.load() == 2, "duplicate w1 coalesced to 1; w2 kept apart")
   match q.try_take() {
     Some(Told(name, _, ws, _)) => debug_assert(name == "ways" && ws == "w1", "first w1")

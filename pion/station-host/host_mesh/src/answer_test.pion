@@ -15,7 +15,7 @@ test "an answer for a station no longer admitted in its request's workspace goes
 }
 
 test "an ask's failure says whether the other station was not reached, apart from any refusal" {
-  let queue : Channel[PeerReply] = Channel::new(4)
+  let queue = ReplyQueue::new(4)
   let to = Reply::{ queue: queue, token: 7L, wake: 0L }
   to.tell_unreached("the other station could not be reached: connect failed")
   to.tell(Err("peer request timed out"))
@@ -149,4 +149,31 @@ test "R3 P1-2: PlaneInbox::stop returns within budget even when plane.input is c
   let elapsed = clock_monotonic_us() / 1000L - t0
   debug_assert(elapsed < 500L, "PlaneInbox::stop must not block indefinitely on a full input: " + elapsed.to_string() + " ms")
   debug_assert(!inbox.input.send(PlaneMessage::Own("")), "input closed after stop")
+}
+
+test "R4 P1-1: PlaneInbox::stop does not block on a full shared ReplyQueue and still notifies non-full waiters" {
+  let inbox = PlaneInbox::new()
+  let full_q = ReplyQueue::new(128)
+  for i in 0..<128 {
+    debug_assert(full_q.try_send(PeerReply::{ token: i.to_int64(), result: Err("prior"), unreached: false }), "fill shared ReplyQueue")
+  }
+  let ok_q = ReplyQueue::new(1)
+  let _ = inbox.ask_to(Some("w1"), "st-b", base_codec::json_obj([("method", base_codec::json_str("task.run"))]), None, Reply::{ queue: full_q, token: 500L, wake: 0L })
+  let _ = inbox.roster_to(Some("w1"), Reply::{ queue: ok_q, token: 501L, wake: 0L })
+  let t0 = clock_monotonic_us() / 1000L
+  inbox.stop(40L)
+  let elapsed = clock_monotonic_us() / 1000L - t0
+  debug_assert(elapsed < 200L, "PlaneInbox::stop must stay within budget with full shared ReplyQueue: " + elapsed.to_string() + " ms")
+  // Non-full waiter still received the stop refusal.
+  match ok_q.try_recv() {
+    Ok(Some(r)) => debug_assert(r.token == 501L && r.result.is_err(), "non-full waiter notified")
+    _ => panic("non-full waiter must be notified")
+  }
+  // Shared ReplyQueue was NOT closed and retains its 128 queued items.
+  let mut kept = 0
+  while true {
+    match full_q.try_recv() { Ok(Some(_)) => kept += 1; _ => break }
+  }
+  debug_assert(kept == 128, "shared ReplyQueue untouched")
+  debug_assert(full_q.try_send(PeerReply::{ token: 999L, result: Err("after"), unreached: false }), "shared ReplyQueue still open")
 }

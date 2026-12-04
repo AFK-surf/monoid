@@ -302,7 +302,7 @@ pub fn PlaneInbox::list_to(self : PlaneInbox, ws : Option[String], name : String
 
 // `list_to`, waited for on the calling thread (never an actor's).
 pub fn PlaneInbox::list(self : PlaneInbox, ws : Option[String], name : String) -> Result[String,String] {
-  let queue : Channel[PeerReply] = Channel::new(1)
+  let queue = ReplyQueue::new(1)
   let _=self.list_to(ws,name,Reply::{queue:queue,token:0L,wake:0L})
   match queue.recv_timeout(15000L) {
     Ok(Some(r)) => match r.result { Ok(a) => Ok(a.result); Err(e) => Err(e) }
@@ -324,7 +324,7 @@ pub fn PlaneInbox::ask_to(self : PlaneInbox, ws : Option[String], peer : String,
 
 // `ask_to`, waited for on the calling thread (never an actor's).
 pub fn PlaneInbox::ask(self : PlaneInbox, ws : Option[String], peer : String, request : base_codec::Json, bytes : Option[Bytes], allow_rig : Bool = false) -> Result[PeerAnswer,String] {
-  let queue : Channel[PeerReply] = Channel::new(1)
+  let queue = ReplyQueue::new(1)
   let _=self.ask_to(ws,peer,request,bytes,Reply::{queue:queue,token:0L,wake:0L},allow_rig=allow_rig)
   match queue.recv_timeout(75000L) { Ok(Some(r)) => r.result; Ok(None) => Err("station mesh stopped"); Err(_) => Err("peer request timed out") }
 }

@@ -43,7 +43,7 @@ struct Failed {
 }
 
 fn ask_place(plane : host_mesh::PlaneInbox, stop : AtomicInt, ws : String, peer : String, request : base_codec::Json, bytes : Option[Bytes]) -> Result[host_mesh::PeerAnswer, Failed] {
-  let queue : Channel[host_mesh::PeerReply] = Channel::new(1)
+  let queue = host_mesh::ReplyQueue::new(1)
   let _ = plane.ask_to(Some(ws), peer, request, bytes, host_mesh::Reply::{queue:queue,token:0L,wake:0L})
   // (waited for a while at most, and no longer once the station stops: its copies wait for nothing then)
   let mut waited = 0

@@ -67,7 +67,7 @@ fn move_error(status : Int, why : String) -> host_http::Reply { move_reply(statu
 fn move_words(lang : host_upkeep::Words, key : String, args : Array[(String,String)]) -> String { lang.tr(key,args) }
 
 fn ask_station(lang : host_upkeep::Words, plane : host_mesh::PlaneInbox, ws : String, peer : String, request : base_codec::Json, bytes : Option[String]) -> Result[base_codec::Json,String] {
-  let queue : Channel[host_mesh::PeerReply] = Channel::new(1)
+  let queue = host_mesh::ReplyQueue::new(1)
   let raw = match bytes { Some(b) => Some(b.to_bytes()); None => None }
   let _ = plane.ask_to(Some(ws),peer,request,raw,host_mesh::Reply::{queue:queue,token:0L,wake:0L})
   match queue.recv_timeout(75000L) {
@@ -85,7 +85,7 @@ fn ask_station_file(lang : host_upkeep::Words, plane : host_mesh::PlaneInbox, ws
 }
 
 fn plane_answer(plane : host_mesh::PlaneInbox, roster : Bool, ws : String) -> base_codec::Json {
-  let queue : Channel[host_mesh::PeerReply] = Channel::new(1)
+  let queue = host_mesh::ReplyQueue::new(1)
   let to = host_mesh::Reply::{queue:queue,token:0L,wake:0L}
   let _ = if roster { plane.roster_to(Some(ws),to) } else { plane.rosters_to(to) }
   match queue.recv_timeout(5000L) { Ok(Some(r)) => match r.result { Ok(a) => a.json(); Err(_) => base_codec::json_null() }; _ => base_codec::json_null() }

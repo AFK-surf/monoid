@@ -141,7 +141,7 @@ test "an ask with a file still queued as the plane stops is told so, its file cl
   debug_assert(station_sys::write_file_atomic(path,"bytes".to_bytes()), "a file")
   let f = match station_sys::file_open_ro(path) { Ok(f) => f; Err(_) => { debug_assert(false,"opened"); return } }
   let inbox = PlaneInbox::new()
-  let queue : Channel[PeerReply] = Channel::new(1)
+  let queue = ReplyQueue::new(1)
   let message = PlaneMessage::AskFile(None,"st","{}",f.handle,f.size,Reply::{queue:queue,token:0L,wake:0L})
   debug_assert(inbox.input.send(move message), "queued")
   // (no plane reads it: the stop waits its bound, then answers what is left)
@@ -321,7 +321,7 @@ test "receiver early rejection skips EOF drain and sender full-duplex receives e
   let big_path = root + "/big-2m.bin"
   debug_assert(station_sys::write_file_atomic(big_path, Bytes::new(2097152)), "2 MiB file")
   let f1 = match station_sys::file_open_ro(big_path) { Ok(f) => f; Err(_) => { panic("open big"); return } }
-  let rep_q1 : Channel[PeerReply] = Channel::new(1)
+  let rep_q1 = ReplyQueue::new(1)
   let q_out1 = exchange_for(peer_id, "w1", "{\"workspace\":\"w1\",\"request\":{\"method\":\"handover.put\"},\"bytes\":true}\n".to_bytes(), None, None, Some(Reply::{ queue: rep_q1, token: 1L, wake: 0L }), 20L, Write, 90000L)
   q_out1.stream = 200L
   q_out1.source = Some(f1)
@@ -398,7 +398,7 @@ test "in-flight streams abort immediately on handover drop (SpoolGate) and peer 
   let send_path = root + "/rev-send.bin"
   debug_assert(station_sys::write_file_atomic(send_path, Bytes::new(524288)), "512 KiB file")
   let f_rev = match station_sys::file_open_ro(send_path) { Ok(f) => f; Err(_) => { panic("open"); return } }
-  let rev_rep : Channel[PeerReply] = Channel::new(1)
+  let rev_rep = ReplyQueue::new(1)
   let q_rev_out = exchange_for(peer_id, "w1", "head\n".to_bytes(), None, None, Some(Reply::{ queue: rev_rep, token: 2L, wake: 0L }), 41L, Write, 90000L)
   q_rev_out.stream = 401L
   q_rev_out.source = Some(f_rev)
@@ -496,7 +496,7 @@ test "revoking peer while outbound Connect is in flight tells caller immediately
   let root = spool_scratch("connect-revoke-late")
   let peer_id = "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
   let plane = stream_test_plane(root, peer_id, true)
-  let rep : Channel[PeerReply] = Channel::new(1)
+  let rep = ReplyQueue::new(1)
   let q = exchange_for(peer_id, "w1", "head\n".to_bytes(), None, None, Some(Reply::{ queue: rep, token: 3L, wake: 0L }), -1L, Connect, 90000L)
   q.call_id = -601L
   plane.net.active.set(-601L, q)

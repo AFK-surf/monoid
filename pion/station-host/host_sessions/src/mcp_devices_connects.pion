@@ -316,7 +316,7 @@ fn call_devices_or_connects_tool(
               let body = if host_runtime::cancelled(stop) {
                 text_result("station stopping", true)
               } else {
-                let q : Channel[host_mesh::PeerReply] = Channel::new(1)
+                let q = host_mesh::ReplyQueue::new(1)
                 let _ = p.roster_to(Some(ws), host_mesh::Reply::{ queue: q, token: 0L, wake: 0L })
                 let roster_j = match q.recv_timeout(5000L) {
                   Ok(Some(r)) => match r.result { Ok(a) => a.json(); Err(_) => base_codec::json_null() }

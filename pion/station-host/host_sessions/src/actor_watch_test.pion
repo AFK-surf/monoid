@@ -24,7 +24,8 @@ test "sample_written checks non-empty regular file via lstat_raw" {
   debug_assert(!sample_written(empty), "empty sample file rejected")
   debug_assert(sample_written(full), "non-empty sample file accepted")
   debug_assert(!sample_written("/tmp/stillfail-sample-nonexistent-999999.txt"), "missing file rejected")
-  let _ = station_sys::unlink(empty)
+  discard_sample_file(empty)
+  debug_assert(station_sys::lstat_raw(empty).is_none(), "R4 P2-2: end_sample cleanup unlinks cancelled empty sample file")
   let _ = station_sys::unlink(full)
 }
 

@@ -134,20 +134,25 @@ fn start_sample(w : World, data : String, pid : Int) -> Option[(proc::Child, Str
   }
 }
 
+fn discard_sample_file(file : String) -> Unit {
+  let _ = station_sys::unlink(file)
+}
+
 fn end_sample(w : World, sampling : Option[(proc::Child, String)]) -> Unit {
   match sampling {
-    Some((child, _)) => {
+    Some((child, file)) => {
       let _ = proc::child_kill_tree(w, child)
       let _ = proc::child_wait(w, child)
       proc::child_close(w, child)
+      discard_sample_file(file)
     }
     None => ()
   }
 }
 
 // The watch's thread: until stopped, the actor looked at each second; a stall said once, again only after it went on.
-// Once `stop` is told, an actor that does not begin stopping, or does not end it, has the process end without it.
-fn ActorWatch::run(self : ActorWatch, w : World, data : String, stop : host_runtime::CancelToken) -> Unit {
+// Once `shutdown_started` or `stop` is told, an actor that does not begin stopping, or does not end it, has the process end without it.
+fn ActorWatch::run(self : ActorWatch, w : World, data : String, stop : host_runtime::CancelToken, shutdown_started : Option[host_runtime::CancelToken] = None) -> Unit {
   let mut seen = self.rounds.load()
   let mut since = clock_monotonic_us() / 1000L
   let mut said = false
@@ -184,7 +189,8 @@ fn ActorWatch::run(self : ActorWatch, w : World, data : String, stop : host_runt
       None => ()
     }
     let step = self.step.load()
-    if stop_at < 0L && host_runtime::cancelled(stop) { stop_at = now }
+    let stop_triggered = host_runtime::cancelled(stop) || match shutdown_started { Some(t) => host_runtime::cancelled(t); None => false }
+    if stop_at < 0L && stop_triggered { stop_at = now }
     if stop_at >= 0L {
       match stop_overdue(step, now - stop_at) {
         Some(why) => {

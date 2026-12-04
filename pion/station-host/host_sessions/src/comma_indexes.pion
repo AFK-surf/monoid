@@ -184,7 +184,7 @@ fn comma_build(w : World, data : String, plane : Option[host_mesh::PlaneInbox], 
   let unread : Array[String] = []
   match plane {
     Some(p) => {
-      let queue : Channel[host_mesh::PeerReply] = Channel::new(1)
+      let queue = host_mesh::ReplyQueue::new(1)
       let _ = p.roster_to(Some(ws), host_mesh::Reply::{ queue: queue, token: 0L, wake: 0L })
       let roster = match queue.recv_timeout(5000L) { Ok(Some(r)) => match r.result { Ok(a) => a.json(); Err(e) => return Err(e) }; _ => return Err("the roster is not known now") }
       if !(prop(roster, "current") is Bool(true)) { return Err("the roster is not current") }
@@ -345,7 +345,7 @@ fn IndexKeeper::notify_peers(self : IndexKeeper) -> Unit {
         let asked : Option[Array[String]] = match targets {
           Some(t) => Some(t)
           None => {
-            let queue : Channel[host_mesh::PeerReply] = Channel::new(1)
+            let queue = host_mesh::ReplyQueue::new(1)
             let _ = p.roster_to(Some(ws), host_mesh::Reply::{ queue: queue, token: 0L, wake: 0L })
             match queue.recv_timeout(5000L) {
               Ok(Some(r)) => match r.result {
