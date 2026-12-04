@@ -52,6 +52,8 @@ import { Net } from "./jobs/load.ts";
 import type { PeerRoute } from "./tools/http.ts";
 import type { HereLocal } from "./mesh/peer-http.ts";
 import type { Traces } from "./mesh/traces.ts";
+import type { HubMirror } from "./mesh/hub-sync.ts";
+import type { HubClient } from "./mesh/hub-client.ts";
 import type { RescueDialFn } from "./rescue/client.ts";
 import type { Json } from "./store/store.ts";
 import { StationParts } from "./parts.ts";
@@ -416,9 +418,18 @@ export type MeshSideShape = {
   traces?: Traces | null;
   /// Dedicated one-shot `stillfail/rescue/1` dialer (mesh/mesh.ts), never sharing PeerCall pools.
   rescueDial?: RescueDialFn | null;
+  /// The hub the station is connected through (mesh/hub-*.ts, `hub.url` in config), while the mesh runs with one: its
+  /// state as a peer (what MemorySync brings level with in place of each station), and who is told as it comes and goes.
+  readonly hub?: HubSide;
+  /// What says this station is busy now (a turn running, a job, a screen watched, a terminal), each part its own: a
+  /// serverless station sleeps only while none does (mesh/hub-sleep.ts).
+  readonly busy?: Set<() => boolean>;
 };
+/// The hub as the station's parts see it (mesh/mesh.ts sets `current`).
+export type HubSide = { current: HubNow | null; readonly listeners: Set<(hub: HubNow | null) => void> };
+export type HubNow = { mirror: HubMirror; client: HubClient };
 export class MeshSide extends Context.Service<MeshSide, MeshSideShape>()("stillfail/MeshSide") {
-  static readonly layer = Layer.sync(MeshSide, (): MeshSideShape => ({ net: new Net(), peers: { route: null }, outside: null, forwarded: () => false, runtimes: () => [], device: null, traces: null, rescueDial: null }));
+  static readonly layer = Layer.sync(MeshSide, (): MeshSideShape => ({ net: new Net(), peers: { route: null }, outside: null, forwarded: () => false, runtimes: () => [], device: null, traces: null, rescueDial: null, hub: { current: null, listeners: new Set() }, busy: new Set() }));
 }
 
 /// A device as an agent is shown it (devices/, 2026-11-10): what it is, where it is attached, whose it is, and whether

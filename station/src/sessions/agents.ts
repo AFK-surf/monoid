@@ -1,6 +1,7 @@
 import { RelayEnrollment } from "../mesh/enrollment.ts";
 import { workspaceScope } from "../mesh/enrollment-door.ts";
 import { stationAddr } from "../mesh/relays.ts";
+import { NoLink } from "../mesh/bus.ts";
 // The agents' side of the station (server.rs `App::start`): the hub with its drivers, background jobs, tasks for other
 // stations, the agents' tools and their door (/mcp). Made here and given to the rest; nothing else starts an agent.
 //
@@ -39,7 +40,7 @@ import { sweepRunners } from "../agents/runner.ts";
 import type { Control } from "../ops/launcher.ts";
 import { log } from "../ops/log.ts";
 import { mcpPortFile, ownData, portsToTry, rememberedMcpPort } from "../ops/files.ts";
-import { AdminHost, ControlPlane, Events, Grants, HelperFolders, Key, Own, Parts, Paths, Peers, Previous, Readers, RigSide, ScreenRegistry, StationConfig, StationPacked, Store, Up, AgentsSide, MeshSide } from "../services.ts";
+import { AdminHost, ControlPlane, Events, Grants, HelperFolders, Key, Own, Parts, Paths, Peers, Previous, Readers, RigSide, ScreenRegistry, StationConfig, StationPacked, Store, Up, AgentsSide, MeshSide, type HubNow } from "../services.ts";
 import { claudeCredentialsFile, codexAuthFile } from "../agents/machine-logins.ts";
 import { permissionsView } from "../api/routes/permissions.ts";
 import { Net, measure } from "../jobs/load.ts";
@@ -876,9 +877,32 @@ export const AgentsLive = (control: Control) =>
         },
       });
       remote.setMemory((peer, request, workspace) => memorySync.handle(peer, request, workspace));
+      // (busy for a serverless station's sleep while a turn, a job or a screen's view runs: mesh/hub-sleep.ts)
+      const busy = () => hub.anyRunning() || jobs.runningCount() > 0 || screens.viewed();
+      meshSide.busy?.add(busy);
+      yield* Effect.addFinalizer(() => Effect.sync(() => void meshSide.busy?.delete(busy)));
+      // (through the hub where the station is connected to one: mesh/hub-sync.ts)
+      const useHub = (hub: HubNow | null) => {
+        memorySync.useHub(hub?.mirror ?? null);
+        // (station_list: 1 RTT live fan-out for fresh load from all online hub stations; sleeping stations are reported
+        // without waking them, while offline/non-hub stations fall through to per-station ask / iroh fallback)
+        remote.setDescribedAll(hub === null ? null : async (ws) => {
+          if (!hub.client.connected()) return null;
+          const answers = await hub.client.fanoutAsk(ws, { method: "describe", workspace: ws }, { timeoutMs: 2_000 });
+          const out = new Map<string, { ok: any } | { error: Error }>();
+          for (const [id, ans] of Object.entries(answers)) {
+            if ("ok" in ans && ans.ok != null) out.set(id, { ok: ans.ok });
+            else if ("code" in ans && ans.code === "sleeping") out.set(id, { error: new NoLink(ans.error || "station is sleeping") });
+          }
+          return out;
+        });
+      };
+      meshSide.hub?.listeners.add(useHub);
+      yield* Effect.addFinalizer(() => Effect.sync(() => void meshSide.hub?.listeners.delete(useHub)));
       // (its program, idle, let go when the station is short of memory)
       readers.onTrim(() => memorySync.trimIdle());
       memorySync.start();
+      useHub(meshSide.hub?.current ?? null);
       yield* Effect.addFinalizer(() => Effect.promise(() => memorySync.stop()));
       xshare.start();
       const platformView = (viewer: Viewer, lang: Lang, round?: OverviewRound) => overview({ store, hub, cloud, config: () => config.raw(), accounts, updates, connectKinds, rootView: (p) => rootViewThrough(p, helperFiles), builtAt, mcpServers: () => managedMcp.view(), ...(grants ? { permissions: (v: Viewer) => permissionsView(grants, v) } : {}) }, viewer, lang, round);

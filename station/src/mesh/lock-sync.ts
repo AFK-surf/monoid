@@ -212,7 +212,7 @@ export async function syncWith(cloud: Cloud, call: PeerCall, peer: string, ws: s
 
 /// A lock turned off here (`off`, what was kept of it) and a peer that keeps it on: gives it what it lacks (the
 /// `disable` among it) and takes what it has more (an entry that beats the `disable`, which puts it on again here).
-async function offerOff(cloud: Cloud, call: PeerCall, peer: string, ws: string | null, off: Kept): Promise<void> {
+export async function offerOff(cloud: Cloud, call: PeerCall, peer: string, ws: string | null, off: Kept): Promise<void> {
   let kept: any;
   try {
     kept = await call(peer, ws, { method: "lock.kept" });
@@ -261,7 +261,8 @@ export const RIG_SYNC_CONCURRENCY = 8;
 /// Whenever what this station keeps of its lock changes, or a roster comes, each station of the lock is brought level
 /// with it; one that could not be (offline, the line between them down) is tried again, sooner at first, until it is:
 /// nothing else may bring it level when the control plane holds entries back from it.
-export function followLock(cloud: Cloud, call: PeerCall, after: (ms: number, f: () => void) => () => void = wall.after): () => void {
+/// `rigsOnly`: the workspaces' stations are brought level through the hub (mesh/hub-sync.ts), its rigs alone here.
+export function followLock(cloud: Cloud, call: PeerCall, after: (ms: number, f: () => void) => () => void = wall.after, rigsOnly = false): () => void {
   // Each peer of each workspace: what this station kept of its lock when last brought level with it; one being brought
   // level now; one that failed, how long it waits and whether that wait is over.
   const level = new Map<string, string>();
@@ -315,13 +316,13 @@ export function followLock(cloud: Cloud, call: PeerCall, after: (ms: number, f: 
         const named = stationsOf(off);
         if (!named.has(st.station)) continue;
         const word = `off:${hashOf(off.entries.at(-1)!)}:${off.aside.length}`;
-        for (const p of m.peers) if (typeof p?.id === "string" && p.id !== st.station && named.has(p.id)) bring(p.id, ws, m.workspace, word, off);
+        if (!rigsOnly) for (const p of m.peers) if (typeof p?.id === "string" && p.id !== st.station && named.has(p.id)) bring(p.id, ws, m.workspace, word, off);
         continue;
       }
       // Taken out of the lock itself: the others take nothing from it (their mesh refuses it), however long it tries.
       if (!s || !s.stations.has(st.station)) continue;
       const kept = keptWord(cloud, ws);
-      for (const p of m.peers) if (typeof p?.id === "string" && p.id !== st.station) bring(p.id, ws, m.workspace, kept);
+      if (!rigsOnly) for (const p of m.peers) if (typeof p?.id === "string" && p.id !== st.station) bring(p.id, ws, m.workspace, kept);
       // The workspace's rigs too (a station that only runs tasks): each pinned the lock as it joined, to know which stations may ask it, and
       // no station is in the lock's roster for it to ask.
       for (const r of cloud.rigs(m.workspace)) bring(r.id, ws, m.workspace, kept, null, true);
