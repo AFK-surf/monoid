@@ -151,29 +151,65 @@ test "R3 P1-2: PlaneInbox::stop returns within budget even when plane.input is c
   debug_assert(!inbox.input.send(PlaneMessage::Own("")), "input closed after stop")
 }
 
-test "R4 P1-1: PlaneInbox::stop does not block on a full shared ReplyQueue and still notifies non-full waiters" {
+test "R5 P1: ReplyQueue never drops replies past 128 and PlaneInbox::stop never blocks or drops on shared ReplyQueue" {
+  // (a) 129 consecutive list_to requests on a production-sized ReplyQueue::new(128) with deferred consumption:
+  // all 129 replies must be delivered with every token intact (0 dropped).
+  let p = wr_plane(wr_cloud(""))
+  let q129 = ReplyQueue::new(128)
+  for i in 1..<130 {
+    let tok = i.to_int64()
+    debug_assert(p.inbox.list_to(Some("w1"), "st-a", Reply::{ queue: q129, token: tok, wake: 0L }), "enqueue list_to")
+  }
+  while true {
+    match p.inbox.input.try_recv() {
+      Ok(Some(List(ws, name, reply))) => p.lookup(ws, name, reply, 1000L, WR_SECS)
+      _ => break
+    }
+  }
+  let seen : Map[Int64, Bool] = Map::new()
+  while true {
+    match q129.try_recv() {
+      Ok(Some(r)) => {
+        debug_assert(r.result.is_ok(), "list_to succeeded")
+        seen.set(r.token, true)
+      }
+      _ => break
+    }
+  }
+  debug_assert(seen.length() == 129, "all 129 replies delivered with 0 loss")
+  for i in 1..<130 {
+    debug_assert(seen.contains(i.to_int64()), "token " + i.to_string() + " present")
+  }
+
+  // (b) Shared ReplyQueue already holding 128+ unread items: PlaneInbox::stop(40L) returns < 200 ms,
+  // leaves the shared queue open, and delivers the "station mesh stopped" refusal without dropping.
   let inbox = PlaneInbox::new()
-  let full_q = ReplyQueue::new(128)
+  let shared_q = ReplyQueue::new(128)
   for i in 0..<128 {
-    debug_assert(full_q.try_send(PeerReply::{ token: i.to_int64(), result: Err("prior"), unreached: false }), "fill shared ReplyQueue")
+    debug_assert(shared_q.try_send(PeerReply::{ token: i.to_int64(), result: Err("prior"), unreached: false }), "preload shared ReplyQueue")
   }
   let ok_q = ReplyQueue::new(1)
-  let _ = inbox.ask_to(Some("w1"), "st-b", base_codec::json_obj([("method", base_codec::json_str("task.run"))]), None, Reply::{ queue: full_q, token: 500L, wake: 0L })
+  let _ = inbox.ask_to(Some("w1"), "st-b", base_codec::json_obj([("method", base_codec::json_str("task.run"))]), None, Reply::{ queue: shared_q, token: 500L, wake: 0L })
   let _ = inbox.roster_to(Some("w1"), Reply::{ queue: ok_q, token: 501L, wake: 0L })
   let t0 = clock_monotonic_us() / 1000L
   inbox.stop(40L)
   let elapsed = clock_monotonic_us() / 1000L - t0
-  debug_assert(elapsed < 200L, "PlaneInbox::stop must stay within budget with full shared ReplyQueue: " + elapsed.to_string() + " ms")
-  // Non-full waiter still received the stop refusal.
+  debug_assert(elapsed < 200L, "PlaneInbox::stop must stay within budget with 128+ unread items: " + elapsed.to_string() + " ms")
   match ok_q.try_recv() {
-    Ok(Some(r)) => debug_assert(r.token == 501L && r.result.is_err(), "non-full waiter notified")
+    Ok(Some(r)) => debug_assert(r.token == 501L && match r.result { Err(e) => e == "station mesh stopped"; _ => false }, "non-full waiter notified")
     _ => panic("non-full waiter must be notified")
   }
-  // Shared ReplyQueue was NOT closed and retains its 128 queued items.
   let mut kept = 0
+  let mut got_500 = false
   while true {
-    match full_q.try_recv() { Ok(Some(_)) => kept += 1; _ => break }
+    match shared_q.try_recv() {
+      Ok(Some(r)) => {
+        kept += 1
+        if r.token == 500L && match r.result { Err(e) => e == "station mesh stopped"; _ => false } { got_500 = true }
+      }
+      _ => break
+    }
   }
-  debug_assert(kept == 128, "shared ReplyQueue untouched")
-  debug_assert(full_q.try_send(PeerReply::{ token: 999L, result: Err("after"), unreached: false }), "shared ReplyQueue still open")
+  debug_assert(kept == 129 && got_500, "shared ReplyQueue kept all 128 prior items plus token 500 refusal")
+  debug_assert(shared_q.try_send(PeerReply::{ token: 999L, result: Err("after"), unreached: false }), "shared ReplyQueue still open")
 }

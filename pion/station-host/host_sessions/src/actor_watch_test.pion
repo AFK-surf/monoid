@@ -16,16 +16,24 @@ test "told to stop, an actor shares one 20 s total deadline from stop trigger ac
   debug_assert(stop_overdue(STEP_STOPPING, 20000L) is Some(_), "stopping at 20 s total from stop trigger")
 }
 
-test "sample_written checks non-empty regular file via lstat_raw" {
+test "sample_written and settle_sample_file preserve completed non-empty reports and unlink empty or failed ones" {
   let empty = "/tmp/stillfail-sample-empty-" + host_shim::pid().to_string() + ".txt"
   let full = "/tmp/stillfail-sample-full-" + host_shim::pid().to_string() + ".txt"
+  let failed = "/tmp/stillfail-sample-failed-" + host_shim::pid().to_string() + ".txt"
   debug_assert(station_sys::write_file_mode(empty, Bytes::new(0), 384, false), "create empty")
   debug_assert(station_sys::write_file_mode(full, "Call graph:\n".to_bytes(), 384, false), "create full")
+  debug_assert(station_sys::write_file_mode(failed, "partial".to_bytes(), 384, false), "create failed")
   debug_assert(!sample_written(empty), "empty sample file rejected")
   debug_assert(sample_written(full), "non-empty sample file accepted")
   debug_assert(!sample_written("/tmp/stillfail-sample-nonexistent-999999.txt"), "missing file rejected")
-  discard_sample_file(empty)
-  debug_assert(station_sys::lstat_raw(empty).is_none(), "R4 P2-2: end_sample cleanup unlinks cancelled empty sample file")
+  // R5 P2: completed exit-0 non-empty report is preserved on stop/end_sample.
+  debug_assert(settle_sample_file(full, true), "exit-0 non-empty report kept")
+  debug_assert(station_sys::lstat_raw(full).is_some(), "completed report still on disk")
+  // Empty file or non-zero exit is unlinked.
+  debug_assert(!settle_sample_file(empty, true), "exit-0 empty report discarded")
+  debug_assert(station_sys::lstat_raw(empty).is_none(), "empty report unlinked")
+  debug_assert(!settle_sample_file(failed, false), "non-zero exit report discarded")
+  debug_assert(station_sys::lstat_raw(failed).is_none(), "failed report unlinked")
   let _ = station_sys::unlink(full)
 }
 

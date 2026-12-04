@@ -342,7 +342,7 @@ fn serve_doors(w : World, data : String, dir : String, ver : String, mcp : Int, 
         for i in 0..<3 { if ready.recv() != Some(true) { ok = false } }
         if ok {
           if sessions.send(host_sessions::Request::Serving) { host_sessions::wake() }
-          match service_loop(w,data,dir,ver,mcp,api,control,signals,watch,token,boxes[1],reader,exporter,copies) {
+          match service_loop(w,data,dir,ver,mcp,api,control,signals,watch,token,boxes[1],reader,exporter,copies,shutdown_started=Some(shutdown_started)) {
             Err(e) => { io_eprintln(w, e); failed.store(1) }
             Ok(_) => ()
           }

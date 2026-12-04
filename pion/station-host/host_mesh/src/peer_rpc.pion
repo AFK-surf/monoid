@@ -50,59 +50,37 @@ pub struct PeerReply {
   pub unreached : Bool
 }
 
-// Bounded, strictly non-blocking queue for `PeerReply`s: `send` / `try_send` never blocks the plane or
-// `PlaneInbox::stop` when a consumer stalls and its shared queue fills.
+// Strictly non-blocking queue for `PeerReply`s backed by Pion's unbounded `Channel::new(0)`:
+// guarantees at the type level that callers never pass a blocking bounded `Channel::new(N)` (preventing
+// Plane <-> actor ABBA deadlocks and `PlaneInbox::stop` stalls) while never dropping terminal replies to
+// accepted outbound requests (naturally bounded by the host's own outbound requests; external peers enter
+// the strictly bounded `PeerQueue` instead).
 pub struct ReplyQueue {
   replies : Channel[PeerReply]
-  queued : AtomicInt
-  cap : Int
 }
 
-pub fn ReplyQueue::new(cap : Int) -> ReplyQueue {
-  let limit = if cap < 1 { 1 } else { cap }
-  ReplyQueue::{ replies: Channel::new(0), queued: AtomicInt::new(0), cap: limit }
+pub fn ReplyQueue::new(_cap : Int = 0) -> ReplyQueue {
+  ReplyQueue::{ replies: Channel::new(0) }
 }
 
 pub fn ReplyQueue::try_send(self : ReplyQueue, r : PeerReply) -> Bool {
-  if self.queued.fetch_add(1) >= self.cap {
-    let _ = self.queued.fetch_add(-1)
-    return false
-  }
-  if self.replies.send(move r) {
-    true
-  } else {
-    let _ = self.queued.fetch_add(-1)
-    false
-  }
+  self.replies.send(move r)
 }
 
 pub fn ReplyQueue::send(self : ReplyQueue, r : PeerReply) -> Bool {
-  self.try_send(move r)
+  self.replies.send(move r)
 }
 
 pub fn ReplyQueue::recv(self : ReplyQueue) -> Option[PeerReply] {
-  match self.replies.recv() {
-    Some(r) => { let _ = self.queued.fetch_add(-1); Some(r) }
-    None => None
-  }
+  self.replies.recv()
 }
 
 pub fn ReplyQueue::try_recv(self : ReplyQueue) -> Result[Option[PeerReply], Unit] {
-  let res = self.replies.try_recv()
-  match res {
-    Ok(Some(_)) => { let _ = self.queued.fetch_add(-1) }
-    _ => ()
-  }
-  res
+  self.replies.try_recv()
 }
 
 pub fn ReplyQueue::recv_timeout(self : ReplyQueue, ms : Int64) -> Result[Option[PeerReply], Unit] {
-  let res = self.replies.recv_timeout(ms)
-  match res {
-    Ok(Some(_)) => { let _ = self.queued.fetch_add(-1) }
-    _ => ()
-  }
-  res
+  self.replies.recv_timeout(ms)
 }
 
 pub fn ReplyQueue::close(self : ReplyQueue) -> Unit {

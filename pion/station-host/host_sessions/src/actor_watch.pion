@@ -138,13 +138,34 @@ fn discard_sample_file(file : String) -> Unit {
   let _ = station_sys::unlink(file)
 }
 
+// Preserves and chmods a non-empty sample file produced by an `Exited(0)` `sample` run;
+// otherwise unlinks the empty or failed file.
+fn settle_sample_file(file : String, ok : Bool) -> Bool {
+  if ok && sample_written(file) {
+    let _ = station_sys::chmod(file, 384)
+    true
+  } else {
+    discard_sample_file(file)
+    false
+  }
+}
+
 fn end_sample(w : World, sampling : Option[(proc::Child, String)]) -> Unit {
   match sampling {
-    Some((child, file)) => {
-      let _ = proc::child_kill_tree(w, child)
-      let _ = proc::child_wait(w, child)
-      proc::child_close(w, child)
-      discard_sample_file(file)
+    Some((child, file)) => match proc::child_try_wait(w, child) {
+      Ok(Some(st)) => {
+        proc::child_close(w, child)
+        let ok = match st { proc::ExitStatus::Exited(0) => true; _ => false }
+        if settle_sample_file(file, ok) {
+          io_eprintln(w, "sessions actor: every thread's stack in " + file)
+        }
+      }
+      _ => {
+        let _ = proc::child_kill_tree(w, child)
+        let _ = proc::child_wait(w, child)
+        proc::child_close(w, child)
+        discard_sample_file(file)
+      }
     }
     None => ()
   }
@@ -169,11 +190,8 @@ fn ActorWatch::run(self : ActorWatch, w : World, data : String, stop : host_runt
         Ok(Some(st)) => {
           proc::child_close(w, child)
           let ok = match st { proc::ExitStatus::Exited(0) => true; _ => false }
-          if ok && sample_written(file) {
-            let _ = station_sys::chmod(file, 384)
+          if settle_sample_file(file, ok) {
             io_eprintln(w, "sessions actor: every thread's stack in " + file)
-          } else {
-            let _ = station_sys::unlink(file)
           }
           sampling = None
         }
