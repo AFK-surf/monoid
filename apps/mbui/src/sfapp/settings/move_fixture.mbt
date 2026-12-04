@@ -35,6 +35,7 @@ pub let fixture_move_asked : Array[(String, Json)] = []
 /// As a run starts.
 fn move_fixture_reset() -> Unit {
   fx_station_beta.val = true
+  fx_station_terminals.val = true
   fx_move.offered = false
   fx_move.stage = ""
   fx_move.targets = true
@@ -102,6 +103,12 @@ fn fx_move_offer() -> Json {
 let fx_station_beta : Ref[Bool] = Ref(true)
 
 ///|
+/// Whether Willow advertises `terminal` in its overview's `features` (every station does since 2026-12-04; tests set
+/// false to simulate an older stable station from before graduation).
+// kept across runs: true as a run begins (move_fixture_reset)
+let fx_station_terminals : Ref[Bool] = Ref(true)
+
+///|
 /// A test's switch: Willow updated on the test channel (`beta`) or the stable one, whatever the app's own channel.
 pub fn fixture_station_channel(beta : Bool) -> Unit {
   fx_station_beta.val = beta
@@ -109,11 +116,17 @@ pub fn fixture_station_channel(beta : Bool) -> Unit {
 }
 
 ///|
-/// Its overview's `features` (station/src/features.ts): on the test channel its terminals; and moving, graduated, said
-/// for apps from before wherever it offers it (`GRADUATED_SAID`).
+/// A test's switch: whether Willow advertises `terminal` (false simulates an older stable station from before graduation).
+pub fn fixture_station_terminals(offered : Bool) -> Unit {
+  fx_station_terminals.val = offered
+  fx_changed()
+}
+
+///|
+/// Its overview's `features` (station/src/features.ts): terminals and moving, both graduated (`GRADUATED_SAID`).
 fn fx_station_features() -> Json {
   let out : Array[Json] = []
-  if fx_station_beta.val {
+  if fx_station_terminals.val {
     out.push(Json::string("terminal"))
   }
   if fx_move.offered {

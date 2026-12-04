@@ -315,8 +315,9 @@ fn apply_rig_grants_json_for_rig(
           if auth_keys.length() == 0 {
             return Err("cannot verify signed rig settings without verified personal lock chain")
           }
-          let (open, _seq) = verify_signed_rig_settings(s_entry, rebuilt.workspace, rebuilt.rig_id, rebuilt.owner, None, auth_keys)?
+          let (open, seq) = verify_signed_rig_settings(s_entry, rebuilt.workspace, rebuilt.rig_id, rebuilt.owner, None, auth_keys)?
           rebuilt.open = open
+          rebuilt.settings_seq = seq
         }
         None => ()
       }
@@ -450,7 +451,7 @@ fn handle_clear_rig_workspace(
   for tid in rig_tunnels.keys() {
     match rig_tunnels.get(tid) {
       Some(t) => {
-        if t.alive.load() == 0 {
+        if is_rig_tunnel_dead(t) {
           dead_ids.push(tid)
         } else if t.workspace == workspace {
           host_runtime::cancel(t.token)

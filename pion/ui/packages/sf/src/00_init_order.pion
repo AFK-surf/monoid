@@ -2,8 +2,8 @@
 // source: <package-init-order>
 // target: native
 // mbt2pion_commit: fec22e3e48e3077962e8613abb1db89de37c5acf
-// toolchain_lock: 99a367a2427a2007d9b02042fd01f0f4bc8a9658f3e4fcee4c2f20858ca8befa
-// source_commit: ea2f6be96149cfe5ddb109105dde9063c74d3e8e
+// toolchain_lock: 11b5cc63a05cfa8598f433beca8668d9be9e8e18b845811568c30c40ee447060
+// source_commit: f76cc3ed7f9c65321b85d57be777a3cfddb9205f
 // api_map_sha256: none
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
 // abi-sha256: a3b0d1c7da176bd4da7615337390371371666535e645af98dc4c8bbd5bc41fae
@@ -2919,13 +2919,13 @@ let tone_light : Double = 0.18
 // origin: palette_data.mbt:7:1:26:26
 let tone_dark : Double = 0.16
 
-// origin: panel_centred_node.mbt:380:1:35:35
+// origin: panel_centred_node.mbt:461:1:35:35
 let title_row_under : ui::Style = ui::css("pt=S0")
 
-// origin: panel_centred_node.mbt:395:1:24:24
+// origin: panel_centred_node.mbt:476:1:24:24
 let top_pad : Double = 12.0
 
-// origin: panel_centred_node.mbt:399:1:34:34
+// origin: panel_centred_node.mbt:480:1:34:34
 let top_share_body : ui::Style = ui::css("pt=S0")
 
 // origin: panel_list_node.mbt:10:1:32:32
@@ -2934,10 +2934,10 @@ let panel_list_fade : Double = 24.0
 // origin: panel_node.mbt:13:1:49:68
 let presented_popovers : mbt_compat::OrderedMap[Int, view::View] = mbt_compat::ordered_map_new()
 
-// origin: panel_node.mbt:504:1:55:55
+// origin: panel_node.mbt:514:1:55:55
 let floating_sheet_lent : view::Lent[FloatingSheet] = view::Lent::new()
 
-// origin: panel_node.mbt:519:5:44:44
+// origin: panel_node.mbt:529:5:44:44
 pub let floating_sheet_leave_ms : Double = 200.0
 
 // origin: panel_parts_node.mbt:38:1:43:43
@@ -5467,10 +5467,10 @@ pub let medium_from : Double = 600.0
 pub let large_from : Double = 840.0
 
 // origin: tokens.mbt:915:1:31:31
-let light_palette : Palette = { let __mbt_su_b_9707 = web_light; let __mbt_su_f_9708 : Int64 = 0xF5F3EFFFL; let __mbt_su_f_9709 : Int64 = 0xFFFFFFFFL; let __mbt_su_f_9710 : Int64 = 0xFFFFFFFFL; let __mbt_su_f_9711 : Int64 = 0x24272BFFL; let __mbt_su_f_9712 : Int64 = 0x535559FFL; let __mbt_su_f_9713 : Int64 = 0x535559FFL; let __mbt_su_f_9714 : Int64 = 0x322D2424L; let __mbt_su_f_9715 : Int64 = 0xCC5A34FFL; let __mbt_su_f_9716 : Int64 = 0x8F2B01FFL; let __mbt_su_f_9717 : Int64 = alpha(0x8F2B01FFL, tone_light); let __mbt_su_f_9718 : Int64 = 0x2F8F5BFFL; let __mbt_su_f_9719 : Int64 = 0x045B33FFL; let __mbt_su_f_9720 : Int64 = 0x991302FFL; let __mbt_su_f_9721 : Int64 = alpha(0x991302FFL, tone_light); let __mbt_su_f_9722 : Int64 = alpha(0x045B33FFL, tone_light); let __mbt_su_f_9723 : Int64 = 0x322D2413L; let __mbt_su_f_9724 : Int64 = 0x2B28221AL; let __mbt_su_f_9725 : Int64 = 0xFFFFFFFFL; let __mbt_su_f_9726 : Int64 = 0xE8E4DCFFL; let __mbt_su_f_9727 : Int64 = 0x24272B0FL; let __mbt_su_f_9728 : Int64 = 0xECE9E1FFL; let __mbt_su_f_9729 : Int64 = 0xE1DBD1FFL; Palette::{ ..__mbt_su_b_9707, bg: __mbt_su_f_9708, canvas: __mbt_su_f_9709, raised: __mbt_su_f_9710, text: __mbt_su_f_9711, muted: __mbt_su_f_9712, subtle: __mbt_su_f_9713, line: __mbt_su_f_9714, accent: __mbt_su_f_9715, accent_text: __mbt_su_f_9716, accent_bg: __mbt_su_f_9717, green: __mbt_su_f_9718, green_ink: __mbt_su_f_9719, red: __mbt_su_f_9720, red_bg: __mbt_su_f_9721, green_bg: __mbt_su_f_9722, neutral_bg: __mbt_su_f_9723, secondary_bg: __mbt_su_f_9724, card: __mbt_su_f_9725, chip: __mbt_su_f_9726, hover: __mbt_su_f_9727, sidebar: __mbt_su_f_9728, selected: __mbt_su_f_9729 } }
+let light_palette : Palette = { let __mbt_su_b_9699 = web_light; let __mbt_su_f_9700 : Int64 = 0xF5F3EFFFL; let __mbt_su_f_9701 : Int64 = 0xFFFFFFFFL; let __mbt_su_f_9702 : Int64 = 0xFFFFFFFFL; let __mbt_su_f_9703 : Int64 = 0x24272BFFL; let __mbt_su_f_9704 : Int64 = 0x535559FFL; let __mbt_su_f_9705 : Int64 = 0x535559FFL; let __mbt_su_f_9706 : Int64 = 0x322D2424L; let __mbt_su_f_9707 : Int64 = 0xCC5A34FFL; let __mbt_su_f_9708 : Int64 = 0x8F2B01FFL; let __mbt_su_f_9709 : Int64 = alpha(0x8F2B01FFL, tone_light); let __mbt_su_f_9710 : Int64 = 0x2F8F5BFFL; let __mbt_su_f_9711 : Int64 = 0x045B33FFL; let __mbt_su_f_9712 : Int64 = 0x991302FFL; let __mbt_su_f_9713 : Int64 = alpha(0x991302FFL, tone_light); let __mbt_su_f_9714 : Int64 = alpha(0x045B33FFL, tone_light); let __mbt_su_f_9715 : Int64 = 0x322D2413L; let __mbt_su_f_9716 : Int64 = 0x2B28221AL; let __mbt_su_f_9717 : Int64 = 0xFFFFFFFFL; let __mbt_su_f_9718 : Int64 = 0xE8E4DCFFL; let __mbt_su_f_9719 : Int64 = 0x24272B0FL; let __mbt_su_f_9720 : Int64 = 0xECE9E1FFL; let __mbt_su_f_9721 : Int64 = 0xE1DBD1FFL; Palette::{ ..__mbt_su_b_9699, bg: __mbt_su_f_9700, canvas: __mbt_su_f_9701, raised: __mbt_su_f_9702, text: __mbt_su_f_9703, muted: __mbt_su_f_9704, subtle: __mbt_su_f_9705, line: __mbt_su_f_9706, accent: __mbt_su_f_9707, accent_text: __mbt_su_f_9708, accent_bg: __mbt_su_f_9709, green: __mbt_su_f_9710, green_ink: __mbt_su_f_9711, red: __mbt_su_f_9712, red_bg: __mbt_su_f_9713, green_bg: __mbt_su_f_9714, neutral_bg: __mbt_su_f_9715, secondary_bg: __mbt_su_f_9716, card: __mbt_su_f_9717, chip: __mbt_su_f_9718, hover: __mbt_su_f_9719, sidebar: __mbt_su_f_9720, selected: __mbt_su_f_9721 } }
 
 // origin: tokens.mbt:949:1:30:30
-let dark_palette : Palette = { let __mbt_su_b_9730 = web_dark; let __mbt_su_f_9731 : Int64 = 0x1B1C1FFFL; let __mbt_su_f_9732 : Int64 = 0x26272BFFL; let __mbt_su_f_9733 : Int64 = 0x2A2C31FFL; let __mbt_su_f_9734 : Int64 = 0xECECEDFFL; let __mbt_su_f_9735 : Int64 = 0xB8BBC1FFL; let __mbt_su_f_9736 : Int64 = 0xB8BBC1FFL; let __mbt_su_f_9737 : Int64 = 0xECECED1FL; let __mbt_su_f_9738 : Int64 = 0xE8734FFFL; let __mbt_su_f_9739 : Int64 = 0xF6A383FFL; let __mbt_su_f_9740 : Int64 = alpha(0xF6A383FFL, tone_dark); let __mbt_su_f_9741 : Int64 = 0x5CC08AFFL; let __mbt_su_f_9742 : Int64 = 0x66CA93FFL; let __mbt_su_f_9743 : Int64 = 0xEEAA44FFL; let __mbt_su_f_9744 : Int64 = 0xFE9D8CFFL; let __mbt_su_f_9745 : Int64 = alpha(0xFE9D8CFFL, tone_dark); let __mbt_su_f_9746 : Int64 = alpha(0x66CA93FFL, tone_dark); let __mbt_su_f_9747 : Int64 = alpha(0x8EB8FEFFL, tone_dark); let __mbt_su_f_9748 : Int64 = alpha(0xEEAA44FFL, tone_dark); let __mbt_su_f_9749 : Int64 = 0xECECED1BL; let __mbt_su_f_9750 : Int64 = 0xF2F3F51BL; let __mbt_su_f_9751 : Int64 = 0x44464BFFL; let __mbt_su_f_9752 : Int64 = 0x26272BFFL; let __mbt_su_f_9753 : Int64 = 0x313237FFL; let __mbt_su_f_9754 : Int64 = 0x151517FFL; let __mbt_su_f_9755 : Int64 = 0xECECED14L; Palette::{ ..__mbt_su_b_9730, bg: __mbt_su_f_9731, canvas: __mbt_su_f_9732, raised: __mbt_su_f_9733, text: __mbt_su_f_9734, muted: __mbt_su_f_9735, subtle: __mbt_su_f_9736, line: __mbt_su_f_9737, accent: __mbt_su_f_9738, accent_text: __mbt_su_f_9739, accent_bg: __mbt_su_f_9740, green: __mbt_su_f_9741, green_ink: __mbt_su_f_9742, warn_ink: __mbt_su_f_9743, red: __mbt_su_f_9744, red_bg: __mbt_su_f_9745, green_bg: __mbt_su_f_9746, blue_bg: __mbt_su_f_9747, amber_bg: __mbt_su_f_9748, neutral_bg: __mbt_su_f_9749, secondary_bg: __mbt_su_f_9750, line_strong: __mbt_su_f_9751, card: __mbt_su_f_9752, chip: __mbt_su_f_9753, sidebar: __mbt_su_f_9754, hover: __mbt_su_f_9755 } }
+let dark_palette : Palette = { let __mbt_su_b_9722 = web_dark; let __mbt_su_f_9723 : Int64 = 0x1B1C1FFFL; let __mbt_su_f_9724 : Int64 = 0x26272BFFL; let __mbt_su_f_9725 : Int64 = 0x2A2C31FFL; let __mbt_su_f_9726 : Int64 = 0xECECEDFFL; let __mbt_su_f_9727 : Int64 = 0xB8BBC1FFL; let __mbt_su_f_9728 : Int64 = 0xB8BBC1FFL; let __mbt_su_f_9729 : Int64 = 0xECECED1FL; let __mbt_su_f_9730 : Int64 = 0xE8734FFFL; let __mbt_su_f_9731 : Int64 = 0xF6A383FFL; let __mbt_su_f_9732 : Int64 = alpha(0xF6A383FFL, tone_dark); let __mbt_su_f_9733 : Int64 = 0x5CC08AFFL; let __mbt_su_f_9734 : Int64 = 0x66CA93FFL; let __mbt_su_f_9735 : Int64 = 0xEEAA44FFL; let __mbt_su_f_9736 : Int64 = 0xFE9D8CFFL; let __mbt_su_f_9737 : Int64 = alpha(0xFE9D8CFFL, tone_dark); let __mbt_su_f_9738 : Int64 = alpha(0x66CA93FFL, tone_dark); let __mbt_su_f_9739 : Int64 = alpha(0x8EB8FEFFL, tone_dark); let __mbt_su_f_9740 : Int64 = alpha(0xEEAA44FFL, tone_dark); let __mbt_su_f_9741 : Int64 = 0xECECED1BL; let __mbt_su_f_9742 : Int64 = 0xF2F3F51BL; let __mbt_su_f_9743 : Int64 = 0x44464BFFL; let __mbt_su_f_9744 : Int64 = 0x26272BFFL; let __mbt_su_f_9745 : Int64 = 0x313237FFL; let __mbt_su_f_9746 : Int64 = 0x151517FFL; let __mbt_su_f_9747 : Int64 = 0xECECED14L; Palette::{ ..__mbt_su_b_9722, bg: __mbt_su_f_9723, canvas: __mbt_su_f_9724, raised: __mbt_su_f_9725, text: __mbt_su_f_9726, muted: __mbt_su_f_9727, subtle: __mbt_su_f_9728, line: __mbt_su_f_9729, accent: __mbt_su_f_9730, accent_text: __mbt_su_f_9731, accent_bg: __mbt_su_f_9732, green: __mbt_su_f_9733, green_ink: __mbt_su_f_9734, warn_ink: __mbt_su_f_9735, red: __mbt_su_f_9736, red_bg: __mbt_su_f_9737, green_bg: __mbt_su_f_9738, blue_bg: __mbt_su_f_9739, amber_bg: __mbt_su_f_9740, neutral_bg: __mbt_su_f_9741, secondary_bg: __mbt_su_f_9742, line_strong: __mbt_su_f_9743, card: __mbt_su_f_9744, chip: __mbt_su_f_9745, sidebar: __mbt_su_f_9746, hover: __mbt_su_f_9747 } }
 
 // origin: tokens.mbt:1008:1:33:33
 let narrow_control_h : Double = 44.0
@@ -7013,11 +7013,11 @@ let chip_box_small : ui::Style = chip_box.then(ui::style(h=.Fixed(fill_chip_smal
 // origin: tokens.mbt:880:5:27:27
 pub let r_menu : Double = paint::concentric_out(row_corner, panel_pad)
 
-// origin: panel_node.mbt:419:1:30:30
-// origin-probes: mbt_div_probe=419:54
+// origin: panel_node.mbt:429:1:30:30
+// origin-probes: mbt_div_probe=429:54
 let panel_step_up : Double = r_menu - step_back_side / 2.0 - panel_pad - ui::Space::S1_5.px()
 
-// origin: panel_node.mbt:415:1:35:35
+// origin: panel_node.mbt:425:1:35:35
 let panel_step_line : ui::Style = ui::css("row w=Full align=AFirstLine gap=S1").then(ui::style(mt=room(panel_step_up)))
 
 // origin: panel_row_in_node.mbt:29:1:43:43

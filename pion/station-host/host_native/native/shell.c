@@ -64,8 +64,9 @@ void upkeep_search_close(void) {
 // station_cloud's files are read and removed strictly: only a file that is not there is none. Any other failure (no
 // permission, a directory, a path through a file, I/O) is told, never taken for a file that is absent.
 
-// The longest a Pion String (an Int) can hold: whatever write_private_text wrote reads back whole.
-#define HOST_READ_MOST ((size_t)INT32_MAX)
+// The longest a Pion String (an Int) can hold: leave room for NUL / allocator alignment so whatever
+// write_private_text wrote reads back whole without overflowing 32-bit length arithmetic.
+#define HOST_READ_MOST ((size_t)INT32_MAX - 16)
 
 // The whole of a regular file of at most HOST_READ_MOST bytes (malloc'd, its size in *len), or NULL with *len 0 when
 // it is not there and -1 else. O_NONBLOCK keeps a FIFO from holding the open; fstat then refuses it.

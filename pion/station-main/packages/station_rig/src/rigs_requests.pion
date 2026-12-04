@@ -117,6 +117,28 @@ pub fn RigRequests::get(self : RigRequests, id : String) -> Option[RigRequest] {
   self.records.get(id)
 }
 
+///| Hydrate a persisted `RigRequest` from SQLite on station startup without re-posting cards or notifying.
+pub fn RigRequests::restore(self : RigRequests, r : RigRequest) -> Unit {
+  self.records.set(r.id, r)
+}
+
+///| All live pending or granted requests of workspace `ws` for `rig` (`requests.ofRig(ws, rig)`).
+pub fn RigRequests::of_rig(self : RigRequests, ws : String, rig : String) -> Array[RigRequest] {
+  let out : Array[RigRequest] = []
+  let vals = self.records.values()
+  for i in 0..<vals.length() {
+    let r = vals[i]
+    let open = match r.status {
+      RequestStatus::Pending | RequestStatus::Granted => true
+      _ => false
+    }
+    if r.ws == ws && r.rig == rig && open && self.live(r) {
+      out.push(r)
+    }
+  }
+  out
+}
+
 fn RigRequests::by_session(self : RigRequests, session : String) -> Array[RigRequest] {
   let out : Array[RigRequest] = []
   let vals = self.records.values()
@@ -534,6 +556,34 @@ fn RigRequests::end_req(
     (self.deps.release_remote)(r, revoke)
   }
   self.settle(r, if was_pending { RequestStatus::Denied } else { RequestStatus::Ended }, notify)
+}
+
+///| The rig reported this grant ended (idle/fixed expiry, revoked, or no longer listed in `rig.describe`).
+pub fn RigRequests::ended_there(self : RigRequests, id : String, why : String) -> Unit {
+  match self.get(id) {
+    Some(r) if r.status is RequestStatus::Granted => {
+      let reason_key = if why != "" { why } else { "over" }
+      self.end_req(r, rig_ended(reason_key), false, true, None)
+    }
+    _ => ()
+  }
+}
+
+///| The rig reported this grant is still held until `until` (unix seconds): sync local `r.until`.
+pub fn RigRequests::held_there(self : RigRequests, id : String, until : Int64) -> Unit {
+  match self.get(id) {
+    Some(r) if r.status is RequestStatus::Granted => {
+      let changed = match r.until {
+        Some(u) => u != until
+        None => true
+      }
+      if changed {
+        r.until = Some(until)
+        (self.deps.told)(r)
+      }
+    }
+    _ => ()
+  }
 }
 
 fn RigRequests::settle(self : RigRequests, r : RigRequest, status : RequestStatus, notify : Bool) -> Unit {

@@ -48,6 +48,12 @@ fn ClientCore::bind_admitted_epoch_getter(
   ev.set_serving_link_getter(serving_link_getter)
 }
 
+/// `transport` saying this core's build both ways, as every station attached here says it (`station_build.pion`):
+/// for a transport set in place without `attach_station_transport` (`core_runtime`'s loopback station).
+pub fn ClientCore::with_own_build(self : ClientCore, transport : StationTransport) -> StationTransport {
+  transport.with_build(self.build_said)
+}
+
 /// Attach a station-specific `StationTransport` to `local_outbox`, `StationEvents`, and `SyncScheduler`,
 /// binding extra stations to their own workspace (explicit `workspace` -> `MembershipAuthority` ->
 /// `self.workspace`), persisting canonical station bindings, enforcing the unified read gate, restarting
@@ -111,6 +117,8 @@ pub fn ClientCore::attach_station_transport(
           ev.stop()
           ev.reset_state()
           sy.bump_epoch()
+          // (another made in its place below)
+          ev.dispose()
         }
       }
       _ => ()
@@ -590,6 +598,7 @@ pub fn ClientCore::detach_station_transport(self : ClientCore, station : String)
       Some(ev) => {
         ev.stop()
         ev.reset_state()
+        ev.dispose()
         self.extra_events.remove(station)
       }
       None => ()
@@ -623,6 +632,7 @@ pub fn ClientCore::unregister_station_transport(self : ClientCore, station : Str
 /// Start live SSE `/events` consumption on the default station and all attached extra stations (never polls).
 pub fn ClientCore::start(self : ClientCore) -> Unit {
   self.live = true
+  self.arm_jobs_prune()
   self.events.start(self.rt)
   let ks = self.extra_events.keys()
   for i in 0..<ks.length() {
@@ -636,6 +646,8 @@ pub fn ClientCore::start(self : ClientCore) -> Unit {
 /// Stop live SSE `/events` consumption across all stations and mark outbox offline.
 pub fn ClientCore::stop(self : ClientCore) -> Unit {
   self.live = false
+  // (the jobs' count lets go of its way back to this core: `start` arms it again)
+  self.jobs_kept.count.on_full = fn() -> Unit { () }
   // (what the password manager unlocked wiped as the session stops)
   self.passwords_let_go()
   self.local_outbox.set_online(false)

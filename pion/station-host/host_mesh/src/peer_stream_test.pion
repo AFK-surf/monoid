@@ -177,6 +177,7 @@ fn stream_test_plane(root : String, peer_id : String, admitted : Bool, budget : 
     sinks: [],
     spool_budget: budget.unwrap_or(SpoolBudget::new()),
     data: spool_root(root),
+    rig_ips: Map::new(),
   }
   Plane::{
     net: net,

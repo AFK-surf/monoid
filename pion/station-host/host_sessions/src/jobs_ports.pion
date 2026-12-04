@@ -116,7 +116,17 @@ fn Remoting::persist(self : Remoting, j : station_jobs::JobRecord) -> Unit { (se
 fn Remoting::jobs_store(self : Remoting, op : String, args : Array[base_codec::Json], reply : (Result[base_codec::Json,station_sessions_host::RpcError]) -> Unit) -> Unit {
   match op {
     "now" => reply(Ok(base_codec::json_int64(remote_now())))
-    "getJob" => reply(Ok(match self.jobs.get(arg_str(args,0)) { Some(j) => self.job_row_for(j); None => base_codec::json_null() }))
+    "getJob" => {
+      let id = arg_str(args,0)
+      let row = match self.jobs.get(id) {
+        Some(j) => self.job_row_for(j)
+        None => match station_store::get_job(self.db, id) {
+          Ok(Some(sr)) => self.job_row_for(stored_job(sr))
+          _ => base_codec::json_null()
+        }
+      }
+      reply(Ok(row))
+    }
     "jobsUp" => reply(Ok(self.jobs_up()))
     "jobEnded" => {
       match self.jobs.get(arg_str(args,0)) {

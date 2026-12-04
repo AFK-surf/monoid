@@ -122,6 +122,22 @@ test("an options card is Comma's question card, the recommended one marked; a te
   });
   assert.equal(questionOf({ type: "options", options: [{ label: "好" }] }, "x"), null);
   assert.equal(questionOf({ type: "text" }, "x"), null);
+  // Comma shows the prompt as one plain line under the message itself: the message's question, not the message again.
+  const two = { type: "options", options: [{ label: "开" }, { label: "不开" }] };
+  const promptOf = (message: string) => questionOf(two, message)?.prompt;
+  const message = [
+    "## 改好了",
+    "- **To decide** 卡片改好了，见 `surface.ts`：",
+    "```ts",
+    "const ok = true?",
+    "```",
+    "测试都通过了。要我直接开 PR 吗？",
+  ].join("\n");
+  assert.equal(promptOf(message), "要我直接开 PR 吗？");
+  assert.equal(promptOf("Done on still.fail v1.2. Should I open the PR?"), "Should I open the PR?");
+  assert.equal(promptOf("> 1. **真的**要删吗？？"), "真的要删吗？？");
+  assert.equal(promptOf("- **To decide** 卡片改好了\n\n其余见上。"), "To decide 卡片改好了");
+  assert.equal(promptOf("```\nonly code\n```"), "开 / 不开");
 });
 
 test("a Comma Task is a thread its agent works in: invited, its Messages heard from the people who said them, what the agent says and asks written into it, where the turn stands, the Task left", async () => {

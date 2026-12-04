@@ -224,43 +224,73 @@ fn station_upload_k(
       })
     })
   }
-  let part_from : Array[(Int) -> Unit] = []
-  part_from.push(fn(have : Int) -> Unit {
-    let end = if have + views::UPLOAD_PART < size { have + views::UPLOAD_PART } else { size }
-    let part = bytes.slice(have, end)
-    let path = "/uploads/parts?id=" + key + "&name=" + encode_uri_component(name) + "&size=" + size.to_string() + "&offset=" + have.to_string()
-    let _ = rt.fork_quiet_named(label, fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
-      (transport.request_k)("POST", path, headers, part, fn(ex : effect::Exit[HttpReply]) -> Unit {
-        fk(effect::Exit::Succeeded(()))
-        match ex {
-          effect::Exit::Succeeded(r) => if r.status == 404 || r.status == 405 {
-            whole()
-            return
-          }
-          _ => ()
+  upload_part_from(UploadParts::{ rt, transport, label, key, name, bytes, headers, went, k, answer, whole }, 0)
+}
+
+/// What `station_upload_k` carries from one part to the next.
+struct UploadParts {
+  rt : effect::Runtime
+  transport : StationTransport
+  label : String
+  key : String
+  name : String
+  bytes : Bytes
+  headers : Array[(String, String)]
+  went : (Int) -> Unit
+  k : (UploadOut) -> Unit
+  answer : (effect::Exit[HttpReply], (HttpReply) -> Unit) -> Unit
+  /// A station from before parts: the file whole.
+  whole : () -> Unit
+}
+
+/// The part from `have` sent up, then the next from what the station says it has, a call of its own each (never a
+/// closure kept where it reads itself back, which would keep the file's bytes for good).
+fn upload_part_from(u : UploadParts, have : Int) -> Unit {
+  let rt = u.rt
+  let transport = u.transport
+  let label = u.label
+  let key = u.key
+  let name = u.name
+  let bytes = u.bytes
+  let headers = u.headers
+  let went = u.went
+  let k = u.k
+  let answer = u.answer
+  let whole = u.whole
+  let size = bytes.length()
+  let end = if have + views::UPLOAD_PART < size { have + views::UPLOAD_PART } else { size }
+  let part = bytes.slice(have, end)
+  let path = "/uploads/parts?id=" + key + "&name=" + encode_uri_component(name) + "&size=" + size.to_string() + "&offset=" + have.to_string()
+  let _ = rt.fork_quiet_named(label, fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
+    (transport.request_k)("POST", path, headers, part, fn(ex : effect::Exit[HttpReply]) -> Unit {
+      fk(effect::Exit::Succeeded(()))
+      match ex {
+        effect::Exit::Succeeded(r) => if r.status == 404 || r.status == 405 {
+          whole()
+          return
         }
-        answer(ex, fn(r : HttpReply) -> Unit {
-          let told = match base_codec::json_parse(bytes_to_str(r.body)) {
-            base_codec::JsonParseResult::Ok(j) => j
-            base_codec::JsonParseResult::Err(_) => base_codec::json_obj([])
+        _ => ()
+      }
+      answer(ex, fn(r : HttpReply) -> Unit {
+        let told = match base_codec::json_parse(bytes_to_str(r.body)) {
+          base_codec::JsonParseResult::Ok(j) => j
+          base_codec::JsonParseResult::Err(_) => base_codec::json_obj([])
+        }
+        match views::upload_step(told, have, part.length(), size) {
+          views::UploadStep::Saved(file) => {
+            went(size)
+            k(UploadOut::Up(file))
           }
-          match views::upload_step(told, have, part.length(), size) {
-            views::UploadStep::Saved(file) => {
-              went(size)
-              k(UploadOut::Up(file))
-            }
-            views::UploadStep::Have(now) => {
-              went(now)
-              (part_from[0])(now)
-            }
-            // (nothing more taken: it does not go up, said as a failure to send it again later)
-            views::UploadStep::Stuck => k(UploadOut::Failed(0, Bytes::new(0)))
+          views::UploadStep::Have(now) => {
+            went(now)
+            upload_part_from(u, now)
           }
-        })
+          // (nothing more taken: it does not go up, said as a failure to send it again later)
+          views::UploadStep::Stuck => k(UploadOut::Failed(0, Bytes::new(0)))
+        }
       })
     })
   })
-  (part_from[0])(0)
 }
 
 /// The files of entry `msg` still going up (`uploads`, but its words' own file, `inlineUpload`, which goes first): by

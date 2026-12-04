@@ -187,10 +187,16 @@ function scanPionRouting(repoRoot) {
     }
   }
 
+  // Topics `core_runtime` answers itself for real (`topics.pion` `evaluate_runtime_topic`: `chats`, `chat`,
+  // `stations` with the runtime's own host, `loginSessions`), apart from the static stubs of `handle_runtime_subscribe`.
+  const runtimeTopicsPath = path.join(repoRoot, "pion/client-core/packages/core_runtime/src/topics.pion");
+  const runtimeTopicsSrc = fs.existsSync(runtimeTopicsPath) ? fs.readFileSync(runtimeTopicsPath, "utf8") : "";
+  const runtimeRealTopics = extractTopicDispatchNames(extractPionFnBody(runtimeTopicsSrc, /fn\s+evaluate_runtime_topic\b/));
+
   const runtimeSubBody = extractPionFnBody(coreRuntimeSrc, /fn\s+handle_runtime_subscribe\b/);
   const runtimeStaticStubTopics = extractStringComparisons(runtimeSubBody, "tname");
 
-  const implementedTopics = new Set([...clientCoreTopics, ...routerTopics]);
+  const implementedTopics = new Set([...clientCoreTopics, ...routerTopics, ...runtimeRealTopics]);
   const liveRealTopics = new Set([...implementedTopics].filter((t) => !runtimeStaticStubTopics.has(t)));
   const shadowedTopics = new Set([...implementedTopics].filter((t) => runtimeStaticStubTopics.has(t)));
 

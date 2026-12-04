@@ -897,6 +897,9 @@ pub fn ClientCore::transcript_topic_shown(self : ClientCore, topic : protocol::T
 /// A topic no longer shown: the streams ask for the live events of the sessions still shown; its first item shown and
 /// its page before let go of (`topics.ts` `stop`).
 pub fn ClientCore::transcript_topic_hidden(self : ClientCore, topic : protocol::Topic) -> Unit {
+  // (and a chat list's window, the one let go both the core's own subscriptions and a runtime's reach: `views.ts`
+  // `stop`)
+  self.chats_window_let_go(topic)
   if topic.name == "chat" {
     self.chat_reads_hidden(topic)
   }

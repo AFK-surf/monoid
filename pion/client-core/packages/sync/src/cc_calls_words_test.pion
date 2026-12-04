@@ -216,7 +216,7 @@ test "4H-18 push.unregister: the registration kept let go, then said gone to the
   core.set_asks_host(ww_host(kept))
   let asked : Array[String] = []
   let held : Array[(Result[base_codec::Json, protocol::CoreError]) -> Unit] = []
-  core.set_cloud_op_executor(fn(sub : String, m : String, p : String, b : Option[base_codec::Json], _may : () -> Bool, k : (Result[base_codec::Json, protocol::CoreError]) -> Unit) -> Unit {
+  core.set_cloud_op_executor(fn(sub : String, m : String, p : String, b : Option[base_codec::Json], _after : Bool, _may : () -> Bool, k : (Result[base_codec::Json, protocol::CoreError]) -> Unit) -> Unit {
     asked.push(sub + " " + m + " " + p + " " + match b { Some(j) => base_codec::json_stringify(j); None => "" })
     held.push(k)
   })

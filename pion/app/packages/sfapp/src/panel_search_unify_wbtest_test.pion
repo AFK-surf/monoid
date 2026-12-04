@@ -2,11 +2,11 @@
 // source: panel_search_unify_wbtest.mbt
 // target: native
 // mbt2pion_commit: fec22e3e48e3077962e8613abb1db89de37c5acf
-// toolchain_lock: 99a367a2427a2007d9b02042fd01f0f4bc8a9658f3e4fcee4c2f20858ca8befa
-// source_commit: ea2f6be96149cfe5ddb109105dde9063c74d3e8e
+// toolchain_lock: 11b5cc63a05cfa8598f433beca8668d9be9e8e18b845811568c30c40ee447060
+// source_commit: f76cc3ed7f9c65321b85d57be777a3cfddb9205f
 // api_map_sha256: 5353ca3b09bc2d76765310b5aa04e253d1d8a1c44dfc9e7dcc0cf6f2b2b5599c
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
-// abi-sha256: 4c5ba787bcce12611adef46772d51d6929c2105ac2fcfd53327e37deb1a323ff
+// abi-sha256: 6d34ca399f01d23a1a0d5d06d7eaeafc3b117be7f0d9dc6141d0019a94467bd8
 
 import "mbt_compat"
 import "settings"
@@ -31,7 +31,7 @@ fn panel_search_clear_label() -> String {
 /// Wraps `base` so the `"prefs"` topic reflects `lang` when non-empty (matching `pick_node_wbtest.mbt`), allowing live
 /// language switching while a panel stays open.
 fn panel_search_lang_src(base : sfbase::Source, lang : signals::Signal[String]) -> sfbase::Source {
-  { let __mbt_su_b_20469 : sfbase::Source = base; sfbase::Source::{ topic_read: fn(name, params) {
+  { let __mbt_su_b_20497 : sfbase::Source = base; sfbase::Source::{ topic_read: fn(name, params) {
     let got = base.topic(name, params).get().snapshot()
     if name != "prefs" || lang.get() == "" {
       return got
@@ -41,8 +41,8 @@ fn panel_search_lang_src(base : sfbase::Source, lang : signals::Signal[String]) 
       _ => mbt_compat::ordered_map_new()
     }
     o.set("lang", mbt_compat::MbtJson::String(lang.get()))
-    { let __mbt_su_b_20470 : sfbase::Topic = got; sfbase::Topic::{ value: Some(mbt_compat::MbtJson::Object(o)), error: __mbt_su_b_20470.error, version: __mbt_su_b_20470.version } }
-  }, topic_key: __mbt_su_b_20469.topic_key, topic_keyed: __mbt_su_b_20469.topic_keyed, topic_scope: __mbt_su_b_20469.topic_scope, topic_alive: __mbt_su_b_20469.topic_alive, topic_lease_own: __mbt_su_b_20469.topic_lease_own, waits: __mbt_su_b_20469.waits, generation: __mbt_su_b_20469.generation, call: __mbt_su_b_20469.call, call_bytes: __mbt_su_b_20469.call_bytes, read_bytes: __mbt_su_b_20469.read_bytes, read_going: __mbt_su_b_20469.read_going, stream: __mbt_su_b_20469.stream, cancel: __mbt_su_b_20469.cancel, sign_in: __mbt_su_b_20469.sign_in, signing_in: __mbt_su_b_20469.signing_in, sign_in_step: __mbt_su_b_20469.sign_in_step, picture: __mbt_su_b_20469.picture, picture_waits: __mbt_su_b_20469.picture_waits, fatal: __mbt_su_b_20469.fatal, file: __mbt_su_b_20469.file, poster: __mbt_su_b_20469.poster, draft_picture: __mbt_su_b_20469.draft_picture, images: __mbt_su_b_20469.images, now: __mbt_su_b_20469.now, leave: __mbt_su_b_20469.leave, release: __mbt_su_b_20469.release, refresh: __mbt_su_b_20469.refresh, read_only: __mbt_su_b_20469.read_only, reads_ahead: __mbt_su_b_20469.reads_ahead, asks_devices: __mbt_su_b_20469.asks_devices, asks_outline: __mbt_su_b_20469.asks_outline, switches_ahead: __mbt_su_b_20469.switches_ahead, asks_station_updates: __mbt_su_b_20469.asks_station_updates, asks_station_move: __mbt_su_b_20469.asks_station_move, asks_station_workspaces: __mbt_su_b_20469.asks_station_workspaces, asks_terminals: __mbt_su_b_20469.asks_terminals, asks_agent_rates: __mbt_su_b_20469.asks_agent_rates, swr_views: __mbt_su_b_20469.swr_views, gates_opens: __mbt_su_b_20469.gates_opens } }
+    { let __mbt_su_b_20498 : sfbase::Topic = got; sfbase::Topic::{ value: Some(mbt_compat::MbtJson::Object(o)), error: __mbt_su_b_20498.error, version: __mbt_su_b_20498.version } }
+  }, topic_key: __mbt_su_b_20497.topic_key, topic_keyed: __mbt_su_b_20497.topic_keyed, topic_scope: __mbt_su_b_20497.topic_scope, topic_alive: __mbt_su_b_20497.topic_alive, topic_lease_own: __mbt_su_b_20497.topic_lease_own, waits: __mbt_su_b_20497.waits, generation: __mbt_su_b_20497.generation, call: __mbt_su_b_20497.call, call_bytes: __mbt_su_b_20497.call_bytes, read_bytes: __mbt_su_b_20497.read_bytes, read_going: __mbt_su_b_20497.read_going, stream: __mbt_su_b_20497.stream, cancel: __mbt_su_b_20497.cancel, sign_in: __mbt_su_b_20497.sign_in, signing_in: __mbt_su_b_20497.signing_in, sign_in_step: __mbt_su_b_20497.sign_in_step, picture: __mbt_su_b_20497.picture, picture_waits: __mbt_su_b_20497.picture_waits, fatal: __mbt_su_b_20497.fatal, file: __mbt_su_b_20497.file, poster: __mbt_su_b_20497.poster, draft_picture: __mbt_su_b_20497.draft_picture, images: __mbt_su_b_20497.images, now: __mbt_su_b_20497.now, leave: __mbt_su_b_20497.leave, release: __mbt_su_b_20497.release, refresh: __mbt_su_b_20497.refresh, read_only: __mbt_su_b_20497.read_only, reads_ahead: __mbt_su_b_20497.reads_ahead, asks_devices: __mbt_su_b_20497.asks_devices, asks_outline: __mbt_su_b_20497.asks_outline, switches_ahead: __mbt_su_b_20497.switches_ahead, asks_station_updates: __mbt_su_b_20497.asks_station_updates, asks_station_move: __mbt_su_b_20497.asks_station_move, asks_station_workspaces: __mbt_su_b_20497.asks_station_workspaces, asks_terminals: __mbt_su_b_20497.asks_terminals, asks_agent_rates: __mbt_su_b_20497.asks_agent_rates, swr_views: __mbt_su_b_20497.swr_views, gates_opens: __mbt_su_b_20497.gates_opens } }
 }
 
 ///|
@@ -67,29 +67,29 @@ test "presets panel search: live language switch, Escape clear-then-close, and t
   new_run()
   let lang = signals::signal("")
   let t = (match preset_mode("newchat-preset-many", wide=true, src=panel_search_lang_src(sffixture::fixture("newchat-preset-many"), lang)) { Ok(__mbt_ok_133) => __mbt_ok_133, Err(__mbt_err_134) => panic((__mbt_err_134).to_string()) })
-  { let __mbt_aa_20471 = t.query(.TextField, label="搜预设") is Some(_); let __mbt_aa_20472 : String = t.semantics_dump(); if !(__mbt_aa_20471) { panic("assertion failed at panel_search_unify_wbtest.mbt:54: " + __mbt_aa_20472) } }
+  { let __mbt_aa_20499 = t.query(.TextField, label="搜预设") is Some(_); let __mbt_aa_20500 : String = t.semantics_dump(); if !(__mbt_aa_20499) { panic("assertion failed at panel_search_unify_wbtest.mbt:54: " + __mbt_aa_20500) } }
   lang.set("en")
   t.stepped()
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_20473 = t.query(.TextField, label="Search presets") is Some(_); let __mbt_aa_20474 : String = t.semantics_dump(); if !(__mbt_aa_20473) { panic("assertion failed at panel_search_unify_wbtest.mbt:58: " + __mbt_aa_20474) } }
+  { let __mbt_aa_20501 = t.query(.TextField, label="Search presets") is Some(_); let __mbt_aa_20502 : String = t.semantics_dump(); if !(__mbt_aa_20501) { panic("assertion failed at panel_search_unify_wbtest.mbt:58: " + __mbt_aa_20502) } }
   lang.set("")
   sf::set_language(Option::None)
   t.stepped()
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_20475 = t.query(.TextField, label="搜预设") is Some(_); if !(__mbt_aa_20475) { panic("assertion failed at panel_search_unify_wbtest.mbt:63: expected true") } }
+  { let __mbt_aa_20503 = t.query(.TextField, label="搜预设") is Some(_); if !(__mbt_aa_20503) { panic("assertion failed at panel_search_unify_wbtest.mbt:63: expected true") } }
   t.click(.TextField, label="搜预设")
   t.type_text("still")
   t.draw()
-  { let __mbt_aa_20476 = t.get(.TextField, label="搜预设").value; let __mbt_aa_20477 = "still"; if !(__mbt_aa_20476 == __mbt_aa_20477) { panic("assert_eq failed at panel_search_unify_wbtest.mbt:67") } }
+  { let __mbt_aa_20504 = t.get(.TextField, label="搜预设").value; let __mbt_aa_20505 = "still"; if !(__mbt_aa_20504 == __mbt_aa_20505) { panic("assert_eq failed at panel_search_unify_wbtest.mbt:67") } }
   // Non-empty Escape clears text and keeps dialog open
   t.key(ui::key_escape)
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_20478 = t.query(view::Role::Dialog) is Some(_); let __mbt_aa_20479 : String = "non-empty Escape must keep presets panel open"; if !(__mbt_aa_20478) { panic("assertion failed at panel_search_unify_wbtest.mbt:71: " + __mbt_aa_20479) } }
-  { let __mbt_aa_20480 = t.get(.TextField, label="搜预设").value; let __mbt_aa_20481 = ""; if !(__mbt_aa_20480 == __mbt_aa_20481) { panic("assert_eq failed at panel_search_unify_wbtest.mbt:72") } }
+  { let __mbt_aa_20506 = t.query(view::Role::Dialog) is Some(_); let __mbt_aa_20507 : String = "non-empty Escape must keep presets panel open"; if !(__mbt_aa_20506) { panic("assertion failed at panel_search_unify_wbtest.mbt:71: " + __mbt_aa_20507) } }
+  { let __mbt_aa_20508 = t.get(.TextField, label="搜预设").value; let __mbt_aa_20509 = ""; if !(__mbt_aa_20508 == __mbt_aa_20509) { panic("assert_eq failed at panel_search_unify_wbtest.mbt:72") } }
   // Empty Escape bubbles and closes dialog
   t.key(ui::key_escape)
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_20482 = t.query(view::Role::Dialog) is Option::None; let __mbt_aa_20483 : String = "empty Escape must close presets panel"; if !(__mbt_aa_20482) { panic("assertion failed at panel_search_unify_wbtest.mbt:76: " + __mbt_aa_20483) } }
+  { let __mbt_aa_20510 = t.query(view::Role::Dialog) is Option::None; let __mbt_aa_20511 : String = "empty Escape must close presets panel"; if !(__mbt_aa_20510) { panic("assertion failed at panel_search_unify_wbtest.mbt:76: " + __mbt_aa_20511) } }
   // Touch sheet: typing raises IME; clear button empties query cleanly
   new_run()
   let mt = (match preset_mode("newchat-preset-many", wide=false) { Ok(__mbt_ok_135) => __mbt_ok_135, Err(__mbt_err_136) => panic((__mbt_err_136).to_string()) })
@@ -97,12 +97,12 @@ test "presets panel search: live language switch, Escape clear-then-close, and t
   mt.tap(fx + fw / 2.0, fy + fh / 2.0)
   mt.type_text("still")
   mt.draw()
-  { let __mbt_aa_20484 = mt.ime().0; let __mbt_aa_20485 : String = "typing in preset search raised IME"; if !(__mbt_aa_20484) { panic("assertion failed at panel_search_unify_wbtest.mbt:84: " + __mbt_aa_20485) } }
+  { let __mbt_aa_20512 = mt.ime().0; let __mbt_aa_20513 : String = "typing in preset search raised IME"; if !(__mbt_aa_20512) { panic("assertion failed at panel_search_unify_wbtest.mbt:84: " + __mbt_aa_20513) } }
   let (cx, cy, cw, ch) = mt.get(.Button, label=panel_search_clear_label()).rect
   mt.tap(cx + cw / 2.0, cy + ch / 2.0)
   mt.draw()
-  { let __mbt_aa_20486 = mt.get(.TextField, label="搜预设").value; let __mbt_aa_20487 = ""; if !(__mbt_aa_20486 == __mbt_aa_20487) { panic("assert_eq failed at panel_search_unify_wbtest.mbt:88") } }
-  { let __mbt_aa_20488 = mt.query(.Button, label=panel_search_clear_label()) is Option::None; if !(__mbt_aa_20488) { panic("assertion failed at panel_search_unify_wbtest.mbt:89: expected true") } }
+  { let __mbt_aa_20514 = mt.get(.TextField, label="搜预设").value; let __mbt_aa_20515 = ""; if !(__mbt_aa_20514 == __mbt_aa_20515) { panic("assert_eq failed at panel_search_unify_wbtest.mbt:88") } }
+  { let __mbt_aa_20516 = mt.query(.Button, label=panel_search_clear_label()) is Option::None; if !(__mbt_aa_20516) { panic("assertion failed at panel_search_unify_wbtest.mbt:89: expected true") } }
 }
 
 ///|
@@ -114,24 +114,24 @@ test "station_picker panel search: live language switch, navigated reset on edit
   let t = (match preset_mode("newchat-station-many", wide=true, src=panel_search_lang_src(preset_calls("newchat-station-many", calls), lang)) { Ok(__mbt_ok_137) => __mbt_ok_137, Err(__mbt_err_138) => panic((__mbt_err_138).to_string()) })
   let zh_wide = "搜索 station 名称或连接方式…"
   let en_wide = "Search by station name or connection…"
-  { let __mbt_aa_20489 = t.query(.TextField, label=zh_wide) is Some(_); let __mbt_aa_20490 : String = t.semantics_dump(); if !(__mbt_aa_20489) { panic("assertion failed at panel_search_unify_wbtest.mbt:104: " + __mbt_aa_20490) } }
+  { let __mbt_aa_20517 = t.query(.TextField, label=zh_wide) is Some(_); let __mbt_aa_20518 : String = t.semantics_dump(); if !(__mbt_aa_20517) { panic("assertion failed at panel_search_unify_wbtest.mbt:104: " + __mbt_aa_20518) } }
   lang.set("en")
   t.stepped()
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_20491 = t.query(.TextField, label=en_wide) is Some(_); let __mbt_aa_20492 : String = t.semantics_dump(); if !(__mbt_aa_20491) { panic("assertion failed at panel_search_unify_wbtest.mbt:108: " + __mbt_aa_20492) } }
+  { let __mbt_aa_20519 = t.query(.TextField, label=en_wide) is Some(_); let __mbt_aa_20520 : String = t.semantics_dump(); if !(__mbt_aa_20519) { panic("assertion failed at panel_search_unify_wbtest.mbt:108: " + __mbt_aa_20520) } }
   lang.set("")
   sf::set_language(Option::None)
   t.stepped()
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_20493 = t.query(.TextField, label=zh_wide) is Some(_); let __mbt_aa_20494 : String = t.semantics_dump(); if !(__mbt_aa_20493) { panic("assertion failed at panel_search_unify_wbtest.mbt:113: " + __mbt_aa_20494) } }
+  { let __mbt_aa_20521 = t.query(.TextField, label=zh_wide) is Some(_); let __mbt_aa_20522 : String = t.semantics_dump(); if !(__mbt_aa_20521) { panic("assertion failed at panel_search_unify_wbtest.mbt:113: " + __mbt_aa_20522) } }
   // Initially empty & not navigated: neither Willow (row 0) nor Maple (row 1) has keyboard highlight
-  { let __mbt_aa_20495 = panel_row_highlighted(t, "Willow"); let __mbt_aa_20496 : String = "row 0 unhighlighted before navigation"; if __mbt_aa_20495 { panic("assertion failed at panel_search_unify_wbtest.mbt:115: " + __mbt_aa_20496) } }
-  { let __mbt_aa_20497 = panel_row_highlighted(t, "Maple"); let __mbt_aa_20498 : String = "row 1 unhighlighted before navigation"; if __mbt_aa_20497 { panic("assertion failed at panel_search_unify_wbtest.mbt:116: " + __mbt_aa_20498) } }
+  { let __mbt_aa_20523 = panel_row_highlighted(t, "Willow"); let __mbt_aa_20524 : String = "row 0 unhighlighted before navigation"; if __mbt_aa_20523 { panic("assertion failed at panel_search_unify_wbtest.mbt:115: " + __mbt_aa_20524) } }
+  { let __mbt_aa_20525 = panel_row_highlighted(t, "Maple"); let __mbt_aa_20526 : String = "row 1 unhighlighted before navigation"; if __mbt_aa_20525 { panic("assertion failed at panel_search_unify_wbtest.mbt:116: " + __mbt_aa_20526) } }
   // Step down with arrow -> navigated=true, search_at=1 -> Maple becomes highlighted
   t.click(.TextField, label=zh_wide)
   t.key(ui::key_code_down)
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_20499 = panel_row_highlighted(t, "Maple"); let __mbt_aa_20500 : String = "Down arrow must highlight row 1 (Maple)"; if !(__mbt_aa_20499) { panic("assertion failed at panel_search_unify_wbtest.mbt:121: " + __mbt_aa_20500) } }
+  { let __mbt_aa_20527 = panel_row_highlighted(t, "Maple"); let __mbt_aa_20528 : String = "Down arrow must highlight row 1 (Maple)"; if !(__mbt_aa_20527) { panic("assertion failed at panel_search_unify_wbtest.mbt:121: " + __mbt_aa_20528) } }
   // Type query -> edited resets search_at=0 & navigated=false; step down inside filtered results, then Escape clears
   // query and resets navigated=false so empty-query highlight disappears
   t.type_text("station")
@@ -140,10 +140,10 @@ test "station_picker panel search: live language switch, navigated reset on edit
   t.run_for(ui::move_most_ms)
   t.key(ui::key_escape)
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_20501 = t.query(view::Role::Dialog) is Some(_); let __mbt_aa_20502 : String = "non-empty Escape keeps station picker open"; if !(__mbt_aa_20501) { panic("assertion failed at panel_search_unify_wbtest.mbt:130: " + __mbt_aa_20502) } }
-  { let __mbt_aa_20503 = t.get(.TextField, label=zh_wide).value; let __mbt_aa_20504 = ""; if !(__mbt_aa_20503 == __mbt_aa_20504) { panic("assert_eq failed at panel_search_unify_wbtest.mbt:131") } }
-  { let __mbt_aa_20505 = panel_row_highlighted(t, "Willow"); let __mbt_aa_20506 : String = "Escape clear must reset navigated and remove row 0 highlight"; if __mbt_aa_20505 { panic("assertion failed at panel_search_unify_wbtest.mbt:132: " + __mbt_aa_20506) } }
-  { let __mbt_aa_20507 = panel_row_highlighted(t, "Maple"); let __mbt_aa_20508 : String = "Escape clear must reset navigated and remove row 1 highlight"; if __mbt_aa_20507 { panic("assertion failed at panel_search_unify_wbtest.mbt:133: " + __mbt_aa_20508) } }
+  { let __mbt_aa_20529 = t.query(view::Role::Dialog) is Some(_); let __mbt_aa_20530 : String = "non-empty Escape keeps station picker open"; if !(__mbt_aa_20529) { panic("assertion failed at panel_search_unify_wbtest.mbt:130: " + __mbt_aa_20530) } }
+  { let __mbt_aa_20531 = t.get(.TextField, label=zh_wide).value; let __mbt_aa_20532 = ""; if !(__mbt_aa_20531 == __mbt_aa_20532) { panic("assert_eq failed at panel_search_unify_wbtest.mbt:131") } }
+  { let __mbt_aa_20533 = panel_row_highlighted(t, "Willow"); let __mbt_aa_20534 : String = "Escape clear must reset navigated and remove row 0 highlight"; if __mbt_aa_20533 { panic("assertion failed at panel_search_unify_wbtest.mbt:132: " + __mbt_aa_20534) } }
+  { let __mbt_aa_20535 = panel_row_highlighted(t, "Maple"); let __mbt_aa_20536 : String = "Escape clear must reset navigated and remove row 1 highlight"; if __mbt_aa_20535 { panic("assertion failed at panel_search_unify_wbtest.mbt:133: " + __mbt_aa_20536) } }
   // Type again, step down, then click clear button -> clears query and resets search_at=0 & navigated=false
   t.type_text("station")
   t.draw()
@@ -152,34 +152,34 @@ test "station_picker panel search: live language switch, navigated reset on edit
   let (cx, cy, cw, ch) = t.get(.Button, label=panel_search_clear_label()).rect
   t.tap(cx + cw / 2.0, cy + ch / 2.0)
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_20509 = t.get(.TextField, label=zh_wide).value; let __mbt_aa_20510 = ""; if !(__mbt_aa_20509 == __mbt_aa_20510) { panic("assert_eq failed at panel_search_unify_wbtest.mbt:142") } }
-  { let __mbt_aa_20511 = t.query(.Button, label=panel_search_clear_label()) is Option::None; if !(__mbt_aa_20511) { panic("assertion failed at panel_search_unify_wbtest.mbt:143: expected true") } }
-  { let __mbt_aa_20512 = panel_row_highlighted(t, "Willow"); let __mbt_aa_20513 : String = "clear button must reset navigated and remove row 0 highlight"; if __mbt_aa_20512 { panic("assertion failed at panel_search_unify_wbtest.mbt:144: " + __mbt_aa_20513) } }
-  { let __mbt_aa_20514 = panel_row_highlighted(t, "Maple"); let __mbt_aa_20515 : String = "clear button must reset navigated and remove row 1 highlight"; if __mbt_aa_20514 { panic("assertion failed at panel_search_unify_wbtest.mbt:145: " + __mbt_aa_20515) } }
+  { let __mbt_aa_20537 = t.get(.TextField, label=zh_wide).value; let __mbt_aa_20538 = ""; if !(__mbt_aa_20537 == __mbt_aa_20538) { panic("assert_eq failed at panel_search_unify_wbtest.mbt:142") } }
+  { let __mbt_aa_20539 = t.query(.Button, label=panel_search_clear_label()) is Option::None; if !(__mbt_aa_20539) { panic("assertion failed at panel_search_unify_wbtest.mbt:143: expected true") } }
+  { let __mbt_aa_20540 = panel_row_highlighted(t, "Willow"); let __mbt_aa_20541 : String = "clear button must reset navigated and remove row 0 highlight"; if __mbt_aa_20540 { panic("assertion failed at panel_search_unify_wbtest.mbt:144: " + __mbt_aa_20541) } }
+  { let __mbt_aa_20542 = panel_row_highlighted(t, "Maple"); let __mbt_aa_20543 : String = "clear button must reset navigated and remove row 1 highlight"; if __mbt_aa_20542 { panic("assertion failed at panel_search_unify_wbtest.mbt:145: " + __mbt_aa_20543) } }
   // Pressing Enter now picks index 0 (unfiltered first station "st1") exactly once and closes
   let picks_before = named(calls, "newChat.pick").length()
   t.key(ui::key_code_enter)
   t.run_for(ui::move_most_ms)
   let picks = named(calls, "newChat.pick")
-  { let __mbt_aa_20516 = picks.length() - picks_before; let __mbt_aa_20517 = 1; let __mbt_aa_20518 : String = "Enter must submit station pick exactly once"; if !(__mbt_aa_20516 == __mbt_aa_20517) { panic("assert_eq failed at panel_search_unify_wbtest.mbt:151" + ": " + __mbt_aa_20518) } }
-  { let __mbt_aa_20519 = settings::text(Some(mbt_compat::opt_unwrap(mbt_compat::arr_last(picks)).params), "station"); let __mbt_aa_20520 = "st1"; if !(__mbt_aa_20519 == __mbt_aa_20520) { panic("assert_eq failed at panel_search_unify_wbtest.mbt:152") } }
-  { let __mbt_aa_20521 = t.query(view::Role::Dialog) is Option::None; let __mbt_aa_20522 : String = "Enter closes station picker"; if !(__mbt_aa_20521) { panic("assertion failed at panel_search_unify_wbtest.mbt:153: " + __mbt_aa_20522) } }
+  { let __mbt_aa_20544 = picks.length() - picks_before; let __mbt_aa_20545 = 1; let __mbt_aa_20546 : String = "Enter must submit station pick exactly once"; if !(__mbt_aa_20544 == __mbt_aa_20545) { panic("assert_eq failed at panel_search_unify_wbtest.mbt:151" + ": " + __mbt_aa_20546) } }
+  { let __mbt_aa_20547 = settings::text(Some(mbt_compat::opt_unwrap(mbt_compat::arr_last(picks)).params), "station"); let __mbt_aa_20548 = "st1"; if !(__mbt_aa_20547 == __mbt_aa_20548) { panic("assert_eq failed at panel_search_unify_wbtest.mbt:152") } }
+  { let __mbt_aa_20549 = t.query(view::Role::Dialog) is Option::None; let __mbt_aa_20550 : String = "Enter closes station picker"; if !(__mbt_aa_20549) { panic("assertion failed at panel_search_unify_wbtest.mbt:153: " + __mbt_aa_20550) } }
   // Empty Escape closes station picker
   new_run()
   let t2 = (match preset_mode("newchat-station-many", wide=true) { Ok(__mbt_ok_139) => __mbt_ok_139, Err(__mbt_err_140) => panic((__mbt_err_140).to_string()) })
-  { let __mbt_aa_20523 = t2.query(view::Role::Dialog) is Some(_); if !(__mbt_aa_20523) { panic("assertion failed at panel_search_unify_wbtest.mbt:157: expected true") } }
+  { let __mbt_aa_20551 = t2.query(view::Role::Dialog) is Some(_); if !(__mbt_aa_20551) { panic("assertion failed at panel_search_unify_wbtest.mbt:157: expected true") } }
   t2.key(ui::key_escape)
   t2.run_for(ui::move_most_ms)
-  { let __mbt_aa_20524 = t2.query(view::Role::Dialog) is Option::None; let __mbt_aa_20525 : String = "empty Escape must close station picker"; if !(__mbt_aa_20524) { panic("assertion failed at panel_search_unify_wbtest.mbt:160: " + __mbt_aa_20525) } }
+  { let __mbt_aa_20552 = t2.query(view::Role::Dialog) is Option::None; let __mbt_aa_20553 : String = "empty Escape must close station picker"; if !(__mbt_aa_20552) { panic("assertion failed at panel_search_unify_wbtest.mbt:160: " + __mbt_aa_20553) } }
   // Narrow drawer: live language switch
   new_run()
   let nlang = signals::signal("")
   let nt = (match preset_mode("newchat-station-many", wide=false, src=panel_search_lang_src(sffixture::fixture("newchat-station-many"), nlang)) { Ok(__mbt_ok_141) => __mbt_ok_141, Err(__mbt_err_142) => panic((__mbt_err_142).to_string()) })
-  { let __mbt_aa_20526 = nt.query(.TextField, label="搜索 station") is Some(_); let __mbt_aa_20527 : String = nt.semantics_dump(); if !(__mbt_aa_20526) { panic("assertion failed at panel_search_unify_wbtest.mbt:165: " + __mbt_aa_20527) } }
+  { let __mbt_aa_20554 = nt.query(.TextField, label="搜索 station") is Some(_); let __mbt_aa_20555 : String = nt.semantics_dump(); if !(__mbt_aa_20554) { panic("assertion failed at panel_search_unify_wbtest.mbt:165: " + __mbt_aa_20555) } }
   nlang.set("en")
   nt.stepped()
   nt.run_for(ui::move_most_ms)
-  { let __mbt_aa_20528 = nt.query(.TextField, label="Search stations") is Some(_); let __mbt_aa_20529 : String = nt.semantics_dump(); if !(__mbt_aa_20528) { panic("assertion failed at panel_search_unify_wbtest.mbt:169: " + __mbt_aa_20529) } }
+  { let __mbt_aa_20556 = nt.query(.TextField, label="Search stations") is Some(_); let __mbt_aa_20557 : String = nt.semantics_dump(); if !(__mbt_aa_20556) { panic("assertion failed at panel_search_unify_wbtest.mbt:169: " + __mbt_aa_20557) } }
   nlang.set("")
   sf::set_language(Option::None)
 }
@@ -190,45 +190,45 @@ test "model_triple panel search: live language switch, empty vs non-empty arrows
   let lang = signals::signal("")
   let calls : Array[Made] = []
   let t = (match preset_mode("newchat-providers-model", wide=true, src=panel_search_lang_src(preset_calls("newchat-providers-model", calls), lang)) { Ok(__mbt_ok_143) => __mbt_ok_143, Err(__mbt_err_144) => panic((__mbt_err_144).to_string()) })
-  { let __mbt_aa_20530 = t.query(.TextField, label="搜索模型") is Some(_); let __mbt_aa_20531 : String = t.semantics_dump(); if !(__mbt_aa_20530) { panic("assertion failed at panel_search_unify_wbtest.mbt:183: " + __mbt_aa_20531) } }
+  { let __mbt_aa_20558 = t.query(.TextField, label="搜索模型") is Some(_); let __mbt_aa_20559 : String = t.semantics_dump(); if !(__mbt_aa_20558) { panic("assertion failed at panel_search_unify_wbtest.mbt:183: " + __mbt_aa_20559) } }
   lang.set("en")
   t.stepped()
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_20532 = t.query(.TextField, label="Search models") is Some(_); let __mbt_aa_20533 : String = t.semantics_dump(); if !(__mbt_aa_20532) { panic("assertion failed at panel_search_unify_wbtest.mbt:187: " + __mbt_aa_20533) } }
+  { let __mbt_aa_20560 = t.query(.TextField, label="Search models") is Some(_); let __mbt_aa_20561 : String = t.semantics_dump(); if !(__mbt_aa_20560) { panic("assertion failed at panel_search_unify_wbtest.mbt:187: " + __mbt_aa_20561) } }
   lang.set("")
   sf::set_language(Option::None)
   t.stepped()
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_20534 = t.query(.TextField, label="搜索模型") is Some(_); if !(__mbt_aa_20534) { panic("assertion failed at panel_search_unify_wbtest.mbt:192: expected true") } }
+  { let __mbt_aa_20562 = t.query(.TextField, label="搜索模型") is Some(_); if !(__mbt_aa_20562) { panic("assertion failed at panel_search_unify_wbtest.mbt:192: expected true") } }
   // Empty search: finder.down / finder.up are NOT consumed (step_can is false)
   t.click(.TextField, label="搜索模型")
-  { let __mbt_aa_20535 = ui::view_action("finder.down"); let __mbt_aa_20536 : String = "empty model search must not consume finder.down"; if __mbt_aa_20535 { panic("assertion failed at panel_search_unify_wbtest.mbt:195: " + __mbt_aa_20536) } }
-  { let __mbt_aa_20537 = ui::view_action("finder.up"); let __mbt_aa_20538 : String = "empty model search must not consume finder.up"; if __mbt_aa_20537 { panic("assertion failed at panel_search_unify_wbtest.mbt:196: " + __mbt_aa_20538) } }
+  { let __mbt_aa_20563 = ui::view_action("finder.down"); let __mbt_aa_20564 : String = "empty model search must not consume finder.down"; if __mbt_aa_20563 { panic("assertion failed at panel_search_unify_wbtest.mbt:195: " + __mbt_aa_20564) } }
+  { let __mbt_aa_20565 = ui::view_action("finder.up"); let __mbt_aa_20566 : String = "empty model search must not consume finder.up"; if __mbt_aa_20565 { panic("assertion failed at panel_search_unify_wbtest.mbt:196: " + __mbt_aa_20566) } }
   t.draw()
-  { let __mbt_aa_20539 = t.query(.Button, label="全部模型") is Some(_); if !(__mbt_aa_20539) { panic("assertion failed at panel_search_unify_wbtest.mbt:198: expected true") } }
+  { let __mbt_aa_20567 = t.query(.Button, label="全部模型") is Some(_); if !(__mbt_aa_20567) { panic("assertion failed at panel_search_unify_wbtest.mbt:198: expected true") } }
   // Non-empty search: finder.down / finder.up ARE consumed (step_can is true); clear button empties once
   t.type_text("openai")
   t.draw()
-  { let __mbt_aa_20540 = t.query(.Button, label="GPT-6 Astra") is Some(_) && t.query(.Button, label="gpt-oss 2") is Some(_); if !(__mbt_aa_20540) { panic("assertion failed at panel_search_unify_wbtest.mbt:202: expected true") } }
-  { let __mbt_aa_20541 = ui::view_action("finder.down"); let __mbt_aa_20542 : String = "non-empty model search must consume finder.down"; if !(__mbt_aa_20541) { panic("assertion failed at panel_search_unify_wbtest.mbt:203: " + __mbt_aa_20542) } }
-  { let __mbt_aa_20543 = ui::view_action("finder.up"); let __mbt_aa_20544 : String = "non-empty model search must consume finder.up"; if !(__mbt_aa_20543) { panic("assertion failed at panel_search_unify_wbtest.mbt:204: " + __mbt_aa_20544) } }
+  { let __mbt_aa_20568 = t.query(.Button, label="GPT-6 Astra") is Some(_) && t.query(.Button, label="gpt-oss 2") is Some(_); if !(__mbt_aa_20568) { panic("assertion failed at panel_search_unify_wbtest.mbt:202: expected true") } }
+  { let __mbt_aa_20569 = ui::view_action("finder.down"); let __mbt_aa_20570 : String = "non-empty model search must consume finder.down"; if !(__mbt_aa_20569) { panic("assertion failed at panel_search_unify_wbtest.mbt:203: " + __mbt_aa_20570) } }
+  { let __mbt_aa_20571 = ui::view_action("finder.up"); let __mbt_aa_20572 : String = "non-empty model search must consume finder.up"; if !(__mbt_aa_20571) { panic("assertion failed at panel_search_unify_wbtest.mbt:204: " + __mbt_aa_20572) } }
   t.draw()
   let (cx, cy, cw, ch) = t.get(.Button, label=panel_search_clear_label()).rect
   t.tap(cx + cw / 2.0, cy + ch / 2.0)
   t.draw()
-  { let __mbt_aa_20545 = t.get(.TextField, label="搜索模型").value; let __mbt_aa_20546 = ""; if !(__mbt_aa_20545 == __mbt_aa_20546) { panic("assert_eq failed at panel_search_unify_wbtest.mbt:209") } }
-  { let __mbt_aa_20547 = t.query(.Button, label="全部模型") is Some(_); if !(__mbt_aa_20547) { panic("assertion failed at panel_search_unify_wbtest.mbt:210: expected true") } }
+  { let __mbt_aa_20573 = t.get(.TextField, label="搜索模型").value; let __mbt_aa_20574 = ""; if !(__mbt_aa_20573 == __mbt_aa_20574) { panic("assert_eq failed at panel_search_unify_wbtest.mbt:209") } }
+  { let __mbt_aa_20575 = t.query(.Button, label="全部模型") is Some(_); if !(__mbt_aa_20575) { panic("assertion failed at panel_search_unify_wbtest.mbt:210: expected true") } }
   // Type again, non-empty Escape clears and keeps panel open
   t.type_text("openai")
   t.draw()
   t.key(ui::key_escape)
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_20548 = t.query(view::Role::Dialog) is Some(_); let __mbt_aa_20549 : String = "non-empty Escape keeps model panel open"; if !(__mbt_aa_20548) { panic("assertion failed at panel_search_unify_wbtest.mbt:216: " + __mbt_aa_20549) } }
-  { let __mbt_aa_20550 = t.get(.TextField, label="搜索模型").value; let __mbt_aa_20551 = ""; if !(__mbt_aa_20550 == __mbt_aa_20551) { panic("assert_eq failed at panel_search_unify_wbtest.mbt:217") } }
+  { let __mbt_aa_20576 = t.query(view::Role::Dialog) is Some(_); let __mbt_aa_20577 : String = "non-empty Escape keeps model panel open"; if !(__mbt_aa_20576) { panic("assertion failed at panel_search_unify_wbtest.mbt:216: " + __mbt_aa_20577) } }
+  { let __mbt_aa_20578 = t.get(.TextField, label="搜索模型").value; let __mbt_aa_20579 = ""; if !(__mbt_aa_20578 == __mbt_aa_20579) { panic("assert_eq failed at panel_search_unify_wbtest.mbt:217") } }
   // Empty Escape closes panel
   t.key(ui::key_escape)
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_20552 = t.query(view::Role::Dialog) is Option::None; let __mbt_aa_20553 : String = "empty Escape closes model panel"; if !(__mbt_aa_20552) { panic("assertion failed at panel_search_unify_wbtest.mbt:221: " + __mbt_aa_20553) } }
+  { let __mbt_aa_20580 = t.query(view::Role::Dialog) is Option::None; let __mbt_aa_20581 : String = "empty Escape closes model panel"; if !(__mbt_aa_20580) { panic("assertion failed at panel_search_unify_wbtest.mbt:221: " + __mbt_aa_20581) } }
   // Reopen, search "openai", step down once, Enter submits once and picks second match
   new_run()
   let calls2 : Array[Made] = []
@@ -242,7 +242,7 @@ test "model_triple panel search: live language switch, empty vs non-empty arrows
   t2.key(ui::key_code_enter)
   t2.run_for(ui::move_most_ms)
   let picks = named(calls2, "pick.save")
-  { let __mbt_aa_20554 = picks.length() - picks_before; let __mbt_aa_20555 = 1; let __mbt_aa_20556 : String = "Enter must submit model pick exactly once"; if !(__mbt_aa_20554 == __mbt_aa_20555) { panic("assert_eq failed at panel_search_unify_wbtest.mbt:235" + ": " + __mbt_aa_20556) } }
-  { let __mbt_aa_20557 = sffixture::new_fix.model; let __mbt_aa_20558 = "gpt-oss-2"; if !(__mbt_aa_20557 == __mbt_aa_20558) { panic("assert_eq failed at panel_search_unify_wbtest.mbt:236") } }
-  { let __mbt_aa_20559 = t2.query(view::Role::Dialog) is Option::None; if !(__mbt_aa_20559) { panic("assertion failed at panel_search_unify_wbtest.mbt:237: expected true") } }
+  { let __mbt_aa_20582 = picks.length() - picks_before; let __mbt_aa_20583 = 1; let __mbt_aa_20584 : String = "Enter must submit model pick exactly once"; if !(__mbt_aa_20582 == __mbt_aa_20583) { panic("assert_eq failed at panel_search_unify_wbtest.mbt:235" + ": " + __mbt_aa_20584) } }
+  { let __mbt_aa_20585 = sffixture::new_fix.model; let __mbt_aa_20586 = "gpt-oss-2"; if !(__mbt_aa_20585 == __mbt_aa_20586) { panic("assert_eq failed at panel_search_unify_wbtest.mbt:236") } }
+  { let __mbt_aa_20587 = t2.query(view::Role::Dialog) is Option::None; if !(__mbt_aa_20587) { panic("assertion failed at panel_search_unify_wbtest.mbt:237: expected true") } }
 }

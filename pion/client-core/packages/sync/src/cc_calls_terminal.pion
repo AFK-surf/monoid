@@ -286,8 +286,6 @@ fn ClientCore::call_terminal_view(self : ClientCore, id : Int64, params : base_c
   // (what holds it now; `turn` moves as an open is let go of, so nothing late of it is taken)
   let holding : Array[() -> Unit] = []
   let turn : Array[Int] = [0]
-  // (opening it again at once, the stream open now let go of: a take against a station without in-band control)
-  let reopen_ref : Array[() -> Unit] = [fn() -> Unit { () }]
   let let_go = fn() -> Unit {
     turn[0] = turn[0] + 1
     w.set(None)
@@ -320,6 +318,7 @@ fn ClientCore::call_terminal_view(self : ClientCore, id : Int64, params : base_c
     let_go()
     finish("denied", i18n::tr(self.lang, "core-views.terminal.denied"))
   }
+  let r = TermRun::{ id, st, c, ask, state, tid, w, inband, take_pending, denied, holding, turn, let_go, tell, write, view_denied, finish, mark_denied, misses: 0 }
   self.open_calls.views.set(vkey, OpenView::{
     call: c,
     send: fn(data : Bytes) -> Unit {
@@ -360,7 +359,7 @@ fn ClientCore::call_terminal_view(self : ClientCore, id : Int64, params : base_c
         ask.taken = true
       }
       if w.to.is_some() && tid[0] != "new" {
-        (reopen_ref[0])()
+        self.term_reopen(r)
       }
     },
     listed: fn() -> Unit {
@@ -376,321 +375,375 @@ fn ClientCore::call_terminal_view(self : ClientCore, id : Int64, params : base_c
     return None
   }
   let _ = tell()
-  let misses : Array[Int] = [0]
-  let run_ref : Array[(TermOutcome) -> Unit] = []
-  // (the station said its terminals in this authorization, else read; `k` none: go on)
-  let confirmed = fn(k : (Option[TermOutcome]) -> Unit) -> Unit {
-    let my = turn[0]
-    self.read_station_memory("terminals", st, then=fn(status : Int) -> Unit {
-      if c.over || my != turn[0] {
-        return
-      }
-      if view_denied() {
-        k(Some(TermOutcome::Denied))
-      } else if status >= 400 && status < 500 && status != 401 && status != 403 && status != 404 {
-        k(Some(TermOutcome::Failed(DuplexOpen::Refused(status, protocol::CoreError::{ code: "http_" + status.to_string(), message: i18n::tr(self.lang, "station.core.requestFailed", [("status", status.to_string())]) }, false, base_codec::json_null()))))
-      } else if self.station_memory_now("terminals", st).is_none() {
-        k(Some(TermOutcome::Retry))
-      } else {
-        k(None)
-      }
-    })
+  self.term_attempt(r)
+  None
+}
+
+/// What a `terminal.view` carries from one open of its stream to the next (`holding`, `turn` and the closures beside it
+/// shared with its `stop` and its page's calls); each step a call of its own over it, never a closure kept where it
+/// reads itself back, which would keep the call and all it reached.
+struct TermRun {
+  id : Int64
+  st : String
+  c : OpenCall
+  ask : TermAsk
+  state : TermState
+  /// The terminal it is on: a new one's id once the station said it.
+  tid : Array[String]
+  w : DuplexWriter
+  inband : Array[Bool]
+  take_pending : Array[Bool]
+  denied : Array[Bool]
+  holding : Array[() -> Unit]
+  turn : Array[Int]
+  let_go : () -> Unit
+  tell : () -> Bool
+  write : (Bytes) -> Unit
+  view_denied : () -> Bool
+  /// Done for good: its phase said, the call answered `null`.
+  finish : (String, String) -> Unit
+  mark_denied : () -> Unit
+  mut misses : Int
+}
+
+/// Opened again at once, the stream open now let go of: a take against a station without in-band control.
+fn ClientCore::term_reopen(self : ClientCore, r : TermRun) -> Unit {
+  if r.c.over {
+    return
   }
-  let check_target = fn(k : (Option[TermOutcome]) -> Unit) -> Unit {
-    let after_read = fn() -> Unit {
-      if view_denied() {
+  (r.let_go)()
+  self.term_attempt(r)
+}
+
+/// The station said its terminals in this authorization, else read; `k` none: go on.
+fn ClientCore::term_confirmed(self : ClientCore, r : TermRun, k : (Option[TermOutcome]) -> Unit) -> Unit {
+  let c = r.c
+  let st = r.st
+  let my = r.turn[0]
+  self.read_station_memory("terminals", st, then=fn(status : Int) -> Unit {
+    if c.over || my != r.turn[0] {
+      return
+    }
+    if (r.view_denied)() {
+      k(Some(TermOutcome::Denied))
+    } else if status >= 400 && status < 500 && status != 401 && status != 403 && status != 404 {
+      k(Some(TermOutcome::Failed(DuplexOpen::Refused(status, protocol::CoreError::{ code: "http_" + status.to_string(), message: i18n::tr(self.lang, "station.core.requestFailed", [("status", status.to_string())]) }, false, base_codec::json_null()))))
+    } else if self.station_memory_now("terminals", st).is_none() {
+      k(Some(TermOutcome::Retry))
+    } else {
+      k(None)
+    }
+  })
+}
+
+fn ClientCore::term_check_target(self : ClientCore, r : TermRun, k : (Option[TermOutcome]) -> Unit) -> Unit {
+  let st = r.st
+  let tid = r.tid
+  let denied = r.denied
+  let after_read = fn() -> Unit {
+    if (r.view_denied)() {
+      k(Some(TermOutcome::Denied))
+      return
+    }
+    match self.station_memory_now("terminals", st) {
+      Some(h) => if h.outdated {
+        k(Some(TermOutcome::Outdated))
+        return
+      }
+      None => ()
+    }
+    if tid[0] == "new" {
+      if !self.may_drive(st) {
+        denied[0] = true
         k(Some(TermOutcome::Denied))
         return
       }
-      match self.station_memory_now("terminals", st) {
-        Some(h) => if h.outdated {
-          k(Some(TermOutcome::Outdated))
-          return
-        }
-        None => ()
-      }
-      if tid[0] == "new" {
-        if !self.may_drive(st) {
-          denied[0] = true
-          k(Some(TermOutcome::Denied))
-          return
-        }
-        k(None)
-      } else if !self.terminal_listed(st, tid[0]) {
-        confirmed(fn(o : Option[TermOutcome]) -> Unit {
-          match o {
-            Some(x) => k(Some(x))
-            None =>
-            match self.station_memory_now("terminals", st) {
-              Some(h) => if h.outdated {
-                k(Some(TermOutcome::Outdated))
-              } else if !self.terminal_listed(st, tid[0]) {
-                k(Some(TermOutcome::Gone))
-              } else {
-                k(None)
-              }
-              None => k(Some(TermOutcome::Retry))
-            }
-          }
-        })
-      } else {
-        k(None)
-      }
-    }
-    if view_denied() {
-      k(Some(TermOutcome::Denied))
-    } else if self.station_memory_now("terminals", st).is_none() {
-      confirmed(fn(o : Option[TermOutcome]) -> Unit {
+      k(None)
+    } else if !self.terminal_listed(st, tid[0]) {
+      self.term_confirmed(r, fn(o : Option[TermOutcome]) -> Unit {
         match o {
           Some(x) => k(Some(x))
-          None => after_read()
+          None =>
+          match self.station_memory_now("terminals", st) {
+            Some(h) => if h.outdated {
+              k(Some(TermOutcome::Outdated))
+            } else if !self.terminal_listed(st, tid[0]) {
+              k(Some(TermOutcome::Gone))
+            } else {
+              k(None)
+            }
+            None => k(Some(TermOutcome::Retry))
+          }
         }
       })
     } else {
-      after_read()
+      k(None)
     }
   }
-  // (one stream: confirmed, opened, read until it ends, is to be opened again, or fails)
-  let attempt = fn() -> Unit {
-    if c.over {
+  if (r.view_denied)() {
+    k(Some(TermOutcome::Denied))
+  } else if self.station_memory_now("terminals", st).is_none() {
+    self.term_confirmed(r, fn(o : Option[TermOutcome]) -> Unit {
+      match o {
+        Some(x) => k(Some(x))
+        None => after_read()
+      }
+    })
+  } else {
+    after_read()
+  }
+}
+
+/// One stream: confirmed, opened, read until it ends, is to be opened again, or fails.
+fn ClientCore::term_attempt(self : ClientCore, r : TermRun) -> Unit {
+  let c = r.c
+  let st = r.st
+  let ask = r.ask
+  let state = r.state
+  let tid = r.tid
+  let w = r.w
+  let inband = r.inband
+  let take_pending = r.take_pending
+  let holding = r.holding
+  let turn = r.turn
+  let let_go = r.let_go
+  let tell = r.tell
+  let write = r.write
+  let view_denied = r.view_denied
+  if c.over {
+    return
+  }
+  holding.clear()
+  let my = turn[0]
+  let outcome = fn(o : TermOutcome) -> Unit {
+    if c.over || my != turn[0] {
       return
     }
-    holding.clear()
-    let my = turn[0]
-    let outcome = fn(o : TermOutcome) -> Unit {
-      if c.over || my != turn[0] {
-        return
-      }
-      (run_ref[0])(o)
+    self.term_run(r, o)
+  }
+  self.term_check_target(r, fn(blocked : Option[TermOutcome]) -> Unit {
+    if c.over || my != turn[0] {
+      return
     }
-    check_target(fn(blocked : Option[TermOutcome]) -> Unit {
-      if c.over || my != turn[0] {
+    match blocked {
+      Some(o) => {
+        outcome(o)
         return
       }
-      match blocked {
-        Some(o) => {
-          outcome(o)
+      None => ()
+    }
+    // (this request carries the choice so far; one made while it opens still needs sending)
+    take_pending[0] = false
+    let stop = self.station_duplex_k(
+      st,
+      "/terminals/" + encode_uri_component(tid[0]) + "/view",
+      [("terminal", ask.json(self.may_drive(st)))],
+      i18n::tr(self.lang, "core-misc.terminal.noWire"),
+      i18n::tr(self.lang, "core-misc.terminal.timeout"),
+      fn(got : DuplexOpen) -> Unit {
+        if c.over || my != turn[0] {
+          match got {
+            DuplexOpen::Open(d) => (d.close)()
+            _ => ()
+          }
           return
         }
-        None => ()
-      }
-      // (this request carries the choice so far; one made while it opens still needs sending)
-      take_pending[0] = false
-      let stop = self.station_duplex_k(
-        st,
-        "/terminals/" + encode_uri_component(tid[0]) + "/view",
-        [("terminal", ask.json(self.may_drive(st)))],
-        i18n::tr(self.lang, "core-misc.terminal.noWire"),
-        i18n::tr(self.lang, "core-misc.terminal.timeout"),
-        fn(r : DuplexOpen) -> Unit {
+        if view_denied() {
+          match got {
+            DuplexOpen::Open(d) => (d.close)()
+            _ => ()
+          }
+          outcome(TermOutcome::Denied)
+          return
+        }
+        let d = match got {
+          DuplexOpen::Open(d) => d
+          other => {
+            outcome(TermOutcome::Failed(other))
+            return
+          }
+        }
+        // (a new one is opened once: its reopens are of the terminal it made)
+        if tid[0] == "new" {
+          ask.taken = take_pending[0] && ask.taken
+          ask.cwd = None
+          ask.chat = None
+        } else if ask.taken && !take_pending[0] {
+          ask.taken = false
+        }
+        w.set(Some(d))
+        inband[0] = false
+        state.phase = "live"
+        state.message = None
+        if !tell() {
+          // (ended as it opened: the stream it opened let go of with it)
+          (d.close)()
+          return
+        }
+        let frames = TerminalFrames::new()
+        let reading = self.duplex_read(d, "terminal:" + st, fn(piece : Bytes) -> Unit {
           if c.over || my != turn[0] {
-            match r {
-              DuplexOpen::Open(d) => (d.close)()
-              _ => ()
-            }
             return
           }
-          if view_denied() {
-            match r {
-              DuplexOpen::Open(d) => (d.close)()
-              _ => ()
-            }
-            outcome(TermOutcome::Denied)
-            return
-          }
-          let d = match r {
-            DuplexOpen::Open(d) => d
-            other => {
-              outcome(TermOutcome::Failed(other))
-              return
-            }
-          }
-          // (a new one is opened once: its reopens are of the terminal it made)
-          if tid[0] == "new" {
-            ask.taken = take_pending[0] && ask.taken
-            ask.cwd = None
-            ask.chat = None
-          } else if ask.taken && !take_pending[0] {
-            ask.taken = false
-          }
-          w.set(Some(d))
-          inband[0] = false
-          state.phase = "live"
-          state.message = None
-          if !tell() {
-            // (ended as it opened: the stream it opened let go of with it)
-            (d.close)()
-            return
-          }
-          let frames = TerminalFrames::new()
-          let reading = self.duplex_read(d, "terminal:" + st, fn(piece : Bytes) -> Unit {
+          frames.push(piece)
+          let got = frames.drain()
+          for i in 0..<got.length() {
+            let (kind, payload) = got[i]
             if c.over || my != turn[0] {
               return
             }
-            frames.push(piece)
-            let got = frames.drain()
-            for i in 0..<got.length() {
-              let (kind, payload) = got[i]
-              if c.over || my != turn[0] {
-                return
-              }
-              if kind == TERM_SCREEN {
-                let _ = self.open_call_progress(c, base_codec::json_obj([("screen", base_codec::json_bool(true))]), bytes=Some(payload))
-              } else if kind == TERM_OUT {
-                let _ = self.open_call_progress(c, base_codec::json_obj([("out", base_codec::json_bool(true))]), bytes=Some(payload))
-              } else if kind == TERM_STATE {
-                let s = match base_codec::json_parse(bytes_to_str(payload)) {
-                  base_codec::JsonParseResult::Ok(j) => j
-                  base_codec::JsonParseResult::Err(_) => {
-                    let_go()
-                    (run_ref[0])(TermOutcome::Failed(DuplexOpen::Failed(protocol::CoreError::{ code: "garbled", message: i18n::tr(self.lang, "core-misc.terminal.garbled") })))
-                    return
-                  }
-                }
-                match s {
-                  base_codec::Json::Obj(_) => ()
-                  _ => continue
-                }
-                match base_codec::json_get(s, "inband") {
-                  Some(base_codec::Json::Bool(true)) => inband[0] = true
-                  _ => ()
-                }
-                match base_codec::json_get(s, "id") {
-                  Some(base_codec::Json::Str(x)) => if x.length() > 0 {
-                    tid[0] = x
-                    state.id = x
-                  }
-                  _ => ()
-                }
-                state.types = match base_codec::json_get(s, "types") { Some(base_codec::Json::Bool(true)) => true; _ => false }
-                state.typing = match base_codec::json_get(s, "typing") { Some(base_codec::Json::Str(t)) => Some(t); _ => None }
-                let looking : Array[String] = []
-                match base_codec::json_get(s, "looking") {
-                  Some(base_codec::Json::Arr(xs)) => {
-                    for j in 0..<xs.length() {
-                      match xs[j] {
-                        base_codec::Json::Str(n) => looking.push(n)
-                        _ => ()
-                      }
-                    }
-                  }
-                  _ => ()
-                }
-                state.looking = looking
-                match (term_within(base_codec::json_get(s, "cols"), 2, 1000), term_within(base_codec::json_get(s, "rows"), 1, 500)) {
-                  (Some(cs), Some(rs)) => {
-                    state.cols = cs
-                    state.rows = rs
-                  }
-                  _ => ()
-                }
-                match base_codec::json_get(s, "cwd") {
-                  Some(base_codec::Json::Str(x)) => state.cwd = Some(x)
-                  _ => ()
-                }
-                match base_codec::json_get(s, "ended") {
-                  Some(e) => {
-                    state.phase = "ended"
-                    state.ended = Some(match e {
-                      base_codec::Json::Obj(_) =>
-                      base_codec::json_obj([
-                        ("code", match base_codec::json_get(e, "code") { Some(base_codec::Json::Num(n, r)) => base_codec::Json::Num(n, r); _ => base_codec::json_null() }),
-                        ("signal", match base_codec::json_get(e, "signal") { Some(base_codec::Json::Str(x)) => base_codec::json_str(x); _ => base_codec::json_null() }),
-                      ])
-                      _ => base_codec::json_null()
-                    })
-                  }
-                  None => ()
-                }
-                if !tell() {
+            if kind == TERM_SCREEN {
+              let _ = self.open_call_progress(c, base_codec::json_obj([("screen", base_codec::json_bool(true))]), bytes=Some(payload))
+            } else if kind == TERM_OUT {
+              let _ = self.open_call_progress(c, base_codec::json_obj([("out", base_codec::json_bool(true))]), bytes=Some(payload))
+            } else if kind == TERM_STATE {
+              let s = match base_codec::json_parse(bytes_to_str(payload)) {
+                base_codec::JsonParseResult::Ok(j) => j
+                base_codec::JsonParseResult::Err(_) => {
+                  let_go()
+                  self.term_run(r, TermOutcome::Failed(DuplexOpen::Failed(protocol::CoreError::{ code: "garbled", message: i18n::tr(self.lang, "core-misc.terminal.garbled") })))
                   return
                 }
-                if take_pending[0] && state.phase != "ended" {
-                  take_pending[0] = false
-                  let effective = ask.control && self.may_drive(st)
-                  if !inband[0] {
-                    (reopen_ref[0])()
-                    return
-                  }
-                  write(terminal_frame(TERM_CONTROL, base_codec::json_stringify(base_codec::json_obj([
-                    ("control", base_codec::json_bool(effective)),
-                    ("taken", base_codec::json_bool(effective)),
-                    ("cols", base_codec::json_int(ask.cols)),
-                    ("rows", base_codec::json_int(ask.rows)),
-                  ])).to_bytes()))
-                  ask.control = effective
-                  ask.taken = false
+              }
+              match s {
+                base_codec::Json::Obj(_) => ()
+                _ => continue
+              }
+              match base_codec::json_get(s, "inband") {
+                Some(base_codec::Json::Bool(true)) => inband[0] = true
+                _ => ()
+              }
+              match base_codec::json_get(s, "id") {
+                Some(base_codec::Json::Str(x)) => if x.length() > 0 {
+                  tid[0] = x
+                  state.id = x
                 }
+                _ => ()
+              }
+              state.types = match base_codec::json_get(s, "types") { Some(base_codec::Json::Bool(true)) => true; _ => false }
+              state.typing = match base_codec::json_get(s, "typing") { Some(base_codec::Json::Str(t)) => Some(t); _ => None }
+              let looking : Array[String] = []
+              match base_codec::json_get(s, "looking") {
+                Some(base_codec::Json::Arr(xs)) => {
+                  for j in 0..<xs.length() {
+                    match xs[j] {
+                      base_codec::Json::Str(n) => looking.push(n)
+                      _ => ()
+                    }
+                  }
+                }
+                _ => ()
+              }
+              state.looking = looking
+              match (term_within(base_codec::json_get(s, "cols"), 2, 1000), term_within(base_codec::json_get(s, "rows"), 1, 500)) {
+                (Some(cs), Some(rs)) => {
+                  state.cols = cs
+                  state.rows = rs
+                }
+                _ => ()
+              }
+              match base_codec::json_get(s, "cwd") {
+                Some(base_codec::Json::Str(x)) => state.cwd = Some(x)
+                _ => ()
+              }
+              match base_codec::json_get(s, "ended") {
+                Some(e) => {
+                  state.phase = "ended"
+                  state.ended = Some(match e {
+                    base_codec::Json::Obj(_) =>
+                    base_codec::json_obj([
+                      ("code", match base_codec::json_get(e, "code") { Some(base_codec::Json::Num(n, r)) => base_codec::Json::Num(n, r); _ => base_codec::json_null() }),
+                      ("signal", match base_codec::json_get(e, "signal") { Some(base_codec::Json::Str(x)) => base_codec::json_str(x); _ => base_codec::json_null() }),
+                    ])
+                    _ => base_codec::json_null()
+                  })
+                }
+                None => ()
+              }
+              if !tell() {
+                return
+              }
+              if take_pending[0] && state.phase != "ended" {
+                take_pending[0] = false
+                let effective = ask.control && self.may_drive(st)
+                if !inband[0] {
+                  self.term_reopen(r)
+                  return
+                }
+                write(terminal_frame(TERM_CONTROL, base_codec::json_stringify(base_codec::json_obj([
+                  ("control", base_codec::json_bool(effective)),
+                  ("taken", base_codec::json_bool(effective)),
+                  ("cols", base_codec::json_int(ask.cols)),
+                  ("rows", base_codec::json_int(ask.rows)),
+                ])).to_bytes()))
+                ask.control = effective
+                ask.taken = false
               }
             }
-          }, fn() -> Unit {
-            if c.over || my != turn[0] {
-              return
-            }
-            w.set(None)
-            outcome(TermOutcome::Dropped)
-          })
-          holding.push(reading)
-        },
-      )
-      holding.push(stop)
-    })
-  }
-  reopen_ref[0] = fn() -> Unit {
-    if c.over {
-      return
-    }
-    let_go()
-    attempt()
-  }
-  // (what an open came to: opened again, waited for, or the view done)
-  let again = fn() -> Unit {
-    state.phase = "reconnecting"
-    if !tell() {
-      return
-    }
-    let n = if misses[0] < REOPEN_MS.length() { misses[0] } else { REOPEN_MS.length() - 1 }
-    misses[0] = misses[0] + 1
-    let my = turn[0]
-    // timer: a view's stream that dropped or was not reached is opened again after a backoff (`REOPEN_MS`)
-    self.rt.after_with(REOPEN_MS[n], fn() -> Unit {
-      if !c.over && my == turn[0] {
-        attempt()
-      }
-    }, true, "terminal:again")
-  }
-  run_ref.push(fn(o : TermOutcome) -> Unit {
-    if !self.open_call_stands(c) {
-      self.open_call_stale(c)
-      return
-    }
-    match o {
-      TermOutcome::Denied => mark_denied()
-      TermOutcome::Outdated => finish("outdated", i18n::tr(self.lang, "core-views.terminal.outdated"))
-      TermOutcome::Gone => finish("gone", i18n::tr(self.lang, "core-views.terminal.gone"))
-      TermOutcome::Reopen => attempt()
-      TermOutcome::Dropped =>
-      if state.phase == "ended" {
-        self.open_call_answer(c, protocol::CoreEvent::Ok(id, base_codec::json_null(), None))
-      } else {
-        misses[0] = 0
-        again()
-      }
-      TermOutcome::Retry =>
-      if misses[0] >= REOPEN_MS.length() {
-        finish("failed", i18n::tr(self.lang, "core-misc.terminal.timeout"))
-      } else {
-        again()
-      }
-      TermOutcome::Failed(r) =>
-      match open_verdict(r) {
-        Some((phase, message)) => finish(phase, message)
-        None => if misses[0] >= REOPEN_MS.length() { finish("failed", open_failure_text(r)) } else { again() }
-      }
-    }
+          }
+        }, fn() -> Unit {
+          if c.over || my != turn[0] {
+            return
+          }
+          w.set(None)
+          outcome(TermOutcome::Dropped)
+        })
+        holding.push(reading)
+      },
+    )
+    holding.push(stop)
   })
-  attempt()
-  None
+}
+
+/// Opened again after its wait (`REOPEN_MS`), said reconnecting first.
+fn ClientCore::term_again(self : ClientCore, r : TermRun) -> Unit {
+  let c = r.c
+  r.state.phase = "reconnecting"
+  if !(r.tell)() {
+    return
+  }
+  let n = if r.misses < REOPEN_MS.length() { r.misses } else { REOPEN_MS.length() - 1 }
+  r.misses = r.misses + 1
+  let my = r.turn[0]
+  // timer: a view's stream that dropped or was not reached is opened again after a backoff (`REOPEN_MS`)
+  self.rt.after_with(REOPEN_MS[n], fn() -> Unit {
+    if !c.over && my == r.turn[0] {
+      self.term_attempt(r)
+    }
+  }, true, "terminal:again")
+}
+
+/// What an open came to: opened again, waited for, or the view done.
+fn ClientCore::term_run(self : ClientCore, r : TermRun, o : TermOutcome) -> Unit {
+  let c = r.c
+  if !self.open_call_stands(c) {
+    self.open_call_stale(c)
+    return
+  }
+  match o {
+    TermOutcome::Denied => (r.mark_denied)()
+    TermOutcome::Outdated => (r.finish)("outdated", i18n::tr(self.lang, "core-views.terminal.outdated"))
+    TermOutcome::Gone => (r.finish)("gone", i18n::tr(self.lang, "core-views.terminal.gone"))
+    TermOutcome::Reopen => self.term_attempt(r)
+    TermOutcome::Dropped =>
+    if r.state.phase == "ended" {
+      self.open_call_answer(c, protocol::CoreEvent::Ok(r.id, base_codec::json_null(), None))
+    } else {
+      r.misses = 0
+      self.term_again(r)
+    }
+    TermOutcome::Retry =>
+    if r.misses >= REOPEN_MS.length() {
+      (r.finish)("failed", i18n::tr(self.lang, "core-misc.terminal.timeout"))
+    } else {
+      self.term_again(r)
+    }
+    TermOutcome::Failed(f) =>
+    match open_verdict(f) {
+      Some((phase, message)) => (r.finish)(phase, message)
+      None => if r.misses >= REOPEN_MS.length() { (r.finish)("failed", open_failure_text(f)) } else { self.term_again(r) }
+    }
+  }
 }
 
 /// `terminal.input {view, text?}`, what is typed beside it where it is not `text`.

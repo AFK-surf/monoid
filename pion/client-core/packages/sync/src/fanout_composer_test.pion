@@ -393,7 +393,7 @@ test "mesh: a station's ways told as they change are what it is dialled with fro
     "ws-1",
     "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
     ["https://relay.example.com/"],
-    fn(_dev : String, _fresh : Bool, ck : (effect::Exit[String]) -> Unit) -> Unit { ck(effect::Exit::Succeeded("cred")) },
+    fn(_dev : String, _fresh : Bool, _claim : EndpointClaim, ck : (effect::Exit[String]) -> Unit) -> Unit { ck(effect::Exit::Succeeded("cred")) },
     theirs=Some(["https://old.example.net"]),
     off=Some([]),
   )

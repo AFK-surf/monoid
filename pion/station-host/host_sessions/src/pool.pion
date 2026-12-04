@@ -2,6 +2,8 @@ import "base_codec"
 import "host_connects"
 import "host_http"
 import "host_mesh"
+import "host_shim"
+import "http"
 import "host_runtime"
 import "host_upkeep"
 import "host_vault"
@@ -105,7 +107,49 @@ enum Job {
   ConnectPost(ConnectPostJob)
   ConnectFetch(ConnectFetchJob)
   MoveAsked(MemberMove)
+  RigAsked(MemberRig)
+  DriveAsked(MemberDrive)
+  SessionFileAsked(MemberSessionFile)
+  ArchiveReadAsked(MemberArchiveRead)
+  UploadAsked(MemberUpload)
+  UploadPartAsked(MemberUploadPart)
+  SlackPress(SlackPressJob)
   Profile(ProfileJob)
+}
+
+// A member's drive request (members.pion `drive_route`), answered with the headers the drive gives.
+struct MemberDrive {
+  drive : host_connects::DriveHttpState
+  data : String
+  ask : host_mesh::MemberAsk
+  action : String
+  query : String
+}
+
+fn MemberDrive::run(self : MemberDrive, w : World) -> Unit {
+  let who = self.ask.viewer
+  let lang = match base_codec::json_parse(self.ask.headers) { Ok(h) => match base_codec::json_get(h,"stillfail-lang") { Some(Str(l)) => l; _ => "" }; Err(_) => "" }
+  let viewer = host_connects::DriveViewer::member(who.workspace,who.home,!who.read_only(),who.manages(),if who.email != "" { who.email } else { who.sub },lang)
+  let params : Map[String,String] = Map::new()
+  for kv in self.query.split("&") {
+    if kv == "" { continue }
+    let eq = kv.index_of("=")
+    let (k,v) = if eq >= 0 { (kv.slice(0,eq),kv.slice(eq+1,kv.length())) } else { (kv,"") }
+    params.set(http_decode(k),http_decode(v))
+  }
+  let ch : Channel[host_http::Headed] = Channel::new(1)
+  let data = self.data
+  host_connects::execute_drive_http(w,data,viewer,self.drive,self.action,params,self.ask.body,host_http::Pending::headed(ch),stage_into=Some(fn(name : String) -> Result[(String,String),String] { upload_place(data,name,host_shim::wall_ms()) }))
+  match ch.try_recv() {
+    Ok(Some(h)) => {
+      let headers = h.headers.to_array()
+      let mut typed = false
+      for kv in headers { if http::ascii_lower(kv.0) == "content-type" { typed = true } }
+      if !typed { headers.push(("content-type","application/json")) }
+      self.ask.answer_headers(h.status,headers,h.body)
+    }
+    _ => self.ask.answer(500,"application/json","{\"error\":\"the drive did not answer\"}")
+  }
 }
 
 // A member's move request (members.pion), answered once the mover answers it.
@@ -201,16 +245,19 @@ struct WaitPool {
   held : AtomicInt
   threads : Int
   most : Int
+  upload_parts : UploadPartsBook
 }
 
 // `threads` taking at most `most` calls at once (those past `threads` wait for one of them).
-fn WaitPool::new(threads : Int, most : Int) -> WaitPool { WaitPool::{queue:Channel::new(most),held:AtomicInt::new(0),threads:threads,most:most} }
+fn WaitPool::new(threads : Int, most : Int) -> WaitPool { WaitPool::{queue:Channel::new(most),held:AtomicInt::new(0),threads:threads,most:most,upload_parts:UploadPartsBook::new()} }
 
-fn WaitPool::start(self : WaitPool, w : World, s : Scope, grants : Option[VaultRuns]) -> Unit {
+fn WaitPool::start(self : WaitPool, w : World, s : Scope, grants : Option[VaultRuns], devices : Option[host_devices::DevicesService] = None) -> Unit {
   for _ in 0..<self.threads {
     let queue = self.queue
     let held = self.held
+    let dev_clone = match devices { Some(d) => Some(d.clone()); None => None }
     spawn(s,fn() -> Unit {
+      let dev_worker = move dev_clone
       while true {
         match queue.recv() {
           None => break
@@ -228,6 +275,13 @@ fn WaitPool::start(self : WaitPool, w : World, s : Scope, grants : Option[VaultR
           Some(ConnectPost(job)) => run_connect_post_job(w, job)
           Some(ConnectFetch(job)) => run_connect_fetch_job(w, job)
           Some(MoveAsked(job)) => job.run()
+          Some(RigAsked(job)) => job.run(dev_worker)
+          Some(DriveAsked(job)) => job.run(w)
+          Some(SessionFileAsked(job)) => job.run()
+          Some(ArchiveReadAsked(job)) => job.run()
+          Some(UploadAsked(job)) => job.run()
+          Some(UploadPartAsked(job)) => job.run()
+          Some(SlackPress(job)) => job.run(w)
           Some(Profile(job)) => job.run(w)
         }
         let _ = held.fetch_add(-1)

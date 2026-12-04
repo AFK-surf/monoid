@@ -165,6 +165,8 @@ fn pst_page(overview : Option[base_codec::Json], online : Bool, block : base_cod
       overview,
       link_state: if online { "online" } else { "offline" },
       link_last: None,
+      link_message: None,
+      link_retrying: false,
       link_cause: None,
       safe_mode_block: block,
       mine: false,

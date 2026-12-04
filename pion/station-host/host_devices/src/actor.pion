@@ -101,13 +101,23 @@ enum DeviceCommand {
   ClearRigWorkspace(String, Channel[Result[Int, String]])
   GetRigs(String, Channel[Result[String, String]])
   AskStationUse(rig_use_proto::StationUseRequest, String, Channel[Result[String, String]])
-  AskStationUseForMcp(String, String, String, Option[String], String, String, Int64, Channel[Result[String, String]])
+  AskStationUseForMcp(String, String, String, Option[String], String, String, Int64, Option[(String, String, String, String)], Channel[Result[String, String]])
+  ReleaseStationUseMcp(String, Option[String], Option[String], Channel[Result[String, String]])
   DecideStationUse(String, String, Channel[Result[String, String]])
   RevokeStationUse(String, String, String, Channel[Result[Int, String]])
+  RevokeStationUseRemote(String, String, String, Option[String], Option[String], Channel[Result[String, String]])
   ProbeRigTunnel(String, String, String, String, String, Channel[Result[Unit, RigTunnelError]])
   PrepareRigTunnel(String, String, String, String, String, Channel[Result[(String, Int, Int64), RigTunnelError]])
   AttachRigTunnel(String, String, String, String, String, String, Int, Int64, Int, Int, Int, Option[host_runtime::CancelToken], Channel[Result[Int64, RigTunnelError]])
+  ReleaseRigTunnel(Int64)
   PostMode(rig_proto::ModeSwitchRequest, Channel[Result[String, String]])
+  HandleRigPeerRpc(String, String, String, Bool, Channel[Result[String, String]])
+  CheckRigSessionAccess(String, String, String, String, Bool, Channel[Result[Unit, String]])
+  RecordRigCommand(String, String, String, String, String, String)
+  SetRigHostBridge(Channel[RigHostOp])
+  RigHeard(String, String, String)
+  RigOutboxEnqueue(String, String, String, String, Channel[Result[Bool, String]])
+  RigWorkspaceSnapshot(String, String, Channel[Result[String, String]])
 }
 
 pub struct DevicesService {
@@ -327,28 +337,10 @@ pub fn DevicesService::ask_station_use_for_mcp(
   timeout_secs : Int64,
 ) -> Result[String, String] {
   let reply : Channel[Result[String, String]] = Channel::new(1)
-  if !self.mailbox.send(DeviceCommand::AskStationUseForMcp(session, workspace, station, device, reason, timeout_kind, timeout_secs, reply)) {
+  if !self.mailbox.send(DeviceCommand::AskStationUseForMcp(session, workspace, station, device, reason, timeout_kind, timeout_secs, None, reply)) {
     return Err("devices actor stopped")
   }
   reply.recv().unwrap_or(Err("devices actor stopped"))
-}
-
-pub fn DevicesService::ask_station_use_mcp_json(
-  self : DevicesService,
-  session : String,
-  workspace : String,
-  raw_args : String,
-) -> Result[String, String] {
-  let args = match base_codec::json_parse(raw_args) {
-    Ok(v) => v
-    Err(e) => return Err("invalid station_use arguments: " + e)
-  }
-  let station = json_str_field(args, "station")
-  let reason = json_str_field(args, "reason")
-  let dev_s = json_str_field(args, "device")
-  let dev = if dev_s == "" { None } else { Some(dev_s) }
-  let (kind, secs) = parse_mcp_use_timeout(args)?
-  self.ask_station_use_for_mcp(session, workspace, station, dev, reason, kind, secs)
 }
 
 pub fn DevicesService::start_phone_send(
@@ -668,18 +660,23 @@ fn reject_command(w : World, cmd : DeviceCommand, reason : String) -> Unit {
     DeviceCommand::ClearRigWorkspace(_, reply) => { let _ = reply.send(Err(reason)) }
     DeviceCommand::GetRigs(_, reply) => { let _ = reply.send(Err(reason)) }
     DeviceCommand::AskStationUse(_, _, reply) => { let _ = reply.send(Err(reason)) }
-    DeviceCommand::AskStationUseForMcp(_, _, _, _, _, _, _, reply) => { let _ = reply.send(Err(reason)) }
+    DeviceCommand::AskStationUseForMcp(_, _, _, _, _, _, _, _, reply) => { let _ = reply.send(Err(reason)) }
+    DeviceCommand::ReleaseStationUseMcp(_, _, _, reply) => { let _ = reply.send(Err(reason)) }
     DeviceCommand::DecideStationUse(_, _, reply) => { let _ = reply.send(Err(reason)) }
     DeviceCommand::RevokeStationUse(_, _, _, reply) => { let _ = reply.send(Err(reason)) }
+    DeviceCommand::RevokeStationUseRemote(_, _, _, _, _, reply) => { let _ = reply.send(Err(reason)) }
     DeviceCommand::ProbeRigTunnel(_, _, _, _, _, reply) => { let _ = reply.send(Err(RigTunnelError::{ status: 503, message: reason })) }
-    DeviceCommand::PrepareRigTunnel(_, _, _, _, _, reply) => {
-      let _ = reply.send(Err(RigTunnelError::{ status: 503, message: reason }))
-    }
-    DeviceCommand::AttachRigTunnel(_, _, _, _, _, _, _, _, client_fd, _, _, _, reply) => {
-      tcp_close(w, client_fd)
-      let _ = reply.send(Err(RigTunnelError::{ status: 503, message: reason }))
-    }
+    DeviceCommand::PrepareRigTunnel(_, _, _, _, _, reply) => { let _ = reply.send(Err(RigTunnelError::{ status: 503, message: reason })) }
+    DeviceCommand::AttachRigTunnel(_, _, _, _, _, _, _, _, client_fd, _, _, _, reply) => { tcp_close(w, client_fd); let _ = reply.send(Err(RigTunnelError::{ status: 503, message: reason })) }
+    DeviceCommand::ReleaseRigTunnel(_) => ()
     DeviceCommand::PostMode(_, reply) => { let _ = reply.send(Err(reason)) }
+    DeviceCommand::HandleRigPeerRpc(_, _, _, _, reply) => { let _ = reply.send(Err(reason)) }
+    DeviceCommand::CheckRigSessionAccess(_, _, _, _, _, reply) => { let _ = reply.send(Err(reason)) }
+    DeviceCommand::RecordRigCommand(_, _, _, _, _, _) => ()
+    DeviceCommand::SetRigHostBridge(_) => ()
+    DeviceCommand::RigHeard(_, _, _) => ()
+    DeviceCommand::RigOutboxEnqueue(_, _, _, _, reply) => { let _ = reply.send(Err(reason)) }
+    DeviceCommand::RigWorkspaceSnapshot(_, _, reply) => { let _ = reply.send(Err(reason)) }
   }
 }
 
@@ -720,6 +717,8 @@ fn run_devices_actor(
   let sends : Map[String, ActiveSend] = Map::new()
   let rigs : Map[String, RigState] = Map::new()
   let rig_tunnels : Map[Int64, ActiveRigTunnel] = Map::new()
+  let rig_mod = make_station_rig_module(w, cfg, rigs)
+  let rig_reqs = build_host_rig_requests(store, fn() -> Int64 { clock_now_ms(w) }, [1L])
   let event_subs : Array[DeviceEventsQueue] = []
   let mut next_id : Int64 = 1L
 
@@ -743,7 +742,7 @@ fn run_devices_actor(
                 None => break
                 Some(cmd) => {
                   next_id = next_id + 1L
-                  handle_command(w, s, cfg, store, mailbox, token, phones, retired_phones, doors, grant_server_pids, sends, rigs, rig_tunnels, event_subs, next_id, cmd)
+                  handle_command(w, s, cfg, store, mailbox, token, phones, retired_phones, doors, grant_server_pids, sends, rigs, rig_tunnels, rig_mod, rig_reqs, event_subs, next_id, cmd)
                 }
               }
             }
@@ -755,6 +754,11 @@ fn run_devices_actor(
       let t_ms = clock_now_ms(w)
       if rig_tunnels.length() > 0 {
         let _ = sweep_expired_rig_tunnels(rigs, rig_tunnels, t_ms / 1000L)
+      }
+      if rig_reqs.outbox.carry.length() > 0 {
+        for pair in rig_carry_due_pairs(rig_reqs.outbox, t_ms) {
+          let _ = rig_outbox_flush_one(store, rig_reqs, rig_reqs.outbox, pair.0, pair.1, t_ms)
+        }
       }
       if store.card_outcome_heads_count().unwrap_or(0) > 0 { let _ = store.replay_card_outcomes(t_ms) }
       has_active_tunnels = sweep_expired_phone_tunnels(store, doors, phones, event_subs, t_ms, t_ms / 1000L)
@@ -789,12 +793,6 @@ fn run_devices_actor(
       None => ()
     }
   }
-  for oid in retired_phones.keys() {
-    match retired_phones.get(oid) {
-      Some(ph) => ph.state_wake.release(w)
-      None => ()
-    }
-  }
-  reactor.close(w)
-  store.close()
+  for oid in retired_phones.keys() { match retired_phones.get(oid) { Some(ph) => ph.state_wake.release(w); None => () } }
+  rig_mod.close(); reactor.close(w); store.close()
 }

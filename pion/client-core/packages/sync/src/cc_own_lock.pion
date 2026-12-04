@@ -311,19 +311,20 @@ fn ClientCore::own_lock_for(self : ClientCore, ws : String) -> Unit {
     None => ()
   }
   self.lock_writes.owning.set(sub, false)
-  let go : Array[() -> Unit] = [fn() -> Unit { () }]
-  go[0] = fn() -> Unit {
-    self.own_lock_once_k(sub, fn(_ : Option[protocol::CoreError]) -> Unit {
-      match self.lock_writes.owning.get(sub) {
-        Some(true) => {
-          self.lock_writes.owning.set(sub, false)
-          (go[0])()
-        }
-        _ => self.lock_writes.owning.remove(sub)
+  self.own_lock_go(sub)
+}
+
+/// One try for `sub`, and one more after it where another was asked meanwhile.
+fn ClientCore::own_lock_go(self : ClientCore, sub : String) -> Unit {
+  self.own_lock_once_k(sub, fn(_ : Option[protocol::CoreError]) -> Unit {
+    match self.lock_writes.owning.get(sub) {
+      Some(true) => {
+        self.lock_writes.owning.set(sub, false)
+        self.own_lock_go(sub)
       }
-    })
-  }
-  (go[0])()
+      _ => self.lock_writes.owning.remove(sub)
+    }
+  })
 }
 
 /// One try of `ownLockOnce` for `sub`; `k` with its failure, None where it ended otherwise.
@@ -572,52 +573,81 @@ fn ClientCore::own_lock_say_k(
     }
     let member = self.personal_standing() == "member"
     let err : Array[Option[protocol::CoreError]] = [None]
-    let next : Array[(Int) -> Unit] = [fn(_i : Int) -> Unit { () }]
-    next[0] = fn(i : Int) -> Unit {
-      if i >= mine.length() || self.personal_fence_broken(fence).is_some() {
-        match err[0] {
-          Some(e) => failed(e)
-          None => k(None)
-        }
-        return
-      }
-      let l = mine[i]
-      let me = match l.own.devices.get(base) {
-        Some(d) => d
-        None => {
-          (next[0])(i + 1)
-          return
-        }
-      }
-      // (having begun: said wherever another device of theirs stands; off their lock, nothing said where it is bound;
-      // on it, said there too where another device of theirs said its key)
-      let skip = me.said == Some(said) || (!member && l.binds) || (member && !(if began { l.own.device_ids.length() > 1 } else { own_others_said(l, base) }))
-      if skip {
-        (next[0])(i + 1)
-        return
-      }
-      let lf = self.lock_fence(l.ws, sub)
-      let body = form::Json::Obj([
-        ("id", form::Json::Str(base)),
-        ("sub", form::Json::Str(sub)),
-        ("kind", form::Json::Str("app")),
-        ("label", form::Json::Str(me.label)),
-        ("sign_key", form::Json::Str(signer)),
-        ("person_key", form::Json::Str(said)),
-      ])
-      self.lock_append_k(lf, "device", fn(_ : lock::LockState) -> Result[form::Json, protocol::CoreError] { Ok(body) }, [], fn(r : Result[base_codec::Json, protocol::CoreError]) -> Unit {
-        match r {
-          Err(e) => {
-            err[0] = Some(e)
-            (next[0])(i + 1)
-          }
-          Ok(_) =>
-          self.read_lock_of_k(l.ws, self.lock_stations(l.ws), fn(_ : LockReadOut) -> Unit { (next[0])(i + 1) })
-        }
-      })
-    }
-    (next[0])(0)
+    self.own_lock_say_step(OwnSay::{ fence, sub, base, signer, mine, began, failed, k, said, member, err }, 0)
   })
+}
+
+/// The `i`-th lock of `o.mine` told this device's key where it is to be said; past the last, `o.k`, or `o.failed` with
+/// the last failure.
+fn ClientCore::own_lock_say_step(self : ClientCore, o : OwnSay, i : Int) -> Unit {
+  let fence = o.fence
+  let sub = o.sub
+  let base = o.base
+  let signer = o.signer
+  let mine = o.mine
+  let began = o.began
+  let failed = o.failed
+  let k = o.k
+  let said = o.said
+  let member = o.member
+  let err = o.err
+  if i >= mine.length() || self.personal_fence_broken(fence).is_some() {
+    match err[0] {
+      Some(e) => failed(e)
+      None => k(None)
+    }
+    return
+  }
+  let l = mine[i]
+  let me = match l.own.devices.get(base) {
+    Some(d) => d
+    None => {
+      self.own_lock_say_step(o, i + 1)
+      return
+    }
+  }
+  // (having begun: said wherever another device of theirs stands; off their lock, nothing said where it is bound;
+  // on it, said there too where another device of theirs said its key)
+  let skip = me.said == Some(said) || (!member && l.binds) || (member && !(if began { l.own.device_ids.length() > 1 } else { own_others_said(l, base) }))
+  if skip {
+    self.own_lock_say_step(o, i + 1)
+    return
+  }
+  let lf = self.lock_fence(l.ws, sub)
+  let body = form::Json::Obj([
+    ("id", form::Json::Str(base)),
+    ("sub", form::Json::Str(sub)),
+    ("kind", form::Json::Str("app")),
+    ("label", form::Json::Str(me.label)),
+    ("sign_key", form::Json::Str(signer)),
+    ("person_key", form::Json::Str(said)),
+  ])
+  self.lock_append_k(lf, "device", fn(_ : lock::LockState) -> Result[form::Json, protocol::CoreError] { Ok(body) }, [], fn(r : Result[base_codec::Json, protocol::CoreError]) -> Unit {
+    match r {
+      Err(e) => {
+        err[0] = Some(e)
+        self.own_lock_say_step(o, i + 1)
+      }
+      Ok(_) =>
+      self.read_lock_of_k(l.ws, self.lock_stations(l.ws), fn(_ : LockReadOut) -> Unit { self.own_lock_say_step(o, i + 1) })
+    }
+  })
+}
+
+/// What `own_lock_say_k` carries lock to lock.
+struct OwnSay {
+  fence : PersonalFence
+  sub : String
+  base : String
+  signer : String
+  mine : Array[OwnLock]
+  began : Bool
+  failed : (protocol::CoreError) -> Unit
+  k : (Option[protocol::CoreError]) -> Unit
+  /// The key this device is or would be on the person's lock with.
+  said : String
+  member : Bool
+  err : Array[Option[protocol::CoreError]]
 }
 
 /// Whether this device could begin its person's lock with no one asked (`mayBeginQuietly`): a host that seals what it
@@ -625,7 +655,7 @@ fn ClientCore::own_lock_say_k(
 /// nothing an app from before keeps holding it back, and no lock of theirs known.
 fn ClientCore::personal_may_begin_quietly(self : ClientCore) -> Bool {
   let st = self.lock_writes.personal
-  if self.lock_writes.personal_host.is_none() || !st.loaded || self.personal_blocked_err().is_some() {
+  if self.lock_writes.personal_host.is_none() || !st.loaded || self.personal_blocked_err().is_some() || self.personal_prereg_claimed() {
     return false
   }
   let retrying = match (st.cloud_genesis, self.personal_key()) {
@@ -796,95 +826,103 @@ fn ClientCore::personal_add_approved_k(
   k : () -> Unit,
   may : () -> Bool = fn() -> Bool { true },
 ) -> Unit {
+  self.personal_add_approved_step(fence, handle, k, may, 0)
+}
+
+/// The `n`-th approved device put on; APPROVED_AT_ONCE at most, none left or what it rides on gone, `k`.
+fn ClientCore::personal_add_approved_step(
+  self : ClientCore,
+  fence : PersonalFence,
+  handle : Int,
+  k : () -> Unit,
+  may : () -> Bool,
+  n : Int,
+) -> Unit {
   let sub = fence.sub
-  let next : Array[(Int) -> Unit] = [fn(_n : Int) -> Unit { () }]
-  next[0] = fn(n : Int) -> Unit {
-    // (`may`: what the act it rides on was asked under, looked at before each device is put on)
-    if n >= APPROVED_AT_ONCE || self.personal_fence_broken(fence).is_some() || !may() {
+  // (`may`: what the act it rides on was asked under, looked at before each device is put on)
+  if n >= APPROVED_AT_ONCE || self.personal_fence_broken(fence).is_some() || !may() {
+    k()
+    return
+  }
+  let entries = self.personal_pinned()
+  let chain = match personal_check(entries, sub) {
+    Some(c) => c
+    None => {
       k()
       return
     }
-    let entries = self.personal_pinned()
-    let chain = match personal_check(entries, sub) {
-      Some(c) => c
-      None => {
-        k()
-        return
-      }
+  }
+  let ever_ids : Map[String, Bool] = Map::new()
+  let ever_keys : Map[String, Bool] = Map::new()
+  let signed : Map[String, Bool] = Map::new()
+  match self.personal_key() {
+    Some(m) => signed.set(m, true)
+    None => ()
+  }
+  for i in 0..<entries.length() {
+    let e = entries[i]
+    let said = match form_str(e, "kind") {
+      Some("genesis") => form::json_field(form::json_field(Some(e), "body"), "device")
+      Some("device") => form::json_field(Some(e), "body")
+      _ => None
     }
-    let ever_ids : Map[String, Bool] = Map::new()
-    let ever_keys : Map[String, Bool] = Map::new()
-    let signed : Map[String, Bool] = Map::new()
-    match self.personal_key() {
-      Some(m) => signed.set(m, true)
-      None => ()
+    match form::json_field(said, "id") {
+      Some(form::Json::Str(x)) => ever_ids.set(x, true)
+      _ => ()
     }
-    for i in 0..<entries.length() {
-      let e = entries[i]
-      let said = match form_str(e, "kind") {
-        Some("genesis") => form::json_field(form::json_field(Some(e), "body"), "device")
-        Some("device") => form::json_field(Some(e), "body")
-        _ => None
-      }
-      match form::json_field(said, "id") {
-        Some(form::Json::Str(x)) => ever_ids.set(x, true)
-        _ => ()
-      }
-      match form::json_field(said, "key") {
-        Some(form::Json::Str(x)) => ever_keys.set(x, true)
-        _ => ()
-      }
-      match form::json_field(form::json_field(Some(e), "sig"), "key") {
-        Some(form::Json::Str(x)) => signed.set(x, true)
-        _ => ()
-      }
+    match form::json_field(said, "key") {
+      Some(form::Json::Str(x)) => ever_keys.set(x, true)
+      _ => ()
     }
-    let signers : Map[String, Bool] = Map::new()
-    let ks = chain.keys()
-    for i in 0..<ks.length() {
-      match chain.get(ks[i]) {
-        Some(d) => match d.sign_key {
-          Some(x) => signers.set(x, true)
-          None => ()
-        }
+    match form::json_field(form::json_field(Some(e), "sig"), "key") {
+      Some(form::Json::Str(x)) => signed.set(x, true)
+      _ => ()
+    }
+  }
+  let signers : Map[String, Bool] = Map::new()
+  let ks = chain.keys()
+  for i in 0..<ks.length() {
+    match chain.get(ks[i]) {
+      Some(d) => match d.sign_key {
+        Some(x) => signers.set(x, true)
         None => ()
       }
-    }
-    let locks = self.personal_own_locks()
-    let own : Array[views::OwnStandings] = []
-    for i in 0..<locks.length() {
-      own.push(locks[i].1)
-    }
-    let base = if self.device_id.length() > 0 { Some(self.device_id) } else { None }
-    let approved = views::approved_in(own, sub, base, self.device_sign_key, signers, signed, ever_ids, ever_keys)
-    let mut pick : Option[views::ApprovedDevice] = None
-    for i in 0..<approved.length() {
-      let d = approved[i]
-      if pick.is_none() && ever_ids.get(d.id).is_none() && ever_keys.get(d.key).is_none() && is_personal_sign_key(d.key) {
-        pick = Some(d)
-      }
-    }
-    let d = match pick {
-      Some(x) => x
-      None => {
-        k()
-        return
-      }
-    }
-    let fields : Array[(String, form::Json)] = [("key", form::Json::Str(d.key)), ("id", form::Json::Str(d.id)), ("label", form::Json::Str(d.label))]
-    match d.sign_key {
-      Some(sk) => if is_personal_sign_key(sk) { fields.push(("sign_key", form::Json::Str(sk))) }
       None => ()
     }
-    self.in_personal_turn(fn(done : () -> Unit) -> Unit {
-      self.personal_sign_here_k(fence, handle, "device", form::Json::Obj(fields), true, 0, None, fn(r : Result[Unit, protocol::CoreError]) -> Unit {
-        done()
-        match r {
-          Ok(_) => (next[0])(n + 1)
-          Err(_) => k()
-        }
-      }, stands=Some(may))
-    })
   }
-  (next[0])(0)
+  let locks = self.personal_own_locks()
+  let own : Array[views::OwnStandings] = []
+  for i in 0..<locks.length() {
+    own.push(locks[i].1)
+  }
+  let base = if self.device_id.length() > 0 { Some(self.device_id) } else { None }
+  let approved = views::approved_in(own, sub, base, self.device_sign_key, signers, signed, ever_ids, ever_keys)
+  let mut pick : Option[views::ApprovedDevice] = None
+  for i in 0..<approved.length() {
+    let d = approved[i]
+    if pick.is_none() && ever_ids.get(d.id).is_none() && ever_keys.get(d.key).is_none() && is_personal_sign_key(d.key) {
+      pick = Some(d)
+    }
+  }
+  let d = match pick {
+    Some(x) => x
+    None => {
+      k()
+      return
+    }
+  }
+  let fields : Array[(String, form::Json)] = [("key", form::Json::Str(d.key)), ("id", form::Json::Str(d.id)), ("label", form::Json::Str(d.label))]
+  match d.sign_key {
+    Some(sk) => if is_personal_sign_key(sk) { fields.push(("sign_key", form::Json::Str(sk))) }
+    None => ()
+  }
+  self.in_personal_turn(fn(done : () -> Unit) -> Unit {
+    self.personal_sign_here_k(fence, handle, "device", form::Json::Obj(fields), true, 0, None, fn(r : Result[Unit, protocol::CoreError]) -> Unit {
+      done()
+      match r {
+        Ok(_) => self.personal_add_approved_step(fence, handle, k, may, n + 1)
+        Err(_) => k()
+      }
+    }, stands=Some(may))
+  })
 }

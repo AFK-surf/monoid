@@ -300,13 +300,29 @@ pub fn MembershipAuthority::can_commit_cloud_me(self : MembershipAuthority, req_
 
 /// Per-workspace check inside `commit_cloud_me`: returns true iff `req_seq` is newer than the
 /// latest committed sequence for `ws` (so newer `/v1/workspaces/B` details are preserved while
-/// removed workspace `A` is still dropped).
+/// removed workspace `A` is still dropped) and than the last write whose answered view was held there (a `/v1/me` sent
+/// before that write never puts back the role it changed).
 pub fn MembershipAuthority::should_apply_me_workspace(
   self : MembershipAuthority,
   ws : String,
   req_seq : Int64,
 ) -> Bool {
-  req_seq <= 0L || req_seq > self.ws_commit_seq_of(ws)
+  req_seq <= 0L || (req_seq > self.ws_commit_seq_of(ws) && req_seq > self.ws_write_seq_of(ws))
+}
+
+/// The seq of the last write whose answered view was held in `ws` (`0L` when none).
+pub fn MembershipAuthority::ws_write_seq_of(self : MembershipAuthority, ws : String) -> Int64 {
+  match self.ws_write_seq.get(ws) {
+    Some(v) => v
+    None => 0L
+  }
+}
+
+/// A write's answered view held under `req_seq`: the higher kept, `ws_commit_seq` (what reads go by) left alone.
+pub fn MembershipAuthority::advance_workspace_write_seq(self : MembershipAuthority, ws : String, req_seq : Int64) -> Unit {
+  if req_seq > self.ws_write_seq_of(ws) {
+    self.ws_write_seq.set(ws, req_seq)
+  }
 }
 
 /// Sequence guard for `/v1/workspaces/<id>`: rejects responses older than EITHER

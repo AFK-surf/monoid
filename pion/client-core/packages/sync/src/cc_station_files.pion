@@ -620,142 +620,185 @@ fn ClientCore::kept_first_k(
   let changed = fn() -> Unit {
     k(Err(FileFail::{ error: protocol::CoreError::{ code: "changed", message: i18n_file_unreadable(self.lang) }, status: 0 }))
   }
-  let loop_ref : Array[(Int64) -> Unit] = []
-  let step = fn(at : Int64) -> Unit {
-    if at >= end {
-      answered(if type_.length() > 0 { type_[0] } else { "" })
-      return
-    }
-    look(at, end - at, fn(here : Option[KeptBytes]) -> Unit {
-      match here {
-        Some(h) => if h.bytes.length() > 0 {
-          from_here[0] = true
-          if type_.length() == 0 {
-            type_.push(h.type_)
-          }
-          // (handed to `sink` as it is: nothing of it held for the answer)
-          if sink.is_none() {
-            out.push(h.bytes)
-          }
-          let past = at + h.bytes.length().to_int64()
-          match sink {
-            Some(f) => f(h.bytes)
-            None => ()
-          }
-          match heard {
-            Some(f) => f(past - offset)
-            None => ()
-          }
-          (loop_ref[0])(past)
-          return
+  self.kept_first_step(KeptFirst::{ offset, length, quiet, end, look, next, read, keep, same, k, heard, sink, out, type_, got, from_here, retries, answered, changed }, offset)
+}
+
+/// What `kept_first_k` carries from one stretch to the next.
+struct KeptFirst {
+  offset : Int64
+  length : Int64
+  quiet : Bool
+  end : Int64
+  look : (Int64, Int64, (Option[KeptBytes]) -> Unit) -> Unit
+  next : (Int64, Int64) -> Int64
+  read : (Int64, Int64, Int64, (Bytes) -> Unit, (PartHead) -> Unit, (Result[PartGot, FileFail]) -> Unit) -> RangeRead
+  keep : (PartHead, Int64, Bytes, () -> Unit) -> Unit
+  same : (PartHead) -> Bool
+  k : (Result[KeptFirstGot, FileFail]) -> Unit
+  heard : Option[(Int64) -> Unit]
+  sink : Option[(Bytes) -> Unit]
+  out : Array[Bytes]
+  type_ : Array[String]
+  got : Array[PartGot]
+  from_here : Array[Bool]
+  retries : Array[Int]
+  answered : (String) -> Unit
+  changed : () -> Unit
+}
+
+/// `kept_first_k`'s stretch from `at`: taken from here where kept, else asked of the station, a call of its own each
+/// (never a closure kept where it reads itself back, which would keep the read and all it reached).
+fn ClientCore::kept_first_step(self : ClientCore, kf : KeptFirst, at : Int64) -> Unit {
+  let offset = kf.offset
+  let length = kf.length
+  let quiet = kf.quiet
+  let end = kf.end
+  let look = kf.look
+  let next = kf.next
+  let read = kf.read
+  let keep = kf.keep
+  let same = kf.same
+  let k = kf.k
+  let heard = kf.heard
+  let sink = kf.sink
+  let out = kf.out
+  let type_ = kf.type_
+  let got = kf.got
+  let from_here = kf.from_here
+  let retries = kf.retries
+  let answered = kf.answered
+  let changed = kf.changed
+  if at >= end {
+    answered(if type_.length() > 0 { type_[0] } else { "" })
+    return
+  }
+  look(at, end - at, fn(here : Option[KeptBytes]) -> Unit {
+    match here {
+      Some(h) => if h.bytes.length() > 0 {
+        from_here[0] = true
+        if type_.length() == 0 {
+          type_.push(h.type_)
         }
-        None => ()
-      }
-      let n = next(at, end)
-      let to = if n > at + 1L { n } else { at + 1L }
-      // (the last stretch asked as the part asks, to its end: a station's file longer than said is read as it is)
-      let ask = if to == end { offset + length - at } else { to - at }
-      let pieces : Array[Bytes] = []
-      let head : Array[PartHead] = []
-      let sent : Array[Int64] = [0L]
-      let _ = read(at, ask, at - offset, fn(piece : Bytes) -> Unit {
-        sent[0] = sent[0] + piece.length().to_int64()
-        pieces.push(piece)
+        // (handed to `sink` as it is: nothing of it held for the answer)
         if sink.is_none() {
-          out.push(piece)
+          out.push(h.bytes)
         }
+        let past = at + h.bytes.length().to_int64()
         match sink {
-          Some(f) => f(piece)
+          Some(f) => f(h.bytes)
           None => ()
         }
-      }, fn(h : PartHead) -> Unit {
-        if head.length() == 0 {
-          head.push(h)
+        match heard {
+          Some(f) => f(past - offset)
+          None => ()
         }
-      }, fn(res : Result[PartGot, FileFail]) -> Unit {
-        let said : Option[PartHead] = match res {
-          Ok(a) => Some(a.head)
-          Err(_) => if head.length() > 0 { Some(head[0]) } else { None }
-        }
-        let came = join_pieces(pieces)
-        // (what came is kept as the read ends, cut short or not)
-        let kept_then = fn(go_on : () -> Unit) -> Unit {
-          match said {
-            Some(h) => if came.length() > 0 {
-              if quiet {
-                // (the core's own read has it kept before it ends: what it looks at next is past it)
-                keep(h, at, came, go_on)
-              } else {
-                keep(h, at, came, fn() -> Unit { () })
-                go_on()
-              }
-              return
-            }
-            None => ()
-          }
-          go_on()
-        }
-        match res {
-          Err(f) =>
-          kept_then(fn() -> Unit {
-            let code = f.error.code
-            let head_same = match said {
-              Some(h) => same(h)
-              None => true
-            }
-            if (code == "mesh" || code == "timeout" || code == "host") && head_same && retries[0] < 2 {
-              retries[0] = retries[0] + 1
-              match said {
-                Some(h) => if type_.length() == 0 {
-                  type_.push(h.type_)
-                }
-                None => ()
-              }
-              (loop_ref[0])(at + sent[0])
-              return
-            }
-            k(Err(f))
-          })
-          Ok(answer) =>
-          kept_then(fn() -> Unit {
-            if got.length() > 0 {
-              got[0] = answer
+        self.kept_first_step(kf, past)
+        return
+      }
+      None => ()
+    }
+    let n = next(at, end)
+    let to = if n > at + 1L { n } else { at + 1L }
+    // (the last stretch asked as the part asks, to its end: a station's file longer than said is read as it is)
+    let ask = if to == end { offset + length - at } else { to - at }
+    let pieces : Array[Bytes] = []
+    let head : Array[PartHead] = []
+    let sent : Array[Int64] = [0L]
+    let _ = read(at, ask, at - offset, fn(piece : Bytes) -> Unit {
+      sent[0] = sent[0] + piece.length().to_int64()
+      pieces.push(piece)
+      if sink.is_none() {
+        out.push(piece)
+      }
+      match sink {
+        Some(f) => f(piece)
+        None => ()
+      }
+    }, fn(h : PartHead) -> Unit {
+      if head.length() == 0 {
+        head.push(h)
+      }
+    }, fn(res : Result[PartGot, FileFail]) -> Unit {
+      let said : Option[PartHead] = match res {
+        Ok(a) => Some(a.head)
+        Err(_) => if head.length() > 0 { Some(head[0]) } else { None }
+      }
+      let came = join_pieces(pieces)
+      // (what came is kept as the read ends, cut short or not)
+      let kept_then = fn(go_on : () -> Unit) -> Unit {
+        match said {
+          Some(h) => if came.length() > 0 {
+            if quiet {
+              // (the core's own read has it kept before it ends: what it looks at next is past it)
+              keep(h, at, came, go_on)
             } else {
-              got.push(answer)
+              keep(h, at, came, fn() -> Unit { () })
+              go_on()
             }
-            if !same(answer.head) {
-              // another file than the one kept: none of what was kept goes with it
-              if from_here[0] && sink.is_some() {
-                changed()
-                return
-              }
-              if from_here[0] || at > offset {
-                let whole : Array[Bytes] = []
-                let _ = read(offset, length, 0L, fn(piece : Bytes) -> Unit { whole.push(piece) }, fn(_ : PartHead) -> Unit { () }, fn(again : Result[PartGot, FileFail]) -> Unit {
-                  match again {
-                    Err(f) => k(Err(f))
-                    Ok(a) => k(Ok(KeptFirstGot::{ type_: a.head.type_, bytes: join_pieces(whole), got: Some(a) }))
-                  }
-                })
-                return
-              }
-              answered(answer.head.type_)
-              return
-            }
-            type_.clear()
-            type_.push(answer.head.type_)
-            let n_came = sent[0]
-            // (the station's file ends here: nothing past it to ask)
-            if n_came == 0L || at + n_came >= answer.head.total {
-              answered(answer.head.type_)
-              return
-            }
-            (loop_ref[0])(at + n_came)
-          })
+            return
+          }
+          None => ()
         }
-      })
+        go_on()
+      }
+      match res {
+        Err(f) =>
+        kept_then(fn() -> Unit {
+          let code = f.error.code
+          let head_same = match said {
+            Some(h) => same(h)
+            None => true
+          }
+          if (code == "mesh" || code == "timeout" || code == "host") && head_same && retries[0] < 2 {
+            retries[0] = retries[0] + 1
+            match said {
+              Some(h) => if type_.length() == 0 {
+                type_.push(h.type_)
+              }
+              None => ()
+            }
+            self.kept_first_step(kf, at + sent[0])
+            return
+          }
+          k(Err(f))
+        })
+        Ok(answer) =>
+        kept_then(fn() -> Unit {
+          if got.length() > 0 {
+            got[0] = answer
+          } else {
+            got.push(answer)
+          }
+          if !same(answer.head) {
+            // another file than the one kept: none of what was kept goes with it
+            if from_here[0] && sink.is_some() {
+              changed()
+              return
+            }
+            if from_here[0] || at > offset {
+              let whole : Array[Bytes] = []
+              let _ = read(offset, length, 0L, fn(piece : Bytes) -> Unit { whole.push(piece) }, fn(_ : PartHead) -> Unit { () }, fn(again : Result[PartGot, FileFail]) -> Unit {
+                match again {
+                  Err(f) => k(Err(f))
+                  Ok(a) => k(Ok(KeptFirstGot::{ type_: a.head.type_, bytes: join_pieces(whole), got: Some(a) }))
+                }
+              })
+              return
+            }
+            answered(answer.head.type_)
+            return
+          }
+          type_.clear()
+          type_.push(answer.head.type_)
+          let n_came = sent[0]
+          // (the station's file ends here: nothing past it to ask)
+          if n_came == 0L || at + n_came >= answer.head.total {
+            answered(answer.head.type_)
+            return
+          }
+          self.kept_first_step(kf, at + n_came)
+        })
+      }
     })
-  }
-  loop_ref.push(step)
-  step(offset)
+  })
 }

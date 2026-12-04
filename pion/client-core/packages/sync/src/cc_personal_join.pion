@@ -379,8 +379,17 @@ fn ClientCore::personal_approved_now_k(
 
 /// The lock a device that let this one in brought (`joined`): pinned where this device's key stands on it; with `by`,
 /// only with one of those devices on it, the lock pinned before left in the same step; without, a lock of another
-/// genesis than the one this device is on is not taken.
+/// genesis than the one this device is on is not taken. Decided in the person's turn, as every pin is (`#turn`).
 fn ClientCore::personal_joined_k(self : ClientCore, fence : PersonalFence, entries : Array[form::Json], by : Option[Array[String]], k : (Result[Unit, protocol::CoreError]) -> Unit) -> Unit {
+  self.in_personal_turn(fn(done : () -> Unit) -> Unit {
+    self.personal_joined_in_turn_k(fence, entries, by, fn(r : Result[Unit, protocol::CoreError]) -> Unit {
+      done()
+      k(r)
+    })
+  })
+}
+
+fn ClientCore::personal_joined_in_turn_k(self : ClientCore, fence : PersonalFence, entries : Array[form::Json], by : Option[Array[String]], k : (Result[Unit, protocol::CoreError]) -> Unit) -> Unit {
   match self.personal_fence_broken(fence) {
     Some(e) => {
       k(Err(e))
@@ -398,9 +407,12 @@ fn ClientCore::personal_joined_k(self : ClientCore, fence : PersonalFence, entri
       return
     }
   }
-  let mine = match self.personal_key() {
-    Some(my) => devs.contains(my)
-    None => false
+  // (this device's own key, or a claimed pre-registration's: either one it may have been let in by)
+  let mut mine = false
+  for my in self.personal_my_keys() {
+    if devs.contains(my) {
+      mine = true
+    }
   }
   if !mine {
     k(Err(self.personal_outside_err()))
@@ -463,12 +475,10 @@ fn ClientCore::personal_recover_joined_k(
   still : () -> Bool = fn() -> Bool { true },
   taking : () -> Unit = fn() -> Unit { () },
 ) -> Unit {
-  let my = match self.personal_key() {
-    Some(x) => x
-    None => {
-      k(None)
-      return
-    }
+  let mys = self.personal_my_keys()
+  if mys.length() == 0 {
+    k(None)
+    return
   }
   if roots.length() == 0 {
     k(None)
@@ -483,9 +493,12 @@ fn ClientCore::personal_recover_joined_k(
       Some(d) => d
       None => return None
     }
-    let ok_main = match devs.get(my) {
-      Some(d) => d.id == id
-      None => false
+    let mut ok_main = false
+    for my in mys {
+      match devs.get(my) {
+        Some(d) => if d.id == id { ok_main = true }
+        None => ()
+      }
     }
     let ok_by = match by {
       Some(ids) => {

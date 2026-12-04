@@ -6,7 +6,7 @@ import "effect"
 import "protocol"
 
 fn tp_sub(core : ClientCore, id : Int64, name : String, ws : String) -> protocol::CoreEvent {
-  match core.handle_request(protocol::CoreRequest::Subscribe(id, protocol::Topic::{ name: name, params: [("scope", base_codec::json_str(ws)), ("name", base_codec::json_str("P"))] }, false, None, None)) {
+  match core.handle_request(protocol::CoreRequest::Subscribe(id, protocol::Topic::{ name: name, params: [("scope", base_codec::json_str(ws)), ("name", base_codec::json_str("P"))] }, false, None, None, protocol::SubGen::none())) {
     Some(ev) => ev
     None => panic(name + " answered later")
   }

@@ -193,7 +193,6 @@ pub struct TerminalsRegistry {
   mut next_view_id : Int
   home : String
   scroll_max_bytes : Int
-  mut offered : Bool
 }
 
 pub fn TerminalsRegistry::new(home : String, scroll_max_bytes : Int) -> TerminalsRegistry {
@@ -213,7 +212,6 @@ pub fn TerminalsRegistry::new_with_seed(
     next_view_id: 1,
     home,
     scroll_max_bytes,
-    offered: true,
   }
 }
 
@@ -271,12 +269,6 @@ pub fn TerminalsRegistry::open(
   chat_dir : Option[String],
   now_ms : Int64,
 ) -> Result[TerminalSession, TerminalRefused] {
-  if !self.offered {
-    return Err(TerminalRefused::{
-      status: 404,
-      message: "no route: terminals are opened on stations updated on the test channel alone",
-    })
-  }
   if read_only {
     return Err(TerminalRefused::{ status: 403, message: "a read-only member does not open a terminal" })
   }

@@ -102,6 +102,7 @@ pub fn reset() -> Unit {
   first_waiting.val = false
   first_was_hidden.set(false)
   @sfbase.first_page_waits.set(false)
+  @sfbase.first_splash_leaving.set(false)
   first_has.val = 0
   first_expired.set(false)
   first_built_ready.set(false)
@@ -983,12 +984,19 @@ fn app_state_tree(root : @view.View, src : Source) -> Unit {
       v.grow(Is(1.0)) |> ignore
       match state {
         // starting or failed, the splash: the window's tree's nodes (splash_tree)
-        Starting | Failed => splash_tree(v, src, state)
+        Starting | Failed => {
+          if state is Failed {
+            launch_intro_active.set(false)
+          }
+          splash_tree(v, src, state)
+        }
         // signed out, the sign-in page: the window's tree's nodes (entry_tree.mbt)
         SignedOut => {
           // (a first page come after signing in waited for the person too: not told, first_page_timing)
           first_page_timing.val = None
           first_was_hidden.set(false)
+          launch_intro_active.set(false)
+          @sfbase.first_splash_leaving.set(false)
           first_shown_at.val = -1.0
           @sfbase.note_workspace_pref("")
           @sfbase.note_list_query_pref("", "", "")
@@ -1083,9 +1091,15 @@ fn app_state_tree(root : @view.View, src : Source) -> Unit {
               paned_shell(s, src)
               first_splash_node(s)
             }
-            Landing => landing_tree(s, src)
+            Landing => {
+              launch_intro_active.set(false)
+              landing_tree(s, src)
+            }
             Reading => reading_tree(s, src)
-            Lone => lone_tree(s, src)
+            Lone => {
+              launch_intro_active.set(false)
+              lone_tree(s, src)
+            }
             // (no width yet: nothing laid out, the window's first frame giving one before anything is (Tree::frame:
             // the room set before what follows it is worked out), the shell picked again by it)
             Unsized => ()
@@ -2602,8 +2616,9 @@ fn first_splash_node(v : @view.View) -> Unit {
   v.box(fn(host) {
     host.transitions_only().over(Is(true)).points(Is(false)) |> ignore
     let want = fn() {
-      @sfbase.first_page_waits.get() &&
-      ((android && first_was_hidden.get()) || (splash_waited.get() && !first_splash_suppressed.get()))
+      (@sfbase.first_page_waits.get() &&
+      ((android && first_was_hidden.get()) || (splash_waited.get() && !first_splash_suppressed.get()))) ||
+      (android && launch_intro_active.get() && !first_shown.get())
     }
     let shown = @signals.signal(@signals.untracked(want), same=fn(a, b) { a == b })
     let leave_start_scale = Ref(1.0)
@@ -2616,8 +2631,13 @@ fn first_splash_node(v : @view.View) -> Unit {
           } else {
             1.0
           }
+          launch_intro_active.set(false)
+          @sfbase.first_splash_leaving.set(true)
           @view.transition(within=host, fn() { shown.set(false) })
         } else {
+          if on {
+            @sfbase.first_splash_leaving.set(false)
+          }
           shown.set(on)
         }
       },
@@ -2628,6 +2648,7 @@ fn first_splash_node(v : @view.View) -> Unit {
       leave=leave_ms,
       fn() { shown.get() },
       fn(s) {
+        s.owns(fn() { @sfbase.first_splash_leaving.set(false) }) |> ignore
         let u = @motion.presence_in(
           s,
           @motion.tween(0.0, ease=Linear),

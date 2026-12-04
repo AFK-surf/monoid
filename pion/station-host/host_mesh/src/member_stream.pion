@@ -24,6 +24,8 @@ struct MemberStream {
 
 // Its head (`headers`, the content type among them) and first part: the request (`token`) answered as it goes from here.
 pub fn MemberAsk::stream(self : MemberAsk, status : Int, headers : Array[(String, String)], first : String) -> Bool {
+  // (a keyed write answered as it goes is not kept: its slot let go, member_once.pion)
+  match self.once { Some((slot, book)) => book.let_go(slot); None => () }
   let fields : Array[(String, base_codec::Json)] = []
   for h in headers {
     let (k, v) = h
@@ -275,7 +277,7 @@ pub fn terminal_id_from_path(path : String) -> Option[String] {
 }
 
 pub fn authorize_member_duplex(kind : MemberDuplexKind, viewer : Viewer, method : String, path : String) -> Result[Unit, (Int, String)] {
-  if !path.starts_with("/admin/api/") || path.contains("..") {
+  if !path.starts_with("/admin/api/") || !member_path_allowed(path) {
     return Err((404, "not found"))
   }
   if viewer.workspace == "" {

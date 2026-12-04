@@ -2,11 +2,11 @@
 // source: sidebar_node.mbt
 // target: native
 // mbt2pion_commit: fec22e3e48e3077962e8613abb1db89de37c5acf
-// toolchain_lock: 99a367a2427a2007d9b02042fd01f0f4bc8a9658f3e4fcee4c2f20858ca8befa
-// source_commit: ea2f6be96149cfe5ddb109105dde9063c74d3e8e
+// toolchain_lock: 11b5cc63a05cfa8598f433beca8668d9be9e8e18b845811568c30c40ee447060
+// source_commit: f76cc3ed7f9c65321b85d57be777a3cfddb9205f
 // api_map_sha256: 5353ca3b09bc2d76765310b5aa04e253d1d8a1c44dfc9e7dcc0cf6f2b2b5599c
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
-// abi-sha256: 0f3d100f71e71b04a7d1a651af8b2aba1d39e9f67282079d7737016417fbda09
+// abi-sha256: 1a18b7943b460acb63edbcd2f6e83bb3edd47d1685aeb08ecfb083d0286a679f
 
 import "hostapi"
 import "mbt_compat"
@@ -697,14 +697,27 @@ fn chats_pane_node(v : view::View, src : sfbase::Source, id : String, filter : S
     warmed.clear()
   })
   |> ignore
-  v.reacts(fn() { (current(), revision.get(), v.words_scale()) }, fn(_) {
-    if !signals::untracked(current) || warm_queued.v {
+  v.reacts(fn() {
+    (
+      current(),
+      revision.get(),
+      v.words_scale(),
+      sfbase::first_page_waits.get(),
+      sfbase::first_splash_leaving.get(),
+    )
+  }, fn(_) {
+    if !signals::untracked(current) ||
+    signals::untracked(fn() { sfbase::first_page_waits.get() || sfbase::first_splash_leaving.get() }) ||
+    warm_queued.v {
       return
     }
     warm_queued.v = true
     ui::after_drawn_frame(fn() {
       warm_queued.v = false
-      if !v.alive() || !signals::untracked(current) || !ui::words_ahead_able() {
+      if !v.alive() ||
+      !signals::untracked(current) ||
+      signals::untracked(fn() { sfbase::first_page_waits.get() || sfbase::first_splash_leaving.get() }) ||
+      !ui::words_ahead_able() {
         return
       }
       signals::untracked(fn() {
@@ -858,10 +871,10 @@ fn chats_pane_node(v : view::View, src : sfbase::Source, id : String, filter : S
       saw_wait.v = true
     } else if saw_wait.v && has_days {
       saw_wait.v = false
-      list_fade.go_from(v, 0.05, 1.0, motion::tween(motion::presence_in_ms, ease=.Out), loc="src/sfpages/sidebar_node.mbt:949:9-949:89@stillfail")
+      list_fade.go_from(v, 0.05, 1.0, motion::tween(motion::presence_in_ms, ease=.Out), loc="src/sfpages/sidebar_node.mbt:964:9-964:89@stillfail")
     }
   }, at_start=false)
-  v.grow(.Is(1.0), loc="src/sfpages/sidebar_node.mbt:954:3-954:18@stillfail").min_height(.Is(Some(0.0)), loc="src/sfpages/sidebar_node.mbt:954:3-954:44@stillfail").alpha(.By(fn() { list_fade.shown(v) }), loc="src/sfpages/sidebar_node.mbt:954:3-954:83@stillfail") |> ignore
+  v.grow(.Is(1.0), loc="src/sfpages/sidebar_node.mbt:969:3-969:18@stillfail").min_height(.Is(Some(0.0)), loc="src/sfpages/sidebar_node.mbt:969:3-969:44@stillfail").alpha(.By(fn() { list_fade.shown(v) }), loc="src/sfpages/sidebar_node.mbt:969:3-969:83@stillfail") |> ignore
   // (a chat's row in line `line`, its key as it is now (`key`: "r/" and its name, another's as the row is taken for
   // another, View::scrolls_window's reused): as its chat is now, the last it was where it is gone from the list (its
   // archive's 撤销 offered in its line, made again as that is scrolled back to))
@@ -881,7 +894,7 @@ fn chats_pane_node(v : view::View, src : sfbase::Source, id : String, filter : S
         Some(i) => i
         Option::None => was.unwrap_or(first)
       }
-    }, same=fn(a, b) { physical_equal(a, b) || a == b }, loc="src/sfpages/sidebar_node.mbt:969:15-977:6@stillfail")
+    }, same=fn(a, b) { physical_equal(a, b) || a == b }, loc="src/sfpages/sidebar_node.mbt:984:15-992:6@stillfail")
     let item = fn() { now.get() }
     let on = fn() {
       match open_chat() {
@@ -984,9 +997,9 @@ fn chats_pane_node(v : view::View, src : sfbase::Source, id : String, filter : S
     sfbase::chats_grow_query(src, id, signals::untracked(query), signals::untracked(fn() { held_rows.get() }), signals::untracked(fn() { more.get() }))
   }), fn(b, k) {
     b.box(fn(line) {
-      sf::style_node(line, fn() { sf::list_line(frame.at) }, loc="src/sfpages/sidebar_node.mbt:1136:7-1136:61@stillfail")
+      sf::style_node(line, fn() { sf::list_line(frame.at) }, loc="src/sfpages/sidebar_node.mbt:1151:7-1151:61@stillfail")
       match k {
-        "top" => line.height(.By(fn() { Some((frame.top)() + sf::theme().chat_list.top_in) }), loc="src/sfpages/sidebar_node.mbt:1138:18-1138:94@stillfail") |> ignore
+        "top" => line.height(.By(fn() { Some((frame.top)() + sf::theme().chat_list.top_in) }), loc="src/sfpages/sidebar_node.mbt:1153:18-1153:94@stillfail") |> ignore
         "foot" =>
         line.height(.By(fn() {
           let base = (frame.foot)() + sf::list_foot_in(frame.at)
@@ -995,10 +1008,10 @@ fn chats_pane_node(v : view::View, src : sfbase::Source, id : String, filter : S
           } else {
             Some(base)
           }
-        }), loc="src/sfpages/sidebar_node.mbt:1140:11-1147:14@stillfail")
+        }), loc="src/sfpages/sidebar_node.mbt:1155:11-1162:14@stillfail")
         |> ignore
         "search" => {
-          let tucked = signals::computed(fn(_) { search_tucked(read().0) }, loc="src/sfpages/sidebar_node.mbt:1150:24-1150:76@stillfail")
+          let tucked = signals::computed(fn(_) { search_tucked(read().0) }, loc="src/sfpages/sidebar_node.mbt:1165:24-1165:76@stillfail")
           let reveal_at = fn(cover : () -> Double) {
             if !tucked.get() {
               1.0
@@ -1017,11 +1030,11 @@ fn chats_pane_node(v : view::View, src : sfbase::Source, id : String, filter : S
           }
           let reveal = match frame.at {
             sf::ListAt::Whole => {
-              let revealed = signals::computed(fn(_) { reveal_at(frame.under) }, loc="src/sfpages/sidebar_node.mbt:1169:30-1169:81@stillfail")
+              let revealed = signals::computed(fn(_) { reveal_at(frame.under) }, loc="src/sfpages/sidebar_node.mbt:1184:30-1184:81@stillfail")
               fn() { revealed.get() }
             }
             .Side | sf::ListAt::Tape => {
-              let revealed = signals::computed(fn(_) { reveal_at(frame.top) }, loc="src/sfpages/sidebar_node.mbt:1173:30-1173:79@stillfail")
+              let revealed = signals::computed(fn(_) { reveal_at(frame.top) }, loc="src/sfpages/sidebar_node.mbt:1188:30-1188:79@stillfail")
               fn() { revealed.get() }
             }
           }
@@ -1043,9 +1056,9 @@ fn chats_pane_node(v : view::View, src : sfbase::Source, id : String, filter : S
         sf::action_box_node(line, fn() { sf::t("web-pages.projects.load_more") }, fn(_) {
           sfbase::chats_grow_query(src, id, signals::untracked(query), signals::untracked(fn() { held_rows.get() }), signals::untracked(fn() { more.get() }))
         }, fn(r) {
-          r.row(.Is(true), loc="src/sfpages/sidebar_node.mbt:1199:13-1199:28@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfpages/sidebar_node.mbt:1199:13-1199:55@stillfail").padding(.Is((proj_pad_x, proj_s2, proj_pad_x, proj_s2)), loc="src/sfpages/sidebar_node.mbt:1199:13-1199:111@stillfail") |> ignore
-          sf::words_node(r, fn() { sf::t("web-pages.projects.load_more") }, fn() { proj_summary_words }, loc="src/sfpages/sidebar_node.mbt:1200:13-1200:107@stillfail") |> ignore
-        }, loc="src/sfpages/sidebar_node.mbt:1196:11-1201:13@stillfail")
+          r.row(.Is(true), loc="src/sfpages/sidebar_node.mbt:1214:13-1214:28@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfpages/sidebar_node.mbt:1214:13-1214:55@stillfail").padding(.Is((proj_pad_x, proj_s2, proj_pad_x, proj_s2)), loc="src/sfpages/sidebar_node.mbt:1214:13-1214:111@stillfail") |> ignore
+          sf::words_node(r, fn() { sf::t("web-pages.projects.load_more") }, fn() { proj_summary_words }, loc="src/sfpages/sidebar_node.mbt:1215:13-1215:107@stillfail") |> ignore
+        }, loc="src/sfpages/sidebar_node.mbt:1211:11-1216:13@stillfail")
         |> ignore
         _ if k.starts_with("gmore/") => {
           let gkey = mbt_compat::str_exact_view(k, start=6)
@@ -1073,7 +1086,7 @@ fn chats_pane_node(v : view::View, src : sfbase::Source, id : String, filter : S
               None => ()
             }
           }, fn(r) {
-            r.row(.Is(true), loc="src/sfpages/sidebar_node.mbt:1229:13-1229:28@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfpages/sidebar_node.mbt:1229:13-1229:55@stillfail").padding(.Is((proj_pad_x, proj_s1_5, proj_pad_x, proj_s1_5)), loc="src/sfpages/sidebar_node.mbt:1229:13-1229:115@stillfail") |> ignore
+            r.row(.Is(true), loc="src/sfpages/sidebar_node.mbt:1244:13-1244:28@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfpages/sidebar_node.mbt:1244:13-1244:55@stillfail").padding(.Is((proj_pad_x, proj_s1_5, proj_pad_x, proj_s1_5)), loc="src/sfpages/sidebar_node.mbt:1244:13-1244:115@stillfail") |> ignore
             sf::words_node(r, fn() {
               match day_of() {
                 Some(d) => {
@@ -1082,9 +1095,9 @@ fn chats_pane_node(v : view::View, src : sfbase::Source, id : String, filter : S
                 }
                 None => ""
               }
-            }, fn() { proj_summary_words }, loc="src/sfpages/sidebar_node.mbt:1230:13-1242:14@stillfail")
+            }, fn() { proj_summary_words }, loc="src/sfpages/sidebar_node.mbt:1245:13-1257:14@stillfail")
             |> ignore
-          }, loc="src/sfpages/sidebar_node.mbt:1214:11-1244:13@stillfail")
+          }, loc="src/sfpages/sidebar_node.mbt:1229:11-1259:13@stillfail")
           |> ignore
         }
         _ if k.starts_with("part/") => {
@@ -1100,10 +1113,10 @@ fn chats_pane_node(v : view::View, src : sfbase::Source, id : String, filter : S
         }
         _ if k.starts_with("h/") =>
         if !pane_grouped {
-          sf::list_heading_node(line, fn() { mbt_compat::str_exact_view(k, start=2) }, frame.at, loc="src/sfpages/sidebar_node.mbt:1260:13-1260:93@stillfail")
+          sf::list_heading_node(line, fn() { mbt_compat::str_exact_view(k, start=2) }, frame.at, loc="src/sfpages/sidebar_node.mbt:1275:13-1275:93@stillfail")
         } else {
           if frame.at != .Whole {
-            line.sticky_section().ground(.By(frame.ground), loc="src/sfpages/sidebar_node.mbt:1263:15-1263:61@stillfail") |> ignore
+            line.sticky_section().ground(.By(frame.ground), loc="src/sfpages/sidebar_node.mbt:1278:15-1278:61@stillfail") |> ignore
             sticky_heading_rules_node(line, fn() { k }, top_edge_key, bot_edge_key)
           }
           list_day_or_group_heading_node(line, src, id, fn() { mbt_compat::str_exact_view(k, start=2) }, days, fn() { is_grouped.get() }, frame.at, tips, on_press_group_heading, push_alpha?=if frame.at != .Whole { Some(push_alpha_of(fn() { k })) } else { Option::None })
@@ -1126,7 +1139,7 @@ fn chats_pane_node(v : view::View, src : sfbase::Source, id : String, filter : S
         // (a row of the list's, or one archived from it whose line is kept, its 撤销 there)
         _ => row_line(line, fn() { k })
       }
-    }, loc="src/sfpages/sidebar_node.mbt:1135:5-1296:7@stillfail")
+    }, loc="src/sfpages/sidebar_node.mbt:1150:5-1311:7@stillfail")
     |> ignore
   }, reused=fn(k) {
     if k.starts_with("r/") && motion.gone_item(k) is Option::None {
@@ -1138,13 +1151,13 @@ fn chats_pane_node(v : view::View, src : sfbase::Source, id : String, filter : S
     }
   }, make_reused=fn(b, key) {
     b.box(fn(line) {
-      sf::style_node(line, fn() { sf::list_line(frame.at) }, loc="src/sfpages/sidebar_node.mbt:1312:9-1312:63@stillfail")
+      sf::style_node(line, fn() { sf::list_line(frame.at) }, loc="src/sfpages/sidebar_node.mbt:1327:9-1327:63@stillfail")
       if b.reused_kind() == Some(1) {
         if !pane_grouped {
-          sf::list_heading_node(line, fn() { mbt_compat::str_exact_view(key(), start=2) }, frame.at, loc="src/sfpages/sidebar_node.mbt:1315:13-1315:97@stillfail")
+          sf::list_heading_node(line, fn() { mbt_compat::str_exact_view(key(), start=2) }, frame.at, loc="src/sfpages/sidebar_node.mbt:1330:13-1330:97@stillfail")
         } else {
           if frame.at != .Whole {
-            line.sticky_section().ground(.By(frame.ground), loc="src/sfpages/sidebar_node.mbt:1318:15-1318:61@stillfail") |> ignore
+            line.sticky_section().ground(.By(frame.ground), loc="src/sfpages/sidebar_node.mbt:1333:15-1333:61@stillfail") |> ignore
             sticky_heading_rules_node(line, key, top_edge_key, bot_edge_key)
           }
           list_day_or_group_heading_node(line, src, id, fn() { mbt_compat::str_exact_view(key(), start=2) }, days, fn() { is_grouped.get() }, frame.at, tips, on_press_group_heading, push_alpha?=if frame.at != .Whole { Some(push_alpha_of(key)) } else { Option::None })
@@ -1152,7 +1165,7 @@ fn chats_pane_node(v : view::View, src : sfbase::Source, id : String, filter : S
       } else {
         row_line(line, key)
       }
-    }, loc="src/sfpages/sidebar_node.mbt:1311:7-1337:9@stillfail")
+    }, loc="src/sfpages/sidebar_node.mbt:1326:7-1352:9@stillfail")
     |> ignore
   })
   |> ignore
@@ -1189,7 +1202,7 @@ fn list_waiting_node(v : view::View, src : sfbase::Source, read : () -> (Option[
       Some(nt) => sf::WaitNote::{ reading: !hidden && nt.reading, text: nt.text.unwrap_or(sf::t("common.reading")), failing: nt.failing }
       Option::None => sf::WaitNote::{ reading: !hidden, text: sf::t("common.reading"), failing: [] }
     }
-  }, loc="src/sfpages/sidebar_node.mbt:1367:3-1387:4@stillfail")
+  }, loc="src/sfpages/sidebar_node.mbt:1382:3-1402:4@stillfail")
 }
 
 ///|
@@ -1219,69 +1232,69 @@ fn list_empty_node(v : view::View, read : () -> (Option[sfbase::ChatsView], Opti
     match which {
       0 =>
       p.box(fn(b) {
-        sf::style_node(b, fn() { said_box }, loc="src/sfpages/sidebar_node.mbt:1421:11-1421:47@stillfail")
+        sf::style_node(b, fn() { said_box }, loc="src/sfpages/sidebar_node.mbt:1436:11-1436:47@stillfail")
         match filter {
-          "mine" => sf::words_node(b, fn() { sf::t("web-main.sidebar.noneMine") }, fn() { said_words }, loc="src/sfpages/sidebar_node.mbt:1423:23-1423:106@stillfail") |> ignore
-          "watching" => sf::words_node(b, fn() { sf::t("web-main.sidebar.noneWatching") }, fn() { said_words }, loc="src/sfpages/sidebar_node.mbt:1424:27-1424:114@stillfail") |> ignore
-          "hidden" => sf::words_node(b, fn() { sf::t("web-main.filter.hiddenEmpty") }, fn() { said_words }, loc="src/sfpages/sidebar_node.mbt:1425:25-1425:110@stillfail") |> ignore
+          "mine" => sf::words_node(b, fn() { sf::t("web-main.sidebar.noneMine") }, fn() { said_words }, loc="src/sfpages/sidebar_node.mbt:1438:23-1438:106@stillfail") |> ignore
+          "watching" => sf::words_node(b, fn() { sf::t("web-main.sidebar.noneWatching") }, fn() { said_words }, loc="src/sfpages/sidebar_node.mbt:1439:27-1439:114@stillfail") |> ignore
+          "hidden" => sf::words_node(b, fn() { sf::t("web-main.filter.hiddenEmpty") }, fn() { said_words }, loc="src/sfpages/sidebar_node.mbt:1440:25-1440:110@stillfail") |> ignore
           _ =>
           b.switch_by(fn() { stations() > 0 }, fn(q, some) {
             if some {
-              sf::words_node(q, fn() { sf::t("web-main.sidebar.none") }, fn() { said_words }, loc="src/sfpages/sidebar_node.mbt:1429:19-1429:98@stillfail") |> ignore
+              sf::words_node(q, fn() { sf::t("web-main.sidebar.none") }, fn() { said_words }, loc="src/sfpages/sidebar_node.mbt:1444:19-1444:98@stillfail") |> ignore
             } else {
               sf::note_link_node(q, fn() { sf::t("web-main.sidebar.noStation.before") }, fn() {
                 sf::t("web-main.sidebar.noStation.link")
-              }, fn() { sfbase::open_page(.Place("stations")) }, loc="src/sfpages/sidebar_node.mbt:1431:19-1433:60@stillfail")
+              }, fn() { sfbase::open_page(.Place("stations")) }, loc="src/sfpages/sidebar_node.mbt:1446:19-1448:60@stillfail")
             }
-          }, loc="src/sfpages/sidebar_node.mbt:1427:15-1435:17@stillfail")
+          }, loc="src/sfpages/sidebar_node.mbt:1442:15-1450:17@stillfail")
         }
-      }, loc="src/sfpages/sidebar_node.mbt:1420:9-1437:11@stillfail")
+      }, loc="src/sfpages/sidebar_node.mbt:1435:9-1452:11@stillfail")
       |> ignore
       1 =>
       p.box(fn(b) {
-        sf::style_node(b, fn() { empty_first }, loc="src/sfpages/sidebar_node.mbt:1441:11-1441:50@stillfail")
-        sf::drawable_node(b, if sf::theme().dark { "illus_no_station_dark" } else { "illus_no_station" }, illustration_w, loc="src/sfpages/sidebar_node.mbt:1442:11-1442:124@stillfail") |> ignore
-        sf::words_node(b, fn() { sf::t("android-settings.station.first") }, fn() { empty_title }, loc="src/sfpages/sidebar_node.mbt:1443:11-1443:100@stillfail") |> ignore
-        sf::words_node(b, fn() { sf::t("android-settings.station.firstNote") }, fn() { empty_note }, loc="src/sfpages/sidebar_node.mbt:1444:11-1444:103@stillfail") |> ignore
-      }, loc="src/sfpages/sidebar_node.mbt:1440:9-1445:11@stillfail")
+        sf::style_node(b, fn() { empty_first }, loc="src/sfpages/sidebar_node.mbt:1456:11-1456:50@stillfail")
+        sf::drawable_node(b, if sf::theme().dark { "illus_no_station_dark" } else { "illus_no_station" }, illustration_w, loc="src/sfpages/sidebar_node.mbt:1457:11-1457:124@stillfail") |> ignore
+        sf::words_node(b, fn() { sf::t("android-settings.station.first") }, fn() { empty_title }, loc="src/sfpages/sidebar_node.mbt:1458:11-1458:100@stillfail") |> ignore
+        sf::words_node(b, fn() { sf::t("android-settings.station.firstNote") }, fn() { empty_note }, loc="src/sfpages/sidebar_node.mbt:1459:11-1459:103@stillfail") |> ignore
+      }, loc="src/sfpages/sidebar_node.mbt:1455:9-1460:11@stillfail")
       |> ignore
       3 =>
       p.box(fn(b) {
-        sf::style_node(b, fn() { said_box }, loc="src/sfpages/sidebar_node.mbt:1449:11-1449:47@stillfail")
-        sf::words_node(b, fn() { sf::t("web-main.filter.unreadEmpty") }, fn() { said_words }, loc="src/sfpages/sidebar_node.mbt:1450:11-1450:96@stillfail") |> ignore
-      }, loc="src/sfpages/sidebar_node.mbt:1448:9-1451:11@stillfail")
+        sf::style_node(b, fn() { said_box }, loc="src/sfpages/sidebar_node.mbt:1464:11-1464:47@stillfail")
+        sf::words_node(b, fn() { sf::t("web-main.filter.unreadEmpty") }, fn() { said_words }, loc="src/sfpages/sidebar_node.mbt:1465:11-1465:96@stillfail") |> ignore
+      }, loc="src/sfpages/sidebar_node.mbt:1463:9-1466:11@stillfail")
       |> ignore
       4 =>
       p.box(fn(b) {
-        sf::style_node(b, fn() { empty_box }, loc="src/sfpages/sidebar_node.mbt:1455:11-1455:48@stillfail")
-        sf::drawable_node(b, if sf::theme().dark { "illus_new_chat_dark" } else { "illus_new_chat" }, illustration_w, loc="src/sfpages/sidebar_node.mbt:1456:11-1456:120@stillfail") |> ignore
-        sf::words_node(b, fn() { sf::t("web-main.filter.unreadEmpty") }, fn() { empty_words }, loc="src/sfpages/sidebar_node.mbt:1457:11-1457:97@stillfail") |> ignore
-      }, loc="src/sfpages/sidebar_node.mbt:1454:9-1458:11@stillfail")
+        sf::style_node(b, fn() { empty_box }, loc="src/sfpages/sidebar_node.mbt:1470:11-1470:48@stillfail")
+        sf::drawable_node(b, if sf::theme().dark { "illus_new_chat_dark" } else { "illus_new_chat" }, illustration_w, loc="src/sfpages/sidebar_node.mbt:1471:11-1471:120@stillfail") |> ignore
+        sf::words_node(b, fn() { sf::t("web-main.filter.unreadEmpty") }, fn() { empty_words }, loc="src/sfpages/sidebar_node.mbt:1472:11-1472:97@stillfail") |> ignore
+      }, loc="src/sfpages/sidebar_node.mbt:1469:9-1473:11@stillfail")
       |> ignore
       _ =>
       p.box(fn(b) {
-        sf::style_node(b, fn() { empty_box }, loc="src/sfpages/sidebar_node.mbt:1462:11-1462:48@stillfail")
-        sf::drawable_node(b, if sf::theme().dark { "illus_new_chat_dark" } else { "illus_new_chat" }, illustration_w, loc="src/sfpages/sidebar_node.mbt:1463:11-1463:120@stillfail") |> ignore
+        sf::style_node(b, fn() { empty_box }, loc="src/sfpages/sidebar_node.mbt:1477:11-1477:48@stillfail")
+        sf::drawable_node(b, if sf::theme().dark { "illus_new_chat_dark" } else { "illus_new_chat" }, illustration_w, loc="src/sfpages/sidebar_node.mbt:1478:11-1478:120@stillfail") |> ignore
         match filter {
-          "mine" => sf::words_node(b, fn() { sf::t("android-chat.home.empty.mine") }, fn() { empty_words }, loc="src/sfpages/sidebar_node.mbt:1465:23-1465:110@stillfail") |> ignore
+          "mine" => sf::words_node(b, fn() { sf::t("android-chat.home.empty.mine") }, fn() { empty_words }, loc="src/sfpages/sidebar_node.mbt:1480:23-1480:110@stillfail") |> ignore
           "watching" =>
-          sf::words_node(b, fn() { sf::t("android-chat.home.empty.watching") }, fn() { empty_words }, loc="src/sfpages/sidebar_node.mbt:1467:15-1467:106@stillfail") |> ignore
-          "hidden" => sf::words_node(b, fn() { sf::t("web-main.filter.hiddenEmpty") }, fn() { empty_words }, loc="src/sfpages/sidebar_node.mbt:1468:25-1468:111@stillfail") |> ignore
+          sf::words_node(b, fn() { sf::t("android-chat.home.empty.watching") }, fn() { empty_words }, loc="src/sfpages/sidebar_node.mbt:1482:15-1482:106@stillfail") |> ignore
+          "hidden" => sf::words_node(b, fn() { sf::t("web-main.filter.hiddenEmpty") }, fn() { empty_words }, loc="src/sfpages/sidebar_node.mbt:1483:25-1483:111@stillfail") |> ignore
           _ => {
             sf::words_node(b, fn() {
               sf::t(if stations() > 1 { "android-chat.home.empty.many" } else { "android-chat.home.empty.one" })
-            }, fn() { empty_note }, loc="src/sfpages/sidebar_node.mbt:1470:15-1472:38@stillfail")
+            }, fn() { empty_note }, loc="src/sfpages/sidebar_node.mbt:1485:15-1487:38@stillfail")
             |> ignore
             sf::action_box_node(b, fn() { sf::t("android-chat.newChat") }, fn(_) { sfbase::open_page(.NewChat) }, fn(k) {
-              sf::words_node(k, fn() { sf::t("android-chat.newChat") }, fn() { empty_link }, loc="src/sfpages/sidebar_node.mbt:1475:17-1475:95@stillfail") |> ignore
-            }, loc="src/sfpages/sidebar_node.mbt:1474:15-1476:17@stillfail")
+              sf::words_node(k, fn() { sf::t("android-chat.newChat") }, fn() { empty_link }, loc="src/sfpages/sidebar_node.mbt:1490:17-1490:95@stillfail") |> ignore
+            }, loc="src/sfpages/sidebar_node.mbt:1489:15-1491:17@stillfail")
             |> ignore
           }
         }
-      }, loc="src/sfpages/sidebar_node.mbt:1461:9-1480:11@stillfail")
+      }, loc="src/sfpages/sidebar_node.mbt:1476:9-1495:11@stillfail")
       |> ignore
     }
-  }, loc="src/sfpages/sidebar_node.mbt:1407:3-1483:5@stillfail")
+  }, loc="src/sfpages/sidebar_node.mbt:1422:3-1498:5@stillfail")
 }
 
 ///|
@@ -1301,7 +1314,7 @@ fn list_empty_node(v : view::View, read : () -> (Option[sfbase::ChatsView], Opti
 /// Each of the lists made once at its top (what is tucked over its rows in view): as a recording's list at its top
 /// (sfapp's tape: listTop) has it.
 pub fn lists_top() -> Unit {
-  { let __mbt_mit_1294 = mbt_compat::ordered_map_iter_lazy(list_scrolls); while true { match (__mbt_mit_1294.next)() { Some((_, s)) => {
+  { let __mbt_mit_1307 = mbt_compat::ordered_map_iter_lazy(list_scrolls); while true { match (__mbt_mit_1307.next)() { Some((_, s)) => {
     s.put(0.0)
   }, None => break } } }
 }
@@ -1432,23 +1445,23 @@ fn day_keys(days : Array[sfbase::ChatDay]) -> Array[String] {
 fn sticky_heading_rules_node(line : view::View, key : () -> String, top_edge_key : signals::Signal[Option[String]], bot_edge_key : signals::Signal[Option[String]]) -> Unit {
   line.box(fn(bot_line) {
     bot_line
-    .over(.Is(true), edges=(Some(0.0), Option::None, Some(0.0), Some(0.0)), loc="src/sfpages/sidebar_node.mbt:1645:5-1646:67@stillfail")
-    .height(.Is(Some(0.5)), loc="src/sfpages/sidebar_node.mbt:1645:5-1647:27@stillfail")
-    .ground(.By(fn() { sf::theme().p.line }), loc="src/sfpages/sidebar_node.mbt:1645:5-1648:45@stillfail")
-    .alpha(.By(fn() { if top_edge_key.get() == Some(key()) { 1.0 } else { 0.0 } }), loc="src/sfpages/sidebar_node.mbt:1645:5-1649:83@stillfail")
+    .over(.Is(true), edges=(Some(0.0), Option::None, Some(0.0), Some(0.0)), loc="src/sfpages/sidebar_node.mbt:1660:5-1661:67@stillfail")
+    .height(.Is(Some(0.5)), loc="src/sfpages/sidebar_node.mbt:1660:5-1662:27@stillfail")
+    .ground(.By(fn() { sf::theme().p.line }), loc="src/sfpages/sidebar_node.mbt:1660:5-1663:45@stillfail")
+    .alpha(.By(fn() { if top_edge_key.get() == Some(key()) { 1.0 } else { 0.0 } }), loc="src/sfpages/sidebar_node.mbt:1660:5-1664:83@stillfail")
     .points(.Is(false))
     |> ignore
-  }, loc="src/sfpages/sidebar_node.mbt:1644:3-1652:5@stillfail")
+  }, loc="src/sfpages/sidebar_node.mbt:1659:3-1667:5@stillfail")
   |> ignore
   line.box(fn(top_line) {
     top_line
-    .over(.Is(true), edges=(Some(0.0), Some(0.0), Some(0.0), Option::None), loc="src/sfpages/sidebar_node.mbt:1655:5-1656:67@stillfail")
-    .height(.Is(Some(0.5)), loc="src/sfpages/sidebar_node.mbt:1655:5-1657:27@stillfail")
-    .ground(.By(fn() { sf::theme().p.line }), loc="src/sfpages/sidebar_node.mbt:1655:5-1658:45@stillfail")
-    .alpha(.By(fn() { if bot_edge_key.get() == Some(key()) { 1.0 } else { 0.0 } }), loc="src/sfpages/sidebar_node.mbt:1655:5-1659:83@stillfail")
+    .over(.Is(true), edges=(Some(0.0), Some(0.0), Some(0.0), Option::None), loc="src/sfpages/sidebar_node.mbt:1670:5-1671:67@stillfail")
+    .height(.Is(Some(0.5)), loc="src/sfpages/sidebar_node.mbt:1670:5-1672:27@stillfail")
+    .ground(.By(fn() { sf::theme().p.line }), loc="src/sfpages/sidebar_node.mbt:1670:5-1673:45@stillfail")
+    .alpha(.By(fn() { if bot_edge_key.get() == Some(key()) { 1.0 } else { 0.0 } }), loc="src/sfpages/sidebar_node.mbt:1670:5-1674:83@stillfail")
     .points(.Is(false))
     |> ignore
-  }, loc="src/sfpages/sidebar_node.mbt:1654:3-1662:5@stillfail")
+  }, loc="src/sfpages/sidebar_node.mbt:1669:3-1677:5@stillfail")
   |> ignore
 }
 
@@ -1520,7 +1533,7 @@ fn section_chrome_node(host : view::View, read_chrome : () -> view::SectionChrom
       // `[top_inset, top_edge + 1]` in `frame.ground` (drawer glass surface tone) at 100% alpha (via `sticky_docked`).
       host.box(fn(cap) {
         cap
-        .over(.Is(true), edges=(Some(0.0), Some(0.0), Some(0.0), Option::None), loc="src/sfpages/sidebar_node.mbt:1750:9-1751:71@stillfail")
+        .over(.Is(true), edges=(Some(0.0), Some(0.0), Some(0.0), Option::None), loc="src/sfpages/sidebar_node.mbt:1765:9-1766:71@stillfail")
         .height(.By(fn() {
           let c = read_chrome()
           Some(if is_grouped() && c.top_edge > 0.0 && (c.top_stack_h > 0.0 || c.active is Some(_)) {
@@ -1528,25 +1541,25 @@ fn section_chrome_node(host : view::View, read_chrome : () -> view::SectionChrom
           } else {
             0.0
           },)
-        }), loc="src/sfpages/sidebar_node.mbt:1750:9-1761:12@stillfail")
-        .ground(.By(frame.ground), loc="src/sfpages/sidebar_node.mbt:1750:9-1762:34@stillfail")
+        }), loc="src/sfpages/sidebar_node.mbt:1765:9-1776:12@stillfail")
+        .ground(.By(frame.ground), loc="src/sfpages/sidebar_node.mbt:1765:9-1777:34@stillfail")
         .points(.Is(false))
         |> ignore
-      }, loc="src/sfpages/sidebar_node.mbt:1749:7-1765:9@stillfail")
+      }, loc="src/sfpages/sidebar_node.mbt:1764:7-1780:9@stillfail")
       |> ignore
       // Matching bottom-band mask for the bottom-stacked state when a foot band is present (zero extra nodes when
       // bottom_edge == 0; covers stacked headers only since bottom has no `active` sentinel and lists_foot_node is opaque).
       host.show(at_once=true, fn() { is_grouped() && read_chrome().bottom_edge > 0.0 }, fn(fcap) {
         fcap
-        .over(.Is(true), edges=(Some(0.0), Option::None, Some(0.0), Some(0.0)), loc="src/sfpages/sidebar_node.mbt:1770:9-1771:71@stillfail")
+        .over(.Is(true), edges=(Some(0.0), Option::None, Some(0.0), Some(0.0)), loc="src/sfpages/sidebar_node.mbt:1785:9-1786:71@stillfail")
         .height(.By(fn() {
           let c = read_chrome()
           Some(if c.bot_stack_h > 0.0 && c.bottom_edge > 0.0 { c.bottom_edge + 1.0 } else { 0.0 })
-        }), loc="src/sfpages/sidebar_node.mbt:1770:9-1775:12@stillfail")
-        .ground(.By(frame.ground), loc="src/sfpages/sidebar_node.mbt:1770:9-1776:34@stillfail")
+        }), loc="src/sfpages/sidebar_node.mbt:1785:9-1790:12@stillfail")
+        .ground(.By(frame.ground), loc="src/sfpages/sidebar_node.mbt:1785:9-1791:34@stillfail")
         .points(.Is(false))
         |> ignore
-      }, loc="src/sfpages/sidebar_node.mbt:1769:7-1779:9@stillfail")
+      }, loc="src/sfpages/sidebar_node.mbt:1784:7-1794:9@stillfail")
     }
     sf::ListAt::Whole => {
       // Geometry constants for the persistent bottom-left Liquid Glass floating group switcher pill:
@@ -1563,19 +1576,19 @@ fn section_chrome_node(host : view::View, read_chrome : () -> view::SectionChrom
       }
       let pill_live = signals::computed(fn(_) {
         is_grouped() && !days().is_empty() && !(frame.section_chrome_suppress)()
-      }, loc="src/sfpages/sidebar_node.mbt:1794:23-1796:9@stillfail")
+      }, loc="src/sfpages/sidebar_node.mbt:1809:23-1811:9@stillfail")
       host
-      .lies_along(.Is(.End), loc="src/sfpages/sidebar_node.mbt:1797:7-1798:27@stillfail")
-      .lines_up(.Is(Some(.Start)), loc="src/sfpages/sidebar_node.mbt:1797:7-1799:33@stillfail")
+      .lies_along(.Is(.End), loc="src/sfpages/sidebar_node.mbt:1812:7-1813:27@stillfail")
+      .lines_up(.Is(Some(.Start)), loc="src/sfpages/sidebar_node.mbt:1812:7-1814:33@stillfail")
       .padding(.By(fn() {
         (pill_left_inset, 0.0, pill_left_inset, sf::dmax(0.0, (frame.section_chrome_bottom)()))
-      }), loc="src/sfpages/sidebar_node.mbt:1797:7-1802:10@stillfail")
+      }), loc="src/sfpages/sidebar_node.mbt:1812:7-1817:10@stillfail")
       |> ignore
       host.show(fn() { pill_live.get() || own_menu_drawn() }, at_once=true, fn(slot) {
         slot
-        .alpha(.By(fn() { if pill_live.get() { 1.0 } else { 0.0 } }), loc="src/sfpages/sidebar_node.mbt:1805:9-1806:69@stillfail")
-        .shrink(.Is(1.0), loc="src/sfpages/sidebar_node.mbt:1805:9-1807:25@stillfail")
-        .min_width(.Is(Some(0.0)), loc="src/sfpages/sidebar_node.mbt:1805:9-1808:34@stillfail")
+        .alpha(.By(fn() { if pill_live.get() { 1.0 } else { 0.0 } }), loc="src/sfpages/sidebar_node.mbt:1820:9-1821:69@stillfail")
+        .shrink(.Is(1.0), loc="src/sfpages/sidebar_node.mbt:1820:9-1822:25@stillfail")
+        .min_width(.Is(Some(0.0)), loc="src/sfpages/sidebar_node.mbt:1820:9-1823:34@stillfail")
         |> ignore
         let active_day = fn() -> Option[sfbase::ChatDay] {
           let ds = days()
@@ -1628,28 +1641,28 @@ fn section_chrome_node(host : view::View, read_chrome : () -> view::SectionChrom
           signals::end_batch()
         }, fn(pill) {
           sf::glass_capsule_node(pill, min_height=Some(pill_min_h), radius=Some(999.0), interactive=true, trigger=true)
-          .row(.Is(true), loc="src/sfpages/sidebar_node.mbt:1870:13-1871:27@stillfail")
-          .lines_up(.Is(Some(.Middle)), loc="src/sfpages/sidebar_node.mbt:1870:13-1872:40@stillfail")
-          .gap(.Is(6.0), loc="src/sfpages/sidebar_node.mbt:1870:13-1873:26@stillfail")
-          .padding(.Is((15.0, pill_vpad, 12.0, pill_vpad)), loc="src/sfpages/sidebar_node.mbt:1870:13-1874:61@stillfail")
-          .min_width(.Is(Some(pill_min_h)), loc="src/sfpages/sidebar_node.mbt:1870:13-1875:45@stillfail")
-          .max_width(.Is(Some(220.0)), loc="src/sfpages/sidebar_node.mbt:1870:13-1876:40@stillfail")
-          .shrink(.Is(1.0), loc="src/sfpages/sidebar_node.mbt:1870:13-1877:29@stillfail")
+          .row(.Is(true), loc="src/sfpages/sidebar_node.mbt:1885:13-1886:27@stillfail")
+          .lines_up(.Is(Some(.Middle)), loc="src/sfpages/sidebar_node.mbt:1885:13-1887:40@stillfail")
+          .gap(.Is(6.0), loc="src/sfpages/sidebar_node.mbt:1885:13-1888:26@stillfail")
+          .padding(.Is((15.0, pill_vpad, 12.0, pill_vpad)), loc="src/sfpages/sidebar_node.mbt:1885:13-1889:61@stillfail")
+          .min_width(.Is(Some(pill_min_h)), loc="src/sfpages/sidebar_node.mbt:1885:13-1890:45@stillfail")
+          .max_width(.Is(Some(220.0)), loc="src/sfpages/sidebar_node.mbt:1885:13-1891:40@stillfail")
+          .shrink(.Is(1.0), loc="src/sfpages/sidebar_node.mbt:1885:13-1892:29@stillfail")
           |> ignore
-          sf::words_node(pill, name_label, fn() { proj_group_heading_style }, loc="src/sfpages/sidebar_node.mbt:1879:13-1879:80@stillfail")
-          .cuts(.Is(true), loc="src/sfpages/sidebar_node.mbt:1879:13-1880:28@stillfail")
-          .allow_ellipsis(.Is(true), loc="src/sfpages/sidebar_node.mbt:1879:13-1881:38@stillfail")
-          .shrink(.Is(1.0), loc="src/sfpages/sidebar_node.mbt:1879:13-1882:29@stillfail")
-          .min_width(.Is(Some(0.0)), loc="src/sfpages/sidebar_node.mbt:1879:13-1883:38@stillfail")
+          sf::words_node(pill, name_label, fn() { proj_group_heading_style }, loc="src/sfpages/sidebar_node.mbt:1894:13-1894:80@stillfail")
+          .cuts(.Is(true), loc="src/sfpages/sidebar_node.mbt:1894:13-1895:28@stillfail")
+          .allow_ellipsis(.Is(true), loc="src/sfpages/sidebar_node.mbt:1894:13-1896:38@stillfail")
+          .shrink(.Is(1.0), loc="src/sfpages/sidebar_node.mbt:1894:13-1897:29@stillfail")
+          .min_width(.Is(Some(0.0)), loc="src/sfpages/sidebar_node.mbt:1894:13-1898:38@stillfail")
           |> ignore
-          sf::words_node(pill, count_label, fn() { proj_row_count }, loc="src/sfpages/sidebar_node.mbt:1885:13-1885:71@stillfail").shrink(.Is(0.0), loc="src/sfpages/sidebar_node.mbt:1885:13-1885:87@stillfail") |> ignore
-          sf::icon_node(pill, "chevron-down", 13.0, .By(fn() { sf::theme().p.muted }), loc="src/sfpages/sidebar_node.mbt:1886:13-1886:88@stillfail").shrink(.Is(0.0), loc="src/sfpages/sidebar_node.mbt:1886:13-1886:104@stillfail") |> ignore
-        }, loc="src/sfpages/sidebar_node.mbt:1846:19-1888:10@stillfail")
+          sf::words_node(pill, count_label, fn() { proj_row_count }, loc="src/sfpages/sidebar_node.mbt:1900:13-1900:71@stillfail").shrink(.Is(0.0), loc="src/sfpages/sidebar_node.mbt:1900:13-1900:87@stillfail") |> ignore
+          sf::icon_node(pill, "chevron-down", 13.0, .By(fn() { sf::theme().p.muted }), loc="src/sfpages/sidebar_node.mbt:1901:13-1901:88@stillfail").shrink(.Is(0.0), loc="src/sfpages/sidebar_node.mbt:1901:13-1901:104@stillfail") |> ignore
+        }, loc="src/sfpages/sidebar_node.mbt:1861:19-1903:10@stillfail")
         btn
         .presses(.By(fn() { pill_live.get() }))
-        .hides(.By(fn() { !pill_live.get() }), loc="src/sfpages/sidebar_node.mbt:1889:9-1891:46@stillfail")
+        .hides(.By(fn() { !pill_live.get() }), loc="src/sfpages/sidebar_node.mbt:1904:9-1906:46@stillfail")
         |> ignore
-      }, loc="src/sfpages/sidebar_node.mbt:1804:7-1893:9@stillfail")
+      }, loc="src/sfpages/sidebar_node.mbt:1819:7-1908:9@stillfail")
     }
   }
 }
@@ -1670,12 +1683,12 @@ fn section_chrome_node(host : view::View, read_chrome : () -> view::SectionChrom
 /// Render a compact non-interactive time sub-heading (`今天`, `昨天`, `已固定`, ...) inside an expanded project group.
 fn list_group_day_sub_heading_node(line : view::View, label : String, at : sf::ListAt) -> Unit {
   line.box(fn(h) {
-    sf::style_node(h, fn() { ui::style(pt=.S1_5, pb=.S0_5).then(sf::list_row_in(at)) }, loc="src/sfpages/sidebar_node.mbt:1914:5-1914:86@stillfail")
-    sf::words_node(h, fn() { label }, fn() { proj_sub_day_style }, loc="src/sfpages/sidebar_node.mbt:1915:5-1915:67@stillfail")
-    .cuts(.Is(true), loc="src/sfpages/sidebar_node.mbt:1915:5-1916:20@stillfail")
-    .allow_ellipsis(.Is(true), loc="src/sfpages/sidebar_node.mbt:1915:5-1917:30@stillfail")
+    sf::style_node(h, fn() { ui::style(pt=.S1_5, pb=.S0_5).then(sf::list_row_in(at)) }, loc="src/sfpages/sidebar_node.mbt:1929:5-1929:86@stillfail")
+    sf::words_node(h, fn() { label }, fn() { proj_sub_day_style }, loc="src/sfpages/sidebar_node.mbt:1930:5-1930:67@stillfail")
+    .cuts(.Is(true), loc="src/sfpages/sidebar_node.mbt:1930:5-1931:20@stillfail")
+    .allow_ellipsis(.Is(true), loc="src/sfpages/sidebar_node.mbt:1930:5-1932:30@stillfail")
     |> ignore
-  }, loc="src/sfpages/sidebar_node.mbt:1913:3-1919:5@stillfail")
+  }, loc="src/sfpages/sidebar_node.mbt:1928:3-1934:5@stillfail")
   |> ignore
 }
 
@@ -1701,7 +1714,7 @@ fn list_day_or_group_heading_node(line : view::View, src : sfbase::Source, ws : 
   }
   line.switch_by(grouped, fn(p, is_grp) {
     if !is_grp {
-      sf::list_heading_node(p, fn() { mbt_compat::opt_map_or(day_of(), gkey(), fn(d) { d.label }) }, at, loc="src/sfpages/sidebar_node.mbt:1956:7-1956:88@stillfail")
+      sf::list_heading_node(p, fn() { mbt_compat::opt_map_or(day_of(), gkey(), fn(d) { d.label }) }, at, loc="src/sfpages/sidebar_node.mbt:1971:7-1971:88@stillfail")
     } else {
       let collapsed = fn() { sfbase::group_collapsed(src, ws, gkey()) }
       let label = fn() { mbt_compat::opt_map_or(day_of(), gkey(), fn(d) { d.label }) }
@@ -1712,41 +1725,41 @@ fn list_day_or_group_heading_node(line : view::View, src : sfbase::Source, ws : 
           sf::theme().chat_list.heading
           .then(sf::list_row_in(at))
           .then(sf::list_end_column_in(group_chevron, at))
-        }, loc="src/sfpages/sidebar_node.mbt:1969:11-1973:13@stillfail")
+        }, loc="src/sfpages/sidebar_node.mbt:1984:11-1988:13@stillfail")
         row
-        .row(.Is(true), loc="src/sfpages/sidebar_node.mbt:1974:11-1975:25@stillfail")
-        .lines_up(.Is(Some(.Middle)), loc="src/sfpages/sidebar_node.mbt:1974:11-1976:38@stillfail")
-        .gap(.Is(proj_s1_5), loc="src/sfpages/sidebar_node.mbt:1974:11-1977:30@stillfail")
+        .row(.Is(true), loc="src/sfpages/sidebar_node.mbt:1989:11-1990:25@stillfail")
+        .lines_up(.Is(Some(.Middle)), loc="src/sfpages/sidebar_node.mbt:1989:11-1991:38@stillfail")
+        .gap(.Is(proj_s1_5), loc="src/sfpages/sidebar_node.mbt:1989:11-1992:30@stillfail")
         |> ignore
-        sf::words_node(row, label, fn() { proj_group_heading_style }, loc="src/sfpages/sidebar_node.mbt:1979:11-1979:72@stillfail")
-        .grow(.Is(1.0), loc="src/sfpages/sidebar_node.mbt:1979:11-1980:25@stillfail")
-        .basis(.Is(Some(0.0)), loc="src/sfpages/sidebar_node.mbt:1979:11-1981:32@stillfail")
-        .shrink(.Is(1.0), loc="src/sfpages/sidebar_node.mbt:1979:11-1982:27@stillfail")
-        .min_width(.Is(Some(0.0)), loc="src/sfpages/sidebar_node.mbt:1979:11-1983:36@stillfail")
-        .cuts(.Is(true), loc="src/sfpages/sidebar_node.mbt:1979:11-1984:26@stillfail")
-        .allow_ellipsis(.Is(true), loc="src/sfpages/sidebar_node.mbt:1979:11-1985:36@stillfail")
+        sf::words_node(row, label, fn() { proj_group_heading_style }, loc="src/sfpages/sidebar_node.mbt:1994:11-1994:72@stillfail")
+        .grow(.Is(1.0), loc="src/sfpages/sidebar_node.mbt:1994:11-1995:25@stillfail")
+        .basis(.Is(Some(0.0)), loc="src/sfpages/sidebar_node.mbt:1994:11-1996:32@stillfail")
+        .shrink(.Is(1.0), loc="src/sfpages/sidebar_node.mbt:1994:11-1997:27@stillfail")
+        .min_width(.Is(Some(0.0)), loc="src/sfpages/sidebar_node.mbt:1994:11-1998:36@stillfail")
+        .cuts(.Is(true), loc="src/sfpages/sidebar_node.mbt:1994:11-1999:26@stillfail")
+        .allow_ellipsis(.Is(true), loc="src/sfpages/sidebar_node.mbt:1994:11-2000:36@stillfail")
         |> ignore
         // Collapsed status marks matching chat_mark_node: busy = yellow spokes, alert = red dot, wait/unread = blue dot.
         row.show(fn() { collapsed() && mbt_compat::opt_map_or(day_of(), false, fn(d) { d.running_count > 0 }) }, along_row=true, fn(dot) {
-          dot.shrink(.Is(0.0), loc="src/sfpages/sidebar_node.mbt:1989:13-1989:32@stillfail") |> ignore
-          sf::spokes_node(dot, 10.0, sf::mark_yellow, loc="src/sfpages/sidebar_node.mbt:1990:13-1990:56@stillfail") |> ignore
+          dot.shrink(.Is(0.0), loc="src/sfpages/sidebar_node.mbt:2004:13-2004:32@stillfail") |> ignore
+          sf::spokes_node(dot, 10.0, sf::mark_yellow, loc="src/sfpages/sidebar_node.mbt:2005:13-2005:56@stillfail") |> ignore
           sf::tip_node(tips, dot, fn() { mbt_compat::opt_map_or(day_of(), "", fn(d) { d.running_count.to_string() }) }, within=true) |> ignore
-        }, loc="src/sfpages/sidebar_node.mbt:1988:11-1992:13@stillfail")
+        }, loc="src/sfpages/sidebar_node.mbt:2003:11-2007:13@stillfail")
         row.show(fn() { collapsed() && mbt_compat::opt_map_or(day_of(), false, fn(d) { d.alert_count > 0 }) }, along_row=true, fn(dot) {
-          dot.width(.Is(Some(6.0)), loc="src/sfpages/sidebar_node.mbt:1994:13-1994:37@stillfail").height(.Is(Some(6.0)), loc="src/sfpages/sidebar_node.mbt:1994:13-1994:59@stillfail").radius(.Is(3.0), loc="src/sfpages/sidebar_node.mbt:1994:13-1994:75@stillfail").ground(.By(fn() { ui::tree_theme().color(sf::mark_red) }), loc="src/sfpages/sidebar_node.mbt:1994:13-1994:133@stillfail").shrink(.Is(0.0), loc="src/sfpages/sidebar_node.mbt:1994:13-1994:149@stillfail") |> ignore
+          dot.width(.Is(Some(6.0)), loc="src/sfpages/sidebar_node.mbt:2009:13-2009:37@stillfail").height(.Is(Some(6.0)), loc="src/sfpages/sidebar_node.mbt:2009:13-2009:59@stillfail").radius(.Is(3.0), loc="src/sfpages/sidebar_node.mbt:2009:13-2009:75@stillfail").ground(.By(fn() { ui::tree_theme().color(sf::mark_red) }), loc="src/sfpages/sidebar_node.mbt:2009:13-2009:133@stillfail").shrink(.Is(0.0), loc="src/sfpages/sidebar_node.mbt:2009:13-2009:149@stillfail") |> ignore
           sf::tip_node(tips, dot, fn() { mbt_compat::opt_map_or(day_of(), "", fn(d) { d.alert_count.to_string() }) }, within=true) |> ignore
-        }, loc="src/sfpages/sidebar_node.mbt:1993:11-1996:13@stillfail")
+        }, loc="src/sfpages/sidebar_node.mbt:2008:11-2011:13@stillfail")
         row.show(fn() { collapsed() && mbt_compat::opt_map_or(day_of(), false, fn(d) { d.asking_count > 0 || d.unread_count > 0 }) }, along_row=true, fn(dot) {
-          dot.width(.Is(Some(6.0)), loc="src/sfpages/sidebar_node.mbt:1998:13-1998:37@stillfail").height(.Is(Some(6.0)), loc="src/sfpages/sidebar_node.mbt:1998:13-1998:59@stillfail").radius(.Is(3.0), loc="src/sfpages/sidebar_node.mbt:1998:13-1998:75@stillfail").ground(.By(fn() { ui::tree_theme().color(sf::mark_blue) }), loc="src/sfpages/sidebar_node.mbt:1998:13-1998:134@stillfail").shrink(.Is(0.0), loc="src/sfpages/sidebar_node.mbt:1998:13-1998:150@stillfail") |> ignore
-        }, loc="src/sfpages/sidebar_node.mbt:1997:11-1999:13@stillfail")
-        sf::words_node(row, count_text, fn() { proj_row_count }, loc="src/sfpages/sidebar_node.mbt:2000:11-2000:67@stillfail").shrink(.Is(0.0), loc="src/sfpages/sidebar_node.mbt:2000:11-2000:83@stillfail") |> ignore
+          dot.width(.Is(Some(6.0)), loc="src/sfpages/sidebar_node.mbt:2013:13-2013:37@stillfail").height(.Is(Some(6.0)), loc="src/sfpages/sidebar_node.mbt:2013:13-2013:59@stillfail").radius(.Is(3.0), loc="src/sfpages/sidebar_node.mbt:2013:13-2013:75@stillfail").ground(.By(fn() { ui::tree_theme().color(sf::mark_blue) }), loc="src/sfpages/sidebar_node.mbt:2013:13-2013:134@stillfail").shrink(.Is(0.0), loc="src/sfpages/sidebar_node.mbt:2013:13-2013:150@stillfail") |> ignore
+        }, loc="src/sfpages/sidebar_node.mbt:2012:11-2014:13@stillfail")
+        sf::words_node(row, count_text, fn() { proj_row_count }, loc="src/sfpages/sidebar_node.mbt:2015:11-2015:67@stillfail").shrink(.Is(0.0), loc="src/sfpages/sidebar_node.mbt:2015:11-2015:83@stillfail") |> ignore
         // Single chevron-down rotated -90 deg when collapsed; snaps on reuse/group-change/wake/answering/reduced_motion.
         let target_of = fn(col : Bool) -> Double { if col { -1.5707963267948966 } else { 0.0 } }
         let angle = motion::NodeWay::new(target_of(signals::untracked(collapsed)))
         let last_gk = mbt_compat::ref_new(signals::untracked(gkey))
         let snap = fn() {
           last_gk.v = signals::untracked(gkey)
-          angle.put(target_of(signals::untracked(collapsed)), loc="src/sfpages/sidebar_node.mbt:2007:13-2007:64@stillfail")
+          angle.put(target_of(signals::untracked(collapsed)), loc="src/sfpages/sidebar_node.mbt:2022:13-2022:64@stillfail")
         }
         row.on_reused(snap)
         row.on_rest(fn() { () }, wake=snap) |> ignore
@@ -1755,17 +1768,17 @@ fn list_day_or_group_heading_node(line : view::View, src : sfbase::Source, ws : 
           let target = target_of(col)
           if gk != last_gk.v || view::answering_now() || signals::untracked(ui::reduced_motion) {
             last_gk.v = gk
-            angle.put(target, loc="src/sfpages/sidebar_node.mbt:2018:17-2018:34@stillfail")
+            angle.put(target, loc="src/sfpages/sidebar_node.mbt:2033:17-2033:34@stillfail")
           } else {
-            angle.go_ms(row, target, sf::dur_ms, loc="src/sfpages/sidebar_node.mbt:2020:17-2020:53@stillfail")
+            angle.go_ms(row, target, sf::dur_ms, loc="src/sfpages/sidebar_node.mbt:2035:17-2035:53@stillfail")
           }
         }, at_start=false)
-        let ic = sf::icon_node(row, "chevron-down", group_chevron, .By(fn() { sf::theme().p.muted }), loc="src/sfpages/sidebar_node.mbt:2025:20-2025:103@stillfail")
-        ic.turn(.By(fn() { angle.shown(ic) }), drawn=true, loc="src/sfpages/sidebar_node.mbt:2026:11-2026:60@stillfail") |> ignore
-      }, loc="src/sfpages/sidebar_node.mbt:1961:17-2028:8@stillfail")
+        let ic = sf::icon_node(row, "chevron-down", group_chevron, .By(fn() { sf::theme().p.muted }), loc="src/sfpages/sidebar_node.mbt:2040:20-2040:103@stillfail")
+        ic.turn(.By(fn() { angle.shown(ic) }), drawn=true, loc="src/sfpages/sidebar_node.mbt:2041:11-2041:60@stillfail") |> ignore
+      }, loc="src/sfpages/sidebar_node.mbt:1976:17-2043:8@stillfail")
       btn.read_from() |> ignore
       match push_alpha {
-        Some(a) => btn.alpha(.By(a), loc="src/sfpages/sidebar_node.mbt:2031:20-2031:36@stillfail") |> ignore
+        Some(a) => btn.alpha(.By(a), loc="src/sfpages/sidebar_node.mbt:2046:20-2046:36@stillfail") |> ignore
         Option::None => ()
       }
       btn.on_menu(fn(m) {
@@ -1785,7 +1798,7 @@ fn list_day_or_group_heading_node(line : view::View, src : sfbase::Source, ws : 
       })
       |> ignore
     }
-  }, loc="src/sfpages/sidebar_node.mbt:1954:3-2057:5@stillfail")
+  }, loc="src/sfpages/sidebar_node.mbt:1969:3-2072:5@stillfail")
 }
 
 ///|

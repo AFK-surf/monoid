@@ -85,6 +85,9 @@ pub fn project_prefs(
   device_locale : String = "",
   device_phone : Bool = false,
   font_origin_of : String = "",
+  test_channel : Bool = false,
+  product_name : String = "still.fail",
+  product : String = "still.fail",
 ) -> sql::SqlResult[base_codec::Json] {
   let stored = match store::get_device_prefs(db) {
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
@@ -196,13 +199,14 @@ pub fn project_prefs(
     ("resume", base_codec::json_obj([])),
     ("stationUpdatesDismissed", base_codec::json_obj([])),
     ("device", device_val),
-    ("productName", base_codec::json_str("still.fail")),
-    ("product", base_codec::json_str("still.fail")),
+    ("productName", base_codec::json_str(product_name)),
+    ("product", base_codec::json_str(product)),
+    ("testChannel", base_codec::json_bool(test_channel)),
     ("reader", reader_norm),
     ("badgeKinds", badge_kinds_norm),
     ("rails", base_codec::json_obj([])),
     ("bars", bars_norm),
-    ("barsBy", base_codec::json_obj([])),
+    ("barsBy", bars_by_of(prefs_m.get("barsBy"))),
     ("fonts", store::font_chosen(fonts_kept)),
     ("typography", store::typography_of(typography_kept, fonts_kept)),
     ("faces", fonts_shown(fonts_kept, font_origin(font_origin_of), lang_val)),
@@ -212,9 +216,10 @@ pub fn project_prefs(
       ("sendKey", match prefs_m.get("sendKey") { Some(k) => k; None => base_codec::Json::Null }),
     ]), lang_val)),
     ("railView", build_rail_view(lang_val)),
-    ("experimental", base_codec::json_obj([])),
-    ("features", base_codec::json_obj([])),
-    ("experimentalItems", base_codec::json_arr([])),
+    // (the device's features as the registry says them of what is kept and the channel: `features.ts`)
+    ("experimental", store::experimental_json(stored)),
+    ("features", store::features_of(stored, test_channel)),
+    ("experimentalItems", store::experimental_items_of(stored, test_channel)),
   ]
 
   let merged : Map[String, base_codec::Json] = Map::new()
@@ -239,7 +244,7 @@ pub fn project_prefs(
   let pkeys = prefs_m.keys()
   for i in 0..<pkeys.length() {
     let k = pkeys[i]
-    if k == "workspace" || k == "reader" || k == "bars" || k == "badgeKinds" || k == "lang" || k == "device" || k == "typography" || k == "fonts" || k == "faces" {
+    if prefs_view_made(k) {
       continue
     }
     match prefs_m.get(k) {
@@ -261,4 +266,26 @@ pub fn project_prefs(
     }
   }
   sql::SqlResult::Ok(base_codec::json_obj(out_fields))
+}
+
+/// What the view makes of the prefs kept rather than passing on as kept (`prefs.ts` `view`'s fields after `...v`).
+fn prefs_view_made(k : String) -> Bool {
+  [
+    "workspace", "reader", "bars", "barsBy", "badgeKinds", "lang", "device", "typography", "fonts", "faces", "productName", "product",
+    "testChannel", "experimental", "features", "experimentalItems", "keymap", "railView",
+  ].contains(k)
+}
+
+/// `barsBy`: each workspace's bottom bars as they read (`barsOf`), none where none is kept.
+fn bars_by_of(kept : Option[base_codec::Json]) -> base_codec::Json {
+  let out : Array[(String, base_codec::Json)] = []
+  match kept {
+    Some(base_codec::Json::Obj(fs)) => {
+      for f in fs {
+        out.push((f.0, store::bars_of(f.1)))
+      }
+    }
+    _ => ()
+  }
+  base_codec::json_obj(out)
 }

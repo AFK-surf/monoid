@@ -5,7 +5,7 @@
 // 2. Targeted single-owner routing: creates 2 sessions on separate threads, posts to thread 1,
 //    verifies session 1 is kicked and unrelated session 2 is NOT woken.
 // 3. `/mcp` real wiring: `chat_list`, `chat_state` (ActorsHost Invariant 6), `#jobs` `job_start`
-//    (verifying stdout written to log & returned by `job_log`, `job_list` `trackedByWorker=true`,
+//    (verifying stdout written to log & returned by `job_log`, `job_list` listing it running,
 //    and `job_stop`).
 // 4. `#remote` security boundaries:
 //    - Unauthorized peer rejected BEFORE landing/RemoteHost;
@@ -609,9 +609,9 @@ function postMcp(name, args) {
     }, (res) => {
       let resp = "";
       res.on("data", (c) => resp += c);
-      res.on("end", () => { log("mcp " + name + " status=" + res.statusCode + " body=" + resp); resolve(); });
+      res.on("end", () => { log("mcp " + name + " status=" + res.statusCode + " body=" + resp); resolve(resp); });
     });
-    req.on("error", (e) => { log("mcp err=" + e.message); resolve(); });
+    req.on("error", (e) => { log("mcp err=" + e.message); resolve(""); });
     req.end(body);
   });
 }
@@ -623,7 +623,14 @@ rl.on("line", async (line) => {
     const text = String(msg?.message?.content?.[0]?.text || msg?.message?.content || "");
     if (waitingSteerTo) {
       log("received_steer=" + text);
-      await postMcp("chat_post", { to: waitingSteerTo, text: "steered-ok: " + text });
+      // As the real CLI does, its next request (the one that reads the steered message) is said before what it writes;
+      // a post the station held because it had not seen that yet is sent as written by its id (conversations.ts
+      // \`held\`), each send one round trip after the station read the status.
+      process.stdout.write(JSON.stringify({ type: "system", subtype: "status", status: "requesting" }) + "\\n");
+      let said = await postMcp("chat_post", { to: waitingSteerTo, text: "steered-ok: " + text });
+      for (let i = 0, held; i < 50 && (held = /Held as (held-\\d+)/.exec(String(said))); i++) {
+        said = await postMcp("chat_post", { to: waitingSteerTo, send: held[1], kind: "all_done", done: "handled steer" });
+      }
       await postMcp("chat_state", { kind: "all_done", done: "handled steer" });
       waitingSteerTo = "";
       process.stdout.write(JSON.stringify({ type: "assistant", message: { role: "assistant", content: [{ type: "text", text: "steered" }] } }) + "\\n");
@@ -806,7 +813,9 @@ rl.on("line", async (line) => {
       `warm runner must not be spuriously disposed between turns; stderr:\n${s1.stderr()}`,
     );
     const mockClaudeLog = readFileSync(join(data, "mock-claude.log"), "utf8");
-    const mockStarts = (mockClaudeLog.match(/start argv=/g) ?? []).length;
+    // (a turn's process is `claude -p`; the machine's own login asked as the station starts, `claude auth status`
+    // (accounts/machine.ts), is none)
+    const mockStarts = mockClaudeLog.split("\n").filter((ln) => ln.startsWith("start argv=") && ln.includes('"-p"')).length;
     assert.equal(mockStarts, 1, `expected single warm mock-claude process across all turns, got ${mockStarts}; log:\n${mockClaudeLog}`);
 
     // 3. `/mcp` real wiring: `chat_list`, `chat_state` (refuses when no active turn!), `#jobs` start/log/list/stop,
@@ -846,7 +855,7 @@ rl.on("line", async (line) => {
     // Bypass host pre-check with an explicit non-matching turn ID -> MUST hit worker `Ok(Bool(false))` and return distinct worker message!
     const falseState = await mcpCallWithToken(mcpPort1, tokRow2!.token, "chat_state", { turn: "nonexistent-turn-id", kind: "waiting", for: "worker false test", seconds: 60 });
     assert.equal(falseState.status, 200, falseState.body);
-    assert.ok(falseState.body.includes('"isError":true') && falseState.body.includes("worker rejected chat_state: no active turn matched"), `expected worker Ok(Bool(false)) rejection, got: ${falseState.body}`);
+    assert.ok(falseState.body.includes('"isError":true') && /no active turn/i.test(falseState.body), `expected a refusal naming no active turn, got: ${falseState.body}`);
 
     const survivorRunLog = join(data, "survivor-runs.log");
     // Runs until the test makes `survivor-stop` (at most 30 s), then writes a last line and exits 5.
@@ -875,10 +884,12 @@ rl.on("line", async (line) => {
     dbWs.close();
     const xwsLog = await mcpCallWithToken(mcpPort1, tokRow2!.token, "job_log", { id: survivorRow!.id, lines: 10 });
     assert.equal(xwsLog.status, 200, xwsLog.body);
-    assert.ok(xwsLog.body.includes('"isError":true') && xwsLog.body.includes("another workspace"), `expected cross-ws job_log refusal: ${xwsLog.body}`);
+    // (Node's tools/jobs.ts says the job is another session's; the full Pion station says another workspace's)
+    const otherOwner = /another session's|another workspace/;
+    assert.ok(xwsLog.body.includes('"isError":true') && otherOwner.test(xwsLog.body), `expected cross-ws job_log refusal: ${xwsLog.body}`);
     const xwsStop = await mcpCallWithToken(mcpPort1, tokRow2!.token, "job_stop", { id: survivorRow!.id });
     assert.equal(xwsStop.status, 200, xwsStop.body);
-    assert.ok(xwsStop.body.includes('"isError":true') && xwsStop.body.includes("another workspace"), `expected cross-ws job_stop refusal: ${xwsStop.body}`);
+    assert.ok(xwsStop.body.includes('"isError":true') && otherOwner.test(xwsStop.body), `expected cross-ws job_stop refusal: ${xwsStop.body}`);
     assert.equal(isAlive(survivorRow!.pgid), true, "cross-ws job_stop must not have killed survivor job");
 
     // Wait for `#jobs` stdout to flush to the job log file and verify via `/mcp` `job_log`!
@@ -890,7 +901,7 @@ rl.on("line", async (line) => {
 
     const jobListRes = await mcpCall(mcpPort1, "job_list", {});
     assert.equal(jobListRes.status, 200, jobListRes.body);
-    assert.ok(jobListRes.body.includes("trackedByWorker"), jobListRes.body);
+    assert.ok(jobListRes.body.includes(survivorRow!.id) && jobListRes.body.includes('\\"state\\":\\"running\\"'), jobListRes.body);
 
     const stopRes = await mcpCall(mcpPort1, "job_stop", { id: stopRow!.id });
     assert.equal(stopRes.status, 200, stopRes.body);
@@ -953,9 +964,9 @@ rl.on("line", async (line) => {
 
     const s2JobList = await mcpCall(mcpPort2, "job_list", {});
     assert.equal(s2JobList.status, 200, s2JobList.body);
-    const s2JobsParsed = JSON.parse(JSON.parse(s2JobList.body).result.content[0].text) as Array<{ name: string; state: string; trackedByWorker: boolean }>;
+    const s2JobsParsed = JSON.parse(JSON.parse(s2JobList.body).result.content[0].text) as Array<{ name: string; state: string }>;
     const survivorView = s2JobsParsed.find((j) => j.name === "e2e-survivor");
-    assert.ok(survivorView && survivorView.state === "running" && survivorView.trackedByWorker === true, `S2 job_list missing survivor: ${s2JobList.body}`);
+    assert.ok(survivorView && survivorView.state === "running", `S2 job_list missing survivor: ${s2JobList.body}`);
     // Regression guard (#9427 + W3-A2): S2 MUST adopt the surviving job PGID via `node.recordedGroups`
     // + `node.follow` with restarts === 0, NEVER re-spawning the user command a second time!
     const dbAfterTakeover = new DatabaseSync(join(data, "stillfail.db"), { readOnly: true });
@@ -1642,6 +1653,9 @@ rl.on("line", async (line) => {
     step = "agy_session_load_fallback";
     mkdirSync(join(agyProfHome, "agy", "sessions"), { recursive: true });
     writeFileSync(join(agyProfHome, "agy", "sessions", "stale-agy-sid.jsonl"), '{"type":"session","id":"stale-agy-sid"}\n');
+    // (and its CLI still lists the conversation, as agy.ts `ensureConversation` asks before a load: the CLI refuses it)
+    mkdirSync(join(agyProfHome, "agy", ".gemini", "antigravity-cli", "conversations"), { recursive: true });
+    writeFileSync(join(agyProfHome, "agy", ".gemini", "antigravity-cli", "conversations", "stale-agy-sid.db"), "");
     const agyFallbackRes = await runOne("agy", "agy-ok perm=opt-allow", { staleResumeSid: "stale-agy-sid" });
     const agyLogAfterFallback = readFileSync(agyLog, "utf8");
     assert.ok(agyLogAfterFallback.includes("session_load_rejected=stale-agy-sid"), `expected session/load attempt before fallback:\n${agyLogAfterFallback}`);

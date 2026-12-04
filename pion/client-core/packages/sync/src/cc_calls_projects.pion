@@ -138,45 +138,57 @@ fn ClientCore::projects_ask_workspace_k(
   body : base_codec::Json,
   k : (Result[(String, base_codec::Json), protocol::CoreError]) -> Unit,
 ) -> Unit {
-  let tried : Array[String] = []
-  let last : Array[Option[protocol::CoreError]] = [None]
-  let step : Array[() -> Unit] = [fn() -> Unit { () }]
-  step[0] = fn() -> Unit {
-    let candidates = match self.projects_pick(ws, preferred) {
-      Ok(c) => c
-      Err(e) => {
-        k(Err(e))
-        return
-      }
-    }
-    let mut station = ""
-    for i in 0..<candidates.length() {
-      if station.length() == 0 && !tried.contains(candidates[i]) {
-        station = candidates[i]
-      }
-    }
-    if station.length() == 0 {
-      k(Err(match last[0] { Some(e) => e; None => protocol::CoreError::{ code: "offline", message: i18n::tr(self.lang, "core-misc.projects.noStation") } }))
+  self.projects_ask_step(ProjectsAsk::{ ws, preferred, method, path, body, k, tried: [], last: None })
+}
+
+/// What `projects_ask_workspace_k` carries station to station.
+struct ProjectsAsk {
+  ws : String
+  preferred : Option[String]
+  method : String
+  path : String
+  body : base_codec::Json
+  k : (Result[(String, base_codec::Json), protocol::CoreError]) -> Unit
+  tried : Array[String]
+  /// The last station's refusal, said where none is left to try.
+  mut last : Option[protocol::CoreError]
+}
+
+/// The next station picked not tried yet asked; none left, the last refusal said.
+fn ClientCore::projects_ask_step(self : ClientCore, a : ProjectsAsk) -> Unit {
+  let candidates = match self.projects_pick(a.ws, a.preferred) {
+    Ok(c) => c
+    Err(e) => {
+      (a.k)(Err(e))
       return
     }
-    tried.push(station)
-    self.projects_ask_k(station, method, path, body, fn(r : Result[base_codec::Json, (protocol::CoreError, Int, base_codec::Json)]) -> Unit {
-      match r {
-        Ok(res) => k(Ok((station, res)))
-        Err((e, status, said)) => {
-          last[0] = Some(e)
-          let words = match base_codec::json_get(said, "error") { Some(base_codec::Json::Str(w)) => ascii_lower(w); _ => "" }
-          let tasks = status == 403 && (words.contains("rig") || words.contains("tasks"))
-          if preferred.is_none() && (projects_before_route(status, said) || tasks) {
-            step[0]()
-          } else {
-            k(Err(e))
-          }
+  }
+  let mut station = ""
+  for i in 0..<candidates.length() {
+    if station.length() == 0 && !a.tried.contains(candidates[i]) {
+      station = candidates[i]
+    }
+  }
+  if station.length() == 0 {
+    (a.k)(Err(match a.last { Some(e) => e; None => protocol::CoreError::{ code: "offline", message: i18n::tr(self.lang, "core-misc.projects.noStation") } }))
+    return
+  }
+  a.tried.push(station)
+  self.projects_ask_k(station, a.method, a.path, a.body, fn(r : Result[base_codec::Json, (protocol::CoreError, Int, base_codec::Json)]) -> Unit {
+    match r {
+      Ok(res) => (a.k)(Ok((station, res)))
+      Err((e, status, said)) => {
+        a.last = Some(e)
+        let words = match base_codec::json_get(said, "error") { Some(base_codec::Json::Str(w)) => ascii_lower(w); _ => "" }
+        let tasks = status == 403 && (words.contains("rig") || words.contains("tasks"))
+        if a.preferred.is_none() && (projects_before_route(status, said) || tasks) {
+          self.projects_ask_step(a)
+        } else {
+          (a.k)(Err(e))
         }
       }
-    })
-  }
-  step[0]()
+    }
+  })
 }
 
 /// One of the calls above: refused at once (`Some`), else answered later.

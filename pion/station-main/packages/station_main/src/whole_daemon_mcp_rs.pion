@@ -457,7 +457,8 @@ pub fn build_session_close_rpc_payload(workspace : String, session : String) -> 
   ])
 }
 
-/// Wire `core.agents.remote_system_port`, live `is_workspace_bound`, and `on_session_archived` (`session.close`).
+/// Wire `core.agents.remote_system_port`, live `is_workspace_bound` and `is_host_isolated`, and `on_session_archived`
+/// (`session.close`).
 pub fn wire_daemon_mcp_remote_system(
   ctx : DaemonCtx,
   core : station_whole::WholeCore,
@@ -525,6 +526,12 @@ pub fn wire_daemon_mcp_remote_system(
     fs: core.agents.jobs.fs,
   }
   core.agents.remote_system_port = Some(port)
+  core.agents.is_host_isolated = Some(fn(session : String) -> Bool {
+    match core.store.require_open() {
+      Ok(st) => cp_channel_host_isolated(st.db, session)
+      Err(_) => false
+    }
+  })
   core.agents.is_workspace_bound = Some(fn(session : String) -> Bool {
     if ctx.cloud.removed() {
       return false

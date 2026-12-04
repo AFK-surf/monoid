@@ -103,6 +103,7 @@ fn handle_connect_inbound_in_db(
   let home_ws_str = home_ws.unwrap_or("")
   let target_ws_str = target_ws.unwrap_or("")
   let ws_json = match target_ws { Some(s) => base_codec::json_str(s); None => base_codec::json_null() }
+  if ev.kind == "slack-edit" { return edit_inbound_in_db(db, now, ev, target_ws_str, home_ws_str) }
   let res = db.tx(fn(t : sql_db::Db) -> Result[Bool, sql_db::SqlError] {
     let (existing_opt, create_surf) = find_workspace_thread_in_tx(
       t,
@@ -492,7 +493,7 @@ fn run_connect_post_job(w : World, job : ConnectPostJob) -> Unit {
       }
       comma_post_message(w, job.comma_bridge, job.data, job.connect_id, job.want_ws, job.reply_ts_opt.unwrap_or(""), job.session, job.text, card_opt, job.files.to_array())
     } else if job.is_slack {
-      host_connects::slack_post_message(w, job.data, job.connect_id, job.want_ws, job.home_ws, job.channel, job.reply_ts_opt.unwrap_or(""), job.text)
+      slack_post_with_card(w, job)
     } else {
       let card_opt = match job.card_raw {
         Some(cr) => match base_codec::json_parse(cr) { Ok(v) => Some(v); Err(_) => None }
@@ -632,6 +633,7 @@ fn try_post_connect_async(
   }
   let new_feishu = if existing.is_none() { parse_feishu_new_target(to) } else { None }
   if existing.is_none() && new_feishu.is_none() { return None }
+  match existing { Some(row) if field(args, "withdraw") != "" => return Some(Some(withdraw_card(w, db, session, row, field(args, "withdraw")))); _ => () }
 
   let text = field(args, "text")
   let kind = field(args, "kind")
@@ -658,7 +660,8 @@ fn try_post_connect_async(
   if new_feishu.is_some() && about.is_some() {
     return Some(Some(text_result("about must be the ts of a message in an existing conversation (leave about out when starting a new Feishu chat)", true)))
   }
-  if text.trim() == "" { return Some(Some(text_result("a post needs text", true))) }
+  // (a card goes with the words that ask it: conversations.ts)
+  if text.trim() == "" { return Some(Some(text_result(if prop(args, "card") is Null { "a post needs text" } else { "text is required with a card: what it asks and the facts it turns on, so it can be answered from this message alone" }, true))) }
   let turn_id = match db.first("SELECT id FROM turns WHERE session_key=? AND ended_at IS NULL ORDER BY started_at DESC LIMIT 1", [sender]) {
     Ok(Some(r)) => text_column(r, "id")
     _ => ""

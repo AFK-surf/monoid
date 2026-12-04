@@ -1900,7 +1900,7 @@ test "Wave 4 R2 P1-2: ACP usage extraction (Agy/Kiro/Devin), cutShort end line, 
       ]),
     ),
   ])
-  let ds = base_codec::json_stringify(extract_devin_usage_counts(dev_upd))
+  let ds = base_codec::json_stringify(station_drivers::devin_call_counts(dev_upd))
   r8_assert(ds.contains("\"inputTokens\":600") && ds.contains("\"cacheReadTokens\":400") && ds.contains("\"outputTokens\":250"), "Devin subtracts cachedReadTokens from inputTokens")
   let end_cancel = base_codec::json_stringify(build_acp_cut_short_end_line(true, ""))
   r8_assert(end_cancel.contains("\"type\":\"end\"") && end_cancel.contains("\"status\":\"cancelled\""), "cutShort cancelled end line")
@@ -1916,12 +1916,12 @@ test "Wave 4 R2 P1-3: Hermes 600s initialize timeout and version >= 0.21.7 check
   let mk = fn(v : String) -> base_codec::Json {
     base_codec::json_obj([("agentInfo", base_codec::json_obj([("version", base_codec::json_str(v))]))])
   }
-  r8_assert(check_hermes_agent_version(mk("0.21.6")) is Err(_), "0.21.6 rejected")
-  r8_assert(check_hermes_agent_version(mk("0.20.9")) is Err(_), "0.20.9 rejected")
-  r8_assert(check_hermes_agent_version(base_codec::json_obj([])) is Err(_), "missing version rejected")
-  r8_assert(check_hermes_agent_version(mk("0.21.7")) is Ok(_), "0.21.7 accepted")
-  r8_assert(check_hermes_agent_version(mk("v0.22.0-beta.1")) is Ok(_), "v0.22.0-beta.1 accepted")
-  r8_assert(check_hermes_agent_version(mk("1.0.0")) is Ok(_), "1.0.0 accepted")
+  r8_assert(station_drivers::hermes_version_ok(mk("0.21.6")) is Err(_), "0.21.6 rejected")
+  r8_assert(station_drivers::hermes_version_ok(mk("0.20.9")) is Err(_), "0.20.9 rejected")
+  r8_assert(station_drivers::hermes_version_ok(base_codec::json_obj([])) is Err(_), "missing version rejected")
+  r8_assert(station_drivers::hermes_version_ok(mk("0.21.7")) is Ok(_), "0.21.7 accepted")
+  r8_assert(station_drivers::hermes_version_ok(mk("v0.22.0-beta.1")) is Ok(_), "v0.22.0-beta.1 accepted")
+  r8_assert(station_drivers::hermes_version_ok(mk("1.0.0")) is Ok(_), "1.0.0 accepted")
 }
 
 test "Wave 4 R2 P1-4: WaitReady agy_variant + AgyNoCatalog, Kiro thoughtLevels, and JSON-RPC ready reply parsing" {
@@ -2098,7 +2098,7 @@ test "kiro macos prespawn: prepares relative auth symlink, mirrors real home int
   real_entries.set(shim + "/.shim-owned", true)
   dirs.set(shim, [".stale", ".shim-owned"])
 
-  let fs = KiroMacFs::{
+  let fs = station_drivers::KiroMacFs::{
     mkdir_p: fn(_p : String) -> Bool { true },
     read_dir: fn(p : String) -> Option[Array[String]] { dirs.get(p) },
     readlink: fn(p : String) -> Option[String] { links.get(p) },
@@ -2133,7 +2133,7 @@ test "kiro macos prespawn: prepares relative auth symlink, mirrors real home int
     }
   }
   // 1. Live session shim links Library/Application Support/kiro-cli to profile data, mirrors real home, skips .kiro and real kiro-cli, prunes stale symlink, preserves real files.
-  match prepare_kiro_mac_home_for_spec(fs, prof, dummy_spec(shim), "/", "darwin", "/Users/alice") {
+  match station_drivers::prepare_kiro_mac_home_for_spec(fs, prof, dummy_spec(shim), "/", "darwin", "/Users/alice") {
     Ok(_) => ()
     Err(e) => panic("session home prep failed: " + e)
   }
@@ -2148,14 +2148,14 @@ test "kiro macos prespawn: prepares relative auth symlink, mirrors real home int
 
   // 2. Probe auth home uses relative symlink ../../../data/kiro-cli.
   let auth_home = station_drivers::kiro_mac_auth_home("/data/homes/k1", "/")
-  match prepare_kiro_mac_home_for_spec(fs, prof, dummy_spec(auth_home), "/", "darwin", "/Users/alice") {
+  match station_drivers::prepare_kiro_mac_home_for_spec(fs, prof, dummy_spec(auth_home), "/", "darwin", "/Users/alice") {
     Ok(_) => ()
     Err(e) => panic("auth home prep failed: " + e)
   }
   r8_assert(links.get(auth_home + "/Library/Application Support/kiro-cli") == Some("../../../data/kiro-cli"), "auth home uses relative symlink")
 
   // 3. Legacy profile whose spec keeps real_home must NEVER touch /Users/alice.
-  let legacy_res = prepare_kiro_mac_home_for_spec(fs, prof, dummy_spec("/Users/alice"), "/", "darwin", "/Users/alice")
+  let legacy_res = station_drivers::prepare_kiro_mac_home_for_spec(fs, prof, dummy_spec("/Users/alice"), "/", "darwin", "/Users/alice")
   r8_assert(legacy_res is Ok(_), "legacy profile prespawn is a no-op")
   r8_assert(links.get("/Users/alice/Library/Application Support/kiro-cli") is None, "never overwrites real home's kiro-cli")
 
@@ -2166,7 +2166,7 @@ test "kiro macos prespawn: prepares relative auth symlink, mirrors real home int
     access_kind: station_drivers::AccessKind::Subscription,
   }
   let nested_shim = station_drivers::kiro_mac_session_home("/Users/alice/.stillfail", "/Users/alice/.stillfail/homes/k-nested", "/")
-  match prepare_kiro_mac_home_for_spec(fs, nested_prof, dummy_spec(nested_shim), "/", "darwin", "/Users/alice") {
+  match station_drivers::prepare_kiro_mac_home_for_spec(fs, nested_prof, dummy_spec(nested_shim), "/", "darwin", "/Users/alice") {
     Ok(_) => ()
     Err(e) => panic("nested session home prep failed: " + e)
   }

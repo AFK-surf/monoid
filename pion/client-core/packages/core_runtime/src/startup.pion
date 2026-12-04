@@ -18,6 +18,8 @@ fn start_runtime(dir : String, origin : String, beta : Bool = false) -> Int {
     emit_fatal("missing data_dir")
     return 0
   }
+  // (every call to still.fail cloud as an account says the app's channel, before any goes: `cloud.ts` `channelHeader`)
+  sync::set_cloud_channel_beta(beta)
   // Enforce single-owner process-lifetime directory lock (`<dir>/.core.lock`, 0ms non-blocking):
   // second instance immediately fails fast (`data_dir_locked`) without touching any DB!
   let owner_lock = acquire_dir_owner_lock(dir)
@@ -493,10 +495,11 @@ fn wire_core_session_hooks(sess : RuntimeSession) -> Unit {
     method : String,
     path : String,
     body : Option[base_codec::Json],
+    after_write : Bool,
     may_send : () -> Bool,
     k : (Result[base_codec::Json, protocol::CoreError]) -> Unit,
   ) -> Unit {
-    runtime_cloud_op_k(sess, sub, method, path, body, k, may_send=may_send)
+    runtime_cloud_op_k(sess, sub, method, path, body, k, after_write=after_write, may_send=may_send)
   })
   core.set_cloud_lock_exec(fn(
     sub : String,

@@ -2,11 +2,11 @@
 // source: screens_wbtest.mbt
 // target: native
 // mbt2pion_commit: fec22e3e48e3077962e8613abb1db89de37c5acf
-// toolchain_lock: 99a367a2427a2007d9b02042fd01f0f4bc8a9658f3e4fcee4c2f20858ca8befa
-// source_commit: ea2f6be96149cfe5ddb109105dde9063c74d3e8e
+// toolchain_lock: 11b5cc63a05cfa8598f433beca8668d9be9e8e18b845811568c30c40ee447060
+// source_commit: f76cc3ed7f9c65321b85d57be777a3cfddb9205f
 // api_map_sha256: 5353ca3b09bc2d76765310b5aa04e253d1d8a1c44dfc9e7dcc0cf6f2b2b5599c
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
-// abi-sha256: 4c5ba787bcce12611adef46772d51d6929c2105ac2fcfd53327e37deb1a323ff
+// abi-sha256: 6d34ca399f01d23a1a0d5d06d7eaeafc3b117be7f0d9dc6141d0019a94467bd8
 
 import "mbt_compat"
 import "sfbase"
@@ -472,8 +472,8 @@ test "chat-station-ref" {
   let t = (match screen("chat-station-ref", ui::move_most_ms) { Ok(__mbt_ok_372) => __mbt_ok_372, Err(__mbt_err_373) => panic((__mbt_err_373).to_string()) })
   (match screen_check(t, "chat-station-ref") { Ok(__mbt_ok_374) => __mbt_ok_374, Err(__mbt_err_375) => panic((__mbt_err_375).to_string()) })
   // the station's file in the draft its card in the composer: its name, the station it is on and how it goes
-  { let __mbt_aa_26002 = t.locate("=发布清单").length() > 0; let __mbt_aa_26003 : String = "no card of the draft's station file in the composer"; if !(__mbt_aa_26002) { panic("assertion failed at screens_wbtest.mbt:483: " + __mbt_aa_26003) } }
-  { let __mbt_aa_26004 = t.locate("=Willow · 路径").length() > 0; let __mbt_aa_26005 : String = "the card says not where the file is and how it goes"; if !(__mbt_aa_26004) { panic("assertion failed at screens_wbtest.mbt:484: " + __mbt_aa_26005) } }
+  { let __mbt_aa_26030 = t.locate("=发布清单").length() > 0; let __mbt_aa_26031 : String = "no card of the draft's station file in the composer"; if !(__mbt_aa_26030) { panic("assertion failed at screens_wbtest.mbt:483: " + __mbt_aa_26031) } }
+  { let __mbt_aa_26032 = t.locate("=Willow · 路径").length() > 0; let __mbt_aa_26033 : String = "the card says not where the file is and how it goes"; if !(__mbt_aa_26032) { panic("assertion failed at screens_wbtest.mbt:484: " + __mbt_aa_26033) } }
 }
 
 ///|
@@ -486,7 +486,7 @@ test "chat-station-sheet" {
   let t = (match screen("chat-station-sheet", ui::move_most_ms) { Ok(__mbt_ok_378) => __mbt_ok_378, Err(__mbt_err_379) => panic((__mbt_err_379).to_string()) })
   (match screen_check(t, "chat-station-sheet") { Ok(__mbt_ok_380) => __mbt_ok_380, Err(__mbt_err_381) => panic((__mbt_err_381).to_string()) })
   // its card's panel up: how it goes
-  { let __mbt_aa_26006 = t.locate("=发送方式").length() > 0; let __mbt_aa_26007 : String = "no panel of the station's file"; if !(__mbt_aa_26006) { panic("assertion failed at screens_wbtest.mbt:497: " + __mbt_aa_26007) } }
+  { let __mbt_aa_26034 = t.locate("=发送方式").length() > 0; let __mbt_aa_26035 : String = "no panel of the station's file"; if !(__mbt_aa_26034) { panic("assertion failed at screens_wbtest.mbt:497: " + __mbt_aa_26035) } }
 }
 
 // A chat's history; a chat's sheets over the chat pushed (shots.sh DECIDE)

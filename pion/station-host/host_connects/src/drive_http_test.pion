@@ -48,7 +48,7 @@ test "P1-4: Drive ZIP refuses escaping symlinks, same-path replace preserves sou
 
   // 3. Symlink inside directory refused by ZIP (never leaks outside.txt).
   debug_assert(hc_symlink((base + "/outside.txt").as_cstr(), (folder + "/escape.txt").as_cstr()) == 0, "create escape symlink")
-  let zip_res = drive_op_zip_with_prot(data, prot, v_home, root, "sub", true)
+  let zip_res = drive_op_zip_with_prot(data, prot, v_home, root, "sub", true, base + "/tmp", 1700000000000L)
   debug_assert(zip_res.is_err(), "ZIP must refuse folder containing symlink")
 
   // 4. Real grant issuance & verification: valid succeeds, wrong path/root/ws/move/expired/unknown refused.
@@ -116,5 +116,66 @@ test "P1-4: Drive ZIP refuses escaping symlinks, same-path replace preserves sou
   let sentinel_after_ren = match read_file_bytes(fake_data + "/db.bin") { Ok(b) => b.to_string(); Err(_) => "" }
   debug_assert(sentinel_after_ren == "keep-me", "protected station data preserved after refused rename")
 
+  let _ = remove_path_tree_strict(base, [])
+}
+
+test "a folder's zip never goes through a link in the temporary files, nor empties what it points to" {
+  let base = make_temp_dir("drv-zip-link")
+  let data = base + "/data"
+  let root = base + "/root"
+  let tmp = base + "/tmp"
+  let target = base + "/precious"
+  debug_assert(hc_mkdir_p(data.as_cstr()) == 0 && hc_mkdir_p((root + "/Report").as_cstr()) == 0 && hc_mkdir_p(tmp.as_cstr()) == 0 && hc_mkdir_p((target + "/old").as_cstr()) == 0, "mkdir test dirs")
+  debug_assert(write_atomic_bytes(root + "/Report/a.txt", "inside".to_bytes()), "write a.txt")
+  debug_assert(write_atomic_bytes(target + "/old/keep.txt", "keep".to_bytes()), "write keep.txt")
+  debug_assert(write_atomic_bytes(data + "/config.json", ("{\"drive\":{\"roots\":[\"" + root + "\"]}}").to_bytes()), "write config")
+  debug_assert(hc_symlink(target.as_cstr(), (tmp + "/stillfail-zips-" + hc_euid().to_string()).as_cstr()) == 0, "plant the link")
+  let prot = protected_dirs_in_data(data, "")
+  // (swept as if its folders were a day old: none of the target's may go)
+  let res = drive_op_zip_with_prot(data, prot, DriveViewer::local_home(), root, "Report", true, tmp, 1700000000000L + 86400000L * 365L * 100L)
+  debug_assert(res.is_err(), "a zip through a link is refused")
+  debug_assert(read_dir_names(target).unwrap_or([]) == ["old"], "nothing written where the link points")
+  debug_assert(read_file_bytes(target + "/old/keep.txt").is_ok(), "nothing removed where the link points")
+  let _ = remove_path_tree_strict(base, [])
+}
+
+test "a folder's zip: names in UTF-8, empty folders kept, too much refused and never cut short" {
+  let base = make_temp_dir("drv-zip-shape")
+  let data = base + "/data"
+  let root = base + "/root"
+  debug_assert(hc_mkdir_p(data.as_cstr()) == 0 && hc_mkdir_p((root + "/Report/空目录").as_cstr()) == 0 && hc_mkdir_p((root + "/Big").as_cstr()) == 0, "mkdir test dirs")
+  debug_assert(write_atomic_bytes(root + "/Report/会议.txt", "minutes".to_bytes()), "write 会议.txt")
+  let prot = protected_dirs_in_data(data, "")
+  // (the root as it really is: macOS's temporary files are under a link, /var to /private/var)
+  let root_real = path_realpath_opt(root).unwrap_or(root)
+  let files : Array[(String, Bytes)] = []
+  debug_assert(collect_zip_files_safe(root + "/Report", "Report", root_real, prot, files).is_ok(), "collect")
+  let names : Array[String] = []
+  for f in files { names.push(f.0) }
+  debug_assert(names == ["Report/", "Report/会议.txt", "Report/空目录/"], "folders as entries, the empty one kept: " + names.join(","))
+  let zip = build_zip_bytes(files)
+  debug_assert(zip[6].to_int() == 0 && zip[7].to_int() == 8, "local header says UTF-8 names (0x0800)")
+  // (a file one byte past what a zip may hold, sparse: refused as too big, never cut short)
+  let sz_p = ptr_alloc(8L)
+  debug_assert(hc_path_write_at((root + "/Big/huge.bin").as_cstr(), ZIP_MOST, "x".as_cstr(), 1, 1, sz_p) >= 0, "make a sparse file")
+  ptr_free(sz_p)
+  let big : Array[(String, Bytes)] = []
+  match collect_zip_files_safe(root + "/Big", "Big", root_real, prot, big) {
+    Err(e) => debug_assert(e.status == 413 && e.code == "too_large", "too big: " + e.code)
+    Ok(_) => debug_assert(false, "a file past the zip's bound must be refused")
+  }
+  let _ = remove_path_tree_strict(base, [])
+}
+
+test "a folder's names are read whole, a line break in one too" {
+  let base = make_temp_dir("drv-zip-nl")
+  let root = base + "/root"
+  debug_assert(hc_mkdir_p((root + "/Report").as_cstr()) == 0, "mkdir")
+  debug_assert(write_atomic_bytes(root + "/Report/a\nb.txt", "two lines in a name".to_bytes()), "write a name with a line break")
+  debug_assert(read_dir_names(root + "/Report").unwrap_or([]) == ["a\nb.txt"], "one name, as it is")
+  let files : Array[(String, Bytes)] = []
+  let root_real = path_realpath_opt(root).unwrap_or(root)
+  debug_assert(collect_zip_files_safe(root + "/Report", "Report", root_real, [], files).is_ok(), "zipped, not refused as missing")
+  debug_assert(files.length() == 2 && files[1].0 == "Report/a\nb.txt" && files[1].1.to_string() == "two lines in a name", "its bytes under its own name")
   let _ = remove_path_tree_strict(base, [])
 }

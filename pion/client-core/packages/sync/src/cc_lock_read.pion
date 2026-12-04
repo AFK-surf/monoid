@@ -428,6 +428,8 @@ fn ClientCore::lock_read_ask_k(
       }
     }
     self.keep_serves(ws, id, ready, serves.contains("rootout"), serves.contains("heads"))
+    // (one keeping pre-registered devices: this device pre-registered there where it may, `preRegBox`)
+    self.prereg_serves(ws, id, serves.contains("device-keys"))
     // (an explicit `head: null` or a head whole: never a missing or malformed one taken as either, `classifyLockHead`)
     let (head, head_j) = match classify_station_lock_reply(j) {
       StationLockReply::Empty => (None, base_codec::json_null())

@@ -22,14 +22,12 @@ fn json_err(status : Int, msg : String) -> host_http::Reply {
   }
 }
 
-// Mounts read-only local inventory routes on the loopback admin door.
-fn register_devices_connects(
+fn register_devices_routes(
   w : World,
   routes : host_http::Routes,
   data : String,
   devices : host_devices::DevicesService,
-  connects : host_connects::ConnectsHandle,
-  _local_admin : Bool,
+  plane : Option[host_mesh::PlaneInbox] = None,
 ) -> Unit {
   routes.get("/rigs", host_http::Route::Handle(fn(req : host_http::Request) -> host_http::Handler {
     let raw_q = if req.query.starts_with("?") { req.query.slice(1, req.query.length()) } else { req.query }
@@ -41,10 +39,41 @@ fn register_devices_connects(
     if ws == "" {
       return host_http::Handler::Respond(json_err(403, "workspace not enrolled"))
     }
-    match devices.get_rigs(ws) {
+    match host_sessions::build_member_rigs_list(plane, devices, ws) {
       Ok(body) => host_http::Handler::Respond(host_http::Reply::{ status: 200, body: body })
       Err(e) => host_http::Handler::Respond(json_err(500, e))
     }
+  }))
+
+  let dec_devices = devices.clone()
+  routes.add("POST", "/rigs/requests/decide", host_http::Route::Handle(fn(_req : host_http::Request) -> host_http::Handler {
+    host_http::Handler::Json(fn(body : json::JsonValue) -> host_http::Reply {
+      let op = parse_jval(body)
+      let req_id = match base_codec::json_get(op, "requestId") { Some(Str(s)) => s; _ => "" }
+      let ws = match base_codec::json_get(op, "workspace") { Some(Str(s)) if s != "" => s; _ => home_workspace_id(w, data) }
+      let allow = match base_codec::json_get(op, "allow") { Some(Bool(true)) => true; _ => false }
+      let viewer = match base_codec::json_get(op, "viewer") { Some(Str(s)) => s; _ => "" }
+      if req_id == "" || ws == "" || viewer == "" {
+        return json_err(400, "requestId, workspace, and viewer are required")
+      }
+      let fields : Array[(String, base_codec::Json)] = [
+        ("requestId", base_codec::json_str(req_id)),
+        ("workspace", base_codec::json_str(ws)),
+        ("approve", base_codec::json_bool(allow)),
+        ("viewer", base_codec::json_str(viewer)),
+      ]
+      if allow {
+        match base_codec::json_get(op, "signed") { Some(s) => fields.push(("signedGrant", s)); None => () }
+      }
+      match base_codec::json_get(op, "chain") {
+        Some(c) if !(c is Null) => fields.push(("chainJson", base_codec::json_str(base_codec::json_stringify(c))))
+        _ => ()
+      }
+      match dec_devices.decide_station_use_json(base_codec::json_stringify(base_codec::json_obj(fields)), viewer) {
+        Ok(r) => host_http::Reply::{ status: 200, body: "{\"request\":" + r + "}" }
+        Err(e) => json_err(422, e)
+      }
+    })
   }))
 
   routes.get("/admin-api/devices/phones", host_http::Route::Handle(fn(_req : host_http::Request) -> host_http::Handler {
@@ -54,6 +83,19 @@ fn register_devices_connects(
     }
     host_http::Handler::Respond(host_http::Reply::{ status: 200, body: devices.list_phones_for_workspace_json(ws) })
   }))
+}
+
+// Mounts read-only local inventory routes on the loopback admin door.
+fn register_devices_connects(
+  w : World,
+  routes : host_http::Routes,
+  data : String,
+  devices : host_devices::DevicesService,
+  connects : host_connects::ConnectsHandle,
+  _local_admin : Bool,
+  plane : Option[host_mesh::PlaneInbox] = None,
+) -> Unit {
+  register_devices_routes(w, routes, data, move devices, plane=plane)
 
   routes.get("/admin-api/connects", host_http::Route::Handle(fn(_req : host_http::Request) -> host_http::Handler {
     host_http::Handler::Respond(host_http::Reply::{ status: 200, body: connects.overviews_json() })
@@ -522,11 +564,6 @@ fn handle_member_duplex_open(
         return
       }
       let term_id = host_mesh::terminal_id_from_path(open.path).unwrap_or("new")
-      let offered = host_sessions::terminal_offered(w, data, app)
-      if term_id == "new" && !offered {
-        open.reply_error(w, 404, "no route: terminals are opened on stations updated on the test channel alone")
-        return
-      }
       let viewer_name = if open.viewer.name != "" { open.viewer.name } else { open.viewer.email }
       let term_viewer = host_connects::TerminalViewer::{
         name: viewer_name,
@@ -549,7 +586,7 @@ fn handle_member_duplex_open(
             resolve_session_chat_dir(chat_data, cid)
           }
           let _ = (move c_handle).serve_terminal_view(
-            w, app_fd, term_id, term_viewer, pty_cmd, cancel, 30000, offered=offered, initial_bytes=move initial, chat_dir=resolve_chat_dir,
+            w, app_fd, term_id, term_viewer, pty_cmd, cancel, 30000, offered=true, initial_bytes=move initial, chat_dir=resolve_chat_dir,
           )
           tcp_close(w, app_fd)
         })
@@ -654,18 +691,63 @@ fn run_rig_cloud_sync_watcher(
   let _ = devices.sync_rigs_from_cloud_json(data)
   let latch = host_mesh::RosterLatch::new()
   if !plane.watch_rosters_latch(latch) { return }
-  while !host_runtime::cancelled(stop) {
-    let mut need_sync = latch.wait_timeout(200L)
-    if host_runtime::cancelled(stop) { break }
-    let cur_cloud = read_optional_snapshot(w, cloud_path)
-    let cur_grants = read_optional_snapshot(w, grants_path)
-    if cur_cloud != last_cloud || cur_grants != last_grants {
-      last_cloud = cur_cloud
-      last_grants = cur_grants
-      need_sync = true
+  scope(w, fn(s : Scope) -> Unit {
+    let waiting_flag = AtomicInt::new(1)
+    let meet_in_flight = AtomicInt::new(0)
+    let meet_rerun = AtomicInt::new(0)
+    let fire_meet = fn() -> Unit {
+      if meet_in_flight.load() != 0 {
+        meet_rerun.store(1)
+        return
+      }
+      meet_in_flight.store(1)
+      let data_m = data
+      spawn(s, fn() -> Unit {
+        while !host_runtime::cancelled(stop) {
+          meet_rerun.store(0)
+          let still = meet_waiting_rigs_from_cloud(w, data_m, plane)
+          waiting_flag.store(if still { 1 } else { 0 })
+          if meet_rerun.load() == 0 { break }
+        }
+        meet_in_flight.store(0)
+      })
     }
-    if need_sync {
-      let _ = devices.sync_rigs_from_cloud_json(data)
+    let fire_sync = fn() -> Unit {
+      waiting_flag.store(1)
+      let dev_h = devices.clone()
+      let data_h = data
+      spawn(s, fn() -> Unit {
+        announce_rig_hello_from_cloud(w, data_h, move dev_h, plane)
+      })
+      fire_meet()
     }
-  }
+    fire_sync()
+    let mut ticks = 0
+    let mut backoff_ticks = 5
+    while !host_runtime::cancelled(stop) {
+      let mut need_sync = latch.wait_timeout(200L)
+      if host_runtime::cancelled(stop) { break }
+      let cur_cloud = read_optional_snapshot(w, cloud_path)
+      let cur_grants = read_optional_snapshot(w, grants_path)
+      if cur_cloud != last_cloud || cur_grants != last_grants {
+        last_cloud = cur_cloud
+        last_grants = cur_grants
+        need_sync = true
+      }
+      if need_sync {
+        ticks = 0
+        backoff_ticks = 5
+        let _ = devices.sync_rigs_from_cloud_json(data)
+        fire_sync()
+      } else if waiting_flag.load() != 0 && meet_in_flight.load() == 0 {
+        ticks = ticks + 1
+        if ticks >= backoff_ticks {
+          ticks = 0
+          let next_bt = backoff_ticks * 2
+          backoff_ticks = if next_bt > 150 { 150 } else { next_bt }
+          fire_meet()
+        }
+      }
+    }
+  })
 }

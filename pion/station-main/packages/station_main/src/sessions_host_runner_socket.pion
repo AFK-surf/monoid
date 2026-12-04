@@ -302,7 +302,7 @@ fn WholeSessionsHostBridge::attach_hosted_runner_socket(
                       }
                     } else {
                       if runtime_kind is station_drivers::RuntimeKind::Hermes {
-                        match check_hermes_agent_version(init_res) {
+                        match station_drivers::hermes_version_ok(init_res) {
                           Ok(_) => ()
                           Err(vmsg) => {
                             fail_handshake(vmsg, true)
@@ -642,7 +642,7 @@ fn WholeSessionsHostBridge::attach_hosted_runner_socket(
                   acp_ctx_size = u_size
                 }
                 if runtime_kind is station_drivers::RuntimeKind::Devin {
-                  let counts = extract_devin_usage_counts(upd)
+                  let counts = station_drivers::devin_call_counts(upd)
                   let said = base_codec::json_stringify(counts)
                   if said != devin_usage_last {
                     if devin_usage_run.length() == 0 {

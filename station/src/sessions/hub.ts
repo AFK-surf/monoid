@@ -249,7 +249,7 @@ export type HubOptions = {
   siteInstructions?: string;
   /// Whether moving to another station is on here (every station's; a test's may say not); on where none is said.
   moveOn?: () => boolean;
-  /// Whether workspace project classification (`FEATURES.projects`) is on here; off by default in tests unless enabled.
+  /// Whether workspace project classification is on here (on on every station since 2026-12-04; tests may override to false).
   projectsOn?: () => boolean;
   /// Home workspace id from `cloud.home()` (falls back to `workspaces()[0]`).
   homeWorkspace?: () => string | null;
@@ -561,6 +561,7 @@ export class Hub {
 
   private taskMemoryReader: ((key: string) => CommaMemory | null) | null = null;
   private extraInstructionsReader: ((key: string) => string) | null = null;
+  private hostIsolatedReader: ((key: string) => boolean) | null = null;
 
   /// Installs the persistent Comma task-memory lookup (`comma/module.ts`), surviving socket reconnects.
   setTaskMemory(reader: ((key: string) => CommaMemory | null) | null): void {
@@ -570,6 +571,11 @@ export class Hub {
   /// Installs a per-session extra-instructions lookup (e.g. CMFT v2 `system_instructions`).
   setExtraInstructions(reader: ((key: string) => string) | null): void {
     this.extraInstructionsReader = reader;
+  }
+
+  /// Installs the lookup of which sessions are host-isolated (CMFT `mcp_only`, actor.ts `SessionDeps.hostIsolated`).
+  setHostIsolated(reader: ((key: string) => boolean) | null): void {
+    this.hostIsolatedReader = reader;
   }
 
   /// Signals a live actor that its session configuration or instructions changed (`restart`: reopen process cleanly).
@@ -921,7 +927,7 @@ export class Hub {
 
   /// Whether workspace project classification is enabled on this station.
   projectsOn(): boolean {
-    return this.options.projectsOn?.() ?? false;
+    return this.options.projectsOn?.() ?? true;
   }
 
   /// Whether this station is a rig-only node in workspace `ws`.
@@ -3000,7 +3006,7 @@ export class Hub {
       createdAt: now,
       lastActiveAt: now,
       ws: connect.workspace ?? null,
-      toldNotes: latestNote({ projectsOn: this.deps.projectsOn?.() ?? false }),
+      toldNotes: latestNote({ projectsOn: this.deps.projectsOn?.() ?? true }),
     });
     log.info("hub", "session created", { session: key, connect: connect.id, scope, runtime, model: model ?? "", profile: profile.id });
     const pool = boundFits.length > 0 ? boundFits : fits;
@@ -3453,6 +3459,7 @@ export class Hub {
       reposDir: () => this.reposDir(),
       siteInstructions: () => this.options.siteInstructions ?? "",
       extraInstructions: (key) => this.extraInstructionsReader?.(key) ?? "",
+      hostIsolated: (key) => this.hostIsolatedReader?.(key) ?? false,
       channelPromptText: (key, msgId) => {
         if (!key.startsWith("channel:") || msgId === "") return null;
         try {

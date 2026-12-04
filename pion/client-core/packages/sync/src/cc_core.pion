@@ -112,6 +112,12 @@ pub struct ClientCore {
   use_counts : UseCounts
   /// The books a reader asked of lately (`reader.*`), the account's.
   reader_books : ReaderBooks
+  /// How many rows of each chat list go out (`chats.window`), by the list, and its turns of being let go of
+  /// (`cc_chats_window.pion`): the account's.
+  chats_windows : ChatsWindows
+  /// The Slack, Feishu, Comma and group threads what is sent to a chat from here is copied to (`chat.cc`), by
+  /// `<station> <thread> <to>` in the order ticked (`views.ts` `#cc`): the account's.
+  chat_cc : Array[String]
   /// A profile's models being saved, shown over its overview, and their writes (`profile.put`'s models), the account's.
   profile_models : ProfileModels
   // the transcripts read as shown, the sessions' live views, details and lists (cc_transcript.pion): the account's
@@ -156,7 +162,7 @@ pub struct ClientCore {
   mut on_workspace_dropped : Option[(String, Array[String]) -> Unit]
   mut on_accounts_persisted : Option[(base_codec::Json) -> Result[Unit, String]]
   mut on_session_invalidated : Option[(String) -> Unit]
-  mut cloud_op_exec : Option[(String, String, String, Option[base_codec::Json], () -> Bool, (Result[base_codec::Json, protocol::CoreError]) -> Unit) -> Unit]
+  mut cloud_op_exec : Option[(String, String, String, Option[base_codec::Json], Bool, () -> Bool, (Result[base_codec::Json, protocol::CoreError]) -> Unit) -> Unit]
   pub lock_pending : views::LockPendingQueue
   lock_writes : LockWrites
   pub auth_store : views::AccountStore
@@ -300,6 +306,9 @@ pub fn ClientCore::new(
 ) -> ClientCore {
   let frame_outbox : outbox::FrameOutbox[CoreEvent] = outbox::FrameOutbox::new(on_frame_wake)
   let md_store = store::MdStore::new(db, station)
+  // (the first station's transport says this core's build as every one attached after it does: `station_build.pion`)
+  let build_said = BuildSaid::new()
+  let transport = transport.with_build(build_said)
   let events = StationEvents::new(workspace, station, db, frame_outbox, transport)
   let local_outbox = LocalOutbox::new(station, db, frame_outbox, transport)
   let sync = SyncScheduler::new(workspace, station, events, transport)
@@ -353,6 +362,8 @@ pub fn ClientCore::new(
     client_reports: ClientReports::new(rt.now()),
     use_counts: UseCounts::new(),
     reader_books: ReaderBooks::new(),
+    chats_windows: ChatsWindows::new(),
+    chat_cc: [],
     profile_models: ProfileModels::new(),
     transcripts: TranscriptState::new(),
     jobs_kept: JobsKeptState::new(),
@@ -439,7 +450,7 @@ pub fn ClientCore::new(
     device_app: "desktop",
     device_locale: "",
     device_build: "",
-    build_said: BuildSaid::new(),
+    build_said: build_said,
     device_phone: false,
     utc_offset_min: 0,
     db_account_sub: None,
@@ -490,6 +501,10 @@ pub fn ClientCore::new(
   router.set_topic_evaluator(fn(id : Int64, topic : protocol::Topic) -> Option[protocol::CoreEvent] {
     core.evaluate_view_topic(id, topic)
   })
+  // (what a subscription's value went under, so a `from` held under another is not taken: `store.ts` `#firstFrom`)
+  router.set_gen_of(fn(topic : protocol::Topic) -> (Int64, Int64) {
+    (auth.auth_gen_of(topic).to_int64(), auth.vault_gen_of(topic).to_int64())
+  })
   auth.set_station_ws_resolver(fn(st : String) -> String {
     core.membership.station_workspace(st, fallback_ws=core.workspace)
   })
@@ -525,6 +540,7 @@ pub fn ClientCore::new(
   core.local_outbox.station_down = fn(st : String) -> Bool { core.station_down(st) }
   core.local_outbox.on_uploads_sent = fn(ids : Array[String]) -> Unit { core.composer_release(ids) }
   core.wire_station_hooks(station, events, sync)
+  core.arm_jobs_prune()
   core.restore_lock_state()
   core.restore_notify_state()
   core
@@ -550,4 +566,16 @@ fn core_offline_transport() -> StationTransport {
       k(effect::Exit::Failed(effect::EffectError::Custom("offline")))
     },
   }
+}
+
+/// `body(i, again)` run from `i`, `again(j)` running it from `j`: a loop of calls handed its next step, never a closure
+/// kept in a cell it reads itself back from (`next[0] = fn(i) { … (next[0])(i + 1) }`), which would keep it and all it
+/// captured for good (no cycle collector).
+fn loop_int(body : (Int, (Int) -> Unit) -> Unit, i : Int) -> Unit {
+  body(i, fn(j : Int) -> Unit { loop_int(body, j) })
+}
+
+/// `body(again)` run, `again()` running it once more; as `loop_int`.
+fn loop_unit(body : (() -> Unit) -> Unit) -> Unit {
+  body(fn() -> Unit { loop_unit(body) })
 }

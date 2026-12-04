@@ -16,6 +16,10 @@ struct RunnerInput {
   credential : String
   profile_home : String
   model : String
+  // The chat's thinking level, "" for the runtime's own.
+  effort : String
+  // The station's instructions, for a runtime given them with each prompt (Hermes Agent: acp_runtimes.pion).
+  instructions : String
   data : String
   key : String
   turn : String
@@ -73,7 +77,7 @@ fn run_child(w : World, spec : station_drivers::DriverLaunchSpec, prompt : Strin
           }
         }
       })
-      let result = if ready.recv() == Some(true) { match spec.runtime { Agy => acp_turn(w,child,spec,prompt,input,stop); _ => direct_claude(w,child,prompt,input,env) } } else { Err("cannot watch agent cancellation") }
+      let result = if ready.recv() == Some(true) { match spec.runtime { Agy | Devin | Hermes | Kiro | Grok => acp_turn(w,child,spec,prompt,input,stop); _ => direct_claude(w,child,prompt,input,env) } } else { Err("cannot watch agent cancellation") }
       let _ = outcome.send(result)
       host_runtime::cancel(finished)
     })
@@ -112,12 +116,6 @@ fn stream_turn(w : World, prompt : String, input : RunnerInput, credential : Act
   if !input.report(Request::Written(input.key,input.turn)) { return Err("station stopped") }
   let parts = pieces::Pieces::new()
   let live = parse_claude::Live::new()
-  let max_nudges = match disk_json(w,input.data+"/config.json") {
-    Ok(cfg) => match prop(cfg,"maxNudges") { Num(n,_) if n>=0.0 && n<=100.0 => n.to_int(); _ => 2 }
-    _ => 2
-  }
-  let mut nudges = 0
-  let mut first_answer = ""
   let mut refused = false
   let mut limited = false
   while true {
@@ -179,22 +177,11 @@ fn stream_turn(w : World, prompt : String, input : RunnerInput, credential : Act
           }
           if kind == "result" {
             if refused { return Err("Failed to authenticate") }
-            match prop(frame,"is_error") { Bool(true) => return Err(parse_claude::classify_result(field(frame,"result"))); _ => () }
-            if field(frame,"subtype") != "success" { return Err("agent reported an unsuccessful turn") }
-            if !input.compact {
-              if first_answer == "" { first_answer = field(frame,"result") }
-              let done : Channel[Bool] = Channel::new(1)
-              if !input.report(Request::Declared(input.key,input.turn,done)) { return Err("station stopped") }
-              if done.recv() == Some(false) {
-                if nudges < max_nudges {
-                  nudges = nudges+1
-                  write(user_line("End the turn with chat_state or chat_post and a state."))?
-                  continue
-                }
-                // (what it said, forwarded as Node forwards it: a token it was handed and says is its own words)
-                if first_answer.trim() != "" { let _ = input.report(Request::Fallback(input.key,input.turn,first_answer)) }
-              }
-            }
+            // (an error says what failed it, kept as the turn's detail; any other result ends the turn done, as
+            // parse_claude's `result` frame does: the subtype is not looked at)
+            match prop(frame,"is_error") { Bool(true) => return Err(result_failure(frame)); _ => () }
+            // (what it said, kept by the sessions actor in case the turn and its nudges end without a state: nudge.pion)
+            if !input.compact && field(frame,"result").trim() != "" { let _ = input.report(Request::Answer(input.key,input.turn,field(frame,"result"))) }
             return Ok(())
           }
         }
@@ -209,4 +196,14 @@ fn stream_turn(w : World, prompt : String, input : RunnerInput, credential : Act
     }
   }
   Err("agent stopped")
+}
+
+// What an error result says (parse_claude frames.pion): its text, else its errors, else its subtype, at most 1000
+// characters; `model_unsupported` alone stays a word, which moves the chat to another account.
+fn result_failure(frame : base_codec::Json) -> String {
+  let errors : Array[String] = []
+  match prop(frame,"errors") { Arr(xs) => { for x in xs { match x { Str(e) if e.trim() != "" => errors.push(e); _ => () } } }; _ => () }
+  let said = if field(frame,"result").trim() != "" { field(frame,"result") } else if errors.length() > 0 { errors.join("\n") } else { field(frame,"subtype") }
+  if parse_claude::classify_result(said) == "model_unsupported" { return "model_unsupported" }
+  head_chars(said,1000)
 }

@@ -30,6 +30,7 @@ pub struct DevicesStore {
   pub db : sqlite_ffi::Db
   pub home_workspace : String
   pub mut station_id : String
+  pub mut rig_host_bridge : Option[Channel[RigHostOp]]
 }
 
 fn sql_err(e : sqlite_ffi::SqliteError) -> String {
@@ -97,7 +98,7 @@ pub fn DevicesStore::open(path : String, home_workspace : String, station_id : S
     Ok(d) => d
     Err(e) => return Err(sql_err(e))
   }
-  let store = DevicesStore::{ db: db, home_workspace: home_workspace, station_id: station_id }
+  let store = DevicesStore::{ db: db, home_workspace: home_workspace, station_id: station_id, rig_host_bridge: None }
   match store.init_schema() {
     Ok(_) => Ok(store)
     Err(e) => {

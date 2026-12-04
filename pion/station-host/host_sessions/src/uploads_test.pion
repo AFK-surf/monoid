@@ -1,3 +1,5 @@
+import "base_codec"
+import "crypto"
 import "station_sys"
 import "station_jobs"
 
@@ -59,4 +61,129 @@ test "a file named through a link to its chat's uploads is taken where it really
   debug_assert(rel_in(root + "/outside/secret.txt", up, real).is_none(), "a file out of them")
   debug_assert(rel_in("relative/uploads/f.txt", up, real).is_none() && rel_in(root + "/named/uploads/", up, real).is_none(), "not a file's plain path")
   let _ = (station_jobs::sys_fs().remove_dir_all)(made)
+}
+
+fn read_text_strict(path : String) -> String {
+  match station_sys::read_file_strict(path) { Ok(b) => b.to_string(); Err(_) => panic("failed to read " + path) }
+}
+
+test "upload parts: validation rejects traversal, bad id/size/offset/sha256, and oversize 413" {
+  let data = scratch("upload-parts-validate")
+  let book = UploadPartsBook::new()
+  let now = 1796374800000L
+  for bad_id in ["", "short7", "../escape1", "a/b1234567", "a\\b1234567", "bad.dot.123", times("a", 65)] {
+    let r = book.save_part(data, UploadPartAsk::{ id: bad_id, name: "a.bin", size: 10L, offset: 0L, sha256: None }, "0123456789", now)
+    debug_assert(r.status == 400, "must reject id: " + bad_id)
+  }
+  // Invalid size/offset -> 400
+  debug_assert(book.save_part(data, UploadPartAsk::{ id: "valid_id_01", name: "a.bin", size: -1L, offset: 0L, sha256: None }, "", now).status == 400, "neg size")
+  debug_assert(book.save_part(data, UploadPartAsk::{ id: "valid_id_01", name: "a.bin", size: 10L, offset: -1L, sha256: None }, "", now).status == 400, "neg offset")
+  debug_assert(book.save_part(data, UploadPartAsk::{ id: "valid_id_01", name: "a.bin", size: 10L, offset: 11L, sha256: None }, "", now).status == 400, "offset > size")
+  // Size > MAX_PARTS_UPLOAD (1 GiB) -> 413
+  debug_assert(book.save_part(data, UploadPartAsk::{ id: "valid_id_02", name: "a.bin", size: MAX_PARTS_UPLOAD + 1L, offset: 0L, sha256: None }, "", now).status == 413, "size > 1 GiB")
+  // offset + body.length > size -> 413
+  debug_assert(book.save_part(data, UploadPartAsk::{ id: "valid_id_03", name: "a.bin", size: 5L, offset: 3L, sha256: None }, "123", now).status == 413, "part past size")
+  // Invalid sha256 -> 400
+  debug_assert(book.save_part(data, UploadPartAsk::{ id: "valid_id_04", name: "a.bin", size: 5L, offset: 0L, sha256: Some("not-hex") }, "", now).status == 400, "bad sha256")
+  debug_assert(book.save_part(data, UploadPartAsk::{ id: "valid_id_04", name: "a.bin", size: 5L, offset: 0L, sha256: Some(times("A", 64)) }, "", now).status == 400, "uppercase sha256")
+  // Symlink at .part-<id> is rejected via O_NOFOLLOW without following
+  debug_assert(station_sys::mkdir_p(data + "/uploads"), "mkdir uploads")
+  debug_assert(station_sys::write_file_atomic(data + "/target.txt", "keep".to_bytes()), "target")
+  debug_assert(station_sys::symlink(data + "/target.txt", data + "/uploads/.part-sym_part_01"), "symlink part")
+  debug_assert(book.save_part(data, UploadPartAsk::{ id: "sym_part_01", name: "a.bin", size: 4L, offset: 0L, sha256: None }, "xxxx", now).status == 400, "symlink .part refused")
+  debug_assert(read_text_strict(data + "/target.txt") == "keep", "symlink target untouched")
+  let _ = (station_jobs::sys_fs().remove_dir_all)(data)
+}
+
+test "upload parts: segmented assembly, overlap/duplicate retry idempotency, out-of-order gap, and sha256 dedup" {
+  let data = scratch("upload-parts-flow")
+  let book = UploadPartsBook::new()
+  let now = 1796374800000L
+  let id = "upload_flow_01"
+  let payload = "0123456789abcdefghij"
+  let total = payload.length().to_int64()
+
+  // Out-of-order part (offset > have) returns { have: 0 } without writing.
+  let gap = book.save_part(data, UploadPartAsk::{ id: id, name: "doc.bin", size: total, offset: 10L, sha256: None }, "abcdefghij", now)
+  debug_assert(gap.status == 200 && gap.body == "{\"have\":0}", "gap does not write: " + gap.body)
+
+  // Part 1: [0..8)
+  let r1 = book.save_part(data, UploadPartAsk::{ id: id, name: "doc.bin", size: total, offset: 0L, sha256: None }, "01234567", now)
+  debug_assert(r1.status == 200 && r1.body == "{\"have\":8}", "part 1 have=8")
+
+  // Duplicate retry of Part 1: idempotent, still have=8
+  let r1_dup = book.save_part(data, UploadPartAsk::{ id: id, name: "doc.bin", size: total, offset: 0L, sha256: None }, "01234567", now)
+  debug_assert(r1_dup.status == 200 && r1_dup.body == "{\"have\":8}", "dup part 1 have=8")
+
+  // Overlapping retry: [4..14) -> appends only [8..14), have=14
+  let r2 = book.save_part(data, UploadPartAsk::{ id: id, name: "doc.bin", size: total, offset: 4L, sha256: None }, "456789abcd", now)
+  debug_assert(r2.status == 200 && r2.body == "{\"have\":14}", "overlap have=14: " + r2.body)
+
+  // Final part: [14..20) -> publishes atomically, removes .part-<id>, returns { have, file }
+  let r3 = book.save_part(data, UploadPartAsk::{ id: id, name: "doc.bin", size: total, offset: 14L, sha256: None }, "efghij", now)
+  debug_assert(r3.status == 200, "final 200: " + r3.body)
+  let j3 = match base_codec::json_parse(r3.body) { Ok(v) => v; Err(_) => panic("bad json") }
+  let f3 = match base_codec::json_get(j3, "file") { Some(v) => v; None => panic("missing file") }
+  let path3 = match base_codec::json_get(f3, "path") { Some(Str(p)) => p; _ => panic("missing path") }
+  debug_assert(station_sys::lstat_raw(data + "/uploads/.part-" + id).is_none(), ".part cleaned up")
+  debug_assert(read_text_strict(path3) == payload, "assembled bytes identical")
+
+  // Retry after completion returns the same assembled file immediately.
+  let r3_again = book.save_part(data, UploadPartAsk::{ id: id, name: "doc.bin", size: total, offset: 14L, sha256: None }, "efghij", now + 1000L)
+  debug_assert(r3_again.status == 200 && r3_again.body == r3.body, "post-complete retry returns same file")
+
+  // SHA-256 dedup probe (offset=0, empty body) reuses kept upload via clone_file.
+  let digest = crypto::sha256_hex(payload.to_bytes())
+  let r_dedup = book.save_part(data, UploadPartAsk::{ id: "upload_dedup_02", name: "copy.bin", size: total, offset: 0L, sha256: Some(digest) }, "", now + 2000L)
+  debug_assert(r_dedup.status == 200, "dedup 200: " + r_dedup.body)
+  let jd = match base_codec::json_parse(r_dedup.body) { Ok(v) => v; Err(_) => panic("bad dedup json") }
+  let fd = match base_codec::json_get(jd, "file") { Some(v) => v; None => panic("dedup must return file") }
+  let path_d = match base_codec::json_get(fd, "path") { Some(Str(p)) => p; _ => panic("missing dedup path") }
+  debug_assert(path_d != path3, "dedup makes its own copy")
+  debug_assert(read_text_strict(path_d) == payload, "dedup copy identical")
+
+  let _ = (station_jobs::sys_fs().remove_dir_all)(data)
+}
+
+test "upload parts: per-id lock refcounting and multi-id isolation leave zero leaked locks" {
+  let data = scratch("upload-parts-locks")
+  let book = UploadPartsBook::new()
+  let now = 1796374800000L
+  let id_a = "lock_test_id_aa"
+  let id_b = "lock_test_id_bb"
+
+  // Acquire twice for same id -> refcount=2, same slot; release twice -> map empty.
+  let m1 = book.acquire_id_lock(id_a)
+  let m2 = book.acquire_id_lock(id_a)
+  let _ = m1.lock()
+  m1.unlock()
+  let _ = m2.lock()
+  m2.unlock()
+  book.release_id_lock(id_a)
+  let locks_mid = book.locks.lock()
+  let still_held = locks_mid.contains(id_a)
+  book.locks.unlock()
+  debug_assert(still_held, "lock stays while second waiter holds ref")
+  book.release_id_lock(id_a)
+  let locks_after = book.locks.lock()
+  let count_after = locks_after.length()
+  book.locks.unlock()
+  debug_assert(count_after == 0, "lock map empty after final release")
+
+  // Interleaved uploads for two distinct ids do not interfere and leave zero locks behind.
+  debug_assert(book.save_part(data, UploadPartAsk::{ id: id_a, name: "a.bin", size: 8L, offset: 0L, sha256: None }, "aaaa", now).body == "{\"have\":4}", "a part 1")
+  debug_assert(book.save_part(data, UploadPartAsk::{ id: id_b, name: "b.bin", size: 6L, offset: 0L, sha256: None }, "bbb", now).body == "{\"have\":3}", "b part 1")
+  let ra = book.save_part(data, UploadPartAsk::{ id: id_a, name: "a.bin", size: 8L, offset: 4L, sha256: None }, "AAAA", now)
+  let rb = book.save_part(data, UploadPartAsk::{ id: id_b, name: "b.bin", size: 6L, offset: 3L, sha256: None }, "BBB", now)
+  debug_assert(ra.status == 200 && rb.status == 200, "both completed")
+  let ja = match base_codec::json_parse(ra.body) { Ok(v) => v; Err(_) => panic("ja") }
+  let jb = match base_codec::json_parse(rb.body) { Ok(v) => v; Err(_) => panic("jb") }
+  let pa = match base_codec::json_get(base_codec::json_get(ja, "file").unwrap_or(base_codec::json_null()), "path") { Some(Str(p)) => p; _ => panic("pa") }
+  let pb = match base_codec::json_get(base_codec::json_get(jb, "file").unwrap_or(base_codec::json_null()), "path") { Some(Str(p)) => p; _ => panic("pb") }
+  debug_assert(read_text_strict(pa) == "aaaaAAAA" && read_text_strict(pb) == "bbbBBB", "isolated contents")
+  let locks_end = book.locks.lock()
+  let end_len = locks_end.length()
+  book.locks.unlock()
+  debug_assert(end_len == 0, "no leaked locks after save_part")
+  let _ = (station_jobs::sys_fs().remove_dir_all)(data)
 }

@@ -370,7 +370,10 @@ fn ClientCore::pair_serve_over(self : ClientCore, s : PairServe) -> Unit {
     return
   }
   s.phase = 3
-  match s.asking {
+  // (let go of here: its `on_end` and `on_away` hold this serve, which would keep both for good)
+  let asking = s.asking
+  s.asking = None
+  match asking {
     Some(a) => self.pair_forget_asking(a.uid)
     None => ()
   }

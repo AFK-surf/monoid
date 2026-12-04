@@ -224,7 +224,7 @@ fn Plane::join_ask(self : Plane, j : Joining) -> Unit {
       Ok(Some(ce)) => { for f in ce.race_fields(j.prep.url) { fields.push(f) } }
       Ok(None) => ()
       Err(why) => {
-        match self.members.doors.get(j.conn) { Some(door) => self.member_reply(door, j.stream, 409, "application/json", json_error(409, why).1); None => () }
+        self.member_reply_stream(j.conn, j.stream, 409, "application/json", json_error(409, why).1)
         return
       }
     }
@@ -239,10 +239,10 @@ fn Plane::join_ask(self : Plane, j : Joining) -> Unit {
 fn Plane::join_completed(self : Plane, d : host_shim::ShellDone, secs : Int64) -> Bool {
   let j = match self.members.joins.get(d.id) { Some(j) => j; None => return false }
   let _ = self.members.joins.remove(d.id)
-  let door = match self.members.doors.get(j.conn) { Some(x) => x; None => return true }
+  // (its asker gone meanwhile: the join is done all the same, and kept for its retry under the same key)
   let (status, text) = match station_http::decode_fetch_done(d) {
     Ok(r) => (r.status, r.body.to_string())
-    Err(e) => { self.member_reply(door, j.stream, 409, "application/json", json_error(409, j.prep.plane.name + " could not be reached: " + e.message).1); return true }
+    Err(e) => { self.member_reply_stream(j.conn, j.stream, 409, "application/json", json_error(409, j.prep.plane.name + " could not be reached: " + e.message).1); return true }
   }
   if status == 401 && j.at + 1 < j.prep.bodies.length() && text.contains("invalid_signature") {
     j.at += 1
@@ -259,6 +259,6 @@ fn Plane::join_completed(self : Plane, d : host_shim::ShellDone, secs : Int64) -
       (200, base_codec::json_stringify(base_codec::json_obj(fields)))
     }
   }
-  self.member_reply(door, j.stream, code, "application/json", answer)
+  self.member_reply_stream(j.conn, j.stream, code, "application/json", answer)
   true
 }

@@ -724,7 +724,7 @@ export async function formatWorkspaceProjectsDelta(
   toldMap: Map<string, ProjectsToldState>,
 ): Promise<{ text: string; markTold: () => void } | null> {
   if (!hub.projectsOn()) return null;
-  const ws = hub.wsOf(key);
+  const ws = hub.store.sessionWs(key) ?? hub.workspaces()[0] ?? null;
   const home = hub.homeWorkspace();
   const wsKey = ws ?? home ?? "";
   const now = hub.store.now();

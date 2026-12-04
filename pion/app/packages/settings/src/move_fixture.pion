@@ -2,11 +2,11 @@
 // source: move_fixture.mbt
 // target: native
 // mbt2pion_commit: fec22e3e48e3077962e8613abb1db89de37c5acf
-// toolchain_lock: 99a367a2427a2007d9b02042fd01f0f4bc8a9658f3e4fcee4c2f20858ca8befa
-// source_commit: ea2f6be96149cfe5ddb109105dde9063c74d3e8e
+// toolchain_lock: 11b5cc63a05cfa8598f433beca8668d9be9e8e18b845811568c30c40ee447060
+// source_commit: f76cc3ed7f9c65321b85d57be777a3cfddb9205f
 // api_map_sha256: 5353ca3b09bc2d76765310b5aa04e253d1d8a1c44dfc9e7dcc0cf6f2b2b5599c
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
-// abi-sha256: 6cf45e272afc00390b58f46fc201318f04d1d11526bb640bd95d23e7d1893104
+// abi-sha256: 6d3036ca3a01b4e5c3f3b3b3fb86c07bd26d1d16de6ae5653dd0c28991ab9ab8
 
 import "mbt_compat"
 
@@ -39,6 +39,7 @@ struct MoveFixture {
 /// As a run starts.
 fn move_fixture_reset() -> Unit {
   fx_station_beta.v = true
+  fx_station_terminals.v = true
   fx_move.offered = false
   fx_move.stage = ""
   fx_move.targets = true
@@ -46,7 +47,7 @@ fn move_fixture_reset() -> Unit {
   fx_move.refused = Option::None
   fx_move.stopping = false
   fixture_move_asked.clear()
-  move_chosen.clear(loc="src/sfapp/settings/move_fixture.mbt:45:3-45:22@stillfail")
+  move_chosen.clear(loc="src/sfapp/settings/move_fixture.mbt:46:3-46:22@stillfail")
 }
 
 ///|
@@ -106,6 +107,12 @@ fn fx_move_offer() -> mbt_compat::MbtJson {
 // moved to 00_init_order.pion: fx_station_beta
 
 ///|
+/// Whether Willow advertises `terminal` in its overview's `features` (every station does since 2026-12-04; tests set
+/// false to simulate an older stable station from before graduation).
+// kept across runs: true as a run begins (move_fixture_reset)
+// moved to 00_init_order.pion: fx_station_terminals
+
+///|
 /// A test's switch: Willow updated on the test channel (`beta`) or the stable one, whatever the app's own channel.
 pub fn fixture_station_channel(beta : Bool) -> Unit {
   fx_station_beta.v = beta
@@ -113,11 +120,17 @@ pub fn fixture_station_channel(beta : Bool) -> Unit {
 }
 
 ///|
-/// Its overview's `features` (station/src/features.ts): on the test channel its terminals; and moving, graduated, said
-/// for apps from before wherever it offers it (`GRADUATED_SAID`).
+/// A test's switch: whether Willow advertises `terminal` (false simulates an older stable station from before graduation).
+pub fn fixture_station_terminals(offered : Bool) -> Unit {
+  fx_station_terminals.v = offered
+  fx_changed()
+}
+
+///|
+/// Its overview's `features` (station/src/features.ts): terminals and moving, both graduated (`GRADUATED_SAID`).
 fn fx_station_features() -> mbt_compat::MbtJson {
   let out : Array[mbt_compat::MbtJson] = []
-  if fx_station_beta.v {
+  if fx_station_terminals.v {
     out.push(mbt_compat::MbtJson::String("terminal"))
   }
   if fx_move.offered {

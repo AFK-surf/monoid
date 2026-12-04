@@ -739,7 +739,7 @@ test "2B-2.4: Real MeshStationTransport admission (initial, exchange_k, reconnec
     DA_WS1,
     peer_id,
     ["https://relay.still.fail/"],
-    fn(_dev : String, _fresh : Bool, ck : (effect::Exit[String]) -> Unit) -> Unit {
+    fn(_dev : String, _fresh : Bool, _claim : EndpointClaim, ck : (effect::Exit[String]) -> Unit) -> Unit {
       cred_fetch_attempts += 1
       if fail_cred_attempts > 0 {
         fail_cred_attempts -= 1
@@ -1651,7 +1651,7 @@ fn make_r4_mesh_harness(reject_lock_initially : Bool) -> R4MeshHarness {
     DA_WS1,
     peer_id,
     ["https://relay.still.fail/"],
-    fn(_dev : String, _fresh : Bool, ck : (effect::Exit[String]) -> Unit) -> Unit {
+    fn(_dev : String, _fresh : Bool, _claim : EndpointClaim, ck : (effect::Exit[String]) -> Unit) -> Unit {
       ck(effect::Exit::Succeeded("cred-ep-" + core.membership.cred_epoch_of(DA_WS1).to_string()))
     },
     on_admission=Some(fn(adm : MeshAdmission) -> Unit {

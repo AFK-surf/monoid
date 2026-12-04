@@ -10,7 +10,7 @@
   「PR 上也跑改到文件的帧率检查」, after four pull requests' own changed tests went red at a rate on main). Red on main
   holds no one back and is mended forward by whoever brought it, never rolled back: the run's
   `rates-said` says what merged since the last run that went through, the likeliest first (`scripts/rates-said.sh`).
-- Push-triggered workflows use `branches: ["**"]` (or an explicit branch list) so force-pushing the `deployed/beta` tag never re-runs CI. `workflows/cache-prune.yml` runs on its 15-minute schedule and manual dispatch (no `workflow_run` fan-out).
+- Push-triggered workflows use `branches: ["**"]` (or an explicit branch list) so force-pushing the `deployed/beta` tag never re-runs CI. `workflows/cache-prune.yml` runs on its 15-minute schedule and manual dispatch (no `workflow_run` fan-out). To stay under `GITHUB_TOKEN`'s 1,000 req/hr REST limit, CI lookups prefer git or the separate GraphQL quota over REST, REST wait loops poll at a deadline-clamped 15 s cadence and skip `/artifacts` while queued, and rolling check caches save only when their contents change.
 - Every job says `timeout-minutes`, 5 at most, except the limits listed in `scripts/ci-timeouts.py`'s `LONGER`.
   Those allow 10 minutes, except `prebuild.yml`'s `build` job, which allows 15. Cold Windows shell builds take around
   540 seconds and can exceed 10 minutes with setup and packaging. Pion workflows (`pion-station.yml`,
@@ -94,7 +94,9 @@
 - Every beta ships the pure-Pion UI (`STILLFAIL_UI=pion`): `pipeline.yml`'s `WEB_UI` (`mbui-web` uses sparse checkout, `actions/node`, and `apps/mbui/scripts/assets`'s Node fallback without MoonBit/pnpm; `mbui-kit` builds `kit-web.sh` in parallel for `monoid-kit`), `DESKTOP_UI` (`desktop-build`
   links it in its bundling step and runs none of mbui's MoonBit prebuild), `WIN_UI` (`desktop-win`, `desktop-win-arm64`:
   no MoonBit installed — `win.sh variant()` reads `mbui.json` via Node — no mbui units or build saved, `setup-bare.exe` cached by exact source hash and shared with `preview.yml`'s `windows`/`windows-arm64`, the posthog core.hbc still saved, which `stable.yml` restores) and `android`, `mbui-testflight.yml`'s
-  `ui` and `preview.yml`'s `LINUX_UI`, each one line back to `mbui`. Their pionc, the lockfiles' checkouts and each
+  `ui` (its `tests` then `pion-ui.yml`'s jobs, called, never `mbui-check.yml`'s, which test an app it does not carry; `ui: mbui`
+  calls `mbui-check.yml` again) and `preview.yml`'s `LINUX_UI` and `IOS_UI` (its unsigned iOS app, whose CAS slot
+  `preview-ios` seeds the TestFlight's `testflight-ios`), each one line back to `mbui`. Their pionc, the lockfiles' checkouts and each
   job's CAS slot come from `actions/pion-ui` (a slot falls back to `pion-ui.yml`'s job building the same library;
   main saves). `stable.yml` sets `STILLFAIL_UI: mbui`; its Windows apps restore the mbui builds `preview.yml`'s
   Windows jobs (still mbui's) keep warm on main, so those stay mbui's.

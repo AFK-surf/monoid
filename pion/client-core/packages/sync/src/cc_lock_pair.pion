@@ -116,13 +116,17 @@ pub struct PairCredError {
 pub struct PairHost {
   credential_k : (String, (Result[String, PairCredError]) -> Unit) -> Unit
   dial_k : (String, Array[String], (Result[PairDuplex, String]) -> Unit) -> Unit
+  /// This device's key made where none is known yet (a cold start's: the pairing endpoint made, `pair.ts`'s `mesh`
+  /// up before `base` is read), answered with its id; none, a device with no key refused as before.
+  key_k : Option[((Result[String, String]) -> Unit) -> Unit]
 }
 
 pub fn PairHost::new(
   credential : (String, (Result[String, PairCredError]) -> Unit) -> Unit,
   dial : (String, Array[String], (Result[PairDuplex, String]) -> Unit) -> Unit,
+  key : Option[((Result[String, String]) -> Unit) -> Unit] = None,
 ) -> PairHost {
-  PairHost::{ credential_k: credential, dial_k: dial }
+  PairHost::{ credential_k: credential, dial_k: dial, key_k: key }
 }
 
 /// Who a member credential says the device is (`credentialOf`'s answer).
@@ -833,5 +837,51 @@ fn ClientCore::pair_look_again(
         self.pair_look_again(n + 1, look, found, answer, answered)
       }
     })
+  })
+}
+
+/// `lock.pair`: the trusted devices dialled, each that answers asked to show a code (`begin`). Answered once the try
+/// is under way (its key made where none is kept); what comes of it is `me.pair`.
+fn ClientCore::pair_begin_k(self : ClientCore, requested : String, k : (Result[base_codec::Json, protocol::CoreError]) -> Unit) -> Unit {
+  match self.held_lock_state(requested) {
+    Some(st) => if st.moved.is_some() {
+      k(Err(lock_moved_err()))
+      return
+    }
+    None => ()
+  }
+  let base = self.device_id
+  if base.length() > 0 {
+    self.pair_begin_as_k(base, k)
+    return
+  }
+  // (a cold start: no key of its own known yet, made first where the host can, `pair.ts`'s `mesh`, then the try
+  // begun with it under the account it was asked under)
+  let no_key = protocol::CoreError::{ code: "invalid_params", message: "this device has no key of its own yet" }
+  let key_k = match self.pair.host {
+    Some(h) =>
+    match h.key_k {
+      Some(f) => f
+      None => {
+        k(Err(no_key))
+        return
+      }
+    }
+    None => {
+      k(Err(no_key))
+      return
+    }
+  }
+  let epoch = self.account_epoch
+  let sub = self.membership.effective_sub()
+  key_k(fn(r : Result[String, String]) -> Unit {
+    if self.account_epoch != epoch || self.membership.effective_sub() != sub {
+      k(Err(signed_out_error(self.lang)))
+      return
+    }
+    match r {
+      Ok(id) => if id.length() > 0 { self.pair_begin_as_k(id, k) } else { k(Err(no_key)) }
+      Err(_) => k(Err(no_key))
+    }
   })
 }

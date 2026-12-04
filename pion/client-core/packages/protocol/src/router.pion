@@ -11,6 +11,12 @@ pub struct ActiveSub {
   pub keyed : Bool
   pub mut last_value : Option[base_codec::Json]
   pub mut last_token : Option[String]
+  /// The `authGen` / `vaultGen` its `last_value` went under (`store.ts` `Entry.authGen` / `vaultGen`).
+  pub mut auth_gen : Int64
+  pub mut vault_gen : Int64
+  /// What it was asked with (`have`, `from`) while its first value has not gone yet (it went `Waiting`): taken as
+  /// that value goes (`store.ts` `#have` / `#from` till `#first`), let go of by a refusal, a boundary or a switch.
+  pub mut asked : Option[(Option[String], Option[Int64])]
 }
 
 struct KeptSub {
@@ -30,6 +36,8 @@ pub struct Slice1Router {
   kept_by_token : Map[String, KeptSub]
   kept_token_order : Array[String]
   mut topic_evaluator : Option[(Int64, Topic) -> Option[CoreEvent]]
+  /// A topic's `authGen` and `vaultGen` now (`AuthGenTracker::auth_gen_of` / `vault_gen_of`); none: both 0.
+  mut gen_of : Option[(Topic) -> (Int64, Int64)]
 }
 
 pub fn Slice1Router::new(db : sql::Sql, md_store : store::MdStore, workspace : String = "default") -> Slice1Router {
@@ -44,6 +52,7 @@ pub fn Slice1Router::new(db : sql::Sql, md_store : store::MdStore, workspace : S
     kept_by_token: Map::new(),
     kept_token_order: [],
     topic_evaluator: None,
+    gen_of: None,
   }
 }
 
@@ -53,6 +62,48 @@ pub fn Slice1Router::set_topic_evaluator(
   eval : (Int64, Topic) -> Option[CoreEvent],
 ) -> Unit {
   self.topic_evaluator = Some(eval)
+}
+
+/// Install what says a topic's `authGen` and `vaultGen` now (used by `ClientCore` to wire its `AuthGenTracker`):
+/// a subscription's value is noted with them, and a `from` held under others is not taken.
+pub fn Slice1Router::set_gen_of(self : Slice1Router, gen_of : (Topic) -> (Int64, Int64)) -> Unit {
+  self.gen_of = Some(gen_of)
+}
+
+fn Slice1Router::gens(self : Slice1Router, topic : Topic) -> (Int64, Int64) {
+  match self.gen_of {
+    Some(f) => f(topic)
+    None => (0L, 0L)
+  }
+}
+
+/// Note `value` as what went to `sub` last, under the generations now.
+fn Slice1Router::note_sent(self : Slice1Router, sub : ActiveSub, value : Option[base_codec::Json], tok : Option[String] = None) -> Unit {
+  match value {
+    Some(v) => {
+      sub.last_value = Some(v)
+      sub.last_token = match tok {
+        Some(t) => Some(t)
+        None => Some(value_token(v))
+      }
+    }
+    None => {
+      sub.last_value = None
+      sub.last_token = None
+    }
+  }
+  let (ag, vg) = self.gens(sub.topic)
+  sub.auth_gen = ag
+  sub.vault_gen = vg
+}
+
+/// What subscription `fid` holds for one asked `from` it (`store.ts` `#firstFrom`'s `other`).
+pub fn Slice1Router::from_base(self : Slice1Router, fid : Int64) -> Option[FromBase] {
+  match self.subs.get(fid) {
+    Some(s) =>
+    Some(FromBase::{ topic: s.topic, keyed: s.keyed, value: s.last_value, auth_gen: s.auth_gen, vault_gen: s.vault_gen })
+    None => None
+  }
 }
 
 /// Switch backing SQLite handle atomically (e.g. first sign-in from unauthenticated DB to `<sub_db>`),
@@ -68,6 +119,7 @@ pub fn Slice1Router::switch_db(self : Slice1Router, new_db : sql::Sql) -> Unit {
       Some(sub) => {
         sub.last_value = None
         sub.last_token = None
+        sub.asked = None
       }
       None => ()
     }
@@ -148,6 +200,7 @@ pub fn Slice1Router::invalidate_sub_cache_by_id(self : Slice1Router, id : Int64)
     Some(sub) => {
       sub.last_value = None
       sub.last_token = None
+      sub.asked = None
     }
     None => ()
   }
@@ -162,6 +215,7 @@ pub fn Slice1Router::invalidate_sub_cache_where(self : Slice1Router, pred : (Top
       if pred(sub.topic) {
         sub.last_value = None
         sub.last_token = None
+        sub.asked = None
       }
       None => ()
     }
@@ -686,6 +740,25 @@ pub fn Slice1Router::refresh_sub(self : Slice1Router, id : Int64) -> Option[Core
   match self.evaluate_topic_value(id, sub.topic) {
     CoreEvent::Value(_, next_val, bytes) => {
       let next_tok = value_token(next_val)
+      // (what went last went under other generations: this one goes whole, `store.ts` `#flush`)
+      let (ag, vg) = self.gens(sub.topic)
+      if sub.auth_gen != ag || sub.vault_gen != vg {
+        sub.asked = None
+        self.note_sent(sub, Some(next_val), tok=Some(next_tok))
+        return Some(CoreEvent::Value(id, next_val, bytes))
+      }
+      // its first value after `Waiting`: what it was asked with taken now (`store.ts` `#flush`'s `#first`)
+      match sub.asked {
+        Some((have, from_id)) => {
+          sub.asked = None
+          self.note_sent(sub, Some(next_val), tok=Some(next_tok))
+          return match self.first_of(sub, next_val, have, from_id) {
+            Some(first) => Some(first)
+            None => Some(CoreEvent::Value(id, next_val, bytes))
+          }
+        }
+        None => ()
+      }
       match sub.last_value {
         Some(prev_val) => {
           match sub.last_token {
@@ -694,8 +767,7 @@ pub fn Slice1Router::refresh_sub(self : Slice1Router, id : Int64) -> Option[Core
           }
           let spec = if sub.keyed { spec_for_topic(sub.topic.name) } else { None }
           let ops = diff_keyed(prev_val, next_val, spec)
-          sub.last_value = Some(next_val)
-          sub.last_token = Some(next_tok)
+          self.note_sent(sub, Some(next_val), tok=Some(next_tok))
           if ops.length() == 0 {
             None
           } else {
@@ -703,13 +775,18 @@ pub fn Slice1Router::refresh_sub(self : Slice1Router, id : Int64) -> Option[Core
           }
         }
         None => {
-          sub.last_value = Some(next_val)
-          sub.last_token = Some(next_tok)
+          self.note_sent(sub, Some(next_val), tok=Some(next_tok))
           Some(CoreEvent::Value(id, next_val, bytes))
         }
       }
     }
-    CoreEvent::Err(_, err) => Some(CoreEvent::Err(id, err))
+    CoreEvent::Err(_, err) => {
+      // (a refusal went last: nothing is kept or taken `from` it, `store.ts` `sent` an error; what it was asked
+      // with let go of, as `#first` lets it go of whatever goes first)
+      self.note_sent(sub, None)
+      sub.asked = None
+      Some(CoreEvent::Err(id, err))
+    }
     _ => None
   }
 }
@@ -762,13 +839,11 @@ pub fn Slice1Router::refresh_sub_force(self : Slice1Router, id : Int64) -> Optio
     Some(s) => s
     None => return None
   }
-  sub.last_value = None
-  sub.last_token = None
+  self.note_sent(sub, None)
+  sub.asked = None
   match self.evaluate_topic_value(id, sub.topic) {
     CoreEvent::Value(_, next_val, bytes) => {
-      let next_tok = value_token(next_val)
-      sub.last_value = Some(next_val)
-      sub.last_token = Some(next_tok)
+      self.note_sent(sub, Some(next_val))
       Some((sub.topic, CoreEvent::Value(id, next_val, bytes)))
     }
     CoreEvent::Waiting(_) => Some((sub.topic, CoreEvent::Waiting(id)))
@@ -1087,6 +1162,42 @@ fn Slice1Router::handle_stations_list(self : Slice1Router, id : Int64, params : 
 }
 
 /// Dispatch one typed `CoreRequest` through the Slice 1 local read-only router.
+/// Subscription `sub`'s first message as its first value `payload` goes (`store.ts` `#first`): what was kept of
+/// its topic taken either way, `have`'s own token's the latest kept, else one kept by that token
+/// (`kept_by_token`); a boundary (`invalidate_kept_where`) let go of what was kept before it. `from` is read as
+/// it is now: never `sub` itself (`from_delta`). None: the value goes whole.
+fn Slice1Router::first_of(
+  self : Slice1Router,
+  sub : ActiveSub,
+  payload : base_codec::Json,
+  have : Option[String],
+  from_id : Option[Int64],
+) -> Option[CoreEvent] {
+  let tk = sub.topic_key
+  let kept_opt = self.kept.get(tk)
+  if kept_opt.is_some() {
+    self.kept.remove(tk)
+  }
+  let had : Option[base_codec::Json] = match have {
+    Some(h) => {
+      let prev = match kept_opt {
+        Some(k) => if k.token == h { Some(k) } else { self.kept_by_token.get(kept_token_composite_key(tk, h)) }
+        None => self.kept_by_token.get(kept_token_composite_key(tk, h))
+      }
+      match prev {
+        Some(k) => Some(k.value)
+        None => None
+      }
+    }
+    None => None
+  }
+  let from = match from_id {
+    Some(fid) => Some((fid, self.from_base(fid)))
+    None => None
+  }
+  first_event(sub.id, sub.topic, sub.keyed, payload, have, had, from, sub.auth_gen, sub.vault_gen)
+}
+
 pub fn Slice1Router::handle(self : Slice1Router, req : CoreRequest) -> Option[CoreEvent] {
   match req {
     CoreRequest::Call(id, call_name, params, bytes) => {
@@ -1140,113 +1251,38 @@ pub fn Slice1Router::handle(self : Slice1Router, req : CoreRequest) -> Option[Co
       }
       Some(CoreEvent::Err(id, CoreError::{ code: "unknown_call", message: "unknown call: " + call_name }))
     }
-    CoreRequest::Subscribe(id, topic, keyed, from_id, have) => {
+    CoreRequest::Subscribe(id, topic, keyed, from_id, have, _) => {
       let tk = topic_key(topic)
       let ev = self.evaluate_topic_value(id, topic)
+      if self.subs.get(id).is_none() {
+        self.sub_ids.push(id)
+      }
+      let (ag, vg) = self.gens(topic)
+      let sub = ActiveSub::{
+        id: id,
+        topic: topic,
+        topic_key: tk,
+        keyed: keyed,
+        last_value: None,
+        last_token: None,
+        auth_gen: ag,
+        vault_gen: vg,
+        asked: None,
+      }
+      self.subs.set(id, sub)
       match ev {
         CoreEvent::Value(_, payload, bytes) => {
-          let tok = value_token(payload)
-          if self.subs.get(id).is_none() {
-            self.sub_ids.push(id)
+          self.note_sent(sub, Some(payload))
+          match self.first_of(sub, payload, have, from_id) {
+            Some(first) => Some(first)
+            None => Some(CoreEvent::Value(id, payload, bytes))
           }
-          self.subs.set(id, ActiveSub::{
-            id: id,
-            topic: topic,
-            topic_key: tk,
-            keyed: keyed,
-            last_value: Some(payload),
-            last_token: Some(tok),
-          })
-          // 1. Take & consume any kept value for this topic (`store.ts #first`).
-          let kept_opt = self.kept.get(tk)
-          if kept_opt.is_some() {
-            self.kept.remove(tk)
-          }
-          // Sensitive topics NEVER honor `have`/`same`/`kept` (`topic-policy.ts`).
-          if is_sensitive_topic(topic) {
-            return Some(CoreEvent::Value(id, payload, bytes))
-          }
-          // 2. `have` exact match -> `same: true`, or diff against matching `(topic_key, token)` kept.
-          //    Requires a live kept entry so `invalidate_kept_where` on auth/vault boundaries never
-          //    returns `same: true` against a pre-boundary `have` token.
-          let mut kept_ops_opt : Option[Array[base_codec::Json]] = None
-          match have {
-            Some(h) => {
-              let comp_key = kept_token_composite_key(tk, h)
-              let prev_entry_opt : Option[KeptSub] = match kept_opt {
-                Some(k) => if k.token == h { Some(k) } else { self.kept_by_token.get(comp_key) }
-                None => self.kept_by_token.get(comp_key)
-              }
-              match prev_entry_opt {
-                Some(k) => {
-                  if h == tok {
-                    return Some(CoreEvent::Same(id))
-                  }
-                  let spec = if keyed { spec_for_topic(topic.name) } else { None }
-                  let ops = diff_keyed(k.value, payload, spec)
-                  if ops.length() == 0 {
-                    return Some(CoreEvent::Same(id))
-                  }
-                  kept_ops_opt = Some(ops)
-                }
-                None => ()
-              }
-            }
-            None => ()
-          }
-          // 3. `from` negotiation (keyed delta from another live subscription of same topic).
-          match from_id {
-            Some(fid) => {
-              if keyed {
-                match self.subs.get(fid) {
-                  Some(base_sub) =>
-                  if base_sub.topic.name == topic.name {
-                    match base_sub.last_value {
-                      Some(base_val) => {
-                        let ops = diff_keyed(base_val, payload, spec_for_topic(topic.name))
-                        if !heavier(ops, payload) {
-                          return Some(CoreEvent::Delta(id, ops, Some(fid), false))
-                        }
-                      }
-                      None => ()
-                    }
-                  }
-                  None => ()
-                }
-              }
-            }
-            None => ()
-          }
-          // 4. `kept` delta if not heavier than whole value (`store.ts #first`).
-          match kept_ops_opt {
-            Some(ops) => {
-              let spec = if keyed { spec_for_topic(topic.name) } else { None }
-              let too_big = match spec {
-                Some(_) => heavier(ops, payload)
-                None => larger_than(ops, payload)
-              }
-              if !too_big {
-                return Some(CoreEvent::Delta(id, ops, None, true))
-              }
-            }
-            None => ()
-          }
-          Some(CoreEvent::Value(id, payload, bytes))
         }
-        other => {
-          if self.subs.get(id).is_none() {
-            self.sub_ids.push(id)
-          }
-          self.subs.set(id, ActiveSub::{
-            id: id,
-            topic: topic,
-            topic_key: tk,
-            keyed: keyed,
-            last_value: None,
-            last_token: None,
-          })
-          Some(other)
+        CoreEvent::Waiting(_) => {
+          sub.asked = Some((have, from_id))
+          Some(ev)
         }
+        other => Some(other)
       }
     }
     CoreRequest::Unsubscribe(id, _unsub, keep) => {
@@ -1256,15 +1292,24 @@ pub fn Slice1Router::handle(self : Slice1Router, req : CoreRequest) -> Option[Co
       if keep {
         match prev {
           Some(sub) => {
-            if is_sensitive_topic(sub.topic) {
+            // (a topic that keeps nothing, `sensitive` or `live`, is let go of with no token: `store.ts` `unsubscribe`)
+            if !topic_allows_keep(sub.topic) {
               return Some(CoreEvent::Unsubscribed(id, None))
             }
-            match (sub.last_value, sub.last_token) {
-              (Some(v), Some(tok)) => {
-                self.remember_kept(sub.topic, sub.topic_key, v, tok)
+            // what went to it last, only where it went under the generations now (`store.ts` `sameGen`), kept
+            // without what is never kept (`sanitize_kept_value`) and told by that kept value's token
+            let (ag, vg) = self.gens(sub.topic)
+            if sub.auth_gen != ag || sub.vault_gen != vg {
+              return Some(CoreEvent::Unsubscribed(id, None))
+            }
+            match sub.last_value {
+              Some(v) => {
+                let kept = sanitize_kept_value(sub.topic, v)
+                let tok = value_token(kept)
+                self.remember_kept(sub.topic, sub.topic_key, kept, tok)
                 Some(CoreEvent::Unsubscribed(id, Some(tok)))
               }
-              _ => Some(CoreEvent::Unsubscribed(id, None))
+              None => Some(CoreEvent::Unsubscribed(id, None))
             }
           }
           None => Some(CoreEvent::Unsubscribed(id, None))

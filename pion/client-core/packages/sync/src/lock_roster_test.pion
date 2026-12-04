@@ -25,7 +25,7 @@ fn LrOps::new(rt : effect::Runtime) -> LrOps {
 }
 
 fn LrOps::wire(self : LrOps, core : ClientCore) -> Unit {
-  core.set_cloud_op_executor(fn(sub : String, m : String, p : String, b : Option[base_codec::Json], may : () -> Bool, k : (Result[base_codec::Json, protocol::CoreError]) -> Unit) -> Unit {
+  core.set_cloud_op_executor(fn(sub : String, m : String, p : String, b : Option[base_codec::Json], _after : Bool, may : () -> Bool, k : (Result[base_codec::Json, protocol::CoreError]) -> Unit) -> Unit {
     self.asked.push(sub + " " + m + " " + p + match b { Some(j) => " " + base_codec::json_stringify(j); None => "" })
     self.may.push(may)
     self.held.push(k)

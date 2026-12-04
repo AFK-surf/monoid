@@ -1,3 +1,4 @@
+import "host_sessions"
 import "sql_db"
 import "station_store"
 
@@ -16,6 +17,13 @@ fn open_schema(w : World, path : String) -> Result[Unit,String] {
   if check.is_ok() {
     let _ = db.exec("CREATE TABLE IF NOT EXISTS signin_asks (id TEXT PRIMARY KEY, session TEXT NOT NULL, owner TEXT NOT NULL DEFAULT '', status TEXT NOT NULL, body TEXT NOT NULL)")
   }
+  let indexed = match check { Ok(_) => host_sessions::read_indexes(db); Err(e) => Err(e.message) }
   db.close()
-  match check { Ok(_) => Ok(()); Err(e) => Err(e.message) }
+  // (a store that cannot have them now still opens: a member's read that needs one is refused, never the station)
+  match indexed { Err(e) => io_eprintln(w,"the store's read indexes are not made yet: " + e); Ok(_) => () }
+  match check { Ok(_) => (); Err(e) => return Err(e.message) }
+  // (a lost station's chats, staged to be taken back, put in before the actors open the store: take_back.pion)
+  let args = world_args(w)
+  take_back(w, path.slice(0, path.length() - "/stillfail.db".length()), export_program(w, reader_of(w, opt(args, "--app").unwrap_or(".")), args[0]))
+  Ok(())
 }

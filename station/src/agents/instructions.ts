@@ -15,7 +15,7 @@ import { STATION_AUTHOR } from "../store/rows.ts";
 /// What points an agent at moving a station's things, said only where moving is on (move/station.ts `on`).
 export const MOVE_LINE = " To move chats, or a whole station, to another station, skill stillfail-move.";
 
-/// Concise always-on project & tag classification rules, included only when `FEATURES.projects` is active on this station.
+/// Concise always-on project & tag classification rules, included on every station (graduated 2026-12-04; tests may opt out).
 export const PROJECTS_BLOCK = `\n- A project is any conceptual ongoing workstream or area of work (e.g. office CI, ops, a client, a product, research — not limited to GitHub repos or folders). Once the chat's topic is clear, silently classify it with chat_configure into an existing project (or "" to leave unclassified); wait if the opening is vague. Tags (0–3) are optional: prefer existing workspace tags, and when unsure leave tags empty instead of inventing ad-hoc tags.\n- To create a new project (even if a person asks), call project_manage with action="propose" to post a silent confirmation bar — creating a project does not auto-assign the current chat, and a proposal is not a blocking question (never end need_human for it).\n- Before managing projects or tags (listing all, editing notes/refs, renaming, merging, bulk reclassifying, cleaning tags), read skill stillfail-projects.`;
 
 /// Comma-managed memory for a Comma Task session (`task.invite` `start.memory`).
@@ -25,10 +25,10 @@ export type CommaMemory = { mode: "comma"; content: string };
 /// `memory`: the workspace's memory as it is now (`readMemory`). `site`: what the deployment adds (`readSiteInstructions`).
 /// `station`: this station's name ("" where it has none). `move`: whether moving to another station is on here (every
 /// station's since 2026-11-21; a test's may say not): where it is not, its skill is not named. `projects`: whether
-/// workspace project classification (`FEATURES.projects`) is on here. `person`: the email of who the session is for
+/// workspace project classification is on here. `person`: the email of who the session is for
 /// (actor.ts `personOf`; "" where none is known), whose `skills/people/` file is named. `commaMemory`: when non-null,
 /// layers Comma's intent/business memory (`<comma-memory>`) after the station's read-only host `<memory>`.
-export function sessionInstructions(workspace: string, project: string | null, repos_dir: string, memory_path: string, memory: string, site = "", station = "", move = true, projects = false, person = "", commaMemory: CommaMemory | null = null): string {
+export function sessionInstructions(workspace: string, project: string | null, repos_dir: string, memory_path: string, memory: string, site = "", station = "", move = true, projects = true, person = "", commaMemory: CommaMemory | null = null): string {
   const projectLine = project === null ? "" : `- Project directory: ${project}. This session began outside still.fail (in a terminal on this machine) and goes on here: you run in that directory and keep working on it as before. The session workspace below is for scratch files only.\n`;
   const told = instructions(projectLine, workspace, repos_dir, memory_path, station, commaMemory === null ? projects : false, personTag(person), commaMemory !== null);
   const base = (move ? told : told.replace(MOVE_LINE, "")) + (site === "" ? "" : `\n\n${site}`);
@@ -38,6 +38,24 @@ export function sessionInstructions(workspace: string, project: string | null, r
     return withHost + (body === "" ? "" : `\n\n<comma-memory>\n${body}\n</comma-memory>`);
   }
   return withHost;
+}
+
+/// What a host-isolated session (a CMFT `mcp_only` session, comma/cmft.ts `hostIsolated`) is told before the
+/// instructions its owner sends (`extraInstructions`), which are its only behavior contract: only where it runs on this
+/// machine and how its turn ends here. None of still.fail's chat rules (chat_post, cards, titles, projects), no
+/// workspace `MEMORY.md` and no person's memory: they contradict the owner's contract (it answers through the owner's
+/// MCP tools, and the host's memory is written for still.fail chats). Pion `instructions.pion`
+/// `isolated_session_instructions` says the same, byte for byte.
+export function isolatedSessionInstructions(workspace: string, repos_dir: string, station: string, os: string): string {
+  return `You run on this machine for a session its owner drives through this station's MCP tools. The instructions after this section are your only contract for how you answer, whom you address and which tools you use.
+
+This machine:
+- Station: ${station === "" ? "(unnamed)" : station}. OS: ${os}.
+- Session workspace: ${workspace}: scratch files, clones and worktrees.
+- Shared repository cache: ${repos_dir}: canonical clones; never edit them directly. To edit or build, create a CoW worktree with \`stillfail -C ${repos_dir}/<repo> worktree add --detach <workspace>/<name> origin/main\`.
+- A repository's AGENTS.md (or CLAUDE.md) files are its rules: read them before you change code there.
+- This workspace's project and machine skills can be read here (skill_read, or search with kinds=["skill"]). They are read-only for you: never write this workspace's memory or skills.
+- End every turn with chat_state: kind all_done with done (what you finished), or waiting with for and seconds when work you started will bring you back. It only records how the turn ended and reaches nobody.`;
 }
 
 /// The most of the deployment's text an agent is told: a few lines that point at its skills, not a manual.

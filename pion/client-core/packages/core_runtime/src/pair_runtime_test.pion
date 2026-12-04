@@ -186,7 +186,50 @@ test "runtime pairing: lock.pair asked outside any task reads its credential of 
   send(h, sess, "{\"id\":90,\"call\":\"lock.pair\",\"params\":{\"workspace\":\"" + IT_WS1 + "\"}}")
   let _ = h.rt.run_ready()
   pr_must(emitted("\"id\":90") >= 1, "lock.pair answered: " + emitted_text())
+  // (a cold start: no pairing endpoint up yet, so none asked until it is made, then signed for by it)
+  pr_must(h.fetches_of(IT_ORIGIN + "/v1/workspaces/" + IT_WS1 + "/credential") == 0, "nothing asked before the endpoint is up")
+  pr_answer_store_and_binds(h)
   pr_must(h.fetches_of(IT_ORIGIN + "/v1/workspaces/" + IT_WS1 + "/credential") == 1, "its credential asked of the cloud")
+  match h.take_fetch(IT_ORIGIN + "/v1/workspaces/" + IT_WS1 + "/credential") {
+    Some(c) => pr_said_holds(sess, c, IT_WS1)
+    None => panic("no credential held")
+  }
+}
+
+/// A credential's ask with this device's claim for the pairing endpoint (its own id) in `ws`, signed by the pairing endpoint's mesh (`pair.ts`
+/// `claimBy(mesh, ws, base)`), its proof as still.fail cloud checks it.
+fn pr_said_holds(sess : RuntimeSession, c : HeldCall, ws : String) -> Unit {
+  let body = match base_codec::json_parse(pr_body(c)) {
+    base_codec::JsonParseResult::Ok(j) => j
+    base_codec::JsonParseResult::Err(_) => panic("body: " + pr_body(c))
+  }
+  let field = fn(k : String) -> String {
+    match base_codec::json_get(body, k) {
+      Some(base_codec::Json::Str(v)) => v
+      _ => ""
+    }
+  }
+  let base = match sess.pair_mesh.mesh {
+    Some(m) => m.device_id()
+    None => panic("the endpoint made")
+  }
+  pr_must(field("device") == base && field("base") == base && field("kind") == "app", "the endpoint and its key the pairing mesh's: " + pr_body(c))
+  pr_must(
+    match base_codec::json_get(body, "label") {
+      Some(base_codec::Json::Str(_)) => true
+      _ => false
+    },
+    "its name said, \"\" for none",
+  )
+  pr_must((sync::native_lock_crypto().endpoint_proof)(ws, field("base"), field("device"), field("proof")), "the proof holds")
+}
+
+/// What a held call carried as its body.
+fn pr_body(c : HeldCall) -> String {
+  match c.bytes {
+    Some(b) => bytes_to_str(b)
+    None => ""
+  }
 }
 
 test "runtime pairing: a refresh of the followed workspace keeps the relays of a try under way elsewhere" {
@@ -232,6 +275,7 @@ test "runtime pairing: a refresh of the followed workspace keeps the relays of a
   for _ in 0..<(sync::PAIR_DIAL_TRIES * 2) {
     match h.take_fetch(IT_ORIGIN + "/v1/workspaces/" + IT_WS2 + "/credential") {
       Some(c) => {
+        pr_said_holds(sess, c, IT_WS2)
         asked += 1
         h.reply(c, 403, "{\"error\":\"forbidden\"}")
       }
@@ -250,4 +294,65 @@ test "runtime pairing: a refresh of the followed workspace keeps the relays of a
   // given up likewise
   send(h, sess, "{\"id\":92,\"call\":\"lock.pairCancel\",\"params\":{\"workspace\":\"" + IT_WS2 + "\"}}")
   pr_must(!sess.core.pair_relays().contains("https://r9.example"), "B's relay no longer wanted once given up")
+}
+
+test "runtime pairing: a cold start's credential, with no device id known yet, asked once the pairing endpoint is made, for it and with its claim" {
+  let h = Harness::new()
+  let sess = signed_in_session(h)
+  read_me(h, sess)
+  answer_me(h, [IT_WS1])
+  answer_workspace(h, IT_WS1, [])
+  sess.core.membership.set_role(IT_WS1, "owner")
+  pr_must(sess.core.device_id.length() == 0, "no device id known yet")
+  let got : Array[String] = []
+  pair_credential_k(sess, IT_WS1, fn(r : Result[String, sync::PairCredError]) -> Unit {
+    match r {
+      Ok(c) => got.push("ok " + c)
+      Err(e) => got.push("err " + e.message)
+    }
+  })
+  let _ = h.rt.run_ready()
+  pr_must(got.length() == 0, "not refused for want of a device id: " + got.join(" | "))
+  pr_answer_store_and_binds(h)
+  match h.take_fetch(IT_ORIGIN + "/v1/workspaces/" + IT_WS1 + "/credential") {
+    Some(c) => {
+      pr_said_holds(sess, c, IT_WS1)
+      h.reply(c, 200, "{\"credential\":\"cred-1\",\"issued_at\":1,\"expires_at\":4000000000,\"relay_url\":\"https://r1.example\"}")
+    }
+    None => panic("no credential asked once the endpoint is up")
+  }
+  let _ = h.rt.run_ready()
+  pr_must(got == ["ok cred-1"], "answered: " + got.join(" | "))
+}
+
+test "runtime pairing: lock.pair on a cold start, no device id known yet: the pairing endpoint made first, then its credential asked for it and with its claim" {
+  let h = Harness::new()
+  let sess = signed_in_session(h)
+  read_me(h, sess)
+  answer_me(h, [IT_WS1])
+  answer_workspace(h, IT_WS1, [])
+  let other_seed = seed_of_hex(OTHER_SEED)
+  let g = lr_genesis(IT_WS1, other_seed, sync::ed25519_key_id(other_seed))
+  let root = match lock::entry_hash(g, sync::native_lock_crypto()) {
+    Ok(r) => r
+    Err(_) => panic("hash")
+  }
+  match sess.core.apply_lock_chain([g], root, workspace=IT_WS1) {
+    Ok(_) => ()
+    Err(e) => panic("chain: " + e)
+  }
+  sess.core.membership.set_role(IT_WS1, "owner")
+  // (its signer read, its base key not: a first start's mesh makes that key only as it binds)
+  let _ = sess.core.set_device_identity("", Some(sync::ed25519_key_id(seed_of_hex("4142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f60"))))
+  pr_must(sess.core.device_id.length() == 0, "no device id known yet")
+  send(h, sess, "{\"id\":93,\"call\":\"lock.pair\",\"params\":{\"workspace\":\"" + IT_WS1 + "\"}}")
+  let _ = h.rt.run_ready()
+  pr_must(emitted("\"id\":93,\"error\"") == 0, "not refused for want of a key: " + emitted_text())
+  pr_answer_store_and_binds(h)
+  pr_must(sess.pair_mesh.mesh.is_some(), "the pairing endpoint made")
+  pr_must(emitted("\"id\":93") >= 1, "answered once the endpoint is up: " + emitted_text())
+  match h.take_fetch(IT_ORIGIN + "/v1/workspaces/" + IT_WS1 + "/credential") {
+    Some(c) => pr_said_holds(sess, c, IT_WS1)
+    None => panic("no credential asked: " + emitted_text())
+  }
 }

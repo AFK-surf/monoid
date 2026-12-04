@@ -17,6 +17,10 @@ pub struct StationPageIn {
   link_state : String
   link_last : Option[String]
   link_cause : Option[String]
+  /// Why, in words, as its stream said it last (a refusal's for a security mode among them: `blocked`).
+  link_message : Option[String]
+  /// Found down and tried again now (`link.ts` `#retrying`): the page's 重试 turning.
+  link_retrying : Bool
   /// The safe-mode block of it (`views/lock.ts` `safeModeBlockFor`), null where safe mode is off or protects it.
   safe_mode_block : base_codec::Json
   mine : Bool
@@ -43,7 +47,15 @@ pub fn link_down(state : String, last : Option[String], cause : Option[String]) 
 
 /// The link as its page sends it (`Link`).
 fn sp_link(input : StationPageIn) -> base_codec::Json {
-  base_codec::json_obj([("state", base_codec::json_str(input.link_state)), ("message", base_codec::Json::Null)])
+  let message = match input.link_message {
+    Some(m) => base_codec::json_str(m)
+    None => base_codec::Json::Null
+  }
+  let fs : Array[(String, base_codec::Json)] = [("state", base_codec::json_str(input.link_state)), ("message", message)]
+  if input.link_retrying {
+    fs.push(("retrying", base_codec::json_bool(true)))
+  }
+  base_codec::json_obj(fs)
 }
 
 /// `#stationsOf`'s `page` item for one station.
@@ -94,8 +106,8 @@ pub fn station_page_view(input : StationPageIn, c : PresentClock) -> base_codec:
   } else {
     i18n::tr(lang, "core-views.station.connecting")
   }
-  // (a refusal's words are the link's message, which this core does not keep: none is said)
-  let blocked : Option[String] = None
+  // (down for a security mode: why, as the station's refusal said it, the link's `message`)
+  let blocked : Option[String] = if lock_blocked { input.link_message } else { None }
   let running = match overview {
     Some(o) => match pt_u64(cj_get(cj_at(o, "counts"), "running")) { Some(n) => n; None => 0.0 }
     None => 0.0
@@ -152,6 +164,11 @@ pub fn station_page_view(input : StationPageIn, c : PresentClock) -> base_codec:
       out.push(("protect", base_codec::json_bool(true)))
     }
     out.push(("safeModeBlock", block))
+  }
+  // (down for a security mode: why, in place of the page's 离线 words)
+  match blocked {
+    Some(b) => out.push(("blocked", base_codec::json_str(b)))
+    None => ()
   }
   out.push(("version", s.version))
   out.push(("link", sp_link(input)))

@@ -14,6 +14,7 @@ import { DatabaseSync } from "node:sqlite";
 import { after, before, test } from "node:test";
 import { fileURLToPath } from "node:url";
 
+import { CHAT_READS } from "../../../client/core-ts/src/db/chat-reads.ts";
 import { CLOSED_JOBS_KEPT, JobsStore } from "../../../client/core-ts/src/db/jobs.ts";
 import { MIGRATIONS, ensureChatColumns, ensureLogBytes, ensureSlackSaid, ensureSlackWho, migrate } from "../../../client/core-ts/src/db/schema.ts";
 import { makeRng, slackItem } from "./slack-fuzz.mjs";
@@ -106,7 +107,7 @@ class Pion {
 const num = (v) => (typeof v === "bigint" ? Number(v) : v);
 const spaced = (s) => s.replace(/\s+/g, " ").trim();
 const NAMES = [
-  "chat_tag", "chat_tag_window", "chat_tag_unread", "chat_tag_station", "chat_tag_row", "chat_project", "chat_unread", "chat_tag_put", "chat_tag_set", "chat_tag_drop", "chat_made_set",
+  "chat_tag", "chat_tag_window", "chat_tag_unread", "chat_tag_station", "chat_tag_row", "chat_project", "chat_unread", "chat_listed", "chat_tag_put", "chat_tag_set", "chat_tag_drop", "chat_made_set",
   "chat_agent", "chat_agent_row", "chat_agent_put", "chat_agent_set", "chat_agent_drop",
 ];
 const madeOf = (sql) =>
@@ -742,4 +743,34 @@ test("cache.usage's chats and cache.clear's forgetting: the same rows, counts, t
     a.close();
     b.close();
   }
+});
+
+test("a chat_listed from before is made again as schema.ts makes it, and the list's counts read it alone", async () => {
+  const ts = nodeSql(path.join(dir, "listed-ts.db"));
+  migrate(ts);
+  ensureChatColumns(ts, derive);
+  const want = madeOf(ts).chat_listed;
+  const counts = CHAT_READS.counts.sql;
+  const OLD = [
+    // (`project` before `state`, as one made before)
+    "CREATE INDEX chat_listed ON chat (station, archived, project, state, mine, hidden, led, watched, last_active, thread, session, id, pinned_at, tone, asks, unread) WHERE archived = 0",
+    // (no `led`, `project` or `unread` among its columns)
+    "CREATE INDEX chat_listed ON chat (station, archived, state, mine, hidden, watched, last_active, thread, session, id) WHERE archived = 0",
+  ];
+  for (const [i, old] of OLD.entries()) {
+    const sql = nodeSql(path.join(dir, `listed-${i}.db`));
+    await pion.open(sql);
+    sql.exec("DROP INDEX chat_listed");
+    sql.exec(old);
+    const ran = await pion.open(sql);
+    assert.equal(madeOf(sql).chat_listed, want, `made again: ${old}`);
+    assert.ok(ran.some((s) => /DROP INDEX chat_listed/.test(s)), "dropped first");
+    const plan = sql.all(`EXPLAIN QUERY PLAN ${counts}`, ["ws/st", 0, 0, 0, "", ""]).map((r) => String(r[3]));
+    assert.ok(plan.some((l) => /USING COVERING INDEX chat_listed/.test(l)), plan.join("; "));
+    // (as it is now: the next open writes nothing of it)
+    const again = await pion.open(sql);
+    assert.ok(!again.some((s) => /chat_listed/.test(s) && !/^\s*SELECT/.test(s)), "nothing of it the next open");
+    sql.close();
+  }
+  ts.close();
 });

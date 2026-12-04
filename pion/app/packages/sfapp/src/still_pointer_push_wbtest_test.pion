@@ -2,11 +2,11 @@
 // source: still_pointer_push_wbtest.mbt
 // target: native
 // mbt2pion_commit: fec22e3e48e3077962e8613abb1db89de37c5acf
-// toolchain_lock: 99a367a2427a2007d9b02042fd01f0f4bc8a9658f3e4fcee4c2f20858ca8befa
-// source_commit: ea2f6be96149cfe5ddb109105dde9063c74d3e8e
+// toolchain_lock: 11b5cc63a05cfa8598f433beca8668d9be9e8e18b845811568c30c40ee447060
+// source_commit: f76cc3ed7f9c65321b85d57be777a3cfddb9205f
 // api_map_sha256: 5353ca3b09bc2d76765310b5aa04e253d1d8a1c44dfc9e7dcc0cf6f2b2b5599c
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
-// abi-sha256: 4c5ba787bcce12611adef46772d51d6929c2105ac2fcfd53327e37deb1a323ff
+// abi-sha256: 6d34ca399f01d23a1a0d5d06d7eaeafc3b117be7f0d9dc6141d0019a94467bd8
 
 import "mbt_compat"
 import "motion"
@@ -23,7 +23,7 @@ test "记忆 made once, the mouse resting on a row: back to settings and in agai
   let t = memories_tester(0)
   let row = match mbt_compat::arr_search_by(t.semantics(), fn(n) { n.label == sf::t("web-main.memory.builtin") }) {
     Some(i) => t.semantics()[i].rect
-    None => { let __mbt_aa_28765 = "builtin skills' row read out"; panic("abort: fail at still_pointer_push_wbtest.mbt:9: " + __mbt_aa_28765) }
+    None => { let __mbt_aa_28793 = "builtin skills' row read out"; panic("abort: fail at still_pointer_push_wbtest.mbt:9: " + __mbt_aa_28793) }
   }
   t.move_to(row.0 + row.2 / 2.0, row.1 + row.3 / 2.0)
   t.run_for(ui::move_most_ms)
@@ -31,7 +31,7 @@ test "记忆 made once, the mouse resting on a row: back to settings and in agai
   t.run_for(ui::move_most_ms)
   sfbase::app.nav.push(sfbase::Page::Setting(settings::Route::Memories))
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_28766 = sfbase::app.nav.top() == sfbase::Page::Setting(settings::Route::Memories); if !(__mbt_aa_28766) { panic("assertion failed at still_pointer_push_wbtest.mbt:17: expected true") } }
+  { let __mbt_aa_28794 = sfbase::app.nav.top() == sfbase::Page::Setting(settings::Route::Memories); if !(__mbt_aa_28794) { panic("assertion failed at still_pointer_push_wbtest.mbt:17: expected true") } }
 }
 
 ///|
@@ -39,7 +39,7 @@ test "一台 station 的记忆 made once, the mouse resting on its own skills' r
   let t = memories_tester(0, mode="settings-memory")
   let row = match mbt_compat::arr_search_by(t.semantics(), fn(n) { n.label == sf::t("web-main.memory.builtin") }) {
     Some(i) => t.semantics()[i].rect
-    None => { let __mbt_aa_28767 = "its own skills' row read out"; panic("abort: fail at still_pointer_push_wbtest.mbt:25: " + __mbt_aa_28767) }
+    None => { let __mbt_aa_28795 = "its own skills' row read out"; panic("abort: fail at still_pointer_push_wbtest.mbt:25: " + __mbt_aa_28795) }
   }
   t.move_to(row.0 + row.2 / 2.0, row.1 + row.3 / 2.0)
   t.run_for(ui::move_most_ms)
@@ -47,7 +47,7 @@ test "一台 station 的记忆 made once, the mouse resting on its own skills' r
   t.run_for(ui::move_most_ms)
   sfbase::app.nav.push(sfbase::Page::Setting(settings::Route::Memory("ws1/st1")))
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_28768 = sfbase::app.nav.top() == sfbase::Page::Setting(settings::Route::Memory("ws1/st1")); if !(__mbt_aa_28768) { panic("assertion failed at still_pointer_push_wbtest.mbt:33: expected true") } }
+  { let __mbt_aa_28796 = sfbase::app.nav.top() == sfbase::Page::Setting(settings::Route::Memory("ws1/st1")); if !(__mbt_aa_28796) { panic("assertion failed at still_pointer_push_wbtest.mbt:33: expected true") } }
 }
 
 ///|
@@ -59,5 +59,5 @@ test "一台 station 的记忆 made once, its own skills folded open with the mo
   t.run_for(ui::move_most_ms)
   sfbase::app.nav.push(sfbase::Page::Setting(settings::Route::Memory("ws1/st1")))
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_28769 = sfbase::app.nav.top() == sfbase::Page::Setting(settings::Route::Memory("ws1/st1")); if !(__mbt_aa_28769) { panic("assertion failed at still_pointer_push_wbtest.mbt:45: expected true") } }
+  { let __mbt_aa_28797 = sfbase::app.nav.top() == sfbase::Page::Setting(settings::Route::Memory("ws1/st1")); if !(__mbt_aa_28797) { panic("assertion failed at still_pointer_push_wbtest.mbt:45: expected true") } }
 }

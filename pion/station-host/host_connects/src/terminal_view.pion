@@ -58,7 +58,7 @@ pub fn ConnectsHandle::serve_terminal_view(
   let client = host_runtime::Stream::new(client_fd)
   let is_new = term_id == "new"
   if is_new && !offered {
-    send_term_json_reply(w, client, 404, "no route: terminals are opened on stations updated on the test channel alone")
+    send_term_json_reply(w, client, 404, "no route: terminals are not offered on this station")
     return Err("terminal feature not offered")
   }
   if is_new && viewer.read_only {

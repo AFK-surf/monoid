@@ -494,36 +494,55 @@ fn ClientCore::commit_workspace_lock_k(
             out.push(adding)
             out
           }
-          let runner : Array[(Int) -> Unit] = [fn(_i : Int) -> Unit { () }]
-          runner[0] = fn(i : Int) -> Unit {
-            if i >= steps.length() {
-              k(LockCommit::Committed)
-              return
-            }
-            post(steps[i], fn(st : CloudLockStep) -> Unit {
-              match stale() {
-                Some(e) => {
-                  k(LockCommit::Failed(e))
-                  return
-                }
-                None => ()
-              }
-              match st {
-                CloudLockStep::Done(_) => runner[0](i + 1)
-                CloudLockStep::Refused(e2, s2, d2) =>
-                if !is_workspace_lock_conflict(e2.code) {
-                  verify_committed(e2, s2, steps[i], fn(ok : Bool) -> Unit {
-                    if ok { runner[0](i + 1) } else { k(LockCommit::Failed(e2)) }
-                  })
-                } else {
-                  conflict_entries(d2, fn(again : Option[Array[form::Json]]) -> Unit { after_conflict(e2, again) })
-                }
-              }
-            })
-          }
-          runner[0](0)
+          self.lock_catch_up_step(LockCatchUp::{ steps, k, post, stale, verify_committed, conflict_entries, after_conflict }, 0)
         })
       }
     }
   })
+}
+
+/// The cloud behind on the workspace's chain caught up: the `i`-th write of `a.steps` posted; past the last, committed.
+fn ClientCore::lock_catch_up_step(self : ClientCore, a : LockCatchUp, i : Int) -> Unit {
+  let steps = a.steps
+  let k = a.k
+  let post = a.post
+  let stale = a.stale
+  let verify_committed = a.verify_committed
+  let conflict_entries = a.conflict_entries
+  let after_conflict = a.after_conflict
+  if i >= steps.length() {
+    k(LockCommit::Committed)
+    return
+  }
+  post(steps[i], fn(st : CloudLockStep) -> Unit {
+    match stale() {
+      Some(e) => {
+        k(LockCommit::Failed(e))
+        return
+      }
+      None => ()
+    }
+    match st {
+      CloudLockStep::Done(_) => self.lock_catch_up_step(a, i + 1)
+      CloudLockStep::Refused(e2, s2, d2) =>
+      if !is_workspace_lock_conflict(e2.code) {
+        verify_committed(e2, s2, steps[i], fn(ok : Bool) -> Unit {
+          if ok { self.lock_catch_up_step(a, i + 1) } else { k(LockCommit::Failed(e2)) }
+        })
+      } else {
+        conflict_entries(d2, fn(again : Option[Array[form::Json]]) -> Unit { after_conflict(e2, again) })
+      }
+    }
+  })
+}
+
+/// What `commit_workspace_lock_k`'s catching up of the cloud carries write to write.
+struct LockCatchUp {
+  steps : Array[Array[form::Json]]
+  k : (LockCommit) -> Unit
+  post : (Array[form::Json], (CloudLockStep) -> Unit) -> Unit
+  stale : () -> Option[protocol::CoreError]
+  verify_committed : (protocol::CoreError, Int, Array[form::Json], (Bool) -> Unit) -> Unit
+  conflict_entries : (base_codec::Json, (Option[Array[form::Json]]) -> Unit) -> Unit
+  after_conflict : (protocol::CoreError, Option[Array[form::Json]]) -> Unit
 }

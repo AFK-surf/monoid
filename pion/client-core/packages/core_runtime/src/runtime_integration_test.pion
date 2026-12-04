@@ -86,6 +86,8 @@ struct Harness {
   canned : Map[String, Array[base_codec::Json]]
   // (statements a test answers itself, asked first: a transcript held by number)
   extra_sql : Array[(String, Array[base_codec::Json]) -> Option[Array[base_codec::Json]]]
+  // (statements that fail, by their start)
+  fail_sql : Array[String]
 }
 
 fn param_text(params : Array[base_codec::Json], i : Int) -> String {
@@ -120,6 +122,11 @@ fn Harness::sql(self : Harness, op : String, args : base_codec::Json) -> shell::
     _ => ""
   }
   self.ran.push(stmt)
+  for f in self.fail_sql {
+    if stmt.starts_with(f) {
+      return shell::AskResult::Err(shell::ShellError::{ message: "disk full" })
+    }
+  }
   if op == "sql.exec" {
     return shell::AskResult::Ok(base_codec::json_null())
   }
@@ -235,7 +242,7 @@ fn Harness::new() -> Harness {
     fn(op : String, args : base_codec::Json) -> shell::AskResult { holder[0].sql(op, args) },
     fn(n : Int) -> Bytes { Bytes::new(n) },
   )
-  let h = Harness::{ rt: rt, sh: sh, docs: Map::new(), workspaces: Map::new(), held: held, ran: [], fail_open: [], endpoints: Map::new(), prefs: Map::new(), overviews: Map::new(), station_docs: Map::new(), canned: Map::new(), extra_sql: [] }
+  let h = Harness::{ rt: rt, sh: sh, docs: Map::new(), workspaces: Map::new(), held: held, ran: [], fail_open: [], endpoints: Map::new(), prefs: Map::new(), overviews: Map::new(), station_docs: Map::new(), canned: Map::new(), extra_sql: [], fail_sql: [] }
   holder.push(h)
   h
 }
@@ -525,6 +532,75 @@ test "runtime: a workspace not in view waits OTHER_WORKSPACE_DELAY_MS, switched 
   h.rt.advance(views::OTHER_WORKSPACE_DELAY_MS)
   let _ = h.rt.run_ready()
   runtime_integration_must(sess.autodialed.keys().length() == 2, "dialed once each")
+}
+
+test "runtime: a workspace confirmed of the cloud while its stations' confirmation waits is read with the others after /v1/me" {
+  let h = Harness::new()
+  let sess = signed_in_session(h)
+  read_me(h, sess)
+  answer_me(h, [IT_WS1, IT_WS2])
+  answer_workspace(h, IT_WS1, [IT_ST1])
+  answer_workspace(h, IT_WS2, [IT_ST2])
+  // IT_WS2's permissions confirmed again of the cloud (`workspace:` and `stations:`), its stations' still to come:
+  // no confirmation of the cloud reads it, so the reads after each /v1/me must.
+  let gen = sess.core.auth.workspace_auth_gen(IT_WS2).to_int64()
+  let _ = sess.core.membership.install_pending_auth_confirm(IT_WS2, gen, 0L, preconfirm_keys=["workspace:" + IT_WS2, "stations:" + IT_WS2])
+  runtime_integration_must(sess.core.membership.has_pending_auth_confirm(IT_WS2), "its stations' confirmation waits")
+  runtime_integration_must(!needs_workspace_cloud_confirm(sess, IT_WS2), "nothing of the cloud left to confirm")
+  send(h, sess, "{\"id\":9,\"call\":\"cloud.sync\",\"params\":{\"workspace\":\"" + IT_WS1 + "\"}}")
+  answer_me(h, [IT_WS1, IT_WS2])
+  runtime_integration_must(h.fetches_of(IT_ORIGIN + "/v1/workspaces/" + IT_WS1) == 1, "the workspace cloud.sync reads, read once")
+  runtime_integration_must(h.fetches_of(IT_ORIGIN + "/v1/workspaces/" + IT_WS2) == 1, "the other read once beside it")
+  answer_workspace(h, IT_WS1, [IT_ST1])
+  answer_workspace(h, IT_WS2, [IT_ST2, IT_ST3])
+  // (answered once the account's sign-ins were read with it, `refreshAccount`)
+  match h.take_fetch(IT_ORIGIN + "/v1/auth/sessions") {
+    Some(c) => h.reply(c, 200, "{\"sessions\":[]}")
+    None => panic("cloud.sync reads the account's sign-ins")
+  }
+  runtime_integration_must(emitted("\"id\":9,\"ok\"") == 1, "cloud.sync answered")
+  runtime_integration_must(h.fetches_of(IT_ORIGIN + "/v1/workspaces/" + IT_WS2) == 0, "and not again")
+  runtime_integration_must(h.workspaces.get(IT_WS2).is_some(), "its view committed")
+  match h.workspaces.get(IT_WS2) {
+    Some(v) => runtime_integration_must(v.contains(IT_ST3), "the station it added kept")
+    None => ()
+  }
+}
+
+test "runtime: a workspace whose replayed read ended in a 503 is read again once after /v1/me, never left unread" {
+  let h = Harness::new()
+  let sess = signed_in_session(h)
+  read_me(h, sess)
+  answer_me(h, [IT_WS1, IT_WS2])
+  answer_workspace(h, IT_WS1, [IT_ST1])
+  // IT_WS2's read answered 401: refreshed once, read again with the new token, and that answered 503
+  match h.take_fetch(IT_ORIGIN + "/v1/workspaces/" + IT_WS2) {
+    Some(c) => h.reply(c, 401, "{\"error\":\"token_expired\"}")
+    None => panic("no GET /v1/workspaces/<ws2>")
+  }
+  match h.take_fetch(IT_ORIGIN + "/v1/auth/refresh") {
+    Some(c) => h.reply(c, 200, "{\"access\":\"acc-a2\",\"refresh\":\"ref-a2\",\"access_expires\":1796003600}")
+    None => panic("no refresh")
+  }
+  match h.take_fetch(IT_ORIGIN + "/v1/workspaces/" + IT_WS2) {
+    Some(c) => {
+      runtime_integration_must(call_header(c, "authorization") == "Bearer acc-a2", "read again with the new token")
+      h.reply(c, 503, "{\"error\":\"unavailable\"}")
+    }
+    None => panic("no replayed GET /v1/workspaces/<ws2>")
+  }
+  runtime_integration_must(sess.pending_live_ws_replay_seq.get(IT_WS2).is_some(), "its replay still owed")
+  runtime_integration_must(!ws_confirm_out(sess, IT_WS2), "and no read of it out")
+  // The cloud back: the next /v1/me reads it, once
+  read_me(h, sess)
+  answer_me(h, [IT_WS1, IT_WS2])
+  runtime_integration_must(h.fetches_of(IT_ORIGIN + "/v1/workspaces/" + IT_WS2) == 1, "read once")
+  answer_workspace(h, IT_WS2, [IT_ST2, IT_ST3])
+  runtime_integration_must(h.fetches_of(IT_ORIGIN + "/v1/workspaces/" + IT_WS2) == 0, "and not again")
+  match h.workspaces.get(IT_WS2) {
+    Some(v) => runtime_integration_must(v.contains(IT_ST3), "the station it added kept")
+    None => panic("its view not committed")
+  }
 }
 
 test "runtime: a station of a workspace left while it waits is dialed by nothing" {
@@ -994,7 +1070,7 @@ test "runtime: the vault's host wired as the device's keys are read; vault calls
   runtime_integration_must(emitted("\"id\":31,\"ok\":{\"available\":true") == 1, "this app keeps keys: " + emitted_text())
   send(h, sess, "{\"id\":32,\"subscribe\":{\"topic\":\"vaults\",\"workspace\":\"" + IT_WS1 + "\"},\"keyed\":true}")
   runtime_integration_must(emitted("\"id\":32,") >= 1, "the vaults topic answered")
-  send(h, sess, "{\"id\":33,\"call\":\"vault.acceptTofu\",\"params\":{\"workspace\":\"" + IT_WS1 + "\"}}")
+  send(h, sess, "{\"id\":33,\"call\":\"vault.withdraw\",\"params\":{\"workspace\":\"" + IT_WS1 + "\"}}")
   runtime_integration_must(emitted("\"id\":33,\"error\":{\"code\":\"unknown_call\"") == 1, "a later wave's call refused: " + emitted_text())
   // (no signer on any lock yet: made nowhere, said why, nothing sent)
   // (outside safe mode it waits for the person's own lock as read from the device: `lockRead`)

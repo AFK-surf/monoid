@@ -2983,7 +2983,7 @@ fn AccountsLoginManager::terminate_running(
   // Kiro's sign-in set aside as it started: removed once another took its place, put back on any other end.
   match running.kiro {
     Some(_) => {
-      let db = nodepath::join(running.sep, [running.kiro_data, kiro_sign_in_files()[0]])
+      let db = nodepath::join(running.sep, [running.kiro_data, station_drivers::kiro_sign_in_files()[0]])
       if state == "done" && (self.backend.exists)(db) {
         kiro_drop_aside(self.backend, running.kiro_data, running.sep)
       } else {

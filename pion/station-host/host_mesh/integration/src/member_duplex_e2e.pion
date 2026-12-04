@@ -530,10 +530,11 @@ fn test_member_duplex_same_batch_fin_handoff(w : World) -> Unit {
         match inbox.input.recv() {
           None => break
           Some(host_mesh::PlaneMessage::DuplexWrite(_, _)) => {
-            // Queue OutAck + answer line + carry + FIN in the EXACT same batch!
-            let _ = in_box.send(host_mesh::DuplexIn::OutAck(true))
+            // Queue Data + FIN BEFORE OutAck so `exchange_ndjson_line` cannot observe `wrote_ok`
+            // before FIN is already in the FIFO mailbox (deterministic same-batch FIN delivery).
             let _ = in_box.send(host_mesh::DuplexIn::Data("{\"ok\":true}\nTAIL-BEFORE-FIN"))
             let _ = in_box.send(host_mesh::DuplexIn::Fin)
+            let _ = in_box.send(host_mesh::DuplexIn::OutAck(true))
           }
           Some(host_mesh::PlaneMessage::DuplexFinish(_)) => {
             let _ = in_box.send(host_mesh::DuplexIn::OutAck(true))

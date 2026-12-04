@@ -2,11 +2,11 @@
 // source: scope_told_wbtest.mbt
 // target: native
 // mbt2pion_commit: fec22e3e48e3077962e8613abb1db89de37c5acf
-// toolchain_lock: 99a367a2427a2007d9b02042fd01f0f4bc8a9658f3e4fcee4c2f20858ca8befa
-// source_commit: ea2f6be96149cfe5ddb109105dde9063c74d3e8e
+// toolchain_lock: 11b5cc63a05cfa8598f433beca8668d9be9e8e18b845811568c30c40ee447060
+// source_commit: f76cc3ed7f9c65321b85d57be777a3cfddb9205f
 // api_map_sha256: 5353ca3b09bc2d76765310b5aa04e253d1d8a1c44dfc9e7dcc0cf6f2b2b5599c
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
-// abi-sha256: 4c5ba787bcce12611adef46772d51d6929c2105ac2fcfd53327e37deb1a323ff
+// abi-sha256: 6d34ca399f01d23a1a0d5d06d7eaeafc3b117be7f0d9dc6141d0019a94467bd8
 
 import "mbt_compat"
 import "ui"
@@ -48,16 +48,16 @@ fn scope_dismissed(how : (ui::Tester) -> Unit) -> Array[Bool] {
       seen.push(open())
       t.draw()
       seen.push(open())
-      { let __mbt_aa_25994 = shown; let __mbt_aa_25995 : String = "its lengths shown: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = seen; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf((__mbt_dbg_a_0[__mbt_dbg_i_0]).to_string())); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_25994) { panic("assertion failed at scope_told_wbtest.mbt:36: " + __mbt_aa_25995) } }
+      { let __mbt_aa_26022 = shown; let __mbt_aa_26023 : String = "its lengths shown: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = seen; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf((__mbt_dbg_a_0[__mbt_dbg_i_0]).to_string())); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_26022) { panic("assertion failed at scope_told_wbtest.mbt:36: " + __mbt_aa_26023) } }
       seen
     }
-    _ => { { let __mbt_aa_25993 = "no 本对话内"; panic("abort: fail at scope_told_wbtest.mbt:20: " + __mbt_aa_25993) } }
+    _ => { { let __mbt_aa_26021 = "no 本对话内"; panic("abort: fail at scope_told_wbtest.mbt:20: " + __mbt_aa_26021) } }
   }
 }
 
 ///|
 test "a request's length menu dismissed by Escape: closed as the key is taken; the frame after closes nothing more, opened again its own" {
-  { let __mbt_aa_25996 = scope_dismissed(fn(t) { t.key_told(ui::key_escape, 0, t.time()) }); let __mbt_aa_25997 = [true, false, false, true, true]; if !(__mbt_aa_25996 == __mbt_aa_25997) { panic("assert_eq failed at scope_told_wbtest.mbt:42") } }
+  { let __mbt_aa_26024 = scope_dismissed(fn(t) { t.key_told(ui::key_escape, 0, t.time()) }); let __mbt_aa_26025 = [true, false, false, true, true]; if !(__mbt_aa_26024 == __mbt_aa_26025) { panic("assert_eq failed at scope_told_wbtest.mbt:42") } }
 }
 
 ///|
@@ -68,7 +68,7 @@ test "a request's length menu dismissed by a press on the page: closed as it goe
     down.push(t.takes_back())
     t.touch_at(2, 880.0, 680.0, t.time())
   })
-  { let __mbt_aa_25998 = (down, seen); let __mbt_aa_25999 = ([false], [true, false, false, true, true]); if !(__mbt_aa_25998 == __mbt_aa_25999) { panic("assert_eq failed at scope_told_wbtest.mbt:53") } }
+  { let __mbt_aa_26026 = (down, seen); let __mbt_aa_26027 = ([false], [true, false, false, true, true]); if !(__mbt_aa_26026 == __mbt_aa_26027) { panic("assert_eq failed at scope_told_wbtest.mbt:53") } }
 }
 
 ///|
@@ -77,5 +77,5 @@ test "a request's 本对话内 pressed again with its menu open, then Escape at 
     let t = scope_tester()
     button_then_escape(t, "本对话内", fn() { t.takes_back() }, frames)
   }
-  { let __mbt_aa_26000 = (run(false), run(true)); let __mbt_aa_26001 = ([false, false, false], [false, false, false]); if !(__mbt_aa_26000 == __mbt_aa_26001) { panic("assert_eq failed at scope_told_wbtest.mbt:62") } }
+  { let __mbt_aa_26028 = (run(false), run(true)); let __mbt_aa_26029 = ([false, false, false], [false, false, false]); if !(__mbt_aa_26028 == __mbt_aa_26029) { panic("assert_eq failed at scope_told_wbtest.mbt:62") } }
 }

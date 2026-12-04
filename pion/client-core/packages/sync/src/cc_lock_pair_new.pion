@@ -65,6 +65,8 @@ fn PairLine::close(self : PairLine) -> Unit {
     return
   }
   self.closed = true
+  // (nothing more is taken once closed: let go of, as it holds the try and the device met, which hold this line)
+  self.idle = None
   self.d.close()
   match self.waiter {
     Some(w) => {
@@ -246,21 +248,8 @@ fn ClientCore::pair_waiting_in(self : ClientCore, base : String) -> (Array[Strin
   (out, approvers)
 }
 
-/// `lock.pair`: the trusted devices dialled, each that answers asked to show a code (`begin`). Answered once the try
-/// is under way (its key made where none is kept); what comes of it is `me.pair`.
-fn ClientCore::pair_begin_k(self : ClientCore, requested : String, k : (Result[base_codec::Json, protocol::CoreError]) -> Unit) -> Unit {
-  match self.held_lock_state(requested) {
-    Some(st) => if st.moved.is_some() {
-      k(Err(lock_moved_err()))
-      return
-    }
-    None => ()
-  }
-  let base = self.device_id
-  if base.length() == 0 {
-    k(Err(protocol::CoreError::{ code: "invalid_params", message: "this device has no key of its own yet" }))
-    return
-  }
+/// `lock.pair` as this device's key `base`.
+fn ClientCore::pair_begin_as_k(self : ClientCore, base : String, k : (Result[base_codec::Json, protocol::CoreError]) -> Unit) -> Unit {
   let (workspaces, approvers) = self.pair_waiting_in(base)
   if workspaces.length() == 0 {
     k(Err(protocol::CoreError::{ code: "invalid_params", message: "this device waits in no workspace" }))

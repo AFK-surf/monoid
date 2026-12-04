@@ -236,8 +236,7 @@ fn ClientCore::personal_add_device_k(
             }
             Ok(_) => ()
           }
-          let removes = [fn(_i : Int) -> Unit { () }]
-          removes[0] = fn(i : Int) -> Unit {
+          let removes = fn(i : Int, removes_again : (Int) -> Unit) -> Unit {
             if i >= stale.length() {
               let out : Array[base_codec::Json] = []
               let pinned = self.personal_pinned()
@@ -253,12 +252,12 @@ fn ClientCore::personal_add_device_k(
                 // (an older key of its id not taken off: the new device is not told it was let in, `#append` failing)
                 match rr {
                   Err(e) => k(Err(e))
-                  Ok(_) => (removes[0])(i + 1)
+                  Ok(_) => removes_again(i + 1)
                 }
               })
             })
           }
-          (removes[0])(0)
+          loop_int(removes, 0)
         })
       })
     })
@@ -304,8 +303,7 @@ fn ClientCore::personal_put_on_bound_k(self : ClientCore, fence : PersonalFence,
     }
   }
   let wss = self.personal_owned_workspaces()
-  let next = [fn(_i : Int) -> Unit { () }]
-  next[0] = fn(i : Int) -> Unit {
+  let next = fn(i : Int, next_again : (Int) -> Unit) -> Unit {
     if i >= wss.length() || self.personal_fence_broken(fence).is_some() {
       k()
       return
@@ -314,7 +312,7 @@ fn ClientCore::personal_put_on_bound_k(self : ClientCore, fence : PersonalFence,
     let st = match self.personal_signs_bound(ws) {
       Some(s) => s
       None => {
-        (next[0])(i + 1)
+        next_again(i + 1)
         return
       }
     }
@@ -323,16 +321,16 @@ fn ClientCore::personal_put_on_bound_k(self : ClientCore, fence : PersonalFence,
       None => false
     }
     if there {
-      (next[0])(i + 1)
+      next_again(i + 1)
       return
     }
     let lf = self.lock_fence(ws, fence.sub)
     let body = form::Json::Obj([("id", form::Json::Str(id)), ("sub", form::Json::Str(fence.sub)), ("kind", form::Json::Str("app")), ("label", form::Json::Str(label)), ("sign_key", form::Json::Str(sk))])
     self.lock_append_k(lf, "device", fn(_st : lock::LockState) -> Result[form::Json, protocol::CoreError] { Ok(body) }, [], fn(_ : Result[base_codec::Json, protocol::CoreError]) -> Unit {
-      (next[0])(i + 1)
+      next_again(i + 1)
     })
   }
-  (next[0])(0)
+  loop_int(next, 0)
 }
 
 /// A device taken off the person's own lock (`removeDevice`), the person asked once: the key and every other key its id
@@ -358,7 +356,7 @@ fn ClientCore::personal_remove_device_k(self : ClientCore, fence : PersonalFence
     }
     None => None
   }
-  (host.unseal)(i18n::tr(self.lang, "core-misc.personal.reason.remove"), fn(u : Result[Int, String]) -> Unit {
+  self.personal_unseal_k(host, i18n::tr(self.lang, "core-misc.personal.reason.remove"), fn(u : Result[Int, String]) -> Unit {
     let handle = match u {
       Ok(h) => h
       Err(e) => {

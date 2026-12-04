@@ -138,7 +138,7 @@ fn overview_parts(
     Some(get) => get()
     None => station_common::json_str_field(raw, "updateChannel").unwrap_or("stable")
   }
-  let features = if channel == "beta" { ["terminal", "projects", "stationMove"] } else { ["stationMove"] }
+  let features = ["terminal", "projects", "stationMove"]
   let extra : Array[(String, base_codec::Json)] = [
     ("features", jstr_arr(features)),
     ("updates", updates_view_json(updates, raw, resolved_channel=Some(channel))),

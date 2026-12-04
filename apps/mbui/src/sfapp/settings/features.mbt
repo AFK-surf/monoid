@@ -1,7 +1,7 @@
 // What is not yet everyone's, as the core says it (client/core-ts/src/features.ts): the app keeps no registry and no
 // rule of its own. The device's own features are the prefs' `features` (each on or off as the core worked it out of the
-// channel and the switches), 设置 › 实验性功能 lists the prefs' `experimentalItems`, and a feature a station runs (its
-// terminals, moving its things) is what that station's overview says (`features`): `station_feature`. Not said yet
+// channel and the switches), 设置 › 实验性功能 lists the prefs' `experimentalItems`, and capabilities a station
+// advertises (`terminal`, `projects`) are read from its overview's `features`: `station_capability`. Not said yet
 // (the prefs not come, a station from before) is off.
 
 ///|
@@ -56,9 +56,10 @@ pub fn experimental_on(core : Core, id : String) -> Bool {
 }
 
 ///|
-/// Whether station `s` (a station as the core shapes it, its `overview` in it) runs its `beta` feature `id`: its own
-/// channel decides, as its overview's `features` says.
-pub fn station_feature(s : Json?, id : String) -> Bool {
+/// Whether station `s` (a station as the core shapes it, its `overview` in it) advertises `id` in its overview's
+/// `features` (graduated capabilities like `"terminal"` and `"projects"`, to distinguish updated stations from older
+/// stable ones).
+pub fn station_capability(s : Json?, id : String) -> Bool {
   match field(field(s, "overview"), "features") {
     Some(Array(ids)) => {
       for x in ids {
