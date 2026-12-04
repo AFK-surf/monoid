@@ -372,12 +372,14 @@ export class HubClient {
 
   /// The station's workspaces may have changed (joined, left, its roster come): where they are not those the last hello
   /// said, the hub is told by connecting again as a later epoch (a hello is the only frame that says them).
-  workspacesChanged(): void {
-    if (this.#stopped || this.#socket === null || wordOf(this.#opts.workspaces()) === this.#said) return;
+  /// Returns true when the carried workspace set actually changed.
+  workspacesChanged(): boolean {
+    if (this.#stopped || this.#socket === null || wordOf(this.#opts.workspaces()) === this.#said) return false;
     log.info("hub", "this station's workspaces changed; connecting again to say them", {});
     this.#cachedToken = null;
     this.nextEpoch();
     this.reconnect();
+    return true;
   }
 
   /// A later session of this station (a serverless one woken): a new epoch, said at the next hello.

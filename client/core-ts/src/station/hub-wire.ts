@@ -27,6 +27,7 @@ export const HUB_CLIENT_REQ_MAX_BYTES = 180 * 1024;
 export const HUB_PING_MS = 25_000;
 /// Local SSE keepalive comment cadence for virtual per-station streams (zero network bytes).
 export const HUB_LOCAL_SSE_KEEPALIVE_MS = 20_000;
+const LOCAL_KEEPALIVE_CHUNK = utf8(": keepalive\n\n");
 /// Default RPC deadline over the Hub.
 export const HUB_REQ_TIMEOUT_MS = 30_000;
 /// Storage key for the client's 32-byte ML-DSA-87 identity seed.
@@ -239,6 +240,10 @@ class SharedHubLink {
   /// Online stations per workspace (`workspace -> Set<stationId>`).
   readonly #online = new Map<string, Set<string>>();
   readonly #subs = new Map<number, VirtualSub>();
+  /// O(1) lookup index (`workspace\0station -> Set<VirtualSub>`) so 100-station event fanout never scans linearly.
+  readonly #subsByStation = new Map<string, Set<VirtualSub>>();
+  /// Active subscriptions with non-empty focus (`open`, `host`, or `job`) for O(1) focus computation.
+  readonly #focusedSubs = new Set<VirtualSub>();
   #lastFocusKey = "";
 
   /// Counters for diagnostics and tests.
@@ -354,6 +359,21 @@ class SharedHubLink {
                       const pid = `p${++self.#ids}`;
                       self.#pingSent.set(pid, self.#host.monotonicMs());
                       return self.#sendFrame({ type: "ping", id: pid });
+                    }),
+                  ),
+                ),
+              ),
+            );
+            // Single shared local SSE keepalive fiber across ALL N virtual station streams (1 timer instead of N).
+            yield* Effect.forkScoped(
+              Effect.forever( // timer: single shared local virtual SSE keepalive comment (zero network bytes)
+                laterSleep(HUB_LOCAL_SSE_KEEPALIVE_MS).pipe( // timer: single shared local virtual SSE keepalive comment (zero network bytes)
+                  Effect.andThen(
+                    Effect.sync(() => {
+                      if (!self.connected()) return;
+                      for (const sub of self.#subs.values()) {
+                        Queue.offerUnsafe(sub.queue, LOCAL_KEEPALIVE_CHUNK);
+                      }
                     }),
                   ),
                 ),
@@ -500,10 +520,22 @@ class SharedHubLink {
       const queue = yield* Queue.unbounded<Uint8Array | null>();
       const focus = parseEventsFocus(path);
       const sub: VirtualSub = { id: ++self.#ids, workspace, station, focus, queue };
+      const stKey = `${workspace}\0${station}`;
+      const hasFocus = focus.open.length > 0 || focus.host || focus.job.length > 0;
       self.#subs.set(sub.id, sub);
+      let bucket = self.#subsByStation.get(stKey);
+      if (bucket === undefined) self.#subsByStation.set(stKey, (bucket = new Set()));
+      bucket.add(sub);
+      if (hasFocus) self.#focusedSubs.add(sub);
       yield* Effect.addFinalizer(() =>
         Effect.sync(() => {
           self.#subs.delete(sub.id);
+          const b = self.#subsByStation.get(stKey);
+          if (b !== undefined) {
+            b.delete(sub);
+            if (b.size === 0) self.#subsByStation.delete(stKey);
+          }
+          if (hasFocus) self.#focusedSubs.delete(sub);
           Queue.offerUnsafe(queue, null);
           self.#syncFocus();
         }),
@@ -512,20 +544,6 @@ class SharedHubLink {
       Queue.offerUnsafe(queue, utf8("retry: 3000\n\n"));
       Queue.offerUnsafe(queue, utf8('event: made\ndata: {"rows":true,"marks":true,"shared":true}\n\n'));
       self.#syncFocus();
-      // Local SSE keepalive (zero network traffic — single Hub WS ping checks liveness for all stations).
-      yield* Effect.forkScoped(
-        Effect.forever( // timer: local virtual SSE keepalive comment (zero network bytes)
-          laterSleep(HUB_LOCAL_SSE_KEEPALIVE_MS).pipe( // timer: local virtual SSE keepalive comment (zero network bytes)
-            Effect.andThen(
-              Effect.sync(() => {
-                if (self.connected() && self.#subs.has(sub.id)) {
-                  Queue.offerUnsafe(queue, utf8(": keepalive\n\n"));
-                }
-              }),
-            ),
-          ),
-        ),
-      );
       const pull: Pull<Uint8Array> = {
         take: Queue.take(queue),
       };
@@ -572,8 +590,7 @@ class SharedHubLink {
     if (!this.connected()) return;
     // Pick the active focused station (the most recently added subscription requesting open/host/job live streams).
     let chosen: { workspace: string; station: string; open: Set<string>; host: boolean; job: Set<string> } | null = null;
-    for (const sub of this.#subs.values()) {
-      if (sub.focus.open.length === 0 && !sub.focus.host && sub.focus.job.length === 0) continue;
+    for (const sub of this.#focusedSubs) {
       if (chosen === null || chosen.workspace !== sub.workspace || chosen.station !== sub.station) {
         chosen = {
           workspace: sub.workspace,
@@ -646,8 +663,9 @@ class SharedHubLink {
         } else {
           set.delete(st);
           // End any virtual SSE streams for this station so `link.ts` marks it offline/reconnecting.
-          for (const sub of this.#subs.values()) {
-            if (sub.workspace === ws && sub.station === st) Queue.offerUnsafe(sub.queue, null);
+          const bucket = this.#subsByStation.get(`${ws}\0${st}`);
+          if (bucket !== undefined) {
+            for (const sub of bucket) Queue.offerUnsafe(sub.queue, null);
           }
         }
         return;
@@ -677,12 +695,12 @@ class SharedHubLink {
         const st = String(frame.station ?? "");
         const ev = String(frame.event ?? "");
         if (ws === "" || st === "" || ev === "") return;
+        const bucket = this.#subsByStation.get(`${ws}\0${st}`);
+        if (bucket === undefined) return;
         const evId = typeof frame.eventId === "string" && frame.eventId !== "" ? frame.eventId : (typeof frame.id === "string" && frame.id !== "" ? frame.id : "");
         const idLine = evId !== "" ? `id: ${evId}\n` : "";
         const chunk = utf8(`${idLine}event: ${ev}\ndata: ${JSON.stringify(frame.data)}\n\n`);
-        for (const sub of this.#subs.values()) {
-          if (sub.workspace === ws && sub.station === st) Queue.offerUnsafe(sub.queue, chunk);
-        }
+        for (const sub of bucket) Queue.offerUnsafe(sub.queue, chunk);
         return;
       }
       case "client.live": {
@@ -692,9 +710,10 @@ class SharedHubLink {
         const ev = String(frame.event ?? "");
         const ch = String(frame.channel ?? "");
         if (ws === "" || st === "" || ev === "") return;
+        const bucket = this.#subsByStation.get(`${ws}\0${st}`);
+        if (bucket === undefined) return;
         const chunk = utf8(`event: ${ev}\ndata: ${JSON.stringify(frame.data)}\n\n`);
-        for (const sub of this.#subs.values()) {
-          if (sub.workspace !== ws || sub.station !== st) continue;
+        for (const sub of bucket) {
           const wants =
             (ch === "host" && sub.focus.host) ||
             (ch.startsWith("open:") && sub.focus.open.includes(ch.slice(5))) ||
@@ -740,6 +759,8 @@ class SharedHubLink {
       Queue.offerUnsafe(sub.queue, null);
     }
     this.#subs.clear();
+    this.#subsByStation.clear();
+    this.#focusedSubs.clear();
   }
 }
 
