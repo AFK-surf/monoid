@@ -1843,3 +1843,110 @@ static void core_stop_now(void) {
   }
   asks_failed();
 }
+
+#if TARGET_OS_IPHONE
+#include <fcntl.h>
+
+// iOS core data directory ($MBUI_CORE_DATA, else ~/Library/Application Support/<bundle id, or mbui>/core),
+// matching `sfcore/apple_engine.m` `core_data_dir` and `stillfail_host_apple.m` (`STILLFAIL_CORE_TS`).
+static const char *ios_core_data_dir(void) {
+  static char *dir;
+  if (dir) return dir;
+  @autoreleasepool {
+    const char *env = getenv("MBUI_CORE_DATA");
+    NSString *path = env && *env ? @(env) : nil;
+    if (!path) {
+      NSURL *support = [NSFileManager.defaultManager URLsForDirectory:NSApplicationSupportDirectory inDomains:NSUserDomainMask].firstObject;
+      NSString *app = NSBundle.mainBundle.bundleIdentifier ?: @"mbui";
+      path = [[support.path stringByAppendingPathComponent:app] stringByAppendingPathComponent:@"core"];
+    }
+    [NSFileManager.defaultManager createDirectoryAtPath:path withIntermediateDirectories:YES attributes:nil error:nil];
+    dir = strdup(path.fileSystemRepresentation);
+  }
+  return dir;
+}
+
+// How long a push's work may take: iOS gives a woken app about 30 s, and suspends or ends one that has not said it is done.
+static const int64_t PUSH_BRING_NS = 25 * NSEC_PER_SEC;
+// Pushes being brought (main thread): the core started for them goes once the last is done.
+static int pushes_bringing;
+
+// Whether the core's files can be read: not before the device's first unlock, when a core started would find its
+// database and Keychain closed and take them for empty. An empty directory has no account to bring anything for.
+static BOOL core_files_open(const char *dir) {
+  NSString *root = @(dir);
+  NSDirectoryEnumerator<NSString *> *files = [NSFileManager.defaultManager enumeratorAtPath:root];
+  for (NSString *name in files) {
+    if (![files.fileAttributes.fileType isEqualToString:NSFileTypeRegular] || files.fileAttributes.fileSize == 0) continue;
+    int fd = open([root stringByAppendingPathComponent:name].fileSystemRepresentation, O_RDONLY);
+    if (fd < 0) return NO;
+    char byte;
+    ssize_t got = read(fd, &byte, 1);
+    close(fd);
+    return got == 1;
+  }
+  return NO;
+}
+
+static NSString *push_json_of(NSDictionary *value) {
+  NSData *data = [NSJSONSerialization dataWithJSONObject:value options:0 error:nil];
+  return data ? [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding] : @"{}";
+}
+
+// What a push is about, onto the device (`notice.bring`, as Android's Push.java): the core told how long the app was
+// away first, since its connections likely went while it was frozen. Replaces ios_app.m's weak one for both
+// `IOS_UI=mbui` and `IOS_UI=pion` (which both link `libmbui_core.a`).
+extern "C" void mb_core_pushed(NSString *workspace, NSString *station, NSString *session, NSString *seq, double away, void (^finish)(BOOL)) {
+  const char *dir = ios_core_data_dir();
+  if (!core_files_open(dir)) {
+    mb_perf_note("push: bring skipped, files closed");
+    finish(NO);
+    return;
+  }
+  const char *cloud = getenv("MBUI_CLOUD");
+  if (!cloud || !*cloud) {
+    id env = NSBundle.mainBundle.infoDictionary[@"MBUIEnvironment"];
+    id val = [env isKindOfClass:NSDictionary.class] ? env[@"MBUI_CLOUD"] : nil;
+    if ([val isKindOfClass:NSString.class] && [val length] > 0) cloud = [val UTF8String];
+  }
+  const char *beta = getenv("MBUI_BETA");
+  if (!mb_core_start_alone(dir, cloud && *cloud ? cloud : "https://app.still.fail", beta && !strcmp(beta, "1"))) {
+    finish(NO);
+    return;
+  }
+  pushes_bringing++;
+  uint64_t began = clock_gettime_nsec_np(CLOCK_MONOTONIC);
+  __block BOOL ended = NO;
+  void (^end)(BOOL, const char *) = ^(BOOL brought, const char *how) {
+    if (ended) return;
+    ended = YES;
+    char line[80];
+    snprintf(line, sizeof line, "push: bring %s %.0f ms", how, (clock_gettime_nsec_np(CLOCK_MONOTONIC) - began) / 1e6);
+    mb_perf_note(line);
+    BOOL last = --pushes_bringing == 0;
+    // (stopping waits for the core's thread: off the main thread, the handler called once its files are let go)
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+      if (last) mb_core_stop_alone();
+      dispatch_async(dispatch_get_main_queue(), ^{ finish(brought); });
+    });
+  };
+  dispatch_after(dispatch_time(DISPATCH_TIME_NOW, PUSH_BRING_NS), dispatch_get_main_queue(), ^{ end(NO, "timed out"); });
+  NSMutableDictionary *bring = [@{@"station" : [NSString stringWithFormat:@"%@/%@", workspace, station], @"session" : session} mutableCopy];
+  NSCharacterSet *notDigits = NSCharacterSet.decimalDigitCharacterSet.invertedSet;
+  if (seq.length && [seq rangeOfCharacterFromSet:notDigits].location == NSNotFound) bring[@"seq"] = @(seq.longLongValue);
+  NSString *params = push_json_of(bring);
+  void (^ask_bring)(void) = ^{
+    mb_core_ask("notice.bring", params.UTF8String, ^(int ok) {
+      dispatch_async(dispatch_get_main_queue(), ^{ end(ok != 0, ok ? "done" : "failed"); });
+    });
+  };
+  if (away < 0) {
+    ask_bring();
+    return;
+  }
+  mb_core_ask("client.wake", push_json_of(@{@"away" : @(away)}).UTF8String, ^(int ok) {
+    (void)ok;
+    dispatch_async(dispatch_get_main_queue(), ask_bring);
+  });
+}
+#endif

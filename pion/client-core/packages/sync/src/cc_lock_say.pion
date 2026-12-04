@@ -57,7 +57,6 @@ fn ClientCore::personal_keep_stated(self : ClientCore, sub : String, said : Arra
     return
   }
   let key = personal_stated_key(sub)
-  let write_now : Array[() -> Unit] = [fn() -> Unit { () }]
   let write_list = fn(done : () -> Unit) -> Unit {
     let arr : Array[base_codec::Json] = []
     for i in 0..<st.stated_order.length() {
@@ -70,56 +69,68 @@ fn ClientCore::personal_keep_stated(self : ClientCore, sub : String, said : Arra
     }
     (host.write)(key, Some(base_codec::json_arr(arr)), fn(_ : Result[Unit, String]) -> Unit { done() })
   }
-  write_now[0] = fn() -> Unit {
-    st.stated_writing = true
-    st.stated_again = false
-    let after = fn() -> Unit {
-      st.stated_writing = false
-      if st.stated_again {
-        write_now[0]()
-      }
+  self.personal_stated_write(StatedWrite::{ st, host, key, write_list })
+}
+
+/// What the statements' list is written with, one write at a time and the latest after it (`personal_keep_stated`).
+struct StatedWrite {
+  st : PersonalState
+  host : PersonalHost
+  key : String
+  write_list : (() -> Unit) -> Unit
+}
+
+/// The list written as it stands, read again first where what is kept was not read whole; another asked meanwhile
+/// written after it.
+fn ClientCore::personal_stated_write(self : ClientCore, w : StatedWrite) -> Unit {
+  let st = w.st
+  st.stated_writing = true
+  st.stated_again = false
+  let after = fn() -> Unit {
+    st.stated_writing = false
+    if st.stated_again {
+      self.personal_stated_write(w)
     }
-    if st.stated_loaded {
-      write_list(after)
+  }
+  if st.stated_loaded {
+    (w.write_list)(after)
+    return
+  }
+  // (what is kept not read whole at the start: read again and put before what was said since, or nothing written over
+  // it; the next statement reads it again)
+  (w.host.read)(w.key, fn(r : Result[Option[base_codec::Json], String]) -> Unit {
+    let mine = st.stated_order
+    let disk = PersonalState::new()
+    personal_take_stated(disk, r)
+    if !disk.stated_loaded {
+      st.stated_writing = false
+      st.stated_again = false
       return
     }
-    // (what is kept not read whole at the start: read again and put before what was said since, or nothing written over
-    // it; the next statement reads it again)
-    (host.read)(key, fn(r : Result[Option[base_codec::Json], String]) -> Unit {
-      let mine = st.stated_order
-      let disk = PersonalState::new()
-      personal_take_stated(disk, r)
-      if !disk.stated_loaded {
-        st.stated_writing = false
-        st.stated_again = false
-        return
+    let merged : Array[(String, String, String, String)] = []
+    let seen : Map[String, Bool] = Map::new()
+    for i in 0..<disk.stated_order.length() {
+      let (h, act, name, role) = disk.stated_order[i]
+      if st.stated.get(h).is_none() {
+        st.stated.set(h, (act, name, role))
       }
-      let merged : Array[(String, String, String, String)] = []
-      let seen : Map[String, Bool] = Map::new()
-      for i in 0..<disk.stated_order.length() {
-        let (h, act, name, role) = disk.stated_order[i]
-        if st.stated.get(h).is_none() {
-          st.stated.set(h, (act, name, role))
-        }
-        seen.set(h, true)
-        merged.push(disk.stated_order[i])
+      seen.set(h, true)
+      merged.push(disk.stated_order[i])
+    }
+    for i in 0..<mine.length() {
+      if seen.get(mine[i].0).is_none() {
+        merged.push(mine[i])
       }
-      for i in 0..<mine.length() {
-        if seen.get(mine[i].0).is_none() {
-          merged.push(mine[i])
-        }
-      }
-      let from = if merged.length() > STATED_KEPT { merged.length() - STATED_KEPT } else { 0 }
-      let last : Array[(String, String, String, String)] = []
-      for i in from..<merged.length() {
-        last.push(merged[i])
-      }
-      st.stated_order = last
-      st.stated_loaded = true
-      write_list(after)
-    })
-  }
-  write_now[0]()
+    }
+    let from = if merged.length() > STATED_KEPT { merged.length() - STATED_KEPT } else { 0 }
+    let last : Array[(String, String, String, String)] = []
+    for i in from..<merged.length() {
+      last.push(merged[i])
+    }
+    st.stated_order = last
+    st.stated_loaded = true
+    (w.write_list)(after)
+  })
 }
 
 /// Whether what an act was asked under beside the account (`stands`, a moved workspace's) still stands.
@@ -167,7 +178,7 @@ fn ClientCore::personal_say_k(
       return
     }
   }
-  (host.unseal)(reason, fn(u : Result[Int, String]) -> Unit {
+  self.personal_unseal_k(host, reason, fn(u : Result[Int, String]) -> Unit {
     let handle = match u {
       Ok(h) => h
       Err(e) => {

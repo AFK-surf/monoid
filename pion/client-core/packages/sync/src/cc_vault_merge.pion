@@ -634,6 +634,7 @@ fn ClientCore::vault_heard(self : ClientCore, address : String, name : String, d
         Err(_) => ()
       }
       self.vault_spread_all(ws)
+      self.vault_auto_box(ws)
     }
     "vault-gone" => {
       let id = match vj_field(d, "id") {

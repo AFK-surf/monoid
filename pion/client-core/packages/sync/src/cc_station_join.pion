@@ -121,7 +121,7 @@ fn ClientCore::call_station_join(self : ClientCore, id : Int64, params : base_co
   let tasks = mode == "tasks"
   let enroll = fn(person : Option[String]) -> Unit {
     let path = "/v1/workspaces/" + present::encode_uri_component(ws) + (if tasks { "/rigs/enrollments" } else { "/enrollments" })
-    exec(sub, "POST", path, Some(base_codec::json_obj([("name", base_codec::json_str(name))])), fn() -> Bool { self.account_epoch == epoch }, fn(r : Result[base_codec::Json, protocol::CoreError]) -> Unit {
+    exec(sub, "POST", path, Some(base_codec::json_obj([("name", base_codec::json_str(name))])), false, fn() -> Bool { self.account_epoch == epoch }, fn(r : Result[base_codec::Json, protocol::CoreError]) -> Unit {
       if self.account_epoch != epoch {
         fail(signed_out_error(self.lang))
         return
@@ -286,7 +286,7 @@ fn ClientCore::join_rig(self : ClientCore, id : Int64, home : String, sid : Stri
   let f = self.rig_fence_with(home, ws)
   let fail = fn(e : protocol::CoreError) -> Unit { self.reply_later(protocol::CoreEvent::Err(id, e)) }
   let path = "/v1/workspaces/" + present::encode_uri_component(ws) + "/rigs/enrollments"
-  exec(sub, "POST", path, Some(base_codec::json_obj([("name", base_codec::json_str(name))])), fn() -> Bool { self.rig_fence_err(f).is_none() }, fn(r : Result[base_codec::Json, protocol::CoreError]) -> Unit {
+  exec(sub, "POST", path, Some(base_codec::json_obj([("name", base_codec::json_str(name))])), false, fn() -> Bool { self.rig_fence_err(f).is_none() }, fn(r : Result[base_codec::Json, protocol::CoreError]) -> Unit {
     match self.rig_fence_err(f) {
       Some(e) => {
         fail(e)

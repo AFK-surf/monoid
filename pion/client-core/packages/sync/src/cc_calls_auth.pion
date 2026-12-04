@@ -1,7 +1,7 @@
 // Sign-in, vault approvals, presets and account switching calls.
 
 import "base_codec"
-import "crypto"
+import "i18n"
 import "protocol"
 import "sql"
 import "store"
@@ -40,13 +40,24 @@ fn ClientCore::call_auth_begin(self : ClientCore, req : protocol::CoreRequest, i
     None =>
     match proto_str(params, "name") {
       Some(s) => s
-      None => "still.fail"
+      // (as `execute.ts` `authBegin` names it: the device's name, else the product's, `brand.name()`)
+      None => match self.prefs_device_name() {
+        Some(n) => n
+        None => self.brand_name_now()
+      }
     }
   }
-  let seed_str = self.workspace + ":" + self.station + ":" + self.auth_seq.to_string() + ":" + self.rt.now().to_string() + ":" + redirect_uri
-  let entropy_hex = base_codec::hex_encode(self.db.shell.random(32))
-  let state_tok = crypto::sha256_hex(("state:" + entropy_hex + ":" + seed_str).to_bytes()).slice(0, 32)
-  let verifier = base_codec::base64url_encode(crypto::sha256(("pkce:" + entropy_hex + ":" + seed_str).to_bytes()))
+  // Each 32 bytes the host drew, as `accounts.ts` `#secret`: still.fail cloud takes no other `state` or verifier
+  // (`cloud/src/auth.ts` `validSecret`).
+  let draw = fn() -> Bytes { self.db.shell.random(32) }
+  let (state_tok, verifier) = match (views::login_secret(draw), views::login_secret(draw)) {
+    (Some(st), Some(v)) => (st, v)
+    _ =>
+    return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{
+      code: "login_failed",
+      message: i18n::tr(self.lang, "core-logic.accounts.login.failed"),
+    }))
+  }
   let url = self.login_flow.begin_oauth(origin, state_tok, verifier, redirect_uri, return_to, device_name)
   // NEVER expose PKCE `verifier`!
   return Some(protocol::CoreEvent::Ok(id, base_codec::json_obj([

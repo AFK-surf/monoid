@@ -129,6 +129,7 @@ fn ClientCore::personal_begin_with_k(self : ClientCore, fence : PersonalFence, r
       Err(e) => k(Err(self.personal_key_refused(e)))
       Ok((key, Some(h))) => with_handle(key, h)
       Ok((key, None)) =>
+      // (a genesis is signed by this device's own key alone, `#myKey`: never a pre-registration's)
       (host.unseal)(reason, fn(u : Result[Int, String]) -> Unit {
         match u {
           Err(e) => k(Err(self.personal_key_refused(e)))
@@ -209,7 +210,7 @@ fn ClientCore::personal_seed_for_k(self : ClientCore, fence : PersonalFence, rea
       k(Err(self.personal_outside_err()))
       return
     }
-    (host.unseal)(reason, fn(u : Result[Int, String]) -> Unit {
+    self.personal_unseal_k(host, reason, fn(u : Result[Int, String]) -> Unit {
       match u {
         Err(e) => k(Err(self.personal_key_refused(e)))
         Ok(h) => if self.personal_fence_broken(fence).is_some() {
@@ -344,15 +345,14 @@ fn ClientCore::personal_add_binds_k(
 ) -> Unit {
   let sub = fence.sub
   let wss = self.personal_owned_workspaces()
-  let next = [fn(_i : Int) -> Unit { () }]
-  next[0] = fn(i : Int) -> Unit {
+  let next = fn(i : Int, next_again : (Int) -> Unit) -> Unit {
     if i >= wss.length() || self.personal_fence_broken(fence).is_some() || !may() {
       k()
       return
     }
     let ws = wss[i]
     match self.moved_bind_said(ws, sub) {
-      None => (next[0])(i + 1)
+      None => next_again(i + 1)
       Some(bind) => {
         let make = fn(after : Array[form::Json]) -> Result[SaidMade, protocol::CoreError] {
           let held = match self.moved_bodies_held(ws) {
@@ -383,11 +383,11 @@ fn ClientCore::personal_add_binds_k(
           }
           self.personal_state_k(fence, handle, ws, make, 0, fn(_ : Result[Unit, protocol::CoreError]) -> Unit {
             done()
-            (next[0])(i + 1)
+            next_again(i + 1)
           }, stands=Some(may))
         })
       }
     }
   }
-  (next[0])(0)
+  loop_int(next, 0)
 }

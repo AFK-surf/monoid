@@ -165,7 +165,7 @@ fn dispatch_to_core(sess : RuntimeSession, req : protocol::CoreRequest) -> Unit 
     _ => None
   }
   let sub_topic_opt : Option[protocol::Topic] = match req {
-    protocol::CoreRequest::Subscribe(_, topic, _, _, _) => Some(topic)
+    protocol::CoreRequest::Subscribe(_, topic, _, _, _, _) => Some(topic)
     protocol::CoreRequest::Unsubscribe(id, _, _) => sess.core.router.active_sub_topic(id)
     _ => None
   }

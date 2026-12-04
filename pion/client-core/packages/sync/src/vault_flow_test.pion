@@ -54,6 +54,8 @@ struct VtStation {
   ask_said : Array[(Int, base_codec::Json)]
   // (what a route not of the vault answers, `<method> <path>` to its status and body)
   routes : Map[String, (Int, String)]
+  // (what `GET /vault/boxes` says beside the certificates: `chains`, `ownChains`, `chainPaths`)
+  boxes_more : Array[(String, base_codec::Json)]
 }
 
 fn VtStation::new() -> VtStation {
@@ -82,6 +84,7 @@ fn VtStation::new() -> VtStation {
     reorder: false,
     ask_said: [],
     routes: Map::new(),
+    boxes_more: [],
   }
 }
 
@@ -184,7 +187,13 @@ fn VtStation::answer(self : VtStation, m : String, p : String, body : base_codec
         }
       }))]))
     }
-    ("GET", "/vault/boxes") => vt_reply(200, base_codec::json_obj([("boxes", base_codec::json_arr(self.boxes))]))
+    ("GET", "/vault/boxes") => {
+      let fs : Array[(String, base_codec::Json)] = [("boxes", base_codec::json_arr(self.boxes))]
+      for f in self.boxes_more {
+        fs.push(f)
+      }
+      vt_reply(200, base_codec::json_obj(fs))
+    }
     ("PUT", "/vault/boxes") => {
       self.boxes.push(body)
       vt_reply(200, base_codec::json_obj([("box", if self.reorder { vt_reordered(body) } else { body })]))
@@ -889,7 +898,7 @@ test "vault: calls of later waves refused as unknown; a vault's prompts and brow
   let st = VtStation::new()
   let h = VtHost::new()
   let core = vt_core(rt, "vt-misc", st, h)
-  for name in ["vault.acceptTofu", "vault.withdraw"] {
+  for name in ["vault.withdraw"] {
     let a = vt_call(core, 1, name, "{" + vt_ws() + "}")
     vt_must(vt_code(a) == "unknown_call", name + ": " + base_codec::json_stringify(a))
   }

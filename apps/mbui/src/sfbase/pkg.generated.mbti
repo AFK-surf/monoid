@@ -604,6 +604,8 @@ pub fn first_line(String) -> String
 
 pub let first_page_waits : @signals.Signal[Bool]
 
+pub let first_splash_leaving : @signals.Signal[Bool]
+
 pub fn fitted_rect(Double, Double, Double, Double, bar? : Double) -> (Double, Double, Double, Double)?
 
 pub let flash_held : @ref.Ref[Bool]

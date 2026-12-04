@@ -103,6 +103,10 @@ fn ClientCore::push_station_memory(self : ClientCore, kind : String, st : String
   // (and the cards of them in messages: `SHOWN_BY`)
   let card = if kind == "screens" { "screenCard" } else { "terminalCard" }
   self.push_subs_where(fn(t : protocol::Topic) -> Bool { (t.name == kind || t.name == card) && topic_text(t, "station") == st })
+  // (a chat's bar shows its station's screens and whether a browser tab may be opened there: `views.ts` `compute`)
+  if kind == "screens" {
+    self.chat_told_again()
+  }
 }
 
 /// What a station said of its screens or terminals, held as said in this authorization (`#heldScreens`).

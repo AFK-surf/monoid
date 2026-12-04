@@ -173,62 +173,79 @@ fn ClientCore::whole_file_as_k(
       (waiting[i])(answer)
     }
   }
-  let whole_again : Array[() -> Unit] = [fn() -> Unit { () }]
-  let attempt = fn(again : Bool) -> Unit {
-    let pieces : Array[Bytes] = []
-    let loaded : Array[Int64] = [0L]
-    let told : Array[Int64] = [0L]
-    let total : Array[Option[Int64]] = [None]
-    let kind : Array[String] = [""]
-    let step : Array[Int64] = [65536L]
-    whole.stop = self.station_file_stream(st, "GET", path, "file.whole", fn(status : Int, headers : Array[(String, String)]) -> Unit {
-      if status != 200 {
+  self.whole_file_attempt(WholeAttempt::{ st, path, bulk, whole, tell, done }, false)
+}
+
+/// What a whole file's read carries to the one more read it may ask (a bulk read cut by its idle time).
+struct WholeAttempt {
+  st : String
+  path : String
+  bulk : Bool
+  whole : WholeRead
+  tell : (Int64, Option[Int64]) -> Unit
+  done : (Result[(String, Bytes), FileFail]) -> Unit
+}
+
+/// One read of a whole file (`again`: the one more asked), a call of its own each, never a closure kept where it reads
+/// itself back, which would keep the read and all it reached.
+fn ClientCore::whole_file_attempt(self : ClientCore, a : WholeAttempt, again : Bool) -> Unit {
+  let st = a.st
+  let path = a.path
+  let bulk = a.bulk
+  let whole = a.whole
+  let tell = a.tell
+  let done = a.done
+  let pieces : Array[Bytes] = []
+  let loaded : Array[Int64] = [0L]
+  let told : Array[Int64] = [0L]
+  let total : Array[Option[Int64]] = [None]
+  let kind : Array[String] = [""]
+  let step : Array[Int64] = [65536L]
+  whole.stop = self.station_file_stream(st, "GET", path, "file.whole", fn(status : Int, headers : Array[(String, String)]) -> Unit {
+    if status != 200 {
+      return
+    }
+    let reply = HttpReply::{ status: status, headers: headers, body: Bytes::new(0) }
+    kind[0] = reply_header(reply, "content-type").unwrap_or("")
+    total[0] = header_int(reply, "content-length")
+    // (every hundredth, else every 64 KB, a small one's every twentieth: a chat's thumbnail is 11-13 KB)
+    step[0] = match total[0] {
+      None => 65536L
+      Some(t) => {
+        let hundredth = t / 100L
+        let twentieth = (t + 19L) / 20L
+        let small = if twentieth < 65536L { twentieth } else { 65536L }
+        if hundredth > small { hundredth } else { small }
+      }
+    }
+    tell(0L, total[0])
+  }, fn(piece : Bytes) -> Unit {
+    pieces.push(piece)
+    loaded[0] = loaded[0] + piece.length().to_int64()
+    if loaded[0] - told[0] >= step[0] {
+      tell(loaded[0], total[0])
+      told[0] = loaded[0]
+    }
+  }, fn(r : Result[HttpReply, FileFail]) -> Unit {
+    let answer : Result[(String, Bytes), FileFail] = match r {
+      Err(f) => Err(f)
+      Ok(reply) =>
+      if reply.status != 200 {
+        Err(file_fail(protocol::CoreError::{ code: "http_" + reply.status.to_string(), message: i18n::tr(self.lang, "station.core.fileUnreadable", []) }, reply.status))
+      } else {
+        Ok((kind[0], join_pieces(pieces)))
+      }
+    }
+    match answer {
+      Err(f) => if bulk && !again && f.error.code == "timeout" {
+        // (a bulk read cut by its idle time asked once more)
+        self.whole_file_attempt(a, true)
         return
       }
-      let reply = HttpReply::{ status: status, headers: headers, body: Bytes::new(0) }
-      kind[0] = reply_header(reply, "content-type").unwrap_or("")
-      total[0] = header_int(reply, "content-length")
-      // (every hundredth, else every 64 KB, a small one's every twentieth: a chat's thumbnail is 11-13 KB)
-      step[0] = match total[0] {
-        None => 65536L
-        Some(t) => {
-          let hundredth = t / 100L
-          let twentieth = (t + 19L) / 20L
-          let small = if twentieth < 65536L { twentieth } else { 65536L }
-          if hundredth > small { hundredth } else { small }
-        }
-      }
-      tell(0L, total[0])
-    }, fn(piece : Bytes) -> Unit {
-      pieces.push(piece)
-      loaded[0] = loaded[0] + piece.length().to_int64()
-      if loaded[0] - told[0] >= step[0] {
-        tell(loaded[0], total[0])
-        told[0] = loaded[0]
-      }
-    }, fn(r : Result[HttpReply, FileFail]) -> Unit {
-      let answer : Result[(String, Bytes), FileFail] = match r {
-        Err(f) => Err(f)
-        Ok(reply) =>
-        if reply.status != 200 {
-          Err(file_fail(protocol::CoreError::{ code: "http_" + reply.status.to_string(), message: i18n::tr(self.lang, "station.core.fileUnreadable", []) }, reply.status))
-        } else {
-          Ok((kind[0], join_pieces(pieces)))
-        }
-      }
-      match answer {
-        Err(f) => if bulk && !again && f.error.code == "timeout" {
-          // (a bulk read cut by its idle time asked once more)
-          (whole_again[0])()
-          return
-        }
-        Ok(_) => ()
-      }
-      done(answer)
-    })
-  }
-  whole_again[0] = fn() -> Unit { attempt(true) }
-  attempt(false)
+      Ok(_) => ()
+    }
+    done(answer)
+  })
 }
 
 /// What a part of the viewer's preview of a chat's image is (`requests.ts` `previewPart`): its type, the whole size, and

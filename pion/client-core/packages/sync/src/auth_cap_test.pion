@@ -222,8 +222,8 @@ test "auth_cap 2: WireOutGen stamps all sub frames, on_boundary clears kept & re
     "handshake JSON carries full client.mbt envelope",
   )
 
-  // Device-global topic (`prefs`): `conn` only, no `authGen`/`vaultGen`
-  match core.handle_wire("{\"id\":10,\"subscribe\":{\"topic\":\"prefs\"},\"keyed\":true}") {
+  // Device-global topic kept (`releases`; `prefs` is `live` and keeps nothing): `conn` only, no `authGen`/`vaultGen`
+  match core.handle_wire("{\"id\":10,\"subscribe\":{\"topic\":\"releases\"},\"keyed\":true}") {
     Some((txt, _)) => {
       auth_cap_must(cap_json_int_eq(txt, "conn", 42), "prefs Value has conn:42")
       auth_cap_must(!cap_json_has_field(txt, "authGen"), "prefs Value omits authGen")
@@ -242,15 +242,15 @@ test "auth_cap 2: WireOutGen stamps all sub frames, on_boundary clears kept & re
     None => ""
   }
   auth_cap_must(prefs_tok.length() > 0, "got prefs keep token")
-  match core.handle_wire("{\"id\":11,\"subscribe\":{\"topic\":\"prefs\"},\"keyed\":true,\"have\":\"" + prefs_tok + "\"}") {
+  match core.handle_wire("{\"id\":11,\"subscribe\":{\"topic\":\"releases\"},\"keyed\":true,\"have\":\"" + prefs_tok + "\"}") {
     Some((txt, _)) => {
       auth_cap_must(txt.contains("\"same\":true") && cap_json_int_eq(txt, "conn", 42) && !cap_json_has_field(txt, "authGen"), "prefs Same has conn:42 only")
     }
     None => auth_cap_must(false, "expected prefs Same")
   }
 
-  // Workspace topic (`settings`): `conn` + `authGen` (no `vaultGen`), also test `kept` cleared on boundary
-  match core.handle_wire("{\"id\":19,\"subscribe\":{\"topic\":\"settings\",\"scope\":\"ws-wire\"},\"keyed\":true}") {
+  // Workspace topic kept (`stations`; `settings` is `live`): `conn` + `authGen` (no `vaultGen`), also test `kept` cleared on boundary
+  match core.handle_wire("{\"id\":19,\"subscribe\":{\"topic\":\"stations\",\"scope\":\"ws-wire\"},\"keyed\":true}") {
     Some((txt, _)) => {
       auth_cap_must(cap_json_int_eq(txt, "conn", 42) && cap_json_int_eq(txt, "authGen", 1) && !cap_json_has_field(txt, "vaultGen"), "settings Value stamped")
     }
@@ -301,7 +301,7 @@ test "auth_cap 2: WireOutGen stamps all sub frames, on_boundary clears kept & re
   auth_cap_must(saw_vaults_g2, "boundary re-anchored active vaults sub at authGen:2, vaultGen:2")
 
   // Old kept token for `settings` was purged by `on_boundary` -> resubscribe with old `have` returns full `value`, NOT `same:true`
-  match core.handle_wire("{\"id\":21,\"subscribe\":{\"topic\":\"settings\",\"scope\":\"ws-wire\"},\"keyed\":true,\"have\":\"" + settings_tok + "\"}") {
+  match core.handle_wire("{\"id\":21,\"subscribe\":{\"topic\":\"stations\",\"scope\":\"ws-wire\"},\"keyed\":true,\"have\":\"" + settings_tok + "\"}") {
     Some((txt, _)) => {
       auth_cap_must(txt.contains("\"value\"") && !txt.contains("\"same\":true"), "purged kept token returns fresh value, not same:true")
       auth_cap_must(cap_json_int_eq(txt, "authGen", 2), "fresh value carries new authGen:2")
@@ -1050,9 +1050,9 @@ test "auth_cap 9: cross-ws identical-payload kept isolation, CompositeCapability
   let core = ClientCore::new("ws-x", "ws-x/st-1", env.rt, env.db, station.transport(), fn() -> Unit {}, conn_seq=Some(77L))
 
   // 9a. Cross-workspace identical-payload kept isolation on Slice1Router:
-  //     ws-x and ws-y both have empty `settings` -> identical payload & identical value token.
+  //     ws-x and ws-y both have empty `stations` -> identical payload & identical value token.
   //     Bumping ws-x purges ONLY ws-x's `(topic_key, token)`; ws-x cannot hit ws-y's entry, while ws-y still hits `same:true`.
-  let _ = core.handle_wire("{\"id\":1,\"subscribe\":{\"topic\":\"settings\",\"scope\":\"ws-x\"},\"keyed\":true}")
+  let _ = core.handle_wire("{\"id\":1,\"subscribe\":{\"topic\":\"stations\",\"scope\":\"ws-x\"},\"keyed\":true}")
   let tok_x = match core.handle_wire("{\"id\":1,\"unsubscribe\":true,\"keep\":true}") {
     Some((txt, _)) => match base_codec::json_parse(txt) {
       base_codec::JsonParseResult::Ok(j) => match base_codec::json_get(j, "v") { Some(base_codec::Json::Str(v)) => v; _ => "" }
@@ -1060,7 +1060,7 @@ test "auth_cap 9: cross-ws identical-payload kept isolation, CompositeCapability
     }
     None => ""
   }
-  let _ = core.handle_wire("{\"id\":2,\"subscribe\":{\"topic\":\"settings\",\"scope\":\"ws-y\"},\"keyed\":true}")
+  let _ = core.handle_wire("{\"id\":2,\"subscribe\":{\"topic\":\"stations\",\"scope\":\"ws-y\"},\"keyed\":true}")
   let tok_y = match core.handle_wire("{\"id\":2,\"unsubscribe\":true,\"keep\":true}") {
     Some((txt, _)) => match base_codec::json_parse(txt) {
       base_codec::JsonParseResult::Ok(j) => match base_codec::json_get(j, "v") { Some(base_codec::Json::Str(v)) => v; _ => "" }
@@ -1070,11 +1070,11 @@ test "auth_cap 9: cross-ws identical-payload kept isolation, CompositeCapability
   }
   auth_cap_must(tok_x.length() > 0 && tok_x == tok_y, "ws-x and ws-y produced identical payload token")
   let _ = core.auth.bump_workspace("ws-x")
-  match core.handle_wire("{\"id\":3,\"subscribe\":{\"topic\":\"settings\",\"scope\":\"ws-x\"},\"keyed\":true,\"have\":\"" + tok_x + "\"}") {
+  match core.handle_wire("{\"id\":3,\"subscribe\":{\"topic\":\"stations\",\"scope\":\"ws-x\"},\"keyed\":true,\"have\":\"" + tok_x + "\"}") {
     Some((txt, _)) => auth_cap_must(txt.contains("\"value\"") && !txt.contains("\"same\":true"), "bumped ws-x MUST NOT hit ws-y's kept entry")
     None => auth_cap_must(false, "expected ws-x fresh value")
   }
-  match core.handle_wire("{\"id\":4,\"subscribe\":{\"topic\":\"settings\",\"scope\":\"ws-y\"},\"keyed\":true,\"have\":\"" + tok_y + "\"}") {
+  match core.handle_wire("{\"id\":4,\"subscribe\":{\"topic\":\"stations\",\"scope\":\"ws-y\"},\"keyed\":true,\"have\":\"" + tok_y + "\"}") {
     Some((txt, _)) => auth_cap_must(txt.contains("\"same\":true"), "unbumped ws-y still hits its own kept entry")
     None => auth_cap_must(false, "expected ws-y same:true")
   }

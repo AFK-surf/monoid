@@ -940,3 +940,47 @@ test "D5: Android cold-start loading and exit stay locked at full display refres
     msg="hollow-eye exit overhead must stay <=250 insts over resting Home: max=\{max_exit_insts}, rest=\{rest_insts}",
   )
 }
+
+///|
+test "Android warm-DB Starting->Stacked immediate-ready hands off into hollow-eye splash_leave once without replaying" {
+  new_run()
+  let ready = @signals.signal(false, same=fn(a, b) { a == b })
+  let base = fixture("home")
+  let src : Source = {
+    ..base,
+    topic_read: fn(name, params) {
+      if !ready.get() {
+        return { value: None, error: None, version: 0 }
+      }
+      base.topic(name, params).get().snapshot()
+    },
+  }
+  let t = @ui.Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=390.0, h=844.0, platform=2)
+  assert_true(launch_intro_active.get(), msg="Starting kicked off Android launch_intro")
+  // Let launch_intro advance while Hermes boots, then deliver accounts + workspaces + chats in one burst.
+  t.run_for(first_slow_ms * 0.5)
+  ready.set(true)
+  t.frame()
+  assert_true(first_shown.get(), msg="warm-DB data already ready on Stacked entry")
+  assert_false(@sfbase.first_page_waits.get(), msg="warm-DB data does not hold first_page_waits")
+  assert_false(launch_intro_active.get(), msg="one-shot handoff clears launch_intro_active so it never replays")
+  assert_true(@sfbase.first_splash_leaving.get(), msg="immediate handoff enters hollow-eye splash_leave")
+  let exit_shapes = t.drawn_shapes().length()
+  assert_true(
+    exit_shapes > 0,
+    msg="hollow-eye silhouette shape must be drawn during immediate handoff exit",
+  )
+  // Mid-exit: still leaving and Home row already visible at alpha=1.0 underneath.
+  t.run_for(splash_leave_ms * 0.45)
+  assert_true(@sfbase.first_splash_leaving.get(), msg="still leaving mid-exit")
+  let row = @ui.view_tree().unwrap().drawn().iter().find_first(fn(d) { d.words == "整理发布清单" }).unwrap()
+  assert_eq(row.alpha, 1.0, msg="Home row visible at full alpha under hollow-eye exit")
+  // After exit completes: first_splash_leaving clears and hollow-eye silhouette unmounts.
+  t.run_for(splash_leave_ms * 0.65 + first_short_ms)
+  assert_false(@sfbase.first_splash_leaving.get(), msg="first_splash_leaving clears once exit completes")
+  assert_true(
+    t.drawn_shapes().length() < exit_shapes,
+    msg="hollow-eye silhouette unmounts once exit completes: after=\{t.drawn_shapes().length()}, exit=\{exit_shapes}",
+  )
+  assert_false(launch_intro_active.get(), msg="launch_intro_active stays false after exit")
+}

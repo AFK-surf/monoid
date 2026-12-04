@@ -521,10 +521,42 @@ pub fn build_overview_with_counts(
     } else {
       ""
     }
+    let pemail : Option[String] = if is_profile_borrowed(pe) {
+      match base_codec::json_get(pe, "share") {
+        Some(sh) => match station_common::json_str_field(sh, "email") {
+          Some(em) if em.length() > 0 => Some(em)
+          _ => None
+        }
+        None => None
+      }
+    } else if acc_kind == "subscription" && (prt == "kiro" || prt == "devin" || prt == "agy") {
+      match cfg_opt {
+        Some(cfg) => {
+          let home_abs = if nodepath::is_absolute(cfg.sep, phome) { phome } else { nodepath::join(cfg.sep, [cfg.data, phome]) }
+          let acct_path = nodepath::join(cfg.sep, [home_abs, prt, "account.json"])
+          match cfg.fs.read_text(acct_path) {
+            Ok(txt) => kiro_noted_email(txt)
+            Err(_) => None
+          }
+        }
+        None => None
+      }
+    } else {
+      None
+    }
+    let enterprise = match acc_obj {
+      Some(acc) => station_common::json_bool_field(acc, "enterprise") == Some(true)
+      None => false
+    }
+    let plabel = match pemail {
+      Some(em) if !is_profile_borrowed(pe) && !pmachine && acc_kind == "subscription" && is_default_subscription_name(prt, plabel, enterprise=enterprise) => em
+      _ => plabel
+    }
     profile_inputs.push(station_api::ProfileOverviewInput::{
       id: pid,
       runtime: prt,
       label: plabel,
+      email: pemail,
       status: "ok",
       models: pmodels,
       named: resolved.named,

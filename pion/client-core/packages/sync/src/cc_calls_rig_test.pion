@@ -459,14 +459,17 @@ test "4H-22a station.join from a rig: enrolled as a rig, the join signed on her 
   let (core, h, g) = rg_join_core(rt, "rg-join", pseed, st)
   let asked : Array[(String, String)] = []
   let token = ["t-1"]
-  core.set_cloud_op_executor(fn(_sub : String, m : String, path : String, body : Option[base_codec::Json], _may : () -> Bool, k : (Result[base_codec::Json, protocol::CoreError]) -> Unit) -> Unit {
+  let afters : Array[Bool] = []
+  core.set_cloud_op_executor(fn(_sub : String, m : String, path : String, body : Option[base_codec::Json], after : Bool, _may : () -> Bool, k : (Result[base_codec::Json, protocol::CoreError]) -> Unit) -> Unit {
     asked.push((m + " " + path, match body { Some(b) => rg_s(b); None => "" }))
+    afters.push(after)
     k(Ok(base_codec::json_obj([("token", base_codec::json_str(token[0]))])))
   })
   let join = "{\"workspace\":\"" + RG_WS2 + "\",\"station\":\"" + LW_WS + "/" + RG_RIG + "\",\"mode\":\"full\"}"
   rg_must(lw_call(core, 1, "station.join", join).is_none(), "later")
   let _ = rt.run_ready()
   rg_must(asked.length() == 1 && asked[0].0 == "POST /v1/workspaces/" + RG_WS2 + "/rigs/enrollments" && asked[0].1 == "{\"name\":\"Pi\"}", "enrolled as a rig, by its name")
+  rg_must(afters == [false], "bare, as `memberships.ts` `join` asks it (`provider.request`): nothing read after it")
   let _ = rg_person_reads(st, [g])
   rg_must(h.asked.length() == 1 && h.asked[0] == i18n::tr("zh", "core-misc.rig.reason.join", [("name", "Pi")]), "asked once")
   let line = rg_answer(st, "POST /rigs/" + RG_RIG + "/join", 200, "{\"workspace\":\"" + RG_WS2 + "\",\"workspace_name\":\"Two\"}")
@@ -504,7 +507,7 @@ test "4H-22a station.join from a rig: Bob's rig, the workspace joined confirmed 
   let st = LwStation::new(rt)
   let (core, h, g) = rg_join_core(rt, "rg-join-fence", lw_seed(212), st)
   let asked : Array[String] = []
-  core.set_cloud_op_executor(fn(_sub : String, m : String, path : String, _body : Option[base_codec::Json], _may : () -> Bool, k : (Result[base_codec::Json, protocol::CoreError]) -> Unit) -> Unit {
+  core.set_cloud_op_executor(fn(_sub : String, m : String, path : String, _body : Option[base_codec::Json], _after : Bool, _may : () -> Bool, k : (Result[base_codec::Json, protocol::CoreError]) -> Unit) -> Unit {
     asked.push(m + " " + path)
     k(Ok(base_codec::json_obj([("token", base_codec::json_str("t"))])))
   })
@@ -524,7 +527,7 @@ test "4H-22a station.join from a rig: Bob's rig, the workspace joined confirmed 
   // the workspace joined confirmed again while the person is asked
   let st2 = LwStation::new(rt)
   let (core2, h2, g2) = rg_join_core(rt, "rg-join-fence-2", lw_seed(213), st2)
-  core2.set_cloud_op_executor(fn(_sub : String, _m : String, _path : String, _body : Option[base_codec::Json], _may : () -> Bool, k : (Result[base_codec::Json, protocol::CoreError]) -> Unit) -> Unit {
+  core2.set_cloud_op_executor(fn(_sub : String, _m : String, _path : String, _body : Option[base_codec::Json], _after : Bool, _may : () -> Bool, k : (Result[base_codec::Json, protocol::CoreError]) -> Unit) -> Unit {
     k(Ok(base_codec::json_obj([("token", base_codec::json_str("t"))])))
   })
   h2.hold_unseal = true
@@ -693,7 +696,7 @@ test "4H-22a R2 station.join from a rig: the workspace joined confirmed again an
   let rt = effect::Runtime::new()
   let st = LwStation::new(rt)
   let (core, h, g) = rg_join_core(rt, "rg-join-gen", lw_seed(218), st)
-  core.set_cloud_op_executor(fn(_sub : String, _m : String, _path : String, _body : Option[base_codec::Json], _may : () -> Bool, k : (Result[base_codec::Json, protocol::CoreError]) -> Unit) -> Unit {
+  core.set_cloud_op_executor(fn(_sub : String, _m : String, _path : String, _body : Option[base_codec::Json], _after : Bool, _may : () -> Bool, k : (Result[base_codec::Json, protocol::CoreError]) -> Unit) -> Unit {
     k(Ok(base_codec::json_obj([("token", base_codec::json_str("t"))])))
   })
   h.hold_unseal = true
@@ -720,7 +723,7 @@ test "4H-22a R2 station.join from a rig: a workspace joined that its view says i
   let two = "{\"id\":\"" + RG_WS2 + "\",\"name\":\"Two\",\"role\":\"owner\",\"locked\":true,\"lock\":{\"seq\":1,\"hash\":\"" + hh + "\",\"genesis\":\"" + hh + "\"},\"stations\":[{\"id\":\"c1\",\"name\":\"Cedar\"}]}"
   let _ = core.db.run(sql_workspace_put(), params=[base_codec::json_str(RG_WS2), base_codec::json_str(two), base_codec::json_int64(1001L)])
   let token = ["t"]
-  core.set_cloud_op_executor(fn(_sub : String, _m : String, _path : String, _body : Option[base_codec::Json], _may : () -> Bool, k : (Result[base_codec::Json, protocol::CoreError]) -> Unit) -> Unit {
+  core.set_cloud_op_executor(fn(_sub : String, _m : String, _path : String, _body : Option[base_codec::Json], _after : Bool, _may : () -> Bool, k : (Result[base_codec::Json, protocol::CoreError]) -> Unit) -> Unit {
     k(Ok(if token[0].length() > 0 { base_codec::json_obj([("token", base_codec::json_str(token[0]))]) } else { base_codec::json_obj([]) }))
   })
   let join = "{\"workspace\":\"" + RG_WS2 + "\",\"station\":\"" + LW_WS + "/" + RG_RIG + "\"}"
@@ -780,7 +783,7 @@ test "4H-22a R2 station.join from a rig: the workspace joined confirmed again af
   let rt = effect::Runtime::new()
   let st = LwStation::new(rt)
   let (core, h, g) = rg_join_core(rt, "rg-join-may", lw_seed(222), st)
-  core.set_cloud_op_executor(fn(_sub : String, _m : String, _path : String, _body : Option[base_codec::Json], _may : () -> Bool, k : (Result[base_codec::Json, protocol::CoreError]) -> Unit) -> Unit {
+  core.set_cloud_op_executor(fn(_sub : String, _m : String, _path : String, _body : Option[base_codec::Json], _after : Bool, _may : () -> Bool, k : (Result[base_codec::Json, protocol::CoreError]) -> Unit) -> Unit {
     k(Ok(base_codec::json_obj([("token", base_codec::json_str("t"))])))
   })
   h.hold_unseal = true
@@ -904,7 +907,7 @@ test "4H-22a R3 station.join from a rig: the lock of a workspace joined read as 
   let hh = "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
   let two = "{\"id\":\"" + RG_WS2 + "\",\"name\":\"Two\",\"role\":\"owner\",\"locked\":true,\"lock\":{\"seq\":1,\"hash\":\"" + hh + "\",\"genesis\":\"" + hh + "\"},\"stations\":[{\"id\":\"c1\",\"name\":\"Cedar\"}]}"
   let _ = core.db.run(sql_workspace_put(), params=[base_codec::json_str(RG_WS2), base_codec::json_str(two), base_codec::json_int64(1001L)])
-  core.set_cloud_op_executor(fn(_sub : String, _m : String, _path : String, _body : Option[base_codec::Json], _may : () -> Bool, k : (Result[base_codec::Json, protocol::CoreError]) -> Unit) -> Unit {
+  core.set_cloud_op_executor(fn(_sub : String, _m : String, _path : String, _body : Option[base_codec::Json], _after : Bool, _may : () -> Bool, k : (Result[base_codec::Json, protocol::CoreError]) -> Unit) -> Unit {
     k(Ok(base_codec::json_obj([("token", base_codec::json_str("t"))])))
   })
   let cloud = LwCloud::new(rt)
@@ -1058,10 +1061,15 @@ test "4H-22a R5 rig.decide: this device said again waiting its turn behind anoth
   let (core, h, g) = rg_core(rt, "rg-restate-turn", lw_seed(231), st)
   let cloud = LwCloud::new(rt)
   cloud.wire(core)
-  let held = rg_hold_turn(core)
+  // (the person's lock read first, in the turn every read is decided in; the act's own turn held once the person answers)
+  h.hold_unseal = true
   let _ = lw_call(core, 1, "rig.decide", "{\"station\":\"" + LW_WS + "/" + LW_ST + "\",\"request\":\"r1\",\"allow\":true,\"ask\":{\"rig\":\"" + RG_RIG + "\"}}")
   let _ = rt.run_ready()
   let _ = rg_person_reads(st, [g])
+  let held = rg_hold_turn(core)
+  rg_must(h.unseal_held.length() == 1, "the person being asked")
+  (h.unseal_held[0])()
+  let _ = rt.run_ready()
   rg_must(h.asked.length() == 1 && rg_posts(cloud) == 0, "the person asked, the turn waited for")
   core.auth.bump_workspace(LW_WS)
   (held[0])()
@@ -1087,10 +1095,15 @@ test "4H-22a R5 rig.decide: what lost its place signed again waiting its turn, i
   let add_x = pr_device_entry(pseed, 2, lw_hash(c.dz), "device", lw_seed(287))
   h.kv.set(pr_hex_key("personal-lock-aside-"), base_codec::json_stringify(lw_codec([add_x])))
   pl_pin(core, [c.g, c.dz, c.oth])
-  let held = rg_hold_turn(core)
+  // (the person's lock read first, in the turn every read is decided in; the act's own turn held once the person answers)
+  h.hold_unseal = true
   let _ = lw_call(core, 1, "rig.decide", "{\"station\":\"" + LW_WS + "/" + LW_ST + "\",\"request\":\"r1\",\"allow\":true,\"ask\":{\"rig\":\"" + RG_RIG + "\"}}")
   let _ = rt.run_ready()
   let _ = rg_person_reads(st, [c.g, c.dz, c.oth])
+  let held = rg_hold_turn(core)
+  rg_must(h.unseal_held.length() == 1, "the person being asked")
+  (h.unseal_held[0])()
+  let _ = rt.run_ready()
   rg_must(h.asked.length() == 1 && rg_posts(cloud) == 0, "the person asked, X's signing again waiting its turn")
   core.auth.bump_workspace(LW_WS)
   (held[0])()

@@ -155,6 +155,8 @@ pub struct RemoteHost {
   mut bytes_next : Int
   /// In-flight binary payloads from peers (`file.put`, etc.) keyed by `bytes` ID.
   in_bytes : Map[Int, Bytes]
+  /// In-flight spooled file paths from peers (`file.put` > 16 MiB) keyed by `bytes` ID.
+  in_spooled : Map[Int, String]
   /// Outgoing binary payloads for peers (`file.get` / `sync.get`) keyed by `outBytes` ID.
   out_bytes : Map[Int, Bytes]
   /// In-flight landed `sync.put` file paths cleaned up on completion, worker exit, close, or db rotation.
@@ -200,6 +202,7 @@ pub fn RemoteHost::new(
     pid: pid,
     bytes_next: 0,
     in_bytes: Map::new(),
+    in_spooled: Map::new(),
     out_bytes: Map::new(),
     active_landed: Map::new(),
     asking_count: Map::new(),
@@ -248,6 +251,17 @@ pub fn RemoteHost::take_in_bytes(self : RemoteHost, id : Int) -> Option[Bytes] {
     Some(b) => {
       let _ = self.in_bytes.remove(id)
       Some(b)
+    }
+    None => None
+  }
+}
+
+/// Consume incoming spooled peer file path by handle ID (`node.filePut`).
+pub fn RemoteHost::take_in_spooled(self : RemoteHost, id : Int) -> Option[String] {
+  match self.in_spooled.get(id) {
+    Some(p) => {
+      let _ = self.in_spooled.remove(id)
+      Some(p)
     }
     None => None
   }
@@ -509,6 +523,7 @@ pub fn RemoteHost::handle_peer_request(
   incoming_bytes : Option[Bytes],
   on_done : (Result[HandleResult, RpcError]) -> Unit,
   recheck_peer_auth~ : Option[(String, String, String, base_codec::Json) -> Result[Unit, String]] = None,
+  spooled_path~ : Option[String] = None,
 ) -> Unit {
   if self.closed {
     on_done(Err(RpcError::actor_closed()))
@@ -659,11 +674,41 @@ pub fn RemoteHost::handle_peer_request(
           }
           None => ()
         }
-        let _ = self.call_remote(
-          "handle",
-          [base_codec::json_str(workspace), base_codec::json_str(peer), asked],
-          finish_answer,
-        )
+        match spooled_path {
+          // A sync's packed pieces its host wrote to a file of their own as they came (PACKED at most): landed there.
+          Some(sp_path) if method == "sync.put" => {
+            let with_landed = json_obj_set_key(asked, "landed", base_codec::json_str(sp_path))
+            let _ = self.call_remote(
+              "handle",
+              [base_codec::json_str(workspace), base_codec::json_str(peer), with_landed],
+              fn(res : Result[base_codec::Json, String]) -> Unit {
+                (self.ports.unlink_landed_async)(sp_path, fn() -> Unit { () })
+                finish_answer(res)
+              },
+            )
+          }
+          Some(sp_path) => {
+            self.bytes_next = self.bytes_next + 1
+            let bid = self.bytes_next
+            self.in_spooled.set(bid, sp_path)
+            let with_bid = json_obj_set_key(asked, "bytes", base_codec::json_int(bid))
+            let _ = self.call_remote(
+              "handle",
+              [base_codec::json_str(workspace), base_codec::json_str(peer), with_bid],
+              fn(res : Result[base_codec::Json, String]) -> Unit {
+                let _ = self.in_spooled.remove(bid)
+                finish_answer(res)
+              },
+            )
+          }
+          None => {
+            let _ = self.call_remote(
+              "handle",
+              [base_codec::json_str(workspace), base_codec::json_str(peer), asked],
+              finish_answer,
+            )
+          }
+        }
       }
     }
   }

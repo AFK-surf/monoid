@@ -43,7 +43,7 @@ import { presentHistory } from "../history.ts";
 import { sentFrom, sentHead } from "../sent-from.ts";
 export { sentFrom };
 import { archiveHintOf, badgeKindsOf, failsGoneOf, jobsSeenOf, type ArchiveHint } from "../prefs.ts";
-import { stationFeature } from "../features.ts";
+import { stationHasCapability } from "../features.ts";
 import { markdown, markdownHere, mdKey, type MdStore } from "../markdown.ts";
 import { heardFiles, type Said } from "../elsewhere.ts";
 import { isImage, near, placeFiles } from "../placed.ts";
@@ -2382,9 +2382,9 @@ export class Views implements Owner {
     const screens = arr(get(screensHeld, "screens")).map((s) => ({ id: s.id, kind: s.kind, title: s.title, line: s.line, ...(s.agent === true ? { agent: true } : {}) }));
     if (screens.length > 0) v.screens = screens;
     if (v.offline !== true && get(screensHeld, "browser") === true && get(screensHeld, "control") === true) v.canBrowser = true;
-    if (v.offline !== true && stationFeature(overview, "terminal") && role !== "viewer") v.canTerminal = true;
-    if (stationFeature(overview, "projects")) v.projects = true;
-    if (v.offline !== true && stationFeature(overview, "projects") && role !== "viewer") v.projectsWritable = true;
+    if (v.offline !== true && stationHasCapability(overview, "terminal") && role !== "viewer") v.canTerminal = true;
+    if (stationHasCapability(overview, "projects")) v.projects = true;
+    if (v.offline !== true && stationHasCapability(overview, "projects") && role !== "viewer") v.projectsWritable = true;
     if (v.offline === true) {
       v.offlineNote = looks.offlineNote(v.link, this.stationName(station));
       if (get(v.link, "cause") === "updating") v.updating = true;
@@ -2983,7 +2983,7 @@ export class Views implements Owner {
           else state = "connecting";
         }
       }
-      if (!rigIds.has(s.id) && stationFeature(part, "projects")) {
+      if (!rigIds.has(s.id) && stationHasCapability(part, "projects")) {
         projects = true;
         if (state === "online" && wsRole !== "viewer") projectsWritable = true;
       }

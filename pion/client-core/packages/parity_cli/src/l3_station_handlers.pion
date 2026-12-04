@@ -6,6 +6,8 @@
 import "base_codec"
 import "sync"
 import "present"
+import "store"
+import "views"
 
 fn psh_clock(args : base_codec::Json) -> present::PresentClock {
   let now = match base_codec::json_get(args, "now") {
@@ -36,6 +38,10 @@ fn psh_ty(v : base_codec::Json) -> present::SchTy {
 }
 
 pub fn handle_l3_station_op(op : String, args : base_codec::Json, sess : ParityCoreSession) -> Option[String] {
+  match handle_chat_looks_op(op, args) {
+    Some(r) => return Some(r)
+    None => ()
+  }
   if op == "present.profile" {
     return Some(ok_resp(present::present_profile(get_json(args, "p"), get_str(args, "lang"))))
   }
@@ -228,6 +234,115 @@ pub fn handle_l3_station_op(op : String, args : base_codec::Json, sess : ParityC
       Some(v) => base_codec::json_obj([("ok", v)])
       None => base_codec::json_obj([("error", base_codec::json_bool(true))])
     }))
+  }
+  None
+}
+
+// ── `looks.ts`' chat lines and `features.ts`, for `test/parity-chat-looks.test.mjs` ──
+
+fn pcl_opt(x : Option[base_codec::Json]) -> base_codec::Json {
+  match x {
+    Some(j) => j
+    None => base_codec::Json::Null
+  }
+}
+
+fn pcl_strs(v : base_codec::Json) -> Array[String] {
+  let out : Array[String] = []
+  for x in present::cj_arr_of(v) {
+    match x {
+      base_codec::Json::Str(s) => out.push(s)
+      _ => ()
+    }
+  }
+  out
+}
+
+fn pcl_named(args : base_codec::Json) -> (String) -> String {
+  let names = get_json(args, "names")
+  fn(id : String) -> String {
+    match base_codec::json_get(names, id) {
+      Some(base_codec::Json::Str(n)) => n
+      _ => ""
+    }
+  }
+}
+
+fn handle_chat_looks_op(op : String, args : base_codec::Json) -> Option[String] {
+  let lang = get_str(args, "lang")
+  let none = views::OutboxKept::{ raw_of: fn(_ : String) -> Option[base_codec::Json] { None } }
+  if op == "looks.linkShown" {
+    return Some(ok_resp(pcl_opt(views::link_shown(get_json(args, "link"), get_str(args, "name"), lang))))
+  }
+  if op == "looks.offlineNote" {
+    return Some(ok_resp(base_codec::json_str(views::offline_note(get_json(args, "link"), get_str(args, "name"), lang))))
+  }
+  if op == "looks.stationUpdate" {
+    let dismissed = match base_codec::json_get(args, "dismissed") {
+      Some(base_codec::Json::Str(d)) => Some(d)
+      _ => None
+    }
+    let u = views::station_update(get_json(args, "overview"), get_json(args, "chat"), dismissed, present::cj_true(args, "open"), present::cj_true(args, "manager"), get_str(args, "name"), lang)
+    return Some(ok_resp(pcl_opt(u)))
+  }
+  if op == "looks.outbox" {
+    let notice = match base_codec::json_get(args, "notice") {
+      Some(base_codec::Json::Obj(fs)) => Some(base_codec::Json::Obj(fs))
+      _ => None
+    }
+    let shown = views::outbox_waits(views::outbox_shown(present::cj_arr_of(get_json(args, "outbox")), none), notice, none, lang)
+    let out = if present::cj_true(args, "offline") { views::outbox_held(shown, none, lang) } else { shown }
+    return Some(ok_resp(base_codec::json_arr(out)))
+  }
+  if op == "looks.moving" {
+    return Some(ok_resp(pcl_opt(views::moving_of(get_json(args, "chats"), pcl_strs(get_json(args, "keys")), pcl_named(args), lang))))
+  }
+  if op == "looks.moveFailed" {
+    let gone = get_json(args, "dismissed")
+    let failed = views::move_failed_of(get_json(args, "failed"), pcl_strs(get_json(args, "keys")), pcl_named(args), fn(k : String) -> Double {
+      match base_codec::json_get(gone, k) {
+        Some(base_codec::Json::Num(n, _)) => n
+        _ => 0.0
+      }
+    })
+    return Some(ok_resp(pcl_opt(failed)))
+  }
+  if op == "looks.moveFailedRow" {
+    let gone = get_json(args, "dismissed")
+    let row = views::move_failed_row(get_json(args, "row"), get_json(args, "move"), pcl_named(args), fn(k : String) -> Double {
+      match base_codec::json_get(gone, k) {
+        Some(base_codec::Json::Num(n, _)) => n
+        _ => 0.0
+      }
+    })
+    return Some(ok_resp(row))
+  }
+  if op == "looks.rowWords" {
+    let w = views::row_words(present::cj_true(args, "online"), get_str(args, "name"), get_json(args, "link"), lang)
+    let fs : Array[(String, base_codec::Json)] = []
+    match w.offline {
+      Some(o) => fs.push(("offline", base_codec::json_str(o)))
+      None => ()
+    }
+    if w.updating {
+      fs.push(("updating", base_codec::json_bool(true)))
+    }
+    match w.reconnecting {
+      Some(r) => fs.push(("reconnecting", base_codec::json_str(r)))
+      None => ()
+    }
+    return Some(ok_resp(base_codec::json_obj(fs)))
+  }
+  if op == "features.prefs" {
+    let prefs = get_json(args, "prefs")
+    let test = present::cj_true(args, "test")
+    return Some(ok_resp(base_codec::json_obj([
+      ("experimental", store::experimental_json(prefs)),
+      ("features", store::features_of(prefs, test)),
+      ("experimentalItems", store::experimental_items_of(prefs, test)),
+      ("terminal", base_codec::json_bool(store::station_has_capability(get_json(args, "overview"), "terminal"))),
+      ("projects", base_codec::json_bool(store::station_has_capability(get_json(args, "overview"), "projects"))),
+    ])))
   }
   None
 }

@@ -2,11 +2,11 @@
 // source: profiles_overview_perf_wbtest.mbt
 // target: native
 // mbt2pion_commit: fec22e3e48e3077962e8613abb1db89de37c5acf
-// toolchain_lock: 99a367a2427a2007d9b02042fd01f0f4bc8a9658f3e4fcee4c2f20858ca8befa
-// source_commit: ea2f6be96149cfe5ddb109105dde9063c74d3e8e
+// toolchain_lock: 11b5cc63a05cfa8598f433beca8668d9be9e8e18b845811568c30c40ee447060
+// source_commit: f76cc3ed7f9c65321b85d57be777a3cfddb9205f
 // api_map_sha256: 5353ca3b09bc2d76765310b5aa04e253d1d8a1c44dfc9e7dcc0cf6f2b2b5599c
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
-// abi-sha256: 4c5ba787bcce12611adef46772d51d6929c2105ac2fcfd53327e37deb1a323ff
+// abi-sha256: 6d34ca399f01d23a1a0d5d06d7eaeafc3b117be7f0d9dc6141d0019a94467bd8
 
 import "mbt_compat"
 import "settings"
@@ -50,7 +50,7 @@ fn ov_perf_max_passes(since? : Int) -> (Int, Int) {
   let j = ui::journal()
   for i in since..<j.length() {
     match j[i] {
-      .Work(__mbt_sp_24107) if (match __mbt_sp_24107.what { .Frame(f) => true, _ => false }) => match __mbt_sp_24107.what { .Frame(f) => {
+      .Work(__mbt_sp_24135) if (match __mbt_sp_24135.what { .Frame(f) => true, _ => false }) => match __mbt_sp_24135.what { .Frame(f) => {
         if f.passes > max_passes {
           max_passes = f.passes
         }
@@ -68,20 +68,20 @@ fn ov_perf_max_passes(since? : Int) -> (Int, Int) {
 fn ov_perf_audit_clean(t : ui::Tester, at : String, check_tree_room? : Bool) -> Unit {
   let check_tree_room = match check_tree_room { Some(__mbt_v) => __mbt_v, None => true }
 
-  { let __mbt_aa_24108 = t.unasked_faults(); let __mbt_aa_24109 : String = "\{at} unasked"; if !(__mbt_aa_24108 == []) { panic("assert_eq failed at profiles_overview_perf_wbtest.mbt:50" + ": " + __mbt_aa_24109) } }
-  { let __mbt_aa_24110 = t.room_faults(); let __mbt_aa_24111 : String = "\{at} room"; if !(__mbt_aa_24110 == []) { panic("assert_eq failed at profiles_overview_perf_wbtest.mbt:51" + ": " + __mbt_aa_24111) } }
+  { let __mbt_aa_24136 = t.unasked_faults(); let __mbt_aa_24137 : String = "\{at} unasked"; if !(__mbt_aa_24136 == []) { panic("assert_eq failed at profiles_overview_perf_wbtest.mbt:50" + ": " + __mbt_aa_24137) } }
+  { let __mbt_aa_24138 = t.room_faults(); let __mbt_aa_24139 : String = "\{at} room"; if !(__mbt_aa_24138 == []) { panic("assert_eq failed at profiles_overview_perf_wbtest.mbt:51" + ": " + __mbt_aa_24139) } }
   if check_tree_room {
-    { let __mbt_aa_24112 = t.tree_room_faults(); let __mbt_aa_24113 : String = "\{at} tree_room"; if !(__mbt_aa_24112 == []) { panic("assert_eq failed at profiles_overview_perf_wbtest.mbt:53" + ": " + __mbt_aa_24113) } }
+    { let __mbt_aa_24140 = t.tree_room_faults(); let __mbt_aa_24141 : String = "\{at} tree_room"; if !(__mbt_aa_24140 == []) { panic("assert_eq failed at profiles_overview_perf_wbtest.mbt:53" + ": " + __mbt_aa_24141) } }
   }
-  { let __mbt_aa_24114 = t.squeeze_faults(); let __mbt_aa_24115 : String = "\{at} squeeze"; if !(__mbt_aa_24114 == []) { panic("assert_eq failed at profiles_overview_perf_wbtest.mbt:55" + ": " + __mbt_aa_24115) } }
-  { let __mbt_aa_24116 = t.gap_faults(); let __mbt_aa_24117 : String = "\{at} gap"; if !(__mbt_aa_24116 == []) { panic("assert_eq failed at profiles_overview_perf_wbtest.mbt:56" + ": " + __mbt_aa_24117) } }
-  { let __mbt_aa_24118 = t.corner_faults(); let __mbt_aa_24119 : String = "\{at} corner"; if !(__mbt_aa_24118 == []) { panic("assert_eq failed at profiles_overview_perf_wbtest.mbt:57" + ": " + __mbt_aa_24119) } }
-  { let __mbt_aa_24120 = t.height_faults(); let __mbt_aa_24121 : String = "\{at} height"; if !(__mbt_aa_24120 == []) { panic("assert_eq failed at profiles_overview_perf_wbtest.mbt:58" + ": " + __mbt_aa_24121) } }
-  { let __mbt_aa_24122 = t.first_line_faults(); let __mbt_aa_24123 : String = "\{at} first_line"; if !(__mbt_aa_24122 == []) { panic("assert_eq failed at profiles_overview_perf_wbtest.mbt:59" + ": " + __mbt_aa_24123) } }
-  { let __mbt_aa_24124 = t.line_start_faults(); let __mbt_aa_24125 : String = "\{at} line_start"; if !(__mbt_aa_24124 == []) { panic("assert_eq failed at profiles_overview_perf_wbtest.mbt:60" + ": " + __mbt_aa_24125) } }
-  { let __mbt_aa_24126 = t.unseen_press_faults(); let __mbt_aa_24127 : String = "\{at} unseen_press"; if !(__mbt_aa_24126 == []) { panic("assert_eq failed at profiles_overview_perf_wbtest.mbt:61" + ": " + __mbt_aa_24127) } }
-  { let __mbt_aa_24128 = t.fixed_outgrown(); let __mbt_aa_24129 : String = "\{at} fixed_outgrown"; if !(__mbt_aa_24128 == []) { panic("assert_eq failed at profiles_overview_perf_wbtest.mbt:62" + ": " + __mbt_aa_24129) } }
-  { let __mbt_aa_24130 = t.contrast_faults(); let __mbt_aa_24131 : String = "\{at} contrast"; if !(__mbt_aa_24130 == []) { panic("assert_eq failed at profiles_overview_perf_wbtest.mbt:63" + ": " + __mbt_aa_24131) } }
+  { let __mbt_aa_24142 = t.squeeze_faults(); let __mbt_aa_24143 : String = "\{at} squeeze"; if !(__mbt_aa_24142 == []) { panic("assert_eq failed at profiles_overview_perf_wbtest.mbt:55" + ": " + __mbt_aa_24143) } }
+  { let __mbt_aa_24144 = t.gap_faults(); let __mbt_aa_24145 : String = "\{at} gap"; if !(__mbt_aa_24144 == []) { panic("assert_eq failed at profiles_overview_perf_wbtest.mbt:56" + ": " + __mbt_aa_24145) } }
+  { let __mbt_aa_24146 = t.corner_faults(); let __mbt_aa_24147 : String = "\{at} corner"; if !(__mbt_aa_24146 == []) { panic("assert_eq failed at profiles_overview_perf_wbtest.mbt:57" + ": " + __mbt_aa_24147) } }
+  { let __mbt_aa_24148 = t.height_faults(); let __mbt_aa_24149 : String = "\{at} height"; if !(__mbt_aa_24148 == []) { panic("assert_eq failed at profiles_overview_perf_wbtest.mbt:58" + ": " + __mbt_aa_24149) } }
+  { let __mbt_aa_24150 = t.first_line_faults(); let __mbt_aa_24151 : String = "\{at} first_line"; if !(__mbt_aa_24150 == []) { panic("assert_eq failed at profiles_overview_perf_wbtest.mbt:59" + ": " + __mbt_aa_24151) } }
+  { let __mbt_aa_24152 = t.line_start_faults(); let __mbt_aa_24153 : String = "\{at} line_start"; if !(__mbt_aa_24152 == []) { panic("assert_eq failed at profiles_overview_perf_wbtest.mbt:60" + ": " + __mbt_aa_24153) } }
+  { let __mbt_aa_24154 = t.unseen_press_faults(); let __mbt_aa_24155 : String = "\{at} unseen_press"; if !(__mbt_aa_24154 == []) { panic("assert_eq failed at profiles_overview_perf_wbtest.mbt:61" + ": " + __mbt_aa_24155) } }
+  { let __mbt_aa_24156 = t.fixed_outgrown(); let __mbt_aa_24157 : String = "\{at} fixed_outgrown"; if !(__mbt_aa_24156 == []) { panic("assert_eq failed at profiles_overview_perf_wbtest.mbt:62" + ": " + __mbt_aa_24157) } }
+  { let __mbt_aa_24158 = t.contrast_faults(); let __mbt_aa_24159 : String = "\{at} contrast"; if !(__mbt_aa_24158 == []) { panic("assert_eq failed at profiles_overview_perf_wbtest.mbt:63" + ": " + __mbt_aa_24159) } }
 }
 
 ///|
@@ -91,15 +91,15 @@ test "profiles overview perf: bounded kind 11/12 instances and layout passes on 
   let src_phone = fixture_app("place-profiles-sum-overview")
   let t_phone = ui::Tester::new(fn(c) { view(c, src_phone) }, tree=app_tree(src_phone), w=390.0, h=844.0, platform=2, loc="src/sfapp/profiles_overview_perf_wbtest.mbt:71:17-71:118@stillfail")
   t_phone.run_for(ui::move_most_ms)
-  { let __mbt_aa_24132 = t_phone.find("额度与恢复") is Some(_); if !(__mbt_aa_24132) { panic("assertion failed at profiles_overview_perf_wbtest.mbt:73: expected true") } }
-  { let __mbt_aa_24133 = t_phone.find("消耗速度") is Some(_); if !(__mbt_aa_24133) { panic("assertion failed at profiles_overview_perf_wbtest.mbt:74: expected true") } }
+  { let __mbt_aa_24160 = t_phone.find("额度与恢复") is Some(_); if !(__mbt_aa_24160) { panic("assertion failed at profiles_overview_perf_wbtest.mbt:73: expected true") } }
+  { let __mbt_aa_24161 = t_phone.find("消耗速度") is Some(_); if !(__mbt_aa_24161) { panic("assertion failed at profiles_overview_perf_wbtest.mbt:74: expected true") } }
   let (p_total, p_k0, p_k10, p_k11, p_k12) = ov_perf_inst_counts(t_phone)
   let (p_passes, p_laid) = ov_perf_max_passes()
   mbt_compat::mbt_println(("ov_perf phone: total=\{p_total} k0=\{p_k0} k10=\{p_k10} k11=\{p_k11} k12=\{p_k12} max_passes=\{p_passes} max_laid=\{p_laid}").to_string())
-  { let __mbt_aa_24134 = p_k10 <= 170; let __mbt_aa_24135 : String = "phone kind 10 too high: \{p_k10}"; if !(__mbt_aa_24134) { panic("assertion failed at profiles_overview_perf_wbtest.mbt:80: " + __mbt_aa_24135) } }
-  { let __mbt_aa_24136 = p_k11 <= 120; let __mbt_aa_24137 : String = "phone kind 11 too high: \{p_k11}"; if !(__mbt_aa_24136) { panic("assertion failed at profiles_overview_perf_wbtest.mbt:81: " + __mbt_aa_24137) } }
-  { let __mbt_aa_24138 = p_k12 <= 160; let __mbt_aa_24139 : String = "phone kind 12 too high: \{p_k12}"; if !(__mbt_aa_24138) { panic("assertion failed at profiles_overview_perf_wbtest.mbt:82: " + __mbt_aa_24139) } }
-  { let __mbt_aa_24140 = p_passes <= 2; let __mbt_aa_24141 : String = "phone max layout passes too high: \{p_passes}"; if !(__mbt_aa_24140) { panic("assertion failed at profiles_overview_perf_wbtest.mbt:83: " + __mbt_aa_24141) } }
+  { let __mbt_aa_24162 = p_k10 <= 170; let __mbt_aa_24163 : String = "phone kind 10 too high: \{p_k10}"; if !(__mbt_aa_24162) { panic("assertion failed at profiles_overview_perf_wbtest.mbt:80: " + __mbt_aa_24163) } }
+  { let __mbt_aa_24164 = p_k11 <= 120; let __mbt_aa_24165 : String = "phone kind 11 too high: \{p_k11}"; if !(__mbt_aa_24164) { panic("assertion failed at profiles_overview_perf_wbtest.mbt:81: " + __mbt_aa_24165) } }
+  { let __mbt_aa_24166 = p_k12 <= 160; let __mbt_aa_24167 : String = "phone kind 12 too high: \{p_k12}"; if !(__mbt_aa_24166) { panic("assertion failed at profiles_overview_perf_wbtest.mbt:82: " + __mbt_aa_24167) } }
+  { let __mbt_aa_24168 = p_passes <= 2; let __mbt_aa_24169 : String = "phone max layout passes too high: \{p_passes}"; if !(__mbt_aa_24168) { panic("assertion failed at profiles_overview_perf_wbtest.mbt:83: " + __mbt_aa_24169) } }
   ov_perf_audit_clean(t_phone, "phone")
 
   // 2. Wide overview
@@ -108,16 +108,16 @@ test "profiles overview perf: bounded kind 11/12 instances and layout passes on 
   let wide_since = ui::journal().length()
   sfbase::app.nav.replace(.Place("profiles"))
   t_wide.run_for(ui::move_most_ms)
-  { let __mbt_aa_24142 = t_wide.find("额度与恢复") is Some(_); if !(__mbt_aa_24142) { panic("assertion failed at profiles_overview_perf_wbtest.mbt:92: expected true") } }
-  { let __mbt_aa_24143 = t_wide.find("消耗速度") is Some(_); if !(__mbt_aa_24143) { panic("assertion failed at profiles_overview_perf_wbtest.mbt:93: expected true") } }
+  { let __mbt_aa_24170 = t_wide.find("额度与恢复") is Some(_); if !(__mbt_aa_24170) { panic("assertion failed at profiles_overview_perf_wbtest.mbt:92: expected true") } }
+  { let __mbt_aa_24171 = t_wide.find("消耗速度") is Some(_); if !(__mbt_aa_24171) { panic("assertion failed at profiles_overview_perf_wbtest.mbt:93: expected true") } }
   let (w_total, w_k0, w_k10, w_k11, w_k12) = ov_perf_inst_counts(t_wide)
   let (w_passes, w_laid) = ov_perf_max_passes(since=wide_since)
   mbt_compat::mbt_println(("ov_perf wide: total=\{w_total} k0=\{w_k0} k10=\{w_k10} k11=\{w_k11} k12=\{w_k12} max_passes=\{w_passes} max_laid=\{w_laid}").to_string())
-  { let __mbt_aa_24144 = w_k10 <= 170; let __mbt_aa_24145 : String = "wide kind 10 too high: \{w_k10}"; if !(__mbt_aa_24144) { panic("assertion failed at profiles_overview_perf_wbtest.mbt:99: " + __mbt_aa_24145) } }
-  { let __mbt_aa_24146 = w_k11 <= 160; let __mbt_aa_24147 : String = "wide kind 11 too high: \{w_k11}"; if !(__mbt_aa_24146) { panic("assertion failed at profiles_overview_perf_wbtest.mbt:100: " + __mbt_aa_24147) } }
+  { let __mbt_aa_24172 = w_k10 <= 170; let __mbt_aa_24173 : String = "wide kind 10 too high: \{w_k10}"; if !(__mbt_aa_24172) { panic("assertion failed at profiles_overview_perf_wbtest.mbt:99: " + __mbt_aa_24173) } }
+  { let __mbt_aa_24174 = w_k11 <= 160; let __mbt_aa_24175 : String = "wide kind 11 too high: \{w_k11}"; if !(__mbt_aa_24174) { panic("assertion failed at profiles_overview_perf_wbtest.mbt:100: " + __mbt_aa_24175) } }
   // (420 -> 450 -> 700: Central Icons replace single-path strokes with multi-part rounded glyphs across sidebar rows)
-  { let __mbt_aa_24148 = w_k12 <= 700; let __mbt_aa_24149 : String = "wide kind 12 too high: \{w_k12}"; if !(__mbt_aa_24148) { panic("assertion failed at profiles_overview_perf_wbtest.mbt:102: " + __mbt_aa_24149) } }
-  { let __mbt_aa_24150 = w_passes <= 2; let __mbt_aa_24151 : String = "wide max layout passes too high: \{w_passes}"; if !(__mbt_aa_24150) { panic("assertion failed at profiles_overview_perf_wbtest.mbt:103: " + __mbt_aa_24151) } }
+  { let __mbt_aa_24176 = w_k12 <= 700; let __mbt_aa_24177 : String = "wide kind 12 too high: \{w_k12}"; if !(__mbt_aa_24176) { panic("assertion failed at profiles_overview_perf_wbtest.mbt:102: " + __mbt_aa_24177) } }
+  { let __mbt_aa_24178 = w_passes <= 2; let __mbt_aa_24179 : String = "wide max layout passes too high: \{w_passes}"; if !(__mbt_aa_24178) { panic("assertion failed at profiles_overview_perf_wbtest.mbt:103: " + __mbt_aa_24179) } }
   ov_perf_audit_clean(t_wide, "wide", check_tree_room=false)
 }
 
@@ -127,23 +127,23 @@ test "profiles overview perf: phone pushes 概览 and 批量管理 cleanly with 
   let src = fixture_app("place-profiles-sum-a")
   let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=390.0, h=844.0, platform=2, loc="src/sfapp/profiles_overview_perf_wbtest.mbt:111:11-111:100@stillfail")
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_24152 = t.find("Claude 主账号") is Some(_); if !(__mbt_aa_24152) { panic("assertion failed at profiles_overview_perf_wbtest.mbt:113: expected true") } }
-  { let __mbt_aa_24153 = t.find("额度与恢复") is Option::None; if !(__mbt_aa_24153) { panic("assertion failed at profiles_overview_perf_wbtest.mbt:114: expected true") } }
-  { let __mbt_aa_24154 = t.query(.Button, label="多选") is Option::None; if !(__mbt_aa_24154) { panic("assertion failed at profiles_overview_perf_wbtest.mbt:115: expected true") } }
+  { let __mbt_aa_24180 = t.find("Claude 主账号") is Some(_); if !(__mbt_aa_24180) { panic("assertion failed at profiles_overview_perf_wbtest.mbt:113: expected true") } }
+  { let __mbt_aa_24181 = t.find("额度与恢复") is Option::None; if !(__mbt_aa_24181) { panic("assertion failed at profiles_overview_perf_wbtest.mbt:114: expected true") } }
+  { let __mbt_aa_24182 = t.query(.Button, label="多选") is Option::None; if !(__mbt_aa_24182) { panic("assertion failed at profiles_overview_perf_wbtest.mbt:115: expected true") } }
   // Push 概览 subpage
   t.tap_text("概览")
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_24155 = t.find("额度与恢复") is Some(_); if !(__mbt_aa_24155) { panic("assertion failed at profiles_overview_perf_wbtest.mbt:119: expected true") } }
+  { let __mbt_aa_24183 = t.find("额度与恢复") is Some(_); if !(__mbt_aa_24183) { panic("assertion failed at profiles_overview_perf_wbtest.mbt:119: expected true") } }
   ov_perf_audit_clean(t, "phone-push-overview")
   // Pop back to 3-tier list
   mbt_compat::opt_unwrap(ui::view_tree()).event(t.time(), fn() { sfbase::go_back() |> ignore })
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_24156 = t.find("额度与恢复") is Option::None; if !(__mbt_aa_24156) { panic("assertion failed at profiles_overview_perf_wbtest.mbt:124: expected true") } }
-  { let __mbt_aa_24157 = t.find("Claude 主账号") is Some(_); if !(__mbt_aa_24157) { panic("assertion failed at profiles_overview_perf_wbtest.mbt:125: expected true") } }
+  { let __mbt_aa_24184 = t.find("额度与恢复") is Option::None; if !(__mbt_aa_24184) { panic("assertion failed at profiles_overview_perf_wbtest.mbt:124: expected true") } }
+  { let __mbt_aa_24185 = t.find("Claude 主账号") is Some(_); if !(__mbt_aa_24185) { panic("assertion failed at profiles_overview_perf_wbtest.mbt:125: expected true") } }
   // Push 批量管理 subpage
   t.tap_text("批量管理")
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_24158 = t.find("未分享") is Some(_); if !(__mbt_aa_24158) { panic("assertion failed at profiles_overview_perf_wbtest.mbt:129: expected true") } }
+  { let __mbt_aa_24186 = t.find("未分享") is Some(_); if !(__mbt_aa_24186) { panic("assertion failed at profiles_overview_perf_wbtest.mbt:129: expected true") } }
   ov_perf_audit_clean(t, "phone-push-sharing")
 }
 
@@ -156,7 +156,7 @@ fn ov_perf_frame_totals(since : Int) -> (Int, Int, Int, Int) {
   let j = ui::journal()
   for i in since..<j.length() {
     match j[i] {
-      .Work(__mbt_sp_24159) if (match __mbt_sp_24159.what { .Frame(f) => true, _ => false }) => match __mbt_sp_24159.what { .Frame(f) => {
+      .Work(__mbt_sp_24187) if (match __mbt_sp_24187.what { .Frame(f) => true, _ => false }) => match __mbt_sp_24187.what { .Frame(f) => {
         made += f.made
         let_go += f.let_go
         laid += f.laid
@@ -174,19 +174,19 @@ test "profiles place perf: wide overview <-> account wakes parked panes with mad
   settings::fixture_page("settings-profiles-sum-a") |> ignore
   sfbase::app.nav.replace(.Place("profiles"))
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_24160 = t.find("额度与恢复") is Some(_); if !(__mbt_aa_24160) { panic("assertion failed at profiles_overview_perf_wbtest.mbt:160: expected true") } }
+  { let __mbt_aa_24188 = t.find("额度与恢复") is Some(_); if !(__mbt_aa_24188) { panic("assertion failed at profiles_overview_perf_wbtest.mbt:160: expected true") } }
 
   // First visit to account A builds its pane and parks 概览
   t.tap_text("Claude 主账号")
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_24161 = t.find("额度与恢复") is Option::None; if !(__mbt_aa_24161) { panic("assertion failed at profiles_overview_perf_wbtest.mbt:165: expected true") } }
-  { let __mbt_aa_24162 = t.unasked_faults(); if !(__mbt_aa_24162 == []) { panic("assert_eq failed at profiles_overview_perf_wbtest.mbt:166") } }
+  { let __mbt_aa_24189 = t.find("额度与恢复") is Option::None; if !(__mbt_aa_24189) { panic("assertion failed at profiles_overview_perf_wbtest.mbt:165: expected true") } }
+  { let __mbt_aa_24190 = t.unasked_faults(); if !(__mbt_aa_24190 == []) { panic("assert_eq failed at profiles_overview_perf_wbtest.mbt:166") } }
 
   // Second visit to 概览 wakes parked overview pane with 0 made / 0 let_go
   t.tree_frames_from_now()
   t.tap_text("概览")
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_24163 = t.find("额度与恢复") is Some(_); if !(__mbt_aa_24163) { panic("assertion failed at profiles_overview_perf_wbtest.mbt:172: expected true") } }
+  { let __mbt_aa_24191 = t.find("额度与恢复") is Some(_); if !(__mbt_aa_24191) { panic("assertion failed at profiles_overview_perf_wbtest.mbt:172: expected true") } }
   let mut ov_made = 0
   let mut ov_let_go = 0
   for f in t.tree_frames() {
@@ -194,15 +194,15 @@ test "profiles place perf: wide overview <-> account wakes parked panes with mad
     ov_let_go += f.let_go
   }
   mbt_compat::mbt_println(("wide place-profiles wake overview: made=\{ov_made} let_go=\{ov_let_go}").to_string())
-  { let __mbt_aa_24164 = ov_made; let __mbt_aa_24165 = 0; if !(__mbt_aa_24164 == __mbt_aa_24165) { panic("assert_eq failed at profiles_overview_perf_wbtest.mbt:180") } }
-  { let __mbt_aa_24166 = ov_let_go; let __mbt_aa_24167 = 0; if !(__mbt_aa_24166 == __mbt_aa_24167) { panic("assert_eq failed at profiles_overview_perf_wbtest.mbt:181") } }
+  { let __mbt_aa_24192 = ov_made; let __mbt_aa_24193 = 0; if !(__mbt_aa_24192 == __mbt_aa_24193) { panic("assert_eq failed at profiles_overview_perf_wbtest.mbt:180") } }
+  { let __mbt_aa_24194 = ov_let_go; let __mbt_aa_24195 = 0; if !(__mbt_aa_24194 == __mbt_aa_24195) { panic("assert_eq failed at profiles_overview_perf_wbtest.mbt:181") } }
   ov_perf_audit_clean(t, "wide-wake-overview", check_tree_room=false)
 
   // Second visit to account A wakes parked account pane with 0 made / 0 let_go and releases ahead-reads cleanly
   t.tree_frames_from_now()
   t.tap_text("Claude 主账号")
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_24168 = t.find("额度与恢复") is Option::None; if !(__mbt_aa_24168) { panic("assertion failed at profiles_overview_perf_wbtest.mbt:188: expected true") } }
+  { let __mbt_aa_24196 = t.find("额度与恢复") is Option::None; if !(__mbt_aa_24196) { panic("assertion failed at profiles_overview_perf_wbtest.mbt:188: expected true") } }
   let mut acc_made = 0
   let mut acc_let_go = 0
   for f in t.tree_frames() {
@@ -210,8 +210,8 @@ test "profiles place perf: wide overview <-> account wakes parked panes with mad
     acc_let_go += f.let_go
   }
   mbt_compat::mbt_println(("wide place-profiles wake account A: made=\{acc_made} let_go=\{acc_let_go}").to_string())
-  { let __mbt_aa_24169 = acc_made; let __mbt_aa_24170 = 0; if !(__mbt_aa_24169 == __mbt_aa_24170) { panic("assert_eq failed at profiles_overview_perf_wbtest.mbt:196") } }
-  { let __mbt_aa_24171 = acc_let_go; let __mbt_aa_24172 = 0; if !(__mbt_aa_24171 == __mbt_aa_24172) { panic("assert_eq failed at profiles_overview_perf_wbtest.mbt:197") } }
+  { let __mbt_aa_24197 = acc_made; let __mbt_aa_24198 = 0; if !(__mbt_aa_24197 == __mbt_aa_24198) { panic("assert_eq failed at profiles_overview_perf_wbtest.mbt:196") } }
+  { let __mbt_aa_24199 = acc_let_go; let __mbt_aa_24200 = 0; if !(__mbt_aa_24199 == __mbt_aa_24200) { panic("assert_eq failed at profiles_overview_perf_wbtest.mbt:197") } }
   ov_perf_audit_clean(t, "wide-wake-account", check_tree_room=false)
 }
 
@@ -221,13 +221,13 @@ test "profiles place perf: wide LRU keeps at most 4 recent accounts while keepin
   settings::fixture_page("settings-profiles-sum-a") |> ignore
   sfbase::app.nav.replace(.Place("profiles"))
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_24173 = t.find("额度与恢复") is Some(_); if !(__mbt_aa_24173) { panic("assertion failed at profiles_overview_perf_wbtest.mbt:207: expected true") } }
+  { let __mbt_aa_24201 = t.find("额度与恢复") is Some(_); if !(__mbt_aa_24201) { panic("assertion failed at profiles_overview_perf_wbtest.mbt:207: expected true") } }
 
   // Open 4 distinct accounts: all 4 fit in the LRU alongside 概览
   for name in ["Claude 主账号", "afkdev1@proton.me", "afkdev2@proton.me", "cuesurf4@proton.me"] {
     t.tap_text(name)
     t.run_for(ui::move_most_ms)
-    { let __mbt_aa_24174 = t.find("额度与恢复") is Option::None; let __mbt_aa_24175 : String = "opened \{name}"; if !(__mbt_aa_24174) { panic("assertion failed at profiles_overview_perf_wbtest.mbt:213: " + __mbt_aa_24175) } }
+    { let __mbt_aa_24202 = t.find("额度与恢复") is Option::None; let __mbt_aa_24203 : String = "opened \{name}"; if !(__mbt_aa_24202) { panic("assertion failed at profiles_overview_perf_wbtest.mbt:213: " + __mbt_aa_24203) } }
   }
 
   // Opening a 5th account evicts the oldest ("Claude 主账号")
@@ -239,21 +239,21 @@ test "profiles place perf: wide LRU keeps at most 4 recent accounts while keepin
     fifth_let_go += f.let_go
   }
   mbt_compat::mbt_println(("wide place-profiles 5th account eviction: let_go=\{fifth_let_go}").to_string())
-  { let __mbt_aa_24176 = fifth_let_go > 0; let __mbt_aa_24177 : String = "5th account should evict oldest parked account"; if !(__mbt_aa_24176) { panic("assertion failed at profiles_overview_perf_wbtest.mbt:225: " + __mbt_aa_24177) } }
+  { let __mbt_aa_24204 = fifth_let_go > 0; let __mbt_aa_24205 : String = "5th account should evict oldest parked account"; if !(__mbt_aa_24204) { panic("assertion failed at profiles_overview_perf_wbtest.mbt:225: " + __mbt_aa_24205) } }
 
   // 概览 is still permanently parked (made == 0, let_go == 0)
   t.tree_frames_from_now()
   t.tap_text("概览")
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_24178 = t.find("额度与恢复") is Some(_); if !(__mbt_aa_24178) { panic("assertion failed at profiles_overview_perf_wbtest.mbt:231: expected true") } }
+  { let __mbt_aa_24206 = t.find("额度与恢复") is Some(_); if !(__mbt_aa_24206) { panic("assertion failed at profiles_overview_perf_wbtest.mbt:231: expected true") } }
   let mut ov_made = 0
   let mut ov_let_go = 0
   for f in t.tree_frames() {
     ov_made += f.made
     ov_let_go += f.let_go
   }
-  { let __mbt_aa_24179 = ov_made; let __mbt_aa_24180 = 0; let __mbt_aa_24181 : String = "概览 must remain parked after LRU eviction"; if !(__mbt_aa_24179 == __mbt_aa_24180) { panic("assert_eq failed at profiles_overview_perf_wbtest.mbt:238" + ": " + __mbt_aa_24181) } }
-  { let __mbt_aa_24182 = ov_let_go; let __mbt_aa_24183 = 0; let __mbt_aa_24184 : String = "概览 must not evict on wake"; if !(__mbt_aa_24182 == __mbt_aa_24183) { panic("assert_eq failed at profiles_overview_perf_wbtest.mbt:239" + ": " + __mbt_aa_24184) } }
+  { let __mbt_aa_24207 = ov_made; let __mbt_aa_24208 = 0; let __mbt_aa_24209 : String = "概览 must remain parked after LRU eviction"; if !(__mbt_aa_24207 == __mbt_aa_24208) { panic("assert_eq failed at profiles_overview_perf_wbtest.mbt:238" + ": " + __mbt_aa_24209) } }
+  { let __mbt_aa_24210 = ov_let_go; let __mbt_aa_24211 = 0; let __mbt_aa_24212 : String = "概览 must not evict on wake"; if !(__mbt_aa_24210 == __mbt_aa_24211) { panic("assert_eq failed at profiles_overview_perf_wbtest.mbt:239" + ": " + __mbt_aa_24212) } }
 
   // 2nd account ("afkdev1@proton.me") is still in the 4-account LRU (made == 0, let_go == 0)
   t.tree_frames_from_now()
@@ -265,8 +265,8 @@ test "profiles place perf: wide LRU keeps at most 4 recent accounts while keepin
     recent_made += f.made
     recent_let_go += f.let_go
   }
-  { let __mbt_aa_24185 = recent_made; let __mbt_aa_24186 = 0; let __mbt_aa_24187 : String = "recent account in LRU should wake with made == 0"; if !(__mbt_aa_24185 == __mbt_aa_24186) { panic("assert_eq failed at profiles_overview_perf_wbtest.mbt:251" + ": " + __mbt_aa_24187) } }
-  { let __mbt_aa_24188 = recent_let_go; let __mbt_aa_24189 = 0; let __mbt_aa_24190 : String = "recent account in LRU should wake with let_go == 0"; if !(__mbt_aa_24188 == __mbt_aa_24189) { panic("assert_eq failed at profiles_overview_perf_wbtest.mbt:252" + ": " + __mbt_aa_24190) } }
+  { let __mbt_aa_24213 = recent_made; let __mbt_aa_24214 = 0; let __mbt_aa_24215 : String = "recent account in LRU should wake with made == 0"; if !(__mbt_aa_24213 == __mbt_aa_24214) { panic("assert_eq failed at profiles_overview_perf_wbtest.mbt:251" + ": " + __mbt_aa_24215) } }
+  { let __mbt_aa_24216 = recent_let_go; let __mbt_aa_24217 = 0; let __mbt_aa_24218 : String = "recent account in LRU should wake with let_go == 0"; if !(__mbt_aa_24216 == __mbt_aa_24217) { panic("assert_eq failed at profiles_overview_perf_wbtest.mbt:252" + ": " + __mbt_aa_24218) } }
 
   // Evicted oldest account ("Claude 主账号") must rebuild when revisited (made > 0)
   t.tree_frames_from_now()
@@ -276,8 +276,8 @@ test "profiles place perf: wide LRU keeps at most 4 recent accounts while keepin
   for f in t.tree_frames() {
     evicted_made += f.made
   }
-  { let __mbt_aa_24191 = evicted_made > 0; let __mbt_aa_24192 : String = "evicted oldest account should rebuild when revisited"; if !(__mbt_aa_24191) { panic("assertion failed at profiles_overview_perf_wbtest.mbt:262: " + __mbt_aa_24192) } }
-  { let __mbt_aa_24193 = t.unasked_faults(); if !(__mbt_aa_24193 == []) { panic("assert_eq failed at profiles_overview_perf_wbtest.mbt:263") } }
+  { let __mbt_aa_24219 = evicted_made > 0; let __mbt_aa_24220 : String = "evicted oldest account should rebuild when revisited"; if !(__mbt_aa_24219) { panic("assertion failed at profiles_overview_perf_wbtest.mbt:262: " + __mbt_aa_24220) } }
+  { let __mbt_aa_24221 = t.unasked_faults(); if !(__mbt_aa_24221 == []) { panic("assert_eq failed at profiles_overview_perf_wbtest.mbt:263") } }
 }
 
 ///|
@@ -315,29 +315,29 @@ test "profiles side widths: unrelated profile fields (usedCount / checkText) do 
       _ => v
     }
   }
-  let src : sfbase::Source = { let __mbt_su_b_24194 : sfbase::Source = base; sfbase::Source::{ topic_read: fn(name, params) {
+  let src : sfbase::Source = { let __mbt_su_b_24222 : sfbase::Source = base; sfbase::Source::{ topic_read: fn(name, params) {
     let r = base.topic(name, params).get().snapshot()
     let n = bump.get()
     if name == "profiles" {
-      { let __mbt_su_b_24195 : sfbase::Topic = r; sfbase::Topic::{ value: mbt_compat::opt_map(r.value, fn(v) { patch_non_quota(v, n) }), error: __mbt_su_b_24195.error, version: __mbt_su_b_24195.version } }
+      { let __mbt_su_b_24223 : sfbase::Topic = r; sfbase::Topic::{ value: mbt_compat::opt_map(r.value, fn(v) { patch_non_quota(v, n) }), error: __mbt_su_b_24223.error, version: __mbt_su_b_24223.version } }
     } else {
       r
     }
-  }, topic_key: __mbt_su_b_24194.topic_key, topic_keyed: __mbt_su_b_24194.topic_keyed, topic_scope: __mbt_su_b_24194.topic_scope, topic_alive: __mbt_su_b_24194.topic_alive, topic_lease_own: __mbt_su_b_24194.topic_lease_own, waits: __mbt_su_b_24194.waits, generation: __mbt_su_b_24194.generation, call: __mbt_su_b_24194.call, call_bytes: __mbt_su_b_24194.call_bytes, read_bytes: __mbt_su_b_24194.read_bytes, read_going: __mbt_su_b_24194.read_going, stream: __mbt_su_b_24194.stream, cancel: __mbt_su_b_24194.cancel, sign_in: __mbt_su_b_24194.sign_in, signing_in: __mbt_su_b_24194.signing_in, sign_in_step: __mbt_su_b_24194.sign_in_step, picture: __mbt_su_b_24194.picture, picture_waits: __mbt_su_b_24194.picture_waits, fatal: __mbt_su_b_24194.fatal, file: __mbt_su_b_24194.file, poster: __mbt_su_b_24194.poster, draft_picture: __mbt_su_b_24194.draft_picture, images: __mbt_su_b_24194.images, now: __mbt_su_b_24194.now, leave: __mbt_su_b_24194.leave, release: __mbt_su_b_24194.release, refresh: __mbt_su_b_24194.refresh, read_only: __mbt_su_b_24194.read_only, reads_ahead: __mbt_su_b_24194.reads_ahead, asks_devices: __mbt_su_b_24194.asks_devices, asks_outline: __mbt_su_b_24194.asks_outline, switches_ahead: __mbt_su_b_24194.switches_ahead, asks_station_updates: __mbt_su_b_24194.asks_station_updates, asks_station_move: __mbt_su_b_24194.asks_station_move, asks_station_workspaces: __mbt_su_b_24194.asks_station_workspaces, asks_terminals: __mbt_su_b_24194.asks_terminals, asks_agent_rates: __mbt_su_b_24194.asks_agent_rates, swr_views: __mbt_su_b_24194.swr_views, gates_opens: __mbt_su_b_24194.gates_opens } }
+  }, topic_key: __mbt_su_b_24222.topic_key, topic_keyed: __mbt_su_b_24222.topic_keyed, topic_scope: __mbt_su_b_24222.topic_scope, topic_alive: __mbt_su_b_24222.topic_alive, topic_lease_own: __mbt_su_b_24222.topic_lease_own, waits: __mbt_su_b_24222.waits, generation: __mbt_su_b_24222.generation, call: __mbt_su_b_24222.call, call_bytes: __mbt_su_b_24222.call_bytes, read_bytes: __mbt_su_b_24222.read_bytes, read_going: __mbt_su_b_24222.read_going, stream: __mbt_su_b_24222.stream, cancel: __mbt_su_b_24222.cancel, sign_in: __mbt_su_b_24222.sign_in, signing_in: __mbt_su_b_24222.signing_in, sign_in_step: __mbt_su_b_24222.sign_in_step, picture: __mbt_su_b_24222.picture, picture_waits: __mbt_su_b_24222.picture_waits, fatal: __mbt_su_b_24222.fatal, file: __mbt_su_b_24222.file, poster: __mbt_su_b_24222.poster, draft_picture: __mbt_su_b_24222.draft_picture, images: __mbt_su_b_24222.images, now: __mbt_su_b_24222.now, leave: __mbt_su_b_24222.leave, release: __mbt_su_b_24222.release, refresh: __mbt_su_b_24222.refresh, read_only: __mbt_su_b_24222.read_only, reads_ahead: __mbt_su_b_24222.reads_ahead, asks_devices: __mbt_su_b_24222.asks_devices, asks_outline: __mbt_su_b_24222.asks_outline, switches_ahead: __mbt_su_b_24222.switches_ahead, asks_station_updates: __mbt_su_b_24222.asks_station_updates, asks_station_move: __mbt_su_b_24222.asks_station_move, asks_station_workspaces: __mbt_su_b_24222.asks_station_workspaces, asks_terminals: __mbt_su_b_24222.asks_terminals, asks_agent_rates: __mbt_su_b_24222.asks_agent_rates, swr_views: __mbt_su_b_24222.swr_views, gates_opens: __mbt_su_b_24222.gates_opens } }
   let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=1280.0, h=800.0, platform=0, loc="src/sfapp/profiles_overview_perf_wbtest.mbt:313:11-313:101@stillfail")
   sfbase::app.nav.replace(.Place("profiles"))
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_24196 = t.find("Claude 主账号") is Some(_); if !(__mbt_aa_24196) { panic("assertion failed at profiles_overview_perf_wbtest.mbt:316: expected true") } }
+  { let __mbt_aa_24224 = t.find("Claude 主账号") is Some(_); if !(__mbt_aa_24224) { panic("assertion failed at profiles_overview_perf_wbtest.mbt:316: expected true") } }
 
   let since = ui::journal().length()
   bump.set(1)
   t.draw()
   let (made, let_go, laid, measured) = ov_perf_frame_totals(since)
   mbt_compat::mbt_println(("profiles side widths non-quota update: made=\{made} let_go=\{let_go} laid=\{laid} measured=\{measured}").to_string())
-  { let __mbt_aa_24197 = made; let __mbt_aa_24198 = 0; if !(__mbt_aa_24197 == __mbt_aa_24198) { panic("assert_eq failed at profiles_overview_perf_wbtest.mbt:323") } }
-  { let __mbt_aa_24199 = let_go; let __mbt_aa_24200 = 0; if !(__mbt_aa_24199 == __mbt_aa_24200) { panic("assert_eq failed at profiles_overview_perf_wbtest.mbt:324") } }
-  { let __mbt_aa_24201 = laid; let __mbt_aa_24202 = 0; if !(__mbt_aa_24201 == __mbt_aa_24202) { panic("assert_eq failed at profiles_overview_perf_wbtest.mbt:325") } }
-  { let __mbt_aa_24203 = measured; let __mbt_aa_24204 = 0; if !(__mbt_aa_24203 == __mbt_aa_24204) { panic("assert_eq failed at profiles_overview_perf_wbtest.mbt:326") } }
+  { let __mbt_aa_24225 = made; let __mbt_aa_24226 = 0; if !(__mbt_aa_24225 == __mbt_aa_24226) { panic("assert_eq failed at profiles_overview_perf_wbtest.mbt:323") } }
+  { let __mbt_aa_24227 = let_go; let __mbt_aa_24228 = 0; if !(__mbt_aa_24227 == __mbt_aa_24228) { panic("assert_eq failed at profiles_overview_perf_wbtest.mbt:324") } }
+  { let __mbt_aa_24229 = laid; let __mbt_aa_24230 = 0; if !(__mbt_aa_24229 == __mbt_aa_24230) { panic("assert_eq failed at profiles_overview_perf_wbtest.mbt:325") } }
+  { let __mbt_aa_24231 = measured; let __mbt_aa_24232 = 0; if !(__mbt_aa_24231 == __mbt_aa_24232) { panic("assert_eq failed at profiles_overview_perf_wbtest.mbt:326") } }
 }
 
 ///|
@@ -346,15 +346,15 @@ test "profiles place perf: wide 批量管理 wakes parked pane with made == 0 an
   settings::fixture_page("settings-profiles-sum-a") |> ignore
   sfbase::app.nav.replace(.Place("profiles"))
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_24205 = t.find("额度与恢复") is Some(_); if !(__mbt_aa_24205) { panic("assertion failed at profiles_overview_perf_wbtest.mbt:335: expected true") } }
+  { let __mbt_aa_24233 = t.find("额度与恢复") is Some(_); if !(__mbt_aa_24233) { panic("assertion failed at profiles_overview_perf_wbtest.mbt:335: expected true") } }
   // First visit to 批量管理 builds its pane
   t.tap_text("批量管理")
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_24206 = t.find("未分享") is Some(_); if !(__mbt_aa_24206) { panic("assertion failed at profiles_overview_perf_wbtest.mbt:339: expected true") } }
+  { let __mbt_aa_24234 = t.find("未分享") is Some(_); if !(__mbt_aa_24234) { panic("assertion failed at profiles_overview_perf_wbtest.mbt:339: expected true") } }
   // Return to 概览
   t.tap_text("概览")
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_24207 = t.find("额度与恢复") is Some(_); if !(__mbt_aa_24207) { panic("assertion failed at profiles_overview_perf_wbtest.mbt:343: expected true") } }
+  { let __mbt_aa_24235 = t.find("额度与恢复") is Some(_); if !(__mbt_aa_24235) { panic("assertion failed at profiles_overview_perf_wbtest.mbt:343: expected true") } }
   // Second visit to 批量管理 wakes parked pane with 0 made / 0 let_go
   t.tree_frames_from_now()
   t.tap_text("批量管理")
@@ -366,7 +366,7 @@ test "profiles place perf: wide 批量管理 wakes parked pane with made == 0 an
     sh_let_go += f.let_go
   }
   mbt_compat::mbt_println(("wide place-profiles wake sharing: made=\{sh_made} let_go=\{sh_let_go}").to_string())
-  { let __mbt_aa_24208 = sh_made; let __mbt_aa_24209 = 0; if !(__mbt_aa_24208 == __mbt_aa_24209) { panic("assert_eq failed at profiles_overview_perf_wbtest.mbt:355") } }
-  { let __mbt_aa_24210 = sh_let_go; let __mbt_aa_24211 = 0; if !(__mbt_aa_24210 == __mbt_aa_24211) { panic("assert_eq failed at profiles_overview_perf_wbtest.mbt:356") } }
+  { let __mbt_aa_24236 = sh_made; let __mbt_aa_24237 = 0; if !(__mbt_aa_24236 == __mbt_aa_24237) { panic("assert_eq failed at profiles_overview_perf_wbtest.mbt:355") } }
+  { let __mbt_aa_24238 = sh_let_go; let __mbt_aa_24239 = 0; if !(__mbt_aa_24238 == __mbt_aa_24239) { panic("assert_eq failed at profiles_overview_perf_wbtest.mbt:356") } }
   ov_perf_audit_clean(t, "wide-wake-sharing", check_tree_room=false)
 }

@@ -74,8 +74,9 @@ pub fn read_connects_config_path(data : String) -> Array[LiveConnectConfig] {
   let arr = match base_codec::json_get(cfg, "connects") { Some(Arr(xs)) => xs; _ => return out }
   for item in arr {
     let id = j_str(item, "id").trim()
-    let kind = http::ascii_lower(j_str(item, "kind").trim())
-    if id == "" || kind == "" { continue }
+    // (one that says no kind, or one this station does not know, is Slack's: config.ts `connectsOf`)
+    let kind = match http::ascii_lower(j_str(item, "kind").trim()) { "feishu" => "feishu"; "comma" => "comma"; "group" => "group"; _ => "slack" }
+    if id == "" { continue }
     let name = j_str(item, "name").trim()
     let connect_ws = connect_workspace(item)
     let enabled = j_bool(item, "enabled", true)

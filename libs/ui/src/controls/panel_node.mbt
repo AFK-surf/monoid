@@ -179,9 +179,19 @@ fn panel_node(
         // (its title as it is now, `live`'s first (small_panel's: its step and what it says not drawn beside what opened
         // it); headed as it is, told only as that changes: what stands by its top built again then, not as the title's
         // words change)
+        let live_shown = x.live.map(fn(f) { @signals.signal(@signals.untracked(f)) })
+        match (x.live, live_shown) {
+          (Some(f), Some(sig)) =>
+            p.reacts(
+              f,
+              fn(next) { @view.transition(within=p, fn() { sig.set(next) }) },
+              at_start=false,
+            )
+          _ => ()
+        }
         let title = fn() {
-          match x.live {
-            Some(f) => f().0
+          match live_shown {
+            Some(sig) => sig.get().0
             None => x.title
           }
         }
@@ -204,11 +214,11 @@ fn panel_node(
         // (out to the panel's edge under it where nothing is under it; over a ruled foot, the room its own, in it)
         let out_under = if footed { 0.0 } else { panel_pad }
         let fill = fn(host : @view.View, own_alpha : Bool) {
-          // (its title, panel_head's: out to the panel's edges over it, on `v`'s node, its words as faint as the panel's
+          // (its title, panel_head's: out to the panel's sides, on `v`'s node, its words as faint as the panel's
           // look says)
           let head = fn(v : @view.View) {
             v.box(fn(h) {
-              style_node(h, fn() { panel_part_in(panel_pad, 0.0) })
+              style_node(h, fn() { panel_part_in(0.0, 0.0) })
               if own_alpha {
                 h.alpha(By(fn() { look().words })) |> ignore
               }
@@ -238,12 +248,12 @@ fn panel_node(
             // (there while it has a title as it is now, what holds what it holds the same as it comes and goes)
             Some(_) =>
               host.show(headed, fn(h) {
-                h.margin(Is((-panel_pad, -panel_pad, -panel_pad, 0.0))) |> ignore
+                h.margin(Is((-panel_pad, 0.0, -panel_pad, 0.0))) |> ignore
                 head(h) |> ignore
               })
             None =>
               if headed() {
-                head(host).margin(Is((-panel_pad, -panel_pad, -panel_pad, 0.0))) |> ignore
+                head(host).margin(Is((-panel_pad, 0.0, -panel_pad, 0.0))) |> ignore
               }
           }
           // (`tall`: what it holds fills the room it is given, laid out in it, scrolling as it does itself: panel_grows)

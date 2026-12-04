@@ -290,10 +290,11 @@ fn FakeDb::answer(self : FakeDb, op : String, args : base_codec::Json) -> shell:
         None => ()
       }
     }
-  } else if stmt == "SELECT name FROM sqlite_master WHERE type = 'index' AND name IN ('chat_unread', 'chat_tag_unread')" {
+  } else if stmt == "SELECT name, sql FROM sqlite_master WHERE type = 'index' AND name IN ('chat_unread', 'chat_tag_unread', 'chat_listed')" {
     if self.chat_unread_idx {
-      rows.push(base_codec::json_arr([base_codec::json_str("chat_unread")]))
-      rows.push(base_codec::json_arr([base_codec::json_str("chat_tag_unread")]))
+      rows.push(base_codec::json_arr([base_codec::json_str("chat_unread"), base_codec::json_str("")]))
+      rows.push(base_codec::json_arr([base_codec::json_str("chat_tag_unread"), base_codec::json_str("")]))
+      rows.push(base_codec::json_arr([base_codec::json_str("chat_listed"), base_codec::json_str("CREATE INDEX chat_listed ON chat (station, archived, state, mine, hidden, led, watched, last_active, thread, session, id, project, pinned_at, tone, asks, unread) WHERE archived = 0")]))
     }
   } else if stmt == "SELECT name FROM sqlite_master WHERE type = 'table' AND name IN ('log_bytes', 'log_bytes_done')" {
     if self.room_tables {

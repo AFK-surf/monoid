@@ -2135,6 +2135,36 @@ test("a state said while a turn runs outlives a station killed before it handed 
   await first.close();
 });
 
+test("a handover naming a session with no agent whose runner runs on (the Pion station host's) takes the runner up", async () => {
+  const first = new Rig();
+  const m = message();
+  await first.accept(m);
+  await settle();
+  const key = sessionKey("cl", "C1", m.threadTs);
+  const old = first.claude.last();
+  old.complete();
+  await settle();
+  await first.call(key, "chat_state", { kind: "all_done", done: "answered" });
+  old.complete();
+  await settle();
+  // The host stops: its runner keeps the process, idle, and it names the session with no driver state to hand on.
+  mkdirSync(join(first.dir, "run"), { recursive: true });
+  const snapshot = { key, runtime: "claude", agent: null, turn: null, workingFor: [], notices: [], waitingMs: null, waitingSeconds: 0, nudges: 0, stopRequested: false, idleMs: 0 };
+  writeFileSync(join(first.dir, "run", "handover.json"), JSON.stringify({ sessions: [snapshot] }));
+  const claude = new FakeDriver("claude");
+  claude.left = { id: old.sessionId, busy: false };
+  const hub = first.newHub({ chats: (id) => (id === "cl" ? first.chat : undefined), drivers: [claude, new FakeDriver("codex")], internal: false, runners: [runnerId("claude", key)] });
+  await hub.takeUp();
+  hub.recover();
+  await settle();
+  const taken = claude.last();
+  assert.equal(taken?.sessionId, old.sessionId, "its process taken up, not ended as nobody's");
+  assert.equal(taken!.disposed, false);
+  assert.equal(existsSync(join(first.dir, "run", "handover.json")), false, "the handover taken");
+  await hub.shutdown();
+  await first.close();
+});
+
 test("taken up by a station whose tools are elsewhere, a process told the old address starts again: idle at once, running once its turn ends", async () => {
   const first = new Rig();
   const busy = message();
@@ -5167,7 +5197,7 @@ test("a session from before a change is told it once, and a new one never", asyn
   const full = join(r.session(key).workspace, ".stillfail-instructions.md");
   assert.ok(prompts.at(-1)!.includes(full), "it says where today's instructions are");
   assert.equal(readFileSync(full, "utf8"), r.claude.last().options.instructions, "the file contains the full current instructions");
-  assert.equal(r.store.toldNotes(key), latest({ projectsOn: false }));
+  assert.equal(r.store.toldNotes(key), latest());
   await r.call(key, "chat_state", { kind: "all_done", done: "答完了它问的事" });
   r.claude.last().complete();
   await r.quiet();

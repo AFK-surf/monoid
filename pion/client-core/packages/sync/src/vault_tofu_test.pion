@@ -55,6 +55,9 @@ fn tf_personal_host(ph : PlHost, h : VtHost) -> PersonalHost {
     forget_fresh: b.forget_fresh,
     make_quiet: b.make_quiet,
     keep_fresh: b.keep_fresh,
+    prereg_make: b.prereg_make,
+    prereg_unseal: b.prereg_unseal,
+    prereg_drop: b.prereg_drop,
   }
 }
 
@@ -62,6 +65,11 @@ fn tf_personal_host(ph : PlHost, h : VtHost) -> PersonalHost {
 /// standing in, what is kept on the device in `h` and `ph` (kept across a restart: the same ones handed again).
 fn tf_world(name : String, rt : effect::Runtime, st : VtStation, h : VtHost, ph : PlHost) -> TfWorld {
   let k = lw_keys()
+  tf_world_as(name, rt, st, h, ph, k.a1_base, k.a1_sign, vt_box_priv())
+}
+
+/// The same of a device of Alice's of its own base key, signer and box key.
+fn tf_world_as(name : String, rt : effect::Runtime, st : VtStation, h : VtHost, ph : PlHost, base : Bytes, sign : Bytes, box_priv : Bytes) -> TfWorld {
   let sim_db = SimAccountDb::new(rt)
   let db = match sql::Sql::open(sim_db.sh, name) {
     sql::SqlResult::Ok(d) => d
@@ -71,9 +79,9 @@ fn tf_world(name : String, rt : effect::Runtime, st : VtStation, h : VtHost, ph 
   let _ = core.set_db_account_sub("u-alice")
   core.set_viewer("alice@example.com", sub="u-alice", role="owner")
   core.membership.set_role(LW_WS, "owner")
-  let _ = core.set_device_identity(lw_pub_hex(k.a1_base), Some(ed25519_key_id(k.a1_sign)))
+  let _ = core.set_device_identity(lw_pub_hex(base), Some(ed25519_key_id(sign)))
   core.set_lock_signer(Some(fn(b : Bytes) -> Option[Bytes] {
-    let (_, sig) = mesh::ed25519_sign(k.a1_sign, b)
+    let (_, sig) = mesh::ed25519_sign(sign, b)
     Some(sig)
   }))
   core.set_personal_host(tf_personal_host(ph, h))
@@ -81,8 +89,8 @@ fn tf_world(name : String, rt : effect::Runtime, st : VtStation, h : VtHost, ph 
   let _ = core.db.run(sql_workspace_put(), params=[base_codec::json_str(LW_WS), base_codec::json_str(raw), base_codec::json_int64(1000L)])
   let me = "{\"user\":{\"sub\":\"u-alice\",\"email\":\"alice@example.com\"},\"workspaces\":[{\"id\":\"" + LW_WS + "\",\"name\":\"W\",\"role\":\"owner\"}]}"
   let _ = core.db.run(sql_account_doc_put(), params=[base_codec::json_str("me"), base_codec::json_str(me), base_codec::json_int64(1000L)])
-  h.secure.set("vault-box", vt_box_priv())
-  h.storage.set("vault-box-pub", vt_box_pub().to_bytes())
+  h.secure.set("vault-box", box_priv)
+  h.storage.set("vault-box-pub", (match vault_core::box_public(box_priv) { Ok(p) => p; Err(e) => panic(e) }).to_bytes())
   core.set_vault_host(h.host())
   core.set_on_person_lock_pinned(fn(_s : String, _es : Array[base_codec::Json], done : (Bool) -> Unit) -> Unit { done(true) })
   let cloud = LwCloud::new(rt)
@@ -221,8 +229,8 @@ test "vault 6D-1b: a set-up trusting the phone begins the person's lock with it 
   vt_must(ks.length() == 1 && ks[0].status == "committed" && ks[0].vault_id == vj_field(s, "made"), "its words kept to be saved")
   let on = match personal_check(w.core.personal_pinned(), "u-alice") { Some(d) => d.values(); None => [] }
   vt_must(w.core.personal_standing() == "member" && on.length() == 2 && (on[0].id == b || on[1].id == b), "pinned with the phone on it")
-  // (brought, then its words' key on it brought after; one vault)
-  vt_must(st.count("POST /lock/person") == 2 && st.count("PUT /vault/vaults") == 1, "brought, one vault: " + st.seen.join(" | "))
+  // (brought, then its words' key on it brought after and the chain pinned brought again, `pushPinnedNow`; one vault)
+  vt_must(st.count("POST /lock/person") == 3 && st.count("PUT /vault/vaults") == 1, "brought, one vault: " + st.seen.join(" | "))
   vt_must(w.core.vault.tofu_snaps.length() == 0, "its snapshot used up")
 }
 let TF_B2 : String = "{\"v\":1,\"ws\":\"01BX5ZZKBKACTAV9WEVGEMMVRZ\",\"sub\":\"u-alice\",\"base\":\"d04ab232742bb4ab3a1368bd4615e4e6d0224ab71a016baf8520a332c9778737\",\"key\":\"ed25519:a09aa5f47a6759802ff955f8dc2d2a14a5c99d23be97f864127ff9383455a4f0\",\"sign_key\":\"ed25519:17cb79fb2b4120f2b1ec65e4198d6e08b28e813feb01e4a400839b85e18080ce\",\"box\":\"x25519:ff2ee45601ec1b67310c7790404585ae697331eee1c1f8cf2419731c1fff3e6b\",\"label\":\"Alice Phone 2\",\"at\":0,\"key_sig\":\"a9b4e342870c6c80fe31b3c2d74966b058d7b6afdfe7a0e4c7e9360ca4a58961a3e26854ef1ffaa39ba0c0c59108b5065563c259a7122f13acc718d03bb13700\",\"sign_sig\":\"f1b963d2c54f14f567f68694172cd7f5955194468c2ad98065dc60e89e5b2cc4c31e50345b9b8adaf6ff52f650cf2068ddeb19776a818473c01cef4325a8a302\",\"base_sig\":\"e4c3fb885d313d0cabd272ff00f54b43744a7e4be064d0f00b7abd54174d80f46da03b502148f3286ef0d089ffa38c3df92a076eae4994e78465f78149323c0a\",\"box_cert\":{\"v\":1,\"ws\":\"01BX5ZZKBKACTAV9WEVGEMMVRZ\",\"device\":\"d04ab232742bb4ab3a1368bd4615e4e6d0224ab71a016baf8520a332c9778737\",\"box\":\"x25519:ff2ee45601ec1b67310c7790404585ae697331eee1c1f8cf2419731c1fff3e6b\",\"at\":0,\"sig\":{\"key\":\"ed25519:17cb79fb2b4120f2b1ec65e4198d6e08b28e813feb01e4a400839b85e18080ce\",\"alg\":\"Ed25519\",\"sig\":\"f8e99a7070992051b3308ef65c4944c313b97d8022e9211b740e0662581938a48f33fc1ebd1596ef86c2e201e0de7fee59b839aab5cdc93a86bbc72644e3b708\"}}}"

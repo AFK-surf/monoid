@@ -17,6 +17,15 @@ struct RuntimeSub {
   topic : protocol::Topic
   keyed : Bool
   mut last_val : Option[base_codec::Json]
+  // the refusal last said of it (its code and words), so one that did not change is not said again
+  mut last_err : Option[String]
+  // the `authGen` / `vaultGen` its `last_val` went under (`store.ts` `Entry.authGen` / `vaultGen`), so a `from` of
+  // it held under others is not taken (`#firstFrom`)
+  mut auth_gen : Int64
+  mut vault_gen : Int64
+  // what it was asked with (`have`, `from`) while its first value has not gone yet (it went `Waiting`), taken as
+  // that value goes (`store.ts` `#have` / `#from` till `#first`); let go of by a refusal, a boundary or a switch
+  mut asked : Option[(Option[String], Option[Int64])]
 }
 
 struct DesiredMeshStation {
@@ -82,6 +91,8 @@ struct RuntimeSession {
   device_seed : DeviceSeed
   // the wakes heard (`client.wake`, wake.pion): each told to the stations by its count
   mut wakes : Int
+  // what this run read of each account's sign-ins, by its sub (login_sessions.pion)
+  login_sessions : Map[String, LoginSessionsRead]
 }
 
 let g_session : Array[Option[RuntimeSession]] = [None]
@@ -172,6 +183,7 @@ fn clear_runtime_ephemeral_caches(sess : RuntimeSession) -> Unit {
   kept_purge_where(sess, fn(_ : protocol::Topic) -> Bool { true })
   for i in 0..<sess.runtime_subs.length() {
     sess.runtime_subs[i].last_val = None
+    sess.runtime_subs[i].asked = None
   }
 }
 
@@ -339,6 +351,7 @@ fn new_runtime_session(
     pair_mesh: PairMesh::new(),
     device_seed: DeviceSeed::new(),
     wakes: 0,
+    login_sessions: Map::new(),
   }
 }
 

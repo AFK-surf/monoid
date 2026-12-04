@@ -153,13 +153,7 @@ fn execute_ui_ask(
         Err(e) => ui_drive_err(e)
       }
     }
-    "terminals.offered" => {
-      let ch = match parts_read_json(w, ctx.data + "/config.json") {
-        Some(cfg) => station_common::json_str_field(cfg, "updateChannel").unwrap_or("stable")
-        None => "stable"
-      }
-      ui_ok(base_codec::json_bool(ch == "beta"))
-    }
+    "terminals.offered" => ui_ok(base_codec::json_bool(true))
     "terminals.list" => {
       let ws = ui_str(args, 0)
       let raw_list = ctx.connects.list_terminals_json(ws)

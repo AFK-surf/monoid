@@ -202,7 +202,7 @@ test "review r1: a workspace let go of drops its reads; a roster change of one l
   // a station out said, the workspace let go of before the cloud's write
   let m = mw_world("r1-roster-purge", [mv_st(), mv_st2()], [mv_st(), mv_st2()])
   let exec_asked = [0]
-  let exec = fn(_s : String, _m : String, _p : String, _b : Option[base_codec::Json], _may : () -> Bool, kk : (Result[base_codec::Json, protocol::CoreError]) -> Unit) -> Unit {
+  let exec = fn(_s : String, _m : String, _p : String, _b : Option[base_codec::Json], _after : Bool, _may : () -> Bool, kk : (Result[base_codec::Json, protocol::CoreError]) -> Unit) -> Unit {
     exec_asked[0] += 1
     kk(Ok(base_codec::json_obj([])))
   }

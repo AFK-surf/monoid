@@ -702,21 +702,71 @@ fn ClientCore::vault_person_recovery_pub(self : ClientCore, sub : String, ws_tag
   }
 }
 
-/// `recovery_pub {t, pub, sig}` signed on the person's own lock by this device (`recordRecovery`), the person asked
-/// once, what lost its place signed again first: nothing where it says it already, refused where another key is said
-/// (`personal_recovery_conflict`) or this device is not on it.
-fn ClientCore::vault_record_person_recovery_k(self : ClientCore, sub : String, ws_tag : String, pub_key : String, sig : String, stands : () -> Bool, k : (Result[Unit, protocol::CoreError]) -> Unit) -> Unit {
-  let conflict = vault_err("personal_recovery_conflict", i18n::tr(self.lang, "core-misc.vault.recoveryUnverified", []))
-  match self.vault_person_recovery_pub(sub, ws_tag) {
-    Some(p) => {
-      k(if p == pub_key { Ok(()) } else { Err(conflict) })
-      return
+/// The most roots the person's own lock says it succeeds for one workspace, and how many one entry says
+/// (`recordRecovery`'s `MAX_SUCCEEDS_TOTAL`, `MAX_SUCCEEDS_PER_ENTRY`), and the entries one recording signs at most.
+let VAULT_SUCCEEDS_MOST : Int = 16
+
+let VAULT_SUCCEEDS_AN_ENTRY : Int = 8
+
+let VAULT_RECORD_ENTRIES : Int = 4
+
+/// What of the words' key `pub_key` and the roots `succeeds` the person's own lock pinned here does not say yet for
+/// `ws_tag` (`recordRecovery`'s `computeDelta`): whether the key is to be said, and the roots not said yet within what
+/// the lock may still say; None where it says another key.
+fn ClientCore::vault_recovery_delta(self : ClientCore, sub : String, ws_tag : String, pub_key : String, succeeds : Array[(String, String)]) -> Option[(Bool, Array[(String, String)])] {
+  let p = vault_fold_of(self.vault_pinned_of(sub), sub)
+  let cur_pub = match p { Some(x) => x.recovery_pubs.get(ws_tag); None => None }
+  match cur_pub {
+    Some(c) => if c != pub_key { return None }
+    None => ()
+  }
+  let said : Array[String] = []
+  match p {
+    Some(x) => {
+      for s in vault_fold_succeeds(x, ws_tag) {
+        said.push(s.root)
+      }
     }
     None => ()
   }
+  let budget = if VAULT_SUCCEEDS_MOST - said.length() > 0 { VAULT_SUCCEEDS_MOST - said.length() } else { 0 }
+  let missing : Array[(String, String)] = []
+  for x in succeeds {
+    if !said.contains(x.0) && missing.length() < budget {
+      missing.push(x)
+    }
+  }
+  Some((cur_pub.is_none(), missing))
+}
+
+/// `recovery_pub {t, pub, sig}` and the roots `succeeds` succeeds (`recovery_succeeds {t, roots}`, each `(root, sig)`)
+/// signed on the person's own lock by this device (`recordRecovery`), the person asked once, what lost its place
+/// signed again first, an entry at a time (`VAULT_SUCCEEDS_AN_ENTRY` roots each, `VAULT_RECORD_ENTRIES` at most):
+/// nothing where it says them already, refused where another key is said (`personal_recovery_conflict`) or this
+/// device is not on it.
+fn ClientCore::vault_record_person_recovery_k(
+  self : ClientCore,
+  sub : String,
+  ws_tag : String,
+  pub_key : String,
+  sig : String,
+  stands : () -> Bool,
+  k : (Result[Unit, protocol::CoreError]) -> Unit,
+  succeeds : Array[(String, String)] = [],
+) -> Unit {
   if self.personal_standing() != "member" {
     k(Err(self.personal_outside_err()))
     return
+  }
+  match self.vault_recovery_delta(sub, ws_tag, pub_key, succeeds) {
+    None => {
+      k(Err(vault_err("personal_recovery_conflict", i18n::tr(self.lang, "core-misc.vault.recoveryUnverified", []))))
+      return
+    }
+    Some((need, missing)) => if !need && missing.length() == 0 {
+      k(Ok(()))
+      return
+    }
   }
   let host = match self.lock_writes.personal_host {
     Some(h) => h
@@ -726,7 +776,7 @@ fn ClientCore::vault_record_person_recovery_k(self : ClientCore, sub : String, w
     }
   }
   let fence = self.personal_fence()
-  (host.unseal)(i18n::tr(self.lang, "core-misc.vault.reason.turnOn", []), fn(u : Result[Int, String]) -> Unit {
+  self.personal_unseal_k(host, i18n::tr(self.lang, "core-misc.vault.reason.turnOn", []), fn(u : Result[Int, String]) -> Unit {
     let handle = match u {
       Ok(h) => h
       Err(e) => {
@@ -743,44 +793,84 @@ fn ClientCore::vault_record_person_recovery_k(self : ClientCore, sub : String, w
       return
     }
     self.personal_sign_again_k(fence, handle, fn() -> Unit {
-      if self.personal_fence_broken(fence).is_some() || !stands() {
-        finish(Err(self.vault_stale()))
-        return
-      }
-      match self.vault_person_recovery_pub(sub, ws_tag) {
-        Some(p) => {
-          finish(if p == pub_key { Ok(()) } else { Err(conflict) })
-          return
-        }
-        None => ()
-      }
-      let my = match self.personal_key() {
-        Some(x) => x
-        None => {
-          finish(Err(self.personal_no_key_err()))
-          return
-        }
-      }
-      let (id, label, said_sk) = match self.personal_last_said().get(my) {
-        Some(m) => m
-        None => {
-          finish(Err(self.personal_outside_err()))
-          return
-        }
-      }
-      let sk = match self.personal_sign_key() { Some(s) => s; None => said_sk }
-      let fs : Array[(String, form::Json)] = [("key", form::Json::Str(my)), ("id", form::Json::Str(id)), ("label", form::Json::Str(label))]
-      if sk.starts_with("ed25519:") && sk.length() == 72 && vault_core::is_lower_hex(sk.slice(8, 72), 64) {
-        fs.push(("sign_key", form::Json::Str(sk)))
-      }
-      fs.push(("recovery_pub", form::Json::Obj([("t", form::Json::Str(ws_tag)), ("pub", form::Json::Str(pub_key)), ("sig", form::Json::Str(sig))])))
-      self.in_personal_turn(fn(done : () -> Unit) -> Unit {
-        self.personal_sign_here_k(fence, handle, "device", form::Json::Obj(fs), false, 0, None, fn(r : Result[Unit, protocol::CoreError]) -> Unit {
-          done()
-          finish(r)
-        }, stands=Some(stands))
-      })
+      self.vault_record_recovery_entry_k(fence, handle, sub, ws_tag, pub_key, sig, succeeds, stands, 0, finish)
     })
+  })
+}
+
+/// The `n`-th entry of a recording (`recordRecovery`'s batches): what the lock pinned now does not say yet, signed in
+/// the person's turn; `finish` once nothing is left to say or `VAULT_RECORD_ENTRIES` were signed.
+fn ClientCore::vault_record_recovery_entry_k(
+  self : ClientCore,
+  fence : PersonalFence,
+  handle : Int,
+  sub : String,
+  ws_tag : String,
+  pub_key : String,
+  sig : String,
+  succeeds : Array[(String, String)],
+  stands : () -> Bool,
+  n : Int,
+  finish : (Result[Unit, protocol::CoreError]) -> Unit,
+) -> Unit {
+  if n >= VAULT_RECORD_ENTRIES {
+    finish(Ok(()))
+    return
+  }
+  if self.personal_fence_broken(fence).is_some() || !stands() {
+    finish(Err(self.vault_stale()))
+    return
+  }
+  let (need, missing) = match self.vault_recovery_delta(sub, ws_tag, pub_key, succeeds) {
+    Some(d) => d
+    None => {
+      finish(Err(vault_err("personal_recovery_conflict", i18n::tr(self.lang, "core-misc.vault.recoveryUnverified", []))))
+      return
+    }
+  }
+  if !need && missing.length() == 0 {
+    finish(Ok(()))
+    return
+  }
+  let my = match self.personal_key() {
+    Some(x) => x
+    None => {
+      finish(Err(self.personal_no_key_err()))
+      return
+    }
+  }
+  let (id, label, said_sk) = match self.personal_last_said().get(my) {
+    Some(m) => m
+    None => {
+      finish(Err(self.personal_outside_err()))
+      return
+    }
+  }
+  let sk = match self.personal_sign_key() { Some(s) => s; None => said_sk }
+  let fs : Array[(String, form::Json)] = [("key", form::Json::Str(my)), ("id", form::Json::Str(id)), ("label", form::Json::Str(label))]
+  if sk.starts_with("ed25519:") && sk.length() == 72 && vault_core::is_lower_hex(sk.slice(8, 72), 64) {
+    fs.push(("sign_key", form::Json::Str(sk)))
+  }
+  if need {
+    fs.push(("recovery_pub", form::Json::Obj([("t", form::Json::Str(ws_tag)), ("pub", form::Json::Str(pub_key)), ("sig", form::Json::Str(sig))])))
+  }
+  if missing.length() > 0 {
+    let roots : Array[form::Json] = []
+    for x in missing {
+      if roots.length() < VAULT_SUCCEEDS_AN_ENTRY {
+        roots.push(form::Json::Obj([("root", form::Json::Str(x.0)), ("sig", form::Json::Str(x.1))]))
+      }
+    }
+    fs.push(("recovery_succeeds", form::Json::Obj([("t", form::Json::Str(ws_tag)), ("roots", form::Json::Arr(roots))])))
+  }
+  self.in_personal_turn(fn(done : () -> Unit) -> Unit {
+    self.personal_sign_here_k(fence, handle, "device", form::Json::Obj(fs), false, 0, None, fn(r : Result[Unit, protocol::CoreError]) -> Unit {
+      done()
+      match r {
+        Err(e) => finish(Err(e))
+        Ok(_) => self.vault_record_recovery_entry_k(fence, handle, sub, ws_tag, pub_key, sig, succeeds, stands, n + 1, finish)
+      }
+    }, stands=Some(stands))
   })
 }
 
@@ -846,6 +936,32 @@ fn ClientCore::vault_person_recovery_flush_k(self : ClientCore, ws : String, sub
     }
   }
   self.vault_person_recovery_each_k(sub, todo, 0, [], stands, fn(remaining : Array[(String, String, String, String)]) -> Unit {
+    // (one taken by the cloud brought to the stations again, a station that missed it among them)
+    let mut pushed = false
+    for x in todo {
+      if self.vault_person_recovery_pub(sub, x.0) == Some(x.2) {
+        pushed = true
+      }
+    }
+    if pushed {
+      self.vault_person_push_k(fn() -> Unit { self.vault_person_recovery_kept(ws, sub, todo, remaining, k) })
+    } else {
+      self.vault_person_recovery_kept(ws, sub, todo, remaining, k)
+    }
+  })
+}
+
+/// What `pendingPersonRecovery` keeps once its attestations were tried: those of the root pinned the lock does not
+/// say yet and that were not tried, or failed.
+fn ClientCore::vault_person_recovery_kept(
+  self : ClientCore,
+  ws : String,
+  sub : String,
+  todo : Array[(String, String, String, String)],
+  remaining : Array[(String, String, String, String)],
+  k : () -> Unit,
+) -> Unit {
+  {
     let _ = self.vault_change(ws, fn(h : VaultHeldEdit) -> Unit {
       let cur = vault_held_person_recovery(h)
       let root_now = self.vault_person_root(ws, sub)
@@ -869,7 +985,7 @@ fn ClientCore::vault_person_recovery_flush_k(self : ClientCore, ws : String, sub
       }
     })
     k()
-  })
+  }
 }
 
 fn ClientCore::vault_person_recovery_each_k(

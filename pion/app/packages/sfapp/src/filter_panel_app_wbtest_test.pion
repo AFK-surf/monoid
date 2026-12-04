@@ -2,11 +2,11 @@
 // source: filter_panel_app_wbtest.mbt
 // target: native
 // mbt2pion_commit: fec22e3e48e3077962e8613abb1db89de37c5acf
-// toolchain_lock: 99a367a2427a2007d9b02042fd01f0f4bc8a9658f3e4fcee4c2f20858ca8befa
-// source_commit: ea2f6be96149cfe5ddb109105dde9063c74d3e8e
+// toolchain_lock: 11b5cc63a05cfa8598f433beca8668d9be9e8e18b845811568c30c40ee447060
+// source_commit: f76cc3ed7f9c65321b85d57be777a3cfddb9205f
 // api_map_sha256: 5353ca3b09bc2d76765310b5aa04e253d1d8a1c44dfc9e7dcc0cf6f2b2b5599c
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
-// abi-sha256: 4c5ba787bcce12611adef46772d51d6929c2105ac2fcfd53327e37deb1a323ff
+// abi-sha256: 6d34ca399f01d23a1a0d5d06d7eaeafc3b117be7f0d9dc6141d0019a94467bd8
 
 import "hostapi"
 import "mbt_compat"
@@ -41,7 +41,7 @@ fn fp_app_topic_key(name : String, params : mbt_compat::OrderedMap[String, mbt_c
 ///|
 fn fp_app_source(mode : String, projects : Array[mbt_compat::MbtJson], tags : Array[mbt_compat::MbtJson], active_subs : mbt_compat::OrderedMap[String, Bool]) -> sfbase::Source {
   let base = sffixture::fixture(mode)
-  { let __mbt_su_b_13452 : sfbase::Source = base; sfbase::Source::{ topic_read: fn(name, params) {
+  { let __mbt_su_b_13456 : sfbase::Source = base; sfbase::Source::{ topic_read: fn(name, params) {
     if name == "chats" {
       let base_st = (base.topic_read)(name, params)
       match base_st.value {
@@ -49,7 +49,7 @@ fn fp_app_source(mode : String, projects : Array[mbt_compat::MbtJson], tags : Ar
           let copy = m.copy()
           copy.set("projects", mbt_compat::MbtJson::True)
           copy.set("projectsWritable", mbt_compat::MbtJson::True)
-          { let __mbt_su_b_13453 : sfbase::Topic = base_st; sfbase::Topic::{ value: Some(mbt_compat::MbtJson::Object(copy)), error: __mbt_su_b_13453.error, version: __mbt_su_b_13453.version } }
+          { let __mbt_su_b_13457 : sfbase::Topic = base_st; sfbase::Topic::{ value: Some(mbt_compat::MbtJson::Object(copy)), error: __mbt_su_b_13457.error, version: __mbt_su_b_13457.version } }
         }
         _ => base_st
       }
@@ -84,12 +84,12 @@ fn fp_app_source(mode : String, projects : Array[mbt_compat::MbtJson], tags : Ar
     } else {
       (base.topic_read)(name, params)
     }
-  }, topic_key: __mbt_su_b_13452.topic_key, topic_keyed: __mbt_su_b_13452.topic_keyed, topic_scope: __mbt_su_b_13452.topic_scope, topic_alive: __mbt_su_b_13452.topic_alive, topic_lease_own: __mbt_su_b_13452.topic_lease_own, waits: __mbt_su_b_13452.waits, generation: __mbt_su_b_13452.generation, call: __mbt_su_b_13452.call, call_bytes: __mbt_su_b_13452.call_bytes, read_bytes: __mbt_su_b_13452.read_bytes, read_going: __mbt_su_b_13452.read_going, stream: __mbt_su_b_13452.stream, cancel: __mbt_su_b_13452.cancel, sign_in: __mbt_su_b_13452.sign_in, signing_in: __mbt_su_b_13452.signing_in, sign_in_step: __mbt_su_b_13452.sign_in_step, picture: __mbt_su_b_13452.picture, picture_waits: __mbt_su_b_13452.picture_waits, fatal: __mbt_su_b_13452.fatal, file: __mbt_su_b_13452.file, poster: __mbt_su_b_13452.poster, draft_picture: __mbt_su_b_13452.draft_picture, images: __mbt_su_b_13452.images, now: __mbt_su_b_13452.now, leave: __mbt_su_b_13452.leave, release: fn(name, params) {
+  }, topic_key: __mbt_su_b_13456.topic_key, topic_keyed: __mbt_su_b_13456.topic_keyed, topic_scope: __mbt_su_b_13456.topic_scope, topic_alive: __mbt_su_b_13456.topic_alive, topic_lease_own: __mbt_su_b_13456.topic_lease_own, waits: __mbt_su_b_13456.waits, generation: __mbt_su_b_13456.generation, call: __mbt_su_b_13456.call, call_bytes: __mbt_su_b_13456.call_bytes, read_bytes: __mbt_su_b_13456.read_bytes, read_going: __mbt_su_b_13456.read_going, stream: __mbt_su_b_13456.stream, cancel: __mbt_su_b_13456.cancel, sign_in: __mbt_su_b_13456.sign_in, signing_in: __mbt_su_b_13456.signing_in, sign_in_step: __mbt_su_b_13456.sign_in_step, picture: __mbt_su_b_13456.picture, picture_waits: __mbt_su_b_13456.picture_waits, fatal: __mbt_su_b_13456.fatal, file: __mbt_su_b_13456.file, poster: __mbt_su_b_13456.poster, draft_picture: __mbt_su_b_13456.draft_picture, images: __mbt_su_b_13456.images, now: __mbt_su_b_13456.now, leave: __mbt_su_b_13456.leave, release: fn(name, params) {
     if name == "projects" || name == "tags" {
       active_subs.remove(fp_app_topic_key(name, params))
     }
     (base.release)(name, params)
-  }, refresh: __mbt_su_b_13452.refresh, read_only: __mbt_su_b_13452.read_only, reads_ahead: __mbt_su_b_13452.reads_ahead, asks_devices: __mbt_su_b_13452.asks_devices, asks_outline: __mbt_su_b_13452.asks_outline, switches_ahead: __mbt_su_b_13452.switches_ahead, asks_station_updates: __mbt_su_b_13452.asks_station_updates, asks_station_move: __mbt_su_b_13452.asks_station_move, asks_station_workspaces: __mbt_su_b_13452.asks_station_workspaces, asks_terminals: __mbt_su_b_13452.asks_terminals, asks_agent_rates: __mbt_su_b_13452.asks_agent_rates, swr_views: __mbt_su_b_13452.swr_views, gates_opens: __mbt_su_b_13452.gates_opens } }
+  }, refresh: __mbt_su_b_13456.refresh, read_only: __mbt_su_b_13456.read_only, reads_ahead: __mbt_su_b_13456.reads_ahead, asks_devices: __mbt_su_b_13456.asks_devices, asks_outline: __mbt_su_b_13456.asks_outline, switches_ahead: __mbt_su_b_13456.switches_ahead, asks_station_updates: __mbt_su_b_13456.asks_station_updates, asks_station_move: __mbt_su_b_13456.asks_station_move, asks_station_workspaces: __mbt_su_b_13456.asks_station_workspaces, asks_terminals: __mbt_su_b_13456.asks_terminals, asks_agent_rates: __mbt_su_b_13456.asks_agent_rates, swr_views: __mbt_su_b_13456.swr_views, gates_opens: __mbt_su_b_13456.gates_opens } }
 }
 
 ///|
@@ -100,48 +100,48 @@ test "wide desktop funnel -> tag search -> filter & pick -> return -> project pi
   open_fixture_over("home", src)
   let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=1280.0, h=800.0, platform=0, loc="src/sfapp/filter_panel_app_wbtest.mbt:102:11-102:101@stillfail")
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_13454 = subs.length(); let __mbt_aa_13455 = 0; if !(__mbt_aa_13454 == __mbt_aa_13455) { panic("assert_eq failed at filter_panel_app_wbtest.mbt:104") } }
+  { let __mbt_aa_13458 = subs.length(); let __mbt_aa_13459 = 0; if !(__mbt_aa_13458 == __mbt_aa_13459) { panic("assert_eq failed at filter_panel_app_wbtest.mbt:104") } }
   // Click sidebar funnel button
   t.click(.Button, label=sf::t("web-main.filter.chats.named", args=[("named", sf::t("web-main.filter.all"))]))
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_13456 = sfpages::filter_menu_open(); if !(__mbt_aa_13456) { panic("assertion failed at filter_panel_app_wbtest.mbt:108: expected true") } }
-  { let __mbt_aa_13457 = subs.length() > 0; if !(__mbt_aa_13457) { panic("assertion failed at filter_panel_app_wbtest.mbt:109: expected true") } }
+  { let __mbt_aa_13460 = sfpages::filter_menu_open(); if !(__mbt_aa_13460) { panic("assertion failed at filter_panel_app_wbtest.mbt:108: expected true") } }
+  { let __mbt_aa_13461 = subs.length() > 0; if !(__mbt_aa_13461) { panic("assertion failed at filter_panel_app_wbtest.mbt:109: expected true") } }
   // Step into "更多标签"
   t.click(.Button, label=sf::t("web-main.projects.more_tags"))
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_13458 = sf::panel_depth(); let __mbt_aa_13459 = 2; if !(__mbt_aa_13458 == __mbt_aa_13459) { panic("assert_eq failed at filter_panel_app_wbtest.mbt:113") } }
+  { let __mbt_aa_13462 = sf::panel_depth(); let __mbt_aa_13463 = 2; if !(__mbt_aa_13462 == __mbt_aa_13463) { panic("assert_eq failed at filter_panel_app_wbtest.mbt:113") } }
   // Type "ui" into search field and pick "#ui-review"
   t.click(.TextField, label=sf::t("web-pages.projects.search_tags_placeholder"))
   t.type_text("ui")
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_13460 = t.query(.Button, label="#ui-review") is Some(_); if !(__mbt_aa_13460) { panic("assertion failed at filter_panel_app_wbtest.mbt:118: expected true") } }
-  { let __mbt_aa_13461 = t.query(.Button, label="#ios") is Option::None; if !(__mbt_aa_13461) { panic("assertion failed at filter_panel_app_wbtest.mbt:119: expected true") } }
+  { let __mbt_aa_13464 = t.query(.Button, label="#ui-review") is Some(_); if !(__mbt_aa_13464) { panic("assertion failed at filter_panel_app_wbtest.mbt:118: expected true") } }
+  { let __mbt_aa_13465 = t.query(.Button, label="#ios") is Option::None; if !(__mbt_aa_13465) { panic("assertion failed at filter_panel_app_wbtest.mbt:119: expected true") } }
   t.click(.Button, label="#ui-review")
   t.run_for(ui::move_most_ms)
   // Returned to main panel (depth == 1) and tag filter applied
-  { let __mbt_aa_13462 = sfbase::tag_filter_of("ws1"); if !(__mbt_aa_13462 == Some("ui-review")) { panic("assert_eq failed at filter_panel_app_wbtest.mbt:123") } }
-  { let __mbt_aa_13463 = sf::panel_depth(); let __mbt_aa_13464 = 1; if !(__mbt_aa_13463 == __mbt_aa_13464) { panic("assert_eq failed at filter_panel_app_wbtest.mbt:124") } }
+  { let __mbt_aa_13466 = sfbase::tag_filter_of("ws1"); if !(__mbt_aa_13466 == Some("ui-review")) { panic("assert_eq failed at filter_panel_app_wbtest.mbt:123") } }
+  { let __mbt_aa_13467 = sf::panel_depth(); let __mbt_aa_13468 = 1; if !(__mbt_aa_13467 == __mbt_aa_13468) { panic("assert_eq failed at filter_panel_app_wbtest.mbt:124") } }
   // Pick project "monoid" directly from main panel
   t.click(.Button, label="monoid")
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_13465 = sfbase::project_filter_of("ws1") == sfbase::ProjectFilter::Named("monoid"); if !(__mbt_aa_13465) { panic("assertion failed at filter_panel_app_wbtest.mbt:128: expected true") } }
+  { let __mbt_aa_13469 = sfbase::project_filter_of("ws1") == sfbase::ProjectFilter::Named("monoid"); if !(__mbt_aa_13469) { panic("assertion failed at filter_panel_app_wbtest.mbt:128: expected true") } }
   // Close via Escape -> leases return to 0
   t.key(ui::key_escape)
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_13466 = sfpages::filter_menu_open(); if __mbt_aa_13466 { panic("assertion failed at filter_panel_app_wbtest.mbt:132: expected false") } }
-  { let __mbt_aa_13467 = subs.length(); let __mbt_aa_13468 = 0; if !(__mbt_aa_13467 == __mbt_aa_13468) { panic("assert_eq failed at filter_panel_app_wbtest.mbt:133") } }
+  { let __mbt_aa_13470 = sfpages::filter_menu_open(); if __mbt_aa_13470 { panic("assertion failed at filter_panel_app_wbtest.mbt:132: expected false") } }
+  { let __mbt_aa_13471 = subs.length(); let __mbt_aa_13472 = 0; if !(__mbt_aa_13471 == __mbt_aa_13472) { panic("assert_eq failed at filter_panel_app_wbtest.mbt:133") } }
   // Fixed filter bar shows both compact 28pt pills with concentric clear buttons
-  { let __mbt_aa_13469 = t.query(.Button, label=sf::t("web-main.projects.clear_project_filter")) is Some(_); if !(__mbt_aa_13469) { panic("assertion failed at filter_panel_app_wbtest.mbt:135: expected true") } }
-  { let __mbt_aa_13470 = t.query(.Button, label=sf::t("web-main.projects.clear_tag_filter")) is Some(_); if !(__mbt_aa_13470) { panic("assertion failed at filter_panel_app_wbtest.mbt:136: expected true") } }
+  { let __mbt_aa_13473 = t.query(.Button, label=sf::t("web-main.projects.clear_project_filter")) is Some(_); if !(__mbt_aa_13473) { panic("assertion failed at filter_panel_app_wbtest.mbt:135: expected true") } }
+  { let __mbt_aa_13474 = t.query(.Button, label=sf::t("web-main.projects.clear_tag_filter")) is Some(_); if !(__mbt_aa_13474) { panic("assertion failed at filter_panel_app_wbtest.mbt:136: expected true") } }
   // Reopen & close -> leases still return to 0
   let narrowed_label = sf::t("web-main.filter.chats.named", args=[("named", "monoid, #ui-review")])
   t.click(.Button, label=narrowed_label)
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_13471 = sfpages::filter_menu_open(); if !(__mbt_aa_13471) { panic("assertion failed at filter_panel_app_wbtest.mbt:141: expected true") } }
-  { let __mbt_aa_13472 = subs.length() > 0; if !(__mbt_aa_13472) { panic("assertion failed at filter_panel_app_wbtest.mbt:142: expected true") } }
+  { let __mbt_aa_13475 = sfpages::filter_menu_open(); if !(__mbt_aa_13475) { panic("assertion failed at filter_panel_app_wbtest.mbt:141: expected true") } }
+  { let __mbt_aa_13476 = subs.length() > 0; if !(__mbt_aa_13476) { panic("assertion failed at filter_panel_app_wbtest.mbt:142: expected true") } }
   t.key(ui::key_escape)
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_13473 = subs.length(); let __mbt_aa_13474 = 0; if !(__mbt_aa_13473 == __mbt_aa_13474) { panic("assert_eq failed at filter_panel_app_wbtest.mbt:145") } }
+  { let __mbt_aa_13477 = subs.length(); let __mbt_aa_13478 = 0; if !(__mbt_aa_13477 == __mbt_aa_13478) { panic("assert_eq failed at filter_panel_app_wbtest.mbt:145") } }
 }
 
 ///|
@@ -160,29 +160,29 @@ test "wide board filter key stays stable when toggling filters inside panel" {
 
       t.click(.Button, label=btn_before.label)
       t.run_for(ui::move_most_ms)
-      { let __mbt_aa_13476 = sfpages::filter_menu_open(); if !(__mbt_aa_13476) { panic("assertion failed at filter_panel_app_wbtest.mbt:167: expected true") } }
+      { let __mbt_aa_13480 = sfpages::filter_menu_open(); if !(__mbt_aa_13480) { panic("assertion failed at filter_panel_app_wbtest.mbt:167: expected true") } }
       // Toggle project filter inside open panel -> button node ID must remain identical and panel stays open
       t.click(.Button, label="monoid")
       t.run_for(ui::move_most_ms)
-      { let __mbt_aa_13477 = sfpages::filter_menu_open(); if !(__mbt_aa_13477) { panic("assertion failed at filter_panel_app_wbtest.mbt:171: expected true") } }
+      { let __mbt_aa_13481 = sfpages::filter_menu_open(); if !(__mbt_aa_13481) { panic("assertion failed at filter_panel_app_wbtest.mbt:171: expected true") } }
       let expected_label = "monoid"
       // While the modal panel is open, the anchor behind it is inert/hidden in accessibility,
       // yet its underlying node must remain alive with the exact same NodeId and updated label.
       let same_alive = mbt_compat::arr_iter(t.semantics()).any(fn(s) { s.id == btn_before.id && s.label == expected_label })
-      { let __mbt_aa_13478 = same_alive; let __mbt_aa_13479 : String = "board filter anchor node destroyed or label not updated while panel open"; if !(__mbt_aa_13478) { panic("assertion failed at filter_panel_app_wbtest.mbt:176: " + __mbt_aa_13479) } }
+      { let __mbt_aa_13482 = same_alive; let __mbt_aa_13483 : String = "board filter anchor node destroyed or label not updated while panel open"; if !(__mbt_aa_13482) { panic("assertion failed at filter_panel_app_wbtest.mbt:176: " + __mbt_aa_13483) } }
       t.key(ui::key_escape)
       t.run_for(ui::move_most_ms)
-      { let __mbt_aa_13480 = subs.length(); let __mbt_aa_13481 = 0; if !(__mbt_aa_13480 == __mbt_aa_13481) { panic("assert_eq failed at filter_panel_app_wbtest.mbt:179") } }
+      { let __mbt_aa_13484 = subs.length(); let __mbt_aa_13485 = 0; if !(__mbt_aa_13484 == __mbt_aa_13485) { panic("assert_eq failed at filter_panel_app_wbtest.mbt:179") } }
       let after = t.query(.Button, label=expected_label)
       match after {
         Some(btn_after) => {
 
-          { let __mbt_aa_13483 = btn_before.id; let __mbt_aa_13484 = btn_after.id; if !(__mbt_aa_13483 == __mbt_aa_13484) { panic("assert_eq failed at filter_panel_app_wbtest.mbt:182") } }
+          { let __mbt_aa_13487 = btn_before.id; let __mbt_aa_13488 = btn_after.id; if !(__mbt_aa_13487 == __mbt_aa_13488) { panic("assert_eq failed at filter_panel_app_wbtest.mbt:182") } }
         }
-        _ => { { let __mbt_aa_13482 = "board filter key missing after closing panel"; panic("abort: fail at filter_panel_app_wbtest.mbt:181: " + __mbt_aa_13482) } }
+        _ => { { let __mbt_aa_13486 = "board filter key missing after closing panel"; panic("abort: fail at filter_panel_app_wbtest.mbt:181: " + __mbt_aa_13486) } }
       }
     }
-    _ => { { let __mbt_aa_13475 = "no board filter key"; panic("abort: fail at filter_panel_app_wbtest.mbt:164: " + __mbt_aa_13475) } }
+    _ => { { let __mbt_aa_13479 = "no board filter key"; panic("abort: fail at filter_panel_app_wbtest.mbt:164: " + __mbt_aa_13479) } }
   }
 }
 
@@ -216,24 +216,24 @@ test "native sidebar/filter uses menu=[], tracks dot, and toggles chats_view_pan
     }
   }
   let f0 = filter_item(said0)
-  { let __mbt_aa_13485 = f0 is Some(_); let __mbt_aa_13486 : String = "missing sidebar/filter in nav_said: \{said0}"; if !(__mbt_aa_13485) { panic("assertion failed at filter_panel_app_wbtest.mbt:220: " + __mbt_aa_13486) } }
-  { let __mbt_aa_13487 = settings::items(f0, "menu").length(); let __mbt_aa_13488 = 0; let __mbt_aa_13489 : String = "sidebar/filter must send empty menu[] when projects enabled"; if !(__mbt_aa_13487 == __mbt_aa_13488) { panic("assert_eq failed at filter_panel_app_wbtest.mbt:221" + ": " + __mbt_aa_13489) } }
-  { let __mbt_aa_13490 = settings::flag(f0, "dot"); let __mbt_aa_13491 : String = "sidebar/filter dot must be false when unfiltered"; if __mbt_aa_13490 { panic("assertion failed at filter_panel_app_wbtest.mbt:222: " + __mbt_aa_13491) } }
+  { let __mbt_aa_13489 = f0 is Some(_); let __mbt_aa_13490 : String = "missing sidebar/filter in nav_said: \{said0}"; if !(__mbt_aa_13489) { panic("assertion failed at filter_panel_app_wbtest.mbt:220: " + __mbt_aa_13490) } }
+  { let __mbt_aa_13491 = settings::items(f0, "menu").length(); let __mbt_aa_13492 = 0; let __mbt_aa_13493 : String = "sidebar/filter must send empty menu[] when projects enabled"; if !(__mbt_aa_13491 == __mbt_aa_13492) { panic("assert_eq failed at filter_panel_app_wbtest.mbt:221" + ": " + __mbt_aa_13493) } }
+  { let __mbt_aa_13494 = settings::flag(f0, "dot"); let __mbt_aa_13495 : String = "sidebar/filter dot must be false when unfiltered"; if __mbt_aa_13494 { panic("assertion failed at filter_panel_app_wbtest.mbt:222: " + __mbt_aa_13495) } }
   // Tap native sidebar/filter -> opens chats_view_panel
   t.post(hostapi::system_channel, "{\"nav\":\"sidebar/filter\"}")
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_13492 = sfpages::filter_menu_open(); if !(__mbt_aa_13492) { panic("assertion failed at filter_panel_app_wbtest.mbt:226: expected true") } }
-  { let __mbt_aa_13493 = sfpages::filter_menu_accepting(); if !(__mbt_aa_13493) { panic("assertion failed at filter_panel_app_wbtest.mbt:227: expected true") } }
+  { let __mbt_aa_13496 = sfpages::filter_menu_open(); if !(__mbt_aa_13496) { panic("assertion failed at filter_panel_app_wbtest.mbt:226: expected true") } }
+  { let __mbt_aa_13497 = sfpages::filter_menu_accepting(); if !(__mbt_aa_13497) { panic("assertion failed at filter_panel_app_wbtest.mbt:227: expected true") } }
   // Tap native sidebar/filter again -> closes chats_view_panel
   t.post(hostapi::system_channel, "{\"nav\":\"sidebar/filter\"}")
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_13494 = sfpages::filter_menu_open(); if __mbt_aa_13494 { panic("assertion failed at filter_panel_app_wbtest.mbt:231: expected false") } }
-  { let __mbt_aa_13495 = subs.length(); let __mbt_aa_13496 = 0; if !(__mbt_aa_13495 == __mbt_aa_13496) { panic("assert_eq failed at filter_panel_app_wbtest.mbt:232") } }
+  { let __mbt_aa_13498 = sfpages::filter_menu_open(); if __mbt_aa_13498 { panic("assertion failed at filter_panel_app_wbtest.mbt:231: expected false") } }
+  { let __mbt_aa_13499 = subs.length(); let __mbt_aa_13500 = 0; if !(__mbt_aa_13499 == __mbt_aa_13500) { panic("assert_eq failed at filter_panel_app_wbtest.mbt:232") } }
   // Applying a project filter turns dot on specifically for sidebar/filter
   sfbase::set_project_filter("ws1", .Named("monoid"))
   t.run_for(ui::move_most_ms)
   let f1 = filter_item(t.nav_said())
-  { let __mbt_aa_13497 = settings::flag(f1, "dot"); let __mbt_aa_13498 : String = "sidebar/filter dot must turn true when project filter active: " + t.nav_said(); if !(__mbt_aa_13497) { panic("assertion failed at filter_panel_app_wbtest.mbt:237: " + __mbt_aa_13498) } }
+  { let __mbt_aa_13501 = settings::flag(f1, "dot"); let __mbt_aa_13502 : String = "sidebar/filter dot must turn true when project filter active: " + t.nav_said(); if !(__mbt_aa_13501) { panic("assertion failed at filter_panel_app_wbtest.mbt:237: " + __mbt_aa_13502) } }
 }
 
 ///|
@@ -249,15 +249,15 @@ test "wide projects-on: switching to archive and immediately reopening funnel ne
   t.frame()
   t.tap_text("已归档")
   t.frame()
-  { let __mbt_aa_13499 = sfdesk::side_place(); let __mbt_aa_13500 = "archive"; if !(__mbt_aa_13499 == __mbt_aa_13500) { panic("assert_eq failed at filter_panel_app_wbtest.mbt:258") } }
+  { let __mbt_aa_13503 = sfdesk::side_place(); let __mbt_aa_13504 = "archive"; if !(__mbt_aa_13503 == __mbt_aa_13504) { panic("assert_eq failed at filter_panel_app_wbtest.mbt:258") } }
   // Immediately tap funnel on the very next frame (while previous panel is still exiting)
   let (fx2, fy2, fw2, fh2) = mbt_compat::opt_unwrap(t.query(.Button, label="筛选会话：已归档")).rect
   t.tap(fx2 + fw2 / 2.0, fy2 + fh2 / 2.0)
   t.frame()
-  { let __mbt_aa_13501 = sfpages::filter_menu_accepting(); let __mbt_aa_13502 : String = "funnel tap during exit must reopen archive panel"; if !(__mbt_aa_13501) { panic("assertion failed at filter_panel_app_wbtest.mbt:263: " + __mbt_aa_13502) } }
+  { let __mbt_aa_13505 = sfpages::filter_menu_accepting(); let __mbt_aa_13506 : String = "funnel tap during exit must reopen archive panel"; if !(__mbt_aa_13505) { panic("assertion failed at filter_panel_app_wbtest.mbt:263: " + __mbt_aa_13506) } }
   t.tap_text("我参与的")
   t.frame()
-  { let __mbt_aa_13503 = sfdesk::lit_place(); let __mbt_aa_13504 = "chats"; if !(__mbt_aa_13503 == __mbt_aa_13504) { panic("assert_eq failed at filter_panel_app_wbtest.mbt:266") } }
+  { let __mbt_aa_13507 = sfdesk::lit_place(); let __mbt_aa_13508 = "chats"; if !(__mbt_aa_13507 == __mbt_aa_13508) { panic("assert_eq failed at filter_panel_app_wbtest.mbt:266") } }
 }
 
 ///|
@@ -270,7 +270,7 @@ test "small screen 320px at 1.3x font scale with 80-char project name has zero f
   sfbase::set_project_filter("ws1", .Named(long_name))
   sfbase::set_tag_filter("ws1", Some("ui-review"))
   let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=320.0, h=640.0, platform=2, loc="src/sfapp/filter_panel_app_wbtest.mbt:283:11-283:100@stillfail")
-  let __mbt_defer_fn_13505 = fn() -> Unit {
+  let __mbt_defer_fn_13509 = fn() -> Unit {
     t.set_font_scale(1.0)
     ()
   }
@@ -278,7 +278,7 @@ test "small screen 320px at 1.3x font scale with 80-char project name has zero f
   t.set_font_scale(1.3)
   t.run_for(ui::move_most_ms)
   let bar_faults = mbt_compat::arr_filter(t.audit(), fn(f) { f.contains("sidebar.mbt") || f.contains("home_node.mbt") || f.contains("filter_pill_node") })
-  let __mbt_defer_res_13507 = { let __mbt_aa_13506 = bar_faults; if !(__mbt_aa_13506 == []) { panic("assert_eq failed at filter_panel_app_wbtest.mbt:288") } }
-  __mbt_defer_fn_13505()
-  __mbt_defer_res_13507
+  let __mbt_defer_res_13511 = { let __mbt_aa_13510 = bar_faults; if !(__mbt_aa_13510 == []) { panic("assert_eq failed at filter_panel_app_wbtest.mbt:288") } }
+  __mbt_defer_fn_13509()
+  __mbt_defer_res_13511
 }

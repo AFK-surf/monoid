@@ -122,7 +122,8 @@ fn mcp(w : World, workers : Scope, stop : host_runtime::CancelToken, db : sql_db
         }
         let coerced = station_tools::typed_args(call_args, decl.input_schema)
         if call_name=="session_send" || call_name=="chat_create" { owner.inbox_changed=true }
-        let ctx = station_tools::CallContext::{session:session,unbound_reason:if !session_member(w,owner.data,workspace) { Some(station_tools::UNBOUND_REFUSAL) } else { None }}
+        // (no CMFT `/v1/connect` sessions on this host yet: none is host-isolated)
+        let ctx = station_tools::CallContext::{session:session,unbound_reason:if !session_member(w,owner.data,workspace) { Some(station_tools::UNBOUND_REFUSAL) } else { None },host_isolated:false}
         match station_tools::check_call_guard(ctx,call_name,false,coerced) {
           Some(why) => text_result(why,true)
           None => match call_name {
@@ -279,7 +280,7 @@ fn mcp(w : World, workers : Scope, stop : host_runtime::CancelToken, db : sql_db
               Some(m) => { m.tool_later(base_codec::json_stringify(coerced),session,workspace.unwrap_or(""),base_codec::json_stringify(id),done); return None }
               None => text_result("moving chats is not available on this station",true)
             }
-            _ => match call_devices_or_connects_tool(w,workers,stop,connect_pool,db,owner.data,session,workspace,id,call_name,coerced,devices,connects,done) {
+            _ => match call_devices_or_connects_tool(w,workers,stop,connect_pool,db,owner.data,session,workspace,id,call_name,coerced,plane,devices,connects,done) {
               Some(Some(res)) => res
               Some(None) => return None
               None => return Some(failure(id, -32602, "unknown tool: " + call_name))

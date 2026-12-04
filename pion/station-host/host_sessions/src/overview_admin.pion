@@ -107,9 +107,8 @@ fn build_overview_json(
       ("running", base_codec::json_int(scoped_sessions(db, sight, owner.active.keys()))),
       ("warm", base_codec::json_int(scoped_sessions(db, sight, owner.warm.keys()))),
     ])),
-    // (the station's `beta` features on here, as station/src/features.ts says them: a terminal opened by a member only on
-    // a station updated on the test channel; moving to another station graduated, said for apps from before)
-    ("features", base_codec::json_arr(if terminal_offered(w, data, app_of(owner.assets)) { [base_codec::json_str("terminal"), base_codec::json_str("stationMove")] } else { [base_codec::json_str("stationMove")] })),
+    // (graduated capabilities advertised on every channel, matching station/src/features.ts `GRADUATED_SAID`)
+    ("features", base_codec::json_arr([base_codec::json_str("terminal"), base_codec::json_str("stationMove")])),
     ("archiving", base_codec::json_obj(arch_fields)),
     // (whether it takes chats assigned automatically, config.json `acceptAutoChats`; its managers change it)
     ("autoChats", base_codec::json_obj([
@@ -175,7 +174,11 @@ fn build_overview_json(
     ])),
     ("diagnostics", base_codec::json_obj([("logs", base_codec::json_bool(!(prop(prop(cfg, "telemetry"), "logs") is Bool(false))))])),
     ("network", base_codec::json_obj([("congestion", base_codec::json_str(if field(prop(cfg, "network"), "congestion") == "cubic" { "cubic" } else { "bbr" }))])),
-    ("drive", base_codec::json_obj([("roots", base_codec::json_arr([]))])),
+    // (the viewer's drive, as GET /drive says it: api/overview.ts `drive`)
+    ("drive", host_connects::drive_overview_json(w, data, match viewer {
+      Some(v) => host_connects::DriveViewer::member(v.workspace, v.home, !v.read_only(), v.manages(), v.email, "")
+      None => host_connects::DriveViewer::local_home()
+    })),
     ("search", base_codec::json_obj([("ready", base_codec::json_bool(true)), ("files", base_codec::json_str("walk")), ("personal", base_codec::json_bool(prop(prop(cfg, "search"), "personal") is Bool(true)))])),
     ("move", base_codec::json_obj([("offered", base_codec::json_bool(true))])),
   ])

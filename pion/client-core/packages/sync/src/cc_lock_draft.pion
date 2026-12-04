@@ -417,6 +417,13 @@ fn ClientCore::lock_device_name(self : ClientCore) -> String {
   }
 }
 
+/// What this device says of itself as it asks for a credential with its claim for the endpoint
+/// (`client/core-ts/src/sync/cloud.ts` `#credential`'s `said`: the claim's base key and proof, an app's kind, the name
+/// its person gave it or "").
+pub fn ClientCore::credential_said(self : ClientCore, claim : EndpointClaim) -> DeviceSaid {
+  DeviceSaid::{ base: claim.device, proof: claim.proof, kind: self.device_kind, label: self.lock_device_name() }
+}
+
 /// The devices the draft would sign (`draftDevices`): this one first, then the others of the workspace's members that
 /// asked for credentials; older clients by the endpoint they asked for.
 fn ClientCore::lock_draft_devices(self : ClientCore, ws : String) -> Array[DraftDevice] {

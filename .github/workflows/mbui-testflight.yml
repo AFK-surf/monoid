@@ -72,21 +72,33 @@ jobs:
       - run: bash apps/mbui/scripts/testflight-product-test.sh
       - run: bash apps/mbui/scripts/testflight-sign-test.sh
       - run: bash scripts/testflight-distribute-test.sh
+      - run: bash scripts/testflight-tests-test.sh
       - run: bash apps/mbui/scripts/testflight-guard.sh checkout
         env:
           RELEASE_SHA: ${{ inputs.sha }}
           RELEASE_VERSION: ${{ inputs.version }}
           RELEASE_BUILD: ${{ inputs.build }}
+  # The tests of the UI the release carries, one of the two by `ui` (both named tests, as scripts/testflight-tests.sh reads
+  # them): mbui's app's (mbui-check.yml) for ui: mbui; for ui: pion, the pure-Pion UI's own (pion-ui.yml), never mbui's,
+  # whose red at a rate held back every pure-Pion TestFlight though none of its app was in it.
   tests:
     needs: guard
+    if: inputs.ui == 'mbui'
     permissions: { contents: read, actions: read, id-token: write }
     uses: ./.github/workflows/mbui-check.yml
+    secrets: inherit
+  pion-tests:
+    name: tests
+    needs: guard
+    if: inputs.ui != 'mbui'
+    permissions: { contents: read }
+    uses: ./.github/workflows/pion-ui.yml
     secrets: inherit
   # Queued tests can outlast the release's ten minutes. Start its build and signing only after the tests finish.
   # The explicit skip_tests choice still permits uploading after failed tests.
   release:
-    needs: [guard, tests]
-    if: ${{ !cancelled() && needs.guard.result == 'success' && (inputs.skip_tests || needs.tests.result == 'success') }}
+    needs: [guard, tests, pion-tests]
+    if: ${{ !cancelled() && needs.guard.result == 'success' && (inputs.skip_tests || (inputs.ui == 'mbui' && needs.tests.result || needs['pion-tests'].result) == 'success') }}
     strategy:
       fail-fast: false
       matrix:
@@ -145,7 +157,8 @@ jobs:
           v=$(xcrun --sdk iphoneos --show-sdk-version)
           echo "iOS SDK $v ($(xcodebuild -version | head -1))"
           case "$v" in 2[0-6].*|27.0*) echo "::error::iOS SDK $v: an iPhone Duo letterboxes an app built before 27.1"; exit 1 ;; esac
-      # (restored only: preview.yml's ios job, on main, saves them, keyed by iphoneos compiler + SDK fingerprint)
+      # (restored only: preview.yml's ios job, on main, saved them, keyed by iphoneos compiler + SDK fingerprint, while its
+      # IOS_UI was mbui; with its pure-Pion UI it keeps core.hbc and the engine alone, so ui: mbui compiles its units here)
       # (STILLFAIL_UI=pion builds no MoonBit: ios.sh's program is app_program's, link-stillfail-ts.sh's, so neither
       # mbc's units, moon's build nor MoonBit itself are restored for it; core.hbc still is, below)
       - uses: actions/cache/restore@v4
@@ -198,7 +211,8 @@ jobs:
         uses: ./.github/actions/mbui-moonbit
         with: { tools: 'mbc chk' }
       - run: bash apps/mbui/scripts/ios-product-test.sh
-      - run: bash apps/mbui/scripts/moon-mtimes.sh
+      - if: env.STILLFAIL_UI != 'pion'
+        run: bash apps/mbui/scripts/moon-mtimes.sh
       - name: The iOS shell's key
         id: native-keys
         run: echo "key=natives-shell-apple-ios-arm64-$(node scripts/native.ts key shell-apple ios-arm64)" >> "$GITHUB_OUTPUT"
@@ -236,11 +250,12 @@ jobs:
       - if: steps.ios-engine.outputs.cache-hit == 'true'
         run: touch apps/mbui/out/core/aarch64-apple-ios/libmbui_core.a
       # STILLFAIL_UI=pion: the pure-Pion UI's pionc, its checkouts and this job's CAS (.github/actions/pion-ui), for
-      # ios.sh's link (link-stillfail-ts.sh ios: ios_arm64's Mach-O objects, pionc's own)
+      # ios.sh's link (link-stillfail-ts.sh ios: ios_arm64's Mach-O objects, pionc's own); a release's first, or one of a
+      # new pin, from what main's newest preview.yml ios (IOS_UI=pion) kept of the same link
       - id: pion-ui
         if: env.STILLFAIL_UI == 'pion'
         uses: ./.github/actions/pion-ui
-        with: { slot: testflight-ios, token: "${{ secrets.PION_TOKEN }}" }
+        with: { slot: testflight-ios, seed: pion-ui-cas-preview-ios-darwin-arm64-v2-, token: "${{ secrets.PION_TOKEN }}" }
       - name: Device build dependencies
         run: |
           if [ "${{ steps.shell.outputs.cache-hit }}" != true ]; then

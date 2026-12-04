@@ -73,12 +73,41 @@ fn start_echo_server(w : World, s : Scope, token : host_runtime::CancelToken) ->
               while !host_runtime::cancelled(token) {
                 let c = tcp_accept(w, lfd)
                 if c < 0 { break }
-                let _ = tcp_set_nonblock(w, c, false)
+                let _ = tcp_set_nonblock(w, c, true)
                 spawn(inner, fn() -> Unit {
-                  while !host_runtime::cancelled(token) {
-                    let data = tcp_read(w, c, 4096)
-                    if data.length() == 0 { break }
-                    let _ = tcp_write(w, c, data)
+                  let conn_r_res : Result[host_runtime::Reactor[Int], String] = host_runtime::Reactor::open(w, token)
+                  match conn_r_res {
+                    Ok(cr) => {
+                      let _ = cr.add(w, c, 1, 1)
+                      while !host_runtime::cancelled(token) {
+                        let cbatch = match cr.wait(w, 200) {
+                          Ok(b) => b
+                          Err(_) => break
+                        }
+                        let mut cstop = false
+                        for cev in cbatch {
+                          match cev {
+                            host_runtime::Ready::Cancelled => cstop = true
+                            host_runtime::Ready::Timeout => ()
+                            host_runtime::Ready::Source(_, _) => {
+                              let sb = StringBuilder()
+                              let n = tcp_read_nb(w, c, sb, 4096)
+                              if n > 0 {
+                                if host_devices::write_all_nosig(w, c, sb.to_string(), token, 5000).is_err() {
+                                  cstop = true
+                                }
+                              } else if n == 0 || n != -2 {
+                                cstop = true
+                              }
+                            }
+                          }
+                          if cstop { break }
+                        }
+                        if cstop { break }
+                      }
+                      cr.close(w)
+                    }
+                    Err(_) => ()
                   }
                   tcp_close(w, c)
                 })
@@ -442,16 +471,23 @@ fn test_fail_closed_and_4tuple_gating(w : World) -> Unit {
     debug_assert(tcp_read(w, c2, 512).starts_with("FAIL"), "wrong session pgid rejected")
     tcp_close(w, c2)
 
-    // Item 2 (R5): Shutdown race test — fire concurrent door connections while stopping actor;
-    // elapsed join time is asserted OUTSIDE `scope(...)` so ALL worker joins are measured!
+    // Item 2 (R5): Shutdown race test — connect all 8 clients while `door_ok` is still bound so
+    // `tcp_connect` can never race with port reuse / loopback self-connect after `listen_fd` closes,
+    // then stop the actor immediately while admissions are in flight; elapsed join time is asserted
+    // OUTSIDE `scope(...)` so ALL worker joins are measured!
+    let connected : Channel[Int] = Channel::new(8)
     for _ in 0..<8 {
       spawn(s, fn() -> Unit {
         let rc = tcp_connect(w, "127.0.0.1", door_ok)
+        let _ = connected.send(if rc >= 0 { 1 } else { 0 })
         if rc >= 0 {
           let _ = tcp_read(w, rc, 64)
           tcp_close(w, rc)
         }
       })
+    }
+    for _ in 0..<8 {
+      let _ = connected.recv()
     }
     stop_start = clock_now_ms(w)
     svc.stop()

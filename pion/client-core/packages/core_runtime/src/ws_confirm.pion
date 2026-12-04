@@ -89,6 +89,19 @@ fn needs_workspace_cloud_confirm(sess : RuntimeSession, ws_id : String) -> Bool 
     !sess.core.can_read_confirmed_key(ws_id, "stations:" + ws_id))
 }
 
+/// Whether a confirmation's read of `ws_id` is out in this session, under whatever it was asked
+/// (`trigger_workspace_confirm_fetch`'s `dkey`: `<session>|<ws>|<base>|<epoch>|<bearer>`).
+fn ws_confirm_out(sess : RuntimeSession, ws_id : String) -> Bool {
+  let prefix = sess.session_gen.to_string() + "|" + ws_id + "|"
+  let keys = sess.inflight_ws_confirm.keys()
+  for i in 0..<keys.length() {
+    if keys[i].starts_with(prefix) {
+      return true
+    }
+  }
+  false
+}
+
 /// Hand off any still-live workspace detail replay demand (`pending_live_ws_replay_seq` or
 /// unconfirmed `PendingAuthConfirm`) to the workspace's CURRENT boundary using the live bearer
 /// (deduplicated by `dkey`), without touching or consuming current boundary budgets or

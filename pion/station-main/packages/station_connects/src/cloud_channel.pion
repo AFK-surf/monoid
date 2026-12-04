@@ -119,6 +119,10 @@ pub struct CmftDraftUpdate {
   pub status : String
   pub preview : String
   pub at_ms : Int64
+  /// The tool the agent runs now on this machine (its runtime's name and call id), "" for none; a tool of the
+  /// session's own Comma MCP servers is never one (Comma shows those from its own call).
+  pub step_name : String
+  pub step_id : String
 }
 
 pub struct ChannelOutboundAck {
@@ -738,7 +742,7 @@ pub fn encode_cmft_station_usage_frame(u : CmftTurnUsage) -> String {
 }
 
 pub fn build_cmft_draft_payload(d : CmftDraftUpdate) -> base_codec::Json {
-  base_codec::json_obj([
+  let fields : Array[(String, base_codec::Json)] = [
     ("thread_key", base_codec::json_str(d.thread_key)),
     ("chat_key", base_codec::json_str(d.chat_key)),
     ("project_id", base_codec::json_str(d.project_id)),
@@ -748,7 +752,14 @@ pub fn build_cmft_draft_payload(d : CmftDraftUpdate) -> base_codec::Json {
     ("status", base_codec::json_str(d.status)),
     ("preview", base_codec::json_str(d.preview)),
     ("at_ms", base_codec::json_int64(d.at_ms)),
-  ])
+  ]
+  if d.step_name.length() > 0 {
+    fields.push(("step", base_codec::json_obj([
+      ("name", base_codec::json_str(d.step_name)),
+      ("id", base_codec::json_str(d.step_id)),
+    ])))
+  }
+  base_codec::json_obj(fields)
 }
 
 pub fn encode_cmft_station_draft_frame(d : CmftDraftUpdate) -> String {

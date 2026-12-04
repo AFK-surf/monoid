@@ -1,7 +1,7 @@
 // Unit tests covering Direction 2B Phase 1 real SQLite / state-machine / view implementations:
 // - Unshadowed topics: accounts (mbui array), workspaces (account-grouped array), prefs
 // - Real P1 topics: workspaceMarks (via exact TS chat_marks partial index), composer,
-//                   chatRow (changing overlays + views.ts menu rules), chats (unsupported filter/groupBy)
+//                   chatRow (changing overlays + views.ts menu rules), chats (filters and project groups)
 // - Real P1 calls: prefs.get/set, client.device (string build + prefs.device), notify.permission/set
 //                  (workspaces patch + restart persistence), chat.place (256 LRU + SQLite account_doc persistence),
 //                  chat.window (required rows clamped [1, 200]), draft.get/put ({key} and {station, chat}),
@@ -44,7 +44,7 @@ fn sf_call_err_code(core : ClientCore, id : Int64, name : String, params : base_
 }
 
 fn sf_sub_val(core : ClientCore, id : Int64, topic_name : String, params : Array[(String, base_codec::Json)]) -> base_codec::Json {
-  let req = protocol::CoreRequest::Subscribe(id, protocol::Topic::{ name: topic_name, params: params }, true, None, None)
+  let req = protocol::CoreRequest::Subscribe(id, protocol::Topic::{ name: topic_name, params: params }, true, None, None, protocol::SubGen::none())
   match core.handle_request(req) {
     Some(protocol::CoreEvent::Value(_, v, _)) => v
     Some(protocol::CoreEvent::Err(_, e)) => panic("sub " + topic_name + " failed: " + e.code + " " + e.message)
@@ -700,26 +700,63 @@ test "sfreplay_p1: chatRow overlays & menu rules, chat.place DB persistence & re
   ])
   sfreplay_p1_must(base_codec::json_get(ch_after_restart, "at").is_none(), "restarted chat sub must still open at tail window")
   sfreplay_p1_must(base_codec::json_stringify(ch_after_restart).contains("msg-50"), "restarted chat sub must keep tail entry msg-50 visible")
-  // Unimplemented `chats` filter/groupBy params MUST return explicit `unsupported` error (never unfiltered list!)
-  let unsupported_chats_cases : Array[Array[(String, base_codec::Json)]] = [
-    [("scope", base_codec::json_str("ws-1")), ("project", base_codec::json_str("proj-alpha"))],
-    [("scope", base_codec::json_str("ws-1")), ("tag", base_codec::json_str("urgent"))],
-    [("scope", base_codec::json_str("ws-1")), ("unclassified", base_codec::json_bool(true))],
-    [("scope", base_codec::json_str("ws-1")), ("groupBy", base_codec::json_str("project"))],
-  ]
-  for ci in 0..<unsupported_chats_cases.length() {
-    let req = protocol::CoreRequest::Subscribe(
-      (420 + ci).to_int64(),
-      protocol::Topic::{ name: "chats", params: unsupported_chats_cases[ci] },
-      true,
-      None,
-      None,
-    )
-    match core_restarted.handle_request(req) {
-      Some(protocol::CoreEvent::Err(_, e)) => sfreplay_p1_must(e.code == "unsupported", "expected unsupported for chats param #" + ci.to_string())
-      _ => sfreplay_p1_must(false, "unimplemented chats filter/groupBy #" + ci.to_string() + " must return Err(unsupported)")
+  // The `chats` topic's filters and project groups (`views.ts` `filterOfTopic`, `#window`, `projectGroupsOf`): each list
+  // only the rows its filter keeps, never an unfiltered list, and an unknown `groupBy` refused by the protocol.
+  sf_insert_chat(db, "ws-1/st-1", "chat-alpha", "{\"id\":\"chat-alpha\",\"title\":\"Alpha\",\"project\":\"proj-alpha\",\"tags\":[\"urgent\"],\"lastActiveAt\":1730000003000}", Some(21), Some("chat-alpha"), 1730000003000L, 0)
+  sf_insert_chat(db, "ws-1/st-1", "chat-beta", "{\"id\":\"chat-beta\",\"title\":\"Beta\",\"project\":\"proj-beta\",\"lastActiveAt\":1730000004000}", Some(22), Some("chat-beta"), 1730000004000L, 0)
+  sf_insert_chat(db, "ws-1/st-1", "chat-empty", "{\"id\":\"chat-empty\",\"title\":\"Cross\",\"project\":\"\",\"lastActiveAt\":1730000005000}", Some(23), Some("chat-empty"), 1730000005000L, 0)
+  let ids_of = fn(parts : Array[base_codec::Json]) -> Array[String] {
+    let out : Array[String] = []
+    for part in parts {
+      match base_codec::json_get(part, "items") {
+        Some(base_codec::Json::Arr(items)) => {
+          for it in items {
+            match base_codec::json_get(it, "id") {
+              Some(base_codec::Json::Str(cid)) => out.push(cid)
+              _ => ()
+            }
+          }
+        }
+        _ => ()
+      }
+    }
+    out
+  }
+  let arr_of = fn(v : base_codec::Json, k : String) -> Array[base_codec::Json] {
+    match base_codec::json_get(v, k) {
+      Some(base_codec::Json::Arr(xs)) => xs
+      _ => []
     }
   }
+  let filtered = fn(id : Int64, extra : (String, base_codec::Json)) -> Array[String] {
+    ids_of(arr_of(sf_sub_val(core_restarted, id, "chats", [("scope", base_codec::json_str("ws-1")), extra]), "days"))
+  }
+  let alpha = filtered(420L, ("project", base_codec::json_str("proj-alpha")))
+  sfreplay_p1_must(alpha.length() == 1 && alpha[0] == "chat-alpha", "project filter keeps proj-alpha alone: " + alpha.join(","))
+  let tagged = filtered(421L, ("tag", base_codec::json_str("urgent")))
+  sfreplay_p1_must(tagged.length() == 1 && tagged[0] == "chat-alpha", "tag filter keeps the tagged alone: " + tagged.join(","))
+  let unclassified = filtered(422L, ("unclassified", base_codec::json_bool(true)))
+  sfreplay_p1_must(unclassified.contains("chat-empty") && unclassified.contains("chat-2") && !unclassified.contains("chat-alpha") && !unclassified.contains("chat-beta"), "unclassified keeps no project and \"\": " + unclassified.join(","))
+  let empty = filtered(423L, ("project", base_codec::json_str("")))
+  sfreplay_p1_must(empty.join(",") == unclassified.join(","), "project \"\" is the unclassified: " + empty.join(",") + " vs " + unclassified.join(","))
+  let grouped = sf_sub_val(core_restarted, 424L, "chats", [("scope", base_codec::json_str("ws-1")), ("groupBy", base_codec::json_str("project"))])
+  sfreplay_p1_must(arr_of(grouped, "days").length() == 0, "groupBy project leaves no days")
+  let groups = arr_of(grouped, "groups")
+  let keys : Array[String] = []
+  for g in groups {
+    match base_codec::json_get(g, "key") {
+      Some(base_codec::Json::Str(k)) => keys.push(k)
+      _ => ()
+    }
+  }
+  sfreplay_p1_must(keys.join(",") == "unclassified,project:proj-alpha,project:proj-beta", "groups: unclassified first, then projects by name: " + keys.join(","))
+  sfreplay_p1_must(ids_of([groups[1]]).join(",") == "chat-alpha", "proj-alpha's group holds its row")
+  match base_codec::json_get(groups[0], "chatCount") {
+    Some(base_codec::Json::Num(n, _)) => sfreplay_p1_must(n.to_int() == ids_of([groups[0]]).length(), "unclassified header counts its rows")
+    _ => sfreplay_p1_must(false, "unclassified group without chatCount")
+  }
+  let bogus = base_codec::json_obj([("topic", base_codec::json_str("chats")), ("scope", base_codec::json_str("ws-1")), ("groupBy", base_codec::json_str("day"))])
+  sfreplay_p1_must(protocol::parse_topic(bogus).is_none(), "groupBy other than time or project refused by the protocol")
   // Clearing via `seq: null` deletes the persisted place row.
   let _ = sf_call_ok(core_restarted, 412L, "chat.place", base_codec::json_obj([
     ("station", base_codec::json_str("ws-1/st-1")),
@@ -746,7 +783,7 @@ test "sfreplay_p1: chatRow overlays & menu rules, chat.place DB persistence & re
   let acct_val = sf_sub_val(core, 431L, "accounts", [])
   let fake_tok = protocol::value_token(acct_val)
   let _ = core.handle_request(protocol::CoreRequest::Unsubscribe(431L, true, false))
-  match core.handle_request(protocol::CoreRequest::Subscribe(432L, protocol::Topic::{ name: "accounts", params: [] }, true, None, Some(fake_tok))) {
+  match core.handle_request(protocol::CoreRequest::Subscribe(432L, protocol::Topic::{ name: "accounts", params: [] }, true, None, Some(fake_tok), protocol::SubGen::none())) {
     Some(protocol::CoreEvent::Value(_, _, _)) => ()
     _ => sfreplay_p1_must(false, "sensitive topic accounts must ignore have token and return full Value")
   }

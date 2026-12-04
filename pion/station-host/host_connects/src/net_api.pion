@@ -384,6 +384,7 @@ pub fn slack_post_message(
   channel : String,
   thread_ts : String,
   text : String,
+  blocks : Option[base_codec::Json] = None,
 ) -> Result[String, String] {
   let cfg = find_connect_cfg(w, data, "slack", connect_id, want_ws, home_ws)?
   if cfg.slack_bot_token == "" { return Err("Slack connect has no bot token") }
@@ -393,6 +394,14 @@ pub fn slack_post_message(
   ]
   if thread_ts != "" {
     params.push(("thread_ts", base_codec::json_str(thread_ts)))
+  }
+  // (a card's Block Kit, surface.ts `post`: its words and what is pressed, the blocks as JSON as Slack takes them)
+  match blocks {
+    Some(b) => {
+      params.push(("blocks", b))
+      params.push(("unfurl_links", base_codec::json_str("false")))
+    }
+    None => ()
   }
   let url = slack_base_url(w) + "/chat.postMessage"
   let (status, resp, _) = match http_request(

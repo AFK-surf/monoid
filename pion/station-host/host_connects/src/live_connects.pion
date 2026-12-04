@@ -149,6 +149,33 @@ fn run_slack_worker(
             let _ = on_change.send(true)
           } else if mtype == "disconnect" {
             break
+          } else if mtype == "interactive" {
+            // A card's button pressed (surface.ts): acknowledged at once (Slack waits 3 s), then handed on as the
+            // press it is (`slack-press`, its payload whole) for the sessions actor to take as the person's answer.
+            let eid = j_str(msg, "envelope_id")
+            if eid != "" {
+              let ack = base_codec::json_stringify(base_codec::json_obj([("envelope_id", base_codec::json_str(eid))]))
+              let _ = ws_write_bytes(ws, 1, ack.to_bytes())
+            }
+            let payload = base_codec::json_get(msg, "payload").unwrap_or(base_codec::json_null())
+            if j_str(payload, "type") == "block_actions" {
+              let ptid = j_str(base_codec::json_get(payload, "team").unwrap_or(base_codec::json_null()), "id")
+              let ev_item = ConnectInboundEvent::{
+                kind: "slack-press",
+                connect_id: cfg.id,
+                workspace: cfg.workspace,
+                surface: "slack:" + (if ptid != "" { ptid } else { team_id }),
+                channel: "",
+                thread_ts: "",
+                message_ts: "",
+                author: j_str(base_codec::json_get(payload, "user").unwrap_or(base_codec::json_null()), "id"),
+                text: base_codec::json_stringify(payload),
+                is_mention: true,
+                bind_runtime: cfg.bind_runtime,
+                bind_profile: cfg.bind_profile,
+              }
+              let _ = inbound.send(move ev_item)
+            }
           } else if mtype == "events_api" {
             let eid = j_str(msg, "envelope_id")
             if eid != "" {
@@ -185,6 +212,21 @@ fn run_slack_worker(
                 bind_profile: cfg.bind_profile,
               }
               let _ = inbound.send(move ev_item)
+            } else if etype == "message" && subtype == "message_changed" {
+              // (a person's message changed on Slack: kept as its edit, never sent on to the agent; surface.ts)
+              let changed = base_codec::json_get(ev, "message").unwrap_or(base_codec::json_null())
+              let ts = j_str(changed, "ts")
+              if ts != "" && j_str(changed, "user") != bot_uid {
+                let tts = j_str(changed, "thread_ts")
+                let ev_team = j_str(payload, "team_id")
+                let edit = ConnectInboundEvent::{
+                  kind: "slack-edit", connect_id: cfg.id, workspace: cfg.workspace,
+                  surface: "slack:" + (if ev_team != "" { ev_team } else { team_id }), channel: j_str(ev, "channel"),
+                  thread_ts: if tts != "" { tts } else { ts }, message_ts: ts, author: j_str(changed, "user"), text: j_str(changed, "text"),
+                  is_mention: false, bind_runtime: cfg.bind_runtime, bind_profile: cfg.bind_profile,
+                }
+                let _ = inbound.send(move edit)
+              }
             }
           }
         }

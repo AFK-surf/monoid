@@ -9,7 +9,7 @@ import { execFile } from "node:child_process";
 import { access } from "node:fs/promises";
 import { isAbsolute, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { isLegacyMacKiro, kiroData, kiroHome, kiroMacAuthHome, kiroWhoami } from "../agents/kiro.ts";
+import { isLegacyMacKiro, kiroData, kiroHome, kiroMacAuthHome, kiroWhoami, noteKiroAccount } from "../agents/kiro.ts";
 import type { Env } from "../agents/machine-logins.ts";
 import { profileFetch } from "../ops/agent-env.ts";
 import { wall } from "../ops/fibers.ts";
@@ -325,8 +325,15 @@ async function refreshViaKiroCli(
         const combined = `${out}${typeof stderr === "string" ? stderr : String(stderr ?? "")}`;
         const saysSignedOut = /not logged in|not authenticated|sign in/i.test(combined);
         if (!err) {
-          if (out.trim() !== "" && !kiroWhoami(out).loggedIn && (saysSignedOut || /"account"\s*:\s*null/.test(out))) {
+          const parsed = out.trim() !== "" ? kiroWhoami(out) : null;
+          if (parsed !== null && !parsed.loggedIn && (saysSignedOut || /"account"\s*:\s*null/.test(out))) {
             resolve({ ok: false, signedOut: true, detail: combined.trim() || "not logged in" });
+            return;
+          }
+          if (parsed?.loggedIn && (parsed.email !== null || parsed.method !== null)) {
+            void noteKiroAccount(home, { ...(parsed.email !== null ? { email: parsed.email } : {}), ...(parsed.method !== null ? { method: parsed.method } : {}) })
+              .catch(() => {})
+              .finally(() => resolve({ ok: true }));
             return;
           }
           resolve({ ok: true });

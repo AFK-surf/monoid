@@ -608,6 +608,44 @@ test "mine_said_node pure text emits an opaque neutral bubble with tail when unf
 }
 
 ///|
+test "the viewer's bubble in the colour theme's hue: still.fail's orange's warm grey as it was, 蓝色's a cool grey as light, at once as it is chosen; 背景着色 off, a grey" {
+  let t = said_new_row(760.0, fn() { said_msg(mine=true) })
+  t.run_for(@ui.move_most_ms)
+  let drawn = fn(c : Int64) { t.drawn_rects().filter(fn(r) { r.4 == c }).length() }
+  let one_in = fn(c : Int64, what : String) raise {
+    assert_eq(@glass.neutral_bubble_glass(outgoing=true).solid, c, msg=what)
+    assert_eq(mine_grounds(t).length(), 1, msg=what + ": the bubble drawn in it")
+  }
+  one_in(0xEAE8E4FFL, "orange by day")
+  @sf.set_accent("blue")
+  t.draw()
+  one_in(0xE4E9F1FFL, "blue by day")
+  assert_eq(drawn(0xEAE8E4FFL), 0, msg="no warm bubble left")
+  let (r, g, b) = (0xE4L, 0xE9L, 0xF1L)
+  assert_true(b > g && g > r, msg="cool")
+  // (the words on it read as on the orange's: as light)
+  let faults = said_audit(t, 0)
+  assert_true(faults.is_empty(), msg=faults.join(" | "))
+  @sf.set_dark(Some(true))
+  t.draw()
+  one_in(0x262A32FFL, "blue by night")
+  @sf.set_ground_tint(false)
+  t.draw()
+  one_in(0x2A2A2AFFL, "blue by night, untinted")
+  @sf.set_dark(Some(false))
+  t.draw()
+  one_in(0xE8E8E8FFL, "blue by day, untinted")
+  @sf.set_ground_tint(true)
+  @sf.set_accent("")
+  t.draw()
+  one_in(0xEAE8E4FFL, "orange again")
+  @sf.set_dark(Some(true))
+  t.draw()
+  one_in(0x292A2EFFL, "orange by night as it was")
+  @sf.set_dark(None)
+}
+
+///|
 test "mine_said_node embeds single plain-text non-pin quote inside unified bubble with inline quote style" {
   let m : Message = {
     ..said_msg(mine=true),

@@ -2,18 +2,18 @@
 // source: features.mbt
 // target: native
 // mbt2pion_commit: fec22e3e48e3077962e8613abb1db89de37c5acf
-// toolchain_lock: 99a367a2427a2007d9b02042fd01f0f4bc8a9658f3e4fcee4c2f20858ca8befa
-// source_commit: ea2f6be96149cfe5ddb109105dde9063c74d3e8e
+// toolchain_lock: 11b5cc63a05cfa8598f433beca8668d9be9e8e18b845811568c30c40ee447060
+// source_commit: f76cc3ed7f9c65321b85d57be777a3cfddb9205f
 // api_map_sha256: 5353ca3b09bc2d76765310b5aa04e253d1d8a1c44dfc9e7dcc0cf6f2b2b5599c
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
-// abi-sha256: 6cf45e272afc00390b58f46fc201318f04d1d11526bb640bd95d23e7d1893104
+// abi-sha256: 6d3036ca3a01b4e5c3f3b3b3fb86c07bd26d1d16de6ae5653dd0c28991ab9ab8
 
 import "mbt_compat"
 
 // What is not yet everyone's, as the core says it (client/core-ts/src/features.ts): the app keeps no registry and no
 // rule of its own. The device's own features are the prefs' `features` (each on or off as the core worked it out of the
-// channel and the switches), 设置 › 实验性功能 lists the prefs' `experimentalItems`, and a feature a station runs (its
-// terminals, moving its things) is what that station's overview says (`features`): `station_feature`. Not said yet
+// channel and the switches), 设置 › 实验性功能 lists the prefs' `experimentalItems`, and capabilities a station
+// advertises (`terminal`, `projects`) are read from its overview's `features`: `station_capability`. Not said yet
 // (the prefs not come, a station from before) is off.
 
 ///|
@@ -68,9 +68,10 @@ pub fn experimental_on(core : Core, id : String) -> Bool {
 }
 
 ///|
-/// Whether station `s` (a station as the core shapes it, its `overview` in it) runs its `beta` feature `id`: its own
-/// channel decides, as its overview's `features` says.
-pub fn station_feature(s : Option[mbt_compat::MbtJson], id : String) -> Bool {
+/// Whether station `s` (a station as the core shapes it, its `overview` in it) advertises `id` in its overview's
+/// `features` (graduated capabilities like `"terminal"` and `"projects"`, to distinguish updated stations from older
+/// stable ones).
+pub fn station_capability(s : Option[mbt_compat::MbtJson], id : String) -> Bool {
   match field(field(s, "overview"), "features") {
     Some(mbt_compat::MbtJson::Array(ids)) => {
       for x in ids {
@@ -95,7 +96,7 @@ pub fn set_experimental(core : Core, id : String, on : Bool) -> Unit {
       match r {
         Ok(_) => ()
         Err(e) => {
-          experimental_chosen.remove(id, loc="src/sfapp/settings/features.mbt:86:11-86:41@stillfail")
+          experimental_chosen.remove(id, loc="src/sfapp/settings/features.mbt:87:11-87:41@stillfail")
           (core.say)(
             fill("android-misc.act.failed", [("what", tr("web-pages.experimental.title")), ("error", error_text(e))]),
           )

@@ -20,6 +20,10 @@ import "station_whole"
 pub let CMFT_POOL_OP_COUNT_USAGE : String = "cmft.count_usage"
 
 let CMFT_DRAFT_THROTTLE_MS : Int64 = 1000L
+/// A running turn repeats its `working` draft once it reported nothing for this long (Node `CMFT_DRAFT_HEARTBEAT_MS`):
+/// Comma drops an external turn's activity that no report renewed for 10 minutes, and a turn that runs tools without
+/// text reports nothing else.
+pub let CMFT_DRAFT_HEARTBEAT_MS : Int64 = 120000L
 let CMFT_PREVIEW_MAX_BYTES : Int = 500
 let CMFT_USAGE_BULK_TIMEOUT_MS : Int64 = 15000L
 
@@ -44,6 +48,10 @@ struct CmftActiveTurn {
   mut last_sent_preview : String
   mut last_draft_sent_ms : Int64
   text_block_ids : Map[String, Bool]
+  /// The main agent's tools running now on this machine, by call id: their tool names.
+  tool_step_ids : Map[String, String]
+  /// When the turn last sent a draft.
+  mut last_report_ms : Int64
   mut saw_live_events : Bool
   suppress_draft : Bool
   mut base_input : Int64
@@ -461,10 +469,13 @@ fn cp_emit_cmft_draft(
   status : String,
   preview : String,
   wall_ms : Int64,
+  step_name~ : String = "",
+  step_id~ : String = "",
 ) -> Unit {
   if turn.suppress_draft {
     return
   }
+  turn.last_report_ms = wall_ms
   let upd = station_connects::CmftDraftUpdate::{
     thread_key: turn.thread_key,
     chat_key: turn.chat_key,
@@ -475,6 +486,8 @@ fn cp_emit_cmft_draft(
     status: status,
     preview: preview,
     at_ms: wall_ms,
+    step_name: step_name,
+    step_id: step_id,
   }
   let _ = cp_send_cmft_frame_leaf(
     st.connects,
@@ -615,6 +628,8 @@ fn control_plane_on_cmft_turn_started(
     last_sent_preview: "",
     last_draft_sent_ms: 0L,
     text_block_ids: Map::new(),
+    tool_step_ids: Map::new(),
+    last_report_ms: wall_ms,
     saw_live_events: false,
     suppress_draft: suppress_draft,
     base_input: cmft_max_i64(db_in, lr_in),
@@ -712,6 +727,104 @@ pub fn cmft_extract_preview_from_batch(
   sb.to_string()
 }
 
+/// A main-agent tool step of a live event (`Node` `cmft.ts` `onLiveMessage`): `("start", id, tool)` as one begins,
+/// `("finish", id, "")` as any step ends, `None` for anything else.
+pub fn cmft_tool_step_of_live_event(ev : base_codec::Json) -> Option[(String, String, String)] {
+  if station_common::json_str_field(ev, "type").unwrap_or("") != "live" { return None }
+  let inner = match base_codec::json_get(ev, "event") {
+    Some(v) => v
+    None => return None
+  }
+  let kind = station_common::json_str_field(inner, "kind").unwrap_or("")
+  let id = station_common::json_str_field(inner, "id").unwrap_or("")
+  if id.length() == 0 { return None }
+  if kind == "en" + "d" { return Some(("finish", id, "")) }
+  if kind != "start" || station_common::json_str_field(inner, "step").unwrap_or("") != "tool" { return None }
+  match base_codec::json_get(inner, "subagent") {
+    Some(base_codec::Json::Bool(true)) => return None
+    Some(base_codec::Json::Str(s)) if s.length() > 0 => return None
+    _ => ()
+  }
+  let tool = station_common::json_str_field(inner, "tool").unwrap_or("")
+  if tool.length() == 0 { return None }
+  Some(("start", id, tool))
+}
+
+/// Whether runtime tool `tool` (`mcp__stillfail__cft__reply`, `cft__reply`) is one of `chat_key`'s own session MCP
+/// servers' tools.
+fn cp_is_session_server_tool(st : WholeRuntimeState, chat_key : String, tool : String) -> Bool {
+  let mut name = tool
+  if station_common::str_has_prefix(tool, "mcp__") {
+    let rest = tool.slice(5, tool.length())
+    let at = rest.index_of("__")
+    if at >= 0 { name = rest.slice(at + 2, rest.length()) }
+  }
+  match st.managed_mcp.lookup_exposed_tool_for_session(chat_key, name) {
+    Some((_, _, true)) => true
+    _ => false
+  }
+}
+
+/// The main agent's own tools are the turn's steps, reported in `working` drafts; Comma names the tools of the
+/// session's Comma MCP servers from their calls. The last running tool's end reports the agent thinking again.
+fn control_plane_on_cmft_tool_steps(
+  st : WholeRuntimeState,
+  turn : CmftActiveTurn,
+  events : Array[base_codec::Json],
+  wall_ms : Int64,
+) -> Unit {
+  for i in 0..<events.length() {
+    match cmft_tool_step_of_live_event(events[i]) {
+      Some(("start", id, tool)) => {
+        if cp_is_session_server_tool(st, turn.chat_key, tool) { continue }
+        turn.tool_step_ids.set(id, tool)
+        cp_emit_cmft_draft(st, turn, "working", "", wall_ms, step_name=tool, step_id=id)
+      }
+      Some((_, id, _)) => {
+        if turn.tool_step_ids.contains(id) {
+          let _ = turn.tool_step_ids.remove(id)
+          if turn.tool_step_ids.length() == 0 { cp_emit_cmft_draft(st, turn, "working", "", wall_ms) }
+        }
+      }
+      None => ()
+    }
+  }
+}
+
+/// The draft a turn repeats as its heartbeat, `(preview, step_name, step_id)`, once it sent none for
+/// `CMFT_DRAFT_HEARTBEAT_MS`: a running tool, else the text sent so far (empty while it thinks). `None` while not due.
+pub fn cmft_draft_heartbeat(
+  last_report_ms : Int64,
+  wall_ms : Int64,
+  running : Map[String, String],
+  last_sent_preview : String,
+) -> Option[(String, String, String)] {
+  if wall_ms - last_report_ms < CMFT_DRAFT_HEARTBEAT_MS { return None }
+  let ids = running.keys()
+  if ids.length() > 0 {
+    let id = ids[ids.length() - 1]
+    return Some(("", running.get(id).unwrap_or(""), id))
+  }
+  Some((last_sent_preview, "", ""))
+}
+
+/// Repeats each running turn's `working` draft that is due (`cmft_draft_heartbeat`).
+fn control_plane_cmft_heartbeats(st : WholeRuntimeState, wall_ms : Int64) -> Unit {
+  let keys = st.control_plane.active_turns.keys()
+  for i in 0..<keys.length() {
+    let turn = match st.control_plane.active_turns.get(keys[i]) {
+      Some(t) => t
+      None => continue
+    }
+    if turn.suppress_draft { continue }
+    match cmft_draft_heartbeat(turn.last_report_ms, wall_ms, turn.tool_step_ids, turn.last_sent_preview) {
+      Some((preview, step_name, step_id)) =>
+      cp_emit_cmft_draft(st, turn, "working", preview, wall_ms, step_name=step_name, step_id=step_id)
+      None => ()
+    }
+  }
+}
+
 fn control_plane_on_cmft_runner_batch(
   st : WholeRuntimeState,
   chat_key : String,
@@ -723,6 +836,7 @@ fn control_plane_on_cmft_runner_batch(
     Some(t) => t
     None => return
   }
+  if !turn.suppress_draft { control_plane_on_cmft_tool_steps(st, turn, events, wall_ms) }
   let raw_lines : Array[String] = []
   for i in 0..<lines.length() {
     raw_lines.push(lines[i].text)

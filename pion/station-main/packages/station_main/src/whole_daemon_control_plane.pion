@@ -153,6 +153,18 @@ pub fn cp_load_channel_session(db : sql_db::Db, chat_key : String) -> Option[Clo
   })
 }
 
+/// Whether session `chat_key` is host-isolated: a CMFT `mcp_only` session, told no still.fail chat rules or host memory
+/// and declared none of `station_tools::HOST_CHAT_TOOLS` (`station/src/comma/cmft.ts` `hostIsolated`).
+pub fn cp_channel_host_isolated(db : sql_db::Db, chat_key : String) -> Bool {
+  if station_connects::cloud_channel_thread_key(chat_key).is_none() {
+    return false
+  }
+  match cp_load_channel_session(db, chat_key) {
+    Some(r) => r.outbound_mode == "mcp_only"
+    None => false
+  }
+}
+
 pub fn cp_load_channel_system_instructions(db : sql_db::Db, chat_key : String) -> Option[String] {
   match cp_load_channel_session(db, chat_key) {
     Some(r) if r.system_instructions.trim().length() > 0 => Some(r.system_instructions)
@@ -249,6 +261,18 @@ pub fn cp_normalize_effort(raw : String) -> Option[String] {
   }
 }
 
+/// Whether a dispatch moves an existing CMFT session between `mcp_only` and `channel_outbound`: in or out of host
+/// isolation (`cp_channel_host_isolated`), so its instructions and tools change and its process is reopened
+/// (`station/src/comma/cmft.ts` `modeChanged`). A new session is not moved.
+pub fn cp_outbound_mode_changed(prev : Option[CloudChannelSessionRow], next_mode : String) -> Bool {
+  match prev {
+    Some(p) => p.outbound_mode != next_mode
+    None => false
+  }
+}
+
+/// Upserts a CMFT session's row; answers `(instr_changed, mode_changed)` (`cp_resolve_channel_instructions`,
+/// `cp_outbound_mode_changed`).
 pub fn cp_upsert_channel_session_in_tx(
   t : sql_db::Db,
   chat_key : String,
@@ -257,8 +281,9 @@ pub fn cp_upsert_channel_session_in_tx(
   connect_id : String,
   wall_ms : Int64,
   applied_target_sig~ : Option[String] = None,
-) -> Result[Bool, sql_db::SqlError] {
+) -> Result[(Bool, Bool), sql_db::SqlError] {
   let existing = cp_load_channel_session(t, chat_key)
+  let mode_changed = cp_outbound_mode_changed(existing, msg.outbound_mode)
   let existing_pair : Option[(Int64, String)] = match existing {
     Some(prev) => Some((prev.context_rev, prev.system_instructions))
     None => None
@@ -295,7 +320,7 @@ pub fn cp_upsert_channel_session_in_tx(
       sql_db::int64_to_json(wall_ms),
     ],
   )?
-  Ok(instr_changed)
+  Ok((instr_changed, mode_changed))
 }
 
 /// Strictly normalize an HTTP(S) URL into canonical `scheme://host[:port]` origin form.
@@ -1396,10 +1421,10 @@ fn cp_handle_cmft_inbound_unified(
   let meta_json = base_codec::json_stringify(msg.metadata)
   // Single atomic SQLite transaction: dedupe FIRST (never overwrite state on replays!), then
   // upsert per-session config/MCP/instructions + inbound metadata + message/delivery.
-  let tx_res = st_db.db.tx(fn(t : sql_db::Db) -> Result[(Bool, Bool), sql_db::SqlError] {
+  let tx_res = st_db.db.tx(fn(t : sql_db::Db) -> Result[(Bool, Bool, Bool), sql_db::SqlError] {
     match t.first("SELECT chat_key FROM cloud_channel_inbound WHERE id = ?1 LIMIT 1", [base_codec::json_str(msg.id)])? {
       Some(row) => match row.get("chat_key") {
-        Some(base_codec::Json::Str(ck)) if ck == chat_key => return Ok((true, false))
+        Some(base_codec::Json::Str(ck)) if ck == chat_key => return Ok((true, false, false))
         _ => return Err(sql_db::SqlError::{ code: 19, message: "channel_inbound: duplicate id belongs to another session" })
       }
       None => ()
@@ -1412,7 +1437,7 @@ fn cp_handle_cmft_inbound_unified(
     } else {
       prev_target_sig
     }
-    let instr_changed = cp_upsert_channel_session_in_tx(
+    let (instr_changed, mode_changed) = cp_upsert_channel_session_in_tx(
       t,
       chat_key,
       msg,
@@ -1426,15 +1451,15 @@ fn cp_handle_cmft_inbound_unified(
       [base_codec::json_str(msg.id), base_codec::json_str(chat_key), base_codec::json_str(msg.thread_key), base_codec::json_str(meta_json), base_codec::json_str(prompt_text), sql_db::int64_to_json(wall_ms)],
     )?
     let _ = station_store::insert_message_in_tx(t, new_msg, deliver_to=[chat_key])?
-    Ok((false, instr_changed))
+    Ok((false, instr_changed, mode_changed))
   })
   match tx_res {
-    Ok((is_dup, instr_changed)) => {
+    Ok((is_dup, instr_changed, mode_changed)) => {
       if is_dup { return Ok(chat_key) }
       let now_m = host_shim::now_ms()
-      // If system_instructions or runtime/model/effort changed on an existing session, mark the
-      // live actor for clean reopen so the next turn injects the updated instructions/config.
-      if existed_before && (instr_changed || session_cfg_changed) {
+      // If system_instructions, outbound_mode (host isolation) or runtime/model/effort changed on an existing session,
+      // mark the live actor for clean reopen so the next turn injects the updated instructions/config.
+      if existed_before && (instr_changed || mode_changed || session_cfg_changed) {
         let _ = st.sessions_host.notify_session_changed(ctx, chat_key, restart=true)
       }
       // Mount/refresh per-session MCP immediately (NEVER into global live_config) BEFORE waking actor!
@@ -1625,6 +1650,8 @@ fn control_plane_flush_channel_outbox(ctx : DaemonCtx, st : WholeRuntimeState, w
 
 fn control_plane_on_tick(ctx : DaemonCtx, st : WholeRuntimeState, now_ms : Int64, wall_ms : Int64) -> Unit {
   control_plane_pump_pending_cmft_wakes(ctx, st, now_ms)
+  // timer: heartbeat; a running CMFT turn repeats its `working` draft every 2 minutes while it reports nothing else.
+  control_plane_cmft_heartbeats(st, wall_ms)
   if !st.control_plane.was_cloud_connected || st.control_plane.next_outbox_retry_ms == 0L || wall_ms < st.control_plane.next_outbox_retry_ms {
     return
   }

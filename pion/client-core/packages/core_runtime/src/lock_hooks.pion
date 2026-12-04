@@ -36,6 +36,8 @@ fn runtime_cloud_opened(sess : RuntimeSession) -> Unit {
   sess.core.changelog_cloud_opened()
   // (the team's replies on the workspaces' bug reports: what changed while it was closed, `cloudSync.onOpen`)
   sess.core.feedback_cloud_opened()
+  // (the account's sign-ins: what changed while it was closed, `#account`'s `#loginSessions`)
+  login_sessions_account_read(sess)
   runtime_release_out(sess)
   let _ = drain_and_emit(sess)
 }
@@ -175,6 +177,25 @@ fn runtime_personal_host(sess : RuntimeSession, identity : DeviceIdentity) -> sy
     },
     write: fn(key : String, v : Option[base_codec::Json], k : (Result[Unit, String]) -> Unit) -> Unit {
       storage_put_json_k(sess.sh, key, v, fn(r : Result[Unit, String]) -> Unit {
+        k(r)
+        let _ = drain_and_emit(sess)
+      })
+    },
+    // (an account's pre-registration key, `device_identity_prereg.pion`)
+    prereg_make: fn(sub : String, pop_of : (String) -> Bytes, k : (Result[(String, String), String]) -> Unit) -> Unit {
+      identity.make_prereg_k(sub, pop_of, fn(r : Result[(String, String), String]) -> Unit {
+        k(r)
+        let _ = drain_and_emit(sess)
+      })
+    },
+    prereg_unseal: fn(sub : String, key : String, reason : String, extra : Array[String], k : (Result[(Int, Array[Option[Bytes]]), String]) -> Unit) -> Unit {
+      identity.unseal_prereg_k(sub, key, reason, extra, fn(r : Result[(Int, Array[Option[Bytes]]), String]) -> Unit {
+        k(r)
+        let _ = drain_and_emit(sess)
+      })
+    },
+    prereg_drop: fn(sub : String, k : (Result[Unit, String]) -> Unit) -> Unit {
+      identity.drop_prereg_k(sub, fn(r : Result[Unit, String]) -> Unit {
         k(r)
         let _ = drain_and_emit(sess)
       })

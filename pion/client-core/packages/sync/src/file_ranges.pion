@@ -324,100 +324,134 @@ pub fn FileRanges::read(
     }
     true
   }
-  let step_ref : Array[(Int) -> Unit] = []
-  let step = fn(i : Int) -> Unit {
-    if handle.done {
+  let rr = RangeReading::{ key, at, fetch, heard, sink, slices, handle, detach, chunks, held, loaded, finish, changed, receive_head }
+  self.read_step(rr, 0)
+  handle
+}
+
+/// What a `read` carries from one slice to the next.
+struct RangeReading {
+  key : String
+  at : Int64
+  fetch : RangeFetch
+  heard : Option[(Int64) -> Unit]
+  sink : Option[(Bytes) -> Unit]
+  slices : Array[RangeSlice]
+  handle : RangeRead
+  /// What stops the slice read now listening to its range.
+  detach : Array[() -> Unit]
+  chunks : Array[Bytes]
+  held : Array[PartHead]
+  loaded : Array[Int64]
+  finish : (Result[PartGot, FileFail]) -> Unit
+  changed : () -> Unit
+  receive_head : (PartHead) -> Bool
+}
+
+/// `read`'s slice `i` listened to until it is had, then the next, a call of its own each (never a closure kept where it
+/// reads itself back, which would keep the read and its ranges for good).
+fn FileRanges::read_step(self : FileRanges, rr : RangeReading, i : Int) -> Unit {
+  let at = rr.at
+  let fetch = rr.fetch
+  let heard = rr.heard
+  let sink = rr.sink
+  let slices = rr.slices
+  let handle = rr.handle
+  let detach = rr.detach
+  let chunks = rr.chunks
+  let held = rr.held
+  let loaded = rr.loaded
+  let finish = rr.finish
+  let changed = rr.changed
+  let receive_head = rr.receive_head
+  if handle.done {
+    return
+  }
+  if i >= slices.length() {
+    if held.length() == 0 {
+      finish(Ok(PartGot::{ head: PartHead::{ type_: "", total: at, mtime: None }, bytes: Bytes::new(0) }))
+    } else {
+      finish(Ok(PartGot::{ head: held[0], bytes: join_chunks(chunks) }))
+    }
+    return
+  }
+  let s = slices[i]
+  let range = s.range
+  let index : Array[Int] = [0]
+  let over : Array[Bool] = [false]
+  let lid = range.next_listener
+  range.next_listener = lid + 1
+  detach[0] = fn() -> Unit { range.listeners.remove(lid) }
+  // (each piece of the range in turn, the part of it within this slice, to the reader; then whether the slice is had)
+  let drain = fn() -> Unit {
+    if handle.done || over[0] {
       return
     }
-    if i >= slices.length() {
-      if held.length() == 0 {
-        finish(Ok(PartGot::{ head: PartHead::{ type_: "", total: at, mtime: None }, bytes: Bytes::new(0) }))
-      } else {
-        finish(Ok(PartGot::{ head: held[0], bytes: join_chunks(chunks) }))
-      }
-      return
-    }
-    let s = slices[i]
-    let range = s.range
-    let index : Array[Int] = [0]
-    let over : Array[Bool] = [false]
-    let lid = range.next_listener
-    range.next_listener = lid + 1
-    detach[0] = fn() -> Unit { range.listeners.remove(lid) }
-    // (each piece of the range in turn, the part of it within this slice, to the reader; then whether the slice is had)
-    let drain = fn() -> Unit {
-      if handle.done || over[0] {
+    match range.head {
+      Some(h) => if !receive_head(h) {
+        over[0] = true
+        changed()
         return
       }
-      match range.head {
-        Some(h) => if !receive_head(h) {
-          over[0] = true
+      None => ()
+    }
+    while index[0] < range.pieces.length() {
+      let (pat, pbytes) = range.pieces[index[0]]
+      index[0] = index[0] + 1
+      let left = if s.at > pat { (s.at - pat).to_int() } else { 0 }
+      let want = (s.end - pat).to_int64()
+      let right = if want < pbytes.length().to_int64() { want.to_int() } else { pbytes.length() }
+      if right <= left {
+        continue
+      }
+      let piece = pbytes.slice(left, right)
+      match sink {
+        Some(f) => f(piece)
+        None => chunks.push(piece)
+      }
+      loaded[0] = loaded[0] + piece.length().to_int64()
+      match heard {
+        Some(f) => f(loaded[0])
+        None => ()
+      }
+      if handle.done {
+        return
+      }
+    }
+    match range.result {
+      Some(Err(e)) => {
+        over[0] = true
+        finish(Err(e))
+        return
+      }
+      _ => ()
+    }
+    let ended = match range.result {
+      Some(Ok(h)) => Some(h)
+      // (a slice short of its range's end is had once its bytes came: the rest is another reader's)
+      _ => if s.end < range.end && range.at + range.loaded >= s.end { range.head } else { None }
+    }
+    match ended {
+      None => ()
+      Some(h) => {
+        over[0] = true
+        (detach[0])()
+        if !receive_head(h) {
           changed()
           return
         }
-        None => ()
-      }
-      while index[0] < range.pieces.length() {
-        let (pat, pbytes) = range.pieces[index[0]]
-        index[0] = index[0] + 1
-        let left = if s.at > pat { (s.at - pat).to_int() } else { 0 }
-        let want = (s.end - pat).to_int64()
-        let right = if want < pbytes.length().to_int64() { want.to_int() } else { pbytes.length() }
-        if right <= left {
-          continue
-        }
-        let piece = pbytes.slice(left, right)
-        match sink {
-          Some(f) => f(piece)
-          None => chunks.push(piece)
-        }
-        loaded[0] = loaded[0] + piece.length().to_int64()
-        match heard {
-          Some(f) => f(loaded[0])
-          None => ()
-        }
-        if handle.done {
+        // (short of what was asked, or the file ends here: nothing past it)
+        if loaded[0] < s.end - at || s.end >= h.total {
+          finish(Ok(PartGot::{ head: held[0], bytes: join_chunks(chunks) }))
           return
         }
-      }
-      match range.result {
-        Some(Err(e)) => {
-          over[0] = true
-          finish(Err(e))
-          return
-        }
-        _ => ()
-      }
-      let ended = match range.result {
-        Some(Ok(h)) => Some(h)
-        // (a slice short of its range's end is had once its bytes came: the rest is another reader's)
-        _ => if s.end < range.end && range.at + range.loaded >= s.end { range.head } else { None }
-      }
-      match ended {
-        None => ()
-        Some(h) => {
-          over[0] = true
-          (detach[0])()
-          if !receive_head(h) {
-            changed()
-            return
-          }
-          // (short of what was asked, or the file ends here: nothing past it)
-          if loaded[0] < s.end - at || s.end >= h.total {
-            finish(Ok(PartGot::{ head: held[0], bytes: join_chunks(chunks) }))
-            return
-          }
-          (step_ref[0])(i + 1)
-        }
+        self.read_step(rr, i + 1)
       }
     }
-    range.listeners.set(lid, drain)
-    self.start(range, fetch)
-    drain()
   }
-  step_ref.push(step)
-  step(0)
-  handle
+  range.listeners.set(lid, drain)
+  self.start(range, fetch)
+  drain()
 }
 
 fn join_chunks(pieces : Array[Bytes]) -> Bytes {

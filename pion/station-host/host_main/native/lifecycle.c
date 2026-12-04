@@ -14,6 +14,7 @@
 #include <sys/file.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
+#include <sys/time.h>
 #include <sys/un.h>
 #include <unistd.h>
 #ifdef __APPLE__
@@ -168,6 +169,19 @@ int host_run_lock(const char *path) {
   int fd = open(path, O_DIRECTORY | O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
   if (fd >= 0 && flock(fd, LOCK_EX | LOCK_NB) < 0) { int busy = errno == EWOULDBLOCK; close(fd); return busy ? -2 : -1; }
   return fd;
+}
+
+// Which file is at a path (not followed), -1 for none: its inode and when it was made, so a file of the same words a
+// successor put there, on an inode this process's freed, is another.
+long long host_file_id(const char *path) {
+  struct stat st;
+  if (lstat(path, &st) != 0) return -1;
+#ifdef __APPLE__
+  long long made = (long long)st.st_ctimespec.tv_sec * 1000000000LL + st.st_ctimespec.tv_nsec;
+#else
+  long long made = (long long)st.st_ctim.tv_sec * 1000000000LL + st.st_ctim.tv_nsec;
+#endif
+  return (long long)(((unsigned long long)st.st_ino * 1000003ULL) ^ (unsigned long long)made) & 0x7fffffffffffffffLL;
 }
 
 // Called only after obtaining the run directory lock.
@@ -341,4 +355,44 @@ int host_exec_builder(const char *bin, const char *nul_args, int count) {
   argv[count] = NULL;
   execv(bin, argv);
   return -1;
+}
+
+int host_touch_file(const char *path, int64_t mtime_ms) {
+  if (!path || !*path) return -1;
+  struct timeval tv[2];
+  tv[0].tv_sec = (time_t)(mtime_ms / 1000);
+  tv[0].tv_usec = (suseconds_t)((mtime_ms % 1000) * 1000);
+  if (tv[0].tv_usec < 0) { tv[0].tv_sec -= 1; tv[0].tv_usec += 1000000; }
+  tv[1] = tv[0];
+  return utimes(path, tv) == 0 ? 0 : -1;
+}
+
+int host_proc_exe_basename(int pid, char *buf, int cap) {
+  if (pid <= 0 || !buf || cap <= 1) return -1;
+  char target[4096];
+  ssize_t n = -1;
+#ifdef __APPLE__
+  n = (ssize_t)proc_pidpath(pid, target, (uint32_t)sizeof(target));
+  if (n <= 0 || n >= (ssize_t)sizeof(target)) return -1;
+  target[n] = '\0';
+#else
+  char proc_path[64];
+  snprintf(proc_path, sizeof(proc_path), "/proc/%d/exe", pid);
+  n = readlink(proc_path, target, sizeof(target) - 1);
+  if (n <= 0) return -1;
+  target[n] = '\0';
+  static const char deleted_suffix[] = " (deleted)";
+  size_t dlen = sizeof(deleted_suffix) - 1;
+  if ((size_t)n > dlen && memcmp(target + n - dlen, deleted_suffix, dlen) == 0) {
+    n -= (ssize_t)dlen;
+    target[n] = '\0';
+  }
+#endif
+  const char *slash = strrchr(target, '/');
+  const char *base = slash ? slash + 1 : target;
+  size_t blen = strlen(base);
+  if (blen == 0 || (int)blen >= cap) return -1;
+  memcpy(buf, base, blen);
+  buf[blen] = '\0';
+  return (int)blen;
 }

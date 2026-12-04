@@ -136,8 +136,10 @@ test "4H-19b station.join: enrolled in the workspace joined, the station told, i
   let core = pr_core(rt, st1)
   let asked : Array[(String, String, String)] = []
   let answer : Array[Result[base_codec::Json, String]] = [Ok(base_codec::json_obj([("token", base_codec::json_str("t-1"))]))]
-  core.set_cloud_op_executor(fn(sub : String, m : String, path : String, body : Option[base_codec::Json], _may : () -> Bool, k : (Result[base_codec::Json, protocol::CoreError]) -> Unit) -> Unit {
+  let afters : Array[Bool] = []
+  core.set_cloud_op_executor(fn(sub : String, m : String, path : String, body : Option[base_codec::Json], after : Bool, _may : () -> Bool, k : (Result[base_codec::Json, protocol::CoreError]) -> Unit) -> Unit {
     asked.push((sub, m + " " + path, match body { Some(b) => pr_s(b); None => "" }))
+    afters.push(after)
     match answer[0] {
       Ok(v) => k(Ok(v))
       Err(code) => k(Err(protocol::CoreError::{ code, message: "cloud said " + code }))
@@ -147,6 +149,7 @@ test "4H-19b station.join: enrolled in the workspace joined, the station told, i
   ch_must(ch_call(core, 1, "station.join", "{\"workspace\":\"" + PR_WS2 + "\",\"station\":\"" + st + "\"}").is_none(), "later")
   let _ = rt.run_ready()
   ch_must(asked.length() == 1 && asked[0].1 == "POST /v1/workspaces/" + PR_WS2 + "/enrollments" && asked[0].2 == "{\"name\":\"Maple\"}" && asked[0].0 == "u-alice", "enrolled as the account: " + asked.length().to_string())
+  ch_must(afters == [false], "bare, as `memberships.ts` `join` asks it (`provider.request`): nothing read after it")
   ch_must(st1.body_of("POST", "/workspaces/join") == "{\"token\":\"t-1\"}", "the station told")
   st1.answer("POST", "/workspaces/join", 200, "{\"workspaces\":[{\"id\":\"" + PR_WS2 + "\"}],\"canJoin\":true,\"joined\":{\"workspace\":\"" + PR_WS2 + "\"}}")
   let _ = rt.run_ready()
@@ -197,7 +200,7 @@ test "4H-19b station.join: the workspace joined confirmed again, as asked or bef
   let core = pr_core(rt, st1)
   let asked : Array[String] = []
   let held : Array[(Result[base_codec::Json, protocol::CoreError]) -> Unit] = []
-  core.set_cloud_op_executor(fn(_sub : String, m : String, path : String, _body : Option[base_codec::Json], _may : () -> Bool, k : (Result[base_codec::Json, protocol::CoreError]) -> Unit) -> Unit {
+  core.set_cloud_op_executor(fn(_sub : String, m : String, path : String, _body : Option[base_codec::Json], _after : Bool, _may : () -> Bool, k : (Result[base_codec::Json, protocol::CoreError]) -> Unit) -> Unit {
     asked.push(m + " " + path)
     held.push(k)
   })
@@ -211,7 +214,7 @@ test "4H-19b station.join: the workspace joined confirmed again, as asked or bef
   ch_must(c1 == pending && asked.length() == 0, "refused at once: " + c1)
   // confirmed again while the cloud enrolls: the station never told
   let core2 = pr_core(rt, st1)
-  core2.set_cloud_op_executor(fn(_sub : String, m : String, path : String, _body : Option[base_codec::Json], _may : () -> Bool, k : (Result[base_codec::Json, protocol::CoreError]) -> Unit) -> Unit {
+  core2.set_cloud_op_executor(fn(_sub : String, m : String, path : String, _body : Option[base_codec::Json], _after : Bool, _may : () -> Bool, k : (Result[base_codec::Json, protocol::CoreError]) -> Unit) -> Unit {
     asked.push(m + " " + path)
     held.push(k)
   })
@@ -226,7 +229,7 @@ test "4H-19b station.join: the workspace joined confirmed again, as asked or bef
   ch_must(ch_s(present::cj_at(pr_later(core2, 2), "error"), "code") == pending && st1.count("POST", "/workspaces/join") == n, "refused, the station not told")
   // tasks alone: the account let go of while the person's own lock is read
   let core3 = pr_core(rt, st1)
-  core3.set_cloud_op_executor(fn(_sub : String, m : String, path : String, _body : Option[base_codec::Json], _may : () -> Bool, k : (Result[base_codec::Json, protocol::CoreError]) -> Unit) -> Unit {
+  core3.set_cloud_op_executor(fn(_sub : String, m : String, path : String, _body : Option[base_codec::Json], _after : Bool, _may : () -> Bool, k : (Result[base_codec::Json, protocol::CoreError]) -> Unit) -> Unit {
     asked.push(m + " " + path)
     held.push(k)
   })

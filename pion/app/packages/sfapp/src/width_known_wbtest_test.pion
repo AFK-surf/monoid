@@ -2,11 +2,11 @@
 // source: width_known_wbtest.mbt
 // target: native
 // mbt2pion_commit: fec22e3e48e3077962e8613abb1db89de37c5acf
-// toolchain_lock: 99a367a2427a2007d9b02042fd01f0f4bc8a9658f3e4fcee4c2f20858ca8befa
-// source_commit: ea2f6be96149cfe5ddb109105dde9063c74d3e8e
+// toolchain_lock: 11b5cc63a05cfa8598f433beca8668d9be9e8e18b845811568c30c40ee447060
+// source_commit: f76cc3ed7f9c65321b85d57be777a3cfddb9205f
 // api_map_sha256: 5353ca3b09bc2d76765310b5aa04e253d1d8a1c44dfc9e7dcc0cf6f2b2b5599c
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
-// abi-sha256: 4c5ba787bcce12611adef46772d51d6929c2105ac2fcfd53327e37deb1a323ff
+// abi-sha256: 6d34ca399f01d23a1a0d5d06d7eaeafc3b117be7f0d9dc6141d0019a94467bd8
 
 import "sffixture"
 import "ui"
@@ -29,7 +29,7 @@ fn width_known_case(w : Double, platform : Int, home : String) -> Bool {
 ///|
 test "the window tree made with no width yet, then its frames: Home drawn by the shell for the width given (a phone's and a desktop's)" {
   // (Home as each draws it: the phone's its workspace's name at its top; the desktop's 新建对话 beside the sidebar)
-  { let __mbt_aa_35020 = (width_known_case(390.0, 2, "星火工作室"), width_known_case(1280.0, 0, "新建对话")); let __mbt_aa_35021 = (true, true); if !(__mbt_aa_35020 == __mbt_aa_35021) { panic("assert_eq failed at width_known_wbtest.mbt:19") } }
+  { let __mbt_aa_35048 = (width_known_case(390.0, 2, "星火工作室"), width_known_case(1280.0, 0, "新建对话")); let __mbt_aa_35049 = (true, true); if !(__mbt_aa_35048 == __mbt_aa_35049) { panic("assert_eq failed at width_known_wbtest.mbt:19") } }
 }
 
 ///|
@@ -48,5 +48,5 @@ fn width_none_case(w : Double, platform : Int, home : String) -> (Bool, Bool) {
 
 ///|
 test "a window 0 wide, its frames drawn so, then made as wide as a phone's or a desktop's: Home drawn once it has a width" {
-  { let __mbt_aa_35022 = (width_none_case(390.0, 2, "星火工作室"), width_none_case(1280.0, 0, "新建对话")); let __mbt_aa_35023 = ((false, true), (false, true)); if !(__mbt_aa_35022 == __mbt_aa_35023) { panic("assert_eq failed at width_known_wbtest.mbt:38") } }
+  { let __mbt_aa_35050 = (width_none_case(390.0, 2, "星火工作室"), width_none_case(1280.0, 0, "新建对话")); let __mbt_aa_35051 = ((false, true), (false, true)); if !(__mbt_aa_35050 == __mbt_aa_35051) { panic("assert_eq failed at width_known_wbtest.mbt:38") } }
 }

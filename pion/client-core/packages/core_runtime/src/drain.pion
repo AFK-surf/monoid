@@ -92,6 +92,8 @@ fn drain_and_emit(sess : RuntimeSession) -> Option[Int64] {
     let mut refresh_live = false
     let mut refresh_cards = false
     let mut refresh_feedback = false
+    // (the chats' list says whether its stations keep projects, as their overviews say: `#chatsOf`'s `projects`)
+    let mut refresh_chats_head = false
     let changed_chat_keys : Array[(String, String)] = []
     let mut all_chats_dirty = false
     for i in 0..<evs.length() {
@@ -167,6 +169,7 @@ fn drain_and_emit(sess : RuntimeSession) -> Option[Int64] {
           refresh_live = true
           // (a chat's notices are said with its station's overview: `feedback`, `continueFailed`, `updates`)
           refresh_chat = true
+          refresh_chats_head = true
         } else if kind == "pending_chat" || kind == "pending_made" {
           refresh_chats = true
           all_chats_dirty = true
@@ -208,6 +211,9 @@ fn drain_and_emit(sess : RuntimeSession) -> Option[Int64] {
     }
     if refresh_feedback {
       emit_topic_refresh(sess, "chatFeedback")
+    }
+    if refresh_chats_head && !refresh_chats {
+      emit_topic_refresh(sess, "chats", changed_keys=Some([]))
     }
     if refresh_chats {
       let ck_opt : Option[Array[(String, String)]] = if all_chats_dirty || changed_chat_keys.length() == 0 {

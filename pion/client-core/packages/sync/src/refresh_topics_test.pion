@@ -32,7 +32,7 @@ test "refresh topics: each cause in its order, each once, nested as they read mo
   let me = topics_for_refresh(RefreshCause::MeReread)
   rt_must(me.join(",") == "accounts," + commit.join(","), "me: " + me.join(","))
   let switched = topics_for_refresh(RefreshCause::AccountSwitch)
-  rt_must(switched.join(",") == me.join(",") + ",notify,lock,machineLoginScreen,job,adbShare,chatOutline,chatLetters,chatThings,imageNear,jobLog,stationNet,previewLoad,filesTabs,drivePlace,driveBrowse", "switch: " + switched.join(","))
+  rt_must(switched.join(",") == me.join(",") + ",notify,lock,machineLoginScreen,job,adbShare,chatOutline,chatLetters,chatThings,imageNear,jobLog,stationNet,previewLoad,filesTabs,drivePlace,driveBrowse,loginSessions", "switch: " + switched.join(","))
   rt_once(switched, "switch")
   rt_must(topics_for_refresh(RefreshCause::ReleaseOut).join(",") == "releases", "a release out")
   rt_must(topics_for_refresh(RefreshCause::WaysChanged).join(",") == "workspaceWays", "the ways kept moved")

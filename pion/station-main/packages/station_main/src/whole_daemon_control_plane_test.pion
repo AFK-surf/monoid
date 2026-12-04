@@ -276,6 +276,45 @@ test "cmft_v2: cmft_extract_preview_from_live_event extracts text blocks and blo
   )
 }
 
+test "cmft_v2: cmft_draft_heartbeat repeats a running turn's draft every 2 minutes of silence" {
+  let running : Map[String, String] = Map::new()
+  let t0 = 1_000_000L
+  cp_t_assert(cmft_draft_heartbeat(t0, t0 + CMFT_DRAFT_HEARTBEAT_MS - 1L, running, "") is None, "not due before 2 minutes")
+  match cmft_draft_heartbeat(t0, t0 + CMFT_DRAFT_HEARTBEAT_MS, running, "") {
+    Some((preview, name, id)) => cp_t_assert(preview == "" && name == "" && id == "", "thinking: plain working")
+    None => cp_t_assert(false, "due after 2 minutes")
+  }
+  match cmft_draft_heartbeat(t0, t0 + CMFT_DRAFT_HEARTBEAT_MS, running, "Checking build...") {
+    Some((preview, name, _)) => cp_t_assert(preview == "Checking build..." && name == "", "text so far")
+    None => cp_t_assert(false, "due with text")
+  }
+  running.set("t1", "Bash")
+  match cmft_draft_heartbeat(t0, t0 + 25L * 60000L, running, "Checking build...") {
+    Some((preview, name, id)) => cp_t_assert(preview == "" && name == "Bash" && id == "t1", "a long silent tool repeats its step")
+    None => cp_t_assert(false, "due during a long tool")
+  }
+}
+
+test "cmft_v2: cmft_tool_step_of_live_event names the main agent's tool steps only" {
+  let step = fn(raw : String) -> Option[(String, String, String)] { cmft_tool_step_of_live_event(cp_t_json(raw)) }
+  match step("{\"type\":\"live\",\"event\":{\"kind\":\"start\",\"id\":\"t1\",\"step\":\"tool\",\"tool\":\"Bash\"}}") {
+    Some((kind, id, tool)) => cp_t_assert(kind == "start" && id == "t1" && tool == "Bash", "main tool start")
+    None => cp_t_assert(false, "main tool start is a step")
+  }
+  cp_t_assert(
+    step("{\"type\":\"live\",\"event\":{\"kind\":\"start\",\"id\":\"t2\",\"step\":\"tool\",\"tool\":\"Read\",\"subagent\":true}}").is_none(),
+    "a subagent's tool is no step",
+  )
+  cp_t_assert(
+    step("{\"type\":\"live\",\"event\":{\"kind\":\"start\",\"id\":\"b1\",\"step\":\"text\"}}").is_none(),
+    "a text block is no step",
+  )
+  match step("{\"type\":\"live\",\"event\":{\"kind\":\"end\",\"id\":\"t1\"}}") {
+    Some((kind, id, _)) => cp_t_assert(kind == "finish" && id == "t1", "step end")
+    None => cp_t_assert(false, "an end is reported")
+  }
+}
+
 test "cmft_v2 P1-1: saw_live_events permanently disables line fallback across batches and blocks subagent parent_tool_use_id" {
   let blocks : Map[String, Bool] = Map::new()
   let saw_live : Array[Bool] = [false]
@@ -678,4 +717,25 @@ test "cmft_v2: a session on C, borrowed while its pool [A,B] ran nothing, is lau
     "{\"id\":\"C\",\"runtime\":\"claude\",\"models\":[\"claude-opus-5-5\",\"claude-sonnet-5\"]}]}",
   )
   cp_t_assert(launch(withheld) == "C", "B withheld: stays on C")
+}
+
+test "cmft_v2: an outbound_mode change moves an existing session in or out of host isolation; a new one is not moved" {
+  let row = fn(mode : String) -> CloudChannelSessionRow {
+    CloudChannelSessionRow::{
+      chat_key: "channel:c:c1:cmft:worker:p1:a1",
+      thread_key: "cmft:worker:p1:a1",
+      outbound_mode: mode,
+      context_rev: 1L,
+      system_instructions: "You are Worker 1.",
+      session_mcp_json: "{}",
+      meta_json: "{}",
+      transport: "connect",
+      connect_id: "c1",
+      updated_at: 1000L,
+    }
+  }
+  cp_t_assert(cp_outbound_mode_changed(Some(row("mcp_only")), "channel_outbound"), "mcp_only -> channel_outbound reopens")
+  cp_t_assert(cp_outbound_mode_changed(Some(row("channel_outbound")), "mcp_only"), "channel_outbound -> mcp_only reopens")
+  cp_t_assert(!cp_outbound_mode_changed(Some(row("mcp_only")), "mcp_only"), "same mode does not reopen")
+  cp_t_assert(!cp_outbound_mode_changed(None, "mcp_only"), "a new session is not moved")
 }

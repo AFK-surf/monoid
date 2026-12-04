@@ -65,6 +65,13 @@ pub fn hidden_tools() -> Array[String] {
   ["adb_devices", "phone_use", "secret_reask", "station_retire"]
 }
 
+/// The tools for still.fail's own chats a host-isolated session (a CMFT `mcp_only` one) is neither declared nor let
+/// call: its owner's contract has it answer only through the owner's MCP tools (1:1 with `station/src/tools/mcp.ts`
+/// `HOST_CHAT_TOOLS`). It keeps chat_state, chat_create, session_send and the rest.
+pub fn host_chat_tools() -> Array[String] {
+  ["chat_post", "chat_configure", "project_manage", "chat_leave", "chat_archive"]
+}
+
 /// Tools called on every turn (marked always-loaded for runtimes that defer tool loading).
 pub fn every_turn_tools() -> Array[String] {
   ["chat_post", "chat_state"]
@@ -187,6 +194,8 @@ pub fn is_slack_write(method : String) -> Bool {
 pub struct CallContext {
   pub session : String
   pub unbound_reason : Option[String]
+  /// Whether the session is host-isolated: `host_chat_tools` are neither declared nor callable for it.
+  pub host_isolated : Bool
 }
 
 /// Returns `Some(refusal_text)` when an outward tool call is blocked while the station is unbound
@@ -206,9 +215,15 @@ pub fn check_call_guard(
   None
 }
 
-/// Whether `tool_name` is included in `tools/list` (`!HIDDEN`, 1:1 with `mcp.ts:231`).
-pub fn is_visible_in_context(_ctx : CallContext, tool_name : String) -> Bool {
-  !is_hidden(tool_name)
+/// Whether `tool_name` is withheld from this session altogether: neither declared nor callable (`mcp.ts`
+/// `SessionToolsSnapshot.withheld`).
+pub fn is_withheld_in_context(ctx : CallContext, tool_name : String) -> Bool {
+  ctx.host_isolated && str_in_list(host_chat_tools(), tool_name)
+}
+
+/// Whether `tool_name` is included in `tools/list` (`!HIDDEN`, 1:1 with `mcp.ts:231`) for this session.
+pub fn is_visible_in_context(ctx : CallContext, tool_name : String) -> Bool {
+  !is_hidden(tool_name) && !is_withheld_in_context(ctx, tool_name)
 }
 
 /// Claude Code `_meta` marking EVERY_TURN tools always loaded.

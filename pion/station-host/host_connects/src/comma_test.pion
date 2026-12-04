@@ -22,7 +22,7 @@ test "comma_thread_ts_of and comma_connect_url match Node station/src/comma" {
   debug_assert(comma_connect_url("ftp://x", "m", "", "linux", "x64").is_err(), "reject unsupported scheme")
 }
 
-test "comma_question_of enforces 2..=6 choices and backfills empty prompt" {
+test "comma_question_of enforces 2..=6 choices, prompts with the message's question, and backfills empty prompt" {
   let card = base_codec::json_obj([
     ("type", base_codec::json_str("options")),
     ("options", base_codec::json_arr([
@@ -42,6 +42,21 @@ test "comma_question_of enforces 2..=6 choices and backfills empty prompt" {
   match comma_question_of(card, "   ") {
     Some(qj) => debug_assert(j_str(qj, "prompt") == "先不合 / 合并", "empty prompt backfilled")
     None => debug_assert(false, "empty prompt should backfill")
+  }
+
+  // The prompt is the message's question as one plain line, never the whole Markdown message again (surface.ts)
+  let prompts : Array[(String, String)] = [
+    ("## 改好了\n- **To decide** 卡片改好了，见 `surface.ts`：\n```ts\nconst ok = true?\n```\n测试都通过了。要我直接开 PR 吗？", "要我直接开 PR 吗？"),
+    ("Done on still.fail v1.2. Should I open the PR?", "Should I open the PR?"),
+    ("> 1. **真的**要删吗？？", "真的要删吗？？"),
+    ("- **To decide** 卡片改好了\n\n其余见上。", "To decide 卡片改好了"),
+    ("```\nonly code\n```", "先不合 / 合并"),
+  ]
+  for p in prompts {
+    match comma_question_of(card, p.0) {
+      Some(qj) => debug_assert(j_str(qj, "prompt") == p.1, "prompt of " + p.0 + ": " + j_str(qj, "prompt"))
+      None => debug_assert(false, "options card -> question card")
+    }
   }
 
   // 1 option -> None

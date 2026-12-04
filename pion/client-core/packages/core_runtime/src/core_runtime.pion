@@ -157,8 +157,12 @@ pub extern "C" fn pion_core_runtime_send(
   }
   sess.core.note_call_auth(raw)
   match req {
-    protocol::CoreRequest::Subscribe(id, topic, keyed, _from_id, have) => {
-      if runtime_subscribe(sess, id, topic, keyed, have) {
+    protocol::CoreRequest::Subscribe(id, topic, keyed, from_id, have, gen) => {
+      // (a `have` or `from` of a value from before what it was asked under is not taken, `store.ts` `clientGenOk`)
+      let gen_ok = sess.core.sub_gen_ok(topic, gen)
+      let have_now = if gen_ok { have } else { None }
+      let from_now = if gen_ok { from_id } else { None }
+      if runtime_subscribe(sess, id, topic, keyed, have_now, from_now) {
         return
       }
     }
@@ -182,6 +186,12 @@ pub extern "C" fn pion_core_runtime_send(
         // Production native ABI ALWAYS requires real Cloud `/v1/auth/token` exchange:
         // NEVER trusts caller RPC `params.sub` / `params.email` / `params.access`!
         handle_auth_complete_call(sess, id, params)
+        let _ = drain_and_emit(sess)
+        return
+      }
+      if call_name == "auth.password" {
+        // (as `auth.complete`: the cloud's tokens alone sign in, never what the caller says)
+        handle_auth_password_call(sess, id, params)
         let _ = drain_and_emit(sess)
         return
       }

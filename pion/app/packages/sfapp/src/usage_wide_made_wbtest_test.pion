@@ -2,11 +2,11 @@
 // source: usage_wide_made_wbtest.mbt
 // target: native
 // mbt2pion_commit: fec22e3e48e3077962e8613abb1db89de37c5acf
-// toolchain_lock: 99a367a2427a2007d9b02042fd01f0f4bc8a9658f3e4fcee4c2f20858ca8befa
-// source_commit: ea2f6be96149cfe5ddb109105dde9063c74d3e8e
+// toolchain_lock: 11b5cc63a05cfa8598f433beca8668d9be9e8e18b845811568c30c40ee447060
+// source_commit: f76cc3ed7f9c65321b85d57be777a3cfddb9205f
 // api_map_sha256: 5353ca3b09bc2d76765310b5aa04e253d1d8a1c44dfc9e7dcc0cf6f2b2b5599c
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
-// abi-sha256: 4c5ba787bcce12611adef46772d51d6929c2105ac2fcfd53327e37deb1a323ff
+// abi-sha256: 6d34ca399f01d23a1a0d5d06d7eaeafc3b117be7f0d9dc6141d0019a94467bd8
 
 import "halt"
 import "mbt_compat"
@@ -26,22 +26,22 @@ test "用量 and 价目表 made once wide and on the tape: what each holds the t
     let (platform, w) = case
     let t = large_about_tester(true, platform, w=w, mode="settings-usage")
     let at = "用量 at \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = case; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf((__mbt_dbg_t_0.0).to_string()), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1))]) })}"
-    { let __mbt_aa_30453 = sfbase::app.nav.top() == sfbase::Page::Setting(settings::Route::Usage); let __mbt_aa_30454 : String = at; if !(__mbt_aa_30453) { panic("assertion failed at usage_wide_made_wbtest.mbt:10: " + __mbt_aa_30454) } }
+    { let __mbt_aa_30481 = sfbase::app.nav.top() == sfbase::Page::Setting(settings::Route::Usage); let __mbt_aa_30482 : String = at; if !(__mbt_aa_30481) { panic("assertion failed at usage_wide_made_wbtest.mbt:10: " + __mbt_aa_30482) } }
     let own = tree_words_drawn()
     for word in ["$118", "花费明细", "7 天", "30 天", "累计"] {
-      { let __mbt_aa_30455 = mbt_compat::arr_iter(own).any(fn(o) { o.contains(word) }); let __mbt_aa_30456 : String = "\{word} not the tree's own at \{at}: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = own; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_30455) { panic("assertion failed at usage_wide_made_wbtest.mbt:13: " + __mbt_aa_30456) } }
+      { let __mbt_aa_30483 = mbt_compat::arr_iter(own).any(fn(o) { o.contains(word) }); let __mbt_aa_30484 : String = "\{word} not the tree's own at \{at}: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = own; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_30483) { panic("assertion failed at usage_wide_made_wbtest.mbt:13: " + __mbt_aa_30484) } }
     }
     let share = mbt_compat::arr_filter(t.semantics(), fn(s) { s.role == view::Role::Button && s.label == sf::t("web-main.stations.shareCard") && !s.hidden })
-    { let __mbt_aa_30457 = share.length(); let __mbt_aa_30458 = 1; let __mbt_aa_30459 : String = "its share at \{at}"; if !(__mbt_aa_30457 == __mbt_aa_30458) { panic("assert_eq failed at usage_wide_made_wbtest.mbt:16" + ": " + __mbt_aa_30459) } }
+    { let __mbt_aa_30485 = share.length(); let __mbt_aa_30486 = 1; let __mbt_aa_30487 : String = "its share at \{at}"; if !(__mbt_aa_30485 == __mbt_aa_30486) { panic("assert_eq failed at usage_wide_made_wbtest.mbt:16" + ": " + __mbt_aa_30487) } }
     match t.rect_of("7 天") {
       Some((_, dy, _, dh)) => {
 
-        { let __mbt_aa_30461 = (share[0].rect.1 + share[0].rect.3 / 2.0 - (dy + dh / 2.0)).abs() < 4.0; let __mbt_aa_30462 : String = "share and days on one line at \{at}"; if !(__mbt_aa_30461) { panic("assertion failed at usage_wide_made_wbtest.mbt:18: " + __mbt_aa_30462) } }
+        { let __mbt_aa_30489 = (share[0].rect.1 + share[0].rect.3 / 2.0 - (dy + dh / 2.0)).abs() < 4.0; let __mbt_aa_30490 : String = "share and days on one line at \{at}"; if !(__mbt_aa_30489) { panic("assertion failed at usage_wide_made_wbtest.mbt:18: " + __mbt_aa_30490) } }
         let _ = large_about_tester(true, platform, w=w, mode="settings-prices")
         let own = tree_words_drawn()
-        { let __mbt_aa_30463 = mbt_compat::arr_iter(own).any(fn(o) { o.contains("模型折算单价") }); let __mbt_aa_30464 : String = "价目表's card the tree's own at \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = case; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf((__mbt_dbg_t_0.0).to_string()), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1))]) })}: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = own; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_30463) { panic("assertion failed at usage_wide_made_wbtest.mbt:21: " + __mbt_aa_30464) } }
+        { let __mbt_aa_30491 = mbt_compat::arr_iter(own).any(fn(o) { o.contains("模型折算单价") }); let __mbt_aa_30492 : String = "价目表's card the tree's own at \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = case; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf((__mbt_dbg_t_0.0).to_string()), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1))]) })}: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = own; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_30491) { panic("assertion failed at usage_wide_made_wbtest.mbt:21: " + __mbt_aa_30492) } }
       }
-      _ => { { let __mbt_aa_30460 = "no days at \{at}"; panic("abort: fail at usage_wide_made_wbtest.mbt:17: " + __mbt_aa_30460) } }
+      _ => { { let __mbt_aa_30488 = "no days at \{at}"; panic("abort: fail at usage_wide_made_wbtest.mbt:17: " + __mbt_aa_30488) } }
     }
   }
 }
@@ -230,16 +230,16 @@ test "用量's days and split pressed: the page as it was till what it reads for
         let asked = usage_subscribed(heard, asked_from)
         let said = mbt_compat::arr_map(asked, fn(a) { "days \{mbt_compat::double_to_string(a.0)} split \{a.1}\{if a.2 { " narrowed" } else { "" }}\{if a.3 { " let go" } else { "" }}" })
         mbt_compat::mbt_println(("USAGE_PRESS \{at}: read anew at +\{mbt_compat::double_to_string(mbt_compat::double_round(came))} ms, asked after the press \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = said; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}, ways \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = ways; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}").to_string())
-        { let __mbt_aa_30465 = faults; let __mbt_aa_30466 : String = "\{at}: every frame from the press"; if !(__mbt_aa_30465 == []) { panic("assert_eq failed at usage_wide_made_wbtest.mbt:213" + ": " + __mbt_aa_30466) } }
-        { let __mbt_aa_30467 = ways; let __mbt_aa_30468 : String = "\{at}: ways set out after the press"; if !(__mbt_aa_30467 == []) { panic("assert_eq failed at usage_wide_made_wbtest.mbt:214" + ": " + __mbt_aa_30468) } }
+        { let __mbt_aa_30493 = faults; let __mbt_aa_30494 : String = "\{at}: every frame from the press"; if !(__mbt_aa_30493 == []) { panic("assert_eq failed at usage_wide_made_wbtest.mbt:213" + ": " + __mbt_aa_30494) } }
+        { let __mbt_aa_30495 = ways; let __mbt_aa_30496 : String = "\{at}: ways set out after the press"; if !(__mbt_aa_30495 == []) { panic("assert_eq failed at usage_wide_made_wbtest.mbt:214" + ": " + __mbt_aa_30496) } }
         // (the view of those days and split, its chart's the same: once, held)
         // (what it reads for them at rest: on the days' card, brought into view)
         usage_choice_shown(t, s, "按人") |> ignore
-        { let __mbt_aa_30469 = t.find(read_anew) is Some(_); let __mbt_aa_30470 : String = "\{at}: \{read_anew} on the days' card at rest"; if !(__mbt_aa_30469) { panic("assertion failed at usage_wide_made_wbtest.mbt:218: " + __mbt_aa_30470) } }
+        { let __mbt_aa_30497 = t.find(read_anew) is Some(_); let __mbt_aa_30498 : String = "\{at}: \{read_anew} on the days' card at rest"; if !(__mbt_aa_30497) { panic("assertion failed at usage_wide_made_wbtest.mbt:218: " + __mbt_aa_30498) } }
         // (nothing seen alone: the view and its chart one ask, the same topic and params)
-        { let __mbt_aa_30471 = asked.length(); let __mbt_aa_30472 = 1; let __mbt_aa_30473 : String = "\{at}: asked \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = said; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_30471 == __mbt_aa_30472) { panic("assert_eq failed at usage_wide_made_wbtest.mbt:220" + ": " + __mbt_aa_30473) } }
+        { let __mbt_aa_30499 = asked.length(); let __mbt_aa_30500 = 1; let __mbt_aa_30501 : String = "\{at}: asked \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = said; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_30499 == __mbt_aa_30500) { panic("assert_eq failed at usage_wide_made_wbtest.mbt:220" + ": " + __mbt_aa_30501) } }
         for a in asked {
-          { let __mbt_aa_30474 = a.0 == days.to_double() && a.1 == split && !a.2 && !a.3; let __mbt_aa_30475 : String = "\{at}: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = said; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })} asked and held"; if !(__mbt_aa_30474) { panic("assertion failed at usage_wide_made_wbtest.mbt:222: " + __mbt_aa_30475) } }
+          { let __mbt_aa_30502 = a.0 == days.to_double() && a.1 == split && !a.2 && !a.3; let __mbt_aa_30503 : String = "\{at}: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = said; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })} asked and held"; if !(__mbt_aa_30502) { panic("assertion failed at usage_wide_made_wbtest.mbt:222: " + __mbt_aa_30503) } }
         }
       }
     }

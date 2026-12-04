@@ -687,7 +687,8 @@ int main(int argc, char **argv) {
     send_json("{\"id\":56,\"subscribe\":{\"topic\":\"chat\",\"station\":\"st-local\",\"session\":\"new:chat-e2e-compact\",\"compact\":true},\"keyed\":true}");
     m = wait_for_msg_index(&g_ctx, next_idx++);
     printf("[core_runtime_e2e] #56 subscribe chat {session, compact} -> %s\n", m->json);
-    assert(strstr(m->json, "\"id\":56") != NULL && strstr(m->json, "\"pending\":true") != NULL && strstr(m->json, "\"messages\":[]") != NULL);
+    // A `new:` key no pending chat holds is no chat (`views.ts` `#pendingChat` ?? `http_404`), compact or not.
+    assert(strstr(m->json, "\"id\":56") != NULL && strstr(m->json, "\"code\":\"http_404\"") != NULL);
     send_json("{\"id\":56,\"unsubscribe\":true}");
 
     // 6. Binary payload round-trip + screen_ack / screen_input / route_media
