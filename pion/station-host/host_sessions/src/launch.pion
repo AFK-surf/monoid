@@ -48,6 +48,10 @@ fn optional(s : String) -> Option[String] { if s == "" { None } else { Some(s) }
 
 fn profile_config(w : World, data : String, id : String, runtime : String) -> Result[station_drivers::Profile,String] {
   let cfg = disk_json(w,data + "/config.json")?
+  parse_profile_config(cfg,data,id,runtime)
+}
+
+fn parse_profile_config(cfg : base_codec::Json, data : String, id : String, runtime : String) -> Result[station_drivers::Profile,String] {
   let entries = match prop(cfg,"profiles") { Arr(a) => a; _ => return Err("missing station profiles") }
   for j in entries {
     if field(j,"id") != id { continue }
@@ -71,7 +75,8 @@ fn profile_config(w : World, data : String, id : String, runtime : String) -> Re
       _ => return Err("invalid withheld workspaces")
     }
     let cap = match prop(j,"maxConcurrentSessions") { Num(n,_) if n>=0.0 => Some(n.to_int()); _ => None }
-    return Ok(station_drivers::Profile::{..base,models:string_items(prop(j,"models")),disabled_models:string_items(prop(j,"disabledModels")),max_concurrent_sessions:cap,machine:prop(j,"machine") is Bool(true),borrowed:prop(prop(j,"share"),"borrowed") is Bool(true),withheld:withheld,access_kind:station_drivers::access_kind_from_str(field(access,"kind")),access_key:field(access,"key"),access_provider:optional(field(access,"provider")),access_endpoint:optional(field(access,"endpoint")),access_protocol:optional(field(access,"protocol")),model:optional(field(j,"model")),env:env})
+    let share = prop(j,"share")
+    return Ok(station_drivers::Profile::{..base,models:string_items(prop(j,"models")),disabled_models:string_items(prop(j,"disabledModels")),max_concurrent_sessions:cap,machine:prop(j,"machine") is Bool(true),borrowed:prop(share,"borrowed") is Bool(true),share_workspaces:string_items(prop(share,"workspaces")),withheld:withheld,access_kind:station_drivers::access_kind_from_str(field(access,"kind")),access_key:field(access,"key"),access_provider:optional(field(access,"provider")),access_endpoint:optional(field(access,"endpoint")),access_protocol:optional(field(access,"protocol")),model:optional(field(j,"model")),env:env})
   }
   Err("unknown session profile")
 }

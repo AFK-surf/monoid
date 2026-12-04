@@ -264,3 +264,18 @@ test "legacy Node workspace preservation and fail-closed cross-workspace isolati
   db.close()
   let _ = (station_jobs::sys_fs().remove_dir_all)(root)
 }
+
+test "parse_profile_config preserves share.borrowed and share.workspaces for allowed_in" {
+  let raw = "{\"profiles\":[{\"id\":\"sh-1\",\"runtime\":\"claude\",\"enabled\":true,\"home\":\"homes/sh-1\",\"share\":{\"id\":\"sh-1\",\"host\":\"st-a\",\"borrowed\":true,\"workspaces\":[\"ws-1\"]}}]}"
+  let cfg = match base_codec::json_parse(raw) {
+    Ok(v) => v
+    Err(e) => panic(e)
+  }
+  let prof = match parse_profile_config(cfg, "/tmp/data", "sh-1", "claude") {
+    Ok(p) => p
+    Err(e) => panic(e)
+  }
+  debug_assert(prof.borrowed, "borrowed flag populated")
+  debug_assert(station_drivers::allowed_in(prof, Some("ws-1"), Some("ws-1")), "borrowed profile allowed in shared workspace")
+  debug_assert(!station_drivers::allowed_in(prof, Some("ws-2"), Some("ws-1")), "borrowed profile refused in unshared workspace")
+}
