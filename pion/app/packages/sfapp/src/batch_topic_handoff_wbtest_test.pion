@@ -6,7 +6,7 @@
 // source_commit: ea2f6be96149cfe5ddb109105dde9063c74d3e8e
 // api_map_sha256: 5353ca3b09bc2d76765310b5aa04e253d1d8a1c44dfc9e7dcc0cf6f2b2b5599c
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
-// abi-sha256: 6d34ca399f01d23a1a0d5d06d7eaeafc3b117be7f0d9dc6141d0019a94467bd8
+// abi-sha256: 4c5ba787bcce12611adef46772d51d6929c2105ac2fcfd53327e37deb1a323ff
 
 import "core"
 import "mbt_compat"
@@ -17,10 +17,10 @@ import "signals"
 ///|
 fn batch_handoff_source(client : core::Client) -> sfbase::Source {
   let base = sfbase::made_source()
-  { let __mbt_su_b_1644 : sfbase::Source = base; sfbase::Source::{ topic_read: fn(name, params) {
+  { let __mbt_su_b_1646 : sfbase::Source = base; sfbase::Source::{ topic_read: fn(name, params) {
     let sub = client.follow_topic(name, params=params)
     sfbase::Topic::{ value: sub.value, error: sub.error, version: sub.version }
-  }, topic_key: __mbt_su_b_1644.topic_key, topic_keyed: __mbt_su_b_1644.topic_keyed, topic_scope: __mbt_su_b_1644.topic_scope, topic_alive: __mbt_su_b_1644.topic_alive, topic_lease_own: __mbt_su_b_1644.topic_lease_own, waits: fn(name, params) { client.follow_topic(name, params=params).waiting }, generation: __mbt_su_b_1644.generation, call: __mbt_su_b_1644.call, call_bytes: __mbt_su_b_1644.call_bytes, read_bytes: __mbt_su_b_1644.read_bytes, read_going: __mbt_su_b_1644.read_going, stream: __mbt_su_b_1644.stream, cancel: __mbt_su_b_1644.cancel, sign_in: __mbt_su_b_1644.sign_in, signing_in: __mbt_su_b_1644.signing_in, sign_in_step: __mbt_su_b_1644.sign_in_step, picture: __mbt_su_b_1644.picture, picture_waits: __mbt_su_b_1644.picture_waits, fatal: __mbt_su_b_1644.fatal, file: __mbt_su_b_1644.file, poster: __mbt_su_b_1644.poster, draft_picture: __mbt_su_b_1644.draft_picture, images: __mbt_su_b_1644.images, now: __mbt_su_b_1644.now, leave: __mbt_su_b_1644.leave, release: fn(name, params) { client.release_topic(name, params=params) }, refresh: __mbt_su_b_1644.refresh, read_only: __mbt_su_b_1644.read_only, reads_ahead: __mbt_su_b_1644.reads_ahead, asks_devices: __mbt_su_b_1644.asks_devices, asks_outline: __mbt_su_b_1644.asks_outline, switches_ahead: __mbt_su_b_1644.switches_ahead, asks_station_updates: __mbt_su_b_1644.asks_station_updates, asks_station_move: __mbt_su_b_1644.asks_station_move, asks_station_workspaces: __mbt_su_b_1644.asks_station_workspaces, asks_terminals: __mbt_su_b_1644.asks_terminals, asks_agent_rates: __mbt_su_b_1644.asks_agent_rates, swr_views: __mbt_su_b_1644.swr_views, gates_opens: __mbt_su_b_1644.gates_opens } }
+  }, topic_key: __mbt_su_b_1646.topic_key, topic_keyed: __mbt_su_b_1646.topic_keyed, topic_scope: __mbt_su_b_1646.topic_scope, topic_alive: __mbt_su_b_1646.topic_alive, topic_lease_own: __mbt_su_b_1646.topic_lease_own, waits: fn(name, params) { client.follow_topic(name, params=params).waiting }, generation: __mbt_su_b_1646.generation, call: __mbt_su_b_1646.call, call_bytes: __mbt_su_b_1646.call_bytes, read_bytes: __mbt_su_b_1646.read_bytes, read_going: __mbt_su_b_1646.read_going, stream: __mbt_su_b_1646.stream, cancel: __mbt_su_b_1646.cancel, sign_in: __mbt_su_b_1646.sign_in, signing_in: __mbt_su_b_1646.signing_in, sign_in_step: __mbt_su_b_1646.sign_in_step, picture: __mbt_su_b_1646.picture, picture_waits: __mbt_su_b_1646.picture_waits, fatal: __mbt_su_b_1646.fatal, file: __mbt_su_b_1646.file, poster: __mbt_su_b_1646.poster, draft_picture: __mbt_su_b_1646.draft_picture, images: __mbt_su_b_1646.images, now: __mbt_su_b_1646.now, leave: __mbt_su_b_1646.leave, release: fn(name, params) { client.release_topic(name, params=params) }, refresh: __mbt_su_b_1646.refresh, read_only: __mbt_su_b_1646.read_only, reads_ahead: __mbt_su_b_1646.reads_ahead, asks_devices: __mbt_su_b_1646.asks_devices, asks_outline: __mbt_su_b_1646.asks_outline, switches_ahead: __mbt_su_b_1646.switches_ahead, asks_station_updates: __mbt_su_b_1646.asks_station_updates, asks_station_move: __mbt_su_b_1646.asks_station_move, asks_station_workspaces: __mbt_su_b_1646.asks_station_workspaces, asks_terminals: __mbt_su_b_1646.asks_terminals, asks_agent_rates: __mbt_su_b_1646.asks_agent_rates, swr_views: __mbt_su_b_1646.swr_views, gates_opens: __mbt_su_b_1646.gates_opens } }
 }
 
 ///|
@@ -39,15 +39,15 @@ test "a topic passes between readers in one batch without a wire interruption" {
   let held_until_batch_end = client.peek_topic("doing") is Some(s) && physical_equal(s, original)
   let read = second.read(fn() { src.topic("doing", mbt_compat::ordered_map_new()).get() })
   signals::end_batch()
-  { let __mbt_aa_1645 = held_until_batch_end; let __mbt_aa_1646 : String = "the pending batch still owns the subscription handover"; if !(__mbt_aa_1645) { panic("assertion failed at batch_topic_handoff_wbtest.mbt:31: " + __mbt_aa_1646) } }
-  { let __mbt_aa_1647 = client.peek_topic("doing") is Some(s) && physical_equal(s, original); let __mbt_aa_1648 : String = "the replacement reader keeps the same subscription"; if !(__mbt_aa_1647) { panic("assertion failed at batch_topic_handoff_wbtest.mbt:32: " + __mbt_aa_1648) } }
-  { let __mbt_aa_1649 = settings::text(read.value, "text"); let __mbt_aa_1650 = "before"; if !(__mbt_aa_1649 == __mbt_aa_1650) { panic("assert_eq failed at batch_topic_handoff_wbtest.mbt:33") } }
-  { let __mbt_aa_1651 = sent.length(); let __mbt_aa_1652 = 0; let __mbt_aa_1653 : String = "the handover made no subscribe or unsubscribe"; if !(__mbt_aa_1651 == __mbt_aa_1652) { panic("assert_eq failed at batch_topic_handoff_wbtest.mbt:34" + ": " + __mbt_aa_1653) } }
+  { let __mbt_aa_1647 = held_until_batch_end; let __mbt_aa_1648 : String = "the pending batch still owns the subscription handover"; if !(__mbt_aa_1647) { panic("assertion failed at batch_topic_handoff_wbtest.mbt:31: " + __mbt_aa_1648) } }
+  { let __mbt_aa_1649 = client.peek_topic("doing") is Some(s) && physical_equal(s, original); let __mbt_aa_1650 : String = "the replacement reader keeps the same subscription"; if !(__mbt_aa_1649) { panic("assertion failed at batch_topic_handoff_wbtest.mbt:32: " + __mbt_aa_1650) } }
+  { let __mbt_aa_1651 = settings::text(read.value, "text"); let __mbt_aa_1652 = "before"; if !(__mbt_aa_1651 == __mbt_aa_1652) { panic("assert_eq failed at batch_topic_handoff_wbtest.mbt:33") } }
+  { let __mbt_aa_1653 = sent.length(); let __mbt_aa_1654 = 0; let __mbt_aa_1655 : String = "the handover made no subscribe or unsubscribe"; if !(__mbt_aa_1653 == __mbt_aa_1654) { panic("assert_eq failed at batch_topic_handoff_wbtest.mbt:34" + ": " + __mbt_aa_1655) } }
   client.receive_json(mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("id", mbt_compat::MbtJson::Number(original.id.to_double(), Option::None)), ("value", mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("text", mbt_compat::MbtJson::String("after"))])))])))
-  { let __mbt_aa_1654 = settings::text(second.read(fn() { src.topic("doing", mbt_compat::ordered_map_new()).get() }).value, "text"); let __mbt_aa_1655 = "after"; if !(__mbt_aa_1654 == __mbt_aa_1655) { panic("assert_eq failed at batch_topic_handoff_wbtest.mbt:36") } }
+  { let __mbt_aa_1656 = settings::text(second.read(fn() { src.topic("doing", mbt_compat::ordered_map_new()).get() }).value, "text"); let __mbt_aa_1657 = "after"; if !(__mbt_aa_1656 == __mbt_aa_1657) { panic("assert_eq failed at batch_topic_handoff_wbtest.mbt:36") } }
   second.stop()
-  { let __mbt_aa_1656 = client.peek_topic("doing") is Option::None; if !(__mbt_aa_1656) { panic("assertion failed at batch_topic_handoff_wbtest.mbt:38: expected true") } }
-  { let __mbt_aa_1657 = mbt_compat::arr_filter(sent, fn(s) { s.contains("\"unsubscribe\":true") }).length(); let __mbt_aa_1658 = 1; if !(__mbt_aa_1657 == __mbt_aa_1658) { panic("assert_eq failed at batch_topic_handoff_wbtest.mbt:39") } }
+  { let __mbt_aa_1658 = client.peek_topic("doing") is Option::None; if !(__mbt_aa_1658) { panic("assertion failed at batch_topic_handoff_wbtest.mbt:38: expected true") } }
+  { let __mbt_aa_1659 = mbt_compat::arr_filter(sent, fn(s) { s.contains("\"unsubscribe\":true") }).length(); let __mbt_aa_1660 = 1; if !(__mbt_aa_1659 == __mbt_aa_1660) { panic("assert_eq failed at batch_topic_handoff_wbtest.mbt:39") } }
 }
 
 ///|
@@ -62,9 +62,9 @@ test "a batch with no replacement releases the last topic reader when it ends" {
   reader.stop()
   let held_until_batch_end = client.peek_topic("doing") is Some(s) && physical_equal(s, original)
   signals::end_batch()
-  { let __mbt_aa_1659 = held_until_batch_end; if !(__mbt_aa_1659) { panic("assertion failed at batch_topic_handoff_wbtest.mbt:54: expected true") } }
-  { let __mbt_aa_1660 = client.peek_topic("doing") is Option::None; if !(__mbt_aa_1660) { panic("assertion failed at batch_topic_handoff_wbtest.mbt:55: expected true") } }
-  { let __mbt_aa_1661 = mbt_compat::arr_filter(sent, fn(s) { s.contains("\"unsubscribe\":true") }).length(); let __mbt_aa_1662 = 1; if !(__mbt_aa_1661 == __mbt_aa_1662) { panic("assert_eq failed at batch_topic_handoff_wbtest.mbt:56") } }
+  { let __mbt_aa_1661 = held_until_batch_end; if !(__mbt_aa_1661) { panic("assertion failed at batch_topic_handoff_wbtest.mbt:54: expected true") } }
+  { let __mbt_aa_1662 = client.peek_topic("doing") is Option::None; if !(__mbt_aa_1662) { panic("assertion failed at batch_topic_handoff_wbtest.mbt:55: expected true") } }
+  { let __mbt_aa_1663 = mbt_compat::arr_filter(sent, fn(s) { s.contains("\"unsubscribe\":true") }).length(); let __mbt_aa_1664 = 1; if !(__mbt_aa_1663 == __mbt_aa_1664) { panic("assert_eq failed at batch_topic_handoff_wbtest.mbt:56") } }
 }
 
 ///|
@@ -92,14 +92,14 @@ test "a topic passes between effects notified by the same change" {
   client.receive_json(mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("id", mbt_compat::MbtJson::Number(original.id.to_double(), Option::None)), ("value", mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("text", mbt_compat::MbtJson::String("before"))])))])))
   sent.clear()
   first_active.set(false)
-  { let __mbt_aa_1663 = stages; let __mbt_aa_1664 = ["first ended", "second read"]; let __mbt_aa_1665 : String = "the old reader ends before its replacement reads"; if !(__mbt_aa_1663 == __mbt_aa_1664) { panic("assert_eq failed at batch_topic_handoff_wbtest.mbt:84" + ": " + __mbt_aa_1665) } }
-  { let __mbt_aa_1666 = client.peek_topic("doing") is Some(s) && physical_equal(s, original); let __mbt_aa_1667 : String = "the flush keeps the original subscription"; if !(__mbt_aa_1666) { panic("assertion failed at batch_topic_handoff_wbtest.mbt:85: " + __mbt_aa_1667) } }
-  { let __mbt_aa_1668 = seen.v; let __mbt_aa_1669 = "before"; if !(__mbt_aa_1668 == __mbt_aa_1669) { panic("assert_eq failed at batch_topic_handoff_wbtest.mbt:86") } }
-  { let __mbt_aa_1670 = sent.length(); let __mbt_aa_1671 = 0; let __mbt_aa_1672 : String = "the flush did not restart the subscription"; if !(__mbt_aa_1670 == __mbt_aa_1671) { panic("assert_eq failed at batch_topic_handoff_wbtest.mbt:87" + ": " + __mbt_aa_1672) } }
+  { let __mbt_aa_1665 = stages; let __mbt_aa_1666 = ["first ended", "second read"]; let __mbt_aa_1667 : String = "the old reader ends before its replacement reads"; if !(__mbt_aa_1665 == __mbt_aa_1666) { panic("assert_eq failed at batch_topic_handoff_wbtest.mbt:84" + ": " + __mbt_aa_1667) } }
+  { let __mbt_aa_1668 = client.peek_topic("doing") is Some(s) && physical_equal(s, original); let __mbt_aa_1669 : String = "the flush keeps the original subscription"; if !(__mbt_aa_1668) { panic("assertion failed at batch_topic_handoff_wbtest.mbt:85: " + __mbt_aa_1669) } }
+  { let __mbt_aa_1670 = seen.v; let __mbt_aa_1671 = "before"; if !(__mbt_aa_1670 == __mbt_aa_1671) { panic("assert_eq failed at batch_topic_handoff_wbtest.mbt:86") } }
+  { let __mbt_aa_1672 = sent.length(); let __mbt_aa_1673 = 0; let __mbt_aa_1674 : String = "the flush did not restart the subscription"; if !(__mbt_aa_1672 == __mbt_aa_1673) { panic("assert_eq failed at batch_topic_handoff_wbtest.mbt:87" + ": " + __mbt_aa_1674) } }
   client.receive_json(mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("id", mbt_compat::MbtJson::Number(original.id.to_double(), Option::None)), ("value", mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("text", mbt_compat::MbtJson::String("after"))])))])))
-  { let __mbt_aa_1673 = seen.v; let __mbt_aa_1674 = "after"; if !(__mbt_aa_1673 == __mbt_aa_1674) { panic("assert_eq failed at batch_topic_handoff_wbtest.mbt:89") } }
+  { let __mbt_aa_1675 = seen.v; let __mbt_aa_1676 = "after"; if !(__mbt_aa_1675 == __mbt_aa_1676) { panic("assert_eq failed at batch_topic_handoff_wbtest.mbt:89") } }
   stop_first()
   stop_second()
-  { let __mbt_aa_1675 = client.peek_topic("doing") is Option::None; if !(__mbt_aa_1675) { panic("assertion failed at batch_topic_handoff_wbtest.mbt:92: expected true") } }
-  { let __mbt_aa_1676 = mbt_compat::arr_filter(sent, fn(s) { s.contains("\"unsubscribe\":true") }).length(); let __mbt_aa_1677 = 1; if !(__mbt_aa_1676 == __mbt_aa_1677) { panic("assert_eq failed at batch_topic_handoff_wbtest.mbt:93") } }
+  { let __mbt_aa_1677 = client.peek_topic("doing") is Option::None; if !(__mbt_aa_1677) { panic("assertion failed at batch_topic_handoff_wbtest.mbt:92: expected true") } }
+  { let __mbt_aa_1678 = mbt_compat::arr_filter(sent, fn(s) { s.contains("\"unsubscribe\":true") }).length(); let __mbt_aa_1679 = 1; if !(__mbt_aa_1678 == __mbt_aa_1679) { panic("assert_eq failed at batch_topic_handoff_wbtest.mbt:93") } }
 }

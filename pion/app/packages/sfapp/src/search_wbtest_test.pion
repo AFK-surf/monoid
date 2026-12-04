@@ -6,7 +6,7 @@
 // source_commit: ea2f6be96149cfe5ddb109105dde9063c74d3e8e
 // api_map_sha256: 5353ca3b09bc2d76765310b5aa04e253d1d8a1c44dfc9e7dcc0cf6f2b2b5599c
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
-// abi-sha256: 6d34ca399f01d23a1a0d5d06d7eaeafc3b117be7f0d9dc6141d0019a94467bd8
+// abi-sha256: 4c5ba787bcce12611adef46772d51d6929c2105ac2fcfd53327e37deb1a323ff
 
 import "hostapi"
 import "mbt_compat"
@@ -51,11 +51,11 @@ test "Home's list starts at its first row, the search above it out of view under
   let t = tester("home")
   t.draw()
   match t.rect_of("搜索全部内容") {
-    Some((_, y, _, h)) => { let __mbt_aa_25967 = y + h <= bar_h + 8.0; if !(__mbt_aa_25967) { panic("assertion failed at search_wbtest.mbt:33: expected true") } }
+    Some((_, y, _, h)) => { let __mbt_aa_26018 = y + h <= bar_h + 8.0; if !(__mbt_aa_26018) { panic("assertion failed at search_wbtest.mbt:33: expected true") } }
     Option::None => ()
   }
   let (_, y) = mbt_compat::opt_unwrap(t.find("整理发布清单"))
-  { let __mbt_aa_25968 = y > bar_h; if !(__mbt_aa_25968) { panic("assertion failed at search_wbtest.mbt:37: expected true") } }
+  { let __mbt_aa_26019 = y > bar_h; if !(__mbt_aa_26019) { panic("assertion failed at search_wbtest.mbt:37: expected true") } }
   t.assert_idle()
 }
 
@@ -66,30 +66,30 @@ test "the field tapped: the search opens over Home, its field focused, the bars 
   t.draw()
   let (_, from) = mbt_compat::opt_unwrap(t.find("搜索全部内容"))
   t.tap_text("搜索全部内容")
-  { let __mbt_aa_25969 = sfpages::search_opened(); if !(__mbt_aa_25969) { panic("assertion failed at search_wbtest.mbt:48: expected true") } }
+  { let __mbt_aa_26020 = sfpages::search_opened(); if !(__mbt_aa_26020) { panic("assertion failed at search_wbtest.mbt:48: expected true") } }
   // the bottom bar goes out of its way at once
-  { let __mbt_aa_25970 = sfpages::search_bar_away(); if !(__mbt_aa_25970) { panic("assertion failed at search_wbtest.mbt:50: expected true") } }
+  { let __mbt_aa_26021 = sfpages::search_bar_away(); if !(__mbt_aa_26021) { panic("assertion failed at search_wbtest.mbt:50: expected true") } }
   t.run_for(ui::move_most_ms)
   let (active, _, _, _) = t.ime()
-  { let __mbt_aa_25971 = active; if !(__mbt_aa_25971) { panic("assertion failed at search_wbtest.mbt:53: expected true") } }
+  { let __mbt_aa_26022 = active; if !(__mbt_aa_26022) { panic("assertion failed at search_wbtest.mbt:53: expected true") } }
   // the keyboard's action key a search key
-  { let __mbt_aa_25972 = t.ime_action(); let __mbt_aa_25973 = hostapi::ime_action_search; if !(__mbt_aa_25972 == __mbt_aa_25973) { panic("assert_eq failed at search_wbtest.mbt:55") } }
+  { let __mbt_aa_26023 = t.ime_action(); let __mbt_aa_26024 = hostapi::ime_action_search; if !(__mbt_aa_26023 == __mbt_aa_26024) { panic("assert_eq failed at search_wbtest.mbt:55") } }
   // its field at the top now (8 under the page's top), 取消 beside it
   let (_, to) = mbt_compat::opt_unwrap(t.find("取消"))
-  { let __mbt_aa_25974 = to < from; if !(__mbt_aa_25974) { panic("assertion failed at search_wbtest.mbt:58: expected true") } }
+  { let __mbt_aa_26025 = to < from; if !(__mbt_aa_26025) { panic("assertion failed at search_wbtest.mbt:58: expected true") } }
   t.type_text("签名")
-  { let __mbt_aa_25975 = sfpages::finder_query(); let __mbt_aa_25976 = "签名"; if !(__mbt_aa_25975 == __mbt_aa_25976) { panic("assert_eq failed at search_wbtest.mbt:60") } }
-  { let __mbt_aa_25977 = t.find("对话") is Some(_); if !(__mbt_aa_25977) { panic("assertion failed at search_wbtest.mbt:61: expected true") } }
-  { let __mbt_aa_25978 = t.find("签名证书续期") is Some(_); if !(__mbt_aa_25978) { panic("assertion failed at search_wbtest.mbt:62: expected true") } }
-  { let __mbt_aa_25979 = t.find("消息") is Some(_); if !(__mbt_aa_25979) { panic("assertion failed at search_wbtest.mbt:63: expected true") } }
+  { let __mbt_aa_26026 = sfpages::finder_query(); let __mbt_aa_26027 = "签名"; if !(__mbt_aa_26026 == __mbt_aa_26027) { panic("assert_eq failed at search_wbtest.mbt:60") } }
+  { let __mbt_aa_26028 = t.find("对话") is Some(_); if !(__mbt_aa_26028) { panic("assertion failed at search_wbtest.mbt:61: expected true") } }
+  { let __mbt_aa_26029 = t.find("签名证书续期") is Some(_); if !(__mbt_aa_26029) { panic("assertion failed at search_wbtest.mbt:62: expected true") } }
+  { let __mbt_aa_26030 = t.find("消息") is Some(_); if !(__mbt_aa_26030) { panic("assertion failed at search_wbtest.mbt:63: expected true") } }
   t.tap_text("取消")
-  { let __mbt_aa_25980 = sfpages::search_leaving(); if !(__mbt_aa_25980) { panic("assertion failed at search_wbtest.mbt:65: expected true") } }
-  { let __mbt_aa_25981 = !sfpages::search_bar_away(); if !(__mbt_aa_25981) { panic("assertion failed at search_wbtest.mbt:66: expected true") } }
+  { let __mbt_aa_26031 = sfpages::search_leaving(); if !(__mbt_aa_26031) { panic("assertion failed at search_wbtest.mbt:65: expected true") } }
+  { let __mbt_aa_26032 = !sfpages::search_bar_away(); if !(__mbt_aa_26032) { panic("assertion failed at search_wbtest.mbt:66: expected true") } }
   t.run_for(ui::move_most_ms)
   t.draw()
-  { let __mbt_aa_25982 = !sfpages::search_opened(); if !(__mbt_aa_25982) { panic("assertion failed at search_wbtest.mbt:69: expected true") } }
-  { let __mbt_aa_25983 = t.find("取消") is Option::None; if !(__mbt_aa_25983) { panic("assertion failed at search_wbtest.mbt:70: expected true") } }
-  { let __mbt_aa_25984 = sfpages::finder_query(); let __mbt_aa_25985 = ""; if !(__mbt_aa_25984 == __mbt_aa_25985) { panic("assert_eq failed at search_wbtest.mbt:71") } }
+  { let __mbt_aa_26033 = !sfpages::search_opened(); if !(__mbt_aa_26033) { panic("assertion failed at search_wbtest.mbt:69: expected true") } }
+  { let __mbt_aa_26034 = t.find("取消") is Option::None; if !(__mbt_aa_26034) { panic("assertion failed at search_wbtest.mbt:70: expected true") } }
+  { let __mbt_aa_26035 = sfpages::finder_query(); let __mbt_aa_26036 = ""; if !(__mbt_aa_26035 == __mbt_aa_26036) { panic("assert_eq failed at search_wbtest.mbt:71") } }
   t.run_for(sf::strokes_ms(4))
   t.assert_idle()
 }
@@ -99,21 +99,21 @@ test "what the words find: chats, messages, then each kind, the words bold in th
   let t = search_tester()
   t.type_text("签名")
   // a chat by its title (as Home lists it), one by a line of it with its title under it
-  { let __mbt_aa_25986 = t.find("签名证书续期") is Some(_); if !(__mbt_aa_25986) { panic("assertion failed at search_wbtest.mbt:81: expected true") } }
-  { let __mbt_aa_25987 = t.find("正在核对第三项") is Some(_); if !(__mbt_aa_25987) { panic("assertion failed at search_wbtest.mbt:82: expected true") } }
+  { let __mbt_aa_26037 = t.find("签名证书续期") is Some(_); if !(__mbt_aa_26037) { panic("assertion failed at search_wbtest.mbt:81: expected true") } }
+  { let __mbt_aa_26038 = t.find("正在核对第三项") is Some(_); if !(__mbt_aa_26038) { panic("assertion failed at search_wbtest.mbt:82: expected true") } }
   // the messages: the line that has them, who said it and when
-  { let __mbt_aa_25988 = t.find("安装包的签名对上了") is Some(_); if !(__mbt_aa_25988) { panic("assertion failed at search_wbtest.mbt:84: expected true") } }
+  { let __mbt_aa_26039 = t.find("安装包的签名对上了") is Some(_); if !(__mbt_aa_26039) { panic("assertion failed at search_wbtest.mbt:84: expected true") } }
   // (who, a part of the line under it that leaves it before where it is is cut short; when)
-  { let __mbt_aa_25989 = t.find("Claude ·") is Some(_) && t.find("5 分钟前") is Some(_); if !(__mbt_aa_25989) { panic("assertion failed at search_wbtest.mbt:86: expected true") } }
-  { let __mbt_aa_25990 = t.find("查看更多") is Some(_); if !(__mbt_aa_25990) { panic("assertion failed at search_wbtest.mbt:87: expected true") } }
+  { let __mbt_aa_26040 = t.find("Claude ·") is Some(_) && t.find("5 分钟前") is Some(_); if !(__mbt_aa_26040) { panic("assertion failed at search_wbtest.mbt:86: expected true") } }
+  { let __mbt_aa_26041 = t.find("查看更多") is Some(_); if !(__mbt_aa_26041) { panic("assertion failed at search_wbtest.mbt:87: expected true") } }
   // a kind: its heading, what was found
-  { let __mbt_aa_25991 = t.find("文件") is Some(_); if !(__mbt_aa_25991) { panic("assertion failed at search_wbtest.mbt:89: expected true") } }
-  { let __mbt_aa_25992 = t.find("签名说明.md") is Some(_); if !(__mbt_aa_25992) { panic("assertion failed at search_wbtest.mbt:90: expected true") } }
-  { let __mbt_aa_25993 = t.find("签名检查页") is Some(_); if !(__mbt_aa_25993) { panic("assertion failed at search_wbtest.mbt:91: expected true") } }
+  { let __mbt_aa_26042 = t.find("文件") is Some(_); if !(__mbt_aa_26042) { panic("assertion failed at search_wbtest.mbt:89: expected true") } }
+  { let __mbt_aa_26043 = t.find("签名说明.md") is Some(_); if !(__mbt_aa_26043) { panic("assertion failed at search_wbtest.mbt:90: expected true") } }
+  { let __mbt_aa_26044 = t.find("签名检查页") is Some(_); if !(__mbt_aa_26044) { panic("assertion failed at search_wbtest.mbt:91: expected true") } }
   // the words found are a bold run of their own
   match t.rich_of("安装包的签名对上了") {
-    Some((rl, _, _)) => { let __mbt_aa_25994 = rl.run_at(4) >= 1; if !(__mbt_aa_25994) { panic("assertion failed at search_wbtest.mbt:94: expected true") } }
-    Option::None => { let __mbt_aa_25995 = "no line"; panic("abort: fail at search_wbtest.mbt:95: " + __mbt_aa_25995) }
+    Some((rl, _, _)) => { let __mbt_aa_26045 = rl.run_at(4) >= 1; if !(__mbt_aa_26045) { panic("assertion failed at search_wbtest.mbt:94: expected true") } }
+    Option::None => { let __mbt_aa_26046 = "no line"; panic("abort: fail at search_wbtest.mbt:95: " + __mbt_aa_26046) }
   }
   // their strokes drawn in, one after another, and done
   t.run_for(sf::strokes_ms(4))
@@ -125,26 +125,26 @@ test "查看更多 lists that kind alone, from the top; 全部结果 and back go
   let t = search_tester()
   t.type_text("签名")
   t.tap_text("查看更多")
-  { let __mbt_aa_25996 = sfpages::finder_kind(); let __mbt_aa_25997 = "message"; if !(__mbt_aa_25996 == __mbt_aa_25997) { panic("assert_eq failed at search_wbtest.mbt:107") } }
+  { let __mbt_aa_26047 = sfpages::finder_kind(); let __mbt_aa_26048 = "message"; if !(__mbt_aa_26047 == __mbt_aa_26048) { panic("assert_eq failed at search_wbtest.mbt:107") } }
   t.draw()
-  { let __mbt_aa_25998 = t.find("全部结果") is Some(_); if !(__mbt_aa_25998) { panic("assertion failed at search_wbtest.mbt:109: expected true") } }
-  { let __mbt_aa_25999 = t.find("我先把签名脚本跑一遍看看") is Some(_); if !(__mbt_aa_25999) { panic("assertion failed at search_wbtest.mbt:110: expected true") } }
-  { let __mbt_aa_26000 = t.find("签名说明.md") is Option::None; if !(__mbt_aa_26000) { panic("assertion failed at search_wbtest.mbt:111: expected true") } }
+  { let __mbt_aa_26049 = t.find("全部结果") is Some(_); if !(__mbt_aa_26049) { panic("assertion failed at search_wbtest.mbt:109: expected true") } }
+  { let __mbt_aa_26050 = t.find("我先把签名脚本跑一遍看看") is Some(_); if !(__mbt_aa_26050) { panic("assertion failed at search_wbtest.mbt:110: expected true") } }
+  { let __mbt_aa_26051 = t.find("签名说明.md") is Option::None; if !(__mbt_aa_26051) { panic("assertion failed at search_wbtest.mbt:111: expected true") } }
   t.tap_text("全部结果")
-  { let __mbt_aa_26001 = sfpages::finder_kind(); let __mbt_aa_26002 = ""; if !(__mbt_aa_26001 == __mbt_aa_26002) { panic("assert_eq failed at search_wbtest.mbt:113") } }
+  { let __mbt_aa_26052 = sfpages::finder_kind(); let __mbt_aa_26053 = ""; if !(__mbt_aa_26052 == __mbt_aa_26053) { panic("assert_eq failed at search_wbtest.mbt:113") } }
   t.draw()
-  { let __mbt_aa_26003 = t.find("签名说明.md") is Some(_); if !(__mbt_aa_26003) { panic("assertion failed at search_wbtest.mbt:115: expected true") } }
+  { let __mbt_aa_26054 = t.find("签名说明.md") is Some(_); if !(__mbt_aa_26054) { panic("assertion failed at search_wbtest.mbt:115: expected true") } }
   // back: one kind first, then the search away
   t.tap_text("查看更多")
-  { let __mbt_aa_26004 = t.takes_back(); if !(__mbt_aa_26004) { panic("assertion failed at search_wbtest.mbt:118: expected true") } }
+  { let __mbt_aa_26055 = t.takes_back(); if !(__mbt_aa_26055) { panic("assertion failed at search_wbtest.mbt:118: expected true") } }
   t.back()
-  { let __mbt_aa_26005 = sfpages::finder_kind(); let __mbt_aa_26006 = ""; if !(__mbt_aa_26005 == __mbt_aa_26006) { panic("assert_eq failed at search_wbtest.mbt:120") } }
-  { let __mbt_aa_26007 = sfpages::search_opened(); if !(__mbt_aa_26007) { panic("assertion failed at search_wbtest.mbt:121: expected true") } }
+  { let __mbt_aa_26056 = sfpages::finder_kind(); let __mbt_aa_26057 = ""; if !(__mbt_aa_26056 == __mbt_aa_26057) { panic("assert_eq failed at search_wbtest.mbt:120") } }
+  { let __mbt_aa_26058 = sfpages::search_opened(); if !(__mbt_aa_26058) { panic("assertion failed at search_wbtest.mbt:121: expected true") } }
   t.back()
-  { let __mbt_aa_26008 = sfpages::search_leaving(); if !(__mbt_aa_26008) { panic("assertion failed at search_wbtest.mbt:123: expected true") } }
+  { let __mbt_aa_26059 = sfpages::search_leaving(); if !(__mbt_aa_26059) { panic("assertion failed at search_wbtest.mbt:123: expected true") } }
   t.run_for(ui::move_most_ms)
   t.draw()
-  { let __mbt_aa_26009 = !sfpages::search_opened(); if !(__mbt_aa_26009) { panic("assertion failed at search_wbtest.mbt:126: expected true") } }
+  { let __mbt_aa_26060 = !sfpages::search_opened(); if !(__mbt_aa_26060) { panic("assertion failed at search_wbtest.mbt:126: expected true") } }
   t.run_for(sf::strokes_ms(4))
   t.assert_idle()
 }
@@ -154,10 +154,10 @@ test "a message found opens its chat at it, with the words to mark there" {
   let t = search_tester()
   t.type_text("签名")
   t.tap_text("安装包的签名对上了")
-  { let __mbt_aa_26010 = sfbase::app.nav.depth(); let __mbt_aa_26011 = 2; if !(__mbt_aa_26010 == __mbt_aa_26011) { panic("assert_eq failed at search_wbtest.mbt:136") } }
+  { let __mbt_aa_26061 = sfbase::app.nav.depth(); let __mbt_aa_26062 = 2; if !(__mbt_aa_26061 == __mbt_aa_26062) { panic("assert_eq failed at search_wbtest.mbt:136") } }
   match sfbase::app.nav.top() {
     .Chat(r) => {
-      { let __mbt_aa_26012 = r.session; let __mbt_aa_26013 = "s-c1"; if !(__mbt_aa_26012 == __mbt_aa_26013) { panic("assert_eq failed at search_wbtest.mbt:139") } }
+      { let __mbt_aa_26063 = r.session; let __mbt_aa_26064 = "s-c1"; if !(__mbt_aa_26063 == __mbt_aa_26064) { panic("assert_eq failed at search_wbtest.mbt:139") } }
       t.run_for(ui::move_most_ms)
       // gone to (seq 5): its words in view under the bar, nothing flashing (its words marked where it has them: a
       // chat opened from a found message, below)
@@ -165,13 +165,13 @@ test "a message found opens its chat at it, with the words to mark there" {
       match t.drawn_of(words) {
         Some((_, y)) => {
 
-          { let __mbt_aa_26015 = y > bar_foot_at(t.ctx().window_size().0) && y < 844.0; let __mbt_aa_26016 : String = "the message gone to at \{mbt_compat::double_to_string(y)}"; if !(__mbt_aa_26015) { panic("assertion failed at search_wbtest.mbt:145: " + __mbt_aa_26016) } }
-          { let __mbt_aa_26017 = lit_over(t, words); let __mbt_aa_26018 = 0.0; if !(__mbt_aa_26017 == __mbt_aa_26018) { panic("assert_eq failed at search_wbtest.mbt:146") } }
+          { let __mbt_aa_26066 = y > bar_foot_at(t.ctx().window_size().0) && y < 844.0; let __mbt_aa_26067 : String = "the message gone to at \{mbt_compat::double_to_string(y)}"; if !(__mbt_aa_26066) { panic("assertion failed at search_wbtest.mbt:145: " + __mbt_aa_26067) } }
+          { let __mbt_aa_26068 = lit_over(t, words); let __mbt_aa_26069 = 0.0; if !(__mbt_aa_26068 == __mbt_aa_26069) { panic("assert_eq failed at search_wbtest.mbt:146") } }
         }
-        _ => { { let __mbt_aa_26014 = "the message gone to is not drawn"; panic("abort: fail at search_wbtest.mbt:144: " + __mbt_aa_26014) } }
+        _ => { { let __mbt_aa_26065 = "the message gone to is not drawn"; panic("abort: fail at search_wbtest.mbt:144: " + __mbt_aa_26065) } }
       }
     }
-    _ => { let __mbt_aa_26019 = "not a chat"; panic("abort: fail at search_wbtest.mbt:148: " + __mbt_aa_26019) }
+    _ => { let __mbt_aa_26070 = "not a chat"; panic("abort: fail at search_wbtest.mbt:148: " + __mbt_aa_26070) }
   }
 }
 
@@ -181,7 +181,7 @@ test "a chat opened from the search, read a while, back: the search as it was le
   t.type_text("签名")
   let cancel_at = t.shown_of("取消")
   t.tap_text("签名证书续期")
-  { let __mbt_aa_26020 = sfbase::app.nav.depth(); let __mbt_aa_26021 = 2; if !(__mbt_aa_26020 == __mbt_aa_26021) { panic("assert_eq failed at search_wbtest.mbt:158") } }
+  { let __mbt_aa_26071 = sfbase::app.nav.depth(); let __mbt_aa_26072 = 2; if !(__mbt_aa_26071 == __mbt_aa_26072) { panic("assert_eq failed at search_wbtest.mbt:158") } }
   t.run_for(ui::move_most_ms)
   // (long enough in the chat that what Home moves by, not drawn meanwhile, is let go)
   for _ in 0..<200 {
@@ -190,13 +190,13 @@ test "a chat opened from the search, read a while, back: the search as it was le
   t.back()
   t.run_for(ui::move_most_ms)
   t.draw()
-  { let __mbt_aa_26022 = sfbase::app.nav.depth(); let __mbt_aa_26023 = 1; if !(__mbt_aa_26022 == __mbt_aa_26023) { panic("assert_eq failed at search_wbtest.mbt:167") } }
-  { let __mbt_aa_26024 = sfpages::search_opened(); if !(__mbt_aa_26024) { panic("assertion failed at search_wbtest.mbt:168: expected true") } }
-  { let __mbt_aa_26025 = sfpages::finder_query(); let __mbt_aa_26026 = "签名"; if !(__mbt_aa_26025 == __mbt_aa_26026) { panic("assert_eq failed at search_wbtest.mbt:169") } }
+  { let __mbt_aa_26073 = sfbase::app.nav.depth(); let __mbt_aa_26074 = 1; if !(__mbt_aa_26073 == __mbt_aa_26074) { panic("assert_eq failed at search_wbtest.mbt:167") } }
+  { let __mbt_aa_26075 = sfpages::search_opened(); if !(__mbt_aa_26075) { panic("assertion failed at search_wbtest.mbt:168: expected true") } }
+  { let __mbt_aa_26076 = sfpages::finder_query(); let __mbt_aa_26077 = "签名"; if !(__mbt_aa_26076 == __mbt_aa_26077) { panic("assert_eq failed at search_wbtest.mbt:169") } }
   // its field still up with 取消 beside it, not back in the list with the words left in it (the list under the page
   // then, the page taking its touches)
-  { let __mbt_aa_26027 = t.shown_of("取消"); let __mbt_aa_26028 = cancel_at; if !(__mbt_aa_26027 == __mbt_aa_26028) { panic("assert_eq failed at search_wbtest.mbt:172") } }
-  { let __mbt_aa_26029 = mbt_compat::arr_map(mbt_compat::arr_filter(t.words(), fn(w) { w.0 == "取消" }), fn(w) { w.5 }); let __mbt_aa_26030 = [1.0]; if !(__mbt_aa_26029 == __mbt_aa_26030) { panic("assert_eq failed at search_wbtest.mbt:173") } }
+  { let __mbt_aa_26078 = t.shown_of("取消"); let __mbt_aa_26079 = cancel_at; if !(__mbt_aa_26078 == __mbt_aa_26079) { panic("assert_eq failed at search_wbtest.mbt:172") } }
+  { let __mbt_aa_26080 = mbt_compat::arr_map(mbt_compat::arr_filter(t.words(), fn(w) { w.0 == "取消" }), fn(w) { w.5 }); let __mbt_aa_26081 = [1.0]; if !(__mbt_aa_26080 == __mbt_aa_26081) { panic("assert_eq failed at search_wbtest.mbt:173") } }
 }
 
 ///|
@@ -206,31 +206,31 @@ test "what else was found opens where it is: a file its reader, a service its ch
   t.tap_text("签名说明.md")
   match sfbase::app.nav.top() {
     .DriveRead(at) => {
-      { let __mbt_aa_26031 = at.station; let __mbt_aa_26032 = "ws1/st1"; if !(__mbt_aa_26031 == __mbt_aa_26032) { panic("assert_eq failed at search_wbtest.mbt:183") } }
-      { let __mbt_aa_26033 = at.root; if !(__mbt_aa_26033 == Some("/Users/lin/docs")) { panic("assert_eq failed at search_wbtest.mbt:184") } }
-      { let __mbt_aa_26034 = at.path; let __mbt_aa_26035 = "签名说明.md"; if !(__mbt_aa_26034 == __mbt_aa_26035) { panic("assert_eq failed at search_wbtest.mbt:185") } }
+      { let __mbt_aa_26082 = at.station; let __mbt_aa_26083 = "ws1/st1"; if !(__mbt_aa_26082 == __mbt_aa_26083) { panic("assert_eq failed at search_wbtest.mbt:183") } }
+      { let __mbt_aa_26084 = at.root; if !(__mbt_aa_26084 == Some("/Users/lin/docs")) { panic("assert_eq failed at search_wbtest.mbt:184") } }
+      { let __mbt_aa_26085 = at.path; let __mbt_aa_26086 = "签名说明.md"; if !(__mbt_aa_26085 == __mbt_aa_26086) { panic("assert_eq failed at search_wbtest.mbt:185") } }
     }
-    _ => { let __mbt_aa_26036 = "not the reader"; panic("abort: fail at search_wbtest.mbt:187: " + __mbt_aa_26036) }
+    _ => { let __mbt_aa_26087 = "not the reader"; panic("abort: fail at search_wbtest.mbt:187: " + __mbt_aa_26087) }
   }
   sfbase::app.nav.pop() |> ignore
   t.run_for(ui::move_most_ms)
   t.tap_text("签名检查页")
-  { let __mbt_aa_26037 = sfbase::app.nav.depth(); let __mbt_aa_26038 = 3; if !(__mbt_aa_26037 == __mbt_aa_26038) { panic("assert_eq failed at search_wbtest.mbt:192") } }
-  { let __mbt_aa_26039 = sfbase::app.nav.top() == sfbase::Page::Service("ws1/st1", "job-1"); if !(__mbt_aa_26039) { panic("assertion failed at search_wbtest.mbt:193: expected true") } }
+  { let __mbt_aa_26088 = sfbase::app.nav.depth(); let __mbt_aa_26089 = 3; if !(__mbt_aa_26088 == __mbt_aa_26089) { panic("assert_eq failed at search_wbtest.mbt:192") } }
+  { let __mbt_aa_26090 = sfbase::app.nav.top() == sfbase::Page::Service("ws1/st1", "job-1"); if !(__mbt_aa_26090) { panic("assertion failed at search_wbtest.mbt:193: expected true") } }
 }
 
 ///|
 test "nothing found; still being looked for, what could not be, what the core says" {
   let t = search_tester()
   t.type_text("没有")
-  { let __mbt_aa_26040 = t.find("未找到结果") is Some(_); if !(__mbt_aa_26040) { panic("assertion failed at search_wbtest.mbt:200: expected true") } }
+  { let __mbt_aa_26091 = t.find("未找到结果") is Some(_); if !(__mbt_aa_26091) { panic("assertion failed at search_wbtest.mbt:200: expected true") } }
   for _ in 0..<2 {
     t.backspace()
   }
   t.type_text("等等")
-  { let __mbt_aa_26041 = t.find("未找到结果") is Option::None; if !(__mbt_aa_26041) { panic("assertion failed at search_wbtest.mbt:205: expected true") } }
-  { let __mbt_aa_26042 = t.find("Maple 无法搜索：它的版本太旧") is Some(_); if !(__mbt_aa_26042) { panic("assertion failed at search_wbtest.mbt:206: expected true") } }
-  { let __mbt_aa_26043 = t.find("还有 1 台 station 离线，没有搜它上面的内容") is Some(_); if !(__mbt_aa_26043) { panic("assertion failed at search_wbtest.mbt:207: expected true") } }
+  { let __mbt_aa_26092 = t.find("未找到结果") is Option::None; if !(__mbt_aa_26092) { panic("assertion failed at search_wbtest.mbt:205: expected true") } }
+  { let __mbt_aa_26093 = t.find("Maple 无法搜索：它的版本太旧") is Some(_); if !(__mbt_aa_26093) { panic("assertion failed at search_wbtest.mbt:206: expected true") } }
+  { let __mbt_aa_26094 = t.find("还有 1 台 station 离线，没有搜它上面的内容") is Some(_); if !(__mbt_aa_26094) { panic("assertion failed at search_wbtest.mbt:207: expected true") } }
 }
 
 ///|
@@ -252,25 +252,25 @@ test "what was found opens where the core says (SearchItem.open): a file read, a
     open: Some(sfbase::FoundOpen::{ to: "files", station: "s", chat: Option::None, job: Option::None, root: Some("/a/b"), path: "c.txt", how: "read" }),
   }
   sfbase::open_found(base)
-  { let __mbt_aa_26044 = sfbase::app.nav.top() == sfbase::Page::DriveRead(sfbase::DriveAt::{ station: "s", root: Some("/a/b"), path: "c.txt" }); if !(__mbt_aa_26044) { panic("assertion failed at search_wbtest.mbt:229: expected true") } }
-  sfbase::open_found({ let __mbt_su_b_26045 : sfbase::FoundItem = base; sfbase::FoundItem::{ kind: __mbt_su_b_26045.kind, key: __mbt_su_b_26045.key, station: __mbt_su_b_26045.station, station_name: __mbt_su_b_26045.station_name, station_emoji: __mbt_su_b_26045.station_emoji, station_icon: __mbt_su_b_26045.station_icon, title: __mbt_su_b_26045.title, text: __mbt_su_b_26045.text, marks: __mbt_su_b_26045.marks, chat_title: __mbt_su_b_26045.chat_title, dir: __mbt_su_b_26045.dir, ago: __mbt_su_b_26045.ago, open: Some(sfbase::FoundOpen::{ to: "files", station: "s", chat: Option::None, job: Option::None, root: Some("/a"), path: "b", how: "" }) } })
-  { let __mbt_aa_26046 = sfbase::app.nav.top() == sfbase::Page::Drive(sfbase::DriveAt::{ station: "s", root: Some("/a"), path: "b" }); if !(__mbt_aa_26046) { panic("assertion failed at search_wbtest.mbt:231: expected true") } }
-  sfbase::open_found({ let __mbt_su_b_26047 : sfbase::FoundItem = base; sfbase::FoundItem::{ kind: __mbt_su_b_26047.kind, key: __mbt_su_b_26047.key, station: __mbt_su_b_26047.station, station_name: __mbt_su_b_26047.station_name, station_emoji: __mbt_su_b_26047.station_emoji, station_icon: __mbt_su_b_26047.station_icon, title: __mbt_su_b_26047.title, text: __mbt_su_b_26047.text, marks: __mbt_su_b_26047.marks, chat_title: __mbt_su_b_26047.chat_title, dir: __mbt_su_b_26047.dir, ago: __mbt_su_b_26047.ago, open: Some(sfbase::FoundOpen::{ to: "service", station: "s", chat: Some("k"), job: Some("j"), root: Option::None, path: "", how: "" }) } })
-  { let __mbt_aa_26048 = sfbase::app.nav.top() == sfbase::Page::Service("s", "j"); if !(__mbt_aa_26048) { panic("assertion failed at search_wbtest.mbt:233: expected true") } }
-  sfbase::open_found({ let __mbt_su_b_26049 : sfbase::FoundItem = base; sfbase::FoundItem::{ kind: __mbt_su_b_26049.kind, key: __mbt_su_b_26049.key, station: __mbt_su_b_26049.station, station_name: __mbt_su_b_26049.station_name, station_emoji: __mbt_su_b_26049.station_emoji, station_icon: __mbt_su_b_26049.station_icon, title: __mbt_su_b_26049.title, text: __mbt_su_b_26049.text, marks: __mbt_su_b_26049.marks, chat_title: __mbt_su_b_26049.chat_title, dir: __mbt_su_b_26049.dir, ago: __mbt_su_b_26049.ago, open: Some(sfbase::FoundOpen::{ to: "station", station: "s", chat: Option::None, job: Option::None, root: Option::None, path: "", how: "" }) } })
-  { let __mbt_aa_26050 = sfbase::app.nav.top() == sfbase::Page::Setting(settings::Route::Station("s")); if !(__mbt_aa_26050) { panic("assertion failed at search_wbtest.mbt:235: expected true") } }
+  { let __mbt_aa_26095 = sfbase::app.nav.top() == sfbase::Page::DriveRead(sfbase::DriveAt::{ station: "s", root: Some("/a/b"), path: "c.txt" }); if !(__mbt_aa_26095) { panic("assertion failed at search_wbtest.mbt:229: expected true") } }
+  sfbase::open_found({ let __mbt_su_b_26096 : sfbase::FoundItem = base; sfbase::FoundItem::{ kind: __mbt_su_b_26096.kind, key: __mbt_su_b_26096.key, station: __mbt_su_b_26096.station, station_name: __mbt_su_b_26096.station_name, station_emoji: __mbt_su_b_26096.station_emoji, station_icon: __mbt_su_b_26096.station_icon, title: __mbt_su_b_26096.title, text: __mbt_su_b_26096.text, marks: __mbt_su_b_26096.marks, chat_title: __mbt_su_b_26096.chat_title, dir: __mbt_su_b_26096.dir, ago: __mbt_su_b_26096.ago, open: Some(sfbase::FoundOpen::{ to: "files", station: "s", chat: Option::None, job: Option::None, root: Some("/a"), path: "b", how: "" }) } })
+  { let __mbt_aa_26097 = sfbase::app.nav.top() == sfbase::Page::Drive(sfbase::DriveAt::{ station: "s", root: Some("/a"), path: "b" }); if !(__mbt_aa_26097) { panic("assertion failed at search_wbtest.mbt:231: expected true") } }
+  sfbase::open_found({ let __mbt_su_b_26098 : sfbase::FoundItem = base; sfbase::FoundItem::{ kind: __mbt_su_b_26098.kind, key: __mbt_su_b_26098.key, station: __mbt_su_b_26098.station, station_name: __mbt_su_b_26098.station_name, station_emoji: __mbt_su_b_26098.station_emoji, station_icon: __mbt_su_b_26098.station_icon, title: __mbt_su_b_26098.title, text: __mbt_su_b_26098.text, marks: __mbt_su_b_26098.marks, chat_title: __mbt_su_b_26098.chat_title, dir: __mbt_su_b_26098.dir, ago: __mbt_su_b_26098.ago, open: Some(sfbase::FoundOpen::{ to: "service", station: "s", chat: Some("k"), job: Some("j"), root: Option::None, path: "", how: "" }) } })
+  { let __mbt_aa_26099 = sfbase::app.nav.top() == sfbase::Page::Service("s", "j"); if !(__mbt_aa_26099) { panic("assertion failed at search_wbtest.mbt:233: expected true") } }
+  sfbase::open_found({ let __mbt_su_b_26100 : sfbase::FoundItem = base; sfbase::FoundItem::{ kind: __mbt_su_b_26100.kind, key: __mbt_su_b_26100.key, station: __mbt_su_b_26100.station, station_name: __mbt_su_b_26100.station_name, station_emoji: __mbt_su_b_26100.station_emoji, station_icon: __mbt_su_b_26100.station_icon, title: __mbt_su_b_26100.title, text: __mbt_su_b_26100.text, marks: __mbt_su_b_26100.marks, chat_title: __mbt_su_b_26100.chat_title, dir: __mbt_su_b_26100.dir, ago: __mbt_su_b_26100.ago, open: Some(sfbase::FoundOpen::{ to: "station", station: "s", chat: Option::None, job: Option::None, root: Option::None, path: "", how: "" }) } })
+  { let __mbt_aa_26101 = sfbase::app.nav.top() == sfbase::Page::Setting(settings::Route::Station("s")); if !(__mbt_aa_26101) { panic("assertion failed at search_wbtest.mbt:235: expected true") } }
   // opening nowhere: where it was
   sfbase::open_found(sfbase::FoundItem::{ ..base, open: Option::None })
-  { let __mbt_aa_26051 = sfbase::app.nav.top() == sfbase::Page::Setting(settings::Route::Station("s")); if !(__mbt_aa_26051) { panic("assertion failed at search_wbtest.mbt:238: expected true") } }
+  { let __mbt_aa_26102 = sfbase::app.nav.top() == sfbase::Page::Setting(settings::Route::Station("s")); if !(__mbt_aa_26102) { panic("assertion failed at search_wbtest.mbt:238: expected true") } }
 }
 
 ///|
 test "a stroke is drawn in over 520 ms, the next 180 ms after" {
-  { let __mbt_aa_26052 = sf::stroke_part(0.0, 0); let __mbt_aa_26053 = 0.0; if !(__mbt_aa_26052 == __mbt_aa_26053) { panic("assert_eq failed at search_wbtest.mbt:243") } }
-  { let __mbt_aa_26054 = sf::stroke_part(sf::stroke_ms, 0); let __mbt_aa_26055 = 1.0; if !(__mbt_aa_26054 == __mbt_aa_26055) { panic("assert_eq failed at search_wbtest.mbt:244") } }
-  { let __mbt_aa_26056 = sf::stroke_part(sf::stroke_gap_ms, 1); let __mbt_aa_26057 = 0.0; if !(__mbt_aa_26056 == __mbt_aa_26057) { panic("assert_eq failed at search_wbtest.mbt:245") } }
-  { let __mbt_aa_26058 = sf::stroke_part(sf::stroke_gap_ms + sf::stroke_ms / 2.0, 1); let __mbt_aa_26059 = ui::InOut.at(0.5); if !(__mbt_aa_26058 == __mbt_aa_26059) { panic("assert_eq failed at search_wbtest.mbt:246") } }
-  { let __mbt_aa_26060 = sf::strokes_ms(2); let __mbt_aa_26061 = 520.0 + 360.0; if !(__mbt_aa_26060 == __mbt_aa_26061) { panic("assert_eq failed at search_wbtest.mbt:247") } }
+  { let __mbt_aa_26103 = sf::stroke_part(0.0, 0); let __mbt_aa_26104 = 0.0; if !(__mbt_aa_26103 == __mbt_aa_26104) { panic("assert_eq failed at search_wbtest.mbt:243") } }
+  { let __mbt_aa_26105 = sf::stroke_part(sf::stroke_ms, 0); let __mbt_aa_26106 = 1.0; if !(__mbt_aa_26105 == __mbt_aa_26106) { panic("assert_eq failed at search_wbtest.mbt:244") } }
+  { let __mbt_aa_26107 = sf::stroke_part(sf::stroke_gap_ms, 1); let __mbt_aa_26108 = 0.0; if !(__mbt_aa_26107 == __mbt_aa_26108) { panic("assert_eq failed at search_wbtest.mbt:245") } }
+  { let __mbt_aa_26109 = sf::stroke_part(sf::stroke_gap_ms + sf::stroke_ms / 2.0, 1); let __mbt_aa_26110 = ui::InOut.at(0.5); if !(__mbt_aa_26109 == __mbt_aa_26110) { panic("assert_eq failed at search_wbtest.mbt:246") } }
+  { let __mbt_aa_26111 = sf::strokes_ms(2); let __mbt_aa_26112 = 520.0 + 360.0; if !(__mbt_aa_26111 == __mbt_aa_26112) { panic("assert_eq failed at search_wbtest.mbt:247") } }
 }
 
 ///|
@@ -280,18 +280,18 @@ test "a chat opened from a found message: the words bold in it, stroked under, n
   t.tap_text("帮我把聊天页的列表做成")
   t.run_for(ui::move_most_ms)
   // (nothing flashing: what either page draws under a message gone to)
-  { let __mbt_aa_26062 = gone_lit(t, "帮我把聊天页的列表做成虚拟列表"); if __mbt_aa_26062 { panic("assertion failed at search_wbtest.mbt:257: expected false") } }
+  { let __mbt_aa_26113 = gone_lit(t, "帮我把聊天页的列表做成虚拟列表"); if __mbt_aa_26113 { panic("assertion failed at search_wbtest.mbt:257: expected false") } }
   // bold where they are in the bubble
   match t.rich_of("帮我把聊天页的列表做成虚拟列表") {
     Some((rl, _, _)) => {
       let k = rl.run_at(13)
-      { let __mbt_aa_26063 = k >= 0; if !(__mbt_aa_26063) { panic("assertion failed at search_wbtest.mbt:262: expected true") } }
+      { let __mbt_aa_26114 = k >= 0; if !(__mbt_aa_26114) { panic("assertion failed at search_wbtest.mbt:262: expected true") } }
     }
-    Option::None => { let __mbt_aa_26064 = "no bubble"; panic("abort: fail at search_wbtest.mbt:264: " + __mbt_aa_26064) }
+    Option::None => { let __mbt_aa_26115 = "no bubble"; panic("abort: fail at search_wbtest.mbt:264: " + __mbt_aa_26115) }
   }
   // stroked under once drawn in (the old page's drawing in from the left is its own), for as long as the chat shows
   t.run_for(sfpages::found_draw_ms)
-  { let __mbt_aa_26065 = search_stroke_under(t, "虚拟列表", sf::theme().p.accent, sf::message_stroke.width); if !(__mbt_aa_26065) { panic("assertion failed at search_wbtest.mbt:268: expected true") } }
+  { let __mbt_aa_26116 = search_stroke_under(t, "虚拟列表", sf::theme().p.accent, sf::message_stroke.width); if !(__mbt_aa_26116) { panic("assertion failed at search_wbtest.mbt:268: expected true") } }
   t.assert_idle()
 }
 
@@ -304,20 +304,20 @@ test "a match low in a long message is brought into view" {
   let line = mbt_compat::arr_iter(t.text_runs()).find_first(fn(r) { r.text.contains("有问题随时说") })
   match line {
     Some(r) => {
-      { let __mbt_aa_26066 = r.top > 200.0 && r.bottom < 650.0; let __mbt_aa_26067 : String = "the match was not brought near the middle: \{mbt_compat::mbt_debug_render(((r).__mbt_debug_repr()))}"; if !(__mbt_aa_26066) { panic("assertion failed at search_wbtest.mbt:281: " + __mbt_aa_26067) } }
-      { let __mbt_aa_26068 = search_stroke_under(t, "有问题随时说", sf::theme().p.accent, sf::message_stroke.width); if !(__mbt_aa_26068) { panic("assertion failed at search_wbtest.mbt:282: expected true") } }
+      { let __mbt_aa_26117 = r.top > 200.0 && r.bottom < 650.0; let __mbt_aa_26118 : String = "the match was not brought near the middle: \{mbt_compat::mbt_debug_render(((r).__mbt_debug_repr()))}"; if !(__mbt_aa_26117) { panic("assertion failed at search_wbtest.mbt:281: " + __mbt_aa_26118) } }
+      { let __mbt_aa_26119 = search_stroke_under(t, "有问题随时说", sf::theme().p.accent, sf::message_stroke.width); if !(__mbt_aa_26119) { panic("assertion failed at search_wbtest.mbt:282: expected true") } }
     }
-    None => { let __mbt_aa_26069 = "the match low in the message is not visible"; panic("abort: fail at search_wbtest.mbt:284: " + __mbt_aa_26069) }
+    None => { let __mbt_aa_26120 = "the match low in the message is not visible"; panic("abort: fail at search_wbtest.mbt:284: " + __mbt_aa_26120) }
   }
 }
 
 ///|
 test "a search's words: where they are, case aside; runs cut and bold there" {
-  { let __mbt_aa_26070 = sf::find_words("Abc abc ABC", ["abc"]); let __mbt_aa_26071 = [(0, 3), (4, 7), (8, 11)]; if !(__mbt_aa_26070 == __mbt_aa_26071) { panic("assert_eq failed at search_wbtest.mbt:290") } }
-  { let __mbt_aa_26072 = sf::find_words("做成虚拟列表了", ["虚拟", "列表"]); let __mbt_aa_26073 = [(2, 4), (4, 6)]; if !(__mbt_aa_26072 == __mbt_aa_26073) { panic("assert_eq failed at search_wbtest.mbt:291") } }
+  { let __mbt_aa_26121 = sf::find_words("Abc abc ABC", ["abc"]); let __mbt_aa_26122 = [(0, 3), (4, 7), (8, 11)]; if !(__mbt_aa_26121 == __mbt_aa_26122) { panic("assert_eq failed at search_wbtest.mbt:290") } }
+  { let __mbt_aa_26123 = sf::find_words("做成虚拟列表了", ["虚拟", "列表"]); let __mbt_aa_26124 = [(2, 4), (4, 6)]; if !(__mbt_aa_26123 == __mbt_aa_26124) { panic("assert_eq failed at search_wbtest.mbt:291") } }
   let runs = sf::found_weight([text::plain("ab"), text::plain("cde")], ["bcd"])
-  { let __mbt_aa_26074 = mbt_compat::arr_map(runs, fn(r) { r.text }); let __mbt_aa_26075 = ["a", "b", "cd", "e"]; if !(__mbt_aa_26074 == __mbt_aa_26075) { panic("assert_eq failed at search_wbtest.mbt:293") } }
-  { let __mbt_aa_26076 = mbt_compat::arr_map(runs, fn(r) { r.weight }); let __mbt_aa_26077 = [0, 600, 600, 0]; if !(__mbt_aa_26076 == __mbt_aa_26077) { panic("assert_eq failed at search_wbtest.mbt:294") } }
+  { let __mbt_aa_26125 = mbt_compat::arr_map(runs, fn(r) { r.text }); let __mbt_aa_26126 = ["a", "b", "cd", "e"]; if !(__mbt_aa_26125 == __mbt_aa_26126) { panic("assert_eq failed at search_wbtest.mbt:293") } }
+  { let __mbt_aa_26127 = mbt_compat::arr_map(runs, fn(r) { r.weight }); let __mbt_aa_26128 = [0, 600, 600, 0]; if !(__mbt_aa_26127 == __mbt_aa_26128) { panic("assert_eq failed at search_wbtest.mbt:294") } }
 }
 
 ///|
@@ -332,33 +332,33 @@ fn search_mode(mode : String) -> ui::Tester {
 test "as the Android app's SearchResultsTest: each kind, 查看更多 only where there is more, the station and time beside each" {
   let t = search_mode("search-results")
   t.draw()
-  { let __mbt_aa_26078 = t.find("服务和任务") is Some(_); if !(__mbt_aa_26078) { panic("assertion failed at search_wbtest.mbt:309: expected true") } }
-  { let __mbt_aa_26079 = t.find("成员") is Some(_); if !(__mbt_aa_26079) { panic("assertion failed at search_wbtest.mbt:310: expected true") } }
-  { let __mbt_aa_26080 = t.find("Safari 17 上点了登录没有任何反应") is Some(_); if !(__mbt_aa_26080) { panic("assertion failed at search_wbtest.mbt:311: expected true") } }
+  { let __mbt_aa_26129 = t.find("服务和任务") is Some(_); if !(__mbt_aa_26129) { panic("assertion failed at search_wbtest.mbt:309: expected true") } }
+  { let __mbt_aa_26130 = t.find("成员") is Some(_); if !(__mbt_aa_26130) { panic("assertion failed at search_wbtest.mbt:310: expected true") } }
+  { let __mbt_aa_26131 = t.find("Safari 17 上点了登录没有任何反应") is Some(_); if !(__mbt_aa_26131) { panic("assertion failed at search_wbtest.mbt:311: expected true") } }
   // two stations: each found thing says which it is on, with when
   // (which, a part of the line under it that leaves it before what was found is cut short; when)
-  { let __mbt_aa_26081 = t.find("willow ·") is Some(_) && t.find("10 分钟前") is Some(_); if !(__mbt_aa_26081) { panic("assertion failed at search_wbtest.mbt:314: expected true") } }
-  { let __mbt_aa_26082 = t.find("mac ·") is Some(_) && t.find("80 分钟前") is Some(_); if !(__mbt_aa_26082) { panic("assertion failed at search_wbtest.mbt:315: expected true") } }
+  { let __mbt_aa_26132 = t.find("willow ·") is Some(_) && t.find("10 分钟前") is Some(_); if !(__mbt_aa_26132) { panic("assertion failed at search_wbtest.mbt:314: expected true") } }
+  { let __mbt_aa_26133 = t.find("mac ·") is Some(_) && t.find("80 分钟前") is Some(_); if !(__mbt_aa_26133) { panic("assertion failed at search_wbtest.mbt:315: expected true") } }
   // a member: no station
-  { let __mbt_aa_26083 = t.find("登录组 · 王五") is Some(_); if !(__mbt_aa_26083) { panic("assertion failed at search_wbtest.mbt:317: expected true") } }
-  { let __mbt_aa_26084 = t.find("mini 离线，其上的内容未搜索") is Some(_); if !(__mbt_aa_26084) { panic("assertion failed at search_wbtest.mbt:318: expected true") } }
+  { let __mbt_aa_26134 = t.find("登录组 · 王五") is Some(_); if !(__mbt_aa_26134) { panic("assertion failed at search_wbtest.mbt:317: expected true") } }
+  { let __mbt_aa_26135 = t.find("mini 离线，其上的内容未搜索") is Some(_); if !(__mbt_aa_26135) { panic("assertion failed at search_wbtest.mbt:318: expected true") } }
   t.tap_text("查看更多")
   t.draw()
-  { let __mbt_aa_26085 = sfpages::finder_kind(); let __mbt_aa_26086 = "job"; if !(__mbt_aa_26085 == __mbt_aa_26086) { panic("assert_eq failed at search_wbtest.mbt:321") } }
-  { let __mbt_aa_26087 = t.find("全部结果") is Some(_); if !(__mbt_aa_26087) { panic("assertion failed at search_wbtest.mbt:322: expected true") } }
-  { let __mbt_aa_26088 = t.find("node mock/登录.js :4000") is Some(_); if !(__mbt_aa_26088) { panic("assertion failed at search_wbtest.mbt:323: expected true") } }
-  { let __mbt_aa_26089 = t.find("成员") is Option::None; if !(__mbt_aa_26089) { panic("assertion failed at search_wbtest.mbt:324: expected true") } }
-  { let __mbt_aa_26090 = t.find("查看更多") is Option::None; if !(__mbt_aa_26090) { panic("assertion failed at search_wbtest.mbt:325: expected true") } }
+  { let __mbt_aa_26136 = sfpages::finder_kind(); let __mbt_aa_26137 = "job"; if !(__mbt_aa_26136 == __mbt_aa_26137) { panic("assert_eq failed at search_wbtest.mbt:321") } }
+  { let __mbt_aa_26138 = t.find("全部结果") is Some(_); if !(__mbt_aa_26138) { panic("assertion failed at search_wbtest.mbt:322: expected true") } }
+  { let __mbt_aa_26139 = t.find("node mock/登录.js :4000") is Some(_); if !(__mbt_aa_26139) { panic("assertion failed at search_wbtest.mbt:323: expected true") } }
+  { let __mbt_aa_26140 = t.find("成员") is Option::None; if !(__mbt_aa_26140) { panic("assertion failed at search_wbtest.mbt:324: expected true") } }
+  { let __mbt_aa_26141 = t.find("查看更多") is Option::None; if !(__mbt_aa_26141) { panic("assertion failed at search_wbtest.mbt:325: expected true") } }
   t.tap_text("全部结果")
   t.draw()
-  { let __mbt_aa_26091 = t.find("成员") is Some(_); if !(__mbt_aa_26091) { panic("assertion failed at search_wbtest.mbt:328: expected true") } }
+  { let __mbt_aa_26142 = t.find("成员") is Some(_); if !(__mbt_aa_26142) { panic("assertion failed at search_wbtest.mbt:328: expected true") } }
   // a service: its chat, and its page over it
   t.tap_text("登录页预览")
-  { let __mbt_aa_26092 = sfbase::app.nav.top() == sfbase::Page::Service("ws1/st1", "j-1"); if !(__mbt_aa_26092) { panic("assertion failed at search_wbtest.mbt:331: expected true") } }
+  { let __mbt_aa_26143 = sfbase::app.nav.top() == sfbase::Page::Service("ws1/st1", "j-1"); if !(__mbt_aa_26143) { panic("assertion failed at search_wbtest.mbt:331: expected true") } }
   let pages = sfbase::app.nav.pages()
   match pages[pages.length() - 2] {
-    .Chat(r) => { let __mbt_aa_26093 = r.session; let __mbt_aa_26094 = "chat:c-2"; if !(__mbt_aa_26093 == __mbt_aa_26094) { panic("assert_eq failed at search_wbtest.mbt:334") } }
-    _ => { let __mbt_aa_26095 = "no chat under the service"; panic("abort: fail at search_wbtest.mbt:335: " + __mbt_aa_26095) }
+    .Chat(r) => { let __mbt_aa_26144 = r.session; let __mbt_aa_26145 = "chat:c-2"; if !(__mbt_aa_26144 == __mbt_aa_26145) { panic("assert_eq failed at search_wbtest.mbt:334") } }
+    _ => { let __mbt_aa_26146 = "no chat under the service"; panic("abort: fail at search_wbtest.mbt:335: " + __mbt_aa_26146) }
   }
 }
 
@@ -385,12 +385,12 @@ test "a chat the search found, pressed: rippled (Search.kt: ChatRowBody's clicka
   t.type_text("签名")
   // (the search's row, drawn over Home's, faded away under it)
   let (x, y) = mbt_compat::opt_unwrap(t.find_last("签名证书续期"))
-  { let __mbt_aa_26096 = ripples_at(t, x, y); let __mbt_aa_26097 = 0; if !(__mbt_aa_26096 == __mbt_aa_26097) { panic("assert_eq failed at search_wbtest.mbt:362") } }
+  { let __mbt_aa_26147 = ripples_at(t, x, y); let __mbt_aa_26148 = 0; if !(__mbt_aa_26147 == __mbt_aa_26148) { panic("assert_eq failed at search_wbtest.mbt:362") } }
   t.press_at(x, y)
   t.run_for(ui::tap_indication_ms + 100.0)
-  { let __mbt_aa_26098 = ripples_at(t, x, y) > 0; if !(__mbt_aa_26098) { panic("assertion failed at search_wbtest.mbt:365: expected true") } }
+  { let __mbt_aa_26149 = ripples_at(t, x, y) > 0; if !(__mbt_aa_26149) { panic("assertion failed at search_wbtest.mbt:365: expected true") } }
   t.release(x, y)
-  { let __mbt_aa_26099 = sfbase::app.nav.depth(); let __mbt_aa_26100 = 2; if !(__mbt_aa_26099 == __mbt_aa_26100) { panic("assert_eq failed at search_wbtest.mbt:367") } }
+  { let __mbt_aa_26150 = sfbase::app.nav.depth(); let __mbt_aa_26151 = 2; if !(__mbt_aa_26150 == __mbt_aa_26151) { panic("assert_eq failed at search_wbtest.mbt:367") } }
 }
 
 ///|
@@ -401,7 +401,7 @@ test "with a mouse too, the sidebar's list starts past its search; scrolled up i
   // out of view at first: under the band over the list, the first row at its foot
   let (_, first) = mbt_compat::opt_unwrap(t.find("整理发布清单"))
   match t.rect_of("搜索全部内容") {
-    Some((_, y, _, h)) => { let __mbt_aa_26101 = y + h <= first; let __mbt_aa_26102 : String = "the field over the first row"; if !(__mbt_aa_26101) { panic("assertion failed at search_wbtest.mbt:378: " + __mbt_aa_26102) } }
+    Some((_, y, _, h)) => { let __mbt_aa_26152 = y + h <= first; let __mbt_aa_26153 : String = "the field over the first row"; if !(__mbt_aa_26152) { panic("assertion failed at search_wbtest.mbt:378: " + __mbt_aa_26153) } }
     Option::None => ()
   }
   // the wheel up past the first row: there
@@ -409,17 +409,17 @@ test "with a mouse too, the sidebar's list starts past its search; scrolled up i
   t.draw()
   let (_, field) = mbt_compat::opt_unwrap(t.find("搜索全部内容"))
   let (_, first_now) = mbt_compat::opt_unwrap(t.find("整理发布清单"))
-  { let __mbt_aa_26103 = field < first_now; if !(__mbt_aa_26103) { panic("assertion failed at search_wbtest.mbt:386: expected true") } }
+  { let __mbt_aa_26154 = field < first_now; if !(__mbt_aa_26154) { panic("assertion failed at search_wbtest.mbt:386: expected true") } }
   t.tap_text("搜索全部内容")
-  { let __mbt_aa_26104 = sfpages::search_opened(); if !(__mbt_aa_26104) { panic("assertion failed at search_wbtest.mbt:388: expected true") } }
+  { let __mbt_aa_26155 = sfpages::search_opened(); if !(__mbt_aa_26155) { panic("assertion failed at search_wbtest.mbt:388: expected true") } }
   t.run_for(ui::move_most_ms)
   t.type_text("签名")
-  { let __mbt_aa_26105 = t.find("签名证书续期") is Some(_); if !(__mbt_aa_26105) { panic("assertion failed at search_wbtest.mbt:391: expected true") } }
+  { let __mbt_aa_26156 = t.find("签名证书续期") is Some(_); if !(__mbt_aa_26156) { panic("assertion failed at search_wbtest.mbt:391: expected true") } }
   t.tap_text("取消")
   t.run_for(ui::move_most_ms)
   t.draw()
-  { let __mbt_aa_26106 = !sfpages::search_opened(); if !(__mbt_aa_26106) { panic("assertion failed at search_wbtest.mbt:395: expected true") } }
-  { let __mbt_aa_26107 = mbt_compat::arr_filter(t.audit(), fn(f) { f.contains("sfpages/search.mbt") }); if !(__mbt_aa_26107 == []) { panic("assert_eq failed at search_wbtest.mbt:396") } }
+  { let __mbt_aa_26157 = !sfpages::search_opened(); if !(__mbt_aa_26157) { panic("assertion failed at search_wbtest.mbt:395: expected true") } }
+  { let __mbt_aa_26158 = mbt_compat::arr_filter(t.audit(), fn(f) { f.contains("sfpages/search.mbt") }); if !(__mbt_aa_26158 == []) { panic("assert_eq failed at search_wbtest.mbt:396") } }
 }
 
 ///|
@@ -433,12 +433,12 @@ test "小屏: tucked home search emits zero hidden glass, pulled-down search and
     list_up_to_top(t)
     t.draw()
     let revealed_glass = mbt_compat::arr_filter(t.drawn_glass(), fn(g) { g.4 == 6 }).length()
-    { let __mbt_aa_26108 = revealed_glass - tucked_glass; let __mbt_aa_26109 = if solid { 0 } else { 1 }; let __mbt_aa_26110 : String = "revealed search glass solid=\{solid}"; if !(__mbt_aa_26108 == __mbt_aa_26109) { panic("assert_eq failed at search_wbtest.mbt:410" + ": " + __mbt_aa_26110) } }
+    { let __mbt_aa_26159 = revealed_glass - tucked_glass; let __mbt_aa_26160 = if solid { 0 } else { 1 }; let __mbt_aa_26161 : String = "revealed search glass solid=\{solid}"; if !(__mbt_aa_26159 == __mbt_aa_26160) { panic("assert_eq failed at search_wbtest.mbt:410" + ": " + __mbt_aa_26161) } }
     // Open search page: top search capsule is single-layer liquid glass (zero glass-on-glass)
     t.tap_text("搜索全部内容")
     t.run_for(ui::move_most_ms)
     let page_glass = mbt_compat::arr_filter(t.drawn_glass(), fn(g) { g.4 == 6 })
-    { let __mbt_aa_26111 = page_glass.length(); let __mbt_aa_26112 = if solid { 0 } else { 1 }; let __mbt_aa_26113 : String = "search page glass solid=\{solid}"; if !(__mbt_aa_26111 == __mbt_aa_26112) { panic("assert_eq failed at search_wbtest.mbt:415" + ": " + __mbt_aa_26113) } }
+    { let __mbt_aa_26162 = page_glass.length(); let __mbt_aa_26163 = if solid { 0 } else { 1 }; let __mbt_aa_26164 : String = "search page glass solid=\{solid}"; if !(__mbt_aa_26162 == __mbt_aa_26163) { panic("assert_eq failed at search_wbtest.mbt:415" + ": " + __mbt_aa_26164) } }
   }
   ui::set_glass_solid(Option::None)
 }

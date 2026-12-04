@@ -6,7 +6,7 @@
 // source_commit: ea2f6be96149cfe5ddb109105dde9063c74d3e8e
 // api_map_sha256: 5353ca3b09bc2d76765310b5aa04e253d1d8a1c44dfc9e7dcc0cf6f2b2b5599c
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
-// abi-sha256: 6d34ca399f01d23a1a0d5d06d7eaeafc3b117be7f0d9dc6141d0019a94467bd8
+// abi-sha256: 4c5ba787bcce12611adef46772d51d6929c2105ac2fcfd53327e37deb1a323ff
 
 import "hostapi"
 import "mbt_compat"
@@ -25,22 +25,22 @@ import "ui"
 
 ///|
 test "words picked are found in the file: their lines, through the marks round them" {
-  { let __mbt_aa_16710 = sfbase::md_place_of(md_marks_text, [0], 0, 0, "安卓和 mac 的包都签名"); let __mbt_aa_16711 = (23, 4, 4); if !(__mbt_aa_16710 == __mbt_aa_16711) { panic("assert_eq failed at md_marks_wbtest.mbt:11") } }
+  { let __mbt_aa_16712 = sfbase::md_place_of(md_marks_text, [0], 0, 0, "安卓和 mac 的包都签名"); let __mbt_aa_16713 = (23, 4, 4); if !(__mbt_aa_16712 == __mbt_aa_16713) { panic("assert_eq failed at md_marks_wbtest.mbt:11") } }
   let (_, l0, l1) = sfbase::md_place_of(md_marks_text, [0], 0, 0, "版本号和更新说明\n安卓和 mac 的包都签名")
-  { let __mbt_aa_16712 = (l0, l1); let __mbt_aa_16713 = (3, 4); if !(__mbt_aa_16712 == __mbt_aa_16713) { panic("assert_eq failed at md_marks_wbtest.mbt:13") } }
+  { let __mbt_aa_16714 = (l0, l1); let __mbt_aa_16715 = (3, 4); if !(__mbt_aa_16714 == __mbt_aa_16715) { panic("assert_eq failed at md_marks_wbtest.mbt:13") } }
   // (drawn without its `**`: found by fewer of its characters)
   let (_, l0, l1) = sfbase::md_place_of(md_marks_text, [0], 0, 0, "截图换成新的")
-  { let __mbt_aa_16714 = (l0, l1); let __mbt_aa_16715 = (5, 5); if !(__mbt_aa_16714 == __mbt_aa_16715) { panic("assert_eq failed at md_marks_wbtest.mbt:16") } }
+  { let __mbt_aa_16716 = (l0, l1); let __mbt_aa_16717 = (5, 5); if !(__mbt_aa_16716 == __mbt_aa_16717) { panic("assert_eq failed at md_marks_wbtest.mbt:16") } }
   // (none found: the blocks' edges)
   let (at, l0, _) = sfbase::md_place_of(md_marks_text, [0], 0, 0, "不在文件里")
-  { let __mbt_aa_16716 = (at, l0); let __mbt_aa_16717 = (0, 1); if !(__mbt_aa_16716 == __mbt_aa_16717) { panic("assert_eq failed at md_marks_wbtest.mbt:19") } }
-  { let __mbt_aa_16718 = sfbase::md_quote("说明.md", (3, 4), "发布前要做的", "words", "note"); let __mbt_aa_16719 = ("说明.md 第 3–4 行 · 发布前要做的", "words", "note"); if !(__mbt_aa_16718 == __mbt_aa_16719) { panic("assert_eq failed at md_marks_wbtest.mbt:20") } }
+  { let __mbt_aa_16718 = (at, l0); let __mbt_aa_16719 = (0, 1); if !(__mbt_aa_16718 == __mbt_aa_16719) { panic("assert_eq failed at md_marks_wbtest.mbt:19") } }
+  { let __mbt_aa_16720 = sfbase::md_quote("说明.md", (3, 4), "发布前要做的", "words", "note"); let __mbt_aa_16721 = ("说明.md 第 3–4 行 · 发布前要做的", "words", "note"); if !(__mbt_aa_16720 == __mbt_aa_16721) { panic("assert_eq failed at md_marks_wbtest.mbt:20") } }
   // (where a note is, as its quote's mark keeps it, read back; another's or a damaged one says nothing)
   let mark = sfbase::md_mark_of((2, 3), 23, (4, 4), "发布前要做的")
-  { let __mbt_aa_16720 = sfbase::md_where_of(mark); if !(__mbt_aa_16720 == Some(((2, 3), 23, (4, 4), "发布前要做的"))) { panic("assert_eq failed at md_marks_wbtest.mbt:26") } }
-  { let __mbt_aa_16721 = sfbase::md_where_of("x" + mark, from=1); if !(__mbt_aa_16721 == Some(((2, 3), 23, (4, 4), "发布前要做的"))) { panic("assert_eq failed at md_marks_wbtest.mbt:27") } }
-  { let __mbt_aa_16722 = sfbase::md_where_of("w:0,0,0,10"); if !(__mbt_aa_16722 == Option::None) { panic("assert_eq failed at md_marks_wbtest.mbt:28") } }
-  { let __mbt_aa_16723 = sfbase::md_where_of("3,2,0,1,1\n"); if !(__mbt_aa_16723 == Option::None) { panic("assert_eq failed at md_marks_wbtest.mbt:29") } }
+  { let __mbt_aa_16722 = sfbase::md_where_of(mark); if !(__mbt_aa_16722 == Some(((2, 3), 23, (4, 4), "发布前要做的"))) { panic("assert_eq failed at md_marks_wbtest.mbt:26") } }
+  { let __mbt_aa_16723 = sfbase::md_where_of("x" + mark, from=1); if !(__mbt_aa_16723 == Some(((2, 3), 23, (4, 4), "发布前要做的"))) { panic("assert_eq failed at md_marks_wbtest.mbt:27") } }
+  { let __mbt_aa_16724 = sfbase::md_where_of("w:0,0,0,10"); if !(__mbt_aa_16724 == Option::None) { panic("assert_eq failed at md_marks_wbtest.mbt:28") } }
+  { let __mbt_aa_16725 = sfbase::md_where_of("3,2,0,1,1\n"); if !(__mbt_aa_16725 == Option::None) { panic("assert_eq failed at md_marks_wbtest.mbt:29") } }
 }
 
 ///|
@@ -54,8 +54,8 @@ fn md_draft_quotes() -> Array[mbt_compat::MbtJson] {
 fn md_words_at(t : ui::Tester, s : String) -> (Double, Double, Double, Double) {
   t.draw()
   match t.run_rects(s) {
-    __mbt_ap_16724 if __mbt_ap_16724.length() >= 1 && (match __mbt_ap_16724[0] { r => true, _ => false }) => match __mbt_ap_16724[0] { r => r, _ => panic("unreachable") }
-    _ => { let __mbt_aa_16725 = "「\{s}」 not drawn"; panic("abort: fail at md_marks_wbtest.mbt:44: " + __mbt_aa_16725) }
+    __mbt_ap_16726 if __mbt_ap_16726.length() >= 1 && (match __mbt_ap_16726[0] { r => true, _ => false }) => match __mbt_ap_16726[0] { r => r, _ => panic("unreachable") }
+    _ => { let __mbt_aa_16727 = "「\{s}」 not drawn"; panic("abort: fail at md_marks_wbtest.mbt:44: " + __mbt_aa_16727) }
   }
 }
 
@@ -76,45 +76,45 @@ test "wide: 批注 puts a quote in the draft at once; its note stands beside the
   let (x, y, w, h) = md_words_at(t, "安卓和 mac 的包都签名")
   t.drag(x + 1.0, y + h / 2.0, x + w - 1.0, y + h / 2.0)
   t.frame()
-  { let __mbt_aa_16726 = t.find("引用") is Some(_) && t.find("批注") is Some(_) && t.find("复制") is Some(_); let __mbt_aa_16727 : String = "the bar"; if !(__mbt_aa_16726) { panic("assertion failed at md_marks_wbtest.mbt:63: " + __mbt_aa_16727) } }
+  { let __mbt_aa_16728 = t.find("引用") is Some(_) && t.find("批注") is Some(_) && t.find("复制") is Some(_); let __mbt_aa_16729 : String = "the bar"; if !(__mbt_aa_16728) { panic("assertion failed at md_marks_wbtest.mbt:63: " + __mbt_aa_16729) } }
   t.tap_text("批注")
   // (in the draft as it is made: the file, its line and heading, the words, where in the file)
   let quotes = md_draft_quotes()
-  { let __mbt_aa_16728 = quotes.length(); let __mbt_aa_16729 = 1; let __mbt_aa_16730 : String = "in the draft at once"; if !(__mbt_aa_16728 == __mbt_aa_16729) { panic("assert_eq failed at md_marks_wbtest.mbt:67" + ": " + __mbt_aa_16730) } }
-  { let __mbt_aa_16731 = settings::text(Some(quotes[0]), "author"); let __mbt_aa_16732 = "说明.md 第 4 行 · 发布前要做的"; if !(__mbt_aa_16731 == __mbt_aa_16732) { panic("assert_eq failed at md_marks_wbtest.mbt:68") } }
-  { let __mbt_aa_16733 = settings::text(Some(quotes[0]), "text"); let __mbt_aa_16734 = "安卓和 mac 的包都签名"; if !(__mbt_aa_16733 == __mbt_aa_16734) { panic("assert_eq failed at md_marks_wbtest.mbt:69") } }
-  { let __mbt_aa_16735 = settings::text(Some(quotes[0]), "mark").starts_with("md:"); let __mbt_aa_16736 : String = "where: \{settings::text(Some(quotes[0]), "mark")}"; if !(__mbt_aa_16735) { panic("assertion failed at md_marks_wbtest.mbt:70: " + __mbt_aa_16736) } }
+  { let __mbt_aa_16730 = quotes.length(); let __mbt_aa_16731 = 1; let __mbt_aa_16732 : String = "in the draft at once"; if !(__mbt_aa_16730 == __mbt_aa_16731) { panic("assert_eq failed at md_marks_wbtest.mbt:67" + ": " + __mbt_aa_16732) } }
+  { let __mbt_aa_16733 = settings::text(Some(quotes[0]), "author"); let __mbt_aa_16734 = "说明.md 第 4 行 · 发布前要做的"; if !(__mbt_aa_16733 == __mbt_aa_16734) { panic("assert_eq failed at md_marks_wbtest.mbt:68") } }
+  { let __mbt_aa_16735 = settings::text(Some(quotes[0]), "text"); let __mbt_aa_16736 = "安卓和 mac 的包都签名"; if !(__mbt_aa_16735 == __mbt_aa_16736) { panic("assert_eq failed at md_marks_wbtest.mbt:69") } }
+  { let __mbt_aa_16737 = settings::text(Some(quotes[0]), "mark").starts_with("md:"); let __mbt_aa_16738 : String = "where: \{settings::text(Some(quotes[0]), "mark")}"; if !(__mbt_aa_16737) { panic("assertion failed at md_marks_wbtest.mbt:70: " + __mbt_aa_16738) } }
   t.type_text("改成三个平台")
   let (kx, ky, kw, kh) = t.get(.Button, label="完成").rect
   t.tap(kx + kw / 2.0, ky + kh / 2.0)
   t.draw()
-  { let __mbt_aa_16737 = settings::text(Some(md_draft_quotes()[0]), "comment"); let __mbt_aa_16738 = "改成三个平台"; let __mbt_aa_16739 : String = "what is said of it, the quote's comment"; if !(__mbt_aa_16737 == __mbt_aa_16738) { panic("assert_eq failed at md_marks_wbtest.mbt:75" + ": " + __mbt_aa_16739) } }
-  { let __mbt_aa_16740 = mbt_compat::arr_map(v.md_notes(), fn(x) { (x.lines, x.comment) }); let __mbt_aa_16741 = [((4, 4), "改成三个平台")]; if !(__mbt_aa_16740 == __mbt_aa_16741) { panic("assert_eq failed at md_marks_wbtest.mbt:76") } }
+  { let __mbt_aa_16739 = settings::text(Some(md_draft_quotes()[0]), "comment"); let __mbt_aa_16740 = "改成三个平台"; let __mbt_aa_16741 : String = "what is said of it, the quote's comment"; if !(__mbt_aa_16739 == __mbt_aa_16740) { panic("assert_eq failed at md_marks_wbtest.mbt:75" + ": " + __mbt_aa_16741) } }
+  { let __mbt_aa_16742 = mbt_compat::arr_map(v.md_notes(), fn(x) { (x.lines, x.comment) }); let __mbt_aa_16743 = [((4, 4), "改成三个平台")]; if !(__mbt_aa_16742 == __mbt_aa_16743) { panic("assert_eq failed at md_marks_wbtest.mbt:76") } }
   // (the column at the side: its head, the card's place and note, its keys)
-  { let __mbt_aa_16742 = t.find("1 条标注") is Some(_); let __mbt_aa_16743 : String = "the column's head"; if !(__mbt_aa_16742) { panic("assertion failed at md_marks_wbtest.mbt:78: " + __mbt_aa_16743) } }
-  { let __mbt_aa_16744 = t.find("第 4 行 · 发布前要做的") is Some(_) && t.find("改成三个平台") is Some(_); let __mbt_aa_16745 : String = "the card"; if !(__mbt_aa_16744) { panic("assertion failed at md_marks_wbtest.mbt:79: " + __mbt_aa_16745) } }
+  { let __mbt_aa_16744 = t.find("1 条标注") is Some(_); let __mbt_aa_16745 : String = "the column's head"; if !(__mbt_aa_16744) { panic("assertion failed at md_marks_wbtest.mbt:78: " + __mbt_aa_16745) } }
+  { let __mbt_aa_16746 = t.find("第 4 行 · 发布前要做的") is Some(_) && t.find("改成三个平台") is Some(_); let __mbt_aa_16747 : String = "the card"; if !(__mbt_aa_16746) { panic("assertion failed at md_marks_wbtest.mbt:79: " + __mbt_aa_16747) } }
   // (the words marked: the passage lent to its paragraph)
-  { let __mbt_aa_16746 = v.md_lits(0).length() == 1; let __mbt_aa_16747 : String = "marked on the block"; if !(__mbt_aa_16746) { panic("assertion failed at md_marks_wbtest.mbt:81: " + __mbt_aa_16747) } }
+  { let __mbt_aa_16748 = v.md_lits(0).length() == 1; let __mbt_aa_16749 : String = "marked on the block"; if !(__mbt_aa_16748) { panic("assertion failed at md_marks_wbtest.mbt:81: " + __mbt_aa_16749) } }
   // (回到输入框发送: back to the chat, the notes in its draft already)
   let file = v.file
   t.tap_text("回到输入框发送")
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_16748 = sfbase::viewer.get() is Option::None; let __mbt_aa_16749 : String = "closed back to the chat"; if !(__mbt_aa_16748) { panic("assertion failed at md_marks_wbtest.mbt:86: " + __mbt_aa_16749) } }
-  { let __mbt_aa_16750 = md_draft_quotes().length(); let __mbt_aa_16751 = 1; let __mbt_aa_16752 : String = "still in the draft"; if !(__mbt_aa_16750 == __mbt_aa_16751) { panic("assert_eq failed at md_marks_wbtest.mbt:87" + ": " + __mbt_aa_16752) } }
+  { let __mbt_aa_16750 = sfbase::viewer.get() is Option::None; let __mbt_aa_16751 : String = "closed back to the chat"; if !(__mbt_aa_16750) { panic("assertion failed at md_marks_wbtest.mbt:86: " + __mbt_aa_16751) } }
+  { let __mbt_aa_16752 = md_draft_quotes().length(); let __mbt_aa_16753 = 1; let __mbt_aa_16754 : String = "still in the draft"; if !(__mbt_aa_16752 == __mbt_aa_16753) { panic("assert_eq failed at md_marks_wbtest.mbt:87" + ": " + __mbt_aa_16754) } }
   // (opened again: its note on the words and beside them, from the draft)
   sfbase::open_preview("ws1/st1", "s-c1", file, beside=false, steps=.InChat(Some(1.0), "s-c1"))
   t.frame()
   t.run_for(ui::move_most_ms)
   t.draw()
   let v = mbt_compat::opt_unwrap(sfbase::viewer.get())
-  { let __mbt_aa_16753 = mbt_compat::arr_map(v.md_notes(), fn(x) { (x.lines, x.comment) }); let __mbt_aa_16754 = [((4, 4), "改成三个平台")]; let __mbt_aa_16755 : String = "back on the words"; if !(__mbt_aa_16753 == __mbt_aa_16754) { panic("assert_eq failed at md_marks_wbtest.mbt:94" + ": " + __mbt_aa_16755) } }
-  { let __mbt_aa_16756 = t.find("改成三个平台") is Some(_); let __mbt_aa_16757 : String = "listed again"; if !(__mbt_aa_16756) { panic("assertion failed at md_marks_wbtest.mbt:95: " + __mbt_aa_16757) } }
-  { let __mbt_aa_16758 = v.md_lits(0).length() == 1; let __mbt_aa_16759 : String = "marked again"; if !(__mbt_aa_16758) { panic("assertion failed at md_marks_wbtest.mbt:96: " + __mbt_aa_16759) } }
+  { let __mbt_aa_16755 = mbt_compat::arr_map(v.md_notes(), fn(x) { (x.lines, x.comment) }); let __mbt_aa_16756 = [((4, 4), "改成三个平台")]; let __mbt_aa_16757 : String = "back on the words"; if !(__mbt_aa_16755 == __mbt_aa_16756) { panic("assert_eq failed at md_marks_wbtest.mbt:94" + ": " + __mbt_aa_16757) } }
+  { let __mbt_aa_16758 = t.find("改成三个平台") is Some(_); let __mbt_aa_16759 : String = "listed again"; if !(__mbt_aa_16758) { panic("assertion failed at md_marks_wbtest.mbt:95: " + __mbt_aa_16759) } }
+  { let __mbt_aa_16760 = v.md_lits(0).length() == 1; let __mbt_aa_16761 : String = "marked again"; if !(__mbt_aa_16760) { panic("assertion failed at md_marks_wbtest.mbt:96: " + __mbt_aa_16761) } }
   // (taken out of the draft in the composer: gone from the words)
   sfbase::writing_unquote(src, sfbase::writing(src, "ws1/st1:s-c1"), settings::text(Some(md_draft_quotes()[0]), "id"))
   t.draw()
-  { let __mbt_aa_16760 = v.md_notes().length(); let __mbt_aa_16761 = 0; let __mbt_aa_16762 : String = "gone with its quote"; if !(__mbt_aa_16760 == __mbt_aa_16761) { panic("assert_eq failed at md_marks_wbtest.mbt:100" + ": " + __mbt_aa_16762) } }
-  { let __mbt_aa_16763 = v.md_lits(0).length() == 0; let __mbt_aa_16764 : String = "its words no longer marked"; if !(__mbt_aa_16763) { panic("assertion failed at md_marks_wbtest.mbt:101: " + __mbt_aa_16764) } }
+  { let __mbt_aa_16762 = v.md_notes().length(); let __mbt_aa_16763 = 0; let __mbt_aa_16764 : String = "gone with its quote"; if !(__mbt_aa_16762 == __mbt_aa_16763) { panic("assert_eq failed at md_marks_wbtest.mbt:100" + ": " + __mbt_aa_16764) } }
+  { let __mbt_aa_16765 = v.md_lits(0).length() == 0; let __mbt_aa_16766 : String = "its words no longer marked"; if !(__mbt_aa_16765) { panic("assertion failed at md_marks_wbtest.mbt:101: " + __mbt_aa_16766) } }
 }
 
 ///|
@@ -131,12 +131,12 @@ test "清除标注 takes this file's notes out of the draft, other quotes left i
   let (kx, ky, kw, kh) = t.get(.Button, label="完成").rect
   t.tap(kx + kw / 2.0, ky + kh / 2.0)
   t.draw()
-  { let __mbt_aa_16765 = md_draft_quotes().length(); let __mbt_aa_16766 = 1; if !(__mbt_aa_16765 == __mbt_aa_16766) { panic("assert_eq failed at md_marks_wbtest.mbt:118") } }
+  { let __mbt_aa_16767 = md_draft_quotes().length(); let __mbt_aa_16768 = 1; if !(__mbt_aa_16767 == __mbt_aa_16768) { panic("assert_eq failed at md_marks_wbtest.mbt:118") } }
   t.tap_text("清除标注")
   t.draw()
-  { let __mbt_aa_16767 = md_draft_quotes().length(); let __mbt_aa_16768 = 0; let __mbt_aa_16769 : String = "the file's notes out of the draft"; if !(__mbt_aa_16767 == __mbt_aa_16768) { panic("assert_eq failed at md_marks_wbtest.mbt:121" + ": " + __mbt_aa_16769) } }
-  { let __mbt_aa_16770 = draft.quotes.get().length(); let __mbt_aa_16771 = 1; let __mbt_aa_16772 : String = "the other quote left"; if !(__mbt_aa_16770 == __mbt_aa_16771) { panic("assert_eq failed at md_marks_wbtest.mbt:122" + ": " + __mbt_aa_16772) } }
-  { let __mbt_aa_16773 = v.md_notes().length(); let __mbt_aa_16774 = 0; if !(__mbt_aa_16773 == __mbt_aa_16774) { panic("assert_eq failed at md_marks_wbtest.mbt:123") } }
+  { let __mbt_aa_16769 = md_draft_quotes().length(); let __mbt_aa_16770 = 0; let __mbt_aa_16771 : String = "the file's notes out of the draft"; if !(__mbt_aa_16769 == __mbt_aa_16770) { panic("assert_eq failed at md_marks_wbtest.mbt:121" + ": " + __mbt_aa_16771) } }
+  { let __mbt_aa_16772 = draft.quotes.get().length(); let __mbt_aa_16773 = 1; let __mbt_aa_16774 : String = "the other quote left"; if !(__mbt_aa_16772 == __mbt_aa_16773) { panic("assert_eq failed at md_marks_wbtest.mbt:122" + ": " + __mbt_aa_16774) } }
+  { let __mbt_aa_16775 = v.md_notes().length(); let __mbt_aa_16776 = 0; if !(__mbt_aa_16775 == __mbt_aa_16776) { panic("assert_eq failed at md_marks_wbtest.mbt:123") } }
 }
 
 ///|
@@ -149,10 +149,10 @@ test "引用 puts what is picked into the draft at once, with its lines" {
   t.run_for(ui::move_most_ms)
   t.draw()
   let quotes = sfbase::writing(mbt_compat::opt_unwrap(preview_src.v), "ws1/st1:s-c1").quotes.get()
-  { let __mbt_aa_16775 = quotes.length(); let __mbt_aa_16776 = 1; if !(__mbt_aa_16775 == __mbt_aa_16776) { panic("assert_eq failed at md_marks_wbtest.mbt:136") } }
-  { let __mbt_aa_16777 = settings::text(Some(quotes[0]), "author"); let __mbt_aa_16778 = "说明.md 第 3 行 · 发布前要做的"; if !(__mbt_aa_16777 == __mbt_aa_16778) { panic("assert_eq failed at md_marks_wbtest.mbt:137") } }
-  { let __mbt_aa_16779 = settings::text(Some(quotes[0]), "comment"); let __mbt_aa_16780 = ""; if !(__mbt_aa_16779 == __mbt_aa_16780) { panic("assert_eq failed at md_marks_wbtest.mbt:138") } }
-  { let __mbt_aa_16781 = ui::picked_now(); let __mbt_aa_16782 : String = "let go"; if !(__mbt_aa_16781 == Option::None) { panic("assert_eq failed at md_marks_wbtest.mbt:139" + ": " + __mbt_aa_16782) } }
+  { let __mbt_aa_16777 = quotes.length(); let __mbt_aa_16778 = 1; if !(__mbt_aa_16777 == __mbt_aa_16778) { panic("assert_eq failed at md_marks_wbtest.mbt:136") } }
+  { let __mbt_aa_16779 = settings::text(Some(quotes[0]), "author"); let __mbt_aa_16780 = "说明.md 第 3 行 · 发布前要做的"; if !(__mbt_aa_16779 == __mbt_aa_16780) { panic("assert_eq failed at md_marks_wbtest.mbt:137") } }
+  { let __mbt_aa_16781 = settings::text(Some(quotes[0]), "comment"); let __mbt_aa_16782 = ""; if !(__mbt_aa_16781 == __mbt_aa_16782) { panic("assert_eq failed at md_marks_wbtest.mbt:138") } }
+  { let __mbt_aa_16783 = ui::picked_now(); let __mbt_aa_16784 : String = "let go"; if !(__mbt_aa_16783 == Option::None) { panic("assert_eq failed at md_marks_wbtest.mbt:139" + ": " + __mbt_aa_16784) } }
 }
 
 ///|
@@ -169,19 +169,19 @@ test "narrow: no column; a count at the foot opens the notes in a sheet, a row o
   t.resize(390.0, 844.0)
   t.run_for(ui::move_most_ms)
   t.draw()
-  { let __mbt_aa_16783 = t.find("1 条标注") is Some(_) && t.find("去发送") is Some(_); let __mbt_aa_16784 : String = "the foot"; if !(__mbt_aa_16783) { panic("assertion failed at md_marks_wbtest.mbt:156: " + __mbt_aa_16784) } }
-  { let __mbt_aa_16785 = t.find("回到输入框发送") is Option::None; let __mbt_aa_16786 : String = "no column"; if !(__mbt_aa_16785) { panic("assertion failed at md_marks_wbtest.mbt:157: " + __mbt_aa_16786) } }
+  { let __mbt_aa_16785 = t.find("1 条标注") is Some(_) && t.find("去发送") is Some(_); let __mbt_aa_16786 : String = "the foot"; if !(__mbt_aa_16785) { panic("assertion failed at md_marks_wbtest.mbt:156: " + __mbt_aa_16786) } }
+  { let __mbt_aa_16787 = t.find("回到输入框发送") is Option::None; let __mbt_aa_16788 : String = "no column"; if !(__mbt_aa_16787) { panic("assertion failed at md_marks_wbtest.mbt:157: " + __mbt_aa_16788) } }
   t.tap_text("1 条标注")
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_16787 = t.find("第 4 行 · 发布前要做的") is Some(_); let __mbt_aa_16788 : String = "the sheet's row"; if !(__mbt_aa_16787) { panic("assertion failed at md_marks_wbtest.mbt:160: " + __mbt_aa_16788) } }
+  { let __mbt_aa_16789 = t.find("第 4 行 · 发布前要做的") is Some(_); let __mbt_aa_16790 : String = "the sheet's row"; if !(__mbt_aa_16789) { panic("assertion failed at md_marks_wbtest.mbt:160: " + __mbt_aa_16790) } }
   t.tap_text("这里")
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_16789 = v.md_marks.writing.get(); let __mbt_aa_16790 = v.md_notes()[0].id; let __mbt_aa_16791 : String = "the row opened its note"; if !(__mbt_aa_16789 == __mbt_aa_16790) { panic("assert_eq failed at md_marks_wbtest.mbt:163" + ": " + __mbt_aa_16791) } }
+  { let __mbt_aa_16791 = v.md_marks.writing.get(); let __mbt_aa_16792 = v.md_notes()[0].id; let __mbt_aa_16793 : String = "the row opened its note"; if !(__mbt_aa_16791 == __mbt_aa_16792) { panic("assert_eq failed at md_marks_wbtest.mbt:163" + ": " + __mbt_aa_16793) } }
   t.type_text("，再短")
-  { let __mbt_aa_16792 = v.md_marks.note.text(); let __mbt_aa_16793 = "这里，再短"; let __mbt_aa_16794 : String = "written on as the sheet went"; if !(__mbt_aa_16792 == __mbt_aa_16793) { panic("assert_eq failed at md_marks_wbtest.mbt:165" + ": " + __mbt_aa_16794) } }
+  { let __mbt_aa_16794 = v.md_marks.note.text(); let __mbt_aa_16795 = "这里，再短"; let __mbt_aa_16796 : String = "written on as the sheet went"; if !(__mbt_aa_16794 == __mbt_aa_16795) { panic("assert_eq failed at md_marks_wbtest.mbt:165" + ": " + __mbt_aa_16796) } }
   let (kx, ky, kw, kh) = t.get(.Button, label="完成").rect
   t.tap(kx + kw / 2.0, ky + kh / 2.0)
-  { let __mbt_aa_16795 = v.md_notes()[0].comment; let __mbt_aa_16796 = "这里，再短"; if !(__mbt_aa_16795 == __mbt_aa_16796) { panic("assert_eq failed at md_marks_wbtest.mbt:168") } }
+  { let __mbt_aa_16797 = v.md_notes()[0].comment; let __mbt_aa_16798 = "这里，再短"; if !(__mbt_aa_16797 == __mbt_aa_16798) { panic("assert_eq failed at md_marks_wbtest.mbt:168") } }
 }
 
 ///|
@@ -198,14 +198,14 @@ test "a phone: a finger held on the words picks them (not the reader's bars), wi
   t.run_for(ui::long_press_ms + md_hold_extra_ms)
   t.release(x + 4.0, y + h / 2.0)
   t.frame()
-  { let __mbt_aa_16797 = mbt_compat::opt_map(ui::picked_now(), fn(p) { p.finger }) == Some(true); let __mbt_aa_16798 : String = "a finger's pick"; if !(__mbt_aa_16797) { panic("assertion failed at md_marks_wbtest.mbt:185: " + __mbt_aa_16798) } }
+  { let __mbt_aa_16799 = mbt_compat::opt_map(ui::picked_now(), fn(p) { p.finger }) == Some(true); let __mbt_aa_16800 : String = "a finger's pick"; if !(__mbt_aa_16799) { panic("assertion failed at md_marks_wbtest.mbt:185: " + __mbt_aa_16800) } }
   t.tap_text("批注")
   t.type_text("这里")
   let (kx, ky, kw, kh) = t.get(.Button, label="完成").rect
   t.tap(kx + kw / 2.0, ky + kh / 2.0)
   t.draw()
-  { let __mbt_aa_16799 = v.md_notes().length(); let __mbt_aa_16800 = 1; if !(__mbt_aa_16799 == __mbt_aa_16800) { panic("assert_eq failed at md_marks_wbtest.mbt:191") } }
-  { let __mbt_aa_16801 = t.find("1 条标注") is Some(_) && t.find("去发送") is Some(_); let __mbt_aa_16802 : String = "the foot"; if !(__mbt_aa_16801) { panic("assertion failed at md_marks_wbtest.mbt:192: " + __mbt_aa_16802) } }
+  { let __mbt_aa_16801 = v.md_notes().length(); let __mbt_aa_16802 = 1; if !(__mbt_aa_16801 == __mbt_aa_16802) { panic("assert_eq failed at md_marks_wbtest.mbt:191") } }
+  { let __mbt_aa_16803 = t.find("1 条标注") is Some(_) && t.find("去发送") is Some(_); let __mbt_aa_16804 : String = "the foot"; if !(__mbt_aa_16803) { panic("assertion failed at md_marks_wbtest.mbt:192: " + __mbt_aa_16804) } }
 }
 
 ///|
@@ -224,16 +224,16 @@ test "a phone: a tap on the words finishes the note being written; the reader's 
   let (sx, sy, _, _) = md_words_at(t, "会把新截图和旧的比一遍")
   t.tap(sx + 4.0, sy + 120.0)
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_16803 = v.md_marks.writing.get(); let __mbt_aa_16804 = ""; let __mbt_aa_16805 : String = "the note finished"; if !(__mbt_aa_16803 == __mbt_aa_16804) { panic("assert_eq failed at md_marks_wbtest.mbt:211" + ": " + __mbt_aa_16805) } }
-  { let __mbt_aa_16806 = v.md_notes()[0].comment; let __mbt_aa_16807 = "这里"; if !(__mbt_aa_16806 == __mbt_aa_16807) { panic("assert_eq failed at md_marks_wbtest.mbt:212") } }
-  { let __mbt_aa_16808 = t.find("1 条标注") is Some(_); let __mbt_aa_16809 : String = "the foot, the reader's bars not brought"; if !(__mbt_aa_16808) { panic("assertion failed at md_marks_wbtest.mbt:213: " + __mbt_aa_16809) } }
+  { let __mbt_aa_16805 = v.md_marks.writing.get(); let __mbt_aa_16806 = ""; let __mbt_aa_16807 : String = "the note finished"; if !(__mbt_aa_16805 == __mbt_aa_16806) { panic("assert_eq failed at md_marks_wbtest.mbt:211" + ": " + __mbt_aa_16807) } }
+  { let __mbt_aa_16808 = v.md_notes()[0].comment; let __mbt_aa_16809 = "这里"; if !(__mbt_aa_16808 == __mbt_aa_16809) { panic("assert_eq failed at md_marks_wbtest.mbt:212") } }
+  { let __mbt_aa_16810 = t.find("1 条标注") is Some(_); let __mbt_aa_16811 : String = "the foot, the reader's bars not brought"; if !(__mbt_aa_16810) { panic("assertion failed at md_marks_wbtest.mbt:213: " + __mbt_aa_16811) } }
   // (a tap again: the reader's bars, the notes' foot away for them, never under them)
   t.tap(sx + 4.0, sy + 120.0)
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_16810 = t.find("1 条标注") is Option::None; let __mbt_aa_16811 : String = "the foot away while the reader's bars show"; if !(__mbt_aa_16810) { panic("assertion failed at md_marks_wbtest.mbt:217: " + __mbt_aa_16811) } }
+  { let __mbt_aa_16812 = t.find("1 条标注") is Option::None; let __mbt_aa_16813 : String = "the foot away while the reader's bars show"; if !(__mbt_aa_16812) { panic("assertion failed at md_marks_wbtest.mbt:217: " + __mbt_aa_16813) } }
   t.tap(sx + 4.0, sy + 120.0)
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_16812 = t.find("1 条标注") is Some(_); let __mbt_aa_16813 : String = "the foot back as they go"; if !(__mbt_aa_16812) { panic("assertion failed at md_marks_wbtest.mbt:220: " + __mbt_aa_16813) } }
+  { let __mbt_aa_16814 = t.find("1 条标注") is Some(_); let __mbt_aa_16815 : String = "the foot back as they go"; if !(__mbt_aa_16814) { panic("assertion failed at md_marks_wbtest.mbt:220: " + __mbt_aa_16815) } }
 }
 
 ///|
@@ -249,23 +249,23 @@ test "Markdown viewer: Cmd+A copies what a drag over all of it copies (its words
   t.key(ui::key_code_copy, mods=ui::mod_cmd)
   let dragged = t.clipboard()
   let dragged_html = t.clipboard_html()
-  { let __mbt_aa_16814 = dragged.starts_with("发布前要做的\n版本号和更新说明"); let __mbt_aa_16815 : String = "drawn words, not the source: \{dragged}"; if !(__mbt_aa_16814) { panic("assertion failed at md_marks_wbtest.mbt:236: " + __mbt_aa_16815) } }
-  { let __mbt_aa_16816 = dragged_html.starts_with("<h1>发布前要做的</h1>"); let __mbt_aa_16817 : String = "as HTML: \{dragged_html}"; if !(__mbt_aa_16816) { panic("assertion failed at md_marks_wbtest.mbt:237: " + __mbt_aa_16817) } }
+  { let __mbt_aa_16816 = dragged.starts_with("发布前要做的\n版本号和更新说明"); let __mbt_aa_16817 : String = "drawn words, not the source: \{dragged}"; if !(__mbt_aa_16816) { panic("assertion failed at md_marks_wbtest.mbt:236: " + __mbt_aa_16817) } }
+  { let __mbt_aa_16818 = dragged_html.starts_with("<h1>发布前要做的</h1>"); let __mbt_aa_16819 : String = "as HTML: \{dragged_html}"; if !(__mbt_aa_16818) { panic("assertion failed at md_marks_wbtest.mbt:237: " + __mbt_aa_16819) } }
   t.key(ui::key_escape)
   t.draw()
-  { let __mbt_aa_16818 = (t.edit_can() & hostapi::text_menu_select_all) != 0; let __mbt_aa_16819 : String = "Select All enabled in Markdown reader"; if !(__mbt_aa_16818) { panic("assertion failed at md_marks_wbtest.mbt:240: " + __mbt_aa_16819) } }
+  { let __mbt_aa_16820 = (t.edit_can() & hostapi::text_menu_select_all) != 0; let __mbt_aa_16821 : String = "Select All enabled in Markdown reader"; if !(__mbt_aa_16820) { panic("assertion failed at md_marks_wbtest.mbt:240: " + __mbt_aa_16821) } }
   t.key(ui::key_code_select_all, mods=ui::mod_cmd)
   t.draw()
-  { let __mbt_aa_16820 = ui::picked_is_all(); if !(__mbt_aa_16820) { panic("assertion failed at md_marks_wbtest.mbt:243: expected true") } }
-  { let __mbt_aa_16821 = t.ctx().selected_text(); let __mbt_aa_16822 = dragged; if !(__mbt_aa_16821 == __mbt_aa_16822) { panic("assert_eq failed at md_marks_wbtest.mbt:244") } }
+  { let __mbt_aa_16822 = ui::picked_is_all(); if !(__mbt_aa_16822) { panic("assertion failed at md_marks_wbtest.mbt:243: expected true") } }
+  { let __mbt_aa_16823 = t.ctx().selected_text(); let __mbt_aa_16824 = dragged; if !(__mbt_aa_16823 == __mbt_aa_16824) { panic("assert_eq failed at md_marks_wbtest.mbt:244") } }
   t.key(ui::key_code_copy, mods=ui::mod_cmd)
-  { let __mbt_aa_16823 = t.clipboard(); let __mbt_aa_16824 = dragged; if !(__mbt_aa_16823 == __mbt_aa_16824) { panic("assert_eq failed at md_marks_wbtest.mbt:246") } }
-  { let __mbt_aa_16825 = t.clipboard_html(); let __mbt_aa_16826 = dragged_html; if !(__mbt_aa_16825 == __mbt_aa_16826) { panic("assert_eq failed at md_marks_wbtest.mbt:247") } }
+  { let __mbt_aa_16825 = t.clipboard(); let __mbt_aa_16826 = dragged; if !(__mbt_aa_16825 == __mbt_aa_16826) { panic("assert_eq failed at md_marks_wbtest.mbt:246") } }
+  { let __mbt_aa_16827 = t.clipboard_html(); let __mbt_aa_16828 = dragged_html; if !(__mbt_aa_16827 == __mbt_aa_16828) { panic("assert_eq failed at md_marks_wbtest.mbt:247") } }
   // First Escape clears selection without closing the viewer.
   t.key(ui::key_escape)
   t.draw()
-  { let __mbt_aa_16827 = t.ctx().selected_text(); let __mbt_aa_16828 = ""; if !(__mbt_aa_16827 == __mbt_aa_16828) { panic("assert_eq failed at md_marks_wbtest.mbt:251") } }
-  { let __mbt_aa_16829 = sfbase::viewer.get() is Some(_); let __mbt_aa_16830 : String = "first Escape clears selection"; if !(__mbt_aa_16829) { panic("assertion failed at md_marks_wbtest.mbt:252: " + __mbt_aa_16830) } }
+  { let __mbt_aa_16829 = t.ctx().selected_text(); let __mbt_aa_16830 = ""; if !(__mbt_aa_16829 == __mbt_aa_16830) { panic("assert_eq failed at md_marks_wbtest.mbt:251") } }
+  { let __mbt_aa_16831 = sfbase::viewer.get() is Some(_); let __mbt_aa_16832 : String = "first Escape clears selection"; if !(__mbt_aa_16831) { panic("assertion failed at md_marks_wbtest.mbt:252: " + __mbt_aa_16832) } }
   // Open Find (Cmd+F), type a query, press Cmd+A: selects the search input, not the document.
   t.key(ui::key_of_char('f'), mods=ui::mod_cmd)
   t.draw()
@@ -273,8 +273,8 @@ test "Markdown viewer: Cmd+A copies what a drag over all of it copies (its words
   t.key(ui::key_code_select_all, mods=ui::mod_cmd)
   t.draw()
   let r = sf::reading_for(v.read_key())
-  { let __mbt_aa_16831 = r.search.selection(); let __mbt_aa_16832 = (0, 2); let __mbt_aa_16833 : String = "Cmd+A selects search box text"; if !(__mbt_aa_16831 == __mbt_aa_16832) { panic("assert_eq failed at md_marks_wbtest.mbt:260" + ": " + __mbt_aa_16833) } }
-  { let __mbt_aa_16834 = t.ctx().selected_text(); let __mbt_aa_16835 = ""; if !(__mbt_aa_16834 == __mbt_aa_16835) { panic("assert_eq failed at md_marks_wbtest.mbt:261") } }
+  { let __mbt_aa_16833 = r.search.selection(); let __mbt_aa_16834 = (0, 2); let __mbt_aa_16835 : String = "Cmd+A selects search box text"; if !(__mbt_aa_16833 == __mbt_aa_16834) { panic("assert_eq failed at md_marks_wbtest.mbt:260" + ": " + __mbt_aa_16835) } }
+  { let __mbt_aa_16836 = t.ctx().selected_text(); let __mbt_aa_16837 = ""; if !(__mbt_aa_16836 == __mbt_aa_16837) { panic("assert_eq failed at md_marks_wbtest.mbt:261") } }
 }
 
 ///|
@@ -294,9 +294,9 @@ test "Markdown viewer: 引用 over all of it picked by Cmd+A quotes its words as
   t.tap_text("引用")
   t.draw()
   let quotes = md_draft_quotes()
-  { let __mbt_aa_16836 = quotes.length(); let __mbt_aa_16837 = 1; if !(__mbt_aa_16836 == __mbt_aa_16837) { panic("assert_eq failed at md_marks_wbtest.mbt:281") } }
-  { let __mbt_aa_16838 = settings::text(Some(quotes[0]), "author"); let __mbt_aa_16839 = "说明.md 第 1–9 行"; if !(__mbt_aa_16838 == __mbt_aa_16839) { panic("assert_eq failed at md_marks_wbtest.mbt:282") } }
-  { let __mbt_aa_16840 = settings::text(Some(quotes[0]), "text"); let __mbt_aa_16841 = dragged; if !(__mbt_aa_16840 == __mbt_aa_16841) { panic("assert_eq failed at md_marks_wbtest.mbt:283") } }
+  { let __mbt_aa_16838 = quotes.length(); let __mbt_aa_16839 = 1; if !(__mbt_aa_16838 == __mbt_aa_16839) { panic("assert_eq failed at md_marks_wbtest.mbt:281") } }
+  { let __mbt_aa_16840 = settings::text(Some(quotes[0]), "author"); let __mbt_aa_16841 = "说明.md 第 1–9 行"; if !(__mbt_aa_16840 == __mbt_aa_16841) { panic("assert_eq failed at md_marks_wbtest.mbt:282") } }
+  { let __mbt_aa_16842 = settings::text(Some(quotes[0]), "text"); let __mbt_aa_16843 = dragged; if !(__mbt_aa_16842 == __mbt_aa_16843) { panic("assert_eq failed at md_marks_wbtest.mbt:283") } }
 }
 
 ///|
@@ -306,19 +306,19 @@ test "Markdown viewer: 批注 over all of it picked by Cmd+A keeps a note of the
   t.draw()
   t.key(ui::key_code_select_all, mods=ui::mod_cmd)
   t.draw()
-  { let __mbt_aa_16842 = ui::picked_is_all(); if !(__mbt_aa_16842) { panic("assertion failed at md_marks_wbtest.mbt:293: expected true") } }
+  { let __mbt_aa_16844 = ui::picked_is_all(); if !(__mbt_aa_16844) { panic("assertion failed at md_marks_wbtest.mbt:293: expected true") } }
   t.tap_text("批注")
   t.draw()
-  { let __mbt_aa_16843 = mbt_compat::arr_map(v.md_notes(), fn(x) { x.lines }); let __mbt_aa_16844 = [(1, 9)]; let __mbt_aa_16845 : String = "the whole file's lines"; if !(__mbt_aa_16843 == __mbt_aa_16844) { panic("assert_eq failed at md_marks_wbtest.mbt:296" + ": " + __mbt_aa_16845) } }
+  { let __mbt_aa_16845 = mbt_compat::arr_map(v.md_notes(), fn(x) { x.lines }); let __mbt_aa_16846 = [(1, 9)]; let __mbt_aa_16847 : String = "the whole file's lines"; if !(__mbt_aa_16845 == __mbt_aa_16846) { panic("assert_eq failed at md_marks_wbtest.mbt:296" + ": " + __mbt_aa_16847) } }
   match sf::reading_for(v.read_key()).book.get() {
     Some(book) => {
 
-      { let __mbt_aa_16847 = mbt_compat::arr_map(v.md_notes(), fn(x) { x.blocks }); let __mbt_aa_16848 = [(0, book.chunks.length() - 1)]; let __mbt_aa_16849 : String = "all of its blocks"; if !(__mbt_aa_16847 == __mbt_aa_16848) { panic("assert_eq failed at md_marks_wbtest.mbt:298" + ": " + __mbt_aa_16849) } }
+      { let __mbt_aa_16849 = mbt_compat::arr_map(v.md_notes(), fn(x) { x.blocks }); let __mbt_aa_16850 = [(0, book.chunks.length() - 1)]; let __mbt_aa_16851 : String = "all of its blocks"; if !(__mbt_aa_16849 == __mbt_aa_16850) { panic("assert_eq failed at md_marks_wbtest.mbt:298" + ": " + __mbt_aa_16851) } }
       for k in 0..<book.chunks.length() {
-        { let __mbt_aa_16850 = v.md_lits(k).length() > 0; let __mbt_aa_16851 : String = "block \{k} marked"; if !(__mbt_aa_16850) { panic("assertion failed at md_marks_wbtest.mbt:300: " + __mbt_aa_16851) } }
+        { let __mbt_aa_16852 = v.md_lits(k).length() > 0; let __mbt_aa_16853 : String = "block \{k} marked"; if !(__mbt_aa_16852) { panic("assertion failed at md_marks_wbtest.mbt:300: " + __mbt_aa_16853) } }
       }
     }
-    _ => { { let __mbt_aa_16846 = "no book"; panic("abort: fail at md_marks_wbtest.mbt:297: " + __mbt_aa_16846) } }
+    _ => { { let __mbt_aa_16848 = "no book"; panic("abort: fail at md_marks_wbtest.mbt:297: " + __mbt_aa_16848) } }
   }
 }
 
@@ -337,24 +337,24 @@ test "a phone: all of the file picked by Cmd+A has its bar above the notes' foot
   let (sx, sy, _, _) = md_words_at(t, "会把新截图和旧的比一遍")
   t.tap(sx + 4.0, sy + 120.0)
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_16852 = v.md_marks.writing.get(); let __mbt_aa_16853 = ""; if !(__mbt_aa_16852 == __mbt_aa_16853) { panic("assert_eq failed at md_marks_wbtest.mbt:319") } }
+  { let __mbt_aa_16854 = v.md_marks.writing.get(); let __mbt_aa_16855 = ""; if !(__mbt_aa_16854 == __mbt_aa_16855) { panic("assert_eq failed at md_marks_wbtest.mbt:319") } }
   match t.rect_of("1 条标注") {
     Some((_, fy, _, _)) => {
 
       t.key(ui::key_code_select_all, mods=ui::mod_cmd)
       t.run_for(ui::move_most_ms)
-      { let __mbt_aa_16855 = ui::picked_is_all(); if !(__mbt_aa_16855) { panic("assertion failed at md_marks_wbtest.mbt:323: expected true") } }
+      { let __mbt_aa_16857 = ui::picked_is_all(); if !(__mbt_aa_16857) { panic("assertion failed at md_marks_wbtest.mbt:323: expected true") } }
       match t.query(.Button, label="引用") {
         Some(b) => {
 
           let (_, by, _, bh) = b.rect
-          { let __mbt_aa_16857 = by + bh <= fy; let __mbt_aa_16858 : String = "the bar (\{mbt_compat::double_to_string(by)}..\{mbt_compat::double_to_string(by + bh)}) above the notes' foot (\{mbt_compat::double_to_string(fy)})"; if !(__mbt_aa_16857) { panic("assertion failed at md_marks_wbtest.mbt:326: " + __mbt_aa_16858) } }
-          { let __mbt_aa_16859 = t.find("1 条标注") is Some(_); let __mbt_aa_16860 : String = "the foot still there"; if !(__mbt_aa_16859) { panic("assertion failed at md_marks_wbtest.mbt:327: " + __mbt_aa_16860) } }
+          { let __mbt_aa_16859 = by + bh <= fy; let __mbt_aa_16860 : String = "the bar (\{mbt_compat::double_to_string(by)}..\{mbt_compat::double_to_string(by + bh)}) above the notes' foot (\{mbt_compat::double_to_string(fy)})"; if !(__mbt_aa_16859) { panic("assertion failed at md_marks_wbtest.mbt:326: " + __mbt_aa_16860) } }
+          { let __mbt_aa_16861 = t.find("1 条标注") is Some(_); let __mbt_aa_16862 : String = "the foot still there"; if !(__mbt_aa_16861) { panic("assertion failed at md_marks_wbtest.mbt:327: " + __mbt_aa_16862) } }
         }
-        _ => { { let __mbt_aa_16856 = "no bar over all of it"; panic("abort: fail at md_marks_wbtest.mbt:324: " + __mbt_aa_16856) } }
+        _ => { { let __mbt_aa_16858 = "no bar over all of it"; panic("abort: fail at md_marks_wbtest.mbt:324: " + __mbt_aa_16858) } }
       }
     }
-    _ => { { let __mbt_aa_16854 = "the notes' foot not shown"; panic("abort: fail at md_marks_wbtest.mbt:320: " + __mbt_aa_16854) } }
+    _ => { { let __mbt_aa_16856 = "the notes' foot not shown"; panic("abort: fail at md_marks_wbtest.mbt:320: " + __mbt_aa_16856) } }
   }
 }
 
@@ -371,17 +371,52 @@ test "a phone: all of the file picked by Cmd+A has its bar above the reader's ow
 
       t.key(ui::key_code_select_all, mods=ui::mod_cmd)
       t.run_for(ui::move_most_ms)
-      { let __mbt_aa_16862 = ui::picked_is_all(); if !(__mbt_aa_16862) { panic("assertion failed at md_marks_wbtest.mbt:341: expected true") } }
+      { let __mbt_aa_16864 = ui::picked_is_all(); if !(__mbt_aa_16864) { panic("assertion failed at md_marks_wbtest.mbt:341: expected true") } }
       match t.query(.Button, label="复制") {
         Some(copy) => {
 
           let (_, cy, _, ch) = copy.rect
           let (_, ly, _, _) = layout.rect
-          { let __mbt_aa_16864 = cy + ch <= ly; let __mbt_aa_16865 : String = "the bar (\{mbt_compat::double_to_string(cy)}..\{mbt_compat::double_to_string(cy + ch)}) above the reader's controls (\{mbt_compat::double_to_string(ly)})"; if !(__mbt_aa_16864) { panic("assertion failed at md_marks_wbtest.mbt:345: " + __mbt_aa_16865) } }
+          { let __mbt_aa_16866 = cy + ch <= ly; let __mbt_aa_16867 : String = "the bar (\{mbt_compat::double_to_string(cy)}..\{mbt_compat::double_to_string(cy + ch)}) above the reader's controls (\{mbt_compat::double_to_string(ly)})"; if !(__mbt_aa_16866) { panic("assertion failed at md_marks_wbtest.mbt:345: " + __mbt_aa_16867) } }
         }
-        _ => { { let __mbt_aa_16863 = "no bar over all of it"; panic("abort: fail at md_marks_wbtest.mbt:342: " + __mbt_aa_16863) } }
+        _ => { { let __mbt_aa_16865 = "no bar over all of it"; panic("abort: fail at md_marks_wbtest.mbt:342: " + __mbt_aa_16865) } }
       }
     }
-    _ => { { let __mbt_aa_16861 = "the reader's controls not shown"; panic("abort: fail at md_marks_wbtest.mbt:338: " + __mbt_aa_16861) } }
+    _ => { { let __mbt_aa_16863 = "the reader's controls not shown"; panic("abort: fail at md_marks_wbtest.mbt:338: " + __mbt_aa_16863) } }
+  }
+}
+
+///|
+test "a phone: md selection bar stays above with room and flips below near floating top bar" {
+  let t = preview_tester("md", platform=2)
+  t.run_for(ui::move_most_ms)
+  // 1) Mid-page line with plenty of headroom: bar stays ABOVE the selected line (no unexpected flip).
+  let (mx, my, _, mh) = md_words_at(t, "会把新截图和旧的比一遍")
+  t.press_at(mx + 4.0, my + mh / 2.0)
+  t.run_for(ui::long_press_ms + md_hold_extra_ms)
+  t.release(mx + 4.0, my + mh / 2.0)
+  t.frame()
+  match t.query(.Button, label="引用") {
+    Some(mid_btn) => {
+
+      let (_, mby, _, mbh) = mid_btn.rect
+      { let __mbt_aa_16869 = mby + mbh <= my + 1.0; let __mbt_aa_16870 : String = "mid-page md bar (\{mbt_compat::double_to_string(mby)}..\{mbt_compat::double_to_string(mby + mbh)}) should stay above line (\{mbt_compat::double_to_string(my)})"; if !(__mbt_aa_16869) { panic("assertion failed at md_marks_wbtest.mbt:361: " + __mbt_aa_16870) } }
+      // 2) Scroll selected line up near the top of the reader: bar flips cleanly BELOW the line, never clipping off top.
+      t.wheel(mx + 4.0, 300.0, my - 24.0)
+      t.run_for(ui::move_most_ms)
+      let (_, ty, _, th) = md_words_at(t, "会把新截图和旧的比一遍")
+      match t.query(.Button, label="引用") {
+        Some(top_btn) => {
+
+          let (_, tby, _, _) = top_btn.rect
+          if ty <= 48.0 {
+            { let __mbt_aa_16872 = tby >= ty + th - 1.0; let __mbt_aa_16873 : String = "near-top md bar (y=\{mbt_compat::double_to_string(tby)}) should flip below line (\{mbt_compat::double_to_string(ty)}..\{mbt_compat::double_to_string(ty + th)})"; if !(__mbt_aa_16872) { panic("assertion failed at md_marks_wbtest.mbt:372: " + __mbt_aa_16873) } }
+          }
+          { let __mbt_aa_16874 = tby >= 0.0; let __mbt_aa_16875 : String = "md bar should never clip past top edge (y=\{mbt_compat::double_to_string(tby)})"; if !(__mbt_aa_16874) { panic("assertion failed at md_marks_wbtest.mbt:377: " + __mbt_aa_16875) } }
+        }
+        _ => { { let __mbt_aa_16871 = "missing near-top md selection bar"; panic("abort: fail at md_marks_wbtest.mbt:369: " + __mbt_aa_16871) } }
+      }
+    }
+    _ => { { let __mbt_aa_16868 = "missing mid-page md selection bar"; panic("abort: fail at md_marks_wbtest.mbt:359: " + __mbt_aa_16868) } }
   }
 }

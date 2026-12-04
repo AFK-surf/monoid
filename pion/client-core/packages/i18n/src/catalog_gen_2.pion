@@ -3,6 +3,16 @@
 
 pub fn catalog_entries_2(key : String) -> Option[LangEntries] {
   match key {
+    "core-views.software.install_failed" => Some(LangEntries::{ zh: CatalogEntry::Plain("安装失败"), zh_tw: CatalogEntry::Plain("安裝失敗"), en: CatalogEntry::Plain("Install failed"), ja: CatalogEntry::Plain("インストール失敗"), ko: CatalogEntry::Plain("설치 실패") })
+    "core-views.software.installing" => Some(LangEntries::{ zh: CatalogEntry::Plain("正在安装"), zh_tw: CatalogEntry::Plain("正在安裝"), en: CatalogEntry::Plain("Installing"), ja: CatalogEntry::Plain("インストール中"), ko: CatalogEntry::Plain("설치 중") })
+    "core-views.software.latest" => Some(LangEntries::{ zh: CatalogEntry::Plain("已是最新"), zh_tw: CatalogEntry::Plain("已是最新"), en: CatalogEntry::Plain("Up to date"), ja: CatalogEntry::Plain("最新の状態"), ko: CatalogEntry::Plain("최신 상태") })
+    "core-views.software.not_installed" => Some(LangEntries::{ zh: CatalogEntry::Plain("未安装"), zh_tw: CatalogEntry::Plain("未安裝"), en: CatalogEntry::Plain("Not installed"), ja: CatalogEntry::Plain("未インストール"), ko: CatalogEntry::Plain("설치되지 않음") })
+    "core-views.software.override" => Some(LangEntries::{ zh: CatalogEntry::Plain("本地替换版"), zh_tw: CatalogEntry::Plain("本機替換版"), en: CatalogEntry::Plain("Local override"), ja: CatalogEntry::Plain("ローカルオーバーライド"), ko: CatalogEntry::Plain("로컬 오버라이드") })
+    "core-views.software.override_based" => Some(LangEntries::{ zh: CatalogEntry::Plain("本地替换版（基于 {base}）"), zh_tw: CatalogEntry::Plain("本機替換版（基於 {base}）"), en: CatalogEntry::Plain("Local override (based on {base})"), ja: CatalogEntry::Plain("ローカルオーバーライド（{base} ベース）"), ko: CatalogEntry::Plain("로컬 오버라이드({base} 기반)") })
+    "core-views.software.separator" => Some(LangEntries::{ zh: CatalogEntry::Plain("；"), zh_tw: CatalogEntry::Plain("；"), en: CatalogEntry::Plain("; "), ja: CatalogEntry::Plain("、"), ko: CatalogEntry::Plain("; ") })
+    "core-views.software.unknown" => Some(LangEntries::{ zh: CatalogEntry::Plain("版本未知"), zh_tw: CatalogEntry::Plain("版本未知"), en: CatalogEntry::Plain("Unknown"), ja: CatalogEntry::Plain("バージョン不明"), ko: CatalogEntry::Plain("알 수 없음") })
+    "core-views.software.update_failed" => Some(LangEntries::{ zh: CatalogEntry::Plain("更新失败"), zh_tw: CatalogEntry::Plain("更新失敗"), en: CatalogEntry::Plain("Update failed"), ja: CatalogEntry::Plain("アップデート失敗"), ko: CatalogEntry::Plain("업데이트 실패") })
+    "core-views.software.updating" => Some(LangEntries::{ zh: CatalogEntry::Plain("正在更新"), zh_tw: CatalogEntry::Plain("正在更新"), en: CatalogEntry::Plain("Updating"), ja: CatalogEntry::Plain("アップデート中"), ko: CatalogEntry::Plain("업데이트 중") })
     "core-views.spent.back" => Some(LangEntries::{ zh: CatalogEntry::Plain("{when}恢复"), zh_tw: CatalogEntry::Plain("{when}恢復"), en: CatalogEntry::Plain("Back {when}"), ja: CatalogEntry::Plain("{when}に回復"), ko: CatalogEntry::Plain("{when} 복구") })
     "core-views.spent.text" => Some(LangEntries::{ zh: CatalogEntry::Plain("额度已用完"), zh_tw: CatalogEntry::Plain("額度已用完"), en: CatalogEntry::Plain("Out of quota"), ja: CatalogEntry::Plain("利用枠の上限"), ko: CatalogEntry::Plain("한도 소진") })
     "core-views.spent.until" => Some(LangEntries::{ zh: CatalogEntry::Plain("额度已用完 · {back}"), zh_tw: CatalogEntry::Plain("額度已用完 · {back}"), en: CatalogEntry::Plain("Out of quota · {back}"), ja: CatalogEntry::Plain("利用枠の上限 · {back}"), ko: CatalogEntry::Plain("한도 소진 · {back}") })
@@ -1393,16 +1403,6 @@ pub fn catalog_entries_2(key : String) -> Option[LangEntries] {
     "web-main.preset.autoStation" => Some(LangEntries::{ zh: CatalogEntry::Plain("自动分配"), zh_tw: CatalogEntry::Plain("自動分配"), en: CatalogEntry::Plain("Auto station"), ja: CatalogEntry::Plain("自動割り当て"), ko: CatalogEntry::Plain("자동 배정") })
     "web-main.preset.hasInstructions" => Some(LangEntries::{ zh: CatalogEntry::Plain("含指令"), zh_tw: CatalogEntry::Plain("含指令"), en: CatalogEntry::Plain("Instructions"), ja: CatalogEntry::Plain("指示あり"), ko: CatalogEntry::Plain("지침 포함") })
     "web-main.preset.stationsCount" => Some(LangEntries::{ zh: CatalogEntry::Plain("{n} 台 station"), zh_tw: CatalogEntry::Plain("{n} 台 station"), en: CatalogEntry::Plain("{n} stations"), ja: CatalogEntry::Plain("{n} 台の station"), ko: CatalogEntry::Plain("station {n}대") })
-    "web-main.rail.chats" => Some(LangEntries::{ zh: CatalogEntry::Plain("对话"), zh_tw: CatalogEntry::Plain("對話"), en: CatalogEntry::Plain("Chats"), ja: CatalogEntry::Plain("チャット"), ko: CatalogEntry::Plain("대화") })
-    "web-main.rail.kind.attention" => Some(LangEntries::{ zh: CatalogEntry::Plain("提醒"), zh_tw: CatalogEntry::Plain("提醒"), en: CatalogEntry::Plain("Alerts"), ja: CatalogEntry::Plain("通知"), ko: CatalogEntry::Plain("알림") })
-    "web-main.rail.kind.lists" => Some(LangEntries::{ zh: CatalogEntry::Plain("对话列表"), zh_tw: CatalogEntry::Plain("對話列表"), en: CatalogEntry::Plain("Chat lists"), ja: CatalogEntry::Plain("チャットリスト"), ko: CatalogEntry::Plain("대화 목록") })
-    "web-main.rail.kind.places" => Some(LangEntries::{ zh: CatalogEntry::Plain("页面"), zh_tw: CatalogEntry::Plain("頁面"), en: CatalogEntry::Plain("Pages"), ja: CatalogEntry::Plain("ページ"), ko: CatalogEntry::Plain("페이지") })
-    "web-main.rail.remote" => Some(LangEntries::{ zh: CatalogEntry::Plain("远程"), zh_tw: CatalogEntry::Plain("遠端"), en: CatalogEntry::Plain("Remote"), ja: CatalogEntry::Plain("リモート"), ko: CatalogEntry::Plain("원격") })
-    "web-main.relay.action" => Some(LangEntries::{ zh: CatalogEntry::Plain("接力到频道"), zh_tw: CatalogEntry::Plain("接力到頻道"), en: CatalogEntry::Plain("Relay to channel"), ja: CatalogEntry::Plain("チャンネルに引き継ぐ"), ko: CatalogEntry::Plain("채널에서 이어가기") })
-    "web-main.relay.kind.channel" => Some(LangEntries::{ zh: CatalogEntry::Plain("新 thread"), zh_tw: CatalogEntry::Plain("新 thread"), en: CatalogEntry::Plain("New thread"), ja: CatalogEntry::Plain("新しいスレッド"), ko: CatalogEntry::Plain("새 스레드") })
-    "web-main.relay.kind.group" => Some(LangEntries::{ zh: CatalogEntry::Plain("普通群 · 接管群会话"), zh_tw: CatalogEntry::Plain("一般群組 · 接管群組會話"), en: CatalogEntry::Plain("Group · takes over its chat"), ja: CatalogEntry::Plain("グループ・会話を引き継ぐ"), ko: CatalogEntry::Plain("일반 그룹 · 그룹 대화 인계") })
-    "web-main.relay.kind.space" => Some(LangEntries::{ zh: CatalogEntry::Plain("Group 空间 · 新话题"), zh_tw: CatalogEntry::Plain("Group 空間 · 新話題"), en: CatalogEntry::Plain("Group space · new topic"), ja: CatalogEntry::Plain("Group スペース・新しいトピック"), ko: CatalogEntry::Plain("Group 스페이스 · 새 토픽") })
-    "web-main.relay.kind.topics" => Some(LangEntries::{ zh: CatalogEntry::Plain("话题群 · 新话题"), zh_tw: CatalogEntry::Plain("話題群組 · 新話題"), en: CatalogEntry::Plain("Topic group · new topic"), ja: CatalogEntry::Plain("トピックグループ・新しいトピック"), ko: CatalogEntry::Plain("토픽 그룹 · 새 토픽") })
     _ => catalog_entries_3(key)
   }
 }

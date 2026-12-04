@@ -476,7 +476,7 @@ fn lines_pick_bar_node(stage : @view.View, vw : Viewer, notes_side : () -> Bool)
           } else {
             0.0
           }),
-        piece=@ui.picked_end_piece(p),
+        piece=if p.finger && !@ui.picked_is_all() { @ui.picked_box_piece(p) } else { @ui.picked_end_piece(p) },
         while_seen=true,
       )
       |> ignore

@@ -6,7 +6,7 @@
 // source_commit: ea2f6be96149cfe5ddb109105dde9063c74d3e8e
 // api_map_sha256: 5353ca3b09bc2d76765310b5aa04e253d1d8a1c44dfc9e7dcc0cf6f2b2b5599c
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
-// abi-sha256: 6d34ca399f01d23a1a0d5d06d7eaeafc3b117be7f0d9dc6141d0019a94467bd8
+// abi-sha256: 4c5ba787bcce12611adef46772d51d6929c2105ac2fcfd53327e37deb1a323ff
 
 import "mbt_compat"
 import "sfbase"
@@ -126,7 +126,7 @@ test "ways told: the sidebar's 用量 hovered, after its core answered and befor
       let t = ways_wide("chat", ms, settled=settled)
       // (as it opens: hovered the frame the sidebar first shows 用量, what it holds still to come)
       while !hover_usage(t) {
-        { let __mbt_aa_32747 = t.time() < 10000.0; let __mbt_aa_32748 : String = "\{name}: no 用量 to hover"; if !(__mbt_aa_32747) { panic("assertion failed at ways_told_wbtest.mbt:111: " + __mbt_aa_32748) } }
+        { let __mbt_aa_32798 = t.time() < 10000.0; let __mbt_aa_32799 : String = "\{name}: no 用量 to hover"; if !(__mbt_aa_32798) { panic("assertion failed at ways_told_wbtest.mbt:111: " + __mbt_aa_32799) } }
         t.frame_at(t.time() + ui::frame_period_default)
       }
       let from = t.time()
@@ -167,7 +167,7 @@ test "ways told: the rail's places one after another and back to the chats, its 
         let (x, y, w, h) = b.rect
         t.tap(x + w / 2.0, y + h / 2.0)
       }
-      Option::None => { let __mbt_aa_32749 = "rail back: no 对话 on the rail"; panic("abort: fail at ways_told_wbtest.mbt:152: " + __mbt_aa_32749) }
+      Option::None => { let __mbt_aa_32800 = "rail back: no 对话 on the rail"; panic("abort: fail at ways_told_wbtest.mbt:152: " + __mbt_aa_32800) }
     }
     t.run_for(ms * 8.0 + 1000.0)
     ways_after(t, found, "rail back to the chats", ms, from)

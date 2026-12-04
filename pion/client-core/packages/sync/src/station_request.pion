@@ -56,7 +56,8 @@ pub fn RequestHandle::cancel(self : RequestHandle) -> Unit {
   }
 }
 
-/// `request_k` in a task of its own on `rt` (named `label`), so it can be cut short (`RequestHandle::cancel`).
+/// `request_k` in a task of its own on `rt` (named `label`), so it can be cut short (`RequestHandle::cancel`). `before`:
+/// asked in that task right before it is sent; false, it is not sent and its caller answered `Interrupted`.
 pub fn StationTransport::request_cancelable_k(
   self : StationTransport,
   rt : effect::Runtime,
@@ -66,10 +67,16 @@ pub fn StationTransport::request_cancelable_k(
   headers : Array[(String, String)],
   body : Bytes,
   k : (effect::Exit[HttpReply]) -> Unit,
+  before : () -> Bool = fn() -> Bool { true },
 ) -> RequestHandle {
   let h = RequestHandle::{ over: false, fiber: None, k: Some(k) }
   let fiber = rt.fork_quiet_named(label, fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
     if h.over {
+      fk(effect::Exit::Succeeded(()))
+      return
+    }
+    if !before() {
+      h.settle(effect::Exit::Interrupted)
       fk(effect::Exit::Succeeded(()))
       return
     }

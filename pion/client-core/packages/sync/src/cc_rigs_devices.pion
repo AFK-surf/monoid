@@ -34,6 +34,8 @@ struct RigsDevicesStore {
   /// The account's turn (moved as the account's state is cleared) and each station's (moved as it is let go of).
   mut epoch : Int64
   station_epochs : Map[String, Int64]
+  /// The number of the settings signed here last, by rig (and by `<rig>\n<device>` of a device: `Rigs.#numbered`).
+  numbered : Map[String, Int64]
 }
 
 fn RigsDevicesStore::new() -> RigsDevicesStore {
@@ -45,6 +47,7 @@ fn RigsDevicesStore::new() -> RigsDevicesStore {
     again: Map::new(),
     epoch: 0L,
     station_epochs: Map::new(),
+    numbered: Map::new(),
   }
 }
 
@@ -55,6 +58,7 @@ fn RigsDevicesStore::clear(self : RigsDevicesStore) -> Unit {
   self.told.clear()
   self.reading.clear()
   self.again.clear()
+  self.numbered.clear()
   self.epoch += 1L
 }
 
@@ -309,6 +313,11 @@ fn ClientCore::evaluate_rigs_devices_topic(self : ClientCore, id : Int64, topic 
   if !self.can_read_confirmed_key(ws, "workspace:" + ws) {
     return Some(protocol::CoreEvent::Waiting(id))
   }
+  Some(protocol::CoreEvent::Value(id, self.rigs_devices_value(ws, topic.name == "rigs"), None))
+}
+
+/// The `rigs` topic's value of `ws` (`rigs`), else its `devices` topic's (`Rigs.value`, `Devices.value`).
+fn ClientCore::rigs_devices_value(self : ClientCore, ws : String, rigs : Bool) -> base_codec::Json {
   let viewer = self.rigs_viewer(ws)
   let view = self.rigs_view_of(ws)
   let rigs_said : Array[present::RigsSaid] = []
@@ -316,8 +325,8 @@ fn ClientCore::evaluate_rigs_devices_topic(self : ClientCore, id : Int64, topic 
   for i in 0..<rs.length() {
     rigs_said.push(present::RigsSaid::{ address: rs[i].0, station: rs[i].1, rigs: rd_list_of(rs[i].2, "rigs") })
   }
-  if topic.name == "rigs" {
-    return Some(protocol::CoreEvent::Value(id, present::rigs_value(viewer, view, rigs_said), None))
+  if rigs {
+    return present::rigs_value(viewer, view, rigs_said)
   }
   let devices_said : Array[present::DevicesSaid] = []
   let ds = self.rigs_devices_said("devices", ws)
@@ -329,5 +338,5 @@ fn ClientCore::evaluate_rigs_devices_topic(self : ClientCore, id : Int64, topic 
       phones: rd_list_of(ds[i].2, "phones"),
     })
   }
-  Some(protocol::CoreEvent::Value(id, present::devices_value(viewer, view, rigs_said, devices_said), None))
+  present::devices_value(viewer, view, rigs_said, devices_said)
 }
