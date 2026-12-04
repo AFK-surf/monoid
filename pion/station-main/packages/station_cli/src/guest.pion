@@ -1,5 +1,5 @@
 // `stillfail guest …` on this machine (1:1 with Node `station/src/guest/cli.ts`): the local guest API's switch, port
-// and tokens, written where the running station reads them (config.json, `guest-tokens.json`), which it follows
+// and tokens, written where the running station reads them (config.json, `guest-tokens.db`), which it follows
 // without a restart. A token is printed once, as made.
 
 import "base_codec"
@@ -64,7 +64,7 @@ fn guest_print(j : base_codec::Json) -> CliResult {
   CliResult::ok(base_codec::json_stringify(j) + "\n")
 }
 
-pub fn run_guest_command(argv : Array[String], data : String, env : Map[String, String], ports : CliPorts, files : station_ops::GuestFiles) -> CliResult {
+pub fn run_guest_command(argv : Array[String], data : String, env : Map[String, String], ports : CliPorts, store : station_ops::GuestStore) -> CliResult {
   let words = guest_words(argv)
   let what = if words.length() > 0 { words[0] } else { "" }
   let open_cfg = fn() -> Result[station_ops::ConfigFile, String] {
@@ -83,13 +83,13 @@ pub fn run_guest_command(argv : Array[String], data : String, env : Map[String, 
       Err(e) => return CliResult::err(1, e + "\n")
     }
     match cfg.update(fn(raw : base_codec::Json) -> base_codec::Json { cli_set_json_field(raw, "guestApi", next) }) {
-      Ok(_) => guest_print(station_ops::guest_status_json(files, cfg.raw()))
+      Ok(_) => guest_print(station_ops::guest_status_json(store, cfg.raw()))
       Err(e) => CliResult::err(1, station_ops::config_err_msg(e) + "\n")
     }
   }
   if what == "status" {
     return match open_cfg() {
-      Ok(cfg) => guest_print(station_ops::guest_status_json(files, cfg.raw()))
+      Ok(cfg) => guest_print(station_ops::guest_status_json(store, cfg.raw()))
       Err(e) => CliResult::err(1, e + "\n")
     }
   }
@@ -120,7 +120,7 @@ pub fn run_guest_command(argv : Array[String], data : String, env : Map[String, 
           _ => Err("CSPRNG failed")
         }
       }
-      return match station_ops::create_guest_token(files, label, sc, (ports.now_ms)(), random, guest_home_of(ports, data)) {
+      return match station_ops::create_guest_token(store, label, sc, (ports.now_ms)(), random, guest_home_of(ports, data)) {
         Ok(j) => {
           let printed = guest_print(j)
           if station_common::json_str_field(j, "scope").unwrap_or("") != "read" {
@@ -133,7 +133,7 @@ pub fn run_guest_command(argv : Array[String], data : String, env : Map[String, 
       }
     }
     if sub == "list" {
-      return match station_ops::read_guest_tokens(files) {
+      return match station_ops::read_guest_tokens(store) {
         Ok(ts) => {
           let rows : Array[base_codec::Json] = []
           for t in ts { rows.push(station_ops::guest_token_view(t)) }
@@ -143,7 +143,7 @@ pub fn run_guest_command(argv : Array[String], data : String, env : Map[String, 
       }
     }
     if sub == "revoke" && words.length() >= 3 {
-      return match station_ops::revoke_guest_token(files, words[2]) {
+      return match station_ops::revoke_guest_token(store, words[2]) {
         Ok(true) => guest_print(base_codec::json_obj([("ok", base_codec::json_bool(true)), ("revoked", base_codec::json_str(words[2]))]))
         Ok(false) => CliResult::err(1, "no guest token " + words[2] + "\n")
         Err(e) => CliResult::err(1, e + "\n")

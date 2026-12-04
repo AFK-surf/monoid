@@ -1,0 +1,39 @@
+import "base_codec"
+import "sql_db"
+import "station_store"
+import "station_sys"
+
+// A chat a local guest started posts and reads only in its own chat, with no card and only its own files (Node
+// `station/test/guest-api.test.ts`: "a guest's chat posts and reads only in its own chat").
+
+test "a guest's chat posts and reads only in its own chat, with no card and only files of its workspace" {
+  let root = "/tmp/sf-guest-chat-" + station_sys::random_hex(6).unwrap_or("t")
+  let room = root + "/room"
+  let _ = station_sys::mkdir_p(room)
+  let _ = station_sys::write_file_atomic(room + "/mine.txt", "mine".to_bytes())
+  let _ = station_sys::write_file_atomic(root + "/secret.txt", "secret".to_bytes())
+  let _ = station_sys::symlink(root + "/secret.txt", room + "/escape.txt")
+  let db = match sql_db::Db::create(root + "/stillfail.db") { Ok(d) => d; Err(e) => panic(e.message) }
+  match station_store::init_schema(db, 1) { Ok(_) => (); Err(e) => panic(e.message) }
+  let run = fn(sql : String, params : Array[base_codec::Json]) -> Unit {
+    match db.run(sql, params) { Ok(_) => (); Err(e) => panic(e.message) }
+  }
+  run("INSERT INTO sessions(key,connect,scope,created_by,runtime,profile,workspace,token,created_at,last_active_at,ws) VALUES('g1','chat','g1','guest:g_00000001','claude','cc',?1,'tok-g',1,1,'ws')", [base_codec::json_str(room)])
+  run("INSERT INTO threads(id,surface,channel,thread_ts,created_at,home) VALUES(1,'chat','CHAT','1.0',1,'g1'),(2,'chat','CHAT','2.0',1,'m1')", [])
+  run("INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(1,'g1','chat',1),(2,'g1','chat',1)", [])
+  let post = fn(fields : Array[(String, base_codec::Json)]) -> Option[String] { guest_chat_refusal(db, "g1", base_codec::json_obj(fields), true) }
+  let own = ("to", base_codec::json_str("CHAT/1.0"))
+  debug_assert(post([own, ("text", base_codec::json_str("hello"))]).is_none(), "its own chat")
+  debug_assert(post([("to", base_codec::json_str("CHAT/2.0")), ("text", base_codec::json_str("hi"))]).is_some(), "not a member's chat it was brought into")
+  debug_assert(guest_chat_refusal(db, "g1", base_codec::json_obj([("to", base_codec::json_str("CHAT/2.0"))]), false).is_some(), "nor reads it")
+  debug_assert(guest_chat_refusal(db, "g1", base_codec::json_obj([own]), false).is_none(), "reads its own")
+  debug_assert(post([("to", base_codec::json_str("oc_123")), ("text", base_codec::json_str("hi"))]).is_some(), "no Feishu chat")
+  debug_assert(post([("to", base_codec::json_str("ada@example.com")), ("text", base_codec::json_str("hi"))]).is_some(), "no email")
+  debug_assert(post([own, ("text", base_codec::json_str("pick")), ("card", base_codec::json_obj([("type", base_codec::json_str("options"))]))]).is_some(), "no card")
+  debug_assert(post([own, ("text", base_codec::json_str("here")), ("files", base_codec::json_arr([base_codec::json_str("mine.txt")]))]).is_none(), "its own file")
+  debug_assert(post([own, ("text", base_codec::json_str("x")), ("files", base_codec::json_arr([base_codec::json_str(root + "/secret.txt")]))]).is_some(), "not a file outside")
+  debug_assert(post([own, ("text", base_codec::json_str("x")), ("files", base_codec::json_arr([base_codec::json_str("escape.txt")]))]).is_some(), "not through a link")
+  debug_assert(post([own, ("text", base_codec::json_str("see [it](" + root + "/secret.txt)"))]).is_some(), "not linked from its text")
+  debug_assert(post([own, ("text", base_codec::json_str("see [it](mine.txt)"))]).is_none(), "its own linked")
+  db.close()
+}

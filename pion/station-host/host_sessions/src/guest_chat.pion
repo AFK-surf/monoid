@@ -1,0 +1,52 @@
+// What a chat a local guest started may post and read here (`station_ops::guest_chat_refusal`, Node
+// `conversations.ts` `guestChatRefusal`): only in its own chat, with no card, and files (given or linked from its
+// text) only from its own workspace, resolved through every link.
+
+import "base_codec"
+import "sql_db"
+import "station_jobs"
+import "station_ops"
+import "station_screens"
+
+fn guest_chat_refusal(db : sql_db::Db, session : String, args : base_codec::Json, posting : Bool) -> Option[String] {
+  let fs = station_jobs::sys_fs()
+  station_ops::guest_chat_refusal(
+    args,
+    posting,
+    fn() -> Result[Bool, String] {
+      let to = field(args, "to").trim()
+      match db.first(
+        "SELECT COALESCE(t.home,'') AS home FROM thread_sessions m JOIN threads t ON t.id=m.thread WHERE m.session=?1 AND m.left_at IS NULL AND t.channel||'/'||t.thread_ts=?2 LIMIT 1",
+        [base_codec::json_str(session), base_codec::json_str(to)],
+      ) {
+        Ok(Some(row)) => Ok(text_column(row, "home") == session)
+        Ok(None) => Err(to + " is not a conversation of this session")
+        Err(e) => Err(e.message)
+      }
+    },
+    fn() -> Option[String] {
+      match db.first("SELECT workspace FROM sessions WHERE key=?1 LIMIT 1", [base_codec::json_str(session)]) {
+        Ok(Some(row)) => Some(text_column(row, "workspace"))
+        _ => None
+      }
+    },
+    fn(text : String, _given : Array[String], room : String) -> Result[Array[String], String] {
+      let prepared = station_screens::prepare_local_links_with(
+        text,
+        [],
+        room,
+        false,
+        fn(p : String) -> Bool {
+          match (fs.stat)(p) {
+            Some(st) => st.is_file()
+            None => false
+          }
+        },
+        fn(p : String) -> Option[String] { (fs.realpath)(p) },
+      )?
+      Ok(prepared.paths)
+    },
+    "/",
+    fn(p : String) -> Option[String] { (fs.realpath)(p) },
+  )
+}

@@ -115,11 +115,10 @@ import { reviewUndecided, startReview } from "./review.ts";
 import { readAgentEnvFrom } from "../ops/agent-env.ts";
 import { CardOutcomeWorker } from "../store/card-outbox-worker.ts";
 import { type PageBase, pageOrigin, sessionPage } from "./page.ts";
-import { isGuestName } from "./starter.ts";
 import { GuestApi } from "../guest/api.ts";
 import { guestHost } from "../guest/host.ts";
 import { GuestServer } from "../guest/server.ts";
-import { GuestTokenCache } from "../guest/tokens.ts";
+import { GuestTokenCache, GuestTokenDb } from "../guest/tokens.ts";
 
 /// server.rs `encode` (encodeURIComponent).
 const encode = encodeURIComponent;
@@ -805,7 +804,7 @@ export const AgentsLive = (control: Control) =>
           traces: () => meshSide.traces ?? null,
           runtimeOf: (session) => store.getSession(session)?.runtime ?? undefined,
           dynamicTools: (session) => managedMcp.exposedFor(store.sessionWs(session) ?? cloud.home()),
-          guest: (session) => isGuestName(store.starter(session) ?? ""),
+          guest: (session) => store.startedByGuest(session),
         },
       );
 
@@ -1131,7 +1130,7 @@ export const AgentsLive = (control: Control) =>
 
       let door: AgentsDoor | null = null;
       // The local guest API (guest/server.ts): opened as config.json says once this process serves, closed with the door.
-      const guests = new GuestServer(data, config, new GuestApi(guestHost({ hub, cloud, version })), new GuestTokenCache(data), previous);
+      const guests = new GuestServer(data, config, new GuestApi(guestHost({ hub, cloud, version })), new GuestTokenCache(new GuestTokenDb(data, 0)), previous);
       const peerRoute = () => peers.route;
       parts.door(copilotDoor((key, id) => {
         const row = store.getSession(key);

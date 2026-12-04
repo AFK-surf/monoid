@@ -46,12 +46,13 @@ export type GuestHost = {
   onHomeChange(listener: () => void): () => void;
   /// Why chats cannot be made or written here now (a rig, not enrolled, removed); null: they can.
   writesRefused(): string | null;
-  /// The home workspace's chats, newest first: only those `by` started, or all (null).
-  chats(by: string | null, archived: boolean, limit: number): GuestChat[];
-  /// A chat of the home workspace; null: none there.
-  chat(key: string): GuestChat | null;
-  messages(key: string, after: number | null, before: number | null, limit: number): GuestMessage[];
-  create(asked: { actor: string; title: string | null; runtime: string | null; model: string | null; key: string | null }):
+  /// Workspace `ws`'s chats (the token's: the home it was made for), newest first: only those `by` started, or all (null).
+  chats(ws: string, by: string | null, archived: boolean, limit: number): GuestChat[];
+  /// A chat of workspace `ws`; null: none there.
+  chat(ws: string, key: string): GuestChat | null;
+  messages(ws: string, key: string, after: number | null, before: number | null, limit: number): GuestMessage[];
+  /// A chat made in workspace `ws`.
+  create(asked: { actor: string; title: string | null; runtime: string | null; model: string | null; key: string | null; ws: string }):
     Promise<{ session: string; thread: number; created: boolean }>;
   say(key: string, actor: string, text: string): number;
   stop(key: string): Promise<void>;
@@ -127,7 +128,7 @@ export class GuestApi {
 
   /// The chat `key`, if this token may read it.
   #readable(token: GuestToken, key: string): GuestChat {
-    const chat = this.host.chat(key);
+    const chat = this.host.chat(token.workspace, key);
     if (chat === null) return refuse(404, `unknown chat ${key}`);
     if (!readsAll(token.scope) && chat.createdBy !== guestActor(token.id)) refuse(403, "this token reads only the chats it started");
     return chat;
@@ -138,7 +139,7 @@ export class GuestApi {
     if (!writes(token.scope)) refuse(403, "this token only reads");
     const why = this.host.writesRefused();
     if (why !== null) refuse(403, why);
-    const chat = this.host.chat(key);
+    const chat = this.host.chat(token.workspace, key);
     if (chat === null) return refuse(404, `unknown chat ${key}`);
     if (chat.createdBy !== guestActor(token.id)) refuse(403, "a guest writes, stops and archives only the chats it started");
     return chat;
@@ -151,7 +152,7 @@ export class GuestApi {
   list(token: GuestToken, q: { limit: string | null; archived: string | null }) {
     const limit = int(q.limit, GUEST_CHATS_DEFAULT, GUEST_CHATS_MOST);
     if (q.archived !== null && q.archived !== "0" && q.archived !== "1") refuse(400, "archived is 0 or 1");
-    return { chats: this.host.chats(readsAll(token.scope) ? null : guestActor(token.id), q.archived === "1", limit) };
+    return { chats: this.host.chats(token.workspace, readsAll(token.scope) ? null : guestActor(token.id), q.archived === "1", limit) };
   }
 
   get(token: GuestToken, key: string) {
@@ -161,7 +162,7 @@ export class GuestApi {
   messages(token: GuestToken, key: string, q: { limit: string | null; after: string | null; before: string | null }) {
     const chat = this.#readable(token, key);
     const limit = int(q.limit, GUEST_MESSAGES_DEFAULT, GUEST_MESSAGES_MOST);
-    return { session: chat.session, thread: chat.thread, messages: this.host.messages(key, seq(q.after, "after"), seq(q.before, "before"), limit) };
+    return { session: chat.session, thread: chat.thread, messages: this.host.messages(token.workspace, key, seq(q.after, "after"), seq(q.before, "before"), limit) };
   }
 
   async create(token: GuestToken, i: Record<string, unknown>, idempotency: string | null): Promise<GuestAnswer> {
@@ -178,14 +179,21 @@ export class GuestApi {
     try {
       made = await this.host.create({
         actor, title: str(i, "title"), runtime: str(i, "runtime", 40), model: str(i, "model", 200),
-        key: key === null ? null : `${actor}:${key}`,
+        key: key === null ? null : `${actor}:${key}`, ws: token.workspace,
       });
     } catch (e) {
       if (e instanceof Refusal) throw e;
       return refuse(400, (e as Error).message);
     }
-    if (made.created && text.trim() !== "") this.host.say(made.session, actor, text);
-    const chat = this.host.chat(made.session);
+    if (made.created && text.trim() !== "") {
+      try {
+        this.host.say(made.session, actor, text);
+      } catch (e) {
+        // (the chat is there: its session told, so the guest says its first message again rather than making another)
+        return answer(502, { error: `the chat was made but its first message was not said (${(e as Error).message}): send it with POST /v1/guest/chats/:key/messages`, session: made.session });
+      }
+    }
+    const chat = this.host.chat(token.workspace, made.session);
     return answer(made.created ? 201 : 200, { session: made.session, thread: made.thread, title: chat?.title ?? null, state: chat?.state ?? "idle", createdBy: actor });
   }
 
@@ -223,7 +231,7 @@ export class GuestApi {
   }
 
   /// A change as this stream is told it (`event`, `data`), or nothing when it is not this stream's. `chat`: the change's
-  /// chat as `host.chat` reads it, read once for every stream.
+  /// chat as `host.chat` reads it in the stream's workspace, read once for every stream as the change is told.
   told(follow: GuestFollow, change: GuestChange, chat: GuestChat | null): { event: string; data: unknown } | null {
     if (follow.keys !== null && !follow.keys.has(change.key)) return null;
     if (chat === null || (follow.by !== null && chat.createdBy !== follow.by)) return null;
@@ -304,7 +312,8 @@ export class GuestApi {
             case "guest_chat_create": {
               const { key, ...rest } = args;
               const made = await this.create(token, { ...rest, ...(key !== undefined ? { key } : {}) }, null);
-              return text(made.body);
+              // (a chat made whose first message was not said is an error that still names its session)
+              return made.status >= 400 ? reply({ result: { content: [{ type: "text", text: JSON.stringify(made.body) }], isError: true } }) : text(made.body);
             }
             case "guest_chat_send": return text(this.send(token, need("chat"), { text: args.text }));
             case "guest_chat_stop": return text(await this.stop(token, need("chat"), {}));

@@ -532,6 +532,14 @@ pub fn wire_daemon_mcp_remote_system(
       Err(_) => false
     }
   })
+  core.agents.read_guest_file = Some(fn(root : String, rel : String) -> Result[Bytes, String] {
+    match station_sys::read_file_under_nofollow_capped(root, rel, 52428800L) {
+      Ok(b) => Ok(b)
+      Err(-5) => Err("not a plain file of this chat's workspace (a link is never followed)")
+      Err(-6) => Err("too large (over 50 MB)")
+      Err(rc) => Err("not read (" + rc.to_string() + ")")
+    }
+  })
   core.agents.is_workspace_bound = Some(fn(session : String) -> Bool {
     if ctx.cloud.removed() {
       return false

@@ -914,6 +914,72 @@ pub fn attach_agent_files(
   Ok(out)
 }
 
+/// A guest's chat's files (Node `conversations.ts` `attach` for a guest's chat): each found inside `workspace`'s real
+/// path, then read by `read_under(room, rel)` on descriptors opened under the room with no link followed, so what
+/// goes is what was checked, never a file swapped for a link after.
+pub fn attach_guest_files(
+  fs : station_jobs::FsPort,
+  random_bytes_fn : (Int) -> Result[Bytes, String],
+  workspace : String,
+  paths : Array[String],
+  now_ms : Int64,
+  read_under : (String, String) -> Result[Bytes, String],
+) -> Result[Array[AttachmentItem], String] {
+  if paths.length() > MAX_AGENT_FILES {
+    return Err("at most 10 files per message")
+  }
+  let sep = fs.sep
+  let room = match (fs.realpath)(workspace) {
+    Some(r) => att_strip_trailing_sep(r, sep)
+    None => return Err("this chat's workspace is not there: post no files")
+  }
+  let uploads_dir = att_clean_path(nodepath::join(sep, [workspace, "uploads"]), sep)
+  let _ = (fs.mkdir_p)(uploads_dir)
+  let out : Array[AttachmentItem] = []
+  for given in paths {
+    let full = if nodepath::is_absolute(sep, given) { att_clean_path(given, sep) } else { att_clean_path(nodepath::join(sep, [workspace, given]), sep) }
+    let real = match (fs.realpath)(full) {
+      Some(r) => r
+      None => return Err("no such file: " + given)
+    }
+    if real.length() <= room.length() + 1 || !att_path_inside(real, room, sep) {
+      return Err(given + " is outside this chat's workspace: a chat a local guest started posts only its own files")
+    }
+    let rel = real.slice(room.length() + 1, real.length())
+    let bytes = match read_under(room, rel) {
+      Ok(b) => b
+      Err(e) => return Err(given + ": " + e)
+    }
+    if bytes.length().to_int64() > MAX_AGENT_FILE_BYTES {
+      return Err("too large (over 50 MB): " + given)
+    }
+    let name = nodepath::basename(sep, full)
+    let rand_hex = match random_bytes_fn(4) {
+      Ok(rb) => crypto::bytes_to_hex(rb)
+      Err(e) => return Err("failed to generate attachment id: " + e)
+    }
+    let dest_path = att_clean_path(nodepath::join(sep, [uploads_dir, now_ms.to_string() + "-" + rand_hex + "-" + att_safe_upload_basename(name)]), sep)
+    if !(fs.write_file_mode)(dest_path, bytes, 384, false) {
+      return Err("failed to copy attachment: " + given)
+    }
+    let (w_opt, h_opt) = match station_sessions::parse_image_size(bytes) {
+      Some((w, h)) => (Some(w), Some(h))
+      None => (None, None)
+    }
+    out.push(AttachmentItem::{
+      name: att_truncate_chars(name, 200),
+      path: dest_path,
+      size: bytes.length().to_int64(),
+      width: w_opt,
+      height: h_opt,
+      thumbhash: None,
+      duration: None,
+      frames: None,
+    })
+  }
+  Ok(out)
+}
+
 // ---------------------------------------------------------------------------
 // Markdown inline local-link preparation (delegates to `station_screens::prepare_local_links`)
 // ---------------------------------------------------------------------------

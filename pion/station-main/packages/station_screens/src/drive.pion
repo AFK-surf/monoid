@@ -1302,20 +1302,37 @@ pub fn prepare_local_links(
   is_win : Bool,
   fs : DriveFs,
 ) -> Result[PreparedLinks, String] {
+  prepare_local_links_with(
+    text,
+    paths_in,
+    workspace,
+    is_win,
+    fn(p : String) -> Bool {
+      match (fs.stat)(p) {
+        Ok(st) => st.is_file
+        Err(_) => false
+      }
+    },
+    fn(p : String) -> Option[String] {
+      match (fs.realpath)(p) {
+        Ok(r) => Some(r)
+        Err(_) => None
+      }
+    },
+  )
+}
+
+/// `prepare_local_links` over whether a path is a file and its real path, as the caller has them.
+pub fn prepare_local_links_with(
+  text : String,
+  paths_in : Array[String],
+  workspace : String,
+  is_win : Bool,
+  is_file : (String) -> Bool,
+  canon : (String) -> Option[String],
+) -> Result[PreparedLinks, String] {
   let paths : Array[String] = []
   for i in 0..<paths_in.length() { paths.push(paths_in[i]) }
-  let is_file = fn(p : String) -> Bool {
-    match (fs.stat)(p) {
-      Ok(st) => st.is_file
-      Err(_) => false
-    }
-  }
-  let canon = fn(p : String) -> Option[String] {
-    match (fs.realpath)(p) {
-      Ok(r) => Some(r)
-      Err(_) => None
-    }
-  }
   let sep = if is_win { "\\" } else { "/" }
   let links = markdown_links(text)
   let replacements : Array[(Int, Int, String)] = []

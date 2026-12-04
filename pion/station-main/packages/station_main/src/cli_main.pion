@@ -956,10 +956,10 @@ pub fn run_cli_main(argv : Array[String]) -> Int {
   }
   let env = parse_env_entries(station_sys::env_all(), station_sys::homedir())
   let ports = build_production_cli_ports(default_app, process_start_ms)
-  // `guest`: its tokens through the system's descriptors and lock (guest_files_os.pion), waiting on a held lock.
+  // `guest`: its tokens in `guest-tokens.db` (guest_store_os.pion), waiting 5 s on a write another process holds.
   let res = if find_main_subcommand(cli_args) == Some("guest") {
     let data = station_ops::data_dir(cli_args, env.get("STILLFAIL_DATA"), station_cli::home_of(env), sep=ports.sep)
-    station_cli::run_guest_command(cli_args, data, env, ports, guest_files_os(data, ports.sep, ports.self_pid, Some(ports.sleep_ms)))
+    station_cli::run_guest_command(cli_args, data, env, ports, guest_store_os(data, ports.sep, 5000))
   } else {
     station_cli::dispatch_cli(cli_args, env, ports)
   }

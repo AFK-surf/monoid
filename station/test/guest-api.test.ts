@@ -6,7 +6,8 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { request as httpRequest } from "node:http";
 import { createServer as createNetServer, type AddressInfo } from "node:net";
-import { existsSync, mkdirSync, readFileSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { DatabaseSync } from "node:sqlite";
 import { join } from "node:path";
 import { newSession } from "../src/sessions/lifecycle.ts";
 import { ConfigFile } from "../src/ops/config.ts";
@@ -14,7 +15,7 @@ import { checkConfig } from "../src/accounts/check.ts";
 import { GuestApi, GUEST_IDENTITY_REFUSED } from "../src/guest/api.ts";
 import { guestHost } from "../src/guest/host.ts";
 import { GuestServer, guestRunFile } from "../src/guest/server.ts";
-import { GuestTokenCache, createGuestToken, guestTokensPath, readGuestTokens, revokeGuestToken, cleanGuestLabel } from "../src/guest/tokens.ts";
+import { GuestTokenCache, GuestTokenDb, guestTokensPath, cleanGuestLabel } from "../src/guest/tokens.ts";
 import { checkGuestApi, guestApiOf } from "../src/guest/config.ts";
 import { guestCommand } from "../src/guest/cli.ts";
 import { routes as guestRoutes } from "../src/api/routes/guest-api.ts";
@@ -51,6 +52,16 @@ function ask(port: number, method: string, path: string, o: { token?: string; bo
 
 type Place = { workspace?: string; rig?: boolean; removed?: boolean };
 type FakeCloud = Cloud & { moveHome(ws: string): void };
+/// `guest-tokens.db` changed by hand, as a broken or hostile writer might leave it.
+function rawTokens(dir: string, f: (db: DatabaseSync) => void): void {
+  const db = new DatabaseSync(guestTokensPath(dir), { timeout: 1000 });
+  try {
+    f(db);
+  } finally {
+    db.close();
+  }
+}
+
 function fakeCloud(place: Place): FakeCloud {
   const state: any = place.workspace === undefined ? null : { station: "st-id", name: "st", workspace: place.workspace, workspace_name: "Team", ...(place.rig ? { rig: { owner: "o" } } : {}), ...(place.removed ? { removed_at: 1 } : {}) };
   const listeners = new Set<() => void>();
@@ -72,17 +83,21 @@ async function station(place: Place = { workspace: "ws" }) {
   config.check = (raw) => checkConfig(raw, r.dir);
   const cloud = fakeCloud(place);
   const api = new GuestApi(guestHost({ hub: r.hub, cloud, version: () => "1.2.3" }));
-  const server = new GuestServer(r.dir, config, api, new GuestTokenCache(r.dir));
+  // (the station's connection to the tokens, and another as the CLI's or the pages' would be)
+  const server = new GuestServer(r.dir, config, api, new GuestTokenCache(new GuestTokenDb(r.dir, 0)));
+  const tokens = new GuestTokenDb(r.dir, 0);
   await server.start();
   return {
-    r, config, server, place, cloud,
+    r, config, server, place, cloud, tokens, api,
     enable: async (port = 0) => {
       await config.updateSoon((raw) => void (raw.guestApi = { enabled: true, port }));
       await server.apply();
       return server.port();
     },
-    token: (scope = "guest", label = "openclaw") => createGuestToken(r.dir, label, scope, 1_000, place.workspace ?? "ws"),
+    token: (scope = "guest", label = "openclaw") => tokens.create(label, scope, 1_000, place.workspace ?? "ws"),
+    revoke: (id: string) => tokens.revoke(id),
     close: async () => {
+      tokens.close();
       await server.close();
       await r.close();
     },
@@ -130,23 +145,26 @@ test("tokens are kept by their SHA-256 alone, mode 600, and labels never look li
     const made = await s.token("guest", "openclaw");
     assert.match(made.token, /^sfg_[A-Za-z0-9_-]{43}$/);
     assert.match(made.id, /^g_[0-9a-f]{8}$/);
-    const text = readFileSync(guestTokensPath(s.r.dir), "utf8");
+    const text = readFileSync(guestTokensPath(s.r.dir), "latin1");
     assert.equal(text.includes(made.token), false);
     assert.equal(statSync(guestTokensPath(s.r.dir)).mode & 0o777, 0o600);
-    const kept = await readGuestTokens(s.r.dir);
-    assert.equal(kept.tokens.length, 1);
-    assert.match(kept.tokens[0]!.hash, /^[0-9a-f]{64}$/);
+    const kept = await s.tokens.tokens();
+    assert.equal(kept.length, 1);
+    assert.match(kept[0]!.hash, /^[0-9a-f]{64}$/);
     assert.throws(() => cleanGuestLabel("ada@example.com"), /email/);
     assert.throws(() => cleanGuestLabel("a\u0007b"), /control/);
     assert.throws(() => cleanGuestLabel("x".repeat(41)), /at most 40/);
     assert.equal(cleanGuestLabel("  "), "guest");
-    await assert.rejects(createGuestToken(s.r.dir, "x", "admin", 1, "ws"), /scope is one of/);
+    await assert.rejects(s.tokens.create("x", "admin", 1, "ws"), /scope is one of/);
     // none made outside a workspace, and a kept token with none counts for no one
-    await assert.rejects(createGuestToken(s.r.dir, "x", "guest", 1, null), /enroll/);
-    const bare = JSON.parse(readFileSync(guestTokensPath(s.r.dir), "utf8"));
-    delete bare.tokens[0].workspace;
-    writeFileSync(guestTokensPath(s.r.dir), JSON.stringify(bare), { mode: 0o600 });
-    await assert.rejects(readGuestTokens(s.r.dir), /malformed/);
+    await assert.rejects(s.tokens.create("x", "guest", 1, null), /enroll/);
+    rawTokens(s.r.dir, (db) => db.prepare("UPDATE guest_tokens SET workspace = ''").run());
+    await assert.rejects(s.tokens.tokens(), /malformed/);
+    // and a link in the file's place is never opened
+    const other = new GuestTokenDb(join(s.r.dir, "elsewhere"), 0);
+    mkdirSync(join(s.r.dir, "elsewhere"));
+    symlinkSync(guestTokensPath(s.r.dir), guestTokensPath(join(s.r.dir, "elsewhere")));
+    await assert.rejects(other.tokens(), /ELOOP|plain file/);
   } finally {
     await s.close();
   }
@@ -290,11 +308,11 @@ test("a request carries at most 1 MiB, and a revoked token counts no more at its
     const big = await ask(port, "POST", "/v1/guest/chats", { token: made.token, raw: Buffer.alloc(1024 * 1024 + 1, 0x20) });
     assert.equal(big.status, 413);
     assert.equal((await ask(port, "GET", "/v1/guest/info", { token: made.token })).status, 200);
-    assert.equal(await revokeGuestToken(s.r.dir, made.id), true);
+    assert.equal(await s.revoke(made.id), true);
     assert.equal((await ask(port, "GET", "/v1/guest/info", { token: made.token })).status, 401);
-    // a malformed file lets no one in
+    // a malformed table lets no one in
     const again = await s.token();
-    writeFileSync(guestTokensPath(s.r.dir), "{nonsense", { mode: 0o600 });
+    rawTokens(s.r.dir, (db) => db.prepare("UPDATE guest_tokens SET hash = 'nonsense'").run());
     assert.equal((await ask(port, "GET", "/v1/guest/info", { token: again.token })).status, 401);
   } finally {
     await s.close();
@@ -502,7 +520,7 @@ test("a fixed port the process before still holds is asked for again once that p
   const r = new Rig({ link: true });
   const config = new ConfigFile(r.dir);
   await config.updateSoon((raw) => void (raw.guestApi = { enabled: true, port }));
-  const server = new GuestServer(r.dir, config, new GuestApi(guestHost({ hub: r.hub, cloud: fakeCloud({ workspace: "ws" }), version: () => "1" })), new GuestTokenCache(r.dir), previous);
+  const server = new GuestServer(r.dir, config, new GuestApi(guestHost({ hub: r.hub, cloud: fakeCloud({ workspace: "ws" }), version: () => "1" })), new GuestTokenCache(new GuestTokenDb(r.dir, 0)), previous);
   try {
     const opening = server.start();
     await settle();
@@ -592,7 +610,7 @@ test("a token counts only for the home workspace it was made for: a new home end
     assert.equal((await ask(port, "GET", "/v1/guest/info", { token: made.token })).status, 401);
     // and the pages make none outside a workspace
     const routes = guestRoutes({ config: s.config, data: s.r.dir });
-    const post = routes.find((x) => x.method === "POST")!;
+    const post = routes.find((x) => x.method === "POST" && x.pattern.test("/guest-api/tokens"))!;
     const a = await post.handle({ method: "POST", path: "/guest-api/tokens", query: [], headers: {}, body: Buffer.from("{}"), viewer: { sub: "s", email: "ada@example.com", name: "Ada", role: "owner", workspace: "", device: "d", home: true }, lang: "en" } as any, []);
     assert.equal(a.status, 409);
   } finally {
@@ -622,7 +640,7 @@ test("a revoked token's stream ends at once, and a stream hears only its own cha
     await ask(port, "POST", `/v1/guest/chats/${encodeURIComponent(key)}/messages`, { token: made.token, body: { text: "said in its own" } });
     await given(until("said in its own"), "its own");
     assert.equal(seen.includes("said in another chat"), false);
-    await revokeGuestToken(s.r.dir, made.id);
+    await s.revoke(made.id);
     const ended = await given((async () => { for (;;) { const r = await reader.read(); if (r.done) return true; } })(), "the stream ended on the revoke");
     assert.equal(ended, true);
   } finally {
@@ -630,18 +648,79 @@ test("a revoked token's stream ends at once, and a stream hears only its own cha
   }
 });
 
-test("tokens made and revoked at once are all kept or gone as asked: none lost, none revoked coming back", async () => {
+test("a write another process holds is not waited for by the station: its pages are told to ask again, and what it wrote counts", async () => {
   const s = await station();
   try {
-    const first = await Promise.all(Array.from({ length: 6 }, (_, i) => createGuestToken(s.r.dir, `t${i}`, "read", 1, "ws")));
-    const revoked = first.slice(0, 3).map((t) => t.id);
-    const [more] = await Promise.all([
-      Promise.all(Array.from({ length: 6 }, (_, i) => createGuestToken(s.r.dir, `u${i}`, "read", 1, "ws"))),
-      Promise.all(revoked.map((id) => revokeGuestToken(s.r.dir, id))),
-    ]);
-    const kept = (await readGuestTokens(s.r.dir)).tokens.map((t) => t.id).sort();
-    assert.deepEqual(kept, [...first.slice(3).map((t) => t.id), ...more.map((t) => t.id)].sort());
-    assert.equal(existsSync(join(s.r.dir, "guest-tokens.lock")), false);
+    const port = await s.enable();
+    const made = await s.token();
+    const routes = guestRoutes({ config: s.config, data: s.r.dir });
+    const post = routes.find((x) => x.method === "POST" && x.pattern.test("/guest-api/tokens"))!;
+    const viewer = { sub: "s", email: "ada@example.com", name: "Ada", role: "owner", workspace: "ws", device: "d", home: true };
+    // another process (the CLI, the other engine) in the middle of a write
+    const other = new DatabaseSync(guestTokensPath(s.r.dir), { timeout: 0 });
+    other.exec("BEGIN IMMEDIATE");
+    other.prepare("DELETE FROM guest_tokens WHERE id = ?").run(made.id);
+    const a = await post.handle({ method: "POST", path: "/guest-api/tokens", query: [], headers: {}, body: Buffer.from("{}"), viewer, lang: "en" } as any, []);
+    assert.equal(a.status, 503);
+    other.exec("COMMIT");
+    other.close();
+    assert.equal(await s.revoke(made.id), false, "revoked by the other write, and not brought back");
+    assert.equal((await ask(port, "GET", "/v1/guest/info", { token: made.token })).status, 401);
+  } finally {
+    await s.close();
+  }
+});
+
+test("a request whose token stops counting while its body comes in does nothing", async () => {
+  const s = await station();
+  try {
+    const port = await s.enable();
+    const made = await s.token();
+    // (its token taken as its head came: the home moves on before the rest of its body comes)
+    const cache = s.server.tokens;
+    const taken = Promise.withResolvers<void>();
+    const match = cache.match.bind(cache);
+    cache.match = async (...asked) => {
+      const t = await match(...asked);
+      taken.resolve();
+      return t;
+    };
+    let req!: ReturnType<typeof httpRequest>;
+    const answered = new Promise<Answer>((resolve, reject) => {
+      req = httpRequest({ host: "127.0.0.1", port, method: "POST", path: "/v1/guest/chats", headers: { host: `127.0.0.1:${port}`, authorization: `Bearer ${made.token}`, "content-type": "application/json" } }, (res) => {
+        const parts: Buffer[] = [];
+        res.on("data", (c: Buffer) => parts.push(c));
+        res.on("end", () => resolve({ status: res.statusCode ?? 0, body: JSON.parse(Buffer.concat(parts).toString()), headers: res.headers }));
+      });
+      req.on("error", reject);
+    });
+    req.write("{\"title\": \"made aft");
+    await given(taken.promise, "its token taken");
+    s.cloud.moveHome("ws-b");
+    req.end("er the move\"}");
+    const a = await given(answered, "answered");
+    assert.equal(a.status, 401);
+    assert.equal(s.r.store.sessionsStartedBy(`guest:${made.id}`, false, 10).length, 0, "no chat made");
+  } finally {
+    await s.close();
+  }
+});
+
+test("a chat made whose first message was not said is answered 502 with its session, by REST and MCP alike", async () => {
+  const s = await station();
+  try {
+    const made = await s.token();
+    const host = guestHost({ hub: s.r.hub, cloud: s.cloud, version: () => "1" });
+    const api = new GuestApi({ ...host, say: () => { throw new Error("the chat is busy"); } });
+    const token = (await s.tokens.tokens()).find((t) => t.id === made.id)!;
+    const a = await api.create(token, { text: "hello", key: "k" }, null);
+    assert.equal(a.status, 502);
+    assert.match((a.body as any).session, /./);
+    assert.ok(host.chat("ws", (a.body as any).session) !== null, "the chat is there");
+    const m = await api.mcp(token, Buffer.from(JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "guest_chat_create", arguments: { text: "hi", key: "k2" } } })));
+    const result = (m.body as any).result;
+    assert.equal(result.isError, true);
+    assert.match(JSON.parse(result.content[0].text).session, /./);
   } finally {
     await s.close();
   }

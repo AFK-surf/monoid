@@ -132,7 +132,13 @@ fn mcp(w : World, workers : Scope, stop : host_runtime::CancelToken, db : sql_db
         let coerced = station_tools::typed_args(call_args, decl.input_schema)
         if call_name=="session_send" || call_name=="chat_create" { owner.inbox_changed=true }
         let ctx = station_tools::CallContext::{session:session,unbound_reason:if !session_member(w,owner.data,workspace) { Some(station_tools::UNBOUND_REFUSAL) } else { None },guest:guest}
-        match station_tools::check_call_guard(ctx,call_name,false,coerced) {
+        // (a guest's chat posts and reads only in its own chat, before any of it is posted or read: guest_chat.pion)
+        let refused = match station_tools::check_call_guard(ctx,call_name,false,coerced) {
+          Some(why) => Some(why)
+          None if guest && (call_name == "chat_post" || call_name == "chat_history") => guest_chat_refusal(db,session,coerced,call_name == "chat_post")
+          None => None
+        }
+        match refused {
           Some(why) => text_result(why,true)
           None => match call_name {
             "chat_read" if moves.is_some() && handed_to(db,session,home_workspace(w,owner.data).unwrap_or(""),field(coerced,"chat").trim()).is_some() => {

@@ -5,7 +5,8 @@
 // token, and the door closed again with config.json. Fictional identities only.
 import assert from "node:assert/strict";
 import { type ChildProcess, execFileSync, spawn } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { DatabaseSync } from "node:sqlite";
 import { request as httpRequest } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -121,6 +122,9 @@ require("node:readline").createInterface({ input: process.stdin }).on("line", as
     out.email = await call("chat_post", { to: "lin@example.com", text: "x" });
     out.card = await call("chat_post", { to, text: "pick", card: { type: "options", options: [{ label: "a" }], assignee: "lin@example.com" } });
     out.file = await call("chat_post", { to, text: "f", files: [${JSON.stringify(join(data, "outside.txt"))}] });
+    out.link = await call("chat_post", { to, text: "see [it](${join(data, "outside.txt")})" });
+    fs.writeFileSync("mine.txt", "the guest's own");
+    out.mine = await call("chat_post", { to, text: "its own file", files: ["mine.txt"] });
     out.job = await call("job_start", { command: "sleep 100", name: "x" });
     out.search = await call("search", { query: "x" });
     out.tool = await call("station_tool", { name: "secret_use", arguments: {} });
@@ -218,14 +222,16 @@ require("node:readline").createInterface({ input: process.stdin }).on("line", as
     const probe = await ask(port, "POST", "/v1/guest/chats", { token: guest.token, body: { text: "PROBE", key: "probe" } });
     assert.equal(probe.status, 201, JSON.stringify(probe.body));
     const probed = await until("the probe ran", () => existsSync(join(data, "probe.json")) && JSON.parse(readFileSync(join(data, "probe.json"), "utf8")), 20_000);
-    for (const k of ["feishu", "email", "card", "file", "job", "search", "tool"]) {
+    for (const k of ["feishu", "email", "card", "file", "link", "job", "search", "tool"]) {
       assert.match(probed[k], /"isError":true/, `${k}: ${probed[k]}`);
     }
     assert.match(probed.job, /local guest/);
     assert.match(probed.card, /no card/);
     assert.match(probed.file, /outside/);
+    assert.match(probed.link, /outside/);
     assert.match(probed.feishu, /its own chat/);
     assert.doesNotMatch(probed.own, /"isError":true/, probed.own);
+    assert.doesNotMatch(probed.mine, /"isError":true/, probed.mine);
 
     // 8 streams a token
     const opened: Response[] = [];
@@ -244,12 +250,49 @@ require("node:readline").createInterface({ input: process.stdin }).on("line", as
     await until("a revoked token's stream ended", () => r0.read().then((x) => x.done || (async () => { for (;;) { const y = await r0.read(); if (y.done) return true; } })()), 10_000);
     for (const r of opened.slice(1)) await r.body!.cancel().catch(() => {});
 
-    // the tokens' lock is the Node station's too: one held stops the CLI, one 30 s old is taken over
-    writeFileSync(join(data, "guest-tokens.lock"), JSON.stringify({ pid: 1, at: Date.now() }));
-    assert.throws(() => execFileSync(bin, ["guest", "token", "create", "--data", data], { encoding: "utf8", stdio: "pipe" }), /another process/);
-    writeFileSync(join(data, "guest-tokens.lock"), JSON.stringify({ pid: 1, at: Date.now() - 60_000 }));
-    assert.match(cli("token", "create", "--scope", "read").id, /^g_/);
-    assert.equal(existsSync(join(data, "guest-tokens.lock")), false);
+    // guest-tokens.db is the Node station's too: Node's and Pion's CLIs making and revoking at once, as separate
+    // processes, lose no token and bring no revoked one back
+    const before = cli("token", "list").map((t: any) => t.id as string);
+    const doomed = [cli("token", "create", "--scope", "read").id, cli("token", "create", "--scope", "read").id, cli("token", "create", "--scope", "read").id] as string[];
+    const nodeScript = join(data, "node-tokens.ts");
+    writeFileSync(nodeScript, `import { GuestTokenDb } from ${JSON.stringify(join(root, "station/src/guest/tokens.ts"))};
+const db = new GuestTokenDb(process.argv[2], 5000);
+const made = [];
+for (let i = 0; i < 4; i++) made.push((await db.create("node" + i, "read", 1, "ws-guest-e2e")).id);
+if (process.argv[3]) await db.revoke(process.argv[3]);
+db.close();
+console.log(JSON.stringify(made));
+`);
+    const run = (cmd: string, args: string[]) => new Promise<string>((resolve, reject) => {
+      const p = spawn(cmd, args, { stdio: ["ignore", "pipe", "pipe"] });
+      let out = "";
+      let bad = "";
+      p.stdout!.on("data", (c: Buffer) => (out += c.toString()));
+      p.stderr!.on("data", (c: Buffer) => (bad += c.toString()));
+      p.on("exit", (code) => (code === 0 ? resolve(out) : reject(new Error(`${cmd} ${args.join(" ")}: ${code} ${bad}`))));
+    });
+    const outcomes = await Promise.all([
+      run(process.execPath, [nodeScript, data, doomed[0]!]),
+      run(process.execPath, [nodeScript, data, ""]),
+      run(bin, ["guest", "token", "create", "--scope", "read", "--data", data]),
+      run(bin, ["guest", "token", "create", "--scope", "read", "--data", data]),
+      run(bin, ["guest", "token", "revoke", doomed[1]!, "--data", data]),
+      run(bin, ["guest", "token", "revoke", doomed[2]!, "--data", data]),
+    ]);
+    const madeNow = [...JSON.parse(outcomes[0]!), ...JSON.parse(outcomes[1]!), JSON.parse(outcomes[2]!).id, JSON.parse(outcomes[3]!).id] as string[];
+    const kept = cli("token", "list").map((t: any) => t.id as string).sort();
+    assert.deepEqual(kept, [...before, ...madeNow].sort(), "every token made at once kept, every one revoked gone");
+    // a write another process holds: the CLI waits for it, the running station answers meanwhile
+    const holder = new DatabaseSync(join(data, "guest-tokens.db"), { timeout: 5000 });
+    holder.exec("BEGIN IMMEDIATE");
+    holder.prepare("DELETE FROM guest_tokens WHERE id = ?").run(madeNow[0]!);
+    const waiting = run(bin, ["guest", "token", "create", "--scope", "read", "--data", data]);
+    assert.equal((await ask(port, "GET", "/v1/guest/info", { token: guest.token })).status, 200);
+    holder.exec("COMMIT");
+    holder.close();
+    assert.match(JSON.parse(await waiting).id, /^g_/);
+    assert.equal(cli("token", "list").some((t: any) => t.id === madeNow[0]), false);
+    assert.equal(statSync(join(data, "guest-tokens.db")).mode & 0o777, 0o600);
 
     // a new home workspace: a token made for the old one counts no more
     const cloudFile = join(data, "mesh/cloud.json");
