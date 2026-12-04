@@ -6,6 +6,7 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle | Android idle PSS |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [8ae72c940](https://github.com/AFK-surf/monoid/commit/8ae72c9401ac254a6a1d2493e1a930420ff81385) test(station): derive comma-stats usage day from r | 0 | 0 | 0 | 32.09 |  | 30.91 | 59.35 | 125.11 | 121.07 |
 | [68d70cec1](https://github.com/AFK-surf/monoid/commit/68d70cec1b8e4d21a903ccfcbd88d0860230fab8) feat(pion/client-core): add passwords_core for Bit | 0 | 0 | 0 | 32.09 |  | 30.91 | 59.35 | 125.19 | 124.24 |
 | [7fe0a3712](https://github.com/AFK-surf/monoid/commit/7fe0a371224e54f96365b20e2a0510bdde77c113) fix(mbui,pion): split-fade solid tab bar, smooth s | 0 | 0 | 0 | 32.09 |  | 30.91 | 59.35 | 124.88 | 120.98 |
 | [53dd41401](https://github.com/AFK-surf/monoid/commit/53dd414014767ae5d7f4a42ad622eedbb8383601) feat(pion/client-core): answer device.add, device. | 0 | 0 | 0 | 32.09 |  | 30.91 | 59.35 | 125.06 | 119.79 |
@@ -45,12 +46,12 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [3cbfecd80](https://github.com/AFK-surf/monoid/commit/3cbfecd80bd6acab17433823f1269239137e4f5f) fix(ci): exclude Defender and refresh source-keyed | 0 | 0 | 0 | 31.99 |  | 30.79 | 59.07 | 126.03 | 130.25 |
 | [e20967550](https://github.com/AFK-surf/monoid/commit/e2096755014583027217b241698cba04b728d05c) fix(mbui): make rail reorder drags follow the hand | 0 | 0 | 0 | 31.99 |  | 30.79 | 59.07 | 125.75 | 125.9 |
 | [58bf934d7](https://github.com/AFK-surf/monoid/commit/58bf934d7cbda680d63623fe0c76e074ef575f4a) fix(ui): map copilot provider logo to github maker | 0 | 0 | 0 | 31.99 |  | 30.79 | 59.07 | 125.75 | 125.9 |
-| [581a07e24](https://github.com/AFK-surf/monoid/commit/581a07e24eee5046cc2d928fa0d9911e3d7ae780) feat(pion/station-host): cloudEntry validation, wa | 0 | 0 | 0 | 31.99 |  | 30.79 | 59.07 | 112.22 | 121.82 |
 
 ## Minimal framework baseline (`libs/ui` `demo`)
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [8ae72c940](https://github.com/AFK-surf/monoid/commit/8ae72c9401ac254a6a1d2493e1a930420ff81385) test(station): derive comma-stats usage day from r | 0.63 | 0.82 | 3.18 | 4.18 | 7.79 | 2.36 | 6.58 | 58.07 |
 | [68d70cec1](https://github.com/AFK-surf/monoid/commit/68d70cec1b8e4d21a903ccfcbd88d0860230fab8) feat(pion/client-core): add passwords_core for Bit | 0.63 | 0.82 | 3.18 | 4.18 | 7.79 | 2.36 | 6.58 | 58.07 |
 | [7fe0a3712](https://github.com/AFK-surf/monoid/commit/7fe0a371224e54f96365b20e2a0510bdde77c113) fix(mbui,pion): split-fade solid tab bar, smooth s | 0.63 | 0.82 | 3.18 | 4.18 | 7.79 | 2.36 | 6.58 | 57.95 |
 | [53dd41401](https://github.com/AFK-surf/monoid/commit/53dd414014767ae5d7f4a42ad622eedbb8383601) feat(pion/client-core): answer device.add, device. | 0.63 | 0.82 | 3.18 | 4.18 | 7.79 | 2.36 | 6.58 | 58.16 |
@@ -90,4 +91,3 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [3cbfecd80](https://github.com/AFK-surf/monoid/commit/3cbfecd80bd6acab17433823f1269239137e4f5f) fix(ci): exclude Defender and refresh source-keyed | 0.63 | 0.82 | 3.17 | 4.17 | 7.75 | 2.34 | 6.54 | 59.31 |
 | [e20967550](https://github.com/AFK-surf/monoid/commit/e2096755014583027217b241698cba04b728d05c) fix(mbui): make rail reorder drags follow the hand | 0.63 | 0.82 | 3.17 | 4.17 | 7.75 | 2.34 | 6.54 | 58.97 |
 | [58bf934d7](https://github.com/AFK-surf/monoid/commit/58bf934d7cbda680d63623fe0c76e074ef575f4a) fix(ui): map copilot provider logo to github maker | 0.63 | 0.82 | 3.17 | 4.17 | 7.75 | 2.34 | 6.54 | 58.84 |
-| [581a07e24](https://github.com/AFK-surf/monoid/commit/581a07e24eee5046cc2d928fa0d9911e3d7ae780) feat(pion/station-host): cloudEntry validation, wa | 0.63 | 0.82 | 3.17 | 4.17 | 7.75 | 2.34 | 6.54 | 67.96 |
