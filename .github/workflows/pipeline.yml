@@ -97,6 +97,7 @@ jobs:
       check_mac: ${{ steps.plan.outputs.check_mac }}
       check_rust: ${{ steps.plan.outputs.check_rust }}
       win_installer_test: ${{ steps.plan.outputs.win_installer_test }}
+      side_core: ${{ steps.plan.outputs.side_core }}
       station_host_macos: ${{ steps.plan.outputs.station_host_macos }}
       build_number: ${{ steps.plan.outputs.build_number }}
     steps:
@@ -1648,6 +1649,37 @@ jobs:
           sh scripts/station-bundle.sh "$RUNNER_TEMP/station" darwin-arm64
           STATION_BUNDLE="$RUNNER_TEMP/station/stillfail/station" node --disable-warning=ExperimentalWarning --import ./station/test/setup-env.mjs --test --test-timeout=30000 station/test/station-bundle-builders.test.ts
           du -sh "$RUNNER_TEMP/station/stillfail"
+
+  # Branch PR non-blocking signal: run side rigs + locks-moved suites when core-ts auth/host/protocol/lock/vault paths,
+  # station lock paths, or e2e harnesses change. Kept out of `gate.needs` on purpose: `rigs` exercises real multi-process
+  # sockets/timing and cannot block merge under `gate-rerun-check.mjs` (consistent with root AGENTS.md and side.yml).
+  # (rigs ~90s, locks-moved ~160-185s on ubuntu-24.04, well within the 5-minute PR budget; full `locks` takes 303-361s
+  # and stays on side.yml's 10-minute schedule.)
+  check-side-core:
+    needs: [plan, natives, natives-harness]
+    if: ${{ !cancelled() && !failure() && github.ref != 'refs/heads/main' && contains(fromJSON('["success","skipped"]'), needs.natives.result) && contains(fromJSON('["success","skipped"]'), needs.natives-harness.result) && needs.plan.outputs.side_core == 'true' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [rigs, locks-moved]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - run: sudo -n sysctl -qw net.ipv4.tcp_syn_retries=3 || true
+      - uses: actions/checkout@v5
+      - run: bash scripts/git-history.sh
+      - uses: ./.github/actions/setup
+      - uses: ./.github/actions/moonbit
+      - uses: ./.github/actions/natives
+        with: { harness: 'true', manifests: "${{ needs.plan.outputs.branch_manifests }}" }
+      - name: side (${{ matrix.part }})
+        run: sh scripts/side.sh ${{ matrix.part }}
+      - if: failure()
+        continue-on-error: true
+        uses: actions/upload-artifact@v4
+        with: { name: "side-core-${{ matrix.part }}-${{ github.run_id }}-${{ github.run_attempt }}", path: "${{ runner.temp }}/side-${{ matrix.part }}/kept", retention-days: 3, if-no-files-found: ignore }
 
   # macOS arm64 station-host gate: blocks branch merges via gate.needs when pion/station-host or its inputs break macOS.
   station-host-macos:
@@ -3774,7 +3806,7 @@ jobs:
   # How long this run took against its budget (scripts/ci-time.ts): in the run's summary, and a warning when over. A
   # station's watch reads the same of every run and has an agent find why one went over.
   timing:
-    needs: [plan, natives, natives-win-reader, natives-win-reader-main, natives-harness, natives-mac, natives-mac-reader, natives-mac-shell-station, natives-mac-station-pion, check, check-mac, check-linux, check-station, check-core, bundle, mac-build, mbui-web, api, static, monoid-api, monoid-static, monoid-desktop, monoid-desktop-put, station, station-update, android, desktop-updater-mac, desktop-build, desktop, desktop-updater-win, desktop-win, desktop-win-arm64, deltas-station, deltas-android, deltas-desktop, deltas-desktop-win, deltas-desktop-win-arm64, put, release-prune, changelog, done]
+    needs: [plan, natives, natives-win-reader, natives-win-reader-main, natives-harness, natives-mac, natives-mac-reader, natives-mac-shell-station, natives-mac-station-pion, check, check-mac, check-linux, check-station, check-core, check-side-core, bundle, mac-build, mbui-web, api, static, monoid-api, monoid-static, monoid-desktop, monoid-desktop-put, station, station-update, android, desktop-updater-mac, desktop-build, desktop, desktop-updater-win, desktop-win, desktop-win-arm64, deltas-station, deltas-android, deltas-desktop, deltas-desktop-win, deltas-desktop-win-arm64, put, release-prune, changelog, done]
     if: always()
     runs-on: ubuntu-24.04
     timeout-minutes: 5

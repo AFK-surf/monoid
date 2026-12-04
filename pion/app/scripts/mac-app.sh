@@ -94,6 +94,8 @@ PY
     IFS=, read -r -a SCHEMES <<< "$MBUI_SCHEMES"
   fi
 }
+# (sourced with MBUI_IN_MAC_APP_SH=1, test/app-nomoon-fallbacks.test.ts: load_variant alone, nothing built)
+if [ "${MBUI_IN_MAC_APP_SH:-}" = 1 ]; then return 0 2>/dev/null || exit 0; fi
 load_variant
 OUT=$A/out/mac
 APPDIR="$OUT/$NAME.app"

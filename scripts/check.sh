@@ -386,6 +386,10 @@ if part ts; then
   if touches '^scripts/release-(included(\.test)?|prune|sign)\.ts$|^shared/release-signed\.ts$'; then
     step "release included manifests and pruning" node --test scripts/release-included.test.ts
   fi
+  # The app's variants and carried files read with no MoonBit (win.sh variant(), mac-app.sh load_variant, scripts/assets).
+  if touches '^pion/app/(mbui\.json|scripts/(win\.sh|mac-app\.sh|assets))$|^test/app-nomoon-fallbacks\.test\.ts$'; then
+    step "the app's variants and carried files with no MoonBit" node --test test/app-nomoon-fallbacks.test.ts
+  fi
   # The UIs never make a request of a station or still.fail cloud themselves: they name what they want done
   # (client/core-ts/src/ops.ts), and the core, which knows what it changes, brings every topic that shows it up to date.
   if touches '^(web/src|web/ui|pion/app/packages|pion/ui/packages)/'; then

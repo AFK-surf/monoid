@@ -44,19 +44,22 @@ case $ARCH in
   *) echo "win.sh: MBUI_WIN_ARCH is x64 or arm64, not $ARCH" >&2; exit 1 ;;
 esac
 case ${STILLFAIL_UI:-pion} in pion) ;; *) echo "win.sh: the UI is pion's alone, not $STILLFAIL_UI" >&2; exit 1 ;; esac
-case ${1:-build} in
-  build | run | core | put | collate | engine-sync | sealed | hello | setup | setup-bare) ;;
-  *) echo "win.sh: build, run, core, put, collate, engine-sync, sealed, hello, setup or setup-bare, not $1" >&2; exit 1 ;;
-esac
-engine=$(cd "$SF_SRC" && node scripts/native.ts path engine win32-$ARCH) || exit 1
-shell=$(cd "$SF_SRC" && node scripts/native.ts path shell win32-$ARCH) || exit 1
-# (the core's compiler: x64's, which this machine runs, whichever app it is for)
-hermesc=$engine
-[ "$ARCH" = x64 ] || hermesc=$(cd "$SF_SRC" && node scripts/native.ts path engine win32-x64) || exit 1
-# (the engine's and the shell's import libraries, for cl's checks below: the app asks the shell itself for a remote
-# screen's frames, client/hermes-host/win_core.c)
-export LIB="$(cygpath -w "$engine");$(cygpath -w "$shell");$LIB"
-export engine shell hermesc
+# (sourced with MBUI_IN_WIN_SH=1, test/app-nomoon-fallbacks.test.ts: its functions alone, nothing fetched or built)
+if [ -z "${MBUI_IN_WIN_SH:-}" ]; then
+  case ${1:-build} in
+    build | run | core | put | collate | engine-sync | sealed | hello | setup | setup-bare) ;;
+    *) echo "win.sh: build, run, core, put, collate, engine-sync, sealed, hello, setup or setup-bare, not $1" >&2; exit 1 ;;
+  esac
+  engine=$(cd "$SF_SRC" && node scripts/native.ts path engine win32-$ARCH) || exit 1
+  shell=$(cd "$SF_SRC" && node scripts/native.ts path shell win32-$ARCH) || exit 1
+  # (the core's compiler: x64's, which this machine runs, whichever app it is for)
+  hermesc=$engine
+  [ "$ARCH" = x64 ] || hermesc=$(cd "$SF_SRC" && node scripts/native.ts path engine win32-x64) || exit 1
+  # (the engine's and the shell's import libraries, for cl's checks below: the app asks the shell itself for a remote
+  # screen's frames, client/hermes-host/win_core.c)
+  export LIB="$(cygpath -w "$engine");$(cygpath -w "$shell");$LIB"
+  export engine shell hermesc
+fi
 core() { HERMESC=$(cygpath -m "$hermesc/hermesc.exe") bash "$AD/core.sh" hermes; }
 # the app's directory, for this machine
 built_dir() {
@@ -433,6 +436,7 @@ RC
   echo "win.sh: $(basename "$to") $(wc -c < "$to") bytes ($name 0.1.$n, $ARCH)"
 }
 dir=$(built_dir)
+[ -z "${MBUI_IN_WIN_SH:-}" ] || { return 0 2>/dev/null || exit 0; }
 case ${1:-build} in
   build)
     if [ "$ARCH" = arm64 ] && [ -z "${CC:-}" ] && command -v aarch64-pc-windows-msvc-clang >/dev/null 2>&1; then
