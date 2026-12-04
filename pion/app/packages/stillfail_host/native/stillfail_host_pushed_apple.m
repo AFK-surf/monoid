@@ -59,11 +59,19 @@ static pthread_mutex_t g_asks_lock = PTHREAD_MUTEX_INITIALIZER;
 static NSMutableDictionary<NSNumber *, void (^)(int)> *g_asks;
 static double g_next_ask = STILLFAIL_PUSH_FIRST;
 
-// `json_id`: the id of what the core said, -1 where it names none in its head.
+// `json_id`: the id of what the core said, -1 where it names none in its head. Read within `len` alone (what the core
+// hands over is no C string: nothing past it is read), its digits as a whole number.
 static double pushed_json_id(const char *json, size_t len) {
   size_t head = len < 24 ? len : 24;
-  for (size_t i = 0; i + 5 <= head; i++)
-    if (memcmp(json + i, "\"id\":", 5) == 0) return strtod(json + i + 5, NULL);
+  for (size_t i = 0; i + 5 <= head; i++) {
+    if (memcmp(json + i, "\"id\":", 5) != 0) continue;
+    size_t at = i + 5;
+    while (at < len && json[at] == ' ') at++;
+    double id = 0;
+    size_t digits = 0;
+    for (; at < len && json[at] >= '0' && json[at] <= '9' && digits < 17; at++, digits++) id = id * 10 + (json[at] - '0');
+    return digits > 0 ? id : -1;
+  }
   return -1;
 }
 
@@ -163,15 +171,24 @@ void stillfail_host_ios_core_stop(void) {
   pthread_mutex_unlock(&g_alone_lock);
 }
 
-// The core a push needs: the one running, else one with no app's client yet, which the app takes if it starts
-// meanwhile. 1 when one runs.
-int mb_core_start_alone(const char *data_dir, const char *cloud_origin, int beta) {
-  pthread_mutex_lock(&g_alone_lock);
+// (under g_alone_lock) The core a push needs: the one running, else one with no app's client yet, which the app takes
+// if it starts meanwhile; one started for a push that said `fatal` since (it answers nothing more) stopped, its thread
+// joined, and started anew. 1 when one runs that has not died.
+static int pushed_start_alone_locked(const char *data_dir, const char *cloud_origin, int beta) {
+  if (g_running && g_alone && atomic_load_explicit(&g_dead, memory_order_acquire)) {
+    pushed_stop_now_locked();
+    g_alone = 0;
+  }
   if (!g_running) {
     pushed_start_now_locked(data_dir, cloud_origin, beta, NULL, NULL);
     g_alone = g_running;
   }
-  int running = g_running;
+  return g_running && !atomic_load_explicit(&g_dead, memory_order_acquire);
+}
+
+int mb_core_start_alone(const char *data_dir, const char *cloud_origin, int beta) {
+  pthread_mutex_lock(&g_alone_lock);
+  int running = pushed_start_alone_locked(data_dir, cloud_origin, beta);
   pthread_mutex_unlock(&g_alone_lock);
   return running;
 }
@@ -181,6 +198,31 @@ void mb_core_stop_alone(void) {
   pthread_mutex_lock(&g_alone_lock);
   if (g_running && g_alone) pushed_stop_now_locked();
   g_alone = 0;
+  pthread_mutex_unlock(&g_alone_lock);
+}
+
+// Pushes being brought: the core started for them goes once the last is done. Counted, and the stop decided, under
+// g_alone_lock with the start, so a push begun after the last one ended keeps the core its start found running: a stop
+// queued by the one before sees it counted and leaves the core be.
+static int g_pushes_bringing;
+
+// A push's core taken and counted (`mb_core_start_alone`, `g_pushes_bringing++` as one): 1 when one runs.
+static int pushed_bring_begin(const char *data_dir, const char *cloud_origin, int beta) {
+  pthread_mutex_lock(&g_alone_lock);
+  int running = pushed_start_alone_locked(data_dir, cloud_origin, beta);
+  if (running) g_pushes_bringing++;
+  pthread_mutex_unlock(&g_alone_lock);
+  return running;
+}
+
+// A push done: the core started for pushes stopped where none is counted any more, unless the app has taken it.
+static void pushed_bring_end(void) {
+  pthread_mutex_lock(&g_alone_lock);
+  if (g_pushes_bringing > 0) g_pushes_bringing--;
+  if (g_pushes_bringing == 0) {
+    if (g_running && g_alone) pushed_stop_now_locked();
+    g_alone = 0;
+  }
   pthread_mutex_unlock(&g_alone_lock);
 }
 
@@ -201,9 +243,6 @@ void mb_core_ask(const char *call, const char *params, void (^done)(int)) {
   pthread_mutex_unlock(&g_alone_lock);
   if (!running) pushed_asks_failed();
 }
-
-// Pushes being brought (main thread): the core started for them goes once the last is done.
-static int g_pushes_bringing;
 
 // Whether the core's files can be read: not before the device's first unlock, when a core started would find its
 // database and Keychain closed and take them for empty. An empty directory has no account to bring anything for.
@@ -243,11 +282,10 @@ void mb_core_pushed(NSString *workspace, NSString *station, NSString *session, N
     if ([val isKindOfClass:NSString.class] && [val length] > 0) cloud = [val UTF8String];
   }
   const char *beta = getenv("MBUI_BETA");
-  if (!mb_core_start_alone(dir, cloud && *cloud ? cloud : "https://app.still.fail", beta && !strcmp(beta, "1"))) {
+  if (!pushed_bring_begin(dir, cloud && *cloud ? cloud : "https://app.still.fail", beta && !strcmp(beta, "1"))) {
     finish(NO);
     return;
   }
-  g_pushes_bringing++;
   uint64_t began = clock_gettime_nsec_np(CLOCK_MONOTONIC);
   __block BOOL ended = NO;
   void (^end)(BOOL, const char *) = ^(BOOL brought, const char *how) {
@@ -256,10 +294,9 @@ void mb_core_pushed(NSString *workspace, NSString *station, NSString *session, N
     char line[80];
     snprintf(line, sizeof line, "push: bring %s %.0f ms", how, (clock_gettime_nsec_np(CLOCK_MONOTONIC) - began) / 1e6);
     mb_perf_note(line);
-    BOOL last = --g_pushes_bringing == 0;
     // (stopping waits for the core's thread: off the main thread, the handler called once its files are let go)
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
-      if (last) mb_core_stop_alone();
+      pushed_bring_end();
       dispatch_async(dispatch_get_main_queue(), ^{ finish(brought); });
     });
   };

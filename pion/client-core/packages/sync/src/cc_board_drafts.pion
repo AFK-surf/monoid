@@ -508,7 +508,19 @@ fn ClientCore::board_put_up(self : ClientCore, ws : String, address : String) ->
       // put up only while the account, its workspace's authorization and the station's reading it was asked under
       // stand)
       match self.composer_uploads.sources.get(f.id) {
-        Some(src) => self.board_put_file(ws, address, d.id, f, src.bytes)
+        Some(src) => {
+          // (read whole of what holds it: a board's file goes up as one, `POST /uploads`)
+          let epoch = self.account_epoch
+          (src.source.read_k)(0, src.source.size, fn(got : Result[Bytes, String]) -> Unit {
+            if self.account_epoch != epoch {
+              return
+            }
+            match got {
+              Ok(b) => self.board_put_file(ws, address, d.id, f, b)
+              Err(_) => self.board_going.remove(f.id)
+            }
+          })
+        }
         None => {
           let epoch = self.account_epoch
           let gen = self.auth.workspace_auth_gen(ws)

@@ -1019,11 +1019,14 @@ pub fn ComposerManager::add(
   files_json : Array[base_codec::Json],
   bytes : Option[Bytes] = None,
   wait : Bool = false,
-  sources : Array[(String, Bytes, String)] = [],
+  sources : Array[(String, UploadSource, String)] = [],
   lang : String = "zh",
+  picked : Map[String, UploadSource] = Map::new(),
+  held : Array[(String, UploadSource, String)] = [],
 ) -> Result[Int, String] {
   let _ = station
-  let handed : Array[(String, Bytes, String)] = []
+  let handed : Array[(String, UploadSource, String)] = []
+  let kept_by_path : Array[(String, UploadSource, String)] = []
   let fresh = is_fresh_key(key)
   let staged : Array[(ComposerFile, Option[String])] = []
   let mut temp_seq = self.seq
@@ -1097,6 +1100,14 @@ pub fn ComposerManager::add(
     }
     let is_path_mode = match ref_opt { Some(r) => r.mode == "path"; None => false }
     if is_path_mode {
+      // (named by its path with its content beside it: held, so switched to a file it goes up, `#held`)
+      let no_drive = match ref_opt { Some(r) => r.drive.is_none() && !r.dir; None => false }
+      if no_drive {
+        match composer_content_of(fj, fid, bytes, picked) {
+          Some(src) => kept_by_path.push((fid, src, composer_type_of(fj)))
+          None => ()
+        }
+      }
       staged.push((ComposerFile::{
         id: fid,
         name: fname,
@@ -1116,36 +1127,43 @@ pub fn ComposerManager::add(
     }
     let done_opt = base_codec::json_get(fj, "done")
     if (ref_opt.is_none() || ref_blob) && done_opt.is_none() {
-      // (its bytes beside the call: up from here, or waiting here for its station or its message)
-      let (start, len) = match bytes {
-        Some(b) => match views::host_bytes_of(fj, b.length()) {
-          Some(at) => at
-          None => return Err("a file's bytes are not given beside the call")
+      // (its bytes beside the call, or a file its host holds read from there a part at a time as it goes up
+      // (`blob.hostFile`, composer_picked.pion): up from here, or waiting here for its station or its message)
+      let mut shown = (cm_opt_int(fj, "width"), cm_opt_int(fj, "height"))
+      // (its type as the host said it, `blob.type`: what it is kept as on the device, `#keepWhole`)
+      let type_ = composer_type_of(fj)
+      let len = match picked.get(fid) {
+        Some(src) => {
+          handed.push((fid, src, type_))
+          src.size
         }
-        None => return Err("a file's bytes are not given beside the call")
+        None => {
+          let (start, len) = match bytes {
+            Some(b) => match views::host_bytes_of(fj, b.length()) {
+              Some(at) => at
+              None => return Err("a file's bytes are not given beside the call")
+            }
+            None => return Err("a file's bytes are not given beside the call")
+          }
+          match bytes {
+            Some(b) => {
+              let own = b.slice(start, start + len)
+              handed.push((fid, upload_source_of(own), type_))
+              // (a picture's size read of its bytes where the page did not say it: `#measure`, composer_stage.pion)
+              if shown.0.is_none() || shown.1.is_none() {
+                match composer_shown_size(fj, own) {
+                  Some((w, h)) => shown = (Some(w), Some(h))
+                  None => ()
+                }
+              }
+            }
+            None => ()
+          }
+          len
+        }
       }
       let size = if fsize > 0L { fsize } else { len.to_int64() }
       let too_big = size > COMPOSER_MAX_FILE_BYTES
-      // (a picture's size read of its bytes where the page did not say it: `#measure`, composer_stage.pion)
-      let mut shown = (cm_opt_int(fj, "width"), cm_opt_int(fj, "height"))
-      match bytes {
-        Some(b) => {
-          let own = b.slice(start, start + len)
-          // (its type as the host said it, `blob.type`: what it is kept as on the device, `#keepWhole`)
-          let type_ = match base_codec::json_get(fj, "blob") {
-            Some(bj) => match cm_opt_str(bj, "type") { Some(t) => t; None => "" }
-            None => ""
-          }
-          handed.push((fid, own, type_))
-          if shown.0.is_none() || shown.1.is_none() {
-            match composer_shown_size(fj, own) {
-              Some((w, h)) => shown = (Some(w), Some(h))
-              None => ()
-            }
-          }
-        }
-        None => ()
-      }
       staged.push((ComposerFile::{
         id: fid,
         name: fname,
@@ -1188,6 +1206,9 @@ pub fn ComposerManager::add(
   for i in 0..<handed.length() {
     sources.push(handed[i])
   }
+  for i in 0..<kept_by_path.length() {
+    held.push(kept_by_path[i])
+  }
   for i in 0..<staged.length() {
     let (f, raw_quote) = staged[i]
     let mut quote_bind : Option[String] = f.quote
@@ -1222,9 +1243,9 @@ pub fn ComposerManager::add(
 }
 
 /// `composer.mode`: back to a path here; to a file, `mode_file` (composer_stage.pion).
-pub fn ComposerManager::mode(self : ComposerManager, key : String, id : String, mode : String, lang : String = "zh") -> Result[Int, String] {
+pub fn ComposerManager::mode(self : ComposerManager, key : String, id : String, mode : String, lang : String = "zh", held : Bool = false) -> Result[Int, String] {
   if mode == "file" {
-    return self.mode_file(key, id, lang=lang)
+    return self.mode_file(key, id, lang=lang, held=held)
   }
   let s = self.state_for(key)
   let next_mode = "path"
@@ -1280,33 +1301,6 @@ pub fn ComposerManager::remove(self : ComposerManager, key : String, id : String
   }
   s.files = next_f
   self.changed(key, s, count=true)
-}
-
-/// A file of draft `key` this device has none of put in it as it is kept elsewhere (`take`'s board files): false where it
-/// is there already.
-pub fn ComposerManager::add_held_file(self : ComposerManager, key : String, id : String, name : String, size : Int64) -> Bool {
-  let s = self.state_for(key)
-  for f in s.files {
-    if f.id == id {
-      return false
-    }
-  }
-  s.files.push(ComposerFile::{
-    id,
-    name,
-    size,
-    sent: None,
-    width: None,
-    height: None,
-    done: None,
-    error: None,
-    waits: false,
-    pasted: None,
-    ref_: None,
-    link: None,
-    quote: None,
-  })
-  true
 }
 
 /// `composer.take` (`composer.ts take`)

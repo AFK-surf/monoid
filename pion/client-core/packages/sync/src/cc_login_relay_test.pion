@@ -15,22 +15,43 @@ struct FakeListen {
   /// The addresses refused (as a port taken there).
   refuse : Array[String]
   mut lids : Int
+  /// Opens held to be answered later (`opens`), and whether closing wakes what waits (a request already taken off the
+  /// queue as it closes: not).
+  mut hold : Bool
+  opens : Array[() -> Unit]
+  mut wake_on_close : Bool
 }
 
 fn FakeListen::new() -> FakeListen {
-  FakeListen::{ opened: [], waiting: Map::new(), kept: Map::new(), answered: [], closed: [], refuse: [], lids: 0 }
+  FakeListen::{ opened: [], waiting: Map::new(), kept: Map::new(), answered: [], closed: [], refuse: [], lids: 0, hold: false, opens: [], wake_on_close: true }
+}
+
+/// The opens held, answered in order.
+fn FakeListen::let_open(self : FakeListen) -> Unit {
+  let xs = self.opens.copy()
+  self.opens.clear()
+  for f in xs {
+    f()
+  }
 }
 
 fn FakeListen::host(self : FakeListen) -> ListenHost {
   ListenHost::{
     open_k: fn(port : Int, host : String, k : (Result[Int, String]) -> Unit) -> Unit {
-      if self.refuse.contains(host) {
-        k(Err("Address already in use"))
-        return
+      let go = fn() -> Unit {
+        if self.refuse.contains(host) {
+          k(Err("Address already in use"))
+          return
+        }
+        self.lids += 1
+        self.opened.push((self.lids, port, host))
+        k(Ok(self.lids))
       }
-      self.lids += 1
-      self.opened.push((self.lids, port, host))
-      k(Ok(self.lids))
+      if self.hold {
+        self.opens.push(go)
+      } else {
+        go()
+      }
     },
     next_k: fn(lid : Int, k : (Option[LoopbackAsked]) -> Unit) -> Unit {
       if self.closed.contains(lid) {
@@ -58,6 +79,9 @@ fn FakeListen::host(self : FakeListen) -> ListenHost {
     close: fn(lid : Int) -> Unit {
       if !self.closed.contains(lid) {
         self.closed.push(lid)
+        if !self.wake_on_close {
+          return
+        }
         match self.waiting.get(lid) {
           Some(k) => {
             self.waiting.remove(lid)
@@ -308,4 +332,76 @@ test "login relay: isCallback reads Host, method, path and state as machine-logi
   let six = lry_expect("{\"callback\":{\"port\":1,\"state\":\"S\",\"host\":\"[::1]\"}}")
   lry_must(six.hosts.length() == 1 && six.hosts[0] == "::1", "[::1] alone")
   lry_must(login_expect_of(mlc_json("{\"callback\":{\"port\":1}}")).is_none() && login_expect_of(mlc_json("{\"callback\":{\"state\":\"S\"}}")).is_none(), "a port and a state needed")
+}
+
+test "login relay: a listener opened after the session stopped, the account went or its login ended or was stopped is closed at once, nothing kept or said" {
+  let rt = effect::Runtime::new()
+  let st = HeldStation::new()
+  let fake = FakeListen::new()
+  let core = lry_core(rt, st, Some(fake))
+  // the session stops as it opens
+  fake.hold = true
+  let _ = lry_open(core, 2, "g1", "")
+  let _ = rt.run_ready()
+  lry_must(fake.opens.length() == 1, "127.0.0.1 being opened")
+  core.relays_close()
+  fake.let_open()
+  let _ = rt.run_ready()
+  lry_must(fake.opened.length() == 1 && fake.open_now() == 0, "opened late: closed at once")
+  lry_must(fake.opens.length() == 0, "::1 never opened")
+  lry_must(lry_reply(core, 2).contains("auth_stale"), "its asker told: " + lry_reply(core, 2))
+  lry_must(mlc_field(lry_card(core, 3, "g1"), "listening") == "false", "not listening")
+  // another account mounted as it opens
+  let _ = lry_open(core, 4, "g1", "")
+  let _ = rt.run_ready()
+  core.clear_account_scoped_runtime_state()
+  fake.let_open()
+  let _ = rt.run_ready()
+  lry_must(fake.open_now() == 0 && core.login_relays.open.length() == 0, "the account's gone: closed, nothing kept")
+  // its port refused after the session stopped: nothing written on its card
+  let core2 = lry_core(rt, HeldStation::new(), Some(fake))
+  fake.refuse.push("127.0.0.1")
+  let _ = lry_open(core2, 2, "g1", "")
+  let _ = rt.run_ready()
+  core2.relays_close()
+  fake.let_open()
+  let _ = rt.run_ready()
+  lry_must(mlc_field(lry_card(core2, 3, "g1"), "relayText") == "absent" && core2.login_relays.refused.length() == 0, "no refusal written")
+  fake.refuse.clear()
+}
+
+test "login relay: stopped or its login ended while it opened: closed as it comes; a request a stopped relay's listener still hands on is sent nowhere" {
+  let rt = effect::Runtime::new()
+  let st = HeldStation::new()
+  let fake = FakeListen::new()
+  let core = lry_core(rt, st, Some(fake))
+  // the login ends as it opens
+  fake.hold = true
+  let _ = lry_open(core, 2, "g1", "")
+  let _ = rt.run_ready()
+  core.station_memory_told(OPS_WS + "/st1", "machine-logins", mlc_json("{\"login\":{\"id\":\"g1\",\"name\":\"gcloud\",\"state\":\"cancelled\",\"step\":\"loopback\",\"endedAt\":9,\"startedAt\":1}}"))
+  let _ = rt.run_ready()
+  fake.let_open()
+  let _ = rt.run_ready()
+  lry_must(fake.open_now() == 0 && core.login_relays.open.length() == 0, "ended as it opened: closed")
+  // stopped as it opens
+  let _ = lry_open(core, 3, "p1", "")
+  let _ = rt.run_ready()
+  core.relay_stop(OPS_WS + "/st1", "p1")
+  fake.let_open()
+  let _ = rt.run_ready()
+  lry_must(fake.open_now() == 0 && core.login_relays.open.length() == 0, "stopped as it opened: closed")
+  // a request taken off a listener's queue as every relay is let go of: closed, never sent
+  fake.hold = false
+  let _ = lry_open(core, 4, "p1", "")
+  let _ = rt.run_ready()
+  lry_must(fake.open_now() == 1, "listening")
+  let lid = fake.opened[fake.opened.length() - 1].0
+  fake.wake_on_close = false
+  core.relays_close()
+  fake.ask(lid, lry_req(1L, "POST", "/", "127.0.0.1:8400", "code=z&state=Q"))
+  let _ = rt.run_ready()
+  lry_must(rdc_asked(st, "POST /machine-logins/p1/callback") == 0, "sent nowhere")
+  lry_must(fake.closed.contains(lid), "its listener closed")
+  lry_must(fake.answered.length() == 0, "nothing answered on it")
 }

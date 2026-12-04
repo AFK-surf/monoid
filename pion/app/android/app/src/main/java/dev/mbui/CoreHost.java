@@ -117,13 +117,22 @@ final class CoreHost {
         notifyAll();
     }
 
-    /** No answer reaches the engine after this (one being handed over finishes first). */
+    /**
+     * No answer reaches the engine after this (one being handed over finishes first), and every listener of this core
+     * closes with it: one a listen.open registers after is closed there at once ({@code closed} is set, and listeners
+     * registered, under this monitor; they are closed outside it, as Loopback's threads answer through it).
+     */
     void closing() {
         synchronized (this) {
             closed = true;
             notifyAll();
         }
-        for (int lid : listens.keySet()) Loopback.close(lid);  // every listener of this core closes with it
+        closeListens();
+    }
+
+    /** Every listener of this core closed (the core lets go of every relay: pion_core_listen_close_all), the core kept. */
+    void closeListens() {
+        for (int lid : listens.keySet()) Loopback.close(lid);
     }
 
     /**
@@ -308,7 +317,16 @@ final class CoreHost {
                 synchronized (l) {
                     l.lid = lid;
                 }
-                listens.put(lid, l);
+                // (the core closed while it opened: closed at once, kept nowhere, answered to no one)
+                boolean gone;
+                synchronized (this) {
+                    gone = closed;
+                    if (!gone) listens.put(lid, l);
+                }
+                if (gone) {
+                    Loopback.close(lid);
+                    return;
+                }
                 answer(id, "{\"id\":" + lid + ",\"port\":" + Loopback.port(lid) + "}", null, null);
                 return;
             }

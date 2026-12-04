@@ -76,7 +76,7 @@ static pthread_mutex_t sa_lock = PTHREAD_MUTEX_INITIALIZER;
 static jclass sa_class;       // dev.mbui.CoreHost (global)
 static jclass sa_string;      // java.lang.String (global)
 static jstring sa_utf8_name;  // "UTF-8" (global)
-static jmethodID sa_init, sa_started, sa_closing, sa_on_app, sa_string_init, sa_get_bytes;
+static jmethodID sa_init, sa_started, sa_closing, sa_close_listens, sa_on_app, sa_string_init, sa_get_bytes;
 static jobject sa_host;     // the CoreHost of `sa_host_gen` (global), or NULL
 static uint64_t sa_host_gen;
 static jlong sa_handle;     // the handle it was started with: an answer with another is an earlier one's
@@ -137,6 +137,8 @@ static int sa_bind(JNIEnv *env, jclass cls) {
   if (sa_cleared(env)) return 0;
   jmethodID on_app = (*env)->GetMethodID(env, cls, "onApp", "(JLjava/lang/String;[B[B)V");
   if (sa_cleared(env)) return 0;
+  jmethodID close_listens = (*env)->GetMethodID(env, cls, "closeListens", "()V");
+  if (sa_cleared(env)) return 0;
   jclass g = (jclass)(*env)->NewGlobalRef(env, cls);
   if (!g) {
     sa_cleared(env);
@@ -157,6 +159,7 @@ static int sa_bind(JNIEnv *env, jclass cls) {
   sa_started = started;
   sa_closing = closing;
   sa_on_app = on_app;
+  sa_close_listens = close_listens;
   return 1;
 }
 
@@ -733,8 +736,21 @@ void pion_core_listen_close(int64_t id, int32_t lid) {
   sa_app(id, "listen.close", json, (size_t)n, NULL, 0);
 }
 
-// (CoreHost closes its listeners as it is told the core closes: pion_core_secure_close)
-void pion_core_listen_close_all(void) {}
+// Every listener of the CoreHost now closed (`closeListens`: the core lets go of every relay), the CoreHost itself kept;
+// told outside sa_lock (its answers hold its monitor and take sa_lock). A listener it opens after is closed by the core
+// as it comes (its relay's generation moved on), and every one of them by `closing()` as the core closes.
+void pion_core_listen_close_all(void) {
+  JNIEnv *env = sa_env();
+  if (!env) return;
+  pthread_mutex_lock(&sa_lock);
+  jobject h = sa_host ? (*env)->NewGlobalRef(env, sa_host) : NULL;
+  if (sa_host && !h) sa_cleared(env);
+  pthread_mutex_unlock(&sa_lock);
+  if (!h) return;
+  (*env)->CallVoidMethod(env, h, sa_close_listens);
+  sa_cleared(env);
+  (*env)->DeleteGlobalRef(env, h);
+}
 
 void pion_core_picked_read(int64_t id, int32_t file, int64_t start, int64_t end) {
   char json[96];

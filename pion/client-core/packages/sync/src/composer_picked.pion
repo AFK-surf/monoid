@@ -1,15 +1,16 @@
 // Files picked in the app and held by its host (`composer.add`'s `blob: {hostFile, size, type}`), 1:1 with
 // `client/core-ts/src/hosts/bridge.ts`' `FileSource` of `picked.read` / `picked.release` / `picked.hash` (a phone's
-// picked videos, too big to hand over whole): read from the host a part at a time (`views::UPLOAD_PART`, `picked.read`)
-// and let go of there once read (`picked.release`), then taken as a file whose bytes were handed beside the call
-// (`blob.hostBytes`), as `composer_stage.pion`'s `remoteSource` reads another station's file whole before it goes up.
-// One too big to go up (`COMPOSER_MAX_FILE_BYTES`, `#upload`'s `tooBig`) is let go of unread and said so on its card;
-// one the host cannot read fails the call, every one of its files let go of. A host that holds none (no
-// `PickedHost`, or one answering `unsupported`) refuses such a file as one with no bytes beside it.
+// picked videos, too big to hand over whole): taken at once as a file going up (`UploadSource`), nothing of it read as
+// it is added; read from the host a part at a time only as the station says where it goes on from (`picked.read`,
+// `station_upload_k`, `composer.ts` `#upload`), named by its host's hash first (`picked.hash`, `uploadName` /
+// `uploadHave`), and let go of there (`picked.release`) once it is up, as it is let go of with its draft or message,
+// as it goes too big, as the account goes (`ComposerUploads::clear`) or as what it was added under moves: every read and
+// hash of it answered only while the account and its station's workspace's authorization it was added under stand
+// (`account_epoch`, `authGen`), else it is let go of and what came dropped, nothing of it written for another
+// account. A failed one stays held for `composer.retry` (`#upload`'s `ensuring`). A host that holds none (no
+// `PickedHost`) refuses such a file as one with no bytes beside it.
 
 import "base_codec"
-import "protocol"
-import "views"
 
 /// The host's picked files (`picked.*`), each call answered once on the core's thread.
 pub struct PickedHost {
@@ -58,142 +59,98 @@ fn picked_of(fj : base_codec::Json) -> Option[(Int, Int64)] {
   Some((file, size))
 }
 
-/// What `picked_step` carries from one part of the call's held files to the next.
-struct PickedRead {
-  files : Array[base_codec::Json]
-  at : Int
-  read : Int64
-  pieces : Array[Bytes]
-  /// The bytes the call handed beside it, then what is read here after them.
-  bytes : Array[Bytes]
-  mut length : Int
-  ids : Array[Int]
-  host : PickedHost
-  k : (Result[(Array[base_codec::Json], Option[Bytes]), protocol::CoreError]) -> Unit
-}
-
-/// `composer.add`'s files with those the host holds read whole (each then a `blob.hostBytes` of the bytes beside the
-/// call), `k` told the files and the bytes; at once where none is held.
-fn ClientCore::composer_picked_k(
-  self : ClientCore,
-  files : Array[base_codec::Json],
-  bytes : Option[Bytes],
-  k : (Result[(Array[base_codec::Json], Option[Bytes]), protocol::CoreError]) -> Unit,
-) -> Bool {
-  let mut any = false
-  for f in files {
-    if picked_of(f).is_some() {
-      any = true
-    }
-  }
-  if !any {
-    return false
-  }
+/// `composer.add`'s files the host holds, each as a file going up read of it there (by the file's id in the call),
+/// fenced by the account and station `st`'s workspace's authorization now; none where no host holds files.
+fn ClientCore::picked_sources(self : ClientCore, files : Array[base_codec::Json], st : String) -> Map[String, UploadSource] {
+  let out : Map[String, UploadSource] = Map::new()
   let host = match self.picked.host {
     Some(h) => h
-    None => return false
+    None => return out
   }
-  let handed = match bytes {
-    Some(b) => b
-    None => Bytes::new(0)
-  }
-  self.picked_step(PickedRead::{
-    files: files.copy(),
-    at: 0,
-    read: 0L,
-    pieces: [],
-    bytes: [handed],
-    length: handed.length(),
-    ids: [],
-    host,
-    k,
-  })
-  true
-}
-
-/// The next part of the next held file read (`picked.read`, `UPLOAD_PART` at a time), the file let go of on the host
-/// once read whole and put among the bytes beside the call; all read, the call goes on with them.
-fn ClientCore::picked_step(self : ClientCore, r : PickedRead) -> Unit {
-  if r.at >= r.files.length() {
-    (r.k)(Ok((r.files, Some(join_pieces(r.bytes)))))
-    return
-  }
-  let fj = r.files[r.at]
-  let (file, size) = match picked_of(fj) {
-    Some(p) => p
-    None => {
-      self.picked_step(PickedRead::{ ..r, at: r.at + 1 })
-      return
+  for fj in files {
+    match (picked_of(fj), base_codec::json_get(fj, "id")) {
+      (Some((file, size)), Some(base_codec::Json::Str(fid))) => if fid.length() > 0 && out.get(fid).is_none() {
+        out.set(fid, self.picked_source(host, file, size, st))
+      }
+      _ => ()
     }
   }
-  // (too big to go up: let go of unread, its card saying so, `tooBig`)
-  if size > COMPOSER_MAX_FILE_BYTES {
-    (r.host.release)(file)
-    r.files[r.at] = picked_handed(fj, r.length, 0)
-    self.picked_step(PickedRead::{ ..r, at: r.at + 1 })
-    return
+  out
+}
+
+/// Picked file `file` of `size` as a file going up (`bridge.ts` `FileSource`): a range read of the host, its hash, and
+/// its letting go once alone; every answer taken only while the account and station `st`'s workspace's authorization
+/// stand as they were now, else the file let go of and the answer dropped (`auth_stale`). One too big to go up has no
+/// size to read: it is let go of unread (`ComposerManager::add`'s `too_big`, `composer_added`).
+fn ClientCore::picked_source(self : ClientCore, host : PickedHost, file : Int, size : Int64, st : String) -> UploadSource {
+  let epoch = self.account_epoch
+  let ws = self.membership.station_workspace(st, fallback_ws=self.workspace)
+  let gen = self.auth.workspace_auth_gen(ws)
+  let gone = [false]
+  let release = fn() -> Unit {
+    if !gone[0] {
+      gone[0] = true
+      (host.release)(file)
+    }
   }
-  if r.read >= size {
-    let whole = join_pieces(r.pieces)
-    (r.host.release)(file)
-    r.files[r.at] = picked_handed(fj, r.length, whole.length())
-    r.bytes.push(whole)
-    r.length += whole.length()
-    self.picked_step(PickedRead::{ ..r, at: r.at + 1, read: 0L, pieces: [] })
-    return
-  }
-  let end = if size - r.read < views::UPLOAD_PART.to_int64() { size } else { r.read + views::UPLOAD_PART.to_int64() }
-  (r.host.read_k)(file, r.read, end, fn(got : Result[Bytes, String]) -> Unit {
-    match got {
-      Ok(part) => {
-        if part.length() == 0 {
-          // (none came where more was said to be: what it said of its size is not so)
-          self.picked_failed(r, "picked.read: not readable")
+  let stands = fn() -> Bool { !gone[0] && self.account_epoch == epoch && self.auth.workspace_auth_gen(ws) == gen }
+  UploadSource::{
+    size: if size > COMPOSER_MAX_FILE_BYTES { 0 } else { size.to_int() },
+    beside: false,
+    read_k: fn(start : Int, end : Int, k : (Result[Bytes, String]) -> Unit) -> Unit {
+      if !stands() {
+        release()
+        k(Err("auth_stale"))
+        return
+      }
+      (host.read_k)(file, start.to_int64(), end.to_int64(), fn(got : Result[Bytes, String]) -> Unit {
+        if !stands() {
+          release()
+          k(Err("auth_stale"))
           return
         }
-        r.pieces.push(part)
-        self.picked_step(PickedRead::{ ..r, read: r.read + part.length().to_int64() })
+        k(got)
+      })
+    },
+    hash_k: Some(fn(k : (Option[String]) -> Unit) -> Unit {
+      if !stands() {
+        release()
+        k(None)
+        return
       }
-      Err(why) => self.picked_failed(r, why)
-    }
-  })
+      (host.hash_k)(file, fn(named : Option[String]) -> Unit {
+        if !stands() {
+          release()
+          k(None)
+          return
+        }
+        k(named)
+      })
+    }),
+    release,
+  }
 }
 
-/// A held file the host could not read: every held file of the call not let go of yet let go of, the call refused.
-fn ClientCore::picked_failed(self : ClientCore, r : PickedRead, why : String) -> Unit {
-  let _ = self
-  for i in r.at..<r.files.length() {
-    match picked_of(r.files[i]) {
-      Some((file, _)) => (r.host.release)(file)
-      None => ()
+/// What a file of `composer.add` holds of its content: a file its host holds (`blob.hostFile`, `picked`), else its bytes
+/// beside the call (`blob.hostBytes`); None where it gives neither.
+fn composer_content_of(fj : base_codec::Json, fid : String, bytes : Option[Bytes], picked : Map[String, UploadSource]) -> Option[UploadSource] {
+  match picked.get(fid) {
+    Some(src) => Some(src)
+    None =>
+    match bytes {
+      Some(b) => match views::host_bytes_of(fj, b.length()) {
+        Some((start, len)) => Some(upload_source_of(b.slice(start, start + len)))
+        None => None
+      }
+      None => None
     }
   }
-  (r.k)(Err(protocol::CoreError::{ code: "unreadable", message: why }))
 }
 
-/// File `fj` as one whose bytes are handed beside the call: `length` of them from `start` (its type as the host said).
-fn picked_handed(fj : base_codec::Json, start : Int, length : Int) -> base_codec::Json {
-  let type_ = match base_codec::json_get(fj, "blob") {
-    Some(b) => match base_codec::json_get(b, "type") {
-      Some(base_codec::Json::Str(t)) => t
-      _ => ""
-    }
+/// A file's type as its host said it (`blob.type`).
+fn composer_type_of(fj : base_codec::Json) -> String {
+  match base_codec::json_get(fj, "blob") {
+    Some(bj) => match cm_opt_str(bj, "type") { Some(t) => t; None => "" }
     None => ""
   }
-  let fs : Array[(String, base_codec::Json)] = []
-  match fj {
-    base_codec::Json::Obj(xs) => {
-      for x in xs {
-        if x.0 != "blob" {
-          fs.push(x)
-        }
-      }
-    }
-    _ => ()
-  }
-  fs.push(("blob", base_codec::json_obj([
-    ("hostBytes", base_codec::json_arr([base_codec::json_int(start), base_codec::json_int(length)])),
-    ("type", base_codec::json_str(type_)),
-  ])))
-  base_codec::json_obj(fs)
 }

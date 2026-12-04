@@ -6,7 +6,8 @@
 //   {id, port}; the same port taken again refused ("Address already in use"); a request that came before its
 //   listen.next kept for it, two in order; a listen.next waiting woken by the next request, its body beside it; an
 //   answer with its headers and body reaching the browser; a listen.next waiting woken {"end":true} by listen.close;
-//   listen.next of a listener closed {"end":true} at once; pion_core_listen_close_all ending every listener; an answer
+//   listen.next of a listener closed {"end":true} at once; pion_core_listen_close_all ending every listener (past 64
+//   of them); an answer
 //   to a call made before pion_core_secure_close dropped;
 // - picked.*: answered `unsupported` (no picked file is held on Linux).
 // cc -Wall -Wextra -Werror -I<client/hermes-host> core_app_calls_test.c <invar>/packages/host/native/linux_listen.c -lpthread
@@ -254,6 +255,26 @@ static void listen_calls(void) {
   if (l3 > 0) {
     pion_core_listen_next(36, l3);
     CHECK(take(&a) && a.id == 36 && !strcmp(a.text, "{\"end\":true}"), "::1's ended too");
+  }
+
+  // close_all past 64 listeners: every one of them ended, what waited on each told so
+  {
+    enum { MANY = 70 };
+    int lids[MANY], opened = 0;
+    for (int i = 0; i < MANY; i++) {
+      pion_core_listen_open(100 + i, "127.0.0.1", 9, 0);
+      if (take(&a) && a.id == 100 + i && a.kind == 0) lids[opened++] = number_of(a.text, "id");
+    }
+    CHECK(opened == MANY, "%d listeners opened", opened);
+    for (int i = 0; i < opened; i++) pion_core_listen_next(200 + i, lids[i]);
+    CHECK(quiet(), "all wait");
+    pion_core_listen_close_all();
+    int ends = 0;
+    for (int i = 0; i < opened && take(&a); i++)
+      if (a.id >= 200 && a.id < 200 + MANY && !strcmp(a.text, "{\"end\":true}")) ends++;
+    CHECK(ends == opened, "close_all ended every one of %d: %d", opened, ends);
+    pion_core_listen_next(300, lids[opened - 1]);
+    CHECK(take(&a) && a.id == 300 && !strcmp(a.text, "{\"end\":true}"), "the last one ended too");
   }
 
   // an answer to a call made before the core closed is dropped

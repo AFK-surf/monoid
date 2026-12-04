@@ -78,7 +78,6 @@ fn LocalOutbox::dispatch_inline_upload(
   let fk = thread_flight_key(msg.station, msg.thread)
   let epoch = self.station_epoch(msg.station)
   let bytes = msg.text.to_bytes()
-  let size = bytes.length()
   // (the same key each time it is tried: the station goes on from what it has of it)
   let key = crypto::sha256_hex(("inline-upload\n" + msg.station + "\n" + msg.client_key + "\n" + upload_id).to_bytes()).slice(0, 24)
   let failed = fn(code : String, hint : String) -> Unit {
@@ -148,7 +147,7 @@ fn LocalOutbox::dispatch_inline_upload(
     }
     then(next)
   }
-  station_upload_k(rt, transport, "outbox-upload:" + msg.station + ":" + msg.client_key, key, name, bytes, fn(_n : Int) -> Unit { () }, fn(out : UploadOut) -> Unit {
+  station_upload_k(rt, transport, "outbox-upload:" + msg.station + ":" + msg.client_key, key, name, upload_source_of(bytes), fn(_n : Int) -> Unit { () }, fn(out : UploadOut) -> Unit {
     if self.station_epoch(msg.station) != epoch {
       self.in_flight_threads.remove(fk)
       return
@@ -178,21 +177,52 @@ pub enum UploadOut {
   Unreached
 }
 
-/// `bytes` sent up to a station as file `name`, a part at a time from what it has (`POST /uploads/parts?id=&name=&size=
-/// &offset=`, the same `key` each time it is tried: the station goes on from what it has of it), a station from before
-/// parts given it whole (`POST /uploads?name=`); `went` told how far it has gone as each part is taken, `k` once how
-/// it came out.
+/// A file's bytes as they go up (`client/core-ts/src/file-source.ts` `FileSource`): its size, bytes `start` to `end` of
+/// it read as each part goes (a phone's picked file read there a part at a time, `picked.read`, never whole), its
+/// content's SHA-256 where its host names it (`hash`, `requests.ts` `uploadName`), and its letting go (`close`).
+/// `beside`: kept whole on the device beside its going up (`#keepWhole`); a file its host holds is not, so nothing of
+/// it is read but the part going up next.
+pub struct UploadSource {
+  size : Int
+  beside : Bool
+  read_k : (Int, Int, (Result[Bytes, String]) -> Unit) -> Unit
+  hash_k : Option[((Option[String]) -> Unit) -> Unit]
+  release : () -> Unit
+}
+
+/// Bytes in hand as a file going up: read of them, named by nothing (`uploadName` with no `crypto.subtle`, as in
+/// Hermes), nothing to let go of.
+pub fn upload_source_of(bytes : Bytes) -> UploadSource {
+  UploadSource::{
+    size: bytes.length(),
+    beside: true,
+    read_k: fn(start : Int, end : Int, k : (Result[Bytes, String]) -> Unit) -> Unit {
+      let from = if start < 0 { 0 } else if start > bytes.length() { bytes.length() } else { start }
+      let to = if end < from { from } else if end > bytes.length() { bytes.length() } else { end }
+      k(Ok(bytes.slice(from, to)))
+    },
+    hash_k: None,
+    release: fn() -> Unit { () },
+  }
+}
+
+/// File `src` sent up to a station as file `name`, a part at a time from what it has (`POST /uploads/parts?id=&name=
+/// &size=&offset=`, the same `key` each time it is tried: the station goes on from what it has of it), each part read
+/// of `src` only once the station said where it goes on from (`composer.ts` `#upload`'s loop: never a part ahead of
+/// it); named first where its host names its content (`uploadHave`: `offset=0&sha256=`, nothing sent; a station that
+/// has it already answers the file), a station from before parts given it whole (`POST /uploads?name=`); `went` told
+/// how far it has gone as each part is taken, `k` once how it came out (a part `src` could not read: failed, status 0).
 fn station_upload_k(
   rt : effect::Runtime,
   transport : StationTransport,
   label : String,
   key : String,
   name : String,
-  bytes : Bytes,
+  src : UploadSource,
   went : (Int) -> Unit,
   k : (UploadOut) -> Unit,
 ) -> Unit {
-  let size = bytes.length()
+  let size = src.size
   let headers = [("content-type", "application/octet-stream")]
   let answer = fn(ex : effect::Exit[HttpReply], ok : (HttpReply) -> Unit) -> Unit {
     match ex {
@@ -207,24 +237,75 @@ fn station_upload_k(
       _ => k(UploadOut::Unreached)
     }
   }
-  // A station from before parts: the file whole.
+  // A station from before parts: the file whole, read whole only for it.
   let whole = fn() -> Unit {
-    let _ = rt.fork_quiet_named(label, fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
-      (transport.request_k)("POST", "/uploads?name=" + encode_uri_component(name), headers, bytes, fn(ex : effect::Exit[HttpReply]) -> Unit {
-        fk(effect::Exit::Succeeded(()))
-        answer(ex, fn(r : HttpReply) -> Unit {
-          match base_codec::json_parse(bytes_to_str(r.body)) {
-            base_codec::JsonParseResult::Ok(file) => {
-              went(size)
-              k(UploadOut::Up(file))
+    (src.read_k)(0, size, fn(got : Result[Bytes, String]) -> Unit {
+      let bytes = match got {
+        Ok(b) => if b.length() == size { b } else {
+          k(UploadOut::Failed(0, Bytes::new(0)))
+          return
+        }
+        Err(why) => {
+          k(UploadOut::Failed(0, why.to_bytes()))
+          return
+        }
+      }
+      let _ = rt.fork_quiet_named(label, fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
+        (transport.request_k)("POST", "/uploads?name=" + encode_uri_component(name), headers, bytes, fn(ex : effect::Exit[HttpReply]) -> Unit {
+          fk(effect::Exit::Succeeded(()))
+          answer(ex, fn(r : HttpReply) -> Unit {
+            match base_codec::json_parse(bytes_to_str(r.body)) {
+              base_codec::JsonParseResult::Ok(file) => {
+                went(size)
+                k(UploadOut::Up(file))
+              }
+              base_codec::JsonParseResult::Err(_) => k(UploadOut::Failed(0, Bytes::new(0)))
             }
-            base_codec::JsonParseResult::Err(_) => k(UploadOut::Failed(0, Bytes::new(0)))
-          }
+          })
         })
       })
     })
   }
-  upload_part_from(UploadParts::{ rt, transport, label, key, name, bytes, headers, went, k, answer, whole }, 0)
+  let u = UploadParts::{ rt, transport, label, key, name, src, headers, went, k, answer, whole }
+  match src.hash_k {
+    None => upload_part_from(u, 0)
+    Some(hash) =>
+    hash(fn(named : Option[String]) -> Unit {
+      match named {
+        None => upload_part_from(u, 0)
+        Some(sha) => upload_named(u, sha)
+      }
+    })
+  }
+}
+
+/// `uploadHave`: the file named by its content before any of it goes (`offset=0&sha256=`, no bytes); a station that has
+/// it already answers the file and nothing more goes, any other answer going on with its parts.
+fn upload_named(u : UploadParts, sha : String) -> Unit {
+  let size = u.src.size
+  let path = "/uploads/parts?id=" + u.key + "&name=" + encode_uri_component(u.name) + "&size=" + size.to_string() + "&offset=0&sha256=" + encode_uri_component(sha)
+  let _ = u.rt.fork_quiet_named(u.label, fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
+    (u.transport.request_k)("POST", path, u.headers, Bytes::new(0), fn(ex : effect::Exit[HttpReply]) -> Unit {
+      fk(effect::Exit::Succeeded(()))
+      match ex {
+        effect::Exit::Succeeded(r) => if r.status >= 200 && r.status < 300 {
+          match base_codec::json_parse(bytes_to_str(r.body)) {
+            base_codec::JsonParseResult::Ok(told) => match base_codec::json_get(told, "file") {
+              Some(base_codec::Json::Null) | None => ()
+              Some(file) => {
+                (u.went)(size)
+                (u.k)(UploadOut::Up(file))
+                return
+              }
+            }
+            base_codec::JsonParseResult::Err(_) => ()
+          }
+        }
+        _ => ()
+      }
+      upload_part_from(u, 0)
+    })
+  })
 }
 
 /// What `station_upload_k` carries from one part to the next.
@@ -234,7 +315,7 @@ struct UploadParts {
   label : String
   key : String
   name : String
-  bytes : Bytes
+  src : UploadSource
   headers : Array[(String, String)]
   went : (Int) -> Unit
   k : (UploadOut) -> Unit
@@ -243,26 +324,33 @@ struct UploadParts {
   whole : () -> Unit
 }
 
-/// The part from `have` sent up, then the next from what the station says it has, a call of its own each (never a
-/// closure kept where it reads itself back, which would keep the file's bytes for good).
+/// The part from `have` read of the file and sent up, then the next from what the station says it has, a call of its
+/// own each (never a closure kept where it reads itself back, which would keep the file's bytes for good).
 fn upload_part_from(u : UploadParts, have : Int) -> Unit {
-  let rt = u.rt
-  let transport = u.transport
-  let label = u.label
-  let key = u.key
-  let name = u.name
-  let bytes = u.bytes
-  let headers = u.headers
+  let size = u.src.size
+  let end = if have + views::UPLOAD_PART < size { have + views::UPLOAD_PART } else { size }
+  (u.src.read_k)(have, end, fn(got : Result[Bytes, String]) -> Unit {
+    match got {
+      Ok(part) => if part.length() == end - have {
+        upload_part_send(u, have, part)
+      } else {
+        // (less or more than asked: what it says of its size is not so)
+        (u.k)(UploadOut::Failed(0, Bytes::new(0)))
+      }
+      Err(why) => (u.k)(UploadOut::Failed(0, why.to_bytes()))
+    }
+  })
+}
+
+/// Part `part` of the file, from `have`, sent up (`requests.ts` `uploadPart`).
+fn upload_part_send(u : UploadParts, have : Int, part : Bytes) -> Unit {
+  let size = u.src.size
   let went = u.went
   let k = u.k
-  let answer = u.answer
   let whole = u.whole
-  let size = bytes.length()
-  let end = if have + views::UPLOAD_PART < size { have + views::UPLOAD_PART } else { size }
-  let part = bytes.slice(have, end)
-  let path = "/uploads/parts?id=" + key + "&name=" + encode_uri_component(name) + "&size=" + size.to_string() + "&offset=" + have.to_string()
-  let _ = rt.fork_quiet_named(label, fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
-    (transport.request_k)("POST", path, headers, part, fn(ex : effect::Exit[HttpReply]) -> Unit {
+  let path = "/uploads/parts?id=" + u.key + "&name=" + encode_uri_component(u.name) + "&size=" + size.to_string() + "&offset=" + have.to_string()
+  let _ = u.rt.fork_quiet_named(u.label, fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
+    (u.transport.request_k)("POST", path, u.headers, part, fn(ex : effect::Exit[HttpReply]) -> Unit {
       fk(effect::Exit::Succeeded(()))
       match ex {
         effect::Exit::Succeeded(r) => if r.status == 404 || r.status == 405 {
@@ -271,7 +359,7 @@ fn upload_part_from(u : UploadParts, have : Int) -> Unit {
         }
         _ => ()
       }
-      answer(ex, fn(r : HttpReply) -> Unit {
+      (u.answer)(ex, fn(r : HttpReply) -> Unit {
         let told = match base_codec::json_parse(bytes_to_str(r.body)) {
           base_codec::JsonParseResult::Ok(j) => j
           base_codec::JsonParseResult::Err(_) => base_codec::json_obj([])

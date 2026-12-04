@@ -374,7 +374,7 @@ test "B1a R2 remoteSource: a file's station no longer read while the chat's stat
   let failed : Array[String] = []
   // (no station read any more: signed out under it)
   core.membership.set_unauthenticated(true)
-  let upload = ComposerUpload::{ station: ch_st("st1"), name: "b.txt", size: 5L, bytes: None, turn: 1, done: None, error: None, waiters: [] }
+  let upload = ComposerUpload::{ station: ch_st("st1"), name: "b.txt", size: 5L, source: None, turn: 1, done: None, error: None, waiters: [] }
   core.composer_remote_step(RemoteRead::{
     st: ch_st("st1"),
     from: ch_st("st2"),

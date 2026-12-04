@@ -11,7 +11,10 @@
 // - a push's core taken by the app as it starts: the app's from then on (`client.syncAuth` asked again), not stopped by
 //   the push's end;
 // - a core that says `fatal` as it starts: none taken, `finish(NO)`; the app's own start makes a new one;
-// - `away` < 0: no `client.wake`.
+// - `away` < 0: no `client.wake`;
+// - an id read within the bytes the core handed alone (a buffer with no NUL after it: ASan reads past none);
+// - a push's core that said `fatal` after it started: the next push stops it, starts one anew and brings;
+// - a push begun after the last one ended but before that one's stop ran: the stop sees it counted, the core stays.
 // cc -Wall -Wextra -Werror -fobjc-arc -DSTILLFAIL_HOST_PUSHED_TEST -DSTILLFAIL_PUSH_BRING_NS=NSEC_PER_SEC \
 //   stillfail_host_pushed_apple_test.m -framework Foundation [-fsanitize=address,undefined | -fsanitize=thread]
 #include "stillfail_host_pushed_apple.m"
@@ -235,6 +238,57 @@ int main(void) {
     stillfail_host_ios_core_start(data_dir, "https://app.still.fail", 0, app_said, NULL);
     CHECK(core_up && core_starts == 2, "the app's own made anew");
     reset();
+
+    // an id read within what the core handed alone: no NUL after it
+    {
+      static const char text[] = "{\"id\":2147483649";
+      size_t n = sizeof text - 1;
+      char *exact = malloc(n);
+      memcpy(exact, text, n);
+      CHECK(pushed_json_id(exact, n) == 2147483649.0, "an id with nothing after it: %.0f", pushed_json_id(exact, n));
+      CHECK(pushed_json_id(exact, 6) == -1, "cut before its digits");
+      CHECK(pushed_json_id(exact, 7) == 2.0, "within len alone: %.0f", pushed_json_id(exact, 7));
+      free(exact);
+      static const char none[] = "{\"id\":x";
+      char *bare = malloc(sizeof none - 1);
+      memcpy(bare, none, sizeof none - 1);
+      CHECK(pushed_json_id(bare, sizeof none - 1) == -1, "no digits: none");
+      free(bare);
+      CHECK(pushed_from_core("{\"id\":2147483648", 15) == 0, "an id cut short is none of a push's");
+    }
+
+    // a push's core that said `fatal` after it started: the next push starts one anew and brings
+    reset();
+    core_quiet = 1;
+    __block int first = 0, second = 0;
+    __block BOOL second_brought = NO;
+    mb_core_pushed(@"ws", @"st", @"s8", @"1", -1, ^(BOOL x) { (void)x, first++; });
+    CHECK(core_starts == 1 && core_up, "started for the first push");
+    static const char fatal[] = "{\"fatal\":\"later\"}";
+    core_say(fatal, sizeof fatal - 1, NULL, 0, core_ctx);
+    pthread_mutex_lock(&core_lock);
+    core_quiet = 0;
+    pthread_mutex_unlock(&core_lock);
+    mb_core_pushed(@"ws", @"st", @"s9", @"1", -1, ^(BOOL x) { second++, second_brought = x; });
+    CHECK(core_starts == 2 && core_stops == 1 && core_up, "the dead one stopped, one started anew: %d %d", core_starts, core_stops);
+    run_until(^BOOL { return first > 0 && second > 0; });
+    CHECK(first == 1 && second == 1 && second_brought, "the first failed with its core, the second brought: %d %d %d", first, second, second_brought);
+    run_until(^BOOL { return !core_up; });
+    CHECK(!core_up && core_stops == 2, "stopped after the last: %d", core_stops);
+
+    // a push begun after the last ended, before that one's stop ran: counted under the stop's lock, the core kept
+    reset();
+    CHECK(pushed_bring_begin(data_dir, "https://app.still.fail", 0) == 1 && core_starts == 1, "push A's core");
+    CHECK(pushed_bring_begin(data_dir, "https://app.still.fail", 0) == 1 && core_starts == 1, "push B shares it");
+    pushed_bring_end();  // A's stop, queued before B began, running after
+    CHECK(core_up && core_stops == 0, "B counted: not stopped");
+    static atomic_int answered = -1;
+    mb_core_ask("notice.bring", "{}", ^(int ok) { atomic_store(&answered, ok); });
+    NSDate *until = [NSDate dateWithTimeIntervalSinceNow:3];
+    while (atomic_load(&answered) < 0 && [until timeIntervalSinceNow] > 0) usleep(1000);
+    CHECK(atomic_load(&answered) == 1, "B's ask answered on the core A started: %d", atomic_load(&answered));
+    pushed_bring_end();
+    CHECK(!core_up && core_stops == 1, "stopped after B");
 
     unlink(kept);
     rmdir(data_dir);

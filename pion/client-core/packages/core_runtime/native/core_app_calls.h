@@ -48,7 +48,9 @@ void pion_core_picked_release(int64_t id, int32_t file);
 int32_t pion_core_listen_can(void);
 
 /// Most of a saved file read back at once (linux_core.c and win_core.c `core_kept`: 64 MiB).
+#ifndef CA_KEPT_MOST
 #define CA_KEPT_MOST (64LL * 1024 * 1024)
+#endif
 
 // ── kept.read ──
 
@@ -169,6 +171,8 @@ typedef struct ca_listening {
   struct ca_listening *next;
   int lid;
   int ended;
+  int in_open;  // mb_listen_open has not returned: its end (said meanwhile) leaves it to the open to free
+  int closing;  // asked to close by pion_core_listen_close_all
   ca_request *requests, *requests_tail;  // come, not yet taken by a listen.next
   ca_waiter *waiting, *waiting_tail;     // listen.next calls waiting for one
 } ca_listening;
@@ -202,9 +206,11 @@ static void ca_listen_took(void *ctx, const char *json, size_t len, const uint8_
     for (ca_request *r = l->requests, *n; r; r = n) n = r->next, free(r->json), free(r->body), free(r);
     l->requests = l->requests_tail = NULL;
     ca_unlink_locked(l);
+    int opening = l->in_open;
     pthread_mutex_unlock(&ca_lock);
     for (ca_waiter *n; w; w = n) n = w->next, cs_answer(w->gen, w->id, "{\"end\":true}", NULL, NULL, 0, 0), free(w);
-    free(l);
+    // (ended before its open returned: the open still writes its id, and frees it)
+    if (!opening) free(l);
     return;
   }
   char *j = (char *)malloc(len + 1);
@@ -250,6 +256,7 @@ void pion_core_listen_open(int64_t id, const char *host, int64_t host_len, int32
   // in the list before it can say anything
   pthread_mutex_lock(&ca_lock);
   l->lid = -1;
+  l->in_open = 1;
   l->next = ca_listens;
   ca_listens = l;
   pthread_mutex_unlock(&ca_lock);
@@ -258,6 +265,7 @@ void pion_core_listen_open(int64_t id, const char *host, int64_t host_len, int32
   int lid = mb_listen_open(h, (int)port, ca_listen_took, l, &bound, why, sizeof why);
   free(h);
   pthread_mutex_lock(&ca_lock);
+  l->in_open = 0;
   if (!lid) {
     ca_unlink_locked(l);
     pthread_mutex_unlock(&ca_lock);
@@ -266,7 +274,10 @@ void pion_core_listen_open(int64_t id, const char *host, int64_t host_len, int32
     return;
   }
   l->lid = lid;
+  // (it ended as it opened: unlinked already, its end said; a listen.next of its id is answered `{end}`)
+  int ended = l->ended;
   pthread_mutex_unlock(&ca_lock);
+  if (ended) free(l);
   char buf[64];
   snprintf(buf, sizeof buf, "{\"id\":%d,\"port\":%d}", lid, bound);
   cs_answer(gen, id, buf, NULL, NULL, 0, 0);
@@ -324,13 +335,18 @@ void pion_core_listen_close(int64_t id, int32_t lid) {
   cs_answer(gen, id, "{}", NULL, NULL, 0, 0);
 }
 
+// Every listener closed, however many: taken a batch at a time (each marked as asked, so one whose end comes later is
+// not asked again) until none is left to ask.
 void pion_core_listen_close_all(void) {
-  int lids[64], n = 0;
-  pthread_mutex_lock(&ca_lock);
-  for (ca_listening *l = ca_listens; l && n < 64; l = l->next)
-    if (l->lid > 0 && !l->ended) lids[n++] = l->lid;
-  pthread_mutex_unlock(&ca_lock);
-  for (int i = 0; i < n; i++) mb_listen_close(lids[i]);
+  for (;;) {
+    int lids[64], n = 0;
+    pthread_mutex_lock(&ca_lock);
+    for (ca_listening *l = ca_listens; l && n < 64; l = l->next)
+      if (l->lid > 0 && !l->ended && !l->closing) l->closing = 1, lids[n++] = l->lid;
+    pthread_mutex_unlock(&ca_lock);
+    if (n == 0) return;
+    for (int i = 0; i < n; i++) mb_listen_close(lids[i]);
+  }
 }
 #endif
 

@@ -63,14 +63,20 @@ struct LoginRelay {
 struct LoginRelays {
   mut host : Option[ListenHost]
   open : Map[String, LoginRelay]
+  /// The relays being opened, by key: the turn of the one opening (stopped, or the login ended, before it opened: gone,
+  /// and what it opens closed as it comes).
+  opening : Map[String, Int]
   /// Why this device could not listen for a login's callback when it was last opened here, said on its card until it
   /// is opened again.
   refused : Map[String, String]
   mut turn : Int
+  /// Moved as every relay is let go of (`relays_close`: the session stops or the account goes): a listener opened, a
+  /// refusal or a request that comes of a relay begun before is closed and taken by nothing.
+  mut gen : Int
 }
 
 fn LoginRelays::new() -> LoginRelays {
-  LoginRelays::{ host: None, open: Map::new(), refused: Map::new(), turn: 0 }
+  LoginRelays::{ host: None, open: Map::new(), opening: Map::new(), refused: Map::new(), turn: 0, gen: 0 }
 }
 
 /// The host's loopback listeners, given once the app's host is (none: no relay, `canRelay` false).
@@ -186,7 +192,32 @@ fn ClientCore::relay_start(self : ClientCore, st : String, id : String, expect :
     k(Ok(()))
     return
   }
-  self.relay_open_step(RelayOpening::{ st, id, key, expect, host, at: 0, lids: [], k })
+  self.login_relays.turn += 1
+  let turn = self.login_relays.turn
+  self.login_relays.opening.set(key, turn)
+  self.relay_open_step(RelayOpening::{ st, id, key, expect, host, at: 0, lids: [], k, turn, gen: self.login_relays.gen, epoch: self.account_epoch })
+}
+
+/// Whether what a relay was begun under stands (`gen`: no `relays_close` since; the account it was begun under).
+fn ClientCore::relay_fence(self : ClientCore, gen : Int, epoch : Int64) -> Bool {
+  self.login_relays.gen == gen && self.account_epoch == epoch
+}
+
+/// Whether relay `o` is still the one being opened for its login (not stopped, nor its login ended, nor every relay
+/// let go of, nor its account gone).
+fn ClientCore::relay_opening_stands(self : ClientCore, o : RelayOpening) -> Bool {
+  self.relay_fence(o.gen, o.epoch) && self.login_relays.opening.get(o.key) == Some(o.turn)
+}
+
+/// A relay that no longer stands as it opened: what it opened closed, nothing of it kept or said, its asker told.
+fn ClientCore::relay_open_dropped(self : ClientCore, o : RelayOpening) -> Unit {
+  for lid in o.lids {
+    (o.host.close)(lid)
+  }
+  if self.login_relays.opening.get(o.key) == Some(o.turn) {
+    self.login_relays.opening.remove(o.key)
+  }
+  (o.k)(Err(protocol::CoreError::{ code: "auth_stale", message: i18n::tr_branded(self.lang, "core-logic.machineLogin.cannotRelay", self.cloud_origin) }))
 }
 
 /// What `relay_open_step` carries from one address opened to the next.
@@ -199,6 +230,10 @@ struct RelayOpening {
   at : Int
   lids : Array[Int]
   k : (Result[Unit, protocol::CoreError]) -> Unit
+  /// Its turn among the relays being opened, and what it was begun under.
+  turn : Int
+  gen : Int
+  epoch : Int64
 }
 
 /// The next of the login's loopback addresses listened on; all of them tried, the relay set going. The first address
@@ -211,6 +246,16 @@ fn ClientCore::relay_open_step(self : ClientCore, o : RelayOpening) -> Unit {
   }
   let addr = o.expect.hosts[o.at]
   (o.host.open_k)(o.expect.port, addr, fn(got : Result[Int, String]) -> Unit {
+    // (stopped, its login ended, every relay let go of or its account gone as it opened: a listener opened closed,
+    // nothing written)
+    if !self.relay_opening_stands(o) {
+      match got {
+        Ok(lid) => (o.host.close)(lid)
+        Err(_) => ()
+      }
+      self.relay_open_dropped(o)
+      return
+    }
     match got {
       Ok(lid) => {
         o.lids.push(lid)
@@ -221,6 +266,7 @@ fn ClientCore::relay_open_step(self : ClientCore, o : RelayOpening) -> Unit {
           (o.host.close)(lid)
         }
         let why = i18n::tr(self.lang, "core-logic.machineLogin.portTaken", [("port", o.expect.port.to_string())])
+        self.login_relays.opening.remove(o.key)
         self.login_relays.refused.set(o.key, why)
         self.relay_changed(o.st)
         (o.k)(Err(protocol::CoreError::{ code: "port_taken", message: why }))
@@ -234,6 +280,11 @@ fn ClientCore::relay_open_step(self : ClientCore, o : RelayOpening) -> Unit {
 /// The relay set going over its listeners: each request served in turn (`serve`), the whole let go of
 /// `RELAY_MOST_MS` after (`raceFirst`), or once every listener ended.
 fn ClientCore::relay_serve(self : ClientCore, o : RelayOpening) -> Unit {
+  if !self.relay_opening_stands(o) {
+    self.relay_open_dropped(o)
+    return
+  }
+  self.login_relays.opening.remove(o.key)
   // (one opened again while this one opened: it stands, these let go of)
   if self.login_relays.open.contains(o.key) {
     for lid in o.lids {
@@ -243,14 +294,13 @@ fn ClientCore::relay_serve(self : ClientCore, o : RelayOpening) -> Unit {
     return
   }
   self.login_relays.refused.remove(o.key)
-  self.login_relays.turn += 1
-  let entry = LoginRelay::{ lids: o.lids, relayed: false, turn: self.login_relays.turn, serving: o.lids.length() }
+  let entry = LoginRelay::{ lids: o.lids, relayed: false, turn: o.turn, serving: o.lids.length() }
   self.login_relays.open.set(o.key, entry)
   let turn = entry.turn
   let key = o.key
   self.rt.after_with(RELAY_MOST_MS, fn() -> Unit { self.relay_stop_turn(key, turn) }, true, "login-relay:most")
   for lid in o.lids {
-    self.relay_take(RelayServing::{ st: o.st, id: o.id, key: o.key, expect: o.expect, host: o.host, lid, entry })
+    self.relay_take(RelayServing::{ st: o.st, id: o.id, key: o.key, expect: o.expect, host: o.host, lid, entry, gen: o.gen, epoch: o.epoch })
   }
   self.relay_changed(o.st)
   (o.k)(Ok(()))
@@ -265,12 +315,34 @@ struct RelayServing {
   host : ListenHost
   lid : Int
   entry : LoginRelay
+  gen : Int
+  epoch : Int64
+}
+
+/// Whether relay `s` is still the one listening for its login, under what it was begun under.
+fn ClientCore::relay_serving_stands(self : ClientCore, s : RelayServing) -> Bool {
+  if !self.relay_fence(s.gen, s.epoch) {
+    return false
+  }
+  match self.login_relays.open.get(s.key) {
+    Some(e) => e.turn == s.entry.turn
+    None => false
+  }
 }
 
 /// The next request of one of a relay's listeners, answered; its end the end of that listener's serving (the last one
 /// ending, the relay's).
 fn ClientCore::relay_take(self : ClientCore, s : RelayServing) -> Unit {
   (s.host.next_k)(s.lid, fn(got : Option[LoopbackAsked]) -> Unit {
+    // (a request that came after its relay stopped, was replaced or every relay was let go of: its listener closed,
+    // nothing sent on nor written)
+    if !self.relay_serving_stands(s) {
+      match got {
+        Some(_) => (s.host.close)(s.lid)
+        None => ()
+      }
+      return
+    }
     match got {
       Some(r) => {
         self.relay_answer(s, r)
@@ -388,6 +460,8 @@ fn ClientCore::relay_stop_turn(self : ClientCore, key : String, turn : Int) -> U
 }
 
 fn ClientCore::relay_stop_key(self : ClientCore, key : String) -> Unit {
+  // (one being opened goes no further: what it opens is closed as it comes)
+  self.login_relays.opening.remove(key)
   let e = match self.login_relays.open.get(key) {
     Some(e) => e
     None => return
@@ -413,6 +487,7 @@ pub fn ClientCore::relay_stop(self : ClientCore, st : String, id : String) -> Un
 /// `Relays.ended`: the login ended; its relay stops, unless its callback was relayed (it stays the `RELAY_AFTER_MS`
 /// after, for the pages that follow it).
 fn ClientCore::relay_ended(self : ClientCore, st : String, id : String) -> Unit {
+  self.login_relays.opening.remove(st + "\n" + id)
   match self.login_relays.open.get(st + "\n" + id) {
     Some(e) => if !e.relayed { self.relay_stop(st, id) }
     None => ()
@@ -421,6 +496,8 @@ fn ClientCore::relay_ended(self : ClientCore, st : String, id : String) -> Unit 
 
 /// `Relays.close`: every relay let go of (the core closes, or the account goes).
 fn ClientCore::relays_close(self : ClientCore) -> Unit {
+  self.login_relays.gen += 1
+  self.login_relays.opening.clear()
   self.login_relays.refused.clear()
   let keys = self.login_relays.open.keys()
   for k in keys {

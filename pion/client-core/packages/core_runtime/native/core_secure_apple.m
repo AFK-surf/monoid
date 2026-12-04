@@ -651,9 +651,12 @@ __attribute__((weak)) void mb_host_picked_release(int32_t file) { (void)file; }
 
 // apple_core.mm `core_kept`: an absolute path alone, read off the core's thread; none where it cannot be opened or its
 // start reached.
+// The most one kept.read reads (core_app_calls.h's, as every platform's): its caller reads a part at a time.
+#define CA_KEPT_MOST (64LL * 1024 * 1024)
+
 void pion_core_kept_read(int64_t id, const char *at, int64_t at_len, int64_t start, int64_t end) {
   uint64_t gen = cs_now_gen();
-  if (!at || at_len <= 0 || start < 0 || end < start) {
+  if (!at || at_len <= 0 || start < 0 || end < start || end - start > CA_KEPT_MOST) {
     cs_answer(gen, id, NULL, "kept.read: at, start and end", NULL, 0, 0);
     return;
   }

@@ -169,78 +169,100 @@ class Driver {
   stop() {
     this.proc.stdin.end();
     return new Promise((resolve) => {
-      if (this.proc.exitCode !== null) return resolve();
+      if (this.proc.exitCode !== null || this.proc.signalCode !== null) return resolve();
       this.proc.once("exit", resolve);
     });
+  }
+  /// Gone whatever came before (a wait that timed out, a check that failed): its input ended, killed where it has not
+  /// exited a few seconds after.
+  async close() {
+    const gone = () => this.proc.exitCode !== null || this.proc.signalCode !== null;
+    if (gone()) return;
+    const exited = new Promise((resolve) => this.proc.once("exit", resolve));
+    this.proc.stdin.end();
+    let timer;
+    await Promise.race([exited, new Promise((resolve) => (timer = setTimeout(resolve, 3000)))]);
+    clearTimeout(timer);
+    if (!gone()) {
+      this.proc.kill("SIGKILL");
+      await exited;
+    }
   }
 }
 
 test("electron data directory: sealed keys opened and kept, the TypeScript core's database read and written in place", { skip: !darwin && "macOS alone" }, async () => {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), "pion-electron-home-"));
-  const userData = path.join(home, "still.fail");
-  const dataDir = path.join(userData, "core");
-  fs.mkdirSync(path.join(userData, "sealed"), { recursive: true });
-  fs.mkdirSync(path.join(dataDir, "databases"), { recursive: true });
-  fs.writeFileSync(path.join(userData, "sealed", "lock-signer"), sealed(SEED, false));
-  fs.writeFileSync(path.join(userData, "sealed", "vault-box"), sealed(BOX, true));
-  fs.writeFileSync(
-    path.join(dataDir, "accounts"),
-    JSON.stringify([{ sub: SUB, email: "lin@example.com", name: "Lin", picture: "", access: "tok-e", refresh: "ref-e", access_expires: 1900000000, session: "01ARZ3NDEKTSV4RRFFQ69G5FAW" }]),
-  );
-  const dbFile = path.join(dataDir, "databases", `${dbName(SUB)}.db`);
-  const ts = nodeSql(dbFile);
-  migrate(ts);
-  ts.run("INSERT INTO draft (station, chat, json) VALUES (?, ?, ?)", [`${WS}/st1`, "s-1", JSON.stringify({ text: "written by the desktop app" })]);
-  ts.run("INSERT INTO workspace_pref (workspace, key, json) VALUES (?, ?, ?)", [WS, "place:st1/7", JSON.stringify({ at: 3 })]);
-  ts.run("INSERT INTO account_doc (name, json, confirmed) VALUES (?, ?, ?)", ["login_sessions", JSON.stringify({ sessions: [] }), 1]);
-  ts.close();
-  const before = rowsOf(dbFile);
-  const keychain = path.join(home, "keychain.json");
+  // (every driver and the directory let go of however the test ends)
+  const drivers = [];
+  const driver = (d) => (drivers.push(d), d);
+  try {
+    const userData = path.join(home, "still.fail");
+    const dataDir = path.join(userData, "core");
+    fs.mkdirSync(path.join(userData, "sealed"), { recursive: true });
+    fs.mkdirSync(path.join(dataDir, "databases"), { recursive: true });
+    fs.writeFileSync(path.join(userData, "sealed", "lock-signer"), sealed(SEED, false));
+    fs.writeFileSync(path.join(userData, "sealed", "vault-box"), sealed(BOX, true));
+    fs.writeFileSync(
+      path.join(dataDir, "accounts"),
+      JSON.stringify([{ sub: SUB, email: "lin@example.com", name: "Lin", picture: "", access: "tok-e", refresh: "ref-e", access_expires: 1900000000, session: "01ARZ3NDEKTSV4RRFFQ69G5FAW" }]),
+    );
+    const dbFile = path.join(dataDir, "databases", `${dbName(SUB)}.db`);
+    const ts = nodeSql(dbFile);
+    migrate(ts);
+    ts.run("INSERT INTO draft (station, chat, json) VALUES (?, ?, ?)", [`${WS}/st1`, "s-1", JSON.stringify({ text: "written by the desktop app" })]);
+    ts.run("INSERT INTO workspace_pref (workspace, key, json) VALUES (?, ?, ?)", [WS, "place:st1/7", JSON.stringify({ at: 3 })]);
+    ts.run("INSERT INTO account_doc (name, json, confirmed) VALUES (?, ?, ?)", ["login_sessions", JSON.stringify({ sessions: [] }), 1]);
+    ts.close();
+    const before = rowsOf(dbFile);
+    const keychain = path.join(home, "keychain.json");
 
-  const core = new Driver(dataDir, keychain);
-  core.send({ id: 1, subscribe: { topic: "accounts" } });
-  const accounts = await core.waitFor((m) => m.id === 1 && "value" in m, "accounts");
-  assert.ok(JSON.stringify(accounts.value).includes("lin@example.com"), `signed in as the file says: ${JSON.stringify(accounts.value)}`);
-  const draft = await core.call(2, "draft.get", { key: `${WS}/st1:s-1` });
-  assert.equal(draft.ok?.text, "written by the desktop app", `the desktop app's draft read back: ${JSON.stringify(draft)}`);
-  const put = await core.call(3, "draft.put", { key: `${WS}/st1:s-2`, value: { text: "written by the Pion core" } });
-  assert.ok("ok" in put, `written: ${JSON.stringify(put)}`);
-  await core.stop();
+    const core = driver(new Driver(dataDir, keychain));
+    core.send({ id: 1, subscribe: { topic: "accounts" } });
+    const accounts = await core.waitFor((m) => m.id === 1 && "value" in m, "accounts");
+    assert.ok(JSON.stringify(accounts.value).includes("lin@example.com"), `signed in as the file says: ${JSON.stringify(accounts.value)}`);
+    const draft = await core.call(2, "draft.get", { key: `${WS}/st1:s-1` });
+    assert.equal(draft.ok?.text, "written by the desktop app", `the desktop app's draft read back: ${JSON.stringify(draft)}`);
+    const put = await core.call(3, "draft.put", { key: `${WS}/st1:s-2`, value: { text: "written by the Pion core" } });
+    assert.ok("ok" in put, `written: ${JSON.stringify(put)}`);
+    await core.stop();
 
-  // 1. the sealed keys
-  const kept = JSON.parse(fs.readFileSync(keychain, "utf8"));
-  const signer = Object.entries(kept).find(([k]) => k.startsWith("fail.still.pion.core.electron-e2e\t") && k.endsWith("\nlock-signer"));
-  assert.ok(signer, `lock-signer kept in the Keychain again: ${Object.keys(kept).join(" | ")}`);
-  assert.equal(Buffer.from(signer[1], "base64").toString("hex"), SEED.toString("hex"), "the desktop app's seed, unchanged");
-  assert.equal(Buffer.from(kept.user, "base64").toString("hex"), BOX.toString("hex"), "the vault's box key opened as the person's");
-  assert.ok(Object.keys(kept).some((k) => k.endsWith("\nvault-box\nuser")), "the box key kept as the person's");
+    // 1. the sealed keys
+    const kept = JSON.parse(fs.readFileSync(keychain, "utf8"));
+    const signer = Object.entries(kept).find(([k]) => k.startsWith("fail.still.pion.core.electron-e2e\t") && k.endsWith("\nlock-signer"));
+    assert.ok(signer, `lock-signer kept in the Keychain again: ${Object.keys(kept).join(" | ")}`);
+    assert.equal(Buffer.from(signer[1], "base64").toString("hex"), SEED.toString("hex"), "the desktop app's seed, unchanged");
+    assert.equal(Buffer.from(kept.user, "base64").toString("hex"), BOX.toString("hex"), "the vault's box key opened as the person's");
+    assert.ok(Object.keys(kept).some((k) => k.endsWith("\nvault-box\nuser")), "the box key kept as the person's");
 
-  // 2. the database: what the TypeScript core wrote is all there; this core's draft beside it
-  const now = rowsOf(dbFile);
-  for (const [t, rows] of Object.entries(before)) {
-    if (t === "draft") continue;
-    for (const r of rows) assert.ok(now[t]?.includes(r), `${t} kept: ${r}`);
+    // 2. the database: what the TypeScript core wrote is all there; this core's draft beside it
+    const now = rowsOf(dbFile);
+    for (const [t, rows] of Object.entries(before)) {
+      if (t === "draft") continue;
+      for (const r of rows) assert.ok(now[t]?.includes(r), `${t} kept: ${r}`);
+    }
+    assert.ok(now.draft.includes(JSON.stringify({ station: `${WS}/st1`, chat: "s-1", json: JSON.stringify({ text: "written by the desktop app" }) })), "the desktop app's draft as it was");
+    assert.ok(now.draft.some((r) => r.includes("written by the Pion core")), `this core's draft written: ${now.draft.join(" | ")}`);
+
+    // 3. again with the desktop app gone: the keys from the Keychain alone, the same
+    fs.rmSync(path.join(userData, "sealed"), { recursive: true, force: true });
+    const keychain2 = path.join(home, "keychain2.json");
+    const again = driver(new Driver(dataDir, keychain2, keychain));
+    const mine = await again.call(4, "draft.get", { key: `${WS}/st1:s-2` });
+    assert.equal(mine.ok?.text, "written by the Pion core", `this core's draft read back: ${JSON.stringify(mine)}`);
+    await again.stop();
+    const second = JSON.parse(fs.readFileSync(keychain2, "utf8"));
+    const signer2 = Object.entries(second).find(([k]) => k.endsWith("\nlock-signer"));
+    assert.ok(signer2 && Buffer.from(signer2[1], "base64").toString("hex") === SEED.toString("hex"), "the seed from the Keychain, the sealed file gone");
+    assert.equal(Buffer.from(second.user, "base64").toString("hex"), BOX.toString("hex"), "the box key from the Keychain");
+    // and with neither: none, never another key made in its place by this read
+    const empty = path.join(home, "keychain3.json");
+    const none = driver(new Driver(dataDir, empty));
+    await none.call(5, "draft.get", { key: `${WS}/st1:s-2` });
+    await none.stop();
+    const third = JSON.parse(fs.readFileSync(empty, "utf8"));
+    assert.ok(String(third.user).startsWith("error:none"), `no box key where none is kept: ${third.user}`);
+  } finally {
+    await Promise.all(drivers.map((d) => d.close()));
+    fs.rmSync(home, { recursive: true, force: true });
   }
-  assert.ok(now.draft.includes(JSON.stringify({ station: `${WS}/st1`, chat: "s-1", json: JSON.stringify({ text: "written by the desktop app" }) })), "the desktop app's draft as it was");
-  assert.ok(now.draft.some((r) => r.includes("written by the Pion core")), `this core's draft written: ${now.draft.join(" | ")}`);
-
-  // 3. again with the desktop app gone: the keys from the Keychain alone, the same
-  fs.rmSync(path.join(userData, "sealed"), { recursive: true, force: true });
-  const keychain2 = path.join(home, "keychain2.json");
-  const again = new Driver(dataDir, keychain2, keychain);
-  const mine = await again.call(4, "draft.get", { key: `${WS}/st1:s-2` });
-  assert.equal(mine.ok?.text, "written by the Pion core", `this core's draft read back: ${JSON.stringify(mine)}`);
-  await again.stop();
-  const second = JSON.parse(fs.readFileSync(keychain2, "utf8"));
-  const signer2 = Object.entries(second).find(([k]) => k.endsWith("\nlock-signer"));
-  assert.ok(signer2 && Buffer.from(signer2[1], "base64").toString("hex") === SEED.toString("hex"), "the seed from the Keychain, the sealed file gone");
-  assert.equal(Buffer.from(second.user, "base64").toString("hex"), BOX.toString("hex"), "the box key from the Keychain");
-  // and with neither: none, never another key made in its place by this read
-  const empty = path.join(home, "keychain3.json");
-  const none = new Driver(dataDir, empty);
-  await none.call(5, "draft.get", { key: `${WS}/st1:s-2` });
-  await none.stop();
-  const third = JSON.parse(fs.readFileSync(empty, "utf8"));
-  assert.ok(String(third.user).startsWith("error:none"), `no box key where none is kept: ${third.user}`);
-  fs.rmSync(home, { recursive: true, force: true });
 });
