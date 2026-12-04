@@ -440,7 +440,7 @@ fn ClientCore::rig_add_k(self : ClientCore, f : RigFence, name : String, k : (Re
           }
           None => ()
         }
-        let made = self.enrolled_with_head(f.ws, got)
+        let made = self.enrolled_with_head(f.ws, got, rig=true)
         let fields = match made {
           base_codec::Json::Obj(fs) => fs
           _ => []
