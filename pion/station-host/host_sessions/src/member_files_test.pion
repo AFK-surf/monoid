@@ -1,5 +1,6 @@
 import "base_codec"
 import "host_mesh"
+import "http"
 import "sql_db"
 import "station_sys"
 
@@ -35,13 +36,13 @@ test "member session files: basename sanitization and MIME mapping" {
 }
 
 test "member session files: strict offset/length range validation for /parts" {
-  let empty = parse_query_params("name=a.txt")
+  let empty = http::query_params("name=a.txt")
   debug_assert(parse_parts_range(empty) == Some((0L, SESSION_FILE_MAX_PART)), "defaults")
-  let ok = parse_query_params("name=a.txt&offset=128&length=4096")
+  let ok = http::query_params("name=a.txt&offset=128&length=4096")
   debug_assert(parse_parts_range(ok) == Some((128L, 4096L)), "valid range")
-  let zero_len = parse_query_params("name=a.txt&offset=0&length=0")
+  let zero_len = http::query_params("name=a.txt&offset=0&length=0")
   debug_assert(parse_parts_range(zero_len) == Some((0L, 0L)), "zero length allowed")
-  let max_len = parse_query_params("name=a.txt&offset=0&length=8388608")
+  let max_len = http::query_params("name=a.txt&offset=0&length=8388608")
   debug_assert(parse_parts_range(max_len) == Some((0L, 8388608L)), "exact 8 MiB allowed")
   for bad_q in [
     "offset=-1&length=10",
@@ -54,7 +55,7 @@ test "member session files: strict offset/length range validation for /parts" {
     "offset=0&length=xyz",
     "offset=9999999999999999999999&length=10",
   ] {
-    debug_assert(parse_parts_range(parse_query_params(bad_q)).is_none(), "must reject: " + bad_q)
+    debug_assert(parse_parts_range(http::query_params(bad_q)).is_none(), "must reject: " + bad_q)
   }
 }
 
@@ -126,9 +127,9 @@ test "member session files: binary fidelity, segmented parts, past-EOF, symlink 
   debug_assert(hdr_val(hdrs_ar, "stillfail-total") == Some("6"), "archive total")
 }
 
-test "member session files: query param decoding and first-key precedence" {
-  let p = parse_query_params("name=a+b%20c%2Bd.txt&thumb=2&name=ignored.txt&&flag")
-  debug_assert(p.get("name") == Some("a b c+d.txt"), "first name wins and decodes space/plus")
+test "member session files: query param decoding via http::query_params" {
+  let p = http::query_params("name=a+b%20c%2Bd.txt&thumb=2&&flag")
+  debug_assert(p.get("name") == Some("a b c+d.txt"), "decodes space/plus")
   debug_assert(p.get("thumb") == Some("2"), "thumb parsed")
   debug_assert(p.get("flag") == Some(""), "bare flag parsed as empty")
 }

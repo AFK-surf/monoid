@@ -1,6 +1,7 @@
 import "base_codec"
 import "crypto"
 import "host_shim"
+import "http"
 import "lock"
 import "form"
 import "mesh_door"
@@ -20,6 +21,8 @@ import "station_mesh"
 let MEMBER_BODY : Int = 16777216
 // What all members' requests not read whole may hold at once.
 let MEMBERS_BUFFERED : Int = 67108864
+// At most this many trailing bytes drained and discarded after an early rejection (413 / floor) before resetting.
+let MEMBER_DISCARD_MAX : Int64 = 134217728L
 let ASKED_MS : Int64 = 120000L
 
 // Who a member's request is from, as the credential and the lock let them in (credential.ts `Viewer`).
@@ -122,7 +125,17 @@ struct Door {
   mut sid : String
 }
 
-enum MemberStep { Credentials; CredentialRead; CredentialWrite; NextAsk; AskRead(Int64); AnswerWrite(Int64); AnswerEnd(Int64); StreamWrite(Int64); StreamEnd(Int64); DuplexRead(Int64); DuplexWrite(Int64); DuplexEnd(Int64); ReverseOpen(Int64); Closing }
+enum MemberStep { Credentials; CredentialRead; CredentialWrite; NextAsk; AskRead(Int64); DiscardRead(Int64); AnswerWrite(Int64); AnswerEnd(Int64); StreamWrite(Int64); StreamEnd(Int64); DuplexRead(Int64); DuplexWrite(Int64); DuplexEnd(Int64); ReverseOpen(Int64); Closing }
+
+// Inbound stream being drained and discarded after an early reply (413 / build floor) so sequential senders do not
+// block on QUIC receive flow control and the shell releases the stream handle cleanly once both halves end.
+struct DiscardStream {
+  conn : Int64
+  mut bytes : Int64
+  mut read_done : Bool
+  mut reply_done : Bool
+  mut aborted : Bool
+}
 
 struct MemberCall {
   conn : Int64
@@ -147,6 +160,8 @@ struct Members {
   frames : Map[Int64,Frame]
   // Each request stream's connection, and the bytes all requests not read whole hold.
   frame_conns : Map[Int64,Int64]
+  // Streams draining trailing inbound bytes after an early rejection (413 / build floor).
+  discarding : Map[Int64,DiscardStream]
   mut buffered : Int
   asked : Map[Int64,MemberAsked]
   joins : Map[Int64,Joining]
@@ -169,7 +184,7 @@ struct Members {
   once : MemberOnce
 }
 
-fn Members::new() -> Members { Members::{doors:Map::new(),calls:Map::new(),frames:Map::new(),frame_conns:Map::new(),buffered:0,asked:Map::new(),joins:Map::new(),streams:Map::new(),duplex:Map::new(),duplex_sink:None,reverse_reqs:Channel::new(64),reverse_pending:Map::new(),sink:None,recheck:false,quarantined:Map::new(),builds:DeviceBuilds::new(),once:MemberOnce::new()} }
+fn Members::new() -> Members { Members::{doors:Map::new(),calls:Map::new(),frames:Map::new(),frame_conns:Map::new(),discarding:Map::new(),buffered:0,asked:Map::new(),joins:Map::new(),streams:Map::new(),duplex:Map::new(),duplex_sink:None,reverse_reqs:Channel::new(64),reverse_pending:Map::new(),sink:None,recheck:false,quarantined:Map::new(),builds:DeviceBuilds::new(),once:MemberOnce::new()} }
 
 fn Plane::member_issue(self : Plane, conn : Int64, step : MemberStep, call : mesh_door::ShellEnvelope) -> Unit {
   let id = self.issue(call)
@@ -370,7 +385,7 @@ fn Plane::member_actions(self : Plane, door : Door, actions : Array[mesh_door::D
       ResetControl(code) => door.queue.push(mesh_door::direct_istream_reset(door.control,code))
       Opened => self.member_issue(door.conn,NextAsk,mesh_door::direct_conn_accept_bi(door.conn))
       Ended => ()
-      ResetStream(sid,code) => { self.drop_frame(sid); let _ = self.issue(mesh_door::direct_istream_reset(sid,code)) }
+      ResetStream(sid,code) => { self.drop_frame(sid); let _ = self.members.discarding.remove(sid); let _ = self.issue(mesh_door::direct_istream_reset(sid,code)) }
       FinishStream(sid) => { let _ = self.issue(mesh_door::direct_istream_finish(sid)) }
       CloseConn(code,reason) => { self.member_close(door,code,reason); return }
     }
@@ -393,6 +408,12 @@ fn Plane::member_close(self : Plane, door : Door, code : Int, reason : String) -
   let _ = self.members.doors.remove(door.conn)
   for token in self.members.asked.keys() { if self.members.asked[token].conn == door.conn { let _ = self.members.asked.remove(token) } }
   for sid in self.members.frame_conns.keys() { if self.members.frame_conns[sid] == door.conn { self.drop_frame(sid) } }
+  for sid in self.members.discarding.keys() {
+    match self.members.discarding.get(sid) {
+      Some(ds) if ds.conn == door.conn => { let _ = self.members.discarding.remove(sid) }
+      _ => ()
+    }
+  }
   for token in self.members.streams.keys() { if self.members.streams[token].conn == door.conn { self.stream_gone(token) } }
   for token in self.members.duplex.keys() {
     let d = match self.members.duplex.get(token) { Some(x) => x; None => continue }
@@ -465,8 +486,7 @@ fn Plane::member_completed(self : Plane, w : World, d : host_shim::ShellDone, no
           let fed = frame.feed(b)
           self.members.buffered += frame.size - before
           if fed.is_err() || frame.size > MEMBER_BODY || self.members.buffered > MEMBERS_BUFFERED {
-            self.drop_frame(sid)
-            self.member_reply(door,sid,413,"application/json","{\"error\":\"request too large, or too many large ones at once: send it again shortly\"}")
+            self.member_reject_early(door,sid,413,"{\"error\":\"request too large, or too many large ones at once: send it again shortly\"}")
             return true
           }
           match frame.head {
@@ -475,7 +495,7 @@ fn Plane::member_completed(self : Plane, w : World, d : host_shim::ShellDone, no
                 frame.floor_checked = true
                 match door.viewer {
                   Some(v) => match self.members.builds.check_floor_and_record(self.client.store,v,head,secs,lock_id=door.lock_id) {
-                    Some((status,answer)) => { self.drop_frame(sid); self.member_reply(door,sid,status,"application/json",answer); return true }
+                    Some((status,answer)) => { self.member_reject_early(door,sid,status,answer); return true }
                     None => ()
                   }
                   None => ()
@@ -519,8 +539,40 @@ fn Plane::member_completed(self : Plane, w : World, d : host_shim::ShellDone, no
         }
       }
     }
+    DiscardRead(sid) => {
+      let ds = match self.members.discarding.get(sid) { Some(x) => x; None => return true }
+      if d.error != "" {
+        ds.read_done = true
+        self.finish_discard_if_ready(door,sid,ds)
+        return true
+      }
+      match d.bytes {
+        Some(b) => {
+          ds.bytes = ds.bytes + b.length().to_int64()
+          if ds.bytes > MEMBER_DISCARD_MAX {
+            ds.read_done = true
+            ds.aborted = true
+            self.finish_discard_if_ready(door,sid,ds)
+          } else {
+            self.member_issue(door.conn,DiscardRead(sid),mesh_door::direct_istream_read(sid))
+          }
+        }
+        None => {
+          ds.read_done = true
+          self.finish_discard_if_ready(door,sid,ds)
+        }
+      }
+    }
     AnswerWrite(sid) => self.member_issue(door.conn,AnswerEnd(sid),mesh_door::direct_istream_finish(sid))
-    AnswerEnd(sid) => door.state.finish_request_stream(sid)
+    AnswerEnd(sid) => {
+      match self.members.discarding.get(sid) {
+        Some(ds) => {
+          ds.reply_done = true
+          self.finish_discard_if_ready(door,sid,ds)
+        }
+        None => door.state.finish_request_stream(sid)
+      }
+    }
     StreamWrite(token) => self.stream_written(door,token,d.error == "")
     StreamEnd(token) => { match self.members.streams.get(token) { Some(st) => door.state.finish_request_stream(st.sid); None => () }; let _ = self.members.streams.remove(token) }
     DuplexRead(_) | DuplexWrite(_) | DuplexEnd(_) | ReverseOpen(_) => ()
@@ -535,12 +587,47 @@ fn Plane::drop_frame(self : Plane, sid : Int64) -> Unit {
   let _ = self.members.frame_conns.remove(sid)
 }
 
+// Rejects an inbound request stream before EOF (413 body limit / build floor): frees the buffered frame at once,
+// replies on the send half, and drains+discards trailing inbound bytes (up to `MEMBER_DISCARD_MAX`) so a sequential
+// sender never hangs on QUIC receive flow control and the shell releases the stream cleanly once both halves finish.
+fn Plane::member_reject_early(self : Plane, door : Door, sid : Int64, status : Int, body : String) -> Unit {
+  self.drop_frame(sid)
+  self.members.discarding.set(sid,DiscardStream::{conn:door.conn,bytes:0L,read_done:false,reply_done:false,aborted:false})
+  self.member_reply(door,sid,status,"application/json",body)
+  self.member_issue(door.conn,DiscardRead(sid),mesh_door::direct_istream_read(sid))
+}
+
+fn Plane::finish_discard_if_ready(self : Plane, door : Door, sid : Int64, ds : DiscardStream) -> Unit {
+  if !ds.read_done || !ds.reply_done { return }
+  let _ = self.members.discarding.remove(sid)
+  if ds.aborted { let _ = self.issue(mesh_door::direct_istream_reset(sid,0)) }
+  door.state.finish_request_stream(sid)
+}
+
+// Checks that a member request path starts with `/` and has no `..` (raw or percent-decoded), `\`, or NUL
+// traversal segment in its pathname (before `?`), while allowing `..` inside query values (e.g. `name=a..b.txt`).
+fn member_path_allowed(path : String) -> Bool {
+  if !path.starts_with("/") { return false }
+  let q = path.index_of("?")
+  let pathname = if q >= 0 { path.slice(0, q) } else { path }
+  if pathname.contains("\\") || pathname.contains("\u{0}") { return false }
+  for seg in pathname.split("/") {
+    if seg == ".." { return false }
+    let dec = http::url_decode(seg)
+    if dec == ".." || dec.contains("\\") || dec.contains("\u{0}") { return false }
+    if dec.contains("/") {
+      for sub in dec.split("/") { if sub == ".." { return false } }
+    }
+  }
+  true
+}
+
 fn Plane::member_ask(self : Plane, door : Door, sid : Int64, frame : Frame, now : Int64) -> Unit {
   self.drop_frame(sid)
   let head = match frame.head { Some(h) => h; None => { self.member_reply(door,sid,400,"application/json","{\"error\":\"no request head\"}"); return } }
   let method = station_common::json_str_field(head,"method").unwrap_or("GET")
   let path = station_common::json_str_field(head,"path").unwrap_or("")
-  if !path.starts_with("/") || path.contains("..") { self.member_reply(door,sid,404,"application/json","{\"error\":\"not found\"}"); return }
+  if !member_path_allowed(path) { self.member_reply(door,sid,404,"application/json","{\"error\":\"not found\"}"); return }
   // (who asks as they are now: revoked, expired, taken off the lock or their role lowered since the stream opened)
   match self.member_gone(door,clock_now_ms_host()/1000L) {
     mesh_door::StreamGuardVerdict::Close(code,reason) => { self.member_reply(door,sid,403,"application/json","{\"error\":\"" + reason + "\"}"); self.member_close(door,code,reason); return }

@@ -277,7 +277,7 @@ pub fn terminal_id_from_path(path : String) -> Option[String] {
 }
 
 pub fn authorize_member_duplex(kind : MemberDuplexKind, viewer : Viewer, method : String, path : String) -> Result[Unit, (Int, String)] {
-  if !path.starts_with("/admin/api/") || path.contains("..") {
+  if !path.starts_with("/admin/api/") || !member_path_allowed(path) {
     return Err((404, "not found"))
   }
   if viewer.workspace == "" {
