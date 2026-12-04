@@ -2,12 +2,41 @@
 //! sealing.
 
 use iroh::SecretKey;
+use ml_dsa::{EncodedVerifyingKey, Keypair, MlDsa87, Seed, Signature, SigningKey, Verifier, VerifyingKey};
 use serde_json::{Value, json};
+use zeroize::Zeroizing;
 
 use crate::{err, str_of};
 
 /// Handles synchronous cryptographic operations; returns `Ok(None)` for operations outside this module.
 pub(crate) fn run_sync(op: &str, a: &Value) -> Result<Option<Value>, String> {
+    match op {
+        "crypto.mldsa87Keygen" | "crypto.mldsa87Sign" => {
+            let mut seed = Zeroizing::new(Seed::default());
+            if op == "crypto.mldsa87Keygen" && a.get("seed").is_none() {
+                getrandom::fill(seed.as_mut_slice()).map_err(err)?;
+            } else {
+                hex::decode_to_slice(str_of(a, "seed")?, seed.as_mut_slice()).map_err(|_| "seed must be 32 bytes in hex")?;
+            }
+            let key = SigningKey::<MlDsa87>::from_seed(&seed);
+            if op == "crypto.mldsa87Keygen" {
+                return Ok(Some(json!({ "seed": hex::encode(&*seed), "publicKey": hex::encode(key.verifying_key().encode()) })));
+            }
+            let message = hex::decode(str_of(a, "message")?).map_err(err)?;
+            let signature = key.expanded_key().sign_deterministic(&message, &[]).map_err(err)?;
+            return Ok(Some(json!({ "signature": hex::encode(signature.encode()) })));
+        }
+        "crypto.mldsa87Verify" => {
+            let message = hex::decode(str_of(a, "message")?).map_err(err)?;
+            let mut key = EncodedVerifyingKey::<MlDsa87>::default();
+            let ok = hex::decode_to_slice(str_of(a, "publicKey")?, key.as_mut_slice()).is_ok()
+                && hex::decode(str_of(a, "signature")?).ok()
+                    .and_then(|bytes| Signature::<MlDsa87>::try_from(bytes.as_slice()).ok())
+                    .is_some_and(|signature| VerifyingKey::decode(&key).verify(&message, &signature).is_ok());
+            return Ok(Some(json!({ "ok": ok })));
+        }
+        _ => {}
+    }
     // `bytes` random bytes (hex), from the system's source.
     if op == "crypto.random" {
         let mut bytes = vec![0u8; a.get("bytes").and_then(Value::as_u64).unwrap_or(0).min(1024) as usize];

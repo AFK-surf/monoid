@@ -1017,7 +1017,8 @@ static void install(jsi::Runtime &rt) {
   fn("callSync", 2, [](jsi::Runtime &rt, const jsi::Value &, const jsi::Value *a, size_t) -> jsi::Value {
     std::string op = a[0].asString(rt).utf8(rt);
     std::string json = a[1].asString(rt).utf8(rt);
-    if (tracing()) fprintf(stderr, "[core trace] sync %s %.*s\n", op.c_str(), (int)std::min<size_t>(json.size(), 120), json.c_str());
+    // Synchronous operations can carry private keys, passwords and SQL values.
+    if (tracing()) fprintf(stderr, "[core trace] sync %s\n", op.c_str());
     // the order people read names in: the system's (apple_collate.h), not the shell's
     if (op == "text.collate") {
       NSData *said = apple_collate_answer([NSData dataWithBytes:json.data() length:json.size()]);

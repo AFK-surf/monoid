@@ -63,7 +63,7 @@ import { FileSource } from "../file-source.ts";
 import { HostError } from "../error.ts";
 import type { CloseReason, Iroh, IrohAddr, IrohConnection, IrohEndpoint, IrohPath, IrohStats, IrohStream } from "../iroh.ts";
 import { createAccessCache } from "../iroh-access.ts";
-import { SOCKET_PING, SOCKET_PING_MS, type DbRange, type Host, type HttpRequest, type HttpResponse, type LoopbackRequest, type Pull, type Sql, type SqlRow, type SqlValue, type StreamResponse, type TcpConnection, type SqlError, type Unzstd, sqlError } from "../host.ts";
+import { SOCKET_PING, SOCKET_PING_MS, type DbRange, type DuplexSocket, type Host, type HttpRequest, type HttpResponse, type LoopbackRequest, type Pull, type Sql, type SqlRow, type SqlValue, type StreamResponse, type TcpConnection, type SqlError, type Unzstd, sqlError } from "../host.ts";
 import type { ClientId, CoreMessage } from "../protocol.ts";
 import { t } from "../i18n.ts";
 import { service } from "../trace.ts";
@@ -351,14 +351,19 @@ export class BridgeHost implements Host {
     });
   }
 
-  websocketDuplex(url: string, protocols: string[]): Effect.Effect<import("../host-of.ts").TextSocket, HostError, Scope.Scope> {
+  websocketDuplex(url: string, protocols: string[]): Effect.Effect<DuplexSocket, HostError, Scope.Scope> {
     const bridge = this.#bridge;
     return Effect.gen(function* () {
-      const opened = yield* Effect.acquireRelease(bridge.call("ws.open", { url, protocols }), (a) => Effect.ignore(bridge.call("ws.close", { id: (a.json as J).id }), { log: "Unhandled", message: "socket closed" }));
+      const opened = yield* Effect.acquireRelease(bridge.call("ws.open", { url, protocols, binary: true }), (a) => Effect.ignore(bridge.call("ws.close", { id: (a.json as J).id }), { log: "Unhandled", message: "socket closed" }));
       const id = (opened.json as J).id as number;
       return {
-        take: Effect.map(bridge.call("ws.next", { id }), (a) => ((a.json as J)?.end === true ? null : String((a.json as J).text))),
-        send: (text: string) => Effect.asVoid(bridge.call("ws.send", { id, text })),
+        take: Effect.map(bridge.call("ws.next", { id }), ({ json, bytes }) => {
+          const frame = json as J;
+          if (frame.end === true) return null;
+          if (frame.binary === true) return bytes ?? new Uint8Array();
+          return String(frame.text);
+        }),
+        send: (frame) => Effect.asVoid(typeof frame === "string" ? bridge.call("ws.send", { id, text: frame }) : bridge.call("ws.send", { id }, frame)),
       };
     });
   }
