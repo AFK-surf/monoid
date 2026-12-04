@@ -118,6 +118,25 @@ pub fn menu_ticks_node(
 }
 
 ///|
+/// When a ghost height is still unmeasured on frame 1 (e.g. after a real pointer tap before layout runs) and first
+/// appears at `0.10 < sp0 < 0.45`, remap `[sp0, 1]` through a C1 smoothstep takeoff so frame 2 never dumps two frames
+/// of height delta in one step; identity when measured by frame 1 (`sp0 <= 0.10`) or under sparse jumps (`sp0 >= 0.45`).
+fn menu_slide_height_progress(sp : Double, sp0_ref : Ref[Double]) -> Double {
+  if sp0_ref.val < 0.0 {
+    sp0_ref.val = sp
+  }
+  let sp0 = sp0_ref.val
+  if sp0 <= 0.10 || sp0 >= 0.45 {
+    sp
+  } else if sp >= 0.999 {
+    1.0
+  } else {
+    let u = dclamp((sp - sp0) / (1.0 - sp0), 0.0, 1.0)
+    u * u * (3.0 - 2.0 * u)
+  }
+}
+
+///|
 /// Outer shell width cap for an inline confirmation level inside a popover menu.
 let menu_confirm_w : Double = 296.0
 
@@ -266,6 +285,7 @@ fn menu_node_by(
       let slide_dir : Ref[Double] = Ref(1.0)
       let slide_w : Ref[Double] = Ref(min_w)
       let slide_h_from : Ref[Double] = Ref(0.0)
+      let slide_h_sp0 : Ref[Double] = Ref(-1.0)
       let slide_p_h_from : Ref[Double] = Ref(0.0)
       let slide_x_from : Ref[Double] = Ref(0.0)
       let slide_y_from : Ref[Double] = Ref(0.0)
@@ -307,6 +327,7 @@ fn menu_node_by(
           let old_pad_v = pad_v_of(prev_lv.3, prev_lv.2, prev_lv.1)
           let new_pad_v = pad_v_of(next_lv.3, next_lv.2, next_lv.1)
           slide_h_from.val = dmax(0.0, old_bh + old_pad_v - new_pad_v)
+          slide_h_sp0.val = -1.0
           let dur = @ui.move_ms(slide_w.val)
           slide_confirm_scroll_y.val = match confirm_scroll_ref.val {
             Some(sc) => sc.drawn(layer.tree)
@@ -598,12 +619,36 @@ fn menu_node_by(
                     if h_to <= 0.0 {
                       Some(dmin(cap, slide_h_from.val))
                     } else {
-                      Some(dmin(cap, slide_h_from.val + (dmin(h_to, cap) - slide_h_from.val) * sp))
+                      let p_h = menu_slide_height_progress(sp, slide_h_sp0)
+                      Some(dmin(cap, slide_h_from.val + (dmin(h_to, cap) - slide_h_from.val) * p_h))
                     }
                   }
                 }),
               )
               |> ignore
+              // (when open-menu items are updated in place on the same level via presented_changed(), animate body height
+              // smoothly via View::resizes while keeping new items immediately laid out and focusable on frame 1)
+              let items_sig = fn() {
+                cur_items().map(fn(x) {
+                  (menu_row_kind(x, ticks), match x { Some(it) => it.label; None => "" })
+                })
+              }
+              let prev_items_lv = Ref(@signals.untracked(fn() { cur_level().0 }))
+              let prev_items_sig = Ref(@signals.untracked(items_sig))
+              body.reacts(
+                fn() { (cur_level().0, items_sig()) },
+                at_start=false,
+                fn(now) {
+                  let (lv_id, sig) = now
+                  let same_level = lv_id == prev_items_lv.val
+                  let changed = sig != prev_items_sig.val
+                  prev_items_lv.val = lv_id
+                  prev_items_sig.val = sig
+                  if same_level && changed && @signals.untracked(live) && leaving_snap.untracked() is None {
+                    @view.transition(within=body, fn() { body.resizes() |> ignore })
+                  }
+                },
+              )
               popover_content_motion(p, body, words_in)
               body.box(fn(active) {
                 active
