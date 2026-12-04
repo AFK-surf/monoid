@@ -667,28 +667,29 @@ fn ClientCore::vault_spread_queued(self : ClientCore, address : String, only : O
     None => ()
   }
   self.vault.spreads.set(address, [])
-  let next : Array[(Option[String], () -> Unit) -> Unit] = []
-  next.push(fn(o : Option[String], d : () -> Unit) -> Unit {
-    self.vault_spread_run(address, o, fn() -> Unit {
-      d()
-      match self.vault.spreads.get(address) {
-        Some(q) =>
-        if q.length() == 0 {
-          self.vault.spreads.remove(address)
-        } else {
-          let (o2, d2, _) = q[0]
-          let rest : Array[(Option[String], () -> Unit, Bool)] = []
-          for i in 1..<q.length() {
-            rest.push(q[i])
-          }
-          self.vault.spreads.set(address, rest)
-          (next[0])(o2, d2)
+  self.vault_spread_next(address, only, done)
+}
+
+/// One spread run of `address`, then the next queued meanwhile; none left, the queue let go of.
+fn ClientCore::vault_spread_next(self : ClientCore, address : String, o : Option[String], d : () -> Unit) -> Unit {
+  self.vault_spread_run(address, o, fn() -> Unit {
+    d()
+    match self.vault.spreads.get(address) {
+      Some(q) =>
+      if q.length() == 0 {
+        self.vault.spreads.remove(address)
+      } else {
+        let (o2, d2, _) = q[0]
+        let rest : Array[(Option[String], () -> Unit, Bool)] = []
+        for i in 1..<q.length() {
+          rest.push(q[i])
         }
-        None => ()
+        self.vault.spreads.set(address, rest)
+        self.vault_spread_next(address, o2, d2)
       }
-    })
+      None => ()
+    }
   })
-  (next[0])(only, done)
 }
 
 /// One spread run, `done` told once every copy it sent was answered, dropped (what it was asked under moved on) or
@@ -733,70 +734,90 @@ fn ClientCore::vault_spread_run(self : ClientCore, address : String, only : Opti
       }
     })
   }
-  let next_vault : Array[(Int) -> Unit] = []
-  next_vault.push(fn(n : Int) -> Unit {
-    if n >= wanted.length() {
-      done()
-      return
-    }
-    let (id, v, items, cap) = wanted[n]
-    let ok = fn() -> Bool { cap.is_valid(self.auth, current_sub=Some(self.membership.effective_sub())) }
-    let next_item : Array[(Int) -> Unit] = []
-    next_item.push(fn(m : Int) -> Unit {
-      if m >= items.length() || !ok() {
-        (next_vault[0])(n + 1)
-        return
-      }
-      let i = items[m]
-      let sent = self.vault_send(address, "PUT", "/vault/items?copy=1", i, fn(st : Int, said : base_codec::Json) -> Unit {
-        // (said held there only by a receipt that holds the copy sent or later: an empty 2xx or another item holds
-        // nothing, so a plain row is never deleted on it)
-        if vault_ok_status(st) && ok() {
-          match base_codec::json_get(said, "item") {
-            // (what it holds put with the items held here as the rules choose first, a later tombstone among them, so
-            // what is held and what each station holds never part)
-            Some(r) => if self.vault_item_receipt_ok(ws, id, i, r) {
-              let _ = self.vault_take_items(ws, id, [r])
-              holds_item(id, r)
-            }
-            None => ()
-          }
+  self.vault_spread_vault(VaultSpread::{ address, ws, station, wanted, done, holds_item }, 0)
+}
+
+/// What one spread run carries vault to vault (`vault_spread_run`).
+struct VaultSpread {
+  address : String
+  ws : String
+  station : String
+  wanted : Array[(String, Option[base_codec::Json], Array[base_codec::Json], VaultCapability)]
+  done : () -> Unit
+  holds_item : (String, base_codec::Json) -> Unit
+}
+
+/// The `n`-th vault the station lacks brought, then its items; past the last, `done`.
+fn ClientCore::vault_spread_vault(self : ClientCore, s : VaultSpread, n : Int) -> Unit {
+  if n >= s.wanted.length() {
+    (s.done)()
+    return
+  }
+  let (id, v, items, cap) = s.wanted[n]
+  let ok = fn() -> Bool { cap.is_valid(self.auth, current_sub=Some(self.membership.effective_sub())) }
+  if !ok() {
+    self.vault_spread_vault(s, n + 1)
+    return
+  }
+  match v {
+    Some(vv) => {
+      let sent = self.vault_send(s.address, "PUT", "/vault/vaults?copy=1", vv, fn(st : Int, said : base_codec::Json) -> Unit {
+        if !vault_ok_status(st) || !ok() {
+          self.vault_spread_vault(s, n + 1)
+          return
         }
-        (next_item[0])(m + 1)
-      }, on_drop=done, may=ok)
+        match self.vault_receipt(s.ws, id, said, None) {
+          Some(raw) => {
+            let fit = self.vault_fits(s.ws)
+            let _ = self.vault_change(s.ws, fn(hh : VaultHeldEdit) -> Unit { vault_holds(hh, raw, s.station, None, fit) })
+            self.vault_flush_for(s.ws, raw)
+            self.vault_spread_item(s, n, id, items, ok, 0)
+          }
+          None => self.vault_spread_vault(s, n + 1)
+        }
+      }, on_drop=s.done, may=ok)
       if !sent {
-        (next_vault[0])(n + 1)
+        self.vault_spread_vault(s, n + 1)
       }
-    })
-    if !ok() {
-      (next_vault[0])(n + 1)
-      return
     }
-    match v {
-      Some(vv) => {
-        let sent = self.vault_send(address, "PUT", "/vault/vaults?copy=1", vv, fn(st : Int, said : base_codec::Json) -> Unit {
-          if !vault_ok_status(st) || !ok() {
-            (next_vault[0])(n + 1)
-            return
-          }
-          match self.vault_receipt(ws, id, said, None) {
-            Some(raw) => {
-              let fit = self.vault_fits(ws)
-              let _ = self.vault_change(ws, fn(hh : VaultHeldEdit) -> Unit { vault_holds(hh, raw, station, None, fit) })
-              self.vault_flush_for(ws, raw)
-              (next_item[0])(0)
-            }
-            None => (next_vault[0])(n + 1)
-          }
-        }, on_drop=done, may=ok)
-        if !sent {
-          (next_vault[0])(n + 1)
+    None => self.vault_spread_item(s, n, id, items, ok, 0)
+  }
+}
+
+/// The `m`-th item of the `n`-th vault brought as a copy; past the last, or its capability gone, the next vault.
+fn ClientCore::vault_spread_item(
+  self : ClientCore,
+  s : VaultSpread,
+  n : Int,
+  id : String,
+  items : Array[base_codec::Json],
+  ok : () -> Bool,
+  m : Int,
+) -> Unit {
+  if m >= items.length() || !ok() {
+    self.vault_spread_vault(s, n + 1)
+    return
+  }
+  let i = items[m]
+  let sent = self.vault_send(s.address, "PUT", "/vault/items?copy=1", i, fn(st : Int, said : base_codec::Json) -> Unit {
+    // (said held there only by a receipt that holds the copy sent or later: an empty 2xx or another item holds
+    // nothing, so a plain row is never deleted on it)
+    if vault_ok_status(st) && ok() {
+      match base_codec::json_get(said, "item") {
+        // (what it holds put with the items held here as the rules choose first, a later tombstone among them, so
+        // what is held and what each station holds never part)
+        Some(r) => if self.vault_item_receipt_ok(s.ws, id, i, r) {
+          let _ = self.vault_take_items(s.ws, id, [r])
+          (s.holds_item)(id, r)
         }
+        None => ()
       }
-      None => (next_item[0])(0)
     }
-  })
-  (next_vault[0])(0)
+    self.vault_spread_item(s, n, id, items, ok, m + 1)
+  }, on_drop=s.done, may=ok)
+  if !sent {
+    self.vault_spread_vault(s, n + 1)
+  }
 }
 
 /// A write's receipt (`verifiedVaultReceipt`): the station's signed vault, of this workspace and id, taken by the

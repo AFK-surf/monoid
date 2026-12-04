@@ -329,49 +329,7 @@ fn ClientCore::personal_commit_k(
       None => ()
     }
     let body = base_codec::json_obj(fields)
-    let attempt : Array[(Int) -> Unit] = [fn(_t : Int) -> Unit { () }]
-    attempt[0] = fn(tries : Int) -> Unit {
-      match send_stale() {
-        Some(e) => {
-          pk(CloudLockStep::Refused(e, 0, base_codec::json_null()))
-          return
-        }
-        None => ()
-      }
-      let rem = remaining()
-      if rem <= 0 {
-        pk(CloudLockStep::Refused(self.cloud_silent(), 0, base_codec::json_null()))
-        return
-      }
-      let budget = if rem > LOCK_ASKED_MS + 1000 { rem - LOCK_ASKED_MS } else { rem }
-      self.cloud_lock_req_k(sub, "POST", PERSONAL_LOCK_PATH, Some(body), budget, may, fn(step : CloudLockStep) -> Unit {
-        match step {
-          CloudLockStep::Refused(err, _, _) =>
-          if !once && err.code == "rate_limited" && tries < PERSONAL_LIMITED_TRIES {
-            let left = remaining()
-            if left <= 1000 {
-              pk(step)
-              return
-            }
-            // (an account or a workspace let go of meanwhile: nothing sent again for it)
-            match send_stale() {
-              Some(e) => {
-                pk(CloudLockStep::Refused(e, 0, base_codec::json_null()))
-                return
-              }
-              None => ()
-            }
-            let wait = if left > 4000 { (if 10000 < left - 3500 { 10000 } else { left - 3500 }) } else { (if 1000 < left - 500 { 1000 } else { left - 500 }) }
-            // timer: a retry after a failure (429), bounded by the write's deadline
-            self.rt.after_with(if wait < 100 { 100 } else { wait }, fn() -> Unit { attempt[0](tries + 1) }, true, "personal-lock:limited")
-          } else {
-            pk(step)
-          }
-          CloudLockStep::Done(_) => pk(step)
-        }
-      })
-    }
-    attempt[0](0)
+    self.personal_post_try(PersonalPostTry::{ sub, body, once, remaining, may, send_stale, pk }, 0)
   }
   // A write's answer lost: the cloud read once; committed where its checked chain of the root pinned holds `wanted`.
   let verify_committed = fn(err : protocol::CoreError, status : Int, wanted : Array[form::Json], root : Option[String], vk : (Result[Bool, protocol::CoreError]) -> Unit) -> Unit {
@@ -530,41 +488,7 @@ fn ClientCore::personal_commit_k(
               out.push(adding)
               out
             }
-            let runner : Array[(Int) -> Unit] = [fn(_i : Int) -> Unit { () }]
-            runner[0] = fn(i : Int) -> Unit {
-              if i >= steps.length() {
-                rk(Ok(PersonalCommit::Committed))
-                return
-              }
-              post(steps[i], root, fn(st : CloudLockStep) -> Unit {
-                match stale() {
-                  Some(e) => {
-                    rk(Ok(PersonalCommit::Failed(e, true)))
-                    return
-                  }
-                  None => ()
-                }
-                match st {
-                  CloudLockStep::Done(_) => runner[0](i + 1)
-                  CloudLockStep::Refused(e2, s2, d2) =>
-                  if !is_personal_conflict(e2.code) {
-                    verify_committed(e2, s2, steps[i], root, fn(ok : Result[Bool, protocol::CoreError]) -> Unit {
-                      match ok {
-                        Ok(true) => runner[0](i + 1)
-                        Ok(false) => rk(Ok(PersonalCommit::Failed(e2, lock_write_uncertain(e2, s2))))
-                        Err(e) => rk(Ok(PersonalCommit::Failed(e, true)))
-                      }
-                    })
-                  } else {
-                    let rem2 = remaining()
-                    self.personal_cloud_entries_k(fence, d2, if rem2 < LOCK_ASKED_MS { rem2 } else { LOCK_ASKED_MS }, root, may, fn(again : Option[Array[form::Json]]) -> Unit {
-                      after_conflict(e2, again)
-                    })
-                  }
-                }
-              })
-            }
-            runner[0](0)
+            self.personal_catch_up_step(PersonalCatchUp::{ steps, root, rk, post, stale, verify_committed, remaining, fence, may, after_conflict }, 0)
           })
         }
       }
@@ -603,6 +527,126 @@ fn ClientCore::personal_commit_k(
       }
     }
   })
+}
+
+/// The cloud behind on the person's chain caught up: the `i`-th write of `a.steps` posted; past the last, committed.
+fn ClientCore::personal_catch_up_step(self : ClientCore, a : PersonalCatchUp, i : Int) -> Unit {
+  let steps = a.steps
+  let root = a.root
+  let rk = a.rk
+  let post = a.post
+  let stale = a.stale
+  let verify_committed = a.verify_committed
+  let remaining = a.remaining
+  let fence = a.fence
+  let may = a.may
+  let after_conflict = a.after_conflict
+  if i >= steps.length() {
+    rk(Ok(PersonalCommit::Committed))
+    return
+  }
+  post(steps[i], root, fn(st : CloudLockStep) -> Unit {
+    match stale() {
+      Some(e) => {
+        rk(Ok(PersonalCommit::Failed(e, true)))
+        return
+      }
+      None => ()
+    }
+    match st {
+      CloudLockStep::Done(_) => self.personal_catch_up_step(a, i + 1)
+      CloudLockStep::Refused(e2, s2, d2) =>
+      if !is_personal_conflict(e2.code) {
+        verify_committed(e2, s2, steps[i], root, fn(ok : Result[Bool, protocol::CoreError]) -> Unit {
+          match ok {
+            Ok(true) => self.personal_catch_up_step(a, i + 1)
+            Ok(false) => rk(Ok(PersonalCommit::Failed(e2, lock_write_uncertain(e2, s2))))
+            Err(e) => rk(Ok(PersonalCommit::Failed(e, true)))
+          }
+        })
+      } else {
+        let rem2 = remaining()
+        self.personal_cloud_entries_k(fence, d2, if rem2 < LOCK_ASKED_MS { rem2 } else { LOCK_ASKED_MS }, root, may, fn(again : Option[Array[form::Json]]) -> Unit {
+          after_conflict(e2, again)
+        })
+      }
+    }
+  })
+}
+
+/// What `personal_commit_k`'s catching up of the cloud carries write to write.
+struct PersonalCatchUp {
+  steps : Array[Array[form::Json]]
+  root : Option[String]
+  rk : (Result[PersonalCommit, protocol::CoreError]) -> Unit
+  post : (Array[form::Json], Option[String], (CloudLockStep) -> Unit) -> Unit
+  stale : () -> Option[protocol::CoreError]
+  verify_committed : (protocol::CoreError, Int, Array[form::Json], Option[String], (Result[Bool, protocol::CoreError]) -> Unit) -> Unit
+  remaining : () -> Int
+  fence : PersonalFence
+  may : () -> Bool
+  after_conflict : (protocol::CoreError, Option[Array[form::Json]]) -> Unit
+}
+
+/// One POST of `personal_commit_k`'s, sent again where the cloud limited it (`rate_limited`), within the deadline.
+fn ClientCore::personal_post_try(self : ClientCore, a : PersonalPostTry, tries : Int) -> Unit {
+  let sub = a.sub
+  let body = a.body
+  let once = a.once
+  let remaining = a.remaining
+  let may = a.may
+  let send_stale = a.send_stale
+  let pk = a.pk
+  match send_stale() {
+    Some(e) => {
+      pk(CloudLockStep::Refused(e, 0, base_codec::json_null()))
+      return
+    }
+    None => ()
+  }
+  let rem = remaining()
+  if rem <= 0 {
+    pk(CloudLockStep::Refused(self.cloud_silent(), 0, base_codec::json_null()))
+    return
+  }
+  let budget = if rem > LOCK_ASKED_MS + 1000 { rem - LOCK_ASKED_MS } else { rem }
+  self.cloud_lock_req_k(sub, "POST", PERSONAL_LOCK_PATH, Some(body), budget, may, fn(step : CloudLockStep) -> Unit {
+    match step {
+      CloudLockStep::Refused(err, _, _) =>
+      if !once && err.code == "rate_limited" && tries < PERSONAL_LIMITED_TRIES {
+        let left = remaining()
+        if left <= 1000 {
+          pk(step)
+          return
+        }
+        // (an account or a workspace let go of meanwhile: nothing sent again for it)
+        match send_stale() {
+          Some(e) => {
+            pk(CloudLockStep::Refused(e, 0, base_codec::json_null()))
+            return
+          }
+          None => ()
+        }
+        let wait = if left > 4000 { (if 10000 < left - 3500 { 10000 } else { left - 3500 }) } else { (if 1000 < left - 500 { 1000 } else { left - 500 }) }
+        // timer: a retry after a failure (429), bounded by the write's deadline
+        self.rt.after_with(if wait < 100 { 100 } else { wait }, fn() -> Unit { self.personal_post_try(a, tries + 1) }, true, "personal-lock:limited")
+      } else {
+        pk(step)
+      }
+      CloudLockStep::Done(_) => pk(step)
+    }
+  })
+}
+
+/// What one POST of `personal_commit_k` carries try to try.
+struct PersonalPostTry {
+  sub : String
+  body : base_codec::Json
+  once : Bool
+  remaining : () -> Int
+  may : () -> Bool
+  send_stale : () -> Option[protocol::CoreError]
+  pk : (CloudLockStep) -> Unit
 }
 
 /// The end of a signing on the person's lock: done, or failed with whether its entry may stand (`uncertain`: its answer

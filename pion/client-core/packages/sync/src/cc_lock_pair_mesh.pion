@@ -54,55 +54,13 @@ pub fn pair_stream_duplex(rt : effect::Runtime, inbound : mesh::Inbound, close_c
       })
     })
   }
-  let pump : Array[() -> Unit] = []
-  pump.push(fn() -> Unit {
-    if w.writing || w.ended {
-      return
-    }
-    if w.queue.length() == 0 {
-      if w.closing {
-        finish()
-      }
-      return
-    }
-    let line = w.queue[0]
-    let rest : Array[Bytes] = []
-    for i in 1..<w.queue.length() {
-      rest.push(w.queue[i])
-    }
-    w.queue.clear()
-    for i in 0..<rest.length() {
-      w.queue.push(rest[i])
-    }
-    w.writing = true
-    let _ = rt.fork_quiet_named("pair send", fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
-      inbound.out.write_k(line, fn(ex : effect::Exit[Unit]) -> Unit {
-        w.writing = false
-        fk(effect::Exit::Succeeded(()))
-        match ex {
-          effect::Exit::Succeeded(_) => {
-            let next = pump[0]
-            next()
-          }
-          // (the stream cut: nothing more goes on it, and the connection is let go)
-          _ => {
-            w.queue.clear()
-            if !w.ended {
-              w.ended = true
-              close_conn()
-            }
-          }
-        }
-      })
-    })
-  })
+  let pump = PairPump::{ rt, inbound, w, finish, close_conn }
   let send = fn(m : base_codec::Json) -> Unit {
     if closed[0] || w.ended {
       return
     }
     w.queue.push((base_codec::json_stringify(m) + "\n").to_bytes())
-    let p = pump[0]
-    p()
+    pair_pump(pump)
   }
   let listen = fn(on : (Option[base_codec::Json]) -> Unit) -> Unit {
     pair_read_loop(rt, inbound, wire::Carry::new(), closed, on, after)
@@ -120,10 +78,59 @@ pub fn pair_stream_duplex(rt : effect::Runtime, inbound : mesh::Inbound, close_c
       return
     }
     w.closing = true
-    let p = pump[0]
-    p()
+    pair_pump(pump)
   }
   PairDuplex::new(send, listen, close)
+}
+
+/// What a stream's writes go on with, line after line (`pair_stream_duplex`).
+struct PairPump {
+  rt : effect::Runtime
+  inbound : mesh::Inbound
+  w : PairWrites
+  finish : () -> Unit
+  close_conn : () -> Unit
+}
+
+/// The next line written where none is being written; none left, the stream finished where it is to be.
+fn pair_pump(p : PairPump) -> Unit {
+  let w = p.w
+  if w.writing || w.ended {
+    return
+  }
+  if w.queue.length() == 0 {
+    if w.closing {
+      (p.finish)()
+    }
+    return
+  }
+  let line = w.queue[0]
+  let rest : Array[Bytes] = []
+  for i in 1..<w.queue.length() {
+    rest.push(w.queue[i])
+  }
+  w.queue.clear()
+  for i in 0..<rest.length() {
+    w.queue.push(rest[i])
+  }
+  w.writing = true
+  let _ = p.rt.fork_quiet_named("pair send", fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
+    p.inbound.out.write_k(line, fn(ex : effect::Exit[Unit]) -> Unit {
+      w.writing = false
+      fk(effect::Exit::Succeeded(()))
+      match ex {
+        effect::Exit::Succeeded(_) => pair_pump(p)
+        // (the stream cut: nothing more goes on it, and the connection is let go)
+        _ => {
+          w.queue.clear()
+          if !w.ended {
+            w.ended = true
+            (p.close_conn)()
+          }
+        }
+      }
+    })
+  })
 }
 
 /// The lines a stream is to write, one at a time (`writing`), and whether it is to be finished after them.
