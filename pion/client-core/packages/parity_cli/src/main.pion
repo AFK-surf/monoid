@@ -347,15 +347,15 @@ fn handle_op(op : String, args : base_codec::Json, sess : ParityCoreSession, wor
             None => ()
           }
           match gen.conn {
-            Some(c) => fs.push(("conn", base_codec::json_int64(c)))
+            Some(g) => fs.push(("conn", protocol::gen_said_json(g)))
             None => ()
           }
           match gen.auth_gen {
-            Some(g) => fs.push(("authGen", base_codec::json_int64(g)))
+            Some(g) => fs.push(("authGen", protocol::gen_said_json(g)))
             None => ()
           }
           match gen.vault_gen {
-            Some(g) => fs.push(("vaultGen", base_codec::json_int64(g)))
+            Some(g) => fs.push(("vaultGen", protocol::gen_said_json(g)))
             None => ()
           }
           return ok_resp(base_codec::json_obj(fs))

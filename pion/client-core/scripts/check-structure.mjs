@@ -18,7 +18,8 @@
 //      be given again, as a closure calling `f`;
 //    - a closure written into a local (`cell[i] = …`, `cell.push(…)`), or into a slot of a local's field
 //      (`run.next[0] = …`), that names that local itself, or names a local function let before it that does, by
-//      itself or through another (`let step = fn(…) { … cell … }`, then `cell.push(step)`). What a call answers is
+//      itself or through another (`let step = fn(…) { … cell … }`, then `cell.push(step)`): each name read as the
+//      one of where it is said (its own top-level item, the last let before, not a parameter or `let` of the closure). What a call answers is
 //      not the closure it is handed (`timer[0] = after(ms, end)`), and a field's list of waiters
 //      (`entry.waiters.push(…)`, `self`'s alike) is let go of as they are told.
 //    A loop of steps is a call of its own each, over a small private struct of what it carries, or handed its next step.
@@ -206,11 +207,20 @@ function plainVaultReads(text) {
   return found;
 }
 
-const WORD = /[A-Za-z0-9_]/;
+// The index of the bracket that closes the one at `open` in `code` (lines and commas between them alike).
+function closeOf(code, open) {
+  let depth = 0;
+  for (let i = open; i < code.length; i++) {
+    const ch = code[i];
+    if (ch === "(" || ch === "[" || ch === "{") depth++;
+    else if ((ch === ")" || ch === "]" || ch === "}") && --depth === 0) return i;
+  }
+  return code.length;
+}
 
-// From `from` in `code`: where the expression that starts there ends (at a newline, a `,`, `)`, `]` or `}` outside
-// any bracket it opened; with `stopAtComma` false a `,` does not end it).
-function exprEnd(code, from, stopAtComma = true) {
+// From `from` in `code`: where the expression that starts there ends (at a newline or a `,` outside any bracket it
+// opened, or at a bracket it did not open).
+function exprEnd(code, from) {
   let depth = 0;
   for (let i = from; i < code.length; i++) {
     const ch = code[i];
@@ -218,9 +228,28 @@ function exprEnd(code, from, stopAtComma = true) {
     else if (ch === ")" || ch === "]" || ch === "}") {
       if (depth === 0) return i;
       depth--;
-    } else if (depth === 0 && (ch === "\n" || (stopAtComma && ch === ","))) return i;
+    } else if (depth === 0 && (ch === "\n" || ch === ",")) return i;
   }
   return code.length;
+}
+
+// The parts of a list written between brackets (`code` the text inside them), split at its own commas, over lines,
+// a trailing comma making no part.
+function listParts(code) {
+  const parts = [];
+  let from = 0;
+  let depth = 0;
+  for (let i = 0; i <= code.length; i++) {
+    const ch = code[i];
+    if (ch === "(" || ch === "[" || ch === "{") depth++;
+    else if (ch === ")" || ch === "]" || ch === "}") depth--;
+    else if (i === code.length || (depth === 0 && ch === ",")) {
+      const part = code.slice(from, i).trim();
+      if (part.length > 0) parts.push(part);
+      from = i + 1;
+    }
+  }
+  return parts;
 }
 
 // Whether `name` is said in `code` as a local (not as a field or method after `.`, not part of a longer name).
@@ -229,48 +258,33 @@ function namesLocal(code, name) {
   return re.test(code);
 }
 
-// The bodies of the closures (`fn(…) … { … }`) in `code`, each from its `{` to its `}`.
-function closureBodies(code) {
-  const out = [];
-  for (const m of code.matchAll(/(?<![A-Za-z0-9_])fn\s*\(/g)) {
-    // past its parameters (balanced) to the `{` of its body
-    let i = m.index + m[0].length;
-    let depth = 1;
-    while (i < code.length && depth > 0) {
-      if (code[i] === "(") depth++;
-      else if (code[i] === ")") depth--;
-      i++;
-    }
-    while (i < code.length && code[i] !== "{") i++;
-    const open = i;
-    depth = 0;
-    for (; i < code.length; i++) {
-      if (code[i] === "{") depth++;
-      else if (code[i] === "}" && --depth === 0) break;
-    }
-    out.push(code.slice(open, i + 1));
-  }
-  return out;
+// The closure (`fn(…) … { … }`) that starts at `at` in `code`: its parameters' text and its body, `{` to `}`.
+function closureAt(code, at) {
+  const open = code.indexOf("(", at);
+  const shut = closeOf(code, open);
+  let i = shut + 1;
+  while (i < code.length && code[i] !== "{") i++;
+  return { params: code.slice(open + 1, shut), body: code.slice(i, closeOf(code, i) + 1) };
+}
+
+// Whether a closure captures the local `name` of where it is made: it names it in its body before a `let` of its own
+// by that name, and no parameter of its is named so.
+function captures(closure, name) {
+  if (new RegExp(`(?<![A-Za-z0-9_.])${name}\\s*:`).test(closure.params)) return false;
+  const own = new RegExp(`(?<![A-Za-z0-9_])let\\s+(?:mut\\s+)?${name}(?![A-Za-z0-9_])`).exec(closure.body);
+  return namesLocal(own ? closure.body.slice(0, own.index) : closure.body, name);
 }
 
 // What a write keeps of the expression written (code alone): the closures (`fn(…) …`) and the local names it is made
 // of, through `Some(…)` and a tuple's parts, never what a call it makes is given (the cell keeps the call's answer).
 function keptParts(expr) {
-  let e = expr.trim();
+  const e = expr.trim();
   const some = /^Some\s*\(/.exec(e);
-  if (some && exprEnd(e, some[0].length, false) === e.length - 1) return keptParts(e.slice(some[0].length, -1));
-  if (e.startsWith("(") && exprEnd(e, 1, false) === e.length - 1) {
-    const parts = [];
-    let from = 1;
-    while (from < e.length - 1) {
-      const end = exprEnd(e, from);
-      parts.push(...keptParts(e.slice(from, end)));
-      from = end + 1;
-    }
-    return parts;
+  if (some && closeOf(e, some[0].length - 1) === e.length - 1) {
+    return listParts(e.slice(some[0].length, -1)).flatMap(keptParts);
   }
-  if (/^fn\s*\(/.test(e)) return [e];
-  if (/^[a-z_][A-Za-z0-9_]*$/.test(e)) return [e];
+  if (e.startsWith("(") && closeOf(e, 0) === e.length - 1) return listParts(e.slice(1, -1)).flatMap(keptParts);
+  if (/^fn\s*\(/.test(e) || /^[a-z_][A-Za-z0-9_]*$/.test(e)) return [e];
   return [];
 }
 
@@ -300,15 +314,24 @@ function selfCells(text) {
       found.push([lineAt(m.index), `\`let mut ${m[1]}\` holds a local function`]);
     }
   }
-  // The local functions let in the file, each with its body, by where it is let.
+  // Each top-level item's body (`fn`, `test`, `impl`): locals are looked for in the item they are said in alone.
+  const items = [];
+  for (let i = 0, depth = 0; i < code.length; i++) {
+    if (code[i] === "{" && depth++ === 0) items.push([i, closeOf(code, i)]);
+    else if (code[i] === "}") depth--;
+  }
+  const itemOf = (at) => items.findIndex(([from, to]) => from < at && at < to);
+  // The local functions let, each with its closure, by where it is let.
   const lets = [];
   for (const m of code.matchAll(/(?<![A-Za-z0-9_])let\s+([A-Za-z_][A-Za-z0-9_]*)\s*(?::[^=\n]*)?=(?!=)\s*(?=fn\s*\()/g)) {
     const at = m.index + m[0].length;
-    lets.push({ name: m[1], at, body: closureBodies(code.slice(at, exprEnd(code, at, false))).join("\n") });
+    lets.push({ name: m[1], at, item: itemOf(at), closure: closureAt(code, at) });
   }
+  // The local function `name` names where it is said at `at`: the last let of it before there, in the same item.
   const letBefore = (name, at) => {
+    const item = itemOf(at);
     let best;
-    for (const l of lets) if (l.name === name && l.at < at) best = l;
+    for (const l of lets) if (l.name === name && l.item === item && l.at < at) best = l;
     return best;
   };
   // A closure written into a local that names it: `cell[…] = …` and `cell.push(…)`.
@@ -316,35 +339,37 @@ function selfCells(text) {
   // (a slot may be a local's field, `run.next[0] = …`: what holds it is that local, which the closure must not name;
   // never `self`'s. A list pushed to is a local alone: a field's, `entry.waiters.push(…)`, is let go of as it is told)
   const FIELDS = "(?:\\s*\\.\\s*[a-z_][A-Za-z0-9_]*)*";
-  for (const m of code.matchAll(new RegExp(`(?<!:\\s*)(?<![A-Za-z0-9_.])([a-z_][A-Za-z0-9_]*)${FIELDS}\\s*\\[[^\\]\\n]*\\]\\s*=(?!=)`, "g"))) {
+  for (const m of code.matchAll(new RegExp(`(?<!:\\s*)(?<![A-Za-z0-9_.])([a-z_][A-Za-z0-9_]*)${FIELDS}\\s*\\[[^\\]\\n]*\\]\\s*=(?!=)\\s*`, "g"))) {
     const at = m.index + m[0].length;
-    if (m[1] !== "self") writes.push([m.index, m[1], code.slice(at, exprEnd(code, at, false))]);
+    if (m[1] !== "self") writes.push([m.index, m[1], [code.slice(at, exprEnd(code, at))]]);
   }
   for (const m of code.matchAll(/(?<![A-Za-z0-9_.])([a-z_][A-Za-z0-9_]*)\s*\.\s*push\s*\(/g)) {
     const at = m.index + m[0].length;
-    writes.push([m.index, m[1], code.slice(at, exprEnd(code, at, false))]);
+    writes.push([m.index, m[1], listParts(code.slice(at, closeOf(code, at - 1)))]);
   }
-  // Whether `body` names `cell`, itself or through a local function let before `at` that it names (and so captures).
-  const reaches = (body, cell, at, seen) => {
-    if (namesLocal(body, cell)) return true;
-    for (const id of new Set(body.match(/(?<![A-Za-z0-9_.])[a-z_][A-Za-z0-9_]*(?![A-Za-z0-9_])/g) ?? [])) {
+  // Whether a closure made at `at` captures `cell`, itself or through the local functions it captures, each read
+  // where it is let.
+  const reaches = (closure, cell, at, seen) => {
+    if (captures(closure, cell)) return true;
+    for (const id of new Set(closure.body.match(/(?<![A-Za-z0-9_.])[a-z_][A-Za-z0-9_]*(?![A-Za-z0-9_])/g) ?? [])) {
+      if (!captures(closure, id)) continue;
       const l = letBefore(id, at);
       if (l === undefined || seen.has(l)) continue;
       seen.add(l);
-      if (reaches(l.body, cell, at, seen)) return true;
+      if (reaches(l.closure, cell, l.at, seen)) return true;
     }
     return false;
   };
-  for (const [at, cell, expr] of writes) {
-    for (const part of keptParts(expr)) {
+  for (const [at, cell, exprs] of writes) {
+    for (const part of exprs.flatMap(keptParts)) {
       if (/^fn\s*\(/.test(part)) {
-        if (closureBodies(part).some((b) => reaches(b, cell, at, new Set()))) {
+        if (reaches(closureAt(part, 0), cell, at, new Set())) {
           found.push([lineAt(at), `a closure naming \`${cell}\` is written into it`]);
           break;
         }
       } else {
         const l = letBefore(part, at);
-        if (l !== undefined && reaches(l.body, cell, at, new Set([l]))) {
+        if (l !== undefined && reaches(l.closure, cell, l.at, new Set([l]))) {
           found.push([lineAt(at), `\`${part}\`, a local function naming \`${cell}\`, is written into it`]);
           break;
         }
@@ -516,6 +541,21 @@ debug_assert(z, "w")`).join() === "2,4", "an interpolation over lines is code un
   assert(cells("let step : Array[() -> Unit] = []\nstep.push(fn() -> Unit { run.step.clear(); other_step() })") === "", "a field or a longer name of the same words is not the list");
   assert(cells("let x : Option[Int] = Some(1)\nif cell[0] == fn_of(cell) { () }") === "", "a type and a comparison are no write");
   assert(cells("let a = fn() -> Unit { cell.len() }\nlet cell : Array[() -> Unit] = []\nlet b = fn() -> Unit { () }\ncell.push(b)") === "", "a local function naming the list but not pushed passes");
+  // As `pionc fmt` writes them over lines.
+  assert(cells("let step : Array[() -> Unit] = []\nstep.push(\n  fn() -> Unit { (step[0])() },\n)") === "2", "a push over lines with a trailing comma found");
+  assert(cells("let step_ref : Array[() -> Unit] = []\nlet step = fn() -> Unit { (step_ref[0])() }\nstep_ref.push(\n  step,\n)") === "3", "a local function pushed over lines found");
+  assert(cells("let step : Array[() -> Unit] = [fn() -> Unit { () }]\nstep[0] =\n  fn() -> Unit { (step[0])() }") === "2", "a slot given a closure on the next line found");
+  assert(cells("let next : Array[Option[() -> Unit]] = [None]\nnext[0] = Some(\n  fn() -> Unit {\n    match next[0] {\n      Some(f) => f()\n      None => ()\n    }\n  },\n)") === "2", "Some(…) over lines with a trailing comma found");
+  assert(cells("let ks : Array[(Int, () -> Unit)] = []\nks.push((\n  1,\n  fn() -> Unit { ks.clear() },\n))") === "2", "a tuple over lines found");
+  // Each local is the one of where it is said.
+  assert(cells("fn f1() -> Unit {\n  let step = fn() -> Unit { items.length() }\n  step()\n}\n\nfn f2(step : Int) -> Unit {\n  let items : Array[Int] = []\n  items.push(step)\n}") === "", "a function's local function is not another function's local");
+  assert(cells("let cell : Array[() -> Unit] = []\ncell.push(fn() -> Unit {\n  let cell = [1]\n  cell.length()\n})") === "", "a closure's own let of the name is not the cell");
+  assert(cells("let cell : Array[(Int) -> Unit] = []\ncell.push(fn(cell : Int) -> Unit { log(cell) })") === "", "a closure's parameter of the name is not the cell");
+  assert(cells("let cell : Array[() -> Unit] = []\nlet go = fn() -> Unit { (cell[0])() }\nlet go = fn() -> Unit { () }\nlet step = fn() -> Unit { go() }\ncell.push(step)") === "", "a local function names the last let of a name before it");
+  assert(cells("let cell : Array[() -> Unit] = []\nlet go = fn() -> Unit { (cell[0])() }\nlet step = fn() -> Unit { go() }\nlet go = fn() -> Unit { () }\ncell.push(step)") === "5", "a let after the local function that names it changes nothing of it");
+  assert(cells("let cell : Array[() -> Unit] = []\ncell.push(fn() -> Unit {\n  cell.clear()\n  let cell = 1\n})") === "2", "a name said before the closure's own let of it is the cell");
+  assert(cells("let cell : Array[() -> Unit] = []\nlet go = fn() -> Unit { (cell[0])() }\nlet step = fn() -> Unit { go() }\nlet go = fn() -> Unit { () }\nlet outer = fn() -> Unit { step() }\ncell.push(outer)") === "6", "each local function along the way names what was let before it");
+  assert(cells("let cell : Array[(Int) -> Unit] = []\nlet go = fn() -> Unit { (cell[0])() }\ncell.push(fn(go : Int) -> Unit { log(go) })") === "", "a closure's parameter is not the local function of its name");
   assert(checkSelfCells(["packages/a/src/a.pion"], () => "let mut f = fn() -> Unit { f() }").join() === "packages/a/src/a.pion:1: `let mut f` holds a local function; a closure kept in a cell it reads itself back from is never let go of (no cycle collector): make each step a call of its own", "rule 4's message");
   console.log("check-structure self-test: ok");
 }

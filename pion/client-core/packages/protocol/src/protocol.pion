@@ -49,6 +49,10 @@ fn opt_nonneg_int64(j : base_codec::Json, k : String) -> Option[Int64] {
       if n < 0.0 || n != n || n.floor() != n {
         return None
       }
+      // (past 2^63 its digits would wrap round in `Int64`: none)
+      if n > 9223372036854775808.0 {
+        return None
+      }
       if repr.length() > 0 {
         match base_codec::parse_int64_str(repr) {
           Some(v) => if v >= 0.to_int64() { return Some(v) } else { return None }
@@ -738,12 +742,20 @@ pub struct WireOutGen {
   pub vault_gen : Option[Int]
 }
 
+/// A generation a subscription says (`protocol.ts` `parseClientMessage` keeps any JSON number that is a non-negative
+/// integer): one this core counts in (`Val`), or one past `Int64` (`Over`, as it was written), which no generation of
+/// this core is, so never what holds now.
+pub enum GenSaid {
+  Val(Int64)
+  Over(base_codec::Json)
+}
+
 /// What a subscription says it was asked under (`protocol.ts` `parseClientMessage`'s `conn`, `authGen` and
 /// `vaultGen`, `WireGen`): each only where a non-negative integer, none where it says none of them.
 pub struct SubGen {
-  pub conn : Option[Int64]
-  pub auth_gen : Option[Int64]
-  pub vault_gen : Option[Int64]
+  pub conn : Option[GenSaid]
+  pub auth_gen : Option[GenSaid]
+  pub vault_gen : Option[GenSaid]
 }
 
 /// A subscription that says nothing of what it was asked under.
@@ -751,24 +763,45 @@ pub fn SubGen::none() -> SubGen {
   SubGen::{ conn: None, auth_gen: None, vault_gen: None }
 }
 
+/// A generation said as `protocol.ts` keeps it (`Number.isInteger(n) && n >= 0`): a negative, a fraction, an
+/// infinity and what is no number are not said.
+fn opt_gen_said(j : base_codec::Json, k : String) -> Option[GenSaid] {
+  match base_codec::json_get(j, k) {
+    Some(base_codec::Json::Num(n, repr)) => {
+      if n < 0.0 || n != n || n - n != 0.0 || n.floor() != n {
+        return None
+      }
+      match opt_nonneg_int64(j, k) {
+        Some(v) => Some(GenSaid::Val(v))
+        None => Some(GenSaid::Over(base_codec::Json::Num(n, repr)))
+      }
+    }
+    _ => None
+  }
+}
+
+/// The generation said as JSON, as it was written.
+pub fn gen_said_json(g : GenSaid) -> base_codec::Json {
+  match g {
+    GenSaid::Val(v) => base_codec::json_int64(v)
+    GenSaid::Over(j) => j
+  }
+}
+
+fn gen_said_is(said : Option[GenSaid], now : Int64) -> Bool {
+  match said {
+    Some(GenSaid::Val(v)) => v == now
+    Some(GenSaid::Over(_)) => false
+    None => true
+  }
+}
+
 /// Whether what a subscription says it was asked under is what holds now (`store.ts` `subscribe`'s
 /// `clientGenOk`): each it says the same as the core's (`conn` the client's connection, `auth_gen` / `vault_gen` the
 /// topic's own, `AuthGenTracker::auth_gen_of` / `vault_gen_of`); one it does not say counts as the same. Where it is
 /// not, the `have` and `from` it carries are of a value from before and are not taken: it gets its value whole.
 pub fn sub_gen_ok(gen : SubGen, conn : Int64, auth_gen : Int64, vault_gen : Int64) -> Bool {
-  let conn_ok = match gen.conn {
-    Some(c) => c == conn
-    None => true
-  }
-  let auth_ok = match gen.auth_gen {
-    Some(g) => g == auth_gen
-    None => true
-  }
-  let vault_ok = match gen.vault_gen {
-    Some(g) => g == vault_gen
-    None => true
-  }
-  conn_ok && auth_ok && vault_ok
+  gen_said_is(gen.conn, conn) && gen_said_is(gen.auth_gen, auth_gen) && gen_said_is(gen.vault_gen, vault_gen)
 }
 
 pub enum CoreRequest {
@@ -889,9 +922,9 @@ pub fn parse_client_message(raw : base_codec::Json, bytes : Option[Bytes] = None
           None
         }
         let gen = SubGen::{
-          conn: opt_nonneg_int64(raw, "conn"),
-          auth_gen: opt_nonneg_int64(raw, "authGen"),
-          vault_gen: opt_nonneg_int64(raw, "vaultGen"),
+          conn: opt_gen_said(raw, "conn"),
+          auth_gen: opt_gen_said(raw, "authGen"),
+          vault_gen: opt_gen_said(raw, "vaultGen"),
         }
         return ParseRequestResult::Ok(CoreRequest::Subscribe(id, topic, keyed, from_id, have, gen))
       }

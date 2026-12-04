@@ -12,6 +12,19 @@ fn sub_gen_must(cond : Bool, msg : String) -> Unit {
   }
 }
 
+fn sg_val(n : Int64) -> Option[protocol::GenSaid] {
+  Some(protocol::GenSaid::Val(n))
+}
+
+// What was said of a generation: its value, `-1` for one past `Int64`, `-2` for none.
+fn sg_said(g : Option[protocol::GenSaid]) -> Int64 {
+  match g {
+    Some(protocol::GenSaid::Val(v)) => v
+    Some(protocol::GenSaid::Over(_)) => -1L
+    None => -2L
+  }
+}
+
 fn sg_topic() -> protocol::Topic {
   protocol::Topic::{ name: "projects", params: [("scope", base_codec::json_str(OPS_WS))] }
 }
@@ -38,9 +51,9 @@ fn sg_kept(core : ClientCore, id : Int64) -> String {
 // What holds now for the topic: this connection's `conn`, the topic's `authGen` and `vaultGen`.
 fn sg_now(core : ClientCore) -> protocol::SubGen {
   protocol::SubGen::{
-    conn: Some(core.auth.conn_seq()),
-    auth_gen: Some(core.auth.auth_gen_of(sg_topic()).to_int64()),
-    vault_gen: Some(core.auth.vault_gen_of(sg_topic()).to_int64()),
+    conn: sg_val(core.auth.conn_seq()),
+    auth_gen: sg_val(core.auth.auth_gen_of(sg_topic()).to_int64()),
+    vault_gen: sg_val(core.auth.vault_gen_of(sg_topic()).to_int64()),
   }
 }
 
@@ -59,12 +72,12 @@ fn sg_kind(ev : protocol::CoreEvent) -> String {
 test "sub_gen_ok: each field said is matched, one not said counts as the same" {
   let none = protocol::SubGen::none()
   sub_gen_must(protocol::sub_gen_ok(none, 7L, 3L, 0L), "nothing said is ok")
-  let all = protocol::SubGen::{ conn: Some(7L), auth_gen: Some(3L), vault_gen: Some(0L) }
+  let all = protocol::SubGen::{ conn: sg_val(7L), auth_gen: sg_val(3L), vault_gen: sg_val(0L) }
   sub_gen_must(protocol::sub_gen_ok(all, 7L, 3L, 0L), "all the same is ok")
-  sub_gen_must(!protocol::sub_gen_ok(protocol::SubGen::{ ..all, conn: Some(6L) }, 7L, 3L, 0L), "another conn")
-  sub_gen_must(!protocol::sub_gen_ok(protocol::SubGen::{ ..all, auth_gen: Some(2L) }, 7L, 3L, 0L), "an older authGen")
-  sub_gen_must(!protocol::sub_gen_ok(protocol::SubGen::{ ..all, vault_gen: Some(1L) }, 7L, 3L, 0L), "another vaultGen")
-  sub_gen_must(protocol::sub_gen_ok(protocol::SubGen::{ conn: None, auth_gen: Some(3L), vault_gen: None }, 99L, 3L, 5L), "conn and vaultGen not said")
+  sub_gen_must(!protocol::sub_gen_ok(protocol::SubGen::{ ..all, conn: sg_val(6L) }, 7L, 3L, 0L), "another conn")
+  sub_gen_must(!protocol::sub_gen_ok(protocol::SubGen::{ ..all, auth_gen: sg_val(2L) }, 7L, 3L, 0L), "an older authGen")
+  sub_gen_must(!protocol::sub_gen_ok(protocol::SubGen::{ ..all, vault_gen: sg_val(1L) }, 7L, 3L, 0L), "another vaultGen")
+  sub_gen_must(protocol::sub_gen_ok(protocol::SubGen::{ conn: None, auth_gen: sg_val(3L), vault_gen: None }, 99L, 3L, 5L), "conn and vaultGen not said")
 }
 
 test "parse_client_message keeps conn, authGen and vaultGen only where each is a non-negative integer" {
@@ -79,11 +92,24 @@ test "parse_client_message keeps conn, authGen and vaultGen only where each is a
     }
   }
   let g = parse("{\"id\":6,\"subscribe\":{\"topic\":\"status\"},\"keyed\":true,\"conn\":1795849419212580,\"authGen\":1}")
-  sub_gen_must(g.conn == Some(1795849419212580L) && g.auth_gen == Some(1L) && g.vault_gen.is_none(), "conn and authGen kept")
+  sub_gen_must(sg_said(g.conn) == 1795849419212580L && sg_said(g.auth_gen) == 1L && g.vault_gen.is_none(), "conn and authGen kept")
   let v = parse("{\"id\":6,\"subscribe\":{\"topic\":\"status\"},\"vaultGen\":0}")
-  sub_gen_must(v.conn.is_none() && v.auth_gen.is_none() && v.vault_gen == Some(0L), "vaultGen 0 kept, not keyed too")
+  sub_gen_must(v.conn.is_none() && v.auth_gen.is_none() && sg_said(v.vault_gen) == 0L, "vaultGen 0 kept, not keyed too")
   let bad = parse("{\"id\":6,\"subscribe\":{\"topic\":\"status\"},\"conn\":-1,\"authGen\":1.5,\"vaultGen\":\"2\"}")
   sub_gen_must(bad.conn.is_none() && bad.auth_gen.is_none() && bad.vault_gen.is_none(), "negative, fraction and string left out")
+  let more = parse("{\"id\":6,\"subscribe\":{\"topic\":\"status\"},\"conn\":-0.5,\"authGen\":2.0,\"vaultGen\":1e3}")
+  sub_gen_must(more.conn.is_none() && sg_said(more.auth_gen) == 2L && sg_said(more.vault_gen) == 1000L, "2.0 and 1e3 are integers")
+  // past Int64: said all the same (`Number.isInteger`), never what holds now
+  let over = parse("{\"id\":6,\"subscribe\":{\"topic\":\"status\"},\"conn\":999999999999999999999,\"authGen\":1e20,\"vaultGen\":9223372036854775808}")
+  sub_gen_must(sg_said(over.conn) == -1L && sg_said(over.auth_gen) == -1L && sg_said(over.vault_gen) == -1L, "past Int64 said as over")
+  sub_gen_must(!protocol::sub_gen_ok(over, 0L, 0L, 0L), "past Int64 is never what holds now")
+  sub_gen_must(!protocol::sub_gen_ok(protocol::SubGen::{ ..protocol::SubGen::none(), auth_gen: over.auth_gen }, 0L, 9223372036854775807L, 0L), "1e20 is no authGen")
+  match over.auth_gen {
+    Some(g) => sub_gen_must(base_codec::json_stringify(protocol::gen_said_json(g)) == "1e20", "said back as written: " + base_codec::json_stringify(protocol::gen_said_json(g)))
+    None => sub_gen_must(false, "1e20 said")
+  }
+  let edge = parse("{\"id\":6,\"subscribe\":{\"topic\":\"status\"},\"conn\":9223372036854775807}")
+  sub_gen_must(sg_said(edge.conn) == 9223372036854775807L, "Int64's most is a value")
 }
 
 test "a subscription asked under what holds now takes its have and its from" {
@@ -100,9 +126,9 @@ test "a subscription asked under another conn, authGen or vaultGen gets its valu
   let core = ops_core(rt, SimAccountDb::new(rt), HeldStation::new())
   let now = sg_now(core)
   let stale = [
-    ("conn", protocol::SubGen::{ ..now, conn: Some(core.auth.conn_seq() + 1L) }),
-    ("authGen", protocol::SubGen::{ ..now, auth_gen: Some(core.auth.auth_gen_of(sg_topic()).to_int64() + 1L) }),
-    ("vaultGen", protocol::SubGen::{ ..now, vault_gen: Some(core.auth.vault_gen_of(sg_topic()).to_int64() + 1L) }),
+    ("conn", protocol::SubGen::{ ..now, conn: sg_val(core.auth.conn_seq() + 1L) }),
+    ("authGen", protocol::SubGen::{ ..now, auth_gen: sg_val(core.auth.auth_gen_of(sg_topic()).to_int64() + 1L) }),
+    ("vaultGen", protocol::SubGen::{ ..now, vault_gen: sg_val(core.auth.vault_gen_of(sg_topic()).to_int64() + 1L) }),
   ]
   // the live subscription `from` would go from
   let base = 100L
