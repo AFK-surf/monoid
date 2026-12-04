@@ -646,8 +646,8 @@ impl Endpoint {
 
     /// The network changed (a phone's, after it slept): its sockets and relay connection looked at anew.
     #[napi]
-    pub async fn network_change(&self) {
-        self.inner.network_change().await;
+    pub async fn network_change(&self, reconnect_relays: Option<bool>) {
+        self.inner.wake(reconnect_relays.unwrap_or(false)).await;
     }
 
     /// Its home relays, and whether it is connected to each now (and held inactive there for another endpoint of its id).
