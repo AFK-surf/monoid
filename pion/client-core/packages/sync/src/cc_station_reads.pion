@@ -251,6 +251,8 @@ fn ClientCore::station_stream_opened(self : ClientCore, st : String) -> Unit {
   self.station_choices_opened(st)
   // (what it holds of the vault read again: `vault.ts` `install`'s `read`)
   self.vault_station_opened(st)
+  // (what it holds waiting of the password manager and has decided lately: `passwords.ts` `readStation`)
+  self.passwords_station_opened(st)
   self.ws_settings_opened(st)
   self.ways_opened(st)
   // (the person's Git commit identity carried to it: `git-identity.ts` `install`'s `read`)
@@ -297,6 +299,9 @@ pub fn ClientCore::station_memory_told(self : ClientCore, st : String, name : St
     self.station_presets_again(st)
   } else if name == "projects" || name == "projectsInfo" {
     self.projects_info_told(st, data)
+  } else if name == "password-request" {
+    // (an agent's request for a password manager's item, waiting or decided: `passwords.ts` `heardEvent`)
+    self.passwords_heard(st, data)
   } else if name == "adb-grant" {
     self.adb_heard(st, data, None)
   } else if name == "adb-revoke" {

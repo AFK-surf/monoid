@@ -105,6 +105,8 @@ pub fn ClientCore::clear_account_scoped_runtime_state(self : ClientCore) -> Unit
   // (what waits its turn in the vaults is the account's: told it is stale, its turns' slots let go of)
   self.vault_turns_let_go()
   self.account_epoch += 1L
+  // (what the password manager unlocked wiped, its timer stopped, the stations' requests forgotten)
+  self.passwords_let_go()
   self.lock_writes.reset_account()
   self.station_admitted_epochs.clear()
   self.inflight_confirm_refresh.clear()

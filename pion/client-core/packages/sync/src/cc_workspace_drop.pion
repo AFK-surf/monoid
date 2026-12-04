@@ -47,6 +47,8 @@ fn ClientCore::purge_workspace_memory(self : ClientCore, ws : String, stations :
   self.md_store.clear()
   // (its vaults' keys unsealed here wiped, what was refused of them let go of)
   self.vault_let_go_workspace(ws)
+  // (its password requests forgotten, what the password manager unlocked wiped)
+  self.passwords_drop_workspace(ws)
   // (its lock's reads let go of: one joined again never takes up a read, a head or a carry of before)
   self.lock_writes.reads.remove(ws)
   self.lock_writes.said_read.remove(ws)
