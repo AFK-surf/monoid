@@ -108,3 +108,79 @@ test "this device's hang log keeps what held the window thread half a second or 
   { let __mbt_aa_37 = line.contains("page=Chat"); let __mbt_aa_38 : String = line; if !(__mbt_aa_37) { panic("assertion failed at hang_gate_wbtest.mbt:99: " + __mbt_aa_38) } }
   { let __mbt_aa_39 = line.contains("stall=500"); let __mbt_aa_40 : String = line; if !(__mbt_aa_39) { panic("assertion failed at hang_gate_wbtest.mbt:100: " + __mbt_aa_40) } }
 }
+
+///|
+test "hang_summary_metric_params reports scroll bands, gpu counters, and worst_page tie-breaking" {
+  let summary = ui::HangSummary::{
+    shown_ms: 61_400.0,
+    work_ms: 4_200.0,
+    frames: 3_600,
+    stalls: 2,
+    late: 19,
+    blocking: 1,
+    still: [3_500, 80, 15, 5, 0],
+    still_laid: [3_550, 40, 10, 0, 0],
+    moved: [3_400, 120, 45, 18, 7],
+    moved_laid: [3_500, 50, 12, 5, 2],
+    by_page: [
+      ("", 100, 9, 9, 9),
+      ("Settings", 200, 0, 10, 0),
+      ("Home", 900, 1, 8, 1),
+      ("Chat", 400, 1, 9, 0),
+    ],
+    gpu: ui::GpuFrames::{ timed: 3_600, over_120: 30, over_60: 15, over_hang: 5, dropped: 14, worst_ms: 31.6 },
+  }
+  let payload = hang_summary_metric_params(summary, 94.4)
+  guard payload is mbt_compat::MbtJson::Object(top) else { panic("expected object payload") }
+  if !(mbt_compat::ordered_map_get_mapkey(top, "kind") == Some(mbt_compat::MbtJson::String("ui_hang_summary"))) {
+    panic("unexpected metric kind")
+  }
+  guard mbt_compat::ordered_map_get_mapkey(top, "attrs") is Some(mbt_compat::MbtJson::Object(attrs)) else {
+    panic("expected attrs object")
+  }
+  let check_num = fn(k : String, want : Double) {
+    match mbt_compat::ordered_map_get_mapkey(attrs, k) {
+      Some(mbt_compat::MbtJson::Number(v, _)) if v == want => ()
+      _ => panic("unexpected attr " + k)
+    }
+  }
+  check_num("shown_s", 61.0)
+  check_num("hangs", 22.0)
+  check_num("stalls", 2.0)
+  check_num("max_ms", 94.0)
+  check_num("frames", 3_600.0)
+  check_num("late", 19.0)
+  check_num("blocking", 1.0)
+  check_num("moved_over_8", 70.0)
+  check_num("moved_laid_over_8", 19.0)
+  check_num("gpu_dropped", 14.0)
+  check_num("gpu_max_ms", 32.0)
+  // Settings, Home, Chat all tie at 10 hangs; empty page ignored; Home wins tie-break on highest frames (900).
+  if !(mbt_compat::ordered_map_get_mapkey(attrs, "worst_page") == Some(mbt_compat::MbtJson::String("Home"))) {
+    panic("expected worst_page=Home")
+  }
+  // When no page has hangs, worst_page is omitted.
+  let empty_summary = ui::HangSummary::{
+    shown_ms: 10_000.0,
+    work_ms: 500.0,
+    frames: 600,
+    stalls: 0,
+    late: 0,
+    blocking: 0,
+    still: [600],
+    still_laid: [],
+    moved: [600],
+    moved_laid: [],
+    by_page: [("Home", 600, 0, 0, 0)],
+    gpu: ui::GpuFrames::{ timed: 600, over_120: 0, over_60: 0, over_hang: 0, dropped: 0, worst_ms: 0.0 },
+  }
+  guard hang_summary_metric_params(empty_summary, 0.0) is mbt_compat::MbtJson::Object(etop) else {
+    panic("expected empty object payload")
+  }
+  guard mbt_compat::ordered_map_get_mapkey(etop, "attrs") is Some(mbt_compat::MbtJson::Object(eattrs)) else {
+    panic("expected empty attrs object")
+  }
+  if mbt_compat::ordered_map_get_mapkey(eattrs, "worst_page") is Some(_) {
+    panic("worst_page must be omitted when no page has hangs")
+  }
+}
