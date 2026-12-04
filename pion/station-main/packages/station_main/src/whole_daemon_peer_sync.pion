@@ -752,6 +752,7 @@ fn lock_bodies_given_to(
   ws : String,
   peer : String,
   now_secs : Double,
+  rig_adds : Option[station_rig::RigAdds] = None,
 ) -> Map[String, base_codec::Json] {
   let out : Map[String, base_codec::Json] = Map::new()
   if peer.length() == 0 {
@@ -791,6 +792,24 @@ fn lock_bodies_given_to(
     }
   }
   if !admitted {
+    // Parity with Node `Cloud.givenTo`: a control-plane-listed rig receives workspace bodies ONLY when
+    // vouched by its owner (`rig_adds.holds`), never when unvouched (even if safe mode is off).
+    match rig_adds {
+      Some(adds) => {
+        let rigs = cloud.rigs_named(ws=ws_opt)
+        for ri in 0..<rigs.length() {
+          if rigs[ri].id == peer {
+            if adds.holds(ws, rigs[ri].id, rigs[ri].owner) {
+              admitted = true
+            }
+            break
+          }
+        }
+      }
+      None => ()
+    }
+  }
+  if !admitted {
     return out
   }
   let all_bodies = cloud.bodies(ws=ws_opt).all_entries()
@@ -809,6 +828,7 @@ fn handle_whole_peer_lock_bodies_sync(
   now_secs : Double,
   reveal : Bool = true,
   bootstrap_crypto : Option[lock::Crypto] = None,
+  rig_adds : Option[station_rig::RigAdds] = None,
 ) -> Result[base_codec::Json, String] {
   let method = json_str_field(req, "method")
   if !reveal {
@@ -820,7 +840,7 @@ fn handle_whole_peer_lock_bodies_sync(
     }
   }
   let ws_opt : Option[String] = if cloud.is_home(Some(ws)) { None } else { Some(ws) }
-  let given = if reveal { lock_bodies_given_to(cloud, ws, peer, now_secs) } else { Map::new() }
+  let given = if reveal { lock_bodies_given_to(cloud, ws, peer, now_secs, rig_adds=rig_adds) } else { Map::new() }
   station_mesh::answer_bodies(
     given,
     req,
@@ -872,6 +892,7 @@ pub fn handle_whole_peer_lock_sync(
   req : base_codec::Json,
   now_secs : Double,
   bootstrap : Bool = false,
+  rig_adds : Option[station_rig::RigAdds] = None,
 ) -> Result[base_codec::Json, String] {
   let method = json_str_field(req, "method")
   let eff_verify : Option[(String, Bytes, Bytes, Bytes) -> Bool] = match verify_cb {
@@ -913,7 +934,7 @@ pub fn handle_whole_peer_lock_sync(
     return handle_whole_peer_person_lock_sync(cloud, lock_crypto, ws, req, now_secs)
   }
   if method.starts_with("lock.bodies.") {
-    return handle_whole_peer_lock_bodies_sync(cloud, ws, peer, req, now_secs)
+    return handle_whole_peer_lock_bodies_sync(cloud, ws, peer, req, now_secs, rig_adds=rig_adds)
   }
   let ws_opt : Option[String] = if cloud.is_home(Some(ws)) { None } else { Some(ws) }
   let locked_opt = cloud.chain(ws=ws_opt)

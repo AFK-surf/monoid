@@ -649,7 +649,7 @@ export class Core {
         first: (asks, at) => answersOf(inner, asks, tookOrRefused, at),
         lock: {
           locked: (workspace) => signsAs(inner, workspace).locked,
-          enrolled: (sub, workspace, made) => enrolled(inner, sub, workspace, made),
+          enrolled: (sub, workspace, made) => enrolled(inner, sub, workspace, made, true),
           signsAs: (workspace) => signsAs(inner, workspace).as,
           pinHash: (workspace) => pinHash(inner, workspace),
           signAdd: (_workspace, bytes) =>

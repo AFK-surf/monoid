@@ -58,7 +58,8 @@ on:
       - "pion/ui/packages/**"
       - "pion/ui/pion.toml"
       - "pion/ui/pion.lock"
-      - "pion/tools/mbt2pion-monoid/manifest.toml"
+      - "pion/app/TOOLCHAIN"
+      - "pion/app/TOOLCHAIN_SEED"
       - ".github/actions/pion-ui/**"
   # (the Windows app run end to end, once a day: below, the windows job's E2E)
   schedule:
@@ -73,9 +74,12 @@ permissions:
 env:
   # The Linux app's UI (linux.sh, x64 and arm64: Linux's only channel, a test app): pion, the pure-Pion one
   # (STILLFAIL_UI=pion, on the same Hermes core, identity and feeds), or mbui to go back to mbui's, this line alone. The
-  # Windows apps here stay mbui's: their builds are what stable.yml's Windows apps restore (mbui-win-build-mono-,
-  # mbui-win-store-m-, mbui-win-arm64-*) for a release that cannot build the pure-Pion UI, the beta's and stable's
-  # Windows apps being the pure-Pion UI's (pipeline.yml's WIN_UI, stable.yml's STILLFAIL_UI).
+  # Windows apps here stay mbui's: their builds are what stable.yml's Windows apps restore first (mbui-win-build-mono-,
+  # mbui-win-store-m-, mbui-win-arm64-*) for a release that cannot build the pure-Pion UI (stable.yml builds it cold
+  # without them), and the windows job's host checks (win.sh collate, sealed, hello, reports, engine-sync) and its
+  # day's e2e flow (e2e/win.sh, e2e/win/handoff.sh) are of mbui's app, which win.sh's STILLFAIL_UI=pion has none of;
+  # they go with apps/mbui. The beta's and stable's Windows apps are the pure-Pion UI's (pipeline.yml's WIN_UI,
+  # stable.yml's STILLFAIL_UI).
   LINUX_UI: pion
   # The iOS app's UI (the unsigned device app, ios below): pion, the pure-Pion one, as mbui-testflight.yml's ui ships it
   # (ios-core.sh's app_program: no MoonBit), so each main push builds what TestFlight would and keeps its pionc CAS

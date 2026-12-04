@@ -95,7 +95,7 @@ changed() {
   # (an app whose UI is the pure-Pion one, STILLFAIL_UI=pion, is made of pion/app and pion/ui too, their invar pin and
   # the pionc they are built with)
   [ "${STILLFAIL_UI:-mbui}" != pion ] || src+=(pion/app/packages pion/app/scripts pion/app/pion.toml pion/app/pion.lock
-    pion/ui/packages pion/ui/pion.toml pion/ui/pion.lock pion/tools/mbt2pion-monoid/manifest.toml)
+    pion/ui/packages pion/ui/pion.toml pion/ui/pion.lock pion/app/TOOLCHAIN pion/app/TOOLCHAIN_SEED)
   if [ -n "$prev" ] && git -C "$REPO" diff --quiet --no-renames "$prev" HEAD -- "${src[@]}"; then echo no; else echo yes; fi
 }
 

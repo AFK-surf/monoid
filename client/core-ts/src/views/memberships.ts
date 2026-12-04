@@ -451,7 +451,7 @@ function join(inner: Inner, c: Of, ctx: J): Effect.Effect<unknown, CoreError> {
 
     if (sourceIsRig) {
       // An existing rig joins another workspace in tasks-only mode via a signed rig.join relayed by a source station.
-      const made = yield* enrolled(inner, sub, c.workspace, yield* inner.provider.request(sub, "POST", `/v1/workspaces/${encode(c.workspace)}/rigs/enrollments`, { name }, ctx));
+      const made = yield* enrolled(inner, sub, c.workspace, yield* inner.provider.request(sub, "POST", `/v1/workspaces/${encode(c.workspace)}/rigs/enrollments`, { name }, ctx), true);
       const token = str(get(made, "token"));
       if (token === null) return yield* Effect.fail(new CoreError("invalid", t("core-misc.join.noToken")));
       const lock = str(get(made, "lock"));
@@ -466,7 +466,7 @@ function join(inner: Inner, c: Of, ctx: J): Effect.Effect<unknown, CoreError> {
     if (mode === "tasks") {
       // A full station joins another workspace in tasks-only mode (mixed mode).
       const person = yield* inner.rigs.person(sub, c.workspace);
-      const made = yield* enrolled(inner, sub, c.workspace, yield* inner.provider.request(sub, "POST", `/v1/workspaces/${encode(c.workspace)}/rigs/enrollments`, { name }, ctx));
+      const made = yield* enrolled(inner, sub, c.workspace, yield* inner.provider.request(sub, "POST", `/v1/workspaces/${encode(c.workspace)}/rigs/enrollments`, { name }, ctx), true);
       const token = str(get(made, "token"));
       if (token === null) return yield* Effect.fail(new CoreError("invalid", t("core-misc.join.noToken")));
       const lock = str(get(made, "lock"));
