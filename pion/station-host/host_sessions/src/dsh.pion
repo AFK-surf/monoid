@@ -61,6 +61,7 @@ fn run_dsh_turn(
   bridge_spawn_and_run(w, spec, stop, fn(child : proc::Child) -> Result[Unit, String] {
     write_line(w, child, station_drivers::encode_dsh_open(setup_json))?
     let parts = pieces::Pieces::new()
+    let stderr_tail = StderrTail::new()
     let session = parse_dsh::Session::new(
       parse_dsh::Turn::{ busy: false, prompted: false, aborting: false },
       parse_dsh::Live::new(),
@@ -91,6 +92,10 @@ fn run_dsh_turn(
         }
       }
       let err = proc::child_read_stderr_timeout(w, child, 65536, 0)?
+      match err {
+        Data(eb) => stderr_tail.push(eb)
+        _ => ()
+      }
       match proc::child_read_stdout_timeout(w, child, 16384, match err { Data(_) => 0; _ => 50 })? {
         Data(bytes) => {
           for raw in parts.lines(bytes) {
@@ -114,7 +119,7 @@ fn run_dsh_turn(
                   }
                   continue
                 }
-                Some(Err(emsg)) => return Err(emsg)
+                Some(Err(emsg)) => return Err(bridge_redact_str(emsg, redact))
                 None => continue
               }
             }
@@ -134,7 +139,7 @@ fn run_dsh_turn(
                       None => return Ok(())
                     }
                   }
-                  Some(other) => return bridge_outcome_to_result(other, "DeepSeek Harness")
+                  Some(other) => return bridge_outcome_to_result(other, "DeepSeek Harness", redact)
                   None => ()
                 }
               }
@@ -148,9 +153,9 @@ fn run_dsh_turn(
         Eof => {
           let _ = bridge_emit_events(input, session.cut_short(), redact)
           if !opened {
-            return Err("dsh disconnected before opening session")
+            return Err(stderr_tail.format("dsh disconnected before opening session", redact))
           }
-          return Err("dsh disconnected before the turn ended")
+          return Err(stderr_tail.format("dsh disconnected before the turn ended", redact))
         }
         Timeout => ()
       }

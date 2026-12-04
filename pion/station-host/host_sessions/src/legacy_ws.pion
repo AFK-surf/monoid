@@ -145,21 +145,44 @@ fn verify_legacy_workspace_db(
   home_ws : String,
 ) -> Result[String, String] {
   let trimmed = row_workspace.trim()
-  let eff_ws = if sess_ws != "" { sess_ws } else { home_ws }
+  if trimmed == "" || ws_path_has_traversal(trimmed) {
+    return Err("invalid session workspace path")
+  }
   let sessions_root = nodepath::join("/", [data_dir, "sessions"])
-  let sessions_prefix = if sessions_root.ends_with("/") { sessions_root } else { sessions_root + "/" }
-  let trimmed_child_prefix = if trimmed.ends_with("/") { trimmed } else { trimmed + "/" }
+  let canon_sessions = ws_canonicalize_existing_ancestor(sessions_root)?
+  let st = match station_sys::lstat_raw(trimmed) {
+    Some(raw) => match station_jobs::parse_lstat_str(raw) {
+      Some(s) => s
+      None => return Err("cannot stat session workspace")
+    }
+    None => return Err("session workspace does not exist")
+  }
+  if st.kind != "dir" {
+    return Err("session workspace must be a real non-symlink directory")
+  }
+  let canon_ws = match station_sys::realpath_err(trimmed) {
+    Ok(c) => c
+    Err(_) => return Err("cannot canonicalize session workspace")
+  }
+  if canon_ws == canon_sessions || !ws_path_within_root(canon_ws, canon_sessions) {
+    return Err("session workspace escapes station sessions root")
+  }
+  let eff_ws = if sess_ws != "" { sess_ws } else { home_ws }
+  let trimmed_child = if trimmed.ends_with("/") { trimmed } else { trimmed + "/" }
+  let canon_child = if canon_ws.ends_with("/") { canon_ws } else { canon_ws + "/" }
   let rows = match db.all(
-    "SELECT workspace FROM sessions WHERE workspace != '' AND COALESCE(NULLIF(ws, ''), ?1) != ?2 AND (workspace = ?3 OR substr(workspace, 1, ?4) = ?5 OR (length(workspace) < ?6 AND substr(?3, 1, length(workspace) + 1) = workspace || '/') OR substr(workspace, 1, ?7) = ?8) LIMIT 1001",
+    "SELECT workspace FROM sessions WHERE workspace != '' AND COALESCE(NULLIF(ws, ''), ?1) != ?2 AND (workspace = ?3 OR substr(workspace, 1, ?4) = ?5 OR (length(workspace) < ?6 AND substr(?3, 1, length(workspace) + 1) = workspace || '/') OR workspace = ?7 OR substr(workspace, 1, ?8) = ?9 OR (length(workspace) < ?10 AND substr(?7, 1, length(workspace) + 1) = workspace || '/')) LIMIT 1001",
     [
       base_codec::json_str(home_ws),
       base_codec::json_str(eff_ws),
       base_codec::json_str(trimmed),
-      base_codec::json_int(trimmed_child_prefix.length()),
-      base_codec::json_str(trimmed_child_prefix),
+      base_codec::json_int(trimmed_child.length()),
+      base_codec::json_str(trimmed_child),
       base_codec::json_int(trimmed.length()),
-      base_codec::json_int(sessions_prefix.length()),
-      base_codec::json_str(sessions_prefix),
+      base_codec::json_str(canon_ws),
+      base_codec::json_int(canon_child.length()),
+      base_codec::json_str(canon_child),
+      base_codec::json_int(canon_ws.length()),
     ],
   ) {
     Ok(r) => r
@@ -172,6 +195,9 @@ fn verify_legacy_workspace_db(
   for r in rows {
     let wpath = text_column(r, "workspace").trim()
     if wpath != "" { others.push(wpath) }
+  }
+  if others.length() == 0 {
+    return Ok(canon_ws)
   }
   verify_legacy_workspace_against(trimmed, data_dir, others)
 }

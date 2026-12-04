@@ -11,6 +11,36 @@ import "station_drivers"
 
 let BRIDGE_HANDSHAKE_TIMEOUT_US : Int64 = 30000000L
 let BRIDGE_MAX_FRAME_BYTES : Int = 1048576
+let BRIDGE_STDERR_TAIL_MAX : Int = 2048
+
+struct StderrTail {
+  mut buf : String
+}
+
+fn StderrTail::new() -> StderrTail {
+  StderrTail::{ buf: "" }
+}
+
+fn StderrTail::push(self : StderrTail, bytes : Bytes) -> Unit {
+  let chunk = bytes.to_string()
+  if chunk == "" { return }
+  let combined = self.buf + chunk
+  if combined.length() > BRIDGE_STDERR_TAIL_MAX {
+    self.buf = combined.slice(combined.length() - BRIDGE_STDERR_TAIL_MAX, combined.length())
+  } else {
+    self.buf = combined
+  }
+}
+
+fn StderrTail::format(self : StderrTail, base : String, redact : Array[String]) -> String {
+  let clean_base = bridge_redact_str(base, redact)
+  let tail = bridge_redact_str(self.buf.trim(), redact)
+  if tail == "" {
+    clean_base
+  } else {
+    clean_base + " (stderr: " + head_chars(tail, 512) + ")"
+  }
+}
 
 fn is_bridge_wire_runtime(rt : String) -> Bool {
   rt == "dsh" || rt == "cursor" || rt == "copilot" || rt == "pi"
@@ -134,7 +164,11 @@ fn bridge_emit_events(
   Ok(outcome)
 }
 
-fn bridge_outcome_to_result(outcome : BridgeTurnOutcome, runtime_label : String) -> Result[Unit, String] {
+fn bridge_outcome_to_result(
+  outcome : BridgeTurnOutcome,
+  runtime_label : String,
+  redact : Array[String],
+) -> Result[Unit, String] {
   match outcome {
     Completed => Ok(())
     Aborted => Err("agent stopped")
@@ -142,9 +176,9 @@ fn bridge_outcome_to_result(outcome : BridgeTurnOutcome, runtime_label : String)
       if reason == "model_unsupported" {
         Err("model_unsupported")
       } else if message.trim() != "" {
-        Err(head_chars(message, 1000))
+        Err(head_chars(bridge_redact_str(message, redact), 1000))
       } else if reason != "" {
-        Err(runtime_label + " turn failed (" + reason + ")")
+        Err(runtime_label + " turn failed (" + bridge_redact_str(reason, redact) + ")")
       } else {
         Err(runtime_label + " turn failed")
       }
@@ -247,7 +281,9 @@ fn bridge_spawn_and_run(
             let _ = ready.send(ok)
             if ok {
               let _ = r.wait(w, -1)
-              let _ = kill(-pgid, 9)
+              if host_runtime::cancelled(stop) {
+                let _ = kill(-pgid, 9)
+              }
             }
             r.close(w)
           }

@@ -75,6 +75,7 @@ fn run_pi_turn(
   bridge_spawn_and_run(w, spec, stop, fn(child : proc::Child) -> Result[Unit, String] {
     write_line(w, child, station_drivers::encode_pi_open())?
     let parts = pieces::Pieces::new()
+    let stderr_tail = StderrTail::new()
     let session = parse_pi::Session::new(parse_pi::Turn::new(), parse_pi::Live::new())
     let deadline = clock_monotonic_us() + BRIDGE_HANDSHAKE_TIMEOUT_US
     let mut opened = false
@@ -102,6 +103,10 @@ fn run_pi_turn(
         }
       }
       let err = proc::child_read_stderr_timeout(w, child, 65536, 0)?
+      match err {
+        Data(eb) => stderr_tail.push(eb)
+        _ => ()
+      }
       match proc::child_read_stdout_timeout(w, child, 16384, match err { Data(_) => 0; _ => 50 })? {
         Data(bytes) => {
           for raw in parts.lines(bytes) {
@@ -127,7 +132,7 @@ fn run_pi_turn(
                   }
                   continue
                 }
-                Some(Err(emsg)) => return Err(emsg)
+                Some(Err(emsg)) => return Err(bridge_redact_str(emsg, redact))
                 None => ()
               }
             }
@@ -158,7 +163,7 @@ fn run_pi_turn(
                       None => return Ok(())
                     }
                   }
-                  Some(other) => return bridge_outcome_to_result(other, "Pi")
+                  Some(other) => return bridge_outcome_to_result(other, "Pi", redact)
                   None => ()
                 }
               }
@@ -172,9 +177,9 @@ fn run_pi_turn(
         Eof => {
           let _ = bridge_emit_events(input, session.cut_short(), redact)
           if !opened {
-            return Err("Pi disconnected before get_state reply")
+            return Err(stderr_tail.format("Pi disconnected before get_state reply", redact))
           }
-          return Err("Pi disconnected before the turn ended")
+          return Err(stderr_tail.format("Pi disconnected before the turn ended", redact))
         }
         Timeout => ()
       }

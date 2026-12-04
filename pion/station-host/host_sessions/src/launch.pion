@@ -137,12 +137,45 @@ fn missing_runtime_error(runtime : String, prog : String) -> String {
   "⚠️ 无法启动 agent：此 station 尚未安装 " + label
 }
 
+fn profile_allowed_in(raw : base_codec::Json, prof : station_drivers::Profile, ws : Option[String], home : Option[String]) -> Bool {
+  let at = match ws { Some(v) if v != "" => Some(v); _ => home }
+  match at {
+    None => true
+    Some(a) => {
+      let share = prop(raw, "share")
+      if prop(share, "borrowed") is Bool(true) {
+        match prop(share, "workspaces") {
+          Arr(_) => has_name(string_items(prop(share, "workspaces")), a)
+          _ => true
+        }
+      } else {
+        !has_name(prof.withheld, a)
+      }
+    }
+  }
+}
+
+fn profile_entry_json(w : World, data : String, id : String) -> base_codec::Json {
+  match disk_json(w, data + "/config.json") {
+    Ok(cfg) => match prop(cfg, "profiles") {
+      Arr(entries) => {
+        for j in entries { if field(j, "id") == id { return j } }
+        base_codec::json_null()
+      }
+      _ => base_codec::json_null()
+    }
+    Err(_) => base_codec::json_null()
+  }
+}
+
 fn plan(w : World, db : sql_db::Db, data : String, assets : String, port : Int, row : Map[String,base_codec::Json], lent : Option[String]) -> Result[(station_drivers::DriverLaunchSpec,String),String] {
   let runtime = text_column(row,"runtime")
-  let profile = profile_config(w,data,text_column(row,"profile"),runtime)?
+  let profile_id = text_column(row,"profile")
+  let profile = profile_config(w,data,profile_id,runtime)?
+  let raw_profile = profile_entry_json(w,data,profile_id)
   let home = home_workspace(w,data)
   if !session_member(w,data,optional(text_column(row,"ws"))) { return Err("station is not a member of the session workspace") }
-  if !station_drivers::allowed_in(profile,optional(text_column(row,"ws")),home) || !borrowed_serves(w,data,profile.id,optional(text_column(row,"ws")),home) { return Err("profile unavailable in this workspace") }
+  if !profile_allowed_in(raw_profile,profile,optional(text_column(row,"ws")),home) || !borrowed_serves(w,data,profile.id,optional(text_column(row,"ws")),home) { return Err("profile unavailable in this workspace") }
   let kind = match profile.runtime { Some(k) => k; None => return Err("unknown agent runtime") }
   let external = if lent.is_some() { lent } else if runtime == "claude" { claude_token(w,profile)? } else { None }
   let cwd = resolve_session_cwd(db,data,row,home)?

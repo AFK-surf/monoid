@@ -95,16 +95,30 @@ test "pi_dialog_cancel_frame cancels interactive dialogs and ignores notificatio
   debug_assert(pi_dialog_cancel_frame(notify).is_none(), "notify must not be cancelled")
 }
 
-test "bridge outcome mapping preserves model_unsupported failover and parser classifications" {
-  debug_assert(bridge_outcome_to_result(BridgeTurnOutcome::Completed, "DSH").is_ok(), "completed is Ok")
-  match bridge_outcome_to_result(BridgeTurnOutcome::Aborted, "DSH") {
+test "bridge outcome mapping preserves model_unsupported failover, redacts secrets, and classifies parser errors" {
+  let redact = ["sk-super-secret-token"]
+  debug_assert(bridge_outcome_to_result(BridgeTurnOutcome::Completed, "DSH", redact).is_ok(), "completed is Ok")
+  match bridge_outcome_to_result(BridgeTurnOutcome::Aborted, "DSH", redact) {
     Err(e) => debug_assert(e == "agent stopped", "aborted maps to agent stopped")
     Ok(_) => panic("aborted must fail")
   }
-  match bridge_outcome_to_result(BridgeTurnOutcome::Failed("model_unsupported", "model not found"), "Cursor") {
+  match bridge_outcome_to_result(BridgeTurnOutcome::Failed("model_unsupported", "model not found"), "Cursor", redact) {
     Err(e) => debug_assert(e == "model_unsupported", "model_unsupported preserved for profile failover")
     Ok(_) => panic("failed must fail")
   }
+  match bridge_outcome_to_result(BridgeTurnOutcome::Failed("auth", "denied sk-super-secret-token"), "DSH", redact) {
+    Err(e) => {
+      debug_assert(!e.contains("sk-super-secret-token"), "secret must be redacted from error")
+      debug_assert(e.contains("[redacted]"), "redacted marker present")
+    }
+    Ok(_) => panic("auth failure must fail")
+  }
+  let tail = StderrTail::new()
+  tail.push("fatal: bad token sk-super-secret-token\n".to_bytes())
+  let formatted = tail.format("dsh disconnected", redact)
+  debug_assert(formatted.contains("stderr:"), "stderr tail attached")
+  debug_assert(!formatted.contains("sk-super-secret-token"), "stderr tail redacted")
+  debug_assert(formatted.contains("[redacted]"), "stderr tail has redacted marker")
   debug_assert(parse_dsh::classify_failure("AUTH", "invalid api key") == "auth", "dsh auth classification")
   debug_assert(parse_dsh::classify_failure("QUOTA", "insufficient balance") == "rate_limit", "dsh quota classification")
   debug_assert(parse_pi::classify_failure("429 Too Many Requests") == "rate_limit", "pi rate_limit classification")
@@ -261,21 +275,45 @@ test "legacy Node workspace preservation and fail-closed cross-workspace isolati
   row_collide.set("cwd", base_codec::json_null())
   debug_assert(resolve_session_cwd(db, root, row_collide, Some("ws-a")).is_err(), "cross-workspace collision must fail closed")
 
+  // P1-1 regression: >1000 unrelated sessions in another workspace must NOT fail-closed ws-a!
+  let _ = db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+    for i in 0..<1001 {
+      let k = "chat:c-other-bulk-" + i.to_string()
+      let p = root + "/sessions/chat/c-other-bulk-" + i.to_string() + "/workspace"
+      let _ = t.run(
+        "INSERT INTO sessions(key, ws, workspace, cwd) VALUES(?1, 'ws-b', ?2, NULL)",
+        [base_codec::json_str(k), base_codec::json_str(p)],
+      )?
+    }
+    Ok(())
+  })
+  match resolve_session_cwd(db, root, row_ok, Some("ws-a")) {
+    Ok(c) => debug_assert(c == station_sys::realpath(legacy_ws).unwrap_or(legacy_ws), "1001 unrelated ws-b rows must not break ws-a")
+    Err(e) => panic("expected ws-a legacy ws still accepted with 1001 ws-b rows: " + e)
+  }
+
   db.close()
   let _ = (station_jobs::sys_fs().remove_dir_all)(root)
 }
 
-test "parse_profile_config preserves share.borrowed and share.workspaces for allowed_in" {
-  let raw = "{\"profiles\":[{\"id\":\"sh-1\",\"runtime\":\"claude\",\"enabled\":true,\"home\":\"homes/sh-1\",\"share\":{\"id\":\"sh-1\",\"host\":\"st-a\",\"borrowed\":true,\"workspaces\":[\"ws-1\"]}}]}"
-  let cfg = match base_codec::json_parse(raw) {
-    Ok(v) => v
-    Err(e) => panic(e)
-  }
-  let prof = match parse_profile_config(cfg, "/tmp/data", "sh-1", "claude") {
-    Ok(p) => p
-    Err(e) => panic(e)
-  }
-  debug_assert(prof.borrowed, "borrowed flag populated")
-  debug_assert(station_drivers::allowed_in(prof, Some("ws-1"), Some("ws-1")), "borrowed profile allowed in shared workspace")
-  debug_assert(!station_drivers::allowed_in(prof, Some("ws-2"), Some("ws-1")), "borrowed profile refused in unshared workspace")
+test "profile_allowed_in aligns with Node config.ts:394 for borrowed profiles" {
+  let raw_missing = "{\"profiles\":[{\"id\":\"sh-miss\",\"runtime\":\"claude\",\"enabled\":true,\"home\":\"homes/sh-miss\",\"share\":{\"id\":\"sh-miss\",\"host\":\"st-a\",\"borrowed\":true}}]}"
+  let cfg_missing = match base_codec::json_parse(raw_missing) { Ok(v) => v; Err(e) => panic(e) }
+  let prof_missing = match parse_profile_config(cfg_missing, "/tmp/data", "sh-miss", "claude") { Ok(p) => p; Err(e) => panic(e) }
+  let entry_missing = match prop(cfg_missing, "profiles") { Arr(a) => a[0]; _ => panic("missing") }
+  debug_assert(prof_missing.borrowed, "borrowed flag populated")
+  debug_assert(profile_allowed_in(entry_missing, prof_missing, Some("ws-1"), Some("ws-1")), "borrowed without share.workspaces allowed")
+
+  let raw_list = "{\"profiles\":[{\"id\":\"sh-1\",\"runtime\":\"claude\",\"enabled\":true,\"home\":\"homes/sh-1\",\"share\":{\"id\":\"sh-1\",\"host\":\"st-a\",\"borrowed\":true,\"workspaces\":[\"ws-1\"]}}]}"
+  let cfg_list = match base_codec::json_parse(raw_list) { Ok(v) => v; Err(e) => panic(e) }
+  let prof_list = match parse_profile_config(cfg_list, "/tmp/data", "sh-1", "claude") { Ok(p) => p; Err(e) => panic(e) }
+  let entry_list = match prop(cfg_list, "profiles") { Arr(a) => a[0]; _ => panic("missing") }
+  debug_assert(profile_allowed_in(entry_list, prof_list, Some("ws-1"), Some("ws-1")), "borrowed with workspaces allows ws-1")
+  debug_assert(!profile_allowed_in(entry_list, prof_list, Some("ws-2"), Some("ws-1")), "borrowed with workspaces refuses ws-2")
+
+  let raw_empty = "{\"profiles\":[{\"id\":\"sh-empty\",\"runtime\":\"claude\",\"enabled\":true,\"home\":\"homes/sh-empty\",\"share\":{\"id\":\"sh-empty\",\"host\":\"st-a\",\"borrowed\":true,\"workspaces\":[]}}]}"
+  let cfg_empty = match base_codec::json_parse(raw_empty) { Ok(v) => v; Err(e) => panic(e) }
+  let prof_empty = match parse_profile_config(cfg_empty, "/tmp/data", "sh-empty", "claude") { Ok(p) => p; Err(e) => panic(e) }
+  let entry_empty = match prop(cfg_empty, "profiles") { Arr(a) => a[0]; _ => panic("missing") }
+  debug_assert(!profile_allowed_in(entry_empty, prof_empty, Some("ws-1"), Some("ws-1")), "borrowed with explicit empty workspaces denies")
 }
