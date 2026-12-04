@@ -341,8 +341,9 @@ if part ts; then
     step "what is deployed for each file" after station node scripts/plan-covers.ts
   fi
   # Every CI job may take 5 minutes at most (only scripts/ci-timeouts.py's LONGER 10), and says so (timeout-minutes).
-  if touches '^\.github/workflows/|^scripts/ci-timeouts\.py$'; then
+  if touches '^\.github/workflows/|^scripts/ci-(timeouts|needs)\.py$'; then
     step "CI jobs: 5 minutes at most" python3 scripts/ci-timeouts.py
+    step "CI jobs: every needs.<job> read is a job named in needs" sh -c 'python3 scripts/ci-needs.py --self-test && python3 scripts/ci-needs.py'
   fi
   # A CI step's limit to the second (its own timeout-minutes is whole minutes).
   if touches '^scripts/with-timeout'; then
@@ -576,6 +577,12 @@ if part ts; then
   if touches '^client/core-ts/src/topic-policy\.ts$|^client/core-ts/src/auth-gen\.ts$|^client/core-ts/src/protocol\.ts$|^pion/client-core/scripts/gen-topic-policy-parity\.mjs$|^pion/client-core/packages/protocol/src/topic_policy'; then
     prep core deps client/core-ts
     step "pion client core topic policy parity data from client/core-ts" after core node pion/client-core/scripts/gen-topic-policy-parity.mjs --check
+  fi
+  # And the app's own table (pion/app/packages/sfbase's topic_policy_gen.pion: what the UI keeps and shows kept) is held to
+  # the same answers by its parity test (pion/app/scripts/gen-topic-policy-parity.mjs, run by pionc test there).
+  if touches '^client/core-ts/src/topic-policy\.ts$|^client/core-ts/src/protocol\.ts$|^pion/app/scripts/gen-topic-policy-parity\.mjs$|^pion/app/packages/sfbase/src/topic_policy_(gen|parity_test)\.pion$'; then
+    prep core deps client/core-ts
+    step "the app's topic policy parity data from client/core-ts" after core node pion/app/scripts/gen-topic-policy-parity.mjs --check
   fi
   if touches '^scripts/gen-pion-i18n\.mjs$|^test/gen-pion-i18n\.test\.ts$'; then
     step "pion catalogs' generator's own test" node --test test/gen-pion-i18n.test.ts

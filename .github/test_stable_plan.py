@@ -267,3 +267,62 @@ elif a[:2] == ['run', 'download']:
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class StablePinTest(unittest.TestCase):
+    """stable.yml's mbui-web pin step, run as it is over a release's files."""
+    A = ('0123456789abcdef' * 3)[:40]
+    B = ('fedcba9876543210' * 3)[:40]
+
+    @classmethod
+    def setUpClass(cls):
+        text = Path(__file__).with_name('workflows').joinpath('stable.yml').read_text()
+        job = text[text.index('\n  mbui-web:\n'):]
+        at = job.index('      - id: pin\n')
+        body = job[job.index('        run: |\n', at) + len('        run: |\n'):]
+        lines = []
+        for line in body.split('\n'):
+            if line.strip() and not line.startswith('          '):
+                break
+            lines.append(line[10:])
+        cls.script = '\n'.join(lines)
+
+    def run_pin(self, files):
+        with tempfile.TemporaryDirectory() as d:
+            for name, content in files.items():
+                Path(d, name).parent.mkdir(parents=True, exist_ok=True)
+                Path(d, name).write_bytes(content.encode())
+            out = Path(d, 'out')
+            out.write_text('')
+            r = subprocess.run(['bash', '-e', '-c', self.script], cwd=d, env={**os.environ, 'GITHUB_OUTPUT': str(out)}, capture_output=True, text=True)
+            said = dict(l.split('=', 1) for l in out.read_text().split('\n') if '=' in l)
+            return r.returncode, said
+
+    def manifest(self, *lines):
+        return {'pion/tools/mbt2pion-monoid/manifest.toml': ''.join(l + '\n' for l in lines)}
+
+    def test_toolchain_and_its_seed(self):
+        self.assertEqual(self.run_pin({'pion/app/TOOLCHAIN': self.A + '\n', 'pion/app/TOOLCHAIN_SEED': self.A + '\n'}), (0, {'pion_sha': self.A, 'use_seed': 'true'}))
+        self.assertEqual(self.run_pin({'pion/app/TOOLCHAIN': self.A, 'pion/app/TOOLCHAIN_SEED': self.B}), (0, {'pion_sha': self.A, 'use_seed': 'false'}))
+
+    def test_toolchain_without_a_good_seed_fails(self):
+        for seed in (None, '', '\n', self.A + '\n\n', self.A.upper(), self.A + '\x00'):
+            files = {'pion/app/TOOLCHAIN': self.A + '\n'}
+            if seed is not None:
+                files['pion/app/TOOLCHAIN_SEED'] = seed
+            rc, said = self.run_pin(files)
+            self.assertNotEqual(rc, 0, repr(seed))
+            self.assertEqual(said, {}, repr(seed))
+
+    def test_old_manifest_with_no_seed_builds_without_one(self):
+        self.assertEqual(self.run_pin(self.manifest(f'mbt2pion_commit = "{self.A}"')), (0, {'pion_sha': self.A, 'use_seed': 'false'}))
+
+    def test_old_manifest_with_a_bad_seed_fails(self):
+        for bad in ('"xyz"', '""', f'"{self.A[:39]}"', f'"{self.A.upper()}"'):
+            rc, said = self.run_pin(self.manifest(f'mbt2pion_commit = "{self.A}"', f'mbt2pion_seed_commit = {bad}'))
+            self.assertNotEqual(rc, 0, bad)
+            self.assertEqual(said, {}, bad)
+
+    def test_old_manifest_with_a_seed(self):
+        self.assertEqual(self.run_pin(self.manifest(f'mbt2pion_commit = "{self.A}"', f'mbt2pion_seed_commit = "{self.A}"')), (0, {'pion_sha': self.A, 'use_seed': 'true'}))
+        self.assertEqual(self.run_pin(self.manifest(f'mbt2pion_commit = "{self.A}"', f'mbt2pion_seed_commit = "{self.B}"')), (0, {'pion_sha': self.A, 'use_seed': 'false'}))

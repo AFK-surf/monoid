@@ -931,15 +931,21 @@ jobs:
             seed_sha=$(pin pion/app/TOOLCHAIN_SEED) || { echo "::error::pion/app/TOOLCHAIN_SEED is not one line of a 40-hex lowercase commit"; exit 1; }
             hex40 "$seed_sha" || { echo "::error::pion/app/TOOLCHAIN_SEED is not one 40-hex commit"; exit 1; }
           else
-            # (a release before pion/app/TOOLCHAIN: its pins in pion/tools/mbt2pion-monoid/manifest.toml, whose seed
-            # commit alone may be missing, from before it was said: built without the seed, as it was)
-            sha="$(sed -n 's/^mbt2pion_commit *= *"\([0-9a-f]\{40\}\)".*/\1/p' pion/tools/mbt2pion-monoid/manifest.toml | head -n 1)"
-            seed_sha="$(sed -n 's/^mbt2pion_seed_commit *= *"\([0-9a-f]\{40\}\)".*/\1/p' pion/tools/mbt2pion-monoid/manifest.toml | head -n 1)"
-            seed_sha=${seed_sha:-$sha}
+            # (a release before pion/app/TOOLCHAIN: its pins in pion/tools/mbt2pion-monoid/manifest.toml. A manifest from
+            # before the seed was said has no mbt2pion_seed_commit: built without the seed, never with the compiler's
+            # commit standing in for one; a seed line said but not one 40-hex commit is an error)
+            m=pion/tools/mbt2pion-monoid/manifest.toml
+            sha="$(sed -n 's/^mbt2pion_commit *= *"\([0-9a-f]\{40\}\)" *$/\1/p' "$m" | head -n 1)"
+            seed_sha=
+            if grep -q '^mbt2pion_seed_commit *=' "$m"; then
+              seed_sha="$(sed -n 's/^mbt2pion_seed_commit *= *"\([0-9a-f]\{40\}\)" *$/\1/p' "$m" | head -n 1)"
+              hex40 "$seed_sha" || { echo "::error::$m's mbt2pion_seed_commit is not one 40-hex commit"; exit 1; }
+            fi
           fi
-          hex40 "$sha" && hex40 "$seed_sha" || { echo "::error::the pure-Pion UI's pin is not one 40-hex commit"; exit 1; }
+          hex40 "$sha" || { echo "::error::the pure-Pion UI's pin is not one 40-hex commit"; exit 1; }
           echo "pion_sha=$sha" >> "$GITHUB_OUTPUT"
-          if [ "$sha" = "$seed_sha" ]; then echo "use_seed=true" >> "$GITHUB_OUTPUT"; else echo "use_seed=false" >> "$GITHUB_OUTPUT"; fi
+          # (the seed stands in for the stage-2 build only where one is said and is the very commit pinned)
+          if [ -n "$seed_sha" ] && [ "$sha" = "$seed_sha" ]; then echo "use_seed=true" >> "$GITHUB_OUTPUT"; else echo "use_seed=false" >> "$GITHUB_OUTPUT"; fi
       - if: env.STILLFAIL_UI == 'pion'
         uses: actions/cache/restore@v4
         with:
