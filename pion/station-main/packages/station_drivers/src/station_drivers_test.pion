@@ -72,6 +72,7 @@ fn make_profile(
     withheld: [],
     max_concurrent_sessions: max_sessions,
     direct_quota: false,
+    claude_artifacts: true,
     priority: None,
     managed: false,
   }
@@ -3763,4 +3764,70 @@ test "isolated_session_instructions matches the Node station byte for byte" {
   // (the same literals as `station/test/cmft-host-isolation.test.ts`)
   expect(isolated_session_instructions("/ws/1", "/repos", "gt1", "linux") == "You run on this machine for a session its owner drives through this station's MCP tools. The instructions after this section are your only contract for how you answer, whom you address and which tools you use.\n\nThis machine:\n- Station: gt1. OS: linux.\n- Session workspace: /ws/1: scratch files, clones and worktrees.\n- Shared repository cache: /repos: canonical clones; never edit them directly. To edit or build, create a CoW worktree with `stillfail -C /repos/<repo> worktree add --detach <workspace>/<name> origin/main`.\n- A repository's AGENTS.md (or CLAUDE.md) files are its rules: read them before you change code there.\n- This workspace's project and machine skills can be read here (skill_read, or search with kinds=[\"skill\"]). They are read-only for you: never write this workspace's memory or skills.\n- End every turn with chat_state: kind all_done with done (what you finished), or waiting with for and seconds when work you started will bring you back. It only records how the turn ended and reaches nobody.", "named station")
   expect(isolated_session_instructions("/ws/1", "/repos", "", "macos") == "You run on this machine for a session its owner drives through this station's MCP tools. The instructions after this section are your only contract for how you answer, whom you address and which tools you use.\n\nThis machine:\n- Station: (unnamed). OS: macos.\n- Session workspace: /ws/1: scratch files, clones and worktrees.\n- Shared repository cache: /repos: canonical clones; never edit them directly. To edit or build, create a CoW worktree with `stillfail -C /repos/<repo> worktree add --detach <workspace>/<name> origin/main`.\n- A repository's AGENTS.md (or CLAUDE.md) files are its rules: read them before you change code there.\n- This workspace's project and machine skills can be read here (skill_read, or search with kinds=[\"skill\"]). They are read-only for you: never write this workspace's memory or skills.\n- End every turn with chat_state: kind all_done with done (what you finished), or waiting with for and seconds when work you started will bring you back. It only records how the turn ended and reaches nobody.", "unnamed station")
+}
+
+test "claude profile claude_artifacts: false disables Artifacts in settings and env for -p and TUI, leaving terminal sessions untouched" {
+  let p_on = make_profile(
+    "cc-on",
+    Some(RuntimeKind::Claude),
+    "/tmp/cc-on",
+    true,
+    false,
+    None,
+    AccessKind::Subscription,
+    "",
+    None,
+    None,
+    [],
+    None,
+  )
+  let opts_on = make_opts(
+    "s-on",
+    p_on,
+    "/tmp/ws",
+    "http://127.0.0.1:4321/mcp",
+    "tok-1",
+    None,
+    None,
+    None,
+    None,
+    false,
+    "Follow workspace rules.",
+    false,
+    [],
+    None,
+    None,
+    None,
+  )
+  let spec_on = match build_claude_launch(opts_on) {
+    Ok(s) => s
+    Err(e) => panic("default claude spec failed: " + e)
+  }
+  expect(!spec_on.settings_json.unwrap_or("").contains("\"enableArtifact\""), "default ON omits enableArtifact")
+  expect(env_get(spec_on.env, "CLAUDE_CODE_DISABLE_ARTIFACT") is None, "default ON omits CLAUDE_CODE_DISABLE_ARTIFACT")
+
+  let p_off = Profile::{ ..p_on, claude_artifacts: false }
+  let opts_off = OpenOptions::{ ..opts_on, key: "s-off", profile: p_off }
+  let spec_off = match build_claude_launch(opts_off) {
+    Ok(s) => s
+    Err(e) => panic("off claude spec failed: " + e)
+  }
+  expect(spec_off.settings_json.unwrap_or("").contains("\"enableArtifact\":false"), "-p off sets enableArtifact:false")
+  expect(env_get(spec_off.env, "CLAUDE_CODE_DISABLE_ARTIFACT") == Some("1"), "-p off sets CLAUDE_CODE_DISABLE_ARTIFACT=1")
+
+  let opts_tui = OpenOptions::{ ..opts_off, tui: true }
+  let spec_tui = match build_claude_launch(opts_tui) {
+    Ok(s) => s
+    Err(e) => panic("tui off claude spec failed: " + e)
+  }
+  expect(spec_tui.settings_json.unwrap_or("").contains("\"enableArtifact\":false"), "TUI off sets enableArtifact:false")
+  expect(env_get(spec_tui.env, "CLAUDE_CODE_DISABLE_ARTIFACT") == Some("1"), "TUI off sets CLAUDE_CODE_DISABLE_ARTIFACT=1")
+
+  let opts_term = OpenOptions::{ ..opts_off, instructions: "" }
+  let spec_term = match build_claude_launch(opts_term) {
+    Ok(s) => s
+    Err(e) => panic("terminal claude spec failed: " + e)
+  }
+  expect(!spec_term.settings_json.unwrap_or("").contains("\"enableArtifact\""), "terminal session leaves enableArtifact unset")
+  expect(env_get(spec_term.env, "CLAUDE_CODE_DISABLE_ARTIFACT") is None, "terminal session leaves CLAUDE_CODE_DISABLE_ARTIFACT unset")
 }

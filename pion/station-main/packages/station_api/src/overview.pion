@@ -283,6 +283,7 @@ pub struct ProfileOverviewInput {
   pub serves : Bool
   pub withheld : Array[String]
   pub login_command : String
+  pub claude_artifacts : Bool
 }
 
 /// Redact a `LoginJob` JSON object for non-manager / read-only viewers:
@@ -378,6 +379,9 @@ pub fn sanitize_profiles_for_viewer(profiles : Array[ProfileOverviewInput], mana
       ("loginCommand", base_codec::json_str(p.login_command)),
       ("hasKey", base_codec::json_bool(has_key)),
     ]
+    if p.runtimes.contains("claude") {
+      fields.push(("claudeArtifacts", base_codec::json_bool(p.claude_artifacts)))
+    }
     if p.disabled_models.length() > 0 {
       fields.push(("disabledModels", station_common::json_str_arr(p.disabled_models)))
     }

@@ -216,6 +216,7 @@ test "a session's warm process is kept for the settings it was started for" {
   other.set("model", base_codec::json_str("deepseek-v4-pro"))
   debug_assert(warm_signature(station_drivers::RuntimeKind::Dsh, row) != warm_signature(station_drivers::RuntimeKind::Dsh, other), "dsh: another model")
   debug_assert(warm_signature(station_drivers::RuntimeKind::Claude, row) != warm_signature(station_drivers::RuntimeKind::Claude, other), "claude: another model")
+  debug_assert(warm_signature(station_drivers::RuntimeKind::Claude, row, claude_artifacts=true) != warm_signature(station_drivers::RuntimeKind::Claude, row, claude_artifacts=false), "claude: claudeArtifacts flip")
   // (Antigravity CLI's model is set in its running process)
   debug_assert(warm_signature(station_drivers::RuntimeKind::Agy, row) == warm_signature(station_drivers::RuntimeKind::Agy, other), "agy: the same process")
 }

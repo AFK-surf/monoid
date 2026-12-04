@@ -714,6 +714,7 @@ pub fn parse_profiles_from_config(
       withheld: withheld,
       max_concurrent_sessions: max_conc,
       direct_quota: station_common::json_bool_field(p, "directQuota").unwrap_or(false),
+      claude_artifacts: station_common::json_bool_field(p, "claudeArtifacts").unwrap_or(true),
       managed: station_common::json_bool_field(p, "managed").unwrap_or(false),
     })
   }

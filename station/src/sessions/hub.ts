@@ -2350,6 +2350,15 @@ export class Hub {
       return JSON.stringify([p.runtimes, p.enabled !== false, p.withheld ?? [], share?.borrowed, share?.workspaces]);
     };
     const previous = new Map(before.map((p) => [p.id, p]));
+    for (const p of after) {
+      const prev = previous.get(p.id);
+      if (prev && (prev.claudeArtifacts !== false) !== (p.claudeArtifacts !== false)) {
+        for (const row of this.store.listSessions()) {
+          if (row.profile !== p.id || row.runtime !== "claude" || this.handedOver(row.key)) continue;
+          void this.actors.get(row.key)?.changed(true).catch(() => {});
+        }
+      }
+    }
     const changed = after.filter((p) => !previous.has(p.id) || scope(previous.get(p.id)!) !== scope(p));
     if (changed.length === 0) return;
     const home = this.workspaces()[0] ?? null;

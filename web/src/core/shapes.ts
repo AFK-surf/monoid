@@ -921,6 +921,11 @@ export interface Profile {
 	 * station older than the setting.
 	 */
 	backgroundOnMessage?: boolean;
+	/**
+	 * Whether Claude Code sessions on this profile may publish claude.ai Artifacts (on by default); absent on
+	 * non-Claude profiles or from a station older than the setting.
+	 */
+	claudeArtifacts?: boolean;
 	/** Optional active-session concurrency cap for this profile; None when unlimited or from an older station. */
 	maxConcurrentSessions?: number;
 	/** True while the default new-account protection cap is active; absent otherwise. */

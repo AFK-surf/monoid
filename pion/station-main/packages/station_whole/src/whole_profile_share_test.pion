@@ -204,3 +204,80 @@ test "F8: dual-workspace among update preserves other workspace allow/deny decis
     Err(e) => panic("unexpected error on explicit-before among with unknown roster: " + e)
   }
 }
+
+test "PUT /profiles/:id toggles claudeArtifacts, fires recycle hook only on flip, and portable_profile_json preserves it" {
+  let (whole_store, agents, api, _, mem_fs, hooks, port) = make_mem_whole_api_fixture_full()
+  let initial = base_codec::json_obj([
+    ("profiles", base_codec::json_arr([
+      base_codec::json_obj([
+        ("id", base_codec::json_str("cc-team")),
+        ("name", base_codec::json_str("Claude Team")),
+        ("runtime", base_codec::json_str("claude")),
+        ("access", base_codec::json_obj([("kind", base_codec::json_str("subscription"))])),
+      ]),
+    ])),
+  ])
+  let _ = mem_fs.put_text("/tmp/claude-art-put/config.json", base_codec::json_stringify(initial), 384)
+  let cfg = match station_ops::ConfigFile::open(mem_fs.ops(), "/tmp/claude-art-put", sep="/") {
+    Ok(c) => c
+    Err(_) => panic("open config failed")
+  }
+  let _ = api
+  let owner = make_test_viewer("owner@example.com", "u-owner", "ws-main", true, "owner")
+  let flipped : Array[String] = []
+  hooks.on_profile_claude_artifacts_changed = Some(fn(pid : String) -> Unit { flipped.push(pid) })
+
+  // Non-boolean rejected 400.
+  let bad_req = make_test_api_req_as("PUT", "/profiles/cc-team", owner)
+  match dispatch_accounts_op("accounts.profiles.put", bad_req, ["cc-team"], base_codec::json_obj([("claudeArtifacts", base_codec::json_str("no"))]), whole_store, agents, Some(cfg), None, hooks, port, 1700000000000L, "ws-main") {
+    Some(Err(e)) => if e.status != 400 { panic("expected 400, got " + e.status.to_string()) }
+    _ => panic("expected 400 for non-boolean claudeArtifacts")
+  }
+
+  // Flip true -> false fires hook once and portable_profile_json keeps claudeArtifacts:false.
+  match dispatch_accounts_op("accounts.profiles.put", bad_req, ["cc-team"], base_codec::json_obj([("claudeArtifacts", base_codec::json_bool(false))]), whole_store, agents, Some(cfg), None, hooks, port, 1700000000000L, "ws-main") {
+    Some(Ok(_)) => ()
+    _ => panic("expected Ok disabling claudeArtifacts")
+  }
+  if flipped.length() != 1 || flipped[0] != "cc-team" {
+    panic("expected hook once on true->false")
+  }
+  let raw_after_off = cfg.raw()
+  let prof_off = match base_codec::json_get(raw_after_off, "profiles") {
+    Some(base_codec::Json::Arr(xs)) => xs[0]
+    _ => panic("missing profiles")
+  }
+  if station_common::json_bool_field(prof_off, "claudeArtifacts") != Some(false) {
+    panic("expected claudeArtifacts:false persisted in config.json")
+  }
+  let port_j = portable_profile_json(prof_off)
+  if station_common::json_bool_field(port_j, "claudeArtifacts") != Some(false) {
+    panic("expected portable_profile_json to preserve claudeArtifacts:false")
+  }
+
+  // Unrelated edit does not refire hook.
+  match dispatch_accounts_op("accounts.profiles.put", bad_req, ["cc-team"], base_codec::json_obj([("name", base_codec::json_str("Claude Team 2"))]), whole_store, agents, Some(cfg), None, hooks, port, 1700000000000L, "ws-main") {
+    Some(Ok(_)) => ()
+    _ => panic("expected Ok on rename")
+  }
+  if flipped.length() != 1 {
+    panic("expected no hook on unrelated rename")
+  }
+
+  // Flip false -> true fires hook again and omits default from config.json.
+  match dispatch_accounts_op("accounts.profiles.put", bad_req, ["cc-team"], base_codec::json_obj([("claudeArtifacts", base_codec::json_bool(true))]), whole_store, agents, Some(cfg), None, hooks, port, 1700000000000L, "ws-main") {
+    Some(Ok(_)) => ()
+    _ => panic("expected Ok enabling claudeArtifacts")
+  }
+  if flipped.length() != 2 || flipped[1] != "cc-team" {
+    panic("expected hook again on false->true")
+  }
+  let raw_after_on = cfg.raw()
+  let prof_on = match base_codec::json_get(raw_after_on, "profiles") {
+    Some(base_codec::Json::Arr(xs)) => xs[0]
+    _ => panic("missing profiles after on")
+  }
+  if base_codec::json_get(prof_on, "claudeArtifacts").is_some() {
+    panic("expected default true to omit claudeArtifacts in config.json")
+  }
+}

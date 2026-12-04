@@ -244,6 +244,10 @@ pub fn build_claude_launch(opts : OpenOptions) -> Result[DriverLaunchSpec, Strin
     Some(f) => settings_entries.push(("fastMode", base_codec::json_bool(f)))
     None => ()
   }
+  let disable_artifacts = ours && !opts.profile.claude_artifacts
+  if disable_artifacts {
+    settings_entries.push(("enableArtifact", base_codec::json_bool(false)))
+  }
   let settings_str = if settings_entries.length() > 0 {
     let s = base_codec::json_stringify(base_codec::json_obj(settings_entries))
     args.push("--settings")
@@ -290,6 +294,9 @@ pub fn build_claude_launch(opts : OpenOptions) -> Result[DriverLaunchSpec, Strin
   }
   env = env_set_default(env, "CLAUDE_CODE_CERT_STORE", "bundled")
   env = env_set_default(env, "CLAUDE_CODE_SILENT_TURN_REMINDER", "0")
+  if disable_artifacts {
+    env = env_set(env, "CLAUDE_CODE_DISABLE_ARTIFACT", "1")
+  }
 
   let opening_meta = match inst_file_opt {
     Some(f) => Some(base_codec::json_stringify(base_codec::json_obj([("instructionsFile", base_codec::json_str(f))])))

@@ -2293,6 +2293,7 @@ pub fn resolve_authorized_profile(
             withheld: withheld,
             max_concurrent_sessions: max_conc,
             direct_quota: direct_quota,
+            claude_artifacts: station_common::json_bool_field(p, "claudeArtifacts").unwrap_or(true),
             priority: priority,
           }
           // Verify `runtime_kind` is offered by `runtimes[]` (if present) or `station_drivers::profile_runtimes(prof)`.
