@@ -42,15 +42,15 @@ test "the rail's menu keeps its contents and place while it closes" {
       // (its words fade before its ground as it goes, kit's pop_out: drawn where they were for as long as they show)
       guard t.rect_of("自定义侧边条") is Some(during) else {
         if step == 0 {
-          { let __mbt_aa_24692 = "the menu's words disappeared as it began to close"; panic("abort: fail at rail_menu_wbtest.mbt:27: " + __mbt_aa_24692) }
+          { let __mbt_aa_24689 = "the menu's words disappeared as it began to close"; panic("abort: fail at rail_menu_wbtest.mbt:27: " + __mbt_aa_24689) }
         }
         continue
       }
-      { let __mbt_aa_24693 = (during.0 - before.0).abs() <= reach_x && (during.1 - before.1).abs() <= reach_y; let __mbt_aa_24694 : String = "the menu moved while closing: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = before; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.3))]) })} to \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = during; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.3))]) })}"; if !(__mbt_aa_24693) { panic("assertion failed at rail_menu_wbtest.mbt:31: " + __mbt_aa_24694) } }
-      { let __mbt_aa_24695 = t.query(.MenuItem, label="自定义侧边条") is Option::None; let __mbt_aa_24696 : String = "the closing menu cannot be chosen"; if !(__mbt_aa_24695) { panic("assertion failed at rail_menu_wbtest.mbt:35: " + __mbt_aa_24696) } }
+      { let __mbt_aa_24690 = (during.0 - before.0).abs() <= reach_x && (during.1 - before.1).abs() <= reach_y; let __mbt_aa_24691 : String = "the menu moved while closing: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = before; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.3))]) })} to \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = during; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.3))]) })}"; if !(__mbt_aa_24690) { panic("assertion failed at rail_menu_wbtest.mbt:31: " + __mbt_aa_24691) } }
+      { let __mbt_aa_24692 = t.query(.MenuItem, label="自定义侧边条") is Option::None; let __mbt_aa_24693 : String = "the closing menu cannot be chosen"; if !(__mbt_aa_24692) { panic("assertion failed at rail_menu_wbtest.mbt:35: " + __mbt_aa_24693) } }
     }
     t.run_for(motion::pop_out_ms)
-    { let __mbt_aa_24697 = t.rect_of("自定义侧边条") is Option::None; let __mbt_aa_24698 : String = "the menu is gone after its exit"; if !(__mbt_aa_24697) { panic("assertion failed at rail_menu_wbtest.mbt:38: " + __mbt_aa_24698) } }
+    { let __mbt_aa_24694 = t.rect_of("自定义侧边条") is Option::None; let __mbt_aa_24695 : String = "the menu is gone after its exit"; if !(__mbt_aa_24694) { panic("assertion failed at rail_menu_wbtest.mbt:38: " + __mbt_aa_24695) } }
   }
 }
 
@@ -72,10 +72,10 @@ test "right clicking a workspace opens the rail's menu beside it and inside the 
       t.right_click(x + w / 2.0, y + h / 2.0)
       t.run_for(motion::pop_ms)
       let (mx, my, mw, mh) = mbt_compat::opt_unwrap(t.query(view::Role::Menu)).rect
-      { let __mbt_aa_24699 = mx >= x + w && my <= y + h && my + mh >= y; let __mbt_aa_24700 : String = "\{name} \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = size; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1))]) })}: workspace \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = (x, y, w, h); mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.3))]) })}, menu \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = (mx, my, mw, mh); mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.3))]) })}"; if !(__mbt_aa_24699) { panic("assertion failed at rail_menu_wbtest.mbt:60: " + __mbt_aa_24700) } }
-      { let __mbt_aa_24701 = mx >= 0.0 && my >= 0.0 && mx + mw <= size.0 && my + mh <= size.1; let __mbt_aa_24702 : String = "\{name} \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = size; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1))]) })}: menu outside window \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = (mx, my, mw, mh); mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.3))]) })}"; if !(__mbt_aa_24701) { panic("assertion failed at rail_menu_wbtest.mbt:61: " + __mbt_aa_24702) } }
-      { let __mbt_aa_24703 = t.query(.MenuItem, label="自定义侧边条") is Some(_); let __mbt_aa_24704 : String = "the menu is reachable"; if !(__mbt_aa_24703) { panic("assertion failed at rail_menu_wbtest.mbt:62: " + __mbt_aa_24704) } }
-      { let __mbt_aa_24705 = mbt_compat::arr_filter(t.audit(), fn(f) { !held.contains(f) }); let __mbt_aa_24706 : String = "\{name} \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = size; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1))]) })}"; if !(__mbt_aa_24705 == []) { panic("assert_eq failed at rail_menu_wbtest.mbt:63" + ": " + __mbt_aa_24706) } }
+      { let __mbt_aa_24696 = mx >= x + w && my <= y + h && my + mh >= y; let __mbt_aa_24697 : String = "\{name} \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = size; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1))]) })}: workspace \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = (x, y, w, h); mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.3))]) })}, menu \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = (mx, my, mw, mh); mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.3))]) })}"; if !(__mbt_aa_24696) { panic("assertion failed at rail_menu_wbtest.mbt:60: " + __mbt_aa_24697) } }
+      { let __mbt_aa_24698 = mx >= 0.0 && my >= 0.0 && mx + mw <= size.0 && my + mh <= size.1; let __mbt_aa_24699 : String = "\{name} \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = size; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1))]) })}: menu outside window \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = (mx, my, mw, mh); mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.3))]) })}"; if !(__mbt_aa_24698) { panic("assertion failed at rail_menu_wbtest.mbt:61: " + __mbt_aa_24699) } }
+      { let __mbt_aa_24700 = t.query(.MenuItem, label="自定义侧边条") is Some(_); let __mbt_aa_24701 : String = "the menu is reachable"; if !(__mbt_aa_24700) { panic("assertion failed at rail_menu_wbtest.mbt:62: " + __mbt_aa_24701) } }
+      { let __mbt_aa_24702 = mbt_compat::arr_filter(t.audit(), fn(f) { !held.contains(f) }); let __mbt_aa_24703 : String = "\{name} \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = size; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1))]) })}"; if !(__mbt_aa_24702 == []) { panic("assert_eq failed at rail_menu_wbtest.mbt:63" + ": " + __mbt_aa_24703) } }
     }
   }
 }
@@ -93,9 +93,9 @@ test "a workspace's menu in a short window scrolls to its last action" {
     t.run_for(ui::move_most_ms)
   }
   let (ix, iy, iw, ih) = mbt_compat::opt_unwrap(t.query(.MenuItem, label="自定义侧边条")).rect
-  { let __mbt_aa_24707 = iy >= my && iy + ih <= my + mh; let __mbt_aa_24708 : String = "last action \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = (ix, iy, iw, ih); mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.3))]) })}, menu \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = (mx, my, mw, mh); mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.3))]) })}"; if !(__mbt_aa_24707) { panic("assertion failed at rail_menu_wbtest.mbt:81: " + __mbt_aa_24708) } }
+  { let __mbt_aa_24704 = iy >= my && iy + ih <= my + mh; let __mbt_aa_24705 : String = "last action \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = (ix, iy, iw, ih); mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.3))]) })}, menu \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = (mx, my, mw, mh); mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.3))]) })}"; if !(__mbt_aa_24704) { panic("assertion failed at rail_menu_wbtest.mbt:81: " + __mbt_aa_24705) } }
   t.tap(ix + iw / 2.0, iy + ih / 2.0)
-  { let __mbt_aa_24709 = sfdesk::wide.editing.get(); let __mbt_aa_24710 : String = "the last action can be chosen"; if !(__mbt_aa_24709) { panic("assertion failed at rail_menu_wbtest.mbt:83: " + __mbt_aa_24710) } }
+  { let __mbt_aa_24706 = sfdesk::wide.editing.get(); let __mbt_aa_24707 : String = "the last action can be chosen"; if !(__mbt_aa_24706) { panic("assertion failed at rail_menu_wbtest.mbt:83: " + __mbt_aa_24707) } }
 }
 
 ///|
@@ -111,9 +111,9 @@ test "the rail's menu can reopen beside another workspace while its previous exi
   t.right_click(wx + ww / 2.0, wy + wh / 2.0)
   t.run_for(motion::pop_ms)
   let (mx, my, _, mh) = mbt_compat::opt_unwrap(t.query(view::Role::Menu)).rect
-  { let __mbt_aa_24711 = mx >= wx + ww && my <= wy + wh && my + mh >= wy; let __mbt_aa_24712 : String = "workspace \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = (wx, wy, ww, wh); mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.3))]) })}, menu \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = (mx, my, mh); mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.2))]) })}"; if !(__mbt_aa_24711) { panic("assertion failed at rail_menu_wbtest.mbt:99: " + __mbt_aa_24712) } }
-  { let __mbt_aa_24713 = t.query(.MenuItem, label="从侧边条移除文件") is Option::None; if !(__mbt_aa_24713) { panic("assertion failed at rail_menu_wbtest.mbt:100: expected true") } }
-  { let __mbt_aa_24714 = t.query(.MenuItem, label="自定义侧边条") is Some(_); if !(__mbt_aa_24714) { panic("assertion failed at rail_menu_wbtest.mbt:101: expected true") } }
+  { let __mbt_aa_24708 = mx >= wx + ww && my <= wy + wh && my + mh >= wy; let __mbt_aa_24709 : String = "workspace \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = (wx, wy, ww, wh); mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.3))]) })}, menu \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = (mx, my, mh); mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.2))]) })}"; if !(__mbt_aa_24708) { panic("assertion failed at rail_menu_wbtest.mbt:99: " + __mbt_aa_24709) } }
+  { let __mbt_aa_24710 = t.query(.MenuItem, label="从侧边条移除文件") is Option::None; if !(__mbt_aa_24710) { panic("assertion failed at rail_menu_wbtest.mbt:100: expected true") } }
+  { let __mbt_aa_24711 = t.query(.MenuItem, label="自定义侧边条") is Some(_); if !(__mbt_aa_24711) { panic("assertion failed at rail_menu_wbtest.mbt:101: expected true") } }
 }
 
 ///|
@@ -132,10 +132,10 @@ test "choosing a rail action keeps the menu's old contents in place during its e
   match t.rect_of("从侧边条移除文件") {
     Some(during) => {
 
-      { let __mbt_aa_24716 = (during.0 - before.0).abs() <= reach_x && (during.1 - before.1).abs() <= reach_y; let __mbt_aa_24717 : String = "the chosen row moved while closing: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = before; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.3))]) })} to \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = during; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.3))]) })}"; if !(__mbt_aa_24716) { panic("assertion failed at rail_menu_wbtest.mbt:118: " + __mbt_aa_24717) } }
-      { let __mbt_aa_24718 = named(calls, "prefs.set").length(); let __mbt_aa_24719 = 1; if !(__mbt_aa_24718 == __mbt_aa_24719) { panic("assert_eq failed at rail_menu_wbtest.mbt:122") } }
+      { let __mbt_aa_24713 = (during.0 - before.0).abs() <= reach_x && (during.1 - before.1).abs() <= reach_y; let __mbt_aa_24714 : String = "the chosen row moved while closing: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = before; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.3))]) })} to \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = during; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.3))]) })}"; if !(__mbt_aa_24713) { panic("assertion failed at rail_menu_wbtest.mbt:118: " + __mbt_aa_24714) } }
+      { let __mbt_aa_24715 = named(calls, "prefs.set").length(); let __mbt_aa_24716 = 1; if !(__mbt_aa_24715 == __mbt_aa_24716) { panic("assert_eq failed at rail_menu_wbtest.mbt:122") } }
     }
-    _ => { { let __mbt_aa_24715 = "the chosen row disappeared while its menu closed"; panic("abort: fail at rail_menu_wbtest.mbt:117: " + __mbt_aa_24715) } }
+    _ => { { let __mbt_aa_24712 = "the chosen row disappeared while its menu closed"; panic("abort: fail at rail_menu_wbtest.mbt:117: " + __mbt_aa_24712) } }
   }
 }
 
@@ -148,10 +148,10 @@ test "customizing the rail replaces its menu immediately, leaving the new panel 
   t.right_click(x + w / 2.0, y + h / 2.0)
   t.run_for(motion::pop_ms)
   t.tap_text("自定义侧边条")
-  { let __mbt_aa_24720 = t.rect_of("从侧边条移除文件") is Option::None; let __mbt_aa_24721 : String = "the old menu is not over the new panel"; if !(__mbt_aa_24720) { panic("assertion failed at rail_menu_wbtest.mbt:134: " + __mbt_aa_24721) } }
+  { let __mbt_aa_24717 = t.rect_of("从侧边条移除文件") is Option::None; let __mbt_aa_24718 : String = "the old menu is not over the new panel"; if !(__mbt_aa_24717) { panic("assertion failed at rail_menu_wbtest.mbt:134: " + __mbt_aa_24718) } }
   t.frame()
   t.tap_text("我参与的")
-  { let __mbt_aa_24722 = named(calls, "prefs.set").length() > 0; let __mbt_aa_24723 : String = "the panel takes the press"; if !(__mbt_aa_24722) { panic("assertion failed at rail_menu_wbtest.mbt:137: " + __mbt_aa_24723) } }
+  { let __mbt_aa_24719 = named(calls, "prefs.set").length() > 0; let __mbt_aa_24720 : String = "the panel takes the press"; if !(__mbt_aa_24719) { panic("assertion failed at rail_menu_wbtest.mbt:137: " + __mbt_aa_24720) } }
 }
 
 ///|
@@ -196,10 +196,10 @@ test "a workspace dragged by the mouse lands in the slot it is let go at (past t
     t.run_for(ui::move_most_ms)
   }
   drag("个人", center("星火工作室"))
-  { let __mbt_aa_24724 = center("个人").1 < center("星火工作室").1; if !(__mbt_aa_24724) { panic("assertion failed at rail_menu_wbtest.mbt:182: expected true") } }
+  { let __mbt_aa_24721 = center("个人").1 < center("星火工作室").1; if !(__mbt_aa_24721) { panic("assertion failed at rail_menu_wbtest.mbt:182: expected true") } }
   drag("个人", center(plus))
-  { let __mbt_aa_24725 = center("个人").1 < center("星火工作室").1; let __mbt_aa_24726 : String = "dropping on add keeps both memberships in place"; if !(__mbt_aa_24725) { panic("assertion failed at rail_menu_wbtest.mbt:184: " + __mbt_aa_24726) } }
-  { let __mbt_aa_24727 = mbt_compat::arr_iter(named(calls, "prefs.set")).any(fn(c) { settings::field(Some(c.params), "workspace") is Some(_) }); if __mbt_aa_24727 { panic("assertion failed at rail_menu_wbtest.mbt:185: expected false") } }
+  { let __mbt_aa_24722 = center("个人").1 < center("星火工作室").1; let __mbt_aa_24723 : String = "dropping on add keeps both memberships in place"; if !(__mbt_aa_24722) { panic("assertion failed at rail_menu_wbtest.mbt:184: " + __mbt_aa_24723) } }
+  { let __mbt_aa_24724 = mbt_compat::arr_iter(named(calls, "prefs.set")).any(fn(c) { settings::field(Some(c.params), "workspace") is Some(_) }); if __mbt_aa_24724 { panic("assertion failed at rail_menu_wbtest.mbt:185: expected false") } }
 }
 
 ///|
@@ -225,8 +225,8 @@ test "a finger swiping a rail workspace at once does not reorder it, and a mouse
   t.frame()
   t.touch_at(2, tdx, tdy, t.time())
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_24728 = center("个人").1 > center("星火工作室").1; let __mbt_aa_24729 : String = "touch drag must not reorder workspaces"; if !(__mbt_aa_24728) { panic("assertion failed at rail_menu_wbtest.mbt:211: " + __mbt_aa_24729) } }
-  { let __mbt_aa_24730 = mbt_compat::arr_iter(named(calls, "prefs.set")).any(fn(c) { settings::field(Some(c.params), "workspaceOrder") is Some(_) }); if __mbt_aa_24730 { panic("assertion failed at rail_menu_wbtest.mbt:212: expected false") } }
+  { let __mbt_aa_24725 = center("个人").1 > center("星火工作室").1; let __mbt_aa_24726 : String = "touch drag must not reorder workspaces"; if !(__mbt_aa_24725) { panic("assertion failed at rail_menu_wbtest.mbt:211: " + __mbt_aa_24726) } }
+  { let __mbt_aa_24727 = mbt_compat::arr_iter(named(calls, "prefs.set")).any(fn(c) { settings::field(Some(c.params), "workspaceOrder") is Some(_) }); if __mbt_aa_24727 { panic("assertion failed at rail_menu_wbtest.mbt:212: expected false") } }
 
   // With a mouse, dragging past slop and passing back over the exact start point keeps it lifted.
   t.host_says_finger(Some(false))
@@ -240,13 +240,13 @@ test "a finger swiping a rail workspace at once does not reorder it, and a mouse
     t.touch_at(1, sx, sy + d, t.time())
     t.frame()
   }
-  { let __mbt_aa_24731 = sfdesk::rail_lifted.get() != ""; let __mbt_aa_24732 = true; let __mbt_aa_24733 : String = "dragged workspace stays lifted over its start point"; if !(__mbt_aa_24731 == __mbt_aa_24732) { panic("assert_eq failed at rail_menu_wbtest.mbt:226" + ": " + __mbt_aa_24733) } }
-  { let __mbt_aa_24734 = (center("个人").1 - sy).abs() < 0.01; let __mbt_aa_24735 : String = "drawn where the pointer is, its start point"; if !(__mbt_aa_24734) { panic("assertion failed at rail_menu_wbtest.mbt:227: " + __mbt_aa_24735) } }
+  { let __mbt_aa_24728 = sfdesk::rail_lifted.get() != ""; let __mbt_aa_24729 = true; let __mbt_aa_24730 : String = "dragged workspace stays lifted over its start point"; if !(__mbt_aa_24728 == __mbt_aa_24729) { panic("assert_eq failed at rail_menu_wbtest.mbt:226" + ": " + __mbt_aa_24730) } }
+  { let __mbt_aa_24731 = (center("个人").1 - sy).abs() < 0.01; let __mbt_aa_24732 : String = "drawn where the pointer is, its start point"; if !(__mbt_aa_24731) { panic("assertion failed at rail_menu_wbtest.mbt:227: " + __mbt_aa_24732) } }
   for d in [-10.0, -20.0, -30.0, dy - sy] {
     t.touch_at(1, sx, sy + d, t.time())
     t.frame()
   }
   t.touch_at(2, dx, dy, t.time())
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_24736 = center("个人").1 < center("星火工作室").1; let __mbt_aa_24737 : String = "completing mouse drag after returning to start reorders workspaces"; if !(__mbt_aa_24736) { panic("assertion failed at rail_menu_wbtest.mbt:234: " + __mbt_aa_24737) } }
+  { let __mbt_aa_24733 = center("个人").1 < center("星火工作室").1; let __mbt_aa_24734 : String = "completing mouse drag after returning to start reorders workspaces"; if !(__mbt_aa_24733) { panic("assertion failed at rail_menu_wbtest.mbt:234: " + __mbt_aa_24734) } }
 }

@@ -34,9 +34,9 @@ test "a chat opened at a message older than its first page: the pages before bro
     Some((_, y)) => {
 
       // (its head's line, Claude and its time, under the bar: its words a line under that)
-      { let __mbt_aa_14408 = y > bar_foot_at(390.0) + 14.0 && y < 300.0; let __mbt_aa_14409 : String = "\{mbt_compat::double_to_string(y)}"; if !(__mbt_aa_14408) { panic("assertion failed at go_older_wbtest.mbt:20: " + __mbt_aa_14409) } }
-      { let __mbt_aa_14410 = t.find("做完了：列表、跳到最新的按钮、加载更早的消息都好了，截图也换了。") is Option::None; if !(__mbt_aa_14410) { panic("assertion failed at go_older_wbtest.mbt:21: expected true") } }
+      { let __mbt_aa_14405 = y > bar_foot_at(390.0) + 14.0 && y < 300.0; let __mbt_aa_14406 : String = "\{mbt_compat::double_to_string(y)}"; if !(__mbt_aa_14405) { panic("assertion failed at go_older_wbtest.mbt:20: " + __mbt_aa_14406) } }
+      { let __mbt_aa_14407 = t.find("做完了：列表、跳到最新的按钮、加载更早的消息都好了，截图也换了。") is Option::None; if !(__mbt_aa_14407) { panic("assertion failed at go_older_wbtest.mbt:21: expected true") } }
     }
-    _ => { { let __mbt_aa_14407 = "not gone to: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = mbt_compat::arr_map(t.words(), fn(w) { w.0 }); let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; panic("abort: fail at go_older_wbtest.mbt:18: " + __mbt_aa_14407) } }
+    _ => { { let __mbt_aa_14404 = "not gone to: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = mbt_compat::arr_map(t.words(), fn(w) { w.0 }); let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; panic("abort: fail at go_older_wbtest.mbt:18: " + __mbt_aa_14404) } }
   }
 }

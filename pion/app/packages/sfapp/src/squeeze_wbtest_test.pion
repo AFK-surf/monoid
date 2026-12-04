@@ -140,6 +140,6 @@ fn squeeze_wrong(at : String, faults : Array[String]) -> Option[String] {
 test "squeeze: every window it measures is among the corner test's" {
   let missing = mbt_compat::arr_filter(squeeze_windows, fn(w) { !mbt_compat::arr_iter(corner_windows).any(fn(c) { c.0 == w }) })
   if missing.length() > 0 {
-    { let __mbt_aa_27971 = "not in corner_windows (corners_wbtest.mbt), so never measured: \{missing.join(", ")}"; panic("abort: fail at squeeze_wbtest.mbt:152: " + __mbt_aa_27971) }
+    { let __mbt_aa_27968 = "not in corner_windows (corners_wbtest.mbt), so never measured: \{missing.join(", ")}"; panic("abort: fail at squeeze_wbtest.mbt:152: " + __mbt_aa_27968) }
   }
 }

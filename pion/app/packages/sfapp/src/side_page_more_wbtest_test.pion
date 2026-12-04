@@ -26,7 +26,7 @@ fn side_pm_open(asked : Array[String]) -> ui::Tester {
   let src = window_asks(asked)
   let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=840.0, h=900.0, platform=2, loc="src/sfapp/side_page_more_wbtest.mbt:14:11-14:100@stillfail")
   let log = t.drive("system {\"size_class\":{\"width\":\"expanded\",\"height\":\"regular\"}}\n")
-  { let __mbt_aa_27465 = log.contains("EXIT 0"); let __mbt_aa_27466 : String = log.join("\n"); if !(__mbt_aa_27465) { panic("assertion failed at side_page_more_wbtest.mbt:16: " + __mbt_aa_27466) } }
+  { let __mbt_aa_27462 = log.contains("EXIT 0"); let __mbt_aa_27463 : String = log.join("\n"); if !(__mbt_aa_27462) { panic("assertion failed at side_page_more_wbtest.mbt:16: " + __mbt_aa_27463) } }
   t.draw()
   t.run_for(window_opened_ms)
   t
@@ -75,9 +75,9 @@ test "touch tablet: the sidebar's chats flung into the rows of a page more: thos
       }
     }
   }
-  { let __mbt_aa_27467 = side_pm_pages(asked) > 1; let __mbt_aa_27468 : String = "no page more asked: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = asked; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_27467) { panic("assertion failed at side_page_more_wbtest.mbt:65: " + __mbt_aa_27468) } }
-  { let __mbt_aa_27469 = unseen; if !(__mbt_aa_27469 == []) { panic("assert_eq failed at side_page_more_wbtest.mbt:66") } }
-  { let __mbt_aa_27470 = many; if !(__mbt_aa_27470 == []) { panic("assert_eq failed at side_page_more_wbtest.mbt:67") } }
+  { let __mbt_aa_27464 = side_pm_pages(asked) > 1; let __mbt_aa_27465 : String = "no page more asked: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = asked; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_27464) { panic("assertion failed at side_page_more_wbtest.mbt:65: " + __mbt_aa_27465) } }
+  { let __mbt_aa_27466 = unseen; if !(__mbt_aa_27466 == []) { panic("assert_eq failed at side_page_more_wbtest.mbt:66") } }
+  { let __mbt_aa_27467 = many; if !(__mbt_aa_27467 == []) { panic("assert_eq failed at side_page_more_wbtest.mbt:67") } }
 }
 
 ///|
@@ -105,6 +105,6 @@ test "touch tablet: the sidebar's chats dragged slowly to their foot: the rows a
     }
     t.run_for(window_rest_ms)
   }
-  { let __mbt_aa_27471 = came; let __mbt_aa_27472 : String = "no page more asked: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = asked; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_27471) { panic("assertion failed at side_page_more_wbtest.mbt:95: " + __mbt_aa_27472) } }
-  { let __mbt_aa_27473 = unseen; if !(__mbt_aa_27473 == []) { panic("assert_eq failed at side_page_more_wbtest.mbt:96") } }
+  { let __mbt_aa_27468 = came; let __mbt_aa_27469 : String = "no page more asked: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = asked; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_27468) { panic("assertion failed at side_page_more_wbtest.mbt:95: " + __mbt_aa_27469) } }
+  { let __mbt_aa_27470 = unseen; if !(__mbt_aa_27470 == []) { panic("assert_eq failed at side_page_more_wbtest.mbt:96") } }
 }

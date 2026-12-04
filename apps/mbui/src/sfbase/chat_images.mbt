@@ -421,7 +421,7 @@ pub let first_page_waits : @signals.Signal[Bool] = @signals.signal(false)
 ///|
 /// Whether the Android first-page splash exit (`first_splash_node` hollow-eye zoom-through) is currently animating.
 /// Kept in `sfbase` so offscreen pre-shaping (`sidebar_node`'s `words_ahead`) defers until after the exit completes.
-// kept across runs: reset in sfapp's new_run()
+// reset in sfapp's reset()
 pub let first_splash_leaving : @signals.Signal[Bool] = @signals.signal(false)
 
 ///|

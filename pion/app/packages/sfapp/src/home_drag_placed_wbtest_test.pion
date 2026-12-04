@@ -25,10 +25,10 @@ test "Home's long list dragged by a finger for seconds: every frame on the way d
   let src = fixture_app("long")
   let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=390.0, h=844.0, platform=2, loc="src/sfapp/home_drag_placed_wbtest.mbt:19:11-19:100@stillfail")
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_14512 = t.find("整理发布清单") is Some(_); if !(__mbt_aa_14512) { panic("assertion failed at home_drag_placed_wbtest.mbt:21: expected true") } }
+  { let __mbt_aa_14509 = t.find("整理发布清单") is Some(_); if !(__mbt_aa_14509) { panic("assertion failed at home_drag_placed_wbtest.mbt:21: expected true") } }
   let log = t.drive(home_drag_script)
-  { let __mbt_aa_14513 = log.contains("EXIT 0"); let __mbt_aa_14514 : String = log.join("\n"); if !(__mbt_aa_14513) { panic("assertion failed at home_drag_placed_wbtest.mbt:23: " + __mbt_aa_14514) } }
+  { let __mbt_aa_14510 = log.contains("EXIT 0"); let __mbt_aa_14511 : String = log.join("\n"); if !(__mbt_aa_14510) { panic("assertion failed at home_drag_placed_wbtest.mbt:23: " + __mbt_aa_14511) } }
   // (the list scrolled by the drags: its first rows gone up out of sight)
-  { let __mbt_aa_14515 = t.find("整理发布清单") is Option::None; if !(__mbt_aa_14515) { panic("assertion failed at home_drag_placed_wbtest.mbt:25: expected true") } }
-  { let __mbt_aa_14516 = t.placed_faults(); if !(__mbt_aa_14516 == []) { panic("assert_eq failed at home_drag_placed_wbtest.mbt:26") } }
+  { let __mbt_aa_14512 = t.find("整理发布清单") is Option::None; if !(__mbt_aa_14512) { panic("assertion failed at home_drag_placed_wbtest.mbt:25: expected true") } }
+  { let __mbt_aa_14513 = t.placed_faults(); if !(__mbt_aa_14513 == []) { panic("assert_eq failed at home_drag_placed_wbtest.mbt:26") } }
 }

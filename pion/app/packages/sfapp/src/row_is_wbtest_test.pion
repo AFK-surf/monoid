@@ -18,11 +18,11 @@ test "a chat asked for here is its row's before and after its station makes it (
   let made = sfbase::chat_item(mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("id", mbt_compat::MbtJson::String("c20")), ("session", mbt_compat::MbtJson::String("s-c20")), ("clientKey", mbt_compat::MbtJson::String("new:chat-1")), ("station", mbt_compat::MbtJson::String("ws1/st1"))])))
   let other = sfbase::chat_item(mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("id", mbt_compat::MbtJson::String("c21")), ("session", mbt_compat::MbtJson::String("s-c21")), ("station", mbt_compat::MbtJson::String("ws1/st1"))])))
   let elsewhere = sfbase::chat_item(mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("id", mbt_compat::MbtJson::String("c20")), ("session", mbt_compat::MbtJson::String("s-c20")), ("clientKey", mbt_compat::MbtJson::String("new:chat-1")), ("station", mbt_compat::MbtJson::String("ws1/st2"))])))
-  { let __mbt_aa_25856 = sfbase::row_is(asked, r); if !(__mbt_aa_25856) { panic("assertion failed at row_is_wbtest.mbt:8: expected true") } }
-  { let __mbt_aa_25857 = sfbase::row_is(made, r); if !(__mbt_aa_25857) { panic("assertion failed at row_is_wbtest.mbt:9: expected true") } }
-  { let __mbt_aa_25858 = sfbase::row_is(other, r); if __mbt_aa_25858 { panic("assertion failed at row_is_wbtest.mbt:10: expected false") } }
-  { let __mbt_aa_25859 = sfbase::row_is(elsewhere, r); if __mbt_aa_25859 { panic("assertion failed at row_is_wbtest.mbt:11: expected false") } }
-  { let __mbt_aa_25860 = sfbase::row_is(made, sfbase::ChatRef::{ ..r, session: "s-c20" }); if !(__mbt_aa_25860) { panic("assertion failed at row_is_wbtest.mbt:12: expected true") } }
-  { let __mbt_aa_25861 = sfbase::row_is(made, sfbase::ChatRef::{ ..r, session: "c20" }); if !(__mbt_aa_25861) { panic("assertion failed at row_is_wbtest.mbt:13: expected true") } }
-  { let __mbt_aa_25862 = sfbase::row_is(other, sfbase::ChatRef::{ ..r, session: "" }); if __mbt_aa_25862 { panic("assertion failed at row_is_wbtest.mbt:14: expected false") } }
+  { let __mbt_aa_25853 = sfbase::row_is(asked, r); if !(__mbt_aa_25853) { panic("assertion failed at row_is_wbtest.mbt:8: expected true") } }
+  { let __mbt_aa_25854 = sfbase::row_is(made, r); if !(__mbt_aa_25854) { panic("assertion failed at row_is_wbtest.mbt:9: expected true") } }
+  { let __mbt_aa_25855 = sfbase::row_is(other, r); if __mbt_aa_25855 { panic("assertion failed at row_is_wbtest.mbt:10: expected false") } }
+  { let __mbt_aa_25856 = sfbase::row_is(elsewhere, r); if __mbt_aa_25856 { panic("assertion failed at row_is_wbtest.mbt:11: expected false") } }
+  { let __mbt_aa_25857 = sfbase::row_is(made, sfbase::ChatRef::{ ..r, session: "s-c20" }); if !(__mbt_aa_25857) { panic("assertion failed at row_is_wbtest.mbt:12: expected true") } }
+  { let __mbt_aa_25858 = sfbase::row_is(made, sfbase::ChatRef::{ ..r, session: "c20" }); if !(__mbt_aa_25858) { panic("assertion failed at row_is_wbtest.mbt:13: expected true") } }
+  { let __mbt_aa_25859 = sfbase::row_is(other, sfbase::ChatRef::{ ..r, session: "" }); if __mbt_aa_25859 { panic("assertion failed at row_is_wbtest.mbt:14: expected false") } }
 }

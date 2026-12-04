@@ -115,7 +115,8 @@ let chat_nodes_open_budget : mbt_compat::OrderedMap[String, (Int, Int, Int, Int,
   // (+1 made, +1 laid, +1 binding, 2026-11-22: the composer-top services, screen and sub-chats buttons segments of one
   // liquid glass capsule of their own (sfapp chat_bar_node's pill), each with its padding by its neighbours; before it
   // (1025, 26, 661, 81, 1014))
-  "phone cold", (1027, 26, 662, 81, 1015)), (// (2026-11-18: a chat's page made as nodes kept as it is left (ui's Nav kept_left, sfbase's page_entry_parked) and
+  // Budget-raise: Android warm-DB Starting->Stacked now renders first_splash_node's transient 3-node hollow-eye zoom-through handoff (+3 made, +1 let_go, +5 laid; before it (1027, 26, 662, 81, 1015))
+  "phone cold", (1030, 27, 667, 81, 1015)), (// (2026-11-18: a chat's page made as nodes kept as it is left (ui's Nav kept_left, sfbase's page_entry_parked) and
   // taken back as it is opened again, holding no chat meanwhile and waiting for none of it as it comes back; the same at
   // 60, 120, 24 and 7: before it (341, 19, 227, 28, 346) and wide again (897, 132, 853, 121, 1062))
   // (5 bindings more on a phone, 2026-11-19: what the chat's list's place watches as it is taken back, waiting for the
@@ -169,22 +170,22 @@ let chat_nodes_open_budget : mbt_compat::OrderedMap[String, (Int, Int, Int, Int,
   // where a bare box was pressed by hand; before it 724 and 914)
   "wide up", (716, 367, 906, 114, 0)), ("phone up frame", (137, 99, 123, 28, 0)), ("wide up frame", (159, 102, 152, 28, 0))])
 
-// origin: chat_nodes_open_budget_test.mbt:306:1:36:36
+// origin: chat_nodes_open_budget_test.mbt:307:1:36:36
 let chat_nodes_notch_ms : Double = 100.0
 
-// origin: chat_nodes_open_budget_test.mbt:414:1:41:41
+// origin: chat_nodes_open_budget_test.mbt:415:1:41:41
 let budget_long_ref : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" }
 
-// origin: chat_nodes_open_budget_test.mbt:417:1:66:66
+// origin: chat_nodes_open_budget_test.mbt:418:1:66:66
 let budget_long_screens : Array[(String, Double, Double, Int)] = [("小屏", 390.0, 844.0, 2), ("大屏", 1280.0, 800.0, 0)]
 
-// origin: chat_nodes_open_budget_test.mbt:420:1:38:38
+// origin: chat_nodes_open_budget_test.mbt:421:1:38:38
 let budget_long_opened_ms : Double = ui::move_most_ms * 2.0
 
-// origin: chat_nodes_open_budget_test.mbt:561:1:41:41
+// origin: chat_nodes_open_budget_test.mbt:562:1:41:41
 let chat_nodes_window_read_most : Int = 10
 
-// origin: chat_nodes_open_budget_test.mbt:738:1:38:38
+// origin: chat_nodes_open_budget_test.mbt:739:1:38:38
 let chat_kept_left_made_most : Int = 5
 
 // origin: chat_row_cost_test.mbt:9:1:34:34

@@ -24,12 +24,12 @@ fn first_told_src(out : signals::Signal[Bool], failed? : signals::Signal[Bool]) 
   let failed = match failed { Some(__mbt_v) => __mbt_v, None => signals::signal(false) }
 
   let base = sffixture::fixture("home")
-  { let __mbt_su_b_14115 : sfbase::Source = base; sfbase::Source::{ topic_read: fn(name, params) {
+  { let __mbt_su_b_14112 : sfbase::Source = base; sfbase::Source::{ topic_read: fn(name, params) {
     if name == "accounts" && out.get() {
       return sfbase::Topic::{ value: Some(mbt_compat::MbtJson::Array([])), error: Option::None, version: 1 }
     }
     base.topic(name, params).get().snapshot()
-  }, topic_key: __mbt_su_b_14115.topic_key, topic_keyed: __mbt_su_b_14115.topic_keyed, topic_scope: __mbt_su_b_14115.topic_scope, topic_alive: __mbt_su_b_14115.topic_alive, topic_lease_own: __mbt_su_b_14115.topic_lease_own, waits: __mbt_su_b_14115.waits, generation: __mbt_su_b_14115.generation, call: __mbt_su_b_14115.call, call_bytes: __mbt_su_b_14115.call_bytes, read_bytes: __mbt_su_b_14115.read_bytes, read_going: __mbt_su_b_14115.read_going, stream: __mbt_su_b_14115.stream, cancel: __mbt_su_b_14115.cancel, sign_in: __mbt_su_b_14115.sign_in, signing_in: __mbt_su_b_14115.signing_in, sign_in_step: __mbt_su_b_14115.sign_in_step, picture: __mbt_su_b_14115.picture, picture_waits: __mbt_su_b_14115.picture_waits, fatal: fn() { if failed.get() { Some("the core failed") } else { (base.fatal)() } }, file: __mbt_su_b_14115.file, poster: __mbt_su_b_14115.poster, draft_picture: __mbt_su_b_14115.draft_picture, images: __mbt_su_b_14115.images, now: __mbt_su_b_14115.now, leave: __mbt_su_b_14115.leave, release: __mbt_su_b_14115.release, refresh: __mbt_su_b_14115.refresh, read_only: __mbt_su_b_14115.read_only, reads_ahead: __mbt_su_b_14115.reads_ahead, asks_devices: __mbt_su_b_14115.asks_devices, asks_outline: __mbt_su_b_14115.asks_outline, switches_ahead: __mbt_su_b_14115.switches_ahead, asks_station_updates: __mbt_su_b_14115.asks_station_updates, asks_station_move: __mbt_su_b_14115.asks_station_move, asks_station_workspaces: __mbt_su_b_14115.asks_station_workspaces, asks_terminals: __mbt_su_b_14115.asks_terminals, asks_agent_rates: __mbt_su_b_14115.asks_agent_rates, swr_views: __mbt_su_b_14115.swr_views, gates_opens: __mbt_su_b_14115.gates_opens } }
+  }, topic_key: __mbt_su_b_14112.topic_key, topic_keyed: __mbt_su_b_14112.topic_keyed, topic_scope: __mbt_su_b_14112.topic_scope, topic_alive: __mbt_su_b_14112.topic_alive, topic_lease_own: __mbt_su_b_14112.topic_lease_own, waits: __mbt_su_b_14112.waits, generation: __mbt_su_b_14112.generation, call: __mbt_su_b_14112.call, call_bytes: __mbt_su_b_14112.call_bytes, read_bytes: __mbt_su_b_14112.read_bytes, read_going: __mbt_su_b_14112.read_going, stream: __mbt_su_b_14112.stream, cancel: __mbt_su_b_14112.cancel, sign_in: __mbt_su_b_14112.sign_in, signing_in: __mbt_su_b_14112.signing_in, sign_in_step: __mbt_su_b_14112.sign_in_step, picture: __mbt_su_b_14112.picture, picture_waits: __mbt_su_b_14112.picture_waits, fatal: fn() { if failed.get() { Some("the core failed") } else { (base.fatal)() } }, file: __mbt_su_b_14112.file, poster: __mbt_su_b_14112.poster, draft_picture: __mbt_su_b_14112.draft_picture, images: __mbt_su_b_14112.images, now: __mbt_su_b_14112.now, leave: __mbt_su_b_14112.leave, release: __mbt_su_b_14112.release, refresh: __mbt_su_b_14112.refresh, read_only: __mbt_su_b_14112.read_only, reads_ahead: __mbt_su_b_14112.reads_ahead, asks_devices: __mbt_su_b_14112.asks_devices, asks_outline: __mbt_su_b_14112.asks_outline, switches_ahead: __mbt_su_b_14112.switches_ahead, asks_station_updates: __mbt_su_b_14112.asks_station_updates, asks_station_move: __mbt_su_b_14112.asks_station_move, asks_station_workspaces: __mbt_su_b_14112.asks_station_workspaces, asks_terminals: __mbt_su_b_14112.asks_terminals, asks_agent_rates: __mbt_su_b_14112.asks_agent_rates, swr_views: __mbt_su_b_14112.swr_views, gates_opens: __mbt_su_b_14112.gates_opens } }
 }
 
 ///|
@@ -48,13 +48,13 @@ test "the first page's time told once: not again as it is built anew, the core f
   let src = first_told_src(signals::signal(false), failed=failed)
   let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=390.0, h=844.0, platform=2, loc="src/sfapp/first_page_told_wbtest.mbt:35:11-35:100@stillfail")
   t.run_for(first_page_ms + 100.0)
-  { let __mbt_aa_14116 = first_shown.get(); let __mbt_aa_14117 : String = "shown"; if !(__mbt_aa_14116) { panic("assertion failed at first_page_told_wbtest.mbt:37: " + __mbt_aa_14117) } }
-  { let __mbt_aa_14118 = told.length(); let __mbt_aa_14119 = 1; if !(__mbt_aa_14118 == __mbt_aa_14119) { panic("assert_eq failed at first_page_told_wbtest.mbt:38") } }
+  { let __mbt_aa_14113 = first_shown.get(); let __mbt_aa_14114 : String = "shown"; if !(__mbt_aa_14113) { panic("assertion failed at first_page_told_wbtest.mbt:37: " + __mbt_aa_14114) } }
+  { let __mbt_aa_14115 = told.length(); let __mbt_aa_14116 = 1; if !(__mbt_aa_14115 == __mbt_aa_14116) { panic("assert_eq failed at first_page_told_wbtest.mbt:38") } }
   failed.set(true)
   t.run_for(first_told_away_ms)
   failed.set(false)
   t.run_for(first_page_ms + 100.0)
-  { let __mbt_aa_14120 = told.length(); let __mbt_aa_14121 = 1; if !(__mbt_aa_14120 == __mbt_aa_14121) { panic("assert_eq failed at first_page_told_wbtest.mbt:43") } }
+  { let __mbt_aa_14117 = told.length(); let __mbt_aa_14118 = 1; if !(__mbt_aa_14117 == __mbt_aa_14118) { panic("assert_eq failed at first_page_told_wbtest.mbt:43") } }
 }
 
 ///|
@@ -68,13 +68,13 @@ test "the first page's time told once: not again as it is built anew, signed out
   let src = first_told_src(out)
   let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=390.0, h=844.0, platform=2, loc="src/sfapp/first_page_told_wbtest.mbt:55:11-55:100@stillfail")
   t.run_for(first_page_ms + 100.0)
-  { let __mbt_aa_14122 = first_shown.get(); let __mbt_aa_14123 : String = "shown"; if !(__mbt_aa_14122) { panic("assertion failed at first_page_told_wbtest.mbt:57: " + __mbt_aa_14123) } }
-  { let __mbt_aa_14124 = told.length(); let __mbt_aa_14125 = 1; if !(__mbt_aa_14124 == __mbt_aa_14125) { panic("assert_eq failed at first_page_told_wbtest.mbt:58") } }
+  { let __mbt_aa_14119 = first_shown.get(); let __mbt_aa_14120 : String = "shown"; if !(__mbt_aa_14119) { panic("assertion failed at first_page_told_wbtest.mbt:57: " + __mbt_aa_14120) } }
+  { let __mbt_aa_14121 = told.length(); let __mbt_aa_14122 = 1; if !(__mbt_aa_14121 == __mbt_aa_14122) { panic("assert_eq failed at first_page_told_wbtest.mbt:58") } }
   out.set(true)
   t.run_for(first_told_away_ms)
   out.set(false)
   t.run_for(first_page_ms + 100.0)
-  { let __mbt_aa_14126 = told.length(); let __mbt_aa_14127 = 1; if !(__mbt_aa_14126 == __mbt_aa_14127) { panic("assert_eq failed at first_page_told_wbtest.mbt:63") } }
+  { let __mbt_aa_14123 = told.length(); let __mbt_aa_14124 = 1; if !(__mbt_aa_14123 == __mbt_aa_14124) { panic("assert_eq failed at first_page_told_wbtest.mbt:63") } }
 }
 
 ///|
@@ -89,6 +89,6 @@ test "a first page come after signing in: its time not told, the person's signin
   t.run_for(first_told_away_ms)
   out.set(false)
   t.run_for(first_page_ms + 100.0)
-  { let __mbt_aa_14128 = first_shown.get(); let __mbt_aa_14129 : String = "shown"; if !(__mbt_aa_14128) { panic("assertion failed at first_page_told_wbtest.mbt:78: " + __mbt_aa_14129) } }
-  { let __mbt_aa_14130 = told.length(); let __mbt_aa_14131 = 0; if !(__mbt_aa_14130 == __mbt_aa_14131) { panic("assert_eq failed at first_page_told_wbtest.mbt:79") } }
+  { let __mbt_aa_14125 = first_shown.get(); let __mbt_aa_14126 : String = "shown"; if !(__mbt_aa_14125) { panic("assertion failed at first_page_told_wbtest.mbt:78: " + __mbt_aa_14126) } }
+  { let __mbt_aa_14127 = told.length(); let __mbt_aa_14128 = 0; if !(__mbt_aa_14127 == __mbt_aa_14128) { panic("assert_eq failed at first_page_told_wbtest.mbt:79") } }
 }

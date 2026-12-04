@@ -50,11 +50,11 @@ test "大屏: the chat's info popover opens and closes without building the chat
   t.run_for(ui::move_most_ms)
   let opened = info_pop_island_builds(t, fn() { t.click(.Button, label="对话信息") })
   // (none at the frames of its way in)
-  { let __mbt_aa_15179 = opened.length() <= 1; let __mbt_aa_15180 : String = opened.join("\n"); if !(__mbt_aa_15179) { panic("assertion failed at info_pop_built_wbtest.mbt:38: " + __mbt_aa_15180) } }
-  { let __mbt_aa_15181 = t.query(.Dialog) is Some(_); if !(__mbt_aa_15181) { panic("assertion failed at info_pop_built_wbtest.mbt:39: expected true") } }
+  { let __mbt_aa_15176 = opened.length() <= 1; let __mbt_aa_15177 : String = opened.join("\n"); if !(__mbt_aa_15176) { panic("assertion failed at info_pop_built_wbtest.mbt:38: " + __mbt_aa_15177) } }
+  { let __mbt_aa_15178 = t.query(.Dialog) is Some(_); if !(__mbt_aa_15178) { panic("assertion failed at info_pop_built_wbtest.mbt:39: expected true") } }
   t.run_for(ui::move_most_ms)
   let closed = info_pop_island_builds(t, fn() { t.back() })
   // (once as it has gone, none at the frames of its way out)
-  { let __mbt_aa_15182 = closed.length() <= 1; let __mbt_aa_15183 : String = closed.join("\n"); if !(__mbt_aa_15182) { panic("assertion failed at info_pop_built_wbtest.mbt:43: " + __mbt_aa_15183) } }
-  { let __mbt_aa_15184 = t.query(.Dialog) is Option::None; if !(__mbt_aa_15184) { panic("assertion failed at info_pop_built_wbtest.mbt:44: expected true") } }
+  { let __mbt_aa_15179 = closed.length() <= 1; let __mbt_aa_15180 : String = closed.join("\n"); if !(__mbt_aa_15179) { panic("assertion failed at info_pop_built_wbtest.mbt:43: " + __mbt_aa_15180) } }
+  { let __mbt_aa_15181 = t.query(.Dialog) is Option::None; if !(__mbt_aa_15181) { panic("assertion failed at info_pop_built_wbtest.mbt:44: expected true") } }
 }

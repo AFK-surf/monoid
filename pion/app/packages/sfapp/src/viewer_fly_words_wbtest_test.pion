@@ -62,14 +62,14 @@ test "a picture too big to show, in its chat with its picture there and words un
   t.draw()
   t.run_for(ui::image_fade_ms)
   let pics = drawn_of(t, "sent-key")
-  match ({ let __mbt_ap_31752 = pics; if __mbt_ap_31752.length() >= 1 { let p = __mbt_ap_31752[0]; Option::Some({
+  match ({ let __mbt_ap_31749 = pics; if __mbt_ap_31749.length() >= 1 { let p = __mbt_ap_31749[0]; Option::Some({
 
     t.tap(p.0 + p.2 / 2.0, p.1 + p.3 / 2.0)
     let v = mbt_compat::opt_unwrap(sfbase::viewer.get())
-    { let __mbt_aa_31753 = v.told_of(); let __mbt_aa_31754 : String = "told of"; if !(__mbt_aa_31753) { panic("assertion failed at viewer_fly_words_wbtest.mbt:57: " + __mbt_aa_31754) } }
+    { let __mbt_aa_31750 = v.told_of(); let __mbt_aa_31751 : String = "told of"; if !(__mbt_aa_31750) { panic("assertion failed at viewer_fly_words_wbtest.mbt:57: " + __mbt_aa_31751) } }
     t.draw()
-    { let __mbt_aa_31755 = t.find("文件过大，无法在此显示，下载后可打开") is Some(_); let __mbt_aa_31756 : String = "its stage told of from its first frame"; if !(__mbt_aa_31755) { panic("assertion failed at viewer_fly_words_wbtest.mbt:59: " + __mbt_aa_31756) } }
+    { let __mbt_aa_31752 = t.find("文件过大，无法在此显示，下载后可打开") is Some(_); let __mbt_aa_31753 : String = "its stage told of from its first frame"; if !(__mbt_aa_31752) { panic("assertion failed at viewer_fly_words_wbtest.mbt:59: " + __mbt_aa_31753) } }
     t.run_for(sfbase::pv_fade_ms + ui::frame_period_default)
-    { let __mbt_aa_31757 = t.find("文件过大，无法在此显示，下载后可打开") is Some(_); let __mbt_aa_31758 : String = "its stage told of at rest"; if !(__mbt_aa_31757) { panic("assertion failed at viewer_fly_words_wbtest.mbt:61: " + __mbt_aa_31758) } }
-  }) } else { Option::None } }) { Option::Some(__mbt_gv_31759) => __mbt_gv_31759, Option::None => { { let __mbt_aa_31751 = "no thumbnail"; panic("abort: fail at viewer_fly_words_wbtest.mbt:54: " + __mbt_aa_31751) } } }
+    { let __mbt_aa_31754 = t.find("文件过大，无法在此显示，下载后可打开") is Some(_); let __mbt_aa_31755 : String = "its stage told of at rest"; if !(__mbt_aa_31754) { panic("assertion failed at viewer_fly_words_wbtest.mbt:61: " + __mbt_aa_31755) } }
+  }) } else { Option::None } }) { Option::Some(__mbt_gv_31756) => __mbt_gv_31756, Option::None => { { let __mbt_aa_31748 = "no thumbnail"; panic("abort: fail at viewer_fly_words_wbtest.mbt:54: " + __mbt_aa_31748) } } }
 }

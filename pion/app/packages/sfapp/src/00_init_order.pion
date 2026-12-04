@@ -26,121 +26,118 @@ import "view"
 // origin: app.mbt:9:1:33:45
 let reset_by_hand : mbt_compat::Ref[Bool] = mbt_compat::ref_new(false)
 
-// origin: app.mbt:1412:5:35:35
+// origin: app.mbt:1410:5:35:35
 pub let switch_fade_ms : Double = 180.0
 
-// origin: app.mbt:1416:5:33:33
+// origin: app.mbt:1414:5:33:33
 pub let switch_slide : Double = 30.0
 
-// origin: app.mbt:1423:1:34:34
+// origin: app.mbt:1421:1:34:34
 let place_switch : motion::Way = motion::Way::new(1.0)
 
-// origin: app.mbt:1440:5:29:29
+// origin: app.mbt:1438:5:29:29
 pub let toast_ms : Double = sf::toast_ms
 
-// origin: app.mbt:1444:5:36:36
+// origin: app.mbt:1442:5:36:36
 pub let toast_action_ms : Double = sf::toast_action_ms
 
-// origin: app.mbt:1474:5:36:36
+// origin: app.mbt:1472:5:36:36
 pub let launch_intro_ms : Double = 900.0
 
-// origin: app.mbt:1478:5:38:38
+// origin: app.mbt:1476:5:38:38
 pub let launch_rest_scale : Double = 5.0
 
-// origin: app.mbt:1494:1:34:34
+// origin: app.mbt:1492:1:34:34
 let launch_intro : motion::Way = motion::Way::new(1.0)
 
-// origin: app.mbt:1500:1:51:51
+// origin: app.mbt:1498:1:51:51
 let launch_intro_active : signals::Signal[Bool] = signals::signal(false, same=fn(a, b) { a == b })
 
-// origin: app.mbt:1506:1:43:55
-let launch_intro_handed_off : mbt_compat::Ref[Bool] = mbt_compat::ref_new(false)
-
-// origin: app.mbt:1538:1:26:26
+// origin: app.mbt:1530:1:26:26
 let splash_pi : Double = 3.141592653589793
 
-// origin: app.mbt:1588:1:38:38
+// origin: app.mbt:1580:1:38:38
 let splash_eye_dilate_end : Double = 4.6
 
-// origin: app.mbt:2243:5:36:36
+// origin: app.mbt:2235:5:36:36
 pub let splash_label_ms : Double = 1000.0
 
-// origin: app.mbt:2248:1:45:45
+// origin: app.mbt:2240:1:45:45
 let splash_waited : signals::Signal[Bool] = signals::signal(false, same=fn(a, b) { a == b })
 
-// origin: app.mbt:2254:1:33:45
+// origin: app.mbt:2246:1:33:45
 let splash_from : mbt_compat::Ref[Double] = mbt_compat::ref_new(-1.0)
 
-// origin: app.mbt:2258:1:39:58
+// origin: app.mbt:2250:1:39:58
 let splash_owner : mbt_compat::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
 
-// origin: app.mbt:2289:5:34:34
+// origin: app.mbt:2281:5:34:34
 pub let page_local_ms : Double = splash_label_ms
 
-// origin: app.mbt:2297:5:34:34
+// origin: app.mbt:2289:5:34:34
 pub let first_page_ms : Double = splash_label_ms
 
-// origin: app.mbt:2364:1:28:40
+// origin: app.mbt:2356:1:28:40
 let first_has : mbt_compat::Ref[Int] = mbt_compat::ref_new(0)
 
-// origin: app.mbt:2418:1:45:45
+// origin: app.mbt:2410:1:45:45
 let first_expired : signals::Signal[Bool] = signals::signal(false, same=fn(a, b) { a == b })
 
-// origin: app.mbt:2423:1:49:49
+// origin: app.mbt:2415:1:49:49
 let first_built_ready : signals::Signal[Bool] = signals::signal(false, same=fn(a, b) { a == b })
 
-// origin: app.mbt:2428:1:51:51
+// origin: app.mbt:2420:1:51:51
 let first_held : signals::Signal[Array[String]] = signals::signal([], same=fn(a, b) { a == b })
 
-// origin: app.mbt:2433:1:45:45
+// origin: app.mbt:2425:1:45:45
 let first_words : signals::Signal[String] = signals::signal("", same=fn(a, b) { a == b })
 
-// origin: app.mbt:2438:1:46:46
+// origin: app.mbt:2430:1:46:46
 let first_answered : signals::Signal[Bool] = signals::signal(false, same=fn(a, b) { a == b })
 
-// origin: app.mbt:2607:1:38:38
+// origin: app.mbt:2595:1:38:38
 let first_splash_grace_ms : Double = 200.0
 
-// origin: app.mbt:2612:1:55:55
+// origin: app.mbt:2600:1:55:55
 let first_splash_suppressed : signals::Signal[Bool] = signals::signal(false, same=fn(a, b) { a == b })
 
-// origin: app.mbt:2618:5:36:36
+// origin: app.mbt:2606:5:36:36
 pub let splash_leave_ms : Double = 220.0
 
-// origin: app.mbt:2711:1:32:44
+// origin: app.mbt:2684:1:32:44
 let first_from : mbt_compat::Ref[Double] = mbt_compat::ref_new(-1.0)
 
-// origin: app.mbt:2716:1:31:43
+// origin: app.mbt:2689:1:31:43
 let first_due : mbt_compat::Ref[Double] = mbt_compat::ref_new(-1.0)
 
-// origin: app.mbt:2722:1:44:71
+// origin: app.mbt:2695:1:44:71
 let first_top : mbt_compat::Ref[Option[(sfbase::Page, (Int, Int))]] = mbt_compat::ref_new(Option::None)
 
-// origin: app.mbt:2728:1:30:42
+// origin: app.mbt:2701:1:30:42
 let first_left : mbt_compat::Ref[Bool] = mbt_compat::ref_new(false)
 
-// origin: app.mbt:2735:1:31:50
+// origin: app.mbt:2708:1:31:50
 let first_wide : mbt_compat::Ref[Option[Bool]] = mbt_compat::ref_new(Option::None)
 
-// origin: app.mbt:2742:5:76:93
+// origin: app.mbt:2715:5:76:93
 pub let first_page_timing : mbt_compat::Ref[Option[(Double, Double, Bool, Bool) -> Unit]] = mbt_compat::ref_new(Option::None)
 
-// origin: app.mbt:2746:1:43:43
+// origin: app.mbt:2719:1:43:43
 let first_shown : signals::Signal[Bool] = signals::signal(false, same=fn(a, b) { a == b })
 
-// origin: app.mbt:2753:1:36:48
+// origin: app.mbt:2726:1:36:48
 let first_shown_at : mbt_compat::Ref[Double] = mbt_compat::ref_new(-1.0)
 
-// origin: app.mbt:2757:1:33:45
+// origin: app.mbt:2730:1:33:45
 let first_waiting : mbt_compat::Ref[Bool] = mbt_compat::ref_new(false)
 
-// origin: app.mbt:2762:1:48:48
+// origin: app.mbt:2735:1:48:48
 let first_was_hidden : signals::Signal[Bool] = signals::signal(false, same=fn(a, b) { a == b })
 
-// origin: app.mbt:2777:1:30:42
+// origin: app.mbt:2750:1:30:42
 let frame_bare : mbt_compat::Ref[Bool] = mbt_compat::ref_new(false)
 
-// origin: app.mbt:2780:1:32:44
+// origin: app.mbt:2753:1:32:44
 let window_shown : mbt_compat::Ref[Bool] = mbt_compat::ref_new(false)
 
 // origin: bar.mbt:26:1:30:30

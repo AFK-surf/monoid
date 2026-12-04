@@ -53,25 +53,25 @@ test "two view sources share a chat and the remaining view follows its next valu
   let sub = mbt_compat::opt_unwrap(client.peek_topic("chat", params=params))
   client.receive_json(mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("id", mbt_compat::MbtJson::Number(sub.id.to_double(), Option::None)), ("value", mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("title", mbt_compat::MbtJson::String("first value")), ("messages", mbt_compat::MbtJson::Array([]))])))])))
   t.draw()
-  { let __mbt_aa_19824 = seen_first.v; let __mbt_aa_19825 = "first value"; if !(__mbt_aa_19824 == __mbt_aa_19825) { panic("assert_eq failed at owned_chat_views_wbtest.mbt:38") } }
-  { let __mbt_aa_19826 = seen_second.v; let __mbt_aa_19827 = "first value"; if !(__mbt_aa_19826 == __mbt_aa_19827) { panic("assert_eq failed at owned_chat_views_wbtest.mbt:39") } }
+  { let __mbt_aa_19821 = seen_first.v; let __mbt_aa_19822 = "first value"; if !(__mbt_aa_19821 == __mbt_aa_19822) { panic("assert_eq failed at owned_chat_views_wbtest.mbt:38") } }
+  { let __mbt_aa_19823 = seen_second.v; let __mbt_aa_19824 = "first value"; if !(__mbt_aa_19823 == __mbt_aa_19824) { panic("assert_eq failed at owned_chat_views_wbtest.mbt:39") } }
   draw_first.v = false
   watch_first.stop()
   first_tree.dispose()
-  { let __mbt_aa_19828 = physical_equal(sub, mbt_compat::opt_unwrap(client.peek_topic("chat", params=params))); let __mbt_aa_19829 : String = "the second view keeps the same subscription"; if !(__mbt_aa_19828) { panic("assertion failed at owned_chat_views_wbtest.mbt:43: " + __mbt_aa_19829) } }
+  { let __mbt_aa_19825 = physical_equal(sub, mbt_compat::opt_unwrap(client.peek_topic("chat", params=params))); let __mbt_aa_19826 : String = "the second view keeps the same subscription"; if !(__mbt_aa_19825) { panic("assertion failed at owned_chat_views_wbtest.mbt:43: " + __mbt_aa_19826) } }
   client.receive_json(mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("id", mbt_compat::MbtJson::Number(sub.id.to_double(), Option::None)), ("value", mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("title", mbt_compat::MbtJson::String("second value")), ("messages", mbt_compat::MbtJson::Array([]))])))])))
   t.draw()
-  { let __mbt_aa_19830 = seen_second.v; let __mbt_aa_19831 = "second value"; let __mbt_aa_19832 : String = "the surviving view sees updates after the other owner ends"; if !(__mbt_aa_19830 == __mbt_aa_19831) { panic("assert_eq failed at owned_chat_views_wbtest.mbt:46" + ": " + __mbt_aa_19832) } }
+  { let __mbt_aa_19827 = seen_second.v; let __mbt_aa_19828 = "second value"; let __mbt_aa_19829 : String = "the surviving view sees updates after the other owner ends"; if !(__mbt_aa_19827 == __mbt_aa_19828) { panic("assert_eq failed at owned_chat_views_wbtest.mbt:46" + ": " + __mbt_aa_19829) } }
   watch_second.stop()
   second_tree.dispose()
   sfbase::chat_inputs_left(r)
-  { let __mbt_aa_19833 = client.peek_topic("chat", params=params) is Option::None; let __mbt_aa_19834 : String = "the last view releases the subscription"; if !(__mbt_aa_19833) { panic("assertion failed at owned_chat_views_wbtest.mbt:50: " + __mbt_aa_19834) } }
-  { let __mbt_aa_19835 = mbt_compat::arr_filter(sent, fn(s) { s.contains("\"subscribe\":") }).length(); let __mbt_aa_19836 = 1; if !(__mbt_aa_19835 == __mbt_aa_19836) { panic("assert_eq failed at owned_chat_views_wbtest.mbt:51") } }
+  { let __mbt_aa_19830 = client.peek_topic("chat", params=params) is Option::None; let __mbt_aa_19831 : String = "the last view releases the subscription"; if !(__mbt_aa_19830) { panic("assertion failed at owned_chat_views_wbtest.mbt:50: " + __mbt_aa_19831) } }
+  { let __mbt_aa_19832 = mbt_compat::arr_filter(sent, fn(s) { s.contains("\"subscribe\":") }).length(); let __mbt_aa_19833 = 1; if !(__mbt_aa_19832 == __mbt_aa_19833) { panic("assert_eq failed at owned_chat_views_wbtest.mbt:51") } }
   let ended = mbt_compat::arr_filter(sent, fn(s) {
     let message = match mbt_compat::mbt_json_parse(s) { Ok(__mbt_ok_125) => Some(__mbt_ok_125), Err(_) => None }
     settings::flag(message, "unsubscribe") && settings::number(message, "id") == sub.id.to_double()
   })
-  { let __mbt_aa_19837 = ended.length(); let __mbt_aa_19838 = 1; if !(__mbt_aa_19837 == __mbt_aa_19838) { panic("assert_eq failed at owned_chat_views_wbtest.mbt:56") } }
+  { let __mbt_aa_19834 = ended.length(); let __mbt_aa_19835 = 1; if !(__mbt_aa_19834 == __mbt_aa_19835) { panic("assert_eq failed at owned_chat_views_wbtest.mbt:56") } }
   ui::run_let_go()
 }
 
@@ -82,14 +82,14 @@ test "chat views with different projections do not share the first projection's 
   let client = core::Client::new(fn(s) { sent.push(s) })
   let base = chat_client_source(client)
   let projected = fn(title : String) -> sfbase::Source {
-    { let __mbt_su_b_19839 : sfbase::Source = base; sfbase::Source::{ topic_read: fn(name, params) {
+    { let __mbt_su_b_19836 : sfbase::Source = base; sfbase::Source::{ topic_read: fn(name, params) {
       let topic = (base.topic_read)(name, params)
       if name == "chat" && topic.value is Some(_) {
-        { let __mbt_su_b_19840 : sfbase::Topic = topic; sfbase::Topic::{ value: Some(mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("title", mbt_compat::MbtJson::String(title)), ("messages", mbt_compat::MbtJson::Array([]))]))), error: __mbt_su_b_19840.error, version: __mbt_su_b_19840.version } }
+        { let __mbt_su_b_19837 : sfbase::Topic = topic; sfbase::Topic::{ value: Some(mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("title", mbt_compat::MbtJson::String(title)), ("messages", mbt_compat::MbtJson::Array([]))]))), error: __mbt_su_b_19837.error, version: __mbt_su_b_19837.version } }
       } else {
         topic
       }
-    }, topic_key: __mbt_su_b_19839.topic_key, topic_keyed: __mbt_su_b_19839.topic_keyed, topic_scope: __mbt_su_b_19839.topic_scope, topic_alive: __mbt_su_b_19839.topic_alive, topic_lease_own: __mbt_su_b_19839.topic_lease_own, waits: __mbt_su_b_19839.waits, generation: __mbt_su_b_19839.generation, call: __mbt_su_b_19839.call, call_bytes: __mbt_su_b_19839.call_bytes, read_bytes: __mbt_su_b_19839.read_bytes, read_going: __mbt_su_b_19839.read_going, stream: __mbt_su_b_19839.stream, cancel: __mbt_su_b_19839.cancel, sign_in: __mbt_su_b_19839.sign_in, signing_in: __mbt_su_b_19839.signing_in, sign_in_step: __mbt_su_b_19839.sign_in_step, picture: __mbt_su_b_19839.picture, picture_waits: __mbt_su_b_19839.picture_waits, fatal: __mbt_su_b_19839.fatal, file: __mbt_su_b_19839.file, poster: __mbt_su_b_19839.poster, draft_picture: __mbt_su_b_19839.draft_picture, images: __mbt_su_b_19839.images, now: __mbt_su_b_19839.now, leave: __mbt_su_b_19839.leave, release: __mbt_su_b_19839.release, refresh: __mbt_su_b_19839.refresh, read_only: __mbt_su_b_19839.read_only, reads_ahead: __mbt_su_b_19839.reads_ahead, asks_devices: __mbt_su_b_19839.asks_devices, asks_outline: __mbt_su_b_19839.asks_outline, switches_ahead: __mbt_su_b_19839.switches_ahead, asks_station_updates: __mbt_su_b_19839.asks_station_updates, asks_station_move: __mbt_su_b_19839.asks_station_move, asks_station_workspaces: __mbt_su_b_19839.asks_station_workspaces, asks_terminals: __mbt_su_b_19839.asks_terminals, asks_agent_rates: __mbt_su_b_19839.asks_agent_rates, swr_views: __mbt_su_b_19839.swr_views, gates_opens: __mbt_su_b_19839.gates_opens } }
+    }, topic_key: __mbt_su_b_19836.topic_key, topic_keyed: __mbt_su_b_19836.topic_keyed, topic_scope: __mbt_su_b_19836.topic_scope, topic_alive: __mbt_su_b_19836.topic_alive, topic_lease_own: __mbt_su_b_19836.topic_lease_own, waits: __mbt_su_b_19836.waits, generation: __mbt_su_b_19836.generation, call: __mbt_su_b_19836.call, call_bytes: __mbt_su_b_19836.call_bytes, read_bytes: __mbt_su_b_19836.read_bytes, read_going: __mbt_su_b_19836.read_going, stream: __mbt_su_b_19836.stream, cancel: __mbt_su_b_19836.cancel, sign_in: __mbt_su_b_19836.sign_in, signing_in: __mbt_su_b_19836.signing_in, sign_in_step: __mbt_su_b_19836.sign_in_step, picture: __mbt_su_b_19836.picture, picture_waits: __mbt_su_b_19836.picture_waits, fatal: __mbt_su_b_19836.fatal, file: __mbt_su_b_19836.file, poster: __mbt_su_b_19836.poster, draft_picture: __mbt_su_b_19836.draft_picture, images: __mbt_su_b_19836.images, now: __mbt_su_b_19836.now, leave: __mbt_su_b_19836.leave, release: __mbt_su_b_19836.release, refresh: __mbt_su_b_19836.refresh, read_only: __mbt_su_b_19836.read_only, reads_ahead: __mbt_su_b_19836.reads_ahead, asks_devices: __mbt_su_b_19836.asks_devices, asks_outline: __mbt_su_b_19836.asks_outline, switches_ahead: __mbt_su_b_19836.switches_ahead, asks_station_updates: __mbt_su_b_19836.asks_station_updates, asks_station_move: __mbt_su_b_19836.asks_station_move, asks_station_workspaces: __mbt_su_b_19836.asks_station_workspaces, asks_terminals: __mbt_su_b_19836.asks_terminals, asks_agent_rates: __mbt_su_b_19836.asks_agent_rates, swr_views: __mbt_su_b_19836.swr_views, gates_opens: __mbt_su_b_19836.gates_opens } }
   }
   let first : mbt_compat::Ref[Option[sfbase::Source]] = mbt_compat::ref_new(Option::None)
   let second : mbt_compat::Ref[Option[sfbase::Source]] = mbt_compat::ref_new(Option::None)
@@ -109,20 +109,20 @@ test "chat views with different projections do not share the first projection's 
   let sub = mbt_compat::opt_unwrap(client.peek_topic("chat", params=params))
   client.receive_json(mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("id", mbt_compat::MbtJson::Number(sub.id.to_double(), Option::None)), ("value", mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("title", mbt_compat::MbtJson::String("wire value")), ("messages", mbt_compat::MbtJson::Array([]))])))])))
   t.draw()
-  { let __mbt_aa_19841 = seen_first.v; let __mbt_aa_19842 = "first projection"; if !(__mbt_aa_19841 == __mbt_aa_19842) { panic("assert_eq failed at owned_chat_views_wbtest.mbt:97") } }
-  { let __mbt_aa_19843 = seen_second.v; let __mbt_aa_19844 = "second projection"; if !(__mbt_aa_19843 == __mbt_aa_19844) { panic("assert_eq failed at owned_chat_views_wbtest.mbt:98") } }
+  { let __mbt_aa_19838 = seen_first.v; let __mbt_aa_19839 = "first projection"; if !(__mbt_aa_19838 == __mbt_aa_19839) { panic("assert_eq failed at owned_chat_views_wbtest.mbt:97") } }
+  { let __mbt_aa_19840 = seen_second.v; let __mbt_aa_19841 = "second projection"; if !(__mbt_aa_19840 == __mbt_aa_19841) { panic("assert_eq failed at owned_chat_views_wbtest.mbt:98") } }
   watch_first.stop()
   watch_second.stop()
   first_tree.dispose()
   second_tree.dispose()
   sfbase::chat_inputs_left(r)
-  { let __mbt_aa_19845 = client.peek_topic("chat", params=params) is Option::None; if !(__mbt_aa_19845) { panic("assertion failed at owned_chat_views_wbtest.mbt:104: expected true") } }
-  { let __mbt_aa_19846 = mbt_compat::arr_filter(sent, fn(s) { s.contains("\"subscribe\":") }).length(); let __mbt_aa_19847 = 1; if !(__mbt_aa_19846 == __mbt_aa_19847) { panic("assert_eq failed at owned_chat_views_wbtest.mbt:105") } }
+  { let __mbt_aa_19842 = client.peek_topic("chat", params=params) is Option::None; if !(__mbt_aa_19842) { panic("assertion failed at owned_chat_views_wbtest.mbt:104: expected true") } }
+  { let __mbt_aa_19843 = mbt_compat::arr_filter(sent, fn(s) { s.contains("\"subscribe\":") }).length(); let __mbt_aa_19844 = 1; if !(__mbt_aa_19843 == __mbt_aa_19844) { panic("assert_eq failed at owned_chat_views_wbtest.mbt:105") } }
   let ended = mbt_compat::arr_filter(sent, fn(s) {
     let message = match mbt_compat::mbt_json_parse(s) { Ok(__mbt_ok_126) => Some(__mbt_ok_126), Err(_) => None }
     settings::flag(message, "unsubscribe") && settings::number(message, "id") == sub.id.to_double()
   })
-  { let __mbt_aa_19848 = ended.length(); let __mbt_aa_19849 = 1; if !(__mbt_aa_19848 == __mbt_aa_19849) { panic("assert_eq failed at owned_chat_views_wbtest.mbt:110") } }
+  { let __mbt_aa_19845 = ended.length(); let __mbt_aa_19846 = 1; if !(__mbt_aa_19845 == __mbt_aa_19846) { panic("assert_eq failed at owned_chat_views_wbtest.mbt:110") } }
   ui::run_let_go()
 }
 
@@ -133,21 +133,21 @@ fn chat_left_projection_case(reverse : Bool, second_has_value : Bool) -> Unit {
   let client = core::Client::new(fn(s) { sent.push(s) })
   let calls : Array[(String, mbt_compat::MbtJson)] = []
   let source = chat_client_source(client)
-  let base : sfbase::Source = { let __mbt_su_b_19850 : sfbase::Source = source; sfbase::Source::{ topic_read: __mbt_su_b_19850.topic_read, topic_key: __mbt_su_b_19850.topic_key, topic_keyed: __mbt_su_b_19850.topic_keyed, topic_scope: __mbt_su_b_19850.topic_scope, topic_alive: __mbt_su_b_19850.topic_alive, topic_lease_own: __mbt_su_b_19850.topic_lease_own, waits: __mbt_su_b_19850.waits, generation: __mbt_su_b_19850.generation, call: fn(name, params, done) {
+  let base : sfbase::Source = { let __mbt_su_b_19847 : sfbase::Source = source; sfbase::Source::{ topic_read: __mbt_su_b_19847.topic_read, topic_key: __mbt_su_b_19847.topic_key, topic_keyed: __mbt_su_b_19847.topic_keyed, topic_scope: __mbt_su_b_19847.topic_scope, topic_alive: __mbt_su_b_19847.topic_alive, topic_lease_own: __mbt_su_b_19847.topic_lease_own, waits: __mbt_su_b_19847.waits, generation: __mbt_su_b_19847.generation, call: fn(name, params, done) {
     calls.push((name, params))
     done(Ok(mbt_compat::MbtJson::Null))
-  }, call_bytes: __mbt_su_b_19850.call_bytes, read_bytes: __mbt_su_b_19850.read_bytes, read_going: __mbt_su_b_19850.read_going, stream: __mbt_su_b_19850.stream, cancel: __mbt_su_b_19850.cancel, sign_in: __mbt_su_b_19850.sign_in, signing_in: __mbt_su_b_19850.signing_in, sign_in_step: __mbt_su_b_19850.sign_in_step, picture: __mbt_su_b_19850.picture, picture_waits: __mbt_su_b_19850.picture_waits, fatal: __mbt_su_b_19850.fatal, file: __mbt_su_b_19850.file, poster: __mbt_su_b_19850.poster, draft_picture: __mbt_su_b_19850.draft_picture, images: __mbt_su_b_19850.images, now: __mbt_su_b_19850.now, leave: __mbt_su_b_19850.leave, release: __mbt_su_b_19850.release, refresh: __mbt_su_b_19850.refresh, read_only: __mbt_su_b_19850.read_only, reads_ahead: __mbt_su_b_19850.reads_ahead, asks_devices: __mbt_su_b_19850.asks_devices, asks_outline: __mbt_su_b_19850.asks_outline, switches_ahead: __mbt_su_b_19850.switches_ahead, asks_station_updates: __mbt_su_b_19850.asks_station_updates, asks_station_move: __mbt_su_b_19850.asks_station_move, asks_station_workspaces: __mbt_su_b_19850.asks_station_workspaces, asks_terminals: __mbt_su_b_19850.asks_terminals, asks_agent_rates: __mbt_su_b_19850.asks_agent_rates, swr_views: __mbt_su_b_19850.swr_views, gates_opens: __mbt_su_b_19850.gates_opens } }
+  }, call_bytes: __mbt_su_b_19847.call_bytes, read_bytes: __mbt_su_b_19847.read_bytes, read_going: __mbt_su_b_19847.read_going, stream: __mbt_su_b_19847.stream, cancel: __mbt_su_b_19847.cancel, sign_in: __mbt_su_b_19847.sign_in, signing_in: __mbt_su_b_19847.signing_in, sign_in_step: __mbt_su_b_19847.sign_in_step, picture: __mbt_su_b_19847.picture, picture_waits: __mbt_su_b_19847.picture_waits, fatal: __mbt_su_b_19847.fatal, file: __mbt_su_b_19847.file, poster: __mbt_su_b_19847.poster, draft_picture: __mbt_su_b_19847.draft_picture, images: __mbt_su_b_19847.images, now: __mbt_su_b_19847.now, leave: __mbt_su_b_19847.leave, release: __mbt_su_b_19847.release, refresh: __mbt_su_b_19847.refresh, read_only: __mbt_su_b_19847.read_only, reads_ahead: __mbt_su_b_19847.reads_ahead, asks_devices: __mbt_su_b_19847.asks_devices, asks_outline: __mbt_su_b_19847.asks_outline, switches_ahead: __mbt_su_b_19847.switches_ahead, asks_station_updates: __mbt_su_b_19847.asks_station_updates, asks_station_move: __mbt_su_b_19847.asks_station_move, asks_station_workspaces: __mbt_su_b_19847.asks_station_workspaces, asks_terminals: __mbt_su_b_19847.asks_terminals, asks_agent_rates: __mbt_su_b_19847.asks_agent_rates, swr_views: __mbt_su_b_19847.swr_views, gates_opens: __mbt_su_b_19847.gates_opens } }
   let projected = fn(thread : Double, has_value : Bool) -> sfbase::Source {
-    { let __mbt_su_b_19851 : sfbase::Source = base; sfbase::Source::{ topic_read: fn(name, params) {
+    { let __mbt_su_b_19848 : sfbase::Source = base; sfbase::Source::{ topic_read: fn(name, params) {
       let topic = (base.topic_read)(name, params)
       if name == "chat" && topic.value is Some(_) {
-        { let __mbt_su_b_19852 : sfbase::Topic = topic; sfbase::Topic::{ value: if has_value {
+        { let __mbt_su_b_19849 : sfbase::Topic = topic; sfbase::Topic::{ value: if has_value {
           Some(mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("thread", mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("id", mbt_compat::MbtJson::Number(thread, Option::None))]))), ("title", mbt_compat::MbtJson::String(settings::text(topic.value, "title"))), ("messages", mbt_compat::MbtJson::Array([]))])))
-        } else { Option::None }, error: __mbt_su_b_19852.error, version: __mbt_su_b_19852.version } }
+        } else { Option::None }, error: __mbt_su_b_19849.error, version: __mbt_su_b_19849.version } }
       } else {
         topic
       }
-    }, topic_key: __mbt_su_b_19851.topic_key, topic_keyed: __mbt_su_b_19851.topic_keyed, topic_scope: __mbt_su_b_19851.topic_scope, topic_alive: __mbt_su_b_19851.topic_alive, topic_lease_own: __mbt_su_b_19851.topic_lease_own, waits: __mbt_su_b_19851.waits, generation: __mbt_su_b_19851.generation, call: __mbt_su_b_19851.call, call_bytes: __mbt_su_b_19851.call_bytes, read_bytes: __mbt_su_b_19851.read_bytes, read_going: __mbt_su_b_19851.read_going, stream: __mbt_su_b_19851.stream, cancel: __mbt_su_b_19851.cancel, sign_in: __mbt_su_b_19851.sign_in, signing_in: __mbt_su_b_19851.signing_in, sign_in_step: __mbt_su_b_19851.sign_in_step, picture: __mbt_su_b_19851.picture, picture_waits: __mbt_su_b_19851.picture_waits, fatal: __mbt_su_b_19851.fatal, file: __mbt_su_b_19851.file, poster: __mbt_su_b_19851.poster, draft_picture: __mbt_su_b_19851.draft_picture, images: __mbt_su_b_19851.images, now: __mbt_su_b_19851.now, leave: __mbt_su_b_19851.leave, release: __mbt_su_b_19851.release, refresh: __mbt_su_b_19851.refresh, read_only: __mbt_su_b_19851.read_only, reads_ahead: __mbt_su_b_19851.reads_ahead, asks_devices: __mbt_su_b_19851.asks_devices, asks_outline: __mbt_su_b_19851.asks_outline, switches_ahead: __mbt_su_b_19851.switches_ahead, asks_station_updates: __mbt_su_b_19851.asks_station_updates, asks_station_move: __mbt_su_b_19851.asks_station_move, asks_station_workspaces: __mbt_su_b_19851.asks_station_workspaces, asks_terminals: __mbt_su_b_19851.asks_terminals, asks_agent_rates: __mbt_su_b_19851.asks_agent_rates, swr_views: __mbt_su_b_19851.swr_views, gates_opens: __mbt_su_b_19851.gates_opens } }
+    }, topic_key: __mbt_su_b_19848.topic_key, topic_keyed: __mbt_su_b_19848.topic_keyed, topic_scope: __mbt_su_b_19848.topic_scope, topic_alive: __mbt_su_b_19848.topic_alive, topic_lease_own: __mbt_su_b_19848.topic_lease_own, waits: __mbt_su_b_19848.waits, generation: __mbt_su_b_19848.generation, call: __mbt_su_b_19848.call, call_bytes: __mbt_su_b_19848.call_bytes, read_bytes: __mbt_su_b_19848.read_bytes, read_going: __mbt_su_b_19848.read_going, stream: __mbt_su_b_19848.stream, cancel: __mbt_su_b_19848.cancel, sign_in: __mbt_su_b_19848.sign_in, signing_in: __mbt_su_b_19848.signing_in, sign_in_step: __mbt_su_b_19848.sign_in_step, picture: __mbt_su_b_19848.picture, picture_waits: __mbt_su_b_19848.picture_waits, fatal: __mbt_su_b_19848.fatal, file: __mbt_su_b_19848.file, poster: __mbt_su_b_19848.poster, draft_picture: __mbt_su_b_19848.draft_picture, images: __mbt_su_b_19848.images, now: __mbt_su_b_19848.now, leave: __mbt_su_b_19848.leave, release: __mbt_su_b_19848.release, refresh: __mbt_su_b_19848.refresh, read_only: __mbt_su_b_19848.read_only, reads_ahead: __mbt_su_b_19848.reads_ahead, asks_devices: __mbt_su_b_19848.asks_devices, asks_outline: __mbt_su_b_19848.asks_outline, switches_ahead: __mbt_su_b_19848.switches_ahead, asks_station_updates: __mbt_su_b_19848.asks_station_updates, asks_station_move: __mbt_su_b_19848.asks_station_move, asks_station_workspaces: __mbt_su_b_19848.asks_station_workspaces, asks_terminals: __mbt_su_b_19848.asks_terminals, asks_agent_rates: __mbt_su_b_19848.asks_agent_rates, swr_views: __mbt_su_b_19848.swr_views, gates_opens: __mbt_su_b_19848.gates_opens } }
   }
   let first : mbt_compat::Ref[Option[sfbase::Source]] = mbt_compat::ref_new(Option::None)
   let second : mbt_compat::Ref[Option[sfbase::Source]] = mbt_compat::ref_new(Option::None)
@@ -175,32 +175,32 @@ fn chat_left_projection_case(reverse : Bool, second_has_value : Bool) -> Unit {
   chat_left(mbt_compat::opt_unwrap(first.v), r)
   let focus = mbt_compat::arr_filter(calls, fn(call) { call.0 == "client.focus" })
   let place = mbt_compat::arr_filter(calls, fn(call) { call.0 == "chat.place" })
-  { let __mbt_aa_19853 = focus.length(); let __mbt_aa_19854 = 1; if !(__mbt_aa_19853 == __mbt_aa_19854) { panic("assert_eq failed at owned_chat_views_wbtest.mbt:169") } }
-  { let __mbt_aa_19855 = settings::number(settings::field(Some(focus[0].1), "left"), "thread"); let __mbt_aa_19856 = 101.0; let __mbt_aa_19857 : String = "leaving tells the first source's thread"; if !(__mbt_aa_19855 == __mbt_aa_19856) { panic("assert_eq failed at owned_chat_views_wbtest.mbt:170" + ": " + __mbt_aa_19857) } }
-  { let __mbt_aa_19858 = place.length(); let __mbt_aa_19859 = 1; if !(__mbt_aa_19858 == __mbt_aa_19859) { panic("assert_eq failed at owned_chat_views_wbtest.mbt:171") } }
-  { let __mbt_aa_19860 = settings::number(Some(place[0].1), "thread"); let __mbt_aa_19861 = 101.0; let __mbt_aa_19862 : String = "the place belongs to the first source's thread"; if !(__mbt_aa_19860 == __mbt_aa_19861) { panic("assert_eq failed at owned_chat_views_wbtest.mbt:172" + ": " + __mbt_aa_19862) } }
-  { let __mbt_aa_19863 = sent.length(); let __mbt_aa_19864 = before; let __mbt_aa_19865 : String = "checking the kept view does not subscribe or leave another reader"; if !(__mbt_aa_19863 == __mbt_aa_19864) { panic("assert_eq failed at owned_chat_views_wbtest.mbt:173" + ": " + __mbt_aa_19865) } }
+  { let __mbt_aa_19850 = focus.length(); let __mbt_aa_19851 = 1; if !(__mbt_aa_19850 == __mbt_aa_19851) { panic("assert_eq failed at owned_chat_views_wbtest.mbt:169") } }
+  { let __mbt_aa_19852 = settings::number(settings::field(Some(focus[0].1), "left"), "thread"); let __mbt_aa_19853 = 101.0; let __mbt_aa_19854 : String = "leaving tells the first source's thread"; if !(__mbt_aa_19852 == __mbt_aa_19853) { panic("assert_eq failed at owned_chat_views_wbtest.mbt:170" + ": " + __mbt_aa_19854) } }
+  { let __mbt_aa_19855 = place.length(); let __mbt_aa_19856 = 1; if !(__mbt_aa_19855 == __mbt_aa_19856) { panic("assert_eq failed at owned_chat_views_wbtest.mbt:171") } }
+  { let __mbt_aa_19857 = settings::number(Some(place[0].1), "thread"); let __mbt_aa_19858 = 101.0; let __mbt_aa_19859 : String = "the place belongs to the first source's thread"; if !(__mbt_aa_19857 == __mbt_aa_19858) { panic("assert_eq failed at owned_chat_views_wbtest.mbt:172" + ": " + __mbt_aa_19859) } }
+  { let __mbt_aa_19860 = sent.length(); let __mbt_aa_19861 = before; let __mbt_aa_19862 : String = "checking the kept view does not subscribe or leave another reader"; if !(__mbt_aa_19860 == __mbt_aa_19861) { panic("assert_eq failed at owned_chat_views_wbtest.mbt:173" + ": " + __mbt_aa_19862) } }
   draw_first.v = false
   watch_first.stop()
   first_tree.dispose()
-  { let __mbt_aa_19866 = physical_equal(sub, mbt_compat::opt_unwrap(client.peek_topic("chat", params=params))); if !(__mbt_aa_19866) { panic("assertion failed at owned_chat_views_wbtest.mbt:177: expected true") } }
+  { let __mbt_aa_19863 = physical_equal(sub, mbt_compat::opt_unwrap(client.peek_topic("chat", params=params))); if !(__mbt_aa_19863) { panic("assertion failed at owned_chat_views_wbtest.mbt:177: expected true") } }
   let already_stale = watch_second.is_stale()
   let marked_before = marked_second.v
   client.receive_json(mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("id", mbt_compat::MbtJson::Number(sub.id.to_double(), Option::None)), ("value", mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("title", mbt_compat::MbtJson::String("after")), ("messages", mbt_compat::MbtJson::Array([]))])))])))
-  { let __mbt_aa_19867 = already_stale || marked_second.v > marked_before; let __mbt_aa_19868 : String = "the other view is stale before another frame"; if !(__mbt_aa_19867) { panic("assertion failed at owned_chat_views_wbtest.mbt:181: " + __mbt_aa_19868) } }
+  { let __mbt_aa_19864 = already_stale || marked_second.v > marked_before; let __mbt_aa_19865 : String = "the other view is stale before another frame"; if !(__mbt_aa_19864) { panic("assertion failed at owned_chat_views_wbtest.mbt:181: " + __mbt_aa_19865) } }
   t.draw()
-  if second_has_value { { let __mbt_aa_19869 = seen_second.v; let __mbt_aa_19870 = "after"; let __mbt_aa_19871 : String = "the other view reads the new value"; if !(__mbt_aa_19869 == __mbt_aa_19870) { panic("assert_eq failed at owned_chat_views_wbtest.mbt:183" + ": " + __mbt_aa_19871) } } }
-  { let __mbt_aa_19872 = physical_equal(sub, mbt_compat::opt_unwrap(client.peek_topic("chat", params=params))); if !(__mbt_aa_19872) { panic("assertion failed at owned_chat_views_wbtest.mbt:184: expected true") } }
+  if second_has_value { { let __mbt_aa_19866 = seen_second.v; let __mbt_aa_19867 = "after"; let __mbt_aa_19868 : String = "the other view reads the new value"; if !(__mbt_aa_19866 == __mbt_aa_19867) { panic("assert_eq failed at owned_chat_views_wbtest.mbt:183" + ": " + __mbt_aa_19868) } } }
+  { let __mbt_aa_19869 = physical_equal(sub, mbt_compat::opt_unwrap(client.peek_topic("chat", params=params))); if !(__mbt_aa_19869) { panic("assertion failed at owned_chat_views_wbtest.mbt:184: expected true") } }
   watch_second.stop()
   second_tree.dispose()
   sfbase::chat_inputs_left(r)
-  { let __mbt_aa_19873 = client.peek_topic("chat", params=params) is Option::None; if !(__mbt_aa_19873) { panic("assertion failed at owned_chat_views_wbtest.mbt:188: expected true") } }
-  { let __mbt_aa_19874 = mbt_compat::arr_filter(sent, fn(s) { s.contains("\"subscribe\":") }).length(); let __mbt_aa_19875 = 1; if !(__mbt_aa_19874 == __mbt_aa_19875) { panic("assert_eq failed at owned_chat_views_wbtest.mbt:189") } }
+  { let __mbt_aa_19870 = client.peek_topic("chat", params=params) is Option::None; if !(__mbt_aa_19870) { panic("assertion failed at owned_chat_views_wbtest.mbt:188: expected true") } }
+  { let __mbt_aa_19871 = mbt_compat::arr_filter(sent, fn(s) { s.contains("\"subscribe\":") }).length(); let __mbt_aa_19872 = 1; if !(__mbt_aa_19871 == __mbt_aa_19872) { panic("assert_eq failed at owned_chat_views_wbtest.mbt:189") } }
   let ended = mbt_compat::arr_filter(sent, fn(s) {
     let message = match mbt_compat::mbt_json_parse(s) { Ok(__mbt_ok_127) => Some(__mbt_ok_127), Err(_) => None }
     settings::flag(message, "unsubscribe") && settings::number(message, "id") == sub.id.to_double()
   })
-  { let __mbt_aa_19876 = ended.length(); let __mbt_aa_19877 = 1; if !(__mbt_aa_19876 == __mbt_aa_19877) { panic("assert_eq failed at owned_chat_views_wbtest.mbt:194") } }
+  { let __mbt_aa_19873 = ended.length(); let __mbt_aa_19874 = 1; if !(__mbt_aa_19873 == __mbt_aa_19874) { panic("assert_eq failed at owned_chat_views_wbtest.mbt:194") } }
   ui::run_let_go()
 }
 

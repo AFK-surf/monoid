@@ -19,11 +19,11 @@ import "sf"
 ///|
 test "a run whose core's prefs say English leaves the app saying English" {
   let (_t, _) = gate_cold(lang="en", locale="zh-CN")
-  { let __mbt_aa_24971 = sf::language(); let __mbt_aa_24972 = "en"; if !(__mbt_aa_24971 == __mbt_aa_24972) { panic("assert_eq failed at read_after_run_wbtest.mbt:10") } }
+  { let __mbt_aa_24968 = sf::language(); let __mbt_aa_24969 = "en"; if !(__mbt_aa_24968 == __mbt_aa_24969) { panic("assert_eq failed at read_after_run_wbtest.mbt:10") } }
 }
 
 ///|
 test "the next test's landing, its words read in its own run: each title found, whatever the run before said" {
   let (seen, all) = landing_titles()
-  { let __mbt_aa_24973 = seen; let __mbt_aa_24974 = all; if !(__mbt_aa_24973 == __mbt_aa_24974) { panic("assert_eq failed at read_after_run_wbtest.mbt:16") } }
+  { let __mbt_aa_24970 = seen; let __mbt_aa_24971 = all; if !(__mbt_aa_24970 == __mbt_aa_24971) { panic("assert_eq failed at read_after_run_wbtest.mbt:16") } }
 }

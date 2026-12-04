@@ -482,17 +482,12 @@ fn chats_pane_node(
     }
     match view {
       None => {
-        if !@sfbase.first_page_waits.get() {
-          out.push("wait")
-        }
+        out.push("wait")
         (out, false)
       }
       Some(v) => {
         match v.note {
-          Some(n) if v.days.length() == 0 && (n.reading || n.failing.length() > 0) =>
-            if !@sfbase.first_page_waits.get() {
-              out.push("wait")
-            }
+          Some(n) if v.days.length() == 0 && (n.reading || n.failing.length() > 0) => out.push("wait")
           _ => ()
         }
         match v.note {

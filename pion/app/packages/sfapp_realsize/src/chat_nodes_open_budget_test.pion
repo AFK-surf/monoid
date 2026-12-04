@@ -207,7 +207,7 @@ fn chat_nodes_open_measured(win : (String, Double, Double, Int), after? : (ui::T
       }
     }
   }
-  let t = ui::Tester::new(fn(c) { sfapp::view(c, made()) }, tree=fn(root) { sfapp::app_tree(made())(root) }, w=w, h=h, platform=platform, window_corner=sfapptest::test_window_corner(platform), env=[("MBUI_LOCALE", "zh"), ("MBUI_REDUCE_MOTION", "1")], loc="src/sfapp_realsize/chat_nodes_open_budget_test.mbt:358:11-366:4@stillfail")
+  let t = ui::Tester::new(fn(c) { sfapp::view(c, made()) }, tree=fn(root) { sfapp::app_tree(made())(root) }, w=w, h=h, platform=platform, window_corner=sfapptest::test_window_corner(platform), env=[("MBUI_LOCALE", "zh"), ("MBUI_REDUCE_MOTION", "1")], loc="src/sfapp_realsize/chat_nodes_open_budget_test.mbt:359:11-367:4@stillfail")
   t.run_for(sfapptest::squeeze_opening)
   t.frame()
   let cold = chat_nodes_heaviest(0)
@@ -221,12 +221,12 @@ fn chat_nodes_open_measured(win : (String, Double, Double, Int), after? : (ui::T
       mbt_compat::opt_unwrap(ui::view_tree()).event(t.time(), fn() { sfbase::open_page(.Chat(r)) })
       t.run_for(sfapptest::squeeze_opening)
       t.frame()
-      { let __mbt_aa_95 = sfbase::app.nav.top() is .Chat(_); let __mbt_aa_96 : String = "the chat again"; if !(__mbt_aa_95) { panic("assertion failed at chat_nodes_open_budget_test.mbt:378: " + __mbt_aa_96) } }
+      { let __mbt_aa_95 = sfbase::app.nav.top() is .Chat(_); let __mbt_aa_96 : String = "the chat again"; if !(__mbt_aa_95) { panic("assertion failed at chat_nodes_open_budget_test.mbt:379: " + __mbt_aa_96) } }
       let again = chat_nodes_heaviest(from)
       let up = chat_nodes_scrolled(t, w, h)
       (cold, again, up, after(t, made(), r))
     }
-    _ => { { let __mbt_aa_94 = "not on the chat"; panic("abort: fail at chat_nodes_open_budget_test.mbt:370: " + __mbt_aa_94) } }
+    _ => { { let __mbt_aa_94 = "not on the chat"; panic("abort: fail at chat_nodes_open_budget_test.mbt:371: " + __mbt_aa_94) } }
   }
 }
 
@@ -251,7 +251,7 @@ test "a real chat as nodes, opened cold and again from Home and scrolled up: wha
       }
     }
   }
-  { let __mbt_aa_98 = wrong.is_empty(); let __mbt_aa_99 : String = wrong.join(" | "); if !(__mbt_aa_98) { panic("assertion failed at chat_nodes_open_budget_test.mbt:404: " + __mbt_aa_99) } }
+  { let __mbt_aa_98 = wrong.is_empty(); let __mbt_aa_99 : String = wrong.join(" | "); if !(__mbt_aa_98) { panic("assertion failed at chat_nodes_open_budget_test.mbt:405: " + __mbt_aa_99) } }
 }
 
 ///|
@@ -361,10 +361,10 @@ fn chat_nodes_window_read(n : Int, s : (String, Double, Double, Int)) -> (Int, I
   sfbase::open_chat(budget_long_ref)
   let t = ui::Tester::new(fn(c) { sfapp::view(c, src) }, tree=sfapp::app_tree(src), w=w, h=h, platform=platform, begun=fn() {
     sfbase::window_tall.v = h
-  }, loc="src/sfapp_realsize/chat_nodes_open_budget_test.mbt:516:11-518:5@stillfail")
+  }, loc="src/sfapp_realsize/chat_nodes_open_budget_test.mbt:517:11-519:5@stillfail")
   t.run_for(budget_long_opened_ms)
-  { let __mbt_aa_102 = sfbase::app.nav.top() is .Chat(_); let __mbt_aa_103 : String = "\{n}: on the chat"; if !(__mbt_aa_102) { panic("assertion failed at chat_nodes_open_budget_test.mbt:520: " + __mbt_aa_103) } }
-  { let __mbt_aa_104 = t.find(chat_nodes_window_words(n)[2]) is Some(_); let __mbt_aa_105 : String = "\{n}: its last message shown"; if !(__mbt_aa_104) { panic("assertion failed at chat_nodes_open_budget_test.mbt:521: " + __mbt_aa_105) } }
+  { let __mbt_aa_102 = sfbase::app.nav.top() is .Chat(_); let __mbt_aa_103 : String = "\{n}: on the chat"; if !(__mbt_aa_102) { panic("assertion failed at chat_nodes_open_budget_test.mbt:521: " + __mbt_aa_103) } }
+  { let __mbt_aa_104 = t.find(chat_nodes_window_words(n)[2]) is Some(_); let __mbt_aa_105 : String = "\{n}: its last message shown"; if !(__mbt_aa_104) { panic("assertion failed at chat_nodes_open_budget_test.mbt:522: " + __mbt_aa_105) } }
   let opened = sfbase::chat_messages_read.v - read0
   let read1 = sfbase::chat_messages_read.v
   let _ = chat_nodes_scrolled(t, w, h)
@@ -399,7 +399,7 @@ test "a chat opened cold reads as Messages only the messages round what shows: t
 
     }
   }
-  { let __mbt_aa_106 = wrong.is_empty(); let __mbt_aa_107 : String = wrong.join(" | "); if !(__mbt_aa_106) { panic("assertion failed at chat_nodes_open_budget_test.mbt:555: " + __mbt_aa_107) } }
+  { let __mbt_aa_106 = wrong.is_empty(); let __mbt_aa_107 : String = wrong.join(" | "); if !(__mbt_aa_106) { panic("assertion failed at chat_nodes_open_budget_test.mbt:556: " + __mbt_aa_107) } }
 }
 
 ///|
@@ -483,7 +483,7 @@ test "a chat's page made as nodes left kept at rest, holding no chat meanwhile, 
     let b = sfbase::chat_ref("ws1/st1", "s-c2")
     let a_params = sfbase::core_topic_params("chat", sfbase::chat_params(a))
     sfbase::open_chat(a)
-    let t = ui::Tester::new(fn(c) { sfapp::view(c, src) }, tree=sfapp::app_tree(src), w=w, h=h, platform=platform, env=[("MBUI_LOCALE", "zh")], loc="src/sfapp_realsize/chat_nodes_open_budget_test.mbt:649:13-649:134@stillfail")
+    let t = ui::Tester::new(fn(c) { sfapp::view(c, src) }, tree=sfapp::app_tree(src), w=w, h=h, platform=platform, env=[("MBUI_LOCALE", "zh")], loc="src/sfapp_realsize/chat_nodes_open_budget_test.mbt:650:13-650:134@stillfail")
     t.frame()
     chat_kept_left_answer(client, sfbase::chat_params(a))
     t.run_for(sfapptest::squeeze_opening)
@@ -566,7 +566,7 @@ test "a chat's page made as nodes left kept at rest, holding no chat meanwhile, 
       wrong.push("\{name}: the chat still subscribed once its page is let go for good")
     }
   }
-  { let __mbt_aa_117 = wrong.is_empty(); let __mbt_aa_118 : String = wrong.join(" | "); if !(__mbt_aa_117) { panic("assertion failed at chat_nodes_open_budget_test.mbt:733: " + __mbt_aa_118) } }
+  { let __mbt_aa_117 = wrong.is_empty(); let __mbt_aa_118 : String = wrong.join(" | "); if !(__mbt_aa_117) { panic("assertion failed at chat_nodes_open_budget_test.mbt:734: " + __mbt_aa_118) } }
 }
 
 ///|

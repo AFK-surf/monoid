@@ -35,7 +35,7 @@ fn changed_chat(calls : Array[Made], change : (mbt_compat::OrderedMap[String, mb
     })
     let o = m.copy()
     o.set("messages", mbt_compat::MbtJson::Array(all))
-    { let __mbt_su_b_17039 : sfbase::Topic = tp; sfbase::Topic::{ value: Some(mbt_compat::MbtJson::Object(o)), error: __mbt_su_b_17039.error, version: __mbt_su_b_17039.version } }
+    { let __mbt_su_b_17036 : sfbase::Topic = tp; sfbase::Topic::{ value: Some(mbt_compat::MbtJson::Object(o)), error: __mbt_su_b_17036.error, version: __mbt_su_b_17036.version } }
   })
 }
 
@@ -59,21 +59,21 @@ test "a failing notice pressed opens to what failed said of it, as it said it, w
     }
   })
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_17040 = t.find(failed_detail) is Option::None; if !(__mbt_aa_17040) { panic("assertion failed at message_lines_wbtest.mbt:46: expected true") } }
+  { let __mbt_aa_17037 = t.find(failed_detail) is Option::None; if !(__mbt_aa_17037) { panic("assertion failed at message_lines_wbtest.mbt:46: expected true") } }
   t.tap_text(failed_notice)
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_17041 = t.find(failed_detail) is Some(_); let __mbt_aa_17042 : String = "\{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = mbt_compat::arr_map(t.words(), fn(w) { w.0 }); let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_17041) { panic("assertion failed at message_lines_wbtest.mbt:49: " + __mbt_aa_17042) } }
+  { let __mbt_aa_17038 = t.find(failed_detail) is Some(_); let __mbt_aa_17039 : String = "\{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = mbt_compat::arr_map(t.words(), fn(w) { w.0 }); let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_17038) { panic("assertion failed at message_lines_wbtest.mbt:49: " + __mbt_aa_17039) } }
   t.tap_text("复制")
   t.draw()
-  { let __mbt_aa_17043 = t.clipboard(); let __mbt_aa_17044 = failed_detail; if !(__mbt_aa_17043 == __mbt_aa_17044) { panic("assert_eq failed at message_lines_wbtest.mbt:52") } }
-  { let __mbt_aa_17045 = t.find("已复制") is Some(_); if !(__mbt_aa_17045) { panic("assertion failed at message_lines_wbtest.mbt:53: expected true") } }
+  { let __mbt_aa_17040 = t.clipboard(); let __mbt_aa_17041 = failed_detail; if !(__mbt_aa_17040 == __mbt_aa_17041) { panic("assert_eq failed at message_lines_wbtest.mbt:52") } }
+  { let __mbt_aa_17042 = t.find("已复制") is Some(_); if !(__mbt_aa_17042) { panic("assertion failed at message_lines_wbtest.mbt:53: expected true") } }
   t.run_for(sf::copied_ms)
-  { let __mbt_aa_17046 = t.find("已复制") is Option::None; if !(__mbt_aa_17046) { panic("assertion failed at message_lines_wbtest.mbt:55: expected true") } }
-  { let __mbt_aa_17047 = t.find("复制") is Some(_); if !(__mbt_aa_17047) { panic("assertion failed at message_lines_wbtest.mbt:56: expected true") } }
+  { let __mbt_aa_17043 = t.find("已复制") is Option::None; if !(__mbt_aa_17043) { panic("assertion failed at message_lines_wbtest.mbt:55: expected true") } }
+  { let __mbt_aa_17044 = t.find("复制") is Some(_); if !(__mbt_aa_17044) { panic("assertion failed at message_lines_wbtest.mbt:56: expected true") } }
   // pressed again, closed
   t.tap_text(failed_notice)
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_17048 = t.find(failed_detail) is Option::None; if !(__mbt_aa_17048) { panic("assertion failed at message_lines_wbtest.mbt:60: expected true") } }
+  { let __mbt_aa_17045 = t.find(failed_detail) is Option::None; if !(__mbt_aa_17045) { panic("assertion failed at message_lines_wbtest.mbt:60: expected true") } }
 }
 
 ///|
@@ -96,13 +96,13 @@ test "the viewer's message waiting for a runtime its station lacks says so under
   t.run_for(ui::move_most_ms)
   let (_, my) = mbt_compat::opt_unwrap(t.find("还有深色模式也看一下"))
   let (_, by) = mbt_compat::opt_unwrap(t.find("Willow 上没有 codex"))
-  { let __mbt_aa_17049 = by > my; let __mbt_aa_17050 : String = "\{mbt_compat::double_to_string(by)} \{mbt_compat::double_to_string(my)}"; if !(__mbt_aa_17049) { panic("assertion failed at message_lines_wbtest.mbt:83: " + __mbt_aa_17050) } }
+  { let __mbt_aa_17046 = by > my; let __mbt_aa_17047 : String = "\{mbt_compat::double_to_string(by)} \{mbt_compat::double_to_string(my)}"; if !(__mbt_aa_17046) { panic("assertion failed at message_lines_wbtest.mbt:83: " + __mbt_aa_17047) } }
   t.tap_text("安装")
   t.draw()
   let made = named(calls, "software.update")
-  { let __mbt_aa_17051 = made.length(); let __mbt_aa_17052 = 1; if !(__mbt_aa_17051 == __mbt_aa_17052) { panic("assert_eq failed at message_lines_wbtest.mbt:87") } }
-  { let __mbt_aa_17053 = settings::text(Some(made[0].params), "station"); let __mbt_aa_17054 = "ws1/st1"; if !(__mbt_aa_17053 == __mbt_aa_17054) { panic("assert_eq failed at message_lines_wbtest.mbt:88") } }
-  { let __mbt_aa_17055 = settings::text(Some(made[0].params), "id"); let __mbt_aa_17056 = "codex"; if !(__mbt_aa_17055 == __mbt_aa_17056) { panic("assert_eq failed at message_lines_wbtest.mbt:89") } }
+  { let __mbt_aa_17048 = made.length(); let __mbt_aa_17049 = 1; if !(__mbt_aa_17048 == __mbt_aa_17049) { panic("assert_eq failed at message_lines_wbtest.mbt:87") } }
+  { let __mbt_aa_17050 = settings::text(Some(made[0].params), "station"); let __mbt_aa_17051 = "ws1/st1"; if !(__mbt_aa_17050 == __mbt_aa_17051) { panic("assert_eq failed at message_lines_wbtest.mbt:88") } }
+  { let __mbt_aa_17052 = settings::text(Some(made[0].params), "id"); let __mbt_aa_17053 = "codex"; if !(__mbt_aa_17052 == __mbt_aa_17053) { panic("assert_eq failed at message_lines_wbtest.mbt:89") } }
 }
 
 ///|
@@ -110,10 +110,10 @@ test "a runtime installing says how far under the message, and pressed then inst
   let calls : Array[Made] = []
   let t = blocked_chat(calls, Some(mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("runtime", mbt_compat::MbtJson::String("codex")), ("state", mbt_compat::MbtJson::String("installing")), ("title", mbt_compat::MbtJson::String("正在安装 codex")), ("percent", mbt_compat::MbtJson::Number(Double::from_bits(0x4044000000000000UL.reinterpret_as_int64()), Option::None))]))))
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_17057 = t.find("正在安装 codex 40%") is Some(_); let __mbt_aa_17058 : String = "\{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = mbt_compat::arr_map(t.words(), fn(w) { w.0 }); let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_17057) { panic("assertion failed at message_lines_wbtest.mbt:97: " + __mbt_aa_17058) } }
+  { let __mbt_aa_17054 = t.find("正在安装 codex 40%") is Some(_); let __mbt_aa_17055 : String = "\{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = mbt_compat::arr_map(t.words(), fn(w) { w.0 }); let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_17054) { panic("assertion failed at message_lines_wbtest.mbt:97: " + __mbt_aa_17055) } }
   t.tap_text("正在安装 codex 40%")
   t.draw()
-  { let __mbt_aa_17059 = named(calls, "software.update").length(); let __mbt_aa_17060 = 0; if !(__mbt_aa_17059 == __mbt_aa_17060) { panic("assert_eq failed at message_lines_wbtest.mbt:100") } }
+  { let __mbt_aa_17056 = named(calls, "software.update").length(); let __mbt_aa_17057 = 0; if !(__mbt_aa_17056 == __mbt_aa_17057) { panic("assert_eq failed at message_lines_wbtest.mbt:100") } }
 }
 
 ///|
@@ -125,8 +125,8 @@ test "the viewer's message its agent has not taken yet says 等待 agent 接收 
   match t.find("等待 agent 接收") {
     Some((_, wy)) => {
 
-      { let __mbt_aa_17062 = wy > my; if !(__mbt_aa_17062) { panic("assertion failed at message_lines_wbtest.mbt:110: expected true") } }
+      { let __mbt_aa_17059 = wy > my; if !(__mbt_aa_17059) { panic("assertion failed at message_lines_wbtest.mbt:110: expected true") } }
     }
-    _ => { { let __mbt_aa_17061 = "\{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = mbt_compat::arr_map(t.words(), fn(w) { w.0 }); let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; panic("abort: fail at message_lines_wbtest.mbt:109: " + __mbt_aa_17061) } }
+    _ => { { let __mbt_aa_17058 = "\{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = mbt_compat::arr_map(t.words(), fn(w) { w.0 }); let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; panic("abort: fail at message_lines_wbtest.mbt:109: " + __mbt_aa_17058) } }
   }
 }

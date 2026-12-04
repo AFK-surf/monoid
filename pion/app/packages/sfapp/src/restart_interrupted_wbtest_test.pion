@@ -37,7 +37,7 @@ test "restart interrupted card updates reactively, dispatches resume/dismiss, an
     let calls : Array[Made] = []
     let version = mbt_compat::ref_new(1)
     let interrupted : signals::Signal[Option[mbt_compat::MbtJson]] = signals::signal(Some(restart_interrupted_json(12, [("s-cut-1", "修复登录态失效续跑问题"), ("s-cut-2", "检查 macOS 内存压力检测逻辑"), ("s-cut-3", "排查飞书长连接断连原因")]),))
-    let src : sfbase::Source = { let __mbt_su_b_25670 : sfbase::Source = base; sfbase::Source::{ topic_read: fn(name, params) {
+    let src : sfbase::Source = { let __mbt_su_b_25667 : sfbase::Source = base; sfbase::Source::{ topic_read: fn(name, params) {
       let snap = base.topic(name, params).get().snapshot()
       if name == "chats" {
         let cur = interrupted.get()
@@ -57,14 +57,14 @@ test "restart interrupted card updates reactively, dispatches resume/dismiss, an
       } else {
         snap
       }
-    }, topic_key: __mbt_su_b_25670.topic_key, topic_keyed: __mbt_su_b_25670.topic_keyed, topic_scope: __mbt_su_b_25670.topic_scope, topic_alive: __mbt_su_b_25670.topic_alive, topic_lease_own: __mbt_su_b_25670.topic_lease_own, waits: __mbt_su_b_25670.waits, generation: __mbt_su_b_25670.generation, call: fn(name, params, done) {
+    }, topic_key: __mbt_su_b_25667.topic_key, topic_keyed: __mbt_su_b_25667.topic_keyed, topic_scope: __mbt_su_b_25667.topic_scope, topic_alive: __mbt_su_b_25667.topic_alive, topic_lease_own: __mbt_su_b_25667.topic_lease_own, waits: __mbt_su_b_25667.waits, generation: __mbt_su_b_25667.generation, call: fn(name, params, done) {
       calls.push(Made::{ name: name, params: params, bytes: Option::None, done: done })
       if name == "station.resumeInterrupted" || name == "station.dismissInterrupted" {
         done(Ok(mbt_compat::MbtJson::Object(mbt_compat::ordered_map_new())))
       } else {
         (base.call)(name, params, done)
       }
-    }, call_bytes: __mbt_su_b_25670.call_bytes, read_bytes: __mbt_su_b_25670.read_bytes, read_going: __mbt_su_b_25670.read_going, stream: __mbt_su_b_25670.stream, cancel: __mbt_su_b_25670.cancel, sign_in: __mbt_su_b_25670.sign_in, signing_in: __mbt_su_b_25670.signing_in, sign_in_step: __mbt_su_b_25670.sign_in_step, picture: __mbt_su_b_25670.picture, picture_waits: __mbt_su_b_25670.picture_waits, fatal: __mbt_su_b_25670.fatal, file: __mbt_su_b_25670.file, poster: __mbt_su_b_25670.poster, draft_picture: __mbt_su_b_25670.draft_picture, images: __mbt_su_b_25670.images, now: __mbt_su_b_25670.now, leave: __mbt_su_b_25670.leave, release: __mbt_su_b_25670.release, refresh: __mbt_su_b_25670.refresh, read_only: __mbt_su_b_25670.read_only, reads_ahead: __mbt_su_b_25670.reads_ahead, asks_devices: __mbt_su_b_25670.asks_devices, asks_outline: __mbt_su_b_25670.asks_outline, switches_ahead: __mbt_su_b_25670.switches_ahead, asks_station_updates: __mbt_su_b_25670.asks_station_updates, asks_station_move: __mbt_su_b_25670.asks_station_move, asks_station_workspaces: __mbt_su_b_25670.asks_station_workspaces, asks_terminals: __mbt_su_b_25670.asks_terminals, asks_agent_rates: __mbt_su_b_25670.asks_agent_rates, swr_views: __mbt_su_b_25670.swr_views, gates_opens: __mbt_su_b_25670.gates_opens } }
+    }, call_bytes: __mbt_su_b_25667.call_bytes, read_bytes: __mbt_su_b_25667.read_bytes, read_going: __mbt_su_b_25667.read_going, stream: __mbt_su_b_25667.stream, cancel: __mbt_su_b_25667.cancel, sign_in: __mbt_su_b_25667.sign_in, signing_in: __mbt_su_b_25667.signing_in, sign_in_step: __mbt_su_b_25667.sign_in_step, picture: __mbt_su_b_25667.picture, picture_waits: __mbt_su_b_25667.picture_waits, fatal: __mbt_su_b_25667.fatal, file: __mbt_su_b_25667.file, poster: __mbt_su_b_25667.poster, draft_picture: __mbt_su_b_25667.draft_picture, images: __mbt_su_b_25667.images, now: __mbt_su_b_25667.now, leave: __mbt_su_b_25667.leave, release: __mbt_su_b_25667.release, refresh: __mbt_su_b_25667.refresh, read_only: __mbt_su_b_25667.read_only, reads_ahead: __mbt_su_b_25667.reads_ahead, asks_devices: __mbt_su_b_25667.asks_devices, asks_outline: __mbt_su_b_25667.asks_outline, switches_ahead: __mbt_su_b_25667.switches_ahead, asks_station_updates: __mbt_su_b_25667.asks_station_updates, asks_station_move: __mbt_su_b_25667.asks_station_move, asks_station_workspaces: __mbt_su_b_25667.asks_station_workspaces, asks_terminals: __mbt_su_b_25667.asks_terminals, asks_agent_rates: __mbt_su_b_25667.asks_agent_rates, swr_views: __mbt_su_b_25667.swr_views, gates_opens: __mbt_su_b_25667.gates_opens } }
     let push_interrupted = fn(next : Option[mbt_compat::MbtJson]) {
       version.v += 1
       interrupted.set(next)
@@ -75,47 +75,47 @@ test "restart interrupted card updates reactively, dispatches resume/dismiss, an
 
     // 1. Initial render: station header + summary + action buttons visible, preview list collapsed
     let summary_12 = "意外重启，12 个对话中断"
-    { let __mbt_aa_25671 = t.find("AFK-东京服务器") is Some(_); let __mbt_aa_25672 : String = at + ": station name missing"; if !(__mbt_aa_25671) { panic("assertion failed at restart_interrupted_wbtest.mbt:82: " + __mbt_aa_25672) } }
-    { let __mbt_aa_25673 = t.find(summary_12) is Some(_); let __mbt_aa_25674 : String = at + ": initial summary missing"; if !(__mbt_aa_25673) { panic("assertion failed at restart_interrupted_wbtest.mbt:83: " + __mbt_aa_25674) } }
-    { let __mbt_aa_25675 = t.query(.Button, label="全部拉起") is Some(_); let __mbt_aa_25676 : String = at + ": resumeAll missing"; if !(__mbt_aa_25675) { panic("assertion failed at restart_interrupted_wbtest.mbt:84: " + __mbt_aa_25676) } }
-    { let __mbt_aa_25677 = t.query(.Button, label="忽略") is Some(_); let __mbt_aa_25678 : String = at + ": dismiss missing"; if !(__mbt_aa_25677) { panic("assertion failed at restart_interrupted_wbtest.mbt:85: " + __mbt_aa_25678) } }
-    { let __mbt_aa_25679 = t.find("修复登录态失效续跑问题") is Option::None; let __mbt_aa_25680 : String = at + ": preview should start collapsed"; if !(__mbt_aa_25679) { panic("assertion failed at restart_interrupted_wbtest.mbt:86: " + __mbt_aa_25680) } }
+    { let __mbt_aa_25668 = t.find("AFK-东京服务器") is Some(_); let __mbt_aa_25669 : String = at + ": station name missing"; if !(__mbt_aa_25668) { panic("assertion failed at restart_interrupted_wbtest.mbt:82: " + __mbt_aa_25669) } }
+    { let __mbt_aa_25670 = t.find(summary_12) is Some(_); let __mbt_aa_25671 : String = at + ": initial summary missing"; if !(__mbt_aa_25670) { panic("assertion failed at restart_interrupted_wbtest.mbt:83: " + __mbt_aa_25671) } }
+    { let __mbt_aa_25672 = t.query(.Button, label="全部拉起") is Some(_); let __mbt_aa_25673 : String = at + ": resumeAll missing"; if !(__mbt_aa_25672) { panic("assertion failed at restart_interrupted_wbtest.mbt:84: " + __mbt_aa_25673) } }
+    { let __mbt_aa_25674 = t.query(.Button, label="忽略") is Some(_); let __mbt_aa_25675 : String = at + ": dismiss missing"; if !(__mbt_aa_25674) { panic("assertion failed at restart_interrupted_wbtest.mbt:85: " + __mbt_aa_25675) } }
+    { let __mbt_aa_25676 = t.find("修复登录态失效续跑问题") is Option::None; let __mbt_aa_25677 : String = at + ": preview should start collapsed"; if !(__mbt_aa_25676) { panic("assertion failed at restart_interrupted_wbtest.mbt:86: " + __mbt_aa_25677) } }
 
     // 2. Tap summary row to expand preview list
     let hdr = mbt_compat::opt_unwrap(t.find(summary_12))
     t.tap(hdr.0, hdr.1)
     t.run_for(ui::move_most_ms)
-    { let __mbt_aa_25681 = t.find("修复登录态失效续跑问题") is Some(_); let __mbt_aa_25682 : String = at + ": expanded chat 1 missing"; if !(__mbt_aa_25681) { panic("assertion failed at restart_interrupted_wbtest.mbt:92: " + __mbt_aa_25682) } }
-    { let __mbt_aa_25683 = t.find("检查 macOS 内存压力检测逻辑") is Some(_); let __mbt_aa_25684 : String = at + ": expanded chat 2 missing"; if !(__mbt_aa_25683) { panic("assertion failed at restart_interrupted_wbtest.mbt:93: " + __mbt_aa_25684) } }
-    { let __mbt_aa_25685 = t.find("排查飞书长连接断连原因") is Some(_); let __mbt_aa_25686 : String = at + ": expanded chat 3 missing"; if !(__mbt_aa_25685) { panic("assertion failed at restart_interrupted_wbtest.mbt:94: " + __mbt_aa_25686) } }
-    { let __mbt_aa_25687 = t.find("还有 9 个对话") is Some(_); let __mbt_aa_25688 : String = at + ": more count 9 missing"; if !(__mbt_aa_25687) { panic("assertion failed at restart_interrupted_wbtest.mbt:95: " + __mbt_aa_25688) } }
+    { let __mbt_aa_25678 = t.find("修复登录态失效续跑问题") is Some(_); let __mbt_aa_25679 : String = at + ": expanded chat 1 missing"; if !(__mbt_aa_25678) { panic("assertion failed at restart_interrupted_wbtest.mbt:92: " + __mbt_aa_25679) } }
+    { let __mbt_aa_25680 = t.find("检查 macOS 内存压力检测逻辑") is Some(_); let __mbt_aa_25681 : String = at + ": expanded chat 2 missing"; if !(__mbt_aa_25680) { panic("assertion failed at restart_interrupted_wbtest.mbt:93: " + __mbt_aa_25681) } }
+    { let __mbt_aa_25682 = t.find("排查飞书长连接断连原因") is Some(_); let __mbt_aa_25683 : String = at + ": expanded chat 3 missing"; if !(__mbt_aa_25682) { panic("assertion failed at restart_interrupted_wbtest.mbt:94: " + __mbt_aa_25683) } }
+    { let __mbt_aa_25684 = t.find("还有 9 个对话") is Some(_); let __mbt_aa_25685 : String = at + ": more count 9 missing"; if !(__mbt_aa_25684) { panic("assertion failed at restart_interrupted_wbtest.mbt:95: " + __mbt_aa_25685) } }
 
     // 3. Core pushes updated count & chats -> summary & expanded list update reactively without collapsing
     push_interrupted(Some(restart_interrupted_json(4, [("s-cut-2", "检查 macOS 内存压力检测逻辑"), ("s-cut-3", "排查飞书长连接断连原因")]),))
     t.run_for(ui::move_most_ms)
     let summary_4 = "意外重启，4 个对话中断"
-    { let __mbt_aa_25689 = t.find(summary_4) is Some(_); let __mbt_aa_25690 : String = at + ": updated count 4 summary missing"; if !(__mbt_aa_25689) { panic("assertion failed at restart_interrupted_wbtest.mbt:108: " + __mbt_aa_25690) } }
-    { let __mbt_aa_25691 = t.find("修复登录态失效续跑问题") is Option::None; let __mbt_aa_25692 : String = at + ": removed chat 1 still shown"; if !(__mbt_aa_25691) { panic("assertion failed at restart_interrupted_wbtest.mbt:109: " + __mbt_aa_25692) } }
-    { let __mbt_aa_25693 = t.find("检查 macOS 内存压力检测逻辑") is Some(_); let __mbt_aa_25694 : String = at + ": expanded chat 2 should remain visible"; if !(__mbt_aa_25693) { panic("assertion failed at restart_interrupted_wbtest.mbt:110: " + __mbt_aa_25694) } }
-    { let __mbt_aa_25695 = t.find("还有 2 个对话") is Some(_); let __mbt_aa_25696 : String = at + ": updated more count 2 missing"; if !(__mbt_aa_25695) { panic("assertion failed at restart_interrupted_wbtest.mbt:111: " + __mbt_aa_25696) } }
+    { let __mbt_aa_25686 = t.find(summary_4) is Some(_); let __mbt_aa_25687 : String = at + ": updated count 4 summary missing"; if !(__mbt_aa_25686) { panic("assertion failed at restart_interrupted_wbtest.mbt:108: " + __mbt_aa_25687) } }
+    { let __mbt_aa_25688 = t.find("修复登录态失效续跑问题") is Option::None; let __mbt_aa_25689 : String = at + ": removed chat 1 still shown"; if !(__mbt_aa_25688) { panic("assertion failed at restart_interrupted_wbtest.mbt:109: " + __mbt_aa_25689) } }
+    { let __mbt_aa_25690 = t.find("检查 macOS 内存压力检测逻辑") is Some(_); let __mbt_aa_25691 : String = at + ": expanded chat 2 should remain visible"; if !(__mbt_aa_25690) { panic("assertion failed at restart_interrupted_wbtest.mbt:110: " + __mbt_aa_25691) } }
+    { let __mbt_aa_25692 = t.find("还有 2 个对话") is Some(_); let __mbt_aa_25693 : String = at + ": updated more count 2 missing"; if !(__mbt_aa_25692) { panic("assertion failed at restart_interrupted_wbtest.mbt:111: " + __mbt_aa_25693) } }
 
     // 4. Tap summary row again to collapse
     let hdr4 = mbt_compat::opt_unwrap(t.find(summary_4))
     t.tap(hdr4.0, hdr4.1)
     t.run_for(ui::move_most_ms)
-    { let __mbt_aa_25697 = t.find("检查 macOS 内存压力检测逻辑") is Option::None; let __mbt_aa_25698 : String = at + ": preview should collapse"; if !(__mbt_aa_25697) { panic("assertion failed at restart_interrupted_wbtest.mbt:117: " + __mbt_aa_25698) } }
+    { let __mbt_aa_25694 = t.find("检查 macOS 内存压力检测逻辑") is Option::None; let __mbt_aa_25695 : String = at + ": preview should collapse"; if !(__mbt_aa_25694) { panic("assertion failed at restart_interrupted_wbtest.mbt:117: " + __mbt_aa_25695) } }
 
     // 5. Click 全部拉起 -> dispatches station.resumeInterrupted and optimistically hides card
     t.click(.Button, label="全部拉起")
     // (it leaves by its way, drawn as it goes, not emptied at once: rows under it never jump up)
     t.run_for(ui::move_least_ms / 4.0)
-    { let __mbt_aa_25699 = t.find(summary_4) is Some(_); let __mbt_aa_25700 : String = at + ": card vanished at once instead of leaving by its way"; if !(__mbt_aa_25699) { panic("assertion failed at restart_interrupted_wbtest.mbt:123: " + __mbt_aa_25700) } }
+    { let __mbt_aa_25696 = t.find(summary_4) is Some(_); let __mbt_aa_25697 : String = at + ": card vanished at once instead of leaving by its way"; if !(__mbt_aa_25696) { panic("assertion failed at restart_interrupted_wbtest.mbt:123: " + __mbt_aa_25697) } }
     t.run_for(ui::move_most_ms)
-    { let __mbt_aa_25701 = mbt_compat::arr_iter(calls).any(fn(c) {
+    { let __mbt_aa_25698 = mbt_compat::arr_iter(calls).any(fn(c) {
       c.name == "station.resumeInterrupted" &&
       settings::field(Some(c.params), "station") == Some(mbt_compat::MbtJson::String("ws1/st-tokyo"))
-    }); let __mbt_aa_25702 : String = at + ": station.resumeInterrupted not called"; if !(__mbt_aa_25701) { panic("assertion failed at restart_interrupted_wbtest.mbt:125: " + __mbt_aa_25702) } }
-    { let __mbt_aa_25703 = t.find(summary_4) is Option::None; let __mbt_aa_25704 : String = at + ": card should hide optimistically after resumeAll"; if !(__mbt_aa_25703) { panic("assertion failed at restart_interrupted_wbtest.mbt:132: " + __mbt_aa_25704) } }
+    }); let __mbt_aa_25699 : String = at + ": station.resumeInterrupted not called"; if !(__mbt_aa_25698) { panic("assertion failed at restart_interrupted_wbtest.mbt:125: " + __mbt_aa_25699) } }
+    { let __mbt_aa_25700 = t.find(summary_4) is Option::None; let __mbt_aa_25701 : String = at + ": card should hide optimistically after resumeAll"; if !(__mbt_aa_25700) { panic("assertion failed at restart_interrupted_wbtest.mbt:132: " + __mbt_aa_25701) } }
 
     // 6. Core clears interrupted (prunes restart_interrupted_gone), then same station restarts again -> card reappears
     push_interrupted(Option::None)
@@ -123,17 +123,17 @@ test "restart interrupted card updates reactively, dispatches resume/dismiss, an
     push_interrupted(Some(restart_interrupted_json(2, [("s-cut-new", "二次重启中断的对话")]),))
     t.run_for(ui::move_most_ms)
     let summary_2 = "意外重启，2 个对话中断"
-    { let __mbt_aa_25705 = t.find(summary_2) is Some(_); let __mbt_aa_25706 : String = at + ": card must reappear on second restart of same station"; if !(__mbt_aa_25705) { panic("assertion failed at restart_interrupted_wbtest.mbt:146: " + __mbt_aa_25706) } }
+    { let __mbt_aa_25702 = t.find(summary_2) is Some(_); let __mbt_aa_25703 : String = at + ": card must reappear on second restart of same station"; if !(__mbt_aa_25702) { panic("assertion failed at restart_interrupted_wbtest.mbt:146: " + __mbt_aa_25703) } }
 
     // 7. Click 忽略 -> dispatches station.dismissInterrupted and optimistically hides card
     t.click(.Button, label="忽略")
     t.run_for(ui::move_least_ms / 4.0)
-    { let __mbt_aa_25707 = t.find(summary_2) is Some(_); let __mbt_aa_25708 : String = at + ": card vanished at once instead of leaving by its way after dismiss"; if !(__mbt_aa_25707) { panic("assertion failed at restart_interrupted_wbtest.mbt:151: " + __mbt_aa_25708) } }
+    { let __mbt_aa_25704 = t.find(summary_2) is Some(_); let __mbt_aa_25705 : String = at + ": card vanished at once instead of leaving by its way after dismiss"; if !(__mbt_aa_25704) { panic("assertion failed at restart_interrupted_wbtest.mbt:151: " + __mbt_aa_25705) } }
     t.run_for(ui::move_most_ms)
-    { let __mbt_aa_25709 = mbt_compat::arr_iter(calls).any(fn(c) {
+    { let __mbt_aa_25706 = mbt_compat::arr_iter(calls).any(fn(c) {
       c.name == "station.dismissInterrupted" &&
       settings::field(Some(c.params), "station") == Some(mbt_compat::MbtJson::String("ws1/st-tokyo"))
-    }); let __mbt_aa_25710 : String = at + ": station.dismissInterrupted not called"; if !(__mbt_aa_25709) { panic("assertion failed at restart_interrupted_wbtest.mbt:153: " + __mbt_aa_25710) } }
-    { let __mbt_aa_25711 = t.find(summary_2) is Option::None; let __mbt_aa_25712 : String = at + ": card should hide optimistically after dismiss"; if !(__mbt_aa_25711) { panic("assertion failed at restart_interrupted_wbtest.mbt:160: " + __mbt_aa_25712) } }
+    }); let __mbt_aa_25707 : String = at + ": station.dismissInterrupted not called"; if !(__mbt_aa_25706) { panic("assertion failed at restart_interrupted_wbtest.mbt:153: " + __mbt_aa_25707) } }
+    { let __mbt_aa_25708 = t.find(summary_2) is Option::None; let __mbt_aa_25709 : String = at + ": card should hide optimistically after dismiss"; if !(__mbt_aa_25708) { panic("assertion failed at restart_interrupted_wbtest.mbt:160: " + __mbt_aa_25709) } }
   }
 }

@@ -472,8 +472,8 @@ test "chat-station-ref" {
   let t = (match screen("chat-station-ref", ui::move_most_ms) { Ok(__mbt_ok_372) => __mbt_ok_372, Err(__mbt_err_373) => panic((__mbt_err_373).to_string()) })
   (match screen_check(t, "chat-station-ref") { Ok(__mbt_ok_374) => __mbt_ok_374, Err(__mbt_err_375) => panic((__mbt_err_375).to_string()) })
   // the station's file in the draft its card in the composer: its name, the station it is on and how it goes
-  { let __mbt_aa_25980 = t.locate("=发布清单").length() > 0; let __mbt_aa_25981 : String = "no card of the draft's station file in the composer"; if !(__mbt_aa_25980) { panic("assertion failed at screens_wbtest.mbt:483: " + __mbt_aa_25981) } }
-  { let __mbt_aa_25982 = t.locate("=Willow · 路径").length() > 0; let __mbt_aa_25983 : String = "the card says not where the file is and how it goes"; if !(__mbt_aa_25982) { panic("assertion failed at screens_wbtest.mbt:484: " + __mbt_aa_25983) } }
+  { let __mbt_aa_25977 = t.locate("=发布清单").length() > 0; let __mbt_aa_25978 : String = "no card of the draft's station file in the composer"; if !(__mbt_aa_25977) { panic("assertion failed at screens_wbtest.mbt:483: " + __mbt_aa_25978) } }
+  { let __mbt_aa_25979 = t.locate("=Willow · 路径").length() > 0; let __mbt_aa_25980 : String = "the card says not where the file is and how it goes"; if !(__mbt_aa_25979) { panic("assertion failed at screens_wbtest.mbt:484: " + __mbt_aa_25980) } }
 }
 
 ///|
@@ -486,7 +486,7 @@ test "chat-station-sheet" {
   let t = (match screen("chat-station-sheet", ui::move_most_ms) { Ok(__mbt_ok_378) => __mbt_ok_378, Err(__mbt_err_379) => panic((__mbt_err_379).to_string()) })
   (match screen_check(t, "chat-station-sheet") { Ok(__mbt_ok_380) => __mbt_ok_380, Err(__mbt_err_381) => panic((__mbt_err_381).to_string()) })
   // its card's panel up: how it goes
-  { let __mbt_aa_25984 = t.locate("=发送方式").length() > 0; let __mbt_aa_25985 : String = "no panel of the station's file"; if !(__mbt_aa_25984) { panic("assertion failed at screens_wbtest.mbt:497: " + __mbt_aa_25985) } }
+  { let __mbt_aa_25981 = t.locate("=发送方式").length() > 0; let __mbt_aa_25982 : String = "no panel of the station's file"; if !(__mbt_aa_25981) { panic("assertion failed at screens_wbtest.mbt:497: " + __mbt_aa_25982) } }
 }
 
 // A chat's history; a chat's sheets over the chat pushed (shots.sh DECIDE)

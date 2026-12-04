@@ -42,13 +42,13 @@ fn side_bar_run(keep : Bool, again : Bool) -> (Double, Double) {
 ///|
 test "the chats' list's scroll bar runs clear of 新建对话 over it, built every frame" {
   let (top, band) = side_bar_run(false, false)
-  { let __mbt_aa_27396 = top >= band; let __mbt_aa_27397 : String = "thumb at \{mbt_compat::double_to_string(top)}, 新建对话 to \{mbt_compat::double_to_string(band)}"; if !(__mbt_aa_27396) { panic("assertion failed at side_bar_clear_wbtest.mbt:31: " + __mbt_aa_27397) } }
+  { let __mbt_aa_27393 = top >= band; let __mbt_aa_27394 : String = "thumb at \{mbt_compat::double_to_string(top)}, 新建对话 to \{mbt_compat::double_to_string(band)}"; if !(__mbt_aa_27393) { panic("assertion failed at side_bar_clear_wbtest.mbt:31: " + __mbt_aa_27394) } }
 }
 
 ///|
 test "the chats' list's scroll bar runs clear of 新建对话 over it, parts kept as a host keeps them" {
   let (top, band) = side_bar_run(true, true)
-  { let __mbt_aa_27398 = top >= band; let __mbt_aa_27399 : String = "thumb at \{mbt_compat::double_to_string(top)}, 新建对话 to \{mbt_compat::double_to_string(band)}"; if !(__mbt_aa_27398) { panic("assertion failed at side_bar_clear_wbtest.mbt:37: " + __mbt_aa_27399) } }
+  { let __mbt_aa_27395 = top >= band; let __mbt_aa_27396 : String = "thumb at \{mbt_compat::double_to_string(top)}, 新建对话 to \{mbt_compat::double_to_string(band)}"; if !(__mbt_aa_27395) { panic("assertion failed at side_bar_clear_wbtest.mbt:37: " + __mbt_aa_27396) } }
 }
 
 ///|
@@ -60,5 +60,5 @@ test "the chats' list scrolled under 新建对话's band: the pointer over the b
   let (nx, _, _, _) = mbt_compat::opt_unwrap(t.rect_of("新建对话"))
   t.move_to(nx, 4.0)
   t.run_for(sf::dur_ms)
-  { let __mbt_aa_27400 = t.cursor(); let __mbt_aa_27401 : String = "over band top margin: arrow, not the scrolled row's hand"; if !(__mbt_aa_27400 == .Arrow) { panic("assert_eq failed at side_bar_clear_wbtest.mbt:49" + ": " + __mbt_aa_27401) } }
+  { let __mbt_aa_27397 = t.cursor(); let __mbt_aa_27398 : String = "over band top margin: arrow, not the scrolled row's hand"; if !(__mbt_aa_27397 == .Arrow) { panic("assert_eq failed at side_bar_clear_wbtest.mbt:49" + ": " + __mbt_aa_27398) } }
 }

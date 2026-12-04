@@ -858,66 +858,36 @@ test "D5: Android cold-start loading and exit stay locked at full display refres
 }
 
 ///|
-test "cold start omits throwaway skeleton rows while first_page_waits and mounts them cleanly if first_page_ms expires" {
-  new_run()
-  let accounts = signals::signal(false, same=fn(a, b) { a == b })
-  let workspaces_ready = signals::signal(false, same=fn(a, b) { a == b })
-  let chats_ready = signals::signal(false, same=fn(a, b) { a == b })
-  let base = sffixture::fixture("home")
-  let src : sfbase::Source = { let __mbt_su_b_14088 : sfbase::Source = base; sfbase::Source::{ topic_read: fn(name, params) {
-    if name == "accounts" && !accounts.get() {
-      return sfbase::Topic::{ value: Option::None, error: Option::None, version: 0 }
-    }
-    if (name == "workspaces" || name == "prefs") && !workspaces_ready.get() {
-      return sfbase::Topic::{ value: Option::None, error: Option::None, version: 0 }
-    }
-    if (name == "chats" || name == "workspaceMarks" || name == "doing" || name == "lock" || name == "changelog") &&
-    !chats_ready.get() {
-      return sfbase::Topic::{ value: Option::None, error: Option::None, version: 0 }
-    }
-    base.topic(name, params).get().snapshot()
-  }, topic_key: __mbt_su_b_14088.topic_key, topic_keyed: __mbt_su_b_14088.topic_keyed, topic_scope: __mbt_su_b_14088.topic_scope, topic_alive: __mbt_su_b_14088.topic_alive, topic_lease_own: __mbt_su_b_14088.topic_lease_own, waits: __mbt_su_b_14088.waits, generation: __mbt_su_b_14088.generation, call: __mbt_su_b_14088.call, call_bytes: __mbt_su_b_14088.call_bytes, read_bytes: __mbt_su_b_14088.read_bytes, read_going: __mbt_su_b_14088.read_going, stream: __mbt_su_b_14088.stream, cancel: __mbt_su_b_14088.cancel, sign_in: __mbt_su_b_14088.sign_in, signing_in: __mbt_su_b_14088.signing_in, sign_in_step: __mbt_su_b_14088.sign_in_step, picture: __mbt_su_b_14088.picture, picture_waits: __mbt_su_b_14088.picture_waits, fatal: __mbt_su_b_14088.fatal, file: __mbt_su_b_14088.file, poster: __mbt_su_b_14088.poster, draft_picture: __mbt_su_b_14088.draft_picture, images: __mbt_su_b_14088.images, now: __mbt_su_b_14088.now, leave: __mbt_su_b_14088.leave, release: __mbt_su_b_14088.release, refresh: __mbt_su_b_14088.refresh, read_only: __mbt_su_b_14088.read_only, reads_ahead: __mbt_su_b_14088.reads_ahead, asks_devices: __mbt_su_b_14088.asks_devices, asks_outline: __mbt_su_b_14088.asks_outline, switches_ahead: __mbt_su_b_14088.switches_ahead, asks_station_updates: __mbt_su_b_14088.asks_station_updates, asks_station_move: __mbt_su_b_14088.asks_station_move, asks_station_workspaces: __mbt_su_b_14088.asks_station_workspaces, asks_terminals: __mbt_su_b_14088.asks_terminals, asks_agent_rates: __mbt_su_b_14088.asks_agent_rates, swr_views: __mbt_su_b_14088.swr_views, gates_opens: __mbt_su_b_14088.gates_opens } }
-  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=390.0, h=844.0, platform=2, loc="src/sfapp/first_page_moment_wbtest.mbt:967:11-967:100@stillfail")
-  t.run_for(first_slow_ms * 0.25)
-  accounts.set(true)
-  workspaces_ready.set(true)
-  t.frame()
-  { let __mbt_aa_14089 = sfbase::first_page_waits.get(); let __mbt_aa_14090 : String = "still waiting for chats"; if !(__mbt_aa_14089) { panic("assertion failed at first_page_moment_wbtest.mbt:972: " + __mbt_aa_14090) } }
-  // Zero throwaway skeleton nodes laid out while hidden behind splash (previously tree_laid ~316).
-  { let __mbt_aa_14091 = t.frame_perf().tree_laid < 120; let __mbt_aa_14092 : String = "Starting->Stacked while first_page_waits must not build 8 throwaway skeleton rows: tree_laid=\{t.frame_perf().tree_laid}"; if !(__mbt_aa_14091) { panic("assertion failed at first_page_moment_wbtest.mbt:974: " + __mbt_aa_14092) } }
-  // If first_page_ms expires while chats are still unanswered, skeleton mounts cleanly.
-  t.run_for(first_page_ms + first_short_ms)
-  { let __mbt_aa_14093 = sfbase::first_page_waits.get(); let __mbt_aa_14094 : String = "first_page_ms expired"; if __mbt_aa_14093 { panic("assertion failed at first_page_moment_wbtest.mbt:980: " + __mbt_aa_14094) } }
-  { let __mbt_aa_14095 = t.frame_perf().insts > 20; let __mbt_aa_14096 : String = "skeleton must mount once first_page_waits ends without chats: insts=\{t.frame_perf().insts}"; if !(__mbt_aa_14095) { panic("assertion failed at first_page_moment_wbtest.mbt:981: " + __mbt_aa_14096) } }
-}
-
-///|
-test "Android warm-DB Starting->Stacked immediate-ready plays hollow-eye splash_leave without hard-cut and defers words_ahead" {
+test "Android warm-DB Starting->Stacked immediate-ready hands off into hollow-eye splash_leave once without replaying" {
   new_run()
   let ready = signals::signal(false, same=fn(a, b) { a == b })
   let base = sffixture::fixture("home")
-  let src : sfbase::Source = { let __mbt_su_b_14097 : sfbase::Source = base; sfbase::Source::{ topic_read: fn(name, params) {
+  let src : sfbase::Source = { let __mbt_su_b_14088 : sfbase::Source = base; sfbase::Source::{ topic_read: fn(name, params) {
     if !ready.get() {
       return sfbase::Topic::{ value: Option::None, error: Option::None, version: 0 }
     }
     base.topic(name, params).get().snapshot()
-  }, topic_key: __mbt_su_b_14097.topic_key, topic_keyed: __mbt_su_b_14097.topic_keyed, topic_scope: __mbt_su_b_14097.topic_scope, topic_alive: __mbt_su_b_14097.topic_alive, topic_lease_own: __mbt_su_b_14097.topic_lease_own, waits: __mbt_su_b_14097.waits, generation: __mbt_su_b_14097.generation, call: __mbt_su_b_14097.call, call_bytes: __mbt_su_b_14097.call_bytes, read_bytes: __mbt_su_b_14097.read_bytes, read_going: __mbt_su_b_14097.read_going, stream: __mbt_su_b_14097.stream, cancel: __mbt_su_b_14097.cancel, sign_in: __mbt_su_b_14097.sign_in, signing_in: __mbt_su_b_14097.signing_in, sign_in_step: __mbt_su_b_14097.sign_in_step, picture: __mbt_su_b_14097.picture, picture_waits: __mbt_su_b_14097.picture_waits, fatal: __mbt_su_b_14097.fatal, file: __mbt_su_b_14097.file, poster: __mbt_su_b_14097.poster, draft_picture: __mbt_su_b_14097.draft_picture, images: __mbt_su_b_14097.images, now: __mbt_su_b_14097.now, leave: __mbt_su_b_14097.leave, release: __mbt_su_b_14097.release, refresh: __mbt_su_b_14097.refresh, read_only: __mbt_su_b_14097.read_only, reads_ahead: __mbt_su_b_14097.reads_ahead, asks_devices: __mbt_su_b_14097.asks_devices, asks_outline: __mbt_su_b_14097.asks_outline, switches_ahead: __mbt_su_b_14097.switches_ahead, asks_station_updates: __mbt_su_b_14097.asks_station_updates, asks_station_move: __mbt_su_b_14097.asks_station_move, asks_station_workspaces: __mbt_su_b_14097.asks_station_workspaces, asks_terminals: __mbt_su_b_14097.asks_terminals, asks_agent_rates: __mbt_su_b_14097.asks_agent_rates, swr_views: __mbt_su_b_14097.swr_views, gates_opens: __mbt_su_b_14097.gates_opens } }
-  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=390.0, h=844.0, platform=2, loc="src/sfapp/first_page_moment_wbtest.mbt:1001:11-1001:100@stillfail")
-  { let __mbt_aa_14098 = launch_intro_active.get(); let __mbt_aa_14099 : String = "Starting kicked off Android launch_intro"; if !(__mbt_aa_14098) { panic("assertion failed at first_page_moment_wbtest.mbt:1002: " + __mbt_aa_14099) } }
-  // Let launch_intro run while Hermes boots, then deliver accounts + workspaces + chats in one burst.
+  }, topic_key: __mbt_su_b_14088.topic_key, topic_keyed: __mbt_su_b_14088.topic_keyed, topic_scope: __mbt_su_b_14088.topic_scope, topic_alive: __mbt_su_b_14088.topic_alive, topic_lease_own: __mbt_su_b_14088.topic_lease_own, waits: __mbt_su_b_14088.waits, generation: __mbt_su_b_14088.generation, call: __mbt_su_b_14088.call, call_bytes: __mbt_su_b_14088.call_bytes, read_bytes: __mbt_su_b_14088.read_bytes, read_going: __mbt_su_b_14088.read_going, stream: __mbt_su_b_14088.stream, cancel: __mbt_su_b_14088.cancel, sign_in: __mbt_su_b_14088.sign_in, signing_in: __mbt_su_b_14088.signing_in, sign_in_step: __mbt_su_b_14088.sign_in_step, picture: __mbt_su_b_14088.picture, picture_waits: __mbt_su_b_14088.picture_waits, fatal: __mbt_su_b_14088.fatal, file: __mbt_su_b_14088.file, poster: __mbt_su_b_14088.poster, draft_picture: __mbt_su_b_14088.draft_picture, images: __mbt_su_b_14088.images, now: __mbt_su_b_14088.now, leave: __mbt_su_b_14088.leave, release: __mbt_su_b_14088.release, refresh: __mbt_su_b_14088.refresh, read_only: __mbt_su_b_14088.read_only, reads_ahead: __mbt_su_b_14088.reads_ahead, asks_devices: __mbt_su_b_14088.asks_devices, asks_outline: __mbt_su_b_14088.asks_outline, switches_ahead: __mbt_su_b_14088.switches_ahead, asks_station_updates: __mbt_su_b_14088.asks_station_updates, asks_station_move: __mbt_su_b_14088.asks_station_move, asks_station_workspaces: __mbt_su_b_14088.asks_station_workspaces, asks_terminals: __mbt_su_b_14088.asks_terminals, asks_agent_rates: __mbt_su_b_14088.asks_agent_rates, swr_views: __mbt_su_b_14088.swr_views, gates_opens: __mbt_su_b_14088.gates_opens } }
+  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=390.0, h=844.0, platform=2, loc="src/sfapp/first_page_moment_wbtest.mbt:958:11-958:100@stillfail")
+  { let __mbt_aa_14089 = launch_intro_active.get(); let __mbt_aa_14090 : String = "Starting kicked off Android launch_intro"; if !(__mbt_aa_14089) { panic("assertion failed at first_page_moment_wbtest.mbt:959: " + __mbt_aa_14090) } }
+  // Let launch_intro advance while Hermes boots, then deliver accounts + workspaces + chats in one burst.
   t.run_for(first_slow_ms * 0.5)
   ready.set(true)
   t.frame()
-  { let __mbt_aa_14100 = sfbase::first_page_waits.get(); let __mbt_aa_14101 : String = "warm-DB data already ready on Stacked entry"; if __mbt_aa_14100 { panic("assertion failed at first_page_moment_wbtest.mbt:1007: " + __mbt_aa_14101) } }
-  { let __mbt_aa_14102 = sfbase::first_splash_leaving.get(); let __mbt_aa_14103 : String = "immediate handoff must enter hollow-eye splash_leave, not hard-cut"; if !(__mbt_aa_14102) { panic("assertion failed at first_page_moment_wbtest.mbt:1008: " + __mbt_aa_14103) } }
-  { let __mbt_aa_14104 = t.drawn_shapes().length() > 0; let __mbt_aa_14105 : String = "hollow-eye silhouette shape must be drawn during immediate handoff exit"; if !(__mbt_aa_14104) { panic("assertion failed at first_page_moment_wbtest.mbt:1009: " + __mbt_aa_14105) } }
+  { let __mbt_aa_14091 = first_shown.get(); let __mbt_aa_14092 : String = "warm-DB data already ready on Stacked entry"; if !(__mbt_aa_14091) { panic("assertion failed at first_page_moment_wbtest.mbt:964: " + __mbt_aa_14092) } }
+  { let __mbt_aa_14093 = sfbase::first_page_waits.get(); let __mbt_aa_14094 : String = "warm-DB data does not hold first_page_waits"; if __mbt_aa_14093 { panic("assertion failed at first_page_moment_wbtest.mbt:965: " + __mbt_aa_14094) } }
+  { let __mbt_aa_14095 = launch_intro_active.get(); let __mbt_aa_14096 : String = "one-shot handoff clears launch_intro_active so it never replays"; if __mbt_aa_14095 { panic("assertion failed at first_page_moment_wbtest.mbt:966: " + __mbt_aa_14096) } }
+  { let __mbt_aa_14097 = sfbase::first_splash_leaving.get(); let __mbt_aa_14098 : String = "immediate handoff enters hollow-eye splash_leave"; if !(__mbt_aa_14097) { panic("assertion failed at first_page_moment_wbtest.mbt:967: " + __mbt_aa_14098) } }
+  let exit_shapes = t.drawn_shapes().length()
+  { let __mbt_aa_14099 = exit_shapes > 0; let __mbt_aa_14100 : String = "hollow-eye silhouette shape must be drawn during immediate handoff exit"; if !(__mbt_aa_14099) { panic("assertion failed at first_page_moment_wbtest.mbt:969: " + __mbt_aa_14100) } }
   // Mid-exit: still leaving and Home row already visible at alpha=1.0 underneath.
   t.run_for(splash_leave_ms * 0.45)
-  { let __mbt_aa_14106 = sfbase::first_splash_leaving.get(); let __mbt_aa_14107 : String = "still leaving mid-exit"; if !(__mbt_aa_14106) { panic("assertion failed at first_page_moment_wbtest.mbt:1015: " + __mbt_aa_14107) } }
+  { let __mbt_aa_14101 = sfbase::first_splash_leaving.get(); let __mbt_aa_14102 : String = "still leaving mid-exit"; if !(__mbt_aa_14101) { panic("assertion failed at first_page_moment_wbtest.mbt:975: " + __mbt_aa_14102) } }
   let row = mbt_compat::opt_unwrap(mbt_compat::arr_iter(mbt_compat::opt_unwrap(ui::view_tree()).drawn()).find_first(fn(d) { d.words == "整理发布清单" }))
-  { let __mbt_aa_14108 = row.alpha; let __mbt_aa_14109 = 1.0; let __mbt_aa_14110 : String = "Home row visible at full alpha under hollow-eye exit"; if !(__mbt_aa_14108 == __mbt_aa_14109) { panic("assert_eq failed at first_page_moment_wbtest.mbt:1017" + ": " + __mbt_aa_14110) } }
+  { let __mbt_aa_14103 = row.alpha; let __mbt_aa_14104 = 1.0; let __mbt_aa_14105 : String = "Home row visible at full alpha under hollow-eye exit"; if !(__mbt_aa_14103 == __mbt_aa_14104) { panic("assert_eq failed at first_page_moment_wbtest.mbt:977" + ": " + __mbt_aa_14105) } }
   // After exit completes: first_splash_leaving clears and hollow-eye silhouette unmounts.
   t.run_for(splash_leave_ms * 0.65 + first_short_ms)
-  { let __mbt_aa_14111 = sfbase::first_splash_leaving.get(); let __mbt_aa_14112 : String = "first_splash_leaving clears once exit completes"; if __mbt_aa_14111 { panic("assertion failed at first_page_moment_wbtest.mbt:1020: " + __mbt_aa_14112) } }
-  { let __mbt_aa_14113 = launch_intro_handed_off.v; let __mbt_aa_14114 : String = "one-shot handoff latch set so later transitions never replay exit"; if !(__mbt_aa_14113) { panic("assertion failed at first_page_moment_wbtest.mbt:1021: " + __mbt_aa_14114) } }
+  { let __mbt_aa_14106 = sfbase::first_splash_leaving.get(); let __mbt_aa_14107 : String = "first_splash_leaving clears once exit completes"; if __mbt_aa_14106 { panic("assertion failed at first_page_moment_wbtest.mbt:980: " + __mbt_aa_14107) } }
+  { let __mbt_aa_14108 = t.drawn_shapes().length() < exit_shapes; let __mbt_aa_14109 : String = "hollow-eye silhouette unmounts once exit completes: after=\{t.drawn_shapes().length()}, exit=\{exit_shapes}"; if !(__mbt_aa_14108) { panic("assertion failed at first_page_moment_wbtest.mbt:981: " + __mbt_aa_14109) } }
+  { let __mbt_aa_14110 = launch_intro_active.get(); let __mbt_aa_14111 : String = "launch_intro_active stays false after exit"; if __mbt_aa_14110 { panic("assertion failed at first_page_moment_wbtest.mbt:985: " + __mbt_aa_14111) } }
 }

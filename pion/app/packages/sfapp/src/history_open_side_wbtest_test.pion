@@ -56,11 +56,11 @@ test "the history beside a chat: a group's steps open from their words' column, 
   t.tap_text("读了 src/ui/list.mbt 等 2 个文件，跑了测试")
   // (its first step's line, 读取 src/ui/list.mbt, starts with its verb)
   let first = open_side_xs(t, "读取")
-  { let __mbt_aa_14508 = open_side_held(first); let __mbt_aa_14509 : String = "a group's first step: \{open_side_text(first)}"; if !(__mbt_aa_14508) { panic("assertion failed at history_open_side_wbtest.mbt:46: " + __mbt_aa_14509) } }
+  { let __mbt_aa_14505 = open_side_held(first); let __mbt_aa_14506 : String = "a group's first step: \{open_side_text(first)}"; if !(__mbt_aa_14505) { panic("assertion failed at history_open_side_wbtest.mbt:46: " + __mbt_aa_14506) } }
   // (closed and opened again: its second step's line, 命令 跑一遍列表的测试)
   t.tap_text("读了 src/ui/list.mbt 等 2 个文件，跑了测试")
   t.run_for(ui::move_most_ms)
   t.tap_text("读了 src/ui/list.mbt 等 2 个文件，跑了测试")
   let second = open_side_xs(t, "命令")
-  { let __mbt_aa_14510 = open_side_held(second); let __mbt_aa_14511 : String = "a group's second step: \{open_side_text(second)}"; if !(__mbt_aa_14510) { panic("assertion failed at history_open_side_wbtest.mbt:52: " + __mbt_aa_14511) } }
+  { let __mbt_aa_14507 = open_side_held(second); let __mbt_aa_14508 : String = "a group's second step: \{open_side_text(second)}"; if !(__mbt_aa_14507) { panic("assertion failed at history_open_side_wbtest.mbt:52: " + __mbt_aa_14508) } }
 }
