@@ -13,6 +13,7 @@ import { join } from "node:path";
 import { after, test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { leftRunning } from "../test/left-running.ts";
+import { GuestTokenDb, guestView } from "../src/guest/tokens.ts";
 
 const root = fileURLToPath(new URL("../..", import.meta.url));
 const dirs: string[] = [];
@@ -258,7 +259,7 @@ require("node:readline").createInterface({ input: process.stdin }).on("line", as
     writeFileSync(nodeScript, `import { GuestTokenDb } from ${JSON.stringify(join(root, "station/src/guest/tokens.ts"))};
 const db = new GuestTokenDb(process.argv[2], 5000);
 const made = [];
-for (let i = 0; i < 4; i++) made.push((await db.create("node" + i, "read", 1, "ws-guest-e2e")).id);
+for (let i = 0; i < 4; i++) made.push((await db.create("node" + i, "read", 1796360000123 + i, "ws-guest-e2e")).id);
 if (process.argv[3]) await db.revoke(process.argv[3]);
 db.close();
 console.log(JSON.stringify(made));
@@ -282,6 +283,14 @@ console.log(JSON.stringify(made));
     const madeNow = [...JSON.parse(outcomes[0]!), ...JSON.parse(outcomes[1]!), JSON.parse(outcomes[2]!).id, JSON.parse(outcomes[3]!).id] as string[];
     const kept = cli("token", "list").map((t: any) => t.id as string).sort();
     assert.deepEqual(kept, [...before, ...madeNow].sort(), "every token made at once kept, every one revoked gone");
+    // and each engine reads every token as the other wrote it, its time in ms whole
+    const nodeDb = new GuestTokenDb(data, 5000);
+    const byId = (a: any, b: any) => (a.id < b.id ? -1 : 1);
+    const nodeSees = (await nodeDb.tokens()).map(guestView).sort(byId);
+    nodeDb.close();
+    assert.deepEqual(cli("token", "list").sort(byId), nodeSees);
+    assert.ok(nodeSees.some((t) => t.createdAt === 1796360000123), "a Node token's time read whole by Pion");
+    assert.ok(nodeSees.every((t) => t.createdAt > 2 ** 32), "every token's time (Pion's own too) past 32 bits, whole");
     // a write another process holds: the CLI waits for it, the running station answers meanwhile
     const holder = new DatabaseSync(join(data, "guest-tokens.db"), { timeout: 5000 });
     holder.exec("BEGIN IMMEDIATE");

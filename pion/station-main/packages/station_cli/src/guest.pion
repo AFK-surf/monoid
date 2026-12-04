@@ -83,13 +83,19 @@ pub fn run_guest_command(argv : Array[String], data : String, env : Map[String, 
       Err(e) => return CliResult::err(1, e + "\n")
     }
     match cfg.update(fn(raw : base_codec::Json) -> base_codec::Json { cli_set_json_field(raw, "guestApi", next) }) {
-      Ok(_) => guest_print(station_ops::guest_status_json(store, cfg.raw()))
+      Ok(_) => match station_ops::guest_status_json(store, cfg.raw()) {
+        Ok(j) => guest_print(j)
+        Err(e) => CliResult::err(1, e + "\n")
+      }
       Err(e) => CliResult::err(1, station_ops::config_err_msg(e) + "\n")
     }
   }
   if what == "status" {
     return match open_cfg() {
-      Ok(cfg) => guest_print(station_ops::guest_status_json(store, cfg.raw()))
+      Ok(cfg) => match station_ops::guest_status_json(store, cfg.raw()) {
+        Ok(j) => guest_print(j)
+        Err(e) => CliResult::err(1, e + "\n")
+      }
       Err(e) => CliResult::err(1, e + "\n")
     }
   }

@@ -491,7 +491,9 @@ fn guest_request(ctx : DaemonCtx, st : WholeRuntimeState, door : GuestDoor, port
   let home = guest_token_home(ctx)
   let token = match door.tokens.match_authorization(req.header("authorization"), home) {
     Ok(Some(t)) => t
-    Err(_) => return guest_json_resp(503, Some(base_codec::json_obj([("error", base_codec::json_str("guest-tokens.db is being changed by another process: try again in a moment"))])))
+    // (another process writing the tokens: asked again; tokens not read otherwise count for no one)
+    Err(e) if e == station_ops::GUEST_TOKENS_BUSY => return guest_json_resp(503, Some(base_codec::json_obj([("error", base_codec::json_str(e))])))
+    Err(_) => return guest_json_resp(401, Some(base_codec::json_obj([("error", base_codec::json_str("a guest token is needed: Authorization: Bearer sfg_… (stillfail guest token create)"))])))
     Ok(None) => return guest_json_resp(401, Some(base_codec::json_obj([("error", base_codec::json_str("a guest token is needed: Authorization: Bearer sfg_… (stillfail guest token create)"))])))
   }
   if !st.core.ready {
@@ -557,9 +559,11 @@ fn guest_door_shut(ctx : DaemonCtx, door : GuestDoor) -> Unit {
       for conn in door.streams.keys() {
         let _ = srv.finish_chunked_with_callbacks(conn, [], cb)
       }
+      // (what of it is open or on its way, looked at before it is closed: its listener's close and its connections'
+      // still come back, and are its, not the next one's)
+      let had_live = srv.active_connections() > 0 || srv.is_listen_pending() || srv.is_listening()
       srv.close_with_callbacks(cb)
-      // (its listener's close and its connections' still come back: they are its, not the next one's)
-      if srv.active_connections() > 0 || srv.is_listen_pending() || srv.is_listening() {
+      if had_live {
         door.draining.push((srv, cb, door.slot))
       }
     }
@@ -723,8 +727,8 @@ fn guest_door_done(st : WholeRuntimeState, tok : builders_core::MuxToken, d : ho
   false
 }
 
-/// Ends every stream whose token no longer counts (revoked, or made for a home workspace that is not the station's now);
-/// tokens not read now (another process writing them) keep their streams until the next look.
+/// Ends every stream whose token is not known to count now (revoked, not read, or made for a home workspace that is not
+/// the station's now).
 fn guest_door_recheck(ctx : DaemonCtx, st : WholeRuntimeState) -> Unit {
   let door = st.guest
   if door.streams.length() == 0 {
@@ -747,11 +751,12 @@ fn guest_door_recheck(ctx : DaemonCtx, st : WholeRuntimeState) -> Unit {
   }
 }
 
-/// Whether token `id` is known to count no more (one not read now still counts until the next look).
+/// Whether token `id` is not known to count now: revoked, or not read (another process writing the tokens, a database
+/// that fails). A stream is told nothing it is not known to be owed.
 fn guest_token_gone(door : GuestDoor, id : String, home : Option[String]) -> Bool {
   match door.tokens.current(id, home) {
-    Ok(None) => true
-    _ => false
+    Ok(Some(_)) => false
+    _ => true
   }
 }
 

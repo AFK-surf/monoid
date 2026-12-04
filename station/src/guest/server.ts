@@ -184,7 +184,10 @@ export class GuestServer {
     if (token === "busy") return void (req.resume(), send(503, { error: GUEST_TOKENS_BUSY }));
     if (token === null) return void (req.resume(), send(401, { error: NEEDED }));
     const method = req.method ?? "GET";
-    if (url.pathname === "/v1/guest/events" && method === "GET") return void (req.resume(), this.#events(res, token.id, url.searchParams.getAll("chat")));
+    if (url.pathname === "/v1/guest/events" && method === "GET") {
+      req.resume();
+      return this.#events(res, token.id, url.searchParams.getAll("chat"));
+    }
     const body = await bodyOf(req);
     if (body === null) return send(413, { error: `a request carries at most ${GUEST_BODY_MOST} bytes` });
     // (its token looked at again once its body is in: revoked, or the home moved on meanwhile, it does nothing)
@@ -232,6 +235,9 @@ export class GuestServer {
       follow,
       res,
       end: () => {
+        // (what was queued for it is never written once it ends)
+        stream.pending.length = 0;
+        stream.queued = 0;
         if (!this.#streams.delete(stream)) return;
         beat();
         if (!res.writableEnded) res.end();
@@ -245,13 +251,15 @@ export class GuestServer {
     this.#flush();
   }
 
-  /// What a token check says: the token, none, or `busy` (another process writing the tokens now).
+  /// What a token check says: the token, none, or `busy` (another process writing the tokens now). Tokens that cannot
+  /// be read for any other reason count for no one.
   async #counts(look: () => Promise<GuestToken | null>): Promise<GuestToken | null | "busy"> {
     try {
       return await look();
     } catch (error) {
       if (error instanceof GuestTokensBusy) return "busy";
-      throw error;
+      log.warn("guest", "the guest tokens were not read: no token counts", { error: (error as Error).message });
+      return null;
     }
   }
 
@@ -291,8 +299,9 @@ export class GuestServer {
     })();
   }
 
-  /// Ends every stream whose token no longer counts (revoked, or not of the home now); tokens not read now (another
-  /// process writing them) keep their streams until the next look.
+  /// Ends every stream whose token is not known to count now: revoked, not of the home now, or not read (another
+  /// process writing the tokens, a database that fails): a stream is told nothing it is not known to be owed. It never
+  /// throws.
   async #recheck(): Promise<void> {
     const home = this.api.host.home();
     for (const s of [...this.#streams]) {
@@ -301,7 +310,7 @@ export class GuestServer {
         continue;
       }
       const t = await this.#counts(() => this.tokens.current(s.token, home));
-      if (t === null) s.end();
+      if (t === null || t === "busy") s.end();
     }
   }
 

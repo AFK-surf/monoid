@@ -914,16 +914,24 @@ pub fn attach_agent_files(
   Ok(out)
 }
 
+/// How a guest's chat's files are read and copied, each under a root with no link followed.
+pub struct GuestFileIo {
+  /// `(root, rel)`: the file's bytes.
+  pub read_under : (String, String) -> Result[Bytes, String]
+  /// `(root, name, bytes)`: a new file made (O_CREAT|O_EXCL, 0600) and written; `Ok(false)`: the name is taken.
+  pub write_new_under : (String, String, Bytes) -> Result[Bool, String]
+}
+
 /// A guest's chat's files (Node `conversations.ts` `attach` for a guest's chat): each found inside `workspace`'s real
-/// path, then read by `read_under(room, rel)` on descriptors opened under the room with no link followed, so what
-/// goes is what was checked, never a file swapped for a link after.
+/// path, read under the room with no link followed, and copied as a new file into its uploads, found inside the room
+/// too, so what goes is what was checked and lands only in the guest's own workspace.
 pub fn attach_guest_files(
   fs : station_jobs::FsPort,
   random_bytes_fn : (Int) -> Result[Bytes, String],
   workspace : String,
   paths : Array[String],
   now_ms : Int64,
-  read_under : (String, String) -> Result[Bytes, String],
+  io : GuestFileIo,
 ) -> Result[Array[AttachmentItem], String] {
   if paths.length() > MAX_AGENT_FILES {
     return Err("at most 10 files per message")
@@ -933,8 +941,11 @@ pub fn attach_guest_files(
     Some(r) => att_strip_trailing_sep(r, sep)
     None => return Err("this chat's workspace is not there: post no files")
   }
-  let uploads_dir = att_clean_path(nodepath::join(sep, [workspace, "uploads"]), sep)
-  let _ = (fs.mkdir_p)(uploads_dir)
+  let _ = (fs.mkdir_p)(att_clean_path(nodepath::join(sep, [workspace, "uploads"]), sep))
+  let uploads_dir = match (fs.realpath)(nodepath::join(sep, [workspace, "uploads"])) {
+    Some(u) if att_path_inside(u, room, sep) => u
+    _ => return Err("this chat's uploads are not in its workspace: post no files")
+  }
   let out : Array[AttachmentItem] = []
   for given in paths {
     let full = if nodepath::is_absolute(sep, given) { att_clean_path(given, sep) } else { att_clean_path(nodepath::join(sep, [workspace, given]), sep) }
@@ -946,7 +957,7 @@ pub fn attach_guest_files(
       return Err(given + " is outside this chat's workspace: a chat a local guest started posts only its own files")
     }
     let rel = real.slice(room.length() + 1, real.length())
-    let bytes = match read_under(room, rel) {
+    let bytes = match (io.read_under)(room, rel) {
       Ok(b) => b
       Err(e) => return Err(given + ": " + e)
     }
@@ -954,12 +965,23 @@ pub fn attach_guest_files(
       return Err("too large (over 50 MB): " + given)
     }
     let name = nodepath::basename(sep, full)
-    let rand_hex = match random_bytes_fn(4) {
-      Ok(rb) => crypto::bytes_to_hex(rb)
-      Err(e) => return Err("failed to generate attachment id: " + e)
+    let mut dest_path = ""
+    for _ in 0..<8 {
+      let rand_hex = match random_bytes_fn(4) {
+        Ok(rb) => crypto::bytes_to_hex(rb)
+        Err(e) => return Err("failed to generate attachment id: " + e)
+      }
+      let dest_name = now_ms.to_string() + "-" + rand_hex + "-" + att_safe_upload_basename(name)
+      match (io.write_new_under)(uploads_dir, dest_name, bytes) {
+        Ok(true) => {
+          dest_path = att_clean_path(nodepath::join(sep, [uploads_dir, dest_name]), sep)
+          break
+        }
+        Ok(false) => ()
+        Err(e) => return Err("failed to copy attachment " + given + ": " + e)
+      }
     }
-    let dest_path = att_clean_path(nodepath::join(sep, [uploads_dir, now_ms.to_string() + "-" + rand_hex + "-" + att_safe_upload_basename(name)]), sep)
-    if !(fs.write_file_mode)(dest_path, bytes, 384, false) {
+    if dest_path.length() == 0 {
       return Err("failed to copy attachment: " + given)
     }
     let (w_opt, h_opt) = match station_sessions::parse_image_size(bytes) {
