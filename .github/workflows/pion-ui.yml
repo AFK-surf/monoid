@@ -21,6 +21,8 @@ on:
       - "bin/stillfail.ps1"
       - "client/core-ts/src/db/schema.ts"
       - ".github/workflows/pion-ui.yml"
+      - ".github/win-warm.py"
+      - ".github/test_win_warm.py"
   workflow_dispatch:
   # The iOS TestFlight's tests (mbui-testflight.yml's): the pure-Pion UI's own checks of the release's commit.
   workflow_call:
@@ -61,6 +63,9 @@ jobs:
             pion/rules
             client/hermes-host
             bin/stillfail.ps1
+
+      - name: Test the Windows jobs' read-ahead (.github/win-warm.py)
+        run: python3 -m unittest discover -s .github -p 'test_win_warm.py'
 
       - name: Read the pinned Pion toolchain from pion/app/TOOLCHAIN
         id: pin
@@ -1411,7 +1416,7 @@ jobs:
             pion-ui-cas-host-win-x64-v2-
 
       - name: Read the CAS's headers and the x64 libraries ahead, in the background
-        run: nohup python .github/win-warm.py build x64 "$(cygpath -w "$HOME/.cache/pion/cas")" "$RUNNER_TEMP/win-warm.log" > /dev/null 2>&1 &
+        run: nohup python .github/win-warm.py deps x64 "$(cygpath -w "$HOME/.cache/pion/cas")" "$RUNNER_TEMP/win-warm.log" > /dev/null 2>&1 &
 
       - name: Build pinned Pion toolchain (MinGW-w64) and check out git dependencies, on cache misses
         env:
@@ -1756,7 +1761,7 @@ jobs:
             pion-ui-cas-host-win-arm64-v2-
 
       - name: Read the CAS's headers and the arm64 libraries ahead, in the background
-        run: nohup python .github/win-warm.py build arm64 "$(cygpath -w "$HOME/.cache/pion/cas")" "$RUNNER_TEMP/win-warm.log" > /dev/null 2>&1 &
+        run: nohup python .github/win-warm.py deps arm64 "$(cygpath -w "$HOME/.cache/pion/cas")" "$RUNNER_TEMP/win-warm.log" > /dev/null 2>&1 &
 
       - name: Build pinned Pion toolchain (MinGW-w64) and check out git dependencies, on cache misses
         env:
@@ -2038,7 +2043,7 @@ jobs:
             pion-ui-cas-ui-win-arm64-v2-
 
       - name: Read the CAS's headers and the arm64 libraries ahead, in the background
-        run: nohup python .github/win-warm.py build arm64 "$(cygpath -w "$HOME/.cache/pion/cas")" "$RUNNER_TEMP/win-warm.log" > /dev/null 2>&1 &
+        run: nohup python .github/win-warm.py deps arm64 "$(cygpath -w "$HOME/.cache/pion/cas")" "$RUNNER_TEMP/win-warm.log" > /dev/null 2>&1 &
 
       - name: Build pinned Pion toolchain (MinGW-w64) and check out git dependencies, on cache misses
         env:

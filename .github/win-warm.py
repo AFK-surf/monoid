@@ -9,10 +9,12 @@ the same files take seconds, and the build then finds them read.
   python win-warm.py llvm LOG
       Visual Studio's LLVM programs (clang, lld-link, llvm-ar, llvm-nm, llvm-readobj): pion-ui.yml's jobs, as they
       start restoring their caches
+  python win-warm.py deps ARCH CAS LOG
+      every header pionc's restored CAS says its C and C++ were built from (`CAS/obj/cstub_dep_*.deps`), which a hit
+      reads again to check them, then the first 4 MB of the MSVC, UCRT and Windows SDK libraries of ARCH (x64 or
+      arm64) the app's link names: pion-ui.yml's jobs, once the CAS is restored
   python win-warm.py build ARCH CAS LOG
-      those (read already, they cost nothing), then every header pionc's restored CAS says its C and C++ were built
-      from (`CAS/obj/cstub_dep_*.deps`), which a hit reads again to check them, then the MSVC, UCRT and Windows SDK
-      libraries of ARCH (x64 or arm64) the app's link names: once the CAS is restored
+      llvm's and deps' together (actions/pion-ui, whose jobs start nothing before it)
 
 It only reads (a file missing or unreadable is passed over) and adds what it read and how long it took to LOG, which
 pion-ui.yml's jobs print at their end. Started in the background (`nohup ... &`), it never holds a step.
@@ -41,7 +43,23 @@ SYSTEM_LIBS = [
 ]
 
 
+def version_key(path):
+    """A version directory's numbers as a tuple (14.52.37025, 10.0.26100.0), so 10 sorts after 9."""
+    parts = []
+    for part in os.path.basename(path).split("."):
+        parts.append(int(part) if part.isdigit() else -1)
+    return tuple(parts)
+
+
+def newest(paths):
+    return max(paths, key=version_key) if paths else None
+
+
 def vs_root():
+    # (the job's first step found it with vswhere: VS_LLVM_DIR is <vs>\VC\Tools\Llvm\x64\bin)
+    llvm_dir = os.environ.get("VS_LLVM_DIR", "")
+    if llvm_dir and os.path.isdir(llvm_dir):
+        return os.path.normpath(os.path.join(llvm_dir, "..", "..", "..", "..", ".."))
     for base in (r"C:\Program Files\Microsoft Visual Studio", r"C:\Program Files (x86)\Microsoft Visual Studio"):
         hits = sorted(glob.glob(os.path.join(base, "*", "*", "VC", "Tools", "Llvm")))
         if hits:
@@ -57,15 +75,15 @@ def llvm():
     return [os.path.join(bin_dir, n + ".exe") for n in ("clang", "lld-link", "llvm-ar", "llvm-nm", "llvm-readobj")]
 
 
-def libraries(arch):
+def libraries(arch, kits_root=r"C:\Program Files (x86)\Windows Kits\10\Lib"):
     files, lib_dirs = [], []
     vs = vs_root()
-    msvc = sorted(glob.glob(os.path.join(vs, "VC", "Tools", "MSVC", "*"))) if vs else []
+    msvc = newest(glob.glob(os.path.join(vs, "VC", "Tools", "MSVC", "*"))) if vs else None
     if msvc:
-        lib_dirs.append(os.path.join(msvc[-1], "lib", arch))
-    kits = sorted(glob.glob(r"C:\Program Files (x86)\Windows Kits\10\Lib\10.*"))
+        lib_dirs.append(os.path.join(msvc, "lib", arch))
+    kits = newest(glob.glob(os.path.join(kits_root, "10.*")))
     if kits:
-        lib_dirs += [os.path.join(kits[-1], "um", arch), os.path.join(kits[-1], "ucrt", arch)]
+        lib_dirs += [os.path.join(kits, "um", arch), os.path.join(kits, "ucrt", arch)]
     for name in RUNTIME_LIBS + SYSTEM_LIBS:
         for d in lib_dirs:
             p = os.path.join(d, name + ".lib")
@@ -89,14 +107,28 @@ def headers(cas):
     return list(seen.values())
 
 
+def pieces(paths, head=None):
+    """(path, offset, length) of every piece of the files, of their first `head` bytes alone where given."""
+    jobs = []
+    for p in paths:
+        try:
+            size = os.path.getsize(p)
+        except OSError:
+            continue
+        if head is not None:
+            size = min(size, head)
+        jobs += [(p, off, min(PIECE, size - off)) for off in range(0, size, PIECE)]
+    return jobs
+
+
 def read_piece(job):
-    path, off = job
+    path, off, length = job
     try:
         with open(path, "rb", buffering=0) as f:
             f.seek(off)
             got = 0
-            while got < PIECE:
-                b = f.read(min(1 << 20, PIECE - got))
+            while got < length:
+                b = f.read(min(1 << 20, length - got))
                 if not b:
                     break
                 got += len(b)
@@ -106,40 +138,41 @@ def read_piece(job):
 
 
 def background():
-    """Reads at background I/O priority, so the job's own reads go first (PROCESS_MODE_BACKGROUND_BEGIN)."""
+    """Lowers this process to background I/O priority (PROCESS_MODE_BACKGROUND_BEGIN), so the job's own reads go
+    first; False where that was refused or this is no Windows."""
     try:
         import ctypes
         k = ctypes.windll.kernel32
-        k.SetPriorityClass(k.GetCurrentProcess(), 0x00100000)
-    except (AttributeError, OSError):
-        pass
+    except (AttributeError, ImportError, OSError):
+        return False
+    k.GetCurrentProcess.restype = ctypes.c_void_p
+    k.SetPriorityClass.argtypes = [ctypes.c_void_p, ctypes.c_uint32]
+    k.SetPriorityClass.restype = ctypes.c_int
+    return k.SetPriorityClass(k.GetCurrentProcess(), 0x00100000) != 0
 
 
 def main():
-    if len(sys.argv) == 3 and sys.argv[1] == "llvm":
+    mode = sys.argv[1] if len(sys.argv) > 1 else ""
+    if mode == "llvm" and len(sys.argv) == 3:
         log = sys.argv[2]
-        exes, hdrs, libs = llvm(), [], []
-    elif len(sys.argv) == 5 and sys.argv[1] == "build" and sys.argv[2] in ("x64", "arm64"):
+    elif mode in ("build", "deps") and len(sys.argv) == 5 and sys.argv[2] in ("x64", "arm64"):
         arch, cas, log = sys.argv[2:]
-        exes, hdrs, libs = llvm(), headers(cas), libraries(arch)
     else:
         sys.exit(__doc__)
-    background()
+    # (before anything is read, the directories scanned too; never 32 threads at normal priority beside a restore)
+    if not background():
+        with open(log, "a", encoding="utf-8") as f:
+            f.write("win-warm %s: background I/O priority refused, nothing read ahead\n" % mode)
+        return
     t0 = time.time()
-    jobs = []
-    for p in exes + hdrs + libs:
-        try:
-            size = os.path.getsize(p)
-        except OSError:
-            continue
-        if p in libs:
-            size = min(size, LIBRARY_HEAD)
-        jobs += [(p, off) for off in range(0, max(size, 1), PIECE)]
+    exes = llvm() if mode in ("llvm", "build") else []
+    hdrs = headers(cas) if mode != "llvm" else []
+    libs = libraries(arch) if mode != "llvm" else []
     with ThreadPoolExecutor(THREADS) as ex:
-        read = sum(ex.map(read_piece, jobs))
+        read = sum(ex.map(read_piece, pieces(exes + hdrs) + pieces(libs, LIBRARY_HEAD)))
     with open(log, "a", encoding="utf-8") as f:
-        f.write("win-warm LLVM, headers and libraries: %d + %d + %d files, %.0f MB read ahead in %.1f s\n"
-                % (len(exes), len(hdrs), len(libs), read / 1e6, time.time() - t0))
+        f.write("win-warm %s: %d LLVM programs, %d headers, %d libraries, %.0f MB read ahead in %.1f s\n"
+                % (mode, len(exes), len(hdrs), len(libs), read / 1e6, time.time() - t0))
 
 
 if __name__ == "__main__":
