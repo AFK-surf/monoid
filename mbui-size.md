@@ -6,6 +6,7 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle | Android idle PSS |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [f9d8617a5](https://github.com/AFK-surf/monoid/commit/f9d8617a553fb847915efcc68058bbadb729796d) ci(workflows): stop deployed/beta tag fanout, add  | 0 | 0 | 0 | 32.09 |  | 30.91 | 59.35 | 125.11 | 121.07 |
 | [270ff810a](https://github.com/AFK-surf/monoid/commit/270ff810af5ddddf6ad8ffc59e861a8845438026) ci: rebalance core/station test slices, run cloud  | 0 | 0 | 0 | 32.09 |  | 30.91 | 59.35 | 125.11 | 121.07 |
 | [96c2df7c8](https://github.com/AFK-surf/monoid/commit/96c2df7c8f65532056aaa24dad06721d353ac3c5) feat(pion/client-core): notice chat rows as they c | 0 | 0 | 0 | 32.09 |  | 30.91 | 59.35 | 125.11 | 121.07 |
 | [8ae72c940](https://github.com/AFK-surf/monoid/commit/8ae72c9401ac254a6a1d2493e1a930420ff81385) test(station): derive comma-stats usage day from r | 0 | 0 | 0 | 32.09 |  | 30.91 | 59.35 | 125.11 | 121.07 |
@@ -45,12 +46,12 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [690893ed1](https://github.com/AFK-surf/monoid/commit/690893ed11fefd5014946f39f7b5a8af2d5c85c7) fix(pion/station-host): initialize Plane ways/ways | 0 | 0 | 0 | 31.99 |  | 30.79 | 59.07 | 126.09 | 120.16 |
 | [071f9fb5a](https://github.com/AFK-surf/monoid/commit/071f9fb5af8e6f0f813bc078e5881389429cdfe5) feat(pion-core): driveBrowse, connects, the last U | 0 | 0 | 0 | 31.99 |  | 30.79 | 59.07 | 126.09 | 120.16 |
 | [7e612487f](https://github.com/AFK-surf/monoid/commit/7e612487fabb729507f2e5a561f78145aaa011ab) fix(pion/station): read a lock's .off record in th | 0 | 0 | 0 | 31.99 |  | 30.79 | 59.07 | 126.09 | 120.16 |
-| [3cbfecd80](https://github.com/AFK-surf/monoid/commit/3cbfecd80bd6acab17433823f1269239137e4f5f) fix(ci): exclude Defender and refresh source-keyed | 0 | 0 | 0 | 31.99 |  | 30.79 | 59.07 | 126.03 | 130.25 |
 
 ## Minimal framework baseline (`libs/ui` `demo`)
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [f9d8617a5](https://github.com/AFK-surf/monoid/commit/f9d8617a553fb847915efcc68058bbadb729796d) ci(workflows): stop deployed/beta tag fanout, add  | 0.63 | 0.82 | 3.18 | 4.18 | 7.79 | 2.36 | 6.58 | 57.75 |
 | [270ff810a](https://github.com/AFK-surf/monoid/commit/270ff810af5ddddf6ad8ffc59e861a8845438026) ci: rebalance core/station test slices, run cloud  | 0.63 | 0.82 | 3.18 | 4.18 | 7.79 | 2.36 | 6.58 | 57.9 |
 | [96c2df7c8](https://github.com/AFK-surf/monoid/commit/96c2df7c8f65532056aaa24dad06721d353ac3c5) feat(pion/client-core): notice chat rows as they c | 0.63 | 0.82 | 3.18 | 4.18 | 7.79 | 2.36 | 6.58 | 57.85 |
 | [8ae72c940](https://github.com/AFK-surf/monoid/commit/8ae72c9401ac254a6a1d2493e1a930420ff81385) test(station): derive comma-stats usage day from r | 0.63 | 0.82 | 3.18 | 4.18 | 7.79 | 2.36 | 6.58 | 58.07 |
@@ -90,4 +91,3 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [690893ed1](https://github.com/AFK-surf/monoid/commit/690893ed11fefd5014946f39f7b5a8af2d5c85c7) fix(pion/station-host): initialize Plane ways/ways | 0.63 | 0.82 | 3.17 | 4.17 | 7.75 | 2.34 | 6.54 | 59.16 |
 | [071f9fb5a](https://github.com/AFK-surf/monoid/commit/071f9fb5af8e6f0f813bc078e5881389429cdfe5) feat(pion-core): driveBrowse, connects, the last U | 0.63 | 0.82 | 3.17 | 4.17 | 7.75 | 2.34 | 6.54 | 59.02 |
 | [7e612487f](https://github.com/AFK-surf/monoid/commit/7e612487fabb729507f2e5a561f78145aaa011ab) fix(pion/station): read a lock's .off record in th | 0.63 | 0.82 | 3.17 | 4.17 | 7.75 | 2.34 | 6.54 | 58.89 |
-| [3cbfecd80](https://github.com/AFK-surf/monoid/commit/3cbfecd80bd6acab17433823f1269239137e4f5f) fix(ci): exclude Defender and refresh source-keyed | 0.63 | 0.82 | 3.17 | 4.17 | 7.75 | 2.34 | 6.54 | 59.31 |
