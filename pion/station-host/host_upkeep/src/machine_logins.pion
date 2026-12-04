@@ -248,7 +248,7 @@ fn claude_creds_usable_for(w : World, t : host_runtime::CancelToken, os : String
     Some(v) => return v
     None => ()
   }
-  let home = env_get(w, "HOME").unwrap_or("")
+  let home = user_home(w)
   if home == "" { return false }
   match fs_read(w, home + "/.claude/.credentials.json") { Ok(raw) => parse_claude_creds_json(raw); Err(_) => false }
 }
@@ -320,9 +320,12 @@ fn MachineLogins::probe_detail(self : MachineLogins, w : World, runtime : String
       Err(_) => (false, machine_login_json(runtime, true, false, None, None, false, label + " login unreadable"))
     }
   } else {
-    let home = env_get(w,"HOME").unwrap_or("")
-    let codex = match env_get(w,"CODEX_HOME") { Some(h) if h != "" => h; _ => home + "/.codex" }
-    match command(w,t,["env","-u","OPENAI_API_KEY","-u","CODEX_API_KEY","CODEX_HOME=" + codex,"PATH=" + path,"/bin/sh","-c","codex login status 2>&1"],CLI_MS) {
+    let codex = match env_get(w,"CODEX_HOME") { Some(h) if h != "" => h; _ => user_home(w) + "/.codex" }
+    // (Windows has no /bin/sh: command.c's `env` takes a last `2>&1` as a shell would)
+    let status : Array[String] = if windows() { ["codex","login","status","2>&1"] } else { ["/bin/sh","-c","codex login status 2>&1"] }
+    let args : Array[String] = ["env","-u","OPENAI_API_KEY","-u","CODEX_API_KEY","CODEX_HOME=" + codex,"PATH=" + path]
+    for a in status { args.push(a) }
+    match command(w,t,args,CLI_MS) {
       Ok(text) => {
         let said = station_common::ascii_lower(text)
         let ok = said.contains("logged in") && !said.contains("not logged in")
@@ -341,6 +344,8 @@ fn MachineLogins::probe_detail(self : MachineLogins, w : World, runtime : String
 fn MachineLogins::path_for(self : MachineLogins, w : World, cli : String) -> Option[String] {
   let own = env_get(w,"PATH").unwrap_or("")
   if found_on(w,own,cli) { return Some(own) }
+  // (Windows: the station's own PATH alone, as Node's withShellCommand takes it there: no login shell to ask)
+  if windows() { return None }
   for login in [false,true] {
     match self.shell_path(w,login) {
       Some(dirs) => { let candidate = if own == "" { dirs } else { dirs + ":" + own }; if found_on(w,candidate,cli) { return Some(candidate) } }
@@ -351,8 +356,24 @@ fn MachineLogins::path_for(self : MachineLogins, w : World, cli : String) -> Opt
 }
 
 fn found_on(w : World, path : String, cli : String) -> Bool {
+  if windows() {
+    // (as command.c finds the program there: an .exe, else an npm shim, .cmd or .bat)
+    for dir in path.split(";") {
+      if dir == "" { continue }
+      for ext in [".exe",".cmd",".bat"] { if fs_exists(w,dir + "\\" + cli + ext) { return true } }
+    }
+    return false
+  }
   for dir in path.split(":") { if dir.starts_with("/") && fs_exists(w,dir + "/" + cli) { return true } }
   false
+}
+
+fn windows() -> Bool { station_sys::os_name() == "win32" }
+
+// The user's home: HOME, else on Windows USERPROFILE (Node's os.homedir there).
+fn user_home(w : World) -> String {
+  match env_get(w,"HOME") { Some(h) if h != "" => return h; _ => () }
+  if windows() { env_get(w,"USERPROFILE").unwrap_or("") } else { "" }
 }
 
 // The PATH the user's shell sets (shell-path.ts `readShellPath`), kept SHELL_KEEP_MS: run without the station's

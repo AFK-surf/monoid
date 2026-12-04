@@ -1131,6 +1131,15 @@ int upkeep_compare_trees(const char *src_root, const char *dst_root, int wake_fd
     if (!ok) return -1;
     return wf_compare_dir(src_root, i1.dwVolumeSerialNumber, dst_root, i2.dwVolumeSerialNumber, 0, wake_fd, deadline);
 }
+
+// A second name for a file, failing where that name is taken (POSIX link): an archive published only once whole.
+int upkeep_link(const char *from, const char *to) {
+    wchar_t *wfrom = wf_utf8_to_wide(from), *wto = wf_utf8_to_wide(to);
+    int rc = wfrom && wto && CreateHardLinkW(wto, wfrom, NULL) ? 0 : -1;
+    free(wfrom);
+    free(wto);
+    return rc;
+}
 #else
 #if defined(__linux__) && !defined(_GNU_SOURCE)
 #define _GNU_SOURCE
@@ -1905,4 +1914,6 @@ int upkeep_compare_trees(const char *src_root, const char *dst_root, int wake_fd
     }
     return upkeep_compare_dir_fd(fd1, fs1.st_dev, fd2, fs2.st_dev, 0, wake_fd, deadline);
 }
+
+int upkeep_link(const char *from, const char *to) { return link(from, to); }
 #endif

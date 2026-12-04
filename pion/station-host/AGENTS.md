@@ -248,7 +248,8 @@ and every outbound request, WebSocket and TLS socket (connects, the update feed 
 proxy) goes through host_native's private shell (`host_native/native/net.h`: `hn_http`, `host_native/native/sock.c`,
 `host_native/src/net.pion`), each call answered on the thread that waits for it. Trust is Mozilla's roots plus the CA file `SSL_CERT_FILE` (else
 `NODE_EXTRA_CA_CERTS`) names, as the full Pion station's. Randomness is the system's (`hn_random`). Keep it so:
-`scripts/build.sh` refuses a binary that needs anything but the C library (glibc 2.28 at most) or Apple's own.
+`scripts/build.sh` refuses a binary that needs anything but the C library (glibc 2.28 at most), Apple's own or
+Windows' own DLLs.
 
 ## Linux checks
 
@@ -264,12 +265,16 @@ pionc test --json pion/station-host
 pionc run pion/station-host/tests/runtime
 pionc run pion/station-host/tests/streams
 pionc build pion/station-host/host_main -o /tmp/stillfail-station-host-linux-x64
-bash pion/station-host/scripts/build.sh linux-x64   # the portable release build (also linux-arm64, darwin-arm64)
+bash pion/station-host/scripts/build.sh linux-x64   # the portable release build (also linux-arm64, darwin-arm64, win32-x64, win32-arm64)
 ```
 
-Releases ship this build as `stillfail-station-pion` on Linux and macOS (`scripts/native.ts` `station-pion`, keyed by
-this workspace, the packages it links and its pion.lock's compiler); Windows ships `pion/station-main`'s until the host
-runs there.
+Releases ship this build as `stillfail-station-pion` on every platform (`scripts/native.ts` `station-pion`, keyed by
+this workspace, the packages it links and its pion.lock's compiler). Its pion.lock pins the compiler revision of
+`pion/station/TOOLCHAIN`, the first with `arm64_win`. On Windows its C calls go through each package's native files
+(`_WIN32` halves), never a POSIX function Pion declares itself (`kill`, `waitpid`, `link`, `renameat`: MinGW has none
+of them, and the link fails). `tests/windows_lifecycle.mjs` runs it where Windows runs it (`pipeline.yml`'s `ui-windows`
+on x64, `station-win-arm64` on ARM64): its id, a start on the launcher's named pipe with its status socket and run
+lock, a hand-over between two and a stop ending 0.
 
 The native stream contract uses small socket buffers, real OS threads and a
 child process group. Run it with assertions enabled. Set

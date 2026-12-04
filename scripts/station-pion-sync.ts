@@ -1,5 +1,5 @@
 // Stop unilateral drift in the legacy TypeScript station (`station/src/`) while cutting over to the pure-Pion station
-// (`pion/station-host/` on Linux and macOS, `pion/station-main/` on Windows, both on the packages of `pion/station/`).
+// (`pion/station-host/`, on the packages of `pion/station-main/` and `pion/station/`).
 // Every behavioral change to `station/src/*.ts` (outside legacy reader shims, V8-only heap monitoring, pure 100%
 // renames, deletions, and tests) must ship its matching `.pion`/`.c`/`.h` change in one of them in the same PR.
 //
@@ -312,8 +312,7 @@ if (import.meta.main) {
   console.error(`station/src/ changed without a matching Pion station source update:
 ${verdict.requiring.map((f) => `  ${f}`).join("\n")}
 ${verdict.refusedReasons.map((r) => `  ! ${r}\n`).join("")}
-The station is actively cutting over to pure Pion (pion/station-host/ on Linux and macOS, pion/station-main/ on
-Windows). Do not land unilateral features or fixes in station/src/: implement the matching change in pion/station-host/,
+The station is actively cutting over to pure Pion (pion/station-host/, on pion/station-main/'s packages). Do not land unilateral features or fixes in station/src/: implement the matching change in pion/station-host/,
 pion/station-main/ or pion/station/packages/ (.pion/.c/.h) in the same PR.
 
 If this change is strictly Node-runtime-only (for example a V8/Node API quirk, legacy reader wiring, or emergency

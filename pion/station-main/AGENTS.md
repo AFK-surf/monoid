@@ -1,6 +1,6 @@
 # Working in `pion/station-main` (for agents)
 
-Standalone sibling Pion workspace (`pion.toml`) for the full Pion station binary (`stillfail-station-pion`), which releases ship on Windows alone: Linux and macOS ship `pion/station-host`'s under that name (`scripts/native.ts` `station-pion`). It is kept apart from `pion/station/` (`stillfail-pion` reader/worker) so changes here never invalidate the `pion-reader` native cache key.
+Standalone sibling Pion workspace (`pion.toml`) for the full Pion station binary (`stillfail-station-pion`), which releases no longer ship: every platform ships `pion/station-host`'s under that name (`scripts/native.ts` `station-pion`), which links this workspace's packages. It is kept apart from `pion/station/` (`stillfail-pion` reader/worker) so changes here never invalidate the `pion-reader` native cache key.
 
 ## Boundaries
 

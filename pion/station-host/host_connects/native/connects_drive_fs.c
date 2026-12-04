@@ -489,11 +489,8 @@ static int hc_below(HANDLE root, HANDLE child) {
   return same;
 }
 
-// Open just one component by its pinned parent handle. Converting a trusted
-// handle back to a pathname and opening that would race a junction replacement.
-static int hc_open_child(HANDLE parent, wchar_t *name, ACCESS_MASK access, ULONG disposition,
-                         ULONG options, DWORD share, HANDLE *out) {
-  if (!hc_valid_component(name)) return -EINVAL;
+static int hc_nt_open(HANDLE parent, wchar_t *name, ACCESS_MASK access, ULONG disposition, ULONG options,
+                      DWORD share, HANDLE *out) {
   size_t chars = wcslen(name);
   USHORT bytes = (USHORT)(chars * sizeof(*name));
   UNICODE_STRING component = { bytes, bytes, name };
@@ -501,13 +498,51 @@ static int hc_open_child(HANDLE parent, wchar_t *name, ACCESS_MASK access, ULONG
   InitializeObjectAttributes(&attrs, &component, OBJ_CASE_INSENSITIVE | OBJ_DONT_REPARSE, parent, NULL);
   IO_STATUS_BLOCK status;
   NTSTATUS rc = NtCreateFile(out, access | FILE_READ_ATTRIBUTES | SYNCHRONIZE, &attrs, &status, NULL,
-      FILE_ATTRIBUTE_NORMAL, share, disposition, options | FILE_OPEN_REPARSE_POINT | FILE_SYNCHRONOUS_IO_NONALERT,
-      NULL, 0);
-  if (rc < 0) {
-    DWORD error = RtlNtStatusToDosError(rc);
-    return error == ERROR_REPARSE_POINT_ENCOUNTERED ? -ELOOP : -hc_win_errno(error);
-  }
+      FILE_ATTRIBUTE_NORMAL, share, disposition, options | FILE_SYNCHRONOUS_IO_NONALERT, NULL, 0);
+  if (rc >= 0) return 0;
+  *out = INVALID_HANDLE_VALUE;
+  DWORD error = RtlNtStatusToDosError(rc);
+  return error == ERROR_REPARSE_POINT_ENCOUNTERED ? -ELOOP : -hc_win_errno(error);
+}
+
+// The file a handle is, volume and id (ReFS's 128-bit id where FileIdInfo answers, else the 64-bit index).
+static int hc_same_file(HANDLE a, HANDLE b) {
+  FILE_ID_INFO ia, ib;
+  if (GetFileInformationByHandleEx(a, FileIdInfo, &ia, sizeof(ia)) &&
+      GetFileInformationByHandleEx(b, FileIdInfo, &ib, sizeof(ib)))
+    return ia.VolumeSerialNumber == ib.VolumeSerialNumber && !memcmp(&ia.FileId, &ib.FileId, sizeof(ia.FileId));
+  BY_HANDLE_FILE_INFORMATION fa, fb;
+  return GetFileInformationByHandle(a, &fa) && GetFileInformationByHandle(b, &fb) &&
+         fa.dwVolumeSerialNumber == fb.dwVolumeSerialNumber && fa.nFileIndexHigh == fb.nFileIndexHigh &&
+         fa.nFileIndexLow == fb.nFileIndexLow;
+}
+
+// Open just one component by its pinned parent handle. Converting a trusted
+// handle back to a pathname and opening that would race a junction replacement.
+// The first open takes the reparse point itself, so a link is seen and refused.
+// A reparse point that is not a link (OneDrive's placeholders, deduplicated
+// files) is then opened again without FILE_OPEN_REPARSE_POINT, so its filter
+// gives its contents, and kept only if it is still the same file.
+static int hc_open_child(HANDLE parent, wchar_t *name, ACCESS_MASK access, ULONG disposition,
+                         ULONG options, DWORD share, HANDLE *out) {
+  *out = INVALID_HANDLE_VALUE;
+  if (!hc_valid_component(name)) return -EINVAL;
+  int rc = hc_nt_open(parent, name, access, disposition, options | FILE_OPEN_REPARSE_POINT, share, out);
+  if (rc) return rc;
   int kind = hc_win_kind(*out, NULL, NULL);
+  BY_HANDLE_FILE_INFORMATION info;
+  if (kind > 0 && kind != 3 && GetFileInformationByHandle(*out, &info) &&
+      (info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT)) {
+    HANDLE content;
+    rc = hc_nt_open(parent, name, access, FILE_OPEN, options, share, &content);
+    if (!rc && (!hc_same_file(*out, content) || hc_win_kind(content, NULL, NULL) != kind)) {
+      CloseHandle(content);
+      rc = -EAGAIN;
+    }
+    CloseHandle(*out);
+    *out = rc ? INVALID_HANDLE_VALUE : content;
+    return rc;
+  }
   if (kind > 0 && kind != 3) return 0;
   CloseHandle(*out);
   *out = INVALID_HANDLE_VALUE;
@@ -698,6 +733,35 @@ int hc_fs_unlink(int root_fd, const char *rel, int is_dir) {
   if (!SetFileInformationByHandle(h, FileDispositionInfo, &disposition, sizeof(disposition)))
     rc = -hc_win_errno(GetLastError());
   CloseHandle(h);
+  return rc;
+}
+
+// One name in the root directory put in place of another there, atomically (POSIX renameat in one directory).
+int hc_fs_rename(int root_fd, const char *from, const char *to) {
+  if (!from || !to || strchr(from, '/') || strchr(to, '/')) return -EINVAL;
+  HANDLE root = root_fd < 0 ? INVALID_HANDLE_VALUE : (HANDLE)_get_osfhandle(root_fd);
+  if (root == INVALID_HANDLE_VALUE) return -EBADF;
+  wchar_t *leaf = hc_win_wide(to);
+  if (!leaf || !hc_valid_component(leaf)) { free(leaf); return -EINVAL; }
+  HANDLE source;
+  int rc = hc_walk_handle(root, from, DELETE, FILE_OPEN, FILE_NON_DIRECTORY_FILE, HC_SHARE, &source);
+  if (rc) { free(leaf); return rc; }
+  size_t bytes = wcslen(leaf) * sizeof(*leaf);
+  size_t len = offsetof(FILE_RENAME_INFORMATION, FileName) + bytes;
+  FILE_RENAME_INFORMATION *info = calloc(1, len < sizeof(*info) ? sizeof(*info) : len);
+  if (!info) { rc = -ENOMEM; goto done; }
+  info->ReplaceIfExists = TRUE;
+  info->RootDirectory = root;
+  info->FileNameLength = (ULONG)bytes;
+  memcpy(info->FileName, leaf, bytes);
+  IO_STATUS_BLOCK status;
+  NTSTATUS nt = NtSetInformationFile(source, &status, info, (ULONG)(len < sizeof(*info) ? sizeof(*info) : len),
+                                     FileRenameInformation);
+  rc = nt >= 0 ? 0 : -hc_win_errno(RtlNtStatusToDosError(nt));
+done:
+  CloseHandle(source);
+  free(info);
+  free(leaf);
   return rc;
 }
 

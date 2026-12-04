@@ -4,6 +4,7 @@ import "host_runtime"
 import "js_json"
 import "net"
 import "proc"
+import "station_sys"
 import "station_drivers"
 
 // Shared wire-protocol helpers for non-ACP custom-protocol runtimes:
@@ -256,7 +257,7 @@ fn bridge_spawn_and_run(
             if ok {
               let _ = r.wait(w, -1)
               if host_runtime::cancelled(stop) {
-                let _ = kill(-pgid, 9)
+                let _ = station_sys::proc_kill(pgid, station_sys::SIG_KILL, true)
               }
             }
             r.close(w)

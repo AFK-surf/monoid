@@ -1,5 +1,6 @@
 import "base_codec"
 import "host_runtime"
+import "station_sys"
 import "proc"
 import "station_drivers"
 import "net"
@@ -44,8 +45,6 @@ fn user_line(text : String) -> String {
   UserInput::{kind:"user",message:UserContent::{role:"user",content:[TextContent::{kind:"text",text:text}]}}.to_json()+"\n"
 }
 
-extern "C" fn kill(pid : Int, sig : Int) -> Int
-
 fn run_child(w : World, spec : station_drivers::DriverLaunchSpec, prompt : String, stop : host_runtime::CancelToken, input : RunnerInput) -> Result[Unit,String] {
   let argv = [spec.program]
   for arg in spec.args { argv.push(arg) }
@@ -72,7 +71,7 @@ fn run_child(w : World, spec : station_drivers::DriverLaunchSpec, prompt : Strin
             if ok {
               let _ = r.wait(w,-1)
               if host_runtime::cancelled(stop) {
-                let _ = kill(-pgid,9)
+                let _ = station_sys::proc_kill(pgid,station_sys::SIG_KILL,true)
               }
             }
             r.close(w)

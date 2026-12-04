@@ -2,10 +2,11 @@ import "host_runtime"
 import "base_codec"
 import "station_common"
 import "footprint"
+import "station_sys"
 
 extern "C" fn upkeep_sync(path : Ptr) -> Int
 extern "C" fn upkeep_lock_marker(path : Ptr, marker : Ptr) -> Int
-extern "C" fn link(old : Ptr,new : Ptr) -> Int
+extern "C" fn upkeep_link(old : Ptr,new : Ptr) -> Int
 extern "C" fn rename(old : Ptr,new : Ptr) -> Int
 
 // Resolve the configured data prefix only. Links below sessions still have
@@ -20,6 +21,8 @@ fn archive_path(data : String,path : String) -> String {
 // The session owner holds its archive lease for the entire call. Recheck the
 // lease after slow disk operations. Only canonical station rooms qualify.
 pub fn pack_workspace(w : World,t : host_runtime::CancelToken,data : String,workspace : String,ready : () -> Bool) -> Result[Unit,String] {
+  // (its tar, find and zstd are POSIX programs Windows lacks: the workspace stays as it is there, its transcripts packed)
+  if station_sys::os_name() == "win32" { return Err("workspace archives are not made on Windows yet") }
   let ws = archive_path(data,workspace)
   let room = match room_for(data,ws) { Some(r) => r; None => return Err("workspace has no station room") }
   if ws != room + "/workspace" || real(ws) != Some(ws) { return Err("workspace path changed") }
@@ -103,7 +106,7 @@ fn write_archive(w : World,t : host_runtime::CancelToken,data : String,ws : Stri
     let _ = command(w,t,["env","-u","TAR_OPTIONS","tar","--zstd","-C",ws,"-df",temp],600000)?
   }
   if before != workspace_manifest(w,t,ws,60000)? || !ready() || host_runtime::cancelled(t) { return Err("workspace changed during archive") }
-  if upkeep_sync(temp.as_cstr()) != 0 || link(temp.as_cstr(),archive.as_cstr()) != 0 { return Err("cannot publish verified workspace archive") }
+  if upkeep_sync(temp.as_cstr()) != 0 || upkeep_link(temp.as_cstr(),archive.as_cstr()) != 0 { return Err("cannot publish verified workspace archive") }
   if upkeep_sync(room.as_cstr()) != 0 { return Err("cannot sync workspace archive") }
   if rename(ws.as_cstr(),retiring.as_cstr()) != 0 { let _ = fs_remove(w,archive); return Err("cannot retire the workspace") }
   if !fs_mkdir_p(w,ws) { return Err("restore the workspace from workspace.retiring") }

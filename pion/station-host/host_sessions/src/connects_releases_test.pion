@@ -12,6 +12,8 @@ import "station_store"
 import "station_sys"
 
 extern "C" fn system(cmd : Ptr) -> Int
+// (POSIX alone, as these tests run: the package itself reaps through runner_socket.c `host_reap_nohang`)
+extern "C" fn waitpid(pid : Int, status : Ptr, options : Int) -> Int
 
 test "P1-5: release feed requires valid Ed25519 signature and extracts only verified inner payload" {
   let seed = Bytes::new(32)
