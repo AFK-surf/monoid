@@ -338,6 +338,9 @@ export class Twins {
   plane!: Awaited<ReturnType<typeof controlPlane>>;
   client!: Awaited<ReturnType<NonNullable<typeof addon>["bind"]>>;
   scripts!: string;
+  /// Whether the launcher runs the release's mesh front (`stillfail-pion --builder mesh`, front.rs), each process it
+  /// starts linked to it (STILLFAIL_MESH_FRONT) and holding no endpoint of its own; else none, each binding its own.
+  front = false;
 
   async start(kinds: ("node" | "pion")[] = ["node", "pion"]) {
     this.plane = await controlPlane();
@@ -432,7 +435,7 @@ export class Twins {
       // (Node's, for main.js: its addon, the program and the runner as the release would have them beside it)
       STILLFAIL_NODE: process.execPath, STILLFAIL_MESH_NATIVE: meshNative,
       STILLFAIL_MB_READER: binary!, STILLFAIL_RUNNER: join(s.app, "station", "stillfail-runner"),
-      STILLFAIL_PION_READER: "",
+      STILLFAIL_PION_READER: this.front ? binary! : "",
     };
     s.said = "";
     s.child = spawn(launcher, ["run", "--app", s.app, "--data", s.data], { stdio: ["ignore", "pipe", "pipe"], env });

@@ -228,11 +228,17 @@ struct Exchange {
   mut outsider : Bool // of a station no workspace here admits: each request refused, nothing else of it served
 }
 
+// A bind that failed is tried again a second after, then after twice as long each time, at most 30 s apart.
+let BIND_AGAIN_FIRST_MS : Int64 = 1000L
+let BIND_AGAIN_MOST_MS : Int64 = 30000L
+
 struct PeerTransport {
   mut endpoint : Int64
   mut binding : Int64
   mut accepting : Int64
   mut retry : Int64
+  // How long after a bind that failed it is tried again: from a second, doubled up to BIND_AGAIN_MOST_MS.
+  mut bind_wait : Int64
   active : Map[Int64,Exchange]
   waiting : Map[Int64,Exchange]
   sinks : Array[Sink]
@@ -244,7 +250,7 @@ struct PeerTransport {
 }
 
 fn PeerTransport::new() -> PeerTransport {
-  PeerTransport::{endpoint:-1L,binding:0L,accepting:0L,retry:0L,active:Map::new(),waiting:Map::new(),sinks:[],spool_budget:SpoolBudget::new(),data:"",rig_ips:Map::new()}
+  PeerTransport::{endpoint:-1L,binding:0L,accepting:0L,retry:0L,bind_wait:BIND_AGAIN_FIRST_MS,active:Map::new(),waiting:Map::new(),sinks:[],spool_budget:SpoolBudget::new(),data:"",rig_ips:Map::new()}
 }
 
 fn PeerTransport::busy(self : PeerTransport) -> Int {
@@ -312,9 +318,8 @@ fn Plane::mesh_tick(self : Plane,w : World,now : Int64) -> Unit {
     match self.client.store.state {
       Some(state) if state.station==self.client.key.id && state.workspace!="" && state.removed_at.is_none() => {
         self.bind_anew(clock_now_ms(w)/1000L)
-        let bind=mesh_door::direct_iroh_bind(self.client.key.seed,[station_mesh::PEER_BYTES_ALPN,station_mesh::PEER_HTTP_ALPN,station_mesh::ALPN],self.ways_sync.bound,
-          env_get(w,"STILLFAIL_NO_DISCOVERY")!=Some("1"),false,"bbr",bind_addr=env_get(w,"STILLFAIL_MESH_BIND_ADDR"),relay_token=self.ways_sync.relay.binding)
-        net.binding=self.issue(bind)
+        let env=BindEnv::of(env_get(w,"STILLFAIL_NO_DISCOVERY"),env_get(w,"STILLFAIL_NO_DHT"),env_get(w,"STILLFAIL_MESH_BIND_ADDR"),env_get(w,"STILLFAIL_MESH_DSCP"))
+        net.binding=self.issue(station_bind(self.client.key.seed,self.ways_sync.bound,env,self.congestion(),self.ways_sync.relay.binding))
       }
       _ => ()
     }
@@ -481,6 +486,8 @@ fn Plane::accepted(self : Plane,handle : Int64,now : Int64,secs : Int64) -> Unit
   let id=self.conn_value(handle,"remoteId")
   let alpn=self.conn_value(handle,"alpn")
   if alpn==hex_of(station_mesh::ALPN) || alpn==station_mesh::ALPN { self.member_accepted(handle,id); return }
+  // (bound as Node binds, so the launcher's front keeps one endpoint for both engines: what Node alone serves is closed)
+  if unserved_alpn(alpn) { let _=self.issue(mesh_door::direct_conn_close(handle,1,"not served by this station")); return }
   let is_peer_http=alpn==hex_of(station_mesh::PEER_HTTP_ALPN) || alpn==station_mesh::PEER_HTTP_ALPN
   let mut allowed=false
   if is_peer_http {
@@ -528,6 +535,16 @@ fn Plane::peer_completed(self : Plane,d : host_shim::ShellDone,now : Int64,secs 
   if d.id==n.binding {
     n.binding=0L
     n.endpoint=handle
+    if handle<0L {
+      // (said, never kept quiet: a station off the mesh says why each time it tries, and tries again soon)
+      let why=if d.error!="" { d.error } else { "no endpoint: "+d.json }
+      // timer: a retry after a failure, with a backoff
+      n.retry=now+n.bind_wait
+      self.said.push("mesh bind failed ("+(if self.front.is_some() { "at the launcher's front" } else { "here" })+"): "+why+"; trying again in "+n.bind_wait.to_string()+" ms")
+      n.bind_wait=if n.bind_wait*2L>BIND_AGAIN_MOST_MS { BIND_AGAIN_MOST_MS } else { n.bind_wait*2L }
+      return true
+    }
+    n.bind_wait=BIND_AGAIN_FIRST_MS
     // (the token it was bound with is held; a front kept across a handover may hold an endpoint bound before it)
     self.ways_sync.relay.given=if handle>=0L && self.front.is_none() { self.ways_sync.relay.binding } else { "" }
     // (said as the Node station says it, mesh.ts: where a device on this machine dials it)
@@ -546,6 +563,7 @@ fn Plane::peer_completed(self : Plane,d : host_shim::ShellDone,now : Int64,secs 
   if d.id==n.accepting {
     n.accepting=0L
     if handle<0L {
+      if n.endpoint>=0L { self.said.push("mesh endpoint ended ("+(if d.error!="" { d.error } else { "no connection" })+"); binding again") }
       if n.endpoint>=0L { let _=self.issue(mesh_door::direct_iroh_close(n.endpoint)) }
       n.endpoint=-1L
       n.retry=now+1000L
