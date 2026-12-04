@@ -3329,9 +3329,11 @@
   "web-pages.admin.hub.rotate": "鍵をローテーション",
   "web-pages.admin.hub.rotated": "ML-DSA-87 署名鍵をローテーションしました（旧公開鍵は 24 時間維持）",
   "web-pages.admin.hub.rotateConfirm": "ML-DSA-87 署名鍵をローテーションしますか？",
-  "web-pages.admin.hub.rotateBody": "新しい 32 バイト ML-DSA-87 シードを生成します。旧公開鍵は 24 時間公開され続けるため既存セッションは切断されません。",
+  "web-pages.admin.hub.rotateBody": "クラウドに新しい ML-DSA-87 署名シードを生成します。旧公開鍵は 24 時間有効なまま残りますが、24 時間以内に 2 回目のローテーションを行うと最古の鍵で署名されたトークンは即座に失効します。",
   "web-pages.security.mixedBrandsTitle": "{legacy} と monoid の端末が混在しています",
   "web-pages.security.mixedBrandsBodyStillfail": "このアカウントには {legacy} と monoid の両方の信頼済み端末があります。併用すると承認通知が別のアプリに届いたり、通知が重複したりする原因になります。monoid の動作を確認したら、下の一覧から古い {legacy} 端末を削除してこのアプリの利用を停止してください。",
   "web-pages.security.mixedBrandsBodyMonoid": "このアカウントには {legacy} と monoid の両方の信頼済み端末があります。併用すると承認通知が別のアプリに届いたり、通知が重複したりする原因になります。monoid の動作を確認したら、下の一覧から古い {legacy} 端末を削除してください。",
-  "web-pages.security.mixedBrandsGuide": "移行手順を見る"
+  "web-pages.security.mixedBrandsGuide": "移行手順を見る",
+  "web-pages.admin.hub.allConfirm": "ロックされていない全 workspace で Monoid Hub を有効にしますか？",
+  "web-pages.admin.hub.allConfirmBody": "ロックされていないすべての workspace が即座に Hub 経由になります。ロック中（セーフモード）の workspace は引き続き直接メッシュのみを使用します。"
 }

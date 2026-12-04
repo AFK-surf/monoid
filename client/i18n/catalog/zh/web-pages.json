@@ -3329,9 +3329,11 @@
   "web-pages.admin.hub.rotate": "轮换密钥",
   "web-pages.admin.hub.rotated": "ML-DSA-87 签名密钥已轮换（旧公钥保留 24 小时宽限）",
   "web-pages.admin.hub.rotateConfirm": "轮换 ML-DSA-87 签名密钥？",
-  "web-pages.admin.hub.rotateBody": "将动态生成新的 32 字节 ML-DSA-87 种子用于签发新令牌，旧公钥会继续发布 24 小时以保证现有连接无感过渡。",
+  "web-pages.admin.hub.rotateBody": "会在云端存储中生成新的 ML-DSA-87 签名种子。旧公钥会保留 24 小时宽限期以保证现有令牌继续有效；若在 24 小时内连续轮换两次，最早那把密钥签发的令牌将立即失效。",
   "web-pages.security.mixedBrandsTitle": "检测到混用 {legacy} 与 monoid",
   "web-pages.security.mixedBrandsBodyStillfail": "你的账号同时存在 {legacy} 与 monoid 受信任设备，长期混用会导致审批弹窗发错应用、重复推送或设备状态割裂。确认 monoid 正常后，建议在下方移除旧的 {legacy} 设备并停用当前客户端。",
   "web-pages.security.mixedBrandsBodyMonoid": "你的账号同时存在 {legacy} 与 monoid 受信任设备，长期混用会导致审批弹窗发错应用、重复推送或设备状态割裂。确认 monoid 正常后，建议在下方移除旧的 {legacy} 设备。",
-  "web-pages.security.mixedBrandsGuide": "查看迁移指引"
+  "web-pages.security.mixedBrandsGuide": "查看迁移指引",
+  "web-pages.admin.hub.allConfirm": "确认对所有未上锁 workspace 开启 Monoid Hub？",
+  "web-pages.admin.hub.allConfirmBody": "所有未上锁的 workspace 将立即通过已配置的 Hub 转发流量；已上锁（安全模式）的 workspace 仍严格仅走端到端直连。"
 }

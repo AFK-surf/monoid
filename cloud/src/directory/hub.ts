@@ -35,10 +35,18 @@ export interface HubTokenMaterial {
 export class DirectoryHub {
   #db: DirectoryDb;
   #host: DirectoryHost;
+  #pubCache: { keyId: string; publicKey: string } | null = null;
 
   constructor(db: DirectoryDb, host: DirectoryHost) {
     this.#db = db;
     this.#host = host;
+  }
+
+  #publicKeyFor(row: HubRow): string {
+    if (this.#pubCache && this.#pubCache.keyId === row.key_id) return this.#pubCache.publicKey;
+    const publicKey = hubPublicKeyFromSeed(row.signing_seed);
+    this.#pubCache = { keyId: row.key_id, publicKey };
+    return publicKey;
   }
 
   /** Reads the singleton `hub_config` row, lazily generating a fresh 32-byte ML-DSA-87 seed on first access. */
@@ -110,7 +118,7 @@ export class DirectoryHub {
     const row = this.#row();
     const now = nowSeconds();
     const keys: HubPublicKeyEntry[] = [
-      { kid: row.key_id, alg: "ML-DSA-87", use: "sig", public_key: hubPublicKeyFromSeed(row.signing_seed) },
+      { kid: row.key_id, alg: "ML-DSA-87", use: "sig", public_key: this.#publicKeyFor(row) },
     ];
     if (row.prev_public_key && row.prev_key_id && row.prev_expires_at !== null && row.prev_expires_at > now) {
       keys.push({ kid: row.prev_key_id, alg: "ML-DSA-87", use: "sig", public_key: row.prev_public_key });
@@ -128,7 +136,7 @@ export class DirectoryHub {
       url: row.url,
       mode: row.mode,
       key_id: row.key_id,
-      public_key: hubPublicKeyFromSeed(row.signing_seed),
+      public_key: this.#publicKeyFor(row),
       keys_url: `${publicOrigin.replace(/\/+$/, "")}/.well-known/monoid-hub-keys`,
       prev_key_id: prevLive ? row.prev_key_id : null,
       prev_expires_at: prevLive ? row.prev_expires_at : null,
@@ -182,7 +190,7 @@ export class DirectoryHub {
   /** Rotates the dynamically generated ML-DSA-87 signing seed, keeping the previous public key live for 24 h grace. */
   rotateKey(by: string, publicOrigin: string): AdminHubConfig {
     const row = this.#row();
-    const prevPub = hubPublicKeyFromSeed(row.signing_seed);
+    const prevPub = this.#publicKeyFor(row);
     const nextSeed = generateHubSigningSeed();
     const nextKeyId = `hub-${ulid()}`;
     const now = nowSeconds();
@@ -199,6 +207,7 @@ export class DirectoryHub {
       now,
       by,
     );
+    this.#pubCache = { keyId: nextKeyId, publicKey: hubPublicKeyFromSeed(nextSeed) };
     this.#host.adminChanged("hub");
     return this.adminConfig(publicOrigin);
   }

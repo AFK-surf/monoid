@@ -305,6 +305,8 @@ test "cloud-announced hub settings, allowlist filtering, and JWT refresh check" 
 
   check(hub_filter_workspaces(["ws-1", "ws-2", "ws-3"], Some(["ws-2"])) == ["ws-2"], "allowlist intersection")
   check(hub_filter_workspaces(["ws-1", "ws-2"], None) == ["ws-1", "ws-2"], "unfiltered when None")
+  check(hub_filter_workspaces(["ws-1", "ws-2", "ws-3"], Some(["ws-1", "ws-2"]), ["ws-2"]) == ["ws-1"], "locked workspaces excluded")
+  check(hub_filter_workspaces(["ws-1", "ws-2"], None, ["ws-1"]) == ["ws-2"], "locked excluded even without allowlist")
   check(!hub_token_needs_refresh(2000L, 1000L, ["ws-1", "ws-2"], ["ws-1"]), "fresh token covers workspace")
   check(hub_token_needs_refresh(1500L, 1000L, ["ws-1"], ["ws-1"]), "within 600s margin refreshes")
   check(hub_token_needs_refresh(2000L, 1000L, ["ws-1"], ["ws-1", "ws-2"]), "missing workspace refreshes")

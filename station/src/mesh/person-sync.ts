@@ -270,7 +270,7 @@ export const RIG_SYNC_CONCURRENCY = 8;
 /// with it in the logs heard there; one that could not be (offline, the line between them down) is tried again,
 /// sooner at first, until it is.
 /// `rigsOnly`: the workspaces' stations are brought level through the hub (mesh/hub-sync.ts), its rigs alone here.
-export function followPersons(cloud: Cloud, chains: PersonChains, call: PeerCall, after: (ms: number, f: () => void) => () => void = wall.after, rigsOnly = false): () => void {
+export function followPersons(cloud: Cloud, chains: PersonChains, call: PeerCall, after: (ms: number, f: () => void) => () => void = wall.after, rigsOnly: boolean | ((workspace: string) => boolean) = false): () => void {
   // Each peer of each workspace: what this station had heard there when last brought level with it (each log's head
   // and how many it keeps); one being brought level now; one that failed, how long it waits and whether that wait is over.
   const level = new Map<string, string>();
@@ -315,7 +315,8 @@ export function followPersons(cloud: Cloud, chains: PersonChains, call: PeerCall
       // (and the bodies it keeps there, and what it lacks: a body come or a statement heard brings it again)
       const w = m.home ? null : m.workspace;
       const heads = `${headsIn(chains, m.workspace)}|${cloud.chain(w) === null ? "" : `${cloud.bodies(w).all().size}:${cloud.lacking(w).length}:${cloud.forceWord(w)}`}`;
-      if (!rigsOnly) for (const p of m.peers) if (typeof p?.id === "string" && p.id !== st.station) bring(p.id, m.workspace, heads);
+      const skipFull = typeof rigsOnly === "function" ? rigsOnly(m.workspace) : rigsOnly;
+      if (!skipFull) for (const p of m.peers) if (typeof p?.id === "string" && p.id !== st.station) bring(p.id, m.workspace, heads);
       // The workspace's rigs its person signed for too, where its chain moved (a station that only runs tasks: what
       // its state is made of, which no station of the roster brings it otherwise; lock-sync.ts brings it the chain).
       // (signed for as `givenTo` reads it: `rigs` filters by that only while the lock is on, and a moved workspace

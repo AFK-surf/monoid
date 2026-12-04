@@ -19,21 +19,33 @@ export function HubPage({ account }: { account: Account }) {
   const [url, setUrl] = useState("");
   const [mode, setMode] = useState<AdminHubMode>("allowlist");
   const [dirty, setDirty] = useState(false);
+  const [syncedAt, setSyncedAt] = useState<number | null>(null);
   const [rotating, setRotating] = useState(false);
+  const [confirmAll, setConfirmAll] = useState(false);
 
   useEffect(() => {
     if (!cfg || dirty) return;
+    if (syncedAt === cfg.updated_at && cfg.url === url && cfg.mode === mode) return;
     setUrl(cfg.url);
     setMode(cfg.mode);
-  }, [cfg?.url, cfg?.mode, dirty]);
+    setSyncedAt(cfg.updated_at);
+  }, [cfg?.url, cfg?.mode, cfg?.updated_at, dirty]);
 
   const save = useAction(
     () => admin.hubSet(account.sub, { url: url.trim(), mode }),
     () => {
+      setSyncedAt(null);
       setDirty(false);
       toast(t("web-pages.admin.hub.saved"));
     },
   );
+  const onSaveClick = () => {
+    if (mode === "all" && cfg?.mode !== "all") {
+      setConfirmAll(true);
+      return;
+    }
+    void save.run();
+  };
   const rotate = useAction(
     () => admin.hubRotateKey(account.sub),
     () => toast(t("web-pages.admin.hub.rotated")),
@@ -78,7 +90,7 @@ export function HubPage({ account }: { account: Account }) {
             </Field>
             {save.error && <ErrorLine>{save.error.message}</ErrorLine>}
             <div className={css.actions}>
-              <Button variant="primary" busy={save.busy} disabled={!dirty} onClick={() => void save.run()}>
+              <Button variant="primary" busy={save.busy} disabled={!dirty} onClick={onSaveClick}>
                 {t("web-pages.admin.hub.save")}
               </Button>
               <Link className={css.line} to={`${PATH.workspaces}?filter=hub`}>
@@ -118,6 +130,14 @@ export function HubPage({ account }: { account: Account }) {
           </section>
         </>
       )}
+      <Confirm
+        open={confirmAll}
+        onClose={() => setConfirmAll(false)}
+        onConfirm={() => { setConfirmAll(false); void save.run(); }}
+        title={t("web-pages.admin.hub.allConfirm")}
+        action={t("web-pages.admin.hub.save")}
+        description={t("web-pages.admin.hub.allConfirmBody")}
+      />
       <Confirm
         open={rotating}
         onClose={() => setRotating(false)}

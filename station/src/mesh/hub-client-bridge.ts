@@ -50,6 +50,8 @@ export type HubClientBridgeDeps = {
   cloud: Cloud;
   admin: Admin;
   events: Events;
+  /// Authoritative list of workspaces carried by this hub (defaults to unlocked full memberships).
+  workspaces?: () => string[];
   up?: () => boolean;
   accepted?: () => Accepted;
   after?: (ms: number, f: () => void) => () => void;
@@ -120,6 +122,9 @@ export class HubClientBridge {
     // Fail closed when workspace safe-mode lock is active: direct iroh carries device lock proofs.
     if (cloud.locked(wsKey) !== null) {
       return { code: "no_link", error: "workspace lock active; use direct iroh link" };
+    }
+    if (this.#deps.workspaces && !this.#deps.workspaces().includes(req.workspace)) {
+      return { code: "refused", error: "workspace is not enabled on this hub" };
     }
     if (isClientHubIrohOnlyPath(req.path)) {
       return { code: "too_large", error: "path requires direct iroh stream" };
@@ -198,6 +203,9 @@ export class HubClientBridge {
       }
     }
     if (!req.account) return { code: "refused", error: "missing authenticated account" };
+    if (Array.isArray(membership.revocations) && membership.revocations.some((r) => r?.kind === "sub" && r?.id === req.account)) {
+      return { code: "refused", error: "account credential revoked" };
+    }
     return {
       sub: req.account,
       email: req.account,
@@ -268,7 +276,9 @@ export class HubClientBridge {
     }
     const cloud = this.#deps.cloud;
     const wanted = new Set<string>();
-    if (cloud.state && cloud.peersCurrent) {
+    if (this.#deps.workspaces) {
+      for (const ws of this.#deps.workspaces()) wanted.add(ws);
+    } else if (cloud.state && cloud.peersCurrent) {
       for (const m of cloud.fullMemberships()) {
         const wsKey = m.workspace === cloud.home() ? null : m.workspace;
         if (cloud.locked(wsKey) === null) wanted.add(m.workspace);

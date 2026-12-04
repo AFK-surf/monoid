@@ -3386,9 +3386,11 @@
   "web-pages.admin.hub.rotate": "Rotate key",
   "web-pages.admin.hub.rotated": "ML-DSA-87 signing key rotated (previous key kept for 24 h)",
   "web-pages.admin.hub.rotateConfirm": "Rotate ML-DSA-87 signing key?",
-  "web-pages.admin.hub.rotateBody": "A fresh 32-byte ML-DSA-87 seed will be generated for new tokens. The previous public key stays published for 24 hours so existing sessions continue uninterrupted.",
+  "web-pages.admin.hub.rotateBody": "Generates a new ML-DSA-87 signing seed in Cloud storage. The previous public key remains active for 24 hours so existing tokens keep working; rotating a second time within 24 hours immediately invalidates tokens signed by the oldest key.",
   "web-pages.security.mixedBrandsTitle": "Mixing {legacy} and monoid devices",
   "web-pages.security.mixedBrandsBodyStillfail": "Your account has trusted devices on both {legacy} and monoid. Mixing can route approval prompts to the wrong app or cause duplicate notifications. Once monoid works, remove old {legacy} devices below and stop using this app.",
   "web-pages.security.mixedBrandsBodyMonoid": "Your account has trusted devices on both {legacy} and monoid. Mixing can route approval prompts to the wrong app or cause duplicate notifications. Once monoid works, remove old {legacy} devices below.",
-  "web-pages.security.mixedBrandsGuide": "View migration guide"
+  "web-pages.security.mixedBrandsGuide": "View migration guide",
+  "web-pages.admin.hub.allConfirm": "Enable Monoid Hub for all unlocked workspaces?",
+  "web-pages.admin.hub.allConfirmBody": "All unlocked workspaces will immediately route traffic through the configured Hub. Locked (safe-mode) workspaces stay strictly on direct mesh."
 }

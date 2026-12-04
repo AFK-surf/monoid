@@ -312,40 +312,44 @@ pub fn hub_effective_settings(
   match hub_settings_of(config_raw, env_url) {
     Some(local) => Some((local, false))
     None =>
-      match cloud_hub {
-        Some(ch) =>
-          match hub_url(ch.url) {
-            Some(url) =>
-              if ch.workspaces.length() > 0 {
-                Some((HubSettings::{ url, mode: "resident", token: None, fallback: true }, true))
-              } else {
-                None
-              }
-            None => None
-          }
+    match cloud_hub {
+      Some(ch) =>
+      match hub_url(ch.url) {
+        Some(url) =>
+        if ch.workspaces.length() > 0 {
+          Some((HubSettings::{ url, mode: "resident", token: None, fallback: true }, true))
+        } else {
+          None
+        }
         None => None
       }
+      None => None
+    }
   }
 }
 
-/// Filters a station's full workspace memberships by an optional Cloud-announced allowlist.
+/// Filters a station's full workspace memberships by an optional Cloud-announced allowlist
+/// and excludes locked (safe-mode) workspaces so Cloud never routes safe-mode traffic via Hub.
 pub fn hub_filter_workspaces(
   full_workspaces : Array[String],
   allowed : Option[Array[String]],
+  locked_workspaces : Array[String] = [],
 ) -> Array[String] {
-  match allowed {
-    None => full_workspaces
-    Some(allow) => {
-      let out : Array[String] = []
-      for i in 0..<full_workspaces.length() {
-        let ws = full_workspaces[i]
-        if station_common::str_array_contains(allow, ws) {
-          out.push(ws)
-        }
+  let out : Array[String] = []
+  for i in 0..<full_workspaces.length() {
+    let ws = full_workspaces[i]
+    if station_common::str_array_contains(locked_workspaces, ws) {
+      continue
+    }
+    match allowed {
+      None => out.push(ws)
+      Some(allow) =>
+      if station_common::str_array_contains(allow, ws) {
+        out.push(ws)
       }
-      out
     }
   }
+  out
 }
 
 /// Whether a cached station ML-DSA-87 JWT must be refreshed before sending `hello`.

@@ -12,6 +12,7 @@
 //
 // The tasks-only stations (rigs) are not on the hub: the stations go on bringing their rigs level over iroh, as before
 // (lock-sync.ts, person-sync.ts, ways.ts `rigsOnly`).
+import { createHash } from "node:crypto";
 import { join } from "node:path";
 import { Effect } from "effect";
 import { log } from "../ops/log.ts";
@@ -364,6 +365,8 @@ export type HubSyncParts = {
   marks: StationMarks;
   /// This station's `describe` in a workspace (remote.ts), written to the hub as it connects and as it changes.
   describe?: (ws: string) => Promise<Json>;
+  /// Authoritative list of workspaces carried by this hub (defaults to `hubWorkspaces(cloud)`).
+  workspaces?: () => string[];
   after?: (ms: number, f: () => void) => () => void;
 };
 
@@ -425,9 +428,8 @@ export class HubSyncBridge {
   }
 
   #workspaces(): string[] {
-    const { cloud } = this.#p;
-    if (!cloud.state || !cloud.peersCurrent) return [];
-    return cloud.fullMemberships().map((m) => m.workspace);
+    if (this.#p.workspaces) return this.#p.workspaces();
+    return hubWorkspaces(this.#p.cloud);
   }
 
   async #opened(): Promise<void> {
@@ -556,14 +558,28 @@ export class HubSyncBridge {
 
 // ── the hub as the mesh starts it ──
 
-/// The workspaces a station is heard in at its hub: its whole ones, once its roster is current (as it is kept level in
-/// them: HubSyncBridge); none before. When `allowed` is provided (Cloud-announced allowlist), intersected with it.
+/// The workspaces a station is heard in at its hub: its unlocked whole ones, once its roster is current (as it is kept
+/// level in them: HubSyncBridge); none before. Safe-mode (locked) workspaces fail closed and never join Hub so Cloud
+/// cannot bypass device-signed lock trust. When `allowed` is provided (Cloud-announced allowlist), intersected with it.
 export const hubWorkspaces = (cloud: Cloud, allowed?: readonly string[] | null): string[] => {
   if (!cloud.state || !cloud.peersCurrent) return [];
-  const full = cloud.fullMemberships().map((m) => m.workspace);
-  if (allowed === undefined || allowed === null) return full;
-  const set = new Set(allowed);
-  return full.filter((ws) => set.has(ws));
+  const set = allowed === undefined || allowed === null ? null : new Set(allowed);
+  const home = cloud.home();
+  return cloud
+    .fullMemberships()
+    .map((m) => m.workspace)
+    .filter((ws) => {
+      if (set !== null && !set.has(ws)) return false;
+      const wsKey = ws === home ? null : ws;
+      if (cloud.locked(wsKey) !== null) return false;
+      return true;
+    });
+};
+
+/// Distinct persisted cursor file per Hub URL so switching Hub URLs never reuses an unrelated NATS inbox sequence.
+export const hubCursorPath = (data: string, url: string): string => {
+  const tag = createHash("sha256").update(url).digest("hex").slice(0, 16);
+  return join(meshDir(data), `hub-cursor-${tag}.json`);
 };
 
 /// Resolves effective Hub settings: explicit local config (`hub.url` / `STILLFAIL_HUB_URL`) wins; otherwise uses
@@ -613,14 +629,16 @@ export function startHub(settings: HubSettings, s: HubStart) {
   return Effect.gen(function* () {
     const { cloud, peers, side } = s;
     const allowedWorkspaces = () => (s.cloudManaged ? (cloud.state?.hub?.workspaces ?? []) : null);
+    const workspaces = () => hubWorkspaces(cloud, allowedWorkspaces());
+    const carries = (ws: string) => workspaces().includes(ws);
     const client = yield* Effect.acquireRelease(
       Effect.sync(() => new HubClient({
         url: settings.url, station: s.station, mode: settings.mode,
         ...(settings.token ? { token: settings.token } : {}),
         ...(s.tokenProvider ? { tokenProvider: s.tokenProvider } : {}),
         pqKey: loadHubPqKey(join(meshDir(s.data), "hub-mldsa87.key")),
-        workspaces: () => hubWorkspaces(cloud, allowedWorkspaces()),
-        cursorPath: join(meshDir(s.data), "hub-cursor.json"),
+        workspaces,
+        cursorPath: hubCursorPath(s.data, settings.url),
         ...(s.dial ? { dial: s.dial } : {}),
       })),
       (c) => Effect.promise(async () => {
@@ -630,27 +648,24 @@ export function startHub(settings: HubSettings, s: HubStart) {
     );
     const bridge = new HubSyncBridge(client, {
       cloud, chains: personChainsOf(cloud), ways: waysOf(cloud), marks: stationMarksOf(cloud),
+      workspaces,
       describe: async (ws) => (await peers.handle(ws, s.station, { method: "describe", workspace: ws })) as Json,
     });
     const call = wrapPeerCallWithHub(client, s.iroh, {
       home: () => cloud.home(),
-      inWorkspace: (station, ws) => {
-        if (!cloud.peersCurrent || cloud.membership(ws)?.peers.some((p) => p?.id === station) !== true) return false;
-        const allowed = allowedWorkspaces();
-        return allowed === null || allowed.includes(ws);
-      },
+      inWorkspace: (station, ws) => carries(ws) && cloud.membership(ws)?.peers.some((p) => p?.id === station) === true,
       fallback: settings.fallback,
       mirror: bridge.mirror.call,
     });
     attachHubInbound(client, (peer, ws, request) => answerPeerRequest(cloud, peers, s.answerDirectory, peer, ws, request));
     const clientBridge = s.admin !== undefined && s.events !== undefined
-      ? new HubClientBridge(client, { cloud, admin: s.admin, events: s.events, ...(s.up ? { up: s.up } : {}), ...(s.accepted ? { accepted: s.accepted } : {}) })
+      ? new HubClientBridge(client, { cloud, admin: s.admin, events: s.events, workspaces, ...(s.up ? { up: s.up } : {}), ...(s.accepted ? { accepted: s.accepted } : {}) })
       : null;
     yield* Effect.acquireRelease(
       Effect.sync(() => {
         const hub = side.hub;
         if (hub !== undefined) {
-          hub.current = { mirror: bridge.mirror, client };
+          hub.current = { mirror: bridge.mirror, client, carries };
           for (const f of hub.listeners) f(hub.current);
         }
         bridge.start();
@@ -682,6 +697,6 @@ export function startHub(settings: HubSettings, s: HubStart) {
         (sleep) => Effect.sync(() => sleep.stop()),
       );
     }
-    return { client, bridge, call };
+    return { client, bridge, call, carries };
   });
 }

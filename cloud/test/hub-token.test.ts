@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { ml_dsa87 } from "@noble/post-quantum/ml-dsa.js";
+import { MOVE_SKIPPED } from "../src/directory/types";
 import { HUB_JWT_TYPE, generateHubSigningSeed, hubPublicKeyFromSeed, normalizeHubUrl, signHubJwtWithSeed } from "../src/grants.ts";
 import { harness } from "./harness.ts";
 
@@ -262,6 +263,14 @@ test("admin-managed Hub config, workspace allowlist, dynamic ML-DSA-87 key rotat
     assert.ok(auditActions.includes("hub.config"));
     assert.ok(auditActions.includes("workspace.hub"));
     assert.ok(auditActions.includes("hub.rotate_key"));
+
+    // URL validation matches station/client rules (no userinfo, no non-loopback ws://) and hub_config is skipped on cloud move.
+    assert.equal(normalizeHubUrl("wss://user:pass@hub.example.com/v1/hub/ws", true), null);
+    assert.equal(normalizeHubUrl("ws://hub.example.com/v1/hub/ws", true), null);
+    assert.equal(normalizeHubUrl("http://hub.example.com", true), null);
+    assert.equal(normalizeHubUrl("http://127.0.0.1:8080", false), "ws://127.0.0.1:8080/v1/hub/ws");
+    assert.equal(normalizeHubUrl("https://hub.example.com", false), "wss://hub.example.com/v1/hub/ws");
+    assert.equal(MOVE_SKIPPED.has("hub_config"), true);
 
     ws.close(1000, "done");
   } finally {

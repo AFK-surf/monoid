@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { HubClient, generateHubPqKey } from "../src/mesh/hub-client.ts";
 import { HubClientBridge, isClientHubIrohOnlyPath, liveChannelOf } from "../src/mesh/hub-client-bridge.ts";
+import { effectiveHubSettings, hubCursorPath, hubWorkspaces } from "../src/mesh/hub-sync.ts";
 import { CLIENT_RES_MAX_BYTES, HUB_PROTOCOL, hubClientHelloSignMessage, type FromHub } from "../src/mesh/hub-protocol.ts";
 import { MockHub, manualTimers, settle } from "./mock-hub.ts";
 
@@ -335,5 +336,183 @@ test("HubClient: dynamic tokenProvider fetches, caches, and refreshes station ML
   assert.equal(station.connected(), true);
   assert.equal(calls, 3);
 
+  station.stop();
+});
+
+test("hubWorkspaces excludes locked (safe-mode) and non-allowlisted workspaces; effectiveHubSettings and hubCursorPath", () => {
+  const lockedSet = new Set<string>(["ws-locked"]);
+  const multiCloud = {
+    state: {
+      workspace: "ws-home",
+      hub: { url: "https://hub.example.com", workspaces: ["ws-home", "ws-locked", "ws-other"] },
+    },
+    peersCurrent: true,
+    home: () => "ws-home",
+    fullMemberships: () => [
+      { workspace: "ws-home", revocations: [], peers: [] },
+      { workspace: "ws-locked", revocations: [], peers: [] },
+      { workspace: "ws-off", revocations: [], peers: [] },
+    ],
+    locked: (ws: string | null) => {
+      const id = ws === null ? "ws-home" : ws;
+      return lockedSet.has(id) ? { waiting: false } : null;
+    },
+  } as any;
+
+  // Without allowlist: excludes locked ws-locked, keeps unlocked ws-home & ws-off.
+  assert.deepEqual(hubWorkspaces(multiCloud, null), ["ws-home", "ws-off"]);
+  // With allowlist: excludes BOTH ws-locked (safe mode) AND ws-off (not in allowlist).
+  assert.deepEqual(hubWorkspaces(multiCloud, ["ws-home", "ws-locked"]), ["ws-home"]);
+  // Locking home workspace excludes it immediately.
+  lockedSet.add("ws-home");
+  assert.deepEqual(hubWorkspaces(multiCloud, ["ws-home", "ws-locked"]), []);
+
+  // effectiveHubSettings: Cloud-managed when local hub.url is absent; local overrides Cloud.
+  const effCloud = effectiveHubSettings({}, multiCloud, {});
+  assert.ok(effCloud);
+  assert.equal(effCloud.cloudManaged, true);
+  assert.equal(effCloud.settings.url, "wss://hub.example.com/v1/hub/ws");
+
+  const effLocal = effectiveHubSettings({ hub: { url: "wss://local.example.com/v1/hub/ws", token: "tok" } }, multiCloud, {});
+  assert.ok(effLocal);
+  assert.equal(effLocal.cloudManaged, false);
+  assert.equal(effLocal.settings.url, "wss://local.example.com/v1/hub/ws");
+
+  // hubCursorPath isolates persisted inbox cursors per Hub URL.
+  const p1 = hubCursorPath("/tmp/station-data", "wss://hub-a.example.com/v1/hub/ws");
+  const p2 = hubCursorPath("/tmp/station-data", "wss://hub-b.example.com/v1/hub/ws");
+  assert.notEqual(p1, p2);
+});
+
+test("HubClient: unauthorized error before welcome invalidates cached JWT for immediate refresh on reconnect", async () => {
+  const timers = manualTimers();
+  let nowMs = 1_700_000_000_000;
+  let tokenCalls = 0;
+  let helloCount = 0;
+  const seenTokens: string[] = [];
+
+  const dial = (_url: string, on: { open: () => void; message: (t: string) => void; close: (c: number, r: string) => void }) => {
+    const sock = {
+      send(text: string) {
+        const frame = JSON.parse(text);
+        if (frame.type === "hello") {
+          helloCount++;
+          seenTokens.push(frame.token);
+          if (helloCount === 1) {
+            on.message(JSON.stringify({ type: "error", code: "unauthorized", error: "rotated key" }));
+            on.close(1008, "unauthorized");
+          } else {
+            on.message(JSON.stringify({ type: "welcome", protocol: HUB_PROTOCOL, hubId: "h1", station: "st-rot", epoch: frame.epoch }));
+          }
+        }
+      },
+      close() {},
+    };
+    queueMicrotask(() => {
+      on.open();
+      on.message(JSON.stringify({ type: "challenge", nonce: `n-${helloCount + 1}` }));
+    });
+    return sock;
+  };
+
+  const client = new HubClient({
+    url: "ws://127.0.0.1/v1/hub/ws",
+    station: "st-rot",
+    workspaces: () => ["ws-1"],
+    cursorPath: null,
+    dial,
+    after: timers.after,
+    now: () => nowMs,
+    tokenProvider: async () => {
+      tokenCalls++;
+      return { token: `jwt-v${tokenCalls}`, expiresAt: Math.floor(nowMs / 1000) + 7200, workspaces: ["ws-1"] };
+    },
+  });
+
+  client.start();
+  await Promise.resolve();
+  await Promise.resolve();
+  await Promise.resolve();
+  assert.equal(tokenCalls, 1);
+  assert.equal(client.connected(), false);
+
+  // Backoff reconnect must fetch a fresh JWT instead of reusing rejected jwt-v1.
+  timers.fire(10_000);
+  await Promise.resolve();
+  await Promise.resolve();
+  await Promise.resolve();
+  assert.equal(tokenCalls, 2);
+  assert.deepEqual(seenTokens, ["jwt-v1", "jwt-v2"]);
+  assert.equal(client.connected(), true);
+  client.stop();
+});
+
+test("HubClientBridge: enforces workspace allowlist on streams/RPCs and blocks revoked accounts", async () => {
+  const hub = new MockHub();
+  const timers = manualTimers();
+  const listeners = new Set<() => void>();
+  const cloud = {
+    state: { workspace: "ws-allowed", grant_keys: { keys: [] } },
+    peersCurrent: true,
+    home: () => "ws-allowed",
+    membership: (ws: string) =>
+      ws === "ws-allowed" || ws === "ws-disabled"
+        ? { workspace: ws, revocations: [{ kind: "sub", id: "revoked-user", at: 100 }], peers: [] }
+        : null,
+    fullMemberships: () => [
+      { workspace: "ws-allowed", revocations: [], peers: [] },
+      { workspace: "ws-disabled", revocations: [], peers: [] },
+    ],
+    rigIn: () => null,
+    locked: () => null,
+    listen: (f: () => void) => {
+      listeners.add(f);
+      return () => listeners.delete(f);
+    },
+  } as any;
+  const { events, opens } = fakeEvents();
+  const admin = {
+    async handle() {
+      return { status: 200, headers: {}, body: Buffer.from("{}") };
+    },
+  } as any;
+
+  const station = new HubClient({
+    url: "ws://127.0.0.1/v1/hub/ws",
+    station: "st-a",
+    workspaces: () => ["ws-allowed"],
+    cursorPath: null,
+    dial: hub.dial,
+    after: timers.after,
+  });
+  const bridge = new HubClientBridge(station, {
+    cloud,
+    admin,
+    events,
+    workspaces: () => ["ws-allowed"],
+    after: timers.after,
+  });
+  bridge.start();
+  station.start();
+  await settle(hub);
+
+  // Only ws-allowed opened an event stream; ws-disabled never leaked events to Hub.
+  assert.deepEqual(opens.map((o) => o.ws), ["ws-allowed"]);
+
+  // RPC targeting ws-disabled is refused even though the station is a full member of ws-disabled.
+  const deniedWs = await bridge.handleClientReq({
+    type: "client.req.in", id: "r-dis", workspace: "ws-disabled",
+    account: "ok-user", method: "GET", path: "/overview",
+  });
+  assert.ok("code" in deniedWs && deniedWs.code === "refused");
+
+  // RPC from a revoked account without a fresh credential is refused.
+  const deniedRevoked = await bridge.handleClientReq({
+    type: "client.req.in", id: "r-rev", workspace: "ws-allowed",
+    account: "revoked-user", method: "GET", path: "/overview",
+  });
+  assert.ok("code" in deniedRevoked && deniedRevoked.code === "refused");
+
+  bridge.stop();
   station.stop();
 });

@@ -150,8 +150,8 @@ export function hubPublicKeyFromSeed(seedB64: string): string {
   return b64urlEncode(hubKeyPairFromSeed(seedB64).publicKey);
 }
 
-/** Normalizes a Hub WebSocket URL (`wss://.../v1/hub/ws`; `ws://`/`http://` allowed on loopback or when `allowInsecure`). */
-export function normalizeHubUrl(raw: unknown, allowInsecure = false): string | null {
+/** Normalizes a Hub WebSocket URL (`wss://.../v1/hub/ws`; `ws://`/`http://` allowed on loopback only), matching Station & Client `hubUrl`. */
+export function normalizeHubUrl(raw: unknown, _allowInsecure = false): string | null {
   if (typeof raw !== "string") return null;
   const trimmed = raw.trim();
   if (trimmed === "") return null;
@@ -161,14 +161,15 @@ export function normalizeHubUrl(raw: unknown, allowInsecure = false): string | n
   } catch {
     return null;
   }
+  if (parsed.username !== "" || parsed.password !== "") return null;
   const host = parsed.hostname.toLowerCase();
   const loopback = host === "127.0.0.1" || host === "localhost" || host === "::1" || host === "[::1]";
   if (parsed.protocol === "https:") parsed.protocol = "wss:";
   else if (parsed.protocol === "http:") {
-    if (!loopback && !allowInsecure) return null;
+    if (!loopback) return null;
     parsed.protocol = "ws:";
   } else if (parsed.protocol === "ws:") {
-    if (!loopback && !allowInsecure) return null;
+    if (!loopback) return null;
   } else if (parsed.protocol !== "wss:") {
     return null;
   }

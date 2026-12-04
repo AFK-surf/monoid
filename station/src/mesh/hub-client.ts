@@ -414,25 +414,27 @@ export class HubClient {
     if (this.#helloSent || this.#socket === null) return;
     this.#helloSent = true;
     const sock = this.#socket;
-    const workspaces = this.#opts.workspaces();
-    const finish = (token: string | undefined) => {
+    const finish = (token: string | undefined, tokenWorkspaces: ReadonlySet<string> | null) => {
       if (this.#stopped || this.#socket !== sock) return;
-      this.#said = wordOf(workspaces);
-      const msg = hubHelloSignMessage(nonce, this.station, this.#cursor.epoch, workspaces);
+      const latest = this.#opts.workspaces();
+      const sendWs = tokenWorkspaces ? latest.filter((w) => tokenWorkspaces.has(w)) : latest;
+      this.#said = wordOf(sendWs);
+      const msg = hubHelloSignMessage(nonce, this.station, this.#cursor.epoch, sendWs);
       this.#write({
-        type: "hello", protocol: HUB_PROTOCOL, role: "station", station: this.station, workspaces, mode: this.mode,
+        type: "hello", protocol: HUB_PROTOCOL, role: "station", station: this.station, workspaces: sendWs, mode: this.mode,
         epoch: this.#cursor.epoch, lastInboxSeq: this.#cursor.lastInboxSeq,
         publicKey: this.#pqKey.publicKey,
         signature: this.#pqKey.sign(msg),
         ...(token ? { token } : {}),
       });
     };
-    if (this.#opts.token) return finish(this.#opts.token);
-    if (!this.#opts.tokenProvider) return finish(undefined);
+    if (this.#opts.token) return finish(this.#opts.token, null);
+    if (!this.#opts.tokenProvider) return finish(undefined, null);
+    const initialWorkspaces = this.#opts.workspaces();
     const nowSec = Math.floor(this.#now() / 1000);
     const cached = this.#cachedToken;
-    const coversAll = cached !== null && (cached.workspaces === null || workspaces.every((w) => cached.workspaces!.has(w)));
-    if (cached !== null && cached.expiresAt - nowSec > 600 && coversAll) return finish(cached.token);
+    const coversAll = cached !== null && (cached.workspaces === null || initialWorkspaces.every((w) => cached.workspaces!.has(w)));
+    if (cached !== null && cached.expiresAt - nowSec > 600 && coversAll) return finish(cached.token, cached.workspaces);
     void this.#opts.tokenProvider(this.#pqKey.pkSha256).then(
       (res) => {
         if (this.#stopped || this.#socket !== sock) return;
@@ -441,12 +443,13 @@ export class HubClient {
           this.#drop("no hub token");
           return;
         }
+        const tokenWs = Array.isArray(res.workspaces) ? new Set(res.workspaces) : null;
         this.#cachedToken = {
           token: res.token,
           expiresAt: res.expiresAt,
-          workspaces: Array.isArray(res.workspaces) ? new Set(res.workspaces) : null,
+          workspaces: tokenWs,
         };
-        finish(res.token);
+        finish(res.token, tokenWs);
       },
       (e: Error) => {
         if (this.#stopped || this.#socket !== sock) return;
@@ -568,6 +571,9 @@ export class HubClient {
       case "wake.task":
         return;
       case "error":
+        if (!this.#welcomed && (f.code === "unauthorized" || f.code === "invalid")) {
+          this.#cachedToken = null;
+        }
         if (f.id !== undefined) return this.#settle(f.id, null, new HubError(f.code, f.error ?? f.code));
         log.warn("hub", "the hub refused a frame", { code: f.code, error: f.error });
         return;

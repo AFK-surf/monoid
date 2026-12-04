@@ -6,7 +6,7 @@
 // routes to (index.ts).
 import { consoleAdmin, isAdmin } from "./admin";
 import { revokeAppleToken, unsealAppleToken } from "./apple";
-import { bearerToken, clock, denied, digest, limited, readJson, reply, verifyToken, type Claims } from "./auth";
+import { bearerToken, clock, denied, digest, limited, readJson, readText, reply, verifyToken, type Claims } from "./auth";
 import { adminOrigins, betaOrigin, header, publicOrigins, shownVersion, signedMessages } from "./compat";
 import { guestOf, guests } from "./guests";
 import { productOf } from "../../client/i18n/brand.ts";
@@ -326,8 +326,12 @@ export async function api(request: Request, env: Env, url: URL, ctx?: Pick<Execu
   if (path === "/v1/stations/notify" && method === "POST") return stationNotify(request, env);
   // Post-quantum ML-DSA-87 `monoid-hub+jwt` for an enrolled station, signed with the Directory's dynamic seed.
   if (path === "/v1/stations/hub/token" && method === "POST") {
-    const rawBody = await request.text().catch(() => "");
-    if (rawBody.length > 4096) return reply({ error: "invalid_request" }, 400);
+    let rawBody: string;
+    try {
+      rawBody = await readText(request, 4096);
+    } catch {
+      return reply({ error: "invalid_request" }, 400);
+    }
     const station = await stationSender(request, env, rawBody, "station-hub-token-v1").catch(() => null);
     if (!station) return reply({ error: "invalid_signature" }, 401);
     let parsed: Record<string, unknown>;

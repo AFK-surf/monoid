@@ -3329,9 +3329,11 @@
   "web-pages.admin.hub.rotate": "輪換金鑰",
   "web-pages.admin.hub.rotated": "ML-DSA-87 簽章金鑰已輪換（舊公鑰保留 24 小時寬限）",
   "web-pages.admin.hub.rotateConfirm": "輪換 ML-DSA-87 簽章金鑰？",
-  "web-pages.admin.hub.rotateBody": "將動態產生新的 32 位元組 ML-DSA-87 種子用於簽發新權杖，舊公鑰會繼續發佈 24 小時以確保現有連線無感過渡。",
+  "web-pages.admin.hub.rotateBody": "會在雲端儲存中產生新的 ML-DSA-87 簽章種子。舊公鑰會保留 24 小時寬限期以確保現有權杖繼續有效；若在 24 小時內連續輪換兩次，最早那把金鑰簽發的權杖將立即失效。",
   "web-pages.security.mixedBrandsTitle": "偵測到混用 {legacy} 與 monoid",
   "web-pages.security.mixedBrandsBodyStillfail": "你的帳號同時存在 {legacy} 與 monoid 受信任裝置，長期混用會導致核准視窗發錯應用程式、重複推播或裝置狀態割裂。確認 monoid 正常後，建議在下方移除舊的 {legacy} 裝置並停用目前用戶端。",
   "web-pages.security.mixedBrandsBodyMonoid": "你的帳號同時存在 {legacy} 與 monoid 受信任裝置，長期混用會導致核准視窗發錯應用程式、重複推播或裝置狀態割裂。確認 monoid 正常後，建議在下方移除舊的 {legacy} 裝置。",
-  "web-pages.security.mixedBrandsGuide": "查看遷移指引"
+  "web-pages.security.mixedBrandsGuide": "查看遷移指引",
+  "web-pages.admin.hub.allConfirm": "確認對所有未上鎖 workspace 開啟 Monoid Hub？",
+  "web-pages.admin.hub.allConfirmBody": "所有未上鎖的 workspace 將立即透過已設定的 Hub 轉發流量；已上鎖（安全模式）的 workspace 仍嚴格僅走端對端直連。"
 }
