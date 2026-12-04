@@ -125,12 +125,14 @@ struct VaultMem {
   mut tofu_snaps : Array[VaultTofuSnap]
   /// This device's pre-registration as sent this run (`cc_vault_prereg.pion`): the account's.
   prereg : PreRegMem
-  /// The workspaces this device is setting itself up in by itself (`autoBoxing`): the account's.
-  auto_boxing : Map[String, Bool]
+  /// The workspaces this device is setting itself up in by itself (`autoBoxing`), each by its own number (`auto_seq`):
+  /// the account's; one let go of only by the setting up that took it.
+  auto_boxing : Map[String, Int64]
+  mut auto_seq : Int64
 }
 
 fn VaultMem::new() -> VaultMem {
-  VaultMem::{ keys: Map::new(), box: None, box_making: false, box_waiters: [], dead_boxes: [], refused: Map::new(), settled: [], came_read: Map::new(), host: None, spreads: Map::new(), chats_touched: false, turns: Map::new(), call_start: None, dismiss_cursors: Map::new(), cancelled_cursors: Map::new(), decided: [], out: Map::new(), before_out: Map::new(), took_cache: Map::new(), oauth_busy: false, oauth_waiting: [], ask_gen: Map::new(), ask_fallback: [], rec_gen: Map::new(), keeps: Map::new(), read_ok: Map::new(), disk_turns: Map::new(), keeps_ver: Map::new(), keeps_loading: Map::new(), keeps_swept: Map::new(), slot_seq: 0L, slot_owner: Map::new(), tofu_snaps: [], prereg: PreRegMem::new(), auto_boxing: Map::new() }
+  VaultMem::{ keys: Map::new(), box: None, box_making: false, box_waiters: [], dead_boxes: [], refused: Map::new(), settled: [], came_read: Map::new(), host: None, spreads: Map::new(), chats_touched: false, turns: Map::new(), call_start: None, dismiss_cursors: Map::new(), cancelled_cursors: Map::new(), decided: [], out: Map::new(), before_out: Map::new(), took_cache: Map::new(), oauth_busy: false, oauth_waiting: [], ask_gen: Map::new(), ask_fallback: [], rec_gen: Map::new(), keeps: Map::new(), read_ok: Map::new(), disk_turns: Map::new(), keeps_ver: Map::new(), keeps_loading: Map::new(), keeps_swept: Map::new(), slot_seq: 0L, slot_owner: Map::new(), tofu_snaps: [], prereg: PreRegMem::new(), auto_boxing: Map::new(), auto_seq: 0L }
 }
 
 /// Give the core its host for the vault (once, as the session starts): this app keeps keys from then on.

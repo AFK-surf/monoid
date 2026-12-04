@@ -98,3 +98,84 @@ test "vault 6D-1c R7: the signer said again as the lock is taken goes once, a re
   let r = tb7_head_answer(b)
   vt_must(vj_true(vt_ok(r), "adopted"), "answered: " + base_codec::json_stringify(r))
 }
+
+test "vault 6D-1c R7: the workspace confirmed again before the setting up's turn comes reads no key and sets nothing up" {
+  let pb = PlHost::new(lw_seed(926))
+  let (b, st, _, _, _, c) = tb4_ready("tb7-autobox-confirm", pb)
+  let before = st.count("PUT /vault/boxes")
+  let held : Array[() -> Unit] = []
+  b.core.vault_certifying_k(LW_WS, fn(d : () -> Unit) -> Unit { held.push(d) }, fn() -> Unit { () })
+  let r = tb_accept(b, 41, c, vj_text(c, "lockCodeDigest"))
+  vt_must(vj_true(vt_ok(r), "adopted"), "adopted: " + base_codec::json_stringify(r))
+  // (the box key not read yet as the turn comes)
+  b.core.vault.box = None
+  let _ = b.core.membership.install_pending_auth_confirm(LW_WS, 99L, 99L)
+  (held[0])()
+  b.pump()
+  vt_must(st.count("PUT /vault/boxes") == before && b.core.vault.box.is_none(), "nothing read or published")
+  vt_must(!b.core.vault.auto_boxing.contains(LW_WS), "let go of")
+}
+
+test "vault 6D-1c R7: a setting up of an account gone ending never lets go of the next one's" {
+  let pb = PlHost::new(lw_seed(927))
+  let (b, st, rt, _, _, c) = tb4_ready("tb7-autobox-token", pb)
+  let held : Array[() -> Unit] = []
+  b.core.vault_certifying_k(LW_WS, fn(d : () -> Unit) -> Unit { held.push(d) }, fn() -> Unit { () })
+  let r = tb_accept(b, 41, c, vj_text(c, "lockCodeDigest"))
+  vt_must(vj_true(vt_ok(r), "adopted"), "adopted: " + base_codec::json_stringify(r))
+  // (the account moves on, its settings up let go of; the next begins its own, its certificate on its way)
+  b.core.account_epoch = b.core.account_epoch + 1L
+  b.core.vault.auto_boxing.clear()
+  st.hold = true
+  b.core.vault_auto_box(LW_WS)
+  let _ = rt.run_ready()
+  let mine = b.core.vault.auto_boxing.get(LW_WS)
+  vt_must(mine.is_some(), "the next setting up under way")
+  // (the one before ends now)
+  (held[0])()
+  let _ = rt.run_ready()
+  vt_must(b.core.vault.auto_boxing.get(LW_WS) == mine, "the next one's kept")
+  st.hold = false
+  vr_release(rt, st.held)
+  b.pump()
+}
+
+test "vault 6D-1c R7: a setting up answered after its account went tells no page of the next" {
+  let pb = PlHost::new(lw_seed(928))
+  let (b, st, rt, _, _, c) = tb4_ready("tb7-autobox-told", pb)
+  let held : Array[() -> Unit] = []
+  b.core.vault_certifying_k(LW_WS, fn(d : () -> Unit) -> Unit { held.push(d) }, fn() -> Unit { () })
+  let r = tb_accept(b, 41, c, vj_text(c, "lockCodeDigest"))
+  vt_must(vj_true(vt_ok(r), "adopted"), "adopted: " + base_codec::json_stringify(r))
+  // (its certificate on its way as the account goes)
+  st.hold = true
+  (held[0])()
+  let _ = rt.run_ready()
+  vt_must(st.held.length() > 0, "its certificate on its way")
+  b.core.account_epoch = b.core.account_epoch + 1L
+  let _ = b.core.take_vault_touched()
+  st.hold = false
+  vr_release(rt, st.held)
+  vt_must(!b.core.take_vault_touched(), "no page told for the account after it")
+}
+
+test "vault 6D-1c R7: an account let go of while the box key is read signs and sends nothing" {
+  let pb = PlHost::new(lw_seed(929))
+  let (b, st, rt, _, _, c) = tb4_ready("tb7-autobox-box", pb)
+  let before = st.count("PUT /vault/boxes")
+  let held : Array[() -> Unit] = []
+  b.core.vault_certifying_k(LW_WS, fn(d : () -> Unit) -> Unit { held.push(d) }, fn() -> Unit { () })
+  let r = tb_accept(b, 41, c, vj_text(c, "lockCodeDigest"))
+  vt_must(vj_true(vt_ok(r), "adopted"), "adopted: " + base_codec::json_stringify(r))
+  // (the box key read anew as its turn comes, the read held; the account goes meanwhile)
+  b.core.vault.box = None
+  b.h.hold_get = true
+  (held[0])()
+  let _ = rt.run_ready()
+  vt_must(b.h.held.length() > 0, "the box key being read")
+  b.core.account_epoch = b.core.account_epoch + 1L
+  b.h.hold_get = false
+  vr_release(rt, b.h.held)
+  b.pump()
+  vt_must(st.count("PUT /vault/boxes") == before, "nothing signed or sent")
+}

@@ -461,14 +461,26 @@ fn ClientCore::vault_auto_box(self : ClientCore, ws : String) -> Unit {
   }
   let epoch = self.account_epoch
   let ws_cap = self.auth.capture_workspace(ws, track_vault_global=true, sub=Some(sub))
-  let boxing = self.vault.auto_boxing
-  boxing.set(ws, true)
+  self.vault.auto_seq += 1L
+  let tok = self.vault.auto_seq
+  self.vault.auto_boxing.set(ws, tok)
+  // (let go of only where it is still this setting up's: one begun after an account or the workspace went keeps its own)
+  let let_go = fn() -> Unit {
+    if self.vault.auto_boxing.get(ws) == Some(tok) {
+      self.vault.auto_boxing.remove(ws)
+    }
+  }
   self.vault_certifying_k(ws, fn(done : () -> Unit) -> Unit {
     let end = fn() -> Unit {
-      boxing.remove(ws)
+      let_go()
       done()
     }
-    let ok = fn() -> Bool { self.vault_ws_cap_ok(ws_cap, epoch) }
+    let ok = fn() -> Bool { self.vault_ws_cap_ok(ws_cap, epoch) && !self.membership.has_pending_auth_confirm(ws) }
+    // (the account, the workspace or its permissions moved while it waited: nothing read of the keys kept)
+    if !ok() {
+      end()
+      return
+    }
     let lock = match self.vault_lock_of(ws) {
       Ok(l) => l
       Err(_) => {
@@ -494,12 +506,14 @@ fn ClientCore::vault_auto_box(self : ClientCore, ws : String) -> Unit {
         end()
         return
       }
-      self.vault_certify_k(ws, lock, device, sub, ok, fn(_ : Result[Array[String], protocol::CoreError]) -> Unit {
+      self.vault_certify_k(ws, lock, device, sub, ok, fn(r : Result[Array[String], protocol::CoreError]) -> Unit {
         end()
-        self.vault_touched(ws)
+        if r is Ok(_) && self.account_epoch == epoch {
+          self.vault_touched(ws)
+        }
       })
     })
-  }, fn() -> Unit { boxing.remove(ws) })
+  }, let_go)
 }
 
 /// Whether the person's vault is on another of their devices while this one is not set up (`onElsewhere`).
