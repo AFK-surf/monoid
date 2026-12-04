@@ -603,7 +603,10 @@ jobs:
                   exit 0
                 fi
               fi
-              sleep 5
+              rem=$(( deadline - $(date +%s) ))
+              [ "$rem" -le 0 ] && break
+              [ "$rem" -gt 15 ] && rem=15
+              sleep "$rem"
             done
             echo "::warning::same-SHA artifact $art not found before shared deadline (run=${run:-none})"
           ) > "$RUNNER_TEMP/acq-other.log" 2>&1 & p_other=$!

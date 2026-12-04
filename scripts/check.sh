@@ -393,6 +393,9 @@ if part ts; then
   if touches '^scripts/native\.ts$|^test/native-rustup-lock\.test\.ts$'; then
     step "natives: rustup toolchain and target setup serialized across workers" node --test test/native-rustup-lock.test.ts
   fi
+  if touches '^scripts/(native\.ts|plan\.sh|acquire-shell-station\.sh)$|^test/native-(missing-plan|release-fallback)\.test\.ts$'; then
+    step "natives: missing/status via GraphQL, release fallback, and shell-station wait" node --test test/native-missing-plan.test.ts test/native-release-fallback.test.ts
+  fi
   # A release's deltas within the job's end, the package and its feed put after them (apps/mbui/scripts/beta.sh publish).
   if touches '^apps/mbui/scripts/beta\.sh$|^scripts/beta-deadline'; then
     step "preview publish: deltas bounded by the job's end" bash scripts/beta-deadline-test.sh
