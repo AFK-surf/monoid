@@ -1,5 +1,351 @@
 // std/proc owns its pipes internally. Upkeep needs one OS wait on stdout,
 // process exit, and CancelToken, including children that close stdout early.
+#ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef _WIN32_WINNT
+#define _WIN32_WINNT 0x0A00
+#endif
+#include <winsock2.h>
+#include <ws2tcpip.h>
+#include <windows.h>
+#include <stdint.h>
+#include <stdlib.h>
+#include <string.h>
+
+static int cmd_buf_append(char **buf, size_t *len, size_t *cap, const char *s, size_t n) {
+    if (*len + n + 1 > *cap) {
+        size_t next = *cap ? *cap * 2 : 256;
+        while (next < *len + n + 1) next *= 2;
+        char *grown = (char *)realloc(*buf, next);
+        if (!grown) return 0;
+        *buf = grown;
+        *cap = next;
+    }
+    if (n > 0) memcpy(*buf + *len, s, n);
+    *len += n;
+    (*buf)[*len] = '\0';
+    return 1;
+}
+
+/* Windows CommandLineToArgvW quoting for CreateProcessW. */
+static int cmd_append_arg(char **buf, size_t *len, size_t *cap, const char *arg) {
+    size_t alen = strlen(arg);
+    int need_quote = (alen == 0);
+    for (size_t i = 0; i < alen && !need_quote; ++i) {
+        if (arg[i] == ' ' || arg[i] == '\t' || arg[i] == '\n' || arg[i] == '\v' || arg[i] == '"') {
+            need_quote = 1;
+        }
+    }
+    if (!need_quote) return cmd_buf_append(buf, len, cap, arg, alen);
+    if (!cmd_buf_append(buf, len, cap, "\"", 1)) return 0;
+    size_t backslashes = 0;
+    for (size_t i = 0; i < alen; ++i) {
+        if (arg[i] == '\\') {
+            backslashes++;
+        } else if (arg[i] == '"') {
+            for (size_t b = 0; b < backslashes * 2 + 1; ++b) {
+                if (!cmd_buf_append(buf, len, cap, "\\", 1)) return 0;
+            }
+            if (!cmd_buf_append(buf, len, cap, "\"", 1)) return 0;
+            backslashes = 0;
+        } else {
+            for (size_t b = 0; b < backslashes; ++b) {
+                if (!cmd_buf_append(buf, len, cap, "\\", 1)) return 0;
+            }
+            backslashes = 0;
+            if (!cmd_buf_append(buf, len, cap, &arg[i], 1)) return 0;
+        }
+    }
+    for (size_t b = 0; b < backslashes * 2; ++b) {
+        if (!cmd_buf_append(buf, len, cap, "\\", 1)) return 0;
+    }
+    return cmd_buf_append(buf, len, cap, "\"", 1);
+}
+
+static wchar_t *cmd_build_wide_cmdline(char **argv, int argc) {
+    char *line = NULL;
+    size_t len = 0, cap = 0;
+    for (int i = 0; i < argc; ++i) {
+        if (i > 0 && !cmd_buf_append(&line, &len, &cap, " ", 1)) {
+            free(line);
+            return NULL;
+        }
+        if (!cmd_append_arg(&line, &len, &cap, argv[i])) {
+            free(line);
+            return NULL;
+        }
+    }
+    if (!line) return NULL;
+    int wn = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, line, -1, NULL, 0);
+    if (wn <= 0) {
+        free(line);
+        return NULL;
+    }
+    wchar_t *wline = (wchar_t *)malloc((size_t)wn * sizeof(wchar_t));
+    if (!wline) {
+        free(line);
+        return NULL;
+    }
+    if (MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, line, -1, wline, wn) <= 0) {
+        free(wline);
+        free(line);
+        return NULL;
+    }
+    free(line);
+    return wline;
+}
+
+typedef struct {
+    HANDLE hread;
+    char *buf;
+    int used;
+    int cap;
+    int err;
+} win_pipe_reader_t;
+
+static DWORD WINAPI win_pipe_reader_thread(LPVOID arg) {
+    win_pipe_reader_t *r = (win_pipe_reader_t *)arg;
+    char chunk[8192];
+    for (;;) {
+        DWORD got = 0;
+        if (!ReadFile(r->hread, chunk, (DWORD)sizeof(chunk), &got, NULL)) {
+            DWORD e = GetLastError();
+            if (e != ERROR_BROKEN_PIPE && e != ERROR_PIPE_NOT_CONNECTED) {
+                r->err = 1;
+            }
+            break;
+        }
+        if (got == 0) break;
+        if ((int)got > (8 << 20) - r->used) {
+            r->err = 1;
+            break;
+        }
+        if (r->used + (int)got > r->cap) {
+            int next = r->cap;
+            while (r->used + (int)got > next) next *= 2;
+            char *grown = (char *)realloc(r->buf, (size_t)next);
+            if (!grown) {
+                r->err = 1;
+                break;
+            }
+            r->buf = grown;
+            r->cap = next;
+        }
+        memcpy(r->buf + r->used, chunk, (size_t)got);
+        r->used += (int)got;
+    }
+    return 0;
+}
+
+char *upkeep_command(const char *packed, int len, int argc, int cancel,
+                     int timeout, int *size) {
+    if (argc < 1 || len < argc || cancel < 0 || !packed || !size) return NULL;
+    char **argv = (char **)calloc((size_t)argc + 1, sizeof(*argv));
+    char *out = NULL;
+    if (!argv) return NULL;
+    int pos = 0;
+    for (int i = 0; i < argc; ++i) {
+        if (pos >= len) goto done;
+        argv[i] = (char *)packed + pos;
+        const char *end = (const char *)memchr(argv[i], 0, (size_t)(len - pos));
+        if (!end) goto done;
+        pos = (int)(end - packed) + 1;
+    }
+    if (pos != len) goto done;
+
+    SOCKET cancel_sock = (SOCKET)(uintptr_t)cancel;
+    {
+        WSAPOLLFD check;
+        check.fd = cancel_sock;
+        check.events = POLLRDNORM;
+        check.revents = 0;
+        if (WSAPoll(&check, 1, 0) != 0) goto done;
+    }
+
+    wchar_t *wcmdline = cmd_build_wide_cmdline(argv, argc);
+    if (!wcmdline) goto done;
+
+    HANDLE job = CreateJobObjectW(NULL, NULL);
+    if (!job) { free(wcmdline); goto done; }
+    {
+        JOBOBJECT_EXTENDED_LIMIT_INFORMATION jeli;
+        memset(&jeli, 0, sizeof(jeli));
+        jeli.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+        if (!SetInformationJobObject(job, JobObjectExtendedLimitInformation, &jeli, (DWORD)sizeof(jeli))) {
+            CloseHandle(job);
+            free(wcmdline);
+            goto done;
+        }
+    }
+
+    SECURITY_ATTRIBUTES sa;
+    memset(&sa, 0, sizeof(sa));
+    sa.nLength = (DWORD)sizeof(sa);
+    sa.bInheritHandle = TRUE;
+
+    HANDLE out_read = NULL, out_write = NULL;
+    if (!CreatePipe(&out_read, &out_write, &sa, 0)) {
+        CloseHandle(job);
+        free(wcmdline);
+        goto done;
+    }
+    (void)SetHandleInformation(out_read, HANDLE_FLAG_INHERIT, 0);
+
+    HANDLE nul_in = CreateFileW(L"NUL", GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, &sa, OPEN_EXISTING, 0, NULL);
+    HANDLE nul_err = CreateFileW(L"NUL", GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, &sa, OPEN_EXISTING, 0, NULL);
+    if (nul_in == INVALID_HANDLE_VALUE || nul_err == INVALID_HANDLE_VALUE) {
+        if (nul_in != INVALID_HANDLE_VALUE) CloseHandle(nul_in);
+        if (nul_err != INVALID_HANDLE_VALUE) CloseHandle(nul_err);
+        CloseHandle(out_read);
+        CloseHandle(out_write);
+        CloseHandle(job);
+        free(wcmdline);
+        goto done;
+    }
+
+    SIZE_T attr_size = 0;
+    (void)InitializeProcThreadAttributeList(NULL, 1, 0, &attr_size);
+    LPPROC_THREAD_ATTRIBUTE_LIST attr_list = (LPPROC_THREAD_ATTRIBUTE_LIST)malloc(attr_size ? attr_size : 64);
+    HANDLE inherit_handles[3] = { nul_in, out_write, nul_err };
+    BOOL attr_ok = attr_list != NULL &&
+        InitializeProcThreadAttributeList(attr_list, 1, 0, &attr_size) &&
+        UpdateProcThreadAttribute(
+            attr_list,
+            0,
+            PROC_THREAD_ATTRIBUTE_HANDLE_LIST,
+            inherit_handles,
+            sizeof(inherit_handles),
+            NULL,
+            NULL);
+
+    STARTUPINFOEXW si;
+    memset(&si, 0, sizeof(si));
+    si.StartupInfo.cb = (DWORD)(attr_ok ? sizeof(STARTUPINFOEXW) : sizeof(STARTUPINFOW));
+    si.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
+    si.StartupInfo.hStdInput = nul_in;
+    si.StartupInfo.hStdOutput = out_write;
+    si.StartupInfo.hStdError = nul_err;
+    si.lpAttributeList = attr_ok ? attr_list : NULL;
+
+    PROCESS_INFORMATION pi;
+    memset(&pi, 0, sizeof(pi));
+    DWORD flags = CREATE_NO_WINDOW | CREATE_SUSPENDED | (attr_ok ? EXTENDED_STARTUPINFO_PRESENT : 0);
+    BOOL created = CreateProcessW(NULL, wcmdline, NULL, NULL, TRUE, flags, NULL, NULL, &si.StartupInfo, &pi);
+
+    if (attr_ok) DeleteProcThreadAttributeList(attr_list);
+    free(attr_list);
+    free(wcmdline);
+    CloseHandle(nul_in);
+    CloseHandle(nul_err);
+    CloseHandle(out_write);
+
+    if (!created) {
+        CloseHandle(out_read);
+        CloseHandle(job);
+        goto done;
+    }
+
+    if (!AssignProcessToJobObject(job, pi.hProcess) || ResumeThread(pi.hThread) == (DWORD)-1) {
+        TerminateProcess(pi.hProcess, 1);
+        TerminateJobObject(job, 1);
+        CloseHandle(pi.hThread);
+        CloseHandle(pi.hProcess);
+        CloseHandle(out_read);
+        CloseHandle(job);
+        goto done;
+    }
+    CloseHandle(pi.hThread);
+
+    win_pipe_reader_t reader;
+    reader.hread = out_read;
+    reader.cap = 4096;
+    reader.used = 0;
+    reader.err = 0;
+    reader.buf = (char *)malloc((size_t)reader.cap);
+    HANDLE hreader = reader.buf ? CreateThread(NULL, 0, win_pipe_reader_thread, &reader, 0, NULL) : NULL;
+    WSAEVENT cancel_ev = WSACreateEvent();
+    if (!hreader || cancel_ev == WSA_INVALID_EVENT) {
+        TerminateJobObject(job, 1);
+        if (hreader) {
+            (void)CancelSynchronousIo(hreader);
+            WaitForSingleObject(hreader, INFINITE);
+            CloseHandle(hreader);
+        }
+        if (cancel_ev != WSA_INVALID_EVENT) WSACloseEvent(cancel_ev);
+        free(reader.buf);
+        CloseHandle(pi.hProcess);
+        CloseHandle(out_read);
+        CloseHandle(job);
+        goto done;
+    }
+
+    (void)WSAEventSelect(cancel_sock, cancel_ev, FD_READ | FD_CLOSE);
+
+    int proc_done = 0;
+    int read_done = 0;
+    int aborted = 0;
+    ULONGLONG until = GetTickCount64() + (ULONGLONG)(timeout > 0 ? timeout : 0);
+
+    while (!proc_done || !read_done) {
+        ULONGLONG now = GetTickCount64();
+        if (now >= until) { aborted = 1; break; }
+        DWORD left = (DWORD)(until - now);
+        HANDLE waits[3];
+        int kinds[3]; /* 0 = proc, 1 = reader, 2 = cancel */
+        DWORD nwaits = 0;
+        if (!proc_done) { waits[nwaits] = pi.hProcess; kinds[nwaits++] = 0; }
+        if (!read_done) { waits[nwaits] = hreader; kinds[nwaits++] = 1; }
+        waits[nwaits] = cancel_ev; kinds[nwaits++] = 2;
+
+        DWORD wr = WaitForMultipleObjects(nwaits, waits, FALSE, left);
+        if (wr >= WAIT_OBJECT_0 && wr < WAIT_OBJECT_0 + nwaits) {
+            int k = kinds[wr - WAIT_OBJECT_0];
+            if (k == 0) {
+                proc_done = 1;
+            } else if (k == 1) {
+                read_done = 1;
+                if (reader.err) { aborted = 1; break; }
+            } else {
+                aborted = 1;
+                break;
+            }
+        } else {
+            aborted = 1;
+            break;
+        }
+    }
+
+    (void)WSAEventSelect(cancel_sock, NULL, 0);
+    WSACloseEvent(cancel_ev);
+
+    if (aborted) {
+        TerminateJobObject(job, 1);
+        (void)CancelSynchronousIo(hreader);
+        WaitForSingleObject(hreader, INFINITE);
+        WaitForSingleObject(pi.hProcess, 5000);
+    } else if (!reader.err) {
+        DWORD code = 1;
+        if (GetExitCodeProcess(pi.hProcess, &code) && code == 0) {
+            out = reader.buf;
+            reader.buf = NULL;
+            *size = reader.used;
+        }
+    }
+
+    free(reader.buf);
+    CloseHandle(hreader);
+    CloseHandle(pi.hProcess);
+    CloseHandle(out_read);
+    CloseHandle(job);
+
+done:
+    free(argv);
+    return out;
+}
+
+#else
 #define _GNU_SOURCE
 #include <errno.h>
 #include <fcntl.h>
@@ -160,3 +506,4 @@ done:
     free(argv);
     return out;
 }
+#endif

@@ -1,7 +1,15 @@
 // Host adapter: a release file fetched through the shell (host_native's hn_http). A cloud entry's race
 // (`connect_to`, cloud_entry.pion) is the shell's, its 1 s hedge as station/src/cloud/transport.ts `dialCloud`'s;
 // `wake` cancels the request at any point (its DNS, connect, TLS or an interval without body data).
-#ifdef __APPLE__
+#ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef _WIN32_WINNT
+#define _WIN32_WINNT 0x0A00
+#endif
+#include <windows.h>
+#elif defined(__APPLE__)
 #ifndef _DARWIN_C_SOURCE
 #define _DARWIN_C_SOURCE
 #endif
@@ -11,13 +19,15 @@
 #include "../../host_native/native/net.h"
 
 #include <errno.h>
-#include <fcntl.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#ifndef _WIN32
+#include <fcntl.h>
 #include <sys/stat.h>
 #include <unistd.h>
+#endif
 
 // SHA-256 (FIPS 180-4) over the body as it comes.
 typedef struct { uint32_t st[8]; uint8_t buf[64]; size_t fill; uint64_t bits; } sha256;
@@ -80,6 +90,110 @@ static void sha_hex(sha256 *s, char out[65]) {
   for (int i = 0; i < 8; ++i) snprintf(out + 8 * i, 9, "%08x", s->st[i]);
 }
 
+#ifdef _WIN32
+static wchar_t *dl_utf8_to_wide(const char *s) {
+  if (!s) return NULL;
+  int n = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, s, -1, NULL, 0);
+  if (n <= 0) return NULL;
+  wchar_t *w = (wchar_t *)malloc((size_t)n * sizeof(wchar_t));
+  if (!w) return NULL;
+  if (MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, s, -1, w, n) <= 0) {
+    free(w);
+    return NULL;
+  }
+  return w;
+}
+
+struct sink { HANDLE hfile; sha256 digest; int64_t bytes, limit; };
+
+static int write_chunk(void *ctx, const uint8_t *p, size_t n) {
+  struct sink *s = (struct sink *)ctx;
+  if (n > (uint64_t)(s->limit - s->bytes)) return 0;
+  sha_update(&s->digest, p, n);
+  size_t off = 0;
+  while (off < n) {
+    DWORD chunk = (n - off > 65536U) ? 65536U : (DWORD)(n - off);
+    DWORD written = 0;
+    if (!WriteFile(s->hfile, p + off, chunk, &written, NULL) || written == 0) return 0;
+    off += (size_t)written;
+  }
+  s->bytes += (int64_t)n;
+  return 1;
+}
+
+// dest must be a new file in the actor's private staging directory. `connect_to`: its cloud entry ("": none).
+int upkeep_download(const char *url, const char *dest, int64_t limit,
+                    const char *sha, const char *connect_to, int wake, int timeout_ms) {
+  if (!url || !dest || !sha || limit < 0 || wake < 0 || timeout_ms <= 0) return 0;
+  wchar_t *wdest = dl_utf8_to_wide(dest);
+  if (!wdest) return 0;
+  HANDLE h = CreateFileW(wdest, GENERIC_WRITE, 0, NULL, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, NULL);
+  if (h == INVALID_HANDLE_VALUE) {
+    free(wdest);
+    return 0;
+  }
+  struct sink s;
+  memset(&s, 0, sizeof(s));
+  s.hfile = h;
+  s.limit = limit;
+  sha_init(&s.digest);
+  hn_request rq;
+  memset(&rq, 0, sizeof(rq));
+  rq.method = "GET";
+  rq.url = url;
+  rq.headers = "User-Agent: stillfail-station";
+  rq.timeout_ms = timeout_ms;
+  rq.follow = 1;
+  rq.connect_to = connect_to;
+  rq.wake = wake;
+  rq.sink = write_chunk;
+  rq.sink_ctx = &s;
+  hn_response rs;
+  memset(&rs, 0, sizeof(rs));
+  int ok = hn_http(&rq, &rs) && rs.status >= 200 && rs.status < 300;
+  hn_response_free(&rs);
+  if (ok && sha[0]) {
+    char hex[65];
+    ok = s.bytes == limit;
+    if (ok) {
+      sha_hex(&s.digest, hex);
+      ok = strcmp(hex, sha) == 0;
+    }
+  }
+  if (ok && !FlushFileBuffers(h)) ok = 0;
+  if (!CloseHandle(h)) ok = 0;
+  if (!ok) DeleteFileW(wdest);
+  free(wdest);
+  return ok;
+}
+
+char *upkeep_private_dir(const char *parent, int *length) {
+  if (!parent || !length) return NULL;
+  size_t plen = strlen(parent);
+  while (plen > 0 && (parent[plen - 1] == '/' || parent[plen - 1] == '\\')) plen--;
+  size_t cap = plen + sizeof("\\stillfail-handed.12345678");
+  char *dir = (char *)malloc(cap);
+  if (!dir) return NULL;
+  for (int attempt = 0; attempt < 16; ++attempt) {
+    unsigned char rnd[4];
+    if (!hn_random(rnd, sizeof(rnd))) break;
+    snprintf(dir, cap, "%.*s\\stillfail-handed.%02x%02x%02x%02x",
+             (int)plen, parent, rnd[0], rnd[1], rnd[2], rnd[3]);
+    wchar_t *wdir = dl_utf8_to_wide(dir);
+    if (!wdir) break;
+    BOOL ok = CreateDirectoryW(wdir, NULL);
+    DWORD err = ok ? 0 : GetLastError();
+    free(wdir);
+    if (ok) {
+      *length = (int)strlen(dir);
+      return dir;
+    }
+    if (err != ERROR_ALREADY_EXISTS) break;
+  }
+  free(dir);
+  return NULL;
+}
+#else
 struct sink { FILE *out; sha256 digest; int64_t bytes, limit; };
 
 static int write_chunk(void *ctx, const uint8_t *p, size_t n) {
@@ -134,3 +248,4 @@ char *upkeep_private_dir(const char *parent, int *length) {
   *length = (int)strlen(dir);
   return dir;
 }
+#endif
