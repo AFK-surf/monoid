@@ -6,6 +6,7 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle | Android idle PSS |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [79e3e89b4](https://github.com/AFK-surf/monoid/commit/79e3e89b417475ddf271a44bab4735afc0ff07da) perf(mbui,pion-app): eliminate Android cold-start  | 0 | 0 | 0 | 32.1 |  | 30.91 | 59.37 | 124.9 | 130.85 |
 | [649da0a2a](https://github.com/AFK-surf/monoid/commit/649da0a2a595aa81b3b15710a56193d397fc540e) feat(client-core): take a first vault's trust on f | 0 | 0 | 0 | 32.1 |  | 30.91 | 59.37 | 124.99 | 133.48 |
 | [ebc8dc2fb](https://github.com/AFK-surf/monoid/commit/ebc8dc2fb62b65e6ae8c06840dbf572e98a42b62) fix(pion-ui): bump AFK-surf/invar pin to 0c2802fee | 0 | 0 | 0 | 32.1 |  | 30.91 | 59.37 | 124.99 | 133.48 |
 | [10179fb26](https://github.com/AFK-surf/monoid/commit/10179fb2632ffb5cd12f36e7aac97b2969a7091c) ci(ios): gate pure-Pion TestFlight on pion-ui and  | 0 | 0 | 0 | 32.1 |  | 30.91 | 59.37 | 125.08 | 151.82 |
@@ -45,12 +46,12 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [d892f9cd2](https://github.com/AFK-surf/monoid/commit/d892f9cd206f34e3c102aaa36bfd8482bd6baca5) feat(pion/station-host): ways take effect, cloudEn | 0 | 0 | 0 | 31.99 |  | 30.79 | 59.07 | 125.78 | 123.06 |
 | [ce47ea68a](https://github.com/AFK-surf/monoid/commit/ce47ea68a7cc5891d834bf67d3e6f9b93237efda) perf(core): use O(1) UTF-8 byte length in weights( | 0 | 0 | 0 | 31.99 |  | 30.79 | 59.07 | 125.78 | 123.06 |
 | [ce47ea68a](https://github.com/AFK-surf/monoid/commit/ce47ea68a7cc5891d834bf67d3e6f9b93237efda) perf(core): use O(1) UTF-8 byte length in weights( | 0 | 0 | 0 | 31.99 |  | 30.79 | 59.07 | 125.98 | 137.76 |
-| [b169d83aa](https://github.com/AFK-surf/monoid/commit/b169d83aacc6aabae6dac19d4a9b26b8085bf46e) fix(pion/station-host): match macOS behavior for s | 0 | 0 | 0 | 31.99 |  | 30.79 | 59.07 | 133.47 | 137.76 |
 
 ## Minimal framework baseline (`libs/ui` `demo`)
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [79e3e89b4](https://github.com/AFK-surf/monoid/commit/79e3e89b417475ddf271a44bab4735afc0ff07da) perf(mbui,pion-app): eliminate Android cold-start  | 0.63 | 0.82 | 3.18 | 4.18 | 7.79 | 2.36 | 6.58 | 58.08 |
 | [649da0a2a](https://github.com/AFK-surf/monoid/commit/649da0a2a595aa81b3b15710a56193d397fc540e) feat(client-core): take a first vault's trust on f | 0.63 | 0.82 | 3.18 | 4.18 | 7.79 | 2.36 | 6.58 | 57.74 |
 | [ebc8dc2fb](https://github.com/AFK-surf/monoid/commit/ebc8dc2fb62b65e6ae8c06840dbf572e98a42b62) fix(pion-ui): bump AFK-surf/invar pin to 0c2802fee | 0.63 | 0.82 | 3.18 | 4.18 | 7.79 | 2.36 | 6.58 | 58.12 |
 | [10179fb26](https://github.com/AFK-surf/monoid/commit/10179fb2632ffb5cd12f36e7aac97b2969a7091c) ci(ios): gate pure-Pion TestFlight on pion-ui and  | 0.63 | 0.82 | 3.18 | 4.18 | 7.79 | 2.36 | 6.58 | 57.93 |
@@ -90,4 +91,3 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [d892f9cd2](https://github.com/AFK-surf/monoid/commit/d892f9cd206f34e3c102aaa36bfd8482bd6baca5) feat(pion/station-host): ways take effect, cloudEn | 0.63 | 0.82 | 3.17 | 4.17 | 7.78 | 2.35 | 6.56 | 58.72 |
 | [ce47ea68a](https://github.com/AFK-surf/monoid/commit/ce47ea68a7cc5891d834bf67d3e6f9b93237efda) perf(core): use O(1) UTF-8 byte length in weights( | 0.63 | 0.82 | 3.17 | 4.17 | 7.78 | 2.35 | 6.56 | 59.16 |
 | [ce47ea68a](https://github.com/AFK-surf/monoid/commit/ce47ea68a7cc5891d834bf67d3e6f9b93237efda) perf(core): use O(1) UTF-8 byte length in weights( | 0.63 | 0.82 | 3.17 | 4.17 | 7.78 | 2.35 | 6.56 | 59.07 |
-| [b169d83aa](https://github.com/AFK-surf/monoid/commit/b169d83aacc6aabae6dac19d4a9b26b8085bf46e) fix(pion/station-host): match macOS behavior for s | 0.63 | 0.82 | 3.17 | 4.17 | 7.78 | 2.35 | 6.56 | 58.9 |
