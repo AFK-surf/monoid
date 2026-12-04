@@ -120,11 +120,10 @@ test("HubClientBridge: routes client.req to Admin.handle, enforces readOnly, cap
   assert.equal(isClientHubIrohOnlyPath("/admin/api/drive/read?path=x"), true);
   assert.equal(isClientHubIrohOnlyPath("/admin/api/preview/3000/"), true);
   assert.equal(isClientHubIrohOnlyPath("/admin/api/chats?shared=1"), false);
-  assert.equal(liveChannelOf("live", { key: "s1" }, new Set(["s1"])), "open:s1");
-  assert.equal(liveChannelOf("live", { key: "s2" }, new Set(["s1"])), null);
-  assert.equal(liveChannelOf("host", { cpu: 0.2 }, new Set()), "host");
-  assert.equal(liveChannelOf("job-log", { id: "j1" }, new Set()), "job:j1");
-  assert.equal(liveChannelOf("thread", { id: 1 }, new Set()), null);
+  assert.equal(liveChannelOf("live", { key: "s1" }), null);
+  assert.equal(liveChannelOf("host", { cpu: 0.2 }), "host");
+  assert.equal(liveChannelOf("job-log", { id: "j1" }), "job:j1");
+  assert.equal(liveChannelOf("thread", { id: 1 }), null);
 
   const hub = new MockHub();
   const timers = manualTimers();
@@ -271,16 +270,14 @@ test("HubClientBridge: fans out workspace SSE once, skips private events, and fo
   await settle(hub);
   assert.equal(opens.length, 2, "reverting within debounce window avoids redundant reopen");
 
-  // Push live delta on sess-9: ONLY c1 receives client.live, NOT c2.
-  opens[1]!.push("event: live\ndata: {\"key\":\"sess-9\",\"delta\":\"hello\"}\n\n");
+  // Push a host sample: ONLY c1 (which asked for host) receives client.live, NOT c2.
   opens[1]!.push("event: host\ndata: {\"cpu\":0.42}\n\n");
   await settle(hub);
 
   const c1Lives = c1.heard.filter((f) => f.type === "client.live") as any[];
   const c2Lives = c2.heard.filter((f) => f.type === "client.live") as any[];
-  assert.equal(c1Lives.length, 2);
-  assert.equal(c1Lives[0].channel, "open:sess-9");
-  assert.equal(c1Lives[1].channel, "host");
+  assert.equal(c1Lives.length, 1);
+  assert.equal(c1Lives[0].channel, "host");
   assert.equal(c2Lives.length, 0);
 
   // c1 disconnects -> MockHub sends empty client.watch -> bridge reopens stream back to idle (spare=[], host=false).
@@ -297,9 +294,9 @@ test("HubClientBridge: fans out workspace SSE once, skips private events, and fo
   station.stop();
 });
 
-test("HubClientBridge: a running session's live deltas reach every client without a focus naming it", async () => {
-  // The bridge's stream follows running sessions (`running`), as a direct `/events` stream does; the client names in
-  // `open` only the shown sessions that are not running, so a running session's `live` must not wait for a focus.
+test("HubClientBridge: a session's live deltas reach every client of the workspace, whatever each focuses", async () => {
+  // A focus names one station per client and moves with what the client shows; a session's deltas must reach every
+  // client as a direct `/events` stream gives them, also when some client watches that session.
   const hub = new MockHub();
   const timers = manualTimers();
   const cloud = fakeCloud({ ws: "ws-1" });
@@ -321,13 +318,15 @@ test("HubClientBridge: a running session's live deltas reach every client withou
     assert.equal(live[0].data.key, "sess-run");
   }
 
-  // A session a client watches stays focus-gated to that client.
+  // A session c1 watches still reaches c2, which does not.
   c1.send({ type: "client.focus", workspace: "ws-1", station: "st-a", open: ["sess-9"] });
   await settle(hub);
   opens[1]!.push("event: live\ndata: {\"key\":\"sess-9\",\"delta\":\"hi\"}\n\n");
   await settle(hub);
-  assert.equal(c1.heard.filter((f) => f.type === "client.live").length, 1);
-  assert.equal(c2.heard.filter((f) => f.type === "client.live" || (f.type === "client.event" && (f as any).data?.key === "sess-9")).length, 0);
+  for (const c of [c1, c2]) {
+    assert.equal(c.heard.filter((f) => f.type === "client.event" && (f as any).event === "live" && (f as any).data?.key === "sess-9").length, 1);
+    assert.equal(c.heard.filter((f) => f.type === "client.live").length, 0);
+  }
 
   c1.close();
   c2.close();
