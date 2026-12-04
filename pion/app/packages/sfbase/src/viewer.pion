@@ -246,6 +246,10 @@ pub struct Viewer {
   pub mut colored_dark : Bool
   pub mut flow : Option[Flow]
   pub flow_told : signals::Signal[Int]
+  pub renewed_told : signals::Signal[Int]
+  pub refresh_asked : signals::Signal[Int]
+  pub mut refresh_seen : Int
+  pub mut refresh_serial : Int
   pub mut image : String
   pub mut preview_image : String
   pub mut started : Bool
@@ -899,6 +903,10 @@ pub fn new_viewer(station : String, key : String, a : Attachment, drive : Option
     source: false,
     source_told: signals::signal(0),
     flow_told: signals::signal(0),
+    renewed_told: signals::signal(0),
+    refresh_asked: signals::signal(0),
+    refresh_seen: 0,
+    refresh_serial: 0,
     page: Option::None,
     pdf: Option::None,
     pdf_marks: PdfMarks::new(),
@@ -1476,8 +1484,9 @@ fn Viewer::kept_first(self : Viewer, src : Source, params : mbt_compat::OrderedM
       Ok((said, bytes)) if settings::number(Some(said), "size") == bytes.length().to_double() => {
         shown(said, bytes)
         (src.read_bytes)("file.open", mbt_compat::MbtJson::Object(params), fn(again) {
+          guard !self.closing else { return }
           match again {
-            Ok((now, b)) if !(settings::field(Some(now), "same") is Some(mbt_compat::MbtJson::True)) && b != bytes => renewed(now, b)
+            Ok((now, b)) if !(settings::field(Some(now), "same") is Some(mbt_compat::MbtJson::True)) && (b != bytes || settings::number(Some(now), "size") != bytes.length().to_double()) => renewed(now, b)
             _ => ()
           }
         })
@@ -1488,10 +1497,134 @@ fn Viewer::kept_first(self : Viewer, src : Source, params : mbt_compat::OrderedM
 }
 
 ///|
-/// What was shown of one a message names given way to what it is now (Viewer::kept_first): its picture put up anew.
-fn Viewer::renewed(self : Viewer, b : Bytes) -> Unit {
+/// Drop cached rendered state (reader, HTML page, PDF handle, decoded image, decoded text, syntax colors) before
+/// replacing a named file's bytes with a newer version.
+fn Viewer::drop_rendered_cache(self : Viewer) -> Unit {
+  sf::reader_let_go(self.read_key())
+  match self.page {
+    Some(n) => {
+      n.close()
+      self.page = Option::None
+    }
+    Option::None => ()
+  }
+  match self.pdf {
+    Some(p) => {
+      p.close()
+      self.pdf = Option::None
+    }
+    Option::None => ()
+  }
+  self.let_go_image()
   self.image = ""
+  self.text = Option::None
+  self.colored = Option::None
+}
+
+///|
+/// What was shown of one a message names given way to what it is now (Viewer::kept_first or Viewer::refresh_named):
+/// its cached picture, reader, decoded text, PDF and HTML page dropped and put up anew.
+fn Viewer::renewed(self : Viewer, b : Bytes) -> Unit {
+  self.drop_rendered_cache()
+  signals::start_batch()
   self.bytes.set(Some(b))
+  self.renewed_told.set(self.renewed_told.untracked() + 1)
+  signals::end_batch()
+}
+
+///|
+/// A named text or code file whose refreshed content is larger than one flow part: replace what was shown with a
+/// fresh Flow starting from its first part `b`.
+fn Viewer::renewed_flow(self : Viewer, now : mbt_compat::MbtJson, b : Bytes) -> Unit {
+  self.drop_rendered_cache()
+  let f = Flow::new()
+  let total = match settings::field(Some(now), "total") {
+    Some(mbt_compat::MbtJson::Number(n, _)) => n
+    _ =>
+    match settings::field(Some(now), "size") {
+      Some(mbt_compat::MbtJson::Number(n, _)) => n
+      _ => b.length().to_double()
+    }
+  }
+  f.total = if b.length() == 0 { 0.0 } else { total }
+  f.got = b.length().to_double()
+  f.take(b)
+  f.parts.set(1)
+  self.flow = Some(f)
+  signals::start_batch()
+  self.bytes.set(Option::None)
+  self.flow_told.set(self.flow_told.untracked() + 1)
+  self.renewed_told.set(self.renewed_told.untracked() + 1)
+  signals::end_batch()
+}
+
+///|
+/// Re-check a named file against its station when its already-open side tab is clicked again in chat.
+/// Uses `file.open` without `kept`: an unchanged file returns `same: true` (304) and leaves the view untouched;
+/// a changed file updates the stage in place.
+fn Viewer::refresh_named(self : Viewer, src : Source) -> Unit {
+  guard self.named && !self.file.path.starts_with("draft:") && !self.fetching.untracked() else { return }
+  if self.error.untracked() is Some(_) {
+    self.drop_rendered_cache()
+    self.flow = Option::None
+    signals::start_batch()
+    self.error.set(Option::None)
+    self.bytes.set(Option::None)
+    self.flow_told.set(self.flow_told.untracked() + 1)
+    signals::end_batch()
+    return
+  }
+  if self.bytes.untracked() is Option::None && self.flow is Option::None {
+    return
+  }
+  match self.shown_kind() {
+    Some(.KVideo) | Some(.KAudio) => return
+    _ => ()
+  }
+  self.refresh_serial += 1
+  let serial = self.refresh_serial
+  if self.flows() && !self.asked {
+    (src.read_bytes)("file.open", mbt_compat::MbtJson::Object(self.part_params(0.0, flow_part, "file")), fn(r) {
+      guard self.refresh_serial == serial && !self.closing else { return }
+      match r {
+        Ok((now, b)) => {
+          if settings::field(Some(now), "same") is Some(mbt_compat::MbtJson::True) {
+            return
+          }
+          if settings::number(Some(now), "size") == b.length().to_double() {
+            if self.bytes.untracked() != Some(b) || self.flowing() {
+              match self.flow {
+                Some(f) => {
+                  f.total = b.length().to_double()
+                  f.got = f.total
+                }
+                Option::None => ()
+              }
+              self.renewed(b)
+            }
+          } else {
+            self.renewed_flow(now, b)
+          }
+        }
+        Err(_) => ()
+      }
+    })
+  } else {
+    (src.read_bytes)("file.open", mbt_compat::MbtJson::Object(named_params(self)), fn(r) {
+      guard self.refresh_serial == serial && !self.closing else { return }
+      match r {
+        Ok((now, b)) => {
+          if settings::field(Some(now), "same") is Some(mbt_compat::MbtJson::True) {
+            return
+          }
+          if self.bytes.untracked() != Some(b) {
+            self.renewed(b)
+          }
+        }
+        Err(_) => ()
+      }
+    })
+  }
 }
 
 ///|
@@ -2813,7 +2946,12 @@ fn Viewer::size_unknown(self : Viewer, src : Source) -> Bool {
 ///|
 /// What its whole picture is called once read (Viewer::picture).
 fn Viewer::image_name(self : Viewer) -> String {
-  "mem:preview/" + self.id()
+  let rev = self.renewed_told.untracked()
+  if rev > 0 {
+    "mem:preview/" + self.id() + "#r" + rev.to_string()
+  } else {
+    "mem:preview/" + self.id()
+  }
 }
 
 ///|
