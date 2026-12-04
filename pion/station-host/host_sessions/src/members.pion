@@ -24,8 +24,11 @@ fn said(status : Int, error : String) -> host_http::Reply {
 // read-only member changes nothing here, the vault included (`readOnlyMay`); a session, thread or job of another
 // workspace is none for them (`unseen`).
 fn member_refused(w : World, data : String, db : sql_db::Db, ask : host_mesh::MemberAsk) -> Option[host_http::Reply] {
-  if ask.method != "GET" && ask.method != "HEAD" && ask.viewer.read_only() { return Some(said(403,"read-only members cannot change this station")) }
   let path = path_of(ask)
+  if ask.viewer.read_only() && ask.method != "GET" && ask.method != "HEAD" &&
+    !(ask.method == "POST" && path == "/batch") && !personal_thread_mark(ask.method,path.split("/")) {
+    return Some(said(403,"read-only members cannot change this station"))
+  }
   match unseen(w,data,db,ask.viewer,ask.method,path) {
     None if ask.method == "PUT" && path == "/drive/upload" => host_connects::drive_upload_length_error(ask.headers, ask.body.to_bytes().length().to_int64())
     refused => refused
@@ -48,6 +51,8 @@ fn member_request(w : World, s : Scope, engine : SessionEngine, db : sql_db::Db,
     return if pool.submit(job) { None } else { Some(said(503,"the station is busy with the vault; try again shortly")) }
   }
   match remoting.login_route(ask,path) { Some(r) => return Some(r); None => () }
+  match remoting.personal_mark(ask,path) { Some(r) => return Some(r); None => () }
+  match remoting.personal_records(ask,path) { Some(r) => return Some(r); None => () }
   // (moving, for the viewer's own workspace: its owners and admins move, every member reads; move/routes.ts)
   if path == "/move" || path == "/move/back" || path == "/moved" || path == "/retire" || path == "/retire/preview" {
     let m = match moves { Some(m) => m; None => return Some(said(404,"moving chats is not available on this station")) }

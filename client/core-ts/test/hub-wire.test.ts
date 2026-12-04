@@ -1,487 +1,376 @@
-import { stationTooOld } from "../src/station/oldest.ts";
 import test from "node:test";
 import assert from "node:assert/strict";
-import { ml_dsa87 } from "@noble/post-quantum/ml-dsa.js";
-import { Deferred, Effect, Queue, Scope } from "effect";
-import { Runner } from "../src/runtime.ts";
-import { StationAddr } from "../src/station/addr.ts";
+import { generateKeyPairSync, sign } from "node:crypto";
+import { zstdCompressSync } from "node:zlib";
+import { Effect, Exit, Queue, Scope } from "effect";
 import {
-  HUB_CLIENT_REQ_MAX_BYTES,
-  HubStationWire,
-  fromBase64,
-  hubClientHelloSignMessage,
-  isClientHubIrohOnly,
-  makeClientHubPqKey,
-  normalizeHubUrl,
-  toBase64,
-  type WorkspaceHubConfig,
-} from "../src/station/hub-wire.ts";
+  decodeHubStream, EMPTY_HUB_BODY, encodeHubStream, FLAG_FIN, FLAG_SSE_PRIO, FLAG_ZSTD, HUB_RESET,
+  HUB_STREAM_DECOMPRESSED_MAX, HUB_STREAM_WINDOW, type HubStreamFrame,
+} from "../../../shared/hub-stream-frame.ts";
+import { Admin } from "../../../station/src/api/admin.ts";
+import { Events } from "../../../station/src/api/events.ts";
+import { OLDEST_CORE } from "../../../station/src/api/oldest.ts";
+import type { Cloud } from "../../../station/src/cloud/state.ts";
+import { HubClient } from "../../../station/src/mesh/hub-client.ts";
+import type { Revocation } from "../../../station/src/mesh/credential.ts";
+import { HubStreamBridge } from "../../../station/src/mesh/hub-stream-bridge.ts";
+import { given, testClock } from "../../../station/test/hub-fakes.ts";
+import { MockHub, manualTimers, settle } from "../../../station/test/mock-hub.ts";
+import { CoreError } from "../src/error.ts";
+import type { Host, WsFrame } from "../src/host.ts";
+import { Runner } from "../src/runtime.ts";
+import { SseParser } from "../src/sse.ts";
+import { StationAddr } from "../src/station/addr.ts";
+import { HubStationWire, isClientHubIrohOnly, makeClientHubPqKey, normalizeHubUrl } from "../src/station/hub-wire.ts";
 import { BULK } from "../src/station/requests.ts";
-import * as present from "../src/present.ts";
-import { readAll, type RequestHead, type StationWire, type WireReply } from "../src/station/wire.ts";
-import type { DuplexSocket, Host } from "../src/host.ts";
+import { readAll, replyHeader, type RequestHead, type StationWire, type WireReply } from "../src/station/wire.ts";
 import { utf8 } from "../src/util.ts";
 
-class InMemoryClientHub {
-  readonly sockets: {
-    inbox: Queue.Queue<string | null>;
-    sent: any[];
-    nonce: string;
-    closed: boolean;
-  }[] = [];
-  readonly stations = new Map<string, Set<string>>();
-  onClientReq: ((frame: any, reply: (f: any) => void) => void) | null = null;
-  verifiedHello = 0;
+const WS = "workspace";
+const URL = "ws://127.0.0.1/v1/hub/ws";
+const ST = new StationAddr(WS, "station");
+const head = (path: string, method = "GET", headers: [string, string][] = []): RequestHead => ({
+  method, path: "/admin/api" + path, headers: [["stillfail-build", "0.1.13001"], ...headers],
+});
+const current = { value: 1 };
+const page = "x".repeat(24_000);
 
-  setOnline(ws: string, list: string[]) {
-    this.stations.set(ws, new Set(list));
-  }
+function fixture(t: import("node:test").TestContext, real = true, compressRequest = false) {
+  const hub = new MockHub();
+  const counts: { frame: HubStreamFrame; role: string }[] = [];
+  hub.observeBinary = (frame, role) => counts.push({ frame, role });
+  const timers = manualTimers();
+  const time = testClock();
+  const listeners = new Set<() => void>();
+  const key = generateKeyPairSync("ed25519");
+  let locked = false;
+  let revocations: Revocation[] = [];
+  const keys = { keys: [{ ...key.publicKey.export({ format: "jwk" }), kid: "grant" }] };
+  const cloud = {
+    state: { workspace: WS, grant_keys: keys },
+    home: () => WS,
+    membership: (ws: string) => ws === WS ? { workspace: WS, revocations } : null,
+    rigIn: () => null,
+    locked: () => locked ? {} : null,
+    chain: () => null,
+    grantKeys: () => keys,
+    listen: (f: () => void) => { listeners.add(f); return () => { listeners.delete(f); }; },
+  } as unknown as Cloud;
 
-  pushToAll(frame: any) {
-    const text = JSON.stringify(frame);
-    for (const s of this.sockets) {
-      if (!s.closed) Queue.offerUnsafe(s.inbox, text);
-    }
-  }
+  const issue = (user = "lin", role = "member", expired = false, ws = WS) => {
+    const value = (v: unknown) => Buffer.from(JSON.stringify(v)).toString("base64url");
+    const end = Math.floor(Date.now() / 1000);
+    const addr = `${user}@example.com`;
+    const grant = value({ alg: "EdDSA", typ: "stillfail-member+jwt", kid: "grant" }) + "." + value({
+      iss: "stillfail-cloud", sub: user, email: addr, name: user, device: `device-${user}`, role, ws,
+      iat: end - 100, exp: end + (expired ? -1 : 3600), sid: `sid-${user}`,
+    });
+    return grant + "." + sign(null, Buffer.from(grant), key.privateKey).toString("base64url");
+  };
 
-  host(): Host {
-    const self = this;
-    const storage = new Map<string, Uint8Array>();
-    let t = 1_700_000_000_000;
-    return {
-      nowMs: () => t,
-      monotonicMs: () => t,
-      utcOffsetMin: () => 0,
-      randomBytes: (buf: Uint8Array) => {
-        for (let i = 0; i < buf.length; i++) buf[i] = (i * 31 + 7) & 0xff;
-      },
-      storageGet: (k: string) => Effect.succeed(storage.get(k) ?? null),
-      storageSet: (k: string, v: Uint8Array) => Effect.sync(() => { storage.set(k, v); }),
-      storageDelete: (k: string) => Effect.sync(() => { storage.delete(k); }),
-      websocketDuplex: (_url: string, _protocols: string[]): Effect.Effect<DuplexSocket, any, Scope.Scope> =>
-        Effect.gen(function* () {
-          const inbox = yield* Queue.unbounded<string | null>();
-          const rec = { inbox, sent: [] as any[], nonce: `nonce-${self.sockets.length + 1}`, closed: false };
-          self.sockets.push(rec);
-          yield* Effect.addFinalizer(() =>
-            Effect.sync(() => {
-              rec.closed = true;
-              Queue.offerUnsafe(inbox, null);
-            }),
-          );
-          const reply = (f: any) => {
-            if (!rec.closed) Queue.offerUnsafe(inbox, JSON.stringify(f));
-          };
-          reply({ type: "challenge", nonce: rec.nonce });
-          return {
-            take: Queue.take(inbox),
-            send: (text) =>
-              Effect.sync(() => {
-                assert.ok(typeof text === "string");
-                const frame = JSON.parse(text);
-                rec.sent.push(frame);
-                if (frame.type === "hello") {
-                  assert.equal(frame.role, "client");
-                  const msg = hubClientHelloSignMessage(rec.nonce, frame.station, frame.workspaces);
-                  const ok = ml_dsa87.verify(fromBase64(frame.signature), utf8(msg), fromBase64(frame.publicKey));
-                  assert.equal(ok, true, "Hub verified real ML-DSA-87 client signature");
-                  self.verifiedHello++;
-                  reply({
-                    type: "welcome",
-                    protocol: 1,
-                    hubId: "test-hub",
-                    station: frame.station,
-                    epoch: 0,
-                    role: "client",
-                    account: frame.account,
-                    readOnly: frame.readOnly === true,
-                  });
-                } else if (frame.type === "client.stations") {
-                  const list = [...(self.stations.get(frame.workspace) ?? [])].map((id) => ({
-                    station: id,
-                    status: "online",
-                    mode: "resident",
-                    epoch: 1,
-                  }));
-                  reply({ type: "client.stations.ok", id: frame.id, workspace: frame.workspace, stations: list });
-                } else if (frame.type === "client.req") {
-                  if (self.onClientReq) self.onClientReq(frame, reply);
-                  else reply({ type: "client.res.err", id: frame.id, code: "no_link", error: "unhandled" });
-                } else if (frame.type === "ping") {
-                  reply({ type: "pong", id: frame.id });
-                }
-              }),
-          };
-        }),
-    } as unknown as Host;
-  }
-}
-
-function makeFallbackWire() {
-  const calls: { station: string; method: string; path: string }[] = [];
-  const wire: StationWire = {
-    request(station, head, _body) {
-      calls.push({ station: station.station, method: head.method, path: head.path });
-      let done = false;
-      const reply: WireReply = {
-        status: 200,
-        headers: [["content-type", "application/json"]],
-        body: {
-          take: Effect.sync(() => {
-            if (done) return null;
-            done = true;
-            return utf8(JSON.stringify({ fallback: true, station: station.station, path: head.path }));
-          }),
-        },
-        via: "direct",
-      };
-      return Effect.succeed(reply);
+  const readers = {
+    names: new Map(),
+    read: async (op: string) => {
+      if (op === "sharedOf") return JSON.stringify({ rows: [] });
+      return JSON.stringify({ text: page });
     },
+  } as unknown as ConstructorParameters<typeof Admin>[0];
+  let unlog = 0;
+  const attachments: { station: HubClient; bridge: HubStreamBridge }[] = [];
+  const attach = (addr: StationAddr) => {
+    const events = new Events({
+      readers, clock: time.clock, said: () => [], subscribe: () => () => {}, host: async () => ({ cpu: current.value, station: addr.station }),
+      jobLog: (id) => id === "job" ? "/no-log-file-stillfail-hub-test" : null,
+      logNow: async () => ({ text: addr.station + " job output", outputAt: 1 }),
+      sessionExists: () => true,
+      held: () => ["current"],
+      heldNow: async () => ({ current: [{ type: "steps", steps: [{ id: "step-1" }] }] }),
+      loginScreen: (_id, send) => {
+        send({ rows: ["login prompt"], cursor: { x: 0, y: 0 }, echo: false, live: true });
+        return () => { unlog++; };
+      },
+      inVault: (viewer) => viewer.sub === "lin",
+    });
+    const admin = new Admin(readers, { events });
+    const station = new HubClient({ url: URL, station: addr.station, workspaces: () => [WS], cursorPath: null, dial: hub.dial, after: timers.after });
+    const bridge = new HubStreamBridge(station, { cloud, admin, workspaces: () => [WS] });
+    attachments.push({ station, bridge });
+    if (real) bridge.start();
+    station.start();
+    return { events, station };
   };
-  return { wire, calls };
+  const { events, station } = attach(ST);
+  const runners: Runner[] = [];
+  const wires: HubStationWire[] = [];
+  t.after(() => {
+    for (const w of wires) w.closeAll();
+    for (const r of runners) r.shutdown();
+    for (const { bridge, station } of attachments) { bridge.stop(); station.stop(); }
+  });
+  const viaIroh: StationWire = { request: () => Effect.succeed({ status: 204, headers: [], body: { take: Effect.succeed(null) }, via: "iroh" }) };
+  const makeWire = (credential: string | undefined, fetchCredential?: (_ws: string, _device: string, fresh: boolean) => Effect.Effect<string>, fallback = false) => {
+    const runner = new Runner();
+    runners.push(runner);
+    const host = {
+      nowMs: Date.now, monotonicMs: () => 0,
+      websocketDuplex: () => Effect.gen(function* () {
+        const inbox = yield* Queue.unbounded<WsFrame | null>();
+        const socket = yield* Effect.acquireRelease(
+          Effect.sync(() => hub.dial(URL, {
+            open() {},
+            message: (frame) => { Queue.offerUnsafe(inbox, frame); },
+            close: () => { Queue.offerUnsafe(inbox, null); },
+          })),
+          (socket) => Effect.sync(() => socket.close()),
+        );
+        return {
+          take: Queue.take(inbox),
+          send: (frame: WsFrame) => Effect.sync(() => {
+            if (compressRequest && typeof frame !== "string") {
+              const wireFrame = decodeHubStream(frame);
+              if (wireFrame?.kind === "DATA" && wireFrame.body.length >= 1024) {
+                const body = zstdCompressSync(wireFrame.body);
+                if (body.length < wireFrame.body.length) {
+                  socket.send(encodeHubStream({ ...wireFrame, flags: wireFrame.flags | FLAG_ZSTD, body }));
+                  return;
+                }
+              }
+            }
+            socket.send(frame);
+          }),
+        };
+      }),
+    } as unknown as Host;
+    const wire = new HubStationWire(viaIroh, {
+      host, runner, hubFor: () => ({ url: URL, fallback }), pqKey: makeClientHubPqKey(new Uint8Array(32)),
+      credential: () => credential, fetchCredential,
+    });
+    wires.push(wire);
+    return wire;
+  };
+
+  return {
+    hub, counts, station, events, makeWire, issue, time, attach,
+    locked() { locked = true; for (const fn of listeners) fn(); },
+    revoked(id: string) { revocations = [{ kind: "sub", id, at: Math.floor(Date.now() / 1000) }]; for (const fn of listeners) fn(); },
+    unlog: () => unlog,
+  };
 }
 
-test("HubStationWire: multiplexes 50 stations over 1 single ML-DSA-87 Hub WS with focus-gated live streaming", async () => {
-  const mockHub = new InMemoryClientHub();
-  const stationIds = Array.from({ length: 50 }, (_, i) => `st-${String(i).padStart(2, "0")}`);
-  mockHub.setOnline("ws-50", stationIds);
-  mockHub.onClientReq = (frame, reply) => {
-    if (frame.path === "/admin/api/huge") {
-      reply({ type: "client.res.err", id: frame.id, code: "too_large", error: "too large" });
-      return;
+const taking = (reply: WireReply) => {
+  const parser = new SseParser();
+  const got: [string, string, string?][] = [];
+  return (name: string) => Effect.gen(function* () {
+    for (;;) {
+      const at = got.findIndex((event) => event[0] === name);
+      if (at >= 0) return got.splice(0, at + 1).at(-1)!;
+      const bytes = yield* reply.body.take;
+      if (bytes === null) return yield* Effect.fail(new Error(`SSE ended before ${name}`));
+      got.push(...parser.feed(bytes));
     }
-    const reqBody = frame.bodyB64 ? new TextDecoder().decode(fromBase64(frame.bodyB64)) : "";
-    const out = utf8(JSON.stringify({ viaHub: true, to: frame.to, path: frame.path, reqBody }));
-    reply({
-      type: "client.res",
-      id: frame.id,
-      status: 200,
-      headers: [["content-type", "application/json"]],
-      bodyB64: toBase64(out),
-    });
-  };
-
-  const { wire: fallbackWire, calls: fallbackCalls } = makeFallbackWire();
-  const seed = new Uint8Array(32).fill(42);
-  const pqKey = makeClientHubPqKey(seed);
-  const runner = new Runner();
-
-  let lockOn = false;
-  const hubWire = new HubStationWire(fallbackWire, {
-    host: mockHub.host(),
-    runner,
-    pqKey,
-    hubFor: (ws): WorkspaceHubConfig | null =>
-      ws === "ws-50" ? { url: "wss://hub.example.test/v1/hub/ws", account: "lin@example.com" } : null,
-    lockActive: (ws) => ws === "ws-50" && lockOn,
   });
+};
 
-  try {
-    await Effect.runPromise(
-      Effect.scoped(
-        Effect.gen(function* () {
-        // 1. Open 50 parallel `/admin/api/events` streams — station 00 is focused on sess-9 + host, 01..49 are background.
-        const streams: WireReply[] = [];
-        for (let i = 0; i < 50; i++) {
-          const addr = new StationAddr("ws-50", stationIds[i]!);
-          const path = i === 0
-            ? "/admin/api/events?running=1&spare=1&open=sess-9&host=1&overviewPatch=1"
-            : "/admin/api/events?running=1&spare=1&overviewPatch=1";
-          const rep = yield* hubWire.request(addr, { method: "GET", path, headers: [["accept", "text/event-stream"]] }, new Uint8Array(0));
-          assert.equal(rep.via, "hub");
-          streams.push(rep);
-          // Drain initial `retry:` + `made` chunks.
-          const c1 = yield* rep.body.take;
-          const c2 = yield* rep.body.take;
-          assert.ok(new TextDecoder().decode(c1!).includes("retry: 3000"));
-          assert.ok(new TextDecoder().decode(c2!).includes("event: made"));
-        }
+test("streams-v1 preserves the real SSE headers, filters, retained events, and compression", (t) => {
+  const f = fixture(t);
+  const left = f.makeWire(f.issue());
+  const right = f.makeWire(f.issue("cam", "viewer"));
+  return Effect.runPromise(Effect.scoped(Effect.gen(function* () {
+    const en = head("/events?running=1&host=1&login=abc", "GET", [["stillfail-lang", "en"]]);
+    const zh = head("/events?running=1&host=1&login=abc", "GET", [["stillfail-lang", "zh"]]);
+    const a = yield* left.request(ST, en, EMPTY_HUB_BODY);
+    const b = yield* right.request(ST, zh, EMPTY_HUB_BODY);
+    const ra = taking(a);
+    const rb = taking(b);
+    assert.equal(replyHeader(a, "stillfail-follows"), "running");
+    assert.match(replyHeader(a, "stillfail-build") ?? "", /^\d/);
+    assert.equal(a.status, 200);
+    assert.equal(a.via, "hub");
+    const opens = f.counts.flatMap(({ frame }) => frame.kind === "OPEN" ? [frame] : []);
+    assert.ok(opens.every((o) => o.meta.path.includes("noping=1") && (o.flags & FLAG_SSE_PRIO)));
+    yield* ra("made");
+    yield* rb("made");
+    assert.match((yield* ra("login-screen"))[1], /login prompt/);
+    assert.match((yield* ra("live"))[1], /step-1/);
+    assert.match((yield* rb("live"))[1], /step-1/);
 
-        // Verify ALL 50 stations share ONE single Hub WebSocket with 1 ML-DSA-87 handshake!
-        assert.equal(mockHub.sockets.length, 1);
-        assert.equal(mockHub.verifiedHello, 1);
-        assert.equal(hubWire.linkStats().dials, 1);
-        assert.equal(hubWire.linkStats().links, 1);
-        assert.equal(fallbackCalls.length, 0);
-
-        // 2. Verify RPC multiplexing across multiple stations on that same 1 WS.
-        const rpc = yield* hubWire.request(
-          new StationAddr("ws-50", "st-17"),
-          { method: "POST", path: "/admin/api/threads/1/messages", headers: [["content-type", "application/json"]] },
-          utf8('{"text":"hi"}'),
-        );
-        assert.equal(rpc.via, "hub");
-        const rpcJson = JSON.parse(new TextDecoder().decode(yield* readAll(rpc.body)));
-        assert.equal(rpcJson.viaHub, true);
-        assert.equal(rpcJson.to, "st-17");
-        assert.equal(rpcJson.reqBody, '{"text":"hi"}');
-        assert.equal(mockHub.sockets.length, 1, "still 1 single Hub WS");
-
-        // 3. Push workspace event to st-25 and live event to focused st-00 (open:sess-9).
-        mockHub.pushToAll({ type: "client.event", workspace: "ws-50", station: "st-25", event: "thread", eventId: "2.1", data: { id: 9 } });
-        mockHub.pushToAll({ type: "client.live", workspace: "ws-50", station: "st-00", channel: "open:sess-9", event: "live", data: { key: "sess-9", delta: "abc" } });
-
-        const ev25 = new TextDecoder().decode((yield* streams[25]!.body.take)!);
-        assert.ok(ev25.includes("id: 2.1\nevent: thread\n"));
-        const live0 = new TextDecoder().decode((yield* streams[0]!.body.take)!);
-        assert.ok(live0.includes("event: live\n") && live0.includes('"delta":"abc"'));
-
-        // 4. Verify focus frame was sent for st-00 open=["sess-9"], host=true.
-        yield* Effect.yieldNow;
-        const focusFrames = mockHub.sockets[0]!.sent.filter((f) => f.type === "client.focus");
-        assert.ok(focusFrames.some((f) => f.station === "st-00" && f.host === true && f.open.includes("sess-9")));
-
-        // 5. Transparent fallbacks to MeshWire:
-        // (a) too_large from Hub
-        const huge = yield* hubWire.request(new StationAddr("ws-50", "st-00"), { method: "GET", path: "/admin/api/huge", headers: [] }, new Uint8Array(0));
-        assert.equal(huge.via, "direct");
-        // (b) BULK header
-        const bulk = yield* hubWire.request(new StationAddr("ws-50", "st-00"), { method: "GET", path: "/admin/api/file", headers: [[BULK, "1"]] }, new Uint8Array(0));
-        assert.equal(bulk.via, "direct");
-        // (c) /lock route
-        const lockReq = yield* hubWire.request(new StationAddr("ws-50", "st-00"), { method: "GET", path: "/admin/api/lock", headers: [] }, new Uint8Array(0));
-        assert.equal(lockReq.via, "direct");
-        // (d) workspace lock active -> direct iroh
-        lockOn = true;
-        const lockedReq = yield* hubWire.request(new StationAddr("ws-50", "st-00"), { method: "GET", path: "/admin/api/chats", headers: [] }, new Uint8Array(0));
-        assert.equal(lockedReq.via, "direct");
-        lockOn = false;
-        // (e) workspace without Hub -> direct iroh
-        const noHubReq = yield* hubWire.request(new StationAddr("ws-other", "st-99"), { method: "GET", path: "/admin/api/chats", headers: [] }, new Uint8Array(0));
-        assert.equal(noHubReq.via, "direct");
-
-        assert.equal(fallbackCalls.length, 5);
-        const way = hubWire.way(new StationAddr("ws-50", "st-00"));
-        assert.deepEqual(way, { path: "hub", relay: "hub.example.test" });
-        const linkNet = hubWire.net(new StationAddr("ws-50", "st-00"));
-        assert.equal(linkNet?.path, "hub");
-        assert.equal(linkNet?.relay, "hub.example.test");
-        assert.ok((linkNet?.rxBytes ?? 0) > 0 && (linkNet?.txBytes ?? 0) > 0);
-        assert.ok(typeof linkNet?.rttMs === "number" && linkNet.rttMs >= 1);
-      }),
-    ),
-    );
-  } finally {
-    hubWire.closeAll();
-    runner.shutdown();
-  }
-});
-
-test("hub-wire helpers: base64/base64url round-trip, URL normalization, iroh-only classification, and present.way/net", () => {
-  const sample = new Uint8Array([0, 1, 2, 250, 251, 252, 253, 254, 255]);
-  assert.deepEqual(fromBase64(toBase64(sample)), sample);
-  assert.deepEqual(fromBase64(toBase64(sample, true)), sample);
-  assert.equal(normalizeHubUrl("https://hub.still.fail"), "wss://hub.still.fail/v1/hub/ws");
-  assert.equal(normalizeHubUrl("http://127.0.0.1:4100"), "ws://127.0.0.1:4100/v1/hub/ws");
-  assert.equal(normalizeHubUrl("http://evil.example.com"), null);
-  assert.equal(isClientHubIrohOnly({ method: "GET", path: "/admin/api/chats", headers: [] }, 0), false);
-  assert.equal(isClientHubIrohOnly({ method: "POST", path: "/admin/api/chats", headers: [] }, HUB_CLIENT_REQ_MAX_BYTES + 1), true);
-  assert.equal(isClientHubIrohOnly({ method: "GET", path: "/admin/api/drive/read?path=a", headers: [] }, 0), true);
-
-  assert.deepEqual(present.way({ path: "hub", relay: "hub.monoid.build" }, () => null), {
-    path: "Hub hub.monoid.build",
-    via: "direct",
-  });
-  assert.deepEqual(present.way({ path: "hub", relay: null }, () => null), {
-    path: "Hub",
-    via: "direct",
-  });
-  const shown = present.net(
-    { path: "hub", relay: "hub.monoid.build", rttMs: 18, rxBytes: 12000, txBytes: 4000, samples: [{ rttMs: 18, rxBps: 84000, txBps: 12000 }], measured: null, lan: [] },
-    () => null,
-  );
-  assert.equal(shown.path, "Hub hub.monoid.build");
-  assert.equal(shown.via, "direct");
-  assert.deepEqual(shown.rtt, { text: "18 ms", level: "ok" });
-});
-
-test("HubStationWire: attaches fetchCredential on client.req and refreshes once on credential refusal", async () => {
-  const mockHub = new InMemoryClientHub();
-  mockHub.setOnline("ws-cred", ["st-01"]);
-  const seenCreds: (string | undefined)[] = [];
-  const fetchCalls: { ws: string; device: string; fresh: boolean }[] = [];
-  mockHub.onClientReq = (frame, reply) => {
-    seenCreds.push(frame.credential);
-    if (frame.credential === "cred-stale") {
-      reply({ type: "client.res.err", id: frame.id, code: "refused", error: "invalid member credential: credential expired" });
-    } else {
-      reply({ type: "client.res", id: frame.id, status: 200, headers: [], bodyB64: toBase64(utf8('{"ok":true}')) });
+    // Every name passes the real Events predicate before the bridge can batch its bytes.
+    for (const name of ["read", "pin", "hidden", "muted", "stars", "boardDrafts"]) {
+      yield* Effect.sync(() => f.events.tell(name, { own: name }, name, { email: "lin@example.com" }));
+      assert.deepEqual(JSON.parse((yield* ra(name))[1]), { own: name });
     }
-  };
-
-  const runner = new Runner();
-  const { wire: inner, calls: fallbackCalls } = makeFallbackWire();
-  const pqKey = makeClientHubPqKey(new Uint8Array(32).fill(5));
-  const hubWire = new HubStationWire(inner, {
-    host: mockHub.host(),
-    runner,
-    pqKey,
-    hubFor: (ws) => (ws === "ws-cred" ? { url: "wss://hub.example.test/v1/hub/ws", token: "tok", fallback: false } : null),
-    fetchCredential: (ws, device, fresh) =>
-      Effect.sync(() => {
-        fetchCalls.push({ ws, device, fresh });
-        return fresh ? "cred-fresh" : "cred-stale";
-      }),
-  });
-
-  try {
-    await Effect.runPromise(
-      Effect.scoped(
-        Effect.gen(function* () {
-          const res = yield* hubWire.request(new StationAddr("ws-cred", "st-01"), { method: "GET", path: "/admin/api/overview", headers: [] }, new Uint8Array(0));
-          assert.equal(res.status, 200);
-          assert.equal(res.via, "hub");
-        }),
-      ),
-    );
-    assert.deepEqual(seenCreds, ["cred-stale", "cred-fresh"]);
-    assert.equal(fetchCalls.length, 2);
-    assert.equal(fetchCalls[0]!.device, pqKey.pkSha256);
-    assert.equal(fetchCalls[0]!.fresh, false);
-    assert.equal(fetchCalls[1]!.fresh, true);
-    assert.equal(fallbackCalls.length, 0);
-  } finally {
-    hubWire.closeAll();
-    runner.shutdown();
-  }
-});
-
-test("HubStationWire: an events stream through the Hub passes the client's station-version check", async () => {
-  // Requests.stream rejects a reply its version check takes for a station from before build numbers (oldest.ts): every
-  // events stream through the Hub failed with station_too_old, so its fanned-out events had no stream to go to.
-  const mockHub = new InMemoryClientHub();
-  mockHub.setOnline("ws-1", ["st-a"]);
-  const runner = new Runner();
-  const { wire: inner } = makeFallbackWire();
-  const hubWire = new HubStationWire(inner, {
-    host: mockHub.host(),
-    runner,
-    pqKey: makeClientHubPqKey(new Uint8Array(32).fill(5)),
-    hubFor: (ws) => (ws === "ws-1" ? { url: "wss://hub.example.test/v1/hub/ws", account: "lin@example.com" } : null),
-  });
-  try {
-    await Effect.runPromise(
-      Effect.scoped(
-        Effect.gen(function* () {
-          const path = "/events?running=1&views=1&rows=1&shared=1&overviewPatch=1";
-          const rep = yield* hubWire.request(new StationAddr("ws-1", "st-a"), { method: "GET", path: `/admin/api${path}`, headers: [] }, new Uint8Array(0));
-          assert.equal(rep.via, "hub");
-          assert.equal(stationTooOld(rep.headers, path), null);
-        }),
-      ),
-    );
-  } finally {
-    hubWire.closeAll();
-    runner.shutdown();
-  }
-});
-
-test("HubStationWire: a reopened stream of a station that already has one does not take the focus", async () => {
-  // Every station card asks for host samples, and a station's stream is reopened (the new one before the old one goes):
-  // giving the one focus to whichever stream opened last moved it between stations several times a second.
-  const mockHub = new InMemoryClientHub();
-  mockHub.setOnline("ws-1", ["st-a", "st-b"]);
-  const runner = new Runner();
-  const { wire: inner } = makeFallbackWire();
-  const hubWire = new HubStationWire(inner, {
-    host: mockHub.host(),
-    runner,
-    pqKey: makeClientHubPqKey(new Uint8Array(32).fill(7)),
-    hubFor: (ws) => (ws === "ws-1" ? { url: "wss://hub.example.test/v1/hub/ws", account: "lin@example.com" } : null),
-  });
-  const open = (station: string) =>
-    Effect.gen(function* () {
-      const rep = yield* hubWire.request(new StationAddr("ws-1", station), { method: "GET", path: "/admin/api/events?running=1&host=1", headers: [] }, new Uint8Array(0));
-      yield* rep.body.take;
-      yield* rep.body.take;
-      yield* Effect.yieldNow;
+    const index = f.counts.length;
+    yield* Effect.sync(() => {
+      f.events.machineLogins({ login: { code: "hidden" } }, { login: { state: "ready" } }, "one");
+      f.events.tell("screens", { lang: "en" }, "screen-en", { lang: "en" });
+      f.events.tell("screens", { lang: "zh" }, "screen-zh", { lang: "zh" });
+      f.events.tell("vault", { only: "member" }, "vault", { vault: "private" });
+      f.events.tell("sync-point", { page }, "sync-point", {});
     });
-  const focused = () => mockHub.sockets[0]!.sent.filter((f) => f.type === "client.focus").map((f) => f.station);
+    assert.match((yield* ra("machine-logins"))[1], /hidden/);
+    assert.doesNotMatch((yield* rb("machine-logins"))[1], /hidden/);
+    assert.match((yield* ra("screens"))[1], /"en"/);
+    assert.match((yield* rb("screens"))[1], /"zh"/);
+    assert.match((yield* ra("vault"))[1], /member/);
+    const [, data, cursor] = yield* ra("sync-point");
+    assert.equal(JSON.parse(data).page, page);
+    yield* rb("sync-point");
+    const multicast = f.counts.slice(index).filter(({ frame }) => frame.kind === "MDATA");
+    assert.equal(multicast.length, 1);
+    assert.equal(multicast[0]!.frame.flags, FLAG_SSE_PRIO | FLAG_ZSTD);
+    assert.ok(cursor);
+
+    yield* Effect.sync(() => f.events.tell("after-cursor", { keep: true }, "after-cursor", {}));
+    const resumed = yield* left.request(ST, head(`/events?since=${cursor}`), EMPTY_HUB_BODY);
+    assert.equal(replyHeader(resumed, "stillfail-resumed"), "1");
+    assert.ok(replyHeader(resumed, "stillfail-head"));
+    assert.match((yield* taking(resumed)("after-cursor"))[1], /true/);
+    const missed = yield* left.request(ST, head("/events?since=missing"), EMPTY_HUB_BODY);
+    yield* taking(missed)("missed");
+    const tooOld = yield* left.request(ST, head("/events", "GET", [["stillfail-build", `0.1.${OLDEST_CORE - 1}`]]), EMPTY_HUB_BODY);
+    assert.equal(tooOld.status, 426);
+    assert.equal(JSON.parse(Buffer.from(yield* readAll(tooOld.body)).toString()).update, true);
+  })));
+});
+
+test("streams-v1 keeps two stations' host and job streams independent and emits no idle SSE ping", async (t) => {
+  const f = fixture(t);
+  const second = new StationAddr(WS, "station-two");
+  f.attach(second);
+  const wire = f.makeWire(f.issue());
+  const query = head("/events?host=1&job=job");
+  await Effect.runPromise(Effect.scoped(Effect.gen(function* () {
+    const [a, b] = yield* Effect.all([wire.request(ST, query, EMPTY_HUB_BODY), wire.request(second, query, EMPTY_HUB_BODY)], { concurrency: 2 });
+    assert.equal(a.status, 200);
+    assert.equal(b.status, 200);
+    // Parse without discarding host/job events if they are produced in the opposite order.
+    for (const [reply, station] of [[a, ST.station], [b, second.station]] as const) {
+      const parser = new SseParser();
+      const found = new Map<string, string>();
+      while (!found.has("host") || !found.has("job-log")) {
+        const bytes = yield* reply.body.take;
+        assert.notEqual(bytes, null);
+        for (const [name, data] of parser.feed(bytes!)) found.set(name, data);
+      }
+      assert.equal(JSON.parse(found.get("host")!).station, station);
+      assert.equal(JSON.parse(found.get("job-log")!).text, station + " job output");
+    }
+    a.drop?.();
+    b.drop?.();
+    const idle = yield* wire.request(ST, head("/events"), EMPTY_HUB_BODY);
+    yield* taking(idle)("made");
+    yield* Effect.promise(() => settle(f.hub));
+    const at = f.counts.length;
+    yield* Effect.promise(() => f.time.adjust(65_000));
+    yield* Effect.promise(() => settle(f.hub));
+    assert.deepEqual(f.counts.slice(at), [], "idle event stream contributes zero Hub binary frames");
+  })));
+});
+
+test("streams-v1 sends /batch over a credit window in both directions and refreshes HTTP 401 credentials", (t) => {
+  const f = fixture(t, true, true);
+  const refresh: boolean[] = [];
+  const wire = f.makeWire(undefined, (_ws, _device, fresh) => {
+    refresh.push(fresh);
+    return Effect.succeed(f.issue("lin", "viewer", !fresh));
+  });
+  return Effect.runPromise(Effect.scoped(Effect.gen(function* () {
+    const body = utf8(JSON.stringify({ gets: Array.from({ length: 16 }, () => "/threads/1"), padding: "a".repeat(HUB_STREAM_WINDOW + 1) }));
+    const reply = yield* wire.request(ST, head("/batch", "POST", [["accept", "application/x-ndjson"]]), body);
+    assert.equal(reply.status, 200);
+    const raw = Buffer.from(yield* readAll(reply.body)).toString();
+    assert.ok(Buffer.byteLength(raw) > 320 * 1024);
+    const lines = raw.trimEnd().split("\n").map((line) => JSON.parse(line));
+    assert.equal(lines.length, 16);
+    assert.ok(lines.every((line) => line.status === 200 && line.body.text === page));
+    assert.deepEqual(refresh, [false, true]);
+    const firstWin = (side: string) => f.counts.find(({ frame, role }) => role === side && frame.kind === "WIN")?.frame;
+    const stationWin = firstWin("station");
+    assert.ok(stationWin?.kind === "WIN");
+    assert.equal(stationWin.credit, HUB_STREAM_WINDOW / 2, "station renews based on the expanded request bytes");
+    const clientWin = firstWin("client");
+    assert.ok(clientWin?.kind === "WIN");
+    const lineSize = Buffer.byteLength(raw.split("\n", 1)[0]!) + 1;
+    assert.equal(clientWin.credit, lineSize * Math.ceil((HUB_STREAM_WINDOW / 2) / lineSize), "client renews based on the expanded response bytes");
+    for (const side of ["client", "station"]) {
+      assert.ok(f.counts.some(({ frame, role }) => role === side && frame.kind === "DATA" && (frame.flags & FLAG_ZSTD)));
+    }
+    assert.equal(wire.linkStats().dials, 1);
+  })));
+});
+
+test("streams-v1 aborts live SSE on revocation and lock, and falls back on absence", (t) => {
+  const f = fixture(t);
+  const wire = f.makeWire(f.issue());
+  const bob = f.makeWire(f.issue("cam"));
+  const fallback = f.makeWire(f.issue(), undefined, true);
+  return given(Effect.runPromise(Effect.scoped(Effect.gen(function* () {
+    const a = yield* wire.request(ST, head("/events?login=abc"), EMPTY_HUB_BODY);
+    const b = yield* bob.request(ST, head("/events"), EMPTY_HUB_BODY);
+    yield* taking(a)("login-screen");
+    f.revoked("lin");
+    yield* Effect.promise(() => settle(f.hub));
+    const revoked = yield* Effect.result(a.body.take);
+    assert.equal(revoked._tag, "Failure");
+    if (revoked._tag === "Failure") assert.equal((revoked.failure as CoreError).code, "auth_revoked");
+    assert.equal(f.unlog(), 1);
+    f.locked();
+    yield* Effect.promise(() => settle(f.hub));
+    const locked = yield* Effect.result(b.body.take);
+    assert.equal(locked._tag, "Failure");
+    if (locked._tag === "Failure") assert.equal((locked.failure as CoreError).code, "workspace_locked");
+    const unavailable = yield* fallback.request(new StationAddr(WS, "gone"), head("/events"), EMPTY_HUB_BODY);
+    assert.equal(unavailable.via, "iroh");
+    assert.ok(isClientHubIrohOnly(head("/lock")));
+    assert.ok(isClientHubIrohOnly(head("/drive/read?path=a")));
+    assert.ok(isClientHubIrohOnly(head("/file", "GET", [[BULK,"1"]])));
+    assert.equal(normalizeHubUrl("http://example.com"), null);
+  }))), "revocation and lock reset the actual stream");
+});
+
+test("streams-v1 gates cold events, lets resumed events through and rejects oversized zstd", async (t) => {
+  const f = fixture(t, false);
+  const open: Extract<HubStreamFrame, { kind: "OPEN" }>[] = [];
+  f.station.onBinaryFrame((bytes) => {
+    const frame = decodeHubStream(bytes);
+    if (frame?.kind === "OPEN") open.push(frame);
+  });
+  const wire = f.makeWire(f.issue());
+  const send = (frame: HubStreamFrame) => f.station.sendBinary(encodeHubStream(frame));
+  let scope: Scope.Closeable | undefined;
   try {
-    await Effect.runPromise(
-      Effect.scoped(
-        Effect.gen(function* () {
-          yield* open("st-a");
-          yield* open("st-b");
-          assert.equal(focused().at(-1), "st-b");
-          const before = focused().length;
-          // st-a's stream reopened (handover: the new one opens while the old one is still open), then the old one goes.
-          yield* Effect.scoped(open("st-a"));
-          yield* Effect.yieldNow;
-          yield* open("st-a");
-          assert.equal(focused().at(-1), "st-b");
-          assert.equal(focused().length, before, "no client.focus sent for another station's reopen");
-        }),
-      ),
-    );
+    scope = Effect.runSync(Scope.make());
+    const request = (path: string) => Effect.runFork(Scope.provide(wire.request(ST, head(path), EMPTY_HUB_BODY), scope!));
+    for (let i = 0; i < 12; i++) request(`/events?cold=${i}`);
+    request("/events?since=known");
+    await settle(f.hub);
+    assert.equal(open.filter((o) => !o.meta.path.includes("since=")).length, 8);
+    assert.equal(open.filter((o) => o.meta.path.includes("since=")).length, 1);
+    const first = open.find((o) => !o.meta.path.includes("since="))!;
+    send({ kind: "RES", id: first.id, flags: FLAG_SSE_PRIO, meta: { status: 200, headers: [] }, body: EMPTY_HUB_BODY });
+    send({ kind: "DATA", id: first.id, flags: FLAG_SSE_PRIO, body: utf8("event: made\ndata: {}\n\n") });
+    await settle(f.hub);
+    assert.equal(open.filter((o) => !o.meta.path.includes("since=")).length, 9);
+    send({ kind: "DATA", id: first.id, flags: FLAG_SSE_PRIO | FLAG_ZSTD, body: zstdCompressSync(Buffer.alloc(HUB_STREAM_DECOMPRESSED_MAX + 1)) });
+    await settle(f.hub);
+    assert.ok(f.counts.some(({ frame, role }) => role === "client" && frame.kind === "RST" && frame.code === HUB_RESET.PROTOCOL_ERROR && frame.flags === FLAG_SSE_PRIO));
   } finally {
-    hubWire.closeAll();
-    runner.shutdown();
+    if (scope !== undefined) await Effect.runPromise(Scope.close(scope, Exit.void));
   }
 });
 
-test("HubStationWire: O(1) station dispatch and focus handoff when a focused stream closes", async () => {
-  const mockHub = new InMemoryClientHub();
-  const stationIds = Array.from({ length: 100 }, (_, i) => `st-${String(i).padStart(3, "0")}`);
-  mockHub.setOnline("ws-100", stationIds);
-  const runner = new Runner();
-  const { wire: inner } = makeFallbackWire();
-  const pqKey = makeClientHubPqKey(new Uint8Array(32).fill(9));
-  const hubWire = new HubStationWire(inner, {
-    host: mockHub.host(),
-    runner,
-    pqKey,
-    hubFor: (ws) => (ws === "ws-100" ? { url: "wss://hub.example.test/v1/hub/ws", account: "lin@example.com" } : null),
-  });
-
-  try {
-    await Effect.runPromise(
-      Effect.scoped(
-        Effect.gen(function* () {
-          // Open 99 background streams + 1 focused stream on st-000.
-          const streams: WireReply[] = [];
-          for (let i = 0; i < 100; i++) {
-            const path = i === 0 ? "/admin/api/events?running=1&open=s-0" : "/admin/api/events?running=1";
-            const rep = yield* hubWire.request(new StationAddr("ws-100", stationIds[i]!), { method: "GET", path, headers: [] }, new Uint8Array(0));
-            yield* rep.body.take;
-            yield* rep.body.take;
-            streams.push(rep);
-          }
-          // Open a second focused stream on st-050 inside an inner scope, then close it.
-          yield* Effect.scoped(
-            Effect.gen(function* () {
-              const s50 = yield* hubWire.request(
-                new StationAddr("ws-100", "st-050"),
-                { method: "GET", path: "/admin/api/events?running=1&open=s-50&host=1", headers: [] },
-                new Uint8Array(0),
-              );
-              yield* s50.body.take;
-              yield* s50.body.take;
-              yield* Effect.yieldNow;
-              const focusFrames = mockHub.sockets[0]!.sent.filter((f) => f.type === "client.focus");
-              const last = focusFrames[focusFrames.length - 1];
-              assert.equal(last?.station, "st-050");
-              assert.deepEqual(last?.open, ["s-50"]);
-              assert.equal(last?.host, true);
-            }),
-          );
-          yield* Effect.yieldNow;
-          // After inner scope closes, focus reverts cleanly to st-000 without rescanning 99 idle subs.
-          const focusFrames = mockHub.sockets[0]!.sent.filter((f) => f.type === "client.focus");
-          const reverted = focusFrames[focusFrames.length - 1];
-          assert.equal(reverted?.station, "st-000");
-          assert.deepEqual(reverted?.open, ["s-0"]);
-          assert.equal(reverted?.host, false);
-
-          // Dispatch to st-099 delivers cleanly to stream 99.
-          mockHub.pushToAll({ type: "client.event", workspace: "ws-100", station: "st-099", event: "thread", eventId: "99.1", data: { ok: 99 } });
-          const ev99 = new TextDecoder().decode((yield* streams[99]!.body.take)!);
-          assert.ok(ev99.includes("id: 99.1\nevent: thread\n") && ev99.includes('"ok":99'));
-        }),
-      ),
-    );
-  } finally {
-    hubWire.closeAll();
-    runner.shutdown();
+test("streams-v1 fixed-byte wire vectors match the Pion codec", () => {
+  const vectors: [HubStreamFrame, string][] = [
+    [{ kind: "DATA", flags: 7, id: 0xf1e2d3c4, body: Uint8Array.of(0, 255, 10) }, "01030007f1e2d3c400ff0a"],
+    [{ kind: "WIN", flags: 0, id: 69, credit: 0x00040000 }, "010500000000004500040000"],
+    [{ kind: "RST", flags: 4, id: 5, code: 4, reason: "锁" }, "01060004000000050004e99481"],
+    [{ kind: "MDATA", flags: 4, id: 0, targets: [1, 0xffffffff], body: Uint8Array.of(42) }, "0104000400000000000200000001ffffffff2a"],
+  ];
+  for (const [frame, expected] of vectors) {
+    assert.equal(Buffer.from(encodeHubStream(frame)).toString("hex"), expected);
+    assert.deepEqual(decodeHubStream(Uint8Array.from(Buffer.from(expected, "hex"))), frame);
+  }
+  for (const hex of ["0203000000000001", "0103000800000001", "0104000400000000000100000000", "0106000400000001000a"]) {
+    assert.equal(decodeHubStream(Buffer.from(hex, "hex")), null);
   }
 });

@@ -21,8 +21,6 @@ export const HUB_PATH = "/v1/hub/ws";
 export const STATE_MAX_BYTES = 768 * 1024;
 /// Any other frame at most.
 export const MSG_MAX_BYTES = 256 * 1024;
-/// Maximum raw response body size carried through a `client.res.out` frame (base64 + JSON envelope stays under MSG_MAX_BYTES).
-export const CLIENT_RES_MAX_BYTES = 180 * 1024;
 
 export const STATE_KINDS = ["lock", "person", "bodies", "ways", "marks", "scope", "relays", "memory", "describe", "life"] as const;
 export type StateKind = (typeof STATE_KINDS)[number];
@@ -61,11 +59,11 @@ export type Challenge = { type: "challenge"; nonce: string };
 export type Hello = {
   type: "hello"; protocol: number; role: Role; station: string; workspaces: string[]; mode?: Mode; epoch: number;
   publicKey?: string; signature?: string; token?: string; lastInboxSeq?: number;
-  account?: string; readOnly?: boolean;
+  account?: string; readOnly?: boolean; caps?: string[];
 };
 export type Welcome = {
   type: "welcome"; protocol: number; hubId: string; station: string; epoch: number;
-  shardCount?: number; serverTime?: number; role?: Role; account?: string; readOnly?: boolean;
+  shardCount?: number; serverTime?: number; role?: Role; account?: string; readOnly?: boolean; caps?: string[];
 };
 export type Ping = { type: "ping"; id: string };
 export type Pong = { type: "pong"; id: string; serverTime?: number };
@@ -109,36 +107,16 @@ export type FrameErr = { type: "error"; id?: string; code: string; error?: strin
 export type ClientStations = { type: "client.stations"; id: string; workspace: string };
 export type ClientStationInfo = { station: string; status: string; mode?: string; epoch?: number; at?: number };
 export type ClientStationsOk = { type: "client.stations.ok"; id: string; workspace: string; stations: ClientStationInfo[] };
-export type ClientReq = {
-  type: "client.req"; id: string; workspace: string; to: string; method: string; path: string;
-  headers?: [string, string][]; bodyB64?: string; credential?: string; timeoutMs?: number;
-};
-export type ClientReqIn = {
-  type: "client.req.in"; id: string; workspace: string; account: string; readOnly?: boolean;
-  method: string; path: string; headers?: [string, string][]; bodyB64?: string; credential?: string;
-};
-export type ClientResOut = {
-  type: "client.res.out"; id: string; status: number; headers?: [string, string][]; bodyB64?: string;
-  error?: string; code?: AskErrCode;
-};
-export type ClientRes = { type: "client.res"; id: string; status: number; headers?: [string, string][]; bodyB64?: string };
-export type ClientResErr = { type: "client.res.err"; id: string; code: AskErrCode; error?: string };
-export type ClientFocus = { type: "client.focus"; workspace: string; station: string; open?: string[]; host?: boolean; logs?: { job: string; lines?: number }[] };
-export type ClientWatch = { type: "client.watch"; workspace: string; client?: string; open?: string[]; host?: boolean; logs?: [string, number][] };
-export type StationEvent = { type: "station.event"; workspace: string; event: string; eventId?: string; key?: string; data: Json };
-export type ClientEvent = { type: "client.event"; workspace: string; station: string; event: string; eventId?: string; key?: string; data: Json };
-export type StationLive = { type: "station.live"; workspace: string; channel: string; event: string; eventId?: string; data: Json };
-export type ClientLive = { type: "client.live"; workspace: string; station: string; channel: string; event: string; eventId?: string; data: Json };
 export type ClientLife = { type: "client.life"; workspace: string; station: string; status: string; mode?: string; epoch?: number; at?: number };
 
 export type ToHub =
   | Hello | Ping | Pong | StatePut | StateSync | Tell | InboxAck | Ask | Reply | FanoutAsk
   | SleepReq | WakePending | WakeFail
-  | ClientStations | ClientReq | ClientResOut | ClientFocus | StationEvent | StationLive;
+  | ClientStations;
 export type FromHub =
   | Challenge | Welcome | Ping | Pong | Kicked | StatePutOk | StatePutErr | StateEvent | StateSyncOk
   | TellOk | TellErr | InboxMsg | AskIn | AskOk | AskErr | FanoutAskOk | SleepOk | SleepRejected | WakeTask
-  | ClientStationsOk | ClientReqIn | ClientRes | ClientResErr | ClientWatch | ClientEvent | ClientLive | ClientLife
+  | ClientStationsOk | ClientLife
   | FrameErr;
 
 // ── checks ──
@@ -206,12 +184,6 @@ export function isFromHub(f: any): f is FromHub {
     case "sleep.rejected": return str(f.id) && typeof f.reason === "string";
     case "wake.task": return str(f.taskId) && str(f.workspace) && str(f.station) && nat(f.attempt);
     case "client.stations.ok": return str(f.id) && str(f.workspace) && Array.isArray(f.stations);
-    case "client.req.in": return str(f.id) && str(f.workspace) && typeof f.account === "string" && str(f.method) && str(f.path);
-    case "client.res": return str(f.id) && nat(f.status);
-    case "client.res.err": return str(f.id) && typeof f.code === "string";
-    case "client.watch": return str(f.workspace) && (f.open === undefined || strs(f.open));
-    case "client.event": return str(f.workspace) && str(f.station) && str(f.event) && "data" in f;
-    case "client.live": return str(f.workspace) && str(f.station) && str(f.channel) && str(f.event) && "data" in f;
     case "client.life": return str(f.workspace) && str(f.station) && str(f.status);
     case "error": return typeof f.code === "string";
   }
@@ -250,11 +222,6 @@ export function isToHub(f: any): f is ToHub {
     case "wake.pending": return str(f.taskId) && nat(f.delayMs);
     case "wake.fail": return str(f.taskId) && typeof f.error === "string";
     case "client.stations": return str(f.id) && str(f.workspace);
-    case "client.req": return str(f.id) && str(f.workspace) && str(f.to) && str(f.method) && str(f.path);
-    case "client.res.out": return str(f.id) && nat(f.status);
-    case "client.focus": return str(f.workspace) && typeof f.station === "string" && (f.open === undefined || strs(f.open));
-    case "station.event": return str(f.workspace) && str(f.event) && "data" in f;
-    case "station.live": return str(f.workspace) && str(f.channel) && str(f.event) && "data" in f;
   }
   return false;
 }

@@ -1040,7 +1040,8 @@ export class Links {
             // Its way's pings say how the link is while the stream is quiet: every way missing DEAD_PINGS in a row shows
             // it coming back at once, not STREAM_IDLE_MS later; one answering again, or anything coming on the stream,
             // shows it reached. The stream itself stays: it goes on if the link does.
-            const health = self.#requests.wire.healthChange?.bind(self.#requests.wire);
+            const viaHub = opened.success.via === "hub";
+            const health = viaHub ? undefined : self.#requests.wire.healthChange?.bind(self.#requests.wire);
             if (health)
               yield* Effect.forkScoped(
                 Effect.gen(function* () {
@@ -1063,7 +1064,7 @@ export class Links {
             let why = "ended";
             let heard = openedAt;
             let postFreezeIdle = false;
-            const replaced = self.#requests.wire.replaced ? self.#requests.wire.replaced(link.addr).pipe(Effect.as({ replaced: true } as const)) : Effect.never;
+            const replaced = !viaHub && self.#requests.wire.replaced ? self.#requests.wire.replaced(link.addr).pipe(Effect.as({ replaced: true } as const)) : Effect.never;
             const gone = Effect.suspend(() => core.wakes.until((w) => {
               self.#noteWake(link, w);
               return !races && w.dropsStream(heard);
@@ -1072,7 +1073,7 @@ export class Links {
             // the instant the app unfreezes, before Mesh can probe or deliver queued keepalives on the surviving QUIC
             // connection. Keep body.take and replaced running across a bounded post-freeze grace window instead of
             // calling lost() immediately; normal unfrozen 40 s silence still drops at STREAM_IDLE_MS.
-            const idle = Effect.gen(function* () {
+            const idle = viaHub ? Effect.never : Effect.gen(function* () {
               const sleepStarted = core.host.nowMs();
               const monoSleepStarted = core.host.monotonicMs();
               const sleepWakeGen = link.wakeGen;

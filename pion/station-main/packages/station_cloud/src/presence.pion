@@ -841,6 +841,7 @@ pub fn apply_frame(store : CloudStore, body : base_codec::Json, now_secs : Int64
         if !wrong_home {
           st.ways = parse_ways_said(base_codec::json_get(body, "ways"))
         }
+        st.hub = cloud_hub_field(base_codec::json_get(body, "hub"))
         match base_codec::json_get(body, "grant_keys") {
           Some(base_codec::Json::Obj(fs)) => st.grant_keys = base_codec::json_obj(fs)
           _ => ()

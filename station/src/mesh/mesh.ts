@@ -186,7 +186,7 @@ export const MeshLive = Layer.effectDiscard(
         const hubScope = yield* Scope.make();
         const started = yield* startHub(eff.settings, {
           cloud: cloud.state, station: endpoint.id(), data, iroh: irohCall, peers, side,
-          admin, events, up: () => SubscriptionRef.getUnsafe(up), accepted: plane.credential,
+          admin, up: () => SubscriptionRef.getUnsafe(up), accepted: plane.credential,
           cloudManaged: eff.cloudManaged,
           ...(eff.cloudManaged
             ? {

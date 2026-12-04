@@ -173,6 +173,7 @@ pub fn enroll_station(
   let st_name = cli_json_str(base_codec::json_get(body, "name"), "")
 
   let state = station_cloud::CloudState::{
+    hub: None,
     provider: if is_comma { Some(provider) } else { None },
     origin: origin,
     station: key.id,
