@@ -21,6 +21,19 @@ test "hermes_version_ok enforces >= 0.21.7 and rejects missing/older versions" {
   rh_assert(hermes_version_ok(mk("1.0.0")) is Ok(_), "1.0.0 accepted")
 }
 
+test "AcpTurnGuard::on_turn_ended clears open calls, background count, stall deadline, and busy flag" {
+  let g = AcpTurnGuard::new(RuntimeKind::Agy)
+  g.stop.busy = true
+  g.open_calls.push("call-1")
+  g.background_count = 2
+  g.stall_deadline_at = Some(5000L)
+  g.on_turn_ended()
+  rh_assert(g.open_calls.length() == 0, "open_calls cleared")
+  rh_assert(g.background_count == 0, "background_count cleared")
+  rh_assert(g.stall_deadline_at is None, "stall_deadline_at cleared")
+  rh_assert(!g.stop.busy, "stop.busy cleared")
+}
+
 test "devin_call_counts subtracts cachedReadTokens from inputTokens" {
   let dev_upd = base_codec::json_obj([
     (

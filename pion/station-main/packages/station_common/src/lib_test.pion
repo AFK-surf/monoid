@@ -162,3 +162,11 @@ test "link_in_path names the part of a transfer path that is a symbolic link" {
   check(link_in_path("/", ["a", "b", "c"], 1) == "file path contains a symbolic link: a/b" + tail, "posix")
   check(link_in_path("\\", ["a", "b"], 0) == "file path contains a symbolic link: a" + tail, "windows")
 }
+
+test "json_str_list reads string arrays and skips non-string entries" {
+  let j = obj("{\"tags\":[\"a\",1,\"b\",null,\"c\"],\"bad\":\"x\"}")
+  let tags = json_str_list(j, "tags")
+  check(tags.length() == 3 && tags[0] == "a" && tags[1] == "b" && tags[2] == "c", "mixed array")
+  check(json_str_list(j, "bad").length() == 0, "non-array field")
+  check(json_str_list(j, "missing").length() == 0, "missing field")
+}

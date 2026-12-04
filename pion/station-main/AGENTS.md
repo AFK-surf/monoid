@@ -1,6 +1,6 @@
 # Working in `pion/station-main` (for agents)
 
-Standalone sibling Pion workspace (`pion.toml`) holding the shared station domain packages linked by `pion/station-host` (which releases ship on every platform as `stillfail-station-pion`, `scripts/native.ts` `station-pion`) and `pion/station-test-harness`. The legacy `station_main` monolith and `station_pool` were deleted after all 5 platforms moved to `pion/station-host`. It is kept apart from `pion/station/` (`stillfail-pion` reader/worker) so changes here never invalidate the `pion-reader` native cache key.
+Standalone sibling Pion workspace (`pion.toml`) holding the 23 shared station domain packages linked by `pion/station-host` (which releases ship on every platform as `stillfail-station-pion`, `scripts/native.ts` `station-pion`) and `pion/station-test-harness`. The legacy `station_main`, `station_pool`, `station_whole`, `station_api`, `station_browser`, `station_screens`, and `station_passwords` packages were deleted after all 5 platforms moved to `pion/station-host`. It is kept apart from `pion/station/` (`stillfail-pion` reader/worker) so changes here never invalidate the `pion-reader` native cache key.
 
 ## Boundaries
 
@@ -61,7 +61,7 @@ Cross-platform C11 + Rust system primitives plus a Pion wrapper (`packages/stati
 
 - `packages/station_http`: async HTTP/1.1 + chunked SSE + RFC 6455 WebSocket server (`HttpServer`, `SseStream`, `WsConn`, `Router`, `Middleware`) and async clients (`HttpClient`, `WsClient`) over `builders_core::ShellMux` / `SerialOutbox` and pinned `pion-packages/{http1,websocket,url,sse}`. Zero RC cycles. Listeners are strictly local: loopback `127.0.0.1`, launcher-inherited fd, Unix domain socket.
 - `packages/station_ops`: `config.json` reload and `handoff-error`; files and paths; held lock; build-time generated `i18n` catalog (`scripts/gen-i18n.mjs`) and notice codes (`notice_code`: what a station notice stores in `entries.notice` and sends as `noticeCode`); version; launcher control channel state machine; `health`/`awake`/`disk`/`previous`/`restart`; platform helpers; loopback `/healthz` + `/admin` redirect.
-- `packages/station_store`: forward-only SQLite primary writer and idempotent schema migration core over `sql_db` / `station_conv`: `schema`, `store`, `conversations`, `archive`, `card_outbox` (`rig` CHECK widening + `AFTER DELETE` done trigger), `jobs_store`, `handover`, `timed`, `read_indexes` (the read indexes store.ts installs as the store opens, shared by `station_whole`'s reads and station-host's store open) (SQLite integration harnesses live in `pion/station-test-harness/`).
+- `packages/station_store`: forward-only SQLite primary writer and idempotent schema migration core over `sql_db` / `station_conv`: `schema`, `store`, `conversations`, `archive`, `card_outbox` (`rig` CHECK widening + `AFTER DELETE` done trigger), `jobs_store`, `handover`, `timed`, `read_indexes` (the read indexes store.ts installs as the store opens, shared by station-host's store open) (SQLite integration harnesses live in `pion/station-test-harness/`).
 - `packages/station_rules_bridge`: native `libcrux` adapters for `lock::Crypto` and `vault::Crypto` (Ed25519, WebAuthn DER P-256), and a lossless `form::Json`↔`base_codec::Json` bridge over `pion/rules/packages/*`.
 - `packages/station_cloud`: cloud control-plane client: `key`, `state`, `provider`, bounded `presence` WS, `log_keep`, `lock_bodies`, `signed`, `vault_lock`, `joinWorkspace`.
 - `packages/mesh_wire`, `packages/mesh_door`, `packages/mesh_accept`: isolated mesh base (no station-domain imports, enforced by `scripts/mesh-base.ts`): length-framed stream wire codecs, Unix `front.sock` / direct iroh door protocol, stream acceptance.
@@ -87,10 +87,7 @@ Cross-platform C11 + Rust system primitives plus a Pion wrapper (`packages/stati
 - `packages/station_replica`: chat replica backup/restore (`SFB1` binary framing, rendezvous placement, lazy transcript streaming), station-to-station `move` handover, workspace `share` (memory/skills/presets 3-way merge via `pion/station/packages/memory`).
 - `packages/station_devices`: interactive CLI `logins` VT100 flow, member `terminals` (`native/runner --pty` adoption, exclusive driver), `adb` device door/tunneling, AirPlay / Android TV `devices` pairing and control.
 - `packages/station_sessions`: session hub (`hub`), turn actor state machine (`actor`: `all_done`/`need_human`/`waiting`, FIFO steer queue), archive policy (`archive`), image-size/path helpers (`files_links`), model-tier/fallback selection (`config_models`), skill discovery and invocation parsing (`skills`, `skill_invocations`).
-- `packages/station_api`: station HTTP/SSE API routes: `admin`, `events`, `overview`, `routes`, `search`, `projects` (CRDT merge), `runtime_compat` (core floor, runtime filtering).
-- `packages/station_browser`: per-chat Chrome/Farview launcher, CDP client, bidirectional CDP `Gate` (`cdp_gate.pion`) and WebSocket proxy, full `tldts@7.5.4` PSL and `url_policy`, site/passkey validation helpers.
-- `packages/station_drivers`: the 11 coding-agent runtime drivers, `instructions`, `migrations`, `providers`, `accounts` with workspace profile isolation, `runner` adoption. A `served` source (Portato, `station/src/agents/model-servers.ts`) is listed with its endpoints, runtimes, share refusal and check rule, but this engine does not start its server yet: `overview_providers` leaves it out unless `WholeApiRuntimeHooks.model_server` is set, no profile is made on it or given an endpoint, protocol or key, no session is put on one (`profile_serves_model`), and `node.open` refuses one. Production wiring must inject an OS CSPRNG `next_uuid` through `OpenOptions::new`.
-- `packages/station_screens`: `ScreenHub` view/drive session coordination (`screen_hub.pion`, `sources.pion`), streaming station `drive` (range reads, chunked uploads, conflict-safe placement), and transfer state tracking (`transfers.pion`). Production wiring must supply a real `pread`/`pwrite`/`fsync` `DriveFs` adapter that passes the byte-count probes: `read <= len`, `.part` reads = 0, sync before rename.
+- `packages/station_drivers`: the 11 coding-agent runtime drivers, `instructions`, `migrations`, `providers`, `accounts` with workspace profile isolation, `runner` adoption. A `served` source (Portato, `station/src/agents/model-servers.ts`) is listed with its endpoints, runtimes, share refusal and check rule. Production wiring must inject an OS CSPRNG `next_uuid` through `OpenOptions::new`.
 
 ### `packages/station_sessions_host`
 
@@ -107,55 +104,6 @@ In-process sessions host driving `reader_sessions::SessionsApp` directly inside 
 - `{"db"}` epoch-rotation cleanup; async 30 s `/mcp` `StateWriteBusy` deadline with commit-boundary idempotency.
 - Startup and `SIGUSR2` handover are pure event-loop async state machines (zero nested `pump_one`), with full pre-landing peer auth and bulk `land_sync_put_async` / `sync_put` reads.
 - Handover state lives in `<data>/run/handover.json`; the legacy `whole-handover.json` / `adopted-runners.db` are migrated safely. Which snapshot a starting station claims (`handover.json` or a dead process's claim, the newest) is `handover_discovery.pion`, shared with station-host.
-
-### `packages/station_whole`
-
-Production OS adapter layer and transport-independent full-station business core.
-
-- `packages/station_whole/src/drive_fs_os.pion`: real `pread`/`pwrite`/`fsync` `DriveFs` over `station_sys`.
-- `packages/station_whole/src/drivers_os.pion`: OS CSPRNG UUID v4, real `getuid`/`geteuid`/`STILLFAIL_NODE`, 10 CLI runtimes via `OpenOptions`, ACP framing and MCP declarations.
-- `packages/station_whole/src/thumb_os.pion`: non-blocking `ShellMux` async and sync adapters for `client/shell` `image.thumb`.
-- `packages/station_whole/src/connects_os.pion`:
-  - single-owner `MuxTransport`-driven `EdgeMuxHub`: disjoint `1<<44` call-ID space, `as_mux_transport()` bidirectional zero-loss `ShellMux` bridge, zero-drop `ShellDone`/`Sys`/`Stdin` routing, bounded deferred queues that report overflow;
-  - streaming `stream.open`/`stream.read` body caps, `ws_next_inflight` deduplication, Group SSE reconnect that keeps UTF-8 intact across chunks;
-  - `ConnectsOsRuntime` for Slack/Feishu/Comma/Group.
-- `packages/station_whole/src/replica_os.pion`: atomic binary I/O over `station_sys`, safe relative path validation, and `ReplicaOsRuntime` (`open` fail-closed on corrupt `kept.jsonl`, `before_store`/`take_back_soon`/`after_store` failure-locked gate).
-- `packages/station_whole/src/browser_os.pion`: strict URL parser and full IPv4/IPv6/localhost CIDR private-network policy; `BrowserOsManager` process-group lifecycle with `ProcExit` reclamation and `SIGTERM` grace.
-- `packages/station_whole/src/devices_os.pion`: immediate-stdin `LoginsOsRuntime`; event-driven `AdbOsRunner` with stdout/stderr byte caps; `DevicesOsRuntime` (`reach_device_os`, AirPlay/Android TV HTTP & control, `tick_expiry`).
-- `packages/station_whole/src/whole_helpers.pion`: internal JSON/SQL/ApiError/`NewMessage` helpers shared across `station_whole` (reusing `station_common` directly for byte/string/JSON primitives).
-- `packages/station_whole/src/managed_mcp_os.pion`: non-blocking `ManagedMcpRuntime`:
-  - stdio JSON-RPC 2.0 over `station_sys` in `[16<<32, 17<<32)` with `station_drivers::clean_env` + `agentEnv`;
-  - Streamable HTTP and legacy HTTP+SSE over `ctx.mux_role` `5300..5309`, with optional `station_ed25519` request signing (`station_cloud::signed`) or per-session `bearer` header auth, `tools/call` `params._meta` passthrough (fail-closed `home_workspace` check), and strict per-session server/tool isolation (`sync_session_servers`, `*_for_session`, never merged into global `live_config`);
-  - serialized `notifications/initialized` -> `tools/list`; `ConfigFile::listen` live sync; `ManagedMcpAsks` approval cards;
-  - deferred `/mcp` `tools/call` with `typed_args` and cancellation on disconnect; process-group teardown.
-- `packages/station_whole/src/managed_profiles.pion`: control-plane-managed native `Profile` (`managed: true`) sync (`managed-profiles.json`, 0600 credential materialization + SHA-256 rotation detection, native `parse_profiles_from_config` merge, `managed_profiles_status` WS reporting, 403 `managed_by_platform` write guard).
-- `packages/station_whole/src/whole_store.pion`:
-  - SQLite guard between pre-handover and primary writes: `open_primary_after_predecessor_gone`, a one-shot `before_store` hook, and `station_sys::register_sqlite_js_lower` before open;
-  - strict integer-version, strictly array-validated `WholeHandoverSnapshot`;
-  - exact SQL `instr(js_lower(...), ?k) > 0` search pushdown helpers;
-  - SQLite job persistence/adoption, workspace visibility helpers, vault grants, unbounded `AdminApi::kept_sends_identity` restore.
-- `packages/station_whole/src/whole_agents.pion`: `SessionHub` + `DriversRuntime` + `JobManager` (`station_jobs::sys_fs`) + `McpServer`.
-  - Bearer tokens: 32-byte CSPRNG, transactional creation/rotation, single-transaction revocation on archive, idempotent paginated `rowid` crash-recovery adoption with lazy actors, constant-time lookup, local-origin guard, strict `caller_ws` isolation.
-  - MCP tools: `chat_*` (idempotent `chat_create(key, text)`; `chat_configure(runtime/model/effort/speed/project/tags)`; session-key `chat_read`), `session_*`, bounded SQL `search`, `job_*` (rolls back on persist failure), `project_manage` (nested `args`, `set_info`, explicit unsupported error for `propose`), `mcp_servers`.
-  - `DomainHandlers.remote`: `station_list`, `station_task`, `station_file`, `station_use`, `peer_forward`, `workspace_limit`.
-  - `DomainHandlers.system`: `station_version`, `login`, `relays`, `archive_policy`, `station_move`, `station_retire`, `feedback_send`, `feedback_reply`.
-  - `DomainHandlers.vault`: the 8 `secret_*` tools.
-  - Domain handlers route through `McpServer::handle_or_defer` with non-blocking `DeferredMcpCapture`/`McpPendingTable` + `HandlerAction::Defer`. Sub-actions not yet ported return an error, never a fake success.
-- `packages/station_whole/src/whole_api.pion`: peer-authenticated `AdminApi` gateway.
-  - Rejects `Unknown` and unauthorized peers; computes `viewer.home` on the server; applies the `OLDEST_CORE` floor on every route.
-  - Workspace-scoped SQLite `status`/`chats`/`projects`/SQL-bounded `search`/`jobs`/`overview` (workspace-scoped Drive roots); `"thread"` SSE events on `POST /threads/:id/messages`.
-  - Raw-binary 1:1 Drive `PUT /drive/upload` (required `total`; overwrite only with an explicit `replace=1`) and `GET /drive/read` (`stillfail-total` + `stillfail-mtime`).
-  - `station_rules_bridge` crypto verification, `ThumbPort`, `ScreenHub`.
-- `packages/station_whole/src/whole_core.pion`: unified `WholeCore` facade.
-  - Live clock (`host_shim::wall_ms`); atomic `open_after_predecessor_gone` plus a single `ready` gate (`/mcp` answers `503` before ready).
-  - `RemoteManager`-backed `MixedRig` isolation with top-level rig payload passthrough and wire-aligned `task.*`/`session.size`.
-  - `shutdown()` drains `active_object_count()` to `0`.
-- `packages/station_whole/src/whole_accounts_live.pion`:
-  - Accounts quota/reset/pace: `profile_quota_hours` + indexed `usage_15m × usage_scope_totals` with real `readops_local::price`, `speedHours`/`speedQuarters`, incremental cache, CSPRNG boot epoch, 16-scope LRU, `station_drivers::allowed_in`.
-  - Non-blocking `AccountsLoginManager` (`event_id` interval `[14<<32, 15<<32)`): `station_sys::proc_spawn` keeps proxy/CA env and a `no-browser` stand-in, assembles output as UTF-8 byte buffers, verifies credentials after login, and keeps views role-safe with redacted errors.
-  - Kiro's sign-in runs in a `station_sys` PTY (only there does `kiro-cli login` ask how to sign in): the manager answers its menu with the way noted in `<home>/kiro/account.json`, fails a sign-in that takes another way, sets `kiro/data/kiro-cli/data.sqlite3*` aside while it runs, puts it back unless the sign-in is done, and puts any left set aside by an ended station back on startup (`on_predecessor_gone`) and session open when no sign-in is under way. On macOS (where `kiro-cli` ignores `XDG_DATA_HOME`/`KIRO_DATA_DIR`), sign-in and probes isolate `HOME` to `<home>/kiro/mac-home` (relative symlink `Library/Application Support/kiro-cli -> ../../../data/kiro-cli`), and live ACP sessions use an ephemeral `<data>/run/kiro-home/<hash>` `HOME` shim that links only `Library/Application Support/kiro-cli` to the profile's data dir while mirroring the user's real `$HOME` entries; pre-isolation macOS profiles whose login still lives in the shared `$HOME` keep using it until re-signed in.
-  - `agy`/`devin`/device-flow logins and the Codex app-server reset answer `501`.
-- `packages/station_whole/src/whole_claude_probe.pion`: tells a `claude setup-token` login's allowance with a one-turn `claude -p` probe (`ClaudeTokenQuotas` gate and outcome; non-blocking `ClaudeProbeRunner` in `[23<<32, 24<<32)`).
 
 ## Scripts
 
