@@ -578,14 +578,19 @@ test "adding relays twice while opening preserves the newest fence identity at d
   ask([r3, r4])
   net.rt.advance(3000)
   lfx_must(got.length() == 3, "all three callers completed")
-  let want = fenced_of([sim_r2, r3, r4])
   for ex in got {
     match ex {
-      effect::Exit::Succeeded(l) => if is_fenced(l.pin.unwrap_or("")) {
-        lfx_must(l.pin == Some(want), "delivered " + l.pin.unwrap_or("") + "; current " + want)
-      }
-      _ => ()
+      effect::Exit::Failed(e) => lfx_must(text_of(e) == text_of(failed("unreached")), "unexpected error " + said(e))
+      _ => panic("all three waiters should receive the retry error")
     }
+  }
+  lfx_must(client.current(peer).is_none(), "no stale current link")
+  ask([r3,r4])
+  net.rt.advance(900)
+  lfx_must(got.length() == 4, "next request answered")
+  match got[3] {
+    effect::Exit::Succeeded(l) => lfx_must(l.pin == Some(fenced_of([sim_r2, r3, r4])), "next request used the current fence")
+    _ => panic("fresh request should succeed")
   }
   lfx_close(net, client, server)
 }
@@ -596,4 +601,34 @@ test "equivalent relay spellings have the same fence key and IPv6 host identity"
   let h1 = url_hostname("https://[2001:DB8::1]:8443/")
   let h2 = url_hostname("https://[2001:db8::1]/")
   lfx_must(a == b && h1 == h2, a + " vs " + b + "; " + h1 + " vs " + h2)
+}
+
+test "a workspace adding a relay during a wake race keeps its usable current connection" {
+  let net = SimNet::new()
+  let seen : Array[(Int, String)] = []
+  let prepared : Array[String] = []
+  let (client, server) = lfx_pair(net, seen, prepared, prefer_fence=true)
+  let peer = server.device_id()
+  let _ = net.rt.fork_quiet(fn(k : (effect::Exit[Unit]) -> Unit) -> Unit {
+    client.link_k(peer, sim_creds("first"), fn(_ : effect::Exit[Link]) -> Unit { k(effect::Exit::Succeeded(())) },
+      off=Some([direct_name, sim_r1]))
+  })
+  net.rt.advance(2400)
+  let old = match client.current(peer) { Some(l) => l; None => panic("the initial link did not open") }
+  lfx_must(old.pin == Some(sim_r2) && old.usable(), "r2 is the live current connection")
+  match net.handles[0].get(sim_handle_id(base_codec::json_obj([("id", old.conn)]))) {
+    Some(SimHandle::Conn(c, side)) => c.busy[side] = net.rt.now() + 800L
+    _ => panic("missing simulation connection")
+  }
+  client.set_ways(peer, off=Some([sim_r1]))
+  client.wake(network=true)
+  net.rt.advance(5)
+  lfx_must(client.racing.length() == 1, "wake race running")
+  let r3 = "https://r3.sim/"
+  // Expand the policy while keeping the current r2 route usable.
+  client.set_ways(peer, theirs=Some([r3]))
+  net.rt.advance(180)
+  let cur = match client.current(peer) { Some(l) => l; None => panic("no current connection") }
+  lfx_must(cur.usable(), "current uid=" + cur.uid.to_string() + " usable=false, previous uid=" + old.uid.to_string() + " usable=" + old.usable().to_string())
+  lfx_close(net, client, server)
 }
