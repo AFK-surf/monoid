@@ -741,6 +741,7 @@ fn ClientCore::call_station_preview(self : ClientCore, id : Int64, params : base
           effect::Exit::Interrupted => ()
         }
       },
+      bounded=!stream,
     )
   })
   fibers.push(fiber)

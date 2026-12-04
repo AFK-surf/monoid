@@ -121,7 +121,8 @@ fn idle_watch_k(last : Array[Int64], headed : Array[Bool], head_ms : Int, body_m
 }
 
 /// `streams.read_k`, failed `IDLE_TIMEOUT` once silent past `read_idle_bounds` (the request let go of then, as its
-/// task is interrupted): a half-open connection never holds it for good. Run it in the task that reads it.
+/// task is interrupted): a half-open connection never holds it for good; not `bounded`, as it is. Run it in the task
+/// that reads it.
 pub fn read_within_k(
   streams : StationStreams,
   method_name : String,
@@ -132,7 +133,13 @@ pub fn read_within_k(
   on_piece : (Bytes) -> Unit,
   k : (effect::Exit[Unit]) -> Unit,
   json : Bool = false,
+  bounded : Bool = true,
 ) -> Unit {
+  // (one handed on as it comes, a preview's stream, waits as long as it is open: `requests.ts` `previewStream`)
+  if !bounded {
+    (streams.read_k)(method_name, path, headers, body, on_head, on_piece, k)
+    return
+  }
   let (head_ms, body_ms) = read_idle_bounds(method_name, path, json)
   // (its pieces may be handed on outside any task, as a host's callback: the clock read of the runtime itself)
   let rt = effect::runtime()

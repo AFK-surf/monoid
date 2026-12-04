@@ -284,21 +284,98 @@ test "4H-24 builds: every request says this core's build, a station too old is r
   rq_must(got[2].status == 200 && bytes_to_str(got[2].body) == "{}", "new enough: as it said")
   (tr.stream_k)("/events", [("accept", "text/event-stream")], fn(_c : Bytes) -> Unit { () }, fn(_ex : effect::Exit[Unit]) -> Unit { () })
   rq_must(heads[3] == [("accept", "text/event-stream"), ("stillfail-build", "0.1.9100")], "a stream says it too")
-  let _ = rt
-  // (read as it comes: its head and body the refusal's, nothing of the station's own body)
+  // (read as it comes: its head and body the refusal's, nothing of the station's own body, the read let go of at
+  // once though its body would go on for good)
+  let cut = [0]
   let plain = StationStreams::{
     read_k: fn(_m : String, _p : String, _h : Array[(String, String)], _b : Bytes, on_head : (Int, Array[(String, String)]) -> Unit, on_piece : (Bytes) -> Unit, k : (effect::Exit[Unit]) -> Unit) -> Unit {
       on_head(200, [("stillfail-build", "0.1.7100")])
       on_piece("secret".to_bytes())
-      k(effect::Exit::Succeeded(()))
+      effect::never_k(fn(ex : effect::Exit[Unit]) -> Unit {
+        match ex {
+          effect::Exit::Interrupted => {
+            cut[0] = cut[0] + 1
+            k(effect::Exit::Interrupted)
+          }
+          _ => ()
+        }
+      })
     },
     duplex_k: None,
   }
   let streams = plain.with_build(own)
   let status = [0]
   let body : Array[Bytes] = []
-  (streams.read_k)("GET", "/files/x", [], Bytes::new(0), fn(s : Int, _h : Array[(String, String)]) -> Unit { status[0] = s }, fn(p : Bytes) -> Unit { body.push(p) }, fn(_ex : effect::Exit[Unit]) -> Unit { () })
+  let ended : Array[String] = []
+  let _ = rt.fork_quiet(fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
+    read_within_k(streams, "GET", "/files/x", [], Bytes::new(0), fn(s : Int, _h : Array[(String, String)]) -> Unit { status[0] = s }, fn(p : Bytes) -> Unit { body.push(p) }, fn(ex : effect::Exit[Unit]) -> Unit {
+      ended.push(match ex {
+        effect::Exit::Succeeded(_) => "done"
+        effect::Exit::Failed(effect::EffectError::Custom(m)) => m
+        _ => "other"
+      })
+      fk(effect::Exit::Succeeded(()))
+    })
+  })
+  let _ = rt.run_ready()
   rq_must(status[0] == 426 && body.length() == 1 && station_http_error("en", 426, body[0]).code == "station_too_old", "a read as it comes refused the same")
+  rq_must(ended == ["done"] && cut[0] == 1, "ended at its head, the station's read let go of, never an idle_timeout: " + ended.join(","))
+  rt.advance(BODY_IDLE_MS * 3)
+  let _ = rt.run_ready()
+  rq_must(ended.length() == 1 && body.length() == 1, "nothing after")
+}
+
+test "4H-24 R1 read within: a preview handed on as it comes (stream: true) waits as long as it is open" {
+  let rt = effect::Runtime::new()
+  let cut = [0]
+  let pieces = [0]
+  let out : Array[String] = []
+  let s = rq_streams(10, [10, 90000, 200000], cut)
+  let _ = rt.fork_quiet(fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
+    read_within_k(s, "GET", "/preview/3000/events", [], Bytes::new(0), fn(_s : Int, _h : Array[(String, String)]) -> Unit { () }, fn(_p : Bytes) -> Unit {
+      pieces[0] = pieces[0] + 1
+    }, fn(ex : effect::Exit[Unit]) -> Unit {
+      out.push(match ex {
+        effect::Exit::Succeeded(_) => "done"
+        effect::Exit::Failed(effect::EffectError::Custom(m)) => m
+        _ => "other"
+      })
+      fk(effect::Exit::Succeeded(()))
+    }, bounded=false)
+  })
+  let _ = rt.run_ready()
+  rq_step(rt, 100)
+  rq_step(rt, 90000)
+  rq_must(out.length() == 0 && pieces[0] == 2 && cut[0] == 0, "silent 90 s: still open")
+  rq_step(rt, 120000)
+  rq_must(out == ["done"] && pieces[0] == 3 && cut[0] == 0, "ended as it ended: " + out.join(","))
+}
+
+/// A station.preview call of `preview_core` answered by its station's streams `s`.
+fn rq_preview_core(rt : effect::Runtime, s : StationStreams) -> ClientCore {
+  let st = LwStation::new(rt)
+  let (core, _, _) = rg_core(rt, "rq-preview", lw_seed(243), st)
+  core.attach_station_transport(LW_WS + "/" + LW_ST, st.transport(), workspace=LW_WS, streams=Some(s))
+  core
+}
+
+test "4H-24 R1 station.preview: stream: true is never cut for its silence, a whole one is after BODY_IDLE_MS" {
+  let rt = effect::Runtime::new()
+  let cut = [0]
+  let core = rq_preview_core(rt, rq_streams(10, [10, 60000], cut))
+  let _ = lw_call(core, 1, "station.preview", "{\"station\":\"" + LW_WS + "/" + LW_ST + "\",\"port\":3000,\"method\":\"GET\",\"path\":\"/events\",\"stream\":true}")
+  let _ = rt.run_ready()
+  rq_step(rt, 100)
+  rq_step(rt, 59000)
+  rq_must(cut[0] == 0, "stream: still open past BODY_IDLE_MS")
+  rq_step(rt, 2000)
+  rq_must(cut[0] == 0, "stream: ended as it ended")
+  let core2 = rq_preview_core(rt, rq_streams(10, [10, 60000], cut))
+  let _ = lw_call(core2, 2, "station.preview", "{\"station\":\"" + LW_WS + "/" + LW_ST + "\",\"port\":3000,\"method\":\"GET\",\"path\":\"/page\"}")
+  let _ = rt.run_ready()
+  rq_step(rt, 100)
+  rq_step(rt, BODY_IDLE_MS + 1000)
+  rq_must(cut[0] == 1, "whole: let go of after BODY_IDLE_MS of silence")
 }
 
 /// LwStation's transport, each request also waiting until interrupted (counted in `cut`).
@@ -367,4 +444,29 @@ test "4H-24 station.join: answered only once the workspaces it changed were read
   dones[1]()
   let _ = rt.run_ready()
   rq_must(pr_s(present::cj_at(sp_of(sp_answers(core), 1), "ok")) == "{\"joined\":{\"workspace\":\"" + PR_WS2 + "\"}}", "answered once both ended")
+}
+
+test "4H-24 R1 station.join: an account let go of while its workspaces are read again is answered signed out, nothing said under the next" {
+  let rt = effect::Runtime::new()
+  let st1 = ChStation::new()
+  let core = pr_core(rt, st1)
+  core.set_cloud_op_executor(fn(_sub : String, _m : String, _path : String, _body : Option[base_codec::Json], _may : () -> Bool, k : (Result[base_codec::Json, protocol::CoreError]) -> Unit) -> Unit {
+    k(Ok(base_codec::json_obj([("token", base_codec::json_str("t-1"))])))
+  })
+  let dones : Array[() -> Unit] = []
+  core.set_on_workspace_refresh_k(fn(_ws : String, done : () -> Unit) -> Unit { dones.push(done) })
+  let st = ch_st("st1")
+  let _ = ch_call(core, 1, "station.join", "{\"workspace\":\"" + PR_WS2 + "\",\"station\":\"" + st + "\"}")
+  let _ = rt.run_ready()
+  st1.answer("POST", "/workspaces/join", 200, "{\"workspaces\":[],\"canJoin\":true,\"joined\":{\"workspace\":\"" + PR_WS2 + "\"}}")
+  let _ = rt.run_ready()
+  rq_must(dones.length() == 2, "both read again")
+  core.account_epoch = core.account_epoch + 1L
+  dones[0]()
+  dones[1]()
+  let _ = rt.run_ready()
+  let a = sp_answers(core)
+  let e = present::cj_at(sp_of(a, 1), "error")
+  rq_must(present::cj_text(e, "code") == Some(signed_out_error("zh").code), "signed out: " + pr_s(sp_of(a, 1)))
+  rq_must(present::cj_get(sp_of(a, 1), "ok").is_none(), "no joined said")
 }

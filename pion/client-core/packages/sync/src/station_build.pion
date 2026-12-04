@@ -165,7 +165,7 @@ pub fn StationTransport::with_build(self : StationTransport, own : BuildSaid) ->
 }
 
 /// Streams whose requests say this core's build, a station too old answering as `station_too_old_reply` says (its
-/// head said so, no piece of its body handed on).
+/// head said so, no piece of its body handed on, the read let go of at once).
 pub fn StationStreams::with_build(self : StationStreams, own : BuildSaid) -> StationStreams {
   StationStreams::{
     read_k: fn(
@@ -177,21 +177,32 @@ pub fn StationStreams::with_build(self : StationStreams, own : BuildSaid) -> Sta
       on_piece : (Bytes) -> Unit,
       k : (effect::Exit[Unit]) -> Unit,
     ) -> Unit {
-      let old : Array[Bool] = [false]
-      (self.read_k)(method_name, path, with_build_header(headers, own.build), body, fn(s : Int, h : Array[(String, String)]) -> Unit {
-        if station_too_old(h, path) {
-          old[0] = true
-          let r = station_too_old_reply()
-          on_head(r.status, r.headers)
-          on_piece(r.body)
-          return
-        }
-        on_head(s, h)
-      }, fn(piece : Bytes) -> Unit {
-        if !old[0] {
-          on_piece(piece)
-        }
-      }, k)
+      // (a station too old: its refusal said at once and the read let go of then, as its task is interrupted, never
+      // read on to its end; run in the task that reads it)
+      let stop : effect::Deferred[Unit] = effect::Deferred::new()
+      effect::race_first_k(
+        fn(done : (effect::Exit[Unit]) -> Unit) -> Unit {
+          (self.read_k)(method_name, path, with_build_header(headers, own.build), body, fn(s : Int, h : Array[(String, String)]) -> Unit {
+            if stop.is_done() {
+              return
+            }
+            if station_too_old(h, path) {
+              let r = station_too_old_reply()
+              on_head(r.status, r.headers)
+              on_piece(r.body)
+              let _ = stop.succeed(())
+              return
+            }
+            on_head(s, h)
+          }, fn(piece : Bytes) -> Unit {
+            if !stop.is_done() {
+              on_piece(piece)
+            }
+          }, done)
+        },
+        fn(done : (effect::Exit[Unit]) -> Unit) -> Unit { stop.wait_k(done) },
+        k,
+      )
     },
     duplex_k: match self.duplex_k {
       None => None
