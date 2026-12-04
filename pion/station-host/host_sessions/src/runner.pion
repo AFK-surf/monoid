@@ -18,6 +18,8 @@ struct RunnerInput {
   model : String
   // The chat's thinking level, "" for the runtime's own.
   effort : String
+  // The station's instructions, for a runtime given them with each prompt (Hermes Agent: acp_runtimes.pion).
+  instructions : String
   data : String
   key : String
   turn : String
@@ -75,7 +77,7 @@ fn run_child(w : World, spec : station_drivers::DriverLaunchSpec, prompt : Strin
           }
         }
       })
-      let result = if ready.recv() == Some(true) { match spec.runtime { Agy => acp_turn(w,child,spec,prompt,input,stop); _ => direct_claude(w,child,prompt,input,env) } } else { Err("cannot watch agent cancellation") }
+      let result = if ready.recv() == Some(true) { match spec.runtime { Agy | Devin | Hermes | Kiro | Grok => acp_turn(w,child,spec,prompt,input,stop); _ => direct_claude(w,child,prompt,input,env) } } else { Err("cannot watch agent cancellation") }
       let _ = outcome.send(result)
       host_runtime::cancel(finished)
     })

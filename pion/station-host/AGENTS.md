@@ -162,11 +162,18 @@ connects again as config.json says (one gone let go from the registry too). It t
 a hand-over carries every transcript of a chat whichever home wrote it; a file there of its own bytes is kept aside,
 never taken for another.
 
-An Antigravity CLI turn keeps the station's transcript of its session (`kept.pion`, acp.ts `KeptTranscript`:
-`<home>/agy/sessions/<id>.jsonl`, written where that directory links, never through a link at the file, 0600 in a 0700
-directory), its lines said by parse_acp's `Session` but the opening, the turn's usage and an end by the process going
-away; a session is loaded again only where that file and its CLI's conversation both are, and goes on in a new one when
-the load is refused. Its model catalog is checked before the session id is kept anywhere. A turn that ends without a state
+An ACP turn (Antigravity CLI, Devin, Hermes Agent, Kiro, Grok Build: `acp.pion`, each runtime's own ways in
+`acp_runtimes.pion` as acp.ts's driver hooks) keeps the station's transcript of its session, but Grok Build's, which
+keeps its own (`kept.pion`, acp.ts `KeptTranscript`: `<home>/<runtime>/sessions/<id>.jsonl`, written where that
+directory links, never through a link at the file, 0600 in a 0700 directory), its lines said by parse_acp's `Session`
+but the opening, the usage and an end by the process going away; a session is loaded again only where the station keeps
+it (and Antigravity CLI its conversation, Grok Build its directory), and goes on in a new one when the load is refused.
+Antigravity CLI's model catalog is checked before the session id is kept anywhere. Devin, Hermes Agent, Kiro and Grok
+Build are given the station's instructions (Devin's and Kiro's as rules written for the session, with the workspace's
+skills linked there unless the chat was opened in a folder of its own, Hermes Agent's with each prompt, Grok Build's as
+`_meta.rules`); the other runtimes are given them for a Comma task alone. Kiro on macOS runs in the `HOME` its launch names,
+prepared as the full Pion station prepares it (station_drivers `kiro_mac_home.pion`). Only an Antigravity CLI turn follows a
+background state directory, whatever another runtime's environment says. A turn that ends without a state
 (any runtime) is closed as completed and followed by a `nudge` turn of its own with the NUDGE words (`nudge.pion`,
 sessions_actors `maxNudges`), the session running between them; past the last its first result is forwarded.
 
