@@ -308,6 +308,48 @@ if part ts; then
   # (and the uninstaller's script: test/install-windows.test.ts holds the installer's processes to it)
   ts_cloud='^cloud/|^shared/(lock|log-keep|rules-runtime)\.ts$|^client/core-ts/src/lock-form\.ts$|^rules/js/|^bin/stillfail\.ps1$'
   ts_core='^client/core-ts/|^web/src/core/delta\.ts$'
+  # Core tests also run for Rust-only client changes. A fresh CI checkout needs both
+  # their JS dependencies and the real wasm package even when no TS file changed.
+  core_tests=0
+  if [ $full = 1 ] && touches '^(test|client|web/src/core)/|^package\.json$'; then core_tests=1; fi
+
+  # Start the longest part-ts steps first (before launching ~50 smaller steps or blocking on wasm_pkg) so `tests: cloud`
+  # and MoonBit tests do not sit ~40 s late behind CPU saturation on `range=all` check-linux runs.
+  if touches "$ts_cloud"; then
+    prep cloud deps cloud
+    prep cloud-types after_cloud_types
+    if [ $full = 1 ]; then
+      remembered "tests: cloud" "cloud client/i18n shared/lock.ts shared/log-keep.ts shared/rules-runtime.ts client/core-ts/src/lock-form.ts rules/js bin/stillfail.ps1" after cloud sh -c 'cd cloud && pnpm test'
+    fi
+  fi
+  if [ $full = 1 ] && touches '^libs/base/'; then
+    # The base in MoonBit (libs/base): every package under its src/ (each directory with a moon.pkg) type-checked for
+    # native and for js, and every package's tests run on both (wire's; the mesh's, on a shell stood in for it; on js
+    # the turning of the page's shell); for a change to it. By package, never the workspace, and writing no interface
+    # (--no-mbti): libs/client-core is a member of its workspace, and moon would write its pkg.generated.mbti files too. No Rust shell is
+    # linked here: a native test that reaches the shell's C does not link, and says so (libs/base/AGENTS.md). No test
+    # opens a link to a peer, and nothing reads what the page's shell's JavaScript does with iroh.
+    if has moon; then
+      # shellcheck disable=SC2016 # the command's own variable, expanded by its shell
+      step "the base in MoonBit: every package checked for native and js, its tests on both" sh -c 'cd libs/base && pkgs=$(find src -name moon.pkg -exec dirname {} \; | sort) && [ -n "$pkgs" ] && moon check --no-mbti --target native $pkgs && moon check --no-mbti --target js $pkgs && moon test --target native $pkgs && moon test --target js $pkgs'
+    else later "the base in MoonBit"; fi
+  fi
+  if [ $full = 1 ] && touches '^libs/client-core/|^libs/base/'; then
+    # The client core in MoonBit (libs/client-core): every package checked for native and js, its tests on both (on a
+    # database stood in, no SQLite linked), for a change to it or to the base it stands on. By package, writing no
+    # interface, as the base's.
+    if has moon; then
+      # shellcheck disable=SC2016 # the command's own variable, expanded by its shell
+      step "the client core in MoonBit: every package checked for native and js, its tests on both" sh -c 'cd libs/client-core && pkgs=$(find src -name moon.pkg -exec dirname {} \; | sort) && [ -n "$pkgs" ] && moon check --no-mbti --target native $pkgs && moon check --no-mbti --target js $pkgs && moon test --target native $pkgs && moon test --target js $pkgs'
+    else later "the client core in MoonBit"; fi
+  fi
+  if touches "$ts_root" || touches "$ts_web" || touches "$web_reads" || touches "$ts_cloud" || [ $core_tests = 1 ]; then prep root deps .; fi
+  if touches "$ts_root" || [ $core_tests = 1 ]; then prep core deps client/core-ts; fi
+  if touches "$ts_root" || touches "$ts_web" || touches "$web_reads" || [ $core_tests = 1 ]; then wasm_pkg; fi
+  if [ $full = 1 ] && [ $core_tests = 1 ]; then
+    # The tests drive the web core itself (test/core-client.test.ts): only with a real build of it.
+    if [ -f web/src/core/iroh-pkg/.stand-in ] || [ ! -f web/src/core/iroh-pkg/built.js ]; then later "tests (need the iroh wasm)"; else step "tests" after root after core pnpm test; fi
+  fi
 
   # The clients' types and the UIs' operation bindings are made from the core's (client/core-ts/src/shapes/schema.ts,
   # src/ops.ts): checked in, and never other than what those make.
@@ -804,12 +846,6 @@ if part ts; then
   if touches '^libs/base/src/wire/|^client/core-ts/src/sse\.ts$|^scripts/mb-base-sse\.ts$'; then
     step "the base in MoonBit reads an event stream as the device base does" node scripts/mb-base-sse.ts --check
   fi
-  # Core tests also run for Rust-only client changes. A fresh CI checkout needs both
-  # their JS dependencies and the real wasm package even when no TS file changed.
-  core_tests=0
-  if [ $full = 1 ] && touches '^(test|client|web/src/core)/|^package\.json$'; then core_tests=1; fi
-  if touches "$ts_root" || touches "$ts_web" || touches "$web_reads" || touches "$ts_cloud" || [ $core_tests = 1 ]; then prep root deps .; fi
-  if touches "$ts_root" || touches "$ts_web" || touches "$web_reads" || [ $core_tests = 1 ]; then wasm_pkg; fi
   # Stop unilateral drift in station/src while cutting over to pion/station-main (scripts/station-pion-sync.ts).
   if { [ "$mode" = push ] || [ "$mode" = full ]; } && touches '^station/src/|^scripts/station-pion-sync\.ts$'; then
     step "station/src synced with pion/station-main" node scripts/station-pion-sync.ts "$range"
@@ -817,8 +853,6 @@ if part ts; then
   if touches '^scripts/station-pion-sync\.ts$|^test/station-pion-sync\.test\.ts$'; then step "station pion sync guard test" node --test test/station-pion-sync.test.ts; fi
   # The stable channel's release notes (scripts/changelog.ts): each one read as CI will.
   if touches '^docs/releases/|^scripts/changelog\.ts$'; then step "release notes" sh -c 'node scripts/changelog.ts --stable > /dev/null'; fi
-  # Root tests also import the core's Markdown reader. Wait for its packages on a cold checkout, as the web does.
-  if touches "$ts_root" || [ $core_tests = 1 ]; then prep core deps client/core-ts; fi
   if touches "$ts_root"; then step "typecheck: scripts and tests" after root after core pnpm exec tsgo -p tsconfig.json; fi
   if touches "$ts_web" || touches "$web_reads"; then
     # The web reads the core's own files (its Markdown, client/core-ts/src/markdown.ts), which read the core's packages.
@@ -827,8 +861,6 @@ if part ts; then
     [ -f web/src/core/iroh-pkg/.stand-in ] && later "web against the real iroh wasm"
   fi
   if touches "$ts_cloud"; then
-    prep cloud deps cloud
-    prep cloud-types after_cloud_types
     step "typecheck: cloud" after cloud after cloud-types sh -c 'cd cloud && pnpm run check'
   fi
   # The TypeScript core: its own tsconfig.
@@ -849,33 +881,8 @@ if part ts; then
 fi
 
 if [ $full = 1 ]; then
-  # The tests drive the web core itself (test/core-client.test.ts): only with a real build of it.
-  if part ts && [ $core_tests = 1 ]; then
-    if [ -f web/src/core/iroh-pkg/.stand-in ] || [ ! -f web/src/core/iroh-pkg/built.js ]; then later "tests (need the iroh wasm)"; else step "tests" after root after core pnpm test; fi
-  fi
   # `stillfail admin` (its test is one of those, run alone where only the commands changed).
   if part ts && [ $core_tests = 0 ] && touches '^bin/(stillfail|stillfail\.ps1|admin-cli\.ts)$'; then step "stillfail admin wrapper test" node --test test/stillfail-admin-wrapper.test.ts; fi
-  # The base in MoonBit (libs/base): every package under its src/ (each directory with a moon.pkg) type-checked for
-  # native and for js, and every package's tests run on both (wire's; the mesh's, on a shell stood in for it; on js
-  # the turning of the page's shell); for a change to it. By package, never the workspace, and writing no interface
-  # (--no-mbti): libs/client-core is a member of its workspace, and moon would write its pkg.generated.mbti files too. No Rust shell is
-  # linked here: a native test that reaches the shell's C does not link, and says so (libs/base/AGENTS.md). No test
-  # opens a link to a peer, and nothing reads what the page's shell's JavaScript does with iroh.
-  if part ts && touches '^libs/base/'; then
-    if has moon; then
-      # shellcheck disable=SC2016 # the command's own variable, expanded by its shell
-      step "the base in MoonBit: every package checked for native and js, its tests on both" sh -c 'cd libs/base && pkgs=$(find src -name moon.pkg -exec dirname {} \; | sort) && [ -n "$pkgs" ] && moon check --no-mbti --target native $pkgs && moon check --no-mbti --target js $pkgs && moon test --target native $pkgs && moon test --target js $pkgs'
-    else later "the base in MoonBit"; fi
-  fi
-  # The client core in MoonBit (libs/client-core): every package checked for native and js, its tests on both (on a
-  # database stood in, no SQLite linked), for a change to it or to the base it stands on. By package, writing no
-  # interface, as the base's.
-  if part ts && touches '^libs/client-core/|^libs/base/'; then
-    if has moon; then
-      # shellcheck disable=SC2016 # the command's own variable, expanded by its shell
-      step "the client core in MoonBit: every package checked for native and js, its tests on both" sh -c 'cd libs/client-core && pkgs=$(find src -name moon.pkg -exec dirname {} \; | sort) && [ -n "$pkgs" ] && moon check --no-mbti --target native $pkgs && moon check --no-mbti --target js $pkgs && moon test --target native $pkgs && moon test --target js $pkgs'
-    else later "the client core in MoonBit"; fi
-  fi
   # The TypeScript core's own tests; its mesh tests on a simulated network, a few over the station's addon, prebuilt (its
   # package.json). Its side run's (real relays, networks made up at random) are scripts/side.sh's.
   # Run whenever one of what they read changed (the list `remembered` keys them by): a change to the words alone
@@ -894,7 +901,6 @@ if [ $full = 1 ]; then
     # shellcheck disable=SC2016 # the command's own variables, expanded by its shell
     remembered "tests: core-ts${slice:+ $slice}" "$core_test_inputs" after core after station env CORE_SLICE="$slice" sh -c 'cd client/core-ts && files=$(sh ../../scripts/core-slice.sh "${CORE_SLICE:-0/1}") && [ -n "$files" ] && node ../../scripts/native.ts run mesh pion-harness -- node ./test/run-files.mjs $files'
   fi
-  if part ts && touches "$ts_cloud"; then remembered "tests: cloud" "cloud client/i18n shared/lock.ts shared/log-keep.ts shared/rules-runtime.ts client/core-ts/src/lock-form.ts rules/js bin/stillfail.ps1" after cloud sh -c 'cd cloud && pnpm test'; fi
   # The station: it and its tests run whenever it, one of its native parts (the Pion reader's sources and the shell's
   # Cargo files among them, as plan.sh's station says them) or the words it says changed (station_paths and
   # station_paths_but: scripts/plan.sh reads them from these lines for CI's check-station).
