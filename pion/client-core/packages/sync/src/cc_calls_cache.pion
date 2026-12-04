@@ -214,6 +214,9 @@ fn ClientCore::call_push_unregister(self : ClientCore, id : Int64) -> Option[pro
 
 /// `handlers.pushUnregister` as `push.unregister` and `notify.set`'s `on: false` run it: `done` once all were asked.
 fn ClientCore::push_unregister_k(self : ClientCore, done : () -> Unit) -> Unit {
+  // (`attend.setPushing(false)`; a giving on its way writes nothing back after this)
+  self.push_pushing = false
+  self.push_gen += 1L
   let host = match self.asks.host {
     Some(h) => h
     None => {
@@ -320,9 +323,16 @@ fn ClientCore::call_push_register(self : ClientCore, id : Int64, params : base_c
   // (kept whatever the host says of it: `Effect.ignore`)
   (host.kept.set_k)(PUSH_KEY, base_codec::json_stringify(kept).to_bytes(), fn(_r : Result[Unit, String]) -> Unit {
     self.push_registered_k(fn(r : Result[Unit, protocol::CoreError]) -> Unit {
+      // (`#registered`: given, the push says a notice while no page is in view)
       match r {
-        Ok(_) => self.reply_later(protocol::CoreEvent::Ok(id, base_codec::json_null(), None))
-        Err(e) => self.reply_later(protocol::CoreEvent::Err(id, e))
+        Ok(_) => {
+          self.push_pushing = true
+          self.reply_later(protocol::CoreEvent::Ok(id, base_codec::json_null(), None))
+        }
+        Err(e) => {
+          self.push_pushing = false
+          self.reply_later(protocol::CoreEvent::Err(id, e))
+        }
       }
     })
   })
@@ -380,7 +390,12 @@ fn ClientCore::push_registered_k(self : ClientCore, k : (Result[Unit, protocol::
       return
     }
   }
+  let gen = self.push_gen
   (host.kept.get_k)(PUSH_KEY, fn(got : Result[Option[Bytes], String]) -> Unit {
+    if self.push_gen != gen {
+      k(Ok(()))
+      return
+    }
     let raw = match got {
       Ok(Some(b)) =>
       match base_codec::json_parse(bytes_to_str(b)) {
@@ -451,7 +466,7 @@ fn ClientCore::push_registered_k(self : ClientCore, k : (Result[Unit, protocol::
         left.push(s)
       }
     }
-    self.push_give_k(PushGiving::{ host, exec, reg, code, shows, with, left, at: 0, failed: None, k })
+    self.push_give_k(PushGiving::{ host, exec, reg, code, shows, with, left, at: 0, failed: None, gen, k })
   })
 }
 
@@ -466,12 +481,18 @@ struct PushGiving {
   left : Array[String]
   at : Int
   failed : Option[protocol::CoreError]
+  /// `push_gen` as it began: let go of since, nothing more given or written back.
+  gen : Int64
   k : (Result[Unit, protocol::CoreError]) -> Unit
 }
 
 /// One account given the registration, then the next; after the last what each took kept, whatever the host says of
 /// it, and the last refusal said.
 fn ClientCore::push_give_k(self : ClientCore, g : PushGiving) -> Unit {
+  if self.push_gen != g.gen {
+    (g.k)(Ok(()))
+    return
+  }
   if g.at >= g.left.length() {
     let kept = base_codec::json_obj([
       ("registration", g.reg),
@@ -495,6 +516,11 @@ fn ClientCore::push_give_k(self : ClientCore, g : PushGiving) -> Unit {
       }
     }
     false
+  }
+  // (an account signed out meanwhile is given nothing, as `push_gone_k` tells none)
+  if !still() {
+    self.push_give_k(PushGiving::{ ..g, at: g.at + 1 })
+    return
   }
   (g.exec)(sub, "POST", "/v1/push", Some(g.reg), false, still, fn(r : Result[base_codec::Json, protocol::CoreError]) -> Unit {
     match r {

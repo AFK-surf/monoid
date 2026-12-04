@@ -165,3 +165,22 @@ test "B1a drive.transfer: within a station asked of it alone; from another the o
   let f6 = base_codec::json_stringify(frame_of(ops_frames(core), 6).unwrap_or(base_codec::json_null()))
   dt_must(f6.contains("\"io\"") && st.seen.length() == 2, "no grant: " + f6)
 }
+
+test "B1a drive.transfer R2: a station not a whole address refused; one whose permissions are confirmed again refused as such, never offline" {
+  let rt = effect::Runtime::new()
+  let st = HeldStation::new()
+  let core = ops_core(rt, SimAccountDb::new(rt), st)
+  dt_put_workspace(core)
+  let ask = fn(id : Int, params : String) -> String {
+    match core.handle_wire("{\"id\":" + id.to_string() + ",\"call\":\"drive.transfer\",\"params\":" + params + "}") {
+      Some((txt, _)) => txt
+      None => ""
+    }
+  }
+  let bad = ask(1, "{\"from\":{\"station\":\"st1\",\"root\":\"/d\",\"names\":[\"a\"]},\"to\":{\"station\":\"st1\",\"root\":\"/d\"}}")
+  dt_must(bad.contains("\"error\"") && st.seen.length() == 0, "no workspace in the address: " + bad)
+  let _ = core.membership.install_pending_auth_confirm(OPS_WS, core.auth.workspace_auth_gen(OPS_WS).to_int64() + 1L, 2L)
+  let held = ask(2, "{\"from\":{\"station\":\"" + OPS_WS + "/st1\",\"root\":\"/d\",\"names\":[\"a\"]},\"to\":{\"station\":\"" + OPS_WS + "/st1\",\"root\":\"/d\"}}")
+  dt_must(held.contains("auth_confirm_pending") && !held.contains("\"offline\""), "its permissions confirmed again: " + held)
+  dt_must(st.seen.length() == 0, "nothing sent")
+}

@@ -353,6 +353,9 @@ test("3. coverage-ledger.mjs --json produces complete real denominator statistic
   for (const c of ["paste.info", "ref.at", "ref.pasted", "reader.book", "chat.tabs.clear", "commands.find", "drive.check", "lock.pair", "lock.pairCode", "pick.save"]) {
     if (ledger.replayCalls.some((r) => r.name === c)) assert.ok(real.has(c), `${c} is answered here`);
   }
+  // the app's own subscriptions were read: never a tree moved away read as an app that subscribes to nothing
+  assert.ok(Array.isArray(ledger.uiSubscribedTopics) && ledger.uiSubscribedTopics.length > 50, `the app's subscriptions read: ${ledger.uiSubscribedTopics?.length}`);
+  for (const t of ["chats", "chat", "stationMove", "chatPeek"]) assert.ok(ledger.uiSubscribedTopics.includes(t), `${t} is subscribed to by the app`);
   assert.equal(ledger.nativeTopicsTotal, ledger.topicsTotal - ledger.topicsAdminWebOnly - ledger.topicsCoreTsInternal);
   assert.equal(ledger.nativeOpsTotal, ledger.opsTotal - ledger.opsAdminWebOnly);
   assert.ok(ledger.milestones?.targets?.p80 && ledger.milestones?.targets?.p95 && ledger.milestones?.targets?.p100);

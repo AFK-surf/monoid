@@ -504,16 +504,28 @@ fn ClientCore::board_put_up(self : ClientCore, ws : String, address : String) ->
         continue
       }
       self.board_going.set(f.id, true)
-      // (`composers.bytesOf`: what it was handed over as, else as kept on the device while it waits for its message)
+      // (`composers.bytesOf`: what it was handed over as, else as kept on the device while it waits for its message,
+      // put up only while the account, its workspace's authorization and the station's reading it was asked under
+      // stand)
       match self.composer_uploads.sources.get(f.id) {
         Some(src) => self.board_put_file(ws, address, d.id, f, src.bytes)
-        None =>
-        self.drive_kept.held_k(outbox_kept_id(f.id), 0L, FILE_ALL, fn(got : Option[(KeptBytes, Int64)]) -> Unit {
-          match got {
-            Some((k, _)) => self.board_put_file(ws, address, d.id, f, k.bytes)
-            None => self.board_going.remove(f.id)
-          }
-        })
+        None => {
+          let epoch = self.account_epoch
+          let gen = self.auth.workspace_auth_gen(ws)
+          self.drive_kept.held_k(outbox_kept_id(f.id), 0L, FILE_ALL, fn(got : Option[(KeptBytes, Int64)]) -> Unit {
+            if self.account_epoch != epoch {
+              return
+            }
+            if self.auth.workspace_auth_gen(ws) != gen || !self.station_read_open(address) {
+              self.board_going.remove(f.id)
+              return
+            }
+            match got {
+              Some((k, _)) => self.board_put_file(ws, address, d.id, f, k.bytes)
+              None => self.board_going.remove(f.id)
+            }
+          })
+        }
       }
     }
   }

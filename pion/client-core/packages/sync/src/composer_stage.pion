@@ -231,7 +231,7 @@ fn ClientCore::composer_stage(self : ClientCore, st : String, f : ComposerFile, 
           pieces: [],
           at: 0L,
           upload,
-          stands: fn() -> Bool { stands() && self.station_read_open(from) },
+          stands,
           failed,
         })
       }
@@ -430,7 +430,8 @@ struct RemoteRead {
   pieces : Array[Bytes]
   at : Int64
   upload : ComposerUpload
-  /// The account, its turn, the chat's station still one to write to and the file's station one to read.
+  /// The account, its turn and the chat's station still one to write to (the file's station's reading apart: one no
+  /// longer read is the file's failure, said on its card).
   stands : () -> Bool
   failed : (protocol::CoreError, Bool) -> Unit
 }
@@ -449,6 +450,10 @@ fn ClientCore::composer_remote_step(self : ClientCore, r : RemoteRead) -> Unit {
     for w in waiting {
       w(Err(e))
     }
+    return
+  }
+  if !self.station_read_open(r.from) {
+    (r.failed)(self.gate_err(), false)
     return
   }
   if r.at >= r.size {
@@ -478,7 +483,7 @@ fn ClientCore::composer_remote_step(self : ClientCore, r : RemoteRead) -> Unit {
         r.pieces.push(bytes)
         self.composer_remote_step(RemoteRead::{ ..r, at: r.at + bytes.length().to_int64() })
       }
-      Err(f) => if (r.stands)() { (r.failed)(f.error, f.status == 0 && (f.error.code == "mesh" || f.error.code == "timeout" || f.error.code == "host" || f.error.code == "offline")) } else { self.composer_remote_step(r) }
+      Err(f) => if (r.stands)() && self.station_read_open(r.from) { (r.failed)(f.error, f.status == 0 && (f.error.code == "mesh" || f.error.code == "timeout" || f.error.code == "host" || f.error.code == "offline")) } else { self.composer_remote_step(r) }
     }
   })
 }

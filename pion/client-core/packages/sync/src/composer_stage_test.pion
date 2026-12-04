@@ -7,6 +7,7 @@ import "base_codec"
 import "effect"
 import "sql"
 import "store"
+import "protocol"
 
 fn cg_must(cond : Bool, msg : String) -> Unit {
   if !cond {
@@ -345,4 +346,49 @@ fn AgStation::answer_bytes(self : AgStation, method : String, prefix : String, s
     }
   }
   panic("nothing asked as " + method + " " + prefix)
+}
+
+test "B1a R2 another station's drive file it may not read: the file's failure said on its card, nothing read or sent" {
+  let rt = effect::Runtime::new()
+  let sim_db = SimAccountDb::new(rt)
+  let st = AgStation::new()
+  let core = ag_core(rt, sim_db, st, "codex", false)
+  let station = ch_st("st1")
+  let key = station + ":c-1"
+  core.note_station_link(station, ConnectionState::Connected)
+  let from = "01ZZ5ZZKBKACTAV9WEVGEMMVRZ/st9"
+  let _ = cg_call(core, "{\"id\":1,\"call\":\"composer.add\",\"params\":{\"key\":\"" + key + "\",\"station\":\"" + station +
+    "\",\"files\":[{\"id\":\"r9\",\"name\":\"b.txt\",\"size\":5,\"ref\":{\"station\":\"" + from + "\",\"stationName\":\"Elm\",\"path\":\"/srv/b.txt\",\"mode\":\"file\"},\"drive\":{\"station\":\"" + from + "\",\"root\":\"home\",\"path\":\"b.txt\"}}]}}")
+  let _ = rt.run_ready()
+  let f = cg_file(core, key, "r9")
+  cg_must(f.error.is_some() && f.done.is_none(), "its failure on its card")
+  cg_must(st.count("POST", "/uploads") == 0 && st.count("GET", "/drive/read") == 0, "nothing read or sent")
+}
+
+test "B1a R2 remoteSource: a file's station no longer read while the chat's station still is writes the failure, reads nothing more" {
+  let rt = effect::Runtime::new()
+  let sim_db = SimAccountDb::new(rt)
+  let st = AgStation::new()
+  let core = ag_core(rt, sim_db, st, "codex", false)
+  let failed : Array[String] = []
+  // (no station read any more: signed out under it)
+  core.membership.set_unauthenticated(true)
+  let upload = ComposerUpload::{ station: ch_st("st1"), name: "b.txt", size: 5L, bytes: None, turn: 1, done: None, error: None, waiters: [] }
+  core.composer_remote_step(RemoteRead::{
+    st: ch_st("st1"),
+    from: ch_st("st2"),
+    id: "r1",
+    name: "b.txt",
+    size: 5L,
+    root: "home",
+    path: "b.txt",
+    pieces: [],
+    at: 0L,
+    upload,
+    stands: fn() -> Bool { true },
+    failed: fn(e : protocol::CoreError, _u : Bool) -> Unit { failed.push(e.code) },
+  })
+  let _ = rt.run_ready()
+  cg_must(failed.length() == 1, "its failure written once: " + failed.join(","))
+  cg_must(st.count("GET", "/drive/read") == 0, "nothing read")
 }

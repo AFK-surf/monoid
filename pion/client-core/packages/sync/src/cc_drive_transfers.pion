@@ -377,6 +377,13 @@ fn ClientCore::call_drive_transfer_start(self : ClientCore, id : Int64, params :
   if !names_ok {
     return missing("from.names")
   }
+  // (each a station's whole address, `StationAddr.parse`)
+  for st in [from_station, to_station] {
+    match station_addr_error(self.lang, st) {
+      Some(e) => return Some(protocol::CoreEvent::Err(id, e))
+      None => ()
+    }
+  }
   if ca_of_address(from_station) != ca_of_address(to_station) {
     return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "invalid_params", message: i18n::tr(self.lang, "core-logic.transfer.otherWorkspace") }))
   }
@@ -413,8 +420,12 @@ fn ClientCore::call_drive_transfer_start(self : ClientCore, id : Int64, params :
       self.drive_transfer_answered(id, to_station, got)
     }, on_drop=stale)
   }
+  // (nothing sent: refused as a write to it is now, else not reached, else not this account's to read)
   let unsent = fn(st : String) -> protocol::CoreEvent {
-    protocol::CoreEvent::Err(id, if self.station_read_open(st) { self.drive_transfer_unreached(st, "offline") } else { self.gate_err() })
+    match self.write_refused(st) {
+      Some(e) => protocol::CoreEvent::Err(id, e)
+      None => protocol::CoreEvent::Err(id, if self.station_read_open(st) { self.drive_transfer_unreached(st, "offline") } else { self.gate_err() })
+    }
   }
   if from_station == to_station {
     if !ask_to(None) {

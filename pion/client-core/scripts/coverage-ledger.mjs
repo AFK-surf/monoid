@@ -315,25 +315,29 @@ function scanPionRouting(repoRoot) {
 }
 
 /**
- * The topics the native app subscribes to somewhere in its own sources (`apps/mbui/src`, tests, fixtures, real-size and
- * replay sweeps left out): `topic("<name>"`, `(core.topic)("<name>"`, `hold(src, scope, "<name>"`, `sub…(…, "<name>"`.
- * The pure-Pion app is made of the same sources (`pion/app`'s `regen_app.sh`), so it subscribes to these alone.
+ * The topics the native app subscribes to somewhere in its own sources: the pure-Pion app (`pion/app/packages`,
+ * `.pion`) and, while it stands, the MoonBit app it is made of (`apps/mbui/src`, `.mbt`); tests, fixtures, real-size
+ * and replay sweeps and the storybook left out. A subscription reads `topic("<name>"`, `(core.topic)("<name>"`,
+ * `hold(src, scope, "<name>"` or `sub…(…, "<name>"`. Throws where neither tree holds a source, so a tree moved or
+ * deleted is never read as an app that subscribes to nothing.
  */
 function scanUiSubscribedTopics(repoRoot, names) {
-  const root = path.join(repoRoot, "apps/mbui/src");
+  const skipDir = /^(sffixture|sfrealsize|sfreplay|sfreplay_flows|sfstorybook|sfstories|sfapptest|sfapp_realsize|sfapp_pages_test|sf_smoke|sfkept|sfscreens|sffilm)$/;
   const texts = [];
-  const walk = (dir) => {
+  const walk = (dir, ext) => {
     if (!fs.existsSync(dir)) return;
     for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
       const full = path.join(dir, e.name);
       if (e.isDirectory()) {
-        if (!/^(sffixture|sfrealsize|sfreplay|sfreplay_flows|sfstorybook|sfstories)$/.test(e.name)) walk(full);
-      } else if (e.name.endsWith(".mbt") && !/(_test|_wbtest|fixture)/.test(e.name)) {
+        if (!skipDir.test(e.name)) walk(full, ext);
+      } else if (e.name.endsWith(ext) && !/(_test|_wbtest|fixture)/.test(e.name)) {
         texts.push(fs.readFileSync(full, "utf8"));
       }
     }
   };
-  walk(root);
+  walk(path.join(repoRoot, "pion/app/packages"), ".pion");
+  walk(path.join(repoRoot, "apps/mbui/src"), ".mbt");
+  if (texts.length === 0) throw new Error("coverage-ledger: no app source found under pion/app/packages or apps/mbui/src");
   const all = texts.join("\n");
   const out = new Set();
   for (const name of names) {
@@ -810,6 +814,7 @@ export function buildCoverageLedger(repoRoot = defaultRepoRoot) {
     opsStub,
     opsMissing,
     opsRealPct: Number(((opsReal / ops.length) * 100).toFixed(2)),
+    uiSubscribedTopics: [...uiTopics].sort(),
     topicsAdminWebOnly,
     topicsCoreTsInternal,
     opsAdminWebOnly,

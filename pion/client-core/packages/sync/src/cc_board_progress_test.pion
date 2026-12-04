@@ -279,3 +279,74 @@ test "B1a board.drafts: a draft's file this device holds put up to its station o
   }
   bp_must(ups2 == 1 && !st.seen.contains("POST /uploads?name=other.png"), "once, and only of the drafts to run there: " + st.seen.join(" | "))
 }
+
+test "B1a R2 board.drafts: a draft's file read of the device for an account gone meanwhile puts nothing up; one whose authorization moved lets it go" {
+  let rt = effect::Runtime::new()
+  let st = CarryStation::new()
+  let core = bp_core(rt, st)
+  let ws = OPS_WS
+  let kept = KeptSim::new(rt)
+  core.drive_kept = kept.drive_kept(rt)
+  // a file kept whole on the device, none in memory
+  // (added while its station is down: kept whole on the device; then let go of from memory, as after a restart)
+  core.note_station_link(ws + "/st1", ConnectionState::Reconnecting(1000))
+  let line = "{\"id\":9,\"call\":\"composer.add\",\"params\":{\"key\":\"new:" + ws + ":board:d1\",\"station\":\"" + ws + "/st1\",\"files\":[{\"id\":\"f1\",\"name\":\"a.png\",\"size\":3,\"blob\":{\"hostBytes\":[0,3]}}]}}"
+  let _ = core.handle_wire(line, bytes=Some("PIC".to_bytes()))
+  let _ = rt.run_ready()
+  core.composer_uploads.sources.remove("f1")
+  core.note_station_link(ws + "/st1", ConnectionState::Connected)
+  let _ = rt.run_ready()
+  let _ = bp_call(core, 1, "board.drafts", "{\"workspace\":\"" + ws + "\",\"drafts\":[{\"id\":\"d1\",\"title\":\"x\",\"station\":\"" + ws + "/st1\",\"files\":[{\"id\":\"f1\",\"name\":\"a.png\"}]}]}")
+  let _ = rt.run_ready()
+  kept.hold_gets = true
+  st.answer("GET /board/drafts", 200, "{\"drafts\":[],\"files\":[]}")
+  let _ = rt.run_ready()
+  st.answer("PUT /board/drafts", 200, "{\"drafts\":[],\"files\":[]}")
+  let _ = rt.run_ready()
+  bp_must(kept.held_gets.length() > 0 && core.board_going.get("f1").is_some(), "its bytes being read: " + kept.held_gets.length().to_string() + " " + core.board_going.get("f1").is_some().to_string() + " " + st.seen.join(" | ") + " parts=" + kept.parts_of(outbox_kept_id("f1")).length().to_string())
+  // another account mounted meanwhile: nothing put up as it
+  core.account_epoch += 1L
+  kept.hold_gets = false
+  for g in kept.held_gets {
+    g()
+  }
+  kept.held_gets.clear()
+  let _ = rt.run_ready()
+  bp_must(!st.seen.contains("POST /uploads?name=a.png"), "nothing put up for an account gone: " + st.seen.join(" | "))
+  // the account's switch lets go of what was going
+  core.board_going.set("f9", true)
+  core.clear_account_scoped_runtime_state()
+  bp_must(core.board_going.get("f9").is_none(), "let go of with the account")
+}
+
+test "B1a R2 board.drafts: a draft's file read of the device after its workspace's authorization moved is let go of, nothing put up" {
+  let rt = effect::Runtime::new()
+  let st = CarryStation::new()
+  let core = bp_core(rt, st)
+  let ws = OPS_WS
+  let kept = KeptSim::new(rt)
+  core.drive_kept = kept.drive_kept(rt)
+  // (added while its station is down: kept whole on the device; then let go of from memory, as after a restart)
+  core.note_station_link(ws + "/st1", ConnectionState::Reconnecting(1000))
+  let line = "{\"id\":9,\"call\":\"composer.add\",\"params\":{\"key\":\"new:" + ws + ":board:d1\",\"station\":\"" + ws + "/st1\",\"files\":[{\"id\":\"f1\",\"name\":\"a.png\",\"size\":3,\"blob\":{\"hostBytes\":[0,3]}}]}}"
+  let _ = core.handle_wire(line, bytes=Some("PIC".to_bytes()))
+  let _ = rt.run_ready()
+  core.composer_uploads.sources.remove("f1")
+  core.note_station_link(ws + "/st1", ConnectionState::Connected)
+  let _ = rt.run_ready()
+  let _ = bp_call(core, 1, "board.drafts", "{\"workspace\":\"" + ws + "\",\"drafts\":[{\"id\":\"d1\",\"title\":\"x\",\"station\":\"" + ws + "/st1\",\"files\":[{\"id\":\"f1\",\"name\":\"a.png\"}]}]}")
+  let _ = rt.run_ready()
+  kept.hold_gets = true
+  st.answer("GET /board/drafts", 200, "{\"drafts\":[],\"files\":[]}")
+  let _ = rt.run_ready()
+  st.answer("PUT /board/drafts", 200, "{\"drafts\":[],\"files\":[]}")
+  let _ = rt.run_ready()
+  let _ = core.auth.bump_workspace(ws)
+  kept.hold_gets = false
+  for g in kept.held_gets {
+    g()
+  }
+  kept.held_gets.clear()
+  let _ = rt.run_ready()
+  bp_must(!st.seen.contains("POST /uploads?name=a.png") && core.board_going.get("f1").is_none(), "let go of, nothing put up: " + st.seen.join(" | "))
+}

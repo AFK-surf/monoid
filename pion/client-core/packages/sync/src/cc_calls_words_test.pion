@@ -424,3 +424,41 @@ test "4H-18 cache.clear: what the pages showing all of the chat read is let go, 
     }
   }
 }
+
+test "B1a push R2: an account signed out meanwhile is given nothing; a letting go meanwhile writes nothing back; #pushing follows" {
+  let rt = effect::Runtime::new()
+  let core = ops_core(rt, SimAccountDb::new(rt), HeldStation::new())
+  core.auth_store.register_account(views::StoredAccount::{ sub: "u-bob", email: "bo@example.com", name: "Bo", picture: "", access: "a", refresh: "r", access_expires: 0L })
+  let kept : Map[String, Bytes] = Map::new()
+  core.set_asks_host(ww_host(kept))
+  let asked : Array[String] = []
+  let held : Array[(Result[base_codec::Json, protocol::CoreError]) -> Unit] = []
+  core.set_cloud_op_executor(fn(sub : String, m : String, p : String, _b : Option[base_codec::Json], _after : Bool, _may : () -> Bool, k : (Result[base_codec::Json, protocol::CoreError]) -> Unit) -> Unit {
+    asked.push(sub + " " + m + " " + p)
+    held.push(k)
+  })
+  ww_later(core, "{\"id\":1,\"call\":\"push.register\",\"params\":{\"kind\":\"fcm\",\"token\":\"tok-1\"}}")
+  ww_must(asked == ["u-alice POST /v1/push"], "the first asked: " + asked.join(" | "))
+  // u-bob signs out while u-alice's answer is out: given nothing
+  let left : Array[views::StoredAccount] = []
+  for a in core.auth_store.accounts {
+    if a.sub != "u-bob" {
+      left.push(a)
+    }
+  }
+  core.auth_store.accounts.clear()
+  for a in left {
+    core.auth_store.accounts.push(a)
+  }
+  held[0](Ok(base_codec::json_null()))
+  ww_must(asked.length() == 1, "nothing given to one signed out: " + asked.join(" | "))
+  ww_must(core.push_pushing, "given: pushing")
+  // given again, let go of while its answer is out: nothing written back
+  core.auth_store.register_account(views::StoredAccount::{ sub: "u-bob", email: "bo@example.com", name: "Bo", picture: "", access: "a", refresh: "r", access_expires: 0L })
+  core.push_registered_k(fn(_r : Result[Unit, protocol::CoreError]) -> Unit { () })
+  ww_must(asked.length() == 2 && asked[1] == "u-bob POST /v1/push", "u-bob asked: " + asked.join(" | "))
+  ww_later(core, "{\"id\":2,\"call\":\"push.unregister\",\"params\":{}}")
+  ww_must(!core.push_pushing && kept.get(PUSH_KEY).is_none(), "let go of: " + asked.join(" | "))
+  held[1](Ok(base_codec::json_null()))
+  ww_must(kept.get(PUSH_KEY).is_none(), "the giving begun before writes nothing back")
+}

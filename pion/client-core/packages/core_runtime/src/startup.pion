@@ -671,9 +671,7 @@ fn startup_dir_sync_retry_step(
         sync::HostStorageRead::Found(j) => filter_rejected_tuples_from_doc(sess.rejected_tuples_in_memory, j)
         sync::HostStorageRead::Absent => {
           release_staged_db(sess, staged_opt)
-          sess.startup_sync_pending = false
-          sess.startup_sync_fiber = None
-          fk(effect::Exit::Succeeded(()))
+          startup_accounts_none(sess, fk)
           return
         }
         sync::HostStorageRead::ReadError(_) => {
@@ -685,9 +683,7 @@ fn startup_dir_sync_retry_step(
       let rechecked = parse_stored_accounts(rechecked_doc)
       if rechecked.length() == 0 {
         release_staged_db(sess, staged_opt)
-        sess.startup_sync_pending = false
-        sess.startup_sync_fiber = None
-        fk(effect::Exit::Succeeded(()))
+        startup_accounts_none(sess, fk)
         return
       }
       let r0 = rechecked[0]
