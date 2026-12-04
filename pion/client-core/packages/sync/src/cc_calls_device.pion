@@ -202,6 +202,7 @@ fn ClientCore::call_client_device(self : ClientCore, req : protocol::CoreRequest
   }
   self.device_app = app
   self.device_build = build
+  self.build_said.build = build
   self.device_phone = phone
   if locale.length() > 0 {
     self.device_locale = locale

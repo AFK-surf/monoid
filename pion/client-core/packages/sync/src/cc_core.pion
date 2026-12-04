@@ -147,6 +147,8 @@ pub struct ClientCore {
   mut extra_subs_provider : Option[() -> Array[protocol::Topic]]
   mut on_credential_refresh : Option[(String) -> Unit]
   mut on_workspace_refresh : Option[(String) -> Unit]
+  /// `on_workspace_refresh` whose end is told (`refresh_workspaces_k`).
+  mut on_workspace_refresh_k : Option[(String, () -> Unit) -> Unit]
   mut on_station_admission_needed : Option[(String) -> Unit]
   mut on_workspace_lock_changed : Option[(String) -> Unit]
   mut on_workspace_dropped : Option[(String, Array[String]) -> Unit]
@@ -230,6 +232,8 @@ pub struct ClientCore {
   pub mut device_app : String
   pub mut device_locale : String
   pub mut device_build : String
+  /// `device_build` as every station request says it (`station_build.pion`).
+  build_said : BuildSaid
   pub mut device_phone : Bool
   pub mut utc_offset_min : Int
   pub mut db_account_sub : Option[String]
@@ -373,6 +377,7 @@ pub fn ClientCore::new(
     extra_subs_provider: None,
     on_credential_refresh: None,
     on_workspace_refresh: None,
+    on_workspace_refresh_k: None,
     on_station_admission_needed: None,
     on_workspace_lock_changed: None,
     on_workspace_dropped: None,
@@ -431,6 +436,7 @@ pub fn ClientCore::new(
     device_app: "desktop",
     device_locale: "",
     device_build: "",
+    build_said: BuildSaid::new(),
     device_phone: false,
     utc_offset_min: 0,
     db_account_sub: None,
