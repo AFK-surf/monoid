@@ -6,25 +6,25 @@
 // source_commit: ea2f6be96149cfe5ddb109105dde9063c74d3e8e
 // api_map_sha256: 5353ca3b09bc2d76765310b5aa04e253d1d8a1c44dfc9e7dcc0cf6f2b2b5599c
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
-// abi-sha256: 16290165742e90658c05596132392d49b9ba28586c14d41ba105cafad427c338
+// abi-sha256: 428b5c9519c7f635278231d888bf80672e6f3b3a1e950adac072063e5b70aeac
 
 ///|
 test "a PDF's page is asked for as wide as drawn fitted; zoomed, its longer side, no more than pdf_page_px_most" {
   // (fitted, as wide as drawn; zoomed, on its longer side: a page of A4 366 wide is 473.6 tall)
-  { let __mbt_aa_1520 = pdf_page_px(366.0, 473.6, 3.0, false); let __mbt_aa_1521 = 1098; if !(__mbt_aa_1520 == __mbt_aa_1521) { panic("assert_eq failed at viewer_pdf_zoom_wbtest.mbt:4") } }
-  { let __mbt_aa_1522 = pdf_page_px(366.0 * 2.0, 473.6 * 2.0, 3.0, true); let __mbt_aa_1523 = 2842; if !(__mbt_aa_1522 == __mbt_aa_1523) { panic("assert_eq failed at viewer_pdf_zoom_wbtest.mbt:5") } }
-  { let __mbt_aa_1524 = pdf_page_px(244.0, 976.0, 3.0, true); let __mbt_aa_1525 = 2928; if !(__mbt_aa_1524 == __mbt_aa_1525) { panic("assert_eq failed at viewer_pdf_zoom_wbtest.mbt:6") } }
-  { let __mbt_aa_1526 = pdf_page_px(944.0 * 5.0, 1221.6 * 5.0, 2.0, true); let __mbt_aa_1527 = pdf_page_px_most; if !(__mbt_aa_1526 == __mbt_aa_1527) { panic("assert_eq failed at viewer_pdf_zoom_wbtest.mbt:7") } }
+  { let __mbt_aa_1538 = pdf_page_px(366.0, 473.6, 3.0, false); let __mbt_aa_1539 = 1098; if !(__mbt_aa_1538 == __mbt_aa_1539) { panic("assert_eq failed at viewer_pdf_zoom_wbtest.mbt:4") } }
+  { let __mbt_aa_1540 = pdf_page_px(366.0 * 2.0, 473.6 * 2.0, 3.0, true); let __mbt_aa_1541 = 2842; if !(__mbt_aa_1540 == __mbt_aa_1541) { panic("assert_eq failed at viewer_pdf_zoom_wbtest.mbt:5") } }
+  { let __mbt_aa_1542 = pdf_page_px(244.0, 976.0, 3.0, true); let __mbt_aa_1543 = 2928; if !(__mbt_aa_1542 == __mbt_aa_1543) { panic("assert_eq failed at viewer_pdf_zoom_wbtest.mbt:6") } }
+  { let __mbt_aa_1544 = pdf_page_px(944.0 * 5.0, 1221.6 * 5.0, 2.0, true); let __mbt_aa_1545 = pdf_page_px_most; if !(__mbt_aa_1544 == __mbt_aa_1545) { panic("assert_eq failed at viewer_pdf_zoom_wbtest.mbt:7") } }
 }
 
 ///|
 test "a point on a PDF's pages zoomed stays as far down its page, or its gap, or the head" {
   let tall = fn(_j : Int) { 100.0 }
   // (40 down the second block's page; from the first block, 150 down its top: 100 page, 12 gap, 38 more)
-  { let __mbt_aa_1528 = pdf_spot(0, 150.0, 3, tall, 12.0); let __mbt_aa_1529 = (1, 38.0); if !(__mbt_aa_1528 == __mbt_aa_1529) { panic("assert_eq failed at viewer_pdf_zoom_wbtest.mbt:14") } }
-  { let __mbt_aa_1530 = pdf_spot(2, -20.0, 3, tall, 12.0); let __mbt_aa_1531 = (1, 92.0); if !(__mbt_aa_1530 == __mbt_aa_1531) { panic("assert_eq failed at viewer_pdf_zoom_wbtest.mbt:15") } }
-  { let __mbt_aa_1532 = pdf_spot(0, -30.0, 3, tall, 12.0); let __mbt_aa_1533 = (0, -30.0); if !(__mbt_aa_1532 == __mbt_aa_1533) { panic("assert_eq failed at viewer_pdf_zoom_wbtest.mbt:16") } }
-  { let __mbt_aa_1534 = pdf_spot_now(38.0, 100.0, 200.0); let __mbt_aa_1535 = 76.0; if !(__mbt_aa_1534 == __mbt_aa_1535) { panic("assert_eq failed at viewer_pdf_zoom_wbtest.mbt:17") } }
-  { let __mbt_aa_1536 = pdf_spot_now(106.0, 100.0, 200.0); let __mbt_aa_1537 = 206.0; if !(__mbt_aa_1536 == __mbt_aa_1537) { panic("assert_eq failed at viewer_pdf_zoom_wbtest.mbt:18") } }
-  { let __mbt_aa_1538 = pdf_spot_now(-30.0, 100.0, 200.0); let __mbt_aa_1539 = -30.0; if !(__mbt_aa_1538 == __mbt_aa_1539) { panic("assert_eq failed at viewer_pdf_zoom_wbtest.mbt:19") } }
+  { let __mbt_aa_1546 = pdf_spot(0, 150.0, 3, tall, 12.0); let __mbt_aa_1547 = (1, 38.0); if !(__mbt_aa_1546 == __mbt_aa_1547) { panic("assert_eq failed at viewer_pdf_zoom_wbtest.mbt:14") } }
+  { let __mbt_aa_1548 = pdf_spot(2, -20.0, 3, tall, 12.0); let __mbt_aa_1549 = (1, 92.0); if !(__mbt_aa_1548 == __mbt_aa_1549) { panic("assert_eq failed at viewer_pdf_zoom_wbtest.mbt:15") } }
+  { let __mbt_aa_1550 = pdf_spot(0, -30.0, 3, tall, 12.0); let __mbt_aa_1551 = (0, -30.0); if !(__mbt_aa_1550 == __mbt_aa_1551) { panic("assert_eq failed at viewer_pdf_zoom_wbtest.mbt:16") } }
+  { let __mbt_aa_1552 = pdf_spot_now(38.0, 100.0, 200.0); let __mbt_aa_1553 = 76.0; if !(__mbt_aa_1552 == __mbt_aa_1553) { panic("assert_eq failed at viewer_pdf_zoom_wbtest.mbt:17") } }
+  { let __mbt_aa_1554 = pdf_spot_now(106.0, 100.0, 200.0); let __mbt_aa_1555 = 206.0; if !(__mbt_aa_1554 == __mbt_aa_1555) { panic("assert_eq failed at viewer_pdf_zoom_wbtest.mbt:18") } }
+  { let __mbt_aa_1556 = pdf_spot_now(-30.0, 100.0, 200.0); let __mbt_aa_1557 = -30.0; if !(__mbt_aa_1556 == __mbt_aa_1557) { panic("assert_eq failed at viewer_pdf_zoom_wbtest.mbt:19") } }
 }

@@ -6,7 +6,7 @@
 // source_commit: ea2f6be96149cfe5ddb109105dde9063c74d3e8e
 // api_map_sha256: 5353ca3b09bc2d76765310b5aa04e253d1d8a1c44dfc9e7dcc0cf6f2b2b5599c
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
-// abi-sha256: 1a18b7943b460acb63edbcd2f6e83bb3edd47d1685aeb08ecfb083d0286a679f
+// abi-sha256: 0f3d100f71e71b04a7d1a651af8b2aba1d39e9f67282079d7737016417fbda09
 
 import "mbt_compat"
 import "paint"
@@ -153,10 +153,10 @@ fn Pen::dress(self : Pen, b : view::View, style : Option[() -> ui::Style], left?
   match (style, base) {
     // (a share of what holds it as its width: said as a share, the rest of the style as it says, style_node's)
     // (a share of what holds it as its width: said as a share, the rest of the style as it says, style_node's)
-    (Some(f), Some(__mbt_sp_12262)) if (match __mbt_sp_12262.w { Some(ui::Len::Pct(_)) => true, _ => false }) => {
+    (Some(f), Some(__mbt_sp_12302)) if (match __mbt_sp_12302.w { Some(ui::Len::Pct(_)) => true, _ => false }) => {
       let rest = fn() {
         let s = f()
-        { let __mbt_su_b_12261 : ui::Style = s; ui::Style::{ base: ui::Patch::{ ..s.base, w: Option::None }, narrow: __mbt_su_b_12261.narrow, dark: __mbt_su_b_12261.dark, selected: __mbt_su_b_12261.selected, hovered: __mbt_su_b_12261.hovered, focused: __mbt_su_b_12261.focused, pressed: __mbt_su_b_12261.pressed, disabled: __mbt_su_b_12261.disabled } }
+        { let __mbt_su_b_12301 : ui::Style = s; ui::Style::{ base: ui::Patch::{ ..s.base, w: Option::None }, narrow: __mbt_su_b_12301.narrow, dark: __mbt_su_b_12301.dark, selected: __mbt_su_b_12301.selected, hovered: __mbt_su_b_12301.hovered, focused: __mbt_su_b_12301.focused, pressed: __mbt_su_b_12301.pressed, disabled: __mbt_su_b_12301.disabled } }
       }
       sf::style_node(b, rest, in_row=self.row, loc="src/sfpages/share_pen.mbt:175:7-175:47@stillfail")
       b.width_share(view::Live::By(fn() {
@@ -175,7 +175,7 @@ fn Pen::dress(self : Pen, b : view::View, style : Option[() -> ui::Style], left?
   match (style, base) {
     // (its shadow as the style says it, where it says one as it is made: one worked out of the card, another's)
     // (its shadow as the style says it, where it says one as it is made: one worked out of the card, another's)
-    (Some(f), Some(__mbt_sp_12263)) if (match __mbt_sp_12263.shadow { Some(_) => true, _ => false }) => b.shadow(.By(fn() {
+    (Some(f), Some(__mbt_sp_12303)) if (match __mbt_sp_12303.shadow { Some(_) => true, _ => false }) => b.shadow(.By(fn() {
       match f().base.shadow {
         Some(sh) => {
           let (blur, dy) = sh.blur_y()
@@ -194,7 +194,7 @@ fn Pen::dress(self : Pen, b : view::View, style : Option[() -> ui::Style], left?
   match (style, base) {
     // (how opaque the style says it is, where it says so as it is made)
     // (how opaque the style says it is, where it says so as it is made)
-    (Some(f), Some(__mbt_sp_12264)) if (match __mbt_sp_12264.opacity { Some(_) => true, _ => false }) => b.alpha(.By(fn() {
+    (Some(f), Some(__mbt_sp_12304)) if (match __mbt_sp_12304.opacity { Some(_) => true, _ => false }) => b.alpha(.By(fn() {
       match f().base.opacity {
         Some(o) => o.value()
         Option::None => 1.0

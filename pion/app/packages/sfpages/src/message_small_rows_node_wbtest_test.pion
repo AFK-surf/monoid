@@ -6,7 +6,7 @@
 // source_commit: ea2f6be96149cfe5ddb109105dde9063c74d3e8e
 // api_map_sha256: 5353ca3b09bc2d76765310b5aa04e253d1d8a1c44dfc9e7dcc0cf6f2b2b5599c
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
-// abi-sha256: 1a18b7943b460acb63edbcd2f6e83bb3edd47d1685aeb08ecfb083d0286a679f
+// abi-sha256: 0f3d100f71e71b04a7d1a651af8b2aba1d39e9f67282079d7737016417fbda09
 
 import "mbt_compat"
 import "motion"
@@ -65,29 +65,29 @@ test "the small rows as nodes: the line over what is new between its rules, a pa
     t.run_for(ui::move_most_ms)
     let (x, y, ww, h) = mbt_compat::opt_unwrap(t.rect_of(sf::t("web-main.chat.unreadLine")))
     let rules = mbt_compat::arr_filter(t.drawn_rects(), fn(r) { r.3 <= 1.0 && r.2 > 0.0 })
-    { let __mbt_aa_6054 = rules.length(); let __mbt_aa_6055 = 2; let __mbt_aa_6056 : String = at; if !(__mbt_aa_6054 == __mbt_aa_6055) { panic("assert_eq failed at message_small_rows_node_wbtest.mbt:58" + ": " + __mbt_aa_6056) } }
-    { let __mbt_aa_6057 = rules[0].0 + rules[0].2 <= x && rules[1].0 >= x + ww; let __mbt_aa_6058 : String = at; if !(__mbt_aa_6057) { panic("assertion failed at message_small_rows_node_wbtest.mbt:59: " + __mbt_aa_6058) } }
-    { let __mbt_aa_6059 = (rules[0].1 - (y + h / 2.0)).abs() <= 1.0; let __mbt_aa_6060 : String = at; if !(__mbt_aa_6059) { panic("assertion failed at message_small_rows_node_wbtest.mbt:60: " + __mbt_aa_6060) } }
-    { let __mbt_aa_6061 = (x + ww / 2.0 - w / 2.0).abs() <= 1.0; let __mbt_aa_6062 : String = at; if !(__mbt_aa_6061) { panic("assertion failed at message_small_rows_node_wbtest.mbt:61: " + __mbt_aa_6062) } }
-    { let __mbt_aa_6063 = t.audit(); let __mbt_aa_6064 : String = at; if !(__mbt_aa_6063 == []) { panic("assert_eq failed at message_small_rows_node_wbtest.mbt:62" + ": " + __mbt_aa_6064) } }
+    { let __mbt_aa_6094 = rules.length(); let __mbt_aa_6095 = 2; let __mbt_aa_6096 : String = at; if !(__mbt_aa_6094 == __mbt_aa_6095) { panic("assert_eq failed at message_small_rows_node_wbtest.mbt:58" + ": " + __mbt_aa_6096) } }
+    { let __mbt_aa_6097 = rules[0].0 + rules[0].2 <= x && rules[1].0 >= x + ww; let __mbt_aa_6098 : String = at; if !(__mbt_aa_6097) { panic("assertion failed at message_small_rows_node_wbtest.mbt:59: " + __mbt_aa_6098) } }
+    { let __mbt_aa_6099 = (rules[0].1 - (y + h / 2.0)).abs() <= 1.0; let __mbt_aa_6100 : String = at; if !(__mbt_aa_6099) { panic("assertion failed at message_small_rows_node_wbtest.mbt:60: " + __mbt_aa_6100) } }
+    { let __mbt_aa_6101 = (x + ww / 2.0 - w / 2.0).abs() <= 1.0; let __mbt_aa_6102 : String = at; if !(__mbt_aa_6101) { panic("assertion failed at message_small_rows_node_wbtest.mbt:61: " + __mbt_aa_6102) } }
+    { let __mbt_aa_6103 = t.audit(); let __mbt_aa_6104 : String = at; if !(__mbt_aa_6103 == []) { panic("assert_eq failed at message_small_rows_node_wbtest.mbt:62" + ": " + __mbt_aa_6104) } }
     for older in [true, false] {
       let t = small_rows_new(w, fn(v, _) { pages_coming_node(v, fn() { older }) |> ignore })
       t.run_for(ui::move_most_ms)
       let (lo, hi) = small_rows_lines_across(t)
-      { let __mbt_aa_6065 = lo < hi && ((lo + hi) / 2.0 - w / 2.0).abs() <= 1.0; let __mbt_aa_6066 : String = "\{at}, older \{older}"; if !(__mbt_aa_6065) { panic("assertion failed at message_small_rows_node_wbtest.mbt:67: " + __mbt_aa_6066) } }
-      { let __mbt_aa_6067 = t.audit(); let __mbt_aa_6068 : String = at; if !(__mbt_aa_6067 == []) { panic("assert_eq failed at message_small_rows_node_wbtest.mbt:68" + ": " + __mbt_aa_6068) } }
+      { let __mbt_aa_6105 = lo < hi && ((lo + hi) / 2.0 - w / 2.0).abs() <= 1.0; let __mbt_aa_6106 : String = "\{at}, older \{older}"; if !(__mbt_aa_6105) { panic("assertion failed at message_small_rows_node_wbtest.mbt:67: " + __mbt_aa_6106) } }
+      { let __mbt_aa_6107 = t.audit(); let __mbt_aa_6108 : String = at; if !(__mbt_aa_6107 == []) { panic("assert_eq failed at message_small_rows_node_wbtest.mbt:68" + ": " + __mbt_aa_6108) } }
     }
     let why = "网络断开了，稍后会再试一次，这一句话写得长一些好让它在窄的时候换行，再长一些，再长一些，再长一些"
     let t = small_rows_new(w, fn(v, _) { older_failed_node(v, fn() { why }) |> ignore })
     t.run_for(ui::move_most_ms)
     let (x, _, ww, _) = mbt_compat::opt_unwrap(t.rect_of(sf::t("web-main.chat.olderFailed", args=[("why", why)])))
-    { let __mbt_aa_6069 = x >= 0.0 && x + ww <= w; let __mbt_aa_6070 : String = at; if !(__mbt_aa_6069) { panic("assertion failed at message_small_rows_node_wbtest.mbt:74: " + __mbt_aa_6070) } }
-    { let __mbt_aa_6071 = t.audit(); let __mbt_aa_6072 : String = at; if !(__mbt_aa_6071 == []) { panic("assert_eq failed at message_small_rows_node_wbtest.mbt:75" + ": " + __mbt_aa_6072) } }
+    { let __mbt_aa_6109 = x >= 0.0 && x + ww <= w; let __mbt_aa_6110 : String = at; if !(__mbt_aa_6109) { panic("assertion failed at message_small_rows_node_wbtest.mbt:74: " + __mbt_aa_6110) } }
+    { let __mbt_aa_6111 = t.audit(); let __mbt_aa_6112 : String = at; if !(__mbt_aa_6111 == []) { panic("assert_eq failed at message_small_rows_node_wbtest.mbt:75" + ": " + __mbt_aa_6112) } }
     let t = small_rows_new(w, fn(v, _) { chat_empty_node(v) |> ignore })
     t.run_for(ui::move_most_ms)
     let (x, _, ww, _) = mbt_compat::opt_unwrap(t.rect_of(sf::t("web-main.chat.empty")))
-    { let __mbt_aa_6073 = (x + ww / 2.0 - w / 2.0).abs() <= 1.0; let __mbt_aa_6074 : String = at; if !(__mbt_aa_6073) { panic("assertion failed at message_small_rows_node_wbtest.mbt:79: " + __mbt_aa_6074) } }
-    { let __mbt_aa_6075 = t.audit(); let __mbt_aa_6076 : String = at; if !(__mbt_aa_6075 == []) { panic("assert_eq failed at message_small_rows_node_wbtest.mbt:80" + ": " + __mbt_aa_6076) } }
+    { let __mbt_aa_6113 = (x + ww / 2.0 - w / 2.0).abs() <= 1.0; let __mbt_aa_6114 : String = at; if !(__mbt_aa_6113) { panic("assertion failed at message_small_rows_node_wbtest.mbt:79: " + __mbt_aa_6114) } }
+    { let __mbt_aa_6115 = t.audit(); let __mbt_aa_6116 : String = at; if !(__mbt_aa_6115 == []) { panic("assert_eq failed at message_small_rows_node_wbtest.mbt:80" + ": " + __mbt_aa_6116) } }
   }
 }
 
@@ -102,23 +102,23 @@ test "where the chat stands, as a line: led by its icon in its column, then what
   t.run_for(ui::move_most_ms)
   // (the bell in its column, the words after it)
   let (x, _, _, _) = mbt_compat::opt_unwrap(t.rect_of("确认是否合并这个分支"))
-  { let __mbt_aa_6077 = t.drawn_shapes().length() > 0; if !(__mbt_aa_6077) { panic("assertion failed at message_small_rows_node_wbtest.mbt:95: expected true") } }
+  { let __mbt_aa_6117 = t.drawn_shapes().length() > 0; if !(__mbt_aa_6117) { panic("assertion failed at message_small_rows_node_wbtest.mbt:95: expected true") } }
   let icon_end = mbt_compat::arr_fold(t.drawn_shapes(), 0.0, fn(a, s) { if s.0 + s.2 > a { s.0 + s.2 } else { a } })
-  { let __mbt_aa_6078 = x >= icon_end - 2.0 * state_icon_out; let __mbt_aa_6079 : String = "\{mbt_compat::double_to_string(x)} \{mbt_compat::double_to_string(icon_end)}"; if !(__mbt_aa_6078) { panic("assertion failed at message_small_rows_node_wbtest.mbt:97: " + __mbt_aa_6079) } }
-  { let __mbt_aa_6080 = t.audit(); if !(__mbt_aa_6080 == []) { panic("assert_eq failed at message_small_rows_node_wbtest.mbt:98") } }
+  { let __mbt_aa_6118 = x >= icon_end - 2.0 * state_icon_out; let __mbt_aa_6119 : String = "\{mbt_compat::double_to_string(x)} \{mbt_compat::double_to_string(icon_end)}"; if !(__mbt_aa_6118) { panic("assertion failed at message_small_rows_node_wbtest.mbt:97: " + __mbt_aa_6119) } }
+  { let __mbt_aa_6120 = t.audit(); if !(__mbt_aa_6120 == []) { panic("assert_eq failed at message_small_rows_node_wbtest.mbt:98") } }
   // done with nothing said: its word after the check
   lead.set("done")
   rest.set("")
   words.set("已完成")
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_6081 = t.rect_of(sf::t("web-main.status.done")) is Some((dx, _, _, _)) && dx > 0.0; if !(__mbt_aa_6081) { panic("assertion failed at message_small_rows_node_wbtest.mbt:104: expected true") } }
+  { let __mbt_aa_6121 = t.rect_of(sf::t("web-main.status.done")) is Some((dx, _, _, _)) && dx > 0.0; if !(__mbt_aa_6121) { panic("assertion failed at message_small_rows_node_wbtest.mbt:104: expected true") } }
   // no lead: its words alone, from the start
   lead.set("")
   words.set("正在等你的下一句话")
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_6083 = match t.rect_of("正在等你的下一句话") { Some((__mbt_fpat_6082, _, _, _)) if __mbt_fpat_6082 == 0.0 => true, _ => false }; if !(__mbt_aa_6083) { panic("assertion failed at message_small_rows_node_wbtest.mbt:109: expected true") } }
-  { let __mbt_aa_6084 = t.drawn_shapes().length(); let __mbt_aa_6085 = 0; if !(__mbt_aa_6084 == __mbt_aa_6085) { panic("assert_eq failed at message_small_rows_node_wbtest.mbt:110") } }
-  { let __mbt_aa_6086 = t.audit(); if !(__mbt_aa_6086 == []) { panic("assert_eq failed at message_small_rows_node_wbtest.mbt:111") } }
+  { let __mbt_aa_6123 = match t.rect_of("正在等你的下一句话") { Some((__mbt_fpat_6122, _, _, _)) if __mbt_fpat_6122 == 0.0 => true, _ => false }; if !(__mbt_aa_6123) { panic("assertion failed at message_small_rows_node_wbtest.mbt:109: expected true") } }
+  { let __mbt_aa_6124 = t.drawn_shapes().length(); let __mbt_aa_6125 = 0; if !(__mbt_aa_6124 == __mbt_aa_6125) { panic("assert_eq failed at message_small_rows_node_wbtest.mbt:110") } }
+  { let __mbt_aa_6126 = t.audit(); if !(__mbt_aa_6126 == []) { panic("assert_eq failed at message_small_rows_node_wbtest.mbt:111") } }
 }
 
 ///|
@@ -139,28 +139,28 @@ test "the line under a message waiting for a runtime: a red mark while it is mis
   t.run_for(ui::move_most_ms)
   let red = sf::theme().p.red
   let marks = fn() { mbt_compat::arr_filter(t.drawn_rects(), fn(r) { r.2 == r.3 && r.2 > 6.0 && r.4 >> 8 == red >> 8 }).length() }
-  { let __mbt_aa_6087 = marks(); let __mbt_aa_6088 = 1; if !(__mbt_aa_6087 == __mbt_aa_6088) { panic("assert_eq failed at message_small_rows_node_wbtest.mbt:132") } }
-  { let __mbt_aa_6089 = t.find("!") is Some(_); if !(__mbt_aa_6089) { panic("assertion failed at message_small_rows_node_wbtest.mbt:133: expected true") } }
+  { let __mbt_aa_6127 = marks(); let __mbt_aa_6128 = 1; if !(__mbt_aa_6127 == __mbt_aa_6128) { panic("assert_eq failed at message_small_rows_node_wbtest.mbt:132") } }
+  { let __mbt_aa_6129 = t.find("!") is Some(_); if !(__mbt_aa_6129) { panic("assertion failed at message_small_rows_node_wbtest.mbt:133: expected true") } }
   // under the pointer: its action underlined
   let underlines = fn() { mbt_compat::arr_filter(t.drawn_rects(), fn(r) { r.3 <= 1.0 }).length() }
-  { let __mbt_aa_6090 = underlines(); let __mbt_aa_6091 = 0; if !(__mbt_aa_6090 == __mbt_aa_6091) { panic("assert_eq failed at message_small_rows_node_wbtest.mbt:136") } }
+  { let __mbt_aa_6130 = underlines(); let __mbt_aa_6131 = 0; if !(__mbt_aa_6130 == __mbt_aa_6131) { panic("assert_eq failed at message_small_rows_node_wbtest.mbt:136") } }
   let (x, y, aw, ah) = mbt_compat::opt_unwrap(t.rect_of("安装"))
   t.move_to(x + aw / 2.0, y + ah / 2.0)
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_6092 = underlines(); let __mbt_aa_6093 = 1; if !(__mbt_aa_6092 == __mbt_aa_6093) { panic("assert_eq failed at message_small_rows_node_wbtest.mbt:140") } }
+  { let __mbt_aa_6132 = underlines(); let __mbt_aa_6133 = 1; if !(__mbt_aa_6132 == __mbt_aa_6133) { panic("assert_eq failed at message_small_rows_node_wbtest.mbt:140") } }
   // pressed: installed on its station
   t.tap(x + aw / 2.0, y + ah / 2.0)
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_6094 = calls; let __mbt_aa_6095 = ["software.update"]; if !(__mbt_aa_6094 == __mbt_aa_6095) { panic("assert_eq failed at message_small_rows_node_wbtest.mbt:144") } }
-  { let __mbt_aa_6096 = t.audit(); if !(__mbt_aa_6096 == []) { panic("assert_eq failed at message_small_rows_node_wbtest.mbt:145") } }
+  { let __mbt_aa_6134 = calls; let __mbt_aa_6135 = ["software.update"]; if !(__mbt_aa_6134 == __mbt_aa_6135) { panic("assert_eq failed at message_small_rows_node_wbtest.mbt:144") } }
+  { let __mbt_aa_6136 = t.audit(); if !(__mbt_aa_6136 == []) { panic("assert_eq failed at message_small_rows_node_wbtest.mbt:145") } }
   // installing, as the core says: turning, how far, no red mark, nothing to press
   b.set(small_rows_install("installing", action="", percent=42.0))
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_6097 = marks(); let __mbt_aa_6098 = 0; if !(__mbt_aa_6097 == __mbt_aa_6098) { panic("assert_eq failed at message_small_rows_node_wbtest.mbt:149") } }
-  { let __mbt_aa_6099 = t.drawn_lines().length() > 0; if !(__mbt_aa_6099) { panic("assertion failed at message_small_rows_node_wbtest.mbt:150: expected true") } }
-  { let __mbt_aa_6100 = t.find("Willow 上没有 codex 42%") is Some(_); if !(__mbt_aa_6100) { panic("assertion failed at message_small_rows_node_wbtest.mbt:151: expected true") } }
-  { let __mbt_aa_6101 = t.find("安装") is Option::None; if !(__mbt_aa_6101) { panic("assertion failed at message_small_rows_node_wbtest.mbt:152: expected true") } }
-  { let __mbt_aa_6102 = t.audit(); if !(__mbt_aa_6102 == []) { panic("assert_eq failed at message_small_rows_node_wbtest.mbt:153") } }
+  { let __mbt_aa_6137 = marks(); let __mbt_aa_6138 = 0; if !(__mbt_aa_6137 == __mbt_aa_6138) { panic("assert_eq failed at message_small_rows_node_wbtest.mbt:149") } }
+  { let __mbt_aa_6139 = t.drawn_lines().length() > 0; if !(__mbt_aa_6139) { panic("assertion failed at message_small_rows_node_wbtest.mbt:150: expected true") } }
+  { let __mbt_aa_6140 = t.find("Willow 上没有 codex 42%") is Some(_); if !(__mbt_aa_6140) { panic("assertion failed at message_small_rows_node_wbtest.mbt:151: expected true") } }
+  { let __mbt_aa_6141 = t.find("安装") is Option::None; if !(__mbt_aa_6141) { panic("assertion failed at message_small_rows_node_wbtest.mbt:152: expected true") } }
+  { let __mbt_aa_6142 = t.audit(); if !(__mbt_aa_6142 == []) { panic("assert_eq failed at message_small_rows_node_wbtest.mbt:153") } }
 }
 
 ///|
@@ -174,10 +174,10 @@ test "the line under a message its agents have yet to take: a small spinner and 
   })
   t.run_for(ui::move_most_ms)
   let (x, _, ww, _) = mbt_compat::opt_unwrap(t.rect_of(sf::t("web-main.chat.waitingAgent")))
-  { let __mbt_aa_6103 = (x + ww - 390.0).abs() <= 1.0; if !(__mbt_aa_6103) { panic("assertion failed at message_small_rows_node_wbtest.mbt:167: expected true") } }
+  { let __mbt_aa_6143 = (x + ww - 390.0).abs() <= 1.0; if !(__mbt_aa_6143) { panic("assertion failed at message_small_rows_node_wbtest.mbt:167: expected true") } }
   let (_, hi) = small_rows_lines_across(t)
-  { let __mbt_aa_6104 = hi <= x; if !(__mbt_aa_6104) { panic("assertion failed at message_small_rows_node_wbtest.mbt:169: expected true") } }
-  { let __mbt_aa_6105 = t.audit(); if !(__mbt_aa_6105 == []) { panic("assert_eq failed at message_small_rows_node_wbtest.mbt:170") } }
+  { let __mbt_aa_6144 = hi <= x; if !(__mbt_aa_6144) { panic("assertion failed at message_small_rows_node_wbtest.mbt:169: expected true") } }
+  { let __mbt_aa_6145 = t.audit(); if !(__mbt_aa_6145 == []) { panic("assert_eq failed at message_small_rows_node_wbtest.mbt:170") } }
 }
 
 ///|
@@ -206,31 +206,31 @@ test "正在发送 shows sending_shows_ms after it was sent, not before; a line 
     }
   }
   // its room kept, nothing of it seen
-  { let __mbt_aa_6106 = seen(); let __mbt_aa_6107 = 0.0; if !(__mbt_aa_6106 == __mbt_aa_6107) { panic("assert_eq failed at message_small_rows_node_wbtest.mbt:199") } }
+  { let __mbt_aa_6146 = seen(); let __mbt_aa_6147 = 0.0; if !(__mbt_aa_6146 == __mbt_aa_6147) { panic("assert_eq failed at message_small_rows_node_wbtest.mbt:199") } }
   t.run_for(sending_shows_ms)
-  { let __mbt_aa_6108 = seen(); let __mbt_aa_6109 = 1.0; if !(__mbt_aa_6108 == __mbt_aa_6109) { panic("assert_eq failed at message_small_rows_node_wbtest.mbt:201") } }
+  { let __mbt_aa_6148 = seen(); let __mbt_aa_6149 = 1.0; if !(__mbt_aa_6148 == __mbt_aa_6149) { panic("assert_eq failed at message_small_rows_node_wbtest.mbt:201") } }
   // let go and made again: from when it was sent, not from when it was made again
   on.set(false)
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_6110 = seen(); let __mbt_aa_6111 = -1.0; if !(__mbt_aa_6110 == __mbt_aa_6111) { panic("assert_eq failed at message_small_rows_node_wbtest.mbt:205") } }
+  { let __mbt_aa_6150 = seen(); let __mbt_aa_6151 = -1.0; if !(__mbt_aa_6150 == __mbt_aa_6151) { panic("assert_eq failed at message_small_rows_node_wbtest.mbt:205") } }
   on.set(true)
   t.draw()
-  { let __mbt_aa_6112 = seen(); let __mbt_aa_6113 = 1.0; if !(__mbt_aa_6112 == __mbt_aa_6113) { panic("assert_eq failed at message_small_rows_node_wbtest.mbt:208") } }
+  { let __mbt_aa_6152 = seen(); let __mbt_aa_6153 = 1.0; if !(__mbt_aa_6152 == __mbt_aa_6153) { panic("assert_eq failed at message_small_rows_node_wbtest.mbt:208") } }
   t.run_for(ui::move_most_ms)
   // while its words fly here
   flying.set(true)
   t.draw()
-  { let __mbt_aa_6114 = seen(); let __mbt_aa_6115 = 0.0; if !(__mbt_aa_6114 == __mbt_aa_6115) { panic("assert_eq failed at message_small_rows_node_wbtest.mbt:213") } }
+  { let __mbt_aa_6154 = seen(); let __mbt_aa_6155 = 0.0; if !(__mbt_aa_6154 == __mbt_aa_6155) { panic("assert_eq failed at message_small_rows_node_wbtest.mbt:213") } }
   flying.set(false)
   t.draw()
-  { let __mbt_aa_6116 = seen(); let __mbt_aa_6117 = 1.0; if !(__mbt_aa_6116 == __mbt_aa_6117) { panic("assert_eq failed at message_small_rows_node_wbtest.mbt:216") } }
+  { let __mbt_aa_6156 = seen(); let __mbt_aa_6157 = 1.0; if !(__mbt_aa_6156 == __mbt_aa_6157) { panic("assert_eq failed at message_small_rows_node_wbtest.mbt:216") } }
   // sent again at another moment (now): unseen again till it has been on its way as long
   since.set(t.time())
   t.draw()
-  { let __mbt_aa_6118 = seen(); let __mbt_aa_6119 = 0.0; if !(__mbt_aa_6118 == __mbt_aa_6119) { panic("assert_eq failed at message_small_rows_node_wbtest.mbt:220") } }
+  { let __mbt_aa_6158 = seen(); let __mbt_aa_6159 = 0.0; if !(__mbt_aa_6158 == __mbt_aa_6159) { panic("assert_eq failed at message_small_rows_node_wbtest.mbt:220") } }
   t.run_for(sending_shows_ms)
-  { let __mbt_aa_6120 = seen(); let __mbt_aa_6121 = 1.0; if !(__mbt_aa_6120 == __mbt_aa_6121) { panic("assert_eq failed at message_small_rows_node_wbtest.mbt:222") } }
-  { let __mbt_aa_6122 = t.audit(); if !(__mbt_aa_6122 == []) { panic("assert_eq failed at message_small_rows_node_wbtest.mbt:223") } }
+  { let __mbt_aa_6160 = seen(); let __mbt_aa_6161 = 1.0; if !(__mbt_aa_6160 == __mbt_aa_6161) { panic("assert_eq failed at message_small_rows_node_wbtest.mbt:222") } }
+  { let __mbt_aa_6162 = t.audit(); if !(__mbt_aa_6162 == []) { panic("assert_eq failed at message_small_rows_node_wbtest.mbt:223") } }
 }
 
 ///|
@@ -242,20 +242,20 @@ test "a ring filling as what it waits on comes: none known, the spinner's quarte
     mbt_compat::arr_filter(t.drawn_lines(), fn(l) { l.5 == accent }).length()
   }
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_6123 = arc() > 0; if !(__mbt_aa_6123) { panic("assertion failed at message_small_rows_node_wbtest.mbt:235: expected true") } }
+  { let __mbt_aa_6163 = arc() > 0; if !(__mbt_aa_6163) { panic("assertion failed at message_small_rows_node_wbtest.mbt:235: expected true") } }
   // known: there at once
   coming.set(Some(0.25))
   t.draw()
   let a = arc()
-  { let __mbt_aa_6124 = a > 0; if !(__mbt_aa_6124) { panic("assertion failed at message_small_rows_node_wbtest.mbt:240: expected true") } }
+  { let __mbt_aa_6164 = a > 0; if !(__mbt_aa_6164) { panic("assertion failed at message_small_rows_node_wbtest.mbt:240: expected true") } }
   // told anew: on its way there, then as far round as three quarters
   coming.set(Some(0.75))
   t.run_for(motion::progress_ms / 2.0)
   let mid = arc()
   t.run_for(motion::progress_ms)
   let end = arc()
-  { let __mbt_aa_6125 = a < mid && mid < end; let __mbt_aa_6126 : String = "\{a} \{mid} \{end}"; if !(__mbt_aa_6125) { panic("assertion failed at message_small_rows_node_wbtest.mbt:247: " + __mbt_aa_6126) } }
-  { let __mbt_aa_6127 = t.audit(); if !(__mbt_aa_6127 == []) { panic("assert_eq failed at message_small_rows_node_wbtest.mbt:248") } }
+  { let __mbt_aa_6165 = a < mid && mid < end; let __mbt_aa_6166 : String = "\{a} \{mid} \{end}"; if !(__mbt_aa_6165) { panic("assertion failed at message_small_rows_node_wbtest.mbt:247: " + __mbt_aa_6166) } }
+  { let __mbt_aa_6167 = t.audit(); if !(__mbt_aa_6167 == []) { panic("assert_eq failed at message_small_rows_node_wbtest.mbt:248") } }
 }
 
 ///|
@@ -266,21 +266,21 @@ test "a row's room: its body in from the pane's sides, the room over it as said,
     made.v = Some(message_row_frame_node(v, fn() { "line" }, fn() { row_side(760.0) }, fn() { top.get() }, fn(m) { unread_line_node(m) |> ignore }),)
   })
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_6128 = made.v is Some(row) && (row.key)() == "line"; if !(__mbt_aa_6128) { panic("assertion failed at message_small_rows_node_wbtest.mbt:267: expected true") } }
+  { let __mbt_aa_6168 = made.v is Some(row) && (row.key)() == "line"; if !(__mbt_aa_6168) { panic("assertion failed at message_small_rows_node_wbtest.mbt:267: expected true") } }
   let side = row_side(760.0)
   let rules = mbt_compat::arr_filter(t.drawn_rects(), fn(r) { r.3 <= 1.0 && r.2 > 0.0 })
-  { let __mbt_aa_6129 = rules.length(); let __mbt_aa_6130 = 2; if !(__mbt_aa_6129 == __mbt_aa_6130) { panic("assert_eq failed at message_small_rows_node_wbtest.mbt:270") } }
-  { let __mbt_aa_6131 = (rules[0].0 - side).abs() <= 0.5; if !(__mbt_aa_6131) { panic("assertion failed at message_small_rows_node_wbtest.mbt:271: expected true") } }
-  { let __mbt_aa_6132 = (rules[1].0 + rules[1].2 - (760.0 - side)).abs() <= 0.5; if !(__mbt_aa_6132) { panic("assertion failed at message_small_rows_node_wbtest.mbt:272: expected true") } }
+  { let __mbt_aa_6169 = rules.length(); let __mbt_aa_6170 = 2; if !(__mbt_aa_6169 == __mbt_aa_6170) { panic("assert_eq failed at message_small_rows_node_wbtest.mbt:270") } }
+  { let __mbt_aa_6171 = (rules[0].0 - side).abs() <= 0.5; if !(__mbt_aa_6171) { panic("assertion failed at message_small_rows_node_wbtest.mbt:271: expected true") } }
+  { let __mbt_aa_6172 = (rules[1].0 + rules[1].2 - (760.0 - side)).abs() <= 0.5; if !(__mbt_aa_6172) { panic("assertion failed at message_small_rows_node_wbtest.mbt:272: expected true") } }
   let said = sf::t("web-main.chat.unreadLine")
   let (_, y, _, _) = mbt_compat::opt_unwrap(t.rect_of(said))
-  { let __mbt_aa_6133 = y >= list_gap; if !(__mbt_aa_6133) { panic("assertion failed at message_small_rows_node_wbtest.mbt:275: expected true") } }
+  { let __mbt_aa_6173 = y >= list_gap; if !(__mbt_aa_6173) { panic("assertion failed at message_small_rows_node_wbtest.mbt:275: expected true") } }
   // the room over it as it is said anew (joined to the one before)
   top.set(joined_gap)
   t.run_for(ui::move_most_ms)
   let (_, y2, _, _) = mbt_compat::opt_unwrap(t.rect_of(said))
-  { let __mbt_aa_6134 = (y - y2 - (list_gap - joined_gap)).abs() <= 0.5; let __mbt_aa_6135 : String = "\{mbt_compat::double_to_string(y)} \{mbt_compat::double_to_string(y2)}"; if !(__mbt_aa_6134) { panic("assertion failed at message_small_rows_node_wbtest.mbt:280: " + __mbt_aa_6135) } }
-  { let __mbt_aa_6136 = t.audit(); if !(__mbt_aa_6136 == []) { panic("assert_eq failed at message_small_rows_node_wbtest.mbt:281") } }
+  { let __mbt_aa_6174 = (y - y2 - (list_gap - joined_gap)).abs() <= 0.5; let __mbt_aa_6175 : String = "\{mbt_compat::double_to_string(y)} \{mbt_compat::double_to_string(y2)}"; if !(__mbt_aa_6174) { panic("assertion failed at message_small_rows_node_wbtest.mbt:280: " + __mbt_aa_6175) } }
+  { let __mbt_aa_6176 = t.audit(); if !(__mbt_aa_6176 == []) { panic("assert_eq failed at message_small_rows_node_wbtest.mbt:281") } }
 }
 
 ///|
@@ -295,8 +295,8 @@ test "where the chat stands, watching: its icon beating in its column, the words
   t.run_for(ui::move_most_ms)
   let (x, _, _, _) = mbt_compat::opt_unwrap(t.rect_of("在看 CI"))
   let shapes = t.drawn_shapes()
-  { let __mbt_aa_6137 = shapes.length() > 0; if !(__mbt_aa_6137) { panic("assertion failed at message_small_rows_node_wbtest.mbt:296: expected true") } }
+  { let __mbt_aa_6177 = shapes.length() > 0; if !(__mbt_aa_6177) { panic("assertion failed at message_small_rows_node_wbtest.mbt:296: expected true") } }
   let icon_end = mbt_compat::arr_fold(shapes, 0.0, fn(a, s) { if s.0 + s.2 > a { s.0 + s.2 } else { a } })
-  { let __mbt_aa_6138 = x >= icon_end - 2.0 * state_icon_out; let __mbt_aa_6139 : String = "\{mbt_compat::double_to_string(x)} \{mbt_compat::double_to_string(icon_end)}"; if !(__mbt_aa_6138) { panic("assertion failed at message_small_rows_node_wbtest.mbt:298: " + __mbt_aa_6139) } }
-  { let __mbt_aa_6140 = t.audit(); if !(__mbt_aa_6140 == []) { panic("assert_eq failed at message_small_rows_node_wbtest.mbt:299") } }
+  { let __mbt_aa_6178 = x >= icon_end - 2.0 * state_icon_out; let __mbt_aa_6179 : String = "\{mbt_compat::double_to_string(x)} \{mbt_compat::double_to_string(icon_end)}"; if !(__mbt_aa_6178) { panic("assertion failed at message_small_rows_node_wbtest.mbt:298: " + __mbt_aa_6179) } }
+  { let __mbt_aa_6180 = t.audit(); if !(__mbt_aa_6180 == []) { panic("assert_eq failed at message_small_rows_node_wbtest.mbt:299") } }
 }

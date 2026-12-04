@@ -6,7 +6,7 @@
 // source_commit: ea2f6be96149cfe5ddb109105dde9063c74d3e8e
 // api_map_sha256: 5353ca3b09bc2d76765310b5aa04e253d1d8a1c44dfc9e7dcc0cf6f2b2b5599c
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
-// abi-sha256: 6d34ca399f01d23a1a0d5d06d7eaeafc3b117be7f0d9dc6141d0019a94467bd8
+// abi-sha256: 4c5ba787bcce12611adef46772d51d6929c2105ac2fcfd53327e37deb1a323ff
 
 import "mbt_compat"
 import "sffixture"
@@ -50,7 +50,7 @@ fn orp_over(d : view::Drawn, rows : Array[(Double, Double, Double, Double)]) -> 
 /// head): none, or what.
 fn orp_cut(t : ui::Tester, sent : String) -> Option[String] {
   let rows = orp_rows(sent)
-  let last = if rows.length() > 2 { ({ let __mbt_sl_5608 = rows; mbt_compat::array_slice_clamp(__mbt_sl_5608, rows.length() - 2, __mbt_sl_5608.length()) }) } else { rows }
+  let last = if rows.length() > 2 { ({ let __mbt_sl_5610 = rows; mbt_compat::array_slice_clamp(__mbt_sl_5610, rows.length() - 2, __mbt_sl_5610.length()) }) } else { rows }
   let foot_top = cr_foot_top(t)
   let held = mbt_compat::opt_unwrap(ui::view_tree()).drawn_held()
   for i, e in held {
@@ -90,7 +90,7 @@ fn orp_cut(t : ui::Tester, sent : String) -> Option[String] {
 /// Which of `ws` are drawn seen now in the last two rows of the chat's list (the one holding `sent`).
 fn orp_seen(sent : String, ws : Array[String]) -> Array[String] {
   let rows = orp_rows(sent)
-  let last = if rows.length() > 2 { ({ let __mbt_sl_5609 = rows; mbt_compat::array_slice_clamp(__mbt_sl_5609, rows.length() - 2, __mbt_sl_5609.length()) }) } else { rows }
+  let last = if rows.length() > 2 { ({ let __mbt_sl_5611 = rows; mbt_compat::array_slice_clamp(__mbt_sl_5611, rows.length() - 2, __mbt_sl_5611.length()) }) } else { rows }
   let drawn = mbt_compat::opt_unwrap(ui::view_tree()).drawn()
   mbt_compat::arr_filter(ws, fn(w) { mbt_compat::arr_iter(drawn).any(fn(d) { d.words == w && d.alpha > 0.0 && orp_over(d, last) }) })
 }
@@ -130,15 +130,15 @@ test "a chat's page made with its inside nodes, on 小屏 and 大屏: a message 
     // (delivered 1500 ms after it was sent: 正在发送 seen from sending_shows_ms on, its time then in its place)
     let (cut, both, seen, at_rest) = orp_walk(screen, 1500.0, cr_sent, "正在发送", "刚刚", [cr_sent, "刚刚"], 2500.0)
     match cut {
-      Some(c) => { let __mbt_aa_5610 = "\{screen.0}: \{c}"; panic("abort: fail at chat_own_row_parts_wbtest.mbt:126: " + __mbt_aa_5610) }
+      Some(c) => { let __mbt_aa_5612 = "\{screen.0}: \{c}"; panic("abort: fail at chat_own_row_parts_wbtest.mbt:126: " + __mbt_aa_5612) }
       Option::None => ()
     }
     match both {
-      Some(at) => { let __mbt_aa_5611 = "\{screen.0}: 正在发送 and its time both seen at \{at}"; panic("abort: fail at chat_own_row_parts_wbtest.mbt:130: " + __mbt_aa_5611) }
+      Some(at) => { let __mbt_aa_5613 = "\{screen.0}: 正在发送 and its time both seen at \{at}"; panic("abort: fail at chat_own_row_parts_wbtest.mbt:130: " + __mbt_aa_5613) }
       Option::None => ()
     }
-    { let __mbt_aa_5612 = seen; let __mbt_aa_5613 : String = "\{screen.0}: 正在发送 never seen"; if !(__mbt_aa_5612) { panic("assertion failed at chat_own_row_parts_wbtest.mbt:133: " + __mbt_aa_5613) } }
-    { let __mbt_aa_5614 = at_rest; let __mbt_aa_5615 = [cr_sent, "刚刚"]; let __mbt_aa_5616 : String = "\{screen.0}: at rest"; if !(__mbt_aa_5614 == __mbt_aa_5615) { panic("assert_eq failed at chat_own_row_parts_wbtest.mbt:134" + ": " + __mbt_aa_5616) } }
+    { let __mbt_aa_5614 = seen; let __mbt_aa_5615 : String = "\{screen.0}: 正在发送 never seen"; if !(__mbt_aa_5614) { panic("assertion failed at chat_own_row_parts_wbtest.mbt:133: " + __mbt_aa_5615) } }
+    { let __mbt_aa_5616 = at_rest; let __mbt_aa_5617 = [cr_sent, "刚刚"]; let __mbt_aa_5618 : String = "\{screen.0}: at rest"; if !(__mbt_aa_5616 == __mbt_aa_5617) { panic("assert_eq failed at chat_own_row_parts_wbtest.mbt:134" + ": " + __mbt_aa_5618) } }
   }
 }
 
@@ -150,13 +150,13 @@ test "a chat's page made with its inside nodes, on 小屏 and 大屏: a message 
     let words = "这条会失败"
     let (cut, both, _, at_rest) = orp_walk(screen, sffixture::fix_deliver_ms, words, sending, unsent, [words, unsent, retry, delete], 2500.0)
     match cut {
-      Some(c) => { let __mbt_aa_5617 = "\{screen.0}: \{c}"; panic("abort: fail at chat_own_row_parts_wbtest.mbt:146: " + __mbt_aa_5617) }
+      Some(c) => { let __mbt_aa_5619 = "\{screen.0}: \{c}"; panic("abort: fail at chat_own_row_parts_wbtest.mbt:146: " + __mbt_aa_5619) }
       Option::None => ()
     }
     match both {
-      Some(at) => { let __mbt_aa_5618 = "\{screen.0}: 正在发送 and 未发送 both seen at \{at}"; panic("abort: fail at chat_own_row_parts_wbtest.mbt:150: " + __mbt_aa_5618) }
+      Some(at) => { let __mbt_aa_5620 = "\{screen.0}: 正在发送 and 未发送 both seen at \{at}"; panic("abort: fail at chat_own_row_parts_wbtest.mbt:150: " + __mbt_aa_5620) }
       Option::None => ()
     }
-    { let __mbt_aa_5619 = at_rest; let __mbt_aa_5620 = [words, unsent, retry, delete]; let __mbt_aa_5621 : String = "\{screen.0}: at rest"; if !(__mbt_aa_5619 == __mbt_aa_5620) { panic("assert_eq failed at chat_own_row_parts_wbtest.mbt:153" + ": " + __mbt_aa_5621) } }
+    { let __mbt_aa_5621 = at_rest; let __mbt_aa_5622 = [words, unsent, retry, delete]; let __mbt_aa_5623 : String = "\{screen.0}: at rest"; if !(__mbt_aa_5621 == __mbt_aa_5622) { panic("assert_eq failed at chat_own_row_parts_wbtest.mbt:153" + ": " + __mbt_aa_5623) } }
   }
 }

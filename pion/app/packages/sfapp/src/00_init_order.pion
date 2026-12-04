@@ -6,7 +6,7 @@
 // source_commit: ea2f6be96149cfe5ddb109105dde9063c74d3e8e
 // api_map_sha256: 5353ca3b09bc2d76765310b5aa04e253d1d8a1c44dfc9e7dcc0cf6f2b2b5599c
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
-// abi-sha256: 6d34ca399f01d23a1a0d5d06d7eaeafc3b117be7f0d9dc6141d0019a94467bd8
+// abi-sha256: 4c5ba787bcce12611adef46772d51d6929c2105ac2fcfd53327e37deb1a323ff
 
 import "mbt_compat"
 import "motion"
@@ -436,16 +436,16 @@ let bar_laid_told : signals::Signal[BarLaid] = signals::signal(bar_laid_none(), 
 // origin: bar_node.mbt:315:1:51:51
 let bar_active_slot_told : signals::Signal[Int] = signals::signal(-1, same=fn(a, b) { a == b })
 
-// origin: bar_node.mbt:515:1:33:33
+// origin: bar_node.mbt:542:1:33:33
 let bar_faces : Array[String] = ["plus"]
 
-// origin: bar_node.mbt:739:1:27:27
+// origin: bar_node.mbt:766:1:27:27
 let ball_box_w : Double = 180.0
 
-// origin: bar_node.mbt:742:1:27:27
+// origin: bar_node.mbt:769:1:27:27
 let ball_box_h : Double = 110.0
 
-// origin: bar_node.mbt:1168:1:44:44
+// origin: bar_node.mbt:1195:1:44:44
 let bar_place_marks_none : BarPlaceMarks = BarPlaceMarks::{
   trouble: false,
   remote: false,
@@ -453,7 +453,7 @@ let bar_place_marks_none : BarPlaceMarks = BarPlaceMarks::{
   said: "",
 }
 
-// origin: bar_node.mbt:1178:1:56:56
+// origin: bar_node.mbt:1205:1:56:56
 let bar_place_marks : signals::Signal[BarPlaceMarks] = signals::signal(bar_place_marks_none, same=fn(a, b) { a == b })
 
 // origin: bars.mbt:37:1:32:32
@@ -620,16 +620,16 @@ let home_sheet_at_start : mbt_compat::Ref[Bool] = mbt_compat::ref_new(false)
 // origin: home.mbt:33:1:29:29
 let home_ws_mark : Double = 20.0
 
-// origin: home_node.mbt:529:1:33:33
+// origin: home_node.mbt:530:1:33:33
 let home_bell_dot_at : Double = 5.0
 
-// origin: home_node.mbt:533:1:30:30
+// origin: home_node.mbt:534:1:30:30
 let home_ws_dot_x : Double = 6.0
 
-// origin: home_node.mbt:537:5:41:41
+// origin: home_node.mbt:538:5:41:41
 pub let first_reveal_fade_ms : Double = 220.0
 
-// origin: home_node.mbt:541:5:39:39
+// origin: home_node.mbt:542:5:39:39
 pub let cold_sync_grace_ms : Double = 1800.0
 
 // origin: links_sheet.mbt:26:1:23:23

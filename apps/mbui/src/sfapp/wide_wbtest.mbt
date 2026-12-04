@@ -1258,10 +1258,18 @@ test "wide: a right click on a message's image: 复制图片, the picture on the
 test "wide: words picked in a message with the pointer: 引用 over them quotes them into the chat's draft" {
   let calls : Array[Made] = []
   let t = wide_tester(calls, mode="chat")
-  let (px, py, pw, ph) = words_rect(t, "高度先按 90 估")
+  // Near the floating top bar ("高度先按 90 估"), stays_clear flips the pill below the line instead of overlapping the header.
+  let (tx, ty, tw, th) = words_rect(t, "高度先按 90 估")
+  t.drag(tx + 1.0, ty + th / 2.0, tx + tw - 1.0, ty + th / 2.0)
+  t.frame()
+  assert_true(
+    t.words().iter().any(fn(w) { w.0 == "引用" && w.2 > ty + th }),
+    msg="expected desktop pill to flip below near-top selection instead of overlapping top bar",
+  )
+  // Mid-screen ("做完了：列表、跳到最新的按钮") has room above: the pill [引用 | 分享图] sits 12 over where the pointer let go.
+  let (px, py, pw, ph) = words_rect(t, "做完了：列表、跳到最新的按钮")
   t.drag(px + 1.0, py + ph / 2.0, px + pw - 1.0, py + ph / 2.0)
   t.frame()
-  // the pill [引用 | 分享图] 12 over where the pointer let go: its line, its end
   let (qx, qy) = match t.words().filter(fn(w) { w.0 == "引用" && w.2 < py && w.2 > py - 60.0 }) {
     [w, ..] => (w.1, w.2)
     _ => fail("no 引用 over what is picked")
@@ -1278,7 +1286,7 @@ test "wide: words picked in a message with the pointer: 引用 over them quotes 
   let quoted = named(calls, "composer.quote")
   assert_eq(quoted.length(), 1)
   assert_eq(text(Some(quoted[0].params), "key"), "ws1/st1:s-c1")
-  assert_eq(text(field(Some(quoted[0].params), "quote"), "text"), "高度先按 90 估")
+  assert_eq(text(field(Some(quoted[0].params), "quote"), "text"), "做完了：列表、跳到最新的按钮")
   assert_eq(text(field(Some(quoted[0].params), "quote"), "author"), "Claude")
   assert_eq(t.ctx().selected_text(), "")
 }

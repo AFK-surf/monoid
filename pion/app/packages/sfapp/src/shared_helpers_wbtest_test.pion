@@ -6,7 +6,7 @@
 // source_commit: ea2f6be96149cfe5ddb109105dde9063c74d3e8e
 // api_map_sha256: 5353ca3b09bc2d76765310b5aa04e253d1d8a1c44dfc9e7dcc0cf6f2b2b5599c
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
-// abi-sha256: 6d34ca399f01d23a1a0d5d06d7eaeafc3b117be7f0d9dc6141d0019a94467bd8
+// abi-sha256: 4c5ba787bcce12611adef46772d51d6929c2105ac2fcfd53327e37deb1a323ff
 
 import "core"
 import "halt"
@@ -75,7 +75,7 @@ fn button_then_escape(t : ui::Tester, label : String, open : () -> Bool, frames 
       let (x, y) = (s.rect.0 + s.rect.2 / 2.0, s.rect.1 + s.rect.3 / 2.0)
       t.tap(x, y)
       t.frame()
-      { let __mbt_aa_27022 = open(); let __mbt_aa_27023 : String = "opened"; if !(__mbt_aa_27022) { panic("assertion failed at shared_helpers_wbtest.mbt:53: " + __mbt_aa_27023) } }
+      { let __mbt_aa_27073 = open(); let __mbt_aa_27074 : String = "opened"; if !(__mbt_aa_27073) { panic("assertion failed at shared_helpers_wbtest.mbt:53: " + __mbt_aa_27074) } }
       t.touch_at(0, x, y, t.time())
       t.touch_at(2, x, y, t.time())
       let seen = [open()]
@@ -88,7 +88,7 @@ fn button_then_escape(t : ui::Tester, label : String, open : () -> Bool, frames 
       seen.push(open())
       seen
     }
-    _ => { { let __mbt_aa_27021 = "no \{label}"; panic("abort: fail at shared_helpers_wbtest.mbt:49: " + __mbt_aa_27021) } }
+    _ => { { let __mbt_aa_27072 = "no \{label}"; panic("abort: fail at shared_helpers_wbtest.mbt:49: " + __mbt_aa_27072) } }
   }
 }
 
@@ -103,14 +103,14 @@ fn downloads_src(mode : String, list : Array[mbt_compat::MbtJson], calls : Array
   let part = match part { Some(__mbt_v) => __mbt_v, None => 4 * 1024 * 1024 }
 
   let base = sffixture::fixture(mode)
-  { let __mbt_su_b_27024 : sfbase::Source = base; sfbase::Source::{ topic_read: fn(name, params) {
+  { let __mbt_su_b_27075 : sfbase::Source = base; sfbase::Source::{ topic_read: fn(name, params) {
     if name == "downloads" {
       told.get() |> ignore
       sfbase::Topic::{ value: Some(mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("downloads", mbt_compat::MbtJson::Array(list)), ("keeping", mbt_compat::MbtJson::Array(keeping))]))), error: Option::None, version: 1 }
     } else {
       base.topic(name, params).get().snapshot()
     }
-  }, topic_key: __mbt_su_b_27024.topic_key, topic_keyed: __mbt_su_b_27024.topic_keyed, topic_scope: __mbt_su_b_27024.topic_scope, topic_alive: __mbt_su_b_27024.topic_alive, topic_lease_own: __mbt_su_b_27024.topic_lease_own, waits: __mbt_su_b_27024.waits, generation: __mbt_su_b_27024.generation, call: fn(name, params, done) {
+  }, topic_key: __mbt_su_b_27075.topic_key, topic_keyed: __mbt_su_b_27075.topic_keyed, topic_scope: __mbt_su_b_27075.topic_scope, topic_alive: __mbt_su_b_27075.topic_alive, topic_lease_own: __mbt_su_b_27075.topic_lease_own, waits: __mbt_su_b_27075.waits, generation: __mbt_su_b_27075.generation, call: fn(name, params, done) {
     calls.push((name, params))
     match name {
       "download.take" => done(Ok(mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("taken", mbt_compat::MbtJson::True)]))))
@@ -118,7 +118,7 @@ fn downloads_src(mode : String, list : Array[mbt_compat::MbtJson], calls : Array
       done(Ok(mbt_compat::MbtJson::Object(mbt_compat::ordered_map_new())))
       _ => (base.call)(name, params, done)
     }
-  }, call_bytes: __mbt_su_b_27024.call_bytes, read_bytes: fn(name, params, done) {
+  }, call_bytes: __mbt_su_b_27075.call_bytes, read_bytes: fn(name, params, done) {
     calls.push((name, params))
     // (the saving's reads, off the device: a preview's own go to the fixture)
     if name == "download.read" {
@@ -129,7 +129,7 @@ fn downloads_src(mode : String, list : Array[mbt_compat::MbtJson], calls : Array
     } else {
       (base.read_bytes)(name, params, done)
     }
-  }, read_going: __mbt_su_b_27024.read_going, stream: __mbt_su_b_27024.stream, cancel: __mbt_su_b_27024.cancel, sign_in: __mbt_su_b_27024.sign_in, signing_in: __mbt_su_b_27024.signing_in, sign_in_step: __mbt_su_b_27024.sign_in_step, picture: __mbt_su_b_27024.picture, picture_waits: __mbt_su_b_27024.picture_waits, fatal: __mbt_su_b_27024.fatal, file: __mbt_su_b_27024.file, poster: __mbt_su_b_27024.poster, draft_picture: __mbt_su_b_27024.draft_picture, images: __mbt_su_b_27024.images, now: __mbt_su_b_27024.now, leave: __mbt_su_b_27024.leave, release: __mbt_su_b_27024.release, refresh: __mbt_su_b_27024.refresh, read_only: __mbt_su_b_27024.read_only, reads_ahead: __mbt_su_b_27024.reads_ahead, asks_devices: __mbt_su_b_27024.asks_devices, asks_outline: __mbt_su_b_27024.asks_outline, switches_ahead: __mbt_su_b_27024.switches_ahead, asks_station_updates: __mbt_su_b_27024.asks_station_updates, asks_station_move: __mbt_su_b_27024.asks_station_move, asks_station_workspaces: __mbt_su_b_27024.asks_station_workspaces, asks_terminals: __mbt_su_b_27024.asks_terminals, asks_agent_rates: __mbt_su_b_27024.asks_agent_rates, swr_views: __mbt_su_b_27024.swr_views, gates_opens: __mbt_su_b_27024.gates_opens } }
+  }, read_going: __mbt_su_b_27075.read_going, stream: __mbt_su_b_27075.stream, cancel: __mbt_su_b_27075.cancel, sign_in: __mbt_su_b_27075.sign_in, signing_in: __mbt_su_b_27075.signing_in, sign_in_step: __mbt_su_b_27075.sign_in_step, picture: __mbt_su_b_27075.picture, picture_waits: __mbt_su_b_27075.picture_waits, fatal: __mbt_su_b_27075.fatal, file: __mbt_su_b_27075.file, poster: __mbt_su_b_27075.poster, draft_picture: __mbt_su_b_27075.draft_picture, images: __mbt_su_b_27075.images, now: __mbt_su_b_27075.now, leave: __mbt_su_b_27075.leave, release: __mbt_su_b_27075.release, refresh: __mbt_su_b_27075.refresh, read_only: __mbt_su_b_27075.read_only, reads_ahead: __mbt_su_b_27075.reads_ahead, asks_devices: __mbt_su_b_27075.asks_devices, asks_outline: __mbt_su_b_27075.asks_outline, switches_ahead: __mbt_su_b_27075.switches_ahead, asks_station_updates: __mbt_su_b_27075.asks_station_updates, asks_station_move: __mbt_su_b_27075.asks_station_move, asks_station_workspaces: __mbt_su_b_27075.asks_station_workspaces, asks_terminals: __mbt_su_b_27075.asks_terminals, asks_agent_rates: __mbt_su_b_27075.asks_agent_rates, swr_views: __mbt_su_b_27075.swr_views, gates_opens: __mbt_su_b_27075.gates_opens } }
 }
 
 ///|
@@ -186,7 +186,7 @@ fn large_about_tester(_tree : Bool, platform : Int, w? : Double, mode? : String,
 
   let base = fixture_app(mode)
   // (the core's language as `lang` says it, where it says one)
-  let src : sfbase::Source = { let __mbt_su_b_27025 : sfbase::Source = base; sfbase::Source::{ topic_read: fn(name, params) {
+  let src : sfbase::Source = { let __mbt_su_b_27076 : sfbase::Source = base; sfbase::Source::{ topic_read: fn(name, params) {
     match mbt_compat::ordered_map_get_mapkey(topics, name) {
       Some(v) => return sfbase::Topic::{ value: Some(v.get()), error: Option::None, version: 1 }
       Option::None => ()
@@ -200,8 +200,8 @@ fn large_about_tester(_tree : Bool, platform : Int, w? : Double, mode? : String,
       _ => mbt_compat::ordered_map_new()
     }
     o.set("lang", mbt_compat::MbtJson::String(lang.get()))
-    { let __mbt_su_b_27026 : sfbase::Topic = got; sfbase::Topic::{ value: Some(mbt_compat::MbtJson::Object(o)), error: __mbt_su_b_27026.error, version: __mbt_su_b_27026.version } }
-  }, topic_key: __mbt_su_b_27025.topic_key, topic_keyed: __mbt_su_b_27025.topic_keyed, topic_scope: __mbt_su_b_27025.topic_scope, topic_alive: __mbt_su_b_27025.topic_alive, topic_lease_own: __mbt_su_b_27025.topic_lease_own, waits: __mbt_su_b_27025.waits, generation: __mbt_su_b_27025.generation, call: __mbt_su_b_27025.call, call_bytes: __mbt_su_b_27025.call_bytes, read_bytes: __mbt_su_b_27025.read_bytes, read_going: __mbt_su_b_27025.read_going, stream: __mbt_su_b_27025.stream, cancel: __mbt_su_b_27025.cancel, sign_in: __mbt_su_b_27025.sign_in, signing_in: __mbt_su_b_27025.signing_in, sign_in_step: __mbt_su_b_27025.sign_in_step, picture: __mbt_su_b_27025.picture, picture_waits: __mbt_su_b_27025.picture_waits, fatal: __mbt_su_b_27025.fatal, file: __mbt_su_b_27025.file, poster: __mbt_su_b_27025.poster, draft_picture: __mbt_su_b_27025.draft_picture, images: __mbt_su_b_27025.images, now: __mbt_su_b_27025.now, leave: __mbt_su_b_27025.leave, release: __mbt_su_b_27025.release, refresh: __mbt_su_b_27025.refresh, read_only: __mbt_su_b_27025.read_only, reads_ahead: __mbt_su_b_27025.reads_ahead, asks_devices: __mbt_su_b_27025.asks_devices, asks_outline: __mbt_su_b_27025.asks_outline, switches_ahead: __mbt_su_b_27025.switches_ahead, asks_station_updates: __mbt_su_b_27025.asks_station_updates, asks_station_move: __mbt_su_b_27025.asks_station_move, asks_station_workspaces: __mbt_su_b_27025.asks_station_workspaces, asks_terminals: __mbt_su_b_27025.asks_terminals, asks_agent_rates: __mbt_su_b_27025.asks_agent_rates, swr_views: __mbt_su_b_27025.swr_views, gates_opens: __mbt_su_b_27025.gates_opens } }
+    { let __mbt_su_b_27077 : sfbase::Topic = got; sfbase::Topic::{ value: Some(mbt_compat::MbtJson::Object(o)), error: __mbt_su_b_27077.error, version: __mbt_su_b_27077.version } }
+  }, topic_key: __mbt_su_b_27076.topic_key, topic_keyed: __mbt_su_b_27076.topic_keyed, topic_scope: __mbt_su_b_27076.topic_scope, topic_alive: __mbt_su_b_27076.topic_alive, topic_lease_own: __mbt_su_b_27076.topic_lease_own, waits: __mbt_su_b_27076.waits, generation: __mbt_su_b_27076.generation, call: __mbt_su_b_27076.call, call_bytes: __mbt_su_b_27076.call_bytes, read_bytes: __mbt_su_b_27076.read_bytes, read_going: __mbt_su_b_27076.read_going, stream: __mbt_su_b_27076.stream, cancel: __mbt_su_b_27076.cancel, sign_in: __mbt_su_b_27076.sign_in, signing_in: __mbt_su_b_27076.signing_in, sign_in_step: __mbt_su_b_27076.sign_in_step, picture: __mbt_su_b_27076.picture, picture_waits: __mbt_su_b_27076.picture_waits, fatal: __mbt_su_b_27076.fatal, file: __mbt_su_b_27076.file, poster: __mbt_su_b_27076.poster, draft_picture: __mbt_su_b_27076.draft_picture, images: __mbt_su_b_27076.images, now: __mbt_su_b_27076.now, leave: __mbt_su_b_27076.leave, release: __mbt_su_b_27076.release, refresh: __mbt_su_b_27076.refresh, read_only: __mbt_su_b_27076.read_only, reads_ahead: __mbt_su_b_27076.reads_ahead, asks_devices: __mbt_su_b_27076.asks_devices, asks_outline: __mbt_su_b_27076.asks_outline, switches_ahead: __mbt_su_b_27076.switches_ahead, asks_station_updates: __mbt_su_b_27076.asks_station_updates, asks_station_move: __mbt_su_b_27076.asks_station_move, asks_station_workspaces: __mbt_su_b_27076.asks_station_workspaces, asks_terminals: __mbt_su_b_27076.asks_terminals, asks_agent_rates: __mbt_su_b_27076.asks_agent_rates, swr_views: __mbt_su_b_27076.swr_views, gates_opens: __mbt_su_b_27076.gates_opens } }
   let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=w, h=900.0, platform=platform, window_inset=window_inset, loc="src/sfapp/shared_helpers_wbtest.mbt:195:11-195:109@stillfail")
   t.set_font_scale(scale)
   t.run_for(wait)
@@ -229,10 +229,10 @@ fn memories_tester(platform : Int, held? : Bool, failed? : Bool, scale? : Double
 
   let made = fixture_app(mode)
   // (what is asked of the core, by name, kept in `calls`)
-  let base : sfbase::Source = { let __mbt_su_b_27027 : sfbase::Source = made; sfbase::Source::{ topic_read: __mbt_su_b_27027.topic_read, topic_key: __mbt_su_b_27027.topic_key, topic_keyed: __mbt_su_b_27027.topic_keyed, topic_scope: __mbt_su_b_27027.topic_scope, topic_alive: __mbt_su_b_27027.topic_alive, topic_lease_own: __mbt_su_b_27027.topic_lease_own, waits: __mbt_su_b_27027.waits, generation: __mbt_su_b_27027.generation, call: fn(name, params, done) {
+  let base : sfbase::Source = { let __mbt_su_b_27078 : sfbase::Source = made; sfbase::Source::{ topic_read: __mbt_su_b_27078.topic_read, topic_key: __mbt_su_b_27078.topic_key, topic_keyed: __mbt_su_b_27078.topic_keyed, topic_scope: __mbt_su_b_27078.topic_scope, topic_alive: __mbt_su_b_27078.topic_alive, topic_lease_own: __mbt_su_b_27078.topic_lease_own, waits: __mbt_su_b_27078.waits, generation: __mbt_su_b_27078.generation, call: fn(name, params, done) {
     calls.push(name)
     (made.call)(name, params, done)
-  }, call_bytes: __mbt_su_b_27027.call_bytes, read_bytes: __mbt_su_b_27027.read_bytes, read_going: __mbt_su_b_27027.read_going, stream: __mbt_su_b_27027.stream, cancel: __mbt_su_b_27027.cancel, sign_in: __mbt_su_b_27027.sign_in, signing_in: __mbt_su_b_27027.signing_in, sign_in_step: __mbt_su_b_27027.sign_in_step, picture: __mbt_su_b_27027.picture, picture_waits: __mbt_su_b_27027.picture_waits, fatal: __mbt_su_b_27027.fatal, file: __mbt_su_b_27027.file, poster: __mbt_su_b_27027.poster, draft_picture: __mbt_su_b_27027.draft_picture, images: __mbt_su_b_27027.images, now: __mbt_su_b_27027.now, leave: __mbt_su_b_27027.leave, release: __mbt_su_b_27027.release, refresh: __mbt_su_b_27027.refresh, read_only: __mbt_su_b_27027.read_only, reads_ahead: __mbt_su_b_27027.reads_ahead, asks_devices: __mbt_su_b_27027.asks_devices, asks_outline: __mbt_su_b_27027.asks_outline, switches_ahead: __mbt_su_b_27027.switches_ahead, asks_station_updates: __mbt_su_b_27027.asks_station_updates, asks_station_move: __mbt_su_b_27027.asks_station_move, asks_station_workspaces: __mbt_su_b_27027.asks_station_workspaces, asks_terminals: __mbt_su_b_27027.asks_terminals, asks_agent_rates: __mbt_su_b_27027.asks_agent_rates, swr_views: __mbt_su_b_27027.swr_views, gates_opens: __mbt_su_b_27027.gates_opens } }
+  }, call_bytes: __mbt_su_b_27078.call_bytes, read_bytes: __mbt_su_b_27078.read_bytes, read_going: __mbt_su_b_27078.read_going, stream: __mbt_su_b_27078.stream, cancel: __mbt_su_b_27078.cancel, sign_in: __mbt_su_b_27078.sign_in, signing_in: __mbt_su_b_27078.signing_in, sign_in_step: __mbt_su_b_27078.sign_in_step, picture: __mbt_su_b_27078.picture, picture_waits: __mbt_su_b_27078.picture_waits, fatal: __mbt_su_b_27078.fatal, file: __mbt_su_b_27078.file, poster: __mbt_su_b_27078.poster, draft_picture: __mbt_su_b_27078.draft_picture, images: __mbt_su_b_27078.images, now: __mbt_su_b_27078.now, leave: __mbt_su_b_27078.leave, release: __mbt_su_b_27078.release, refresh: __mbt_su_b_27078.refresh, read_only: __mbt_su_b_27078.read_only, reads_ahead: __mbt_su_b_27078.reads_ahead, asks_devices: __mbt_su_b_27078.asks_devices, asks_outline: __mbt_su_b_27078.asks_outline, switches_ahead: __mbt_su_b_27078.switches_ahead, asks_station_updates: __mbt_su_b_27078.asks_station_updates, asks_station_move: __mbt_su_b_27078.asks_station_move, asks_station_workspaces: __mbt_su_b_27078.asks_station_workspaces, asks_terminals: __mbt_su_b_27078.asks_terminals, asks_agent_rates: __mbt_su_b_27078.asks_agent_rates, swr_views: __mbt_su_b_27078.swr_views, gates_opens: __mbt_su_b_27078.gates_opens } }
   let base = wrap(base)
   let src = if held {
     sffixture::held_topics(base, ["stations"])
@@ -358,7 +358,7 @@ fn svc_open(t : ui::Tester, title : String) -> Unit {
 ///|
 /// The core's topic `name` as it is read, its params' `key` each time (the source `base` otherwise as it is).
 fn topic_asked(base : sfbase::Source, name : String, key : String, asked : Array[String]) -> sfbase::Source {
-  { let __mbt_su_b_27028 : sfbase::Source = base; sfbase::Source::{ topic_read: fn(n, params) {
+  { let __mbt_su_b_27079 : sfbase::Source = base; sfbase::Source::{ topic_read: fn(n, params) {
     if n == name {
       asked.push(match mbt_compat::ordered_map_get_mapkey(params, key) {
         Some(mbt_compat::MbtJson::String(s)) => s
@@ -367,7 +367,7 @@ fn topic_asked(base : sfbase::Source, name : String, key : String, asked : Array
       })
     }
     base.topic(n, params).get().snapshot()
-  }, topic_key: __mbt_su_b_27028.topic_key, topic_keyed: __mbt_su_b_27028.topic_keyed, topic_scope: __mbt_su_b_27028.topic_scope, topic_alive: __mbt_su_b_27028.topic_alive, topic_lease_own: __mbt_su_b_27028.topic_lease_own, waits: __mbt_su_b_27028.waits, generation: __mbt_su_b_27028.generation, call: __mbt_su_b_27028.call, call_bytes: __mbt_su_b_27028.call_bytes, read_bytes: __mbt_su_b_27028.read_bytes, read_going: __mbt_su_b_27028.read_going, stream: __mbt_su_b_27028.stream, cancel: __mbt_su_b_27028.cancel, sign_in: __mbt_su_b_27028.sign_in, signing_in: __mbt_su_b_27028.signing_in, sign_in_step: __mbt_su_b_27028.sign_in_step, picture: __mbt_su_b_27028.picture, picture_waits: __mbt_su_b_27028.picture_waits, fatal: __mbt_su_b_27028.fatal, file: __mbt_su_b_27028.file, poster: __mbt_su_b_27028.poster, draft_picture: __mbt_su_b_27028.draft_picture, images: __mbt_su_b_27028.images, now: __mbt_su_b_27028.now, leave: __mbt_su_b_27028.leave, release: __mbt_su_b_27028.release, refresh: __mbt_su_b_27028.refresh, read_only: __mbt_su_b_27028.read_only, reads_ahead: __mbt_su_b_27028.reads_ahead, asks_devices: __mbt_su_b_27028.asks_devices, asks_outline: __mbt_su_b_27028.asks_outline, switches_ahead: __mbt_su_b_27028.switches_ahead, asks_station_updates: __mbt_su_b_27028.asks_station_updates, asks_station_move: __mbt_su_b_27028.asks_station_move, asks_station_workspaces: __mbt_su_b_27028.asks_station_workspaces, asks_terminals: __mbt_su_b_27028.asks_terminals, asks_agent_rates: __mbt_su_b_27028.asks_agent_rates, swr_views: __mbt_su_b_27028.swr_views, gates_opens: __mbt_su_b_27028.gates_opens } }
+  }, topic_key: __mbt_su_b_27079.topic_key, topic_keyed: __mbt_su_b_27079.topic_keyed, topic_scope: __mbt_su_b_27079.topic_scope, topic_alive: __mbt_su_b_27079.topic_alive, topic_lease_own: __mbt_su_b_27079.topic_lease_own, waits: __mbt_su_b_27079.waits, generation: __mbt_su_b_27079.generation, call: __mbt_su_b_27079.call, call_bytes: __mbt_su_b_27079.call_bytes, read_bytes: __mbt_su_b_27079.read_bytes, read_going: __mbt_su_b_27079.read_going, stream: __mbt_su_b_27079.stream, cancel: __mbt_su_b_27079.cancel, sign_in: __mbt_su_b_27079.sign_in, signing_in: __mbt_su_b_27079.signing_in, sign_in_step: __mbt_su_b_27079.sign_in_step, picture: __mbt_su_b_27079.picture, picture_waits: __mbt_su_b_27079.picture_waits, fatal: __mbt_su_b_27079.fatal, file: __mbt_su_b_27079.file, poster: __mbt_su_b_27079.poster, draft_picture: __mbt_su_b_27079.draft_picture, images: __mbt_su_b_27079.images, now: __mbt_su_b_27079.now, leave: __mbt_su_b_27079.leave, release: __mbt_su_b_27079.release, refresh: __mbt_su_b_27079.refresh, read_only: __mbt_su_b_27079.read_only, reads_ahead: __mbt_su_b_27079.reads_ahead, asks_devices: __mbt_su_b_27079.asks_devices, asks_outline: __mbt_su_b_27079.asks_outline, switches_ahead: __mbt_su_b_27079.switches_ahead, asks_station_updates: __mbt_su_b_27079.asks_station_updates, asks_station_move: __mbt_su_b_27079.asks_station_move, asks_station_workspaces: __mbt_su_b_27079.asks_station_workspaces, asks_terminals: __mbt_su_b_27079.asks_terminals, asks_agent_rates: __mbt_su_b_27079.asks_agent_rates, swr_views: __mbt_su_b_27079.swr_views, gates_opens: __mbt_su_b_27079.gates_opens } }
 }
 
 ///|
@@ -406,12 +406,12 @@ fn lease_ended(sent : Array[String], id : Int) -> Int {
 ///|
 fn lease_test_source(client : core::Client) -> sfbase::Source {
   let base = sfbase::made_source()
-  { let __mbt_su_b_27029 = base; let __mbt_su_f_27030 : (String, mbt_compat::OrderedMap[String, mbt_compat::MbtJson]) -> String = sfbase::wire_topic_key; let __mbt_su_f_27031 : (String, mbt_compat::OrderedMap[String, mbt_compat::MbtJson], String, Array[String]) -> Option[signals::KeyedList[String, mbt_compat::MbtJson]] = fn(_, _, _, _) { Option::None }; let __mbt_su_f_27032 : (String, mbt_compat::OrderedMap[String, mbt_compat::MbtJson]) -> sfbase::Topic = fn(name, params) {
+  { let __mbt_su_b_27080 = base; let __mbt_su_f_27081 : (String, mbt_compat::OrderedMap[String, mbt_compat::MbtJson]) -> String = sfbase::wire_topic_key; let __mbt_su_f_27082 : (String, mbt_compat::OrderedMap[String, mbt_compat::MbtJson], String, Array[String]) -> Option[signals::KeyedList[String, mbt_compat::MbtJson]] = fn(_, _, _, _) { Option::None }; let __mbt_su_f_27083 : (String, mbt_compat::OrderedMap[String, mbt_compat::MbtJson]) -> sfbase::Topic = fn(name, params) {
     let sub = client.follow_topic(name, params=params)
     sfbase::Topic::{ value: sub.value, error: sub.error, version: sub.version }
-  }; let __mbt_su_f_27033 : (String, mbt_compat::OrderedMap[String, mbt_compat::MbtJson]) -> Bool = fn(name, params) { client.follow_topic(name, params=params).waiting }; let __mbt_su_f_27034 : (String, mbt_compat::OrderedMap[String, mbt_compat::MbtJson], sfbase::TopicLeave) -> Unit = fn(name, params, __reason) {
+  }; let __mbt_su_f_27084 : (String, mbt_compat::OrderedMap[String, mbt_compat::MbtJson]) -> Bool = fn(name, params) { client.follow_topic(name, params=params).waiting }; let __mbt_su_f_27085 : (String, mbt_compat::OrderedMap[String, mbt_compat::MbtJson], sfbase::TopicLeave) -> Unit = fn(name, params, __reason) {
     if __reason is sfbase::TopicLeave::Owned(__stop) { __stop(); return }
-    client.leave_topic(name, params=params) }; let __mbt_su_f_27035 : (String, mbt_compat::OrderedMap[String, mbt_compat::MbtJson]) -> Unit = fn(name, params) { client.release_topic(name, params=params) }; sfbase::Source::{ ..__mbt_su_b_27029, topic_key: __mbt_su_f_27030, topic_keyed: __mbt_su_f_27031, topic_read: __mbt_su_f_27032, waits: __mbt_su_f_27033, leave: __mbt_su_f_27034, release: __mbt_su_f_27035 } }
+    client.leave_topic(name, params=params) }; let __mbt_su_f_27086 : (String, mbt_compat::OrderedMap[String, mbt_compat::MbtJson]) -> Unit = fn(name, params) { client.release_topic(name, params=params) }; sfbase::Source::{ ..__mbt_su_b_27080, topic_key: __mbt_su_f_27081, topic_keyed: __mbt_su_f_27082, topic_read: __mbt_su_f_27083, waits: __mbt_su_f_27084, leave: __mbt_su_f_27085, release: __mbt_su_f_27086 } }
 }
 
 ///|

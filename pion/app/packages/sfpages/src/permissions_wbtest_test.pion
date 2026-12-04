@@ -6,7 +6,7 @@
 // source_commit: ea2f6be96149cfe5ddb109105dde9063c74d3e8e
 // api_map_sha256: 5353ca3b09bc2d76765310b5aa04e253d1d8a1c44dfc9e7dcc0cf6f2b2b5599c
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
-// abi-sha256: 1a18b7943b460acb63edbcd2f6e83bb3edd47d1685aeb08ecfb083d0286a679f
+// abi-sha256: 0f3d100f71e71b04a7d1a651af8b2aba1d39e9f67282079d7737016417fbda09
 
 import "mbt_compat"
 import "settings"
@@ -24,8 +24,8 @@ test "权限, at each width and with either hand: notifications, what they are f
     let (w, platform) = case
     let t = setting_tester(.Permissions, w, platform=platform)
     let at = "\{mbt_compat::double_to_string(w)} platform \{platform}"
-    { let __mbt_aa_7431 = t.find("通知") is Some(_); let __mbt_aa_7432 : String = at; if !(__mbt_aa_7431) { panic("assertion failed at permissions_wbtest.mbt:10: " + __mbt_aa_7432) } }
-    { let __mbt_aa_7433 = t.find("已允许") is Some(_); let __mbt_aa_7434 : String = at; if !(__mbt_aa_7433) { panic("assertion failed at permissions_wbtest.mbt:11: " + __mbt_aa_7434) } }
+    { let __mbt_aa_7471 = t.find("通知") is Some(_); let __mbt_aa_7472 : String = at; if !(__mbt_aa_7471) { panic("assertion failed at permissions_wbtest.mbt:10: " + __mbt_aa_7472) } }
+    { let __mbt_aa_7473 = t.find("已允许") is Some(_); let __mbt_aa_7474 : String = at; if !(__mbt_aa_7473) { panic("assertion failed at permissions_wbtest.mbt:11: " + __mbt_aa_7474) } }
   }
 }
 
@@ -35,12 +35,12 @@ test "归档, at each width and with either hand: the hint, its three ways, each
     let (w, platform) = case
     let t = setting_tester(.Archiving, w, platform=platform)
     let at = "\{mbt_compat::double_to_string(w)} platform \{platform}"
-    { let __mbt_aa_7435 = t.find("提示归档") is Some(_); let __mbt_aa_7436 : String = at; if !(__mbt_aa_7435) { panic("assertion failed at permissions_wbtest.mbt:21: " + __mbt_aa_7436) } }
-    { let __mbt_aa_7437 = t.find("按模型判断") is Some(_); let __mbt_aa_7438 : String = at; if !(__mbt_aa_7437) { panic("assertion failed at permissions_wbtest.mbt:22: " + __mbt_aa_7438) } }
-    { let __mbt_aa_7439 = t.find("空闲就归档 · 1 天 · Slack：3 天") is Some(_); let __mbt_aa_7440 : String = at; if !(__mbt_aa_7439) { panic("assertion failed at permissions_wbtest.mbt:23: " + __mbt_aa_7440) } }
+    { let __mbt_aa_7475 = t.find("提示归档") is Some(_); let __mbt_aa_7476 : String = at; if !(__mbt_aa_7475) { panic("assertion failed at permissions_wbtest.mbt:21: " + __mbt_aa_7476) } }
+    { let __mbt_aa_7477 = t.find("按模型判断") is Some(_); let __mbt_aa_7478 : String = at; if !(__mbt_aa_7477) { panic("assertion failed at permissions_wbtest.mbt:22: " + __mbt_aa_7478) } }
+    { let __mbt_aa_7479 = t.find("空闲就归档 · 1 天 · Slack：3 天") is Some(_); let __mbt_aa_7480 : String = at; if !(__mbt_aa_7479) { panic("assertion failed at permissions_wbtest.mbt:23: " + __mbt_aa_7480) } }
     t.tap_text("Willow")
     t.run_for(ui::move_most_ms)
-    { let __mbt_aa_7441 = sfbase::app.nav.top() == sfbase::Page::Setting(.StationArchiving("ws1/st1")); let __mbt_aa_7442 : String = at; if !(__mbt_aa_7441) { panic("assertion failed at permissions_wbtest.mbt:26: " + __mbt_aa_7442) } }
+    { let __mbt_aa_7481 = sfbase::app.nav.top() == sfbase::Page::Setting(.StationArchiving("ws1/st1")); let __mbt_aa_7482 : String = at; if !(__mbt_aa_7481) { panic("assertion failed at permissions_wbtest.mbt:26: " + __mbt_aa_7482) } }
   }
 }
 
@@ -50,25 +50,25 @@ test "a station's archiving, at each width and with either hand: its review, its
     let (w, platform) = case
     let saved : Array[mbt_compat::MbtJson] = []
     let keep = fn(base : sfbase::Source) -> sfbase::Source {
-      { let __mbt_su_b_7443 : sfbase::Source = base; sfbase::Source::{ topic_read: __mbt_su_b_7443.topic_read, topic_key: __mbt_su_b_7443.topic_key, topic_keyed: __mbt_su_b_7443.topic_keyed, topic_scope: __mbt_su_b_7443.topic_scope, topic_alive: __mbt_su_b_7443.topic_alive, topic_lease_own: __mbt_su_b_7443.topic_lease_own, waits: __mbt_su_b_7443.waits, generation: __mbt_su_b_7443.generation, call: fn(name, params, done) {
+      { let __mbt_su_b_7483 : sfbase::Source = base; sfbase::Source::{ topic_read: __mbt_su_b_7483.topic_read, topic_key: __mbt_su_b_7483.topic_key, topic_keyed: __mbt_su_b_7483.topic_keyed, topic_scope: __mbt_su_b_7483.topic_scope, topic_alive: __mbt_su_b_7483.topic_alive, topic_lease_own: __mbt_su_b_7483.topic_lease_own, waits: __mbt_su_b_7483.waits, generation: __mbt_su_b_7483.generation, call: fn(name, params, done) {
         if name == "archiving.save" {
           saved.push(params)
         }
         (base.call)(name, params, done)
-      }, call_bytes: __mbt_su_b_7443.call_bytes, read_bytes: __mbt_su_b_7443.read_bytes, read_going: __mbt_su_b_7443.read_going, stream: __mbt_su_b_7443.stream, cancel: __mbt_su_b_7443.cancel, sign_in: __mbt_su_b_7443.sign_in, signing_in: __mbt_su_b_7443.signing_in, sign_in_step: __mbt_su_b_7443.sign_in_step, picture: __mbt_su_b_7443.picture, picture_waits: __mbt_su_b_7443.picture_waits, fatal: __mbt_su_b_7443.fatal, file: __mbt_su_b_7443.file, poster: __mbt_su_b_7443.poster, draft_picture: __mbt_su_b_7443.draft_picture, images: __mbt_su_b_7443.images, now: __mbt_su_b_7443.now, leave: __mbt_su_b_7443.leave, release: __mbt_su_b_7443.release, refresh: __mbt_su_b_7443.refresh, read_only: __mbt_su_b_7443.read_only, reads_ahead: __mbt_su_b_7443.reads_ahead, asks_devices: __mbt_su_b_7443.asks_devices, asks_outline: __mbt_su_b_7443.asks_outline, switches_ahead: __mbt_su_b_7443.switches_ahead, asks_station_updates: __mbt_su_b_7443.asks_station_updates, asks_station_move: __mbt_su_b_7443.asks_station_move, asks_station_workspaces: __mbt_su_b_7443.asks_station_workspaces, asks_terminals: __mbt_su_b_7443.asks_terminals, asks_agent_rates: __mbt_su_b_7443.asks_agent_rates, swr_views: __mbt_su_b_7443.swr_views, gates_opens: __mbt_su_b_7443.gates_opens } }
+      }, call_bytes: __mbt_su_b_7483.call_bytes, read_bytes: __mbt_su_b_7483.read_bytes, read_going: __mbt_su_b_7483.read_going, stream: __mbt_su_b_7483.stream, cancel: __mbt_su_b_7483.cancel, sign_in: __mbt_su_b_7483.sign_in, signing_in: __mbt_su_b_7483.signing_in, sign_in_step: __mbt_su_b_7483.sign_in_step, picture: __mbt_su_b_7483.picture, picture_waits: __mbt_su_b_7483.picture_waits, fatal: __mbt_su_b_7483.fatal, file: __mbt_su_b_7483.file, poster: __mbt_su_b_7483.poster, draft_picture: __mbt_su_b_7483.draft_picture, images: __mbt_su_b_7483.images, now: __mbt_su_b_7483.now, leave: __mbt_su_b_7483.leave, release: __mbt_su_b_7483.release, refresh: __mbt_su_b_7483.refresh, read_only: __mbt_su_b_7483.read_only, reads_ahead: __mbt_su_b_7483.reads_ahead, asks_devices: __mbt_su_b_7483.asks_devices, asks_outline: __mbt_su_b_7483.asks_outline, switches_ahead: __mbt_su_b_7483.switches_ahead, asks_station_updates: __mbt_su_b_7483.asks_station_updates, asks_station_move: __mbt_su_b_7483.asks_station_move, asks_station_workspaces: __mbt_su_b_7483.asks_station_workspaces, asks_terminals: __mbt_su_b_7483.asks_terminals, asks_agent_rates: __mbt_su_b_7483.asks_agent_rates, swr_views: __mbt_su_b_7483.swr_views, gates_opens: __mbt_su_b_7483.gates_opens } }
     }
     let t = setting_tester(.StationArchiving("ws1/st1"), w, platform=platform, over=keep)
     let at = "\{mbt_compat::double_to_string(w)} platform \{platform}"
-    { let __mbt_aa_7444 = t.find("已开启 · GPT-6 mini") is Some(_); let __mbt_aa_7445 : String = at; if !(__mbt_aa_7444) { panic("assertion failed at permissions_wbtest.mbt:48: " + __mbt_aa_7445) } }
-    { let __mbt_aa_7446 = t.find("空闲多久") is Some(_); let __mbt_aa_7447 : String = at; if !(__mbt_aa_7446) { panic("assertion failed at permissions_wbtest.mbt:49: " + __mbt_aa_7447) } }
-    { let __mbt_aa_7448 = t.find("只在 Slack 里的对话") is Some(_); let __mbt_aa_7449 : String = at; if !(__mbt_aa_7448) { panic("assertion failed at permissions_wbtest.mbt:50: " + __mbt_aa_7449) } }
+    { let __mbt_aa_7484 = t.find("已开启 · GPT-6 mini") is Some(_); let __mbt_aa_7485 : String = at; if !(__mbt_aa_7484) { panic("assertion failed at permissions_wbtest.mbt:48: " + __mbt_aa_7485) } }
+    { let __mbt_aa_7486 = t.find("空闲多久") is Some(_); let __mbt_aa_7487 : String = at; if !(__mbt_aa_7486) { panic("assertion failed at permissions_wbtest.mbt:49: " + __mbt_aa_7487) } }
+    { let __mbt_aa_7488 = t.find("只在 Slack 里的对话") is Some(_); let __mbt_aa_7489 : String = at; if !(__mbt_aa_7488) { panic("assertion failed at permissions_wbtest.mbt:50: " + __mbt_aa_7489) } }
     // 按模型判断 chosen: the days kept, reviewed (the core's `modes`)
     t.tap_text("按模型判断")
     t.draw()
     t.draw()
-    { let __mbt_aa_7450 = saved.length(); let __mbt_aa_7451 = 1; let __mbt_aa_7452 : String = at; if !(__mbt_aa_7450 == __mbt_aa_7451) { panic("assert_eq failed at permissions_wbtest.mbt:55" + ": " + __mbt_aa_7452) } }
-    { let __mbt_aa_7453 = settings::field(Some(saved[0]), "reviewed"); let __mbt_aa_7454 = Some(mbt_compat::MbtJson::True); let __mbt_aa_7455 : String = at; if !(__mbt_aa_7453 == __mbt_aa_7454) { panic("assert_eq failed at permissions_wbtest.mbt:56" + ": " + __mbt_aa_7455) } }
-    { let __mbt_aa_7456 = settings::number(Some(saved[0]), "days"); let __mbt_aa_7457 = 1.0; let __mbt_aa_7458 : String = at; if !(__mbt_aa_7456 == __mbt_aa_7457) { panic("assert_eq failed at permissions_wbtest.mbt:57" + ": " + __mbt_aa_7458) } }
+    { let __mbt_aa_7490 = saved.length(); let __mbt_aa_7491 = 1; let __mbt_aa_7492 : String = at; if !(__mbt_aa_7490 == __mbt_aa_7491) { panic("assert_eq failed at permissions_wbtest.mbt:55" + ": " + __mbt_aa_7492) } }
+    { let __mbt_aa_7493 = settings::field(Some(saved[0]), "reviewed"); let __mbt_aa_7494 = Some(mbt_compat::MbtJson::True); let __mbt_aa_7495 : String = at; if !(__mbt_aa_7493 == __mbt_aa_7494) { panic("assert_eq failed at permissions_wbtest.mbt:56" + ": " + __mbt_aa_7495) } }
+    { let __mbt_aa_7496 = settings::number(Some(saved[0]), "days"); let __mbt_aa_7497 = 1.0; let __mbt_aa_7498 : String = at; if !(__mbt_aa_7496 == __mbt_aa_7497) { panic("assert_eq failed at permissions_wbtest.mbt:57" + ": " + __mbt_aa_7498) } }
   }
 }
 
@@ -126,17 +126,17 @@ test "a station's archiving: delayed save holds optimistic radio and capsule, se
     let pending_reply : mbt_compat::Ref[Option[(Result[mbt_compat::MbtJson, mbt_compat::MbtJson]) -> Unit]] = mbt_compat::ref_new(Option::None)
     let sync_fail : mbt_compat::Ref[Bool] = mbt_compat::ref_new(false)
     let over = fn(base : sfbase::Source) -> sfbase::Source {
-      { let __mbt_su_b_7459 : sfbase::Source = base; sfbase::Source::{ topic_read: fn(name, params) {
+      { let __mbt_su_b_7499 : sfbase::Source = base; sfbase::Source::{ topic_read: fn(name, params) {
         let r = base.topic(name, params).get().snapshot()
         if name == "station" {
           match server_mode.get() {
-            Some(m) => { let __mbt_su_b_7460 : sfbase::Topic = r; sfbase::Topic::{ value: mbt_compat::opt_map(r.value, fn(v) { archiving_patch(v, m, 1.0, 3.0, m == "reviewed") }), error: __mbt_su_b_7460.error, version: __mbt_su_b_7460.version } }
+            Some(m) => { let __mbt_su_b_7500 : sfbase::Topic = r; sfbase::Topic::{ value: mbt_compat::opt_map(r.value, fn(v) { archiving_patch(v, m, 1.0, 3.0, m == "reviewed") }), error: __mbt_su_b_7500.error, version: __mbt_su_b_7500.version } }
             Option::None => r
           }
         } else {
           r
         }
-      }, topic_key: __mbt_su_b_7459.topic_key, topic_keyed: __mbt_su_b_7459.topic_keyed, topic_scope: __mbt_su_b_7459.topic_scope, topic_alive: __mbt_su_b_7459.topic_alive, topic_lease_own: __mbt_su_b_7459.topic_lease_own, waits: __mbt_su_b_7459.waits, generation: __mbt_su_b_7459.generation, call: fn(name, params, done) {
+      }, topic_key: __mbt_su_b_7499.topic_key, topic_keyed: __mbt_su_b_7499.topic_keyed, topic_scope: __mbt_su_b_7499.topic_scope, topic_alive: __mbt_su_b_7499.topic_alive, topic_lease_own: __mbt_su_b_7499.topic_lease_own, waits: __mbt_su_b_7499.waits, generation: __mbt_su_b_7499.generation, call: fn(name, params, done) {
         if name == "archiving.save" {
           if sync_fail.v {
             done(Err(mbt_compat::MbtJson::Object(({ let __mbt_pairs_137_37 : Array[(String, mbt_compat::MbtJson)] = [("message", mbt_compat::MbtJson::String("read-only"))]; mbt_compat::ordered_map_from_array(__mbt_pairs_137_37) }))))
@@ -146,14 +146,14 @@ test "a station's archiving: delayed save holds optimistic radio and capsule, se
         } else {
           (base.call)(name, params, done)
         }
-      }, call_bytes: __mbt_su_b_7459.call_bytes, read_bytes: __mbt_su_b_7459.read_bytes, read_going: __mbt_su_b_7459.read_going, stream: __mbt_su_b_7459.stream, cancel: __mbt_su_b_7459.cancel, sign_in: __mbt_su_b_7459.sign_in, signing_in: __mbt_su_b_7459.signing_in, sign_in_step: __mbt_su_b_7459.sign_in_step, picture: __mbt_su_b_7459.picture, picture_waits: __mbt_su_b_7459.picture_waits, fatal: __mbt_su_b_7459.fatal, file: __mbt_su_b_7459.file, poster: __mbt_su_b_7459.poster, draft_picture: __mbt_su_b_7459.draft_picture, images: __mbt_su_b_7459.images, now: __mbt_su_b_7459.now, leave: __mbt_su_b_7459.leave, release: __mbt_su_b_7459.release, refresh: __mbt_su_b_7459.refresh, read_only: __mbt_su_b_7459.read_only, reads_ahead: __mbt_su_b_7459.reads_ahead, asks_devices: __mbt_su_b_7459.asks_devices, asks_outline: __mbt_su_b_7459.asks_outline, switches_ahead: __mbt_su_b_7459.switches_ahead, asks_station_updates: __mbt_su_b_7459.asks_station_updates, asks_station_move: __mbt_su_b_7459.asks_station_move, asks_station_workspaces: __mbt_su_b_7459.asks_station_workspaces, asks_terminals: __mbt_su_b_7459.asks_terminals, asks_agent_rates: __mbt_su_b_7459.asks_agent_rates, swr_views: __mbt_su_b_7459.swr_views, gates_opens: __mbt_su_b_7459.gates_opens } }
+      }, call_bytes: __mbt_su_b_7499.call_bytes, read_bytes: __mbt_su_b_7499.read_bytes, read_going: __mbt_su_b_7499.read_going, stream: __mbt_su_b_7499.stream, cancel: __mbt_su_b_7499.cancel, sign_in: __mbt_su_b_7499.sign_in, signing_in: __mbt_su_b_7499.signing_in, sign_in_step: __mbt_su_b_7499.sign_in_step, picture: __mbt_su_b_7499.picture, picture_waits: __mbt_su_b_7499.picture_waits, fatal: __mbt_su_b_7499.fatal, file: __mbt_su_b_7499.file, poster: __mbt_su_b_7499.poster, draft_picture: __mbt_su_b_7499.draft_picture, images: __mbt_su_b_7499.images, now: __mbt_su_b_7499.now, leave: __mbt_su_b_7499.leave, release: __mbt_su_b_7499.release, refresh: __mbt_su_b_7499.refresh, read_only: __mbt_su_b_7499.read_only, reads_ahead: __mbt_su_b_7499.reads_ahead, asks_devices: __mbt_su_b_7499.asks_devices, asks_outline: __mbt_su_b_7499.asks_outline, switches_ahead: __mbt_su_b_7499.switches_ahead, asks_station_updates: __mbt_su_b_7499.asks_station_updates, asks_station_move: __mbt_su_b_7499.asks_station_move, asks_station_workspaces: __mbt_su_b_7499.asks_station_workspaces, asks_terminals: __mbt_su_b_7499.asks_terminals, asks_agent_rates: __mbt_su_b_7499.asks_agent_rates, swr_views: __mbt_su_b_7499.swr_views, gates_opens: __mbt_su_b_7499.gates_opens } }
     }
     let t = setting_tester(.StationArchiving("ws1/st1"), 390.0, platform=plat, over=over)
     t.run_for(ui::move_most_ms)
     let r_off = t.get(.Radio, label="不自动归档").rect
     let r_idle = t.get(.Radio, label="空闲就归档").rect
     let r_review = t.get(.Radio, label="按模型判断").rect
-    { let __mbt_aa_7461 = t.get(.Radio, label="空闲就归档").check; let __mbt_aa_7462 = Some(view::Check::On); let __mbt_aa_7463 : String = at; if !(__mbt_aa_7461 == __mbt_aa_7462) { panic("assert_eq failed at permissions_wbtest.mbt:152" + ": " + __mbt_aa_7463) } }
+    { let __mbt_aa_7501 = t.get(.Radio, label="空闲就归档").check; let __mbt_aa_7502 = Some(view::Check::On); let __mbt_aa_7503 : String = at; if !(__mbt_aa_7501 == __mbt_aa_7502) { panic("assert_eq failed at permissions_wbtest.mbt:152" + ": " + __mbt_aa_7503) } }
 
     // Branch A: click/tap 按模型判断 while archiving.save is delayed -> holds optimistic selection until Ok + topic.
     let target_x = r_review.0 + r_review.2 / 2.0
@@ -168,7 +168,7 @@ test "a station's archiving: delayed save holds optimistic radio and capsule, se
       t.frame()
       t.touch(2, target_x, target_y)
     }
-    { let __mbt_aa_7464 = pending_reply.v is Some(_); let __mbt_aa_7465 : String = "\{at}: archiving.save must be in flight"; if !(__mbt_aa_7464) { panic("assertion failed at permissions_wbtest.mbt:167: " + __mbt_aa_7465) } }
+    { let __mbt_aa_7504 = pending_reply.v is Some(_); let __mbt_aa_7505 : String = "\{at}: archiving.save must be in flight"; if !(__mbt_aa_7504) { panic("assertion failed at permissions_wbtest.mbt:167: " + __mbt_aa_7505) } }
     let samples = mbt_compat::ref_new(0)
     let reached = mbt_compat::ref_new(false)
     let drifted : Array[String] = []
@@ -202,47 +202,47 @@ test "a station's archiving: delayed save holds optimistic radio and capsule, se
     }))
     t.run_for(ui::move_most_ms)
     t.each_frame(Option::None)
-    { let __mbt_aa_7466 = samples.v > 0; let __mbt_aa_7467 : String = "\{at}: must sample in-flight frames"; if !(__mbt_aa_7466) { panic("assertion failed at permissions_wbtest.mbt:203: " + __mbt_aa_7467) } }
-    { let __mbt_aa_7468 = reached.v; let __mbt_aa_7469 : String = "\{at}: capsule must reach 按模型判断 while in flight"; if !(__mbt_aa_7468) { panic("assertion failed at permissions_wbtest.mbt:204: " + __mbt_aa_7469) } }
-    { let __mbt_aa_7470 = drifted.is_empty(); let __mbt_aa_7471 : String = "\{at}: drifted while archiving.save in flight: \{drifted.join("; ")}"; if !(__mbt_aa_7470) { panic("assertion failed at permissions_wbtest.mbt:205: " + __mbt_aa_7471) } }
+    { let __mbt_aa_7506 = samples.v > 0; let __mbt_aa_7507 : String = "\{at}: must sample in-flight frames"; if !(__mbt_aa_7506) { panic("assertion failed at permissions_wbtest.mbt:203: " + __mbt_aa_7507) } }
+    { let __mbt_aa_7508 = reached.v; let __mbt_aa_7509 : String = "\{at}: capsule must reach 按模型判断 while in flight"; if !(__mbt_aa_7508) { panic("assertion failed at permissions_wbtest.mbt:204: " + __mbt_aa_7509) } }
+    { let __mbt_aa_7510 = drifted.is_empty(); let __mbt_aa_7511 : String = "\{at}: drifted while archiving.save in flight: \{drifted.join("; ")}"; if !(__mbt_aa_7510) { panic("assertion failed at permissions_wbtest.mbt:205: " + __mbt_aa_7511) } }
     let (rects_wait, glasses_wait) = mode_visuals(t, r_off, r_review)
-    { let __mbt_aa_7472 = glasses_wait.length(); let __mbt_aa_7473 = 0; let __mbt_aa_7474 : String = "\{at}: in-flight resting must have 0 glass"; if !(__mbt_aa_7472 == __mbt_aa_7473) { panic("assert_eq failed at permissions_wbtest.mbt:207" + ": " + __mbt_aa_7474) } }
-    { let __mbt_aa_7475 = rects_wait.length(); let __mbt_aa_7476 = 1; let __mbt_aa_7477 : String = "\{at}: in-flight resting must have 1 capsule"; if !(__mbt_aa_7475 == __mbt_aa_7476) { panic("assert_eq failed at permissions_wbtest.mbt:208" + ": " + __mbt_aa_7477) } }
-    { let __mbt_aa_7478 = (rects_wait[0].0 + rects_wait[0].2 / 2.0 - target_x).abs() < 1.0; let __mbt_aa_7479 : String = "\{at}: in-flight capsule must align with 按模型判断"; if !(__mbt_aa_7478) { panic("assertion failed at permissions_wbtest.mbt:209: " + __mbt_aa_7479) } }
+    { let __mbt_aa_7512 = glasses_wait.length(); let __mbt_aa_7513 = 0; let __mbt_aa_7514 : String = "\{at}: in-flight resting must have 0 glass"; if !(__mbt_aa_7512 == __mbt_aa_7513) { panic("assert_eq failed at permissions_wbtest.mbt:207" + ": " + __mbt_aa_7514) } }
+    { let __mbt_aa_7515 = rects_wait.length(); let __mbt_aa_7516 = 1; let __mbt_aa_7517 : String = "\{at}: in-flight resting must have 1 capsule"; if !(__mbt_aa_7515 == __mbt_aa_7516) { panic("assert_eq failed at permissions_wbtest.mbt:208" + ": " + __mbt_aa_7517) } }
+    { let __mbt_aa_7518 = (rects_wait[0].0 + rects_wait[0].2 / 2.0 - target_x).abs() < 1.0; let __mbt_aa_7519 : String = "\{at}: in-flight capsule must align with 按模型判断"; if !(__mbt_aa_7518) { panic("assertion failed at permissions_wbtest.mbt:209: " + __mbt_aa_7519) } }
     // Deliver Ok + server topic update -> settles cleanly on 按模型判断.
     match pending_reply.v {
       Some(done) => {
         pending_reply.v = Option::None
         done(Ok(mbt_compat::MbtJson::Object(mbt_compat::ordered_map_new())))
       }
-      Option::None => { let __mbt_aa_7480 = "\{at}: missing pending_reply"; panic("abort: fail at permissions_wbtest.mbt:216: " + __mbt_aa_7480) }
+      Option::None => { let __mbt_aa_7520 = "\{at}: missing pending_reply"; panic("abort: fail at permissions_wbtest.mbt:216: " + __mbt_aa_7520) }
     }
     server_mode.set(Some("reviewed"))
     t.run_for(ui::move_most_ms)
-    { let __mbt_aa_7481 = t.get(.Radio, label="按模型判断").check; let __mbt_aa_7482 = Some(view::Check::On); let __mbt_aa_7483 : String = at; if !(__mbt_aa_7481 == __mbt_aa_7482) { panic("assert_eq failed at permissions_wbtest.mbt:220" + ": " + __mbt_aa_7483) } }
+    { let __mbt_aa_7521 = t.get(.Radio, label="按模型判断").check; let __mbt_aa_7522 = Some(view::Check::On); let __mbt_aa_7523 : String = at; if !(__mbt_aa_7521 == __mbt_aa_7522) { panic("assert_eq failed at permissions_wbtest.mbt:220" + ": " + __mbt_aa_7523) } }
     let (rects_ok, glasses_ok) = mode_visuals(t, r_off, r_review)
-    { let __mbt_aa_7484 = glasses_ok.length(); let __mbt_aa_7485 = 0; let __mbt_aa_7486 : String = "\{at}: Ok settled must have 0 glass"; if !(__mbt_aa_7484 == __mbt_aa_7485) { panic("assert_eq failed at permissions_wbtest.mbt:222" + ": " + __mbt_aa_7486) } }
-    { let __mbt_aa_7487 = rects_ok.length(); let __mbt_aa_7488 = 1; let __mbt_aa_7489 : String = "\{at}: Ok settled must have 1 resting capsule"; if !(__mbt_aa_7487 == __mbt_aa_7488) { panic("assert_eq failed at permissions_wbtest.mbt:223" + ": " + __mbt_aa_7489) } }
-    { let __mbt_aa_7490 = (rects_ok[0].0 + rects_ok[0].2 / 2.0 - target_x).abs() < 1.0; let __mbt_aa_7491 : String = "\{at}: Ok capsule must align with 按模型判断"; if !(__mbt_aa_7490) { panic("assertion failed at permissions_wbtest.mbt:224: " + __mbt_aa_7491) } }
+    { let __mbt_aa_7524 = glasses_ok.length(); let __mbt_aa_7525 = 0; let __mbt_aa_7526 : String = "\{at}: Ok settled must have 0 glass"; if !(__mbt_aa_7524 == __mbt_aa_7525) { panic("assert_eq failed at permissions_wbtest.mbt:222" + ": " + __mbt_aa_7526) } }
+    { let __mbt_aa_7527 = rects_ok.length(); let __mbt_aa_7528 = 1; let __mbt_aa_7529 : String = "\{at}: Ok settled must have 1 resting capsule"; if !(__mbt_aa_7527 == __mbt_aa_7528) { panic("assert_eq failed at permissions_wbtest.mbt:223" + ": " + __mbt_aa_7529) } }
+    { let __mbt_aa_7530 = (rects_ok[0].0 + rects_ok[0].2 / 2.0 - target_x).abs() < 1.0; let __mbt_aa_7531 : String = "\{at}: Ok capsule must align with 按模型判断"; if !(__mbt_aa_7530) { panic("assertion failed at permissions_wbtest.mbt:224: " + __mbt_aa_7531) } }
 
     // Branch B1: async Err reverts Radio and resting capsule to server-confirmed 按模型判断.
     t.click(.Radio, label="空闲就归档")
     t.run_for(ui::move_most_ms / 2.0)
-    { let __mbt_aa_7492 = pending_reply.v is Some(_); let __mbt_aa_7493 : String = "\{at}: async Err archiving.save must be in flight"; if !(__mbt_aa_7492) { panic("assertion failed at permissions_wbtest.mbt:229: " + __mbt_aa_7493) } }
-    { let __mbt_aa_7494 = t.get(.Radio, label="空闲就归档").check; let __mbt_aa_7495 = Some(view::Check::On); let __mbt_aa_7496 : String = "\{at}: optimistic switch before async Err"; if !(__mbt_aa_7494 == __mbt_aa_7495) { panic("assert_eq failed at permissions_wbtest.mbt:230" + ": " + __mbt_aa_7496) } }
+    { let __mbt_aa_7532 = pending_reply.v is Some(_); let __mbt_aa_7533 : String = "\{at}: async Err archiving.save must be in flight"; if !(__mbt_aa_7532) { panic("assertion failed at permissions_wbtest.mbt:229: " + __mbt_aa_7533) } }
+    { let __mbt_aa_7534 = t.get(.Radio, label="空闲就归档").check; let __mbt_aa_7535 = Some(view::Check::On); let __mbt_aa_7536 : String = "\{at}: optimistic switch before async Err"; if !(__mbt_aa_7534 == __mbt_aa_7535) { panic("assert_eq failed at permissions_wbtest.mbt:230" + ": " + __mbt_aa_7536) } }
     match pending_reply.v {
       Some(done) => {
         pending_reply.v = Option::None
         done(Err(mbt_compat::MbtJson::Object(({ let __mbt_pairs_234_31 : Array[(String, mbt_compat::MbtJson)] = [("message", mbt_compat::MbtJson::String("save failed"))]; mbt_compat::ordered_map_from_array(__mbt_pairs_234_31) }))))
       }
-      Option::None => { let __mbt_aa_7497 = "\{at}: missing pending_reply for async Err"; panic("abort: fail at permissions_wbtest.mbt:236: " + __mbt_aa_7497) }
+      Option::None => { let __mbt_aa_7537 = "\{at}: missing pending_reply for async Err"; panic("abort: fail at permissions_wbtest.mbt:236: " + __mbt_aa_7537) }
     }
     t.run_for(ui::move_most_ms * 2.0)
-    { let __mbt_aa_7498 = t.get(.Radio, label="按模型判断").check; let __mbt_aa_7499 = Some(view::Check::On); let __mbt_aa_7500 : String = "\{at}: async Err must revert radio"; if !(__mbt_aa_7498 == __mbt_aa_7499) { panic("assert_eq failed at permissions_wbtest.mbt:239" + ": " + __mbt_aa_7500) } }
+    { let __mbt_aa_7538 = t.get(.Radio, label="按模型判断").check; let __mbt_aa_7539 = Some(view::Check::On); let __mbt_aa_7540 : String = "\{at}: async Err must revert radio"; if !(__mbt_aa_7538 == __mbt_aa_7539) { panic("assert_eq failed at permissions_wbtest.mbt:239" + ": " + __mbt_aa_7540) } }
     let (rects_err, glasses_err) = mode_visuals(t, r_off, r_review)
-    { let __mbt_aa_7501 = glasses_err.length(); let __mbt_aa_7502 = 0; let __mbt_aa_7503 : String = "\{at}: async Err settled must have 0 glass"; if !(__mbt_aa_7501 == __mbt_aa_7502) { panic("assert_eq failed at permissions_wbtest.mbt:241" + ": " + __mbt_aa_7503) } }
-    { let __mbt_aa_7504 = rects_err.length(); let __mbt_aa_7505 = 1; let __mbt_aa_7506 : String = "\{at}: async Err settled must have 1 resting capsule"; if !(__mbt_aa_7504 == __mbt_aa_7505) { panic("assert_eq failed at permissions_wbtest.mbt:242" + ": " + __mbt_aa_7506) } }
-    { let __mbt_aa_7507 = (rects_err[0].0 + rects_err[0].2 / 2.0 - target_x).abs() < 1.0; let __mbt_aa_7508 : String = "\{at}: async Err capsule must revert to 按模型判断"; if !(__mbt_aa_7507) { panic("assertion failed at permissions_wbtest.mbt:243: " + __mbt_aa_7508) } }
+    { let __mbt_aa_7541 = glasses_err.length(); let __mbt_aa_7542 = 0; let __mbt_aa_7543 : String = "\{at}: async Err settled must have 0 glass"; if !(__mbt_aa_7541 == __mbt_aa_7542) { panic("assert_eq failed at permissions_wbtest.mbt:241" + ": " + __mbt_aa_7543) } }
+    { let __mbt_aa_7544 = rects_err.length(); let __mbt_aa_7545 = 1; let __mbt_aa_7546 : String = "\{at}: async Err settled must have 1 resting capsule"; if !(__mbt_aa_7544 == __mbt_aa_7545) { panic("assert_eq failed at permissions_wbtest.mbt:242" + ": " + __mbt_aa_7546) } }
+    { let __mbt_aa_7547 = (rects_err[0].0 + rects_err[0].2 / 2.0 - target_x).abs() < 1.0; let __mbt_aa_7548 : String = "\{at}: async Err capsule must revert to 按模型判断"; if !(__mbt_aa_7547) { panic("assertion failed at permissions_wbtest.mbt:243: " + __mbt_aa_7548) } }
 
     // Branch B2: sync Err (e.g. read-only) keeps Radio and resting capsule aligned on 按模型判断.
     sync_fail.v = true
@@ -255,11 +255,11 @@ test "a station's archiving: delayed save holds optimistic radio and capsule, se
       t.touch(2, ix, iy)
     }
     t.run_for(ui::move_most_ms * 2.0)
-    { let __mbt_aa_7509 = t.get(.Radio, label="按模型判断").check; let __mbt_aa_7510 = Some(view::Check::On); let __mbt_aa_7511 : String = "\{at}: sync Err must keep radio on 按模型判断"; if !(__mbt_aa_7509 == __mbt_aa_7510) { panic("assert_eq failed at permissions_wbtest.mbt:256" + ": " + __mbt_aa_7511) } }
+    { let __mbt_aa_7549 = t.get(.Radio, label="按模型判断").check; let __mbt_aa_7550 = Some(view::Check::On); let __mbt_aa_7551 : String = "\{at}: sync Err must keep radio on 按模型判断"; if !(__mbt_aa_7549 == __mbt_aa_7550) { panic("assert_eq failed at permissions_wbtest.mbt:256" + ": " + __mbt_aa_7551) } }
     let (rects_sync, glasses_sync) = mode_visuals(t, r_off, r_review)
-    { let __mbt_aa_7512 = glasses_sync.length(); let __mbt_aa_7513 = 0; let __mbt_aa_7514 : String = "\{at}: sync Err settled must have 0 glass"; if !(__mbt_aa_7512 == __mbt_aa_7513) { panic("assert_eq failed at permissions_wbtest.mbt:258" + ": " + __mbt_aa_7514) } }
-    { let __mbt_aa_7515 = rects_sync.length(); let __mbt_aa_7516 = 1; let __mbt_aa_7517 : String = "\{at}: sync Err settled must have 1 resting capsule"; if !(__mbt_aa_7515 == __mbt_aa_7516) { panic("assert_eq failed at permissions_wbtest.mbt:259" + ": " + __mbt_aa_7517) } }
-    { let __mbt_aa_7518 = (rects_sync[0].0 + rects_sync[0].2 / 2.0 - target_x).abs() < 1.0; let __mbt_aa_7519 : String = "\{at}: sync Err capsule must stay on 按模型判断"; if !(__mbt_aa_7518) { panic("assertion failed at permissions_wbtest.mbt:260: " + __mbt_aa_7519) } }
+    { let __mbt_aa_7552 = glasses_sync.length(); let __mbt_aa_7553 = 0; let __mbt_aa_7554 : String = "\{at}: sync Err settled must have 0 glass"; if !(__mbt_aa_7552 == __mbt_aa_7553) { panic("assert_eq failed at permissions_wbtest.mbt:258" + ": " + __mbt_aa_7554) } }
+    { let __mbt_aa_7555 = rects_sync.length(); let __mbt_aa_7556 = 1; let __mbt_aa_7557 : String = "\{at}: sync Err settled must have 1 resting capsule"; if !(__mbt_aa_7555 == __mbt_aa_7556) { panic("assert_eq failed at permissions_wbtest.mbt:259" + ": " + __mbt_aa_7557) } }
+    { let __mbt_aa_7558 = (rects_sync[0].0 + rects_sync[0].2 / 2.0 - target_x).abs() < 1.0; let __mbt_aa_7559 : String = "\{at}: sync Err capsule must stay on 按模型判断"; if !(__mbt_aa_7558) { panic("assertion failed at permissions_wbtest.mbt:260: " + __mbt_aa_7559) } }
   }
 }
 
@@ -273,53 +273,53 @@ test "a station's archiving: Ok-before-topic uses write receipt so sibling choic
   let server_state : signals::Signal[Option[((String, Double, Double, Bool), Int)]] = signals::signal(Option::None)
   let calls : Array[(mbt_compat::MbtJson, (Result[mbt_compat::MbtJson, mbt_compat::MbtJson]) -> Unit)] = []
   let over = fn(base : sfbase::Source) -> sfbase::Source {
-    { let __mbt_su_b_7520 : sfbase::Source = base; sfbase::Source::{ topic_read: fn(name, params) {
+    { let __mbt_su_b_7560 : sfbase::Source = base; sfbase::Source::{ topic_read: fn(name, params) {
       let r = base.topic(name, params).get().snapshot()
       if name == "station" {
         match server_state.get() {
           Some(((m, d, sl, rev), ver)) =>
-          { let __mbt_su_b_7521 = r; let __mbt_su_f_7522 : Int = r.version + ver; let __mbt_su_f_7523 : Option[mbt_compat::MbtJson] = mbt_compat::opt_map(r.value, fn(v) { archiving_patch(v, m, d, sl, rev) }); sfbase::Topic::{ ..__mbt_su_b_7521, version: __mbt_su_f_7522, value: __mbt_su_f_7523 } }
+          { let __mbt_su_b_7561 = r; let __mbt_su_f_7562 : Int = r.version + ver; let __mbt_su_f_7563 : Option[mbt_compat::MbtJson] = mbt_compat::opt_map(r.value, fn(v) { archiving_patch(v, m, d, sl, rev) }); sfbase::Topic::{ ..__mbt_su_b_7561, version: __mbt_su_f_7562, value: __mbt_su_f_7563 } }
           Option::None => r
         }
       } else {
         r
       }
-    }, topic_key: __mbt_su_b_7520.topic_key, topic_keyed: __mbt_su_b_7520.topic_keyed, topic_scope: __mbt_su_b_7520.topic_scope, topic_alive: __mbt_su_b_7520.topic_alive, topic_lease_own: __mbt_su_b_7520.topic_lease_own, waits: __mbt_su_b_7520.waits, generation: __mbt_su_b_7520.generation, call: fn(name, params, done) {
+    }, topic_key: __mbt_su_b_7560.topic_key, topic_keyed: __mbt_su_b_7560.topic_keyed, topic_scope: __mbt_su_b_7560.topic_scope, topic_alive: __mbt_su_b_7560.topic_alive, topic_lease_own: __mbt_su_b_7560.topic_lease_own, waits: __mbt_su_b_7560.waits, generation: __mbt_su_b_7560.generation, call: fn(name, params, done) {
       if name == "archiving.save" {
         calls.push((params, done))
       } else {
         (base.call)(name, params, done)
       }
-    }, call_bytes: __mbt_su_b_7520.call_bytes, read_bytes: __mbt_su_b_7520.read_bytes, read_going: __mbt_su_b_7520.read_going, stream: __mbt_su_b_7520.stream, cancel: __mbt_su_b_7520.cancel, sign_in: __mbt_su_b_7520.sign_in, signing_in: __mbt_su_b_7520.signing_in, sign_in_step: __mbt_su_b_7520.sign_in_step, picture: __mbt_su_b_7520.picture, picture_waits: __mbt_su_b_7520.picture_waits, fatal: __mbt_su_b_7520.fatal, file: __mbt_su_b_7520.file, poster: __mbt_su_b_7520.poster, draft_picture: __mbt_su_b_7520.draft_picture, images: __mbt_su_b_7520.images, now: __mbt_su_b_7520.now, leave: __mbt_su_b_7520.leave, release: __mbt_su_b_7520.release, refresh: __mbt_su_b_7520.refresh, read_only: __mbt_su_b_7520.read_only, reads_ahead: __mbt_su_b_7520.reads_ahead, asks_devices: __mbt_su_b_7520.asks_devices, asks_outline: __mbt_su_b_7520.asks_outline, switches_ahead: __mbt_su_b_7520.switches_ahead, asks_station_updates: __mbt_su_b_7520.asks_station_updates, asks_station_move: __mbt_su_b_7520.asks_station_move, asks_station_workspaces: __mbt_su_b_7520.asks_station_workspaces, asks_terminals: __mbt_su_b_7520.asks_terminals, asks_agent_rates: __mbt_su_b_7520.asks_agent_rates, swr_views: __mbt_su_b_7520.swr_views, gates_opens: __mbt_su_b_7520.gates_opens } }
+    }, call_bytes: __mbt_su_b_7560.call_bytes, read_bytes: __mbt_su_b_7560.read_bytes, read_going: __mbt_su_b_7560.read_going, stream: __mbt_su_b_7560.stream, cancel: __mbt_su_b_7560.cancel, sign_in: __mbt_su_b_7560.sign_in, signing_in: __mbt_su_b_7560.signing_in, sign_in_step: __mbt_su_b_7560.sign_in_step, picture: __mbt_su_b_7560.picture, picture_waits: __mbt_su_b_7560.picture_waits, fatal: __mbt_su_b_7560.fatal, file: __mbt_su_b_7560.file, poster: __mbt_su_b_7560.poster, draft_picture: __mbt_su_b_7560.draft_picture, images: __mbt_su_b_7560.images, now: __mbt_su_b_7560.now, leave: __mbt_su_b_7560.leave, release: __mbt_su_b_7560.release, refresh: __mbt_su_b_7560.refresh, read_only: __mbt_su_b_7560.read_only, reads_ahead: __mbt_su_b_7560.reads_ahead, asks_devices: __mbt_su_b_7560.asks_devices, asks_outline: __mbt_su_b_7560.asks_outline, switches_ahead: __mbt_su_b_7560.switches_ahead, asks_station_updates: __mbt_su_b_7560.asks_station_updates, asks_station_move: __mbt_su_b_7560.asks_station_move, asks_station_workspaces: __mbt_su_b_7560.asks_station_workspaces, asks_terminals: __mbt_su_b_7560.asks_terminals, asks_agent_rates: __mbt_su_b_7560.asks_agent_rates, swr_views: __mbt_su_b_7560.swr_views, gates_opens: __mbt_su_b_7560.gates_opens } }
   }
   let t = setting_tester(.StationArchiving("ws1/st1"), 390.0, platform=0, over=over)
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_7524 = t.get(.Radio, label="空闲就归档").check; let __mbt_aa_7525 = Some(view::Check::On); if !(__mbt_aa_7524 == __mbt_aa_7525) { panic("assert_eq failed at permissions_wbtest.mbt:306") } }
+  { let __mbt_aa_7564 = t.get(.Radio, label="空闲就归档").check; let __mbt_aa_7565 = Some(view::Check::On); if !(__mbt_aa_7564 == __mbt_aa_7565) { panic("assert_eq failed at permissions_wbtest.mbt:306") } }
   // 1. Click 按模型判断 -> 1st archiving.save in flight; sibling Slack choice is locked while in flight.
   t.click(.Radio, label="按模型判断")
   t.run_for(ui::move_most_ms / 2.0)
-  { let __mbt_aa_7526 = calls.length(); let __mbt_aa_7527 = 1; let __mbt_aa_7528 : String = "expected 1st archiving.save for 按模型判断"; if !(__mbt_aa_7526 == __mbt_aa_7527) { panic("assert_eq failed at permissions_wbtest.mbt:310" + ": " + __mbt_aa_7528) } }
-  { let __mbt_aa_7529 = settings::field(Some(calls[0].0), "reviewed"); let __mbt_aa_7530 = Some(mbt_compat::MbtJson::True); if !(__mbt_aa_7529 == __mbt_aa_7530) { panic("assert_eq failed at permissions_wbtest.mbt:311") } }
+  { let __mbt_aa_7566 = calls.length(); let __mbt_aa_7567 = 1; let __mbt_aa_7568 : String = "expected 1st archiving.save for 按模型判断"; if !(__mbt_aa_7566 == __mbt_aa_7567) { panic("assert_eq failed at permissions_wbtest.mbt:310" + ": " + __mbt_aa_7568) } }
+  { let __mbt_aa_7569 = settings::field(Some(calls[0].0), "reviewed"); let __mbt_aa_7570 = Some(mbt_compat::MbtJson::True); if !(__mbt_aa_7569 == __mbt_aa_7570) { panic("assert_eq failed at permissions_wbtest.mbt:311") } }
   let slack_7 = t.all(.Radio, label="7 天")[1].rect
   t.tap(slack_7.0 + slack_7.2 / 2.0, slack_7.1 + slack_7.3 / 2.0)
   t.run_for(ui::move_most_ms / 2.0)
-  { let __mbt_aa_7531 = calls.length(); let __mbt_aa_7532 = 1; let __mbt_aa_7533 : String = "sibling choice must stay locked while 1st PUT is in flight"; if !(__mbt_aa_7531 == __mbt_aa_7532) { panic("assert_eq failed at permissions_wbtest.mbt:315" + ": " + __mbt_aa_7533) } }
+  { let __mbt_aa_7571 = calls.length(); let __mbt_aa_7572 = 1; let __mbt_aa_7573 : String = "sibling choice must stay locked while 1st PUT is in flight"; if !(__mbt_aa_7571 == __mbt_aa_7572) { panic("assert_eq failed at permissions_wbtest.mbt:315" + ": " + __mbt_aa_7573) } }
   // 2. Deliver Ok with real write receipt (days=1, slackDays=3, reviewed=true), BEFORE station topic updates.
   (calls[0].1)(Ok(archiving_receipt(1.0, 3.0, true)))
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_7534 = t.get(.Radio, label="按模型判断").check; let __mbt_aa_7535 = Some(view::Check::On); let __mbt_aa_7536 : String = "Ok receipt must hold 按模型判断 before topic"; if !(__mbt_aa_7534 == __mbt_aa_7535) { panic("assert_eq failed at permissions_wbtest.mbt:319" + ": " + __mbt_aa_7536) } }
+  { let __mbt_aa_7574 = t.get(.Radio, label="按模型判断").check; let __mbt_aa_7575 = Some(view::Check::On); let __mbt_aa_7576 : String = "Ok receipt must hold 按模型判断 before topic"; if !(__mbt_aa_7574 == __mbt_aa_7575) { panic("assert_eq failed at permissions_wbtest.mbt:319" + ": " + __mbt_aa_7576) } }
   // 3. Immediately click Slack 7 天 before station topic arrives -> unlocked via receipt, emits 2nd PUT with reviewed=true (never stale false!).
   t.tap(slack_7.0 + slack_7.2 / 2.0, slack_7.1 + slack_7.3 / 2.0)
   t.run_for(ui::move_most_ms / 2.0)
-  { let __mbt_aa_7537 = calls.length(); let __mbt_aa_7538 = 2; let __mbt_aa_7539 : String = "Ok-before-topic must unlock immediately using receipt"; if !(__mbt_aa_7537 == __mbt_aa_7538) { panic("assert_eq failed at permissions_wbtest.mbt:323" + ": " + __mbt_aa_7539) } }
-  { let __mbt_aa_7540 = settings::number(Some(calls[1].0), "days"); let __mbt_aa_7541 = 1.0; if !(__mbt_aa_7540 == __mbt_aa_7541) { panic("assert_eq failed at permissions_wbtest.mbt:324") } }
-  { let __mbt_aa_7542 = settings::number(Some(calls[1].0), "slackDays"); let __mbt_aa_7543 = 7.0; if !(__mbt_aa_7542 == __mbt_aa_7543) { panic("assert_eq failed at permissions_wbtest.mbt:325") } }
-  { let __mbt_aa_7544 = settings::field(Some(calls[1].0), "reviewed"); let __mbt_aa_7545 = Some(mbt_compat::MbtJson::True); if !(__mbt_aa_7544 == __mbt_aa_7545) { panic("assert_eq failed at permissions_wbtest.mbt:326") } }
+  { let __mbt_aa_7577 = calls.length(); let __mbt_aa_7578 = 2; let __mbt_aa_7579 : String = "Ok-before-topic must unlock immediately using receipt"; if !(__mbt_aa_7577 == __mbt_aa_7578) { panic("assert_eq failed at permissions_wbtest.mbt:323" + ": " + __mbt_aa_7579) } }
+  { let __mbt_aa_7580 = settings::number(Some(calls[1].0), "days"); let __mbt_aa_7581 = 1.0; if !(__mbt_aa_7580 == __mbt_aa_7581) { panic("assert_eq failed at permissions_wbtest.mbt:324") } }
+  { let __mbt_aa_7582 = settings::number(Some(calls[1].0), "slackDays"); let __mbt_aa_7583 = 7.0; if !(__mbt_aa_7582 == __mbt_aa_7583) { panic("assert_eq failed at permissions_wbtest.mbt:325") } }
+  { let __mbt_aa_7584 = settings::field(Some(calls[1].0), "reviewed"); let __mbt_aa_7585 = Some(mbt_compat::MbtJson::True); if !(__mbt_aa_7584 == __mbt_aa_7585) { panic("assert_eq failed at permissions_wbtest.mbt:326") } }
   // 4. If 2nd PUT fails, UI reverts to 1st confirmed receipt (按模型判断 / Slack 3 天), not stale pre-1st view().
   (calls[1].1)(Err(mbt_compat::MbtJson::Object(({ let __mbt_pairs_328_33 : Array[(String, mbt_compat::MbtJson)] = [("message", mbt_compat::MbtJson::String("2nd save failed"))]; mbt_compat::ordered_map_from_array(__mbt_pairs_328_33) }))))
   t.run_for(ui::move_most_ms * 2.0)
-  { let __mbt_aa_7546 = t.get(.Radio, label="按模型判断").check; let __mbt_aa_7547 = Some(view::Check::On); let __mbt_aa_7548 : String = "failed 2nd PUT keeps 1st acked receipt"; if !(__mbt_aa_7546 == __mbt_aa_7547) { panic("assert_eq failed at permissions_wbtest.mbt:330" + ": " + __mbt_aa_7548) } }
-  { let __mbt_aa_7549 = t.all(.Radio, label="3 天")[1].check; let __mbt_aa_7550 = Some(view::Check::On); let __mbt_aa_7551 : String = "failed 2nd PUT reverts Slack to 3 天"; if !(__mbt_aa_7549 == __mbt_aa_7550) { panic("assert_eq failed at permissions_wbtest.mbt:331" + ": " + __mbt_aa_7551) } }
+  { let __mbt_aa_7586 = t.get(.Radio, label="按模型判断").check; let __mbt_aa_7587 = Some(view::Check::On); let __mbt_aa_7588 : String = "failed 2nd PUT keeps 1st acked receipt"; if !(__mbt_aa_7586 == __mbt_aa_7587) { panic("assert_eq failed at permissions_wbtest.mbt:330" + ": " + __mbt_aa_7588) } }
+  { let __mbt_aa_7589 = t.all(.Radio, label="3 天")[1].check; let __mbt_aa_7590 = Some(view::Check::On); let __mbt_aa_7591 : String = "failed 2nd PUT reverts Slack to 3 天"; if !(__mbt_aa_7589 == __mbt_aa_7590) { panic("assert_eq failed at permissions_wbtest.mbt:331" + ": " + __mbt_aa_7591) } }
 }
 
 ///|
@@ -327,24 +327,24 @@ test "a station's archiving: idle days choice holds optimistic state on delayed 
   let server_days : signals::Signal[Option[(Double, Int)]] = signals::signal(Option::None)
   let pending_reply : mbt_compat::Ref[Option[(Result[mbt_compat::MbtJson, mbt_compat::MbtJson]) -> Unit]] = mbt_compat::ref_new(Option::None)
   let over = fn(base : sfbase::Source) -> sfbase::Source {
-    { let __mbt_su_b_7552 : sfbase::Source = base; sfbase::Source::{ topic_read: fn(name, params) {
+    { let __mbt_su_b_7592 : sfbase::Source = base; sfbase::Source::{ topic_read: fn(name, params) {
       let r = base.topic(name, params).get().snapshot()
       if name == "station" {
         match server_days.get() {
           Some((d, ver)) =>
-          { let __mbt_su_b_7553 = r; let __mbt_su_f_7554 : Int = r.version + ver; let __mbt_su_f_7555 : Option[mbt_compat::MbtJson] = mbt_compat::opt_map(r.value, fn(v) { archiving_patch(v, "idle", d, 3.0, false) }); sfbase::Topic::{ ..__mbt_su_b_7553, version: __mbt_su_f_7554, value: __mbt_su_f_7555 } }
+          { let __mbt_su_b_7593 = r; let __mbt_su_f_7594 : Int = r.version + ver; let __mbt_su_f_7595 : Option[mbt_compat::MbtJson] = mbt_compat::opt_map(r.value, fn(v) { archiving_patch(v, "idle", d, 3.0, false) }); sfbase::Topic::{ ..__mbt_su_b_7593, version: __mbt_su_f_7594, value: __mbt_su_f_7595 } }
           Option::None => r
         }
       } else {
         r
       }
-    }, topic_key: __mbt_su_b_7552.topic_key, topic_keyed: __mbt_su_b_7552.topic_keyed, topic_scope: __mbt_su_b_7552.topic_scope, topic_alive: __mbt_su_b_7552.topic_alive, topic_lease_own: __mbt_su_b_7552.topic_lease_own, waits: __mbt_su_b_7552.waits, generation: __mbt_su_b_7552.generation, call: fn(name, params, done) {
+    }, topic_key: __mbt_su_b_7592.topic_key, topic_keyed: __mbt_su_b_7592.topic_keyed, topic_scope: __mbt_su_b_7592.topic_scope, topic_alive: __mbt_su_b_7592.topic_alive, topic_lease_own: __mbt_su_b_7592.topic_lease_own, waits: __mbt_su_b_7592.waits, generation: __mbt_su_b_7592.generation, call: fn(name, params, done) {
       if name == "archiving.save" {
         pending_reply.v = Some(done)
       } else {
         (base.call)(name, params, done)
       }
-    }, call_bytes: __mbt_su_b_7552.call_bytes, read_bytes: __mbt_su_b_7552.read_bytes, read_going: __mbt_su_b_7552.read_going, stream: __mbt_su_b_7552.stream, cancel: __mbt_su_b_7552.cancel, sign_in: __mbt_su_b_7552.sign_in, signing_in: __mbt_su_b_7552.signing_in, sign_in_step: __mbt_su_b_7552.sign_in_step, picture: __mbt_su_b_7552.picture, picture_waits: __mbt_su_b_7552.picture_waits, fatal: __mbt_su_b_7552.fatal, file: __mbt_su_b_7552.file, poster: __mbt_su_b_7552.poster, draft_picture: __mbt_su_b_7552.draft_picture, images: __mbt_su_b_7552.images, now: __mbt_su_b_7552.now, leave: __mbt_su_b_7552.leave, release: __mbt_su_b_7552.release, refresh: __mbt_su_b_7552.refresh, read_only: __mbt_su_b_7552.read_only, reads_ahead: __mbt_su_b_7552.reads_ahead, asks_devices: __mbt_su_b_7552.asks_devices, asks_outline: __mbt_su_b_7552.asks_outline, switches_ahead: __mbt_su_b_7552.switches_ahead, asks_station_updates: __mbt_su_b_7552.asks_station_updates, asks_station_move: __mbt_su_b_7552.asks_station_move, asks_station_workspaces: __mbt_su_b_7552.asks_station_workspaces, asks_terminals: __mbt_su_b_7552.asks_terminals, asks_agent_rates: __mbt_su_b_7552.asks_agent_rates, swr_views: __mbt_su_b_7552.swr_views, gates_opens: __mbt_su_b_7552.gates_opens } }
+    }, call_bytes: __mbt_su_b_7592.call_bytes, read_bytes: __mbt_su_b_7592.read_bytes, read_going: __mbt_su_b_7592.read_going, stream: __mbt_su_b_7592.stream, cancel: __mbt_su_b_7592.cancel, sign_in: __mbt_su_b_7592.sign_in, signing_in: __mbt_su_b_7592.signing_in, sign_in_step: __mbt_su_b_7592.sign_in_step, picture: __mbt_su_b_7592.picture, picture_waits: __mbt_su_b_7592.picture_waits, fatal: __mbt_su_b_7592.fatal, file: __mbt_su_b_7592.file, poster: __mbt_su_b_7592.poster, draft_picture: __mbt_su_b_7592.draft_picture, images: __mbt_su_b_7592.images, now: __mbt_su_b_7592.now, leave: __mbt_su_b_7592.leave, release: __mbt_su_b_7592.release, refresh: __mbt_su_b_7592.refresh, read_only: __mbt_su_b_7592.read_only, reads_ahead: __mbt_su_b_7592.reads_ahead, asks_devices: __mbt_su_b_7592.asks_devices, asks_outline: __mbt_su_b_7592.asks_outline, switches_ahead: __mbt_su_b_7592.switches_ahead, asks_station_updates: __mbt_su_b_7592.asks_station_updates, asks_station_move: __mbt_su_b_7592.asks_station_move, asks_station_workspaces: __mbt_su_b_7592.asks_station_workspaces, asks_terminals: __mbt_su_b_7592.asks_terminals, asks_agent_rates: __mbt_su_b_7592.asks_agent_rates, swr_views: __mbt_su_b_7592.swr_views, gates_opens: __mbt_su_b_7592.gates_opens } }
   }
   let t = setting_tester(.StationArchiving("ws1/st1"), 390.0, platform=0, over=over)
   t.run_for(ui::move_most_ms)
@@ -366,42 +366,42 @@ test "a station's archiving: idle days choice holds optimistic state on delayed 
     })
 
   }
-  { let __mbt_aa_7556 = t.all(.Radio, label="1 天")[0].check; let __mbt_aa_7557 = Some(view::Check::On); if !(__mbt_aa_7556 == __mbt_aa_7557) { panic("assert_eq failed at permissions_wbtest.mbt:382") } }
+  { let __mbt_aa_7596 = t.all(.Radio, label="1 天")[0].check; let __mbt_aa_7597 = Some(view::Check::On); if !(__mbt_aa_7596 == __mbt_aa_7597) { panic("assert_eq failed at permissions_wbtest.mbt:382") } }
   // 1. Click 3 天 (idle) -> holds optimistic state while in flight, settles on Ok + matching topic.
   t.tap(r_3d.0 + r_3d.2 / 2.0, r_3d.1 + r_3d.3 / 2.0)
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_7558 = pending_reply.v is Some(_); let __mbt_aa_7559 : String = "idle save must be in flight"; if !(__mbt_aa_7558) { panic("assertion failed at permissions_wbtest.mbt:386: " + __mbt_aa_7559) } }
-  { let __mbt_aa_7560 = t.all(.Radio, label="3 天")[0].check; let __mbt_aa_7561 = Some(view::Check::On); let __mbt_aa_7562 : String = "idle radio must hold optimistic 3 天"; if !(__mbt_aa_7560 == __mbt_aa_7561) { panic("assert_eq failed at permissions_wbtest.mbt:387" + ": " + __mbt_aa_7562) } }
+  { let __mbt_aa_7598 = pending_reply.v is Some(_); let __mbt_aa_7599 : String = "idle save must be in flight"; if !(__mbt_aa_7598) { panic("assertion failed at permissions_wbtest.mbt:386: " + __mbt_aa_7599) } }
+  { let __mbt_aa_7600 = t.all(.Radio, label="3 天")[0].check; let __mbt_aa_7601 = Some(view::Check::On); let __mbt_aa_7602 : String = "idle radio must hold optimistic 3 天"; if !(__mbt_aa_7600 == __mbt_aa_7601) { panic("assert_eq failed at permissions_wbtest.mbt:387" + ": " + __mbt_aa_7602) } }
   let th_wait = idle_thumbs()
-  { let __mbt_aa_7563 = th_wait.length(); let __mbt_aa_7564 = 1; if !(__mbt_aa_7563 == __mbt_aa_7564) { panic("assert_eq failed at permissions_wbtest.mbt:389") } }
-  { let __mbt_aa_7565 = (th_wait[0].0 + th_wait[0].2 / 2.0 - (r_3d.0 + r_3d.2 / 2.0)).abs() < 1.0; if !(__mbt_aa_7565) { panic("assertion failed at permissions_wbtest.mbt:390: expected true") } }
+  { let __mbt_aa_7603 = th_wait.length(); let __mbt_aa_7604 = 1; if !(__mbt_aa_7603 == __mbt_aa_7604) { panic("assert_eq failed at permissions_wbtest.mbt:389") } }
+  { let __mbt_aa_7605 = (th_wait[0].0 + th_wait[0].2 / 2.0 - (r_3d.0 + r_3d.2 / 2.0)).abs() < 1.0; if !(__mbt_aa_7605) { panic("assertion failed at permissions_wbtest.mbt:390: expected true") } }
   match pending_reply.v {
     Some(done) => {
       pending_reply.v = Option::None
       done(Ok(mbt_compat::MbtJson::Object(mbt_compat::ordered_map_new())))
     }
-    Option::None => { let __mbt_aa_7566 = "missing idle pending_reply"; panic("abort: fail at permissions_wbtest.mbt:396: " + __mbt_aa_7566) }
+    Option::None => { let __mbt_aa_7606 = "missing idle pending_reply"; panic("abort: fail at permissions_wbtest.mbt:396: " + __mbt_aa_7606) }
   }
   server_days.set(Some((3.0, 1)))
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_7567 = t.all(.Radio, label="3 天")[0].check; let __mbt_aa_7568 = Some(view::Check::On); if !(__mbt_aa_7567 == __mbt_aa_7568) { panic("assert_eq failed at permissions_wbtest.mbt:400") } }
+  { let __mbt_aa_7607 = t.all(.Radio, label="3 天")[0].check; let __mbt_aa_7608 = Some(view::Check::On); if !(__mbt_aa_7607 == __mbt_aa_7608) { panic("assert_eq failed at permissions_wbtest.mbt:400") } }
   // 2. Click 7 天 (idle) -> Err reverts cleanly back to 3 天.
   t.tap(r_7d.0 + r_7d.2 / 2.0, r_7d.1 + r_7d.3 / 2.0)
   t.run_for(ui::move_most_ms / 2.0)
-  { let __mbt_aa_7569 = pending_reply.v is Some(_); if !(__mbt_aa_7569) { panic("assertion failed at permissions_wbtest.mbt:404: expected true") } }
-  { let __mbt_aa_7570 = t.all(.Radio, label="7 天")[0].check; let __mbt_aa_7571 = Some(view::Check::On); if !(__mbt_aa_7570 == __mbt_aa_7571) { panic("assert_eq failed at permissions_wbtest.mbt:405") } }
+  { let __mbt_aa_7609 = pending_reply.v is Some(_); if !(__mbt_aa_7609) { panic("assertion failed at permissions_wbtest.mbt:404: expected true") } }
+  { let __mbt_aa_7610 = t.all(.Radio, label="7 天")[0].check; let __mbt_aa_7611 = Some(view::Check::On); if !(__mbt_aa_7610 == __mbt_aa_7611) { panic("assert_eq failed at permissions_wbtest.mbt:405") } }
   match pending_reply.v {
     Some(done) => {
       pending_reply.v = Option::None
       done(Err(mbt_compat::MbtJson::Object(({ let __mbt_pairs_409_29 : Array[(String, mbt_compat::MbtJson)] = [("message", mbt_compat::MbtJson::String("idle save failed"))]; mbt_compat::ordered_map_from_array(__mbt_pairs_409_29) }))))
     }
-    Option::None => { let __mbt_aa_7572 = "missing idle err pending_reply"; panic("abort: fail at permissions_wbtest.mbt:411: " + __mbt_aa_7572) }
+    Option::None => { let __mbt_aa_7612 = "missing idle err pending_reply"; panic("abort: fail at permissions_wbtest.mbt:411: " + __mbt_aa_7612) }
   }
   t.run_for(ui::move_most_ms * 2.0)
-  { let __mbt_aa_7573 = t.all(.Radio, label="3 天")[0].check; let __mbt_aa_7574 = Some(view::Check::On); let __mbt_aa_7575 : String = "idle Err must revert radio to 3 天"; if !(__mbt_aa_7573 == __mbt_aa_7574) { panic("assert_eq failed at permissions_wbtest.mbt:414" + ": " + __mbt_aa_7575) } }
+  { let __mbt_aa_7613 = t.all(.Radio, label="3 天")[0].check; let __mbt_aa_7614 = Some(view::Check::On); let __mbt_aa_7615 : String = "idle Err must revert radio to 3 天"; if !(__mbt_aa_7613 == __mbt_aa_7614) { panic("assert_eq failed at permissions_wbtest.mbt:414" + ": " + __mbt_aa_7615) } }
   let th_rev = idle_thumbs()
-  { let __mbt_aa_7576 = th_rev.length(); let __mbt_aa_7577 = 1; if !(__mbt_aa_7576 == __mbt_aa_7577) { panic("assert_eq failed at permissions_wbtest.mbt:416") } }
-  { let __mbt_aa_7578 = (th_rev[0].0 + th_rev[0].2 / 2.0 - (r_3d.0 + r_3d.2 / 2.0)).abs() < 1.0; if !(__mbt_aa_7578) { panic("assertion failed at permissions_wbtest.mbt:417: expected true") } }
+  { let __mbt_aa_7616 = th_rev.length(); let __mbt_aa_7617 = 1; if !(__mbt_aa_7616 == __mbt_aa_7617) { panic("assert_eq failed at permissions_wbtest.mbt:416") } }
+  { let __mbt_aa_7618 = (th_rev[0].0 + th_rev[0].2 / 2.0 - (r_3d.0 + r_3d.2 / 2.0)).abs() < 1.0; if !(__mbt_aa_7618) { panic("assertion failed at permissions_wbtest.mbt:417: expected true") } }
 }
 
 ///|
@@ -411,32 +411,32 @@ test "a station's archiving: concurrent admin update unlocks after Ok (both Ok-f
     let server_state : signals::Signal[Option[((String, Double, Double, Bool), Int)]] = signals::signal(Option::None)
     let calls : Array[(mbt_compat::MbtJson, (Result[mbt_compat::MbtJson, mbt_compat::MbtJson]) -> Unit)] = []
     let over = fn(base : sfbase::Source) -> sfbase::Source {
-      { let __mbt_su_b_7579 : sfbase::Source = base; sfbase::Source::{ topic_read: fn(name, params) {
+      { let __mbt_su_b_7619 : sfbase::Source = base; sfbase::Source::{ topic_read: fn(name, params) {
         let r = base.topic(name, params).get().snapshot()
         if name == "station" {
           match server_state.get() {
             Some(((m, d, sl, rev), ver)) =>
-            { let __mbt_su_b_7580 = r; let __mbt_su_f_7581 : Int = r.version + ver; let __mbt_su_f_7582 : Option[mbt_compat::MbtJson] = mbt_compat::opt_map(r.value, fn(v) { archiving_patch(v, m, d, sl, rev) }); sfbase::Topic::{ ..__mbt_su_b_7580, version: __mbt_su_f_7581, value: __mbt_su_f_7582 } }
+            { let __mbt_su_b_7620 = r; let __mbt_su_f_7621 : Int = r.version + ver; let __mbt_su_f_7622 : Option[mbt_compat::MbtJson] = mbt_compat::opt_map(r.value, fn(v) { archiving_patch(v, m, d, sl, rev) }); sfbase::Topic::{ ..__mbt_su_b_7620, version: __mbt_su_f_7621, value: __mbt_su_f_7622 } }
             Option::None => r
           }
         } else {
           r
         }
-      }, topic_key: __mbt_su_b_7579.topic_key, topic_keyed: __mbt_su_b_7579.topic_keyed, topic_scope: __mbt_su_b_7579.topic_scope, topic_alive: __mbt_su_b_7579.topic_alive, topic_lease_own: __mbt_su_b_7579.topic_lease_own, waits: __mbt_su_b_7579.waits, generation: __mbt_su_b_7579.generation, call: fn(name, params, done) {
+      }, topic_key: __mbt_su_b_7619.topic_key, topic_keyed: __mbt_su_b_7619.topic_keyed, topic_scope: __mbt_su_b_7619.topic_scope, topic_alive: __mbt_su_b_7619.topic_alive, topic_lease_own: __mbt_su_b_7619.topic_lease_own, waits: __mbt_su_b_7619.waits, generation: __mbt_su_b_7619.generation, call: fn(name, params, done) {
         if name == "archiving.save" {
           calls.push((params, done))
         } else {
           (base.call)(name, params, done)
         }
-      }, call_bytes: __mbt_su_b_7579.call_bytes, read_bytes: __mbt_su_b_7579.read_bytes, read_going: __mbt_su_b_7579.read_going, stream: __mbt_su_b_7579.stream, cancel: __mbt_su_b_7579.cancel, sign_in: __mbt_su_b_7579.sign_in, signing_in: __mbt_su_b_7579.signing_in, sign_in_step: __mbt_su_b_7579.sign_in_step, picture: __mbt_su_b_7579.picture, picture_waits: __mbt_su_b_7579.picture_waits, fatal: __mbt_su_b_7579.fatal, file: __mbt_su_b_7579.file, poster: __mbt_su_b_7579.poster, draft_picture: __mbt_su_b_7579.draft_picture, images: __mbt_su_b_7579.images, now: __mbt_su_b_7579.now, leave: __mbt_su_b_7579.leave, release: __mbt_su_b_7579.release, refresh: __mbt_su_b_7579.refresh, read_only: __mbt_su_b_7579.read_only, reads_ahead: __mbt_su_b_7579.reads_ahead, asks_devices: __mbt_su_b_7579.asks_devices, asks_outline: __mbt_su_b_7579.asks_outline, switches_ahead: __mbt_su_b_7579.switches_ahead, asks_station_updates: __mbt_su_b_7579.asks_station_updates, asks_station_move: __mbt_su_b_7579.asks_station_move, asks_station_workspaces: __mbt_su_b_7579.asks_station_workspaces, asks_terminals: __mbt_su_b_7579.asks_terminals, asks_agent_rates: __mbt_su_b_7579.asks_agent_rates, swr_views: __mbt_su_b_7579.swr_views, gates_opens: __mbt_su_b_7579.gates_opens } }
+      }, call_bytes: __mbt_su_b_7619.call_bytes, read_bytes: __mbt_su_b_7619.read_bytes, read_going: __mbt_su_b_7619.read_going, stream: __mbt_su_b_7619.stream, cancel: __mbt_su_b_7619.cancel, sign_in: __mbt_su_b_7619.sign_in, signing_in: __mbt_su_b_7619.signing_in, sign_in_step: __mbt_su_b_7619.sign_in_step, picture: __mbt_su_b_7619.picture, picture_waits: __mbt_su_b_7619.picture_waits, fatal: __mbt_su_b_7619.fatal, file: __mbt_su_b_7619.file, poster: __mbt_su_b_7619.poster, draft_picture: __mbt_su_b_7619.draft_picture, images: __mbt_su_b_7619.images, now: __mbt_su_b_7619.now, leave: __mbt_su_b_7619.leave, release: __mbt_su_b_7619.release, refresh: __mbt_su_b_7619.refresh, read_only: __mbt_su_b_7619.read_only, reads_ahead: __mbt_su_b_7619.reads_ahead, asks_devices: __mbt_su_b_7619.asks_devices, asks_outline: __mbt_su_b_7619.asks_outline, switches_ahead: __mbt_su_b_7619.switches_ahead, asks_station_updates: __mbt_su_b_7619.asks_station_updates, asks_station_move: __mbt_su_b_7619.asks_station_move, asks_station_workspaces: __mbt_su_b_7619.asks_station_workspaces, asks_terminals: __mbt_su_b_7619.asks_terminals, asks_agent_rates: __mbt_su_b_7619.asks_agent_rates, swr_views: __mbt_su_b_7619.swr_views, gates_opens: __mbt_su_b_7619.gates_opens } }
     }
     let t = setting_tester(.StationArchiving("ws1/st1"), 390.0, platform=0, over=over)
     t.run_for(ui::move_most_ms)
-    { let __mbt_aa_7583 = t.get(.Radio, label="空闲就归档").check; let __mbt_aa_7584 = Some(view::Check::On); let __mbt_aa_7585 : String = at; if !(__mbt_aa_7583 == __mbt_aa_7584) { panic("assert_eq failed at permissions_wbtest.mbt:452" + ": " + __mbt_aa_7585) } }
+    { let __mbt_aa_7623 = t.get(.Radio, label="空闲就归档").check; let __mbt_aa_7624 = Some(view::Check::On); let __mbt_aa_7625 : String = at; if !(__mbt_aa_7623 == __mbt_aa_7624) { panic("assert_eq failed at permissions_wbtest.mbt:452" + ": " + __mbt_aa_7625) } }
     // 1. Admin A clicks 按模型判断 -> captures 1st PUT (days=1, slackDays=3, reviewed=true).
     t.click(.Radio, label="按模型判断")
     t.run_for(ui::move_most_ms / 2.0)
-    { let __mbt_aa_7586 = calls.length(); let __mbt_aa_7587 = 1; let __mbt_aa_7588 : String = "\{at}: expected 1st PUT"; if !(__mbt_aa_7586 == __mbt_aa_7587) { panic("assert_eq failed at permissions_wbtest.mbt:456" + ": " + __mbt_aa_7588) } }
+    { let __mbt_aa_7626 = calls.length(); let __mbt_aa_7627 = 1; let __mbt_aa_7628 : String = "\{at}: expected 1st PUT"; if !(__mbt_aa_7626 == __mbt_aa_7627) { panic("assert_eq failed at permissions_wbtest.mbt:456" + ": " + __mbt_aa_7628) } }
     // 2. Deliver Ok with real write receipt and concurrent Admin B's authoritative snapshot (reviewed, 1, 7, true) — NEVER (reviewed, 1, 3, true).
     if ok_first {
       (calls[0].1)(Ok(archiving_receipt(1.0, 3.0, true)))
@@ -449,17 +449,17 @@ test "a station's archiving: concurrent admin update unlocks after Ok (both Ok-f
     }
     t.run_for(ui::move_most_ms)
     // 3. All 3 controls unlock and reflect authoritative Admin B snapshot: 按模型判断 / 1 天 / 7 天.
-    { let __mbt_aa_7589 = t.get(.Radio, label="按模型判断").check; let __mbt_aa_7590 = Some(view::Check::On); let __mbt_aa_7591 : String = "\{at}: mode must be 按模型判断"; if !(__mbt_aa_7589 == __mbt_aa_7590) { panic("assert_eq failed at permissions_wbtest.mbt:469" + ": " + __mbt_aa_7591) } }
-    { let __mbt_aa_7592 = t.all(.Radio, label="1 天")[0].check; let __mbt_aa_7593 = Some(view::Check::On); let __mbt_aa_7594 : String = "\{at}: idle must be 1 天"; if !(__mbt_aa_7592 == __mbt_aa_7593) { panic("assert_eq failed at permissions_wbtest.mbt:470" + ": " + __mbt_aa_7594) } }
-    { let __mbt_aa_7595 = t.all(.Radio, label="7 天")[1].check; let __mbt_aa_7596 = Some(view::Check::On); let __mbt_aa_7597 : String = "\{at}: slack must reflect Admin B's 7 天"; if !(__mbt_aa_7595 == __mbt_aa_7596) { panic("assert_eq failed at permissions_wbtest.mbt:471" + ": " + __mbt_aa_7597) } }
+    { let __mbt_aa_7629 = t.get(.Radio, label="按模型判断").check; let __mbt_aa_7630 = Some(view::Check::On); let __mbt_aa_7631 : String = "\{at}: mode must be 按模型判断"; if !(__mbt_aa_7629 == __mbt_aa_7630) { panic("assert_eq failed at permissions_wbtest.mbt:469" + ": " + __mbt_aa_7631) } }
+    { let __mbt_aa_7632 = t.all(.Radio, label="1 天")[0].check; let __mbt_aa_7633 = Some(view::Check::On); let __mbt_aa_7634 : String = "\{at}: idle must be 1 天"; if !(__mbt_aa_7632 == __mbt_aa_7633) { panic("assert_eq failed at permissions_wbtest.mbt:470" + ": " + __mbt_aa_7634) } }
+    { let __mbt_aa_7635 = t.all(.Radio, label="7 天")[1].check; let __mbt_aa_7636 = Some(view::Check::On); let __mbt_aa_7637 : String = "\{at}: slack must reflect Admin B's 7 天"; if !(__mbt_aa_7635 == __mbt_aa_7636) { panic("assert_eq failed at permissions_wbtest.mbt:471" + ": " + __mbt_aa_7637) } }
     // 4. Clicking idle 3 天 emits 2nd PUT preserving Admin B's slackDays=7.0 and reviewed=true.
     let idle_3 = t.all(.Radio, label="3 天")[0].rect
     t.tap(idle_3.0 + idle_3.2 / 2.0, idle_3.1 + idle_3.3 / 2.0)
     t.run_for(ui::move_most_ms / 2.0)
-    { let __mbt_aa_7598 = calls.length(); let __mbt_aa_7599 = 2; let __mbt_aa_7600 : String = "\{at}: unlocked idle choice must emit 2nd PUT"; if !(__mbt_aa_7598 == __mbt_aa_7599) { panic("assert_eq failed at permissions_wbtest.mbt:476" + ": " + __mbt_aa_7600) } }
-    { let __mbt_aa_7601 = settings::number(Some(calls[1].0), "days"); let __mbt_aa_7602 = 3.0; let __mbt_aa_7603 : String = at; if !(__mbt_aa_7601 == __mbt_aa_7602) { panic("assert_eq failed at permissions_wbtest.mbt:477" + ": " + __mbt_aa_7603) } }
-    { let __mbt_aa_7604 = settings::number(Some(calls[1].0), "slackDays"); let __mbt_aa_7605 = 7.0; let __mbt_aa_7606 : String = at; if !(__mbt_aa_7604 == __mbt_aa_7605) { panic("assert_eq failed at permissions_wbtest.mbt:478" + ": " + __mbt_aa_7606) } }
-    { let __mbt_aa_7607 = settings::field(Some(calls[1].0), "reviewed"); let __mbt_aa_7608 = Some(mbt_compat::MbtJson::True); let __mbt_aa_7609 : String = at; if !(__mbt_aa_7607 == __mbt_aa_7608) { panic("assert_eq failed at permissions_wbtest.mbt:479" + ": " + __mbt_aa_7609) } }
+    { let __mbt_aa_7638 = calls.length(); let __mbt_aa_7639 = 2; let __mbt_aa_7640 : String = "\{at}: unlocked idle choice must emit 2nd PUT"; if !(__mbt_aa_7638 == __mbt_aa_7639) { panic("assert_eq failed at permissions_wbtest.mbt:476" + ": " + __mbt_aa_7640) } }
+    { let __mbt_aa_7641 = settings::number(Some(calls[1].0), "days"); let __mbt_aa_7642 = 3.0; let __mbt_aa_7643 : String = at; if !(__mbt_aa_7641 == __mbt_aa_7642) { panic("assert_eq failed at permissions_wbtest.mbt:477" + ": " + __mbt_aa_7643) } }
+    { let __mbt_aa_7644 = settings::number(Some(calls[1].0), "slackDays"); let __mbt_aa_7645 = 7.0; let __mbt_aa_7646 : String = at; if !(__mbt_aa_7644 == __mbt_aa_7645) { panic("assert_eq failed at permissions_wbtest.mbt:478" + ": " + __mbt_aa_7646) } }
+    { let __mbt_aa_7647 = settings::field(Some(calls[1].0), "reviewed"); let __mbt_aa_7648 = Some(mbt_compat::MbtJson::True); let __mbt_aa_7649 : String = at; if !(__mbt_aa_7647 == __mbt_aa_7648) { panic("assert_eq failed at permissions_wbtest.mbt:479" + ": " + __mbt_aa_7649) } }
   }
 }
 
@@ -468,47 +468,47 @@ test "a station's archiving: pre-write snapshot arriving before Ok keeps receipt
   let server_state : signals::Signal[Option[((String, Double, Double, Bool), Int)]] = signals::signal(Option::None)
   let calls : Array[(mbt_compat::MbtJson, (Result[mbt_compat::MbtJson, mbt_compat::MbtJson]) -> Unit)] = []
   let over = fn(base : sfbase::Source) -> sfbase::Source {
-    { let __mbt_su_b_7610 : sfbase::Source = base; sfbase::Source::{ topic_read: fn(name, params) {
+    { let __mbt_su_b_7650 : sfbase::Source = base; sfbase::Source::{ topic_read: fn(name, params) {
       let r = base.topic(name, params).get().snapshot()
       if name == "station" {
         match server_state.get() {
           Some(((m, d, sl, rev), ver)) =>
-          { let __mbt_su_b_7611 = r; let __mbt_su_f_7612 : Int = r.version + ver; let __mbt_su_f_7613 : Option[mbt_compat::MbtJson] = mbt_compat::opt_map(r.value, fn(v) { archiving_patch(v, m, d, sl, rev) }); sfbase::Topic::{ ..__mbt_su_b_7611, version: __mbt_su_f_7612, value: __mbt_su_f_7613 } }
+          { let __mbt_su_b_7651 = r; let __mbt_su_f_7652 : Int = r.version + ver; let __mbt_su_f_7653 : Option[mbt_compat::MbtJson] = mbt_compat::opt_map(r.value, fn(v) { archiving_patch(v, m, d, sl, rev) }); sfbase::Topic::{ ..__mbt_su_b_7651, version: __mbt_su_f_7652, value: __mbt_su_f_7653 } }
           Option::None => r
         }
       } else {
         r
       }
-    }, topic_key: __mbt_su_b_7610.topic_key, topic_keyed: __mbt_su_b_7610.topic_keyed, topic_scope: __mbt_su_b_7610.topic_scope, topic_alive: __mbt_su_b_7610.topic_alive, topic_lease_own: __mbt_su_b_7610.topic_lease_own, waits: __mbt_su_b_7610.waits, generation: __mbt_su_b_7610.generation, call: fn(name, params, done) {
+    }, topic_key: __mbt_su_b_7650.topic_key, topic_keyed: __mbt_su_b_7650.topic_keyed, topic_scope: __mbt_su_b_7650.topic_scope, topic_alive: __mbt_su_b_7650.topic_alive, topic_lease_own: __mbt_su_b_7650.topic_lease_own, waits: __mbt_su_b_7650.waits, generation: __mbt_su_b_7650.generation, call: fn(name, params, done) {
       if name == "archiving.save" {
         calls.push((params, done))
       } else {
         (base.call)(name, params, done)
       }
-    }, call_bytes: __mbt_su_b_7610.call_bytes, read_bytes: __mbt_su_b_7610.read_bytes, read_going: __mbt_su_b_7610.read_going, stream: __mbt_su_b_7610.stream, cancel: __mbt_su_b_7610.cancel, sign_in: __mbt_su_b_7610.sign_in, signing_in: __mbt_su_b_7610.signing_in, sign_in_step: __mbt_su_b_7610.sign_in_step, picture: __mbt_su_b_7610.picture, picture_waits: __mbt_su_b_7610.picture_waits, fatal: __mbt_su_b_7610.fatal, file: __mbt_su_b_7610.file, poster: __mbt_su_b_7610.poster, draft_picture: __mbt_su_b_7610.draft_picture, images: __mbt_su_b_7610.images, now: __mbt_su_b_7610.now, leave: __mbt_su_b_7610.leave, release: __mbt_su_b_7610.release, refresh: __mbt_su_b_7610.refresh, read_only: __mbt_su_b_7610.read_only, reads_ahead: __mbt_su_b_7610.reads_ahead, asks_devices: __mbt_su_b_7610.asks_devices, asks_outline: __mbt_su_b_7610.asks_outline, switches_ahead: __mbt_su_b_7610.switches_ahead, asks_station_updates: __mbt_su_b_7610.asks_station_updates, asks_station_move: __mbt_su_b_7610.asks_station_move, asks_station_workspaces: __mbt_su_b_7610.asks_station_workspaces, asks_terminals: __mbt_su_b_7610.asks_terminals, asks_agent_rates: __mbt_su_b_7610.asks_agent_rates, swr_views: __mbt_su_b_7610.swr_views, gates_opens: __mbt_su_b_7610.gates_opens } }
+    }, call_bytes: __mbt_su_b_7650.call_bytes, read_bytes: __mbt_su_b_7650.read_bytes, read_going: __mbt_su_b_7650.read_going, stream: __mbt_su_b_7650.stream, cancel: __mbt_su_b_7650.cancel, sign_in: __mbt_su_b_7650.sign_in, signing_in: __mbt_su_b_7650.signing_in, sign_in_step: __mbt_su_b_7650.sign_in_step, picture: __mbt_su_b_7650.picture, picture_waits: __mbt_su_b_7650.picture_waits, fatal: __mbt_su_b_7650.fatal, file: __mbt_su_b_7650.file, poster: __mbt_su_b_7650.poster, draft_picture: __mbt_su_b_7650.draft_picture, images: __mbt_su_b_7650.images, now: __mbt_su_b_7650.now, leave: __mbt_su_b_7650.leave, release: __mbt_su_b_7650.release, refresh: __mbt_su_b_7650.refresh, read_only: __mbt_su_b_7650.read_only, reads_ahead: __mbt_su_b_7650.reads_ahead, asks_devices: __mbt_su_b_7650.asks_devices, asks_outline: __mbt_su_b_7650.asks_outline, switches_ahead: __mbt_su_b_7650.switches_ahead, asks_station_updates: __mbt_su_b_7650.asks_station_updates, asks_station_move: __mbt_su_b_7650.asks_station_move, asks_station_workspaces: __mbt_su_b_7650.asks_station_workspaces, asks_terminals: __mbt_su_b_7650.asks_terminals, asks_agent_rates: __mbt_su_b_7650.asks_agent_rates, swr_views: __mbt_su_b_7650.swr_views, gates_opens: __mbt_su_b_7650.gates_opens } }
   }
   let t = setting_tester(.StationArchiving("ws1/st1"), 390.0, platform=0, over=over)
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_7614 = t.get(.Radio, label="空闲就归档").check; let __mbt_aa_7615 = Some(view::Check::On); if !(__mbt_aa_7614 == __mbt_aa_7615) { panic("assert_eq failed at permissions_wbtest.mbt:513") } }
+  { let __mbt_aa_7654 = t.get(.Radio, label="空闲就归档").check; let __mbt_aa_7655 = Some(view::Check::On); if !(__mbt_aa_7654 == __mbt_aa_7655) { panic("assert_eq failed at permissions_wbtest.mbt:513") } }
   // 1. Admin A clicks 按模型判断 -> 1st PUT in flight.
   t.click(.Radio, label="按模型判断")
   t.run_for(ui::move_most_ms / 2.0)
-  { let __mbt_aa_7616 = calls.length(); let __mbt_aa_7617 = 1; if !(__mbt_aa_7616 == __mbt_aa_7617) { panic("assert_eq failed at permissions_wbtest.mbt:517") } }
+  { let __mbt_aa_7656 = calls.length(); let __mbt_aa_7657 = 1; if !(__mbt_aa_7656 == __mbt_aa_7657) { panic("assert_eq failed at permissions_wbtest.mbt:517") } }
   // 2. Pre-write snapshot (idle, 1, 7, false) arrives at ver=1 BEFORE A's Ok.
   server_state.set(Some((("idle", 1.0, 7.0, false), 1)))
   t.run_for(ui::move_most_ms / 2.0)
   // 3. A's Ok arrives with write receipt (1, 3, true); topic does NOT include A's write, so receipt is kept.
   (calls[0].1)(Ok(archiving_receipt(1.0, 3.0, true)))
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_7618 = t.get(.Radio, label="按模型判断").check; let __mbt_aa_7619 = Some(view::Check::On); let __mbt_aa_7620 : String = "receipt must keep 按模型判断 over pre-write snapshot"; if !(__mbt_aa_7618 == __mbt_aa_7619) { panic("assert_eq failed at permissions_wbtest.mbt:524" + ": " + __mbt_aa_7620) } }
+  { let __mbt_aa_7658 = t.get(.Radio, label="按模型判断").check; let __mbt_aa_7659 = Some(view::Check::On); let __mbt_aa_7660 : String = "receipt must keep 按模型判断 over pre-write snapshot"; if !(__mbt_aa_7658 == __mbt_aa_7659) { panic("assert_eq failed at permissions_wbtest.mbt:524" + ": " + __mbt_aa_7660) } }
   // 4. Before post-write topic arrives, A clicks idle 3 天 -> 2nd PUT MUST carry (days=3, slackDays=3, reviewed=true).
   let idle_3 = t.all(.Radio, label="3 天")[0].rect
   t.tap(idle_3.0 + idle_3.2 / 2.0, idle_3.1 + idle_3.3 / 2.0)
   t.run_for(ui::move_most_ms / 2.0)
-  { let __mbt_aa_7621 = calls.length(); let __mbt_aa_7622 = 2; let __mbt_aa_7623 : String = "2nd PUT must fire cleanly from receipt"; if !(__mbt_aa_7621 == __mbt_aa_7622) { panic("assert_eq failed at permissions_wbtest.mbt:529" + ": " + __mbt_aa_7623) } }
-  { let __mbt_aa_7624 = settings::number(Some(calls[1].0), "days"); let __mbt_aa_7625 = 3.0; if !(__mbt_aa_7624 == __mbt_aa_7625) { panic("assert_eq failed at permissions_wbtest.mbt:530") } }
-  { let __mbt_aa_7626 = settings::number(Some(calls[1].0), "slackDays"); let __mbt_aa_7627 = 3.0; if !(__mbt_aa_7626 == __mbt_aa_7627) { panic("assert_eq failed at permissions_wbtest.mbt:531") } }
-  { let __mbt_aa_7628 = settings::field(Some(calls[1].0), "reviewed"); let __mbt_aa_7629 = Some(mbt_compat::MbtJson::True); let __mbt_aa_7630 : String = "must NEVER send stale reviewed=false"; if !(__mbt_aa_7628 == __mbt_aa_7629) { panic("assert_eq failed at permissions_wbtest.mbt:532" + ": " + __mbt_aa_7630) } }
+  { let __mbt_aa_7661 = calls.length(); let __mbt_aa_7662 = 2; let __mbt_aa_7663 : String = "2nd PUT must fire cleanly from receipt"; if !(__mbt_aa_7661 == __mbt_aa_7662) { panic("assert_eq failed at permissions_wbtest.mbt:529" + ": " + __mbt_aa_7663) } }
+  { let __mbt_aa_7664 = settings::number(Some(calls[1].0), "days"); let __mbt_aa_7665 = 3.0; if !(__mbt_aa_7664 == __mbt_aa_7665) { panic("assert_eq failed at permissions_wbtest.mbt:530") } }
+  { let __mbt_aa_7666 = settings::number(Some(calls[1].0), "slackDays"); let __mbt_aa_7667 = 3.0; if !(__mbt_aa_7666 == __mbt_aa_7667) { panic("assert_eq failed at permissions_wbtest.mbt:531") } }
+  { let __mbt_aa_7668 = settings::field(Some(calls[1].0), "reviewed"); let __mbt_aa_7669 = Some(mbt_compat::MbtJson::True); let __mbt_aa_7670 : String = "must NEVER send stale reviewed=false"; if !(__mbt_aa_7668 == __mbt_aa_7669) { panic("assert_eq failed at permissions_wbtest.mbt:532" + ": " + __mbt_aa_7670) } }
 }
 
 ///|
@@ -516,79 +516,79 @@ test "a station's archiving: post-write revert to original state via newer topic
   let server_state : signals::Signal[Option[((String, Double, Double, Bool), Int)]] = signals::signal(Option::None)
   let calls : Array[(mbt_compat::MbtJson, (Result[mbt_compat::MbtJson, mbt_compat::MbtJson]) -> Unit)] = []
   let over = fn(base : sfbase::Source) -> sfbase::Source {
-    { let __mbt_su_b_7631 : sfbase::Source = base; sfbase::Source::{ topic_read: fn(name, params) {
+    { let __mbt_su_b_7671 : sfbase::Source = base; sfbase::Source::{ topic_read: fn(name, params) {
       let r = base.topic(name, params).get().snapshot()
       if name == "station" {
         match server_state.get() {
           Some(((m, d, sl, rev), ver)) =>
-          { let __mbt_su_b_7632 = r; let __mbt_su_f_7633 : Int = r.version + ver; let __mbt_su_f_7634 : Option[mbt_compat::MbtJson] = mbt_compat::opt_map(r.value, fn(v) { archiving_patch(v, m, d, sl, rev) }); sfbase::Topic::{ ..__mbt_su_b_7632, version: __mbt_su_f_7633, value: __mbt_su_f_7634 } }
+          { let __mbt_su_b_7672 = r; let __mbt_su_f_7673 : Int = r.version + ver; let __mbt_su_f_7674 : Option[mbt_compat::MbtJson] = mbt_compat::opt_map(r.value, fn(v) { archiving_patch(v, m, d, sl, rev) }); sfbase::Topic::{ ..__mbt_su_b_7672, version: __mbt_su_f_7673, value: __mbt_su_f_7674 } }
           Option::None => r
         }
       } else {
         r
       }
-    }, topic_key: __mbt_su_b_7631.topic_key, topic_keyed: __mbt_su_b_7631.topic_keyed, topic_scope: __mbt_su_b_7631.topic_scope, topic_alive: __mbt_su_b_7631.topic_alive, topic_lease_own: __mbt_su_b_7631.topic_lease_own, waits: __mbt_su_b_7631.waits, generation: __mbt_su_b_7631.generation, call: fn(name, params, done) {
+    }, topic_key: __mbt_su_b_7671.topic_key, topic_keyed: __mbt_su_b_7671.topic_keyed, topic_scope: __mbt_su_b_7671.topic_scope, topic_alive: __mbt_su_b_7671.topic_alive, topic_lease_own: __mbt_su_b_7671.topic_lease_own, waits: __mbt_su_b_7671.waits, generation: __mbt_su_b_7671.generation, call: fn(name, params, done) {
       if name == "archiving.save" {
         calls.push((params, done))
       } else {
         (base.call)(name, params, done)
       }
-    }, call_bytes: __mbt_su_b_7631.call_bytes, read_bytes: __mbt_su_b_7631.read_bytes, read_going: __mbt_su_b_7631.read_going, stream: __mbt_su_b_7631.stream, cancel: __mbt_su_b_7631.cancel, sign_in: __mbt_su_b_7631.sign_in, signing_in: __mbt_su_b_7631.signing_in, sign_in_step: __mbt_su_b_7631.sign_in_step, picture: __mbt_su_b_7631.picture, picture_waits: __mbt_su_b_7631.picture_waits, fatal: __mbt_su_b_7631.fatal, file: __mbt_su_b_7631.file, poster: __mbt_su_b_7631.poster, draft_picture: __mbt_su_b_7631.draft_picture, images: __mbt_su_b_7631.images, now: __mbt_su_b_7631.now, leave: __mbt_su_b_7631.leave, release: __mbt_su_b_7631.release, refresh: __mbt_su_b_7631.refresh, read_only: __mbt_su_b_7631.read_only, reads_ahead: __mbt_su_b_7631.reads_ahead, asks_devices: __mbt_su_b_7631.asks_devices, asks_outline: __mbt_su_b_7631.asks_outline, switches_ahead: __mbt_su_b_7631.switches_ahead, asks_station_updates: __mbt_su_b_7631.asks_station_updates, asks_station_move: __mbt_su_b_7631.asks_station_move, asks_station_workspaces: __mbt_su_b_7631.asks_station_workspaces, asks_terminals: __mbt_su_b_7631.asks_terminals, asks_agent_rates: __mbt_su_b_7631.asks_agent_rates, swr_views: __mbt_su_b_7631.swr_views, gates_opens: __mbt_su_b_7631.gates_opens } }
+    }, call_bytes: __mbt_su_b_7671.call_bytes, read_bytes: __mbt_su_b_7671.read_bytes, read_going: __mbt_su_b_7671.read_going, stream: __mbt_su_b_7671.stream, cancel: __mbt_su_b_7671.cancel, sign_in: __mbt_su_b_7671.sign_in, signing_in: __mbt_su_b_7671.signing_in, sign_in_step: __mbt_su_b_7671.sign_in_step, picture: __mbt_su_b_7671.picture, picture_waits: __mbt_su_b_7671.picture_waits, fatal: __mbt_su_b_7671.fatal, file: __mbt_su_b_7671.file, poster: __mbt_su_b_7671.poster, draft_picture: __mbt_su_b_7671.draft_picture, images: __mbt_su_b_7671.images, now: __mbt_su_b_7671.now, leave: __mbt_su_b_7671.leave, release: __mbt_su_b_7671.release, refresh: __mbt_su_b_7671.refresh, read_only: __mbt_su_b_7671.read_only, reads_ahead: __mbt_su_b_7671.reads_ahead, asks_devices: __mbt_su_b_7671.asks_devices, asks_outline: __mbt_su_b_7671.asks_outline, switches_ahead: __mbt_su_b_7671.switches_ahead, asks_station_updates: __mbt_su_b_7671.asks_station_updates, asks_station_move: __mbt_su_b_7671.asks_station_move, asks_station_workspaces: __mbt_su_b_7671.asks_station_workspaces, asks_terminals: __mbt_su_b_7671.asks_terminals, asks_agent_rates: __mbt_su_b_7671.asks_agent_rates, swr_views: __mbt_su_b_7671.swr_views, gates_opens: __mbt_su_b_7671.gates_opens } }
   }
   let t = setting_tester(.StationArchiving("ws1/st1"), 390.0, platform=0, over=over)
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_7635 = t.get(.Radio, label="空闲就归档").check; let __mbt_aa_7636 = Some(view::Check::On); if !(__mbt_aa_7635 == __mbt_aa_7636) { panic("assert_eq failed at permissions_wbtest.mbt:565") } }
+  { let __mbt_aa_7675 = t.get(.Radio, label="空闲就归档").check; let __mbt_aa_7676 = Some(view::Check::On); if !(__mbt_aa_7675 == __mbt_aa_7676) { panic("assert_eq failed at permissions_wbtest.mbt:565") } }
   // 1. Admin A clicks 按模型判断 and receives Ok(receipt=(1,3,true)).
   t.click(.Radio, label="按模型判断")
   t.run_for(ui::move_most_ms / 2.0)
-  { let __mbt_aa_7637 = calls.length(); let __mbt_aa_7638 = 1; if !(__mbt_aa_7637 == __mbt_aa_7638) { panic("assert_eq failed at permissions_wbtest.mbt:569") } }
+  { let __mbt_aa_7677 = calls.length(); let __mbt_aa_7678 = 1; if !(__mbt_aa_7677 == __mbt_aa_7678) { panic("assert_eq failed at permissions_wbtest.mbt:569") } }
   (calls[0].1)(Ok(archiving_receipt(1.0, 3.0, true)))
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_7639 = t.get(.Radio, label="按模型判断").check; let __mbt_aa_7640 = Some(view::Check::On); if !(__mbt_aa_7639 == __mbt_aa_7640) { panic("assert_eq failed at permissions_wbtest.mbt:572") } }
+  { let __mbt_aa_7679 = t.get(.Radio, label="按模型判断").check; let __mbt_aa_7680 = Some(view::Check::On); if !(__mbt_aa_7679 == __mbt_aa_7680) { panic("assert_eq failed at permissions_wbtest.mbt:572") } }
   // 2. Admin B legally reverts back to A's original (idle, 1, 3, false) with newer topic version (ver > ok_ver).
   server_state.set(Some((("idle", 1.0, 3.0, false), 1)))
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_7641 = t.get(.Radio, label="空闲就归档").check; let __mbt_aa_7642 = Some(view::Check::On); let __mbt_aa_7643 : String = "newer topic reverting to original must clear receipt"; if !(__mbt_aa_7641 == __mbt_aa_7642) { panic("assert_eq failed at permissions_wbtest.mbt:576" + ": " + __mbt_aa_7643) } }
+  { let __mbt_aa_7681 = t.get(.Radio, label="空闲就归档").check; let __mbt_aa_7682 = Some(view::Check::On); let __mbt_aa_7683 : String = "newer topic reverting to original must clear receipt"; if !(__mbt_aa_7681 == __mbt_aa_7682) { panic("assert_eq failed at permissions_wbtest.mbt:576" + ": " + __mbt_aa_7683) } }
   // 3. Page remains fully editable: clicking Slack 7 天 emits 2nd PUT with B's authoritative (days=1, slackDays=7, reviewed=false).
   let slack_7 = t.all(.Radio, label="7 天")[1].rect
   t.tap(slack_7.0 + slack_7.2 / 2.0, slack_7.1 + slack_7.3 / 2.0)
   t.run_for(ui::move_most_ms / 2.0)
-  { let __mbt_aa_7644 = calls.length(); let __mbt_aa_7645 = 2; let __mbt_aa_7646 : String = "page must remain editable after post-write revert"; if !(__mbt_aa_7644 == __mbt_aa_7645) { panic("assert_eq failed at permissions_wbtest.mbt:581" + ": " + __mbt_aa_7646) } }
-  { let __mbt_aa_7647 = settings::number(Some(calls[1].0), "days"); let __mbt_aa_7648 = 1.0; if !(__mbt_aa_7647 == __mbt_aa_7648) { panic("assert_eq failed at permissions_wbtest.mbt:582") } }
-  { let __mbt_aa_7649 = settings::number(Some(calls[1].0), "slackDays"); let __mbt_aa_7650 = 7.0; if !(__mbt_aa_7649 == __mbt_aa_7650) { panic("assert_eq failed at permissions_wbtest.mbt:583") } }
-  { let __mbt_aa_7651 = settings::field(Some(calls[1].0), "reviewed"); let __mbt_aa_7652 = Some(mbt_compat::MbtJson::False); if !(__mbt_aa_7651 == __mbt_aa_7652) { panic("assert_eq failed at permissions_wbtest.mbt:584") } }
+  { let __mbt_aa_7684 = calls.length(); let __mbt_aa_7685 = 2; let __mbt_aa_7686 : String = "page must remain editable after post-write revert"; if !(__mbt_aa_7684 == __mbt_aa_7685) { panic("assert_eq failed at permissions_wbtest.mbt:581" + ": " + __mbt_aa_7686) } }
+  { let __mbt_aa_7687 = settings::number(Some(calls[1].0), "days"); let __mbt_aa_7688 = 1.0; if !(__mbt_aa_7687 == __mbt_aa_7688) { panic("assert_eq failed at permissions_wbtest.mbt:582") } }
+  { let __mbt_aa_7689 = settings::number(Some(calls[1].0), "slackDays"); let __mbt_aa_7690 = 7.0; if !(__mbt_aa_7689 == __mbt_aa_7690) { panic("assert_eq failed at permissions_wbtest.mbt:583") } }
+  { let __mbt_aa_7691 = settings::field(Some(calls[1].0), "reviewed"); let __mbt_aa_7692 = Some(mbt_compat::MbtJson::False); if !(__mbt_aa_7691 == __mbt_aa_7692) { panic("assert_eq failed at permissions_wbtest.mbt:584") } }
 }
 
 ///|
 test "a station's archiving: changing idle days then mode before topic arrives preserves effective days in 2nd PUT" {
   let calls : Array[(mbt_compat::MbtJson, (Result[mbt_compat::MbtJson, mbt_compat::MbtJson]) -> Unit)] = []
   let over = fn(base : sfbase::Source) -> sfbase::Source {
-    { let __mbt_su_b_7653 : sfbase::Source = base; sfbase::Source::{ topic_read: __mbt_su_b_7653.topic_read, topic_key: __mbt_su_b_7653.topic_key, topic_keyed: __mbt_su_b_7653.topic_keyed, topic_scope: __mbt_su_b_7653.topic_scope, topic_alive: __mbt_su_b_7653.topic_alive, topic_lease_own: __mbt_su_b_7653.topic_lease_own, waits: __mbt_su_b_7653.waits, generation: __mbt_su_b_7653.generation, call: fn(name, params, done) {
+    { let __mbt_su_b_7693 : sfbase::Source = base; sfbase::Source::{ topic_read: __mbt_su_b_7693.topic_read, topic_key: __mbt_su_b_7693.topic_key, topic_keyed: __mbt_su_b_7693.topic_keyed, topic_scope: __mbt_su_b_7693.topic_scope, topic_alive: __mbt_su_b_7693.topic_alive, topic_lease_own: __mbt_su_b_7693.topic_lease_own, waits: __mbt_su_b_7693.waits, generation: __mbt_su_b_7693.generation, call: fn(name, params, done) {
       if name == "archiving.save" {
         calls.push((params, done))
       } else {
         (base.call)(name, params, done)
       }
-    }, call_bytes: __mbt_su_b_7653.call_bytes, read_bytes: __mbt_su_b_7653.read_bytes, read_going: __mbt_su_b_7653.read_going, stream: __mbt_su_b_7653.stream, cancel: __mbt_su_b_7653.cancel, sign_in: __mbt_su_b_7653.sign_in, signing_in: __mbt_su_b_7653.signing_in, sign_in_step: __mbt_su_b_7653.sign_in_step, picture: __mbt_su_b_7653.picture, picture_waits: __mbt_su_b_7653.picture_waits, fatal: __mbt_su_b_7653.fatal, file: __mbt_su_b_7653.file, poster: __mbt_su_b_7653.poster, draft_picture: __mbt_su_b_7653.draft_picture, images: __mbt_su_b_7653.images, now: __mbt_su_b_7653.now, leave: __mbt_su_b_7653.leave, release: __mbt_su_b_7653.release, refresh: __mbt_su_b_7653.refresh, read_only: __mbt_su_b_7653.read_only, reads_ahead: __mbt_su_b_7653.reads_ahead, asks_devices: __mbt_su_b_7653.asks_devices, asks_outline: __mbt_su_b_7653.asks_outline, switches_ahead: __mbt_su_b_7653.switches_ahead, asks_station_updates: __mbt_su_b_7653.asks_station_updates, asks_station_move: __mbt_su_b_7653.asks_station_move, asks_station_workspaces: __mbt_su_b_7653.asks_station_workspaces, asks_terminals: __mbt_su_b_7653.asks_terminals, asks_agent_rates: __mbt_su_b_7653.asks_agent_rates, swr_views: __mbt_su_b_7653.swr_views, gates_opens: __mbt_su_b_7653.gates_opens } }
+    }, call_bytes: __mbt_su_b_7693.call_bytes, read_bytes: __mbt_su_b_7693.read_bytes, read_going: __mbt_su_b_7693.read_going, stream: __mbt_su_b_7693.stream, cancel: __mbt_su_b_7693.cancel, sign_in: __mbt_su_b_7693.sign_in, signing_in: __mbt_su_b_7693.signing_in, sign_in_step: __mbt_su_b_7693.sign_in_step, picture: __mbt_su_b_7693.picture, picture_waits: __mbt_su_b_7693.picture_waits, fatal: __mbt_su_b_7693.fatal, file: __mbt_su_b_7693.file, poster: __mbt_su_b_7693.poster, draft_picture: __mbt_su_b_7693.draft_picture, images: __mbt_su_b_7693.images, now: __mbt_su_b_7693.now, leave: __mbt_su_b_7693.leave, release: __mbt_su_b_7693.release, refresh: __mbt_su_b_7693.refresh, read_only: __mbt_su_b_7693.read_only, reads_ahead: __mbt_su_b_7693.reads_ahead, asks_devices: __mbt_su_b_7693.asks_devices, asks_outline: __mbt_su_b_7693.asks_outline, switches_ahead: __mbt_su_b_7693.switches_ahead, asks_station_updates: __mbt_su_b_7693.asks_station_updates, asks_station_move: __mbt_su_b_7693.asks_station_move, asks_station_workspaces: __mbt_su_b_7693.asks_station_workspaces, asks_terminals: __mbt_su_b_7693.asks_terminals, asks_agent_rates: __mbt_su_b_7693.asks_agent_rates, swr_views: __mbt_su_b_7693.swr_views, gates_opens: __mbt_su_b_7693.gates_opens } }
   }
   let t = setting_tester(.StationArchiving("ws1/st1"), 390.0, platform=0, over=over)
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_7654 = t.get(.Radio, label="空闲就归档").check; let __mbt_aa_7655 = Some(view::Check::On); if !(__mbt_aa_7654 == __mbt_aa_7655) { panic("assert_eq failed at permissions_wbtest.mbt:604") } }
+  { let __mbt_aa_7694 = t.get(.Radio, label="空闲就归档").check; let __mbt_aa_7695 = Some(view::Check::On); if !(__mbt_aa_7694 == __mbt_aa_7695) { panic("assert_eq failed at permissions_wbtest.mbt:604") } }
   // 1. Change idle days from 1 天 to 7 天 -> deliver Ok receipt (7, 3, false) without pushing topic yet.
   let idle_7 = t.all(.Radio, label="7 天")[0].rect
   t.tap(idle_7.0 + idle_7.2 / 2.0, idle_7.1 + idle_7.3 / 2.0)
   t.run_for(ui::move_most_ms / 2.0)
-  { let __mbt_aa_7656 = calls.length(); let __mbt_aa_7657 = 1; if !(__mbt_aa_7656 == __mbt_aa_7657) { panic("assert_eq failed at permissions_wbtest.mbt:609") } }
+  { let __mbt_aa_7696 = calls.length(); let __mbt_aa_7697 = 1; if !(__mbt_aa_7696 == __mbt_aa_7697) { panic("assert_eq failed at permissions_wbtest.mbt:609") } }
   (calls[0].1)(Ok(archiving_receipt(7.0, 3.0, false)))
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_7658 = t.all(.Radio, label="7 天")[0].check; let __mbt_aa_7659 = Some(view::Check::On); if !(__mbt_aa_7658 == __mbt_aa_7659) { panic("assert_eq failed at permissions_wbtest.mbt:612") } }
+  { let __mbt_aa_7698 = t.all(.Radio, label="7 天")[0].check; let __mbt_aa_7699 = Some(view::Check::On); if !(__mbt_aa_7698 == __mbt_aa_7699) { panic("assert_eq failed at permissions_wbtest.mbt:612") } }
   // 2. Immediately switch mode to 按模型判断 before topic arrives -> 2nd PUT must keep days=7.0 (never stale 1.0).
   t.click(.Radio, label="按模型判断")
   t.run_for(ui::move_most_ms / 2.0)
-  { let __mbt_aa_7660 = calls.length(); let __mbt_aa_7661 = 2; let __mbt_aa_7662 : String = "switching mode after idle receipt must emit 2nd PUT"; if !(__mbt_aa_7660 == __mbt_aa_7661) { panic("assert_eq failed at permissions_wbtest.mbt:616" + ": " + __mbt_aa_7662) } }
-  { let __mbt_aa_7663 = settings::number(Some(calls[1].0), "days"); let __mbt_aa_7664 = 7.0; let __mbt_aa_7665 : String = "mode PUT must preserve effective days=7.0"; if !(__mbt_aa_7663 == __mbt_aa_7664) { panic("assert_eq failed at permissions_wbtest.mbt:617" + ": " + __mbt_aa_7665) } }
-  { let __mbt_aa_7666 = settings::number(Some(calls[1].0), "slackDays"); let __mbt_aa_7667 = 3.0; if !(__mbt_aa_7666 == __mbt_aa_7667) { panic("assert_eq failed at permissions_wbtest.mbt:618") } }
-  { let __mbt_aa_7668 = settings::field(Some(calls[1].0), "reviewed"); let __mbt_aa_7669 = Some(mbt_compat::MbtJson::True); if !(__mbt_aa_7668 == __mbt_aa_7669) { panic("assert_eq failed at permissions_wbtest.mbt:619") } }
+  { let __mbt_aa_7700 = calls.length(); let __mbt_aa_7701 = 2; let __mbt_aa_7702 : String = "switching mode after idle receipt must emit 2nd PUT"; if !(__mbt_aa_7700 == __mbt_aa_7701) { panic("assert_eq failed at permissions_wbtest.mbt:616" + ": " + __mbt_aa_7702) } }
+  { let __mbt_aa_7703 = settings::number(Some(calls[1].0), "days"); let __mbt_aa_7704 = 7.0; let __mbt_aa_7705 : String = "mode PUT must preserve effective days=7.0"; if !(__mbt_aa_7703 == __mbt_aa_7704) { panic("assert_eq failed at permissions_wbtest.mbt:617" + ": " + __mbt_aa_7705) } }
+  { let __mbt_aa_7706 = settings::number(Some(calls[1].0), "slackDays"); let __mbt_aa_7707 = 3.0; if !(__mbt_aa_7706 == __mbt_aa_7707) { panic("assert_eq failed at permissions_wbtest.mbt:618") } }
+  { let __mbt_aa_7708 = settings::field(Some(calls[1].0), "reviewed"); let __mbt_aa_7709 = Some(mbt_compat::MbtJson::True); if !(__mbt_aa_7708 == __mbt_aa_7709) { panic("assert_eq failed at permissions_wbtest.mbt:619") } }
 }
 
 ///|
@@ -596,90 +596,90 @@ test "a station's archiving: newer topic arriving while 2nd PUT is in flight evi
   let server_state : signals::Signal[Option[((String, Double, Double, Bool), Int)]] = signals::signal(Option::None)
   let calls : Array[(mbt_compat::MbtJson, (Result[mbt_compat::MbtJson, mbt_compat::MbtJson]) -> Unit)] = []
   let over = fn(base : sfbase::Source) -> sfbase::Source {
-    { let __mbt_su_b_7670 : sfbase::Source = base; sfbase::Source::{ topic_read: fn(name, params) {
+    { let __mbt_su_b_7710 : sfbase::Source = base; sfbase::Source::{ topic_read: fn(name, params) {
       let r = base.topic(name, params).get().snapshot()
       if name == "station" {
         match server_state.get() {
           Some(((m, d, sl, rev), ver)) =>
-          { let __mbt_su_b_7671 = r; let __mbt_su_f_7672 : Int = r.version + ver; let __mbt_su_f_7673 : Option[mbt_compat::MbtJson] = mbt_compat::opt_map(r.value, fn(v) { archiving_patch(v, m, d, sl, rev) }); sfbase::Topic::{ ..__mbt_su_b_7671, version: __mbt_su_f_7672, value: __mbt_su_f_7673 } }
+          { let __mbt_su_b_7711 = r; let __mbt_su_f_7712 : Int = r.version + ver; let __mbt_su_f_7713 : Option[mbt_compat::MbtJson] = mbt_compat::opt_map(r.value, fn(v) { archiving_patch(v, m, d, sl, rev) }); sfbase::Topic::{ ..__mbt_su_b_7711, version: __mbt_su_f_7712, value: __mbt_su_f_7713 } }
           Option::None => r
         }
       } else {
         r
       }
-    }, topic_key: __mbt_su_b_7670.topic_key, topic_keyed: __mbt_su_b_7670.topic_keyed, topic_scope: __mbt_su_b_7670.topic_scope, topic_alive: __mbt_su_b_7670.topic_alive, topic_lease_own: __mbt_su_b_7670.topic_lease_own, waits: __mbt_su_b_7670.waits, generation: __mbt_su_b_7670.generation, call: fn(name, params, done) {
+    }, topic_key: __mbt_su_b_7710.topic_key, topic_keyed: __mbt_su_b_7710.topic_keyed, topic_scope: __mbt_su_b_7710.topic_scope, topic_alive: __mbt_su_b_7710.topic_alive, topic_lease_own: __mbt_su_b_7710.topic_lease_own, waits: __mbt_su_b_7710.waits, generation: __mbt_su_b_7710.generation, call: fn(name, params, done) {
       if name == "archiving.save" {
         calls.push((params, done))
       } else {
         (base.call)(name, params, done)
       }
-    }, call_bytes: __mbt_su_b_7670.call_bytes, read_bytes: __mbt_su_b_7670.read_bytes, read_going: __mbt_su_b_7670.read_going, stream: __mbt_su_b_7670.stream, cancel: __mbt_su_b_7670.cancel, sign_in: __mbt_su_b_7670.sign_in, signing_in: __mbt_su_b_7670.signing_in, sign_in_step: __mbt_su_b_7670.sign_in_step, picture: __mbt_su_b_7670.picture, picture_waits: __mbt_su_b_7670.picture_waits, fatal: __mbt_su_b_7670.fatal, file: __mbt_su_b_7670.file, poster: __mbt_su_b_7670.poster, draft_picture: __mbt_su_b_7670.draft_picture, images: __mbt_su_b_7670.images, now: __mbt_su_b_7670.now, leave: __mbt_su_b_7670.leave, release: __mbt_su_b_7670.release, refresh: __mbt_su_b_7670.refresh, read_only: __mbt_su_b_7670.read_only, reads_ahead: __mbt_su_b_7670.reads_ahead, asks_devices: __mbt_su_b_7670.asks_devices, asks_outline: __mbt_su_b_7670.asks_outline, switches_ahead: __mbt_su_b_7670.switches_ahead, asks_station_updates: __mbt_su_b_7670.asks_station_updates, asks_station_move: __mbt_su_b_7670.asks_station_move, asks_station_workspaces: __mbt_su_b_7670.asks_station_workspaces, asks_terminals: __mbt_su_b_7670.asks_terminals, asks_agent_rates: __mbt_su_b_7670.asks_agent_rates, swr_views: __mbt_su_b_7670.swr_views, gates_opens: __mbt_su_b_7670.gates_opens } }
+    }, call_bytes: __mbt_su_b_7710.call_bytes, read_bytes: __mbt_su_b_7710.read_bytes, read_going: __mbt_su_b_7710.read_going, stream: __mbt_su_b_7710.stream, cancel: __mbt_su_b_7710.cancel, sign_in: __mbt_su_b_7710.sign_in, signing_in: __mbt_su_b_7710.signing_in, sign_in_step: __mbt_su_b_7710.sign_in_step, picture: __mbt_su_b_7710.picture, picture_waits: __mbt_su_b_7710.picture_waits, fatal: __mbt_su_b_7710.fatal, file: __mbt_su_b_7710.file, poster: __mbt_su_b_7710.poster, draft_picture: __mbt_su_b_7710.draft_picture, images: __mbt_su_b_7710.images, now: __mbt_su_b_7710.now, leave: __mbt_su_b_7710.leave, release: __mbt_su_b_7710.release, refresh: __mbt_su_b_7710.refresh, read_only: __mbt_su_b_7710.read_only, reads_ahead: __mbt_su_b_7710.reads_ahead, asks_devices: __mbt_su_b_7710.asks_devices, asks_outline: __mbt_su_b_7710.asks_outline, switches_ahead: __mbt_su_b_7710.switches_ahead, asks_station_updates: __mbt_su_b_7710.asks_station_updates, asks_station_move: __mbt_su_b_7710.asks_station_move, asks_station_workspaces: __mbt_su_b_7710.asks_station_workspaces, asks_terminals: __mbt_su_b_7710.asks_terminals, asks_agent_rates: __mbt_su_b_7710.asks_agent_rates, swr_views: __mbt_su_b_7710.swr_views, gates_opens: __mbt_su_b_7710.gates_opens } }
   }
   let t = setting_tester(.StationArchiving("ws1/st1"), 390.0, platform=0, over=over)
   t.run_for(ui::move_most_ms)
   // 1. Click 按模型判断 and deliver Ok receipt (1, 3, true) without pushing topic yet.
   t.click(.Radio, label="按模型判断")
   t.run_for(ui::move_most_ms / 2.0)
-  { let __mbt_aa_7674 = calls.length(); let __mbt_aa_7675 = 1; if !(__mbt_aa_7674 == __mbt_aa_7675) { panic("assert_eq failed at permissions_wbtest.mbt:655") } }
+  { let __mbt_aa_7714 = calls.length(); let __mbt_aa_7715 = 1; if !(__mbt_aa_7714 == __mbt_aa_7715) { panic("assert_eq failed at permissions_wbtest.mbt:655") } }
   (calls[0].1)(Ok(archiving_receipt(1.0, 3.0, true)))
   t.run_for(ui::move_most_ms)
   // 2. Immediately click Slack 7 天 -> 2nd PUT in flight.
   let slack_7 = t.all(.Radio, label="7 天")[1].rect
   t.tap(slack_7.0 + slack_7.2 / 2.0, slack_7.1 + slack_7.3 / 2.0)
   t.run_for(ui::move_most_ms / 2.0)
-  { let __mbt_aa_7676 = calls.length(); let __mbt_aa_7677 = 2; if !(__mbt_aa_7676 == __mbt_aa_7677) { panic("assert_eq failed at permissions_wbtest.mbt:662") } }
+  { let __mbt_aa_7716 = calls.length(); let __mbt_aa_7717 = 2; if !(__mbt_aa_7716 == __mbt_aa_7717) { panic("assert_eq failed at permissions_wbtest.mbt:662") } }
   // 3. While 2nd PUT is in flight, another admin updates topic to (reviewed, 30, 3, true) at ver=1.
   server_state.set(Some((("reviewed", 30.0, 3.0, true), 1)))
   t.run_for(ui::move_most_ms / 2.0)
   // 4. 2nd PUT fails -> must fall back to fresh topic (30 天), NOT old receipt (1 天).
   (calls[1].1)(Err(mbt_compat::MbtJson::Object(({ let __mbt_pairs_667_33 : Array[(String, mbt_compat::MbtJson)] = [("message", mbt_compat::MbtJson::String("2nd save failed"))]; mbt_compat::ordered_map_from_array(__mbt_pairs_667_33) }))))
   t.run_for(ui::move_most_ms * 2.0)
-  { let __mbt_aa_7678 = t.all(.Radio, label="30 天")[0].check; let __mbt_aa_7679 = Some(view::Check::On); let __mbt_aa_7680 : String = "failed 2nd PUT must show fresh topic 30 天"; if !(__mbt_aa_7678 == __mbt_aa_7679) { panic("assert_eq failed at permissions_wbtest.mbt:669" + ": " + __mbt_aa_7680) } }
-  { let __mbt_aa_7681 = t.all(.Radio, label="3 天")[1].check; let __mbt_aa_7682 = Some(view::Check::On); if !(__mbt_aa_7681 == __mbt_aa_7682) { panic("assert_eq failed at permissions_wbtest.mbt:670") } }
+  { let __mbt_aa_7718 = t.all(.Radio, label="30 天")[0].check; let __mbt_aa_7719 = Some(view::Check::On); let __mbt_aa_7720 : String = "failed 2nd PUT must show fresh topic 30 天"; if !(__mbt_aa_7718 == __mbt_aa_7719) { panic("assert_eq failed at permissions_wbtest.mbt:669" + ": " + __mbt_aa_7720) } }
+  { let __mbt_aa_7721 = t.all(.Radio, label="3 天")[1].check; let __mbt_aa_7722 = Some(view::Check::On); if !(__mbt_aa_7721 == __mbt_aa_7722) { panic("assert_eq failed at permissions_wbtest.mbt:670") } }
   // 5. Retry Slack 7 天 -> 3rd PUT must send (days=30.0, slackDays=7.0, reviewed=true).
   t.tap(slack_7.0 + slack_7.2 / 2.0, slack_7.1 + slack_7.3 / 2.0)
   t.run_for(ui::move_most_ms / 2.0)
-  { let __mbt_aa_7683 = calls.length(); let __mbt_aa_7684 = 3; let __mbt_aa_7685 : String = "retry Slack 7 天 must emit 3rd PUT"; if !(__mbt_aa_7683 == __mbt_aa_7684) { panic("assert_eq failed at permissions_wbtest.mbt:674" + ": " + __mbt_aa_7685) } }
-  { let __mbt_aa_7686 = settings::number(Some(calls[2].0), "days"); let __mbt_aa_7687 = 30.0; if !(__mbt_aa_7686 == __mbt_aa_7687) { panic("assert_eq failed at permissions_wbtest.mbt:675") } }
-  { let __mbt_aa_7688 = settings::number(Some(calls[2].0), "slackDays"); let __mbt_aa_7689 = 7.0; if !(__mbt_aa_7688 == __mbt_aa_7689) { panic("assert_eq failed at permissions_wbtest.mbt:676") } }
-  { let __mbt_aa_7690 = settings::field(Some(calls[2].0), "reviewed"); let __mbt_aa_7691 = Some(mbt_compat::MbtJson::True); if !(__mbt_aa_7690 == __mbt_aa_7691) { panic("assert_eq failed at permissions_wbtest.mbt:677") } }
+  { let __mbt_aa_7723 = calls.length(); let __mbt_aa_7724 = 3; let __mbt_aa_7725 : String = "retry Slack 7 天 must emit 3rd PUT"; if !(__mbt_aa_7723 == __mbt_aa_7724) { panic("assert_eq failed at permissions_wbtest.mbt:674" + ": " + __mbt_aa_7725) } }
+  { let __mbt_aa_7726 = settings::number(Some(calls[2].0), "days"); let __mbt_aa_7727 = 30.0; if !(__mbt_aa_7726 == __mbt_aa_7727) { panic("assert_eq failed at permissions_wbtest.mbt:675") } }
+  { let __mbt_aa_7728 = settings::number(Some(calls[2].0), "slackDays"); let __mbt_aa_7729 = 7.0; if !(__mbt_aa_7728 == __mbt_aa_7729) { panic("assert_eq failed at permissions_wbtest.mbt:676") } }
+  { let __mbt_aa_7730 = settings::field(Some(calls[2].0), "reviewed"); let __mbt_aa_7731 = Some(mbt_compat::MbtJson::True); if !(__mbt_aa_7730 == __mbt_aa_7731) { panic("assert_eq failed at permissions_wbtest.mbt:677") } }
 }
 
 ///|
 test "a station's archiving: off receipt hides idle row immediately and re-enabling idle uses days=1.0 rather than stale 7.0" {
   let calls : Array[(mbt_compat::MbtJson, (Result[mbt_compat::MbtJson, mbt_compat::MbtJson]) -> Unit)] = []
   let over = fn(base : sfbase::Source) -> sfbase::Source {
-    { let __mbt_su_b_7692 : sfbase::Source = base; sfbase::Source::{ topic_read: fn(name, params) {
+    { let __mbt_su_b_7732 : sfbase::Source = base; sfbase::Source::{ topic_read: fn(name, params) {
       let r = base.topic(name, params).get().snapshot()
       if name == "station" {
-        { let __mbt_su_b_7693 : sfbase::Topic = r; sfbase::Topic::{ value: mbt_compat::opt_map(r.value, fn(v) { archiving_patch(v, "idle", 7.0, 3.0, false) }), error: __mbt_su_b_7693.error, version: __mbt_su_b_7693.version } }
+        { let __mbt_su_b_7733 : sfbase::Topic = r; sfbase::Topic::{ value: mbt_compat::opt_map(r.value, fn(v) { archiving_patch(v, "idle", 7.0, 3.0, false) }), error: __mbt_su_b_7733.error, version: __mbt_su_b_7733.version } }
       } else {
         r
       }
-    }, topic_key: __mbt_su_b_7692.topic_key, topic_keyed: __mbt_su_b_7692.topic_keyed, topic_scope: __mbt_su_b_7692.topic_scope, topic_alive: __mbt_su_b_7692.topic_alive, topic_lease_own: __mbt_su_b_7692.topic_lease_own, waits: __mbt_su_b_7692.waits, generation: __mbt_su_b_7692.generation, call: fn(name, params, done) {
+    }, topic_key: __mbt_su_b_7732.topic_key, topic_keyed: __mbt_su_b_7732.topic_keyed, topic_scope: __mbt_su_b_7732.topic_scope, topic_alive: __mbt_su_b_7732.topic_alive, topic_lease_own: __mbt_su_b_7732.topic_lease_own, waits: __mbt_su_b_7732.waits, generation: __mbt_su_b_7732.generation, call: fn(name, params, done) {
       if name == "archiving.save" {
         calls.push((params, done))
       } else {
         (base.call)(name, params, done)
       }
-    }, call_bytes: __mbt_su_b_7692.call_bytes, read_bytes: __mbt_su_b_7692.read_bytes, read_going: __mbt_su_b_7692.read_going, stream: __mbt_su_b_7692.stream, cancel: __mbt_su_b_7692.cancel, sign_in: __mbt_su_b_7692.sign_in, signing_in: __mbt_su_b_7692.signing_in, sign_in_step: __mbt_su_b_7692.sign_in_step, picture: __mbt_su_b_7692.picture, picture_waits: __mbt_su_b_7692.picture_waits, fatal: __mbt_su_b_7692.fatal, file: __mbt_su_b_7692.file, poster: __mbt_su_b_7692.poster, draft_picture: __mbt_su_b_7692.draft_picture, images: __mbt_su_b_7692.images, now: __mbt_su_b_7692.now, leave: __mbt_su_b_7692.leave, release: __mbt_su_b_7692.release, refresh: __mbt_su_b_7692.refresh, read_only: __mbt_su_b_7692.read_only, reads_ahead: __mbt_su_b_7692.reads_ahead, asks_devices: __mbt_su_b_7692.asks_devices, asks_outline: __mbt_su_b_7692.asks_outline, switches_ahead: __mbt_su_b_7692.switches_ahead, asks_station_updates: __mbt_su_b_7692.asks_station_updates, asks_station_move: __mbt_su_b_7692.asks_station_move, asks_station_workspaces: __mbt_su_b_7692.asks_station_workspaces, asks_terminals: __mbt_su_b_7692.asks_terminals, asks_agent_rates: __mbt_su_b_7692.asks_agent_rates, swr_views: __mbt_su_b_7692.swr_views, gates_opens: __mbt_su_b_7692.gates_opens } }
+    }, call_bytes: __mbt_su_b_7732.call_bytes, read_bytes: __mbt_su_b_7732.read_bytes, read_going: __mbt_su_b_7732.read_going, stream: __mbt_su_b_7732.stream, cancel: __mbt_su_b_7732.cancel, sign_in: __mbt_su_b_7732.sign_in, signing_in: __mbt_su_b_7732.signing_in, sign_in_step: __mbt_su_b_7732.sign_in_step, picture: __mbt_su_b_7732.picture, picture_waits: __mbt_su_b_7732.picture_waits, fatal: __mbt_su_b_7732.fatal, file: __mbt_su_b_7732.file, poster: __mbt_su_b_7732.poster, draft_picture: __mbt_su_b_7732.draft_picture, images: __mbt_su_b_7732.images, now: __mbt_su_b_7732.now, leave: __mbt_su_b_7732.leave, release: __mbt_su_b_7732.release, refresh: __mbt_su_b_7732.refresh, read_only: __mbt_su_b_7732.read_only, reads_ahead: __mbt_su_b_7732.reads_ahead, asks_devices: __mbt_su_b_7732.asks_devices, asks_outline: __mbt_su_b_7732.asks_outline, switches_ahead: __mbt_su_b_7732.switches_ahead, asks_station_updates: __mbt_su_b_7732.asks_station_updates, asks_station_move: __mbt_su_b_7732.asks_station_move, asks_station_workspaces: __mbt_su_b_7732.asks_station_workspaces, asks_terminals: __mbt_su_b_7732.asks_terminals, asks_agent_rates: __mbt_su_b_7732.asks_agent_rates, swr_views: __mbt_su_b_7732.swr_views, gates_opens: __mbt_su_b_7732.gates_opens } }
   }
   let t = setting_tester(.StationArchiving("ws1/st1"), 390.0, platform=0, over=over)
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_7694 = t.get(.Radio, label="空闲就归档").check; let __mbt_aa_7695 = Some(view::Check::On); if !(__mbt_aa_7694 == __mbt_aa_7695) { panic("assert_eq failed at permissions_wbtest.mbt:705") } }
-  { let __mbt_aa_7696 = t.find("空闲多久") is Some(_); if !(__mbt_aa_7696) { panic("assertion failed at permissions_wbtest.mbt:706: expected true") } }
+  { let __mbt_aa_7734 = t.get(.Radio, label="空闲就归档").check; let __mbt_aa_7735 = Some(view::Check::On); if !(__mbt_aa_7734 == __mbt_aa_7735) { panic("assert_eq failed at permissions_wbtest.mbt:705") } }
+  { let __mbt_aa_7736 = t.find("空闲多久") is Some(_); if !(__mbt_aa_7736) { panic("assertion failed at permissions_wbtest.mbt:706: expected true") } }
   // 1. Switch to 不自动归档 -> deliver Ok(receipt=(0, 3, false)) without pushing topic yet.
   t.click(.Radio, label="不自动归档")
   t.run_for(ui::move_most_ms / 2.0)
-  { let __mbt_aa_7697 = calls.length(); let __mbt_aa_7698 = 1; if !(__mbt_aa_7697 == __mbt_aa_7698) { panic("assert_eq failed at permissions_wbtest.mbt:710") } }
+  { let __mbt_aa_7737 = calls.length(); let __mbt_aa_7738 = 1; if !(__mbt_aa_7737 == __mbt_aa_7738) { panic("assert_eq failed at permissions_wbtest.mbt:710") } }
   (calls[0].1)(Ok(archiving_receipt(0.0, 3.0, false)))
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_7699 = t.find("空闲多久") is Option::None; let __mbt_aa_7700 : String = "off receipt must hide 空闲多久 immediately"; if !(__mbt_aa_7699) { panic("assertion failed at permissions_wbtest.mbt:713: " + __mbt_aa_7700) } }
+  { let __mbt_aa_7739 = t.find("空闲多久") is Option::None; let __mbt_aa_7740 : String = "off receipt must hide 空闲多久 immediately"; if !(__mbt_aa_7739) { panic("assertion failed at permissions_wbtest.mbt:713: " + __mbt_aa_7740) } }
   // 2. Re-enable 空闲就归档 before topic arrives -> 2nd PUT must use days=1.0 (not stale 7.0).
   t.click(.Radio, label="空闲就归档")
   t.run_for(ui::move_most_ms / 2.0)
-  { let __mbt_aa_7701 = calls.length(); let __mbt_aa_7702 = 2; let __mbt_aa_7703 : String = "re-enabling 空闲就归档 after off receipt must emit 2nd PUT"; if !(__mbt_aa_7701 == __mbt_aa_7702) { panic("assert_eq failed at permissions_wbtest.mbt:717" + ": " + __mbt_aa_7703) } }
-  { let __mbt_aa_7704 = settings::number(Some(calls[1].0), "days"); let __mbt_aa_7705 = 1.0; let __mbt_aa_7706 : String = "re-enabling from off must send days=1.0, never stale 7.0"; if !(__mbt_aa_7704 == __mbt_aa_7705) { panic("assert_eq failed at permissions_wbtest.mbt:718" + ": " + __mbt_aa_7706) } }
-  { let __mbt_aa_7707 = settings::number(Some(calls[1].0), "slackDays"); let __mbt_aa_7708 = 3.0; if !(__mbt_aa_7707 == __mbt_aa_7708) { panic("assert_eq failed at permissions_wbtest.mbt:719") } }
-  { let __mbt_aa_7709 = settings::field(Some(calls[1].0), "reviewed"); let __mbt_aa_7710 = Some(mbt_compat::MbtJson::False); if !(__mbt_aa_7709 == __mbt_aa_7710) { panic("assert_eq failed at permissions_wbtest.mbt:720") } }
+  { let __mbt_aa_7741 = calls.length(); let __mbt_aa_7742 = 2; let __mbt_aa_7743 : String = "re-enabling 空闲就归档 after off receipt must emit 2nd PUT"; if !(__mbt_aa_7741 == __mbt_aa_7742) { panic("assert_eq failed at permissions_wbtest.mbt:717" + ": " + __mbt_aa_7743) } }
+  { let __mbt_aa_7744 = settings::number(Some(calls[1].0), "days"); let __mbt_aa_7745 = 1.0; let __mbt_aa_7746 : String = "re-enabling from off must send days=1.0, never stale 7.0"; if !(__mbt_aa_7744 == __mbt_aa_7745) { panic("assert_eq failed at permissions_wbtest.mbt:718" + ": " + __mbt_aa_7746) } }
+  { let __mbt_aa_7747 = settings::number(Some(calls[1].0), "slackDays"); let __mbt_aa_7748 = 3.0; if !(__mbt_aa_7747 == __mbt_aa_7748) { panic("assert_eq failed at permissions_wbtest.mbt:719") } }
+  { let __mbt_aa_7749 = settings::field(Some(calls[1].0), "reviewed"); let __mbt_aa_7750 = Some(mbt_compat::MbtJson::False); if !(__mbt_aa_7749 == __mbt_aa_7750) { panic("assert_eq failed at permissions_wbtest.mbt:720") } }
 }

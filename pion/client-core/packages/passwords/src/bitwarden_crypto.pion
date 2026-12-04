@@ -44,7 +44,7 @@ pub fn ascii_lower(s : String) -> String {
 
 /// An account's email as Bitwarden salts with it (`normalizeEmail`: trimmed as JavaScript trims, lower case).
 pub fn normalize_email(email : String) -> String {
-  js_lower(vault_core::js_trim(email))
+  vault_core::js_lower(vault_core::js_trim(email))
 }
 
 /// Whether `config` is one Bitwarden's KDF takes (`deriveMasterKey`'s bounds): PBKDF2 of 5,000 to 2,000,000
@@ -56,13 +56,34 @@ pub fn kdf_ok(config : KdfConfig) -> Bool {
   }
 }
 
+/// A host runner's 32-byte key as a copy of its own, what the runner handed back wiped whatever its length (it may be
+/// the runner's own buffer or one of the copies it was handed); none where it gave none of 32 bytes.
+fn runner_copy(got : Option[Bytes]) -> Option[Bytes] {
+  match got {
+    Some(out) => {
+      let k = if out.length() == 32 { Some(vault_core::concat_all([out])) } else { None }
+      vault_core::zero_bytes(out)
+      k
+    }
+    None => None
+  }
+}
+
 fn pbkdf2_sha256(password : Bytes, salt : Bytes, iterations : Int, native : Option[(Bytes, Bytes, Int, Int) -> Option[Bytes]]) -> Result[Bytes, String] {
   match native {
-    Some(run) =>
-    match run(password, salt, iterations, 32) {
-      // (a copy: a host that wrote into what it was handed must not have it wiped by the caller as the password)
-      Some(out) => if out.length() == 32 { return Ok(vault_core::concat_all([out])) }
-      None => ()
+    Some(run) => {
+      // (the host handed copies of its inputs, so what it hands back may be one of them or its own buffer: the key
+      // taken as a copy, then what it handed back and both copies wiped, the caller's own never touched)
+      let pw = vault_core::concat_all([password])
+      let sa = vault_core::concat_all([salt])
+      let got = run(pw, sa, iterations, 32)
+      let copy = runner_copy(got)
+      vault_core::zero_bytes(pw)
+      vault_core::zero_bytes(sa)
+      match copy {
+        Some(k) => return Ok(k)
+        None => ()
+      }
     }
     None => ()
   }
@@ -110,10 +131,18 @@ fn derive_from(
       let salt = crypto::sha256(salt_text)
       let kib = m * 1024
       match argon2 {
-        Some(run) =>
-        match run(pw, salt, n, kib, p, 32) {
-          Some(out) => if out.length() == 32 { return Ok(vault_core::concat_all([out])) }
-          None => ()
+        Some(run) => {
+          // (copies handed to the host, as for PBKDF2)
+          let pw2 = vault_core::concat_all([pw])
+          let copy = runner_copy(run(pw2, vault_core::concat_all([salt]), n, kib, p, 32))
+          vault_core::zero_bytes(pw2)
+          match copy {
+            Some(k) => {
+              vault_core::zero_bytes(salt)
+              return Ok(k)
+            }
+            None => ()
+          }
         }
         None => ()
       }

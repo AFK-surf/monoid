@@ -140,7 +140,7 @@ pub fn normalize_bitwarden_urls(raw : String) -> Result[BitwardenUrls, Bitwarden
     }
   }
   let scheme = lower.slice(0, scheme_len)
-  let host_port = js_lower(effective.slice(host_from, host_end))
+  let host_port = vault_core::js_lower(effective.slice(host_from, host_end))
   let path = strip_trailing_slashes(effective.slice(host_end, n))
   let is_local = loopback_host_port(host_port)
   if scheme != "https" && !is_local {
@@ -946,7 +946,7 @@ fn policy_default_match_of(policies : Option[base_codec::Json]) -> Option[Int] {
 
 /// A URI's host as matching reads it (`normalizeHost`): lower case, no scheme, no path, no port.
 fn normalize_host(raw : String) -> String {
-  let s = js_lower(vault_core::js_trim(raw))
+  let s = vault_core::js_lower(vault_core::js_trim(raw))
   let from = if s.starts_with("https://") { 8 } else if s.starts_with("http://") { 7 } else { 0 }
   let mut end = from
   while end < s.length() {
@@ -977,7 +977,7 @@ pub fn match_bitwarden_items(
   uri : Option[String],
   kind : Option[String],
 ) -> Array[BitwardenItem] {
-  let q_name = js_lower(vault_core::js_trim(name.unwrap_or("")))
+  let q_name = vault_core::js_lower(vault_core::js_trim(name.unwrap_or("")))
   let q_host = match nonempty(uri) {
     Some(u) => normalize_host(u)
     None => ""
@@ -998,7 +998,7 @@ pub fn match_bitwarden_items(
       continue
     }
     let mut score = 0
-    let item_name = js_lower(item.name)
+    let item_name = vault_core::js_lower(item.name)
     if q_name != "" {
       if item_name == q_name {
         score += 100
@@ -1102,14 +1102,14 @@ pub fn filter_items_by_folder(
   folders : Array[BitwardenFolder],
   folder_name : Option[String],
 ) -> Array[BitwardenItem] {
-  let target = js_lower(vault_core::js_trim(folder_name.unwrap_or("")))
+  let target = vault_core::js_lower(vault_core::js_trim(folder_name.unwrap_or("")))
   if target == "" {
     return items.copy()
   }
   let ids : Map[String, Bool] = Map::new()
   let mut any = false
   for f in folders {
-    if js_lower(vault_core::js_trim(f.name)) == target {
+    if vault_core::js_lower(vault_core::js_trim(f.name)) == target {
       ids.set(f.id, true)
       any = true
     }
@@ -1129,4 +1129,21 @@ pub fn filter_items_by_folder(
     }
   }
   out
+}
+
+/// The protected user key of a sync's answer (`profile.key`), read as every answer is (refused past
+/// `JSON_DEPTH_MOST`); `""` where it says none.
+pub fn profile_key_answer(body : Bytes) -> String {
+  match parse_json(body) {
+    Some(j) =>
+    match base_codec::json_get(j, "profile") {
+      Some(p) =>
+      match base_codec::json_get(p, "key") {
+        Some(base_codec::Json::Str(k)) => k
+        _ => ""
+      }
+      None => ""
+    }
+    None => ""
+  }
 }

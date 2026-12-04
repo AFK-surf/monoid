@@ -6,7 +6,7 @@
 // source_commit: ea2f6be96149cfe5ddb109105dde9063c74d3e8e
 // api_map_sha256: 5353ca3b09bc2d76765310b5aa04e253d1d8a1c44dfc9e7dcc0cf6f2b2b5599c
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
-// abi-sha256: 6d34ca399f01d23a1a0d5d06d7eaeafc3b117be7f0d9dc6141d0019a94467bd8
+// abi-sha256: 4c5ba787bcce12611adef46772d51d6929c2105ac2fcfd53327e37deb1a323ff
 
 import "mbt_compat"
 import "sfbase"
@@ -88,7 +88,7 @@ test "a chat's page made with its inside nodes, on 小屏 and 大屏: the first 
     cr_send(t, cr_sent)
     t.frame()
     match ks_page_looks(t, ks_words, 600.0, screen.2) {
-      Some(w) => { let __mbt_aa_4480 = "\{screen.0}: \{w}"; panic("abort: fail at chat_keys_seen_wbtest.mbt:75: " + __mbt_aa_4480) }
+      Some(w) => { let __mbt_aa_4482 = "\{screen.0}: \{w}"; panic("abort: fail at chat_keys_seen_wbtest.mbt:75: " + __mbt_aa_4482) }
       Option::None => ()
     }
   }
@@ -107,12 +107,12 @@ test "a chat's page made with its inside nodes, on 小屏 and 大屏: the reply 
     if gap > 0.0 {
       t.run_for(gap)
     }
-    { let __mbt_aa_4481 = cr_line(t); let __mbt_aa_4482 : String = "\{screen.0}: the agent's line not shown as the reply comes"; if !(__mbt_aa_4481) { panic("assertion failed at chat_keys_seen_wbtest.mbt:94: " + __mbt_aa_4482) } }
+    { let __mbt_aa_4483 = cr_line(t); let __mbt_aa_4484 : String = "\{screen.0}: the agent's line not shown as the reply comes"; if !(__mbt_aa_4483) { panic("assertion failed at chat_keys_seen_wbtest.mbt:94: " + __mbt_aa_4484) } }
     match ks_page_looks(t, ks_words, 600.0, screen.2) {
-      Some(w) => { let __mbt_aa_4483 = "\{screen.0}: \{w}"; panic("abort: fail at chat_keys_seen_wbtest.mbt:96: " + __mbt_aa_4483) }
+      Some(w) => { let __mbt_aa_4485 = "\{screen.0}: \{w}"; panic("abort: fail at chat_keys_seen_wbtest.mbt:96: " + __mbt_aa_4485) }
       Option::None => ()
     }
-    { let __mbt_aa_4484 = t.find(cr_reply) is Some(_); let __mbt_aa_4485 : String = "\{screen.0}: the reply not drawn"; if !(__mbt_aa_4484) { panic("assertion failed at chat_keys_seen_wbtest.mbt:99: " + __mbt_aa_4485) } }
+    { let __mbt_aa_4486 = t.find(cr_reply) is Some(_); let __mbt_aa_4487 : String = "\{screen.0}: the reply not drawn"; if !(__mbt_aa_4486) { panic("assertion failed at chat_keys_seen_wbtest.mbt:99: " + __mbt_aa_4487) } }
   }
 }
 
@@ -123,7 +123,7 @@ fn ks_row_of(d : view::Drawn) -> Option[(Double, Double, Double, Double)] {
   let mut row = None
   for l in mbt_compat::opt_unwrap(ui::view_tree()).lists_seen() {
     for r in l.rows {
-      let (_, _, __mbt_tup_4486) = r; let (rx, ry, rw, rh) = __mbt_tup_4486
+      let (_, _, __mbt_tup_4488) = r; let (rx, ry, rw, rh) = __mbt_tup_4488
       if mx >= rx && mx <= rx + rw && my >= ry && my <= ry + rh {
         row = Some((rx, ry, rw, rh))
       }
@@ -144,7 +144,7 @@ fn ks_reply_start(t : ui::Tester) -> Option[(Double, Double, Double)] {
   guard ks_row_of(d) is Some((rx, ry, rw, rh)) else { return Option::None }
   let mut glyph = mbt_compat::double_inf()
   for gc in t.glyph_clips() {
-    let (__mbt_tup_4487, _) = gc; let (gx0, gy0, gx1, gy1) = __mbt_tup_4487
+    let (__mbt_tup_4489, _) = gc; let (gx0, gy0, gx1, gy1) = __mbt_tup_4489
     let (mx, my) = ((gx0 + gx1) / 2.0, (gy0 + gy1) / 2.0)
     if mx >= d.x && mx <= d.x + d.w && my >= d.y && my <= d.y + d.h && gx0 < glyph {
       glyph = gx0
@@ -206,9 +206,9 @@ test "a chat's page made with its inside nodes, on 小屏 and 大屏: the reply 
     let mut ways = 0
     while t.time() < out + ui::move_most_ms {
       let drawn = ks_reply_start(t) is Some(_)
-      { let __mbt_aa_4488 = drawn && t.time() < out - 0.001; let __mbt_aa_4489 : String = "\{screen.0}, \{mbt_compat::double_to_string(t.time() - comes)} ms: its words drawn before its picture glided (\{mbt_compat::double_to_string(out - comes)} ms)"; if __mbt_aa_4488 { panic("assertion failed at chat_keys_seen_wbtest.mbt:193: " + __mbt_aa_4489) } }
+      { let __mbt_aa_4490 = drawn && t.time() < out - 0.001; let __mbt_aa_4491 : String = "\{screen.0}, \{mbt_compat::double_to_string(t.time() - comes)} ms: its words drawn before its picture glided (\{mbt_compat::double_to_string(out - comes)} ms)"; if __mbt_aa_4490 { panic("assertion failed at chat_keys_seen_wbtest.mbt:193: " + __mbt_aa_4491) } }
       match ks_cut_inked([cr_reply], cr_foot_top(t), 0.0) {
-        Some(w) => { let __mbt_aa_4490 = "\{screen.0}, \{mbt_compat::double_to_string(t.time() - comes)} ms: \{w}"; panic("abort: fail at chat_keys_seen_wbtest.mbt:195: " + __mbt_aa_4490) }
+        Some(w) => { let __mbt_aa_4492 = "\{screen.0}, \{mbt_compat::double_to_string(t.time() - comes)} ms: \{w}"; panic("abort: fail at chat_keys_seen_wbtest.mbt:195: " + __mbt_aa_4492) }
         Option::None => ()
       }
       if drawn {
@@ -217,8 +217,8 @@ test "a chat's page made with its inside nodes, on 小屏 and 大屏: the reply 
       t.run_for(cr_look_ms)
     }
     t.run_for(ui::move_most_ms + sfbase::emit_out_ms_most)
-    { let __mbt_aa_4491 = ks_reply_start(t) is Some(_); let __mbt_aa_4492 : String = "\{screen.0}: the reply not drawn at rest"; if !(__mbt_aa_4491) { panic("assertion failed at chat_keys_seen_wbtest.mbt:204: " + __mbt_aa_4492) } }
-    { let __mbt_aa_4493 = ways > 0; let __mbt_aa_4494 : String = "\{screen.0}: the reply not drawn as it came out"; if !(__mbt_aa_4493) { panic("assertion failed at chat_keys_seen_wbtest.mbt:205: " + __mbt_aa_4494) } }
+    { let __mbt_aa_4493 = ks_reply_start(t) is Some(_); let __mbt_aa_4494 : String = "\{screen.0}: the reply not drawn at rest"; if !(__mbt_aa_4493) { panic("assertion failed at chat_keys_seen_wbtest.mbt:204: " + __mbt_aa_4494) } }
+    { let __mbt_aa_4495 = ways > 0; let __mbt_aa_4496 : String = "\{screen.0}: the reply not drawn as it came out"; if !(__mbt_aa_4495) { panic("assertion failed at chat_keys_seen_wbtest.mbt:205: " + __mbt_aa_4496) } }
   }
 }
 
@@ -242,23 +242,23 @@ test "a chat's page made with its inside nodes, on 小屏 and 大屏: the first 
             t.frame()
             let from = t.time()
             match t.drawn_of(cr_sent) {
-              Some((_, y)) => { let __mbt_aa_4497 = y >= fy - 0.5 && y <= fy + fh + 0.5; let __mbt_aa_4498 : String = "\{screen.0}: drawn at \{mbt_compat::double_to_string(y)} as sent, the field \{mbt_compat::double_to_string(fy)}..\{mbt_compat::double_to_string(fy + fh)}"; if !(__mbt_aa_4497) { panic("assertion failed at chat_keys_seen_wbtest.mbt:225: " + __mbt_aa_4498) } }
-              Option::None => { let __mbt_aa_4499 = "\{screen.0}: not drawn as sent"; panic("abort: fail at chat_keys_seen_wbtest.mbt:226: " + __mbt_aa_4499) }
+              Some((_, y)) => { let __mbt_aa_4499 = y >= fy - 0.5 && y <= fy + fh + 0.5; let __mbt_aa_4500 : String = "\{screen.0}: drawn at \{mbt_compat::double_to_string(y)} as sent, the field \{mbt_compat::double_to_string(fy)}..\{mbt_compat::double_to_string(fy + fh)}"; if !(__mbt_aa_4499) { panic("assertion failed at chat_keys_seen_wbtest.mbt:225: " + __mbt_aa_4500) } }
+              Option::None => { let __mbt_aa_4501 = "\{screen.0}: not drawn as sent"; panic("abort: fail at chat_keys_seen_wbtest.mbt:226: " + __mbt_aa_4501) }
             }
             while t.time() < from + ui::move_most_ms + sfbase::flight_desk_ms {
-              { let __mbt_aa_4500 = t.drawn_of(cr_sent) is Some(_); let __mbt_aa_4501 : String = "\{screen.0}, +\{mbt_compat::double_to_string(t.time() - from)} ms: not drawn on its way"; if !(__mbt_aa_4500) { panic("assertion failed at chat_keys_seen_wbtest.mbt:229: " + __mbt_aa_4501) } }
+              { let __mbt_aa_4502 = t.drawn_of(cr_sent) is Some(_); let __mbt_aa_4503 : String = "\{screen.0}, +\{mbt_compat::double_to_string(t.time() - from)} ms: not drawn on its way"; if !(__mbt_aa_4502) { panic("assertion failed at chat_keys_seen_wbtest.mbt:229: " + __mbt_aa_4503) } }
               match ks_cut_inked([cr_sent], Option::None, 0.0) {
-                Some(w) => { let __mbt_aa_4502 = "\{screen.0}, +\{mbt_compat::double_to_string(t.time() - from)} ms: \{w}"; panic("abort: fail at chat_keys_seen_wbtest.mbt:231: " + __mbt_aa_4502) }
+                Some(w) => { let __mbt_aa_4504 = "\{screen.0}, +\{mbt_compat::double_to_string(t.time() - from)} ms: \{w}"; panic("abort: fail at chat_keys_seen_wbtest.mbt:231: " + __mbt_aa_4504) }
                 Option::None => ()
               }
               t.run_for(cr_look_ms)
             }
-            { let __mbt_aa_4503 = ks_bubble_end(cr_sent) is Some(_); let __mbt_aa_4504 : String = "\{screen.0}: the sent message not drawn at rest"; if !(__mbt_aa_4503) { panic("assertion failed at chat_keys_seen_wbtest.mbt:236: " + __mbt_aa_4504) } }
+            { let __mbt_aa_4505 = ks_bubble_end(cr_sent) is Some(_); let __mbt_aa_4506 : String = "\{screen.0}: the sent message not drawn at rest"; if !(__mbt_aa_4505) { panic("assertion failed at chat_keys_seen_wbtest.mbt:236: " + __mbt_aa_4506) } }
           }
-          _ => { { let __mbt_aa_4496 = "\{screen.0}: no composer's field"; panic("abort: fail at chat_keys_seen_wbtest.mbt:220: " + __mbt_aa_4496) } }
+          _ => { { let __mbt_aa_4498 = "\{screen.0}: no composer's field"; panic("abort: fail at chat_keys_seen_wbtest.mbt:220: " + __mbt_aa_4498) } }
         }
       }
-      _ => { { let __mbt_aa_4495 = "\{screen.0}: no composer's field"; panic("abort: fail at chat_keys_seen_wbtest.mbt:215: " + __mbt_aa_4495) } }
+      _ => { { let __mbt_aa_4497 = "\{screen.0}: no composer's field"; panic("abort: fail at chat_keys_seen_wbtest.mbt:215: " + __mbt_aa_4497) } }
     }
   }
 }

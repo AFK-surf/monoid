@@ -106,7 +106,9 @@ pub fn liquid_panel_shell_node(@view.View, (@view.View) -> Unit, radius? : Doubl
 pub fn liquid_panel_surface_decorate(@view.View, radius? : Double, solid? : () -> Int64, merge? : () -> Double, active? : () -> Bool, shadow? : () -> (Double, Double, Int64), solid_edge? : () -> (Double, Int64), clips? : Bool) -> @view.View
 
 #callsite(autofill(loc))
-pub fn liquid_pill_group_node(@view.View, (@view.View) -> Unit, height? : Double, pad? : Double, pad_y? : Double, gap? : Double, direction? : PillDirection, sharing? : Bool, solid? : () -> Int64, tint? : () -> Int64, shadow? : () -> (Double, Double, Int64), solid_edge? : () -> (Double, Int64), floating? : Bool, adaptive? : Bool, loc~ : SourceLoc) -> @view.View
+pub fn liquid_pill_group_node(@view.View, (@view.View) -> Unit, height? : Double, pad? : Double, pad_y? : Double, gap? : Double, direction? : PillDirection, sharing? : Bool, solid? : () -> Int64, tint? : () -> Int64, shadow? : () -> (Double, Double, Int64), solid_edge? : () -> (Double, Int64), floating? : Bool, popover? : Bool, adaptive? : Bool, loc~ : SourceLoc) -> @view.View
+
+pub fn liquid_popover_pill_glass(spot? : (Double, Double)?, solid? : Int64, sharing? : Bool) -> @paint.Glass
 
 pub fn liquid_pill_hover_ink(solid? : Bool) -> Int64
 

@@ -6,7 +6,7 @@
 // source_commit: ea2f6be96149cfe5ddb109105dde9063c74d3e8e
 // api_map_sha256: 5353ca3b09bc2d76765310b5aa04e253d1d8a1c44dfc9e7dcc0cf6f2b2b5599c
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
-// abi-sha256: 1a18b7943b460acb63edbcd2f6e83bb3edd47d1685aeb08ecfb083d0286a679f
+// abi-sha256: 0f3d100f71e71b04a7d1a651af8b2aba1d39e9f67282079d7737016417fbda09
 
 import "mbt_compat"
 import "ui"
@@ -48,7 +48,7 @@ test "watching's lead alone: two of its loops run, its dot drawn otherwise from 
     seen.insert(lead_drawn())
     ms = ms + view::resident_step_ms
   }
-  { let __mbt_aa_4424 = seen.length() > 1; let __mbt_aa_4425 : String = "one drawing over a loop: \{seen.length()}"; if !(__mbt_aa_4424) { panic("assertion failed at lead_icon_wbtest.mbt:44: " + __mbt_aa_4425) } }
+  { let __mbt_aa_4464 = seen.length() > 1; let __mbt_aa_4465 : String = "one drawing over a loop: \{seen.length()}"; if !(__mbt_aa_4464) { panic("assertion failed at lead_icon_wbtest.mbt:44: " + __mbt_aa_4465) } }
 }
 
 ///|
@@ -63,5 +63,5 @@ test "waiting's lead alone: two of its loops run, its dots drawn otherwise from 
     seen.insert(lead_drawn())
     ms = ms + view::resident_step_ms
   }
-  { let __mbt_aa_4426 = seen.length() > 1; let __mbt_aa_4427 : String = "one drawing over a loop: \{seen.length()}"; if !(__mbt_aa_4426) { panic("assertion failed at lead_icon_wbtest.mbt:59: " + __mbt_aa_4427) } }
+  { let __mbt_aa_4466 = seen.length() > 1; let __mbt_aa_4467 : String = "one drawing over a loop: \{seen.length()}"; if !(__mbt_aa_4466) { panic("assertion failed at lead_icon_wbtest.mbt:59: " + __mbt_aa_4467) } }
 }

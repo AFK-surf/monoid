@@ -6,7 +6,7 @@
 // source_commit: ea2f6be96149cfe5ddb109105dde9063c74d3e8e
 // api_map_sha256: 5353ca3b09bc2d76765310b5aa04e253d1d8a1c44dfc9e7dcc0cf6f2b2b5599c
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
-// abi-sha256: 6d34ca399f01d23a1a0d5d06d7eaeafc3b117be7f0d9dc6141d0019a94467bd8
+// abi-sha256: 4c5ba787bcce12611adef46772d51d6929c2105ac2fcfd53327e37deb1a323ff
 
 import "sf"
 import "ui"
@@ -18,10 +18,10 @@ import "ui"
 test "a run begun after an English Tester says its words as a run with no language said does" {
   let t = ui::Tester::new(fn(_c) { }, env=[("MBUI_LOCALE", "en")], loc="src/sfapp/new_run_host_wbtest.mbt:6:11-6:68@stillfail")
   t.frame()
-  { let __mbt_aa_17339 = sf::language(); let __mbt_aa_17340 = "en"; if !(__mbt_aa_17339 == __mbt_aa_17340) { panic("assert_eq failed at new_run_host_wbtest.mbt:8") } }
+  { let __mbt_aa_17349 = sf::language(); let __mbt_aa_17350 = "en"; if !(__mbt_aa_17349 == __mbt_aa_17350) { panic("assert_eq failed at new_run_host_wbtest.mbt:8") } }
   new_run()
-  { let __mbt_aa_17341 = sf::language(); let __mbt_aa_17342 = "zh"; let __mbt_aa_17343 : String = "not the run before's English"; if !(__mbt_aa_17341 == __mbt_aa_17342) { panic("assert_eq failed at new_run_host_wbtest.mbt:10" + ": " + __mbt_aa_17343) } }
+  { let __mbt_aa_17351 = sf::language(); let __mbt_aa_17352 = "zh"; let __mbt_aa_17353 : String = "not the run before's English"; if !(__mbt_aa_17351 == __mbt_aa_17352) { panic("assert_eq failed at new_run_host_wbtest.mbt:10" + ": " + __mbt_aa_17353) } }
   let u = ui::Tester::new(fn(_c) { }, loc="src/sfapp/new_run_host_wbtest.mbt:11:11-11:39@stillfail")
   u.frame()
-  { let __mbt_aa_17344 = sf::language(); let __mbt_aa_17345 = "zh"; if !(__mbt_aa_17344 == __mbt_aa_17345) { panic("assert_eq failed at new_run_host_wbtest.mbt:13") } }
+  { let __mbt_aa_17354 = sf::language(); let __mbt_aa_17355 = "zh"; if !(__mbt_aa_17354 == __mbt_aa_17355) { panic("assert_eq failed at new_run_host_wbtest.mbt:13") } }
 }

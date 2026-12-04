@@ -405,6 +405,10 @@ if part ts; then
   if touches '^scripts/release-(included(\.test)?|prune|sign)\.ts$|^shared/release-signed\.ts$'; then
     step "release included manifests and pruning" node --test scripts/release-included.test.ts
   fi
+  # MoonBit-free Node fallbacks for STILLFAIL_UI=pion Windows/Web release scripts (win.sh variant() and scripts/assets).
+  if touches '^apps/mbui/(mbui\.json|scripts/(win\.sh|mac-app\.sh|assets|mbui-meta-test\.sh)|tools/assets/)|^libs/ui/tools/pack/|^test/mbui-nomoon-fallbacks\.test\.ts$'; then
+    step "mbui MoonBit-free fallbacks (win.sh variant and scripts/assets)" node --test test/mbui-nomoon-fallbacks.test.ts
+  fi
   # The UIs never make a request of a station or still.fail cloud themselves: they name what they want done
   # (client/core-ts/src/ops.ts), and the core, which knows what it changes, brings every topic that shows it up to date.
   # the Wasm side of the native host's calls as their declarations make it
