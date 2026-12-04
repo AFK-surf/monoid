@@ -1212,6 +1212,13 @@ jobs:
             echo "STILLFAIL_LAUNCHER=$GITHUB_WORKSPACE/station/native/launcher/target/debug/stillfail-station" >> "$GITHUB_ENV"
           fi
 
+      - name: Acquire mesh:linux-x64 (from the same-SHA pipeline natives when this branch changed it)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          echo "STILLFAIL_NATIVE_INBOX=$RUNNER_TEMP/natives" >> "$GITHUB_ENV"
+          bash scripts/acquire-pipeline-natives.sh linux-x64 60 "$RUNNER_TEMP/natives" mesh
+
       - name: Run real-binary Pion station E2E gate
         env:
           GH_TOKEN: ${{ github.token }}
