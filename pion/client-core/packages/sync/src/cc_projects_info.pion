@@ -186,15 +186,7 @@ fn ClientCore::projects_enabled(self : ClientCore, st : String) -> Option[Bool] 
   match self.choose_overview(st) {
     Some(ov) =>
     match base_codec::json_get(ov, "features") {
-      Some(base_codec::Json::Arr(fs)) => {
-        for i in 0..<fs.length() {
-          match fs[i] {
-            base_codec::Json::Str("projects") => return Some(true)
-            _ => ()
-          }
-        }
-        Some(false)
-      }
+      Some(base_codec::Json::Arr(_)) => Some(store::station_has_capability(ov, "projects"))
       _ => None
     }
     None => None

@@ -10,14 +10,7 @@ import "views"
 // ── Phase 1 real sfreplay & unshadowed calls ──
 /// `prefs.get`.
 fn ClientCore::call_prefs_get(self : ClientCore, req : protocol::CoreRequest, id : Int64) -> Option[protocol::CoreEvent] {
-  match views::project_prefs(
-    self.db,
-    default_workspace=self.workspace,
-    device_app=self.device_app,
-    device_locale=self.device_locale,
-    device_phone=self.device_phone,
-    font_origin_of=self.cloud_origin,
-  ) {
+  match self.prefs_view() {
     sql::SqlResult::Ok(j) => return Some(protocol::CoreEvent::Ok(id, j, None))
     sql::SqlResult::Err(e) => return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "sql_error", message: e.to_string() }))
   }

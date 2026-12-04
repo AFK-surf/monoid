@@ -15,6 +15,11 @@ pub fn set_cloud_channel_beta(beta : Bool) -> Unit {
   cloud_channel_beta[0] = beta
 }
 
+/// Whether the app runs on the test channel (`brand.ts` `isTestChannel`, the host's `testChannel()`).
+pub fn cloud_channel_is_beta() -> Bool {
+  cloud_channel_beta[0]
+}
+
 /// What every call as an account says of the app's channel (`cloud.ts` `request`'s `channelHeader`): a beta app's
 /// `x-stillfail-channel: beta`, a released app's nothing.
 pub fn cloud_channel_header() -> Option[(String, String)] {
