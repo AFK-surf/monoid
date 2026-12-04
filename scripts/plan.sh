@@ -147,7 +147,8 @@ decide() {
   [ -n "$g3_paths" ] || { echo "scripts/plan.sh: no g3_paths in scripts/check.sh" >&2; exit 1; }
   g3_paths_but=$(sed -n "s/^ *g3_paths_but='\(.*\)'\$/\1/p" "$(dirname "${BASH_SOURCE[0]}")/check.sh")
   [ -n "$g3_paths_but" ] || { echo "scripts/plan.sh: no g3_paths_but in scripts/check.sh" >&2; exit 1; }
-  if has_but "$g3_paths" "$g3_paths_but"; then g3=true; fi
+  # (and for a change to CI's own files, which make check-base run every check whole: pipeline.yml's range=all)
+  if has_but "$g3_paths" "$g3_paths_but" || has_but '^\.github/' '^\.github/workflows/(mbui-|preview\.yml$)'; then g3=true; fi
   # macOS arm64 station-host gate (check, unit tests, host_main Mach-O build, and 14/14 host_upkeep contract).
   station_host_macos=false
   if has '^(pion/station-host/|pion/station/(TOOLCHAIN$|scripts/ensure-pionc\.sh$|packages/)|pion/station-main/|pion/rules/packages/|pion/base/packages/base_codec/|client/shell/|client/Cargo\.(toml|lock)$|libs/mesh-transport/|vendor/|scripts/native\.ts$|\.github/workflows/(pipeline|pion-station-main)\.yml$|\.github/actions/pion-cas/)'; then station_host_macos=true; fi

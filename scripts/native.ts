@@ -687,7 +687,7 @@ const PARTS: Record<string, Part> = {
       }
       const shell = ensure(t === "darwin-arm64" ? "shell-apple-station" : "shell-station", t);
       const env: NodeJS.ProcessEnv = { ...process.env, SHELL_LIB: join(shell, "libstillfail_shell.a"), PION_REQUIRE_PINNED: "1" };
-      for (const k of ["PIONC", "PION_QBE", "PION_RT_DIR", "PION_REPO_URL", "ZIG_BIN"]) delete env[k];
+      for (const k of ["PIONC", "PION_QBE", "PION_RT_DIR", "PION_REPO_URL", "PION_TOOLCHAIN_FILE", "ZIG_BIN"]) delete env[k];
       run("bash", [join(ROOT, "pion/station-test-harness/build.sh"), t, join(out, exe("stillfail-station-test-harness")(t))], { env });
     },
   },

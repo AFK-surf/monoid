@@ -191,6 +191,7 @@ jobs:
             missing_harness=""
             if grep -qE '^core_tests=true$' "$RUNNER_TEMP/plan"; then missing_harness=$(pick $BRANCH_HARNESS); fi
             if grep -qE '^g3=true$' "$RUNNER_TEMP/plan"; then missing_harness="$missing_harness $(pick $BRANCH_STATION_HARNESS)"; fi
+            missing_harness=$(printf '%s\n' $missing_harness | xargs)
             if grep -qE '^(check_mac|station|release_smoke)=true$' "$RUNNER_TEMP/plan"; then missing_mac=$(pick $BRANCH_MAC_NATIVES)
             else missing_mac=""; fi
             if grep -qE '^(check_mac|station)=true$' "$RUNNER_TEMP/plan"; then missing_mac_reader=$(pick $BRANCH_MAC_READER)

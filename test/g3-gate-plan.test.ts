@@ -65,6 +65,18 @@ const cases: [string, boolean, boolean][] = [
   ["client/core-ts/src/core.ts", false, false],
 ];
 
+test("plan's g3 (natives-harness builds G3's harness) for what G3 runs and for CI's own files, which run it whole", () => {
+  for (const [path, g3] of [
+    ["pion/station-host/host_main/src/main.pion", true],
+    ["pion/station-test-harness/packages/station_test_harness/src/main.pion", true],
+    [".github/workflows/pipeline.yml", true],
+    [".github/actions/natives/action.yml", true],
+    [".github/workflows/preview.yml", false],
+    [".github/workflows/mbui-check.yml", false],
+    ["client/core-ts/src/core.ts", false],
+  ] as const) assert.equal(plan(path).g3, String(g3), `plan's g3 for ${path}`);
+});
+
 test("G3 runs for every change to what it runs, and plan builds the binaries a change gives new keys", () => {
   for (const [path, runs, station] of cases) {
     assert.equal(g3(path), runs, `G3 for ${path}`);
