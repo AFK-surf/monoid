@@ -271,8 +271,8 @@ fn handle_command(
     DeviceCommand::AskStationUse(req, owner, reply) => {
       handle_ask_station_use(store, seq, now_secs, req, owner, "fixed", reply)
     }
-    DeviceCommand::AskStationUseForMcp(session, workspace, station, device, reason, timeout_kind, timeout_secs, reply) => {
-      handle_ask_station_use_for_mcp(store, rigs, seq, now_secs, session, workspace, station, device, reason, timeout_kind, timeout_secs, reply)
+    DeviceCommand::AskStationUseForMcp(session, workspace, station, device, reason, timeout_kind, timeout_secs, resolved, reply) => {
+      handle_ask_station_use_for_mcp(store, rigs, seq, now_secs, session, workspace, station, device, reason, timeout_kind, timeout_secs, resolved, reply)
     }
     DeviceCommand::DecideStationUse(dec_json, owner, reply) => {
       match rig_use_proto::StationUseDecision::from_json(dec_json) {

@@ -70,6 +70,11 @@ fn test_mcp_device_use_station_use_and_cancel(w : World) -> Unit {
     debug_assert(svc.ask_station_use_mcp_json("sess-mcp", "ws-mcp", "{\"station\":\"rig-mcp-1\",\"reason\":\"bad\",\"timeout\":{\"kind\":\"forever\",\"seconds\":1800}}").is_err(), "bad timeout kind rejected")
     debug_assert(svc.ask_station_use_mcp_json("sess-mcp", "ws-mcp", "{\"station\":\"rig-mcp-1\",\"reason\":\"bad\",\"timeout\":{\"kind\":\"idle\",\"seconds\":45}}").is_err(), "sub-minute timeout rejected")
     debug_assert(svc.ask_station_use_mcp_json("sess-mcp", "ws-other", "{\"station\":\"rig-mcp-1\",\"reason\":\"hijack\",\"timeout\":{\"kind\":\"idle\",\"seconds\":1800}}").is_err(), "cross-ws station_use rejected")
+    // Forged in-band NUL sentinel MUST be rejected and never bypass workspace rig lookup
+    match svc.ask_station_use_mcp_json("sess-mcp", "ws-mcp", "{\"station\":\"resolved\\u0000unvouched-rig\\u0000x\\u0000victim\\u0000v@x\",\"reason\":\"inject\",\"timeout\":{\"kind\":\"fixed\",\"seconds\":600}}") {
+      Err(msg) => debug_assert(msg == "no matching rig in workspace", "forged sentinel rejected: " + msg)
+      Ok(_) => debug_assert(false, "forged sentinel must fail")
+    }
 
     // 2. Share TWO phones in ws-mcp (bob first, lin second) to verify email & starter selection
     let mock_l = tcp_listen(w, "127.0.0.1", 0)
