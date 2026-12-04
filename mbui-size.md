@@ -6,6 +6,7 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle | Android idle PSS |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [e0b53fe3c](https://github.com/AFK-surf/monoid/commit/e0b53fe3c74f74e443d28c887f8ed19982aa1246) fix(ui): smooth live panel header transitions in p | 0 | 0 | 0 | 32.1 |  | 30.92 | 59.38 | 114.98 | 133.97 |
 | [c18cde6e3](https://github.com/AFK-surf/monoid/commit/c18cde6e344f6d3b88af6819ce72650ee1bb7bd0) feat(pion-core): tell a chat list its window, tick | 0 | 0 | 0 | 32.1 |  | 30.92 | 59.37 | 125.52 | 126.63 |
 | [fe5676e89](https://github.com/AFK-surf/monoid/commit/fe5676e8945733da6b410cd4e9aa5f73f273590a) feat(pion-core): filter and group the chats list a | 0 | 0 | 0 | 32.1 |  | 30.92 | 59.37 | 125.19 | 123.86 |
 | [5f0582d7f](https://github.com/AFK-surf/monoid/commit/5f0582d7f5200ba77f2c512074c56bb593e8f08b) feat(station-host): serve member session attachmen | 0 | 0 | 0 | 32.1 |  | 30.92 | 59.37 | 125.19 | 123.86 |
@@ -45,12 +46,12 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [68d70cec1](https://github.com/AFK-surf/monoid/commit/68d70cec1b8e4d21a903ccfcbd88d0860230fab8) feat(pion/client-core): add passwords_core for Bit | 0 | 0 | 0 | 32.09 |  | 30.91 | 59.35 | 125.19 | 124.24 |
 | [7fe0a3712](https://github.com/AFK-surf/monoid/commit/7fe0a371224e54f96365b20e2a0510bdde77c113) fix(mbui,pion): split-fade solid tab bar, smooth s | 0 | 0 | 0 | 32.09 |  | 30.91 | 59.35 | 124.88 | 120.98 |
 | [53dd41401](https://github.com/AFK-surf/monoid/commit/53dd414014767ae5d7f4a42ad622eedbb8383601) feat(pion/client-core): answer device.add, device. | 0 | 0 | 0 | 32.09 |  | 30.91 | 59.35 | 125.06 | 119.79 |
-| [c3d20e4e2](https://github.com/AFK-surf/monoid/commit/c3d20e4e2238ecf18d0b7bc453768fdd9560bed2) fix(station): roll back previous release and servi | 0 | 0 | 0 | 32.09 |  | 30.91 | 59.35 | 125.06 | 119.79 |
 
 ## Minimal framework baseline (`libs/ui` `demo`)
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [e0b53fe3c](https://github.com/AFK-surf/monoid/commit/e0b53fe3c74f74e443d28c887f8ed19982aa1246) fix(ui): smooth live panel header transitions in p | 0.63 | 0.82 | 3.18 | 4.18 | 7.79 | 2.36 | 6.58 | 57.98 |
 | [c18cde6e3](https://github.com/AFK-surf/monoid/commit/c18cde6e344f6d3b88af6819ce72650ee1bb7bd0) feat(pion-core): tell a chat list its window, tick | 0.63 | 0.82 | 3.18 | 4.18 | 7.79 | 2.36 | 6.58 | 57.92 |
 | [fe5676e89](https://github.com/AFK-surf/monoid/commit/fe5676e8945733da6b410cd4e9aa5f73f273590a) feat(pion-core): filter and group the chats list a | 0.63 | 0.82 | 3.18 | 4.18 | 7.79 | 2.36 | 6.58 | 57.92 |
 | [5f0582d7f](https://github.com/AFK-surf/monoid/commit/5f0582d7f5200ba77f2c512074c56bb593e8f08b) feat(station-host): serve member session attachmen | 0.63 | 0.82 | 3.18 | 4.18 | 7.79 | 2.36 | 6.58 | 66.45 |
@@ -90,4 +91,3 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [68d70cec1](https://github.com/AFK-surf/monoid/commit/68d70cec1b8e4d21a903ccfcbd88d0860230fab8) feat(pion/client-core): add passwords_core for Bit | 0.63 | 0.82 | 3.18 | 4.18 | 7.79 | 2.36 | 6.58 | 58.07 |
 | [7fe0a3712](https://github.com/AFK-surf/monoid/commit/7fe0a371224e54f96365b20e2a0510bdde77c113) fix(mbui,pion): split-fade solid tab bar, smooth s | 0.63 | 0.82 | 3.18 | 4.18 | 7.79 | 2.36 | 6.58 | 57.95 |
 | [53dd41401](https://github.com/AFK-surf/monoid/commit/53dd414014767ae5d7f4a42ad622eedbb8383601) feat(pion/client-core): answer device.add, device. | 0.63 | 0.82 | 3.18 | 4.18 | 7.79 | 2.36 | 6.58 | 58.16 |
-| [c3d20e4e2](https://github.com/AFK-surf/monoid/commit/c3d20e4e2238ecf18d0b7bc453768fdd9560bed2) fix(station): roll back previous release and servi | 0.63 | 0.82 | 3.18 | 4.18 | 7.79 | 2.36 | 6.58 | 58.02 |
