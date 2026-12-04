@@ -154,10 +154,20 @@ fn Remoting::remote_ports(self : Remoting) -> station_sessions_host::RemoteHostP
       self.remote_node(op,args,reply)
     },
     sync_packing:fn(reply : (Result[base_codec::Json,station_sessions_host::RpcError]) -> Unit) -> Unit {
-      let dir = self.root+"/landing"
-      let _ = station_sys::mkdir_p(dir)
+      // (beside the pieces that land, remote.ts `landing`: `<data>/run/landing/<pid>`, 0700, made from `<data>/run`
+      // with no link followed, as the full Pion station's; one that cannot be made so packs nothing)
+      let own = host_shim::pid().to_string()
+      match station_sessions_host::ensure_landing_root_secure(self.data+"/run/landing","/") {
+        Ok(_) => ()
+        Err(e) => { reply(Err(rpc_err("cannot pack the sync's pieces: "+e))); return }
+      }
+      match station_sys::ensure_dir_mode_under_nofollow(self.data+"/run","landing/"+own,448) {
+        Ok(_) => ()
+        Err(rc) => { reply(Err(rpc_err("cannot pack the sync's pieces: landing/"+own+" not made 0700 ("+rc.to_string()+")"))); return }
+      }
+      let dir = self.data+"/run/landing/"+own
       self.landed += 1
-      reply(Ok(base_codec::json_str(dir+"/"+host_shim::pid().to_string()+"-"+self.landed.to_string()+".out.zst")))
+      reply(Ok(base_codec::json_str(dir+"/"+self.landed.to_string()+".out.zst")))
     },
     sync_put:fn(station : String, req : base_codec::Json, path : String, send_bytes : Bool, reply : (Result[base_codec::Json,station_sessions_host::RpcError]) -> Unit) -> Unit {
       // A sync's packed pieces in the file at `path`, after the request (or base64 in it, to a station from before).
@@ -181,9 +191,9 @@ fn Remoting::remote_ports(self : Remoting) -> station_sessions_host::RemoteHostP
     sandboxes_for:fn(_ws : String, done : (Array[station_sessions_host::SandboxInfo]) -> Unit) -> Unit { done(sandboxes_info(self.data)) },
     land_sync_put_async:fn(dir : String, stem : String, payload : Bytes, most : Int, done : (Result[String,String]) -> Unit) -> Unit {
       if payload.length()>most { done(Err("sync pieces exceed the limit")); return }
-      if !station_sys::mkdir_p(dir) { done(Err("cannot make the landing directory")); return }
-      let path = dir+"/"+stem+".zst"
-      if station_sys::write_file_mode(path,payload,384,false) { done(Ok(path)) } else { done(Err("cannot land the sync's pieces")) }
+      // (its own directory under the landing root, 0700, then the file in it: no link followed on the way)
+      match station_sys::ensure_dir_mode_under_nofollow(nodepath::dirname("/",dir),nodepath::basename("/",dir),448) { Ok(_) => (); Err(_) => { done(Err("cannot make the landing directory")); return } }
+      match station_sys::write_atomic_under_nofollow(dir,stem+".zst",payload,384) { Ok(_) => done(Ok(dir+"/"+stem+".zst")); Err(_) => done(Err("cannot land the sync's pieces")) }
     },
     unlink_landed_async:fn(path : String, done : () -> Unit) -> Unit { let _ = station_sys::unlink(path); done() },
     is_symlink:fn(path : String) -> Bool { station_sys::readlink(path).is_some() },

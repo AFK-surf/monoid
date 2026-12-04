@@ -27,7 +27,9 @@ between stations, forwarded ports, and the PeerAuth, Joined-Lock, `stationFile` 
 - `src/peer_rpc.pion` carries `stillfail/station/2` (station/src/mesh/peer.ts): `PlaneInbox::ask_to`/`ask` dial one
   connection per request and answer through a `Reply` (a queue, a token and a system event that wakes the asker;
   `PeerReply.unreached` sets a transport failure apart from a refusal by type, never by its words);
-  `PlaneInbox::serve` hands admitted requests of the named methods to a queue. A part that serves requests
+  `PlaneInbox::serve` hands admitted requests of the named methods to a queue. A station no workspace here admits is
+  answered `peer not admitted` for each request it sends (a few such connections at once, `MAX_OUTSIDERS`), its bytes
+  never spooled, nothing else of it served. A part that serves requests
   registers there and says what it serves in `describe`; never open a second transport beside it. `rosters_to` gives
   every workspace's stations at once; `watch_rosters` tells a part each time the control plane's word on them may have
   changed, so it reads them again then instead of on a timer.

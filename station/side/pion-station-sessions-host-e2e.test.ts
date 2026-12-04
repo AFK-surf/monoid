@@ -680,7 +680,8 @@ rl.on("line", async (line) => {
       profiles: [
         { id: "p-e2e-claude", runtime: "claude", enabled: true, home: profileHome },
       ],
-      sandboxes: [{ name: "local-docker", kind: "docker" }],
+      // (a sandbox as sandbox.ts takes one: an l4es front door, of this station alone)
+      sandboxes: [{ name: "local-docker", target: "{name}.ws-sessions-e2e@127.0.0.1" }],
     }) + "\n",
   );
 

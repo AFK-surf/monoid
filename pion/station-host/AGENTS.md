@@ -49,7 +49,18 @@ handed on as it came. It runs the machine's CLI logins (`logins.pion`, the `logi
 between stations), admin profile sign-ins (`profile_logins.pion`: `POST /admin-api/logins`, `DELETE /admin-api/logins/:id`,
 `overview.logins`), and machine-login profiles (`host_upkeep::MachineLogins::overview_json`/`refresh_now`,
 `POST /admin-api/profiles/machine`). At a handover it leaves agents' runners running and takes up those it finds
-(`warm.pion` `left_runner`), and adopts jobs the store lists as running.
+(`warm.pion` `left_runner`), and adopts jobs the store lists as running. A turn under way is handed over both ways, never
+ended or given again: as it stops, the host lets its warm runners go and settles what their turns said (the input written
+acknowledged) before the store and the sessions' transport close, ends every other turn under way, and writes
+`<data>/run/handover.json` in Node's format (`handover_file.pion`): each session whose runner it leaves, with no agent and
+the turn under way on it by its id, which Node takes up as a runner found after a crash (hub.ts `adopt`). As it starts it
+claims the newest snapshot (`handover.json`, or a claim a dead process left: station_sessions_host `discover_handover_os`),
+follows each turn it names (or a running session's open one) on its runner to its end (`adopt_turn.pion`, ending one whose
+runner is gone, and every other turn the store says was under way, as cut off, after it ended the runners of every
+runtime it follows no turn on), and only then lets the
+file go; a corrupt or oversized one is set aside as Node sets it aside. What is left of a wait a session's last turn
+ended in goes in its snapshot (`waitingMs`) for Node to ask again; this host itself asks no waiting agent again yet. A runner's output is acknowledged only once whole lines of it were taken in (`RunnerSocket::consumed`), so the
+next process reads on from a line's start.
 
 A member's reads (mesh/served.ts `SERVED_ROUTES`: chats, sessions, threads, jobs) are the reader's own readops
 (`member_reads.pion`: reader_serve `route_read`, reader_data `answer_in_result`) on the sessions actor's connection in one
@@ -186,7 +197,8 @@ Sessions drives the SessionsApp's `#remote` and `#jobs` programs (station_task,
 station_file, `bring_back`; station_task's `run` is the tool's prepare then start, tools/remote.ts, as
 `station_tools::run_station_task`) through station_sessions_host's hosts; their asks are answered in
 host_sessions over host_mesh (and in-process for `self`/local `sandbox:*` targets) and the station's `JobManager`
-records. Configured l4es sandboxes (`sandbox.pion`) appear in `station_list` (`host_mesh/src/directory.pion`, with
+records. A `sync.put`'s packed pieces are spooled by host_mesh as they come (PACKED at most) and given to the program as
+`landed`; pieces landed or packed here go in `<data>/run/landing/<pid>` (0700, what dead processes left removed as it starts). Configured l4es sandboxes (`sandbox.pion`) appear in `station_list` (`host_mesh/src/directory.pion`, with
 `here.version`) and run through the host's own sandbox bridge (`sandbox_bridge.pion`, invoked as
 `<exe> <...>/sandbox-bridge.mjs host '<json>'`). Peer admission in `host_mesh` follows `peers_current` (allowing
 offline `cloud.json` static peers when the control plane is unreachable).

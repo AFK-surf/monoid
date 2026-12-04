@@ -704,11 +704,8 @@ fn JobManager::finalize_job_exit(
       self.tell_job(job, job_named(job) + " exited with code " + code_str + "; restarting.")
     }
     None => {
-      let ok_zero = match exit_code {
-        Some(0) => true
-        _ => false
-      }
-      job.state = if ok_zero { JobState::Exited } else { JobState::Failed }
+      // (ended by itself, whatever its code: `exited`, as Node's `#jobs` keeps it, the code saying how it went)
+      job.state = JobState::Exited
       job.pgid = None
       self.persist_job(job)
       self.tell_job(job, job_named(job) + " ended with code " + code_str + ".")

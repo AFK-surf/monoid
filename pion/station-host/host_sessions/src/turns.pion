@@ -37,6 +37,13 @@ struct TarInflight {
   on_shell_done : (host_shim::ShellDone, Option[(Result[String, String]) -> Unit]) -> Unit
 }
 
+// A runner left running: when it is ended unless its session goes on first, and its session ("" where not known), for
+// the handover file this process leaves (handover_file.pion).
+struct LeftRunner {
+  due : Int64
+  key : String
+}
+
 struct TurnOwner {
   rooms : RoomUses
   mut inbox_changed : Bool
@@ -44,8 +51,9 @@ struct TurnOwner {
   failed_input : Map[String,String]
   quota_generation : Map[String,String]
   warm : Map[String,WarmRunner]
-  // The runners the process before left running, by id: when each is ended unless its session went on first.
-  left : Map[String,Int64]
+  // The runners left running (by the process before, or let go here), by id: when each is ended unless its session went
+  // on first, and whose it is.
+  left : Map[String,LeftRunner]
   warm_count : Int
   warm_grace : Int64
   accounts : Map[String,AccountRunner]

@@ -348,8 +348,8 @@ test "P1-1/P1-2/P1-3: rig downgrade kills real warm/left runner without leave, r
   let long_rid = station_drivers::runner_id(station_drivers::RuntimeKind::Claude, long_key)
   debug_assert(long_rid != "claude-" + long_key, "P1-4: long/special key hashes via runner_id")
   let _ = station_sys::write_file_atomic(runners_dir + "/" + long_rid + ".json", ("{\"runner\":" + rpid.to_string() + ",\"startedAt\":" + rstart.to_string() + "}").to_bytes())
-  let left_map : Map[String, Int64] = Map::new()
-  left_map.set(long_rid, 9999999999L)
+  let left_map : Map[String, LeftRunner] = Map::new()
+  left_map.set(long_rid, LeftRunner::{ due: 9999999999L, key: "" })
 
   // P1-3 PID-reuse guard: a stale runner JSON whose startedAt does NOT match OS start time MUST NOT kill the process!
   let reuse_job = match jobs.start(station_jobs::JobStartRequest::{ session: "s-reuse", name: "reused-pid", command: "sleep 30", cwd: d1, port: None, watch: false, id: None, queued: false, screen: false, small: false, pipe_stdio: false }, host_shim::wall_ms()) {
@@ -385,9 +385,9 @@ test "P1-1/P1-2/P1-3: rig downgrade kills real warm/left runner without leave, r
   debug_assert(unreach_res.is_err(), "P1-2: live runner with unreachable socket returns retryable error")
   debug_assert(owner.left.contains(long_rid), "P1-2: live runner stays tracked in owner.left when socket unreachable")
   // R8 P1-1: trim_warm (trim_left_runners) expiring a live runner with unreachable socket MUST keep owner.left & metadata on disk!
-  owner.left.set(long_rid, 1000L)
+  owner.keep_left(long_rid, 1000L)
   let trim_wait = trim_left_runners(owner, 2000L)
-  debug_assert(trim_wait == 1000L && owner.left.contains(long_rid) && owner.left[long_rid] == 3000L, "R8 P1-1: trim_warm keeps owner.left with backoff when runner exit unconfirmed")
+  debug_assert(trim_wait == 1000L && owner.left.contains(long_rid) && owner.left[long_rid].due == 3000L, "R8 P1-1: trim_warm keeps owner.left with backoff when runner exit unconfirmed")
   debug_assert(station_sys::read_file_strict(runners_dir + "/" + long_rid + ".json").is_ok(), "R8 P1-1: trim_warm preserves runner metadata when socket unreachable")
   // R8 P1-2: Missing OS start time / missing startedAt / corrupt or unreadable runner metadata MUST fail closed without unlink!
   debug_assert(decide_unreachable_runner_cleanup("r-none", 123, true, 1000L, None).is_err(), "R8 P1-2: None OS start time refuses cleanup")
@@ -418,7 +418,7 @@ test "P1-1/P1-2/P1-3: rig downgrade kills real warm/left runner without leave, r
   debug_assert(station_sys::read_file_strict(fracpid_path).is_ok(), "R10 P2-1: fractional runner pid preserved on disk")
   // R11 P1-1: Production `resolve_left_runner_from` (via `read_left_runner`) MUST fail closed on corrupt JSON and missing socket
   // WITHOUT unlinking metadata or dropping `owner.left`, and R10 P1-2 attach failure MUST retain `owner.left` & metadata!
-  owner.left.set("claude-corrupt", 4000L)
+  owner.keep_left("claude-corrupt", 4000L)
   let corrupt_adopt : Result[LeftAdopt[Int], String] = resolve_left_runner_from(
     owner, runners_dir, "claude-corrupt", 4000L, true, fn() -> Bool { true }, fn(_s : String, _p : Int) -> Result[Int, String] { Ok(1) },
   )
@@ -443,7 +443,7 @@ test "P1-1/P1-2/P1-3: rig downgrade kills real warm/left runner without leave, r
     fn(_s : String, _p : Int) -> Result[Int, String] { Ok(7) },
   )
   debug_assert(match adopt_ok { Ok(Adopted(7)) => true; _ => false } && !owner.left.contains(long_rid), "R10 P1-2: successful attach adopts runner and clears owner.left")
-  owner.left.set(long_rid, 4000L)
+  owner.keep_left(long_rid, 4000L)
   let _ = unlink(corrupt_path.as_cstr())
   let _ = unlink(unread_path.as_cstr())
   let _ = unlink(nopid_path.as_cstr())
