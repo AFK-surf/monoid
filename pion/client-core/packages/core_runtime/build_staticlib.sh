@@ -7,7 +7,7 @@
 # - `core_runtime_bridge.o` (`packages/core_runtime/native/core_runtime_bridge.c`)
 # - `core_secure.o` (`packages/core_runtime/native/core_secure_apple.m` on macOS, else `core_secure_posix.c`)
 #
-# Zero Hermes dependency. Ready for `apps/mbui` host linking with a single `-lpion_core`.
+# Zero Hermes dependency. Ready for an app host to link with a single `-lpion_core`.
 # Usage: sh pion/client-core/packages/core_runtime/build_staticlib.sh <out_lib.a> [target]
 set -eu
 
@@ -48,13 +48,13 @@ CFLAGS_COMMON="-O2"
   -o "$WORK_DIR/shell_pion.o"
 
 "$CC_BIN" $CFLAGS_COMMON -Wall -Wextra -Werror \
-  -I"$ROOT/apps/mbui/src/host" \
+  -I"$ROOT/client/hermes-host" -I"$ROOT/pion/app/native" \
   -I"$PION_RT_DIR" \
   -c "$ROOT/pion/client-core/packages/core_abi/native/core_pion.c" \
   -o "$WORK_DIR/core_pion.o"
 
 "$CC_BIN" $CFLAGS_COMMON -Wall -Wextra -Werror \
-  -I"$ROOT/apps/mbui/src/host" \
+  -I"$ROOT/client/hermes-host" -I"$ROOT/pion/app/native" \
   -c "$ROOT/pion/client-core/packages/core_runtime/native/core_runtime_bridge.c" \
   -o "$WORK_DIR/core_runtime_bridge.o"
 
@@ -62,7 +62,7 @@ CFLAGS_COMMON="-O2"
 OS_NAME="$(uname -s)"
 if [ "$OS_NAME" = "Darwin" ]; then
   "$CC_BIN" $CFLAGS_COMMON -Wall -Wextra -Werror -fobjc-arc \
-    -I"$ROOT/apps/mbui/src/host" \
+    -I"$ROOT/client/hermes-host" -I"$ROOT/pion/app/native" \
     -c "$ROOT/pion/client-core/packages/core_runtime/native/core_secure_apple.m" \
     -o "$WORK_DIR/core_secure.o"
 else

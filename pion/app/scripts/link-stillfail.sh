@@ -1,7 +1,7 @@
 #!/bin/sh
 # Link the pure-Pion still.fail UI (`STILLFAIL_CORE=ts`, `packages/stillfail_host_ts`, or `STILLFAIL_CORE=pion`,
 # `packages/stillfail_host`) into an app's program or Android JNI library: what
-# `apps/mbui/scripts/{mac-app,ios-core,linux,win,android-pion}.sh` run for `STILLFAIL_UI=pion`. It builds the
+# `scripts/{mac-app,ios,linux,win,android-pion}.sh` run. It builds the
 # static library (`build-stillfail.sh`), holds `STILLFAIL_CORE=ts` to the symbol gate (`check-ui-ts-symbols.sh`),
 # builds Pion's runtime for the target and links the three with the system libraries the native code takes and the
 # core's own parts, given after the output path as the linker takes them (for `ts`: the core's objects and archives,

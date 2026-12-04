@@ -106,8 +106,8 @@ test("what the installer and the uninstaller stop is every program a Windows rel
     "stillfail-pion.exe",
     "stillfail-station-pion.exe",
   ]);
-  // bin/stillfail.ps1's `uninstall` stops the same plus stillfail-rescue.exe (apps/mbui/src/host/station_uninstall.h
-  // carries it word for word, apps/mbui/scripts/station_uninstall_test.c holds them the same).
+  // bin/stillfail.ps1's `uninstall` stops the same plus stillfail-rescue.exe (pion/app/native/station_uninstall.h
+  // carries it word for word, pion/app/native/station_uninstall_test.c holds them the same).
   assert.deepEqual(names(readFileSync(new URL("../../bin/stillfail.ps1", import.meta.url), "utf8")), [
     ...installer,
     "stillfail-rescue.exe",

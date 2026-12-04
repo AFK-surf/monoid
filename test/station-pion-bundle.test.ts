@@ -192,7 +192,8 @@ test("existing targets' cache keys remain byte-for-byte identical to origin/main
     ["station-pion", "win32-x64"],
     ["screen", "win32-x64"], ["agent-desktop", "win32-x64"], ["agent-desktop", "darwin-arm64"],
     ["shell-station", "linux-x64"], ["shell-station", "linux-arm64"], ["shell-station", "win32-x64"],
-    ["shell", "win32-x64"], ["shell", "win32-arm64"], ["engine", "win32-x64"], ["engine", "win32-arm64"],
+    // (not the engine's: its sources moved to client/hermes-host/engine with apps/mbui, so its key changed once there)
+    ["shell", "win32-x64"], ["shell", "win32-arm64"],
     ["ghostty-vt", "win32-x64"], ["ghostty-vt", "win32-arm64"],
     ["shell-apple", "darwin-arm64"],
     ["shell-apple", "ios-arm64"],

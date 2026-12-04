@@ -134,7 +134,7 @@ export async function fetchNative(at: string, init: RequestInit = {}, redirects 
 const HELPER_ICON = "station/native/helper/icon.png";
 const VENDORED = ["vendor/iroh", "vendor/iroh-mdns-address-lookup", "vendor/n0-mainline", "vendor/noq-udp", "vendor/swarm-discovery"];
 /// The Hermes of the core's engine: React Native's `rn` (on Android its hermes-android, libhermes.so and its headers, as
-/// apps/mbui/scripts/android-core.sh packs it), and on Windows, which has no prebuilt one with its C++ API,
+/// pion/app/scripts/android-core.sh packs it), and on Windows, which has no prebuilt one with its C++ API,
 /// facebook/hermes at the tag that Hermes is made from.
 const HERMES = { rn: "0.81.4", tag: "hermes-2025-07-07-RNv0.81.0-e0fc67142ec0763c6b6153ca2bf96df815539782" };
 /// How Hermes and the engine are built on Linux: clang, CMake and Ninja, a release with no debugger, position
@@ -152,7 +152,7 @@ const HERMES_CMAKE = ["-G", "Ninja", "-DCMAKE_C_COMPILER=clang-cl", "-DCMAKE_CXX
 /// clang-cl told the target outright, whatever machine its own program is for.
 const HERMES_CMAKE_ARM64 = HERMES_CMAKE.map((a) =>
   a.startsWith("-DCMAKE_CXX_FLAGS=") ? `${a} --target=aarch64-pc-windows-msvc` : a).concat(["-DCMAKE_C_FLAGS=--target=aarch64-pc-windows-msvc", "-DCMAKE_SYSTEM_PROCESSOR=ARM64"]);
-/// apps/mbui/engine/CMakeLists.txt makes the shell's import library for x64 (`/machine:x64`): that line, and what an
+/// client/hermes-host/engine/CMakeLists.txt makes the shell's import library for x64 (`/machine:x64`): that line, and what an
 /// ARM64 build puts in its place in its own copy of the engine's sources (hermesSource). Not changed in the file itself:
 /// the file is in every engine's key (Android's, Linux', Windows x64's), and a change to it alone would make all of them
 /// anew. The next change to the engine's sources takes the machine from CMake there and drops this.
@@ -425,7 +425,7 @@ const GHOSTTY_VT_FLAGS = (t: Target): string[] =>
     ? ["-Doptimize=ReleaseSmall", "-Dvt-features=-all,+render-state,+input-encode,+selection,+color"]
     : ["-Doptimize=ReleaseFast", "-Dcpu=baseline"];
 const ghosttyVtLib = (t: Target) => (t === "wasm32" ? "bin/ghostty-vt.wasm" : t === "win32-x64" ? "lib/ghostty-vt-static.lib" : t === "win32-arm64" ? "lib/ghostty-vt.lib" : "lib/libghostty-vt.a");
-/// What else a target's archive must hold: Windows ARM64's DLL, which the app carries beside it (apps/mbui/scripts/win.sh
+/// What else a target's archive must hold: Windows ARM64's DLL, which the app carries beside it (pion/app/scripts/win.sh
 /// put; its import library, ghostty-vt.lib, is what terminal_ghostty.c's #pragma links). x64's list is as it was: its key.
 const ghosttyVtMore = (t: Target): string[] => (t === "win32-arm64" ? ["bin/ghostty-vt.dll"] : []);
 /// A file fetched into `dir` once, by its sha256.
@@ -498,66 +498,10 @@ function withGhosttyVt(part: Part): Part {
   };
 }
 
-/// An mbui offscreen program and its portable launcher. The sources are conservative: a change to an app component or
-/// the framework selects a new binary. A separate scene or drive file is never part of the key.
-function mbuiRenderer(app: string, launcher: string): Part {
-  return {
-    files: () => [app, launcher],
-    targets: ["darwin-arm64"],
-    // Their own workflow tests and publishes them without holding up unrelated native parts.
-    publish: [],
-    rust: false,
-    // Generated interface summaries are not compiler inputs; `moon check` can rewrite them without changing a scene.
-    inputs: ["apps/mbui/src", "libs/ui/src", "libs/ui/tools", "libs/ui/scripts",
-      "apps/mbui/moon.mod", "apps/mbui/moon.work", "libs/ui/moon.mod",
-      "apps/mbui/scripts/env.sh", "apps/mbui/scripts/mbui.sh", "apps/mbui/scripts/mac.sh", `apps/mbui/scripts/${launcher}`,
-      ":(exclude,glob)apps/mbui/**/*_test.mbt", ":(exclude,glob)apps/mbui/**/*_wbtest.mbt",
-      ":(exclude,glob)apps/mbui/**/pkg.generated.mbti", ":(exclude,glob)libs/ui/**/*_test.mbt",
-      ":(exclude,glob)libs/ui/**/*_wbtest.mbt", ":(exclude,glob)libs/ui/**/pkg.generated.mbti"],
-    recipe: () => ({ app, target: "native", mode: "release", host: "macOS", scene: 1 }),
-    build(t, out) {
-      if (t !== "darwin-arm64" || osPlatform() !== "darwin" || osArch() !== "arm64") {
-        throw new Error(`${app} is built on an Apple Silicon Mac`);
-      }
-      const module = join(ROOT, "apps/mbui");
-      // (for the macOS the app runs on, as mac-app.sh builds it: left to the host's, Xcode 27's SDK held
-      // apple_stream.m's AVAudioEngine connect:to:format: and play deprecated there and the build failed,
-      // mbui-media-runtime's film on main b3e22352 43591756793, 2026-11-14)
-      run("bash", [join(module, "scripts/mac.sh"), "build"], {
-        cwd: module, env: { ...process.env, APP: app, MODE: "release", MACOSX_DEPLOYMENT_TARGET: "12.0" },
-      });
-      copyFileSync(join(module, `_build/native/release/build/stillfail/${app}/${app}.exe`), join(out, app));
-      copyFileSync(join(module, "scripts", launcher), join(out, launcher));
-    },
-  };
-}
-
-/// The same scene in classic Wasm, with the Mac's offscreen text, pictures and Metal renderer. Stills only.
-function mbuiWasmFilm(): Part {
-  const base = mbuiRenderer("sffilm", "media.sh");
-  if (!Array.isArray(base.inputs)) throw new Error("mbui renderer inputs must be a list");
-  return {
-    ...base,
-    files: () => ["sffilm", "media.sh", "scene.wasm", "native.node", "run.mjs", "compact.mjs"],
-    inputs: [...base.inputs, "apps/mbui/tools/wasm-film", ":(exclude,glob)apps/mbui/tools/wasm-film/*test.mjs", "apps/mbui/scripts/wasm-film-build.sh"],
-    recipe: () => ({ app: "sfwasmfilm", target: "wasm", mode: "release", host: "macOS", scene: 1 }),
-    build(t, out) {
-      if (t !== "darwin-arm64" || osPlatform() !== "darwin" || osArch() !== "arm64") {
-        throw new Error("sfwasmfilm is built on an Apple Silicon Mac");
-      }
-      const module = join(ROOT, "apps/mbui");
-      run("bash", [join(module, "scripts/wasm-film-build.sh"), out], { cwd: module });
-    },
-  };
-}
-
 const PARTS: Record<string, Part> = {
-  "mbui-figure": mbuiRenderer("sffigure", "figure-run.sh"),
-  "mbui-film": mbuiRenderer("sffilm", "media.sh"),
-  "mbui-film-wasm": mbuiWasmFilm(),
   "ghostty-vt": ghosttyVt(),
   // The station's iroh and image codecs, a Node addon ( §3); the core on Node (its tests,
-  // apps/mbui's e2e peer) uses it too.
+  // the app's e2e peer) uses it too.
   mesh: {
     ...stationCrate("station/native/mesh", MESH_LIB, "mesh.node", ["client/shell/src/mesh.rs", "client/shell/src/screen_dgram.rs", "libs/mesh-transport/src", "libs/mesh-transport/Cargo.toml", ...VENDORED]),
     targets: STATION_BINS,
@@ -783,9 +727,9 @@ const PARTS: Record<string, Part> = {
       writeFileSync(join(out, "libstillfail_shell.libs"), libs.trim() + "\n");
     },
   },
-  // The core's engine (apps/mbui/engine: one source, its C API engine.h the mbui app calls): Hermes and the core's loop
+  // The core's engine (client/hermes-host/engine: one source, its C API engine.h the app's core host calls): Hermes and the core's loop
   // on it, linked to the shell. Android's: hermes-android's libhermes.so (HERMES.rn) with the JSI built beside it, the
-  // NDK's CMake (apps/mbui/engine/android). Windows': Hermes built from its source (HERMES) with clang-cl, static, in one
+  // NDK's CMake (client/hermes-host/engine/android). Windows': Hermes built from its source (HERMES) with clang-cl, static, in one
   // DLL with the loop; with that build's hermesc, for the core's bytecode. Linux's: the same from its source with
   // clang, in one shared library, ICU's beside it (HERMES_LINUX_CMAKE).
   engine: {
@@ -793,13 +737,13 @@ const PARTS: Record<string, Part> = {
     files: (t) =>
       t === "win32-x64" ? ["stillfail_engine.dll", "stillfail_engine.lib", "hermesc.exe"]
       // (no hermesc of its own: the core's bytecode is the same whatever machine compiles it, and the arm64 app is
-      // built on x64 Windows, which runs win32-x64's: apps/mbui/scripts/win.sh)
+      // built on x64 Windows, which runs win32-x64's: pion/app/scripts/win.sh)
       : t === "win32-arm64" ? ["stillfail_engine.dll", "stillfail_engine.lib"]
       : LINUX(t) ? ["libstillfail_engine.so", "hermesc", ...ICU_LINUX]
       : ["libjsi.so", "libstillfail_hermes.so", "libc++_shared.so"],
     targets: ["android-arm64", "win32-x64", "win32-arm64", "linux-x64", "linux-arm64"],
     msvc: true,
-    inputs: ["apps/mbui/engine"],
+    inputs: ["client/hermes-host/engine"],
     recipe: (t) =>
       t === "win32-x64" ? { hermes: HERMES, cmake: HERMES_CMAKE, targets: ["stillfail_engine", "hermesc"] }
       : t === "win32-arm64" ? { hermes: HERMES, cmake: HERMES_CMAKE_ARM64, targets: ["stillfail_engine"], machine: ENGINE_MACHINE_ARM64 }
@@ -1039,7 +983,7 @@ function shellWin(t: Target, out: string) {
   if (!existsSync(join(out, "stillfail_shell.dll"))) throw new Error("the shell's DLL was not built");
   if (readdirSync(join(out, "tests")).length === 0) throw new Error("the shell's tests were not built");
 }
-/// The Windows engine (apps/mbui/engine) in Hermes's own CMake build (its libhermes, static, linked into the DLL),
+/// The Windows engine (client/hermes-host/engine) in Hermes's own CMake build (its libhermes, static, linked into the DLL),
 /// linked to the shell by name (an import library made from the shell's C ABI, stillfail_shell.def: the shell itself
 /// is not needed to build it). The checkout and the build stay in the part's target directory, so a change to the loop
 /// alone compiles only it.
@@ -1049,7 +993,7 @@ function engineWin(t: Target, out: string) {
   const cross = osPlatform() === "darwin";
   if (!cross && host() !== t) throw new Error(`engine ${t} is built on a ${t} Windows machine (the prebuild workflow's), or cross on a Mac`);
   const x64 = t === "win32-x64";
-  const work = cross ? join(BUILD(), x64 ? "hermes" : `hermes-${t}`) : targetDir(join(ROOT, "apps/mbui/engine/target"), x64 ? "engine" : `engine-${t}`);
+  const work = cross ? join(BUILD(), x64 ? "hermes" : `hermes-${t}`) : targetDir(join(ROOT, "client/hermes-host/engine/target"), x64 ? "engine" : `engine-${t}`);
   const src = hermesSource(work, x64 ? null : ENGINE_MACHINE_ARM64);
   const build = join(work, "build");
   run("cmake", ["-S", src, "-B", build, ...(cross ? hermesCross(src, work, t) : x64 ? HERMES_CMAKE : HERMES_CMAKE_ARM64)]);
@@ -1076,23 +1020,23 @@ function hermesSource(work: string, machine: { from: string; to: string } | null
   }
   rmSync(join(src, "stillfail-engine"), { recursive: true, force: true });
   mkdirSync(join(src, "stillfail-engine"));
-  for (const e of readdirSync(join(ROOT, "apps/mbui/engine"), { withFileTypes: true })) {
-    if (e.isFile()) copyFileSync(join(ROOT, "apps/mbui/engine", e.name), join(src, "stillfail-engine", e.name));
+  for (const e of readdirSync(join(ROOT, "client/hermes-host/engine"), { withFileTypes: true })) {
+    if (e.isFile()) copyFileSync(join(ROOT, "client/hermes-host/engine", e.name), join(src, "stillfail-engine", e.name));
   }
   if (machine) {
     const lists = join(src, "stillfail-engine", "CMakeLists.txt");
     const text = readFileSync(lists, "utf8");
-    if (text.split(machine.from).length !== 2) throw new Error(`apps/mbui/engine/CMakeLists.txt: not one ${machine.from} to make ${machine.to}`);
+    if (text.split(machine.from).length !== 2) throw new Error(`client/hermes-host/engine/CMakeLists.txt: not one ${machine.from} to make ${machine.to}`);
     writeFileSync(lists, text.replace(machine.from, machine.to));
   }
   return src;
 }
-/// The Linux engine (apps/mbui/engine), as Windows' is built on Windows: in Hermes's own CMake build, on a Linux machine
+/// The Linux engine (client/hermes-host/engine), as Windows' is built on Windows: in Hermes's own CMake build, on a Linux machine
 /// of the target's (the prebuild workflow's Ubuntu), its libhermes linked into libstillfail_engine.so; with that build's
 /// hermesc, and the ICU libraries both link (ICU_LINUX: those the loader finds for the engine, as they are named).
 function engineLinux(t: Target, out: string) {
   if (osPlatform() !== "linux" || host() !== t) throw new Error(`engine ${t} is built on a Linux ${t} machine (the prebuild workflow's)`);
-  const work = targetDir(join(ROOT, "apps/mbui/engine/target"), "engine");
+  const work = targetDir(join(ROOT, "client/hermes-host/engine/target"), "engine");
   const src = hermesSource(work);
   const build = join(work, "build");
   run("cmake", ["-S", src, "-B", build, ...HERMES_LINUX_CMAKE]);
@@ -1110,7 +1054,7 @@ function engineLinux(t: Target, out: string) {
   if (names.join(" ") !== [...ICU_LINUX].sort().join(" ")) throw new Error(`the engine links ICU's ${names.join(", ") || "none"}, not ICU_LINUX's ${ICU_LINUX.join(", ")}`);
   for (const [name, path] of icu) copyFileSync(path, join(out, name));
 }
-/// How Android's engine is built (apps/mbui/engine/android): the NDK's toolchain for arm64, its C++ runtime shared, a
+/// How Android's engine is built (client/hermes-host/engine/android): the NDK's toolchain for arm64, its C++ runtime shared, a
 /// release.
 const ENGINE_ANDROID_CMAKE = ["-G", "Ninja", "-DANDROID_ABI=arm64-v8a", "-DANDROID_STL=c++_shared", "-DCMAKE_BUILD_TYPE=Release"];
 /// Android's engine: hermes-android's AAR (HERMES.rn: Gradle's cache, else Maven Central) for libhermes.so and its
@@ -1132,7 +1076,7 @@ function engineAndroid(out: string) {
   const bin = join(sdk, "cmake", cmakeDir, "bin");
   const build = join(work, "build");
   rmSync(build, { recursive: true, force: true });
-  run(join(bin, "cmake"), ["-S", join(ROOT, "apps/mbui/engine/android"), "-B", build, ...ENGINE_ANDROID_CMAKE,
+  run(join(bin, "cmake"), ["-S", join(ROOT, "client/hermes-host/engine/android"), "-B", build, ...ENGINE_ANDROID_CMAKE,
     `-DCMAKE_MAKE_PROGRAM=${join(bin, "ninja")}`, `-DCMAKE_TOOLCHAIN_FILE=${join(ndk, "build/cmake/android.toolchain.cmake")}`,
     `-DANDROID_PLATFORM=android-${ANDROID_API}`, `-DHERMES_SO=${join(hermes, "jni/arm64-v8a/libhermes.so")}`,
     `-DHERMES_INCLUDE=${join(hermes, "prefab/modules/libhermes/include")}`, `-DSHELL_SO=${shell}`]);

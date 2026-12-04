@@ -12,7 +12,7 @@
 // multi-commit PRs (follow-up review fixes, `--amend`, separate pion/station commits, or merges from `origin/main`)
 // are never falsely blocked.
 //
-// Usage (matches scripts/mbui-budgets.ts):
+// Usage:
 //   node scripts/station-pion-sync.ts HEAD index <msg-file>   staged changes against PR base (.githooks/commit-msg)
 //   node scripts/station-pion-sync.ts <base>..<head>          commit range (scripts/check.sh push and full); A...B
 //                                                             checks against merge-base(A, B)

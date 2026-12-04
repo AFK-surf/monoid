@@ -2,7 +2,7 @@
 // Real quantitative coverage ledger for `pion/client-core` against the true denominators:
 //   - All Topics declared in `client/core-ts/src/protocol.ts` (`TOPICS`)
 //   - All Ops declared in `client/core-ts/src/ops.ts` (`PARAMS`)
-//   - All real `apps/mbui` `sfreplay` recordings (`e2e/traces/*.trace` + `e2e/tapes/*.trace`)
+//   - All real `sfreplay` recordings (`e2e/traces/*.trace` + `e2e/tapes/*.trace`)
 //
 // Zero hardcoded counts: every number is parsed directly from live source files and recordings,
 // strictly separating `real` (SQLite/views/state-machine backed), `static-stub` / `stub`
@@ -316,9 +316,9 @@ function scanPionRouting(repoRoot) {
 
 /**
  * The topics the native app subscribes to somewhere in its own sources: the pure-Pion app (`pion/app/packages`,
- * `.pion`) and, while it stands, the MoonBit app it is made of (`apps/mbui/src`, `.mbt`); tests, fixtures, real-size
+ * `.pion`); tests, fixtures, real-size
  * and replay sweeps and the storybook left out. A subscription reads `topic("<name>"`, `(core.topic)("<name>"`,
- * `hold(src, scope, "<name>"` or `sub…(…, "<name>"`. Throws where neither tree holds a source, so a tree moved or
+ * `hold(src, scope, "<name>"` or `sub…(…, "<name>"`. Throws where it holds no source, so a tree moved or
  * deleted is never read as an app that subscribes to nothing.
  */
 function scanUiSubscribedTopics(repoRoot, names) {
@@ -336,8 +336,7 @@ function scanUiSubscribedTopics(repoRoot, names) {
     }
   };
   walk(path.join(repoRoot, "pion/app/packages"), ".pion");
-  walk(path.join(repoRoot, "apps/mbui/src"), ".mbt");
-  if (texts.length === 0) throw new Error("coverage-ledger: no app source found under pion/app/packages or apps/mbui/src");
+  if (texts.length === 0) throw new Error("coverage-ledger: no app source found under pion/app/packages");
   const all = texts.join("\n");
   const out = new Set();
   for (const name of names) {
@@ -349,7 +348,7 @@ function scanUiSubscribedTopics(repoRoot, names) {
 }
 
 /**
- * What a protocol item missing here is to the native app (`apps/mbui`, `pion/app`): `admin_web_only` (the operator's
+ * What a protocol item missing here is to the native app (`pion/app`): `admin_web_only` (the operator's
  * console, `web/src/admin/`, alone asks `admin*` topics and `admin.*` operations), `core_ts_internal_source` (a topic
  * the TypeScript core's own views read, `protocol.ts` `STATION_TOPICS` / `VIEWS` among them, that the app never
  * subscribes to and no recording asks), else null: one the app asks and this core does not answer yet.
@@ -361,14 +360,14 @@ function exemptOf(kind, name, uiTopics, replayCount) {
 }
 
 /**
- * Scan all real `sfreplay` recordings in `apps/mbui/e2e/traces/*.trace` and `apps/mbui/e2e/tapes/*.trace`,
- * plus flow test files in `apps/mbui/src/sfreplay/flows/` and kept fixtures in `apps/mbui/src/sfkept/`.
+ * Scan all real `sfreplay` recordings in `pion/app/e2e/traces/*.trace` and `pion/app/e2e/tapes/*.trace`,
+ * plus flow test files in `pion/app/packages/sfreplay_flows/src/` and kept fixtures in `pion/app/packages/sfkept/src/`.
  */
 function scanSfreplayRecordings(repoRoot) {
-  const tracesDir = path.join(repoRoot, "apps/mbui/e2e/traces");
-  const tapesDir = path.join(repoRoot, "apps/mbui/e2e/tapes");
-  const flowsDir = path.join(repoRoot, "apps/mbui/src/sfreplay/flows");
-  const sfkeptDir = path.join(repoRoot, "apps/mbui/src/sfkept");
+  const tracesDir = path.join(repoRoot, "pion/app/e2e/traces");
+  const tapesDir = path.join(repoRoot, "pion/app/e2e/tapes");
+  const flowsDir = path.join(repoRoot, "pion/app/packages/sfreplay_flows/src");
+  const sfkeptDir = path.join(repoRoot, "pion/app/packages/sfkept/src");
 
   const traceFiles = fs.existsSync(tracesDir)
     ? fs.readdirSync(tracesDir).filter((f) => f.endsWith(".trace")).sort()
@@ -377,10 +376,10 @@ function scanSfreplayRecordings(repoRoot) {
     ? fs.readdirSync(tapesDir).filter((f) => f.endsWith(".trace")).sort()
     : [];
   const flowFiles = fs.existsSync(flowsDir)
-    ? fs.readdirSync(flowsDir).filter((f) => f.endsWith(".mbt")).sort()
+    ? fs.readdirSync(flowsDir).filter((f) => f.endsWith(".pion")).sort()
     : [];
   const sfkeptFiles = fs.existsSync(sfkeptDir)
-    ? fs.readdirSync(sfkeptDir).filter((f) => f.endsWith(".json") || f.endsWith(".mbt")).sort()
+    ? fs.readdirSync(sfkeptDir).filter((f) => f.endsWith(".json") || f.endsWith(".pion")).sort()
     : [];
 
   const replays = []; // { id, kind, topics: Set<string>, calls: Set<string>, clientMessages: number }
@@ -390,7 +389,7 @@ function scanSfreplayRecordings(repoRoot) {
   const callMsgCount = new Map();
   let replayClientMessagesChecked = 0;
 
-  // 1. JSONL full core traces (`apps/mbui/e2e/traces/*.trace`)
+  // 1. JSONL full core traces (`pion/app/e2e/traces/*.trace`)
   for (const f of traceFiles) {
     const full = path.join(tracesDir, f);
     const lines = fs.readFileSync(full, "utf8").split("\n");
@@ -427,7 +426,7 @@ function scanSfreplayRecordings(repoRoot) {
     replays.push({ id: `traces/${f}`, kind: "trace", topics: tSet, calls: cSet, clientMessages: msgCount });
   }
 
-  // 2. JSON motion tapes (`apps/mbui/e2e/tapes/*.trace`)
+  // 2. JSON motion tapes (`pion/app/e2e/tapes/*.trace`)
   for (const f of tapeFiles) {
     const full = path.join(tapesDir, f);
     let obj;
@@ -915,7 +914,7 @@ function formatTextReport(ledger) {
   }
   lines.push("");
 
-  lines.push("3. Real `apps/mbui` `sfreplay` Recordings:");
+  lines.push("3. Real `sfreplay` Recordings:");
   lines.push(
     `   Recordings: ${ledger.replaysTotal} total (${ledger.replayTracesCount} e2e/traces/*.trace + ${ledger.replayTapesCount} e2e/tapes/*.trace) | flow tests: ${ledger.replayFlowsCount} | sfkept files: ${ledger.sfkeptFilesCount} | ClientMessages: ${ledger.replayClientMessagesChecked}`,
   );
