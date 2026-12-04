@@ -6,6 +6,7 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle | Android idle PSS |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [5fc689a50](https://github.com/AFK-surf/monoid/commit/5fc689a5062401b181495818443d828a838b28f1) build(station-pion): ship the station host as stil | 0 | 0 | 0 | 31.94 |  | 30.76 | 58.54 | 122.67 | 141.21 |
 | [a90f0c208](https://github.com/AFK-surf/monoid/commit/a90f0c208dfe022533d6720fa44683e08878bfa8) docs(releases): 0.1.12807 stable notes (#10210) | 0 | 0 | 0 | 31.94 |  | 30.76 | 58.54 | 112.13 | 121.15 |
 | [ecdc87659](https://github.com/AFK-surf/monoid/commit/ecdc87659db225105a8800eae6897fdae8e243ed) fix(station-host,runner): handle long Unix socket  | 0 | 0 | 0 | 31.93 |  | 30.75 | 58.53 | 125.63 | 125.06 |
 | [e771f4d63](https://github.com/AFK-surf/monoid/commit/e771f4d632c13a255c2190f4054f541357b4a6d8) feat(hub): add user client gateway wire, station b | 0 | 0 | 0 | 31.93 |  | 30.75 | 58.53 | 122.73 | 122.09 |
@@ -45,12 +46,12 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [b81bdd4bd](https://github.com/AFK-surf/monoid/commit/b81bdd4bdca59034e641e01882cbc8f9e044efc5) chore(pion-ui): bump invar to ab2b3eb197 (monoid#9 | 0 | 0 | 0 | 32.1 |  | 30.92 | 59.37 | 124.9 | 120.19 |
 | [6e77c1dd5](https://github.com/AFK-surf/monoid/commit/6e77c1dd51c0698c30c572abb6c3fd9c8f55b33a) fix(ios,win): move mb_core_pushed to apple_core.mm | 0 | 0 | 0 | 32.1 |  | 30.91 | 59.37 | 125.45 | 151.51 |
 | [95103fe67](https://github.com/AFK-surf/monoid/commit/95103fe67a3e5f28b561b5986f74cf4fe62d2eff) feat(pion/client-core): hold a cloud write's answe | 0 | 0 | 0 | 32.1 |  | 30.91 | 59.37 | 124.95 | 130.88 |
-| [823e56aed](https://github.com/AFK-surf/monoid/commit/823e56aed04b056319871efba6d5f292dac9ca2b) fix(pion-ui,win): bump invar to 88db86685d and emb | 0 | 0 | 0 | 32.1 |  | 30.91 | 59.37 | 125.21 | 121.08 |
 
 ## Minimal framework baseline (`libs/ui` `demo`)
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [5fc689a50](https://github.com/AFK-surf/monoid/commit/5fc689a5062401b181495818443d828a838b28f1) build(station-pion): ship the station host as stil | 0.63 | 0.82 | 3.18 | 4.18 | 7.79 | 2.36 | 6.58 | 57.82 |
 | [a90f0c208](https://github.com/AFK-surf/monoid/commit/a90f0c208dfe022533d6720fa44683e08878bfa8) docs(releases): 0.1.12807 stable notes (#10210) | 0.63 | 0.82 | 3.18 | 4.18 | 7.79 | 2.36 | 6.58 | 57.82 |
 | [ecdc87659](https://github.com/AFK-surf/monoid/commit/ecdc87659db225105a8800eae6897fdae8e243ed) fix(station-host,runner): handle long Unix socket  | 0.63 | 0.82 | 3.18 | 4.18 | 7.79 | 2.36 | 6.58 | 57.82 |
 | [e771f4d63](https://github.com/AFK-surf/monoid/commit/e771f4d632c13a255c2190f4054f541357b4a6d8) feat(hub): add user client gateway wire, station b | 0.63 | 0.82 | 3.18 | 4.18 | 7.79 | 2.36 | 6.58 | 57.82 |
@@ -90,4 +91,3 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [b81bdd4bd](https://github.com/AFK-surf/monoid/commit/b81bdd4bdca59034e641e01882cbc8f9e044efc5) chore(pion-ui): bump invar to ab2b3eb197 (monoid#9 | 0.63 | 0.82 | 3.18 | 4.18 | 7.79 | 2.36 | 6.58 | 57.97 |
 | [6e77c1dd5](https://github.com/AFK-surf/monoid/commit/6e77c1dd51c0698c30c572abb6c3fd9c8f55b33a) fix(ios,win): move mb_core_pushed to apple_core.mm | 0.63 | 0.82 | 3.18 | 4.18 | 7.79 | 2.36 | 6.58 | 58.33 |
 | [95103fe67](https://github.com/AFK-surf/monoid/commit/95103fe67a3e5f28b561b5986f74cf4fe62d2eff) feat(pion/client-core): hold a cloud write's answe | 0.63 | 0.82 | 3.18 | 4.18 | 7.79 | 2.36 | 6.58 | 58.03 |
-| [823e56aed](https://github.com/AFK-surf/monoid/commit/823e56aed04b056319871efba6d5f292dac9ca2b) fix(pion-ui,win): bump invar to 88db86685d and emb | 0.63 | 0.82 | 3.18 | 4.18 | 7.79 | 2.36 | 6.58 | 58.1 |
