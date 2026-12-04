@@ -418,7 +418,12 @@ fn handle_cloud_sync_call(sess : RuntimeSession, id : Int64, params : base_codec
               match held_ok[0] {
                 Some(ev) => {
                   held_ok[0] = None
-                  emit_reply(ev)
+                  // (said only while the session it was asked in stands, as every answer of cloud.sync is)
+                  if sess.stopped || sess.session_gen != req_session_gen || sess.core.membership.is_session_invalidated() {
+                    emit_call_err(id, "session_invalidated", "session invalidated during cloud.sync")
+                  } else {
+                    emit_reply(ev)
+                  }
                 }
                 None => ()
               }
