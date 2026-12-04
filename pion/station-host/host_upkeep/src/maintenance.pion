@@ -3,6 +3,7 @@ import "sql_db"
 import "host_runtime"
 import "station_common"
 import "footprint"
+import "station_sys"
 
 // Session leases exclude live agents, jobs with a cwd in the workspace,
 // unarchive and restore. The session owner also owns transcript references.
@@ -73,8 +74,10 @@ pub fn ArchiveCadence::pack_unfinished_archived_limit(self : ArchiveCadence,w : 
     attempted += 1
     let result = (owner.with_archived)(key,at,fn() -> Result[Unit,String] {
       if host_runtime::cancelled(t) { return Err("archive upkeep cancelled") }
+      // (Windows: the workspace left unpacked and the chat still made cold, as Node marks one it cannot pack, so its
+      // transcripts are packed and it is not tried again each round: pack_workspace)
       if stat(room + "/workspace.tar.zst").kind == 0 {
-        pack_workspace(w,t,data,ws,fn() -> Bool { !host_runtime::cancelled(t) })?
+        if station_sys::os_name() != "win32" { pack_workspace(w,t,data,ws,fn() -> Bool { !host_runtime::cancelled(t) })? }
       } else if stat(room + "/workspace.tar.zst").kind != 2 || stat(room + "/workspace.retiring").kind != 0 || fs_list_dir(w,ws).length() > 0 {
         return Err("workspace has an unfinished retirement")
       }

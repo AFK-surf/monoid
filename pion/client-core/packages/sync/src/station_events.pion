@@ -1272,6 +1272,8 @@ pub fn StationEvents::dispose(self : StationEvents) -> Unit {
   self.closed_jobs = store::ClosedJobsCount::new()
   self.on_jobs_listed = fn() -> Unit { () }
   self.woke.wall_now = None
+  // (what waits behind the workspace in view holds its core: let go of here alone, a stop and start keeping it)
+  self.woke.behind_in_view = None
 }
 
 pub fn StationEvents::set_missed_hook(self : StationEvents, cb : () -> Unit) -> Unit {

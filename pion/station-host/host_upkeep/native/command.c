@@ -11,8 +11,10 @@
 #include <ws2tcpip.h>
 #include <windows.h>
 #include <stdint.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <wchar.h>
 
 static int cmd_buf_append(char **buf, size_t *len, size_t *cap, const char *s, size_t n) {
     if (*len + n + 1 > *cap) {
@@ -97,6 +99,206 @@ static wchar_t *cmd_build_wide_cmdline(char **argv, int argc) {
     return wline;
 }
 
+static wchar_t *cmd_wide(const char *s) {
+    int n = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, s, -1, NULL, 0);
+    wchar_t *w = n > 0 ? (wchar_t *)malloc((size_t)n * sizeof(wchar_t)) : NULL;
+    if (w && MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, s, -1, w, n) <= 0) { free(w); w = NULL; }
+    return w;
+}
+
+/* What CreateProcessW is given: the program (NULL: the command line's first word), the command line, the
+   environment (NULL: this process's), and whether its errors go where its output goes. */
+typedef struct {
+    wchar_t *app;
+    wchar_t *line;
+    wchar_t *env;
+    int merge_err;
+} cmd_launch_t;
+
+static void cmd_launch_free(cmd_launch_t *l) {
+    free(l->app);
+    free(l->line);
+    free(l->env);
+}
+
+/* An environment entry's name is `name` (Windows' names: case aside). */
+static int cmd_entry_named(const wchar_t *entry, const wchar_t *name) {
+    size_t n = wcslen(name);
+    return _wcsnicmp(entry, name, n) == 0 && entry[n] == L'=';
+}
+
+/* An environment variable as UTF-8, read through the wide API (NULL: not set): the C runtime's getenv answers in
+   the system's code page, which has no letters for a directory named outside it (a Chinese user name under 1252). */
+static char *cmd_env_utf8(const char *name) {
+    wchar_t *wname = cmd_wide(name);
+    if (!wname) return NULL;
+    DWORD need = GetEnvironmentVariableW(wname, NULL, 0);
+    wchar_t *wval = need > 0 ? (wchar_t *)malloc((size_t)need * sizeof(wchar_t)) : NULL;
+    DWORD got = wval ? GetEnvironmentVariableW(wname, wval, need) : 0;
+    free(wname);
+    char *out = NULL;
+    if (wval && got < need) {
+        int n = WideCharToMultiByte(CP_UTF8, 0, wval, (int)got + 1, NULL, 0, NULL, NULL);
+        out = n > 0 ? (char *)malloc((size_t)n) : NULL;
+        if (out && WideCharToMultiByte(CP_UTF8, 0, wval, (int)got + 1, out, n, NULL, NULL) <= 0) { free(out); out = NULL; }
+    }
+    free(wval);
+    return out;
+}
+
+/* Program `name` on `path` (`;` between its directories, UTF-8) as an .exe, else an npm shim (.cmd, .bat), each looked
+   at through the wide API: its path in `found` (`cap` bytes), else 0. */
+static int cmd_find_on(const char *path, const char *name, char *found, size_t cap) {
+    static const char *const exts[] = { ".exe", ".cmd", ".bat" };
+    found[0] = 0;
+    for (const char *dir = path; *dir; ) {
+        const char *end = strchr(dir, ';');
+        size_t dn = end ? (size_t)(end - dir) : strlen(dir);
+        for (int k = 0; k < 3 && dn > 0; ++k) {
+            if (dn + 1 + strlen(name) + 4 >= cap) break;
+            snprintf(found, cap, "%.*s\\%s%s", (int)dn, dir, name, exts[k]);
+            wchar_t *wf = cmd_wide(found);
+            DWORD at = wf ? GetFileAttributesW(wf) : INVALID_FILE_ATTRIBUTES;
+            free(wf);
+            if (at != INVALID_FILE_ATTRIBUTES && !(at & FILE_ATTRIBUTE_DIRECTORY)) return 1;
+        }
+        dir += dn + (end ? 1 : 0);
+    }
+    found[0] = 0;
+    return 0;
+}
+
+/* What machine_logins.pion reads on Windows (as cmd_launch_env reads and looks): a variable of this process's
+   environment, UTF-8 (NULL: not set), and whether program `name` is on `path`. */
+char *upkeep_env(const char *name, int *length) {
+    char *v = cmd_env_utf8(name);
+    if (v && length) *length = (int)strlen(v);
+    return v;
+}
+
+int upkeep_program_on(const char *path, const char *name) {
+    char found[MAX_PATH * 3 + 1];
+    return path && name && cmd_find_on(path, name, found, sizeof found);
+}
+
+/* POSIX env(1)'s front as the callers write it, Windows having no env program:
+   `env [-i] [-u NAME]... [NAME=VALUE]... program args... [2>&1]`, the last word a shell's merging of errors. The
+   program is found on the PATH it is given (else this process's) as an .exe, else an npm shim (.cmd, .bat), which
+   runs under cmd.exe with words that need no quoting of cmd's. */
+static int cmd_launch_env(char **argv, int argc, cmd_launch_t *l) {
+    int clear = 0, i = 1;
+    const char *unset[32];
+    const char *set[32];
+    int nu = 0, ns = 0;
+    while (i < argc) {
+        if (strcmp(argv[i], "-i") == 0) { clear = 1; ++i; }
+        else if (strcmp(argv[i], "-u") == 0 && i + 1 < argc && nu < 32) { unset[nu++] = argv[i + 1]; i += 2; }
+        else if (argv[i][0] != '=' && strchr(argv[i], '=') && ns < 32) { set[ns++] = argv[i++]; }
+        else break;
+    }
+    if (i >= argc) return 0;
+    if (argc - i >= 2 && strcmp(argv[argc - 1], "2>&1") == 0) { l->merge_err = 1; --argc; }
+
+    /* The environment: this process's (none with -i), less what -u names and what is set, then what is set. */
+    size_t cap = 1024, used = 0;
+    wchar_t *block = (wchar_t *)malloc(cap * sizeof(wchar_t));
+    wchar_t *wnames[64];
+    int nn = 0;
+    for (int k = 0; k < nu; ++k) wnames[nn++] = cmd_wide(unset[k]);
+    for (int k = 0; k < ns; ++k) {
+        wchar_t *w = cmd_wide(set[k]);
+        if (w) { wchar_t *eq = wcschr(w, L'='); if (eq) *eq = 0; }
+        wnames[nn++] = w;
+    }
+    for (int k = 0; k < nn; ++k) if (!wnames[k]) goto fail_env;
+    if (!block) goto fail_env;
+    wchar_t *mine = clear ? NULL : GetEnvironmentStringsW();
+    for (wchar_t *e = mine; e && *e; e += wcslen(e) + 1) {
+        int drop = 0;
+        for (int k = 0; k < nn && !drop; ++k) drop = cmd_entry_named(e, wnames[k]);
+        if (drop) continue;
+        size_t n = wcslen(e) + 1;
+        if (used + n + 1 > cap) {
+            while (used + n + 1 > cap) cap *= 2;
+            wchar_t *grown = (wchar_t *)realloc(block, cap * sizeof(wchar_t));
+            if (!grown) { FreeEnvironmentStringsW(mine); goto fail_env; }
+            block = grown;
+        }
+        memcpy(block + used, e, n * sizeof(wchar_t));
+        used += n;
+    }
+    if (mine) FreeEnvironmentStringsW(mine);
+    const char *path = NULL;
+    for (int k = 0; k < ns; ++k) {
+        if (_strnicmp(set[k], "PATH=", 5) == 0) path = set[k] + 5;
+        wchar_t *w = cmd_wide(set[k]);
+        if (!w) goto fail_env;
+        size_t n = wcslen(w) + 1;
+        if (used + n + 1 > cap) {
+            while (used + n + 1 > cap) cap *= 2;
+            wchar_t *grown = (wchar_t *)realloc(block, cap * sizeof(wchar_t));
+            if (!grown) { free(w); goto fail_env; }
+            block = grown;
+        }
+        memcpy(block + used, w, n * sizeof(wchar_t));
+        used += n;
+        free(w);
+    }
+    block[used++] = 0;
+    if (used == 1) block[used++] = 0;
+    for (int k = 0; k < nn; ++k) free(wnames[k]);
+    l->env = block;
+
+    /* The program. */
+    const char *name = argv[i];
+    char found[MAX_PATH * 3 + 1]; /* a MAX_PATH name in UTF-8 */
+    found[0] = 0;
+    if (strpbrk(name, "\\/:")) {
+        if (strlen(name) >= sizeof found) return 0;
+        strcpy(found, name);
+    } else {
+        /* UTF-8 throughout, looked at through the wide API (cmd_env_utf8, cmd_find_on). */
+        char *own = path ? NULL : cmd_env_utf8("PATH");
+        int on = cmd_find_on(path ? path : own ? own : "", name, found, sizeof found);
+        free(own);
+        if (!on) return 0;
+    }
+    size_t fl = strlen(found);
+    int shim = fl > 4 && (_stricmp(found + fl - 4, ".cmd") == 0 || _stricmp(found + fl - 4, ".bat") == 0);
+    if (!shim) {
+        argv[i] = found;
+        l->app = cmd_wide(found);
+        l->line = cmd_build_wide_cmdline(argv + i, argc - i);
+        return l->app && l->line;
+    }
+    /* cmd.exe /d /s /c ""<shim>" words": a word cmd would read anew (quotes, %, ^, &, |, <, >, !) is refused. */
+    char *line = NULL;
+    size_t len = 0, lcap = 0;
+    if (strchr(found, '"') || strchr(found, '%') || !cmd_buf_append(&line, &len, &lcap, "cmd.exe /d /s /c \"\"", strlen("cmd.exe /d /s /c \"\"")) ||
+        !cmd_buf_append(&line, &len, &lcap, found, fl) || !cmd_buf_append(&line, &len, &lcap, "\"", 1)) { free(line); return 0; }
+    for (int k = i + 1; k < argc; ++k) {
+        if (strpbrk(argv[k], "\"%^&|<>!\r\n") || !cmd_buf_append(&line, &len, &lcap, " ", 1) ||
+            !cmd_buf_append(&line, &len, &lcap, argv[k], strlen(argv[k]))) { free(line); return 0; }
+    }
+    if (!cmd_buf_append(&line, &len, &lcap, "\"", 1)) { free(line); return 0; }
+    wchar_t comspec[MAX_PATH];
+    DWORD cn = GetEnvironmentVariableW(L"ComSpec", comspec, MAX_PATH);
+    if (cn == 0 || cn >= MAX_PATH) {
+        UINT sn = GetSystemDirectoryW(comspec, MAX_PATH - 9);
+        if (sn == 0 || sn >= MAX_PATH - 9) { free(line); return 0; }
+        wcscat(comspec, L"\\cmd.exe");
+    }
+    l->app = _wcsdup(comspec);
+    l->line = cmd_wide(line);
+    free(line);
+    return l->app && l->line;
+
+fail_env:
+    for (int k = 0; k < nn; ++k) free(wnames[k]);
+    free(block);
+    return 0;
+}
+
 typedef struct {
     HANDLE hread;
     char *buf;
@@ -164,18 +366,22 @@ char *upkeep_command(const char *packed, int len, int argc, int cancel,
         if (WSAPoll(&check, 1, 0) != 0) goto done;
     }
 
-    wchar_t *wcmdline = cmd_build_wide_cmdline(argv, argc);
-    if (!wcmdline) goto done;
+    cmd_launch_t launch = { NULL, NULL, NULL, 0 };
+    if (strcmp(argv[0], "env") == 0 ? !cmd_launch_env(argv, argc, &launch)
+                                    : !(launch.line = cmd_build_wide_cmdline(argv, argc))) {
+        cmd_launch_free(&launch);
+        goto done;
+    }
 
     HANDLE job = CreateJobObjectW(NULL, NULL);
-    if (!job) { free(wcmdline); goto done; }
+    if (!job) { cmd_launch_free(&launch); goto done; }
     {
         JOBOBJECT_EXTENDED_LIMIT_INFORMATION jeli;
         memset(&jeli, 0, sizeof(jeli));
         jeli.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
         if (!SetInformationJobObject(job, JobObjectExtendedLimitInformation, &jeli, (DWORD)sizeof(jeli))) {
             CloseHandle(job);
-            free(wcmdline);
+            cmd_launch_free(&launch);
             goto done;
         }
     }
@@ -188,7 +394,7 @@ char *upkeep_command(const char *packed, int len, int argc, int cancel,
     HANDLE out_read = NULL, out_write = NULL;
     if (!CreatePipe(&out_read, &out_write, &sa, 0)) {
         CloseHandle(job);
-        free(wcmdline);
+        cmd_launch_free(&launch);
         goto done;
     }
     (void)SetHandleInformation(out_read, HANDLE_FLAG_INHERIT, 0);
@@ -201,7 +407,7 @@ char *upkeep_command(const char *packed, int len, int argc, int cancel,
         CloseHandle(out_read);
         CloseHandle(out_write);
         CloseHandle(job);
-        free(wcmdline);
+        cmd_launch_free(&launch);
         goto done;
     }
 
@@ -226,17 +432,18 @@ char *upkeep_command(const char *packed, int len, int argc, int cancel,
     si.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
     si.StartupInfo.hStdInput = nul_in;
     si.StartupInfo.hStdOutput = out_write;
-    si.StartupInfo.hStdError = nul_err;
+    si.StartupInfo.hStdError = launch.merge_err ? out_write : nul_err;
     si.lpAttributeList = attr_ok ? attr_list : NULL;
 
     PROCESS_INFORMATION pi;
     memset(&pi, 0, sizeof(pi));
     DWORD flags = CREATE_NO_WINDOW | CREATE_SUSPENDED | (attr_ok ? EXTENDED_STARTUPINFO_PRESENT : 0);
-    BOOL created = CreateProcessW(NULL, wcmdline, NULL, NULL, TRUE, flags, NULL, NULL, &si.StartupInfo, &pi);
+    if (launch.env) flags |= CREATE_UNICODE_ENVIRONMENT;
+    BOOL created = CreateProcessW(launch.app, launch.line, NULL, NULL, TRUE, flags, launch.env, NULL, &si.StartupInfo, &pi);
 
     if (attr_ok) DeleteProcThreadAttributeList(attr_list);
     free(attr_list);
-    free(wcmdline);
+    cmd_launch_free(&launch);
     CloseHandle(nul_in);
     CloseHandle(nul_err);
     CloseHandle(out_write);
@@ -505,5 +712,18 @@ pipes_done:
 done:
     free(argv);
     return out;
+}
+
+/* (Windows' alone: machine_logins.pion reads the C runtime's environment and the file system here) */
+char *upkeep_env(const char *name, int *length) {
+    (void)name;
+    (void)length;
+    return NULL;
+}
+
+int upkeep_program_on(const char *path, const char *name) {
+    (void)path;
+    (void)name;
+    return 0;
 }
 #endif

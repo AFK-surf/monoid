@@ -193,16 +193,15 @@ test("W10-0 cache-key isolation and pion-station-main.yml paths dispatch (4 chec
     assert.notEqual(nextStation, baseStation, "editing shared sql_db MUST change station-pion key");
   }
 
-  // (5) Linux and macOS build the station host (pion/station-host), Windows the full Pion station: editing the host
-  //     changes station-pion's key there alone, never pion-reader's, and its tests change none.
+  // (5) Every platform builds the station host (pion/station-host): editing the host changes station-pion's key on
+  //     each, never pion-reader's, and its tests change none.
   const hostFile = "pion/station-host/host_main/src/main.pion";
   assert.ok(treeHasFile(baseTree, hostFile), `expected ${hostFile} in checkout`);
   assert.ok(matchesAny(pushPaths, hostFile), `${hostFile} must match pion-station-main.yml paths`);
   for (const t of ["linux-x64", "linux-arm64", "darwin-arm64", "win32-x64", "win32-arm64"] as const) {
     const before = keyWithMutatedTree(baseTree, "station-pion", t);
     const after = keyWithMutatedTree(baseTree, "station-pion", t, [hostFile, "0ddba11000000000000000000000000000000000"]);
-    if (t.startsWith("win32-")) assert.equal(after, before, `editing pion/station-host must NOT change station-pion:${t}`);
-    else assert.notEqual(after, before, `editing pion/station-host MUST change station-pion:${t}`);
+    assert.notEqual(after, before, `editing pion/station-host MUST change station-pion:${t}`);
   }
   assert.equal(
     keyWithMutatedTree(baseTree, "pion-reader", target, [hostFile, "0ddba11000000000000000000000000000000000"]),

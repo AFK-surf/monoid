@@ -2,9 +2,9 @@
 // and Events stream (`station/src/api/admin.ts`, `station/src/api/events.ts`):
 // - `client.req.in` -> `Admin.handle` (and `/ways`, `/station-marks`), returning `client.res.out` up to
 //   `CLIENT_RES_MAX_BYTES` (larger or streaming responses return `too_large` so the client falls back to iroh).
-// - One internal `Events.open(...)` stream per unlocked workspace -> `station.event` (workspace-wide updates pushed
-//   once to the hub for fan-out to all M clients) and `station.live` (focus-gated `live`/`host`/`job-log` deltas
-//   opened only while `client.watch` names them).
+// - One internal `Events.open(...)` stream per unlocked workspace -> `station.event` (workspace-wide updates, sessions'
+//   `live` deltas among them, pushed once to the hub for fan-out to all M clients) and `station.live` (focus-gated
+//   `host`/`job-log` deltas, opened only while `client.watch` names them).
 //
 // Security: when a workspace's safe-mode lock is active (`cloud.locked(ws) !== null`), this bridge fails closed
 // (`no_link` on `client.req.in`, no `station.event`/`station.live` published) so clients verify directly over iroh.
@@ -60,8 +60,6 @@ export type HubClientBridgeDeps = {
 type ActiveStream = {
   ws: string;
   watchKey: string;
-  /// The sessions some client watches (`client.watch` open): only their `live` deltas are focus-gated.
-  open: ReadonlySet<string>;
   closed: boolean;
   cancel: () => void;
 };
@@ -344,7 +342,6 @@ export class HubClientBridge {
     const stream: ActiveStream = {
       ws,
       watchKey: key,
-      open: new Set(watch.open),
       closed: false,
       cancel: () => {
         if (closed) return;
@@ -357,7 +354,9 @@ export class HubClientBridge {
 
     const since = this.#lastEventId.get(ws) ?? null;
     void this.#deps.events
-      .open(viewer, "en", watch.host, [], watch.logs, since, false, [], true, watch.open, true)
+      // `spare` null: the stream follows every running session, unfiltered. A spare list (a client's data-saving filter,
+      // events.ts) would pass `live` only for the sessions it names, and this one stream serves every client.
+      .open(viewer, "en", watch.host, [], watch.logs, since, false, [], true, null, true)
       .then(async (answer) => {
         if (closed || this.#streams.get(ws) !== stream) {
           if (!Buffer.isBuffer(answer.body)) {
@@ -415,7 +414,7 @@ export class HubClientBridge {
     } catch {
       return;
     }
-    const channel = liveChannelOf(event, data, this.#streams.get(ws)?.open ?? new Set());
+    const channel = liveChannelOf(event, data);
     if (channel !== null) {
       this.#hub.sendStationLive(ws, channel, event, data, id);
     } else {
@@ -438,12 +437,10 @@ function coalesceKeyOf(event: string, data: any): string {
   return "";
 }
 
-/// Classifies an SSE event as a focus-gated live channel (`open:<key>`, `host`, `job:<id>`) or null (workspace-wide).
-/// A `live` delta is gated only for a session in `watched`. The stream also follows every running session (`running`),
-/// as a direct `/events` stream does, and a client names in `open` only shown sessions that are not running: a running
-/// session's deltas go to every client, else no client would get them.
-export function liveChannelOf(event: string, data: any, watched: ReadonlySet<string>): string | null {
-  if (event === "live" && typeof data?.key === "string" && data.key !== "") return watched.has(data.key) ? `open:${data.key}` : null;
+/// Classifies an SSE event as a focus-gated channel (`host`, `job:<id>`) or null (workspace-wide). A session's `live`
+/// deltas go to every client of the workspace, as a direct `/events` stream gives every running session's: a focus
+/// names one station per client and moves with what the client shows, so gating them lost deltas between moves.
+export function liveChannelOf(event: string, data: any): string | null {
   if (event === "host") return "host";
   if (event === "job-log" && typeof data?.id === "string" && data.id !== "") return `job:${data.id}`;
   return null;

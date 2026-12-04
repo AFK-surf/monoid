@@ -248,7 +248,7 @@ fn claude_creds_usable_for(w : World, t : host_runtime::CancelToken, os : String
     Some(v) => return v
     None => ()
   }
-  let home = env_get(w, "HOME").unwrap_or("")
+  let home = user_home(w)
   if home == "" { return false }
   match fs_read(w, home + "/.claude/.credentials.json") { Ok(raw) => parse_claude_creds_json(raw); Err(_) => false }
 }
@@ -320,9 +320,12 @@ fn MachineLogins::probe_detail(self : MachineLogins, w : World, runtime : String
       Err(_) => (false, machine_login_json(runtime, true, false, None, None, false, label + " login unreadable"))
     }
   } else {
-    let home = env_get(w,"HOME").unwrap_or("")
-    let codex = match env_get(w,"CODEX_HOME") { Some(h) if h != "" => h; _ => home + "/.codex" }
-    match command(w,t,["env","-u","OPENAI_API_KEY","-u","CODEX_API_KEY","CODEX_HOME=" + codex,"PATH=" + path,"/bin/sh","-c","codex login status 2>&1"],CLI_MS) {
+    let codex = match env_of(w,"CODEX_HOME") { Some(h) if h != "" => h; _ => user_home(w) + "/.codex" }
+    // (Windows has no /bin/sh: command.c's `env` takes a last `2>&1` as a shell would)
+    let status : Array[String] = if windows() { ["codex","login","status","2>&1"] } else { ["/bin/sh","-c","codex login status 2>&1"] }
+    let args : Array[String] = ["env","-u","OPENAI_API_KEY","-u","CODEX_API_KEY","CODEX_HOME=" + codex,"PATH=" + path]
+    for a in status { args.push(a) }
+    match command(w,t,args,CLI_MS) {
       Ok(text) => {
         let said = station_common::ascii_lower(text)
         let ok = said.contains("logged in") && !said.contains("not logged in")
@@ -339,8 +342,10 @@ fn MachineLogins::probe_detail(self : MachineLogins, w : World, runtime : String
 // The PATH `cli` is found on (shell-path.ts `withShellCommand`): the station's own where it is there; else its user's
 // shell's (`$SHELL`, else /bin/sh), interactive first, then a login one, before the station's own; none: not found.
 fn MachineLogins::path_for(self : MachineLogins, w : World, cli : String) -> Option[String] {
-  let own = env_get(w,"PATH").unwrap_or("")
+  let own = env_of(w,"PATH").unwrap_or("")
   if found_on(w,own,cli) { return Some(own) }
+  // (Windows: the station's own PATH alone, as Node's withShellCommand takes it there: no login shell to ask)
+  if windows() { return None }
   for login in [false,true] {
     match self.shell_path(w,login) {
       Some(dirs) => { let candidate = if own == "" { dirs } else { dirs + ":" + own }; if found_on(w,candidate,cli) { return Some(candidate) } }
@@ -351,8 +356,36 @@ fn MachineLogins::path_for(self : MachineLogins, w : World, cli : String) -> Opt
 }
 
 fn found_on(w : World, path : String, cli : String) -> Bool {
+  if windows() {
+    // (as command.c finds the program it runs: an .exe, else an npm shim, .cmd or .bat, by the wide API)
+    return upkeep_program_on(path.as_cstr(),cli.as_cstr()) == 1
+  }
   for dir in path.split(":") { if dir.starts_with("/") && fs_exists(w,dir + "/" + cli) { return true } }
   false
+}
+
+fn windows() -> Bool { station_sys::os_name() == "win32" }
+
+extern "C" fn upkeep_env(name : Ptr, length : Ptr) -> Ptr
+extern "C" fn upkeep_program_on(path : Ptr, name : Ptr) -> Int
+
+// A variable of the station's environment: on Windows read by the wide API (command.c `upkeep_env`), as the C
+// runtime's getenv (env_get) gives a directory named outside the system's code page as `?`s (a Chinese user name).
+fn env_of(w : World, name : String) -> Option[String] {
+  if !windows() { return env_get(w,name) }
+  let n = ptr_alloc(4L)
+  let p = upkeep_env(name.as_cstr(),n)
+  if ptr_is_null(p) { ptr_free(n); return None }
+  let text = bytes_from_ptr(p,ptr_read_i32(n,0L)).to_string()
+  ptr_free(n)
+  ptr_free(p)
+  Some(text)
+}
+
+// The user's home: HOME, else on Windows USERPROFILE (Node's os.homedir there).
+fn user_home(w : World) -> String {
+  match env_of(w,"HOME") { Some(h) if h != "" => return h; _ => () }
+  if windows() { env_of(w,"USERPROFILE").unwrap_or("") } else { "" }
 }
 
 // The PATH the user's shell sets (shell-path.ts `readShellPath`), kept SHELL_KEEP_MS: run without the station's

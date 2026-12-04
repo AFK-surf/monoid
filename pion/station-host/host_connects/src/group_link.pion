@@ -2,7 +2,7 @@ import "base_codec"
 import "crypto"
 import "host_runtime"
 
-extern "C" fn renameat(olddirfd : Int, oldpath : Ptr, newdirfd : Int, newpath : Ptr) -> Int
+extern "C" fn hc_fs_rename(root_fd : Int, from : Ptr, to : Ptr) -> Int
 
 // ── iroh `im/2` Link Client (`station/src/group/link.ts`) ──
 
@@ -585,7 +585,7 @@ fn open_pinned_uploads_dir(root_dir : String) -> Result[(Int, Int), String] {
 }
 
 // Streaming download directly to pinned `uploads_dir_fd` using pure basename `.part-*` + SHA-256
-// verification + atomic `renameat` + real `-ELOOP` rejection (P1-4).
+// verification + atomic `hc_fs_rename` + real `-ELOOP` rejection (P1-4).
 fn download_file_nofollow(link : GroupLink, space : String, sha256 : String, root_dir : String, upload_name : String) -> Result[String, String] {
   if sha256.length() != 64 { return Err("invalid file sha256") }
   if !drive_absolute(root_dir) || upload_name == "" || upload_name.contains("/") || upload_name == "." || upload_name == ".." {
@@ -672,7 +672,7 @@ fn download_file_nofollow(link : GroupLink, space : String, sha256 : String, roo
     let _ = hc_fs_close_root(root_fd)
     return Err("refusing to overwrite directory or symlink at download destination")
   }
-  if renameat(uploads_fd, tmp_name.as_cstr(), uploads_fd, upload_name.as_cstr()) != 0 {
+  if hc_fs_rename(uploads_fd, tmp_name.as_cstr(), upload_name.as_cstr()) != 0 {
     let _ = hc_fs_unlink(uploads_fd, tmp_name.as_cstr(), 0)
     let _ = hc_fs_close_root(uploads_fd)
     let _ = hc_fs_close_root(root_fd)

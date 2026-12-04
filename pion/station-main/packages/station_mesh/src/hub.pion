@@ -508,16 +508,11 @@ pub fn hub_is_private_or_control_event(event : String) -> Bool {
   event == "made" || event == "missed" || event == "stars" || event == "progress" || event == "login-screen"
 }
 
-/// Classifies an SSE event into a focus-gated live channel (`open:<key>`, `host`, `job:<id>`) or None (workspace-wide).
-/// A `live` delta is gated only for a session in `watched` (`client.watch` open). A running session's deltas go to every
-/// client: the stream follows running sessions, and a client names in `open` only shown sessions that are not running.
-pub fn hub_live_channel(event : String, data : base_codec::Json, watched : Array[String]) -> Option[String] {
-  if event == "live" {
-    match station_common::json_str_field(data, "key") {
-      Some(k) if k != "" && watched.contains(k) => Some("open:" + k)
-      _ => None
-    }
-  } else if event == "host" {
+/// Classifies an SSE event into a focus-gated channel (`host`, `job:<id>`) or None (workspace-wide). A session's `live`
+/// deltas go to every client of the workspace, as a direct `/events` stream gives them: a focus names one station per
+/// client and moves with what the client shows, so gating them lost deltas between moves.
+pub fn hub_live_channel(event : String, data : base_codec::Json) -> Option[String] {
+  if event == "host" {
     Some("host")
   } else if event == "job-log" {
     match station_common::json_str_field(data, "id") {

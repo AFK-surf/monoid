@@ -176,6 +176,8 @@ fn ClientCore::station_moved_k(self : ClientCore, ws : String, station : String,
           logs: [],
           reset: None,
           receipt_only: false,
+          read_no: 0,
+          asked: moved_asked_none(),
           given_later: None,
           complete: true,
         }])

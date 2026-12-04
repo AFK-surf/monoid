@@ -242,7 +242,7 @@ fn bridge_spawn_and_run(
     let finished = host_runtime::CancelToken::new()
     let fd = host_runtime::subscribe(stop)
     if fd < 0 { return Err("cannot register runner stop") }
-    let pgid = child.pid
+    let tree = host_runtime::child_tree(child)
     let ready : Channel[Bool] = Channel::new(1)
     let outcome : Channel[Result[Unit, String]] = Channel::new(1)
     scope(w, fn(s : Scope) -> Unit {
@@ -256,7 +256,7 @@ fn bridge_spawn_and_run(
             if ok {
               let _ = r.wait(w, -1)
               if host_runtime::cancelled(stop) {
-                let _ = kill(-pgid, 9)
+                tree.kill()
               }
             }
             r.close(w)
@@ -271,6 +271,7 @@ fn bridge_spawn_and_run(
       let _ = outcome.send(result)
       host_runtime::cancel(finished)
     })
+    tree.close()
     host_runtime::unsubscribe(w, stop, fd)
     outcome.recv().unwrap_or(Err("agent stopped"))
   })

@@ -252,7 +252,8 @@ and every outbound request, WebSocket and TLS socket (connects, the update feed 
 proxy) goes through host_native's private shell (`host_native/native/net.h`: `hn_http`, `host_native/native/sock.c`,
 `host_native/src/net.pion`), each call answered on the thread that waits for it. Trust is Mozilla's roots plus the CA file `SSL_CERT_FILE` (else
 `NODE_EXTRA_CA_CERTS`) names, as the full Pion station's. Randomness is the system's (`hn_random`). Keep it so:
-`scripts/build.sh` refuses a binary that needs anything but the C library (glibc 2.28 at most) or Apple's own.
+`scripts/build.sh` refuses a binary that needs anything but the C library (glibc 2.28 at most), Apple's own or
+Windows' own DLLs.
 
 ## Linux checks
 
@@ -268,12 +269,23 @@ pionc test --json pion/station-host
 pionc run pion/station-host/tests/runtime
 pionc run pion/station-host/tests/streams
 pionc build pion/station-host/host_main -o /tmp/stillfail-station-host-linux-x64
-bash pion/station-host/scripts/build.sh linux-x64   # the portable release build (also linux-arm64, darwin-arm64)
+bash pion/station-host/scripts/build.sh linux-x64   # the portable release build (also linux-arm64, darwin-arm64, win32-x64, win32-arm64)
 ```
 
-Releases ship this build as `stillfail-station-pion` on Linux and macOS (`scripts/native.ts` `station-pion`, keyed by
-this workspace, the packages it links and its pion.lock's compiler); Windows ships `pion/station-main`'s until the host
-runs there.
+Releases ship this build as `stillfail-station-pion` on every platform (`scripts/native.ts` `station-pion`, keyed by
+this workspace, the packages it links and its pion.lock's compiler). Its pion.lock pins the compiler revision of
+`pion/station/TOOLCHAIN`, the first with `arm64_win`. On Windows its C calls go through each package's native files
+(`_WIN32` halves), never a POSIX function Pion declares itself (`kill`, `waitpid`, `link`, `renameat`: MinGW has none
+of them, and the link fails). `tests/windows_lifecycle.mjs` runs it where Windows runs it (`pipeline.yml`'s `ui-windows`
+on x64, `station-win-arm64` on ARM64): its id, a start on the launcher's named pipe with its status socket and run
+lock, two hand-overs (what the launcher gave each handed on as it came) and a stop ending 0. `ui-windows` also runs
+`host_upkeep/native/command_win_test.c` (a program found on an inherited PATH of Chinese directory names under code
+page 1252: the wide API throughout, machine_logins.pion's `env_of` and `found_on` too, the C runtime's getenv giving
+`?`s) and `host_runtime/native/tree_win_test.c` (a stop's watcher ends a turn's agent's whole tree by `ChildTree`: std/proc's
+Job Object, made before the child ran, the agent exited at once and a write to what it left blocked; built with
+std/proc's `proc_win.c` of pion.toml's revision) and `host_main/native/identity_win_test.c` (512 first starts racing
+for `secret.key`: linked, never replaced, opened sharing all); a change to these tests alone runs both jobs
+(`scripts/plan.sh` `station_windows_test`).
 
 The native stream contract uses small socket buffers, real OS threads and a
 child process group. Run it with assertions enabled. Set

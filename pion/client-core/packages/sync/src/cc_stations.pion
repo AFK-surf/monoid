@@ -666,6 +666,8 @@ pub fn ClientCore::stop(self : ClientCore) -> Unit {
   // (what shows a station and who is told of it let go of: nothing of the session held by its core)
   self.runtime_topics = None
   self.on_station_shown = None
+  // (nothing waits behind the workspace in view once the session stops)
+  self.in_view_waits_let_go()
   // (the jobs' count lets go of its way back to this core: `start` arms it again)
   self.jobs_kept.count.on_full = fn() -> Unit { () }
   // (what the password manager unlocked wiped as the session stops)

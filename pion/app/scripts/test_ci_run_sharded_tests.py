@@ -16,6 +16,8 @@ Verifies:
    failing native test file (Round-3 repro): MUST select the failing native test and
    exit 1 (NEVER shift onto the adjacent passing test).
 9. Allowlisted known-fail tests run in 1-test chunks, never splitting normal batches.
+10. `--fps 60,120` parses positive ints, rejects invalid values (exit 2), and passes
+    `MBUI_TEST_FPS` per pass into `run_chunk` (both batch and isolated fallback).
 """
 from __future__ import annotations
 import json
@@ -84,21 +86,21 @@ def main() -> int:
         if "premature exit(0)" not in r1.stdout:
             sys.stderr.write(f"CASE 1 MISSING premature exit(0) diagnostic:\n{r1.stdout}\n")
             return 1
-        print("PASS 1/9: premature _exit(0) + panic batch rejected (passed=1, unexpected_failed=2)")
+        print("PASS 1/10: premature _exit(0) + panic batch rejected (passed=1, unexpected_failed=2)")
 
         # 2) Zero-match filter -> exit 2
         r2 = run_runner([pkg, "--shard", "1/1", "--include-file-substr", "does_not_exist"], env)
         if r2.returncode != 2:
             sys.stderr.write(f"CASE 2 FAILED (expected rc=2, got {r2.returncode}):\n{r2.stdout}\n{r2.stderr}\n")
             return 1
-        print("PASS 2/9: zero-match filter rejected (exit 2)")
+        print("PASS 2/10: zero-match filter rejected (exit 2)")
 
         # 3) Missing package -> exit 2
         r3 = run_runner([os.path.join(tmp, "missing_pkg"), "--shard", "1/1"], env)
         if r3.returncode != 2:
             sys.stderr.write(f"CASE 3 FAILED (expected rc=2, got {r3.returncode}):\n{r3.stdout}\n{r3.stderr}\n")
             return 1
-        print("PASS 3/9: missing package dir rejected (exit 2)")
+        print("PASS 3/10: missing package dir rejected (exit 2)")
 
         # 4) Allowlist with WRONG signature -> exit 1
         wrong_allow = os.path.join(tmp, "wrong_allow.json")
@@ -113,7 +115,7 @@ def main() -> int:
         if r4.returncode != 1 or "KNOWN-FAIL SIGNATURE MISMATCH" not in r4.stdout:
             sys.stderr.write(f"CASE 4 FAILED (rc={r4.returncode}):\n{r4.stdout}\n{r4.stderr}\n")
             return 1
-        print("PASS 4/9: allowlist failure-signature mismatch rejected (exit 1)")
+        print("PASS 4/10: allowlist failure-signature mismatch rejected (exit 1)")
 
         # 5) Allowlist with EXACT ordered lines -> exit 0, expected_upstream_red=1
         exact_allow = os.path.join(tmp, "exact_allow.json")
@@ -137,7 +139,7 @@ def main() -> int:
         if r5.returncode != 0 or "passed=1, expected_upstream_red=1, unexpected_failed=0" not in r5.stdout:
             sys.stderr.write(f"CASE 5 FAILED (rc={r5.returncode}):\n{r5.stdout}\n{r5.stderr}\n")
             return 1
-        print("PASS 5/9: exact ordered-line allowlist signature accepted (passed=1, expected_upstream_red=1)")
+        print("PASS 5/10: exact ordered-line allowlist signature accepted (passed=1, expected_upstream_red=1)")
 
         # 6) Allowlisted test that now passes -> emits ::notice::
         pass_allow = os.path.join(tmp, "pass_allow.json")
@@ -162,7 +164,7 @@ def main() -> int:
         if r6.returncode != 0 or "::notice::Known upstream-red test now PASSES" not in r6.stdout:
             sys.stderr.write(f"CASE 6 FAILED (rc={r6.returncode}):\n{r6.stdout}\n{r6.stderr}\n")
             return 1
-        print("PASS 6/9: newly passing allowlisted test emits ::notice::")
+        print("PASS 6/10: newly passing allowlisted test emits ::notice::")
 
         # 7) Geometric regression counterexample: `346×8` allowlisted vs `346×80` actual -> MUST exit 1
         prefix_allow = os.path.join(tmp, "prefix_allow.json")
@@ -186,7 +188,7 @@ def main() -> int:
         if r7.returncode != 1 or "KNOWN-FAIL SIGNATURE MISMATCH" not in r7.stdout:
             sys.stderr.write(f"CASE 7 FAILED (rc={r7.returncode}):\n{r7.stdout}\n{r7.stderr}\n")
             return 1
-        print("PASS 7/9: geometric regression (346×8 allowlisted vs 346×80 actual) rejected (exit 1)")
+        print("PASS 7/10: geometric regression (346×8 allowlisted vs 346×80 actual) rejected (exit 1)")
 
         # 8) Target-gated non-native test file alphabetically BEFORE a failing native test file -> MUST exit 1
         tpkg = os.path.join(tmp, "target_pkg")
@@ -211,7 +213,7 @@ def main() -> int:
         if r8.returncode != 1 or "passed=0, expected_upstream_red=0, unexpected_failed=1" not in r8.stdout:
             sys.stderr.write(f"CASE 8 FAILED (rc={r8.returncode}):\n{r8.stdout}\n{r8.stderr}\n")
             return 1
-        print("PASS 8/9: wasm32-only file before native test preserves exact index via [targets]+testmeta (exit 1)")
+        print("PASS 8/10: wasm32-only file before native test preserves exact index via [targets]+testmeta (exit 1)")
 
         # 9) Known-fail tests are isolated into 1-test chunks so normal passing batches never re-run
         sys.path.insert(0, SCRIPT_DIR)
@@ -221,9 +223,46 @@ def main() -> int:
         if chunks != [[(0, "t0"), (2, "t2"), (3, "t3"), (5, "t5")], [(1, "t1")], [(4, "t4")]]:
             sys.stderr.write(f"CASE 9 FAILED: unexpected chunks={chunks}\n")
             return 1
-        print("PASS 9/9: known-fail tests isolated into 1-test chunks without splitting normal batches")
+        print("PASS 9/10: known-fail tests isolated into 1-test chunks without splitting normal batches")
 
-    print("OK: all 9 ci_run_sharded_tests.py self-tests passed")
+        # 10) --fps parsing, CLI validation (exit 2), and per-pass MBUI_TEST_FPS env propagation
+        if runner_mod.parse_fps_list(None) != [None] or runner_mod.parse_fps_list("60, 120") != [60, 120]:
+            sys.stderr.write("CASE 10 FAILED: parse_fps_list mismatch\n")
+            return 1
+        for bad in ("", " ", "0", "-60", "60,abc"):
+            try:
+                runner_mod.parse_fps_list(bad)
+                sys.stderr.write(f"CASE 10 FAILED: parse_fps_list({bad!r}) did not raise\n")
+                return 1
+            except ValueError:
+                pass
+        r10_bad = run_runner([tpkg, "--shard", "1/1", "--fps", "0"], env)
+        if r10_bad.returncode != 2:
+            sys.stderr.write(f"CASE 10 FAILED: invalid --fps expected exit 2, got {r10_bad.returncode}\n")
+            return 1
+        fake_bin = os.path.join(os.path.dirname(tpkg), "fake_fps_testbin.py")
+        open(fake_bin, "w").write("\n".join([
+            "#!/usr/bin/env python3",
+            "import os, sys",
+            "tok = sys.argv[2]",
+            "ids = sys.argv[3:]",
+            "fps = os.environ.get('MBUI_TEST_FPS', '')",
+            "if fps != '120':",
+            "    print(f'wrong fps={fps}', file=sys.stderr)",
+            "    sys.exit(1)",
+            "print(tok)",
+            "for _ in ids:",
+            "    print(tok)",
+        ]) + "\n")
+        os.chmod(fake_bin, 0o755)
+        res_ok = runner_mod.run_chunk(fake_bin, [(0, "t0"), (1, "t1")], env=dict(os.environ, MBUI_TEST_FPS="120"))
+        res_bad = runner_mod.run_chunk(fake_bin, [(0, "t0"), (1, "t1")], env=dict(os.environ, MBUI_TEST_FPS="60"))
+        if [(n, ok) for n, ok, _, _ in res_ok] != [("t0", True), ("t1", True)] or [(n, ok) for n, ok, _, _ in res_bad] != [("t0", False), ("t1", False)] or "wrong fps=60" not in res_bad[0][3]:
+            sys.stderr.write(f"CASE 10 FAILED: res_ok={res_ok} res_bad={res_bad}\n")
+            return 1
+        print("PASS 10/10: --fps parses/validates and propagates MBUI_TEST_FPS per pass (batch & fallback)")
+
+    print("OK: all 10 ci_run_sharded_tests.py self-tests passed")
     return 0
 
 

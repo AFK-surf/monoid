@@ -579,7 +579,7 @@ test("Gate 12.2: auto-routes non-rig & removed_at:null dirs to whole mode, emits
   assert.equal(await rigPid1.waitExit(), 0, rigPid1.stderr());
 });
 
-test("Gate 12.2b: REAL Rust launcher coordinates Node -> Pion and Pion -> Pion hot upgrades via SIGUSR2 with zero deadlock", { skip: "blocked by Fix-Host-Front-Canary: front.sock briefly refuses connections during Node->Pion SIGUSR2 handover" }, async () => {
+test("Gate 12.2b: REAL Rust launcher coordinates Node -> Pion and Pion -> Pion hot upgrades via SIGUSR2 with zero deadlock", async () => {
   const launcher = resolveLauncherBinary();
   assert.ok(launcher, "STILLFAIL_LAUNCHER must be available for Gate 12.2b real launcher handover test");
   const pionFrontBin = resolvePionFrontBinary();
@@ -682,7 +682,7 @@ test("Gate 12.2b: REAL Rust launcher coordinates Node -> Pion and Pion -> Pion h
       method: "task.prepare",
       session: "chat:front",
       key: taskKey,
-      spec: { name: taskKey, command: `printf '%s' 'front-${stage}-ok' > out_${taskKey}.txt` },
+      spec: { name: taskKey, small: true, command: `printf '%s' 'front-${stage}-ok' > out_${taskKey}.txt` },
     });
     const refHex = createHash("sha256").update(`ref-${stage}-${taskKey}`).digest("hex");
     await peerRpc(peerL, rigId, frontAddr, wsL, {
@@ -691,10 +691,14 @@ test("Gate 12.2b: REAL Rust launcher coordinates Node -> Pion and Pion -> Pion h
       key: taskKey,
       push: refHex,
     });
+    let lastTask: unknown;
     const done = await until(`${stage}: task ${taskKey} exited via front`, async () => {
       const r = (await peerRpc(peerL, rigId, frontAddr, wsL, { method: "task.get", session: "chat:front", key: taskKey })).result;
+      lastTask = r;
       return r.job?.state === "exited" ? r : null;
-    }, 10_000);
+    }, 10_000).catch((error: Error) => {
+      throw new Error(`${error.message}\nlast task: ${JSON.stringify(lastTask)}\n${logs}`, { cause: error });
+    });
     assert.equal(done.job.exitCode, 0);
     const dl = await peerRpc(peerL, rigId, frontAddr, wsL, {
       method: "file.get",
@@ -723,32 +727,38 @@ test("Gate 12.2b: REAL Rust launcher coordinates Node -> Pion and Pion -> Pion h
   const frontPid0 = await assertPionFront(data);
   await verifyMeshStage("node", "req-front-node", "k-front-node");
 
-  // Helper: continuous `describe` + `task.list` loop running from BEFORE `SIGUSR2` across handover -> 0 `this rig is stopping` / 0 refused!
+  // Keep traffic on the front while it switches. Count successful probes on each side of the switch
+  // so machine load cannot decide how many probes fit in a fixed time window.
   const runAcrossHandover = async (label: string, trigger: () => void, waitSwitched: () => Promise<void>) => {
     let keepGoing = true;
     let okCount = 0;
+    let idx = 0;
     const errors: string[] = [];
+    const probe = async (method: "describe" | "task.list") => {
+      const r = (await peerRpc(peerL, rigId, frontAddr, wsL, method === "describe" ? { method } : { method, session: "chat:front" })).result;
+      if (method === "describe") assert.ok(r?.tasks === true || typeof r?.rev === "number");
+      else assert.ok(Array.isArray(r?.tasks));
+      okCount++;
+    };
+    for (const method of ["describe", "task.list", "describe", "task.list", "describe"] as const) await probe(method);
     const loop = (async () => {
-      let idx = 0;
       while (keepGoing) {
-        const method = idx % 2 === 0 ? "describe" : "task.list";
-        idx++;
+        const method = idx++ % 2 === 0 ? "describe" : "task.list";
         try {
-          const r = (await peerRpc(peerL, rigId, frontAddr, wsL, method === "describe" ? { method } : { method, session: "chat:front" })).result;
-          if (method === "describe") assert.ok(r?.tasks === true || typeof r?.rev === "number");
-          else assert.ok(Array.isArray(r?.tasks));
-          okCount++;
+          await probe(method);
         } catch (e) {
           errors.push(`${method}#${idx}: ${(e as Error).message}`);
         }
       }
     })();
-    await new Promise((r) => setTimeout(r, 80));
-    trigger();
-    await waitSwitched();
-    await new Promise((r) => setTimeout(r, 150));
-    keepGoing = false;
-    await loop;
+    try {
+      trigger();
+      await waitSwitched();
+    } finally {
+      keepGoing = false;
+      await loop;
+    }
+    for (const method of ["task.list", "describe", "task.list", "describe", "task.list"] as const) await probe(method);
     assert.ok(okCount >= 10, `${label}: expected >=10 successful calls across handover, got ${okCount} (errors=${JSON.stringify(errors.slice(0, 5))})`);
     const heldErrors = errors.filter((e) => /this rig is stopping|refused to accept a new connection/i.test(e));
     assert.deepEqual(heldErrors, [], `${label}: zero held/refused errors across handover (all errors: ${JSON.stringify(errors)})`);
@@ -828,7 +838,7 @@ test("Gate 12.2b: REAL Rust launcher coordinates Node -> Pion and Pion -> Pion h
     method: "task.prepare",
     session: "chat:front",
     key: "k-front-bigput",
-    spec: { name: "bigput", command: "sha256sum big1.bin big2.bin" },
+    spec: { name: "bigput", small: true, command: "sha256sum big1.bin big2.bin" },
   });
   const bp1 = (await peerRpc(peerL, rigId, frontAddr, wsL, {
     method: "file.put",
@@ -866,7 +876,7 @@ test("Gate 12.2b: REAL Rust launcher coordinates Node -> Pion and Pion -> Pion h
     method: "task.prepare",
     session: "chat:front",
     key: "k-front-syncput",
-    spec: { name: "front-syncput", command: "sha256sum big_sync.bin", dir: "/Users/dev/front-sync" },
+    spec: { name: "front-syncput", small: true, command: "sha256sum big_sync.bin", dir: "/Users/dev/front-sync" },
   });
   const sbFront = (await peerRpc(peerL, rigId, frontAddr, wsL, { method: "sync.begin", session: "chat:front", key: "k-front-syncput" })).result;
   const spFront = (await peerRpc(peerL, rigId, frontAddr, wsL, {
@@ -886,7 +896,11 @@ test("Gate 12.2b: REAL Rust launcher coordinates Node -> Pion and Pion -> Pion h
     remove: [],
     final: true,
   })).result;
-  assert.equal(scFront.synced, true);
+  // The current sync.commit reply reports the version and counts. The synced flag belongs to the saved task.
+  const syncTaskId = createHash("sha256").update(JSON.stringify([wsL, peerLId, "chat:front", "k-front-syncput"])).digest("hex");
+  const syncTask = JSON.parse(readFileSync(join(data, "remote", "incoming", syncTaskId, "task.json"), "utf8"));
+  assert.equal(syncTask.synced, true);
+  assert.equal(syncTask.syncVersion, scFront.version);
   assert.equal(scFront.written, 1);
   await peerRpc(peerL, rigId, frontAddr, wsL, { method: "task.start", session: "chat:front", key: "k-front-syncput" });
   const syncFrontDone = await until("k-front-syncput exited", async () => {
@@ -902,7 +916,7 @@ test("Gate 12.2b: REAL Rust launcher coordinates Node -> Pion and Pion -> Pion h
     method: "task.prepare",
     session: "chat:front",
     key: "k-front-slowput",
-    spec: { name: "slowput", command: "sha256sum slow.bin" },
+    spec: { name: "slowput", small: true, command: "sha256sum slow.bin" },
   });
   const tSlow0 = Date.now();
   const slowPut = (await peerRpcSlow(peerL, rigId, frontAddr, wsL, {

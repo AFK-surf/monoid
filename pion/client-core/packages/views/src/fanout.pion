@@ -10,8 +10,16 @@ import "base_codec"
 /// How long a burst of events naming the viewer's marks gathers before its one read (`sync.ts` `EVENTS_COALESCE_MS`).
 pub let EVENTS_COALESCE_MS : Int = 400
 
+/// How long a burst of events naming the viewer's marks on a station of a workspace not in view gathers before its one
+/// read, asked in the background (`sync.ts` `MARKS_AWAY_COALESCE_MS`): nothing shows them.
+pub let MARKS_AWAY_COALESCE_MS : Int = 2000
+
 /// How long the stations of a workspace not in view wait to be dialed (`link.ts` `OTHER_WORKSPACE_DELAY_MS`).
 pub let OTHER_WORKSPACE_DELAY_MS : Int = 3000
+
+/// The longest the stations of a workspace not in view wait behind the one in view (`link.ts`
+/// `OTHER_WORKSPACE_MOST_MS`): past it they are dialed whatever the one in view is doing.
+pub let OTHER_WORKSPACE_MOST_MS : Int = 20000
 
 /// How long a station down while its overview said it was updating is taken to be updating (`link.ts`
 /// `UPDATE_DOWN_MS`).

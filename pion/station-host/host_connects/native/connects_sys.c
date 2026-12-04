@@ -1034,6 +1034,12 @@ int hc_fs_unlink(int root_fd, const char *rel, int is_dir) {
   return e;
 }
 
+// One name in the root directory put in place of another there, atomically.
+int hc_fs_rename(int root_fd, const char *from, const char *to) {
+  if (!from || !to || strchr(from, '/') || strchr(to, '/')) return -EINVAL;
+  return renameat(root_fd, from, root_fd, to) < 0 ? -errno : 0;
+}
+
 char *hc_fs_read_at(int root_fd, const char *rel, int64_t offset, int32_t length, int32_t *out_len, int64_t *out_total) {
   if (out_len) *out_len = 0;
   if (out_total) *out_total = 0;
