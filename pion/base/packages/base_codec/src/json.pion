@@ -36,6 +36,32 @@ pub fn json_obj_set(fields : Array[(String, Json)], key : String, value : Json) 
   fields.push((key, value))
 }
 
+let OBJ_SCAN_MOST : Int = 16
+
+/// `json_obj_set` of a parse: `seen` holds every key's place once the object has more than `OBJ_SCAN_MOST` fields.
+fn obj_put(fields : Array[(String, Json)], seen : Map[String, Int], key : String, value : Json) -> Unit {
+  if fields.length() < OBJ_SCAN_MOST {
+    json_obj_set(fields, key, value)
+    return
+  }
+  let indexed = match seen.get(fields[0].0) {
+    Some(_) => true
+    None => false
+  }
+  if !indexed {
+    for i in 0..<fields.length() {
+      seen.set(fields[i].0, i)
+    }
+  }
+  match seen.get(key) {
+    Some(i) => fields[i] = (key, value)
+    None => {
+      seen.set(key, fields.length())
+      fields.push((key, value))
+    }
+  }
+}
+
 pub fn json_obj_get(fields : Array[(String, Json)], key : String) -> Option[Json] {
   for i in 0..<fields.length() {
     let (k, v) = fields[i]
@@ -472,6 +498,9 @@ fn JsonParser::parse_value(self : JsonParser) -> JsonParseResult {
       self.pos += 1
       return JsonParseResult::Ok(Json::Obj(fields))
     }
+    // (a key's place: looked for along the fields while few, by a map past OBJ_SCAN_MOST, so an object of many keys
+    // is read in linear time; a key again takes its first place and its last value either way)
+    let seen : Map[String, Int] = Map::new()
     while true {
       self.skip_ws()
       let key = match self.parse_string() {
@@ -485,7 +514,7 @@ fn JsonParser::parse_value(self : JsonParser) -> JsonParseResult {
       self.pos += 1
       match self.parse_value() {
         JsonParseResult::Err(e) => return JsonParseResult::Err(e)
-        JsonParseResult::Ok(v) => json_obj_set(fields, key, v)
+        JsonParseResult::Ok(v) => obj_put(fields, seen, key, v)
       }
       self.skip_ws()
       let sep = self.peek()
