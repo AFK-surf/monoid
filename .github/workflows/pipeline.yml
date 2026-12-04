@@ -1902,13 +1902,12 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: node scripts/gate-rerun-check.mjs
 
-  # The API and the web wait for the checks of what they are made of, not the Android app's (2026-10-17, as asked: its
-  # lint on GitHub's runners held a release's web back for minutes); the apps' releases (put) wait for all.
+  # Main deploys beta parts directly after plan (and their own builds/natives) without waiting synchronously on
+  # check/check-mac/check-linux/check-station/check-core, which already passed in the PR gate and still run in parallel
+  # on main so any concurrent-merge break turns main red for forward-fix.
   api:
-    needs: [plan, check, check-mac, check-linux, check-station, check-core]
-    # Not on the implicit success(): a skipped job before it (natives, when nothing native changed) would
-    # skip it too (2026-10-04 to 05: the API was not deployed for a day). The checks it needs passed or were not needed.
-    if: ${{ !cancelled() && github.ref == 'refs/heads/main' && needs.plan.outputs.api == 'true' && needs.check.result == 'success' && (needs.plan.outputs.check_mac != 'true' || needs.check-mac.result == 'success') && needs.check-linux.result == 'success' && (needs.plan.outputs.station_tests != 'true' || needs.check-station.result == 'success') && (needs.plan.outputs.core_tests != 'true' || needs.check-core.result == 'success') }}
+    needs: [plan]
+    if: ${{ !cancelled() && github.ref == 'refs/heads/main' && needs.plan.outputs.api == 'true' }}
     runs-on: ubuntu-24.04
     environment: production
     timeout-minutes: 5
@@ -2107,9 +2106,9 @@ jobs:
         with: { name: "mbui-ui-${{ github.sha }}", path: dist/ui, retention-days: 7 }
 
   static:
-    needs: [plan, natives, check, check-mac, check-linux, check-station, check-core, api, mbui-web]
+    needs: [plan, natives, api, mbui-web]
     # After the API (a page may need what it adds), or without it when it did not change.
-    if: ${{ !cancelled() && needs.plan.result == 'success' && contains(fromJSON('["success","skipped"]'), needs.natives.result) && needs.mbui-web.result == 'success' && ((github.ref == 'refs/heads/main' && needs.plan.outputs.static == 'true' && needs.check.result == 'success' && (needs.plan.outputs.check_mac != 'true' || needs.check-mac.result == 'success') && needs.check-linux.result == 'success' && (needs.plan.outputs.station_tests != 'true' || needs.check-station.result == 'success') && (needs.plan.outputs.core_tests != 'true' || needs.check-core.result == 'success') && contains(fromJSON('["success","skipped"]'), needs.api.result)) || needs.plan.outputs.release_smoke == 'true') }}
+    if: ${{ !cancelled() && needs.plan.result == 'success' && contains(fromJSON('["success","skipped"]'), needs.natives.result) && needs.mbui-web.result == 'success' && ((github.ref == 'refs/heads/main' && needs.plan.outputs.static == 'true' && contains(fromJSON('["success","skipped"]'), needs.api.result)) || needs.plan.outputs.release_smoke == 'true') }}
     runs-on: ubuntu-24.04
     environment: ${{ github.ref == 'refs/heads/main' && 'production' || '' }}
     timeout-minutes: 5
@@ -2455,23 +2454,31 @@ jobs:
           echo "key=$key" >> "$GITHUB_OUTPUT"
 
   # monoid's beta Android app (build.monoid.android.beta), built by android from its own build, put whole in monoid's
-  # bucket once the check passed.
+  # bucket.
   monoid-android:
-    needs: [plan, check, check-mac, check-linux, check-station, check-core, android]
-    if: ${{ !cancelled() && vars.MONOID_CI == 'on' && github.ref == 'refs/heads/main' && needs.plan.outputs.android_beta == 'true' && needs.check.result == 'success' && (needs.plan.outputs.check_mac != 'true' || needs.check-mac.result == 'success') && needs.check-linux.result == 'success' && (needs.plan.outputs.station_tests != 'true' || needs.check-station.result == 'success') && (needs.plan.outputs.core_tests != 'true' || needs.check-core.result == 'success') && needs.android.result == 'success' && needs.android.outputs.monoid != '' }}
+    needs: [plan, android]
+    if: ${{ !cancelled() && vars.MONOID_CI == 'on' && github.ref == 'refs/heads/main' && needs.plan.outputs.android_beta == 'true' && needs.android.result == 'success' && needs.android.outputs.monoid != '' }}
     runs-on: ubuntu-24.04
     environment: production
     timeout-minutes: 5
     steps:
       - run: sudo -n sysctl -qw net.ipv4.tcp_syn_retries=3 || true
       - uses: actions/checkout@v5
-      - uses: ./.github/actions/setup
+        with:
+          sparse-checkout: |
+            /scripts/
+            /shared/delta.ts
+            /.node-version
+            /.github/actions/node/
+            /libs/ui/android/app/src/main/java/dev/mbui/Delta.java
+            /libs/ui/android/jzlib/
+          sparse-checkout-cone-mode: false
+      - uses: ./.github/actions/node
       - name: Put it in monoid's bucket (its deltas, then its feed)
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.MONOID_CLOUDFLARE_API_TOKEN }}
           HANDED: ${{ needs.android.outputs.monoid }}
         run: |
-          (cd cloud && pnpm install --frozen-lockfile --prefer-offline > /dev/null)
           sh scripts/release-put.sh --unhand "$RUNNER_TEMP/monoid" "$HANDED"
           node scripts/release-deltas.ts "$RUNNER_TEMP/monoid" --releases https://app.monoid.build/releases --deadline 150
           sh scripts/release-put.sh "$RUNNER_TEMP/monoid"
@@ -2481,38 +2488,101 @@ jobs:
   # desktop/stillfail-beta-mac.yml (which moves an installed Electron beta over): built, signed and notarized on the
   # GitHub's Mac, warm from the build caches this job keeps (scripts/release.sh desktop). The beta Windows app, mbui's too, is
   # desktop-win's.
-  # monoid's beta Mac app: still.fail's (the desktop job's, handed over as an artifact) renamed, not built again: the same
-  # program, Hermes, bytecode and icon, its own Info.plist, program name and updater id (apps/mbui/scripts/mac-app.sh
-  # MBUI_MAC_FROM), signed and notarized as monoid.zone, put in monoid's bucket.
+  # monoid's beta Mac app: still.fail's unsigned bundle (desktop-build's mac-unsigned artifact) renamed, signed and
+  # notarized in parallel with desktop (not built again), its archive put in monoid's bucket and its feed handed to
+  # monoid-desktop-put on ubuntu-24.04 for delta generation and feed publishing (offloading ~77 s of deltas from macos-26).
   monoid-desktop:
-    needs: [plan, check, check-mac, check-linux, check-station, check-core, desktop]
-    if: ${{ !cancelled() && vars.MONOID_CI == 'on' && github.ref == 'refs/heads/main' && needs.plan.outputs.mac_beta == 'true' && needs.check.result == 'success' && (needs.plan.outputs.check_mac != 'true' || needs.check-mac.result == 'success') && needs.check-linux.result == 'success' && (needs.plan.outputs.station_tests != 'true' || needs.check-station.result == 'success') && (needs.plan.outputs.core_tests != 'true' || needs.check-core.result == 'success') && needs.desktop.result == 'success' }}
+    needs: [plan, desktop-build]
+    if: ${{ !cancelled() && vars.MONOID_CI == 'on' && github.ref == 'refs/heads/main' && needs.plan.outputs.mac_beta == 'true' && needs.desktop-build.result == 'success' }}
     runs-on: macos-26
+    outputs:
+      hand: ${{ steps.hand.outputs.key }}
     environment: production
     timeout-minutes: 5
     env:
+      STILLFAIL_BUILD: ${{ needs.plan.outputs.build_number }}
       MBUI_FRESH: 1
+      MBUI_CACHE: ${{ github.workspace }}/.ci/release
+      MBUI_MAC_FROM: ${{ github.workspace }}/.ci/mac-unsigned/youdid.wtf.app
     steps:
       - run: |
           sudo -n sysctl -w net.inet.tcp.keepinit=15000 || true
           git config --global http.lowSpeedLimit 1024 && git config --global http.lowSpeedTime 20
       - uses: actions/checkout@v5
-      - run: bash scripts/git-history.sh
-      - uses: ./.github/actions/setup
+        with:
+          sparse-checkout: |
+            /.github/actions/node/
+            /.github/release-desktop.sh
+            /.github/mac_signing.py
+            /.node-version
+            /scripts/
+            /shared/
+            /apps/mbui/mbui.json
+            /apps/mbui/scripts/
+            /libs/ui/moon.mod
+            /libs/ui/scripts/env.sh
+            /libs/ui/scripts/moon-bin/
+          sparse-checkout-cone-mode: false
+      - uses: ./.github/actions/node
       - uses: actions/download-artifact@v4
-        with: { name: "mac-beta-${{ github.sha }}", path: "${{ runner.temp }}/from" }
-      - name: Rename, sign and notarize still.fail's beta Mac app as monoid's, and put it in monoid's bucket
+        with:
+          name: mac-unsigned-${{ github.sha }}
+          path: .ci/mac-unsigned
+      - name: Check the app handed over for signing
+        run: |
+          set -eu
+          case "${STILLFAIL_BUILD:-}" in ''|*[!0-9]*|0*) echo "::error::monoid-desktop: missing/invalid STILLFAIL_BUILD: '${STILLFAIL_BUILD:-}'"; exit 1 ;; esac
+          ditto -x -k .ci/mac-unsigned/bundle.zip .ci/mac-unsigned
+          plist="$MBUI_MAC_FROM/Contents/Info.plist"
+          test "$(plutil -extract CFBundleIdentifier raw "$plist")" = fail.still.desktop.beta
+          test "$(plutil -extract CFBundleExecutable raw "$plist")" = youdid.wtf
+          test "$(plutil -extract CFBundleVersion raw "$plist")" = "$STILLFAIL_BUILD"
+      - name: Rename, sign and notarize still.fail's beta Mac app as monoid's
         env:
           MACOS_DEVELOPER_ID_KEYCHAIN_B64_1: ${{ secrets.MACOS_DEVELOPER_ID_KEYCHAIN_B64_1 }}
           MACOS_DEVELOPER_ID_KEYCHAIN_B64_2: ${{ secrets.MACOS_DEVELOPER_ID_KEYCHAIN_B64_2 }}
           KEYCHAIN_PASSWORD_AFK: ${{ secrets.KEYCHAIN_PASSWORD_AFK }}
           RELEASE_SIGNING_KEY: ${{ secrets.RELEASE_SIGNING_KEY }}
+        run: sh .github/release-desktop.sh --product monoid --out "$RUNNER_TEMP/release"
+      - name: Put its files (named by its version, nothing points at them until monoid-desktop-put writes the feed)
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.MONOID_CLOUDFLARE_API_TOKEN }}
+        run: sh scripts/release-put.sh --files "$RUNNER_TEMP/release"
+      - id: hand
+        env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.MONOID_CLOUDFLARE_API_TOKEN }}
         run: |
-          MBUI_MAC_FROM=$(find "$RUNNER_TEMP/from" -name 'stillfail-beta-*-arm64-mac.zip' | head -1)
-          [ -n "$MBUI_MAC_FROM" ] || { echo "no still.fail beta Mac app handed over" >&2; exit 1; }
-          export MBUI_MAC_FROM
-          sh .github/release-desktop.sh --product monoid
+          set -o pipefail
+          sh scripts/release-put.sh --hand "$RUNNER_TEMP/release" | tee "$RUNNER_TEMP/hand.out"
+          echo "key=$(tail -1 "$RUNNER_TEMP/hand.out")" >> "$GITHUB_OUTPUT"
+
+  # Offload monoid Mac delta generation and feed publishing from macos-26 to ubuntu-24.04.
+  monoid-desktop-put:
+    needs: [plan, monoid-desktop]
+    if: ${{ !cancelled() && vars.MONOID_CI == 'on' && github.ref == 'refs/heads/main' && needs.plan.outputs.mac_beta == 'true' && needs.monoid-desktop.result == 'success' && needs.monoid-desktop.outputs.hand != '' }}
+    runs-on: ubuntu-24.04
+    environment: production
+    timeout-minutes: 5
+    steps:
+      - run: sudo -n sysctl -qw net.ipv4.tcp_syn_retries=3 || true
+      - uses: actions/checkout@v5
+        with:
+          sparse-checkout: |
+            /scripts/
+            /shared/delta.ts
+            /.node-version
+            /.github/actions/node/
+          sparse-checkout-cone-mode: false
+      - uses: ./.github/actions/node
+      - name: Make monoid Mac deltas and put its feed
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.MONOID_CLOUDFLARE_API_TOKEN }}
+          HANDED: ${{ needs.monoid-desktop.outputs.hand }}
+        run: |
+          sh scripts/release-put.sh --unhand "$RUNNER_TEMP/monoid" "$HANDED"
+          node scripts/release-deltas.ts "$RUNNER_TEMP/monoid" --releases https://app.monoid.build/releases --deadline 150
+          sh scripts/release-put.sh "$RUNNER_TEMP/monoid"
+          sh scripts/release-put.sh --drop "$HANDED"
 
   # Prebuild the macOS Pion updater helper (`stillfail-updater`) in its own parallel job so `desktop-build` never
   # spends ~80 s on cold cache misses (e.g. first merge to main) inside its tight 5-minute budget.
@@ -3088,6 +3158,20 @@ jobs:
           sudo -n sysctl -w net.inet.tcp.keepinit=15000 || true
           git config --global http.lowSpeedLimit 1024 && git config --global http.lowSpeedTime 20
       - uses: actions/checkout@v5
+        with:
+          sparse-checkout: |
+            /.github/actions/node/
+            /.github/release-desktop.sh
+            /.github/mac_signing.py
+            /.node-version
+            /scripts/
+            /shared/
+            /apps/mbui/mbui.json
+            /apps/mbui/scripts/
+            /libs/ui/moon.mod
+            /libs/ui/scripts/env.sh
+            /libs/ui/scripts/moon-bin/
+          sparse-checkout-cone-mode: false
       # (Node alone: signing, release-desktop.sh --out and release-put.sh through Cloudflare's API install no packages)
       - uses: ./.github/actions/node
       - uses: actions/download-artifact@v4
@@ -3120,16 +3204,6 @@ jobs:
           UNSIGNED: 1
           RELEASE_DIR: ${{ runner.temp }}/release
         run: sh scripts/release.sh --beta desktop
-      # (monoid's Mac app is this one renamed: hand it over before --files consumes the staging copy)
-      - if: github.ref == 'refs/heads/main' && vars.MONOID_CI == 'on'
-        uses: actions/upload-artifact@v4
-        with:
-          name: mac-beta-${{ github.sha }}
-          path: ${{ runner.temp }}/release/desktop/stillfail-beta-*-arm64-mac.zip
-          if-no-files-found: error
-          retention-days: 1
-          compression-level: 0
-          overwrite: true
       - name: Put its files (named by its version, nothing points at them until put writes the feed)
         if: github.ref == 'refs/heads/main'
         env:
@@ -3900,47 +3974,58 @@ jobs:
     outputs:
       monoid: ${{ steps.monoid.outputs.packed == '1' && steps.monoid-upload.outcome == 'success' && '1' || '' }}
 
-  # monoid's beta Windows app for ARM64, packed by desktop-win-arm64 from its own build, put whole in monoid's bucket once
-  # the check passed (as monoid-desktop-win).
+  # monoid's beta Windows app for ARM64, packed by desktop-win-arm64 from its own build, put whole in monoid's bucket.
   monoid-desktop-win-arm64:
-    needs: [plan, check, check-mac, check-linux, check-station, check-core, desktop-win-arm64]
-    if: ${{ !cancelled() && vars.MONOID_CI == 'on' && github.ref == 'refs/heads/main' && needs.plan.outputs.win_beta == 'true' && needs.check.result == 'success' && (needs.plan.outputs.check_mac != 'true' || needs.check-mac.result == 'success') && needs.check-linux.result == 'success' && (needs.plan.outputs.station_tests != 'true' || needs.check-station.result == 'success') && (needs.plan.outputs.core_tests != 'true' || needs.check-core.result == 'success') && needs.desktop-win-arm64.result == 'success' && needs.desktop-win-arm64.outputs.monoid == '1' }}
+    needs: [plan, desktop-win-arm64]
+    if: ${{ !cancelled() && vars.MONOID_CI == 'on' && github.ref == 'refs/heads/main' && needs.plan.outputs.win_beta == 'true' && needs.desktop-win-arm64.result == 'success' && needs.desktop-win-arm64.outputs.monoid == '1' }}
     runs-on: ubuntu-24.04
     environment: production
     timeout-minutes: 5
     steps:
       - run: sudo -n sysctl -qw net.ipv4.tcp_syn_retries=3 || true
       - uses: actions/checkout@v5
-      - uses: ./.github/actions/setup
+        with:
+          sparse-checkout: |
+            /scripts/
+            /shared/delta.ts
+            /.node-version
+            /.github/actions/node/
+          sparse-checkout-cone-mode: false
+      - uses: ./.github/actions/node
       - uses: actions/download-artifact@v4
         with: { name: "monoid-desktop-win-arm64-${{ github.sha }}", path: "${{ runner.temp }}/monoid" }
       - name: Put it in monoid's bucket (its files and deltas, then its feed)
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.MONOID_CLOUDFLARE_API_TOKEN }}
         run: |
-          (cd cloud && pnpm install --frozen-lockfile --prefer-offline > /dev/null)
           node scripts/release-deltas.ts "$RUNNER_TEMP/monoid" --releases https://app.monoid.build/releases --deadline 150
           sh scripts/release-put.sh "$RUNNER_TEMP/monoid"
 
   # monoid's beta Windows app (build.monoid.desktop.beta), packed by desktop-win from its own build, put whole in monoid's
-  # bucket once the check passed.
+  # bucket.
   monoid-desktop-win:
-    needs: [plan, check, check-mac, check-linux, check-station, check-core, desktop-win]
-    if: ${{ !cancelled() && vars.MONOID_CI == 'on' && github.ref == 'refs/heads/main' && needs.plan.outputs.win_beta == 'true' && needs.check.result == 'success' && (needs.plan.outputs.check_mac != 'true' || needs.check-mac.result == 'success') && needs.check-linux.result == 'success' && (needs.plan.outputs.station_tests != 'true' || needs.check-station.result == 'success') && (needs.plan.outputs.core_tests != 'true' || needs.check-core.result == 'success') && needs.desktop-win.result == 'success' && needs.desktop-win.outputs.monoid == '1' }}
+    needs: [plan, desktop-win]
+    if: ${{ !cancelled() && vars.MONOID_CI == 'on' && github.ref == 'refs/heads/main' && needs.plan.outputs.win_beta == 'true' && needs.desktop-win.result == 'success' && needs.desktop-win.outputs.monoid == '1' }}
     runs-on: ubuntu-24.04
     environment: production
     timeout-minutes: 5
     steps:
       - run: sudo -n sysctl -qw net.ipv4.tcp_syn_retries=3 || true
       - uses: actions/checkout@v5
-      - uses: ./.github/actions/setup
+        with:
+          sparse-checkout: |
+            /scripts/
+            /shared/delta.ts
+            /.node-version
+            /.github/actions/node/
+          sparse-checkout-cone-mode: false
+      - uses: ./.github/actions/node
       - uses: actions/download-artifact@v4
         with: { name: "monoid-desktop-win-${{ github.sha }}", path: "${{ runner.temp }}/monoid" }
       - name: Put it in monoid's bucket (its files and deltas, then its feed)
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.MONOID_CLOUDFLARE_API_TOKEN }}
         run: |
-          (cd cloud && pnpm install --frozen-lockfile --prefer-offline > /dev/null)
           node scripts/release-deltas.ts "$RUNNER_TEMP/monoid" --releases https://app.monoid.build/releases --deadline 150
           sh scripts/release-put.sh "$RUNNER_TEMP/monoid"
 
@@ -4063,8 +4148,8 @@ jobs:
   # Wait for monoid-api: release-told.sh forwards /v1/releases/out to monoid-cloud, so waiting shortens the Cloudflare
   # DO RPC rollout skew window when release broadcasts wake stations.
   put:
-    needs: [plan, check, check-mac, check-linux, check-station, check-core, api, static, monoid-api, station, android, desktop-build, desktop, desktop-win, desktop-win-arm64, deltas-station, deltas-android, deltas-desktop, deltas-desktop-win, deltas-desktop-win-arm64]
-    if: always() && github.ref == 'refs/heads/main' && needs.check.result == 'success' && (needs.plan.outputs.check_mac != 'true' || needs.check-mac.result == 'success') && needs.check-linux.result == 'success' && (needs.plan.outputs.station_tests != 'true' || needs.check-station.result == 'success') && (needs.plan.outputs.core_tests != 'true' || needs.check-core.result == 'success') && contains(fromJSON('["success","skipped"]'), needs.api.result) && contains(fromJSON('["success","skipped"]'), needs.static.result) && !cancelled() && (needs.station.result == 'success' || needs.android.result == 'success' || needs.desktop.result == 'success' || needs.desktop-win.result == 'success' || needs.desktop-win-arm64.result == 'success')
+    needs: [plan, api, static, monoid-api, station, android, desktop-build, desktop, desktop-win, desktop-win-arm64, deltas-station, deltas-android, deltas-desktop, deltas-desktop-win, deltas-desktop-win-arm64]
+    if: always() && github.ref == 'refs/heads/main' && needs.plan.result == 'success' && contains(fromJSON('["success","skipped"]'), needs.api.result) && contains(fromJSON('["success","skipped"]'), needs.static.result) && !cancelled() && (needs.station.result == 'success' || needs.android.result == 'success' || needs.desktop.result == 'success' || needs.desktop-win.result == 'success' || needs.desktop-win-arm64.result == 'success')
     runs-on: ubuntu-24.04
     environment: production
     timeout-minutes: 5
@@ -4188,8 +4273,8 @@ jobs:
   # The changelog, when nothing was released (put, which puts it after the releases, did not run): a fix in still.fail
   # cloud counts as out as soon as it is listed, not before the API carrying it is deployed.
   changelog:
-    needs: [plan, check, check-mac, check-linux, check-station, check-core, api, static, put]
-    if: always() && github.ref == 'refs/heads/main' && needs.put.result == 'skipped' && needs.check.result == 'success' && (needs.plan.outputs.check_mac != 'true' || needs.check-mac.result == 'success') && needs.check-linux.result == 'success' && (needs.plan.outputs.station_tests != 'true' || needs.check-station.result == 'success') && (needs.plan.outputs.core_tests != 'true' || needs.check-core.result == 'success') && contains(fromJSON('["success","skipped"]'), needs.api.result) && contains(fromJSON('["success","skipped"]'), needs.static.result)
+    needs: [plan, api, static, put]
+    if: always() && !cancelled() && github.ref == 'refs/heads/main' && needs.plan.result == 'success' && needs.put.result == 'skipped' && contains(fromJSON('["success","skipped"]'), needs.api.result) && contains(fromJSON('["success","skipped"]'), needs.static.result)
     runs-on: ubuntu-24.04
     environment: production
     timeout-minutes: 5
@@ -4211,10 +4296,11 @@ jobs:
           CLOUDFLARE_API_TOKEN: ${{ secrets.MONOID_CLOUDFLARE_API_TOKEN }}
         run: sh scripts/changelog-put.sh
 
-  # main, once all of it is out: the tag the next run's range starts from, and what is left to do by hand.
+  # main, once all of it is out and every main check passed: the tag the next run's range starts from, so a red check
+  # holds deployed/beta back and the next run re-plans and re-runs it until forward-fixed.
   done:
     needs: [plan, natives, natives-win-reader, natives-win-reader-main, natives-harness, natives-mac, natives-mac-reader, natives-mac-shell-station, natives-mac-station-pion, check, check-mac, check-linux, check-station, check-core, api, static, monoid-api, monoid-static, monoid-kit, monoid-ui, station, android, desktop-updater-mac, desktop-build, desktop, desktop-win, desktop-win-arm64, put]
-    if: always() && github.ref == 'refs/heads/main' && contains(fromJSON('["success","skipped"]'), needs.natives.result) && contains(fromJSON('["success","skipped"]'), needs.natives-win-reader.result) && contains(fromJSON('["success","skipped"]'), needs.natives-win-reader-main.result) && contains(fromJSON('["success","skipped"]'), needs.natives-harness.result) && contains(fromJSON('["success","skipped"]'), needs.natives-mac.result) && contains(fromJSON('["success","skipped"]'), needs.natives-mac-reader.result) && contains(fromJSON('["success","skipped"]'), needs.natives-mac-shell-station.result) && contains(fromJSON('["success","skipped"]'), needs.natives-mac-station-pion.result) && needs.check.result == 'success' && (needs.plan.outputs.check_mac != 'true' || needs.check-mac.result == 'success') && needs.check-linux.result == 'success' && (needs.plan.outputs.station_tests != 'true' || needs.check-station.result == 'success') && (needs.plan.outputs.core_tests != 'true' || needs.check-core.result == 'success') && contains(fromJSON('["success","skipped"]'), needs.api.result) && contains(fromJSON('["success","skipped"]'), needs.static.result) && contains(fromJSON('["success","skipped"]'), needs.monoid-api.result) && contains(fromJSON('["success","skipped"]'), needs.monoid-static.result) && contains(fromJSON('["success","skipped"]'), needs.monoid-kit.result) && contains(fromJSON('["success","skipped"]'), needs.monoid-ui.result) && contains(fromJSON('["success","skipped"]'), needs.station.result) && contains(fromJSON('["success","skipped"]'), needs.android.result) && contains(fromJSON('["success","skipped"]'), needs.put.result) && contains(fromJSON('["success","skipped"]'), needs.desktop-updater-mac.result) && contains(fromJSON('["success","skipped"]'), needs.desktop-build.result) && contains(fromJSON('["success","skipped"]'), needs.desktop.result) && contains(fromJSON('["success","skipped"]'), needs.desktop-win.result) && contains(fromJSON('["success","skipped"]'), needs.desktop-win-arm64.result)
+    if: always() && !cancelled() && github.ref == 'refs/heads/main' && needs.plan.result == 'success' && contains(fromJSON('["success","skipped"]'), needs.natives.result) && contains(fromJSON('["success","skipped"]'), needs.natives-win-reader.result) && contains(fromJSON('["success","skipped"]'), needs.natives-win-reader-main.result) && contains(fromJSON('["success","skipped"]'), needs.natives-harness.result) && contains(fromJSON('["success","skipped"]'), needs.natives-mac.result) && contains(fromJSON('["success","skipped"]'), needs.natives-mac-reader.result) && contains(fromJSON('["success","skipped"]'), needs.natives-mac-shell-station.result) && contains(fromJSON('["success","skipped"]'), needs.natives-mac-station-pion.result) && needs.check.result == 'success' && (needs.plan.outputs.check_mac != 'true' || needs.check-mac.result == 'success') && needs.check-linux.result == 'success' && (needs.plan.outputs.station_tests != 'true' || needs.check-station.result == 'success') && (needs.plan.outputs.core_tests != 'true' || needs.check-core.result == 'success') && contains(fromJSON('["success","skipped"]'), needs.api.result) && contains(fromJSON('["success","skipped"]'), needs.static.result) && contains(fromJSON('["success","skipped"]'), needs.monoid-api.result) && contains(fromJSON('["success","skipped"]'), needs.monoid-static.result) && contains(fromJSON('["success","skipped"]'), needs.monoid-kit.result) && contains(fromJSON('["success","skipped"]'), needs.monoid-ui.result) && contains(fromJSON('["success","skipped"]'), needs.station.result) && contains(fromJSON('["success","skipped"]'), needs.android.result) && contains(fromJSON('["success","skipped"]'), needs.put.result) && contains(fromJSON('["success","skipped"]'), needs.desktop-updater-mac.result) && contains(fromJSON('["success","skipped"]'), needs.desktop-build.result) && contains(fromJSON('["success","skipped"]'), needs.desktop.result) && contains(fromJSON('["success","skipped"]'), needs.desktop-win.result) && contains(fromJSON('["success","skipped"]'), needs.desktop-win-arm64.result)
     runs-on: [self-hosted, quick]
     timeout-minutes: 5
     permissions:
@@ -4275,7 +4361,7 @@ jobs:
   # How long this run took against its budget (scripts/ci-time.ts): in the run's summary, and a warning when over. A
   # station's watch reads the same of every run and has an agent find why one went over.
   timing:
-    needs: [plan, natives, natives-win-reader, natives-win-reader-main, natives-harness, natives-mac, natives-mac-reader, natives-mac-shell-station, natives-mac-station-pion, check, check-mac, check-linux, check-station, check-core, check-cold-start, check-side-core, bundle, mac-build, api, static, monoid-api, monoid-static, station, station-update, android, desktop-updater-mac, desktop-build, desktop, desktop-win, desktop-win-arm64, deltas-station, deltas-android, deltas-desktop, deltas-desktop-win, deltas-desktop-win-arm64, put, release-prune, changelog, done]
+    needs: [plan, natives, natives-win-reader, natives-win-reader-main, natives-harness, natives-mac, natives-mac-reader, natives-mac-shell-station, natives-mac-station-pion, check, check-mac, check-linux, check-station, check-core, check-cold-start, check-side-core, bundle, mac-build, mbui-web, api, static, monoid-api, monoid-static, monoid-desktop, monoid-desktop-put, station, station-update, android, desktop-updater-mac, desktop-build, desktop, desktop-updater-win, desktop-win, desktop-win-arm64, deltas-station, deltas-android, deltas-desktop, deltas-desktop-win, deltas-desktop-win-arm64, put, release-prune, changelog, done]
     if: always()
     runs-on: ubuntu-24.04
     timeout-minutes: 5
@@ -4296,9 +4382,9 @@ jobs:
           { echo '```'; cat "$RUNNER_TEMP/timing.txt"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
           if [ $rc = 3 ]; then echo "::warning::$(head -1 "$RUNNER_TEMP/timing.txt")"; elif [ $rc != 0 ]; then exit $rc; fi
       # main: every part the plan said changed went out, or this run fails (a job skipped where it should have run went
-      # unnoticed for a day: the API, 2026-10-04 to 05). Skipped is right only for a part the plan left alone, or when a
-      # check before it failed (the run has failed then anyway).
-      - if: github.ref == 'refs/heads/main' && needs.check.result == 'success' && (needs.plan.outputs.check_mac != 'true' || needs.check-mac.result == 'success') && needs.check-linux.result == 'success' && (needs.plan.outputs.station_tests != 'true' || needs.check-station.result == 'success') && (needs.plan.outputs.core_tests != 'true' || needs.check-core.result == 'success')
+      # unnoticed for a day: the API, 2026-10-04 to 05). Skipped is right only for a part the plan left alone, or when an
+      # upstream build/native prerequisite failed (the run has failed then anyway).
+      - if: github.ref == 'refs/heads/main' && needs.plan.result == 'success' && contains(fromJSON('["success","skipped"]'), needs.natives.result) && contains(fromJSON('["success","skipped"]'), needs.natives-mac.result) && contains(fromJSON('["success","skipped"]'), needs.natives-mac-reader.result) && contains(fromJSON('["success","skipped"]'), needs.natives-mac-shell-station.result) && contains(fromJSON('["success","skipped"]'), needs.natives-mac-station-pion.result) && contains(fromJSON('["success","skipped"]'), needs.natives-win-reader.result) && contains(fromJSON('["success","skipped"]'), needs.natives-win-reader-main.result) && contains(fromJSON('["success","skipped"]'), needs.mbui-web.result) && contains(fromJSON('["success","skipped"]'), needs.api.result) && contains(fromJSON('["success","skipped"]'), needs.desktop-updater-mac.result) && contains(fromJSON('["success","skipped"]'), needs.desktop-build.result) && contains(fromJSON('["success","skipped"]'), needs.desktop-updater-win.result)
         run: |
           missed=""
           planned() { [ "$1" = true ] && [ "$2" = skipped ] && missed="$missed $3"; return 0; }
