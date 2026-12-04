@@ -168,12 +168,15 @@ extern void mb_host_web_auth(
     pion_mbc_auth_done_fn done,
     void *ctx);
 extern const char *mb_host_app_scheme(void);
+#if !defined(STILLFAIL_CORE_TS)
+/* `stillfail_host_android.c`: binds CoreHost for Keystore + shell DNS and resolves CoreHost.dataDir(). */
+extern void stillfail_host_android_init(void);
+extern const char *stillfail_host_android_data_dir(void);
+#endif
 #endif
 
-#if !defined(__APPLE__) && !defined(_WIN32) && !defined(STILLFAIL_CORE_TS)
-#if !defined(__ANDROID__)
+#if !defined(__APPLE__) && !defined(_WIN32) && !defined(__ANDROID__) && !defined(STILLFAIL_CORE_TS)
 #include "../../../../client-core/packages/core_runtime/native/core_data_dir.h"
-#endif
 
 static void host_mkdir_p(const char *path) {
     if (!path || !*path) {
@@ -198,33 +201,16 @@ static void host_mkdir_p(const char *path) {
 
 /* Linux and other POSIX desktops: where `apps/mbui/src/host/linux_core.c` keeps the TypeScript core's files
  * (`$MBUI_CORE_DATA`, else `<user data dir>/fail.still.mbui/core`: `core_data_dir.h`), so this core opens the accounts,
- * databases and keyring items the app kept. Android keeps its own until its app package is made. */
+ * databases and keyring items the app kept. */
 static const char *host_posix_data_dir(void) {
     static char *cached = NULL;
     if (cached != NULL) {
         return cached;
     }
     char buf[4096];
-#if defined(__ANDROID__)
-    const char *env = getenv("MBUI_CORE_DATA");
-    if (env && *env) {
-        snprintf(buf, sizeof(buf), "%s", env);
-    } else {
-        const char *xdg = getenv("XDG_DATA_HOME");
-        const char *home = getenv("HOME");
-        if (xdg && *xdg) {
-            snprintf(buf, sizeof(buf), "%s/stillfail/core", xdg);
-        } else if (home && *home) {
-            snprintf(buf, sizeof(buf), "%s/.local/share/stillfail/core", home);
-        } else {
-            snprintf(buf, sizeof(buf), "/tmp/stillfail-core");
-        }
-    }
-#else
     if (pion_core_posix_data_dir(buf, sizeof(buf)) != 0 && buf[0] == '\0') {
         return NULL;
     }
-#endif
     host_mkdir_p(buf);
     size_t n = strlen(buf);
     cached = (char *)malloc(n + 1);
@@ -309,6 +295,8 @@ static const char *stillfail_host_data_dir(void) {
     return stillfail_host_apple_data_dir();
 #elif defined(STILLFAIL_CORE_TS)
     return mb_core_data_dir();
+#elif defined(__ANDROID__)
+    return stillfail_host_android_data_dir();
 #elif defined(_WIN32)
     return host_win_data_dir();
 #else
@@ -359,6 +347,12 @@ void pion_stillfail_host_attach(void) {
 #define SF_HOST_AUTH_SCHEME NULL
 #endif
 #if !defined(STILLFAIL_CORE_TS)
+#if defined(__ANDROID__)
+    /* Bind `dev.mbui.CoreHost` on the UI/GL thread before `mb_core_start()` spawns the core worker:
+     * runs `CoreHost.<clinit>`, registers Keystore access (`pion_core_secure_android_use`), and
+     * initializes `libstillfail_shell.so`'s Android DNS resolver with the Application Context. */
+    stillfail_host_android_init();
+#endif
     pion_mbc_attach_pion_core(stillfail_host_data_dir, mb_post, mb_post_drop, SF_HOST_WEB_AUTH, SF_HOST_AUTH_SCHEME);
 #elif defined(__APPLE__) || defined(_WIN32) || defined(__ANDROID__)
     pion_mbc_attach_core_api(
