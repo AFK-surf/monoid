@@ -588,6 +588,10 @@ impl Shell {
         });
     }
 
+    /// The Hub's pure ML-DSA-87 operations use raw bytes encoded as hex in the shell JSON.
+    /// `crypto.mldsa87Keygen` {seed?} returns {seed, publicKey}. The optional seed is 32 bytes. Omit it to use system randomness.
+    /// `crypto.mldsa87Sign` {seed, message} returns {signature}. The signature is 4627 bytes, with an empty FIPS 204 context.
+    /// `crypto.mldsa87Verify` {publicKey, message, signature} returns {ok}. The public key is 2592 bytes.
     pub fn call_sync(&self, op: &str, json: &[u8]) -> Vec<u8> {
         let args: Value = serde_json::from_slice(json).unwrap_or(Value::Null);
         counted(op, true);

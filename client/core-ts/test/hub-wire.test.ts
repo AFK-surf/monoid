@@ -19,7 +19,7 @@ import {
 import { BULK } from "../src/station/requests.ts";
 import * as present from "../src/present.ts";
 import { readAll, type RequestHead, type StationWire, type WireReply } from "../src/station/wire.ts";
-import type { Host, TextSocket } from "../src/host.ts";
+import type { DuplexSocket, Host } from "../src/host.ts";
 import { utf8 } from "../src/util.ts";
 
 class InMemoryClientHub {
@@ -58,7 +58,7 @@ class InMemoryClientHub {
       storageGet: (k: string) => Effect.succeed(storage.get(k) ?? null),
       storageSet: (k: string, v: Uint8Array) => Effect.sync(() => { storage.set(k, v); }),
       storageDelete: (k: string) => Effect.sync(() => { storage.delete(k); }),
-      websocketDuplex: (_url: string, _protocols: string[]): Effect.Effect<TextSocket, any, Scope.Scope> =>
+      websocketDuplex: (_url: string, _protocols: string[]): Effect.Effect<DuplexSocket, any, Scope.Scope> =>
         Effect.gen(function* () {
           const inbox = yield* Queue.unbounded<string | null>();
           const rec = { inbox, sent: [] as any[], nonce: `nonce-${self.sockets.length + 1}`, closed: false };
@@ -75,8 +75,9 @@ class InMemoryClientHub {
           reply({ type: "challenge", nonce: rec.nonce });
           return {
             take: Queue.take(inbox),
-            send: (text: string) =>
+            send: (text) =>
               Effect.sync(() => {
+                assert.ok(typeof text === "string");
                 const frame = JSON.parse(text);
                 rec.sent.push(frame);
                 if (frame.type === "hello") {
