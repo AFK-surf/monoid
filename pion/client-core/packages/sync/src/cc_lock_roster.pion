@@ -676,9 +676,12 @@ fn ClientCore::roster_added_k(
       }
     })
   }
-  let go : Array[(Int) -> Unit] = []
-  go.push(fn(i : Int) -> Unit { step(i, go[0]) })
-  go[0](0)
+  added_step(step, 0)
+}
+
+/// The `i`-th of `step` run, the next handed to it as a call of its own (never a closure holding itself).
+fn added_step(step : (Int, (Int) -> Unit) -> Unit, i : Int) -> Unit {
+  step(i, fn(n : Int) -> Unit { added_step(step, n) })
 }
 
 /// What `check_added_binding` says in the turn of one the lock has by then as the same person: nothing signed for them.

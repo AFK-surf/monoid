@@ -545,14 +545,15 @@ fn ClientCore::adb_revoke_tell_k(
   }
   // (carried: whether any other station took all of it; `None` while some are out)
   let carried : Array[Option[Bool]] = [if others.length() == 0 { Some(false) } else { None }]
-  let waiting : Array[Option[(Result[Unit, protocol::CoreError]) -> Unit]] = [None]
+  // (waiting: its own station's refusal, said once the others landed unless one took all of it)
+  let waiting : Array[Option[protocol::CoreError]] = [None]
   let took : Array[Bool] = [false]
   let landed = fn() -> Unit {
     carried[0] = Some(took[0])
     match waiting[0] {
-      Some(w) => {
+      Some(e) => {
         waiting[0] = None
-        w(Ok(()))
+        if took[0] { k(Ok(())) } else { k(Err(e)) }
       }
       None => ()
     }
@@ -561,88 +562,111 @@ fn ClientCore::adb_revoke_tell_k(
   for i in 0..<others.length() {
     let other = others[i]
     let other_cap = match self.adb_cap(other) { Some(c) => if c.0 == cap.0 { Some(c) } else { None }; None => None }
-    let step : Array[(Int) -> Unit] = [fn(_n : Int) -> Unit { () }]
-    step[0] = fn(n : Int) -> Unit {
-      if n >= signed.length() {
-        took[0] = true
-        counter[0] -= 1
-        if counter[0] == 0 { landed() }
-        return
-      }
-      match other_cap {
-        None => {
-          counter[0] -= 1
-          if counter[0] == 0 { landed() }
-        }
-        Some(oc) => {
-          // (both must stand: what it was asked under, and the other station's own)
-          if !self.adb_cap_valid(st, cap) {
-            counter[0] -= 1
-            if counter[0] == 0 { landed() }
-            return
-          }
-          let ask = [
-            ("op", base_codec::json_str("revoke")),
-            ("request", base_codec::json_str(adb_signed_request(signed[n]))),
-            ("signed", signed[n]),
-            ("relay", base_codec::json_bool(true)),
-          ]
-          self.adb_ask_k(other, ask, Some(oc), fn(r : Result[base_codec::Json, (protocol::CoreError, Bool)]) -> Unit {
-            match r {
-              Ok(_) => step[0](n + 1)
-              Err(_) => {
-                counter[0] -= 1
-                if counter[0] == 0 { landed() }
-              }
-            }
-          })
-        }
-      }
-    }
-    step[0](0)
+    self.adb_revoke_carry_step(AdbRevokeCarry::{ st, cap, signed, other, other_cap, took, counter, landed }, 0)
   }
   // Its own station told of each, one at a time.
-  let tell : Array[(Int) -> Unit] = [fn(_n : Int) -> Unit { () }]
-  tell[0] = fn(n : Int) -> Unit {
-    if n >= ids.length() {
-      k(Ok(()))
-      return
-    }
-    let ask : Array[(String, base_codec::Json)] = [("op", base_codec::json_str("revoke")), ("request", base_codec::json_str(ids[n]))]
-    for j in 0..<signed.length() {
-      if adb_signed_request(signed[j]) == ids[n] {
-        ask.push(("signed", signed[j]))
-      }
-    }
-    self.adb_ask_k(st, ask, Some(cap), fn(r : Result[base_codec::Json, (protocol::CoreError, Bool)]) -> Unit {
-      match r {
-        Ok(answer) => {
-          match base_codec::json_get(answer, "request") {
-            Some(d) => self.adb_heard(st, d, Some(cap))
-            None => ()
-          }
-          tell[0](n + 1)
-        }
-        Err((e, answered)) => {
-          if answered || signed.length() == 0 || signed.length() < live || others.length() == 0 {
-            k(Err(e))
-            return
-          }
-          let decide = fn(_r : Result[Unit, protocol::CoreError]) -> Unit {
-            match carried[0] {
-              Some(true) => k(Ok(()))
-              _ => k(Err(e))
-            }
-          }
-          match carried[0] {
-            Some(_) => decide(Ok(()))
-            None => waiting[0] = Some(decide)
-          }
-        }
-      }
-    })
+  self.adb_revoke_tell_step(AdbRevokeTell::{ st, cap, ids, live, signed, others: others.length(), carried, waiting, k }, 0)
+}
+
+/// What one other station is brought of a revocation, signed grant by signed grant (`adb_revoke_tell_k`).
+struct AdbRevokeCarry {
+  st : String
+  cap : (String, Int64)
+  signed : Array[base_codec::Json]
+  other : String
+  other_cap : Option[(String, Int64)]
+  took : Array[Bool]
+  counter : Array[Int]
+  landed : () -> Unit
+}
+
+/// The `n`-th signed grant brought to `c.other`; past the last, that station took all of it.
+fn ClientCore::adb_revoke_carry_step(self : ClientCore, c : AdbRevokeCarry, n : Int) -> Unit {
+  if n >= c.signed.length() {
+    c.took[0] = true
+    c.counter[0] -= 1
+    if c.counter[0] == 0 { (c.landed)() }
+    return
   }
-  tell[0](0)
+  match c.other_cap {
+    None => {
+      c.counter[0] -= 1
+      if c.counter[0] == 0 { (c.landed)() }
+    }
+    Some(oc) => {
+      // (both must stand: what it was asked under, and the other station's own)
+      if !self.adb_cap_valid(c.st, c.cap) {
+        c.counter[0] -= 1
+        if c.counter[0] == 0 { (c.landed)() }
+        return
+      }
+      let ask = [
+        ("op", base_codec::json_str("revoke")),
+        ("request", base_codec::json_str(adb_signed_request(c.signed[n]))),
+        ("signed", c.signed[n]),
+        ("relay", base_codec::json_bool(true)),
+      ]
+      self.adb_ask_k(c.other, ask, Some(oc), fn(r : Result[base_codec::Json, (protocol::CoreError, Bool)]) -> Unit {
+        match r {
+          Ok(_) => self.adb_revoke_carry_step(c, n + 1)
+          Err(_) => {
+            c.counter[0] -= 1
+            if c.counter[0] == 0 { (c.landed)() }
+          }
+        }
+      })
+    }
+  }
+}
+
+/// What a revocation's own station is told of, request by request (`adb_revoke_tell_k`).
+struct AdbRevokeTell {
+  st : String
+  cap : (String, Int64)
+  ids : Array[String]
+  live : Int
+  signed : Array[base_codec::Json]
+  /// How many other stations it is brought to.
+  others : Int
+  carried : Array[Option[Bool]]
+  waiting : Array[Option[protocol::CoreError]]
+  k : (Result[Unit, protocol::CoreError]) -> Unit
+}
+
+/// Its own station told of the `n`-th request; past the last, done.
+fn ClientCore::adb_revoke_tell_step(self : ClientCore, t : AdbRevokeTell, n : Int) -> Unit {
+  if n >= t.ids.length() {
+    (t.k)(Ok(()))
+    return
+  }
+  let ask : Array[(String, base_codec::Json)] = [("op", base_codec::json_str("revoke")), ("request", base_codec::json_str(t.ids[n]))]
+  for j in 0..<t.signed.length() {
+    if adb_signed_request(t.signed[j]) == t.ids[n] {
+      ask.push(("signed", t.signed[j]))
+    }
+  }
+  self.adb_ask_k(t.st, ask, Some(t.cap), fn(r : Result[base_codec::Json, (protocol::CoreError, Bool)]) -> Unit {
+    match r {
+      Ok(answer) => {
+        match base_codec::json_get(answer, "request") {
+          Some(d) => self.adb_heard(t.st, d, Some(t.cap))
+          None => ()
+        }
+        self.adb_revoke_tell_step(t, n + 1)
+      }
+      Err((e, answered)) => {
+        if answered || t.signed.length() == 0 || t.signed.length() < t.live || t.others == 0 {
+          (t.k)(Err(e))
+          return
+        }
+        match t.carried[0] {
+          Some(true) => (t.k)(Ok(()))
+          Some(false) => (t.k)(Err(e))
+          None => t.waiting[0] = Some(e)
+        }
+      }
+    }
+  })
 }
 
 /// The grants from before they were signed, signed at one go, the person asked once, and told to their stations
@@ -686,37 +710,44 @@ fn ClientCore::adb_confirm_k(self : ClientCore, k : (Result[Unit, protocol::Core
         return
       }
     }
-    let next : Array[(Int) -> Unit] = [fn(_n : Int) -> Unit { () }]
-    next[0] = fn(n : Int) -> Unit {
-      if n >= items.length() {
-        k(Ok(()))
-        return
-      }
-      let (g, cap) = items[n]
-      let st = match adb_str(g, "station") { Some(s) => s; None => "" }
-      if !self.adb_cap_valid(st, cap) {
-        next[0](n + 1)
-        return
-      }
-      let ask = [
-        ("op", base_codec::json_str("sign")),
-        ("request", match base_codec::json_get(g, "id") { Some(v) => v; None => base_codec::json_null() }),
-        ("signed", signed[n]),
-      ]
-      self.adb_ask_k(st, ask, Some(cap), fn(rr : Result[base_codec::Json, (protocol::CoreError, Bool)]) -> Unit {
-        match rr {
-          Ok(answer) => {
-            match base_codec::json_get(answer, "request") {
-              Some(d) => self.adb_heard(st, d, Some(cap))
-              None => ()
-            }
-            next[0](n + 1)
-          }
-          Err((e, _)) => k(Err(e))
+    self.adb_confirm_step(items, signed, k, 0)
+  })
+}
+
+/// The `n`-th grant confirmed told to its station; past the last, done (`adb_confirm_k`).
+fn ClientCore::adb_confirm_step(
+  self : ClientCore,
+  items : Array[(base_codec::Json, (String, Int64))],
+  signed : Array[base_codec::Json],
+  k : (Result[Unit, protocol::CoreError]) -> Unit,
+  n : Int,
+) -> Unit {
+  if n >= items.length() {
+    k(Ok(()))
+    return
+  }
+  let (g, cap) = items[n]
+  let st = match adb_str(g, "station") { Some(s) => s; None => "" }
+  if !self.adb_cap_valid(st, cap) {
+    self.adb_confirm_step(items, signed, k, n + 1)
+    return
+  }
+  let ask = [
+    ("op", base_codec::json_str("sign")),
+    ("request", match base_codec::json_get(g, "id") { Some(v) => v; None => base_codec::json_null() }),
+    ("signed", signed[n]),
+  ]
+  self.adb_ask_k(st, ask, Some(cap), fn(rr : Result[base_codec::Json, (protocol::CoreError, Bool)]) -> Unit {
+    match rr {
+      Ok(answer) => {
+        match base_codec::json_get(answer, "request") {
+          Some(d) => self.adb_heard(st, d, Some(cap))
+          None => ()
         }
-      })
+        self.adb_confirm_step(items, signed, k, n + 1)
+      }
+      Err((e, _)) => k(Err(e))
     }
-    next[0](0)
   })
 }
 
