@@ -499,7 +499,7 @@ fn ClientCore::vault_reject_tofu_k(self : ClientCore, ws : String, genesis : Str
               }
             }
             rd.candidates = cands
-            self.vault_touched(ws)
+            self.vault_vaults_touched()
             k(Ok(base_codec::json_obj([("rejected", base_codec::json_bool(true))])))
           }
         }

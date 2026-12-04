@@ -56,6 +56,21 @@ fn PreRegMem::clear(self : PreRegMem) -> Unit {
   self.gen += 1
 }
 
+/// No publishing of `sub`'s begins while a signing out of theirs is under way (`preRegBlocked`): counted, so the
+/// signing out's own barrier and its cloud's answer each let go of their own.
+pub fn ClientCore::prereg_block(self : ClientCore, sub : String) -> Unit {
+  let m = self.vault.prereg
+  m.blocked.set(sub, match m.blocked.get(sub) { Some(n) => n + 1; None => 1 })
+}
+
+pub fn ClientCore::prereg_unblock(self : ClientCore, sub : String) -> Unit {
+  let m = self.vault.prereg
+  match m.blocked.get(sub) {
+    Some(n) => if n <= 1 { m.blocked.remove(sub) } else { m.blocked.set(sub, n - 1) }
+    None => ()
+  }
+}
+
 fn PreRegMem::blocks(self : PreRegMem, sub : String) -> Bool {
   match self.blocked.get(sub) { Some(n) => n > 0; None => false }
 }
@@ -112,8 +127,9 @@ fn personal_prereg_of(m : base_codec::Json, sub : String) -> Option[PreRegKept] 
       return None
     }
   } else if root.length() > 0 || digest.length() > 0 || head.length() > 0 || has_chain {
-    // (claimed with what it was claimed for: the root and its code's digest both, the chain whole where one is said)
-    if root.length() == 0 || digest.length() == 0 {
+    // (claimed with what it was claimed for: its root, its code's digest where its genesis said a signer (an app from
+    // before's of a genesis without one wrote none), the chain whole where one is said)
+    if root.length() == 0 {
       return None
     }
     if chain.length() > 0 {
@@ -146,12 +162,14 @@ fn prereg_record_kept(sub : String, p : PreRegKept) -> base_codec::Json {
   ]
   if p.claimed {
     fs.push(("claimed", base_codec::json_bool(true)))
-    if p.root.length() > 0 && p.digest.length() > 0 {
+    if p.root.length() > 0 {
       fs.push(("claimedRoot", base_codec::json_str(p.root)))
       if p.head.length() > 0 {
         fs.push(("claimedHead", base_codec::json_str(p.head)))
       }
-      fs.push(("claimedCodeDigest", base_codec::json_str(p.digest)))
+      if p.digest.length() > 0 {
+        fs.push(("claimedCodeDigest", base_codec::json_str(p.digest)))
+      }
       if p.chain.length() > 0 {
         let cs : Array[base_codec::Json] = []
         for e in p.chain {
@@ -727,12 +745,9 @@ pub fn ClientCore::prereg_withdraw_k(self : ClientCore, sub : String, k : () -> 
     k()
     return
   }
-  m.blocked.set(sub, match m.blocked.get(sub) { Some(n) => n + 1; None => 1 })
+  self.prereg_block(sub)
   let finish = fn() -> Unit {
-    match m.blocked.get(sub) {
-      Some(n) => if n <= 1 { m.blocked.remove(sub) } else { m.blocked.set(sub, n - 1) }
-      None => ()
-    }
+    self.prereg_unblock(sub)
     k()
   }
   let epoch = self.account_epoch
@@ -750,7 +765,7 @@ pub fn ClientCore::prereg_withdraw_k(self : ClientCore, sub : String, k : () -> 
       }
     }
   }
-  self.prereg_forget_k(sub, fn(may : Bool) -> Unit {
+  self.prereg_forget_k(sub, None, None, fn(may : Bool) -> Unit {
     if !may || targets.length() == 0 || !mounted() {
       finish()
       return
@@ -782,10 +797,11 @@ pub fn ClientCore::prereg_withdraw_k(self : ClientCore, sub : String, k : () -> 
 }
 
 /// `sub`'s pre-registration not claimed let go of (`clearUnclaimedPreReg`): read of the disk in its record's own turn,
-/// whoever is mounted, and in that same turn its record deleted, then its seed; `k` with whether the stations may be
-/// told it is taken back: none kept, or one let go of. Nothing let go of (and nothing to tell) where one is claimed,
-/// or what is kept could not be read or is not of the shape written.
-fn ClientCore::prereg_forget_k(self : ClientCore, sub : String, k : (Bool) -> Unit) -> Unit {
+/// whoever is mounted, and in that same turn its seed let go of first and, that done, its record, so one that failed
+/// midway is let go of again by the next; `k` with whether the stations may be told it is taken back: none kept, or
+/// one let go of. Nothing let go of (and nothing to tell) where one is claimed, what is kept could not be read or is
+/// not of the shape written, or (`expect`, `fence`) it is no longer the key a caller saw or the account it asked under.
+fn ClientCore::prereg_forget_k(self : ClientCore, sub : String, expect : Option[String], fence : Option[PersonalFence], k : (Bool) -> Unit) -> Unit {
   let host = match self.lock_writes.personal_host {
     Some(h) => h
     None => {
@@ -798,6 +814,13 @@ fn ClientCore::prereg_forget_k(self : ClientCore, sub : String, k : (Bool) -> Un
     let k = fn(gone : Bool) -> Unit {
       end()
       k(gone)
+    }
+    match fence {
+      Some(f) => if self.personal_fence_broken(f).is_some() {
+        k(false)
+        return
+      }
+      None => ()
     }
     (host.read)(key, fn(r : Result[Option[base_codec::Json], String]) -> Unit {
       let p = match r {
@@ -817,21 +840,27 @@ fn ClientCore::prereg_forget_k(self : ClientCore, sub : String, k : (Bool) -> Un
           return
         }
       }
-      if p.claimed {
+      if p.claimed || (match expect { Some(x) => x != p.key; None => false }) {
         k(false)
         return
       }
-      (host.write)(key, None, fn(w : Result[Unit, String]) -> Unit {
-        if w is Err(_) {
+      // (its seed first: a failure keeps the record, so the next letting go finds it and tries again)
+      (host.prereg_drop)(sub, fn(d : Result[Unit, String]) -> Unit {
+        if d is Err(_) {
           k(false)
           return
         }
-        if self.membership.effective_sub() == sub {
-          let _ = self.prereg_take(sub, None)
-          self.vault_touched_all()
-        }
-        // (its seed let go of in the same turn: a key made anew meanwhile never loses its own)
-        (host.prereg_drop)(sub, fn(_d : Result[Unit, String]) -> Unit { k(true) })
+        (host.write)(key, None, fn(w : Result[Unit, String]) -> Unit {
+          if w is Err(_) {
+            k(false)
+            return
+          }
+          if self.membership.effective_sub() == sub {
+            let _ = self.prereg_take(sub, None)
+            self.vault_touched_all()
+          }
+          k(true)
+        })
       })
     })
   })

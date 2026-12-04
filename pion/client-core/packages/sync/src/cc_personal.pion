@@ -336,6 +336,28 @@ fn ClientCore::personal_key(self : ClientCore) -> Option[String] {
   }
 }
 
+/// Whether a pre-registration of the person's is claimed here (`#prereg`'s `claimed`), pinned or not.
+fn ClientCore::personal_prereg_claimed(self : ClientCore) -> Bool {
+  match self.lock_writes.personal.prereg {
+    Some(p) => p.claimed
+    None => false
+  }
+}
+
+/// Every key this device may stand on the person's lock by: its own (`#myKey`) and a claimed pre-registration's.
+fn ClientCore::personal_my_keys(self : ClientCore) -> Array[String] {
+  let out : Array[String] = []
+  match self.personal_main_key() {
+    Some(k) => out.push(k)
+    None => ()
+  }
+  match self.lock_writes.personal.prereg {
+    Some(p) => if p.claimed && !out.contains(p.key) { out.push(p.key) }
+    None => ()
+  }
+  out
+}
+
 /// This device's own key on a person's lock as kept (`#myKey`, `KEY_ID`), None where none is or it was not read.
 fn ClientCore::personal_main_key(self : ClientCore) -> Option[String] {
   match self.lock_writes.personal_host {

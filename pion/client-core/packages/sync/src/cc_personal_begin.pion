@@ -188,7 +188,8 @@ fn ClientCore::personal_sign_genesis_k(
   let sub = fence.sub
   let st = self.lock_writes.personal
   let c = native_lock_crypto()
-  let key = match self.personal_key() {
+  // (a genesis by this device's own key alone, the one the begin made or unsealed: `#myKey`, never `#keyOf`)
+  let key = match self.personal_main_key() {
     Some(x) => x
     None => {
       k(Err(self.personal_no_key_err()))
@@ -452,7 +453,9 @@ fn ClientCore::personal_begin_here_k(
           }
           None => ()
         }
-        if self.personal_standing() != "none" {
+        // (a pre-registration claimed, pinned or not: this device is the person's by that lock, never begins another
+        // with nobody asked, `mayBeginQuietly`)
+        if self.personal_standing() != "none" || self.personal_prereg_claimed() {
           done()
           k(Err(self.personal_begun_err()))
           return
@@ -590,7 +593,12 @@ fn ClientCore::personal_restart_k(self : ClientCore, fence : PersonalFence, reas
               }
               st.seen = []
               self.pair_told(false, true)
-              finish(lr)
+              // (a claim of a lock left let go of with it, as `restart` lets it go once begun)
+              if st.prereg.is_some() {
+                self.prereg_change_k(fence, fn(cur) { if cur.is_some() { Ok(Some(None)) } else { Ok(None) } }, fn(_ : Result[Unit, protocol::CoreError]) -> Unit { finish(lr) })
+              } else {
+                finish(lr)
+              }
             })
           }
         }
@@ -629,7 +637,8 @@ fn ClientCore::personal_restart_k(self : ClientCore, fence : PersonalFence, reas
       Err(e) => k(Err(self.personal_key_refused(e)))
       Ok((key, Some(h))) => with_handle(key, h)
       Ok((key, None)) =>
-      self.personal_unseal_k(host, reason, fn(u : Result[Int, String]) -> Unit {
+      // (a genesis is signed by this device's own key alone, `#myKey`: never a pre-registration's)
+      (host.unseal)(reason, fn(u : Result[Int, String]) -> Unit {
         match u {
           Err(e) => k(Err(self.personal_key_refused(e)))
           // (with_handle looks at the account first, and lets the seed go on any refusal)

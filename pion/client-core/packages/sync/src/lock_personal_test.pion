@@ -57,6 +57,8 @@ struct PlHost {
   mut pre_seed : Bytes
   extras : Map[String, Bytes]
   mut base_seed : Option[Bytes]
+  // (a pre-registration seed's letting go fails while set)
+  mut drop_refuse : Bool
 }
 
 fn PlHost::new(seed : Bytes) -> PlHost {
@@ -89,6 +91,7 @@ fn PlHost::new(seed : Bytes) -> PlHost {
     pre_seed: lw_seed(0x5a),
     extras: Map::new(),
     base_seed: None,
+    drop_refuse: false,
   }
 }
 
@@ -242,6 +245,10 @@ fn PlHost::host(self : PlHost) -> PersonalHost {
       self.prereg_open(sub, key, extra, k)
     },
     prereg_drop: fn(sub : String, k : (Result[Unit, String]) -> Unit) -> Unit {
+      if self.drop_refuse {
+        k(Err("locked"))
+        return
+      }
       self.sealed.remove("personal-prereg-" + base_codec::hex_encode(sub.to_bytes()))
       self.writes.push("drop " + sub)
       k(Ok(()))

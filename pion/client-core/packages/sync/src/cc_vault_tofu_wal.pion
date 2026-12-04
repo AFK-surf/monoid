@@ -889,7 +889,8 @@ fn ClientCore::tofu_batch_new_k(
         Err(e) => k(Err(self.personal_key_refused(e)))
         Ok((key, Some(h))) => with_handle(key, h)
         Ok((key, None)) =>
-        self.personal_unseal_k(host, reason, fn(u : Result[Int, String]) -> Unit {
+        // (a genesis is signed by this device's own key alone, `#myKey`: never a pre-registration's)
+        (host.unseal)(reason, fn(u : Result[Int, String]) -> Unit {
           match u {
             Err(e) => k(Err(self.personal_key_refused(e)))
             Ok(h) => with_handle(key, h)

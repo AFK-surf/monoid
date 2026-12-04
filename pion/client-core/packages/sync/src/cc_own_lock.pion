@@ -625,7 +625,7 @@ fn ClientCore::own_lock_say_k(
 /// nothing an app from before keeps holding it back, and no lock of theirs known.
 fn ClientCore::personal_may_begin_quietly(self : ClientCore) -> Bool {
   let st = self.lock_writes.personal
-  if self.lock_writes.personal_host.is_none() || !st.loaded || self.personal_blocked_err().is_some() {
+  if self.lock_writes.personal_host.is_none() || !st.loaded || self.personal_blocked_err().is_some() || self.personal_prereg_claimed() {
     return false
   }
   let retrying = match (st.cloud_genesis, self.personal_key()) {
