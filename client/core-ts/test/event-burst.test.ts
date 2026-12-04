@@ -72,3 +72,49 @@ test("an overview and its patches before a whole overview in a burst: the last w
   assert.deepEqual(v(values, 1).counts, { sessions: 5, running: 2, warm: 0 });
   core.close();
 });
+
+test("a stream made stale while a burst gave its turn away tells no more of it: where it was is written down before the turn", async () => {
+  const s = await started({ ...base(), "GET /threads/7/entries?limit=50": { last: 3, entries: entries(1, 3) } }, 0, undefined, (f) => {
+    f.gate.marks = true;
+  });
+  const { host, core } = s;
+  // (the station read, nothing owed: where the stream is can be written down)
+  await host.time.pass(1000, 50);
+  const ui = core.connect();
+  const data = core.inner.data;
+  const order: string[] = [];
+  const put = data.putItems.bind(data);
+  let puts = 0;
+  data.putItems = (...a: Parameters<typeof put>) => {
+    puts++;
+    if (puts === 1) subscribe(core, ui, 1, { topic: "chat", station: ST, thread: 7 });
+    return put(...a);
+  };
+  const putRecord = data.put.bind(data);
+  data.put = ((...a: Parameters<typeof putRecord>) => {
+    if (a[0] === "heard") order.push(`heard ${a[2]}`);
+    return putRecord(...a);
+  }) as typeof data.put;
+  const emit = host.emit.bind(host);
+  let shown = false;
+  host.emit = (client: number, m: CoreMessage) => {
+    if (!shown && (m as J).id === 1 && ("value" in (m as J) || "ok" in (m as J))) {
+      shown = true;
+      order.push(`shown ${puts}`);
+      // (what the stream was let in on changes while the chat has the turn: a lock, a member let go)
+      core.inner.store.authGen.bumpWorkspace("ws");
+    }
+    emit(client, m);
+  };
+  const burst: [string, unknown, string?][] = Array.from({ length: 60 }, (_, i) => ["thread", { id: 7, entries: [entry(4 + i, `m${4 + i}`)] }, `abcdef.${i + 2}`]);
+  Queue.offerUnsafe(s.streams[s.streams.length - 1]!.queue, chunk(burst));
+  for (let i = 0; i < 10; i++) await host.settle();
+  assert.ok(shown, "the chat went out in the middle of the burst");
+  const at = order.findIndex((o) => o.startsWith("shown"));
+  assert.ok(at > 0 && order[at - 1]!.startsWith("heard abcdef."), `where the stream was, written before the turn: ${order.join(", ")}`);
+  const told = puts;
+  assert.ok(told < 60, `none of the burst told after the turn: ${told} of 60`);
+  assert.equal(data.record("heard", ST), order[at - 1]!.slice("heard ".length), "the place written is where it went on from");
+  assert.equal(data.logSpan("entry", ST, "7")?.max, 3 + told);
+  core.close();
+});

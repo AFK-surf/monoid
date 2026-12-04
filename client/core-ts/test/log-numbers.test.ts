@@ -99,3 +99,31 @@ test("a window read to a log's end keeps its numbers: read again, or after a new
   sql.all = all;
   runner.shutdown();
 });
+
+test("a cut below where a window's kept numbers start lets them go: the next window to the end keeps its own again", async () => {
+  const sql = new NodeSql(new DatabaseSync(":memory:"), true);
+  const { data, runner } = await opened(sql);
+  data.putItems("entry", ST, "7", Array.from({ length: 300 }, (_, i) => [i + 1, { n: i + 1 }]));
+  await run(data.written);
+  const numbersRead: number[] = [];
+  const all = sql.all.bind(sql);
+  sql.all = (q: string, params?: readonly SqlValue[]) => {
+    const rows = all(q, params);
+    if (/^SELECT n FROM entry/.test(q)) numbersRead.push(rows.length);
+    return rows;
+  };
+  assert.equal(data.logRange("entry", ST, "7", 251, 300).size, 50);
+  assert.deepEqual(numbersRead, [50]);
+  // (the log cut back to 100 and told on from there)
+  data.putItems("entry", ST, "7", [], 100);
+  data.putItems("entry", ST, "7", Array.from({ length: 20 }, (_, i) => [101 + i, { n: 101 + i, again: true }]));
+  numbersRead.length = 1;
+  assert.deepEqual([...data.logRange("entry", ST, "7", 71, 120).keys()], Array.from({ length: 50 }, (_, i) => 71 + i));
+  assert.deepEqual(numbersRead.slice(1), [50], "the new window's numbers, kept");
+  data.putItems("entry", ST, "7", [[121, { n: 121 }]]);
+  assert.equal(data.logRange("entry", ST, "7", 72, 121).size, 50);
+  assert.deepEqual(numbersRead.slice(1), [50], "a new item after it: none read again");
+  assert.deepEqual(data.logSpan("entry", ST, "7"), { min: 1, max: 121, count: 121 });
+  sql.all = all;
+  runner.shutdown();
+});

@@ -509,7 +509,8 @@ export class LogsStore {
       }
       // (what was put, unless something was cut too)
       if (changed) this.tellLog(table, station, id, cutAfter === null ? written.map(([n]) => n) : null);
-      if (index) {
+      // (a cut below where a window's index starts leaves it nothing to say: it goes, the next window read makes it anew)
+      if (index && (cutAfter === null || index.whole || cutAfter >= index.from)) {
         index.put(written.map(([n]) => n), cutAfter);
         this.#logIndices.set(cacheKey, index);
       }

@@ -9,7 +9,7 @@
 ## A burst of a stream's events
 
 - A chunk of a station's stream is told a slice at a time (`client/core-ts/src/station/link.ts` `EVENTS_SLICE_MS`, or at once where a page waits on the store's first values): before each turn given away, where the stream is is written down in the same write as what its events changed (`heard`), and after it the stream's generation and link are looked at again. One event alone never waits.
-- What a later event of the same chunk makes nothing of is not told (`client/core-ts/src/station/burst.ts` `coalesced`): the latest is told in the place of the first, so a stream ended in the middle of the chunk leaves nothing told that its next tells again on top of something older. Every event still counts as heard (`events`, `recordInbound`, the cursor, `back`).
+- What a later event of the same chunk makes nothing of is not told (`client/core-ts/src/station/burst.ts` `coalesced`): the latest is told in the place of the first, so a stream ended in the middle of the chunk leaves nothing told that its next tells again on top of something older. Every event still counts as heard (`events`, `recordInbound`, the cursor, `back`). Nothing is made one across a `missed`: the station's read afresh stands where it is, and an event after it told before it would be undone by that read.
 
 ## Sync row construction (`client/core-ts/test/rows-changed.test.ts`)
 

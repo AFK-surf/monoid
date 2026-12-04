@@ -19,7 +19,22 @@ const WHOLE = new Set(["screens", "terminals", "move", "workload"]);
 
 /// What each event of `burst` is told as: its name and data (as it came, or what later ones of the burst make of it), or
 /// null: nothing (a later one of the burst says it). Events of other names are told as they came, in their places.
+/// Nothing is made one across a `missed`: what the station is read again for (link.ts `afresh`) is read as of where
+/// the `missed` stands, so an event after it told before it would be undone by what that read brings.
 export function coalesced(burst: readonly Heard[]): ([string, string] | null)[] {
+  const out: ([string, string] | null)[] = [];
+  let from = 0;
+  for (let i = 0; i <= burst.length; i++) {
+    if (i < burst.length && burst[i]![0] !== "missed") continue;
+    for (const told of between(burst.slice(from, i))) out.push(told);
+    if (i < burst.length) out.push([burst[i]![0], burst[i]![1]]);
+    from = i + 1;
+  }
+  return out;
+}
+
+/// `coalesced` of events with no `missed` among them.
+function between(burst: readonly Heard[]): ([string, string] | null)[] {
   const out: ([string, string] | null)[] = burst.map(([name, data]) => [name, data]);
   if (burst.length < 2) return out;
   // (the latest of each kind that says it whole, in the place of the first of that kind)

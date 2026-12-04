@@ -91,3 +91,33 @@ test("the patches told as one leave the overview as each told in turn would, wha
     assert.deepEqual(once, each, `round ${round}`);
   }
 });
+
+test("nothing is made one across a missed: what comes after it stays after it, each side made one alone", () => {
+  const burst = [
+    ev("overview", { v: 1 }),
+    ev("screens", { screens: [1] }),
+    ev("overview-patch", { set: { a: 1 } }),
+    ev("overview-patch", { set: { b: 1 } }),
+    ev("missed", {}),
+    ev("overview-patch", { set: { c: 1 } }),
+    ev("screens", { screens: [2] }),
+    ev("overview", { v: 2 }),
+    ev("move", { a: 1 }),
+    ev("missed", {}),
+    ev("move", { a: 2 }),
+  ];
+  assert.deepEqual(told(burst), [
+    ["overview", { v: 1 }],
+    ["screens", { screens: [1] }],
+    ["overview-patch", { set: { a: 1, b: 1 }, del: [] }],
+    null,
+    ["missed", {}],
+    ["overview", { v: 2 }],
+    ["screens", { screens: [2] }],
+    null,
+    ["move", { a: 1 }],
+    ["missed", {}],
+    ["move", { a: 2 }],
+  ]);
+  assert.deepEqual(told([ev("missed", {}), ev("missed", {})]), [["missed", {}], ["missed", {}]]);
+});
