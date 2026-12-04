@@ -300,20 +300,43 @@ reports() {
   "$out/reports_test_win.exe"
 }
 # reports-build: cross-build ARM64 and x64 reports_test_win executables (for windows-11-arm to run both native ARM64
-# and x64-under-Prism watchdog stack capture tests without needing a compiler on the ARM64 runner)
+# and x64-under-Prism watchdog stack capture tests without needing a compiler on the ARM64 runner). Skips compilation
+# when the outputs are newer than their sources (e.g. restored from CI cache) while still verifying machine and CRT.
 reports_build() {
-  local out=$A/out/reports-arm64
+  local out=$A/out/reports-arm64 pid_arm64 pid_x64 rc_arm64=0 rc_x64=0
   mkdir -p "$out/arm64" "$out/x64"
-  (. "$AD/win-compiler.sh" && arm64_env > /dev/null && cd "$A" && "$MBC_REAL_CC" -nologo -O2 -W4 -WX -utf-8 -Isrc/host \
-    core/reports_test_win.c -Fe"$(cygpath -w "$out/reports_test_win-arm64.exe")" -Fo"$(cygpath -w "$out/arm64/")" \
-    > "$out/build-arm64.log" 2>&1) || { cat "$out/build-arm64.log"; return 1; }
-  check_machine "$out/reports_test_win-arm64.exe" || return 1
-  check_crt "$out/reports_test_win-arm64.exe" || return 1
-  (cd "$A" && cl.exe -nologo -O2 -W4 -WX -utf-8 -Isrc/host core/reports_test_win.c \
-    -Fe"$(cygpath -w "$out/reports_test_win-x64.exe")" -Fo"$(cygpath -w "$out/x64/")" > "$out/build-x64.log" 2>&1) ||
-    { cat "$out/build-x64.log"; return 1; }
-  MACHINE='8664 machine (x64)' check_machine "$out/reports_test_win-x64.exe" || return 1
-  check_crt "$out/reports_test_win-x64.exe" || return 1
+  reports_build_for arm64 > "$out/out-arm64.log" 2>&1 &
+  pid_arm64=$!
+  reports_build_for x64 > "$out/out-x64.log" 2>&1 &
+  pid_x64=$!
+  wait "$pid_arm64" || rc_arm64=$?
+  wait "$pid_x64" || rc_x64=$?
+  cat "$out/out-arm64.log" "$out/out-x64.log"
+  [ "$rc_arm64" -eq 0 ] || return "$rc_arm64"
+  [ "$rc_x64" -eq 0 ] || return "$rc_x64"
+}
+reports_build_for() {
+  local arch=$1 out=$A/out/reports-arm64 exe="$A/out/reports-arm64/reports_test_win-$1.exe"
+  if ! { [ "$exe" -nt "$A/core/reports_test_win.c" ] && [ "$exe" -nt "$A/src/host/win_reports.c" ]; }; then
+    local t0=$SECONDS
+    if [ "$arch" = arm64 ]; then
+      (. "$AD/win-compiler.sh" && arm64_env > /dev/null && cd "$A" && "$MBC_REAL_CC" -nologo -O2 -W4 -WX -utf-8 -Isrc/host \
+        core/reports_test_win.c -Fe"$(cygpath -w "$exe.tmp.exe")" -Fo"$(cygpath -w "$out/arm64/")" \
+        > "$out/build-arm64.log" 2>&1) || { cat "$out/build-arm64.log"; return 1; }
+    else
+      (cd "$A" && cl.exe -nologo -O2 -W4 -WX -utf-8 -Isrc/host core/reports_test_win.c \
+        -Fe"$(cygpath -w "$exe.tmp.exe")" -Fo"$(cygpath -w "$out/x64/")" > "$out/build-x64.log" 2>&1) ||
+        { cat "$out/build-x64.log"; return 1; }
+    fi
+    mv -f "$exe.tmp.exe" "$exe"
+    echo "win.sh: reports_test_win.c compiled for $arch in $((SECONDS - t0)) s"
+  fi
+  if [ "$arch" = arm64 ]; then
+    MACHINE='AA64 machine (ARM64)' check_machine "$exe" || return 1
+  else
+    MACHINE='8664 machine (x64)' check_machine "$exe" || return 1
+  fi
+  check_crt "$exe" || return 1
 }
 # setup: the installer (windows/setup.c) with the app as built and put (put: the program, its engine and shell, core.hbc)
 # packed after it, as MBUI_VARIANT has it: <MBUI_SETUP_OUT, else out/setup>/<name> (MBUI_SETUP_NAME, else

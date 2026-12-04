@@ -1963,6 +1963,20 @@ jobs:
         run: |
           touch apps/mbui/out/setup-bare/setup-bare.exe apps/mbui/out/setup-bare-arm64/setup-bare.exe
           echo "win.sh: setup-bare (x64 + arm64) restored from cache"
+      # Restore compiled ARM64 + x64 reports_test_win executables by exact source hash so reports-build does not contend
+      # with the background ARM64 app build (128-168+ s cold under CPU contention); win.sh reports-build still checks
+      # machine and CRT on every run.
+      - id: reports-arm64-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            apps/mbui/out/reports-arm64/reports_test_win-arm64.exe
+            apps/mbui/out/reports-arm64/reports_test_win-x64.exe
+          key: mbui-win-reports-arm64-v1-${{ hashFiles('apps/mbui/core/reports_test_win.c', 'apps/mbui/src/host/win_reports.c', 'apps/mbui/scripts/win.sh', 'apps/mbui/scripts/win-compiler.sh', 'libs/ui/scripts/win.sh') }}
+      - if: steps.reports-arm64-cache.outputs.cache-hit == 'true'
+        run: |
+          touch apps/mbui/out/reports-arm64/reports_test_win-arm64.exe apps/mbui/out/reports-arm64/reports_test_win-x64.exe
+          echo "win.sh: reports-arm64 (x64 + arm64) restored from cache"
       - name: The core's bytecode (Hermes) and the installer's two programs (x64's, which packs; ARM64's)
         run: |
           # setup-bare (out/setup-bare*), reports-build (out/reports-arm64) and core (out/core, HBC_CACHE) write to
@@ -1991,6 +2005,15 @@ jobs:
             apps/mbui/out/setup-bare/setup-bare.exe
             apps/mbui/out/setup-bare-arm64/setup-bare.exe
           key: mbui-win-setup-bare-arm64-v1-${{ hashFiles('apps/mbui/windows/setup.c', 'apps/mbui/src/host/station_uninstall.h', 'apps/mbui/scripts/win.sh', 'apps/mbui/scripts/win-compiler.sh', 'libs/ui/scripts/win.sh') }}
+      - if: github.ref == 'refs/heads/main' && steps.reports-arm64-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        timeout-minutes: 1
+        continue-on-error: true
+        with:
+          path: |
+            apps/mbui/out/reports-arm64/reports_test_win-arm64.exe
+            apps/mbui/out/reports-arm64/reports_test_win-x64.exe
+          key: mbui-win-reports-arm64-v1-${{ hashFiles('apps/mbui/core/reports_test_win.c', 'apps/mbui/src/host/win_reports.c', 'apps/mbui/scripts/win.sh', 'apps/mbui/scripts/win-compiler.sh', 'libs/ui/scripts/win.sh') }}
       - name: Build (APP=stillfail, ARM64), its installer, every file checked for ARM64
         id: build
         run: |
