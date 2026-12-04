@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import test from "node:test";
@@ -12,7 +12,7 @@ const appDir = join(root, "apps", "mbui");
 function envWithoutMoon(): NodeJS.ProcessEnv {
   const pathDirs = (process.env.PATH ?? "")
     .split(":")
-    .filter((d) => d && !d.includes(".moon") && !d.includes("stillfail-ci/mbui/tools"));
+    .filter((d) => d && !existsSync(join(d, "moon")) && !existsSync(join(d, "moon.exe")));
   const env: NodeJS.ProcessEnv = { ...process.env, PATH: pathDirs.join(":"), MBUI_TOOLS: "/nonexistent" };
   delete env.MBUI_REAL_MOON;
   delete env.MOON_HOME;
