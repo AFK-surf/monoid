@@ -177,6 +177,10 @@ pub fn station_http_error(lang : String, status : Int, body : Bytes) -> protocol
     Some(base_codec::Json::Str(e)) => if e.starts_with("station.") { failed } else { e }
     _ => failed
   }
+  // (a station older than this core talks to: `oldest.ts` `stationTooOld`'s words)
+  if status == 426 && code == "station_too_old" {
+    return protocol::CoreError::{ code: code, message: i18n::tr(lang, "station.core.stationTooOld") }
+  }
   let eff_code = if status == 409 && base_codec::json_get(data, "moved").is_some() { "moved" } else { code }
   protocol::CoreError::{ code: eff_code, message: said }
 }

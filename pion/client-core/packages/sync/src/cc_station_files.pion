@@ -392,7 +392,8 @@ fn ClientCore::station_file_stream(
     }
   }
   let fiber = self.rt.fork_quiet_named(label + ":" + st, fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
-    (streams.read_k)(
+    read_within_k(
+      streams,
       method_name,
       path,
       headers,

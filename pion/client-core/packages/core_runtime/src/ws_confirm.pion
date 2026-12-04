@@ -226,12 +226,19 @@ fn handle_workspace_confirm_401(
 /// guarantees that an in-flight detail response rejected with `Ok(false)` (e.g. because a same-role
 /// `/v1/me` advanced `ws_commit_seq` mid-flight) or a 401 followed by OAuth bearer rotation never
 /// strands `PendingAuthConfirm` Cloud confirmation or live detail replays.
-fn trigger_workspace_confirm_fetch(sess : RuntimeSession, ws_id : String) -> Unit {
+fn trigger_workspace_confirm_fetch(sess : RuntimeSession, ws_id : String, done : Option[() -> Unit] = None) -> Unit {
+  let now_done = fn() -> Unit {
+    match done {
+      Some(f) => f()
+      None => ()
+    }
+  }
   if sess.stopped || sess.core.membership.is_session_invalidated() {
+    now_done()
     return
   }
   match sess.cloud {
-    None => ()
+    None => now_done()
     Some(cs) => {
       let base_seq = ws_confirm_base_seq(sess, ws_id)
       let captured_cred_epoch = sess.core.membership.cred_epoch_of(ws_id)
@@ -239,10 +246,23 @@ fn trigger_workspace_confirm_fetch(sess : RuntimeSession, ws_id : String) -> Uni
       let orig_gen = sess.session_gen
       let orig_bearer_gen = sess.bearer_gen
       let dkey = orig_gen.to_string() + "|" + ws_id + "|" + base_seq.to_string() + "|" + captured_cred_epoch.to_string() + "|" + orig_bearer_gen.to_string()
-      if sess.inflight_ws_confirm.get(dkey).is_some() {
-        return
+      // (one read of it at a time: who asks meanwhile waits for that one's end)
+      match sess.inflight_ws_confirm.get(dkey) {
+        Some(waiting) => {
+          match done {
+            Some(f) => waiting.push(f)
+            None => ()
+          }
+          return
+        }
+        None => ()
       }
-      sess.inflight_ws_confirm.set(dkey, true)
+      let waiters : Array[() -> Unit] = []
+      match done {
+        Some(f) => waiters.push(f)
+        None => ()
+      }
+      sess.inflight_ws_confirm.set(dkey, waiters)
       let req_seq = sess.core.membership.next_cloud_seq()
       let orig_sub = cs.bound_sub()
       let orig_session = cs.bound_session()
@@ -253,8 +273,14 @@ fn trigger_workspace_confirm_fetch(sess : RuntimeSession, ws_id : String) -> Uni
           cs.token(),
           ws_id,
           fn(ex : effect::Exit[Result[sync::CloudWorkspace, sync::CloudHttpError]]) -> Unit {
+            // (who waited told once what it read is in: after its commit below, or at once where it is not taken)
+            let waited = match sess.inflight_ws_confirm.get(dkey) {
+              Some(w) => w
+              None => []
+            }
             sess.inflight_ws_confirm.remove(dkey)
             if sess.session_gen != orig_gen || cs.bound_sub() != orig_sub || cs.bound_session() != orig_session {
+              ws_confirm_told(waited)
               fk(effect::Exit::Succeeded(()))
               return
             }
@@ -287,12 +313,37 @@ fn trigger_workspace_confirm_fetch(sess : RuntimeSession, ws_id : String) -> Uni
               }
               _ => ()
             }
+            ws_confirm_told(waited)
             fk(effect::Exit::Succeeded(()))
           },
         )
       })
     }
   }
+}
+
+fn ws_confirm_told(waited : Array[() -> Unit]) -> Unit {
+  for f in waited {
+    f()
+  }
+}
+
+/// Every read of a workspace let go of (the session closed or switched): who waited for one told it ended.
+fn ws_confirm_let_go(sess : RuntimeSession) -> Unit {
+  let keys = sess.inflight_ws_confirm.keys()
+  let waited : Array[() -> Unit] = []
+  for k in keys {
+    match sess.inflight_ws_confirm.get(k) {
+      Some(w) => {
+        for f in w {
+          waited.push(f)
+        }
+      }
+      None => ()
+    }
+  }
+  sess.inflight_ws_confirm.clear()
+  ws_confirm_told(waited)
 }
 
 /// Re-queue any Cloud `/v1/me` or `/v1/workspaces/<ws>` confirmations still pending after a

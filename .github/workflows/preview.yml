@@ -1457,6 +1457,17 @@ jobs:
           bash apps/mbui/scripts/win.sh core
           [ ! -d .ci/hbc ] || echo "HBC_CACHE: $(ls .ci/hbc | wc -l) files, $(du -sm .ci/hbc | cut -f1) MB"
           [ ! -d .ci/hbc ] || echo "HBC_KEY=mbui-win-hbc-$(ls .ci/hbc | sha256sum | cut -c1-16)" >> "$GITHUB_ENV"
+      # Restore compiled setup-bare.exe by exact source hash (shared with pipeline.yml's desktop-win; intentionally omits
+      # runner image/MSVC version, checked every run by check_crt and check_machine in win.sh setup).
+      - id: setup-bare-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: apps/mbui/out/setup-bare/setup-bare.exe
+          key: mbui-win-setup-bare-x64-v1-${{ hashFiles('apps/mbui/windows/setup.c', 'apps/mbui/src/host/station_uninstall.h', 'apps/mbui/scripts/win.sh') }}
+      - if: steps.setup-bare-cache.outputs.cache-hit == 'true'
+        run: |
+          touch apps/mbui/out/setup-bare/setup-bare.exe
+          echo "win.sh: setup-bare (x64) restored from cache"
       - name: Build (APP=stillfail)
         id: build
         env:
@@ -1556,6 +1567,13 @@ jobs:
           Z=$RUNNER_TEMP/zip; mkdir -p "$Z"
           export GITHUB_STEP_SUMMARY="$Z/summary"
           nohup bash -c 'bash apps/mbui/scripts/beta.sh win > "$0/log" 2>&1; echo $? > "$0/signed"' "$Z" > /dev/null 2>&1 &
+      - if: github.ref == 'refs/heads/main' && steps.setup-bare-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        timeout-minutes: 1
+        continue-on-error: true
+        with:
+          path: apps/mbui/out/setup-bare/setup-bare.exe
+          key: mbui-win-setup-bare-x64-v1-${{ hashFiles('apps/mbui/windows/setup.c', 'apps/mbui/src/host/station_uninstall.h', 'apps/mbui/scripts/win.sh') }}
       # the installer (apps/mbui/windows/setup.c) made of the app as built, put into a folder of this run's, put again
       # over it, taken away (e2e/win/setup.sh: ~12 s), and beside it the synchronous answers across the engine DLL
       # (engine-sync); then the three host checks begun before the caches were restored (collate, sealed, hello: the
@@ -1884,6 +1902,20 @@ jobs:
         run: |
           export npm_config_script_shell="$(cygpath -w "$(command -v bash)")"
           (cd client/core-ts && pnpm install --frozen-lockfile --prefer-offline --reporter=append-only > "$RUNNER_TEMP/packages.log" 2>&1) || { cat "$RUNNER_TEMP/packages.log"; exit 1; }
+      # Restore compiled x64 + arm64 setup-bare.exe by exact source hash (shared with pipeline.yml's desktop-win-arm64;
+      # includes libs/ui/scripts/win.sh where arm64_env lives; intentionally omits runner image/MSVC version, checked
+      # every run by check_crt and check_machine in win.sh setup).
+      - id: setup-bare-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            apps/mbui/out/setup-bare/setup-bare.exe
+            apps/mbui/out/setup-bare-arm64/setup-bare.exe
+          key: mbui-win-setup-bare-arm64-v1-${{ hashFiles('apps/mbui/windows/setup.c', 'apps/mbui/src/host/station_uninstall.h', 'apps/mbui/scripts/win.sh', 'apps/mbui/scripts/win-compiler.sh', 'libs/ui/scripts/win.sh') }}
+      - if: steps.setup-bare-cache.outputs.cache-hit == 'true'
+        run: |
+          touch apps/mbui/out/setup-bare/setup-bare.exe apps/mbui/out/setup-bare-arm64/setup-bare.exe
+          echo "win.sh: setup-bare (x64 + arm64) restored from cache"
       - name: The core's bytecode (Hermes) and the installer's two programs (x64's, which packs; ARM64's)
         run: |
           # setup-bare (out/setup-bare*), reports-build (out/reports-arm64) and core (out/core, HBC_CACHE) write to
@@ -1903,6 +1935,15 @@ jobs:
           [ "$core_rc" -eq 0 ] || exit "$core_rc"
           [ "$setup_rc" -eq 0 ] || exit "$setup_rc"
           [ "$reports_rc" -eq 0 ] || exit "$reports_rc"
+      - if: github.ref == 'refs/heads/main' && steps.setup-bare-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        timeout-minutes: 1
+        continue-on-error: true
+        with:
+          path: |
+            apps/mbui/out/setup-bare/setup-bare.exe
+            apps/mbui/out/setup-bare-arm64/setup-bare.exe
+          key: mbui-win-setup-bare-arm64-v1-${{ hashFiles('apps/mbui/windows/setup.c', 'apps/mbui/src/host/station_uninstall.h', 'apps/mbui/scripts/win.sh', 'apps/mbui/scripts/win-compiler.sh', 'libs/ui/scripts/win.sh') }}
       - name: Build (APP=stillfail, ARM64), its installer, every file checked for ARM64
         id: build
         run: |

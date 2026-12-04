@@ -168,11 +168,11 @@ fn ClientCore::call_station_join(self : ClientCore, id : Int64, params : base_co
                 if self.account_epoch != epoch {
                   fail(signed_out_error(self.lang))
                 } else {
-                  self.joined(id, st, home, ws, said)
+                  self.joined(id, st, home, ws, said, epoch)
                 }
               })
             } else {
-              self.joined(id, st, home, ws, said)
+              self.joined(id, st, home, ws, said, epoch)
             }
           }
         }
@@ -252,24 +252,25 @@ fn ClientCore::join_take_in(self : ClientCore, ws : String, sub : String, sid : 
 
 /// What a station that joined says of its workspaces kept, the workspaces read again and its memberships read anew;
 /// answered `{joined}`.
-fn ClientCore::joined(self : ClientCore, id : Int64, st : String, home : String, ws : String, said : base_codec::Json) -> Unit {
+fn ClientCore::joined(self : ClientCore, id : Int64, st : String, home : String, ws : String, said : base_codec::Json, epoch : Int64) -> Unit {
   let held = base_codec::json_obj([
     ("workspaces", base_codec::json_arr(present::cj_arr(said, "workspaces"))),
     ("canJoin", base_codec::json_bool(present::cj_true(said, "canJoin"))),
   ])
   let _ = store::put_workspace_pref(self.db, home, "memberships:" + st, base_codec::json_stringify(held))
   self.push_memberships(st)
-  // (listed in the workspace it joined: `cloudSync.refreshAll`)
-  match self.on_workspace_refresh {
-    Some(f) => {
-      f(ws)
-      f(home)
-    }
-    None => ()
-  }
-  self.read_memberships(st)
+  // (listed in the workspace it joined: `cloudSync.refreshAll`, waited on before it is answered, so what the page
+  // goes to next lists it)
   let joined = match present::cj_get(said, "joined") { Some(j) => j; None => base_codec::Json::Null }
-  self.reply_later(protocol::CoreEvent::Ok(id, base_codec::json_obj([("joined", joined)]), None))
+  self.refresh_workspaces_k([ws, home], fn() -> Unit {
+    // (the account it was asked under gone while they were read: nothing of it said under the next)
+    if self.account_epoch != epoch {
+      self.reply_later(protocol::CoreEvent::Err(id, signed_out_error(self.lang)))
+      return
+    }
+    self.read_memberships(st)
+    self.reply_later(protocol::CoreEvent::Ok(id, base_codec::json_obj([("joined", joined)]), None))
+  })
 }
 
 /// `join`'s rig branch: a rig of the person's (`sid` of `home`) enrolled in `ws` as a rig, as the account that reaches
@@ -321,15 +322,15 @@ fn ClientCore::join_rig(self : ClientCore, id : Int64, home : String, sid : Stri
           (_, Some(e)) => fail(e)
           (Err((e, status)), None) => fail(self.join_error(e, status))
           (Ok(answer), None) => {
-            // (listed in the workspace it joined: `cloudSync.refreshAll`)
-            match self.on_workspace_refresh {
-              Some(r) => {
-                r(ws)
-                r(home)
+            // (listed in the workspace it joined: `cloudSync.refreshAll`, waited on before it is answered)
+            self.refresh_workspaces_k([ws, home], fn() -> Unit {
+              // (not the whole fence: the reads it waited on move `authGen` themselves)
+              if self.account_epoch != f.epoch {
+                fail(signed_out_error(self.lang))
+                return
               }
-              None => ()
-            }
-            self.reply_later(protocol::CoreEvent::Ok(id, base_codec::json_obj([("joined", rig_joined(answer, name))]), None))
+              self.reply_later(protocol::CoreEvent::Ok(id, base_codec::json_obj([("joined", rig_joined(answer, name))]), None))
+            })
           }
         }
       })

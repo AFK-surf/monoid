@@ -2,6 +2,7 @@ name: pion-station-main
 
 on:
   push:
+    branches: ["**"]
     paths:
       - "pion/station-main/**"
       - "pion/station-host/**"
@@ -89,26 +90,6 @@ jobs:
       - id: pion-cas
         uses: ./.github/actions/pion-cas
         with: { slot: station-host }
-      - name: Install host development headers
-        run: |
-          missing=""
-          for pkg in libcurl4-openssl-dev libsqlite3-dev libssl-dev; do
-            dpkg -s "$pkg" >/dev/null 2>&1 || missing="$missing $pkg"
-          done
-          if [ -n "$missing" ]; then
-            if [ -f /etc/apt/sources.list.d/ubuntu.sources ]; then
-              apt_parts="$(mktemp -d)"
-              trap 'rm -rf "$apt_parts"' EXIT
-              ln -s /etc/apt/sources.list.d/ubuntu.sources "$apt_parts/ubuntu.sources"
-              sudo DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=l apt-get \
-                -o Dir::Etc::sourcelist=/dev/null -o Dir::Etc::sourceparts="$apt_parts" \
-                -o APT::Get::List-Cleanup=0 -o Acquire::Retries=1 -o Acquire::http::Timeout=10 update -qq
-            else
-              sudo DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=l apt-get \
-                -o Acquire::Retries=1 -o Acquire::http::Timeout=10 update -qq
-            fi
-            sudo DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=l apt-get install -y --no-install-recommends $missing
-          fi
       - name: Restore pinned host compiler
         uses: actions/cache@v4
         with:
@@ -251,6 +232,88 @@ jobs:
           elapsed=$(( $(date +%s) - JOB_START_EPOCH ))
           if [ "$elapsed" -gt 60 ]; then echo "::warning title=CI duration > 60s::station-host took ${elapsed}s"; fi
 
+  # The host's release build (pion/station-host/scripts/build.sh): zig's glibc 2.28, SQLite, HTTP and TLS from the static
+  # shell; the script refuses a binary that needs any library glibc does not ship, or a symbol newer than GLIBC_2.28.
+  station-host-portable:
+    needs: [wait-shell]
+    if: ${{ !cancelled() && contains(fromJSON('["success","skipped"]'), needs.wait-shell.result) }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [linux-x64, linux-arm64]
+    name: station-host-portable (${{ matrix.target }})
+    steps:
+      - name: Record job start time
+        run: |
+          now=$(date +%s)
+          echo "JOB_START_EPOCH=$now" >> "$GITHUB_ENV"
+          echo "JOB_END=$(( now + 3 * 60 - 5 ))" >> "$GITHUB_ENV"
+      - uses: actions/checkout@v5
+      - uses: ./.github/actions/node
+      - name: Restore pinned host compiler
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/pion-station-toolchain
+          key: pion-station-host-toolchain-${{ runner.os }}-${{ hashFiles('pion/station-host/pion.lock') }}
+          restore-keys: pion-station-host-toolchain-${{ runner.os }}-
+      - name: Restore shared Zig 0.16.0 toolchain
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ runner.tool_cache }}/zig-0.16.0
+          key: zig-linux-x64-0.16.0-zb-0.24.1
+      - name: Move shared Zig 0.16.0 toolchain into pion-station path
+        run: |
+          if [ -x "$RUNNER_TOOL_CACHE/zig-0.16.0/zig-x86_64-linux-0.16.0/zig" ]; then
+            mkdir -p "$HOME/.cache/pion-station-zig/0.16.0"
+            rm -rf "$HOME/.cache/pion-station-zig/0.16.0/zig-x86_64-linux-0.16.0"
+            mv "$RUNNER_TOOL_CACHE/zig-0.16.0/zig-x86_64-linux-0.16.0" "$HOME/.cache/pion-station-zig/0.16.0/zig-x86_64-linux-0.16.0"
+          fi
+      - name: Restore Zig sysroot cache
+        uses: actions/cache/restore@v4
+        with:
+          path: ~/.cache/zig
+          key: pion-station-zig-sysroot-v1-${{ matrix.target }}-0.16.0
+          restore-keys: pion-station-zig-sysroot-v1-${{ matrix.target }}-0.16.0-
+      - id: pion-cas
+        uses: ./.github/actions/pion-cas
+        with: { slot: "station-host-portable-${{ matrix.target }}" }
+      - name: Acquire the target's shell-station (wait for same-SHA pipeline natives when missing)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash scripts/acquire-shell-station.sh ${{ matrix.target }} 80
+      - name: Build the portable host and check what it links
+        env:
+          PION_TOKEN: ${{ secrets.PION_TOKEN }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          if [ -n "${PION_TOKEN:-}" ]; then
+            export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=http.https://github.com/.extraheader
+            GIT_CONFIG_VALUE_0="Authorization: Basic $(printf 'x-access-token:%s' "$PION_TOKEN" | base64 -w0)"
+            export GIT_CONFIG_VALUE_0
+          fi
+          bin="$RUNNER_TEMP/stillfail-station-host-${{ matrix.target }}"
+          bash scripts/with-timeout.sh @$((JOB_END - 25)) bash pion/station-host/scripts/build.sh ${{ matrix.target }} "$bin"
+          ls -lh "$bin"
+          if [ "${{ matrix.target }}" = "linux-x64" ]; then
+            ldd "$bin"
+            "$bin" --version | grep -E '^stillfail-station-pion '
+          fi
+      - if: always() && !cancelled()
+        uses: ./.github/actions/pion-cas
+        timeout-minutes: 1
+        with: { mode: save, slot: "station-host-portable-${{ matrix.target }}", key: "${{ steps.pion-cas.outputs.key }}", hit: "${{ steps.pion-cas.outputs.hit }}" }
+      - name: Warn if job exceeded 60s budget
+        if: always()
+        run: |
+          ELAPSED=$(( $(date +%s) - ${JOB_START_EPOCH:-$(date +%s)} ))
+          echo "Job elapsed: ${ELAPSED}s"
+          if [ "$ELAPSED" -gt 60 ]; then
+            echo "::warning title=CI duration > 60s::station-host-portable (${{ matrix.target }}) took ${ELAPSED}s"
+          fi
+
   # Two stations moving chats between them (pion/station-host/tests/e2e), apart from station-host's build, unit tests
   # and CLI cases, which with them ran up to its 3 minutes (a slow runner's setting up alone took 111 s). Split in two
   # shards of about 60 s each (fault-replica-retire-faults alone takes about 60 s), each building the host on its own CAS
@@ -303,21 +366,6 @@ jobs:
           PASS: ${{ matrix.pass }}
         run: |
           set -euo pipefail
-          (
-            missing=""
-            for pkg in libcurl4-openssl-dev libsqlite3-dev libssl-dev; do dpkg -s "$pkg" >/dev/null 2>&1 || missing="$missing $pkg"; done
-            if [ -n "$missing" ]; then
-              if [ -f /etc/apt/sources.list.d/ubuntu.sources ]; then
-                apt_parts="$(mktemp -d)"
-                ln -s /etc/apt/sources.list.d/ubuntu.sources "$apt_parts/ubuntu.sources"
-                sudo DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=l apt-get -o Dir::Etc::sourcelist=/dev/null -o Dir::Etc::sourceparts="$apt_parts" \
-                  -o APT::Get::List-Cleanup=0 -o Acquire::Retries=1 -o Acquire::http::Timeout=10 update -qq
-              else
-                sudo DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=l apt-get -o Acquire::Retries=1 -o Acquire::http::Timeout=10 update -qq
-              fi
-              sudo DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=l apt-get install -y --no-install-recommends $missing
-            fi
-          ) > "$RUNNER_TEMP/apt.log" 2>&1 & p_apt=$!
           pnpm --dir station install --frozen-lockfile --prefer-offline > "$RUNNER_TEMP/pnpm.log" 2>&1 & p_pnpm=$!
           bash scripts/acquire-shell-station.sh linux-x64 70 > "$RUNNER_TEMP/acq-shell.log" 2>&1 & p_shell=$!
           export PION_TOOLCHAIN_FILE="$RUNNER_TEMP/host-toolchain"
@@ -334,7 +382,6 @@ jobs:
           export STILLFAIL_NATIVE_INBOX="${RUNNER_TEMP:-/tmp}/natives"
           node scripts/native.ts ensure shell-station:linux-x64 runner:linux-x64 mesh:linux-x64 > "$RUNNER_TEMP/natives.log" 2>&1 || { cat "$RUNNER_TEMP/natives.log"; exit 1; }
           at "natives ready"
-          wait "$p_apt" || { cat "$RUNNER_TEMP/apt.log"; exit 1; }
           export LIBRARY_PATH="$(node scripts/native.ts path shell-station linux-x64)"
           host_bin="$RUNNER_TEMP/stillfail-station-host-linux-x64"
           pionc build pion/station-host/host_main -o "$host_bin"
@@ -392,21 +439,6 @@ jobs:
           PION_TOKEN: ${{ secrets.PION_TOKEN }}
         run: |
           set -euo pipefail
-          (
-            missing=""
-            for pkg in libcurl4-openssl-dev libsqlite3-dev libssl-dev; do dpkg -s "$pkg" >/dev/null 2>&1 || missing="$missing $pkg"; done
-            if [ -n "$missing" ]; then
-              if [ -f /etc/apt/sources.list.d/ubuntu.sources ]; then
-                apt_parts="$(mktemp -d)"
-                ln -s /etc/apt/sources.list.d/ubuntu.sources "$apt_parts/ubuntu.sources"
-                sudo DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=l apt-get -o Dir::Etc::sourcelist=/dev/null -o Dir::Etc::sourceparts="$apt_parts" \
-                  -o APT::Get::List-Cleanup=0 -o Acquire::Retries=1 -o Acquire::http::Timeout=10 update -qq
-              else
-                sudo DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=l apt-get -o Acquire::Retries=1 -o Acquire::http::Timeout=10 update -qq
-              fi
-              sudo DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=l apt-get install -y --no-install-recommends $missing
-            fi
-          ) > "$RUNNER_TEMP/apt.log" 2>&1 & p_apt=$!
           ( pnpm --dir cloud install --frozen-lockfile --prefer-offline && pnpm --dir client/core-ts install --frozen-lockfile --prefer-offline && pnpm --dir station install --frozen-lockfile --prefer-offline ) > "$RUNNER_TEMP/pnpm.log" 2>&1 & p_pnpm=$!
           bash scripts/acquire-shell-station.sh linux-x64 70 > "$RUNNER_TEMP/acq-shell.log" 2>&1 & p_shell=$!
           export PION_TOOLCHAIN_FILE="$RUNNER_TEMP/host-toolchain"
@@ -424,7 +456,6 @@ jobs:
           node scripts/native.ts ensure shell-station:linux-x64 runner:linux-x64 mesh:linux-x64 launcher:linux-x64 pion-reader:linux-x64 iroh-relay:linux-x64 > "$RUNNER_TEMP/natives.log" 2>&1 || { cat "$RUNNER_TEMP/natives.log"; exit 1; }
           "$(node scripts/native.ts path iroh-relay linux-x64)/iroh-relay" --dev > "$RUNNER_TEMP/relay.log" 2>&1 &
           at "natives ready"
-          wait "$p_apt" || { cat "$RUNNER_TEMP/apt.log"; exit 1; }
           export LIBRARY_PATH="$(node scripts/native.ts path shell-station linux-x64)"
           host_bin="$RUNNER_TEMP/stillfail-station-host-linux-x64"
           pionc build pion/station-host/host_main -o "$host_bin"
@@ -469,26 +500,6 @@ jobs:
       - id: pion-cas
         uses: ./.github/actions/pion-cas
         with: { slot: station-host-upkeep }
-      - name: Install host development headers
-        run: |
-          missing=""
-          for pkg in libcurl4-openssl-dev libsqlite3-dev libssl-dev; do
-            dpkg -s "$pkg" >/dev/null 2>&1 || missing="$missing $pkg"
-          done
-          if [ -n "$missing" ]; then
-            if [ -f /etc/apt/sources.list.d/ubuntu.sources ]; then
-              apt_parts="$(mktemp -d)"
-              trap 'rm -rf "$apt_parts"' EXIT
-              ln -s /etc/apt/sources.list.d/ubuntu.sources "$apt_parts/ubuntu.sources"
-              sudo DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=l apt-get \
-                -o Dir::Etc::sourcelist=/dev/null -o Dir::Etc::sourceparts="$apt_parts" \
-                -o APT::Get::List-Cleanup=0 -o Acquire::Retries=1 -o Acquire::http::Timeout=10 update -qq
-            else
-              sudo DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=l apt-get \
-                -o Acquire::Retries=1 -o Acquire::http::Timeout=10 update -qq
-            fi
-            sudo DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=l apt-get install -y --no-install-recommends $missing
-          fi
       - name: Restore pinned host compiler
         uses: actions/cache@v4
         with:
@@ -564,21 +575,6 @@ jobs:
           PION_TOKEN: ${{ secrets.PION_TOKEN }}
         run: |
           set -euo pipefail
-          (
-            missing=""
-            for pkg in libcurl4-openssl-dev libsqlite3-dev libssl-dev; do dpkg -s "$pkg" >/dev/null 2>&1 || missing="$missing $pkg"; done
-            if [ -n "$missing" ]; then
-              if [ -f /etc/apt/sources.list.d/ubuntu.sources ]; then
-                apt_parts="$(mktemp -d)"
-                ln -s /etc/apt/sources.list.d/ubuntu.sources "$apt_parts/ubuntu.sources"
-                sudo DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=l apt-get -o Dir::Etc::sourcelist=/dev/null -o Dir::Etc::sourceparts="$apt_parts" \
-                  -o APT::Get::List-Cleanup=0 -o Acquire::Retries=1 -o Acquire::http::Timeout=10 update -qq
-              else
-                sudo DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=l apt-get -o Acquire::Retries=1 -o Acquire::http::Timeout=10 update -qq
-              fi
-              sudo DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=l apt-get install -y --no-install-recommends $missing
-            fi
-          ) > "$RUNNER_TEMP/apt.log" 2>&1 & p_apt=$!
           pnpm --dir station install --frozen-lockfile --prefer-offline > "$RUNNER_TEMP/pnpm.log" 2>&1 & p_pnpm=$!
           # Acquire shell-station and other linux-x64 natives in parallel with apt/pnpm/pionc setup
           # so sequential artifact waits do not push the 3-minute job budget over the edge.
@@ -629,7 +625,6 @@ jobs:
           fi
           node scripts/native.ts ensure shell-station:linux-x64 launcher:linux-x64 mesh:linux-x64 pion-reader:linux-x64 runner:linux-x64 > "$RUNNER_TEMP/natives.log" 2>&1 || { cat "$RUNNER_TEMP/natives.log"; exit 1; }
           at "natives ready"
-          wait "$p_apt" || { cat "$RUNNER_TEMP/apt.log"; exit 1; }
           at "headers installed"
           export LIBRARY_PATH="$(node scripts/native.ts path shell-station linux-x64)"
           host_bin="$RUNNER_TEMP/stillfail-station-host-linux-x64"
