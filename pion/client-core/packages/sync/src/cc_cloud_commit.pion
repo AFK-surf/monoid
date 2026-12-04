@@ -431,12 +431,17 @@ pub fn ClientCore::commit_cloud_me(
 /// - Atomically persists `workspace(id)` row + canonical `station_bindings` in ONE SQLite tx.
 /// - On role change, updates `ws_roles`, bumps `auth.bump_workspace(ws)` + `cred_epoch`, and
 ///   triggers `fresh=true` credential refresh.
+/// - Never older than the view held (`rev`, `sync/cloud.ts` `#took`'s `nextRev < heldRev`), a read's or a write's.
+/// - `full_read`: a whole `GET /v1/workspaces/<ws>` (`#took`'s `fullRead`). A write's answer (false) that lowers the
+///   viewer's role or enters safe mode confirms nothing under the new `authGen` and has the workspace read whole
+///   (`core.ts` `syncWorkspaceAuth`: `refreshWorkspace` where nothing is pre-confirmed).
 pub fn ClientCore::commit_cloud_workspace(
   self : ClientCore,
   ws : CloudWorkspace,
   req_seq : Int64 = 0L,
   now_ms : Int64 = 0L,
   captured_cred_epoch : Int64 = 0L,
+  full_read : Bool = true,
 ) -> Result[Bool, String] {
   if self.membership.is_unauthenticated() {
     return Err("unauthenticated")
@@ -462,6 +467,10 @@ pub fn ClientCore::commit_cloud_workspace(
       }
     }
     None => ()
+  }
+  // (never older than the view held, `#took`'s `nextRev < heldRev`)
+  if workspace_rev_older(store::get_workspace(self.db, ws.id), ws.raw) {
+    return Ok(false)
   }
   // Strictly validate EVERY station address belongs to `ws.id` BEFORE entering guard or writing SQLite!
   for i in 0..<ws.stations.length() {
@@ -624,13 +633,17 @@ pub fn ClientCore::commit_cloud_workspace(
     // Aligned with `cloud.ts:1432-1436`: this full `/v1/workspaces/<ws>` response IS the
     // authoritative post-downgrade workspace view, so pre-confirm `workspace:<ws>` & `stations:<ws>`
     // while keeping ALL station keys gated until `admitted_cred_epoch >= required_cred_epoch`!
+    // A write's answer is not: nothing confirmed under the new gen, the workspace read whole.
     let _ = self.membership.install_pending_auth_confirm(
       ws.id,
       next_ag,
       req_ep,
       boundary_seq=bseq,
-      preconfirm_keys=["workspace:" + ws.id, "stations:" + ws.id],
+      preconfirm_keys=if full_read { ["workspace:" + ws.id, "stations:" + ws.id] } else { [] },
     )
+    if !full_read {
+      re_fetch_ws_after = true
+    }
     let _ = self.auth.bump_workspace(ws.id)
     role_changed = true
     pause_streams_after = true
@@ -918,12 +931,35 @@ pub fn ClientCore::cloud_write_fence(self : ClientCore, path : String) -> CloudW
   }
 }
 
+/// Whether `next` is older than the view `held` holds (`rev`; either saying none, not older).
+fn workspace_rev_older(held : sql::SqlResult[Option[store::WorkspaceRow]], next : base_codec::Json) -> Bool {
+  let rev_of = fn(j : base_codec::Json) -> Option[Int64] {
+    match base_codec::json_get(j, "rev") {
+      Some(base_codec::Json::Num(_, _)) => Some(j_int64(j, "rev"))
+      _ => None
+    }
+  }
+  let was = match held {
+    sql::SqlResult::Ok(Some(row)) => match base_codec::json_parse(row.json) {
+      base_codec::JsonParseResult::Ok(j) => rev_of(j)
+      base_codec::JsonParseResult::Err(_) => None
+    }
+    _ => None
+  }
+  match (was, rev_of(next)) {
+    (Some(w), Some(n)) => n < w
+    _ => false
+  }
+}
+
 /// A workspace's view as a write of this device's answered with it, held at once (`sync/cloud.ts` `#took`, not a
 /// full read): only for the workspace `f` was taken of, while the account's turn and that workspace's `authGen`
-/// stand and the view is no older than the one held (`rev`); never stamped with `station_memberships` of its own
-/// (a write's answer is not a full read: those it says are dropped, the ones held kept while the viewer manages
-/// the workspace); then committed as a read is (`commit_cloud_workspace`, under `f`'s seq and credential epoch, so
-/// `PendingAuthConfirm` refuses it as it refuses a read from before). `Ok(true)` once held.
+/// stand and no `PendingAuthConfirm` came after `f` was taken (its seq and credential epoch); never stamped with
+/// `station_memberships` of its own (a write's answer is not a full read: those it says are dropped, the ones held
+/// kept while the viewer manages the workspace, and the TypeScript core's beside it let go of where it does not,
+/// `db/docs.ts` `putWorkspace`); then committed as a read is (`commit_cloud_workspace` with `full_read` false: never
+/// older than the view held) under a commit seq taken now, so a read or `/v1/me` that went in while it was on its
+/// way does not hold it back where the fence still stands. `Ok(true)` once held.
 pub fn ClientCore::took_cloud_write(
   self : ClientCore,
   f : CloudWriteFence,
@@ -933,27 +969,18 @@ pub fn ClientCore::took_cloud_write(
   if f.ws.length() == 0 || self.account_epoch != f.account_epoch || self.auth.workspace_auth_gen(f.ws) != f.read_gen {
     return Ok(false)
   }
+  match self.membership.pending_auth_confirm_of(f.ws) {
+    Some(p) => if f.cred_epoch < p.required_cred_epoch || (p.boundary_seq > 0L && f.req_seq <= p.boundary_seq) {
+      return Ok(false)
+    }
+    None => ()
+  }
   let held = match store::get_workspace(self.db, f.ws) {
     sql::SqlResult::Ok(Some(row)) => match base_codec::json_parse(row.json) {
       base_codec::JsonParseResult::Ok(j) => Some(j)
       base_codec::JsonParseResult::Err(_) => None
     }
     _ => None
-  }
-  let rev_of = fn(j : base_codec::Json) -> Option[Int64] {
-    match base_codec::json_get(j, "rev") {
-      Some(base_codec::Json::Num(_, _)) => Some(j_int64(j, "rev"))
-      _ => None
-    }
-  }
-  match held {
-    Some(h) => match (rev_of(h), rev_of(view)) {
-      (Some(was), Some(next)) => if next < was {
-        return Ok(false)
-      }
-      _ => ()
-    }
-    None => ()
   }
   let role = match base_codec::json_get(view, "role") {
     Some(base_codec::Json::Str(r)) => r
@@ -965,7 +992,8 @@ pub fn ClientCore::took_cloud_write(
       None => self.membership.role_of(f.ws).unwrap_or("")
     }
   }
-  let kept = if role == "owner" || role == "admin" {
+  let manages = role == "owner" || role == "admin"
+  let kept = if manages {
     match held {
       Some(h) => base_codec::json_get(h, "station_memberships")
       None => None
@@ -988,8 +1016,16 @@ pub fn ClientCore::took_cloud_write(
     Some(sm) => fields.push(("station_memberships", sm))
     None => ()
   }
-  match parse_cloud_workspace_strict(base_codec::json_obj(fields), f.ws) {
-    Err(msg) => Err(msg)
-    Ok(w) => self.commit_cloud_workspace(w, req_seq=f.req_seq, now_ms=now_ms, captured_cred_epoch=f.cred_epoch)
+  let w = match parse_cloud_workspace_strict(base_codec::json_obj(fields), f.ws) {
+    Err(msg) => return Err(msg)
+    Ok(w) => w
   }
+  let r = self.commit_cloud_workspace(w, req_seq=self.membership.next_cloud_seq(), now_ms=now_ms, captured_cred_epoch=f.cred_epoch, full_read=false)
+  match r {
+    Ok(true) => if !manages {
+      let _ = store::delete_workspace_pref(self.db, f.ws, "station_memberships")
+    }
+    _ => ()
+  }
+  r
 }

@@ -233,13 +233,14 @@ fn ClientCore::memberships_station_back(self : ClientCore, st : String) -> Unit 
 /// A workspace's view committed (`data.onChange` of `workspace`, and `membershipsHint` where it came again at the same
 /// `rev`): each station shown is read again where it should be and was never read (nor failed), or where what it is
 /// shown with changed, or, of that workspace, where the cloud said again what it said (a peer's change it does not
-/// patch); its topic is told either way.
-pub fn ClientCore::memberships_workspace_committed(self : ClientCore, ws : String) -> Unit {
+/// patch); its topic is told either way. `clear_kept_pref` false for a write's answer (`#took`, not a full read), which
+/// leaves the list the TypeScript core kept beside the view as `took_cloud_write` leaves it.
+pub fn ClientCore::memberships_workspace_committed(self : ClientCore, ws : String, clear_kept_pref : Bool = true) -> Unit {
   // (the stations no longer of a workspace's view: what notices heard of them forgotten, `attention.ts`)
   self.notices_keep()
   // (the view committed whole is the cloud's word now: a list the TypeScript core kept beside an older view of it, as
   // `db/docs.ts` `putWorkspace` keeps it, would otherwise outlive it)
-  if self.can_read_workspace(ws) {
+  if clear_kept_pref && self.can_read_workspace(ws) {
     let _ = store::delete_workspace_pref(self.db, ws, "station_memberships")
   }
   let rev = match self.mb_workspace(ws) {

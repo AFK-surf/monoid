@@ -107,7 +107,12 @@ fn runtime_cloud_op_k(
       return
     }
   }
-  let fence = sess.core.cloud_write_fence(path)
+  // (taken only for a write whose answer waits on what it changed: none else is held as answered)
+  let fence = if method != "GET" && after_write {
+    sess.core.cloud_write_fence(path)
+  } else {
+    sync::CloudWriteFence::{ ws: "", read_gen: 0, cred_epoch: 0L, req_seq: 0L, account_epoch: sess.core.account_epoch }
+  }
   let _ = sess.core.rt.fork_quiet_named("cloud-op:" + method + " " + path, fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
     sync::cloud_op_k(sess.sh, origin, lang, method, path, body, auth, may_send=may_send, fn(res : Result[base_codec::Json, protocol::CoreError]) -> Unit {
       match res {
@@ -240,6 +245,7 @@ fn reread_after_write_k(
       Some((ws, view)) => if ws == fence.ws {
         match sess.core.took_cloud_write(fence, view, now_ms=pion_core_wall_now_ms()) {
           Ok(true) => {
+            sess.core.memberships_workspace_committed(ws, clear_kept_pref=false)
             emit_refresh_for(sess, sync::RefreshCause::CloudCommit)
             let _ = reconcile_station_autodial(sess)
           }

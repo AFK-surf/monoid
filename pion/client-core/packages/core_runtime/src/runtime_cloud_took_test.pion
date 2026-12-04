@@ -202,3 +202,125 @@ test "runtime: 4H-26 a write's view keeps the station_memberships held while the
   rgn_settle(h, sess)
   rcw_must(rct_held(sess).contains("\"rev\":3") && !rct_held(sess).contains("station_memberships"), "none for a member: " + rct_held(sess))
 }
+
+/// A read of the workspace begun now, in a task of its own (as its event's read is).
+fn rct_read(h : Harness, sess : RuntimeSession) -> Unit {
+  let _ = h.rt.fork_quiet_named("read", fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
+    runtime_reread_workspace_k(sess, IT_WS1, fn() -> Unit { fk(effect::Exit::Succeeded(())) })
+  })
+  let _ = h.rt.run_ready()
+}
+
+test "runtime: 4H-26 R2 a write's answer lowering the viewer's role confirms nothing under the new authGen and has the workspace read whole" {
+  let h = Harness::new()
+  let (sess, _, _) = rgn_session(h)
+  let out : Array[String] = []
+  rct_write(h, sess, "PATCH", "/v1/workspaces/" + IT_WS1 + "/members/u-a", "{\"role\":\"member\"}", true, out)
+  rct_reply(h, rct_ws_url() + "/members/u-a", 200, rct_view(2, "full", role="member"))
+  rgn_settle(h, sess)
+  rcw_must(rct_held(sess).contains("\"role\":\"member\""), "held: " + rct_held(sess))
+  match sess.core.membership.pending_auth_confirm_of(IT_WS1) {
+    Some(p) => rcw_must(p.confirmed_keys.get("workspace:" + IT_WS1).is_none() && p.confirmed_keys.get("stations:" + IT_WS1).is_none(), "nothing confirmed by a write's answer")
+    None => rcw_must(false, "confirming its permissions again")
+  }
+  rcw_must(h.fetches_of(rct_ws_url()) == 1, "read whole")
+  // the whole read lands: it confirms the workspace under the new gen
+  rct_reply(h, rct_ws_url(), 200, rct_view(2, "full", role="member"))
+  rgn_settle(h, sess)
+  match sess.core.membership.pending_auth_confirm_of(IT_WS1) {
+    Some(p) => rcw_must(p.confirmed_keys.get("workspace:" + IT_WS1).is_some(), "the whole read confirms it")
+    None => ()
+  }
+}
+
+test "runtime: 4H-26 R2 a write and a read of the workspace racing end on the newer view, whichever lands first; a /v1/me meanwhile holds nothing back" {
+  let h = Harness::new()
+  let (sess, _, _) = rgn_session(h)
+  let out : Array[String] = []
+  let path = "/v1/workspaces/" + IT_WS1 + "/stations/" + IT_ST1
+  // the read (asked after, so of a later seq) lands first with the view from before the write
+  rct_write(h, sess, "PATCH", path, "{\"mode\":\"tasks\"}", true, out)
+  rct_read(h, sess)
+  rct_reply(h, rct_ws_url(), 200, rct_view(4, "full"))
+  rgn_settle(h, sess)
+  rcw_must(rct_held(sess).contains("\"rev\":4"), "the read held: " + rct_held(sess))
+  rct_reply(h, rct_station_url(), 200, rct_view(5, "tasks"))
+  rgn_settle(h, sess)
+  rcw_must(rct_held(sess).contains("\"rev\":5") && rct_held(sess).contains("\"mode\":\"tasks\""), "the write's newer view held after it: " + rct_held(sess))
+  // the write lands first, the read from before it after: never back
+  rct_write(h, sess, "PATCH", path, "{\"mode\":\"full\"}", true, out)
+  rct_read(h, sess)
+  rct_reply(h, rct_station_url(), 200, rct_view(7, "full"))
+  rgn_settle(h, sess)
+  rcw_must(rct_held(sess).contains("\"rev\":7"), "the write held: " + rct_held(sess))
+  rct_reply(h, rct_ws_url(), 200, rct_view(6, "tasks"))
+  rgn_settle(h, sess)
+  rcw_must(rct_held(sess).contains("\"rev\":7") && rct_held(sess).contains("\"mode\":\"full\""), "an older read never goes over it: " + rct_held(sess))
+  // `/v1/me` read and committed while a write is on its way: the write's view held all the same
+  rct_write(h, sess, "PATCH", path, "{\"mode\":\"tasks\"}", true, out)
+  read_me(h, sess)
+  answer_me(h, [IT_WS1])
+  rgn_settle(h, sess)
+  rct_reply(h, rct_station_url(), 200, rct_view(8, "tasks"))
+  rgn_settle(h, sess)
+  rcw_must(rct_held(sess).contains("\"rev\":8") && rct_held(sess).contains("\"mode\":\"tasks\""), "held past /v1/me: " + rct_held(sess))
+}
+
+test "runtime: 4H-26 R2 a write's view reads an online station's memberships again as what it is shown with changes; the TypeScript core's list let go of where the viewer manages it no more" {
+  let h = Harness::new()
+  let (sess, st, station) = rgn_session(h)
+  let sm = "[{\"id\":\"" + IT_ST1 + "\",\"workspaces\":[{\"workspace_name\":\"W\",\"home\":true,\"here\":true,\"owners\":[{\"name\":\"Alice\",\"email\":\"alice@example.com\"}]}]}]"
+  let _ = sess.core.db.run(sync::sql_workspace_put(), params=[base_codec::json_str(IT_WS1), base_codec::json_str(rct_view(1, "tasks", memberships=sm)), base_codec::json_int64(2000L)])
+  pion_rt_test_emitted_clear()
+  send(h, sess, "{\"id\":93,\"subscribe\":{\"topic\":\"memberships\",\"station\":\"" + station + "\"}}")
+  rgn_settle(h, sess)
+  let before = st.count("GET", "/workspaces")
+  // (the TypeScript core's list beside the view: kept while the viewer manages the workspace)
+  let _ = store::put_workspace_pref(sess.core.db, IT_WS1, "station_memberships", sm)
+  let out : Array[String] = []
+  rct_write(h, sess, "PATCH", "/v1/workspaces/" + IT_WS1 + "/stations/" + IT_ST1, "{\"mode\":\"full\"}", true, out)
+  rct_reply(h, rct_station_url(), 200, rct_view(2, "full"))
+  rgn_settle(h, sess)
+  rcw_must(rct_held(sess).contains(sm), "kept: " + rct_held(sess))
+  rcw_must(st.count("GET", "/workspaces") == before + 1, "read again as its mode changed: " + before.to_string() + " -> " + st.count("GET", "/workspaces").to_string())
+  match store::get_workspace_pref(sess.core.db, IT_WS1, "station_memberships") {
+    sql::SqlResult::Ok(Some(_)) => ()
+    _ => rcw_must(false, "the list kept beside it kept while she manages it")
+  }
+  // the viewer lowered by a write's answer: the list kept beside it let go of
+  rct_write(h, sess, "PATCH", "/v1/workspaces/" + IT_WS1 + "/members/u-a", "{\"role\":\"member\"}", true, out)
+  rct_reply(h, rct_ws_url() + "/members/u-a", 200, rct_view(3, "full", role="member"))
+  rgn_settle(h, sess)
+  rcw_must(rct_held(sess).contains("\"rev\":3") && !rct_held(sess).contains("station_memberships"), "none in the view: " + rct_held(sess))
+  match store::get_workspace_pref(sess.core.db, IT_WS1, "station_memberships") {
+    sql::SqlResult::Ok(None) => ()
+    _ => rcw_must(false, "the list kept beside it let go of")
+  }
+}
+
+test "runtime: 4H-26 R2 a read or a bare write takes no write fence" {
+  let h = Harness::new()
+  let (sess, _, _) = rgn_session(h)
+  let out : Array[String] = []
+  let seq = sess.core.membership.next_cloud_seq()
+  rct_write(h, sess, "POST", "/v1/workspaces/" + IT_WS1 + "/rigs/enrollments", "{\"name\":\"Pi\"}", false, out)
+  rct_write(h, sess, "GET", "/v1/workspaces/" + IT_WS1 + "/feedback", "{}", true, out)
+  rcw_must(sess.core.membership.next_cloud_seq() == seq + 1L, "no seq taken for either")
+}
+
+test "runtime: 4H-26 R2 a PendingAuthConfirm installed after the write went holds its answer back, though its commit seq is taken later" {
+  let h = Harness::new()
+  let (sess, _, _) = rgn_session(h)
+  let out : Array[String] = []
+  rct_write(h, sess, "PATCH", "/v1/workspaces/" + IT_WS1 + "/stations/" + IT_ST1, "{\"mode\":\"tasks\"}", true, out)
+  // (its boundary after the write's fence, at the credential epoch the fence took)
+  let _ = sess.core.membership.install_pending_auth_confirm(
+    IT_WS1,
+    sess.core.auth.workspace_auth_gen(IT_WS1).to_int64(),
+    sess.core.membership.cred_epoch_of(IT_WS1),
+    boundary_seq=sess.core.membership.next_cloud_seq(),
+  )
+  rct_reply(h, rct_station_url(), 200, rct_view(2, "tasks"))
+  rgn_settle(h, sess)
+  rcw_must(!rct_held(sess).contains("\"mode\":\"tasks\""), "not held across the boundary: " + rct_held(sess))
+}
