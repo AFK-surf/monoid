@@ -1,0 +1,134 @@
+// Security-mode `rig.proof` meet loop (1:1 with Node `station/src/rigs/module.ts:262` `RigMeetLoop`)
+// and pure-rig `rig.hello` announcement across workspaces.
+import "base_codec"
+import "host_devices"
+import "host_mesh"
+
+fn announce_rig_hello_ws(
+  devices : host_devices::DevicesService,
+  plane : host_mesh::PlaneInbox,
+  self_id : String,
+  ws : String,
+  peers_val : Option[base_codec::Json],
+) -> Unit {
+  let desc_raw = match devices.handle_rig_peer_rpc(ws, self_id, "{\"method\":\"rig.describe\"}", true) {
+    Ok(r) => r
+    Err(_) => return
+  }
+  let hello_fields : Array[(String, base_codec::Json)] = [
+    ("method", base_codec::json_str("rig.hello")),
+    ("workspace", base_codec::json_str(ws)),
+  ]
+  match base_codec::json_parse(desc_raw) {
+    Ok(base_codec::Json::Obj(fs)) => {
+      for kv in fs {
+        if kv.0 != "method" && kv.0 != "workspace" { hello_fields.push(kv) }
+      }
+    }
+    _ => ()
+  }
+  let hello_j = base_codec::json_obj(hello_fields)
+  match peers_val {
+    Some(base_codec::Json::Arr(ps)) => {
+      for p in ps {
+        let pid = match base_codec::json_get(p, "id") { Some(base_codec::Json::Str(s)) => s; _ => "" }
+        if pid != "" && pid != self_id {
+          let _ = plane.ask(Some(ws), pid, hello_j, None)
+        }
+      }
+    }
+    _ => ()
+  }
+}
+
+fn announce_rig_hello_from_cloud(
+  w : World,
+  data : String,
+  devices : host_devices::DevicesService,
+  plane : host_mesh::PlaneInbox,
+) -> Unit {
+  let raw = match fs_read(w, data + "/mesh/cloud.json") { Ok(s) => s; Err(_) => return }
+  let root = match base_codec::json_parse(raw) { Ok(j) => j; Err(_) => return }
+  let self_id = match base_codec::json_get(root, "station") { Some(base_codec::Json::Str(s)) => s; _ => "" }
+  let home_ws = match base_codec::json_get(root, "workspace") { Some(base_codec::Json::Str(s)) => s; _ => "" }
+  if home_ws != "" && base_codec::json_get(root, "rig") is Some(base_codec::Json::Obj(_)) {
+    announce_rig_hello_ws(devices, plane, self_id, home_ws, base_codec::json_get(root, "peers"))
+  }
+  match base_codec::json_get(root, "joined") {
+    Some(base_codec::Json::Arr(js)) => {
+      for item in js {
+        let jws = match base_codec::json_get(item, "workspace") { Some(base_codec::Json::Str(s)) => s; _ => "" }
+        if jws != "" && base_codec::json_get(item, "rig") is Some(base_codec::Json::Obj(_)) {
+          announce_rig_hello_ws(devices, plane, self_id, jws, base_codec::json_get(item, "peers"))
+        }
+      }
+    }
+    _ => ()
+  }
+}
+
+fn meet_waiting_rigs_ws(plane : host_mesh::PlaneInbox, ws : String) -> Bool {
+  let q : Channel[host_mesh::PeerReply] = Channel::new(1)
+  if !plane.roster_to(Some(ws), host_mesh::Reply::{ queue: q, token: 0L, wake: 0L }) {
+    return false
+  }
+  let roster_j = match q.recv_timeout(5000L) {
+    Ok(Some(r)) => match r.result { Ok(a) => a.json(); Err(_) => return false }
+    _ => return false
+  }
+  let locked = match base_codec::json_get(roster_j, "locked") {
+    Some(base_codec::Json::Bool(true)) => true
+    _ => false
+  }
+  if !locked { return false }
+  let waiting = match base_codec::json_get(roster_j, "rigsWaiting") {
+    Some(base_codec::Json::Arr(xs)) if xs.length() > 0 => xs
+    _ => return false
+  }
+  let mut still_waiting = false
+  for r in waiting {
+    let rid = match base_codec::json_get(r, "id") { Some(base_codec::Json::Str(s)) => s; _ => "" }
+    let rowner = match base_codec::json_get(r, "owner") { Some(base_codec::Json::Str(s)) => s; _ => "" }
+    if rid == "" || rowner == "" { continue }
+    let proof_req = base_codec::json_obj([
+      ("method", base_codec::json_str("rig.proof")),
+      ("workspace", base_codec::json_str(ws)),
+    ])
+    let vouched = match plane.ask(Some(ws), rid, proof_req, None, allow_rig=true) {
+      Ok(ans) => {
+        match base_codec::json_get(ans.json(), "add") {
+          Some(add_v) => match add_v {
+            base_codec::Json::Null => false
+            _ => plane.take_rig_add(ws, rid, rowner, base_codec::json_stringify(add_v), pin_json=None).is_ok()
+          }
+          None => false
+        }
+      }
+      Err(_) => false
+    }
+    if !vouched { still_waiting = true }
+  }
+  still_waiting
+}
+
+fn meet_waiting_rigs_from_cloud(w : World, data : String, plane : host_mesh::PlaneInbox) -> Bool {
+  let raw = match fs_read(w, data + "/mesh/cloud.json") { Ok(s) => s; Err(_) => return false }
+  let root = match base_codec::json_parse(raw) { Ok(j) => j; Err(_) => return false }
+  let mut any_waiting = false
+  let home_ws = match base_codec::json_get(root, "workspace") { Some(base_codec::Json::Str(s)) => s; _ => "" }
+  if home_ws != "" && !(base_codec::json_get(root, "rig") is Some(base_codec::Json::Obj(_))) {
+    if meet_waiting_rigs_ws(plane, home_ws) { any_waiting = true }
+  }
+  match base_codec::json_get(root, "joined") {
+    Some(base_codec::Json::Arr(js)) => {
+      for item in js {
+        let jws = match base_codec::json_get(item, "workspace") { Some(base_codec::Json::Str(s)) => s; _ => "" }
+        if jws != "" && !(base_codec::json_get(item, "rig") is Some(base_codec::Json::Obj(_))) {
+          if meet_waiting_rigs_ws(plane, jws) { any_waiting = true }
+        }
+      }
+    }
+    _ => ()
+  }
+  any_waiting
+}

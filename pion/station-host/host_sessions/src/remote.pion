@@ -259,6 +259,24 @@ fn Remoting::serve(self : Remoting, w : World, s : Scope, engine : SessionEngine
     Err(e) => { req.answer(Err(e)); return }
     Ok(v) => v
   }
+  if req.method() == "rig.add" && !is_rig_ws {
+    match self.plane {
+      None => { req.answer(Err("mesh unavailable")); return }
+      Some(p) => {
+        let rig_id = field(request, "rig")
+        let signed_v = prop(request, "signed")
+        let pin_opt : Option[String] = match prop(request, "pin") { Null => None; pv => Some(base_codec::json_stringify(pv)) }
+        let roster_j = roster_of_plane(p, req.workspace)
+        match find_any_roster_rig(roster_j, rig_id) {
+          None => { req.answer(Err("no such rig in this workspace")); return }
+          Some(rr) => match p.take_rig_add(req.workspace, rig_id, field(rr, "owner"), base_codec::json_stringify(signed_v), pin_json=pin_opt) {
+            Ok(_) => { req.answer(Ok(host_mesh::PeerAnswer::of(base_codec::json_obj([("vouched", base_codec::json_bool(true))]), None))); return }
+            Err((_, why)) => { req.answer(Err(why)); return }
+          }
+        }
+      }
+    }
+  }
   if (req.method() == "rig.hello" || req.method() == "rig.changed") && !is_rig_ws {
     match self.devices {
       Some(devs) => devs.on_rig_heard(req.workspace, req.peer, req.request)

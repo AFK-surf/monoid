@@ -564,6 +564,7 @@ fn build_host_rig_requests(store : DevicesStore, now_ms_fn : () -> Int64, seq_re
       }
       match forward_rig_rpc_raw(store.rig_host_bridge, r.ws, r.rig, rpc_fields) {
         Ok(res) => {
+          let _ = rig_snapshot_order_accept(outbox, r.ws, r.rig, res)
           let fallback = match r.signed { Some(s) => s.body.exp; None => r.at + r.timeout.seconds }
           let confirmed = match base_codec::json_get(res, "until") {
             Some(Num(u, _)) if u.to_int64() > 0L => u.to_int64()

@@ -395,13 +395,47 @@ fn MemberRig::run(self : MemberRig, devices : Option[host_devices::DevicesServic
               None => said(404, "no such rig in this workspace")
               Some(rr) if field(rr, "owner") != viewer.sub => said(403, "only the rig's owner takes it into the workspace")
               Some(rr) => {
-                match p.take_rig_add(ws, rig_id, field(rr, "owner"), base_codec::json_stringify(signed_v)) {
+                let pin_v = prop(op, "pin")
+                let pin_opt : Option[String] = match pin_v { Null => None; pv => Some(base_codec::json_stringify(pv)) }
+                match p.take_rig_add(ws, rig_id, field(rr, "owner"), base_codec::json_stringify(signed_v), pin_json=pin_opt) {
                   Err((code, msg)) => said(code, msg)
-                  Ok(()) => {
+                  Ok(eff_pin_opt) => {
                     let ob_fields : Array[(String, base_codec::Json)] = [("signed", signed_v)]
-                    match prop(op, "pin") { Null => (); pv => ob_fields.push(("pin", pv)) }
+                    match eff_pin_opt {
+                      Some(ps) if ps != "" => match base_codec::json_parse(ps) {
+                        Ok(pv) => ob_fields.push(("pin", pv))
+                        Err(_) => ()
+                      }
+                      _ => match pin_v { Null => (); pv => ob_fields.push(("pin", pv)) }
+                    }
                     match prop(op, "chain") { Null => (); cv => ob_fields.push(("chain", cv)) }
                     let _ = svc.rig_outbox_enqueue_and_flush(ws, rig_id, "added", base_codec::json_stringify(base_codec::json_obj(ob_fields)))
+                    // Notify other online full stations in this workspace (`vouchedElsewhere`, 1:1 with Node `rigs/module.ts:610`).
+                    let peer_add_fields : Array[(String, base_codec::Json)] = [
+                      ("method", base_codec::json_str("rig.add")),
+                      ("workspace", base_codec::json_str(ws)),
+                      ("rig", base_codec::json_str(rig_id)),
+                      ("signed", signed_v),
+                    ]
+                    match eff_pin_opt {
+                      Some(ps) if ps != "" => match base_codec::json_parse(ps) {
+                        Ok(pv) => peer_add_fields.push(("pin", pv))
+                        Err(_) => ()
+                      }
+                      _ => ()
+                    }
+                    let peer_add_j = base_codec::json_obj(peer_add_fields)
+                    match base_codec::json_get(roster_j, "stations") {
+                      Some(Arr(sts)) => {
+                        for st in sts {
+                          let sid = field(st, "id")
+                          if sid != "" {
+                            let _ = p.ask_to(Some(ws), sid, peer_add_j, None, host_mesh::Reply::{ queue: Channel::new(1), token: 0L, wake: 0L })
+                          }
+                        }
+                      }
+                      _ => ()
+                    }
                     reply(200, "{\"vouched\":true}")
                   }
                 }

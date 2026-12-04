@@ -379,7 +379,7 @@ fn Plane::ask_start(self : Plane,wanted : Option[String],id : String,request : b
   if ips.length()==0 { match self.net.rig_ips.get(id) { Some(xs) => { for s in xs { ips.push(s) } }; None => () } }
   let addr=self.dial_addr(ws,id,secs)
   let q=exchange_for(id,ws,head,body,listed,Some(answer),-1L,Connect,now+(if listed.is_some() { LIST_MS } else { CONNECT_MS }))
-  q.source=source; q.allow_lock_off=allow_lock_off; q.allow_rig=used_rig
+  q.source=source; q.allow_lock_off=allow_lock_off; q.allow_rig=used_rig; q.bootstrap_peer=(allow_rig && method=="rig.proof")
   self.exchange(q,Connect,mesh_door::direct_iroh_connect(self.net.endpoint,id,station_mesh::PEER_BYTES_ALPN,[],addr.relays,ips=ips,disabled_relays=addr.disabled_relays))
   Ok(())
 }
@@ -746,7 +746,7 @@ fn Plane::request_head(self : Plane,q : Exchange,head : base_codec::Json,now : I
     } else if bootstrap_rig_peer(self.client.store,env.workspace,q.peer,secs) {
       if method!="rig.added" && method!="rig.proof" { self.reply(q,station_mesh::encode_peer_answer_err("peer not admitted",true),None); return }
       q.allow_rig=true; q.bootstrap_peer=true; req_is_rig=true; req_bootstrap=true
-    } else if method=="task.changed" && rig_peer(self.client.store,env.workspace,q.peer,secs).is_some() {
+    } else if (method=="task.changed" || method=="rig.hello" || method=="rig.changed") && rig_peer(self.client.store,env.workspace,q.peer,secs).is_some() {
       q.allow_rig=true
     } else { self.reply(q,station_mesh::encode_peer_answer_err("peer not admitted",true),None); return }
   }

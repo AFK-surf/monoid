@@ -3235,4 +3235,248 @@ test("R15: security-mode member-door POST /rigs/:id/add vouch + rigsWaiting 422 
     await rm(root, { recursive: true, force: true });
   }
 });
+
+test("R16: dual-whole rig.proof auto-vouch, dual-sig rig_adds pin preservation, and admitted rig.hello/rig.changed with (boot,rev) ordering", async () => {
+  assert.ok(binary, "pass compiled station-host binary path as argv[2]");
+  assert.ok(meshNative, "set STILLFAIL_MESH_NATIVE to mesh.node path");
+  const meshMod = require(meshNative);
+  const root = await mkdtemp(join(tmpdir(), "n3-r16-"));
+  const rigDir = join(root, "rig");
+  const whole1Dir = join(root, "whole1");
+  const whole2Dir = join(root, "whole2");
+  const rigId = execFileSync(binary, ["id", "--data", rigDir], { encoding: "utf8" }).trim();
+  const unvouchedId = "e".repeat(64);
+  const whole1Id = execFileSync(binary, ["id", "--data", whole1Dir], { encoding: "utf8" }).trim();
+  const whole2Id = execFileSync(binary, ["id", "--data", whole2Dir], { encoding: "utf8" }).trim();
+  const rigAddr = await freeUdpAddr();
+  const whole1Addr = await freeUdpAddr();
+  const whole2Addr = await freeUdpAddr();
+
+  for (const dir of [rigDir, whole1Dir, whole2Dir]) {
+    await writeFile(join(dir, "BUILD"), "99");
+    await mkdir(join(dir, "homes/local"), { recursive: true });
+    await mkdir(join(dir, "mesh"), { recursive: true });
+    await writeFile(join(dir, "config.json"), JSON.stringify({ profiles: [{ id: "local", runtime: "claude", home: "homes/local" }] }));
+  }
+
+  const memberAddr = await freeUdpAddr();
+  const memberEp = await meshMod.bind({ secretKey: randomBytes(32), relayUrls: [], alpns: [], discovery: false, dht: false, bindAddr: memberAddr });
+  const owner = makeOwner("user-lin");
+  const { grantKeys, signMemberJwt } = makeGrantKeysAndSigner();
+  const nowS = Math.floor(Date.now() / 1000);
+  const wsLockGenesis = {
+    v: 1, ws: "ws-r16", seq: 0, prev: null, at: nowS - 300, kind: "genesis",
+    body: {
+      owner: "user-lin", rp_id: "still.fail", origins: ["https://still.fail"],
+      cloud_keys: grantKeys,
+      members: [{ sub: "user-lin", email: "lin@example.com", role: "owner" }],
+      devices: [{ id: memberEp.id(), sub: "user-lin", kind: "app", own: true, label: "LinApp", sign_key: owner.keyId }],
+      stations: [{ key: whole1Id, name: "whole-1" }, { key: whole2Id, name: "whole-2" }],
+    },
+  };
+  const { hash: h0, entry: e0 } = owner.signLockEntry(wsLockGenesis);
+  const wsLockDoc = { entries: [e0] };
+  for (const dir of [whole1Dir, whole2Dir, rigDir]) {
+    await writeFile(join(dir, "mesh/lock.json"), JSON.stringify(wsLockDoc));
+  }
+
+  const rigSelf = { owner: "user-lin", owner_email: "lin@example.com", owner_name: "Lin", person: owner.genesis };
+  const peersList = [
+    { id: whole1Id, name: "whole-1", ips: [whole1Addr] },
+    { id: whole2Id, name: "whole-2", ips: [whole2Addr] },
+  ];
+  const rigsList = [
+    { id: rigId, name: "rig-1", owner: "user-lin", owner_email: "lin@example.com", owner_name: "Lin", person: owner.genesis, ips: [rigAddr] },
+    { id: unvouchedId, name: "rig-unvouched", owner: "user-lin", owner_email: "lin@example.com", owner_name: "Lin", person: owner.genesis, ips: [] },
+  ];
+  const baseWs = { workspace: "ws-r16", workspace_name: "R16 Locked", locked: true, peers: peersList, rigs: rigsList, relay_urls: [], relay_url: "", revocations: [], grant_keys: grantKeys, joined: [] };
+  const whole1State = { ...baseWs, name: "whole-1" };
+  const whole2State = { ...baseWs, name: "whole-2" };
+  const rigState = { ...baseWs, name: "rig-1", peers: [{ id: rigId, name: "rig-1", ips: [rigAddr] }, ...peersList], rig: rigSelf };
+
+  const httpServer = createHttpServer((_req, res) => { res.statusCode = 404; res.end(); });
+  const wss = new WebSocketServer({ server: httpServer });
+  wss.on("connection", (ws, req) => {
+    const auth = String(req.headers.authorization || "");
+    const st = auth.includes(rigId) ? rigState : whole1State;
+    ws.send(JSON.stringify({ type: "state", ...st, workspaces: [] }));
+    ws.on("message", (m) => { if (String(m) === "ping") ws.send("pong"); });
+  });
+  httpServer.listen(0, "127.0.0.1");
+  await once(httpServer, "listening");
+  const origin = "http://127.0.0.1:" + httpServer.address().port;
+  await writeFile(join(whole1Dir, "mesh/cloud.json"), JSON.stringify({ origin, station: whole1Id, ...whole1State }));
+  await writeFile(join(whole2Dir, "mesh/cloud.json"), JSON.stringify({ origin, station: whole2Id, ...whole2State }));
+  await writeFile(join(rigDir, "mesh/cloud.json"), JSON.stringify({ origin, station: rigId, ...rigState }));
+
+  const spawnStation = (dir, addr) => spawn(binary, ["run", "--data", dir, "--app", dir], {
+    env: { ...process.env, STILLFAIL_LOCAL_ADMIN: "1", STILLFAIL_NO_DISCOVERY: "1", STILLFAIL_MESH_BIND_ADDR: addr },
+    stdio: ["ignore", "ignore", "inherit"],
+  });
+
+  let whole1 = spawnStation(whole1Dir, whole1Addr);
+  let whole1Ended = once(whole1, "exit");
+  let rigChild = spawnStation(rigDir, rigAddr);
+  let rigEnded = once(rigChild, "exit");
+  let whole2 = null;
+  let whole2Ended = null;
+  let admin1 = null;
+  let admin2 = null;
+
+  try {
+    await until(async () => assert.equal(JSON.parse(await readFile(join(whole1Dir, "run/presence.json"), "utf8")).online, true));
+    await until(async () => assert.equal(JSON.parse(await readFile(join(rigDir, "run/presence.json"), "utf8")).online, true));
+
+    const jwt = signMemberJwt("ws-r16", memberEp.id(), "owner");
+    const o1 = await openAdminConn(memberEp, whole1Id, whole1Addr, jwt);
+    assert.equal(o1.helloReply.ok, true);
+    admin1 = o1.conn;
+
+    // 1. P1 #2: Dual-signed `POST /rigs/:id/add` (`signed` + `pin`) -> both persisted in `rig_adds`,
+    //    and subsequent body-only `POST /rigs/:id/add` preserves existing `pin`!
+    const addBody1 = owner.signRig("add", { v: 1, sub: "user-lin", ws: "ws-r16", rig: rigId, lock: h0, at: nowS - 2 });
+    const addPin = owner.signRig("add", { v: 1, sub: "user-lin", ws: "ws-r16", rig: rigId, lock: h0, at: nowS - 1 });
+    const addResp1 = await adminCall(admin1, "POST", `/rigs/${rigId}/add`, { "content-type": "application/json" }, Buffer.from(JSON.stringify({ signed: addBody1, pin: addPin, chain: owner.chain })));
+    assert.equal(addResp1.status, 200, addResp1.body);
+    assert.equal(JSON.parse(addResp1.body).vouched, true);
+
+    const db1 = new DatabaseSync(join(whole1Dir, "stillfail.db"), { readOnly: true, timeout: 5000 });
+    try {
+      const row1 = db1.prepare("SELECT body, pin FROM rig_adds WHERE ws = 'ws-r16' AND rig = ?1").get(rigId);
+      assert.ok(row1 && row1.body && row1.pin, `both body and pin must be persisted in rig_adds: ${JSON.stringify(row1)}`);
+      assert.equal(JSON.parse(row1.pin).body.at, nowS - 1);
+    } finally {
+      db1.close();
+    }
+
+    // Re-vouch with updated `body` and NO `pin`: `body` updates while existing `pin` is preserved!
+    const addBody2 = owner.signRig("add", { v: 1, sub: "user-lin", ws: "ws-r16", rig: rigId, lock: h0, at: nowS });
+    const addResp2 = await adminCall(admin1, "POST", `/rigs/${rigId}/add`, { "content-type": "application/json" }, Buffer.from(JSON.stringify({ signed: addBody2, chain: owner.chain })));
+    assert.equal(addResp2.status, 200, addResp2.body);
+    const db1b = new DatabaseSync(join(whole1Dir, "stillfail.db"), { readOnly: true, timeout: 5000 });
+    try {
+      const row2 = db1b.prepare("SELECT body, pin FROM rig_adds WHERE ws = 'ws-r16' AND rig = ?1").get(rigId);
+      assert.equal(JSON.parse(row2.body).body.at, nowS, "body must be updated");
+      assert.ok(row2.pin && JSON.parse(row2.pin).body.at === nowS - 1, `existing pin must be preserved: ${JSON.stringify(row2)}`);
+    } finally {
+      db1b.close();
+    }
+
+    // 2. P1 #1: Start late-joining `whole-2` (fresh DB, zero `rig_adds`) -> automatically pulls `rig.proof` from `rig-1`,
+    //    verifies against pinned workspace lock -> `vouched: true` (while `rig-unvouched` stays `vouched: false`) & `station_use` allowed!
+    whole2 = spawnStation(whole2Dir, whole2Addr);
+    whole2Ended = once(whole2, "exit");
+    const whole2Port = await until(async () => JSON.parse(await readFile(join(whole2Dir, "run/mcp.json"), "utf8")).port);
+    await until(async () => assert.equal(JSON.parse(await readFile(join(whole2Dir, "run/presence.json"), "utf8")).online, true));
+
+    const o2 = await openAdminConn(memberEp, whole2Id, whole2Addr, jwt);
+    assert.equal(o2.helloReply.ok, true);
+    admin2 = o2.conn;
+
+    await until(async () => {
+      const list = JSON.parse((await adminCall(admin2, "GET", "/rigs")).body).rigs;
+      const rV = list.find((x) => x.id === rigId);
+      const rU = list.find((x) => x.id === unvouchedId);
+      assert.equal(rV?.vouched, true, `whole-2 must auto-vouch rig-1 via rig.proof: ${JSON.stringify(rV)}`);
+      assert.equal(rU?.vouched, false, `unvouched rig must stay vouched:false: ${JSON.stringify(rU)}`);
+    }, 15000, 200);
+
+    const httpPost2 = async (path, body, token) => {
+      const r = await fetch("http://127.0.0.1:" + whole2Port + path, {
+        method: "POST", signal: AbortSignal.timeout(15000),
+        headers: { "content-type": "application/json", ...(token ? { authorization: "Bearer " + token } : {}) },
+        body: JSON.stringify(body),
+      });
+      assert.equal(r.status, 200);
+      return r.json();
+    };
+    await httpPost2("/admin-api/sessions", { title: "R16 Whole2", runtime: "claude", profile: "local" });
+    const sdb2 = new DatabaseSync(join(whole2Dir, "stillfail.db"), { readOnly: true, timeout: 5000 });
+    let sess2;
+    try { sess2 = sdb2.prepare("SELECT key, token FROM sessions LIMIT 1").get(); } finally { sdb2.close(); }
+    let mcpId = 1;
+    const callMcp2 = async (name, args) => (await httpPost2("/mcp", { jsonrpc: "2.0", method: "tools/call", id: mcpId++, params: { name, arguments: args } }, sess2.token)).result;
+
+    const useBad = await callMcp2("station_use", { station: "rig-unvouched", reason: "must fail", timeout: { kind: "fixed", seconds: 600 } });
+    assert.equal(useBad.isError, true, "unvouched rig must still be refused on whole-2");
+
+    const useOk = await callMcp2("station_use", { station: "rig-1", reason: "r16 whole2 proof", timeout: { kind: "fixed", seconds: 600 } });
+    assert.ok(!useOk.isError, `station_use on whole-2 after rig.proof failed: ${useOk.content?.[0]?.text}`);
+    const req2 = JSON.parse(useOk.content[0].text);
+    const grant2 = owner.signRig("grant", {
+      v: 1, sub: "user-lin", ws: "ws-r16", rig: rigId, station: whole2Id, session: sess2.key,
+      chat: req2.chat, request: req2.id, title: req2.title, by: req2.by,
+      timeout: { kind: "fixed", seconds: 600 }, at: nowS, exp: nowS + 600,
+    });
+    const dec2 = await adminCall(admin2, "POST", `/rigs/requests/${req2.id}/decide`, { "content-type": "application/json" }, Buffer.from(JSON.stringify({ allow: true, signed: grant2, chain: owner.chain })));
+    assert.equal(dec2.status, 200, dec2.body);
+
+    // 3. P1 #3: Admitted pure rig sends `rig.hello`/`rig.changed` over real mesh to `whole-2` -> accepted `ok: true` (NOT `peer not admitted`);
+    //    stale `(boot, rev)` snapshot is dropped; newer `rig.changed` with empty `grants: []` converges the ended grant!
+    rigChild.kill("SIGTERM");
+    await rigEnded;
+    const rigKeyBytes = await readFile(join(rigDir, "mesh/secret.key"));
+    const rigPeerEp = await meshMod.bind({ secretKey: rigKeyBytes, relayUrls: [], alpns: [], discovery: false, dht: false, bindAddr: await freeUdpAddr() });
+    try {
+      const conn = await rigPeerEp.connect({ id: whole2Id, relays: [], ips: [whole2Addr] }, Buffer.from("stillfail/station/2"));
+      const sendRigMsg = async (reqObj) => {
+        const s = await conn.openBi();
+        await s.write(Buffer.from(JSON.stringify({ workspace: "ws-r16", request: reqObj }) + "\n"));
+        await s.finish();
+        const { head } = await readHead(s);
+        return head;
+      };
+      const helloOk = await sendRigMsg({
+        method: "rig.hello", workspace: "ws-r16", boot: "b-r16", rev: 5,
+        rig: { owner: "user-lin", person: owner.genesis, open: false, settings: 0, grants: [{ request: req2.id, station: whole2Id, session: sess2.key, chat: req2.chat, title: req2.title, by: req2.by, timeout: { kind: "fixed", seconds: 600 }, exp: nowS + 600, until: nowS + 600 }] },
+      });
+      assert.equal(helloOk.error, undefined, `admitted rig rig.hello must be accepted: ${JSON.stringify(helloOk)}`);
+      assert.equal(helloOk.result?.ok, true);
+
+      // Stale rev (3 < 5) with empty grants MUST be dropped (grant stays Granted)!
+      const staleRes = await sendRigMsg({
+        method: "rig.changed", workspace: "ws-r16", boot: "b-r16", rev: 3,
+        rig: { owner: "user-lin", person: owner.genesis, open: false, settings: 0, grants: [] },
+      });
+      assert.equal(staleRes.error, undefined, `admitted rig rig.changed must be accepted: ${JSON.stringify(staleRes)}`);
+      const db2a = new DatabaseSync(join(whole2Dir, "stillfail.db"), { readOnly: true, timeout: 5000 });
+      try {
+        const stRow = JSON.parse(db2a.prepare("SELECT body FROM rig_requests WHERE id = ?1").get(req2.id).body);
+        assert.equal(stRow.status, "granted", `stale (boot,rev) snapshot must not end grant: ${JSON.stringify(stRow)}`);
+      } finally {
+        db2a.close();
+      }
+
+      // Newer rev (6 > 5) with empty grants MUST end the grant on whole-2!
+      const newerRes = await sendRigMsg({
+        method: "rig.changed", workspace: "ws-r16", boot: "b-r16", rev: 6,
+        rig: { owner: "user-lin", person: owner.genesis, open: false, settings: 0, grants: [] },
+      });
+      assert.equal(newerRes.error, undefined);
+      await until(async () => {
+        const db2b = new DatabaseSync(join(whole2Dir, "stillfail.db"), { readOnly: true, timeout: 5000 });
+        try {
+          const stRow = JSON.parse(db2b.prepare("SELECT body FROM rig_requests WHERE id = ?1").get(req2.id).body);
+          assert.equal(stRow.status, "ended", `newer rig.changed with empty grants must end grant: ${JSON.stringify(stRow)}`);
+        } finally {
+          db2b.close();
+        }
+      }, 5000, 100);
+      try { conn.close(0, "done"); } catch {}
+    } finally {
+      try { await Promise.race([rigPeerEp.close(), delay(1000)]); } catch {}
+    }
+  } finally {
+    if (admin1) { try { admin1.close(0, "done"); } catch {} }
+    if (admin2) { try { admin2.close(0, "done"); } catch {} }
+    if (whole1 && whole1.exitCode === null && whole1.signalCode === null) { whole1.kill("SIGTERM"); await whole1Ended; }
+    if (whole2 && whole2.exitCode === null && whole2.signalCode === null) { whole2.kill("SIGTERM"); await whole2Ended; }
+    if (rigChild && rigChild.exitCode === null && rigChild.signalCode === null) { rigChild.kill("SIGTERM"); await rigEnded; }
+    try { await Promise.race([memberEp.close(), delay(1000)]); } catch {}
+    for (const c of wss.clients) c.terminate();
+    wss.close();
+    httpServer.close();
+    await rm(root, { recursive: true, force: true });
+  }
+});
 });

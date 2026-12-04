@@ -682,69 +682,6 @@ fn read_optional_snapshot(w : World, path : String) -> Option[String] {
   }
 }
 
-fn announce_rig_hello_ws(
-  devices : host_devices::DevicesService,
-  plane : host_mesh::PlaneInbox,
-  self_id : String,
-  ws : String,
-  peers_val : Option[base_codec::Json],
-) -> Unit {
-  let desc_raw = match devices.handle_rig_peer_rpc(ws, self_id, "{\"method\":\"rig.describe\"}", true) {
-    Ok(r) => r
-    Err(_) => return
-  }
-  let hello_fields : Array[(String, base_codec::Json)] = [
-    ("method", base_codec::json_str("rig.hello")),
-    ("workspace", base_codec::json_str(ws)),
-  ]
-  match base_codec::json_parse(desc_raw) {
-    Ok(base_codec::Json::Obj(fs)) => {
-      for kv in fs {
-        if kv.0 != "method" && kv.0 != "workspace" { hello_fields.push(kv) }
-      }
-    }
-    _ => ()
-  }
-  let hello_j = base_codec::json_obj(hello_fields)
-  match peers_val {
-    Some(base_codec::Json::Arr(ps)) => {
-      for p in ps {
-        let pid = match base_codec::json_get(p, "id") { Some(base_codec::Json::Str(s)) => s; _ => "" }
-        if pid != "" && pid != self_id {
-          let _ = plane.ask(Some(ws), pid, hello_j, None)
-        }
-      }
-    }
-    _ => ()
-  }
-}
-
-fn announce_rig_hello_from_cloud(
-  w : World,
-  data : String,
-  devices : host_devices::DevicesService,
-  plane : host_mesh::PlaneInbox,
-) -> Unit {
-  let raw = match fs_read(w, data + "/mesh/cloud.json") { Ok(s) => s; Err(_) => return }
-  let root = match base_codec::json_parse(raw) { Ok(j) => j; Err(_) => return }
-  let self_id = match base_codec::json_get(root, "station") { Some(base_codec::Json::Str(s)) => s; _ => "" }
-  let home_ws = match base_codec::json_get(root, "workspace") { Some(base_codec::Json::Str(s)) => s; _ => "" }
-  if home_ws != "" && base_codec::json_get(root, "rig") is Some(base_codec::Json::Obj(_)) {
-    announce_rig_hello_ws(devices, plane, self_id, home_ws, base_codec::json_get(root, "peers"))
-  }
-  match base_codec::json_get(root, "joined") {
-    Some(base_codec::Json::Arr(js)) => {
-      for item in js {
-        let jws = match base_codec::json_get(item, "workspace") { Some(base_codec::Json::Str(s)) => s; _ => "" }
-        if jws != "" && base_codec::json_get(item, "rig") is Some(base_codec::Json::Obj(_)) {
-          announce_rig_hello_ws(devices, plane, self_id, jws, base_codec::json_get(item, "peers"))
-        }
-      }
-    }
-    _ => ()
-  }
-}
-
 fn run_rig_cloud_sync_watcher(
   w : World,
   data : String,
@@ -760,12 +697,18 @@ fn run_rig_cloud_sync_watcher(
   let latch = host_mesh::RosterLatch::new()
   if !plane.watch_rosters_latch(latch) { return }
   scope(w, fn(s : Scope) -> Unit {
-    let fire_hello = fn() -> Unit {
+    let waiting_flag = AtomicInt::new(1)
+    let fire_sync = fn() -> Unit {
+      waiting_flag.store(1)
       let dev_h = devices.clone()
       let data_h = data
-      spawn(s, fn() -> Unit { announce_rig_hello_from_cloud(w, data_h, move dev_h, plane) })
+      spawn(s, fn() -> Unit {
+        announce_rig_hello_from_cloud(w, data_h, move dev_h, plane)
+        if !meet_waiting_rigs_from_cloud(w, data_h, plane) { waiting_flag.store(0) }
+      })
     }
-    fire_hello()
+    fire_sync()
+    let mut ticks = 0
     while !host_runtime::cancelled(stop) {
       let mut need_sync = latch.wait_timeout(200L)
       if host_runtime::cancelled(stop) { break }
@@ -777,8 +720,18 @@ fn run_rig_cloud_sync_watcher(
         need_sync = true
       }
       if need_sync {
+        ticks = 0
         let _ = devices.sync_rigs_from_cloud_json(data)
-        fire_hello()
+        fire_sync()
+      } else if waiting_flag.load() != 0 {
+        ticks = ticks + 1
+        if ticks >= 5 {
+          ticks = 0
+          let data_m = data
+          spawn(s, fn() -> Unit {
+            if !meet_waiting_rigs_from_cloud(w, data_m, plane) { waiting_flag.store(0) }
+          })
+        }
       }
     }
   })

@@ -28,7 +28,7 @@ fn shared_workspace(store : station_cloud::CloudStore,wanted : Option[String],id
 /// Whether `q`'s station may still answer it: as it was admitted when asked, a rig only where it was let ask one.
 fn exchange_admitted(store : station_cloud::CloudStore, self_id : String, q : Exchange, secs : Int64) -> Bool {
   peer_exchange_eligible(store, self_id, q.workspace, q.peer, secs, q.allow_lock_off).is_some() ||
-  (q.allow_rig && (rig_peer(store, q.workspace, q.peer, secs).is_some() || eligible_rig_peer(store, q.workspace, q.peer, secs).is_some() || (q.bootstrap_peer && bootstrap_rig_peer(store, q.workspace, q.peer, secs))))
+  (q.allow_rig && (rig_peer(store, q.workspace, q.peer, secs).is_some() || eligible_rig_peer(store, q.workspace, q.peer, secs).is_some() || (q.bootstrap_peer && (bootstrap_rig_peer(store, q.workspace, q.peer, secs) || waiting_rig_peer(store, q.workspace, q.peer, secs).is_some()))))
 }
 
 fn shared_rig_workspace(store : station_cloud::CloudStore, wanted : Option[String], id : String, secs : Int64) -> Option[String] {
@@ -55,7 +55,14 @@ fn resolve_ask_target(store : station_cloud::CloudStore, self_id : String, wante
   match peer_exchange_eligible(store, self_id, ws, id, secs, allow_lock_off) {
     Some(p) => Ok((ws, p, allow_rig))
     None => {
-      let via_rig = if allow_rig { rig_peer(store, ws, id, secs) } else { None }
+      let via_rig = if allow_rig {
+        match rig_peer(store, ws, id, secs) {
+          Some(p) => Some(p)
+          None => if method == "rig.proof" { waiting_rig_peer(store, ws, id, secs) } else { None }
+        }
+      } else {
+        None
+      }
       let target = match via_rig {
         Some(p) => Some(p)
         None => if rig_notify { eligible_rig_peer(store, ws, id, secs) } else { None }
@@ -80,6 +87,16 @@ fn rigs_of(store : station_cloud::CloudStore, ws : String, secs : Int64) -> Arra
 fn rig_peer(store : station_cloud::CloudStore, ws : String, id : String, secs : Int64) -> Option[base_codec::Json] {
   if !store.peers_current || store.removed() || !rigs_of(store, ws, secs).contains(id) { return None }
   Some(base_codec::json_obj([("id", base_codec::json_str(id))]))
+}
+
+/// A rig listed in `rigsWaiting` of a locked workspace, reachable solely for outbound `rig.proof` verification.
+fn waiting_rig_peer(store : station_cloud::CloudStore, ws : String, id : String, secs : Int64) -> Option[base_codec::Json] {
+  if !store.peers_current || store.removed() { return None }
+  let (_, waiting) = rigs_info_of(store, ws, secs)
+  for r in waiting {
+    if r.id == id { return Some(base_codec::json_obj([("id", base_codec::json_str(id))])) }
+  }
+  None
 }
 
 /// A workspace peer admitted to send `stillfail/station/2` rig RPCs to this rig in `ws`.

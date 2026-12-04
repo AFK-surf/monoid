@@ -26,13 +26,62 @@ struct RigHeardEntry {
   mut describe_json : String
 }
 
+struct RigSnapshotOrderEntry {
+  mut boot : String
+  mut rev : Int64
+  retired : Array[String]
+}
+
 struct RigOutboxState {
   carry : Map[String, RigCarryEntry]
   heard : Map[String, RigHeardEntry]
+  order : Map[String, RigSnapshotOrderEntry]
 }
 
 fn RigOutboxState::new() -> RigOutboxState {
-  RigOutboxState::{ carry: Map::new(), heard: Map::new() }
+  RigOutboxState::{ carry: Map::new(), heard: Map::new(), order: Map::new() }
+}
+
+/// 1:1 with Node `station/src/rigs/module.ts` (`RigSnapshotOrder::accept`):
+/// drops stale/out-of-order snapshots (`rig.hello`, `rig.changed`, `rig.describe`) by `(boot, rev)`.
+fn rig_snapshot_order_accept(outbox : RigOutboxState, ws : String, rig_id : String, snap : base_codec::Json) -> Bool {
+  let boot = json_str_field(snap, "boot")
+  if boot == "" { return true }
+  let rev = match base_codec::json_get(snap, "rev") {
+    Some(Num(f, _)) => {
+      let n = f.to_int64()
+      if n.to_double() != f { return true }
+      n
+    }
+    _ => return true
+  }
+  let k = rig_pair_key(ws, rig_id)
+  match outbox.order.get(k) {
+    None => {
+      outbox.order.set(k, RigSnapshotOrderEntry::{ boot: boot, rev: rev, retired: [] })
+      true
+    }
+    Some(cur) => {
+      if cur.boot == boot {
+        if rev < cur.rev { return false }
+        cur.rev = rev
+        return true
+      }
+      for r in cur.retired {
+        if r == boot { return false }
+      }
+      cur.retired.push(cur.boot)
+      if cur.retired.length() > 16 {
+        let next : Array[String] = []
+        for i in 1..<cur.retired.length() { next.push(cur.retired[i]) }
+        cur.retired.clear()
+        for x in next { cur.retired.push(x) }
+      }
+      cur.boot = boot
+      cur.rev = rev
+      true
+    }
+  }
 }
 
 fn rig_pair_key(ws : String, rig : String) -> String {
@@ -278,6 +327,8 @@ fn reconcile_rig_snapshot(
   snap : base_codec::Json,
 ) -> Unit {
   // 1. Optional `ended: { request, station, why }` explicit end notice.
+  //    Strictly verify target whole (`st_id == store.station_id`), request workspace (`r.ws == ws`),
+  //    and authenticated sender peer (`r.rig == rig_id`) so no other rig/workspace can forge `ended`.
   match base_codec::json_get(snap, "ended") {
     Some(Obj(fs)) => {
       let ended = base_codec::json_obj(fs)
@@ -285,7 +336,12 @@ fn reconcile_rig_snapshot(
       let st_id = json_str_field(ended, "station")
       let why = json_str_field(ended, "why")
       if req_id != "" && st_id == store.station_id {
-        rig_reqs.reqs.ended_there(req_id, if why != "" { why } else { "over" })
+        match rig_reqs.reqs.get(req_id) {
+          Some(r) if r.ws == ws && r.rig == rig_id => {
+            rig_reqs.reqs.ended_there(req_id, if why != "" { why } else { "over" })
+          }
+          _ => ()
+        }
       }
     }
     _ => ()
@@ -333,10 +389,13 @@ fn handle_rig_heard_and_flush(
   now_ms : Int64,
 ) -> Unit {
   if describe_json != "" {
-    record_rig_heard(outbox, ws, rig_id, true, describe_json, now_ms)
     match base_codec::json_parse(describe_json) {
-      Ok(snap) => reconcile_rig_snapshot(store, rig_reqs, ws, rig_id, snap)
-      Err(_) => ()
+      Ok(snap) => {
+        if !rig_snapshot_order_accept(outbox, ws, rig_id, snap) { return }
+        record_rig_heard(outbox, ws, rig_id, true, describe_json, now_ms)
+        reconcile_rig_snapshot(store, rig_reqs, ws, rig_id, snap)
+      }
+      Err(_) => record_rig_heard(outbox, ws, rig_id, true, describe_json, now_ms)
     }
   }
   let k = rig_pair_key(ws, rig_id)
@@ -388,8 +447,10 @@ fn handle_rig_workspace_snapshot(
       ]
       match forward_rig_rpc_raw(store.rig_host_bridge, ws, rid, rpc_fields) {
         Ok(desc_j) => {
-          record_rig_heard(outbox, ws, rid, true, base_codec::json_stringify(desc_j), now_ms)
-          reconcile_rig_snapshot(store, rig_reqs, ws, rid, desc_j)
+          if rig_snapshot_order_accept(outbox, ws, rid, desc_j) {
+            record_rig_heard(outbox, ws, rid, true, base_codec::json_stringify(desc_j), now_ms)
+            reconcile_rig_snapshot(store, rig_reqs, ws, rid, desc_j)
+          }
           let _ = rig_outbox_flush_one(store, rig_reqs, outbox, ws, rid, now_ms)
         }
         Err(_) => record_rig_heard(outbox, ws, rid, false, "", now_ms)
