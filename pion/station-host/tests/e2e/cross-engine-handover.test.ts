@@ -50,7 +50,7 @@ test("a handover by the launcher: Node → Pion → Pion → Node, the session a
     await turn(twins, [made], "chain-start", [
       ["start", mcp(1, "job_start", { name: "lasting", command: "echo started; exec sleep 600" })],
       ["post", mcp(2, "chat_post", { to: "$TO", text: "started", title: "Chain", kind: "all_done", done: "started the lasting job" })],
-    ]);
+    ], undefined, "node-home-send");
     const jobRow = () => {
       const db = s.db();
       try { return db.prepare("SELECT id, state, pgid FROM jobs").get() as { id: string; state: string; pgid: number | null }; } finally { db.close(); }
@@ -84,6 +84,15 @@ test("a handover by the launcher: Node → Pion → Pion → Node, the session a
       const cmd = commandOf(next);
       assert.ok(hop.to === "node" ? cmd.includes("main.js") : cmd.includes("stillfail-station-pion") && !cmd.includes("main.js"), `${hop.name}: the process serving is the release's: ${cmd}`);
       await twins.connect(s);
+      if (i === 0 || i === 2) {
+        at = hop.name + " keyed message replay";
+        const text = i === 0 ? "do: chain-start" : "do: chain-1";
+        const key = i === 0 ? "node-home-send" : "pion-home-send";
+        const replay = await s.ask("POST", `/threads/${made.thread}/messages`, { text }, { "idempotency-key": key });
+        assert.equal(replay.status, 200, replay.text);
+        using db = s.db();
+        assert.equal(db.prepare("SELECT count(*) AS n FROM entries WHERE thread=? AND text=?").get(made.thread, text)?.n, 1, at);
+      }
       // the event stream taken up where it was: what came after the last id it heard, no `missed`
       at = `${hop.name}: events`;
       stream = await events(s, lastId);
@@ -94,7 +103,7 @@ test("a handover by the launcher: Node → Pion → Pion → Node, the session a
       const [said] = await turn(twins, [made], `chain-${i}`, [
         ["list", mcp(1, "job_list", {})],
         ["post", mcp(2, "chat_post", { to: "$TO", text: `hop ${i}`, kind: "all_done", done: `hop ${i} answered` })],
-      ]);
+      ], undefined, i === 1 ? "pion-home-send" : undefined);
       assert.match(JSON.stringify(said!.post), /all_done/, `${hop.name}: the session's next turn posted`);
       assert.match(JSON.stringify(said!.list), new RegExp(job.id), `${hop.name}: the job listed`);
       // the job still running, in the group it had, that group alive

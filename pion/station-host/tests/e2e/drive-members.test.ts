@@ -88,6 +88,27 @@ test("members' drive over the member door: upload, list, read whole with its hea
     assert.equal(read.headers["stillfail-idempotent"], "1");
     assert.equal(read.headers["stillfail-build"], "0.1.9400");
 
+    const target = join(homeRoot, "existing.bin");
+    const original = Buffer.from("original");
+    writeFileSync(target, original);
+    const part = (id: string, offset: string, total: string, body: string) =>
+      adminRaw(home.conn, "PUT", "/drive/upload" + q({ root: homeRoot, path: "existing.bin", id, offset, total, replace: "1" }),
+        { "content-type": "application/octet-stream" }, Buffer.from(body));
+    const oversized = await part("up-over", "0", "10", "123456789012");
+    assert.equal(oversized.status, 400, oversized.body.toString());
+    assert.deepEqual(readFileSync(target), original);
+    const short = await part("up-parts", "0", "10", "123456");
+    assert.equal(short.status, 200, short.body.toString());
+    assert.deepEqual(json(short.body), { have: 6, entry: null });
+    assert.deepEqual(readFileSync(target), original);
+    const badFinal = await part("up-parts", "6", "10", "78901");
+    assert.equal(badFinal.status, 400, badFinal.body.toString());
+    assert.deepEqual(readFileSync(target), original);
+    const final = await part("up-parts", "6", "10", "7890");
+    assert.equal(final.status, 200, final.body.toString());
+    assert.equal(json(final.body).entry.size, 10);
+    assert.equal(readFileSync(target, "utf8"), "1234567890");
+
     // A keyed drive write is done once: its retry is given the first answer, its headers too, nothing made twice.
     const mk = () => adminRaw(home.conn, "POST", "/drive/mkdir", { "content-type": "application/json", "idempotency-key": "mk1" }, Buffer.from(JSON.stringify({ root: homeRoot, path: "made" })));
     const made = await mk();

@@ -39,7 +39,7 @@ fn MemberOnce::new(data : String = "") -> MemberOnce { MemberOnce::{ slots: Map:
 // The key a write is kept under, or "" for one that is not (a read, a read-only member's, no key, or one too long).
 fn MemberOnce::slot(self : MemberOnce, v : Viewer, method : String, headers : String, path : String) -> String {
   if v.read_only() { return "" }
-  self.slot_of(v.email, v.workspace, method, headers, path)
+  self.slot_of(v.email, if v.home { "" } else { v.workspace }, method, headers, path)
 }
 
 // A message's key handed over with no workspace (a kept-sends file from before workspaces were kept) is the viewer's,
@@ -124,7 +124,7 @@ fn kept_sends_file(data : String) -> String { data + "/run/kept-sends.json" }
 
 // What the process before kept of its messages (hub.ts `takeUpKeptSends`, admin.ts `keepSends`): kept here for the
 // rest of their time, the file then removed (one that does not read is told and removed).
-fn MemberOnce::take_up(self : MemberOnce, data : String) -> Option[String] {
+fn MemberOnce::take_up(self : MemberOnce, data : String, home : String = "") -> Option[String] {
   let file = kept_sends_file(data)
   let text = match station_sys::read_file_strict(file) { Ok(b) => b.to_string(); Err(_) => return None }
   let mut said : Option[String] = None
@@ -135,7 +135,9 @@ fn MemberOnce::take_up(self : MemberOnce, data : String) -> Option[String] {
         let at = match base_codec::json_get(s, "at") { Some(Num(n, _)) => n.to_int64(); _ => continue }
         let status = match base_codec::json_get(s, "status") { Some(Num(n, _)) => n.to_int(); _ => continue }
         let body = match base_codec::base64_decode(once_field(s, "body")) { Some(b) => b.to_string(); None => continue }
-        let slot = once_field(s, "viewer") + "\u{0}" + once_field(s, "workspace") + "\u{0}POST\u{0}/threads/" + thread.to_string() + "/messages\u{0}" + once_field(s, "key")
+        let ws = once_field(s, "workspace")
+        // Older host builds wrote the home workspace ID. Node's home viewer has no workspace in its slot.
+        let slot = once_field(s, "viewer") + "\u{0}" + (if ws == home { "" } else { ws }) + "\u{0}POST\u{0}/threads/" + thread.to_string() + "/messages\u{0}" + once_field(s, "key")
         // (its headers as Node kept them: `told_headers` gives them again)
         let kind = match base_codec::json_get(s, "headers") { Some(Obj(h)) => base_codec::json_stringify(base_codec::json_obj(h)); _ => "application/json" }
         if !self.slots.contains(slot) { self.slots.set(slot, KeptWrite::{ at: at, status: status, kind: kind, body: body }) }
@@ -245,10 +247,10 @@ fn OnceBook::held(self : OnceBook, slots : Map[String, KeptWrite]) -> MemberOnce
 }
 
 // What the process before kept of its messages, taken up (a warning when its file did not read).
-pub fn OnceBook::take_up(self : OnceBook) -> Option[String] {
+pub fn OnceBook::take_up(self : OnceBook, home : String = "") -> Option[String] {
   if self.data == "" { return None }
   let m = self.slots.lock()
-  let said = self.held(m).take_up(self.data)
+  let said = self.held(m).take_up(self.data, home=home)
   self.slots.unlock()
   said
 }

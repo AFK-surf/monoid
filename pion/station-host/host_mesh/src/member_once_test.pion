@@ -145,7 +145,7 @@ test "a part's book keeps what it took up for the next process, and lets a write
 
 test "a request's key in one step: kept, waiting, or now under way; an old message's key gone first" {
   let once = MemberOnce::new()
-  let v = Viewer::{ sub: "u", email: "a@example.com", name: "", role: "member", workspace: "w1", home: true, device: "", lock_base: None, lock_proof: None }
+  let v = Viewer::{ sub: "u", email: "a@example.com", name: "", role: "member", workspace: "w1", home: false, device: "", lock_base: None, lock_proof: None }
   let h = "{\"idempotency-key\":\"k\"}"
   let (s1, k1, w1) = once.take_slot(v, "POST", h, "/threads/7/messages", -1L, 1000L)
   debug_assert(s1 != "" && k1.is_none() && !w1, "the first: under way")
@@ -159,6 +159,32 @@ test "a request's key in one step: kept, waiting, or now under way; an old messa
   once.keep(legacy, host_http::Reply::{ status: 200, body: "{}" }, 1000L)
   let (s4, k4, _) = once.take_slot(v, "POST", h, "/threads/8/messages", -4L, 1000L + ONCE_KEEP_MS)
   debug_assert(k4.is_none() && s4 == once_slot_of("a@example.com", "w1", "POST", h, "/threads/8/messages"), "the workspace's key")
+}
+
+test "home and joined messages use Node's kept-sends workspace keys" {
+  let dir = once_dir("workspace-keys")
+  let file = kept_sends_file(dir)
+  let home = Viewer::{ sub: "u", email: "a@example.com", name: "", role: "member", workspace: "home", home: true, device: "", lock_base: None, lock_proof: None }
+  let joined = Viewer::{ ..home, workspace: "joined", home: false }
+  let once = MemberOnce::new(data=dir)
+  let msg = "/threads/7/messages"
+  let headers = "{\"idempotency-key\":\"k\"}"
+  let home_key = once_slot_of(home.email, "", "POST", headers, msg)
+  let joined_key = once_slot_of(joined.email, "joined", "POST", headers, msg)
+  debug_assert(once.slot(home, "POST", headers, msg) == home_key, "home slot matches Node's null workspace")
+  debug_assert(once.slot(joined, "POST", headers, msg) == joined_key, "joined slot names its workspace")
+  once.keep(home_key, host_http::Reply::{ status: 200, body: "home" }, 1000L)
+  once.keep(joined_key, host_http::Reply::{ status: 200, body: "joined" }, 1000L)
+  let raw = station_sys::read_file_strict(file).unwrap_or(Bytes::new(0)).to_string()
+  debug_assert(!raw.contains("\"workspace\":\"home\"") && raw.contains("\"workspace\":\"joined\""), "Pion writes Node's workspace fields")
+  for home_field in ["", "\"workspace\":\"home\","] {
+    let fixture = "{\"keptSends\":[{" + home_field + "\"viewer\":\"a@example.com\",\"thread\":7,\"key\":\"k\",\"at\":1000,\"status\":200,\"headers\":{},\"body\":\"aG9tZQ==\"},{\"viewer\":\"a@example.com\",\"workspace\":\"joined\",\"thread\":7,\"key\":\"k\",\"at\":1000,\"status\":200,\"headers\":{},\"body\":\"am9pbmVk\"}]}"
+    debug_assert(station_sys::write_file_atomic(file, fixture.to_bytes()), "write fixture")
+    let next = MemberOnce::new(data=dir)
+    debug_assert(next.take_up(dir, home="home").is_none(), "read fixture")
+    match next.kept_write(home_key, 2000L) { Some(k) => debug_assert(k.body == "home", "home key survives handover"); None => panic("missing home slot") }
+    match next.kept_write(joined_key, 2000L) { Some(k) => debug_assert(k.body == "joined", "joined key survives handover"); None => panic("missing joined slot") }
+  }
 }
 test "kept answers age by the wall clock: one of eleven minutes ago is no longer given" {
   let once = MemberOnce::new()

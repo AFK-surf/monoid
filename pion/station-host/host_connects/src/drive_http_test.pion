@@ -1,5 +1,22 @@
 import "base_codec"
 
+test "Drive upload validates byte counts before it can publish" {
+  for range in [(0L, 10L, 12L), (9L, 10L, 2L), (11L, 10L, 0L), (1L, -1L, 0L), (9223372036854775807L, 10L, 10L)] {
+    let (offset, total, length) = range
+    match upload_final(offset, total, length) {
+      Err(e) => debug_assert(e.status == 400, "invalid range returns 400")
+      Ok(_) => panic("invalid upload range accepted")
+    }
+  }
+  debug_assert(upload_final(0L, 10L, 6L) is Ok(false), "a short part cannot publish")
+  debug_assert(upload_final(6L, 10L, 4L) is Ok(true), "the final part can publish")
+  debug_assert(upload_final(0L, 0L, 0L) is Ok(true), "an empty file can publish")
+  for bad in ["", "1x", "-0", "9007199254740992", "18446744073709551626"] {
+    debug_assert(drive_upload_number(bad) == -1L, "invalid query number")
+  }
+  debug_assert(drive_upload_number("0010") == 10L, "decimal count")
+}
+
 test "P1-1: plaintext ws:// to non-loopback host is refused" {
   let h = hc_ws_connect("ws://example.com/socket".as_cstr(), 1000)
   debug_assert(h == 0L, "plaintext ws:// to remote host must be refused")

@@ -12,7 +12,7 @@ extern "C" fn hc_path_publish(src : Ptr, dst : Ptr, replace : Int) -> Int
 extern "C" fn hc_path_rename(src : Ptr, dst : Ptr) -> Int
 extern "C" fn hc_path_unlink(path : Ptr) -> Int
 extern "C" fn hc_path_rmdir(path : Ptr) -> Int
-extern "C" fn hc_path_sync(path : Ptr) -> Int
+extern "C" fn hc_path_finish_upload(path : Ptr, total : Int64) -> Int
 extern "C" fn hc_random_hex(nbytes : Int, out_len : Ptr) -> Ptr
 
 // Workspace-scoped Drive filesystem operations in `host_connects`.
@@ -564,16 +564,33 @@ pub fn drive_op_read(w : World, data : String, viewer : DriveViewer, root : Stri
   }
 }
 
-fn safe_upload_id(raw : String) -> String {
-  let sb = StringBuilder()
-  for i in 0..<raw.length() {
-    let c = raw.code_unit_at(i)
-    if (c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c == 45 || c == 95 {
-      sb.write_char(c.unsafe_to_char())
-    }
+fn valid_upload_id(id : String) -> Bool {
+  if id.length() < 1 || id.length() > 64 { return false }
+  for i in 0..<id.length() {
+    let c = id.code_unit_at(i)
+    if !((c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c == 45 || c == 95) { return false }
   }
-  let s = sb.to_string()
-  if s == "" { "up" } else { s }
+  true
+}
+
+// The Node route accepts only decimal digits and JavaScript safe integers.
+fn drive_upload_number(raw : String) -> Int64 {
+  if raw == "" { return -1L }
+  let mut n = 0L
+  for i in 0..<raw.length() {
+    let digit = raw.code_unit_at(i) - 48
+    if digit < 0 || digit > 9 { return -1L }
+    n = n * 10L + digit.to_int64()
+    if n > 9007199254740991L { return -1L }
+  }
+  n
+}
+
+fn upload_final(offset : Int64, total : Int64, length : Int64) -> Result[Bool, DriveErr] {
+  if offset < 0L || total < 0L || offset > total || length > total - offset {
+    return Err(d_err(400, "invalid_request", "invalid offset or total"))
+  }
+  Ok(length == total - offset)
 }
 
 pub fn drive_op_upload(
@@ -589,9 +606,11 @@ pub fn drive_op_upload(
   replace : Bool,
   anywhere : Bool,
 ) -> Result[(Int64, Option[base_codec::Json]), DriveErr] {
+  if !valid_upload_id(id) { return Err(d_err(400, "invalid_request", "an upload's id is 1 to 64 letters, digits, - or _")) }
+  let final = upload_final(offset, total, chunk.length().to_int64())?
   let (_, clean_rel, full) = resolve_drive_target(w, data, viewer, root, rel, anywhere, false)?
   if clean_rel == "" { return Err(d_err(400, "invalid_request", "file path required")) }
-  if offset < 0L || total < 0L { return Err(d_err(400, "invalid_request", "invalid offset or total")) }
+  if http::ascii_lower(drive_base_name(full)).starts_with(".stillfail-up-") { return Err(d_err(400, "invalid_request", "upload target is a staging file")) }
   if !replace {
     match stat_nofollow(full) {
       Ok(_) => return Err(d_err(409, "exists", "file already exists"))
@@ -599,7 +618,7 @@ pub fn drive_op_upload(
     }
   }
   let parent = drive_parent_dir(full)
-  let tmp = parent + "/.stillfail-up-" + safe_upload_id(id)
+  let tmp = parent + "/.stillfail-up-" + id
   let cur_have : Int64 = match stat_nofollow(tmp) {
     Ok(st) if st.is_symlink || st.is_dir => return Err(d_err(403, "path_escape", "upload temp path is not a regular file"))
     Ok(st) => st.size
@@ -608,23 +627,16 @@ pub fn drive_op_upload(
   if offset > cur_have {
     return Err(d_err_have(409, "upload_lost", "upload chunk gap", cur_have))
   }
-  let end_off = offset + chunk.length().to_int64()
-  let next_have = if end_off <= cur_have && cur_have > 0L {
-    cur_have
-  } else {
-    let sz_p = ptr_alloc(8L)
-    ptr_write_i64(sz_p, 0L, 0L)
-    let cs = chunk.to_string()
-    let rc = hc_path_write_at(tmp.as_cstr(), offset, cs.as_cstr(), chunk.length(), if offset == 0L { 1 } else { 0 }, sz_p)
-    let sz = ptr_read_i64(sz_p, 0L)
-    ptr_free(sz_p)
-    if rc == -1001 { return Err(d_err(403, "path_escape", "upload temp path refused (symlink or non-regular file)")) }
-    if rc < 0 { return Err(d_err(500, "io_error", "cannot write upload chunk")) }
-    if sz > cur_have { sz } else { cur_have }
-  }
-  if next_have < total {
-    return Ok((next_have, None))
-  }
+  let sz_p = ptr_alloc(8L)
+  ptr_write_i64(sz_p, 0L, 0L)
+  let cs = chunk.to_string()
+  let rc = hc_path_write_at(tmp.as_cstr(), offset, cs.as_cstr(), chunk.length(), if offset == 0L { 1 } else { 0 }, sz_p)
+  let size = ptr_read_i64(sz_p, 0L)
+  ptr_free(sz_p)
+  if rc == -1001 { return Err(d_err(403, "path_escape", "upload temp path refused (symlink or non-regular file)")) }
+  if rc < 0 { return Err(d_err(500, "io_error", "cannot write upload chunk")) }
+  // Only the request that ends at total may publish, regardless of bytes from an earlier attempt.
+  if !final { return Ok((size, None)) }
   if !replace {
     match stat_nofollow(full) {
       Ok(_) => {
@@ -634,7 +646,10 @@ pub fn drive_op_upload(
       Err(_) => ()
     }
   }
-  let _ = hc_path_sync(tmp.as_cstr())
+  if hc_path_finish_upload(tmp.as_cstr(), total) != 0 {
+    let _ = hc_path_unlink(tmp.as_cstr())
+    return Err(d_err(500, "io_error", "cannot finish upload"))
+  }
   let published = hc_path_publish(tmp.as_cstr(), full.as_cstr(), if replace { 1 } else { 0 })
   if published == -17 {
     let _ = hc_path_unlink(tmp.as_cstr())
