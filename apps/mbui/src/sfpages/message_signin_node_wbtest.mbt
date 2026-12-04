@@ -852,6 +852,126 @@ test "a manual Bitwarden pick whose account changed before it was filled is conf
 }
 
 ///|
+/// chat-signin's source with Bitwarden on, its `passwords` view unlocked as `unlocked` says (each change a new version),
+/// matching nothing of the site; a manual list of `items` answered at once, or held in `held` while `hold` says.
+fn signin_bitwarden_locking_src(
+  calls : Array[(String, Json)],
+  items : Array[(String, String, String)],
+  unlocked : @signals.Signal[Bool],
+  turns : Ref[Int],
+  hold : Ref[Bool],
+  held : Array[(Result[Json, Json]) -> Unit],
+) -> Source {
+  let base = signin_bitwarden_manual_src(calls, items)
+  {
+    ..base,
+    topic_read: fn(name, params) {
+      if name == "passwords" {
+        let u = unlocked.get()
+        {
+          value: Some({
+            "available": true,
+            "enabled": true,
+            "connected": true,
+            "unlocked": u,
+            "serverUrl": "https://vault.bitwarden.com",
+            "email": "lin@example.com",
+            "folderName": "",
+          }),
+          error: None,
+          version: turns.val,
+        }
+      } else {
+        (base.topic_read)(name, params)
+      }
+    },
+    call: fn(name, params, done) {
+      if name == "password.signinFill" && @settings.flag(Some(params), "manual") && hold.val {
+        calls.push((name, params))
+        held.push(done)
+      } else {
+        (base.call)(name, params, done)
+      }
+    },
+  }
+}
+
+///|
+test "the Bitwarden plugin locked while a card holds its logins: the panel of them closes, no name or account of the vault stays on the card or in a panel, one staged is let go of, and a list answered after is taken no more" {
+  let bw_post = fn() { signin_post_with(more={ "origin": Json::string("https://www.npmjs.com"), "farview": Json::boolean(false) }) }
+  for w in [760.0, 390.0] {
+    let unlocked = @signals.signal(true)
+    let turns = Ref(1)
+    let lock = fn(to : Bool) {
+      turns.val = turns.val + 1
+      unlocked.set(to)
+    }
+    let hold = Ref(false)
+    let held : Array[(Result[Json, Json]) -> Unit] = []
+    let calls : Array[(String, Json)] = []
+    let t = card_new(
+      w,
+      signin_bitwarden_locking_src(calls, signin_manual_items(1000), unlocked, turns, hold, held),
+      bw_post,
+      begun=signin_host(NoManager),
+    )
+    t.run_for(@ui.move_most_ms)
+    signin_press(t, "用 Bitwarden 登录")
+    signin_press(t, "手动选择条目")
+    t.run_for(@motion.dialog_ms)
+    assert_true(card_has(t, "Alpha 0"), msg="the logins' panel open at \{w}")
+    // (locked with the panel open: it closes, and nothing of the vault is left to search or to see)
+    lock(false)
+    t.run_for(@motion.dialog_ms)
+    t.run_for(@ui.move_most_ms)
+    assert_false(card_has(t, "Alpha 0"), msg="the panel gone at \{w}")
+    assert_false(card_has(t, "NPM Registry"), msg="no login left at \{w}")
+    assert_true(t.find("手动选择条目") is None, msg="the card asks again from the start at \{w}")
+    assert_true(t.find("用 Bitwarden 登录") is Some(_), msg="at \{w}")
+    card_audit(t, "let go as locked at \{w}", 0)
+    // (unlocked again, one picked and staged to confirm, then locked: the staged one let go of too)
+    lock(true)
+    t.run_for(@ui.move_most_ms)
+    signin_press(t, "用 Bitwarden 登录")
+    signin_press(t, "手动选择条目")
+    t.run_for(@motion.dialog_ms)
+    t.click(TextField, label="搜索")
+    t.type_text("npm")
+    t.run_for(@ui.move_most_ms)
+    signin_press(t, "NPM Registry")
+    t.run_for(@motion.dialog_ms)
+    assert_true(t.find("确认填入") is Some(_), msg="staged at \{w}")
+    lock(false)
+    t.run_for(@motion.dialog_ms)
+    t.run_for(@ui.move_most_ms)
+    assert_true(t.find("确认填入") is None, msg="nothing staged once locked at \{w}")
+    assert_false(card_has(t, "确认用「NPM Registry」（kevin）登录 https://www.npmjs.com，填入 Willow 上的浏览器？"), msg="at \{w}")
+    // (a list asked, the plugin locked before it came: when it comes it is taken no more, no panel opened)
+    lock(true)
+    t.run_for(@ui.move_most_ms)
+    signin_press(t, "用 Bitwarden 登录")
+    hold.val = true
+    signin_press(t, "手动选择条目")
+    assert_eq(held.length(), 1, msg="asked at \{w}")
+    lock(false)
+    t.run_for(@ui.move_most_ms)
+    (held[0])(
+      Ok({
+        "station": "Willow",
+        "stationAddress": "ws1/st1",
+        "manual": true,
+        "choices": Json::array([{ "id": "b0", "name": "Alpha 0", "username": "user0@example.com" }]),
+      }),
+    )
+    t.run_for(@motion.dialog_ms)
+    assert_false(card_has(t, "Alpha 0"), msg="a late list not shown at \{w}")
+    assert_true(t.find("手动选择条目") is None, msg="at \{w}")
+    let sent = calls.filter(fn(c) { @settings.text(Some(c.1), "itemId") != "" })
+    assert_true(sent.is_empty(), msg="nothing confirmed or sent at \{w}")
+  }
+}
+
+///|
 test "1Password manual pick (a panel of every login) enforces exact origin with TOTP and --otp, and aborts if station changes before op finishes" {
   let other_items = "[{\"id\":\"op1\",\"title\":\"NPM Registry\",\"additional_information\":\"kevin\",\"vault\":{\"id\":\"v1\"},\"urls\":[{\"href\":\"https://registry.npmjs.org\"}]},{\"id\":\"op2\",\"title\":\"Other\",\"additional_information\":\"bob\",\"vault\":{\"id\":\"v2\"},\"urls\":[{\"href\":\"https://other.test\"}]}]"
   let make_src = fn(calls : Array[(String, Json)]) -> Source {

@@ -1363,7 +1363,9 @@ test("Bitwarden answers a site's sign-in card: choices without secrets, single m
     if (req.url.startsWith("https://bw.test.local/identity/accounts/prelogin")) return Promise.resolve(jsonResponse(200, kdf));
     if (req.url.startsWith("https://bw.test.local/identity/connect/token")) {
       const form = fromUtf8(req.body ?? new Uint8Array());
-      if (!form.includes(encodeURIComponent(expectedHash))) return Promise.resolve(jsonResponse(400, { error_description: "invalid username or password" }));
+      // (a session's refresh, as an unlock after a lock asks, taken too)
+      const refresh = form.includes("grant_type=refresh_token");
+      if (!refresh && !form.includes(encodeURIComponent(expectedHash))) return Promise.resolve(jsonResponse(400, { error_description: "invalid username or password" }));
       return Promise.resolve(jsonResponse(200, { access_token: "a", refresh_token: "r", expires_in: 3600, Key: protectedKey, Kdf: 0, KdfIterations: 5000 }));
     }
     if (req.url.startsWith("https://bw.test.local/api/sync")) return Promise.resolve(jsonResponse(200, makeSync()));
@@ -1634,4 +1636,38 @@ test("Bitwarden answers a site's sign-in card: choices without secrets, single m
   const locked = await ask(17, { site: "https://other.test" });
   assert.equal(locked.error?.code, "password_locked");
   assert.equal(fills.length, 6);
+
+  // A confirmation asked under one unlock fills nothing once the plugin was locked and unlocked again while the person
+  // was asked (a fresh unlock is a fresh vault session): refused as locked, nothing sent; asked again, it fills
+  const unlockedFresh = await askCall(host, core, ui, 360, "password.unlock", { workspace: "ws", masterPassword });
+  assert.ok(unlockedFresh.ok !== undefined, JSON.stringify(unlockedFresh));
+  assert.ok(Array.isArray((await ask(361, { id: "si-epoch", site: "https://example.com" })).ok?.choices));
+  const askOnce = host.secureAsk;
+  let relocked = false;
+  host.secureAsk = () => Effect.promise(async () => {
+    biometricAsks += 1;
+    // (the person's presence asked for the fill: meanwhile locked and unlocked again, once)
+    if (relocked) return;
+    relocked = true;
+    await askCall(host, core, ui, 362, "password.lock", { workspace: "ws" });
+    await askCall(host, core, ui, 363, "password.unlock", { workspace: "ws", masterPassword });
+  });
+  const pick = { id: "si-epoch", site: "https://example.com", itemId: "ex-1", account: "carol@work", confirmed: true, expect: "ws/st" };
+  // (the presence asked waits on calls of its own: settled until the fill is answered)
+  call(core, ui, 364, "password.signinFill", { workspace: "ws", station: "ws/st", ...pick });
+  const answeredAt = () => host.emitted.findIndex(([, m]) => (m as { id?: number }).id === 364 && ("ok" in (m as object) || "error" in (m as object)));
+  for (let i = 0; i < 10 && answeredAt() < 0; i++) await host.settle();
+  assert.ok(answeredAt() >= 0, "the fill is answered");
+  const [[, acrossAnswer]] = host.emitted.splice(answeredAt(), 1);
+  const acrossUnlocks = acrossAnswer as { ok?: Record<string, unknown>; error?: { code: string; message: string } };
+  host.secureAsk = askOnce;
+  assert.equal(acrossUnlocks.error?.code, "password_locked", "a fresh vault session needs a fresh confirmation");
+  assert.equal(fills.length, 6, "nothing is sent for a confirmation of an earlier unlock");
+  // (the lock let go of what the card was shown: the same pick lists again, then confirmed afresh it fills)
+  const listedAgain = await ask(365, pick);
+  assert.ok(Array.isArray(listedAgain.ok?.choices), "listed again after the lock");
+  assert.equal(fills.length, 6);
+  const confirmedAgain = await ask(366, pick);
+  assert.equal(confirmedAgain.ok?.filled, true);
+  assert.equal(fills.length, 7);
 });

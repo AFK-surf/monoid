@@ -64,6 +64,15 @@ let signin_bitwarden_to : @sf.LiveMap[String, String] = @sf.LiveMap::new()
 let signin_bitwarden_used : @sf.LiveMap[String, Bool] = @sf.LiveMap::new()
 
 ///|
+/// The cards holding what the Bitwarden plugin gave them (its logins, one staged to confirm, a list asked of it): let go
+/// of as the plugin locks, is turned off or let go of, or opens another vault or folder (signin_bitwarden_let_go).
+let signin_bitwarden_holding : @sf.LiveMap[String, Bool] = @sf.LiveMap::new()
+
+///|
+/// Each card's latest Bitwarden ask by its turn: an answer of an earlier one, or of one let go of, is taken no more.
+let signin_bitwarden_turns : Map[String, Int] = Map([])
+
+///|
 /// Whether each card's sign-in is to be kept in the vault (its menu's choice; kept unless said otherwise).
 let signin_keep : @sf.LiveMap[String, Bool] = @sf.LiveMap::new()
 
@@ -86,6 +95,8 @@ fn signin_reset() -> Unit {
   signin_notes.clear()
   signin_bitwarden_to.clear()
   signin_bitwarden_used.clear()
+  signin_bitwarden_holding.clear()
+  signin_bitwarden_turns.clear()
   signin_keep.clear()
   signin_menu.val = ""
   signin_saving.clear()
@@ -142,6 +153,64 @@ fn signin_stop(id : String) -> Unit {
   signin_steps.remove(id)
   signin_notes.remove(id)
   signin_bitwarden_to.remove(id)
+  signin_bitwarden_holding.remove(id)
+}
+
+///|
+/// A new Bitwarden ask of card `id`: its turn, every answer of one before it taken no more.
+fn signin_bitwarden_turn(id : String) -> Int {
+  let turn = signin_bitwarden_turns.get(id).unwrap_or(0) + 1
+  signin_bitwarden_turns[id] = turn
+  signin_bitwarden_holding[id] = true
+  turn
+}
+
+///|
+/// Whether `turn` is still card `id`'s latest Bitwarden ask.
+fn signin_bitwarden_current(id : String, turn : Int) -> Bool {
+  signin_bitwarden_turns.get(id) == Some(turn)
+}
+
+///|
+/// What the Bitwarden plugin of `station`'s workspace is unlocked as (its server, account and folder), "" while it is
+/// off, let go of or locked: a card's logins are of that alone.
+fn signin_bitwarden_session(core : @settings.Core, station : String) -> String {
+  let view = (core.topic)("passwords", { "workspace": @settings.str(@settings.workspace_of(station)) }).get().value
+  if @settings.flag(view, "enabled") && @settings.flag(view, "connected") && @settings.flag(view, "unlocked") {
+    @settings.text(view, "serverUrl") + "\n" + @settings.text(view, "email") + "\n" + @settings.text(view, "folderName")
+  } else {
+    ""
+  }
+}
+
+///|
+/// The Bitwarden plugin locked, turned off, let go of or opened on another vault or folder: card `id` lets go of what
+/// it gave (the logins, the one staged, an ask on its way, whose answer is taken no more), its panel of them closes, and
+/// the card asks again from the start.
+fn signin_bitwarden_let_go(id : String) -> Unit {
+  match signin_runs.get(id) {
+    Some(r) => {
+      r.manual_req_seq = r.manual_req_seq + 1
+      r.manual_loading.set(false)
+      r.confirm_item.set(None)
+      r.choices.set([])
+      r.expect = ""
+    }
+    None => ()
+  }
+  signin_bitwarden_turns[id] = signin_bitwarden_turns.get(id).unwrap_or(0) + 1
+  signin_bitwarden_used.remove(id)
+  signin_stop(id)
+}
+
+///|
+/// Whether a card of `status` still waits for a login to be given it (not done, left, filling, asking a code or the
+/// person).
+fn signin_waits_login(status : String) -> Bool {
+  match status {
+    "done" | "left" | "expired" | "filling" | "code" | "person" => false
+    _ => true
+  }
 }
 
 ///|
@@ -236,12 +305,19 @@ fn signin_op_no_match(ask : SignInAsk, all : Array[@hostapi.PasswordLogin]) -> U
 /// 手动选择条目 (or 重新选择) pressed, `from` the button: the vault's logins picked from in a panel beside it (a sheet
 /// on 小屏), never listed on the card. 1Password's are the list already read; Bitwarden's whole list (names and
 /// accounts, no password) is asked of the core first, once, the button at work meanwhile.
-fn signin_pick_manual(core : @settings.Core, station : String, session : String, ask : SignInAsk, from : @view.View) -> Unit {
+fn signin_pick_manual(
+  core : @settings.Core,
+  station : String,
+  session : String,
+  ask : SignInAsk,
+  from : @view.View,
+  live : () -> SignInAsk,
+) -> Unit {
   let run = signin_run(ask.id)
   run.manual = true
   if run.source == "bitwarden" && run.choices.untracked().is_empty() {
     let sess = if run.session != "" { run.session } else { session }
-    signin_bitwarden_manual(core, station, sess, ask, from)
+    signin_bitwarden_manual(core, station, sess, ask, from, live)
     return
   }
   signin_manual_open(ask, from)
@@ -277,13 +353,15 @@ fn signin_manual_open(ask : SignInAsk, from : @view.View) -> Unit {
           |> ignore
         })
         |> ignore
-        let found = fn() { signin_found(hay, query.get()) }
+        // (found once each time the words change, read by the line saying none and by the list alike)
+        let found = col.memo(fn() { signin_found(hay, query.get()) })
         col.show(fn() { found().is_empty() }, fn(e) {
           @sf.words_node(e, fn() { @sf.t("common.noMatch") }, fn() { @sf.ask_note }) |> ignore
         })
         @sf.panel_list_node(col, found, est=signin_pick_row_est, fn(row, k) {
           let l = all[k]
-          let label = if l.title == "" { l.username } else { l.title }
+          // (a login of no name says its account in its place, one of neither a dash: never a blank row)
+          let label = if l.title != "" { l.title } else if l.username != "" { l.username } else { "—" }
           let note = if l.title == "" { "" } else { l.username }
           @sf.choice_row_node(row, fn() { label }, fn() { staged != "" && l.id == staged }, note=fn() { note }, press=fn() {
             close()
@@ -295,6 +373,8 @@ fn signin_manual_open(ask : SignInAsk, from : @view.View) -> Unit {
         |> ignore
       })
       |> ignore
+      // (its card let go of the logins, the plugin locked or another vault opened: the panel of them goes too)
+      pv.reacts(fn() { r.choices.get().is_empty() }, fn(gone) { if gone { close() } })
     },
     from=Node(from),
     tall=signin_pick_tall,
@@ -345,7 +425,15 @@ fn signin_manual_waits(id : String) -> Bool {
 ///|
 /// Bitwarden's logins for a manual pick of card `ask`, all of them, asked of the core (`manual`: names and accounts,
 /// no password, as 1Password's list is read whole); come, picked from beside `from` while the card still waits.
-fn signin_bitwarden_manual(core : @settings.Core, station : String, session : String, ask : SignInAsk, from : @view.View) -> Unit {
+fn signin_bitwarden_manual(
+  core : @settings.Core,
+  station : String,
+  session : String,
+  ask : SignInAsk,
+  from : @view.View,
+  live : () -> SignInAsk,
+) -> Unit {
+  let turn = signin_bitwarden_turn(ask.id)
   let run = signin_run(ask.id)
   run.source = "bitwarden"
   run.session = session
@@ -363,8 +451,10 @@ fn signin_bitwarden_manual(core : @settings.Core, station : String, session : St
     ("manual", Json::boolean(true)),
   ]
   (core.call)("password.signinFill", @settings.obj(params), fn(r) {
+    // (an answer of an ask let go of, or of one before the latest, is taken no more)
     match signin_runs.get(ask.id) {
-      Some(cur) if cur.manual_req_seq == seq => cur.manual_loading.set(false)
+      Some(cur) if cur.manual_req_seq == seq && signin_bitwarden_current(ask.id, turn) =>
+        cur.manual_loading.set(false)
       _ => return
     }
     match r {
@@ -374,7 +464,8 @@ fn signin_bitwarden_manual(core : @settings.Core, station : String, session : St
         cur.expect = @settings.text(Some(v), "stationAddress")
         signin_bitwarden_to[ask.id] = @settings.text(Some(v), "station")
         cur.choices.set(signin_bitwarden_logins(v))
-        if signin_manual_waits(ask.id) {
+        // (opened only while the card still waits for a login: not once it was done, left or asks something else)
+        if signin_manual_waits(ask.id) && signin_waits_login(@signals.untracked(live).status) {
           signin_manual_open(ask, from)
         }
       }
@@ -583,6 +674,7 @@ fn signin_bitwarden(
 ) -> Unit {
   signin_stop(ask.id)
   signin_steps[ask.id] = "bitwarden"
+  let turn = signin_bitwarden_turn(ask.id)
   let params : Array[(String, Json)] = [
     ("workspace", @settings.str(@settings.workspace_of(station))),
     ("station", @settings.str(station)),
@@ -601,6 +693,8 @@ fn signin_bitwarden(
     params.push(("expect", @settings.str(expect)))
   }
   (core.call)("password.signinFill", @settings.obj(params), fn(r) {
+    // (an answer of an ask let go of, or of one before the latest, is taken no more)
+    guard signin_bitwarden_current(ask.id, turn) else { return }
     match r {
       Err(e) =>
         if !manual && item == "" && @settings.text(Some(e), "code") == "password_no_match" {
@@ -608,6 +702,7 @@ fn signin_bitwarden(
           let run = signin_run(ask.id)
           run.source = "bitwarden"
           run.session = session
+          signin_bitwarden_holding[ask.id] = true
           signin_notes[ask.id] = @settings.error_text(e)
           signin_steps[ask.id] = "no_match"
         } else {
@@ -621,6 +716,7 @@ fn signin_bitwarden(
             signin_bitwarden_used[ask.id] = true
           }
           signin_steps.remove(ask.id)
+          signin_bitwarden_holding.remove(ask.id)
         } else {
           let run = signin_run(ask.id)
           run.source = "bitwarden"

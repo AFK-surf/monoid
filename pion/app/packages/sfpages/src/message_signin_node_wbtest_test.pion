@@ -798,20 +798,111 @@ test "a manual Bitwarden pick whose account changed before it was filled is conf
 }
 
 ///|
+/// chat-signin's source with Bitwarden on, its `passwords` view unlocked as `unlocked` says (each change a new version),
+/// matching nothing of the site; a manual list of `items` answered at once, or held in `held` while `hold` says.
+fn signin_bitwarden_locking_src(calls : Array[(String, mbt_compat::MbtJson)], items : Array[(String, String, String)], unlocked : signals::Signal[Bool], turns : mbt_compat::Ref[Int], hold : mbt_compat::Ref[Bool], held : Array[(Result[mbt_compat::MbtJson, mbt_compat::MbtJson]) -> Unit]) -> sfbase::Source {
+  let base = signin_bitwarden_manual_src(calls, items)
+  { let __mbt_su_b_196 : sfbase::Source = base; sfbase::Source::{ topic_read: fn(name, params) {
+    if name == "passwords" {
+      let u = unlocked.get()
+      sfbase::Topic::{
+        value: Some(mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("available", mbt_compat::MbtJson::True), ("enabled", mbt_compat::MbtJson::True), ("connected", mbt_compat::MbtJson::True), ("unlocked", (if u { mbt_compat::MbtJson::True } else { mbt_compat::MbtJson::False })), ("serverUrl", mbt_compat::MbtJson::String("https://vault.bitwarden.com")), ("email", mbt_compat::MbtJson::String("lin@example.com")), ("folderName", mbt_compat::MbtJson::String(""))]))),
+        error: Option::None,
+        version: turns.v,
+      }
+    } else {
+      (base.topic_read)(name, params)
+    }
+  }, topic_key: __mbt_su_b_196.topic_key, topic_keyed: __mbt_su_b_196.topic_keyed, topic_scope: __mbt_su_b_196.topic_scope, topic_alive: __mbt_su_b_196.topic_alive, topic_lease_own: __mbt_su_b_196.topic_lease_own, waits: __mbt_su_b_196.waits, generation: __mbt_su_b_196.generation, call: fn(name, params, done) {
+    if name == "password.signinFill" && settings::flag(Some(params), "manual") && hold.v {
+      calls.push((name, params))
+      held.push(done)
+    } else {
+      (base.call)(name, params, done)
+    }
+  }, call_bytes: __mbt_su_b_196.call_bytes, read_bytes: __mbt_su_b_196.read_bytes, read_going: __mbt_su_b_196.read_going, stream: __mbt_su_b_196.stream, cancel: __mbt_su_b_196.cancel, sign_in: __mbt_su_b_196.sign_in, signing_in: __mbt_su_b_196.signing_in, sign_in_step: __mbt_su_b_196.sign_in_step, picture: __mbt_su_b_196.picture, picture_waits: __mbt_su_b_196.picture_waits, fatal: __mbt_su_b_196.fatal, file: __mbt_su_b_196.file, poster: __mbt_su_b_196.poster, draft_picture: __mbt_su_b_196.draft_picture, images: __mbt_su_b_196.images, now: __mbt_su_b_196.now, leave: __mbt_su_b_196.leave, release: __mbt_su_b_196.release, refresh: __mbt_su_b_196.refresh, read_only: __mbt_su_b_196.read_only, reads_ahead: __mbt_su_b_196.reads_ahead, asks_devices: __mbt_su_b_196.asks_devices, asks_outline: __mbt_su_b_196.asks_outline, switches_ahead: __mbt_su_b_196.switches_ahead, asks_station_updates: __mbt_su_b_196.asks_station_updates, asks_station_move: __mbt_su_b_196.asks_station_move, asks_station_workspaces: __mbt_su_b_196.asks_station_workspaces, asks_terminals: __mbt_su_b_196.asks_terminals, asks_agent_rates: __mbt_su_b_196.asks_agent_rates, swr_views: __mbt_su_b_196.swr_views, gates_opens: __mbt_su_b_196.gates_opens } }
+}
+
+///|
+test "the Bitwarden plugin locked while a card holds its logins: the panel of them closes, no name or account of the vault stays on the card or in a panel, one staged is let go of, and a list answered after is taken no more" {
+  let bw_post = fn() { signin_post_with(more=({ let __mbt_pairs_937_46 : Array[(String, mbt_compat::MbtJson)] = [("origin", mbt_compat::MbtJson::String("https://www.npmjs.com")), ("farview", mbt_compat::MbtJson::False)]; mbt_compat::ordered_map_from_array(__mbt_pairs_937_46) })) }
+  for w in [760.0, 390.0] {
+    let unlocked = signals::signal(true)
+    let turns = mbt_compat::ref_new(1)
+    let lock = fn(to : Bool) {
+      turns.v = turns.v + 1
+      unlocked.set(to)
+    }
+    let hold = mbt_compat::ref_new(false)
+    let held : Array[(Result[mbt_compat::MbtJson, mbt_compat::MbtJson]) -> Unit] = []
+    let calls : Array[(String, mbt_compat::MbtJson)] = []
+    let t = card_new(w, signin_bitwarden_locking_src(calls, signin_manual_items(1000), unlocked, turns, hold, held), bw_post, begun=signin_host(.NoManager))
+    t.run_for(ui::move_most_ms)
+    signin_press(t, "用 Bitwarden 登录")
+    signin_press(t, "手动选择条目")
+    t.run_for(motion::dialog_ms)
+    { let __mbt_aa_197 = card_has(t, "Alpha 0"); let __mbt_aa_198 : String = "the logins' panel open at \{mbt_compat::double_to_string(w)}"; if !(__mbt_aa_197) { panic("assertion failed at message_signin_node_wbtest.mbt:958: " + __mbt_aa_198) } }
+    // (locked with the panel open: it closes, and nothing of the vault is left to search or to see)
+    lock(false)
+    t.run_for(motion::dialog_ms)
+    t.run_for(ui::move_most_ms)
+    { let __mbt_aa_199 = card_has(t, "Alpha 0"); let __mbt_aa_200 : String = "the panel gone at \{mbt_compat::double_to_string(w)}"; if __mbt_aa_199 { panic("assertion failed at message_signin_node_wbtest.mbt:963: " + __mbt_aa_200) } }
+    { let __mbt_aa_201 = card_has(t, "NPM Registry"); let __mbt_aa_202 : String = "no login left at \{mbt_compat::double_to_string(w)}"; if __mbt_aa_201 { panic("assertion failed at message_signin_node_wbtest.mbt:964: " + __mbt_aa_202) } }
+    { let __mbt_aa_203 = t.find("手动选择条目") is Option::None; let __mbt_aa_204 : String = "the card asks again from the start at \{mbt_compat::double_to_string(w)}"; if !(__mbt_aa_203) { panic("assertion failed at message_signin_node_wbtest.mbt:965: " + __mbt_aa_204) } }
+    { let __mbt_aa_205 = t.find("用 Bitwarden 登录") is Some(_); let __mbt_aa_206 : String = "at \{mbt_compat::double_to_string(w)}"; if !(__mbt_aa_205) { panic("assertion failed at message_signin_node_wbtest.mbt:966: " + __mbt_aa_206) } }
+    (match card_audit(t, "let go as locked at \{mbt_compat::double_to_string(w)}", 0) { Ok(__mbt_ok_137) => __mbt_ok_137, Err(__mbt_err_138) => panic((__mbt_err_138).to_string()) })
+    // (unlocked again, one picked and staged to confirm, then locked: the staged one let go of too)
+    lock(true)
+    t.run_for(ui::move_most_ms)
+    signin_press(t, "用 Bitwarden 登录")
+    signin_press(t, "手动选择条目")
+    t.run_for(motion::dialog_ms)
+    t.click(.TextField, label="搜索")
+    t.type_text("npm")
+    t.run_for(ui::move_most_ms)
+    signin_press(t, "NPM Registry")
+    t.run_for(motion::dialog_ms)
+    { let __mbt_aa_207 = t.find("确认填入") is Some(_); let __mbt_aa_208 : String = "staged at \{mbt_compat::double_to_string(w)}"; if !(__mbt_aa_207) { panic("assertion failed at message_signin_node_wbtest.mbt:979: " + __mbt_aa_208) } }
+    lock(false)
+    t.run_for(motion::dialog_ms)
+    t.run_for(ui::move_most_ms)
+    { let __mbt_aa_209 = t.find("确认填入") is Option::None; let __mbt_aa_210 : String = "nothing staged once locked at \{mbt_compat::double_to_string(w)}"; if !(__mbt_aa_209) { panic("assertion failed at message_signin_node_wbtest.mbt:983: " + __mbt_aa_210) } }
+    { let __mbt_aa_211 = card_has(t, "确认用「NPM Registry」（kevin）登录 https://www.npmjs.com，填入 Willow 上的浏览器？"); let __mbt_aa_212 : String = "at \{mbt_compat::double_to_string(w)}"; if __mbt_aa_211 { panic("assertion failed at message_signin_node_wbtest.mbt:984: " + __mbt_aa_212) } }
+    // (a list asked, the plugin locked before it came: when it comes it is taken no more, no panel opened)
+    lock(true)
+    t.run_for(ui::move_most_ms)
+    signin_press(t, "用 Bitwarden 登录")
+    hold.v = true
+    signin_press(t, "手动选择条目")
+    { let __mbt_aa_213 = held.length(); let __mbt_aa_214 = 1; let __mbt_aa_215 : String = "asked at \{mbt_compat::double_to_string(w)}"; if !(__mbt_aa_213 == __mbt_aa_214) { panic("assert_eq failed at message_signin_node_wbtest.mbt:991" + ": " + __mbt_aa_215) } }
+    lock(false)
+    t.run_for(ui::move_most_ms)
+    (held[0])(
+      Ok(mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("station", mbt_compat::MbtJson::String("Willow")), ("stationAddress", mbt_compat::MbtJson::String("ws1/st1")), ("manual", mbt_compat::MbtJson::True), ("choices", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("id", mbt_compat::MbtJson::String("b0")), ("name", mbt_compat::MbtJson::String("Alpha 0")), ("username", mbt_compat::MbtJson::String("user0@example.com"))]))]))]))),
+    )
+    t.run_for(motion::dialog_ms)
+    { let __mbt_aa_216 = card_has(t, "Alpha 0"); let __mbt_aa_217 : String = "a late list not shown at \{mbt_compat::double_to_string(w)}"; if __mbt_aa_216 { panic("assertion failed at message_signin_node_wbtest.mbt:1003: " + __mbt_aa_217) } }
+    { let __mbt_aa_218 = t.find("手动选择条目") is Option::None; let __mbt_aa_219 : String = "at \{mbt_compat::double_to_string(w)}"; if !(__mbt_aa_218) { panic("assertion failed at message_signin_node_wbtest.mbt:1004: " + __mbt_aa_219) } }
+    let sent = mbt_compat::arr_filter(calls, fn(c) { settings::text(Some(c.1), "itemId") != "" })
+    { let __mbt_aa_220 = sent.is_empty(); let __mbt_aa_221 : String = "nothing confirmed or sent at \{mbt_compat::double_to_string(w)}"; if !(__mbt_aa_220) { panic("assertion failed at message_signin_node_wbtest.mbt:1006: " + __mbt_aa_221) } }
+  }
+}
+
+///|
 test "1Password manual pick (a panel of every login) enforces exact origin with TOTP and --otp, and aborts if station changes before op finishes" {
   let other_items = "[{\"id\":\"op1\",\"title\":\"NPM Registry\",\"additional_information\":\"kevin\",\"vault\":{\"id\":\"v1\"},\"urls\":[{\"href\":\"https://registry.npmjs.org\"}]},{\"id\":\"op2\",\"title\":\"Other\",\"additional_information\":\"bob\",\"vault\":{\"id\":\"v2\"},\"urls\":[{\"href\":\"https://other.test\"}]}]"
   let make_src = fn(calls : Array[(String, mbt_compat::MbtJson)]) -> sfbase::Source {
     let base = signin_src(calls=calls)
-    { let __mbt_su_b_196 : sfbase::Source = base; sfbase::Source::{ topic_read: __mbt_su_b_196.topic_read, topic_key: __mbt_su_b_196.topic_key, topic_keyed: __mbt_su_b_196.topic_keyed, topic_scope: __mbt_su_b_196.topic_scope, topic_alive: __mbt_su_b_196.topic_alive, topic_lease_own: __mbt_su_b_196.topic_lease_own, waits: __mbt_su_b_196.waits, generation: __mbt_su_b_196.generation, call: fn(name, params, done) {
+    { let __mbt_su_b_222 : sfbase::Source = base; sfbase::Source::{ topic_read: __mbt_su_b_222.topic_read, topic_key: __mbt_su_b_222.topic_key, topic_keyed: __mbt_su_b_222.topic_keyed, topic_scope: __mbt_su_b_222.topic_scope, topic_alive: __mbt_su_b_222.topic_alive, topic_lease_own: __mbt_su_b_222.topic_lease_own, waits: __mbt_su_b_222.waits, generation: __mbt_su_b_222.generation, call: fn(name, params, done) {
       if name == "signin.fill" {
         calls.push((name, params))
         done(Ok(mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("ok", mbt_compat::MbtJson::True)]))))
       } else {
         (base.call)(name, params, done)
       }
-    }, call_bytes: __mbt_su_b_196.call_bytes, read_bytes: __mbt_su_b_196.read_bytes, read_going: __mbt_su_b_196.read_going, stream: __mbt_su_b_196.stream, cancel: __mbt_su_b_196.cancel, sign_in: __mbt_su_b_196.sign_in, signing_in: __mbt_su_b_196.signing_in, sign_in_step: __mbt_su_b_196.sign_in_step, picture: __mbt_su_b_196.picture, picture_waits: __mbt_su_b_196.picture_waits, fatal: __mbt_su_b_196.fatal, file: __mbt_su_b_196.file, poster: __mbt_su_b_196.poster, draft_picture: __mbt_su_b_196.draft_picture, images: __mbt_su_b_196.images, now: __mbt_su_b_196.now, leave: __mbt_su_b_196.leave, release: __mbt_su_b_196.release, refresh: __mbt_su_b_196.refresh, read_only: __mbt_su_b_196.read_only, reads_ahead: __mbt_su_b_196.reads_ahead, asks_devices: __mbt_su_b_196.asks_devices, asks_outline: __mbt_su_b_196.asks_outline, switches_ahead: __mbt_su_b_196.switches_ahead, asks_station_updates: __mbt_su_b_196.asks_station_updates, asks_station_move: __mbt_su_b_196.asks_station_move, asks_station_workspaces: __mbt_su_b_196.asks_station_workspaces, asks_terminals: __mbt_su_b_196.asks_terminals, asks_agent_rates: __mbt_su_b_196.asks_agent_rates, swr_views: __mbt_su_b_196.swr_views, gates_opens: __mbt_su_b_196.gates_opens } }
+    }, call_bytes: __mbt_su_b_222.call_bytes, read_bytes: __mbt_su_b_222.read_bytes, read_going: __mbt_su_b_222.read_going, stream: __mbt_su_b_222.stream, cancel: __mbt_su_b_222.cancel, sign_in: __mbt_su_b_222.sign_in, signing_in: __mbt_su_b_222.signing_in, sign_in_step: __mbt_su_b_222.sign_in_step, picture: __mbt_su_b_222.picture, picture_waits: __mbt_su_b_222.picture_waits, fatal: __mbt_su_b_222.fatal, file: __mbt_su_b_222.file, poster: __mbt_su_b_222.poster, draft_picture: __mbt_su_b_222.draft_picture, images: __mbt_su_b_222.images, now: __mbt_su_b_222.now, leave: __mbt_su_b_222.leave, release: __mbt_su_b_222.release, refresh: __mbt_su_b_222.refresh, read_only: __mbt_su_b_222.read_only, reads_ahead: __mbt_su_b_222.reads_ahead, asks_devices: __mbt_su_b_222.asks_devices, asks_outline: __mbt_su_b_222.asks_outline, switches_ahead: __mbt_su_b_222.switches_ahead, asks_station_updates: __mbt_su_b_222.asks_station_updates, asks_station_move: __mbt_su_b_222.asks_station_move, asks_station_workspaces: __mbt_su_b_222.asks_station_workspaces, asks_terminals: __mbt_su_b_222.asks_terminals, asks_agent_rates: __mbt_su_b_222.asks_agent_rates, swr_views: __mbt_su_b_222.swr_views, gates_opens: __mbt_su_b_222.gates_opens } }
   }
-  let exact_post = fn() { signin_post_with(more=({ let __mbt_pairs_907_49 : Array[(String, mbt_compat::MbtJson)] = [("origin", mbt_compat::MbtJson::String("https://github.com")), ("farview", mbt_compat::MbtJson::False)]; mbt_compat::ordered_map_from_array(__mbt_pairs_907_49) })) }
+  let exact_post = fn() { signin_post_with(more=({ let __mbt_pairs_1027_49 : Array[(String, mbt_compat::MbtJson)] = [("origin", mbt_compat::MbtJson::String("https://github.com")), ("farview", mbt_compat::MbtJson::False)]; mbt_compat::ordered_map_from_array(__mbt_pairs_1027_49) })) }
   // Without exact origin (older station / Farview): manual pick is disabled and falls back to on-screen sign-in
   let calls0 : Array[(String, mbt_compat::MbtJson)] = []
   let t0 = card_new(760.0, make_src(calls0), fn() { signin_post_with() }, begun=fn() {
@@ -824,7 +915,7 @@ test "1Password manual pick (a panel of every login) enforces exact origin with 
   })
   t0.run_for(ui::move_most_ms)
   signin_press(t0, "用 1Password 登录")
-  { let __mbt_aa_197 = t0.find("手动选择条目") is Option::None; if !(__mbt_aa_197) { panic("assertion failed at message_signin_node_wbtest.mbt:920: expected true") } }
+  { let __mbt_aa_223 = t0.find("手动选择条目") is Option::None; if !(__mbt_aa_223) { panic("assertion failed at message_signin_node_wbtest.mbt:1040: expected true") } }
   // 1Password manual pick with inline TOTP still carries exact `origin`
   let calls1 : Array[(String, mbt_compat::MbtJson)] = []
   let t1 = card_new(760.0, make_src(calls1), exact_post, begun=fn() {
@@ -841,21 +932,21 @@ test "1Password manual pick (a panel of every login) enforces exact origin with 
   })
   t1.run_for(ui::move_most_ms)
   signin_press(t1, "用 1Password 登录")
-  { let __mbt_aa_198 = t1.find("手动选择条目") is Some(_); if !(__mbt_aa_198) { panic("assertion failed at message_signin_node_wbtest.mbt:937: expected true") } }
+  { let __mbt_aa_224 = t1.find("手动选择条目") is Some(_); if !(__mbt_aa_224) { panic("assertion failed at message_signin_node_wbtest.mbt:1057: expected true") } }
   signin_press(t1, "手动选择条目")
   t1.run_for(motion::dialog_ms)
-  { let __mbt_aa_199 = card_has(t1, "NPM Registry") && card_has(t1, "kevin"); if !(__mbt_aa_199) { panic("assertion failed at message_signin_node_wbtest.mbt:940: expected true") } }
+  { let __mbt_aa_225 = card_has(t1, "NPM Registry") && card_has(t1, "kevin"); if !(__mbt_aa_225) { panic("assertion failed at message_signin_node_wbtest.mbt:1060: expected true") } }
   signin_press(t1, "NPM Registry")
   t1.run_for(motion::dialog_ms)
-  { let __mbt_aa_200 = t1.find("确认填入") is Some(_); if !(__mbt_aa_200) { panic("assertion failed at message_signin_node_wbtest.mbt:943: expected true") } }
-  { let __mbt_aa_201 = mbt_compat::arr_filter(calls1, fn(c) { c.0 == "signin.fill" }).length(); let __mbt_aa_202 = 0; if !(__mbt_aa_201 == __mbt_aa_202) { panic("assert_eq failed at message_signin_node_wbtest.mbt:944") } }
-  (match card_audit(t1, "1Password confirm manual", 0) { Ok(__mbt_ok_137) => __mbt_ok_137, Err(__mbt_err_138) => panic((__mbt_err_138).to_string()) })
+  { let __mbt_aa_226 = t1.find("确认填入") is Some(_); if !(__mbt_aa_226) { panic("assertion failed at message_signin_node_wbtest.mbt:1063: expected true") } }
+  { let __mbt_aa_227 = mbt_compat::arr_filter(calls1, fn(c) { c.0 == "signin.fill" }).length(); let __mbt_aa_228 = 0; if !(__mbt_aa_227 == __mbt_aa_228) { panic("assert_eq failed at message_signin_node_wbtest.mbt:1064") } }
+  (match card_audit(t1, "1Password confirm manual", 0) { Ok(__mbt_ok_139) => __mbt_ok_139, Err(__mbt_err_140) => panic((__mbt_err_140).to_string()) })
   t1.click(.Button, label="确认填入")
   t1.run_for(ui::move_most_ms)
   let fills1 = mbt_compat::arr_filter(calls1, fn(c) { c.0 == "signin.fill" })
-  { let __mbt_aa_203 = fills1.length(); let __mbt_aa_204 = 1; if !(__mbt_aa_203 == __mbt_aa_204) { panic("assert_eq failed at message_signin_node_wbtest.mbt:949") } }
-  { let __mbt_aa_205 = settings::text(Some(fills1[0].1), "origin"); let __mbt_aa_206 = "https://github.com"; if !(__mbt_aa_205 == __mbt_aa_206) { panic("assert_eq failed at message_signin_node_wbtest.mbt:950") } }
-  { let __mbt_aa_207 = settings::text(settings::field(Some(fills1[0].1), "login"), "code"); let __mbt_aa_208 = "246810"; if !(__mbt_aa_207 == __mbt_aa_208) { panic("assert_eq failed at message_signin_node_wbtest.mbt:951") } }
+  { let __mbt_aa_229 = fills1.length(); let __mbt_aa_230 = 1; if !(__mbt_aa_229 == __mbt_aa_230) { panic("assert_eq failed at message_signin_node_wbtest.mbt:1069") } }
+  { let __mbt_aa_231 = settings::text(Some(fills1[0].1), "origin"); let __mbt_aa_232 = "https://github.com"; if !(__mbt_aa_231 == __mbt_aa_232) { panic("assert_eq failed at message_signin_node_wbtest.mbt:1070") } }
+  { let __mbt_aa_233 = settings::text(settings::field(Some(fills1[0].1), "login"), "code"); let __mbt_aa_234 = "246810"; if !(__mbt_aa_233 == __mbt_aa_234) { panic("assert_eq failed at message_signin_node_wbtest.mbt:1071") } }
   // 1Password manual pick with separate `--otp` step also carries exact `origin`
   let calls2 : Array[(String, mbt_compat::MbtJson)] = []
   let t2 = card_new(760.0, make_src(calls2), exact_post, begun=fn() {
@@ -881,9 +972,9 @@ test "1Password manual pick (a panel of every login) enforces exact origin with 
   t2.click(.Button, label="确认填入")
   t2.run_for(ui::move_most_ms)
   let fills2 = mbt_compat::arr_filter(calls2, fn(c) { c.0 == "signin.fill" })
-  { let __mbt_aa_209 = fills2.length(); let __mbt_aa_210 = 1; if !(__mbt_aa_209 == __mbt_aa_210) { panic("assert_eq failed at message_signin_node_wbtest.mbt:977") } }
-  { let __mbt_aa_211 = settings::text(Some(fills2[0].1), "origin"); let __mbt_aa_212 = "https://github.com"; if !(__mbt_aa_211 == __mbt_aa_212) { panic("assert_eq failed at message_signin_node_wbtest.mbt:978") } }
-  { let __mbt_aa_213 = settings::text(settings::field(Some(fills2[0].1), "login"), "code"); let __mbt_aa_214 = "654321"; if !(__mbt_aa_213 == __mbt_aa_214) { panic("assert_eq failed at message_signin_node_wbtest.mbt:979") } }
+  { let __mbt_aa_235 = fills2.length(); let __mbt_aa_236 = 1; if !(__mbt_aa_235 == __mbt_aa_236) { panic("assert_eq failed at message_signin_node_wbtest.mbt:1097") } }
+  { let __mbt_aa_237 = settings::text(Some(fills2[0].1), "origin"); let __mbt_aa_238 = "https://github.com"; if !(__mbt_aa_237 == __mbt_aa_238) { panic("assert_eq failed at message_signin_node_wbtest.mbt:1098") } }
+  { let __mbt_aa_239 = settings::text(settings::field(Some(fills2[0].1), "login"), "code"); let __mbt_aa_240 = "654321"; if !(__mbt_aa_239 == __mbt_aa_240) { panic("assert_eq failed at message_signin_node_wbtest.mbt:1099") } }
   // Pending 1Password manual read aborts without sending if `signin_took` runs under a different station
   let calls3 : Array[(String, mbt_compat::MbtJson)] = []
   let src3 = make_src(calls3)
@@ -909,16 +1000,16 @@ test "1Password manual pick (a panel of every login) enforces exact origin with 
   ui::fake_op_pending.v = true
   t3.click(.Button, label="确认填入")
   t3.run_for(ui::move_most_ms)
-  { let __mbt_aa_215 = mbt_compat::arr_filter(calls3, fn(c) { c.0 == "signin.fill" }).length(); let __mbt_aa_216 = 0; if !(__mbt_aa_215 == __mbt_aa_216) { panic("assert_eq failed at message_signin_node_wbtest.mbt:1005") } }
+  { let __mbt_aa_241 = mbt_compat::arr_filter(calls3, fn(c) { c.0 == "signin.fill" }).length(); let __mbt_aa_242 = 0; if !(__mbt_aa_241 == __mbt_aa_242) { panic("assert_eq failed at message_signin_node_wbtest.mbt:1125") } }
   // Now op finishes, but the card is processed for a different station -> must abort without sending
   ui::fake_op_pending.v = false
   let core3 = sfbase::settings_core(src3, card_ws)
   let ask3 = match exact_post().card {
-    Option::Some(__mbt_sp_217) if (match __mbt_sp_217.signin { Some(a) => true, _ => false }) => match __mbt_sp_217.signin { Some(a) => a, _ => panic("unreachable") }
+    Option::Some(__mbt_sp_243) if (match __mbt_sp_243.signin { Some(a) => true, _ => false }) => match __mbt_sp_243.signin { Some(a) => a, _ => panic("unreachable") }
     _ => signin_ask_none
   }
   signin_took(core3, "ws1/other-station", ask3)
-  { let __mbt_aa_218 = mbt_compat::arr_filter(calls3, fn(c) { c.0 == "signin.fill" }).length(); let __mbt_aa_219 = 0; if !(__mbt_aa_218 == __mbt_aa_219) { panic("assert_eq failed at message_signin_node_wbtest.mbt:1014") } }
+  { let __mbt_aa_244 = mbt_compat::arr_filter(calls3, fn(c) { c.0 == "signin.fill" }).length(); let __mbt_aa_245 = 0; if !(__mbt_aa_244 == __mbt_aa_245) { panic("assert_eq failed at message_signin_node_wbtest.mbt:1134") } }
   // If the item's username changed between confirm and `op item get`, reconfirm instead of sending silently
   let calls4 : Array[(String, mbt_compat::MbtJson)] = []
   let t4 = card_new(760.0, make_src(calls4), exact_post, begun=fn() {
@@ -942,24 +1033,24 @@ test "1Password manual pick (a panel of every login) enforces exact origin with 
   t4.run_for(motion::dialog_ms)
   t4.click(.Button, label="确认填入")
   t4.run_for(ui::move_most_ms)
-  { let __mbt_aa_220 = mbt_compat::arr_filter(calls4, fn(c) { c.0 == "signin.fill" }).length(); let __mbt_aa_221 = 0; if !(__mbt_aa_220 == __mbt_aa_221) { panic("assert_eq failed at message_signin_node_wbtest.mbt:1038") } }
-  { let __mbt_aa_222 = t4.find("other-account") is Some(_); if !(__mbt_aa_222) { panic("assertion failed at message_signin_node_wbtest.mbt:1039: expected true") } }
-  { let __mbt_aa_223 = t4.find("确认填入") is Some(_); if !(__mbt_aa_223) { panic("assertion failed at message_signin_node_wbtest.mbt:1040: expected true") } }
+  { let __mbt_aa_246 = mbt_compat::arr_filter(calls4, fn(c) { c.0 == "signin.fill" }).length(); let __mbt_aa_247 = 0; if !(__mbt_aa_246 == __mbt_aa_247) { panic("assert_eq failed at message_signin_node_wbtest.mbt:1158") } }
+  { let __mbt_aa_248 = t4.find("other-account") is Some(_); if !(__mbt_aa_248) { panic("assertion failed at message_signin_node_wbtest.mbt:1159: expected true") } }
+  { let __mbt_aa_249 = t4.find("确认填入") is Some(_); if !(__mbt_aa_249) { panic("assertion failed at message_signin_node_wbtest.mbt:1160: expected true") } }
   // Confirming the updated account sends it
   t4.click(.Button, label="确认填入")
   t4.run_for(ui::move_most_ms)
-  { let __mbt_aa_224 = mbt_compat::arr_filter(calls4, fn(c) { c.0 == "signin.fill" }).length(); let __mbt_aa_225 = 1; if !(__mbt_aa_224 == __mbt_aa_225) { panic("assert_eq failed at message_signin_node_wbtest.mbt:1044") } }
+  { let __mbt_aa_250 = mbt_compat::arr_filter(calls4, fn(c) { c.0 == "signin.fill" }).length(); let __mbt_aa_251 = 1; if !(__mbt_aa_250 == __mbt_aa_251) { panic("assert_eq failed at message_signin_node_wbtest.mbt:1164") } }
   // If the station refuses the guarded 1Password fill (e.g. HTTP 501), the card shows the error
   let calls5 : Array[(String, mbt_compat::MbtJson)] = []
   let base5 = signin_src(calls=calls5)
-  let src5 : sfbase::Source = { let __mbt_su_b_226 : sfbase::Source = base5; sfbase::Source::{ topic_read: __mbt_su_b_226.topic_read, topic_key: __mbt_su_b_226.topic_key, topic_keyed: __mbt_su_b_226.topic_keyed, topic_scope: __mbt_su_b_226.topic_scope, topic_alive: __mbt_su_b_226.topic_alive, topic_lease_own: __mbt_su_b_226.topic_lease_own, waits: __mbt_su_b_226.waits, generation: __mbt_su_b_226.generation, call: fn(name, params, done) {
+  let src5 : sfbase::Source = { let __mbt_su_b_252 : sfbase::Source = base5; sfbase::Source::{ topic_read: __mbt_su_b_252.topic_read, topic_key: __mbt_su_b_252.topic_key, topic_keyed: __mbt_su_b_252.topic_keyed, topic_scope: __mbt_su_b_252.topic_scope, topic_alive: __mbt_su_b_252.topic_alive, topic_lease_own: __mbt_su_b_252.topic_lease_own, waits: __mbt_su_b_252.waits, generation: __mbt_su_b_252.generation, call: fn(name, params, done) {
     if name == "signin.fill" {
       calls5.push((name, params))
       done(Err(mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("code", mbt_compat::MbtJson::String("http_501")), ("message", mbt_compat::MbtJson::String("fill-for not supported"))]))))
     } else {
       (base5.call)(name, params, done)
     }
-  }, call_bytes: __mbt_su_b_226.call_bytes, read_bytes: __mbt_su_b_226.read_bytes, read_going: __mbt_su_b_226.read_going, stream: __mbt_su_b_226.stream, cancel: __mbt_su_b_226.cancel, sign_in: __mbt_su_b_226.sign_in, signing_in: __mbt_su_b_226.signing_in, sign_in_step: __mbt_su_b_226.sign_in_step, picture: __mbt_su_b_226.picture, picture_waits: __mbt_su_b_226.picture_waits, fatal: __mbt_su_b_226.fatal, file: __mbt_su_b_226.file, poster: __mbt_su_b_226.poster, draft_picture: __mbt_su_b_226.draft_picture, images: __mbt_su_b_226.images, now: __mbt_su_b_226.now, leave: __mbt_su_b_226.leave, release: __mbt_su_b_226.release, refresh: __mbt_su_b_226.refresh, read_only: __mbt_su_b_226.read_only, reads_ahead: __mbt_su_b_226.reads_ahead, asks_devices: __mbt_su_b_226.asks_devices, asks_outline: __mbt_su_b_226.asks_outline, switches_ahead: __mbt_su_b_226.switches_ahead, asks_station_updates: __mbt_su_b_226.asks_station_updates, asks_station_move: __mbt_su_b_226.asks_station_move, asks_station_workspaces: __mbt_su_b_226.asks_station_workspaces, asks_terminals: __mbt_su_b_226.asks_terminals, asks_agent_rates: __mbt_su_b_226.asks_agent_rates, swr_views: __mbt_su_b_226.swr_views, gates_opens: __mbt_su_b_226.gates_opens } }
+  }, call_bytes: __mbt_su_b_252.call_bytes, read_bytes: __mbt_su_b_252.read_bytes, read_going: __mbt_su_b_252.read_going, stream: __mbt_su_b_252.stream, cancel: __mbt_su_b_252.cancel, sign_in: __mbt_su_b_252.sign_in, signing_in: __mbt_su_b_252.signing_in, sign_in_step: __mbt_su_b_252.sign_in_step, picture: __mbt_su_b_252.picture, picture_waits: __mbt_su_b_252.picture_waits, fatal: __mbt_su_b_252.fatal, file: __mbt_su_b_252.file, poster: __mbt_su_b_252.poster, draft_picture: __mbt_su_b_252.draft_picture, images: __mbt_su_b_252.images, now: __mbt_su_b_252.now, leave: __mbt_su_b_252.leave, release: __mbt_su_b_252.release, refresh: __mbt_su_b_252.refresh, read_only: __mbt_su_b_252.read_only, reads_ahead: __mbt_su_b_252.reads_ahead, asks_devices: __mbt_su_b_252.asks_devices, asks_outline: __mbt_su_b_252.asks_outline, switches_ahead: __mbt_su_b_252.switches_ahead, asks_station_updates: __mbt_su_b_252.asks_station_updates, asks_station_move: __mbt_su_b_252.asks_station_move, asks_station_workspaces: __mbt_su_b_252.asks_station_workspaces, asks_terminals: __mbt_su_b_252.asks_terminals, asks_agent_rates: __mbt_su_b_252.asks_agent_rates, swr_views: __mbt_su_b_252.swr_views, gates_opens: __mbt_su_b_252.gates_opens } }
   let t5 = card_new(760.0, src5, exact_post, begun=fn() {
     signin_reset()
     sf::presenters_reset()
@@ -981,9 +1072,9 @@ test "1Password manual pick (a panel of every login) enforces exact origin with 
   t5.run_for(motion::dialog_ms)
   t5.click(.Button, label="确认填入")
   t5.run_for(ui::move_most_ms)
-  { let __mbt_aa_227 = mbt_compat::arr_filter(calls5, fn(c) { c.0 == "signin.fill" }).length(); let __mbt_aa_228 = 1; if !(__mbt_aa_227 == __mbt_aa_228) { panic("assert_eq failed at message_signin_node_wbtest.mbt:1080") } }
-  { let __mbt_aa_229 = card_has(t5, "无法登录：fill-for not supported"); if !(__mbt_aa_229) { panic("assertion failed at message_signin_node_wbtest.mbt:1081: expected true") } }
-  { let __mbt_aa_230 = t5.find("正在填入") is Option::None; if !(__mbt_aa_230) { panic("assertion failed at message_signin_node_wbtest.mbt:1082: expected true") } }
+  { let __mbt_aa_253 = mbt_compat::arr_filter(calls5, fn(c) { c.0 == "signin.fill" }).length(); let __mbt_aa_254 = 1; if !(__mbt_aa_253 == __mbt_aa_254) { panic("assert_eq failed at message_signin_node_wbtest.mbt:1200") } }
+  { let __mbt_aa_255 = card_has(t5, "无法登录：fill-for not supported"); if !(__mbt_aa_255) { panic("assertion failed at message_signin_node_wbtest.mbt:1201: expected true") } }
+  { let __mbt_aa_256 = t5.find("正在填入") is Option::None; if !(__mbt_aa_256) { panic("assertion failed at message_signin_node_wbtest.mbt:1202: expected true") } }
   ui::fake_op.v = Option::None
 }
 

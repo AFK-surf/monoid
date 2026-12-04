@@ -181,6 +181,27 @@ fn signin_foot_node(v : @view.View, core : @settings.Core, station : String, ses
   let id = fn() { ask().id }
   let step = fn() { signin_steps.get(id()).unwrap_or("") }
   let now = fn() { @signals.untracked(ask) }
+  // (what the card holds of the Bitwarden plugin is of the vault it was unlocked as: locked, turned off, let go of or
+  // opened on another vault or folder meanwhile, the card lets go of it, signin_bitwarden_let_go)
+  let bitwarden_as : Ref[String] = Ref("")
+  v.reacts(
+    fn() {
+      if signin_bitwarden_holding.get(id()).unwrap_or(false) {
+        (true, signin_bitwarden_session(core, station))
+      } else {
+        (false, "")
+      }
+    },
+    fn(held) {
+      let (holds, as_now) = held
+      if holds && bitwarden_as.val != "" && as_now != bitwarden_as.val {
+        bitwarden_as.val = ""
+        @signals.untracked(fn() { signin_bitwarden_let_go(id()) })
+      } else {
+        bitwarden_as.val = if holds { as_now } else { "" }
+      }
+    },
+  )
   // (a run of op under way ended, as the host's word says: what it said taken, once)
   v.reacts(
     fn() { signin_runs.get(id()).bind(fn(r) { r.run.get() }).bind(fn(run) { run.done() }) is Some(_) },
@@ -262,7 +283,9 @@ fn signin_foot_node(v : @view.View, core : @settings.Core, station : String, ses
               Some(l) => {
                 let to = signin_bitwarden_to.get(a.id).unwrap_or(@settings.station_name(station))
                 let account = if l.username == "" { "—" } else { l.username }
-                @sf.t("android-misc.signin.confirmManual", args=[("name", l.title), ("account", account), ("origin", a.origin), ("station", to)])
+                // (a login of no name named by its account, one of neither by a dash: never 「」)
+                let name = if l.title != "" { l.title } else if l.username != "" { l.username } else { "—" }
+                @sf.t("android-misc.signin.confirmManual", args=[("name", name), ("account", account), ("origin", a.origin), ("station", to)])
               }
               None => ""
             }
@@ -344,7 +367,7 @@ fn signin_foot_node(v : @view.View, core : @settings.Core, station : String, ses
                   label,
                   fn() {
                     match made.val {
-                      Some(b) => signin_pick_manual(core, station, session, now(), b)
+                      Some(b) => signin_pick_manual(core, station, session, now(), b, ask)
                       None => ()
                     }
                   },

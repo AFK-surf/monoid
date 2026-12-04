@@ -1281,6 +1281,9 @@ function runCall(inner: Inner, call: Of, ctx: SpanContext): Effect.Effect<unknow
         }
         const m = mem(inner);
         if (!m.config || !bitwardenProvider(m).isUnlocked()) return yield* fail("password_locked", t("core-views.passwords.signinUnlock"));
+        // (the unlock this call is made under: one locked and unlocked again while the person is asked confirms nothing,
+        // as the Pion core's fence says, `PwFence.unlock`)
+        const epoch = m.unlockEpoch;
         const fallback = effectiveDefaultMatch(m);
         const manual = p.manual === true;
         // (what the card lists: the station each pick goes to, by its address, and each login's account, a pick held to
@@ -1349,7 +1352,9 @@ function runCall(inner: Inner, call: Of, ctx: SpanContext): Effect.Effect<unknow
         // (read again as the person answered: the plugin locked, turned off or its folder changed meanwhile, nothing goes;
         // its account changed by a sync meanwhile, not the one the person was shown: the list again)
         const m1 = mem(inner);
-        if (!m1.enabled || !m1.config || !bitwardenProvider(m1).isUnlocked()) return yield* fail("password_locked", t("core-views.passwords.signinUnlock"));
+        if (!m1.enabled || !m1.config || !bitwardenProvider(m1).isUnlocked() || m1.unlockEpoch !== epoch) {
+          return yield* fail("password_locked", t("core-views.passwords.signinUnlock"));
+        }
         const fallback1 = effectiveDefaultMatch(m1);
         const now = manual ? allLogins(visibleItems(m1)) : siteLogins(visibleItems(m1), site, fallback1);
         const item = now.find((it) => it.id === itemId);

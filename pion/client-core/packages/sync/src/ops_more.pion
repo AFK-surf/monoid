@@ -122,8 +122,9 @@ fn ops_more_request(op : String, params : base_codec::Json) -> OpResult {
       }
       let station = match op_str(params, "station") { Ok(v) => v; Err(e) => return OpResult::Invalid(e) }
       let id = match p_at(params, "id") { Ok(v) => v; Err(e) => return OpResult::Invalid(e) }
+      // (trimmed as `ops.ts` reads it: `p.str("origin").trim()`)
       let origin = match base_codec::json_get(params, "origin") {
-        Some(base_codec::Json::Str(v)) => v
+        Some(base_codec::Json::Str(v)) => js_trim(v)
         _ => ""
       }
       let path = if origin.length() > 0 {
