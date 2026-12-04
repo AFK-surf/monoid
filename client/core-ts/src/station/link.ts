@@ -433,10 +433,11 @@ export class Links {
   /// The station answered a request: it is reached, and its stream waiting to be tried again (for as long as
   /// OFFLINE_RETRY_MS) is tried now. A person's message went through and what it brought was read, while what the
   /// agent said after it stayed unsaid until the wait was over.
-  answered(address: string): void {
+  answered(address: string, requests = 1, bytes = 0): void {
     const link = this.#links.get(address);
     if (!link) return;
     link.answered = this.#core.host.nowMs();
+    link.back?.reply(requests, bytes);
     this.#noteContact(link, link.answered);
     if (link.heard === null) this.cameOnline(address);
   }
@@ -1021,7 +1022,7 @@ export class Links {
             // says none, and what it tells is taken as it comes).
             const head = resumed ? (replyHeader(opened.success, HEAD) ?? null) : null;
             span.set("stillfail.resumed", resumed);
-            link.back?.opened(resumed);
+            link.back?.opened(resumed, opened.success.via, opened.success.relay);
             if (link.cursor.restored) span.set("stillfail.restored", true);
             span.end();
             link.stream = ++streamsOpened;

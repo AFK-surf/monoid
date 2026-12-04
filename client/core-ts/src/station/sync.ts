@@ -415,7 +415,7 @@ export class StationsSync {
     core.scheduler.onIdle = (lane) => this.#lull(lane);
     // A job's card shown: what is held of it stays, and what its station tells of it is written though it is over.
     core.data.jobShown = (station, id) => core.store.inUse({ topic: "job", station, id });
-    this.requests.onAnswered = (station) => this.#links.answered(station.toString());
+    this.requests.onAnswered = (station, requests, bytes) => this.#links.answered(station.toString(), requests, bytes);
     this.relays = new Relays(core);
     this.relays.onChange = (station) => this.onChange(station, "logins");
     this.channels = new Channels(heldIn(core.data, (station, key) => this.#transcriptSpared(station, key), (station, key) => this.#transcriptWhole(station, key)), {
