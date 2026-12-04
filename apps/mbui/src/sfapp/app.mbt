@@ -97,11 +97,13 @@ pub fn reset() -> Unit {
   splash_owner.val = None
   launch_intro.put(1.0)
   launch_intro_active.set(false)
+  launch_intro_handed_off.val = false
   first_shown.set(false)
   first_shown_at.val = -1.0
   first_waiting.val = false
   first_was_hidden.set(false)
   @sfbase.first_page_waits.set(false)
+  @sfbase.first_splash_leaving.set(false)
   first_has.val = 0
   first_expired.set(false)
   first_built_ready.set(false)
@@ -983,12 +985,19 @@ fn app_state_tree(root : @view.View, src : Source) -> Unit {
       v.grow(Is(1.0)) |> ignore
       match state {
         // starting or failed, the splash: the window's tree's nodes (splash_tree)
-        Starting | Failed => splash_tree(v, src, state)
+        Starting | Failed => {
+          if state is Failed {
+            launch_intro_handed_off.val = true
+          }
+          splash_tree(v, src, state)
+        }
         // signed out, the sign-in page: the window's tree's nodes (entry_tree.mbt)
         SignedOut => {
           // (a first page come after signing in waited for the person too: not told, first_page_timing)
           first_page_timing.val = None
           first_was_hidden.set(false)
+          launch_intro_handed_off.val = true
+          @sfbase.first_splash_leaving.set(false)
           first_shown_at.val = -1.0
           @sfbase.note_workspace_pref("")
           @sfbase.note_list_query_pref("", "", "")
@@ -1013,21 +1022,10 @@ fn app_state_tree(root : @view.View, src : Source) -> Unit {
             @sfbase.history_note(ws, wide && pages == [Home])
           },
         )
-        // the first page's wait, at the moments its causes come (first_page_node)
-        first_page_node(v, src)
-        // what the page on top reads as it is first built, asked as it comes on top (sfbase's page_opens_node)
-        @sfbase.page_opens_node(v, src, fn(w, p, ask) {
-          if @sf.layout(v.window_w()) is @sf.Layout::Small && !@sf.native_able() {
-            page_opens_by(src, w, p, ask)
-          } else {
-            @sfdesk.pane_opens(src, w.id, p, ask)
-          }
-        })
-        // what the start says of notifications, at the moment the core's notify is answered or the app shown again
-        @sfbase.notices_said_node(v, src)
         // what the workspace in view opens on, asked as it comes to be in view, the splash or the shell before it
         // still shown (sfbase's opens_ahead_node): its shell's panes' (小屏's Home, home_opens; the wide frame's,
-        // sfdesk's frame_opens)
+        // sfdesk's frame_opens). Mounted before first_page_node so opens_declared_now() is populated before
+        // first_page_node evaluates readiness and sets first_page_waits prior to mounting narrow_shell/sidebar_node.
         @sfbase.opens_ahead_node(v, src, fn() {
           let width = v.window_w()
           if width <= 0.0 {
@@ -1042,6 +1040,18 @@ fn app_state_tree(root : @view.View, src : Source) -> Unit {
             }
           }
         }, first_waits=fn() { !first_shown.get() })
+        // what the page on top reads as it is first built, asked as it comes on top (sfbase's page_opens_node)
+        @sfbase.page_opens_node(v, src, fn(w, p, ask) {
+          if @sf.layout(v.window_w()) is @sf.Layout::Small && !@sf.native_able() {
+            page_opens_by(src, w, p, ask)
+          } else {
+            @sfdesk.pane_opens(src, w.id, p, ask)
+          }
+        })
+        // the first page's wait, at the moments its causes come (first_page_node)
+        first_page_node(v, src)
+        // what the start says of notifications, at the moment the core's notify is answered or the app shown again
+        @sfbase.notices_said_node(v, src)
         // signed in, the shell it is laid out in a node picked by the window's width and what is in view
         // (narrow_shell.mbt): laid out Small with a workspace, the narrow shell's nodes; on the tape, its panels' nodes
         // (tape_shell.mbt); the ways in, the splash, a window of its own; nothing before the window has a width
@@ -1083,9 +1093,15 @@ fn app_state_tree(root : @view.View, src : Source) -> Unit {
               paned_shell(s, src)
               first_splash_node(s)
             }
-            Landing => landing_tree(s, src)
+            Landing => {
+              launch_intro_handed_off.val = true
+              landing_tree(s, src)
+            }
             Reading => reading_tree(s, src)
-            Lone => lone_tree(s, src)
+            Lone => {
+              launch_intro_handed_off.val = true
+              lone_tree(s, src)
+            }
             // (no width yet: nothing laid out, the window's first frame giving one before anything is (Tree::frame:
             // the room set before what follows it is worked out), the shell picked again by it)
             Unsized => ()
@@ -1482,6 +1498,12 @@ let launch_intro : @motion.Way = @motion.Way::new(1.0)
 /// `Failed` at `t = 0` and non-Android platforms). Stored as a signal so `splash_of_tree`'s frame-0 bindings subscribe
 /// immediately when `splash_begin` fires during `Starting`. Reset in `reset()`.
 let launch_intro_active : @signals.Signal[Bool] = @signals.signal(false, same=fn(a, b) { a == b })
+
+///|
+/// One-shot latch marking that the cold-start `launch_intro` has already handed off (to Home, Landing, SignedOut,
+/// Failed, or Lone) so subsequent shell re-mounts never replay the hollow-eye zoom-through.
+// kept across runs: reset in new_run()
+let launch_intro_handed_off : Ref[Bool] = Ref(false)
 
 ///|
 fn launch_smoothstep(t : Double) -> Double {
@@ -2486,20 +2508,20 @@ fn first_page_node(v : @view.View, src : Source) -> Unit {
     }
   })
   v.reacts(
-    fn() {
+    fn() -> (String??, Bool) {
       if first_shown.get() {
-        return None
+        return (None, false)
       }
       // (told again as a page declares more of what it reads: a chat's login cards, as its view says them, sfbase's
       // page_opens_node; read held then)
       @sfbase.page_declared_now() |> ignore
       // (once answered, the core's status read no more for it, though what the first page shows comes to be another)
       let answered = first_answered.get()
-      guard workspace_in_view(src).0 is Some(w) else { return None }
+      guard workspace_in_view(src).0 is Some(w) else { return (None, false) }
       // (read once what its shell opens on is declared, each of it followed then: read before, none of it is, and
       // nothing would tell this of what comes to be; a frame after was what told it, till 2026-11-12)
       if @sfbase.opens_declared_now() != Some(w.id) {
-        return Some(if answered { None } else { Some(t_reading_workspaces(src)) })
+        return (Some(if answered { None } else { Some(t_reading_workspaces(src)) }), false)
       }
       // (the shell whose function was declared, as it was: a window resized across the breakpoint before it shows
       // declares nothing again (opens_ahead_node), the page it began on waited for as it was)
@@ -2554,12 +2576,16 @@ fn first_page_node(v : @view.View, src : Source) -> Unit {
       }
       let left = first_left.val
       if left || first_page_ready_by(src, w, wide, ask) || answered {
-        Some(None)
+        (Some(None), false)
       } else {
-        Some(Some(t_reading_workspaces(src)))
+        (Some(Some(t_reading_workspaces(src))), !first_expired.get())
       }
     },
-    fn(said) {
+    fn(res) {
+      let (said, waiting) = res
+      if waiting && !@signals.untracked(fn() { first_shown.get() }) {
+        first_hide(true)
+      }
       match said {
         Some(Some(words)) => first_words.set(words)
         // (answered: the core's status no longer read, the words last read kept; none read yet, the words alone)
@@ -2605,19 +2631,37 @@ fn first_splash_node(v : @view.View) -> Unit {
       @sfbase.first_page_waits.get() &&
       ((android && first_was_hidden.get()) || (splash_waited.get() && !first_splash_suppressed.get()))
     }
-    let shown = @signals.signal(@signals.untracked(want), same=fn(a, b) { a == b })
+    let initial_want = @signals.untracked(want)
+    // When cached data arrives in one burst right out of Starting/Reading on Android, `first_was_hidden` was never
+    // set even though the user was already watching `launch_intro`. Start the hollow-eye zoom-through from the live
+    // `launch_intro` scale instead of hard-cutting straight to Home (one-shot via `launch_intro_handed_off`).
+    let immediate_handoff = android &&
+      !initial_want &&
+      !launch_intro_handed_off.val &&
+      @signals.untracked(fn() { launch_intro_active.get() })
+    let shown = @signals.signal(initial_want || immediate_handoff, same=fn(a, b) { a == b })
     let leave_start_scale = Ref(1.0)
+    if immediate_handoff {
+      launch_intro_handed_off.val = true
+      leave_start_scale.val = launch_mark_scale(launch_intro.shown_on(host), vh=host.window_h())
+      @sfbase.first_splash_leaving.set(true)
+    }
     host.reacts(
       want,
       fn(on) {
         if android && !on && @signals.untracked(fn() { shown.get() }) {
+          launch_intro_handed_off.val = true
           leave_start_scale.val = if @signals.untracked(fn() { launch_intro_active.get() }) {
             launch_mark_scale(launch_intro.shown_on(host), vh=host.window_h())
           } else {
             1.0
           }
+          @sfbase.first_splash_leaving.set(true)
           @view.transition(within=host, fn() { shown.set(false) })
         } else {
+          if on {
+            @sfbase.first_splash_leaving.set(false)
+          }
           shown.set(on)
         }
       },
@@ -2628,6 +2672,7 @@ fn first_splash_node(v : @view.View) -> Unit {
       leave=leave_ms,
       fn() { shown.get() },
       fn(s) {
+        s.owns(fn() { @sfbase.first_splash_leaving.set(false) }) |> ignore
         let u = @motion.presence_in(
           s,
           @motion.tween(0.0, ease=Linear),
@@ -2653,6 +2698,9 @@ fn first_splash_node(v : @view.View) -> Unit {
         )
       },
     )
+    if immediate_handoff {
+      @view.transition(within=host, fn() { shown.set(false) })
+    }
   })
   |> ignore
 }

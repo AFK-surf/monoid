@@ -6,7 +6,7 @@
 // source_commit: ea2f6be96149cfe5ddb109105dde9063c74d3e8e
 // api_map_sha256: 5353ca3b09bc2d76765310b5aa04e253d1d8a1c44dfc9e7dcc0cf6f2b2b5599c
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
-// abi-sha256: 6d34ca399f01d23a1a0d5d06d7eaeafc3b117be7f0d9dc6141d0019a94467bd8
+// abi-sha256: 4c5ba787bcce12611adef46772d51d6929c2105ac2fcfd53327e37deb1a323ff
 
 import "mbt_compat"
 import "settings"
@@ -25,21 +25,21 @@ test "a chat short of its end: its way to the end says how many new messages wai
     let o = m.copy()
     o.set("newer", mbt_compat::MbtJson::True)
     o.set("thread", mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("id", mbt_compat::MbtJson::Number(Double::from_bits(0x401C000000000000UL.reinterpret_as_int64()), Option::None)), ("unread", mbt_compat::MbtJson::Number(Double::from_bits(0x4008000000000000UL.reinterpret_as_int64()), Option::None))])))
-    { let __mbt_su_b_15530 : sfbase::Topic = tp; sfbase::Topic::{ value: Some(mbt_compat::MbtJson::Object(o)), error: __mbt_su_b_15530.error, version: __mbt_su_b_15530.version } }
+    { let __mbt_su_b_15559 : sfbase::Topic = tp; sfbase::Topic::{ value: Some(mbt_compat::MbtJson::Object(o)), error: __mbt_su_b_15559.error, version: __mbt_su_b_15559.version } }
   })
   t.run_for(ui::move_most_ms)
   match t.find("3 条新消息") {
     Some((x, y)) => {
 
-      { let __mbt_aa_15532 = named(calls, "chat.latest").length(); let __mbt_aa_15533 = 0; if !(__mbt_aa_15532 == __mbt_aa_15533) { panic("assert_eq failed at latest_jump_wbtest.mbt:17") } }
+      { let __mbt_aa_15561 = named(calls, "chat.latest").length(); let __mbt_aa_15562 = 0; if !(__mbt_aa_15561 == __mbt_aa_15562) { panic("assert_eq failed at latest_jump_wbtest.mbt:17") } }
       t.tap(x, y)
       t.draw()
       let made = named(calls, "chat.latest")
-      { let __mbt_aa_15534 = made.length(); let __mbt_aa_15535 = 1; if !(__mbt_aa_15534 == __mbt_aa_15535) { panic("assert_eq failed at latest_jump_wbtest.mbt:21") } }
-      { let __mbt_aa_15536 = settings::text(Some(made[0].params), "station"); let __mbt_aa_15537 = "ws1/st1"; if !(__mbt_aa_15536 == __mbt_aa_15537) { panic("assert_eq failed at latest_jump_wbtest.mbt:22") } }
-      { let __mbt_aa_15538 = settings::number(Some(made[0].params), "thread"); let __mbt_aa_15539 = 7.0; if !(__mbt_aa_15538 == __mbt_aa_15539) { panic("assert_eq failed at latest_jump_wbtest.mbt:23") } }
+      { let __mbt_aa_15563 = made.length(); let __mbt_aa_15564 = 1; if !(__mbt_aa_15563 == __mbt_aa_15564) { panic("assert_eq failed at latest_jump_wbtest.mbt:21") } }
+      { let __mbt_aa_15565 = settings::text(Some(made[0].params), "station"); let __mbt_aa_15566 = "ws1/st1"; if !(__mbt_aa_15565 == __mbt_aa_15566) { panic("assert_eq failed at latest_jump_wbtest.mbt:22") } }
+      { let __mbt_aa_15567 = settings::number(Some(made[0].params), "thread"); let __mbt_aa_15568 = 7.0; if !(__mbt_aa_15567 == __mbt_aa_15568) { panic("assert_eq failed at latest_jump_wbtest.mbt:23") } }
     }
-    _ => { { let __mbt_aa_15531 = "\{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = mbt_compat::arr_map(t.words(), fn(w) { w.0 }); let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; panic("abort: fail at latest_jump_wbtest.mbt:16: " + __mbt_aa_15531) } }
+    _ => { { let __mbt_aa_15560 = "\{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = mbt_compat::arr_map(t.words(), fn(w) { w.0 }); let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; panic("abort: fail at latest_jump_wbtest.mbt:16: " + __mbt_aa_15560) } }
   }
 }
 
@@ -50,10 +50,10 @@ test "a chat at its end with nothing newer: no count of new messages on the way 
     guard name == "chat" && tp.value is Some(mbt_compat::MbtJson::Object(m)) else { return tp }
     let o = m.copy()
     o.set("thread", mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("id", mbt_compat::MbtJson::Number(Double::from_bits(0x401C000000000000UL.reinterpret_as_int64()), Option::None)), ("unread", mbt_compat::MbtJson::Number(Double::from_bits(0x4008000000000000UL.reinterpret_as_int64()), Option::None))])))
-    { let __mbt_su_b_15540 : sfbase::Topic = tp; sfbase::Topic::{ value: Some(mbt_compat::MbtJson::Object(o)), error: __mbt_su_b_15540.error, version: __mbt_su_b_15540.version } }
+    { let __mbt_su_b_15569 : sfbase::Topic = tp; sfbase::Topic::{ value: Some(mbt_compat::MbtJson::Object(o)), error: __mbt_su_b_15569.error, version: __mbt_su_b_15569.version } }
   })
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_15541 = t.find("3 条新消息") is Option::None; if !(__mbt_aa_15541) { panic("assertion failed at latest_jump_wbtest.mbt:36: expected true") } }
+  { let __mbt_aa_15570 = t.find("3 条新消息") is Option::None; if !(__mbt_aa_15570) { panic("assertion failed at latest_jump_wbtest.mbt:36: expected true") } }
 }
 
 ///|
@@ -63,17 +63,17 @@ test "at the end of a window short of the chat's end, the page after is asked fo
     guard name == "chat" && tp.value is Some(mbt_compat::MbtJson::Object(m)) else { return tp }
     let o = m.copy()
     o.set("newer", mbt_compat::MbtJson::True)
-    { let __mbt_su_b_15542 : sfbase::Topic = tp; sfbase::Topic::{ value: Some(mbt_compat::MbtJson::Object(o)), error: __mbt_su_b_15542.error, version: __mbt_su_b_15542.version } }
+    { let __mbt_su_b_15571 : sfbase::Topic = tp; sfbase::Topic::{ value: Some(mbt_compat::MbtJson::Object(o)), error: __mbt_su_b_15571.error, version: __mbt_su_b_15571.version } }
   })
   t.run_for(ui::move_most_ms)
   t.run_for(ui::move_most_ms)
   let made = named(calls, "chat.newer")
-  { let __mbt_aa_15543 = made.length(); let __mbt_aa_15544 = 1; if !(__mbt_aa_15543 == __mbt_aa_15544) { panic("assert_eq failed at latest_jump_wbtest.mbt:51") } }
-  { let __mbt_aa_15545 = settings::number(Some(made[0].params), "thread"); let __mbt_aa_15546 = 7.0; if !(__mbt_aa_15545 == __mbt_aa_15546) { panic("assert_eq failed at latest_jump_wbtest.mbt:52") } }
+  { let __mbt_aa_15572 = made.length(); let __mbt_aa_15573 = 1; if !(__mbt_aa_15572 == __mbt_aa_15573) { panic("assert_eq failed at latest_jump_wbtest.mbt:51") } }
+  { let __mbt_aa_15574 = settings::number(Some(made[0].params), "thread"); let __mbt_aa_15575 = 7.0; if !(__mbt_aa_15574 == __mbt_aa_15575) { panic("assert_eq failed at latest_jump_wbtest.mbt:52") } }
   // its answer failed: asked again
   (made[0].done)(Err(mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("message", mbt_compat::MbtJson::String("连不上"))]))))
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_15547 = named(calls, "chat.newer").length(); let __mbt_aa_15548 = 2; if !(__mbt_aa_15547 == __mbt_aa_15548) { panic("assert_eq failed at latest_jump_wbtest.mbt:56") } }
+  { let __mbt_aa_15576 = named(calls, "chat.newer").length(); let __mbt_aa_15577 = 2; if !(__mbt_aa_15576 == __mbt_aa_15577) { panic("assert_eq failed at latest_jump_wbtest.mbt:56") } }
 }
 
 ///|
@@ -87,14 +87,14 @@ test "the page before asked for as the reader nears the chat's top (chat.older),
     t.run_for(ui::move_most_ms)
   }
   let asked = named(calls, "chat.older")
-  { let __mbt_aa_15549 = asked.length(); let __mbt_aa_15550 = 1; if !(__mbt_aa_15549 == __mbt_aa_15550) { panic("assert_eq failed at latest_jump_wbtest.mbt:70") } }
-  { let __mbt_aa_15551 = settings::number(Some(asked[0].params), "thread"); let __mbt_aa_15552 = 7.0; if !(__mbt_aa_15551 == __mbt_aa_15552) { panic("assert_eq failed at latest_jump_wbtest.mbt:71") } }
+  { let __mbt_aa_15578 = asked.length(); let __mbt_aa_15579 = 1; if !(__mbt_aa_15578 == __mbt_aa_15579) { panic("assert_eq failed at latest_jump_wbtest.mbt:70") } }
+  { let __mbt_aa_15580 = settings::number(Some(asked[0].params), "thread"); let __mbt_aa_15581 = 7.0; if !(__mbt_aa_15580 == __mbt_aa_15581) { panic("assert_eq failed at latest_jump_wbtest.mbt:71") } }
   (asked[0].done)(Err(mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("message", mbt_compat::MbtJson::String("连不上"))]))))
   t.wheel(195.0, 400.0, 300.0)
   t.run_for(ui::move_most_ms)
   t.wheel(195.0, 400.0, -900.0)
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_15553 = named(calls, "chat.older").length(); let __mbt_aa_15554 = 2; if !(__mbt_aa_15553 == __mbt_aa_15554) { panic("assert_eq failed at latest_jump_wbtest.mbt:77") } }
+  { let __mbt_aa_15582 = named(calls, "chat.older").length(); let __mbt_aa_15583 = 2; if !(__mbt_aa_15582 == __mbt_aa_15583) { panic("assert_eq failed at latest_jump_wbtest.mbt:77") } }
 }
 
 ///|
@@ -109,12 +109,12 @@ fn latest_nodes_open(calls : Array[Made], coming : mbt_compat::Ref[Bool]) -> ui:
           let o = m.copy()
           o.set("newer", mbt_compat::MbtJson::True)
           o.set("thread", mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("id", mbt_compat::MbtJson::Number(Double::from_bits(0x401C000000000000UL.reinterpret_as_int64()), Option::None)), ("unread", mbt_compat::MbtJson::Number(Double::from_bits(0x4008000000000000UL.reinterpret_as_int64()), Option::None))])))
-          { let __mbt_su_b_15555 : sfbase::Topic = tp; sfbase::Topic::{ value: Some(mbt_compat::MbtJson::Object(o)), error: __mbt_su_b_15555.error, version: __mbt_su_b_15555.version } }
+          { let __mbt_su_b_15584 : sfbase::Topic = tp; sfbase::Topic::{ value: Some(mbt_compat::MbtJson::Object(o)), error: __mbt_su_b_15584.error, version: __mbt_su_b_15584.version } }
         }
         _ => tp
       }
       "doing" if coming.v =>
-      { let __mbt_su_b_15556 : sfbase::Topic = tp; sfbase::Topic::{ value: Some(mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("doing", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("call", mbt_compat::MbtJson::String("chat.latest")), ("stage", mbt_compat::MbtJson::String("sent")), ("params", mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("station", mbt_compat::MbtJson::String("ws1/st1")), ("thread", mbt_compat::MbtJson::String("7"))])))]))]))]))), error: __mbt_su_b_15556.error, version: __mbt_su_b_15556.version } }
+      { let __mbt_su_b_15585 : sfbase::Topic = tp; sfbase::Topic::{ value: Some(mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("doing", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("call", mbt_compat::MbtJson::String("chat.latest")), ("stage", mbt_compat::MbtJson::String("sent")), ("params", mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("station", mbt_compat::MbtJson::String("ws1/st1")), ("thread", mbt_compat::MbtJson::String("7"))])))]))]))]))), error: __mbt_su_b_15585.error, version: __mbt_su_b_15585.version } }
       _ => tp
     }
   })
@@ -129,18 +129,18 @@ test "a chat short of its end on its page made as nodes: its latest page asked a
   match t.query(.Button, label="跳到最新") {
     Some(b) => {
 
-      { let __mbt_aa_15558 = b.disabled; let __mbt_aa_15559 : String = "pressed while its latest page comes"; if !(__mbt_aa_15558) { panic("assertion failed at latest_jump_wbtest.mbt:115: " + __mbt_aa_15559) } }
+      { let __mbt_aa_15587 = b.disabled; let __mbt_aa_15588 : String = "pressed while its latest page comes"; if !(__mbt_aa_15587) { panic("assertion failed at latest_jump_wbtest.mbt:115: " + __mbt_aa_15588) } }
       match t.find("3 条新消息") {
         Some((x, y)) => {
 
           t.tap(x, y)
           t.run_for(ui::move_most_ms)
-          { let __mbt_aa_15561 = named(calls, "chat.latest").length(); let __mbt_aa_15562 = 0; if !(__mbt_aa_15561 == __mbt_aa_15562) { panic("assert_eq failed at latest_jump_wbtest.mbt:119") } }
+          { let __mbt_aa_15590 = named(calls, "chat.latest").length(); let __mbt_aa_15591 = 0; if !(__mbt_aa_15590 == __mbt_aa_15591) { panic("assert_eq failed at latest_jump_wbtest.mbt:119") } }
         }
-        _ => { { let __mbt_aa_15560 = "\{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = mbt_compat::arr_map(t.words(), fn(w) { w.0 }); let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; panic("abort: fail at latest_jump_wbtest.mbt:116: " + __mbt_aa_15560) } }
+        _ => { { let __mbt_aa_15589 = "\{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = mbt_compat::arr_map(t.words(), fn(w) { w.0 }); let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; panic("abort: fail at latest_jump_wbtest.mbt:116: " + __mbt_aa_15589) } }
       }
     }
-    _ => { { let __mbt_aa_15557 = "\{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = mbt_compat::arr_map(t.words(), fn(w) { w.0 }); let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; panic("abort: fail at latest_jump_wbtest.mbt:114: " + __mbt_aa_15557) } }
+    _ => { { let __mbt_aa_15586 = "\{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = mbt_compat::arr_map(t.words(), fn(w) { w.0 }); let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; panic("abort: fail at latest_jump_wbtest.mbt:114: " + __mbt_aa_15586) } }
   }
 }
 
@@ -151,22 +151,22 @@ test "a chat short of its end on its page made as nodes: its way to the end pres
   match t.find("3 条新消息") {
     Some((x, y)) => {
 
-      { let __mbt_aa_15565 = match t.query(.Button, label="跳到最新") { Option::Some(__mbt_sp_15564) => if (__mbt_sp_15564.disabled == false) { true } else { false }, _ => false }; if !(__mbt_aa_15565) { panic("assertion failed at latest_jump_wbtest.mbt:127: expected true") } }
+      { let __mbt_aa_15594 = match t.query(.Button, label="跳到最新") { Option::Some(__mbt_sp_15593) => if (__mbt_sp_15593.disabled == false) { true } else { false }, _ => false }; if !(__mbt_aa_15594) { panic("assertion failed at latest_jump_wbtest.mbt:127: expected true") } }
       t.tap(x, y)
       t.run_for(ui::frame_period_default)
       t.tap(x, y)
       t.run_for(ui::move_most_ms)
       let made = named(calls, "chat.latest")
-      { let __mbt_aa_15566 = made.length(); let __mbt_aa_15567 = 1; if !(__mbt_aa_15566 == __mbt_aa_15567) { panic("assert_eq failed at latest_jump_wbtest.mbt:133") } }
-      { let __mbt_aa_15569 = match t.query(.Button, label="跳到最新") { Option::Some(__mbt_sp_15568) => if (__mbt_sp_15568.disabled == true) { true } else { false }, _ => false }; let __mbt_aa_15570 : String = "not turning while it comes"; if !(__mbt_aa_15569) { panic("assertion failed at latest_jump_wbtest.mbt:134: " + __mbt_aa_15570) } }
+      { let __mbt_aa_15595 = made.length(); let __mbt_aa_15596 = 1; if !(__mbt_aa_15595 == __mbt_aa_15596) { panic("assert_eq failed at latest_jump_wbtest.mbt:133") } }
+      { let __mbt_aa_15598 = match t.query(.Button, label="跳到最新") { Option::Some(__mbt_sp_15597) => if (__mbt_sp_15597.disabled == true) { true } else { false }, _ => false }; let __mbt_aa_15599 : String = "not turning while it comes"; if !(__mbt_aa_15598) { panic("assertion failed at latest_jump_wbtest.mbt:134: " + __mbt_aa_15599) } }
       // (its ask failed: pressed again, asked again)
       (made[0].done)(Err(mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("message", mbt_compat::MbtJson::String("连不上"))]))))
       t.run_for(ui::move_most_ms)
-      { let __mbt_aa_15572 = match t.query(.Button, label="跳到最新") { Option::Some(__mbt_sp_15571) => if (__mbt_sp_15571.disabled == false) { true } else { false }, _ => false }; let __mbt_aa_15573 : String = "still turning once it failed"; if !(__mbt_aa_15572) { panic("assertion failed at latest_jump_wbtest.mbt:138: " + __mbt_aa_15573) } }
+      { let __mbt_aa_15601 = match t.query(.Button, label="跳到最新") { Option::Some(__mbt_sp_15600) => if (__mbt_sp_15600.disabled == false) { true } else { false }, _ => false }; let __mbt_aa_15602 : String = "still turning once it failed"; if !(__mbt_aa_15601) { panic("assertion failed at latest_jump_wbtest.mbt:138: " + __mbt_aa_15602) } }
       t.tap(x, y)
       t.run_for(ui::move_most_ms)
-      { let __mbt_aa_15574 = named(calls, "chat.latest").length(); let __mbt_aa_15575 = 2; if !(__mbt_aa_15574 == __mbt_aa_15575) { panic("assert_eq failed at latest_jump_wbtest.mbt:141") } }
+      { let __mbt_aa_15603 = named(calls, "chat.latest").length(); let __mbt_aa_15604 = 2; if !(__mbt_aa_15603 == __mbt_aa_15604) { panic("assert_eq failed at latest_jump_wbtest.mbt:141") } }
     }
-    _ => { { let __mbt_aa_15563 = "\{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = mbt_compat::arr_map(t.words(), fn(w) { w.0 }); let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; panic("abort: fail at latest_jump_wbtest.mbt:126: " + __mbt_aa_15563) } }
+    _ => { { let __mbt_aa_15592 = "\{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = mbt_compat::arr_map(t.words(), fn(w) { w.0 }); let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; panic("abort: fail at latest_jump_wbtest.mbt:126: " + __mbt_aa_15592) } }
   }
 }

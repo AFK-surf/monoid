@@ -6,7 +6,7 @@
 // source_commit: ea2f6be96149cfe5ddb109105dde9063c74d3e8e
 // api_map_sha256: 5353ca3b09bc2d76765310b5aa04e253d1d8a1c44dfc9e7dcc0cf6f2b2b5599c
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
-// abi-sha256: 16290165742e90658c05596132392d49b9ba28586c14d41ba105cafad427c338
+// abi-sha256: 5dbdf6743ed8018727735e0b4d295d58e72fd2984453bfc31e9d6355434ab947
 
 import "mbt_compat"
 import "player"
@@ -25,16 +25,16 @@ test "a thumbnail gives up on a stalled decoder only after all bytes arrive" {
   let margin = wait / 200.0
   t.draw()
   t.run_for(wait * 1.5)
-  { let __mbt_aa_1400 = (image.v)(); let __mbt_aa_1401 = ""; let __mbt_aa_1402 : String = "a slow read is not a decoder timeout"; if !(__mbt_aa_1400 == __mbt_aa_1401) { panic("assert_eq failed at viewer_first_frame_wbtest.mbt:16" + ": " + __mbt_aa_1402) } }
-  { let __mbt_aa_1403 = t.view_said("{\"info\":{\"view\":\{id},\"state\":2,\"at\":[-1,0,0,0,0,4,0,0,0,0]}}"); if !(__mbt_aa_1403) { panic("assertion failed at viewer_first_frame_wbtest.mbt:17: expected true") } }
+  { let __mbt_aa_1418 = (image.v)(); let __mbt_aa_1419 = ""; let __mbt_aa_1420 : String = "a slow read is not a decoder timeout"; if !(__mbt_aa_1418 == __mbt_aa_1419) { panic("assert_eq failed at viewer_first_frame_wbtest.mbt:16" + ": " + __mbt_aa_1420) } }
+  { let __mbt_aa_1421 = t.view_said("{\"info\":{\"view\":\{id},\"state\":2,\"at\":[-1,0,0,0,0,4,0,0,0,0]}}"); if !(__mbt_aa_1421) { panic("assertion failed at viewer_first_frame_wbtest.mbt:17: expected true") } }
   t.advance(wait - margin)
   t.frame_at(t.time())
-  { let __mbt_aa_1404 = (image.v)(); let __mbt_aa_1405 = ""; if !(__mbt_aa_1404 == __mbt_aa_1405) { panic("assert_eq failed at viewer_first_frame_wbtest.mbt:20") } }
+  { let __mbt_aa_1422 = (image.v)(); let __mbt_aa_1423 = ""; if !(__mbt_aa_1422 == __mbt_aa_1423) { panic("assert_eq failed at viewer_first_frame_wbtest.mbt:20") } }
   t.advance(margin * 2.0)
   t.frame_at(t.time())
-  { let __mbt_aa_1406 = (image.v)(); let __mbt_aa_1407 = "!"; if !(__mbt_aa_1406 == __mbt_aa_1407) { panic("assert_eq failed at viewer_first_frame_wbtest.mbt:23") } }
+  { let __mbt_aa_1424 = (image.v)(); let __mbt_aa_1425 = "!"; if !(__mbt_aa_1424 == __mbt_aa_1425) { panic("assert_eq failed at viewer_first_frame_wbtest.mbt:23") } }
   t.draw()
-  { let __mbt_aa_1408 = t.views().contains("close \{id}"); if !(__mbt_aa_1408) { panic("assertion failed at viewer_first_frame_wbtest.mbt:25: expected true") } }
+  { let __mbt_aa_1426 = t.views().contains("close \{id}"); if !(__mbt_aa_1426) { panic("assertion failed at viewer_first_frame_wbtest.mbt:25: expected true") } }
   pv_first.clear()
 }
 
@@ -55,18 +55,18 @@ test "a thumbnail node unmounted before its first-frame grab settles closes its 
   // Unmount before the grab settles: must close the native view and drop the unfinished entry.
   on.set(false)
   t.draw()
-  { let __mbt_aa_1409 = t.views().contains("close \{id1}"); let __mbt_aa_1410 : String = "unmounting before settle must close native view \{id1}"; if !(__mbt_aa_1409) { panic("assertion failed at viewer_first_frame_wbtest.mbt:50: " + __mbt_aa_1410) } }
-  { let __mbt_aa_1411 = mbt_compat::ordered_map_get_mapkey(pv_first, "first-frame-unmount") is Option::None; let __mbt_aa_1412 : String = "unfinished pv_first entry must be removed on unmount"; if !(__mbt_aa_1411) { panic("assertion failed at viewer_first_frame_wbtest.mbt:51: " + __mbt_aa_1412) } }
-  { let __mbt_aa_1413 = pv_first_shown.is_empty(); let __mbt_aa_1414 : String = "pv_first_shown must be empty after unmount"; if !(__mbt_aa_1413) { panic("assertion failed at viewer_first_frame_wbtest.mbt:52: " + __mbt_aa_1414) } }
+  { let __mbt_aa_1427 = t.views().contains("close \{id1}"); let __mbt_aa_1428 : String = "unmounting before settle must close native view \{id1}"; if !(__mbt_aa_1427) { panic("assertion failed at viewer_first_frame_wbtest.mbt:50: " + __mbt_aa_1428) } }
+  { let __mbt_aa_1429 = mbt_compat::ordered_map_get_mapkey(pv_first, "first-frame-unmount") is Option::None; let __mbt_aa_1430 : String = "unfinished pv_first entry must be removed on unmount"; if !(__mbt_aa_1429) { panic("assertion failed at viewer_first_frame_wbtest.mbt:51: " + __mbt_aa_1430) } }
+  { let __mbt_aa_1431 = pv_first_shown.is_empty(); let __mbt_aa_1432 : String = "pv_first_shown must be empty after unmount"; if !(__mbt_aa_1431) { panic("assertion failed at viewer_first_frame_wbtest.mbt:52: " + __mbt_aa_1432) } }
   // Remount: opens a fresh native view, grabs frame, and settles cleanly with the returned PNG.
   on.set(true)
   t.draw()
   let id2 = mbt_compat::opt_unwrap(mbt_compat::opt_unwrap(mbt_compat::ordered_map_get_mapkey(pv_first, "first-frame-unmount")).view).id()
-  { let __mbt_aa_1415 = id2 != id1; let __mbt_aa_1416 : String = "remounting must open a fresh native view"; if !(__mbt_aa_1415) { panic("assertion failed at viewer_first_frame_wbtest.mbt:57: " + __mbt_aa_1416) } }
-  { let __mbt_aa_1417 = t.view_said("{\"still\":{\"view\":\{id2}},\"b\":\"89504e47\"}"); if !(__mbt_aa_1417) { panic("assertion failed at viewer_first_frame_wbtest.mbt:58: expected true") } }
+  { let __mbt_aa_1433 = id2 != id1; let __mbt_aa_1434 : String = "remounting must open a fresh native view"; if !(__mbt_aa_1433) { panic("assertion failed at viewer_first_frame_wbtest.mbt:57: " + __mbt_aa_1434) } }
+  { let __mbt_aa_1435 = t.view_said("{\"still\":{\"view\":\{id2}},\"b\":\"89504e47\"}"); if !(__mbt_aa_1435) { panic("assertion failed at viewer_first_frame_wbtest.mbt:58: expected true") } }
   t.draw()
-  { let __mbt_aa_1418 = (image.v)().starts_with("mem:pv-first/"); let __mbt_aa_1419 : String = "grabbed PNG must settle into pv_first picture"; if !(__mbt_aa_1418) { panic("assertion failed at viewer_first_frame_wbtest.mbt:60: " + __mbt_aa_1419) } }
-  { let __mbt_aa_1420 = t.views().contains("close \{id2}"); let __mbt_aa_1421 : String = "settled native view \{id2} must close"; if !(__mbt_aa_1420) { panic("assertion failed at viewer_first_frame_wbtest.mbt:61: " + __mbt_aa_1421) } }
+  { let __mbt_aa_1436 = (image.v)().starts_with("mem:pv-first/"); let __mbt_aa_1437 : String = "grabbed PNG must settle into pv_first picture"; if !(__mbt_aa_1436) { panic("assertion failed at viewer_first_frame_wbtest.mbt:60: " + __mbt_aa_1437) } }
+  { let __mbt_aa_1438 = t.views().contains("close \{id2}"); let __mbt_aa_1439 : String = "settled native view \{id2} must close"; if !(__mbt_aa_1438) { panic("assertion failed at viewer_first_frame_wbtest.mbt:61: " + __mbt_aa_1439) } }
   pv_first_clear()
   pv_first_used.clear()
   pv_first_shown.clear()
@@ -92,12 +92,12 @@ test "a shared first-frame grab stays open when one of two thumbnail nodes unmou
   // Unmount node A before the first draw (before at_moment runs): view must stay open and node B must still arm the grab.
   show_a.set(false)
   t.draw()
-  { let __mbt_aa_1422 = t.views().contains("close \{id}"); let __mbt_aa_1423 : String = "view must stay open while node B is still mounted"; if __mbt_aa_1422 { panic("assertion failed at viewer_first_frame_wbtest.mbt:91: " + __mbt_aa_1423) } }
-  { let __mbt_aa_1424 = t.views().contains("control \{id} 21 0"); let __mbt_aa_1425 : String = "node B must trigger grab_frame when node A unmounted first"; if !(__mbt_aa_1424) { panic("assertion failed at viewer_first_frame_wbtest.mbt:92: " + __mbt_aa_1425) } }
-  { let __mbt_aa_1426 = t.view_said("{\"still\":{\"view\":\{id}},\"b\":\"\"}"); if !(__mbt_aa_1426) { panic("assertion failed at viewer_first_frame_wbtest.mbt:93: expected true") } }
+  { let __mbt_aa_1440 = t.views().contains("close \{id}"); let __mbt_aa_1441 : String = "view must stay open while node B is still mounted"; if __mbt_aa_1440 { panic("assertion failed at viewer_first_frame_wbtest.mbt:91: " + __mbt_aa_1441) } }
+  { let __mbt_aa_1442 = t.views().contains("control \{id} 21 0"); let __mbt_aa_1443 : String = "node B must trigger grab_frame when node A unmounted first"; if !(__mbt_aa_1442) { panic("assertion failed at viewer_first_frame_wbtest.mbt:92: " + __mbt_aa_1443) } }
+  { let __mbt_aa_1444 = t.view_said("{\"still\":{\"view\":\{id}},\"b\":\"\"}"); if !(__mbt_aa_1444) { panic("assertion failed at viewer_first_frame_wbtest.mbt:93: expected true") } }
   t.draw()
-  { let __mbt_aa_1427 = (image_b.v)(); let __mbt_aa_1428 = "!"; if !(__mbt_aa_1427 == __mbt_aa_1428) { panic("assert_eq failed at viewer_first_frame_wbtest.mbt:95") } }
-  { let __mbt_aa_1429 = t.views().contains("close \{id}"); let __mbt_aa_1430 : String = "settled view must close"; if !(__mbt_aa_1429) { panic("assertion failed at viewer_first_frame_wbtest.mbt:96: " + __mbt_aa_1430) } }
+  { let __mbt_aa_1445 = (image_b.v)(); let __mbt_aa_1446 = "!"; if !(__mbt_aa_1445 == __mbt_aa_1446) { panic("assert_eq failed at viewer_first_frame_wbtest.mbt:95") } }
+  { let __mbt_aa_1447 = t.views().contains("close \{id}"); let __mbt_aa_1448 : String = "settled view must close"; if !(__mbt_aa_1447) { panic("assertion failed at viewer_first_frame_wbtest.mbt:96: " + __mbt_aa_1448) } }
   pv_first_clear()
   pv_first_used.clear()
   pv_first_shown.clear()
@@ -139,44 +139,44 @@ test "viewer_tab_node pauses on ordinary park, stays paused on wake, and preserv
   let nv = mbt_compat::opt_unwrap(media.native())
   let vid = nv.id()
   // Mark media ready & playing via FakeHost media info.
-  { let __mbt_aa_1431 = t.view_said("{\"info\":{\"view\":\{vid},\"state\":3,\"at\":[1000,10000,1,0,0,0,640,360,300,0]}}"); if !(__mbt_aa_1431) { panic("assertion failed at viewer_first_frame_wbtest.mbt:143: expected true") } }
+  { let __mbt_aa_1449 = t.view_said("{\"info\":{\"view\":\{vid},\"state\":3,\"at\":[1000,10000,1,0,0,0,640,360,300,0]}}"); if !(__mbt_aa_1449) { panic("assertion failed at viewer_first_frame_wbtest.mbt:143: expected true") } }
   t.draw()
-  { let __mbt_aa_1432 = media.status().playing; let __mbt_aa_1433 : String = "media should be playing before park"; if !(__mbt_aa_1432) { panic("assertion failed at viewer_first_frame_wbtest.mbt:145: " + __mbt_aa_1433) } }
+  { let __mbt_aa_1450 = media.status().playing; let __mbt_aa_1451 : String = "media should be playing before park"; if !(__mbt_aa_1450) { panic("assertion failed at viewer_first_frame_wbtest.mbt:145: " + __mbt_aa_1451) } }
   // Ordinary park (switch away to another page) -> automatically pauses playback.
   let pause_cmd = "control \{vid} 2 0"
   let play_cmd = "control \{vid} 1 0"
   mode.set(1)
   t.draw()
-  { let __mbt_aa_1434 = t.views().contains(pause_cmd); let __mbt_aa_1435 : String = "ordinary park must tell native player to pause: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = t.views(); let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_1434) { panic("assertion failed at viewer_first_frame_wbtest.mbt:151: " + __mbt_aa_1435) } }
-  { let __mbt_aa_1436 = t.view_said("{\"info\":{\"view\":\{vid},\"state\":2,\"at\":[1000,10000,0,0,0,0,640,360,300,0]}}"); if !(__mbt_aa_1436) { panic("assertion failed at viewer_first_frame_wbtest.mbt:152: expected true") } }
+  { let __mbt_aa_1452 = t.views().contains(pause_cmd); let __mbt_aa_1453 : String = "ordinary park must tell native player to pause: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = t.views(); let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_1452) { panic("assertion failed at viewer_first_frame_wbtest.mbt:151: " + __mbt_aa_1453) } }
+  { let __mbt_aa_1454 = t.view_said("{\"info\":{\"view\":\{vid},\"state\":2,\"at\":[1000,10000,0,0,0,0,640,360,300,0]}}"); if !(__mbt_aa_1454) { panic("assertion failed at viewer_first_frame_wbtest.mbt:152: expected true") } }
   t.draw()
-  { let __mbt_aa_1437 = media.status().playing; let __mbt_aa_1438 : String = "media must be paused after ordinary park"; if __mbt_aa_1437 { panic("assertion failed at viewer_first_frame_wbtest.mbt:154: " + __mbt_aa_1438) } }
+  { let __mbt_aa_1455 = media.status().playing; let __mbt_aa_1456 : String = "media must be paused after ordinary park"; if __mbt_aa_1455 { panic("assertion failed at viewer_first_frame_wbtest.mbt:154: " + __mbt_aa_1456) } }
   // Ordinary wake (return to side panel) -> MUST stay paused (never auto-resume).
   let plays_before_wake = mbt_compat::arr_filter(t.views(), fn(s) { s == play_cmd }).length()
   mode.set(0)
   t.draw()
   let plays_after_wake = mbt_compat::arr_filter(t.views(), fn(s) { s == play_cmd }).length()
-  { let __mbt_aa_1439 = plays_after_wake; let __mbt_aa_1440 = plays_before_wake; let __mbt_aa_1441 : String = "ordinary wake must not send play to native player"; if !(__mbt_aa_1439 == __mbt_aa_1440) { panic("assert_eq failed at viewer_first_frame_wbtest.mbt:160" + ": " + __mbt_aa_1441) } }
-  { let __mbt_aa_1442 = media.status().playing; let __mbt_aa_1443 : String = "ordinary wake must keep media paused"; if __mbt_aa_1442 { panic("assertion failed at viewer_first_frame_wbtest.mbt:161: " + __mbt_aa_1443) } }
+  { let __mbt_aa_1457 = plays_after_wake; let __mbt_aa_1458 = plays_before_wake; let __mbt_aa_1459 : String = "ordinary wake must not send play to native player"; if !(__mbt_aa_1457 == __mbt_aa_1458) { panic("assert_eq failed at viewer_first_frame_wbtest.mbt:160" + ": " + __mbt_aa_1459) } }
+  { let __mbt_aa_1460 = media.status().playing; let __mbt_aa_1461 : String = "ordinary wake must keep media paused"; if __mbt_aa_1460 { panic("assertion failed at viewer_first_frame_wbtest.mbt:161: " + __mbt_aa_1461) } }
   // Resume playback, then explicit side-panel -> fullscreen handoff -> must NOT pause.
   media.play_pause()
-  { let __mbt_aa_1444 = t.view_said("{\"info\":{\"view\":\{vid},\"state\":3,\"at\":[1500,10000,1,0,0,0,640,360,300,0]}}"); if !(__mbt_aa_1444) { panic("assertion failed at viewer_first_frame_wbtest.mbt:164: expected true") } }
+  { let __mbt_aa_1462 = t.view_said("{\"info\":{\"view\":\{vid},\"state\":3,\"at\":[1500,10000,1,0,0,0,640,360,300,0]}}"); if !(__mbt_aa_1462) { panic("assertion failed at viewer_first_frame_wbtest.mbt:164: expected true") } }
   t.draw()
-  { let __mbt_aa_1445 = media.status().playing; let __mbt_aa_1446 : String = "media should be playing before fullscreen handoff"; if !(__mbt_aa_1445) { panic("assertion failed at viewer_first_frame_wbtest.mbt:166: " + __mbt_aa_1446) } }
+  { let __mbt_aa_1463 = media.status().playing; let __mbt_aa_1464 : String = "media should be playing before fullscreen handoff"; if !(__mbt_aa_1463) { panic("assertion failed at viewer_first_frame_wbtest.mbt:166: " + __mbt_aa_1464) } }
   let pauses_before_handoff = mbt_compat::arr_filter(t.views(), fn(s) { s == pause_cmd }).length()
   tab_viewer_moves(chat, tab)
   mode.set(2)
   t.draw()
   let pauses_after_handoff = mbt_compat::arr_filter(t.views(), fn(s) { s == pause_cmd }).length()
-  { let __mbt_aa_1447 = pauses_after_handoff; let __mbt_aa_1448 = pauses_before_handoff; let __mbt_aa_1449 : String = "side-panel -> fullscreen handoff must not pause playback"; if !(__mbt_aa_1447 == __mbt_aa_1448) { panic("assert_eq failed at viewer_first_frame_wbtest.mbt:172" + ": " + __mbt_aa_1449) } }
-  { let __mbt_aa_1450 = media.status().playing; let __mbt_aa_1451 : String = "side-panel -> fullscreen handoff must preserve playback"; if !(__mbt_aa_1450) { panic("assertion failed at viewer_first_frame_wbtest.mbt:173: " + __mbt_aa_1451) } }
+  { let __mbt_aa_1465 = pauses_after_handoff; let __mbt_aa_1466 = pauses_before_handoff; let __mbt_aa_1467 : String = "side-panel -> fullscreen handoff must not pause playback"; if !(__mbt_aa_1465 == __mbt_aa_1466) { panic("assert_eq failed at viewer_first_frame_wbtest.mbt:172" + ": " + __mbt_aa_1467) } }
+  { let __mbt_aa_1468 = media.status().playing; let __mbt_aa_1469 : String = "side-panel -> fullscreen handoff must preserve playback"; if !(__mbt_aa_1468) { panic("assertion failed at viewer_first_frame_wbtest.mbt:173: " + __mbt_aa_1469) } }
   // Explicit fullscreen -> side-panel handoff -> must NOT pause.
   tab_viewer_moves(chat, tab)
   mode.set(0)
   t.draw()
   let pauses_after_return = mbt_compat::arr_filter(t.views(), fn(s) { s == pause_cmd }).length()
-  { let __mbt_aa_1452 = pauses_after_return; let __mbt_aa_1453 = pauses_before_handoff; let __mbt_aa_1454 : String = "fullscreen -> side-panel handoff must not pause playback"; if !(__mbt_aa_1452 == __mbt_aa_1453) { panic("assert_eq failed at viewer_first_frame_wbtest.mbt:179" + ": " + __mbt_aa_1454) } }
-  { let __mbt_aa_1455 = media.status().playing; let __mbt_aa_1456 : String = "fullscreen -> side-panel handoff must preserve playback"; if !(__mbt_aa_1455) { panic("assertion failed at viewer_first_frame_wbtest.mbt:180: " + __mbt_aa_1456) } }
+  { let __mbt_aa_1470 = pauses_after_return; let __mbt_aa_1471 = pauses_before_handoff; let __mbt_aa_1472 : String = "fullscreen -> side-panel handoff must not pause playback"; if !(__mbt_aa_1470 == __mbt_aa_1471) { panic("assert_eq failed at viewer_first_frame_wbtest.mbt:179" + ": " + __mbt_aa_1472) } }
+  { let __mbt_aa_1473 = media.status().playing; let __mbt_aa_1474 : String = "fullscreen -> side-panel handoff must preserve playback"; if !(__mbt_aa_1473) { panic("assertion failed at viewer_first_frame_wbtest.mbt:180: " + __mbt_aa_1474) } }
   tab_viewers_reset()
   ui::run_let_go()
 }
@@ -211,23 +211,23 @@ test "tab_viewer revokes on workspace owner change and tab_full_close does not s
   }, w=800.0, h=600.0, platform=0, loc="src/sfbase/viewer_first_frame_wbtest.mbt:207:11-217:4@stillfail")
   t.draw()
   let tv_a = mbt_compat::opt_unwrap(mbt_compat::ordered_map_get_mapkey(tab_viewers, tab_viewer_id(chat, tab)))
-  { let __mbt_aa_1457 = tv_a.owner; let __mbt_aa_1458 = "acct-a"; if !(__mbt_aa_1457 == __mbt_aa_1458) { panic("assert_eq failed at viewer_first_frame_wbtest.mbt:220") } }
+  { let __mbt_aa_1475 = tv_a.owner; let __mbt_aa_1476 = "acct-a"; if !(__mbt_aa_1475 == __mbt_aa_1476) { panic("assert_eq failed at viewer_first_frame_wbtest.mbt:220") } }
   let vid_a = mbt_compat::opt_unwrap(mbt_compat::opt_unwrap(tv_a.viewer.media).native()).id()
-  { let __mbt_aa_1459 = t.view_said("{\"info\":{\"view\":\{vid_a},\"state\":3,\"at\":[2000,10000,1,0,0,0,640,360,300,0]}}"); if !(__mbt_aa_1459) { panic("assertion failed at viewer_first_frame_wbtest.mbt:222: expected true") } }
+  { let __mbt_aa_1477 = t.view_said("{\"info\":{\"view\":\{vid_a},\"state\":3,\"at\":[2000,10000,1,0,0,0,640,360,300,0]}}"); if !(__mbt_aa_1477) { panic("assertion failed at viewer_first_frame_wbtest.mbt:222: expected true") } }
   t.draw()
   // Closing fullscreen when chat is not on nav stack must NOT set goes_on.
   let chat_ref : ChatRef = ChatRef::{ station: "ws1/st1", session: "s1", title: "C1", station_name: "st1" }
   tab_full.set(Some(TabFull::{ chat: chat_ref, tab: tab }))
   full_lone.v = false
   tab_full_close()
-  { let __mbt_aa_1460 = tv_a.goes_on; let __mbt_aa_1461 : String = "tab_full_close must not set goes_on when chat is not on nav stack"; if __mbt_aa_1460 { panic("assertion failed at viewer_first_frame_wbtest.mbt:229: " + __mbt_aa_1461) } }
+  { let __mbt_aa_1478 = tv_a.goes_on; let __mbt_aa_1479 : String = "tab_full_close must not set goes_on when chat is not on nav stack"; if __mbt_aa_1478 { panic("assertion failed at viewer_first_frame_wbtest.mbt:229: " + __mbt_aa_1479) } }
   // Chat IS on nav stack, but covered by another page (Settings) -> tab_full_close must still NOT set goes_on!
   app.nav.push(Chat(chat_ref))
   app.nav.push(Settings)
   tab_full.set(Some(TabFull::{ chat: chat_ref, tab: tab }))
   full_lone.v = false
   tab_full_close()
-  { let __mbt_aa_1462 = tv_a.goes_on; let __mbt_aa_1463 : String = "tab_full_close must not set goes_on when chat is covered by another page"; if __mbt_aa_1462 { panic("assertion failed at viewer_first_frame_wbtest.mbt:236: " + __mbt_aa_1463) } }
+  { let __mbt_aa_1480 = tv_a.goes_on; let __mbt_aa_1481 : String = "tab_full_close must not set goes_on when chat is covered by another page"; if __mbt_aa_1480 { panic("assertion failed at viewer_first_frame_wbtest.mbt:236: " + __mbt_aa_1481) } }
   // When chat IS the foreground top page -> tab_full_close DOES preserve playback (sets goes_on),
   // AND if no node takes over by after_drawn_frame (e.g. layout tears down fullscreen without mounting side panel),
   // the end-of-frame fallback resets goes_on and pauses playback so audio never leaks.
@@ -235,29 +235,29 @@ test "tab_viewer revokes on workspace owner change and tab_full_close does not s
   tab_full.set(Some(TabFull::{ chat: chat_ref, tab: tab }))
   full_lone.v = false
   tab_full_close()
-  { let __mbt_aa_1464 = tv_a.goes_on; let __mbt_aa_1465 : String = "tab_full_close must set goes_on when chat is the foreground page"; if !(__mbt_aa_1464) { panic("assertion failed at viewer_first_frame_wbtest.mbt:244: " + __mbt_aa_1465) } }
+  { let __mbt_aa_1482 = tv_a.goes_on; let __mbt_aa_1483 : String = "tab_full_close must set goes_on when chat is the foreground page"; if !(__mbt_aa_1482) { panic("assertion failed at viewer_first_frame_wbtest.mbt:244: " + __mbt_aa_1483) } }
   tv_a.drawn = 0
   let pause_cmd = "control \{vid_a} 2 0"
   let pauses_before = mbt_compat::arr_filter(t.views(), fn(s) { s == pause_cmd }).length()
   t.draw()
-  { let __mbt_aa_1466 = tv_a.goes_on; let __mbt_aa_1467 : String = "after_drawn_frame fallback must clear goes_on when no node took over"; if __mbt_aa_1466 { panic("assertion failed at viewer_first_frame_wbtest.mbt:249: " + __mbt_aa_1467) } }
-  { let __mbt_aa_1468 = mbt_compat::arr_filter(t.views(), fn(s) { s == pause_cmd }).length() > pauses_before; let __mbt_aa_1469 : String = "after_drawn_frame fallback must pause player when no node took over"; if !(__mbt_aa_1468) { panic("assertion failed at viewer_first_frame_wbtest.mbt:250: " + __mbt_aa_1469) } }
+  { let __mbt_aa_1484 = tv_a.goes_on; let __mbt_aa_1485 : String = "after_drawn_frame fallback must clear goes_on when no node took over"; if __mbt_aa_1484 { panic("assertion failed at viewer_first_frame_wbtest.mbt:249: " + __mbt_aa_1485) } }
+  { let __mbt_aa_1486 = mbt_compat::arr_filter(t.views(), fn(s) { s == pause_cmd }).length() > pauses_before; let __mbt_aa_1487 : String = "after_drawn_frame fallback must pause player when no node took over"; if !(__mbt_aa_1486) { panic("assertion failed at viewer_first_frame_wbtest.mbt:250: " + __mbt_aa_1487) } }
   tv_a.drawn = 1
   // Failed handoff where original node stays mounted (`drawn > 0`) through frame end:
   // `goes_on` must unconditionally expire at after_drawn_frame so a subsequent park/hide pauses playback!
-  { let __mbt_aa_1470 = t.view_said("{\"info\":{\"view\":\{vid_a},\"state\":3,\"at\":[2500,10000,1,0,0,0,640,360,300,0]}}"); if !(__mbt_aa_1470) { panic("assertion failed at viewer_first_frame_wbtest.mbt:257: expected true") } }
+  { let __mbt_aa_1488 = t.view_said("{\"info\":{\"view\":\{vid_a},\"state\":3,\"at\":[2500,10000,1,0,0,0,640,360,300,0]}}"); if !(__mbt_aa_1488) { panic("assertion failed at viewer_first_frame_wbtest.mbt:257: expected true") } }
   t.draw()
   tab_viewer_moves(chat, tab)
-  { let __mbt_aa_1471 = tv_a.goes_on; if !(__mbt_aa_1471) { panic("assertion failed at viewer_first_frame_wbtest.mbt:260: expected true") } }
+  { let __mbt_aa_1489 = tv_a.goes_on; if !(__mbt_aa_1489) { panic("assertion failed at viewer_first_frame_wbtest.mbt:260: expected true") } }
   t.draw()
-  { let __mbt_aa_1472 = tv_a.goes_on; let __mbt_aa_1473 : String = "unconsumed goes_on must unconditionally expire at frame end even when drawn > 0"; if __mbt_aa_1472 { panic("assertion failed at viewer_first_frame_wbtest.mbt:262: " + __mbt_aa_1473) } }
+  { let __mbt_aa_1490 = tv_a.goes_on; let __mbt_aa_1491 : String = "unconsumed goes_on must unconditionally expire at frame end even when drawn > 0"; if __mbt_aa_1490 { panic("assertion failed at viewer_first_frame_wbtest.mbt:262: " + __mbt_aa_1491) } }
   // Workspace owner revocation synchronously pauses & releases old TabViewer AND unmounts mounted viewer_tab_node.
-  { let __mbt_aa_1474 = t.find("clip.mp4") is Some(_); let __mbt_aa_1475 : String = "viewer_tab_node should be mounted before revocation"; if !(__mbt_aa_1474) { panic("assertion failed at viewer_first_frame_wbtest.mbt:264: " + __mbt_aa_1475) } }
+  { let __mbt_aa_1492 = t.find("clip.mp4") is Some(_); let __mbt_aa_1493 : String = "viewer_tab_node should be mounted before revocation"; if !(__mbt_aa_1492) { panic("assertion failed at viewer_first_frame_wbtest.mbt:264: " + __mbt_aa_1493) } }
   workspace_owner_set("ws1", "acct-b")
-  { let __mbt_aa_1476 = tab_viewers.is_empty(); let __mbt_aa_1477 : String = "revoked owner TabViewer must be removed on workspace owner change"; if !(__mbt_aa_1476) { panic("assertion failed at viewer_first_frame_wbtest.mbt:266: " + __mbt_aa_1477) } }
-  { let __mbt_aa_1478 = t.views().contains("close \{vid_a}"); let __mbt_aa_1479 : String = "revoked owner TabViewer native player must be closed"; if !(__mbt_aa_1478) { panic("assertion failed at viewer_first_frame_wbtest.mbt:267: " + __mbt_aa_1479) } }
+  { let __mbt_aa_1494 = tab_viewers.is_empty(); let __mbt_aa_1495 : String = "revoked owner TabViewer must be removed on workspace owner change"; if !(__mbt_aa_1494) { panic("assertion failed at viewer_first_frame_wbtest.mbt:266: " + __mbt_aa_1495) } }
+  { let __mbt_aa_1496 = t.views().contains("close \{vid_a}"); let __mbt_aa_1497 : String = "revoked owner TabViewer native player must be closed"; if !(__mbt_aa_1496) { panic("assertion failed at viewer_first_frame_wbtest.mbt:267: " + __mbt_aa_1497) } }
   t.draw()
-  { let __mbt_aa_1480 = t.find("clip.mp4") is Option::None; let __mbt_aa_1481 : String = "mounted viewer_tab_node must unmount cleanly on owner revocation"; if !(__mbt_aa_1480) { panic("assertion failed at viewer_first_frame_wbtest.mbt:269: " + __mbt_aa_1481) } }
+  { let __mbt_aa_1498 = t.find("clip.mp4") is Option::None; let __mbt_aa_1499 : String = "mounted viewer_tab_node must unmount cleanly on owner revocation"; if !(__mbt_aa_1498) { panic("assertion failed at viewer_first_frame_wbtest.mbt:269: " + __mbt_aa_1499) } }
   tab_viewers_reset()
   ui::run_let_go()
 }

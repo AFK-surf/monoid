@@ -6,7 +6,7 @@
 // source_commit: ea2f6be96149cfe5ddb109105dde9063c74d3e8e
 // api_map_sha256: 5353ca3b09bc2d76765310b5aa04e253d1d8a1c44dfc9e7dcc0cf6f2b2b5599c
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
-// abi-sha256: 6d34ca399f01d23a1a0d5d06d7eaeafc3b117be7f0d9dc6141d0019a94467bd8
+// abi-sha256: 4c5ba787bcce12611adef46772d51d6929c2105ac2fcfd53327e37deb1a323ff
 
 // When a message was said (sfpages' message.mbt message_time): how long ago; pressed, every time in the chat says when
 // instead, and pressed again how long ago once more.
@@ -15,17 +15,17 @@
 test "a message's time pressed: every time in the chat says when it was (10/19 …); pressed again, how long ago" {
   let t = chat_tester("chat")
   // (the last message's, msg 10: 5 分钟前, at 10/19 00:12:04)
-  { let __mbt_aa_17055 = t.find("5 分钟前") is Some(_); if !(__mbt_aa_17055) { panic("assertion failed at message_time_wbtest.mbt:8: expected true") } }
-  { let __mbt_aa_17056 = t.find("10/19 00:12:04") is Option::None; if !(__mbt_aa_17056) { panic("assertion failed at message_time_wbtest.mbt:9: expected true") } }
+  { let __mbt_aa_17084 = t.find("5 分钟前") is Some(_); if !(__mbt_aa_17084) { panic("assertion failed at message_time_wbtest.mbt:8: expected true") } }
+  { let __mbt_aa_17085 = t.find("10/19 00:12:04") is Option::None; if !(__mbt_aa_17085) { panic("assertion failed at message_time_wbtest.mbt:9: expected true") } }
   t.tap_text("5 分钟前")
   t.draw()
-  { let __mbt_aa_17057 = t.find("10/19 00:12:04") is Some(_); if !(__mbt_aa_17057) { panic("assertion failed at message_time_wbtest.mbt:12: expected true") } }
-  { let __mbt_aa_17058 = t.find("5 分钟前") is Option::None; if !(__mbt_aa_17058) { panic("assertion failed at message_time_wbtest.mbt:13: expected true") } }
+  { let __mbt_aa_17086 = t.find("10/19 00:12:04") is Some(_); if !(__mbt_aa_17086) { panic("assertion failed at message_time_wbtest.mbt:12: expected true") } }
+  { let __mbt_aa_17087 = t.find("5 分钟前") is Option::None; if !(__mbt_aa_17087) { panic("assertion failed at message_time_wbtest.mbt:13: expected true") } }
   // (the others too: msg 9's 15 分钟前)
-  { let __mbt_aa_17059 = t.find("15 分钟前") is Option::None; if !(__mbt_aa_17059) { panic("assertion failed at message_time_wbtest.mbt:15: expected true") } }
+  { let __mbt_aa_17088 = t.find("15 分钟前") is Option::None; if !(__mbt_aa_17088) { panic("assertion failed at message_time_wbtest.mbt:15: expected true") } }
   t.tap_text("10/19 00:12:04")
   t.draw()
-  { let __mbt_aa_17060 = t.find("5 分钟前") is Some(_); if !(__mbt_aa_17060) { panic("assertion failed at message_time_wbtest.mbt:18: expected true") } }
-  { let __mbt_aa_17061 = t.find("15 分钟前") is Some(_); if !(__mbt_aa_17061) { panic("assertion failed at message_time_wbtest.mbt:19: expected true") } }
-  { let __mbt_aa_17062 = t.find("10/19 00:12:04") is Option::None; if !(__mbt_aa_17062) { panic("assertion failed at message_time_wbtest.mbt:20: expected true") } }
+  { let __mbt_aa_17089 = t.find("5 分钟前") is Some(_); if !(__mbt_aa_17089) { panic("assertion failed at message_time_wbtest.mbt:18: expected true") } }
+  { let __mbt_aa_17090 = t.find("15 分钟前") is Some(_); if !(__mbt_aa_17090) { panic("assertion failed at message_time_wbtest.mbt:19: expected true") } }
+  { let __mbt_aa_17091 = t.find("10/19 00:12:04") is Option::None; if !(__mbt_aa_17091) { panic("assertion failed at message_time_wbtest.mbt:20: expected true") } }
 }

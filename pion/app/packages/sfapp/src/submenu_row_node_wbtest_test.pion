@@ -6,7 +6,7 @@
 // source_commit: ea2f6be96149cfe5ddb109105dde9063c74d3e8e
 // api_map_sha256: 5353ca3b09bc2d76765310b5aa04e253d1d8a1c44dfc9e7dcc0cf6f2b2b5599c
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
-// abi-sha256: 6d34ca399f01d23a1a0d5d06d7eaeafc3b117be7f0d9dc6141d0019a94467bd8
+// abi-sha256: 4c5ba787bcce12611adef46772d51d6929c2105ac2fcfd53327e37deb1a323ff
 
 import "halt"
 import "mbt_compat"
@@ -88,14 +88,14 @@ test "a submenu row as nodes, on a wide window: the rows, and its menu pressed o
     t.tap(x, y)
     t.run_for(ui::move_most_ms)
     let at = mbt_compat::arr_concat(rows, sub_at(t, ["甲一", "甲二"]))
-    { let __mbt_aa_28735 = !mbt_compat::arr_iter(at).any(fn(s) { s.ends_with(" -") }); let __mbt_aa_28736 : String = "\{f.0}: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = at; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_28735) { panic("assertion failed at submenu_row_node_wbtest.mbt:80: " + __mbt_aa_28736) } }
+    { let __mbt_aa_28764 = !mbt_compat::arr_iter(at).any(fn(s) { s.ends_with(" -") }); let __mbt_aa_28765 : String = "\{f.0}: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = at; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_28764) { panic("assertion failed at submenu_row_node_wbtest.mbt:80: " + __mbt_aa_28765) } }
     seen.push("\{f.0}: \{at.join(" | ")}")
   }
-  { let __mbt_aa_28737 = seen.join("\n"); let __mbt_aa_28738 : String = (
+  { let __mbt_aa_28766 = seen.join("\n"); let __mbt_aa_28767 : String = (
     #|dialog: 说明文字 (404, 349, 472, 18) | 甲 (404, 391, 450, 20) | 乙 (404, 443, 450, 20) | 末尾文字 (404, 487, 472, 18) | 甲一 (930, 398, 26, 18) | 甲二 (930, 434, 26, 18)
     #|beside: 说明文字 (306, 192, 284, 18) | 甲 (322, 218, 230, 20) | 乙 (322, 254, 230, 20) | 末尾文字 (306, 282, 284, 18) | 甲一 (626, 225, 26, 18) | 甲二 (626, 261, 26, 18)
 
-  ); mbt_compat::inspect_eq((__mbt_aa_28737).to_string(), __mbt_aa_28738, "submenu_row_node_wbtest.mbt:83") }
+  ); mbt_compat::inspect_eq((__mbt_aa_28766).to_string(), __mbt_aa_28767, "submenu_row_node_wbtest.mbt:83") }
 }
 
 ///|
@@ -109,11 +109,11 @@ test "a submenu row as nodes, on 小屏: pressed, a sheet of its items titled by
   let (x, y) = sub_mid(t, "甲二")
   t.tap(x, y)
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_28739 = chosen; let __mbt_aa_28740 = ["甲二"]; if !(__mbt_aa_28739 == __mbt_aa_28740) { panic("assert_eq failed at submenu_row_node_wbtest.mbt:101") } }
-  { let __mbt_aa_28741 = !sub_has(t, "甲一"); if !(__mbt_aa_28741) { panic("assertion failed at submenu_row_node_wbtest.mbt:102: expected true") } }
-  { let __mbt_aa_28742 = at.join(" | "); let __mbt_aa_28743 : String = (
+  { let __mbt_aa_28768 = chosen; let __mbt_aa_28769 = ["甲二"]; if !(__mbt_aa_28768 == __mbt_aa_28769) { panic("assert_eq failed at submenu_row_node_wbtest.mbt:101") } }
+  { let __mbt_aa_28770 = !sub_has(t, "甲一"); if !(__mbt_aa_28770) { panic("assertion failed at submenu_row_node_wbtest.mbt:102: expected true") } }
+  { let __mbt_aa_28771 = at.join(" | "); let __mbt_aa_28772 : String = (
     #|甲一 (30, 738, 30, 20) | 甲二 (30, 782, 30, 20)
-  ); mbt_compat::inspect_eq((__mbt_aa_28742).to_string(), __mbt_aa_28743, "submenu_row_node_wbtest.mbt:103") }
+  ); mbt_compat::inspect_eq((__mbt_aa_28771).to_string(), __mbt_aa_28772, "submenu_row_node_wbtest.mbt:103") }
 }
 
 ///|
@@ -124,28 +124,28 @@ test "a submenu row as nodes: the mouse's pointer onto it opens its menu after s
     let (x, y) = sub_mid(t, "甲")
     t.move_to(x, y)
     t.run_for(sf::submenu_open_ms - 20.0)
-    { let __mbt_aa_28744 = sub_has(t, "甲一"); let __mbt_aa_28745 : String = "\{about}: not open before submenu_open_ms"; if __mbt_aa_28744 { panic("assertion failed at submenu_row_node_wbtest.mbt:116: " + __mbt_aa_28745) } }
+    { let __mbt_aa_28773 = sub_has(t, "甲一"); let __mbt_aa_28774 : String = "\{about}: not open before submenu_open_ms"; if __mbt_aa_28773 { panic("assertion failed at submenu_row_node_wbtest.mbt:116: " + __mbt_aa_28774) } }
     t.run_for(20.0 + ui::move_most_ms)
-    { let __mbt_aa_28746 = sub_has(t, "甲一"); let __mbt_aa_28747 : String = "\{about}: opened after submenu_open_ms"; if !(__mbt_aa_28746) { panic("assertion failed at submenu_row_node_wbtest.mbt:118: " + __mbt_aa_28747) } }
+    { let __mbt_aa_28775 = sub_has(t, "甲一"); let __mbt_aa_28776 : String = "\{about}: opened after submenu_open_ms"; if !(__mbt_aa_28775) { panic("assertion failed at submenu_row_node_wbtest.mbt:118: " + __mbt_aa_28776) } }
     // Moving into submenu keeps it open past submenu_close_ms
     let (mx, my) = sub_mid(t, "甲一")
     t.move_to(mx, my)
     t.run_for(sf::submenu_close_ms + ui::move_most_ms)
-    { let __mbt_aa_28748 = sub_has(t, "甲一"); let __mbt_aa_28749 : String = "\{about}: stays open while on submenu"; if !(__mbt_aa_28748) { panic("assertion failed at submenu_row_node_wbtest.mbt:123: " + __mbt_aa_28749) } }
+    { let __mbt_aa_28777 = sub_has(t, "甲一"); let __mbt_aa_28778 : String = "\{about}: stays open while on submenu"; if !(__mbt_aa_28777) { panic("assertion failed at submenu_row_node_wbtest.mbt:123: " + __mbt_aa_28778) } }
     // Moving off both onto panel words closes submenu after submenu_close_ms
     let (wx, wy) = sub_mid(t, "说明文字")
     t.move_to(wx, wy)
     t.run_for(sf::submenu_close_ms + ui::move_most_ms)
-    { let __mbt_aa_28750 = sub_has(t, "甲一"); let __mbt_aa_28751 : String = "\{about}: closed after leaving both"; if __mbt_aa_28750 { panic("assertion failed at submenu_row_node_wbtest.mbt:128: " + __mbt_aa_28751) } }
+    { let __mbt_aa_28779 = sub_has(t, "甲一"); let __mbt_aa_28780 : String = "\{about}: closed after leaving both"; if __mbt_aa_28779 { panic("assertion failed at submenu_row_node_wbtest.mbt:128: " + __mbt_aa_28780) } }
     // Hovering 甲 then switching to 乙 replaces 甲's submenu with 乙's
     t.move_to(x, y)
     t.run_for(sf::submenu_open_ms + ui::move_most_ms)
-    { let __mbt_aa_28752 = sub_has(t, "甲一"); let __mbt_aa_28753 : String = "\{about}: reopened 甲"; if !(__mbt_aa_28752) { panic("assertion failed at submenu_row_node_wbtest.mbt:132: " + __mbt_aa_28753) } }
+    { let __mbt_aa_28781 = sub_has(t, "甲一"); let __mbt_aa_28782 : String = "\{about}: reopened 甲"; if !(__mbt_aa_28781) { panic("assertion failed at submenu_row_node_wbtest.mbt:132: " + __mbt_aa_28782) } }
     let (bx, by) = sub_mid(t, "乙")
     t.move_to(bx, by)
     t.run_for(sf::submenu_open_ms + ui::move_most_ms)
-    { let __mbt_aa_28754 = sub_has(t, "乙一"); let __mbt_aa_28755 : String = "\{about}: the other's opened"; if !(__mbt_aa_28754) { panic("assertion failed at submenu_row_node_wbtest.mbt:136: " + __mbt_aa_28755) } }
-    { let __mbt_aa_28756 = sub_has(t, "甲一"); let __mbt_aa_28757 : String = "\{about}: the first's gone"; if __mbt_aa_28756 { panic("assertion failed at submenu_row_node_wbtest.mbt:137: " + __mbt_aa_28757) } }
+    { let __mbt_aa_28783 = sub_has(t, "乙一"); let __mbt_aa_28784 : String = "\{about}: the other's opened"; if !(__mbt_aa_28783) { panic("assertion failed at submenu_row_node_wbtest.mbt:136: " + __mbt_aa_28784) } }
+    { let __mbt_aa_28785 = sub_has(t, "甲一"); let __mbt_aa_28786 : String = "\{about}: the first's gone"; if __mbt_aa_28785 { panic("assertion failed at submenu_row_node_wbtest.mbt:137: " + __mbt_aa_28786) } }
   }
 }
 
@@ -159,13 +159,13 @@ test "a submenu row as nodes: Escape closes its menu alone; Right, the focus bac
     t.run_for(ui::move_most_ms)
     t.key(ui::key_escape)
     t.run_for(ui::move_most_ms)
-    { let __mbt_aa_28758 = !sub_has(t, "甲一") && sub_has(t, "说明文字"); let __mbt_aa_28759 : String = "\{about}: Escape: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = sub_at(t, ["甲一", "说明文字"]); let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_28758) { panic("assertion failed at submenu_row_node_wbtest.mbt:151: " + __mbt_aa_28759) } }
+    { let __mbt_aa_28787 = !sub_has(t, "甲一") && sub_has(t, "说明文字"); let __mbt_aa_28788 : String = "\{about}: Escape: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = sub_at(t, ["甲一", "说明文字"]); let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_28787) { panic("assertion failed at submenu_row_node_wbtest.mbt:151: " + __mbt_aa_28788) } }
     t.key(ui::key_code_right)
     t.run_for(ui::move_most_ms)
-    { let __mbt_aa_28760 = sub_has(t, "甲一"); let __mbt_aa_28761 : String = "\{about}: Right: \{mbt_compat::mbt_debug_render(match (t.focused()) { Some(__mbt_dbg_o_0) => mbt_compat::mbt_debug_some(((__mbt_dbg_o_0).__mbt_debug_repr())), None => mbt_compat::mbt_debug_none() })}"; if !(__mbt_aa_28760) { panic("assertion failed at submenu_row_node_wbtest.mbt:154: " + __mbt_aa_28761) } }
+    { let __mbt_aa_28789 = sub_has(t, "甲一"); let __mbt_aa_28790 : String = "\{about}: Right: \{mbt_compat::mbt_debug_render(match (t.focused()) { Some(__mbt_dbg_o_0) => mbt_compat::mbt_debug_some(((__mbt_dbg_o_0).__mbt_debug_repr())), None => mbt_compat::mbt_debug_none() })}"; if !(__mbt_aa_28789) { panic("assertion failed at submenu_row_node_wbtest.mbt:154: " + __mbt_aa_28790) } }
     t.key(ui::key_code_left)
     t.run_for(ui::move_most_ms)
-    { let __mbt_aa_28762 = !sub_has(t, "甲一") && sub_has(t, "说明文字"); let __mbt_aa_28763 : String = "\{about}: Left"; if !(__mbt_aa_28762) { panic("assertion failed at submenu_row_node_wbtest.mbt:157: " + __mbt_aa_28763) } }
+    { let __mbt_aa_28791 = !sub_has(t, "甲一") && sub_has(t, "说明文字"); let __mbt_aa_28792 : String = "\{about}: Left"; if !(__mbt_aa_28791) { panic("assertion failed at submenu_row_node_wbtest.mbt:157: " + __mbt_aa_28792) } }
   }
 }
 
@@ -181,18 +181,18 @@ test "a submenu row as nodes: a press on the panel's words closes its menu alone
     let (wx, wy) = sub_mid(t, "说明文字")
     t.tap(wx, wy)
     t.run_for(ui::move_most_ms)
-    { let __mbt_aa_28764 = !sub_has(t, "甲一") && sub_has(t, "说明文字"); let __mbt_aa_28765 : String = "\{about}: the words"; if !(__mbt_aa_28764) { panic("assertion failed at submenu_row_node_wbtest.mbt:173: " + __mbt_aa_28765) } }
+    { let __mbt_aa_28793 = !sub_has(t, "甲一") && sub_has(t, "说明文字"); let __mbt_aa_28794 : String = "\{about}: the words"; if !(__mbt_aa_28793) { panic("assertion failed at submenu_row_node_wbtest.mbt:173: " + __mbt_aa_28794) } }
     t.tap(x, y)
     t.run_for(ui::move_most_ms)
     let (bx, by) = sub_mid(t, "乙")
     t.tap(bx, by)
     t.run_for(ui::move_most_ms)
-    { let __mbt_aa_28766 = sub_has(t, "乙一") && !sub_has(t, "甲一"); let __mbt_aa_28767 : String = "\{about}: the other row: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = sub_at(t, ["甲一", "乙一"]); let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_28766) { panic("assertion failed at submenu_row_node_wbtest.mbt:179: " + __mbt_aa_28767) } }
+    { let __mbt_aa_28795 = sub_has(t, "乙一") && !sub_has(t, "甲一"); let __mbt_aa_28796 : String = "\{about}: the other row: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = sub_at(t, ["甲一", "乙一"]); let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_28795) { panic("assertion failed at submenu_row_node_wbtest.mbt:179: " + __mbt_aa_28796) } }
     let (ix, iy) = sub_mid(t, "乙一")
     t.tap(ix, iy)
     t.run_for(ui::move_most_ms)
-    { let __mbt_aa_28768 = chosen; let __mbt_aa_28769 = ["乙一"]; let __mbt_aa_28770 : String = "\{about}: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = sub_at(t, ["乙一", "说明文字"]); let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_28768 == __mbt_aa_28769) { panic("assert_eq failed at submenu_row_node_wbtest.mbt:183" + ": " + __mbt_aa_28770) } }
-    { let __mbt_aa_28771 = !sub_has(t, "乙一") && sub_has(t, "说明文字"); let __mbt_aa_28772 : String = "\{about}: chosen"; if !(__mbt_aa_28771) { panic("assertion failed at submenu_row_node_wbtest.mbt:184: " + __mbt_aa_28772) } }
+    { let __mbt_aa_28797 = chosen; let __mbt_aa_28798 = ["乙一"]; let __mbt_aa_28799 : String = "\{about}: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = sub_at(t, ["乙一", "说明文字"]); let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_28797 == __mbt_aa_28798) { panic("assert_eq failed at submenu_row_node_wbtest.mbt:183" + ": " + __mbt_aa_28799) } }
+    { let __mbt_aa_28800 = !sub_has(t, "乙一") && sub_has(t, "说明文字"); let __mbt_aa_28801 : String = "\{about}: chosen"; if !(__mbt_aa_28800) { panic("assertion failed at submenu_row_node_wbtest.mbt:184: " + __mbt_aa_28801) } }
   }
 }
 
@@ -204,12 +204,12 @@ test "a submenu row as nodes: its row going (its room closing on a Move), its me
     let (x, y) = sub_mid(t, "甲")
     t.tap(x, y)
     t.run_for(ui::move_most_ms)
-    { let __mbt_aa_28773 = sub_has(t, "甲一"); let __mbt_aa_28774 : String = "\{f.0}: open"; if !(__mbt_aa_28773) { panic("assertion failed at submenu_row_node_wbtest.mbt:196: " + __mbt_aa_28774) } }
+    { let __mbt_aa_28802 = sub_has(t, "甲一"); let __mbt_aa_28803 : String = "\{f.0}: open"; if !(__mbt_aa_28802) { panic("assertion failed at submenu_row_node_wbtest.mbt:196: " + __mbt_aa_28803) } }
     shown.set(false)
     t.frame()
-    { let __mbt_aa_28775 = !mbt_compat::arr_any(t.words(), fn(w) { w.0 == "甲一" }) && t.query(.MenuItem, label="甲一") is Option::None; let __mbt_aa_28776 : String = "\{f.0}: at that moment"; if !(__mbt_aa_28775) { panic("assertion failed at submenu_row_node_wbtest.mbt:199: " + __mbt_aa_28776) } }
+    { let __mbt_aa_28804 = !mbt_compat::arr_any(t.words(), fn(w) { w.0 == "甲一" }) && t.query(.MenuItem, label="甲一") is Option::None; let __mbt_aa_28805 : String = "\{f.0}: at that moment"; if !(__mbt_aa_28804) { panic("assertion failed at submenu_row_node_wbtest.mbt:199: " + __mbt_aa_28805) } }
     t.run_for(ui::move_most_ms)
-    { let __mbt_aa_28777 = !sub_has(t, "甲") && !sub_has(t, "甲一"); let __mbt_aa_28778 : String = "\{f.0}: gone"; if !(__mbt_aa_28777) { panic("assertion failed at submenu_row_node_wbtest.mbt:204: " + __mbt_aa_28778) } }
+    { let __mbt_aa_28806 = !sub_has(t, "甲") && !sub_has(t, "甲一"); let __mbt_aa_28807 : String = "\{f.0}: gone"; if !(__mbt_aa_28806) { panic("assertion failed at submenu_row_node_wbtest.mbt:204: " + __mbt_aa_28807) } }
   }
 }
 
@@ -229,10 +229,10 @@ fn sub_called_back(f : (String, sf::Anchor), away : Bool) -> ui::Tester {
   let (x, y) = sub_mid(t, "甲")
   t.tap(x, y)
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_28779 = sub_has(t, "甲一"); let __mbt_aa_28780 : String = "\{f.0}: open"; if !(__mbt_aa_28779) { panic("assertion failed at submenu_row_node_wbtest.mbt:224: " + __mbt_aa_28780) } }
+  { let __mbt_aa_28808 = sub_has(t, "甲一"); let __mbt_aa_28809 : String = "\{f.0}: open"; if !(__mbt_aa_28808) { panic("assertion failed at submenu_row_node_wbtest.mbt:224: " + __mbt_aa_28809) } }
   shown.set(false)
   t.run_for(sub_back_after)
-  { let __mbt_aa_28781 = t.query(.MenuItem, label="甲一") is Option::None; let __mbt_aa_28782 : String = "\{f.0}: out of reach as it goes"; if !(__mbt_aa_28781) { panic("assertion failed at submenu_row_node_wbtest.mbt:227: " + __mbt_aa_28782) } }
+  { let __mbt_aa_28810 = t.query(.MenuItem, label="甲一") is Option::None; let __mbt_aa_28811 : String = "\{f.0}: out of reach as it goes"; if !(__mbt_aa_28810) { panic("assertion failed at submenu_row_node_wbtest.mbt:227: " + __mbt_aa_28811) } }
   if away {
     t.move_to(4.0, 4.0)
   }
@@ -246,7 +246,7 @@ fn sub_called_back(f : (String, sf::Anchor), away : Bool) -> ui::Tester {
 test "a submenu row as nodes, called back as it goes, the mouse's pointer resting on it: its menu opens again" {
   for f in sub_froms {
     let t = sub_called_back(f, false)
-    { let __mbt_aa_28783 = sub_has(t, "甲") && sub_has(t, "甲一"); let __mbt_aa_28784 : String = "\{f.0}: back, open again: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = sub_at(t, ["甲", "甲一"]); let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_28783) { panic("assertion failed at submenu_row_node_wbtest.mbt:241: " + __mbt_aa_28784) } }
+    { let __mbt_aa_28812 = sub_has(t, "甲") && sub_has(t, "甲一"); let __mbt_aa_28813 : String = "\{f.0}: back, open again: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = sub_at(t, ["甲", "甲一"]); let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_28812) { panic("assertion failed at submenu_row_node_wbtest.mbt:241: " + __mbt_aa_28813) } }
   }
 }
 
@@ -254,10 +254,10 @@ test "a submenu row as nodes, called back as it goes, the mouse's pointer restin
 test "a submenu row as nodes, called back as it goes, the mouse's pointer moved off first: its menu closed; pointed at, open" {
   for f in sub_froms {
     let t = sub_called_back(f, true)
-    { let __mbt_aa_28785 = sub_has(t, "甲") && !sub_has(t, "甲一"); let __mbt_aa_28786 : String = "\{f.0}: back, closed: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = sub_at(t, ["甲", "甲一"]); let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_28785) { panic("assertion failed at submenu_row_node_wbtest.mbt:249: " + __mbt_aa_28786) } }
+    { let __mbt_aa_28814 = sub_has(t, "甲") && !sub_has(t, "甲一"); let __mbt_aa_28815 : String = "\{f.0}: back, closed: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = sub_at(t, ["甲", "甲一"]); let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_28814) { panic("assertion failed at submenu_row_node_wbtest.mbt:249: " + __mbt_aa_28815) } }
     let (x, y) = sub_mid(t, "甲")
     t.move_to(x, y)
     t.run_for(sf::submenu_open_ms + ui::move_most_ms)
-    { let __mbt_aa_28787 = sub_has(t, "甲一"); let __mbt_aa_28788 : String = "\{f.0}: pointed at, open"; if !(__mbt_aa_28787) { panic("assertion failed at submenu_row_node_wbtest.mbt:253: " + __mbt_aa_28788) } }
+    { let __mbt_aa_28816 = sub_has(t, "甲一"); let __mbt_aa_28817 : String = "\{f.0}: pointed at, open"; if !(__mbt_aa_28816) { panic("assertion failed at submenu_row_node_wbtest.mbt:253: " + __mbt_aa_28817) } }
   }
 }

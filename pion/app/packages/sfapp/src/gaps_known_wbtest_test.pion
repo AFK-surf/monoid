@@ -6,7 +6,7 @@
 // source_commit: ea2f6be96149cfe5ddb109105dde9063c74d3e8e
 // api_map_sha256: 5353ca3b09bc2d76765310b5aa04e253d1d8a1c44dfc9e7dcc0cf6f2b2b5599c
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
-// abi-sha256: 6d34ca399f01d23a1a0d5d06d7eaeafc3b117be7f0d9dc6141d0019a94467bd8
+// abi-sha256: 4c5ba787bcce12611adef46772d51d6929c2105ac2fcfd53327e37deb1a323ff
 
 import "mbt_compat"
 
@@ -71,12 +71,12 @@ test "the spacing sweep counts row and heading alignment faults" {
       faults.push("example: \{rule}: known")
     }
   }
-  { let __mbt_aa_14253 = gaps_wrong("zh 1/2", faults) is Option::None; if !(__mbt_aa_14253) { panic("assertion failed at gaps_known_wbtest.mbt:108: expected true") } }
+  { let __mbt_aa_14282 = gaps_wrong("zh 1/2", faults) is Option::None; if !(__mbt_aa_14282) { panic("assertion failed at gaps_known_wbtest.mbt:108: expected true") } }
   faults.push("example: rule 8: a heading is not aligned with its rows")
-  { let __mbt_aa_14254 = gaps_wrong("zh 1/2", faults) is Some(_); if !(__mbt_aa_14254) { panic("assertion failed at gaps_known_wbtest.mbt:110: expected true") } }
+  { let __mbt_aa_14283 = gaps_wrong("zh 1/2", faults) is Some(_); if !(__mbt_aa_14283) { panic("assertion failed at gaps_known_wbtest.mbt:110: expected true") } }
   faults.pop() |> ignore
   faults.push("example: rule 10: a new kind of spacing fault")
-  { let __mbt_aa_14255 = gaps_wrong("zh 1/2", faults) is Some(_); if !(__mbt_aa_14255) { panic("assertion failed at gaps_known_wbtest.mbt:113: expected true") } }
+  { let __mbt_aa_14284 = gaps_wrong("zh 1/2", faults) is Some(_); if !(__mbt_aa_14284) { panic("assertion failed at gaps_known_wbtest.mbt:113: expected true") } }
 }
 
 ///|

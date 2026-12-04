@@ -6,7 +6,7 @@
 // source_commit: ea2f6be96149cfe5ddb109105dde9063c74d3e8e
 // api_map_sha256: 5353ca3b09bc2d76765310b5aa04e253d1d8a1c44dfc9e7dcc0cf6f2b2b5599c
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
-// abi-sha256: 16290165742e90658c05596132392d49b9ba28586c14d41ba105cafad427c338
+// abi-sha256: 5dbdf6743ed8018727735e0b4d295d58e72fd2984453bfc31e9d6355434ab947
 
 import "mbt_compat"
 
@@ -25,15 +25,15 @@ fn flow_read(f : Flow, parts : Array[String]) -> Unit {
 test "a text read in parts copied whole as it was read: its line ends as the file has them, the last ended or not" {
   let f = Flow::new()
   flow_read(f, ["a\nb", "\nc"])
-  { let __mbt_aa_1484 = f.whole() && f.whole_pickable(); if !(__mbt_aa_1484) { panic("assertion failed at viewer_flow_whole_wbtest.mbt:16: expected true") } }
-  { let __mbt_aa_1485 = f.whole_text(); let __mbt_aa_1486 = "a\nb\nc"; let __mbt_aa_1487 : String = "the last line not ended"; if !(__mbt_aa_1485 == __mbt_aa_1486) { panic("assert_eq failed at viewer_flow_whole_wbtest.mbt:17" + ": " + __mbt_aa_1487) } }
+  { let __mbt_aa_1502 = f.whole() && f.whole_pickable(); if !(__mbt_aa_1502) { panic("assertion failed at viewer_flow_whole_wbtest.mbt:16: expected true") } }
+  { let __mbt_aa_1503 = f.whole_text(); let __mbt_aa_1504 = "a\nb\nc"; let __mbt_aa_1505 : String = "the last line not ended"; if !(__mbt_aa_1503 == __mbt_aa_1504) { panic("assert_eq failed at viewer_flow_whole_wbtest.mbt:17" + ": " + __mbt_aa_1505) } }
   let g = Flow::new()
   flow_read(g, ["a\n", "b\n"])
-  { let __mbt_aa_1488 = g.whole_text(); let __mbt_aa_1489 = "a\nb\n"; let __mbt_aa_1490 : String = "the last line ended"; if !(__mbt_aa_1488 == __mbt_aa_1489) { panic("assert_eq failed at viewer_flow_whole_wbtest.mbt:20" + ": " + __mbt_aa_1490) } }
+  { let __mbt_aa_1506 = g.whole_text(); let __mbt_aa_1507 = "a\nb\n"; let __mbt_aa_1508 : String = "the last line ended"; if !(__mbt_aa_1506 == __mbt_aa_1507) { panic("assert_eq failed at viewer_flow_whole_wbtest.mbt:20" + ": " + __mbt_aa_1508) } }
   let h = Flow::new()
   flow_read(h, ["a\r\n", "b\r\n"])
-  { let __mbt_aa_1491 = h.whole_text(); let __mbt_aa_1492 = "a\r\nb\r\n"; let __mbt_aa_1493 : String = "CRLF as it came"; if !(__mbt_aa_1491 == __mbt_aa_1492) { panic("assert_eq failed at viewer_flow_whole_wbtest.mbt:23" + ": " + __mbt_aa_1493) } }
-  { let __mbt_aa_1494 = h.lines; let __mbt_aa_1495 = ["a", "b"]; let __mbt_aa_1496 : String = "shown without its CR, as before"; if !(__mbt_aa_1494 == __mbt_aa_1495) { panic("assert_eq failed at viewer_flow_whole_wbtest.mbt:24" + ": " + __mbt_aa_1496) } }
+  { let __mbt_aa_1509 = h.whole_text(); let __mbt_aa_1510 = "a\r\nb\r\n"; let __mbt_aa_1511 : String = "CRLF as it came"; if !(__mbt_aa_1509 == __mbt_aa_1510) { panic("assert_eq failed at viewer_flow_whole_wbtest.mbt:23" + ": " + __mbt_aa_1511) } }
+  { let __mbt_aa_1512 = h.lines; let __mbt_aa_1513 = ["a", "b"]; let __mbt_aa_1514 : String = "shown without its CR, as before"; if !(__mbt_aa_1512 == __mbt_aa_1513) { panic("assert_eq failed at viewer_flow_whole_wbtest.mbt:24" + ": " + __mbt_aa_1514) } }
 }
 
 ///|
@@ -42,8 +42,8 @@ test "a text read in parts bigger than show_limit is never picked whole, and kee
   f.total = (show_limit + 1).to_double()
   f.got = 4.0
   f.take(mbt_compat::utf8_encode("a\nb\n"))
-  { let __mbt_aa_1497 = f.whole_pickable(); if __mbt_aa_1497 { panic("assertion failed at viewer_flow_whole_wbtest.mbt:33: expected false") } }
-  { let __mbt_aa_1498 = f.whole_text(); let __mbt_aa_1499 = ""; if !(__mbt_aa_1498 == __mbt_aa_1499) { panic("assert_eq failed at viewer_flow_whole_wbtest.mbt:34") } }
+  { let __mbt_aa_1515 = f.whole_pickable(); if __mbt_aa_1515 { panic("assertion failed at viewer_flow_whole_wbtest.mbt:33: expected false") } }
+  { let __mbt_aa_1516 = f.whole_text(); let __mbt_aa_1517 = ""; if !(__mbt_aa_1516 == __mbt_aa_1517) { panic("assert_eq failed at viewer_flow_whole_wbtest.mbt:34") } }
 }
 
 ///|
@@ -55,6 +55,6 @@ test "a text read in parts whose size was said bigger than show_limit at first i
   f.total = 11.0
   f.got = 11.0
   f.take(mbt_compat::utf8_encode("last\n"))
-  { let __mbt_aa_1500 = f.whole(); if !(__mbt_aa_1500) { panic("assertion failed at viewer_flow_whole_wbtest.mbt:46: expected true") } }
-  { let __mbt_aa_1501 = f.whole_pickable(); let __mbt_aa_1502 : String = "its first part not kept: never all of it"; if __mbt_aa_1501 { panic("assertion failed at viewer_flow_whole_wbtest.mbt:47: " + __mbt_aa_1502) } }
+  { let __mbt_aa_1518 = f.whole(); if !(__mbt_aa_1518) { panic("assertion failed at viewer_flow_whole_wbtest.mbt:46: expected true") } }
+  { let __mbt_aa_1519 = f.whole_pickable(); let __mbt_aa_1520 : String = "its first part not kept: never all of it"; if __mbt_aa_1519 { panic("assertion failed at viewer_flow_whole_wbtest.mbt:47: " + __mbt_aa_1520) } }
 }

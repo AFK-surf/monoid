@@ -482,12 +482,17 @@ fn chats_pane_node(
     }
     match view {
       None => {
-        out.push("wait")
+        if !@sfbase.first_page_waits.get() {
+          out.push("wait")
+        }
         (out, false)
       }
       Some(v) => {
         match v.note {
-          Some(n) if v.days.length() == 0 && (n.reading || n.failing.length() > 0) => out.push("wait")
+          Some(n) if v.days.length() == 0 && (n.reading || n.failing.length() > 0) =>
+            if !@sfbase.first_page_waits.get() {
+              out.push("wait")
+            }
           _ => ()
         }
         match v.note {
@@ -747,16 +752,31 @@ fn chats_pane_node(
     warmed.clear()
   })
   |> ignore
-  v.reacts(fn() { (current(), revision.get(), v.words_scale()) }, fn(_) {
-    if !@signals.untracked(current) || warm_queued.val {
-      return
-    }
-    warm_queued.val = true
-    @ui.after_drawn_frame(fn() {
-      warm_queued.val = false
-      if !v.alive() || !@signals.untracked(current) || !@ui.words_ahead_able() {
+  v.reacts(
+    fn() {
+      (
+        current(),
+        revision.get(),
+        v.words_scale(),
+        @sfbase.first_page_waits.get(),
+        @sfbase.first_splash_leaving.get(),
+      )
+    },
+    fn(_) {
+      if !@signals.untracked(current) ||
+        @signals.untracked(fn() { @sfbase.first_page_waits.get() || @sfbase.first_splash_leaving.get() }) ||
+        warm_queued.val {
         return
       }
+      warm_queued.val = true
+      @ui.after_drawn_frame(fn() {
+        warm_queued.val = false
+        if !v.alive() ||
+          !@signals.untracked(current) ||
+          @signals.untracked(fn() { @sfbase.first_page_waits.get() || @sfbase.first_splash_leaving.get() }) ||
+          !@ui.words_ahead_able() {
+          return
+        }
       @signals.untracked(fn() {
         let (list_x, _, list_w, list_h) = v.laid_window_now()
         if list_w <= 0.0 || list_h <= 0.0 {

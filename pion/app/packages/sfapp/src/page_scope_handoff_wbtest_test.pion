@@ -6,7 +6,7 @@
 // source_commit: ea2f6be96149cfe5ddb109105dde9063c74d3e8e
 // api_map_sha256: 5353ca3b09bc2d76765310b5aa04e253d1d8a1c44dfc9e7dcc0cf6f2b2b5599c
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
-// abi-sha256: 6d34ca399f01d23a1a0d5d06d7eaeafc3b117be7f0d9dc6141d0019a94467bd8
+// abi-sha256: 4c5ba787bcce12611adef46772d51d6929c2105ac2fcfd53327e37deb1a323ff
 
 import "core"
 import "mbt_compat"
@@ -36,26 +36,26 @@ fn actual_row_handoff(legacy : Bool, end_early : Bool, intermediate : Bool, dupl
   let which = fn(name : String, p : mbt_compat::OrderedMap[String, mbt_compat::MbtJson]) {
     name == "chat" && mbt_compat::ordered_map_get_mapkey(p, "station") == Some(mbt_compat::MbtJson::String(chat.station)) && mbt_compat::ordered_map_get_mapkey(p, "session") == Some(mbt_compat::MbtJson::String(chat.session))
   }
-  let src : sfbase::Source = { let __mbt_su_b_19926 = base; let __mbt_su_f_19927 : (String, mbt_compat::MbtJson, (Result[mbt_compat::MbtJson, mbt_compat::MbtJson]) -> Unit) -> Unit = fn(name, args, done) { calls.push((name, args)); (base.call)(name, args, done) }; let __mbt_su_f_19928 : (String, mbt_compat::OrderedMap[String, mbt_compat::MbtJson]) -> String = fn(name, p) { sfbase::wire_topic_key(name, sfbase::core_topic_params(name, p)) }; let __mbt_su_f_19929 : (String, mbt_compat::OrderedMap[String, mbt_compat::MbtJson], String, Array[String]) -> Option[signals::KeyedList[String, mbt_compat::MbtJson]] = fn(_, _, _, _) { Option::None }; let __mbt_su_f_19930 : (String, mbt_compat::OrderedMap[String, mbt_compat::MbtJson]) -> sfbase::Topic = fn(name, p) {
+  let src : sfbase::Source = { let __mbt_su_b_19955 = base; let __mbt_su_f_19956 : (String, mbt_compat::MbtJson, (Result[mbt_compat::MbtJson, mbt_compat::MbtJson]) -> Unit) -> Unit = fn(name, args, done) { calls.push((name, args)); (base.call)(name, args, done) }; let __mbt_su_f_19957 : (String, mbt_compat::OrderedMap[String, mbt_compat::MbtJson]) -> String = fn(name, p) { sfbase::wire_topic_key(name, sfbase::core_topic_params(name, p)) }; let __mbt_su_f_19958 : (String, mbt_compat::OrderedMap[String, mbt_compat::MbtJson], String, Array[String]) -> Option[signals::KeyedList[String, mbt_compat::MbtJson]] = fn(_, _, _, _) { Option::None }; let __mbt_su_f_19959 : (String, mbt_compat::OrderedMap[String, mbt_compat::MbtJson]) -> sfbase::Topic = fn(name, p) {
     if !which(name, p) { return (base.topic_read)(name, p) }
     let sub = client.follow_topic(name, params=sfbase::core_topic_params(name, p))
     sfbase::Topic::{ value: sub.value, error: sub.error, version: sub.version }
-  }; let __mbt_su_f_19931 : (String, mbt_compat::OrderedMap[String, mbt_compat::MbtJson]) -> Bool = fn(name, p) {
+  }; let __mbt_su_f_19960 : (String, mbt_compat::OrderedMap[String, mbt_compat::MbtJson]) -> Bool = fn(name, p) {
     if which(name, p) { client.follow_topic(name, params=sfbase::core_topic_params(name, p)).waiting } else { (base.waits)(name, p) }
-  }; let __mbt_su_f_19932 : (String, mbt_compat::OrderedMap[String, mbt_compat::MbtJson], sfbase::TopicLeave) -> Unit = fn(name, p, reason) {
+  }; let __mbt_su_f_19961 : (String, mbt_compat::OrderedMap[String, mbt_compat::MbtJson], sfbase::TopicLeave) -> Unit = fn(name, p, reason) {
     if which(name, p) { left.push(p.copy()) }
     if reason is sfbase::TopicLeave::Owned(stop) { stop(); return }
     if which(name, p) { client.leave_topic(name, params=sfbase::core_topic_params(name, p)) } else { (base.leave)(name, p, reason) }
-  }; let __mbt_su_f_19933 : (String, mbt_compat::OrderedMap[String, mbt_compat::MbtJson]) -> Unit = fn(name, p) {
+  }; let __mbt_su_f_19962 : (String, mbt_compat::OrderedMap[String, mbt_compat::MbtJson]) -> Unit = fn(name, p) {
     if which(name, p) { client.release_topic(name, params=sfbase::core_topic_params(name, p)) } else { (base.release)(name, p) }
-  }; sfbase::Source::{ ..__mbt_su_b_19926, call: __mbt_su_f_19927, topic_key: __mbt_su_f_19928, topic_keyed: __mbt_su_f_19929, topic_read: __mbt_su_f_19930, waits: __mbt_su_f_19931, leave: __mbt_su_f_19932, release: __mbt_su_f_19933 } }
+  }; sfbase::Source::{ ..__mbt_su_b_19955, call: __mbt_su_f_19956, topic_key: __mbt_su_f_19957, topic_keyed: __mbt_su_f_19958, topic_read: __mbt_su_f_19959, waits: __mbt_su_f_19960, leave: __mbt_su_f_19961, release: __mbt_su_f_19962 } }
   let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=390.0, h=844.0, platform=2, pointing=.Finger, native=.Finger, loc="src/sfapp/page_scope_handoff_wbtest.mbt:39:11-39:132@stillfail")
   t.run_for(first_page_ms + ui::move_most_ms)
   let old = if legacy { Some(signals::untracked(fn() { client.follow_topic("chat", params=params) })) } else { None }
   let (x, y) = mbt_compat::opt_unwrap(t.find(chat.title))
   t.press_at(x, y)
   if old is Option::None {
-    { let __mbt_aa_19934 = client.peek_topic("chat", params=params) is Option::None; let __mbt_aa_19935 : String = "the row does not prefetch while a press could become a scroll"; if !(__mbt_aa_19934) { panic("assertion failed at page_scope_handoff_wbtest.mbt:45: " + __mbt_aa_19935) } }
+    { let __mbt_aa_19963 = client.peek_topic("chat", params=params) is Option::None; let __mbt_aa_19964 : String = "the row does not prefetch while a press could become a scroll"; if !(__mbt_aa_19963) { panic("assertion failed at page_scope_handoff_wbtest.mbt:45: " + __mbt_aa_19964) } }
   }
   if quick {
     // Open before the delayed press indication; the open event itself must keep a reader for the page.
@@ -67,10 +67,10 @@ fn actual_row_handoff(legacy : Bool, end_early : Bool, intermediate : Bool, dupl
   match client.peek_topic("chat", params=params) {
     Some(original) => {
 
-      if old is Some(earlier) { { let __mbt_aa_19937 = physical_equal(earlier, original); if !(__mbt_aa_19937) { panic("assertion failed at page_scope_handoff_wbtest.mbt:55: expected true") } } }
+      if old is Some(earlier) { { let __mbt_aa_19966 = physical_equal(earlier, original); if !(__mbt_aa_19966) { panic("assertion failed at page_scope_handoff_wbtest.mbt:55: expected true") } } }
       let fields = match mbt_compat::opt_unwrap((base.topic_read)("chat", raw).value) {
         .Object(fields) => fields.copy()
-        _ => { let __mbt_aa_19938 = "the chat fixture is not an object"; panic("abort: fail at page_scope_handoff_wbtest.mbt:58: " + __mbt_aa_19938) }
+        _ => { let __mbt_aa_19967 = "the chat fixture is not an object"; panic("abort: fail at page_scope_handoff_wbtest.mbt:58: " + __mbt_aa_19967) }
       }
       let initial_thread = if changed_thread { 7.0 } else { 101.0 }
       fields.set("thread", mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("id", mbt_compat::MbtJson::Number(initial_thread, Option::None))])))
@@ -79,20 +79,20 @@ fn actual_row_handoff(legacy : Bool, end_early : Bool, intermediate : Bool, dupl
       if !quick { t.touch(2, x, y) }
       let (serial, _) = sfbase::app.nav.top_stay()
       // (the node page takes the row's reader over as it is pushed: no handover left pending till it is built)
-      { let __mbt_aa_19939 = sfbase::chat_open_is_pending(serial); let __mbt_aa_19940 : String = "the node page took over the row's reader at once"; if __mbt_aa_19939 { panic("assertion failed at page_scope_handoff_wbtest.mbt:67: " + __mbt_aa_19940) } }
-      { let __mbt_aa_19941 = client.peek_topic("chat", params=params) is Some(s) && physical_equal(s, original); let __mbt_aa_19942 : String = "the prefetch survives the up event before a frame"; if !(__mbt_aa_19941) { panic("assertion failed at page_scope_handoff_wbtest.mbt:68: " + __mbt_aa_19942) } }
+      { let __mbt_aa_19968 = sfbase::chat_open_is_pending(serial); let __mbt_aa_19969 : String = "the node page took over the row's reader at once"; if __mbt_aa_19968 { panic("assertion failed at page_scope_handoff_wbtest.mbt:67: " + __mbt_aa_19969) } }
+      { let __mbt_aa_19970 = client.peek_topic("chat", params=params) is Some(s) && physical_equal(s, original); let __mbt_aa_19971 : String = "the prefetch survives the up event before a frame"; if !(__mbt_aa_19970) { panic("assertion failed at page_scope_handoff_wbtest.mbt:68: " + __mbt_aa_19971) } }
       if end_early {
         ui::run_let_go()
       } else {
         t.draw()
-        { let __mbt_aa_19943 = sfbase::app.nav.top() is .Chat(_); let __mbt_aa_19944 : String = "the actual row opened the chat"; if !(__mbt_aa_19943) { panic("assertion failed at page_scope_handoff_wbtest.mbt:73: " + __mbt_aa_19944) } }
+        { let __mbt_aa_19972 = sfbase::app.nav.top() is .Chat(_); let __mbt_aa_19973 : String = "the actual row opened the chat"; if !(__mbt_aa_19972) { panic("assertion failed at page_scope_handoff_wbtest.mbt:73: " + __mbt_aa_19973) } }
         t.run_for(first_page_ms + ui::move_most_ms)
-        { let __mbt_aa_19945 = sfbase::chat_open_is_pending(serial); let __mbt_aa_19946 : String = "the page acquired its reader and released the pending handover"; if __mbt_aa_19945 { panic("assertion failed at page_scope_handoff_wbtest.mbt:75: " + __mbt_aa_19946) } }
-        { let __mbt_aa_19947 = client.peek_topic("chat", params=params) is Some(s) && physical_equal(s, original); let __mbt_aa_19948 : String = "the actual page took the original subscription"; if !(__mbt_aa_19947) { panic("assertion failed at page_scope_handoff_wbtest.mbt:76: " + __mbt_aa_19948) } }
-        { let __mbt_aa_19949 = lease_ended(sent, original.id); let __mbt_aa_19950 = 0; let __mbt_aa_19951 : String = "handover did not unsubscribe"; if !(__mbt_aa_19949 == __mbt_aa_19950) { panic("assert_eq failed at page_scope_handoff_wbtest.mbt:77" + ": " + __mbt_aa_19951) } }
+        { let __mbt_aa_19974 = sfbase::chat_open_is_pending(serial); let __mbt_aa_19975 : String = "the page acquired its reader and released the pending handover"; if __mbt_aa_19974 { panic("assertion failed at page_scope_handoff_wbtest.mbt:75: " + __mbt_aa_19975) } }
+        { let __mbt_aa_19976 = client.peek_topic("chat", params=params) is Some(s) && physical_equal(s, original); let __mbt_aa_19977 : String = "the actual page took the original subscription"; if !(__mbt_aa_19976) { panic("assertion failed at page_scope_handoff_wbtest.mbt:76: " + __mbt_aa_19977) } }
+        { let __mbt_aa_19978 = lease_ended(sent, original.id); let __mbt_aa_19979 = 0; let __mbt_aa_19980 : String = "handover did not unsubscribe"; if !(__mbt_aa_19978 == __mbt_aa_19979) { panic("assert_eq failed at page_scope_handoff_wbtest.mbt:77" + ": " + __mbt_aa_19980) } }
         let updated = match value {
           mbt_compat::MbtJson::Object(fields) => fields.copy()
-          _ => { let __mbt_aa_19952 = "the chat fixture is not an object"; panic("abort: fail at page_scope_handoff_wbtest.mbt:80: " + __mbt_aa_19952) }
+          _ => { let __mbt_aa_19981 = "the chat fixture is not an object"; panic("abort: fail at page_scope_handoff_wbtest.mbt:80: " + __mbt_aa_19981) }
         }
         updated.set("title", mbt_compat::MbtJson::String("handoff update"))
         updated.set("thread", mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("id", mbt_compat::MbtJson::Number(Double::from_bits(0x4059400000000000UL.reinterpret_as_int64()), Option::None))])))
@@ -100,7 +100,7 @@ fn actual_row_handoff(legacy : Bool, end_early : Bool, intermediate : Bool, dupl
         t.frame()
         if t.shown_of("handoff update") is Some((x, y, w, h)) && w > 0.0 && h > 0.0 && x < t.w && y < t.h && x + w > 0.0 && y + h > 0.0 {
 
-          { let __mbt_aa_19954 = mbt_compat::arr_iter(t.words()).any(fn(word) { word.0.contains("handoff update") && word.5 > 0.0 }); let __mbt_aa_19955 : String = "the page's later update is not transparent"; if !(__mbt_aa_19954) { panic("assertion failed at page_scope_handoff_wbtest.mbt:89: " + __mbt_aa_19955) } }
+          { let __mbt_aa_19983 = mbt_compat::arr_iter(t.words()).any(fn(word) { word.0.contains("handoff update") && word.5 > 0.0 }); let __mbt_aa_19984 : String = "the page's later update is not transparent"; if !(__mbt_aa_19983) { panic("assertion failed at page_scope_handoff_wbtest.mbt:89: " + __mbt_aa_19984) } }
           if duplicate {
             let reading = sfbase::reading_of(chat.station + "\u{1}" + chat.session)
             reading.placed = true
@@ -111,15 +111,15 @@ fn actual_row_handoff(legacy : Bool, end_early : Bool, intermediate : Bool, dupl
           let earlier_place = mbt_compat::arr_filter(calls, fn(call) { call.0 == "chat.place" }).length()
           let start = t.time()
           home()
-          { let __mbt_aa_19956 = sfbase::app.nav.moving(); let __mbt_aa_19957 : String = "the narrow chat is sliding away"; if !(__mbt_aa_19956) { panic("assertion failed at page_scope_handoff_wbtest.mbt:100: " + __mbt_aa_19957) } }
+          { let __mbt_aa_19985 = sfbase::app.nav.moving(); let __mbt_aa_19986 : String = "the narrow chat is sliding away"; if !(__mbt_aa_19985) { panic("assertion failed at page_scope_handoff_wbtest.mbt:100: " + __mbt_aa_19986) } }
           t.frame()
-          { let __mbt_aa_19958 = client.peek_topic("chat", params=params) is Some(s) && physical_equal(s, original); let __mbt_aa_19959 : String = "the sliding chat still reads the original subscription"; if !(__mbt_aa_19958) { panic("assertion failed at page_scope_handoff_wbtest.mbt:102: " + __mbt_aa_19959) } }
-          { let __mbt_aa_19960 = lease_ended(sent, original.id); let __mbt_aa_19961 = 0; if !(__mbt_aa_19960 == __mbt_aa_19961) { panic("assert_eq failed at page_scope_handoff_wbtest.mbt:103") } }
+          { let __mbt_aa_19987 = client.peek_topic("chat", params=params) is Some(s) && physical_equal(s, original); let __mbt_aa_19988 : String = "the sliding chat still reads the original subscription"; if !(__mbt_aa_19987) { panic("assertion failed at page_scope_handoff_wbtest.mbt:102: " + __mbt_aa_19988) } }
+          { let __mbt_aa_19989 = lease_ended(sent, original.id); let __mbt_aa_19990 = 0; if !(__mbt_aa_19989 == __mbt_aa_19990) { panic("assert_eq failed at page_scope_handoff_wbtest.mbt:103") } }
           if intermediate {
             t.frame_at(start + 100.0)
-            { let __mbt_aa_19962 = sfbase::app.nav.moving(); let __mbt_aa_19963 : String = "the narrow page is still sliding at the intermediate frame"; if !(__mbt_aa_19962) { panic("assertion failed at page_scope_handoff_wbtest.mbt:106: " + __mbt_aa_19963) } }
-            { let __mbt_aa_19964 = client.peek_topic("chat", params=params) is Some(s) && physical_equal(s, original); let __mbt_aa_19965 : String = "the intermediate frame keeps the original subscription"; if !(__mbt_aa_19964) { panic("assertion failed at page_scope_handoff_wbtest.mbt:107: " + __mbt_aa_19965) } }
-            { let __mbt_aa_19966 = lease_ended(sent, original.id); let __mbt_aa_19967 = 0; if !(__mbt_aa_19966 == __mbt_aa_19967) { panic("assert_eq failed at page_scope_handoff_wbtest.mbt:108") } }
+            { let __mbt_aa_19991 = sfbase::app.nav.moving(); let __mbt_aa_19992 : String = "the narrow page is still sliding at the intermediate frame"; if !(__mbt_aa_19991) { panic("assertion failed at page_scope_handoff_wbtest.mbt:106: " + __mbt_aa_19992) } }
+            { let __mbt_aa_19993 = client.peek_topic("chat", params=params) is Some(s) && physical_equal(s, original); let __mbt_aa_19994 : String = "the intermediate frame keeps the original subscription"; if !(__mbt_aa_19993) { panic("assertion failed at page_scope_handoff_wbtest.mbt:107: " + __mbt_aa_19994) } }
+            { let __mbt_aa_19995 = lease_ended(sent, original.id); let __mbt_aa_19996 = 0; if !(__mbt_aa_19995 == __mbt_aa_19996) { panic("assert_eq failed at page_scope_handoff_wbtest.mbt:108") } }
           }
           if duplicate && changed_place {
             // The location remembered by the core differs from the page's current location, so leaving has to tell it.
@@ -129,45 +129,45 @@ fn actual_row_handoff(legacy : Bool, end_early : Bool, intermediate : Bool, dupl
           t.frame()
           if duplicate {
             let focus = mbt_compat::arr_filter(calls, fn(call) { call.0 == "client.focus" && settings::field(Some(call.1), "left") is Some(_) })
-            { let __mbt_aa_19968 = focus.length(); let __mbt_aa_19969 = earlier_focus + 1; let __mbt_aa_19970 : String = "the rendered page still reports its departure"; if !(__mbt_aa_19968 == __mbt_aa_19969) { panic("assert_eq failed at page_scope_handoff_wbtest.mbt:118" + ": " + __mbt_aa_19970) } }
-            { let __mbt_aa_19971 = settings::number(settings::field(Some(focus[focus.length() - 1].1), "left"), "thread"); let __mbt_aa_19972 = 101.0; if !(__mbt_aa_19971 == __mbt_aa_19972) { panic("assert_eq failed at page_scope_handoff_wbtest.mbt:119") } }
+            { let __mbt_aa_19997 = focus.length(); let __mbt_aa_19998 = earlier_focus + 1; let __mbt_aa_19999 : String = "the rendered page still reports its departure"; if !(__mbt_aa_19997 == __mbt_aa_19998) { panic("assert_eq failed at page_scope_handoff_wbtest.mbt:118" + ": " + __mbt_aa_19999) } }
+            { let __mbt_aa_20000 = settings::number(settings::field(Some(focus[focus.length() - 1].1), "left"), "thread"); let __mbt_aa_20001 = 101.0; if !(__mbt_aa_20000 == __mbt_aa_20001) { panic("assert_eq failed at page_scope_handoff_wbtest.mbt:119") } }
             let place = mbt_compat::arr_filter(calls, fn(call) { call.0 == "chat.place" })
-            { let __mbt_aa_19973 = earlier_place > 0; let __mbt_aa_19974 : String = "the rendered page already reported its reading place"; if !(__mbt_aa_19973) { panic("assertion failed at page_scope_handoff_wbtest.mbt:121: " + __mbt_aa_19974) } }
+            { let __mbt_aa_20002 = earlier_place > 0; let __mbt_aa_20003 : String = "the rendered page already reported its reading place"; if !(__mbt_aa_20002) { panic("assertion failed at page_scope_handoff_wbtest.mbt:121: " + __mbt_aa_20003) } }
             let expected_before = if changed_thread { 7.0 } else { 101.0 }
-            { let __mbt_aa_19975 = settings::number(Some(place[earlier_place - 1].1), "thread"); let __mbt_aa_19976 = expected_before; let __mbt_aa_19977 : String = "the previous report has the expected thread"; if !(__mbt_aa_19975 == __mbt_aa_19976) { panic("assert_eq failed at page_scope_handoff_wbtest.mbt:123" + ": " + __mbt_aa_19977) } }
+            { let __mbt_aa_20004 = settings::number(Some(place[earlier_place - 1].1), "thread"); let __mbt_aa_20005 = expected_before; let __mbt_aa_20006 : String = "the previous report has the expected thread"; if !(__mbt_aa_20004 == __mbt_aa_20005) { panic("assert_eq failed at page_scope_handoff_wbtest.mbt:123" + ": " + __mbt_aa_20006) } }
             let expected_places = if changed_place || changed_thread { earlier_place + 1 } else { earlier_place }
-            { let __mbt_aa_19978 = place.length(); let __mbt_aa_19979 = expected_places; let __mbt_aa_19980 : String = "leaving reports a changed place and does not repeat an unchanged one"; if !(__mbt_aa_19978 == __mbt_aa_19979) { panic("assert_eq failed at page_scope_handoff_wbtest.mbt:125" + ": " + __mbt_aa_19980) } }
-            { let __mbt_aa_19981 = settings::number(Some(place[place.length() - 1].1), "thread"); let __mbt_aa_19982 = 101.0; if !(__mbt_aa_19981 == __mbt_aa_19982) { panic("assert_eq failed at page_scope_handoff_wbtest.mbt:126") } }
+            { let __mbt_aa_20007 = place.length(); let __mbt_aa_20008 = expected_places; let __mbt_aa_20009 : String = "leaving reports a changed place and does not repeat an unchanged one"; if !(__mbt_aa_20007 == __mbt_aa_20008) { panic("assert_eq failed at page_scope_handoff_wbtest.mbt:125" + ": " + __mbt_aa_20009) } }
+            { let __mbt_aa_20010 = settings::number(Some(place[place.length() - 1].1), "thread"); let __mbt_aa_20011 = 101.0; if !(__mbt_aa_20010 == __mbt_aa_20011) { panic("assert_eq failed at page_scope_handoff_wbtest.mbt:126") } }
           } else {
-            { let __mbt_aa_19983 = left.length(); let __mbt_aa_19984 = 1; let __mbt_aa_19985 : String = "the chat page sent one leave callback"; if !(__mbt_aa_19983 == __mbt_aa_19984) { panic("assert_eq failed at page_scope_handoff_wbtest.mbt:128" + ": " + __mbt_aa_19985) } }
+            { let __mbt_aa_20012 = left.length(); let __mbt_aa_20013 = 1; let __mbt_aa_20014 : String = "the chat page sent one leave callback"; if !(__mbt_aa_20012 == __mbt_aa_20013) { panic("assert_eq failed at page_scope_handoff_wbtest.mbt:128" + ": " + __mbt_aa_20014) } }
           }
         } else {
-          { let __mbt_aa_19953 = "the page's later update is outside its visible clipped area"; panic("abort: fail at page_scope_handoff_wbtest.mbt:87: " + __mbt_aa_19953) }
+          { let __mbt_aa_19982 = "the page's later update is outside its visible clipped area"; panic("abort: fail at page_scope_handoff_wbtest.mbt:87: " + __mbt_aa_19982) }
         }
       }
       if old is Some(earlier) {
         match client.peek_topic("chat", params=params) {
           Some(still) => {
 
-            { let __mbt_aa_19987 = physical_equal(earlier, still); if !(__mbt_aa_19987) { panic("assertion failed at page_scope_handoff_wbtest.mbt:133: expected true") } }
+            { let __mbt_aa_20016 = physical_equal(earlier, still); if !(__mbt_aa_20016) { panic("assertion failed at page_scope_handoff_wbtest.mbt:133: expected true") } }
             client.receive_json(mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("id", mbt_compat::MbtJson::Number(earlier.id.to_double(), Option::None)), ("value", mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("title", mbt_compat::MbtJson::String("legacy update")), ("messages", mbt_compat::MbtJson::Array([]))])))])))
-            { let __mbt_aa_19988 = settings::text(earlier.value, "title"); let __mbt_aa_19989 = "legacy update"; if !(__mbt_aa_19988 == __mbt_aa_19989) { panic("assert_eq failed at page_scope_handoff_wbtest.mbt:135") } }
+            { let __mbt_aa_20017 = settings::text(earlier.value, "title"); let __mbt_aa_20018 = "legacy update"; if !(__mbt_aa_20017 == __mbt_aa_20018) { panic("assert_eq failed at page_scope_handoff_wbtest.mbt:135") } }
             client.leave_topic("chat", params=params)
           }
-          _ => { { let __mbt_aa_19986 = "the independent legacy reader was released"; panic("abort: fail at page_scope_handoff_wbtest.mbt:132: " + __mbt_aa_19986) } }
+          _ => { { let __mbt_aa_20015 = "the independent legacy reader was released"; panic("abort: fail at page_scope_handoff_wbtest.mbt:132: " + __mbt_aa_20015) } }
         }
       }
-      { let __mbt_aa_19990 = client.peek_topic("chat", params=params) is Option::None; let __mbt_aa_19991 : String = "the last reader released the chat"; if !(__mbt_aa_19990) { panic("assertion failed at page_scope_handoff_wbtest.mbt:138: " + __mbt_aa_19991) } }
+      { let __mbt_aa_20019 = client.peek_topic("chat", params=params) is Option::None; let __mbt_aa_20020 : String = "the last reader released the chat"; if !(__mbt_aa_20019) { panic("assertion failed at page_scope_handoff_wbtest.mbt:138: " + __mbt_aa_20020) } }
       let subscribes = mbt_compat::arr_filter(sent, fn(s) {
         let msg = match mbt_compat::mbt_json_parse(s) { Ok(__mbt_ok_130) => Some(__mbt_ok_130), Err(_) => None }
         let sub = settings::field(msg, "subscribe")
         settings::text(sub, "topic") == "chat" && settings::text(sub, "station") == chat.station && settings::text(sub, "session") == chat.session
       })
-      { let __mbt_aa_19992 = subscribes.length(); let __mbt_aa_19993 = 1; let __mbt_aa_19994 : String = "the target chat did not subscribe again during handover"; if !(__mbt_aa_19992 == __mbt_aa_19993) { panic("assert_eq failed at page_scope_handoff_wbtest.mbt:144" + ": " + __mbt_aa_19994) } }
-      { let __mbt_aa_19995 = lease_ended(sent, original.id); let __mbt_aa_19996 = 1; let __mbt_aa_19997 : String = "the original subscription ended once"; if !(__mbt_aa_19995 == __mbt_aa_19996) { panic("assert_eq failed at page_scope_handoff_wbtest.mbt:145" + ": " + __mbt_aa_19997) } }
+      { let __mbt_aa_20021 = subscribes.length(); let __mbt_aa_20022 = 1; let __mbt_aa_20023 : String = "the target chat did not subscribe again during handover"; if !(__mbt_aa_20021 == __mbt_aa_20022) { panic("assert_eq failed at page_scope_handoff_wbtest.mbt:144" + ": " + __mbt_aa_20023) } }
+      { let __mbt_aa_20024 = lease_ended(sent, original.id); let __mbt_aa_20025 = 1; let __mbt_aa_20026 : String = "the original subscription ended once"; if !(__mbt_aa_20024 == __mbt_aa_20025) { panic("assert_eq failed at page_scope_handoff_wbtest.mbt:145" + ": " + __mbt_aa_20026) } }
       ui::run_let_go()
     }
-    _ => { { let __mbt_aa_19936 = "the row did not keep a chat reader"; panic("abort: fail at page_scope_handoff_wbtest.mbt:54: " + __mbt_aa_19936) } }
+    _ => { { let __mbt_aa_19965 = "the row did not keep a chat reader"; panic("abort: fail at page_scope_handoff_wbtest.mbt:54: " + __mbt_aa_19965) } }
   }
 }
 

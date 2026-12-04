@@ -6,7 +6,7 @@
 // source_commit: ea2f6be96149cfe5ddb109105dde9063c74d3e8e
 // api_map_sha256: 5353ca3b09bc2d76765310b5aa04e253d1d8a1c44dfc9e7dcc0cf6f2b2b5599c
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
-// abi-sha256: 1a18b7943b460acb63edbcd2f6e83bb3edd47d1685aeb08ecfb083d0286a679f
+// abi-sha256: 0f3d100f71e71b04a7d1a651af8b2aba1d39e9f67282079d7737016417fbda09
 
 import "mbt_compat"
 import "motion"
@@ -441,7 +441,7 @@ fn steps_flip(key : String) -> Unit {
     if steps_own.opened.contains(key) {
       steps_own.opened.remove(key, loc="src/sfpages/history_steps_node.mbt:453:7-453:35@stillfail")
       match signals::untracked(fn() { steps_own.detail.get(key) }) {
-        Some((__mbt_flt_3999, _)) if __mbt_flt_3999 == -2.0 => steps_own.detail.remove(key, loc="src/sfpages/history_steps_node.mbt:455:28-455:56@stillfail")
+        Some((__mbt_flt_4039, _)) if __mbt_flt_4039 == -2.0 => steps_own.detail.remove(key, loc="src/sfpages/history_steps_node.mbt:455:28-455:56@stillfail")
         _ => ()
       }
     } else {
@@ -619,7 +619,7 @@ fn rail_shapes(head_h : Double, body_h : Double, rail_next : Bool, color : Int64
 /// `View::shown_by` tracks an expanding or folding body frame-accurately without per-frame layout reads.
 fn rail_ground(head_h : Double, body_h : Double, rail_next : Bool) -> view::GroundShape {
   match rail_pts(head_h, body_h, rail_next) {
-    __mbt_ap_4000 => if __mbt_ap_4000.length() == 4 { let __mbt_el_4002 = __mbt_ap_4000[0]; let __mbt_el_4003 = __mbt_ap_4000[1]; let __mbt_el_4004 = __mbt_ap_4000[2]; let __mbt_el_4005 = __mbt_ap_4000[3]; match (match (__mbt_el_4002, __mbt_el_4003, __mbt_el_4004, __mbt_el_4005) { (_, y0, _, y1) => if (y1 > y0) { Option::Some(view::GroundShape::{ dx: 3.375, dy: y0, dw: 0.0, dh: y1 - y0 - 1.0, corners: Option::None }) } else { Option::None }, _ => Option::None }) { Option::Some(__mbt_apr_4001) => __mbt_apr_4001, Option::None => match __mbt_ap_4000 { _ => { dx: 3.375, dy: 20.0, dw: 0.0, dh: -1.0, corners: None } } } } else { match __mbt_ap_4000 { _ => { dx: 3.375, dy: 20.0, dw: 0.0, dh: -1.0, corners: None } } }
+    __mbt_ap_4040 => if __mbt_ap_4040.length() == 4 { let __mbt_el_4042 = __mbt_ap_4040[0]; let __mbt_el_4043 = __mbt_ap_4040[1]; let __mbt_el_4044 = __mbt_ap_4040[2]; let __mbt_el_4045 = __mbt_ap_4040[3]; match (match (__mbt_el_4042, __mbt_el_4043, __mbt_el_4044, __mbt_el_4045) { (_, y0, _, y1) => if (y1 > y0) { Option::Some(view::GroundShape::{ dx: 3.375, dy: y0, dw: 0.0, dh: y1 - y0 - 1.0, corners: Option::None }) } else { Option::None }, _ => Option::None }) { Option::Some(__mbt_apr_4041) => __mbt_apr_4041, Option::None => match __mbt_ap_4040 { _ => { dx: 3.375, dy: 20.0, dw: 0.0, dh: -1.0, corners: None } } } } else { match __mbt_ap_4040 { _ => { dx: 3.375, dy: 20.0, dw: 0.0, dh: -1.0, corners: None } } }
   }
 }
 
@@ -2861,7 +2861,7 @@ fn whole_node(v : view::View, src : sfbase::Source, station : String, key : Stri
   })
   v.pick(fn() {
     match steps_own.detail.get(rk) {
-      Option::Some((__mbt_flt_4006, why)) if __mbt_flt_4006 == -2.0 => why
+      Option::Some((__mbt_flt_4046, why)) if __mbt_flt_4046 == -2.0 => why
       _ => "\u{0}"
     }
   }, fn(p, why) {
@@ -2950,7 +2950,7 @@ fn tool_parts_copy_text(parts : Array[mbt_compat::MbtJson]) -> String {
         if !diff_rows.is_empty() {
           chunks.push(mbt_compat::arr_map(diff_rows, fn(r) {
             match r {
-              __mbt_mc_4010 => match __mbt_mc_4010 { mbt_compat::MbtJson::Array(__mbt_ap_4009) => if __mbt_ap_4009.length() == 2 { let __mbt_el_4011 = __mbt_ap_4009[0]; let __mbt_el_4012 = __mbt_ap_4009[1]; match (__mbt_el_4011, __mbt_el_4012) { (mbt_compat::MbtJson::String(__mbt_pb_m_4007), mbt_compat::MbtJson::String(__mbt_pb_l_4008)) => { let m = __mbt_pb_m_4007; let l = __mbt_pb_l_4008; m + l }, _ => match __mbt_mc_4010 { _ => "" } } } else { match __mbt_mc_4010 { _ => "" } }, _ => match __mbt_mc_4010 { _ => "" } }
+              __mbt_mc_4050 => match __mbt_mc_4050 { mbt_compat::MbtJson::Array(__mbt_ap_4049) => if __mbt_ap_4049.length() == 2 { let __mbt_el_4051 = __mbt_ap_4049[0]; let __mbt_el_4052 = __mbt_ap_4049[1]; match (__mbt_el_4051, __mbt_el_4052) { (mbt_compat::MbtJson::String(__mbt_pb_m_4047), mbt_compat::MbtJson::String(__mbt_pb_l_4048)) => { let m = __mbt_pb_m_4047; let l = __mbt_pb_l_4048; m + l }, _ => match __mbt_mc_4050 { _ => "" } } } else { match __mbt_mc_4050 { _ => "" } }, _ => match __mbt_mc_4050 { _ => "" } }
             }
           })
           .join("\n"))
@@ -3504,7 +3504,7 @@ fn tool_diff_node(v : view::View, diff_rows : Array[mbt_compat::MbtJson]) -> Uni
       held.grow(.Is(1.0), loc="src/sfpages/history_steps_node.mbt:4060:7-4060:25@stillfail").lines_up(.Is(Option::None), loc="src/sfpages/history_steps_node.mbt:4060:7-4060:44@stillfail") |> ignore
       for i, r in diff_rows {
         match r {
-          __mbt_mc_4016 => match __mbt_mc_4016 { mbt_compat::MbtJson::Array(__mbt_ap_4015) => if __mbt_ap_4015.length() == 2 { let __mbt_el_4017 = __mbt_ap_4015[0]; let __mbt_el_4018 = __mbt_ap_4015[1]; match (__mbt_el_4017, __mbt_el_4018) { (mbt_compat::MbtJson::String(__mbt_pb_mark_4013), mbt_compat::MbtJson::String(__mbt_pb_line_4014)) => { let mark = __mbt_pb_mark_4013; let line = __mbt_pb_line_4014; held.box(fn(l) {
+          __mbt_mc_4056 => match __mbt_mc_4056 { mbt_compat::MbtJson::Array(__mbt_ap_4055) => if __mbt_ap_4055.length() == 2 { let __mbt_el_4057 = __mbt_ap_4055[0]; let __mbt_el_4058 = __mbt_ap_4055[1]; match (__mbt_el_4057, __mbt_el_4058) { (mbt_compat::MbtJson::String(__mbt_pb_mark_4053), mbt_compat::MbtJson::String(__mbt_pb_line_4054)) => { let mark = __mbt_pb_mark_4053; let line = __mbt_pb_line_4054; held.box(fn(l) {
             let is_first = i == 0
             let is_last = i + 1 == n
             sf::style_node(l, fn() {
@@ -3553,7 +3553,7 @@ fn tool_diff_node(v : view::View, diff_rows : Array[mbt_compat::MbtJson]) -> Uni
             }, loc="src/sfpages/history_steps_node.mbt:4092:15-4110:17@stillfail")
             |> ignore
           }, loc="src/sfpages/history_steps_node.mbt:4064:13-4112:15@stillfail")
-          |> ignore }, _ => match __mbt_mc_4016 { _ => () } } } else { match __mbt_mc_4016 { _ => () } }, _ => match __mbt_mc_4016 { _ => () } }
+          |> ignore }, _ => match __mbt_mc_4056 { _ => () } } } else { match __mbt_mc_4056 { _ => () } }, _ => match __mbt_mc_4056 { _ => () } }
         }
       }
     })
@@ -3665,7 +3665,7 @@ fn tool_part_node(v : view::View, part : Option[mbt_compat::MbtJson], rk? : Stri
       if diff_rows.length() > 14 {
         let raw_diff = mbt_compat::arr_map(diff_rows, fn(r) {
           match r {
-            __mbt_mc_4022 => match __mbt_mc_4022 { mbt_compat::MbtJson::Array(__mbt_ap_4021) => if __mbt_ap_4021.length() == 2 { let __mbt_el_4023 = __mbt_ap_4021[0]; let __mbt_el_4024 = __mbt_ap_4021[1]; match (__mbt_el_4023, __mbt_el_4024) { (mbt_compat::MbtJson::String(__mbt_pb_m_4019), mbt_compat::MbtJson::String(__mbt_pb_l_4020)) => { let m = __mbt_pb_m_4019; let l = __mbt_pb_l_4020; m + l }, _ => match __mbt_mc_4022 { _ => "" } } } else { match __mbt_mc_4022 { _ => "" } }, _ => match __mbt_mc_4022 { _ => "" } }
+            __mbt_mc_4062 => match __mbt_mc_4062 { mbt_compat::MbtJson::Array(__mbt_ap_4061) => if __mbt_ap_4061.length() == 2 { let __mbt_el_4063 = __mbt_ap_4061[0]; let __mbt_el_4064 = __mbt_ap_4061[1]; match (__mbt_el_4063, __mbt_el_4064) { (mbt_compat::MbtJson::String(__mbt_pb_m_4059), mbt_compat::MbtJson::String(__mbt_pb_l_4060)) => { let m = __mbt_pb_m_4059; let l = __mbt_pb_l_4060; m + l }, _ => match __mbt_mc_4062 { _ => "" } } } else { match __mbt_mc_4062 { _ => "" } }, _ => match __mbt_mc_4062 { _ => "" } }
           }
         })
         .join("\n")
@@ -4024,7 +4024,7 @@ pub fn history_focus(station : String, key : String, entry : Int) -> Unit {
 /// The transcript entries an item spans (HistoryItem.entries: its first and last), if it says.
 fn entries_of(item : Option[mbt_compat::MbtJson]) -> Option[(Int, Int)] {
   match settings::field(item, "entries") {
-    __mbt_mc_4028 => match __mbt_mc_4028 { Option::Some(mbt_compat::MbtJson::Array(__mbt_ap_4027)) => if __mbt_ap_4027.length() == 2 { let __mbt_el_4029 = __mbt_ap_4027[0]; let __mbt_el_4030 = __mbt_ap_4027[1]; match (__mbt_el_4029, __mbt_el_4030) { (mbt_compat::MbtJson::Number(__mbt_pb_a_4025, _), mbt_compat::MbtJson::Number(__mbt_pb_b_4026, _)) => { let a = __mbt_pb_a_4025; let b = __mbt_pb_b_4026; Some((a.to_int(), b.to_int())) }, _ => match __mbt_mc_4028 { _ => Option::None } } } else { match __mbt_mc_4028 { _ => Option::None } }, _ => match __mbt_mc_4028 { _ => Option::None } }
+    __mbt_mc_4068 => match __mbt_mc_4068 { Option::Some(mbt_compat::MbtJson::Array(__mbt_ap_4067)) => if __mbt_ap_4067.length() == 2 { let __mbt_el_4069 = __mbt_ap_4067[0]; let __mbt_el_4070 = __mbt_ap_4067[1]; match (__mbt_el_4069, __mbt_el_4070) { (mbt_compat::MbtJson::Number(__mbt_pb_a_4065, _), mbt_compat::MbtJson::Number(__mbt_pb_b_4066, _)) => { let a = __mbt_pb_a_4065; let b = __mbt_pb_b_4066; Some((a.to_int(), b.to_int())) }, _ => match __mbt_mc_4068 { _ => Option::None } } } else { match __mbt_mc_4068 { _ => Option::None } }, _ => match __mbt_mc_4068 { _ => Option::None } }
   }
 }
 

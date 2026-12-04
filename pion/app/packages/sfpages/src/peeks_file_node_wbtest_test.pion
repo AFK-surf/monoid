@@ -6,7 +6,7 @@
 // source_commit: ea2f6be96149cfe5ddb109105dde9063c74d3e8e
 // api_map_sha256: 5353ca3b09bc2d76765310b5aa04e253d1d8a1c44dfc9e7dcc0cf6f2b2b5599c
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
-// abi-sha256: 1a18b7943b460acb63edbcd2f6e83bb3edd47d1685aeb08ecfb083d0286a679f
+// abi-sha256: 0f3d100f71e71b04a7d1a651af8b2aba1d39e9f67282079d7737016417fbda09
 
 import "mbt_compat"
 import "sf"
@@ -85,7 +85,7 @@ fn pf_src(read : () -> (Option[mbt_compat::MbtJson], Option[mbt_compat::MbtJson]
   sf::set_words(sfbase::fill)
   pf_pictures.v = 0
   let made = sffixture::fixture("rich-chat")
-  { let __mbt_su_b_7384 = made; let __mbt_su_f_7385 : (String, mbt_compat::MbtJson, (Result[(mbt_compat::MbtJson, Bytes), mbt_compat::MbtJson]) -> Unit) -> Unit = fn(name, params, done) {
+  { let __mbt_su_b_7424 = made; let __mbt_su_f_7425 : (String, mbt_compat::MbtJson, (Result[(mbt_compat::MbtJson, Bytes), mbt_compat::MbtJson]) -> Unit) -> Unit = fn(name, params, done) {
     if name == "file.peek.picture" {
       pf_pictures.v += 1
     }
@@ -93,14 +93,14 @@ fn pf_src(read : () -> (Option[mbt_compat::MbtJson], Option[mbt_compat::MbtJson]
       Some(h) => h.push((name, params, done))
       Option::None => (made.read_bytes)(name, params, done)
     }
-  }; let __mbt_su_f_7386 : (String, mbt_compat::OrderedMap[String, mbt_compat::MbtJson]) -> sfbase::Topic = fn(name, params) {
+  }; let __mbt_su_f_7426 : (String, mbt_compat::OrderedMap[String, mbt_compat::MbtJson]) -> sfbase::Topic = fn(name, params) {
     if name == "filePeek" {
       let (value, error) = read()
       sfbase::Topic::{ value: value, error: error, version: if value is Option::None && error is Option::None { 0 } else { 1 } }
     } else {
       made.topic(name, params).get().snapshot()
     }
-  }; sfbase::Source::{ ..__mbt_su_b_7384, read_bytes: __mbt_su_f_7385, topic_read: __mbt_su_f_7386 } }
+  }; sfbase::Source::{ ..__mbt_su_b_7424, read_bytes: __mbt_su_f_7425, topic_read: __mbt_su_f_7426 } }
 }
 
 ///|
@@ -189,11 +189,11 @@ test "a file's card made once as nodes: lines marked and coloured as the core sa
   for c in pf_cases() {
     let (name, path, line, read, ink) = c
     let t = pf_new(path, line, fn() { read }, ink)
-    { let __mbt_aa_7387 = mbt_compat::utf16_len(pf_drawn(t)) > 0; let __mbt_aa_7388 : String = name; if !(__mbt_aa_7387) { panic("assertion failed at peeks_file_node_wbtest.mbt:212: " + __mbt_aa_7388) } }
+    { let __mbt_aa_7427 = mbt_compat::utf16_len(pf_drawn(t)) > 0; let __mbt_aa_7428 : String = name; if !(__mbt_aa_7427) { panic("assertion failed at peeks_file_node_wbtest.mbt:212: " + __mbt_aa_7428) } }
     let asks = if ink == .NoCore || path != "src/list/place.mbt" || read.0 is Option::None { 0 } else { 1 }
-    { let __mbt_aa_7389 = pf_asked.v; let __mbt_aa_7390 = asks; let __mbt_aa_7391 : String = name; if !(__mbt_aa_7389 == __mbt_aa_7390) { panic("assert_eq failed at peeks_file_node_wbtest.mbt:214" + ": " + __mbt_aa_7391) } }
-    { let __mbt_aa_7392 = pf_pictures.v; let __mbt_aa_7393 = if name == "a picture" { 1 } else { 0 }; let __mbt_aa_7394 : String = name; if !(__mbt_aa_7392 == __mbt_aa_7393) { panic("assert_eq failed at peeks_file_node_wbtest.mbt:215" + ": " + __mbt_aa_7394) } }
-    { let __mbt_aa_7395 = pf_audit(t); let __mbt_aa_7396 : String = name; if !(__mbt_aa_7395 == []) { panic("assert_eq failed at peeks_file_node_wbtest.mbt:216" + ": " + __mbt_aa_7396) } }
+    { let __mbt_aa_7429 = pf_asked.v; let __mbt_aa_7430 = asks; let __mbt_aa_7431 : String = name; if !(__mbt_aa_7429 == __mbt_aa_7430) { panic("assert_eq failed at peeks_file_node_wbtest.mbt:214" + ": " + __mbt_aa_7431) } }
+    { let __mbt_aa_7432 = pf_pictures.v; let __mbt_aa_7433 = if name == "a picture" { 1 } else { 0 }; let __mbt_aa_7434 : String = name; if !(__mbt_aa_7432 == __mbt_aa_7433) { panic("assert_eq failed at peeks_file_node_wbtest.mbt:215" + ": " + __mbt_aa_7434) } }
+    { let __mbt_aa_7435 = pf_audit(t); let __mbt_aa_7436 : String = name; if !(__mbt_aa_7435 == []) { panic("assert_eq failed at peeks_file_node_wbtest.mbt:216" + ": " + __mbt_aa_7436) } }
   }
 }
 
@@ -203,10 +203,10 @@ test "a file's card's path copied says so copied_ms from the press, then asks to
   let t = pf_new("src/list/place.mbt", Some(12), fn() { read }, .NoCore)
   t.tap_text(sf::t("web-main.preview.copyPath"))
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_7397 = t.find(sf::t("common.copied")) is Some(_); if !(__mbt_aa_7397) { panic("assertion failed at peeks_file_node_wbtest.mbt:226: expected true") } }
+  { let __mbt_aa_7437 = t.find(sf::t("common.copied")) is Some(_); if !(__mbt_aa_7437) { panic("assertion failed at peeks_file_node_wbtest.mbt:226: expected true") } }
   t.run_for(sf::copied_ms)
-  { let __mbt_aa_7398 = t.find(sf::t("web-main.preview.copyPath")) is Some(_); if !(__mbt_aa_7398) { panic("assertion failed at peeks_file_node_wbtest.mbt:228: expected true") } }
-  { let __mbt_aa_7399 = pf_audit(t); if !(__mbt_aa_7399 == []) { panic("assert_eq failed at peeks_file_node_wbtest.mbt:229") } }
+  { let __mbt_aa_7438 = t.find(sf::t("web-main.preview.copyPath")) is Some(_); if !(__mbt_aa_7438) { panic("assertion failed at peeks_file_node_wbtest.mbt:228: expected true") } }
+  { let __mbt_aa_7439 = pf_audit(t); if !(__mbt_aa_7439 == []) { panic("assert_eq failed at peeks_file_node_wbtest.mbt:229") } }
 }
 
 ///|
@@ -215,7 +215,7 @@ test "a file's card at the system's words set to 1.3: its lines, a directory" {
     let (name, path, line, read, ink) = c
     guard name == "lines, colours said" || name == "a directory" else { continue }
     let t = pf_new(path, line, fn() { read }, ink, scale=1.3)
-    { let __mbt_aa_7400 = pf_audit(t); let __mbt_aa_7401 : String = name; if !(__mbt_aa_7400 == []) { panic("assert_eq failed at peeks_file_node_wbtest.mbt:238" + ": " + __mbt_aa_7401) } }
+    { let __mbt_aa_7440 = pf_audit(t); let __mbt_aa_7441 : String = name; if !(__mbt_aa_7440 == []) { panic("assert_eq failed at peeks_file_node_wbtest.mbt:238" + ": " + __mbt_aa_7441) } }
   }
 }
 
@@ -224,13 +224,13 @@ test "a file's card read while it shows: its bones, then the file in their place
   let text : (Option[mbt_compat::MbtJson], Option[mbt_compat::MbtJson]) = (Some(sffixture::fixture_file_peek("src/list/place.mbt")), Option::None)
   let read : signals::Signal[(Option[mbt_compat::MbtJson], Option[mbt_compat::MbtJson])] = signals::signal((None, None))
   let t = pf_new("src/list/place.mbt", Some(12), fn() { read.get() }, PfInk::Said)
-  { let __mbt_aa_7402 = t.find("place.mbt:12") is Option::None; if !(__mbt_aa_7402) { panic("assertion failed at peeks_file_node_wbtest.mbt:247: expected true") } }
-  { let __mbt_aa_7403 = pf_asked.v; let __mbt_aa_7404 = 0; let __mbt_aa_7405 : String = "nothing asked of its bones"; if !(__mbt_aa_7403 == __mbt_aa_7404) { panic("assert_eq failed at peeks_file_node_wbtest.mbt:248" + ": " + __mbt_aa_7405) } }
+  { let __mbt_aa_7442 = t.find("place.mbt:12") is Option::None; if !(__mbt_aa_7442) { panic("assertion failed at peeks_file_node_wbtest.mbt:247: expected true") } }
+  { let __mbt_aa_7443 = pf_asked.v; let __mbt_aa_7444 = 0; let __mbt_aa_7445 : String = "nothing asked of its bones"; if !(__mbt_aa_7443 == __mbt_aa_7444) { panic("assert_eq failed at peeks_file_node_wbtest.mbt:248" + ": " + __mbt_aa_7445) } }
   read.set(text)
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_7406 = t.find("place.mbt:12") is Some(_); if !(__mbt_aa_7406) { panic("assertion failed at peeks_file_node_wbtest.mbt:251: expected true") } }
-  { let __mbt_aa_7407 = pf_asked.v; let __mbt_aa_7408 = 1; if !(__mbt_aa_7407 == __mbt_aa_7408) { panic("assert_eq failed at peeks_file_node_wbtest.mbt:252") } }
-  { let __mbt_aa_7409 = pf_audit(t); if !(__mbt_aa_7409 == []) { panic("assert_eq failed at peeks_file_node_wbtest.mbt:253") } }
+  { let __mbt_aa_7446 = t.find("place.mbt:12") is Some(_); if !(__mbt_aa_7446) { panic("assertion failed at peeks_file_node_wbtest.mbt:251: expected true") } }
+  { let __mbt_aa_7447 = pf_asked.v; let __mbt_aa_7448 = 1; if !(__mbt_aa_7447 == __mbt_aa_7448) { panic("assert_eq failed at peeks_file_node_wbtest.mbt:252") } }
+  { let __mbt_aa_7449 = pf_audit(t); if !(__mbt_aa_7449 == []) { panic("assert_eq failed at peeks_file_node_wbtest.mbt:253") } }
 }
 
 ///|
@@ -238,8 +238,8 @@ test "a file's card's picture told as it comes: its bones till then, asked once 
   let read : (Option[mbt_compat::MbtJson], Option[mbt_compat::MbtJson]) = (Some(sffixture::fixture_file_peek("shots/list.png")), Option::None)
   let held = []
   let t = pf_new("shots/list.png", Option::None, fn() { read }, PfInk::Said, held=held)
-  { let __mbt_aa_7410 = mbt_compat::arr_map(held, fn(a) { a.0 }); let __mbt_aa_7411 = ["file.peek.picture"]; let __mbt_aa_7412 : String = "asked once as it is read"; if !(__mbt_aa_7410 == __mbt_aa_7411) { panic("assert_eq failed at peeks_file_node_wbtest.mbt:261" + ": " + __mbt_aa_7412) } }
-  { let __mbt_aa_7413 = pf_pictures.v; let __mbt_aa_7414 = 1; if !(__mbt_aa_7413 == __mbt_aa_7414) { panic("assert_eq failed at peeks_file_node_wbtest.mbt:262") } }
+  { let __mbt_aa_7450 = mbt_compat::arr_map(held, fn(a) { a.0 }); let __mbt_aa_7451 = ["file.peek.picture"]; let __mbt_aa_7452 : String = "asked once as it is read"; if !(__mbt_aa_7450 == __mbt_aa_7451) { panic("assert_eq failed at peeks_file_node_wbtest.mbt:261" + ": " + __mbt_aa_7452) } }
+  { let __mbt_aa_7453 = pf_pictures.v; let __mbt_aa_7454 = 1; if !(__mbt_aa_7453 == __mbt_aa_7454) { panic("assert_eq failed at peeks_file_node_wbtest.mbt:262") } }
   let bones = pf_drawn(t)
   let now = held.copy()
   held.clear()
@@ -248,24 +248,24 @@ test "a file's card's picture told as it comes: its bones till then, asked once 
   }
   ui::came_from_outside()
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_7415 = pf_drawn(t) != bones; if !(__mbt_aa_7415) { panic("assertion failed at peeks_file_node_wbtest.mbt:271: expected true") } }
-  { let __mbt_aa_7416 = pf_pictures.v; let __mbt_aa_7417 = 1; let __mbt_aa_7418 : String = "asked no more"; if !(__mbt_aa_7416 == __mbt_aa_7417) { panic("assert_eq failed at peeks_file_node_wbtest.mbt:272" + ": " + __mbt_aa_7418) } }
-  { let __mbt_aa_7419 = pf_audit(t); if !(__mbt_aa_7419 == []) { panic("assert_eq failed at peeks_file_node_wbtest.mbt:273") } }
+  { let __mbt_aa_7455 = pf_drawn(t) != bones; if !(__mbt_aa_7455) { panic("assertion failed at peeks_file_node_wbtest.mbt:271: expected true") } }
+  { let __mbt_aa_7456 = pf_pictures.v; let __mbt_aa_7457 = 1; let __mbt_aa_7458 : String = "asked no more"; if !(__mbt_aa_7456 == __mbt_aa_7457) { panic("assert_eq failed at peeks_file_node_wbtest.mbt:272" + ": " + __mbt_aa_7458) } }
+  { let __mbt_aa_7459 = pf_audit(t); if !(__mbt_aa_7459 == []) { panic("assert_eq failed at peeks_file_node_wbtest.mbt:273") } }
 }
 
 ///|
 test "a file's card handles Windows drive paths, relative backslash paths, and trailing backslash directories" {
   let win_refused : (Option[mbt_compat::MbtJson], Option[mbt_compat::MbtJson]) = (Option::None, Some(mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("message", mbt_compat::MbtJson::String("没有这个文件"))]))))
   let t1 = pf_new("D:\\work\\proj\\", Option::None, fn() { win_refused }, .NoCore)
-  { let __mbt_aa_7420 = t1.find("proj") is Some(_); let __mbt_aa_7421 : String = "Windows directory basename in refused card"; if !(__mbt_aa_7420) { panic("assertion failed at peeks_file_node_wbtest.mbt:280: " + __mbt_aa_7421) } }
-  { let __mbt_aa_7422 = pf_audit(t1); if !(__mbt_aa_7422 == []) { panic("assert_eq failed at peeks_file_node_wbtest.mbt:281") } }
+  { let __mbt_aa_7460 = t1.find("proj") is Some(_); let __mbt_aa_7461 : String = "Windows directory basename in refused card"; if !(__mbt_aa_7460) { panic("assertion failed at peeks_file_node_wbtest.mbt:280: " + __mbt_aa_7461) } }
+  { let __mbt_aa_7462 = pf_audit(t1); if !(__mbt_aa_7462 == []) { panic("assert_eq failed at peeks_file_node_wbtest.mbt:281") } }
   let t2 = pf_new(".\\scripts\\deploy.ps1", Option::None, fn() { win_refused }, .NoCore)
-  { let __mbt_aa_7423 = t2.find("deploy.ps1") is Some(_); let __mbt_aa_7424 : String = "Windows relative path basename in refused card"; if !(__mbt_aa_7423) { panic("assertion failed at peeks_file_node_wbtest.mbt:283: " + __mbt_aa_7424) } }
-  { let __mbt_aa_7425 = pf_audit(t2); if !(__mbt_aa_7425 == []) { panic("assert_eq failed at peeks_file_node_wbtest.mbt:284") } }
+  { let __mbt_aa_7463 = t2.find("deploy.ps1") is Some(_); let __mbt_aa_7464 : String = "Windows relative path basename in refused card"; if !(__mbt_aa_7463) { panic("assertion failed at peeks_file_node_wbtest.mbt:283: " + __mbt_aa_7464) } }
+  { let __mbt_aa_7465 = pf_audit(t2); if !(__mbt_aa_7465 == []) { panic("assert_eq failed at peeks_file_node_wbtest.mbt:284") } }
   let win_text : mbt_compat::MbtJson = mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("kind", mbt_compat::MbtJson::String("text")), ("name", mbt_compat::MbtJson::String("report.md")), ("path", mbt_compat::MbtJson::String("D:\\work\\proj\\report.md")), ("size", mbt_compat::MbtJson::Number(Double::from_bits(0x405E000000000000UL.reinterpret_as_int64()), Option::None)), ("lines", mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("start", mbt_compat::MbtJson::Number(Double::from_bits(0x4044800000000000UL.reinterpret_as_int64()), Option::None)), ("at", mbt_compat::MbtJson::Number(Double::from_bits(0x4045000000000000UL.reinterpret_as_int64()), Option::None)), ("text", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::String("line 41"), mbt_compat::MbtJson::String("line 42"), mbt_compat::MbtJson::String("line 43")]))]))), ("time", mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("mtime", mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("at", mbt_compat::MbtJson::Number(Double::from_bits(0x0000000000000000UL.reinterpret_as_int64()), Option::None)), ("ago", mbt_compat::MbtJson::String("2 分钟前")), ("full", mbt_compat::MbtJson::String("11/21 23:00")), ("until", mbt_compat::MbtJson::String("")), ("past", mbt_compat::MbtJson::True)])))])))]))
   let t3 = pf_new("D:\\work\\proj\\report.md", Some(42), fn() { (Some(win_text), Option::None) }, .NoCore)
-  { let __mbt_aa_7426 = t3.find("report.md:42") is Some(_); if !(__mbt_aa_7426) { panic("assertion failed at peeks_file_node_wbtest.mbt:294: expected true") } }
-  { let __mbt_aa_7427 = t3.find("D:\\work\\proj\\report.md") is Some(_); if !(__mbt_aa_7427) { panic("assertion failed at peeks_file_node_wbtest.mbt:295: expected true") } }
+  { let __mbt_aa_7466 = t3.find("report.md:42") is Some(_); if !(__mbt_aa_7466) { panic("assertion failed at peeks_file_node_wbtest.mbt:294: expected true") } }
+  { let __mbt_aa_7467 = t3.find("D:\\work\\proj\\report.md") is Some(_); if !(__mbt_aa_7467) { panic("assertion failed at peeks_file_node_wbtest.mbt:295: expected true") } }
   let faults = mbt_compat::arr_filter(pf_audit(t3), fn(f) { !(f.contains("42 ") && (f.ends_with(" meet") || f.contains("stands 0 in from its left"))) })
-  { let __mbt_aa_7428 = faults; if !(__mbt_aa_7428 == []) { panic("assert_eq failed at peeks_file_node_wbtest.mbt:297") } }
+  { let __mbt_aa_7468 = faults; if !(__mbt_aa_7468 == []) { panic("assert_eq failed at peeks_file_node_wbtest.mbt:297") } }
 }

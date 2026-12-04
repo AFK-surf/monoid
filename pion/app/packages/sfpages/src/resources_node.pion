@@ -6,7 +6,7 @@
 // source_commit: ea2f6be96149cfe5ddb109105dde9063c74d3e8e
 // api_map_sha256: 5353ca3b09bc2d76765310b5aa04e253d1d8a1c44dfc9e7dcc0cf6f2b2b5599c
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
-// abi-sha256: 1a18b7943b460acb63edbcd2f6e83bb3edd47d1685aeb08ecfb083d0286a679f
+// abi-sha256: 0f3d100f71e71b04a7d1a651af8b2aba1d39e9f67282079d7737016417fbda09
 
 import "hostapi"
 import "mbt_compat"
@@ -125,7 +125,7 @@ fn rs_figures_node(r : view::View, core : settings::Core, address : String, v : 
     }, loc="src/sfpages/resources_node.mbt:98:5-110:7@stillfail")
     |> ignore
     bar.box(fn(slot) {
-      sf::segmented_node(slot, fn() { [sf::t("web-main.resources.grouped"), sf::t("web-main.resources.flat")] }, fn() { if shown().flat { 1 } else { 0 } }, fn(i) { rs_shown.put(address, { let __mbt_su_b_8448 : RsShown = rs_shown_of(address); RsShown::{ kind: __mbt_su_b_8448.kind, flat: i == 1, by: __mbt_su_b_8448.by, open: __mbt_su_b_8448.open, opened: __mbt_su_b_8448.opened } }) }, loc="src/sfpages/resources_node.mbt:113:7-118:8@stillfail")
+      sf::segmented_node(slot, fn() { [sf::t("web-main.resources.grouped"), sf::t("web-main.resources.flat")] }, fn() { if shown().flat { 1 } else { 0 } }, fn(i) { rs_shown.put(address, { let __mbt_su_b_8488 : RsShown = rs_shown_of(address); RsShown::{ kind: __mbt_su_b_8488.kind, flat: i == 1, by: __mbt_su_b_8488.by, open: __mbt_su_b_8488.open, opened: __mbt_su_b_8488.opened } }) }, loc="src/sfpages/resources_node.mbt:113:7-118:8@stillfail")
     }, loc="src/sfpages/resources_node.mbt:112:5-119:7@stillfail")
     |> ignore
   }, loc="src/sfpages/resources_node.mbt:94:3-121:5@stillfail")
@@ -519,9 +519,9 @@ fn rs_row_key(r : RsRow) -> String {
 fn rs_row_of_key(key : String) -> Option[RsRow] {
   let parts : Array[String] = mbt_compat::arr_to_array(mbt_compat::arr_map(key.split("\u{0}"), fn(p) { p }))
   match parts {
-    __mbt_ap_8449 if __mbt_ap_8449.length() == 2 && (match (__mbt_ap_8449[0], __mbt_ap_8449[1]) { ("processes/g", k) => true, _ => false }) => match (__mbt_ap_8449[0], __mbt_ap_8449[1]) { ("processes/g", k) => Some(.RsGroup(k)), _ => panic("unreachable") }
-    __mbt_ap_8450 if __mbt_ap_8450.length() == 3 && (match (__mbt_ap_8450[0], __mbt_ap_8450[1], __mbt_ap_8450[2]) { ("processes/u", g, k) => true, _ => false }) => match (__mbt_ap_8450[0], __mbt_ap_8450[1], __mbt_ap_8450[2]) { ("processes/u", g, k) => Some(.RsUnder(g, k)), _ => panic("unreachable") }
-    __mbt_ap_8451 if __mbt_ap_8451.length() == 3 && (match (__mbt_ap_8451[0], __mbt_ap_8451[1], __mbt_ap_8451[2]) { ("processes/f", g, k) => true, _ => false }) => match (__mbt_ap_8451[0], __mbt_ap_8451[1], __mbt_ap_8451[2]) { ("processes/f", g, k) => Some(.RsFlat(g, k)), _ => panic("unreachable") }
+    __mbt_ap_8489 if __mbt_ap_8489.length() == 2 && (match (__mbt_ap_8489[0], __mbt_ap_8489[1]) { ("processes/g", k) => true, _ => false }) => match (__mbt_ap_8489[0], __mbt_ap_8489[1]) { ("processes/g", k) => Some(.RsGroup(k)), _ => panic("unreachable") }
+    __mbt_ap_8490 if __mbt_ap_8490.length() == 3 && (match (__mbt_ap_8490[0], __mbt_ap_8490[1], __mbt_ap_8490[2]) { ("processes/u", g, k) => true, _ => false }) => match (__mbt_ap_8490[0], __mbt_ap_8490[1], __mbt_ap_8490[2]) { ("processes/u", g, k) => Some(.RsUnder(g, k)), _ => panic("unreachable") }
+    __mbt_ap_8491 if __mbt_ap_8491.length() == 3 && (match (__mbt_ap_8491[0], __mbt_ap_8491[1], __mbt_ap_8491[2]) { ("processes/f", g, k) => true, _ => false }) => match (__mbt_ap_8491[0], __mbt_ap_8491[1], __mbt_ap_8491[2]) { ("processes/f", g, k) => Some(.RsFlat(g, k)), _ => panic("unreachable") }
     _ => Option::None
   }
 }

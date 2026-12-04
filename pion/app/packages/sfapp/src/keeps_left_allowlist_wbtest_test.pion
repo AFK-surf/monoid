@@ -6,7 +6,7 @@
 // source_commit: ea2f6be96149cfe5ddb109105dde9063c74d3e8e
 // api_map_sha256: 5353ca3b09bc2d76765310b5aa04e253d1d8a1c44dfc9e7dcc0cf6f2b2b5599c
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
-// abi-sha256: 6d34ca399f01d23a1a0d5d06d7eaeafc3b117be7f0d9dc6141d0019a94467bd8
+// abi-sha256: 4c5ba787bcce12611adef46772d51d6929c2105ac2fcfd53327e37deb1a323ff
 
 import "core"
 import "mbt_compat"
@@ -78,22 +78,22 @@ test "PR-B3c sensitive settings zero-residue: leaving sensitive/non-allowlisted 
     mbt_compat::opt_unwrap(ui::view_tree()).event(t.time(), fn() { sfbase::nav_over_home([.Chat(chats[0])]) })
     t.run_for(ui::move_most_ms)
     let let_go = mbt_compat::arr_fold(t.tree_frames(), 0, fn(a, f) { a + f.let_go })
-    { let __mbt_aa_15209 = signals::untracked(fn() { sfbase::app.nav.is_kept_left(serial) }); let __mbt_aa_15210 : String = "sensitive/non-allowlisted route \{label} must NEVER be parked in kept_left"; if __mbt_aa_15209 { panic("assertion failed at keeps_left_allowlist_wbtest.mbt:90: " + __mbt_aa_15210) } }
-    { let __mbt_aa_15211 = let_go > 0; let __mbt_aa_15212 : String = "leaving \{label} must dispose its nodes (let_go > 0)"; if !(__mbt_aa_15211) { panic("assertion failed at keeps_left_allowlist_wbtest.mbt:94: " + __mbt_aa_15212) } }
-    { let __mbt_aa_15213 = tree.due_count(); let __mbt_aa_15214 = t.subtree_timeline_count(tree.root()); let __mbt_aa_15215 : String = "0 parked timers after leaving \{label}"; if !(__mbt_aa_15213 == __mbt_aa_15214) { panic("assert_eq failed at keeps_left_allowlist_wbtest.mbt:95" + ": " + __mbt_aa_15215) } }
+    { let __mbt_aa_15238 = signals::untracked(fn() { sfbase::app.nav.is_kept_left(serial) }); let __mbt_aa_15239 : String = "sensitive/non-allowlisted route \{label} must NEVER be parked in kept_left"; if __mbt_aa_15238 { panic("assertion failed at keeps_left_allowlist_wbtest.mbt:90: " + __mbt_aa_15239) } }
+    { let __mbt_aa_15240 = let_go > 0; let __mbt_aa_15241 : String = "leaving \{label} must dispose its nodes (let_go > 0)"; if !(__mbt_aa_15240) { panic("assertion failed at keeps_left_allowlist_wbtest.mbt:94: " + __mbt_aa_15241) } }
+    { let __mbt_aa_15242 = tree.due_count(); let __mbt_aa_15243 = t.subtree_timeline_count(tree.root()); let __mbt_aa_15244 : String = "0 parked timers after leaving \{label}"; if !(__mbt_aa_15242 == __mbt_aa_15243) { panic("assert_eq failed at keeps_left_allowlist_wbtest.mbt:95" + ": " + __mbt_aa_15244) } }
   }
   // Land on a calm allowlisted page and verify 0 parked timers and 0 unreclaimed retired parked entries.
   mbt_compat::opt_unwrap(ui::view_tree()).event(t.time(), fn() { sfbase::nav_over_home([.Setting(.Appearance)]) })
   t.run_for(kept_glide_over_ms)
-  { let __mbt_aa_15216 = tree.due_count(); let __mbt_aa_15217 = t.subtree_timeline_count(tree.root()); let __mbt_aa_15218 : String = "0 parked timers after sensitive sweep"; if !(__mbt_aa_15216 == __mbt_aa_15217) { panic("assert_eq failed at keeps_left_allowlist_wbtest.mbt:100" + ": " + __mbt_aa_15218) } }
-  { let __mbt_aa_15219 = tree.parked_retired_count(); let __mbt_aa_15220 = 0; let __mbt_aa_15221 : String = "0 unreclaimed retired parked entries after sensitive sweep"; if !(__mbt_aa_15219 == __mbt_aa_15220) { panic("assert_eq failed at keeps_left_allowlist_wbtest.mbt:101" + ": " + __mbt_aa_15221) } }
+  { let __mbt_aa_15245 = tree.due_count(); let __mbt_aa_15246 = t.subtree_timeline_count(tree.root()); let __mbt_aa_15247 : String = "0 parked timers after sensitive sweep"; if !(__mbt_aa_15245 == __mbt_aa_15246) { panic("assert_eq failed at keeps_left_allowlist_wbtest.mbt:100" + ": " + __mbt_aa_15247) } }
+  { let __mbt_aa_15248 = tree.parked_retired_count(); let __mbt_aa_15249 = 0; let __mbt_aa_15250 : String = "0 unreclaimed retired parked entries after sensitive sweep"; if !(__mbt_aa_15248 == __mbt_aa_15249) { panic("assert_eq failed at keeps_left_allowlist_wbtest.mbt:101" + ": " + __mbt_aa_15250) } }
   ui::run_let_go()
 }
 
 ///|
 test "PR-B3c quotas and boundaries: chat<=3 and setting<=3 do not evict each other, authGen bump clears pool, narrow stays chat-only" {
   let (t, src, _ws, chats) = b3c_open_wide(1280.0, 800.0, 0)
-  { let __mbt_aa_15222 = chats.length() >= 4; let __mbt_aa_15223 : String = "fixture must provide at least 4 chats"; if !(__mbt_aa_15222) { panic("assertion failed at keeps_left_allowlist_wbtest.mbt:108: " + __mbt_aa_15223) } }
+  { let __mbt_aa_15251 = chats.length() >= 4; let __mbt_aa_15252 : String = "fixture must provide at least 4 chats"; if !(__mbt_aa_15251) { panic("assertion failed at keeps_left_allowlist_wbtest.mbt:108: " + __mbt_aa_15252) } }
   // Open and park 3 chats (C0, C1, C2).
   let chat_serials : Array[Int] = []
   for i in 0..<3 {
@@ -114,27 +114,27 @@ test "PR-B3c quotas and boundaries: chat<=3 and setting<=3 do not evict each oth
   t.run_for(ui::move_most_ms)
   let fonts_serial = signals::untracked(fn() { sfbase::app.nav.top_stay().0 })
   for i in 0..<3 {
-    { let __mbt_aa_15224 = signals::untracked(fn() { sfbase::app.nav.is_kept_left(chat_serials[i]) }); let __mbt_aa_15225 : String = "chat \{i} kept alongside 3 settings"; if !(__mbt_aa_15224) { panic("assertion failed at keeps_left_allowlist_wbtest.mbt:134: " + __mbt_aa_15225) } }
-    { let __mbt_aa_15226 = signals::untracked(fn() { sfbase::app.nav.is_kept_left(setting_serials[i]) }); let __mbt_aa_15227 : String = "setting \{i} kept alongside 3 chats"; if !(__mbt_aa_15226) { panic("assertion failed at keeps_left_allowlist_wbtest.mbt:135: " + __mbt_aa_15227) } }
+    { let __mbt_aa_15253 = signals::untracked(fn() { sfbase::app.nav.is_kept_left(chat_serials[i]) }); let __mbt_aa_15254 : String = "chat \{i} kept alongside 3 settings"; if !(__mbt_aa_15253) { panic("assertion failed at keeps_left_allowlist_wbtest.mbt:134: " + __mbt_aa_15254) } }
+    { let __mbt_aa_15255 = signals::untracked(fn() { sfbase::app.nav.is_kept_left(setting_serials[i]) }); let __mbt_aa_15256 : String = "setting \{i} kept alongside 3 chats"; if !(__mbt_aa_15255) { panic("assertion failed at keeps_left_allowlist_wbtest.mbt:135: " + __mbt_aa_15256) } }
   }
   // Leave Fonts to C3 (4th chat): parking Fonts (4th setting) evicts oldest setting (Changelog), keeping all 3 chats intact!
   mbt_compat::opt_unwrap(ui::view_tree()).event(t.time(), fn() { sfbase::nav_over_home([.Chat(chats[3])]) })
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_15228 = signals::untracked(fn() { sfbase::app.nav.is_kept_left(setting_serials[0]) }); let __mbt_aa_15229 : String = "oldest setting evicted at setting cap 3"; if __mbt_aa_15228 { panic("assertion failed at keeps_left_allowlist_wbtest.mbt:140: " + __mbt_aa_15229) } }
-  { let __mbt_aa_15230 = signals::untracked(fn() { sfbase::app.nav.is_kept_left(setting_serials[1]) }); let __mbt_aa_15231 : String = "2nd setting kept"; if !(__mbt_aa_15230) { panic("assertion failed at keeps_left_allowlist_wbtest.mbt:141: " + __mbt_aa_15231) } }
-  { let __mbt_aa_15232 = signals::untracked(fn() { sfbase::app.nav.is_kept_left(setting_serials[2]) }); let __mbt_aa_15233 : String = "3rd setting kept"; if !(__mbt_aa_15232) { panic("assertion failed at keeps_left_allowlist_wbtest.mbt:142: " + __mbt_aa_15233) } }
-  { let __mbt_aa_15234 = signals::untracked(fn() { sfbase::app.nav.is_kept_left(fonts_serial) }); let __mbt_aa_15235 : String = "4th setting parked"; if !(__mbt_aa_15234) { panic("assertion failed at keeps_left_allowlist_wbtest.mbt:143: " + __mbt_aa_15235) } }
+  { let __mbt_aa_15257 = signals::untracked(fn() { sfbase::app.nav.is_kept_left(setting_serials[0]) }); let __mbt_aa_15258 : String = "oldest setting evicted at setting cap 3"; if __mbt_aa_15257 { panic("assertion failed at keeps_left_allowlist_wbtest.mbt:140: " + __mbt_aa_15258) } }
+  { let __mbt_aa_15259 = signals::untracked(fn() { sfbase::app.nav.is_kept_left(setting_serials[1]) }); let __mbt_aa_15260 : String = "2nd setting kept"; if !(__mbt_aa_15259) { panic("assertion failed at keeps_left_allowlist_wbtest.mbt:141: " + __mbt_aa_15260) } }
+  { let __mbt_aa_15261 = signals::untracked(fn() { sfbase::app.nav.is_kept_left(setting_serials[2]) }); let __mbt_aa_15262 : String = "3rd setting kept"; if !(__mbt_aa_15261) { panic("assertion failed at keeps_left_allowlist_wbtest.mbt:142: " + __mbt_aa_15262) } }
+  { let __mbt_aa_15263 = signals::untracked(fn() { sfbase::app.nav.is_kept_left(fonts_serial) }); let __mbt_aa_15264 : String = "4th setting parked"; if !(__mbt_aa_15263) { panic("assertion failed at keeps_left_allowlist_wbtest.mbt:143: " + __mbt_aa_15264) } }
   for i in 0..<3 {
-    { let __mbt_aa_15236 = signals::untracked(fn() { sfbase::app.nav.is_kept_left(chat_serials[i]) }); let __mbt_aa_15237 : String = "chat \{i} unaffected by setting eviction"; if !(__mbt_aa_15236) { panic("assertion failed at keeps_left_allowlist_wbtest.mbt:145: " + __mbt_aa_15237) } }
+    { let __mbt_aa_15265 = signals::untracked(fn() { sfbase::app.nav.is_kept_left(chat_serials[i]) }); let __mbt_aa_15266 : String = "chat \{i} unaffected by setting eviction"; if !(__mbt_aa_15265) { panic("assertion failed at keeps_left_allowlist_wbtest.mbt:145: " + __mbt_aa_15266) } }
   }
   // Key changes across authGen bump and bump empties parked pool completely.
   let key_before = sfbase::wide_page_left_key(src, .Setting(.About))
   mbt_compat::opt_unwrap(ui::view_tree()).event(t.time(), fn() { sfbase::kept_left_auth_gen_bump() })
   t.run_for(ui::move_most_ms)
   let key_after = sfbase::wide_page_left_key(src, .Setting(.About))
-  { let __mbt_aa_15238 = key_before != key_after; let __mbt_aa_15239 : String = "wide setting key must change across authGen bump"; if !(__mbt_aa_15238) { panic("assertion failed at keeps_left_allowlist_wbtest.mbt:152: " + __mbt_aa_15239) } }
-  { let __mbt_aa_15240 = signals::untracked(fn() { sfbase::app.nav.is_kept_left(chat_serials[0]) }); let __mbt_aa_15241 : String = "authGen bump empties chats"; if __mbt_aa_15240 { panic("assertion failed at keeps_left_allowlist_wbtest.mbt:153: " + __mbt_aa_15241) } }
-  { let __mbt_aa_15242 = signals::untracked(fn() { sfbase::app.nav.is_kept_left(fonts_serial) }); let __mbt_aa_15243 : String = "authGen bump empties settings"; if __mbt_aa_15242 { panic("assertion failed at keeps_left_allowlist_wbtest.mbt:154: " + __mbt_aa_15243) } }
+  { let __mbt_aa_15267 = key_before != key_after; let __mbt_aa_15268 : String = "wide setting key must change across authGen bump"; if !(__mbt_aa_15267) { panic("assertion failed at keeps_left_allowlist_wbtest.mbt:152: " + __mbt_aa_15268) } }
+  { let __mbt_aa_15269 = signals::untracked(fn() { sfbase::app.nav.is_kept_left(chat_serials[0]) }); let __mbt_aa_15270 : String = "authGen bump empties chats"; if __mbt_aa_15269 { panic("assertion failed at keeps_left_allowlist_wbtest.mbt:153: " + __mbt_aa_15270) } }
+  { let __mbt_aa_15271 = signals::untracked(fn() { sfbase::app.nav.is_kept_left(fonts_serial) }); let __mbt_aa_15272 : String = "authGen bump empties settings"; if __mbt_aa_15271 { panic("assertion failed at keeps_left_allowlist_wbtest.mbt:154: " + __mbt_aa_15272) } }
   ui::run_let_go()
   // Narrow screen (Small 390x844, platform=2) keeps chat_page_left_key unchanged: settings never park.
   let (tn, _src_n, _ws_n, chats_n) = b3c_open_wide(390.0, 844.0, 2)
@@ -143,7 +143,7 @@ test "PR-B3c quotas and boundaries: chat<=3 and setting<=3 do not evict each oth
   let narrow_about_serial = signals::untracked(fn() { sfbase::app.nav.top_stay().0 })
   mbt_compat::opt_unwrap(ui::view_tree()).event(tn.time(), fn() { sfbase::nav_over_home([.Chat(chats_n[0])]) })
   tn.run_for(ui::move_most_ms)
-  { let __mbt_aa_15244 = signals::untracked(fn() { sfbase::app.nav.is_kept_left(narrow_about_serial) }); let __mbt_aa_15245 : String = "narrow shell must keep chat_page_left_key unchanged (settings never park)"; if __mbt_aa_15244 { panic("assertion failed at keeps_left_allowlist_wbtest.mbt:163: " + __mbt_aa_15245) } }
+  { let __mbt_aa_15273 = signals::untracked(fn() { sfbase::app.nav.is_kept_left(narrow_about_serial) }); let __mbt_aa_15274 : String = "narrow shell must keep chat_page_left_key unchanged (settings never park)"; if __mbt_aa_15273 { panic("assertion failed at keeps_left_allowlist_wbtest.mbt:163: " + __mbt_aa_15274) } }
   ui::run_let_go()
 }
 
@@ -154,29 +154,29 @@ test "PR-B3c r2 P1-1: sensitive root tab Place(vault) never enters root shelf or
   // Place("vault") must dispose with 0 residue in both root shelf and kept_left.
   mbt_compat::opt_unwrap(ui::view_tree()).event(t.time(), fn() { sfbase::app.nav.replace_above(0, [.Place("vault")]) })
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_15246 = signals::untracked(fn() { sfbase::app.nav.depth() }); let __mbt_aa_15247 = 1; if !(__mbt_aa_15246 == __mbt_aa_15247) { panic("assert_eq failed at keeps_left_allowlist_wbtest.mbt:177") } }
+  { let __mbt_aa_15275 = signals::untracked(fn() { sfbase::app.nav.depth() }); let __mbt_aa_15276 = 1; if !(__mbt_aa_15275 == __mbt_aa_15276) { panic("assert_eq failed at keeps_left_allowlist_wbtest.mbt:177") } }
   let vault_serial = signals::untracked(fn() { sfbase::app.nav.top_stay().0 })
   t.tree_frames_from_now()
   mbt_compat::opt_unwrap(ui::view_tree()).event(t.time(), fn() { sfbase::nav_root_kept(.Place("usage")) })
   t.run_for(ui::move_most_ms)
   let vault_let_go = mbt_compat::arr_fold(t.tree_frames(), 0, fn(a, f) { a + f.let_go })
-  { let __mbt_aa_15248 = signals::untracked(fn() { sfbase::app.nav.shelved(.Place("vault")) }) is Option::None; let __mbt_aa_15249 : String = "Place(vault) must never enter root shelf"; if !(__mbt_aa_15248) { panic("assertion failed at keeps_left_allowlist_wbtest.mbt:183: " + __mbt_aa_15249) } }
-  { let __mbt_aa_15250 = signals::untracked(fn() { sfbase::app.nav.is_kept_left(vault_serial) }); let __mbt_aa_15251 : String = "Place(vault) must never enter kept_left"; if __mbt_aa_15250 { panic("assertion failed at keeps_left_allowlist_wbtest.mbt:187: " + __mbt_aa_15251) } }
-  { let __mbt_aa_15252 = vault_let_go > 0; let __mbt_aa_15253 : String = "leaving Place(vault) must dispose its nodes immediately"; if !(__mbt_aa_15252) { panic("assertion failed at keeps_left_allowlist_wbtest.mbt:191: " + __mbt_aa_15253) } }
+  { let __mbt_aa_15277 = signals::untracked(fn() { sfbase::app.nav.shelved(.Place("vault")) }) is Option::None; let __mbt_aa_15278 : String = "Place(vault) must never enter root shelf"; if !(__mbt_aa_15277) { panic("assertion failed at keeps_left_allowlist_wbtest.mbt:183: " + __mbt_aa_15278) } }
+  { let __mbt_aa_15279 = signals::untracked(fn() { sfbase::app.nav.is_kept_left(vault_serial) }); let __mbt_aa_15280 : String = "Place(vault) must never enter kept_left"; if __mbt_aa_15279 { panic("assertion failed at keeps_left_allowlist_wbtest.mbt:187: " + __mbt_aa_15280) } }
+  { let __mbt_aa_15281 = vault_let_go > 0; let __mbt_aa_15282 : String = "leaving Place(vault) must dispose its nodes immediately"; if !(__mbt_aa_15281) { panic("assertion failed at keeps_left_allowlist_wbtest.mbt:191: " + __mbt_aa_15282) } }
   // Normal non-sensitive root tab (Place("usage")) enters root shelf when leaving to Place("stations") and hot-returns with same serial.
   let usage_serial1 = signals::untracked(fn() { sfbase::app.nav.top_stay().0 })
   mbt_compat::opt_unwrap(ui::view_tree()).event(t.time(), fn() { sfbase::nav_root_kept(.Place("stations")) })
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_15254 = signals::untracked(fn() { sfbase::app.nav.shelved(.Place("usage")) }); let __mbt_aa_15255 = Some(usage_serial1); let __mbt_aa_15256 : String = "non-sensitive root tab Place(usage) must be parked on root shelf"; if !(__mbt_aa_15254 == __mbt_aa_15255) { panic("assert_eq failed at keeps_left_allowlist_wbtest.mbt:196" + ": " + __mbt_aa_15256) } }
+  { let __mbt_aa_15283 = signals::untracked(fn() { sfbase::app.nav.shelved(.Place("usage")) }); let __mbt_aa_15284 = Some(usage_serial1); let __mbt_aa_15285 : String = "non-sensitive root tab Place(usage) must be parked on root shelf"; if !(__mbt_aa_15283 == __mbt_aa_15284) { panic("assert_eq failed at keeps_left_allowlist_wbtest.mbt:196" + ": " + __mbt_aa_15285) } }
   mbt_compat::opt_unwrap(ui::view_tree()).event(t.time(), fn() { sfbase::nav_root_kept(.Place("usage")) })
   t.run_for(ui::move_most_ms)
   let usage_serial2 = signals::untracked(fn() { sfbase::app.nav.top_stay().0 })
-  { let __mbt_aa_15257 = usage_serial2; let __mbt_aa_15258 = usage_serial1; let __mbt_aa_15259 : String = "non-sensitive root tab Place(usage) must keep hot return via root shelf"; if !(__mbt_aa_15257 == __mbt_aa_15258) { panic("assert_eq failed at keeps_left_allowlist_wbtest.mbt:204" + ": " + __mbt_aa_15259) } }
+  { let __mbt_aa_15286 = usage_serial2; let __mbt_aa_15287 = usage_serial1; let __mbt_aa_15288 : String = "non-sensitive root tab Place(usage) must keep hot return via root shelf"; if !(__mbt_aa_15286 == __mbt_aa_15287) { panic("assert_eq failed at keeps_left_allowlist_wbtest.mbt:204" + ": " + __mbt_aa_15288) } }
   // Re-opening Place("vault") must construct a brand-new entry (proving it was never shelved).
   mbt_compat::opt_unwrap(ui::view_tree()).event(t.time(), fn() { sfbase::nav_root_kept(.Place("vault")) })
   t.run_for(ui::move_most_ms)
   let vault_serial2 = signals::untracked(fn() { sfbase::app.nav.top_stay().0 })
-  { let __mbt_aa_15260 = vault_serial2 != vault_serial; let __mbt_aa_15261 : String = "Place(vault) must not hot-return from root shelf"; if !(__mbt_aa_15260) { panic("assertion failed at keeps_left_allowlist_wbtest.mbt:209: " + __mbt_aa_15261) } }
+  { let __mbt_aa_15289 = vault_serial2 != vault_serial; let __mbt_aa_15290 : String = "Place(vault) must not hot-return from root shelf"; if !(__mbt_aa_15289) { panic("assertion failed at keeps_left_allowlist_wbtest.mbt:209: " + __mbt_aa_15290) } }
   // Explicit allowlist check (P2-1): other sensitive/unknown places (Place("vault-items"), Place("mcp")) are also rejected.
   let blocked_places : Array[sfbase::Page] = [.Place("vault-items"), .Place("mcp")]
   for blocked in blocked_places {
@@ -185,8 +185,8 @@ test "PR-B3c r2 P1-1: sensitive root tab Place(vault) never enters root shelf or
     let s = signals::untracked(fn() { sfbase::app.nav.top_stay().0 })
     mbt_compat::opt_unwrap(ui::view_tree()).event(t.time(), fn() { sfbase::nav_root_kept(.Place("usage")) })
     t.run_for(ui::move_most_ms)
-    { let __mbt_aa_15262 = signals::untracked(fn() { sfbase::app.nav.shelved(blocked) }) is Option::None; let __mbt_aa_15263 : String = "blocked place must never enter root shelf"; if !(__mbt_aa_15262) { panic("assertion failed at keeps_left_allowlist_wbtest.mbt:218: " + __mbt_aa_15263) } }
-    { let __mbt_aa_15264 = signals::untracked(fn() { sfbase::app.nav.is_kept_left(s) }); let __mbt_aa_15265 : String = "blocked place must never enter kept_left"; if __mbt_aa_15264 { panic("assertion failed at keeps_left_allowlist_wbtest.mbt:219: " + __mbt_aa_15265) } }
+    { let __mbt_aa_15291 = signals::untracked(fn() { sfbase::app.nav.shelved(blocked) }) is Option::None; let __mbt_aa_15292 : String = "blocked place must never enter root shelf"; if !(__mbt_aa_15291) { panic("assertion failed at keeps_left_allowlist_wbtest.mbt:218: " + __mbt_aa_15292) } }
+    { let __mbt_aa_15293 = signals::untracked(fn() { sfbase::app.nav.is_kept_left(s) }); let __mbt_aa_15294 : String = "blocked place must never enter kept_left"; if __mbt_aa_15293 { panic("assertion failed at keeps_left_allowlist_wbtest.mbt:219: " + __mbt_aa_15294) } }
   }
   ui::run_let_go()
 }
@@ -199,17 +199,17 @@ test "PR-B3c r2 P1-2: fail-closed on unconfirmed/revoked owner and same-workspac
   let prev_principal = sfbase::account_principal_sig.untracked()
   sfbase::account_principal_sig.set("fallback-principal-only")
   sfbase::workspace_owner_set(ws, "")
-  { let __mbt_aa_15266 = sfbase::wide_page_left_key(src, .Setting(.About)) is Option::None; let __mbt_aa_15267 : String = "unconfirmed workspace owner must fail-closed even when account_principal_sig is non-empty"; if !(__mbt_aa_15266) { panic("assertion failed at keeps_left_allowlist_wbtest.mbt:232: " + __mbt_aa_15267) } }
-  { let __mbt_aa_15268 = sfbase::wide_page_left_key(src, .Chat(chats[0])) is Option::None; let __mbt_aa_15269 : String = "unconfirmed chat workspace owner must fail-closed even when account_principal_sig is non-empty"; if !(__mbt_aa_15268) { panic("assertion failed at keeps_left_allowlist_wbtest.mbt:236: " + __mbt_aa_15269) } }
+  { let __mbt_aa_15295 = sfbase::wide_page_left_key(src, .Setting(.About)) is Option::None; let __mbt_aa_15296 : String = "unconfirmed workspace owner must fail-closed even when account_principal_sig is non-empty"; if !(__mbt_aa_15295) { panic("assertion failed at keeps_left_allowlist_wbtest.mbt:232: " + __mbt_aa_15296) } }
+  { let __mbt_aa_15297 = sfbase::wide_page_left_key(src, .Chat(chats[0])) is Option::None; let __mbt_aa_15298 : String = "unconfirmed chat workspace owner must fail-closed even when account_principal_sig is non-empty"; if !(__mbt_aa_15297) { panic("assertion failed at keeps_left_allowlist_wbtest.mbt:236: " + __mbt_aa_15298) } }
   sfbase::account_principal_sig.set("")
-  { let __mbt_aa_15270 = sfbase::wide_page_left_key(src, .Setting(.About)) is Option::None; let __mbt_aa_15271 : String = "empty owner must fail-closed for setting"; if !(__mbt_aa_15270) { panic("assertion failed at keeps_left_allowlist_wbtest.mbt:241: " + __mbt_aa_15271) } }
-  { let __mbt_aa_15272 = sfbase::wide_page_left_key(src, .Chat(chats[0])) is Option::None; let __mbt_aa_15273 : String = "empty owner must fail-closed for chat"; if !(__mbt_aa_15272) { panic("assertion failed at keeps_left_allowlist_wbtest.mbt:242: " + __mbt_aa_15273) } }
+  { let __mbt_aa_15299 = sfbase::wide_page_left_key(src, .Setting(.About)) is Option::None; let __mbt_aa_15300 : String = "empty owner must fail-closed for setting"; if !(__mbt_aa_15299) { panic("assertion failed at keeps_left_allowlist_wbtest.mbt:241: " + __mbt_aa_15300) } }
+  { let __mbt_aa_15301 = sfbase::wide_page_left_key(src, .Chat(chats[0])) is Option::None; let __mbt_aa_15302 : String = "empty owner must fail-closed for chat"; if !(__mbt_aa_15301) { panic("assertion failed at keeps_left_allowlist_wbtest.mbt:242: " + __mbt_aa_15302) } }
   sfbase::workspace_owner_set(ws, "\u{3}pending")
-  { let __mbt_aa_15274 = sfbase::wide_page_left_key(src, .Setting(.About)) is Option::None; let __mbt_aa_15275 : String = "pending owner must fail-closed for setting"; if !(__mbt_aa_15274) { panic("assertion failed at keeps_left_allowlist_wbtest.mbt:244: " + __mbt_aa_15275) } }
-  { let __mbt_aa_15276 = sfbase::wide_page_left_key(src, .Chat(chats[0])) is Option::None; let __mbt_aa_15277 : String = "pending owner must fail-closed for chat"; if !(__mbt_aa_15276) { panic("assertion failed at keeps_left_allowlist_wbtest.mbt:245: " + __mbt_aa_15277) } }
+  { let __mbt_aa_15303 = sfbase::wide_page_left_key(src, .Setting(.About)) is Option::None; let __mbt_aa_15304 : String = "pending owner must fail-closed for setting"; if !(__mbt_aa_15303) { panic("assertion failed at keeps_left_allowlist_wbtest.mbt:244: " + __mbt_aa_15304) } }
+  { let __mbt_aa_15305 = sfbase::wide_page_left_key(src, .Chat(chats[0])) is Option::None; let __mbt_aa_15306 : String = "pending owner must fail-closed for chat"; if !(__mbt_aa_15305) { panic("assertion failed at keeps_left_allowlist_wbtest.mbt:245: " + __mbt_aa_15306) } }
   sfbase::workspace_owner_set(ws, "\u{3}revoked")
-  { let __mbt_aa_15278 = sfbase::wide_page_left_key(src, .Setting(.About)) is Option::None; let __mbt_aa_15279 : String = "revoked owner must fail-closed for setting"; if !(__mbt_aa_15278) { panic("assertion failed at keeps_left_allowlist_wbtest.mbt:247: " + __mbt_aa_15279) } }
-  { let __mbt_aa_15280 = sfbase::wide_page_left_key(src, .Chat(chats[0])) is Option::None; let __mbt_aa_15281 : String = "revoked owner must fail-closed for chat"; if !(__mbt_aa_15280) { panic("assertion failed at keeps_left_allowlist_wbtest.mbt:248: " + __mbt_aa_15281) } }
+  { let __mbt_aa_15307 = sfbase::wide_page_left_key(src, .Setting(.About)) is Option::None; let __mbt_aa_15308 : String = "revoked owner must fail-closed for setting"; if !(__mbt_aa_15307) { panic("assertion failed at keeps_left_allowlist_wbtest.mbt:247: " + __mbt_aa_15308) } }
+  { let __mbt_aa_15309 = sfbase::wide_page_left_key(src, .Chat(chats[0])) is Option::None; let __mbt_aa_15310 : String = "revoked owner must fail-closed for chat"; if !(__mbt_aa_15309) { panic("assertion failed at keeps_left_allowlist_wbtest.mbt:248: " + __mbt_aa_15310) } }
   // Same-workspace owner change (A): open About under owner-a, then switch owner to owner-b and leave in the same turn
   // before switch_by rebuilds -> creation-time identity guard MUST refuse parking the owner-a instance under owner-b.
   sfbase::workspace_owner_set(ws, "owner-a")
@@ -221,7 +221,7 @@ test "PR-B3c r2 P1-2: fail-closed on unconfirmed/revoked owner and same-workspac
     sfbase::nav_over_home([.Chat(chats[0])])
   })
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_15282 = signals::untracked(fn() { sfbase::app.nav.is_kept_left(about_serial) }); let __mbt_aa_15283 : String = "About instance created under owner-a must not park after workspace switches to owner-b"; if __mbt_aa_15282 { panic("assertion failed at keeps_left_allowlist_wbtest.mbt:260: " + __mbt_aa_15283) } }
+  { let __mbt_aa_15311 = signals::untracked(fn() { sfbase::app.nav.is_kept_left(about_serial) }); let __mbt_aa_15312 : String = "About instance created under owner-a must not park after workspace switches to owner-b"; if __mbt_aa_15311 { panic("assertion failed at keeps_left_allowlist_wbtest.mbt:260: " + __mbt_aa_15312) } }
   // Same-workspace owner change (B): while About stays open and owner changes owner-b -> owner-c, switch_by tears down
   // the old owner-b subtree (let_go > 0) and rebuilds a fresh owner-c subtree.
   mbt_compat::opt_unwrap(ui::view_tree()).event(t.time(), fn() { sfbase::nav_over_home([.Setting(.About)]) })
@@ -230,7 +230,7 @@ test "PR-B3c r2 P1-2: fail-closed on unconfirmed/revoked owner and same-workspac
   mbt_compat::opt_unwrap(ui::view_tree()).event(t.time(), fn() { sfbase::workspace_owner_set(ws, "owner-c") })
   t.run_for(ui::move_most_ms)
   let rebuilt_let_go = mbt_compat::arr_fold(t.tree_frames(), 0, fn(a, f) { a + f.let_go })
-  { let __mbt_aa_15284 = rebuilt_let_go > 0; let __mbt_aa_15285 : String = "switch_by must tear down old owner subtree when workspace owner changes"; if !(__mbt_aa_15284) { panic("assertion failed at keeps_left_allowlist_wbtest.mbt:272: " + __mbt_aa_15285) } }
+  { let __mbt_aa_15313 = rebuilt_let_go > 0; let __mbt_aa_15314 : String = "switch_by must tear down old owner subtree when workspace owner changes"; if !(__mbt_aa_15313) { panic("assertion failed at keeps_left_allowlist_wbtest.mbt:272: " + __mbt_aa_15314) } }
   sfbase::workspace_owner_set(ws, prev_owner)
   sfbase::account_principal_sig.set(prev_principal)
   ui::run_let_go()
@@ -250,15 +250,15 @@ test "PR-B3c r2 P1-4: Medium Tape Side cover stops Shortcuts recording and suspe
   } else {
     // Fallback: click the keyboard-search toggle button ("按键搜索") on Shortcuts page.
     let search_keys_label = sf::t("web-main.shortcuts.searchKeys")
-    { let __mbt_aa_15286 = t.query(.Button, label=search_keys_label) is Some(_); let __mbt_aa_15287 : String = "Shortcuts searchKeys button must be present"; if !(__mbt_aa_15286) { panic("assertion failed at keeps_left_allowlist_wbtest.mbt:292: " + __mbt_aa_15287) } }
+    { let __mbt_aa_15315 = t.query(.Button, label=search_keys_label) is Some(_); let __mbt_aa_15316 : String = "Shortcuts searchKeys button must be present"; if !(__mbt_aa_15315) { panic("assertion failed at keeps_left_allowlist_wbtest.mbt:292: " + __mbt_aa_15316) } }
     t.click(.Button, label=search_keys_label)
     t.draw()
   }
-  { let __mbt_aa_15288 = settings::keys_recording.untracked() != ""; let __mbt_aa_15289 : String = "Shortcuts must enter recording mode on Medium Tape Page"; if !(__mbt_aa_15288) { panic("assertion failed at keeps_left_allowlist_wbtest.mbt:296: " + __mbt_aa_15289) } }
+  { let __mbt_aa_15317 = settings::keys_recording.untracked() != ""; let __mbt_aa_15318 : String = "Shortcuts must enter recording mode on Medium Tape Page"; if !(__mbt_aa_15317) { panic("assertion failed at keeps_left_allowlist_wbtest.mbt:296: " + __mbt_aa_15318) } }
   // Switch Medium Tape to Side: Page is covered -> Shortcuts must stop recording synchronously!
   mbt_compat::opt_unwrap(ui::view_tree()).event(t.time(), fn() { sfdesk::wide.tape_at.set(.Side) })
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_15290 = settings::keys_recording.untracked(); let __mbt_aa_15291 = ""; let __mbt_aa_15292 : String = "Medium Tape switching to Side must synchronously stop Shortcuts recording"; if !(__mbt_aa_15290 == __mbt_aa_15291) { panic("assert_eq failed at keeps_left_allowlist_wbtest.mbt:300" + ": " + __mbt_aa_15292) } }
+  { let __mbt_aa_15319 = settings::keys_recording.untracked(); let __mbt_aa_15320 = ""; let __mbt_aa_15321 : String = "Medium Tape switching to Side must synchronously stop Shortcuts recording"; if !(__mbt_aa_15319 == __mbt_aa_15320) { panic("assert_eq failed at keeps_left_allowlist_wbtest.mbt:300" + ": " + __mbt_aa_15321) } }
   ui::run_let_go()
 }
 
@@ -274,25 +274,25 @@ test "PR-B3c r2 P1-5 & P2-A: exact AuthScope invalidation (Vault keeps pool, Wor
   let about_serial = signals::untracked(fn() { sfbase::app.nav.top_stay().0 })
   mbt_compat::opt_unwrap(ui::view_tree()).event(t.time(), fn() { sfbase::nav_over_home([.Setting(.Appearance)]) })
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_15293 = signals::untracked(fn() { sfbase::app.nav.is_kept_left(chat_serial) }); let __mbt_aa_15294 : String = "chat parked"; if !(__mbt_aa_15293) { panic("assertion failed at keeps_left_allowlist_wbtest.mbt:320: " + __mbt_aa_15294) } }
-  { let __mbt_aa_15295 = signals::untracked(fn() { sfbase::app.nav.is_kept_left(about_serial) }); let __mbt_aa_15296 : String = "about parked"; if !(__mbt_aa_15295) { panic("assertion failed at keeps_left_allowlist_wbtest.mbt:321: " + __mbt_aa_15296) } }
+  { let __mbt_aa_15322 = signals::untracked(fn() { sfbase::app.nav.is_kept_left(chat_serial) }); let __mbt_aa_15323 : String = "chat parked"; if !(__mbt_aa_15322) { panic("assertion failed at keeps_left_allowlist_wbtest.mbt:320: " + __mbt_aa_15323) } }
+  { let __mbt_aa_15324 = signals::untracked(fn() { sfbase::app.nav.is_kept_left(about_serial) }); let __mbt_aa_15325 : String = "about parked"; if !(__mbt_aa_15324) { panic("assertion failed at keeps_left_allowlist_wbtest.mbt:321: " + __mbt_aa_15325) } }
   // 1. Vault topic invalidation must NOT clear parked chats or settings.
   mbt_compat::opt_unwrap(ui::view_tree()).event(t.time(), fn() {
     sfbase::invalidate_auth_scope(src, fn(topic, _params) { topic == "vault" })
   })
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_15297 = signals::untracked(fn() { sfbase::app.nav.is_kept_left(chat_serial) }); let __mbt_aa_15298 : String = "Vault invalidation must preserve parked chats"; if !(__mbt_aa_15297) { panic("assertion failed at keeps_left_allowlist_wbtest.mbt:327: " + __mbt_aa_15298) } }
-  { let __mbt_aa_15299 = signals::untracked(fn() { sfbase::app.nav.is_kept_left(about_serial) }); let __mbt_aa_15300 : String = "Vault invalidation must preserve parked settings"; if !(__mbt_aa_15299) { panic("assertion failed at keeps_left_allowlist_wbtest.mbt:328: " + __mbt_aa_15300) } }
+  { let __mbt_aa_15326 = signals::untracked(fn() { sfbase::app.nav.is_kept_left(chat_serial) }); let __mbt_aa_15327 : String = "Vault invalidation must preserve parked chats"; if !(__mbt_aa_15326) { panic("assertion failed at keeps_left_allowlist_wbtest.mbt:327: " + __mbt_aa_15327) } }
+  { let __mbt_aa_15328 = signals::untracked(fn() { sfbase::app.nav.is_kept_left(about_serial) }); let __mbt_aa_15329 : String = "Vault invalidation must preserve parked settings"; if !(__mbt_aa_15328) { panic("assertion failed at keeps_left_allowlist_wbtest.mbt:328: " + __mbt_aa_15329) } }
   // 2. Workspace invalidation for another workspace must NOT evict `ws`'s parked entries.
   mbt_compat::opt_unwrap(ui::view_tree()).event(t.time(), fn() { sfbase::kept_left_invalidate_workspace("other-ws") })
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_15301 = signals::untracked(fn() { sfbase::app.nav.is_kept_left(chat_serial) }); let __mbt_aa_15302 : String = "other-ws invalidation preserves ws chat"; if !(__mbt_aa_15301) { panic("assertion failed at keeps_left_allowlist_wbtest.mbt:332: " + __mbt_aa_15302) } }
-  { let __mbt_aa_15303 = signals::untracked(fn() { sfbase::app.nav.is_kept_left(about_serial) }); let __mbt_aa_15304 : String = "other-ws invalidation preserves ws setting"; if !(__mbt_aa_15303) { panic("assertion failed at keeps_left_allowlist_wbtest.mbt:333: " + __mbt_aa_15304) } }
+  { let __mbt_aa_15330 = signals::untracked(fn() { sfbase::app.nav.is_kept_left(chat_serial) }); let __mbt_aa_15331 : String = "other-ws invalidation preserves ws chat"; if !(__mbt_aa_15330) { panic("assertion failed at keeps_left_allowlist_wbtest.mbt:332: " + __mbt_aa_15331) } }
+  { let __mbt_aa_15332 = signals::untracked(fn() { sfbase::app.nav.is_kept_left(about_serial) }); let __mbt_aa_15333 : String = "other-ws invalidation preserves ws setting"; if !(__mbt_aa_15332) { panic("assertion failed at keeps_left_allowlist_wbtest.mbt:333: " + __mbt_aa_15333) } }
   // 3. Workspace invalidation for `ws` evicts `ws`'s parked entries and clears `ws`'s cached explicit owner.
   mbt_compat::opt_unwrap(ui::view_tree()).event(t.time(), fn() { sfbase::kept_left_invalidate_workspace(ws) })
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_15305 = signals::untracked(fn() { sfbase::app.nav.is_kept_left(chat_serial) }); let __mbt_aa_15306 : String = "ws invalidation evicts ws chat"; if __mbt_aa_15305 { panic("assertion failed at keeps_left_allowlist_wbtest.mbt:337: " + __mbt_aa_15306) } }
-  { let __mbt_aa_15307 = signals::untracked(fn() { sfbase::app.nav.is_kept_left(about_serial) }); let __mbt_aa_15308 : String = "ws invalidation evicts ws setting"; if __mbt_aa_15307 { panic("assertion failed at keeps_left_allowlist_wbtest.mbt:338: " + __mbt_aa_15308) } }
+  { let __mbt_aa_15334 = signals::untracked(fn() { sfbase::app.nav.is_kept_left(chat_serial) }); let __mbt_aa_15335 : String = "ws invalidation evicts ws chat"; if __mbt_aa_15334 { panic("assertion failed at keeps_left_allowlist_wbtest.mbt:337: " + __mbt_aa_15335) } }
+  { let __mbt_aa_15336 = signals::untracked(fn() { sfbase::app.nav.is_kept_left(about_serial) }); let __mbt_aa_15337 : String = "ws invalidation evicts ws setting"; if __mbt_aa_15336 { panic("assertion failed at keeps_left_allowlist_wbtest.mbt:338: " + __mbt_aa_15337) } }
   // Re-confirm `ws` owner (simulating next authoritative `workspaces` snapshot after workspace auth boundary) before step 4.
   sfbase::workspace_owner_set(ws, "acct-1")
   // 4. Wide -> Narrow -> Wide resize on the SAME Nav/window evicts non-Chat settings and resets limits.
@@ -301,17 +301,17 @@ test "PR-B3c r2 P1-5 & P2-A: exact AuthScope invalidation (Vault keeps pool, Wor
   let about_before_resize = signals::untracked(fn() { sfbase::app.nav.top_stay().0 })
   mbt_compat::opt_unwrap(ui::view_tree()).event(t.time(), fn() { sfbase::nav_over_home([.Chat(chats[1])]) })
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_15309 = signals::untracked(fn() { sfbase::app.nav.is_kept_left(about_before_resize) }); let __mbt_aa_15310 : String = "About parked in Wide before resize"; if !(__mbt_aa_15309) { panic("assertion failed at keeps_left_allowlist_wbtest.mbt:347: " + __mbt_aa_15310) } }
+  { let __mbt_aa_15338 = signals::untracked(fn() { sfbase::app.nav.is_kept_left(about_before_resize) }); let __mbt_aa_15339 : String = "About parked in Wide before resize"; if !(__mbt_aa_15338) { panic("assertion failed at keeps_left_allowlist_wbtest.mbt:347: " + __mbt_aa_15339) } }
   t.resize(390.0, 844.0)
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_15311 = signals::untracked(fn() { sfbase::app.nav.is_kept_left(about_before_resize) }); let __mbt_aa_15312 : String = "resizing Wide -> Narrow on same window must immediately evict parked non-Chat settings"; if __mbt_aa_15311 { panic("assertion failed at keeps_left_allowlist_wbtest.mbt:350: " + __mbt_aa_15312) } }
+  { let __mbt_aa_15340 = signals::untracked(fn() { sfbase::app.nav.is_kept_left(about_before_resize) }); let __mbt_aa_15341 : String = "resizing Wide -> Narrow on same window must immediately evict parked non-Chat settings"; if __mbt_aa_15340 { panic("assertion failed at keeps_left_allowlist_wbtest.mbt:350: " + __mbt_aa_15341) } }
   // While in Narrow, leaving a setting must not park it.
   mbt_compat::opt_unwrap(ui::view_tree()).event(t.time(), fn() { sfbase::nav_over_home([.Setting(.Appearance)]) })
   t.run_for(ui::move_most_ms)
   let narrow_app_serial = signals::untracked(fn() { sfbase::app.nav.top_stay().0 })
   mbt_compat::opt_unwrap(ui::view_tree()).event(t.time(), fn() { sfbase::nav_over_home([.Chat(chats[1])]) })
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_15313 = signals::untracked(fn() { sfbase::app.nav.is_kept_left(narrow_app_serial) }); let __mbt_aa_15314 : String = "leaving Setting after Wide->Narrow resize must not park it"; if __mbt_aa_15313 { panic("assertion failed at keeps_left_allowlist_wbtest.mbt:360: " + __mbt_aa_15314) } }
+  { let __mbt_aa_15342 = signals::untracked(fn() { sfbase::app.nav.is_kept_left(narrow_app_serial) }); let __mbt_aa_15343 : String = "leaving Setting after Wide->Narrow resize must not park it"; if __mbt_aa_15342 { panic("assertion failed at keeps_left_allowlist_wbtest.mbt:360: " + __mbt_aa_15343) } }
   // Resizing back Narrow -> Wide restores wide parking.
   t.resize(1280.0, 800.0)
   t.run_for(ui::move_most_ms)
@@ -320,11 +320,11 @@ test "PR-B3c r2 P1-5 & P2-A: exact AuthScope invalidation (Vault keeps pool, Wor
   let about_after_wide = signals::untracked(fn() { sfbase::app.nav.top_stay().0 })
   mbt_compat::opt_unwrap(ui::view_tree()).event(t.time(), fn() { sfbase::nav_over_home([.Chat(chats[1])]) })
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_15315 = signals::untracked(fn() { sfbase::app.nav.is_kept_left(about_after_wide) }); let __mbt_aa_15316 : String = "resizing back Narrow -> Wide restores allowlisted setting parking"; if !(__mbt_aa_15315) { panic("assertion failed at keeps_left_allowlist_wbtest.mbt:372: " + __mbt_aa_15316) } }
+  { let __mbt_aa_15344 = signals::untracked(fn() { sfbase::app.nav.is_kept_left(about_after_wide) }); let __mbt_aa_15345 : String = "resizing back Narrow -> Wide restores allowlisted setting parking"; if !(__mbt_aa_15344) { panic("assertion failed at keeps_left_allowlist_wbtest.mbt:372: " + __mbt_aa_15345) } }
   // 5. Global invalidation clears everything.
   mbt_compat::opt_unwrap(ui::view_tree()).event(t.time(), fn() { sfbase::kept_left_invalidate_global() })
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_15317 = signals::untracked(fn() { sfbase::app.nav.is_kept_left(about_after_wide) }); let __mbt_aa_15318 : String = "Global invalidation clears all parked entries"; if __mbt_aa_15317 { panic("assertion failed at keeps_left_allowlist_wbtest.mbt:379: " + __mbt_aa_15318) } }
+  { let __mbt_aa_15346 = signals::untracked(fn() { sfbase::app.nav.is_kept_left(about_after_wide) }); let __mbt_aa_15347 : String = "Global invalidation clears all parked entries"; if __mbt_aa_15346 { panic("assertion failed at keeps_left_allowlist_wbtest.mbt:379: " + __mbt_aa_15347) } }
   ui::run_let_go()
 }
 
@@ -336,17 +336,17 @@ test "PR-B3c r3/r4 P1-2 & P2-1/2/3: root shelf allowlist, sync swap_out eviction
   // and Profiles ("place/profiles/").
   mbt_compat::opt_unwrap(ui::view_tree()).event(t.time(), fn() { sfbase::app.nav.replace_above(0, [.Place("stations")]) })
   t.run_for(ui::move_most_ms)
-  for pair in ({ let __mbt_asc_15319 : Array[(String, sfbase::Page)] = [("files", .Files), ("connects", .Place("connects")), ("profiles", .Place("profiles"))]; __mbt_asc_15319 }) {
+  for pair in ({ let __mbt_asc_15348 : Array[(String, sfbase::Page)] = [("files", .Files), ("connects", .Place("connects")), ("profiles", .Place("profiles"))]; __mbt_asc_15348 }) {
     let (label, page) = pair
     mbt_compat::opt_unwrap(ui::view_tree()).event(t.time(), fn() { sfbase::nav_root_kept(page) })
     t.run_for(ui::move_most_ms)
     let orig_serial = signals::untracked(fn() { sfbase::app.nav.top_stay().0 })
     mbt_compat::opt_unwrap(ui::view_tree()).event(t.time(), fn() { sfbase::nav_root_kept(.Place("stations")) })
     t.run_for(ui::move_most_ms)
-    { let __mbt_aa_15320 = signals::untracked(fn() { sfbase::app.nav.shelved(page) }); let __mbt_aa_15321 = Some(orig_serial); let __mbt_aa_15322 : String = "root tab \{label} must park on root shelf"; if !(__mbt_aa_15320 == __mbt_aa_15321) { panic("assert_eq failed at keeps_left_allowlist_wbtest.mbt:398" + ": " + __mbt_aa_15322) } }
+    { let __mbt_aa_15349 = signals::untracked(fn() { sfbase::app.nav.shelved(page) }); let __mbt_aa_15350 = Some(orig_serial); let __mbt_aa_15351 : String = "root tab \{label} must park on root shelf"; if !(__mbt_aa_15349 == __mbt_aa_15350) { panic("assert_eq failed at keeps_left_allowlist_wbtest.mbt:398" + ": " + __mbt_aa_15351) } }
     mbt_compat::opt_unwrap(ui::view_tree()).event(t.time(), fn() { sfbase::nav_root_kept(page) })
     t.run_for(ui::move_most_ms)
-    { let __mbt_aa_15323 = signals::untracked(fn() { sfbase::app.nav.top_stay().0 }); let __mbt_aa_15324 = orig_serial; let __mbt_aa_15325 : String = "returning to root tab \{label} must hot-return the exact same serial"; if !(__mbt_aa_15323 == __mbt_aa_15324) { panic("assert_eq failed at keeps_left_allowlist_wbtest.mbt:405" + ": " + __mbt_aa_15325) } }
+    { let __mbt_aa_15352 = signals::untracked(fn() { sfbase::app.nav.top_stay().0 }); let __mbt_aa_15353 = orig_serial; let __mbt_aa_15354 : String = "returning to root tab \{label} must hot-return the exact same serial"; if !(__mbt_aa_15352 == __mbt_aa_15353) { panic("assert_eq failed at keeps_left_allowlist_wbtest.mbt:405" + ": " + __mbt_aa_15354) } }
   }
   // Put Place("usage") at root and shelve it via nav_root_kept(Place("stations")).
   mbt_compat::opt_unwrap(ui::view_tree()).event(t.time(), fn() { sfbase::app.nav.replace_above(0, [.Place("usage")]) })
@@ -354,11 +354,11 @@ test "PR-B3c r3/r4 P1-2 & P2-1/2/3: root shelf allowlist, sync swap_out eviction
   let usage_serial = signals::untracked(fn() { sfbase::app.nav.top_stay().0 })
   mbt_compat::opt_unwrap(ui::view_tree()).event(t.time(), fn() { sfbase::nav_root_kept(.Place("stations")) })
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_15326 = signals::untracked(fn() { sfbase::app.nav.shelved(.Place("usage")) }); let __mbt_aa_15327 = Some(usage_serial); let __mbt_aa_15328 : String = "usage shelved"; if !(__mbt_aa_15326 == __mbt_aa_15327) { panic("assert_eq failed at keeps_left_allowlist_wbtest.mbt:417" + ": " + __mbt_aa_15328) } }
+  { let __mbt_aa_15355 = signals::untracked(fn() { sfbase::app.nav.shelved(.Place("usage")) }); let __mbt_aa_15356 = Some(usage_serial); let __mbt_aa_15357 : String = "usage shelved"; if !(__mbt_aa_15355 == __mbt_aa_15356) { panic("assert_eq failed at keeps_left_allowlist_wbtest.mbt:417" + ": " + __mbt_aa_15357) } }
   // Unrelated workspace invalidation must preserve `ws`'s root shelf.
   mbt_compat::opt_unwrap(ui::view_tree()).event(t.time(), fn() { sfbase::kept_left_invalidate_workspace("other-ws") })
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_15329 = signals::untracked(fn() { sfbase::app.nav.shelved(.Place("usage")) }); let __mbt_aa_15330 = Some(usage_serial); let __mbt_aa_15331 : String = "other-ws invalidation preserves ws shelf"; if !(__mbt_aa_15329 == __mbt_aa_15330) { panic("assert_eq failed at keeps_left_allowlist_wbtest.mbt:421" + ": " + __mbt_aa_15331) } }
+  { let __mbt_aa_15358 = signals::untracked(fn() { sfbase::app.nav.shelved(.Place("usage")) }); let __mbt_aa_15359 = Some(usage_serial); let __mbt_aa_15360 : String = "other-ws invalidation preserves ws shelf"; if !(__mbt_aa_15358 == __mbt_aa_15359) { panic("assert_eq failed at keeps_left_allowlist_wbtest.mbt:421" + ": " + __mbt_aa_15360) } }
   // Start an in-flight tab swap out of Place("stations") -> Place("connects"), then invalidate `ws` mid-swap:
   // both the already-shelved Place("usage") AND the in-flight swap_out Place("stations") must be evicted SYNCHRONOUSLY
   // before advancing the clock!
@@ -370,11 +370,11 @@ test "PR-B3c r3/r4 P1-2 & P2-1/2/3: root shelf allowlist, sync swap_out eviction
     sfbase::kept_left_invalidate_workspace(ws)
     had_swap_after.v = sfbase::app.nav.swapping_out_serial() is Some(_)
   })
-  { let __mbt_aa_15332 = had_swap_before.v; let __mbt_aa_15333 : String = "in-flight swap_out must exist before invalidation"; if !(__mbt_aa_15332) { panic("assertion failed at keeps_left_allowlist_wbtest.mbt:433: " + __mbt_aa_15333) } }
-  { let __mbt_aa_15334 = had_swap_after.v; let __mbt_aa_15335 : String = "ws invalidation must synchronously remove matching in-flight swap_out before clock advances"; if __mbt_aa_15334 { panic("assertion failed at keeps_left_allowlist_wbtest.mbt:434: " + __mbt_aa_15335) } }
+  { let __mbt_aa_15361 = had_swap_before.v; let __mbt_aa_15362 : String = "in-flight swap_out must exist before invalidation"; if !(__mbt_aa_15361) { panic("assertion failed at keeps_left_allowlist_wbtest.mbt:433: " + __mbt_aa_15362) } }
+  { let __mbt_aa_15363 = had_swap_after.v; let __mbt_aa_15364 : String = "ws invalidation must synchronously remove matching in-flight swap_out before clock advances"; if __mbt_aa_15363 { panic("assertion failed at keeps_left_allowlist_wbtest.mbt:434: " + __mbt_aa_15364) } }
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_15336 = signals::untracked(fn() { sfbase::app.nav.shelved(.Place("usage")) }) is Option::None; let __mbt_aa_15337 : String = "ws invalidation evicts ws shelf entry"; if !(__mbt_aa_15336) { panic("assertion failed at keeps_left_allowlist_wbtest.mbt:439: " + __mbt_aa_15337) } }
-  { let __mbt_aa_15338 = signals::untracked(fn() { sfbase::app.nav.shelved(.Place("stations")) }) is Option::None; let __mbt_aa_15339 : String = "ws invalidation cancels shelving of in-flight swap_out root"; if !(__mbt_aa_15338) { panic("assertion failed at keeps_left_allowlist_wbtest.mbt:440: " + __mbt_aa_15339) } }
+  { let __mbt_aa_15365 = signals::untracked(fn() { sfbase::app.nav.shelved(.Place("usage")) }) is Option::None; let __mbt_aa_15366 : String = "ws invalidation evicts ws shelf entry"; if !(__mbt_aa_15365) { panic("assertion failed at keeps_left_allowlist_wbtest.mbt:439: " + __mbt_aa_15366) } }
+  { let __mbt_aa_15367 = signals::untracked(fn() { sfbase::app.nav.shelved(.Place("stations")) }) is Option::None; let __mbt_aa_15368 : String = "ws invalidation cancels shelving of in-flight swap_out root"; if !(__mbt_aa_15367) { panic("assertion failed at keeps_left_allowlist_wbtest.mbt:440: " + __mbt_aa_15368) } }
   ui::run_let_go()
   // Real Core Client::receive auth boundary for Workspace("ws-other") prunes `ws-other` from both `workspaces` and
   // `ownedWorkspaces` without flashing None, synchronously clears `ws-other` explicit owner, and preserves `ws-active`.
@@ -392,11 +392,11 @@ test "PR-B3c r3/r4 P1-2 & P2-1/2/3: root shelf allowlist, sync swap_out eviction
   let snapshot : mbt_compat::MbtJson = mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("account", mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("sub", mbt_compat::MbtJson::String("acct-1")), ("email", mbt_compat::MbtJson::String("a@example.com"))]))), ("loaded", mbt_compat::MbtJson::True), ("workspaces", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("id", mbt_compat::MbtJson::String("ws-active")), ("name", mbt_compat::MbtJson::String("Active"))])), mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("id", mbt_compat::MbtJson::String("ws-other")), ("name", mbt_compat::MbtJson::String("Other"))]))])), ("ownedWorkspaces", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::String("ws-active"), mbt_compat::MbtJson::String("ws-other")]))]))])
   c.receive(mbt_compat::MbtJson::Object(({ let __mbt_pairs_470_18 : Array[(String, mbt_compat::MbtJson)] = [("id", mbt_compat::MbtJson::Number(sub.id.to_double(), Option::None)), ("value", snapshot), ("conn", mbt_compat::MbtJson::Number(1.0, Option::None)), ("authGen", mbt_compat::MbtJson::Number(1.0, Option::None))]; mbt_compat::ordered_map_from_array(__mbt_pairs_470_18) })).stringify())
   |> ignore
-  { let __mbt_aa_15340 = sub.value is Some(_); let __mbt_aa_15341 : String = "workspaces snapshot must be delivered to sub before auth boundary"; if !(__mbt_aa_15340) { panic("assertion failed at keeps_left_allowlist_wbtest.mbt:478: " + __mbt_aa_15341) } }
+  { let __mbt_aa_15369 = sub.value is Some(_); let __mbt_aa_15370 : String = "workspaces snapshot must be delivered to sub before auth boundary"; if !(__mbt_aa_15369) { panic("assertion failed at keeps_left_allowlist_wbtest.mbt:478: " + __mbt_aa_15370) } }
   sfbase::account_principal_sig.set("acct-1")
   sfbase::workspace_owners_sync_json(sub.value)
-  { let __mbt_aa_15342 = sfbase::workspace_explicit_owner_of("ws-active"); let __mbt_aa_15343 : String = "ws-active owner synced before boundary"; if !(__mbt_aa_15342 == Some("acct-1")) { panic("assert_eq failed at keeps_left_allowlist_wbtest.mbt:481" + ": " + __mbt_aa_15343) } }
-  { let __mbt_aa_15344 = sfbase::workspace_explicit_owner_of("ws-other"); let __mbt_aa_15345 : String = "ws-other owner synced before boundary"; if !(__mbt_aa_15344 == Some("acct-1")) { panic("assert_eq failed at keeps_left_allowlist_wbtest.mbt:482" + ": " + __mbt_aa_15345) } }
+  { let __mbt_aa_15371 = sfbase::workspace_explicit_owner_of("ws-active"); let __mbt_aa_15372 : String = "ws-active owner synced before boundary"; if !(__mbt_aa_15371 == Some("acct-1")) { panic("assert_eq failed at keeps_left_allowlist_wbtest.mbt:481" + ": " + __mbt_aa_15372) } }
+  { let __mbt_aa_15373 = sfbase::workspace_explicit_owner_of("ws-other"); let __mbt_aa_15374 : String = "ws-other owner synced before boundary"; if !(__mbt_aa_15373 == Some("acct-1")) { panic("assert_eq failed at keeps_left_allowlist_wbtest.mbt:482" + ": " + __mbt_aa_15374) } }
   let owner_events : Array[(String, String, String)] = []
   let listen_active = mbt_compat::ref_new(true)
   sfbase::on_workspace_owner_change(fn(w, old_o, new_o) {
@@ -408,46 +408,46 @@ test "PR-B3c r3/r4 P1-2 & P2-1/2/3: root shelf allowlist, sync swap_out eviction
   //    must emit exactly 1 targeted ("ws-other", "acct-1", "") revocation, move ws-other to pending,
   //    prune ws-other from both workspaces & ownedWorkspaces, and keep ws-active intact.
   c.receive("{\"auth\":{\"conn\":1,\"global\":1,\"workspace\":\"ws-other\",\"authGen\":2}}") |> ignore
-  { let __mbt_aa_15346 = mbt_compat::arr_iter(seen_scopes).any(fn(s) { s is core::AuthScope::Workspace("ws-other") }); let __mbt_aa_15347 : String = "real Core Client must dispatch Workspace(ws-other) auth boundary"; if !(__mbt_aa_15346) { panic("assertion failed at keeps_left_allowlist_wbtest.mbt:494: " + __mbt_aa_15347) } }
-  { let __mbt_aa_15348 = owner_events; let __mbt_aa_15349 = [("ws-other", "acct-1", "")]; let __mbt_aa_15350 : String = "Workspace(ws-other) boundary must emit exactly 1 targeted revocation (ws-other, acct-1, \"\")"; if !(__mbt_aa_15348 == __mbt_aa_15349) { panic("assert_eq failed at keeps_left_allowlist_wbtest.mbt:498" + ": " + __mbt_aa_15350) } }
-  { let __mbt_aa_15351 = sfbase::workspace_explicit_owner_of("ws-other") is Option::None; let __mbt_aa_15352 : String = "Workspace(ws-other) boundary must synchronously invalidate ws-other explicit owner"; if !(__mbt_aa_15351) { panic("assertion failed at keeps_left_allowlist_wbtest.mbt:503: " + __mbt_aa_15352) } }
-  { let __mbt_aa_15353 = sfbase::workspace_owner_of("ws-other"); let __mbt_aa_15354 = "\u{3}pending"; let __mbt_aa_15355 : String = "Workspace(ws-other) boundary must mark ws-other pending explicit loss"; if !(__mbt_aa_15353 == __mbt_aa_15354) { panic("assert_eq failed at keeps_left_allowlist_wbtest.mbt:507" + ": " + __mbt_aa_15355) } }
-  { let __mbt_aa_15356 = sfbase::workspace_explicit_owner_of("ws-active"); let __mbt_aa_15357 : String = "Workspace(ws-other) boundary must preserve ws-active explicit owner"; if !(__mbt_aa_15356 == Some("acct-1")) { panic("assert_eq failed at keeps_left_allowlist_wbtest.mbt:512" + ": " + __mbt_aa_15357) } }
+  { let __mbt_aa_15375 = mbt_compat::arr_iter(seen_scopes).any(fn(s) { s is core::AuthScope::Workspace("ws-other") }); let __mbt_aa_15376 : String = "real Core Client must dispatch Workspace(ws-other) auth boundary"; if !(__mbt_aa_15375) { panic("assertion failed at keeps_left_allowlist_wbtest.mbt:494: " + __mbt_aa_15376) } }
+  { let __mbt_aa_15377 = owner_events; let __mbt_aa_15378 = [("ws-other", "acct-1", "")]; let __mbt_aa_15379 : String = "Workspace(ws-other) boundary must emit exactly 1 targeted revocation (ws-other, acct-1, \"\")"; if !(__mbt_aa_15377 == __mbt_aa_15378) { panic("assert_eq failed at keeps_left_allowlist_wbtest.mbt:498" + ": " + __mbt_aa_15379) } }
+  { let __mbt_aa_15380 = sfbase::workspace_explicit_owner_of("ws-other") is Option::None; let __mbt_aa_15381 : String = "Workspace(ws-other) boundary must synchronously invalidate ws-other explicit owner"; if !(__mbt_aa_15380) { panic("assertion failed at keeps_left_allowlist_wbtest.mbt:503: " + __mbt_aa_15381) } }
+  { let __mbt_aa_15382 = sfbase::workspace_owner_of("ws-other"); let __mbt_aa_15383 = "\u{3}pending"; let __mbt_aa_15384 : String = "Workspace(ws-other) boundary must mark ws-other pending explicit loss"; if !(__mbt_aa_15382 == __mbt_aa_15383) { panic("assert_eq failed at keeps_left_allowlist_wbtest.mbt:507" + ": " + __mbt_aa_15384) } }
+  { let __mbt_aa_15385 = sfbase::workspace_explicit_owner_of("ws-active"); let __mbt_aa_15386 : String = "Workspace(ws-other) boundary must preserve ws-active explicit owner"; if !(__mbt_aa_15385 == Some("acct-1")) { panic("assert_eq failed at keeps_left_allowlist_wbtest.mbt:512" + ": " + __mbt_aa_15386) } }
   let (remaining, _, _) = sfbase::workspaces_of(sub.value)
-  { let __mbt_aa_15358 = remaining.length(); let __mbt_aa_15359 = 1; let __mbt_aa_15360 : String = "Workspace(ws-other) invalidation must prune only ws-other and keep ws-active live"; if !(__mbt_aa_15358 == __mbt_aa_15359) { panic("assert_eq failed at keeps_left_allowlist_wbtest.mbt:518" + ": " + __mbt_aa_15360) } }
-  { let __mbt_aa_15361 = remaining[0].id; let __mbt_aa_15362 = "ws-active"; let __mbt_aa_15363 : String = "ws-active must remain in workspaces snapshot without flashing None"; if !(__mbt_aa_15361 == __mbt_aa_15362) { panic("assert_eq failed at keeps_left_allowlist_wbtest.mbt:519" + ": " + __mbt_aa_15363) } }
+  { let __mbt_aa_15387 = remaining.length(); let __mbt_aa_15388 = 1; let __mbt_aa_15389 : String = "Workspace(ws-other) invalidation must prune only ws-other and keep ws-active live"; if !(__mbt_aa_15387 == __mbt_aa_15388) { panic("assert_eq failed at keeps_left_allowlist_wbtest.mbt:518" + ": " + __mbt_aa_15389) } }
+  { let __mbt_aa_15390 = remaining[0].id; let __mbt_aa_15391 = "ws-active"; let __mbt_aa_15392 : String = "ws-active must remain in workspaces snapshot without flashing None"; if !(__mbt_aa_15390 == __mbt_aa_15391) { panic("assert_eq failed at keeps_left_allowlist_wbtest.mbt:519" + ": " + __mbt_aa_15392) } }
   let raw_str = mbt_compat::opt_unwrap(sub.value).stringify()
-  { let __mbt_aa_15364 = raw_str.contains("ws-other"); let __mbt_aa_15365 : String = "pruned workspaces snapshot must not retain ws-other in workspaces or ownedWorkspaces"; if __mbt_aa_15364 { panic("assertion failed at keeps_left_allowlist_wbtest.mbt:521: " + __mbt_aa_15365) } }
+  { let __mbt_aa_15393 = raw_str.contains("ws-other"); let __mbt_aa_15394 : String = "pruned workspaces snapshot must not retain ws-other in workspaces or ownedWorkspaces"; if __mbt_aa_15393 { panic("assertion failed at keeps_left_allowlist_wbtest.mbt:521: " + __mbt_aa_15394) } }
   // Production intermediate sync of the pruned `workspaces` snapshot transitions ws-other from pending -> revoked
   // while preserving ws-active as Some("acct-1").
   sfbase::workspace_owners_sync_json(sub.value)
-  { let __mbt_aa_15366 = sfbase::workspace_explicit_owner_of("ws-other") is Option::None; let __mbt_aa_15367 : String = "intermediate pruned snapshot sync must keep ws-other explicit owner None"; if !(__mbt_aa_15366) { panic("assertion failed at keeps_left_allowlist_wbtest.mbt:525: " + __mbt_aa_15367) } }
-  { let __mbt_aa_15368 = sfbase::workspace_owner_of("ws-other"); let __mbt_aa_15369 = "\u{3}revoked"; let __mbt_aa_15370 : String = "intermediate pruned snapshot sync must transition ws-other to revoked"; if !(__mbt_aa_15368 == __mbt_aa_15369) { panic("assert_eq failed at keeps_left_allowlist_wbtest.mbt:529" + ": " + __mbt_aa_15370) } }
-  { let __mbt_aa_15371 = sfbase::workspace_explicit_owner_of("ws-active"); let __mbt_aa_15372 : String = "intermediate pruned snapshot sync must preserve ws-active explicit owner"; if !(__mbt_aa_15371 == Some("acct-1")) { panic("assert_eq failed at keeps_left_allowlist_wbtest.mbt:534" + ": " + __mbt_aa_15372) } }
+  { let __mbt_aa_15395 = sfbase::workspace_explicit_owner_of("ws-other") is Option::None; let __mbt_aa_15396 : String = "intermediate pruned snapshot sync must keep ws-other explicit owner None"; if !(__mbt_aa_15395) { panic("assertion failed at keeps_left_allowlist_wbtest.mbt:525: " + __mbt_aa_15396) } }
+  { let __mbt_aa_15397 = sfbase::workspace_owner_of("ws-other"); let __mbt_aa_15398 = "\u{3}revoked"; let __mbt_aa_15399 : String = "intermediate pruned snapshot sync must transition ws-other to revoked"; if !(__mbt_aa_15397 == __mbt_aa_15398) { panic("assert_eq failed at keeps_left_allowlist_wbtest.mbt:529" + ": " + __mbt_aa_15399) } }
+  { let __mbt_aa_15400 = sfbase::workspace_explicit_owner_of("ws-active"); let __mbt_aa_15401 : String = "intermediate pruned snapshot sync must preserve ws-active explicit owner"; if !(__mbt_aa_15400 == Some("acct-1")) { panic("assert_eq failed at keeps_left_allowlist_wbtest.mbt:534" + ": " + __mbt_aa_15401) } }
   // 2. Follow-up snapshot where old owner acct-1 (loaded=true) lost ws-other and candidate acct-2 (loaded=false)
   //    lists ws-other: even after intermediate revoked state, ws-other MUST enter pending (never prematurely confirmed)!
   let unloaded_candidate : mbt_compat::MbtJson = mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("account", mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("sub", mbt_compat::MbtJson::String("acct-1")), ("email", mbt_compat::MbtJson::String("a@example.com"))]))), ("loaded", mbt_compat::MbtJson::True), ("workspaces", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("id", mbt_compat::MbtJson::String("ws-active")), ("name", mbt_compat::MbtJson::String("Active"))]))])), ("ownedWorkspaces", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::String("ws-active")]))])), mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("account", mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("sub", mbt_compat::MbtJson::String("acct-2")), ("email", mbt_compat::MbtJson::String("b@example.com"))]))), ("loaded", mbt_compat::MbtJson::False), ("workspaces", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("id", mbt_compat::MbtJson::String("ws-other")), ("name", mbt_compat::MbtJson::String("Other"))]))])), ("ownedWorkspaces", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::String("ws-other")]))]))])
   sfbase::workspace_owners_sync_json(Some(unloaded_candidate))
-  { let __mbt_aa_15373 = sfbase::workspace_explicit_owner_of("ws-other") is Option::None; let __mbt_aa_15374 : String = "unloaded candidate acct-2 must NOT prematurely confirm ws-other after revoked intermediate sync"; if !(__mbt_aa_15373) { panic("assertion failed at keeps_left_allowlist_wbtest.mbt:556: " + __mbt_aa_15374) } }
-  { let __mbt_aa_15375 = sfbase::workspace_owner_of("ws-other"); let __mbt_aa_15376 = "\u{3}pending"; let __mbt_aa_15377 : String = "ws-other must enter pending while candidate acct-2 is loaded=false"; if !(__mbt_aa_15375 == __mbt_aa_15376) { panic("assert_eq failed at keeps_left_allowlist_wbtest.mbt:560" + ": " + __mbt_aa_15377) } }
-  { let __mbt_aa_15378 = sfbase::workspace_explicit_owner_of("ws-active"); let __mbt_aa_15379 : String = "ws-active must stay confirmed acct-1 during acct-2 unloaded snapshot"; if !(__mbt_aa_15378 == Some("acct-1")) { panic("assert_eq failed at keeps_left_allowlist_wbtest.mbt:565" + ": " + __mbt_aa_15379) } }
+  { let __mbt_aa_15402 = sfbase::workspace_explicit_owner_of("ws-other") is Option::None; let __mbt_aa_15403 : String = "unloaded candidate acct-2 must NOT prematurely confirm ws-other after revoked intermediate sync"; if !(__mbt_aa_15402) { panic("assertion failed at keeps_left_allowlist_wbtest.mbt:556: " + __mbt_aa_15403) } }
+  { let __mbt_aa_15404 = sfbase::workspace_owner_of("ws-other"); let __mbt_aa_15405 = "\u{3}pending"; let __mbt_aa_15406 : String = "ws-other must enter pending while candidate acct-2 is loaded=false"; if !(__mbt_aa_15404 == __mbt_aa_15405) { panic("assert_eq failed at keeps_left_allowlist_wbtest.mbt:560" + ": " + __mbt_aa_15406) } }
+  { let __mbt_aa_15407 = sfbase::workspace_explicit_owner_of("ws-active"); let __mbt_aa_15408 : String = "ws-active must stay confirmed acct-1 during acct-2 unloaded snapshot"; if !(__mbt_aa_15407 == Some("acct-1")) { panic("assert_eq failed at keeps_left_allowlist_wbtest.mbt:565" + ": " + __mbt_aa_15408) } }
   // 3. Follow-up snapshot where acct-2 finishes loading (loaded=true): ws-other is confirmed as acct-2
   //    without emitting any spurious fallback revocation against unrelated primary account acct-1 or ws-active!
   let loaded_candidate : mbt_compat::MbtJson = mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("account", mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("sub", mbt_compat::MbtJson::String("acct-1")), ("email", mbt_compat::MbtJson::String("a@example.com"))]))), ("loaded", mbt_compat::MbtJson::True), ("workspaces", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("id", mbt_compat::MbtJson::String("ws-active")), ("name", mbt_compat::MbtJson::String("Active"))]))])), ("ownedWorkspaces", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::String("ws-active")]))])), mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("account", mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("sub", mbt_compat::MbtJson::String("acct-2")), ("email", mbt_compat::MbtJson::String("b@example.com"))]))), ("loaded", mbt_compat::MbtJson::True), ("workspaces", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("id", mbt_compat::MbtJson::String("ws-other")), ("name", mbt_compat::MbtJson::String("Other"))]))])), ("ownedWorkspaces", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::String("ws-other")]))]))])
   sfbase::workspace_owners_sync_json(Some(loaded_candidate))
-  { let __mbt_aa_15380 = sfbase::workspace_explicit_owner_of("ws-other"); let __mbt_aa_15381 : String = "loaded=true candidate acct-2 must confirm ws-other ownership"; if !(__mbt_aa_15380 == Some("acct-2")) { panic("assert_eq failed at keeps_left_allowlist_wbtest.mbt:587" + ": " + __mbt_aa_15381) } }
-  { let __mbt_aa_15382 = sfbase::workspace_explicit_owner_of("ws-active"); let __mbt_aa_15383 : String = "ws-active must remain confirmed acct-1 throughout"; if !(__mbt_aa_15382 == Some("acct-1")) { panic("assert_eq failed at keeps_left_allowlist_wbtest.mbt:592" + ": " + __mbt_aa_15383) } }
-  { let __mbt_aa_15384 = owner_events; let __mbt_aa_15385 = [("ws-other", "acct-1", "")]; let __mbt_aa_15386 : String = "recovering ws-other to acct-2 after explicit boundary loss must not emit spurious revocations for acct-1 or ws-active"; if !(__mbt_aa_15384 == __mbt_aa_15385) { panic("assert_eq failed at keeps_left_allowlist_wbtest.mbt:597" + ": " + __mbt_aa_15386) } }
+  { let __mbt_aa_15409 = sfbase::workspace_explicit_owner_of("ws-other"); let __mbt_aa_15410 : String = "loaded=true candidate acct-2 must confirm ws-other ownership"; if !(__mbt_aa_15409 == Some("acct-2")) { panic("assert_eq failed at keeps_left_allowlist_wbtest.mbt:587" + ": " + __mbt_aa_15410) } }
+  { let __mbt_aa_15411 = sfbase::workspace_explicit_owner_of("ws-active"); let __mbt_aa_15412 : String = "ws-active must remain confirmed acct-1 throughout"; if !(__mbt_aa_15411 == Some("acct-1")) { panic("assert_eq failed at keeps_left_allowlist_wbtest.mbt:592" + ": " + __mbt_aa_15412) } }
+  { let __mbt_aa_15413 = owner_events; let __mbt_aa_15414 = [("ws-other", "acct-1", "")]; let __mbt_aa_15415 : String = "recovering ws-other to acct-2 after explicit boundary loss must not emit spurious revocations for acct-1 or ws-active"; if !(__mbt_aa_15413 == __mbt_aa_15414) { panic("assert_eq failed at keeps_left_allowlist_wbtest.mbt:597" + ": " + __mbt_aa_15415) } }
   // 4. P2: invalidating an already-revoked workspace (no cached owner) must still bump workspace_owners_version,
   //    transition workspace_owner_of from revoked -> pending, and NOT emit any spurious owner_change callback.
   sfbase::workspace_owners_sync_json(sub.value)
-  { let __mbt_aa_15387 = sfbase::workspace_owner_of("ws-other"); let __mbt_aa_15388 = "\u{3}revoked"; let __mbt_aa_15389 : String = "ws-other revoked before P2 invalidate"; if !(__mbt_aa_15387 == __mbt_aa_15388) { panic("assert_eq failed at keeps_left_allowlist_wbtest.mbt:605" + ": " + __mbt_aa_15389) } }
+  { let __mbt_aa_15416 = sfbase::workspace_owner_of("ws-other"); let __mbt_aa_15417 = "\u{3}revoked"; let __mbt_aa_15418 : String = "ws-other revoked before P2 invalidate"; if !(__mbt_aa_15416 == __mbt_aa_15417) { panic("assert_eq failed at keeps_left_allowlist_wbtest.mbt:605" + ": " + __mbt_aa_15418) } }
   let ver_before_p2 = sfbase::workspace_owners_version.untracked()
   let events_before_p2 = owner_events.length()
   sfbase::workspace_owner_invalidate("ws-other")
-  { let __mbt_aa_15390 = sfbase::workspace_owners_version.untracked(); let __mbt_aa_15391 = ver_before_p2 + 1; let __mbt_aa_15392 : String = "workspace_owner_invalidate on revoked workspace must bump workspace_owners_version"; if !(__mbt_aa_15390 == __mbt_aa_15391) { panic("assert_eq failed at keeps_left_allowlist_wbtest.mbt:609" + ": " + __mbt_aa_15392) } }
-  { let __mbt_aa_15393 = sfbase::workspace_owner_of("ws-other"); let __mbt_aa_15394 = "\u{3}pending"; let __mbt_aa_15395 : String = "workspace_owner_invalidate on revoked workspace must transition owner state from revoked to pending"; if !(__mbt_aa_15393 == __mbt_aa_15394) { panic("assert_eq failed at keeps_left_allowlist_wbtest.mbt:614" + ": " + __mbt_aa_15395) } }
-  { let __mbt_aa_15396 = owner_events.length(); let __mbt_aa_15397 = events_before_p2; let __mbt_aa_15398 : String = "workspace_owner_invalidate with no cached owner must not emit spurious owner_change callback"; if !(__mbt_aa_15396 == __mbt_aa_15397) { panic("assert_eq failed at keeps_left_allowlist_wbtest.mbt:619" + ": " + __mbt_aa_15398) } }
+  { let __mbt_aa_15419 = sfbase::workspace_owners_version.untracked(); let __mbt_aa_15420 = ver_before_p2 + 1; let __mbt_aa_15421 : String = "workspace_owner_invalidate on revoked workspace must bump workspace_owners_version"; if !(__mbt_aa_15419 == __mbt_aa_15420) { panic("assert_eq failed at keeps_left_allowlist_wbtest.mbt:609" + ": " + __mbt_aa_15421) } }
+  { let __mbt_aa_15422 = sfbase::workspace_owner_of("ws-other"); let __mbt_aa_15423 = "\u{3}pending"; let __mbt_aa_15424 : String = "workspace_owner_invalidate on revoked workspace must transition owner state from revoked to pending"; if !(__mbt_aa_15422 == __mbt_aa_15423) { panic("assert_eq failed at keeps_left_allowlist_wbtest.mbt:614" + ": " + __mbt_aa_15424) } }
+  { let __mbt_aa_15425 = owner_events.length(); let __mbt_aa_15426 = events_before_p2; let __mbt_aa_15427 : String = "workspace_owner_invalidate with no cached owner must not emit spurious owner_change callback"; if !(__mbt_aa_15425 == __mbt_aa_15426) { panic("assert_eq failed at keeps_left_allowlist_wbtest.mbt:619" + ": " + __mbt_aa_15427) } }
   listen_active.v = false
 }
 
@@ -457,7 +457,7 @@ test "PR-B3c r7 P2: legacy earlier_unloaded_empty preserves explicit_loss across
   sfbase::account_principal_sig.set("acct-1")
   let initial : mbt_compat::MbtJson = mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("account", mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("sub", mbt_compat::MbtJson::String("acct-1")), ("email", mbt_compat::MbtJson::String("a@example.com"))]))), ("loaded", mbt_compat::MbtJson::True), ("workspaces", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("id", mbt_compat::MbtJson::String("ws-legacy")), ("name", mbt_compat::MbtJson::String("Legacy"))]))])), ("ownedWorkspaces", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::String("ws-legacy")]))]))])
   sfbase::workspace_owners_sync_json(Some(initial))
-  { let __mbt_aa_15399 = sfbase::workspace_explicit_owner_of("ws-legacy"); let __mbt_aa_15400 : String = "initial owner confirmed"; if !(__mbt_aa_15399 == Some("acct-1")) { panic("assert_eq failed at keeps_left_allowlist_wbtest.mbt:640" + ": " + __mbt_aa_15400) } }
+  { let __mbt_aa_15428 = sfbase::workspace_explicit_owner_of("ws-legacy"); let __mbt_aa_15429 : String = "initial owner confirmed"; if !(__mbt_aa_15428 == Some("acct-1")) { panic("assert_eq failed at keeps_left_allowlist_wbtest.mbt:640" + ": " + __mbt_aa_15429) } }
   let owner_events : Array[(String, String, String)] = []
   let listen_active = mbt_compat::ref_new(true)
   sfbase::on_workspace_owner_change(fn(w, old_o, new_o) {
@@ -467,26 +467,26 @@ test "PR-B3c r7 P2: legacy earlier_unloaded_empty preserves explicit_loss across
   })
   // Explicitly invalidate ws-legacy, then sync an empty-of-ws-legacy snapshot so it enters revoked.
   sfbase::workspace_owner_invalidate("ws-legacy")
-  { let __mbt_aa_15401 = owner_events; let __mbt_aa_15402 = [("ws-legacy", "acct-1", "")]; let __mbt_aa_15403 : String = "initial explicit revocation emitted once"; if !(__mbt_aa_15401 == __mbt_aa_15402) { panic("assert_eq failed at keeps_left_allowlist_wbtest.mbt:650" + ": " + __mbt_aa_15403) } }
+  { let __mbt_aa_15430 = owner_events; let __mbt_aa_15431 = [("ws-legacy", "acct-1", "")]; let __mbt_aa_15432 : String = "initial explicit revocation emitted once"; if !(__mbt_aa_15430 == __mbt_aa_15431) { panic("assert_eq failed at keeps_left_allowlist_wbtest.mbt:650" + ": " + __mbt_aa_15432) } }
   let revoked_snap : mbt_compat::MbtJson = mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("account", mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("sub", mbt_compat::MbtJson::String("acct-1")), ("email", mbt_compat::MbtJson::String("a@example.com"))]))), ("loaded", mbt_compat::MbtJson::True), ("workspaces", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("id", mbt_compat::MbtJson::String("ws-other-ok")), ("name", mbt_compat::MbtJson::String("Other"))]))])), ("ownedWorkspaces", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::String("ws-other-ok")]))]))])
   sfbase::workspace_owners_sync_json(Some(revoked_snap))
-  { let __mbt_aa_15404 = sfbase::workspace_owner_of("ws-legacy"); let __mbt_aa_15405 = "\u{3}revoked"; let __mbt_aa_15406 : String = "ws-legacy revoked"; if !(__mbt_aa_15404 == __mbt_aa_15405) { panic("assert_eq failed at keeps_left_allowlist_wbtest.mbt:660" + ": " + __mbt_aa_15406) } }
+  { let __mbt_aa_15433 = sfbase::workspace_owner_of("ws-legacy"); let __mbt_aa_15434 = "\u{3}revoked"; let __mbt_aa_15435 : String = "ws-legacy revoked"; if !(__mbt_aa_15433 == __mbt_aa_15434) { panic("assert_eq failed at keeps_left_allowlist_wbtest.mbt:660" + ": " + __mbt_aa_15435) } }
   // Legacy snapshot (no ownedWorkspaces) with leading acct-0 (loaded=false, workspaces=[]) and acct-2 (loaded=false):
   // hits earlier_unloaded_empty branch and must preserve explicit_loss while entering pending!
   let legacy_unloaded : mbt_compat::MbtJson = mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("account", mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("sub", mbt_compat::MbtJson::String("acct-0")), ("email", mbt_compat::MbtJson::String("z@example.com"))]))), ("loaded", mbt_compat::MbtJson::False), ("workspaces", mbt_compat::MbtJson::Array([]))])), mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("account", mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("sub", mbt_compat::MbtJson::String("acct-1")), ("email", mbt_compat::MbtJson::String("a@example.com"))]))), ("loaded", mbt_compat::MbtJson::True), ("workspaces", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("id", mbt_compat::MbtJson::String("ws-other-ok")), ("name", mbt_compat::MbtJson::String("Other"))]))]))])), mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("account", mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("sub", mbt_compat::MbtJson::String("acct-2")), ("email", mbt_compat::MbtJson::String("b@example.com"))]))), ("loaded", mbt_compat::MbtJson::False), ("workspaces", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("id", mbt_compat::MbtJson::String("ws-legacy")), ("name", mbt_compat::MbtJson::String("Legacy"))]))]))]))])
   sfbase::workspace_owners_sync_json(Some(legacy_unloaded))
-  { let __mbt_aa_15407 = sfbase::workspace_explicit_owner_of("ws-legacy") is Option::None; let __mbt_aa_15408 : String = "legacy earlier_unloaded_empty keeps ws-legacy unconfirmed"; if !(__mbt_aa_15407) { panic("assertion failed at keeps_left_allowlist_wbtest.mbt:681: " + __mbt_aa_15408) } }
-  { let __mbt_aa_15409 = sfbase::workspace_owner_of("ws-legacy"); let __mbt_aa_15410 = "\u{3}pending"; let __mbt_aa_15411 : String = "ws-legacy enters pending"; if !(__mbt_aa_15409 == __mbt_aa_15410) { panic("assert_eq failed at keeps_left_allowlist_wbtest.mbt:682" + ": " + __mbt_aa_15411) } }
+  { let __mbt_aa_15436 = sfbase::workspace_explicit_owner_of("ws-legacy") is Option::None; let __mbt_aa_15437 : String = "legacy earlier_unloaded_empty keeps ws-legacy unconfirmed"; if !(__mbt_aa_15436) { panic("assertion failed at keeps_left_allowlist_wbtest.mbt:681: " + __mbt_aa_15437) } }
+  { let __mbt_aa_15438 = sfbase::workspace_owner_of("ws-legacy"); let __mbt_aa_15439 = "\u{3}pending"; let __mbt_aa_15440 : String = "ws-legacy enters pending"; if !(__mbt_aa_15438 == __mbt_aa_15439) { panic("assert_eq failed at keeps_left_allowlist_wbtest.mbt:682" + ": " + __mbt_aa_15440) } }
   // 1. Switching to an ownedWorkspaces snapshot where acct-2 is still loaded=false must STILL stay pending!
   let owned_unloaded : mbt_compat::MbtJson = mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("account", mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("sub", mbt_compat::MbtJson::String("acct-1")), ("email", mbt_compat::MbtJson::String("a@example.com"))]))), ("loaded", mbt_compat::MbtJson::True), ("workspaces", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("id", mbt_compat::MbtJson::String("ws-other-ok")), ("name", mbt_compat::MbtJson::String("Other"))]))])), ("ownedWorkspaces", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::String("ws-other-ok")]))])), mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("account", mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("sub", mbt_compat::MbtJson::String("acct-2")), ("email", mbt_compat::MbtJson::String("b@example.com"))]))), ("loaded", mbt_compat::MbtJson::False), ("workspaces", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("id", mbt_compat::MbtJson::String("ws-legacy")), ("name", mbt_compat::MbtJson::String("Legacy"))]))])), ("ownedWorkspaces", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::String("ws-legacy")]))]))])
   sfbase::workspace_owners_sync_json(Some(owned_unloaded))
-  { let __mbt_aa_15412 = sfbase::workspace_explicit_owner_of("ws-legacy") is Option::None; let __mbt_aa_15413 : String = "preserved explicit_loss prevents premature confirmation under ownedWorkspaces"; if !(__mbt_aa_15412) { panic("assertion failed at keeps_left_allowlist_wbtest.mbt:699: " + __mbt_aa_15413) } }
-  { let __mbt_aa_15414 = sfbase::workspace_owner_of("ws-legacy"); let __mbt_aa_15415 = "\u{3}pending"; let __mbt_aa_15416 : String = "ws-legacy remains pending while acct-2 is loaded=false"; if !(__mbt_aa_15414 == __mbt_aa_15415) { panic("assert_eq failed at keeps_left_allowlist_wbtest.mbt:700" + ": " + __mbt_aa_15416) } }
+  { let __mbt_aa_15441 = sfbase::workspace_explicit_owner_of("ws-legacy") is Option::None; let __mbt_aa_15442 : String = "preserved explicit_loss prevents premature confirmation under ownedWorkspaces"; if !(__mbt_aa_15441) { panic("assertion failed at keeps_left_allowlist_wbtest.mbt:699: " + __mbt_aa_15442) } }
+  { let __mbt_aa_15443 = sfbase::workspace_owner_of("ws-legacy"); let __mbt_aa_15444 = "\u{3}pending"; let __mbt_aa_15445 : String = "ws-legacy remains pending while acct-2 is loaded=false"; if !(__mbt_aa_15443 == __mbt_aa_15444) { panic("assert_eq failed at keeps_left_allowlist_wbtest.mbt:700" + ": " + __mbt_aa_15445) } }
   // 2. Final loaded=true snapshot confirms acct-2 without emitting a spurious (ws-legacy, acct-1, acct-2) revocation!
   let owned_loaded : mbt_compat::MbtJson = mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("account", mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("sub", mbt_compat::MbtJson::String("acct-1")), ("email", mbt_compat::MbtJson::String("a@example.com"))]))), ("loaded", mbt_compat::MbtJson::True), ("workspaces", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("id", mbt_compat::MbtJson::String("ws-other-ok")), ("name", mbt_compat::MbtJson::String("Other"))]))])), ("ownedWorkspaces", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::String("ws-other-ok")]))])), mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("account", mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("sub", mbt_compat::MbtJson::String("acct-2")), ("email", mbt_compat::MbtJson::String("b@example.com"))]))), ("loaded", mbt_compat::MbtJson::True), ("workspaces", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("id", mbt_compat::MbtJson::String("ws-legacy")), ("name", mbt_compat::MbtJson::String("Legacy"))]))])), ("ownedWorkspaces", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::String("ws-legacy")]))]))])
   sfbase::workspace_owners_sync_json(Some(owned_loaded))
-  { let __mbt_aa_15417 = sfbase::workspace_explicit_owner_of("ws-legacy"); let __mbt_aa_15418 : String = "loaded=true confirms acct-2"; if !(__mbt_aa_15417 == Some("acct-2")) { panic("assert_eq failed at keeps_left_allowlist_wbtest.mbt:717" + ": " + __mbt_aa_15418) } }
-  { let __mbt_aa_15419 = owner_events; let __mbt_aa_15420 = [("ws-legacy", "acct-1", "")]; let __mbt_aa_15421 : String = "preserved explicit_loss must avoid spurious fallback revocation (ws-legacy, acct-1, acct-2)"; if !(__mbt_aa_15419 == __mbt_aa_15420) { panic("assert_eq failed at keeps_left_allowlist_wbtest.mbt:718" + ": " + __mbt_aa_15421) } }
+  { let __mbt_aa_15446 = sfbase::workspace_explicit_owner_of("ws-legacy"); let __mbt_aa_15447 : String = "loaded=true confirms acct-2"; if !(__mbt_aa_15446 == Some("acct-2")) { panic("assert_eq failed at keeps_left_allowlist_wbtest.mbt:717" + ": " + __mbt_aa_15447) } }
+  { let __mbt_aa_15448 = owner_events; let __mbt_aa_15449 = [("ws-legacy", "acct-1", "")]; let __mbt_aa_15450 : String = "preserved explicit_loss must avoid spurious fallback revocation (ws-legacy, acct-1, acct-2)"; if !(__mbt_aa_15448 == __mbt_aa_15449) { panic("assert_eq failed at keeps_left_allowlist_wbtest.mbt:718" + ": " + __mbt_aa_15450) } }
   listen_active.v = false
   ui::run_let_go()
 }
