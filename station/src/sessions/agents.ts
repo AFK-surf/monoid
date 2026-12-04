@@ -56,7 +56,6 @@ import { Computer, computerTools } from "../tools/computer.ts";
 import { archiveTools } from "../tools/archive.ts";
 import { chatTools } from "../tools/chat.ts";
 import { projectTools } from "../tools/projects.ts";
-import { stationFeature } from "../features.ts";
 import { type AgentsDoor, type PeerRoute, openAgentsDoor } from "../tools/http.ts";
 import { jobTools } from "../tools/jobs.ts";
 import { forwardTools } from "../tools/forward.ts";
@@ -339,11 +338,9 @@ export const AgentsLive = (control: Control) =>
       const siteInstructions = yield* Effect.promise(() => readSiteInstructions());
       if (siteInstructions !== "") log.info("agents", "the deployment's instructions are told to every session", { path: process.env.STILLFAIL_SITE_INSTRUCTIONS, chars: siteInstructions.length });
       const meshSide = yield* MeshSide;
-      const projectsOn = () => stationFeature("projects", config.raw(), app);
       const hub = new Hub({
         config: settings,
         siteInstructions,
-        projectsOn,
         homeWorkspace: () => cloud.home(),
         isRig: (ws) => {
           const w = ws ?? cloud.home();
@@ -789,7 +786,7 @@ export const AgentsLive = (control: Control) =>
       // that keeps tools back until its model searches for them is told which every turn needs (Claude Code).
       const mcp = new McpEndpoint(
         (token) => store.sessionKeyByToken(token) ?? undefined,
-        () => [...tools, ...(projectsOn() ? projectTools(hub) : []), ...parts.allTools(), ...managedMcp.exposed()],
+        () => [...tools, ...projectTools(hub), ...parts.allTools(), ...managedMcp.exposed()],
         (session) => (bound() && inItsWorkspace(session) ? undefined : UNBOUND_REFUSAL),
         (session) => {
           const row = store.getSession(session);

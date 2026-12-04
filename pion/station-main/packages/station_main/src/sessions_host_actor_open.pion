@@ -298,7 +298,7 @@ fn handle_actor_node_open(
     Err(_) => ""
   }
   let move_on = ctx.cloud.state is Some(_)
-  let projects_on = pw_projects_on(ctx, st)
+  let projects_on = true
   let channel_extra_instr : Option[String] = if station_connects::cloud_channel_thread_key(actor_key).is_some() {
     cp_load_channel_system_instructions(sdb.db, actor_key)
   } else {

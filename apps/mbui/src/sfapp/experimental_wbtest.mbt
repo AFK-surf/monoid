@@ -161,13 +161,17 @@ test "看板 off by default on 小屏, 中屏 and 大屏: no key to it (none in 
 }
 
 ///|
-test "a stable station: its page has no terminals (屏幕与浏览器), the test channel's has them; both ⋯ offer 迁移到另一台 station (moving graduated)" {
+test "both beta and stable stations offer terminals and 迁移到另一台 station (both graduated); an older station without terminal capability hides terminals" {
   let calls : Array[Made] = []
   let t = move_tester(calls, "settings-station-terminals")
   assert_true(t.find("屏幕、浏览器与终端") is Some(_), msg="beta: " + move_all_words(t))
   let t = move_tester(calls, "settings-station-terminals-stable")
-  assert_true(t.find("屏幕与浏览器") is Some(_), msg="stable: " + move_all_words(t))
-  assert_true(t.find("屏幕、浏览器与终端") is None, msg="stable: " + move_all_words(t))
+  assert_true(t.find("屏幕、浏览器与终端") is Some(_), msg="stable: " + move_all_words(t))
+  // an older stable station that does not advertise `terminal` still hides terminals
+  @settings.fixture_station_terminals(false)
+  t.run_for(@ui.move_most_ms)
+  assert_true(t.find("屏幕与浏览器") is Some(_), msg="older station: " + move_all_words(t))
+  assert_true(t.find("屏幕、浏览器与终端") is None, msg="older station: " + move_all_words(t))
   // 迁移: its ⋯'s 迁移到另一台 station, on either channel (its overview's `move.offered`; its page's row is what a move left
   // there: station_move_wbtest's)
   let t = move_tester(calls, "settings-station-move-offered")
@@ -182,7 +186,7 @@ test "a stable station: its page has no terminals (屏幕与浏览器), the test
 }
 
 ///|
-test "a station's terminals are as the station's channel says, never the app's, and its 迁移 as the station offers it: a stable app sees a beta station's, a beta app a stable one's 迁移 but no terminals" {
+test "a station's terminals and 迁移 are decided by what the station advertises, never the app's channel" {
   let calls : Array[Made] = []
   // the app on stable, Willow on the test channel
   let t = move_tester(calls, "settings-station-terminals-stable")
@@ -195,11 +199,15 @@ test "a station's terminals are as the station's channel says, never the app's, 
   t.click(Button, label="更多")
   t.run_for(@ui.move_most_ms)
   assert_true(move_said(t, "迁移到另一台 station"), msg="stable app, beta station: " + move_all_words(t))
-  // the app on the test channel, Willow on stable
+  // the app on the test channel, Willow on stable: both terminals and 迁移 are offered
   let t = move_tester(calls, "settings-station-terminals")
   @settings.fixture_station_channel(false)
   t.run_for(@ui.move_most_ms)
-  assert_true(t.find("屏幕与浏览器") is Some(_) && t.find("屏幕、浏览器与终端") is None, msg="beta app, stable station: " + move_all_words(t))
+  assert_true(t.find("屏幕、浏览器与终端") is Some(_), msg="beta app, stable station: " + move_all_words(t))
+  // an older station without `terminal` capability still hides terminals even on a beta app
+  @settings.fixture_station_terminals(false)
+  t.run_for(@ui.move_most_ms)
+  assert_true(t.find("屏幕与浏览器") is Some(_) && t.find("屏幕、浏览器与终端") is None, msg="beta app, older station: " + move_all_words(t))
   let t = move_tester(calls, "settings-station-move-offered")
   @settings.fixture_station_channel(false)
   t.run_for(@ui.move_most_ms)

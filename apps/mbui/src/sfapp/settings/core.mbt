@@ -135,7 +135,7 @@ pub(all) struct Core {
   /// the source's `asks_station_workspaces`, not in a replay of a run from before
   workspaces_on : () -> Bool
   /// whether a station's terminals are asked for (the source's `asks_terminals`: not in a replay of a run from before);
-  /// where the station offers them is its own to say (`station_feature(s, "terminal")`)
+  /// where the station offers them is its own to say (`station_capability(s, "terminal")`)
   terminals_on : () -> Bool
 }
 

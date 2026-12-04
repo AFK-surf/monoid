@@ -243,7 +243,7 @@ pub fn ConnectsRoutes::register(self : ConnectsRoutes, routes : host_http::Route
     if term_id == "new" && !is_offered {
       return host_http::HijackDecision::Reject(host_http::Reply::{
         status: 404,
-        body: "{\"error\":\"no route: terminals are opened on stations updated on the test channel alone\"}",
+        body: "{\"error\":\"no route: terminals are not offered on this station\"}",
       })
     }
     if term_id == "new" && viewer.read_only {
