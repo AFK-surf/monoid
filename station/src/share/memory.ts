@@ -1066,6 +1066,7 @@ export class MemorySync {
   useHub(mirror: HubMirror | null, carries?: (workspace: string) => boolean): void {
     const nextCarries = mirror !== null ? (carries ?? null) : null;
     if (this.#hub === mirror && this.#hubCarries === nextCarries) {
+      this.#levelAt.clear();
       this.#lookAll();
       return;
     }

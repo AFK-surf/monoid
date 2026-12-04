@@ -236,7 +236,7 @@ const wordOf = (marks: StationMarks, ws: string) => wordOfEntries(marks.of(ws));
 
 /// Whenever a station's record changes here, or a roster comes, each station of its workspaces is brought level with
 /// this one; one that could not be (offline, the line between them down) is tried again, sooner at first, until it is.
-export function followMarks(marks: StationMarks, call: PeerCall, after: (ms: number, f: () => void) => () => void = wall.after, skipWorkspace?: (workspace: string) => boolean): () => void {
+export function followMarks(marks: StationMarks, call: PeerCall, after: (ms: number, f: () => void) => () => void = wall.after, skipWorkspace?: (workspace: string) => boolean, watchHub?: (f: () => void) => () => void): () => void {
   const cloud = marks.cloud;
   const levelAt = new Map<string, string>();
   const going = new Set<string>();
@@ -287,10 +287,15 @@ export function followMarks(marks: StationMarks, call: PeerCall, after: (ms: num
   look();
   const unlistenCloud = cloud.listen(look);
   const unlistenMarks = marks.listen(look);
+  const unlistenHub = watchHub?.(() => {
+    levelAt.clear();
+    look();
+  });
   return () => {
     stopped = true;
     unlistenCloud();
     unlistenMarks();
+    unlistenHub?.();
     for (const r of retries.values()) r.cancel();
     retries.clear();
   };

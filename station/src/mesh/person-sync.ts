@@ -270,7 +270,7 @@ export const RIG_SYNC_CONCURRENCY = 8;
 /// with it in the logs heard there; one that could not be (offline, the line between them down) is tried again,
 /// sooner at first, until it is.
 /// `rigsOnly`: the workspaces' stations are brought level through the hub (mesh/hub-sync.ts), its rigs alone here.
-export function followPersons(cloud: Cloud, chains: PersonChains, call: PeerCall, after: (ms: number, f: () => void) => () => void = wall.after, rigsOnly: boolean | ((workspace: string) => boolean) = false): () => void {
+export function followPersons(cloud: Cloud, chains: PersonChains, call: PeerCall, after: (ms: number, f: () => void) => () => void = wall.after, rigsOnly: boolean | ((workspace: string) => boolean) = false, watchHub?: (f: () => void) => () => void): () => void {
   // Each peer of each workspace: what this station had heard there when last brought level with it (each log's head
   // and how many it keeps); one being brought level now; one that failed, how long it waits and whether that wait is over.
   const level = new Map<string, string>();
@@ -327,10 +327,15 @@ export function followPersons(cloud: Cloud, chains: PersonChains, call: PeerCall
   look();
   const unlistenCloud = cloud.listen(look);
   const unlistenChains = chains.watch(look);
+  const unlistenHub = watchHub?.(() => {
+    level.clear();
+    look();
+  });
   return () => {
     stopped = true;
     unlistenCloud();
     unlistenChains();
+    unlistenHub?.();
     for (const r of retries.values()) r.cancel();
     retries.clear();
   };

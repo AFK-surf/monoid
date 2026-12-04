@@ -292,3 +292,54 @@ test("hub-wire helpers: base64/base64url round-trip, URL normalization, iroh-onl
   assert.equal(shown.via, "direct");
   assert.deepEqual(shown.rtt, { text: "18 ms", level: "ok" });
 });
+
+test("HubStationWire: attaches fetchCredential on client.req and refreshes once on credential refusal", async () => {
+  const mockHub = new InMemoryClientHub();
+  mockHub.setOnline("ws-cred", ["st-01"]);
+  const seenCreds: (string | undefined)[] = [];
+  const fetchCalls: { ws: string; device: string; fresh: boolean }[] = [];
+  mockHub.onClientReq = (frame, reply) => {
+    seenCreds.push(frame.credential);
+    if (frame.credential === "cred-stale") {
+      reply({ type: "client.res.err", id: frame.id, code: "refused", error: "invalid member credential: credential expired" });
+    } else {
+      reply({ type: "client.res", id: frame.id, status: 200, headers: [], bodyB64: toBase64(utf8('{"ok":true}')) });
+    }
+  };
+
+  const runner = new Runner();
+  const { wire: inner, calls: fallbackCalls } = makeFallbackWire();
+  const pqKey = makeClientHubPqKey(new Uint8Array(32).fill(5));
+  const hubWire = new HubStationWire(inner, {
+    host: mockHub.host(),
+    runner,
+    pqKey,
+    hubFor: (ws) => (ws === "ws-cred" ? { url: "wss://hub.example.test/v1/hub/ws", token: "tok", fallback: false } : null),
+    fetchCredential: (ws, device, fresh) =>
+      Effect.sync(() => {
+        fetchCalls.push({ ws, device, fresh });
+        return fresh ? "cred-fresh" : "cred-stale";
+      }),
+  });
+
+  try {
+    await Effect.runPromise(
+      Effect.scoped(
+        Effect.gen(function* () {
+          const res = yield* hubWire.request(new StationAddr("ws-cred", "st-01"), { method: "GET", path: "/admin/api/overview", headers: [] }, new Uint8Array(0));
+          assert.equal(res.status, 200);
+          assert.equal(res.via, "hub");
+        }),
+      ),
+    );
+    assert.deepEqual(seenCreds, ["cred-stale", "cred-fresh"]);
+    assert.equal(fetchCalls.length, 2);
+    assert.equal(fetchCalls[0]!.device, pqKey.pkSha256);
+    assert.equal(fetchCalls[0]!.fresh, false);
+    assert.equal(fetchCalls[1]!.fresh, true);
+    assert.equal(fallbackCalls.length, 0);
+  } finally {
+    hubWire.closeAll();
+    runner.shutdown();
+  }
+});

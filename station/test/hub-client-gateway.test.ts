@@ -1,9 +1,15 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { generateKeyPairSync, sign as cryptoSign } from "node:crypto";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { Effect } from "effect";
 import { HubClient, generateHubPqKey } from "../src/mesh/hub-client.ts";
 import { HubClientBridge, isClientHubIrohOnlyPath, liveChannelOf } from "../src/mesh/hub-client-bridge.ts";
-import { effectiveHubSettings, hubCursorPath, hubWorkspaces } from "../src/mesh/hub-sync.ts";
+import { effectiveHubSettings, hubCursorPath, hubWorkspaces, startHub } from "../src/mesh/hub-sync.ts";
 import { CLIENT_RES_MAX_BYTES, HUB_PROTOCOL, hubClientHelloSignMessage, type FromHub } from "../src/mesh/hub-protocol.ts";
+import { followMarks, StationMarks } from "../src/mesh/station-marks.ts";
 import { MockHub, manualTimers, settle } from "./mock-hub.ts";
 
 function fakeCloud(opts: { ws: string; locked?: boolean; rig?: boolean }) {
@@ -363,11 +369,13 @@ test("hubWorkspaces excludes locked (safe-mode) and non-allowlisted workspaces; 
   assert.deepEqual(hubWorkspaces(multiCloud, null), ["ws-home", "ws-off"]);
   // With allowlist: excludes BOTH ws-locked (safe mode) AND ws-off (not in allowlist).
   assert.deepEqual(hubWorkspaces(multiCloud, ["ws-home", "ws-locked"]), ["ws-home"]);
-  // Locking home workspace excludes it immediately.
+  // Locking home workspace excludes it immediately, and effectiveHubSettings returns null when all allowlisted workspaces are locked.
   lockedSet.add("ws-home");
   assert.deepEqual(hubWorkspaces(multiCloud, ["ws-home", "ws-locked"]), []);
+  assert.equal(effectiveHubSettings({}, multiCloud, {}), null);
 
-  // effectiveHubSettings: Cloud-managed when local hub.url is absent; local overrides Cloud.
+  // Unlocking ws-home enables Cloud-managed Hub; local hub.url still overrides Cloud.
+  lockedSet.delete("ws-home");
   const effCloud = effectiveHubSettings({}, multiCloud, {});
   assert.ok(effCloud);
   assert.equal(effCloud.cloudManaged, true);
@@ -515,4 +523,248 @@ test("HubClientBridge: enforces workspace allowlist on streams/RPCs and blocks r
 
   bridge.stop();
   station.stop();
+});
+
+function signMemberJwt(privateKey: any, kid: string, claims: Record<string, unknown>): string {
+  const b64u = (v: unknown) => Buffer.from(JSON.stringify(v)).toString("base64url");
+  const head = b64u({ alg: "EdDSA", typ: "stillfail-member+jwt", kid });
+  const body = b64u(claims);
+  const sig = cryptoSign(null, Buffer.from(`${head}.${body}`), privateKey).toString("base64url");
+  return `${head}.${body}.${sig}`;
+}
+
+test("HubClientBridge: requires signed credential when grant_keys present, enforces sub binding and iat <= r.at revocations", async () => {
+  const { publicKey, privateKey } = generateKeyPairSync("ed25519");
+  const jwk = { ...(publicKey.export({ format: "jwk" }) as any), kid: "gk-1" };
+  const nowSec = Math.floor(Date.now() / 1000);
+  const revAt = nowSec - 100;
+
+  const hub = new MockHub();
+  const timers = manualTimers();
+  const cloud = {
+    state: { workspace: "ws-1", grant_keys: { keys: [jwk] } },
+    peersCurrent: true,
+    home: () => "ws-1",
+    membership: (ws: string) =>
+      ws === "ws-1" ? { workspace: ws, revocations: [{ kind: "sub", id: "u-42", at: revAt }], peers: [] } : null,
+    fullMemberships: () => [{ workspace: "ws-1", revocations: [{ kind: "sub", id: "u-42", at: revAt }], peers: [] }],
+    rigIn: () => null,
+    locked: () => null,
+    listen: () => () => {},
+  } as any;
+  const { events } = fakeEvents();
+  const seenViewers: any[] = [];
+  const admin = {
+    async handle(r: any) {
+      seenViewers.push(r.viewer);
+      return { status: 200, headers: {}, body: Buffer.from(JSON.stringify({ sub: r.viewer.sub, email: r.viewer.email, role: r.viewer.role })) };
+    },
+  } as any;
+
+  const station = new HubClient({
+    url: "ws://127.0.0.1/v1/hub/ws",
+    station: "st-a",
+    workspaces: () => ["ws-1"],
+    cursorPath: null,
+    dial: hub.dial,
+    after: timers.after,
+  });
+  const bridge = new HubClientBridge(station, { cloud, admin, events, workspaces: () => ["ws-1"], after: timers.after });
+
+  // 1. Missing credential fails closed when grant_keys is populated.
+  const noCred = await bridge.handleClientReq({
+    type: "client.req.in", id: "r-nocred", workspace: "ws-1", account: "u-42", method: "GET", path: "/overview",
+  });
+  assert.ok("code" in noCred && noCred.code === "refused");
+
+  // 2. Signed credential issued before/at revocation time (`iat <= r.at`) is refused.
+  const deviceHex = "d".repeat(64);
+  const oldCred = signMemberJwt(privateKey, "gk-1", {
+    iss: "stillfail-cloud", sub: "u-42", email: "lin@example.com", name: "Lin", role: "member",
+    ws: "ws-1", device: deviceHex, sid: "s-1", iat: revAt - 10, exp: nowSec + 3600,
+  });
+  const revokedRes = await bridge.handleClientReq({
+    type: "client.req.in", id: "r-old", workspace: "ws-1", account: "u-42", credential: oldCred, method: "GET", path: "/overview",
+  });
+  assert.ok("code" in revokedRes && revokedRes.code === "refused");
+
+  // 3. Re-joined member credential issued AFTER revocation (`iat > r.at`) succeeds with real sub/email/role.
+  const freshCred = signMemberJwt(privateKey, "gk-1", {
+    iss: "stillfail-cloud", sub: "u-42", email: "lin@example.com", name: "Lin", role: "admin",
+    ws: "ws-1", device: deviceHex, sid: "s-2", iat: revAt + 10, exp: nowSec + 3600,
+  });
+  const okRes = await bridge.handleClientReq({
+    type: "client.req.in", id: "r-fresh", workspace: "ws-1", account: "u-42", credential: freshCred, method: "GET", path: "/overview",
+  });
+  assert.ok("status" in okRes && okRes.status === 200);
+  assert.equal(seenViewers[0]?.sub, "u-42");
+  assert.equal(seenViewers[0]?.email, "lin@example.com");
+  assert.equal(seenViewers[0]?.role, "admin");
+
+  // 4. Credential belonging to a different sub than Hub JWT account is refused.
+  const mismatchRes = await bridge.handleClientReq({
+    type: "client.req.in", id: "r-mismatch", workspace: "ws-1", account: "u-other", credential: freshCred, method: "GET", path: "/overview",
+  });
+  assert.ok("code" in mismatchRes && mismatchRes.code === "refused");
+});
+
+test("startHub: refuses inbound ask.in for locked & non-allowlisted workspaces and fails over to P2P when Hub disconnects", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "hub-start-test-"));
+  try {
+    const hub = new MockHub();
+    const sentFrames: any[] = [];
+    let stationOnMessage: ((text: string) => void) | null = null;
+    const spyDial: typeof hub.dial = (url, on) => {
+      stationOnMessage = on.message;
+      const inner = hub.dial(url, on);
+      return {
+        send: (text) => {
+          sentFrames.push(JSON.parse(text));
+          inner.send(text);
+        },
+        close: () => inner.close(),
+      };
+    };
+
+    const peerId = "b".repeat(64);
+    const myId = "a".repeat(64);
+    const lockedSet = new Set(["ws-locked"]);
+    const listeners = new Set<() => void>();
+    const cloud = {
+      data: dir,
+      path: join(dir, "cloud.json"),
+      state: {
+        station: myId,
+        workspace: "ws-open",
+        hub: { url: "ws://127.0.0.1/v1/hub/ws", workspaces: ["ws-open", "ws-locked"] },
+        joined: [
+          { workspace: "ws-locked", peers: [{ id: peerId }] },
+          { workspace: "ws-off", peers: [{ id: peerId }] },
+        ],
+        peers: [{ id: peerId }],
+      },
+      peersCurrent: true,
+      home: () => "ws-open",
+      membership: (ws: string) =>
+        ws === "ws-open" || ws === "ws-locked" || ws === "ws-off"
+          ? { workspace: ws, home: ws === "ws-open", revocations: [], peers: [{ id: peerId }] }
+          : null,
+      fullMemberships: () => [
+        { workspace: "ws-open", home: true, revocations: [], peers: [{ id: peerId }] },
+        { workspace: "ws-locked", home: false, revocations: [], peers: [{ id: peerId }] },
+        { workspace: "ws-off", home: false, revocations: [], peers: [{ id: peerId }] },
+      ],
+      memberships: () => [
+        { workspace: "ws-open", home: true, revocations: [], peers: [{ id: peerId }] },
+        { workspace: "ws-locked", home: false, revocations: [], peers: [{ id: peerId }] },
+        { workspace: "ws-off", home: false, revocations: [], peers: [{ id: peerId }] },
+      ],
+      rigIn: () => null,
+      rigOf: () => null,
+      unprotected: () => [],
+      waiting: () => false,
+      rigs: () => [],
+      chain: () => null,
+      lockOff: () => null,
+      locked: (ws: string | null) => {
+        const id = ws === null ? "ws-open" : ws;
+        return lockedSet.has(id) ? { waiting: false } : null;
+      },
+      listen: (f: () => void) => {
+        listeners.add(f);
+        return () => listeners.delete(f);
+      },
+    } as any;
+
+    const handled: { ws: string; from: string; method: string }[] = [];
+    const peers = {
+      async handle(ws: string, from: string, req: any) {
+        handled.push({ ws, from, method: String(req?.method ?? "") });
+        return { ok: true, ws };
+      },
+    } as any;
+    const irohCalls: { peer: string; ws: string | null; method: string }[] = [];
+    const iroh = (async (peer: string, ws: string | null, req: any) => {
+      irohCalls.push({ peer, ws, method: String(req?.method ?? "") });
+      return { marks: {} };
+    }) as any;
+    const side = {
+      hub: { current: null as any, listeners: new Set<(h: any) => void>() },
+      peers: { route: null },
+      busy: new Set<() => boolean>(),
+    } as any;
+
+    await Effect.runPromise(
+      Effect.scoped(
+        Effect.gen(function* () {
+          const started = yield* startHub(
+            { url: "ws://127.0.0.1/v1/hub/ws", mode: "resident", fallback: true },
+            {
+              cloud,
+              station: myId,
+              data: dir,
+              iroh,
+              peers,
+              side,
+              cloudManaged: true,
+              answerDirectory: async () => ({}),
+              dial: spyDial,
+            },
+          );
+          yield* Effect.promise(() => settle(hub));
+          assert.equal(started.client.connected(), true);
+          assert.equal(started.carries("ws-open"), true);
+          assert.equal(started.carries("ws-locked"), false);
+          assert.equal(started.carries("ws-off"), false);
+
+          // 1. Rogue Hub injects ask.in & inbox.msg targeting locked workspace & non-allowlisted workspace: MUST be refused!
+          stationOnMessage!(JSON.stringify({ type: "ask.in", id: "atk-locked", workspace: "ws-locked", from: peerId, request: { method: "describe" } }));
+          stationOnMessage!(JSON.stringify({ type: "ask.in", id: "atk-off", workspace: "ws-off", from: peerId, request: { method: "describe" } }));
+          stationOnMessage!(JSON.stringify({ type: "inbox.msg", seq: 1, msgId: "m-locked", workspace: "ws-locked", from: peerId, request: { method: "session.notice" } }));
+          stationOnMessage!(JSON.stringify({ type: "ask.in", id: "ok-open", workspace: "ws-open", from: peerId, request: { method: "describe" } }));
+          yield* Effect.promise(() => settle(hub));
+
+          const errLocked = sentFrames.find((f) => f.type === "reply" && f.id === "atk-locked");
+          const errOff = sentFrames.find((f) => f.type === "reply" && f.id === "atk-off");
+          const okOpen = sentFrames.find((f) => f.type === "reply" && f.id === "ok-open");
+          assert.equal(errLocked?.refused, true, "inbound ask.in on locked workspace must be refused");
+          assert.equal(errOff?.refused, true, "inbound ask.in on non-allowlisted workspace must be refused");
+          assert.equal(okOpen?.result?.ok, true, "inbound ask.in on allowed unlocked workspace succeeds");
+          assert.deepEqual(handled.filter((h) => h.from === peerId).map((h) => h.ws), ["ws-open"]);
+          assert.equal(handled.some((h) => h.ws === "ws-locked" || h.ws === "ws-off"), false);
+
+          // 2. Disconnect failover: followMarks skips ws-open while Hub is connected, then immediately syncs over P2P on disconnect.
+          const marks = new StationMarks(cloud);
+          const p2pMarkCalls: string[] = [];
+          const p2pCall = async (_peer: string, ws: string | null, req: any) => {
+            p2pMarkCalls.push(`${ws ?? "ws-open"}:${req?.method}`);
+            return { marks: {} };
+          };
+          const watchHub = (f: () => void) => {
+            const listener = () => f();
+            side.hub.listeners.add(listener);
+            return () => { side.hub.listeners.delete(listener); };
+          };
+          const stopMarks = followMarks(marks, p2pCall, undefined, started.carries, watchHub);
+          try {
+            yield* Effect.promise(() => new Promise((r) => setTimeout(r, 15)));
+            // While Hub is connected: ws-open is skipped (synced via HubSyncBridge), while ws-locked & ws-off sync P2P.
+            assert.equal(p2pMarkCalls.some((c) => c.startsWith("ws-open:")), false);
+            assert.equal(p2pMarkCalls.some((c) => c.startsWith("ws-locked:")), true);
+            assert.equal(p2pMarkCalls.some((c) => c.startsWith("ws-off:")), true);
+
+            // Hub drops -> carries("ws-open") becomes false & watchHub triggers immediate P2P failover!
+            hub.cut(myId);
+            yield* Effect.promise(() => new Promise((r) => setTimeout(r, 15)));
+            assert.equal(started.carries("ws-open"), false);
+            assert.equal(p2pMarkCalls.some((c) => c.startsWith("ws-open:")), true, "followMarks must immediately fail over to P2P when Hub disconnects");
+          } finally {
+            stopMarks();
+          }
+        }),
+      ),
+    );
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });

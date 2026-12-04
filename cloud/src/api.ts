@@ -458,7 +458,7 @@ export async function api(request: Request, env: Env, url: URL, ctx?: Pick<Execu
       const signed = signHubJwtWithSeed(ctx.seed, {
         role: "client",
         sub: clientId,
-        account: claims.email || sub,
+        account: sub,
         readOnly: ctx.readOnly === true,
         workspaces: ctx.workspaces,
         pk_sha256: pkSha256,

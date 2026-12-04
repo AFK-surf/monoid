@@ -262,7 +262,7 @@ export const RIG_SYNC_CONCURRENCY = 8;
 /// with it; one that could not be (offline, the line between them down) is tried again, sooner at first, until it is:
 /// nothing else may bring it level when the control plane holds entries back from it.
 /// `rigsOnly`: the workspaces' stations are brought level through the hub (mesh/hub-sync.ts), its rigs alone here.
-export function followLock(cloud: Cloud, call: PeerCall, after: (ms: number, f: () => void) => () => void = wall.after, rigsOnly: boolean | ((workspace: string) => boolean) = false): () => void {
+export function followLock(cloud: Cloud, call: PeerCall, after: (ms: number, f: () => void) => () => void = wall.after, rigsOnly: boolean | ((workspace: string) => boolean) = false, watchHub?: (f: () => void) => () => void): () => void {
   // Each peer of each workspace: what this station kept of its lock when last brought level with it; one being brought
   // level now; one that failed, how long it waits and whether that wait is over.
   const level = new Map<string, string>();
@@ -355,9 +355,14 @@ export function followLock(cloud: Cloud, call: PeerCall, after: (ms: number, f: 
   };
   look();
   const unlisten = cloud.listen(look);
+  const unlistenHub = watchHub?.(() => {
+    level.clear();
+    look();
+  });
   return () => {
     stopped = true;
     unlisten();
+    unlistenHub?.();
     for (const r of retries.values()) r.cancel();
     retries.clear();
   };

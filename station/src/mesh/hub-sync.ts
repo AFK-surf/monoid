@@ -593,6 +593,7 @@ export function effectiveHubSettings(
   if (local !== null) return { settings: local, cloudManaged: false };
   const cloudHub = cloud.state?.hub;
   if (!cloudHub || cloudHub.workspaces.length === 0) return null;
+  if (hubWorkspaces(cloud, cloudHub.workspaces).length === 0) return null;
   const checked = hubUrl(cloudHub.url);
   if (checked === null) return null;
   return {
@@ -630,7 +631,6 @@ export function startHub(settings: HubSettings, s: HubStart) {
     const { cloud, peers, side } = s;
     const allowedWorkspaces = () => (s.cloudManaged ? (cloud.state?.hub?.workspaces ?? []) : null);
     const workspaces = () => hubWorkspaces(cloud, allowedWorkspaces());
-    const carries = (ws: string) => workspaces().includes(ws);
     const client = yield* Effect.acquireRelease(
       Effect.sync(() => new HubClient({
         url: settings.url, station: s.station, mode: settings.mode,
@@ -646,6 +646,7 @@ export function startHub(settings: HubSettings, s: HubStart) {
         await c.written();
       }),
     );
+    const carries = (ws: string) => client.connected() && workspaces().includes(ws);
     const bridge = new HubSyncBridge(client, {
       cloud, chains: personChainsOf(cloud), ways: waysOf(cloud), marks: stationMarksOf(cloud),
       workspaces,
@@ -653,33 +654,50 @@ export function startHub(settings: HubSettings, s: HubStart) {
     });
     const call = wrapPeerCallWithHub(client, s.iroh, {
       home: () => cloud.home(),
-      inWorkspace: (station, ws) => carries(ws) && cloud.membership(ws)?.peers.some((p) => p?.id === station) === true,
+      inWorkspace: (station, ws) => workspaces().includes(ws) && cloud.membership(ws)?.peers.some((p) => p?.id === station) === true,
       fallback: settings.fallback,
       mirror: bridge.mirror.call,
     });
-    attachHubInbound(client, (peer, ws, request) => answerPeerRequest(cloud, peers, s.answerDirectory, peer, ws, request));
+    attachHubInbound(client, (peer, ws, request) => {
+      if (!carries(ws)) return Promise.reject(new Refused("workspace is not enabled on this hub"));
+      return answerPeerRequest(cloud, peers, s.answerDirectory, peer, ws, request);
+    });
     const clientBridge = s.admin !== undefined && s.events !== undefined
       ? new HubClientBridge(client, { cloud, admin: s.admin, events: s.events, workspaces, ...(s.up ? { up: s.up } : {}), ...(s.accepted ? { accepted: s.accepted } : {}) })
       : null;
+    let offConn: (() => void) | null = null;
+    let offDisc: (() => void) | null = null;
+    const notifyHub = () => {
+      const hub = side.hub;
+      if (hub !== undefined && hub.current?.mirror === bridge.mirror) {
+        for (const f of [...hub.listeners]) f(hub.current);
+      }
+    };
     yield* Effect.acquireRelease(
       Effect.sync(() => {
         const hub = side.hub;
         if (hub !== undefined) {
           hub.current = { mirror: bridge.mirror, client, carries };
-          for (const f of hub.listeners) f(hub.current);
+          for (const f of [...hub.listeners]) f(hub.current);
         }
+        offConn = client.onConnected(notifyHub);
+        offDisc = client.onDisconnected(notifyHub);
         bridge.start();
         clientBridge?.start();
         client.start();
         log.info("hub", "connecting through the workspace's hub", { url: settings.url, mode: settings.mode });
       }),
       () => Effect.sync(() => {
+        offConn?.();
+        offDisc?.();
+        offConn = null;
+        offDisc = null;
         clientBridge?.stop();
         bridge.stop();
         const hub = side.hub;
         if (hub !== undefined && hub.current?.mirror === bridge.mirror) {
           hub.current = null;
-          for (const f of hub.listeners) f(null);
+          for (const f of [...hub.listeners]) f(null);
         }
       }),
     );

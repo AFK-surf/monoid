@@ -1990,11 +1990,10 @@ export class CloudSync {
       const token = typeof found.hub_token === "string" && found.hub_token !== ""
         ? found.hub_token
         : (typeof me.hub_token === "string" && me.hub_token !== "" ? me.hub_token : undefined);
-      const email = isObject(me.user) && typeof me.user.email === "string" && me.user.email !== "" ? me.user.email : account.sub;
       return {
         url,
         ...(token !== undefined ? { token } : {}),
-        account: email,
+        account: account.sub,
         readOnly: found.role === "viewer",
       };
     }

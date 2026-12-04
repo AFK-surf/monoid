@@ -154,6 +154,15 @@ export const MeshLive = Layer.effectDiscard(
         unsubDirectory?: () => void;
       } | null = null;
       const hubCarries = (ws: string): boolean => activeHub !== null && activeHub.carries(ws);
+      const watchHub = (f: () => void): () => void => {
+        const hub = side.hub;
+        if (hub === undefined) return () => {};
+        const listener = () => f();
+        hub.listeners.add(listener);
+        return () => {
+          hub.listeners.delete(listener);
+        };
+      };
       const closeActiveHub = Effect.gen(function* () {
         const cur = activeHub;
         if (!cur) return;
@@ -210,7 +219,7 @@ export const MeshLive = Layer.effectDiscard(
         },
       );
       if (endpoint.meshConfigure && endpoint.meshRemove && endpoint.meshListen) {
-        meshDirectory = new ScopeSync(endpoint, store.db, cloud.state, key, call, (args) => admin.readers.read("internalMeshControl", args, "en"), undefined, restartFront, hubCarries);
+        meshDirectory = new ScopeSync(endpoint, store.db, cloud.state, key, call, (args) => admin.readers.read("internalMeshControl", args, "en"), undefined, restartFront, hubCarries, watchHub);
         const relayControl = { list: (workspace: string) => meshDirectory!.relays(workspace), revoke: (workspace: string, node: string) => meshDirectory!.revoke(workspace, node) };
         side.relayControl = relayControl;
         yield* Effect.addFinalizer(() => Effect.promise(async () => {
@@ -237,13 +246,13 @@ export const MeshLive = Layer.effectDiscard(
       // (for workspaces carried by a hub, locks and the rest are kept level by it, hub-sync.ts: the rigs alone here;
       // non-hub and locked workspaces keep full peer-to-peer sync)
       yield* Effect.acquireRelease(
-        Effect.sync(() => followLock(cloud.state, call, undefined, hubCarries)),
+        Effect.sync(() => followLock(cloud.state, call, undefined, hubCarries, watchHub)),
         (stop) => Effect.sync(stop),
       );
       // Each person's own lock, kept level with the stations of the workspaces it was heard in (person-sync.ts), and
       // the locks' changes told to the devices (lock-events.ts).
       yield* Effect.acquireRelease(
-        Effect.sync(() => followPersons(cloud.state, personChainsOf(cloud.state), call, undefined, hubCarries)),
+        Effect.sync(() => followPersons(cloud.state, personChainsOf(cloud.state), call, undefined, hubCarries, watchHub)),
         (stop) => Effect.sync(stop),
       );
       yield* Effect.acquireRelease(
@@ -252,7 +261,7 @@ export const MeshLive = Layer.effectDiscard(
       );
       // The workspaces' ways (mesh/ways.ts): kept level with their other stations, and their changes told to the devices.
       yield* Effect.acquireRelease(
-        Effect.sync(() => followWays(waysOf(cloud.state), call, undefined, hubCarries)),
+        Effect.sync(() => followWays(waysOf(cloud.state), call, undefined, hubCarries, watchHub)),
         (stop) => Effect.sync(stop),
       );
       yield* Effect.acquireRelease(
@@ -262,7 +271,7 @@ export const MeshLive = Layer.effectDiscard(
       // The stations' names and marks (mesh/station-marks.ts): a copy kept by each station of a workspace, and their
       // changes told to the devices. Hub-carried workspaces sync marks through HubSyncBridge instead.
       yield* Effect.acquireRelease(
-        Effect.sync(() => followMarks(stationMarksOf(cloud.state), call, undefined, hubCarries)),
+        Effect.sync(() => followMarks(stationMarksOf(cloud.state), call, undefined, hubCarries, watchHub)),
         (stop) => Effect.sync(stop),
       );
       yield* Effect.acquireRelease(

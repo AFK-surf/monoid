@@ -208,6 +208,7 @@ test("admin-managed Hub config, workspace allowlist, dynamic ML-DSA-87 key rotat
     assert.deepEqual(cliTok.workspaces, [ws1]);
     const cliVerified = verifyHubJwt(cliTok.token, keysRes1.keys);
     assert.equal(cliVerified.payload.role, "client");
+    assert.equal(cliVerified.payload.account, meAllow.user.sub, "client Hub JWT account claim carries real user sub, not email");
     assert.deepEqual(cliVerified.payload.workspaces, [ws1]);
     assert.equal(cliVerified.payload.pk_sha256, pkSha);
 
