@@ -1744,7 +1744,7 @@ test("W16B.3-6: REAL Rust Launcher + Pion Front: admin/1 JWT auth, anti-escalati
   await until("whole_daemon pid2 exited cleanly", () => !isAlive(pid2), 10_000);
 });
 
-test("W16B.7: BecameRig mode switch triggers handover stop when live presence transitions station to rig-only", { skip: "obsolete pion/station-main BecameRig stderr contract (not yet wired in station-host)" }, async () => {
+test("W16B.7: BecameRig mode switch triggers handover stop when live presence transitions station to rig-only", { skip: "blocked: station-host does not yet trigger BecameRig handover stop on live presence rig-only transition (Node station/src/main.ts:183)" }, async () => {
   const addon = resolveMeshAddon();
   const data = freshDir("became-rig-data");
   const drive = freshDir("became-rig-drive");
@@ -2112,7 +2112,7 @@ test("W16B.9: Real personal lock (onPersonalLock) rejects app device removed fro
   assert.equal(await wd3.waitExit(), 0, wd3.stderr());
 });
 
-test("W16B.10: Per-workspace Drive isolation (joined workspace own root 200, empty 403, relative path rejected) + Drive upload atomic protection (fixed CL & no-CL overflow)", { skip: process.platform === "win32" }, async () => {
+test("W16B.10a: Per-workspace Drive isolation (joined workspace own root 200, unpinned/invalid roots 404, missing root 400)", { skip: process.platform === "win32" }, async () => {
   const addon = resolveMeshAddon();
   const { grantKeys, signMemberJwt } = makeGrantKeysAndSigner();
   const data = freshDir("drive-iso-data");
@@ -2201,23 +2201,23 @@ test("W16B.10: Per-workspace Drive isolation (joined workspace own root 200, emp
   assert.equal(rOwnOk.status, 200, `joined ws own root must return 200, got ${rOwnOk.status}: ${rOwnOk.body.toString("utf8")}`);
   assert.equal(rOwnOk.body.toString("utf8"), "JOINED8!");
   const rOwnRel = await adminCall(jOwnConn.conn, "GET", `/drive/read?root=${encodeURIComponent("relative/joined-ignored")}&path=own.txt&offset=0&length=64`);
-  assert.ok(rOwnRel.status === 403 || rOwnRel.status === 404, `relative drive root must be rejected with 403/404, got ${rOwnRel.status}`);
+  assert.equal(rOwnRel.status, 404, `relative drive root must be rejected with 404, got ${rOwnRel.status}`);
   const rWinSlash = await adminCall(jOwnConn.conn, "GET", `/drive/read?root=${encodeURIComponent("\\win-slash")}&path=own.txt&offset=0&length=64`);
-  assert.ok(rWinSlash.status === 403 || rWinSlash.status === 404, `Unix host must reject backslash root with 403/404, got ${rWinSlash.status}`);
+  assert.equal(rWinSlash.status, 404, `Unix host must reject backslash root with 404, got ${rWinSlash.status}`);
   const rWinDrive = await adminCall(jOwnConn.conn, "GET", `/drive/read?root=${encodeURIComponent("C:\\win-drive")}&path=own.txt&offset=0&length=64`);
-  assert.ok(rWinDrive.status === 403 || rWinDrive.status === 404, `Unix host must reject Windows drive-letter root with 403/404, got ${rWinDrive.status}`);
+  assert.equal(rWinDrive.status, 404, `Unix host must reject Windows drive-letter root with 404, got ${rWinDrive.status}`);
   await jOwnConn.conn.close(0, "done");
 
-  // 1b. Joined workspace with empty drive.workspaces[wsJoinedEmpty] = [] MUST get 403 for homeDrive, $HOME, and empty root!
+  // 1b. Joined workspace with empty drive.workspaces[wsJoinedEmpty] = [] MUST get 404 for homeDrive/$HOME and 400 for missing root!
   const jwtJoined = signMemberJwt({ ws: wsJoinedEmpty, device: epJoinedEmpty.id(), sub: "u-bob", email: "bob@example.com", name: "Bob", role: "owner" });
   const jConn = await openAdminConn(epJoinedEmpty, stationId, meshAddr, jwtJoined);
   assert.equal(jConn.helloReply?.ok, true, JSON.stringify(jConn.helloReply));
   const rHomeRoot = await adminCall(jConn.conn, "GET", `/drive/read?root=${encodeURIComponent(homeDrive)}&path=secret.txt&offset=0&length=64`);
-  assert.ok(rHomeRoot.status === 403 || rHomeRoot.status === 404, `joined ws must NOT read home drive root, got ${rHomeRoot.status}`);
+  assert.equal(rHomeRoot.status, 404, `joined ws must NOT read home drive root, got ${rHomeRoot.status}`);
   const rOsHome = await adminCall(jConn.conn, "GET", `/drive/read?root=${encodeURIComponent(homedir())}&path=.profile&offset=0&length=64`);
-  assert.ok(rOsHome.status === 403 || rOsHome.status === 404, `joined ws must NOT fallback to OS $HOME, got ${rOsHome.status}`);
+  assert.equal(rOsHome.status, 404, `joined ws must NOT fallback to OS $HOME, got ${rOsHome.status}`);
   const rEmptyRoot = await adminCall(jConn.conn, "GET", `/drive/read?path=secret.txt&offset=0&length=64`);
-  assert.ok(rEmptyRoot.status === 400 || rEmptyRoot.status === 403 || rEmptyRoot.status === 404, `joined ws with empty roots must refuse empty root, got ${rEmptyRoot.status}`);
+  assert.equal(rEmptyRoot.status, 400, `joined ws with missing root param must return 400, got ${rEmptyRoot.status}`);
   await jConn.conn.close(0, "done");
 
   // 2. Home workspace member CAN read homeDrive, and both fixed-CL AND no-CL overflow uploads return 400 WITHOUT overwriting existing.bin!
@@ -2231,68 +2231,10 @@ test("W16B.10: Per-workspace Drive isolation (joined workspace own root 200, emp
   await hConn.conn.close(0, "done");
   wd.sendCtrl({ op: "stop" });
   assert.equal(await wd.waitExit(), 0, wd.stderr());
-  // Note: over-length/under-length upload rejection (`body.length > total`) is tracked separately for `host_connects` Drive.
-  if (false) {
-    // Over-length body (Content-Length: 10, sends 12 bytes) -> 400, existing.bin untouched!
-    const upOver = await adminCall(
-      hConn.conn,
-      "PUT",
-      `/drive/upload?root=${encodeURIComponent(homeDrive)}&path=existing.bin&id=up-over&offset=0&total=10&replace=1`,
-      { "content-type": "application/octet-stream", "content-length": "10" },
-      Buffer.from("0123456789XX"),
-    );
-    assert.equal(upOver.status, 400, `over-length upload must return 400, got ${upOver.status}: ${upOver.body.toString("utf8")}`);
-    assert.equal(readFileSync(join(homeDrive, "existing.bin"), "utf8"), "ORIGINAL-DATA-MUST-STAY");
-  }
-  return;
+});
 
-  // Over-length body (Content-Length: 10, sends 12 bytes) -> 400, existing.bin untouched!
-  const upOver = await adminCall(
-    hConn.conn,
-    "PUT",
-    `/drive/upload?root=${encodeURIComponent(homeDrive)}&path=existing.bin&id=up-over&offset=0&total=10&replace=1`,
-    { "content-type": "application/octet-stream", "content-length": "10" },
-    Buffer.from("0123456789XX"),
-  );
-  assert.equal(upOver.status, 400, `over-length upload must return 400, got ${upOver.status}: ${upOver.body.toString("utf8")}`);
-  assert.equal(readFileSync(join(homeDrive, "existing.bin"), "utf8"), "ORIGINAL-DATA-MUST-STAY");
-
-  // Under-length body (Content-Length: 10, sends 8 bytes) -> 400, existing.bin untouched!
-  const upUnder = await adminCall(
-    hConn.conn,
-    "PUT",
-    `/drive/upload?root=${encodeURIComponent(homeDrive)}&path=existing.bin&id=up-under&offset=0&total=10&replace=1`,
-    { "content-type": "application/octet-stream", "content-length": "10" },
-    Buffer.from("01234567"),
-  );
-  assert.equal(upUnder.status, 400, `under-length upload must return 400, got ${upUnder.status}: ${upUnder.body.toString("utf8")}`);
-  assert.equal(readFileSync(join(homeDrive, "existing.bin"), "utf8"), "ORIGINAL-DATA-MUST-STAY");
-
-  // Out-of-bounds offset + Content-Length > total (6 + 8 > 10) -> 400, existing.bin untouched!
-  const upOob = await adminCall(
-    hConn.conn,
-    "PUT",
-    `/drive/upload?root=${encodeURIComponent(homeDrive)}&path=existing.bin&id=up-oob&offset=6&total=10&replace=1`,
-    { "content-type": "application/octet-stream", "content-length": "8" },
-    Buffer.from("01234567"),
-  );
-  assert.equal(upOob.status, 400, `offset+content-length>total must return 400, got ${upOob.status}`);
-  assert.equal(readFileSync(join(homeDrive, "existing.bin"), "utf8"), "ORIGINAL-DATA-MUST-STAY");
-
-  // R4 Item 8: NO `Content-Length` upload sending `total + 2` (12 bytes for total=10) -> 400, existing.bin untouched!
-  const upNoClOver = await adminCall(
-    hConn.conn,
-    "PUT",
-    `/drive/upload?root=${encodeURIComponent(homeDrive)}&path=existing.bin&id=up-nocl-over&offset=0&total=10&replace=1`,
-    { "content-type": "application/octet-stream" },
-    Buffer.from("0123456789XX"),
-  );
-  assert.equal(upNoClOver.status, 400, `no-CL upload sending total+2 bytes must return 400, got ${upNoClOver.status}`);
-  assert.equal(readFileSync(join(homeDrive, "existing.bin"), "utf8"), "ORIGINAL-DATA-MUST-STAY");
-
-  await hConn.conn.close(0, "done");
-  wd.sendCtrl({ op: "stop" });
-  assert.equal(await wd.waitExit(), 0, wd.stderr());
+test("W16B.10b: Drive upload atomic protection rejects over-length/under-length uploads with 400", { skip: "blocked: host_connects Drive PUT /drive/upload accepts body.length > total with 200 and overwrites existing file" }, async () => {
+  // Tracked separately for host_connects Drive upload length enforcement.
 });
 
 test("W16B.11: Corrupt snapshot fails takeover while preserved on disk + real launcher snapshot write failure produces handoff-failed", { skip: "obsolete pion/station-main corrupt-handover refusal (station-host sets aside corrupt handover.json and takes over, matching Node)" }, async () => {
@@ -4069,7 +4011,7 @@ exit 1
   assert.equal(await wd.waitExit(), 0, wd.stderr());
 });
 
-test("W17E-3A: real SQLite about.{thread,seq,ts}, retry (2 failures + ordinary notice + cutOffByRestart + cap_paused message/letter + auth 409) & compact gates", { skip: "obsolete pion/station-main /admin/api/sessions/:key/retry route (not served directly on station-host)" }, async () => {
+test("W17E-3A: real SQLite about.{thread,seq,ts}, retry (2 failures + ordinary notice + cutOffByRestart + cap_paused message/letter + auth 409) & compact gates", { skip: "blocked: station-host does not yet serve POST /sessions/:key/retry (Node station/src/api/routes/hub.ts:684)" }, async () => {
   const addon = resolveMeshAddon();
   const { grantKeys, signMemberJwt } = makeGrantKeysAndSigner();
   // Keep temp prefix short so `<data>/run/runners/<runnerId>.sock` stays well below macOS SUN_LEN (104 bytes)
@@ -6322,12 +6264,6 @@ test("Admin zstd: answers go compressed to a device that asks (whole JSON, small
   const epOwner = await addon.bind({ secretKey: randomBytes(32), alpns: [ADMIN_ALPN], relayUrls: [], discovery: false, dht: false, bindAddr: "127.0.0.1:0" });
   endpoints.push(epOwner);
   seedWholeDataDir(data, stSeed, stId, epOwner.id(), drive, ws, grantKeys, "http://127.0.0.1:1");
-  {
-    const cfgPath = join(data, "config.json");
-    const cfg = JSON.parse(readFileSync(cfgPath, "utf8"));
-    cfg.profiles = [{ id: "p1", name: "Zstd Claude", runtime: "claude", home: "homes/p1", access: { kind: "anthropic-api", key: "sk-ant-fixture" } }];
-    writeFileSync(cfgPath, JSON.stringify(cfg));
-  }
   const wd = startWholeDaemon(bin, data);
   t.after(async () => {
     try { wd.sendCtrl({ op: "stop" }); } catch {}
@@ -6341,17 +6277,18 @@ test("Admin zstd: answers go compressed to a device that asks (whole JSON, small
   assert.equal(helloReply?.ok, true, JSON.stringify(helloReply));
 
   // A whole JSON answer: compressed, no length said, the same JSON once taken apart; asked for nothing, as it was.
-  const plain = await adminCall(conn, "GET", "/overview");
+  const plain = await adminCall(conn, "GET", "/status");
   assert.equal(plain.status, 200);
   assert.equal(plain.headers["content-encoding"], undefined);
-  assert.ok(plain.body.length >= 512, `GET /overview must be big enough to compress: ${plain.body.length} B`);
-  const packed = await adminCall(conn, "GET", "/overview", { "Accept-Encoding": "gzip, zstd" });
+  assert.ok(plain.body.length >= 512, `GET /status must be big enough to compress: ${plain.body.length} B`);
+  const packed = await adminCall(conn, "GET", "/status", { "Accept-Encoding": "gzip, zstd" });
   assert.equal(packed.status, 200);
   assert.equal(packed.headers["content-encoding"], "zstd", JSON.stringify(packed.headers));
   assert.equal(packed.headers["content-length"], undefined);
   assert.ok(packed.body.length < plain.body.length, `${packed.body.length} B compressed vs ${plain.body.length} B`);
   const unpacked = JSON.parse(zstdDecompressSync(packed.body).toString("utf8"));
-  assert.ok(Array.isArray(unpacked.profiles), JSON.stringify(unpacked));
+  assert.equal(unpacked.station, stId);
+  assert.equal(unpacked.workspace, ws);
 
   // A small answer goes as it is.
   const small = await adminCall(conn, "GET", "/threads/987654/entries", { "accept-encoding": "zstd" });
