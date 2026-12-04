@@ -876,3 +876,91 @@ test "vault W6D-2 R4: the root pinned moving while the first station is waited o
   vt_must(said.contains("auth_stale"), "taken back: " + said)
   vt_must(first.count("PUT /vault/vaults") == 1, "the first alone sent it")
 }
+
+/// Alice's core over two stations, the second (`VR5_ST_B`) named and mounted beside the first.
+fn w2_two(rt : effect::Runtime, name : String) -> (W2, VtStation) {
+  let w = w2_core(rt, name)
+  let st_b = VtStation::new()
+  let raw = "{\"id\":\"" + LW_WS + "\",\"name\":\"W\",\"locked\":false,\"members\":[{\"sub\":\"u-alice\",\"email\":\"alice@example.com\",\"name\":\"Alice\",\"role\":\"owner\"}],\"stations\":[{\"id\":\"" + LW_ST + "\",\"name\":\"Station One\"},{\"id\":\"" + VR5_ST_B + "\",\"name\":\"Station Two\"}]}"
+  let _ = w.core.db.run(sql_workspace_put(), params=[base_codec::json_str(LW_WS), base_codec::json_str(raw), base_codec::json_int64(2000L)])
+  w.core.attach_station_transport(LW_WS + "/" + VR5_ST_B, st_b.transport(), workspace=LW_WS)
+  (w, st_b)
+}
+
+/// Every answer of both held and let go of one at a time until one of them is sent `what`; then the root pinned moved
+/// (the person's own lock begun anew elsewhere and pinned here), that station never answering, and the other station's
+/// wait passed: what the other was sent of `what`, and the call's answer.
+fn w2_root_moves_at(w : W2, st_b : VtStation, id : Int, words : String, what : String) -> (Int, String) {
+  let rt = w.core.rt
+  w.st.hold = true
+  st_b.hold = true
+  let _ = w.core.handle_wire("{\"id\":" + id.to_string() + ",\"call\":\"vault.recover\",\"params\":{" + vt_ws() + ",\"words\":\"" + words + "\"}}")
+  let _ = rt.run_ready()
+  let mut rounds = 0
+  while w.st.count(what) + st_b.count(what) == 0 {
+    let from = if w.st.held.length() > 0 { w.st.held } else { st_b.held }
+    vt_must(from.length() > 0 && rounds < 600, "stalled: " + w.st.seen.join(" | ") + " || " + st_b.seen.join(" | "))
+    let f = from[0]
+    let rest = from.copy()
+    from.clear()
+    for i in 1..<rest.length() {
+      from.push(rest[i])
+    }
+    f()
+    let _ = rt.run_ready()
+    rounds += 1
+  }
+  let (first, other) = if w.st.count(what) > 0 { (w.st, st_b) } else { (st_b, w.st) }
+  let before = other.count(what)
+  let c = pl_genesis(lw_seed(699), Some(ed25519_key_id(lw_keys().a1_sign)))
+  w.core.person_lock_entries = [form_to_codec(c)]
+  other.hold = false
+  first.held.clear()
+  rt.advance(VAULT_WRITE_TRY_MS + 1)
+  let _ = rt.run_ready()
+  (other.count(what) - before, vr_answer(w.core, id))
+}
+
+test "vault W6D-2 R5: the root pinned moving while an item's first station is waited on writes the item to no other" {
+  let rt = effect::Runtime::new()
+  let (w, st_b) = w2_two(rt, "w2-item-root")
+  let (words, rpub, spub, sseed) = w2_words(701)
+  let key = lw_seed(702)
+  let chain_a = w2_chain_a(Some((spub, sseed)))
+  st_b.vaults.set(W2_VAULT, w2_vault(key, rpub, 0L, 0L))
+  st_b.items.set(W2_VAULT + "/i_01J00000000000000000000AA1", w2_item(key, "i_01J00000000000000000000AA1", 0L, "s-1"))
+  st_b.boxes_more.push(("ownChains", base_codec::json_arr([w2_codec_chain(chain_a)])))
+  w2_replaced(w, chain_a, key, rpub, [("i_01J00000000000000000000AA1", "s-1")])
+  let (sent, said) = w2_root_moves_at(w, st_b, 2, words, "PUT /vault/items")
+  vt_must(sent == 0, "no other station sent the item: " + sent.to_string())
+  vt_must(said.contains("auth_stale"), "taken back: " + said)
+}
+
+test "vault W6D-2 R5: the root pinned moving while a vault's words are written on its first station writes it to no other" {
+  let rt = effect::Runtime::new()
+  let (w, st_b) = w2_two(rt, "w2-heal-root")
+  let (words, rpub, _, _) = w2_words(711)
+  let (_, other_pub, _, _) = w2_words(712)
+  let key = lw_seed(713)
+  // (a vault of this device's on root B, keyed here, sealed to the words but saying another key: healed by them)
+  let id = "v_01J00000000000000000000HH1"
+  let ctx = vault_core::key_context(LW_WS, id, 0L)
+  let mine = match vault_core::try_seal_with(vt_box_pub(), key, ctx, lw_seed(714)) { Some(x) => x; None => panic("seal") }
+  let rec = match vault_core::try_seal_with(rpub, key, ctx, lw_seed(715)) { Some(x) => x; None => panic("seal") }
+  let body = base_codec::json_obj([
+    ("v", base_codec::json_int(1)), ("ws", base_codec::json_str(LW_WS)), ("id", base_codec::json_str(id)), ("seq", base_codec::json_int(0)),
+    ("owner", base_codec::json_str(W2_SUB)), ("name", base_codec::json_str("Heal")), ("members", base_codec::json_arr([base_codec::json_str(W2_SUB)])),
+    ("epoch", base_codec::json_int(0)), ("keys", base_codec::json_arr([base_codec::json_obj([("cert", vt_cert(lw_keys(), 100)), ("wrapped", base_codec::json_str(mine))])])),
+    ("recovery", base_codec::json_str(rec)), ("recoveryPub", base_codec::json_str(other_pub)), ("recoveryEpoch", base_codec::json_int(0)), ("at", base_codec::json_int(600)),
+  ])
+  let v = match w.core.vault_sign(body, vault_core::tag_vault) { Ok(x) => x; Err(e) => panic(e.message) }
+  w.st.vaults.set(id, v)
+  st_b.vaults.set(id, v)
+  let _ = vt_topic(w.core, 1, "vaults", "")
+  let _ = rt.run_ready()
+  let lock = match w.core.vault_ready(LW_WS) { Ok(x) => x.0; Err(e) => panic(e.message) }
+  vt_must(vault_trusted(lock, v), "taken by root B")
+  let (sent, said) = w2_root_moves_at(w, st_b, 2, words, "PUT /vault/vaults")
+  vt_must(sent == 0, "no other station sent the vault: " + sent.to_string())
+  vt_must(said.contains("auth_stale"), "taken back: " + said)
+}

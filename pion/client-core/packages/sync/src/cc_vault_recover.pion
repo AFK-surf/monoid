@@ -708,10 +708,14 @@ fn ClientCore::vault_recover_one(
     next()
     return
   }
+  let fence = fn() -> Option[protocol::CoreError] { self.vault_rec_fence(r, v_cap) }
   let write = fn() -> Unit {
-    if !ok() {
-      k(Err(self.vault_stale()))
-      return
+    match fence() {
+      Some(e) => {
+        k(Err(e))
+        return
+      }
+      None => ()
     }
     let ctx = vault_core::key_context(r.ws, id, vj_num(v, "epoch"))
     let keys : Array[base_codec::Json] = []
@@ -757,7 +761,7 @@ fn ClientCore::vault_recover_one(
         return
       }
     }
-    self.vault_put_vault_k(r.ws, signed, self.vault_host_of(r.ws, id), v_cap, true, fn(p : Result[base_codec::Json, protocol::CoreError]) -> Unit {
+    self.vault_put_vault_k(r.ws, signed, self.vault_host_of(r.ws, id), v_cap, true, fence~, fn(p : Result[base_codec::Json, protocol::CoreError]) -> Unit {
       match p {
         Err(e) => k(Err(e))
         Ok(updated) => {

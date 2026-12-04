@@ -1174,7 +1174,8 @@ fn ClientCore::vault_migrate_item_k(self : ClientCore, m : VaultMigrating, i : I
     }
   }
   let strict = self.vault_station_ids(ws).length() > 0
-  self.vault_put_item_k(ws, signed, m.committed, m.cap, strict, fn(p : Result[base_codec::Json, protocol::CoreError]) -> Unit {
+  let fence = fn() -> Option[protocol::CoreError] { self.vault_rec_fence(m.r, m.cap) }
+  self.vault_put_item_k(ws, signed, m.committed, m.cap, strict, fence~, fn(p : Result[base_codec::Json, protocol::CoreError]) -> Unit {
     let e = match p {
       Ok(_) => {
         next()
@@ -1253,7 +1254,7 @@ fn ClientCore::vault_migrate_item_k(self : ClientCore, m : VaultMigrating, i : I
           }
         }
         next()
-      }, copy=true)
+      }, copy=true, fence~)
     })
   })
 }
