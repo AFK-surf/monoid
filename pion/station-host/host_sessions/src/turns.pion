@@ -50,6 +50,7 @@ struct TurnOwner {
   rooms : RoomUses
   mut inbox_changed : Bool
   assets : String
+  site_instructions : String
   failed_input : Map[String,String]
   quota_generation : Map[String,String]
   warm : Map[String,WarmRunner]
@@ -216,7 +217,7 @@ fn deliver_pending(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, own
 fn start_runner(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner : TurnOwner, row : Map[String,base_codec::Json], key : String, turn : String, prompt : String, compact : Bool, prior : Array[String] = []) -> Result[Unit,String] {
   cancel_waiting(owner,key)
   let lent = owner.borrow.take(w,owner,text_column(row,"profile"),text_column(row,"runtime"),text_column(row,"ws"))?
-  let (spec,home,instructions) = plan(w,db,owner.data,owner.assets,owner.port,row,lent)?
+  let (spec,home,instructions) = plan(w,db,owner.data,owner.assets,owner.port,owner.site_instructions,row,lent)?
   let keyarg = base_codec::json_str(key)
   e.store("setRunning",[keyarg,base_codec::json_bool(true)])?
   let stop = host_runtime::CancelToken::new()

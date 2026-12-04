@@ -117,7 +117,7 @@ test("a member reads their own workspace's chats, jobs and status on a fresh sto
     const kept = readJson(join(a.data, "run", "kept-sends.json")).keptSends;
     const homeSend = kept.find((send: { key: string }) => send.key === "k1");
     assert.ok(homeSend);
-    assert.equal(homeSend.workspace, undefined, "Node's home viewer uses the slot without a workspace");
+    assert.equal(homeSend.workspace, "w1", "the kept send preserves the home JWT workspace as Node does");
     assert.equal(Buffer.from(homeSend.body, "base64").toString("utf8"), first.text);
     // Two of a keyed write at once: the second waits for the first's answer, and is given it.
     const [x, y] = await Promise.all([1, 2].map(() => ask(home, "POST", `/threads/${thread}/messages`, { "idempotency-key": "k2" }, { text: "twice at once" })));

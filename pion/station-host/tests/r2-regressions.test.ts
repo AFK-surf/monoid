@@ -420,6 +420,9 @@ test("a Claude chat receives station instructions and resumes its SQLite session
   mkdirSync(profile, { recursive: true });
   mkdirSync(join(data, "agent/skills/machines"), { recursive: true });
   writeFileSync(join(data, "agent/MEMORY.md"), "Fixture workspace memory");
+  writeFileSync(join(data, "agent/INSTRUCTIONS.md"), "Agent-local decoy");
+  const deployedInstructions = join(data, "deployment.md");
+  writeFileSync(deployedInstructions, "  Fixture deployment instructions  ");
   writeFileSync(join(data, "agent/skills/machines/here.md"), "Fixture station memory", { mode: 0o644 });
   writeFileSync(join(data, "config.json"), JSON.stringify({
     maxWarmClaude: 0,
@@ -444,7 +447,7 @@ test("a Claude chat receives station instructions and resumes its SQLite session
       'printf \'{"type":"result","subtype":"success","is_error":false,"session_id":"%s","result":"done"}\\n\' "$sid"',
     ].join("\n") + "\n",
   });
-  const env = { PATH: path, STILLFAIL_RUNNER: process.env.STILLFAIL_RUNNER ?? "" };
+  const env = { PATH: path, STILLFAIL_RUNNER: process.env.STILLFAIL_RUNNER ?? "", STILLFAIL_SITE_INSTRUCTIONS: deployedInstructions };
   const ready = async (station: Launched) => {
     await station.next("ready", (m) => m.ready === true);
     const port = (await station.next("mcp", (m) => m.serving === "mcp")).port as number;
@@ -463,6 +466,15 @@ test("a Claude chat receives station instructions and resumes its SQLite session
     const opened = await ask(port, "/admin-api/sessions", { body: JSON.stringify({ runtime: "claude", profile: "cc" }) });
     assert.equal(opened.status, 200, opened.body);
     const { key, thread: { id: thread } } = JSON.parse(opened.body);
+    {
+      using db = new DatabaseSync(join(data, "stillfail.db"), { readOnly: true });
+      const workspace = db.prepare("SELECT workspace FROM sessions WHERE key=?").get(key)?.workspace;
+      assert.equal(typeof workspace, "string");
+      writeFileSync(join(String(workspace), ".stillfail-preset.json"), JSON.stringify({
+        id: "example", name: "Fixture preset", instructions: "Fixture preset instructions",
+        dirs: [{ path: "/project", skills: ["fixture-skill"], guides: [{ file: "AGENTS.md", text: "Fixture folder guide", whole: false }] }],
+      }));
+    }
     const send = async (port: number, text: string) => {
       const sent = await ask(port, "/admin-api/threads/" + thread + "/messages", { body: JSON.stringify({ text }) });
       assert.equal(sent.status, 200, sent.body);
@@ -473,9 +485,16 @@ test("a Claude chat receives station instructions and resumes its SQLite session
     assert.match(String(saved), /^[\da-f]{8}-[\da-f]{4}-4[\da-f]{3}-[89ab][\da-f]{3}-[\da-f]{12}$/);
     assert.equal(readFileSync(join(profile, "launches"), "utf8").trim(), "--session-id " + saved);
     const instructions = readFileSync(join(profile, "prompt"), "utf8");
-    for (const expected of ["You work on this machine", "Fixture workspace memory", "Fixture station memory", "chat_state"]) {
+    for (const expected of [
+      "You work on this machine", "Fixture workspace memory", "Fixture station memory", "chat_state",
+      "Fixture deployment instructions", 'the preset "Fixture preset"', ".agents/skills): fixture-skill;",
+      '<folder-instructions path="/project/AGENTS.md">\nFixture folder guide\n(only its start: read the rest there)',
+      "<preset-instructions>\nFixture preset instructions\n</preset-instructions>",
+    ]) {
       assert.ok(instructions.includes(expected), expected);
     }
+    assert.ok(!instructions.includes("Agent-local decoy"));
+    assert.ok(instructions.indexOf("Fixture workspace memory") < instructions.indexOf("Fixture preset instructions"));
     const disallowed = readFileSync(join(profile, "disallowed"), "utf8").trim().split(",");
     for (const name of ["ScheduleWakeup", "CronCreate", "CronDelete", "CronList"]) assert.ok(disallowed.includes(name), name);
     station.tell({ op: "stop" });

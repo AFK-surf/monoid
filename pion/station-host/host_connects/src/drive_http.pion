@@ -52,7 +52,6 @@ pub struct DriveHttpState {
   // Who asked each transfer (`DriveViewer.who`): a member is told their own (routes/transfers.ts).
   owners : Mutex[Map[String, String]]
   grants : Mutex[Map[String, DriveGrantRecord]]
-  uploads : Mutex[Bool]
   next_id : AtomicInt
 }
 
@@ -61,7 +60,6 @@ pub fn DriveHttpState::new() -> DriveHttpState {
     records: Mutex::new(Map::new()),
     owners: Mutex::new(Map::new()),
     grants: Mutex::new(Map::new()),
-    uploads: Mutex::new(false),
     next_id: AtomicInt::new(1),
   }
 }
@@ -446,10 +444,7 @@ pub fn execute_drive_http(
       let off = drive_upload_number(params.get("offset").unwrap_or("0"))
       let tot = drive_upload_number(params.get("total").unwrap_or(""))
       let replace = params.get("replace") == Some("1")
-      let _ = state.uploads.lock()
-      let uploaded = drive_op_upload(w, data, viewer, root, rel, id, off, tot, body_raw.to_bytes(), replace, eff_anywhere)
-      state.uploads.unlock()
-      match uploaded {
+      match drive_op_upload(w, data, viewer, root, rel, id, off, tot, body_raw.to_bytes(), replace, eff_anywhere) {
         Ok((have, entry_opt)) => json_ok_reply(base_codec::json_obj([
           ("have", base_codec::json_int64(have)),
           ("entry", entry_opt.unwrap_or(base_codec::json_null())),

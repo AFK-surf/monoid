@@ -101,7 +101,7 @@ test "P1-4: Drive ZIP refuses escaping symlinks, same-path replace preserves sou
   debug_assert(read_file_bytes(root + "/a.txt").is_ok(), "cross-station refusal does not move or delete local source")
 
   // 6. R2 P1-2a: hc_path_write_at refuses writing through a pre-placed symlink (O_NOFOLLOW) and leaves target untouched.
-  let sym_tmp = root + "/.stillfail-up-sym1"
+  let sym_tmp = root + "/.stillfail-up-sym1.part"
   debug_assert(hc_symlink((base + "/outside.txt").as_cstr(), sym_tmp.as_cstr()) == 0, "create upload symlink")
   let sz_p = ptr_alloc(8L)
   let payload = "clobbered"

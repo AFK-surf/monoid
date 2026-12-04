@@ -180,7 +180,7 @@ fn profile_entry_json(w : World, data : String, id : String) -> base_codec::Json
   }
 }
 
-fn plan(w : World, db : sql_db::Db, data : String, assets : String, port : Int, row : Map[String,base_codec::Json], lent : Option[String]) -> Result[(station_drivers::DriverLaunchSpec,String,String),String] {
+fn plan(w : World, db : sql_db::Db, data : String, assets : String, port : Int, site : String, row : Map[String,base_codec::Json], lent : Option[String]) -> Result[(station_drivers::DriverLaunchSpec,String,String),String] {
   let runtime = text_column(row,"runtime")
   let profile_id = text_column(row,"profile")
   let profile = profile_config(w,data,profile_id,runtime)?
@@ -193,7 +193,7 @@ fn plan(w : World, db : sql_db::Db, data : String, assets : String, port : Int, 
   let cwd = resolve_session_cwd(db,data,row,home)?
   let skey = text_column(row,"key")
   let opts = station_drivers::OpenOptions::new(skey,profile,cwd,"http://127.0.0.1:"+port.to_string()+"/mcp",text_column(row,"token"),env_get(w,"HOME").unwrap_or(""),fn(p : String) -> Bool { fs_exists(w,p) },fn() -> String { new_id(w) })
-  let instructions = launch_instructions(w, db, data, row, cwd, home)?
+  let instructions = launch_instructions(w, db, data, row, cwd, home, site)?
   let fast = match row.get("fast") { Some(Num(n,_)) => Some(n != 0.0); _ => None }
   // (its workspace's skills, linked where the runtime reads them: none for a session opened in a folder of its own,
   // actor.ts `openOptions`)
@@ -237,22 +237,24 @@ fn plan(w : World, db : sql_db::Db, data : String, assets : String, port : Int, 
   Ok((spec,profile.home,instructions))
 }
 
-// As in actor.ts `openOptions`, a session continued from a terminal keeps its original system prompt.
-fn launch_instructions(w : World, db : sql_db::Db, data : String, row : Map[String, base_codec::Json], cwd : String, home : Option[String]) -> Result[String, String] {
+// A session continued from a terminal keeps its original prompt until its context is cleared (actor.ts).
+fn launch_instructions(w : World, db : sql_db::Db, data : String, row : Map[String, base_codec::Json], cwd : String, home : Option[String], site : String) -> Result[String, String] {
   let key = text_column(row, "key")
   let channel = if key.starts_with("channel:") {
     db.first("SELECT outbound_mode, system_instructions FROM cloud_channel_sessions WHERE chat_key=? LIMIT 1", [base_codec::json_str(key)]).unwrap_or(None)
   } else { None }
   let extra = match channel { Some(r) => text_column(r, "system_instructions").trim(); None => "" }
   let isolated = match channel { Some(r) => text_column(r, "outbound_mode") == "mcp_only"; None => false }
-  if !isolated && text_column(row, "cwd") != "" { return Ok(extra) }
+  let project = optional(text_column(row, "cwd"))
+  if !isolated && project.is_some() && !terminal_context_cleared(db, row) { return Ok(extra) }
   let own_name = match disk_json(w, data + "/mesh/cloud.json") {
     Ok(c) => { let n = field(c, "name").trim(); if n != "" { n } else { station_sys::hostname() } }
     Err(_) => station_sys::hostname()
   }
   let repos = data + "/repos"
+  let room = if project.is_none() { cwd } else { text_column(row, "workspace") }
   if isolated {
-    let rules = station_drivers::isolated_session_instructions(cwd, repos, own_name, station_sys::os_name())
+    let rules = station_drivers::isolated_session_instructions(room, repos, own_name, station_sys::os_name())
     return Ok(if extra == "" { rules } else { rules + "\n\n" + extra })
   }
   let workspace = optional(text_column(row, "ws"))
@@ -269,17 +271,53 @@ fn launch_instructions(w : World, db : sql_db::Db, data : String, row : Map[Stri
   } else { creator }
   let machine = launch_memory_entry(agent, "skills/machines", station_drivers::station_tag(own_name))
   let personal = launch_memory_entry(agent, "skills/people", station_drivers::person_tag(person))
-  let memory = station_drivers::read_memory(mem_path, raw, [], own_name, machine, person, personal, "/")
-  let site = match station_sys::read_file_strict(agent + "/INSTRUCTIONS.md") {
+  let memory = station_drivers::read_memory(mem_path, raw, launch_skills_beside(agent), own_name, machine, person, personal, "/")
+  let instructions = station_drivers::session_instructions(room, project, repos, mem_path, memory, site, own_name, true, true, person, comma_memory=comma)
+  let preset = if project.is_none() {
+    match station_sys::read_file_strict(cwd + "/.stillfail-preset.json") { Ok(b) => preset_copy_instructions(b.to_string()); Err(_) => "" }
+  } else { "" }
+  Ok(instructions + preset + (if extra == "" { "" } else { "\n\n" + extra }))
+}
+
+// actor.ts openAgent checks the kept runtime history when the current runtime ID was cleared.
+fn terminal_context_cleared(db : sql_db::Db, row : Map[String, base_codec::Json]) -> Bool {
+  if text_column(row, "runtime_session_id") != "" { return false }
+  match db.first("SELECT 1 FROM runtime_sessions WHERE session_key=? LIMIT 1", [sql_db::row_val(row, "key")]) {
+    Ok(Some(_)) => true
+    _ => false
+  }
+}
+
+fn launch_site_instructions(get_env : (String) -> Option[String]) -> String {
+  let path = get_env("STILLFAIL_SITE_INSTRUCTIONS").unwrap_or("")
+  if path == "" { return "" }
+  // Deployment configuration may name a symlink to the site instructions.
+  match station_sys::read_file_strict(station_sys::realpath(path).unwrap_or(path)) {
     Ok(b) => station_drivers::read_site_instructions(b.to_string())
     Err(_) => ""
   }
-  Ok(station_drivers::session_instructions(cwd, None, repos, mem_path, memory, site, own_name, true, true, person, comma_memory=comma, extra_instructions=optional(extra)))
+}
+
+fn launch_skills_beside(agent : String) -> Array[(String, String)] {
+  let skills : Array[(String, String)] = []
+  let names = station_sys::read_dir(agent + "/skills").unwrap_or([])
+  names.sort()
+  for name in names {
+    let dir = agent + "/skills/" + name
+    if !station_sys::lstat_raw(dir).unwrap_or("").starts_with("dir|") { continue }
+    let rel = "skills/" + name + "/SKILL.md"
+    match station_sys::read_file_strict(agent + "/" + rel) {
+      Ok(bytes) => skills.push((rel, bytes.to_string()))
+      Err(_) => ()
+    }
+  }
+  skills
 }
 
 fn launch_memory_entry(agent : String, dir : String, tag : String) -> Option[station_drivers::MemoryFileEntry] {
   if tag == "" { return None }
-  match station_sys::read_public_under_nofollow(agent, dir + "/" + tag + ".md", 0L, 4096L) {
+  let cap = station_drivers::STATION_MEMORY_MAX + station_drivers::MEMORY_READ_SLACK
+  match station_sys::read_public_under_nofollow(agent, dir + "/" + tag + ".md", 0L, cap.to_int64()) {
     Some((content, size)) => Some(station_drivers::MemoryFileEntry::{ is_regular: true, is_symlink: false, mode: 420, total_bytes: size.to_int(), opened_nofollow: true, content: content })
     None => None
   }

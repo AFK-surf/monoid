@@ -109,6 +109,7 @@ test("members' drive over the member door: upload, list, read whole with its hea
     const short = await part("up-parts", "0", "10", "12345678", "8");
     assert.equal(short.status, 200, short.body.toString());
     assert.deepEqual(json(short.body), { have: 8, entry: null });
+    assert.equal(readFileSync(join(homeRoot, ".stillfail-up-up-parts.part"), "utf8"), "12345678");
     assert.deepEqual(readFileSync(target), original);
     const badFinal = await part("up-parts", "8", "10", "901");
     assert.equal(badFinal.status, 400, badFinal.body.toString());
@@ -117,6 +118,15 @@ test("members' drive over the member door: upload, list, read whole with its hea
     assert.equal(final.status, 200, final.body.toString());
     assert.equal(json(final.body).entry.size, 10);
     assert.equal(readFileSync(target, "utf8"), "1234567890");
+    assert.ok(readdirSync(homeRoot).every((name) => !name.startsWith(".stillfail-up-")));
+
+    for (const [id, stage] of [["peer", ".stillfail-up-peer.part"], ["legacy", ".stillfail-up-legacy"]]) {
+      writeFileSync(join(homeRoot, stage), "from-handoff");
+      const resumed = await part(id!, "12", "13", "!", "1");
+      assert.equal(resumed.status, 200, resumed.body.toString());
+      assert.equal(readFileSync(target, "utf8"), "from-handoff!");
+      assert.ok(readdirSync(homeRoot).every((name) => !name.startsWith(".stillfail-up-")));
+    }
 
     // A keyed drive write is done once: its retry is given the first answer, its headers too, nothing made twice.
     const mk = () => adminRaw(home.conn, "POST", "/drive/mkdir", { "content-type": "application/json", "idempotency-key": "mk1" }, Buffer.from(JSON.stringify({ root: homeRoot, path: "made" })));
