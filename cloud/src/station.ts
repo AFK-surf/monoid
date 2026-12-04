@@ -8,7 +8,7 @@ import { header } from "./compat";
 import { CLOSE, SILENT_MS, sockets, type Delivery } from "./directory";
 import { personLockReplyFrame, personLockRetryFrame, readPersonalLockWithRetry } from "./directory/sockets";
 import type { Env } from "./env";
-import { RELAY_TOKEN_TTL_SEC, signRelayToken } from "./grants";
+import { RELAY_TOKEN_TTL_SEC, relayTokenFrame } from "./grants";
 
 /** How long a station's socket opening is taken as noted (`fetch`): one replacing it meanwhile, same version, only reads its state. */
 const STATION_SEEN_WINDOW_SEC = 300;
@@ -20,12 +20,6 @@ type Attachment = { station: string; at: number; gen: number; dropped?: boolean;
 /** A station's relay token is given again once half its life has gone, at the heartbeat's check (`sweep`). */
 const RELAY_TOKEN_RENEW_MS = (RELAY_TOKEN_TTL_SEC * 1000) / 2;
 
-/** The station's relay token (grants.ts signRelayToken) as a frame of its presence socket: `{ type: "relay_token", token,
- * expires_at }`, which a station from before it ignores. */
-async function relayTokenFrame(env: Env, station: string): Promise<string> {
-  const { token, expires_at } = await signRelayToken(env, station, { st: station });
-  return JSON.stringify({ type: "relay_token", token, expires_at });
-}
 
 /** `frame` for a socket of `origin`: a state frame naming that origin (the Directory names this cloud's own). */
 function framed(frame: string, origin: string | undefined): string {

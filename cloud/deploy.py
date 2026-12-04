@@ -49,6 +49,7 @@ else ~/stillfail-deploy:
             nothing else (POST /v1/admin/feedback/list and /v1/admin/feedback/<id>/status, the team's feedback
             monitor's). Without it nobody reads or marks them so.
   admin     STILLFAIL_ADMIN_EMAIL, or <deploy>/admin-email: the operator console's Google account.
+  relay     STILLFAIL_RELAY_ACCESS, or <deploy>/relay-access: whether the relay asks for relay tokens (observe, enforce).
 Cloudflare: an interactive `wrangler login` (or CLOUDFLARE_API_TOKEN). Docker (OrbStack) builds the relay image.
 """
 import argparse
@@ -110,6 +111,19 @@ FORWARD_TO = DEPLOY / "forward-to"
 FORWARD_SECRET = DEPLOY / "forward-secret"
 # Present while accounts move between clouds (src/move.ts): every other call answered 503 moving.
 MOVING = DEPLOY / "moving"
+
+
+def relay_access() -> str | None:
+    """STILLFAIL_RELAY_ACCESS, else <deploy>/relay-access: `observe` or `enforce` (relay-worker.ts RELAY_ACCESS)."""
+    value = env_var("RELAY_ACCESS")
+    path = DEPLOY / "relay-access"
+    if value is None and path.exists():
+        value = path.read_text().strip()
+    if value in (None, "", "off"):
+        return None
+    if value not in ("observe", "enforce"):
+        sys.exit(f"relay access is off, observe or enforce, not {value!r}")
+    return value
 
 
 def admin_email(dry_run: bool) -> str:
@@ -700,10 +714,11 @@ def main() -> None:
                 config["vars"]["CI_NATIVE_R2_ACCOUNT_ID"] = account
             if not beta:
                 config = without_beta(config)
-        # Whether the relay asks clients for a relay token (relay-worker.ts RELAY_ACCESS): off unless STILLFAIL_RELAY_ACCESS
-        # says `observe` or `enforce` (docs/operations.md).
-        if part == "relay" and env_var("RELAY_ACCESS"):
-            config["vars"] = {**config["vars"], "RELAY_ACCESS": env_var("RELAY_ACCESS")}
+        # Whether the relay asks clients for a relay token (relay-worker.ts RELAY_ACCESS): STILLFAIL_RELAY_ACCESS, else
+        # <deploy>/relay-access, so a later deploy that names none keeps it rather than turning it off; off without
+        # either (docs/operations.md).
+        if part == "relay" and relay_access():
+            config["vars"] = {**config["vars"], "RELAY_ACCESS": relay_access()}
         local = ROOT / PARTS[part].replace(".jsonc", ".local.json")
         local.write_text(json.dumps(config, indent=2) + "\n")
         print(f"{'bundling' if args.dry_run else 'deploying'} {part} ({config['name']})", flush=True)
@@ -713,20 +728,26 @@ def main() -> None:
             print(f"bundled {part}", flush=True)
             return
         extra = ["--containers-rollout", "immediate"] if part == "relay" else []
+        # The relay's secrets first: its container reads them as it starts (RELAY_TOKEN_KEYS), and this deploy restarts it.
+        if part == "relay":
+            put_secrets(part, local, env)
         wrangler("deploy", "--config", str(local), *extra, env=env, capture=True)
         if part == "web-beta":
             print(f"kept the build for promote-web in {keep_build()}", flush=True)
         if part in ("web", "web-beta"):
             say_web_build(REPO / "dist" / "cloud-web", beta=part == "web-beta", account=account, env=env)
-        if part in secrets_of:
-            given = secrets_of[part]()
-            with tempfile.TemporaryDirectory(prefix="stillfail-secrets-") as directory:
-                path = Path(directory) / "secrets.json"
-                write_private(path, given)
-                wrangler("secret", "bulk", str(path), "--config", str(local), env=env, capture=True)
-            if part == "api":
-                drop_unset(given, local, env)
+        if part in secrets_of and part != "relay":
+            put_secrets(part, local, env)
         print(f"deployed {part}", flush=True)
+
+    def put_secrets(part: str, local: Path, env) -> None:
+        given = secrets_of[part]()
+        with tempfile.TemporaryDirectory(prefix="stillfail-secrets-") as directory:
+            path = Path(directory) / "secrets.json"
+            write_private(path, given)
+            wrangler("secret", "bulk", str(path), "--config", str(local), env=env, capture=True)
+        if part == "api":
+            drop_unset(given, local, env)
 
     # Docker only builds the relay's image: the other parts deploy without it (a CI runner may have none).
     with docker_env() if "relay" in parts else nullcontext(dict(os.environ)) as env:

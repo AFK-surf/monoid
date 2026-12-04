@@ -6,6 +6,7 @@ set -eu
 # who carries a valid relay token (metrics access_token_*); `enforce` lets in only those. A token is the cloud's
 # (grants.ts signRelayToken), signed by one of RELAY_TOKEN_KEYS for the endpoint the handshake proved, which the
 # Worker passes on as `Authorization: Bearer`.
+# (before any table: a top-level key, or a table of its own)
 access='access = "everyone"'
 case "${RELAY_ACCESS:-off}" in
   observe|enforce)
@@ -23,9 +24,9 @@ http_bind_addr = "0.0.0.0:8080"
 enable_quic_addr_discovery = false
 enable_metrics = true
 metrics_bind_addr = "0.0.0.0:9090"
+$access
 [limits.client_rx]
 bytes_per_second = 4194304
 max_burst_bytes = 8388608
-$access
 CONF
 exec /usr/local/bin/iroh-relay --config-path /tmp/relay.toml

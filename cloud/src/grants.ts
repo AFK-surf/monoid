@@ -80,6 +80,13 @@ export async function signRelayToken(env: Env, endpoint: string, whose: { acc: s
   return { token, expires_at: expires };
 }
 
+/** A station's relay token as a frame of its presence socket: `{ type: "relay_token", token, expires_at }`, which a
+ * station from before it ignores (station.ts, and directory/sockets.ts where the sockets are the Directory's). */
+export async function relayTokenFrame(env: Env, station: string): Promise<string> {
+  const { token, expires_at } = await signRelayToken(env, station, { st: station });
+  return JSON.stringify({ type: "relay_token", token, expires_at });
+}
+
 const hexBytes = (hex: string) => Uint8Array.from(hex.match(/../g)!, (b) => parseInt(b, 16));
 export const validKeyHex = (value: unknown): value is string => typeof value === "string" && /^[0-9a-f]{64}$/.test(value);
 
