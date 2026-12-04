@@ -200,6 +200,11 @@ fn clear_runtime_ephemeral_caches(sess : RuntimeSession) -> Unit {
 
 fn bump_runtime_session_gen(sess : RuntimeSession) -> Int64 {
   sess.session_gen += 1L
+  // Retire every old socket. A same-account sign-in can reuse the pool and its attached station wrappers.
+  match sess.hub_pool {
+    Some(pool) => pool.close()
+    None => ()
+  }
   clear_all_ws_confirm_401_state(sess)
   // (stations waiting to be dialed for the session that ended: none dialed for the next)
   autodial_waits_let_go(sess)

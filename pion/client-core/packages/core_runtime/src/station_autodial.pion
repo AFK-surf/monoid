@@ -58,10 +58,10 @@ fn let_go_autodialed(sess : RuntimeSession, addr : String) -> Unit {
 /// Link every station the cloud lists that is not linked yet (again where its ways changed), and let go of
 /// those this linked that it no longer lists. Returns how many it dialled.
 fn reconcile_station_autodial(sess : RuntimeSession) -> Int {
+  reconcile_hub_routes(sess)
   if !autodial_enabled(sess) {
     return 0
   }
-  reconcile_hub_routes(sess)
   let targets = sess.core.autodial_targets()
   // (whose each workspace is, kept for a later start whose earlier account is not read yet: `recomputeOwners`)
   keep_runtime_workspace_owners(sess)

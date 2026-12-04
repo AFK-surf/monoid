@@ -1,4 +1,20 @@
 import "base_codec"
+import "url"
+
+// Cloud supplies a normalized URL. Check the parsed host before allowing plaintext loopback.
+fn hub_url_allowed(address : String) -> Bool {
+  if address.contains("@") || address.contains("#") {
+    return false
+  }
+  match url::Url::parse(address) {
+    Ok(parsed) => {
+      let host = parsed.hostname()
+      host != "" && (parsed.scheme() == "wss" || (parsed.scheme() == "ws"
+        && (host == "127.0.0.1" || host == "localhost" || host == "[::1]" || host == "::1")))
+    }
+    Err(_) => false
+  }
+}
 
 /// Hub URLs are normalized by the Cloud. A locked or unconfirmed workspace stays on its mesh.
 pub fn ClientCore::hub_routes(self : ClientCore) -> Map[String, String] {
@@ -22,7 +38,7 @@ pub fn ClientCore::hub_routes(self : ClientCore) -> Map[String, String] {
           continue
         }
         let address = j_opt_str(row, "hub_url").unwrap_or(j_opt_str(view, "hub_url").unwrap_or(j_str(me, "hub_url")))
-        if address.starts_with("wss://") && !address.contains("@") && !address.contains("#") {
+        if hub_url_allowed(address) {
           routes.set(ws, address)
         }
       }

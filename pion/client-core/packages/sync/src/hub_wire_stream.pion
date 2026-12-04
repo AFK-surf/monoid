@@ -41,7 +41,7 @@ fn SharedHubLink::send_binary_k(
       done(effect::Exit::Failed(hub_error(HUB_UNAVAILABLE)))
       return
     }
-    if !may_send() || effect::is_interrupted() {
+    if effect::is_interrupted() || !may_send() {
       done(effect::Exit::Interrupted)
       return
     }
@@ -130,6 +130,19 @@ fn SharedHubLink::dispatch_binary(self : SharedHubLink, data : Bytes) -> Bool {
     }
     return true
   }
+  // Credit counts the transmitted body bytes, excluding the header and RES metadata.
+  if st.lane == 0 {
+    let charge = if frame.kind == HUB_RES {
+      frame.payload.length() - 4 - hub_be(frame.payload, 0, 4).to_int()
+    } else {
+      frame.payload.length()
+    }
+    if charge > st.read_credit {
+      self.reject_stream(st, HUB_PROTOCOL_ERROR)
+      return true
+    }
+    st.read_credit -= charge
+  }
   let bytes = HUB_HEAD + frame.payload.length()
   if st.queued_bytes + bytes > 8 * 1024 * 1024 || !st.inbox.try_offer(frame) {
     self.reject_stream(st, HUB_OVERFLOW)
@@ -201,7 +214,7 @@ struct HubRead {
   stream : HubStream
   may_send : () -> Bool
   on_head : (Int, Array[(String, String)]) -> Bool
-  on_piece : (Bytes) -> Unit
+  on_piece : (Bytes) -> Bool
   mut headed : Bool
 }
 
@@ -230,28 +243,27 @@ fn HubRead::body_k(self : HubRead, flags : Int, body : Bytes, k : (effect::Exit[
           }
           None => ()
         }
-        let consumed = piece.length()
-        if st.lane == 0 && consumed > st.read_credit {
-          self.link.reject_stream(st, HUB_PROTOCOL_ERROR)
-          k(effect::Exit::Failed(hub_reset_error(HUB_PROTOCOL_ERROR)))
+        if piece.length() > 0 && !self.on_piece(piece) {
+          self.link.reject_stream(st, HUB_OVERFLOW)
+          k(effect::Exit::Failed(hub_reset_error(HUB_OVERFLOW)))
           return
         }
-        if consumed > 0 {
-          self.on_piece(piece)
-        }
+        let consumed = body.length()
         if (flags & HUB_FIN) != 0 {
           st.received_fin = true
           k(effect::Exit::Succeeded(()))
         } else if st.lane == 0 && consumed > 0 {
-          st.read_credit -= consumed
           self.link.send_binary_k(HubFrame::{
             kind: HUB_WIN, flags: 0, sid: st.sid, payload: hub_number(consumed.to_int64(), 4),
-          }, self.may_send, fn(sent : effect::Exit[Unit]) -> Unit {
+          }, fn() -> Bool {
+            if st.error.is_some() || !self.may_send() {
+              return false
+            }
+            st.read_credit += consumed
+            true
+          }, fn(sent : effect::Exit[Unit]) -> Unit {
             match sent {
-              effect::Exit::Succeeded(_) => {
-                st.read_credit += consumed
-                self.next_k(k)
-              }
+              effect::Exit::Succeeded(_) => self.next_k(k)
               other => k(other)
             }
           })
@@ -380,7 +392,7 @@ fn SharedHubLink::exchange_k(
   req : HubRequest,
   credential : String,
   on_head : (Int, Array[(String, String)]) -> Bool,
-  on_piece : (Bytes) -> Unit,
+  on_piece : (Bytes) -> Bool,
   started : Array[Bool],
   may_send : () -> Bool,
   k : (effect::Exit[Unit]) -> Unit,
@@ -389,7 +401,7 @@ fn SharedHubLink::exchange_k(
     k(effect::Exit::Failed(hub_error(HUB_UNAVAILABLE)))
     return
   }
-  if self.online.get(req.workspace + "/" + req.station) == Some(false) {
+  if self.online.get(req.workspace + "/" + req.station) != Some(true) {
     k(effect::Exit::Failed(hub_reset_error(HUB_STATION_OFFLINE)))
     return
   }

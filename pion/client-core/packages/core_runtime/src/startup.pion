@@ -543,7 +543,6 @@ fn wire_core_session_hooks(sess : RuntimeSession) -> Unit {
   })
   core.set_on_session_invalidated(fn(_sub : String) -> Unit {
     let _ = bump_runtime_session_gen(sess)
-    clear_hub_pool(sess)
   })
   core.set_on_workspace_dropped(fn(_ws : String, stations : Array[String]) -> Unit {
     forget_dropped_stations(sess, stations)

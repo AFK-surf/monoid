@@ -1,6 +1,7 @@
 // Station transports over streams-v1, with the station's normal mesh transport for excluded routes.
 import "base_codec"
 import "effect"
+import "mesh"
 import "wire"
 
 struct HubRequest {
@@ -103,7 +104,7 @@ fn HubWrappedStation::request_of(
   HubRequest::{
     workspace: self.workspace, station: self.station, method_name: method_name,
     path: admin_api_path(if sse { hub_events_path(path) } else { path }),
-    headers: wire_only_stripped(headers), body: body, sse: sse,
+    headers: headers, body: body, sse: sse,
   }
 }
 
@@ -133,7 +134,7 @@ fn HubWrappedStation::attempt_k(
   fresh : Bool,
   started : Array[Bool],
   on_head : (Int, Array[(String, String)]) -> Bool,
-  on_piece : (Bytes) -> Unit,
+  on_piece : (Bytes) -> Bool,
   k : (effect::Exit[Unit]) -> Unit,
 ) -> Unit {
   if effect::is_interrupted() || !self.eligible() {
@@ -176,7 +177,7 @@ fn HubWrappedStation::route_k(
   self : HubWrappedStation,
   req : HubRequest,
   on_head : (Int, Array[(String, String)]) -> Bool,
-  on_piece : (Bytes) -> Unit,
+  on_piece : (Bytes) -> Bool,
   fallback : () -> Unit,
   k : (effect::Exit[Unit]) -> Unit,
 ) -> Unit {
@@ -191,9 +192,20 @@ fn HubWrappedStation::route_k(
       return
     }
   }
-  link.ready.wait_k(fn(ex : effect::Exit[Unit]) -> Unit {
+  let ready = match link.rosters.get(req.workspace) {
+    Some(roster) => roster
+    None => {
+      fallback()
+      return
+    }
+  }
+  ready.wait_k(fn(ex : effect::Exit[Unit]) -> Unit {
     match ex {
       effect::Exit::Succeeded(_) => {
+        if link.closed || link.online.get(req.workspace + "/" + req.station) != Some(true) {
+          fallback()
+          return
+        }
         let cold = req.sse && hub_route(req.path) == "/events" && !hub_query_has(req.path, "since")
         let gate = self.pool.cold_events
         if cold {
@@ -218,7 +230,7 @@ fn HubWrappedStation::routed_k(
   link : SharedHubLink,
   req : HubRequest,
   on_head : (Int, Array[(String, String)]) -> Bool,
-  on_piece : (Bytes) -> Unit,
+  on_piece : (Bytes) -> Bool,
   fallback : () -> Unit,
   k : (effect::Exit[Unit]) -> Unit,
   gate : Option[effect::Semaphore],
@@ -236,10 +248,11 @@ fn HubWrappedStation::routed_k(
   let cold_parser = if gate.is_some() { Some(wire::Sse::new()) } else { None }
   let started = [false]
   let mut exposed = false
-  self.attempt_k(link, req, false, started, fn(status : Int, headers : Array[(String, String)]) -> Bool {
+  let sent = HubRequest::{ ..req, headers: wire_only_stripped(req.headers) }
+  self.attempt_k(link, sent, false, started, fn(status : Int, headers : Array[(String, String)]) -> Bool {
     exposed = true
     on_head(status, headers)
-  }, fn(piece : Bytes) -> Unit {
+  }, fn(piece : Bytes) -> Bool {
     match (held, cold_parser) {
       (Some(_), Some(parser)) => match parser.feed(piece) {
         wire::FeedResult::Ok(events) => {
@@ -277,9 +290,13 @@ pub fn HubWrappedStation::transport(self : HubWrappedStation) -> StationTranspor
           status = code
           received = hs
           true
-        }, fn(chunk : Bytes) -> Unit {
+        }, fn(chunk : Bytes) -> Bool {
+          if chunk.length() > mesh::max_body - size {
+            return false
+          }
           chunks.push(chunk)
           size += chunk.length()
+          true
         }, fn() -> Unit { (self.mesh_transport.request_k)(method_name, path, headers, body, k) },
         fn(ex : effect::Exit[Unit]) -> Unit {
           match ex {
@@ -311,7 +328,7 @@ pub fn HubWrappedStation::streams(self : HubWrappedStation) -> StationStreams {
       self.route_k(self.request_of(method_name, path, headers, body, false), fn(s : Int, hs : Array[(String, String)]) -> Bool {
         on_head(s, hs)
         true
-      }, on_piece,
+      }, fn(piece : Bytes) -> Bool { on_piece(piece); true },
       fn() -> Unit { (self.mesh_streams.read_k)(method_name, path, headers, body, on_head, on_piece, k) }, k)
     },
     duplex_k: self.mesh_streams.duplex_k,
@@ -339,7 +356,7 @@ fn HubWrappedStation::events_k(
       on_live()
       on_headers(hs)
       true
-    }, on_piece, fallback, fn(ex : effect::Exit[Unit]) -> Unit {
+    }, fn(piece : Bytes) -> Bool { on_piece(piece); true }, fallback, fn(ex : effect::Exit[Unit]) -> Unit {
       match ex {
         effect::Exit::Succeeded(_) if status < 200 || status >= 300 =>
         k(effect::Exit::Failed(hub_error("events stream status " + status.to_string())))

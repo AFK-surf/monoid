@@ -25,6 +25,8 @@ struct SharedHubLink {
   outgoing : effect::Semaphore
   streams : Map[Int64, HubStream]
   online : Map[String, Bool]
+  rosters : Map[String, effect::Deferred[Unit]]
+  mut pending_rosters : Int
   mut handle : Int64
   mut next_sid : Int64
   mut closed : Bool
@@ -100,6 +102,12 @@ fn SharedHubLink::close(self : SharedHubLink, why : String) -> Unit {
   }
   self.streams.clear()
   self.online.clear()
+  for ws in self.rosters.keys() {
+    match self.rosters.get(ws) {
+      Some(ready) => { let _ = ready.fail(hub_error(why)) }
+      None => ()
+    }
+  }
   match self.heartbeat {
     Some(f) => f.interrupt()
     None => ()
@@ -208,32 +216,41 @@ fn SharedHubLink::send_text_k(self : SharedHubLink, frame : base_codec::Json, k 
 
 fn SharedHubLink::roster(self : SharedHubLink, frame : base_codec::Json) -> Unit {
   let ws = j_str(frame, "workspace")
-  if !self.workspaces.contains(ws) {
+  let ready = match self.rosters.get(ws) {
+    Some(waiter) => waiter
+    None => return
+  }
+  if ready.is_done() || j_str(frame, "id") != "s:" + ws {
     return
   }
-  match base_codec::json_get(frame, "stations") {
-    Some(base_codec::Json::Arr(stations)) => {
-      for row in stations {
-        let station = j_str(row, "station")
-        if station != "" {
-          self.online.set(ws + "/" + station, j_str(row, "status") == "online")
-        }
-      }
+  let stations = match base_codec::json_get(frame, "stations") {
+    Some(base_codec::Json::Arr(rows)) => rows
+    _ => return
+  }
+  for row in stations {
+    let station = j_str(row, "station")
+    let key = ws + "/" + station
+    // A presence event can arrive while the roster is in flight.
+    if station != "" && self.online.get(key).is_none() {
+      self.online.set(key, j_str(row, "status") == "online")
     }
-    _ => ()
+  }
+  let _ = ready.succeed(())
+  self.pending_rosters -= 1
+  if self.pending_rosters == 0 {
+    let _ = self.ready.succeed(())
   }
 }
 
 fn SharedHubLink::query_k(self : SharedHubLink, index : Int, k : (effect::Exit[Unit]) -> Unit) -> Unit {
   if index >= self.workspaces.length() {
-    let _ = self.ready.succeed(())
     k(effect::Exit::Succeeded(()))
     return
   }
   let ws = self.workspaces[index]
   self.send_text_k(base_codec::json_obj([
     ("type", base_codec::json_str("client.stations")),
-    ("id", base_codec::json_str("s" + index.to_string())),
+    ("id", base_codec::json_str("s:" + ws)),
     ("workspace", base_codec::json_str(ws)),
   ]), fn(ex : effect::Exit[Unit]) -> Unit {
     match ex {
@@ -328,7 +345,7 @@ fn SharedHubLink::receive_k(
       }
       effect::Exit::Succeeded(shell::WsMessage::Close(_, _)) => k(effect::Exit::Failed(hub_error(HUB_UNAVAILABLE)))
       effect::Exit::Succeeded(_) => next(effect::Exit::Succeeded(()))
-      effect::Exit::Failed(e) => k(effect::Exit::Failed(e))
+      effect::Exit::Failed(_) => k(effect::Exit::Failed(hub_error(HUB_UNAVAILABLE)))
       effect::Exit::Interrupted => k(effect::Exit::Interrupted)
     }
   })
@@ -465,14 +482,21 @@ fn HubClientPool::link(self : HubClientPool, workspace : String) -> Option[Share
     Some(link) => if !link.closed { return Some(link) }
     None => ()
   }
+  let workspaces = hub_workspaces(self.routes, url)
+  let rosters : Map[String, effect::Deferred[Unit]] = Map::new()
+  for ws in workspaces {
+    rosters.set(ws, effect::Deferred::new())
+  }
   let link = SharedHubLink::{
     sh: self.sh,
     url: url,
-    workspaces: hub_workspaces(self.routes, url),
+    workspaces: workspaces,
     ready: effect::Deferred::new(),
     outgoing: effect::Semaphore::new(1),
     streams: Map::new(),
     online: Map::new(),
+    rosters: rosters,
+    pending_rosters: workspaces.length(),
     handle: 0L,
     next_sid: 0L,
     closed: false,

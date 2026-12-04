@@ -1,6 +1,7 @@
 import "base_codec"
 import "crypto"
 import "effect"
+import "mesh"
 import "shell"
 
 fn hub_must(ok : Bool, message : String) -> Unit {
@@ -214,10 +215,16 @@ fn FakeHub::frame(self : FakeHub, frame : HubFrame) -> Unit {
   self.drain()
 }
 
-fn FakeHub::welcome(self : FakeHub) -> Unit {
+fn FakeHub::handshake(self : FakeHub) -> Unit {
   self.drain()
   self.control("{\"type\":\"challenge\",\"nonce\":\"nonce\"}")
   self.control("{\"type\":\"welcome\",\"caps\":[\"streams-v1\"]}")
+}
+
+fn FakeHub::welcome(self : FakeHub) -> Unit {
+  self.handshake()
+  self.control("{\"type\":\"client.stations.ok\",\"id\":\"s:a\",\"workspace\":\"a\",\"stations\":[{\"station\":\"station\",\"status\":\"online\"}]}")
+  self.control("{\"type\":\"client.stations.ok\",\"id\":\"s:b\",\"workspace\":\"b\",\"stations\":[]}")
 }
 
 fn FakeHub::meta(self : FakeHub, n : Int) -> base_codec::Json {
@@ -264,15 +271,22 @@ test "hub wire signed handshake and streamed batch response with WIN" {
   h.stop()
 }
 
-fn FakeHub::get(self : FakeHub, path : String, out : Array[effect::Exit[HttpReply]]) -> Unit {
+fn FakeHub::request(
+  self : FakeHub, method : String, path : String, out : Array[effect::Exit[HttpReply]],
+  headers : Array[(String, String)] = [],
+) -> Unit {
   let tr = self.station.transport()
   let _ = self.rt.fork_quiet_named("get", fn(k : (effect::Exit[Unit]) -> Unit) -> Unit {
-    (tr.request_k)("GET", path, [], Bytes::new(0), fn(ex : effect::Exit[HttpReply]) -> Unit {
+    (tr.request_k)(method, path, headers, Bytes::new(0), fn(ex : effect::Exit[HttpReply]) -> Unit {
       out.push(ex)
       k(effect::Exit::Succeeded(()))
     })
   })
   self.drain()
+}
+
+fn FakeHub::get(self : FakeHub, path : String, out : Array[effect::Exit[HttpReply]]) -> Unit {
+  self.request("GET", path, out)
 }
 
 fn hub_test_status(out : Array[effect::Exit[HttpReply]], i : Int) -> Int {
@@ -305,10 +319,10 @@ test "hub wire retries 401 once and respects RST fallback and revocation" {
     effect::Exit::Failed(effect::EffectError::Custom(s)) => hub_must(s == "hub_rst:3", "AUTH_REVOKED ends the stream")
     _ => panic("AUTH_REVOKED fell back")
   }
-  h.control("{\"type\":\"client.stations.ok\",\"workspace\":\"a\",\"stations\":[{\"station\":\"station\",\"status\":\"offline\"}]}")
+  h.control("{\"type\":\"client.life\",\"workspace\":\"a\",\"station\":\"station\",\"status\":\"offline\"}")
   let sent = h.sent.length()
   h.get("/overview", out)
-  hub_must(h.sent.length() == sent && h.fallback.length() == 4, "roster routes an offline station to mesh")
+  hub_must(h.sent.length() == sent && h.fallback.length() == 4, "presence routes an offline station to mesh")
   h.control("{\"type\":\"client.life\",\"workspace\":\"a\",\"station\":\"station\",\"status\":\"online\"}")
   h.get("/overview", out)
   hub_must(h.sent.length() == sent + 1, "online presence re-enables Hub")
@@ -428,4 +442,111 @@ test "hub wire closes silent and reconfigured sockets" {
   h.drain()
   hub_must(h.closed == 2 && out.length() == 2, "workspace membership change closes the previous authorization scope")
   h.stop()
+}
+
+test "hub wire routes a first write only after the matching workspace roster" {
+  let h = FakeHub::new()
+  let out : Array[effect::Exit[HttpReply]] = []
+  h.request("POST", "/sessions", out)
+  h.handshake()
+  hub_must(h.sent.length() == 0 && out.length() == 0, "first POST waits for its roster")
+  h.control("{\"type\":\"client.stations.ok\",\"id\":\"s:b\",\"workspace\":\"b\",\"stations\":[{\"station\":\"station\",\"status\":\"online\"}]}")
+  h.control("{\"type\":\"client.stations.ok\",\"id\":\"wrong\",\"workspace\":\"a\",\"stations\":[]}")
+  hub_must(h.sent.length() == 0 && out.length() == 0, "other or unmatched roster cannot release POST")
+  h.control("{\"type\":\"client.stations.ok\",\"id\":\"s:a\",\"workspace\":\"a\",\"stations\":[]}")
+  hub_must(h.sent.length() == 0 && h.fallback == ["/sessions"] && out.length() == 1, "station absent from complete roster uses mesh")
+  h.stop()
+}
+
+test "hub wire refuses DATA over the receive window before any WIN" {
+  let h = FakeHub::new()
+  let out : Array[effect::Exit[HttpReply]] = []
+  h.get("/overview", out)
+  h.welcome()
+  let sid = h.sent[0].sid
+  let link = match h.pool.links.get("wss://hub.example.com/v1/hub/ws") {
+    Some(l) => l
+    None => panic("no Hub socket")
+  }
+  // Deliver a burst before the consumer runs. RES body bytes share DATA credit.
+  let head = hub_test_res(sid, 0, "{\"status\":200,\"headers\":[]}", "a".to_bytes())
+  hub_must(link.dispatch_binary(hub_test_encoded(head)), "RES received")
+  let data = hub_test_encoded(hub_test_frame(HUB_DATA, sid, 0, Bytes::new(HUB_CHUNK)))
+  for _ in 0..<8 {
+    hub_must(link.dispatch_binary(data), "DATA parsed")
+  }
+  h.drain()
+  hub_must(h.sent.length() == 2 && h.sent[1].kind == HUB_RST
+    && hub_be(h.sent[1].payload, 0, 2) == HUB_PROTOCOL_ERROR.to_int64(),
+    "the frame over 256 KiB resets without a WIN")
+  hub_must(out.length() == 1 && hub_test_status(out, 0) == -1 && h.fallback.length() == 0,
+    "credit violation fails the request")
+  h.stop()
+}
+
+test "hub wire whole response stops at 16 MiB including the final chunk" {
+  let h = FakeHub::new()
+  let out : Array[effect::Exit[HttpReply]] = []
+  h.get("/overview", out)
+  h.welcome()
+  let piece = Bytes::new(HUB_CHUNK)
+  let chunks = mesh::max_body / piece.length()
+  for last in [true, false] {
+    let sid = h.sent[h.sent.length() - 1].sid
+    h.frame(hub_test_res(sid, 0, "{\"status\":200,\"headers\":[]}", Bytes::new(0)))
+    for i in 0..<chunks {
+      h.frame(hub_test_frame(HUB_DATA, sid, if last && i == chunks - 1 { HUB_FIN } else { 0 }, piece))
+    }
+    if last {
+      match out[0] {
+        effect::Exit::Succeeded(reply) => hub_must(reply.body.length() == mesh::max_body, "16 MiB is accepted")
+        _ => panic("limit rejected")
+      }
+      h.get("/overview", out)
+    } else {
+      let sent = h.sent.length()
+      h.frame(hub_test_frame(HUB_DATA, sid, HUB_FIN, "x".to_bytes()))
+      hub_must(h.sent.length() == sent + 1 && h.sent[sent].kind == HUB_RST
+        && hub_be(h.sent[sent].payload, 0, 2) == HUB_OVERFLOW.to_int64(),
+        "one byte over the limit sends OVERFLOW even on FIN")
+      hub_must(out.length() == 2 && hub_test_status(out, 1) == -1, "one byte over limit fails")
+    }
+  }
+  h.stop()
+}
+
+test "hub wire socket read error retries only replayable requests" {
+  let h = FakeHub::new()
+  let out : Array[effect::Exit[HttpReply]] = []
+  h.get("/overview", out)
+  h.welcome()
+  h.request("POST", "/sessions", out)
+  h.request("POST", "/batch", out, headers=[("Idempotency-Key", "retry-once")])
+  let receive = h.receive
+  h.receive = 0L
+  h.sh.refuse(receive, "IO error: Connection reset by peer")
+  h.drain()
+  hub_must(h.fallback.length() == 2 && h.fallback.contains("/overview") && h.fallback.contains("/batch"),
+    "GET and idempotent POST fall back. An uncertain POST does not.")
+  hub_must(out.length() == 3, "each request settles once")
+  h.stop()
+}
+
+test "hub wire routes bulk headers to mesh before stripping local routing marks" {
+  let h = FakeHub::new()
+  let out : Array[effect::Exit[HttpReply]] = []
+  h.request("POST", "/batch", out, headers=[("stillfail-bulk", "1")])
+  h.request("GET", "/overview", out, headers=[("Stillfail-Bulk-Lane", "1")])
+  hub_must(h.opened == 0 && h.fallback == ["/batch", "/overview"] && out.length() == 2,
+    "both original bulk markers select mesh")
+  h.stop()
+}
+
+test "hub wire accepts plaintext only on a parsed loopback host" {
+  for url in ["ws://127.0.0.1:8000/v1/hub/ws", "ws://localhost/v1/hub/ws", "ws://[::1]:8000/v1/hub/ws", "wss://hub.example/v1/hub/ws"] {
+    hub_must(hub_url_allowed(url), "allows " + url)
+  }
+  for url in ["ws://hub.example/v1/hub/ws", "ws://localhost.example", "ws://127.0.0.1@example.com", "ws://localhost\\@example.com", "wss://"] {
+    hub_must(!hub_url_allowed(url), "refuses " + url)
+  }
 }
