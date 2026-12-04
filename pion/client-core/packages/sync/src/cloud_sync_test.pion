@@ -215,10 +215,24 @@ test "CloudSync fetch_me, fetch_workspace, and credential caching/refresh" {
   sh.answer(
     id3,
     base_codec::json_obj([("status", base_codec::json_int(200)), ("headers", base_codec::json_arr([])), ("redirected", base_codec::json_bool(false))]),
-    bytes=Some("{\"credential\":\"cred-v2\",\"issued_at\":1950,\"expires_at\":3000,\"relay_url\":\"https://r1.example\"}".to_bytes()),
+    bytes=Some("{\"credential\":\"cred-v2\",\"issued_at\":1950,\"expires_at\":9999999,\"relay_url\":\"https://r1.example\"}".to_bytes()),
   )
   let _ = rt.run_ready()
   cloud_sync_must(c3 == "cred-v2", "refreshed cred v2")
+
+  // A day old, far from its expiry: asked for anew all the same (its relay token renewed with it)
+  let mut c4 = ""
+  let _ = rt.fork(fn(k : (effect::Exit[Unit]) -> Unit) -> Unit {
+    cs.fetch_member_credential_k(ulid_ws1, "dev-1", 1950L + CREDENTIAL_FOR_S, fn(ex : effect::Exit[MemberCredential]) -> Unit {
+      match ex {
+        effect::Exit::Succeeded(c) => c4 = c.credential
+        _ => ()
+      }
+      k(effect::Exit::Succeeded(()))
+    })
+  })
+  let _ = rt.run_ready()
+  cloud_sync_must(pending.length() == 5, "a day old asked for anew")
 }
 
 test "CloudSync /v1/events WebSocket event refresh and virtual-clock exponential backoff" {
