@@ -6,6 +6,7 @@
 #endif
 #include <winsock2.h>
 #include <ws2tcpip.h>
+#include <mswsock.h>
 #include <windows.h>
 #include <sddl.h>
 #include <wchar.h>
@@ -27,12 +28,52 @@ int host_shutdown_write(int fd) {
     return WSAGetLastError() == WSAENOTCONN ? 0 : -1;
 }
 
+// A socket no child process can inherit from the moment it exists (std/proc starts children inheriting, on any thread).
+static SOCKET host_tcp_socket(void) {
+    return WSASocketW(AF_INET, SOCK_STREAM, IPPROTO_TCP, NULL, 0, WSA_FLAG_OVERLAPPED | WSA_FLAG_NO_HANDLE_INHERIT);
+}
+
+// accept() makes its socket inheritable or not as Windows pleases: AcceptEx takes the connection on `b`, made here
+// uninheritable first. 0, or -1 with `b` left to the caller.
+static int host_accept_into(SOCKET l, SOCKET b) {
+    LPFN_ACCEPTEX accept_ex = NULL;
+    GUID id = WSAID_ACCEPTEX;
+    DWORD got = 0;
+    if (WSAIoctl(l, SIO_GET_EXTENSION_FUNCTION_POINTER, &id, (DWORD)sizeof id, &accept_ex, (DWORD)sizeof accept_ex, &got,
+                 NULL, NULL) != 0 || !accept_ex) return -1;
+    char addrs[2 * (sizeof(struct sockaddr_in) + 16)];
+    OVERLAPPED ov;
+    memset(&ov, 0, sizeof ov);
+    ov.hEvent = CreateEventW(NULL, TRUE, FALSE, NULL);
+    if (!ov.hEvent) return -1;
+    DWORD n = 0, flags = 0;
+    BOOL ok = accept_ex(l, b, addrs, 0, sizeof(struct sockaddr_in) + 16, sizeof(struct sockaddr_in) + 16, &n, &ov);
+    if (!ok && WSAGetLastError() == ERROR_IO_PENDING) {
+        // The dial already completed, so the connection waits in the backlog; a bound wait all the same.
+        if (WaitForSingleObject(ov.hEvent, 5000) == WAIT_OBJECT_0) ok = WSAGetOverlappedResult(l, &ov, &n, FALSE, &flags);
+        else {
+            (void)CancelIoEx((HANDLE)l, &ov);
+            (void)WSAGetOverlappedResult(l, &ov, &n, TRUE, &flags);
+        }
+    }
+    CloseHandle(ov.hEvent);
+    if (!ok) return -1;
+    return setsockopt(b, SOL_SOCKET, SO_UPDATE_ACCEPT_CONTEXT, (const char *)&l, (int)sizeof l) == 0 ? 0 : -1;
+}
+
+static int host_inheritable(SOCKET s) {
+    DWORD f = 0;
+    return !GetHandleInformation((HANDLE)s, &f) || (f & HANDLE_FLAG_INHERIT) != 0;
+}
+
 // Windows has no socketpair: a connected pair of loopback TCP sockets (as pion_rt.c's wakeup pair), the accepted end
 // checked to be the one this process dialed (another local process connecting to the short-lived listener first is
-// refused), kept from child processes, TCP_NODELAY, and non-blocking when asked. 0, or a negative errno.
+// refused), TCP_NODELAY, and non-blocking when asked. The listener and both ends are made uninheritable as they are
+// made (`host_tcp_socket`, `host_accept_into`), never cleared after: a child started meanwhile on another thread
+// would keep its copy. 0, or a negative errno.
 int host_socketpair(int *out_a, int *out_b, int nonblock) {
     if (!InitOnceExecuteOnce(&host_wsa_once, host_wsa_start, NULL, NULL)) return -EIO;
-    SOCKET l = WSASocketW(AF_INET, SOCK_STREAM, IPPROTO_TCP, NULL, 0, WSA_FLAG_NO_HANDLE_INHERIT);
+    SOCKET l = host_tcp_socket();
     if (l == INVALID_SOCKET) return -EMFILE;
     struct sockaddr_in addr;
     memset(&addr, 0, sizeof addr);
@@ -46,21 +87,23 @@ int host_socketpair(int *out_a, int *out_b, int nonblock) {
         closesocket(l);
         return -EIO;
     }
-    SOCKET a = WSASocketW(AF_INET, SOCK_STREAM, IPPROTO_TCP, NULL, 0, WSA_FLAG_NO_HANDLE_INHERIT);
-    if (a == INVALID_SOCKET || connect(a, (struct sockaddr *)&addr, alen) != 0) {
+    SOCKET a = host_tcp_socket();
+    SOCKET b = host_tcp_socket();
+    if (a == INVALID_SOCKET || b == INVALID_SOCKET || connect(a, (struct sockaddr *)&addr, alen) != 0) {
         if (a != INVALID_SOCKET) closesocket(a);
+        if (b != INVALID_SOCKET) closesocket(b);
         closesocket(l);
         return -ECONNREFUSED;
     }
-    SOCKET b = accept(l, NULL, NULL);
+    int took = host_accept_into(l, b);
     closesocket(l);
     struct sockaddr_in mine, theirs;
     int mlen = (int)sizeof mine, tlen = (int)sizeof theirs;
-    if (b == INVALID_SOCKET || (uint64_t)a > 0x7FFFFFFFULL || (uint64_t)b > 0x7FFFFFFFULL ||
+    if (took != 0 || host_inheritable(a) || host_inheritable(b) || (uint64_t)a > 0x7FFFFFFFULL || (uint64_t)b > 0x7FFFFFFFULL ||
         getsockname(a, (struct sockaddr *)&mine, &mlen) != 0 || getpeername(b, (struct sockaddr *)&theirs, &tlen) != 0 ||
         mine.sin_family != AF_INET || theirs.sin_family != AF_INET || mine.sin_addr.s_addr != theirs.sin_addr.s_addr ||
         mine.sin_port != theirs.sin_port) {
-        if (b != INVALID_SOCKET) closesocket(b);
+        closesocket(b);
         closesocket(a);
         return -ECONNREFUSED;
     }
@@ -68,8 +111,7 @@ int host_socketpair(int *out_a, int *out_b, int nonblock) {
     for (int i = 0; i < 2; ++i) {
         u_long mode = nonblock ? 1UL : 0UL;
         (void)setsockopt(both[i], IPPROTO_TCP, TCP_NODELAY, (const char *)&yes, (int)sizeof yes);
-        if (!SetHandleInformation((HANDLE)both[i], HANDLE_FLAG_INHERIT, 0) ||
-            ioctlsocket(both[i], FIONBIO, &mode) != 0) {
+        if (ioctlsocket(both[i], FIONBIO, &mode) != 0) {
             closesocket(a);
             closesocket(b);
             return -EIO;
@@ -78,6 +120,14 @@ int host_socketpair(int *out_a, int *out_b, int nonblock) {
     if (out_a) *out_a = (int)a;
     if (out_b) *out_b = (int)b;
     return 0;
+}
+
+// Wake::open's pair, as pion_rt.c's `pion_poll_wakeup_open` gives it (the accepted end, the reader, in the high 32
+// bits; the dialed end, the writer, in the low; both non-blocking), but uninheritable from the start. -1 when not made.
+int64_t host_wake_open(void) {
+    int dialed = -1, accepted = -1;
+    if (host_socketpair(&dialed, &accepted, 1) != 0) return -1;
+    return ((int64_t)(uint32_t)accepted << 32) | (int64_t)(uint32_t)dialed;
 }
 
 // Keeps a socket from every process this one starts (its handle not inheritable).
@@ -123,6 +173,8 @@ int host_macos_pgrp_is_empty(int pgid) {
 #include <errno.h>
 #include <fcntl.h>
 #include <signal.h>
+#include <stdint.h>
+#include <stddef.h>
 #include <sys/socket.h>
 #include <unistd.h>
 
@@ -165,6 +217,12 @@ int host_socketpair(int *out_a, int *out_b, int nonblock) {
     if (out_a) *out_a = fds[0];
     if (out_b) *out_b = fds[1];
     return 0;
+}
+
+// Wake::open's pair: the runtime's own (FD_CLOEXEC set after, as Unix's children take only what exec leaves them).
+int64_t pion_poll_wakeup_open(void *w_ptr);
+int64_t host_wake_open(void) {
+    return pion_poll_wakeup_open(NULL);
 }
 
 // Keeps a descriptor from every process this one starts (FD_CLOEXEC). The runtime makes its sockets without it, and
