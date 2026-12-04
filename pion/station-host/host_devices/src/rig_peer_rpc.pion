@@ -11,6 +11,7 @@ pub enum RigHostOp {
   PersistFullPending(String, Int64, Channel[Result[Unit, String]])
   JoinWorkspace(String, String, Option[String], String, Channel[Result[(String, String, String), String]])
   VerifyAdd(String, String, Channel[Option[Bool]])
+  ForwardRigGrant(String, String, String, Channel[Result[String, String]])
 }
 
 fn push_rig_device_event(event_subs : Array[DeviceEventsQueue], workspace : String, name : String, now_ms : Int64) -> Unit {
@@ -387,6 +388,54 @@ pub fn DevicesService::set_rig_host_bridge(
   bridge : Channel[RigHostOp],
 ) -> Unit {
   let _ = self.mailbox.send(DeviceCommand::SetRigHostBridge(bridge))
+}
+
+fn forward_remote_rig_grant(
+  bridge_opt : Option[Channel[RigHostOp]],
+  ws : String,
+  rig_id : String,
+  sg_json : base_codec::Json,
+  chain_val : Option[base_codec::Json],
+) -> Result[Unit, String] {
+  let bridge = match bridge_opt {
+    Some(b) => b
+    None => return Err("unknown rig: " + rig_id)
+  }
+  let rpc_fields : Array[(String, base_codec::Json)] = [
+    ("method", base_codec::json_str("rig.grant")),
+    ("signed", sg_json),
+  ]
+  match chain_val { Some(cv) => rpc_fields.push(("chain", cv)); None => () }
+  let fwd_reply : Channel[Result[String, String]] = Channel::new(1)
+  if !bridge.send(RigHostOp::ForwardRigGrant(ws, rig_id, base_codec::json_stringify(base_codec::json_obj(rpc_fields)), fwd_reply)) {
+    return Err("rig host bridge stopped")
+  }
+  match fwd_reply.recv().unwrap_or(Err("rig host bridge stopped")) {
+    Ok(_) => Ok(())
+    Err(e) => Err(e)
+  }
+}
+
+pub fn DevicesService::ask_station_use_resolved_mcp_json(
+  self : DevicesService,
+  session : String,
+  workspace : String,
+  raw_args : String,
+  rig_id : String,
+  rig_name : String,
+  owner : String,
+  owner_email : String,
+) -> Result[String, String] {
+  let args = match base_codec::json_parse(raw_args) {
+    Ok(v) => v
+    Err(e) => return Err("invalid station_use arguments: " + e)
+  }
+  let reason = json_str_field(args, "reason")
+  let dev_s = json_str_field(args, "device")
+  let dev = if dev_s == "" { None } else { Some(dev_s) }
+  let (kind, secs) = parse_mcp_use_timeout(args)?
+  let packed = "resolved\u{0000}" + rig_id + "\u{0000}" + rig_name + "\u{0000}" + owner + "\u{0000}" + owner_email
+  self.ask_station_use_for_mcp(session, workspace, packed, dev, reason, kind, secs)
 }
 
 pub fn DevicesService::check_rig_session_access(

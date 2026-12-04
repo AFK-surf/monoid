@@ -2,6 +2,7 @@ import "base_codec"
 import "host_connects"
 import "host_devices"
 import "host_http"
+import "host_mesh"
 import "host_runtime"
 import "sql_db"
 import "station_common"
@@ -139,6 +140,59 @@ fn session_created_by(db : sql_db::Db, session : String) -> String {
   }
 }
 
+fn resolve_station_use_from_roster(
+  roster : base_codec::Json,
+  target : String,
+) -> Result[Option[(String, String, String, String)], String] {
+  let raw = target.trim()
+  if raw == "" { return Ok(None) }
+  let lower = station_common::ascii_lower(raw)
+  match base_codec::json_get(roster, "rigs") {
+    Some(Arr(rigs)) => {
+      for r in rigs {
+        let rid = station_common::json_str_field(r, "id").unwrap_or("")
+        if rid != "" && station_common::ascii_lower(rid) == lower {
+          let rname = station_common::json_str_field(r, "name").unwrap_or("")
+          let owner = station_common::json_str_field(r, "owner").unwrap_or("")
+          let email = station_common::json_str_field(r, "owner_email").unwrap_or("")
+          return Ok(Some((rid, rname, owner, email)))
+        }
+      }
+      let by_name : Array[(String, String, String, String)] = []
+      for r in rigs {
+        let rid = station_common::json_str_field(r, "id").unwrap_or("")
+        let rname = station_common::json_str_field(r, "name").unwrap_or("")
+        if rid != "" && rname != "" && station_common::ascii_lower(rname) == lower {
+          let owner = station_common::json_str_field(r, "owner").unwrap_or("")
+          let email = station_common::json_str_field(r, "owner_email").unwrap_or("")
+          by_name.push((rid, rname, owner, email))
+        }
+      }
+      if by_name.length() > 1 {
+        return Err(by_name.length().to_string() + " stations are named " + raw + "; give the id station_list shows for the one meant")
+      }
+      if by_name.length() == 1 { return Ok(Some(by_name[0])) }
+    }
+    _ => ()
+  }
+  match base_codec::json_get(roster, "rigsWaiting") {
+    Some(Arr(waiting)) => {
+      for r in waiting {
+        let rid = station_common::json_str_field(r, "id").unwrap_or("")
+        let rname = station_common::json_str_field(r, "name").unwrap_or("")
+        if (rid != "" && station_common::ascii_lower(rid) == lower) || (rname != "" && station_common::ascii_lower(rname) == lower) {
+          let shown = if rname != "" { rname } else { raw }
+          let owner_email = station_common::json_str_field(r, "owner_email").unwrap_or("")
+          let owner = if owner_email != "" { owner_email } else { station_common::json_str_field(r, "owner").unwrap_or("") }
+          return Err("the station " + shown + " is not taken into this workspace yet: its owner " + owner + " has to check its security code in still.fail first")
+        }
+      }
+    }
+    _ => ()
+  }
+  Ok(None)
+}
+
 // Returns Some(Some(result_json)) for synchronous completion, Some(None) when
 // handled asynchronously on `workers` (reply sent to `done`), or None if not a
 // devices/connects tool.
@@ -154,6 +208,7 @@ fn call_devices_or_connects_tool(
   id : base_codec::Json,
   name : String,
   args : base_codec::Json,
+  plane : Option[host_mesh::PlaneInbox],
   devices : Option[host_devices::DevicesService],
   connects : Option[host_connects::ConnectsHandle],
   done : host_http::Pending,
@@ -247,9 +302,51 @@ fn call_devices_or_connects_tool(
           Err(e) => text_result(e, true)
         }
       }
-      "station_use" => match svc.ask_station_use_mcp_json(session, ws, base_codec::json_stringify(args)) {
-        Ok(v) => text_result(v, false)
-        Err(e) => text_result(e, true)
+      "station_use" => {
+        let target = field(args, "station").trim()
+        let raw_args = base_codec::json_stringify(args)
+        match plane {
+          Some(p) => {
+            let rid = base_codec::json_stringify(id)
+            let svc_async = svc.clone()
+            spawn(workers, fn() -> Unit {
+              let body = if host_runtime::cancelled(stop) {
+                text_result("station stopping", true)
+              } else {
+                let q : Channel[host_mesh::PeerReply] = Channel::new(1)
+                let _ = p.roster_to(Some(ws), host_mesh::Reply::{ queue: q, token: 0L, wake: 0L })
+                let roster_j = match q.recv_timeout(5000L) {
+                  Ok(Some(r)) => match r.result { Ok(a) => a.json(); Err(_) => base_codec::json_null() }
+                  _ => base_codec::json_null()
+                }
+                match resolve_station_use_from_roster(roster_j, target) {
+                  Err(e) => text_result(e, true)
+                  Ok(Some((rig_id, rig_name, rig_owner, rig_email))) => {
+                    match (move svc_async).ask_station_use_resolved_mcp_json(session, ws, raw_args, rig_id, rig_name, rig_owner, rig_email) {
+                      Ok(v) => text_result(v, false)
+                      Err(e) => text_result(e, true)
+                    }
+                  }
+                  Ok(None) => match (move svc_async).ask_station_use_mcp_json(session, ws, raw_args) {
+                    Ok(v) => text_result(v, false)
+                    Err(e) => text_result(e, true)
+                  }
+                }
+              }
+              let rpc = RpcResult::{
+                jsonrpc: "2.0",
+                id: match base_codec::json_parse(rid) { Ok(v) => v; Err(_) => base_codec::json_null() },
+                result: body,
+              }
+              let _ = done.send(reply(200, rpc.to_json()))
+            })
+            return Some(None)
+          }
+          None => match svc.ask_station_use_mcp_json(session, ws, raw_args) {
+            Ok(v) => text_result(v, false)
+            Err(e) => text_result(e, true)
+          }
+        }
       }
       _ => text_result("unknown device tool: " + name, true)
     }))

@@ -435,22 +435,104 @@ fn Remoting::station_file(self : Remoting, station : String, request : base_code
     Some(Str("download")) => {
       if file_size(path).is_some() || station_sys::lstat_raw(path).is_some() { reply(Err(rpc_err("local output already exists; choose another path"))); return }
       base_codec::json_obj_set(fields,"method",base_codec::json_str("file.get"))
-      base_codec::json_obj_set(fields,"offset",base_codec::json_int(0))
-      base_codec::json_obj_set(fields,"whole",base_codec::json_bool(true))
-      self.ask(ws,station,base_codec::json_obj(fields),None,fn(r : Result[host_mesh::PeerAnswer,String]) -> Unit {
-        match r {
-          Err(e) => reply(Err(rpc_err(e)))
-          Ok(a) => {
-            let data = a.bytes().unwrap_or(Bytes::new(0))
-            let _ = station_sys::mkdir_p(nodepath::dirname("/",path))
-            if !station_sys::write_file_atomic(path,data) { reply(Err(rpc_err("cannot write the output"))); return }
-            reply(Ok(base_codec::json_obj([("downloaded",base_codec::json_str(path)),("bytes",base_codec::json_int(data.length()))])))
-          }
-        }
-      })
+      self.station_file_download_chunk(ws,station,fields,path,"",0L,-1L,reply)
     }
     _ => reply(Err(rpc_err("direction must be upload or download")))
   }
+}
+
+fn Remoting::station_file_download_chunk(
+  self : Remoting,
+  ws : Option[String],
+  station : String,
+  base_fields : Array[(String, base_codec::Json)],
+  path : String,
+  tmp_path : String,
+  offset : Int64,
+  expected_size : Int64,
+  reply : (Result[base_codec::Json, station_sessions_host::RpcError]) -> Unit,
+) -> Unit {
+  let req_fields : Array[(String, base_codec::Json)] = []
+  for kv in base_fields {
+    if kv.0 != "offset" && kv.0 != "whole" { req_fields.push(kv) }
+  }
+  req_fields.push(("offset", base_codec::json_int64(offset)))
+  if offset == 0L { req_fields.push(("whole", base_codec::json_bool(true))) }
+  self.ask(ws, station, base_codec::json_obj(req_fields), None, fn(r : Result[host_mesh::PeerAnswer, String]) -> Unit {
+    let cleanup_err = fn(msg : String) -> Unit {
+      if tmp_path != "" { let _ = station_sys::unlink(tmp_path) }
+      reply(Err(rpc_err(msg)))
+    }
+    match r {
+      Err(e) => cleanup_err(e)
+      Ok(a) => {
+        match a.bytes() {
+          Some(data) => {
+            if offset != 0L { cleanup_err("unexpected binary payload mid-download"); return }
+            match base_codec::json_get(a.json(), "size") {
+              Some(Num(n, _)) if n.to_int64() != data.length().to_int64() => { cleanup_err("incomplete file download"); return }
+              _ => ()
+            }
+            let _ = station_sys::mkdir_p(nodepath::dirname("/", path))
+            if !station_sys::write_file_atomic(path, data) { cleanup_err("cannot write the output"); return }
+            reply(Ok(base_codec::json_obj([("downloaded", base_codec::json_str(path)), ("bytes", base_codec::json_int(data.length()))])))
+          }
+          None => {
+            let j = a.json()
+            let b64 = match base_codec::json_get(j, "data") {
+              Some(Str(s)) => s
+              _ => { cleanup_err("invalid file chunk: missing data"); return }
+            }
+            let chunk = match base_codec::base64_decode(b64) {
+              Some(b) => b
+              None => { cleanup_err("invalid file chunk: bad base64"); return }
+            }
+            let size = match base_codec::json_get(j, "size") {
+              Some(Num(n, _)) if n.to_int64() >= 0L && n.to_int64() <= MAX_FILE => n.to_int64()
+              _ => { cleanup_err("invalid file chunk: bad size"); return }
+            }
+            if expected_size >= 0L && size != expected_size { cleanup_err("remote file size changed during download"); return }
+            let eof = flag_of(j, "eof")
+            if !eof && chunk.length() == 0 { cleanup_err("incomplete file download: empty chunk before eof"); return }
+            let part = if tmp_path != "" { tmp_path } else {
+              let _ = station_sys::mkdir_p(nodepath::dirname("/", path))
+              path + ".part-" + host_shim::pid().to_string() + "-" + self.next_ask.to_string()
+            }
+            let next_off = offset + chunk.length().to_int64()
+            if next_off > size || next_off > MAX_FILE {
+              let _ = station_sys::unlink(part)
+              reply(Err(rpc_err("file chunk exceeds reported size")))
+              return
+            }
+            match station_sys::write_at(part, offset, chunk, offset == 0L, None, if eof { Some(next_off) } else { None }, eof) {
+              Ok(_) => ()
+              Err(_) => { let _ = station_sys::unlink(part); reply(Err(rpc_err("cannot write the output"))); return }
+            }
+            if eof {
+              if next_off != size {
+                let _ = station_sys::unlink(part)
+                reply(Err(rpc_err("incomplete file download")))
+                return
+              }
+              if file_size(path).is_some() || station_sys::lstat_raw(path).is_some() {
+                let _ = station_sys::unlink(part)
+                reply(Err(rpc_err("local output already exists; choose another path")))
+                return
+              }
+              if !station_sys::rename(part, path) {
+                let _ = station_sys::unlink(part)
+                reply(Err(rpc_err("cannot write the output")))
+                return
+              }
+              reply(Ok(base_codec::json_obj([("downloaded", base_codec::json_str(path)), ("bytes", base_codec::json_int64(next_off))])))
+            } else {
+              self.station_file_download_chunk(ws, station, base_fields, path, part, next_off, size, reply)
+            }
+          }
+        }
+      }
+    }
+  })
 }
 
 // A job's store row as the program reads it (jobs.ts `jobJson`).

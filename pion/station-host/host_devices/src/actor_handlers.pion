@@ -305,6 +305,7 @@ fn handle_command(
       handle_record_rig_command(rig_mod, now_ms, workspace, station, session, key, name, command)
     }
     DeviceCommand::SetRigHostBridge(bridge) => {
+      store.rig_host_bridge = Some(bridge)
       install_rig_host_bridge(rig_mod, bridge)
     }
   }

@@ -240,6 +240,8 @@ fn handle_ask_station_use(
   owner : String,
   timeout_kind : String,
   reply : Channel[Result[String, String]],
+  rig_name : Option[String] = None,
+  owner_email : Option[String] = None,
 ) -> Unit {
   let kind = if timeout_kind == "idle" { "idle" } else { "fixed" }
   let rec = rig_use_proto::StationUseRecord::{
@@ -249,9 +251,9 @@ fn handle_ask_station_use(
     chat: Some(req.session),
     station: Some(req.station),
     rig: req.rig_id,
-    rig_name: Some(req.rig_id),
+    rig_name: Some(rig_name.unwrap_or(req.rig_id)),
     owner: owner,
-    owner_email: None,
+    owner_email: owner_email,
     reason: req.reason,
     timeout: Some(rig_use_proto::UseTimeout::{ kind: kind, seconds: req.timeout_secs }),
     status: rig_use_proto::UseStatus::Pending,
@@ -328,8 +330,17 @@ fn handle_decide_station_use(
     }
     None => {
       if dec.approve {
-        let _ = reply.send(Err("unknown rig: " + existing.rig))
-        return
+        match dec.chain_json {
+          Some(cj) => match base_codec::json_parse(cj) {
+            base_codec::JsonParseResult::Ok(cv) => chain_val = Some(cv)
+            base_codec::JsonParseResult::Err(e) => { let _ = reply.send(Err("invalid chain_json: " + e)); return }
+          }
+          None => ()
+        }
+        if store.rig_host_bridge.is_none() {
+          let _ = reply.send(Err("unknown rig: " + existing.rig))
+          return
+        }
       }
     }
   }
@@ -352,22 +363,28 @@ fn handle_decide_station_use(
       let _ = reply.send(Err("signed for something else than this request"))
       return
     }
-    let rig = match rigs.get(rig_map_key(existing.ws, existing.rig)) {
-      Some(r) => r
-      None => { let _ = reply.send(Err("unknown rig: " + existing.rig)); return }
-    }
-    let peer_station = existing.station.unwrap_or(sg.body.station)
-    match rig.apply_signed_grant(peer_station, sg, auth_keys, now_secs) {
-      Err(e) => { let _ = reply.send(Err(e)); return }
-      Ok(_) => ()
-    }
-    match store.save_rig_grant_last_used(existing.ws, existing.id, now_secs) {
-      Err(e) => {
-        let _ = rig.verified_grants.remove(existing.id)
-        let _ = reply.send(Err(e))
-        return
+    match rigs.get(rig_map_key(existing.ws, existing.rig)) {
+      Some(rig) => {
+        let peer_station = existing.station.unwrap_or(sg.body.station)
+        match rig.apply_signed_grant(peer_station, sg, auth_keys, now_secs) {
+          Err(e) => { let _ = reply.send(Err(e)); return }
+          Ok(_) => ()
+        }
+        match store.save_rig_grant_last_used(existing.ws, existing.id, now_secs) {
+          Err(e) => {
+            let _ = rig.verified_grants.remove(existing.id)
+            let _ = reply.send(Err(e))
+            return
+          }
+          Ok(_) => ()
+        }
       }
-      Ok(_) => ()
+      None => {
+        match forward_remote_rig_grant(store.rig_host_bridge, existing.ws, existing.rig, sg_json, chain_val) {
+          Ok(_) => ()
+          Err(e) => { let _ = reply.send(Err(e)); return }
+        }
+      }
     }
   }
   let updated = rig_use_proto::StationUseRecord::{

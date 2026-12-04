@@ -212,6 +212,14 @@ fn spawn_rig_host_bridge(
         Some(host_devices::RigHostOp::VerifyAdd(ws, signed_json, reply)) => {
           let _ = reply.send(plane.verify_rig_add(ws, signed_json))
         }
+        Some(host_devices::RigHostOp::ForwardRigGrant(ws, rig_id, req_json, reply)) => {
+          let req_j = match base_codec::json_parse(req_json) { Ok(v) => v; Err(_) => base_codec::json_null() }
+          let res = match plane.ask(Some(ws), rig_id, req_j, None, allow_rig=true) {
+            Ok(ans) => Ok(ans.result)
+            Err(e) => Err(e)
+          }
+          let _ = reply.send(res)
+        }
         Some(host_devices::RigHostOp::JoinWorkspace(token, person, lock, expected_ws, reply)) => {
           let res = match seed(w, data + "/mesh") {
             Err(e) => Err(e)

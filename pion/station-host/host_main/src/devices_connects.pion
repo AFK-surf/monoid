@@ -44,6 +44,37 @@ fn register_devices_routes(
     }
   }))
 
+  let dec_devices = devices.clone()
+  routes.add("POST", "/rigs/requests/decide", host_http::Route::Handle(fn(_req : host_http::Request) -> host_http::Handler {
+    host_http::Handler::Json(fn(body : json::JsonValue) -> host_http::Reply {
+      let op = parse_jval(body)
+      let req_id = match base_codec::json_get(op, "requestId") { Some(Str(s)) => s; _ => "" }
+      let ws = match base_codec::json_get(op, "workspace") { Some(Str(s)) if s != "" => s; _ => home_workspace_id(w, data) }
+      let allow = match base_codec::json_get(op, "allow") { Some(Bool(true)) => true; _ => false }
+      let viewer = match base_codec::json_get(op, "viewer") { Some(Str(s)) => s; _ => "" }
+      if req_id == "" || ws == "" || viewer == "" {
+        return json_err(400, "requestId, workspace, and viewer are required")
+      }
+      let fields : Array[(String, base_codec::Json)] = [
+        ("requestId", base_codec::json_str(req_id)),
+        ("workspace", base_codec::json_str(ws)),
+        ("approve", base_codec::json_bool(allow)),
+        ("viewer", base_codec::json_str(viewer)),
+      ]
+      if allow {
+        match base_codec::json_get(op, "signed") { Some(s) => fields.push(("signedGrant", s)); None => () }
+      }
+      match base_codec::json_get(op, "chain") {
+        Some(c) if !(c is Null) => fields.push(("chainJson", base_codec::json_str(base_codec::json_stringify(c))))
+        _ => ()
+      }
+      match dec_devices.decide_station_use_json(base_codec::json_stringify(base_codec::json_obj(fields)), viewer) {
+        Ok(r) => host_http::Reply::{ status: 200, body: "{\"request\":" + r + "}" }
+        Err(e) => json_err(422, e)
+      }
+    })
+  }))
+
   routes.get("/admin-api/devices/phones", host_http::Route::Handle(fn(_req : host_http::Request) -> host_http::Handler {
     let ws = home_workspace_id(w, data)
     if ws == "" {

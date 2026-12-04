@@ -343,33 +343,46 @@ fn handle_ask_station_use_for_mcp(
     let _ = reply.send(Err("timeout.seconds must be whole minutes between 60 and 2592000"))
     return
   }
-  let target_lc = ascii_lower(station.trim())
   let mut resolved_rig = ""
+  let mut resolved_name : Option[String] = None
   let mut resolved_owner = ""
-  for k in rigs.keys() {
-    match rigs.get(k) {
-      Some(r) if r.workspace == workspace => {
-        if target_lc != "" && ascii_lower(r.rig_id) == target_lc {
-          resolved_rig = r.rig_id
-          resolved_owner = r.owner
-          break
+  let mut resolved_email : Option[String] = None
+  if station.starts_with("resolved\u{0000}") {
+    let parts = station.split("\u{0000}")
+    if parts.length() >= 4 {
+      resolved_rig = parts[1]
+      if parts[2] != "" { resolved_name = Some(parts[2]) }
+      resolved_owner = parts[3]
+      if parts.length() >= 5 && parts[4] != "" { resolved_email = Some(parts[4]) }
+    }
+  } else {
+    let target_lc = ascii_lower(station.trim())
+    for k in rigs.keys() {
+      match rigs.get(k) {
+        Some(r) if r.workspace == workspace => {
+          if target_lc != "" && ascii_lower(r.rig_id) == target_lc {
+            resolved_rig = r.rig_id
+            resolved_owner = r.owner
+            break
+          }
         }
+        _ => ()
       }
-      _ => ()
     }
   }
   if resolved_rig == "" {
     let _ = reply.send(Err("no matching rig in workspace"))
     return
   }
+  let req_station = if store.station_id != "" { store.station_id } else { resolved_rig }
   let req = rig_use_proto::StationUseRequest::{
     workspace: workspace,
-    station: resolved_rig,
+    station: req_station,
     session: session,
     rig_id: resolved_rig,
     device_id: device,
     reason: reason.trim(),
     timeout_secs: timeout_secs,
   }
-  handle_ask_station_use(store, seq, now_secs, req, resolved_owner, timeout_kind, reply)
+  handle_ask_station_use(store, seq, now_secs, req, resolved_owner, timeout_kind, reply, rig_name=resolved_name, owner_email=resolved_email)
 }

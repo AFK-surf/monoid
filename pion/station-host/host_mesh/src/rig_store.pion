@@ -3,13 +3,64 @@
 
 import "base_codec"
 import "form"
+import "lock"
+import "sql_db"
 import "station_cloud"
 import "station_common"
 import "station_rig"
 import "station_rules_bridge"
 
+fn read_persisted_rig_add(store : station_cloud::CloudStore, ws : String, rig : String) -> Result[Option[form::Json], String] {
+  let db_path = store.data + store.sep + "stillfail.db"
+  if !(store.fs.exists)(db_path) { return Ok(None) }
+  let db = match sql_db::Db::attach(db_path, 250) {
+    Ok(d) => d
+    Err(e) => return Err(e.message)
+  }
+  let _ = db.exec("PRAGMA query_only = ON")
+  let res = match db.first("SELECT body FROM rig_adds WHERE ws = ?1 AND rig = ?2 LIMIT 1", [base_codec::json_str(ws), base_codec::json_str(rig)]) {
+    Ok(Some(row)) => match sql_db::row_val(row, "body") {
+      Str(raw) if raw != "" => match form::parse_json(raw) {
+        Ok(v) => Ok(Some(v))
+        Err(_) => Ok(None)
+      }
+      _ => Ok(None)
+    }
+    Ok(None) => Ok(None)
+    Err(e) => if e.message.contains("no such table") { Ok(None) } else { Err(e.message) }
+  }
+  let _ = db.close()
+  res
+}
+
+fn make_mesh_rig_adds(store : station_cloud::CloudStore, now_secs : Int64) -> station_rig::RigAdds {
+  station_rig::RigAdds::new(station_rig::RigAddsDeps::{
+    lock_for: fn(ws : String) -> Option[(lock::LockState, Option[String])] {
+      let ws_opt : Option[String] = if store.is_home(Some(ws)) { None } else { Some(ws) }
+      match store.locked(now_secs.to_double(), ws=ws_opt) {
+        Some(eff) => match eff.state {
+          Some(ls) => Some((ls, eff.word))
+          None => None
+        }
+        None => None
+      }
+    },
+    person_chain: fn(genesis : String) -> Option[Array[form::Json]] {
+      store.person_chain_by_genesis(genesis)
+    },
+    now_secs: fn() -> Int64 { now_secs },
+    on_changed: fn() -> Unit {},
+    crypto: station_rig::default_rig_crypto(),
+    get_persisted: Some(fn(ws : String, rig : String) -> Result[Option[form::Json], String] {
+      read_persisted_rig_add(store, ws, rig)
+    }),
+    put_persisted: None,
+  })
+}
+
 /// Returns `(admitted_rigs, waiting_rigs)` for workspace `ws` on a full station.
-/// Unlocked workspaces admit all listed rigs; locked workspaces keep unvouched rigs in `waiting_rigs`.
+/// Unlocked workspaces admit all listed rigs; locked workspaces admit only rigs verified by
+/// `station_rig::RigAdds::holds` (including persisted `rig_adds` rows in `stillfail.db`).
 fn rigs_info_of(store : station_cloud::CloudStore, ws : String, secs : Int64) -> (Array[station_cloud::Rig], Array[station_cloud::Rig]) {
   let self_id = match store.state { Some(s) => s.station; None => return ([], []) }
   for m in store.memberships(secs.to_double()) {
@@ -17,14 +68,26 @@ fn rigs_info_of(store : station_cloud::CloudStore, ws : String, secs : Int64) ->
     if m.rig.is_some() || waiting_for_lock(store, ws, secs) || (m.locked && store.chain(ws=Some(ws)).is_none()) {
       return ([], [])
     }
-    let locked = store.locked(secs.to_double(), ws=if m.home { None } else { Some(ws) }).is_some()
+    let eff_lock = store.locked(secs.to_double(), ws=if m.home { None } else { Some(ws) })
     let admitted : Array[station_cloud::Rig] = []
     let waiting : Array[station_cloud::Rig] = []
     match m.rigs {
       Some(rs) => {
+        let adds_opt = match eff_lock {
+          Some(_) => Some(make_mesh_rig_adds(store, secs))
+          None => None
+        }
         for r in rs {
           if r.id == "" || r.id == self_id { continue }
-          if locked { waiting.push(r) } else { admitted.push(r) }
+          let is_admitted = match (eff_lock, adds_opt) {
+            (None, _) => true
+            (Some(eff), Some(adds)) => match eff.state {
+              Some(ls) => adds.holds(ws, r.id, r.owner, lock_override=Some((ls, eff.word)))
+              None => false
+            }
+            _ => false
+          }
+          if is_admitted { admitted.push(r) } else { waiting.push(r) }
         }
       }
       None => ()
