@@ -137,6 +137,20 @@ struct UsageAggFuv {
   mut cost : Double
   mut calls : Int64
   mut tokens : Int64
+  // calls of a model with no price (`Sum.unpriced`)
+  mut unpriced : Int64
+}
+
+/// What a sum cost in words (`usage.ts` `Sum.costText`): unpriced where none of its calls has a price, at least what
+/// the priced ones cost where some has none.
+fn cost_text_fuv(cost : Double, unpriced : Int64, calls : Int64, lang : String) -> String {
+  if unpriced > 0.to_int64() && unpriced >= calls {
+    i18n::tr(lang, "core-views.usage.unpriced")
+  } else if unpriced > 0.to_int64() {
+    "≥" + format_money_fuv(cost)
+  } else {
+    format_money_fuv(cost)
+  }
 }
 
 fn add_usage_agg_fuv(
@@ -148,12 +162,14 @@ fn add_usage_agg_fuv(
   calls : Int64,
   tokens : Int64,
   sub : Option[String] = None,
+  unpriced : Int64 = 0L,
 ) -> Unit {
   match map.get(key) {
     Some(a) => {
       a.cost += cost
       a.calls += calls
       a.tokens += tokens
+      a.unpriced += unpriced
     }
     None => {
       order.push(key)
@@ -164,6 +180,7 @@ fn add_usage_agg_fuv(
         cost: cost,
         calls: calls,
         tokens: tokens,
+        unpriced: unpriced,
       })
     }
   }
@@ -208,7 +225,7 @@ fn encode_usage_list_fuv(
       Some(sub) => fields.push(("sub", base_codec::json_str(sub)))
       None => ()
     }
-    fields.push(("costText", base_codec::json_str(format_money_fuv(a.cost))))
+    fields.push(("costText", base_codec::json_str(cost_text_fuv(a.cost, a.unpriced, a.calls, lang))))
     fields.push(("share", base_codec::json_num(share)))
     fields.push(("shareText", base_codec::json_str(pct)))
     fields.push(("tokensText", base_codec::json_str(format_count_fuv(a.tokens, lang))))
@@ -331,9 +348,8 @@ pub fn project_usage(
     let tokens = inp + cr + cw + out_t
 
     total_cost += cost
-    if j_opt_num_fuv(r, "cost").is_none() {
-      total_unpriced += calls
-    }
+    let unpriced = if j_opt_num_fuv(r, "cost").is_none() { calls } else { 0.to_int64() }
+    total_unpriced += unpriced
     total_calls += calls
     total_input += inp + cr + cw
     total_cache_read += cr
@@ -354,10 +370,10 @@ pub fn project_usage(
     day_calls_map.set(day, prev_c + calls)
 
     match own {
-      Some((key, title, sub)) => add_usage_agg_fuv(people_map, people_order, key, title, cost, calls, tokens, sub=Some(sub))
+      Some((key, title, sub)) => add_usage_agg_fuv(people_map, people_order, key, title, cost, calls, tokens, sub=Some(sub), unpriced=unpriced)
       None => {
         let person = match reference { Some(p) => p; None => "unknown" }
-        add_usage_agg_fuv(people_map, people_order, person, person, cost, calls, tokens)
+        add_usage_agg_fuv(people_map, people_order, person, person, cost, calls, tokens, unpriced=unpriced)
       }
     }
 
@@ -370,13 +386,13 @@ pub fn project_usage(
       Some(t) => t
       None => if chat_k == USAGE_CMFT_MANAGED { i18n::tr(lang, "core-views.usage.cmft_managed") } else { chat_k }
     }
-    add_usage_agg_fuv(chats_map, chats_order, chat_k, chat_t, cost, calls, tokens)
+    add_usage_agg_fuv(chats_map, chats_order, chat_k, chat_t, cost, calls, tokens, unpriced=unpriced)
 
     let prof_k = match j_opt_str(r, "profile") { Some(p) => p; None => "unknown" }
-    add_usage_agg_fuv(profiles_map, profiles_order, prof_k, prof_k, cost, calls, tokens)
+    add_usage_agg_fuv(profiles_map, profiles_order, prof_k, prof_k, cost, calls, tokens, unpriced=unpriced)
 
     let mod_k = match j_opt_str(r, "model") { Some(m) => m; None => "unknown" }
-    add_usage_agg_fuv(models_map, models_order, mod_k, mod_k, cost, calls, tokens)
+    add_usage_agg_fuv(models_map, models_order, mod_k, mod_k, cost, calls, tokens, unpriced=unpriced)
   }
 
   let daily_out : Array[base_codec::Json] = []
@@ -407,7 +423,7 @@ pub fn project_usage(
   let tiles = base_codec::json_arr([
     base_codec::json_obj([
       ("label", base_codec::json_str(i18n::tr(lang, "core-views.usage.tile.cost"))),
-      ("value", base_codec::json_str(format_money_fuv(total_cost))),
+      ("value", base_codec::json_str(cost_text_fuv(total_cost, total_unpriced, total_calls, lang))),
       // (an estimate, said beside it; calls of a model with no price said there too, as what it leaves out)
       (
         "sub",

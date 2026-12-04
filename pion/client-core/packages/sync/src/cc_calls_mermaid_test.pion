@@ -116,3 +116,16 @@ test "mermaid.load: this core carries mermaid, so it is given nothing it needs; 
   // a chart is made whether or not it was ever given one
   let _ = ch_ok(core, 3, "mermaid.chart", mm_ask("graph TD\n  A --> B", false, 640))
 }
+
+test "MermaidKept::keep: one kept again is the latest, so the least lately kept goes first" {
+  let kept = MermaidKept::new()
+  kept.keep("a", Err("a"))
+  kept.keep("b", Err("b"))
+  kept.keep("a", Err("a again"))
+  ch_must(kept.order == ["b", "a"], "kept again is the latest: " + kept.order.join(","))
+  for i in 0..<(MERMAID_KEPT - 1) {
+    kept.keep("k" + i.to_string(), Err(""))
+  }
+  ch_must(kept.made.get("b").is_none() && kept.made.get("a").is_some(), "the least lately kept let go of")
+  ch_must(kept.order.length() == MERMAID_KEPT && kept.made.get("k0").is_some(), "64 and no more")
+}

@@ -119,3 +119,36 @@ test "a station's cloud as its overview says it, not where it was removed from i
   lb_must(core.station_origin("nowhere").is_none(), "no overview")
   lb_must(monoid_lock_origin(["https://example.com", "https://app.monoid.zone/"]) && !monoid_lock_origin(["https://app.youdid.wtf", "https://app.monoid.build"]), "the first public origin decides")
 }
+
+test "a station's overview written: the lock topic told again only as the cloud it says moves, its monoidHint then workspace" {
+  let rt = effect::Runtime::new()
+  let k = lw_keys()
+  let core = lw_core(rt, "lb-told", k, Some(k.a1_sign), LwStation::new(rt))
+  let at = LW_WS + "/" + LW_ST
+  let put = fn(o : String) -> Unit {
+    match store::upsert_station_doc(core.db, at, "overview", o) {
+      sql::SqlResult::Ok(_) => ()
+      sql::SqlResult::Err(e) => panic(e.to_string())
+    }
+  }
+  let lock_now = fn() -> String {
+    match core.handle_request(protocol::CoreRequest::Subscribe(71L, protocol::Topic::{ name: "lock", params: [] }, false, None, None, protocol::SubGen::none())) {
+      Some(protocol::CoreEvent::Value(_, v, _)) => base_codec::json_stringify(v)
+      _ => panic("no lock value")
+    }
+  }
+  put("{\"id\":\"" + LW_ST + "\",\"name\":\"Station One\",\"mesh\":{\"origin\":\"https://app.still.fail\",\"state\":\"on\"}}")
+  core.station_origin_noted(at)
+  lb_must(core.take_lock_brands_touched() && !core.take_lock_brands_touched(), "its cloud first said: told once")
+  core.station_origin_noted(at)
+  lb_must(!core.take_lock_brands_touched(), "the same cloud again: nothing told")
+  lb_must(!lock_now().contains("monoidHint"), "still.fail's cloud: no hint")
+  put("{\"id\":\"" + LW_ST + "\",\"name\":\"Station One\",\"mesh\":{\"origin\":\"https://app.monoid.build/\",\"state\":\"on\"}}")
+  core.station_origin_noted(at)
+  lb_must(core.take_lock_brands_touched(), "moved to monoid's: told")
+  let after = lock_now()
+  lb_must(after.contains("\"monoidHint\":\"workspace\""), "a station of it monoid's: " + after)
+  put("{\"id\":\"" + LW_ST + "\",\"name\":\"Station One\",\"mesh\":{\"origin\":\"https://app.monoid.build/\",\"state\":\"removed\"}}")
+  core.station_origin_noted(at)
+  lb_must(core.take_lock_brands_touched(), "removed from it: told")
+}

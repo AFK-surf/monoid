@@ -105,6 +105,30 @@ fn ClientCore::station_origin(self : ClientCore, address : String) -> Option[Str
   }
 }
 
+/// A station's overview written: where the cloud it says moved (or is first said), the `lock` topic is told again, its
+/// `monoidHint` reading it (`lockView`'s `overviewOrigin`, the TypeScript core's `$overview-origin`).
+pub fn ClientCore::station_origin_noted(self : ClientCore, station : String) -> Unit {
+  let now = match self.station_origin(station) {
+    Some(o) => o
+    None => ""
+  }
+  let was = match self.station_origins.get(station) {
+    Some(o) => o
+    None => ""
+  }
+  self.station_origins.set(station, now)
+  if now != was {
+    self.lock_brands_touched = true
+  }
+}
+
+/// Whether the `lock` topic is to be told again for a station's cloud, taken.
+pub fn ClientCore::take_lock_brands_touched(self : ClientCore) -> Bool {
+  let t = self.lock_brands_touched
+  self.lock_brands_touched = false
+  t
+}
+
 /// The `lock` topic's value with `mixedBrands` and `monoidHint` where they hold (`lockView`).
 fn ClientCore::brands_in_lock_view(self : ClientCore, ws : String, v : base_codec::Json) -> base_codec::Json {
   let fs = match v {

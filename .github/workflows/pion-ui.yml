@@ -2344,6 +2344,8 @@ jobs:
             set -euo pipefail
             node pion/client-core/scripts/check-structure.mjs --self-test
             node pion/client-core/scripts/check-structure.mjs
+            # (a mermaid chart's words measured by the TypeScript core's table of Inter's advances)
+            node pion/client-core/scripts/gen-mermaid-widths.mjs --check
             cc -O2 -Wall -Wextra -Werror pion/client-core/packages/core_runtime/native/core_secure_posix_test.c -lpthread -o "$RUNNER_TEMP/core_secure_posix_test"
             "$RUNNER_TEMP/core_secure_posix_test"
             # core_secure_android.c over a made-up JavaVM and CoreHost (the image's JDK jni.h), under ASan and UBSan

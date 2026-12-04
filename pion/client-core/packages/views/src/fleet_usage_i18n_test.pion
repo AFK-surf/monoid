@@ -213,3 +213,30 @@ fn fui_must(ok : Bool, what : String) -> Unit {
     panic(what)
   }
 }
+
+test "usage: a sum's cost said as usage.ts Sum.costText says it: unpriced, at least, or what it cost" {
+  let now_ms = 1800000000000.to_int64()
+  let value_of = fn(rows : String, lang : String) -> base_codec::Json {
+    let fake = Batch3FakeDb::new()
+    fake.stations.push(("ws-1/st-1", "usage", "{\"rows\":[" + rows + "]}"))
+    fui_unwrap(project_usage(fui_db(fake), "ws-1", [], now_ms, lang=lang))
+  }
+  let cost_tile = fn(u : base_codec::Json) -> String {
+    match base_codec::json_get(u, "tiles") {
+      Some(base_codec::Json::Arr(ts)) => match base_codec::json_get(ts[0], "value") { Some(base_codec::Json::Str(s)) => s; _ => "" }
+      _ => ""
+    }
+  }
+  let none = value_of("{\"day\":\"2026-11-23\",\"person\":\"bob\",\"model\":\"x\",\"calls\":3}", "en")
+  fui_must(cost_tile(none) == "Unpriced", "none priced: " + cost_tile(none))
+  let people = base_codec::json_stringify(fui_list(none, "people"))
+  fui_must(people.contains("\"costText\":\"Unpriced\""), "an item none of whose calls is priced: " + people)
+  let some = value_of("{\"day\":\"2026-11-23\",\"person\":\"bob\",\"model\":\"x\",\"calls\":1},{\"day\":\"2026-11-23\",\"person\":\"bob\",\"cost\":2.5,\"calls\":1},{\"day\":\"2026-11-23\",\"person\":\"amy\",\"cost\":1.0,\"calls\":1},{\"day\":\"2026-11-23\",\"person\":\"amy\",\"model\":\"x\",\"calls\":1}", "zh")
+  let some_tile = cost_tile(some)
+  fui_must(some_tile.starts_with("≥") && some_tile.contains("3.50"), "some priced: at least what they cost: " + some_tile)
+  let some_people = base_codec::json_stringify(fui_list(some, "people"))
+  fui_must(some_people.contains("\"costText\":\"≥$2.50\"") && some_people.contains("\"costText\":\"≥$1.00\""), "each item by its own calls: " + some_people)
+  let all = value_of("{\"day\":\"2026-11-23\",\"person\":\"bob\",\"cost\":2.5,\"calls\":1}", "zh")
+  fui_must(!cost_tile(all).starts_with("≥") && cost_tile(all).contains("2.50"), "all priced: " + cost_tile(all))
+  fui_must(cost_tile(value_of("{\"day\":\"2026-11-23\",\"person\":\"bob\",\"model\":\"x\",\"calls\":1}", "zh")) == "未计价", "in Chinese")
+}

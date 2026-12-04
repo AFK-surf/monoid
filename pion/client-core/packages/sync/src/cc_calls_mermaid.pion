@@ -49,9 +49,9 @@ fn MermaidKept::hit(self : MermaidKept, key : String) -> Option[Result[present::
 
 /// `keep`: kept as the latest, the least lately asked for let go of past `MERMAID_KEPT`.
 fn MermaidKept::keep(self : MermaidKept, key : String, v : Result[present::MermaidMade, String]) -> Unit {
-  if self.made.get(key).is_none() {
-    self.order.push(key)
-  }
+  // (the latest, whether it was kept before or not)
+  self.drop_key(key)
+  self.order.push(key)
   self.made.set(key, v)
   let over = self.order.length() - MERMAID_KEPT
   if over <= 0 {
