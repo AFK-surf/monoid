@@ -168,6 +168,10 @@ else
     [ ! -e "$jni/$bad" ] || { echo "android-pion.sh: STILLFAIL_CORE=pion must not ship $bad" >&2; exit 1; }
   done
   [ ! -e "$apk/assets/core.hbc" ] || { echo "android-pion.sh: STILLFAIL_CORE=pion must not ship core.hbc" >&2; exit 1; }
+  # (its libraries as linked, before platform/apk strips them (--strip-unneeded): a local symbol of the engine's is
+  # seen here, which the packed APK's check below no longer could)
+  READELF="$NDK/toolchains/llvm/prebuilt/$HOST_TAG/bin/llvm-readelf" NM="$NDK/toolchains/llvm/prebuilt/$HOST_TAG/bin/llvm-nm" \
+    sh "$D/check-zero-hermes.sh" linux "$jni" "$jni/"*.so || exit 1
 fi
 # (the runtime itself calls mimalloc: its object asks for mi_malloc. The library's own mi_malloc proves nothing, as
 # mimalloc.o's initializers keep it whether or not the runtime calls it)

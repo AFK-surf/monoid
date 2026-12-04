@@ -279,9 +279,13 @@ win() {
   else
     sh "$WORK/scripts/check-zero-hermes.sh" windows "$out/files" "$out/files/"*.exe "$out/files/"*.dll || exit 1
   fi
-  rm -rf "$RELEASE_DIR/$part" "$C/$part-sig" && mkdir -p "$RELEASE_DIR/$part/win" "$C/$part-sig"
+  # (signed in a directory of this run's own: two runs on one MBUI_CACHE, of either core, never write over each other)
+  local sig
+  sig=$(mktemp -d "$C/$part-sig.XXXXXX")
+  trap "rm -rf '$sig'" EXIT
+  rm -rf "$RELEASE_DIR/$part" && mkdir -p "$RELEASE_DIR/$part/win"
   name=win/stillfail-mbui-$n-$arch-win.exe
-  exe=$C/$part-sig/$(basename "$name")
+  exe=$sig/$(basename "$name")
   cp "$setup" "$exe"
   # its raw form (setup.c --raw), its hash in the signed words, beside it zstd'd, as scripts/release.sh desktop-win's;
   # without it, put all the same, with no deltas. (ARM64's, which this x64 machine cannot run: the one win.sh setup
@@ -316,8 +320,12 @@ linux() {
   # (each machine's its own feed, so an app is offered only its own machine's builds: x64's the part linux, as it was)
   local part=linux
   [ "$arch" = x64 ] || part=linux-$arch
-  stage=$C/linux-stage/still.fail-mbui
-  rm -rf "$C/linux-stage" && mkdir -p "$stage"
+  # (staged in a directory of this run's own: two runs on one MBUI_CACHE, of either core, never write over each other)
+  local stage_root
+  stage_root=$(mktemp -d "$C/linux-stage.XXXXXX")
+  trap "rm -rf '$stage_root'" EXIT
+  stage=$stage_root/still.fail-mbui
+  mkdir -p "$stage"
   cp "$exe" "$stage/stillfail"
   if [ "$core" = pion ]; then
     cp "$dir"/lib*.so* "$A/linux/install.sh" "$stage/"
@@ -341,7 +349,7 @@ linux() {
   rm -rf "$RELEASE_DIR/$part" && mkdir -p "$RELEASE_DIR/$part/linux"
   name=linux/stillfail-mbui-$n-$arch-linux.tar.gz
   tgz=$RELEASE_DIR/$part/$name
-  tar -C "$C/linux-stage" -czf "$tgz" still.fail-mbui
+  tar -C "$stage_root" -czf "$tgz" still.fail-mbui
   local linux_sig=""
   # Fail closed on main (production publish) so Linux releases never ship unsigned; bind the gunzipped tar hash
   # (--raw-archive) and 90-day expiry into the Ed25519 signature so delta reconstruction cannot be tampered with.
