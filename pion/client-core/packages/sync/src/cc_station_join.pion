@@ -127,7 +127,7 @@ fn ClientCore::call_station_join(self : ClientCore, id : Int64, params : base_co
         return
       }
       let made = match r {
-        Ok(m) => self.enrolled_with_head(ws, m)
+        Ok(m) => self.enrolled_with_head(ws, m, rig=tasks)
         Err(e) => {
           fail(e)
           return
@@ -309,7 +309,7 @@ fn ClientCore::join_rig(self : ClientCore, id : Int64, home : String, sid : Stri
         }
         None => ()
       }
-      let made = self.enrolled_with_head(ws, got)
+      let made = self.enrolled_with_head(ws, got, rig=true)
       let token = match present::cj_text(made, "token") {
         Some(t) => t
         None => {

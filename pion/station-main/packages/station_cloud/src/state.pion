@@ -2741,6 +2741,44 @@ pub fn CloudStore::rig_in(self : CloudStore, ws : String) -> Option[RigSelf] {
   None
 }
 
+/// Rigs the control plane lists in `ws` (None: home workspace), excluding this station itself
+/// (matching Node `Cloud.rigsNamed`).
+pub fn CloudStore::rigs_named(self : CloudStore, ws : Option[String] = None) -> Array[Rig] {
+  let out : Array[Rig] = []
+  let s = match self.state {
+    Some(st) => st
+    None => return out
+  }
+  if s.workspace == "" || self.removed() {
+    return out
+  }
+  let raw = match ws {
+    None => s.rigs
+    Some(w) => if w == s.workspace {
+      s.rigs
+    } else {
+      let mut found : Array[Rig] = []
+      let mut i = 0
+      while i < s.joined.length() {
+        if s.joined[i].workspace == w {
+          found = s.joined[i].rigs.unwrap_or([])
+          break
+        }
+        i = i + 1
+      }
+      found
+    }
+  }
+  let mut i = 0
+  while i < raw.length() {
+    if raw[i].id != s.station {
+      out.push(raw[i])
+    }
+    i = i + 1
+  }
+  out
+}
+
 pub fn CloudStore::left_out(self : CloudStore, ws : String, now_secs : Double) -> Option[String] {
   let s = self.state?
   if s.workspace == "" || self.removed() || ws == s.workspace {

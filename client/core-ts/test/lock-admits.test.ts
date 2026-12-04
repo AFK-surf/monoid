@@ -321,6 +321,57 @@ test("a station enrolled and confirmed by its code where the chain moved: its co
   assert.equal(w.r.cloud.posted.length, 0, "nothing on the chain");
 });
 
+test("rig enrollment in a moved workspace turned off omits --lock even though cloud view says locked; whole station, moved+on, waiting, and reopened still pin --lock (FB-118)", async () => {
+  const w = await setUp();
+  const head = entryHash(held(w.inner, "ws")!.entries.at(-1)!);
+  const raw = { token: "tok", command: "stillfail enroll", install: "curl | sh -s -- tok", installWindows: "iwr | iex tok", installDocker: "docker run x tok" };
+  // 1. Moved + ON: both rig and whole station pin --lock.
+  const onRig = await w.run(enrolled(w.inner, "s1", "ws", raw, true));
+  assert.equal(onRig.error, undefined, onRig.error?.message);
+  assert.equal((onRig.ok as { lock?: string }).lock, head, "moved+on rig pins the chain head");
+  assert.equal((onRig.ok as { command: string }).command, `stillfail enroll --lock ${head}`);
+
+  // 2. Root turns safe mode OFF (`inForceOf.said === "off"`), while cloud view still reports `locked: true`.
+  const offRes = await w.ask("lock.disable", { workspace: "ws" });
+  assert.equal(offRes.error, undefined, offRes.error?.message);
+  assert.equal(inForceOf(w.inner, "ws").said, "off", "moved workspace is now off");
+
+  const offRig = await w.run(enrolled(w.inner, "s1", "ws", raw, true));
+  assert.equal(offRig.error, undefined, offRig.error?.message);
+  assert.equal((offRig.ok as { lock?: string }).lock, undefined, "moved+off rig omits lock even when cloud view says locked");
+  assert.equal((offRig.ok as { command: string }).command, "stillfail enroll", "moved+off rig command omits --lock");
+  assert.equal((offRig.ok as { install: string }).install, "curl | sh -s -- tok", "moved+off rig install omits head hash");
+
+  // Whole station enrollment (`rig = false`) still pins --lock on moved+off (unchanged).
+  const offWhole = await w.run(enrolled(w.inner, "s1", "ws", raw));
+  assert.equal(offWhole.error, undefined, offWhole.error?.message);
+  assert.equal((offWhole.ok as { lock?: string }).lock, head, "moved+off whole station still pins head");
+  assert.equal((offWhole.ok as { command: string }).command, `stillfail enroll --lock ${head}`);
+
+  // 3. Reopened (`left` refusal cached while local state is `off` and station now refuses): fail-safe, rig pins --lock!
+  const part = w.inner.workspaces.get("ws")!.own.get("lock") as { left: Map<string, unknown> };
+  const prevCall = w.inner.stations.requests.call;
+  w.inner.stations.requests.call = (() => Effect.fail(new CoreError("lock_unconfirmed", "refused", 403))) as typeof w.inner.stations.requests.call;
+  part.left.set(A, { approvers: [ME], apps: true, first: false, v: 2 });
+  const reopenedRig = await w.run(enrolled(w.inner, "s1", "ws", raw, true));
+  w.inner.stations.requests.call = prevCall;
+  part.left.delete(A);
+  assert.equal(reopenedRig.error, undefined, reopenedRig.error?.message);
+  assert.equal((reopenedRig.ok as { lock?: string }).lock, head, "reopened moved+off rig fails safe and pins --lock");
+
+  // 4. Missing root log (`inForceOf.said === "waiting"`): fail-safe, rig pins --lock!
+  const wWait = await setUp({ root: "alice" });
+  const headWait = entryHash(held(wWait.inner, "ws")!.entries.at(-1)!);
+  wWait.st.logs.length = 0;
+  wWait.st.bodies.length = 0;
+  wWait.inner.data.put("lockLogs", "ws", { logs: [] });
+  wWait.inner.data.put("lockBodies", "ws", { bodies: [] });
+  assert.equal(inForceOf(wWait.inner, "ws").said, "waiting", "without root log, state is waiting");
+  const waitingRig = await wWait.run(enrolled(wWait.inner, "s1", "ws", raw, true));
+  assert.equal(waitingRig.error, undefined, waitingRig.error?.message);
+  assert.equal((waitingRig.ok as { lock?: string }).lock, headWait, "waiting moved workspace fails safe and pins --lock");
+});
+
 /// Someone's first device (NEW, its base key) and the log of their own it brings.
 const NEW = key(6109).hex;
 const newcomer = (sub = "r9", n = 6009, device = NEW) => person(sub, n, device);
