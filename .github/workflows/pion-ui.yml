@@ -183,6 +183,9 @@ jobs:
             cc -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined -I"$JAVA_HOME/include" -I"$JAVA_HOME/include/linux" \
               pion/app/packages/stillfail_host/native/stillfail_reports_android_test.c -lpthread -o "$RUNNER_TEMP/stillfail_reports_android_test"
             "$RUNNER_TEMP/stillfail_reports_android_test"
+            cc -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined -I"$JAVA_HOME/include" -I"$JAVA_HOME/include/linux" \
+              pion/app/packages/stillfail_host/native/stillfail_host_android_test.c -lpthread -o "$RUNNER_TEMP/stillfail_host_android_test"
+            "$RUNNER_TEMP/stillfail_host_android_test"
             cc -std=c11 -Wall -Wextra -Werror -fsyntax-only pion/app/packages/sf_smoke/native/pion_core_bridge_loopback.c
             python3 pion/tools/mbt2pion-monoid/check_upstream_test_inventory.py --warn-upstream-drift
           ) &

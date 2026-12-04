@@ -21,15 +21,22 @@
 # MainActivity reads them (dev.invar.*), and R8 rules keeping dev.invar.** beside dev.mbui.**. Repacked by mbui's Delta
 # (scripts/apk), the deflater installed apps apply deltas with and invar's the same, so a release's deltas to it apply.
 #
+#   STILLFAIL_CORE  ts (default: Hermes core via packages/stillfail_host_ts) or pion (pure-Pion client-core via
+#                   packages/stillfail_host + libstillfail_shell.so alone, zero Hermes / fbjni / core.hbc)
 #   VARIANT  android/apk.json's variant (default debug); MBUI_BUILD its number (default 1)
 #   MBUI_SYMBOLS=<file>: libinvar_android.so's function symbols written there, as mbui's scripts/android.sh writes
 #            libmbui.so's (still.fail's release keeps them: scripts/crash-symbols.ts)
-#   PIONC, PION_RT_SRC, ANDROID_NDK_HOME: as pion/app/scripts/link-stillfail-ts.sh takes them
+#   PIONC, PION_RT_SRC, ANDROID_NDK_HOME: as pion/app/scripts/link-stillfail.sh takes them
 set -e
 D="$(cd "$(dirname "$0")" && pwd)"
 . "$D/env.sh"
 cd "$A"
 export VARIANT=${VARIANT:-debug}
+export STILLFAIL_CORE=${STILLFAIL_CORE:-ts}
+case "$STILLFAIL_CORE" in
+  ts|pion) ;;
+  *) echo "android-pion.sh: STILLFAIL_CORE must be ts or pion, not $STILLFAIL_CORE" >&2; exit 2 ;;
+esac
 # (mbui's tools it runs, scripts/apk among them, built in this module's out/mbui-tools where mbui has none built from
 # these sources: mbui left as it is, as its scripts/android.sh does for an app of another module)
 export MBUI_TOOLS_OUT=${MBUI_TOOLS_OUT:-$A/out/mbui-tools}
@@ -53,13 +60,21 @@ T0=$(now)
 rm -rf "${apk:?}" "$OUT/java" "$OUT/res-invar"
 mkdir -p "$jni" "$apk/assets"
 
-# the core's parts (the engine, the shell, Hermes, fbjni) and its bytecode, as mbui's APK has them, beside the rest
-# shellcheck source=android-core.sh
-. "$D/android-core.sh"
-app_libs > "$OUT/app-libs.log" 2>&1 &
-LIBS=$!
-app_assets > "$OUT/app-assets.log" 2>&1 &
-HBC=$!
+if [ "$STILLFAIL_CORE" = ts ]; then
+  # the core's parts (the engine, the shell, Hermes, fbjni) and its bytecode, as mbui's APK has them, beside the rest
+  # shellcheck source=android-core.sh
+  . "$D/android-core.sh"
+  app_libs > "$OUT/app-libs.log" 2>&1 &
+  LIBS=$!
+  app_assets > "$OUT/app-assets.log" 2>&1 &
+  HBC=$!
+else
+  # pure-Pion client core (STILLFAIL_CORE=pion): Rust shell alone, zero Hermes / fbjni / JSI / core.hbc
+  SHELL_DIR="${STILLFAIL_SHELL_DIR:-$(cd "$SF_SRC" && node scripts/native.ts path shell android-arm64)}"
+  [ -f "$SHELL_DIR/libstillfail_shell.so" ] || { echo "android-pion.sh: no $SHELL_DIR/libstillfail_shell.so" >&2; exit 1; }
+  cp "$SHELL_DIR/libstillfail_shell.so" "$jni/libstillfail_shell.so"
+  chmod u+w "$jni/libstillfail_shell.so"
+fi
 
 # invar's checkout at pion/app's pin (its host package's, as pionc fetch resolves it)
 PIONC_BIN="${PIONC:-$(command -v pionc || echo "$HOME/.pion/bin/pionc")}"
@@ -80,6 +95,17 @@ for f in android/app/src/main/java/dev/mbui/*.java; do
   sed -e 's/^package dev\.mbui;$/package dev.mbui;\
 \
 import dev.invar.*;/' -e 's/System\.loadLibrary("mbui");/System.loadLibrary("invar_android");/' "$f" > "$OUT/java/dev/mbui/$n"
+  if [ "$STILLFAIL_CORE" = pion ] && [ "$n" = "CoreHost.java" ]; then
+    # STILLFAIL_CORE=pion carries neither Hermes nor fbjni: strip CoreHost's Hermes-only NativeLoader/fbjni bootstrap
+    # while keeping CoreHost.<clinit>'s MBUI_DEVICE_* env setup and System.loadLibrary("invar_android").
+    sed -e '/^import com\.facebook\.soloader\.nativeloader\./d' \
+        -e '/NativeLoader\.init(/d' \
+        -e '/System\.loadLibrary("fbjni");/d' \
+        "$OUT/java/dev/mbui/$n" > "$OUT/java/dev/mbui/$n.tmp"
+    mv "$OUT/java/dev/mbui/$n.tmp" "$OUT/java/dev/mbui/$n"
+    awk '!/^[[:space:]]*\/\// && /NativeLoader|loadLibrary\("fbjni"\)/ { print NR ":" $0; found=1 } END { exit found }' "$OUT/java/dev/mbui/$n" \
+      || { echo "android-pion.sh: $n still references NativeLoader or fbjni under STILLFAIL_CORE=pion" >&2; exit 1; }
+  fi
   grep -q '^import dev\.invar\.\*;$' "$OUT/java/dev/mbui/$n" || { echo "android-pion.sh: $f has no package dev.mbui" >&2; exit 1; }
   ! grep -n 'loadLibrary("mbui")\|"libmbui' "$OUT/java/dev/mbui/$n" || { echo "android-pion.sh: $f loads mbui's library" >&2; exit 1; }
 done
@@ -92,9 +118,11 @@ sed 's/dev\.invar/dev.mbui/g' "$INVAR/android/app/src/main/java/dev/invar/Delta.
 cp "$DELTA" "$OUT/java/dev/mbui/Delta.java"
 cp -R "$INVAR/android/app/src/main/res" "$OUT/res-invar"
 
-# android_core.c (still.fail's dev.mbui.CoreHost), linked into the JNI library with the UI (the engine's .so files
-# there first)
-"$CC" -O2 -fPIC -I"$A/engine" -I"$A/src/host" -c src/host/android_core.c -o "$OUT/android_core.o"
+if [ "$STILLFAIL_CORE" = ts ]; then
+  # android_core.c (still.fail's dev.mbui.CoreHost), linked into the JNI library with the UI (the engine's .so files
+  # there first)
+  "$CC" -O2 -fPIC -I"$A/engine" -I"$A/src/host" -c src/host/android_core.c -o "$OUT/android_core.o"
+fi
 
 # Pion's runtime allocates with mimalloc, as MoonBit's does in mbui's libmbui.so (libs/ui/scripts/android.sh
 # mimalloc_obj: the same release by its checksum, built the same way through src/host/mimalloc_android.c): pion_rt.c
@@ -115,18 +143,30 @@ fi
 "$CC" -O3 -fPIC -DNDEBUG -DMI_SECURE=0 -fvisibility=hidden -I"$MI/include" -I"$MI/src" \
   -c "$MBUI_DIR/src/host/mimalloc_android.c" -o "$OUT/mimalloc.o"
 
-wait $LIBS || { cat "$OUT/app-libs.log"; exit 1; }
-cat "$OUT/app-libs.log"
 # (PION_RT_LIB emptied: a libpionrt.a the environment names, the host's or one built without these flags, would be
 # linked in place of the runtime built here for Android with mimalloc)
 rm -f "$OUT/ui/pion_rt.o"
-PION_RT_LIB= \
-PION_RT_CFLAGS="-I$MI/include -DPION_RT_ALLOC_HEADER=\"mimalloc.h\" -DPION_RT_MALLOC=mi_malloc -DPION_RT_CALLOC=mi_calloc -DPION_RT_REALLOC=mi_realloc -DPION_RT_FREE=mi_free" \
-STILLFAIL_UI_WORK=$OUT/ui sh "$SF_SRC/pion/app/scripts/link-stillfail-ts.sh" android "$jni/libinvar_android.so" \
-  "$OUT/android_core.o" "$OUT/mimalloc.o" -L"$jni" -lstillfail_hermes
+if [ "$STILLFAIL_CORE" = ts ]; then
+  wait $LIBS || { cat "$OUT/app-libs.log"; exit 1; }
+  cat "$OUT/app-libs.log"
+  PION_RT_LIB= \
+  PION_RT_CFLAGS="-I$MI/include -DPION_RT_ALLOC_HEADER=\"mimalloc.h\" -DPION_RT_MALLOC=mi_malloc -DPION_RT_CALLOC=mi_calloc -DPION_RT_REALLOC=mi_realloc -DPION_RT_FREE=mi_free" \
+  STILLFAIL_UI_WORK=$OUT/ui sh "$SF_SRC/pion/app/scripts/link-stillfail-ts.sh" android "$jni/libinvar_android.so" \
+    "$OUT/android_core.o" "$OUT/mimalloc.o" -L"$jni" -lstillfail_hermes
+else
+  PION_RT_LIB= \
+  PION_RT_CFLAGS="-I$MI/include -DPION_RT_ALLOC_HEADER=\"mimalloc.h\" -DPION_RT_MALLOC=mi_malloc -DPION_RT_CALLOC=mi_calloc -DPION_RT_REALLOC=mi_realloc -DPION_RT_FREE=mi_free" \
+  STILLFAIL_CORE=pion STILLFAIL_UI_WORK=$OUT/ui sh "$SF_SRC/pion/app/scripts/link-stillfail.sh" android "$jni/libinvar_android.so" \
+    "$OUT/mimalloc.o" -L"$jni" -lstillfail_shell
+  # Gate: STILLFAIL_CORE=pion ships only libinvar_android.so + libstillfail_shell.so and zero core.hbc.
+  for bad in libhermes.so libstillfail_hermes.so libjsi.so libfbjni.so libc++_shared.so; do
+    [ ! -e "$jni/$bad" ] || { echo "android-pion.sh: STILLFAIL_CORE=pion must not ship $bad" >&2; exit 1; }
+  done
+  [ ! -e "$apk/assets/core.hbc" ] || { echo "android-pion.sh: STILLFAIL_CORE=pion must not ship core.hbc" >&2; exit 1; }
+fi
 # (the runtime itself calls mimalloc: its object asks for mi_malloc. The library's own mi_malloc proves nothing, as
 # mimalloc.o's initializers keep it whether or not the runtime calls it)
-[ -f "$OUT/ui/pion_rt.o" ] || { echo "android-pion.sh: link-stillfail-ts.sh built no runtime at $OUT/ui/pion_rt.o" >&2; exit 1; }
+[ -f "$OUT/ui/pion_rt.o" ] || { echo "android-pion.sh: link-stillfail.sh built no runtime at $OUT/ui/pion_rt.o" >&2; exit 1; }
 "$NDK/toolchains/llvm/prebuilt/$HOST_TAG/bin/llvm-nm" --undefined-only "$OUT/ui/pion_rt.o" | grep -q '^ *U mi_malloc$' \
   || { echo "android-pion.sh: the Pion runtime (pion_rt.o) does not allocate with mimalloc" >&2; exit 1; }
 T1=$(now)
@@ -149,10 +189,14 @@ fi
 # (the app's rules, and the same kept of invar's host as of the app's own Java)
 { cat android/app/proguard-rules.pro; grep 'dev\.mbui\.\*\*' android/app/proguard-rules.pro | sed 's/dev\.mbui\.\*\*/dev.invar.**/g'; } \
   > "$OUT/proguard-rules.pro"
+if [ "$STILLFAIL_CORE" = pion ]; then
+  grep -v 'com\.facebook\.' "$OUT/proguard-rules.pro" > "$OUT/proguard-rules.pro.tmp"
+  mv "$OUT/proguard-rules.pro.tmp" "$OUT/proguard-rules.pro"
+fi
 grep -q 'dev\.invar\.\*\*' "$OUT/proguard-rules.pro" || { echo "android-pion.sh: the R8 rules keep nothing of dev.mbui.**" >&2; exit 1; }
-node - "$A/android" "$OUT" "$INVAR/android/app/src/main/java/dev/invar" << 'NODE'
+node - "$A/android" "$OUT" "$INVAR/android/app/src/main/java/dev/invar" "$STILLFAIL_CORE" << 'NODE'
 const fs = require("fs"), path = require("path");
-const [android, out, invarJava] = process.argv.slice(2);
+const [android, out, invarJava, coreMode] = process.argv.slice(2);
 const rel = p => path.relative(out, path.resolve(android, p));
 const cfg = JSON.parse(fs.readFileSync(path.join(android, "apk.json"), "utf8"));
 // (dev.mbui.env, .ground, .edge said again for invar's MainActivity, which reads dev.invar.*; the app's own Java reads
@@ -188,7 +232,7 @@ if (/android:name="\.[A-Za-z]/.test(man)) throw new Error("android-pion.sh: a co
 for (const n of ["dev.mbui.StillfailApp", "dev.invar.MainActivity", "dev.mbui.MainActivity"])
   if (!man.includes(`"${n}"`)) throw new Error(`android-pion.sh: the manifest has no ${n}`);
 fs.writeFileSync(path.join(out, "AndroidManifest.xml"), man);
-cfg["//"] = "made by scripts/android-pion.sh from android/apk.json (STILLFAIL_UI=pion): do not edit";
+cfg["//"] = `made by scripts/android-pion.sh from android/apk.json (STILLFAIL_UI=pion STILLFAIL_CORE=${coreMode}): do not edit`;
 cfg.namespace = "dev.invar";
 cfg.manifest = "AndroidManifest.xml";
 cfg.java = ["java"];
@@ -196,16 +240,28 @@ cfg.res = ["res-invar", ...cfg.res.map(rel)];
 cfg.assets = ["apk/assets"];
 cfg.jniLibs = ["apk/jniLibs"];
 cfg.rules = ["proguard-rules.pro"];
-cfg.lock = rel(cfg.lock);
+if (coreMode === "pion") {
+  // Drop Hermes / fbjni / soloader AARs and JARs so STILLFAIL_CORE=pion ships zero Facebook/Hermes bytecode too.
+  cfg.deps = (cfg.deps || []).filter(d => !d.startsWith("com.facebook."));
+  const lockLines = fs.readFileSync(path.resolve(android, cfg.lock), "utf8")
+    .split("\n")
+    .filter(l => !l.startsWith("com.facebook."));
+  fs.writeFileSync(path.join(out, "apk.lock"), lockLines.join("\n"));
+  cfg.lock = "apk.lock";
+} else {
+  cfg.lock = rel(cfg.lock);
+}
 for (const v of Object.values(cfg.variants || {})) if (v.res) v.res = v.res.map(rel);
 fs.writeFileSync(path.join(out, "apk.json"), JSON.stringify(cfg, null, 2) + "\n");
 NODE
-wait $HBC || { cat "$OUT/app-assets.log"; exit 1; }
-cat "$OUT/app-assets.log"
+if [ "$STILLFAIL_CORE" = ts ]; then
+  wait $HBC || { cat "$OUT/app-assets.log"; exit 1; }
+  cat "$OUT/app-assets.log"
+fi
 T2=$(now)
 n=${MBUI_BUILD:-1}
 rm -f "$APK_FILE"
 "$MBUI_DIR/scripts/apk" build "$OUT/apk.json" --variant "$VARIANT" --version-code "$n" --version-name "0.1.$n" \
   --abi arm64-v8a --out "$APK_FILE"
 ls -la "$APK_FILE"
-echo "android-pion.sh: STILLFAIL_UI=pion APK in $(secs $T0 $(now)) s (libinvar_android.so $(size "$jni/libinvar_android.so") B:$(secs $T0 $T1) s, packed $(secs $T2 $(now)) s)"
+echo "android-pion.sh: STILLFAIL_UI=pion STILLFAIL_CORE=$STILLFAIL_CORE APK in $(secs $T0 $(now)) s (libinvar_android.so $(size "$jni/libinvar_android.so") B:$(secs $T0 $T1) s, packed $(secs $T2 $(now)) s)"
