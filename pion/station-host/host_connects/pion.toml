@@ -3,6 +3,7 @@ name = "host_connects"
 version = "0.1.0"
 
 [dependencies]
+host_native = { path = "../host_native" }
 host_runtime = { path = "../host_runtime" }
 host_http = { path = "../host_http" }
 base_codec = { path = "../../base/packages/base_codec" }
@@ -26,10 +27,8 @@ proc = { git = "https://github.com/AFK-surf/pion.git", rev = "1e29d9e1f0b61af338
 
 [link.linux]
 c_sources = ["native/connects_sys.c", "native/connects_net.c", "native/connects_drive_fs.c"]
-libs = ["pthread", "util", "curl", "ssl", "crypto"]
+libs = ["pthread", "util"]
 
 [link.macos]
 c_sources = ["native/connects_sys.c", "native/connects_net.c", "native/connects_drive_fs.c"]
-cc_flags = ["-I/opt/homebrew/opt/openssl@3/include"]
-search_paths = ["/opt/homebrew/opt/openssl@3/lib"]
-libs = ["pthread", "curl", "ssl", "crypto"]
+libs = ["pthread"]

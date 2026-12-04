@@ -151,10 +151,16 @@ host_native compiles the station shell shim and SQLite shim once. Sessions
 owns the completion queue. Synchronous search users acquire the shared shell
 for the same data directory and release it when their scan ends.
 
+The host links no system library for SQLite, HTTP, TLS or crypto: SQLite is the one `libstillfail_shell.a` bundles,
+and every outbound request, WebSocket and TLS socket (connects, the update feed and command, the admin CLI, the vault's
+proxy) goes through host_native's private shell (`host_native/native/net.h`: `hn_http`, `host_native/native/sock.c`,
+`host_native/src/net.pion`), each call answered on the thread that waits for it. Trust is Mozilla's roots plus the CA file `SSL_CERT_FILE` (else
+`NODE_EXTRA_CA_CERTS`) names, as the full Pion station's. Randomness is the system's (`hn_random`). Keep it so:
+`scripts/build.sh` refuses a binary that needs anything but the C library (glibc 2.28 at most) or Apple's own.
+
 ## Linux checks
 
-Use the Pion revision pinned for `std/net` in `pion.lock`. Install the
-development headers for libcurl, SQLite, and OpenSSL. From the repository root:
+Use the Pion revision pinned for `std/net` in `pion.lock`. From the repository root:
 
 ```sh
 node scripts/native.ts ensure shell-station:linux-x64
@@ -166,6 +172,7 @@ pionc test --json pion/station-host
 pionc run pion/station-host/tests/runtime
 pionc run pion/station-host/tests/streams
 pionc build pion/station-host/host_main -o /tmp/stillfail-station-host-linux-x64
+bash pion/station-host/scripts/build.sh linux-x64   # the portable release build (also linux-arm64, darwin-arm64)
 ```
 
 The native stream contract uses small socket buffers, real OS threads and a
@@ -190,6 +197,6 @@ with `STILLFAIL_MB_STATION_BIN` (a dev cloud, a real iroh relay, the owner's rea
 asked and told on a stream coming back, put through the real core's `Overview` shape; the member door's client is
 `member-door.ts`). `ways-told.test.ts` (in `station-host-e2e`'s `faults` shard) has a member change a workspace's ways on one
 of two hosts: each tells the test's cloud `ways.put`, once a socket, and the other's devices are told `event: ways`. A cloud
-entry's race through curl (`host_upkeep/native/download.c` `upkeep_cloud_perform`: the release feed, rollbacks and the
-`update` command) is checked against mock TLS servers by `host_upkeep/tests/integration.mjs`; the presence device tools on
+entry's race (the shell's `race`, from curl's `CONNECT_TO` form that `cloud_entry.pion` gives: the release feed, rollbacks
+and the `update` command) is checked against mock TLS servers by `host_upkeep/tests/integration.mjs`; the presence device tools on
 real processes by `host_mesh/integration -- --presence-tools`.

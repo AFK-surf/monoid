@@ -7,9 +7,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
-#ifndef __APPLE__
-#include <openssl/rand.h>
-#endif
+#include "../../host_native/native/net.h"
 
 // A credential or config written whole for this user alone: a fresh 0600 file beside it, synced, then renamed over.
 int upkeep_write_private(const char *path, const char *bytes, int length) {
@@ -41,11 +39,7 @@ int upkeep_write_private(const char *path, const char *bytes, int length) {
 int upkeep_random_hex(int n, char *out) {
     unsigned char bytes[32];
     if (n < 1 || n > 32) return 0;
-#ifdef __APPLE__
-    arc4random_buf(bytes, (size_t)n);
-#else
-    if (RAND_bytes(bytes, n) != 1) return 0;
-#endif
+    if (!hn_random(bytes, (size_t)n)) return 0;
     for (int i = 0; i < n; ++i) snprintf(out + 2 * i, 3, "%02x", bytes[i]);
     return 1;
 }
