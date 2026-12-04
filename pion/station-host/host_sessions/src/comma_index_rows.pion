@@ -96,6 +96,15 @@ fn str_arr(xs : Array[String]) -> base_codec::Json {
   base_codec::json_arr(out)
 }
 
+// Where a build reads from (stats.ts `buildFrom`): the start (UTC) of the day `span_ms` before `now`. That first day is
+// written whole and its rows no longer given are tombstoned, so it is read whole: read from `now` less the span, a build
+// at noon gave that day's afternoon alone and wrote it over the whole day's rows.
+fn comma_build_from(now : Int64, span_ms : Int64) -> Int64 {
+  let back = now - span_ms
+  let day = if back >= 0L { back / COMMA_DAY_MS } else { (back - COMMA_DAY_MS + 1L) / COMMA_DAY_MS }
+  day * COMMA_DAY_MS
+}
+
 // The day (`YYYY-MM-DD`, UTC) of a time in ms.
 fn comma_day_of(ms : Int64) -> String { js_json::format_iso_ms((ms / COMMA_DAY_MS) * COMMA_DAY_MS).slice(0, 10) }
 
@@ -120,8 +129,13 @@ fn comma_stats_rows_of(given : StationRows, from_day : String) -> Array[(String,
     fields.push(("model", or_json(base_codec::json_get(r, "model"), base_codec::json_null())))
     for k in ["calls", "input", "cacheRead", "cacheWrite", "output"] { match base_codec::json_get(r, k) { Some(v) => fields.push((k, v)); None => () } }
     fields.push(("cost", or_json(base_codec::json_get(r, "cost"), base_codec::json_null())))
+    let fast = match base_codec::json_get(r, "fast") { Some(Bool(true)) => true; _ => false }
+    fields.push(("fast", base_codec::json_bool(fast)))
     match given.station { Some(s) => fields.push(("station", base_codec::json_str(s))); None => () }
-    let key = COMMA_SOURCE + sep + "usage" + at + sep + day + sep + session + sep + person_ref.unwrap_or("") + sep + field(r, "account") + sep + field(r, "runtime") + sep + field(r, "model")
+    // Keyed as the station groups usage (usagegroups.pion: day, session, thread, person, account, runtime, model, Fast;
+    // stats.ts `statsRowsOf`): two chats of one session, or its Fast and standard calls, on one day are two rows.
+    let thread = match base_codec::json_get(r, "thread") { Some(Num(d, n)) => base_codec::json_stringify(base_codec::Json::Num(d, n)); Some(Str(t)) => t; _ => "" }
+    let key = COMMA_SOURCE + sep + "usage" + at + sep + day + sep + session + sep + thread + sep + person_ref.unwrap_or("") + sep + field(r, "account") + sep + field(r, "runtime") + sep + field(r, "model") + sep + (if fast { "1" } else { "0" })
     out.push((key, "usage", base_codec::json_stringify(base_codec::json_obj(fields))))
   }
   for c in given.chats {

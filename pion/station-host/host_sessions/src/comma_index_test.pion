@@ -15,7 +15,7 @@ fn ix_given() -> StationRows {
 
 test "a station's Stats and Task index rows are Node's byte for byte: keys with their NULs, cut titles, attention, links and people" {
   let stats = comma_stats_rows_of(ix_given(), "2026-11-02")
-  let want_stats = [("stillfail\u{0}usage\u{0}@st_2\u{0}2026-12-01\u{0}s1\u{0}p1\u{0}\u{0}claude\u{0}opus", "usage", "{\"day\":\"2026-12-01\",\"session\":\"s1\",\"thread\":5,\"person\":\"ada@example.test\",\"personRef\":\"p1\",\"account\":null,\"runtime\":\"claude\",\"model\":\"opus\",\"calls\":2,\"input\":10,\"cacheRead\":1,\"cacheWrite\":0,\"output\":3,\"cost\":0.5,\"station\":\"st_2\"}"), ("stillfail\u{0}task\u{0}@st_2\u{0}5", "task", "{\"thread\":5,\"surface\":\"app\",\"title\":\"\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\",\"state\":\"need_human\",\"creator\":\"Bo\",\"createdAt\":100,\"lastActiveAt\":200,\"archived\":false,\"agents\":[{\"runtime\":\"claude\",\"model\":\"opus\"}],\"station\":\"st_2\"}"), ("stillfail\u{0}task\u{0}@st_2\u{0}6", "task", "{\"thread\":6,\"surface\":\"unknown\",\"title\":\"\",\"state\":\"all_done\",\"creator\":null,\"createdAt\":0,\"lastActiveAt\":0,\"archived\":true,\"agents\":[],\"station\":\"st_2\"}")]
+  let want_stats = [("stillfail\u{0}usage\u{0}@st_2\u{0}2026-12-01\u{0}s1\u{0}5\u{0}p1\u{0}\u{0}claude\u{0}opus\u{0}0", "usage", "{\"day\":\"2026-12-01\",\"session\":\"s1\",\"thread\":5,\"person\":\"ada@example.test\",\"personRef\":\"p1\",\"account\":null,\"runtime\":\"claude\",\"model\":\"opus\",\"calls\":2,\"input\":10,\"cacheRead\":1,\"cacheWrite\":0,\"output\":3,\"cost\":0.5,\"fast\":false,\"station\":\"st_2\"}"), ("stillfail\u{0}task\u{0}@st_2\u{0}5", "task", "{\"thread\":5,\"surface\":\"app\",\"title\":\"\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\u{6807}\u{9898}\",\"state\":\"need_human\",\"creator\":\"Bo\",\"createdAt\":100,\"lastActiveAt\":200,\"archived\":false,\"agents\":[{\"runtime\":\"claude\",\"model\":\"opus\"}],\"station\":\"st_2\"}"), ("stillfail\u{0}task\u{0}@st_2\u{0}6", "task", "{\"thread\":6,\"surface\":\"unknown\",\"title\":\"\",\"state\":\"all_done\",\"creator\":null,\"createdAt\":0,\"lastActiveAt\":0,\"archived\":true,\"agents\":[],\"station\":\"st_2\"}")]
   debug_assert(stats.length() == want_stats.length(), "the usage row before the first day is left out")
   for i in 0..<stats.length() {
     let (k, kind, json) = stats[i]
@@ -125,4 +125,36 @@ test "a read here moving on has the workspaces' other stations told within a sec
   debug_assert(at == 6000L, "told a second after: " + at.to_string())
   debug_assert(active.get("w1") == Some("{\"at\":1795200000000}") && active.length() == 1, "what w1's stations are told")
   debug_assert(take_active(active, "{}", 5500L, 5200L) == 5500L && active.length() == 0, "one already due kept; the reads as they are now replace those before")
+}
+
+test "Stats rows of two chats of one session, and of its Fast and standard calls, on one day are apart and keep every token" {
+  let given = StationRows::{ station: None, usage: Some(ix_json("{\"people\":{},\"rows\":[" +
+    "{\"day\":\"2026-12-01\",\"session\":\"s1\",\"thread\":5,\"runtime\":\"claude\",\"model\":\"opus\",\"input\":10,\"output\":1}," +
+    "{\"day\":\"2026-12-01\",\"session\":\"s1\",\"thread\":6,\"runtime\":\"claude\",\"model\":\"opus\",\"input\":20,\"output\":2}," +
+    "{\"day\":\"2026-12-01\",\"session\":\"s1\",\"thread\":6,\"runtime\":\"claude\",\"model\":\"opus\",\"fast\":true,\"input\":40,\"output\":4}]}")), chats: [] }
+  let rows = comma_stats_rows_of(given, "2026-11-02")
+  let keys : Array[String] = []
+  let mut input = 0.0
+  let mut fast_rows = 0
+  for row in rows {
+    let (k, _, json) = row
+    keys.push(k)
+    let j = ix_json(json)
+    match prop(j, "input") { Num(d, _) => input = input + d; _ => () }
+    match prop(j, "fast") { Bool(true) => fast_rows = fast_rows + 1; _ => () }
+  }
+  debug_assert(rows.length() == 3 && keys[0] != keys[1] && keys[1] != keys[2], "three rows, three keys")
+  debug_assert(keys[2] == "stillfail\u{0}usage\u{0}2026-12-01\u{0}s1\u{0}6\u{0}\u{0}\u{0}claude\u{0}opus\u{0}1", "the Fast row's key: " + keys[2])
+  debug_assert(input == 70.0, "no tokens lost")
+  debug_assert(fast_rows == 1, "the Fast row alone says Fast")
+}
+
+test "a build reads its oldest day whole: from 00:00 UTC, whatever the hour it runs" {
+  let day = 86400000L
+  let span = 31L * day
+  let midnight = 1796342400000L // 2026-12-04T00:00:00Z
+  debug_assert(comma_build_from(midnight, span) == midnight - span, "at midnight, 31 days before")
+  debug_assert(comma_build_from(midnight + 12L * 3600000L, span) == midnight - span, "at noon, still that day's start")
+  debug_assert(comma_build_from(midnight + day - 1L, span) == midnight - span, "a ms before the next day")
+  debug_assert(comma_day_of(comma_build_from(midnight + 12L * 3600000L, span)) == "2026-11-03", "the oldest day")
 }
