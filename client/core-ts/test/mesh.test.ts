@@ -6775,6 +6775,40 @@ sim("the relay token goes to every relay the endpoint is on and is bound with at
   await s.run(late.close());
 });
 
+// A token come while the endpoint is bound anew went to the endpoint before it: the new one is given it as it is in.
+sim("a relay token come while the endpoint is bound anew is given the new endpoint", async (s) => {
+  const r0 = s.relay("https://r0.relay.test/", { device: { ms: 10 }, station: { ms: 10 } });
+  const base = s.net.iroh({ relayControls: true });
+  const bound: (string | undefined)[] = [];
+  const inserted: { ep: number; what: string }[] = [];
+  let release: (() => void) | null = null;
+  s.iroh = {
+    bind: (o) => {
+      const n = bound.push(o.relayToken);
+      const held = n === 2 ? Effect.promise(() => new Promise<void>((r) => (release = r))) : Effect.void;
+      return Effect.andThen(held, Effect.map(base.bind(o), (ep) => {
+        const ir = ep.insertRelay!.bind(ep);
+        ep.insertRelay = (u, token) => {
+          inserted.push({ ep: n, what: `${u} ${token ?? "-"}` });
+          return ir(u, token);
+        };
+        return ep;
+      }));
+    },
+  };
+  const mesh = await s.run(Mesh.make(env(s), [r0]));
+  mesh.relook();
+  await s.time.pass(10);
+  assert.equal(bound.length, 2, "bound anew, its bind held");
+  mesh.relayToken(mesh.deviceId(), "t-mid", s.time.now() / 1000 + 86400);
+  await s.time.pass(10);
+  release!();
+  await s.time.pass(100);
+  assert.deepEqual(bound, [undefined, undefined]);
+  assert.deepEqual(inserted.filter((i) => i.ep === 2).map((i) => i.what), [`${r0} t-mid`], "the new endpoint given the token");
+  await s.run(mesh.close());
+});
+
 suite("mesh", { concurrency: true }, () => {
   for (const [name, options, body] of tests) register(name, options, body);
 });

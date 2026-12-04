@@ -2092,7 +2092,8 @@ export class Mesh {
           Effect.gen(function* () {
             const routes = entryRoutes(self.relays, self.entries, self.entryTargets);
             const allowlist = self.#mainAllowlist(self.relays, routes);
-            const bound = yield* Effect.result(Mesh.#bindMain(self.#env, self.#secret, self.relays, routes, allowlist, self.#tokenNow()));
+            const boundToken = self.#tokenNow();
+            const bound = yield* Effect.result(Mesh.#bindMain(self.#env, self.#secret, self.relays, routes, allowlist, boundToken));
             record(self.#env.host, "conn rebind", () => `${always ? "relays retold" : "a dial unanswered, nothing open"} -> ${bound._tag === "Failure" ? `failed: ${said(bound.failure.message)}` : "bound"}`);
             if (bound._tag === "Failure") {
               Deferred.doneUnsafe(d, Effect.succeed(self.#endpoint));
@@ -2119,6 +2120,9 @@ export class Mesh {
             self.#syncDirty = false;
             self.#stuck = null;
             self.#closeOld(old);
+            // (a token come while it was bound went to the endpoint before it: given this one)
+            const nowToken = self.#relayToken;
+            if (nowToken !== null && self.#tokenNow() !== boundToken) self.#giveToken(endpoint, nowToken);
             Deferred.doneUnsafe(d, Effect.succeed(endpoint));
           }),
           Effect.sync(() => {
@@ -2349,8 +2353,13 @@ export class Mesh {
     const given: RelayToken = { token, expiresAt };
     this.#relayToken = given;
     this.#env.runner.fork(Effect.ignore(this.#env.host.storageSet(RELAY_TOKEN_KEY, toJsonBytes(given))));
-    const endpoint = this.#endpoint;
+    this.#giveToken(this.#endpoint, given);
+  }
+
+  /// Every relay `endpoint` is on given `given`, in turn with each relay's own syncs.
+  #giveToken(endpoint: IrohEndpoint, given: RelayToken): void {
     if (typeof endpoint.insertRelay !== "function") return;
+    const token = given.token;
     for (const relay of this.relays) {
       const k = relayKey(relay);
       if (this.#endpointRemoved.has(k)) continue;
