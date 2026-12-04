@@ -6,6 +6,7 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle | Android idle PSS |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [60b4a711e](https://github.com/AFK-surf/monoid/commit/60b4a711e459caa736f21b7f8c19c00b9f4986dc) fix(pion-core): drop self-capturing closure loops  | 0 | 0 | 0 | 32.1 |  | 30.92 | 59.37 | 124.9 | 120.19 |
 | [017b7bb23](https://github.com/AFK-surf/monoid/commit/017b7bb23f98acc8ed2003a3c8974eca2d372bee) feat(pion-core): re-anchor a replaced personal loc | 0 | 0 | 0 | 32.1 |  | 30.92 | 59.37 | 124.9 | 120.19 |
 | [13a4bf435](https://github.com/AFK-surf/monoid/commit/13a4bf435f5bfa53661593a6e09263a661531ef7) fix(pion/client-core): sign in as still.fail cloud | 0 | 0 | 0 | 32.1 |  | 30.92 | 59.37 | 124.9 | 120.19 |
 | [4756d1242](https://github.com/AFK-surf/monoid/commit/4756d1242543c94c7e40f2ff9e4d57af7ddf40bd) test(station): use a dedicated FIFO per call in re | 0 | 0 | 0 | 32.1 |  | 30.92 | 59.37 | 124.9 | 120.19 |
@@ -45,12 +46,12 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [a82d6a489](https://github.com/AFK-surf/monoid/commit/a82d6a48983b28964fc2ee4ff9a41a7c9124e278) perf(pion-station): keep unreadable chunks in the  | 0 | 0 | 0 | 32.08 |  | 30.89 | 59.33 | 125.91 | 125.83 |
 | [5520d1906](https://github.com/AFK-surf/monoid/commit/5520d19061efc0ebccaa1cc34dccf2f033c96d91) feat(pion/client-core): answer history.tool, chat. | 0 | 0 | 0 | 32.08 |  | 30.89 | 59.33 | 125.91 | 125.83 |
 | [83a64bec5](https://github.com/AFK-surf/monoid/commit/83a64bec5f7329b45a7f1198df3a65a0e6bcadd7) feat(pion/client-core): colour code and read Markd | 0 | 0 | 0 | 32.08 |  | 30.89 | 59.33 | 125.91 | 125.83 |
-| [d9f249911](https://github.com/AFK-surf/monoid/commit/d9f249911376da70687b1876f6bfe0530e912b67) chore(pion-ui): pin invar@578e6e496a + pion@81cfbe | 0 | 0 | 0 | 32.08 |  | 30.89 | 59.33 | 125.91 | 125.83 |
 
 ## Minimal framework baseline (`libs/ui` `demo`)
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [60b4a711e](https://github.com/AFK-surf/monoid/commit/60b4a711e459caa736f21b7f8c19c00b9f4986dc) fix(pion-core): drop self-capturing closure loops  | 0.63 | 0.82 | 3.18 | 4.18 | 7.79 | 2.36 | 6.58 | 57.87 |
 | [017b7bb23](https://github.com/AFK-surf/monoid/commit/017b7bb23f98acc8ed2003a3c8974eca2d372bee) feat(pion-core): re-anchor a replaced personal loc | 0.63 | 0.82 | 3.18 | 4.18 | 7.79 | 2.36 | 6.58 | 57.92 |
 | [13a4bf435](https://github.com/AFK-surf/monoid/commit/13a4bf435f5bfa53661593a6e09263a661531ef7) fix(pion/client-core): sign in as still.fail cloud | 0.63 | 0.82 | 3.18 | 4.18 | 7.79 | 2.36 | 6.58 | 57.8 |
 | [4756d1242](https://github.com/AFK-surf/monoid/commit/4756d1242543c94c7e40f2ff9e4d57af7ddf40bd) test(station): use a dedicated FIFO per call in re | 0.63 | 0.82 | 3.18 | 4.18 | 7.79 | 2.36 | 6.58 | 57.97 |
@@ -90,4 +91,3 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [a82d6a489](https://github.com/AFK-surf/monoid/commit/a82d6a48983b28964fc2ee4ff9a41a7c9124e278) perf(pion-station): keep unreadable chunks in the  | 0.63 | 0.82 | 3.17 | 4.17 | 7.78 | 2.35 | 6.56 | 59.2 |
 | [5520d1906](https://github.com/AFK-surf/monoid/commit/5520d19061efc0ebccaa1cc34dccf2f033c96d91) feat(pion/client-core): answer history.tool, chat. | 0.63 | 0.82 | 3.17 | 4.17 | 7.78 | 2.35 | 6.56 | 58.97 |
 | [83a64bec5](https://github.com/AFK-surf/monoid/commit/83a64bec5f7329b45a7f1198df3a65a0e6bcadd7) feat(pion/client-core): colour code and read Markd | 0.63 | 0.82 | 3.17 | 4.17 | 7.78 | 2.35 | 6.56 | 59.38 |
-| [d9f249911](https://github.com/AFK-surf/monoid/commit/d9f249911376da70687b1876f6bfe0530e912b67) chore(pion-ui): pin invar@578e6e496a + pion@81cfbe | 0.63 | 0.82 | 3.17 | 4.17 | 7.78 | 2.35 | 6.56 | 58.98 |
