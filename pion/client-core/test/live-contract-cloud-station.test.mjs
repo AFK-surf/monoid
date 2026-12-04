@@ -175,8 +175,8 @@ class Core {
     });
     this.exited = new Promise((resolve) => this.proc.once("exit", (code, signal) => {
       // (a core that ended answers nothing more: whoever waits is told so at once, with what it said last)
-      const ended = new Error(`core_runtime_stdio ended (${code ?? signal}) waiting for ${this.waiting}: ${this.stderr.slice(-2000)}`);
-      for (const w of this.waiters.splice(0)) w.reject(ended);
+      this.exitError = new Error(`core_runtime_stdio ended (${code ?? signal}): ${this.stderr.slice(-2000)}`);
+      for (const w of this.waiters.splice(0)) w.reject(this.exitError);
       resolve();
     }));
   }
@@ -188,6 +188,7 @@ class Core {
     this.waiting = what;
     const found = this.messages.find(pred);
     if (found) return Promise.resolve(found);
+    if (this.exitError) return Promise.reject(this.exitError);
     return new Promise((resolve, reject) => this.waiters.push({ pred, resolve, reject }));
   }
   reply(id) {
@@ -297,6 +298,7 @@ class Loopback {
     this.sessions.set(access, { ...account, kind: "access" });
     this.sessions.set(refresh, { ...account, kind: "refresh" });
     this.lastAccess = access;
+    this.lastRefresh = refresh;
     const now = Math.floor(Date.now() / 1000);
     // `auth.ts` `Tokens`
     return { access_token: access, refresh_token: refresh, token_type: "Bearer", subject: account.sub, email: account.email, name: account.name, session_id: account.sid, expires_at: now + 3600, session_expires_at: now + 86400 * 30, refresh_expires_at: now + 86400 * 30 };
@@ -481,6 +483,26 @@ async function settle(core, server) {
   }
 }
 
+/// Once the file at `file` says what `pred` takes, as it is written (watched, never polled).
+function untilFile(file, pred) {
+  const holds = () => {
+    try {
+      return pred(fs.readFileSync(file, "utf8"));
+    } catch {
+      return false;
+    }
+  };
+  if (holds()) return Promise.resolve();
+  return new Promise((resolve) => {
+    const watcher = fs.watch(path.dirname(file), () => {
+      if (holds()) {
+        watcher.close();
+        resolve();
+      }
+    });
+  });
+}
+
 const bearerOf = (e) => /^Bearer (.+)$/.exec(e.headers?.authorization ?? "")?.[1] ?? null;
 
 /// The browser's part of a sign-in: open the URL the core gave, follow still.fail cloud to the app's callback.
@@ -538,7 +560,9 @@ test("live contract: sign-in, /v1/me, a workspace, refresh, /v1/events and sign-
     assert.equal(cloud.rotations, rotated + 1, `refreshed once: ${cloud.broken.join("; ")}`);
     const fresh = cloud.lastAccess;
     assert.notEqual(fresh, first);
-    // the core takes the new token: everything it asks after says it
+    // the core took the new tokens: kept in `<dir>/accounts` in the turn they are installed in, so what is asked of
+    // the core after that is asked of it with them
+    await untilFile(path.join(dataDir, "accounts"), (text) => text.includes(cloud.lastRefresh));
     await settle(core, cloud);
     const from = cloud.seen.length;
     const again = await core.call(5, "cloud.sync", { workspace: WS });

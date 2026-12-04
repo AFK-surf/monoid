@@ -246,7 +246,8 @@ fn retune_station_ways(sess : RuntimeSession) -> Unit {
 /// workspace at a time, each commit linking its stations (`runtime_reread_workspace_k`). A workspace read already
 /// for another reason is not read again beside it (`sync/cloud.ts` reads each once a refresh): `skip`, the one the
 /// caller reads itself, and one `trigger_workspace_confirm_fetch` reads (its cloud keys still to confirm, or a live
-/// read of it replayed), as `runtime_reread_workspace_k` hands it there. One confirmed of the cloud whose stations'
+/// read of it replayed), handed there (`hand_off_live_ws_replay_to_current_boundary`: one read at a time, one made
+/// again where the last ended without committing it). One confirmed of the cloud whose stations'
 /// confirmation alone waits is read here as any other.
 fn read_linked_workspaces(sess : RuntimeSession, skip : String = "") -> Unit {
   if sess.stopped || sess.cloud.is_none() {
@@ -255,7 +256,15 @@ fn read_linked_workspaces(sess : RuntimeSession, skip : String = "") -> Unit {
   let ids = sess.core.linked_workspaces()
   for i in 0..<ids.length() {
     let ws = ids[i]
-    if ws == skip || needs_workspace_cloud_confirm(sess, ws) || sess.pending_live_ws_replay_seq.get(ws).is_some() {
+    if ws == skip {
+      continue
+    }
+    if needs_workspace_cloud_confirm(sess, ws) || sess.pending_live_ws_replay_seq.get(ws).is_some() {
+      // (its confirmation reads it: left to the one out, whatever it was asked under, else made now, as one that
+      // ended without committing it, a 503, leaves none)
+      if !ws_confirm_out(sess, ws) {
+        hand_off_live_ws_replay_to_current_boundary(sess, ws)
+      }
       continue
     }
     // (keyed by the session it was asked in: a slow read of an earlier one never holds a newer one back)
