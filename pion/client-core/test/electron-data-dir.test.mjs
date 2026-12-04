@@ -24,6 +24,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
+import { once } from "node:events";
 import { after, before, test } from "node:test";
 import { fileURLToPath } from "node:url";
 
@@ -171,13 +172,26 @@ class Driver {
   stop(ms = 5000) {
     this.proc.stdin.end();
     return new Promise((resolve, reject) => {
-      if (this.proc.exitCode !== null || this.proc.signalCode !== null) return resolve();
+      const finish = (code, signal) => {
+        if (code === 0 && signal === null) {
+          resolve();
+        } else {
+          reject(new Error(`driver exited with code=${code} signal=${signal}: stderr=${this.stderr.slice(-2000)}`));
+        }
+      };
+      if (this.proc.exitCode !== null || this.proc.signalCode !== null) {
+        finish(this.proc.exitCode, this.proc.signalCode);
+        return;
+      }
       const timer = setTimeout(() => {
         this.proc.off("exit", exited);
         this.proc.kill("SIGKILL");
         reject(new Error(`driver did not exit ${ms} ms after its input ended: stderr=${this.stderr.slice(-2000)}`));
       }, ms);
-      const exited = () => (clearTimeout(timer), resolve());
+      const exited = (code, signal) => {
+        clearTimeout(timer);
+        finish(code, signal);
+      };
       this.proc.once("exit", exited);
     });
   }
@@ -197,6 +211,20 @@ class Driver {
     }
   }
 }
+
+test("driver stop rejects abnormal exits", async () => {
+  for (const beforeStop of [true, false]) {
+    for (const outcome of ["code=7", "signal=SIGTERM"]) {
+      const driver = Object.create(Driver.prototype);
+      const exit = outcome === "code=7" ? "process.exit(7)" : 'process.kill(process.pid, "SIGTERM")';
+      const script = beforeStop ? exit : `process.stdin.on("end", () => ${exit}); process.stdin.resume();`;
+      driver.proc = spawn(process.execPath, ["-e", script], { stdio: ["pipe", "ignore", "ignore"] });
+      driver.stderr = "test driver";
+      if (beforeStop) await once(driver.proc, "exit");
+      await assert.rejects(driver.stop(), { message: new RegExp(outcome) });
+    }
+  }
+});
 
 test("electron data directory: sealed keys opened and kept, the TypeScript core's database read and written in place", { skip: !darwin && "macOS alone" }, async () => {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), "pion-electron-home-"));

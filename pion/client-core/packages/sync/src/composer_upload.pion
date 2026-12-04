@@ -253,22 +253,25 @@ fn ClientCore::composer_added(self : ClientCore, key : String, st : String, sour
       (src.release)()
       continue
     }
-    let goes_to = if is_fresh_key(key) { "" } else { st }
-    if wait {
-      self.composer_uploads.sources.set(id, ComposerSource::{ station: goes_to, name, size, source: src })
-      self.composer_keep_whole(id, goes_to, name, src, type_)
-    } else {
-      // (set going first, so it is held here as its parts are kept; one refused at once keeps nothing)
-      let u = self.composer_upload(st, id, name, src)
-      // (whatever holds it, a file within `KEEP_OUTBOX_MOST` kept whole beside its going up, a part at a time, so its
-      // message goes on from it after a restart; one past it never read ahead of its going up, `#upload`'s `keeping`)
-      if u.done.is_none() && (u.error.is_none() || self.composer_uploads.sources.get(id).is_some()) {
-        self.composer_keep_whole(id, goes_to, name, src, type_)
-      }
-    }
+    self.composer_start_source(key, st, id, name, size, src, type_, wait)
   }
   // (a station's drive files sent as files: staged there, or waiting with the draft, composer_stage.pion)
   self.composer_stage_due(key, st, wait)
+}
+
+/// Start a file with content, whether added as a file or switched from a path.
+fn ClientCore::composer_start_source(self : ClientCore, key : String, st : String, id : String, name : String, size : Int64, src : UploadSource, type_ : String, wait : Bool) -> Unit {
+  let goes_to = if is_fresh_key(key) { "" } else { st }
+  if wait {
+    self.composer_uploads.sources.set(id, ComposerSource::{ station: goes_to, name, size, source: src })
+  } else {
+    // The upload must hold the source before its parts can be kept.
+    let u = self.composer_upload(st, id, name, src)
+    if u.done.is_some() || (u.error.is_some() && self.composer_uploads.sources.get(id).is_none()) {
+      return
+    }
+  }
+  self.composer_keep_whole(id, goes_to, name, src, type_)
 }
 
 /// A file kept whole on the device while it is in a draft or its message waits (`#keepWhole`), with what it is
@@ -696,24 +699,34 @@ fn ClientCore::composer_from_kept_k(self : ClientCore, st : String, id : String,
     Some(n) => match base_codec::json_get(n, "size") { Some(base_codec::Json::Num(v, _)) => v.to_int64(); _ => 0L }
     None => 0L
   }
-  if size <= 0L {
-    k(Err(missing))
-    return
+  match self.kept_upload_source(id, size) {
+    Some(src) => composer_wait(self.composer_upload(st, id, name, src), k)
+    None => k(Err(missing))
   }
-  let epoch = self.account_epoch
-  self.drive_kept.held_k(outbox_kept_id(id), 0L, size, fn(got : Option[(KeptBytes, Int64)]) -> Unit {
-    if self.account_epoch != epoch {
-      k(Err(missing))
-      return
-    }
-    match got {
-      Some((b, whole)) => if whole == size && b.bytes.length().to_int64() == size {
-        composer_wait(self.composer_upload(st, id, name, upload_source_of(b.bytes)), k)
-      } else {
-        k(Err(missing))
-      }
-      None => k(Err(missing))
-    }
+}
+
+/// Read a complete outbox copy on demand. The part index can outlive the bytes,
+/// so each read also checks the size and the returned range.
+fn ClientCore::kept_upload_source(self : ClientCore, id : String, size : Int64) -> Option[UploadSource] {
+  let key = outbox_kept_id(id)
+  let size_int = size.to_int()
+  let kept = self.drive_kept
+  if size <= 0L || size_int.to_int64() != size || kept.complete_size(key) != Some(size) {
+    return None
+  }
+  Some(UploadSource::{
+    size: size_int,
+    beside: false,
+    read_k: fn(start : Int, end : Int, k : (Result[Bytes, String]) -> Unit) -> Unit {
+      kept.held_k(key, start.to_int64(), (end - start).to_int64(), fn(got : Option[(KeptBytes, Int64)]) -> Unit {
+        match got {
+          Some((b, whole)) => if whole == size && b.bytes.length() == end - start { k(Ok(b.bytes)) } else { k(Err("incomplete")) }
+          None => k(Err("incomplete"))
+        }
+      })
+    },
+    hash_k: None,
+    release: fn() -> Unit { () },
   })
 }
 
@@ -802,13 +815,10 @@ fn ClientCore::composer_held_go(self : ClientCore, key : String, id : String) ->
   if f.error.is_some() || self.composer_uploads.uploads.get(id).is_some() {
     return
   }
-  if self.composer_waits_for(key, h.station) {
-    let goes_to = if is_fresh_key(key) { "" } else { h.station }
-    self.composer_uploads.sources.set(id, ComposerSource::{ station: goes_to, name: f.name, size: f.size, source: h.source })
+  let wait = self.composer_waits_for(key, h.station)
+  self.composer_start_source(key, h.station, id, f.name, f.size, h.source, h.type_, wait)
+  if wait {
     self.composer_told(self.composers.patch_file(id, fn(x : ComposerFile) -> ComposerFile { file_with(x, x.sent, x.done, x.error, true) }))
-    self.composer_keep_whole(id, goes_to, f.name, h.source, h.type_)
-  } else {
-    let _ = self.composer_upload(h.station, id, f.name, h.source)
   }
 }
 

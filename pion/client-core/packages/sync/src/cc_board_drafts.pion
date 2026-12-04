@@ -503,32 +503,25 @@ fn ClientCore::board_put_up(self : ClientCore, ws : String, address : String) ->
       if kept.contains(f.id) || self.board_going.get(f.id).is_some() {
         continue
       }
-      self.board_going.set(f.id, true)
-      // (`composers.bytesOf`: what it was handed over as, else as kept on the device while it waits for its message,
-      // put up only while the account, its workspace's authorization and the station's reading it was asked under
-      // stand)
       let epoch = self.account_epoch
       let gen = self.auth.workspace_auth_gen(ws)
       let stands = fn() -> Bool {
-        self.account_epoch == epoch && self.auth.workspace_auth_gen(ws) == gen && self.station_read_open(address)
+        self.account_epoch == epoch && self.auth.workspace_auth_gen(ws) == gen &&
+        self.station_read_open(address) && self.write_refused(address).is_none()
       }
-      match self.composer_uploads.sources.get(f.id) {
-        // (read of what holds it a part at a time as it goes up, never whole)
-        Some(src) => self.board_put_file(ws, address, d.id, f, src.source, stands)
-        None =>
-        self.drive_kept.held_k(outbox_kept_id(f.id), 0L, FILE_ALL, fn(got : Option[(KeptBytes, Int64)]) -> Unit {
-          if self.account_epoch != epoch {
-            return
-          }
-          if !stands() {
-            self.board_going.remove(f.id)
-            return
-          }
-          match got {
-            Some((k, _)) => self.board_put_file(ws, address, d.id, f, upload_source_of(k.bytes), stands)
-            None => self.board_going.remove(f.id)
-          }
-        })
+      if !stands() {
+        continue
+      }
+      let src = match self.composer_uploads.sources.get(f.id) {
+        Some(src) => Some(src.source)
+        None => self.kept_upload_source(f.id, f.size)
+      }
+      match src {
+        Some(source) => {
+          self.board_going.set(f.id, true)
+          self.board_put_file(ws, address, d.id, f, source, stands)
+        }
+        None => ()
       }
     }
   }
@@ -540,11 +533,16 @@ fn ClientCore::board_put_up(self : ClientCore, ws : String, address : String) ->
 /// station a carry. Each request sent, and each answer taken, only while `stands`.
 fn ClientCore::board_put_file(self : ClientCore, ws : String, address : String, draft : String, f : views::DraftAttachment, src : UploadSource, stands : () -> Bool) -> Unit {
   let station = present::choose_station_id(address)
+  let epoch = self.account_epoch
+  let let_go = fn() -> Unit {
+    if self.account_epoch == epoch {
+      self.board_going.remove(f.id)
+    }
+  }
   let failed = fn() -> Unit {
     self.board_going.remove(f.id)
     self.board_mark(ws, true, station, true)
   }
-  let let_go = fn() -> Unit { self.board_going.remove(f.id) }
   let tr = match self.station_transport_of(address) {
     Some(tr) => tr
     None => {
