@@ -132,10 +132,8 @@ fn follow_left_turn(w : World, s : Scope, db : sql_db::Db, owner : TurnOwner, ru
   let (socket, pid) = match read_left_runner(runners, id, true)? { Some(found) => found; None => return Err("its runner is gone") }
   // (told the station's tools where a station before had them: its turn goes on there, reaching nobody, and its process
   // is not kept for the next; a turn of its own on one told this door follows, hub.ts `toolsAt`, TOOLS_LOST)
-  let lost = match left_agent_env(runners, id) {
-    Some((_, was)) => { let at = env_value(was, "STILLFAIL_PEER_HTTP"); at != "" && at != station_drivers::peer_http_base("http://127.0.0.1:" + owner.port.to_string() + "/mcp") }
-    None => false
-  }
+  let env = match left_agent_env(runners, id) { Some((_, was)) => Some(was); None => None }
+  let lost = tools_moved(said, env, "http://127.0.0.1:" + owner.port.to_string() + "/mcp")
   let slot_box : host_runtime::Mailbox[WarmTurn] = host_runtime::Mailbox::new(1)?
   let slot = WarmRunner::{ id: id, stamp: turn, signature: "", box: slot_box, stop: host_runtime::CancelToken::new(), leave: host_runtime::CancelToken::new(), joined: Channel::new(1), told: Channel::new(1), idle_at: -1L }
   let link = match runner_link(w, socket, pid, slot.stop) {

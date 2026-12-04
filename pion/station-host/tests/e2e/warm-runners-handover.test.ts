@@ -110,7 +110,7 @@ readline.createInterface({ input: process.stdin }).on("line", async (line) => {
   let m;
   try { m = JSON.parse(line); } catch { return; }
   if (m.op === "open") {
-    log("dsh", "open pid=" + process.pid);
+    log("dsh", "open pid=" + process.pid + " model=" + (m.model || "") + " effort=" + (m.effort || ""));
     // (answered once the test lets it, where it holds openings)
     while (fs.existsSync(out + "/hold-open")) await new Promise((r) => setTimeout(r, 50));
     return say({ id: m.id, session: "dsh-" + process.pid });
@@ -374,13 +374,13 @@ test("a DeepSeek Harness process's settings changed: a new process for its next 
     const made = await opened(s, "dsh", "pd");
     at = "the first turn";
     await asked(s, made, "dsh", "first");
-    const settle = async (effort: string) => {
-      const said = await s.ask("POST", `/sessions/${made.key}/settings`, { effort });
+    const settle = async (settings: { model?: string; effort?: string }) => {
+      const said = await s.ask("POST", `/sessions/${made.key}/settings`, settings);
       assert.equal(said.status, 200, said.text);
     };
     // (no handover: the same station starts it again for the settings asked now)
     at = "settings changed here";
-    await settle("high");
+    await settle({ effort: "high" });
     await asked(s, made, "dsh", "here");
     assert.equal(starts(s, "dsh").length, 2, `a new process here:\n${lines(s, "dsh").join("\n")}`);
     // (a handover between, nothing changed: the same process)
@@ -391,9 +391,13 @@ test("a DeepSeek Harness process's settings changed: a new process for its next 
     // (a handover between, then the settings changed: a new process, as with none)
     at = "Pion → Pion, then changed";
     await hop(twins, s, "pion", "Pion → Pion again");
-    await settle("low");
+    await settle({ model: "deepseek-v4-pro", effort: "low" });
     await asked(s, made, "dsh", "there");
     assert.equal(starts(s, "dsh").length, 3, `a new process after the handover too:\n${lines(s, "dsh").join("\n")}`);
+    const opens = lines(s, "dsh").filter((l) => l.startsWith("open "));
+    // (the level goes in its open with a DeepSeek route alone, dsh.ts; this profile has none, so the model alone is said)
+    assert.match(opens.at(-1)!, / model=deepseek-v4-pro /, `opened on the model asked:\n${opens.join("\n")}`);
+    assert.ok(opens.slice(0, -1).every((l) => l.includes(" model= ")), `the model asked only now:\n${opens.join("\n")}`);
     assert.equal(living(s, "dsh").length, 1, "the one before ended");
     at = "stop";
     s.child.kill("SIGTERM");

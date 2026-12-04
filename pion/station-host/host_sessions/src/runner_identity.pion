@@ -96,3 +96,15 @@ fn runs_as(runners : String, id : String, spec : station_drivers::DriverLaunchSp
   }
   true
 }
+
+// Whether the agent left on a runner was told the station's tools at another door than `mcp_url`: as its snapshot says
+// them (`snap`, Node's), else as its environment does (`env`: DeepSeek Harness's `STILLFAIL_PEER_HTTP`); not told,
+// not moved.
+fn tools_moved(snap : String, env : Option[Array[String]], mcp_url : String) -> Bool {
+  let said = match base_codec::json_parse(snap) { Ok(j) => field(j,"tools"); Err(_) => "" }
+  if said != "" { return said != mcp_url }
+  match env {
+    Some(was) => { let at = env_value(was,"STILLFAIL_PEER_HTTP"); at != "" && at != station_drivers::peer_http_base(mcp_url) }
+    None => false
+  }
+}

@@ -177,3 +177,15 @@ test "a session's warm process is kept for the settings it was started for" {
   // (Antigravity CLI's model is set in its running process)
   debug_assert(warm_signature(station_drivers::RuntimeKind::Agy, row) == warm_signature(station_drivers::RuntimeKind::Agy, other), "agy: the same process")
 }
+
+test "snapshot tools 优先于 env STILLFAIL_PEER_HTTP: a turn's tools are lost as its snapshot says them first" {
+  let here = "http://127.0.0.1:4100/mcp"
+  let there = "http://127.0.0.1:4200/mcp"
+  let env_there = Some(["STILLFAIL_PEER_HTTP=" + station_drivers::peer_http_base(there)])
+  let env_here = Some(["STILLFAIL_PEER_HTTP=" + station_drivers::peer_http_base(here)])
+  let snap = fn(t : String) -> String { base_codec::json_stringify(base_codec::json_obj([("runtime", base_codec::json_str("agy")), ("tools", base_codec::json_str(t))])) }
+  debug_assert(!tools_moved(snap(here), env_there, here), "the snapshot's door is this one: not lost, whatever the environment says")
+  debug_assert(tools_moved(snap(there), env_here, here), "the snapshot's door is another: lost, whatever the environment says")
+  debug_assert(tools_moved("", env_there, here) && !tools_moved("", env_here, here), "no snapshot: the environment says")
+  debug_assert(!tools_moved(snap(""), None, here) && !tools_moved("not json", Some([]), here), "told nowhere: not lost")
+}
