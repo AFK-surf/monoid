@@ -265,7 +265,7 @@ fn ClientCore::vault_took_station(
   let lock = match self.vault_lock_of(ws) { Ok(l) => Some(l); Err(_) => None }
   let sub = self.membership.effective_sub()
   // (the members' chains and roles first, so their certificates and workspace vaults check out on this very read)
-  self.vault_take_chains(ws, sub, bx)
+  self.vault_take_chains(ws, sub, bx, listed=list)
   for v in list {
     match vj_field(v, "id") {
       Some(id) => self.vault_read_uses(address, id)
@@ -447,108 +447,6 @@ fn ClientCore::vault_take_requests(self : ClientCore, ws : String, station : Str
   let _ = self.vault_change(ws, fn(h : VaultHeldEdit) -> Unit { vault_requests_in(h, station, requests, settled) })
 }
 
-/// The members' chains and roles a station gave beside the box certificates, kept where they hold (`readStation`'s
-/// `memberChains` / `memberRoles`): only members the view names or of a vault held; a chain only as the rules' fork
-/// choice of the person's log takes it on the root held (one of another root is not taken up here: kept as it was).
-fn ClientCore::vault_take_chains(self : ClientCore, ws : String, sub : String, bx : base_codec::Json) -> Unit {
-  let chains = vj_fields(base_codec::json_get(bx, "chains"))
-  let roles = vj_fields(base_codec::json_get(bx, "roles"))
-  let cloud = vault_cloud_subs(self.vault_ws_view(ws))
-  if chains.length() == 0 && roles.length() == 0 && cloud.is_none() {
-    return
-  }
-  let c = native_person_crypto()
-  let _ = self.vault_change(ws, fn(h : VaultHeldEdit) -> Unit {
-    let active = vault_active_subs(h)
-    let allowed = fn(m : String) -> Bool {
-      match cloud {
-        None => true
-        Some(xs) => xs.contains(m) || active.contains(m)
-      }
-    }
-    if chains.length() > 0 || (cloud.is_some() && h.held.get("memberChains").is_some()) {
-      let next : Array[(String, base_codec::Json)] = []
-      for f in h.map("memberChains") {
-        if allowed(f.0) {
-          next.push(f)
-        }
-      }
-      for f in chains {
-        let incoming = vj_arr(Some(f.1))
-        if f.0 == sub || incoming.length() == 0 || !allowed(f.0) {
-          continue
-        }
-        match vault_member_chain(base_codec::json_obj_get(next, f.0), incoming, f.0, c) {
-          Some(chosen) => base_codec::json_obj_set(next, f.0, base_codec::json_arr(chosen))
-          None => ()
-        }
-      }
-      if h.held.get("memberChains").is_some() || next.length() > 0 {
-        h.put("memberChains", base_codec::json_obj(next))
-      }
-    }
-    if roles.length() > 0 || (cloud.is_some() && h.held.get("memberRoles").is_some()) {
-      let next : Array[(String, base_codec::Json)] = []
-      for f in h.map("memberRoles") {
-        if allowed(f.0) {
-          next.push(f)
-        }
-      }
-      for f in roles {
-        match f.1 {
-          base_codec::Json::Str(r) => if r.length() > 0 && allowed(f.0) { base_codec::json_obj_set(next, f.0, f.1) }
-          _ => ()
-        }
-      }
-      h.put("memberRoles", base_codec::json_obj(next))
-    }
-  })
-}
-
-/// A teammate's chain as kept beside one a station gave (`mergeMemberChain`): the given one where it folds and none
-/// that folds is kept; on the same root the rules' fork choice of the two; another root's kept as it was. None where
-/// nothing changes.
-fn vault_member_chain(existing : Option[base_codec::Json], incoming : Array[base_codec::Json], sub : String, c : lock::Crypto) -> Option[Array[base_codec::Json]] {
-  let inc : Array[form::Json] = []
-  for e in incoming {
-    inc.push(codec_to_form(e))
-  }
-  match lock::fold_person(inc, sub, c) {
-    Err(_) => return None
-    Ok(_) => ()
-  }
-  let cur = vj_arr(existing)
-  if cur.length() == 0 {
-    return Some(incoming)
-  }
-  let had : Array[form::Json] = []
-  for e in cur {
-    had.push(codec_to_form(e))
-  }
-  match lock::fold_person(had, sub, c) {
-    Err(_) => return Some(incoming)
-    Ok(_) => ()
-  }
-  let root = lock_entry_hash(had[0], native_lock_crypto())
-  if root != lock_entry_hash(inc[0], native_lock_crypto()) {
-    return None
-  }
-  let was = views::KeptLog::{ entries: had, aside: [], head: "", genesis: root }
-  match views::keep_entries(was, inc, root, true, None, c) {
-    Ok(t) =>
-    if t.changed {
-      let out : Array[base_codec::Json] = []
-      for e in t.kept.entries {
-        out.push(form_to_codec(e))
-      }
-      Some(out)
-    } else {
-      None
-    }
-    Err(_) => None
-  }
-}
-
 /// A vault's items as the latest version any station holds (a copy behind its host's says nothing newer).
 fn ClientCore::vault_take_items(self : ClientCore, ws : String, id : String, all : Array[base_codec::Json]) -> Unit {
   let fit = self.vault_fits(ws)
@@ -607,17 +505,23 @@ fn ClientCore::vault_read_items(self : ClientCore, address : String, id : String
 
 /// `vault_read_items`, `done` once it ended, whatever came of it (once only).
 fn ClientCore::vault_read_items_k(self : ClientCore, address : String, id : String, done : () -> Unit) -> Unit {
+  self.vault_read_items_r_k(address, id, fn(_r : Result[Unit, protocol::CoreError]) -> Unit { done() })
+}
+
+/// `vault_read_items`, `done` once it ended with what came of it (once only): the station's refusal, or none
+/// answering, a failure (`readItems`'s).
+fn ClientCore::vault_read_items_r_k(self : ClientCore, address : String, id : String, done : (Result[Unit, protocol::CoreError]) -> Unit) -> Unit {
   let (ws, station) = self.vault_station_of(address)
   let ended = [false]
-  let end = fn() -> Unit {
+  let end_with = fn(r : Result[Unit, protocol::CoreError]) -> Unit {
     if !ended[0] {
       ended[0] = true
-      done()
+      done(r)
     }
   }
   let sent = self.vault_get(address, "/vault/items?vault=" + encode_uri_component(id), fn(st : Int, said : base_codec::Json) -> Unit {
     if !vault_ok_status(st) {
-      end()
+      end_with(Err(if st == 0 { vault_err("offline", i18n::tr(self.lang, "core-misc.vault.noStation", [])) } else { self.station_refusal(st, said) }))
       return
     }
     let all = vj_arr(base_codec::json_get(said, "items"))
@@ -648,10 +552,10 @@ fn ClientCore::vault_read_items_k(self : ClientCore, address : String, id : Stri
       }
     })
     self.vault_spread_all(ws)
-    end()
-  }, on_drop=end)
+    end_with(Ok(()))
+  }, on_drop=fn() -> Unit { end_with(Err(self.vault_stale())) })
   if !sent {
-    end()
+    end_with(Err(vault_err("offline", i18n::tr(self.lang, "core-misc.vault.noStation", []))))
   }
 }
 

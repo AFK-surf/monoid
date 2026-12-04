@@ -211,7 +211,8 @@ fn ClientCore::vault_item_kept(self : ClientCore, ws : String, vid : String, it 
 /// An item's version taken by its station (`#putItem`): one that was not the next (written elsewhere meanwhile) has
 /// the vault's items read again before it fails; where no station can take it now, held here alone and brought to
 /// each as it can be. `strict` (`allowLocalFallback: false`): only a receipt that holds it (`vault_item_receipt_ok`)
-/// counts, never the version sent taken as held, and with stations to take it none held here alone.
+/// counts, never the version sent taken as held, and with stations to take it none held here alone. `copy`: written as
+/// a copy (`?copy=1`), a later version than the one the station holds.
 fn ClientCore::vault_put_item_k(
   self : ClientCore,
   ws : String,
@@ -220,9 +221,11 @@ fn ClientCore::vault_put_item_k(
   cap : VaultCapability,
   strict : Bool,
   k : (Result[base_codec::Json, protocol::CoreError]) -> Unit,
+  copy : Bool = false,
 ) -> Unit {
   let vid = vj_text(v, "id")
   let iid = vj_text(next, "id")
+  let path = if copy { "/vault/items?copy=1" } else { "/vault/items" }
   let sub = self.membership.effective_sub()
   let stale = fn() -> protocol::CoreError { vault_err("auth_stale", i18n::tr(self.lang, "core-misc.auth.stale", [])) }
   if cap.workspace != ws || cap.vault_id != vid || !cap.is_valid(self.auth, current_sub=Some(self.membership.effective_sub())) {
@@ -290,7 +293,7 @@ fn ClientCore::vault_put_item_k(
       return
     }
     let s = targets[n]
-    self.vault_try_k(ws + "/" + s, "/vault/items", next, targets.length() > 1, cap, fn(t : VaultTry) -> Unit {
+    self.vault_try_k(ws + "/" + s, path, next, targets.length() > 1, cap, fn(t : VaultTry) -> Unit {
       if !cap.is_valid(self.auth, current_sub=Some(self.membership.effective_sub())) {
         k(Err(stale()))
         return

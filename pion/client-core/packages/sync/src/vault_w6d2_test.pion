@@ -1,0 +1,493 @@
+// Core Wave 6D-2 (#9914): the 24 recovery words re-anchoring the vaults a prior root of the person's own lock signed,
+// through the public `handle_wire` entry over `vault_flow_test.pion`'s stand-in stations and host: root A (an old
+// device, gone) pinned the words' key and signed a vault and its items; this device is on root B; the stations keep A
+// beside it (`ownChains`). Every check is a `panic` of its own (`vt_must`), kept in release builds.
+
+import "base_codec"
+import "effect"
+import "form"
+import "mesh"
+import "sql"
+import "vault_core"
+
+let W2_SUB : String = "u-alice"
+
+/// The words of `seed`: `(words, rpub, spub, sseed)`.
+fn w2_words(seed : Int) -> (String, String, String, Bytes) {
+  let e = lw_seed(seed)
+  let w = match vault_core::to_words(e) { Ok(w) => w; Err(x) => panic(x) }
+  let p = match vault_core::recovery_pair(e) { Ok(p) => p.0; Err(x) => panic(x) }
+  let (spub, sseed) = match vault_core::recovery_sign_pair(e) { Ok(q) => q; Err(x) => panic(x) }
+  (w, p, spub, sseed)
+}
+
+fn w2_tag() -> String {
+  vault_core::recovery_ws_tag(W2_SUB, LW_WS)
+}
+
+/// The old device's keys on root A: its person key, its signer and its id.
+fn w2_old_key() -> Bytes {
+  lw_seed(410)
+}
+
+fn w2_old_sign() -> Bytes {
+  lw_seed(411)
+}
+
+fn w2_old_id() -> String {
+  lw_pub_hex(lw_seed(412))
+}
+
+fn w2_old_device(more : Array[(String, form::Json)]) -> form::Json {
+  let fs : Array[(String, form::Json)] = [
+    ("key", lw_s(ed25519_key_id(w2_old_key()))),
+    ("id", lw_s(w2_old_id())),
+    ("label", lw_s("Old Mac")),
+    ("sign_key", lw_s(ed25519_key_id(w2_old_sign()))),
+  ]
+  for f in more {
+    fs.push(f)
+  }
+  form::Json::Obj(fs)
+}
+
+/// Root A: the old device's genesis, then (where `pinned` is some words' signing key and seed) that key pinned.
+fn w2_chain_a(pinned : Option[(String, Bytes)]) -> Array[form::Json] {
+  let g = lw_entry(w2_old_key(), "person:" + W2_SUB, 0, None, 0.0, "genesis", form::Json::Obj([("sub", lw_s(W2_SUB)), ("device", w2_old_device([]))]))
+  match pinned {
+    None => [g]
+    Some((spub, sseed)) => {
+      let gh = lw_hash(g)
+      let sig = match vault_core::sign_person_recovery_pub(sseed, W2_SUB, w2_tag(), gh) { Ok(s) => s; Err(e) => panic(e) }
+      let rp = form::Json::Obj([("t", lw_s(w2_tag())), ("pub", lw_s(spub)), ("sig", lw_s(sig))])
+      [g, lw_entry(w2_old_key(), "person:" + W2_SUB, 1, Some(gh), 1.0, "device", w2_old_device([("recovery_pub", rp)]))]
+    }
+  }
+}
+
+fn w2_codec_chain(es : Array[form::Json]) -> base_codec::Json {
+  lw_codec(es)
+}
+
+/// The old device's box certificate, signed by its signer.
+fn w2_old_cert() -> base_codec::Json {
+  let box_pub = match vault_core::box_public(lw_seed(413)) { Ok(p) => p; Err(e) => panic(e) }
+  let rec = form::Json::Obj([("v", form::Json::Num(1.0)), ("ws", lw_s(LW_WS)), ("device", lw_s(w2_old_id())), ("box", lw_s(box_pub)), ("at", form::Json::Num(50.0))])
+  match vault_core::sign_record(w2_old_sign(), vault_core::tag_box, rec) {
+    Ok(r) => form_to_codec(r)
+    Err(e) => panic(e)
+  }
+}
+
+let W2_VAULT : String = "v_01J00000000000000000000RA1"
+
+/// Alice's vault as the old device on root A wrote it: sealed to its box and to the words `rpub`.
+fn w2_vault(key : Bytes, rpub : String, epoch : Int64, seq : Int64) -> base_codec::Json {
+  let ctx = vault_core::key_context(LW_WS, W2_VAULT, epoch)
+  let box_pub = match vault_core::box_public(lw_seed(413)) { Ok(p) => p; Err(e) => panic(e) }
+  let mine = match vault_core::try_seal_with(box_pub, key, ctx, lw_seed(414)) { Some(w) => w; None => panic("seal") }
+  let rec = match vault_core::try_seal_with(rpub, key, ctx, lw_seed(415)) { Some(w) => w; None => panic("seal") }
+  let body = base_codec::json_obj([
+    ("v", base_codec::json_int(1)), ("ws", base_codec::json_str(LW_WS)), ("id", base_codec::json_str(W2_VAULT)), ("seq", base_codec::json_int64(seq)),
+    ("owner", base_codec::json_str(W2_SUB)), ("name", base_codec::json_str("Mine")), ("members", base_codec::json_arr([base_codec::json_str(W2_SUB)])),
+    ("epoch", base_codec::json_int64(epoch)), ("keys", base_codec::json_arr([base_codec::json_obj([("cert", w2_old_cert()), ("wrapped", base_codec::json_str(mine))])])),
+    ("recovery", base_codec::json_str(rec)), ("recoveryPub", base_codec::json_str(rpub)), ("recoveryEpoch", base_codec::json_int64(epoch)), ("at", base_codec::json_int(500)),
+  ])
+  match vault_core::sign_record(w2_old_sign(), vault_core::tag_vault, codec_to_form(body)) {
+    Ok(s) => form_to_codec(s)
+    Err(e) => panic(e)
+  }
+}
+
+/// An item of that vault the old device wrote.
+fn w2_item(key : Bytes, iid : String, epoch : Int64, secret : String) -> base_codec::Json {
+  let plain = ("{\"kind\":\"token\",\"name\":\"Tok\",\"fields\":{\"value\":\"" + secret + "\"}}").to_bytes()
+  let ct = match vault_core::encrypt_with(key, plain, vault_core::item_context(LW_WS, W2_VAULT, iid, 0L, epoch), lw_seed(416).slice(0, 12)) { Ok(c) => c; Err(e) => panic(e) }
+  let body = base_codec::json_obj([
+    ("v", base_codec::json_int(1)), ("ws", base_codec::json_str(LW_WS)), ("vault", base_codec::json_str(W2_VAULT)), ("id", base_codec::json_str(iid)),
+    ("version", base_codec::json_int(0)), ("epoch", base_codec::json_int64(epoch)), ("ct", base_codec::json_str(ct)), ("at", base_codec::json_int(501)),
+  ])
+  match vault_core::sign_record(w2_old_sign(), vault_core::tag_item, codec_to_form(body)) {
+    Ok(s) => form_to_codec(s)
+    Err(e) => panic(e)
+  }
+}
+
+/// Alice's core on root B (this device, `ph`'s key), outside safe mode, over `st`, a cloud taking every personal-lock
+/// write (`posts`), its database `sim`.
+struct W2 {
+  core : ClientCore
+  st : VtStation
+  h : VtHost
+  sim : SimAccountDb
+  posts : Array[String]
+}
+
+fn w2_core(rt : effect::Runtime, name : String) -> W2 {
+  let k = lw_keys()
+  let st = VtStation::new()
+  let h = VtHost::new()
+  let ph = PlHost::new(lw_seed(420))
+  let sim = SimAccountDb::new(rt)
+  let db = match sql::Sql::open(sim.sh, name) {
+    sql::SqlResult::Ok(d) => d
+    sql::SqlResult::Err(e) => panic("open: " + e.to_string())
+  }
+  let core = ClientCore::new(LW_WS, LW_WS + "/" + LW_ST, rt, db, st.transport(), fn() -> Unit {})
+  let _ = core.set_db_account_sub(W2_SUB)
+  core.set_viewer("alice@example.com", sub=W2_SUB, role="owner")
+  core.membership.set_role(LW_WS, "owner")
+  let _ = core.set_device_identity(lw_pub_hex(k.a1_base), Some(ed25519_key_id(k.a1_sign)))
+  core.set_lock_signer(Some(fn(b : Bytes) -> Option[Bytes] {
+    let (_, sig) = mesh::ed25519_sign(k.a1_sign, b)
+    Some(sig)
+  }))
+  ph.id = Some(ed25519_key_id(ph.seed))
+  core.set_personal_host(ph.host())
+  lw_must(core.load_person_lock_json(lw_codec([pl_genesis(ph.seed, Some(ed25519_key_id(k.a1_sign)))]), W2_SUB), "pinned B")
+  let raw = "{\"id\":\"" + LW_WS + "\",\"name\":\"W\",\"locked\":false,\"members\":[{\"sub\":\"u-alice\",\"email\":\"alice@example.com\",\"name\":\"Alice\",\"role\":\"owner\"}],\"stations\":[{\"id\":\"" + LW_ST + "\",\"name\":\"Station One\"}]}"
+  let _ = core.db.run(sql_workspace_put(), params=[base_codec::json_str(LW_WS), base_codec::json_str(raw), base_codec::json_int64(1000L)])
+  h.secure.set("vault-box", vt_box_priv())
+  h.storage.set("vault-box-pub", vt_box_pub().to_bytes())
+  core.set_vault_host(h.host())
+  st.boxes.push(vt_cert(k, 100))
+  core.set_on_person_lock_pinned(fn(_s : String, _es : Array[base_codec::Json], done : (Bool) -> Unit) -> Unit { done(true) })
+  let posts : Array[String] = []
+  core.set_cloud_lock_exec(fn(_sub : String, m : String, p : String, b : Option[base_codec::Json], _may : () -> Bool, kk : (Result[CloudReply, protocol::CoreError]) -> Unit) -> Unit {
+    posts.push(m + " " + p + " " + (match b { Some(j) => base_codec::json_stringify(j); None => "" }))
+    kk(Ok(CloudReply::{ status: 200, body: base_codec::json_obj([]) }))
+  })
+  W2::{ core, st, h, sim, posts }
+}
+
+/// Root A, its vault and items put on the station; its chain given beside the certificates; the page shown once.
+fn w2_replaced(w : W2, chain_a : Array[form::Json], key : Bytes, rpub : String, items : Array[(String, String)]) -> Unit {
+  w.st.vaults.set(W2_VAULT, w2_vault(key, rpub, 0L, 0L))
+  for x in items {
+    w.st.items.set(W2_VAULT + "/" + x.0, w2_item(key, x.0, 0L, x.1))
+  }
+  w.st.boxes_more.push(("ownChains", base_codec::json_arr([w2_codec_chain(chain_a)])))
+  let _ = vt_topic(w.core, 1, "vaults", "")
+  let _ = w.core.rt.run_ready()
+}
+
+fn w2_held(core : ClientCore) -> VaultHeldEdit {
+  match core.vault_held(LW_WS) {
+    Ok(x) => VaultHeldEdit::of(x)
+    Err(e) => panic(e.message)
+  }
+}
+
+fn w2_opened(core : ClientCore, id : Int, iid : String) -> String {
+  base_codec::json_stringify(vt_ok(vt_call(core, id, "vault.open", "{" + vt_ws() + ",\"item\":\"" + iid + "\",\"vault\":\"" + W2_VAULT + "\"}")))
+}
+
+test "vault W6D-2: the words re-anchor a vault root A signed on root B, its items written again, the succession said on B" {
+  let rt = effect::Runtime::new()
+  let w = w2_core(rt, "w2-main")
+  let (words, rpub, spub, sseed) = w2_words(431)
+  let key = lw_seed(432)
+  w2_replaced(w, w2_chain_a(Some((spub, sseed))), key, rpub, [("i_01J00000000000000000000AA1", "s-1"), ("i_01J00000000000000000000AB1", "s-2")])
+  let held = w2_held(w.core)
+  vt_must(held.map("ownStationChains").length() == 1, "root A kept beside B: " + held.held.text())
+  let page = vt_topic(w.core, 2, "vaults", "")
+  vt_must(page.contains("\"canRecoverReplaced\":true"), "offered: " + page)
+  let puts = w.st.count("PUT /vault/vaults")
+  let r = vt_ok(vt_call(w.core, 3, "vault.recover", "{" + vt_ws() + ",\"words\":\"" + words + "\"}"))
+  vt_must(vj_num(r, "recovered") == 1L && base_codec::json_get(r, "unrecoverable").is_none(), "recovered: " + base_codec::json_stringify(r))
+  // (the succession signed on B, on the cloud first: its words' key and root A)
+  vt_must(w.posts.length() == 1 && w.posts[0].contains("recovery_succeeds") && w.posts[0].contains("recovery_pub") && w.posts[0].contains(lw_hash(w2_chain_a(None)[0])), "said on B: " + w.posts.join(" | "))
+  vt_must(w.st.count("PUT /vault/vaults") == puts + 1, "one version sent")
+  let v = match w.st.vaults.get(W2_VAULT) { Some(x) => x; None => panic("gone") }
+  vt_must(vj_num(v, "epoch") == 1L && vj_num(v, "seq") == 1L && vj_field(v, "recoveryPub") == Some(rpub) && vj_num(v, "recoveryEpoch") == 1L, "the next epoch, sealed to the words: " + base_codec::json_stringify(v))
+  // (keyed anew by the words' deterministic key)
+  let want = match vault_core::recovery_next_key(lw_seed(431), key, LW_WS, W2_VAULT, 1L) { Ok(x) => x; Err(e) => panic(e) }
+  let opened = match vault_core::open_seal(match vault_core::recovery_pair(lw_seed(431)) { Ok(p) => p.1; Err(e) => panic(e) }, vj_text(v, "recovery"), vault_core::key_context(LW_WS, W2_VAULT, 1L)) { Ok(x) => x; Err(e) => panic(e) }
+  vt_must(vault_core_same(want, opened), "recoveryNextKey")
+  for iid in ["i_01J00000000000000000000AA1", "i_01J00000000000000000000AB1"] {
+    let it = match w.st.items.get(W2_VAULT + "/" + iid) { Some(x) => x; None => panic("no item") }
+    vt_must(vj_num(it, "epoch") == 1L && vj_num(it, "version") == 1L, "written again: " + base_codec::json_stringify(it))
+  }
+  let after = w2_held(w.core)
+  vt_must(match after.get_in("reanchorBefore", W2_VAULT) { Some(m) => base_codec::json_get(m, "0").is_some(); None => false }, "the version before kept")
+  vt_must(after.get_in("incompleteReanchor", W2_VAULT).is_none(), "nothing left")
+  vt_must(!vt_topic(w.core, 4, "vaults", "").contains("canRecoverReplaced"), "no longer offered")
+  vt_must(w2_opened(w.core, 5, "i_01J00000000000000000000AB1").contains("s-2"), "opened under the new key")
+  // (asked again: nothing more written)
+  let again = vt_ok(vt_call(w.core, 6, "vault.recover", "{" + vt_ws() + ",\"words\":\"" + words + "\"}"))
+  vt_must(vj_num(again, "recovered") == 1L && w.st.count("PUT /vault/vaults") == puts + 1 && w.posts.length() == 1, "nothing again: " + base_codec::json_stringify(again))
+}
+
+test "vault W6D-2: words root A never pinned, or other words, re-anchor nothing" {
+  let rt = effect::Runtime::new()
+  let w = w2_core(rt, "w2-unverified")
+  let (words, rpub, _, _) = w2_words(441)
+  let (_, _, other_pub, other_seed) = w2_words(442)
+  let key = lw_seed(443)
+  // (A pins another words' key: the vault sealed to these words is not A's by them)
+  w2_replaced(w, w2_chain_a(Some((other_pub, other_seed))), key, rpub, [("i_01J00000000000000000000AA1", "s-1")])
+  let puts = w.st.count("PUT /vault/vaults")
+  let r = vt_call(w.core, 2, "vault.recover", "{" + vt_ws() + ",\"words\":\"" + words + "\"}")
+  vt_must(vt_code(r) == "vault_recovery_unverified", "unverified: " + base_codec::json_stringify(r))
+  vt_must(w.st.count("PUT /vault/vaults") == puts && w.posts.length() == 0, "nothing said or sent")
+  // (A pins none: no candidate, nothing offered)
+  let w2 = w2_core(rt, "w2-unpinned")
+  w2_replaced(w2, w2_chain_a(None), key, rpub, [])
+  vt_must(!vt_topic(w2.core, 2, "vaults", "").contains("canRecoverReplaced"), "not offered")
+  let r2 = vt_call(w2.core, 3, "vault.recover", "{" + vt_ws() + ",\"words\":\"" + words + "\"}")
+  vt_must(vt_code(r2) == "vault_recovery_unverified" && w2.posts.length() == 0, "unverified: " + base_codec::json_stringify(r2))
+}
+
+test "vault W6D-2: the version before not written down here sends nothing; the words given again go on" {
+  let rt = effect::Runtime::new()
+  let w = w2_core(rt, "w2-disk")
+  let (words, rpub, spub, sseed) = w2_words(451)
+  let key = lw_seed(452)
+  w2_replaced(w, w2_chain_a(Some((spub, sseed))), key, rpub, [("i_01J00000000000000000000AA1", "s-1")])
+  let puts = w.st.count("PUT /vault/vaults")
+  w.sim.fail_pref_key = "vault"
+  let r = vt_call(w.core, 2, "vault.recover", "{" + vt_ws() + ",\"words\":\"" + words + "\"}")
+  vt_must(vt_code(r) == "storage", "failed closed: " + base_codec::json_stringify(r))
+  vt_must(w.st.count("PUT /vault/vaults") == puts && w.st.count("PUT /vault/items") == 0, "nothing sent: " + w.st.seen.join(" | "))
+  w.sim.fail_pref_key = ""
+  let ok = vt_ok(vt_call(w.core, 3, "vault.recover", "{" + vt_ws() + ",\"words\":\"" + words + "\"}"))
+  vt_must(vj_num(ok, "recovered") == 1L && w.st.count("PUT /vault/vaults") == puts + 1, "gone on: " + base_codec::json_stringify(ok))
+}
+
+test "vault W6D-2: a station failing an item's write keeps the vault to be gone on with, offered still, finished by the words again" {
+  let rt = effect::Runtime::new()
+  let w = w2_core(rt, "w2-resume")
+  let (words, rpub, spub, sseed) = w2_words(461)
+  let key = lw_seed(462)
+  w2_replaced(w, w2_chain_a(Some((spub, sseed))), key, rpub, [("i_01J00000000000000000000AA1", "s-1")])
+  w.st.refuse_items = true
+  let r = vt_call(w.core, 2, "vault.recover", "{" + vt_ws() + ",\"words\":\"" + words + "\"}")
+  vt_must(vt_code(r) == "vault_recovery_incomplete", "to finish: " + base_codec::json_stringify(r))
+  let v = match w.st.vaults.get(W2_VAULT) { Some(x) => x; None => panic("gone") }
+  vt_must(vj_num(v, "epoch") == 1L, "re-anchored all the same")
+  vt_must(w2_held(w.core).get_in("incompleteReanchor", W2_VAULT).is_some(), "kept to finish")
+  vt_must(vt_topic(w.core, 3, "vaults", "").contains("\"canRecoverReplaced\":true"), "offered still")
+  // (as after a restart: what is held read again; the words given again write the item, the vault left as it is)
+  w.st.refuse_items = false
+  let puts = w.st.count("PUT /vault/vaults")
+  let ok = vt_ok(vt_call(w.core, 4, "vault.recover", "{" + vt_ws() + ",\"words\":\"" + words + "\"}"))
+  vt_must(vj_num(ok, "recovered") == 1L, "finished: " + base_codec::json_stringify(ok))
+  vt_must(w.st.count("PUT /vault/vaults") == puts, "the vault not written again")
+  let it = match w.st.items.get(W2_VAULT + "/i_01J00000000000000000000AA1") { Some(x) => x; None => panic("no item") }
+  vt_must(vj_num(it, "epoch") == 1L, "the item written again")
+  vt_must(w2_held(w.core).get_in("incompleteReanchor", W2_VAULT).is_none() && !vt_topic(w.core, 5, "vaults", "").contains("canRecoverReplaced"), "done")
+}
+
+test "vault W6D-2: an item whose signature does not hold is marked lost, never asked again; one under a version not here stays to finish" {
+  let rt = effect::Runtime::new()
+  let w = w2_core(rt, "w2-lost")
+  let (words, rpub, spub, sseed) = w2_words(471)
+  let key = lw_seed(472)
+  w2_replaced(w, w2_chain_a(Some((spub, sseed))), key, rpub, [("i_01J00000000000000000000AA1", "s-1")])
+  // (an item signed by a key root A never named)
+  let forged = {
+    let body = base_codec::json_obj([
+      ("v", base_codec::json_int(1)), ("ws", base_codec::json_str(LW_WS)), ("vault", base_codec::json_str(W2_VAULT)), ("id", base_codec::json_str("i_01J00000000000000000000FG1")),
+      ("version", base_codec::json_int(0)), ("epoch", base_codec::json_int(0)), ("ct", base_codec::json_str("AAAA")), ("at", base_codec::json_int(502)),
+    ])
+    match vault_core::sign_record(lw_seed(479), vault_core::tag_item, codec_to_form(body)) { Ok(s) => form_to_codec(s); Err(e) => panic(e) }
+  }
+  w.st.items.set(W2_VAULT + "/i_01J00000000000000000000FG1", forged)
+  let _ = vt_topic(w.core, 2, "vaults", "")
+  let _ = rt.run_ready()
+  let r = vt_ok(vt_call(w.core, 3, "vault.recover", "{" + vt_ws() + ",\"words\":\"" + words + "\"}"))
+  vt_must(vj_num(r, "recovered") == 1L && vj_num(r, "unrecoverable") == 1L, "one lost: " + base_codec::json_stringify(r))
+  let lost = match w2_held(w.core).get_in("unrecoverableReanchor", W2_VAULT) { Some(m) => base_codec::json_get(m, "i_01J00000000000000000000FG1").is_some(); None => false }
+  vt_must(lost, "marked")
+  vt_must(!vt_topic(w.core, 4, "vaults", "").contains("canRecoverReplaced"), "not offered for it")
+}
+
+test "vault W6D-2: an account let go of while the succession is on the cloud writes no vault" {
+  let rt = effect::Runtime::new()
+  let w = w2_core(rt, "w2-acct")
+  let (words, rpub, spub, sseed) = w2_words(481)
+  let key = lw_seed(482)
+  w2_replaced(w, w2_chain_a(Some((spub, sseed))), key, rpub, [("i_01J00000000000000000000AA1", "s-1")])
+  let held : Array[(Result[CloudReply, protocol::CoreError]) -> Unit] = []
+  w.core.set_cloud_lock_exec(fn(_s : String, _m : String, _p : String, _b : Option[base_codec::Json], _may : () -> Bool, kk : (Result[CloudReply, protocol::CoreError]) -> Unit) -> Unit {
+    held.push(kk)
+  })
+  let puts = w.st.count("PUT /vault/vaults")
+  let _ = w.core.handle_wire("{\"id\":2,\"call\":\"vault.recover\",\"params\":{" + vt_ws() + ",\"words\":\"" + words + "\"}}")
+  let _ = rt.run_ready()
+  vt_must(held.length() == 1, "the cloud asked")
+  w.core.account_epoch += 1L
+  (held[0])(Ok(CloudReply::{ status: 200, body: base_codec::json_obj([]) }))
+  let said = vr_answer(w.core, 2)
+  vt_must(!said.contains("\"recovered\""), "never answered done: " + said)
+  vt_must(w.st.count("PUT /vault/vaults") == puts && w2_held(w.core).get_in("reanchorBefore", W2_VAULT).is_none(), "nothing written: " + w.st.seen.join(" | "))
+}
+
+test "vault W6D-2: a teammate's chain of another root goes where the words' succession leads, through the chains given" {
+  let (_, _, spub, sseed) = w2_words(491)
+  let sub = "u-bob"
+  let tag = vault_core::recovery_ws_tag(sub, LW_WS)
+  let pin = fn(seed : Bytes, g : form::Json, seq : Int, prev : String, more : Array[(String, form::Json)]) -> form::Json {
+    let fs : Array[(String, form::Json)] = [("key", lw_s(ed25519_key_id(seed))), ("id", lw_s(lw_pub_hex(seed))), ("label", lw_s("Bob"))]
+    for f in more {
+      fs.push(f)
+    }
+    let _ = g
+    lw_entry(seed, "person:" + sub, seq, Some(prev), seq.to_double(), "device", form::Json::Obj(fs))
+  }
+  let gen = fn(seed : Bytes, at : Double) -> form::Json {
+    lw_entry(seed, "person:" + sub, 0, None, at, "genesis", form::Json::Obj([("sub", lw_s(sub)), ("device", form::Json::Obj([("key", lw_s(ed25519_key_id(seed))), ("id", lw_s(lw_pub_hex(seed))), ("label", lw_s("Bob"))]))]))
+  }
+  let rp = fn(root : String) -> form::Json {
+    let sig = match vault_core::sign_person_recovery_pub(sseed, sub, tag, root) { Ok(s) => s; Err(e) => panic(e) }
+    form::Json::Obj([("t", lw_s(tag)), ("pub", lw_s(spub)), ("sig", lw_s(sig))])
+  }
+  let succ = fn(prev_root : String, root : String) -> form::Json {
+    let sig = match vault_core::sign_person_succeed(sseed, sub, tag, prev_root, root) { Ok(s) => s; Err(e) => panic(e) }
+    form::Json::Obj([("t", lw_s(tag)), ("roots", form::Json::Arr([form::Json::Obj([("root", lw_s(prev_root)), ("sig", lw_s(sig))])]))])
+  }
+  let sa = lw_seed(492)
+  let sb = lw_seed(493)
+  let sc = lw_seed(494)
+  let ga = gen(sa, 1.0)
+  let a = [ga, pin(sa, ga, 1, lw_hash(ga), [("recovery_pub", rp(lw_hash(ga)))])]
+  let gb = gen(sb, 2.0)
+  let b = [gb, pin(sb, gb, 1, lw_hash(gb), [("recovery_pub", rp(lw_hash(gb))), ("recovery_succeeds", succ(lw_hash(ga), lw_hash(gb)))])]
+  let gc = gen(sc, 3.0)
+  let c = [gc, pin(sc, gc, 1, lw_hash(gc), [("recovery_pub", rp(lw_hash(gc))), ("recovery_succeeds", succ(lw_hash(gb), lw_hash(gc)))])]
+  let had = Some(lw_codec(a))
+  // (A held, C given: C succeeds B, which the chains given carry, which succeeds A)
+  match vault_member_chain(had, vault_codec_entries(c), sub, LW_WS, [b]) {
+    Some(x) => vt_must(vault_root_of(vault_form_entries(x)) == lw_hash(gc), "to C")
+    None => panic("stayed on A")
+  }
+  // (without B nothing joins them: A kept)
+  vt_must(vault_member_chain(had, vault_codec_entries(c), sub, LW_WS, []).is_none(), "A kept")
+  // (C held, A given: C stays)
+  vt_must(vault_member_chain(Some(lw_codec(c)), vault_codec_entries(a), sub, LW_WS, [b]).is_none(), "C stays")
+  // (a root another words' key pins never joins)
+  let (_, _, other_pub, other_seed) = w2_words(495)
+  let gx = gen(lw_seed(496), 4.0)
+  let xsig = match vault_core::sign_person_recovery_pub(other_seed, sub, tag, lw_hash(gx)) { Ok(s) => s; Err(e) => panic(e) }
+  let xs = match vault_core::sign_person_succeed(other_seed, sub, tag, lw_hash(ga), lw_hash(gx)) { Ok(s) => s; Err(e) => panic(e) }
+  let x = [gx, pin(lw_seed(496), gx, 1, lw_hash(gx), [
+    ("recovery_pub", form::Json::Obj([("t", lw_s(tag)), ("pub", lw_s(other_pub)), ("sig", lw_s(xsig))])),
+    ("recovery_succeeds", form::Json::Obj([("t", lw_s(tag)), ("roots", form::Json::Arr([form::Json::Obj([("root", lw_s(lw_hash(ga))), ("sig", lw_s(xs))])]))])),
+  ])]
+  vt_must(vault_member_chain(had, vault_codec_entries(x), sub, LW_WS, []).is_none(), "another key's root never taken")
+}
+
+test "vault W6D-2: the person's own other chains kept at most sixteen, the pinned root and those that signed a vault kept first" {
+  let sub = W2_SUB
+  let chains : Array[Array[form::Json]] = []
+  for i in 0..<20 {
+    chains.push([lw_entry(lw_seed(500 + i), "person:" + sub, 0, None, (i + 1).to_double(), "genesis", form::Json::Obj([("sub", lw_s(sub)), ("device", form::Json::Obj([("key", lw_s(ed25519_key_id(lw_seed(500 + i)))), ("id", lw_s(lw_pub_hex(lw_seed(500 + i)))), ("label", lw_s("D")), ("sign_key", lw_s(ed25519_key_id(lw_seed(600 + i))))]))]))])
+  }
+  // (the oldest two: one pinned, one that signed a vault of hers)
+  let pinned = vault_root_of(chains[0])
+  let signed = base_codec::json_obj([("owner", base_codec::json_str(sub)), ("sig", base_codec::json_obj([("key", base_codec::json_str(ed25519_key_id(lw_seed(601))))]))])
+  let kept = match vault_own_chains_merged([], chains, sub, LW_WS, Some(pinned), [signed]) { Some(x) => x; None => panic("nothing kept") }
+  vt_must(kept.length() == 16, "sixteen: " + kept.length().to_string())
+  let roots : Array[String] = []
+  for x in kept {
+    roots.push(x.0)
+  }
+  vt_must(roots.contains(pinned) && roots.contains(vault_root_of(chains[1])), "the pinned and the signing kept")
+  vt_must(!roots.contains(vault_root_of(chains[2])) && roots.contains(vault_root_of(chains[19])), "the oldest others let go of")
+  // (given again: nothing changes)
+  vt_must(vault_own_chains_merged(kept, [chains[19]], sub, LW_WS, Some(pinned), []).is_none(), "the same")
+}
+
+test "vault W6D-2: the workspace's permissions confirmed again while the succession is on the cloud write no vault" {
+  let rt = effect::Runtime::new()
+  let w = w2_core(rt, "w2-pending")
+  let (words, rpub, spub, sseed) = w2_words(531)
+  let key = lw_seed(532)
+  w2_replaced(w, w2_chain_a(Some((spub, sseed))), key, rpub, [("i_01J00000000000000000000AA1", "s-1")])
+  let held : Array[(Result[CloudReply, protocol::CoreError]) -> Unit] = []
+  w.core.set_cloud_lock_exec(fn(_s : String, _m : String, _p : String, _b : Option[base_codec::Json], _may : () -> Bool, kk : (Result[CloudReply, protocol::CoreError]) -> Unit) -> Unit {
+    held.push(kk)
+  })
+  let puts = w.st.count("PUT /vault/vaults")
+  let _ = w.core.handle_wire("{\"id\":2,\"call\":\"vault.recover\",\"params\":{" + vt_ws() + ",\"words\":\"" + words + "\"}}")
+  let _ = rt.run_ready()
+  vt_must(held.length() == 1, "the cloud asked")
+  let next = w.core.auth.workspace_auth_gen(LW_WS).to_int64() + 1L
+  let _ = w.core.membership.install_pending_auth_confirm(LW_WS, next, 2L)
+  let _ = w.core.auth.bump_workspace(LW_WS)
+  (held[0])(Ok(CloudReply::{ status: 200, body: base_codec::json_obj([]) }))
+  let said = vr_answer(w.core, 2)
+  vt_must(!said.contains("\"recovered\""), "never answered done: " + said)
+  vt_must(w.st.count("PUT /vault/vaults") == puts && w.st.count("PUT /vault/items") == 0, "nothing written: " + w.st.seen.join(" | "))
+}
+
+test "vault W6D-2: a device not set up here re-anchors with a certificate made for it, published after" {
+  let rt = effect::Runtime::new()
+  let w = w2_core(rt, "w2-fresh")
+  w.st.boxes.clear()
+  let (words, rpub, spub, sseed) = w2_words(541)
+  let key = lw_seed(542)
+  w2_replaced(w, w2_chain_a(Some((spub, sseed))), key, rpub, [("i_01J00000000000000000000AA1", "s-1")])
+  let boxes = w.st.boxes.length()
+  let r = vt_ok(vt_call(w.core, 2, "vault.recover", "{" + vt_ws() + ",\"words\":\"" + words + "\"}"))
+  vt_must(vj_num(r, "recovered") == 1L, "recovered: " + base_codec::json_stringify(r))
+  vt_must(w.st.boxes.length() > boxes && vj_field(w.st.boxes[w.st.boxes.length() - 1], "recovery") == Some(rpub), "its certificate published carrying the words")
+  let v = match w.st.vaults.get(W2_VAULT) { Some(x) => x; None => panic("gone") }
+  vt_must(vj_num(v, "epoch") == 1L, "re-anchored")
+  vt_must(w2_opened(w.core, 3, "i_01J00000000000000000000AA1").contains("s-1"), "opened here")
+}
+
+test "vault W6D-2: a second station's version from before sealed to other words leaves its items to finish, never done" {
+  let rt = effect::Runtime::new()
+  let w = w2_core(rt, "w2-two")
+  let st_b = VtStation::new()
+  let raw = "{\"id\":\"" + LW_WS + "\",\"name\":\"W\",\"locked\":false,\"members\":[{\"sub\":\"u-alice\",\"email\":\"alice@example.com\",\"name\":\"Alice\",\"role\":\"owner\"}],\"stations\":[{\"id\":\"" + LW_ST + "\",\"name\":\"Station One\",\"online\":true},{\"id\":\"" + VR5_ST_B + "\",\"name\":\"Station Two\",\"online\":true}]}"
+  let _ = w.core.db.run(sql_workspace_put(), params=[base_codec::json_str(LW_WS), base_codec::json_str(raw), base_codec::json_int64(2000L)])
+  w.core.attach_station_transport(LW_WS + "/" + VR5_ST_B, st_b.transport(), workspace=LW_WS)
+  let (words, rpub, spub, sseed) = w2_words(551)
+  let (_, legacy_pub, _, _) = w2_words(552)
+  let key0 = lw_seed(553)
+  let key1 = lw_seed(554)
+  // (B keeps the vault's epoch 0, sealed to words of before, and an item under it; the first its epoch 1)
+  st_b.vaults.set(W2_VAULT, w2_vault(key0, legacy_pub, 0L, 0L))
+  st_b.items.set(W2_VAULT + "/i_01J00000000000000000000BB1", w2_item(key0, "i_01J00000000000000000000BB1", 0L, "old"))
+  st_b.boxes_more.push(("ownChains", base_codec::json_arr([w2_codec_chain(w2_chain_a(Some((spub, sseed))))])))
+  w.st.vaults.set(W2_VAULT, w2_vault(key1, rpub, 1L, 1L))
+  w.st.items.set(W2_VAULT + "/i_01J00000000000000000000AA1", w2_item(key1, "i_01J00000000000000000000AA1", 1L, "new"))
+  w.st.boxes_more.push(("ownChains", base_codec::json_arr([w2_codec_chain(w2_chain_a(Some((spub, sseed))))])))
+  let _ = vt_topic(w.core, 1, "vaults", "")
+  let _ = rt.run_ready()
+  let r = vt_call(w.core, 2, "vault.recover", "{" + vt_ws() + ",\"words\":\"" + words + "\"}")
+  vt_must(vt_code(r) == "vault_recovery_incomplete", "left to finish: " + base_codec::json_stringify(r))
+  let v = match w.st.vaults.get(W2_VAULT) { Some(x) => x; None => panic("gone") }
+  vt_must(vj_num(v, "epoch") == 2L, "re-anchored: " + base_codec::json_stringify(v))
+  let a = match w.st.items.get(W2_VAULT + "/i_01J00000000000000000000AA1") { Some(x) => x; None => panic("no item") }
+  vt_must(vj_num(a, "epoch") == 2L, "its own item written again")
+  let h = w2_held(w.core)
+  vt_must(h.get_in("incompleteReanchor", W2_VAULT).is_some() && h.get_in("unrecoverableReanchor", W2_VAULT).is_none(), "kept to finish, nothing marked lost")
+  vt_must(vt_topic(w.core, 3, "vaults", "").contains("\"canRecoverReplaced\":true"), "offered still")
+}
+
+test "vault W6D-2: an account let go of while the vault's items are read before it moves writes no vault" {
+  let rt = effect::Runtime::new()
+  let w = w2_core(rt, "w2-acct-read")
+  let (words, rpub, spub, sseed) = w2_words(561)
+  let key = lw_seed(562)
+  w2_replaced(w, w2_chain_a(Some((spub, sseed))), key, rpub, [("i_01J00000000000000000000AA1", "s-1")])
+  // (the succession taken by the cloud, then every station's answer held)
+  let st = w.st
+  w.core.set_cloud_lock_exec(fn(_s : String, _m : String, _p : String, _b : Option[base_codec::Json], _may : () -> Bool, kk : (Result[CloudReply, protocol::CoreError]) -> Unit) -> Unit {
+    st.hold = true
+    kk(Ok(CloudReply::{ status: 200, body: base_codec::json_obj([]) }))
+  })
+  let puts = st.count("PUT /vault/vaults")
+  let _ = w.core.handle_wire("{\"id\":2,\"call\":\"vault.recover\",\"params\":{" + vt_ws() + ",\"words\":\"" + words + "\"}}")
+  let _ = rt.run_ready()
+  vt_must(st.held.length() > 0, "held")
+  w.core.account_epoch += 1L
+  st.hold = false
+  vr_release(rt, st.held)
+  let said = vr_answer(w.core, 2)
+  vt_must(!said.contains("\"recovered\""), "never answered done: " + said)
+  vt_must(st.count("PUT /vault/vaults") == puts && w2_held(w.core).get_in("reanchorBefore", W2_VAULT).is_none(), "nothing written: " + st.seen.join(" | "))
+}
