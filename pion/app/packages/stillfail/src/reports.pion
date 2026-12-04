@@ -58,6 +58,65 @@ fn reporting_allowed() -> Bool {
 }
 
 ///|
+/// Sum `HangSummary` frame bands at index >= 2 (`>= 8 ms`, exceeding a 120 Hz frame budget).
+fn hang_bands_over_8(bands : Array[Int]) -> Int {
+  let mut sum = 0
+  let mut i = 2
+  while i < bands.length() {
+    sum = sum + bands[i]
+    i = i + 1
+  }
+  sum
+}
+
+///|
+fn hang_summary_worst_page(by_page : Array[(String, Int, Int, Int, Int)]) -> String {
+  let mut best_name = ""
+  let mut best_hangs = 0
+  let mut best_frames = 0
+  for entry in by_page {
+    let (name, frames, stalls, late, blocking) = entry
+    if name == "" {
+      continue
+    }
+    let page_hangs = stalls + late + blocking
+    if page_hangs > best_hangs || (page_hangs == best_hangs && page_hangs > 0 && frames > best_frames) {
+      best_name = name
+      best_hangs = page_hangs
+      best_frames = frames
+    }
+  }
+  best_name
+}
+
+///|
+fn hang_summary_metric_params(s : ui::HangSummary, peak_ms : Double) -> mbt_compat::MbtJson {
+  let hangs = s.stalls + s.late + s.blocking
+  let attrs : mbt_compat::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([
+    ("shown_s", mbt_compat::MbtJson::Number(mbt_compat::double_round(s.shown_ms / 1000.0), Option::None)),
+    ("hangs", mbt_compat::MbtJson::Number(hangs.to_double(), Option::None)),
+    ("stalls", mbt_compat::MbtJson::Number(s.stalls.to_double(), Option::None)),
+    ("max_ms", mbt_compat::MbtJson::Number(mbt_compat::double_round(peak_ms), Option::None)),
+    ("frames", mbt_compat::MbtJson::Number(s.frames.to_double(), Option::None)),
+    ("late", mbt_compat::MbtJson::Number(s.late.to_double(), Option::None)),
+    ("blocking", mbt_compat::MbtJson::Number(s.blocking.to_double(), Option::None)),
+    ("moved_over_8", mbt_compat::MbtJson::Number(hang_bands_over_8(s.moved).to_double(), Option::None)),
+    ("moved_laid_over_8", mbt_compat::MbtJson::Number(hang_bands_over_8(s.moved_laid).to_double(), Option::None)),
+    ("gpu_dropped", mbt_compat::MbtJson::Number(s.gpu.dropped.to_double(), Option::None)),
+    ("gpu_max_ms", mbt_compat::MbtJson::Number(mbt_compat::double_round(s.gpu.worst_ms), Option::None)),
+  ])
+  let worst_page = hang_summary_worst_page(s.by_page)
+  if worst_page != "" {
+    attrs.set("worst_page", mbt_compat::MbtJson::String(worst_page))
+  }
+  mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([
+    ("kind", mbt_compat::MbtJson::String("ui_hang_summary")),
+    ("duration_ms", mbt_compat::MbtJson::Number(mbt_compat::double_round(s.shown_ms), Option::None)),
+    ("attrs", mbt_compat::MbtJson::Object(attrs)),
+  ]))
+}
+
+///|
 /// Sanitized structured summary of a severe hang: page kind, stall ms, max layout passes, and trigger/work kind alone
 /// (never user text, paths, or session identifiers).
 fn safe_hang_summary(h : ui::Hang) -> String {
@@ -305,7 +364,7 @@ fn reports_start() -> Unit {
       max_hang_ms.v = 0.0
       let hangs = s.stalls + s.late + s.blocking
       if (s.stalls > 0 || hangs >= 3) && reporting_allowed() {
-        core::call("client.metric", params=mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("kind", mbt_compat::MbtJson::String("ui_hang_summary")), ("duration_ms", mbt_compat::MbtJson::Number(mbt_compat::double_round(s.shown_ms), Option::None)), ("attrs", mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("shown_s", mbt_compat::MbtJson::Number(mbt_compat::double_round((s.shown_ms / 1000.0)), Option::None)), ("hangs", mbt_compat::MbtJson::Number(hangs.to_double(), Option::None)), ("stalls", mbt_compat::MbtJson::Number(s.stalls.to_double(), Option::None)), ("max_ms", mbt_compat::MbtJson::Number(mbt_compat::double_round(peak_ms), Option::None))])))])))
+        core::call("client.metric", params=hang_summary_metric_params(s, peak_ms))
       }
     }))
     // (no host's error report: what the UI could not do as asked goes as the core's `client.error` span, to Cloud Trace
@@ -390,7 +449,7 @@ fn reports_start() -> Unit {
     host_tell("hang_summary", json.stringify(), "", 0, 0) |> ignore
     let hangs = s.stalls + s.late + s.blocking
     if (s.stalls > 0 || hangs >= 3) && reporting_allowed() {
-      core::call("client.metric", params=mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("kind", mbt_compat::MbtJson::String("ui_hang_summary")), ("duration_ms", mbt_compat::MbtJson::Number(mbt_compat::double_round(s.shown_ms), Option::None)), ("attrs", mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("shown_s", mbt_compat::MbtJson::Number(mbt_compat::double_round((s.shown_ms / 1000.0)), Option::None)), ("hangs", mbt_compat::MbtJson::Number(hangs.to_double(), Option::None)), ("stalls", mbt_compat::MbtJson::Number(s.stalls.to_double(), Option::None)), ("max_ms", mbt_compat::MbtJson::Number(mbt_compat::double_round(peak_ms), Option::None))])))])))
+      core::call("client.metric", params=hang_summary_metric_params(s, peak_ms))
     }
   }))
   use_mb_bar.v = host_tell("bar_switch_ready", "", "", 0, 0) != 0

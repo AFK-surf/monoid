@@ -110,7 +110,30 @@ test("client.metric enforces strict allowlist, 20%/slow/cut/failed sampling for 
 
     // ui_hang_summary: below threshold (stalls=0, hangs=2) dropped; stalls>0 or hangs>=3 emitted.
     core.receive(ui, { kind: "call", id: 30, call: "client.metric", params: { kind: "ui_hang_summary", duration_ms: 10000, attrs: { shown_s: 10, hangs: 2, stalls: 0, max_ms: 40 } } });
-    core.receive(ui, { kind: "call", id: 31, call: "client.metric", params: { kind: "ui_hang_summary", duration_ms: 20000, attrs: { shown_s: 20, hangs: 1, stalls: 1, max_ms: 120 } } });
+    core.receive(ui, {
+      kind: "call",
+      id: 31,
+      call: "client.metric",
+      params: {
+        kind: "ui_hang_summary",
+        duration_ms: 20000,
+        attrs: {
+          shown_s: 20,
+          hangs: 1,
+          stalls: 1,
+          max_ms: 120,
+          frames: 1200,
+          late: 0,
+          blocking: 0,
+          moved_over_8: 15,
+          moved_laid_over_8: 4,
+          gpu_dropped: 9,
+          gpu_max_ms: 28,
+          worst_page: "Home",
+          chat_title: "must-be-dropped",
+        },
+      },
+    });
     core.receive(ui, { kind: "call", id: 32, call: "client.metric", params: { kind: "ui_hang_summary", duration_ms: 30000, attrs: { shown_s: 30, hangs: 3, stalls: 0, max_ms: 80 } } });
 
     // first_page: each one told, with how long from the splash and its two allowed attributes alone.
@@ -152,7 +175,17 @@ test("client.metric enforces strict allowlist, 20%/slow/cut/failed sampling for 
 
     const hangSpans = all.filter((s) => s.name === "ui.hang_summary");
     assert.equal(hangSpans.length, 2, "only stalls>0 or hangs>=3 emitted");
-    assert.equal(attrsOf(hangSpans[0]!)["stillfail.stalls"], 1);
+    const hang0 = attrsOf(hangSpans[0]!);
+    assert.equal(hang0["stillfail.stalls"], 1);
+    assert.equal(hang0["stillfail.frames"], 1200);
+    assert.equal(hang0["stillfail.late"], 0);
+    assert.equal(hang0["stillfail.blocking"], 0);
+    assert.equal(hang0["stillfail.moved_over_8"], 15);
+    assert.equal(hang0["stillfail.moved_laid_over_8"], 4);
+    assert.equal(hang0["stillfail.gpu_dropped"], 9);
+    assert.equal(hang0["stillfail.gpu_max_ms"], 28);
+    assert.equal(hang0["stillfail.worst_page"], "Home");
+    assert.equal(hang0["stillfail.chat_title"], undefined, "disallowed hang attr stripped");
     assert.equal(attrsOf(hangSpans[1]!)["stillfail.hangs"], 3);
 
     // Reporting off drops all metrics.

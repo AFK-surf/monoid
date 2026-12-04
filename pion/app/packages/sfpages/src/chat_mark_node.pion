@@ -92,7 +92,8 @@ pub fn state_line_node(parent : view::View, tips : sf::TipLayer, text : () -> St
   }
   parent.pick(fn() {
     match lead() {
-      "need" | "done" | "archive" | "wait" | "watch" => lead()
+      "need" | "done" | "archive" => "static"
+      "wait" | "watch" => lead()
       "decision" if lead_text() != "" && text().starts_with(lead_text()) => "decision"
       _ => ""
     }
@@ -112,8 +113,9 @@ pub fn state_line_node(parent : view::View, tips : sf::TipLayer, text : () -> St
       }, loc="src/sfpages/chat_mark_node.mbt:95:9-102:11@stillfail")
       |> ignore
       icon => {
+        let icon_kind = fn() { if icon == "static" { lead() } else { icon } }
         let label = fn() {
-          match icon {
+          match icon_kind() {
             "watch" => text()
             "need" => sf::t("web-main.chatMark.alert")
             "done" => sf::t("web-main.status.done")
@@ -138,7 +140,11 @@ pub fn state_line_node(parent : view::View, tips : sf::TipLayer, text : () -> St
           line.box(fn(slot) {
             sf::style_node(slot, fn() { state_slot }, in_row=true, loc="src/sfpages/chat_mark_node.mbt:129:13-129:67@stillfail")
             slot.says(.By(fn() { Some(view::said(.Image, label=label())) }), loc="src/sfpages/chat_mark_node.mbt:130:13-130:75@stillfail") |> ignore
-            lead_icon_node(slot, icon, ink)
+            if icon == "static" {
+              lead_icon_static_node(slot, icon_kind, ink)
+            } else {
+              lead_icon_node(slot, icon, ink)
+            }
             sf::tip_node(tips, slot, label, within=true) |> ignore
           }, loc="src/sfpages/chat_mark_node.mbt:128:11-133:13@stillfail")
           |> ignore
@@ -151,6 +157,28 @@ pub fn state_line_node(parent : view::View, tips : sf::TipLayer, text : () -> St
       }
     }
   }, loc="src/sfpages/chat_mark_node.mbt:83:3-143:5@stillfail")
+}
+
+///|
+/// Static single-icon variant of `lead_icon_node` (`need`/`done`/`archive`) that updates its icon shape in place
+/// via `name_now` so recycled chat rows avoid tearing down `state_line_node` across status kinds.
+fn lead_icon_static_node(parent : view::View, lead : () -> String, ink : () -> Int64) -> Unit {
+  parent.box(fn(b) {
+    b
+    .width(.Is(Some(state_icon)), loc="src/sfpages/chat_mark_node.mbt:167:5-168:33@stillfail")
+    .height(.Is(Some(state_icon)), loc="src/sfpages/chat_mark_node.mbt:167:5-169:34@stillfail")
+    .offset(.Is((-state_icon_out, 0.0)), loc="src/sfpages/chat_mark_node.mbt:167:5-170:68@stillfail")
+    |> ignore
+    sf::icon_node(b, "check", state_icon, .By(ink), name_now=fn() {
+      match lead() {
+        "need" => "bell"
+        "done" => "check"
+        other => other
+      }
+    }, loc="src/sfpages/chat_mark_node.mbt:197:12-197:55@stillfail")
+    |> ignore
+  }, loc="src/sfpages/chat_mark_node.mbt:166:3-199:5@stillfail")
+  |> ignore
 }
 
 ///|
@@ -224,12 +252,11 @@ pub fn row_agents_node(parent : view::View, tips : sf::TipLayer, agents : () -> 
   parent.show(fn() { groups().length() > 0 }, fn(g) {
     sf::style_node(g, fn() { aside_agents }, loc="src/sfpages/chat_mark_node.mbt:211:5-211:45@stillfail")
     g.says(.By(fn() { Some(view::said(.Image, label=said())) }), loc="src/sfpages/chat_mark_node.mbt:212:5-212:63@stillfail") |> ignore
-    let key = fn(x : sfbase::RowAgent) { x.maker + "\u{1}" + x.runtime }
-    // (each mark its own group, given it by the list: its maker and runtime are its key)
-    g.each(fn() { mbt_compat::arr_iter(groups()).take(aside_most).collect() }, key, fn(slot, x) {
-      let x = x.untracked()
+    // (slot-indexed 0..<aside_most so recycled chat rows reuse agent-mark nodes in place across makers)
+    let shown = fn() { mbt_compat::arr_mapi(mbt_compat::arr_iter(groups()).take(aside_most).collect(), fn(i, x) { (i, x) }) }
+    g.each(shown, fn(e) { e.0 }, fn(slot, entry) {
       sf::style_node(slot, fn() { aside_agent }, in_row=true, loc="src/sfpages/chat_mark_node.mbt:217:7-217:62@stillfail")
-      sf::maker_mark_node(slot, x.maker, x.runtime, sf::theme().chat_list.agent_mark, loc="src/sfpages/chat_mark_node.mbt:218:7-218:86@stillfail") |> ignore
+      sf::maker_mark_node_now(slot, fn() { entry.get().1.maker }, fn() { entry.get().1.runtime }, sf::theme().chat_list.agent_mark, loc="src/sfpages/chat_mark_node.mbt:218:7-218:86@stillfail") |> ignore
     }, loc="src/sfpages/chat_mark_node.mbt:215:5-219:7@stillfail")
     g.show(fn() { groups().length() > aside_most }, fn(n) {
       sf::words_node(n, fn() { "+\{groups().length() - aside_most}" }, fn() { aside_more }, loc="src/sfpages/chat_mark_node.mbt:221:7-221:92@stillfail") |> ignore
@@ -302,12 +329,12 @@ pub fn row_aside_node(parent : view::View, src : sfbase::Source, tips : sf::TipL
         for s in starters {
           out.push(s)
         }
-        out
+        mbt_compat::arr_mapi(out, fn(i, e) { (i, e.0, e.1, e.2) })
       }
-      // (each face its own person, given it by the list: laid over g at its visual x, sized to face_d so its outer
-      // ring stays circular, starter last so it sits over the rest)
-      g.each(ordered, fn(e) { e.0.id }, at_once=true, fn(slot, entry) {
-        let p = fn() { entry.get().0 }
+      // (slot-indexed 0..<aside_most so recycled chat rows reuse avatar subtrees in place across chats,
+      // laid over g at visual x, sized to face_d, starter last so it sits over the rest)
+      g.each(ordered, fn(e) { e.0 }, at_once=true, fn(slot, entry) {
+        let p = fn() { entry.get().1 }
         // (its slot held at face_d × face_d so the face's placed box stays hosted by a face-sized slot, matching the
         // row corner rule when row_aside sits in a list row's second line)
         slot
@@ -322,7 +349,7 @@ pub fn row_aside_node(parent : view::View, src : sfbase::Source, tips : sf::TipL
           .height(.Is(Some(l.face_d)), loc="src/sfpages/chat_mark_node.mbt:314:11-317:38@stillfail")
           .radius(.Is(1.0e6), loc="src/sfpages/chat_mark_node.mbt:314:11-318:29@stillfail")
           .sets_together(fn() {
-            let (_, x, starter) = entry.get()
+            let (_, _, x, starter) = entry.get()
             (x, starter, sf::theme().p.text)
           }, fn(w) {
             let (x, starter, ink) = w
