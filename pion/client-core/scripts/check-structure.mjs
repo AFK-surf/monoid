@@ -24,6 +24,9 @@
 //      not the closure it is handed (`timer[0] = after(ms, end)`), and a field's list of waiters
 //      (`entry.waiters.push(…)`, `self`'s alike) is let go of as they are told.
 //    A loop of steps is a call of its own each, over a small private struct of what it carries, or handed its next step.
+//    Rule 4 is a light gate on the shapes such loops were written in (`let mut f = fn(…)`, a local cell's closure naming
+//    it), read of the text: it reads no full semantics (a `match` arm's or a `for`'s bindings among what it leaves
+//    out), which a `pionc lint` rule on the compiler's tree is to take over.
 //
 //   node pion/client-core/scripts/check-structure.mjs [--self-test]
 
@@ -219,8 +222,8 @@ function closeOf(code, open) {
   return code.length;
 }
 
-// From `from` in `code`: where the expression that starts there ends (at a newline or a `,` outside any bracket it
-// opened, or at a bracket it did not open).
+// From `from` in `code`: where the expression that starts there ends (at a newline, a `;` or a `,` outside any
+// bracket it opened, or at a bracket it did not open).
 function exprEnd(code, from) {
   let depth = 0;
   for (let i = from; i < code.length; i++) {
@@ -229,7 +232,7 @@ function exprEnd(code, from) {
     else if (ch === ")" || ch === "]" || ch === "}") {
       if (depth === 0) return i;
       depth--;
-    } else if (depth === 0 && (ch === "\n" || ch === ",")) return i;
+    } else if (depth === 0 && (ch === "\n" || ch === ";" || ch === ",")) return i;
   }
   return code.length;
 }
@@ -278,6 +281,16 @@ function keptParts(code, from, to) {
   return [];
 }
 
+// Where the value given after an `=` that ends at `at` starts: on its own line, or on the next where nothing but
+// white space or a comment follows the `=` in `text` (a literal, blanked in `code`, is the value and ends there).
+function valueStart(code, text, eq) {
+  let at = eq;
+  while (code[at] === " " || code[at] === "\t") at++;
+  if (code[at] !== "\n" || !/^\s*(\/\/.*)?$/.test(text.slice(eq, at))) return at;
+  while (/\s/.test(code[at] ?? "")) at++;
+  return at;
+}
+
 // Whether a type, as written after `:`, is a function's (`(…) -> …`) at its top.
 function isFnType(type) {
   const t = type.trim();
@@ -305,7 +318,7 @@ function fnAt(code, at) {
 // The names of a file and where each is seen, as `{ … }` blocks scope them: a `let` from the end of what it is given
 // to the end of its block (`fn` its closure where it is given one), a function's or closure's parameter in its body;
 // `decl`: where its name is written.
-function bindings(code) {
+function bindings(code, text) {
   const blocks = [];
   for (let i = 0; i < code.length; i++) if (code[i] === "{") blocks.push([i, closeOf(code, i)]);
   const blockEnd = (at) => {
@@ -314,8 +327,8 @@ function bindings(code) {
     return end;
   };
   const out = [];
-  for (const m of code.matchAll(/(?<![A-Za-z0-9_])let\s+(?:mut\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*(?::[^=\n]*)?=(?!=)\s*/dg)) {
-    const given = m.index + m[0].length;
+  for (const m of code.matchAll(/(?<![A-Za-z0-9_])let\s+(?:mut\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*(?::[^=\n]*)?=(?!=)/dg)) {
+    const given = valueStart(code, text, m.index + m[0].length);
     out.push({ name: m[1], decl: m.indices[1][0], from: exprEnd(code, given), to: blockEnd(m.index), fn: /^fn\s*\(/.test(code.slice(given, given + 8)) ? given : undefined });
   }
   for (const m of code.matchAll(/(?<![A-Za-z0-9_])fn(?:\s+[A-Za-z_][A-Za-z0-9_]*(?:::[A-Za-z_][A-Za-z0-9_]*)?)?\s*(?:\[[^\]\n]*\])?\s*\(/g)) {
@@ -334,13 +347,13 @@ function selfCells(text) {
   const lineAt = (i) => code.slice(0, i).split("\n").length;
   const found = [];
   // A local function held in a `let mut`.
-  for (const m of code.matchAll(/(?<![A-Za-z0-9_])let\s+mut\s+([A-Za-z_][A-Za-z0-9_]*)\s*(?::([^=\n]*))?=(?!=)\s*/g)) {
-    const init = code.slice(m.index + m[0].length);
+  for (const m of code.matchAll(/(?<![A-Za-z0-9_])let\s+mut\s+([A-Za-z_][A-Za-z0-9_]*)\s*(?::([^=\n]*))?=(?!=)/g)) {
+    const init = code.slice(valueStart(code, text, m.index + m[0].length));
     if (/^fn\s*\(/.test(init) || (m[2] !== undefined && isFnType(m[2]))) {
       found.push([lineAt(m.index), `\`let mut ${m[1]}\` holds a local function`]);
     }
   }
-  const names = bindings(code);
+  const names = bindings(code, text);
   const decls = new Set(names.map((b) => b.decl));
   // What `name` said at `at` is: the binding seen there let last (none: a name of no local said here).
   const seenAt = (name, at) => {
@@ -353,8 +366,8 @@ function selfCells(text) {
   // (a slot may be a local's field, `run.next[0] = …`: what holds it is that local, which the closure must not name;
   // never `self`'s. A list pushed to is a local alone: a field's, `entry.waiters.push(…)`, is let go of as it is told)
   const FIELDS = "(?:\\s*\\.\\s*[a-z_][A-Za-z0-9_]*)*";
-  for (const m of code.matchAll(new RegExp(`(?<!:\\s*)(?<![A-Za-z0-9_.])([a-z_][A-Za-z0-9_]*)${FIELDS}\\s*\\[[^\\]\\n]*\\]\\s*=(?!=)\\s*`, "g"))) {
-    const at = m.index + m[0].length;
+  for (const m of code.matchAll(new RegExp(`(?<!:\\s*)(?<![A-Za-z0-9_.])([a-z_][A-Za-z0-9_]*)${FIELDS}\\s*\\[[^\\]\\n]*\\]\\s*=(?!=)`, "g"))) {
+    const at = valueStart(code, text, m.index + m[0].length);
     if (m[1] !== "self") writes.push([m.index, m[1], [[at, exprEnd(code, at)]]]);
   }
   for (const m of code.matchAll(/(?<![A-Za-z0-9_.])([a-z_][A-Za-z0-9_]*)\s*\.\s*push\s*\(/g)) {
@@ -579,6 +592,10 @@ debug_assert(z, "w")`).join() === "2,4", "an interpolation over lines is code un
   assert(cells("let cell : Array[() -> Unit] = []\nlet go = fn() -> Unit { () }\nif ok {\n  let go = fn() -> Unit { (cell[0])() }\n  go()\n}\ncell.push(go)") === "", "a local function let in a block is not seen after it");
   assert(cells("let cell : Array[() -> Unit] = []\nif ok {\n  let go = fn() -> Unit { (cell[0])() }\n  cell.push(go)\n}") === "4", "a local function let in a block is seen in it");
   assert(cells("let mut_cell : Array[() -> Unit] = []\nlet mut ut = 1\nmut_cell.push(fn() -> Unit { (mut_cell[0])() })") === "3", "a name next to mut is read whole");
+  assert(cells("fn work() -> Unit {\n  let callbacks : Array[() -> Int] = []\n  let next = fn() -> Int { callbacks.length() }; callbacks.push(next)\n}") === "3", "a let ended by a `;` is seen after it");
+  assert(cells("fn work() -> Unit {\n  let callbacks : Array[() -> Int] = []\n  callbacks.push(fn() -> Int {\n    let callbacks = \"local\"\n    callbacks.length()\n  })\n}") === "", "a let given a literal ends on its line");
+  assert(cells("let step : Array[() -> Unit] = [fn() -> Unit { () }]\nstep[0] = // again\n  fn() -> Unit { (step[0])() }") === "2", "a value on the line after an `=` and a comment found");
+  assert(cells("let cell : Array[() -> Unit] = []\nlet go =\n  fn() -> Unit { (cell[0])() }\ncell.push(go)") === "4", "a local function given on the line after its `=` found");
   assert(checkSelfCells(["packages/a/src/a.pion"], () => "let mut f = fn() -> Unit { f() }").join() === "packages/a/src/a.pion:1: `let mut f` holds a local function; a closure kept in a cell it reads itself back from is never let go of (no cycle collector): make each step a call of its own", "rule 4's message");
   console.log("check-structure self-test: ok");
 }
