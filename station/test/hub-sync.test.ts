@@ -173,3 +173,35 @@ test("two stations' memories written at once come to one through the hub: the on
     await time.close();
   }
 });
+
+test("HubMirror head advances only from state.sync so a missed state.event is healed on reconnect", async () => {
+  const hub = new MockHub();
+  const a = station(hub, A, true);
+  const b = station(hub, B, true);
+  for (const s of [a, b]) {
+    s.bridge.start();
+    s.client.start();
+  }
+  await settle(hub);
+  const headAfterLoad = b.bridge.mirror.head(WS);
+  // Write k2 silently (simulating a Hub<->NATS disconnect that skipped event delivery to B), then write k3 normally.
+  const seq2 = hub.writeSilent(WS, "memory", "k2", { v: 2 }, A, B);
+  const seq3 = hub.writeSilent(WS, "memory", "k3", { v: 3 }, A);
+  await settle(hub);
+  assert.ok(seq3 > seq2);
+  assert.equal(b.bridge.mirror.get(WS, "memory", "k3")?.value?.v, 3, "B heard k3 via state.event");
+  assert.equal(b.bridge.mirror.get(WS, "memory", "k2"), null, "B missed k2 during gap");
+  assert.equal(b.bridge.mirror.head(WS), headAfterLoad, "head did NOT advance on state.event");
+  // Reconnect triggers state.sync(afterSeq = headAfterLoad) and heals k2!
+  b.client.reconnect();
+  await settle(hub);
+  assert.equal(b.bridge.mirror.get(WS, "memory", "k2")?.value?.v, 2, "k2 healed on reconnect state.sync");
+  assert.ok(b.bridge.mirror.head(WS) >= seq3, "head advanced after state.sync");
+  for (const s of [a, b]) {
+    s.bridge.stop();
+    s.client.stop();
+    await s.ways.written();
+    await s.marks.written();
+    rmSync(s.data, { recursive: true, force: true });
+  }
+});

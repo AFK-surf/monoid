@@ -22,7 +22,7 @@ import { asEntry, bodyHash, type Entry } from "../../../shared/lock.ts";
 import { hashOf } from "../../../shared/log-keep.ts";
 import type { Json } from "../store/store.ts";
 import { type PeerBus, Refused, type PeerCall, type Rtt } from "./bus.ts";
-import { HubClient, type HubDial, HubError } from "./hub-client.ts";
+import { HubClient, type HubDial, HubError, loadHubPqKey } from "./hub-client.ts";
 import { HUB_PEER, type HubSettings, type StateEvent, type StateItem, type StateKind } from "./hub-protocol.ts";
 import { HubSleep } from "./hub-sleep.ts";
 import { attachHubInbound, wrapPeerCallWithHub } from "./hub-transport.ts";
@@ -108,11 +108,12 @@ export class HubMirror {
   }
 
   /// Items heard (a sync's answer, an event): kept where newer than what was; told, by kind.
+  /// `#heads` advances only from `state.sync.ok.headSeq` in `load()`, never from out-of-band events or puts,
+  /// so a gap across a Hub/NATS disconnect is always healed on the next `state.sync`.
   take(ws: string, items: StateItem[], tell = true): void {
     const changed = new Set<StateKind>();
     for (const i of items) {
       const was = this.#of(ws, i.kind).get(i.key);
-      if (i.seq > (this.#heads.get(ws) ?? 0)) this.#heads.set(ws, i.seq);
       if (was !== undefined && was.seq >= i.seq) continue;
       this.#of(ws, i.kind).set(i.key, { seq: i.seq, from: i.from, value: i.value ?? null, deleted: i.deleted === true });
       changed.add(i.kind);
@@ -146,7 +147,6 @@ export class HubMirror {
       const seq = await this.#hub.statePut(ws, kind, key, value, cas ? { expectedSeq: was?.seq ?? 0 } : {});
       const now = this.#of(ws, kind).get(key);
       if (now !== undefined && now.value === value && now.seq < seq) now.seq = seq;
-      if (seq > this.head(ws)) this.#heads.set(ws, seq);
     } catch (e) {
       if (e instanceof HubError && e.code === "cas_mismatch" && Number.isSafeInteger(e.detail?.currentSeq)) {
         this.#of(ws, kind).set(key, { seq: e.detail.currentSeq, from: "", value: e.detail.currentValue ?? null, deleted: e.detail.currentValue == null });
@@ -578,6 +578,7 @@ export function startHub(settings: HubSettings, s: HubStart) {
     const client = yield* Effect.acquireRelease(
       Effect.sync(() => new HubClient({
         url: settings.url, station: s.station, mode: settings.mode, ...(settings.token ? { token: settings.token } : {}),
+        pqKey: loadHubPqKey(join(meshDir(s.data), "hub-mldsa87.key")),
         workspaces: () => hubWorkspaces(cloud),
         cursorPath: join(meshDir(s.data), "hub-cursor.json"),
         ...(s.dial ? { dial: s.dial } : {}),

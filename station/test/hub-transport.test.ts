@@ -8,7 +8,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { BYTES, NoLink, PeerBus, Refused, type PeerCall } from "../src/mesh/bus.ts";
-import { HubClient } from "../src/mesh/hub-client.ts";
+import { HubClient, generateHubPqKey, type HubPqKey } from "../src/mesh/hub-client.ts";
 import { FANOUT_METHODS, HUB_PEER, TELL_METHODS, hubSettingsOf, hubUrl } from "../src/mesh/hub-protocol.ts";
 import { attachHubInbound, irohOnly, wrapPeerCallWithHub } from "../src/mesh/hub-transport.ts";
 import { MockHub, manualTimers, settle } from "./mock-hub.ts";
@@ -20,9 +20,13 @@ const C = "c".repeat(64);
 
 /// A station `id` on `hub`: its client, its PeerBus (what answers requests to it), and its transport over the hub with
 /// a fake iroh beneath (what went by iroh, recorded).
-function station(hub: MockHub, id: string, o: { cursorPath?: string | null; fallback?: boolean; members?: string[]; irohDown?: boolean } = {}) {
+function station(hub: MockHub, id: string, o: { cursorPath?: string | null; pqKey?: HubPqKey; now?: () => number; fallback?: boolean; members?: string[]; irohDown?: boolean } = {}) {
   const timers = manualTimers();
-  const client = new HubClient({ url: "ws://127.0.0.1/v1/hub/ws", station: id, workspaces: () => [WS], cursorPath: o.cursorPath ?? null, dial: hub.dial, after: timers.after });
+  const client = new HubClient({
+    url: "ws://127.0.0.1/v1/hub/ws", station: id, workspaces: () => [WS],
+    cursorPath: o.cursorPath ?? null, ...(o.pqKey ? { pqKey: o.pqKey } : {}), ...(o.now ? { now: o.now } : {}),
+    dial: hub.dial, after: timers.after,
+  });
   const bus = new PeerBus({ sleep: async () => {} });
   const byIroh: { station: string; request: any }[] = [];
   const iroh: PeerCall = async (to, _ws, request) => {
@@ -100,8 +104,9 @@ test("with the hub not connected a request goes by iroh, or fails as NoLink wher
 test("a message told to a station asleep is kept in its mailbox, wakes it, and is taken once as it connects again", async () => {
   const hub = new MockHub();
   const dir = mkdtempSync(join(tmpdir(), "hub-transport-"));
+  const bKey = generateHubPqKey();
   const a = station(hub, A);
-  let b = station(hub, B, { cursorPath: join(dir, "hub-cursor.json") });
+  let b = station(hub, B, { cursorPath: join(dir, "hub-cursor.json"), pqKey: bKey, now: () => 0 });
   a.client.start();
   b.client.start();
   await settle(hub);
@@ -120,7 +125,7 @@ test("a message told to a station asleep is kept in its mailbox, wakes it, and i
   await assert.rejects(a.bus.ask(B, { method: "session.read", workspace: WS }), NoLink);
 
   // Woken: the station started again, a later epoch, reading its mailbox from where it was.
-  b = station(hub, B, { cursorPath: join(dir, "hub-cursor.json") });
+  b = station(hub, B, { cursorPath: join(dir, "hub-cursor.json"), pqKey: bKey, now: () => 0 });
   const got: any[] = [];
   b.bus.on("session.message", async (peer, request) => {
     got.push({ peer, text: request.text });
@@ -234,4 +239,72 @@ test("a message told to a station on neither the hub nor iroh goes to its mailbo
   b.client.start();
   await settle(hub);
   assert.deepEqual(got, ["kept"]);
+});
+
+test("ML-DSA-87 station identity prevents impersonation on the hub", async () => {
+  const hub = new MockHub();
+  const aKey = generateHubPqKey();
+  const evilKey = generateHubPqKey();
+  const a = station(hub, A, { pqKey: aKey });
+  a.client.start();
+  await settle(hub);
+  assert.equal(a.client.connected(), true);
+  // Attacker using another ML-DSA-87 key claiming station A is refused without kicking real A.
+  const evil = station(hub, A, { pqKey: evilKey });
+  evil.client.nextEpoch();
+  evil.client.start();
+  await settle(hub);
+  assert.equal(evil.client.connected(), false);
+  assert.equal(a.client.connected(), true);
+});
+
+test("inbox handler finishing after disconnect still records msgId so reconnect never re-executes it", async () => {
+  const hub = new MockHub();
+  const a = station(hub, A);
+  const b = station(hub, B);
+  let release!: () => void;
+  const gate = new Promise<void>((r) => (release = r));
+  let calls = 0;
+  b.bus.on("task.changed", async () => {
+    calls++;
+    await gate;
+    return {};
+  });
+  a.client.start();
+  b.client.start();
+  await settle(hub);
+  await a.client.tell(WS, B, { method: "task.changed", workspace: WS, id: "t1" }, "m-inflight");
+  await settle(hub);
+  assert.equal(calls, 1);
+  // Disconnect while handler is still in flight.
+  hub.cut(B);
+  await settle(hub);
+  // Handler finishes after disconnect -> must remember msgId.
+  release();
+  await settle(hub);
+  // Reconnect: hub replays unacked seq 1, client dedupes via #seen without invoking handler again.
+  b.timers.fire();
+  await settle(hub);
+  assert.equal(calls, 1);
+  assert.equal(hub.inboxOf(B)[0]!.acked, true);
+});
+
+test("deleted hub-cursor.json recovers with unix-second epoch floor instead of getting kicked as replaced", async () => {
+  const hub = new MockHub();
+  const dir = mkdtempSync(join(tmpdir(), "hub-cursor-wiped-"));
+  const cursorPath = join(dir, "hub-cursor.json");
+  const bKey = generateHubPqKey();
+  const b1 = station(hub, B, { cursorPath, pqKey: bKey, now: () => 1_700_000_100_000 });
+  b1.client.start();
+  await settle(hub);
+  assert.equal(b1.client.connected(), true);
+  b1.client.stop();
+  await b1.client.written();
+  await settle(hub);
+  // Cursor deleted on disk, station restarts 5 seconds later with its persisted ML-DSA-87 key.
+  const b2 = station(hub, B, { cursorPath: join(dir, "missing-cursor.json"), pqKey: bKey, now: () => 1_700_000_105_000 });
+  assert.ok(b2.client.epoch > b1.client.epoch);
+  b2.client.start();
+  await settle(hub);
+  assert.equal(b2.client.connected(), true);
 });

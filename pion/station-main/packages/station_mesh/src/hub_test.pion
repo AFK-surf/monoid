@@ -139,6 +139,12 @@ test "requests go by the hub, iroh or the mirror as hub-transport.ts sends them"
 }
 
 test "frames: checked as the hub sends them, refused past their caps" {
+  check(some_json(hub_decode_from_hub("{\"type\":\"challenge\",\"nonce\":\"abc123\"}")), "challenge")
+  check(!some_json(hub_decode_from_hub("{\"type\":\"challenge\",\"nonce\":\"\"}")), "empty nonce")
+  check(
+    hub_hello_sign_message("n1", "stA", 5L, ["ws-b", "ws-a", "ws-a"]) == "monoid-hub:v1:n1:stA:5:ws-a,ws-b",
+    "canonical sign message",
+  )
   check(some_json(hub_decode_from_hub("{\"type\":\"welcome\",\"protocol\":1,\"hubId\":\"h\",\"station\":\"a\",\"epoch\":2}")), "welcome")
   check(!some_json(hub_decode_from_hub("{\"type\":\"welcome\",\"protocol\":1}")), "welcome missing fields")
   check(some_json(hub_decode_from_hub("{\"type\":\"state.event\",\"workspace\":\"w\",\"kind\":\"ways\",\"key\":\"record\",\"seq\":3,\"from\":\"b\"}")), "event")
@@ -171,8 +177,12 @@ test "the cursor: kept and read again, a later epoch at each start" {
   check(back.seen == ["m1", "m2"], "seen")
   let bad = hub_cursor_parse("{broken")
   check(bad.epoch == 0L && bad.last_inbox_seq == 0L, "from nothing")
-  let hello = hub_hello("st", ["w1"], "serverless", back, None)
+  let hello = hub_hello("st", ["w1"], "serverless", back, Some("pk"), Some("sig"), None)
   check(station_common::json_int64_field(hello, "lastInboxSeq") == Some(7L), "hello cursor")
+  check(station_common::json_str_field(hello, "publicKey") == Some("pk"), "hello pk")
+  check(station_common::json_str_field(hello, "signature") == Some("sig"), "hello sig")
+  check(hub_cursor_next_epoch(HubCursor::empty(), 1700000000000L) == 1700000000L, "wiped cursor epoch floor")
+  check(hub_cursor_next_epoch(back, 1000L) == 4L, "monotonic epoch increment")
 }
 
 test "the mailbox: each message handled once, acknowledged once every one before it was" {
@@ -188,11 +198,11 @@ test "the mailbox: each message handled once, acknowledged once every one before
   check(step(inbox.take(2L, "m2")) == "skip", "acknowledged")
   // The hub gave the same msgId again with a new seq (past its dedupe): taken as done, acknowledged.
   check(step(inbox.take(3L, "m1")) == "ack 3", "seen msgId")
-  // The connection lost while one was being handled: it comes again.
+  // The connection lost while one was being handled: if it finishes after disconnect, msgId is still remembered.
   check(step(inbox.take(4L, "m4")) == "handle", "4")
   inbox.lost()
-  check(step(inbox.take(4L, "m4")) == "handle", "4 again")
-  check(inbox.handled(4L, "m4") == Some(4L), "4 acknowledged")
+  check(inbox.handled(4L, "m4") == None, "4 done after disconnect")
+  check(step(inbox.take(4L, "m4")) == "ack 4", "4 replayed after reconnect is deduped as seen")
 }
 
 test "a serverless station sleeps once idle, stays awake when refused, and is never awake by itself after a lost answer" {

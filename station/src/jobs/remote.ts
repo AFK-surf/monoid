@@ -1050,12 +1050,12 @@ export class Remote {
     this.bus.on("share.", shares);
   }
 
-  /// Each station's `describe` of `workspace` as one read gives them all (the hub's, mesh/hub-sync.ts), by station: what
-  /// station_list says of those, none asked; null where there is no such read (each is asked, as ever).
-  setDescribedAll(all: ((workspace: string) => Promise<Map<string, Json> | null>) | null): void {
+  /// Each station's `describe` of `workspace` as one fan-out gives them all (the hub's, mesh/hub-sync.ts), by station:
+  /// what station_list says of those, none asked individually; null where there is no such read (each is asked, as ever).
+  setDescribedAll(all: ((workspace: string) => Promise<Map<string, { ok: Json } | { error: Error }> | null>) | null): void {
     this.describedAll = all;
   }
-  private describedAll: ((workspace: string) => Promise<Map<string, Json> | null>) | null = null;
+  private describedAll: ((workspace: string) => Promise<Map<string, { ok: Json } | { error: Error }> | null>) | null = null;
 
   /// Where requests about the agents' memory go (memory.*, share/memory.ts): the stations of the workspace it is of.
   setMemory(memory: Inbox): void {
@@ -1232,7 +1232,7 @@ export class Remote {
           return { ...rest, here: true, version: this.version, ...(self.diskLow === true ? { diskLow: true } : {}), load: summary(self.load ?? null) };
         }
         const kept = all?.get(id);
-        const got = kept !== undefined ? { ok: kept } : await this.bounded(this.ask(id, { method: "describe", workspace }), LIST_WAIT_MS);
+        const got = kept !== undefined ? kept : await this.bounded(this.ask(id, { method: "describe", workspace }), LIST_WAIT_MS);
         if (got !== null && "ok" in got) {
           this.recordRescueFromDescribe(id, text(entry, "name") || id, workspace, got.ok);
           remoteSandboxes.push(...this.advertisedSandboxes(id, text(entry, "name") || id, got.ok));

@@ -13,8 +13,8 @@
 ## Through a hub (optional)
 
 - With `hub.url` in config (or `STILLFAIL_HUB_URL`), a station keeps one outbound WebSocket to its workspace's trusted hub (`station/src/mesh/hub-*.ts`, protocol v1 in `hub-protocol.ts`, Pion `pion/station-main/packages/station_mesh/src/hub.pion`). Without one, nothing of it runs and the mesh is as before.
-- Requests to the workspace's stations go through it beneath PeerBus (`hub-transport.ts`); bytes, files asked whole, the roster, streams' methods, rigs and other workspaces' stations stay on iroh. Inbound `ask.in` and `inbox.msg` go through `peer.ts` `answerPeerRequest`, the same admission as a stream's.
-- What the stations keep level (lock, persons' logs and bodies, ways, marks, memory, the mesh directory) is kept level with the hub as one peer (`hub-sync.ts` `HubMirror`, `HUB_PEER`), running the existing syncs unchanged against it: never write a hub-only merge. Rigs stay on iroh.
+- On connect, the hub sends a per-connection `challenge` nonce; the station authenticates its identity with a post-quantum FIPS 204 / CNSA 2.0 **ML-DSA-87** signature (`<data>/mesh/hub-mldsa87.key`, `hubHelloSignMessage`) alongside its workspace credential (`hub.token`). Requests to the workspace's stations go through the hub beneath PeerBus (`hub-transport.ts`); bytes, files asked whole, the roster, streams' methods, rigs and other workspaces' stations stay on iroh. Inbound `ask.in` and `inbox.msg` go through `peer.ts` `answerPeerRequest` after hub-side ML-DSA-87 + workspace verification.
+- What the stations keep level (lock, persons' logs and bodies, ways, marks, memory, the mesh directory) is kept level with the hub as one peer (`hub-sync.ts` `HubMirror`, `HUB_PEER`), running the existing syncs unchanged against it: never write a hub-only merge. `HubMirror.#heads` advances only from `state.sync.ok.headSeq` so any NATS/hub gap heals on reconnect. Rigs stay on iroh.
 - Tests use the in-memory mock hub (`station/test/mock-hub.ts`); the real hub lives elsewhere and keeps to the same v1 frames.
 
 ## Workspace ways and relays

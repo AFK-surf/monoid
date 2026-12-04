@@ -8,7 +8,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { PeerBus } from "../src/mesh/bus.ts";
-import { HubClient } from "../src/mesh/hub-client.ts";
+import { HubClient, generateHubPqKey, type HubPqKey } from "../src/mesh/hub-client.ts";
 import { HubSleep } from "../src/mesh/hub-sleep.ts";
 import { attachHubInbound } from "../src/mesh/hub-transport.ts";
 import { MockHub, manualTimers, settle } from "./mock-hub.ts";
@@ -17,10 +17,13 @@ const WS = "01HZZZZZZZZZZZZZZZZZZZZZZZ";
 const A = "a".repeat(64);
 const B = "b".repeat(64);
 
-function station(hub: MockHub, id: string, cursorPath: string | null = null) {
+function station(hub: MockHub, id: string, cursorPath: string | null = null, pqKey?: HubPqKey) {
   const timers = manualTimers();
   let now = 0;
-  const client = new HubClient({ url: "ws://127.0.0.1/v1/hub/ws", station: id, workspaces: () => [WS], mode: "serverless", cursorPath, dial: hub.dial, after: timers.after });
+  const client = new HubClient({
+    url: "ws://127.0.0.1/v1/hub/ws", station: id, workspaces: () => [WS], mode: "serverless", cursorPath,
+    ...(pqKey ? { pqKey } : {}), now: () => 0, dial: hub.dial, after: timers.after,
+  });
   const bus = new PeerBus({ sleep: async () => {} });
   const got: string[] = [];
   bus.on("session.message", async (_peer, request) => {
@@ -95,8 +98,9 @@ test("one told a station asleep wakes it; woken as a later epoch it is given wha
   const hub = new MockHub();
   const dir = mkdtempSync(join(tmpdir(), "hub-sleep-"));
   const cursor = join(dir, "hub-cursor.json");
+  const bKey = generateHubPqKey();
   const a = station(hub, A);
-  const old = station(hub, B, cursor);
+  const old = station(hub, B, cursor, bKey);
   a.client.start();
   old.client.start();
   await settle(hub);
@@ -108,7 +112,7 @@ test("one told a station asleep wakes it; woken as a later epoch it is given wha
   let woke: ReturnType<typeof station> | null = null;
   hub.waker = () => {
     // The waker starts the station again: a new process, its cursor read, a later epoch.
-    woke = station(hub, B, cursor);
+    woke = station(hub, B, cursor, bKey);
     woke.client.start();
   };
   const told = await a.client.tell(WS, B, { method: "session.message", workspace: WS, text: "wake up" }, "m-1");
@@ -127,13 +131,14 @@ test("a later session of a station takes the place of an earlier one still conne
   const hub = new MockHub();
   const dir = mkdtempSync(join(tmpdir(), "hub-sleep-"));
   const cursor = join(dir, "hub-cursor.json");
-  const old = station(hub, B, cursor);
+  const bKey = generateHubPqKey();
+  const old = station(hub, B, cursor, bKey);
   old.client.start();
   await settle(hub);
   await old.client.written();
   const kicked: string[] = [];
   old.client.onKicked((r) => kicked.push(r));
-  const later = station(hub, B, cursor);
+  const later = station(hub, B, cursor, bKey);
   assert.equal(later.client.epoch, old.client.epoch + 1);
   later.client.start();
   await settle(hub);

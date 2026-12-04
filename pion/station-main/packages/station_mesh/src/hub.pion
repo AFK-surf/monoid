@@ -326,6 +326,35 @@ fn is_item(i : base_codec::Json) -> Bool {
   kind_field(i) && any_str_field(i, "key") && nat_field(i, "seq") && any_str_field(i, "from")
 }
 
+/// ML-DSA-87 (FIPS 204 / CNSA 2.0) raw public key and signature lengths in bytes.
+pub let HUB_MLDSA87_PUBLIC_KEY_BYTES : Int = 2592
+pub let HUB_MLDSA87_SIGNATURE_BYTES : Int = 4627
+
+/// Canonical UTF-8 string signed by a station's ML-DSA-87 key over the Hub's challenge nonce.
+pub fn hub_hello_sign_message(
+  nonce : String,
+  station : String,
+  epoch : Int64,
+  workspaces : Array[String],
+) -> String {
+  let uniq : Array[String] = []
+  for i in 0..<workspaces.length() {
+    let w = workspaces[i]
+    if !station_common::str_array_contains(uniq, w) {
+      uniq.push(w)
+    }
+  }
+  uniq.sort()
+  let mut joined = ""
+  for i in 0..<uniq.length() {
+    if i > 0 {
+      joined = joined + ","
+    }
+    joined = joined + uniq[i]
+  }
+  "monoid-hub:v1:" + nonce + ":" + station + ":" + epoch.to_string() + ":" + joined
+}
+
 /// A frame the hub sent, checked for the fields the station reads; None when it is none (dropped, never thrown).
 pub fn hub_decode_from_hub(text : String) -> Option[base_codec::Json] {
   let f = match base_codec::json_parse(text) {
@@ -333,7 +362,9 @@ pub fn hub_decode_from_hub(text : String) -> Option[base_codec::Json] {
     _ => return None
   }
   let t = station_common::json_str_field(f, "type").unwrap_or("")
-  let ok = if t == "welcome" {
+  let ok = if t == "challenge" {
+    str_field(f, "nonce")
+  } else if t == "welcome" {
     nat_field(f, "protocol") && any_str_field(f, "hubId") && any_str_field(f, "station") && nat_field(f, "epoch")
   } else if t == "ping" || t == "pong" {
     any_str_field(f, "id")
@@ -394,12 +425,14 @@ fn s(v : String) -> base_codec::Json {
   base_codec::json_str(v)
 }
 
-/// The station's hello as it connects: who it is, its workspaces, its epoch and where it was (its cursor).
+/// The station's hello as it connects: who it is, its workspaces, its epoch, cursor, and ML-DSA-87 proof.
 pub fn hub_hello(
   station : String,
   workspaces : Array[String],
   mode : String,
   cursor : HubCursor,
+  public_key : Option[String],
+  signature : Option[String],
   token : Option[String],
 ) -> base_codec::Json {
   let f = [
@@ -412,6 +445,14 @@ pub fn hub_hello(
     ("epoch", base_codec::json_int64(cursor.epoch)),
     ("lastInboxSeq", base_codec::json_int64(cursor.last_inbox_seq)),
   ]
+  match public_key {
+    Some(pk) => f.push(("publicKey", s(pk)))
+    None => ()
+  }
+  match signature {
+    Some(sig) => f.push(("signature", s(sig)))
+    None => ()
+  }
   match token {
     Some(t) => f.push(("token", s(t)))
     None => ()
@@ -517,6 +558,14 @@ pub struct HubCursor {
 
 pub fn HubCursor::empty() -> HubCursor {
   HubCursor::{ epoch: 0L, last_inbox_seq: 0L, seen: [] }
+}
+
+/// Next boot epoch: strictly above `cursor.epoch`, floored at unix seconds so deleting `hub-cursor.json`
+/// never regresses below a prior epoch on the hub.
+pub fn hub_cursor_next_epoch(cursor : HubCursor, now_ms : Int64) -> Int64 {
+  let next = cursor.epoch + 1L
+  let floor = now_ms / 1000L
+  if floor > next { floor } else { next }
 }
 
 /// The cursor as kept (the file's text), or one from nothing where it is not one.
@@ -634,12 +683,13 @@ pub fn HubInbox::take(self : HubInbox, seq : Int64, msg_id : String) -> InboxSte
 }
 
 /// The message of `seq` handled (or failed: what fails here would fail again): the seq to acknowledge now, if any.
+/// Always records `msg_id` as seen even if the connection dropped while handling, so reconnect replay never re-runs it.
 pub fn HubInbox::handled(self : HubInbox, seq : Int64, msg_id : String) -> Option[Int64] {
+  self.remember(msg_id)
   if !has_seq(self.going, seq) {
     return None
   }
   self.going = without_seq(self.going, seq)
-  self.remember(msg_id)
   self.done.push(seq)
   self.ack_top()
 }

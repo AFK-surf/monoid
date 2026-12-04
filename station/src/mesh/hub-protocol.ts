@@ -38,11 +38,22 @@ export const SLEEP_REJECT_REASONS = ["inbox_advanced", "ask_inflight", "epoch_mi
 
 type Json = any;
 
+/// ML-DSA-87 (FIPS 204 / CNSA 2.0) raw public key and signature lengths in bytes.
+export const HUB_MLDSA87_PUBLIC_KEY_BYTES = 2592;
+export const HUB_MLDSA87_SIGNATURE_BYTES = 4627;
+
+/// Canonical UTF-8 string signed by a station's ML-DSA-87 key over the Hub's challenge nonce.
+export function hubHelloSignMessage(nonce: string, station: string, epoch: number, workspaces: string[]): string {
+  const ws = [...new Set(workspaces)].sort().join(",");
+  return `monoid-hub:v1:${nonce}:${station}:${epoch}:${ws}`;
+}
+
 // ── frames ──
 
+export type Challenge = { type: "challenge"; nonce: string };
 export type Hello = {
   type: "hello"; protocol: number; role: Role; station: string; workspaces: string[]; mode?: Mode; epoch: number;
-  token?: string; lastInboxSeq?: number;
+  publicKey?: string; signature?: string; token?: string; lastInboxSeq?: number;
 };
 export type Welcome = { type: "welcome"; protocol: number; hubId: string; station: string; epoch: number; shardCount?: number; serverTime?: number };
 export type Ping = { type: "ping"; id: string };
@@ -83,7 +94,7 @@ export type WakeFail = { type: "wake.fail"; taskId: string; error: string };
 export type FrameErr = { type: "error"; id?: string; code: string; error?: string };
 
 export type ToHub = Hello | Ping | Pong | StatePut | StateSync | Tell | InboxAck | Ask | Reply | FanoutAsk | SleepReq | WakePending | WakeFail;
-export type FromHub = Welcome | Ping | Pong | Kicked | StatePutOk | StatePutErr | StateEvent | StateSyncOk | TellOk | TellErr | InboxMsg | AskIn | AskOk | AskErr | FanoutAskOk | SleepOk | SleepRejected | WakeTask | FrameErr;
+export type FromHub = Challenge | Welcome | Ping | Pong | Kicked | StatePutOk | StatePutErr | StateEvent | StateSyncOk | TellOk | TellErr | InboxMsg | AskIn | AskOk | AskErr | FanoutAskOk | SleepOk | SleepRejected | WakeTask | FrameErr;
 
 // ── checks ──
 
@@ -131,6 +142,7 @@ export function decodeFromHub(text: string): FromHub | null {
 export function isFromHub(f: any): f is FromHub {
   if (!isObj(f) || typeof f.type !== "string") return false;
   switch (f.type) {
+    case "challenge": return str(f.nonce);
     case "welcome": return nat(f.protocol) && typeof f.hubId === "string" && typeof f.station === "string" && nat(f.epoch);
     case "ping": case "pong": return typeof f.id === "string";
     case "kicked": return typeof f.reason === "string";
@@ -171,6 +183,7 @@ export function isToHub(f: any): f is ToHub {
   switch (f.type) {
     case "hello":
       return f.protocol === HUB_PROTOCOL && (ROLES as readonly string[]).includes(f.role as string) && str(f.station) && strs(f.workspaces) && nat(f.epoch)
+        && (f.publicKey === undefined || str(f.publicKey)) && (f.signature === undefined || str(f.signature))
         && (f.lastInboxSeq === undefined || nat(f.lastInboxSeq)) && (f.mode === undefined || f.mode === "resident" || f.mode === "serverless");
     case "ping": case "pong": return typeof f.id === "string";
     case "state.put": return str(f.id) && str(f.workspace) && isStateKind(f.kind) && typeof f.key === "string" && (f.expectedSeq === undefined || nat(f.expectedSeq));
@@ -204,11 +217,8 @@ export const STREAM_ONLY_METHODS: ReadonlySet<string> = new Set([
   "replica.put", "replica.get", "replica.chat", "move.repo.bundle", "move.open", "handover.put", "handover.rows",
 ]);
 
-/// Requests asked of each station online at once through one `fanout.ask` (search, devices).
+/// Requests asked of each station online at once through one `fanout.ask` (search, devices, describe).
 export const FANOUT_METHODS: ReadonlySet<string> = new Set(["search.query", "devices.list", "describe"]);
-
-/// Requests asked of a station through the hub (every other request of the workspace's stations): answered now.
-export const isAskMethod = (method: string): boolean => method !== "" && method !== "peers" && !TELL_METHODS.has(method) && !STREAM_ONLY_METHODS.has(method);
 
 // ── the hub's address and its settings ──
 

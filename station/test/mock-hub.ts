@@ -8,8 +8,9 @@
 // mailbox's seq: a station is let sleep only when nothing came to it after what it says it took and no ask to it is
 // under way. A station asleep told something is woken (`waker`), and as it says hello again (a later epoch) it is given
 // what it missed, the connection of its earlier epoch let go (`kicked`).
-import { HUB_PROTOCOL, decodeToHub, encode, type FromHub, type StateItem, type StateKind, type ToHub } from "../src/mesh/hub-protocol.ts";
-import type { HubDial, HubSocket, HubSocketEvents } from "../src/mesh/hub-client.ts";
+import { createHash, randomBytes } from "node:crypto";
+import { HUB_PROTOCOL, decodeToHub, encode, hubHelloSignMessage, type FromHub, type StateItem, type StateKind, type ToHub } from "../src/mesh/hub-protocol.ts";
+import { verifyHubPqSignature, type HubDial, type HubSocket, type HubSocketEvents } from "../src/mesh/hub-client.ts";
 
 type Json = any;
 type Kept = StateItem & { workspace: string };
@@ -17,6 +18,7 @@ type Msg = { seq: number; msgId: string; workspace: string; from: string; reques
 
 type Conn = {
   id: number;
+  nonce: string;
   on: HubSocketEvents;
   open: boolean;
   /// Set once its hello was welcomed.
@@ -28,6 +30,7 @@ type Conn = {
 
 type Station = {
   conn: Conn | null;
+  pkSha256: string | null;
   epoch: number;
   state: "online" | "draining" | "asleep" | "away";
   mode: "resident" | "serverless";
@@ -67,10 +70,14 @@ export class MockHub {
 
   /// A HubDial onto this hub.
   readonly dial: HubDial = (_url, on) => {
-    const conn: Conn = { id: ++this.#ids, on, open: true, station: null, epoch: 0, workspaces: [], mode: "resident" };
+    const conn: Conn = { id: ++this.#ids, nonce: randomBytes(16).toString("hex"), on, open: true, station: null, epoch: 0, workspaces: [], mode: "resident" };
     this.counts.dials++;
     this.#conns.add(conn);
-    this.#later(() => conn.open && on.open());
+    this.#later(() => {
+      if (!conn.open) return;
+      on.open();
+      this.#send(conn, { type: "challenge", nonce: conn.nonce });
+    });
     const socket: HubSocket = {
       send: (text) => {
         if (!conn.open) return;
@@ -183,11 +190,35 @@ export class MockHub {
     }
   }
 
+  /// Writes a state key directly without sending `state.event` to `skipStation` (tests simulating a NATS gap).
+  writeSilent(ws: string, kind: StateKind, key: string, value: Json, from = "other", skipStation?: string): number {
+    const s = this.#ws(ws);
+    const item: Kept = { workspace: ws, kind, key, seq: ++s.seq, from, value, at: 0 };
+    s.kept.set(`${kind}\0${key}`, item);
+    for (const c of this.#conns) {
+      if (!c.open || c.station === null || c.station === skipStation || !c.workspaces.includes(ws)) continue;
+      const { workspace: _w, ...rest } = item;
+      this.#send(c, { type: "state.event", workspace: ws, ...rest });
+    }
+    return item.seq;
+  }
+
   #hello(conn: Conn, f: Extract<ToHub, { type: "hello" }>): void {
+    const msg = hubHelloSignMessage(conn.nonce, f.station, f.epoch, f.workspaces);
+    if (!f.publicKey || !f.signature || !verifyHubPqSignature(f.publicKey, msg, f.signature)) {
+      this.#send(conn, { type: "error", code: "unauthorized", error: "invalid ML-DSA-87 station signature" });
+      return this.#later(() => this.#close(conn, 4003, "unauthorized"));
+    }
+    const pkSha256 = createHash("sha256").update(Buffer.from(f.publicKey, "base64url")).digest("hex");
     let st = this.#stations.get(f.station);
     if (st === undefined) {
-      st = { conn: null, epoch: 0, state: "away", mode: "resident", inbox: [], next: 1, acked: 0, msgIds: new Set(), asking: new Set() };
+      st = { conn: null, pkSha256, epoch: 0, state: "away", mode: "resident", inbox: [], next: 1, acked: 0, msgIds: new Set(), asking: new Set() };
       this.#stations.set(f.station, st);
+    } else if (st.pkSha256 !== null && st.pkSha256 !== pkSha256) {
+      this.#send(conn, { type: "error", code: "unauthorized", error: "station ML-DSA-87 public key mismatch" });
+      return this.#later(() => this.#close(conn, 4003, "unauthorized"));
+    } else {
+      st.pkSha256 = pkSha256;
     }
     if (f.epoch < st.epoch) {
       // (an earlier session of a station a later one took the place of)
@@ -261,7 +292,7 @@ export class MockHub {
   #tell(conn: Conn, f: Extract<ToHub, { type: "tell" }>): void {
     let st = this.#stations.get(f.to);
     if (st === undefined) {
-      st = { conn: null, epoch: 0, state: "away", mode: "resident", inbox: [], next: 1, acked: 0, msgIds: new Set(), asking: new Set() };
+      st = { conn: null, pkSha256: null, epoch: 0, state: "away", mode: "resident", inbox: [], next: 1, acked: 0, msgIds: new Set(), asking: new Set() };
       this.#stations.set(f.to, st);
     }
     const seen = st.inbox.find((m) => m.msgId === f.msgId);

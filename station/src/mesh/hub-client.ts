@@ -6,14 +6,80 @@
 // Messages in its mailbox (`inbox.msg`) are taken once each (by `msgId`, a bounded table kept with the cursor) and
 // acknowledged cumulatively only once each one up to that seq was handled: one lost between handling and the ack is
 // given again and dropped as seen.
+import { createHash, createPrivateKey, createPublicKey, generateKeyPairSync, sign as pqSign, verify as pqVerify, type KeyObject } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import { log } from "../ops/log.ts";
 import { wall } from "../ops/fibers.ts";
 import { PrivateFile } from "../ops/files.ts";
 import {
-  HUB_PROTOCOL, type AskErrCode, type FanoutAnswer, type FromHub, type InboxMsg, type AskIn, type KickReason, type Mode,
-  type StateEvent, type StateItem, type StateKind, type ToHub, decodeFromHub, encode,
+  HUB_MLDSA87_PUBLIC_KEY_BYTES, HUB_MLDSA87_SIGNATURE_BYTES, HUB_PROTOCOL, type AskErrCode, type FanoutAnswer,
+  type FromHub, type InboxMsg, type AskIn, type KickReason, type Mode, type StateEvent, type StateItem,
+  type StateKind, type ToHub, decodeFromHub, encode, hubHelloSignMessage,
 } from "./hub-protocol.ts";
+
+/// RFC 9881 SPKI DER prefix for FIPS 204 / CNSA 2.0 ML-DSA-87 (`id-ml-dsa-87`, 22 bytes + 2592 raw pubkey bytes).
+const SPKI_MLDSA87_HEADER = Buffer.from("30820a32300b060960864801650304031303820a2100", "hex");
+
+/// Post-quantum ML-DSA-87 station identity key for authenticating `hello` to the Hub.
+export type HubPqKey = {
+  /// Base64url-encoded raw 2592-byte ML-DSA-87 public key.
+  publicKey: string;
+  /// Lowercase hex SHA-256 of the raw 2592-byte ML-DSA-87 public key.
+  pkSha256: string;
+  /// Signs a UTF-8 message with ML-DSA-87, returning the base64url-encoded 4627-byte signature.
+  sign: (message: string) => string;
+};
+
+function makeHubPqKey(privateKey: KeyObject, publicKey: KeyObject): HubPqKey {
+  const spki = publicKey.export({ format: "der", type: "spki" });
+  const rawPub = spki.subarray(spki.length - HUB_MLDSA87_PUBLIC_KEY_BYTES);
+  const pubB64 = rawPub.toString("base64url");
+  const pkSha256 = createHash("sha256").update(rawPub).digest("hex");
+  return {
+    publicKey: pubB64,
+    pkSha256,
+    sign: (message: string) => pqSign(null, Buffer.from(message, "utf8"), privateKey).toString("base64url"),
+  };
+}
+
+export function generateHubPqKey(): HubPqKey {
+  const { publicKey, privateKey } = generateKeyPairSync("ml-dsa-87");
+  return makeHubPqKey(privateKey, publicKey);
+}
+
+/// Loads this station's persisted ML-DSA-87 key (`<data>/mesh/hub-mldsa87.key`, 0600), or generates and saves one.
+export function loadHubPqKey(path: string | null): HubPqKey {
+  if (path === null) return generateHubPqKey();
+  try {
+    if (existsSync(path)) { // sync: read once, as the hub client is made at start
+      const raw = JSON.parse(readFileSync(path, "utf8")); // sync: read once, as the hub client is made at start
+      if (typeof raw?.pkcs8 === "string" && raw.pkcs8 !== "") {
+        const priv = createPrivateKey({ key: Buffer.from(raw.pkcs8, "base64url"), format: "der", type: "pkcs8" });
+        const pub = createPublicKey(priv);
+        return makeHubPqKey(priv, pub);
+      }
+    }
+  } catch (e) {
+    log.warn("hub", "hub-mldsa87.key not read; generating a fresh ML-DSA-87 key", { error: (e as Error).message });
+  }
+  const { publicKey, privateKey } = generateKeyPairSync("ml-dsa-87");
+  const pkcs8 = privateKey.export({ format: "der", type: "pkcs8" }).toString("base64url");
+  void new PrivateFile(path).write(`${JSON.stringify({ alg: "ml-dsa-87", pkcs8 })}\n`).catch((e) => log.warn("hub", "hub-mldsa87.key was not written", { error: (e as Error).message }));
+  return makeHubPqKey(privateKey, publicKey);
+}
+
+/// Verifies a raw base64url ML-DSA-87 signature against a raw base64url ML-DSA-87 public key.
+export function verifyHubPqSignature(publicKeyB64: string, message: string, signatureB64: string): boolean {
+  try {
+    const rawPub = Buffer.from(publicKeyB64, "base64url");
+    const sig = Buffer.from(signatureB64, "base64url");
+    if (rawPub.length !== HUB_MLDSA87_PUBLIC_KEY_BYTES || sig.length !== HUB_MLDSA87_SIGNATURE_BYTES) return false;
+    const pub = createPublicKey({ key: Buffer.concat([SPKI_MLDSA87_HEADER, rawPub]), format: "der", type: "spki" });
+    return pqVerify(null, Buffer.from(message, "utf8"), pub, sig);
+  } catch {
+    return false;
+  }
+}
 
 /// The socket a client speaks on: a WebSocket's text frames (Node's own `WebSocket`, or a test's in-memory one).
 export interface HubSocket {
@@ -87,6 +153,8 @@ export type HubClientOptions = {
   workspaces: () => string[];
   mode?: Mode;
   token?: string;
+  /// Post-quantum ML-DSA-87 identity key used to sign the Hub's challenge nonce in `hello`.
+  pqKey?: HubPqKey;
   /// Where the cursor is kept (null: in memory only, as in tests).
   cursorPath: string | null;
   dial?: HubDial;
@@ -113,10 +181,12 @@ export class HubClient {
   readonly #after: (ms: number, f: () => void) => () => void;
   readonly #dial: HubDial;
   readonly #now: () => number;
+  readonly #pqKey: HubPqKey;
   readonly #file: PrivateFile | null;
   #cursor: HubCursor;
   readonly #seen: Set<string>;
   #socket: HubSocket | null = null;
+  #helloSent = false;
   #welcomed = false;
   #hubId = "";
   #stopped = true;
@@ -152,10 +222,16 @@ export class HubClient {
     this.#after = opts.after ?? wall.after;
     this.#dial = opts.dial ?? nodeDial;
     this.#now = opts.now ?? wall.now;
+    this.#pqKey = opts.pqKey ?? generateHubPqKey();
     this.#file = opts.cursorPath === null ? null : new PrivateFile(opts.cursorPath);
     const read = readCursor(opts.cursorPath);
     // A new epoch at each start: a later session of this station takes the place of an earlier one at the hub.
-    this.#cursor = { ...read, epoch: read.epoch + 1 };
+    // On disk-backed stations, floor by current unix seconds so deleting `hub-cursor.json` never regresses below an
+    // earlier epoch on the hub and gets permanently kicked as `replaced`.
+    const epoch = opts.cursorPath !== null
+      ? Math.max(read.epoch + 1, Math.floor(this.#now() / 1000))
+      : read.epoch + 1;
+    this.#cursor = { ...read, epoch };
     this.#seen = new Set(read.seen);
     this.#acked = read.lastInboxSeq;
     this.#save();
@@ -267,13 +343,7 @@ export class HubClient {
       open: () => {
         if (this.#socket !== me) return;
         this.#heardAt = this.#now();
-        const workspaces = this.#opts.workspaces();
-        this.#said = wordOf(workspaces);
-        this.#write({
-          type: "hello", protocol: HUB_PROTOCOL, role: "station", station: this.station, workspaces, mode: this.mode,
-          epoch: this.#cursor.epoch, lastInboxSeq: this.#cursor.lastInboxSeq,
-          ...(this.#opts.token ? { token: this.#opts.token } : {}),
-        });
+        this.#helloSent = false;
       },
       message: (text) => {
         if (this.#socket !== me) return;
@@ -288,10 +358,26 @@ export class HubClient {
     this.#socket = ws;
   }
 
+  #sendHello(nonce: string): void {
+    if (this.#helloSent || this.#socket === null) return;
+    this.#helloSent = true;
+    const workspaces = this.#opts.workspaces();
+    this.#said = wordOf(workspaces);
+    const msg = hubHelloSignMessage(nonce, this.station, this.#cursor.epoch, workspaces);
+    this.#write({
+      type: "hello", protocol: HUB_PROTOCOL, role: "station", station: this.station, workspaces, mode: this.mode,
+      epoch: this.#cursor.epoch, lastInboxSeq: this.#cursor.lastInboxSeq,
+      publicKey: this.#pqKey.publicKey,
+      signature: this.#pqKey.sign(msg),
+      ...(this.#opts.token ? { token: this.#opts.token } : {}),
+    });
+  }
+
   /// The connection is gone: what waited on it fails, and it is opened again after a backoff.
   #lost(why: string): void {
     const was = this.#welcomed;
     this.#socket = null;
+    this.#helloSent = false;
     this.#welcomed = false;
     this.#ping?.();
     this.#ping = null;
@@ -359,6 +445,9 @@ export class HubClient {
 
   #take(f: FromHub): void {
     switch (f.type) {
+      case "challenge":
+        this.#sendHello(f.nonce);
+        return;
       case "welcome":
         this.#welcomed = true;
         this.#hubId = f.hubId;
@@ -505,8 +594,13 @@ export class HubClient {
     this.#inboxGoing.add(m.seq);
     const handler = this.#inbox;
     const done = () => {
-      if (!this.#inboxGoing.delete(m.seq)) return;
+      // Always record `msgId` as seen (and persist), even if the socket dropped while handling, so reconnect replay
+      // never executes the same message twice.
       this.#remember(m.msgId);
+      if (!this.#inboxGoing.delete(m.seq)) {
+        this.#save();
+        return;
+      }
       this.#inboxDone.add(m.seq);
       this.#ackUpTo(m.seq);
     };

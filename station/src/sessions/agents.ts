@@ -1,6 +1,7 @@
 import { RelayEnrollment } from "../mesh/enrollment.ts";
 import { workspaceScope } from "../mesh/enrollment-door.ts";
 import { stationAddr } from "../mesh/relays.ts";
+import { NoLink } from "../mesh/bus.ts";
 // The agents' side of the station (server.rs `App::start`): the hub with its drivers, background jobs, tasks for other
 // stations, the agents' tools and their door (/mcp). Made here and given to the rest; nothing else starts an agent.
 //
@@ -883,11 +884,16 @@ export const AgentsLive = (control: Control) =>
       // (through the hub where the station is connected to one: mesh/hub-sync.ts)
       const useHub = (hub: HubNow | null) => {
         memorySync.useHub(hub?.mirror ?? null);
-        // (station_list: read every station's describe straight from the live mirror, 0 RPC)
+        // (station_list: 1 RTT live fan-out for fresh load from all online hub stations; sleeping stations are reported
+        // without waking them, while offline/non-hub stations fall through to per-station ask / iroh fallback)
         remote.setDescribedAll(hub === null ? null : async (ws) => {
-          if (!hub.mirror.knows(ws)) return null;
-          const out = new Map();
-          for (const [k, v] of hub.mirror.values(ws, "describe")) if (v.value != null) out.set(k, v.value);
+          if (!hub.client.connected()) return null;
+          const answers = await hub.client.fanoutAsk(ws, { method: "describe", workspace: ws }, { timeoutMs: 2_000 });
+          const out = new Map<string, { ok: any } | { error: Error }>();
+          for (const [id, ans] of Object.entries(answers)) {
+            if ("ok" in ans && ans.ok != null) out.set(id, { ok: ans.ok });
+            else if ("code" in ans && ans.code === "sleeping") out.set(id, { error: new NoLink(ans.error || "station is sleeping") });
+          }
           return out;
         });
       };
