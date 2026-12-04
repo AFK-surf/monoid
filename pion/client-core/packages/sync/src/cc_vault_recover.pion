@@ -360,8 +360,6 @@ struct VaultRecovering {
   lock : vault::LockView
   /// This device's certificate as the recovery began; none where it has none yet.
   here : Option[base_codec::Json]
-  /// The box key's public half kept here.
-  box_pub : String
   start : AuthCapability
   epoch : Int64
   rpub : String
@@ -379,8 +377,8 @@ struct VaultRecovering {
   mut waited : Option[base_codec::Json]
   /// The prior roots of the person's own lock that pin these words' key (`buildVerifiedRoots`), each its lock.
   roots : Array[(String, vault::LockView)]
-  /// The succession recorded on the root pinned, once (`recordedSuccession`).
-  mut succession : Bool
+  /// Whether the succession was said on the root pinned this recovery (`recordedSuccession`, `VAULT_SUCCESSION_*`).
+  mut succession : Int
   /// The certificate a re-anchored vault is keyed to this device by (`reanchorCert`): this device's, else one made for it.
   mut cert : Option[base_codec::Json]
   /// The latest `at` of the person's vaults, a re-anchored one's put past it (`reanchorAtBase`).
@@ -442,91 +440,91 @@ fn ClientCore::vault_recover_k(self : ClientCore, ws : String, words : String, k
   }
   let tag = vault_core::recovery_ws_tag(sub, ws)
   // (this device's certificate as it is now: of the box key kept here, certified anew where it names another, `#current`)
-  self.vault_ensure_box_k(fn(b : Result[String, protocol::CoreError]) -> Unit {
-    let pub_box = match b {
-      Ok(p) => p
-      Err(e) => {
-        k(Err(e))
-        return
-      }
+  let go = fn(here : Option[base_codec::Json]) -> Unit {
+    if !ok() {
+      k(Err(self.vault_stale()))
+      return
     }
-    let go = fn(here : Option[base_codec::Json]) -> Unit {
+    let begin = fn() -> Unit {
       if !ok() {
         k(Err(self.vault_stale()))
         return
       }
-      let begin = fn() -> Unit {
-        if !ok() {
-          k(Err(self.vault_stale()))
+      let roots = self.vault_verified_roots(ws, sub, root0, tag, spub)
+      let h = match self.vault_held(ws) {
+        Ok(x) => VaultHeldEdit::of(x)
+        Err(e) => {
+          k(Err(e))
           return
         }
-        let roots = self.vault_verified_roots(ws, sub, root0, tag, spub)
-        let h = match self.vault_held(ws) {
-          Ok(x) => VaultHeldEdit::of(x)
-          Err(e) => {
-            k(Err(e))
-            return
+      }
+      let ids : Array[String] = []
+      let mut at_base = 0L
+      let mut targets = false
+      let mut verified = false
+      for f in h.map("vaults") {
+        ids.push(f.0)
+        if vj_text(f.1, "owner") == sub && vj_num(f.1, "at") > at_base {
+          at_base = vj_num(f.1, "at")
+        }
+        if self.vault_reanchor_target(ws, lock, sub, root0, f.1) {
+          targets = true
+          if self.vault_prev_lock(ws, roots, f.1).is_some() {
+            verified = true
           }
         }
-        let ids : Array[String] = []
-        let mut at_base = 0L
-        let mut targets = false
-        let mut verified = false
-        for f in h.map("vaults") {
-          ids.push(f.0)
-          if vj_text(f.1, "owner") == sub && vj_num(f.1, "at") > at_base {
-            at_base = vj_num(f.1, "at")
-          }
-          if self.vault_reanchor_target(ws, lock, sub, root0, f.1) {
-            targets = true
-            if self.vault_prev_lock(ws, roots, f.1).is_some() {
-              verified = true
-            }
-          }
-        }
-        if here.is_none() && !verified && !targets {
-          k(Err(vault_err("vault_not_set_up", i18n::tr(self.lang, "core-misc.vault.notSetUp", []))))
-          return
-        }
-        let r = VaultRecovering::{
-          ws, sub, device, lock, here, box_pub: pub_box, start, epoch, rpub, rpriv, spub, sseed, entropy, tag, ids,
-          recovered: 0, others: 0, waited: None, root: root0, roots, succession: false, cert: here, at_base,
-          unrecoverable: 0, incomplete: 0, root_missing: false, unverified: 0,
-        }
-        self.vault_recover_step(r, 0, k)
       }
-      // (outside safe mode, every station read first where this device is not set up, a vault of theirs no lock takes
-      // is held, or no prior root pinning these words is: the chains each keeps beside the box certificates with it)
-      let fresh = match root0 {
-        Some(_) => here.is_none() || self.vault_untrusted_own(ws, lock, sub) || self.vault_verified_roots(ws, sub, root0, tag, spub).length() == 0
-        None => false
+      if here.is_none() && !verified && !targets {
+        k(Err(vault_err("vault_not_set_up", i18n::tr(self.lang, "core-misc.vault.notSetUp", []))))
+        return
       }
-      if fresh {
-        self.vault_recover_read_k(ws, self.vault_station_ids(ws), 0, begin)
-      } else {
-        begin()
+      let r = VaultRecovering::{
+        ws, sub, device, lock, here, start, epoch, rpub, rpriv, spub, sseed, entropy, tag, ids,
+        recovered: 0, others: 0, waited: None, root: root0, roots, succession: VAULT_SUCCESSION_UNSAID, cert: here, at_base,
+        unrecoverable: 0, incomplete: 0, root_missing: false, unverified: 0,
       }
+      self.vault_recover_step(r, 0, k)
     }
-    match mine() {
-      None => go(None)
-      Some(here0) => {
-        if vj_field(here0, "box") == Some(pub_box) {
-          go(Some(here0))
+    // (outside safe mode, every station read first where this device is not set up, a vault of theirs no lock takes
+    // is held, or no prior root pinning these words is: the chains each keeps beside the box certificates with it)
+    let fresh = match root0 {
+      Some(_) => here.is_none() || self.vault_untrusted_own(ws, lock, sub) || self.vault_verified_roots(ws, sub, root0, tag, spub).length() == 0
+      None => false
+    }
+    if fresh {
+      self.vault_recover_read_k(ws, self.vault_station_ids(ws), 0, begin)
+    } else {
+      begin()
+    }
+  }
+  // (no certificate here: no box key made yet, only once a vault these words re-anchor needs one, `#current`)
+  match mine() {
+    None => go(None)
+    Some(here0) =>
+    self.vault_ensure_box_k(fn(b : Result[String, protocol::CoreError]) -> Unit {
+      let pub_box = match b {
+        Ok(p) => p
+        Err(e) => {
+          k(Err(e))
           return
         }
-        self.vault_certify_k(ws, lock, device, sub, ok, fn(c : Result[Array[String], protocol::CoreError]) -> Unit {
-          match c {
-            Err(e) => k(Err(e))
-            Ok(_) =>
-            match mine() {
-              Some(h) => go(if vj_field(h, "box") == Some(pub_box) { Some(h) } else { None })
-              None => go(None)
-            }
-          }
-        })
       }
-    }
-  })
+      if vj_field(here0, "box") == Some(pub_box) {
+        go(Some(here0))
+        return
+      }
+      self.vault_certify_k(ws, lock, device, sub, ok, fn(c : Result[Array[String], protocol::CoreError]) -> Unit {
+        match c {
+          Err(e) => k(Err(e))
+          Ok(_) =>
+          match mine() {
+            Some(h) => go(if vj_field(h, "box") == Some(pub_box) { Some(h) } else { None })
+            None => go(None)
+          }
+        }
+      })
+    })
+  }
 }
 
 /// The stations `ids` of `ws` read again one after the other (`readStationChecked(..., { force: true })`), whatever each
@@ -652,8 +650,19 @@ fn ClientCore::vault_recover_one(
       return
     }
   }
-  if !self.vault_keep_key(r.ws, v, key, v_cap) {
+  // (the key kept unsealed a copy of its own, so its time's end wiping it leaves the one in hand whole; that one wiped
+  // however this ends)
+  let next = fn() -> Unit {
     vault_core::zero_bytes(key)
+    next()
+  }
+  let k = fn(res : Result[base_codec::Json, protocol::CoreError]) -> Unit {
+    vault_core::zero_bytes(key)
+    k(res)
+  }
+  let kept = vault_bytes_copy(key)
+  if !self.vault_keep_key(r.ws, v, kept, v_cap) {
+    vault_core::zero_bytes(kept)
     k(Err(self.vault_stale()))
     return
   }

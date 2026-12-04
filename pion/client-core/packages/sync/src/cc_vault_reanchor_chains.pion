@@ -167,7 +167,17 @@ fn ClientCore::vault_take_chains(self : ClientCore, ws : String, sub : String, b
     return
   }
   let pinned_root = if sub.length() > 0 { self.vault_person_root(ws, sub) } else { None }
+  let given_boxes = vj_arr(base_codec::json_get(bx, "boxes"))
   let _ = self.vault_change(ws, fn(h : VaultHeldEdit) -> Unit {
+    // (the vaults held and the certificates held and given, which choose between two roots no succession joins)
+    let held_vaults : Array[base_codec::Json] = []
+    for f in h.map("vaults") {
+      held_vaults.push(f.1)
+    }
+    let boxes = vault_all_boxes(h)
+    for c in given_boxes {
+      boxes.push(c)
+    }
     let active = vault_active_subs(h)
     let allowed = fn(m : String) -> Bool {
       match cloud {
@@ -192,7 +202,7 @@ fn ClientCore::vault_take_chains(self : ClientCore, ws : String, sub : String, b
             extra = p.1
           }
         }
-        match vault_member_chain(base_codec::json_obj_get(next, f.0), f.1, f.0, ws, extra) {
+        match vault_member_chain(base_codec::json_obj_get(next, f.0), f.1, f.0, ws, extra, vaults=held_vaults, boxes~) {
           Some(chosen) => base_codec::json_obj_set(next, f.0, base_codec::json_arr(chosen))
           None => ()
         }
@@ -355,14 +365,16 @@ fn vault_own_rank_after(a : (Int, Double, String, Array[form::Json]), b : (Int, 
 
 /// A teammate's chain as kept beside one a station gave (`mergeMemberChain`): the given one where it folds and none
 /// that folds is kept; on the same root the rules' fork choice of the two; of another root, the root the words'
-/// succession leads to over the connected roots of the two and `extra` (`chainPaths`), where it joins them; else the
-/// one kept as it was. None where nothing changes.
+/// succession leads to over the connected roots of the two and `extra` (`chainPaths`), where it joins them; else as
+/// the station chooses (`vault_member_fallback`). None where nothing changes.
 fn vault_member_chain(
   existing : Option[base_codec::Json],
   incoming : Array[base_codec::Json],
   sub : String,
   ws : String,
   extra : Array[Array[form::Json]],
+  vaults~ : Array[base_codec::Json] = [],
+  boxes~ : Array[base_codec::Json] = [],
 ) -> Option[Array[base_codec::Json]] {
   let inc = vault_form_entries(incoming)
   if vault_fold_of(inc, sub).is_none() {
@@ -390,8 +402,73 @@ fn vault_member_chain(
       lock_entry_hash(chosen[chosen.length() - 1], native_lock_crypto()) == lock_entry_hash(had[had.length() - 1], native_lock_crypto())
       if same { None } else { Some(vault_codec_entries(chosen)) }
     }
-    None => None
+    None => if vault_member_fallback(had, inc, sub, ws, vaults, boxes) { Some(incoming) } else { None }
   }
+}
+
+/// Whether a teammate's chain `inc` of another root goes in place of `had` where no succession joins them
+/// (`mergeMemberChain`'s rest, as `station/src/cloud/vault-lock.ts` `chosen`): the one a vault of theirs held alive is
+/// signed by a device of, else the one a newer box certificate holds of, else the one whose last entry is later, else
+/// the greater root.
+fn vault_member_fallback(had : Array[form::Json], inc : Array[form::Json], sub : String, ws : String, vaults : Array[base_codec::Json], boxes : Array[base_codec::Json]) -> Bool {
+  let (cur, got) = match (vault_fold_of(had, sub), vault_fold_of(inc, sub)) {
+    (Some(a), Some(b)) => (a, b)
+    _ => return false
+  }
+  for v in vaults {
+    if vj_text(v, "owner") != sub || vj_true(v, "deleted") {
+      continue
+    }
+    let key = vj_sig_key(v)
+    let cur_hit = key.length() > 0 && vault_fold_signs(cur, key)
+    let inc_hit = key.length() > 0 && vault_fold_signs(got, key)
+    if cur_hit != inc_hit {
+      return inc_hit
+    }
+  }
+  let cur_lock = vault_member_lock(cur, sub, ws)
+  let inc_lock = vault_member_lock(got, sub, ws)
+  // (newest first; one `at` its order of arrival, as JavaScript's sort keeps it)
+  let sorted = boxes.copy()
+  for i in 1..<sorted.length() {
+    let c = sorted[i]
+    let mut j = i - 1
+    while j >= 0 && vj_num(sorted[j], "at") < vj_num(c, "at") {
+      sorted[j + 1] = sorted[j]
+      j -= 1
+    }
+    sorted[j + 1] = c
+  }
+  for c in sorted {
+    let device = vj_text(c, "device")
+    let fc = Some(codec_to_form(c))
+    let cur_hit = cur_lock.devices.contains(device) && vault::cert_ok(cur_lock, fc, false, native_vault_crypto()).is_none()
+    let inc_hit = inc_lock.devices.contains(device) && vault::cert_ok(inc_lock, fc, false, native_vault_crypto()).is_none()
+    if cur_hit != inc_hit {
+      return inc_hit
+    }
+  }
+  let cur_at = vault_entry_at(had[had.length() - 1])
+  let inc_at = vault_entry_at(inc[inc.length() - 1])
+  if inc_at != cur_at {
+    return inc_at > cur_at
+  }
+  vault_root_of(inc) > vault_root_of(had)
+}
+
+/// The lock of a teammate's devices alone (`mergeMemberChain`'s `lockFor`): theirs, each an app of theirs.
+fn vault_member_lock(p : lock::Person, sub : String, ws : String) -> vault::LockView {
+  let members : form::OrderedMap[Bool] = form::OrderedMap::new()
+  members.set(sub, true)
+  let roles : form::OrderedMap[String] = form::OrderedMap::new()
+  roles.set(sub, "member")
+  let devices : form::OrderedMap[vault::Device] = form::OrderedMap::new()
+  let sign_keys : form::OrderedMap[Array[String]] = form::OrderedMap::new()
+  for d in p.devices.values() {
+    devices.set(d.id, vault::Device::{ sub, kind: "app", sign_key: d.sign_key, own: true })
+    sign_keys.set(d.id, d.sign_keys)
+  }
+  vault::LockView::{ ws, members, roles, devices, sign_keys, extra_devices: [] }
 }
 
 /// A root of a teammate's chains taken into the words' succession (`mergeMemberChain`'s `Node`).

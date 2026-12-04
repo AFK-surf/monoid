@@ -354,7 +354,7 @@ fn ClientCore::vault_took_station(
         if h.get_in("extraAsks", id).is_some() { h.set_in("extraAsks", id, None) }
       })
     } else {
-      self.vault_take_items(ws, id, all)
+      let _ = self.vault_take_items(ws, id, all)
     }
   }
   if missing.length() > 0 {
@@ -447,14 +447,15 @@ fn ClientCore::vault_take_requests(self : ClientCore, ws : String, station : Str
   let _ = self.vault_change(ws, fn(h : VaultHeldEdit) -> Unit { vault_requests_in(h, station, requests, settled) })
 }
 
-/// A vault's items as the latest version any station holds (a copy behind its host's says nothing newer).
-fn ClientCore::vault_take_items(self : ClientCore, ws : String, id : String, all : Array[base_codec::Json]) -> Unit {
+/// A vault's items as the latest version any station holds (a copy behind its host's says nothing newer): false
+/// where what is held could not be read or written.
+fn ClientCore::vault_take_items(self : ClientCore, ws : String, id : String, all : Array[base_codec::Json]) -> Bool {
   let fit = self.vault_fits(ws)
   let h = match self.vault_held(ws) {
     Ok(x) => VaultHeldEdit::of(x)
-    Err(_) => return
+    Err(_) => return false
   }
-  let _ = self.vault_change_items(ws, id, fn(held : Array[(String, base_codec::Json)]) -> Bool {
+  let took = self.vault_change_items(ws, id, fn(held : Array[(String, base_codec::Json)]) -> Bool {
     let mut changed = false
     for i in all {
       if vj_field(i, "vault") != Some(id) {
@@ -469,6 +470,7 @@ fn ClientCore::vault_take_items(self : ClientCore, ws : String, id : String, all
     changed
   })
   self.vault_settle_before(ws, id)
+  took
 }
 
 /// The versions kept of vault `id`'s earlier keys let go where no item held sits under them any more
@@ -525,8 +527,12 @@ fn ClientCore::vault_read_items_r_k(self : ClientCore, address : String, id : St
       return
     }
     let all = vj_arr(base_codec::json_get(said, "items"))
-    self.vault_take_items(ws, id, all)
-    let _ = self.vault_change(ws, fn(h : VaultHeldEdit) -> Unit {
+    // (what came not written down here is no read: a failure, never taken as read)
+    if !self.vault_take_items(ws, id, all) {
+      end_with(Err(self.vault_unwritten()))
+      return
+    }
+    let noted = self.vault_change(ws, fn(h : VaultHeldEdit) -> Unit {
       match h.get_in("on", id) {
         Some(on) =>
         match base_codec::json_get(on, station) {
@@ -552,7 +558,7 @@ fn ClientCore::vault_read_items_r_k(self : ClientCore, address : String, id : St
       }
     })
     self.vault_spread_all(ws)
-    end_with(Ok(()))
+    end_with(if noted { Ok(()) } else { Err(self.vault_unwritten()) })
   }, on_drop=fn() -> Unit { end_with(Err(self.vault_stale())) })
   if !sent {
     end_with(Err(vault_err("offline", i18n::tr(self.lang, "core-misc.vault.noStation", []))))
@@ -746,7 +752,7 @@ fn ClientCore::vault_spread_run(self : ClientCore, address : String, only : Opti
             // (what it holds put with the items held here as the rules choose first, a later tombstone among them, so
             // what is held and what each station holds never part)
             Some(r) => if self.vault_item_receipt_ok(ws, id, i, r) {
-              self.vault_take_items(ws, id, [r])
+              let _ = self.vault_take_items(ws, id, [r])
               holds_item(id, r)
             }
             None => ()

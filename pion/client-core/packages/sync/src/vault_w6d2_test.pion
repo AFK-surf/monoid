@@ -147,6 +147,8 @@ fn w2_core(rt : effect::Runtime, name : String) -> W2 {
   lw_must(core.load_person_lock_json(lw_codec([pl_genesis(ph.seed, Some(ed25519_key_id(k.a1_sign)))]), W2_SUB), "pinned B")
   let raw = "{\"id\":\"" + LW_WS + "\",\"name\":\"W\",\"locked\":false,\"members\":[{\"sub\":\"u-alice\",\"email\":\"alice@example.com\",\"name\":\"Alice\",\"role\":\"owner\"}],\"stations\":[{\"id\":\"" + LW_ST + "\",\"name\":\"Station One\"}]}"
   let _ = core.db.run(sql_workspace_put(), params=[base_codec::json_str(LW_WS), base_codec::json_str(raw), base_codec::json_int64(1000L)])
+  let me = "{\"user\":{\"sub\":\"u-alice\",\"email\":\"alice@example.com\"},\"workspaces\":[{\"id\":\"" + LW_WS + "\",\"name\":\"W\",\"role\":\"owner\"}]}"
+  let _ = core.db.run(sql_account_doc_put(), params=[base_codec::json_str("me"), base_codec::json_str(me), base_codec::json_int64(1000L)])
   h.secure.set("vault-box", vt_box_priv())
   h.storage.set("vault-box-pub", vt_box_pub().to_bytes())
   core.set_vault_host(h.host())
@@ -361,8 +363,10 @@ test "vault W6D-2: a teammate's chain of another root goes where the words' succ
     Some(x) => vt_must(vault_root_of(vault_form_entries(x)) == lw_hash(gc), "to C")
     None => panic("stayed on A")
   }
-  // (without B nothing joins them: A kept)
-  vt_must(vault_member_chain(had, vault_codec_entries(c), sub, LW_WS, []).is_none(), "A kept")
+  // (without B nothing joins them: as the station chooses, whichever came first)
+  let without = vault_member_chain(had, vault_codec_entries(c), sub, LW_WS, [])
+  let back = vault_member_chain(Some(lw_codec(c)), vault_codec_entries(a), sub, LW_WS, [])
+  vt_must(without.is_some() != back.is_some(), "one root either way: " + without.is_some().to_string() + " " + back.is_some().to_string())
   // (C held, A given: C stays)
   vt_must(vault_member_chain(Some(lw_codec(c)), vault_codec_entries(a), sub, LW_WS, [b]).is_none(), "C stays")
   // (a root another words' key pins never joins)
@@ -374,7 +378,41 @@ test "vault W6D-2: a teammate's chain of another root goes where the words' succ
     ("recovery_pub", form::Json::Obj([("t", lw_s(tag)), ("pub", lw_s(other_pub)), ("sig", lw_s(xsig))])),
     ("recovery_succeeds", form::Json::Obj([("t", lw_s(tag)), ("roots", form::Json::Arr([form::Json::Obj([("root", lw_s(lw_hash(ga))), ("sig", lw_s(xs))])]))])),
   ])]
-  vt_must(vault_member_chain(had, vault_codec_entries(x), sub, LW_WS, []).is_none(), "another key's root never taken")
+  // (a root another words' key pins never joins by succession: the station's choice decides, the same either way)
+  let ax = vault_member_chain(had, vault_codec_entries(x), sub, LW_WS, [])
+  let xa = vault_member_chain(Some(lw_codec(x)), vault_codec_entries(a), sub, LW_WS, [])
+  vt_must(ax.is_some() != xa.is_some(), "one root either way")
+}
+
+test "vault W6D-2: a teammate's chain of another root no succession joins goes as the station chooses, in either order" {
+  let sub = "u-bob"
+  let chain = fn(seed : Bytes, sign : Bytes, at : Double, tail : Double) -> Array[form::Json] {
+    let dev = form::Json::Obj([("key", lw_s(ed25519_key_id(seed))), ("id", lw_s(lw_pub_hex(seed))), ("label", lw_s("Bob")), ("sign_key", lw_s(ed25519_key_id(sign)))])
+    let g = lw_entry(seed, "person:" + sub, 0, None, at, "genesis", form::Json::Obj([("sub", lw_s(sub)), ("device", dev)]))
+    [g, lw_entry(seed, "person:" + sub, 1, Some(lw_hash(g)), tail, "device", dev)]
+  }
+  let old = chain(lw_seed(701), lw_seed(702), 1.0, 2.0)
+  let newer = chain(lw_seed(703), lw_seed(704), 3.0, 9.0)
+  let pick = fn(held : Array[form::Json], given : Array[form::Json], vaults : Array[base_codec::Json], boxes : Array[base_codec::Json]) -> String {
+    match vault_member_chain(Some(lw_codec(held)), vault_codec_entries(given), sub, LW_WS, [], vaults~, boxes~) {
+      Some(x) => vault_root_of(vault_form_entries(x))
+      None => vault_root_of(held)
+    }
+  }
+  // (the later tail wins, whichever came first)
+  vt_must(pick(old, newer, [], []) == vault_root_of(newer) && pick(newer, old, [], []) == vault_root_of(newer), "the later")
+  // (a vault of theirs alive signed by the older root's device: the older, whichever came first)
+  let v = base_codec::json_obj([("owner", base_codec::json_str(sub)), ("sig", base_codec::json_obj([("key", base_codec::json_str(ed25519_key_id(lw_seed(702))))]))])
+  vt_must(pick(old, newer, [v], []) == vault_root_of(old) && pick(newer, old, [v], []) == vault_root_of(old), "the one signing a vault")
+  // (a deleted one counts for nothing)
+  let gone = base_codec::json_obj([("owner", base_codec::json_str(sub)), ("deleted", base_codec::json_bool(true)), ("sig", base_codec::json_obj([("key", base_codec::json_str(ed25519_key_id(lw_seed(702))))]))])
+  vt_must(pick(old, newer, [gone], []) == vault_root_of(newer), "a deleted vault decides nothing")
+  // (a box certificate the older root's device signed, newer than any of the other's: the older)
+  let cert = match vault_core::sign_record(lw_seed(702), vault_core::tag_box, form::Json::Obj([("v", form::Json::Num(1.0)), ("ws", lw_s(LW_WS)), ("device", lw_s(lw_pub_hex(lw_seed(701)))), ("box", lw_s(vt_box_pub())), ("at", form::Json::Num(80.0))])) {
+    Ok(r) => form_to_codec(r)
+    Err(e) => panic(e)
+  }
+  vt_must(pick(old, newer, [], [cert]) == vault_root_of(old) && pick(newer, old, [], [cert]) == vault_root_of(old), "the one a certificate holds")
 }
 
 test "vault W6D-2: the person's own other chains kept at most sixteen, the pinned root and those that signed a vault kept first" {
@@ -490,4 +528,183 @@ test "vault W6D-2: an account let go of while the vault's items are read before 
   let said = vr_answer(w.core, 2)
   vt_must(!said.contains("\"recovered\""), "never answered done: " + said)
   vt_must(st.count("PUT /vault/vaults") == puts && w2_held(w.core).get_in("reanchorBefore", W2_VAULT).is_none(), "nothing written: " + st.seen.join(" | "))
+}
+
+test "vault W6D-2 R2: items that cannot be kept here keep the vault to finish, never said recovered" {
+  let rt = effect::Runtime::new()
+  let w = w2_core(rt, "w2-items-disk")
+  let (words, rpub, spub, sseed) = w2_words(571)
+  let key = lw_seed(572)
+  w2_replaced(w, w2_chain_a(Some((spub, sseed))), key, rpub, [("i_01J00000000000000000000AA1", "s-1")])
+  w.st.refuse_items = true
+  let first = vt_call(w.core, 2, "vault.recover", "{" + vt_ws() + ",\"words\":\"" + words + "\"}")
+  vt_must(vt_code(first) == "vault_recovery_incomplete", "to finish: " + base_codec::json_stringify(first))
+  w.st.refuse_items = false
+  // (its items' record refused as it is written: the words again fail, the vault still to finish)
+  w.sim.fail_pref_key = "vaultItems:" + W2_VAULT
+  let r = vt_call(w.core, 3, "vault.recover", "{" + vt_ws() + ",\"words\":\"" + words + "\"}")
+  vt_must(vt_code(r) == "storage", "failed closed: " + base_codec::json_stringify(r))
+  vt_must(w2_held(w.core).get_in("incompleteReanchor", W2_VAULT).is_some(), "still to finish")
+  w.sim.fail_pref_key = ""
+  let ok = vt_ok(vt_call(w.core, 4, "vault.recover", "{" + vt_ws() + ",\"words\":\"" + words + "\"}"))
+  vt_must(vj_num(ok, "recovered") == 1L && w2_held(w.core).get_in("incompleteReanchor", W2_VAULT).is_none(), "finished: " + base_codec::json_stringify(ok))
+}
+
+test "vault W6D-2 R2: a vault locked while its items are written marks nothing; its key let go of meanwhile loses no item" {
+  let rt = effect::Runtime::new()
+  let w = w2_core(rt, "w2-cap")
+  let (words, rpub, spub, sseed) = w2_words(581)
+  let key = lw_seed(582)
+  w2_replaced(w, w2_chain_a(Some((spub, sseed))), key, rpub, [("i_01J00000000000000000000AA1", "s-1"), ("i_01J00000000000000000000AB1", "s-2")])
+  // (every station's answer held, let go of one at a time: once the vault's version is taken, the vault locked)
+  w.st.hold = true
+  let _ = w.core.handle_wire("{\"id\":2,\"call\":\"vault.recover\",\"params\":{" + vt_ws() + ",\"words\":\"" + words + "\"}}")
+  let _ = rt.run_ready()
+  let mut rounds = 0
+  while w.st.count("PUT /vault/items") == 0 {
+    vt_must(w.st.held.length() > 0 && rounds < 200, "stalled: " + w.st.seen.join(" | "))
+    let f = w.st.held[0]
+    let rest = w.st.held.copy()
+    w.st.held.clear()
+    for i in 1..<rest.length() {
+      w.st.held.push(rest[i])
+    }
+    f()
+    let _ = rt.run_ready()
+    rounds += 1
+  }
+  let _ = vt_ok(vt_call(w.core, 3, "vault.lock", "{" + vt_ws() + "}"))
+  w.st.hold = false
+  vr_release(rt, w.st.held)
+  let said = vr_answer(w.core, 2)
+  vt_must(!said.contains("\"recovered\""), "never answered done: " + said)
+  let h = w2_held(w.core)
+  vt_must(h.get_in("unrecoverableReanchor", W2_VAULT).is_none() && h.get_in("incompleteReanchor", W2_VAULT).is_none(), "nothing marked: " + h.held.text())
+  // (the keys kept unsealed let go of at once as the items are written: none lost)
+  let w2 = w2_core(rt, "w2-wiped")
+  w2_replaced(w2, w2_chain_a(Some((spub, sseed))), key, rpub, [("i_01J00000000000000000000AA1", "s-1"), ("i_01J00000000000000000000AB1", "s-2")])
+  let core2 = w2.core
+  let st2 = w2.st
+  st2.routes.set("PUT /vault/none", (404, "{}"))
+  st2.hold = true
+  let _ = core2.handle_wire("{\"id\":2,\"call\":\"vault.recover\",\"params\":{" + vt_ws() + ",\"words\":\"" + words + "\"}}")
+  let _ = rt.run_ready()
+  let mut n = 0
+  while st2.held.length() > 0 {
+    let f = st2.held[0]
+    let rest = st2.held.copy()
+    st2.held.clear()
+    for i in 1..<rest.length() {
+      st2.held.push(rest[i])
+    }
+    f()
+    let _ = rt.run_ready()
+    if st2.count("PUT /vault/items") > 0 {
+      core2.vault_wipe_keys(None)
+    }
+    n += 1
+    vt_must(n < 400, "never ended")
+  }
+  let done = vr_answer(core2, 2)
+  vt_must(done.contains("\"recovered\":1") && !done.contains("unrecoverable"), "none lost: " + done)
+}
+
+test "vault W6D-2 R2: a lock pinning other words refuses the succession once; no vault of the recovery is written after" {
+  let rt = effect::Runtime::new()
+  let w = w2_core(rt, "w2-conflict")
+  let (words, rpub, spub, sseed) = w2_words(591)
+  let (_, _, other_pub, other_seed) = w2_words(592)
+  let k = lw_keys()
+  // (root B already pins other words' key for this workspace)
+  let ph_seed = lw_seed(420)
+  let g = pl_genesis(ph_seed, Some(ed25519_key_id(k.a1_sign)))
+  let sig = match vault_core::sign_person_recovery_pub(other_seed, W2_SUB, w2_tag(), lw_hash(g)) { Ok(x) => x; Err(e) => panic(e) }
+  let e1 = lw_entry(ph_seed, "person:" + W2_SUB, 1, Some(lw_hash(g)), 1.0, "device", form::Json::Obj([
+    ("key", lw_s(ed25519_key_id(ph_seed))), ("id", lw_s(lw_pub_hex(k.a1_base))), ("label", lw_s("Alice Mac")), ("sign_key", lw_s(ed25519_key_id(k.a1_sign))),
+    ("recovery_pub", form::Json::Obj([("t", lw_s(w2_tag())), ("pub", lw_s(other_pub)), ("sig", lw_s(sig))])),
+  ]))
+  lw_must(w.core.load_person_lock_json(lw_codec([g, e1]), W2_SUB), "pinned B with other words")
+  let key = lw_seed(593)
+  w2_replaced(w, w2_chain_a(Some((spub, sseed))), key, rpub, [])
+  // (a second vault of root A's, sealed to the same words)
+  let v2id = "v_01J00000000000000000000RB1"
+  let ctx = vault_core::key_context(LW_WS, v2id, 0L)
+  let key2 = lw_seed(594)
+  let box_pub = match vault_core::box_public(lw_seed(413)) { Ok(p) => p; Err(e) => panic(e) }
+  let wrapped = match vault_core::try_seal_with(box_pub, key2, ctx, lw_seed(595)) { Some(x) => x; None => panic("seal") }
+  let rec = match vault_core::try_seal_with(rpub, key2, ctx, lw_seed(596)) { Some(x) => x; None => panic("seal") }
+  let body = base_codec::json_obj([
+    ("v", base_codec::json_int(1)), ("ws", base_codec::json_str(LW_WS)), ("id", base_codec::json_str(v2id)), ("seq", base_codec::json_int(0)),
+    ("owner", base_codec::json_str(W2_SUB)), ("name", base_codec::json_str("Two")), ("members", base_codec::json_arr([base_codec::json_str(W2_SUB)])),
+    ("epoch", base_codec::json_int(0)), ("keys", base_codec::json_arr([base_codec::json_obj([("cert", w2_old_cert()), ("wrapped", base_codec::json_str(wrapped))])])),
+    ("recovery", base_codec::json_str(rec)), ("recoveryPub", base_codec::json_str(rpub)), ("recoveryEpoch", base_codec::json_int(0)), ("at", base_codec::json_int(501)),
+  ])
+  let v2 = match vault_core::sign_record(w2_old_sign(), vault_core::tag_vault, codec_to_form(body)) { Ok(x) => form_to_codec(x); Err(e) => panic(e) }
+  w.st.vaults.set(v2id, v2)
+  let _ = vt_topic(w.core, 2, "vaults", "")
+  let _ = rt.run_ready()
+  let puts = w.st.count("PUT /vault/vaults")
+  let r = vt_call(w.core, 3, "vault.recover", "{" + vt_ws() + ",\"words\":\"" + words + "\"}")
+  vt_must(vt_code(r) == "vault_recovery_unverified", "unverified: " + base_codec::json_stringify(r))
+  vt_must(w.st.count("PUT /vault/vaults") == puts && w.posts.length() == 0, "neither vault written: " + w.st.seen.join(" | "))
+}
+
+test "vault W6D-2 R2: a device with nothing here and nothing to re-anchor makes no box key; a station refusing the lock pushed has it read again" {
+  let rt = effect::Runtime::new()
+  let w = w2_core(rt, "w2-nobox")
+  w.st.boxes.clear()
+  w.h.secure.remove("vault-box")
+  w.h.storage.remove("vault-box-pub")
+  let _ = vt_topic(w.core, 1, "vaults", "")
+  let _ = rt.run_ready()
+  let (words, _, _, _) = w2_words(611)
+  let r = vt_call(w.core, 2, "vault.recover", "{" + vt_ws() + ",\"words\":\"" + words + "\"}")
+  vt_must(vt_code(r) == "vault_not_set_up", "not set up: " + base_codec::json_stringify(r))
+  vt_must(w.h.secure.get("vault-box").is_none() && w.h.storage.get("vault-box-pub").is_none(), "no box key made")
+  // (the lock pushed again refused by a station: the person's own lock read again)
+  w.st.routes.set("POST /lock/person", (409, "{\"error\":\"refused\",\"code\":\"lock_refused\"}"))
+  let reads = w.st.count("GET /lock/person")
+  let pushed = [false]
+  w.core.vault_person_push_k(fn() -> Unit { pushed[0] = true })
+  let _ = rt.run_ready()
+  vt_must(pushed[0] && w.st.count("POST /lock/person") > 0, "pushed: " + w.st.seen.join(" | "))
+  vt_must(w.st.count("GET /lock/person") > reads, "read again: " + w.st.seen.join(" | "))
+}
+
+test "vault W6D-2 R2: a station's items read that cannot be kept here is no read" {
+  let rt = effect::Runtime::new()
+  let w = w2_core(rt, "w2-read-disk")
+  let (_, rpub, spub, sseed) = w2_words(621)
+  w2_replaced(w, w2_chain_a(Some((spub, sseed))), lw_seed(622), rpub, [("i_01J00000000000000000000AA1", "s-1")])
+  // (a newer version of the item the station gives, its record refused as it is written)
+  w.st.items.set(W2_VAULT + "/i_01J00000000000000000000AB1", w2_item(lw_seed(622), "i_01J00000000000000000000AB1", 0L, "s-2"))
+  w.sim.fail_pref_key = "vaultItems:" + W2_VAULT
+  let got : Array[Result[Unit, protocol::CoreError]] = []
+  w.core.vault_read_items_r_k(vt_addr(), W2_VAULT, fn(r : Result[Unit, protocol::CoreError]) -> Unit { got.push(r) })
+  let _ = rt.run_ready()
+  vt_must(got.length() == 1, "answered once")
+  match got[0] {
+    Err(e) => vt_must(e.code == "storage", "storage: " + e.code)
+    Ok(_) => panic("taken as read")
+  }
+}
+
+test "vault W6D-2 R2: the version before refused as it is written down sends nothing, its certificate made first" {
+  let rt = effect::Runtime::new()
+  let w = w2_core(rt, "w2-disk-late")
+  w.st.boxes.clear()
+  let (words, rpub, spub, sseed) = w2_words(631)
+  w2_replaced(w, w2_chain_a(Some((spub, sseed))), lw_seed(632), rpub, [("i_01J00000000000000000000AA1", "s-1")])
+  let puts = w.st.count("PUT /vault/vaults")
+  // (the certificate's watermark held: once it is written, the vault's record refused as it is written)
+  w.h.hold_set = true
+  let _ = w.core.handle_wire("{\"id\":2,\"call\":\"vault.recover\",\"params\":{" + vt_ws() + ",\"words\":\"" + words + "\"}}")
+  let _ = rt.run_ready()
+  vt_must(w.h.held.length() > 0, "the watermark written")
+  w.sim.fail_pref_key = "vault"
+  w.h.hold_set = false
+  vr_release(rt, w.h.held)
+  let said = vr_answer(w.core, 2)
+  vt_must(said.contains("\"storage\""), "failed closed: " + said)
+  vt_must(w.st.count("PUT /vault/vaults") == puts && w.st.count("PUT /vault/items") == 0, "nothing sent: " + w.st.seen.join(" | "))
 }
