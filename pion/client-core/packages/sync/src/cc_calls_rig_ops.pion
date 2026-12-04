@@ -76,6 +76,11 @@ fn ClientCore::rig_next_seq(self : ClientCore, key : String, known : Double, now
   rig_max(rig_max(known + 1.0, last + 1.0), now.to_double())
 }
 
+/// Whether `n` is a number `canonical` signs (`Number.isSafeInteger`): whole, finite, within 2^53 - 1 either way.
+fn rig_safe_seq(n : Double) -> Bool {
+  n == n && n.floor() == n && n >= -9007199254740991.0 && n <= 9007199254740991.0
+}
+
 /// The devices of `ws`'s rigs as the `devices` topic says them (`rigs.devices`).
 fn ClientCore::rig_devices(self : ClientCore, ws : String) -> Array[base_codec::Json] {
   let out : Array[base_codec::Json] = []
@@ -592,16 +597,28 @@ fn ClientCore::rig_settings_k(
       }
     }
   }
+  // (what it was asked under gone already: nothing numbered, read or signed)
+  match self.rig_fence_err(f) {
+    Some(e) => {
+      k(Err((e, 0)))
+      return
+    }
+    None => ()
+  }
   let now = self.rig_now()
   let key = match device { Some(d) => rig + "\n" + d; None => rig }
   let seq = self.rig_next_seq(key, known, now)
-  if seq == seq {
-    self.rigs_devices.numbered.set(key, seq.to_int64())
+  // (signed only as a whole number a lock form holds, `canonical`'s safe integers: a station's word that made it
+  // otherwise signs nothing and numbers nothing)
+  if !rig_safe_seq(seq) {
+    k(Err((protocol::CoreError::{ code: "bad_response", message: i18n::tr(self.lang, "station.core.invalidReply") }, 0)))
+    return
   }
+  self.rigs_devices.numbered.set(key, seq.to_int64())
   let fields : Array[(String, base_codec::Json)] = [
     ("ws", base_codec::json_str(ws)),
     ("rig", base_codec::json_str(rig)),
-    ("seq", if seq == seq { base_codec::json_int64(seq.to_int64()) } else { base_codec::json_null() }),
+    ("seq", base_codec::json_int64(seq.to_int64())),
     ("open", base_codec::json_bool(open)),
     ("at", base_codec::json_int64(now)),
   ]
@@ -735,7 +752,7 @@ fn ClientCore::rig_vouch_k(self : ClientCore, ws : String, rig : String, code : 
     Some(h) => fields.push(("lock", base_codec::json_str(h)))
     None => ()
   }
-  let (locked, how) = self.rig_signs_as(ws)
+  let (_, how) = self.rig_signs_as(ws)
   let how = match how {
     Some(h) => h
     None => {
@@ -768,14 +785,9 @@ fn ClientCore::rig_vouch_k(self : ClientCore, ws : String, rig : String, code : 
     return
   }
   // (signed with this app's own key on the workspace's lock, the person's own lock's `pin` beside it where any)
+  // (called only right after the fence was looked at: as the call begins, as her lock's read ends, or as the pin is
+  // signed)
   let with_pin = fn(pin : Option[(base_codec::Json, base_codec::Json)]) -> Unit {
-    match self.rig_fence_err(f) {
-      Some(e) => {
-        fail(e)
-        return
-      }
-      None => ()
-    }
     let body_fields : Array[(String, base_codec::Json)] = [("v", base_codec::json_int(1)), ("sub", base_codec::json_str(sub))]
     for i in 0..<fields.length() {
       body_fields.push(fields[i])
@@ -805,7 +817,7 @@ fn ClientCore::rig_vouch_k(self : ClientCore, ws : String, rig : String, code : 
   // (the rig to pin the workspace's lock: their own lock read first; off it, asked where on this device it is joined
   // before anything is sent, so the rig is not marked checked without what it pins by)
   let pf = self.personal_fence()
-  self.personal_refresh_k(pf, None, fn(_r : Result[Option[LockRead], protocol::CoreError]) -> Unit {
+  self.personal_refresh_k(pf, None, fn(r : Result[Option[LockRead], protocol::CoreError]) -> Unit {
     match self.personal_fence_broken(pf) {
       Some(e) => {
         fail(e)
@@ -813,11 +825,34 @@ fn ClientCore::rig_vouch_k(self : ClientCore, ws : String, rig : String, code : 
       }
       None => ()
     }
-    match self.personal_standing() {
-      "outside" => {
-        let words = if locked { i18n::tr(self.lang, "core-misc.personal.outsideSafe") } else { i18n::tr(self.lang, "core-misc.personal.outside") }
-        fail(personal_err("personal_outside", words))
+    // (what it was asked under gone while her lock was read: nothing more, whatever it came to)
+    match self.rig_fence_err(f) {
+      Some(e) => {
+        fail(e)
+        return
       }
+      None => ()
+    }
+    let outside = fn() -> protocol::CoreError {
+      let words = if self.rig_signs_as(ws).0 { i18n::tr(self.lang, "core-misc.personal.outsideSafe") } else { i18n::tr(self.lang, "core-misc.personal.outside") }
+      personal_err("personal_outside", words)
+    }
+    // (this device's key on her lock not read: with a lock of hers pinned, not on it, as `standing` says it with no key
+    // of its own; with none, not known to be none, so no add goes without what the rig would pin by)
+    let key_unread = match self.lock_writes.personal_host {
+      Some(h) => match (h.key_id)() { Err(_) => true; Ok(_) => false }
+      None => false
+    }
+    if key_unread {
+      if self.person_lock_entries.length() > 0 {
+        fail(outside())
+      } else {
+        fail(personal_err("personal_unknown", i18n::tr(self.lang, "core-misc.personal.unknown")))
+      }
+      return
+    }
+    match self.personal_standing() {
+      "outside" => fail(outside())
       "replaced" => fail(personal_err("personal_replaced", i18n::tr(self.lang, "core-misc.personal.replaced")))
       "member" =>
       self.rig_sign_k(f, "add", fields, reason, None, fn(s : Result[base_codec::Json, protocol::CoreError]) -> Unit {
@@ -826,7 +861,12 @@ fn ClientCore::rig_vouch_k(self : ClientCore, ws : String, rig : String, code : 
           Ok(pin) => with_pin(Some((pin, self.rig_chain())))
         }
       })
-      _ => with_pin(None)
+      // (none of hers: only where her stations were read; a read that failed says no lock is none)
+      _ =>
+      match r {
+        Err(e) => fail(e)
+        Ok(_) => with_pin(None)
+      }
     }
   })
 }

@@ -9,6 +9,7 @@ import "effect"
 import "i18n"
 import "present"
 import "protocol"
+import "views"
 
 let RO_DEV : String = "0123456789abcdef"
 
@@ -763,4 +764,166 @@ test "4H-25 R2 rig.revoke: a request still asked, its workspace confirmed again:
   let _ = lw_call(core, 1, "rig.revoke", "{\"workspace\":\"" + LW_WS + "\",\"rig\":\"" + RG_RIG + "\",\"request\":\"q1\"}")
   let _ = rt.run_ready()
   rg_must(rg_err(rg_frame(core, 1)).0 == ClientCore::pending_confirm_err().code && st.seen.length() == n && h.asked.length() == 0, "confirmed again: " + rg_s(rg_frame(core, 1)))
+}
+
+test "4H-25 R3 rig call: what it was asked under gone after its own task looked and before the request's task sends it: nothing sent, said so" {
+  let rt = effect::Runtime::new()
+  let st = LwStation::new(rt)
+  let (core, _, _) = rg_core(rt, "ro-before", lw_seed(255), st)
+  let at = "\"workspace\":\"" + LW_WS + "\",\"station\":\"" + LW_ST + "\""
+  // (the call's own task runs first and asks for the request's task; this one, queued after the call's, runs between)
+  let _ = lw_call(core, 1, "device.pairCancel", "{" + at + ",\"pairId\":\"p1\"}")
+  let _ = rt.fork_quiet(fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
+    let gen = core.auth.workspace_auth_gen(LW_WS).to_int64()
+    let _ = core.membership.install_pending_auth_confirm(LW_WS, gen, 2L)
+    fk(effect::Exit::Succeeded(()))
+  })
+  let _ = rt.run_ready()
+  rg_must(rg_held(st, "POST /devices/") == 0, "nothing sent: " + st.seen.join(" | "))
+  let f1 = rg_frame(core, 1)
+  rg_must(rg_err(f1).0 == ClientCore::pending_confirm_err().code, "confirmed again: " + rg_s(f1))
+  // its authorization moved between the two: nothing sent either
+  let st2 = LwStation::new(rt)
+  let (core2, _, _) = rg_core(rt, "ro-before-gen", lw_seed(256), st2)
+  let _ = lw_call(core2, 2, "device.scan", "{" + at + "}")
+  let _ = rt.fork_quiet(fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
+    let _ = core2.auth.bump_workspace(LW_WS)
+    fk(effect::Exit::Succeeded(()))
+  })
+  let _ = rt.run_ready()
+  rg_must(rg_held(st2, "POST /devices/") == 0, "nothing sent: " + st2.seen.join(" | "))
+  rg_must(rg_err(rg_frame(core2, 2)).0.length() > 0, "refused: " + rg_s(rg_frame(core2, 2)))
+}
+
+test "4H-25 R3 rig.vouch: this device's key on her lock not read: with her lock pinned, off it; with none, not known; nothing read further or sent" {
+  let rt = effect::Runtime::new()
+  let st = LwStation::new(rt)
+  let (core, h, g) = rg_core(rt, "ro-vouch-key-unread", lw_seed(257), st)
+  let p = "{\"workspace\":\"" + LW_WS + "\",\"rig\":\"" + RG_RIG + "\",\"code\":\"" + lock_short_code(RG_RIG) + "\"}"
+  let signed = [0]
+  let k = lw_keys()
+  core.set_lock_signer(Some(fn(b : Bytes) -> Option[Bytes] {
+    signed[0] += 1
+    let (_, sig) = mesh::ed25519_sign(k.a1_sign, b)
+    Some(sig)
+  }))
+  h.id_unreadable = true
+  let _ = lw_call(core, 1, "rig.vouch", p)
+  let _ = rt.run_ready()
+  let _ = rg_person_reads(st, [g])
+  rt.advance(20000)
+  let _ = rt.run_ready()
+  rg_must(rg_err(rg_frame(core, 1)) == ("personal_outside", i18n::tr("zh", "core-misc.personal.outsideSafe")), "off her lock: " + rg_s(rg_frame(core, 1)))
+  rg_must(signed[0] == 0 && h.asked.length() == 0 && rg_held(st, "POST /rigs/") == 0, "nothing signed, asked or sent")
+  // none pinned and the key not read: not known to be none
+  let st2 = LwStation::new(rt)
+  let h2 = PlHost::new(lw_seed(258))
+  h2.id = Some(ed25519_key_id(lw_seed(258)))
+  let kept : Array[(String, Int)] = []
+  let none = pl_core(rt, "ro-vouch-key-none", h2, st2, kept)
+  let _ = none.db.run(sql_workspace_put(), params=[base_codec::json_str(LW_WS), base_codec::json_str(rg_view(true)), base_codec::json_int64(1000L)])
+  h2.id_unreadable = true
+  let _ = lw_call(none, 2, "rig.vouch", p)
+  let _ = rt.run_ready()
+  while rg_held(st2, "GET /lock/person") > 0 {
+    let _ = rg_answer(st2, "GET /lock/person", 200, "{\"chains\":[]}")
+  }
+  rt.advance(20000)
+  let _ = rt.run_ready()
+  rg_must(rg_err(rg_frame(none, 2)).0 == "personal_unknown" && rg_held(st2, "POST /rigs/") == 0, "not known: " + rg_s(rg_frame(none, 2)))
+  // none pinned, its read failing: no add without what the rig pins by
+  h2.id_unreadable = false
+  let _ = lw_call(none, 3, "rig.vouch", p)
+  let _ = rt.run_ready()
+  while rg_held(st2, "GET /lock/person") > 0 {
+    rg_unreached(st2, "GET /lock/person")
+  }
+  rt.advance(20000)
+  let _ = rt.run_ready()
+  rg_must(rg_err(rg_frame(none, 3)).0.length() > 0 && rg_held(st2, "POST /rigs/") == 0, "its read failed: " + rg_s(rg_frame(none, 3)))
+}
+
+test "4H-25 R3 rig.vouch: off her own lock, the workspace's authorization moving while it was read: the fence's word, nothing sent" {
+  let rt = effect::Runtime::new()
+  let st2 = LwStation::new(rt)
+  let (off, h2, g2) = rg_core_on(rt, "ro-vouch-off-gen", lw_seed(259), st2, lw_seed(260))
+  let p = "{\"workspace\":\"" + LW_WS + "\",\"rig\":\"" + RG_RIG + "\",\"code\":\"" + lock_short_code(RG_RIG) + "\"}"
+  let _ = lw_call(off, 1, "rig.vouch", p)
+  let _ = rt.run_ready()
+  let _ = off.auth.bump_workspace(LW_WS)
+  let _ = rg_person_reads(st2, [g2])
+  rt.advance(20000)
+  let _ = rt.run_ready()
+  rg_must(rg_err(rg_frame(off, 1)).0 == "auth_stale" && h2.asked.length() == 0 && rg_held(st2, "POST /rigs/") == 0, "stale, not off her lock: " + rg_s(rg_frame(off, 1)))
+}
+
+test "4H-25 R3 settings: refused as asked numbers nothing; a station's settings that are no whole number sign nothing and number nothing" {
+  let rt = effect::Runtime::new()
+  let st = LwStation::new(rt)
+  let (core, h, g) = rg_core(rt, "ro-seq", lw_seed(261), st)
+  ro_heard(core, 4, 4)
+  let p = "{\"workspace\":\"" + LW_WS + "\",\"rig\":\"" + RG_RIG + "\",\"open\":true}"
+  let gen = core.auth.workspace_auth_gen(LW_WS).to_int64()
+  let _ = core.membership.install_pending_auth_confirm(LW_WS, gen, 2L)
+  let _ = lw_call(core, 1, "rig.setOpen", p)
+  let _ = rt.run_ready()
+  rg_must(rg_err(rg_frame(core, 1)).0 == ClientCore::pending_confirm_err().code, "confirmed again")
+  rg_must(core.rigs_devices.numbered.get(RG_RIG).is_none(), "nothing numbered")
+  // the settings a station said that are no whole number: refused, nothing signed, sent or numbered
+  let core2 = {
+    let st2 = LwStation::new(rt)
+    let (c2, h2, g2) = rg_core(rt, "ro-seq2", lw_seed(262), st2)
+    let bad = ["\"Infinity\"", "\"1.5\"", "\"NaN\"", "9007199254740992"]
+    for i in 0..<bad.length() {
+      let said = "{\"workspace\":\"" + LW_WS + "\",\"rigs\":[{\"id\":\"" + RG_RIG + "\",\"at\":1,\"settings\":" + bad[i] + "}]}"
+      c2.rigs_devices_heard("rigs", LW_WS + "/" + LW_ST, rg_json(said))
+      let _ = lw_call(c2, 10 + i, "rig.setOpen", p)
+      let _ = rt.run_ready()
+      rg_must(rg_err(rg_frame(c2, 10 + i)).0 == "bad_response", bad[i] + ": " + rg_s(rg_frame(c2, 10 + i)))
+      rg_must(c2.rigs_devices.numbered.get(RG_RIG).is_none() && h2.asked.length() == 0 && rg_held(st2, "POST /rigs/") == 0, bad[i] + ": nothing signed or numbered")
+    }
+    let _ = g2
+    c2
+  }
+  let _ = core2
+  let _ = h
+  let _ = g
+}
+
+test "4H-25 R3 rig.vouch: where the workspace binds her to her own lock, signed on it, her lock beside it" {
+  let rt = effect::Runtime::new()
+  let st = LwStation::new(rt)
+  let pseed = lw_seed(263)
+  let (core, h, g) = rg_core(rt, "ro-vouch-person", pseed, st)
+  let held = match core.held_lock_state(LW_WS) { Some(s) => s; None => panic("no lock held") }
+  held.persons.set("u-alice", lw_hash(g))
+  core.lock_effective = Some(views::EffectiveLockState::{
+    ws: LW_WS,
+    moved: true,
+    moved_root: None,
+    on: "on",
+    safe_mode: true,
+    root_in: true,
+    root_sub: None,
+    state: held,
+  })
+  rg_must(core.rig_signs_as(LW_WS) == (true, Some("person")), "signs as her person")
+  let signed = [0]
+  core.set_lock_signer(Some(fn(_b : Bytes) -> Option[Bytes] {
+    signed[0] += 1
+    None
+  }))
+  let p = "{\"workspace\":\"" + LW_WS + "\",\"rig\":\"" + RG_RIG + "\",\"code\":\"" + lock_short_code(RG_RIG) + "\"}"
+  let _ = lw_call(core, 1, "rig.vouch", p)
+  let _ = rt.run_ready()
+  let _ = rg_person_reads(st, [g])
+  rg_must(h.asked.length() == 1 && h.asked[0] == i18n::tr("zh", "core-misc.rig.reason.add", [("name", "Pi")]), "asked once")
+  let line = rg_answer(st, "POST /rigs/" + RG_RIG + "/add", 200, "{\"added\":1}")
+  let sent = rg_body(line, "/rigs/" + RG_RIG + "/add")
+  let body = rg_at(rg_at(sent, "signed"), "body")
+  rg_must(rg_str(body, "lock") == held.head && rg_str(body, "sub") == "u-alice", "AddBody: " + rg_s(body))
+  rg_must(rg_str(rg_at(rg_at(sent, "signed"), "sig"), "sig") == rg_sig(pseed, "add", body), "signed on her own lock")
+  rg_must(rg_s(rg_at(sent, "chain")) == rg_s(lw_codec([g])) && rg_at(sent, "pin") is base_codec::Json::Null, "her lock beside it, no pin")
+  rg_must(signed[0] == 0, "nothing signed with the workspace's lock key")
+  rg_must(rg_s(rg_at(rg_frame(core, 1), "ok")) == "{\"added\":1}", "its answer")
 }

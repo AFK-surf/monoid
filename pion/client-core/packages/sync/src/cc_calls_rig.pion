@@ -315,6 +315,17 @@ fn ClientCore::rig_call_k(
       None => if self.account_epoch == epoch && self.auth.workspace_auth_gen(ws) == gen && self.station_read_open(st) { None } else { Some(self.gate_err()) }
     }
   }
+  // (as it goes: what it was asked under, and a write's station still one to be written)
+  let stop = fn() -> Option[protocol::CoreError] {
+    match may() {
+      Some(e) => Some(e)
+      None =>
+      match if read { None } else { self.write_refused(st) } {
+        Some(e) => Some(e)
+        None => gone()
+      }
+    }
+  }
   let ended = [false]
   let timer : Array[Option[effect::Fiber[Unit]]] = [None]
   let asked : Array[Option[RequestHandle]] = [None]
@@ -339,7 +350,7 @@ fn ClientCore::rig_call_k(
   }
   let _ = self.rt.fork_quiet_named(label + ":" + st, fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
     // (looked at again as its task runs: what moved on before it went sends nothing)
-    match gone() {
+    match stop() {
       Some(e) => {
         end(Err((e, 0)))
         fk(effect::Exit::Succeeded(()))
@@ -359,7 +370,7 @@ fn ClientCore::rig_call_k(
     }))
     let h = tr.request_cancelable_k(self.rt, label + "-request:" + st, method, path, headers, bytes, fn(ex : effect::Exit[HttpReply]) -> Unit {
       asked[0] = None
-      match gone() {
+      match stop() {
         Some(e) => end(Err((e, 0)))
         None =>
         match ex {
@@ -368,7 +379,7 @@ fn ClientCore::rig_call_k(
           effect::Exit::Interrupted => end(Err((protocol::CoreError::{ code: "offline", message: "interrupted" }, 0)))
         }
       }
-    })
+    }, before=fn() -> Bool { stop().is_none() })
     if !h.is_over() && !ended[0] {
       asked[0] = Some(h)
     }
