@@ -2,7 +2,7 @@
 // `usesOf`, `lastUses`, `vaultNoKey`, `notHere`, `deviceLabelOf`, `memberInfoOf` and `dependentVaultWorkspaces` (an
 // agent's requests, `cc_vault_asks.pion`): made of what is held and the
 // lock as held here, its rows shaped by `vault_core`'s `shown.pion`, each topic through its shape (`present::as_shaped`)
-// on its way out. Not shown here yet: a recovery's words (`recoveryLost`, `canRecoverReplaced`), the person's own
+// on its way out; `canRecoverReplaced` is `cc_vault_reanchor_chains.pion`'s. Not shown here yet: `recoveryLost`, the person's own
 // lock kept elsewhere (`elsewhere*`), vaults to join (`availableWorkspaceVaults`, `joinRequests`) and versions waiting
 // to be keyed anew (`waits`).
 
@@ -744,6 +744,11 @@ fn ClientCore::vaults_view(self : ClientCore, ws : String) -> Result[base_codec:
   }
   if has_recovery {
     base_codec::json_obj_set(base, "hasRecovery", base_codec::json_bool(true))
+  }
+  // (a vault a lock of the person's replaced since left to the words, or one whose re-anchoring is not done)
+  let me_sub = match here.me { Some((_, s)) => Some(s); None => None }
+  if self.vault_can_recover_replaced(ws, lock, me_sub, h) {
+    base_codec::json_obj_set(base, "canRecoverReplaced", base_codec::json_bool(true))
   }
   if available.length() > 0 {
     base_codec::json_obj_set(base, "availableWorkspaceVaults", base_codec::json_arr(available))

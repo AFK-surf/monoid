@@ -422,7 +422,7 @@ test "4H-24 station.join: answered only once the workspaces it changed were read
   let rt = effect::Runtime::new()
   let st1 = ChStation::new()
   let core = pr_core(rt, st1)
-  core.set_cloud_op_executor(fn(_sub : String, _m : String, _path : String, _body : Option[base_codec::Json], _may : () -> Bool, k : (Result[base_codec::Json, protocol::CoreError]) -> Unit) -> Unit {
+  core.set_cloud_op_executor(fn(_sub : String, _m : String, _path : String, _body : Option[base_codec::Json], _after : Bool, _may : () -> Bool, k : (Result[base_codec::Json, protocol::CoreError]) -> Unit) -> Unit {
     k(Ok(base_codec::json_obj([("token", base_codec::json_str("t-1"))])))
   })
   let asked : Array[String] = []
@@ -450,7 +450,7 @@ test "4H-24 R1 station.join: an account let go of while its workspaces are read 
   let rt = effect::Runtime::new()
   let st1 = ChStation::new()
   let core = pr_core(rt, st1)
-  core.set_cloud_op_executor(fn(_sub : String, _m : String, _path : String, _body : Option[base_codec::Json], _may : () -> Bool, k : (Result[base_codec::Json, protocol::CoreError]) -> Unit) -> Unit {
+  core.set_cloud_op_executor(fn(_sub : String, _m : String, _path : String, _body : Option[base_codec::Json], _after : Bool, _may : () -> Bool, k : (Result[base_codec::Json, protocol::CoreError]) -> Unit) -> Unit {
     k(Ok(base_codec::json_obj([("token", base_codec::json_str("t-1"))])))
   })
   let dones : Array[() -> Unit] = []

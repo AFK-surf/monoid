@@ -117,9 +117,11 @@ test "cloud op: workspace.rename goes to the executor as the account named and a
   let core = ops_core(rt, sim_db, st)
   let asked : Array[(String, String, String, String)] = []
   let held : Array[(Result[base_codec::Json, protocol::CoreError]) -> Unit] = []
-  core.set_cloud_op_executor(fn(sub : String, m : String, p : String, b : Option[base_codec::Json], _may : () -> Bool, k : (Result[base_codec::Json, protocol::CoreError]) -> Unit) -> Unit {
+  let afters : Array[Bool] = []
+  core.set_cloud_op_executor(fn(sub : String, m : String, p : String, b : Option[base_codec::Json], after : Bool, _may : () -> Bool, k : (Result[base_codec::Json, protocol::CoreError]) -> Unit) -> Unit {
     let body = match b { Some(j) => base_codec::json_stringify(j); None => "" }
     asked.push((sub, m, p, body))
+    afters.push(after)
     held.push(k)
   })
   let now = core.handle_wire("{\"id\":11,\"call\":\"workspace.rename\",\"params\":{\"account\":\"u-alice\",\"workspace\":\"" + OPS_WS + "\",\"name\":\"Core\"}}")
@@ -131,6 +133,7 @@ test "cloud op: workspace.rename goes to the executor as the account named and a
   let (sub, m, p, body) = asked[0]
   cc_calls_ops_must(sub == "u-alice" && m == "PATCH" && p == "/v1/workspaces/" + OPS_WS, "PATCH /v1/workspaces/<ws> as u-alice")
   cc_calls_ops_must(body == "{\"name\":\"Core\"}", "body as ops.ts picks it: " + body)
+  cc_calls_ops_must(afters == [true], "an operation's write waits on what it changed (`execute.ts` `afterWrite`)")
   held[0](Ok(base_codec::json_obj([("id", base_codec::json_str(OPS_WS)), ("name", base_codec::json_str("Core"))])))
   let frames = ops_frames(core)
   match ok_value(frame_of(frames, 11)) {
@@ -158,7 +161,7 @@ test "cloud op: refused without a session, for an account not held, without an e
     Some((txt, _)) => cc_calls_ops_must(txt.contains("cloud_transport_required"), "no executor: " + txt)
     None => cc_calls_ops_must(false, "expected an answer")
   }
-  core.set_cloud_op_executor(fn(_s : String, _m : String, _p : String, _b : Option[base_codec::Json], _may : () -> Bool, _k : (Result[base_codec::Json, protocol::CoreError]) -> Unit) -> Unit {
+  core.set_cloud_op_executor(fn(_s : String, _m : String, _p : String, _b : Option[base_codec::Json], _after : Bool, _may : () -> Bool, _k : (Result[base_codec::Json, protocol::CoreError]) -> Unit) -> Unit {
     asked += 1
   })
   // An account the core holds no session of.
@@ -326,7 +329,7 @@ test "cloud_op_rereads and cloud_op_lock_workspace follow afterWrite and rosterO
   let none = base_codec::json_obj([])
   let view_n = base_codec::json_obj([("id", base_codec::json_str("N")), ("members", base_codec::json_arr([]))])
   let made = cloud_op_rereads("u1", "POST", "/v1/workspaces", view_n, mine)
-  cc_calls_ops_must(made.me && made.workspaces == ["N"], "made: /v1/me and its view")
+  cc_calls_ops_must(made.me && made.workspaces == ["N"] && made.took.is_none(), "made: /v1/me and its view read whole")
   let joined = cloud_op_rereads("u1", "POST", "/v1/invitations/I/accept", none, mine)
   cc_calls_ops_must(joined.me && joined.workspaces.length() == 0, "joined: /v1/me")
   let left = cloud_op_rereads("u1", "DELETE", "/v1/workspaces/W/members/u1", none, mine)
@@ -334,7 +337,24 @@ test "cloud_op_rereads and cloud_op_lock_workspace follow afterWrite and rosterO
   let removed = cloud_op_rereads("u1", "DELETE", "/v1/workspaces/W/members/u2", none, mine)
   cc_calls_ops_must(!removed.me && removed.workspaces == ["W"], "another member removed: the workspace")
   let renamed = cloud_op_rereads("u1", "PATCH", "/v1/workspaces/W", base_codec::json_obj([("id", base_codec::json_str("W")), ("members", base_codec::json_arr([]))]), mine)
-  cc_calls_ops_must(!renamed.me && renamed.workspaces == ["W"], "answered with its view")
+  cc_calls_ops_must(!renamed.me && renamed.workspaces.length() == 0, "answered with its view: nothing read")
+  match renamed.took {
+    Some((ws, v)) => cc_calls_ops_must(ws == "W" && j_str(v, "id") == "W", "its view held as answered")
+    None => cc_calls_ops_must(false, "its view held as answered")
+  }
+  let wrapped = base_codec::json_obj([("view", base_codec::json_obj([("id", base_codec::json_str("W")), ("members", base_codec::json_arr([]))])), ("added", base_codec::json_arr([]))])
+  let added = cloud_op_rereads("u1", "POST", "/v1/workspaces/W/members", wrapped, mine)
+  cc_calls_ops_must(added.took.is_some() && added.workspaces.length() == 0, "its `view` beside what else it answered: held")
+  let moded = cloud_op_rereads("u1", "PATCH", "/v1/workspaces/W/stations/S", base_codec::json_obj([("id", base_codec::json_str("W")), ("members", base_codec::json_arr([]))]), mine)
+  cc_calls_ops_must(moded.took.is_some() && moded.workspaces.length() == 0, "a station's mode answered with the view: held")
+  let elsewhere = cloud_op_rereads("u1", "PATCH", "/v1/workspaces/W", base_codec::json_obj([("id", base_codec::json_str("N")), ("members", base_codec::json_arr([]))]), mine)
+  cc_calls_ops_must(elsewhere.took.is_none() && elsewhere.workspaces.length() == 0, "a view of another workspace than written in: neither held nor read")
+  let notmine = cloud_op_rereads("u1", "PATCH", "/v1/workspaces/X", base_codec::json_obj([("id", base_codec::json_str("X")), ("members", base_codec::json_arr([]))]), mine)
+  cc_calls_ops_must(notmine.took.is_none(), "a workspace not the account's: not held")
+  let enrolled = cloud_op_rereads("u1", "POST", "/v1/workspaces/W/rigs/enrollments", none, mine)
+  cc_calls_ops_must(enrolled.workspaces == ["W"] && enrolled.took.is_none(), "answered with no view: read again (where the write waits on it)")
+  cc_calls_ops_must(cloud_op_workspace_of("/v1/workspaces/W%2F1/stations/S?x=1") == Some("W/1"), "its workspace")
+  cc_calls_ops_must(cloud_op_workspace_of("/v1/me").is_none() && cloud_op_workspace_of("/v1/workspaces").is_none(), "none")
   let relays = cloud_op_rereads("u1", "PUT", "/v1/workspaces/W/relays", none, mine)
   cc_calls_ops_must(relays.workspaces == ["W"], "inside, no view: the workspace")
   let fb = cloud_op_rereads("u1", "POST", "/v1/workspaces/W/feedback/F/reply", none, mine)
@@ -585,7 +605,7 @@ test "cloud op: a roster change goes only for the mounted account in a workspace
     access_expires: 0L,
   })
   let asked : Array[String] = []
-  core.set_cloud_op_executor(fn(sub : String, m : String, p : String, _b : Option[base_codec::Json], _may : () -> Bool, _k : (Result[base_codec::Json, protocol::CoreError]) -> Unit) -> Unit {
+  core.set_cloud_op_executor(fn(sub : String, m : String, p : String, _b : Option[base_codec::Json], _after : Bool, _may : () -> Bool, _k : (Result[base_codec::Json, protocol::CoreError]) -> Unit) -> Unit {
     asked.push(sub + " " + m + " " + p)
   })
   let remove = fn(id : Int, account : String) -> Option[String] {

@@ -1,0 +1,727 @@
+// Real Cloud & Station live-contract gate: the compiled native Pion `core_runtime` (`core_api.h` + the real Rust
+// `libstillfail_shell`, driven over `core_runtime_stdio`) against a loopback still.fail cloud and station that refuse
+// exactly what the real ones refuse. What they check is read from the real sources, never written out here a second
+// time: `cloud/src/auth.ts` (`validSecret`, `validId`, `APP_REDIRECTS`, `bearerToken`, `readJson`), `cloud/src/login.ts`
+// (`googleStart`'s parameters, `exchange`), `cloud/src/index.ts` (`/v1/auth/token`, `/v1/auth/refresh`,
+// `/v1/auth/logout`), `cloud/src/api.ts` (`socketToken`), `cloud/src/directory/types.ts` (`EVENTS_PROTOCOLS`),
+// `station/src/api/oldest.ts` (`OLDEST_CORE`, `buildOf`, `COUNTED_FROM`) and `client/core-ts/src/station/oldest.ts`
+// (`OLDEST_STATION`). A field, name or encoding of the core's that drifts from them fails here.
+//
+// Every wait is on what the core or the loopback servers said (no sleeps, no retries). Needs `pionc` (`PIONC`), the
+// Pion runtime (`PION_RT_DIR`) and a `libstillfail_shell` (`client/target/debug`, or `scripts/native.ts`'s prebuilt).
+
+import assert from "node:assert/strict";
+import { createHash, randomBytes } from "node:crypto";
+import { execFileSync, spawn } from "node:child_process";
+import fs from "node:fs";
+import http from "node:http";
+import os from "node:os";
+import path from "node:path";
+import { after, before, test } from "node:test";
+import { fileURLToPath } from "node:url";
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const repoRoot = path.resolve(__dirname, "../../..");
+const pioncBin = process.env.PIONC || path.join(os.homedir(), ".pion/bin/pionc");
+const pionRtDir = process.env.PION_RT_DIR || path.join(os.homedir(), ".pion/share/pion/runtime");
+const read = (p) => fs.readFileSync(path.join(repoRoot, p), "utf8");
+
+// ── The real contract, read from its sources ──
+
+/// A regular expression literal `/…/flags` as written in a source.
+function literal(text) {
+  const end = text.lastIndexOf("/");
+  return new RegExp(text.slice(1, end), text.slice(end + 1));
+}
+/// The one regular expression literal on the line that names `anchor` in `source`.
+function regexAfter(source, file, anchor) {
+  const line = source.split("\n").find((l) => l.includes(anchor));
+  assert.ok(line, `${file}: no line names ${anchor}`);
+  const m = /(\/\^.*?\$\/[a-z]*)/.exec(line);
+  assert.ok(m, `${file}: no regular expression beside ${anchor}`);
+  return literal(m[1]);
+}
+/// A `const NAME = <number>;` of a source.
+function numberOf(source, file, name) {
+  const m = new RegExp(`(?:const|let) ${name}(?:\\s*:\\s*\\w+)?\\s*=\\s*(\\d+)`).exec(source);
+  assert.ok(m, `${file}: no ${name}`);
+  return Number(m[1]);
+}
+/// A `const NAME = [ "…", … ]` string list of a source.
+function listOf(source, file, name) {
+  const m = new RegExp(`const ${name} = (\\[[^\\]]*\\])`).exec(source);
+  assert.ok(m, `${file}: no ${name}`);
+  return JSON.parse(m[1]);
+}
+
+const authTs = read("cloud/src/auth.ts");
+const loginTs = read("cloud/src/login.ts");
+const indexTs = read("cloud/src/index.ts");
+const apiTs = read("cloud/src/api.ts");
+const CLOUD = {
+  validSecret: regexAfter(authTs, "cloud/src/auth.ts", "export const validSecret"),
+  validId: regexAfter(authTs, "cloud/src/auth.ts", "export const validId"),
+  bearer: regexAfter(authTs, "cloud/src/auth.ts", "const match = /^Bearer"),
+  appRedirects: listOf(authTs, "cloud/src/auth.ts", "APP_REDIRECTS"),
+  androidRedirect: regexAfter(authTs, "cloud/src/auth.ts", "const ANDROID_REDIRECT"),
+  socketToken: regexAfter(apiTs, "cloud/src/api.ts", "/^stillfail-token"),
+  eventsProtocols: listOf(read("cloud/src/directory/types.ts"), "cloud/src/directory/types.ts", "EVENTS_PROTOCOLS"),
+};
+const STATION = {
+  oldestCore: numberOf(read("station/src/api/oldest.ts"), "station/src/api/oldest.ts", "OLDEST_CORE"),
+  countedFrom: numberOf(read("station/src/api/oldest.ts"), "station/src/api/oldest.ts", "COUNTED_FROM"),
+  buildOf: regexAfter(read("station/src/api/oldest.ts"), "station/src/api/oldest.ts", "const m = /^"),
+};
+const OLDEST_STATION = numberOf(read("client/core-ts/src/station/oldest.ts"), "client/core-ts/src/station/oldest.ts", "OLDEST_STATION");
+
+// What each route of the real cloud reads, as its source reads it: a route whose source no longer says so fails here
+// rather than passing against a contract of the past.
+const SAID = [
+  ["cloud/src/login.ts", loginTs, ['url.searchParams.get("state")', 'url.searchParams.get("code_challenge")', 'url.searchParams.get("redirect_uri")', 'url.searchParams.get("code_challenge_method") !== "S256"', '(url.searchParams.get("name") ?? cloudProduct().name).slice(0, 80)', "(await digest(verifier)) !== attempt.challenge", "redirectUri !== attempt.redirect", 'finish.searchParams.set("code", `${id}.${secret}`)']],
+  ["cloud/src/index.ts", indexTs, ['const [id, secret, extra] = body.code.split(".")', "!validSecret(body.code_verifier)", 'typeof body.redirect_uri !== "string"', "const requestId = body.request_id", "if (!validId(requestId))", 'typeof body.all !== "boolean"', 'verifyToken(env, token, "refresh")']],
+  ["cloud/src/auth.ts", authTs, ['request.headers.get("content-type")?.split(";")[0] !== "application/json"', 'value === `${origin}/auth/callback`', 'url.protocol === "http:" && url.hostname === "127.0.0.1" && Number(url.port) > 0 && url.pathname === "/oauth/callback" && !url.username && !url.password && !url.search && !url.hash']],
+];
+for (const [file, source, lines] of SAID) {
+  for (const l of lines) assert.ok(source.includes(l), `${file} no longer says ${l}: update this contract`);
+}
+
+const validSecret = (v) => typeof v === "string" && CLOUD.validSecret.test(v);
+const validId = (v) => typeof v === "string" && CLOUD.validId.test(v);
+const validRedirect = (v) => CLOUD.appRedirects.includes(v) || CLOUD.androidRedirect.test(v);
+const b64url = (buf) => Buffer.from(buf).toString("base64url");
+const digest = (text) => b64url(createHash("sha256").update(text, "utf8").digest());
+/// A token as the real cloud makes one (a JWT: three base64url parts).
+const jwtLike = (kind) => `${b64url(randomBytes(12))}.${b64url(Buffer.from(kind))}.${b64url(randomBytes(24))}`;
+
+/// A wait that ends as `signal` aborts (its test out of time): rejected, so the test's `finally` lets go of all it holds.
+function waiting(signal, what, start) {
+  return new Promise((resolve, reject) => {
+    if (signal?.aborted) return reject(new Error(`stopped waiting for ${what}`));
+    const stop = () => reject(new Error(`stopped waiting for ${what}`));
+    signal?.addEventListener("abort", stop, { once: true });
+    start((v) => {
+      signal?.removeEventListener("abort", stop);
+      resolve(v);
+    }, reject);
+  });
+}
+
+// ── The core, built as the apps link it ──
+
+function findShellLib() {
+  for (const lib of ["client/target/debug/libstillfail_shell.so", "client/target/debug/libstillfail_shell.dylib"]) {
+    if (fs.existsSync(path.join(repoRoot, lib))) return { lib: path.join(repoRoot, lib), extra: [] };
+  }
+  const kind = process.platform === "darwin" ? "shell-apple" : "shell";
+  const target = `${process.platform === "darwin" ? "darwin" : "linux"}-${process.arch === "arm64" ? "arm64" : "x64"}`;
+  const dir = execFileSync(process.execPath, ["scripts/native.ts", "path", kind, target], { cwd: repoRoot, encoding: "utf8", stdio: ["ignore", "pipe", "inherit"] }).trim();
+  const name = process.platform === "darwin" ? "libstillfail_shell.a" : "libstillfail_shell.so";
+  const libsFile = path.join(dir, "libstillfail_shell.libs");
+  const extra = process.platform === "darwin"
+    ? (fs.existsSync(libsFile) ? fs.readFileSync(libsFile, "utf8").trim().split(/\s+/).filter(Boolean) : ["-framework", "Security", "-framework", "CoreFoundation", "-framework", "SystemConfiguration", "-liconv", "-lresolv"])
+    : [];
+  return { lib: path.join(dir, name), extra };
+}
+
+let buildDir = null;
+let driverBin = null;
+let shellLibDir = null;
+
+before(() => {
+  buildDir = fs.mkdtempSync(path.join(os.tmpdir(), "pion-live-contract-"));
+  const { lib, extra } = findShellLib();
+  shellLibDir = path.dirname(lib);
+  const host = `-I${path.join(repoRoot, "apps/mbui/src/host")}`;
+  const staticLib = path.join(buildDir, "libpion_core_runtime.a");
+  execFileSync(pioncBin, ["build", "--no-main", "--emit-staticlib", staticLib, "pion/client-core/packages/core_runtime"], { cwd: repoRoot, stdio: "pipe" });
+  const objs = [];
+  const cc = (src, flags) => {
+    const out = path.join(buildDir, `${path.basename(src)}.o`);
+    execFileSync("cc", ["-O2", ...flags, "-c", path.join(src.startsWith("/") ? "" : repoRoot, src), "-o", out], { cwd: repoRoot, stdio: "pipe" });
+    objs.push(out);
+  };
+  const strict = ["-Wall", "-Wextra", "-Werror"];
+  cc("pion/client-core/packages/core_runtime/native/core_runtime_stdio.c", [...strict, host]);
+  cc("pion/client-core/packages/core_runtime/native/core_runtime_bridge.c", [...strict, host]);
+  cc("pion/client-core/packages/core_abi/native/core_pion.c", [...strict, host, `-I${pionRtDir}`]);
+  cc("pion/base/packages/shell/native/shell_pion.c", strict);
+  let secureLibs = [];
+  if (process.platform === "darwin") {
+    cc("pion/client-core/packages/core_runtime/native/core_secure_apple.m", [...strict, "-fobjc-arc", host]);
+    secureLibs = ["-framework", "Foundation", "-framework", "Security", "-framework", "LocalAuthentication"];
+  } else {
+    cc("pion/client-core/packages/core_runtime/native/core_secure_posix.c", strict);
+  }
+  cc(path.join(pionRtDir, "pion_rt.c"), [`-I${pionRtDir}`]);
+  driverBin = path.join(buildDir, "core_runtime_stdio");
+  execFileSync("cc", ["-O2", ...objs, staticLib, lib, ...extra, ...secureLibs, "-lpthread", "-lm", "-ldl", "-o", driverBin], { cwd: repoRoot, stdio: "pipe" });
+});
+
+after(() => {
+  if (buildDir) fs.rmSync(buildDir, { recursive: true, force: true });
+});
+
+class Core {
+  constructor(dataDir, origin) {
+    const libDirs = [path.join(repoRoot, "client/target/debug"), shellLibDir].join(":");
+    this.proc = spawn(driverBin, [dataDir, origin], {
+      stdio: ["pipe", "pipe", "pipe"],
+      env: { ...process.env, DYLD_LIBRARY_PATH: libDirs, LD_LIBRARY_PATH: libDirs, MBUI_KEYS_IN_FILES: "1" },
+    });
+    this.buf = "";
+    this.messages = [];
+    this.waiters = [];
+    this.stderr = "";
+    this.proc.stderr.on("data", (d) => (this.stderr += d.toString("utf8")));
+    this.proc.stdout.on("data", (chunk) => {
+      this.buf += chunk.toString("utf8");
+      let nl;
+      while ((nl = this.buf.indexOf("\n")) >= 0) {
+        const line = this.buf.slice(0, nl).trim();
+        this.buf = this.buf.slice(nl + 1);
+        if (!line) continue;
+        const msg = JSON.parse(line);
+        if (process.env.LIVE_CONTRACT_TRACE) console.error(`core< ${line.slice(0, 300)}`);
+        this.messages.push(msg);
+        this.waiters = this.waiters.filter((w) => (w.pred(msg) ? (w.resolve(msg), false) : true));
+      }
+    });
+    this.exited = new Promise((resolve) => this.proc.once("exit", (code, signal) => {
+      // (a core that ended answers nothing more: whoever waits is told so at once, with what it said last)
+      this.exitError = new Error(`core_runtime_stdio ended (${code ?? signal}): ${this.stderr.slice(-2000)}`);
+      for (const w of this.waiters.splice(0)) w.reject(this.exitError);
+      resolve();
+    }));
+  }
+  send(obj) {
+    this.proc.stdin.write(`${JSON.stringify(obj)}\n`);
+  }
+  /// What the core said that `pred` takes, as it comes (the test's own deadline is node:test's).
+  waitFor(pred, what = "") {
+    this.waiting = what;
+    const found = this.messages.find(pred);
+    if (found) return Promise.resolve(found);
+    if (this.exitError) return Promise.reject(this.exitError);
+    return waiting(this.signal, `the core: ${what}`, (resolve, reject) => this.waiters.push({ pred, resolve, reject }));
+  }
+  reply(id) {
+    return this.waitFor((m) => m.id === id && ("ok" in m || "error" in m));
+  }
+  async call(id, call, params = {}) {
+    this.send({ id, call, params });
+    return this.reply(id);
+  }
+  /// Ended at once: its data directory is thrown away with it.
+  async stop() {
+    this.proc.stdin.end();
+    this.proc.kill("SIGKILL");
+    await this.exited;
+  }
+}
+
+// ── A loopback still.fail cloud and station, refusing what the real ones refuse ──
+
+const WS = "01ARZ3NDEKTSV4RRFFQ69G5FAV";
+const STATION_ID = "st-local";
+
+class Loopback {
+  constructor() {
+    this.broken = []; // every request the real cloud or station would have refused, and why
+    this.seen = []; // `METHOD path` of every request
+    this.waiters = [];
+    this.logins = new Map(); // id -> attempt (`login.ts` `Attempt`)
+    this.sessions = new Map(); // access -> account; refresh -> account
+    this.rotations = 0;
+    this.retries = 0;
+    this.retried = new Map(); // a rotated refresh token -> what it was answered (`account.ts` `session.retry`)
+    this.expired = new Set(); // access tokens past their time: 401 `token_expired`, as a JWT past `exp` is
+    this.inflight = 0;
+    this.idleWaiters = [];
+    this.cloudDown = false;
+    this.stationBuild = "0.1.9999";
+    this.sse = new Set();
+    this.posted = [];
+    this.sockets = new Set();
+    this.server = http.createServer((req, res) => this.#take(req, res));
+    this.server.on("connection", (socket) => {
+      this.sockets.add(socket);
+      socket.on("close", () => this.sockets.delete(socket));
+    });
+    this.server.on("upgrade", (req, socket) => this.#upgrade(req, socket));
+  }
+  listen() {
+    return new Promise((resolve) => this.server.listen(0, "127.0.0.1", () => {
+      this.origin = `http://127.0.0.1:${this.server.address().port}`;
+      resolve(this);
+    }));
+  }
+  close() {
+    const closed = new Promise((r) => this.server.close(r));
+    for (const socket of this.sockets) socket.destroy();
+    return closed;
+  }
+  /// Once no request is open (SSE and sockets are not requests held open here but `/events`, counted as open).
+  idle() {
+    return this.inflight === 0 ? Promise.resolve() : waiting(this.signal, "no request open", (r) => this.idleWaiters.push(r));
+  }
+  /// The request `METHOD path` once it came (or at once where it did).
+  heard(pred) {
+    const found = this.seen.find(pred);
+    if (found) return Promise.resolve(found);
+    return waiting(this.signal, "a request", (resolve) => this.waiters.push({ pred, resolve }));
+  }
+  #note(entry) {
+    if (process.env.LIVE_CONTRACT_TRACE) console.error(`srv> ${entry.method} ${entry.path}`);
+    this.seen.push(entry);
+    this.waiters = this.waiters.filter((w) => (w.pred(entry) ? (w.resolve(entry), false) : true));
+  }
+  #refuse(res, why, status, error) {
+    this.broken.push(why);
+    res.writeHead(status, { "content-type": "application/json" });
+    res.end(JSON.stringify({ error }));
+  }
+  #json(res, status, body, headers = {}) {
+    res.writeHead(status, { "content-type": "application/json", ...headers });
+    res.end(JSON.stringify(body));
+  }
+  /// `validRedirect` of `cloud/src/auth.ts`: the web app's callback on this cloud's origin, an app's, or a loopback
+  /// listener of a command-line client.
+  validRedirect(value) {
+    if (value === `${this.origin}/auth/callback` || validRedirect(value)) return true;
+    try {
+      const url = new URL(value);
+      return url.protocol === "http:" && url.hostname === "127.0.0.1" && Number(url.port) > 0 && url.pathname === "/oauth/callback" && !url.username && !url.password && !url.search && !url.hash;
+    } catch {
+      return false;
+    }
+  }
+  /// `bearerToken` of `cloud/src/auth.ts`.
+  #bearer(req) {
+    const m = CLOUD.bearer.exec(req.headers.authorization ?? "");
+    return m?.[1] ?? null;
+  }
+  /// `readJson` of `cloud/src/auth.ts`.
+  #readJson(req, raw) {
+    if (req.headers["content-type"]?.split(";")[0] !== "application/json") throw new Error("content_type");
+    const body = JSON.parse(raw);
+    if (!body || typeof body !== "object" || Array.isArray(body)) throw new Error("invalid_body");
+    return body;
+  }
+  #tokens(account) {
+    const access = jwtLike("access");
+    const refresh = jwtLike("refresh");
+    this.sessions.set(access, { ...account, kind: "access" });
+    this.sessions.set(refresh, { ...account, kind: "refresh" });
+    this.lastAccess = access;
+    this.lastRefresh = refresh;
+    const now = Math.floor(Date.now() / 1000);
+    // `auth.ts` `Tokens`
+    return { access_token: access, refresh_token: refresh, token_type: "Bearer", subject: account.sub, email: account.email, name: account.name, session_id: account.sid, expires_at: now + 3600, session_expires_at: now + 86400 * 30, refresh_expires_at: now + 86400 * 30 };
+  }
+  #take(req, res) {
+    const chunks = [];
+    this.inflight += 1;
+    res.on("close", () => {
+      this.inflight -= 1;
+      if (this.inflight === 0) for (const w of this.idleWaiters.splice(0)) w();
+    });
+    req.on("data", (c) => chunks.push(c));
+    req.on("end", () => {
+      const raw = Buffer.concat(chunks).toString("utf8");
+      const url = new URL(req.url, this.origin);
+      const entry = { method: req.method, path: url.pathname, url, headers: req.headers, raw };
+      try {
+        if (url.pathname.startsWith("/v1/")) this.#cloud(req, res, entry);
+        else this.#station(req, res, entry);
+      } finally {
+        this.#note(entry);
+      }
+    });
+  }
+  #cloud(req, res, { method, path: p, url, raw }) {
+    // `login.ts` `googleStart` (the browser's request, made by the test as the browser would)
+    if (method === "GET" && p === "/v1/auth/google/start") {
+      const state = url.searchParams.get("state") ?? "";
+      const challenge = url.searchParams.get("code_challenge") ?? "";
+      const callback = url.searchParams.get("redirect_uri") ?? "";
+      // (`googleStart`: the name cut to 80 UTF-16 units, never refused for its length)
+      const name = (url.searchParams.get("name") ?? "").slice(0, 80);
+      if (!this.validRedirect(callback) || !validSecret(state) || !validSecret(challenge) || url.searchParams.get("code_challenge_method") !== "S256") {
+        return this.#refuse(res, `google/start refused: state=${state} challenge=${challenge} redirect_uri=${callback}`, 400, "invalid_login");
+      }
+      // signed in at the provider: back to the app with `code=<id>.<secret>` (`login.ts` `callback`'s `finish`)
+      const id = b64url(randomBytes(32));
+      const secret = b64url(randomBytes(32));
+      this.logins.set(id, { codeHash: digest(secret), challenge, redirect: callback, name, used: false });
+      const finish = new URL(callback);
+      finish.searchParams.set("state", state);
+      finish.searchParams.set("code", `${id}.${secret}`);
+      res.writeHead(302, { location: finish.toString() });
+      return res.end();
+    }
+    // `index.ts` `/v1/auth/token` and `login.ts` `exchange`
+    if (method === "POST" && p === "/v1/auth/token") {
+      let body;
+      try {
+        body = this.#readJson(req, raw);
+      } catch (e) {
+        return this.#refuse(res, `/v1/auth/token body refused: ${e.message}`, 400, "invalid_request");
+      }
+      if (typeof body.code !== "string") return this.#refuse(res, "/v1/auth/token: no code", 401, "unauthorized");
+      const [id, secret, extra] = body.code.split(".");
+      if (!validSecret(id) || !validSecret(secret) || extra !== undefined || !validSecret(body.code_verifier) || typeof body.redirect_uri !== "string") {
+        return this.#refuse(res, `/v1/auth/token refused: code_verifier=${body.code_verifier} redirect_uri=${body.redirect_uri}`, 401, "unauthorized");
+      }
+      const attempt = this.logins.get(id);
+      if (!attempt || attempt.used || digest(secret) !== attempt.codeHash || digest(body.code_verifier) !== attempt.challenge || body.redirect_uri !== attempt.redirect) {
+        return this.#refuse(res, "/v1/auth/token: invalid_grant (verifier, code or redirect_uri not the login's)", 401, "invalid_grant");
+      }
+      attempt.used = true;
+      return this.#json(res, 200, this.#tokens({ sub: "u-live", email: "lin@example.com", name: "Lin", sid: b64url(randomBytes(16)) }));
+    }
+    // `index.ts` `/v1/auth/refresh` and `/v1/auth/logout`
+    if (method === "POST" && (p === "/v1/auth/refresh" || p === "/v1/auth/logout")) {
+      const token = this.#bearer(req);
+
+      const account = token ? this.sessions.get(token) : null;
+      if (!account || account.kind !== "refresh") return this.#refuse(res, `${p}: no refresh token as its bearer`, 401, "unauthorized");
+      let body;
+      try {
+        body = this.#readJson(req, raw);
+      } catch (e) {
+        return this.#refuse(res, `${p} body refused: ${e.message}`, 400, "invalid_request");
+      }
+      if (p === "/v1/auth/refresh") {
+        if (!validId(body.request_id)) return this.#refuse(res, `/v1/auth/refresh: request_id ${body.request_id} is no ULID`, 400, "invalid_request");
+        // `account.ts` `refresh`: the refresh token that just rotated, asked again (a refresh raced by another, an
+        // answer lost), is answered the same credentials, never taken as reuse
+        if (this.retried.has(token)) {
+          this.retries += 1;
+          return this.#json(res, 200, this.retried.get(token));
+        }
+        // (the refresh token rotates, its access token stays expired)
+        this.rotations += 1;
+        const tokens = this.#tokens(account);
+        this.retried.set(token, tokens);
+        return this.#json(res, 200, tokens);
+      }
+      if (typeof body.all !== "boolean") return this.#refuse(res, "/v1/auth/logout: all is no boolean", 400, "invalid_request");
+      this.sessions.delete(token);
+      return this.#json(res, 200, { ok: true });
+    }
+    // still.fail's changelog is anyone's (`api.ts` `serveChangelog`)
+    if (method === "GET" && p === "/v1/changelog") return this.#json(res, 200, { entries: [] });
+    // every other route is an account's: its access token (`api.ts`)
+    const token = this.#bearer(req);
+    const account = token ? this.sessions.get(token) : null;
+    if (!account || account.kind !== "access") return this.#refuse(res, `${method} ${p}: no access token as its bearer`, 401, "unauthorized");
+    if (this.expired.has(token)) return this.#json(res, 401, { error: "token_expired" });
+    // (the cloud down: chats go on over the stations all the same, the root AGENTS.md)
+    if (this.cloudDown) return this.#json(res, 503, { error: "unavailable" });
+    if (method === "GET" && p === "/v1/me") {
+      return this.#json(res, 200, {
+        user: { sub: account.sub, email: account.email, name: account.name },
+        workspaces: [{ id: WS, name: "Contract Workspace", role: "owner", created_at: 1700000000, stations: 1, members: 1 }],
+        relay_urls: [],
+        invitations: [],
+      });
+    }
+    if (method === "GET" && p === `/v1/workspaces/${WS}`) {
+      return this.#json(res, 200, {
+        id: WS, name: "Contract Workspace", rev: 1, role: "owner",
+        members: [{ sub: account.sub, email: account.email, role: "owner" }],
+        stations: [{ id: STATION_ID, name: "Contract Station", online: true }],
+      });
+    }
+    return this.#json(res, 404, { error: "not_found" });
+  }
+  // `api.ts` `socketToken`: `stillfail-events` beside `stillfail-token.<access>`
+  #upgrade(req, socket) {
+    const offered = (req.headers["sec-websocket-protocol"] ?? "").split(",").map((p) => p.trim());
+    const protocol = CLOUD.eventsProtocols.find((p) => offered.includes(p));
+    const m = offered.map((p) => CLOUD.socketToken.exec(p)).find(Boolean);
+    const account = m?.[1] ? this.sessions.get(m[1]) : null;
+    this.#note({ method: "GET", path: new URL(req.url, this.origin).pathname, headers: req.headers, upgrade: true });
+    if (!protocol || !account || account.kind !== "access") {
+      this.broken.push(`/v1/events refused: offered ${offered.join(", ")}`);
+      socket.end("HTTP/1.1 401 Unauthorized\r\n\r\n");
+      return;
+    }
+    const accept = createHash("sha1").update(`${req.headers["sec-websocket-key"]}258EAFA5-E914-47DA-95CA-C5AB0DC85B11`).digest("base64");
+    socket.write(`HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ${accept}\r\nSec-WebSocket-Protocol: ${protocol}\r\n\r\n`);
+    socket.on("error", () => {});
+  }
+  // A station's own routes (`station/src/mesh/serve.ts`), each answer saying the station's build
+  #station(req, res, { method, path: p, url, raw }) {
+    // `station/src/api/oldest.ts` `coreTooOld`: a counted build under OLDEST_CORE is told to update
+    const said = req.headers["stillfail-build"];
+    const m = STATION.buildOf.exec(String(said ?? "").trim());
+    const build = m ? Number(m[1]) : null;
+    if (said === undefined) this.broken.push(`${method} ${p}: said no stillfail-build`);
+    if (build !== null && build >= STATION.countedFrom && build < STATION.oldestCore) {
+      return this.#refuse(res, `${method} ${p}: core build ${said} is under OLDEST_CORE ${STATION.oldestCore}`, 426, "core_too_old");
+    }
+    const headers = { "stillfail-build": this.stationBuild };
+    if (method === "GET" && p === "/events") {
+      res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-cache", ...headers });
+      res.write(": connected\n\n");
+      this.sse.add(res);
+      res.on("close", () => this.sse.delete(res));
+      return;
+    }
+    if (method === "GET" && p === "/overview") return this.#json(res, 200, { id: STATION_ID, name: "Contract Station", online: true }, headers);
+    if (method === "GET" && p === "/chats") return this.#json(res, 200, { chats: [{ id: "chat-1", session: "s-1", thread: 1, title: "Contract chat", lastActiveAt: 1700000000000, unread: false, mine: true }] }, headers);
+    if (method === "GET" && p === "/lock") return this.#json(res, 200, { serves: ["told"], head: null, entries: [] }, headers);
+    if (method === "POST" && p === "/threads/1/messages") {
+      let body;
+      try {
+        body = JSON.parse(raw);
+      } catch {
+        return this.#refuse(res, "POST /threads/1/messages: no JSON body", 400, "bad_request");
+      }
+      if (typeof body.text !== "string" || typeof (body.clientKey ?? body.idem) !== "string") return this.#refuse(res, `POST /threads/1/messages: ${raw}`, 400, "bad_request");
+      this.posted.push(body);
+      this.#json(res, 200, { ok: true, n: 1, clientKey: body.clientKey ?? body.idem }, headers);
+      this.pushSse("thread", { id: 1, entries: [{ id: 1, n: 1, thread: 1, kind: "message", ts: 1700000001000, authorKind: "human", author: "u-live", authorName: "Lin", text: body.text, attachments: [], quotes: [], at: 1700000001000, clientKey: body.clientKey ?? body.idem }] }, "ev-1");
+      return;
+    }
+    return this.#json(res, 404, { error: "no route" }, headers);
+  }
+  pushSse(event, data, id) {
+    const payload = `${id ? `id: ${id}\n` : ""}event: ${event}\ndata: ${JSON.stringify(data)}\n\n`;
+    for (const res of this.sse) res.write(payload);
+  }
+}
+
+let settleIds = 9000;
+/// Until the core asks the cloud nothing more of itself: no request open, and none begun across two round trips to
+/// the core (what it was about to send by then is sent).
+async function settle(core, server) {
+  for (;;) {
+    await server.idle();
+    const before = server.seen.length;
+    await core.call(settleIds++, "prefs.get", {});
+    await core.call(settleIds++, "prefs.get", {});
+    if (server.seen.length === before && server.inflight === 0) return;
+  }
+}
+
+/// Once the file at `file` says what `pred` takes, read again after each round trip to the core (the core writes it on
+/// its own thread, so each answer of a call is a turn of it past). Never a watch: macOS's file events start only some
+/// time after `fs.watch` returns, so a write just then is never told (it hung here 2 runs in 48 under load).
+async function untilFile(file, pred, core) {
+  const holds = () => {
+    try {
+      return pred(fs.readFileSync(file, "utf8"));
+    } catch {
+      return false;
+    }
+  };
+  while (!holds()) await core.call(settleIds++, "prefs.get", {});
+}
+
+const bearerOf = (e) => /^Bearer (.+)$/.exec(e.headers?.authorization ?? "")?.[1] ?? null;
+
+/// The browser's part of a sign-in: open the URL the core gave, follow still.fail cloud to the app's callback.
+async function browse(url) {
+  const res = await fetch(url, { redirect: "manual" });
+  const location = res.headers.get("location");
+  return { status: res.status, query: location ? new URL(location).search : null };
+}
+
+test("live contract: the contract read from the cloud's and station's sources", () => {
+  assert.equal(CLOUD.validSecret.source, "^[A-Za-z0-9_-]{43}$");
+  assert.ok(validId("01ARZ3NDEKTSV4RRFFQ69G5FAV") && !validId("81ARZ3NDEKTSV4RRFFQ69G5FAV"));
+  assert.ok(CLOUD.appRedirects.includes("stillfail://auth/callback"));
+  assert.deepEqual(CLOUD.eventsProtocols, ["stillfail-events"]);
+  // The core keeps the same floor for stations as the TypeScript core (`station_build.pion` `OLDEST_STATION`).
+  const pionOldest = numberOf(read("pion/client-core/packages/sync/src/station_build.pion"), "station_build.pion", "OLDEST_STATION");
+  assert.equal(pionOldest, OLDEST_STATION, "pion/client-core OLDEST_STATION follows client/core-ts/src/station/oldest.ts");
+});
+
+/// What a test that ran out of time was at: its step, what the servers heard and the core said last; every wait of
+/// its core and servers ends with it (`waiting`), so its `finally` lets go of them.
+function onAbort(t, core, server, state) {
+  core.signal = t.signal;
+  server.signal = t.signal;
+  t.signal.addEventListener("abort", () => {
+    // (its signal aborts as it ends too: said only of one stopped short)
+    if (state.ended) return;
+    const heard = server.seen.slice(-25).map((e) => `${e.method} ${e.path}${e.upgrade ? " (upgrade)" : ""} bearer=${(bearerOf(e) ?? "").slice(0, 12)}`);
+    console.error(`[live contract] stopped at: ${state.step}\n  heard:\n    ${heard.join("\n    ")}\n  said:\n    ${core.messages.slice(-12).map((m) => JSON.stringify(m).slice(0, 240)).join("\n    ")}\n  inflight=${server.inflight} broken=${JSON.stringify(server.broken)}\n  stderr: ${core.stderr.slice(-1500)}\n  state: ${state.dump?.() ?? ""}`);
+  });
+}
+
+test("live contract: sign-in, /v1/me, a workspace, refresh, /v1/events and sign-out as still.fail cloud takes them", { timeout: 60_000 }, async (t) => {
+  const cloud = await new Loopback().listen();
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), "pion-live-contract-cloud-"));
+  const core = new Core(dataDir, cloud.origin);
+  const state = {
+    step: "start",
+    dump: () => {
+      let kept = "";
+      try {
+        kept = fs.readFileSync(path.join(dataDir, "accounts"), "utf8").replace(/"(access|refresh)":"([^"]{12})[^"]*"/g, '"$1":"$2…"');
+      } catch (e) {
+        kept = String(e);
+      }
+      return `last refresh given ${String(cloud.lastRefresh).slice(0, 12)}…, rotations ${cloud.rotations}, retries ${cloud.retries}; <dir>/accounts: ${kept}`;
+    },
+  };
+  onAbort(t, core, cloud, state);
+  try {
+    await core.waitFor((m) => m.id === 0 && m.auth);
+    // auth.begin: the URL to open, as `accounts.ts` `beginSignIn` makes it
+    const begun = await core.call(1, "auth.begin", { redirect_uri: "stillfail://auth/callback", return_to: "/", name: "Lin's Mac & Co" });
+    assert.ok(begun.ok?.url, JSON.stringify(begun));
+    const start = new URL(begun.ok.url);
+    assert.equal(start.origin + start.pathname, `${cloud.origin}/v1/auth/google/start`);
+    assert.deepEqual([...start.searchParams.keys()], ["state", "code_challenge", "code_challenge_method", "redirect_uri", "name"]);
+    assert.ok(validSecret(begun.ok.state), `state ${begun.ok.state} is a secret cloud takes`);
+    assert.equal(start.searchParams.get("state"), begun.ok.state);
+    assert.equal(start.searchParams.get("name"), "Lin's Mac & Co");
+    assert.ok(!begun.ok.url.includes("://auth/callback"), "redirect_uri goes percent-encoded");
+    // the browser: still.fail cloud takes the start and sends it back with a code
+    const back = await browse(begun.ok.url);
+    assert.equal(back.status, 302, `google/start refused: ${cloud.broken.join("; ")}`);
+    // auth.complete: the code exchanged at /v1/auth/token with the verifier begun
+    const done = await core.call(2, "auth.complete", { query: back.query });
+    assert.equal(done.ok?.account?.email, "lin@example.com", `${JSON.stringify(done)} ${cloud.broken.join("; ")}`);
+    // /v1/me and the workspace with the access token
+    const synced = await core.call(3, "cloud.sync", { workspace: WS });
+    assert.equal(synced.ok?.email, "lin@example.com", JSON.stringify(synced));
+    state.step = "events socket";
+    // the account's events socket: `stillfail-events` beside `stillfail-token.<access>`
+    await cloud.heard((e) => e.upgrade && e.path === "/v1/events");
+    state.step = "settle before expiry";
+    // what the socket's opening reads (`/v1/me`, the workspaces linked) done with, the access token expires
+    await settle(core, cloud);
+    const first = cloud.lastAccess;
+    cloud.expired.add(first);
+    const rotated = cloud.rotations;
+    state.step = "401 and refresh";
+    // a 401: refreshed with the refresh token as bearer and a ULID request_id (checked as `index.ts` does)
+    await core.call(4, "cloud.sync", { workspace: WS });
+    await cloud.heard((e) => e.path === "/v1/auth/refresh");
+    assert.equal(cloud.rotations, rotated + 1, `refreshed once: ${cloud.broken.join("; ")}`);
+    const fresh = cloud.lastAccess;
+    assert.notEqual(fresh, first);
+    state.step = "rotated tokens kept in <dir>/accounts";
+    // the core took the new tokens: kept in `<dir>/accounts` in the turn they are installed in, so what is asked of
+    // the core after that is asked of it with them
+    await untilFile(path.join(dataDir, "accounts"), (text) => text.includes(cloud.lastRefresh), core);
+    state.step = "settle after refresh";
+    await settle(core, cloud);
+    state.step = "cloud.sync with the new token";
+    const from = cloud.seen.length;
+    const again = await core.call(5, "cloud.sync", { workspace: WS });
+    assert.equal(again.ok?.stations, 1, `the workspace read with the new token and committed: ${JSON.stringify(again)}`);
+    const read = cloud.seen.slice(from).filter((e) => e.path === "/v1/me" || e.path === `/v1/workspaces/${WS}`);
+    assert.ok(read.some((e) => e.path === "/v1/me") && read.some((e) => e.path === `/v1/workspaces/${WS}`), "both read");
+    // (with a token a refresh gave: the first, or one after it where a read that met the old token refreshed again)
+    for (const e of read) {
+      const bearer = bearerOf(e);
+      assert.ok(bearer !== first && !cloud.expired.has(bearer) && cloud.sessions.get(bearer)?.kind === "access", `${e.path} with a token a refresh gave`);
+    }
+    state.step = "expired token refused";
+    // the expired token stays refused (an old bearer answered 401 `token_expired`, never taken)
+    const old = await fetch(`${cloud.origin}/v1/me`, { headers: { authorization: `Bearer ${first}` } });
+    assert.equal(old.status, 401);
+    const refreshed = await core.call(6, "auth.refresh", {});
+    assert.ok(refreshed.ok !== undefined, JSON.stringify(refreshed));
+    state.step = "sign-out";
+    // sign-out: /v1/auth/logout with the refresh token, `{ all: false }`
+    const out = await core.call(7, "auth.signOut", { account: "u-live" });
+    assert.ok(out.ok !== undefined, JSON.stringify(out));
+    const logout = await cloud.heard((e) => e.path === "/v1/auth/logout");
+    assert.equal(JSON.parse(logout.raw).all, false, "one session signed out, not all");
+    assert.deepEqual(cloud.broken, [], "every request is one still.fail cloud takes");
+  } finally {
+    state.ended = true;
+    await core.stop();
+    await cloud.close();
+    fs.rmSync(dataDir, { recursive: true, force: true });
+  }
+});
+
+/// A release's build, counted and over every floor (`oldest.ts` `COUNTED_FROM`, `OLDEST_CORE`).
+const BUILD = "0.1.99999";
+
+/// A device signed in already, its tokens ones the loopback cloud gave.
+function signedIn(dataDir, server) {
+  const access = jwtLike("access");
+  const refresh = jwtLike("refresh");
+  const account = { sub: "u-live", email: "lin@example.com", name: "Lin", sid: "s" };
+  server.sessions.set(access, { ...account, kind: "access" });
+  server.sessions.set(refresh, { ...account, kind: "refresh" });
+  fs.writeFileSync(path.join(dataDir, "accounts"), JSON.stringify([{ sub: "u-live", email: "lin@example.com", name: "Lin", picture: "", access, refresh, access_expires: 1900000000, session: "01ARZ3NDEKTSV4RRFFQ69G5FAV" }]));
+}
+
+test("live contract: a station's stream, chats, lock and a message sent, each saying the build both ways", { timeout: 60_000 }, async (t) => {
+  const station = await new Loopback().listen();
+  station.cloudDown = true;
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), "pion-live-contract-station-"));
+  signedIn(dataDir, station);
+  const core = new Core(dataDir, station.origin);
+  const state = { step: "station" };
+  onAbort(t, core, station, state);
+  try {
+    await core.waitFor((m) => m.id === 0 && m.auth);
+    // the host says the app's build (`client.device`), which every station request says on
+    const device = await core.call(9, "client.device", { app: "desktop", build: BUILD });
+    assert.ok(!device.error, JSON.stringify(device));
+    const connect = await core.call(1, "station.connect", { station: STATION_ID });
+    assert.equal(connect.ok?.connecting, true, JSON.stringify(connect));
+    // its stream, then what a stream opening reads: the chats and the lock (`GET /lock?after=`)
+    await station.heard((e) => e.method === "GET" && e.path === "/events");
+    await station.heard((e) => e.method === "GET" && e.path === "/chats");
+    const lock = await station.heard((e) => e.method === "GET" && e.path === "/lock");
+    assert.equal(lock.url.searchParams.get("after"), "-1");
+    // a message to the chat the station listed (once the core holds its list: `chats.changed`), posted once, as the
+    // station takes it
+    await core.waitFor((m) => m.event === "chats.changed", "the station's chats held");
+    const sent = await core.call(2, "chat.send", { station: STATION_ID, session: "s-1", text: "contract hello" });
+    assert.ok(!sent.error, JSON.stringify(sent));
+    await station.heard((e) => e.method === "POST" && e.path === "/threads/1/messages");
+    assert.equal(station.posted.length, 1);
+    assert.equal(station.posted[0].text, "contract hello");
+    // every station request said this core's build (`stillfail-build`), and none was under OLDEST_CORE
+    const stationAsks = station.seen.filter((e) => !e.path.startsWith("/v1/"));
+    assert.ok(stationAsks.length >= 4);
+    for (const e of stationAsks) assert.equal(e.headers["stillfail-build"], BUILD, `${e.method} ${e.path} said the app's build`);
+    assert.ok(stationAsks.some((e) => e.path === "/events") && stationAsks.some((e) => e.method === "POST"), "the stream, reads and a write each said it");
+    assert.deepEqual(station.broken, [], "every request is one still.fail cloud and the station take");
+  } finally {
+    state.ended = true;
+    await core.stop();
+    await station.close();
+    fs.rmSync(dataDir, { recursive: true, force: true });
+  }
+});
+
+test("live contract: a station under OLDEST_STATION is refused as too old (426 station_too_old)", { timeout: 60_000 }, async (t) => {
+  const station = await new Loopback().listen();
+  station.stationBuild = `0.1.${OLDEST_STATION - 1}`;
+  station.cloudDown = true;
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), "pion-live-contract-old-"));
+  signedIn(dataDir, station);
+  const core = new Core(dataDir, station.origin);
+  const state = { step: "station" };
+  onAbort(t, core, station, state);
+  try {
+    await core.waitFor((m) => m.id === 0 && m.auth);
+    await core.call(1, "station.connect", { station: STATION_ID });
+    await station.heard((e) => e.method === "GET" && e.path === "/events");
+    const read = await core.call(2, "tools.access", { station: STATION_ID });
+    assert.equal(read.error?.code, "station_too_old", JSON.stringify(read));
+    // nothing it said was taken: its stream is refused and opened again later, never read
+    await core.waitFor((m) => m.event === "connection" && m.state === "reconnecting");
+    assert.ok(!station.seen.some((e) => e.path === "/chats"), "a station too old is read nothing of");
+    assert.deepEqual(station.broken, []);
+  } finally {
+    state.ended = true;
+    await core.stop();
+    await station.close();
+    fs.rmSync(dataDir, { recursive: true, force: true });
+  }
+});
