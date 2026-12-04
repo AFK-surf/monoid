@@ -318,7 +318,7 @@ test("a code from elsewhere is taken only when valid, as a client takes it; rend
   assert.equal(quote("a".repeat(3999) + "😀"), "a".repeat(3999), "a surrogate pair is never cut");
 });
 
-test("a notice's code is kept byte for byte as the Pion station keeps it (notice-bodies.json, Pion station_main notice_bodies_test.pion)", () => {
+test("a notice's code is kept byte for byte as the Pion station keeps it (notice-bodies.json, Pion station_ops/station_store notice_bodies_test.pion)", () => {
   const { cases } = JSON.parse(readFileSync(new URL("./notice-bodies.json", import.meta.url), "utf8")) as {
     cases: { key: string; args: [string, NoticeArg][]; restAt?: number; text: string; notice: string }[];
   };

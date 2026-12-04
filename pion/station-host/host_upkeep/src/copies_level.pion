@@ -141,7 +141,7 @@ fn add_all(m : Map[String,Bool], files : Map[String,Int64]) -> Unit { for k in f
 
 // The transcripts a compact head names (manifest.ts `loadLocalTranscriptFiles`): from `<replica>/manifests`, else from
 // the own copy's `head.json` where it encodes to that very manifest.
-fn own_transcripts(w : World, data : String, head : station_replica::Head) -> Result[Option[Map[String,Int64]], String] {
+fn own_transcripts(data : String, head : station_replica::Head) -> Result[Option[Map[String,Int64]], String] {
   let root = match head.transcript_manifest { Some(m) => m; None => return Ok(head.transcript_files) }
   let mut missing = false
   let loaded = station_replica::load_transcript_manifest(root, fn(hash : String, most : Int) -> Result[Option[Bytes], String] {
@@ -254,7 +254,7 @@ fn level_place(w : World, plane : host_mesh::PlaneInbox, stop : AtomicInt, data 
     uploaded += 1
     progress(k, uploaded)
   }
-  let tf = match own_transcripts(w, data, own) { Ok(m) => m; Err(e) => return Err(fail(e)) }
+  let tf = match own_transcripts(data, own) { Ok(m) => m; Err(e) => return Err(fail(e)) }
   let all_tf = tf.unwrap_or(Map::new())
   // (the chats' own files first, then the transcripts: a transcript a file also names is the chat's)
   let lacking_chat : Array[String] = []

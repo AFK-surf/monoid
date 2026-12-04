@@ -5,8 +5,7 @@
 // - Fail-closed target resolution: workspace-scoped, refuses self/rig/unprotected peers, and re-verifies
 //   the peer's domain-separated Ed25519 binding signature (`stationId -> rescueId`) before dialing.
 //
-// Synced 1:1 with `pion/station-main/packages/station_cloud/src/rescue_wire.pion` and
-// `pion/station-main/packages/station_main/src/daemon_rescue_dial.pion`.
+// Synced 1:1 with `pion/station-main/packages/station_cloud/src/rescue_wire.pion`.
 import type { Cloud } from "../cloud/state.ts";
 import { UNPROTECTED } from "../cloud/state.ts";
 import type { Addr, Endpoint, Stream } from "../mesh/endpoint.ts";

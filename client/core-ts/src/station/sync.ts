@@ -2800,7 +2800,8 @@ export class StationsSync {
         const me = this.#me(address);
         const next = me === null ? null : threadAfter(before, entries, me);
         if (next !== null && link) {
-          this.putThread(address, next);
+          // (`before` a copy of what is held: the summary told again unchanged is not written again)
+          if (next !== before) this.putThread(address, next);
           link.viewed.set(id, Math.max(link.viewed.get(id) ?? 0, u64(get(next, "last")) ?? 0));
           link.dirty.delete(id);
           return;

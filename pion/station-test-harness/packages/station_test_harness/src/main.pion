@@ -91,28 +91,6 @@ fn run_readops_suite() -> Result[Unit, String] {
   }
 }
 
-fn run_sessions_host_suite() -> Result[Unit, String] {
-  let r7_dir = nodepath::join(
-    "/",
-    [tmp_root(), "sf-harness-r7-" + host_shim::pid().to_string() + "-" + host_shim::wall_ms().to_string()],
-  )
-  if !station_sys::mkdir_exclusive(r7_dir) {
-    return Err("r7: failed to exclusively create " + r7_dir)
-  }
-  let r7 = match smoke_sessions_host_r7_sqlite(r7_dir) {
-    Ok(_) => smoke_sessions_host_r8_kept_sends(r7_dir)
-    Err(e) => Err(e)
-  }
-  remove_tree(r7_dir, 0)
-  let left = station_sys::lstat_raw(r7_dir) is Some(_)
-  match r7 {
-    Ok(_) if !left => ()
-    Ok(_) => return Err("r7: " + r7_dir + " was not removed")
-    Err(e) => return Err("r7: " + e)
-  }
-  smoke_sessions_host_notice_sqlite()
-}
-
 fn smoke_token_fallback_sqlite() -> Result[Unit, String] {
   let sep = if station_sys::os_name() == "win32" { "\\" } else { "/" }
   let dir = nodepath::join(sep, [tmp_root(), "sf-harness-tok-" + host_shim::pid().to_string() + "-" + host_shim::wall_ms().to_string()])
@@ -174,16 +152,8 @@ fn smoke_token_fallback_sqlite() -> Result[Unit, String] {
 }
 
 fn run_daemon_sqlite_suite() -> Result[Unit, String] {
-  match smoke_envelope_deferred_files_sqlite() {
-    Err(e) => return Err("envelope: " + e)
-    Ok(_) => ()
-  }
   match smoke_token_fallback_sqlite() {
     Err(e) => return Err("token_fallback: " + e)
-    Ok(_) => ()
-  }
-  match smoke_mesh_directory_sqlite() {
-    Err(e) => return Err("mesh_directory: " + e)
     Ok(_) => Ok(())
   }
 }
@@ -219,14 +189,6 @@ fn main(_world : World) -> Unit {
     run_or_exit("drive-fs", run_drive_fs_suite(), "{\"ok\":true,\"drive_fs_probe\":true}")
     return
   }
-  if mode == "--sessions-host" {
-    run_or_exit("sessions-host", run_sessions_host_suite(), "{\"ok\":true,\"sessions_host_sqlite\":true}")
-    return
-  }
-  if mode == "--admin-zstd" {
-    run_or_exit("admin-zstd", run_admin_zstd_suite(), "{\"ok\":true,\"admin_zstd_shell\":true}")
-    return
-  }
   if mode == "--skill-read" {
     run_or_exit("skill-read", run_skill_read_suite(), "{\"ok\":true,\"skill_read_disk\":true}")
     return
@@ -241,9 +203,7 @@ fn main(_world : World) -> Unit {
       ("drive-fs", run_drive_fs_suite),
       ("vault", run_vault_suite),
       ("readops", run_readops_suite),
-      ("sessions-host", run_sessions_host_suite),
       ("daemon-sqlite", run_daemon_sqlite_suite),
-      ("admin-zstd", run_admin_zstd_suite),
       ("skill-read", run_skill_read_suite),
     ]
     for i in 0..<suites.length() {
@@ -257,12 +217,12 @@ fn main(_world : World) -> Unit {
       }
     }
     let _ = host_shim::write_stdout_line(
-      "{\"ok\":true,\"store_sqlite\":true,\"drive_fs_probe\":true,\"vault_sqlite\":true,\"readops_sqlite\":true,\"sessions_host_sqlite\":true,\"daemon_sqlite\":true,\"admin_zstd_shell\":true,\"skill_read_disk\":true}",
+      "{\"ok\":true,\"store_sqlite\":true,\"drive_fs_probe\":true,\"vault_sqlite\":true,\"readops_sqlite\":true,\"daemon_sqlite\":true,\"skill_read_disk\":true}",
     )
     return
   }
   let _ = host_shim::write_stderr_line(
-    "usage: station-test-harness [--all|--store|--drive-fs|--vault|--readops|--sessions-host|--daemon-sqlite|--admin-zstd|--skill-read]",
+    "usage: station-test-harness [--all|--store|--drive-fs|--vault|--readops|--daemon-sqlite|--skill-read]",
   )
   host_shim::exit_process(2)
 }

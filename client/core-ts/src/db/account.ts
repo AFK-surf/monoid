@@ -57,7 +57,7 @@ import { JobsStore } from "./jobs.ts";
 import { KEPT_ALL, KeptValues } from "./kept.ts";
 import { KeptCacheStore } from "./kept-cache.ts";
 import { LogsStore } from "./logs.ts";
-import { type ChatColumnsMade, ensureChatColumns, ensureLetters, giveBackRoomStep, migrate, readSchemaSnapshot, versionOf } from "./schema.ts";
+import { type ChatColumnsMade, ensureChatColumns, ensureLetters, ensureLogNumbers, giveBackRoomStep, migrate, readSchemaSnapshot, versionOf } from "./schema.ts";
 import { SessionsThreadsStore, counted, placeTurn, sameTurns } from "./sessions-threads.ts";
 import { SlackSaidStore } from "./slack-said.ts";
 
@@ -211,6 +211,11 @@ export class AccountDb {
       const was = this.sql.all("SELECT value FROM meta WHERE key = 'account'")[0]?.[0];
       if (was === undefined) this.sql.run("INSERT INTO meta (key, value) VALUES ('account', ?)", [sub]);
       ensureLetters(sql, snapshot);
+      try {
+        ensureLogNumbers(sql, snapshot);
+      } catch {
+        // No room to make them: the logs' numbers are read by their primary keys this time.
+      }
       this.#chats.openMoved(snapshot);
       this.#chats.openSharedSidecar(snapshot);
       this.#logs.openSaid(false, snapshot);

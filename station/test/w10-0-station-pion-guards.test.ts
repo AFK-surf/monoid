@@ -171,7 +171,7 @@ test("W10-0 cache-key isolation and pion-station-main.yml paths dispatch (4 chec
 
   // (3) Editing pion/station-main/ changes station-pion only, keeps pion-reader unchanged,
   //     and matches pion-station-main.yml paths.
-  const mainFile = "pion/station-main/packages/station_main/src/main.pion";
+  const mainFile = "pion/station-main/packages/station_cli/src/cli.pion";
   assert.ok(treeHasFile(baseTree, mainFile), `expected ${mainFile} in checkout`);
   assert.ok(matchesAny(pushPaths, mainFile), `${mainFile} must match pion-station-main.yml paths`);
   {
@@ -373,7 +373,7 @@ test("scripts/check.sh Pion static guards reject negative mutations and allow co
   put("scripts/features-check.ts", "process.exit(0);\n");
   put("scripts/front-generation.ts", "process.exit(0);\n");
   put("scripts/pion-station-hygiene.mjs", "process.exit(0);\n");
-  put("pion/station-main/packages/station_main/src/main.pion", "pub fn ok() -> Int { 1 }\n");
+  put("pion/station-main/packages/station_cli/src/cli.pion", "pub fn ok() -> Int { 1 }\n");
 
   const git = (...args: string[]) => execFileSync("git", args, { cwd: dir, encoding: "utf8" });
   git("init", "-q");
@@ -384,8 +384,8 @@ test("scripts/check.sh Pion static guards reject negative mutations and allow co
   git("commit", "-qm", "base");
 
   const runCheckOn = (code: string) => {
-    put("pion/station-main/packages/station_main/src/main.pion", code);
-    git("add", "pion/station-main/packages/station_main/src/main.pion");
+    put("pion/station-main/packages/station_cli/src/cli.pion", code);
+    git("add", "pion/station-main/packages/station_cli/src/cli.pion");
     return spawnSync("sh", ["scripts/check.sh", "commit"], {
       cwd: dir,
       encoding: "utf8",

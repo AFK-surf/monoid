@@ -311,7 +311,7 @@ export class LogsStore {
   logNumbers(table: LogTable, station: string, id: string): readonly number[] {
     const cacheKey = K(table, station, id);
     const hit = this.#logIndices.get(cacheKey);
-    if (hit) return hit.numbers;
+    if (hit?.whole) return hit.numbers;
     const [key, col] = logColumns(table);
     const numbers = this.#env.sql.all(`SELECT ${col} FROM ${table} WHERE station = ? AND ${key} = ? ORDER BY ${col}`, [station, logId(table, id)]).map((r) => r[0] as number);
     work.logNumbers += numbers.length;
@@ -323,14 +323,29 @@ export class LogsStore {
   logRange(table: LogTable, station: string, id: string, from: number, to: number): Map<number, J> {
     const [key, col] = logColumns(table);
     const out = new Map<number, J>();
-    // Which numbers it holds there: from its index where one is kept, else asked of SQLite (the numbers alone, not their
-    // JSON), so a window read again is read from what is parsed (a chat's window read from SQLite on each of its new
-    // messages was much of what one cost, 2026-11-08) and a long log's every number is not read to open it.
-    const index = this.#logIndices.get(K(table, station, id));
-    const numbers = index ? index.numbers : this.#env.sql.all(`SELECT ${col} FROM ${table} WHERE station = ? AND ${key} = ? AND ${col} BETWEEN ? AND ? ORDER BY ${col}`, [station, logId(table, id), from, to]).map((r) => r[0] as number);
-    if (!index) work.logNumbers += numbers.length;
-    const first = index ? lowerBound(numbers, from) : 0;
-    const end = index ? upperBound(numbers, to) : numbers.length;
+    // Which numbers it holds there: from its index where one is kept that says them, else asked of SQLite (the numbers
+    // alone, not their JSON). A read that goes to the log's end (a chat's window, read again on each new message) keeps
+    // those of `from` on as its index, or adds those before what is kept, so what was read is not read again, as a log
+    // kept whole is not. (A chat's window read from SQLite on each of its new messages was much of what one cost,
+    // 2026-11-08; a long log's every number is not read to open it.)
+    const cacheKey = K(table, station, id);
+    const kept = this.#logIndices.get(cacheKey);
+    let numbers: readonly number[];
+    if (kept?.covers(from)) numbers = kept.numbers;
+    else {
+      const tail = kept !== undefined ? to >= kept.from - 1 : to >= (this.logSpan(table, station, id)?.max ?? -Infinity);
+      const upTo = kept !== undefined && tail ? kept.from - 1 : to;
+      const read = this.#env.sql.all(`SELECT ${col} FROM ${table} WHERE station = ? AND ${key} = ? AND ${col} >= ?${tail && kept === undefined ? "" : ` AND ${col} <= ?`} ORDER BY ${col}`, tail && kept === undefined ? [station, logId(table, id), from] : [station, logId(table, id), from, upTo]).map((r) => r[0] as number);
+      work.logNumbers += read.length;
+      if (!tail) numbers = read;
+      else {
+        const index = new LogIndex(kept === undefined ? read : [...read, ...kept.numbers.slice(lowerBound(kept.numbers, kept.from))], from);
+        this.#logIndices.set(cacheKey, index);
+        numbers = index.numbers;
+      }
+    }
+    const first = lowerBound(numbers, from);
+    const end = upperBound(numbers, to);
     const missing: number[] = [];
     for (let i = first; i < end; i++) {
       const n = numbers[i]!;
@@ -418,7 +433,7 @@ export class LogsStore {
   logSpan(table: LogTable, station: string, id: string): { min: number; max: number; count: number } | null {
     const cacheKey = K(table, station, id);
     const index = this.#logIndices.get(cacheKey);
-    if (index) return index.span;
+    if (index?.whole) return index.span;
     const kept = this.#logSpans.get(cacheKey);
     if (kept !== undefined) return kept === null ? null : { ...kept };
     const [key, col] = logColumns(table);
@@ -432,7 +447,7 @@ export class LogsStore {
   /// How many of `from ..= to` a log holds.
   logCount(table: LogTable, station: string, id: string, from: number, to: number): number {
     const index = this.#logIndices.get(K(table, station, id));
-    if (index) return index.count(from, to);
+    if (index?.covers(from)) return index.count(from, to);
     const [key, col] = logColumns(table);
     return (this.#env.sql.all(`SELECT count(*) FROM ${table} WHERE station = ? AND ${key} = ? AND ${col} BETWEEN ? AND ?`, [station, logId(table, id), from, to])[0]?.[0] as number) ?? 0;
   }
@@ -494,7 +509,8 @@ export class LogsStore {
       }
       // (what was put, unless something was cut too)
       if (changed) this.tellLog(table, station, id, cutAfter === null ? written.map(([n]) => n) : null);
-      if (index) {
+      // (a cut below where a window's index starts leaves it nothing to say: it goes, the next window read makes it anew)
+      if (index && (cutAfter === null || index.whole || cutAfter >= index.from)) {
         index.put(written.map(([n]) => n), cutAfter);
         this.#logIndices.set(cacheKey, index);
       }

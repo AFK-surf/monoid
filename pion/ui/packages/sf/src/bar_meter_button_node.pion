@@ -17,21 +17,36 @@ import "view"
 // button's own value and range, said as it changes; here its look.
 
 ///|
-/// The key in `parent`, a bar key square (the theme's bars' `key`), named `label`, `press` done as it is pressed (given
-/// its node: what it opens goes beside it). In its middle a ring `ring` across, `part()` of it come (0 to 100) in
-/// `color()`'s ink; read out as one button, `value()` its words (none till there are some) and `part()` its range's
-/// place. The node.
+/// The key in `parent`, a round bar key (the theme's bars' `key`, hover ground and optional tip matching `bar_key_node`),
+/// named `label`, `press` done as it is pressed (given its node: what it opens goes beside it). In its middle a ring
+/// (`ring` across, defaulting to `theme().bars.icon`), `part()` of it come (0 to 100) in `color()`'s ink; read out as one
+/// button, `value()` its words (none till there are some) and `part()` its range's place. The node.
 
-pub fn bar_meter_button_node(parent : view::View, label : () -> String, press : (view::View) -> Unit, ring~ : Double, part~ : () -> Double, value~ : () -> String, color~ : () -> Int64, loc~ : String = "") -> view::View {
+pub fn bar_meter_button_node(parent : view::View, label : () -> String, press : (view::View) -> Unit, ring? : Double, part~ : () -> Double, value~ : () -> String, color~ : () -> Int64, tips? : TipLayer, loc~ : String = "") -> view::View {
   // (one key to a screen reader, whatever has come: its name, how far it came as its value and range, said as that
   // changes)
-  headless::button(made_for=loc, parent, label, press, value=value, range=fn() { Some((0.0, part(), 100.0)) }, fn(v, _) {
+  headless::button(made_for=loc, parent, label, press, value=value, range=fn() { Some((0.0, part(), 100.0)) }, fn(v, b) {
+    let side = fn() { theme().bars.key }
     v
-    .width(.By(fn() { Some(theme().bars.key) }), loc="src/controls/bar_meter_button_node.mbt:25:5-26:48@ui")
-    .height(.By(fn() { Some(theme().bars.key) }), loc="src/controls/bar_meter_button_node.mbt:25:5-27:49@ui")
+    .width(.By(fn() { Some(side()) }), loc="src/controls/bar_meter_button_node.mbt:25:5-26:48@ui")
+    .height(.By(fn() { Some(side()) }), loc="src/controls/bar_meter_button_node.mbt:25:5-27:49@ui")
+    .radius(.By(fn() { side() / 2.0 }), loc="src/controls/bar_meter_button_node.mbt:25:5-27:49@ui")
     .lines_up(.Is(Some(.Middle)), loc="src/controls/bar_meter_button_node.mbt:25:5-28:32@ui")
     .lies_along(.Is(.Middle), loc="src/controls/bar_meter_button_node.mbt:25:5-29:28@ui")
     |> ignore
-    progress_ring_node(v, ring, fn() { part() / 100.0 }, color, loc="src/controls/bar_meter_button_node.mbt:31:5-31:64@ui") |> ignore
+    hover_ground_node(v, lit=Some(fn() {
+      b.hovered() || b.pressed() || b.focus_shown()
+    }))
+    match ring {
+      Some(r) => progress_ring_node(v, r, fn() { part() / 100.0 }, color, loc="src/controls/bar_meter_button_node.mbt:31:5-31:64@ui") |> ignore
+      Option::None => progress_ring_live_node(v, fn() { theme().bars.icon }, fn() { part() / 100.0 }, color, loc="src/controls/bar_meter_button_node.mbt:31:5-31:64@ui") |> ignore
+    }
+    match tips {
+      Some(tl) => tip_node(tl, v, fn() {
+        let s = value()
+        if s != "" { s } else { label() }
+      }) |> ignore
+      Option::None => ()
+    }
   }, loc="src/controls/bar_meter_button_node.mbt:24:3-32:5@ui")
 }

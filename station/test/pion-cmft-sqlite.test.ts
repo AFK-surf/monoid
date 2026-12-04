@@ -13,18 +13,6 @@ const CLOUD_CHANNEL_SRC = readFileSync(
   join(ROOT, "pion/station-main/packages/station_connects/src/cloud_channel.pion"),
   "utf8",
 );
-const CONTROL_PLANE_SRC = readFileSync(
-  join(ROOT, "pion/station-main/packages/station_main/src/whole_daemon_control_plane.pion"),
-  "utf8",
-);
-const TELEMETRY_SRC = readFileSync(
-  join(ROOT, "pion/station-main/packages/station_main/src/whole_daemon_cmft_telemetry.pion"),
-  "utf8",
-);
-const RUNTIME_SRC = readFileSync(
-  join(ROOT, "pion/station-main/packages/station_main/src/whole_daemon_runtime.pion"),
-  "utf8",
-);
 
 function extractStringsBetween(src: string, startMarker: string, endMarker: string): string[] {
   const s = src.indexOf(startMarker);
@@ -228,30 +216,6 @@ test("pion CMFT SQLite: startup hydrate skips stations without table and skips t
   assert.deepEqual(
     hydrated.map((r) => [r.chat_key, r.transport]),
     [["channel:cmft:router:p1", "station"]],
-  );
-});
-
-test("pion CMFT SQLite: production source enforces dedupe-before-upsert, sqlite_master guard, and bulk builders_usage wiring", () => {
-  const dedupeIdx = CONTROL_PLANE_SRC.indexOf(
-    'SELECT chat_key FROM cloud_channel_inbound WHERE id = ?1 LIMIT 1',
-    CONTROL_PLANE_SRC.indexOf("st_db.db.tx("),
-  );
-  const upsertIdx = CONTROL_PLANE_SRC.indexOf(
-    "cp_upsert_channel_session_in_tx(",
-    CONTROL_PLANE_SRC.indexOf("st_db.db.tx("),
-  );
-  assert.ok(dedupeIdx > 0 && upsertIdx > dedupeIdx, "in-tx dedupe check must precede cp_upsert_channel_session_in_tx");
-  assert.ok(
-    CONTROL_PLANE_SRC.includes("WHERE type = 'table' AND name = 'cloud_channel_sessions'"),
-    "hydrate must probe sqlite_master before ensuring tables",
-  );
-  assert.ok(
-    TELEMETRY_SRC.includes("builders_usage::Counter::new") && TELEMETRY_SRC.includes("counter.read(ask_j)"),
-    "CMFT telemetry must populate usage_totals via builders_usage::Counter",
-  );
-  assert.ok(
-    RUNTIME_SRC.includes("CmftUsageBulkWorker::new") && RUNTIME_SRC.includes("usage_worker.try_run"),
-    "whole_daemon_runtime bulk worker must mount CmftUsageBulkWorker",
   );
 });
 

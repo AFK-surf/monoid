@@ -834,6 +834,24 @@ export function ensureLetters(sql: Sql, snapshot?: SchemaSnapshot): void {
   sql.exec("CREATE TABLE IF NOT EXISTS letter (station TEXT NOT NULL, thread INTEGER NOT NULL, n INTEGER NOT NULL, json TEXT NOT NULL, PRIMARY KEY (station, thread, n)) WITHOUT ROWID");
 }
 
+/// The numbers a log holds (a thread's entries and letters, a session's transcript), apart from its items: each item's
+/// JSON, kilobytes, is kept in the row beside its number (WITHOUT ROWID), so a log's numbers, span or count read by the
+/// primary key read every leaf page of it (a chat's letters four rows a page): a busy station's burst of letters read a
+/// thousand pages of each chat it named to say whether the chat was behind (`event.letters` 2.7 s of a phone's
+/// `chat.open`, `put.letter` 41 ms of it, 2026-12-04). These indexes hold the numbers alone (a page holds some 150
+/// chats' worth), so those reads are of them only (`logs.ts` `logNumbers`, `logSpan`, `logCount`). Made where missing at
+/// every open, as `said`; made of the logs held once, in one statement each.
+export const LOG_NUMBERS: readonly (readonly [string, string])[] = [
+  ["entry_n", "CREATE INDEX IF NOT EXISTS entry_n ON entry (station, thread, n)"],
+  ["letter_n", "CREATE INDEX IF NOT EXISTS letter_n ON letter (station, thread, n)"],
+  ["transcript_n", "CREATE INDEX IF NOT EXISTS transcript_n ON transcript (station, session, i)"],
+];
+
+export function ensureLogNumbers(sql: Sql, snapshot?: SchemaSnapshot): void {
+  const has = (name: string) => snapshot ? snapshot.indexes.has(name) : sql.all("SELECT 1 FROM sqlite_master WHERE type = 'index' AND name = ?", [name]).length > 0;
+  for (const [name, statement] of LOG_NUMBERS) if (!has(name)) sql.exec(statement);
+}
+
 /// Where a station said a chat of its went (`moved`: station/src/replica/handover.ts, its `409 moved`, `GET /moved`,
 /// `chat-moved`): by the station it left (`station`, its address) and the chat's session, the station it is on now (its
 /// address), its thread on the one it left (`thread`) and there (`there`); `came`, said by the one it went to (its row's

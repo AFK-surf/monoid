@@ -562,7 +562,9 @@ class SharedHubLink {
           ["stillfail-follows", "1"],
           ["stillfail-spared", "1"],
           ["stillfail-live-rates", "1"],
-          ["stillfail-idempotent", "1"],
+          // No `stillfail-idempotent` (a stream is no write) and no build (the Hub does not know it): with the one and
+          // not the other, Requests.stream's version check (oldest.ts) takes the reply for a station from before build
+          // numbers and fails the stream as station_too_old. Answers the station gives itself say both.
         ],
         body: pull,
         via: "hub",

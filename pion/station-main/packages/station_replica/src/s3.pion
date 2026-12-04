@@ -546,6 +546,7 @@ pub fn sign_s3_request(
       None => ()
     }
   }
+  headers.set("host", host_header)
   headers.set("x-amz-content-sha256", payload_hash)
   headers.set("x-amz-date", amz.amz_date)
   headers.set(
@@ -632,6 +633,25 @@ fn S3Client::request(
     Ok(res) => Ok(res)
     Err(_) => Err(S3ErrorKind::Offline)
   }
+}
+
+/// PUT, GET and LIST requests used by the host's backup worker.
+pub fn S3Client::object_request(
+  self : S3Client,
+  method_name : String,
+  key : String,
+  query : Map[String, String],
+  body : Bytes,
+) -> Result[Bytes, S3ErrorKind] {
+  let extra : Map[String, String] = Map::new()
+  if method_name == "PUT" { extra.set("content-type", "application/octet-stream") }
+  let res = self.request(method_name, key, query, body, extra)?
+  if res.status >= 200 && res.status < 300 { return Ok(res.body) }
+  Err(match res.status {
+    401 | 403 => S3ErrorKind::Auth
+    404 => S3ErrorKind::NotFound
+    status => S3ErrorKind::HttpError(status, "")
+  })
 }
 
 /// Computes deterministic S3 privacy-preserving HMAC tags matching `S3Place` in `station/src/replica/s3.ts`.
