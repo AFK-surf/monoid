@@ -6,6 +6,7 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle | Android idle PSS |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [e25cd371d](https://github.com/AFK-surf/monoid/commit/e25cd371d8ad38051f95ce1c4833be6cfd11a988) fix(pion-core): drop the rest of the self-capturin | 0 | 0 | 0 | 32.1 |  | 30.92 | 59.37 | 125.19 | 123.86 |
 | [81b5a7719](https://github.com/AFK-surf/monoid/commit/81b5a77194d469910577e08b9e9fe607e90a2905) test(pion): check pion/rules tests with release-ke | 0 | 0 | 0 | 32.1 |  | 30.92 | 59.37 | 125.19 | 123.86 |
 | [49eaa5a7a](https://github.com/AFK-surf/monoid/commit/49eaa5a7a326a233dbfb3571584ecfd8cf7611ba) fix(station-host): serve member reads, status and  | 0 | 0 | 0 | 32.1 |  | 30.92 | 59.37 | 125.19 | 123.86 |
 | [989b587da](https://github.com/AFK-surf/monoid/commit/989b587da4cee07ced45bea62f456dcecf99d181) feat(pion/client-core): send the device's claim, t | 0 | 0 | 0 | 32.1 |  | 30.92 | 59.37 | 125.19 | 123.86 |
@@ -45,12 +46,12 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [6d49c8b99](https://github.com/AFK-surf/monoid/commit/6d49c8b99f0584cf737ef335e21d289a46f8af4e) fix(updater): write E2E marker files atomically an | 0 | 0 | 0 | 32.08 |  | 30.9 | 59.33 | 124.95 | 135.44 |
 | [416a65b25](https://github.com/AFK-surf/monoid/commit/416a65b25ed410132c7eb85e1520f4d8061e019e) feat(mbui/win,linux): integrate Pion immutable ver | 0 | 0 | 0 | 32.08 |  | 30.9 | 59.33 | 124.91 | 129.94 |
 | [c0e7b0f34](https://github.com/AFK-surf/monoid/commit/c0e7b0f3416ba1aad6cb530945783ff053964fb0) refactor(station): remove the station-wide turn qu | 0 | 0 | 0 | 32.08 |  | 30.89 | 59.33 | 125.96 | 125.95 |
-| [4dd37e585](https://github.com/AFK-surf/monoid/commit/4dd37e5856b1e912f51c9052753eb12fa7700ccd) feat(pion/client-core): carry the person's Git com | 0 | 0 | 0 | 32.08 |  | 30.89 | 59.33 | 122.39 | 117.96 |
 
 ## Minimal framework baseline (`libs/ui` `demo`)
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [e25cd371d](https://github.com/AFK-surf/monoid/commit/e25cd371d8ad38051f95ce1c4833be6cfd11a988) fix(pion-core): drop the rest of the self-capturin | 0.63 | 0.82 | 3.18 | 4.18 | 7.79 | 2.36 | 6.58 | 57.79 |
 | [81b5a7719](https://github.com/AFK-surf/monoid/commit/81b5a77194d469910577e08b9e9fe607e90a2905) test(pion): check pion/rules tests with release-ke | 0.63 | 0.82 | 3.18 | 4.18 | 7.79 | 2.36 | 6.58 | 57.67 |
 | [49eaa5a7a](https://github.com/AFK-surf/monoid/commit/49eaa5a7a326a233dbfb3571584ecfd8cf7611ba) fix(station-host): serve member reads, status and  | 0.63 | 0.82 | 3.18 | 4.18 | 7.79 | 2.36 | 6.58 | 58.12 |
 | [989b587da](https://github.com/AFK-surf/monoid/commit/989b587da4cee07ced45bea62f456dcecf99d181) feat(pion/client-core): send the device's claim, t | 0.63 | 0.82 | 3.18 | 4.18 | 7.79 | 2.36 | 6.58 | 57.79 |
@@ -90,4 +91,3 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [6d49c8b99](https://github.com/AFK-surf/monoid/commit/6d49c8b99f0584cf737ef335e21d289a46f8af4e) fix(updater): write E2E marker files atomically an | 0.63 | 0.82 | 3.17 | 4.17 | 7.78 | 2.35 | 6.56 | 59.15 |
 | [416a65b25](https://github.com/AFK-surf/monoid/commit/416a65b25ed410132c7eb85e1520f4d8061e019e) feat(mbui/win,linux): integrate Pion immutable ver | 0.63 | 0.82 | 3.17 | 4.17 | 7.78 | 2.35 | 6.56 | 58.87 |
 | [c0e7b0f34](https://github.com/AFK-surf/monoid/commit/c0e7b0f3416ba1aad6cb530945783ff053964fb0) refactor(station): remove the station-wide turn qu | 0.63 | 0.82 | 3.17 | 4.17 | 7.78 | 2.35 | 6.56 | 59.02 |
-| [4dd37e585](https://github.com/AFK-surf/monoid/commit/4dd37e5856b1e912f51c9052753eb12fa7700ccd) feat(pion/client-core): carry the person's Git com | 0.63 | 0.82 | 3.17 | 4.17 | 7.78 | 2.35 | 6.56 | 59.03 |
