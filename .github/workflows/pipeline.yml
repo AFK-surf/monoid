@@ -1018,6 +1018,14 @@ jobs:
       - run: git config --global core.autocrlf false
       - uses: actions/checkout@v5
       - uses: ./.github/actions/node
+      # Key by rustc -vV + both Cargo.lock files (single 32-hex id -> cache-prune kind `launcher-windows`):
+      # omitting rustc left an exact hit on an older image's target/ that recompiled every crate from scratch on every run.
+      - name: Cache key (rustc + Cargo.lock)
+        id: cargo-key
+        run: |
+          k="$({ rustc -vV; cat station/native/launcher/Cargo.lock station/native/screen/Cargo.lock; } | sha256sum | cut -c1-32)"
+          test "${#k}" -eq 32
+          echo "key=launcher-windows-$k" >> "$GITHUB_OUTPUT"
       - uses: actions/cache@v4
         with:
           path: |
@@ -1025,19 +1033,32 @@ jobs:
             ~/.cargo/git
             station/native/launcher/target
             station/native/screen/target
-          key: launcher-windows-${{ hashFiles('station/native/launcher/Cargo.lock', 'station/native/screen/Cargo.lock') }}
+          key: ${{ steps.cargo-key.outputs.key }}
           restore-keys: launcher-windows-
-      - name: The launcher's tests on Windows
+      # Disjoint Cargo workspaces (separate target/ dirs): run side by side with 2 build jobs each on the 4-vCPU VM
+      # so even a cold rustc-bump rebuild finishes well inside the 5-minute cap.
+      - name: The launcher's and screen's tests on Windows
         env:
           CARGO_INCREMENTAL: '0'
+          CARGO_BUILD_JOBS: '2'
         run: |
           export STILLFAIL_NODE="$(command -v node)"
-          cargo test --manifest-path station/native/launcher/Cargo.toml --locked -- --test-threads=1
-      # Its service pipe's security (svc_pipe.rs) and the rest of stillfail-screen's tests, which only Windows runs.
-      - name: The screen's tests on Windows
-        env:
-          CARGO_INCREMENTAL: '0'
-        run: cargo test --manifest-path station/native/screen/Cargo.toml --locked -- --test-threads=1
+          (cargo test --manifest-path station/native/launcher/Cargo.toml --locked -- --test-threads=1) > "$RUNNER_TEMP/launcher-test.log" 2>&1 &
+          pid_launcher=$!
+          (cargo test --manifest-path station/native/screen/Cargo.toml --locked -- --test-threads=1) > "$RUNNER_TEMP/screen-test.log" 2>&1 &
+          pid_screen=$!
+          rc_launcher=0
+          rc_screen=0
+          wait "$pid_launcher" || rc_launcher=$?
+          wait "$pid_screen" || rc_screen=$?
+          echo "::group::launcher tests (exit $rc_launcher)"
+          cat "$RUNNER_TEMP/launcher-test.log"
+          echo "::endgroup::"
+          echo "::group::screen tests (exit $rc_screen)"
+          cat "$RUNNER_TEMP/screen-test.log"
+          echo "::endgroup::"
+          [ "$rc_launcher" -eq 0 ] || { echo "::error::launcher tests failed ($rc_launcher)"; exit "$rc_launcher"; }
+          [ "$rc_screen" -eq 0 ] || { echo "::error::screen tests failed ($rc_screen)"; exit "$rc_screen"; }
 
   # The desktop's accessibility trees on Windows (station/test/ui-live.test.ts): the agent-desktop.exe a Windows station
   # carries (the native part agent-desktop) driving Notepad through the agents' computer tool, on GitHub's Windows,
