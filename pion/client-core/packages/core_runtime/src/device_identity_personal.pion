@@ -30,6 +30,9 @@ pub struct PersonalKeep {
   set_plain : (String, Bytes, (Result[Unit, String]) -> Unit) -> Unit
   delete_plain : (String, (Result[Unit, String]) -> Unit) -> Unit
   ask : (String, (Result[Unit, String]) -> Unit) -> Unit
+  /// What is sealed under each key, the person asked once (`secure.getMany`, `user: true`); a sealed key let go of.
+  get_sealed_many : (Array[String], String, (Result[Array[Option[Bytes]], String]) -> Unit) -> Unit
+  delete_sealed : (String, (Result[Unit, String]) -> Unit) -> Unit
 }
 
 /// Give the person's own lock key its stores (once, as the session starts).
@@ -450,6 +453,8 @@ fn runtime_personal_keep(sh : shell::Shell) -> PersonalKeep {
     set_plain: fn(key : String, v : Bytes, k : (Result[Unit, String]) -> Unit) -> Unit { storage_set_k(sh, key, v, k) },
     delete_plain: fn(key : String, k : (Result[Unit, String]) -> Unit) -> Unit { storage_delete_k(sh, key, k) },
     ask: fn(reason : String, k : (Result[Unit, String]) -> Unit) -> Unit { secure_ask_k(reason, k) },
+    get_sealed_many: fn(keys : Array[String], reason : String, k : (Result[Array[Option[Bytes]], String]) -> Unit) -> Unit { secure_get_many_k(keys, true, reason, k) },
+    delete_sealed: fn(key : String, k : (Result[Unit, String]) -> Unit) -> Unit { secure_delete_k(key, k) },
   }
 }
 

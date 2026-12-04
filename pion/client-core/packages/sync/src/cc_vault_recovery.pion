@@ -726,7 +726,7 @@ fn ClientCore::vault_record_person_recovery_k(self : ClientCore, sub : String, w
     }
   }
   let fence = self.personal_fence()
-  (host.unseal)(i18n::tr(self.lang, "core-misc.vault.reason.turnOn", []), fn(u : Result[Int, String]) -> Unit {
+  self.personal_unseal_k(host, i18n::tr(self.lang, "core-misc.vault.reason.turnOn", []), fn(u : Result[Int, String]) -> Unit {
     let handle = match u {
       Ok(h) => h
       Err(e) => {

@@ -358,7 +358,7 @@ fn ClientCore::personal_remove_device_k(self : ClientCore, fence : PersonalFence
     }
     None => None
   }
-  (host.unseal)(i18n::tr(self.lang, "core-misc.personal.reason.remove"), fn(u : Result[Int, String]) -> Unit {
+  self.personal_unseal_k(host, i18n::tr(self.lang, "core-misc.personal.reason.remove"), fn(u : Result[Int, String]) -> Unit {
     let handle = match u {
       Ok(h) => h
       Err(e) => {

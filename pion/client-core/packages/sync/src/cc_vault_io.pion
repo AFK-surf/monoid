@@ -416,6 +416,8 @@ fn ClientCore::vault_took_station(
     self.vault_flush_for(ws, v)
   }
   self.vault_carry_kept_soon(ws)
+  // (this device not set up while the person's vault is on elsewhere: set up by itself, `autoBox`)
+  self.vault_auto_box(ws)
 }
 
 /// The requests a station keeps put in place of those it was said to keep (`asked`), none answered here meanwhile.
