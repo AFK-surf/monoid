@@ -117,8 +117,8 @@ jobs:
       - name: Read the pinned Pion toolchain from pion/app/TOOLCHAIN
         id: pin
         run: |
-          sha="$(tr -d '[:space:]' < pion/app/TOOLCHAIN)"
-          seed_sha="$(tr -d '[:space:]' < pion/app/TOOLCHAIN_SEED)"
+          sha="$(sh pion/app/scripts/check-toolchain.sh --read pion/app/TOOLCHAIN)" || exit 1
+          seed_sha="$(sh pion/app/scripts/check-toolchain.sh --read pion/app/TOOLCHAIN_SEED)" || exit 1
           test "${#sha}" -eq 40
           echo "pion_sha=$sha" >> "$GITHUB_OUTPUT"
           if [ "$sha" = "$seed_sha" ]; then
@@ -165,6 +165,7 @@ jobs:
             node pion/tools/mbt2pion-monoid/gen_app_assets.mjs --check
             sh pion/tools/mbt2pion-monoid/check_hygiene.sh
             sh pion/app/scripts/check-toolchain.sh
+            sh pion/app/scripts/check-toolchain.sh --self-test
             node pion/client-core/scripts/check-structure.mjs --self-test
             node pion/client-core/scripts/check-structure.mjs
             printf '#include "pion_core_engine.h"\n' | cc -std=c11 -Wall -Wextra -Werror -fsyntax-only -Iapps/mbui/src/host -Ipion/app/packages/core/native -x c -
@@ -393,8 +394,8 @@ jobs:
       - name: Read the pinned Pion toolchain from pion/app/TOOLCHAIN
         id: pin
         run: |
-          sha="$(tr -d '[:space:]' < pion/app/TOOLCHAIN)"
-          seed_sha="$(tr -d '[:space:]' < pion/app/TOOLCHAIN_SEED)"
+          sha="$(sh pion/app/scripts/check-toolchain.sh --read pion/app/TOOLCHAIN)" || exit 1
+          seed_sha="$(sh pion/app/scripts/check-toolchain.sh --read pion/app/TOOLCHAIN_SEED)" || exit 1
           test "${#sha}" -eq 40
           echo "pion_sha=$sha" >> "$GITHUB_OUTPUT"
           if [ "$sha" = "$seed_sha" ]; then
@@ -535,8 +536,8 @@ jobs:
       - name: Read the pinned Pion toolchain from pion/app/TOOLCHAIN
         id: pin
         run: |
-          sha="$(tr -d '[:space:]' < pion/app/TOOLCHAIN)"
-          seed_sha="$(tr -d '[:space:]' < pion/app/TOOLCHAIN_SEED)"
+          sha="$(sh pion/app/scripts/check-toolchain.sh --read pion/app/TOOLCHAIN)" || exit 1
+          seed_sha="$(sh pion/app/scripts/check-toolchain.sh --read pion/app/TOOLCHAIN_SEED)" || exit 1
           test "${#sha}" -eq 40
           echo "pion_sha=$sha" >> "$GITHUB_OUTPUT"
           if [ "$sha" = "$seed_sha" ]; then
@@ -738,8 +739,8 @@ jobs:
       - name: Read the pinned Pion toolchain from pion/app/TOOLCHAIN
         id: pin
         run: |
-          sha="$(tr -d '[:space:]' < pion/app/TOOLCHAIN)"
-          seed_sha="$(tr -d '[:space:]' < pion/app/TOOLCHAIN_SEED)"
+          sha="$(sh pion/app/scripts/check-toolchain.sh --read pion/app/TOOLCHAIN)" || exit 1
+          seed_sha="$(sh pion/app/scripts/check-toolchain.sh --read pion/app/TOOLCHAIN_SEED)" || exit 1
           test "${#sha}" -eq 40
           echo "pion_sha=$sha" >> "$GITHUB_OUTPUT"
           if [ "$sha" = "$seed_sha" ]; then
@@ -882,8 +883,8 @@ jobs:
       - name: Read the pinned Pion toolchain from pion/app/TOOLCHAIN
         id: pin
         run: |
-          sha="$(tr -d '[:space:]' < pion/app/TOOLCHAIN)"
-          seed_sha="$(tr -d '[:space:]' < pion/app/TOOLCHAIN_SEED)"
+          sha="$(sh pion/app/scripts/check-toolchain.sh --read pion/app/TOOLCHAIN)" || exit 1
+          seed_sha="$(sh pion/app/scripts/check-toolchain.sh --read pion/app/TOOLCHAIN_SEED)" || exit 1
           test "${#sha}" -eq 40
           echo "pion_sha=$sha" >> "$GITHUB_OUTPUT"
           if [ "$sha" = "$seed_sha" ]; then
@@ -1031,8 +1032,8 @@ jobs:
       - name: Read the pinned Pion toolchain from pion/app/TOOLCHAIN
         id: pin
         run: |
-          sha="$(tr -d '[:space:]' < pion/app/TOOLCHAIN)"
-          seed_sha="$(tr -d '[:space:]' < pion/app/TOOLCHAIN_SEED)"
+          sha="$(sh pion/app/scripts/check-toolchain.sh --read pion/app/TOOLCHAIN)" || exit 1
+          seed_sha="$(sh pion/app/scripts/check-toolchain.sh --read pion/app/TOOLCHAIN_SEED)" || exit 1
           test "${#sha}" -eq 40
           echo "pion_sha=$sha" >> "$GITHUB_OUTPUT"
           if [ "$sha" = "$seed_sha" ]; then
@@ -1210,8 +1211,8 @@ jobs:
       - name: Read the pinned Pion toolchain from pion/app/TOOLCHAIN
         id: pin
         run: |
-          sha="$(tr -d '[:space:]' < pion/app/TOOLCHAIN)"
-          seed_sha="$(tr -d '[:space:]' < pion/app/TOOLCHAIN_SEED)"
+          sha="$(sh pion/app/scripts/check-toolchain.sh --read pion/app/TOOLCHAIN)" || exit 1
+          seed_sha="$(sh pion/app/scripts/check-toolchain.sh --read pion/app/TOOLCHAIN_SEED)" || exit 1
           test "${#sha}" -eq 40
           echo "pion_sha=$sha" >> "$GITHUB_OUTPUT"
           if [ "$sha" = "$seed_sha" ]; then
@@ -1378,8 +1379,8 @@ jobs:
       - name: Read the pinned Pion toolchain from pion/app/TOOLCHAIN
         id: pin
         run: |
-          sha="$(tr -d '[:space:]' < pion/app/TOOLCHAIN)"
-          seed_sha="$(tr -d '[:space:]' < pion/app/TOOLCHAIN_SEED)"
+          sha="$(sh pion/app/scripts/check-toolchain.sh --read pion/app/TOOLCHAIN)" || exit 1
+          seed_sha="$(sh pion/app/scripts/check-toolchain.sh --read pion/app/TOOLCHAIN_SEED)" || exit 1
           test "${#sha}" -eq 40
           echo "pion_sha=$sha" >> "$GITHUB_OUTPUT"
           if [ "$sha" = "$seed_sha" ]; then
@@ -1636,8 +1637,8 @@ jobs:
         id: pin
         run: |
           set -euo pipefail
-          sha="$(tr -d '[:space:]' < pion/app/TOOLCHAIN)"
-          seed_sha="$(tr -d '[:space:]' < pion/app/TOOLCHAIN_SEED)"
+          sha="$(sh pion/app/scripts/check-toolchain.sh --read pion/app/TOOLCHAIN)" || exit 1
+          seed_sha="$(sh pion/app/scripts/check-toolchain.sh --read pion/app/TOOLCHAIN_SEED)" || exit 1
           test "${#sha}" -eq 40
           echo "pion_sha=$sha" >> "$GITHUB_OUTPUT"
           if [ "$sha" = "$seed_sha" ]; then
@@ -1979,8 +1980,8 @@ jobs:
         id: pin
         run: |
           set -euo pipefail
-          sha="$(tr -d '[:space:]' < pion/app/TOOLCHAIN)"
-          seed_sha="$(tr -d '[:space:]' < pion/app/TOOLCHAIN_SEED)"
+          sha="$(sh pion/app/scripts/check-toolchain.sh --read pion/app/TOOLCHAIN)" || exit 1
+          seed_sha="$(sh pion/app/scripts/check-toolchain.sh --read pion/app/TOOLCHAIN_SEED)" || exit 1
           test "${#sha}" -eq 40
           echo "pion_sha=$sha" >> "$GITHUB_OUTPUT"
           if [ "$sha" = "$seed_sha" ]; then
@@ -2257,8 +2258,8 @@ jobs:
         id: pin
         run: |
           set -euo pipefail
-          sha="$(tr -d '[:space:]' < pion/app/TOOLCHAIN)"
-          seed_sha="$(tr -d '[:space:]' < pion/app/TOOLCHAIN_SEED)"
+          sha="$(sh pion/app/scripts/check-toolchain.sh --read pion/app/TOOLCHAIN)" || exit 1
+          seed_sha="$(sh pion/app/scripts/check-toolchain.sh --read pion/app/TOOLCHAIN_SEED)" || exit 1
           test "${#sha}" -eq 40
           echo "pion_sha=$sha" >> "$GITHUB_OUTPUT"
           if [ "$sha" = "$seed_sha" ]; then
@@ -2523,8 +2524,8 @@ jobs:
       - name: Read the pinned Pion toolchain from pion/app/TOOLCHAIN
         id: pin
         run: |
-          sha="$(tr -d '[:space:]' < pion/app/TOOLCHAIN)"
-          seed_sha="$(tr -d '[:space:]' < pion/app/TOOLCHAIN_SEED)"
+          sha="$(sh pion/app/scripts/check-toolchain.sh --read pion/app/TOOLCHAIN)" || exit 1
+          seed_sha="$(sh pion/app/scripts/check-toolchain.sh --read pion/app/TOOLCHAIN_SEED)" || exit 1
           test "${#sha}" -eq 40
           echo "pion_sha=$sha" >> "$GITHUB_OUTPUT"
           if [ "$sha" = "$seed_sha" ]; then
@@ -2712,8 +2713,8 @@ jobs:
       - name: Read the pinned Pion toolchain from pion/app/TOOLCHAIN
         id: pin
         run: |
-          sha="$(tr -d '[:space:]' < pion/app/TOOLCHAIN)"
-          seed_sha="$(tr -d '[:space:]' < pion/app/TOOLCHAIN_SEED)"
+          sha="$(sh pion/app/scripts/check-toolchain.sh --read pion/app/TOOLCHAIN)" || exit 1
+          seed_sha="$(sh pion/app/scripts/check-toolchain.sh --read pion/app/TOOLCHAIN_SEED)" || exit 1
           test "${#sha}" -eq 40
           echo "pion_sha=$sha" >> "$GITHUB_OUTPUT"
           if [ "$sha" = "$seed_sha" ]; then

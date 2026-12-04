@@ -73,8 +73,8 @@ runs:
         SEED: ${{ inputs.seed }}
       run: |
         set -eu
-        sha="$(tr -d '[:space:]' < pion/app/TOOLCHAIN)"
-        seed="$(tr -d '[:space:]' < pion/app/TOOLCHAIN_SEED)"
+        sha="$(sh pion/app/scripts/check-toolchain.sh --read pion/app/TOOLCHAIN)" || exit 1
+        seed="$(sh pion/app/scripts/check-toolchain.sh --read pion/app/TOOLCHAIN_SEED)" || exit 1
         test "${#sha}" -eq 40
         # (Linux's and Windows' toolchains are pion-ui.yml's own, under its keys: one build of a pin serves both)
         case "$RUNNER_OS-$RUNNER_ARCH" in

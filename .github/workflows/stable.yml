@@ -81,8 +81,13 @@ jobs:
           PION_TOKEN: ${{ secrets.PION_TOKEN }}
         run: |
           # (a release before pion/app/TOOLCHAIN: its pin in pion/tools/mbt2pion-monoid/manifest.toml)
-          if [ -f pion/app/TOOLCHAIN ]; then cp pion/app/TOOLCHAIN "$RUNNER_TEMP/pion-ui-toolchain"
-          else sed -n 's/^mbt2pion_commit *= *"\([0-9a-f]\{40\}\)".*/\1/p' pion/tools/mbt2pion-monoid/manifest.toml > "$RUNNER_TEMP/pion-ui-toolchain"; fi
+          # (each read held to one 40-hex lowercase commit, as pion/app/scripts/check-toolchain.sh --read holds it, which
+          # such a release has not: nothing else reaches the file ensure-pionc.sh reads)
+          if [ -f pion/app/TOOLCHAIN ]; then sha=$(cat pion/app/TOOLCHAIN)
+          else sha=$(sed -n 's/^mbt2pion_commit *= *"\([0-9a-f]\{40\}\)".*/\1/p' pion/tools/mbt2pion-monoid/manifest.toml | head -n 1); fi
+          case "$sha" in *[!0-9a-f]* | '') echo "::error::the pure-Pion UI's pin is not one 40-hex commit"; exit 1 ;; esac
+          [ "${#sha}" -eq 40 ] || { echo "::error::the pure-Pion UI's pin is not one 40-hex commit"; exit 1; }
+          printf '%s\n' "$sha" > "$RUNNER_TEMP/pion-ui-toolchain"
           pionc=$(PION_TOOLCHAIN_FILE="$RUNNER_TEMP/pion-ui-toolchain" sh pion/station/scripts/ensure-pionc.sh --print-path)
           "$pionc" --version
           echo "PIONC=$pionc" >> "$GITHUB_ENV"
@@ -207,8 +212,13 @@ jobs:
           PION_TOKEN: ${{ secrets.PION_TOKEN }}
         run: |
           # (a release before pion/app/TOOLCHAIN: its pin in pion/tools/mbt2pion-monoid/manifest.toml)
-          if [ -f pion/app/TOOLCHAIN ]; then cp pion/app/TOOLCHAIN "$RUNNER_TEMP/pion-ui-toolchain"
-          else sed -n 's/^mbt2pion_commit *= *"\([0-9a-f]\{40\}\)".*/\1/p' pion/tools/mbt2pion-monoid/manifest.toml > "$RUNNER_TEMP/pion-ui-toolchain"; fi
+          # (each read held to one 40-hex lowercase commit, as pion/app/scripts/check-toolchain.sh --read holds it, which
+          # such a release has not: nothing else reaches the file ensure-pionc.sh reads)
+          if [ -f pion/app/TOOLCHAIN ]; then sha=$(cat pion/app/TOOLCHAIN)
+          else sha=$(sed -n 's/^mbt2pion_commit *= *"\([0-9a-f]\{40\}\)".*/\1/p' pion/tools/mbt2pion-monoid/manifest.toml | head -n 1); fi
+          case "$sha" in *[!0-9a-f]* | '') echo "::error::the pure-Pion UI's pin is not one 40-hex commit"; exit 1 ;; esac
+          [ "${#sha}" -eq 40 ] || { echo "::error::the pure-Pion UI's pin is not one 40-hex commit"; exit 1; }
+          printf '%s\n' "$sha" > "$RUNNER_TEMP/pion-ui-toolchain"
           pionc=$(PION_TOOLCHAIN_FILE="$RUNNER_TEMP/pion-ui-toolchain" sh pion/station/scripts/ensure-pionc.sh --print-path)
           "$pionc" --version
           echo "PIONC=$pionc" >> "$GITHUB_ENV"
@@ -871,13 +881,19 @@ jobs:
         run: |
           # (a release before pion/app/TOOLCHAIN: its pin in pion/tools/mbt2pion-monoid/manifest.toml)
           if [ -f pion/app/TOOLCHAIN ]; then
-            sha="$(tr -d '[:space:]' < pion/app/TOOLCHAIN)"
-            seed_sha="$(tr -d '[:space:]' < pion/app/TOOLCHAIN_SEED)"
+            sha="$(cat pion/app/TOOLCHAIN)"
+            seed_sha="$(cat pion/app/TOOLCHAIN_SEED)"
           else
             sha="$(sed -n 's/^mbt2pion_commit *= *"\([0-9a-f]\{40\}\)".*/\1/p' pion/tools/mbt2pion-monoid/manifest.toml | head -n 1)"
             seed_sha="$(sed -n 's/^mbt2pion_seed_commit *= *"\([0-9a-f]\{40\}\)".*/\1/p' pion/tools/mbt2pion-monoid/manifest.toml | head -n 1)"
           fi
-          test "${#sha}" -eq 40
+          # (each held to one 40-hex lowercase commit, as pion/app/scripts/check-toolchain.sh --read holds it, which such a
+          # release has not, before it reaches the outputs and the steps' shell lines)
+          # (a manifest from before saying no seed commit: built without the seed, as it was)
+          for v in "$sha" "${seed_sha:-$sha}"; do
+            case "$v" in *[!0-9a-f]* | '') echo "::error::the pure-Pion UI's pin is not one 40-hex commit"; exit 1 ;; esac
+            [ "${#v}" -eq 40 ] || { echo "::error::the pure-Pion UI's pin is not one 40-hex commit"; exit 1; }
+          done
           echo "pion_sha=$sha" >> "$GITHUB_OUTPUT"
           if [ "$sha" = "$seed_sha" ]; then echo "use_seed=true" >> "$GITHUB_OUTPUT"; else echo "use_seed=false" >> "$GITHUB_OUTPUT"; fi
       - if: env.STILLFAIL_UI == 'pion'

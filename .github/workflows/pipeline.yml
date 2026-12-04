@@ -2026,8 +2026,8 @@ jobs:
       - id: pin
         if: env.WEB_UI == 'pion'
         run: |
-          sha="$(tr -d '[:space:]' < pion/app/TOOLCHAIN)"
-          seed_sha="$(tr -d '[:space:]' < pion/app/TOOLCHAIN_SEED)"
+          sha="$(sh pion/app/scripts/check-toolchain.sh --read pion/app/TOOLCHAIN)" || exit 1
+          seed_sha="$(sh pion/app/scripts/check-toolchain.sh --read pion/app/TOOLCHAIN_SEED)" || exit 1
           test "${#sha}" -eq 40
           echo "pion_sha=$sha" >> "$GITHUB_OUTPUT"
           if [ "$sha" = "$seed_sha" ]; then echo "use_seed=true" >> "$GITHUB_OUTPUT"; else echo "use_seed=false" >> "$GITHUB_OUTPUT"; fi
@@ -2434,6 +2434,7 @@ jobs:
         env:
           PION_TOKEN: ${{ secrets.PION_TOKEN }}
         run: |
+          sh pion/app/scripts/check-toolchain.sh --read pion/app/TOOLCHAIN > /dev/null
           pionc=$(PION_TOOLCHAIN_FILE=pion/app/TOOLCHAIN sh pion/station/scripts/ensure-pionc.sh --print-path)
           "$pionc" --version
           echo "PIONC=$pionc" >> "$GITHUB_ENV"
