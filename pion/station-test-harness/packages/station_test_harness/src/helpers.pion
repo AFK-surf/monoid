@@ -1,6 +1,7 @@
 // Local JSON/SQL-row/string test helpers for `station_test_harness`.
 
 import "base_codec"
+import "station_api"
 
 extern "C" fn sts_utimes_now(path : Ptr) -> Int
 
@@ -88,5 +89,19 @@ fn sh_json_bool(j : base_codec::Json, key : String) -> Bool {
   match base_codec::json_get(j, key) {
     Some(base_codec::Json::Bool(b)) => b
     _ => false
+  }
+}
+
+fn test_viewer_member(email : String, workspace : String) -> station_api::Viewer {
+  station_api::Viewer::{
+    email: email,
+    sub: email,
+    name: email,
+    workspace: workspace,
+    home: true,
+    role: "member",
+    device: None,
+    lock_base: None,
+    lock_proof: None,
   }
 }

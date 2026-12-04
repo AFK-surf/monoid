@@ -34,10 +34,9 @@ const plan = (path: string) => {
 
 // [changed path, runs G3, plan's station (station-pion:linux-x64 and pion-reader:linux-x64 built when missing)]
 const cases: [string, boolean, boolean][] = [
-  ["pion/station-main/packages/station_main/src/cli_main.pion", true, true],
+  ["pion/station-main/packages/station_cli/src/cli.pion", true, true],
   ["pion/station-main/packages/station_sessions_host/src/actors_host.pion", true, true],
   ["pion/station-main/pion.lock", true, true],
-  ["pion/station-main/scripts/build.sh", true, true],
   ["pion/station-host/scripts/build.sh", true, true],
   ["pion/station-test-harness/packages/station_test_harness/src/main.pion", true, false],
   ["pion/station-host/pion.lock", true, true],
@@ -56,7 +55,7 @@ const cases: [string, boolean, boolean][] = [
   ["station/side/pion-station-sessions-host-e2e.test.ts", true, false],
   ["station/test/sessions-host-ops.json", true, false],
   // (their own unit tests run in pion-station-main.yml's and pion-station.yml's jobs; their notes run nothing)
-  ["pion/station-main/packages/station_main/src/daemon_core_test.pion", false, false],
+  ["pion/station-main/packages/station_cli/src/station_cli_test.pion", false, false],
   ["pion/station/packages/js_json/src/js_json_test.pion", false, false],
   ["pion/station-main/AGENTS.md", false, false],
   ["pion/station-host/AGENTS.md", false, false],
