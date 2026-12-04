@@ -1048,17 +1048,48 @@ jobs:
         run: |
           touch pion/app/out/setup-bare/setup-bare.exe pion/app/out/setup-bare-arm64/setup-bare.exe
           echo "win.sh: setup-bare (x64 + arm64) restored from cache"
-      - name: The core's bytecode (Hermes) and the installer's two programs (x64's, which packs; ARM64's)
+      # The reports' test built for ARM64 and x64 (win.sh reports-build), kept by its exact sources so it does not
+      # contend with the ARM64 app building in the background (128-168+ s cold there); its machine and runtime checked
+      # every run all the same. windows-arm64-setup runs both on ARM64 Windows.
+      - id: reports-arm64-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            pion/app/out/reports-arm64/reports_test_win-arm64.exe
+            pion/app/out/reports-arm64/reports_test_win-x64.exe
+          key: mbui-win-reports-arm64-pion-v1-${{ hashFiles('pion/app/packages/stillfail_host/native/stillfail_reports_win_test.c', 'pion/app/packages/stillfail_host/native/stillfail_reports_win.c', 'pion/app/scripts/win.sh', 'pion/app/scripts/win-compiler.sh') }}
+      - if: steps.reports-arm64-cache.outputs.cache-hit == 'true'
         run: |
+          touch pion/app/out/reports-arm64/reports_test_win-arm64.exe pion/app/out/reports-arm64/reports_test_win-x64.exe
+          echo "win.sh: reports-arm64 (x64 + arm64) restored from cache"
+      - name: The core's bytecode (Hermes), the installer's two programs (x64's, which packs; ARM64's) and the reports' test
+        run: |
+          # setup-bare (out/setup-bare*), reports-build (out/reports-arm64) and core (out/core, HBC_CACHE) write to
+          # disjoint directories: all three at once while the ARM64 app builds in the background.
           bash pion/app/scripts/win.sh setup-bare > "$RUNNER_TEMP/setup-bare.log" 2>&1 &
           pid_setup=$!
+          bash pion/app/scripts/win.sh reports-build > "$RUNNER_TEMP/reports-build.log" 2>&1 &
+          pid_reports=$!
           core_rc=0
           bash pion/app/scripts/win.sh core | awk 'length($0) <= 500' || core_rc=$?
           setup_rc=0
           wait "$pid_setup" || setup_rc=$?
           cat "$RUNNER_TEMP/setup-bare.log"
+          reports_rc=0
+          wait "$pid_reports" || reports_rc=$?
+          cat "$RUNNER_TEMP/reports-build.log"
           [ "$core_rc" -eq 0 ] || exit "$core_rc"
           [ "$setup_rc" -eq 0 ] || exit "$setup_rc"
+          [ "$reports_rc" -eq 0 ] || exit "$reports_rc"
+      - if: github.ref == 'refs/heads/main' && steps.reports-arm64-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        timeout-minutes: 1
+        continue-on-error: true
+        with:
+          path: |
+            pion/app/out/reports-arm64/reports_test_win-arm64.exe
+            pion/app/out/reports-arm64/reports_test_win-x64.exe
+          key: mbui-win-reports-arm64-pion-v1-${{ hashFiles('pion/app/packages/stillfail_host/native/stillfail_reports_win_test.c', 'pion/app/packages/stillfail_host/native/stillfail_reports_win.c', 'pion/app/scripts/win.sh', 'pion/app/scripts/win-compiler.sh') }}
       - if: github.ref == 'refs/heads/main' && steps.setup-bare-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@v4
         timeout-minutes: 1
@@ -1116,6 +1147,8 @@ jobs:
           path: |
             pion/app/out/setup-arm64/*.exe
             pion/app/out/setup-arm64/*.exe.raw.sha256
+            pion/app/out/reports-arm64/reports_test_win-arm64.exe
+            pion/app/out/reports-arm64/reports_test_win-x64.exe
           retention-days: 7
       # (what a cut build left running (pionc, qbe, clang, lld-link) stopped before the CAS is tarred, below)
       - name: A cut build, stopped
@@ -1156,6 +1189,11 @@ jobs:
         with:
           name: mbui-windows-arm64-${{ github.sha }}
           path: ${{ runner.temp }}/setup
+      # (the watchdog's stack capture, stillfail_reports_win.c's, on ARM64 natively and x64's under Prism)
+      - name: The reports' test (native ARM64 and x64 under Prism) on ARM64 Windows
+        run: |
+          "$RUNNER_TEMP/setup/reports-arm64/reports_test_win-arm64.exe"
+          "$RUNNER_TEMP/setup/reports-arm64/reports_test_win-x64.exe"
       - name: Installed, updated and taken away (e2e/win/setup.sh), on ARM64 Windows
         run: |
           # (the system's own, as its registry keeps it: Git Bash is x64's, which Windows runs emulated, and every program
@@ -1163,7 +1201,7 @@ jobs:
           os=$(reg.exe query 'HKLM\SYSTEM\CurrentControlSet\Control\Session Manager\Environment' //v PROCESSOR_ARCHITECTURE | tr -d '\r' | awk '/PROCESSOR_ARCHITECTURE/ { print $NF }')
           echo "Windows on $os"
           [ "$os" = ARM64 ] || { echo "::error::not an ARM64 Windows: $os"; exit 1; }
-          exe=$(ls "$RUNNER_TEMP"/setup/stillfail-setup-*.exe)
+          exe=$(ls "$RUNNER_TEMP"/setup/setup-arm64/stillfail-setup-*.exe)
           [ -s "$exe.raw.sha256" ] || { echo "::error::no $(basename "$exe").raw.sha256 beside the installer"; exit 1; }
           bash pion/app/e2e/win/setup.sh "$exe"
       - if: always()
@@ -1172,6 +1210,6 @@ jobs:
         with:
           name: mbui-windows-arm64-setup-${{ github.sha }}
           path: |
-            ${{ runner.temp }}/setup/*.log
-            ${{ runner.temp }}/setup/result.txt
+            ${{ runner.temp }}/setup/setup-arm64/*.log
+            ${{ runner.temp }}/setup/setup-arm64/result.txt
           if-no-files-found: warn

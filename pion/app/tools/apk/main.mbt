@@ -603,11 +603,12 @@ fn overrides_from_json(cfg : @rjson.Value, variant : @rjson.Value) -> ManifestOv
 }
 
 ///|
-/// Resolves the manifest path: omitted or `"@mbui"` falls back to mbui's default AndroidManifest.xml.
+/// Resolves the manifest path: omitted or `"@mbui"` falls back to the app's own AndroidManifest.xml (pion/app/android,
+/// two up from APK_HOME, pion/app/scripts/platform).
 fn resolve_manifest_path(cfg : @rjson.Value, base : String, apk_home : String) -> String {
   let raw = text_of(cfg, "manifest")
   if raw == "" || raw == "@mbui" {
-    @sys.join(apk_home, "../android/app/src/main/AndroidManifest.xml")
+    @sys.join(apk_home, "../../android/app/src/main/AndroidManifest.xml")
   } else {
     @sys.join(base, raw)
   }
@@ -1841,7 +1842,7 @@ fn cmd_repack(a : RepackArgs) -> Unit {
   let vc = if a.version_code != "" { a.version_code } else { meta.version_code }
   let vn = if a.version_name != "" { a.version_name } else { meta.version_name }
   let mfile = if a.manifest == "" || a.manifest == "@mbui" {
-    @sys.join(@sys.getenv("APK_HOME").unwrap_or("."), "../android/app/src/main/AndroidManifest.xml")
+    @sys.join(@sys.getenv("APK_HOME").unwrap_or("."), "../../android/app/src/main/AndroidManifest.xml")
   } else {
     a.manifest
   }

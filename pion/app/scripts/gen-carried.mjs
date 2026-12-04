@@ -11,14 +11,16 @@
 //     viz_css web/src/viz/viz.css, viz_bridge web/src/viz/bridge.js, viz_components web/src/viz/components.js,
 //     page_js pion/app/assets/preview/page.js, viz_icons design/icons/*.svg (each one's inside by its name, as JSON).
 //
-//   node pion/app/scripts/gen-carried.mjs          writes what differs
+//   node pion/app/scripts/gen-carried.mjs          writes what differs (a key a catalog has no words for: fails, nothing written)
 //   node pion/app/scripts/gen-carried.mjs --check  fails, saying what differs (scripts/check.sh)
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
-const A = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-const ROOT = path.resolve(A, "../..");
+// (--root DIR: another checkout's, as its test runs it on a copy)
+const rootAt = process.argv.indexOf("--root");
+const ROOT = rootAt > 0 ? path.resolve(process.argv[rootAt + 1]) : path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../..");
+const A = path.join(ROOT, "pion/app");
 const check = process.argv.includes("--check");
 const LANGS = [
   ["zh", "zh", false],
@@ -36,6 +38,9 @@ const WEB = [
 ];
 
 const problems = [];
+// (what nothing here may write over: a key the tables say that a catalog has no words for, a table not found or not
+// the others' keys; it fails either way, nothing written)
+const fatal = [];
 
 function catalog(lang) {
   const dir = path.join(ROOT, "client/i18n/catalog", lang);
@@ -126,17 +131,17 @@ for (const pkg of PACKAGES) {
   for (const [ident, dir, packed] of LANGS) {
     const head = packed ? `let ${ident}_packed : String = "` : `let ${ident} : mbt_compat::OrderedMap[String, String] = `;
     const at = ls.findIndex((l) => l.startsWith(head));
-    if (at < 0) { problems.push(`${rel}: no ${ident} table`); continue; }
+    if (at < 0) { fatal.push(`${rel}: no ${ident} table`); continue; }
     const have = readTable(ls[at], ident, packed);
     // (the five the same keys: a count's .one only where its language has one)
     const base = have.map(([k]) => k).filter((k) => !(k.endsWith(".one") && have.some(([b]) => b === k.slice(0, -4))));
     if (keys === null) keys = base;
-    else if (base.join("\n") !== keys.join("\n")) problems.push(`${rel}: ${ident}'s keys are not zh's (the five tables say the same keys, in one order)`);
+    else if (base.join("\n") !== keys.join("\n")) fatal.push(`${rel}: ${ident}'s keys are not zh's (the five tables say the same keys, in one order)`);
     const cat = cats.get(dir);
     const want = [];
     for (const k of base) {
       const w = wordsOf(cat, k);
-      if (w === undefined) { problems.push(`client/i18n/catalog/${dir} has no words for ${k} (${rel})`); continue; }
+      if (w === undefined) { fatal.push(`client/i18n/catalog/${dir} has no words for ${k} (${rel}): put them in the catalog, or take the key out of the five tables`); continue; }
       want.push([k, w]);
       const c = cat.get(k);
       if (c && typeof c === "object" && typeof c.one === "string") want.push([k + ".one", c.one]);
@@ -156,7 +161,7 @@ for (const pkg of PACKAGES) {
   const ls = lines(rel);
   const block = (name, text) => {
     const at = ls.indexOf(`pub let ${name} : String =`);
-    if (at < 0) { problems.push(`${rel}: no ${name}`); return; }
+    if (at < 0) { fatal.push(`${rel}: no ${name}`); return; }
     let end = at + 1;
     while (end < ls.length && ls[end].startsWith("#|")) end++;
     const want = text.split("\n").map((l) => "#|" + l);
@@ -176,6 +181,11 @@ for (const pkg of PACKAGES) {
   block("viz_icons", JSON.stringify(icons).replace(/</g, "\\u003c"));
 }
 
+if (fatal.length) {
+  for (const p of fatal) console.error(`gen-carried: ${p}`);
+  console.error("gen-carried: nothing written");
+  process.exit(1);
+}
 if (problems.length) {
   for (const p of problems) console.error(`gen-carried: ${p}`);
   if (check) {

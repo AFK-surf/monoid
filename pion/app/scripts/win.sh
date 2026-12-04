@@ -15,6 +15,7 @@
 #   scripts/win.sh hello             Windows Hello as secure.* asks it (pion/app/native/win_hello.h) checked
 #   scripts/win.sh setup             the installer (windows/setup.c) with the app built and put packed after it
 #   scripts/win.sh setup-bare        the installer's own program alone (out/setup-bare), which setup packs the app with
+#   scripts/win.sh reports-build     the reports' test for ARM64 and x64 (out/reports-arm64), run on ARM64 Windows
 # Its identity (as mac-app.sh's Info.plist has the Mac app's), in the program's resources: its icon
 # (windows/AppIcon-<mac-icon.swift's hash>.ico: that script draws it on a Mac, `--ico`), its version (0.1.<MBUI_BUILD>,
 # else the commits in still.fail's history), its name, and its own environment (RCDATA MBUI_ENV, which the host reads as
@@ -304,6 +305,48 @@ setup_bare_for() {
   mv -f "$out/setup-bare.exe.tmp.exe" "$out/setup-bare.exe"
   echo "win.sh: setup.c compiled for $1 in $((SECONDS - t0)) s"
 }
+# reports-build: packages/stillfail_host/native/stillfail_reports_win_test.c (stillfail_reports_win.c's reports and its
+# watchdog's stack capture) built for ARM64 by clang-cl (arm64_env) and for x64 by cl.exe, into out/reports-arm64, for
+# preview.yml's windows-arm64-setup to run on windows-11-arm natively and x64's under Prism: no compiler is needed
+# there. Both at once (disjoint directories, each written whole and moved in place); one newer than its sources (as a
+# cache restores it) not built again, its machine and its runtime checked all the same.
+reports_build() {
+  local out=$A/out/reports-arm64 pid_arm64 pid_x64 rc_arm64=0 rc_x64=0
+  mkdir -p "$out/arm64" "$out/x64"
+  reports_build_for arm64 > "$out/out-arm64.log" 2>&1 &
+  pid_arm64=$!
+  reports_build_for x64 > "$out/out-x64.log" 2>&1 &
+  pid_x64=$!
+  wait "$pid_arm64" || rc_arm64=$?
+  wait "$pid_x64" || rc_x64=$?
+  cat "$out/out-arm64.log" "$out/out-x64.log"
+  [ "$rc_arm64" -eq 0 ] || return "$rc_arm64"
+  [ "$rc_x64" -eq 0 ] || return "$rc_x64"
+}
+reports_build_for() {
+  local arch=$1 out=$A/out/reports-arm64 src=packages/stillfail_host/native exe
+  exe=$out/reports_test_win-$arch.exe
+  if ! { [ "$exe" -nt "$A/$src/stillfail_reports_win_test.c" ] && [ "$exe" -nt "$A/$src/stillfail_reports_win.c" ]; }; then
+    local t0=$SECONDS
+    if [ "$arch" = arm64 ]; then
+      (. "$AD/win-compiler.sh" && arm64_env > /dev/null && cd "$A" && "$MBC_REAL_CC" -nologo -O2 -W3 -utf-8 \
+        "$src/stillfail_reports_win_test.c" -Fe"$(cygpath -w "$exe.tmp.exe")" -Fo"$(cygpath -w "$out/arm64/")" \
+        > "$out/build-arm64.log" 2>&1) || { cat "$out/build-arm64.log"; return 1; }
+    else
+      (cd "$A" && cl.exe -nologo -O2 -W3 -utf-8 "$src/stillfail_reports_win_test.c" \
+        -Fe"$(cygpath -w "$exe.tmp.exe")" -Fo"$(cygpath -w "$out/x64/")" > "$out/build-x64.log" 2>&1) ||
+        { cat "$out/build-x64.log"; return 1; }
+    fi
+    mv -f "$exe.tmp.exe" "$exe"
+    echo "win.sh: stillfail_reports_win_test.c compiled for $arch in $((SECONDS - t0)) s"
+  fi
+  if [ "$arch" = arm64 ]; then
+    MACHINE='AA64 machine (ARM64)' check_machine "$exe" || return 1
+  else
+    MACHINE='8664 machine (x64)' check_machine "$exe" || return 1
+  fi
+  check_crt "$exe" || return 1
+}
 # Check the actual programs that will be installed, not just the compiler options: a prebuilt DLL can bring its own
 # runtime dependency. Windows 10 includes the UCRT, but not the Visual C++ redistributable.
 # check_machine: each program or library is for this build's machine (MACHINE, as dumpbin -headers says it: x64's
@@ -474,4 +517,5 @@ case ${1:-build} in
   hello) hello ;;
   setup) setup ;;
   setup-bare) setup_bare ;;
+  reports-build) reports_build ;;
 esac
