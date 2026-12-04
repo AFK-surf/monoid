@@ -88,6 +88,8 @@ struct RuntimeSession {
   mut reconcile_requeue_pending : Bool
   mut accounts_dir_sync_needed : Bool
   mut startup_sync_pending : Bool
+  /// A read again of `device/choice` that could not be read at start is on its way (`try_hydrate_device_choice`).
+  mut choice_hydrating : Bool
   mut startup_sync_fiber : Option[effect::Fiber[Unit]]
   mut device_app : String
   mut device_locale : String
@@ -365,6 +367,7 @@ fn new_runtime_session(
     reconcile_requeue_pending: false,
     accounts_dir_sync_needed: false,
     startup_sync_pending: startup_sync_pending,
+    choice_hydrating: false,
     startup_sync_fiber: None,
     device_app: "desktop",
     device_locale: "",

@@ -383,7 +383,7 @@ test "runtime client calls: a write as another account signed in here goes for t
   rcc_must(as_b, "asked of the cloud as B")
 }
 
-test "runtime client calls: a workspace two accounts name is the earlier one's in sign-in order, none while an earlier one's /v1/me is not known" {
+test "runtime client calls: a workspace two accounts name is the earlier one's in sign-in order; an earlier database read with no /v1/me kept holds nothing back" {
   let h = Harness::new()
   let sess = signed_in_session(h)
   read_me(h, sess)
@@ -409,11 +409,12 @@ test "runtime client calls: a workspace two accounts name is the earlier one's i
     send(h, sess, "{\"id\":" + id.to_string() + ",\"call\":\"workspace.rename\",\"params\":{\"account\":\"" + acc + "\",\"workspace\":\"" + shared + "\",\"name\":\"N\"},\"auth\":{\"conn\":" + conn + ",\"account\":\"" + acc + "\",\"workspace\":\"" + shared + "\",\"authGen\":" + sess.core.auth.workspace_auth_gen(shared).to_string() + "}}")
     let _ = h.rt.run_ready()
   }
-  // 1. B not known yet: no owner, C refused, nothing sent
-  let held = h.held.length()
-  rcc_must(sess.core.workspace_owner(shared).is_none(), "no owner while B's /v1/me is not known")
+  // 1. B's database read, no /v1/me kept in it yet (verified, naming nothing: `#isUnverified` false): C's, C goes
+  let held0 = h.held.length()
+  rcc_must(sess.core.workspace_owner(shared) == Some("u-c"), "C's while B's database names nothing")
   rename(141, "u-c")
-  rcc_must(emitted("{\"id\":141,\"error\":{\"code\":\"auth_stale\"") == 1 && h.held.length() == held, "C refused while B is not known")
+  rcc_must(emitted("{\"id\":141,\"error\"") == 0 && h.held.length() > held0, "C goes: " + emitted_text().replace("\n", " | "))
+  let held = h.held.length()
   // 2. B's /v1/me naming it: B's, in sign-in order; C refused
   b_docs.set("me", me_json("u-b", [shared]))
   rcc_must(sess.core.workspace_owner(shared) == Some("u-b"), "the earlier account's")
@@ -447,6 +448,10 @@ test "runtime client calls: an earlier account whose database cannot be opened l
   sids.set("u-c", "s-c")
   sync_mem_accounts_from_list(sess, [so_stored("u-a", "ref-a"), so_stored("u-b", "ref-b"), so_stored("u-c", "ref-c")], sids)
   rcc_must(sess.core.workspace_owner(ws_c).is_none(), "never handed on past an account not read")
+  send(h, sess, "{\"id\":170,\"call\":\"client.syncAuth\"}")
+  let held = h.held.length()
+  rcc_rename(h, sess, 171, "u-c", ws_c)
+  rcc_must(emitted("{\"id\":171,\"error\":{\"code\":\"auth_stale\"") == 1 && h.held.length() == held, "C refused past B not read: " + emitted_text().replace("\n", " | "))
   rcc_must(sess.core.workspace_owner(IT_WS1) == Some("u-a"), "the mounted account's own, before it")
   // B signed in before the mounted account: past B only an owner device/choice kept for that account counts (cloud.ts recomputeOwners)
   sync_mem_accounts_from_list(sess, [so_stored("u-b", "ref-b"), so_stored("u-a", "ref-a"), so_stored("u-c", "ref-c")], sids)
@@ -575,4 +580,56 @@ test "runtime client calls: every account read, the owners computed are kept in 
   keep_runtime_workspace_owners(sess)
   rcc_must(sess.core.kept_workspace_owner(IT_WS1) == Some("u-a") && sess.core.kept_workspace_owner(ws_b) == Some("u-b") && sess.core.kept_workspace_owner(ws_c) == Some("u-c"), "each kept as its first naming account's")
   rcc_must((match base_codec::json_get(sess.core.choose.device, "last") { Some(base_codec::Json::Str(v)) => v == "kept"; _ => false }), "the other fields stay")
+}
+
+test "runtime client calls: device/choice that could not be read is never written over; read again, its fields kept and the owners written" {
+  let h = Harness::new()
+  let sess = signed_in_session(h)
+  read_me(h, sess)
+  answer_me(h, [IT_WS1])
+  answer_workspace(h, IT_WS1, [])
+  let saved : Array[base_codec::Json] = []
+  wire_device_choice(sess.core, StorageRead::ReadError("busy"), fn(doc : base_codec::Json) -> Result[Unit, String] {
+    saved.push(doc)
+    Ok(())
+  })
+  rcc_three_accounts(sess, h, IT_WS2, "01CX5ZZKBKACTAV9WEVGEMMVRC")
+  // every account verified, but device/choice not read: nothing written, its read asked again
+  keep_runtime_workspace_owners(sess)
+  rcc_must(saved.length() == 0, "nothing written over device/choice not read")
+  sess.core.keep_workspace_owners([("x", "u-a")])
+  rcc_must(saved.length() == 0, "no other write of it either")
+  rcc_must(sess.core.workspace_owner(IT_WS2).is_none() && sess.core.workspace_owner(IT_WS1).is_none(), "no owner but one kept while device/choice is not read")
+  let _ = h.rt.run_ready()
+  // read again: what it holds kept, the owners written beside it
+  reply_storage(h, "device/choice", Some("{\"last\":\"kept\",\"workspaceOwners\":{\"01ZX5ZZKBKACTAV9WEVGEMMVRZ\":\"u-z\"}}".to_bytes()))
+  rcc_must(sess.core.device_choice_read(), "read now")
+  rcc_must(saved.length() == 1, "written once: " + saved.length().to_string())
+  let doc = saved[0]
+  let last = match base_codec::json_get(doc, "last") {
+    Some(base_codec::Json::Str(v)) => v
+    _ => ""
+  }
+  rcc_must(last == "kept", "its other fields kept: " + base_codec::json_stringify(doc))
+  rcc_must(sess.core.kept_workspace_owner(IT_WS1) == Some("u-a") && sess.core.kept_workspace_owner(IT_WS2) == Some("u-b") && sess.core.kept_workspace_owner("01ZX5ZZKBKACTAV9WEVGEMMVRZ").is_none(), "owners as decided now: " + base_codec::json_stringify(doc))
+}
+
+test "runtime client calls: while the accounts are not read (the data directory not synced) the owners kept are never written" {
+  let h = Harness::new()
+  let sess = signed_in_session(h)
+  read_me(h, sess)
+  answer_me(h, [IT_WS1])
+  answer_workspace(h, IT_WS1, [])
+  let saved : Array[base_codec::Json] = []
+  wire_device_choice(sess.core, StorageRead::Found(base_codec::json_obj([("workspaceOwners", base_codec::json_obj([(IT_WS1, base_codec::json_str("u-a")), (IT_WS2, base_codec::json_str("u-b"))]))])), fn(doc : base_codec::Json) -> Result[Unit, String] {
+    saved.push(doc)
+    Ok(())
+  })
+  sess.startup_sync_pending = true
+  keep_runtime_workspace_owners(sess)
+  rcc_must(saved.length() == 0 && sess.core.kept_workspace_owner(IT_WS1) == Some("u-a") && sess.core.kept_workspace_owner(IT_WS2) == Some("u-b"), "kept as it was, nothing written")
+  rcc_must(sess.core.workspace_owner(IT_WS1) == Some("u-a"), "the owner kept still counts")
+  sess.startup_sync_pending = false
+  sess.core.set_device_choice(base_codec::json_obj([]))
+  rcc_must(sess.core.workspace_owner(IT_WS1) == Some("u-a"), "every account read: A's")
 }

@@ -45,6 +45,9 @@ struct ChooseState {
   mut touched : Bool
   /// What the host keeps as `device/choice`, whole (other parts of it are other readers').
   mut device : base_codec::Json
+  /// Whether `device/choice` is there but could not be read (`data.device.isUnloaded("choice")`): nothing is written
+  /// over it until it is read again.
+  mut device_unread : Bool
   mut on_device_saved : Option[(base_codec::Json) -> Result[Unit, String]]
   /// Whether the host's link to a station is up (`None`: the core knows no links).
   mut online : Option[(String) -> Bool]
@@ -69,6 +72,7 @@ fn ChooseState::new() -> ChooseState {
     checked: Map::new(),
     touched: false,
     device: base_codec::json_obj([]),
+    device_unread: false,
     on_device_saved: None,
     online: None,
     wall_now: None,
@@ -159,7 +163,19 @@ fn choose_address(scope_ws : String, id : String) -> String {
 /// The device's `choice` record (`device/choice`, whole) as the host read it at start.
 pub fn ClientCore::set_device_choice(self : ClientCore, doc : base_codec::Json) -> Unit {
   self.choose.device = if present::cj_is_obj(doc) { doc } else { base_codec::json_obj([]) }
+  self.choose.device_unread = false
   self.choose.touched = true
+}
+
+/// The host's `device/choice` is there but could not be read: held as unread, never written over, until
+/// `set_device_choice` gives it read again.
+pub fn ClientCore::set_device_choice_unread(self : ClientCore) -> Unit {
+  self.choose.device_unread = true
+}
+
+/// Whether the host's `device/choice` was read (or found absent).
+pub fn ClientCore::device_choice_read(self : ClientCore) -> Bool {
+  !self.choose.device_unread
 }
 
 /// Where the device's `choice` record is written as it changes (whole).
@@ -270,6 +286,10 @@ fn ClientCore::choose_put(self : ClientCore, key : String, value : Option[base_c
         return
       }
       self.choose.device = next
+      // (one on the disk that could not be read is never written over with what this run holds alone)
+      if self.choose.device_unread {
+        return
+      }
       match self.choose.on_device_saved {
         Some(f) => {
           let _ = f(next)
