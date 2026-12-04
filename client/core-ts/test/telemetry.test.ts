@@ -117,9 +117,24 @@ test("client.metric enforces strict allowlist, 20%/slow/cut/failed sampling for 
     const sinceCore = Math.round(host.monotonicMs() - core.inner.startedAt);
     core.receive(ui, { kind: "call", id: 33, call: "client.metric", params: { kind: "first_page", duration_ms: 1480.4, attrs: { in_view_ms: 1210, waited: true, chat: "secret" } } });
 
+    // first_page_ready: a first page let in before what it shows was there, then shown whole; chat_open: a chat opened
+    // till its words show, its parts timed apart, each told.
+    core.receive(ui, { kind: "call", id: 34, call: "client.metric", params: { kind: "first_page_ready", duration_ms: 2310.6, attrs: { in_view_ms: 2040 } } });
+    core.receive(ui, { kind: "call", id: 35, call: "client.metric", params: { kind: "chat_open", duration_ms: 812.2, attrs: { cold_start: true, wait_core_ms: 640, wait_ws_ms: 790, waiting_seen: true, cancelled: false, title: "secret" } } });
+
     await host.time.pass(EXPORT_MS + 50, 50);
 
     const all = exportedSpans(bodies);
+    const ready = all.filter((s) => s.name === "app.first_page_ready");
+    assert.equal(ready.length, 1);
+    assert.deepEqual([attrsOf(ready[0]!)["stillfail.duration_ms"], attrsOf(ready[0]!)["stillfail.in_view_ms"], Number(attrsOf(ready[0]!)["stillfail.since_core_ms"])], [2311, 2040, sinceCore]);
+    const opened = all.filter((s) => s.name === "ui.chat_open");
+    assert.equal(opened.length, 1);
+    const o = attrsOf(opened[0]!);
+    assert.deepEqual(
+      [o["stillfail.duration_ms"], o["stillfail.cold_start"], o["stillfail.wait_core_ms"], o["stillfail.wait_ws_ms"], o["stillfail.waiting_seen"], o["stillfail.cancelled"], o["stillfail.title"], Number(o["stillfail.since_core_ms"])],
+      [812, true, 640, 790, true, false, undefined, sinceCore],
+    );
     const firstPage = all.filter((s) => s.name === "app.first_page");
     assert.equal(firstPage.length, 1);
     assert.deepEqual(

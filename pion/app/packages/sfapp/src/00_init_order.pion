@@ -122,6 +122,15 @@ let first_wide : mbt_compat::Ref[Option[Bool]] = mbt_compat::ref_new(Option::Non
 // origin: app.mbt:2715:5:76:93
 pub let first_page_timing : mbt_compat::Ref[Option[(Double, Double, Bool, Bool) -> Unit]] = mbt_compat::ref_new(Option::None)
 
+/// Where the first page was shown as `first_page_ms` ran out before what it shows was there (first_expired), when that
+/// came after: told once a process, how long from the splash and when the workspace came into view (src/stillfail's
+/// reports, client.metric `first_page_ready`), first_page_node's.
+pub let first_page_ready_timing : mbt_compat::Ref[Option[(Double, Double) -> Unit]] = mbt_compat::ref_new(Option::None)
+
+/// Whether the first page was shown as `first_page_ms` ran out before what it shows was answered, and waits to tell
+/// when it is (first_page_ready_timing).
+let first_late : signals::Signal[Bool] = signals::signal(false, same=fn(a, b) { a == b })
+
 // origin: app.mbt:2719:1:43:43
 let first_shown : signals::Signal[Bool] = signals::signal(false, same=fn(a, b) { a == b })
 

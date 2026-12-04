@@ -3,6 +3,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { EVENTS_COALESCE_MS, READ_RETRY_MS } from "../src/station/sync.ts";
+import { Priority } from "../src/sync/scheduler.ts";
 import { apply, subscribe } from "./helpers.ts";
 import { run } from "./run.ts";
 import { jsonResponse } from "../src/testing.ts";
@@ -190,11 +191,13 @@ test("a station's rigs, devices and transfers are read again as their page is sh
       await s.host.time.pass(1_000, 50);
       s.core.inner.store.unsubscribe(ui, id);
       await s.host.time.pass(1_000, 50);
-      // Shown again before it is let go: what changed meanwhile is read.
+      // Shown again before it is let go: what changed meanwhile is read; the transfers, which the stream told whether
+      // shown or not, are not read again on the same stream (views/transfers.ts `stale`).
       const from = s.host.requests.length;
       subscribe(s.core, ui, id, topic as never);
       await s.host.time.pass(1_000, 50);
-      assert.ok(asked(s.host, from).includes(path), `${path} again: ${JSON.stringify(asked(s.host, from))}`);
+      if (path === "/drive/transfers") assert.ok(!asked(s.host, from).includes(path), `${path} again: ${JSON.stringify(asked(s.host, from))}`);
+      else assert.ok(asked(s.host, from).includes(path), `${path} again: ${JSON.stringify(asked(s.host, from))}`);
     }
     // Shown, a stream opening reads each once, not once for the page and once for the stream.
     const from = s.host.requests.length;
@@ -267,3 +270,89 @@ for (const what of ["rigs", "devices"] as const) {
     }
   });
 }
+
+test("the transfers are read once a stream, shown or not: left and shown again, told meanwhile, or the stream anew", async () => {
+  let fail = false;
+  const s = await started(base(), 0, undefined, (f) => {
+    stationReplies(f.host, (req) => {
+      if (req.method !== "GET" || !req.url.endsWith("/admin/api/drive/transfers")) return undefined;
+      return fail ? status(503, { error: "busy" }) : { transfers: [] };
+    });
+  });
+  const topic = { topic: "driveTransfers", workspace: "ws" } as never;
+  const reads = (from: number) => asked(s.host, from).filter((p) => p === "/drive/transfers").length;
+  try {
+    await s.host.time.pass(5_000, 50);
+    const ui = s.core.connect();
+    // Not shown: nothing read as the stream opened.
+    assert.equal(reads(0), 0, "none read while nothing shows them");
+    // Shown the first time on this stream: read once.
+    let from = s.host.requests.length;
+    subscribe(s.core, ui, 1, topic);
+    await s.host.time.pass(1_000, 50);
+    assert.equal(reads(from), 1, "read as first shown");
+    // Left and shown again (a chat over Home and back): the stream told every change, nothing read.
+    s.core.inner.store.unsubscribe(ui, 1);
+    await s.host.time.pass(1_000, 50);
+    from = s.host.requests.length;
+    s.push("drive-transfers", { transfer: { id: "t9", state: "copying", from: { station: "st", names: ["a.png"] }, to: { root: "/r", path: "" }, createdAt: 9, total: 10, copied: 5 } });
+    subscribe(s.core, ui, 2, topic);
+    await s.host.time.pass(1_000, 50);
+    assert.equal(reads(from), 0, "not read again on the same stream");
+    const values = new Map<number, unknown>();
+    apply(s.host, values);
+    const shown = values.get(2) as { transfers: { id: string }[] };
+    assert.deepEqual(shown.transfers.map((t) => t.id), ["t9"], "what the stream told while not shown is there at once");
+    // The stream opened anew while nothing shows them: none read then, one as they are shown next.
+    s.core.inner.store.unsubscribe(ui, 2);
+    await s.host.time.pass(1_000, 50);
+    from = s.host.requests.length;
+    s.core.inner.stations.snapshot("ws/st");
+    await s.host.time.pass(5_000, 50);
+    assert.equal(reads(from), 0, "none read while nothing shows them");
+    fail = true;
+    subscribe(s.core, ui, 3, topic);
+    await s.host.time.pass(1_000, 50);
+    assert.equal(reads(from), 1, "read once as shown again");
+    // That read failed: still not known current, read again as shown next.
+    s.core.inner.store.unsubscribe(ui, 3);
+    await s.host.time.pass(1_000, 50);
+    fail = false;
+    from = s.host.requests.length;
+    subscribe(s.core, ui, 4, topic);
+    await s.host.time.pass(1_000, 50);
+    assert.equal(reads(from), 1, "read again after a failed read");
+    s.core.inner.store.unsubscribe(ui, 4);
+    await s.host.time.pass(1_000, 50);
+    from = s.host.requests.length;
+    subscribe(s.core, ui, 5, topic);
+    await s.host.time.pass(1_000, 50);
+    assert.equal(reads(from), 0, "current again: nothing read");
+  } finally {
+    s.core.close();
+  }
+});
+
+test("the transfers shown with a page opening are asked behind its first values, in the background", async () => {
+  const s = await started(base());
+  try {
+    await s.host.time.pass(5_000, 50);
+    const asks: { priority: number; pagesWaited: boolean }[] = [];
+    const scheduler = s.core.inner.scheduler;
+    const enqueue = scheduler.enqueue.bind(scheduler);
+    scheduler.enqueue = (lane, key, priority, work, owner) => {
+      if (key.endsWith(" driveTransfers")) asks.push({ priority, pagesWaited: s.core.inner.store.firstValuesPending() });
+      return enqueue(lane, key, priority, work, owner);
+    };
+    const ui = s.core.connect();
+    // (as Home's key of them comes with the chats' list and a chat opened over it)
+    subscribe(s.core, ui, 1, { topic: "driveTransfers", workspace: "ws" } as never);
+    subscribe(s.core, ui, 2, { topic: "chats", scope: "ws" } as never);
+    subscribe(s.core, ui, 3, { topic: "chat", station: "ws/st", thread: 7, session: null } as never);
+    assert.deepEqual(asks, [], "nothing asked as it is subscribed");
+    await s.host.time.pass(1_000, 50);
+    assert.deepEqual(asks, [{ priority: Priority.background, pagesWaited: false }]);
+  } finally {
+    s.core.close();
+  }
+});

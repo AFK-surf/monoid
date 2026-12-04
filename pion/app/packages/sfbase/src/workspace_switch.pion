@@ -526,13 +526,15 @@ pub fn page_opens_node(v : view::View, src : Source, opens : (Workspace, Page, (
 
 ///|
 /// What every shell reads of workspace `ws` as its frame is built, whatever page it lands on, asked of `ask`: the lock
-/// and what waits in it, the marks, what is going on and going up or down, the workspace's status line, notifications'
+/// and what waits in it, the marks, what is going on, the workspace's status line, notifications'
 /// state: part of what each shell's first screen opens on (sfapp's home_opens, sfdesk's frame_opens), declared with it
 /// (opens_ahead_node), never waited for (Home shows, a switch is done, the splash goes, as before they were asked
-/// there). Whether all of it is answered.
+/// there). Whether all of it is answered. Never what comes and goes (`driveTransfers`): the core reads it from every
+/// station of the workspace while anything holds it, so it is held only where it shows (sfdesk's transfers keys), let
+/// go as a chat covers them.
 pub fn shell_opens(src : Source, ws : String, ask : (String, mbt_compat::OrderedMap[String, mbt_compat::MbtJson]) -> TopicState) -> Bool {
   let of = mbt_compat::MbtJson::String(ws)
-  let reads : Array[(String, mbt_compat::OrderedMap[String, mbt_compat::MbtJson])] = [("lock", ({ let __mbt_pairs_551_14 : Array[(String, mbt_compat::MbtJson)] = [("workspace", of)]; mbt_compat::ordered_map_from_array(__mbt_pairs_551_14) })), ("workspaceMarks", marks_asked()), ("doing", mbt_compat::ordered_map_new()), ("driveTransfers", ({ let __mbt_pairs_554_24 : Array[(String, mbt_compat::MbtJson)] = [("workspace", of)]; mbt_compat::ordered_map_from_array(__mbt_pairs_554_24) })), ("status", ({ let __mbt_pairs_555_16 : Array[(String, mbt_compat::MbtJson)] = [("workspace", of)]; mbt_compat::ordered_map_from_array(__mbt_pairs_555_16) })), ("lockPrompts", mbt_compat::ordered_map_new()), ("notify", mbt_compat::ordered_map_new()), ("notify", notify_params(ws))]
+  let reads : Array[(String, mbt_compat::OrderedMap[String, mbt_compat::MbtJson])] = [("lock", ({ let __mbt_pairs_551_14 : Array[(String, mbt_compat::MbtJson)] = [("workspace", of)]; mbt_compat::ordered_map_from_array(__mbt_pairs_551_14) })), ("workspaceMarks", marks_asked()), ("doing", mbt_compat::ordered_map_new()), ("status", ({ let __mbt_pairs_555_16 : Array[(String, mbt_compat::MbtJson)] = [("workspace", of)]; mbt_compat::ordered_map_from_array(__mbt_pairs_555_16) })), ("lockPrompts", mbt_compat::ordered_map_new()), ("notify", mbt_compat::ordered_map_new()), ("notify", notify_params(ws))]
   // (the stations' newer releases waiting for this person: sfpages station_updates.mbt, the bars' key of them)
   if (src.asks_station_updates)() {
     reads.push(("stationUpdates", ({ let __mbt_pairs_562_35 : Array[(String, mbt_compat::MbtJson)] = [("scope", of)]; mbt_compat::ordered_map_from_array(__mbt_pairs_562_35) })))

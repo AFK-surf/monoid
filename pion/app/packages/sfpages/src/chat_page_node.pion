@@ -162,9 +162,24 @@ pub fn chat_page_body_node(v : view::View, src : sfbase::Source, r : sfbase::Cha
     }
   }
   v.on_leaving(leave_tag_visit) |> ignore
+  // (how its opening goes, told once it shows its words or is left before: chat_open_timing; nothing kept where none
+  // is told it, as under a Tester)
+  let opening : Option[ChatOpening] = match chat_open_timing.v {
+    Some(_) => Some(ChatOpening::{ from: v.cause_at(), core_at: -1.0, ws_at: -1.0, bones: false, told: false })
+    Option::None => Option::None
+  }
+  match opening {
+    Some(o) => v.on_leaving(fn() { o.tell(v.cause_at(), true) }) |> ignore
+    Option::None => ()
+  }
   v.on_rest(fn() {
     at_rest.v = true
     leave_tag_visit()
+    // (put by before it showed, as left: its opening told cancelled now, not as the kept page goes for good)
+    match opening {
+      Some(o) => o.tell(v.cause_at(), true)
+      Option::None => ()
+    }
     read_rest()
   }, wake=fn() {
     at_rest.v = false
@@ -193,6 +208,10 @@ pub fn chat_page_body_node(v : view::View, src : sfbase::Source, r : sfbase::Cha
   // chat_bar_node's chatRow is deterministic across 7 / 60 / 120 fps rather than racing the first layout frame)
   v.reacts(fn() { read.get() is Some(_) }, fn(loaded) {
     if loaded {
+      match opening {
+        Some(o) if o.core_at < 0.0 => o.core_at = v.cause_at()
+        _ => ()
+      }
       feedback_held.get() |> ignore
       enter_tag_visit()
     }
@@ -210,10 +229,21 @@ pub fn chat_page_body_node(v : view::View, src : sfbase::Source, r : sfbase::Cha
       Some(i) => mbt_compat::str_exact_view(r.station, end=i)
       None => ""
     }
+    // (when the workspaces' list took it in, whether before or after the core's view of it came)
+    match opening {
+      Some(op) =>
+      b.reacts(fn() { sfbase::workspace_joined(src, ws) }, fn(joined) {
+        if joined && op.ws_at < 0.0 {
+          op.ws_at = b.cause_at()
+        }
+      })
+      Option::None => ()
+    }
     b.pick(at_once=true, fn() { read.get() is Some(_) && sfbase::workspace_joined(src, ws) }, fn(o, loaded) {
       guard loaded else {
+        let joined = signals::untracked(fn() { sfbase::workspace_joined(src, ws) })
         // (not in its workspace: why and what to do in the middle of the room, nothing waited for, nothing to write)
-        if !signals::untracked(fn() { sfbase::workspace_joined(src, ws) }) {
+        if !joined {
           o.grow(.Is(1.0), loc="src/sfpages/chat_page_node.mbt:221:11-221:26@stillfail").shrink(.Is(1.0), loc="src/sfpages/chat_page_node.mbt:221:11-221:42@stillfail").basis(.Is(Some(0.0)), loc="src/sfpages/chat_page_node.mbt:221:11-221:63@stillfail").min_height(.Is(Some(0.0)), loc="src/sfpages/chat_page_node.mbt:221:11-221:89@stillfail").lies_along(.Is(.Middle), loc="src/sfpages/chat_page_node.mbt:221:11-221:112@stillfail") |> ignore
           sf::empty_state_node(o, "user-plus", fn() { sf::t("android-chat.chat.notJoined") }, note=fn() {
             sf::t("android-chat.chat.notJoined.note")
@@ -252,6 +282,10 @@ pub fn chat_page_body_node(v : view::View, src : sfbase::Source, r : sfbase::Cha
           .clip(loc="src/sfpages/chat_page_node.mbt:256:11-261:18@stillfail")
           .padding(.By(fn() { (0.0, cover(), 0.0, 0.0) }), loc="src/sfpages/chat_page_node.mbt:256:11-262:58@stillfail")
           |> ignore
+          match opening {
+            Some(op) => op.bones = true
+            Option::None => ()
+          }
           sf::waiting_node(s, fn(bones) { chat_messages_sample_node(bones, width, tips, stint, top=room) }, error=error_text, fill=true, loc="src/sfpages/chat_page_node.mbt:264:11-269:12@stillfail")
         }, loc="src/sfpages/chat_page_node.mbt:255:9-270:11@stillfail")
         match composer {
@@ -271,6 +305,20 @@ pub fn chat_page_body_node(v : view::View, src : sfbase::Source, r : sfbase::Cha
           Option::None => ()
         }
         return
+      }
+      // (its words shown: its opening told)
+      match opening {
+        Some(op) => {
+          // (shown here before the reactions above ran: both had come by now)
+          if op.core_at < 0.0 {
+            op.core_at = o.cause_at()
+          }
+          if op.ws_at < 0.0 {
+            op.ws_at = o.cause_at()
+          }
+          op.tell(o.cause_at(), false)
+        }
+        Option::None => ()
       }
       o.grow(.Is(1.0), loc="src/sfpages/chat_page_node.mbt:289:7-289:22@stillfail").shrink(.Is(1.0), loc="src/sfpages/chat_page_node.mbt:289:7-289:38@stillfail").basis(.Is(Some(0.0)), loc="src/sfpages/chat_page_node.mbt:289:7-289:59@stillfail").min_height(.Is(Some(0.0)), loc="src/sfpages/chat_page_node.mbt:289:7-289:85@stillfail") |> ignore
       let first = signals::untracked(fn() { mbt_compat::opt_unwrap(read.get()) })
@@ -393,5 +441,51 @@ fn chat_messages_sample_node(v : view::View, width : () -> Double, tips : sf::Ti
     } else {
       agent_said_node(v, sfbase::sample_source, here, fn() { key }, side, row_top, fn() { said }) |> ignore
     }
+  }
+}
+
+///|
+/// What chat_open_timing is told of a chat's page opening.
+pub struct ChatOpenTiming {
+  duration_ms : Double
+  wait_core_ms : Double
+  wait_ws_ms : Double
+  waiting_seen : Bool
+  cancelled : Bool
+  first : Bool
+}
+
+///|
+/// A chat's page opening as it goes, from `from` (its page entered): when the core's first view of it came, when the
+/// workspaces' list took it in (-1.0 not yet), whether its bones showed, whether it was told.
+struct ChatOpening {
+  from : Double
+  mut core_at : Double
+  mut ws_at : Double
+  mut bones : Bool
+  mut told : Bool
+}
+
+///|
+/// The opening told at `at` (chat_open_timing), once: shown, or `cancelled` (left before it showed).
+fn ChatOpening::tell(self : ChatOpening, at : Double, cancelled : Bool) -> Unit {
+  if self.told {
+    return
+  }
+  self.told = true
+  let first = chat_opens_told.v == 0
+  chat_opens_told.v = chat_opens_told.v + 1
+  let since = fn(t : Double) { if t >= 0.0 { t - self.from } else { -1.0 } }
+  match chat_open_timing.v {
+    Some(tell) =>
+    tell(ChatOpenTiming::{
+      duration_ms: at - self.from,
+      wait_core_ms: since(self.core_at),
+      wait_ws_ms: since(self.ws_at),
+      waiting_seen: self.bones,
+      cancelled: cancelled,
+      first: first,
+    })
+    Option::None => ()
   }
 }

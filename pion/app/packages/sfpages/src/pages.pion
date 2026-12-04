@@ -37,6 +37,8 @@ pub fn reset() -> Unit {
   rows_reset()
   login_cards_reset()
   chat_reads.clear()
+  chat_opens_told.v = 0
+  chat_open_timing.v = Option::None
   relay_focus_reset()
   publish_reset()
   xsharing_reset()

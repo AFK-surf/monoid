@@ -272,6 +272,23 @@ fn reports_start() -> Unit {
       core::call("client.metric", params=mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("kind", mbt_compat::MbtJson::String("first_page")), ("duration_ms", mbt_compat::MbtJson::Number(mbt_compat::double_round(shown_ms), Option::None)), ("attrs", mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("in_view_ms", mbt_compat::MbtJson::Number(mbt_compat::double_round(in_view_ms), Option::None)), ("waited", (if waited { mbt_compat::MbtJson::True } else { mbt_compat::MbtJson::False })), ("expired", (if expired { mbt_compat::MbtJson::True } else { mbt_compat::MbtJson::False }))])))])))
     }
   })
+  // (a first page let in by first_page_ms before what it shows was there: how long till it was, beside app.first_page)
+  sfapp::first_page_ready_timing.v = Some(fn(ready_ms, in_view_ms) {
+    if reporting_allowed() {
+      core::call("client.metric", params=mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("kind", mbt_compat::MbtJson::String("first_page_ready")), ("duration_ms", mbt_compat::MbtJson::Number(mbt_compat::double_round(ready_ms), Option::None)), ("attrs", mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("in_view_ms", mbt_compat::MbtJson::Number(mbt_compat::double_round(in_view_ms), Option::None))])))])))
+    }
+  })
+  // (a chat opened, from its page entered till its words show or it is left: ui.chat_open; cold, the process's first
+  // or opened within chat_open_cold_ms of these reports being set up as the app starts)
+  let reports_from = core::monotonic_ms()
+  sfpages::chat_open_timing.v = Some(fn(o) {
+    if reporting_allowed() {
+      let cold = o.first || core::monotonic_ms() - o.duration_ms - reports_from < chat_open_cold_ms
+      let flag = fn(b : Bool) { if b { mbt_compat::MbtJson::True } else { mbt_compat::MbtJson::False } }
+      let ms = fn(d : Double) { mbt_compat::MbtJson::Number(mbt_compat::double_round(d), Option::None) }
+      core::call("client.metric", params=mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("kind", mbt_compat::MbtJson::String("chat_open")), ("duration_ms", ms(o.duration_ms)), ("attrs", mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("cold_start", flag(cold)), ("wait_core_ms", ms(o.wait_core_ms)), ("wait_ws_ms", ms(o.wait_ws_ms)), ("waiting_seen", flag(o.waiting_seen)), ("cancelled", flag(o.cancelled))])))])))
+    }
+  })
   if !has_host {
     // (a build that reports nothing still keeps its long hangs in this device's log and mirrors severe hangs/summaries)
     ui::hangs_told(Some(fn(h) {
