@@ -365,6 +365,9 @@ if part ts; then
   if touches '^scripts/(check|plan)\.sh$|^test/g3-gate-plan\.test\.ts$|^\.github/workflows/(pipeline|pion-station-main)\.yml$|^\.github/actions/pion-cas/'; then
     step "CI: G3 in gate, pionc's CAS by job" node --test test/g3-gate-plan.test.ts
   fi
+  if touches '^scripts/pion-station-e2e-gate\.mjs$|^test/pion-station-e2e-gate-cleanup\.test\.mjs$'; then
+    step "CI: Pion station real-binary E2E gate teardown" node --test test/pion-station-e2e-gate-cleanup.test.mjs
+  fi
   # A prebuilt native part's download: asked again after a 5xx or a broken connection, never after a 404.
   if touches '^scripts/native(\.ts|-download-test\.mjs)$'; then
     step "natives: a download asked again after a 5xx" node scripts/native-download-test.mjs

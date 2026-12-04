@@ -10,7 +10,7 @@
 // It prints a line per check and a table at the end, and exits 1 if any check failed. Real processes and a real relay:
 // a side test, not one of the deterministic ones.
 import { type ChildProcess, execFileSync, spawn } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, openSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, closeSync, existsSync, mkdirSync, openSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 // The core, as the desktop app runs it: imported by its path at run time (see lock-e2e.ts).
 const CORE = "../../client/core-ts/src/hosts/node.ts";
@@ -90,7 +90,16 @@ async function stopCloud() {
   if (!cloud) return;
   const p = cloud;
   cloud = null;
-  await new Promise((r) => (p.on("exit", r), p.kill()));
+  if (p.exitCode !== null || p.signalCode !== null) return;
+  await new Promise<void>((r) => {
+    const t = setTimeout(r, 1500);
+    t.unref();
+    p.once("exit", () => {
+      clearTimeout(t);
+      r();
+    });
+    p.kill();
+  });
 }
 
 type Account = { sub: string; email: string; access: string; refresh: string; accessExpires: number };
@@ -121,9 +130,14 @@ function makeStation(name: string, enroll: string[]): Station {
   const id = JSON.parse(readFileSync(join(dir, "data/mesh/cloud.json"), "utf8")).station as string;
   return { name, data: join(dir, "data"), id };
 }
+const stationProcs: ChildProcess[] = [];
 function run(s: Station) {
   const log = openSync(join(s.data, "../station.log"), "a");
-  spawn(launcher(), ["run", "--app", join(s.data, "../app"), "--data", s.data], { env: env(), stdio: ["ignore", log, log] });
+  try {
+    stationProcs.push(spawn(launcher(), ["run", "--app", join(s.data, "../app"), "--data", s.data], { env: env(), stdio: ["ignore", log, log] }));
+  } finally {
+    closeSync(log);
+  }
 }
 
 // ── the owner's core ──
@@ -172,16 +186,55 @@ function agent() {
 }
 const told = () => (existsSync(join(WORK, "claude.dump.stdin")) ? readFileSync(join(WORK, "claude.dump.stdin"), "utf8") : "");
 
-function stopStations() {
+function hasWorkProcs(): boolean {
+  try {
+    execFileSync("pgrep", ["-f", `${WORK}/`], { stdio: "ignore" });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+async function stopStations() {
+  for (const p of stationProcs) {
+    try {
+      p.kill("SIGTERM");
+    } catch {
+      // Already exited.
+    }
+  }
   try {
     execFileSync("pkill", ["-f", `${WORK}/`], { stdio: "ignore" });
   } catch {
     // None left.
   }
+  const deadline = Date.now() + 1500;
+  let escalated = false;
+  while (Date.now() < deadline) {
+    const trackedAlive = stationProcs.some((p) => p.exitCode === null && p.signalCode === null);
+    if (!trackedAlive && !hasWorkProcs()) break;
+    if (!escalated && deadline - Date.now() <= 1000) {
+      escalated = true;
+      for (const p of stationProcs) {
+        try {
+          p.kill("SIGKILL");
+        } catch {
+          // Already exited.
+        }
+      }
+      try {
+        execFileSync("pkill", ["-9", "-f", `${WORK}/`], { stdio: "ignore" });
+      } catch {
+        // None left.
+      }
+    }
+    await new Promise((r) => setTimeout(r, 25));
+  }
+  stationProcs.length = 0;
 }
 
 async function main() {
-  stopStations();
+  await stopStations();
   rmSync(WORK, { recursive: true, force: true });
   mkdirSync(bin, { recursive: true });
   // A device-code login, as gh says one: a code, its page opened, then waiting for the person.
@@ -244,6 +297,6 @@ try {
   if (cloudStderr.trim()) console.error("dev cloud stderr:\n" + cloudStderr.trim());
 } finally {
   await stopCloud();
-  stopStations();
+  await stopStations();
 }
 process.exit(ok ? 0 : 1);

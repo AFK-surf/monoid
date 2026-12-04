@@ -187,15 +187,50 @@ async function allocateConsecutivePorts(count) {
 }
 
 function killProcessGroup(pid, signal = "SIGKILL") {
-  if (!Number.isInteger(pid) || pid <= 1) return;
+  if (!Number.isInteger(pid) || pid <= 1) return false;
   try {
     process.kill(-pid, signal);
+    return true;
   } catch {
     try {
       process.kill(pid, signal);
+      return true;
     } catch {
       // Already exited.
+      return false;
     }
+  }
+}
+
+function isProcessGroupAlive(pid) {
+  if (!Number.isInteger(pid) || pid <= 1) return false;
+  try {
+    process.kill(-pid, 0);
+    return true;
+  } catch (err) {
+    return err?.code === "EPERM";
+  }
+}
+
+async function waitProcessGroupGone(pid, timeoutMs = 1000) {
+  if (!isProcessGroupAlive(pid)) return true;
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    await new Promise((r) => {
+      const t = setTimeout(r, 25);
+      t.unref();
+    });
+    if (!isProcessGroupAlive(pid)) return true;
+  }
+  return !isProcessGroupAlive(pid);
+}
+
+export function removeDirSafe(dir, { maxRetries = 10, retryDelay = 50, rm = rmSync } = {}) {
+  try {
+    rm(dir, { recursive: true, force: true, maxRetries, retryDelay });
+    return { ok: true };
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : String(err) };
   }
 }
 
@@ -251,9 +286,11 @@ async function startIrohRelay(relayBin, activePids, cleanupDirs) {
     });
   } catch (err) {
     killProcessGroup(child.pid, "SIGKILL");
-    if (child.pid) activePids.delete(child.pid);
-    rmSync(dir, { recursive: true, force: true });
-    cleanupDirs.delete(dir);
+    if (child.pid) {
+      await waitProcessGroupGone(child.pid, 500);
+      activePids.delete(child.pid);
+    }
+    if (removeDirSafe(dir).ok) cleanupDirs.delete(dir);
     throw err;
   }
 
@@ -272,19 +309,15 @@ async function startIrohRelay(relayBin, activePids, cleanupDirs) {
           });
         });
         killProcessGroup(child.pid, "SIGKILL");
+        await waitProcessGroupGone(child.pid, 500);
         activePids.delete(child.pid);
       }
-      try {
-        rmSync(dir, { recursive: true, force: true });
-        cleanupDirs.delete(dir);
-      } catch {
-        // Best-effort cleanup.
-      }
+      if (removeDirSafe(dir).ok) cleanupDirs.delete(dir);
     },
   };
 }
 
-function runSubprocess({ cmd, args, cwd, env, timeoutSec, activePids }) {
+export function runSubprocess({ cmd, args, cwd, env, timeoutSec, activePids }) {
   return new Promise((resolveRun) => {
     const startMs = Date.now();
     const child = spawn(cmd, args, {
@@ -315,11 +348,13 @@ function runSubprocess({ cmd, args, cwd, env, timeoutSec, activePids }) {
       killEscalation.unref();
     }, timeoutSec * 1000);
 
-    child.once("close", (code, signal) => {
+    child.once("close", async (code, signal) => {
       clearTimeout(timer);
       if (killEscalation) clearTimeout(killEscalation);
       if (child.pid) {
-        killProcessGroup(child.pid, "SIGKILL");
+        if (killProcessGroup(child.pid, "SIGKILL")) {
+          await waitProcessGroupGone(child.pid, 1000);
+        }
         activePids.delete(child.pid);
       }
       resolveRun({
@@ -436,11 +471,7 @@ async function main() {
     for (const pid of activePids) killProcessGroup(pid, "SIGKILL");
     activePids.clear();
     for (const dir of cleanupDirs) {
-      try {
-        rmSync(dir, { recursive: true, force: true });
-      } catch {
-        // Best-effort cleanup.
-      }
+      removeDirSafe(dir);
     }
     cleanupDirs.clear();
   };
@@ -559,8 +590,12 @@ async function main() {
             detail,
           });
         } finally {
-          rmSync(suiteWork, { recursive: true, force: true });
-          cleanupDirs.delete(suiteWork);
+          const rmRes = removeDirSafe(suiteWork);
+          if (rmRes.ok) {
+            cleanupDirs.delete(suiteWork);
+          } else {
+            console.error(`[gate] warn: could not remove ${suiteWork} immediately (${rmRes.error}); retrying at shutdown`);
+          }
         }
       } else {
         throw new Error(`Unsupported suite kind: ${suite.kind}`);
@@ -583,7 +618,9 @@ async function main() {
   console.log(`\n[gate] PASS (${summary.length}/${summary.length} suites passed in ${totalSec}s)`);
 }
 
-main().catch((err) => {
-  console.error(`[gate] error: ${err instanceof Error ? err.message : String(err)}`);
-  process.exit(1);
-});
+if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  main().catch((err) => {
+    console.error(`[gate] error: ${err instanceof Error ? err.message : String(err)}`);
+    process.exit(1);
+  });
+}
