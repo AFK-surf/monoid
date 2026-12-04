@@ -277,9 +277,11 @@ on x64, `station-win-arm64` on ARM64): its id, a start on the launcher's named p
 lock, two hand-overs (what the launcher gave each handed on as it came) and a stop ending 0. `ui-windows` also runs
 `host_upkeep/native/command_win_test.c` (a program found on an inherited PATH of Chinese directory names under code
 page 1252: the wide API throughout, machine_logins.pion's `env_of` and `found_on` too, the C runtime's getenv giving
-`?`s) and `host_runtime/native/tree_win_test.c` (a stop's watcher ends a turn's agent's whole tree by `ChildTree`, a
-Job Object of its own, the agent exited and a write to what it left blocked); a change to these tests alone runs both
-jobs (`scripts/plan.sh` `station_windows_test`).
+`?`s) and `host_runtime/native/tree_win_test.c` (a stop's watcher ends a turn's agent's whole tree by `ChildTree`: std/proc's
+Job Object, made before the child ran, the agent exited at once and a write to what it left blocked; built with
+std/proc's `proc_win.c` of pion.toml's revision) and `host_main/native/identity_win_test.c` (512 first starts racing
+for `secret.key`: linked, never replaced, opened sharing all); a change to these tests alone runs both jobs
+(`scripts/plan.sh` `station_windows_test`).
 
 The native stream contract uses small socket buffers, real OS threads and a
 child process group. Run it with assertions enabled. Set

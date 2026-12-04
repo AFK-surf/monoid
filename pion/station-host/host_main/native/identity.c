@@ -37,9 +37,29 @@ static int fill_seed_random(unsigned char *out, size_t len) {
   return BCRYPT_SUCCESS(BCryptGenRandom(NULL, out, (ULONG)len, BCRYPT_USE_SYSTEM_PREFERRED_RNG));
 }
 
-// secret.key itself, never through a link (a reparse point is refused, as O_NOFOLLOW refuses a symlink).
+// secret.key itself, never through a link (a reparse point is refused, as O_NOFOLLOW refuses a symlink), sharing all
+// (so it never keeps another first start from linking it or deleting its own temporary name), opened again for a
+// while when one is in the middle of that (ERROR_SHARING_VIOLATION: 32 of 512 four-way first starts under Wine).
 static HANDLE open_seed(const wchar_t *path) {
-  return CreateFileW(path, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT, NULL);
+  for (int tries = 0;; ++tries) {
+    HANDLE h = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL,
+                           OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT, NULL);
+    if (h != INVALID_HANDLE_VALUE || GetLastError() != ERROR_SHARING_VIOLATION || tries == 100) return h;
+    Sleep(tries < 10 ? 1 : 10);
+  }
+}
+
+// The complete seed `temp` published as secret.key, never over one there: a hard link (linkat's), else, on a file
+// system with none (FAT), a rename without replacing. Whether secret.key is there now, this start's or another's.
+static int publish_seed(const wchar_t *temp, const wchar_t *key) {
+  if (CreateHardLinkW(key, temp, NULL)) return 1;
+  DWORD e = GetLastError();
+  if (e == ERROR_INVALID_FUNCTION || e == ERROR_NOT_SUPPORTED) {
+    if (MoveFileExW(temp, key, MOVEFILE_WRITE_THROUGH)) return 1;
+    e = GetLastError();
+  }
+  // (another start's there, or one in the middle of linking it: opened as it is, never replaced)
+  return e == ERROR_ALREADY_EXISTS || e == ERROR_FILE_EXISTS || e == ERROR_ACCESS_DENIED || e == ERROR_SHARING_VIOLATION;
 }
 
 int host_seed(const char *dir, unsigned char seed[32]) {
@@ -69,10 +89,8 @@ int host_seed(const char *dir, unsigned char seed[32]) {
       int whole = fill_seed_random(seed, 32) && WriteFile(t, seed, 32, &wrote, NULL) && wrote == 32 &&
                   FlushFileBuffers(t);
       CloseHandle(t);
-      // (no MOVEFILE_REPLACE_EXISTING: a first start that won keeps its seed, as linkat's EEXIST does)
-      if (whole && (MoveFileExW(temp, key, MOVEFILE_WRITE_THROUGH) || GetLastError() == ERROR_ALREADY_EXISTS ||
-                    GetLastError() == ERROR_FILE_EXISTS))
-        fd = open_seed(key);
+      // (a first start that won keeps its seed, as linkat's EEXIST does)
+      if (whole && publish_seed(temp, key)) fd = open_seed(key);
       DeleteFileW(temp);
     }
     if (sd) LocalFree(sd);

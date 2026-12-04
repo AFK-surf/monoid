@@ -165,35 +165,26 @@ void *host_owner_only_security(void) {
 }
 
 // Process groups are macOS's question alone (child.pion): never empty here.
-/* A child's whole tree, to end from any thread (std/proc's Child, which holds its own Job Object, is the one owner's): a
-   Job Object of the host's own, nested in std/proc's, its process put in it as it starts and every process it starts
-   from then on with it, whichever of them exited since. 0 where none could be made (the child already gone). */
-int64_t host_tree_open(int pid) {
-    HANDLE job = CreateJobObjectW(NULL, NULL);
-    if (!job) return 0;
-    HANDLE p = OpenProcess(PROCESS_SET_QUOTA | PROCESS_TERMINATE, FALSE, (DWORD)pid);
-    if (!p || !AssignProcessToJobObject(job, p)) {
-        if (p) CloseHandle(p);
-        CloseHandle(job);
-        return 0;
-    }
-    CloseHandle(p);
-    return (int64_t)(intptr_t)job;
+/* A child's whole tree, to end from any thread: std/proc's handle of it (a slot taken by generation, so one closed
+   since is none), whose Job Object std/proc made and put the child in before it ran: what the child started is in it,
+   whichever of them exited since. */
+int32_t pion_proc_signal_tree(void *h, int32_t force, char *err_buf, int32_t err_cap);
+
+int64_t host_tree_open(void *proc, int pid) {
+    (void)pid;
+    return (int64_t)(intptr_t)proc;
 }
 
-/* Ends it: the job's every process (else, with none, the child alone). */
+/* Ends it: TerminateJobObject (std/proc's, the child not reaped yet: its owner reaps it after). */
 int host_tree_kill(int64_t tree, int pid) {
-    if (tree) return TerminateJobObject((HANDLE)(intptr_t)tree, 137) ? 0 : -1;
-    HANDLE p = OpenProcess(PROCESS_TERMINATE, FALSE, (DWORD)pid);
-    if (!p) return -1;
-    BOOL ok = TerminateProcess(p, 137);
-    CloseHandle(p);
-    return ok ? 0 : -1;
+    (void)pid;
+    char error[128];
+    return pion_proc_signal_tree((void *)(intptr_t)tree, 1, error, (int32_t)sizeof error) == 0 ? 0 : -1;
 }
 
-/* Let go once no thread may end it any more: what is in it runs on (no KILL_ON_JOB_CLOSE: std/proc's job decides). */
+/* (std/proc's to let go, with the child) */
 void host_tree_close(int64_t tree) {
-    if (tree) CloseHandle((HANDLE)(intptr_t)tree);
+    (void)tree;
 }
 
 int host_macos_pgrp_is_empty(int pgid) {
@@ -269,7 +260,8 @@ int host_keep_from_children(int fd) {
 // (`kill(-pgid, 0) == -1 && errno == ESRCH`). Returns 0 on non-macOS platforms
 // or whenever any member remains / signaling fails with a non-ESRCH error.
 /* (Windows' Job Object above) The child's process group, SIGKILLed: what it started is in it. */
-int64_t host_tree_open(int pid) {
+int64_t host_tree_open(void *proc, int pid) {
+    (void)proc;
     return pid;
 }
 

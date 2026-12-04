@@ -62,8 +62,8 @@ try {
   assert.match(tokens[2], /^roles:\S*whole/);
   assert.match(tokens[3], /^commands:\S*\bid\b/);
 
-  // id: the same key however many ask at once, the station's Ed25519 seed kept in mesh/secret.key.
-  const ids = await Promise.all(Array.from({ length: 4 }, () => cli("id")));
+  // id: the same key however many ask at once (16 first starts racing), the station's Ed25519 seed kept in mesh/secret.key.
+  const ids = await Promise.all(Array.from({ length: 16 }, () => cli("id")));
   const seed = await readFile(join(data, "mesh", "secret.key"));
   assert.equal(seed.length, 32);
   const key = createPrivateKey({ format: "der", type: "pkcs8", key: Buffer.concat([Buffer.from("302e020100300506032b657004220420", "hex"), seed]) });

@@ -1,20 +1,21 @@
 import "proc"
 
 extern "C" fn host_macos_pgrp_is_empty(pgid : Int) -> Int
-extern "C" fn host_tree_open(pid : Int) -> Int64
+extern "C" fn host_tree_open(proc : Ptr, pid : Int) -> Int64
 extern "C" fn host_tree_kill(tree : Int64, pid : Int) -> Int
 extern "C" fn host_tree_close(tree : Int64) -> Unit
 
 // A child's whole tree, ended from another thread (a stop's watcher: proc::Child is its owner's alone): its process
-// group on Unix (SIGKILL), on Windows a Job Object of its own the child joined as it started, so what it started is
-// ended too after the child itself exited, a write to a pipe one of them holds unblocked (a group signal by the
-// exited child's id found nothing there). Closed by its owner once no thread may end it (`close`).
+// group on Unix (SIGKILL); on Windows the Job Object std/proc put it in before it ran (its handle, the slot std/proc's
+// calls take by generation, so one closed since is none), what it started ended too after it exited, a write to a
+// pipe one of them holds unblocked (a group signal by the exited child's id found nothing there). Closed by its owner
+// once no thread may end it (`close`).
 pub struct ChildTree {
   tree : Int64
   pid : Int
 }
 
-pub fn child_tree(child : proc::Child) -> ChildTree { ChildTree::{tree:host_tree_open(child.pid),pid:child.pid} }
+pub fn child_tree(child : proc::Child) -> ChildTree { ChildTree::{tree:host_tree_open(child.handle,child.pid),pid:child.pid} }
 
 pub fn ChildTree::kill(self : ChildTree) -> Unit { let _ = host_tree_kill(self.tree,self.pid) }
 

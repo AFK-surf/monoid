@@ -1076,13 +1076,19 @@ jobs:
       # `stillfail-station-pion.exe`, the station host cross-built on Linux (pion/station-host/scripts/build.sh), as
       # Windows' launcher runs it: its id, a start on the launcher's named pipe (its AF_UNIX status socket and host.lock),
       # a hand-over to the next and a stop ending 0.
-      - name: The station host's program lookup under a Chinese directory (the runner's code page 1252), and a stop's end of an agent's tree
+      - name: The station host's program lookup under a Chinese directory (the runner's code page 1252), a stop's end of an agent's tree, and first starts racing for the identity
         run: |
           cc=gcc; command -v gcc > /dev/null || cc=clang
           "$cc" -std=c11 -O1 -o "$RUNNER_TEMP/command_win_test.exe" pion/station-host/host_upkeep/native/command_win_test.c -lws2_32
           "$RUNNER_TEMP/command_win_test.exe"
-          "$cc" -std=c11 -O1 -o "$RUNNER_TEMP/tree_win_test.exe" pion/station-host/host_runtime/native/tree_win_test.c -lws2_32 -ladvapi32
+          # (with std/proc's own spawn, of the revision the workspace links)
+          rev=$(sed -n 's/^proc = .*rev = "\([0-9a-f]\{40\}\)".*/\1/p' pion/station-host/pion.toml)
+          mkdir -p "$RUNNER_TEMP/std-proc"
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/std-proc/proc_win.c" "https://raw.githubusercontent.com/AFK-surf/pion/$rev/std/proc/csrc/proc_win.c"
+          "$cc" -std=c11 -O1 -I"$RUNNER_TEMP/std-proc" -o "$RUNNER_TEMP/tree_win_test.exe" pion/station-host/host_runtime/native/tree_win_test.c -lws2_32 -ladvapi32
           "$RUNNER_TEMP/tree_win_test.exe"
+          "$cc" -std=c11 -O1 -o "$RUNNER_TEMP/identity_win_test.exe" pion/station-host/host_main/native/identity_win_test.c -lws2_32 -ladvapi32 -lbcrypt
+          "$RUNNER_TEMP/identity_win_test.exe"
       - name: The Pion station on Windows
         run: node pion/station-host/tests/windows_lifecycle.mjs "$(cygpath -w "$(node scripts/native.ts file station-pion win32-x64)")"
       # What the job started that is still running as it ends: the runner's clean-up of them took 52-237 s after the
