@@ -283,3 +283,55 @@ export function rescuePlatformKey(os: unknown, arch: unknown): string | null {
   if ((o === "windows" || o === "win32") && (a === "aarch64" || a === "arm64")) return "win32-arm64";
   return null;
 }
+
+const INSPECT_TOOLS = new Set(["ps", "pgrep", "pkill", "grep", "egrep", "fgrep", "rg"]);
+const isSpace = (ch: string | undefined) => ch === " " || ch === "\t" || ch === "\r" || ch === "\n";
+
+/// Whether a process command line carries `--user-data-dir=<profile>` for one of `profiles` (with token boundaries,
+/// optional quotes, and inspection commands excluded so a search for the path never matches itself).
+export function cmdlineUsesProfile(cmdline: string, profiles: readonly string[], ignoreCase = false): boolean {
+  const trimmed = trim(cmdline);
+  if (trimmed === "" || profiles.length === 0) return false;
+  let firstEnd = 0;
+  if (trimmed[0] === '"' || trimmed[0] === "'") {
+    const close = trimmed.indexOf(trimmed[0]!, 1);
+    firstEnd = close > 0 ? close : trimmed.length;
+  } else {
+    while (firstEnd < trimmed.length && !isSpace(trimmed[firstEnd])) firstEnd++;
+  }
+  const first = (trimmed[0] === '"' || trimmed[0] === "'" ? trimmed.slice(1, firstEnd) : trimmed.slice(0, firstEnd)).toLowerCase();
+  const base = first.slice(Math.max(first.lastIndexOf("/"), first.lastIndexOf("\\")) + 1).replace(/\.exe$/, "");
+  if (INSPECT_TOOLS.has(base)) return false;
+
+  const hay = ignoreCase ? trimmed.toLowerCase() : trimmed;
+  const flag = "--user-data-dir=";
+  for (const rawProfile of profiles) {
+    if (rawProfile === "") continue;
+    let needle = ignoreCase ? rawProfile.toLowerCase() : rawProfile;
+    while (needle.length > 1 && (needle.endsWith("/") || needle.endsWith("\\"))) needle = needle.slice(0, -1);
+    let from = 0;
+    while (from < hay.length) {
+      const idx = hay.indexOf(flag, from);
+      if (idx < 0) break;
+      from = idx + flag.length;
+      const prev = idx > 0 ? hay[idx - 1] : undefined;
+      if (prev !== undefined && !isSpace(prev) && prev !== '"' && prev !== "'") continue;
+      const outerQuote = prev === '"' || prev === "'" ? prev : "";
+      const valStart = idx + flag.length;
+      const innerQuote = outerQuote === "" && (hay[valStart] === '"' || hay[valStart] === "'") ? hay[valStart]! : "";
+      const pathStart = innerQuote !== "" ? valStart + 1 : valStart;
+      if (!hay.startsWith(needle, pathStart)) continue;
+      let after = pathStart + needle.length;
+      if (!needle.endsWith("/") && !needle.endsWith("\\")) {
+        while (after < hay.length && (hay[after] === "/" || hay[after] === "\\")) after++;
+      }
+      const quote = innerQuote || outerQuote;
+      if (quote !== "") {
+        if (hay[after] === quote && (after + 1 === hay.length || isSpace(hay[after + 1]))) return true;
+      } else if (after === hay.length || isSpace(hay[after])) {
+        return true;
+      }
+    }
+  }
+  return false;
+}

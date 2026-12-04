@@ -12,7 +12,7 @@ import { promisify } from "node:util";
 import { holder, osCpuTicks, pidAlive, runnerBinary } from "./processes.ts";
 import { loadMesh } from "../mesh/native.ts";
 import type { Env, Found, Host, Platform } from "./index.ts";
-import { pressureOfAvailable, trim } from "./text.ts";
+import { cmdlineUsesProfile, pressureOfAvailable, trim } from "./text.ts";
 import { PRODUCTS, STILLFAIL } from "../../../client/i18n/brand.ts";
 
 const run = promisify(execFile);
@@ -870,6 +870,25 @@ export const windows: Platform = {
     return places.filter((_, i) => there[i]);
   },
   hasDisplay: () => true,
+  async chromeProfilePids(profile) {
+    const realProfile = await realpath(profile).catch(() => profile);
+    const candidates = realProfile !== profile ? [profile, realProfile] : [profile];
+    try {
+      const script = "Get-CimInstance Win32_Process | Where-Object { $_.CommandLine } | ForEach-Object { \"$($_.ProcessId) $($_.CommandLine)\" }";
+      const { stdout } = await run("powershell", ["-NoProfile", "-NonInteractive", "-Command", script], { windowsHide: true, maxBuffer: 16 << 20 });
+      const pids: number[] = [];
+      for (const line of stdout.split(/\r?\n/)) {
+        const m = line.match(/^\s*(\d+)\s+(.*)$/);
+        if (!m) continue;
+        const pid = Number(m[1]);
+        if (!Number.isInteger(pid) || pid <= 0 || pid === process.pid) continue;
+        if (cmdlineUsesProfile(m[2]!, candidates, true)) pids.push(pid);
+      }
+      return pids;
+    } catch {
+      return null;
+    }
+  },
 
   hasKeychain: false,
   trash: null,
