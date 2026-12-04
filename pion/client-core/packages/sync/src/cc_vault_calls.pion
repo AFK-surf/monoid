@@ -96,7 +96,8 @@ fn ClientCore::call_vault(self : ClientCore, id : Int64, call_name : String, par
     // (what it was asked under taken before it waits, its vault's and the workspace's vaults' generations with it: a
     // `vault.lock` meanwhile leaves it unanswered but `auth_stale`, nothing written or unsealed)
     let sub = self.membership.effective_sub()
-    let ws_cap = self.auth.capture_workspace(ws, track_vault_global=true, track_ws_vault=true, sub=Some(sub))
+    // (`acceptTofu` goes by `#wsCap()`: another vault of the workspace locking meanwhile moves nothing of it)
+    let ws_cap = self.auth.capture_workspace(ws, track_vault_global=true, track_ws_vault=call_name != "vault.acceptTofu", sub=Some(sub))
     let v_cap = match t.vault {
       Some(v) => Some(self.auth.capture_vault(ws, v, sub=Some(sub)))
       None => None

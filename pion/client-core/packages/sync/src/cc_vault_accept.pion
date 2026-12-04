@@ -237,7 +237,7 @@ fn ClientCore::vault_accept_tofu_k(self : ClientCore, ws : String, params : base
   let epoch = self.account_epoch
   // (what it was asked under taken once, `#wsCap()`: another vault of the workspace locking meanwhile moves nothing of it;
   // each vault opened kept under its own part of it, `narrowVault`)
-  let cap0 = self.auth.capture()
+  let cap0 = match self.vault.call_start { Some(c) => c; None => self.auth.capture() }
   let ws_cap = cap0.workspace(ws, track_vault_global=true, sub=Some(sub))
   let fence = self.personal_fence()
   let ok = fn() -> Bool { self.vault_ws_cap_ok(ws_cap, epoch) && self.personal_fence_broken(fence).is_none() && !self.membership.has_pending_auth_confirm(ws) }
