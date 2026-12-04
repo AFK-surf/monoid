@@ -54,7 +54,7 @@ for part in $parts; do
     # Run up to 3 independent files in parallel (each uses its own mkdtempSync dir and ephemeral ports; Node sorts
     # test files alphabetically) so macOS and 4-vCPU Linux stay well under the 5-minute cap.
     station-pion) (
-      cd station && node ../scripts/native.ts run mesh runner archive-rs pion-reader launcher station-pion -- \
+      cd station && node ../scripts/native.ts run mesh runner archive-rs pion-reader launcher station-pion station-test-harness -- \
         node --import ./test/setup-env.mjs --test --test-concurrency="${STILLFAIL_SIDE_PION_JOBS:-3}" side/pion-station-*.test.ts
     ) || status=1 ;;
     # G4 20k-chunk / 5k-file scale latency gate (Node baseline vs Pion), isolated from parallel E2E workers and
