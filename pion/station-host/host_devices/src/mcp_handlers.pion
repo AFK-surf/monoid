@@ -356,7 +356,21 @@ fn handle_ask_station_use_for_mcp(
       }
       let tk = if timeout_kind == "idle" { station_rig::TimeoutKind::Idle } else { station_rig::TimeoutKind::Fixed }
       let to = station_rig::Timeout::{ kind: tk, seconds: timeout_secs }
-      let dev_t = match device { Some(d) if d != "" => Some(station_rig::DeviceTarget::{ id: d, name: d }); _ => None }
+      let dev_id = match device { Some(d) if d != "" => Some(d); _ => None }
+      let dev_t = match dev_id { Some(d) => Some(station_rig::DeviceTarget::{ id: d, name: d }); None => None }
+      // If a delivered Granted request exists locally, reconcile against live `rig.describe` so an
+      // expired/ended grant on the rig never returns a dead grant instead of opening a fresh request.
+      let existing = rig_reqs.reqs.of(session, rid, dev_id)
+      if existing.length() > 0 && (existing[0].status is station_rig::RequestStatus::Granted) && existing[0].delivered {
+        let desc_rpc : Array[(String, base_codec::Json)] = [
+          ("method", base_codec::json_str("rig.describe")),
+          ("workspace", base_codec::json_str(workspace)),
+        ]
+        match forward_rig_rpc_raw(store.rig_host_bridge, workspace, rid, desc_rpc) {
+          Ok(desc_j) => reconcile_rig_snapshot(store, rig_reqs, workspace, rid, desc_j)
+          Err(_) => ()
+        }
+      }
       match rig_reqs.reqs.ask(session, target, workspace, reason.trim(), Some(to), dev_t) {
         Ok(r) => {
           let _ = reply.send(Ok(base_codec::json_stringify(rig_req_host_json(r, rig_reqs.cards.get(r.id), store.station_id))))

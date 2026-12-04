@@ -255,40 +255,41 @@ fn update_and_close_rig_card_host(
 }
 
 // Deliver `station_rig::said(r)` notice to the session's active thread (`entries` + `deliveries`).
-fn notify_session_host(store : DevicesStore, session : String, text : String, now_ms : Int64) -> Unit {
-  if text == "" { return }
+fn notify_session_host(store : DevicesStore, session : String, text : String, now_ms : Int64) -> Result[Unit, String] {
+  if text == "" { return Ok(()) }
   let (thread_id, _, _) = match query_session_thread_chat(store.db, session) {
     Some(triple) => triple
-    None => return
+    None => return Ok(())
   }
   let next_n = next_thread_entry_n(store.db, thread_id)
   let notice_ts = (now_ms / 1000L).to_string() + "." + host_pad6((now_ms % 1000L) * 1000L)
-  match store.db.prepare(
+  let ins = match store.db.prepare(
     "INSERT INTO entries(thread, n, kind, ts, author_kind, author, text, at) VALUES(?1, ?2, 'message', ?3, 'station', 'station', ?4, ?5)",
   ) {
-    Ok(ins) => {
-      let _ = ins.bind_int64(1, thread_id)
-      let _ = ins.bind_int64(2, next_n)
-      let _ = ins.bind_text(3, notice_ts)
-      let _ = ins.bind_text(4, text)
-      let _ = ins.bind_int64(5, now_ms)
-      let ok = ins.step() == sqlite_ffi::SQLITE_DONE
-      ins.finalize()
-      if ok {
-        match store.db.prepare("INSERT OR IGNORE INTO deliveries(thread, n, session, delivered) VALUES(?1, ?2, ?3, 0)") {
-          Ok(deliv) => {
-            let _ = deliv.bind_int64(1, thread_id)
-            let _ = deliv.bind_int64(2, next_n)
-            let _ = deliv.bind_text(3, session)
-            let _ = deliv.step()
-            let _ = deliv.finalize()
-          }
-          Err(_) => ()
-        }
-      }
-    }
-    Err(_) => ()
+    Ok(s) => s
+    Err(e) => return Err("entries prepare failed: " + e.message)
   }
+  let _ = ins.bind_int64(1, thread_id)
+  let _ = ins.bind_int64(2, next_n)
+  let _ = ins.bind_text(3, notice_ts)
+  let _ = ins.bind_text(4, text)
+  let _ = ins.bind_int64(5, now_ms)
+  let ok = ins.step() == sqlite_ffi::SQLITE_DONE
+  let _ = ins.finalize()
+  if !ok { return Err("entries insert failed: " + store.db.errmsg()) }
+  let deliv = match store.db.prepare("INSERT OR IGNORE INTO deliveries(thread, n, session, delivered_at) VALUES(?1, ?2, ?3, NULL)") {
+    Ok(s) => s
+    Err(e) => return Err("deliveries prepare failed: " + e.message)
+  }
+  let _ = deliv.bind_int64(1, thread_id)
+  let _ = deliv.bind_int64(2, next_n)
+  let _ = deliv.bind_text(3, session)
+  let rc = deliv.step()
+  let _ = deliv.finalize()
+  if rc != sqlite_ffi::SQLITE_DONE {
+    return Err("deliveries insert failed: " + store.db.errmsg())
+  }
+  Ok(())
 }
 
 fn rig_req_host_json(
@@ -611,7 +612,7 @@ fn build_host_rig_requests(store : DevicesStore, now_ms_fn : () -> Int64, seq_re
       }
     },
     notify: fn(sess : String, text : String) -> Unit {
-      notify_session_host(store, sess, text, now_ms_fn())
+      let _ = notify_session_host(store, sess, text, now_ms_fn())
     },
     told: fn(r : station_rig::RigRequest) -> Unit {
       let now_ms = now_ms_fn()

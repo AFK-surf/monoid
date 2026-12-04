@@ -33,7 +33,28 @@ fn read_persisted_rig_add(store : station_cloud::CloudStore, ws : String, rig : 
   res
 }
 
-fn make_mesh_rig_adds(store : station_cloud::CloudStore, now_secs : Int64) -> station_rig::RigAdds {
+fn write_persisted_rig_add(store : station_cloud::CloudStore, ws : String, rig : String, body : form::Json) -> Result[Unit, String] {
+  let db_path = store.data + store.sep + "stillfail.db"
+  let db = match sql_db::Db::attach(db_path, 250) {
+    Ok(d) => d
+    Err(e) => return Err(e.message)
+  }
+  let ddl = "CREATE TABLE IF NOT EXISTS rig_adds (ws TEXT NOT NULL, rig TEXT NOT NULL, body TEXT NOT NULL, PRIMARY KEY (ws, rig))"
+  let res = match db.exec(ddl) {
+    Err(e) => Err(e.message)
+    Ok(_) => match db.run(
+      "INSERT OR REPLACE INTO rig_adds (ws, rig, body) VALUES (?1, ?2, ?3)",
+      [base_codec::json_str(ws), base_codec::json_str(rig), base_codec::json_str(form::json_stringify(body))],
+    ) {
+      Ok(_) => Ok(())
+      Err(e) => Err(e.message)
+    }
+  }
+  let _ = db.close()
+  res
+}
+
+fn make_mesh_rig_adds(store : station_cloud::CloudStore, now_secs : Int64, writable : Bool = false) -> station_rig::RigAdds {
   station_rig::RigAdds::new(station_rig::RigAddsDeps::{
     lock_for: fn(ws : String) -> Option[(lock::LockState, Option[String])] {
       let ws_opt : Option[String] = if store.is_home(Some(ws)) { None } else { Some(ws) }
@@ -54,8 +75,34 @@ fn make_mesh_rig_adds(store : station_cloud::CloudStore, now_secs : Int64) -> st
     get_persisted: Some(fn(ws : String, rig : String) -> Result[Option[form::Json], String] {
       read_persisted_rig_add(store, ws, rig)
     }),
-    put_persisted: None,
+    put_persisted: if writable {
+      Some(fn(ws : String, rig : String, body : form::Json) -> Result[Unit, String] {
+        write_persisted_rig_add(store, ws, rig, body)
+      })
+    } else {
+      None
+    },
   })
+}
+
+pub fn take_rig_add_in_store(
+  store : station_cloud::CloudStore,
+  ws : String,
+  rig_id : String,
+  rig_owner : String,
+  signed_json_str : String,
+  now_secs : Int64,
+) -> Result[Unit, (Int, String)] {
+  let signed_json = match form::parse_json(signed_json_str) {
+    Ok(v) => v
+    Err(_) => return Err((422, "not a rig's add"))
+  }
+  let adds = make_mesh_rig_adds(store, now_secs, writable=true)
+  match adds.take_result(ws, rig_id, rig_owner, signed_json) {
+    Ok(()) => Ok(())
+    Err(station_rig::RigAddTakeError::Validation(w)) => Err((422, w))
+    Err(station_rig::RigAddTakeError::Persist(e)) => Err((500, e))
+  }
 }
 
 /// Returns `(admitted_rigs, waiting_rigs)` for workspace `ws` on a full station.
@@ -186,6 +233,8 @@ fn build_roster_json(store : station_cloud::CloudStore, wanted : Option[String],
     ("current", base_codec::json_bool(store.peers_current)),
   ]
   if found != "" {
+    let ws_opt : Option[String] = if store.is_home(Some(found)) { None } else { Some(found) }
+    fields.push(("locked", base_codec::json_bool(store.locked(secs.to_double(), ws=ws_opt).is_some())))
     let (admitted, waiting) = rigs_info_of(store, found, secs)
     if admitted.length() > 0 {
       let arr : Array[base_codec::Json] = []
@@ -305,6 +354,17 @@ pub fn PlaneInbox::verify_rig_add(self : PlaneInbox, ws : String, signed_json : 
   match reply.recv_timeout(10000L) {
     Ok(Some(v)) => v
     _ => Some(false)
+  }
+}
+
+pub fn PlaneInbox::take_rig_add(self : PlaneInbox, ws : String, rig_id : String, rig_owner : String, signed_json : String) -> Result[Unit, (Int, String)] {
+  let reply : Channel[Result[Unit, (Int, String)]] = Channel::new(1)
+  let msg = PlaneMessage::TakeRigAdd(ws, rig_id, rig_owner, signed_json, reply)
+  if !self.input.send(move msg) { return Err((503, "plane actor stopped")) }
+  match reply.recv_timeout(10000L) {
+    Ok(Some(r)) => r
+    Ok(None) => Err((503, "plane actor stopped"))
+    Err(_) => Err((504, "take_rig_add timed out"))
   }
 }
 

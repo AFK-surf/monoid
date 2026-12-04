@@ -5,6 +5,7 @@
 // - `POST /rigs/requests/:id/revoke` (local request + cross-station outbox fallback)
 // - `POST /rigs/:id/settings`, `POST /rigs/:id/devices`, `POST /rigs/:id/full`, `POST /rigs/:id/join`
 import "base_codec"
+import "crypto"
 import "host_devices"
 import "host_http"
 import "host_mesh"
@@ -19,19 +20,24 @@ struct MemberRig {
   query : String
 }
 
-fn ascii_upper_rig(s : String) -> String {
+/// 1:1 with `client/core-ts/src/lock.ts` (`shortCode`) & `lock-form.ts` (`codeText`, `shortCodeOf`):
+/// first 6 bytes of SHA-256("stillfail-lock-code/1\0" + id), each mapped mod 32 into the 32-char alphabet (`XXX-XXX`).
+fn rig_short_code(id : String) -> String {
+  let clean = id.trim()
+  if clean.length() != 64 { return "" }
+  for i in 0..<64 {
+    let c = clean.code_unit_at(i)
+    if !((c >= 48 && c <= 57) || (c >= 97 && c <= 102)) { return "" }
+  }
+  let digest = crypto::sha256(("stillfail-lock-code/1\u{0000}" + clean).to_bytes())
+  let alphabet = "23456789ABCDEFGHJKLMNPQRSTUVWXYZ"
   let sb = StringBuilder()
-  for i in 0..<s.length() {
-    let c = s.code_unit_at(i)
-    if c >= 97 && c <= 122 { sb.write_byte((c - 32).to_byte()) } else { sb.write_byte(c.to_byte()) }
+  for i in 0..<6 {
+    if i == 3 { sb.write_byte((45).to_byte()) }
+    let idx = digest[i].to_int() % 32
+    sb.write_byte(alphabet.code_unit_at(idx).to_byte())
   }
   sb.to_string()
-}
-
-fn rig_short_code(id : String) -> String {
-  let clean = ascii_upper_rig(id.trim())
-  if clean.length() < 8 { return clean }
-  clean.slice(0, 4) + "-" + clean.slice(4, 8)
 }
 
 fn roster_of_plane(plane : host_mesh::PlaneInbox, ws : String) -> base_codec::Json {
@@ -59,6 +65,20 @@ fn station_name_from_roster(roster_j : base_codec::Json, sid : String) -> String
     }
   }
   sid
+}
+
+fn find_any_roster_rig(roster_j : base_codec::Json, rig_id : String) -> Option[base_codec::Json] {
+  for list_key in ["rigs", "rigsWaiting"] {
+    match base_codec::json_get(roster_j, list_key) {
+      Some(Arr(rs)) => {
+        for r in rs {
+          if field(r, "id") == rig_id { return Some(r) }
+        }
+      }
+      _ => ()
+    }
+  }
+  None
 }
 
 fn resolve_approved_roster_rig(roster_j : base_codec::Json, rig_id : String, not_found_status : Int) -> Result[base_codec::Json, (Int, String)] {
@@ -357,6 +377,37 @@ fn MemberRig::run(self : MemberRig, devices : Option[host_devices::DevicesServic
             }
           }
           Err(e) => said(422, e)
+        }
+      }
+    }
+    ("POST", 3) if parts[2] == "add" => {
+      if self.ask.body.to_bytes().length() > RIG_SIGNED_MAX {
+        said(413, "too large")
+      } else {
+        match self.plane {
+          None => said(503, "mesh unavailable")
+          Some(p) => {
+            let rig_id = parts[1]
+            let op = self.ask.json()
+            let signed_v = prop(op, "signed")
+            let roster_j = roster_of_plane(p, ws)
+            match find_any_roster_rig(roster_j, rig_id) {
+              None => said(404, "no such rig in this workspace")
+              Some(rr) if field(rr, "owner") != viewer.sub => said(403, "only the rig's owner takes it into the workspace")
+              Some(rr) => {
+                match p.take_rig_add(ws, rig_id, field(rr, "owner"), base_codec::json_stringify(signed_v)) {
+                  Err((code, msg)) => said(code, msg)
+                  Ok(()) => {
+                    let ob_fields : Array[(String, base_codec::Json)] = [("signed", signed_v)]
+                    match prop(op, "pin") { Null => (); pv => ob_fields.push(("pin", pv)) }
+                    match prop(op, "chain") { Null => (); cv => ob_fields.push(("chain", cv)) }
+                    let _ = svc.rig_outbox_enqueue_and_flush(ws, rig_id, "added", base_codec::json_stringify(base_codec::json_obj(ob_fields)))
+                    reply(200, "{\"vouched\":true}")
+                  }
+                }
+              }
+            }
+          }
         }
       }
     }

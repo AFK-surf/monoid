@@ -164,6 +164,7 @@ pub enum PlaneMessage {
   PersistRigPendingLock(String, String, Channel[Result[Unit, String]])
   PersistRigFullPending(String, Int64, Channel[Result[Unit, String]])
   VerifyRigAdd(String, String, Channel[Option[Bool]])
+  TakeRigAdd(String, String, String, String, Channel[Result[Unit, (Int, String)]])
   ReloadCloud(Channel[Unit])
 }
 
@@ -710,6 +711,11 @@ fn run_presence_in(w : World,proc_scope : Scope,data : String,version : String,f
       }
       Ok(Some(VerifyRigAdd(ws, signed_json, reply))) => {
         let _ = reply.send(verify_rig_add_in_store(store, ws, signed_json, clock_now_ms(w) / 1000L))
+      }
+      Ok(Some(TakeRigAdd(ws, rig_id, rig_owner, signed_json, reply))) => {
+        let res = take_rig_add_in_store(store, ws, rig_id, rig_owner, signed_json, clock_now_ms(w) / 1000L)
+        if res.is_ok() { p.members_changed(secs); p.rosters_changed() }
+        let _ = reply.send(res)
       }
       Ok(Some(ReloadCloud(reply))) => {
         if store.reload_state_if_changed() {

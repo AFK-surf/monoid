@@ -115,7 +115,7 @@ fn rig_route(db : sql_db::Db, devices : Option[host_devices::DevicesService], po
     ("GET",2) if parts[1] == "requests" => Some(reply(200, list_pending_rig_requests_json(db, viewer.workspace)))
     ("GET",1) => submit_rig()
     ("GET",3) if parts[2] == "log" => submit_rig()
-    ("POST",3) if parts[2] == "settings" || parts[2] == "devices" || parts[2] == "full" || parts[2] == "join" => submit_rig()
+    ("POST",3) if parts[2] == "add" || parts[2] == "settings" || parts[2] == "devices" || parts[2] == "full" || parts[2] == "join" => submit_rig()
     ("POST",4) if parts[1] == "requests" && (parts[3] == "decide" || parts[3] == "revoke") => submit_rig()
     _ => Some(said(404,"this station does not serve " + ask.method + " /admin/api" + path + " yet"))
   }

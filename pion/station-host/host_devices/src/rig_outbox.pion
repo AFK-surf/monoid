@@ -268,6 +268,61 @@ fn record_rig_heard(outbox : RigOutboxState, ws : String, rig_id : String, reach
   }
 }
 
+/// 1:1 with Node `station/src/rigs/module.ts` (`take`):
+/// reconcile local `RigRequests` against a rig snapshot (`rig.hello` / `rig.changed` / `rig.describe`).
+fn reconcile_rig_snapshot(
+  store : DevicesStore,
+  rig_reqs : RigReqHostState,
+  ws : String,
+  rig_id : String,
+  snap : base_codec::Json,
+) -> Unit {
+  // 1. Optional `ended: { request, station, why }` explicit end notice.
+  match base_codec::json_get(snap, "ended") {
+    Some(Obj(fs)) => {
+      let ended = base_codec::json_obj(fs)
+      let req_id = json_str_field(ended, "request")
+      let st_id = json_str_field(ended, "station")
+      let why = json_str_field(ended, "why")
+      if req_id != "" && st_id == store.station_id {
+        rig_reqs.reqs.ended_there(req_id, if why != "" { why } else { "over" })
+      }
+    }
+    _ => ()
+  }
+  // 2. Compare rig's live `grants` for this station against our delivered `Granted` requests.
+  let rig_obj = match base_codec::json_get(snap, "rig") {
+    Some(Obj(fs)) => base_codec::json_obj(fs)
+    _ => snap
+  }
+  match base_codec::json_get(rig_obj, "grants") {
+    Some(Arr(gs)) => {
+      let mine : Map[String, Int64] = Map::new()
+      for g in gs {
+        if json_str_field(g, "station") == store.station_id {
+          let rid = json_str_field(g, "request")
+          if rid != "" {
+            let until = match base_codec::json_get(g, "until") {
+              Some(Num(u, _)) => u.to_int64()
+              _ => 0L
+            }
+            mine.set(rid, until)
+          }
+        }
+      }
+      for r in rig_reqs.reqs.of_rig(ws, rig_id) {
+        if (r.status is station_rig::RequestStatus::Granted) && r.delivered {
+          match mine.get(r.id) {
+            Some(u) => if u > 0L { rig_reqs.reqs.held_there(r.id, u) }
+            None => rig_reqs.reqs.ended_there(r.id, "over")
+          }
+        }
+      }
+    }
+    _ => ()
+  }
+}
+
 fn handle_rig_heard_and_flush(
   store : DevicesStore,
   rig_reqs : RigReqHostState,
@@ -279,6 +334,10 @@ fn handle_rig_heard_and_flush(
 ) -> Unit {
   if describe_json != "" {
     record_rig_heard(outbox, ws, rig_id, true, describe_json, now_ms)
+    match base_codec::json_parse(describe_json) {
+      Ok(snap) => reconcile_rig_snapshot(store, rig_reqs, ws, rig_id, snap)
+      Err(_) => ()
+    }
   }
   let k = rig_pair_key(ws, rig_id)
   match outbox.carry.get(k) {
@@ -330,6 +389,7 @@ fn handle_rig_workspace_snapshot(
       match forward_rig_rpc_raw(store.rig_host_bridge, ws, rid, rpc_fields) {
         Ok(desc_j) => {
           record_rig_heard(outbox, ws, rid, true, base_codec::json_stringify(desc_j), now_ms)
+          reconcile_rig_snapshot(store, rig_reqs, ws, rid, desc_j)
           let _ = rig_outbox_flush_one(store, rig_reqs, outbox, ws, rid, now_ms)
         }
         Err(_) => record_rig_heard(outbox, ws, rid, false, "", now_ms)

@@ -2882,7 +2882,18 @@ test("R14: client/core-ts cardShown+decider, GET /rigs+log+settings, whole resta
     assert.equal(rigRow.reached, true, `rig must be reached: ${JSON.stringify(rigRow)}`);
     assert.equal(typeof rigRow.open, "boolean", `rig.open must be boolean for Rigs.value known:true: ${JSON.stringify(rigRow)}`);
     assert.equal(rigRow.open, false);
-    assert.ok(rigRow.code && rigRow.code.includes("-"), `shortCode missing: ${JSON.stringify(rigRow)}`);
+    const shortCodeOf = (id) => {
+      const h = sha256(Buffer.from(`stillfail-lock-code/1\0${id}`, "utf8"));
+      const alpha = "23456789ABCDEFGHJKLMNPQRSTUVWXYZ";
+      let out = "";
+      for (let i = 0; i < 6; i++) {
+        if (i === 3) out += "-";
+        out += alpha[h[i] % 32];
+      }
+      return out;
+    };
+    assert.equal(shortCodeOf("0".repeat(64)), "3EL-E55");
+    assert.equal(rigRow.code, shortCodeOf(rigId), `GET /rigs code must match client/core-ts shortCode(rigId): ${JSON.stringify(rigRow)}`);
     assert.ok(Array.isArray(rigRow.requests) && rigRow.requests.some((q) => q.id === reqA.id), `pending request missing in GET /rigs: ${JSON.stringify(rigRow)}`);
 
     // Sign grant directly from `shown.rigAsk` fields and approve via member door!
@@ -2901,8 +2912,10 @@ test("R14: client/core-ts cardShown+decider, GET /rigs+log+settings, whole resta
       const c2 = ndb.prepare("SELECT card FROM entries WHERE card LIKE ?1").get(`%${reqA.id}%`);
       const shown2 = cardShown(JSON.parse(c2.card));
       assert.equal(shown2.rigAsk?.status, "granted", `card outcome not updated: ${JSON.stringify(shown2)}`);
-      const notice = ndb.prepare("SELECT text FROM entries WHERE author_kind = 'station' AND text LIKE ?1").get(`%${reqA.id}%`);
+      const notice = ndb.prepare("SELECT thread, n, text FROM entries WHERE author_kind = 'station' AND text LIKE ?1").get(`%${reqA.id}%`);
       assert.ok(notice, "station notify entry missing after decide");
+      const delivRow = ndb.prepare("SELECT COUNT(*) AS c FROM deliveries WHERE thread = ?1 AND n = ?2 AND session = ?3 AND delivered_at IS NULL").get(notice.thread, notice.n, sessA.key);
+      assert.ok(delivRow.c >= 1, `deliveries row with delivered_at IS NULL missing for session ${sessA.key}: ${JSON.stringify(delivRow)}`);
     } finally {
       ndb.close();
     }
@@ -3028,6 +3041,170 @@ test("R14: client/core-ts cardShown+decider, GET /rigs+log+settings, whole resta
     const rigsAfterSet = await adminCall(adminConn, "GET", "/rigs");
     const rigAfterRow = JSON.parse(rigsAfterSet.body).rigs.find((r) => r.id === rigId);
     assert.equal(rigAfterRow?.open, true, `GET /rigs must reflect open:true after settings: ${rigsAfterSet.body}`);
+  } finally {
+    if (adminConn) { try { adminConn.close(0, "done"); } catch {} }
+    if (wholeChild && wholeChild.exitCode === null && wholeChild.signalCode === null) { wholeChild.kill("SIGTERM"); await wholeEnded; }
+    if (rigChild && rigChild.exitCode === null && rigChild.signalCode === null) { rigChild.kill("SIGTERM"); await rigEnded; }
+    try { await Promise.race([memberEp.close(), delay(1000)]); } catch {}
+    for (const c of wss.clients) c.terminate();
+    wss.close();
+    httpServer.close();
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("R15: security-mode member-door POST /rigs/:id/add vouch + rigsWaiting 422 + rig-side grant expiry reconciliation on station_use", async () => {
+  assert.ok(binary, "pass compiled station-host binary path as argv[2]");
+  assert.ok(meshNative, "set STILLFAIL_MESH_NATIVE to mesh.node path");
+  const meshMod = require(meshNative);
+  const root = await mkdtemp(join(tmpdir(), "n3-r15-"));
+  const rigDir = join(root, "rig");
+  const wholeDir = join(root, "whole");
+  const rigId = execFileSync(binary, ["id", "--data", rigDir], { encoding: "utf8" }).trim();
+  const wholeId = execFileSync(binary, ["id", "--data", wholeDir], { encoding: "utf8" }).trim();
+  const rigAddr = await freeUdpAddr();
+  const wholeAddr = await freeUdpAddr();
+
+  for (const dir of [rigDir, wholeDir]) {
+    await writeFile(join(dir, "BUILD"), "99");
+    await mkdir(join(dir, "homes/local"), { recursive: true });
+    await mkdir(join(dir, "mesh"), { recursive: true });
+    await writeFile(join(dir, "config.json"), JSON.stringify({ profiles: [{ id: "local", runtime: "claude", home: "homes/local" }] }));
+  }
+
+  const memberAddr = await freeUdpAddr();
+  const memberEp = await meshMod.bind({ secretKey: randomBytes(32), relayUrls: [], alpns: [], discovery: false, dht: false, bindAddr: memberAddr });
+  const owner = makeOwner("user-lin");
+  const { grantKeys, signMemberJwt } = makeGrantKeysAndSigner();
+  const nowS = Math.floor(Date.now() / 1000);
+  // Build a real locked workspace lock genesis entry with `cloud_keys: grantKeys`, `memberEp.id()` as an admitted app device, and `wholeId` as an admitted station!
+  const wsLockGenesis = {
+    v: 1,
+    ws: "ws-r15",
+    seq: 0,
+    prev: null,
+    at: nowS - 300,
+    kind: "genesis",
+    body: {
+      owner: "user-lin",
+      rp_id: "still.fail",
+      origins: ["https://still.fail"],
+      cloud_keys: grantKeys,
+      members: [{ sub: "user-lin", email: "lin@example.com", role: "owner" }],
+      devices: [{ id: memberEp.id(), sub: "user-lin", kind: "app", own: true, label: "LinApp", sign_key: owner.keyId }],
+      stations: [{ key: wholeId, name: "pion-whole" }],
+    },
+  };
+  const { hash: h0, entry: e0 } = owner.signLockEntry(wsLockGenesis);
+  const wsLockDoc = { entries: [e0] };
+  for (const dir of [wholeDir, rigDir]) {
+    await writeFile(join(dir, "mesh/lock.json"), JSON.stringify(wsLockDoc));
+  }
+
+  const rigSelf = { owner: "user-lin", owner_email: "lin@example.com", owner_name: "Lin", person: owner.genesis };
+  const peersList = [{ id: wholeId, name: "pion-whole", ips: [wholeAddr] }];
+  const rigsList = [{ id: rigId, name: "fresh-rig", owner: "user-lin", owner_email: "lin@example.com", owner_name: "Lin", person: owner.genesis, ips: [rigAddr] }];
+  const wholeState = { workspace: "ws-r15", workspace_name: "R15 Locked", name: "pion-whole", locked: true, peers: peersList, rigs: rigsList, relay_urls: [], relay_url: "", revocations: [], grant_keys: grantKeys, joined: [] };
+  const rigState = { workspace: "ws-r15", workspace_name: "R15 Locked", name: "fresh-rig", locked: true, peers: [{ id: rigId, name: "fresh-rig", ips: [rigAddr] }, ...peersList], rigs: rigsList, relay_urls: [], relay_url: "", revocations: [], grant_keys: grantKeys, rig: rigSelf, joined: [] };
+
+  const httpServer = createHttpServer((_req, res) => { res.statusCode = 404; res.end(); });
+  const wss = new WebSocketServer({ server: httpServer });
+  wss.on("connection", (ws, req) => {
+    const auth = String(req.headers.authorization || "");
+    ws.send(JSON.stringify({ type: "state", ...(auth.includes(rigId) ? rigState : wholeState), workspaces: [] }));
+    ws.on("message", (m) => { if (String(m) === "ping") ws.send("pong"); });
+  });
+  httpServer.listen(0, "127.0.0.1");
+  await once(httpServer, "listening");
+  const origin = "http://127.0.0.1:" + httpServer.address().port;
+  await writeFile(join(wholeDir, "mesh/cloud.json"), JSON.stringify({ origin, station: wholeId, ...wholeState }));
+  await writeFile(join(rigDir, "mesh/cloud.json"), JSON.stringify({ origin, station: rigId, ...rigState }));
+
+  const spawnStation = (dir, addr) => spawn(binary, ["run", "--data", dir, "--app", dir], {
+    env: { ...process.env, STILLFAIL_LOCAL_ADMIN: "1", STILLFAIL_NO_DISCOVERY: "1", STILLFAIL_MESH_BIND_ADDR: addr },
+    stdio: ["ignore", "ignore", "inherit"],
+  });
+
+  let wholeChild = spawnStation(wholeDir, wholeAddr);
+  let wholeEnded = once(wholeChild, "exit");
+  let rigChild = spawnStation(rigDir, rigAddr);
+  let rigEnded = once(rigChild, "exit");
+  let adminConn = null;
+
+  try {
+    const wholePort = await until(async () => JSON.parse(await readFile(join(wholeDir, "run/mcp.json"), "utf8")).port);
+    await until(async () => assert.equal(JSON.parse(await readFile(join(wholeDir, "run/presence.json"), "utf8")).online, true));
+    await until(async () => assert.equal(JSON.parse(await readFile(join(rigDir, "run/presence.json"), "utf8")).online, true));
+
+    const httpPost = async (path, body, token) => {
+      const r = await fetch("http://127.0.0.1:" + wholePort + path, {
+        method: "POST", signal: AbortSignal.timeout(15000),
+        headers: { "content-type": "application/json", ...(token ? { authorization: "Bearer " + token } : {}) },
+        body: JSON.stringify(body),
+      });
+      assert.equal(r.status, 200);
+      return r.json();
+    };
+    await httpPost("/admin-api/sessions", { title: "R15 Session", runtime: "claude", profile: "local" });
+    const sdb = new DatabaseSync(join(wholeDir, "stillfail.db"), { readOnly: true, timeout: 5000 });
+    let sess;
+    try { sess = sdb.prepare("SELECT key, token FROM sessions LIMIT 1").get(); } finally { sdb.close(); }
+    let nextMcpId = 1;
+    const callMcp = async (name, args) => (await httpPost("/mcp", { jsonrpc: "2.0", method: "tools/call", id: nextMcpId++, params: { name, arguments: args } }, sess.token)).result;
+
+    const jwt = signMemberJwt("ws-r15", memberEp.id(), "owner");
+    const o = await openAdminConn(memberEp, wholeId, wholeAddr, jwt);
+    assert.equal(o.helloReply.ok, true, `member door hello failed: ${JSON.stringify(o.helloReply)}`);
+    adminConn = o.conn;
+
+    // 1. Fresh rig in locked workspace starts unvouched (`vouched: false`); settings on waiting rig returns 422!
+    const rigs1 = JSON.parse((await adminCall(adminConn, "GET", "/rigs")).body).rigs;
+    const r1 = rigs1.find((x) => x.id === rigId);
+    assert.ok(r1 && r1.vouched === false, `fresh rig must be vouched:false: ${JSON.stringify(r1)}`);
+    const setBlocked = owner.signRig("settings", { v: 1, sub: "user-lin", ws: "ws-r15", rig: rigId, open: true, seq: 1, at: nowS });
+    const set422 = await adminCall(adminConn, "POST", `/rigs/${rigId}/settings`, { "content-type": "application/json" }, Buffer.from(JSON.stringify({ signed: setBlocked, chain: owner.chain })));
+    assert.equal(set422.status, 422, `settings on unvouched rig must fail-closed 422: ${set422.status} ${set422.body}`);
+
+    // 2. Owner vouches fresh rig via member-door `POST /rigs/:id/add` -> 200 `{ vouched: true }` -> `GET /rigs` flips to `vouched: true`!
+    const signedAdd = owner.signRig("add", { v: 1, sub: "user-lin", ws: "ws-r15", rig: rigId, lock: h0, at: nowS });
+    const addResp = await adminCall(adminConn, "POST", `/rigs/${rigId}/add`, { "content-type": "application/json" }, Buffer.from(JSON.stringify({ signed: signedAdd, chain: owner.chain })));
+    assert.equal(addResp.status, 200, `POST /rigs/:id/add failed: ${addResp.status} ${addResp.body}`);
+    assert.equal(JSON.parse(addResp.body).vouched, true);
+
+    await until(async () => {
+      const rigs2 = JSON.parse((await adminCall(adminConn, "GET", "/rigs")).body).rigs;
+      const r2 = rigs2.find((x) => x.id === rigId);
+      assert.equal(r2?.vouched, true, `rig must flip to vouched:true after POST /rigs/:id/add: ${JSON.stringify(r2)}`);
+    }, 10000, 150);
+
+    // 3. `station_use` is now allowed -> approve -> simulate rig-side grant expiry (wipe grants.json & restart rig) ->
+    //    `station_use` reconciles and opens a BRAND-NEW pending request ID instead of returning the dead old grant!
+    const use1 = await callMcp("station_use", { station: "fresh-rig", reason: "r15 first grant", timeout: { kind: "idle", seconds: 60 } });
+    assert.ok(!use1.isError, `station_use after vouch failed: ${use1.content?.[0]?.text}`);
+    const req1 = JSON.parse(use1.content[0].text);
+    const grant1 = owner.signRig("grant", {
+      v: 1, sub: "user-lin", ws: "ws-r15", rig: rigId, station: wholeId, session: sess.key,
+      chat: req1.chat, request: req1.id, title: req1.title, by: req1.by,
+      timeout: { kind: "idle", seconds: 60 }, at: nowS, exp: nowS + 86400,
+    });
+    const dec1 = await adminCall(adminConn, "POST", `/rigs/requests/${req1.id}/decide`, { "content-type": "application/json" }, Buffer.from(JSON.stringify({ allow: true, signed: grant1, chain: owner.chain })));
+    assert.equal(dec1.status, 200, dec1.body);
+
+    // Simulate rig-side expiry (drop grants on rig & restart rig so rig has empty grants and announces `rig.hello`)
+    rigChild.kill("SIGTERM");
+    await rigEnded;
+    await rm(join(rigDir, "rig/grants.json"), { force: true });
+    await rm(join(rigDir, "run/presence.json"), { force: true });
+    rigChild = spawnStation(rigDir, rigAddr);
+    rigEnded = once(rigChild, "exit");
+    await until(async () => assert.equal(JSON.parse(await readFile(join(rigDir, "run/presence.json"), "utf8")).online, true));
+
+    // Calling `station_use` again MUST reconcile against rig's empty grants and create a fresh pending request ID!
+    const use2 = await callMcp("station_use", { station: "fresh-rig", reason: "r15 fresh after expiry", timeout: { kind: "idle", seconds: 60 } });
+    assert.ok(!use2.isError, use2.content?.[0]?.text);
+    const req2 = JSON.parse(use2.content[0].text);
+    assert.notEqual(req2.id, req1.id, `station_use must create a brand-new request after rig-side grant ended, not return dead ${req1.id}`);
+    assert.equal(req2.status, "pending", `fresh request must be pending: ${JSON.stringify(req2)}`);
   } finally {
     if (adminConn) { try { adminConn.close(0, "done"); } catch {} }
     if (wholeChild && wholeChild.exitCode === null && wholeChild.signalCode === null) { wholeChild.kill("SIGTERM"); await wholeEnded; }
