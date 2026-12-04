@@ -1553,8 +1553,9 @@ jobs:
           test -x "$LLVM/clang.exe"
           export PATH="$LLVM:$PATH"
           clang --version | head -n 1
-          # Reserve 28 s on cold main/dispatch runs so a cut build still saves its warmed CAS instead of starving future runs.
-          DEADLINE=168
+          # Reserve 28 s on cold main/dispatch runs so a cut build still saves its warmed CAS instead of starving future runs;
+          # on PR or warm runs (no CAS upload), use 174 s so slow Azure VMs do not abort seconds before link finishes.
+          DEADLINE=174
           if [ "${{ (github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch') && steps.cas-cache.outputs.cache-hit != 'true' }}" = "true" ]; then
             DEADLINE=152
           fi
@@ -1586,7 +1587,7 @@ jobs:
           # loader read from the packages' [link.windows]), over a stand-in core_api.h core: lld-link leaves no symbol
           # unresolved. (Pion's runtime built by this clang from PION_RT_SRC, not the MinGW toolchain's PION_RT_LIB.)
           RC_TS=0
-          if [ "$RC_HOST" -eq 124 ] || [ $(( JOB_START_EPOCH + DEADLINE - $(date +%s) )) -le 5 ]; then
+          if [ "$RC_HOST" -eq 124 ]; then
             RC_TS=124
           else
             (
@@ -1595,7 +1596,10 @@ jobs:
               mkdir -p "$RUNNER_TEMP/ui-ts"
               STILLFAIL_CORE=ts timeout "$(LEFT)" sh pion/app/scripts/build-stillfail.sh windows "$RUNNER_TEMP/ui-ts/libstillfail_ui_ts_win_x64.a"
               clang -O0 -c pion/app/packages/stillfail_host_ts/native/core_api_stub_test.c -o "$RUNNER_TEMP/ui-ts/core_api_stub.obj"
-              PION_RT_LIB= PION_RT_CFLAGS=-O0 STILLFAIL_UI_LIB="$RUNNER_TEMP/ui-ts/libstillfail_ui_ts_win_x64.a" \
+              # Reuse pion_rt.obj compiled by check-native-host.sh for the same x86_64-pc-windows-msvc target when present.
+              RT_REUSE=""
+              [ ! -f "$RUNNER_TEMP/windows/pion_rt.obj" ] || RT_REUSE="$RUNNER_TEMP/windows/pion_rt.obj"
+              PION_RT_LIB="$RT_REUSE" PION_RT_CFLAGS=-O0 STILLFAIL_UI_LIB="$RUNNER_TEMP/ui-ts/libstillfail_ui_ts_win_x64.a" \
                 timeout "$(LEFT)" sh pion/app/scripts/link-stillfail-ts.sh windows "$RUNNER_TEMP/ui-ts/stillfail.exe" "$RUNNER_TEMP/ui-ts/core_api_stub.obj"
               echo "Phase STILLFAIL_UI=pion Windows UI library and link: $(( $(date +%s) - TW0 ))s"
             ) || RC_TS=$?
@@ -1909,8 +1913,9 @@ jobs:
           export CC=aarch64-pc-windows-msvc-clang CXX=aarch64-pc-windows-msvc-clang++ AR=llvm-ar PIONC_JOBS=4 MBUI_WIN_ARCH=arm64
           "$CC" --version | head -n 2
           test "$("$CC" -dumpmachine | tr -d '\r')" = aarch64-pc-windows-msvc
-          # Reserve 28 s on cold main/dispatch runs so a cut build still saves its warmed CAS instead of starving future runs.
-          DEADLINE=168
+          # Reserve 28 s on cold main/dispatch runs so a cut build still saves its warmed CAS instead of starving future runs;
+          # on PR or warm runs (no CAS upload), use 174 s so slow Azure VMs do not abort seconds before link finishes.
+          DEADLINE=174
           if [ "${{ (github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch') && steps.cas-cache.outputs.cache-hit != 'true' }}" = "true" ]; then
             DEADLINE=152
           fi
@@ -2205,8 +2210,9 @@ jobs:
           export CC=aarch64-pc-windows-msvc-clang CXX=aarch64-pc-windows-msvc-clang++ AR=llvm-ar PIONC_JOBS=4 MBUI_WIN_ARCH=arm64
           "$CC" --version | head -n 2
           test "$("$CC" -dumpmachine | tr -d '\r')" = aarch64-pc-windows-msvc
-          # Reserve 28 s on cold main/dispatch runs so a cut build still saves its warmed CAS instead of starving future runs.
-          DEADLINE=168
+          # Reserve 28 s on cold main/dispatch runs so a cut build still saves its warmed CAS instead of starving future runs;
+          # on PR or warm runs (no CAS upload), use 174 s so slow Azure VMs do not abort seconds before link finishes.
+          DEADLINE=174
           if [ "${{ (github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch') && steps.cas-cache.outputs.cache-hit != 'true' }}" = "true" ]; then
             DEADLINE=152
           fi
