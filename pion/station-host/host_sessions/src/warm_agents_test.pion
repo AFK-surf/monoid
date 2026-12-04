@@ -172,6 +172,24 @@ test "a turn whose tools were lost after its reply was posted is nudged for its 
   debug_assert(kind == "nudge" && words == station_drivers::NUDGE && n.count == 1 && !n.lost, "its reply not asked again")
 }
 
+test "a lost turn's reply is found in its thread as the store keeps it: an integer thread, since its first turn, the session's agent's" {
+  let dir = scratch("replied")
+  let db = match sql_db::Db::create(dir + "/s.db") { Ok(d) => d; Err(e) => panic(e.message) }
+  let _ = db.run("CREATE TABLE turns (id TEXT, thread INTEGER, started_at INTEGER)", [])
+  let _ = db.run("CREATE TABLE entries (thread INTEGER, at INTEGER, author_kind TEXT, author TEXT)", [])
+  let _ = db.run("INSERT INTO turns(id,thread,started_at) VALUES('t1',7,1000)", [])
+  let _ = db.run("INSERT INTO entries(thread,at,author_kind,author) VALUES(7,900,'agent','chat:a'),(7,1100,'person','u1'),(8,1200,'agent','chat:a'),(7,1300,'agent','chat:b')", [])
+  // (the thread as nudge_undeclared reads it, the turn's row)
+  let row = match db.first("SELECT thread,started_at FROM turns WHERE id='t1'", []) { Ok(Some(r)) => r; _ => panic("turn") }
+  let thread = sql_db::row_val(row, "thread")
+  let since = sql_db::row_val(row, "started_at")
+  debug_assert(!replied_since(db, "chat:a", thread, since), "none since: one before, a person's, another thread's, another session's")
+  let _ = db.run("INSERT INTO entries(thread,at,author_kind,author) VALUES(7,1000,'agent','chat:a')", [])
+  debug_assert(replied_since(db, "chat:a", thread, since), "its reply, as the turn started")
+  db.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}
+
 test "a runner a Node station left is taken up by what the system says of its agent: Antigravity CLI, never DeepSeek Harness" {
   let runners = scratch("who-node")
   debug_assert(station_sys::mkdir_p(runners), "runners")
