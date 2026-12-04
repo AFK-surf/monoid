@@ -251,17 +251,24 @@ test("HubClientBridge: fans out workspace SSE once, skips private events, and fo
   assert.equal(c1Events[0].data.id, 42);
 
   // c1 focuses open session "sess-9" + host; c2 stays unfocused.
+  // Cold focus open (idle -> focused) reopens immediately (0ms) without waiting for debounce timer.
   c1.send({ type: "client.focus", workspace: "ws-1", station: "st-a", open: ["sess-9"], host: true });
   await settle(hub);
-  timers.fire(100);
-  await settle(hub);
 
-  // Stream reopened with since="1.3", spare=["sess-9"], host=true; old stream closed.
+  // Stream reopened immediately with since="1.3", spare=["sess-9"], host=true; old stream closed.
   assert.equal(opens.length, 2);
   assert.equal(opens[0]!.closed, true);
   assert.equal(opens[1]!.since, "1.3");
   assert.deepEqual(opens[1]!.spare, ["sess-9"]);
   assert.equal(opens[1]!.host, true);
+
+  // Rapid switch while already focused IS debounced until timer fires.
+  c1.send({ type: "client.focus", workspace: "ws-1", station: "st-a", open: ["sess-10"], host: true });
+  await settle(hub);
+  assert.equal(opens.length, 2, "rapid warm focus switch should debounce");
+  c1.send({ type: "client.focus", workspace: "ws-1", station: "st-a", open: ["sess-9"], host: true });
+  await settle(hub);
+  assert.equal(opens.length, 2, "reverting within debounce window avoids redundant reopen");
 
   // Push live delta on sess-9: ONLY c1 receives client.live, NOT c2.
   opens[1]!.push("event: live\ndata: {\"key\":\"sess-9\",\"delta\":\"hello\"}\n\n");
@@ -328,9 +335,13 @@ test("HubClient: dynamic tokenProvider fetches, caches, and refreshes station ML
   assert.equal(station.connected(), true);
   assert.equal(calls, 1);
 
-  // Workspaces change -> invalidates cached token and fetches fresh JWT covering new workspace.
+  // No-op workspacesChanged() returns false and does not reconnect.
+  assert.equal(station.workspacesChanged(), false);
+  assert.equal(calls, 1);
+
+  // Workspaces change -> returns true, invalidates cached token and fetches fresh JWT covering new workspace.
   workspaces = ["ws-1", "ws-2"];
-  station.workspacesChanged();
+  assert.equal(station.workspacesChanged(), true);
   await settle(hub);
   assert.equal(station.connected(), true);
   assert.equal(calls, 2);
@@ -506,6 +517,16 @@ test("HubClientBridge: enforces workspace allowlist on streams/RPCs and blocks r
 
   // Only ws-allowed opened an event stream; ws-disabled never leaked events to Hub.
   assert.deepEqual(opens.map((o) => o.ws), ["ws-allowed"]);
+
+  // A client.focus / client.watch targeting ws-disabled must not open a stream for ws-disabled.
+  const rogue = connectMockClient(hub, { id: "cli-rogue", account: "ok-user", workspaces: ["ws-disabled"] });
+  await settle(hub);
+  rogue.send({ type: "client.focus", workspace: "ws-disabled", station: "st-a", open: ["s-secret"], host: true });
+  await settle(hub);
+  timers.fire(100);
+  await settle(hub);
+  assert.deepEqual(opens.map((o) => o.ws), ["ws-allowed"]);
+  rogue.close();
 
   // RPC targeting ws-disabled is refused even though the station is a full member of ws-disabled.
   const deniedWs = await bridge.handleClientReq({

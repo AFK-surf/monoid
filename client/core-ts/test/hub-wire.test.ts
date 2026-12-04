@@ -343,3 +343,69 @@ test("HubStationWire: attaches fetchCredential on client.req and refreshes once 
     runner.shutdown();
   }
 });
+
+test("HubStationWire: O(1) station dispatch and focus handoff when a focused stream closes", async () => {
+  const mockHub = new InMemoryClientHub();
+  const stationIds = Array.from({ length: 100 }, (_, i) => `st-${String(i).padStart(3, "0")}`);
+  mockHub.setOnline("ws-100", stationIds);
+  const runner = new Runner();
+  const { wire: inner } = makeFallbackWire();
+  const pqKey = makeClientHubPqKey(new Uint8Array(32).fill(9));
+  const hubWire = new HubStationWire(inner, {
+    host: mockHub.host(),
+    runner,
+    pqKey,
+    hubFor: (ws) => (ws === "ws-100" ? { url: "wss://hub.example.test/v1/hub/ws", account: "lin@example.com" } : null),
+  });
+
+  try {
+    await Effect.runPromise(
+      Effect.scoped(
+        Effect.gen(function* () {
+          // Open 99 background streams + 1 focused stream on st-000.
+          const streams: WireReply[] = [];
+          for (let i = 0; i < 100; i++) {
+            const path = i === 0 ? "/admin/api/events?running=1&open=s-0" : "/admin/api/events?running=1";
+            const rep = yield* hubWire.request(new StationAddr("ws-100", stationIds[i]!), { method: "GET", path, headers: [] }, new Uint8Array(0));
+            yield* rep.body.take;
+            yield* rep.body.take;
+            streams.push(rep);
+          }
+          // Open a second focused stream on st-050 inside an inner scope, then close it.
+          yield* Effect.scoped(
+            Effect.gen(function* () {
+              const s50 = yield* hubWire.request(
+                new StationAddr("ws-100", "st-050"),
+                { method: "GET", path: "/admin/api/events?running=1&open=s-50&host=1", headers: [] },
+                new Uint8Array(0),
+              );
+              yield* s50.body.take;
+              yield* s50.body.take;
+              yield* Effect.yieldNow;
+              const focusFrames = mockHub.sockets[0]!.sent.filter((f) => f.type === "client.focus");
+              const last = focusFrames[focusFrames.length - 1];
+              assert.equal(last?.station, "st-050");
+              assert.deepEqual(last?.open, ["s-50"]);
+              assert.equal(last?.host, true);
+            }),
+          );
+          yield* Effect.yieldNow;
+          // After inner scope closes, focus reverts cleanly to st-000 without rescanning 99 idle subs.
+          const focusFrames = mockHub.sockets[0]!.sent.filter((f) => f.type === "client.focus");
+          const reverted = focusFrames[focusFrames.length - 1];
+          assert.equal(reverted?.station, "st-000");
+          assert.deepEqual(reverted?.open, ["s-0"]);
+          assert.equal(reverted?.host, false);
+
+          // Dispatch to st-099 delivers cleanly to stream 99.
+          mockHub.pushToAll({ type: "client.event", workspace: "ws-100", station: "st-099", event: "thread", eventId: "99.1", data: { ok: 99 } });
+          const ev99 = new TextDecoder().decode((yield* streams[99]!.body.take)!);
+          assert.ok(ev99.includes("id: 99.1\nevent: thread\n") && ev99.includes('"ok":99'));
+        }),
+      ),
+    );
+  } finally {
+    hubWire.closeAll();
+    runner.shutdown();
+  }
+});

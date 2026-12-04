@@ -248,9 +248,19 @@ export class HubClientBridge {
       byClient.set(clientKey, { open, host, logs });
     }
     const union = this.#unionWatch(ws);
+    const nextKey = watchKeyOf(union);
     const cur = this.#streams.get(ws);
-    if (cur !== undefined && cur.watchKey === watchKeyOf(union)) return;
+    if (cur !== undefined && cur.watchKey === nextKey) return;
     this.#reopenTimers.get(ws)?.();
+    this.#reopenTimers.delete(ws);
+    if (!this.#allowedWorkspaces().has(ws)) return;
+    // Cold focus open (idle -> focused): reopen immediately (0ms) for snappy chat switching;
+    // debounce subsequent rapid switches or teardown while already streaming live.
+    const emptyKey = watchKeyOf(EMPTY_WATCH);
+    if ((cur === undefined || cur.watchKey === emptyKey) && nextKey !== emptyKey) {
+      if (!this.#stopped && this.#hub.connected()) this.#ensureStream(ws);
+      return;
+    }
     this.#reopenTimers.set(
       ws,
       this.#after(WATCH_DEBOUNCE_MS, () => { // timer: debounce rapid client.watch focus switches before reopening internal events stream
@@ -258,6 +268,20 @@ export class HubClientBridge {
         if (!this.#stopped && this.#hub.connected()) this.#ensureStream(ws);
       }),
     );
+  }
+
+  #allowedWorkspaces(): Set<string> {
+    const cloud = this.#deps.cloud;
+    const wanted = new Set<string>();
+    if (this.#deps.workspaces) {
+      for (const ws of this.#deps.workspaces()) wanted.add(ws);
+    } else if (cloud.state && cloud.peersCurrent) {
+      for (const m of cloud.fullMemberships()) {
+        const wsKey = m.workspace === cloud.home() ? null : m.workspace;
+        if (cloud.locked(wsKey) === null) wanted.add(m.workspace);
+      }
+    }
+    return wanted;
   }
 
   #unionWatch(ws: string): WatchSet {
@@ -283,16 +307,7 @@ export class HubClientBridge {
       this.#closeAllStreams();
       return;
     }
-    const cloud = this.#deps.cloud;
-    const wanted = new Set<string>();
-    if (this.#deps.workspaces) {
-      for (const ws of this.#deps.workspaces()) wanted.add(ws);
-    } else if (cloud.state && cloud.peersCurrent) {
-      for (const m of cloud.fullMemberships()) {
-        const wsKey = m.workspace === cloud.home() ? null : m.workspace;
-        if (cloud.locked(wsKey) === null) wanted.add(m.workspace);
-      }
-    }
+    const wanted = this.#allowedWorkspaces();
     for (const [ws, stream] of this.#streams) {
       if (!wanted.has(ws)) {
         stream.cancel();
@@ -303,6 +318,7 @@ export class HubClientBridge {
   }
 
   #ensureStream(ws: string): void {
+    if (!this.#allowedWorkspaces().has(ws)) return;
     const watch = this.#unionWatch(ws);
     const key = watchKeyOf(watch);
     const existing = this.#streams.get(ws);

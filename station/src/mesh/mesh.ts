@@ -176,8 +176,9 @@ export const MeshLive = Layer.effectDiscard(
           ? `${eff.cloudManaged ? "cloud" : "local"}:${eff.settings.url}:${eff.settings.mode}:${eff.settings.fallback}:${eff.settings.token ?? ""}`
           : "";
         if (activeHub?.key === nextKey) {
-          activeHub?.client.workspacesChanged();
-          if (side.hub?.current) for (const f of side.hub.listeners) f(side.hub.current);
+          if (activeHub?.client.workspacesChanged() && side.hub?.current) {
+            for (const f of [...side.hub.listeners]) f(side.hub.current);
+          }
           return;
         }
         yield* closeActiveHub;
