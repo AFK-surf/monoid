@@ -73,9 +73,13 @@ permissions:
 env:
   # The Linux app's UI (linux.sh, x64 and arm64: Linux's only channel, a test app): pion, the pure-Pion one
   # (STILLFAIL_UI=pion, on the same Hermes core, identity and feeds), or mbui to go back to mbui's, this line alone. The
-  # Windows and iOS apps here stay mbui's: their builds are what stable.yml's Windows apps restore (mbui-win-build-mono-,
+  # Windows apps here stay mbui's: their builds are what stable.yml's Windows apps restore (mbui-win-build-mono-,
   # mbui-win-store-m-, mbui-win-arm64-*), the beta's Windows apps being the pure-Pion UI's (pipeline.yml's WIN_UI).
   LINUX_UI: pion
+  # The iOS app's UI (the unsigned device app, ios below): pion, the pure-Pion one, as mbui-testflight.yml's ui ships it
+  # (ios-core.sh's app_program: no MoonBit), so each main push builds what TestFlight would and keeps its pionc CAS
+  # warm for it (preview-ios, testflight-ios's seed); mbui to go back to mbui's, this line alone. stable has no iOS.
+  IOS_UI: pion
 jobs:
   # Which packages main's push makes: those whose app changed since the build their feed names (beta.sh changed: its
   # code, not its tests, docs, scripts or CI; a push of those alone is no new package, 2026-10-21). iOS has no
@@ -111,8 +115,8 @@ jobs:
       - id: what
         run: |
           branch=; [ "$GITHUB_REF" = refs/heads/main ] || [ "$GITHUB_EVENT_NAME" != push ] || branch=1
-          # (a push of the pure-Pion UI alone, pion/app and pion/ui, changes the Linux app alone (LINUX_UI): the Windows
-          # and iOS apps here are mbui's)
+          # (a push of the pure-Pion UI alone, pion/app and pion/ui, changes the Linux and iOS apps alone (LINUX_UI,
+          # IOS_UI): the Windows apps here are mbui's)
           only_pion=no
           if [ "$GITHUB_EVENT_NAME" = push ]; then
             base=${{ github.event.before }}
@@ -129,7 +133,7 @@ jobs:
             if [ "$p" != ios ] && [ "$GITHUB_REF" = refs/heads/main ] && [ "$GITHUB_EVENT_NAME" = push ]; then v=$(STILLFAIL_UI=$ui bash apps/mbui/scripts/beta.sh changed "$p"); else v=yes; fi
             # (Linux's two machines each have a feed: a package for both when either's is behind, as arm64's before its first)
             if [ "$p" = linux ] && [ "$v" = no ]; then v=$(STILLFAIL_UI=$ui bash apps/mbui/scripts/beta.sh changed linux-arm64); fi
-            [ "$only_pion" = no ] || [ "$p" = linux ] || v=no
+            [ "$only_pion" = no ] || [ "$p" = linux ] || { [ "$p" = ios ] && [ "$IOS_UI" = pion ]; } || v=no
             case "$branch$p" in 1ios) v=no ;; esac
             echo "$p=$v" >> "$GITHUB_OUTPUT"
             echo "$p: $v"
@@ -685,6 +689,8 @@ jobs:
       - name: The job's end, its compiler and iOS's SDK 27.1 or later
         run: |
           echo "JOB_END=$(( $(date +%s) + ${{ github.event_name == 'push' && 5 || 10 }} * 60 - 8 ))" >> "$GITHUB_ENV"
+          # (the UI ios.sh builds: IOS_UI's)
+          echo "STILLFAIL_UI=$IOS_UI" >> "$GITHUB_ENV"
           [ "${RUNNER_ENVIRONMENT:-}" != github-hosted ] || sudo -n sysctl -w net.inet.tcp.keepinit=15000 || true
           git config --global http.lowSpeedLimit 1024
           git config --global http.lowSpeedTime 20
@@ -710,8 +716,10 @@ jobs:
           echo "iOS SDK $v ($(xcodebuild -version | head -1))"
           case "$v" in 2[0-6].*|27.0*) echo "::error::iOS SDK $v: an iPhone Duo letterboxes an app built before 27.1"; exit 1 ;; esac
       - uses: actions/checkout@v5
-      # (mbc and chk alone: the other tools' keys and caches were 12 s of the job before moonc, 44411432671)
-      - uses: ./.github/actions/mbui-moonbit
+      # (mbc and chk alone: the other tools' keys and caches were 12 s of the job before moonc, 44411432671; IOS_UI=pion
+      # builds no MoonBit: neither MoonBit, moon's build, moonc's C nor mbc's units are its)
+      - if: env.IOS_UI != 'pion'
+        uses: ./.github/actions/mbui-moonbit
         with: { tools: 'mbc chk' }
       # moon's own build of the app (moonc's C, what it checked) as main's newest run left it, as check-mbui keeps its
       # own: without, moonc made all of it again each run, ~2 of the .ipa step's 2-3 minutes, the release's longest job
@@ -719,6 +727,7 @@ jobs:
       # store keeps those.)
       - uses: actions/cache/restore@v4
         id: moon
+        if: env.IOS_UI != 'pion'
         with:
           path: |
             apps/mbui/out/ios-device/_build
@@ -735,9 +744,11 @@ jobs:
       - name: Start Moon's build (moonc's C, beside the caches' restores)
         id: start
         run: |
-          bash apps/mbui/scripts/moon-mtimes.sh
           touch "$RUNNER_TEMP/start"
           echo "$$-$(date +%s)-$RANDOM" > "$RUNNER_TEMP/build-tree"
+          # (IOS_UI=pion: the start's marks alone, no moonc)
+          [ "$IOS_UI" != pion ] || exit 0
+          bash apps/mbui/scripts/moon-mtimes.sh
           B=$RUNNER_TEMP/ios-gen
           mkdir -p "$B" apps/mbui/out/ios-device
           MBUI_BUILD_TREE=$(cat "$RUNNER_TEMP/build-tree") nohup bash -c '
@@ -752,6 +763,7 @@ jobs:
       # (the units alone: core.hbc, 33 MB of the 62-72, has its own cache below, and was taken and saved twice)
       - uses: actions/cache/restore@v4
         id: store
+        if: env.IOS_UI != 'pion'
         with:
           path: .ci/mbc-store
           key: mbui-ios-${{ env.IMG }}-${{ github.sha }}
@@ -763,7 +775,7 @@ jobs:
       # the units answer only this one; without it the first runs compile all ~1000 units cold, more than a push's 5
       # minutes. To go once main has saved one)
       - uses: actions/cache/restore@v4
-        if: steps.store.outputs.cache-matched-key == ''
+        if: env.IOS_UI != 'pion' && steps.store.outputs.cache-matched-key == ''
         with:
           path: |
             .ci/mbc-store
@@ -864,6 +876,12 @@ jobs:
       # the app on a fresh runner whatever its mtime: no app is kept)
       - if: steps.ios-engine.outputs.cache-hit == 'true'
         run: touch apps/mbui/out/core/aarch64-apple-ios/libmbui_core.a
+      # IOS_UI=pion: the pure-Pion UI's pionc, its checkouts and this job's CAS (.github/actions/pion-ui), for ios.sh's
+      # link (link-stillfail-ts.sh ios: pionc's ios_arm64), main's kept as mbui-testflight.yml's release's seed
+      - id: pion-ui
+        if: env.IOS_UI == 'pion'
+        uses: ./.github/actions/pion-ui
+        with: { slot: preview-ios, token: "${{ secrets.PION_TOKEN }}" }
       # Always unsigned. TestFlight signing/upload is a separate manual workflow.
       # (the shell's cargo build, its dependencies kept, as main's newest that built it left it: a shell changed is built
       # here when not prebuilt yet, and from nothing that was 180-320 s of the job, a crate of its own again and again
@@ -914,18 +932,21 @@ jobs:
               bash apps/mbui/scripts/core.sh hermes apple
             fi
             B=$RUNNER_TEMP/ios-gen
-            while [ ! -s "$B/status" ]; do
+            # (STILLFAIL_UI=pion: no moonc began, ios.sh links the pure-Pion UI itself)
+            while [ "$STILLFAIL_UI" != pion ] && [ ! -s "$B/status" ]; do
               kill -0 "$(cat "$B/pid")" 2>/dev/null || { [ -s "$B/status" ] && break; cat "$B/log" apps/mbui/out/ios-device/moon.log 2>/dev/null || true; exit 1; }
               sleep 1
             done
-            if [ "$(cat "$B/status")" != 0 ]; then
-              cat "$B/log"
-              libs/ui/scripts/chk errs < apps/mbui/out/ios-device/moon.log || true
+            if [ "$STILLFAIL_UI" != pion ]; then
+              if [ "$(cat "$B/status")" != 0 ]; then
+                cat "$B/log"
+                libs/ui/scripts/chk errs < apps/mbui/out/ios-device/moon.log || true
+                grep "^mbc:" apps/mbui/out/ios-device/moon.log || true
+                exit 1
+              fi
+              libs/ui/scripts/chk errs < apps/mbui/out/ios-device/moon.log | grep -v "^errors: 0" || true
               grep "^mbc:" apps/mbui/out/ios-device/moon.log || true
-              exit 1
             fi
-            libs/ui/scripts/chk errs < apps/mbui/out/ios-device/moon.log | grep -v "^errors: 0" || true
-            grep "^mbc:" apps/mbui/out/ios-device/moon.log || true
             bash apps/mbui/scripts/ios.sh build
             cd apps/mbui/out/ios-device && rm -rf Payload *.ipa && mkdir Payload && mv MBUI.app Payload/
             zip -1qry stillfail-mbui.ipa Payload && mv Payload/MBUI.app . && rm -rf Payload && ls -la stillfail-mbui.ipa'
@@ -944,8 +965,22 @@ jobs:
         with:
           path: apps/mbui/out/core-target*/native/shell-apple-ios-arm64
           key: shell-apple-target-v2-ios-arm64-${{ hashFiles('client/Cargo.lock') }}-${{ github.sha }}
+      # (IOS_UI=pion: what a cut build left running (pionc, qbe, clang), carrying the build's mark, stopped before its CAS
+      # is tarred below, as mbui's are before its store is, in the step after)
+      - name: What a cut build left running, stopped
+        if: always() && env.IOS_UI == 'pion' && steps.start.outcome == 'success' && steps.build.outcome != 'success'
+        run: |
+          t=$(cat "$RUNNER_TEMP/build-tree" 2>/dev/null || true)
+          for i in 1 2 3 4 5; do
+            p=$( [ -z "$t" ] || ps -Eww -axo pid=,command= 2>/dev/null | grep -F "MBUI_BUILD_TREE=$t" | grep -v grep | awk '{print $1}' || true)
+            [ -n "$p" ] || p=$(pgrep -x 'pionc|qbe|clang|clang\+\+|clang-[0-9]+' || true)
+            [ -n "$p" ] || break
+            echo "stopping $(echo $p | wc -w | tr -d ' ') left running"
+            kill -KILL $p 2>/dev/null || true
+            sleep 1
+          done
       - name: The cache's key, by what it holds
-        if: always() && github.ref == 'refs/heads/main' && steps.start.outcome == 'success'
+        if: always() && env.IOS_UI != 'pion' && github.ref == 'refs/heads/main' && steps.start.outcome == 'success'
         run: |
           if [ "${{ steps.build.outcome }}" = success ]; then
             sh apps/mbui/scripts/used.sh "$RUNNER_TEMP/start" .ci/mbc-store
@@ -999,6 +1034,13 @@ jobs:
         with:
           path: .ci/hbc
           key: ${{ env.HBC_KEY }}
+      # (IOS_UI=pion's CAS, main's, where it changed: the next push's and mbui-testflight.yml's release's seed; skipped with
+      # under 18 s left before JOB_END)
+      - if: always() && !cancelled() && env.IOS_UI == 'pion' && github.ref == 'refs/heads/main'
+        uses: ./.github/actions/pion-ui
+        timeout-minutes: 1
+        continue-on-error: true
+        with: { mode: save, slot: preview-ios, key: "${{ steps.pion-ui.outputs.cas-key }}", hit: "${{ steps.pion-ui.outputs.cas-hit }}", git-hit: "${{ steps.pion-ui.outputs.git-hit }}" }
       # (moon's build kept once moonc has made the app's C (stillfail.c), a cut build's too, as the linux job's moon-room:
       # saved only of a build that went through, every run cut in its -O2 C did moonc's ~90-120 s again and was cut again
       # (44334978946, 2026-11-18). Keyed by that C: one the same is not saved again; mbc's units are the store's. Only
@@ -1007,7 +1049,7 @@ jobs:
       # key, 20 of save and 11 of post steps, and was cancelled at 302 s. After a cut one with 20: it is red already, and
       # 38 is more than the 36 it is cut at, so it would never be saved, as 44722052834's)
       - id: moon-room
-        if: always() && github.ref == 'refs/heads/main' && steps.build.outcome != 'skipped'
+        if: always() && env.IOS_UI != 'pion' && github.ref == 'refs/heads/main' && steps.build.outcome != 'skipped'
         run: |
           c=apps/mbui/out/ios-device/_build/native/release/build/stillfail/stillfail/stillfail.c
           left=$(( JOB_END - $(date +%s) ))
