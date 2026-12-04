@@ -328,6 +328,9 @@ export class StationsSync {
       const waiting = this.#linkWaits.get(address);
       this.#linkWaits.delete(address);
       if (waiting) Deferred.doneUnsafe(waiting, Effect.void);
+      const any = this.#anyLinkChange;
+      this.#anyLinkChange = null;
+      if (any !== null) Deferred.doneUnsafe(any, Effect.void);
     }
   }
 
@@ -351,7 +354,7 @@ export class StationsSync {
   /// (the vault's: views/vault.ts); and hear of its events they know.
   /// `resume`: read whole again as its stream comes back resumed; `resumed`: what it asks then, where it says (a part
   /// that owes the station something: views/presets.ts), instead.
-  readonly also: { read(address: string): Effect.Effect<void, CoreError>; event(address: string, name: string, data: unknown, readGen?: number): void; resume?: boolean; resumed?(address: string): Effect.Effect<void, CoreError> }[] = [];
+  readonly also: { read(address: string): Effect.Effect<void, CoreError>; event(address: string, name: string, data: unknown, readGen?: number, again?: boolean): void; resume?: boolean; resumed?(address: string): Effect.Effect<void, CoreError> }[] = [];
 
   constructor(core: Inner, wire: StationWire) {
     this.#core = core;
@@ -380,6 +383,7 @@ export class StationsSync {
       },
       links: (workspace) => this.linksWorkspace(workspace),
       later: (workspace) => this.#later(workspace),
+      inViewFirst: () => this.#inViewFirst(),
     });
     // A thread caught up on brought its latest: one less to catch up on.
     core.data.onLogChange((table, station, id) => {
@@ -528,6 +532,41 @@ export class StationsSync {
     const last = prefs.lastWorkspace(this.#core.data);
     if (last === null || !this.#core.workspaces.owned().some(([id]) => id === last)) return true;
     return last === workspace;
+  }
+
+  /// Until the workspace in view had its first round (link.ts `Told.inViewFirst`): each of its stations linked reached
+  /// and knowing what it is behind on (`catching` tallied or done), or found down, and then no page waiting on the store
+  /// (`store.answered`). Told by its links changing (`onChange` `link`).
+  #inViewFirst(): Effect.Effect<void> {
+    return Effect.suspend(() => {
+      if (this.#inViewHadFirst()) return this.#core.store.answered();
+      if (this.#anyLinkChange === null) this.#anyLinkChange = Deferred.makeUnsafe<void>();
+      return Effect.andThen(Deferred.await(this.#anyLinkChange), this.#inViewFirst());
+    });
+  }
+
+  #inViewHadFirst(): boolean {
+    for (const link of this.#links.values()) {
+      if (!this.#workspaceInView(ofAddress(link.address))) continue;
+      const state = link.state.state;
+      if (state === "connecting" || state === "reconnecting") return false;
+      if (state === "online" && link.catching !== null && !link.catching.tallied) return false;
+    }
+    return true;
+  }
+
+  /// Done as any station's link changes (`#inViewFirst`).
+  #anyLinkChange: Deferred.Deferred<void> | null = null;
+
+  /// Whether a station of `workspace` waits to be dialed behind the workspace in view (link.ts `reconcile`).
+  dialsLaterIn(workspace: string): boolean {
+    return this.#links.waitsIn(workspace);
+  }
+
+  /// Until no station of `workspace` (of any, none named) waits to be dialed behind the workspace in view (link.ts
+  /// `dialed`): background reads that would dial them ask them as they are dialed instead.
+  dialed(workspace?: string): Effect.Effect<void> {
+    return this.#links.dialed(workspace);
   }
 
   /// The workspaces in view as links were last kept for them (`focusMoved`).
@@ -2870,7 +2909,7 @@ export class StationsSync {
         return;
       }
       default:
-        for (const part of this.also) part.event(address, name, data, effectiveReadGen);
+        for (const part of this.also) part.event(address, name, data, effectiveReadGen, again);
     }
   }
 

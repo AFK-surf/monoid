@@ -8,7 +8,8 @@ import { personStations, personalStations, read as readLock } from "../src/views
 import { t } from "../src/i18n.ts";
 import { apply, call, subscribe, v } from "./helpers.ts";
 import { Status, base, started, stationReplies } from "./station-fixture.ts";
-import { OTHER_WORKSPACE_DELAY_MS } from "../src/station/link.ts";
+import { OTHER_WORKSPACE_DELAY_MS, OTHER_WORKSPACE_MOST_MS } from "../src/station/link.ts";
+import { HostWire } from "../src/station/wire.ts";
 
 const S = "ws/st";
 
@@ -246,6 +247,105 @@ test("workspace visibility patches merge by ID and leave station links active", 
     await s.host.settle();
     apply(s.host, values);
     assert.deepEqual(v(values, 1).hiddenWorkspaces, { other: true });
+  } finally {
+    s.core.close();
+  }
+});
+
+/// Two workspaces, `ws` in view and `ws2` (station `st2`) not; `ws2`'s station let go and listed again, as a core
+/// starting anew dials it behind the one in view. `catching`: the station in view still reading what it is behind on.
+async function behindInView(catching: boolean) {
+  const asked: string[] = [];
+  const s = await started({ ...base(), "GET /lock/person": { chains: [] } }, 0, (host) => {
+    const wire = new HostWire(host);
+    return { request: (station, head, body, wrote, guard) => (asked.push(`${station} ${head.method} ${head.path.replace("/admin/api", "").split("?")[0]}`), wire.request(station, head, body, wrote, guard)) };
+  }, (x) => {
+    x.cloud.more = [{ id: "ws2", name: "W2", stations: [{ id: "st2", name: "s2", online: true, last_seen: null }] }];
+  });
+  const ui = s.core.connect();
+  call(s.core, ui, 1, "client.focus", { visible: true, focused: true, workspace: "ws" });
+  await s.host.time.pass(500, 10);
+  const listed = (stations: unknown[]) => {
+    s.core.inner.data.update({ topic: "workspace", workspace: "ws2" }, (w) => ({ ...(w as object), stations }));
+    s.core.inner.stations.reconcile();
+  };
+  listed([]);
+  await s.host.time.pass(500, 10);
+  assert.equal(s.core.inner.stations.link(S2), undefined);
+  const link = s.core.inner.stations.link(S)!;
+  if (catching) link.catching = { epoch: 99, tallied: false, behind: new Set(), boosted: new Set() };
+  asked.length = 0;
+  listed([{ id: "st2", name: "s2", online: true, last_seen: null }]);
+  return { s, ui, asked, link };
+}
+const S2 = "ws2/st2";
+
+test("a workspace not in view is dialed only once the one in view had its first round, and by OTHER_WORKSPACE_MOST_MS whatever it does", async () => {
+  {
+    const { s } = await behindInView(true);
+    try {
+      await s.host.time.pass(OTHER_WORKSPACE_DELAY_MS + 1_000, 10);
+      assert.equal(s.core.inner.stations.link(S2), undefined, "the one in view still catching up: not dialed");
+      await s.host.time.pass(OTHER_WORKSPACE_MOST_MS - OTHER_WORKSPACE_DELAY_MS - 2_000, 10);
+      assert.equal(s.core.inner.stations.link(S2), undefined);
+      await s.host.time.pass(2_000, 10);
+      assert.ok(s.core.inner.stations.link(S2), "dialed by OTHER_WORKSPACE_MOST_MS (fail-open)");
+    } finally {
+      s.core.close();
+    }
+  }
+  {
+    const { s, link } = await behindInView(true);
+    try {
+      await s.host.time.pass(OTHER_WORKSPACE_DELAY_MS + 1_000, 10);
+      assert.equal(s.core.inner.stations.link(S2), undefined);
+      // The one in view caught up: dialed now.
+      link.catching = null;
+      s.core.inner.stations.onChange(S, "link");
+      await s.host.time.pass(50, 10);
+      assert.ok(s.core.inner.stations.link(S2), "dialed as the one in view had its first round");
+    } finally {
+      s.core.close();
+    }
+  }
+  {
+    const { s } = await behindInView(false);
+    try {
+      await s.host.time.pass(OTHER_WORKSPACE_DELAY_MS + 50, 10);
+      assert.ok(s.core.inner.stations.link(S2), "the one in view done: dialed after OTHER_WORKSPACE_DELAY_MS alone");
+    } finally {
+      s.core.close();
+    }
+  }
+  {
+    const { s, ui } = await behindInView(true);
+    try {
+      await s.host.time.pass(OTHER_WORKSPACE_DELAY_MS + 1_000, 10);
+      assert.equal(s.core.inner.stations.link(S2), undefined);
+      call(s.core, ui, 2, "client.focus", { visible: true, focused: true, workspace: "ws2" });
+      await s.host.time.pass(10, 10);
+      assert.ok(s.core.inner.stations.link(S2), "switched to: dialed at once");
+    } finally {
+      s.core.close();
+    }
+  }
+});
+
+test("a read of a person's lock as their account is known asks a station waiting behind the workspace in view once it is dialed, not dialing it first", async () => {
+  const { s, asked, link } = await behindInView(true);
+  try {
+    const sub = s.core.inner.workspaces.owner("ws2")!;
+    let read: unknown = "unset";
+    s.core.inner.runner.fork(Effect.map(personalStations(s.core.inner).read(sub, undefined, true), (c) => { read = c; }));
+    await s.host.time.pass(OTHER_WORKSPACE_DELAY_MS + 1_000, 10);
+    assert.deepEqual(asked.filter((a) => a.startsWith(`${S2} `)), [], "nothing asked of it before it is dialed");
+    assert.equal(read, "unset", "the read waits for it");
+    link.catching = null;
+    s.core.inner.stations.onChange(S, "link");
+    await s.host.time.pass(3_000, 10);
+    assert.ok(s.core.inner.stations.link(S2));
+    assert.ok(asked.includes(`${S2} GET /lock/person`), `asked once dialed: ${asked.join()}`);
+    assert.notEqual(read, "unset");
   } finally {
     s.core.close();
   }

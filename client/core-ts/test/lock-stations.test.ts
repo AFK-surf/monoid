@@ -606,3 +606,59 @@ test("a read of the lock landing after the devices that came were read keeps wha
   assert.ok(landed);
   assert.deepEqual(held(inner, "ws")?.seen?.map((d) => d.label), ["Mac"], "the read of before took nothing back");
 });
+
+/// The workspace lock's part of what a station's stream asks as it opens (views/lock.ts `install`): the one read again
+/// as its stream comes back (`resume`) that says what it asks then (`resumed`).
+const lockPart = (inner: Inner) => inner.stations.also.find((p) => p.resume === true && p.resumed !== undefined)!;
+
+// A stream that goes on from where the device was is told again what changed of the lock meanwhile (station
+// lock-events.ts keeps the latest `lock` and `person` event for a device coming back): the lock is read again only where
+// this run's read of that station did not stand. A phone read every station's /lock and /lock/heads at each return.
+test("a station's stream going on reads its lock again only where this run's read of it did not stand", async () => {
+  const { inner, atA, run } = await setUp();
+  const part = lockPart(inner);
+  // Never read this run: read as it goes on.
+  await run(part.resumed!(`ws/${A}`));
+  assert.ok(atA.some((p) => p.startsWith("GET /lock?")), atA.join());
+  // Read, with the head held here: nothing asked as it goes on again.
+  atA.length = 0;
+  await run(part.resumed!(`ws/${A}`));
+  assert.deepEqual(atA.filter((p) => p.startsWith("GET /lock")), [], atA.join());
+  // A `lock` event told again as it came back is read as any.
+  part.event(`ws/${A}`, "lock", { workspace: "ws" }, undefined, true);
+  await run(Effect.sleep(1000));
+  assert.ok(atA.some((p) => p.startsWith("GET /lock?")), `told again, read: ${atA.join()}`);
+});
+
+// GET /lock/person as a station's stream comes back: the read as its link opened (`join`) takes an answer to a read sent
+// since it opened, and a `person` event told again (a change from before it opened) is heard by such a read: no second
+// ask of each station at each return of a phone (147 in 65 minutes, 2026-12-04).
+test("a station's stream come back: its person's lock asked once, not again for the read as it opened or a person event told again", async () => {
+  const { inner, atA, run } = await setUp();
+  const part = lockPart(inner);
+  const sub = inner.workspaces.owner("ws")!;
+  const at = `ws/${A}`;
+  const persons = () => atA.filter((p) => p === "GET /lock/person").length;
+  const env = personalStations(inner);
+  // Its stream opens (as it is noted), and a `person` event's read goes first.
+  void part.resumed!(at);
+  await run(Effect.sleep(1000));
+  const before = persons();
+  await run(env.read(sub, at));
+  assert.equal(persons(), before + 1);
+  // The read as it opened (`join`) takes that answer.
+  await run(env.read(sub, at, true));
+  assert.equal(persons(), before + 1, "joined the answer of the read sent since it opened");
+  // A `person` event told again: heard by that read, nothing asked.
+  part.event(at, "person", { genesis: "g", length: 1 }, undefined, true);
+  await run(Effect.sleep(1000));
+  assert.equal(persons(), before + 1, "a person event told again asks nothing");
+  // One as it happens is read anew.
+  part.event(at, "person", { genesis: "g", length: 2 }, undefined, false);
+  await run(Effect.sleep(1000));
+  assert.equal(persons(), before + 2, "a person event as it happens is read");
+  // Its stream opening again: the read as it opened asks anew.
+  void part.resumed!(at);
+  await run(env.read(sub, at, true));
+  assert.equal(persons(), before + 3, "opened again: asked anew");
+});
