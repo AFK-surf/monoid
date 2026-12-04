@@ -6,7 +6,7 @@
 // source_commit: 15051b8ee7240f4589d0692dd0edc599456b0bf2
 // api_map_sha256: 5353ca3b09bc2d76765310b5aa04e253d1d8a1c44dfc9e7dcc0cf6f2b2b5599c
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
-// abi-sha256: 4c5ba787bcce12611adef46772d51d6929c2105ac2fcfd53327e37deb1a323ff
+// abi-sha256: 6d34ca399f01d23a1a0d5d06d7eaeafc3b117be7f0d9dc6141d0019a94467bd8
 
 import "mbt_compat"
 import "settings"
@@ -3222,5 +3222,114 @@ test "a chat's page made as nodes gone to a message past all it holds at its end
     long_run(t, l, long_rest_ms)
     { let __mbt_aa_819 = !mbt_compat::ordered_map_contains_mapkey(sfbase::go_tos, k); let __mbt_aa_820 : String = "\{name}: kept past the hand"; if !(__mbt_aa_819) { panic("assertion failed at chat_page_nodes_wbtest.mbt:2889: " + __mbt_aa_820) } }
     { let __mbt_aa_821 = sfbase::toast_words() != sf::t("web-main.chat.messageGone"); let __mbt_aa_822 : String = "\{name}: said gone as the hand let it go"; if !(__mbt_aa_821) { panic("assertion failed at chat_page_nodes_wbtest.mbt:2890: " + __mbt_aa_822) } }
+  }
+}
+
+///|
+test "a chat opened already away from its end with unread messages, on 小屏 and 大屏: 对话目录 and the unread pill sit 8 over the composer capsules from the first frame and follow the composer when opened" {
+  let wins : Array[(String, Double, Double, Int)] = [("小屏", 390.0, 844.0, 2), ("大屏", 1280.0, 800.0, 0)]
+  for win in wins {
+    for dark in [false, true] {
+      let (name, w, h, platform) = win
+      let at = "\{name} dark=\{dark}"
+      new_run()
+      sf::presenters_reset()
+      let base = sffixture::fixture("chat-subchats-jobs")
+      let latest_called = mbt_compat::ref_new(false)
+      let src : sfbase::Source = { let __mbt_su_b_823 = base; let __mbt_su_f_824 : () -> Bool = fn() { true }; let __mbt_su_f_825 : (String, mbt_compat::OrderedMap[String, mbt_compat::MbtJson]) -> sfbase::Topic = fn(topic, params) {
+        let got = (base.topic_read)(topic, params)
+        guard topic == "chat" && got.value is Some(mbt_compat::MbtJson::Object(o)) else { return got }
+        let out = o.copy()
+        out.set("newer", mbt_compat::MbtJson::True)
+        match mbt_compat::ordered_map_get_mapkey(out, "thread") {
+          Some(mbt_compat::MbtJson::Object(th)) => {
+            let th = th.copy()
+            th.set("unread", mbt_compat::MbtJson::Number(52.0, Option::None))
+            out.set("thread", mbt_compat::MbtJson::Object(th))
+          }
+          _ => ()
+        }
+        { let __mbt_su_b_826 : sfbase::Topic = got; sfbase::Topic::{ value: Some(mbt_compat::MbtJson::Object(out)), error: __mbt_su_b_826.error, version: __mbt_su_b_826.version } }
+      }; let __mbt_su_f_827 : (String, mbt_compat::MbtJson, (Result[mbt_compat::MbtJson, mbt_compat::MbtJson]) -> Unit) -> Unit = fn(op, args, reply) {
+        if op == "chat.latest" {
+          latest_called.v = true
+        }
+        (base.call)(op, args, reply)
+      }; sfbase::Source::{ ..__mbt_su_b_823, asks_outline: __mbt_su_f_824, topic_read: __mbt_su_f_825, call: __mbt_su_f_827 } }
+      open_fixture_over("chat-subchats-jobs", src)
+      let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=w, h=h, platform=platform, dark=dark, loc="src/sfapp/chat_page_nodes_wbtest.mbt:2932:15-2932:100@stillfail")
+      t.run_for(ui::move_most_ms)
+      let check_gaps = fn(phase : String) {
+        match float_pill_button(t, sf::t("web-main.outline.title")) {
+          Some(outline) => {
+
+            match t.query(.Button, label=sf::t("web-main.chat.toLatest")) {
+              Some(latest) => {
+
+                match t.query(.Button, label="子会话") {
+                  Some(subchats) => {
+
+                    match (float_glass_round(t, outline.rect), float_glass_round(t, latest.rect), float_glass_round(t, subchats.rect)) {
+                      (Some(go), Some(gl), Some(gs)) => {
+
+                        let right = fn(a : Array[Double]) { a[0] + a[2] }
+                        { let __mbt_aa_832 = (right(gl) - right(gs)).abs() < 0.5; let __mbt_aa_833 : String = "\{at} \{phase}: right edges unread \{mbt_compat::double_to_string(right(gl))}, 子会话 \{mbt_compat::double_to_string(right(gs))}"; if !(__mbt_aa_832) { panic("assertion failed at chat_page_nodes_wbtest.mbt:2948: " + __mbt_aa_833) } }
+                        { let __mbt_aa_834 = (right(go) - right(gs)).abs() < 0.5; let __mbt_aa_835 : String = "\{at} \{phase}: right edges outline \{mbt_compat::double_to_string(right(go))}, 子会话 \{mbt_compat::double_to_string(right(gs))}"; if !(__mbt_aa_834) { panic("assertion failed at chat_page_nodes_wbtest.mbt:2949: " + __mbt_aa_835) } }
+                        let gap_to_bar = gs[1] - (gl[1] + gl[3])
+                        { let __mbt_aa_836 = (gap_to_bar - 8.0).abs() < 0.5; let __mbt_aa_837 : String = "\{at} \{phase}: unread pill to 子会话 \{mbt_compat::double_to_string(gap_to_bar)}"; if !(__mbt_aa_836) { panic("assertion failed at chat_page_nodes_wbtest.mbt:2951: " + __mbt_aa_837) } }
+                        let gap_between = gl[1] - (go[1] + go[3])
+                        { let __mbt_aa_838 = (gap_between - 8.0).abs() < 0.5; let __mbt_aa_839 : String = "\{at} \{phase}: outline capsule to unread pill \{mbt_compat::double_to_string(gap_between)}"; if !(__mbt_aa_838) { panic("assertion failed at chat_page_nodes_wbtest.mbt:2953: " + __mbt_aa_839) } }
+                        let faults = mbt_compat::arr_filter(t
+                          .audit(), fn(f) { !(f.contains("ui/src/controls/edge_node.mbt:") && f.contains("sfdesk/pane_view.mbt:")) })
+
+                        { let __mbt_aa_840 = (at, phase, faults); let __mbt_aa_841 = (at, phase, []); if !(__mbt_aa_840 == __mbt_aa_841) { panic("assert_eq failed at chat_page_nodes_wbtest.mbt:2957") } }
+                        latest.rect
+                      }
+                      _ => {
+                        { let __mbt_aa_831 = "\{at} \{phase}: missing liquid glass on floats or subchats"; panic("abort: fail at chat_page_nodes_wbtest.mbt:2945: " + __mbt_aa_831) }
+                      }
+                    }
+                  }
+                  _ => {
+                    { let __mbt_aa_830 = "\{at} \{phase}: 子会话 not shown"; panic("abort: fail at chat_page_nodes_wbtest.mbt:2942: " + __mbt_aa_830) }
+                  }
+                }
+              }
+              _ => {
+                { let __mbt_aa_829 = "\{at} \{phase}: 跳到最新 unread pill not shown"; panic("abort: fail at chat_page_nodes_wbtest.mbt:2939: " + __mbt_aa_829) }
+              }
+            }
+          }
+          _ => {
+            { let __mbt_aa_828 = "\{at} \{phase}: 对话目录 not shown"; panic("abort: fail at chat_page_nodes_wbtest.mbt:2936: " + __mbt_aa_828) }
+          }
+        }
+      }
+      let mut latest_rect = check_gaps("initial")
+      // On 小屏: expanding the composer must lift both the unread pill and outline capsule together (still 8 over 子会话).
+      if platform == 2 && !dark {
+        let mut field : Option[(Double, Double, Double, Double)] = Option::None
+        for s in t.semantics() {
+          if s.role == view::Role::TextField && (field is Option::None || mbt_compat::opt_unwrap(field).1 < s.rect.1) {
+            field = Some(s.rect)
+          }
+        }
+        match field {
+          Some((fx, fy, fw, fh)) => {
+
+            t.tap(fx + fw / 2.0, fy + fh / 2.0)
+            t.run_for(ui::move_most_ms)
+            latest_rect = check_gaps("composer-opened")
+          }
+          _ => { { let __mbt_aa_842 = "\{at}: no composer field"; panic("abort: fail at chat_page_nodes_wbtest.mbt:2969: " + __mbt_aa_842) } }
+        }
+      }
+      // Pressing the unread pill must hit it (never stolen by composer slack area) and ask chat.latest.
+      if !dark {
+        t.tap(latest_rect.0 + latest_rect.2 / 2.0, latest_rect.1 + latest_rect.3 / 2.0)
+        t.draw()
+        { let __mbt_aa_843 = latest_called.v; let __mbt_aa_844 : String = "\{at}: tapping unread pill did not invoke chat.latest"; if !(__mbt_aa_843) { panic("assertion failed at chat_page_nodes_wbtest.mbt:2978: " + __mbt_aa_844) } }
+      }
+    }
   }
 }
