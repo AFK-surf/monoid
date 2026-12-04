@@ -322,6 +322,10 @@ test "small screen home: a long workspace name gives way to syncing and transfer
   let (wx, wy, ww, wh) = mbt_compat::opt_unwrap(t.rect_of(long_name))
   { let __mbt_aa_75 = fx + fw <= sync_x && sync_x + sync_w <= tx && tx + tw <= wx && wx + ww <= sx && sx + sw <= 320.0; let __mbt_aa_76 : String = "filter \{mbt_compat::double_to_string(fx)}+\{mbt_compat::double_to_string(fw)}, sync \{mbt_compat::double_to_string(sync_x)}+\{mbt_compat::double_to_string(sync_w)}, transfers \{mbt_compat::double_to_string(tx)}+\{mbt_compat::double_to_string(tw)}, name \{mbt_compat::double_to_string(wx)}+\{mbt_compat::double_to_string(ww)}, settings \{mbt_compat::double_to_string(sx)}+\{mbt_compat::double_to_string(sw)}"; if !(__mbt_aa_75) { panic("assertion failed at home_wbtest.mbt:305: " + __mbt_aa_76) } }
   { let __mbt_aa_77 = ww > 0.0; let __mbt_aa_78 : String = "workspace name stays in the bar: \{mbt_compat::double_to_string(wx)}, \{mbt_compat::double_to_string(ww)}"; if !(__mbt_aa_77) { panic("assertion failed at home_wbtest.mbt:309: " + __mbt_aa_78) } }
+  let arrows = t.locate("icon:chevron-down")
+  if !(arrows.length() == 1 && tx + tw <= arrows[0].0 - 8.0) {
+    panic("transfers button must stay unclipped and clear of workspace chevron: tx+tw=\{tx + tw}, arrow=\{arrows[0].0}")
+  }
   t.tap(wx + ww / 2.0, wy + wh / 2.0)
   { let __mbt_aa_79 = sf::presenting(); if !(__mbt_aa_79) { panic("assertion failed at home_wbtest.mbt:311: expected true") } }
   { let __mbt_aa_80 = t.find("切换 workspace") is Some(_); if !(__mbt_aa_80) { panic("assertion failed at home_wbtest.mbt:312: expected true") } }
@@ -1946,4 +1950,52 @@ test "D3c: cold-start sync grace suppresses initial catch-up for 1.8s without sl
   syncing_on.set(true)
   t.run_for(sf::later_ms + motion::presence_in_ms)
   { let __mbt_aa_528 = t.query(.Status, label="正在同步 · 还剩 12 个对话") is Some(_); let __mbt_aa_529 : String = "subsequent reconnect sync must appear within default later_ms"; if !(__mbt_aa_528) { panic("assertion failed at home_wbtest.mbt:2016: " + __mbt_aa_529) } }
+}
+
+///|
+test "small screen home: drops optional board key at 320pt while keeping required keys unclipped and tappable" {
+  new_run()
+  sfbase::board_feature.set(true)
+  let long_name = "一个很长的 workspace 名称，需要给顶栏按钮留出足够空间"
+  let calls : Array[(String, mbt_compat::MbtJson)] = []
+  let base = downloads_src("home-syncing", [listed("dist.zip", "going", 1.0, 50.0, "正在下载")], calls)
+  let src : sfbase::Source = {
+    ..base,
+    topic_read: fn(name, params) {
+      if name == "workspaces" {
+        sfbase::Topic::{
+          value: Some(mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("account", mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("email", mbt_compat::MbtJson::String("lin@example.com"))]))), ("workspaces", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("id", mbt_compat::MbtJson::String("ws1")), ("name", mbt_compat::MbtJson::String(long_name)), ("emoji", mbt_compat::MbtJson::String("🔥")), ("stations", mbt_compat::MbtJson::Number(2.0, Option::None))]))])), ("invitations", mbt_compat::MbtJson::Array([])), ("loaded", mbt_compat::MbtJson::True)]))])),
+          error: Option::None,
+          version: 1,
+        }
+      } else {
+        base.topic(name, params).get().snapshot()
+      }
+    },
+  }
+  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=320.0, h=740.0, platform=2, loc="src/sfapp/home_wbtest.mbt:314:11-314:100@stillfail")
+  t.run_for(sf::later_ms + motion::presence_in_ms)
+  if !(t.query(.Button, label="看板") is Option::None) {
+    panic("expected optional board key to drop at 320pt when syncing + transfers + long workspace name are shown")
+  }
+  let (tx, ty, tw, th) = mbt_compat::opt_unwrap(t.query(.Button, label="1 个传输 · 2% · 50 B")).rect
+  let (_, _, ww, _) = mbt_compat::opt_unwrap(t.rect_of(long_name))
+  let arrows = t.locate("icon:chevron-down")
+  if !(arrows.length() == 1 && tx + tw <= arrows[0].0 - 8.0 && ww > 0.0) {
+    panic("expected unclipped transfers clear of workspace chevron and visible name: tx+tw=\{tx + tw}, arrow=\{arrows[0].0}, ww=\{ww}")
+  }
+  t.tap(tx + tw / 2.0, ty + th / 2.0)
+  t.run_for(ui::move_most_ms)
+  if !(sf::presenting() && t.find("传输") is Some(_)) {
+    panic("expected tapping unclipped transfers button at 320pt to open transfers panel")
+  }
+  // At 390pt with normal 3-key left pill (bell + filter + board), board stays visible.
+  new_run()
+  sfbase::board_feature.set(true)
+  let base390 = sffixture::fixture("home")
+  let t390 = ui::Tester::new(fn(c) { view(c, base390) }, tree=app_tree(base390), w=390.0, h=844.0, platform=2, loc="src/sfapp/home_wbtest.mbt:314:11-314:100@stillfail")
+  t390.run_for(ui::move_most_ms)
+  if !(t390.query(.Button, label="看板") is Some(_)) {
+    panic("expected board key to stay visible at 390pt without syncing/transfers crowding")
+  }
 }
