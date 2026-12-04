@@ -1007,7 +1007,7 @@ exit 0
   await until("bidi launcher exit", () => launcher.exitCode !== null || launcher.signalCode !== null);
 });
 
-test("W17A.3: SQLite devices + unified 404 + serial 501 + own-port loopback guard + live peer revocation", { skip: "blocked: host_main sends whole-station device probes to the signed rig registry (404 unknown rig); the SQLite device tunnel needs its own dispatch" }, async () => {
+test("W17A.3: SQLite devices + unified 404 + serial 501 + own-port loopback guard + live peer revocation", async (t) => {
   const mesh = resolveMeshAddon();
   const { grantKeys, signMemberJwt } = makeGrantKeysAndSigner();
 
@@ -1154,6 +1154,10 @@ test("W17A.3: SQLite devices + unified 404 + serial 501 + own-port loopback guar
   assert.ok(typeof ownAlias1 === "object");
   const ownAlias2 = liveReg.add("ws-edge", by, { name: "own-0000", kind: "tcp", target: `0.0.0.0:${adminPort}` }, liveAt);
   assert.ok(typeof ownAlias2 === "object");
+  const linkLocal4 = liveReg.add("ws-edge", by, { name: "link-local-v4", kind: "tcp", target: "169.254.0.10:9" }, liveAt);
+  const linkLocal6 = liveReg.add("ws-edge", by, { name: "link-local-v6", kind: "tcp", target: "[fe80::1]:9" }, liveAt);
+  assert.ok(typeof linkLocal4 === "object");
+  assert.ok(typeof linkLocal6 === "object");
   liveDb.close();
 
   // 2. Verify `stillfail/http/1` `device:` tunnel authorization, 501, own-port guard, & live revocation.
@@ -1211,6 +1215,16 @@ test("W17A.3: SQLite devices + unified 404 + serial 501 + own-port loopback guar
     const head = (await r.line()) as { status: number };
     assert.equal(head.status, 403, `expected 403 for own-port alias ${aliasId}, got ${JSON.stringify(head)}`);
   }
+
+  await t.test("SQLite device probes refuse IPv4 and IPv6 link-local targets", async () => {
+    for (const device of [linkLocal4, linkLocal6]) {
+      const stream = await httpConn.openBi();
+      await writeLine(stream, { workspace: "ws-edge", device: device.id, session: "s1", tcp: true, probe: true });
+      await stream.finish();
+      const head = (await new Reader(stream, 65536).line()) as { status: number };
+      assert.equal(head.status, 403, `expected 403 for link-local device ${device.name}, got ${JSON.stringify(head)}`);
+    }
+  });
 
   // 2e. Authorized device full-duplex TCP tunnel (256 KiB payload) -> exact echo!
   {

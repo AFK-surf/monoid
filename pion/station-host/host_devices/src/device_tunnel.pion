@@ -1,0 +1,179 @@
+import "base_codec"
+import "host_runtime"
+import "rig_proto"
+import "sqlite_ffi"
+import "station_devices"
+
+extern "C" fn hd_resolve_device_ip(host : Ptr, buf : Ptr, cap : Int) -> Int
+extern "C" fn hd_link_local_device_ip(ip : Ptr) -> Int
+
+fn device_tunnel_error(status : Int, message : String) -> RigTunnelError {
+  RigTunnelError::{ status, message }
+}
+
+fn DevicesStore::whole_device_body(self : DevicesStore, workspace : String, device : String) -> Result[Option[String], RigTunnelError] {
+  let stmt = match self.db.prepare("SELECT body FROM devices WHERE id = ?1 AND ws = ?2") {
+    Ok(s) => s
+    Err(_) => return Err(device_tunnel_error(500, "cannot read the device registry"))
+  }
+  let row = if stmt.bind_text(1, device) != sqlite_ffi::SQLITE_OK || stmt.bind_text(2, workspace) != sqlite_ffi::SQLITE_OK {
+    Err(device_tunnel_error(500, "cannot bind the device lookup"))
+  } else {
+    match stmt.step() {
+      sqlite_ffi::SQLITE_ROW => Ok(Some(stmt.column_text(0)))
+      sqlite_ffi::SQLITE_DONE => Ok(None)
+      _ => Err(device_tunnel_error(500, "cannot read the device registry"))
+    }
+  }
+  let _ = stmt.finalize()
+  row
+}
+
+fn sqlite_device_target(body : String) -> Result[(String, Int), RigTunnelError] {
+  let invalid = device_tunnel_error(502, "invalid stored device target")
+  let row = match base_codec::json_parse(body) {
+    base_codec::JsonParseResult::Ok(j) => j
+    _ => return Err(invalid)
+  }
+  let kind = match base_codec::json_get(row, "kind") {
+    Some(Str(k)) => station_devices::parse_device_kind(k)
+    _ => None
+  }
+  match kind {
+    Some(station_devices::DeviceKind::Tcp) => {
+      match base_codec::json_get(row, "target") {
+        Some(Str(target)) if !target.contains("\u{0}") => match station_devices::host_port(target) {
+          Some(hp) if hp.port >= 1 && hp.port <= 65535 => Ok((hp.host, hp.port))
+          _ => Err(invalid)
+        }
+        _ => Err(invalid)
+      }
+    }
+    Some(station_devices::DeviceKind::Adb) => Ok(("127.0.0.1", 5037))
+    Some(_) => Err(device_tunnel_error(501, "device tunnel for this device kind is not yet implemented on Pion station"))
+    None => Err(invalid)
+  }
+}
+
+// A signed rig device uses the rig's authorization even if its id also exists in SQLite.
+// Only whole-station workspaces can use a SQLite attachment.
+fn resolve_device_tunnel(
+  store : DevicesStore,
+  rigs : Map[String, RigState],
+  workspace : String,
+  station : String,
+  device : String,
+  workspace_is_rig : () -> Result[Bool, RigTunnelError],
+) -> Result[Option[(String, Int)], RigTunnelError] {
+  let rig = rigs.get(rig_map_key(workspace, station))
+  let tasks = match rig {
+    Some(r) if r.mode is rig_proto::StationMode::Tasks => {
+      if r.held || r.devices.contains(device) { return Ok(None) }
+      true
+    }
+    _ => false
+  }
+  let body = match store.whole_device_body(workspace, device)? {
+    Some(s) => s
+    None => {
+      if tasks { return Ok(None) }
+      return Err(device_tunnel_error(404, "no such device on this station"))
+    }
+  }
+  if tasks || workspace_is_rig()? {
+    return Err(device_tunnel_error(403, "rig device requires owner approval"))
+  }
+  Ok(Some(sqlite_device_target(body)?))
+}
+
+// The rig watcher may not have loaded the signed registry yet after a role change.
+fn sqlite_workspace_is_rig(db_path : String, workspace : String) -> Result[Bool, RigTunnelError] {
+  let cloud_path = parent_dir_of(db_path) + "/mesh/cloud.json"
+  let failed = Err(device_tunnel_error(503, "cannot read the station's workspace roles"))
+  let entries = match read_optional_file_strict(cloud_path) {
+    Ok(Some(raw)) => match parse_cloud_json_rigs(raw) {
+      Ok(rigs) => rigs
+      Err(_) => return failed
+    }
+    _ => return failed
+  }
+  for rig in entries {
+    if rig.workspace == workspace { return Ok(true) }
+  }
+  Ok(false)
+}
+
+fn DevicesService::resolve_device_tunnel(
+  self : DevicesService,
+  workspace : String,
+  station : String,
+  device : String,
+) -> Result[Option[(String, Int)], RigTunnelError] {
+  let reply : Channel[Result[Option[(String, Int)], RigTunnelError]] = Channel::new(1)
+  let stopped = Err(device_tunnel_error(503, "devices actor stopped"))
+  if !self.mailbox.send(DeviceCommand::ResolveDeviceTunnel(workspace, station, device, reply)) { return stopped }
+  reply.recv().unwrap_or(stopped)
+}
+
+// Called by the duplex worker. Dial only the numeric address returned here
+// after it has passed the same literal checks as a directly registered IP.
+fn resolve_device_hostname(host : String) -> Option[String] {
+  let cap = 64
+  let buf = ptr_alloc(cap.to_int64())
+  let n = hd_resolve_device_ip(host.as_cstr(), buf, cap)
+  let _ = host.length()
+  let ip = if n > 0 { Some(bytes_from_ptr(buf, n).to_string()) } else { None }
+  sqlite_ffi::free_ptr(buf)
+  ip
+}
+
+fn link_local_device_ip(ip : String) -> Bool {
+  let blocked = hd_link_local_device_ip(ip.as_cstr()) != 0
+  let _ = ip.length()
+  blocked
+}
+
+pub enum PeerDeviceOpen {
+  SignedRig
+  Probed
+  Connected(Int)
+}
+
+pub fn DevicesService::open_peer_device(
+  self : DevicesService,
+  w : World,
+  workspace : String,
+  station : String,
+  device : String,
+  probe : Bool,
+  cancel : host_runtime::CancelToken,
+  check_literal : (String, Int) -> Result[Option[String], RigTunnelError],
+) -> Result[PeerDeviceOpen, RigTunnelError] {
+  let plan = self.resolve_device_tunnel(workspace, station, device)?
+  let (host, port) = match plan { Some(p) => p; None => return Ok(PeerDeviceOpen::SignedRig) }
+  let ip = match check_literal(host, port)? {
+    Some(addr) => addr
+    None => {
+      let addr = match resolve_device_hostname(host) {
+        Some(a) => a
+        None => return Err(device_tunnel_error(502, "cannot resolve the device target"))
+      }
+      match check_literal(addr, port)? {
+        Some(a) => a
+        None => return Err(device_tunnel_error(502, "cannot resolve the device target to a numeric address"))
+      }
+    }
+  }
+  if link_local_device_ip(ip) { return Err(device_tunnel_error(403, "link-local device targets are refused")) }
+  if probe { return Ok(PeerDeviceOpen::Probed) }
+  let fd = match connect_cancellable(w, ip, port, cancel, 10000) {
+    Ok(fd) => fd
+    Err(_) => return Err(device_tunnel_error(502, "cannot connect to the device target"))
+  }
+  // The device or its workspace role may have changed during DNS or connect.
+  match self.resolve_device_tunnel(workspace, station, device) {
+    Ok(Some(current)) if current == (host, port) => Ok(PeerDeviceOpen::Connected(fd))
+    Err(e) => { tcp_close(w, fd); Err(e) }
+    _ => { tcp_close(w, fd); Err(device_tunnel_error(409, "device target changed during dial")) }
+  }
+}
