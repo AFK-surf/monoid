@@ -1,6 +1,7 @@
 import "base_codec"
 import "crypto"
 import "http"
+import "station_common"
 
 // Single-source-of-truth store for `<data>/comma-tasks.json` and pure Comma protocol helpers.
 // Strictly aligned 1:1 with `station/src/comma/{tasks,identity,surface}.ts`.
@@ -235,9 +236,10 @@ pub fn comma_links_to_json(links : CommaTaskLinks) -> base_codec::Json {
   base_codec::json_obj(fields)
 }
 
-// Converts a still.fail answer card into Comma's `question` payload (surface.ts:280-296).
-// Strictly requires 2..=6 non-empty choices (returns None if < 2 or > 6); backfills empty prompt with labels.
-pub fn comma_question_of(card : base_codec::Json, prompt : String) -> Option[base_codec::Json] {
+// Converts a still.fail answer card into Comma's `question` payload (surface.ts `questionOf`).
+// Strictly requires 2..=6 non-empty choices (returns None if < 2 or > 6). Comma shows the prompt as one plain line
+// under the message, so it is the question the message asks (`station_common::question_line`), else the labels.
+pub fn comma_question_of(card : base_codec::Json, message : String) -> Option[base_codec::Json] {
   if j_str(card, "type") != "options" { return None }
   let opts = match base_codec::json_get(card, "options") {
     Some(Arr(xs)) => xs
@@ -265,8 +267,8 @@ pub fn comma_question_of(card : base_codec::Json, prompt : String) -> Option[bas
     choices.push(base_codec::json_obj(cfields))
   }
   if choices.length() < 2 || choices.length() > 6 { return None }
-  let trimmed_prompt = prompt.trim()
-  let eff_prompt = if trimmed_prompt != "" { trimmed_prompt } else { labels.join(" / ") }
+  let line = station_common::question_line(message)
+  let eff_prompt = if line != "" { line } else { labels.join(" / ") }
   Some(base_codec::json_obj([
     ("type", base_codec::json_str("question")),
     ("prompt", base_codec::json_str(clip_str(eff_prompt, 600))),
