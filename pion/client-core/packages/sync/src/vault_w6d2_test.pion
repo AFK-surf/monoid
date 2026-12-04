@@ -756,7 +756,7 @@ test "vault W6D-2 R3: an account let go of while the words' certificate is writt
   w.h.hold_set = false
   vr_release(rt, w.h.held)
   let said = vr_answer(w.core, 2)
-  vt_must(!said.contains("\"recovered\""), "never answered done: " + said)
+  vt_must(said.contains("auth_stale") && !said.contains("\"recovered\""), "taken back: " + said)
   vt_must(w.st.count("PUT /vault/vaults") == puts, "no vault sent: " + w.st.seen.join(" | "))
 }
 
@@ -776,12 +776,12 @@ test "vault W6D-2 R3: an account let go of while the words' key is pinned counts
   w.ph.hold_unseal = true
   let _ = w.core.handle_wire("{\"id\":3,\"call\":\"vault.recover\",\"params\":{" + vt_ws() + ",\"words\":\"" + words + "\"}}")
   let _ = rt.run_ready()
-  vt_must(w.ph.unseal_held.length() == 1 && w.ph.asked.length() == asked + 1, "the person asked: " + vr_answer(w.core, 3))
+  vt_must(w.ph.unseal_held.length() == 1 && w.ph.asked.length() == asked + 1, "the person asked")
   w.core.account_epoch += 1L
   w.ph.hold_unseal = false
   vr_release(rt, w.ph.unseal_held)
   let said = vr_answer(w.core, 3)
-  vt_must(!said.contains("\"recovered\""), "never answered done: " + said)
+  vt_must(said.contains("auth_stale") && !said.contains("\"recovered\""), "taken back: " + said)
 }
 
 test "vault W6D-2 R3: a lock pinning other words with nothing left to succeed refuses the re-anchoring" {
@@ -827,4 +827,52 @@ test "vault W6D-2 R3: a lock pushed that another station took is not read again 
   let _ = rt.run_ready()
   vt_must(pushed[0] && st_b.count("POST /lock/person") > 0 && w.st.count("POST /lock/person") > 0, "pushed to both")
   vt_must(w.st.count("GET /lock/person") + st_b.count("GET /lock/person") == reads, "not read again")
+}
+
+test "vault W6D-2 R4: the root pinned moving while the first station is waited on writes the vault to no other" {
+  let rt = effect::Runtime::new()
+  let w = w2_core(rt, "w2-root-moved")
+  let st_b = VtStation::new()
+  let raw = "{\"id\":\"" + LW_WS + "\",\"name\":\"W\",\"locked\":false,\"members\":[{\"sub\":\"u-alice\",\"email\":\"alice@example.com\",\"name\":\"Alice\",\"role\":\"owner\"}],\"stations\":[{\"id\":\"" + LW_ST + "\",\"name\":\"Station One\"},{\"id\":\"" + VR5_ST_B + "\",\"name\":\"Station Two\"}]}"
+  let _ = w.core.db.run(sql_workspace_put(), params=[base_codec::json_str(LW_WS), base_codec::json_str(raw), base_codec::json_int64(2000L)])
+  w.core.attach_station_transport(LW_WS + "/" + VR5_ST_B, st_b.transport(), workspace=LW_WS)
+  let (words, rpub, spub, sseed) = w2_words(691)
+  let key = lw_seed(692)
+  let chain_a = w2_chain_a(Some((spub, sseed)))
+  st_b.vaults.set(W2_VAULT, w2_vault(key, rpub, 0L, 0L))
+  st_b.boxes_more.push(("ownChains", base_codec::json_arr([w2_codec_chain(chain_a)])))
+  w2_replaced(w, chain_a, key, rpub, [])
+  // (every answer of both held, let go of one at a time until a station is sent the vault's version)
+  w.st.hold = true
+  st_b.hold = true
+  let _ = w.core.handle_wire("{\"id\":2,\"call\":\"vault.recover\",\"params\":{" + vt_ws() + ",\"words\":\"" + words + "\"}}")
+  let _ = rt.run_ready()
+  let mut rounds = 0
+  while w.st.count("PUT /vault/vaults") + st_b.count("PUT /vault/vaults") == 0 {
+    let from = if w.st.held.length() > 0 { w.st.held } else { st_b.held }
+    vt_must(from.length() > 0 && rounds < 400, "stalled: " + w.st.seen.join(" | "))
+    let f = from[0]
+    let rest = from.copy()
+    from.clear()
+    for i in 1..<rest.length() {
+      from.push(rest[i])
+    }
+    f()
+    let _ = rt.run_ready()
+    rounds += 1
+  }
+  let (first, other) = if w.st.count("PUT /vault/vaults") > 0 { (w.st, st_b) } else { (st_b, w.st) }
+  // (the person's own lock begun anew elsewhere and pinned here: the root the recovery began under no more)
+  let k = lw_keys()
+  let c = pl_genesis(lw_seed(693), Some(ed25519_key_id(k.a1_sign)))
+  w.core.person_lock_entries = [form_to_codec(c)]
+  vt_must(w.core.vault_person_root(LW_WS, W2_SUB) == Some(lw_hash(c)), "another root pinned")
+  other.hold = false
+  first.held.clear()
+  rt.advance(VAULT_WRITE_TRY_MS + 1)
+  let _ = rt.run_ready()
+  vt_must(other.count("PUT /vault/vaults") == 0, "no other station sent the version: " + other.seen.join(" | "))
+  let said = vr_answer(w.core, 2)
+  vt_must(said.contains("auth_stale"), "taken back: " + said)
+  vt_must(first.count("PUT /vault/vaults") == 1, "the first alone sent it")
 }

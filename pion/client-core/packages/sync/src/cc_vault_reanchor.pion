@@ -740,7 +740,8 @@ fn ClientCore::vault_reanchor_put_k(
       None => ()
     }
     let alone = self.vault_station_ids(r.ws).length() == 0
-    self.vault_put_vault_k(r.ws, signed, host, v_cap, alone, fn(p : Result[base_codec::Json, protocol::CoreError]) -> Unit {
+    let fence = fn() -> Option[protocol::CoreError] { self.vault_rec_fence(r, v_cap) }
+    self.vault_put_vault_k(r.ws, signed, host, v_cap, alone, fence~, fn(p : Result[base_codec::Json, protocol::CoreError]) -> Unit {
       match p {
         Ok(committed) => self.vault_reanchored_k(r, v, key, committed, new_key, failed, item_lock, v_cap, next, k)
         Err(e) => {
