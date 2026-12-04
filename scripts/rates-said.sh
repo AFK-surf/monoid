@@ -5,14 +5,15 @@
 # tests that failed in this run (their words), and of those merges the ones that touched a failing test's file or what
 # it is in first (the likeliest), in the run's summary and as an error on it.
 #
-# scripts/rates-said.sh WORKFLOW (GITHUB_REPOSITORY, GITHUB_RUN_ID, GITHUB_SHA, GH_TOKEN with actions: read)
+# scripts/rates-said.sh WORKFLOW [EVENT] (GITHUB_REPOSITORY, GITHUB_RUN_ID, GITHUB_SHA, GH_TOKEN with actions: read)
 set -uo pipefail
 wf=$1
+event=${2:-push}
 repo=$GITHUB_REPOSITORY
 # (the last that went through before this one began)
 began=$(gh api "repos/$repo/actions/runs/$GITHUB_RUN_ID" --jq .created_at)
-last=$(gh run list -R "$repo" -w "$wf" -b main -s success -L 40 --json headSha,createdAt,event \
-  --jq "[.[] | select((.event == \"push\" or .event == \"schedule\") and .createdAt < \"$began\")][0].headSha // \"\"")
+last=$(gh run list -R "$repo" -w "$wf" -b main -e "$event" -s success -L 40 --json headSha,createdAt \
+  --jq "[.[] | select(.createdAt < \"$began\")][0].headSha // \"\"")
 # (what failed in this run: each failed job's name and the tests it says failed)
 jobs=$(gh api "repos/$repo/actions/runs/$GITHUB_RUN_ID/jobs?per_page=100" --paginate \
   --jq '.jobs[] | select(.conclusion == "failure") | "\(.id)\t\(.name)"')

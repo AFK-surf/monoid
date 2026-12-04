@@ -37,7 +37,7 @@ on:
 # caller's own (a branch's newest push stops its run before). A call from main (mbui-testflight.yml) keeps its own too:
 # in main's group the next push's run, waiting, cancelled the release's waiting tests (2026-11-02).
 concurrency:
-  group: ${{ github.event_name != 'workflow_run' && github.workflow == 'mbui-check' && github.ref == 'refs/heads/main' && format('mbui-check-{0}', github.ref) || format('mbui-check-call-{0}-{1}', github.run_id, github.run_attempt) }}
+  group: ${{ github.event_name != 'workflow_run' && github.workflow == 'mbui-check' && github.ref == 'refs/heads/main' && format('mbui-check-{0}-{1}', github.ref, github.event_name == 'push' && 'warm' || 'full') || format('mbui-check-call-{0}-{1}', github.run_id, github.run_attempt) }}
   cancel-in-progress: false
 # (actions: read: main's run reads the runs of the merged pull requests' branches for the units they compiled, and
 # rates-said main's runs before it, below; each caller grants it)
@@ -1272,7 +1272,7 @@ jobs:
   # request back. (actions: read: this run's jobs and main's runs before it; its callers grant it)
   rates-said:
     needs: [native, app-build, realsize-build, pages-test-build, replay-build, app-check, replay-fps, app, app-rates, realsize, realsize-rates, pages-test, pages-test-rates, switches, motion-bars]
-    if: failure() && (github.event_name == 'push' || github.event_name == 'schedule') && github.ref == 'refs/heads/main'
+    if: failure() && github.event_name == 'schedule' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
     timeout-minutes: 3
     permissions: { contents: read, actions: read }
@@ -1281,4 +1281,4 @@ jobs:
         run: sudo -n sysctl -qw net.ipv4.tcp_syn_retries=3 || true
       - uses: actions/checkout@v5
       - env: { GH_TOKEN: "${{ github.token }}" }
-        run: bash scripts/rates-said.sh mbui-check
+        run: bash scripts/rates-said.sh mbui-check schedule
