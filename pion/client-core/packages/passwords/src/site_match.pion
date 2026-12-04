@@ -229,7 +229,7 @@ fn digits_then_end(text : String, at : Int) -> Bool {
 
 /// A host as compared (`normal`): trimmed, lower case, no trailing dot.
 fn normal_host(host : String) -> String {
-  let s = js_lower(vault_core::js_trim(host))
+  let s = vault_core::js_lower(vault_core::js_trim(host))
   let mut end = s.length()
   while end > 0 && s.code_unit_at(end - 1) == 46 {
     end -= 1
@@ -279,7 +279,7 @@ pub fn host_of(uri : String) -> Option[String] {
 /// Whether Base domain matching on `base_domain` is barred for `target_host` (`isBitwardenDomainExcluded`:
 /// `script.google.com` on `google.com`).
 pub fn is_bitwarden_domain_excluded(base_domain : String, target_host : String) -> Bool {
-  js_lower(base_domain) == "google.com" && js_lower(target_host) == "script.google.com"
+  vault_core::js_lower(base_domain) == "google.com" && vault_core::js_lower(target_host) == "script.google.com"
 }
 
 /// Whether `uri` under `match_` (0 or 1) may fill the card's canonical origin `site` (`ruleMayFill`).

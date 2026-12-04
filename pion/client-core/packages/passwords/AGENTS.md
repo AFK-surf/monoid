@@ -2,7 +2,7 @@
 
 `passwords_core`: a third-party password manager's cryptography and protocol as pure steps, 1:1 with
 `client/core-ts/src/passwords/` (`bitwarden-crypto.ts`, `bitwarden.ts`, `crypto.ts`, `site-match.ts`, `totp.ts`,
-`provider.ts`). No IO, no clock, no state but the Public Suffix List read once; it builds for `wasm32`. The host's fetch
+`provider.ts`), its calls and topic made of them by `sync`'s `cc_passwords.pion`. No IO, no clock, no state but the Public Suffix List read once; it builds for `wasm32`. The host's fetch
 sits between a `*_request` and its `*_answer`.
 
 - Every refusal is the TypeScript core's (its `CoreError` code and words, or its thrown message), so a page shows the
@@ -14,14 +14,15 @@ sits between a `*_request` and its `*_answer`.
   indexed by a secret), copied into `aes_cbc.pion` because that package keeps it private; take it from there once a
   `crypto` tag exposes it.
 - Every key derived on the way (a PIN's master key, a stretched key, a seal's shared secret and key, Argon2's memory) is
-  wiped once done with; what a caller hands in or gets back is the caller's to wipe.
+  wiped once done with; what a caller hands in or gets back is the caller's to wipe. A host's PBKDF2 or Argon2id is
+  handed copies of the password and salt, and what it hands back (its own buffer or one of those copies) is wiped once
+  its key is copied (`runner_copy`), so no host can keep a key or wipe the caller's own salt.
 - Argon2id never allocates past `ARGON2_MOST_KIB` (Bitwarden's 1,024 MiB); the KDF's own bounds (`kdf_ok`) are checked
   before any derivation.
 - `site_match.pion` runs no expression a server gives (Regular expression URIs are skipped, as the TypeScript core skips
   them) and reads every input in linear time. `psl_data.pion` is `pion/station-main/packages/station_browser/src/psl_data.pion`
   (`tldts@7.5.4`'s list) as it is: refresh both together.
-- Letters' case is folded as V8's `toLowerCase` folds it (`js_lower.pion`, its tables `pion/station/packages/jscase`'s
-  as they are, as `pion/station` is not checked out by this workspace's CI): refresh both together.
+- Letters' case is folded as V8's `toLowerCase` folds it, by `vault_core`'s `js_lower` (never a copy of its own).
 - A server's JSON is refused past `JSON_DEPTH_MOST` levels of nesting, looked at in one pass before `base_codec` parses
   it (its parser recurses).
 - Verify with `pionc test pion/client-core/packages/passwords` (and `--release`) and

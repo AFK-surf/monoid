@@ -636,6 +636,8 @@ pub fn ClientCore::start(self : ClientCore) -> Unit {
 /// Stop live SSE `/events` consumption across all stations and mark outbox offline.
 pub fn ClientCore::stop(self : ClientCore) -> Unit {
   self.live = false
+  // (what the password manager unlocked wiped as the session stops)
+  self.passwords_let_go()
   self.local_outbox.set_online(false)
   self.sync.bump_epoch()
   self.events.stop()
