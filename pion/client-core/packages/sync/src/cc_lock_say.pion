@@ -167,7 +167,7 @@ fn ClientCore::personal_say_k(
       return
     }
   }
-  (host.unseal)(reason, fn(u : Result[Int, String]) -> Unit {
+  self.personal_unseal_k(host, reason, fn(u : Result[Int, String]) -> Unit {
     let handle = match u {
       Ok(h) => h
       Err(e) => {

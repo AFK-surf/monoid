@@ -241,24 +241,6 @@ fn PlHost::host(self : PlHost) -> PersonalHost {
       }
       self.prereg_open(sub, key, extra, k)
     },
-    prereg_promote: fn(h : Int, key : String, k : (Result[Unit, String]) -> Unit) -> Unit {
-      match self.seeds.get(h) {
-        Some(seed) => if ed25519_key_id(seed) != key {
-          k(Err("personal_no_key"))
-        } else {
-          match self.id {
-            Some(id) => k(if id == key { Ok(()) } else { Err("personal_no_key") })
-            None => {
-              self.id = Some(key)
-              self.seed = seed
-              self.writes.push("promote " + key)
-              k(Ok(()))
-            }
-          }
-        }
-        None => k(Err("personal_no_key"))
-      }
-    },
     prereg_drop: fn(sub : String, k : (Result[Unit, String]) -> Unit) -> Unit {
       self.sealed.remove("personal-prereg-" + base_codec::hex_encode(sub.to_bytes()))
       self.writes.push("drop " + sub)

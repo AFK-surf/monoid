@@ -6,8 +6,8 @@
 // say `device-keys` (`PUT /lock/device-keys`) while the person has no lock of their own and safe mode is off, and taken
 // back (`DELETE /lock/device-keys`, `{at}`) as the account signs out. The record kept is read in its own disk turn and
 // written there only of what is held now; one not of the shape written holds the acts back and is never written over.
-// Where this device keeps a key on a person's own lock already (another account's), it pre-registers nothing: a key
-// claimed is taken up as that key (`device_identity_prereg.pion`), never beside another.
+// A key claimed stays beside this device's own key on a person's lock and signs where the chain pinned has it on
+// (`personal_key`, `personal_unseal_k`: `#keyOf`, `#secretKeyOf`).
 
 import "base_codec"
 import "form"
@@ -27,20 +27,24 @@ struct PreRegKept {
   chain : Array[form::Json]
 }
 
-/// What the vault holds of pre-registration in memory, the account's (`preRegSent`, `preRegOld`, `preRegging`,
-/// `preRegBlocked`, `preRegGen`, `preRegLastAt` and the lock's `deviceKeys`).
+/// What the vault holds of pre-registration in memory (`preRegSent`, `preRegOld`, `preRegging`, `preRegBlocked`,
+/// `preRegGen`, `preRegLastAt` and the lock's `deviceKeys`): the stations', the publishing's and the mounted account's
+/// let go of with it; a signing out's barrier and each person's latest `at` kept by person, whoever is mounted.
 struct PreRegMem {
   serves : Map[String, Bool]
   sent : Map[String, String]
   old : Map[String, Bool]
   running : Map[String, Bool]
-  mut blocked : Bool
+  /// A publishing asked for while one of the same workspace ran: run once more after it.
+  again : Map[String, Bool]
+  /// Signings out under way, by person: no publishing of theirs begins meanwhile.
+  blocked : Map[String, Int]
   mut gen : Int
-  mut last_at : Int64
+  last_at : Map[String, Int64]
 }
 
 fn PreRegMem::new() -> PreRegMem {
-  PreRegMem::{ serves: Map::new(), sent: Map::new(), old: Map::new(), running: Map::new(), blocked: false, gen: 0, last_at: 0L }
+  PreRegMem::{ serves: Map::new(), sent: Map::new(), old: Map::new(), running: Map::new(), again: Map::new(), blocked: Map::new(), gen: 0, last_at: Map::new() }
 }
 
 fn PreRegMem::clear(self : PreRegMem) -> Unit {
@@ -48,13 +52,26 @@ fn PreRegMem::clear(self : PreRegMem) -> Unit {
   self.sent.clear()
   self.old.clear()
   self.running.clear()
+  self.again.clear()
   self.gen += 1
 }
 
-/// A pre-registration's record as kept, read whole (`#load`'s check, and stricter: every field of the shape written);
-/// None where it is not of that shape (it then holds the acts back, never written over).
+fn PreRegMem::blocks(self : PreRegMem, sub : String) -> Bool {
+  match self.blocked.get(sub) { Some(n) => n > 0; None => false }
+}
+
+/// A pre-registration's record as kept, read whole (`#load`'s check, and stricter): `v` the whole number 1, this
+/// person's, its device and key and proof of their shapes; not claimed (`claimed` none or false) naming nothing it
+/// would be claimed for; claimed either alone (`claimed: true`, as `#pin` writes it) or with the 64-hex root and code
+/// digest it was claimed for, a 64-hex head where one is said, and its chain where one is said holding by its
+/// signatures, of that root and with that head on it. None where it is not of that shape (it then holds the acts
+/// back, never written over).
 fn personal_prereg_of(m : base_codec::Json, sub : String) -> Option[PreRegKept] {
-  if vj_num(m, "v") != 1L || vj_field(m, "sub") != Some(sub) {
+  match base_codec::json_get(m, "v") {
+    Some(base_codec::Json::Num(n, _)) => if n != 1.0 { return None }
+    _ => return None
+  }
+  if vj_field(m, "sub") != Some(sub) {
     return None
   }
   let (base, key, key_sig) = (vj_text(m, "base"), vj_text(m, "key"), vj_text(m, "key_sig"))
@@ -63,7 +80,7 @@ fn personal_prereg_of(m : base_codec::Json, sub : String) -> Option[PreRegKept] 
   }
   let claimed = match base_codec::json_get(m, "claimed") {
     None => false
-    Some(base_codec::Json::Bool(true)) => true
+    Some(base_codec::Json::Bool(b)) => b
     _ => return None
   }
   let hex_or_none = fn(k : String) -> Option[String] {
@@ -77,6 +94,7 @@ fn personal_prereg_of(m : base_codec::Json, sub : String) -> Option[PreRegKept] 
     (Some(a), Some(b), Some(c)) => (a, b, c)
     _ => return None
   }
+  let has_chain = base_codec::json_get(m, "claimedChain").is_some()
   let chain : Array[form::Json] = []
   match base_codec::json_get(m, "claimedChain") {
     None => ()
@@ -87,9 +105,33 @@ fn personal_prereg_of(m : base_codec::Json, sub : String) -> Option[PreRegKept] 
     }
     _ => return None
   }
-  // (one claimed names what it was claimed for; one not claimed names nothing of it)
-  if claimed != (root.length() > 0 && digest.length() > 0) || (!claimed && (head.length() > 0 || chain.length() > 0)) {
-    return None
+  if !claimed {
+    // (not claimed: nothing of a claim said, not one field of it)
+    if base_codec::json_get(m, "claimedRoot").is_some() || base_codec::json_get(m, "claimedHead").is_some() ||
+    base_codec::json_get(m, "claimedCodeDigest").is_some() || has_chain {
+      return None
+    }
+  } else if root.length() > 0 || digest.length() > 0 || head.length() > 0 || has_chain {
+    // (claimed with what it was claimed for: the root and its code's digest both, the chain whole where one is said)
+    if root.length() == 0 || digest.length() == 0 {
+      return None
+    }
+    if chain.length() > 0 {
+      if chain.length() < 2 || personal_check(chain, sub).is_none() || personal_root_of(chain) != root {
+        return None
+      }
+      if head.length() > 0 {
+        let mut on = false
+        for e in chain {
+          if lock_entry_hash(e, native_lock_crypto()) == head {
+            on = true
+          }
+        }
+        if !on {
+          return None
+        }
+      }
+    }
   }
   Some(PreRegKept::{ base, key, key_sig, claimed, root, head, digest, chain })
 }
@@ -104,17 +146,19 @@ fn prereg_record_kept(sub : String, p : PreRegKept) -> base_codec::Json {
   ]
   if p.claimed {
     fs.push(("claimed", base_codec::json_bool(true)))
-    fs.push(("claimedRoot", base_codec::json_str(p.root)))
-    if p.head.length() > 0 {
-      fs.push(("claimedHead", base_codec::json_str(p.head)))
-    }
-    fs.push(("claimedCodeDigest", base_codec::json_str(p.digest)))
-    if p.chain.length() > 0 {
-      let cs : Array[base_codec::Json] = []
-      for e in p.chain {
-        cs.push(form_to_codec(e))
+    if p.root.length() > 0 && p.digest.length() > 0 {
+      fs.push(("claimedRoot", base_codec::json_str(p.root)))
+      if p.head.length() > 0 {
+        fs.push(("claimedHead", base_codec::json_str(p.head)))
       }
-      fs.push(("claimedChain", base_codec::json_arr(cs)))
+      fs.push(("claimedCodeDigest", base_codec::json_str(p.digest)))
+      if p.chain.length() > 0 {
+        let cs : Array[base_codec::Json] = []
+        for e in p.chain {
+          cs.push(form_to_codec(e))
+        }
+        fs.push(("claimedChain", base_codec::json_arr(cs)))
+      }
     }
   }
   base_codec::json_obj(fs)
@@ -134,7 +178,7 @@ fn ClientCore::prereg_take(self : ClientCore, sub : String, r : Option[base_code
     match personal_prereg_of(m, sub) {
       Some(p) => {
         st.prereg = Some(p)
-        st.prereg_claimed = if p.claimed { Some(p.root) } else { None }
+        st.prereg_claimed = if p.claimed && p.root.length() > 0 && p.digest.length() > 0 { Some(p.root) } else { None }
         None
       }
       None => {
@@ -217,7 +261,7 @@ fn ClientCore::prereg_ensure_k(self : ClientCore, fence : PersonalFence, k : (Op
   let st = self.lock_writes.personal
   let able = fn() -> Bool {
     self.device_kind == "app" && base.length() == 64 && self.personal_unloaded(fence).is_none() && st.blocked.is_none() &&
-    !st.prereg_bad && self.personal_standing() == "none" && (host.key_id)() == Ok(None)
+    !st.prereg_bad && !self.vault.prereg.blocks(fence.sub) && self.personal_standing() == "none"
   }
   let held = fn() -> Option[PreRegKept] {
     match st.prereg {
@@ -275,16 +319,22 @@ fn ClientCore::prereg_ensure_k(self : ClientCore, fence : PersonalFence, k : (Op
 }
 
 /// A station's answer to a read of the lock said whether it keeps pre-registered devices (`serves` `device-keys`):
-/// noted, and this device pre-registered there where it may (`preRegBox`).
+/// noted, and, where it does, this device pre-registered there where it may (`preRegBox`, as every read of the lock
+/// calls it: what was sent of this very tuple is not sent again).
 fn ClientCore::prereg_serves(self : ClientCore, ws : String, station : String, yes : Bool) -> Unit {
   let at = ws + "/" + station
-  let was = self.vault.prereg.serves.get(at) == Some(true)
   if yes {
     self.vault.prereg.serves.set(at, true)
+    self.prereg_soon(ws)
   } else {
     self.vault.prereg.serves.remove(at)
   }
-  if yes && !was {
+}
+
+/// Each workspace of the mounted account with a station that keeps pre-registered devices looked at again (what is
+/// kept beside the person's own lock read at last, `personal_loaded_now`).
+fn ClientCore::prereg_soon_all(self : ClientCore) -> Unit {
+  for ws in self.vault_owned_workspaces() {
     self.prereg_soon(ws)
   }
 }
@@ -302,21 +352,35 @@ fn ClientCore::prereg_stations(self : ClientCore, ws : String) -> Array[String] 
 }
 
 /// This device's pre-registration published to the stations of `ws` that keep them (`preRegBox`), one at a time a
-/// workspace, nobody asked.
+/// workspace, nobody asked; one asked for meanwhile runs once more after it.
 fn ClientCore::prereg_soon(self : ClientCore, ws : String) -> Unit {
   let m = self.vault.prereg
-  if m.running.contains(ws) || m.blocked || self.vault_safe(ws) || !self.vault_able() || self.membership.effective_sub().length() == 0 ||
-  self.lock_writes.personal_host.is_none() || !self.lock_writes.personal.loaded || self.personal_standing() != "none" ||
-  self.prereg_stations(ws).length() == 0 {
+  let sub = self.membership.effective_sub()
+  if m.running.contains(ws) {
+    m.again.set(ws, true)
+    return
+  }
+  if m.blocks(sub) || self.vault_safe(ws) || !self.vault_able() || sub.length() == 0 || self.lock_writes.personal_host.is_none() ||
+  !self.lock_writes.personal.loaded || self.personal_standing() != "none" || self.prereg_stations(ws).length() == 0 {
     return
   }
   m.running.set(ws, true)
+  m.again.remove(ws)
   let gen = m.gen
-  self.prereg_put_k(ws, fn() -> Unit {
-    if self.vault.prereg.gen == gen {
-      self.vault.prereg.running.remove(ws)
-    }
-  })
+  self.prereg_put_k(ws, fn() -> Unit { self.prereg_ran(ws, gen) })
+}
+
+/// A publishing of `ws` ended: the next asked meanwhile begun, a call of its own.
+fn ClientCore::prereg_ran(self : ClientCore, ws : String, gen : Int) -> Unit {
+  let m = self.vault.prereg
+  if m.gen != gen {
+    return
+  }
+  m.running.remove(ws)
+  if m.again.contains(ws) {
+    m.again.remove(ws)
+    self.prereg_soon(ws)
+  }
 }
 
 /// What one publishing of the pre-registration goes by: what it was asked under, the record's tuple, and its `at`.
@@ -342,7 +406,7 @@ fn ClientCore::prereg_put_k(self : ClientCore, ws : String, done : () -> Unit) -
   let gen = self.vault.prereg.gen
   let stands = fn() -> Bool {
     self.personal_fence_broken(fence).is_none() && cap.is_valid(self.auth, current_sub=Some(self.membership.effective_sub())) &&
-    !self.vault.prereg.blocked && self.vault.prereg.gen == gen && !self.vault_safe(ws) && self.personal_standing() == "none"
+    !self.vault.prereg.blocks(sub) && self.vault.prereg.gen == gen && !self.vault_safe(ws) && self.personal_standing() == "none"
   }
   // (never where a certificate of the person's already carries their recovery here: their vault is on elsewhere)
   match (self.vault_lock_of(ws), self.vault_held(ws)) {
@@ -419,9 +483,10 @@ fn ClientCore::prereg_put_k(self : ClientCore, ws : String, done : () -> Unit) -
   }
 }
 
-/// The latest `at` a pre-registration went out with moved to at least `at` (`bumpPreRegLastAt`; `after`: past the
-/// one kept, as a publishing takes it), kept before it is used; None where what is kept could not be read or written
-/// (the TypeScript core reads such a watermark as none; this core sends nothing by it).
+/// The latest `at` `sub`'s pre-registration went out with moved to at least `at` (`bumpPreRegLastAt`; `after`: past
+/// the one kept, as a publishing takes it), kept before it is used; None where what is kept could not be read or
+/// written, or the next would pass what a reader takes (the TypeScript core reads such a watermark as none; this core
+/// sends nothing by it, never a time that may go back).
 fn ClientCore::prereg_at_k(self : ClientCore, sub : String, at : Int64, after : Bool, k : (Option[Int64]) -> Unit) -> Unit {
   let host = match self.vault.host {
     Some(h) => h
@@ -450,19 +515,25 @@ fn ClientCore::prereg_at_k(self : ClientCore, sub : String, at : Int64, after : 
           return
         }
       }
-      let prev = if kept > self.vault.prereg.last_at { kept } else { self.vault.prereg.last_at }
+      let held = match self.vault.prereg.last_at.get(sub) { Some(x) => x; None => 0L }
+      let prev = if kept > held { kept } else { held }
       let want = if after && prev + 1L > at { prev + 1L } else { at }
       let next = if want > prev { want } else { prev }
+      if next > 9007199254740991L {
+        k(None)
+        return
+      }
       if next <= kept {
-        self.vault.prereg.last_at = next
+        self.vault.prereg.last_at.set(sub, next)
         k(Some(next))
         return
       }
       (host.storage_set)(key, vault_core::watermark_text(next).to_bytes(), fn(w : Result[Unit, String]) -> Unit {
         match w {
           Ok(_) => {
-            if next > self.vault.prereg.last_at {
-              self.vault.prereg.last_at = next
+            let now = match self.vault.prereg.last_at.get(sub) { Some(x) => x; None => 0L }
+            if next > now {
+              self.vault.prereg.last_at.set(sub, next)
             }
             k(Some(next))
           }
@@ -644,54 +715,64 @@ fn ClientCore::prereg_put_once(self : ClientCore, put : PreRegPut, s : String, s
   })
 }
 
-/// The mounted account signing out (`clearAccountPreReg`): no new publishing begins, what this run sent forgotten, its
-/// pre-registration not claimed let go of here at once (its record, then its seed), and the stations it may have gone
-/// to told it is taken back (`DELETE /lock/device-keys` `{at}`, `at` past every one it went out with), `k` once
-/// they answered or `LOCK_TAKEN_MS` passed. A claimed one is this device's key on the person's lock: never let go of.
-pub fn ClientCore::prereg_withdraw_k(self : ClientCore, k : () -> Unit) -> Unit {
-  let sub = self.membership.effective_sub()
+/// Account `sub` signing out (`clearAccountPreReg`), mounted or not: no publishing of theirs begins meanwhile, what
+/// this run sent of theirs forgotten, their pre-registration not claimed let go of here at once (its record and seed
+/// in the record's one turn, read there of the disk), and, where that account is the one mounted, the stations it
+/// may have gone to told it is taken back (`DELETE /lock/device-keys` `{at}`, `at` past every one it went out with;
+/// sent only while that account stays mounted, never one whose `at` could not be kept), `k` once they answered or
+/// `LOCK_TAKEN_MS` passed. A claimed one is this device's key on the person's lock: never let go of nor taken back.
+pub fn ClientCore::prereg_withdraw_k(self : ClientCore, sub : String, k : () -> Unit) -> Unit {
   let m = self.vault.prereg
-  m.blocked = true
-  m.gen += 1
-  m.running.clear()
-  let finish = fn() -> Unit {
-    m.blocked = false
-    k()
-  }
   if sub.length() == 0 || self.lock_writes.personal_host.is_none() {
-    finish()
+    k()
     return
   }
-  let claimed = match self.lock_writes.personal.prereg { Some(p) => p.claimed; None => false }
-  let targets : Array[(String, String)] = []
-  if !claimed {
+  m.blocked.set(sub, match m.blocked.get(sub) { Some(n) => n + 1; None => 1 })
+  let finish = fn() -> Unit {
+    match m.blocked.get(sub) {
+      Some(n) => if n <= 1 { m.blocked.remove(sub) } else { m.blocked.set(sub, n - 1) }
+      None => ()
+    }
+    k()
+  }
+  let epoch = self.account_epoch
+  let mounted = fn() -> Bool { self.account_epoch == epoch && self.membership.effective_sub() == sub }
+  let targets : Array[String] = []
+  if mounted() {
+    m.running.clear()
+    m.gen += 1
     for ws in self.vault_owned_workspaces() {
       for s in self.vault_station_ids(ws) {
         m.sent.remove(ws + "/" + s)
       }
       for s in self.prereg_stations(ws) {
-        targets.push((ws, s))
+        targets.push(ws + "/" + s)
       }
     }
   }
-  let fence = self.personal_fence()
-  self.prereg_forget_k(fence, fn() -> Unit {
-    if targets.length() == 0 {
+  self.prereg_forget_k(sub, fn(may : Bool) -> Unit {
+    if !may || targets.length() == 0 || !mounted() {
       finish()
       return
     }
     self.prereg_at_k(sub, self.vault_now_s(), false, fn(at : Option[Int64]) -> Unit {
-      let a = match at { Some(x) => x; None => self.vault_now_s() }
-      let body = base_codec::json_obj([("at", base_codec::json_int64(a))])
-      let addrs : Array[String] = []
-      for t in targets {
-        addrs.push(t.0 + "/" + t.1)
+      let a = match at {
+        Some(x) => x
+        None => {
+          finish()
+          return
+        }
       }
-      self.vault_fan_k(addrs, fn(addr : String, got : (VaultSaid) -> Unit) -> Unit {
+      if !mounted() {
+        finish()
+        return
+      }
+      let body = base_codec::json_obj([("at", base_codec::json_int64(a))])
+      self.vault_fan_k(targets, fn(addr : String, got : (VaultSaid) -> Unit) -> Unit {
         let sent = self.vault_send(addr, "DELETE", "/lock/device-keys", body, fn(st : Int, _said : base_codec::Json) -> Unit {
           // (each answer waited for: one taking it never cuts the others short)
           got(VaultSaid::Refused(addr, st, vault_err("prereg_withdrawn", "")))
-        }, on_drop=fn() -> Unit { got(VaultSaid::Refused(addr, 0, vault_err("prereg_withdrawn", ""))) })
+        }, on_drop=fn() -> Unit { got(VaultSaid::Refused(addr, 0, vault_err("prereg_withdrawn", ""))) }, may=mounted)
         if !sent {
           got(VaultSaid::Refused(addr, 0, vault_err("offline", "")))
         }
@@ -700,33 +781,59 @@ pub fn ClientCore::prereg_withdraw_k(self : ClientCore, k : () -> Unit) -> Unit 
   })
 }
 
-/// A pre-registration not claimed let go of (`clearUnclaimedPreReg`): its record in its own turn, then its seed;
-/// nothing where none is held, one is claimed or what is kept is not of the shape written.
-fn ClientCore::prereg_forget_k(self : ClientCore, fence : PersonalFence, k : () -> Unit) -> Unit {
+/// `sub`'s pre-registration not claimed let go of (`clearUnclaimedPreReg`): read of the disk in its record's own turn,
+/// whoever is mounted, and in that same turn its record deleted, then its seed; `k` with whether the stations may be
+/// told it is taken back: none kept, or one let go of. Nothing let go of (and nothing to tell) where one is claimed,
+/// or what is kept could not be read or is not of the shape written.
+fn ClientCore::prereg_forget_k(self : ClientCore, sub : String, k : (Bool) -> Unit) -> Unit {
   let host = match self.lock_writes.personal_host {
     Some(h) => h
     None => {
-      k()
+      k(false)
       return
     }
   }
-  let gone = [false]
-  self.prereg_change_k(fence, fn(cur) {
-    match cur {
-      Some(p) => if p.claimed {
-        Ok(None)
-      } else {
-        gone[0] = true
-        Ok(Some(None))
+  let key = personal_prereg_key(sub)
+  self.vault_disk_turn_k(key, fn(end : () -> Unit) -> Unit {
+    let k = fn(gone : Bool) -> Unit {
+      end()
+      k(gone)
+    }
+    (host.read)(key, fn(r : Result[Option[base_codec::Json], String]) -> Unit {
+      let p = match r {
+        Ok(Some(m)) => match personal_prereg_of(m, sub) {
+          Some(x) => x
+          None => {
+            k(false)
+            return
+          }
+        }
+        Ok(None) => {
+          k(true)
+          return
+        }
+        Err(_) => {
+          k(false)
+          return
+        }
       }
-      None => Ok(None)
-    }
-  }, fn(r : Result[Unit, protocol::CoreError]) -> Unit {
-    if r is Ok(_) && gone[0] {
-      (host.prereg_drop)(fence.sub, fn(_d : Result[Unit, String]) -> Unit { k() })
-    } else {
-      k()
-    }
+      if p.claimed {
+        k(false)
+        return
+      }
+      (host.write)(key, None, fn(w : Result[Unit, String]) -> Unit {
+        if w is Err(_) {
+          k(false)
+          return
+        }
+        if self.membership.effective_sub() == sub {
+          let _ = self.prereg_take(sub, None)
+          self.vault_touched_all()
+        }
+        // (its seed let go of in the same turn: a key made anew meanwhile never loses its own)
+        (host.prereg_drop)(sub, fn(_d : Result[Unit, String]) -> Unit { k(true) })
+      })
+    })
   })
 }
 

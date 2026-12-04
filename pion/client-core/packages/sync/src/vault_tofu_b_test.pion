@@ -126,7 +126,7 @@ test "vault 6D-1c: B pre-registers asking nobody, A trusts it, B takes A's lock 
   let ok = vt_ok(tb_accept(b, 43, c, vj_text(c, "lockCodeDigest")))
   vt_must(vj_true(ok, "adopted") && vj_true(ok, "unlocked") && vj_text(ok, "lockCode") == vj_text(c, "lockCode"), "taken: " + base_codec::json_stringify(ok))
   vt_must(pb.asked.length() == 1, "asked once: " + pb.asked.join("|"))
-  vt_must(pb.id == Some(p.key) && b.core.personal_standing() == "member", "B's key on the lock is the key it pre-registered")
+  vt_must(pb.id.is_none() && b.core.personal_key() == Some(p.key) && b.core.personal_standing() == "member", "B's key on the lock is the key it pre-registered, beside no other")
   let m = tb_meta(pb)
   vt_must(vj_true(m, "claimed") && vj_text(m, "claimedRoot") == personal_root_of(chain) && vj_arr(base_codec::json_get(m, "claimedChain")).length() == chain.length(), "claimed with its chain: " + base_codec::json_stringify(m))
   vt_must(b.core.vault.keys.length() == 1, "the vault sealed to B opened")
@@ -189,7 +189,7 @@ test "vault 6D-1c: signing out takes the pre-registration back past every time i
   let b = tb_world("tb-out", rt, st, VtHost::new(), pb)
   let rec = tb_prereg(b)
   let done = [false]
-  b.core.prereg_withdraw_k(fn() -> Unit { done[0] = true })
+  b.core.prereg_withdraw_k("u-alice", fn() -> Unit { done[0] = true })
   b.pump()
   vt_must(done[0] && st.count("DELETE /lock/device-keys") == 1, "taken back: " + st.seen.join("|"))
   vt_must(vj_num(tb_body(st, "DELETE /lock/device-keys"), "at") >= vj_num(rec, "at"), "at or past the one it went out with")
@@ -203,7 +203,7 @@ test "vault 6D-1c: signing out takes the pre-registration back past every time i
   tb_read(b2)
   let c = match base_codec::json_get(tb_vaults(b2, 40), "tofuCandidate") { Some(x) => x; None => panic("no candidate") }
   let _ = vt_ok(tb_accept(b2, 41, c, vj_text(c, "lockCodeDigest")))
-  b2.core.prereg_withdraw_k(fn() -> Unit { () })
+  b2.core.prereg_withdraw_k("u-alice", fn() -> Unit { () })
   b2.pump()
   vt_must(st2.count("DELETE /lock/device-keys") == 0 && vj_true(tb_meta(pb2), "claimed") && pb2.sealed.length() == 1, "kept")
 }
@@ -222,20 +222,12 @@ test "vault 6D-1c: a pre-registration not of the shape written holds everything 
   vt_must(pb.kv.get(personal_prereg_key("u-alice")) == Some(bad), "kept as it was")
   let r = b.call(40, "lock.restartOwn", "")
   vt_must(vt_code(r).length() > 0, "acts held back: " + base_codec::json_stringify(r))
-  b.core.prereg_withdraw_k(fn() -> Unit { () })
+  b.core.prereg_withdraw_k("u-alice", fn() -> Unit { () })
   b.pump()
   vt_must(pb.kv.get(personal_prereg_key("u-alice")) == Some(bad), "never let go of")
 }
 
-test "vault 6D-1c: a device keeping a key on a person's own lock already pre-registers nothing; a station from before is asked no more" {
-  let (rt, st) = tb_station()
-  let pb = PlHost::new(lw_seed(807))
-  pb.id = Some(ed25519_key_id(lw_seed(808)))
-  let b = tb_world("tb-keyed", rt, st, VtHost::new(), pb)
-  b.shown()
-  b.core.prereg_serves(LW_WS, LW_ST, true)
-  b.pump()
-  vt_must(st.count("PUT /lock/device-keys") == 0 && pb.sealed.length() == 0, "nothing made")
+test "vault 6D-1c: a station from before is asked no more" {
   let (rt2, st2) = tb_station()
   st2.routes.set("PUT /lock/device-keys", (404, "{\"error\":\"no route\"}"))
   let pb2 = PlHost::new(lw_seed(809))

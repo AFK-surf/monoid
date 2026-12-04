@@ -33,10 +33,13 @@ test "pre-registration key: made asking nobody, sealed apart, its proof signed b
   dp_must(prereg_secret_key("u-b") == "personal-prereg-" + base_codec::hex_encode("u-b".to_bytes()), "kept where personal-lock.ts keeps it")
 }
 
-test "pre-registration key: claimed with the box key in one ask, then taken up as the lock key only where none is kept" {
+test "pre-registration key: unsealed by its own slot with the box key in one ask, personal-signer never touched" {
   let f = FakeKeep::new()
   let d = DpKeep::new()
   let id = dp_identity(f, d)
+  // (another account's key on its own lock kept beside it: never read nor written)
+  let other = ("ed25519:" + pr_rep("1")).to_bytes()
+  d.plain.set(PERSONAL_KEY_ID, other)
   let made : Array[String] = []
   id.make_prereg_k("u-b", pr_pop, fn(r : Result[(String, String), String]) -> Unit { match r { Ok(x) => made.push(x.0); Err(e) => panic(e) } })
   let key = made[0]
@@ -58,42 +61,38 @@ test "pre-registration key: claimed with the box key in one ask, then taken up a
     }
   })
   dp_must(d.asks == 2 && id.sign_personal(hs[0], Bytes::new(8)).is_some(), "asked once, signs with it")
-  let ok : Array[String] = []
-  id.promote_prereg_k(hs[0], key, fn(r : Result[Unit, String]) -> Unit { ok.push(match r { Ok(_) => "ok"; Err(e) => e }) })
-  dp_must(ok == ["ok"] && id.personal_id() == Ok(Some(key)), "its id kept: " + ok.join(","))
-  let main = match d.sealed.get(PERSONAL_KEY) { Some(s) => s; None => panic("not sealed as the lock key") }
-  dp_must(signer_id_of(main) == Some(key) && d.asks == 2, "sealed as the lock key, nobody asked again")
-  // (taken up again, cut short before: nothing more)
-  id.promote_prereg_k(hs[0], key, fn(r : Result[Unit, String]) -> Unit { ok.push(match r { Ok(_) => "ok"; Err(e) => e }) })
-  dp_must(ok.length() == 2 && ok[1] == "ok" && d.sets == 2, "the same key: nothing written again")
   id.release_personal(hs[0])
+  dp_must(id.sign_personal(hs[0], Bytes::new(8)).is_none(), "let go of")
+  // (an act routed to it later: its slot alone, nothing else asked for)
+  id.unseal_prereg_k("u-b", key, "act", [], fn(r : Result[(Int, Array[Option[Bytes]]), String]) -> Unit {
+    match r { Ok((h, extra)) => { dp_must(extra.length() == 0, "nothing beside"); id.release_personal(h) }; Err(e) => panic(e) }
+  })
+  dp_must(d.plain.get(PERSONAL_KEY_ID) == Some(other) && d.sealed.get(PERSONAL_KEY).is_none() && d.sets == 1, "personal-signer untouched")
   id.drop_prereg_k("u-b", fn(_r : Result[Unit, String]) -> Unit { () })
-  dp_must(d.sealed.get(prereg_secret_key("u-b")).is_none() && d.sealed.get(PERSONAL_KEY).is_some(), "the slot let go of, the lock key kept")
+  dp_must(d.sealed.get(prereg_secret_key("u-b")).is_none(), "the slot let go of")
 }
 
-test "pre-registration key: never taken up over another lock key kept, nor where its id could not be read" {
+test "pre-registration key: once closed, nothing is unsealed, made or let go of, the person never asked" {
   let f = FakeKeep::new()
   let d = DpKeep::new()
   let id = dp_identity(f, d)
-  d.plain.set(PERSONAL_KEY_ID, ("ed25519:" + pr_rep("1")).to_bytes())
   let made : Array[String] = []
   id.make_prereg_k("u-b", pr_pop, fn(r : Result[(String, String), String]) -> Unit { match r { Ok(x) => made.push(x.0); Err(e) => panic(e) } })
-  let hs : Array[Int] = []
-  id.unseal_prereg_k("u-b", made[0], "claim", [], fn(r : Result[(Int, Array[Option[Bytes]]), String]) -> Unit { match r { Ok((h, _)) => hs.push(h); Err(e) => panic(e) } })
+  // (asked while an op holds the queue, closed before their turn comes)
+  d.hold_plain = true
+  id.make_personal_k(None, fn(_r : Result[(String, Option[Int]), String]) -> Unit { () })
   let said : Array[String] = []
-  id.promote_prereg_k(hs[0], made[0], fn(r : Result[Unit, String]) -> Unit { said.push(match r { Ok(_) => "ok"; Err(e) => e }) })
-  dp_must(said == ["personal_no_key"] && d.sealed.get(PERSONAL_KEY).is_none(), "another kept: refused, nothing written")
-  let d2 = DpKeep::new()
-  let id2 = dp_identity(FakeKeep::new(), d2)
-  let m2 : Array[String] = []
-  id2.make_prereg_k("u-b", pr_pop, fn(r : Result[(String, String), String]) -> Unit { match r { Ok(x) => m2.push(x.0); Err(e) => panic(e) } })
-  let h2 : Array[Int] = []
-  id2.unseal_prereg_k("u-b", m2[0], "claim", [], fn(r : Result[(Int, Array[Option[Bytes]]), String]) -> Unit { match r { Ok((h, _)) => h2.push(h); Err(e) => panic(e) } })
-  d2.plain_err = Some("locked")
-  id2.promote_prereg_k(h2[0], m2[0], fn(r : Result[Unit, String]) -> Unit { said.push(match r { Ok(_) => "ok"; Err(e) => e }) })
-  dp_must(said.length() == 2 && said[1] != "ok" && d2.sealed.get(PERSONAL_KEY).is_none(), "an id not read: nothing written over it")
-  // (closed: nothing made)
-  id2.forget()
-  id2.make_prereg_k("u-c", pr_pop, fn(r : Result[(String, String), String]) -> Unit { said.push(match r { Ok(_) => "ok"; Err(e) => e }) })
-  dp_must(said[2] == "closed" && d2.sealed.get(prereg_secret_key("u-c")).is_none(), "closed")
+  id.unseal_prereg_k("u-b", made[0], "claim", [], fn(r : Result[(Int, Array[Option[Bytes]]), String]) -> Unit { said.push(match r { Ok(_) => "ok"; Err(e) => e }) })
+  id.drop_prereg_k("u-b", fn(r : Result[Unit, String]) -> Unit { said.push(match r { Ok(_) => "ok"; Err(e) => e }) })
+  let asks = d.asks
+  id.forget()
+  let held = d.held.copy()
+  d.held.clear()
+  for h in held {
+    h()
+  }
+  dp_must(said == ["closed", "closed"], "closed: " + said.join(","))
+  dp_must(d.asks == asks && d.sealed.get(prereg_secret_key("u-b")).is_some(), "nobody asked, nothing let go of")
+  id.make_prereg_k("u-c", pr_pop, fn(r : Result[(String, String), String]) -> Unit { said.push(match r { Ok(_) => "ok"; Err(e) => e }) })
+  dp_must(said[2] == "closed" && d.sealed.get(prereg_secret_key("u-c")).is_none(), "closed")
 }

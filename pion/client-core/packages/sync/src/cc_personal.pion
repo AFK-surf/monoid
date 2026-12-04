@@ -45,8 +45,6 @@ pub struct PersonalHost {
   /// That key of `sub` unsealed for its claim, the person asked once with the words given, for it and the keys named
   /// beside it (the box key): its handle and what they held. Refused where it is not the key named.
   prereg_unseal : (String, String, String, Array[String], (Result[(Int, Array[Option[Bytes]]), String]) -> Unit) -> Unit
-  /// The key in hand under a handle taken up as this device's key on the person's own lock where none is kept there.
-  prereg_promote : (Int, String, (Result[Unit, String]) -> Unit) -> Unit
   /// That key's seed let go of (`clearUnclaimedPreReg`).
   prereg_drop : (String, (Result[Unit, String]) -> Unit) -> Unit
 }
@@ -288,8 +286,58 @@ fn personal_root_of(entries : Array[form::Json]) -> String {
   lock_entry_hash(entries[0], native_lock_crypto())
 }
 
-/// This device's key on the lock as read (`#keyOf`), None where none is kept or it could not be read.
+/// This device's key on the person's own lock (`#keyOf`): of its own key kept (`KEY_ID`) and a pre-registration
+/// claimed (`cc_vault_prereg.pion`), the one on the chain pinned (the one an entry said last where both are); with
+/// none pinned its own key. None where none is kept or it could not be read.
 fn ClientCore::personal_key(self : ClientCore) -> Option[String] {
+  let main = self.personal_main_key()
+  let claimed = match self.lock_writes.personal.prereg {
+    Some(p) => if p.claimed { Some(p.key) } else { None }
+    None => None
+  }
+  let pinned = self.personal_pinned()
+  if pinned.length() == 0 {
+    return main
+  }
+  match personal_check(pinned, self.membership.effective_sub()) {
+    Some(devices) => {
+      let has_main = match main { Some(k) => devices.contains(k); None => false }
+      let has_claimed = match claimed { Some(k) => devices.contains(k); None => false }
+      if has_main && has_claimed {
+        let mut i = pinned.length()
+        while i > 0 {
+          i -= 1
+          let said = match form_str(pinned[i], "kind") {
+            Some("genesis") => form::json_field(form::json_field(Some(pinned[i]), "body"), "device")
+            Some("device") => form::json_field(Some(pinned[i]), "body")
+            _ => None
+          }
+          let key = match said { Some(d) => form_str(d, "key"); None => None }
+          if key.is_some() && key == claimed {
+            return claimed
+          }
+          if key.is_some() && key == main {
+            return main
+          }
+        }
+      }
+      if has_claimed {
+        return claimed
+      }
+      if has_main {
+        return main
+      }
+    }
+    None => ()
+  }
+  match claimed {
+    Some(_) => claimed
+    None => main
+  }
+}
+
+/// This device's own key on a person's lock as kept (`#myKey`, `KEY_ID`), None where none is or it was not read.
+fn ClientCore::personal_main_key(self : ClientCore) -> Option[String] {
   match self.lock_writes.personal_host {
     Some(h) =>
     match (h.key_id)() {
@@ -298,6 +346,26 @@ fn ClientCore::personal_key(self : ClientCore) -> Option[String] {
     }
     None => None
   }
+}
+
+/// The seed of this device's key on the lock unsealed for one act, the person asked with `reason` (`#unseal`,
+/// `#secretKeyOf`): the pre-registration's (`personal-prereg-<hex sub>`) where its claimed key is the one on the
+/// chain and not this device's own key, else its own (`personal-signer`).
+fn ClientCore::personal_unseal_k(self : ClientCore, host : PersonalHost, reason : String, k : (Result[Int, String]) -> Unit) -> Unit {
+  let active = self.personal_key()
+  match self.lock_writes.personal.prereg {
+    Some(p) => if p.claimed && active == Some(p.key) && self.personal_main_key() != Some(p.key) {
+      (host.prereg_unseal)(self.membership.effective_sub(), p.key, reason, [], fn(r : Result[(Int, Array[Option[Bytes]]), String]) -> Unit {
+        match r {
+          Ok((h, _)) => k(Ok(h))
+          Err(e) => k(Err(e))
+        }
+      })
+      return
+    }
+    None => ()
+  }
+  (host.unseal)(reason, k)
 }
 
 /// Where this device stands on the mounted account's own lock (`standing`): `member`, `outside`, `replaced`, or `none`.
@@ -801,6 +869,8 @@ fn ClientCore::personal_loaded_now(self : ClientCore, st : PersonalState) -> Uni
   for i in 0..<ws.length() {
     (ws[i])()
   }
+  // (this device pre-registered where a station said it keeps such records before this was read)
+  self.prereg_soon_all()
 }
 
 /// An entry kept aside on the disk (`asideAs`) that may stand beside the chain: of this person's lock, its signature
@@ -1029,6 +1099,8 @@ fn ClientCore::personal_pin_k(
       }
       None => ()
     }
+    // (a pre-registration whose key the chain pinned now has on is claimed, `#pin`'s)
+    self.prereg_pinned_claim(fence)
     k(Ok(()))
   })
 }

@@ -129,7 +129,7 @@ fn ClientCore::personal_begin_with_k(self : ClientCore, fence : PersonalFence, r
       Err(e) => k(Err(self.personal_key_refused(e)))
       Ok((key, Some(h))) => with_handle(key, h)
       Ok((key, None)) =>
-      (host.unseal)(reason, fn(u : Result[Int, String]) -> Unit {
+      self.personal_unseal_k(host, reason, fn(u : Result[Int, String]) -> Unit {
         match u {
           Err(e) => k(Err(self.personal_key_refused(e)))
           Ok(h) => with_handle(key, h)
@@ -209,7 +209,7 @@ fn ClientCore::personal_seed_for_k(self : ClientCore, fence : PersonalFence, rea
       k(Err(self.personal_outside_err()))
       return
     }
-    (host.unseal)(reason, fn(u : Result[Int, String]) -> Unit {
+    self.personal_unseal_k(host, reason, fn(u : Result[Int, String]) -> Unit {
       match u {
         Err(e) => k(Err(self.personal_key_refused(e)))
         Ok(h) => if self.personal_fence_broken(fence).is_some() {

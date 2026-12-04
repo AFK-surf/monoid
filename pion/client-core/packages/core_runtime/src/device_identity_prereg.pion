@@ -3,9 +3,8 @@
 // person under `personal-prereg-<hex sub>` (`user: true`) apart from the person's own lock key, so making it asks
 // nobody and never touches `personal-signer`. The seed never leaves `DeviceIdentity`: made, it signs only its own proof
 // (`key_sig`) before it is wiped; claimed (`acceptTofu`), it is unsealed once with the person asked (the box key read
-// in the same ask) into a handle the core signs with, and, once the core checked the root again, taken up as this
-// device's key on the person's own lock (`promote_prereg_k`: sealed under `personal-signer`, its id kept) where no
-// other key is kept there. A key kept there already is never written over: that pre-registration is not claimed here.
+// in the same ask) into a handle the core signs with; claimed, it stays this device's key on the person's own lock
+// beside `personal-signer`, unsealed by its slot for every act the core routes to it (`#secretKeyOf`).
 
 import "base_codec"
 
@@ -91,6 +90,10 @@ pub fn DeviceIdentity::unseal_prereg_k(
       done()
       k(r)
     }
+    if self.closed {
+      finish(Err("closed"))
+      return
+    }
     let keys = [prereg_secret_key(sub)]
     for x in extra {
       keys.push(x)
@@ -147,74 +150,6 @@ pub fn DeviceIdentity::unseal_prereg_k(
   })
 }
 
-/// The pre-registration seed in hand under `handle` taken up as this device's key on the person's own lock
-/// (`acceptTofu` claiming it): where no key is kept there, sealed under `personal-signer` and its id kept (asking
-/// nobody); where that very key is kept already (a claim cut short), nothing more. Refused where another key is kept,
-/// its id could not be read, or the handle holds another key.
-pub fn DeviceIdentity::promote_prereg_k(self : DeviceIdentity, handle : Int, key : String, k : (Result[Unit, String]) -> Unit) -> Unit {
-  let keep = match self.personal_keep {
-    Some(x) => x
-    None => {
-      k(Err("personal_no_key"))
-      return
-    }
-  }
-  if self.closed {
-    k(Err("closed"))
-    return
-  }
-  self.run(fn(done : () -> Unit) -> Unit {
-    let finish = fn(r : Result[Unit, String]) -> Unit {
-      done()
-      k(r)
-    }
-    let seed = match self.personal_seeds.get(handle) {
-      Some(s) => if signer_id_of(s) == Some(key) { s } else {
-        finish(Err("personal_no_key"))
-        return
-      }
-      None => {
-        finish(Err("personal_no_key"))
-        return
-      }
-    }
-    self.personal_id_read_k(fn(read : Result[Option[String], String]) -> Unit {
-      match read {
-        Ok(Some(id)) => finish(if id == key { Ok(()) } else { Err("personal_no_key") })
-        Err(e) => finish(Err(e))
-        Ok(None) => {
-          let copy = self.hold(copy_seed(seed))
-          keep.set_sealed(PERSONAL_KEY, copy, fn(s : Result[Unit, String]) -> Unit {
-            wipe(copy)
-            if self.closed {
-              finish(Err("closed"))
-              return
-            }
-            match s {
-              Err(e) => finish(Err(e))
-              Ok(_) =>
-              keep.set_plain(PERSONAL_KEY_ID, key.to_bytes(), fn(w : Result[Unit, String]) -> Unit {
-                if self.closed {
-                  finish(Err("closed"))
-                  return
-                }
-                match w {
-                  Err(e) => finish(Err("personal-signer-id not kept: " + e))
-                  Ok(_) => {
-                    self.personal_id = Ok(Some(key))
-                    self.clear_fresh_personal()
-                    finish(Ok(()))
-                  }
-                }
-              })
-            }
-          })
-        }
-      }
-    })
-  })
-}
-
 /// The pre-registration seed of `sub` let go of (`clearUnclaimedPreReg`'s `secureDelete`).
 pub fn DeviceIdentity::drop_prereg_k(self : DeviceIdentity, sub : String, k : (Result[Unit, String]) -> Unit) -> Unit {
   let keep = match self.personal_keep {
@@ -229,6 +164,11 @@ pub fn DeviceIdentity::drop_prereg_k(self : DeviceIdentity, sub : String, k : (R
     return
   }
   self.run(fn(done : () -> Unit) -> Unit {
+    if self.closed {
+      done()
+      k(Err("closed"))
+      return
+    }
     keep.delete_sealed(prereg_secret_key(sub), fn(r : Result[Unit, String]) -> Unit {
       done()
       k(r)

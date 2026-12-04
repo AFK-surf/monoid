@@ -47,6 +47,11 @@ fn ClientCore::vault_touched(self : ClientCore, ws : String) -> Unit {
   })
 }
 
+/// The `vaults` pages alone told again (a first vault's candidate moved: `tofuCandidate`).
+fn ClientCore::vault_vaults_touched(self : ClientCore) -> Unit {
+  self.push_subs_where(fn(t : protocol::Topic) -> Bool { t.name == "vaults" })
+}
+
 fn ClientCore::vault_touched_all(self : ClientCore) -> Unit {
   self.vault.chats_touched = true
   self.push_subs_where(fn(t : protocol::Topic) -> Bool {

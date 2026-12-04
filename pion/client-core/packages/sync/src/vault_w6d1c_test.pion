@@ -51,3 +51,17 @@ test "vault 6D-1c: a set-up's record let go of as its devices went stale is deci
   vt_must(!(pinned && tf_wal(w2).is_none()), "never pinned with its record gone")
   vt_must(!pinned && tf_wal(w2).is_none(), "let go of first, nothing pinned of it after")
 }
+
+test "vault 6D-1c R2: a stale set-up's record is never let go of while a chain is pinned, decided in the person's turn" {
+  let (w, wal) = tf2_cut("tfc-stale-pinned")
+  let chain = vj_arr(base_codec::json_get(wal, "chain"))
+  let w2 = tf2_again(w, "tfc-stale-pinned-2")
+  w2.shown()
+  lw_must(w2.core.load_person_lock_json(base_codec::json_arr(chain), "u-alice"), "pinned")
+  let said : Array[String] = []
+  w2.core.tofu_stale_clear_k("u-alice", vj_text(wal, "root"), fn() { true }, vault_err("tofu_snapshot_stale", ""), fn(r : Result[TofuBatch, protocol::CoreError]) -> Unit {
+    said.push(match r { Ok(_) => "ok"; Err(e) => e.code })
+  })
+  w2.pump()
+  vt_must(said == ["tofu_snapshot_stale"] && tf_wal(w2).is_some(), "kept with its chain pinned")
+}

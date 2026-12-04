@@ -192,12 +192,6 @@ fn runtime_personal_host(sess : RuntimeSession, identity : DeviceIdentity) -> sy
         let _ = drain_and_emit(sess)
       })
     },
-    prereg_promote: fn(h : Int, key : String, k : (Result[Unit, String]) -> Unit) -> Unit {
-      identity.promote_prereg_k(h, key, fn(r : Result[Unit, String]) -> Unit {
-        k(r)
-        let _ = drain_and_emit(sess)
-      })
-    },
     prereg_drop: fn(sub : String, k : (Result[Unit, String]) -> Unit) -> Unit {
       identity.drop_prereg_k(sub, fn(r : Result[Unit, String]) -> Unit {
         k(r)

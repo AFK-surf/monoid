@@ -456,28 +456,15 @@ fn ClientCore::vault_reject_tofu_k(self : ClientCore, ws : String, genesis : Str
     k(Err(personal_err("personal_unknown", i18n::tr(self.lang, "core-misc.personal.unknown"))))
     return
   }
-  // (in the list's own turn, read as kept now: two at once never lose one)
-  self.vault_disk_turn_k(personal_rejected_key(sub), fn(end : () -> Unit) -> Unit {
-    let k = fn(r : Result[base_codec::Json, protocol::CoreError]) -> Unit {
-      end()
-      k(r)
-    }
-    match self.personal_fence_broken(fence) {
-      Some(e) => {
-        k(Err(e))
-        return
+  // (in the person's turn, where `acceptTofu` decides and pins, then the list's own, read as kept now: two at once never
+  // lose one, and an acceptance looked at before it never takes the genesis turned down after)
+  self.in_personal_turn(fn(turned : () -> Unit) -> Unit {
+    self.vault_disk_turn_k(personal_rejected_key(sub), fn(end : () -> Unit) -> Unit {
+      let k = fn(r : Result[base_codec::Json, protocol::CoreError]) -> Unit {
+        end()
+        turned()
+        k(r)
       }
-      None => ()
-    }
-    let next : Array[String] = []
-    for g in rd.rejected {
-      if g != genesis {
-        next.push(g)
-      }
-    }
-    next.push(genesis)
-    let list = strings_from(next, if next.length() > REJECTED_TOFU_MAX { next.length() - REJECTED_TOFU_MAX } else { 0 })
-    (host.write)(personal_rejected_key(sub), Some(vj_json_strings(list)), fn(w : Result[Unit, String]) -> Unit {
       match self.personal_fence_broken(fence) {
         Some(e) => {
           k(Err(e))
@@ -485,21 +472,38 @@ fn ClientCore::vault_reject_tofu_k(self : ClientCore, ws : String, genesis : Str
         }
         None => ()
       }
-      match w {
-        Err(e) => k(Err(vault_storage_err(e)))
-        Ok(_) => {
-          rd.rejected = list
-          let cands : Array[Array[form::Json]] = []
-          for c in rd.candidates {
-            if c.length() > 0 && personal_root_of(c) != genesis {
-              cands.push(c)
-            }
-          }
-          rd.candidates = cands
-          self.vault_touched(ws)
-          k(Ok(base_codec::json_obj([("rejected", base_codec::json_bool(true))])))
+      let next : Array[String] = []
+      for g in rd.rejected {
+        if g != genesis {
+          next.push(g)
         }
       }
+      next.push(genesis)
+      let list = strings_from(next, if next.length() > REJECTED_TOFU_MAX { next.length() - REJECTED_TOFU_MAX } else { 0 })
+      (host.write)(personal_rejected_key(sub), Some(vj_json_strings(list)), fn(w : Result[Unit, String]) -> Unit {
+        match self.personal_fence_broken(fence) {
+          Some(e) => {
+            k(Err(e))
+            return
+          }
+          None => ()
+        }
+        match w {
+          Err(e) => k(Err(vault_storage_err(e)))
+          Ok(_) => {
+            rd.rejected = list
+            let cands : Array[Array[form::Json]] = []
+            for c in rd.candidates {
+              if c.length() > 0 && personal_root_of(c) != genesis {
+                cands.push(c)
+              }
+            }
+            rd.candidates = cands
+            self.vault_touched(ws)
+            k(Ok(base_codec::json_obj([("rejected", base_codec::json_bool(true))])))
+          }
+        }
+      })
     })
   })
 }

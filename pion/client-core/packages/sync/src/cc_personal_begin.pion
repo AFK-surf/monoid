@@ -629,7 +629,7 @@ fn ClientCore::personal_restart_k(self : ClientCore, fence : PersonalFence, reas
       Err(e) => k(Err(self.personal_key_refused(e)))
       Ok((key, Some(h))) => with_handle(key, h)
       Ok((key, None)) =>
-      (host.unseal)(reason, fn(u : Result[Int, String]) -> Unit {
+      self.personal_unseal_k(host, reason, fn(u : Result[Int, String]) -> Unit {
         match u {
           Err(e) => k(Err(self.personal_key_refused(e)))
           // (with_handle looks at the account first, and lets the seed go on any refusal)
@@ -668,6 +668,21 @@ fn ClientCore::personal_forget_k(self : ClientCore, fence : PersonalFence, reaso
         match r {
           Err(e) => k(Err(e))
           Ok(_) => self.personal_forget_k(fence, reason, k, asked=true)
+        }
+      })
+      return
+    }
+    // (this device's pre-registration let go of on the disk first, claimed or not, `forget`'s: a station saying the old
+    // root again, before or after a restart, is never taken as a claim cut short and pinned)
+    if self.lock_writes.personal.prereg.is_some() {
+      self.prereg_change_k(fence, fn(cur) { if cur.is_some() { Ok(Some(None)) } else { Ok(None) } }, fn(r : Result[Unit, protocol::CoreError]) -> Unit {
+        match r {
+          Err(e) => k(Err(e))
+          Ok(_) => if self.lock_writes.personal.prereg.is_some() {
+            k(Err(personal_err("storage", "the person's own lock was not let go of on this device")))
+          } else {
+            self.personal_forget_k(fence, reason, k, asked=true)
+          }
         }
       })
       return
@@ -967,7 +982,7 @@ fn ClientCore::personal_confirm_signer_k(self : ClientCore, fence : PersonalFenc
       return
     }
   }
-  (host.unseal)(reason, fn(u : Result[Int, String]) -> Unit {
+  self.personal_unseal_k(host, reason, fn(u : Result[Int, String]) -> Unit {
     let handle = match u {
       Ok(h) => h
       Err(e) => {
