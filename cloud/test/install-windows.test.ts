@@ -123,7 +123,7 @@ test("the Windows installer checks for Git Bash and warns when missing (FB-54)",
   }
 });
 
-test("the stillfail command the installer writes runs the release under a home with other than ASCII in its path", { skip: (!hasWinPowershell || !hasCmd) && "no PowerShell and cmd" }, () => {
+test("the stillfail command the installer writes runs the release under a home with other than ASCII in its path", { skip: (!hasWinPowershell || !hasCmd) && "no PowerShell and cmd" }, async () => {
   const dir = mkdtempSync(join(tmpdir(), "install-cmd-"));
   try {
     const home = join(dir, "张三");
@@ -137,10 +137,10 @@ test("the stillfail command the installer writes runs the release under a home w
     writeFileSync(file, "﻿" + ["function Fail([string]$t) { throw $t }", fn("CmdPath"), fn("WriteCmd"),
       `WriteCmd (Join-Path $env:TEST_DIR 'stillfail.cmd') (Join-Path $env:USERPROFILE '.stillfail\\app\\bin\\stillfail.cmd')`].join("\n"));
     const env = { ...process.env, USERPROFILE: home, TEST_DIR: dir };
-    const wrote = spawnSync("powershell", ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", file], { env, encoding: "utf8" });
+    const wrote = await runPs("powershell", ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", file], { env });
     assert.equal(wrote.status, 0, wrote.stdout + wrote.stderr);
     assert.equal(readFileSync(join(dir, "stillfail.cmd"), "utf8").trim(), '@"%USERPROFILE%\\.stillfail\\app\\bin\\stillfail.cmd" %*');
-    const ran = spawnSync("cmd", ["/d", "/c", join(dir, "stillfail.cmd"), "status"], { env, encoding: "utf8" });
+    const ran = await runPs("cmd", ["/d", "/c", join(dir, "stillfail.cmd"), "status"], { env });
     assert.equal(ran.stdout.trim(), "the release's stillfail status", ran.stderr);
   } finally {
     rmSync(dir, { recursive: true, force: true });
@@ -158,7 +158,7 @@ test("another product's command sets its own data directory only where none is s
   assert.match(fn, /if \(\$named -and \$null -ne \$namedData\) \{ Set-Content -Path \$file -Encoding ASCII /);
 });
 
-test("another product's command the installer writes runs its release on its own data under a home no code page can say", { skip: !powershell && "no PowerShell" }, () => {
+test("another product's command the installer writes runs its release on its own data under a home no code page can say", { skip: !powershell && "no PowerShell" }, async () => {
   const dir = mkdtempSync(join(tmpdir(), "install-cmd-"));
   try {
     // (an emoji: in no OEM code page, so the file is ASCII or refused whatever the system's)
@@ -174,7 +174,7 @@ test("another product's command the installer writes runs its release on its own
       `WriteCmd (Join-Path $env:TEST_DIR 'monoid.cmd') ($env:USERPROFILE + '\\.monoid\\app\\bin\\stillfail.cmd')`].join("\n"));
     const env: NodeJS.ProcessEnv = { ...process.env, USERPROFILE: home, TEST_DIR: dir };
     delete env.STILLFAIL_DATA;
-    const wrote = spawnSync(powershell!, ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", file], { env, encoding: "utf8" });
+    const wrote = await runPs(powershell!, ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", file], { env });
     assert.equal(wrote.status, 0, wrote.stdout + wrote.stderr);
     const written = readFileSync(join(dir, "monoid.cmd"));
     assert.ok(written.every((b) => b < 0x80), "ASCII");
@@ -182,9 +182,9 @@ test("another product's command the installer writes runs its release on its own
     // What uninstalling takes for its command (bin/stillfail.ps1).
     assert.ok(written.toString("ascii").includes("%USERPROFILE%\\.monoid\\app"));
     if (!hasCmd) return; // (run only where there is cmd)
-    const ran = spawnSync("cmd", ["/d", "/c", join(dir, "monoid.cmd"), "status"], { env, encoding: "utf8" });
+    const ran = await runPs("cmd", ["/d", "/c", join(dir, "monoid.cmd"), "status"], { env });
     assert.equal(ran.stdout.trim(), "own data status", ran.stderr);
-    const told = spawnSync("cmd", ["/d", "/c", join(dir, "monoid.cmd"), "status"], { env: { ...env, STILLFAIL_DATA: "C:\\elsewhere" }, encoding: "utf8" });
+    const told = await runPs("cmd", ["/d", "/c", join(dir, "monoid.cmd"), "status"], { env: { ...env, STILLFAIL_DATA: "C:\\elsewhere" } });
     assert.equal(told.stdout.trim(), "data C:\\elsewhere status", told.stderr);
   } finally {
     rmSync(dir, { recursive: true, force: true });
@@ -379,7 +379,7 @@ test("a Windows release with no NODE_VERSION (the MoonBit station) gets no Node:
   assert.match(script, /\$_\.Name -in 'node\.exe', 'stillfail-station\.exe', 'stillfail-station-w\.exe', 'stillfail-reader\.exe'/);
 });
 
-test("the Windows installer's Node step, run on a release with no NODE_VERSION, downloads nothing and puts no Node in it", { skip: !powershell && "no PowerShell" }, () => {
+test("the Windows installer's Node step, run on a release with no NODE_VERSION, downloads nothing and puts no Node in it", { skip: !powershell && "no PowerShell" }, async () => {
   const dir = mkdtempSync(join(tmpdir(), "install-no-node-"));
   try {
     const script = windowsInstallScript("https://ember.test", "stable", "en");
@@ -397,8 +397,8 @@ test("the Windows installer's Node step, run on a release with no NODE_VERSION, 
       block,
       "if ($nodeDir) { 'node ' + $nodeDir } else { 'no node' }",
     ].join("\n"));
-    const ran = spawnSync(powershell!, ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", file], {
-      env: { ...process.env, TEST_DIR: dir, TEST_ASKED: asked }, encoding: "utf8",
+    const ran = await runPs(powershell!, ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", file], {
+      env: { ...process.env, TEST_DIR: dir, TEST_ASKED: asked },
     });
     assert.equal(ran.status, 0, ran.stdout + ran.stderr);
     assert.equal(ran.stdout.trim(), "no node");
