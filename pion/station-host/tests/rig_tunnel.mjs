@@ -16,7 +16,7 @@ import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import test from "node:test";
+import { describe, test } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 
 const require = createRequire(import.meta.url);
@@ -164,6 +164,7 @@ async function freeUdpAddr() {
   return addr;
 }
 
+describe("rig_tunnel", { concurrency: 3 }, () => {
 test("stillfail/http/1 multi-stream rig tunnel, cloud.json persistence, probe no-touch, workspace-leave cut, and restart recovery", async () => {
   assert.ok(binary, "pass compiled host binary as argv[2]");
   assert.ok(meshNative, "set STILLFAIL_MESH_NATIVE to mesh.node");
@@ -359,8 +360,10 @@ test("stillfail/http/1 multi-stream rig tunnel, cloud.json persistence, probe no
     await streamB.write(Buffer.from(JSON.stringify({ workspace: "ws-joined", device: devJoined, session: "s2", tcp: true }) + "\n"));
     const headB = await readHead(streamB);
     assert.equal(headB.head.status, 200);
-    assert.equal(homeAccepted, 1);
-    assert.equal(joinedAccepted, 1);
+    await until(() => {
+      assert.equal(homeAccepted, 1);
+      assert.equal(joinedAccepted, 1);
+    }, 5000, 20);
 
     // Bidirectional echo + clean FIN half-close on Stream A; Stream B MUST remain completely unaffected!
     await streamA.write(Buffer.from("HELLO-HOME-STREAM"));
@@ -3228,4 +3231,5 @@ test("R15: security-mode member-door POST /rigs/:id/add vouch + rigsWaiting 422 
     httpServer.close();
     await rm(root, { recursive: true, force: true });
   }
+});
 });
