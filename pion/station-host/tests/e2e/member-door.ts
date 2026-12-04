@@ -105,3 +105,21 @@ export async function adminCall(
   const respBody = await reader.rest();
   return { status: head.status, body: respBody.toString("utf8") };
 }
+
+/// A request as `adminCall` makes it, answered with its head's headers and its body's bytes as they came.
+export async function adminRaw(
+  conn: Connection,
+  method: string,
+  path: string,
+  headers: Record<string, string> = {},
+  body?: Buffer,
+): Promise<{ status: number; headers: Record<string, string>; body: Buffer }> {
+  const stream = await conn.openBi();
+  await writeLine(stream, { method, path: "/admin/api" + path, headers });
+  if (body && body.length > 0) await stream.write(body);
+  await stream.finish();
+  const reader = new LineReader(stream);
+  const head = await reader.line();
+  assert.ok(head && typeof head.status === "number", `expected admin head, got ${JSON.stringify(head)}`);
+  return { status: head.status, headers: head.headers ?? {}, body: await reader.rest() };
+}

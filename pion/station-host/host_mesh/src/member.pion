@@ -63,9 +63,27 @@ pub struct MemberAsk {
 pub fn MemberAsk::token(self : MemberAsk) -> Int64 { self.token }
 
 pub fn MemberAsk::answer(self : MemberAsk, status : Int, content_type : String, body : String) -> Unit {
-  let message = PlaneMessage::Told(self.token,status,content_type,body)
+  self.told(status,content_type,body)
+}
+
+// An answer with headers of its own (a drive read's `stillfail-total`, its type and disposition), as given.
+pub fn MemberAsk::answer_headers(self : MemberAsk, status : Int, headers : Array[(String,String)], body : String) -> Unit {
+  let fields : Array[(String,base_codec::Json)] = []
+  for h in headers { fields.push((station_common::ascii_lower(h.0),base_codec::json_str(h.1))) }
+  self.told(status,base_codec::json_stringify(base_codec::json_obj(fields)),body)
+}
+
+// Told the door, a keyed write settled with the same `kind` (`told_headers`) its waiters and a retry are given.
+fn MemberAsk::told(self : MemberAsk, status : Int, kind : String, body : String) -> Unit {
+  let message = PlaneMessage::Told(self.token,status,kind,body)
   let _ = self.inbox.input.send(move message)
-  match self.once { Some((slot,book)) => book.answered(slot,status,content_type,body,self.inbox); None => () }
+  match self.once { Some((slot,book)) => book.answered(slot,status,kind,body,self.inbox); None => () }
+}
+
+// An answer's `kind` as its headers: the JSON object of them an answer with headers of its own gave, else its type.
+fn told_headers(kind : String) -> Array[(String,base_codec::Json)] {
+  if kind.starts_with("{") { match base_codec::json_parse(kind) { Ok(Obj(fs)) => return fs; _ => () } }
+  [("content-type",base_codec::json_str(kind))]
 }
 
 pub fn MemberAsk::json(self : MemberAsk) -> base_codec::Json {
@@ -581,22 +599,24 @@ fn Plane::member_ask(self : Plane, door : Door, sid : Int64, frame : Frame, now 
   }
 }
 
-fn Plane::member_reply(self : Plane, door : Door, sid : Int64, status : Int, content_type : String, body : String) -> Unit {
+fn Plane::member_reply(self : Plane, door : Door, sid : Int64, status : Int, kind : String, body : String) -> Unit {
   // (the plane's own answer to a keyed write: member_once.pion)
   let key = stream_key(door.conn,sid)
-  match self.members.once.by_stream.get(key) { Some(slot) => { let _ = self.members.once.by_stream.remove(key); self.once_settled(slot,status,content_type,body) }; None => () }
+  match self.members.once.by_stream.get(key) { Some(slot) => { let _ = self.members.once.by_stream.remove(key); self.once_settled(slot,status,kind,body) }; None => () }
   // (every answer says this station keeps keyed writes to once, and its build, as admin.ts `handle`: a core then sends
   // such a write again after a broken link, and takes the mark said with no build for a station too old, oldest.ts)
-  let headers = [("content-type",base_codec::json_str(content_type)),("stillfail-idempotent",base_codec::json_str("1")),("stillfail-build",base_codec::json_str(self.version))]
+  let headers = told_headers(kind)
+  base_codec::json_obj_set(headers,"stillfail-idempotent",base_codec::json_str("1"))
+  base_codec::json_obj_set(headers,"stillfail-build",base_codec::json_str(self.version))
   let head = mesh_wire::encode_line(base_codec::json_obj([("status",base_codec::json_int(status)),("headers",base_codec::json_obj(headers))]))
   self.member_issue(door.conn,AnswerWrite(sid),mesh_door::direct_istream_write(sid,station_common::bytes_concat_all([head,body.to_bytes()])))
 }
 
-// An answer of the part that serves members' requests.
-fn Plane::member_told(self : Plane, token : Int64, status : Int, content_type : String, body : String) -> Unit {
+// An answer of the part that serves members' requests: its type, or the JSON text of its headers (`told_headers`).
+fn Plane::member_told(self : Plane, token : Int64, status : Int, kind : String, body : String) -> Unit {
   let asked = match self.members.asked.get(token) { Some(a) => a; None => return }
   let _ = self.members.asked.remove(token)
-  match self.members.doors.get(asked.conn) { Some(door) => self.member_reply(door,asked.stream,status,content_type,body); None => () }
+  match self.members.doors.get(asked.conn) { Some(door) => self.member_reply(door,asked.stream,status,kind,body); None => () }
 }
 
 // Doors' deadlines: refusals' and endings' closes, credentials run out; requests never answered.
