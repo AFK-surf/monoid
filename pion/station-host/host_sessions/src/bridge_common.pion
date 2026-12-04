@@ -63,16 +63,6 @@ fn bridge_prompt_text(prompt_json : String) -> Result[String, String] {
   Ok(prompt_text(content.message))
 }
 
-fn bridge_max_nudges(w : World, data : String) -> Int {
-  match disk_json(w, data + "/config.json") {
-    Ok(cfg) => match prop(cfg, "maxNudges") {
-      Num(n, _) if n >= 0.0 && n <= 100.0 => n.to_int()
-      _ => 2
-    }
-    _ => 2
-  }
-}
-
 fn bridge_redact_tokens(spec : station_drivers::DriverLaunchSpec) -> Array[String] {
   let out : Array[String] = []
   let secret_keys = [
@@ -232,22 +222,6 @@ fn parse_direct_open_reply(kind : station_drivers::RuntimeKind, line : String) -
     }
     _ => None
   }
-}
-
-fn bridge_nudge_if_undeclared(
-  input : RunnerInput,
-  nudges : Int,
-  max_nudges : Int,
-) -> Result[Option[String], String] {
-  if input.compact { return Ok(None) }
-  let done : Channel[Bool] = Channel::new(1)
-  if !input.report(Request::Declared(input.key, input.turn, done)) {
-    return Err("station stopped")
-  }
-  if done.recv() == Some(false) && nudges < max_nudges {
-    return Ok(Some("End the turn with chat_state or chat_post and a state."))
-  }
-  Ok(None)
 }
 
 fn bridge_spawn_and_run(

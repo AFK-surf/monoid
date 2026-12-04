@@ -114,12 +114,6 @@ fn stream_turn(w : World, prompt : String, input : RunnerInput, credential : Act
   if !input.report(Request::Written(input.key,input.turn)) { return Err("station stopped") }
   let parts = pieces::Pieces::new()
   let live = parse_claude::Live::new()
-  let max_nudges = match disk_json(w,input.data+"/config.json") {
-    Ok(cfg) => match prop(cfg,"maxNudges") { Num(n,_) if n>=0.0 && n<=100.0 => n.to_int(); _ => 2 }
-    _ => 2
-  }
-  let mut nudges = 0
-  let mut first_answer = ""
   let mut refused = false
   let mut limited = false
   while true {
@@ -184,20 +178,8 @@ fn stream_turn(w : World, prompt : String, input : RunnerInput, credential : Act
             // (an error says what failed it, kept as the turn's detail; any other result ends the turn done, as
             // parse_claude's `result` frame does: the subtype is not looked at)
             match prop(frame,"is_error") { Bool(true) => return Err(result_failure(frame)); _ => () }
-            if !input.compact {
-              if first_answer == "" { first_answer = field(frame,"result") }
-              let done : Channel[Bool] = Channel::new(1)
-              if !input.report(Request::Declared(input.key,input.turn,done)) { return Err("station stopped") }
-              if done.recv() == Some(false) {
-                if nudges < max_nudges {
-                  nudges = nudges+1
-                  write(user_line("End the turn with chat_state or chat_post and a state."))?
-                  continue
-                }
-                // (what it said, forwarded as Node forwards it: a token it was handed and says is its own words)
-                if first_answer.trim() != "" { let _ = input.report(Request::Fallback(input.key,input.turn,first_answer)) }
-              }
-            }
+            // (what it said, kept by the sessions actor in case the turn and its nudges end without a state: nudge.pion)
+            if !input.compact && field(frame,"result").trim() != "" { let _ = input.report(Request::Answer(input.key,input.turn,field(frame,"result"))) }
             return Ok(())
           }
         }
