@@ -1,8 +1,8 @@
-// A program's `linked` over the links the mesh admits (`mesh.ts` `#adopt`'s `env.linked`, `isFenced`, `#fence`): a
-// link on the main endpoint followed; where the station's workspace turned one of the main endpoint's relays off with
-// direct ways left on, a link on a relay's own endpoint (this mesh's stand-in for the fenced endpoint) followed with
-// that endpoint, the one a later dial on it is prepared on; a relay pinned with direct ways off never. Every check
-// panics, kept in `--release`.
+// A program's `linked` over the links the mesh admits (`mesh.ts` `#adopt`'s `env.linked`, `FENCED`, `#fence`): a link on
+// the main endpoint followed; where the station's workspace turned one of the main endpoint's relays off with direct
+// ways left on, a link on the endpoint fenced to the relays left (on them alone, punching holes through them) followed
+// with that endpoint, the one its dial was prepared on, and let go as the fence changes; a relay's own endpoint never.
+// Every check panics, kept in `--release`.
 
 fn lfx_must(ok : Bool, what : String) -> Unit {
   if !ok {
@@ -34,27 +34,36 @@ fn lfx_link(net : SimNet, client : Mesh, peer : String, tag : String, off : Opti
 }
 
 /// A client on r1 and r2 whose `linked` and `prepare` are recorded, linked to a server on both.
-fn lfx_pair(net : SimNet, seen : Array[(Int, String)], prepared : Array[String]) -> (Mesh, Mesh) {
+fn lfx_pair(net : SimNet, seen : Array[(Int, String)], prepared : Array[String], three : Bool = false, hold : Option[effect::Deferred[Unit]] = None) -> (Mesh, Mesh) {
   let _ = net.relay(sim_r1, 40)
   let _ = net.relay(sim_r2, 20)
+  let relays = [sim_r1, sim_r2]
+  if three {
+    let r3 = "https://r3.sim/"
+    let _ = net.relay(r3, 25)
+    relays.push(r3)
+  }
   let (c_store, _) = make_mem_store()
   let (s_store, _) = make_mem_store()
   let server = match run_sync(net.rt, fn(k : (effect::Exit[Mesh]) -> Unit) -> Unit {
-    Mesh::make_k(net.shells[1], s_store, Options::new(sim_alpn, [sim_r1, sim_r2]), k, binding=Binding::{ lookup: false, takes: [sim_alpn], entries: [] })
+    Mesh::make_k(net.shells[1], s_store, Options::new(sim_alpn, relays), k, binding=Binding::{ lookup: false, takes: [sim_alpn], entries: [] })
   }) {
     effect::Exit::Succeeded(m) => m
     _ => panic()
   }
   let opts = Options::new(
     sim_alpn,
-    [sim_r1, sim_r2],
+    relays,
     prepare=Some(fn(_a : String, ep : base_codec::Json, k : (effect::Exit[Option[String]]) -> Unit) -> Unit {
       prepared.push(base_codec::json_stringify(ep))
       k(effect::Exit::Succeeded(None))
     }),
     linked=Some(fn(_a : String, l : Link, ep : base_codec::Json, _ans : base_codec::Json, k : (effect::Exit[Unit]) -> Unit) -> Unit {
       seen.push((l.uid, base_codec::json_stringify(ep)))
-      k(effect::Exit::Succeeded(()))
+      match hold {
+        Some(d) => d.wait_k(k)
+        None => k(effect::Exit::Succeeded(()))
+      }
     }),
   )
   let client = match run_sync(net.rt, fn(k : (effect::Exit[Mesh]) -> Unit) -> Unit { Mesh::make_k(net.shells[0], c_store, opts, k) }) {
@@ -73,7 +82,33 @@ fn lfx_close(net : SimNet, client : Mesh, server : Mesh) -> Unit {
   net.rt.advance(300)
 }
 
-test "linked fenced: the main link followed; a relay's own endpoint followed with direct left on and one relay off, its dial prepared on it" {
+/// The endpoint the mesh bound of id `ep` (as `linked` was given it).
+fn lfx_end(net : SimNet, ep : String) -> SimEnd {
+  for id in net.handles[0].keys() {
+    if id.to_string() == ep {
+      match net.handles[0].get(id) {
+        Some(SimHandle::End(e)) => return e
+        _ => ()
+      }
+    }
+  }
+  panic("linked fenced: no endpoint " + ep)
+}
+
+/// Whether `e` is a fence's: at home on `relays` alone, with IP transports.
+fn lfx_fenced(e : SimEnd, relays : Array[String]) -> Bool {
+  if e.relay_only || e.relays.length() != relays.length() {
+    return false
+  }
+  for r in relays {
+    if !e.relays.contains(r) {
+      return false
+    }
+  }
+  true
+}
+
+test "linked fenced: the main link followed; with direct left on and one relay off, the fence's link followed with its own endpoint, its dial prepared on it" {
   let net = SimNet::new()
   let seen : Array[(Int, String)] = []
   let prepared : Array[String] = []
@@ -84,18 +119,15 @@ test "linked fenced: the main link followed; a relay's own endpoint followed wit
   let main_ep = seen[0].1
   client.drop_link(peer)
   net.rt.advance(300)
-  // r1 turned off, direct ways left on: the main endpoint off for this station, its link on r2's own endpoint followed
+  // r1 turned off, direct ways left on: the main endpoint off for this station, dialled on r2's own endpoint and on the
+  // fence of r2, the fence's link alone followed
   let before = prepared.length()
-  let pinned = lfx_link(net, client, peer, "fenced", Some([sim_r1]))
-  lfx_must(opt_str_is(pinned.via(), sim_r2), "dialled on r2's endpoint")
-  let mut ep = ""
-  for s in seen {
-    if s.0 == pinned.uid {
-      ep = s.1
-    }
-  }
-  lfx_must(ep.length() > 0, "the fenced link followed: " + seen.length().to_string())
+  let _ = lfx_link(net, client, peer, "fenced", Some([sim_r1]))
+  net.rt.advance(2000)
+  lfx_must(seen.length() == 2, "the fence's link followed, it alone: " + seen.length().to_string())
+  let ep = seen[1].1
   lfx_must(ep != main_ep, "followed with its own endpoint, not the main one: " + ep)
+  lfx_must(lfx_fenced(lfx_end(net, ep), [sim_r2]), "on the fence: r2 alone, holes punched through it")
   // its dial was prepared on that very endpoint: what the leaf policy it follows says scopes the dials made on it
   let mut on_it = false
   for i in before..<prepared.length() {
@@ -117,5 +149,81 @@ test "linked fenced: a relay pinned with direct ways off is a plain pin, never f
   lfx_must(opt_str_is(pinned.via(), sim_r2), "dialled on r2's endpoint")
   net.rt.advance(300)
   lfx_must(seen.length() == 0, "nothing followed: " + seen.length().to_string())
+  lfx_close(net, client, server)
+}
+
+test "linked fenced: r1 of three off, direct left on: one fence of r2 and r3 followed, holes punched through them" {
+  let net = SimNet::new()
+  let seen : Array[(Int, String)] = []
+  let prepared : Array[String] = []
+  let (client, server) = lfx_pair(net, seen, prepared, three=true)
+  let peer = server.device_id()
+  let _ = lfx_link(net, client, peer, "fence three", Some([sim_r1]))
+  net.rt.advance(20000)
+  let endpoints : Map[String, Bool] = Map::new()
+  let mut details = ""
+  let mut valid = true
+  for s in seen {
+    for id in net.handles[0].keys() {
+      if id.to_string() == s.1 && !endpoints.contains(s.1) {
+        match net.handles[0].get(id) {
+          Some(SimHandle::End(e)) => {
+            endpoints.set(s.1, true)
+            details += " ep=" + s.1 + " relayOnly=" + e.relay_only.to_string()
+            for r in e.relays { details += " " + r }
+            if e.relay_only || e.relays.length() != 2 || !e.relays.contains(sim_r2) || !e.relays.contains("https://r3.sim/") {
+              valid = false
+            }
+          }
+          _ => ()
+        }
+      }
+    }
+  }
+  lfx_must(valid && endpoints.keys().length() == 1, "followed endpoints:" + details)
+  lfx_close(net, client, server)
+}
+
+test "linked fenced: direct turned off as a fence is followed: its link let go and its `linked` ended" {
+  let net = SimNet::new()
+  let seen : Array[(Int, String)] = []
+  let prepared : Array[String] = []
+  let hold : effect::Deferred[Unit] = effect::Deferred::new()
+  let (client, server) = lfx_pair(net, seen, prepared, hold=Some(hold))
+  let peer = server.device_id()
+  let link = lfx_link(net, client, peer, "live fence", Some([sim_r1]))
+  lfx_must(seen.length() == 1, "the ingress started")
+  let uid = seen[0].0
+  lfx_must(client.linked_ended.contains(uid), "the ingress is active")
+  // (let go as the ways are turned, not as it is later found a twin of r2's own)
+  client.set_ways(peer, off=Some(["direct", sim_r1]))
+  net.rt.advance(10)
+  lfx_must(!client.linked_ended.contains(uid), "after direct off: ingress " + uid.to_string() + " still active, link usable=" + link.usable().to_string())
+  lfx_close(net, client, server)
+}
+
+test "linked fenced: the relays left narrowed from r2 and r3 to r2: the old fence let go, the new one followed" {
+  let net = SimNet::new()
+  let seen : Array[(Int, String)] = []
+  let prepared : Array[String] = []
+  let hold : effect::Deferred[Unit] = effect::Deferred::new()
+  let (client, server) = lfx_pair(net, seen, prepared, three=true, hold=Some(hold))
+  let peer = server.device_id()
+  let r3 = "https://r3.sim/"
+  let _ = lfx_link(net, client, peer, "wide fence", Some([sim_r1]))
+  net.rt.advance(2000)
+  lfx_must(seen.length() == 1, "the fence of r2 and r3 followed: " + seen.length().to_string())
+  let (old_uid, old_ep) = seen[0]
+  lfx_must(lfx_fenced(lfx_end(net, old_ep), [sim_r2, r3]), "on r2 and r3")
+  lfx_must(client.linked_ended.contains(old_uid), "its ingress active")
+  client.set_ways(peer, off=Some([sim_r1, r3]))
+  net.rt.advance(10)
+  lfx_must(!client.linked_ended.contains(old_uid), "the old fence's ingress ended")
+  // (narrowed, not a way more: the new fence dialled as the ways are next explored, `explore_ms`, as `mesh.ts` does)
+  net.rt.advance(explore_ms)
+  lfx_must(seen.length() == 2, "the new fence followed once: " + seen.length().to_string())
+  let (new_uid, new_ep) = seen[1]
+  lfx_must(new_uid != old_uid && new_ep != old_ep, "on a link and endpoint of its own")
+  lfx_must(lfx_fenced(lfx_end(net, new_ep), [sim_r2]), "on r2 alone, holes punched through it")
   lfx_close(net, client, server)
 }

@@ -187,7 +187,7 @@ fn suspect_of(link : Link) -> Option[Suspect] {
     None =>
     match link.pin {
       Some(p) =>
-      if p == lan_name || p == tailnet_name {
+      if !is_single_relay(p) {
         None
       } else {
         Some(Suspect::{ host: Some(relay_hostname(p)), relay: Some(p) })
@@ -231,7 +231,7 @@ fn subnet_of(host : String) -> String {
 fn Mesh::pick_hedge_relays(self : Mesh, place : Place, limit : Int, suspect : Option[Suspect]) -> Array[String] {
   let ordered : Array[String] = []
   for r in self.pinnable(place) {
-    if r != lan_name && r != tailnet_name {
+    if is_single_relay(r) {
       ordered.push(r)
     }
   }

@@ -201,6 +201,8 @@ pub struct Mesh {
   unanswered_at : Map[String, String]
   ways_of : Map[String, Ways]
   pinned : Map[String, Pinned]
+  // the relays of each fence a station was dialled in (`fence`), by the fence
+  fences : Map[String, Array[String]]
   mut dialing : Int
   mut retiring : Array[Link]
   mut dialling_main : Int
@@ -384,6 +386,7 @@ pub fn Mesh::make_k(
                         unanswered_at: Map::new(),
                         ways_of: Map::new(),
                         pinned: Map::new(),
+                        fences: Map::new(),
                         dialing: 0,
                         retiring: [],
                         dialling_main: 0,
@@ -967,7 +970,10 @@ fn Mesh::open_in_k(
         relays = []
         ips = self.said_at(place, kind)
       } else {
-        relays = [kind]
+        relays = match self.fences.get(kind) {
+          Some(rs) => rs
+          None => [kind]
+        }
         ips = []
       }
     }
@@ -986,7 +992,7 @@ fn Mesh::open_in_k(
   let addr = base_codec::json_obj(addr_fields)
   let via = match pin {
     None => if ips.length() > 0 { "main+addresses" } else { "main" }
-    Some(p) => if p == lan_name || p == tailnet_name { p } else { "relay:" + relay_host(p) }
+    Some(p) => if p == lan_name || p == tailnet_name { p } else if is_fenced(p) { "fenced" } else { "relay:" + relay_host(p) }
   }
   let record_dial = fn(outcome : String) -> Unit {
     self.record_dht(0)
@@ -1721,18 +1727,10 @@ fn Mesh::follow_linked(self : Mesh, place : Place, link : Link) -> Unit {
     Some(f) => f
     None => return
   }
-  // (a link on the main endpoint, or one on a relay's own endpoint where `mesh.ts` would dial the station on its fenced
-  // endpoint (`#fence`: the main endpoint off for it, direct ways left on, not a mesh through relays alone), this
-  // mesh's stand-in for it, whose ingress follows its own endpoint; a relay pinned with direct ways off is a plain pin,
-  // never followed)
+  // (a link on the main endpoint, or on the fenced one: `mesh.ts` `isFenced`; a relay's own endpoint never)
   let follows = match link.pin {
     None => true
-    Some(p) =>
-    p != lan_name &&
-    p != tailnet_name &&
-    !self.main_on(place) &&
-    !self.is_off(place, direct_name) &&
-    !self.options.relay_only
+    Some(p) => is_fenced(p)
   }
   if !follows || self.linked_ended.contains(link.uid) || link.ended().is_some() {
     return

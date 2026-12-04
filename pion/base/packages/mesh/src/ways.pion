@@ -25,6 +25,30 @@ let lan_name : String = "lan"
 let tailnet_name : String = "tailnet"
 let direct_name : String = "direct"
 
+/// The `pin` of a link on the endpoint fenced to the relays a station's workspace left on, before them (`mesh.ts`
+/// `FENCED`, `fencedOf`): at home on those alone, never a relay turned off, and punching holes through them as the main
+/// endpoint does. While some of the main endpoint's relays are off for a station the main endpoint is not dialled, and
+/// without it nothing went direct.
+let fenced_prefix : String = "fenced:"
+
+/// The fence of `relays` as a link's `pin` says it: the same for the same relays, whatever their order.
+fn fenced_of(relays : Array[String]) -> String {
+  let keys : Array[String] = []
+  for r in relays {
+    keys.push(relay_key(r))
+  }
+  fenced_prefix + sorted_join(keys)
+}
+
+fn is_fenced(pin : String) -> Bool {
+  pin.starts_with(fenced_prefix)
+}
+
+/// A way to a relay's own endpoint: neither at an address nor a fence.
+fn is_single_relay(pin : String) -> Bool {
+  pin != lan_name && pin != tailnet_name && !is_fenced(pin)
+}
+
 pub struct Score {
   pub cost : Double
   pub dev : Double
@@ -105,16 +129,24 @@ fn Way::new(link : Link) -> Way {
 }
 
 fn Way::key(self : Way) -> String {
-  match self.link.pin {
-    Some(pin) => if pin == lan_name || pin == tailnet_name { pin } else { relay_key(pin) }
+  let unpinned = match self.link.pin {
+    Some(pin) =>
+    if pin == lan_name || pin == tailnet_name {
+      return pin
+    } else if is_fenced(pin) {
+      "fenced"
+    } else {
+      return relay_key(pin)
+    }
+    None => "main"
+  }
+  // (the main endpoint's, or a fence's: the path it is on, relayed or punched)
+  match self.link.via() {
+    Some(relay) => relay_key(relay)
     None =>
-    match self.link.via() {
-      Some(relay) => relay_key(relay)
-      None =>
-      match self.link.path() {
-        Some(p) => if p == direct_name { direct_name } else { "main" }
-        None => "main"
-      }
+    match self.link.path() {
+      Some(p) => if p == direct_name { direct_name } else { unpinned }
+      None => unpinned
     }
   }
 }
@@ -309,9 +341,32 @@ fn Mesh::main_on(self : Mesh, place : Place) -> Bool {
   self.main_allowed(place) && !self.direct_held(place)
 }
 
+/// The fence the station is dialled in (`mesh.ts` `#fence`) while its workspace turned the main endpoint off for it and
+/// left paths punched through on: the relays it is dialled through, kept in `fences` by the fence. None where it does
+/// not (the main endpoint dialled, direct ways turned off, a mesh through relays alone, no relay left).
+fn Mesh::fence(self : Mesh, place : Place) -> Option[String] {
+  if self.main_allowed(place) || self.is_off(place, direct_name) || self.options.relay_only {
+    return None
+  }
+  let relays = self.relays_for(place)
+  if relays.length() == 0 {
+    return None
+  }
+  let fence = fenced_of(relays)
+  if !self.fences.contains(fence) {
+    self.fences.set(fence, relays)
+  }
+  Some(fence)
+}
+
 fn Mesh::pinnable(self : Mesh, place : Place) -> Array[String] {
   let ws = self.ways_for(place)
   if !self.main_on(place) {
+    // (off the main endpoint, every relay left, and the fence of them: `mesh.ts` `#pinnable`)
+    match self.fence(place) {
+      Some(fence) => ws.push(fence)
+      None => ()
+    }
     return ws
   }
   if ws.length() < 2 {
@@ -343,6 +398,9 @@ fn Mesh::way_off(self : Mesh, place : Place, link : Link) -> Bool {
     Some(pin) =>
     if pin == lan_name || pin == tailnet_name {
       self.is_off(place, pin)
+    } else if is_fenced(pin) {
+      // (a fence's left for another as the relays left on change, or as the main endpoint or no direct way comes)
+      self.fence(place) != Some(pin)
     } else {
       let pk = relay_key(pin)
       let ws = self.ways_for(place)
@@ -1173,12 +1231,23 @@ fn Mesh::pinned_endpoint_k(self : Mesh, way : String, k : (effect::Exit[Option[b
   self.pinned.set(way, one)
   let at_address = way == lan_name || way == tailnet_name
   let key = if at_address { self.sh.random(32) } else { pinned_key(self.pinned_prefix, self.secret, way) }
-  let relays : Array[String] = if at_address { [] } else { [way] }
+  // (the LAN's, the tailnet's: on no relay, dialling addresses alone; a fence's: at home on its relays alone, with IP
+  // transports, paths punched through them; a relay's own: on it alone, relays only)
+  let fence = self.fences.get(way)
+  let relays : Array[String] = if at_address {
+    []
+  } else {
+    match fence {
+      Some(rs) => rs
+      None => [way]
+    }
+  }
+  let relay_only = !at_address && fence.is_none()
   // (the relay token handed on to it as it is bound; one come meanwhile given it once it is: `relay_token.pion`)
   let handed = if at_address { "" } else { self.relay_token_for(key) }
   effect::uninterruptible_k(
     fn(uk : (effect::Exit[Option[base_codec::Json]]) -> Unit) -> Unit {
-      bind_k(self.sh, relays, !at_address, Binding::none(), [], key, relay_token=handed, fn(bex : effect::Exit[base_codec::Json]) -> Unit {
+      bind_k(self.sh, relays, relay_only, Binding::none(), [], key, relay_token=handed, fn(bex : effect::Exit[base_codec::Json]) -> Unit {
         let ours = !self.closed && match self.pinned.get(way) {
           Some(now) => now.uid == uid
           None => false
