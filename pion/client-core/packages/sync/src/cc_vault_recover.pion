@@ -674,8 +674,13 @@ fn ClientCore::vault_recover_one(
     self.vault_resume_reanchor_k(r, now, key, v_cap, next, k, fn() -> Unit {
       let stands = fn() -> Bool { ok() && self.vault_person_root(r.ws, r.sub) == r.root }
       self.vault_pin_words_k(r.ws, r.sub, r.spub, r.sseed, stands, fn() -> Unit {
-        r.recovered += 1
-        next()
+        match self.vault_rec_fence(r, v_cap) {
+          Some(e) => k(Err(e))
+          None => {
+            r.recovered += 1
+            next()
+          }
+        }
       })
     })
   }

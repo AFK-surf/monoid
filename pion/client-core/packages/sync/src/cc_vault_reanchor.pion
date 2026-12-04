@@ -104,18 +104,18 @@ fn ClientCore::vault_reanchor_target(self : ClientCore, ws : String, lock : vaul
 }
 
 /// Whether `v`, re-anchored on the root pinned, has versions from before that check out or a read left to finish
-/// (`hasResumableReanchor`).
-fn ClientCore::vault_resumable(self : ClientCore, r : VaultRecovering, v : base_codec::Json) -> Bool {
-  let root = match r.root { Some(x) => x; None => return false }
+/// (`hasResumableReanchor`); what is held not read a failure, never taken as nothing left.
+fn ClientCore::vault_resumable(self : ClientCore, r : VaultRecovering, v : base_codec::Json) -> Result[Bool, protocol::CoreError] {
+  let root = match r.root { Some(x) => x; None => return Ok(false) }
   if self.vault_safe(r.ws) || vault_is_ws(v) || vj_text(v, "owner") != r.sub {
-    return false
+    return Ok(false)
   }
   match self.vault_held(r.ws) {
     Ok(x) => {
       let h = VaultHeldEdit::of(x)
-      vault_incomplete(h, vj_text(v, "id")) || self.vault_pre_replace(r.ws, r.sub, root, h, v).length() > 0
+      Ok(vault_incomplete(h, vj_text(v, "id")) || self.vault_pre_replace(r.ws, r.sub, root, h, v).length() > 0)
     }
-    Err(_) => false
+    Err(e) => Err(e)
   }
 }
 
@@ -251,9 +251,16 @@ fn ClientCore::vault_resume_reanchor_k(
   k : (Result[base_codec::Json, protocol::CoreError]) -> Unit,
   then : () -> Unit,
 ) -> Unit {
-  if !self.vault_resumable(r, v) {
-    then()
-    return
+  match self.vault_resumable(r, v) {
+    Ok(false) => {
+      then()
+      return
+    }
+    Ok(true) => ()
+    Err(e) => {
+      k(Err(e))
+      return
+    }
   }
   let id = vj_text(v, "id")
   self.vault_read_all_items_k(r.ws, id, false, fn(read : Result[(Bool, Int), protocol::CoreError]) -> Unit {
@@ -401,6 +408,14 @@ fn ClientCore::vault_record_succession_k(self : ClientCore, r : VaultRecovering,
     self.vault_person_push_k(fn() -> Unit { k(Ok(true)) })
   }
   if ordered.length() == 0 {
+    // (nothing to say: the lock pinning other words for this workspace refuses it all the same)
+    match self.vault_person_recovery_pub(r.sub, r.tag) {
+      Some(p) => if p != r.spub {
+        k(Ok(false))
+        return
+      }
+      None => ()
+    }
     brought()
     return
   }
@@ -443,7 +458,7 @@ fn ClientCore::vault_person_push_k(self : ClientCore, k : () -> Unit) -> Unit {
       }
       self.personal_bring_k(fence, pinned, fn(b : PersonalBrought) -> Unit {
         // (a station refusing it read again, `#fastPathStations`' `refresh`)
-        if b.refused.is_some() {
+        if (match b.refusal() { Some(e) => e.code == "lock_refused"; None => false }) {
           self.personal_read_soon(None, join=false)
         }
         k()
@@ -715,6 +730,14 @@ fn ClientCore::vault_reanchor_put_k(
         return
       }
       Ok(_) => ()
+    }
+    // (written down: nothing sent where what it began under moved meanwhile)
+    match self.vault_rec_fence(r, v_cap) {
+      Some(e) => {
+        fail(e)
+        return
+      }
+      None => ()
     }
     let alone = self.vault_station_ids(r.ws).length() == 0
     self.vault_put_vault_k(r.ws, signed, host, v_cap, alone, fn(p : Result[base_codec::Json, protocol::CoreError]) -> Unit {

@@ -469,8 +469,12 @@ fn ClientCore::vault_take_items(self : ClientCore, ws : String, id : String, all
     }
     changed
   })
+  // (what came not written down here says nothing of what sits under which key: nothing let go of)
+  if !took {
+    return false
+  }
   self.vault_settle_before(ws, id)
-  took
+  true
 }
 
 /// The versions kept of vault `id`'s earlier keys let go where no item held sits under them any more
