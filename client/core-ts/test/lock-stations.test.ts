@@ -781,3 +781,27 @@ test("a station's lock read begun before another and ending after it does not ma
   await run(part.resumed!(at));
   assert.deepEqual(atA.filter((p) => p.startsWith("GET /lock")), [], atA.join());
 });
+
+// A `lock` event lets the station's read go as it is told, not as the read it queues runs: that read dropped with the
+// link (`scheduler.drop`, the workspace switched from), the stream's place already past the event, its stream going on
+// reads it again (a moved workspace's change in a member's log alone leaves the head the same).
+test("a lock event whose queued read is dropped leaves the station's read not standing as its stream goes on", async () => {
+  const { inner, atA, run } = await setUp();
+  const part = lockPart(inner);
+  const at = `ws/${A}`;
+  await run(part.read(at));
+  // It stands: nothing read as its stream goes on.
+  atA.length = 0;
+  await run(part.resumed!(at));
+  assert.deepEqual(atA.filter((p) => p.startsWith("GET /lock")), [], atA.join());
+  // Told; its read queued, dropped before it runs.
+  const lane = { held: true };
+  const enqueue = inner.scheduler.enqueue.bind(inner.scheduler);
+  inner.scheduler.enqueue = ((l: string, key: string, ...rest: unknown[]) => (lane.held && l === at && key.startsWith("lock/") ? Deferred.makeUnsafe<void, CoreError>() : (enqueue as (...a: unknown[]) => Deferred.Deferred<void, CoreError>)(l, key, ...rest))) as typeof inner.scheduler.enqueue;
+  part.event(at, "lock", { workspace: "ws" }, undefined, false);
+  lane.held = false;
+  await run(Effect.sleep(1000));
+  assert.deepEqual(atA.filter((p) => p.startsWith("GET /lock")), [], "the queued read never ran");
+  await run(part.resumed!(at));
+  assert.ok(atA.some((p) => p.startsWith("GET /lock?")), `read again: ${atA.join()}`);
+});

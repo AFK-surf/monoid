@@ -882,6 +882,9 @@ export function install(inner: Inner): void {
       const ws = ofAddress(address);
       if (name === "lock" && get(data, "workspace") === ws) {
         const station = address.slice(ws.length + 1);
+        // (no longer standing as it is told, not as its read runs: the stream's place moves past this event now, and
+        // the read queued may be dropped with the link, `scheduler.drop`; one out already stands no more either)
+        readBegins(inner, address);
         inner.scheduler.enqueue(address, `lock/${ws}/${station}`, Priority.background, Effect.ignore(readLockOf(inner, ws, [station])));
       } else if (name === "person") {
         const sub = inner.workspaces.owner(ws);
