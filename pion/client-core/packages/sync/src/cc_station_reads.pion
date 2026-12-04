@@ -177,6 +177,7 @@ fn ClientCore::shown_again_on_confirm(self : ClientCore, topic : protocol::Topic
 
 /// A topic subscribed to (`topics.ts` `resume`): what its station is asked as it is shown.
 fn ClientCore::topic_shown(self : ClientCore, topic : protocol::Topic) -> Unit {
+  self.station_topic_shown(topic)
   self.host_topics_moved(topic)
   self.transcript_topic_shown(topic)
   if topic.name == "stationSearch" {

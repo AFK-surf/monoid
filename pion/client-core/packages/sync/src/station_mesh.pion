@@ -30,6 +30,12 @@ pub struct StationMesh {
   // how many meshes this made and woke, for what reads it (tests)
   mut made : Int
   mut wakes : Int
+  // a workspace's stations reached behind the one that admitted this device (`meshEnv`'s `prepare` / `linked`)
+  leaf : LeafLinks
+  // what keeps a station active by the wire, and what shows it besides (an app's alone: `idleHotRelays`, `idle`)
+  activity : StationActivity
+  // (in a cell the mesh's `idle` reads, so the mesh holds no `StationMesh`; let go of as it closes)
+  shown_cell : Array[Option[(String) -> Bool]]
 }
 
 pub fn StationMesh::new(sh : shell::Shell, store : mesh::Store, takes : Array[String] = []) -> StationMesh {
@@ -47,6 +53,48 @@ pub fn StationMesh::new(sh : shell::Shell, store : mesh::Store, takes : Array[St
     closed: false,
     made: 0,
     wakes: 0,
+    leaf: LeafLinks::new(sh),
+    activity: StationActivity::new(),
+    shown_cell: [None],
+  }
+}
+
+/// The leaf links of its mesh (`mesh-leaf.ts` `LeafLinks`): their build said as every request's.
+pub fn StationMesh::leaf(self : StationMesh) -> LeafLinks {
+  self.leaf
+}
+
+/// What keeps its stations active by the wire, for each station's transport to note its requests and streams on.
+pub fn StationMesh::activity(self : StationMesh) -> StationActivity {
+  self.activity
+}
+
+/// What shows a station besides the wire (`isStationIdle`'s focus and topics): an app's, which keeps an idle station
+/// on fewer relays and pings it less.
+pub fn StationMesh::set_shown(self : StationMesh, f : (String) -> Bool) -> Unit {
+  self.shown_cell[0] = Some(f)
+}
+
+/// Whether nothing keeps station `addr` (`link_scope/peer`) active now (`isStationIdle`).
+pub fn StationMesh::station_idle(self : StationMesh, addr : String) -> Bool {
+  station_idle_of(self.activity, self.shown_cell, addr)
+}
+
+fn station_idle_of(activity : StationActivity, shown : Array[Option[(String) -> Bool]], addr : String) -> Bool {
+  if activity.is_active(addr, effect::now()) {
+    return false
+  }
+  match shown[0] {
+    Some(f) => !f(addr)
+    None => true
+  }
+}
+
+/// A station shown or active again (none: every station looked at again): its mesh told at once (`refreshIdle`).
+pub fn StationMesh::refresh_idle(self : StationMesh, addr : Option[String]) -> Unit {
+  match self.mesh_inst {
+    Some(m) => m.refresh_idle(address=addr)
+    None => ()
   }
 }
 
@@ -131,6 +179,11 @@ fn StationMesh::begin_make(self : StationMesh) -> effect::Deferred[mesh::Mesh] {
   let gen = self.gen
   let relays = self.relays
   let entries = self.entries
+  let leaf = self.leaf
+  // (an app's alone keeps an idle station on one relay, pinged less: `meshEnv`'s `idleHotRelays` and `idle`)
+  let app = self.takes.length() > 0
+  let activity = self.activity
+  let shown = self.shown_cell
   let _ = self.sh.rt.fork_quiet_named("station-mesh", fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
     let opts = mesh::Options::new(
       station_mesh_alpn(),
@@ -140,6 +193,15 @@ fn StationMesh::begin_make(self : StationMesh) -> effect::Deferred[mesh::Mesh] {
       relay_hand_on=relay_hand_on_context(),
       // (the station's word as the link's error: each station's transport reads its own, never another's)
       refusal=Some(fn(ans : base_codec::Json, reason : String) -> Option[effect::EffectError] { station_mesh_refusal(ans, reason) }),
+      prepare=Some(fn(address : String, endpoint : base_codec::Json, pk : (effect::Exit[Option[String]]) -> Unit) -> Unit {
+        leaf.prepare_k(address, endpoint, pk)
+      }),
+      linked=Some(fn(address : String, link : mesh::Link, endpoint : base_codec::Json, answer : base_codec::Json, lk : (effect::Exit[Unit]) -> Unit) -> Unit {
+        leaf.linked_k(address, link, endpoint, answer, lk)
+      }),
+      hot_relays=mesh::hot_relays_default,
+      idle_hot_relays=if app { mesh::idle_hot_relays_default } else { 0 },
+      idle=if app { Some(fn(addr : String) -> Bool { station_idle_of(activity, shown, addr) }) } else { None },
     )
     mesh::Mesh::make_k(
       self.sh,
@@ -176,6 +238,7 @@ fn StationMesh::came(self : StationMesh, gen : Int, d : effect::Deferred[mesh::M
     effect::Exit::Succeeded(m) => {
       self.made += 1
       self.mesh_inst = Some(m)
+      self.activity.mesh = Some(m)
       // (`/v1/me` may have come while it came up on the relays it began with: `meshWire`'s `retune` after `make`)
       m.retune(self.relays, entries=self.entries)
       match self.token {
@@ -251,6 +314,8 @@ pub fn StationMesh::close_k(self : StationMesh, k : (effect::Exit[Unit]) -> Unit
   self.closed = true
   // (what it told as meshes came up let go of: nothing of the session held by a mesh closed)
   self.on_made = None
+  self.shown_cell[0] = None
+  self.activity.mesh = None
   self.gen += 1
   match self.making {
     Some(d) => {

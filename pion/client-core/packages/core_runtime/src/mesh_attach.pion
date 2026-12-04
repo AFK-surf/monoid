@@ -87,8 +87,31 @@ fn station_mesh_of(sess : RuntimeSession) -> sync::StationMesh {
       })
     }
   })
+  // (an idle station: nothing the pages hold shows it, the router's subscriptions or this runtime's own)
+  sm.set_shown(fn(addr : String) -> Bool { sess.core.station_shown(addr) })
+  sess.core.set_runtime_topics(fn(addr : String) -> Bool { runtime_station_topics_in_use(sess, addr) })
+  sess.core.set_on_station_shown(fn(addr : Option[String]) -> Unit {
+    match sess.station_mesh {
+      Some(m) => m.refresh_idle(addr)
+      None => ()
+    }
+  })
   sess.station_mesh = Some(sm)
   sm
+}
+
+/// Whether one of this runtime's own subscriptions shows station `addr` in a way that keeps it active
+/// (`sync::ACTIVE_STATION_TOPICS`).
+fn runtime_station_topics_in_use(sess : RuntimeSession, addr : String) -> Bool {
+  for s in sess.runtime_subs {
+    if sync::ACTIVE_STATION_TOPICS.contains(s.topic.name) {
+      match s.topic.param("station") {
+        Some(base_codec::Json::Str(st)) => if st == addr { return true }
+        _ => ()
+      }
+    }
+  }
+  false
 }
 
 /// The stations' one mesh closed (the session stopping, its account let go of): its links with it, made again by the
@@ -231,7 +254,11 @@ fn runtime_attach_mesh_station(
     store=Some(runtime_mesh_store(sess)),
     link_scope=target_ws,
     get_mesh_k=Some(fn(k : (effect::Exit[mesh::Mesh]) -> Unit) -> Unit { sm.get_k(k) }),
+    // (its requests and streams keep it active: an idle station is on fewer relays and pinged less)
+    activity=Some(sm.activity()),
   )
+  // (a workspace's stations behind one that admitted this device asked through it saying this core's build)
+  sm.leaf().set_build(sess.core.device_build)
   match sess.mesh_transports.get(target_st) {
     Some(old_ctrl) => {
       sess.core.detach_station_transport(target_st)

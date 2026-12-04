@@ -30,6 +30,8 @@ pub struct MeshStationConfig {
   // the session's one mesh, shared by every station's transport (`StationMesh::get_k`): never closed by a transport,
   // nor woken by one (`mesh-wire.ts` `meshWire`); none, a mesh of the transport's own
   pub get_mesh_k : Option[((effect::Exit[mesh::Mesh]) -> Unit) -> Unit]
+  // what keeps the station active by the wire (`StationMesh::activity`): each foreground request and open stream noted
+  pub activity : Option[StationActivity]
 }
 
 pub fn MeshStationConfig::new(
@@ -50,6 +52,7 @@ pub fn MeshStationConfig::new(
   on_admitted_epoch : Option[(Int64) -> Unit] = None,
   store : Option[mesh::Store] = None,
   get_mesh_k : Option[((effect::Exit[mesh::Mesh]) -> Unit) -> Unit] = None,
+  activity : Option[StationActivity] = None,
 ) -> MeshStationConfig {
   MeshStationConfig::{
     workspace: workspace,
@@ -69,6 +72,34 @@ pub fn MeshStationConfig::new(
     on_admitted_epoch: on_admitted_epoch,
     store: store,
     get_mesh_k: get_mesh_k,
+    activity: activity,
+  }
+}
+
+/// The address the mesh knows the station by (`link_scope/peer`, `Place::key`).
+pub fn MeshStationConfig::address(self : MeshStationConfig) -> String {
+  if self.link_scope == "" {
+    self.peer_id
+  } else {
+    self.link_scope + "/" + self.peer_id
+  }
+}
+
+/// A request to the station in the foreground keeps it active (`#noteActive`).
+fn MeshStationTransport::note_request(self : MeshStationTransport, method_name : String, headers : Array[(String, String)]) -> Unit {
+  match self.config.activity {
+    Some(a) => if request_keeps_active(method_name, headers) {
+      a.note_active(self.config.address(), self.sh.rt.now())
+    }
+    None => ()
+  }
+}
+
+/// A stream both ways with the station held open (`#holdSocket`): what it gives back lets it go.
+pub fn MeshStationTransport::hold_socket(self : MeshStationTransport) -> () -> Unit {
+  match self.config.activity {
+    Some(a) => a.hold_socket(self.config.address())
+    None => fn() -> Unit { () }
   }
 }
 
@@ -950,6 +981,7 @@ pub fn MeshStationTransport::transport(self : MeshStationTransport) -> StationTr
       body : Bytes,
       k : (effect::Exit[HttpReply]) -> Unit,
     ) -> Unit {
+      self.note_request(method_name, headers)
       self.connect_k(fn(cex : effect::Exit[mesh::Link]) -> Unit {
         match cex {
           effect::Exit::Interrupted => k(effect::Exit::Interrupted)

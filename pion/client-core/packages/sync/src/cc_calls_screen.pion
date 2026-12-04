@@ -8,9 +8,12 @@
 // takes the place of is let go of. Before each open the station must have said its screens in this authorization and the
 // screen be among them (`checkConfirmedTarget`), and the viewer drives only where their role lets them (`mayDrive`). The
 // view is held open as `cc_calls_open.pion` says, ended `auth_stale` the moment what it was asked under moves.
-// The picture and sound are read here from the stream: a host that decodes them itself (`socket.tap`, the shell's
-// `istream.tap`) and takes them as datagrams (`datagrams`, `opus`) is not reached from here, so the view asks for neither
-// and its station sends them on the stream, as to a page without a tap.
+// Its picture and sound are read by the shell and said to the app itself where it can (`socket.tap`, the shell's
+// `istream.tap`, for the page's call; `cursor`: the pointer too, for a page that takes it alone): what it leaves here is
+// the config (its size, for the state) and a video frame's head after it, none said to the page from here. Its sound is
+// asked as Opus where what taps the view decodes it, and its frames as datagrams under a token the stream takes them by
+// where the shell takes them (`StationStreams::screen_k`, `mesh-wire.ts` `screen`); a station from before, or a shell
+// that takes none, sends them on the stream, read here as to a page without a tap.
 
 import "base_codec"
 import "i18n"
@@ -643,7 +646,7 @@ struct ScreenRun {
   /// Streams dropped or not opened in a row (`REOPEN_MS`'s step).
   mut misses : Int
   /// The next stream, opened before the one it takes the place of was let go of: its stream and what it asked.
-  mut ready : Option[(StationDuplex, ScreenAsk)]
+  mut ready : Option[(StationDuplex, ScreenAsk, Option[(Int64, Bool, (mesh::Tapped) -> Unit) -> Unit])]
 }
 
 /// `screen.ack`, `screen.keyframe`, `screen.sound`, `screen.micOn`, `screen.mic`, `screen.input`, `screen.control`,

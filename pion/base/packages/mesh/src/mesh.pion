@@ -59,6 +59,16 @@ pub struct Options {
   // what the relays check a relay token handed on to an endpoint of the device's own of another key against (its
   // pinned ones: `relay_token.pion` `relay_token_for`); "": those carry none
   pub relay_hand_on : String
+  // program-owned admission to further transports on the same endpoint (`mesh.ts` `MeshEnv.prepare` / `linked`):
+  // `prepare(address, endpoint, k)` before a dial, the scope it is dialled in (`meshScope`) or none; `linked(address,
+  // link, endpoint, answer, k)` once a link on the main endpoint is admitted, run until it ends, is let go of or retired
+  pub prepare : Option[(String, base_codec::Json, (effect::Exit[Option[String]]) -> Unit) -> Unit]
+  pub linked : Option[(String, Link, base_codec::Json, base_codec::Json, (effect::Exit[Unit]) -> Unit) -> Unit]
+  // relay paths kept open per settled station on the main endpoint, and per settled idle one (`idle` true of every
+  // open link of it), where the shell has relay controls (`mesh.ts` `hotRelays`, `idleHotRelays`; <= 0: none)
+  pub hot_relays : Int
+  pub idle_hot_relays : Int
+  pub idle : Option[(String) -> Bool]
 }
 
 pub fn Options::new(
@@ -68,6 +78,11 @@ pub fn Options::new(
   says : Array[(String, base_codec::Json)] = [],
   refusal : Option[(base_codec::Json, String) -> Option[effect::EffectError]] = None,
   relay_hand_on : String = "",
+  prepare : Option[(String, base_codec::Json, (effect::Exit[Option[String]]) -> Unit) -> Unit] = None,
+  linked : Option[(String, Link, base_codec::Json, base_codec::Json, (effect::Exit[Unit]) -> Unit) -> Unit] = None,
+  hot_relays : Int = 0,
+  idle_hot_relays : Int = 0,
+  idle : Option[(String) -> Bool] = None,
 ) -> Options {
   Options::{
     alpn: alpn,
@@ -76,6 +91,11 @@ pub fn Options::new(
     says: says,
     refusal: refusal,
     relay_hand_on: relay_hand_on,
+    prepare: prepare,
+    linked: linked,
+    hot_relays: hot_relays,
+    idle_hot_relays: idle_hot_relays,
+    idle: idle,
   }
 }
 
@@ -206,6 +226,10 @@ pub struct Mesh {
   // the relay token the relays ask of its endpoint and when it expires (seconds; `relay_token.pion`)
   mut relay_token : String
   mut relay_token_expires : Int64
+  // by link: done as it is retired, so a program's `linked` yields at once instead of waiting `retire_ms`
+  linked_ended : Map[Int, effect::Deferred[Unit]]
+  // hot relays (`hot.pion`)
+  hot : Hot
 }
 
 pub fn Mesh::make_k(
@@ -383,6 +407,8 @@ pub fn Mesh::make_k(
                         closed: false,
                         relay_token: kept_token,
                         relay_token_expires: kept_expires,
+                        linked_ended: Map::new(),
+                        hot: Hot::new(),
                       },
                     ),
                   )
@@ -610,6 +636,9 @@ fn Mesh::dial(
   own("relay", SpanValue::Str(self.relay_status(self.endpoint)))
   opening.span = Some(sp)
   self.links.set(pk, opening)
+  if self.hot.hot.contains(place.peer) {
+    self.relax_station(place.peer)
+  }
   self.changed()
   opening.dials = 1
   let tp = match sp.traceparent {
@@ -791,6 +820,7 @@ fn Mesh::let_go(self : Mesh, place : Place, reason : String) -> Unit {
     Some(Opened::Failed(_, _)) => ()
   }
   self.links.remove(pk)
+  self.relax_station(place.peer)
   match self.ways_of.get(pk) {
     Some(ws) => {
       for i in 0..<ws.all.length() {
@@ -834,6 +864,71 @@ fn Mesh::open_k(
   k : (effect::Exit[Link]) -> Unit,
   on : Option[(String, base_codec::Json)] = None,
   traceparent : String = "",
+) -> Unit {
+  // (a program's admission to further transports first, on the endpoint dialled from: `MeshEnv.prepare`; its
+  // failure the dial's)
+  // (a dial on the main endpoint: its station's relays given back first, `#dialMain`'s hot part)
+  if on.is_none() && self.has_hot_mode() {
+    self.hot.main_dialing += 1
+    let done = fn(ex : effect::Exit[Link]) -> Unit {
+      self.hot.main_dialing -= 1
+      self.schedule_hot_sync()
+      k(ex)
+    }
+    self.hot_before_main_k(place, fn(hex : effect::Exit[Unit]) -> Unit {
+      match hex {
+        effect::Exit::Interrupted => done(effect::Exit::Interrupted)
+        _ => self.open_prepared_k(place, credentials, fresh, done, on, traceparent)
+      }
+    })
+    return
+  }
+  self.open_prepared_k(place, credentials, fresh, k, on, traceparent)
+}
+
+fn Mesh::open_prepared_k(
+  self : Mesh,
+  place : Place,
+  credentials : (String, Bool, (effect::Exit[Presented]) -> Unit) -> Unit,
+  fresh : Bool,
+  k : (effect::Exit[Link]) -> Unit,
+  on : Option[(String, base_codec::Json)],
+  traceparent : String,
+) -> Unit {
+  match self.options.prepare {
+    None => self.open_in_k(place, credentials, fresh, k, on, traceparent, None)
+    Some(prepare) => {
+      if !is_id(place.peer) {
+        self.open_in_k(place, credentials, fresh, k, on, traceparent, None)
+        return
+      }
+      let endpoint = match on {
+        Some((_, ep)) => ep
+        None => self.endpoint
+      }
+      prepare(place.key(), endpoint, fn(pex : effect::Exit[Option[String]]) -> Unit {
+        match pex {
+          effect::Exit::Succeeded(sc) => self.open_in_k(place, credentials, fresh, k, on, traceparent, sc)
+          effect::Exit::Failed(e) => {
+            self.record("conn dial", fn() -> String { peer_tag(place) + " prepare -> " + text_of(e) })
+            k(effect::Exit::Failed(e))
+          }
+          effect::Exit::Interrupted => k(effect::Exit::Interrupted)
+        }
+      })
+    }
+  }
+}
+
+fn Mesh::open_in_k(
+  self : Mesh,
+  place : Place,
+  credentials : (String, Bool, (effect::Exit[Presented]) -> Unit) -> Unit,
+  fresh : Bool,
+  k : (effect::Exit[Link]) -> Unit,
+  on : Option[(String, base_codec::Json)],
+  traceparent : String,
+  mesh_scope : Option[String],
 ) -> Unit {
   let peer = place.peer
   self.dials_n += 1
@@ -882,6 +977,10 @@ fn Mesh::open_k(
   ]
   if ips.length() > 0 {
     addr_fields.push(("ips", json_strings(ips)))
+  }
+  match mesh_scope {
+    Some(sc) => addr_fields.push(("meshScope", base_codec::json_str(sc)))
+    None => ()
   }
   let addr = base_codec::json_obj(addr_fields)
   let via = match pin {
@@ -1037,6 +1136,7 @@ fn Mesh::open_k(
                                     pin: pin,
                                     fibers: self.fibers,
                                     accepting: Accepting::new(),
+                                    opened_at: began,
                                   }
                                   rk(effect::Exit::Succeeded(link))
                                 }
@@ -1274,7 +1374,7 @@ fn Mesh::adopt(self : Mesh, place : Place, opening : Opening, link : Link) -> Un
 }
 
 fn Mesh::steer_k(self : Mesh, place : Place, opening : Opening, link : Link, k : (effect::Exit[Unit]) -> Unit) -> Unit {
-  effect::sleep_later_k(tick_ms, true, fn(ex : effect::Exit[Unit]) -> Unit {
+  self.steer_sleep_k(place, link, fn(ex : effect::Exit[Unit]) -> Unit {
     match ex {
       effect::Exit::Interrupted => k(effect::Exit::Interrupted)
       effect::Exit::Failed(e) => k(effect::Exit::Failed(e))
@@ -1337,7 +1437,17 @@ fn Mesh::steer_k(self : Mesh, place : Place, opening : Opening, link : Link, k :
                 k(effect::Exit::Succeeded(()))
                 return
               }
-              self.steer_k(place, opening, link, k)
+              // (each way's loss sampled, the station narrowed or relaxed as its tick says: `#steer`)
+              let live = self.live_ways(place)
+              for i in 0..<live.length() {
+                self.sample_link_loss(live[i].link)
+              }
+              self.hot_on_tick_k(place, fn(hex : effect::Exit[Unit]) -> Unit {
+                match hex {
+                  effect::Exit::Interrupted => k(effect::Exit::Interrupted)
+                  _ => self.steer_k(place, opening, link, k)
+                }
+              })
             }
           }
         })
@@ -1600,4 +1710,61 @@ pub fn Backoff::pause_k(self : Backoff, k : (effect::Exit[Unit]) -> Unit) -> Uni
       other => k(other)
     }
   })
+}
+
+/// A link on the main endpoint admitted: the program's `linked` run until it ends, the link closes or is retired
+/// (`mesh.ts` `#adopt`'s `env.linked`), once a link.
+fn Mesh::follow_linked(self : Mesh, place : Place, link : Link) -> Unit {
+  let linked = match self.options.linked {
+    Some(f) => f
+    None => return
+  }
+  if link.pin.is_some() || self.linked_ended.contains(link.uid) || link.ended().is_some() {
+    return
+  }
+  let ended : effect::Deferred[Unit] = effect::Deferred::new()
+  self.linked_ended.set(link.uid, ended)
+  let endpoint = self.endpoint
+  let address = place.key()
+  let _ = self.fibers.fork_named("mesh linked", fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
+    effect::race_first_k(
+      fn(rk : (effect::Exit[Unit]) -> Unit) -> Unit {
+        link.admitted_k(fn(aex : effect::Exit[base_codec::Json]) -> Unit {
+          match aex {
+            effect::Exit::Succeeded(answer) => linked(address, link, endpoint, answer, rk)
+            effect::Exit::Failed(e) => rk(effect::Exit::Failed(e))
+            effect::Exit::Interrupted => rk(effect::Exit::Interrupted)
+          }
+        })
+      },
+      fn(rk : (effect::Exit[Unit]) -> Unit) -> Unit {
+        effect::race_first_k(
+          fn(ck : (effect::Exit[Unit]) -> Unit) -> Unit {
+            link.closed_k(fn(cex : effect::Exit[Closed]) -> Unit {
+              match cex {
+                effect::Exit::Interrupted => ck(effect::Exit::Interrupted)
+                _ => ck(effect::Exit::Succeeded(()))
+              }
+            })
+          },
+          fn(ck : (effect::Exit[Unit]) -> Unit) -> Unit { ended.wait_k(ck) },
+          rk,
+        )
+      },
+      fn(_ex : effect::Exit[Unit]) -> Unit {
+        self.linked_ended.remove(link.uid)
+        fk(effect::Exit::Succeeded(()))
+      },
+    )
+  })
+}
+
+/// A link retired or let go of: its program's `linked` yields at once.
+fn Mesh::linked_end(self : Mesh, link : Link) -> Unit {
+  match self.linked_ended.get(link.uid) {
+    Some(d) => {
+      let _ = d.succeed(())
+    }
+    None => ()
+  }
 }

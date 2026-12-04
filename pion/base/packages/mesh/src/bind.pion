@@ -134,6 +134,8 @@ pub fn Mesh::retune(
   let next_entries = relay_entries_copy(entries)
   self.entries = next_entries
   self.entries_ver += 1
+  self.relax_all_state()
+  self.schedule_hot_sync()
   let ver = self.entries_ver
   if !same {
     self.relays = str_array_copy(relays)

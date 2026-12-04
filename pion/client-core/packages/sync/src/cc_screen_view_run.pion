@@ -86,8 +86,24 @@ fn ClientCore::screen_check_target(self : ClientCore, r : ScreenRun) -> Option[S
   }
 }
 
-fn ClientCore::screen_open_stream(self : ClientCore, r : ScreenRun, sent : ScreenAsk, k : (DuplexOpen) -> Unit) -> () -> Unit {
-  self.station_duplex_k(r.st, "/screens/" + encode_uri_component(r.p.screen) + "/view", [("screen", sent.json(sent.control, r.device))], i18n::tr(r.lang, "core-misc.screen.noWire"), i18n::tr(r.lang, "core-misc.screen.timeout"), k)
+/// A stream of the view asked for (`requests.ts` `screenView`, `mesh-wire.ts` `screen`): `k` told what it came to, the
+/// shell's tap of it (none where nothing here taps it) handed beside one opened.
+fn ClientCore::screen_open_stream(self : ClientCore, r : ScreenRun, sent : ScreenAsk, k : (DuplexOpen, Option[(Int64, Bool, (mesh::Tapped) -> Unit) -> Unit]) -> Unit) -> () -> Unit {
+  let tap : Array[Option[(Int64, Bool, (mesh::Tapped) -> Unit) -> Unit]] = [None]
+  self.station_screen_k(
+    r.st,
+    "/screens/" + encode_uri_component(r.p.screen) + "/view",
+    sent.peek,
+    fn(opus : Bool, datagrams : Int64) -> base_codec::Json { sent.json(sent.control, r.device, opus=opus, datagrams=datagrams) },
+    i18n::tr(r.lang, "core-misc.screen.noWire"),
+    i18n::tr(r.lang, "core-misc.screen.timeout"),
+    fn(got : DuplexOpen) -> Unit {
+      let t = tap[0]
+      tap[0] = None
+      k(got, t)
+    },
+    fn(sock : ScreenSocket) -> Unit { tap[0] = sock.tap_k },
+  )
 }
 
 /// This stream and what it opened beside it let go of.
@@ -134,7 +150,7 @@ fn ClientCore::screen_again(self : ClientCore, r : ScreenRun, s : ScreenStream) 
   let my = s.my
   let next = r.bounds[0].copy()
   next.control = r.wanted[0]
-  let stop = self.screen_open_stream(r, next, fn(got : DuplexOpen) -> Unit {
+  let stop = self.screen_open_stream(r, next, fn(got : DuplexOpen, tap : Option[(Int64, Bool, (mesh::Tapped) -> Unit) -> Unit]) -> Unit {
     if s.done || c.over || my != r.turn[0] {
       match got {
         DuplexOpen::Open(nd) => (nd.close)()
@@ -152,7 +168,7 @@ fn ClientCore::screen_again(self : ClientCore, r : ScreenRun, s : ScreenStream) 
     }
     match got {
       DuplexOpen::Open(nd) => {
-        r.ready = Some((nd, next))
+        r.ready = Some((nd, next, tap))
         r.holding.push(fn() -> Unit { (nd.close)() })
         self.screen_end_stream(r, s, ScreenOutcome::Reopen)
       }
@@ -163,7 +179,7 @@ fn ClientCore::screen_again(self : ClientCore, r : ScreenRun, s : ScreenStream) 
 }
 
 /// One stream opened (`attempt` once it has its socket): read until it ends, is to be opened again, or fails.
-fn ClientCore::screen_opened(self : ClientCore, r : ScreenRun, d : StationDuplex, sent : ScreenAsk) -> Unit {
+fn ClientCore::screen_opened(self : ClientCore, r : ScreenRun, d : StationDuplex, sent : ScreenAsk, tap : Option[(Int64, Bool, (mesh::Tapped) -> Unit) -> Unit]) -> Unit {
   let c = r.c
   let p = r.p
   let lang = r.lang
@@ -200,6 +216,30 @@ fn ClientCore::screen_opened(self : ClientCore, r : ScreenRun, d : StationDuplex
   if s.done {
     return
   }
+  // Its picture and sound read by the shell and said to the app itself where it can (Apple's, Windows' and Android's
+  // shell: no frame through here), what it leaves here the config (its size, for the state) and a video frame's head
+  // after it. A page that takes the pointer alone has it said by the shell too where it taps the view (`cursor`), the
+  // core given only the newest before whatever comes next for it.
+  match tap {
+    None => self.screen_read_stream(r, s, mesh::Tapped::NotTapped)
+    Some(t) =>
+    t(c.id, p.cursor_updates, fn(tapped : mesh::Tapped) -> Unit {
+      if s.done || c.over || my != r.turn[0] {
+        return
+      }
+      self.screen_read_stream(r, s, tapped)
+    })
+  }
+}
+
+/// A stream's frames read as they come, `tapped` as the shell took it (`attempt`'s loop).
+fn ClientCore::screen_read_stream(self : ClientCore, r : ScreenRun, s : ScreenStream, tapped : mesh::Tapped) -> Unit {
+  let c = r.c
+  let p = r.p
+  let lang = r.lang
+  let control = s.sent.control
+  let my = s.my
+  let d = s.d
   let frames = ScreenFrames::new()
   let seen : Array[Bool] = [false]
   let pcm : Array[Bool] = [false]
@@ -221,7 +261,7 @@ fn ClientCore::screen_opened(self : ClientCore, r : ScreenRun, d : StationDuplex
           return
         }
       }
-      match self.screen_frame_came(c, p, r, f, control, seen, pcm) {
+      match self.screen_frame_came(c, p, r, f, control, seen, pcm, tapped) {
         Some(o) => {
           self.screen_end_stream(r, s, o)
           return
@@ -242,9 +282,9 @@ fn ClientCore::screen_attempt(self : ClientCore, r : ScreenRun) -> Unit {
   }
   r.holding.clear()
   match r.ready {
-    Some((d, sent)) => {
+    Some((d, sent, tap)) => {
       r.ready = None
-      self.screen_opened(r, d, sent)
+      self.screen_opened(r, d, sent, tap)
       return
     }
     None => ()
@@ -289,7 +329,7 @@ fn ClientCore::screen_go(self : ClientCore, r : ScreenRun, my : Int) -> Unit {
   }
   let sent = r.bounds[0].copy()
   sent.control = r.wanted[0]
-  let stop = self.screen_open_stream(r, sent, fn(got : DuplexOpen) -> Unit {
+  let stop = self.screen_open_stream(r, sent, fn(got : DuplexOpen, tap : Option[(Int64, Bool, (mesh::Tapped) -> Unit) -> Unit]) -> Unit {
     if c.over || my != r.turn[0] {
       match got {
         DuplexOpen::Open(d) => (d.close)()
@@ -306,7 +346,7 @@ fn ClientCore::screen_go(self : ClientCore, r : ScreenRun, my : Int) -> Unit {
       return
     }
     match got {
-      DuplexOpen::Open(d) => self.screen_opened(r, d, sent)
+      DuplexOpen::Open(d) => self.screen_opened(r, d, sent, tap)
       other => self.screen_run(r, ScreenOutcome::Failed(other))
     }
   })
@@ -489,7 +529,12 @@ fn ClientCore::screen_frame_came(
   control : Bool,
   seen : Array[Bool],
   pcm : Array[Bool],
+  tapped : mesh::Tapped,
 ) -> Option[ScreenOutcome] {
+  let tapped_any = match tapped {
+    mesh::Tapped::NotTapped => false
+    _ => true
+  }
   let lang = self.lang
   match f {
     StationFrame::Config(codec, width, height, description, region) => {
@@ -516,7 +561,9 @@ fn ClientCore::screen_frame_came(
         Some(rg) => cf.push(("region", rg.json()))
         None => ()
       }
-      let _ = self.open_call_progress(c, base_codec::json_obj([("config", base_codec::json_obj(cf))]), bytes=description)
+      if !tapped_any {
+        let _ = self.open_call_progress(c, base_codec::json_obj([("config", base_codec::json_obj(cf))]), bytes=description)
+      }
       if changed {
         let _ = (r.tell)()
       }
@@ -531,7 +578,9 @@ fn ClientCore::screen_frame_came(
         run_set(r, "phase", base_codec::json_str("live"))
         let _ = (r.tell)()
       }
-      let _ = self.open_call_progress(c, base_codec::json_obj([("frame", base_codec::json_obj([("key", base_codec::json_bool(key)), ("ts", base_codec::json_int64(ts))]))]), bytes=Some(data))
+      if !tapped_any {
+        let _ = self.open_call_progress(c, base_codec::json_obj([("frame", base_codec::json_obj([("key", base_codec::json_bool(key)), ("ts", base_codec::json_int64(ts))]))]), bytes=Some(data))
+      }
     }
     StationFrame::AudioConfig(codec) => {
       // PCM is said to the page as it is; Opus only what taps the view decodes: here it plays none.
@@ -573,7 +622,12 @@ fn ClientCore::screen_frame_came(
       if !p.cursor_updates {
         let _ = (r.tell)()
       } else {
-        let _ = self.open_call_progress(c, base_codec::json_obj([("cursor", base_codec::json_obj_get(r.state, "cursor").unwrap_or(base_codec::json_null()))]))
+        match tapped {
+          mesh::Tapped::TappedCursor => ()
+          _ => {
+            let _ = self.open_call_progress(c, base_codec::json_obj([("cursor", base_codec::json_obj_get(r.state, "cursor").unwrap_or(base_codec::json_null()))]))
+          }
+        }
       }
     }
     StationFrame::CursorImage(shape, w, h, hx, hy, data) => {

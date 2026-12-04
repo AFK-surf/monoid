@@ -232,5 +232,18 @@ pub fn StationStreams::with_build(self : StationStreams, own : BuildSaid) -> Sta
         d(method_name, path, with_build_header(headers, own.build), more, k)
       })
     },
+    screen_k: match self.screen_k {
+      None => None
+      Some(d) =>
+      Some(fn(
+        path : String,
+        headers : Array[(String, String)],
+        peek : Bool,
+        ask_of : (Bool, Int64) -> base_codec::Json,
+        k : (effect::Exit[ScreenSocket]) -> Unit,
+      ) -> Unit {
+        d(path, with_build_header(headers, own.build), peek, ask_of, k)
+      })
+    },
   }
 }

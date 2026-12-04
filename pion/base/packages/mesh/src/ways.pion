@@ -430,6 +430,8 @@ fn Mesh::now_on(self : Mesh, place : Place, link : Link) -> Unit {
   if link.answer.is_some() {
     self.heard(place, link)
   }
+  self.follow_linked(place, link)
+  self.hot_adopted(place, link)
   self.steer_if(place)
 }
 
@@ -450,6 +452,8 @@ fn Mesh::adopt_way(self : Mesh, place : Place, link : Link) -> Unit {
   if link.answer.is_some() {
     self.heard(place, link)
   }
+  self.follow_linked(place, link)
+  self.hot_adopted(place, link)
   self.tell_health(place)
   self.steer_if(place)
 }
@@ -870,6 +874,7 @@ fn Mesh::retire(self : Mesh, place : Place, way : Way) -> Unit {
   ws.all = kept
   let link = way.link
   self.retiring.push(link)
+  self.linked_end(link)
   let _ = self.fibers.fork_named("mesh retire", fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
     effect::sleep_later_k(retire_ms, true, fn(ex : effect::Exit[Unit]) -> Unit {
       match ex {
@@ -1483,6 +1488,7 @@ fn Mesh::turn_off(self : Mesh, place : Place, off : Array[String]) -> Unit {
     return
   }
   ws.off = norm
+  self.relax_station_state(place.peer)
   let cur = self.current(place.peer, link_scope=place.link_scope)
   for i in 0..<ws.all.length() {
     let l = ws.all[i].link

@@ -162,7 +162,7 @@ fn Mesh::check_woken(self : Mesh, place : Place, opening : Opening, link : Link,
           fk(effect::Exit::Succeeded(()))
           return
         }
-        // (the TypeScript mesh relaxes the peer's narrowed hot relays here: this mesh narrows none)
+        self.relax_station(place.peer)
         if self.woke.gen == gen && self.woke.told != gen {
           self.woke.told = gen
           self.tell_network_change("short wake check timed out")

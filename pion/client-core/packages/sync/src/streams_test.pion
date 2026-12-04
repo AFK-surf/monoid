@@ -29,6 +29,8 @@ struct SxDuplex {
   wrote : Array[Bytes]
   takes : Array[(effect::Exit[Option[Bytes]]) -> Unit]
   mut closed : Bool
+  /// How many times its reader asked for a piece.
+  mut asked : Int
 }
 
 fn SxDuplex::give(self : SxDuplex, piece : Bytes) -> Unit {
@@ -52,10 +54,21 @@ struct SxStation {
   /// Opens held until answered (`answer_open`): their `k`.
   open_ks : Array[(effect::Exit[StationDuplex]) -> Unit]
   mut duplex : Bool
+  /// A screen's view's own way (`screen_k`): none, opened as any stream both ways; else whether what taps it decodes
+  /// Opus and the token its frames are taken under as datagrams (0: none).
+  mut screen : Option[(Bool, Int64)]
+  /// What the shell's tap answers (none: no tap), whether it holds its answer for the test (`tap_ks`), and each tap
+  /// asked (`<call> <cursor>`).
+  mut tap_says : Option[mesh::Tapped]
+  mut tap_held : Bool
+  tap_ks : Array[(mesh::Tapped) -> Unit]
+  taps : Array[String]
+  /// Each screen open's `peek`.
+  peeks : Array[Bool]
 }
 
 fn SxStation::new() -> SxStation {
-  SxStation::{ reads: [], opens: [], open_ks: [], duplex: true }
+  SxStation::{ reads: [], opens: [], open_ks: [], duplex: true, screen: None, tap_says: None, tap_held: false, tap_ks: [], taps: [], peeks: [] }
 }
 
 fn SxStation::streams(self : SxStation) -> StationStreams {
@@ -79,11 +92,49 @@ fn SxStation::streams(self : SxStation) -> StationStreams {
         more : Array[(String, base_codec::Json)],
         k : (effect::Exit[StationDuplex]) -> Unit,
       ) -> Unit {
-        self.opens.push(SxDuplex::{ path, more: base_codec::json_stringify(base_codec::json_obj(more)), wrote: [], takes: [], closed: false })
+        self.opens.push(SxDuplex::{ path, more: base_codec::json_stringify(base_codec::json_obj(more)), wrote: [], takes: [], closed: false, asked: 0 })
         self.open_ks.push(k)
       })
     } else {
       None
+    },
+    screen_k: match self.screen {
+      None => None
+      Some((opus, token)) =>
+      Some(fn(
+        path : String,
+        _h : Array[(String, String)],
+        peek : Bool,
+        ask_of : (Bool, Int64) -> base_codec::Json,
+        k : (effect::Exit[ScreenSocket]) -> Unit,
+      ) -> Unit {
+        self.peeks.push(peek)
+        let taken = if peek { 0L } else { token }
+        self.opens.push(SxDuplex::{ path, more: base_codec::json_stringify(base_codec::json_obj([("screen", ask_of(opus, taken))])), wrote: [], takes: [], closed: false, asked: 0 })
+        self.open_ks.push(fn(ex : effect::Exit[StationDuplex]) -> Unit {
+          match ex {
+            effect::Exit::Succeeded(d) =>
+            k(effect::Exit::Succeeded(ScreenSocket::{
+              d,
+              tap_k: match self.tap_says {
+                None => None
+                Some(said) =>
+                Some(fn(call : Int64, cursor : Bool, tk : (mesh::Tapped) -> Unit) -> Unit {
+                  self.taps.push(call.to_string() + " " + cursor.to_string())
+                  if self.tap_held {
+                    self.tap_ks.push(tk)
+                  } else {
+                    tk(said)
+                  }
+                })
+              },
+              datagrams: taken > 0L,
+            }))
+            effect::Exit::Failed(e) => k(effect::Exit::Failed(e))
+            effect::Exit::Interrupted => k(effect::Exit::Interrupted)
+          }
+        })
+      })
     },
   }
 }
@@ -97,6 +148,7 @@ fn SxStation::answer_open(self : SxStation, status : Int, said : String) -> SxDu
     status,
     headers: [],
     take_k: fn(tk : (effect::Exit[Option[Bytes]]) -> Unit) -> Unit {
+      d.asked += 1
       if body.length() > 0 {
         let b = body[0]
         body.clear()
