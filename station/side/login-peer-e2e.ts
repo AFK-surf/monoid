@@ -13,6 +13,8 @@ import { type ChildProcess, execFileSync, spawn } from "node:child_process";
 import { chmodSync, closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { endRunner, groupAlive } from "../src/agents/process.ts";
+import { liveRunners } from "../src/agents/runner.ts";
 // The core, as the desktop app runs it: imported by its path at run time (see lock-e2e.ts).
 const CORE = "../../client/core-ts/src/hosts/node.ts";
 type CoreAuth = { needsAuth(name: string): boolean; whenReady(): Promise<void>; takeMessage(m: unknown): boolean; callAuth(name: string, params: unknown): unknown };
@@ -57,7 +59,22 @@ function stopWhenAsked(child: ChildProcess): () => Promise<void> {
   };
 }
 
-const stopStations: Array<() => Promise<void>> = [];
+const stations: Array<{ data: string; stop: () => Promise<void> }> = [];
+
+async function stopStations() {
+  const stopped = await Promise.allSettled(stations.map(async ({ data, stop }) => {
+    await stop();
+    // A station leaves warm runners for its successor. This test has no successor.
+    const runners = await liveRunners(data, { strict: true });
+    for (const info of runners) await endRunner(data, info.id, "peer login test finished", info);
+    const remaining = await liveRunners(data, { strict: true });
+    if (remaining.length > 0 || runners.some((info) => groupAlive(info.pgid))) {
+      throw new Error("peer login test left a live runner or agent under " + data);
+    }
+    if (runners.length > 0) console.log("Stopped %d warm runner(s) in %s", runners.length, data);
+  }));
+  for (const result of stopped) if (result.status === "rejected") throw result.reason;
+}
 
 // ── the cloud ──
 
@@ -132,7 +149,7 @@ function run(s: Station) {
   const log = openSync(join(s.data, "../station.log"), "a");
   try {
     const child = spawn(launcher(), ["run", "--app", join(s.data, "../app"), "--data", s.data], { env: env(), stdio: ["ignore", log, log] });
-    stopStations.push(stopWhenAsked(child));
+    stations.push({ data: s.data, stop: stopWhenAsked(child) });
   } finally {
     closeSync(log);
   }
@@ -246,7 +263,6 @@ try {
   console.error("e2e stopped:", e);
   if (cloudStderr.trim()) console.error("dev cloud stderr:\n" + cloudStderr.trim());
 } finally {
-  await Promise.all(stopStations.map((stop) => stop()));
-  await stopCloud?.();
+  try { await stopStations(); } finally { await stopCloud?.(); }
 }
 process.exit(ok ? 0 : 1);
