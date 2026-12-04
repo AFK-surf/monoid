@@ -6,7 +6,7 @@
 // source_commit: ea2f6be96149cfe5ddb109105dde9063c74d3e8e
 // api_map_sha256: 5353ca3b09bc2d76765310b5aa04e253d1d8a1c44dfc9e7dcc0cf6f2b2b5599c
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
-// abi-sha256: 16290165742e90658c05596132392d49b9ba28586c14d41ba105cafad427c338
+// abi-sha256: 428b5c9519c7f635278231d888bf80672e6f3b3a1e950adac072063e5b70aeac
 
 import "mbt_compat"
 import "sf"
@@ -80,7 +80,7 @@ fn side_tab_title(f : TabFull) -> String {
       svc("android-chat.preview.service")
     } else if f.tab.starts_with("file:") {
       match (match mbt_compat::mbt_json_parse(mbt_compat::str_exact_view(f.tab, start=mbt_compat::utf16_len("file:"))) { Ok(__mbt_ok_26) => Some(__mbt_ok_26), Err(_) => None }) {
-        __mbt_mc_1560 => match __mbt_mc_1560 { Some(mbt_compat::MbtJson::Array(__mbt_ap_1559)) => if __mbt_ap_1559.length() == 3 { let __mbt_el_1561 = __mbt_ap_1559[0]; let __mbt_el_1562 = __mbt_ap_1559[1]; let __mbt_el_1563 = __mbt_ap_1559[2]; match (__mbt_el_1561, __mbt_el_1562, __mbt_el_1563) { (_, mbt_compat::MbtJson::String(__mbt_pb_path_1557), mbt_compat::MbtJson::String(__mbt_pb_name_1558)) => { let path = __mbt_pb_path_1557; let name = __mbt_pb_name_1558; if name != "" { name } else { path } }, _ => match __mbt_mc_1560 { _ => "" } } } else { match __mbt_mc_1560 { _ => "" } }, _ => match __mbt_mc_1560 { _ => "" } }
+        __mbt_mc_1578 => match __mbt_mc_1578 { Some(mbt_compat::MbtJson::Array(__mbt_ap_1577)) => if __mbt_ap_1577.length() == 3 { let __mbt_el_1579 = __mbt_ap_1577[0]; let __mbt_el_1580 = __mbt_ap_1577[1]; let __mbt_el_1581 = __mbt_ap_1577[2]; match (__mbt_el_1579, __mbt_el_1580, __mbt_el_1581) { (_, mbt_compat::MbtJson::String(__mbt_pb_path_1575), mbt_compat::MbtJson::String(__mbt_pb_name_1576)) => { let path = __mbt_pb_path_1575; let name = __mbt_pb_name_1576; if name != "" { name } else { path } }, _ => match __mbt_mc_1578 { _ => "" } } } else { match __mbt_mc_1578 { _ => "" } }, _ => match __mbt_mc_1578 { _ => "" } }
       }
     } else {
       ""

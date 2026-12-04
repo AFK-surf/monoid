@@ -6,7 +6,7 @@
 // source_commit: ea2f6be96149cfe5ddb109105dde9063c74d3e8e
 // api_map_sha256: 5353ca3b09bc2d76765310b5aa04e253d1d8a1c44dfc9e7dcc0cf6f2b2b5599c
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
-// abi-sha256: 6d34ca399f01d23a1a0d5d06d7eaeafc3b117be7f0d9dc6141d0019a94467bd8
+// abi-sha256: 4c5ba787bcce12611adef46772d51d6929c2105ac2fcfd53327e37deb1a323ff
 
 import "mbt_compat"
 import "sfbase"
@@ -27,7 +27,7 @@ fn rv_send(t : ui::Tester) -> Unit {
       t.type_text(rk_reply)
       t.key(ui::key_code_enter)
     }
-    _ => { { let __mbt_aa_7021 = "no composer field"; panic("abort: fail at chat_reply_handover_wbtest.mbt:6: " + __mbt_aa_7021) } }
+    _ => { { let __mbt_aa_7023 = "no composer field"; panic("abort: fail at chat_reply_handover_wbtest.mbt:6: " + __mbt_aa_7023) } }
   }
 }
 
@@ -58,8 +58,8 @@ fn rv_drawn_once(name : String, steps : Array[(Double, Array[mbt_compat::MbtJson
   }
   t.run_for(ui::move_most_ms + rk_settle_extra_ms)
   let seen = rk_reply_drawn()
-  { let __mbt_aa_7022 = seen.length(); let __mbt_aa_7023 = 1; let __mbt_aa_7024 : String = "\{name}: expected reply drawn once, got \{seen.length()}"; if !(__mbt_aa_7022 == __mbt_aa_7023) { panic("assert_eq failed at chat_reply_handover_wbtest.mbt:47" + ": " + __mbt_aa_7024) } }
-  { let __mbt_aa_7025 = seen[0].alpha > 0.99 && seen[0].h > 10.0; let __mbt_aa_7026 : String = "\{name}: expected full alpha and height"; if !(__mbt_aa_7025) { panic("assertion failed at chat_reply_handover_wbtest.mbt:48: " + __mbt_aa_7026) } }
+  { let __mbt_aa_7024 = seen.length(); let __mbt_aa_7025 = 1; let __mbt_aa_7026 : String = "\{name}: expected reply drawn once, got \{seen.length()}"; if !(__mbt_aa_7024 == __mbt_aa_7025) { panic("assert_eq failed at chat_reply_handover_wbtest.mbt:47" + ": " + __mbt_aa_7026) } }
+  { let __mbt_aa_7027 = seen[0].alpha > 0.99 && seen[0].h > 10.0; let __mbt_aa_7028 : String = "\{name}: expected full alpha and height"; if !(__mbt_aa_7027) { panic("assertion failed at chat_reply_handover_wbtest.mbt:48: " + __mbt_aa_7028) } }
   t.run_for(rv_past_check_ms)
 }
 
@@ -129,9 +129,9 @@ test "reply under a pending card delivered while parked stays drawn after waking
   }
   t.run_for(ui::move_most_ms + rk_settle_extra_ms)
   let seen = rk_reply_drawn()
-  { let __mbt_aa_7027 = seen.length(); let __mbt_aa_7028 = 1; let __mbt_aa_7029 : String = "parked-wake: expected reply drawn once, got \{seen.length()}"; if !(__mbt_aa_7027 == __mbt_aa_7028) { panic("assert_eq failed at chat_reply_handover_wbtest.mbt:138" + ": " + __mbt_aa_7029) } }
-  { let __mbt_aa_7030 = seen[0].alpha > 0.99 && seen[0].h > 10.0; let __mbt_aa_7031 : String = "parked-wake: expected full alpha and height"; if !(__mbt_aa_7030) { panic("assertion failed at chat_reply_handover_wbtest.mbt:139: " + __mbt_aa_7031) } }
-  { let __mbt_aa_7032 = mbt_compat::opt_unwrap(rk_chat_list()).count; let __mbt_aa_7033 = before_count + 2; let __mbt_aa_7034 : String = "parked-wake: expected reply + working row in list"; if !(__mbt_aa_7032 == __mbt_aa_7033) { panic("assert_eq failed at chat_reply_handover_wbtest.mbt:140" + ": " + __mbt_aa_7034) } }
+  { let __mbt_aa_7029 = seen.length(); let __mbt_aa_7030 = 1; let __mbt_aa_7031 : String = "parked-wake: expected reply drawn once, got \{seen.length()}"; if !(__mbt_aa_7029 == __mbt_aa_7030) { panic("assert_eq failed at chat_reply_handover_wbtest.mbt:138" + ": " + __mbt_aa_7031) } }
+  { let __mbt_aa_7032 = seen[0].alpha > 0.99 && seen[0].h > 10.0; let __mbt_aa_7033 : String = "parked-wake: expected full alpha and height"; if !(__mbt_aa_7032) { panic("assertion failed at chat_reply_handover_wbtest.mbt:139: " + __mbt_aa_7033) } }
+  { let __mbt_aa_7034 = mbt_compat::opt_unwrap(rk_chat_list()).count; let __mbt_aa_7035 = before_count + 2; let __mbt_aa_7036 : String = "parked-wake: expected reply + working row in list"; if !(__mbt_aa_7034 == __mbt_aa_7035) { panic("assert_eq failed at chat_reply_handover_wbtest.mbt:140" + ": " + __mbt_aa_7036) } }
   t.run_for(rv_past_check_ms)
 }
 
@@ -149,7 +149,7 @@ fn rv_faults_sending(sent : Result[mbt_compat::MbtJson, mbt_compat::MbtJson], go
   let told : Array[String] = []
   view::faults_stop.v = false
   view::fault_told.v = Some(fn(said) { told.push(said) })
-  let __mbt_defer_fn_7035 = fn() -> Unit {
+  let __mbt_defer_fn_7037 = fn() -> Unit {
     {
       view::faults_stop.v = true
       view::fault_told.v = Option::None
@@ -160,9 +160,9 @@ fn rv_faults_sending(sent : Result[mbt_compat::MbtJson, mbt_compat::MbtJson], go
   let (t, held) = rk_open("t1", sent=sent)
   rv_send(t)
   go(t, held)
-  let __mbt_defer_res_7036 = told
-  __mbt_defer_fn_7035()
-  __mbt_defer_res_7036
+  let __mbt_defer_res_7038 = told
+  __mbt_defer_fn_7037()
+  __mbt_defer_res_7038
 }
 
 ///|
@@ -172,11 +172,11 @@ test "words sent while their station cannot be reached are in the outbox at once
     rk_change(held, [mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("path", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::String("outbox")])), ("set", mbt_compat::MbtJson::Array([rv_out_held("out-offline-1")]))]))])
     t.run_for(ui::move_most_ms + rk_settle_extra_ms)
     let seen = rk_reply_drawn()
-    { let __mbt_aa_7037 = seen.length(); let __mbt_aa_7038 = 1; let __mbt_aa_7039 : String = "expected the outbox's reply drawn once, got \{seen.length()}"; if !(__mbt_aa_7037 == __mbt_aa_7038) { panic("assert_eq failed at chat_reply_handover_wbtest.mbt:185" + ": " + __mbt_aa_7039) } }
+    { let __mbt_aa_7039 = seen.length(); let __mbt_aa_7040 = 1; let __mbt_aa_7041 : String = "expected the outbox's reply drawn once, got \{seen.length()}"; if !(__mbt_aa_7039 == __mbt_aa_7040) { panic("assert_eq failed at chat_reply_handover_wbtest.mbt:185" + ": " + __mbt_aa_7041) } }
     t.run_for(rv_past_check_ms)
-    { let __mbt_aa_7040 = rk_reply_drawn().length(); let __mbt_aa_7041 = 1; let __mbt_aa_7042 : String = "expected the outbox's reply still drawn"; if !(__mbt_aa_7040 == __mbt_aa_7041) { panic("assert_eq failed at chat_reply_handover_wbtest.mbt:187" + ": " + __mbt_aa_7042) } }
+    { let __mbt_aa_7042 = rk_reply_drawn().length(); let __mbt_aa_7043 = 1; let __mbt_aa_7044 : String = "expected the outbox's reply still drawn"; if !(__mbt_aa_7042 == __mbt_aa_7043) { panic("assert_eq failed at chat_reply_handover_wbtest.mbt:187" + ": " + __mbt_aa_7044) } }
   })
-  { let __mbt_aa_7043 = told; if !(__mbt_aa_7043 == []) { panic("assert_eq failed at chat_reply_handover_wbtest.mbt:189") } }
+  { let __mbt_aa_7045 = told; if !(__mbt_aa_7045 == []) { panic("assert_eq failed at chat_reply_handover_wbtest.mbt:189") } }
 }
 
 ///|
@@ -184,7 +184,7 @@ test "words the core refused go back to the composer and no fault says they went
   let told = rv_faults_sending(Err(mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("code", mbt_compat::MbtJson::String("invalid_params")), ("message", mbt_compat::MbtJson::String("refused"))]))), fn(t, _) {
     t.run_for(rv_past_check_ms)
   })
-  { let __mbt_aa_7044 = told; if !(__mbt_aa_7044 == []) { panic("assert_eq failed at chat_reply_handover_wbtest.mbt:197") } }
+  { let __mbt_aa_7046 = told; if !(__mbt_aa_7046 == []) { panic("assert_eq failed at chat_reply_handover_wbtest.mbt:197") } }
 }
 
 ///|
@@ -211,7 +211,7 @@ test "words kept in the outbox that never show in the list are still told as uns
     rk_change(held, [mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("path", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::String("outbox")])), ("set", mbt_compat::MbtJson::Array([]))]))])
     t.run_for(rv_past_check_ms)
   })
-  { let __mbt_aa_7045 = mbt_compat::arr_iter(told).any(fn(s) { s.starts_with("chat sent unseen:") }); let __mbt_aa_7046 : String = "told: \{told.join(" | ")}"; if !(__mbt_aa_7045) { panic("assertion failed at chat_reply_handover_wbtest.mbt:224: " + __mbt_aa_7046) } }
+  { let __mbt_aa_7047 = mbt_compat::arr_iter(told).any(fn(s) { s.starts_with("chat sent unseen:") }); let __mbt_aa_7048 : String = "told: \{told.join(" | ")}"; if !(__mbt_aa_7047) { panic("assertion failed at chat_reply_handover_wbtest.mbt:224: " + __mbt_aa_7048) } }
 }
 
 ///|
@@ -224,9 +224,9 @@ test "words kept in the outbox the viewer deletes before they are looked for are
     t.run_for(rk_core_echo_ms)
     rk_change(held, [mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("path", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::String("outbox")])), ("set", mbt_compat::MbtJson::Array([]))]))])
     t.run_for(rv_past_check_ms)
-    { let __mbt_aa_7047 = rk_reply_drawn().length(); let __mbt_aa_7048 = 0; let __mbt_aa_7049 : String = "expected the deleted reply gone"; if !(__mbt_aa_7047 == __mbt_aa_7048) { panic("assert_eq failed at chat_reply_handover_wbtest.mbt:237" + ": " + __mbt_aa_7049) } }
+    { let __mbt_aa_7049 = rk_reply_drawn().length(); let __mbt_aa_7050 = 0; let __mbt_aa_7051 : String = "expected the deleted reply gone"; if !(__mbt_aa_7049 == __mbt_aa_7050) { panic("assert_eq failed at chat_reply_handover_wbtest.mbt:237" + ": " + __mbt_aa_7051) } }
   })
-  { let __mbt_aa_7050 = told; if !(__mbt_aa_7050 == []) { panic("assert_eq failed at chat_reply_handover_wbtest.mbt:239") } }
+  { let __mbt_aa_7052 = told; if !(__mbt_aa_7052 == []) { panic("assert_eq failed at chat_reply_handover_wbtest.mbt:239") } }
 }
 
 ///|
@@ -243,22 +243,22 @@ test "words sent from a chat left before they are looked for leave no timer and 
   let serial = signals::untracked(fn() { sfbase::app.nav.top_stay().0 })
   tree.event(t.time(), fn() { sfbase::open_chat(other) })
   t.run_for(rv_switch_past_ms)
-  { let __mbt_aa_7051 = signals::untracked(fn() { sfbase::app.nav.is_kept_left(serial) }); let __mbt_aa_7052 : String = "expected the chat left put by"; if !(__mbt_aa_7051) { panic("assertion failed at chat_reply_handover_wbtest.mbt:256: " + __mbt_aa_7052) } }
-  { let __mbt_aa_7053 = tree.due_count(); let __mbt_aa_7054 = t.subtree_timeline_count(tree.root()); let __mbt_aa_7055 : String = "0 parked timers after leaving the chat"; if !(__mbt_aa_7053 == __mbt_aa_7054) { panic("assert_eq failed at chat_reply_handover_wbtest.mbt:257" + ": " + __mbt_aa_7055) } }
+  { let __mbt_aa_7053 = signals::untracked(fn() { sfbase::app.nav.is_kept_left(serial) }); let __mbt_aa_7054 : String = "expected the chat left put by"; if !(__mbt_aa_7053) { panic("assertion failed at chat_reply_handover_wbtest.mbt:256: " + __mbt_aa_7054) } }
+  { let __mbt_aa_7055 = tree.due_count(); let __mbt_aa_7056 = t.subtree_timeline_count(tree.root()); let __mbt_aa_7057 : String = "0 parked timers after leaving the chat"; if !(__mbt_aa_7055 == __mbt_aa_7056) { panic("assert_eq failed at chat_reply_handover_wbtest.mbt:257" + ": " + __mbt_aa_7057) } }
   // (what was sent gone from the core's outbox while put by: its list without it as it is woken)
   rk_change(held, [mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("path", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::String("outbox")])), ("set", mbt_compat::MbtJson::Array([]))]))])
   t.run_for(rv_past_check_ms)
   tree.event(t.time(), fn() { sfbase::open_chat(rk_ref) })
   t.run_for(rv_switch_past_ms)
-  { let __mbt_aa_7056 = signals::untracked(fn() { sfbase::app.nav.top_stay().0 }); let __mbt_aa_7057 = serial; let __mbt_aa_7058 : String = "expected the chat put by woken"; if !(__mbt_aa_7056 == __mbt_aa_7057) { panic("assert_eq failed at chat_reply_handover_wbtest.mbt:263" + ": " + __mbt_aa_7058) } }
+  { let __mbt_aa_7058 = signals::untracked(fn() { sfbase::app.nav.top_stay().0 }); let __mbt_aa_7059 = serial; let __mbt_aa_7060 : String = "expected the chat put by woken"; if !(__mbt_aa_7058 == __mbt_aa_7059) { panic("assert_eq failed at chat_reply_handover_wbtest.mbt:263" + ": " + __mbt_aa_7060) } }
   t.run_for(rv_past_check_ms)
-  { let __mbt_aa_7059 = looking(); let __mbt_aa_7060 : String = "expected nothing looked for as the chat is woken"; if __mbt_aa_7059 { panic("assertion failed at chat_reply_handover_wbtest.mbt:265: " + __mbt_aa_7060) } }
+  { let __mbt_aa_7061 = looking(); let __mbt_aa_7062 : String = "expected nothing looked for as the chat is woken"; if __mbt_aa_7061 { panic("assertion failed at chat_reply_handover_wbtest.mbt:265: " + __mbt_aa_7062) } }
   rv_send(t)
-  { let __mbt_aa_7061 = looking(); let __mbt_aa_7062 : String = "expected the next words sent looked for"; if !(__mbt_aa_7061) { panic("assertion failed at chat_reply_handover_wbtest.mbt:267: " + __mbt_aa_7062) } }
+  { let __mbt_aa_7063 = looking(); let __mbt_aa_7064 : String = "expected the next words sent looked for"; if !(__mbt_aa_7063) { panic("assertion failed at chat_reply_handover_wbtest.mbt:267: " + __mbt_aa_7064) } }
   t.run_for(rk_core_echo_ms)
   rk_change(held, [mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("path", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::String("outbox")])), ("set", mbt_compat::MbtJson::Array([rv_out_held("out-offline-2")]))]))])
   t.run_for(rv_past_check_ms)
-  { let __mbt_aa_7063 = rk_reply_drawn().length(); let __mbt_aa_7064 = 1; let __mbt_aa_7065 : String = "expected the next reply drawn once"; if !(__mbt_aa_7063 == __mbt_aa_7064) { panic("assert_eq failed at chat_reply_handover_wbtest.mbt:271" + ": " + __mbt_aa_7065) } }
-  { let __mbt_aa_7066 = looking(); let __mbt_aa_7067 : String = "expected no timer left once looked for"; if __mbt_aa_7066 { panic("assertion failed at chat_reply_handover_wbtest.mbt:272: " + __mbt_aa_7067) } }
-  { let __mbt_aa_7068 = tree.due_count(); let __mbt_aa_7069 = t.subtree_timeline_count(tree.root()); let __mbt_aa_7070 : String = "0 parked timers once looked for"; if !(__mbt_aa_7068 == __mbt_aa_7069) { panic("assert_eq failed at chat_reply_handover_wbtest.mbt:273" + ": " + __mbt_aa_7070) } }
+  { let __mbt_aa_7065 = rk_reply_drawn().length(); let __mbt_aa_7066 = 1; let __mbt_aa_7067 : String = "expected the next reply drawn once"; if !(__mbt_aa_7065 == __mbt_aa_7066) { panic("assert_eq failed at chat_reply_handover_wbtest.mbt:271" + ": " + __mbt_aa_7067) } }
+  { let __mbt_aa_7068 = looking(); let __mbt_aa_7069 : String = "expected no timer left once looked for"; if __mbt_aa_7068 { panic("assertion failed at chat_reply_handover_wbtest.mbt:272: " + __mbt_aa_7069) } }
+  { let __mbt_aa_7070 = tree.due_count(); let __mbt_aa_7071 = t.subtree_timeline_count(tree.root()); let __mbt_aa_7072 : String = "0 parked timers once looked for"; if !(__mbt_aa_7070 == __mbt_aa_7071) { panic("assert_eq failed at chat_reply_handover_wbtest.mbt:273" + ": " + __mbt_aa_7072) } }
 }

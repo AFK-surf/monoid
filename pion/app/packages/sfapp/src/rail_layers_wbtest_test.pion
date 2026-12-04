@@ -6,7 +6,7 @@
 // source_commit: ea2f6be96149cfe5ddb109105dde9063c74d3e8e
 // api_map_sha256: 5353ca3b09bc2d76765310b5aa04e253d1d8a1c44dfc9e7dcc0cf6f2b2b5599c
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
-// abi-sha256: 6d34ca399f01d23a1a0d5d06d7eaeafc3b117be7f0d9dc6141d0019a94467bd8
+// abi-sha256: 4c5ba787bcce12611adef46772d51d6929c2105ac2fcfd53327e37deb1a323ff
 
 import "mbt_compat"
 import "motion"
@@ -18,9 +18,9 @@ test "rail: the list of transfers opens beside the rail, out of it, not over it 
   t.run_for(motion::presence_in_ms)
   // the workspace in view's mark: 3 wide, in the rail's margin
   let bar = mbt_compat::arr_search_by(t.drawn_rects(), fn(r) { r.2 == 3.0 && r.0 < 12.0 && r.3 > 6.0 && r.3 < 20.0 })
-  { let __mbt_aa_24658 = bar is Some(_); let __mbt_aa_24659 : String = "no mark of the workspace in view"; if !(__mbt_aa_24658) { panic("assertion failed at rail_layers_wbtest.mbt:7: " + __mbt_aa_24659) } }
+  { let __mbt_aa_24709 = bar is Some(_); let __mbt_aa_24710 : String = "no mark of the workspace in view"; if !(__mbt_aa_24709) { panic("assertion failed at rail_layers_wbtest.mbt:7: " + __mbt_aa_24710) } }
   match t.find("传输") {
-    Some((x, _)) => { let __mbt_aa_24660 = x >= sfdesk::rail_w; let __mbt_aa_24661 : String = "its title at \{mbt_compat::double_to_string(x)}, in the rail (\{mbt_compat::double_to_string(sfdesk::rail_w)})"; if !(__mbt_aa_24660) { panic("assertion failed at rail_layers_wbtest.mbt:9: " + __mbt_aa_24661) } }
-    Option::None => { let __mbt_aa_24662 = "no list of transfers"; panic("abort: fail at rail_layers_wbtest.mbt:10: " + __mbt_aa_24662) }
+    Some((x, _)) => { let __mbt_aa_24711 = x >= sfdesk::rail_w; let __mbt_aa_24712 : String = "its title at \{mbt_compat::double_to_string(x)}, in the rail (\{mbt_compat::double_to_string(sfdesk::rail_w)})"; if !(__mbt_aa_24711) { panic("assertion failed at rail_layers_wbtest.mbt:9: " + __mbt_aa_24712) } }
+    Option::None => { let __mbt_aa_24713 = "no list of transfers"; panic("abort: fail at rail_layers_wbtest.mbt:10: " + __mbt_aa_24713) }
   }
 }

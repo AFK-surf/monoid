@@ -6,7 +6,7 @@
 // source_commit: ea2f6be96149cfe5ddb109105dde9063c74d3e8e
 // api_map_sha256: 5353ca3b09bc2d76765310b5aa04e253d1d8a1c44dfc9e7dcc0cf6f2b2b5599c
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
-// abi-sha256: 1a18b7943b460acb63edbcd2f6e83bb3edd47d1685aeb08ecfb083d0286a679f
+// abi-sha256: 0f3d100f71e71b04a7d1a651af8b2aba1d39e9f67282079d7737016417fbda09
 
 import "mbt_compat"
 import "settings"
@@ -287,7 +287,7 @@ fn notice_words_node(v : view::View, here : MessageNodeHere, m : () -> sfbase::M
         .words_runs(.By(runs), loc="src/sfpages/message_notice_node.mbt:323:9-324:30@stillfail")
         .words_look(.By(fn() { ui::style_words(style(open())) }), loc="src/sfpages/message_notice_node.mbt:323:9-325:65@stillfail")
         .runs_look(.By(fn() {
-          { let __mbt_su_b_5462 : view::RunsLook = view::runs_plain; view::RunsLook::{ link: if m().notice_failed { sf::theme().p.red } else { sf::theme().p.text }, pressed: __mbt_su_b_5462.pressed, code_ink: __mbt_su_b_5462.code_ink, code_ground: __mbt_su_b_5462.code_ground, code_scale: __mbt_su_b_5462.code_scale, words: __mbt_su_b_5462.words, cjk: __mbt_su_b_5462.cjk, code_cjk: __mbt_su_b_5462.code_cjk } }
+          { let __mbt_su_b_5502 : view::RunsLook = view::runs_plain; view::RunsLook::{ link: if m().notice_failed { sf::theme().p.red } else { sf::theme().p.text }, pressed: __mbt_su_b_5502.pressed, code_ink: __mbt_su_b_5502.code_ink, code_ground: __mbt_su_b_5502.code_ground, code_scale: __mbt_su_b_5502.code_scale, words: __mbt_su_b_5502.words, cjk: __mbt_su_b_5502.cjk, code_cjk: __mbt_su_b_5502.code_cjk } }
         }), loc="src/sfpages/message_notice_node.mbt:323:9-328:12@stillfail")
         .ink(.By(fn() { ui::style_ink(style(open())) }), loc="src/sfpages/message_notice_node.mbt:323:9-329:56@stillfail")
         .allow_ellipsis(.By(fn() { !open() }), loc="src/sfpages/message_notice_node.mbt:323:9-330:46@stillfail")

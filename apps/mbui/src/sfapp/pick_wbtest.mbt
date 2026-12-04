@@ -450,3 +450,171 @@ test "小屏, a chat only in Feishu: a finger held on what was said there offers
   assert_eq((text(q, "text"), text(q, "ts"), text(q, "role"), text(q, "author")), (one, "", "agent", "Claude"))
   assert_true(t.picking() is None, msg="still picked: \{Repr(t.picking())}")
 }
+
+
+///|
+test "多行触屏选区浮条：锚在选区整体外框上方不压首行、靠近顶栏翻转避让手柄、手柄层级低于浮条、全选带图标且窄屏零审计缺陷" {
+  // 1. Mid-screen multi-line selection (Android platform=2 & iOS platform=1):
+  //    bar must sit strictly above Line 1 (never stomping Line 1), and handles must paint strictly below bar glass.
+  for plat in [2, 1] {
+    let t = screen_in("chat", ("phone", 390.0, 844.0, plat, "compact"), "zh")
+    t.run_for(@ui.move_most_ms)
+    guard t.rect_of("做完了：列表、跳到最新的按钮") is Some((rx, ry, _, rh)) else {
+      fail("missing mid-screen message rect (plat=\{plat})")
+    }
+    assert_true(rh > 32.0, msg="expected wrapped multi-line message, got h=\{rh}")
+    // Long-press near start of Line 1 and slide down to Line 2 so selection spans 2 lines.
+    t.press_at(rx + 28.0, ry + 10.0)
+    t.run_for(long_press_ms)
+    slide(t, rx + 28.0, ry + 10.0, rx + 110.0, ry + rh - 8.0, 6)
+    t.release(rx + 110.0, ry + rh - 8.0)
+    t.run_for(@ui.move_most_ms)
+    assert_true(bar_offers(t, "引用"), msg="missing 引用 on multi-line bar (plat=\{plat})")
+    assert_true(bar_offers(t, "全选"), msg="missing 全选 on multi-line bar (plat=\{plat})")
+    guard t.rect_of("引用") is Some((_, by, _, bh)) else {
+      fail("missing 引用 rect on multi-line bar (plat=\{plat})")
+    }
+    assert_true(
+      by + bh <= ry + 1.0,
+      msg="multi-line bar stomped Line 1 (plat=\{plat}): bar_bottom=\{by + bh}, line1_top=\{ry}",
+    )
+    // Z-order: bar glass (kind == 6 near by) must appear strictly AFTER handle shapes (circles/stems near selection).
+    let insts = t.drawn_instances()
+    let mut bar_glass_idx = -1
+    let mut max_handle_idx = -1
+    for i in 0..<insts.length() {
+      let a = insts[i]
+      if a.length() > 6 && a[5] == 6.0 && (a[1] - (by - 10.0)).abs() < 24.0 && a[2] > 160.0 {
+        bar_glass_idx = i
+      }
+      if a.length() > 11 && (a[5] == 0.0 || a[5] == 2.0) && a[1] >= ry - 16.0 && a[1] <= ry + rh + 28.0 && a[2] <= 24.0 && a[3] <= 30.0 {
+        let b_ch = (a[10] * 255.0).round().to_int()
+        let r_ch = (a[8] * 255.0).round().to_int()
+        if b_ch > 180 && b_ch > r_ch + 60 {
+          max_handle_idx = i
+        }
+      }
+    }
+    assert_true(bar_glass_idx >= 0, msg="expected bar glass instance (plat=\{plat})")
+    assert_true(max_handle_idx >= 0, msg="expected blue selection handle instances (plat=\{plat})")
+    assert_true(
+      max_handle_idx < bar_glass_idx,
+      msg="handle painted over selection bar (plat=\{plat}): max_handle_idx=\{max_handle_idx} >= bar_glass_idx=\{bar_glass_idx}",
+    )
+    // At 390pt x 1.0x, 全选 must include its select-all icon inside the button (button width > label width + 24pt).
+    guard t.query(Button, label="全选") is Some(sa_btn) else {
+      fail("missing 全选 button sem node (plat=\{plat})")
+    }
+    guard t.rect_of("全选") is Some((_, _, sa_lbl_w, _)) else {
+      fail("missing 全选 label rect (plat=\{plat})")
+    }
+    let sa_btn_w = sa_btn.rect.2
+    assert_true(
+      sa_btn_w > sa_lbl_w + 24.0,
+      msg="expected select-all icon inside 全选 button on 390pt touch bar (plat=\{plat}): btn_w=\{sa_btn_w}, lbl_w=\{sa_lbl_w}",
+    )
+    assert_eq(t.audit(), [], msg="audit failed on multi-line bar (plat=\{plat})")
+  }
+
+  // 2. Near-top selection (reproducing user's screenshot): must flip below selection & clear bottom handles.
+  for plat in [2, 1] {
+    let t = screen_in("chat", ("phone", 390.0, 844.0, plat, "compact"), "zh")
+    t.run_for(@ui.move_most_ms)
+    guard t.rect_of("高度先按 90 估") is Some((tx, ty, _, th)) else {
+      fail("missing near-top message rect (plat=\{plat})")
+    }
+    t.press_at(tx + 70.0, ty + 10.0)
+    t.run_for(long_press_ms)
+    slide(t, tx + 70.0, ty + 10.0, tx + 180.0, ty + th - 8.0, 6)
+    t.release(tx + 180.0, ty + th - 8.0)
+    t.run_for(@ui.move_most_ms)
+    guard t.rect_of("引用") is Some((_, by, _, bh)) else {
+      fail("missing 引用 rect on near-top bar (plat=\{plat})")
+    }
+    // Bar must NOT overlap the selected message [ty, ty + th]; since top nav bar blocks above, it flips below.
+    let bar_top = by - 8.0
+    let bar_bot = by + bh + 8.0
+    assert_true(
+      bar_bot <= ty + 1.0 || bar_top >= ty + th + 6.0,
+      msg="near-top bar overlapped selected text/handles (plat=\{plat}): bar=[\{bar_top}, \{bar_bot}], msg=[\{ty}, \{ty + th}]",
+    )
+    assert_eq(t.audit(), [], msg="audit failed on near-top flipped bar (plat=\{plat})")
+  }
+
+  // 3. Narrow 320pt & 390pt x zh/en x 1.0x/1.3x: zero audit faults even with select-all icon / tight drop.
+  for width in [320.0, 390.0] {
+    let phone = ("phone", width, 844.0, 2, "compact")
+    for lang in ["zh", "en"] {
+      for scale in [1.0, 1.3] {
+        let t = screen_in("chat", phone, lang, font_scale=scale)
+        t.run_for(@ui.move_most_ms)
+        hold_on(t, "做完了：列表、跳到最新的按钮") |> ignore
+        let faults = t.audit()
+        assert_eq(faults, [], msg="audit failed at w=\{width} lang=\{lang} scale=\{scale}: \{Repr(faults)}")
+      }
+    }
+  }
+}
+
+///|
+test "多行触屏选区终点落在代码块裁剪容器内时，浮条外框仍保留上方正文段落，不压首行" {
+  let p1 = "前面这段普通正文在代码块上方，触屏选区从这里开始"
+  let code = "let clipped_code_line = 42 // very_long_horizontal_scroll_code_block_for_clipping_test_1234567890"
+  let text = p1 + "\n\n```sh\n" + code + "\n```"
+  let tree : Array[Json] = [
+    ["p", [[Json::number(0.0), Json::number(p1.length().to_double())]]],
+    Json::array([
+      Json::string("pre"),
+      Json::array([]),
+      Json::object({ "code": Json::string(code), "lang": Json::string("sh"), "ink": Json::string("") }),
+    ]),
+  ]
+  let calls : Array[Made] = []
+  let t = fake_core(
+    calls,
+    platform=2,
+    over=fn(name, tp) {
+      match (name, tp.value) {
+        ("chat", Some(Object(o))) => {
+          let all = match o.get("messages") {
+            Some(Array(a)) => a.copy()
+            _ => []
+          }
+          match all.last() {
+            Some(Object(m)) => {
+              let m2 = m.copy()
+              m2["text"] = Json::string(text)
+              m2["md"] = Json::array(tree)
+              all[all.length() - 1] = Json::object(m2)
+            }
+            _ => ()
+          }
+          let o2 = o.copy()
+          o2["messages"] = Json::array(all)
+          { ..tp, value: Some(Json::object(o2)) }
+        }
+        _ => tp
+      }
+    },
+  )
+  t.run_for(@ui.move_most_ms)
+  guard t.rect_of("前面这段普通正文") is Some((x1, y1, _, h1)) else {
+    fail("missing paragraph above code block")
+  }
+  guard t.rect_of("clipped_code_line") is Some((x2, y2, _, h2)) else {
+    fail("missing code block line")
+  }
+  assert_true(y2 > y1 + h1, msg="code block should be below paragraph: y1=\{y1}, y2=\{y2}")
+  t.press_at(x1 + 12.0, y1 + h1 / 2.0)
+  t.run_for(long_press_ms)
+  slide(t, x1 + 12.0, y1 + h1 / 2.0, x2 + 40.0, y2 + h2 / 2.0, 8)
+  t.release(x2 + 40.0, y2 + h2 / 2.0)
+  t.run_for(@ui.move_most_ms)
+  guard @ui.picked_now() is Some(picked) else { fail("expected active cross-block selection") }
+  assert_true(picked.text.contains("这段普通正文") && picked.text.contains("clipped_code_line"), msg="selection must span paragraph into clipped code block, got: \{picked.text}")
+  guard t.rect_of("引用") is Some((_, by, _, bh)) else { fail("missing selection bar") }
+  assert_true(
+    by + bh <= y1 + 1.0,
+    msg="selection bar stomped paragraph above clipped code block: bar_bottom=\{by + bh}, p1_top=\{y1}, code_top=\{y2}",
+  )
+}
