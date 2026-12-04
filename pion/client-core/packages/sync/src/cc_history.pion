@@ -585,7 +585,7 @@ fn ClientCore::history_apply(self : ClientCore, st : String, read : HistoryRead,
       }
       // (an answer not put in, malformed or refused by the database, says nothing of how far it goes: not waited on)
       let put = match self.station_events(st) {
-        Some(ev) => match ev.apply_thread_entries(id, body) {
+        Some(ev) => match ev.apply_thread_entries(id, body, quiet=true) {
           sql::SqlResult::Ok(_) => true
           sql::SqlResult::Err(_) => false
         }
@@ -601,7 +601,16 @@ fn ClientCore::history_apply(self : ClientCore, st : String, read : HistoryRead,
         _ => ()
       }
       self.history_caught_up(st, id, false)
-      if came > 0 { self.history_entries_read(st, id) } else { None }
+      if came > 0 {
+        self.chat_page_reads.touched = true
+        if self.has_open_chat_sub_for_thread(st, id) {
+          self.outbox.tell(CoreEvent::OverlayApplied(st, id.to_string(), "chat_window"))
+        }
+        self.md_ahead_thread(st, id)
+        self.history_entries_read(st, id)
+      } else {
+        None
+      }
     }
     HistoryRead::Detail(key, _) => {
       let tkey = tk(st, key)

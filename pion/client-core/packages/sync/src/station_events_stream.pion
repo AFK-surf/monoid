@@ -294,6 +294,7 @@ pub fn StationEvents::apply_sse_batch(self : StationEvents, events : Array[wire:
   // (rows told before a station's are listed are where it starts from, as none is told then: `chats.ts` `putChat`)
   let unlisted : Array[Bool] = [false]
   self.rows_told_clear()
+  let told = coalesce_sse_burst(events)
   let burst = sql::Burst::new(self.db)
   let res = burst.in_tx(fn(b : sql::Burst) -> sql::SqlResult[Int] {
     let mut applied = 0
@@ -308,15 +309,19 @@ pub fn StationEvents::apply_sse_batch(self : StationEvents, events : Array[wire:
         }
         None => ()
       }
-      if ev.name == "workload" {
+      let (ev_name, ev_data) = match told[i] {
+        Some(pair) => pair
+        None => continue
+      }
+      if ev_name == "workload" {
         workload_flag[0] = true
         applied += 1
         continue
       }
-      if ev.data.length() == 0 {
+      if ev_data.length() == 0 {
         continue
       }
-      let payload = match base_codec::json_parse(ev.data) {
+      let payload = match base_codec::json_parse(ev_data) {
         base_codec::JsonParseResult::Ok(j) => j
         base_codec::JsonParseResult::Err(_) => continue
       }
@@ -328,30 +333,30 @@ pub fn StationEvents::apply_sse_batch(self : StationEvents, events : Array[wire:
         }
         None => ()
       }
-      if is_memory_event(ev.name) {
+      if is_memory_event(ev_name) {
         let again = match (ev.id, self.woke.told_head) {
           (Some(eid), Some(head)) => store::cursor_up_to(eid, head)
           _ => false
         }
-        memory_events.push((ev.name, payload, again))
+        memory_events.push((ev_name, payload, again))
         continue
       }
-      match self.apply_one_sse_event(b, ev.name, payload, changed_chats, pending_events, missed_flag, marks_dirty, newly_dirty, lock_payloads, staged_job_ops) {
+      match self.apply_one_sse_event(b, ev_name, payload, changed_chats, pending_events, missed_flag, marks_dirty, newly_dirty, lock_payloads, staged_job_ops) {
         sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
         sql::SqlResult::Ok(n) => {
           applied += n
           if n > 0 {
-            if ev.name == "session-removed" {
+            if ev_name == "session-removed" {
               match j_opt_str(payload, "key") {
                 Some(k) => if k.length() > 0 { removed_peek_sessions.push(k) }
                 None => ()
               }
-            } else if ev.name == "thread-removed" {
+            } else if ev_name == "thread-removed" {
               match j_opt_u64(payload, "id") {
                 Some(th) => removed_peek_threads.push(th.to_int())
                 None => ()
               }
-            } else if ev.name == "chat-shared" || ev.name == "chat-shared-removed" || ev.name == "chat-changed" || ev.name == "chat-mark" || ev.name == "said" || ev.name == "made" || ev.name == "session" || ev.name == "thread" {
+            } else if ev_name == "chat-shared" || ev_name == "chat-shared-removed" || ev_name == "chat-changed" || ev_name == "chat-mark" || ev_name == "said" || ev_name == "made" || ev_name == "session" || ev_name == "thread" {
               match j_opt_str(payload, "id") {
                 Some(s) => if s.length() > 0 { changed_peek_sessions.push(s) }
                 None => ()
@@ -368,7 +373,7 @@ pub fn StationEvents::apply_sse_batch(self : StationEvents, events : Array[wire:
                 Some(th) => changed_peek_threads.push(th.to_int())
                 None => ()
               }
-              if ev.name == "thread" || ev.name == "chat-changed" || ev.name == "said" || ev.name == "made" {
+              if ev_name == "thread" || ev_name == "chat-changed" || ev_name == "said" || ev_name == "made" {
                 match j_opt_u64(payload, "id") {
                   Some(th) => changed_peek_threads.push(th.to_int())
                   None => ()

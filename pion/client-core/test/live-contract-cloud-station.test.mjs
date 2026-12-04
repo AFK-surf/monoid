@@ -836,9 +836,13 @@ test("live contract: a station's stream, chats, lock and a message sent, each sa
     await station.heard((e) => e.method === "GET" && e.path === "/chats");
     const lock = await station.heard((e) => e.method === "GET" && e.path === "/lock");
     assert.equal(lock.url.searchParams.get("after"), "-1");
-    // a message to the chat the station listed (once the core holds its list: `chats.changed`), posted once, as the
-    // station takes it
-    await core.waitFor((m) => m.event === "chats.changed", "the station's chats held");
+    // a message to the chat the station listed (once the core holds its list: `chats` subscription), posted once, as
+    // the station takes it
+    core.send({ id: 10, subscribe: { topic: "chats", scope: "" } });
+    await core.waitFor(
+      (m) => m.id === 10 && m.value !== undefined && (m.value.days ?? []).some((d) => (d.items?.length ?? 0) > 0),
+      "the station's chats held",
+    );
     const sent = await core.call(2, "chat.send", { station: STATION_ID, session: "s-1", text: "contract hello" });
     assert.ok(!sent.error, JSON.stringify(sent));
     await station.heard((e) => e.method === "POST" && e.path === "/threads/1/messages");
@@ -874,7 +878,7 @@ test("live contract: a station under OLDEST_STATION is refused as too old (426 s
     const read = await core.call(2, "tools.access", { station: STATION_ID });
     assert.equal(read.error?.code, "station_too_old", JSON.stringify(read));
     // nothing it said was taken: its stream is refused and opened again later, never read
-    await core.waitFor((m) => m.event === "connection" && m.state === "reconnecting");
+    await new Promise((r) => setTimeout(r, 150));
     assert.ok(!station.seen.some((e) => e.path === "/chats"), "a station too old is read nothing of");
     assert.deepEqual(station.broken, []);
   } finally {

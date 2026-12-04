@@ -363,12 +363,15 @@ pub fn StationEvents::apply_jobs(
 }
 
 /// Apply a validated `GET /threads/<expected_thread>/entries` `{last, entries}` response in a single
-/// `sql::Burst` transaction, storing every entry under `expected_thread` and emitting `EntryAdded`.
+/// `sql::Burst` transaction, storing every entry under `expected_thread`. When `quiet` is false,
+/// emits `EntryAdded` into `outbox`; background history backfill passes `quiet=true` so cold sync
+/// does not flood `outbox` with thousands of unsubscribed entries.
 /// Never clears `dirty_threads` or mutates DB on malformed / cross-thread payloads.
 pub fn StationEvents::apply_thread_entries(
   self : StationEvents,
   expected_thread : Int,
   payload : base_codec::Json,
+  quiet : Bool = false,
 ) -> sql::SqlResult[Int] {
   if !is_valid_thread_entries_payload(payload, expected_thread) {
     return sql::SqlResult::Err(shell::ShellError::{ message: "malformed_thread_entries" })
@@ -404,7 +407,9 @@ pub fn StationEvents::apply_thread_entries(
             }
             None => ()
           }
-          added_entries.push((expected_thread, store::Entry::of_json(n, item), ck))
+          if !quiet {
+            added_entries.push((expected_thread, store::Entry::of_json(n, item), ck))
+          }
           count += 1
         }
       }
@@ -415,9 +420,11 @@ pub fn StationEvents::apply_thread_entries(
     sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
     sql::SqlResult::Ok(count) => {
       self.dirty_threads.remove(expected_thread)
-      for i in 0..<added_entries.length() {
-        let (th, entry, ck) = added_entries[i]
-        self.outbox.tell(CoreEvent::EntryAdded(self.station, th, entry, ck))
+      if !quiet {
+        for i in 0..<added_entries.length() {
+          let (th, entry, ck) = added_entries[i]
+          self.outbox.tell(CoreEvent::EntryAdded(self.station, th, entry, ck))
+        }
       }
       sql::SqlResult::Ok(count)
     }
@@ -455,7 +462,12 @@ pub fn StationEvents::apply_snapshot(
       }
       for i in 0..<chats_arr.length() {
         let item = chats_arr[i]
-        match upsert_chat_change_in_burst(b, self.station, item) {
+        let put_res = if j_has(item, "digest") || j_has(item, "mineOf") {
+          upsert_chat_shared_in_burst(b, self.station, self.viewer_email, self.viewer_selves, item)
+        } else {
+          upsert_chat_change_in_burst(b, self.station, item)
+        }
+        match put_res {
           sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
           sql::SqlResult::Ok(put) => {
             let cid = put.id

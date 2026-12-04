@@ -1,0 +1,259 @@
+// Persistent per-station `MdStore` registry + background `MdAhead` pre-parsing
+// (1:1 with `client/core-ts/src/data.ts` `mdStore`/`flushMd` and `client/core-ts/src/md-ahead.ts`).
+//
+// - Each station reuses one `store::MdStore` registered on `ClientCore.md_stores` (sharing
+//   `self.md_store` for `self.station`), flushed in one `sql::Burst` transaction via
+//   `flush_all_md_stores` after views are returned — keeping 0 SQLite writes before first view.
+// - Background `md_ahead_thread(st, th)` pre-parses the latest page of agent replies brought by
+//   history backfill into `md_kept` in cooperative steps (`MD_AHEAD_STEP = 8`), yielding between
+//   steps so `chat.open` and interactive requests always run first.
+
+import "base_codec"
+import "effect"
+import "sql"
+import "store"
+import "views"
+
+let MD_AHEAD_PAGE : Int = 30
+let MD_AHEAD_STEP : Int = 8
+
+struct MdAheadItem {
+  station : String
+  of_ : String
+  text : String
+  key : String
+}
+
+struct MdAheadState {
+  queue : Array[MdAheadItem]
+  queued : Map[String, Bool]
+  mut running : Bool
+  mut gen : Int
+}
+
+fn MdAheadState::new() -> MdAheadState {
+  MdAheadState::{
+    queue: [],
+    queued: Map::new(),
+    running: false,
+    gen: 0,
+  }
+}
+
+/// Persistent per-station `MdStore` (reuses `self.md_store` for the default station).
+pub fn ClientCore::md_store_for(self : ClientCore, station : String) -> store::MdStore {
+  if station.length() == 0 || station == self.md_store.station {
+    return self.md_store
+  }
+  match self.md_stores.get(station) {
+    Some(ms) => ms
+    None => {
+      let ms = store::MdStore::new(self.db, station)
+      self.md_stores.set(station, ms)
+      ms
+    }
+  }
+}
+
+/// Flush all pending `md_kept` and `log_use` writes across every station's `MdStore`.
+pub fn ClientCore::flush_all_md_stores(self : ClientCore) -> Unit {
+  let _ = self.md_store.flush_turn()
+  let ks = self.md_stores.keys()
+  for i in 0..<ks.length() {
+    match self.md_stores.get(ks[i]) {
+      Some(ms) => { let _ = ms.flush_turn() }
+      None => ()
+    }
+  }
+}
+
+/// Cancel any pending `MdAhead` background work and clear its queue.
+fn ClientCore::md_ahead_reset(self : ClientCore) -> Unit {
+  self.md_ahead.gen += 1
+  self.md_ahead.queue.clear()
+  self.md_ahead.queued.clear()
+  self.md_ahead.running = false
+}
+
+/// Clear all `MdStore` caches and cancel `MdAhead` (account switch / DB switch / sign-out).
+pub fn ClientCore::clear_all_md_stores(self : ClientCore) -> Unit {
+  self.md_ahead_reset()
+  self.md_store.clear()
+  let ks = self.md_stores.keys()
+  for i in 0..<ks.length() {
+    match self.md_stores.get(ks[i]) {
+      Some(ms) => ms.clear()
+      None => ()
+    }
+  }
+  self.md_stores.clear()
+  self.router.clear_md_stores()
+}
+
+/// Drop `MdStore` caches for a workspace's stations (workspace drop).
+fn ClientCore::drop_md_stores_for(self : ClientCore, stations : Array[String]) -> Unit {
+  self.md_ahead_reset()
+  self.md_store.clear()
+  for i in 0..<stations.length() {
+    let st = stations[i]
+    match self.md_stores.get(st) {
+      Some(ms) => {
+        ms.clear()
+        self.md_stores.remove(st)
+      }
+      None => ()
+    }
+  }
+  self.router.clear_md_stores()
+}
+
+fn md_ahead_words_of(entry : base_codec::Json) -> Option[String] {
+  let kind = match base_codec::json_get(entry, "kind") {
+    Some(base_codec::Json::Str(s)) => s
+    _ => "message"
+  }
+  if kind != "message" && kind != "edit" {
+    return None
+  }
+  let author_kind = match base_codec::json_get(entry, "authorKind") {
+    Some(base_codec::Json::Str(s)) => s
+    _ => ""
+  }
+  if author_kind == "person" {
+    return None
+  }
+  let text = match base_codec::json_get(entry, "text") {
+    Some(base_codec::Json::Str(s)) => s
+    _ => ""
+  }
+  if text.length() == 0 || text.contains("<@") {
+    return None
+  }
+  Some(text)
+}
+
+/// Enqueue unparsed agent replies from the latest page of `(station, thread)` for cooperative
+/// background Markdown pre-parsing (`md-ahead.ts` `thread`).
+pub fn ClientCore::md_ahead_thread(self : ClientCore, station : String, thread : Int) -> Unit {
+  let (count, max_n) = match store::log_span(self.db, "entry", station, thread) {
+    sql::SqlResult::Ok(span) => span
+    sql::SqlResult::Err(_) => return
+  }
+  if count <= 0 || max_n <= 0 {
+    return
+  }
+  let from_n = if max_n > MD_AHEAD_PAGE { max_n - MD_AHEAD_PAGE + 1 } else { 1 }
+  let rows = match store::log_range(self.db, "entry", station, thread, from_n, max_n) {
+    sql::SqlResult::Ok(rs) => rs
+    sql::SqlResult::Err(_) => return
+  }
+  let cands : Array[(String, String)] = []
+  let keys : Array[String] = []
+  let seen_local : Map[String, Bool] = Map::new()
+  for i in 0..<rows.length() {
+    match base_codec::json_parse(rows[i].1) {
+      base_codec::JsonParseResult::Ok(j) => match md_ahead_words_of(j) {
+        Some(text) => {
+          let mk = store::md_key(text)
+          if seen_local.get(mk).is_none() {
+            seen_local.set(mk, true)
+            cands.push((text, mk))
+            keys.push(mk)
+          }
+        }
+        None => ()
+      }
+      base_codec::JsonParseResult::Err(_) => ()
+    }
+  }
+  if cands.length() == 0 {
+    return
+  }
+  let md = self.md_store_for(station)
+  let kept = md.has_many(keys)
+  let of_ = "t:" + thread.to_string()
+  let mut added = false
+  for i in 0..<cands.length() {
+    let (text, mk) = cands[i]
+    if kept.get(mk).is_some() {
+      continue
+    }
+    let qid = station + "\u{01}" + mk
+    if self.md_ahead.queued.get(qid).is_none() {
+      self.md_ahead.queued.set(qid, true)
+      self.md_ahead.queue.push(MdAheadItem::{ station, of_, text, key: mk })
+      added = true
+    }
+  }
+  if added && !self.md_ahead.running {
+    self.md_ahead.running = true
+    let gen = self.md_ahead.gen
+    let _ = self.rt.fork_quiet_named("md-ahead", fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
+      self.md_ahead_step_k(gen, fk)
+    })
+  }
+}
+
+fn ClientCore::md_ahead_step_k(self : ClientCore, gen : Int, k : (effect::Exit[Unit]) -> Unit) -> Unit {
+  if self.md_ahead.gen != gen || self.md_ahead.queue.length() == 0 {
+    if self.md_ahead.gen == gen {
+      self.md_ahead.running = false
+    }
+    k(effect::Exit::Succeeded(()))
+    return
+  }
+  effect::sleep_k(0, fn(ex : effect::Exit[Unit]) -> Unit {
+    match ex {
+      effect::Exit::Interrupted => {
+        if self.md_ahead.gen == gen {
+          self.md_ahead.running = false
+        }
+        k(effect::Exit::Interrupted)
+        return
+      }
+      _ => ()
+    }
+    if self.md_ahead.gen != gen || self.md_ahead.queue.length() == 0 {
+      if self.md_ahead.gen == gen {
+        self.md_ahead.running = false
+      }
+      k(effect::Exit::Succeeded(()))
+      return
+    }
+    let batch_n = if self.md_ahead.queue.length() < MD_AHEAD_STEP { self.md_ahead.queue.length() } else { MD_AHEAD_STEP }
+    let now = self.choose_now()
+    let touched_stations : Map[String, Bool] = Map::new()
+    for i in 0..<batch_n {
+      let item = self.md_ahead.queue[i]
+      let qid = item.station + "\u{01}" + item.key
+      self.md_ahead.queued.remove(qid)
+      let md = self.md_store_for(item.station)
+      if !md.has(item.key) {
+        let parsed = views::parse_md_ast(item.text)
+        md.put_prepared(item.key, base_codec::json_stringify(parsed), item.of_, now)
+        touched_stations.set(item.station, true)
+      }
+    }
+    // Remove processed prefix from queue.
+    let rest : Array[MdAheadItem] = []
+    for i in batch_n..<self.md_ahead.queue.length() {
+      rest.push(self.md_ahead.queue[i])
+    }
+    self.md_ahead.queue.clear()
+    for i in 0..<rest.length() {
+      self.md_ahead.queue.push(rest[i])
+    }
+    let st_keys = touched_stations.keys()
+    for i in 0..<st_keys.length() {
+      let _ = self.md_store_for(st_keys[i]).flush_turn()
+    }
+    if self.md_ahead.gen != gen || self.md_ahead.queue.length() == 0 {
+      if self.md_ahead.gen == gen {
+        self.md_ahead.running = false
+      }
+      k(effect::Exit::Succeeded(()))
+      return
+    }
+    self.md_ahead_step_k(gen, k)
+  })
+}

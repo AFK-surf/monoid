@@ -71,6 +71,18 @@ struct ChatSubSnapshot {
   rows : Int
 }
 
+/// Whether any active `chat` subscription targets `(station, thread)`.
+pub fn ClientCore::has_open_chat_sub_for_thread(self : ClientCore, station : String, thread : Int) -> Bool {
+  let ks = self.chat_sub_snapshots.keys()
+  for i in 0..<ks.length() {
+    match self.chat_sub_snapshots.get(ks[i]) {
+      Some(snap) => if snap.station == station && snap.thread == Some(thread) { return true }
+      None => ()
+    }
+  }
+  false
+}
+
 /// Drop any stale per-subscription chat window snapshot when starting a fresh subscription on `id`.
 pub fn ClientCore::drop_chat_sub_snapshot(self : ClientCore, id : Int64) -> Unit {
   self.chat_sub_snapshots.remove(id)

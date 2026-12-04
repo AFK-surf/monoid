@@ -229,7 +229,7 @@ pub fn ClientCore::clear_account_scoped_runtime_state(self : ClientCore) -> Unit
   self.station_workloads_pending.clear()
   self.station_workloads_seq.clear()
   self.doing.clear()
-  self.md_store.clear()
+  self.clear_all_md_stores()
   self.router.invalidate_kept_where(fn(_ : protocol::Topic) -> Bool { true })
   self.router.invalidate_sub_cache_where(fn(_ : protocol::Topic) -> Bool { true })
 }
@@ -351,6 +351,7 @@ pub fn ClientCore::switch_account_db(
 
   // Atomically switch every DB holder to `new_db`.
   self.db = new_db
+  self.clear_all_md_stores()
   self.md_store.switch_db(new_db)
   self.router.switch_db(new_db)
   self.events.switch_db(new_db)
@@ -433,6 +434,7 @@ pub fn ClientCore::switch_to_unauthenticated_db(self : ClientCore, new_mem_db : 
   self.extra_sync.clear()
 
   self.db = new_mem_db
+  self.clear_all_md_stores()
   self.md_store.switch_db(new_mem_db)
   self.router.switch_db(new_mem_db)
   self.events.switch_db(new_mem_db)

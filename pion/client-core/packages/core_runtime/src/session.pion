@@ -153,7 +153,8 @@ fn is_loopback_http_url(url : String) -> Bool {
 }
 
 fn flush_session_md_stores(sess : RuntimeSession) -> Unit {
-  let _ = sess.core.md_store.flush_turn()
+  sess.core.flush_all_md_stores()
+  sess.core.router.flush_md_stores()
   let ks = sess.md_stores.keys()
   for i in 0..<ks.length() {
     match sess.md_stores.get(ks[i]) {
@@ -286,6 +287,7 @@ fn stop_runtime_session(sess : RuntimeSession) -> Unit {
     Some(cs) => cs.stop()
     None => ()
   }
+  sess.core.clear_all_md_stores()
   sess.core.stop()
   close_session_dbs(sess)
   match sess.identity {

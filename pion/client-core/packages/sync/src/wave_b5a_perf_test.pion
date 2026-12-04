@@ -1,0 +1,195 @@
+// Wave B5a regression tests:
+// 1. Cold-sync `apply_thread_entries(..., quiet=true)` suppresses `EntryAdded` outbox flood while
+//    persisting all entries and reconciling `clientKey`.
+// 2. `coalesce_sse_burst` 1:1 with `client/core-ts/src/station/burst.ts` (merges `overview-patch`,
+//    coalesces `overview`/`screens`/`terminals`/`move`/`workload`, never coalesces across `missed`,
+//    advances SSE cursor for coalesced events, falls back on malformed JSON).
+// 3. Persistent per-station `ClientCore::md_store_for` + `flush_all_md_stores` + `MdAhead` background
+//    pre-parse + account/workspace/stop cleanup, preserving 0 SQLite writes before first view.
+
+import "base_codec"
+import "effect"
+import "outbox"
+import "protocol"
+import "sql"
+import "store"
+import "wire"
+
+fn b5a_must(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("wave_b5a check failed: " + msg)
+  }
+}
+
+fn b5a_open_db(sim_db : SimAccountDb) -> sql::Sql {
+  match sql::Sql::open(sim_db.sh, "acct-b5a") {
+    sql::SqlResult::Ok(d) => d
+    sql::SqlResult::Err(_) => panic("sql open failed")
+  }
+}
+
+test "wave_b5a: apply_thread_entries quiet=true persists entries with 0 EntryAdded outbox flood" {
+  let rt = effect::Runtime::new()
+  let sim_db = SimAccountDb::new(rt)
+  let db = b5a_open_db(sim_db)
+  let frame_outbox : outbox::FrameOutbox[CoreEvent] = outbox::FrameOutbox::new(fn() -> Unit {})
+  let sim_st = SimStation::new(rt)
+  let ev = StationEvents::new("ws1", "ws1/st1", db, frame_outbox, sim_st.transport())
+  let resolved_cks : Array[(Int, Int, String)] = []
+  ev.on_entry_client_key = fn(_b : sql::Burst, th : Int, n : Int, ck : String) -> Unit {
+    resolved_cks.push((th, n, ck))
+  }
+  let entries : Array[base_codec::Json] = []
+  for i in 1..<21 {
+    let fields : Array[(String, base_codec::Json)] = [
+      ("thread", base_codec::json_int(7)),
+      ("n", base_codec::json_int(i)),
+      ("kind", base_codec::json_str("message")),
+      ("authorKind", base_codec::json_str("agent")),
+      ("author", base_codec::json_str("k7")),
+      ("text", base_codec::json_str("msg " + i.to_string())),
+      ("at", base_codec::json_int(1000 + i)),
+    ]
+    if i == 5 {
+      fields.push(("clientKey", base_codec::json_str("ck-5")))
+    }
+    entries.push(base_codec::json_obj(fields))
+  }
+  let payload = base_codec::json_obj([
+    ("last", base_codec::json_int(20)),
+    ("entries", base_codec::json_arr(entries)),
+  ])
+  match ev.apply_thread_entries(7, payload, quiet=true) {
+    sql::SqlResult::Ok(n) => b5a_must(n == 20, "all 20 entries stored")
+    sql::SqlResult::Err(e) => panic("quiet apply failed: " + e.to_string())
+  }
+  let drained = frame_outbox.take(most=Some(100))
+  b5a_must(drained.length() == 0, "quiet=true must push 0 EntryAdded events, got " + drained.length().to_string())
+  b5a_must(resolved_cks.length() == 1 && resolved_cks[0].2 == "ck-5", "clientKey hook still ran")
+  // Default quiet=false still emits EntryAdded for interactive callers.
+  let one = base_codec::json_obj([
+    ("last", base_codec::json_int(21)),
+    ("entries", base_codec::json_arr([
+      base_codec::json_obj([
+        ("thread", base_codec::json_int(7)),
+        ("n", base_codec::json_int(21)),
+        ("kind", base_codec::json_str("message")),
+        ("authorKind", base_codec::json_str("agent")),
+        ("author", base_codec::json_str("k7")),
+        ("text", base_codec::json_str("live 21")),
+        ("at", base_codec::json_int(1021)),
+      ]),
+    ])),
+  ])
+  match ev.apply_thread_entries(7, one) {
+    sql::SqlResult::Ok(n) => b5a_must(n == 1, "live apply stored 1")
+    sql::SqlResult::Err(e) => panic("live apply failed: " + e.to_string())
+  }
+  let live_drained = frame_outbox.take(most=Some(100))
+  b5a_must(live_drained.length() == 1, "quiet=false emits EntryAdded")
+}
+
+test "wave_b5a: coalesce_sse_burst merges overview-patch, keeps latest whole events, respects missed" {
+  let evs : Array[wire::Event] = [
+    wire::Event::{ id: Some("1"), name: "overview-patch", data: "{\"set\":{\"a\":1,\"b\":2},\"del\":[\"x\"]}" },
+    wire::Event::{ id: Some("2"), name: "screens", data: "{\"s\":1}" },
+    wire::Event::{ id: Some("3"), name: "overview-patch", data: "{\"set\":{\"b\":3,\"x\":9},\"del\":[\"a\"]}" },
+    wire::Event::{ id: Some("4"), name: "screens", data: "{\"s\":2}" },
+    wire::Event::{ id: Some("5"), name: "missed", data: "{}" },
+    wire::Event::{ id: Some("6"), name: "overview-patch", data: "{\"set\":{\"c\":4}}" },
+    wire::Event::{ id: Some("7"), name: "overview", data: "{\"full\":true}" },
+    wire::Event::{ id: Some("8"), name: "overview-patch", data: "{\"set\":{\"d\":5}}" },
+    wire::Event::{ id: Some("9"), name: "overview-patch", data: "{\"set\":{\"e\":6}}" },
+  ]
+  let out = coalesce_sse_burst(evs)
+  b5a_must(out.length() == evs.length(), "parallel array length")
+  // Before `missed`: patch 0 + 2 merged into index 0; index 2 skipped.
+  match out[0] {
+    Some((name, data)) => {
+      b5a_must(name == "overview-patch", "index 0 is merged overview-patch")
+      match base_codec::json_parse(data) {
+        base_codec::JsonParseResult::Ok(j) => {
+          let s = match base_codec::json_get(j, "set") { Some(v) => v; None => panic("missing set") }
+          b5a_must(base_codec::json_get(s, "a").is_none(), "a deleted by patch 2")
+          b5a_must(j_int(s, "b") == 3, "b updated to 3")
+          b5a_must(j_int(s, "x") == 9, "x restored by patch 2")
+          let d = match base_codec::json_get(j, "del") { Some(base_codec::Json::Arr(xs)) => xs; _ => panic("missing del") }
+          b5a_must(d.length() == 1 && protocol::json_equal(d[0], base_codec::json_str("a")), "del has only a")
+        }
+        base_codec::JsonParseResult::Err(e) => panic("bad merged json: " + e)
+      }
+    }
+    None => panic("index 0 must not be None")
+  }
+  b5a_must(out[2].is_none(), "index 2 patch coalesced away")
+  // `screens`: latest (index 3) moved to index 1, index 3 skipped.
+  b5a_must(out[1] == Some(("screens", "{\"s\":2}")), "screens coalesced to latest at first slot")
+  b5a_must(out[3].is_none(), "later screens skipped")
+  // `missed` preserved as barrier at index 4.
+  b5a_must(out[4] == Some(("missed", "{}")), "missed preserved")
+  // After `missed`: whole `overview` at index 6 supersedes patch at index 5, placed at 5; index 6 skipped.
+  b5a_must(out[5] == Some(("overview", "{\"full\":true}")), "overview supersedes earlier patch after missed")
+  b5a_must(out[6].is_none(), "original overview slot skipped")
+  // Patches after whole overview (indices 7 and 8) merged into 7; index 8 skipped.
+  b5a_must(out[7].is_some(), "post-overview patches merged at index 7")
+  b5a_must(out[8].is_none(), "index 8 patch skipped")
+}
+
+test "wave_b5a: apply_sse_batch coalesces 40 overview-patches to 1 DB write and advances cursor" {
+  let rt = effect::Runtime::new()
+  let sim_db = SimAccountDb::new(rt)
+  let db = b5a_open_db(sim_db)
+  let _ = db.run(
+    sql_station_overview_upsert(),
+    params=[base_codec::json_str("ws1/st1"), base_codec::json_str("{\"counts\":{\"sessions\":0}}")],
+  )
+  let frame_outbox : outbox::FrameOutbox[CoreEvent] = outbox::FrameOutbox::new(fn() -> Unit {})
+  let sim_st = SimStation::new(rt)
+  let ev = StationEvents::new("ws1", "ws1/st1", db, frame_outbox, sim_st.transport())
+  let batch : Array[wire::Event] = []
+  for i in 1..<41 {
+    batch.push(wire::Event::{
+      id: Some("ev-" + i.to_string()),
+      name: "overview-patch",
+      data: "{\"set\":{\"counts\":{\"sessions\":" + i.to_string() + "}}}",
+    })
+  }
+  match ev.apply_sse_batch(batch) {
+    sql::SqlResult::Ok(n) => b5a_must(n == 1, "40 overview-patches coalesced to 1 applied event, got " + n.to_string())
+    sql::SqlResult::Err(e) => panic("batch failed: " + e.to_string())
+  }
+  b5a_must(ev.last_event_id == Some("ev-40"), "cursor advanced to final event id ev-40")
+  let drained = frame_outbox.take(most=Some(100))
+  b5a_must(drained.length() == 1, "only 1 OverlayApplied overview event emitted, got " + drained.length().to_string())
+}
+
+test "wave_b5a: persistent per-station MdStore reuses instance, 0 writes before view, flushes md_kept" {
+  let rt = effect::Runtime::new()
+  let sim_db = SimAccountDb::new(rt)
+  let db = b5a_open_db(sim_db)
+  let sim_st = SimStation::new(rt)
+  let core = ClientCore::new("ws1", "ws1/st1", rt, db, sim_st.transport(), fn() -> Unit {})
+  let st2 = "ws1/st2"
+  let md_a = core.md_store_for(st2)
+  let md_b = core.md_store_for(st2)
+  let mk = store::md_key("**hello**")
+  md_a.put_prepared(mk, "{\"blocks\":[]}", "t:1", 1000L)
+  b5a_must(md_b.has(mk), "md_store_for returns same persistent MdStore per station")
+  b5a_must(md_b.pending(), "pending write buffered before flush")
+  let before_runs = sim_db.ran.length()
+  // Flush persists md_kept in one Burst transaction
+  core.flush_all_md_stores()
+  b5a_must(!md_b.pending(), "flush_all_md_stores drained pending writes")
+  b5a_must(sim_db.ran.length() > before_runs, "flush_all_md_stores wrote md_kept to DB")
+  // Account switch / clear drops extra per-station MdStores cleanly
+  core.clear_all_md_stores()
+  b5a_must(core.md_stores.length() == 0, "clear_all_md_stores dropped extra station MdStores")
+  // Router also reuses per-station MdStore
+  let rmd_a = core.router.md_store_for(st2)
+  let rmd_b = core.router.md_store_for(st2)
+  rmd_a.put_prepared(mk, "{\"blocks\":[]}", "t:2", 1001L)
+  b5a_must(rmd_b.has(mk), "Slice1Router::md_store_for reuses persistent MdStore per station")
+  core.router.flush_md_stores()
+  b5a_must(!rmd_b.pending(), "Slice1Router::flush_md_stores drained pending writes")
+  core.router.clear_md_stores()
+}

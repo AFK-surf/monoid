@@ -1,0 +1,177 @@
+// Coalesce redundant SSE events inside one burst chunk, 1:1 with `client/core-ts/src/station/burst.ts`
+// (`coalesced`):
+// - Never coalesces across a `missed` boundary (what the station is read afresh for stands where `missed` is).
+// - `screens`, `terminals`, `move`, `workload`: latest replaces first, rest skipped.
+// - `overview` / `overview-patch`: last `overview` replaces first overview/patch up to it; runs of
+//   `overview-patch` after it merge their `set` and `del` maps into one patch (leaving all untouched
+//   if any patch is not valid JSON object).
+// - Skipped events are returned as `None` at their index so the caller still advances the SSE cursor
+//   (`ev.id`) for every event in the chunk.
+
+import "base_codec"
+import "wire"
+
+fn is_whole_coalesced_event(name : String) -> Bool {
+  name == "screens" || name == "terminals" || name == "move" || name == "workload"
+}
+
+fn coalesce_between(slice : Array[wire::Event]) -> Array[Option[(String, String)]] {
+  let n = slice.length()
+  let out : Array[Option[(String, String)]] = []
+  for i in 0..<n {
+    out.push(Some((slice[i].name, slice[i].data)))
+  }
+  if n < 2 {
+    return out
+  }
+  // Whole-state events: keep latest in the place of the first.
+  let first : Map[String, Int] = Map::new()
+  let last : Map[String, Int] = Map::new()
+  for i in 0..<n {
+    let name = slice[i].name
+    if is_whole_coalesced_event(name) {
+      if first.get(name).is_none() {
+        first.set(name, i)
+      }
+      last.set(name, i)
+    }
+  }
+  let fkeys = first.keys()
+  for fi in 0..<fkeys.length() {
+    let name = fkeys[fi]
+    let at = match first.get(name) { Some(v) => v; None => continue }
+    let latest = match last.get(name) { Some(v) => v; None => continue }
+    if latest == at {
+      continue
+    }
+    out[at] = Some((name, slice[latest].data))
+    for i in 0..<n {
+      if slice[i].name == name && i != at {
+        out[i] = None
+      }
+    }
+  }
+  // Overview: last whole `overview` in the place of the first `overview` or `overview-patch` up to it.
+  let mut whole = -1
+  let mut j = n - 1
+  while j >= 0 && whole < 0 {
+    if slice[j].name == "overview" {
+      whole = j
+    }
+    j -= 1
+  }
+  if whole >= 0 {
+    let mut from_idx = -1
+    for i in 0..<(whole + 1) {
+      let name = slice[i].name
+      if name != "overview" && name != "overview-patch" {
+        continue
+      }
+      if from_idx < 0 {
+        from_idx = i
+        out[i] = Some(("overview", slice[whole].data))
+      } else {
+        out[i] = None
+      }
+    }
+  }
+  // Consecutive `overview-patch` events after the last whole `overview`: merge into one.
+  let patches : Array[Int] = []
+  for i in (whole + 1)..<n {
+    if slice[i].name == "overview-patch" {
+      patches.push(i)
+    }
+  }
+  if patches.length() < 2 {
+    return out
+  }
+  let set_vals : Array[(String, base_codec::Json)] = []
+  let del_set : Map[String, Bool] = Map::new()
+  let del_order : Array[String] = []
+  for pi in 0..<patches.length() {
+    let idx = patches[pi]
+    let parsed = match base_codec::json_parse(slice[idx].data) {
+      base_codec::JsonParseResult::Ok(base_codec::Json::Obj(fs)) => base_codec::json_obj(fs)
+      _ => return out
+    }
+    match base_codec::json_get(parsed, "set") {
+      Some(base_codec::Json::Obj(sfs)) => {
+        for si in 0..<sfs.length() {
+          let (k, v) = sfs[si]
+          base_codec::json_obj_set(set_vals, k, v)
+          del_set.remove(k)
+        }
+      }
+      _ => ()
+    }
+    match base_codec::json_get(parsed, "del") {
+      Some(base_codec::Json::Arr(dxs)) => {
+        for di in 0..<dxs.length() {
+          match dxs[di] {
+            base_codec::Json::Str(k) => {
+              if del_set.get(k).is_none() {
+                del_set.set(k, true)
+                del_order.push(k)
+              }
+              // Remove `k` from `set_vals` if present.
+              let kept : Array[(String, base_codec::Json)] = []
+              for si in 0..<set_vals.length() {
+                if set_vals[si].0 != k {
+                  kept.push(set_vals[si])
+                }
+              }
+              set_vals.clear()
+              for si in 0..<kept.length() {
+                set_vals.push(kept[si])
+              }
+            }
+            _ => ()
+          }
+        }
+      }
+      _ => ()
+    }
+  }
+  let del_arr : Array[base_codec::Json] = []
+  for di in 0..<del_order.length() {
+    let k = del_order[di]
+    if del_set.get(k).is_some() {
+      del_arr.push(base_codec::json_str(k))
+    }
+  }
+  let merged = base_codec::json_stringify(base_codec::json_obj([
+    ("set", base_codec::json_obj(set_vals)),
+    ("del", base_codec::json_arr(del_arr)),
+  ]))
+  out[patches[0]] = Some(("overview-patch", merged))
+  for pi in 1..<patches.length() {
+    out[patches[pi]] = None
+  }
+  out
+}
+
+/// Coalesce a burst of SSE events (never across `missed`). Returns an array parallel to `events`:
+/// `Some((name, data))` to apply, or `None` if superseded by another event in the same segment.
+pub fn coalesce_sse_burst(events : Array[wire::Event]) -> Array[Option[(String, String)]] {
+  let out : Array[Option[(String, String)]] = []
+  let n = events.length()
+  let mut from_idx = 0
+  for i in 0..<(n + 1) {
+    if i < n && events[i].name != "missed" {
+      continue
+    }
+    let slice : Array[wire::Event] = []
+    for k in from_idx..<i {
+      slice.push(events[k])
+    }
+    let told = coalesce_between(slice)
+    for k in 0..<told.length() {
+      out.push(told[k])
+    }
+    if i < n {
+      out.push(Some((events[i].name, events[i].data)))
+    }
+    from_idx = i + 1
+  }
+  out
+}
