@@ -4,16 +4,125 @@ import "base_codec"
 import "nodepath"
 import "station_common"
 import "station_drivers"
+import "station_ops"
+
+/// Sign-in method from a `kiro-cli whoami` `accountType` string (`agents/kiro.ts` `kiroMethodOf`).
+pub fn kiro_method_of(account_type : String) -> Option[String] {
+  let t = station_common::ascii_lower(account_type)
+  if t.contains("google") { Some("google") }
+  else if t.contains("github") { Some("github") }
+  else if t.contains("builder") { Some("builder-id") }
+  else { None }
+}
+
+/// Parses `kiro-cli whoami --format json` into `(logged_in, email, method)` (`agents/kiro.ts` `kiroWhoami`).
+pub fn kiro_whoami(stdout : String) -> (Bool, Option[String], Option[String]) {
+  let start = stdout.index_of("{")
+  if start < 0 { return (false, None, None) }
+  let parsed = match base_codec::json_parse(stdout.slice(start, stdout.length())) {
+    base_codec::JsonParseResult::Ok(j) => j
+    base_codec::JsonParseResult::Err(_) => return (false, None, None)
+  }
+  match parsed {
+    base_codec::Json::Obj(_) => ()
+    _ => return (false, None, None)
+  }
+  let acct = base_codec::json_get(parsed, "account")
+  let raw_email = match station_common::json_str_field(parsed, "email") {
+    Some(e) if e.trim().length() > 0 => Some(e.trim())
+    _ => match acct {
+      Some(a) => match station_common::json_str_field(a, "email") {
+        Some(e) if e.trim().length() > 0 => Some(e.trim())
+        _ => None
+      }
+      None => None
+    }
+  }
+  let raw_type = match station_common::json_str_field(parsed, "accountType") {
+    Some(t) => Some(t)
+    None => match acct {
+      Some(a) => station_common::json_str_field(a, "accountType")
+      None => None
+    }
+  }
+  let acct_null = match acct { Some(base_codec::Json::Null) => true, _ => false }
+  let acct_obj = match acct { Some(base_codec::Json::Obj(_)) => true, _ => false }
+  if acct_null && raw_type.is_none() && raw_email.is_none() {
+    return (false, None, None)
+  }
+  let logged_in = raw_type.is_some() || raw_email.is_some() || acct_obj
+  let method = match raw_type { Some(t) => kiro_method_of(t), None => None }
+  (logged_in, raw_email, method)
+}
+
+/// What a profile's `account.json` notes of its Kiro account: `(email, method)` (`agents/kiro.ts` `kiroNotedIn`).
+pub fn kiro_noted_in(text : String) -> (Option[String], Option[String]) {
+  match base_codec::json_parse(text) {
+    base_codec::JsonParseResult::Ok(j) => {
+      let email = match station_common::json_str_field(j, "email") {
+        Some(e) if e.length() > 0 => Some(e)
+        _ => None
+      }
+      let method = match station_common::json_str_field(j, "method") {
+        Some(m) if m == "google" || m == "github" || m == "builder-id" => Some(m)
+        _ => None
+      }
+      (email, method)
+    }
+    base_codec::JsonParseResult::Err(_) => (None, None)
+  }
+}
+
+/// Noted account email in `<home>/<runtime>/account.json` (`accounts/profiles.ts` `devinNotedIn`).
+pub fn kiro_noted_email(text : String) -> Option[String] {
+  kiro_noted_in(text).0
+}
+
+/// Merges newly observed `email`/`method` into an existing `<home>/kiro/account.json` payload (`agents/kiro.ts` `noteKiroAccount`).
+pub fn kiro_merge_account_json(existing : String, email : Option[String], method : Option[String]) -> Option[String] {
+  let (prev_email, prev_method) = kiro_noted_in(existing)
+  let next_email = match email {
+    Some(e) if e.length() > 0 => Some(e)
+    _ => prev_email
+  }
+  let next_method = match method {
+    Some(m) if m == "google" || m == "github" || m == "builder-id" => Some(m)
+    _ => prev_method
+  }
+  let fields : Array[(String, base_codec::Json)] = []
+  match next_email { Some(e) => fields.push(("email", base_codec::json_str(e))), None => () }
+  match next_method { Some(m) => fields.push(("method", base_codec::json_str(m))), None => () }
+  if fields.length() == 0 { return None }
+  Some(base_codec::json_stringify(base_codec::json_obj(fields)) + "\n")
+}
+
+/// Whether `name` is an untouched default subscription fallback name (such as `Kiro 账号` / `Kiro account` in any
+/// supported language), rather than a custom name set by a person (`accounts/index.ts` `isDefaultSubscriptionName`).
+pub fn is_default_subscription_name(runtime : String, name : String, enterprise : Bool = false) -> Bool {
+  if name.length() == 0 { return false }
+  let keys : Array[String] = []
+  if runtime == "claude" { keys.push("station.profile.claudeSubscription") }
+  else if runtime == "codex" { keys.push("station.profile.chatgptSubscription") }
+  else if runtime == "grok" { keys.push("station.profile.grokSubscription") }
+  else if runtime == "cursor" { keys.push("station.profile.cursorSubscription") }
+  else if runtime == "devin" { keys.push("station.profile.devinSubscription") }
+  else if runtime == "agy" {
+    keys.push("station.profile.agySubscription")
+    if enterprise { keys.push("station.profile.agyEnterpriseSubscription") }
+  } else if runtime == "kiro" { keys.push("station.profile.kiroSubscription") }
+  else { return false }
+  let langs = [station_ops::Lang::Zh, station_ops::Lang::ZhTw, station_ops::Lang::En, station_ops::Lang::Ja, station_ops::Lang::Ko]
+  for ki in 0..<keys.length() {
+    for li in 0..<langs.length() {
+      if station_ops::tr(langs[li], keys[ki]) == name { return true }
+    }
+  }
+  false
+}
 
 /// How a Kiro sign-in noted in `<home>/kiro/account.json` signs in again (`agents/kiro.ts` `kiroMethodNoted`).
 pub fn kiro_noted_method(text : String) -> String {
-  match base_codec::json_parse(text) {
-    base_codec::JsonParseResult::Ok(j) => match station_common::json_str_field(j, "method") {
-      Some(m) if m == "google" || m == "github" || m == "builder-id" => m
-      _ => "builder-id"
-    }
-    base_codec::JsonParseResult::Err(_) => "builder-id"
-  }
+  kiro_noted_in(text).1.unwrap_or("builder-id")
 }
 
 /// How `kiro-cli login` and its link name each way a Kiro account is signed in to (`login.ts` `KIRO_NAMES`).

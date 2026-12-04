@@ -207,13 +207,19 @@ test "kiro quota: kiro_is_token_rejected, KiroRefreshRunner, and kiro_decide_aft
   }
   if spawned.length() != 1 { panic("duplicate refresh for same profile must not spawn twice") }
   let ev1 = spawned[0].0
-  let _ = runner.handle_sys_event(ev1, station_sys::SysEvent::ProcStdout("{\"email\":\"u@example.com\"}\n".to_bytes()))
+  let _ = runner.handle_sys_event(ev1, station_sys::SysEvent::ProcStdout("{\"accountType\":\"SocialGoogle\",\"email\":\"u@example.com\"}\n".to_bytes()))
   let _ = runner.handle_sys_event(ev1, station_sys::SysEvent::ProcStdoutEof)
   let _ = runner.handle_sys_event(ev1, station_sys::SysEvent::ProcStderrEof)
   let _ = runner.handle_sys_event(ev1, station_sys::SysEvent::ProcExit(station_sys::ExitStatus::{ code: 0, signal: 0, signal_name: "" }))
   let done1 = runner.take_completed()
   if done1.length() != 1 || done1[0].0 != "p1" || !(match done1[0].1 { KiroRefreshOutcome::Ok => true, _ => false }) {
     panic("expected KiroRefreshOutcome::Ok for clean whoami exit")
+  }
+  if runner.take_account("p1") != Some((Some("u@example.com"), Some("google"))) {
+    panic("expected runner.take_account to return parsed email and method")
+  }
+  if runner.take_account("p1").is_some() {
+    panic("take_account must clear stored account after reading")
   }
 
   // Signed-out whoami output -> SignedOut.

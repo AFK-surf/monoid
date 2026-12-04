@@ -260,6 +260,7 @@ pub struct ProfileOverviewInput {
   pub id : String
   pub runtime : String
   pub label : String
+  pub email : Option[String]
   pub status : String
   pub models : Array[String]
   pub named : Array[String]
@@ -360,6 +361,7 @@ pub fn sanitize_profiles_for_viewer(profiles : Array[ProfileOverviewInput], mana
       ("label", base_codec::json_str(display_name)),
       ("runtime", if p.runtime.length() > 0 { base_codec::json_str(p.runtime) } else { base_codec::json_null() }),
       ("service", base_codec::json_null()),
+      ("email", match p.email { Some(em) if em.length() > 0 => base_codec::json_str(em), _ => base_codec::json_null() }),
       ("runtimes", station_common::json_str_arr(p.runtimes)),
       ("access", access_obj),
       ("home", base_codec::json_str(p.home)),
