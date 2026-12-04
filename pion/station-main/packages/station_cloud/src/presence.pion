@@ -616,6 +616,31 @@ pub fn relay_token_of(body : base_codec::Json) -> Option[(String, Int64)] {
   }
 }
 
+/// The token `<data>/mesh/relay-token.json` keeps (`text`), unless it expired by `now_wall_ms` or none is readable
+/// ("").
+pub fn relay_token_kept(text : String, now_wall_ms : Int64) -> String {
+  match base_codec::json_parse(text) {
+    base_codec::JsonParseResult::Ok(j) =>
+    match relay_token_of(j) {
+      Some((token, expires_at)) => if expires_at * 1000L > now_wall_ms { token } else { "" }
+      None => ""
+    }
+    base_codec::JsonParseResult::Err(_) => ""
+  }
+}
+
+/// `{"token":...,"expires_at":...}` as Node writes `<data>/mesh/relay-token.json`.
+pub fn relay_token_file_text(token : String, expires_at : Int64) -> String {
+  base_codec::json_stringify(
+    base_codec::json_obj([("token", base_codec::json_str(token)), ("expires_at", base_codec::json_int64(expires_at))]),
+  )
+}
+
+/// Whether the endpoint bound with (or last given) `bound` is owed the token held now (`now`).
+pub fn relay_token_owed(bound : String, now : String) -> Bool {
+  now.length() > 0 && now != bound
+}
+
 pub fn apply_frame(store : CloudStore, body : base_codec::Json, now_secs : Int64) -> ApplyFrameResult {
   let out : Array[base_codec::Json] = []
   match parse_cloud_said(body) {

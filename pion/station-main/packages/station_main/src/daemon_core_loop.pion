@@ -663,7 +663,7 @@ fn DaemonLoop::run_main_loop(
     }
     // timer: a sample of this machine (whether its rescue said a new id, `<data>/rescue/node_id`)
     if now >= self.rescue_look_due_ms {
-      self.rescue_look_due_ms = now + RESCUE_ID_LOOK_MS
+      self.rescue_look_due_ms = now + station_cloud::RESCUE_ID_LOOK_MS
       self.hand_rescue_relay_token(false)
     }
 

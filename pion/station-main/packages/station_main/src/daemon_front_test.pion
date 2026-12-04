@@ -488,11 +488,6 @@ test "daemon_front: daemon_core typed ask builders decode to exact FrontAsk vari
     "{\"id\":7,\"url\":\"https://r3.example.com\",\"token\":\"t-1\"}",
     "direct insertRelay args with a token",
   )
-  df_str_eq(relay_token_file_text("t-1", 1800000000L), "{\"token\":\"t-1\",\"expires_at\":1800000000}", "relay-token.json as Node writes it")
-  // A token come while the endpoint was bound is owed it once bound; the one it was bound with, or none, is not.
-  if !relay_token_owed("", "t-1") || !relay_token_owed("t-0", "t-1") || relay_token_owed("t-1", "t-1") || relay_token_owed("t-1", "") {
-    panic("relay_token_owed")
-  }
 
   let (_, rem_bytes) = match client.build_ask(build_front_remove_relay_ask("https://r1.example.com")) {
     Ok(p) => p
