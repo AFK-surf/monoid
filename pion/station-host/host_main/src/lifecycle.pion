@@ -17,8 +17,9 @@ fn supervise(w : World, data : String, dir : String, ver : String, mcp : Int, ap
 fn supervise_with(w : World, data : String, dir : String, ver : String, mcp : Int, api : Int, control : Launcher, signals : Int, watch : Int, r : host_runtime::Reactor[Control], events : host_runtime::Mailbox[host_http::Publication]) -> Result[Unit, String] {
   if !r.add(w,watch,Directory,net::EV_READ) || !r.add(w, signals, Signal, net::EV_READ) || (control.fd >= 0 && !r.add(w, control.fd, ChannelReady, net::EV_READ)) { return Err("cannot watch launcher") }
   let pid = getpid().to_string()
-  let a = tcp_local_port(w, api).to_string()
-  let m = tcp_local_port(w, mcp).to_string()
+  let (admin_port, mcp_port) = (tcp_local_port(w, api), tcp_local_port(w, mcp))
+  let a = shown_port(admin_port, control.shown_admin).to_string()
+  let m = shown_port(mcp_port, control.shown_mcp).to_string()
   fs_write_atomic_bytes(dir + "/ports.json", ("{\"admin\":" + a + "}").to_bytes())?
   control.ports_id = file_id(dir + "/ports.json")
   fs_write_atomic_bytes(dir + "/hub.json", ("{\"pid\":" + pid + "}").to_bytes())?
@@ -30,9 +31,7 @@ fn supervise_with(w : World, data : String, dir : String, ver : String, mcp : In
   // (as the Node station says it: what its agents and the side tests find the door by)
   io_eprintln(w, "agents' door open url=http://127.0.0.1:" + m + "/mcp")
   if control.fd >= 0 {
-    if control.announce(w,ver).is_err() { return Ok(()) }
-    let lines = "{\"serving\":\"admin\",\"port\":" + a + "}\n{\"serving\":\"mcp\",\"port\":" + m + "}\n"
-    if tcp_write(w, control.fd, lines) != lines.length() { return Ok(()) }
+    if control.announce(w,ver).is_err() || control.serving(w, admin_port, mcp_port).is_err() { return Ok(()) }
   }
   if !events.send(host_http::Publication::{name: "ready", data: "{\"pid\":" + pid + "}"}) { return Err("events actor exited") }
   let mut next_heartbeat = clock_monotonic_us() + 1000000L
@@ -75,6 +74,42 @@ struct Launcher {
   // (which files ports.json and mcp.json were as this process wrote them, -1 before: leave_run's)
   mut ports_id : Int64
   mut mcp_id : Int64
+  // Windows' launcher's own ports (`--launcher-ports <mcp>,<admin>`, -1 without): it keeps the listening sockets and
+  // carries each connection to the ports this process listens on and tells it (run_windows.rs, launcher.ts `ports`),
+  // so run/, the agents and a request's authority have the launcher's.
+  shown_mcp : Int
+  shown_admin : Int
+}
+
+// `--launcher-ports <mcp>,<admin>`, both above 0, else none (-1, -1), as launcher.ts and station_ops read it.
+fn launcher_ports(given : Option[String]) -> (Int, Int) {
+  let parts = match given { Some(v) => v.split(","); None => return (-1, -1) }
+  if parts.length() != 2 { return (-1, -1) }
+  let port = fn(s : String) -> Int {
+    if s.length() == 0 || s.length() > 5 { return -1 }
+    let mut n = 0
+    for i in 0..<s.length() {
+      let d = s.code_unit_at(i) - 48
+      if d < 0 || d > 9 { return -1 }
+      n = n * 10 + d
+    }
+    if n > 0 && n <= 65535 { n } else { -1 }
+  }
+  let (m, a) = (port(parts[0]), port(parts[1]))
+  if m > 0 && a > 0 { (m, a) } else { (-1, -1) }
+}
+
+// The port told as this door's: the launcher's where it holds one, else the one listened on.
+fn shown_port(actual : Int, given : Int) -> Int { if given > 0 { given } else { actual } }
+
+// Where this process listens, told the launcher (which carries its own ports' connections there on Windows).
+fn Launcher::serving(self : Launcher, w : World, admin : Int, mcp : Int) -> Result[Unit,String] {
+  let lines = serving_lines(admin, mcp)
+  if self.fd >= 0 && tcp_write(w, self.fd, lines) != lines.length() { Err("launcher disconnected") } else { Ok(()) }
+}
+
+fn serving_lines(admin : Int, mcp : Int) -> String {
+  "{\"serving\":\"admin\",\"port\":" + admin.to_string() + "}\n{\"serving\":\"mcp\",\"port\":" + mcp.to_string() + "}\n"
 }
 
 fn default_carried() -> json::JsonValue {

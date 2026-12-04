@@ -32,3 +32,28 @@ test "finish_child ignores macOS zombie-pgrp EPERM only when group is empty, pre
   let r5 = finish_child(Ok(()), Err("kill process group failed: Operation not permitted"), Err("waitpid failed: No child processes"), true)
   debug_assert(r5 == Err("waitpid failed: No child processes"), "wait error must be preserved")
 }
+
+test "git_shell: Git's sh as Node's posixShell finds it on Windows" {
+  let env = fn(given : Array[(String, String)]) -> (String) -> String {
+    fn(name : String) -> String {
+      for kv in given { if kv.0 == name { return kv.1 } }
+      ""
+    }
+  }
+  let files = fn(have : Array[String]) -> (String) -> Bool {
+    fn(p : String) -> Bool {
+      for h in have { if h == p { return true } }
+      false
+    }
+  }
+  // Claude Code's own setting first.
+  debug_assert(git_shell(env([("CLAUDE_CODE_GIT_BASH_PATH", "D:\\git\\bin\\bash.exe"), ("PATH", "C:\\Git\\cmd")]), files(["D:\\git\\bin\\bash.exe", "C:\\Git\\cmd\\git.exe", "C:\\Git\\bin\\sh.exe"])) == Some("D:\\git\\bin\\bash.exe"), "named")
+  // Git's cmd\ on PATH: its bin\sh.exe, never System32's.
+  debug_assert(git_shell(env([("PATH", "C:\\Windows\\System32;C:\\Git\\cmd\\")]), files(["C:\\Windows\\System32\\sh.exe", "C:\\Git\\cmd\\git.exe", "C:\\Git\\bin\\sh.exe"])) == Some("C:\\Git\\bin\\sh.exe"), "beside git")
+  // An sh.exe on PATH.
+  debug_assert(git_shell(env([("PATH", ";C:\\msys\\usr\\bin")]), files(["C:\\msys\\usr\\bin\\sh.exe"])) == Some("C:\\msys\\usr\\bin\\sh.exe"), "on PATH")
+  // Where Git installs by default.
+  debug_assert(git_shell(env([("PATH", ""), ("LOCALAPPDATA", "C:\\Users\\lin\\AppData\\Local")]), files(["C:\\Users\\lin\\AppData\\Local\\Programs\\Git\\bin\\sh.exe"])) == Some("C:\\Users\\lin\\AppData\\Local\\Programs\\Git\\bin\\sh.exe"), "per user")
+  debug_assert(git_shell(env([("ProgramFiles", "C:\\Program Files")]), files(["C:\\Program Files\\Git\\bin\\sh.exe"])) == Some("C:\\Program Files\\Git\\bin\\sh.exe"), "Program Files")
+  debug_assert(git_shell(env([("PATH", "C:\\Windows\\system32")]), files(["C:\\Windows\\system32\\sh.exe"])) == None, "none: WSL's never")
+}

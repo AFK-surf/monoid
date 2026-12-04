@@ -275,6 +275,11 @@ void mesh_wait_writable(int fd, int ms) {
   struct pollfd p = { .fd = fd, .events = POLLOUT };
   (void)poll(&p, 1, ms);
 }
+
+// A writer's blocking write is Windows' alone (its pipe is std/proc's): nothing to call off here.
+int mesh_io_thread_self(void) { return 0; }
+void mesh_io_cancel(int thread) { (void)thread; }
+void mesh_io_thread_close(int thread) { (void)thread; }
 #else
 // Windows: sockets are Winsock's (pion_rt.c's descriptors are SOCKETs); files are CRT descriptors over handles opened
 // here (_open_osfhandle), each step of a relative path walked from the trusted base with every directory on the way
@@ -385,9 +390,10 @@ static HANDLE mesh_hold_dir(const wchar_t *path) {
   return h;
 }
 
-// A segment Windows would read as something else is refused: empty, `.`, `..`, a drive or stream (`:`), a separator.
+// A segment Windows would read as something else is refused: empty, `.`, `..`, a drive or stream (`:`), a separator,
+// or one ending in a dot or a space (Windows drops those: `.staging.` and `.staging ` are `.staging`, `...` is `..`).
 static int mesh_segment_ok(const char *p, size_t len) {
-  if (len == 0 || len >= 256 || (len == 1 && p[0] == '.') || (len == 2 && p[0] == '.' && p[1] == '.')) return 0;
+  if (len == 0 || len >= 256 || p[len - 1] == '.' || p[len - 1] == ' ') return 0;
   for (size_t i = 0; i < len; ++i) if (p[i] == '\\' || p[i] == ':' || p[i] == '\0') return 0;
   return 1;
 }
@@ -594,5 +600,24 @@ int mesh_write_some(int fd, const char *buf, int len) {
 void mesh_wait_writable(int fd, int ms) {
   (void)fd;
   if (ms > 0) Sleep((DWORD)ms);
+}
+
+// The calling thread, for another to call off its blocking write (pion_proc_write's WriteFile on std/proc's pipe,
+// which a grandchild still holding the pipe's other end may never read): a handle of its own, 0 when none. (A
+// handle's value fits in 32 bits, as Windows keeps it for 32-bit processes.)
+int mesh_io_thread_self(void) {
+  HANDLE t = NULL;
+  if (!DuplicateHandle(GetCurrentProcess(), GetCurrentThread(), GetCurrentProcess(), &t, THREAD_TERMINATE, FALSE, 0))
+    return 0;
+  return (int)(intptr_t)t;
+}
+
+// Calls off what `thread` waits on in a synchronous write or read (its WriteFile fails ERROR_OPERATION_ABORTED).
+void mesh_io_cancel(int thread) {
+  if (thread != 0) (void)CancelSynchronousIo((HANDLE)(intptr_t)thread);
+}
+
+void mesh_io_thread_close(int thread) {
+  if (thread != 0) CloseHandle((HANDLE)(intptr_t)thread);
 }
 #endif

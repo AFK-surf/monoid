@@ -60,3 +60,9 @@ test "P1-4 & P2-3: lock reset --person preserves home lock.json, rejects bad fla
     Err(e) => debug_assert(false, "lock status pending failed: " + e)
   }
 }
+
+test "the release's reader: stillfail-pion.exe on Windows" {
+  debug_assert(release_reader("C:/app", "win32") == "C:/app/station/stillfail-pion.exe", "Windows")
+  debug_assert(release_reader("/opt/app", "linux") == "/opt/app/station/stillfail-pion", "Linux")
+  debug_assert(release_reader("/Applications/x", "darwin") == "/Applications/x/station/stillfail-pion", "macOS")
+}

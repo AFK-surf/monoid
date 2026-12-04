@@ -3,6 +3,7 @@ import "host_runtime"
 import "lock"
 import "proc"
 import "sql_db"
+import "station_sys"
 import "station_vault"
 
 pub struct VaultDoor {
@@ -69,7 +70,12 @@ fn run_command(w : World, grant : RunGrant, command : String, cwd : String, env 
   let out = Capture::{text:StringBuilder::new(),count:0,cut:false}
   let mut code : Option[Int] = None
   let mut signal = ""
-  let ran = host_runtime::with_child(w,["/bin/sh","-c","exec 2>&1\n" + command],options,fn(child : proc::Child) -> Result[Unit,String] {
+  // (Git's sh on Windows, found by the run's environment, then the station's; none: what to do, as the output)
+  let sh = match host_runtime::posix_shell(w,env,station_sys::os_name() == "win32") {
+    Ok(v) => v
+    Err(why) => return Ok(Ran::{code:None,signal:"",output:why,cut:false,timed_out:false})
+  }
+  let ran = host_runtime::with_child(w,[sh,"-c","exec 2>&1\n" + command],options,fn(child : proc::Child) -> Result[Unit,String] {
     proc::child_close_stdin(w,child)
     let scrub = grant.scrubber()
     while !host_runtime::cancelled(stop) && clock_monotonic_us() < deadline {

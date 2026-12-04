@@ -83,13 +83,18 @@ typedef struct {
     HANDLE first;   // the pipe's first instance, made before its name is told
     HANDLE stop;
     HANDLE thread;
+    LONG live;      // the bridge's thread and each client's: the last to end sets `gone`
+    HANDLE gone;
 } vault_bridge;
 
 typedef struct {
     HANDLE pipe;
-    HANDLE stop;    // (a duplicate of the bridge's: the bridge may be gone before this ends)
-    char unix_path[sizeof(((struct sockaddr_un *)0)->sun_path)];
+    vault_bridge *bridge;  // (kept until its last client ended: vault_listener_done waits for `gone`)
 } vault_client;
+
+static void vault_bridge_leave(vault_bridge *b) {
+    if (InterlockedDecrement(&b->live) == 0) SetEvent(b->gone);
+}
 
 #define VAULT_BRIDGES 16
 static SRWLOCK vault_bridges_lock = SRWLOCK_INIT;
@@ -117,8 +122,8 @@ static int vault_pipe_write(HANDLE pipe, HANDLE stop, const char *p, DWORD n) {
         ov.hEvent = done;
         DWORD wrote = 0;
         if (!WriteFile(pipe, p, n, NULL, &ov) && GetLastError() != ERROR_IO_PENDING) { ok = 0; break; }
-        HANDLE waits[2] = { done, stop };
-        if (WaitForMultipleObjects(2, waits, FALSE, INFINITE) != WAIT_OBJECT_0) {
+        HANDLE waits[2] = { stop, done };  // (the stop first: both set, it is the stop)
+        if (WaitForMultipleObjects(2, waits, FALSE, INFINITE) != WAIT_OBJECT_0 + 1) {
             CancelIoEx(pipe, &ov);
             GetOverlappedResult(pipe, &ov, &wrote, TRUE);
             ok = 0;
@@ -132,17 +137,18 @@ static int vault_pipe_write(HANDLE pipe, HANDLE stop, const char *p, DWORD n) {
     return ok;
 }
 
-// Sends all of `n` bytes on the (non-blocking) socket, waiting for room on `ev`'s FD_WRITE.
-static int vault_sock_send(SOCKET s, WSAEVENT ev, HANDLE stop, const char *p, int n) {
+// Sends all of `n` bytes on the (non-blocking) socket, waiting (the stop first) for room on `ev`'s FD_WRITE; an
+// FD_READ or FD_CLOSE taken meanwhile is left in `*told` for the carrying loop, which reads on its next turn.
+static int vault_sock_send(SOCKET s, WSAEVENT ev, HANDLE stop, const char *p, int n, long *told) {
     while (n > 0) {
         int sent = send(s, p, n, 0);
         if (sent > 0) { p += sent; n -= sent; continue; }
         if (sent == SOCKET_ERROR && WSAGetLastError() == WSAEWOULDBLOCK) {
-            HANDLE waits[2] = { ev, stop };
-            if (WaitForMultipleObjects(2, waits, FALSE, 30000) != WAIT_OBJECT_0) return 0;
+            HANDLE waits[2] = { stop, ev };
+            if (WaitForMultipleObjects(2, waits, FALSE, 30000) != WAIT_OBJECT_0 + 1) return 0;
             WSANETWORKEVENTS what;
-            if (WSAEnumNetworkEvents(s, ev, &what) != 0 || (what.lNetworkEvents & FD_CLOSE)) return 0;
-            WSASetEvent(ev);  // (an FD_READ taken here is the carrying loop's: it reads on its next turn)
+            if (WSAEnumNetworkEvents(s, ev, &what) != 0) return 0;
+            *told |= what.lNetworkEvents & (FD_READ | FD_CLOSE);
             continue;
         }
         return 0;
@@ -153,11 +159,12 @@ static int vault_sock_send(SOCKET s, WSAEVENT ev, HANDLE stop, const char *p, in
 // One client: its pipe carried to a connection of the grant's AF_UNIX listener and back until either side ends.
 static DWORD WINAPI vault_client_run(LPVOID arg) {
     vault_client *c = arg;
+    HANDLE stop = c->bridge->stop;
     SOCKET s = WSASocketW(AF_UNIX, SOCK_STREAM, 0, NULL, 0, WSA_FLAG_NO_HANDLE_INHERIT);
     struct sockaddr_un addr;
     memset(&addr, 0, sizeof addr);
     addr.sun_family = AF_UNIX;
-    memcpy(addr.sun_path, c->unix_path, sizeof addr.sun_path);
+    memcpy(addr.sun_path, c->bridge->unix_path, sizeof addr.sun_path);
     WSAEVENT sev = WSA_INVALID_EVENT;
     HANDLE rev = CreateEventW(NULL, TRUE, FALSE, NULL);
     char *buf = malloc(2 * 16384);
@@ -166,6 +173,7 @@ static DWORD WINAPI vault_client_run(LPVOID arg) {
         char *from_pipe = buf, *from_sock = buf + 16384;
         OVERLAPPED rov;
         int reading = 0, open = 1;
+        long told = 0;  // (socket events a send took: read on the next turn without waiting)
         while (open) {
             if (!reading) {
                 memset(&rov, 0, sizeof rov);
@@ -173,20 +181,22 @@ static DWORD WINAPI vault_client_run(LPVOID arg) {
                 if (!ReadFile(c->pipe, from_pipe, 16384, NULL, &rov) && GetLastError() != ERROR_IO_PENDING) break;
                 reading = 1;
             }
-            HANDLE waits[3] = { rev, sev, c->stop };
-            DWORD got = WaitForMultipleObjects(3, waits, FALSE, INFINITE);
-            if (got == WAIT_OBJECT_0) {
+            HANDLE waits[3] = { stop, rev, sev };  // (the stop first: both set, it is the stop)
+            DWORD got = told ? WAIT_OBJECT_0 + 2 : WaitForMultipleObjects(3, waits, FALSE, INFINITE);
+            if (got == WAIT_OBJECT_0 + 1) {
                 DWORD n = 0;
                 reading = 0;
                 if (!GetOverlappedResult(c->pipe, &rov, &n, FALSE) || n == 0) break;  // (the client went)
-                if (!vault_sock_send(s, sev, c->stop, from_pipe, (int)n)) break;
-            } else if (got == WAIT_OBJECT_0 + 1) {
+                if (!vault_sock_send(s, sev, stop, from_pipe, (int)n, &told)) break;
+            } else if (got == WAIT_OBJECT_0 + 2) {
+                if (WaitForSingleObject(stop, 0) == WAIT_OBJECT_0) break;
                 WSANETWORKEVENTS what;
-                if (WSAEnumNetworkEvents(s, sev, &what) != 0) break;
+                if (!told && WSAEnumNetworkEvents(s, sev, &what) != 0) break;
+                told = 0;
                 for (;;) {
                     int n = recv(s, from_sock, 16384, 0);
                     if (n > 0) {
-                        if (!vault_pipe_write(c->pipe, c->stop, from_sock, (DWORD)n)) { open = 0; break; }
+                        if (!vault_pipe_write(c->pipe, stop, from_sock, (DWORD)n)) { open = 0; break; }
                         continue;
                     }
                     if (n == 0 || WSAGetLastError() != WSAEWOULDBLOCK) open = 0;
@@ -206,10 +216,10 @@ static DWORD WINAPI vault_client_run(LPVOID arg) {
     if (s != INVALID_SOCKET) closesocket(s);
     if (rev) CloseHandle(rev);
     free(buf);
-    FlushFileBuffers(c->pipe);
-    DisconnectNamedPipe(c->pipe);
+    // (closed, not disconnected or flushed: what was written stays for the client to read before its end, and no
+    // client that reads nothing holds this thread, or the run's end, on a flush)
     CloseHandle(c->pipe);
-    CloseHandle(c->stop);
+    vault_bridge_leave(c->bridge);
     free(c);
     return 0;
 }
@@ -245,14 +255,17 @@ static DWORD WINAPI vault_bridge_run(LPVOID arg) {
             DisconnectNamedPipe(pipe);
             continue;
         }
+        // (the next instance made before this one is handed on: a client coming meanwhile finds one waiting, never
+        // none, which Windows' ssh takes for no agent)
+        HANDLE next = vault_pipe_instance(b->pipe_name, 0);
         vault_client *c = calloc(1, sizeof *c);
         HANDLE th = NULL;
-        if (c && DuplicateHandle(GetCurrentProcess(), b->stop, GetCurrentProcess(), &c->stop, 0, FALSE,
-                                 DUPLICATE_SAME_ACCESS)) {
+        if (c) {
             c->pipe = pipe;
-            memcpy(c->unix_path, b->unix_path, sizeof c->unix_path);
+            c->bridge = b;
+            InterlockedIncrement(&b->live);
             th = CreateThread(NULL, 64 * 1024, vault_client_run, c, STACK_SIZE_PARAM_IS_A_RESERVATION, NULL);
-            if (!th) CloseHandle(c->stop);
+            if (!th) vault_bridge_leave(b);
         }
         if (th) {
             CloseHandle(th);
@@ -261,10 +274,11 @@ static DWORD WINAPI vault_bridge_run(LPVOID arg) {
             DisconnectNamedPipe(pipe);
             CloseHandle(pipe);
         }
-        pipe = vault_pipe_instance(b->pipe_name, 0);
+        pipe = next;
     }
     if (pipe != INVALID_HANDLE_VALUE) CloseHandle(pipe);
     if (connected) CloseHandle(connected);
+    vault_bridge_leave(b);
     return 0;
 }
 
@@ -292,7 +306,9 @@ int vault_ssh_listener(const char *path) {
         b->listener = (int)s;
         b->first = vault_pipe_instance(b->pipe_name, 1);
         b->stop = CreateEventW(NULL, TRUE, FALSE, NULL);
-        ok = b->first != INVALID_HANDLE_VALUE && b->stop;
+        b->gone = CreateEventW(NULL, TRUE, FALSE, NULL);
+        b->live = 1;
+        ok = b->first != INVALID_HANDLE_VALUE && b->stop && b->gone;
     }
     if (ok) {
         AcquireSRWLockExclusive(&vault_bridges_lock);
@@ -315,6 +331,7 @@ int vault_ssh_listener(const char *path) {
     if (b) {
         if (b->first && b->first != INVALID_HANDLE_VALUE) CloseHandle(b->first);
         if (b->stop) CloseHandle(b->stop);
+        if (b->gone) CloseHandle(b->gone);
         free(b);
     }
     if (s != INVALID_SOCKET) closesocket(s);
@@ -345,9 +362,12 @@ void vault_listener_done(int fd) {
     ReleaseSRWLockExclusive(&vault_bridges_lock);
     if (!b) return;
     SetEvent(b->stop);
+    // (the bridge's thread and every client's ended: none reads the bridge or uses Winsock after this)
     WaitForSingleObject(b->thread, INFINITE);
+    WaitForSingleObject(b->gone, INFINITE);
     CloseHandle(b->thread);
     CloseHandle(b->stop);
+    CloseHandle(b->gone);
     free(b);
     WSACleanup();
 }

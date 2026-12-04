@@ -19,6 +19,8 @@ extern "C" fn host_signal_fd() -> Int
 extern "C" fn host_run_lock(path : Ptr) -> Int
 extern "C" fn host_status_listener(path : Ptr) -> Int
 extern "C" fn host_is_loop_listener(fd : Int) -> Int
+// (Windows' launcher's control pipe, carried to a socket the poller reads as Unix's descriptor; -1 elsewhere)
+extern "C" fn host_launcher_pipe(name : Ptr) -> Int
 // (kill(pid, 0) on Unix; OpenProcess and GetExitCodeProcess on Windows, which has no kill)
 extern "C" fn host_pid_alive(pid : Int) -> Int
 extern "C" fn getpid() -> Int
@@ -113,6 +115,10 @@ fn version(w : World, args : Array[String]) -> String {
 fn run(w : World, args : Array[String], data : String, dir : String) -> Result[Int, String] {
   let launch = opt(args, "--launcher-fds")
   let ctrl_opt = opt(args, "--control-fd")
+  // Windows' launcher hands no descriptor down: its channel is a named pipe, and this process listens where it may
+  // and says where, the launcher's own ports given to say as its own (run_windows.rs `spawn`, launcher.ts).
+  let pipe = if launch == None { opt(args, "--launcher-pipe") } else { None }
+  let (shown_mcp, shown_admin) = if pipe != None { launcher_ports(opt(args, "--launcher-ports")) } else { (-1, -1) }
   let fds = match launch { Some(v) => v.split(","); None => [] }
   if launch != None && fds.length() != 3 { return Err("expected three launcher descriptors") }
   let inherited = fds.length() == 3
@@ -125,21 +131,25 @@ fn run(w : World, args : Array[String], data : String, dir : String) -> Result[I
     control = decimal_fd(fds[2])
     if mcp == api || mcp == control || api == control || control < 3 || host_is_loop_listener(mcp) == 0 || host_is_loop_listener(api) == 0 { return Err("invalid launcher descriptors") }
   } else {
-    mcp = tcp_listen(w, "127.0.0.1", 0)
-    api = tcp_listen(w, "127.0.0.1", 0)
-    match ctrl_opt {
-      Some(v) => {
+    match (pipe, ctrl_opt) {
+      (Some(name), _) => {
+        control = host_launcher_pipe(name.as_cstr())
+        if control < 0 { return Err("cannot open launcher pipe " + name) }
+      }
+      (None, Some(v)) => {
         control = decimal_fd(v)
         if control < 3 { return Err("invalid control descriptor") }
       }
-      None => ()
+      (None, None) => ()
     }
+    mcp = tcp_listen(w, "127.0.0.1", 0)
+    api = tcp_listen(w, "127.0.0.1", 0)
   }
   // (the station's listeners and its launcher's channel, never held by an agent it starts)
   for fd in [mcp, api, control] { let _ = host_runtime::keep_from_children(fd) }
   let signals = host_signal_fd()
   let watch = host_watch_dir(dir.as_cstr())
-  let channel = Launcher::{fd:control, ready:false, pending:"", carried:Mutex::new(default_carried()), ports_id:-1L, mcp_id:-1L}
+  let channel = Launcher::{fd:control, ready:false, pending:"", carried:Mutex::new(default_carried()), ports_id:-1L, mcp_id:-1L, shown_mcp:shown_mcp, shown_admin:shown_admin}
   let ver = version(w,args)
   let result = if mcp < 0 || api < 0 || signals < 0 || watch < 0 { Err("cannot open station listeners") } else {
     let lock = acquire(w,dir,ver,channel,signals,watch)
@@ -169,6 +179,14 @@ fn run(w : World, args : Array[String], data : String, dir : String) -> Result[I
   }
   for fd in [mcp,api,signals,watch] { if fd >= 0 { tcp_close(w,fd) } }
   result
+}
+
+// The ports this station's own doors are reached on (the launcher's too, where it holds them): a peer's forward to
+// one of them is refused (Node's ownPorts).
+fn own_ports(w : World, mcp : Int, api : Int, control : Launcher) -> Array[Int] {
+  let ports = [tcp_local_port(w,mcp), tcp_local_port(w,api)]
+  for p in [control.shown_mcp, control.shown_admin] { if p > 0 { ports.push(p) } }
+  ports
 }
 
 fn decimal_fd(s : String) -> Int {
@@ -256,8 +274,9 @@ fn serve_doors(w : World, data : String, dir : String, ver : String, mcp : Int, 
     let rig_bridge_ch = spawn_rig_host_bridge(w,owners,data,ver,plane,devices)
     let sess_devices = devices.clone()
     let sess_connects = connects.clone()
+    let agents_port = shown_port(tcp_local_port(w,mcp),control.shown_mcp)
     spawn(owners, fn() -> Unit {
-      match host_sessions::run(w,data,assets,tcp_local_port(w,mcp),admin_events,session_events,sessions,session_ready,session_stop,plane=Some(plane),upkeep=Some(upkeep),vault=Some(host_vault::VaultDoor::{data:data,actor:vault,stop:token,station:station_id}),devices=Some(move sess_devices),connects=Some(move sess_connects),share=Some(share),moves=Some(moves),copies=Some(copies),on_rig_yield=Some(token)) {
+      match host_sessions::run(w,data,assets,agents_port,admin_events,session_events,sessions,session_ready,session_stop,plane=Some(plane),upkeep=Some(upkeep),vault=Some(host_vault::VaultDoor::{data:data,actor:vault,stop:token,station:station_id}),devices=Some(move sess_devices),connects=Some(move sess_connects),share=Some(share),moves=Some(moves),copies=Some(copies),on_rig_yield=Some(token)) {
         Err(e) => { io_eprintln(w,e); failed.store(1); host_runtime::cancel(token) }
         Ok(_) => ()
       }
@@ -271,7 +290,7 @@ fn serve_doors(w : World, data : String, dir : String, ver : String, mcp : Int, 
       let rig_sync_devices = devices.clone()
       spawn(owners, fn() -> Unit { run_member_duplex_dispatcher(w, data, app, station_id, move duplex_devices, move duplex_connects, duplex_queue) })
       spawn(owners, fn() -> Unit { run_rig_cloud_sync_watcher(w, data, move rig_sync_devices, plane, token) })
-      let _ = plane.own_ports([tcp_local_port(w,mcp),tcp_local_port(w,api)])
+      let _ = plane.own_ports(own_ports(w,mcp,api,control))
       spawn(owners,fn() -> Unit { host_mesh::run_presence(w,data,ver,host_native::cloud_files(w),move key,plane) })
       scope(w, fn(s : Scope) -> Unit {
         for i in 0..<3 {
@@ -282,6 +301,7 @@ fn serve_doors(w : World, data : String, dir : String, ver : String, mcp : Int, 
           let door_connects = connects.clone()
           let scr_connects = connects.clone()
           let control_fd = control.fd
+          let shown = if i == 0 { control.shown_mcp } else if i == 1 { control.shown_admin } else { -1 }
           spawn(s, fn() -> Unit {
             let report = fn() -> String {
               station_status(w,db,data,ver)
@@ -309,7 +329,7 @@ fn serve_doors(w : World, data : String, dir : String, ver : String, mcp : Int, 
             if i == 1 || (i == 0 && local_admin) {
               register_devices_connects(w,routes,data,move door_devices,move door_connects,local_admin,plane=Some(plane))
             }
-            let result = host_http::serve_routes(w,carry,token,fd,door,box,report,ready,routes)
+            let result = host_http::serve_routes(w,carry,token,fd,door,box,report,ready,routes,shown=shown)
             match result { Err(e) => { io_eprintln(w,e); failed.store(1); host_runtime::cancel(token) }; Ok(_) => () }
             box.stop()
 

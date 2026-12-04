@@ -7,6 +7,7 @@ import "host_sessions"
 import "host_runtime"
 import "json"
 import "sql_db"
+import "station_sys"
 
 fn home_workspace_id(w : World, data : String) -> String {
   match state_file(w, data + "/mesh/cloud.json") {
@@ -165,6 +166,8 @@ test "resolve_session_chat_dir reads cwd ?? workspace from SQLite sessions table
 }
 
 fn open_serial_device_fd(w : World, path : String, baud : Int) -> Result[Int, String] {
+  // (Node's own refusal, connect.ts `reachSerial`: no stty and no POSIX device there)
+  if station_sys::os_name() == "win32" { return Err("serial ports are not reached on Windows stations yet") }
   // Match Node `station/src/devices/connect.ts:52`: set raw -echo <baud> via `stty` (-f on macOS, -F on Linux).
   let stty_flag = if fs_exists(w, "/System/Library") { "-f" } else { "-F" }
   let speed = if baud > 0 { baud } else { 115200 }

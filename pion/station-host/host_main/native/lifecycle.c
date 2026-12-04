@@ -333,6 +333,12 @@ int host_owner_fd(int pid) {
 // Whether `pid` is a running process this user may signal (hub.json's and station.json's owner).
 int host_pid_alive(int pid) { return pid > 0 && kill(pid, 0) == 0; }
 
+// The launcher's control pipe is Windows' (--launcher-pipe): Unix's launcher hands the channel down as a descriptor.
+int host_launcher_pipe(const char *name) {
+  (void)name;
+  return -1;
+}
+
 int host_local_mode(void) { return (int)umask(0077); }
 
 // N1 used this path for an array of local admin events. Node writes a JSON
@@ -557,13 +563,18 @@ int host_run_lock(const char *path) {
   wchar_t *w = wide_of(file);
   free(file);
   if (!w) return -1;
-  DWORD attrs = GetFileAttributesW(w);
-  HANDLE h = INVALID_HANDLE_VALUE;
-  if (attrs == INVALID_FILE_ATTRIBUTES || !(attrs & FILE_ATTRIBUTE_REPARSE_POINT))
-    h = CreateFileW(w, GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL,
-                    OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT, NULL);
+  // (not shared for deletion: held, it cannot be renamed or removed from under the lock; a file alone, never a
+  // reparse point, as the handle itself says)
+  HANDLE h = CreateFileW(w, GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_ALWAYS,
+                         FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT, NULL);
   free(w);
-  if (h == INVALID_HANDLE_VALUE) return -1;
+  if (h == INVALID_HANDLE_VALUE) return GetLastError() == ERROR_SHARING_VIOLATION ? -2 : -1;
+  FILE_ATTRIBUTE_TAG_INFO tag;
+  if (GetFileType(h) != FILE_TYPE_DISK || !GetFileInformationByHandleEx(h, FileAttributeTagInfo, &tag, sizeof tag) ||
+      (tag.FileAttributes & (FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_DIRECTORY))) {
+    CloseHandle(h);
+    return -1;
+  }
   OVERLAPPED at = { 0 };
   if (!LockFileEx(h, LOCKFILE_EXCLUSIVE_LOCK | LOCKFILE_FAIL_IMMEDIATELY, 0, MAXDWORD, MAXDWORD, &at)) {
     DWORD e = GetLastError();
@@ -701,15 +712,159 @@ int host_owner_fd(int pid) {
   return bridge_start(p, BRIDGE_PROCESS);
 }
 
+// The launcher's control channel (`--launcher-pipe`, run_windows.rs: `\\.\pipe\stillfail-launcher-<pid>-<n>`, only
+// this user's to open), carried both ways to the poller's end of a socket pair by a thread of its own, so the channel
+// is read and written as Unix's descriptor is (the same lines go both ways). The pipe ending (the launcher gone) ends
+// the poller's end with it (read as ""); the poller's end closed lets go of the pipe. -1 when it cannot be opened.
+typedef struct {
+  HANDLE pipe;
+  SOCKET mine;
+  WSAEVENT said;     // the thread's end: FD_READ, FD_WRITE, FD_CLOSE
+  HANDLE came;       // a read of the pipe done
+  HANDLE went;       // a write to the pipe done
+} pipe_link;
+
+static void pipe_link_free(pipe_link *l) {
+  if (l->pipe != INVALID_HANDLE_VALUE) CloseHandle(l->pipe);
+  if (l->mine != INVALID_SOCKET) {
+    WSAEventSelect(l->mine, NULL, 0);
+    closesocket(l->mine);
+  }
+  if (l->said != WSA_INVALID_EVENT) WSACloseEvent(l->said);
+  if (l->came) CloseHandle(l->came);
+  if (l->went) CloseHandle(l->went);
+  free(l);
+}
+
+// All of `n` bytes written to the pipe; 0 when it broke.
+static int pipe_link_write(pipe_link *l, const char *p, DWORD n) {
+  while (n > 0) {
+    OVERLAPPED o;
+    memset(&o, 0, sizeof o);
+    o.hEvent = l->went;
+    DWORD done = 0;
+    if (!WriteFile(l->pipe, p, n, &done, &o) && GetLastError() != ERROR_IO_PENDING) return 0;
+    if (!GetOverlappedResult(l->pipe, &o, &done, TRUE) || done == 0) return 0;
+    p += done;
+    n -= done;
+  }
+  return 1;
+}
+
+static DWORD WINAPI pipe_link_run(LPVOID arg) {
+  pipe_link *l = arg;
+  static const DWORD CAP = 65536;
+  char *in = malloc(CAP), *out = malloc(CAP);
+  DWORD in_len = 0, in_at = 0;
+  OVERLAPPED rd;
+  int reading = 0;
+  if (!in || !out) goto done;
+  for (;;) {
+    // From the pipe, once what it gave before is all in the socket.
+    if (!reading && in_at == in_len) {
+      in_at = in_len = 0;
+      memset(&rd, 0, sizeof rd);
+      rd.hEvent = l->came;
+      if (!ReadFile(l->pipe, in, CAP, NULL, &rd) && GetLastError() != ERROR_IO_PENDING) break;
+      reading = 1;
+    }
+    HANDLE waits[2] = { l->said, l->came };
+    DWORD got = WaitForMultipleObjects(reading ? 2 : 1, waits, FALSE, INFINITE);
+    if (got == WAIT_OBJECT_0 + 1) {
+      DWORD n = 0;
+      reading = 0;
+      if (!GetOverlappedResult(l->pipe, &rd, &n, FALSE) && GetLastError() != ERROR_MORE_DATA) break;
+      if (n == 0) continue;
+      in_len = n;
+    } else if (got == WAIT_OBJECT_0) {
+      WSANETWORKEVENTS what;
+      if (WSAEnumNetworkEvents(l->mine, l->said, &what) != 0) break;
+      if (what.lNetworkEvents & (FD_READ | FD_CLOSE)) {
+        // To the pipe, all the poller wrote; its end closed lets the pipe go.
+        int closed = 0;
+        for (;;) {
+          int n = recv(l->mine, out, (int)CAP, 0);
+          if (n > 0) {
+            if (!pipe_link_write(l, out, (DWORD)n)) { closed = 1; break; }
+            continue;
+          }
+          if (n == 0 || WSAGetLastError() != WSAEWOULDBLOCK) closed = 1;
+          break;
+        }
+        if (closed) break;
+      }
+    } else {
+      break;
+    }
+    while (in_at < in_len) {
+      int n = send(l->mine, in + in_at, (int)(in_len - in_at), 0);
+      if (n > 0) { in_at += (DWORD)n; continue; }
+      if (WSAGetLastError() == WSAEWOULDBLOCK) break;  // (FD_WRITE says when it can take more)
+      goto done;
+    }
+  }
+done:
+  if (reading) {
+    DWORD n = 0;
+    CancelIoEx(l->pipe, &rd);
+    (void)GetOverlappedResult(l->pipe, &rd, &n, TRUE);
+  }
+  free(in);
+  free(out);
+  pipe_link_free(l);
+  return 0;
+}
+
+int host_launcher_pipe(const char *name) {
+  if (!name || strncmp(name, "\\\\.\\pipe\\", 9) != 0) return -1;
+  wchar_t *w = wide_of(name);
+  if (!w) return -1;
+  // (identification only: the launcher reads lines, it never acts as this process)
+  HANDLE pipe = CreateFileW(w, GENERIC_READ | GENERIC_WRITE, 0, NULL, OPEN_EXISTING,
+                            FILE_FLAG_OVERLAPPED | SECURITY_SQOS_PRESENT | SECURITY_IDENTIFICATION, NULL);
+  if (pipe == INVALID_HANDLE_VALUE && GetLastError() == ERROR_PIPE_BUSY && WaitNamedPipeW(w, 5000))
+    pipe = CreateFileW(w, GENERIC_READ | GENERIC_WRITE, 0, NULL, OPEN_EXISTING,
+                       FILE_FLAG_OVERLAPPED | SECURITY_SQOS_PRESENT | SECURITY_IDENTIFICATION, NULL);
+  free(w);
+  if (pipe == INVALID_HANDLE_VALUE) return -1;
+  pipe_link *l = calloc(1, sizeof *l);
+  if (!l) { CloseHandle(pipe); return -1; }
+  *l = (pipe_link){ .pipe = pipe, .mine = INVALID_SOCKET, .said = WSA_INVALID_EVENT };
+  int a = -1, t = -1;
+  if (host_socketpair(&a, &t, 1) != 0) { pipe_link_free(l); return -1; }
+  l->mine = sock_of(t);
+  l->said = WSACreateEvent();
+  l->came = CreateEventW(NULL, TRUE, FALSE, NULL);
+  l->went = CreateEventW(NULL, TRUE, FALSE, NULL);
+  HANDLE th = NULL;
+  if (l->said != WSA_INVALID_EVENT && l->came && l->went &&
+      WSAEventSelect(l->mine, l->said, FD_READ | FD_WRITE | FD_CLOSE) == 0)
+    th = CreateThread(NULL, 64 * 1024, pipe_link_run, l, STACK_SIZE_PARAM_IS_A_RESERVATION, NULL);
+  if (!th) {
+    pipe_link_free(l);
+    closesocket(sock_of(a));
+    return -1;
+  }
+  CloseHandle(th);
+  return a;
+}
+
 // Whether `pid` is a running process (hub.json's and station.json's owner): one this user may open and that has not
 // exited (GetExitCodeProcess's STILL_ACTIVE), as the launcher looks at a pid.
 int host_pid_alive(int pid) {
   if (pid <= 0) return 0;
-  HANDLE p = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, (DWORD)pid);
+  // (SYNCHRONIZE to tell one that exited with 259, STILL_ACTIVE's own value, from one running; a process this user
+  // may only query is taken by its exit code alone)
+  int waitable = 1;
+  HANDLE p = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | SYNCHRONIZE, FALSE, (DWORD)pid);
+  if (!p && GetLastError() == ERROR_ACCESS_DENIED) {
+    waitable = 0;
+    p = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, (DWORD)pid);
+  }
   if (!p) return 0;
   DWORD code = 0;
   int alive = GetExitCodeProcess(p, &code) && code == STILL_ACTIVE;
-  if (alive && WaitForSingleObject(p, 0) == WAIT_OBJECT_0) alive = 0;  // (one that exited with 259 is gone too)
+  if (alive && waitable && WaitForSingleObject(p, 0) != WAIT_TIMEOUT) alive = 0;
   CloseHandle(p);
   return alive;
 }

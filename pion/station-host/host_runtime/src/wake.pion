@@ -13,7 +13,12 @@ pub val struct Wake {
 fn Wake::open() -> Result[Wake, String] {
   let pair = pion_poll_wakeup_open(ptr_null())
   if pair < 0L { return Err("cannot open wake handle") }
-  Ok(Wake::{ reader: (pair >> 32L).to_int(), writer: pair.to_int() })
+  let wake = Wake::{ reader: (pair >> 32L).to_int(), writer: pair.to_int() }
+  // (kept from every process this one starts: on Windows the runtime's pair is inheritable and std/proc starts each
+  // child inheriting what is, so a child would hold a mailbox's or a cancel's wake open)
+  let _ = keep_from_children(wake.reader)
+  let _ = keep_from_children(wake.writer)
+  Ok(wake)
 }
 
 fn Wake::signal(self : Wake) -> Unit {
