@@ -407,6 +407,34 @@ test "hub wire compressed DATA returns original byte credit across windows" {
   h.stop()
 }
 
+test "hub wire compressed DATA cannot spend a later WIN" {
+  let h = FakeHub::new()
+  let out : Array[effect::Exit[HttpReply]] = []
+  h.get("/overview", out)
+  h.welcome()
+  let sid = h.sent[0].sid
+  h.frame(hub_test_res(sid, 0, "{\"status\":200,\"headers\":[]}", Bytes::new(0)))
+  let link = match h.pool.links.get("wss://hub.example.com/v1/hub/ws") {
+    Some(value) => value
+    None => panic("no Hub socket")
+  }
+  let block = hub_test_frame(HUB_DATA, sid, HUB_ZSTD, Bytes::new(1024))
+  let first_window = HUB_WINDOW / HUB_CHUNK
+  for _ in 0..<first_window {
+    hub_must(link.dispatch_binary(hub_test_encoded(block)), "compressed DATA parsed")
+  }
+  let excess = HubFrame::{ ..block, flags: HUB_ZSTD | HUB_FIN }
+  hub_must(link.dispatch_binary(hub_test_encoded(excess)), "ninth DATA arrives before the reader runs")
+  hub_must(h.sent.length() == 1, "all 288 KiB arrived before the first WIN")
+  h.drain()
+
+  let rst = h.sent[h.sent.length() - 1]
+  hub_must(rst.kind == HUB_RST && rst.sid == sid && hub_be(rst.payload, 0, 2) == HUB_PROTOCOL_ERROR.to_int64(),
+    "the ninth DATA cannot use credit granted after it arrived")
+  hub_must(out.length() == 1 && hub_test_status(out, 0) == -1, "response fails without delivering the excess")
+  h.stop()
+}
+
 fn FakeHub::events(self : FakeHub, path : String, head : Array[Array[(String, String)]], body : Array[Bytes]) -> effect::Fiber[Unit] {
   let es = self.station.event_stream()
   self.rt.fork_quiet_named("events", fn(k : (effect::Exit[Unit]) -> Unit) -> Unit {
