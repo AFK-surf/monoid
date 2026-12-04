@@ -218,7 +218,7 @@ fn settle_for_handover(w : World, e : SessionEngine, db : sql_db::Db, owner : Tu
   }
   let ended : Map[String, Option[String]] = Map::new()
   while true {
-    match box.receive() {
+    match followed_taken(owner, box.receive()) {
       Some(Written(key, turn)) => match owner.active.get(key) {
         Some(r) if r.turn == turn => match acknowledge(w, db, key, r) { Err(err) => io_eprintln(w, err.message); _ => () }
         _ => ()
@@ -232,7 +232,7 @@ fn settle_for_handover(w : World, e : SessionEngine, db : sql_db::Db, owner : Tu
         Some(r) if r.turn == turn && !(left.contains(key) && error == Some("agent stopped")) => ended.set(key, error)
         _ => ()
       }
-      Some(WarmClosed(_, _, _)) | Some(LeftFollowed(_, _)) => ()
+      Some(WarmClosed(_, _, _)) => ()
       Some(req) => refuse_stopping(req)
       None => break
     }

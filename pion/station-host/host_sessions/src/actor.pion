@@ -269,7 +269,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
             match station_sys::decode_sys_event(bytes) { Some(ev) => { let _ = jobs.handle_sys_event(id,ev,clock_now_ms(w)) }; _ => () }
           }
         }
-        Some(Sys(_, _)) => match box.receive() {
+        Some(Sys(_, _)) => match followed_taken(owner,box.receive()) {
           Some(Lease(key,at,archived,ch)) => { let _ = ch.send(lease_room(db,jobs,owner,key,at,archived)) }
           Some(Hold(key,ch)) => { let _ = ch.send(hold_for_move(db,jobs,owner,key)) }
           Some(Moved(keys)) => {
@@ -550,7 +550,8 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
           }
           Some(Renewed(profile,why)) => owner.borrow.renewed(profile,why)
           Some(WarmClosed(key,stamp,retry_left)) => handle_warm_closed(owner,key,stamp,retry_left)
-          Some(LeftFollowed(key,stamp)) => left_followed(owner,key,stamp)
+          // (taken as the turn's `Ended`, its slot let go with it: `followed_taken`)
+          Some(FollowedEnded(_,_,_,_,_)) => ()
           Some(AccountClosed(id)) => match owner.accounts.get(id) { Some(a) => { a.box.release(w); let _ = owner.accounts.remove(id) }; None => () }
           Some(Usage(key,turn,generation,info)) => match keep_usage(w,db,owner,profiles.tokens,key,turn,generation,info) {
             Err(err) => io_eprintln(w,err.message)

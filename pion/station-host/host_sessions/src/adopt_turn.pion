@@ -41,7 +41,7 @@ fn login_of(w : World, data : String, profile : String) -> (String, Option[Strin
 }
 
 // As the station starts, after the runners left were found (`take_up_left`): each turn left under way on one is
-// followed, those `handed` names whose runner is gone are ended as cut off.
+// followed; every other turn left under way (one `handed` names, or a running session's) is ended as cut off.
 fn adopt_left_turns(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner : TurnOwner, handed : Map[String, String]) -> Unit {
   let runners = station_drivers::runners_dir(owner.data, "/")
   let ids : Array[String] = []
@@ -59,11 +59,24 @@ fn adopt_left_turns(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, ow
       None => ()
     }
   }
-  for key in handed.keys() {
+  // (what no process here runs, whatever its runtime, a handover named or not: the store says what was under way, and
+  // its runner, if any was left, is gone or ended by now, warm.pion `end_foreign_runners`)
+  let rest : Map[String, Bool] = Map::new()
+  for key in handed.keys() { rest.set(key, false) }
+  match db.all("SELECT key FROM sessions WHERE running=1 AND archived_at IS NULL", []) {
+    Ok(rows) => { for r in rows { rest.set(text_column(r, "key"), true) } }
+    Err(err) => io_eprintln(w, "handover: the sessions marked running not read: " + err.message)
+  }
+  for key in rest.keys() {
     if owner.active.contains(key) { continue }
     match turn_left_under_way(db, key, handed.get(key)) {
-      Some(turn) if handed.get(key) == Some(turn) => end_cut_off(w, e, db, owner, key, turn)
-      _ => ()
+      Some(turn) => end_cut_off(w, e, db, owner, key, turn)
+      // (marked running between a turn and the nudge after it: nothing runs it now)
+      None if rest[key] => match e.store("setRunning", [base_codec::json_str(key), base_codec::json_bool(false)]) {
+        Ok(_) => ()
+        Err(why) => io_eprintln(w, "handover: a session left marked running: " + why)
+      }
+      None => ()
     }
   }
 }
@@ -77,7 +90,7 @@ fn end_cut_off(w : World, e : SessionEngine, db : sql_db::Db, owner : TurnOwner,
 
 // The turn `turn` of `key` under way on runner `id`: attached to and followed on a thread of its own, held as a warm
 // runner whose signature no turn matches, so nothing else is written to it but the turn's steers. Once it ends, the
-// runner is let go again and kept as one left (`Request::LeftFollowed`): the next turn takes it up as any left one,
+// runner is let go again and kept as one left (`Request::FollowedEnded`): the next turn takes it up as any left one,
 // checked to run as its session would now (warm.pion `runs_as`).
 fn follow_left_turn(w : World, s : Scope, db : sql_db::Db, owner : TurnOwner, runners : String, id : String, key : String, turn : String) -> Result[Unit, String] {
   let row = match db.first("SELECT * FROM sessions WHERE key=?1 AND archived_at IS NULL", [base_codec::json_str(key)]) {
@@ -113,7 +126,8 @@ fn follow_left_turn(w : World, s : Scope, db : sql_db::Db, owner : TurnOwner, ru
   let joined = slot.joined
   spawn(s, fn() -> Unit {
     let link = move link
-    let credential = ActiveCredential::{ token: token }
+    // (what the process holds is not known: the profile's token now may be one rotated since it started)
+    let credential = ActiveCredential::{ token: token, known: false }
     let parts = pieces::Pieces::new()
     let result = stream_turn(w, "", input, credential, fn(line : String) -> Result[Unit, String] {
       link.send(RunnerWrite::{ op: "write", data: base_codec::base64_encode(line.to_bytes()) }.to_json() + "\n")
@@ -130,14 +144,24 @@ fn follow_left_turn(w : World, s : Scope, db : sql_db::Db, owner : TurnOwner, ru
   Ok(())
 }
 
-// How a followed turn's thread ends: its end and its slot's told the sessions actor first, only then `joined`, so one
-// waiting on `joined` as the station stops (handover_file.pion `settle_for_handover`) finds the turn's end in its
-// mailbox, never a turn whose result was taken in handed over as still under way. The slot is let go before the turn's
-// end is taken in, so the next turn finds no runner held for this session.
+// How a followed turn's thread ends: its end and where its runner went told the sessions actor as one request, only then
+// `joined`, so one waiting on `joined` as the station stops (handover_file.pion `settle_for_handover`) finds both in its
+// mailbox at once, never a slot let go with its turn's end still to come.
 fn followed_end(report : (Request) -> Bool, joined : Channel[Bool], key : String, turn : String, result : Result[Unit, String], kept : Bool, exited : Bool) -> Unit {
-  let _ = report(if kept { Request::LeftFollowed(key, turn) } else { Request::WarmClosed(key, turn, !exited) })
-  let _ = report(Request::Ended(key, turn, match result { Err(why) => Some(why); Ok(_) => None }))
+  let _ = report(Request::FollowedEnded(key, turn, kept, exited, match result { Err(why) => Some(why); Ok(_) => None }))
   let _ = joined.send(exited)
+}
+
+// A request as the sessions actor takes it: a followed turn's end (`FollowedEnded`) has its slot let go (kept as a runner
+// left, for as long as an idle one is, or let go as a warm one's) in the same step as it becomes the turn's `Ended`.
+fn followed_taken(owner : TurnOwner, req : Option[Request]) -> Option[Request] {
+  match req {
+    Some(FollowedEnded(key, turn, kept, exited, error)) => {
+      if kept { left_followed(owner, key, turn) } else { handle_warm_closed(owner, key, turn, !exited) }
+      Some(Ended(key, turn, error))
+    }
+    other => other
+  }
 }
 
 // A followed turn's runner let go (`follow_left_turn`): kept as one left, for as long as an idle one is.

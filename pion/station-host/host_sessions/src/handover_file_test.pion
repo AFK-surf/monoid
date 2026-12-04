@@ -138,17 +138,28 @@ test "a wait the last turn ended in is handed on with what is left of it, none p
   let _ = (station_jobs::sys_fs().remove_dir_all)(data)
 }
 
-test "a followed turn's end is in the sessions actor's mailbox before `joined` says its thread let the runner go" {
+test "a followed turn's end and where its runner went are one request, in the mailbox before `joined`" {
   let told : Array[String] = []
   let joined : Channel[Bool] = Channel::new(1)
   followed_end(fn(r : Request) -> Bool {
-    // (what one waiting on `joined` would find: nothing yet, as each is told)
+    // (what one waiting on `joined` would find: nothing yet, as it is told)
     let early = match joined.try_recv() { Ok(Some(_)) => true; _ => false }
-    told.push(match r { Ended(_, t, None) => "ended " + t; LeftFollowed(_, t) => "left " + t; _ => "other" } + (if early { " after joined" } else { "" }))
+    told.push(match r { FollowedEnded(_, t, true, false, None) => "ended kept " + t; _ => "other" } + (if early { " after joined" } else { "" }))
     true
   }, joined, "k", "t1", Ok(()), true, false)
-  debug_assert(told.length() == 2 && told[0] == "left t1" && told[1] == "ended t1", "the slot let go, then the turn's end, both before joined: " + told.length().to_string())
+  debug_assert(told.length() == 1 && told[0] == "ended kept t1", "one request, before joined: " + told.length().to_string())
   debug_assert(joined.try_recv() == Ok(Some(false)), "joined last: the runner let go, not ended")
+}
+
+test "a renewal is answered with the profile's token where what the process holds is not known, never the same twice" {
+  // (taken up from the process before: the profile's token, rotated since it started, is not the one it holds)
+  let adopted = ActiveCredential::{ token: Some("new"), known: false }
+  debug_assert(adopted.renewal(Some("new")) == Some("new"), "answered with the profile's token")
+  debug_assert(adopted.renewal(Some("new")) == None, "not the same one again")
+  debug_assert(adopted.renewal(None) == None, "no setup token: refused")
+  let own = ActiveCredential::{ token: Some("held"), known: true }
+  debug_assert(own.renewal(Some("held")) == None, "the token it holds already: refused")
+  debug_assert(own.renewal(Some("next")) == Some("next") && own.token == Some("next"), "a newer one: answered and kept")
 }
 
 test "an acknowledgement says stdout where its whole lines stand and all of stderr" {

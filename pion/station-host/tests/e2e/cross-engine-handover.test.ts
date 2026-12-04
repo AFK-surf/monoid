@@ -257,6 +257,78 @@ test("a wait handed over by the launcher from this host to Node: Node asks the a
   }
 });
 
+test("a turn under way when Node crashed, no handover left: this host takes it up on its runner, and ends the turn nothing runs", { skip, timeout: 240_000 }, async () => {
+  const twins = new Twins();
+  let at = "start";
+  try {
+    await twins.start(["node"]);
+    const s = twins.stations[0]!;
+    const open = async () => {
+      const said = await s.ask("POST", "/sessions", { runtime: "claude", profile: "cc" });
+      assert.equal(said.status, 200, said.text);
+      return { key: said.json.key, thread: said.json.thread?.id ?? said.json.thread?.thread?.id } as Made;
+    };
+    const made = await open();
+    const other = await open();
+    await turn(twins, [made], "named", [["post", mcp(1, "chat_post", { to: "$TO", text: "named", title: "Crashed turn", kind: "all_done", done: "named" })]]);
+    const release = join(s.out, "release-crash");
+    writeFileSync(join(twins.scripts, "crash.sh"), `/bin/echo started > "$FAKE_OUT/started-crash"\nwhile [ ! -f "${release}" ]; do /bin/sleep 0.1; done\n` + script([["post", mcp(1, "chat_post", { to: "$TO", text: "after the crash", kind: "all_done", done: "went on" })]]));
+    at = "the turn under way";
+    const sent = await s.ask("POST", `/threads/${made.thread}/messages`, { text: "do: crash" });
+    assert.ok(sent.status >= 200 && sent.status < 300, sent.text);
+    await until("the agent holding its turn", () => existsSync(join(s.out, "started-crash")), s.tail);
+    const db0 = s.db();
+    const held = (() => {
+      try { return (db0.prepare("SELECT id FROM turns WHERE session_key = ? AND ended_at IS NULL").get(made.key) as { id: string }).id; } finally { db0.close(); }
+    })();
+    // (another session's turn the store says is under way, whose process nothing takes up: as a DeepSeek Harness turn
+    // whose runner a Pion station cannot follow)
+    const w = s.db(false);
+    try {
+      w.prepare("INSERT INTO turns (id, session_key, kind, started_at, thread) VALUES ('t-orphan', ?, 'message', ?, ?)").run(other.key, Date.now(), other.thread);
+      w.prepare("UPDATE sessions SET running = 1 WHERE key = ?").run(other.key);
+    } finally {
+      w.close();
+    }
+    const before = s.takenOver().at(-1)!;
+    const seenMesh = s.meshPorts().length;
+    Twins.layOut(s.app, "pion");
+    at = "the crash";
+    process.kill(before, "SIGKILL");
+    assert.ok(!existsSync(join(s.data, "run", "handover.json")), "no handover left");
+    await until("the next process serving", () => { const h = readJson(join(s.data, "run", "health.json")); return h && h.pid !== before && commandOf(h.pid).includes("stillfail-station-pion") ? h.pid : null; }, s.tail, 60_000, s.exited);
+    await until("mesh listening", () => s.meshPorts()[seenMesh], s.tail, 30_000, s.exited);
+    await until("the turn nothing runs ended", () => {
+      const db = s.db();
+      try {
+        const t = db.prepare("SELECT ended_at, outcome FROM turns WHERE id = 't-orphan'").get() as { ended_at: number | null; outcome: string | null };
+        const r = db.prepare("SELECT running FROM sessions WHERE key = ?").get(other.key) as { running: number };
+        return t.ended_at !== null && t.outcome === "failed" && r.running === 0;
+      } finally {
+        db.close();
+      }
+    }, s.tail, 30_000, s.exited);
+    at = "the turn taken up";
+    writeFileSync(release, "");
+    await until("the crashed turn ended with its state under this host", () => settled(s, made.key), s.tail, 60_000, s.exited);
+    const db = s.db();
+    try {
+      const t = db.prepare("SELECT outcome, declared FROM turns WHERE id = ?").get(held) as { outcome: string | null; declared: string | null };
+      assert.deepEqual({ outcome: t.outcome, declared: t.declared }, { outcome: "completed", declared: "all_done" }, JSON.stringify(t));
+    } finally {
+      db.close();
+    }
+    at = "stop";
+    s.child.kill("SIGTERM");
+    assert.equal(await s.ended, 0, s.tail());
+  } catch (e) {
+    const said = twins.stations.map((x) => `\n--- ${x.kind} ---\n${x.said.slice(-3000)}`).join("");
+    throw new Error(`[at ${at}] ${(e as Error).message}${said}`, { cause: e });
+  } finally {
+    await twins.stop();
+  }
+});
+
 // (once the retired MoonBit station's: an old launcher ran the release's `stillfail-reader`, which took Node's place in its
 // process. Nothing takes another's place now: the release's Pion station run so serves as itself, its process the one the
 // launcher started, and hands over to the next as the launcher's protocol has it)

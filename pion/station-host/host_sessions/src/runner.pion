@@ -105,11 +105,29 @@ fn direct_claude(w : World, child : proc::Child, prompt : String, input : Runner
       Eof => match proc::child_read_stderr_timeout(w,child,65536,0)? { Data(bytes) => Ok(ErrorStream(bytes)); _ => Ok(Closed) }
     }
   }
-  let credential = ActiveCredential::{token:env.get("CLAUDE_CODE_OAUTH_TOKEN")}
+  let credential = ActiveCredential::{token:env.get("CLAUDE_CODE_OAUTH_TOKEN"),known:true}
   stream_turn(w,prompt,input,credential,fn(line : String) -> Result[Unit,String] { write_line(w,child,line) },read,pieces::Pieces::new(),fn(_ : Int64) -> Unit { () })
 }
 
-struct ActiveCredential { mut token : Option[String] }
+// The setup token a Claude process runs on, as far as this station knows it: `known` false for one taken up from the
+// process before (adopt_turn.pion), whose token may be older than what the profile's login says now.
+struct ActiveCredential {
+  mut token : Option[String]
+  mut known : Bool
+}
+
+// The token a renewal the process asks for is answered with (`got`: the profile's setup token now): one other than the
+// process holds, or, where what it holds is not known, the profile's; none twice, so a refused one is not asked again.
+fn ActiveCredential::renewal(self : ActiveCredential, got : Option[String]) -> Option[String] {
+  match got {
+    Some(t) if !self.known || self.token != Some(t) => {
+      self.token = Some(t)
+      self.known = true
+      Some(t)
+    }
+    _ => None
+  }
+}
 
 // A turn's output read to its result. `prompt` "" for a turn already under way on a runner taken up (adopt_turn.pion):
 // nothing written, its output read on from where the process before acknowledged it. `consumed` is told how many bytes
@@ -145,12 +163,8 @@ fn stream_turn(w : World, prompt : String, input : RunnerInput, credential : Act
           }
           if kind == "control_request" && field(prop(frame,"request"),"subtype") == "oauth_token_refresh" {
             let id = field(frame,"request_id")
-            let response = if credential.token.is_some() {
-              let got = match setup_token(w,input.profile_home) {
-                Ok(value) => value
-                Err(_) => None
-              }
-              if got.is_some() && got != credential.token { credential.token = got; got } else { None }
+            let response = if credential.token.is_some() || !credential.known {
+              credential.renewal(match setup_token(w,input.profile_home) { Ok(value) => value; Err(_) => None })
             } else { None }
             refused = response.is_none()
             let result = RenewedToken::{access_token:match response { Some(t) => base_codec::json_str(t); None => base_codec::json_null() },reason:if refused { Some("refresh_failed") } else { None }}
