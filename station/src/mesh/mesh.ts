@@ -145,7 +145,11 @@ export const MeshLive = Layer.effectDiscard(
       // Through the workspace's hub where the station has one (`hub.url`, mesh/hub-*.ts): one connection out to it for
       // every station of the workspace, what they keep level kept level through it. None: the mesh alone, as always.
       const hub = hubSettingsOf(config.raw());
-      const viaHub = hub === null ? null : yield* startHub(hub, { cloud: cloud.state, station: endpoint.id(), data, iroh: irohCall, peers, side, answerDirectory: (peer, workspace, request) => meshDirectory === undefined ? Promise.reject(new Error("native mesh directory is not available")) : meshDirectory.answer(peer, workspace, request) });
+      const viaHub = hub === null ? null : yield* startHub(hub, {
+        cloud: cloud.state, station: endpoint.id(), data, iroh: irohCall, peers, side,
+        admin, events, up: () => SubscriptionRef.getUnsafe(up), accepted: plane.credential,
+        answerDirectory: (peer, workspace, request) => meshDirectory === undefined ? Promise.reject(new Error("native mesh directory is not available")) : meshDirectory.answer(peer, workspace, request),
+      });
       const call = viaHub?.call ?? irohCall;
       if (endpoint.meshConfigure && endpoint.meshRemove && endpoint.meshListen) {
         meshDirectory = new ScopeSync(endpoint, store.db, cloud.state, key, call, (args) => admin.readers.read("internalMeshControl", args, "en"), undefined, restartFront, viaHub !== null);

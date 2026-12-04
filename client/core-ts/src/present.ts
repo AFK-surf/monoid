@@ -1510,15 +1510,19 @@ function reached(r: J, relayName: (host: string) => string | null): { path: stri
       ? t("core-views.present.net.direct")
       : r.path === "tailnet"
         ? t("core-views.present.net.tailnet")
-        : r.path === "relay"
-        ? relayHost !== null
-          ? (() => {
-              const name = relayName(relayHost);
-              return name !== null ? t("core-views.present.net.relay_named", { name }) : t("core-views.present.net.relay_host", { host: relayHost });
-            })()
-          : t("core-views.present.net.relay")
-        : t("core-views.present.net.choosing");
-  return { path, via: r.path === "direct" || r.path === "tailnet" ? "direct" : r.path === "relay" ? "relay" : "choosing" };
+        : r.path === "hub"
+          ? relayHost !== null
+            ? t("core-views.present.net.hub_host", { host: relayHost })
+            : t("core-views.present.net.hub")
+          : r.path === "relay"
+          ? relayHost !== null
+            ? (() => {
+                const name = relayName(relayHost);
+                return name !== null ? t("core-views.present.net.relay_named", { name }) : t("core-views.present.net.relay_host", { host: relayHost });
+              })()
+            : t("core-views.present.net.relay")
+          : t("core-views.present.net.choosing");
+  return { path, via: r.path === "direct" || r.path === "tailnet" || r.path === "hub" ? "direct" : r.path === "relay" ? "relay" : "choosing" };
 }
 
 /// How a station is reached as the places that name it show it (`StationWay`), from its `way`.
@@ -1551,6 +1555,7 @@ export function net(raw: J, relayName: (host: string) => string | null): J {
           // "direct": the way that goes straight there, no relay.
           if (h === "direct") return [{ name: t("core-views.present.net.direct"), rtt: typeof ms === "number" ? figure(ms) : null, current: r.path === "direct" }];
           if (h === "tailnet") return [{ name: t("core-views.present.net.tailnet"), rtt: typeof ms === "number" ? figure(ms) : null, current: r.path === "tailnet" }];
+          if (h === "hub") return [{ name: t("core-views.present.net.hub"), rtt: typeof ms === "number" ? figure(ms) : null, current: r.path === "hub" }];
           return [{ name: named(h), rtt: typeof ms === "number" ? figure(ms) : null, current: through === h }];
         }),
         moved: typeof m.moved === "string" ? named(m.moved) : null,

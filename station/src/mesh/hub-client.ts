@@ -12,9 +12,9 @@ import { log } from "../ops/log.ts";
 import { wall } from "../ops/fibers.ts";
 import { PrivateFile } from "../ops/files.ts";
 import {
-  HUB_MLDSA87_PUBLIC_KEY_BYTES, HUB_MLDSA87_SIGNATURE_BYTES, HUB_PROTOCOL, type AskErrCode, type FanoutAnswer,
-  type FromHub, type InboxMsg, type AskIn, type KickReason, type Mode, type StateEvent, type StateItem,
-  type StateKind, type ToHub, decodeFromHub, encode, hubHelloSignMessage,
+  HUB_MLDSA87_PUBLIC_KEY_BYTES, HUB_MLDSA87_SIGNATURE_BYTES, HUB_PROTOCOL, type AskErrCode, type ClientReqIn,
+  type ClientWatch, type FanoutAnswer, type FromHub, type InboxMsg, type AskIn, type KickReason, type Mode,
+  type StateEvent, type StateItem, type StateKind, type ToHub, decodeFromHub, encode, hubHelloSignMessage,
 } from "./hub-protocol.ts";
 
 /// RFC 9881 SPKI DER prefix for FIPS 204 / CNSA 2.0 ML-DSA-87 (`id-ml-dsa-87`, 22 bytes + 2592 raw pubkey bytes).
@@ -169,6 +169,11 @@ export type HubClientOptions = {
 type Pending = { resolve: (f: any) => void; reject: (e: Error) => void; cancel: () => void };
 type InboxHandler = (msg: InboxMsg) => Promise<void>;
 type AskHandler = (ask: AskIn) => Promise<any>;
+export type ClientReqReply =
+  | { status: number; headers?: [string, string][]; bodyB64?: string }
+  | { code: AskErrCode; error: string };
+type ClientReqHandler = (req: ClientReqIn) => Promise<ClientReqReply>;
+type ClientWatchHandler = (watch: ClientWatch) => void;
 
 /// The answer an inbound `ask.in` handler gives to say a refusal (its `{"error": …, refused: true}`).
 export class AskRefused extends Error {}
@@ -211,6 +216,8 @@ export class HubClient {
   #said = "";
   #inbox: InboxHandler | null = null;
   #ask: AskHandler | null = null;
+  #clientReq: ClientReqHandler | null = null;
+  #clientWatch: ClientWatchHandler | null = null;
   /// Counters (tests, metrics): frames sent and heard, connections opened.
   readonly counts = { sent: 0, heard: 0, dials: 0 };
 
@@ -276,6 +283,45 @@ export class HubClient {
   /// Who answers requests asked of this station through the hub.
   onAskIn(f: AskHandler): void {
     this.#ask = f;
+  }
+  /// Who answers member client HTTP requests routed through the hub (`client.req.in`).
+  onClientReq(f: ClientReqHandler | null): void {
+    this.#clientReq = f;
+  }
+  /// Told when a workspace's connected clients change which live channels they are watching on this station.
+  onClientWatch(f: ClientWatchHandler | null): void {
+    this.#clientWatch = f;
+  }
+  /// Publishes a workspace-wide station event once to the hub for fan-out to connected clients.
+  sendStationEvent(workspace: string, event: string, data: any, eventId?: string, key?: string): boolean {
+    if (!this.connected()) return false;
+    try {
+      this.#write({
+        type: "station.event", workspace, event,
+        ...(eventId !== undefined ? { eventId } : {}),
+        ...(key !== undefined ? { key } : {}),
+        data,
+      });
+      return true;
+    } catch (e) {
+      if (e instanceof HubError && e.code === "too_large") return false;
+      throw e;
+    }
+  }
+  /// Publishes a focus-gated live event to the hub on `channel` (`open:<key>`, `host`, `job:<id>`).
+  sendStationLive(workspace: string, channel: string, event: string, data: any, eventId?: string): boolean {
+    if (!this.connected()) return false;
+    try {
+      this.#write({
+        type: "station.live", workspace, channel, event,
+        ...(eventId !== undefined ? { eventId } : {}),
+        data,
+      });
+      return true;
+    } catch (e) {
+      if (e instanceof HubError && e.code === "too_large") return false;
+      throw e;
+    }
   }
   #on(k: "connected" | "disconnected" | "state" | "kicked", f: any): () => void {
     const set = (this.#listeners as any)[k] as Set<any>;
@@ -475,6 +521,12 @@ export class HubClient {
       case "ask.in":
         this.#askIn(f);
         return;
+      case "client.req.in":
+        this.#clientReqIn(f);
+        return;
+      case "client.watch":
+        this.#clientWatch?.(f);
+        return;
       case "wake.task":
         return;
       case "error":
@@ -653,6 +705,32 @@ export class HubClient {
     };
     if (handler === null) return reply({ error: "station is starting" });
     handler(a).then((result) => reply({ result: result ?? null }), (e) => reply({ error: (e as Error).message, ...(e instanceof AskRefused || (e as any)?.refused === true ? { refused: true } : {}) }));
+  }
+
+  #clientReqIn(req: ClientReqIn): void {
+    const handler = this.#clientReq;
+    const reply = (r: ClientReqReply) => {
+      if (!this.connected()) return;
+      if ("code" in r) {
+        this.#write({ type: "client.res.out", id: req.id, status: r.code === "too_large" ? 413 : 502, code: r.code, error: r.error });
+        return;
+      }
+      try {
+        this.#write({
+          type: "client.res.out",
+          id: req.id,
+          status: r.status,
+          ...(r.headers !== undefined ? { headers: r.headers } : {}),
+          ...(r.bodyB64 !== undefined ? { bodyB64: r.bodyB64 } : {}),
+        });
+      } catch (e) {
+        if (e instanceof HubError && e.code === "too_large") {
+          this.#write({ type: "client.res.out", id: req.id, status: 413, code: "too_large", error: e.message });
+        }
+      }
+    };
+    if (handler === null) return reply({ code: "no_link", error: "station client gateway is not attached" });
+    handler(req).then(reply, (e) => reply({ code: "error", error: (e as Error).message }));
   }
 
   #save(): void {

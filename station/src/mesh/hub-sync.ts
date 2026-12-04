@@ -23,7 +23,11 @@ import { hashOf } from "../../../shared/log-keep.ts";
 import type { Json } from "../store/store.ts";
 import { type PeerBus, Refused, type PeerCall, type Rtt } from "./bus.ts";
 import { HubClient, type HubDial, HubError, loadHubPqKey } from "./hub-client.ts";
+import { HubClientBridge } from "./hub-client-bridge.ts";
 import { HUB_PEER, type HubSettings, type StateEvent, type StateItem, type StateKind } from "./hub-protocol.ts";
+import type { Admin } from "../api/admin.ts";
+import type { Events } from "../api/events.ts";
+import type { Accepted } from "../cloud/provider.ts";
 import { HubSleep } from "./hub-sleep.ts";
 import { attachHubInbound, wrapPeerCallWithHub } from "./hub-transport.ts";
 import { answerPeerRequest } from "./peer.ts";
@@ -566,6 +570,11 @@ export type HubStart = {
   side: MeshSideShape;
   /// What answers a station's mesh directory exchange (scope-sync.ts `answer`).
   answerDirectory: (peer: string, workspace: string, request: any) => Promise<unknown>;
+  /// Optional admin API + events stream: when provided, bridges user clients on the hub (`role: "client"`).
+  admin?: Admin;
+  events?: Events;
+  up?: () => boolean;
+  accepted?: () => Accepted;
   dial?: HubDial;
 };
 
@@ -599,6 +608,9 @@ export function startHub(settings: HubSettings, s: HubStart) {
       mirror: bridge.mirror.call,
     });
     attachHubInbound(client, (peer, ws, request) => answerPeerRequest(cloud, peers, s.answerDirectory, peer, ws, request));
+    const clientBridge = s.admin !== undefined && s.events !== undefined
+      ? new HubClientBridge(client, { cloud, admin: s.admin, events: s.events, ...(s.up ? { up: s.up } : {}), ...(s.accepted ? { accepted: s.accepted } : {}) })
+      : null;
     yield* Effect.acquireRelease(
       Effect.sync(() => {
         const hub = side.hub;
@@ -607,10 +619,12 @@ export function startHub(settings: HubSettings, s: HubStart) {
           for (const f of hub.listeners) f(hub.current);
         }
         bridge.start();
+        clientBridge?.start();
         client.start();
         log.info("hub", "connecting through the workspace's hub", { url: settings.url, mode: settings.mode });
       }),
       () => Effect.sync(() => {
+        clientBridge?.stop();
         bridge.stop();
         const hub = side.hub;
         if (hub !== undefined && hub.current?.mirror === bridge.mirror) {

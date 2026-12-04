@@ -21,6 +21,7 @@ import { route } from "../route.ts";
 import { utf8 } from "../util.ts";
 import type { StationAddr } from "./addr.ts";
 import { BATCH_LINES, BULK, BULK_LANE, IDEMPOTENCY_KEY, IDEMPOTENT, NDJSON, NO_HEDGE, READS } from "./requests.ts";
+import { HubStationWire } from "./hub-wire.ts";
 import type { LinkNet, PeerDiag, RequestHead, ScreenAsk, StationWire, TerminalAsk, WireReply, WireSocket } from "./wire.ts";
 import { RECHECKING } from "./words.ts";
 
@@ -719,5 +720,23 @@ export function meshWire(inner: Inner): StationWire {
     lockRefused: (workspace, station, theirs, told) => hooks.lockRefused?.(inner, workspace, station, theirs, told) ?? null,
     lockWaiting: (workspace, station) => hooks.lockWaiting?.(inner, workspace, station) ?? null,
   });
-  return wire;
+  return new HubStationWire(wire, {
+    host: inner.host,
+    runner: inner.runner,
+    hubFor: (workspace) => inner.cloudSync.workspaceHub(workspace),
+    workspacesForUrl: (url) => inner.cloudSync.workspacesForHubUrl(url),
+    fetchHubToken: (workspace, pkSha256) =>
+      Effect.gen(function* () {
+        const sub = yield* inner.cloudSync.owner(workspace);
+        const ans = yield* inner.provider.request(sub, "POST", "/v1/hub/token", { pk_sha256: pkSha256 });
+        if (ans !== null && typeof ans === "object" && typeof (ans as J).token === "string" && typeof (ans as J).expires_at === "number") {
+          return { token: (ans as J).token as string, expiresAt: (ans as J).expires_at as number };
+        }
+        return null;
+      }),
+    lockActive: (workspace) => {
+      const h = inner.data.record("lock", workspace) as { entries?: { kind?: string }[] } | undefined;
+      return Array.isArray(h?.entries) && h.entries.length > 0 && h.entries[h.entries.length - 1]?.kind !== "disable";
+    },
+  });
 }
