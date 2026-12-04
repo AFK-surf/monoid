@@ -9,6 +9,10 @@ on:
         description: "deploy.py's parts (relay api web web-beta admin preview share kit ui)"
         required: true
         default: "relay api web web-beta admin preview share"
+      relay_access:
+        description: "Whether the relay asks for relay tokens (off, observe, enforce: docs/operations.md); empty keeps vars.MONOID_RELAY_ACCESS"
+        required: false
+        default: ""
 permissions:
   contents: read
 jobs:
@@ -37,6 +41,8 @@ jobs:
       - name: Deploy ${{ inputs.parts }} to monoid
         env:
           STILLFAIL_CLOUD: monoid
+          # (deploy.py `relay_access`: a deploy naming none turns the relay's tokens off, so the setting lives in a repository variable)
+          STILLFAIL_RELAY_ACCESS: ${{ inputs.relay_access || vars.MONOID_RELAY_ACCESS }}
           CLOUDFLARE_API_TOKEN: ${{ secrets.MONOID_CLOUDFLARE_API_TOKEN }}
           STILLFAIL_ADMIN_EMAIL: ${{ secrets.STILLFAIL_ADMIN_EMAIL }}
           DEPLOY_KEYS_JSON: ${{ vars.CLOUD_MOVED == 'on' && secrets.DEPLOY_KEYS_JSON || secrets.MONOID_DEPLOY_KEYS_JSON }}
