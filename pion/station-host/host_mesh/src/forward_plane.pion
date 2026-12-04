@@ -81,7 +81,7 @@ struct Pump {
   mut failed : String
 }
 
-enum ForwardCall { Listening(Forward,Reply,String); Accepting(Int); AcceptingPeer(Int64); Tunneling(Tunnel); Serving(Served); UpRead(Pump); UpWrite(Pump); DownRead(Pump); DownWrite(Pump); Drained(Int64) }
+enum ForwardCall { Listening(Forward,Reply,String); Accepting(Int, Int64); AcceptingPeer(Int64); Tunneling(Tunnel); Serving(Served); UpRead(Pump); UpWrite(Pump); DownRead(Pump); DownWrite(Pump); Drained(Int64) }
 
 struct Forwards {
   by_local : Map[Int,Forward]
@@ -159,6 +159,7 @@ fn Plane::forward(self : Plane, raw : String, to : Reply, now : Int64, secs : In
   self.probe(ws,id,port,fn(ok : Bool, why : String) -> Unit {
     if !ok { to.tell(Err(why)); return }
     let wanted=if self.forwards.by_local.contains(port) { 0 } else { port }
+    self.inbox.listener_starting()
     self.fwd_issue(Listening(f,to,if wanted==0 { "port "+port.to_string()+" is taken here, so it is at " } else { "" }),shell_op("tcp.listen",[("port",base_codec::json_int(wanted))],None))
   },now,secs)
 }
@@ -187,6 +188,7 @@ fn Plane::shut(self : Plane, local : Int) -> Unit {
   match self.forwards.by_local.get(local) {
     Some(f) => {
       let _=self.forwards.by_local.remove(local)
+      self.inbox.forget_forwarded_port(local)
       if f.listener>=0L { let _=self.issue(shell_op("listen.close",id_arg(f.listener),None)) }
     }
     None => ()
@@ -332,25 +334,27 @@ fn Plane::forward_completed(self : Plane, d : host_shim::ShellDone, now : Int64,
   match call {
     Listening(f,to,note) => {
       if d.error!="" || handle<0L {
+        self.inbox.listener_started(0)
         // The same port taken here (something listens on it already): any free one, said so.
-        if note=="" { self.fwd_issue(Listening(f,to,"port "+f.port.to_string()+" is taken here, so it is at "),shell_op("tcp.listen",[("port",base_codec::json_int(0))],None)); return true }
+        if note=="" { self.inbox.listener_starting(); self.fwd_issue(Listening(f,to,"port "+f.port.to_string()+" is taken here, so it is at "),shell_op("tcp.listen",[("port",base_codec::json_int(0))],None)); return true }
         to.tell(Err("no port could be had on 127.0.0.1: "+d.error))
         return true
       }
       f.listener=handle
       f.local=station_common::json_int_field(value,"port").unwrap_or(0)
       self.forwards.by_local.set(f.local,f)
+      self.inbox.listener_started(f.local)
       let v=f.view()
       if note!="" { match v { Obj(fields) => base_codec::json_obj_set(fields,"note",base_codec::json_str(note+f.local.to_string())); _ => () } }
       to.tell(Ok(PeerAnswer::of(v,None)))
-      self.fwd_issue(Accepting(f.local),shell_op("tcp.accept",id_arg(handle),None))
+      self.fwd_issue(Accepting(f.local,handle),shell_op("tcp.accept",id_arg(handle),None))
     }
-    Accepting(local) => {
-      let f=match self.forwards.by_local.get(local) { Some(f) => f; None => { if handle>=0L { let _=self.issue(shell_op("tcp.close",id_arg(handle),None)) }; return true } }
+    Accepting(local,listener) => {
+      let f=match self.forwards.by_local.get(local) { Some(f) if f.listener==listener => f; _ => { if handle>=0L { let _=self.issue(shell_op("tcp.close",id_arg(handle),None)) }; return true } }
       if d.error!="" || handle<0L { self.shut(local); return true }
       f.connections+=1
       self.tunnel(f.workspace,f.station,f.port,local,handle,None,now,secs)
-      self.fwd_issue(Accepting(local),shell_op("tcp.accept",id_arg(f.listener),None))
+      self.fwd_issue(Accepting(local,listener),shell_op("tcp.accept",id_arg(listener),None))
     }
     AcceptingPeer(conn) => {
       let peer=match self.forwards.conns.get(conn) { Some(p) => p; None => return true }
@@ -482,20 +486,6 @@ fn Plane::served_step(self : Plane, s : Served, d : host_shim::ShellDone, handle
     SAnswer => self.pump(s.tcp,s.stream,s.conn,0,s.frame.body(),served=true)
     _ => ()
   }
-}
-
-// Why a port here is none another station's programs reach (peer-http.ts): the station's own (its doors would carry
-// the request on to a third), or one it forwards from another station.
-fn Plane::reserved(self : Plane, port : Int) -> Option[String] {
-  let own=self.own.copy()
-  own.push(self.inbox.gate.load())
-  reserved_port(port,own,self.forwards.by_local.contains(port))
-}
-
-fn reserved_port(port : Int, own : Array[Int], forwarded : Bool) -> Option[String] {
-  if own.contains(port) { return Some("port "+port.to_string()+" is the station's own there, not a service's") }
-  if forwarded { return Some("port "+port.to_string()+" there is a port that station forwards from another (peer_forward), not a service's: reach that one directly") }
-  None
 }
 
 // Admits a peer station on `stillfail/http/1` across BOTH full and rig workspaces

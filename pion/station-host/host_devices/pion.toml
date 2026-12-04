@@ -9,6 +9,7 @@ sqlite_ffi = { path = "../../station/packages/sqlite_ffi" }
 base_codec = { path = "../../base/packages/base_codec" }
 lock = { path = "../../rules/packages/lock" }
 form = { path = "../../rules/packages/form" }
+station_devices = { path = "../../station-main/packages/station_devices" }
 station_rig = { path = "../../station-main/packages/station_rig" }
 adb_proto = { path = "proto/adb_proto" }
 adb_wire_proto = { path = "proto/adb_wire_proto" }
@@ -23,13 +24,13 @@ base64 = { git = "https://github.com/AFK-surf/pion-packages.git", tag = "base64-
 flate = { git = "https://github.com/AFK-surf/pion-packages.git", tag = "flate-v0.1.0", subdir = "packages/flate" }
 
 [link.linux]
-c_sources = ["native/devices_os.c"]
+c_sources = ["native/devices_os.c", "native/device_address.c"]
 libs = ["pthread"]
 
 [link.macos]
-c_sources = ["native/devices_os.c"]
+c_sources = ["native/devices_os.c", "native/device_address.c"]
 libs = ["pthread"]
 
 [link.windows]
-c_sources = ["native/devices_os.c"]
+c_sources = ["native/devices_os.c", "native/device_address.c"]
 libs = ["bcrypt", "iphlpapi", "ntdll", "ws2_32"]
