@@ -4,6 +4,7 @@
 # Android and Mac apps' builds for scripts/release.sh (MBUI_VARIANT=stable or beta):
 #   pion/app/scripts/beta.sh tools      MoonBit, its latest release (installed again only when cli.moonbitlang.com
 #                                        has a newer one: its ETag), for the APK's packer; the core's packages
+#   pion/app/scripts/beta.sh tools mac  the core's packages alone: the Mac app builds with no MoonBit
 #   pion/app/scripts/beta.sh build      the APK (scripts/android.sh, VARIANT=$MBUI_VARIANT: stable or beta, still.fail's
 #                                        Android app's own): versionCode the build (git rev-list --count HEAD), signed
 #                                        with ANDROID_DEBUG_KEYSTORE_B64 (every still.fail Android release's key;
@@ -144,6 +145,11 @@ moon_tools() {
 
 tools() {
   local t0=$(now)
+  if [ "${1:-}" = mac ]; then
+    (cd "$REPO/client/core-ts" && pnpm install --frozen-lockfile --prefer-offline 2>&1 | tail -1)
+    summary "- the core's packages (no MoonBit: the Mac app's); in $(secs $t0) s"
+    return
+  fi
   moon_tools
   setenv MBUI_TOOLS "$C/tools"
   (cd "$REPO/client/core-ts" && pnpm install --frozen-lockfile --prefer-offline 2>&1 | tail -1)
@@ -392,7 +398,7 @@ publish() {
 }
 
 case "${1:-}" in
-  tools) tools ;;
+  tools) tools "${2:-}" ;;
   build) build ;;
   mac) mac ;;
   win) win ;;

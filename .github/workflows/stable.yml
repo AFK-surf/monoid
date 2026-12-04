@@ -263,9 +263,10 @@ jobs:
           mbui_cache=${MBUI_MAC_CACHE:-$HOME/stillfail-ci/mbui-mac-stable}
           rm -rf "$RUNNER_TEMP/unsigned"
           # (the release's own beta.sh: pion/app/scripts' since apps/mbui went, which builds in the checkout; before, in
-          # the warm tree it copies the checkout to)
+          # the warm tree it copies the checkout to. `tools mac`: the core's packages, no MoonBit, which the Mac app
+          # since apps/mbui went builds without; a beta.sh from before takes its `tools` whole, MoonBit too)
           beta=pion/app/scripts/beta.sh; [ -f "$beta" ] || beta=apps/mbui/scripts/beta.sh
-          MBUI_CACHE="$mbui_cache" bash "$beta" tools
+          MBUI_CACHE="$mbui_cache" bash "$beta" tools mac
           MBUI_CACHE="$mbui_cache" MBUI_TOOLS="$mbui_cache/tools" MBUI_VARIANT=stable \
             UNSIGNED=1 MAC_SIGN_IDENTITY=- RELEASE_DIR="$RUNNER_TEMP/unsigned" \
             bash "$beta" mac
