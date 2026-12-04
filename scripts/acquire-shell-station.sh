@@ -30,8 +30,14 @@ if [ -n "$missing_shell" ]; then
   api() { gh api "repos/$GITHUB_REPOSITORY/$1" --jq "$2"; }
   t0=$SECONDS
   deadline=$(( JOB_END - reserve ))
+  poll_sleep="${ACQUIRE_POLL_SLEEP:-15}"
+  if ! [[ "$poll_sleep" =~ ^[0-9]+$ ]]; then
+    echo "acquire-shell-station: invalid ACQUIRE_POLL_SLEEP: $poll_sleep" >&2
+    exit 2
+  fi
+  tick=0
   while :; do
-    if [ "$GITHUB_REF" = refs/heads/main ]; then
+    if [ "$GITHUB_REF" = refs/heads/main ] && [ "$tick" -gt 0 ] && [ $((tick % 3)) -eq 0 ]; then
       missing_shell="$(node scripts/native.ts missing "shell-station:$target")"
       [ -z "$missing_shell" ] && break
     fi
@@ -40,7 +46,12 @@ if [ -n "$missing_shell" ]; then
     if [ -n "$run" ]; then
       natives_state="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run/jobs?per_page=100" --jq '[.jobs[] | select(.name == "natives-build ('"$target"' · shell)" or .name == "natives-build ('"$target"')" or .name == "natives") | "\(.status) \(.conclusion // "")"] | (map(select(. == "completed success"))[0] // map(select(startswith("completed ") and . != "completed skipped"))[0] // .[0] // empty)' || true)"
       if [ "$GITHUB_REF" != refs/heads/main ]; then
-        shell_art="$(api "actions/runs/$run/artifacts?per_page=100" '[.artifacts[] | select((.expired | not) and .name == "natives-'"$target"'-shell-'"$GITHUB_SHA"'") | .name][0] // empty' || true)"
+        shell_art=""
+        case "$natives_state" in
+          queued*) ;;
+          *)
+            shell_art="$(api "actions/runs/$run/artifacts?per_page=100" '[.artifacts[] | select((.expired | not) and .name == "natives-'"$target"'-shell-'"$GITHUB_SHA"'") | .name][0] // empty' || true)" ;;
+        esac
         if [ -n "$shell_art" ]; then
           [ "$(date +%s)" -ge "$deadline" ] && break
           if gh run download "$run" -R "$GITHUB_REPOSITORY" -n "$shell_art" -D "$inbox" && \
@@ -73,8 +84,11 @@ if [ -n "$missing_shell" ]; then
     elif [ $((SECONDS - t0)) -ge 25 ]; then
       break
     fi
-    [ "$(date +%s)" -ge "$deadline" ] && break
-    sleep 5
+    rem=$(( deadline - $(date +%s) ))
+    [ "$rem" -le 0 ] && break
+    [ "$rem" -gt "$poll_sleep" ] && rem=$poll_sleep
+    sleep "$rem"
+    tick=$(( tick + 1 ))
   done
   missing_shell="$(node scripts/native.ts missing "shell-station:$target")"
 fi
