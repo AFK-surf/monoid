@@ -12,7 +12,7 @@
 use std::collections::HashMap;
 use std::ffi::c_void;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 
 use iroh::Endpoint;
@@ -184,6 +184,8 @@ pub(crate) struct Inner {
     pub(crate) next: AtomicU64,
     /// The accounts' databases open, by id, with their files.
     pub(crate) sqls: Mutex<HashMap<u64, (Option<PathBuf>, rusqlite::Connection)>>,
+    /// Open SQLite connection count (`sqls.len()`), read lock-free by `stats_json` so stats never wait on SQLite I/O.
+    pub(crate) sqls_count: AtomicUsize,
     /// Files being read a part at a time (`text.open`), by id.
     pub(crate) texts: Mutex<HashMap<u64, TextReader>>,
     /// How long an account's database is waited for as it is opened, while another process holds it (`open_wait`).
@@ -240,16 +242,23 @@ pub(crate) fn counted(op: &str, started: bool) {
 }
 
 pub(crate) fn stats_json() -> Value {
-    let mut stats = STATS.lock().unwrap();
-    stats.shells.retain(|w| w.strong_count() > 0);
-    let calls: serde_json::Map<String, Value> = stats.calls.iter().map(|(op, (n, open))| (op.clone(), json!([n, open]))).collect();
+    // Snapshot `calls` and live shell refs under `STATS`, then drop `STATS` before reading per-shell state so
+    // `counted()`/`tally()` across shell threads never stall behind per-shell locks, and never lock `inner.sqls`
+    // (which is held across synchronous SQLite disk I/O, WAL checkpoints, and busy waits).
+    let (calls, shells) = {
+        let mut stats = STATS.lock().unwrap();
+        stats.shells.retain(|w| w.strong_count() > 0);
+        let calls: serde_json::Map<String, Value> = stats.calls.iter().map(|(op, (n, open))| (op.clone(), json!([n, open]))).collect();
+        let shells: Vec<Arc<Inner>> = stats.shells.iter().filter_map(std::sync::Weak::upgrade).collect();
+        (calls, shells)
+    };
     let mut handles: HashMap<&'static str, u64> = HashMap::new();
-    let mut sqls = 0;
-    for inner in stats.shells.iter().filter_map(std::sync::Weak::upgrade) {
+    let mut sqls = 0usize;
+    for inner in shells {
         for h in inner.handles.lock().unwrap().values() {
             *handles.entry(h.kind()).or_default() += 1;
         }
-        sqls += inner.sqls.lock().unwrap().len();
+        sqls += inner.sqls_count.load(Ordering::Acquire);
     }
     json!({ "calls": calls, "handles": handles, "sqls": sqls })
 }
@@ -519,7 +528,7 @@ impl Shell {
         let http_follow = Mutex::new(http_client(&tls, true));
         let db = Arc::new(Mutex::new(DbHandle { path: dir.join("core.db"), conn: None }));
         let adb = adb::Adb::new(dir.clone());
-        let inner = Arc::new(Inner { complete, ctx: Ctx(ctx), dir, disk: Mutex::new(jobs), db, tls, tls_h1, http, http_follow, entries: Mutex::default(), fetches: Mutex::default(), handles: Mutex::default(), next: AtomicU64::new(1), sqls: Mutex::default(), texts: Mutex::default(), open_wait, say: Mutex::default(), media: Mutex::default(), adb, demuxes: Mutex::default(), inputs: Mutex::default() });
+        let inner = Arc::new(Inner { complete, ctx: Ctx(ctx), dir, disk: Mutex::new(jobs), db, tls, tls_h1, http, http_follow, entries: Mutex::default(), fetches: Mutex::default(), handles: Mutex::default(), next: AtomicU64::new(1), sqls: Mutex::default(), sqls_count: AtomicUsize::new(0), texts: Mutex::default(), open_wait, say: Mutex::default(), media: Mutex::default(), adb, demuxes: Mutex::default(), inputs: Mutex::default() });
         STATS.lock().unwrap().shells.push(Arc::downgrade(&inner));
         Ok(Shell { runtime, inner })
     }
