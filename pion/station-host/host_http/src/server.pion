@@ -52,6 +52,7 @@ struct Server {
   routes : Routes
   history : History
   port : Int
+  shown : Int
   token : host_runtime::CancelToken
   active_hijacks : AtomicInt
   mut last_overview : Option[String]
@@ -64,7 +65,7 @@ fn Server::detach_client(self : Server, w : World, fd : Int) -> Unit {
 
 fn Server::answer(self : Server, w : World, workers : Scope, fd : Int, c : Client, req : http1::Request, leftover : Bytes, status : () -> String) -> Bool {
   let is_preview = req.path.starts_with("/preview/") || req.path.starts_with("/admin-api/preview/")
-  if self.port > 0 && !allowed(req, self.port) && !(is_preview && local_host_only(req)) { reply(c, "403 Forbidden", "local requests only\n"); return false }
+  if self.port > 0 && !allowed(req, self.port) && !(self.shown > 0 && allowed(req, self.shown)) && !(is_preview && local_host_only(req)) { reply(c, "403 Forbidden", "local requests only\n"); return false }
   let target = request(req)
   let route = match self.routes.lookup_method(target.path, req.method) {
     Missing => { reply(c,"404 Not Found","unknown path\n"); return false }
@@ -264,7 +265,9 @@ pub fn serve(w : World, carry : Option[String], token : host_runtime::CancelToke
   serve_routes(w,carry,token,listener,door,inbox,status,ready,Routes::new())
 }
 
-pub fn serve_routes(w : World, carry : Option[String], token : host_runtime::CancelToken, listener : Int, door : Door, inbox : host_runtime::Mailbox[Publication], status : () -> String, ready : Channel[Bool], routes : Routes) -> Result[Unit, String] {
+// `shown`: the port a launcher holding this door's listening socket is reached on (Windows' launcher carries its
+// connections here), taken as this door's authority too.
+pub fn serve_routes(w : World, carry : Option[String], token : host_runtime::CancelToken, listener : Int, door : Door, inbox : host_runtime::Mailbox[Publication], status : () -> String, ready : Channel[Bool], routes : Routes, shown : Int = -1) -> Result[Unit, String] {
   let history = match carry {
     Some(path) => if fs_exists(w,path) {
       let loaded = match fs_read(w,path) { Ok(text) => from_snapshot(text); Err(_) => Err("cannot read event snapshot") }
@@ -296,7 +299,7 @@ pub fn serve_routes(w : World, carry : Option[String], token : host_runtime::Can
   let answers = match opened_answers { Ok(b) => b; Err(e) => { reactor.close(w); let _ = ready.send(false); return Err(e) } }
   let mut result : Result[Unit, String] = Ok(())
   scope(w, fn(workers : Scope) -> Unit {
-    let s = Server::{ reactor: reactor, answers: answers, serial: 0L, clients: Map::new(), routes: routes, history: history, port: port, token: token, active_hijacks: AtomicInt::new(0), last_overview: None }
+    let s = Server::{ reactor: reactor, answers: answers, serial: 0L, clients: Map::new(), routes: routes, history: history, port: port, shown: shown, token: token, active_hijacks: AtomicInt::new(0), last_overview: None }
     result = s.run(w, workers, listener, inbox, status, ready)
     for fd in s.clients.keys() { s.drop_client(w, fd) }
     answers.stop()

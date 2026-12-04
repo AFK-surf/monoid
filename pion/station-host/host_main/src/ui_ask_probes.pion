@@ -303,7 +303,7 @@ fn execute_ui_ask_probe(
           let pid = proc::child_pid(child)
           let _ = proc::child_wait(w, child)
           proc::child_close(w, child)
-          let leader_alive = kill(pid, 0) == 0
+          let leader_alive = host_pid_alive(pid) == 1
           let group_alive = host_kill_pgid(pid, 0) == 0
           let _ = host_kill_pgid(pid, 9)
           let mut after_alive = host_kill_pgid(pid, 0) == 0

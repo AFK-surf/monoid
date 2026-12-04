@@ -7,6 +7,7 @@ import "host_sessions"
 import "host_runtime"
 import "json"
 import "sql_db"
+import "station_sys"
 
 fn home_workspace_id(w : World, data : String) -> String {
   match state_file(w, data + "/mesh/cloud.json") {
@@ -134,7 +135,8 @@ extern "C" fn rmdir(path : Ptr) -> Int
 extern "C" fn open(path : Ptr, flags : Int, mode : Int) -> Int
 extern "C" fn read(fd : Int, buf : Ptr, count : Int) -> Int
 extern "C" fn write(fd : Int, buf : Ptr, len : Int) -> Int
-extern "C" fn poll(fds : Ptr, nfds : Int64, timeout : Int) -> Int
+// poll(2) over the Unix `struct pollfd` layout written below (admin_http.c: WSAPoll on Windows).
+extern "C" fn host_poll(fds : Ptr, nfds : Int64, timeout : Int) -> Int
 
 test "resolve_session_chat_dir reads cwd ?? workspace from SQLite sessions table" {
   let dir = "/tmp/stillfail-test-chat-dir-" + clock_monotonic_us().to_string()
@@ -164,6 +166,8 @@ test "resolve_session_chat_dir reads cwd ?? workspace from SQLite sessions table
 }
 
 fn open_serial_device_fd(w : World, path : String, baud : Int) -> Result[Int, String] {
+  // (Node's own refusal, connect.ts `reachSerial`: no stty and no POSIX device there)
+  if station_sys::os_name() == "win32" { return Err("serial ports are not reached on Windows stations yet") }
   // Match Node `station/src/devices/connect.ts:52`: set raw -echo <baud> via `stty` (-f on macOS, -F on Linux).
   let stty_flag = if fs_exists(w, "/System/Library") { "-f" } else { "-F" }
   let speed = if baud > 0 { baud } else { 115200 }
@@ -216,7 +220,7 @@ fn write_all_posix(dst_fd : Int, buf : Ptr, n : Int, cancel_fd : Int) -> Bool {
     ptr_write_u8(pfs, 13L, 0)
     ptr_write_u8(pfs, 14L, 0)
     ptr_write_u8(pfs, 15L, 0)
-    let pr = poll(pfs, 2L, 1000)
+    let pr = host_poll(pfs, 2L, 1000)
     if pr < 0 { continue }
     let crev = ptr_read_u8(pfs, 14L)
     if crev != 0 { ok = false; break }
@@ -241,7 +245,7 @@ fn pump_fd_one_way(src_fd : Int, dst_fd : Int, cancel_fd : Int) -> Unit {
     ptr_write_u8(pfs, 13L, 0)
     ptr_write_u8(pfs, 14L, 0)
     ptr_write_u8(pfs, 15L, 0)
-    let pr = poll(pfs, 2L, 1000)
+    let pr = host_poll(pfs, 2L, 1000)
     if pr <= 0 { continue }
     if ptr_read_u8(pfs, 14L) != 0 { break }
     let srev = ptr_read_u8(pfs, 6L)
