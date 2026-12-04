@@ -226,7 +226,8 @@ fn spawned(w : World, runners : String, id : String, argv : Array[String], optio
 }
 
 fn forget_runner(w : World, runners : String, id : String) -> Unit {
-  for suffix in [".json",".sock",".who"] { let _ = fs_remove(w,runners + "/" + id + suffix) }
+  unlink_derived_short_socket(runners, id)
+  for suffix in [".sock",".who",".json"] { let _ = fs_remove(w,runners + "/" + id + suffix) }
 }
 
 // The agents' runners the process before left running of the runtimes kept warm here (`claude-…`, `agy-…`, `dsh-…`,

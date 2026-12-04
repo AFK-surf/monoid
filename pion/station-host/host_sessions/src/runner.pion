@@ -71,7 +71,9 @@ fn run_child(w : World, spec : station_drivers::DriverLaunchSpec, prompt : Strin
             let _ = ready.send(ok)
             if ok {
               let _ = r.wait(w,-1)
-              let _ = kill(-pgid,9)
+              if host_runtime::cancelled(stop) {
+                let _ = kill(-pgid,9)
+              }
             }
             r.close(w)
           }

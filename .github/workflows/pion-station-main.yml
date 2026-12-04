@@ -108,6 +108,10 @@ jobs:
           set -euo pipefail
           SHELL_DIR="$(node scripts/native.ts fetch shell-station linux-x64)"
           echo "LIBRARY_PATH=$SHELL_DIR" >> "$GITHUB_ENV"
+          bash scripts/acquire-pipeline-natives.sh linux-x64 70 "$RUNNER_TEMP/natives-other" runner
+          for f in "$RUNNER_TEMP/natives-other"/*.tar.gz; do
+            [ -e "$f" ] && cp -n "$f" "$STILLFAIL_NATIVE_INBOX/" || true
+          done
           node scripts/native.ts ensure runner:linux-x64
           echo "STILLFAIL_RUNNER=$(node scripts/native.ts path runner linux-x64)/stillfail-runner" >> "$GITHUB_ENV"
       - name: Check, test and build the Linux host
@@ -370,6 +374,7 @@ jobs:
           set -euo pipefail
           pnpm --dir station install --frozen-lockfile --prefer-offline > "$RUNNER_TEMP/pnpm.log" 2>&1 & p_pnpm=$!
           bash scripts/acquire-shell-station.sh linux-x64 70 > "$RUNNER_TEMP/acq-shell.log" 2>&1 & p_shell=$!
+          bash scripts/acquire-pipeline-natives.sh linux-x64 70 "$RUNNER_TEMP/natives-other" runner mesh > "$RUNNER_TEMP/acq-other.log" 2>&1 & p_other=$!
           export PION_TOOLCHAIN_FILE="$RUNNER_TEMP/host-toolchain"
           python3 -c 'import tomllib; print(next(p["rev"] for p in tomllib.load(open("pion/station-host/pion.lock","rb"))["package"] if p["name"] == "net"))' > "$PION_TOOLCHAIN_FILE"
           compiler=$(sh pion/station/scripts/ensure-pionc.sh --print-path)
@@ -381,7 +386,12 @@ jobs:
           export PATH="$(dirname "$compiler"):$PATH"
           at() { echo "$1 at $(( $(date +%s) - JOB_START_EPOCH ))s"; }
           wait "$p_shell" || { cat "$RUNNER_TEMP/acq-shell.log"; exit 1; }
+          wait "$p_other" || { cat "$RUNNER_TEMP/acq-other.log"; exit 1; }
           export STILLFAIL_NATIVE_INBOX="${RUNNER_TEMP:-/tmp}/natives"
+          mkdir -p "$STILLFAIL_NATIVE_INBOX"
+          for f in "$RUNNER_TEMP/natives-other"/*.tar.gz; do
+            [ -e "$f" ] && cp -n "$f" "$STILLFAIL_NATIVE_INBOX/" || true
+          done
           node scripts/native.ts ensure shell-station:linux-x64 runner:linux-x64 mesh:linux-x64 > "$RUNNER_TEMP/natives.log" 2>&1 || { cat "$RUNNER_TEMP/natives.log"; exit 1; }
           at "natives ready"
           export LIBRARY_PATH="$(node scripts/native.ts path shell-station linux-x64)"
@@ -445,6 +455,7 @@ jobs:
           set -euo pipefail
           ( pnpm --dir cloud install --frozen-lockfile --prefer-offline && pnpm --dir client/core-ts install --frozen-lockfile --prefer-offline && pnpm --dir station install --frozen-lockfile --prefer-offline ) > "$RUNNER_TEMP/pnpm.log" 2>&1 & p_pnpm=$!
           bash scripts/acquire-shell-station.sh linux-x64 70 > "$RUNNER_TEMP/acq-shell.log" 2>&1 & p_shell=$!
+          bash scripts/acquire-pipeline-natives.sh linux-x64 70 "$RUNNER_TEMP/natives-other" runner mesh launcher > "$RUNNER_TEMP/acq-other.log" 2>&1 & p_other=$!
           export PION_TOOLCHAIN_FILE="$RUNNER_TEMP/host-toolchain"
           python3 -c 'import tomllib; print(next(p["rev"] for p in tomllib.load(open("pion/station-host/pion.lock","rb"))["package"] if p["name"] == "net"))' > "$PION_TOOLCHAIN_FILE"
           compiler=$(sh pion/station/scripts/ensure-pionc.sh --print-path)
@@ -456,7 +467,12 @@ jobs:
           export PATH="$(dirname "$compiler"):$PATH"
           at() { echo "$1 at $(( $(date +%s) - JOB_START_EPOCH ))s"; }
           wait "$p_shell" || { cat "$RUNNER_TEMP/acq-shell.log"; exit 1; }
+          wait "$p_other" || { cat "$RUNNER_TEMP/acq-other.log"; exit 1; }
           export STILLFAIL_NATIVE_INBOX="${RUNNER_TEMP:-/tmp}/natives"
+          mkdir -p "$STILLFAIL_NATIVE_INBOX"
+          for f in "$RUNNER_TEMP/natives-other"/*.tar.gz; do
+            [ -e "$f" ] && cp -n "$f" "$STILLFAIL_NATIVE_INBOX/" || true
+          done
           node scripts/native.ts ensure shell-station:linux-x64 runner:linux-x64 mesh:linux-x64 launcher:linux-x64 pion-reader:linux-x64 iroh-relay:linux-x64 > "$RUNNER_TEMP/natives.log" 2>&1 || { cat "$RUNNER_TEMP/natives.log"; exit 1; }
           "$(node scripts/native.ts path iroh-relay linux-x64)/iroh-relay" --dev > "$RUNNER_TEMP/relay.log" 2>&1 &
           at "natives ready"
@@ -583,33 +599,7 @@ jobs:
           # Acquire shell-station and other linux-x64 natives in parallel with apt/pnpm/pionc setup
           # so sequential artifact waits do not push the 3-minute job budget over the edge.
           bash scripts/acquire-shell-station.sh linux-x64 70 > "$RUNNER_TEMP/acq-shell.log" 2>&1 & p_shell=$!
-          (
-            if [ "${GITHUB_REF:-}" = "refs/heads/main" ]; then exit 0; fi
-            missing="$(node scripts/native.ts missing launcher:linux-x64 mesh:linux-x64 runner:linux-x64)"
-            [ -z "$missing" ] && exit 0
-            echo "missing linux-x64 other natives ($missing); restoring from same-SHA pipeline"
-            other_inbox="${RUNNER_TEMP:-/tmp}/natives-other"
-            mkdir -p "$other_inbox"
-            art="natives-linux-x64-other-$GITHUB_SHA"
-            deadline=$(( JOB_END - 70 ))
-            run=""
-            while [ "$(date +%s)" -lt "$deadline" ]; do
-              [ -n "$run" ] || run="$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/pipeline.yml/runs?head_sha=$GITHUB_SHA&per_page=1" --jq '.workflow_runs[0].id // empty' || true)"
-              if [ -n "$run" ]; then
-                found="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run/artifacts?per_page=100" --jq '[.artifacts[] | select((.expired | not) and .name == "'"$art"'") | .name][0] // empty' || true)"
-                if [ -n "$found" ]; then
-                  gh run download "$run" -R "$GITHUB_REPOSITORY" -n "$art" -D "$other_inbox"
-                  node scripts/native-handoff.mjs get "$other_inbox" "$GITHUB_SHA" --targets linux-x64
-                  exit 0
-                fi
-              fi
-              rem=$(( deadline - $(date +%s) ))
-              [ "$rem" -le 0 ] && break
-              [ "$rem" -gt 15 ] && rem=15
-              sleep "$rem"
-            done
-            echo "::warning::same-SHA artifact $art not found before shared deadline (run=${run:-none})"
-          ) > "$RUNNER_TEMP/acq-other.log" 2>&1 & p_other=$!
+          bash scripts/acquire-pipeline-natives.sh linux-x64 70 "$RUNNER_TEMP/natives-other" launcher mesh runner > "$RUNNER_TEMP/acq-other.log" 2>&1 & p_other=$!
           export PION_TOOLCHAIN_FILE="$RUNNER_TEMP/host-toolchain"
           python3 -c 'import tomllib; print(next(p["rev"] for p in tomllib.load(open("pion/station-host/pion.lock","rb"))["package"] if p["name"] == "net"))' > "$PION_TOOLCHAIN_FILE"
           compiler=$(sh pion/station/scripts/ensure-pionc.sh --print-path)
@@ -1218,12 +1208,12 @@ jobs:
             echo "STILLFAIL_LAUNCHER=$GITHUB_WORKSPACE/station/native/launcher/target/debug/stillfail-station" >> "$GITHUB_ENV"
           fi
 
-      - name: Acquire mesh:linux-x64 (from the same-SHA pipeline natives when this branch changed it)
+      - name: Acquire mesh and runner:linux-x64 (from the same-SHA pipeline natives when this branch changed them)
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           echo "STILLFAIL_NATIVE_INBOX=$RUNNER_TEMP/natives" >> "$GITHUB_ENV"
-          bash scripts/acquire-pipeline-natives.sh linux-x64 60 "$RUNNER_TEMP/natives" mesh
+          bash scripts/acquire-pipeline-natives.sh linux-x64 60 "$RUNNER_TEMP/natives" mesh runner
 
       - name: Run real-binary Pion station E2E gate
         env:

@@ -481,6 +481,11 @@ char *sts_win_build_batch_cmdline(
     char *err_buf,
     int64_t err_cap);
 
+// Unlink a derived short runner Unix socket inside a verified private per-user directory
+// (`lstat(short_dir)` is non-symlink dir owned by `geteuid()` with mode `0700`, and
+// `lstat(sock_path)` is `S_IFSOCK`). Returns 1 if unlinked, 0 otherwise (always 0 on Windows).
+int32_t sts_unlink_private_short_socket(const char *short_dir, const char *sock_path);
+
 // Free any buffer returned by `sts_*`.
 void sts_free(void *ptr);
 

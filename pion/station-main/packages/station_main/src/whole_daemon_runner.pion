@@ -2821,6 +2821,18 @@ pub fn build_enveloped_prompt_for_session(
 ///     `end_orphan_fn` confirms the runner is dead.
 /// - For stray `.out`/`.err`/`.sock`/`.tmp` with no `<id>.json` (and unowned) unchanged for
 ///   `>= station_drivers::RUNNER_LEFT_MS`: removes the file.
+fn cleanup_derived_short_runner_socket(rdir : String, id : String, sep : String) -> Unit {
+  if sep != "/" { return }
+  let euid = station_sys::geteuid()
+  let canonical = station_sys::realpath(rdir).unwrap_or(rdir)
+  match station_drivers::derive_short_runner_socket(rdir, canonical, id, euid, sep) {
+    Some((short_dir, sock_path)) => {
+      let _ = station_sys::unlink_private_short_socket(short_dir, sock_path)
+    }
+    None => ()
+  }
+}
+
 pub fn sweep_runners_dir_with(
   ops_fs : station_ops::OpsFs,
   data : String,
@@ -2830,6 +2842,7 @@ pub fn sweep_runners_dir_with(
   owns_runner_fn : (String) -> Bool,
   end_orphan_fn : (station_drivers::RunnerInfo) -> Bool,
   max_orphans~ : Int = SWEEP_MAX_ORPHANS_PER_ROUND,
+  unlink_short_sock_fn~ : (String, String) -> Unit = fn(_rdir : String, _id : String) -> Unit { () },
 ) -> Array[String] {
   let rdir = station_drivers::runners_dir(data, sep)
   let names = match (ops_fs.readdir)(rdir) {
@@ -2855,6 +2868,7 @@ pub fn sweep_runners_dir_with(
     }
   }
   let remove_all_for = fn(id : String) -> Unit {
+    unlink_short_sock_fn(rdir, id)
     let paths = station_drivers::RunnerPaths::for_id(data, id, sep)
     paths.remove_with(fn(p : String, _is_sentinel : Bool) -> Unit { let _ = (ops_fs.remove)(p) })
     mark_gone(id)
@@ -2955,6 +2969,7 @@ pub fn sweep_dead_runner_files_only(ctx : DaemonCtx, wall_ms : Int64) -> Array[S
     },
     fn(_id : String) -> Bool { false },
     fn(_info : station_drivers::RunnerInfo) -> Bool { false },
+    unlink_short_sock_fn=fn(r : String, id : String) -> Unit { cleanup_derived_short_runner_socket(r, id, ctx.sep) },
   )
   if gone.length() > 0 {
     ctx.log("[rig] swept " + gone.length().to_string() + " stale runner file set(s)")

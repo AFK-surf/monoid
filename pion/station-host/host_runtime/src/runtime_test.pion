@@ -1,4 +1,5 @@
 import "net"
+import "proc"
 
 test "stream bounds output and keeps high-water backpressure until drain" {
   let s = Stream::new(-1)
@@ -8,4 +9,26 @@ test "stream bounds output and keeps high-water backpressure until drain" {
   debug_assert(s.pending() == 65536 && !s.enqueue("x"), "high water")
   net::wq_advance(s.queue, 1)
   debug_assert(!s.enqueue("x"), "still paused above low water")
+}
+
+test "finish_child ignores macOS zombie-pgrp EPERM only when group is empty, preserves all other errors" {
+  // 1. macOS + empty process group (ESRCH): zombie-pgrp EPERM after Exited(0) preserves normal result.
+  let r1 = finish_child(Ok(()), Err("kill process group failed: Operation not permitted"), Ok(proc::ExitStatus::Exited(0)), true)
+  debug_assert(r1.is_ok(), "macOS empty-pgrp EPERM after Exited(0) must not fail normal result")
+
+  // 2. macOS + empty process group (ESRCH): zombie-pgrp EPERM preserves caller error.
+  let r2 = finish_child(Err("agent stopped"), Err("kill process group failed: Operation not permitted"), Ok(proc::ExitStatus::Signaled(9)), true)
+  debug_assert(r2 == Err("agent stopped"), "macOS empty-pgrp EPERM must preserve caller error")
+
+  // 3. Non-macOS OR surviving group member (macos_pgrp_empty=false): EPERM MUST be preserved!
+  let r3 = finish_child(Ok(()), Err("kill process group failed: Operation not permitted"), Ok(proc::ExitStatus::Exited(0)), false)
+  debug_assert(r3 == Err("kill process group failed: Operation not permitted"), "non-macOS or non-empty pgrp EPERM must not be swallowed")
+
+  // 4. Non-EPERM kill failure is still surfaced even if macos_pgrp_empty=true.
+  let r4 = finish_child(Ok(()), Err("kill process group failed: Invalid argument"), Ok(proc::ExitStatus::Exited(0)), true)
+  debug_assert(r4 == Err("kill process group failed: Invalid argument"), "non-EPERM kill error must be preserved")
+
+  // 5. Wait failure is still surfaced even when kill returned EPERM.
+  let r5 = finish_child(Ok(()), Err("kill process group failed: Operation not permitted"), Err("waitpid failed: No child processes"), true)
+  debug_assert(r5 == Err("waitpid failed: No child processes"), "wait error must be preserved")
 }

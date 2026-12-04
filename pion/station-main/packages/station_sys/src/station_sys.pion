@@ -2066,6 +2066,15 @@ pub fn selftest_verified_send_cancel() -> Int {
   sts_selftest_verified_send_cancel()
 }
 
+extern "C" fn sts_unlink_private_short_socket(short_dir : Ptr, sock_path : Ptr) -> Int
+
+pub fn unlink_private_short_socket(short_dir : String, sock_path : String) -> Bool {
+  let rc = sts_unlink_private_short_socket(short_dir.as_cstr(), sock_path.as_cstr())
+  let _ = short_dir.length()
+  let _ = sock_path.length()
+  rc != 0
+}
+
 pub fn win_ask_launcher(pid : Int, op : String) -> Int {
   let rc = sts_win_ask_launcher(pid, op.as_cstr())
   let _ = op.length()

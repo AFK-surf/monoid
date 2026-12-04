@@ -6,7 +6,8 @@
 // On Windows the runner's socket is a named pipe (`\\.\pipe\…`, its `socket`), which is not a file: opening it, even
 // to see it is there, is a connection, and the runner keeps one at a time. So it is never looked at but to attach.
 import { spawn } from "node:child_process";
-import { access, lstat, readFile, readdir, rm } from "node:fs/promises";
+import { createHash } from "node:crypto";
+import { access, lstat, readFile, readdir, realpath, rm } from "node:fs/promises";
 import { createConnection, type Socket } from "node:net";
 import { join } from "node:path";
 import { niced } from "../ops/nice.ts";
@@ -168,6 +169,28 @@ const RUNNER_FILES = [".json", ".out", ".err", ".sock"];
 /// A runner's files with no info file beside them this long are left over (one starting writes its info file last).
 export const RUNNER_LEFT_MS = 5 * 60_000;
 
+/// Conservative cap matching `station/native/runner/src/sys/unix.rs` (`MAX_DIRECT_SOCK_LEN`).
+const MAX_DIRECT_SOCK_BYTES = 96;
+
+/// Unlinks ONLY the deterministically derived out-of-dir short socket for `(dir, id)` inside
+/// `/tmp/sf-r-<euid>`, verifying the parent dir is a non-symlink `0700` dir owned by `euid`
+/// and the target is a Unix socket (`S_IFSOCK`). Never trusts `.json`'s `socket` field.
+async function unlinkDerivedShortSocket(dir: string, id: string): Promise<void> {
+  if (!platform.runnerSocketVisible || typeof process.geteuid !== "function" || id.length === 0) return;
+  const directSock = join(dir, `${id}.sock`);
+  if (Buffer.byteLength(directSock) < MAX_DIRECT_SOCK_BYTES) return;
+  const euid = process.geteuid();
+  const shortDir = `/tmp/sf-r-${euid}`;
+  const dirStat = await lstat(shortDir).catch(() => null);
+  if (dirStat === null || !dirStat.isDirectory() || dirStat.uid !== euid || (dirStat.mode & 0o777) !== 0o700) return;
+  const canonical = await realpath(dir).catch(() => dir);
+  const hash = createHash("sha256").update(canonical).update("\0").update(id).digest("hex").slice(0, 24);
+  const sock = join(shortDir, `${hash}.sock`);
+  const sockStat = await lstat(sock).catch(() => null);
+  if (sockStat === null || !sockStat.isSocket()) return;
+  await rm(sock, { force: true }).catch(() => undefined);
+}
+
 /// The files of runners gone (killed, crashed, the machine restarted: a runner removes its own only when it ends well)
 /// removed: an info file whose runner is not alive, with its output, errors and socket; and output, errors, sockets and
 /// half-written info files with no info file, unchanged for RUNNER_LEFT_MS. Chats' runners have ids of their own each
@@ -184,7 +207,8 @@ export async function sweepRunners(data: string, now: number, orphan?: (info: Ru
   const infos = new Set(names.filter((n) => n.endsWith(".json")).map((n) => n.slice(0, -5)));
   const gone = new Set<string>();
   const remove = async (id: string) => {
-    for (const ext of RUNNER_FILES) await rm(join(dir, `${id}${ext}`), { force: true }).catch(() => undefined);
+    await unlinkDerivedShortSocket(dir, id);
+    for (const ext of [".out", ".err", ".sock", ".json"]) await rm(join(dir, `${id}${ext}`), { force: true }).catch(() => undefined);
     gone.add(id);
   };
   for (const id of infos) {

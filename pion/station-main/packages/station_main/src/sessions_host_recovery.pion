@@ -1012,12 +1012,16 @@ fn end_orphan_runner_os(
                   let _ = station_sys::proc_kill(info.pgid, station_sys::SIG_KILL, true)
                 }
                 let _ = station_sys::proc_kill(info.runner_pid, station_sys::SIG_KILL, false)
+                let rdir = station_drivers::runners_dir(data, sep)
+                cleanup_derived_short_runner_socket(rdir, info.id, sep)
                 let paths = station_drivers::RunnerPaths::for_id(data, info.id, sep)
                 paths.remove_with(fn(p : String, _s : Bool) -> Unit {
                   let _ = (ops_fs.remove)(p)
                 })
               }
               RunnerPidStatus::ConfirmedDead => {
+                let rdir = station_drivers::runners_dir(data, sep)
+                cleanup_derived_short_runner_socket(rdir, info.id, sep)
                 let paths = station_drivers::RunnerPaths::for_id(data, info.id, sep)
                 paths.remove_with(fn(p : String, _s : Bool) -> Unit {
                   let _ = (ops_fs.remove)(p)
@@ -1095,5 +1099,6 @@ fn sweep_whole_runners_os(ctx : DaemonCtx, st : WholeRuntimeState, wall_ms : Int
     fn(info : station_drivers::RunnerInfo) -> Bool {
       end_orphan_runner_os(st.sessions_host, info, ctx.self_pid, ctx.ops_fs, ctx.data, ctx.sep)
     },
+    unlink_short_sock_fn=fn(r : String, id : String) -> Unit { cleanup_derived_short_runner_socket(r, id, ctx.sep) },
   )
 }
