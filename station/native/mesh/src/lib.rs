@@ -148,6 +148,8 @@ pub struct Endpoint {
     accepted: Arc<Mutex<Option<tokio::sync::mpsc::UnboundedReceiver<IrohConnection>>>>,
     /// The latest relay token (bound with, or brought by `insert_relay`): every relay inserted carries it.
     relay_token: StdMutex<Option<String>>,
+    /// The latest forwarding entrances (`(entry, relay)`, bound with or set since): a relay inserted keeps its own.
+    entries: StdMutex<Vec<(RelayUrl, RelayUrl)>>,
     /// Relay URLs permitted in DHT/mDNS address lookup responses for `lookup: true` client endpoints.
     lookup_relays: Option<Arc<StdRwLock<BTreeSet<RelayUrl>>>>,
 }
@@ -354,7 +356,7 @@ async fn bind_with(options: Options, #[allow(unused_variables)] insecure: bool) 
             builder = builder.address_lookup(Optional("the DHT", FilteredLookup(None, iroh_mainline_address_lookup::DhtAddressLookup::builder().dht_builder(dht()).secret_key(key))));
         }
     }
-    Ok(Endpoint { inner: builder.bind().await.map_err(failed)?, mesh, keepers: Arc::default(), homes: StdMutex::new(relays.clone()), bound: relays, held: Arc::default(), accepted: Arc::default(), lookup_relays, relay_token: StdMutex::new(relay_token) })
+    Ok(Endpoint { inner: builder.bind().await.map_err(failed)?, mesh, keepers: Arc::default(), homes: StdMutex::new(relays.clone()), bound: relays, held: Arc::default(), accepted: Arc::default(), lookup_relays, relay_token: StdMutex::new(relay_token), entries: StdMutex::new(entries) })
 }
 
 #[napi(object)]
@@ -460,7 +462,8 @@ impl Endpoint {
             }
             kept.clone()
         };
-        self.inner.insert_relay(url.clone(), Arc::new(relay_config(&url, [], token.as_deref()))).await;
+        let matching: Vec<RelayUrl> = self.entries.lock().unwrap().iter().filter(|(_, target)| target == &url).map(|(entry, _)| entry.clone()).collect();
+        self.inner.insert_relay(url.clone(), Arc::new(relay_config(&url, matching, token.as_deref()))).await;
         // (one it was bound with is home again: iroh's relay transport bound for it takes it back)
         let mut homes = self.homes.lock().unwrap();
         if self.bound.contains(&url) && !homes.contains(&url) {
@@ -616,9 +619,13 @@ impl Endpoint {
     #[napi]
     pub async fn set_relay_entries(&self, entries: Vec<RelayEntry>) -> napi::Result<()> {
         let mut grouped = BTreeMap::<RelayUrl, Vec<RelayUrl>>::new();
+        let mut pairs = Vec::new();
         for entry in entries {
-            grouped.entry(relay_url(&entry.relay)?).or_default().push(relay_url(&entry.entry)?);
+            let (target, entrance) = (relay_url(&entry.relay)?, relay_url(&entry.entry)?);
+            pairs.push((entrance.clone(), target.clone()));
+            grouped.entry(target).or_default().push(entrance);
         }
+        *self.entries.lock().unwrap() = pairs;
         if let Some(allowed) = &self.lookup_relays {
             let mut guard = allowed.write().unwrap();
             for (relay, list) in &grouped {
@@ -1662,6 +1669,42 @@ mod tests {
         .unwrap();
         station.inner.insert_relay(unlisted.clone(), Arc::new(iroh::RelayConfig::from(unlisted.clone()))).await;
         assert!(station.inner.remove_relay(&unlisted).await.is_some(), "unrestricted station endpoint must still admit inserted relays");
+        station.close().await;
+    }
+
+    #[tokio::test]
+    async fn insert_relay_keeps_the_relays_entrances() {
+        let r1 = relay_url("https://relay-a.example.test/").unwrap();
+        let entry = relay_url("https://entry-a.example.test:8443/").unwrap();
+        let entry2 = relay_url("https://entry-b.example.test:8443/").unwrap();
+        let station = bind_with(
+            Options {
+                secret_key: vec![24u8; 32].into(),
+                alpns: vec![],
+                relay_urls: vec![r1.to_string()],
+                relay_entries: Some(vec![RelayEntry { entry: entry.to_string(), relay: r1.to_string() }]),
+                relay_allowlist: None,
+                allow_public_relays: None,
+                discovery: Some(false),
+                dht: None,
+                bind_addr: Some("127.0.0.1:0".into()),
+                lookup: Some(false),
+                relay_only: Some(true),
+                congestion: None,
+                dscp: None,
+                relay_token: None,
+            },
+            true,
+        )
+        .await
+        .unwrap();
+        // Put in again (a new token): its entrances as bound kept.
+        station.insert_relay(r1.to_string(), Some("t".into())).await.unwrap();
+        assert_eq!(station.inner.remove_relay(&r1).await.unwrap().entries, vec![entry.clone()]);
+        // Entrances changed, then put in again: the latest kept.
+        station.set_relay_entries(vec![RelayEntry { entry: entry2.to_string(), relay: r1.to_string() }]).await.unwrap();
+        station.insert_relay(r1.to_string(), None).await.unwrap();
+        assert_eq!(station.inner.remove_relay(&r1).await.unwrap().entries, vec![entry2]);
         station.close().await;
     }
 
