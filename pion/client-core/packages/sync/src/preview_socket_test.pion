@@ -688,3 +688,40 @@ test "preview.socket: a stream whose close is there as it opens ends at once and
   ps_must(evs.length() == 2 && evs[1].0 == "{\"id\":1,\"ok\":{\"code\":1001,\"reason\":\"away\"}}", "its close: " + evs.length().to_string())
   ps_must(d.closed && core.open_calls.sockets.length() == 0, "let go of")
 }
+
+test "preview.socket: refused or failed while its permissions are confirmed again, it is `auth_stale`, the station's words never said" {
+  let rt = effect::Runtime::new()
+  let ps = PsStation::new()
+  let core = ps_core(rt, ps)
+  // refused
+  let _ = ps_open(core, 1, "s1", "")
+  let _ = rt.run_ready()
+  let gen = core.auth.workspace_auth_gen(OPS_WS).to_int64()
+  let _ = core.membership.install_pending_auth_confirm(OPS_WS, gen, 2L)
+  let _ = ps.answer(403, [], "{\"error\":\"secret refusal\"}")
+  let _ = rt.run_ready()
+  let refused = ps_said(core, 1)
+  ps_must(refused.length() == 1 && refused[0].0.contains("auth_stale") && !refused[0].0.contains("secret refusal"), "refused: " + refused.length().to_string())
+  ps_must(core.open_calls.sockets.length() == 0 && core.open_calls.calls.length() == 0, "nothing held")
+  core.membership.clear_pending_auth_confirm(OPS_WS)
+  // failed: not answered in time
+  let _ = ps_open(core, 2, "s2", "")
+  let _ = rt.run_ready()
+  let gen2 = core.auth.workspace_auth_gen(OPS_WS).to_int64()
+  let _ = core.membership.install_pending_auth_confirm(OPS_WS, gen2, 3L)
+  rt.advance(SOCKET_OPEN_MS)
+  let _ = rt.run_ready()
+  let slow = ps_said(core, 2)
+  ps_must(slow.length() == 1 && slow[0].0.contains("auth_stale") && !slow[0].0.contains("timeout"), "failed: " + slow.length().to_string())
+  ps_must(core.open_calls.sockets.length() == 0, "the name free")
+  core.membership.clear_pending_auth_confirm(OPS_WS)
+  // failed: the link broke
+  let _ = ps_open(core, 3, "s3", "")
+  let _ = rt.run_ready()
+  let gen3 = core.auth.workspace_auth_gen(OPS_WS).to_int64()
+  let _ = core.membership.install_pending_auth_confirm(OPS_WS, gen3, 4L)
+  ps.open_ks[ps.open_ks.length() - 1](effect::Exit::Failed(effect::EffectError::Custom("reset by peer")))
+  let _ = rt.run_ready()
+  let broke = ps_said(core, 3)
+  ps_must(broke.length() == 1 && broke[0].0.contains("auth_stale") && !broke[0].0.contains("reset by peer"), "broke: " + broke.length().to_string())
+}

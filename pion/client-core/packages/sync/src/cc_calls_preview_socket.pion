@@ -128,6 +128,16 @@ fn ClientCore::preview_socket_opened(self : ClientCore, s : PreviewSocket, r : D
     }
     return
   }
+  // (what it was asked under moved while it opened, its permissions confirmed again among it: neither the stream nor
+  // the station's refusal is said of it)
+  if !self.open_call_stands(c) {
+    match r {
+      DuplexOpen::Open(d) => (d.close)()
+      _ => ()
+    }
+    self.open_call_stale(c)
+    return
+  }
   match r {
     DuplexOpen::Refused(_, e, _, _) | DuplexOpen::Failed(e) => self.open_call_answer(c, protocol::CoreEvent::Err(c.id, e))
     DuplexOpen::Open(d) => {
