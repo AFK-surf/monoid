@@ -510,17 +510,24 @@ export class RescueRelayToken {
     return this.#turn(false);
   }
 
-  /// One write at a time, the newest token last.
+  /// One write at a time, the newest token last: each runs whatever the one before it came to. One that fails leaves
+  /// the rescue handed nothing known, so the next look hands it the token again.
   #turn(always: boolean): Promise<boolean> {
-    return (this.#writing = this.#writing.then(async () => {
+    const run = async (): Promise<boolean> => {
       const token = this.#token;
       if (token === null) return false;
       const rescueId = await readOwnRescueId(this.#data);
       if (rescueId === null || (!always && rescueId === this.#handedTo)) return false;
-      await writeAtomicPrivate(rescueRelayTokenPath(this.#data), Buffer.from(`${rescueRelayToken(this.#key, rescueId, token)}\n`));
+      try {
+        await writeAtomicPrivate(rescueRelayTokenPath(this.#data), Buffer.from(`${rescueRelayToken(this.#key, rescueId, token)}\n`));
+      } catch (e) {
+        this.#handedTo = null;
+        throw e;
+      }
       this.#handedTo = rescueId;
       return true;
-    }, () => false));
+    };
+    return (this.#writing = this.#writing.catch(() => false).then(run));
   }
 }
 

@@ -93,8 +93,13 @@ fn DaemonLoop::give_relay_token(self : DaemonLoop) -> Unit {
 /// token comes, else only where the rescue's id is not the one handed to (looked at from the start on, every
 /// `RESCUE_ID_LOOK_MS`: the one kept from before handed at the first look).
 fn DaemonLoop::hand_rescue_relay_token(self : DaemonLoop, always : Bool) -> Unit {
-  match rescue_hand_relay_token(self.data, self.sep, self.station_key, self.relay_token, self.rescue_handed_to, always) {
-    Some(id) => self.rescue_handed_to = id
-    None => ()
-  }
+  // (a write that failed leaves it handed nothing known: the next look hands it again)
+  self.rescue_handed_to = rescue_hand_relay_token(
+    self.data,
+    self.sep,
+    self.station_key,
+    self.relay_token,
+    self.rescue_handed_to,
+    always,
+  ).handed_to(self.rescue_handed_to)
 }

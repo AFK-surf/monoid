@@ -79,6 +79,18 @@ test("the relay token is handed on to this machine's rescue, written 0600 once i
     writeFileSync(rescueNodeIdPath(dir), `${other}\n`);
     assert.equal(await rescue.look(), true);
     assert.equal(readFileSync(rescueRelayTokenPath(dir), "utf8"), `${rescueRelayToken(key, other, "h.p.t")}\n`);
+    // A write that fails (the file's place taken): the next hand still runs, and the next look hands it again.
+    rmSync(rescueRelayTokenPath(dir));
+    mkdirSync(rescueRelayTokenPath(dir));
+    await assert.rejects(rescue.hand("h.p.u"));
+    rmSync(rescueRelayTokenPath(dir), { recursive: true });
+    assert.equal(await rescue.look(), true, "looked at again after a failed write: handed it");
+    assert.equal(readFileSync(rescueRelayTokenPath(dir), "utf8"), `${rescueRelayToken(key, other, "h.p.u")}\n`);
+    rmSync(rescueRelayTokenPath(dir));
+    mkdirSync(rescueRelayTokenPath(dir));
+    await assert.rejects(rescue.hand("h.p.v"));
+    rmSync(rescueRelayTokenPath(dir), { recursive: true });
+    assert.equal(await rescue.hand("h.p.v"), true, "the write after a failed one runs");
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
