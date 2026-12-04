@@ -181,6 +181,8 @@ test("members' drive over the member door: upload, list, read whole with its hea
     for (const st of [sf, sz]) assert.equal(dirname(st.path), join(a.data, "uploads"), `${st.path}: waiting where uploads wait`);
     const zipBytes = readFileSync(sz.path);
     const rawBin = Buffer.concat([Buffer.from([0x00, 0xff, 0xfe, 0x80, 0xc3, 0x28, 0x50, 0x4b, 0x03, 0x04]), randomBytes(200_000)]);
+    const roUp = await adminRaw(looker.conn, "POST", "/uploads" + q({ name: "nope.txt" }), { "content-type": "application/octet-stream" }, Buffer.from("no"));
+    assert.equal(roUp.status, 403, roUp.body.toString());
     const upRaw = await adminRaw(home.conn, "POST", "/uploads" + q({ name: "raw.bin" }), { "content-type": "application/octet-stream" }, rawBin);
     assert.equal(upRaw.status, 200, upRaw.body.toString());
     const sr = json(upRaw.body);

@@ -11,7 +11,9 @@ fn hdr_val(hdrs : Array[(String, String)], name : String) -> Option[String] {
 }
 
 test "member session files: basename sanitization and MIME mapping" {
-  // Invalid / traversal / separator / NUL names are rejected.
+  // Real clients (`client/core-ts/src/station/whole-file.ts`, `views/downloads.ts`, `test/station-file-preview.test.ts`,
+  // and `pion/app` preview callers) always pass flat upload basenames, never paths with separators.
+  // Invalid / traversal / separator / NUL names are strictly rejected with 404 station.files.notFound.
   for bad in ["", ".", "..", "../secret.txt", "../../etc/passwd", "/etc/passwd", "sub/a.txt", "a\\b.txt", "a\u{0}b.txt"] {
     debug_assert(sanitize_session_upload_name(bad).is_none(), "must reject: " + bad)
   }
