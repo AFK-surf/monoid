@@ -3,6 +3,7 @@
 import "effect"
 import "base_codec"
 import "shell"
+import "url"
 
 pub let keep_ways : Int = 2
 pub let min_samples : Int = 3
@@ -84,17 +85,10 @@ fn pinned_key(prefix : Bytes, secret : Bytes, relay : String) -> Bytes {
 }
 
 fn relay_key(relay : String) -> String {
-  let text = str_trim(relay)
-  let mut slashes = 0
-  for i in 0..<text.length() {
-    if text.code_unit_at(i) == 47 {
-      slashes += 1
-    }
-  }
-  if str_contains(text, "://") && slashes == 2 {
-    text + "/"
-  } else {
-    text
+  // (`new URL(relay).href`: scheme and host in lower case, a default port and a bare path written as URLs write them)
+  match url::Url::parse(relay) {
+    Ok(u) => u.href()
+    Err(_) => relay
   }
 }
 
@@ -119,35 +113,11 @@ fn relay_host(relay : String) -> String {
 }
 
 /// A URL's host name alone, no port (`mesh.ts` `hostOf`); empty where there is none.
-fn url_hostname(url : String) -> String {
-  if !str_contains(url, "://") {
-    return ""
+fn url_hostname(text : String) -> String {
+  match url::Url::parse(text) {
+    Ok(u) => u.hostname()
+    Err(_) => ""
   }
-  let host = relay_host(url)
-  // (past any user info)
-  let mut start = 0
-  for i in 0..<host.length() {
-    if host.code_unit_at(i) == 64 {
-      start = i + 1
-    }
-  }
-  let sb = StringBuilder::new()
-  let bracket = start < host.length() && host.code_unit_at(start) == 91
-  for i in start..<host.length() {
-    let c = host.code_unit_at(i)
-    if bracket {
-      sb.write_byte(c as Byte)
-      if c == 93 {
-        break
-      }
-    } else if c == 58 {
-      break
-    } else {
-      // (lower case, as URL parsing gives a host name)
-      sb.write_byte((if c >= 65 && c <= 90 { c + 32 } else { c }) as Byte)
-    }
-  }
-  sb.to_string()
 }
 
 struct Way {

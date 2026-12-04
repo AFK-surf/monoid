@@ -690,11 +690,21 @@ fn Mesh::dialled(
       // Come through on a way the station's ways no longer let it go (told them while it was dialled: `set_ways`): let
       // go, and the one tried beside it on the ways it may go taken, or it dialled on those now, once (`mesh.ts`
       // `#open`).
-      if !again && self.way_off(place, link) {
+      if self.way_off(place, link) {
         link.close(reason="way turned off")
-        if opening.dials == 0 && !self.closed {
-          self.dial_again(place, opening)
+        if opening.dials != 0 {
+          return
         }
+        if !again && !self.closed {
+          self.dial_again(place, opening)
+          return
+        }
+        // (dialled once more already, or the mesh closed: a way off never handed on, nor its waiters left hanging)
+        let err = failed("unreached")
+        opening.result = Some(Opened::Failed(err, false))
+        self.connect_said(place, opening, effect::Exit::Failed(err), beside)
+        let _ = opening.done.fail(err)
+        self.eased()
         return
       }
       opening.result = Some(Opened::Open(link))
@@ -1406,7 +1416,8 @@ fn Mesh::adopt(self : Mesh, place : Place, opening : Opening, link : Link) -> Un
     Some(cur) => cur.uid == opening.uid
     None => false
   }
-  if self.closed || !still {
+  // (one dialled before its workspace turned that way off: `#adopt`)
+  if self.closed || !still || self.way_off(place, link) {
     link.close()
     return
   }
