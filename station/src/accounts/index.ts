@@ -845,7 +845,7 @@ export class Accounts {
       const existing: Json | undefined = list.find((p) => p?.id === id);
       const machine = existing?.machine === true;
       // One on the machine's login is the machine's: only which of its models are used, and how it runs, are chosen.
-      const get = (key: string): unknown => (machine && !["model", "models", "disabledModels", "backgroundOnMessage", "fast", "maxConcurrentSessions", "newAccountProtection", "directQuota"].includes(key) ? undefined : given[key]);
+      const get = (key: string): unknown => (machine && !["model", "models", "disabledModels", "backgroundOnMessage", "claudeArtifacts", "fast", "maxConcurrentSessions", "newAccountProtection", "directQuota"].includes(key) ? undefined : given[key]);
       // env: a string sets the value; null removes the key; an omitted key keeps it (so masked secrets survive edits).
       const env: Record<string, string> = isObject(existing?.env) ? { ...existing.env } : {};
       const givenEnv = get("env");
@@ -927,6 +927,9 @@ export class Accounts {
       else fast = typeof existing?.fast === "boolean" ? existing.fast : undefined;
       const givenBackground = get("backgroundOnMessage");
       const background = typeof givenBackground === "boolean" ? givenBackground : typeof existing?.backgroundOnMessage === "boolean" ? existing.backgroundOnMessage : undefined;
+      const givenClaudeArtifacts = get("claudeArtifacts");
+      if (givenClaudeArtifacts !== undefined && typeof givenClaudeArtifacts !== "boolean") throw new Refusal(400, "claudeArtifacts must be a boolean");
+      const claudeArtifacts = typeof givenClaudeArtifacts === "boolean" ? givenClaudeArtifacts : typeof existing?.claudeArtifacts === "boolean" ? existing.claudeArtifacts : undefined;
       // An Antigravity CLI profile's quota asked of Google's API beside its CLI (agy-quota.ts `agyQuota` `direct`).
       const givenDirect = get("directQuota");
       if (givenDirect !== undefined && typeof givenDirect !== "boolean") throw new Refusal(400, "directQuota must be a boolean");
@@ -1025,6 +1028,7 @@ export class Accounts {
       if (isObject(existing?.share)) next.share = existing.share;
       // Only the default's opposite is written.
       if (background === false) next.backgroundOnMessage = false;
+      if (claudeArtifacts === false) next.claudeArtifacts = false;
       if (directQuota === true) next.directQuota = true;
       if (maxConcurrentSessions !== undefined) next.maxConcurrentSessions = maxConcurrentSessions;
       if (newAccountProtection === true && maxConcurrentSessions !== undefined) next.newAccountProtection = true;
@@ -3120,6 +3124,7 @@ export class Accounts {
         machine: p.machine === true,
         enabled: p.enabled !== false,
         backgroundOnMessage: p.backgroundOnMessage,
+        ...(p.runtimes.includes("claude") ? { claudeArtifacts: p.claudeArtifacts !== false } : {}),
         // Whether its quota is asked of Google's API beside the CLI: an Antigravity CLI subscription's alone.
         ...(kind === "subscription" && p.runtime === "agy" ? { directQuota: p.directQuota === true } : {}),
         ...(p.maxConcurrentSessions !== undefined ? { maxConcurrentSessions: p.maxConcurrentSessions } : {}),

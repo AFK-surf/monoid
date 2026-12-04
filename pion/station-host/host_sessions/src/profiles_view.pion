@@ -135,6 +135,9 @@ fn profile_view(w : World, data : String, p : base_codec::Json, check : base_cod
   out.push(("machine",base_codec::json_bool(machine)))
   out.push(("enabled",base_codec::json_bool(enabled)))
   out.push(("backgroundOnMessage",base_codec::json_bool(!(prop(p,"backgroundOnMessage") is Bool(false)))))
+  if has_name(string_items(runtimes),"claude") {
+    out.push(("claudeArtifacts",base_codec::json_bool(!(prop(p,"claudeArtifacts") is Bool(false)))))
+  }
   for k in ["maxConcurrentSessions","priority"] { match prop(p,k) { Num(_,_) => out.push((k,prop(p,k))); _ => () } }
   if prop(p,"newAccountProtection") is Bool(true) && prop(p,"maxConcurrentSessions") is Num(_,_) { out.push(("newAccountProtection",base_codec::json_bool(true))) }
   out.push(("fast",fast))

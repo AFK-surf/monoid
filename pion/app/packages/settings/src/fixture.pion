@@ -76,6 +76,7 @@ struct SettingsFixture {
   profiles_withheld : mbt_compat::OrderedMap[String, Array[String]]
   mut key_enabled : Bool
   mut cc_enabled : Bool
+  mut cc_claude_artifacts : Bool
   mut cc_max_sessions : mbt_compat::MbtJson
   mut cc_protection : Bool
   mut copy_shown : Bool
@@ -421,6 +422,7 @@ fn fixture_reset() -> Unit {
   fx.profiles_withheld.clear()
   fx.key_enabled = true
   fx.cc_enabled = true
+  fx.cc_claude_artifacts = true
   fx.cc_max_sessions = mbt_compat::MbtJson::Number(8.0, Option::None)
   fx.cc_protection = true
   fx.copy_shown = false
@@ -1675,7 +1677,7 @@ fn fx_cc_name() -> String {
 
 ///|
 fn fx_profiles() -> Array[mbt_compat::MbtJson] {
-  let profiles = ({ let __mbt_sp_9 = []; __mbt_sp_9.push(fx_profile("cc", fx_cc_name(), "subscription", if fx.cc_enabled { fx_cc_tone() } else { "neutral" }, if fx.cc_enabled { "可用" } else { "已停用" }, "claude", "Claude 订阅", fx_cc_with([("enabled", (if fx.cc_enabled { mbt_compat::MbtJson::True } else { mbt_compat::MbtJson::False })), ("share", obj(({ let __mbt_sp_10 : Array[(String, mbt_compat::MbtJson)] = []; __mbt_sp_10.push(("id", str("sh1"))); __mbt_sp_10.push(("role", str("host"))); __mbt_sp_10.push(("host", str("st1"))); __mbt_sp_10.push(("users", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::String("st2")]))); let __mbt_sps_12 : Array[(String, mbt_compat::MbtJson)] = fx_cc_follows(); for __mbt_spe_11 in __mbt_sps_12 { __mbt_sp_10.push(__mbt_spe_11) }; __mbt_sp_10 }))), ("fast", mbt_compat::MbtJson::False), ("backgroundOnMessage", mbt_compat::MbtJson::True), ("maxConcurrentSessions", fx.cc_max_sessions), ("newAccountProtection", (if fx.cc_protection { mbt_compat::MbtJson::True } else { mbt_compat::MbtJson::False })), ("workspaces", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::String("ws2")])), ("loginCommand", str("claude setup-token")), ("login", match fx.login {
+  let profiles = ({ let __mbt_sp_9 = []; __mbt_sp_9.push(fx_profile("cc", fx_cc_name(), "subscription", if fx.cc_enabled { fx_cc_tone() } else { "neutral" }, if fx.cc_enabled { "可用" } else { "已停用" }, "claude", "Claude 订阅", fx_cc_with([("enabled", (if fx.cc_enabled { mbt_compat::MbtJson::True } else { mbt_compat::MbtJson::False })), ("share", obj(({ let __mbt_sp_10 : Array[(String, mbt_compat::MbtJson)] = []; __mbt_sp_10.push(("id", str("sh1"))); __mbt_sp_10.push(("role", str("host"))); __mbt_sp_10.push(("host", str("st1"))); __mbt_sp_10.push(("users", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::String("st2")]))); let __mbt_sps_12 : Array[(String, mbt_compat::MbtJson)] = fx_cc_follows(); for __mbt_spe_11 in __mbt_sps_12 { __mbt_sp_10.push(__mbt_spe_11) }; __mbt_sp_10 }))), ("fast", mbt_compat::MbtJson::False), ("backgroundOnMessage", mbt_compat::MbtJson::True), ("claudeArtifacts", (if fx.cc_claude_artifacts { mbt_compat::MbtJson::True } else { mbt_compat::MbtJson::False })), ("maxConcurrentSessions", fx.cc_max_sessions), ("newAccountProtection", (if fx.cc_protection { mbt_compat::MbtJson::True } else { mbt_compat::MbtJson::False })), ("workspaces", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::String("ws2")])), ("loginCommand", str("claude setup-token")), ("login", match fx.login {
     "" => mbt_compat::MbtJson::Null
     "failed" =>
     obj([("profile", str("cc")), ("runtime", str("claude")), ("state", str("failed")), ("error", str("授权码已过期")), ("startedAt", mbt_compat::MbtJson::Number(0.0, Option::None)), ("expiresAt", mbt_compat::MbtJson::Number(0.0, Option::None))])
@@ -3817,6 +3819,11 @@ pub fn fixture_call(name : String, params : mbt_compat::MbtJson) -> Option[Resul
         Option::None => ()
       }
       fx.cc_protection = false
+      fx_changed()
+      Some(Ok(obj([])))
+    }
+    "profile.put" if text(p, "id") == "cc" && has(field(p, "input"), "claudeArtifacts") => {
+      fx.cc_claude_artifacts = flag(field(p, "input"), "claudeArtifacts")
       fx_changed()
       Some(Ok(obj([])))
     }

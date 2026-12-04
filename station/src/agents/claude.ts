@@ -60,6 +60,11 @@ const flagOf = (args: string[], flag: string) => {
 /// as the session is set, else as its profile is. Fixed for the process, as its effort is.
 const fastFor = (options: OpenOptions): boolean | undefined => (takesFast(options.profile) ? (options.fast ?? profileFast(options.profile)) : undefined);
 
+/// Whether Claude Code Artifacts is enabled for this session (absent for terminal-continued sessions with empty
+/// instructions, whose tools stay as they began; otherwise follows the profile's `claudeArtifacts`, on by default).
+const artifactsFor = (options: OpenOptions): boolean | undefined =>
+  options.instructions === "" ? undefined : options.profile.claudeArtifacts !== false;
+
 /// The Fast a process was started with (its --settings' `fastMode`).
 function fastOf(args: string[]): boolean | undefined {
   try {
@@ -67,6 +72,17 @@ function fastOf(args: string[]): boolean | undefined {
     return typeof fast === "boolean" ? fast : undefined;
   } catch {
     return undefined;
+  }
+}
+
+/// The Claude Code Artifacts setting a process was started with (undefined for terminal-continued sessions without
+/// `--append-system-prompt-file`; otherwise false if `--settings` sets `enableArtifact: false`, else true).
+function artifactsOf(args: string[]): boolean | undefined {
+  if (!args.includes("--append-system-prompt-file")) return undefined;
+  try {
+    return JSON.parse(flagOf(args, "--settings") ?? "")?.enableArtifact === false ? false : true;
+  } catch {
+    return true;
   }
 }
 
@@ -372,6 +388,7 @@ export class ClaudeDriver extends OwnProcessDriver<ClaudeSession> {
     // again every minute and after a 401 (Claude Code runs it in a POSIX shell, Git Bash on Windows).
     const file = keyFile(options.profile);
     const fast = fastFor(options);
+    const artifacts = artifactsFor(options);
     const settings = {
       ...(ours ? SETTINGS : {}),
       // With the station's tools, its subagents kept from speaking, whatever a settings file of the machine says of hooks.
@@ -381,8 +398,10 @@ export class ClaudeDriver extends OwnProcessDriver<ClaudeSession> {
       ...(options.context === undefined ? {} : { autoCompactWindow: options.context }),
       // Said either way: one turned on by hand in its home (/fast) would otherwise stay on.
       ...(fast === undefined ? {} : { fastMode: fast }),
+      ...(artifacts === false ? { enableArtifact: false } : {}),
     };
     if (Object.keys(settings).length > 0) args.push("--settings", JSON.stringify(settings));
+    if (artifacts === false) env.CLAUDE_CODE_DISABLE_ARTIFACT = "1";
 
     if (file !== undefined) env.CLAUDE_CODE_API_KEY_HELPER_TTL_MS = "60000";
     env.CLAUDE_CONFIG_DIR = home;
@@ -449,6 +468,7 @@ export class ClaudeDriver extends OwnProcessDriver<ClaudeSession> {
     const session = new ClaudeSession(this, sessionId, { busy: false, aborting: false, authFailure: null, closed: false, renews: (!tui && machine !== undefined && renews) || file !== undefined }, tui ? machine?.expiresAt ?? null : null, null, events, options.effort, renews ? renew : null, machine?.token ?? null, tui);
     session.toolsUrl = options.mcpUrl;
     session.fast = fast;
+    session.artifacts = artifacts;
     session.rated = this.raterOf(options.profile);
     if (tui) {
       // First-run appearance selection is for a person at a terminal. The TUI still requires a trusted workspace for hooks.
@@ -485,6 +505,7 @@ export class ClaudeDriver extends OwnProcessDriver<ClaudeSession> {
     // The address it was told is in its arguments: the station's may have moved since (hub.ts `toolsAt`).
     session.toolsUrl = mcpUrlOf(info.args);
     session.fast = fastOf(info.args);
+    session.artifacts = artifactsOf(info.args);
     return session;
   }
 
@@ -501,6 +522,7 @@ export class ClaudeDriver extends OwnProcessDriver<ClaudeSession> {
     session.rated = this.raterOf(options.profile);
     session.toolsUrl = mcpUrlOf(info.args);
     session.fast = fastOf(info.args);
+    session.artifacts = artifactsOf(info.args);
     return session;
   }
 }
@@ -516,6 +538,8 @@ export class ClaudeSession extends OwnProcessSession<Turn> {
   private effort: string | undefined;
   /// The Fast it was started with (fastFor; none: an account that does not take it), fixed for the process too.
   fast: boolean | undefined;
+  /// The Claude Code Artifacts setting it was started with (artifactsFor), fixed for the process too.
+  artifacts: boolean | undefined;
   /// Where it gets a new token when it asks (RENEWED), and the one it was given last (null when not known here).
   private renew: Renew | null;
   private token: string | null;
@@ -622,7 +646,7 @@ export class ClaudeSession extends OwnProcessSession<Turn> {
   /// Fast needs a new one.
   retune(options: OpenOptions) {
     const model = options.model ?? profileModel(options.profile);
-    if (this.tui || options.tui === true || this.turn.closed || this.turn.busy || model === undefined || options.effort !== this.effort || fastFor(options) !== this.fast) return false;
+    if (this.tui || options.tui === true || this.turn.closed || this.turn.busy || model === undefined || options.effort !== this.effort || fastFor(options) !== this.fast || artifactsFor(options) !== this.artifacts) return false;
     this.proc.write(JSON.stringify({ type: "control_request", request_id: `model-${uuid()}`, request: { subtype: "set_model", model } }));
     return true;
   }

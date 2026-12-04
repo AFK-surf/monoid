@@ -421,6 +421,7 @@ fn dispatch_accounts_op(
     }
     let id = params[0]
     let mut updated_view = base_codec::json_obj([])
+    let mut claude_artifacts_flipped = false
     match update_config_with(cfg_opt, cfg_open_err, fn(raw : base_codec::Json) -> Result[base_codec::Json, station_api::ApiError] {
       let cur = jarr_field(raw, "profiles")
       let idx = find_profile_index(cur, id)
@@ -430,6 +431,7 @@ fn dispatch_accounts_op(
       let mut entry = cur[idx]
       let borrowed = is_borrowed_profile(entry)
       let was_enabled = station_common::json_bool_field(entry, "enabled") != Some(false)
+      let was_claude_artifacts = station_common::json_bool_field(entry, "claudeArtifacts") != Some(false)
       if profile_put_refusal(entry, body, borrowed) is Some(err) { return Err(err) }
       match base_codec::json_get(body, "name") {
         None => ()
@@ -465,6 +467,14 @@ fn dispatch_accounts_op(
         }
         Some(_) => return Err(api_bad("runtime must be a string"))
       }
+      match base_codec::json_get(body, "claudeArtifacts") {
+        None => ()
+        Some(base_codec::Json::Bool(on)) => {
+          entry = json_obj_set(entry, "claudeArtifacts", if on { None } else { Some(base_codec::json_bool(false)) })
+        }
+        Some(_) => return Err(api_bad("claudeArtifacts must be a boolean"))
+      }
+      claude_artifacts_flipped = (station_common::json_bool_field(entry, "claudeArtifacts") != Some(false)) != was_claude_artifacts
       match base_codec::json_get(body, "maxConcurrentSessions") {
         None => ()
         Some(base_codec::Json::Null) => entry = json_obj_set(entry, "maxConcurrentSessions", None)
@@ -607,6 +617,12 @@ fn dispatch_accounts_op(
       Ok(json_obj_set(raw, "profiles", Some(base_codec::json_arr(next))))
     }) {
       Ok(_) => {
+        if claude_artifacts_flipped {
+          match hooks.on_profile_claude_artifacts_changed {
+            Some(f) => f(id)
+            None => ()
+          }
+        }
         hooks_notify_overview(hooks, "profiles")
         match hooks.on_profile_live_op {
           Some(f) => { let _ = f("accounts.profiles.share.sync", [id], base_codec::json_obj([]), req.viewer, req.lang) }
