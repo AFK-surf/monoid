@@ -2,6 +2,7 @@ name: pion-updater
 
 on:
   push:
+    branches: ["**"]
     paths:
       - "pion/updater/**"
       - "pion/base/**"
