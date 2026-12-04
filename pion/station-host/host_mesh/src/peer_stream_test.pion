@@ -172,6 +172,7 @@ fn stream_test_plane(root : String, peer_id : String, admitted : Bool, budget : 
     binding: 0L,
     accepting: 0L,
     retry: 0L,
+    bind_wait: 1000L,
     active: Map::new(),
     waiting: Map::new(),
     sinks: [],

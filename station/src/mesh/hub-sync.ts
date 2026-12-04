@@ -12,6 +12,7 @@
 //
 // The tasks-only stations (rigs) are not on the hub: the stations go on bringing their rigs level over iroh, as before
 // (lock-sync.ts, person-sync.ts, ways.ts `rigsOnly`).
+import { createHash } from "node:crypto";
 import { join } from "node:path";
 import { Effect } from "effect";
 import { log } from "../ops/log.ts";
@@ -22,9 +23,9 @@ import { asEntry, bodyHash, type Entry } from "../../../shared/lock.ts";
 import { hashOf } from "../../../shared/log-keep.ts";
 import type { Json } from "../store/store.ts";
 import { type PeerBus, Refused, type PeerCall, type Rtt } from "./bus.ts";
-import { HubClient, type HubDial, HubError, loadHubPqKey } from "./hub-client.ts";
+import { HubClient, type HubDial, HubError, type HubTokenResult, loadHubPqKey } from "./hub-client.ts";
 import { HubClientBridge } from "./hub-client-bridge.ts";
-import { HUB_PEER, type HubSettings, type StateEvent, type StateItem, type StateKind } from "./hub-protocol.ts";
+import { HUB_PEER, type HubSettings, type StateEvent, type StateItem, type StateKind, hubSettingsOf, hubUrl } from "./hub-protocol.ts";
 import type { Admin } from "../api/admin.ts";
 import type { Events } from "../api/events.ts";
 import type { Accepted } from "../cloud/provider.ts";
@@ -364,6 +365,8 @@ export type HubSyncParts = {
   marks: StationMarks;
   /// This station's `describe` in a workspace (remote.ts), written to the hub as it connects and as it changes.
   describe?: (ws: string) => Promise<Json>;
+  /// Authoritative list of workspaces carried by this hub (defaults to `hubWorkspaces(cloud)`).
+  workspaces?: () => string[];
   after?: (ms: number, f: () => void) => () => void;
 };
 
@@ -425,9 +428,8 @@ export class HubSyncBridge {
   }
 
   #workspaces(): string[] {
-    const { cloud } = this.#p;
-    if (!cloud.state || !cloud.peersCurrent) return [];
-    return cloud.fullMemberships().map((m) => m.workspace);
+    if (this.#p.workspaces) return this.#p.workspaces();
+    return hubWorkspaces(this.#p.cloud);
   }
 
   async #opened(): Promise<void> {
@@ -556,9 +558,49 @@ export class HubSyncBridge {
 
 // ── the hub as the mesh starts it ──
 
-/// The workspaces a station is heard in at its hub: its whole ones, once its roster is current (as it is kept level in
-/// them: HubSyncBridge); none before.
-export const hubWorkspaces = (cloud: Cloud): string[] => (cloud.state && cloud.peersCurrent ? cloud.fullMemberships().map((m) => m.workspace) : []);
+/// The workspaces a station is heard in at its hub: its unlocked whole ones, once its roster is current (as it is kept
+/// level in them: HubSyncBridge); none before. Safe-mode (locked) workspaces fail closed and never join Hub so Cloud
+/// cannot bypass device-signed lock trust. When `allowed` is provided (Cloud-announced allowlist), intersected with it.
+export const hubWorkspaces = (cloud: Cloud, allowed?: readonly string[] | null): string[] => {
+  if (!cloud.state || !cloud.peersCurrent) return [];
+  const set = allowed === undefined || allowed === null ? null : new Set(allowed);
+  const home = cloud.home();
+  return cloud
+    .fullMemberships()
+    .map((m) => m.workspace)
+    .filter((ws) => {
+      if (set !== null && !set.has(ws)) return false;
+      const wsKey = ws === home ? null : ws;
+      if (cloud.locked(wsKey) !== null) return false;
+      return true;
+    });
+};
+
+/// Distinct persisted cursor file per Hub URL so switching Hub URLs never reuses an unrelated NATS inbox sequence.
+export const hubCursorPath = (data: string, url: string): string => {
+  const tag = createHash("sha256").update(url).digest("hex").slice(0, 16);
+  return join(meshDir(data), `hub-cursor-${tag}.json`);
+};
+
+/// Resolves effective Hub settings: explicit local config (`hub.url` / `STILLFAIL_HUB_URL`) wins; otherwise uses
+/// Cloud-announced `cloud.state.hub` (managed in the admin console). Returns null when Hub is off.
+export function effectiveHubSettings(
+  configRaw: any,
+  cloud: Cloud,
+  env: Record<string, string | undefined> = process.env,
+): { settings: HubSettings; cloudManaged: boolean } | null {
+  const local = hubSettingsOf(configRaw, env);
+  if (local !== null) return { settings: local, cloudManaged: false };
+  const cloudHub = cloud.state?.hub;
+  if (!cloudHub || cloudHub.workspaces.length === 0) return null;
+  if (hubWorkspaces(cloud, cloudHub.workspaces).length === 0) return null;
+  const checked = hubUrl(cloudHub.url);
+  if (checked === null) return null;
+  return {
+    settings: { url: checked, mode: "resident", fallback: true },
+    cloudManaged: true,
+  };
+}
 
 export type HubStart = {
   cloud: Cloud;
@@ -575,6 +617,9 @@ export type HubStart = {
   events?: Events;
   up?: () => boolean;
   accepted?: () => Accepted;
+  /// When true, Hub URL and allowed workspaces come from `cloud.state.hub` and JWTs come from `tokenProvider`.
+  cloudManaged?: boolean;
+  tokenProvider?: (pkSha256: string) => Promise<HubTokenResult | null>;
   dial?: HubDial;
 };
 
@@ -584,12 +629,16 @@ export type HubStart = {
 export function startHub(settings: HubSettings, s: HubStart) {
   return Effect.gen(function* () {
     const { cloud, peers, side } = s;
+    const allowedWorkspaces = () => (s.cloudManaged ? (cloud.state?.hub?.workspaces ?? []) : null);
+    const workspaces = () => hubWorkspaces(cloud, allowedWorkspaces());
     const client = yield* Effect.acquireRelease(
       Effect.sync(() => new HubClient({
-        url: settings.url, station: s.station, mode: settings.mode, ...(settings.token ? { token: settings.token } : {}),
+        url: settings.url, station: s.station, mode: settings.mode,
+        ...(settings.token ? { token: settings.token } : {}),
+        ...(s.tokenProvider ? { tokenProvider: s.tokenProvider } : {}),
         pqKey: loadHubPqKey(join(meshDir(s.data), "hub-mldsa87.key")),
-        workspaces: () => hubWorkspaces(cloud),
-        cursorPath: join(meshDir(s.data), "hub-cursor.json"),
+        workspaces,
+        cursorPath: hubCursorPath(s.data, settings.url),
         ...(s.dial ? { dial: s.dial } : {}),
       })),
       (c) => Effect.promise(async () => {
@@ -597,39 +646,58 @@ export function startHub(settings: HubSettings, s: HubStart) {
         await c.written();
       }),
     );
+    const carries = (ws: string) => client.connected() && workspaces().includes(ws);
     const bridge = new HubSyncBridge(client, {
       cloud, chains: personChainsOf(cloud), ways: waysOf(cloud), marks: stationMarksOf(cloud),
+      workspaces,
       describe: async (ws) => (await peers.handle(ws, s.station, { method: "describe", workspace: ws })) as Json,
     });
     const call = wrapPeerCallWithHub(client, s.iroh, {
       home: () => cloud.home(),
-      inWorkspace: (station, ws) => cloud.peersCurrent && cloud.membership(ws)?.peers.some((p) => p?.id === station) === true,
+      inWorkspace: (station, ws) => workspaces().includes(ws) && cloud.membership(ws)?.peers.some((p) => p?.id === station) === true,
       fallback: settings.fallback,
       mirror: bridge.mirror.call,
     });
-    attachHubInbound(client, (peer, ws, request) => answerPeerRequest(cloud, peers, s.answerDirectory, peer, ws, request));
+    attachHubInbound(client, (peer, ws, request) => {
+      if (!carries(ws)) return Promise.reject(new Refused("workspace is not enabled on this hub"));
+      return answerPeerRequest(cloud, peers, s.answerDirectory, peer, ws, request);
+    });
     const clientBridge = s.admin !== undefined && s.events !== undefined
-      ? new HubClientBridge(client, { cloud, admin: s.admin, events: s.events, ...(s.up ? { up: s.up } : {}), ...(s.accepted ? { accepted: s.accepted } : {}) })
+      ? new HubClientBridge(client, { cloud, admin: s.admin, events: s.events, workspaces, ...(s.up ? { up: s.up } : {}), ...(s.accepted ? { accepted: s.accepted } : {}) })
       : null;
+    let offConn: (() => void) | null = null;
+    let offDisc: (() => void) | null = null;
+    const notifyHub = () => {
+      const hub = side.hub;
+      if (hub !== undefined && hub.current?.mirror === bridge.mirror) {
+        for (const f of [...hub.listeners]) f(hub.current);
+      }
+    };
     yield* Effect.acquireRelease(
       Effect.sync(() => {
         const hub = side.hub;
         if (hub !== undefined) {
-          hub.current = { mirror: bridge.mirror, client };
-          for (const f of hub.listeners) f(hub.current);
+          hub.current = { mirror: bridge.mirror, client, carries };
+          for (const f of [...hub.listeners]) f(hub.current);
         }
+        offConn = client.onConnected(notifyHub);
+        offDisc = client.onDisconnected(notifyHub);
         bridge.start();
         clientBridge?.start();
         client.start();
         log.info("hub", "connecting through the workspace's hub", { url: settings.url, mode: settings.mode });
       }),
       () => Effect.sync(() => {
+        offConn?.();
+        offDisc?.();
+        offConn = null;
+        offDisc = null;
         clientBridge?.stop();
         bridge.stop();
         const hub = side.hub;
         if (hub !== undefined && hub.current?.mirror === bridge.mirror) {
           hub.current = null;
-          for (const f of hub.listeners) f(null);
+          for (const f of [...hub.listeners]) f(null);
         }
       }),
     );
@@ -647,6 +715,6 @@ export function startHub(settings: HubSettings, s: HubStart) {
         (sleep) => Effect.sync(() => sleep.stop()),
       );
     }
-    return { client, bridge, call };
+    return { client, bridge, call, carries };
   });
 }

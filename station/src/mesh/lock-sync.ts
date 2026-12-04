@@ -262,7 +262,7 @@ export const RIG_SYNC_CONCURRENCY = 8;
 /// with it; one that could not be (offline, the line between them down) is tried again, sooner at first, until it is:
 /// nothing else may bring it level when the control plane holds entries back from it.
 /// `rigsOnly`: the workspaces' stations are brought level through the hub (mesh/hub-sync.ts), its rigs alone here.
-export function followLock(cloud: Cloud, call: PeerCall, after: (ms: number, f: () => void) => () => void = wall.after, rigsOnly = false): () => void {
+export function followLock(cloud: Cloud, call: PeerCall, after: (ms: number, f: () => void) => () => void = wall.after, rigsOnly: boolean | ((workspace: string) => boolean) = false, watchHub?: (f: () => void) => () => void): () => void {
   // Each peer of each workspace: what this station kept of its lock when last brought level with it; one being brought
   // level now; one that failed, how long it waits and whether that wait is over.
   const level = new Map<string, string>();
@@ -311,18 +311,19 @@ export function followLock(cloud: Cloud, call: PeerCall, after: (ms: number, f: 
       const ws = m.home ? null : m.workspace;
       const s = cloud.chain(ws)?.state;
       const off = s === undefined ? cloud.lockOff(ws) : null;
+      const skipFull = typeof rigsOnly === "function" ? rigsOnly(m.workspace) : rigsOnly;
       if (off !== null) {
         // Turned off here: the stations it named hear the `disable`, or bring the entry that beat it.
         const named = stationsOf(off);
         if (!named.has(st.station)) continue;
         const word = `off:${hashOf(off.entries.at(-1)!)}:${off.aside.length}`;
-        if (!rigsOnly) for (const p of m.peers) if (typeof p?.id === "string" && p.id !== st.station && named.has(p.id)) bring(p.id, ws, m.workspace, word, off);
+        if (!skipFull) for (const p of m.peers) if (typeof p?.id === "string" && p.id !== st.station && named.has(p.id)) bring(p.id, ws, m.workspace, word, off);
         continue;
       }
       // Taken out of the lock itself: the others take nothing from it (their mesh refuses it), however long it tries.
       if (!s || !s.stations.has(st.station)) continue;
       const kept = keptWord(cloud, ws);
-      if (!rigsOnly) for (const p of m.peers) if (typeof p?.id === "string" && p.id !== st.station) bring(p.id, ws, m.workspace, kept);
+      if (!skipFull) for (const p of m.peers) if (typeof p?.id === "string" && p.id !== st.station) bring(p.id, ws, m.workspace, kept);
       // The workspace's rigs too (a station that only runs tasks): each pinned the lock as it joined, to know which stations may ask it, and
       // no station is in the lock's roster for it to ask.
       for (const r of cloud.rigs(m.workspace)) bring(r.id, ws, m.workspace, kept, null, true);
@@ -354,9 +355,14 @@ export function followLock(cloud: Cloud, call: PeerCall, after: (ms: number, f: 
   };
   look();
   const unlisten = cloud.listen(look);
+  const unlistenHub = watchHub?.(() => {
+    level.clear();
+    look();
+  });
   return () => {
     stopped = true;
     unlisten();
+    unlistenHub?.();
     for (const r of retries.values()) r.cancel();
     retries.clear();
   };

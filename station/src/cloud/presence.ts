@@ -11,7 +11,7 @@ import WebSocket from "ws";
 import { log } from "../ops/log.ts";
 import { nowSecs } from "../ops/files.ts";
 import { version } from "../ops/version.ts";
-import { type Cloud as CloudState, type RigSelf, MODE_PENDING_S, isRevocation, joinedOf, joinedPendingPath, pendingLockPath, personChainsOf, rigGrantsPath, rigsOf, waysSaidOf } from "./state.ts";
+import { type Cloud as CloudState, type RigSelf, MODE_PENDING_S, cloudHubOf, isRevocation, joinedOf, joinedPendingPath, pendingLockPath, personChainsOf, rigGrantsPath, rigsOf, waysSaidOf } from "./state.ts";
 import { type Entry, asEntry, entryHash, fold } from "../../../shared/lock.ts";
 import { hashOf } from "../../../shared/log-keep.ts";
 import type { StationKey } from "./key.ts";
@@ -575,6 +575,9 @@ function applyFrame(s: CloudState, body: any, send: (frame: unknown) => unknown,
         for (const [k, v] of Object.entries(body.relay_entry_targets)) if (typeof v === "string") targets[k] = v;
         st.relay_entry_targets = targets;
       } else delete st.relay_entry_targets;
+      const cloudHub = cloudHubOf(body.hub);
+      if (cloudHub !== null) st.hub = cloudHub;
+      else delete st.hub;
       // The home workspace's own relays and ways turned off as the plane kept them: what mesh/ways.ts takes first.
       if (!wrongHome) {
         const ways = waysSaidOf(body.ways);

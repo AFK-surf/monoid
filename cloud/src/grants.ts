@@ -108,6 +108,7 @@ export async function verifyKeySignature(publicHex: string, signatureHex: string
 
 export const HUB_JWT_TYPE = "monoid-hub+jwt";
 export const HUB_JWT_TTL_SEC = 12 * 60 * 60;
+export const HUB_WS_PATH = "/v1/hub/ws";
 
 export interface HubJwtClaims {
   role: "station" | "client";
@@ -133,28 +134,59 @@ function b64urlDecode(text: string): Uint8Array {
   return out;
 }
 
-function hubKeyPair(env: Env): { publicKey: Uint8Array; secretKey: Uint8Array } | null {
-  const raw = env.HUB_SIGNING_MLDSA87_SEED?.trim();
-  if (!raw) return null;
-  const seed = b64urlDecode(raw);
-  if (seed.length !== 32) throw new Error("HUB_SIGNING_MLDSA87_SEED must be 32 bytes base64url");
+/** Generates a fresh 32-byte FIPS 204 ML-DSA-87 signing seed (base64url) dynamically inside Directory storage. */
+export function generateHubSigningSeed(): string {
+  return b64urlEncode(crypto.getRandomValues(new Uint8Array(32)));
+}
+
+function hubKeyPairFromSeed(seedB64: string): { publicKey: Uint8Array; secretKey: Uint8Array } {
+  const seed = b64urlDecode(seedB64.trim());
+  if (seed.length !== 32) throw new Error("Hub ML-DSA-87 seed must be 32 bytes base64url");
   return ml_dsa87.keygen(seed);
 }
 
-/** Base64url raw 2592-byte ML-DSA-87 public key matching `HUB_CLOUD_MLDSA87_PUBLIC_KEY` on Monoid Hub. */
-export function hubPublicKey(env: Env): string | null {
-  const kp = hubKeyPair(env);
-  return kp ? b64urlEncode(kp.publicKey) : null;
+/** Base64url raw 2592-byte ML-DSA-87 public key derived from a 32-byte seed. */
+export function hubPublicKeyFromSeed(seedB64: string): string {
+  return b64urlEncode(hubKeyPairFromSeed(seedB64).publicKey);
+}
+
+/** Normalizes a Hub WebSocket URL (`wss://.../v1/hub/ws`; `ws://`/`http://` allowed on loopback only), matching Station & Client `hubUrl`. */
+export function normalizeHubUrl(raw: unknown, _allowInsecure = false): string | null {
+  if (typeof raw !== "string") return null;
+  const trimmed = raw.trim();
+  if (trimmed === "") return null;
+  let parsed: URL;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    return null;
+  }
+  if (parsed.username !== "" || parsed.password !== "") return null;
+  const host = parsed.hostname.toLowerCase();
+  const loopback = host === "127.0.0.1" || host === "localhost" || host === "::1" || host === "[::1]";
+  if (parsed.protocol === "https:") parsed.protocol = "wss:";
+  else if (parsed.protocol === "http:") {
+    if (!loopback) return null;
+    parsed.protocol = "ws:";
+  } else if (parsed.protocol === "ws:") {
+    if (!loopback) return null;
+  } else if (parsed.protocol !== "wss:") {
+    return null;
+  }
+  if (!parsed.hostname) return null;
+  if (parsed.pathname === "" || parsed.pathname === "/") parsed.pathname = HUB_WS_PATH;
+  parsed.search = "";
+  parsed.hash = "";
+  return parsed.toString();
 }
 
 /** Signs a pure post-quantum FIPS 204 ML-DSA-87 `monoid-hub+jwt` (zero Ed25519/ECC/RSA). */
-export function signHubJwt(env: Env, claims: HubJwtClaims): { token: string; expires_at: number } | null {
-  const kp = hubKeyPair(env);
-  if (!kp) return null;
+export function signHubJwtWithSeed(seedB64: string, claims: HubJwtClaims, kid?: string): { token: string; expires_at: number } {
+  const kp = hubKeyPairFromSeed(seedB64);
   const now = nowSeconds();
   const exp = now + HUB_JWT_TTL_SEC;
   const enc = new TextEncoder();
-  const head = b64urlEncode(enc.encode(JSON.stringify({ alg: "ML-DSA-87", typ: HUB_JWT_TYPE })));
+  const head = b64urlEncode(enc.encode(JSON.stringify({ alg: "ML-DSA-87", typ: HUB_JWT_TYPE, ...(kid ? { kid } : {}) })));
   const body = b64urlEncode(
     enc.encode(
       JSON.stringify({

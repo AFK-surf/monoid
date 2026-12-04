@@ -339,7 +339,7 @@ fn run_terminals_hub_pump(
       let tx_box = match box_res {
         Ok(b) => b
         Err(_) => {
-          let _ = hc_fs_close_root(ar.sock_fd)
+          let _ = hc_terminal_close(ar.sock_fd)
           continue
         }
       }
@@ -428,7 +428,7 @@ fn run_terminals_hub_pump(
             match save_terminal_meta(data_dir, id, workspace, by, by_email, cwd, chat, created_at) {
               Err(e) => {
                 let sent_kill = runner_send_kill(sock_fd)
-                let _ = hc_fs_close_root(sock_fd)
+                let _ = hc_terminal_close(sock_fd)
                 if !sent_kill { kill_spawned_runner(runner_pid, pty_pgid) }
                 let _ = reply.send(Err((503, e)))
               }
@@ -438,7 +438,7 @@ fn run_terminals_hub_pump(
                   Err(e) => {
                     remove_terminal_meta(data_dir, id)
                     let sent_kill = runner_send_kill(sock_fd)
-                    let _ = hc_fs_close_root(sock_fd)
+                    let _ = hc_terminal_close(sock_fd)
                     if !sent_kill { kill_spawned_runner(runner_pid, pty_pgid) }
                     let _ = reply.send(Err((503, e)))
                   }

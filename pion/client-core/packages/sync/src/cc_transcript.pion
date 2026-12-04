@@ -882,7 +882,8 @@ pub fn ClientCore::transcript_topic_shown(self : ClientCore, topic : protocol::T
       self.session_detail_read(st, key)
     }
   }
-  if topic.name == "sessions" || topic.name == "agentCard" {
+  // (a connect's page and its choice of a session list the station's sessions: `views.ts` `#connectOf`)
+  if topic.name == "sessions" || topic.name == "agentCard" || topic.name == "connect" || topic.name == "connectCandidates" {
     if self.transcripts.sessions_listed.get(st) != Some(true) {
       self.sessions_read(st)
     }
@@ -970,7 +971,7 @@ pub fn ClientCore::transcript_stream_opened(self : ClientCore, st : String) -> U
     if (t.name == "session" || t.name == "history" || t.name == "agentCard") && store::session_detail(self.db, st, key).is_none() {
       self.session_detail_read(st, key)
     }
-    if (t.name == "sessions" || t.name == "agentCard") && !listed && self.transcripts.sessions_listed.get(st) != Some(true) {
+    if (t.name == "sessions" || t.name == "agentCard" || t.name == "connect" || t.name == "connectCandidates") && !listed && self.transcripts.sessions_listed.get(st) != Some(true) {
       listed = true
       self.sessions_read(st)
     }

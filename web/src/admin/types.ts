@@ -37,6 +37,8 @@ export type WorkspacePage = Timed & {
   stationCount?: string; rigCount?: string; plan?: string | null; limits?: { members: number; stations: number | null } | null; enrollable?: boolean;
   /** Limits of its own (made for a company), which can be given back to its creator's plan. */
   customLimits?: boolean;
+  /** Whether this workspace is enabled on the Monoid Hub allowlist. */
+  hubEnabled?: boolean;
   members: (Timed & { id: string; title: string; person: PersonLike; role: string })[];
   /** Emails added that have not signed in yet. */
   added?: (Timed & { id: string; email: string; line: string })[];

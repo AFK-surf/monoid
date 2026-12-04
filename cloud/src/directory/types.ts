@@ -134,12 +134,16 @@ for (const name of ["workspace", "createWorkspace", "updateWorkspace", "deleteWo
 for (const name of ["adminUsers", "setMayCreate", "adminPending", "setPending", "removePending", "setBlocked", "setBeta", "adminDeleteWorkspace", "adminCreateWorkspace", "adminSetLimits",
   "adminEnrollment", "adminWorkspaces", "inviteCodes", "createInviteCode", "revokeInviteCode", "adminFeedback", "setFeedbackStatus", "replyToFeedback", "adminLoad", "noteOperator", "isAdminAccount",
   "adminFeedbackItem", "adminAddOwners", "adminRemoveAdded", "recordAudit", "adminAudit", "auditName",
-  "adminKeys", "createAdminKey", "revokeAdminKey", "verifyAdminKey"]) FAMILIES[name] = "admin";
+  "adminKeys", "createAdminKey", "revokeAdminKey", "verifyAdminKey",
+  "adminHubConfig", "adminSetHubConfig", "adminRotateHubKey", "adminSetWorkspaceHub"]) FAMILIES[name] = "admin";
+FAMILIES.hubKeys = "me";
+FAMILIES.hubTokenContextForUser = "me";
+FAMILIES.hubTokenContextForStation = "stations";
 /** The tables that are this object's own, not moved into another cloud: its sockets' generations, the outbox to the
  * objects (made again as things change), its counts, the views as last told (`#told`: begun again by the next change,
  * at a version above any before), who opened its console (noteOperator: noted again as they open the other's), and
  * what its operators changed there (recordAudit: the console's own record, begun again in the other). */
-export const MOVE_SKIPPED = new Set(["outbox", "live", "hits", "told", "operators", "admin_audit"]);
+export const MOVE_SKIPPED = new Set(["outbox", "live", "hits", "told", "operators", "admin_audit", "hub_config"]);
 for (const name of ["moveExport", "moveImport", "moveAccounts"]) FAMILIES[name] = "admin";
 // The relays' list: the operator's (a relay's counters and its enrolling are "other"); the cron's reading of it.
 for (const name of ["relayList", "relayPut", "relayRemove", "relayToken", "relayTokenRevoke"]) FAMILIES[name] = "admin";

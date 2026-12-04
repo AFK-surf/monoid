@@ -50,6 +50,8 @@ export type HubClientBridgeDeps = {
   cloud: Cloud;
   admin: Admin;
   events: Events;
+  /// Authoritative list of workspaces carried by this hub (defaults to unlocked full memberships).
+  workspaces?: () => string[];
   up?: () => boolean;
   accepted?: () => Accepted;
   after?: (ms: number, f: () => void) => () => void;
@@ -121,6 +123,9 @@ export class HubClientBridge {
     if (cloud.locked(wsKey) !== null) {
       return { code: "no_link", error: "workspace lock active; use direct iroh link" };
     }
+    if (this.#deps.workspaces && !this.#deps.workspaces().includes(req.workspace)) {
+      return { code: "refused", error: "workspace is not enabled on this hub" };
+    }
     if (isClientHubIrohOnlyPath(req.path)) {
       return { code: "too_large", error: "path requires direct iroh stream" };
     }
@@ -191,13 +196,25 @@ export class HubClientBridge {
         const keys = cloud.state?.grant_keys;
         if (!keys) return { code: "refused", error: "station has no grant keys yet" };
         const admitted = verifyMember(req.credential, keys, req.workspace, device, membership.revocations ?? [], this.#deps.accepted?.() ?? STILLFAIL.credential);
+        if (req.account && admitted.viewer.sub !== req.account) {
+          return { code: "refused", error: "member credential does not match hub account" };
+        }
         const role = req.readOnly === true ? "viewer" : admitted.viewer.role;
         return { ...admitted.viewer, role, home: isHome };
       } catch (e) {
         return { code: "refused", error: `invalid member credential: ${(e as Error).message}` };
       }
     }
+    // Fail closed whenever Cloud grant_keys are present: require a signed member credential so station enforces
+    // full `verifyMember` (signature, role, real email/name/sub, and `iat <= r.at` sub/sid revocation checks).
+    const hasGrantKeys = Array.isArray(cloud.state?.grant_keys?.keys) && cloud.state.grant_keys.keys.length > 0;
+    if (hasGrantKeys) {
+      return { code: "refused", error: "member credential required" };
+    }
     if (!req.account) return { code: "refused", error: "missing authenticated account" };
+    if (Array.isArray(membership.revocations) && membership.revocations.some((r) => r?.kind === "sub" && r?.id === req.account)) {
+      return { code: "refused", error: "account credential revoked" };
+    }
     return {
       sub: req.account,
       email: req.account,
@@ -268,7 +285,9 @@ export class HubClientBridge {
     }
     const cloud = this.#deps.cloud;
     const wanted = new Set<string>();
-    if (cloud.state && cloud.peersCurrent) {
+    if (this.#deps.workspaces) {
+      for (const ws of this.#deps.workspaces()) wanted.add(ws);
+    } else if (cloud.state && cloud.peersCurrent) {
       for (const m of cloud.fullMemberships()) {
         const wsKey = m.workspace === cloud.home() ? null : m.workspace;
         if (cloud.locked(wsKey) === null) wanted.add(m.workspace);

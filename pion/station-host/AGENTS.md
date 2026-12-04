@@ -285,7 +285,8 @@ assertions unchanged (`fault-replica-retire-faults.test.ts`: a 48 MiB room chang
 killed mid-transfer); `pion-station-main.yml`'s `station-host-e2e` job (two shards, apart from `station-host`'s build and
 CLI cases, to keep each in its 3 minutes) runs the cases the host passes, skipping by name those it does not do yet; `copies-named-data.test.ts`, on the same harness, has a chat's files where they may be (data
 directories named through links, a room outside the data directory, uploads linked to another disk). The cross-engine ones (`cross-engine-*.test.ts`: the real launcher handing a station between
-Node and this host, a chat moved between a Node station and this host; `warm-runners-handover.test.ts`: Antigravity
+Node and this host, a chat moved between a Node station and this host; `cross-engine-front.test.ts` the same with the
+launcher's mesh front, its endpoint taken up as bound at each hop, members and a peer answered over it; `warm-runners-handover.test.ts`: Antigravity
 CLI's and DeepSeek Harness's processes, idle, opening and under way, handed both ways on their runners) run in its `station-host-engines` job, as does
 `whole-move-workspaces.test.ts`, whose member's door takes the mesh addon (STILLFAIL_MESH_NATIVE); Node's reader is
 given in the release's `main.js`, never as STILLFAIL_PION_READER, which the launcher takes for a front's. `station/side/claude-token-e2e.ts`

@@ -53,6 +53,7 @@ on:
       - "pion/ui/pion.toml"
       - "pion/ui/pion.lock"
       - ".github/actions/pion-ui/**"
+      - ".github/win-warm.py"
   workflow_dispatch:
 # main: one at a time, a push meanwhile waits as one run of the newest; a branch: only its newest push matters.
 concurrency:

@@ -734,6 +734,11 @@ export function meshWire(inner: Inner): StationWire {
         }
         return null;
       }),
+    fetchCredential: (workspace, device, fresh) =>
+      Effect.map(
+        inner.cloudSync.credential(workspace, device, fresh, up?.deviceId() ?? "iroh", null),
+        (c) => c.credential,
+      ),
     lockActive: (workspace) => {
       const h = inner.data.record("lock", workspace) as { entries?: { kind?: string }[] } | undefined;
       return Array.isArray(h?.entries) && h.entries.length > 0 && h.entries[h.entries.length - 1]?.kind !== "disable";

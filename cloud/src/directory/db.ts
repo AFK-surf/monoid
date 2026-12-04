@@ -232,4 +232,6 @@ export interface DirectoryHost {
   resetFixesMarked(): void;
   resetDevicesSeen(of?: { workspace: string } | { sub: string }): void;
   flushDevices(force?: boolean): void;
+  hubUrlFor(hubEnabled: unknown): string | undefined;
+  stationHubFor(rows: ReadonlyArray<{ workspace: unknown; rig: unknown; hub_enabled: unknown }>): { url: string; workspaces: string[] } | null;
 }

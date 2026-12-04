@@ -9,7 +9,7 @@ import { stamp } from "../api.ts";
 import type { Account } from "../cloud/accounts.ts";
 import { admin, useAction } from "../cloud/api.ts";
 import { Avatar } from "../cloud/gate.tsx";
-import { Button, Confirm, CopyCommand, Dialog, Field, ICON, IconButton, Segmented, StatusDot, Time, ErrorLine, TextInput } from "../ui.tsx";
+import { Button, Confirm, CopyCommand, Dialog, Field, ICON, IconButton, Segmented, StatusDot, SwitchRow, Time, ErrorLine, TextInput } from "../ui.tsx";
 import * as shellCss from "../styles/shell.css.ts";
 import { t } from "../i18n.ts";
 import { RIGS_PER_WORKSPACE, STATIONS_PER_WORKSPACE } from "../../../client/limits.ts";
@@ -48,6 +48,7 @@ function WorkspaceShown({ account, id, close, w, bones = false }: { account: Acc
   const [unadding, setUnadding] = useState<string | null>(null);
   const remove = useAction(() => admin.deleteWorkspace(account.sub, id), () => toast(t("web-pages.settings.workspace.deleted")));
   const unadd = useAction((email: string) => admin.removeAdded(account.sub, id, email), () => toast(t("web-pages.admin.ws.addedRemoved")));
+  const setHub = useAction((enabled: boolean) => admin.workspaceSetHub(account.sub, id, enabled), (_r, enabled) => toast(t(enabled ? "web-pages.admin.ws.hubOn" : "web-pages.admin.ws.hubOff")));
   const rigs = w.rigs ?? [];
   return (
     <Detail close={close} bones={bones} head={<>
@@ -61,6 +62,10 @@ function WorkspaceShown({ account, id, close, w, bones = false }: { account: Acc
         {w.stationCount !== undefined && <><dt>Station</dt><dd>{w.stationCount}</dd></>}
         {w.rigCount !== undefined && <><dt>Rig</dt><dd>{w.rigCount}</dd></>}
       </dl>
+      {w.hubEnabled !== undefined && (
+        <SwitchRow compact title={t("web-pages.admin.ws.hub")} description={t("web-pages.admin.ws.hubHint")} label={t("web-pages.admin.ws.hub")}
+          checked={setHub.busy ? Boolean(setHub.arg) : w.hubEnabled} disabled={setHub.busy} onChange={(on) => setHub.run(on)} />
+      )}
       <div className={css.group}>{t("web-pages.admin.ws.members", { n: w.members.length })}</div>
       {w.members.map((m) => (
         <Link key={m.id} className={css.line} to={`${PATH.users}/${encodeURIComponent(m.id)}`}>

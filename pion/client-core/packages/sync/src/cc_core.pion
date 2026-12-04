@@ -139,6 +139,12 @@ pub struct ClientCore {
   // what each station said of the links and files its messages name, for their cards (`linkPreview`, `filePeek`,
   // cc_link_cards.pion)
   link_cards : LinkCards
+  // what each station said of its machine while a `resources` topic shows it (cc_station_resources.pion)
+  station_resources : StationResources
+  // a board draft's files this device holds no bytes of, by id: its composer key, its station and its name; and the
+  // latest pictures of drafts read of their stations (cc_board_stage.pion)
+  board_staged : Map[String, (String, String, String)]
+  board_pictures : Array[(String, (String, Bytes))]
   // how each station's ways are measured again as a person asks (`station.measure`, cc_calls_station_asks.pion)
   station_measurers : Map[String, ((effect::Exit[Unit]) -> Unit) -> Unit]
   // each workspace's `PROJECTS.jsonl` info as its stations said it (`cc_projects_info.pion`)
@@ -249,6 +255,8 @@ pub struct ClientCore {
   pub mut notify_in_front : Bool
   /// Whether the page said it is in view (`client.focus`'s `visible`, `attend.ts` `seen`; `cc_calls_notice.pion`).
   pub mut attend_visible : Bool
+  /// Whether a page ever said whether it is in view (`attend.ts` `#focus`: one that never says is taken as looking).
+  pub mut attend_focus_seen : Bool
   /// The person's Git commit identity carried to each workspace's stations (`cc_git_identity.pion`).
   git_identity : GitIdentityRun
   pub notify_muted : Array[String]
@@ -392,6 +400,9 @@ pub fn ClientCore::new(
     agy_texts: AgyTexts::new(),
     memory_docs: MemoryDocs::new(),
     link_cards: LinkCards::new(),
+    station_resources: StationResources::new(),
+    board_staged: Map::new(),
+    board_pictures: [],
     station_measurers: Map::new(),
     projects_info: Map::new(),
     drive_folders: DriveFolders::new(),
@@ -467,6 +478,7 @@ pub fn ClientCore::new(
     notify_permission: "unknown",
     notify_in_front: false,
     attend_visible: false,
+    attend_focus_seen: false,
     git_identity: GitIdentityRun::new(),
     notify_muted: [],
     notify_kinds: default_notify_kinds(),

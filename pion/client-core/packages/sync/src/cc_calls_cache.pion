@@ -320,13 +320,18 @@ fn ClientCore::call_push_register(self : ClientCore, id : Int64, params : base_c
     None => return Some(protocol::CoreEvent::Ok(id, base_codec::json_null(), None))
   }
   let kept = base_codec::json_obj([("registration", params), ("with", base_codec::json_arr([])), ("lang", base_codec::json_null())])
+  // (a letting go meanwhile, `push.unregister` or `notify.set` off, moves `push_gen`: what this giving says after it
+  // puts no `#pushing` back)
+  let gen = self.push_gen
   // (kept whatever the host says of it: `Effect.ignore`)
   (host.kept.set_k)(PUSH_KEY, base_codec::json_stringify(kept).to_bytes(), fn(_r : Result[Unit, String]) -> Unit {
     self.push_registered_k(fn(r : Result[Unit, protocol::CoreError]) -> Unit {
       // (`#registered`: given, the push says a notice while no page is in view)
       match r {
         Ok(_) => {
-          self.push_pushing = true
+          if self.push_gen == gen {
+            self.push_pushing = true
+          }
           self.reply_later(protocol::CoreEvent::Ok(id, base_codec::json_null(), None))
         }
         Err(e) => {
