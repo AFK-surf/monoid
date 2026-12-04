@@ -37,6 +37,14 @@ between stations), admin profile sign-ins (`profile_logins.pion`: `POST /admin-a
 `POST /admin-api/profiles/machine`). At a handover it leaves agents' runners running and takes up those it finds
 (`warm.pion` `left_runner`), and adopts jobs the store lists as running.
 
+A member's reads (mesh/served.ts `SERVED_ROUTES`: chats, sessions, threads, jobs) are the reader's own readops
+(`member_reads.pion`: reader_serve `route_read`, reader_data `answer_in_result`) on the sessions actor's connection in one
+read snapshot, a read refused for an index still to be made asked again once its builder made it (`bring_on`); `GET
+/status` says what of this host's own parts there is (`edge`), never a part it does not have. A member's write with an
+`idempotency-key` is answered once (`member_once.pion`, api/admin.ts `once`); its messages go to the next process in
+Node's kept-sends file in `<data>/run` both ways. A lost station's chats staged in `<data>/restore/` are taken back by the copy's
+restore builder before any actor opens the store (host_main `take_back.pion`, main.ts `beforeStore`).
+
 The overview is one for the station's own door and a member's (`overview_admin.pion`, `profiles_view.pion`: Node's
 `profilesView` shape, which the core's `Overview` shape checks). A member's is of their workspace alone
 (`overview_scope.pion`: its connects, chats counted and at work, the mesh's name; the copies that serve it and, of the

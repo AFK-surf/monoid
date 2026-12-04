@@ -1,0 +1,25 @@
+import "base_codec"
+import "host_connects"
+import "sql_db"
+
+// A message changed on its platform (hub.ts `receive` `changed`, store.ts `editMessage`): kept as its edit after it,
+// unless it reads as it already does; one of a thread or message not here is let be. Nothing is delivered for it.
+fn edit_inbound_in_db(db : sql_db::Db, now : Int64, ev : host_connects::ConnectInboundEvent) -> Result[Bool, String] {
+  let res = db.tx(fn(t : sql_db::Db) -> Result[Bool, sql_db::SqlError] {
+    let tid = match t.first("SELECT id FROM threads WHERE surface=?1 AND channel=?2 AND thread_ts=?3 LIMIT 1", [base_codec::json_str(ev.surface), base_codec::json_str(ev.channel), base_codec::json_str(ev.thread_ts)])? {
+      Some(r) => row_id(r, "id")?
+      None => return Ok(false)
+    }
+    let now_text = match t.first(
+      "SELECT COALESCE((SELECT e.text FROM entries e WHERE e.thread=m.thread AND e.target=m.n AND e.n>m.n AND e.kind='edit' ORDER BY e.n DESC LIMIT 1), m.text) AS text FROM entries m WHERE m.thread=?1 AND m.ts=?2 AND m.kind='message' ORDER BY m.n DESC LIMIT 1",
+      [sql_db::int64_to_json(tid), base_codec::json_str(ev.message_ts)],
+    )? {
+      Some(r) => text_column(r, "text")
+      None => return Ok(false)
+    }
+    if now_text == ev.text { return Ok(false) }
+    let _ = append_group_edit_in_tx(t, tid, ev.message_ts, "person", ev.author, ev.text, now)?
+    Ok(false)
+  })
+  match res { Ok(v) => Ok(v); Err(e) => Err(e.message) }
+}

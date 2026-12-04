@@ -28,6 +28,7 @@ enum ConnectsCmd {
   CloseTerminalRecord(String, Channel[Unit])
   HandleBrowser(String, Channel[Result[String, String]])
   HandleSignIn(String, Channel[Result[String, String]])
+  BrowsersRunning(Channel[Int])
   DriveWalk(String, DriveCaller, Channel[Result[String, String]])
   DrivePart(String, DriveCaller, Channel[Result[String, String]])
   DriveTransferPost(String, DriveCaller, Channel[Result[String, String]])
@@ -444,6 +445,13 @@ pub fn ConnectsHandle::handle_sign_in_json(self : ConnectsHandle, raw : String) 
   ch.recv().unwrap_or(Err("connects actor stopped"))
 }
 
+// How many browser tabs the chats have open now (`GET /status` `edge.browser.running`).
+pub fn ConnectsHandle::browsers_running(self : ConnectsHandle) -> Int {
+  let ch : Channel[Int] = Channel::new(1)
+  if !self.box.send(ConnectsCmd::BrowsersRunning(ch)) { return 0 }
+  ch.recv().unwrap_or(0)
+}
+
 pub fn ConnectsHandle::handle_sign_in(
   self : ConnectsHandle,
   req : signin_proto::SignInRequest,
@@ -664,6 +672,7 @@ fn dispatch_cmd(
       }
       let _ = reply.send(res)
     }
+    BrowsersRunning(reply) => { let _ = reply.send(browser.running()) }
     DriveWalk(raw, caller, reply) => {
       let res = match drive_io_proto::DriveWalkRequest::from_json(raw) {
         Ok(req) => match drive_walk(drive_roots, caller, req) {

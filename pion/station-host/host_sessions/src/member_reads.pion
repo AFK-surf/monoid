@@ -1,0 +1,148 @@
+import "base_codec"
+import "builders_core"
+import "host_connects"
+import "host_http"
+import "host_mesh"
+import "builders_index"
+import "builders_requested"
+import "readops_chats"
+import "readops_local"
+import "readops_views"
+import "reader_data"
+import "reader_serve"
+import "readops_core"
+import "sql_db"
+
+// A member's reads over the mesh (mesh/served.ts `SERVED_ROUTES`: chats, sessions, threads, jobs, …), answered as the
+// reader's `--serve` answers them for Node (reader_serve `route_read`, reader_data's readops) on the sessions actor's
+// own connection, in one read snapshot. None: not a read the reader serves.
+fn member_read(w : World, db : sql_db::Db, data : String, ask : host_mesh::MemberAsk, path : String, query : String) -> Option[host_http::Reply] {
+  if ask.method != "GET" { return None }
+  let viewer = viewer_json(ask.viewer)
+  let lang = match base_codec::json_parse(ask.headers) { Ok(h) => match field(h, "stillfail-lang") { "" => "en"; l => l }; Err(_) => "en" }
+  let (op, args) = match reader_serve::route_read("/admin/api" + path, reader_serve::query_pairs(query), viewer, lang) {
+    Read(op, args) => (op, args)
+    Missing(m) => return Some(said(404, m))
+    Refuse(status, m) => return Some(said(status, m))
+    Not => return None
+  }
+  let fields = match args { Obj(fs) => fs; _ => return None }
+  // (every read but a timeline's is asked as of now: read/pool.ts)
+  if op != "timeline" { base_codec::json_obj_set(fields, "now", base_codec::json_int64(clock_now_ms(w))) }
+  let asked = base_codec::json_obj([
+    ("op", base_codec::json_str(op)), ("args", base_codec::json_obj(fields)), ("lang", base_codec::json_str(lang)),
+    ("names", base_codec::json_arr([])), ("processes", base_codec::json_arr([])), ("clientKeys", base_codec::json_arr([])),
+  ])
+  let reader = reader_data::Reader::new(builders_core::ShellClient::new(), data, "/")
+  let mut got : Result[reader_data::ReadResult, readops_core::ReadError] = Err(readops_core::ReadError::App("not read"))
+  // (a read refused for what it needs is asked again once that is brought on, as read/pool.ts `saidRead` does)
+  for _ in 0..<4 {
+    got = db.read_snapshot_err(readops_core::map_sql_err, fn() -> Result[reader_data::ReadResult, readops_core::ReadError] {
+      reader.answer_in_result(db, op, asked, readops_core::ReadSignals::new())
+    })
+    match got {
+      Err(readops_core::ReadError::Refused(503, m)) => match bring_on(db, m) { Ok(true) => continue; Ok(false) => break; Err(e) => { got = Err(readops_core::ReadError::Refused(503, e)); break } }
+      _ => break
+    }
+  }
+  Some(match got {
+    Ok(reader_data::ReadResult::PreSerialized(text)) => reply(200, text)
+    Ok(reader_data::ReadResult::JsonVal(j)) => reply(200, sql_db::stringify_json(j))
+    Err(readops_core::ReadError::Refused(status, m)) => said(status, m)
+    Err(e) => said(500, readops_core::read_error_message(e))
+  })
+}
+
+// Who asks, as Node hands a member to its reader (serve.ts `Viewer`).
+fn viewer_json(v : host_mesh::Viewer) -> base_codec::Json {
+  base_codec::json_obj([
+    ("sub", base_codec::json_str(v.sub)), ("email", base_codec::json_str(v.email)), ("name", base_codec::json_str(v.name)),
+    ("role", base_codec::json_str(v.role)), ("workspace", base_codec::json_str(v.workspace)), ("home", base_codec::json_bool(v.home)),
+    ("device", base_codec::json_str(v.device)),
+  ])
+}
+
+// `GET /status` for a member: this station, its workspace as the member sees it, the chats at work there, and what each
+// part of this host is doing (`edge`): only parts this host has, each counted as it is now.
+fn member_status(w : World, db : sql_db::Db, data : String, viewer : host_mesh::Viewer, connects : Option[host_connects::ConnectsHandle], sessions_ready : Bool) -> host_http::Reply {
+  let cloud = cloud_of(data)
+  let home = if viewer.home { viewer.workspace } else { "" }
+  let busy = count_of(db, "SELECT COUNT(*) AS n FROM sessions WHERE running=1 AND archived_at IS NULL AND COALESCE(ws,?1)=?2", [base_codec::json_str(home), base_codec::json_str(viewer.workspace)])
+  let kicked : Array[(String, base_codec::Json)] = []
+  match db.all("SELECT t.session_key AS k, COUNT(*) AS n FROM turns t JOIN sessions s ON s.key=t.session_key WHERE COALESCE(s.ws,?1)=?2 GROUP BY t.session_key", [base_codec::json_str(home), base_codec::json_str(viewer.workspace)]) {
+    Ok(rows) => { for r in rows { kicked.push((text_column(r, "k"), sql_db::row_val(r, "n"))) } }
+    Err(_) => ()
+  }
+  let enabled = count_enabled_connects(w, data)
+  let (total, running) = match connects {
+    Some(c) => {
+      let list = host_connects::build_connects_overview(w, data, c, Map::new())
+      let mut on = 0
+      for x in list { if field(prop(x, "connection"), "state") == "connected" { on += 1 } }
+      (list.length(), on)
+    }
+    None => (0, 0)
+  }
+  // (the store's take-back of a lost station's chats runs before any actor opens it: host_main schema.pion)
+  let edge = base_codec::json_obj([
+    ("replica", base_codec::json_obj([("ready", base_codec::json_bool(true)), ("beforeStoreCalled", base_codec::json_bool(true))])),
+    ("devices", base_codec::json_obj([("registered", base_codec::json_int(count_of(db, "SELECT COUNT(*) AS n FROM devices", [])))])),
+    ("browser", base_codec::json_obj([("running", base_codec::json_int(match connects { Some(c) => c.browsers_running(); None => 0 }))])),
+    ("connects", base_codec::json_obj([
+      ("enabledInConfig", base_codec::json_int(enabled)), ("total", base_codec::json_int(total)), ("running", base_codec::json_int(running)),
+      ("stopped", base_codec::json_bool(connects.is_none())),
+    ])),
+    ("sessionsHost", base_codec::json_obj([
+      ("enabled", base_codec::json_bool(true)), ("phase", base_codec::json_str(if sessions_ready { "ready" } else { "stopped" })),
+      ("workerReady", base_codec::json_bool(sessions_ready)), ("binary", base_codec::json_str("in-process")), ("kickedCounts", base_codec::json_obj(kicked)),
+    ])),
+  ])
+  reply(200, base_codec::json_stringify(base_codec::json_obj([
+    ("version", base_codec::json_str(current_station_version(w, data))), ("station", prop(cloud, "station")),
+    ("workspace", base_codec::json_str(viewer.workspace)), ("workspaceName", prop(cloud, "workspace_name")),
+    ("enrolled", base_codec::json_bool(field(cloud, "station") != "")),
+    ("agents", base_codec::json_obj([("busy", base_codec::json_int(busy)), ("total", base_codec::json_int(busy))])),
+    ("edge", edge),
+  ])))
+}
+
+fn count_of(db : sql_db::Db, sql : String, args : Array[base_codec::Json]) -> Int {
+  match db.first(sql, args) { Ok(Some(r)) => match sql_db::row_val(r, "n") { Num(n, _) => n.to_int(); _ => 0 }; _ => 0 }
+}
+
+fn count_enabled_connects(w : World, data : String) -> Int {
+  let mut n = 0
+  for c in host_connects::read_connects_config(w, data) { if c.enabled { n += 1 } }
+  n
+}
+
+// What a read was refused for, brought on by its builder on this connection (read/pool.ts `saidRead`): true when the
+// read may be asked again, false for a refusal this host brings nothing on for.
+fn bring_on(db : sql_db::Db, refused : String) -> Result[Bool, String] {
+  let listed = fn(prefix : String) -> Option[Array[base_codec::Json]] {
+    if !refused.starts_with(prefix) { return None }
+    match base_codec::json_parse(refused.slice(prefix.length(), refused.length())) { Ok(Arr(xs)) => Some(xs); Ok(x) => Some([x]); Err(_) => Some([]) }
+  }
+  let each = fn(items : Array[base_codec::Json], step : (base_codec::Json) -> Result[Bool, builders_core::StepError]) -> Result[Bool, String] {
+    for item in items {
+      for _ in 0..<4096 { match step(item) { Ok(true) => break; Ok(false) => (); Err(e) => return Err(step_err(e)) } }
+    }
+    Ok(true)
+  }
+  let thread = fn(j : base_codec::Json) -> Int64 { match j { Num(n, _) => n.to_int64(); _ => 0L } }
+  match listed(readops_core::CARD_POSTS_PENDING) { Some(ts) => return each(ts, fn(t : base_codec::Json) -> Result[Bool, builders_core::StepError] { builders_core::card_posts_step(db, thread(t), limit=128) }); None => () }
+  match listed(readops_chats::CLOSED_CARDS_PENDING) { Some(ts) => return each(ts, fn(t : base_codec::Json) -> Result[Bool, builders_core::StepError] { builders_core::closed_cards_step(db, thread(t), limit=64) }); None => () }
+  match listed(readops_chats::PEOPLE_TIME_PENDING) { Some(ts) => return each(ts, fn(t : base_codec::Json) -> Result[Bool, builders_core::StepError] { builders_core::people_since_step(db, thread(t), limit=64) }); None => () }
+  match listed(readops_views::CC_SESSIONS_PENDING) {
+    Some(ks) => {
+      let cc = builders_requested::Cc::new()
+      return each(ks, fn(k : base_codec::Json) -> Result[Bool, builders_core::StepError] { match k { Str(key) => cc.step(db, key, existing=true, limit=64); _ => Ok(true) } })
+    }
+    None => ()
+  }
+  match listed(readops_local::JOB_NAME_FIRST_PENDING) {
+    Some(pair) if pair.length() == 2 => return each([base_codec::json_null()], fn(_ : base_codec::Json) -> Result[Bool, builders_core::StepError] { builders_index::job_name_first_step(db, match pair[0] { Str(o) => o; _ => "" }, thread(pair[1]), limit=64) })
+    _ => ()
+  }
+  Ok(false)
+}

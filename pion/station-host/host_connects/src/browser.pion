@@ -321,6 +321,12 @@ pub fn BrowserManager::handle_browser_tool(
   Err("unknown action " + action + ": endpoint, tabs, status or stop")
 }
 
+pub fn BrowserManager::running(self : BrowserManager) -> Int {
+  let mut n = 0
+  for key in self.tabs.keys() { n += self.tabs.get(key).unwrap_or([]).length() }
+  n
+}
+
 pub fn BrowserManager::stop_session(self : BrowserManager, session : String) -> Unit {
   match self.tabs.get(session) {
     Some(list) => {

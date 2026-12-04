@@ -36,7 +36,8 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
   let group_bridge = host_connects::GroupBridge::new()
   let group_shell = host_connects::GroupShellTransport::new()
   let group_router = GroupShellRouter::new()
-  let owner = TurnOwner::{rooms:rooms,inbox_changed:false,assets:assets,failed_input:Map::new(),quota_generation:Map::new(),warm:Map::new(),left:Map::new(),warm_count:count,warm_grace:grace,accounts:Map::new(),events:events,active:Map::new(),box:box,data:data,port:port,archived:[],borrow:Borrowing::new(share),comma_bridge:comma_bridge.clone(),group_bridge:group_bridge.clone(),owner_active:OwnerActivity::new(),tar_waiters:Map::new(),tar_lock_waiters:Map::new(),next_tar_id:usage_shell_id+1L,stop:stop,copies:copies}
+  let owner = TurnOwner::{rooms:rooms,inbox_changed:false,assets:assets,failed_input:Map::new(),quota_generation:Map::new(),warm:Map::new(),left:Map::new(),warm_count:count,warm_grace:grace,accounts:Map::new(),events:events,active:Map::new(),box:box,data:data,port:port,archived:[],borrow:Borrowing::new(share),comma_bridge:comma_bridge.clone(),group_bridge:group_bridge.clone(),owner_active:OwnerActivity::new(),tar_waiters:Map::new(),tar_lock_waiters:Map::new(),next_tar_id:usage_shell_id+1L,stop:stop,copies:copies,once:MemberOnce::new()}
+  match owner.once.take_up(data) { Some(e) => io_eprintln(w,e); None => () }
   take_up_left(w,db,owner,grace)
   // (each home's transcripts in the one shared place, before a turn writes any: agenthome/module.ts)
   link_transcripts(data,fs_read(w,data + "/config.json").unwrap_or(""),fn(said : String) -> Unit { io_eprintln(w,said) })
@@ -618,6 +619,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
     counter.done.close()
     awake.release(w)
     jobs.detach_all_for_handover()
+    owner.once.hand_over(data,clock_now_ms(w))
     for id in schedule.stop_waiters.keys() {
       for pair in schedule.stop_waiters[id] { let (_, done) = pair; let _ = done.send(reply(503,"station stopping")) }
     }

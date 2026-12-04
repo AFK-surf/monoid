@@ -98,6 +98,7 @@ fn handle_connect_inbound_in_db(
   ev : host_connects::ConnectInboundEvent,
 ) -> Result[Bool, String] {
   if ev.channel == "" || ev.thread_ts == "" { return Ok(false) }
+  if ev.kind == "slack-edit" { return edit_inbound_in_db(db, now, ev) }
   let key = ev.connect_id + ":" + ev.channel + ":" + ev.thread_ts
   let target_ws = if ev.workspace != "" { Some(ev.workspace) } else { home_ws }
   let home_ws_str = home_ws.unwrap_or("")
@@ -658,7 +659,8 @@ fn try_post_connect_async(
   if new_feishu.is_some() && about.is_some() {
     return Some(Some(text_result("about must be the ts of a message in an existing conversation (leave about out when starting a new Feishu chat)", true)))
   }
-  if text.trim() == "" { return Some(Some(text_result("a post needs text", true))) }
+  // (a card goes with the words that ask it: conversations.ts)
+  if text.trim() == "" { return Some(Some(text_result(if prop(args, "card") is Null { "a post needs text" } else { "text is required with a card: what it asks and the facts it turns on, so it can be answered from this message alone" }, true))) }
   let turn_id = match db.first("SELECT id FROM turns WHERE session_key=? AND ended_at IS NULL ORDER BY started_at DESC LIMIT 1", [sender]) {
     Ok(Some(r)) => text_column(r, "id")
     _ => ""

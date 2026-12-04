@@ -54,10 +54,15 @@ fn member_request(w : World, s : Scope, engine : SessionEngine, db : sql_db::Db,
     return rig_route(db, devices, pool, remoting.plane, ask, path, query)
   }
   match terminal_route(connects,ask,path) { Some(r) => return Some(r); None => () }
-  Some(member_route(w,s,engine,db,jobs,owner,ask,path))
+  // (a keyed write answered once: member_once.pion)
+  let slot = once_slot(ask,path)
+  match owner.once.kept(slot,clock_now_ms(w)) { Some(r) => return Some(r); None => () }
+  let r = member_route(w,s,engine,db,jobs,owner,connects,ask,path,if at >= 0 { ask.path.slice(at+1,ask.path.length()) } else { "" })
+  owner.once.keep(slot,r,clock_now_ms(w))
+  Some(r)
 }
 
-fn member_route(w : World, s : Scope, engine : SessionEngine, db : sql_db::Db, jobs : station_jobs::JobManager, owner : TurnOwner, ask : host_mesh::MemberAsk, path : String) -> host_http::Reply {
+fn member_route(w : World, s : Scope, engine : SessionEngine, db : sql_db::Db, jobs : station_jobs::JobManager, owner : TurnOwner, connects : Option[host_connects::ConnectsHandle], ask : host_mesh::MemberAsk, path : String, query : String) -> host_http::Reply {
   let viewer = ask.viewer
   let parts = path.split("/")
   let n = parts.length()
@@ -80,7 +85,11 @@ fn member_route(w : World, s : Scope, engine : SessionEngine, db : sql_db::Db, j
       let access = match field(prop(cfg,"tools"),"access") { "read" => "read"; "full" => "full"; _ => "off" }
       reply(200,base_codec::json_stringify(base_codec::json_obj([("access",base_codec::json_str(access)),("levels",base_codec::json_arr([base_codec::json_str("off"),base_codec::json_str("read"),base_codec::json_str("full")]))])))
     }
-    _ => said(404,"this station does not serve " + ask.method + " /admin/api" + path + " yet")
+    ("GET",2) if parts[1] == "status" => member_status(w,db,owner.data,viewer,connects,!engine.app.host.exited && !engine.app.host.flags.failed)
+    _ => match member_read(w,db,owner.data,ask,path,query) {
+      Some(r) => r
+      None => said(404,"this station does not serve " + ask.method + " /admin/api" + path + " yet")
+    }
   }
 }
 

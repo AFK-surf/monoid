@@ -67,6 +67,8 @@ struct TurnOwner {
   stop : host_runtime::CancelToken
   // Where a chat changed in place is told, for this station's copies (copies_told.pion).
   copies : Option[host_upkeep::CopiesHandle]
+  // Members' keyed writes, each answered once (member_once.pion).
+  once : MemberOnce
 }
 
 fn SessionEngine::store(self : SessionEngine, name : String, args : Array[base_codec::Json]) -> Result[Unit,String] {
@@ -198,7 +200,7 @@ fn start_runner(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner 
   let profile_id = text_column(row,"profile")
   prior.push(profile_id)
   let run = Running::{progress_post:false,pending:None,tried:prior,profile:profile_id,prompt:prompt,steerable:!compact && spec.runtime is Claude,stop:stop,turn:turn,input:steer,unread:false,held:Map::new(),next_held:0,thread_id:0L,trigger_ts:""}
-  let input = RunnerInput::{compact:compact,data:owner.data,profile_home:home,mcp_url:"http://127.0.0.1:"+owner.port.to_string()+"/mcp",credential:text_column(row,"token"),model:text_column(row,"model"),resume:text_column(row,"runtime_session_id"),sessions:owner.box,inbox:steer,events:owner.events,key:key,turn:turn}
+  let input = RunnerInput::{compact:compact,data:owner.data,profile_home:home,mcp_url:"http://127.0.0.1:"+owner.port.to_string()+"/mcp",credential:text_column(row,"token"),model:text_column(row,"model"),effort:text_column(row,"effort"),resume:text_column(row,"runtime_session_id"),sessions:owner.box,inbox:steer,events:owner.events,key:key,turn:turn}
   if spec.runtime is Claude {
     match runner_binary(w,owner.assets) {
       Some(bin) if bin != "" => {
