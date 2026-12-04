@@ -230,3 +230,54 @@ test "notices: the account going, the workspace dropped or its permissions confi
   core.clear_account_scoped_runtime_state()
   ch_must(nr_kinds(core) == "" && core.notices.show.length() == 0 && !core.notices.heard.knows(ch_st("st1"), None), "the account's let go of")
 }
+
+test "notices: a burst telling many rows, and one row many times, tells each once, its first before and its last after" {
+  let rt = effect::Runtime::new()
+  let core = nr_core(rt)
+  let many : Array[String] = []
+  for i in 0..<400 {
+    many.push(nr_row("m" + i.to_string(), 100 + i, "run", 3, true, "agent", "x"))
+  }
+  nr_listed(core, many)
+  ch_must(nr_kinds(core) == "", "at work: nothing yet")
+  let more : Array[String] = []
+  for i in 0..<400 {
+    more.push(nr_row("m" + i.to_string(), 100 + i, "", 4, true, "agent", "y"))
+  }
+  nr_listed(core, more)
+  ch_must(core.notices_items(None).length() == 20 && core.notices.heard.knows(ch_st("st1"), Some("m399")), "400 noticed, the latest 20 kept")
+  // one row told three times in one burst: once, as it was first and as it is last
+  let had = core.notices.heard.value(Some(CH_WS), fn(_w : String) -> Bool { true }).length()
+  let told_before = core.notices_items(None)[19].id
+  nr_told(core, [
+    ("chat-shared", nr_row("c1", 7, "", 5, true, "agent", "a")),
+    ("chat-shared", nr_row("c1", 7, "", 6, true, "agent", "b")),
+    ("chat-shared", nr_row("c1", 7, "", 7, true, "agent", "c")),
+  ])
+  ch_must(had == 20 && core.notices_items(None)[18].id == told_before, "one notice of the three: " + nr_kinds(core))
+  let last = core.notices_items(None)[core.notices_items(None).length() - 1]
+  ch_must(last.session == "c1" && last.seq == Some(7) && last.body.ends_with(": c"), "told once, its last: " + last.body)
+}
+
+test "notices: a row whose unread the station says as 1 is unread as the database holds it" {
+  let rt = effect::Runtime::new()
+  let core = nr_core(rt)
+  let r = nr_row("c1", 7, "", 4, true, "agent", "one")
+  nr_told(core, [("chat-shared", r.replace("\"unread\":true", "\"unread\":1"))])
+  ch_must(nr_kinds(core) == "done;", "noticed as unread: " + nr_kinds(core))
+}
+
+test "notices: a bill's notice shown at once, none of a workspace whose permissions are confirmed again" {
+  let rt = effect::Runtime::new()
+  let core = nr_core(rt)
+  // (a bill's notices are off unless turned on: `ALL_KINDS`)
+  let _ = ch_ok(core, 3, "notify.set", "{\"kinds\":{\"billed\":true}}")
+  let data = nr_json("{\"runtime\":\"claude\",\"profile\":\"Work\",\"stationName\":\"Maple\",\"at\":5}")
+  let gen = core.auth.workspace_auth_gen(CH_WS).to_int64()
+  let _ = core.membership.install_pending_auth_confirm(CH_WS, gen, 2L)
+  core.station_memory_told(ch_st("st1"), "billed-fallback", data)
+  ch_must(core.notices.show.length() == 0, "confirmed again: not shown")
+  core.membership.clear_pending_auth_confirm(CH_WS)
+  core.station_memory_told(ch_st("st1"), "billed-fallback", data)
+  ch_must(nr_shown(core) == "billed:;" && core.notices_items(None).length() == 0, "shown, never a notice of the topic: " + nr_shown(core))
+}

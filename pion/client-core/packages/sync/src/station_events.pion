@@ -790,6 +790,8 @@ pub struct StationEvents {
   // the chat rows a burst changed, each before and after, once committed (`data.onChats`; `notices.ts` hears them)
   mut on_rows_changed : (String, Array[RowTold], Bool) -> Unit
   rows_told : Array[RowTold]
+  // where each row is among them, by its id
+  rows_told_at : Map[String, Int]
   mut on_chat_peek_invalidate : (Array[String], Array[Int], Bool) -> Unit
   mut auth : Option[AuthGenTracker]
   mut admitted_gate : Option[() -> Bool]
@@ -888,6 +890,7 @@ pub fn StationEvents::new(
     on_overview_written: fn(_st : String) -> Unit {},
     on_rows_changed: fn(_st : String, _rows : Array[RowTold], _first : Bool) -> Unit {},
     rows_told: [],
+    rows_told_at: Map::new(),
     on_chat_peek_invalidate: fn(_sessions : Array[String], _threads : Array[Int], _removed : Bool) -> Unit {},
     auth: None,
     admitted_gate: None,

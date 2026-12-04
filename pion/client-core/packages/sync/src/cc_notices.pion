@@ -307,6 +307,10 @@ fn ClientCore::notice_billed(self : ClientCore, station : String, data : base_co
   if workspace.length() == 0 || station_id.length() == 0 {
     return
   }
+  // (a workspace not readable now, or whose permissions are confirmed again: nothing of it shown)
+  if !self.can_read_workspace(workspace) || self.membership.has_pending_auth_confirm(workspace) {
+    return
+  }
   let text = fn(k : String) -> String {
     match base_codec::json_get(data, k) {
       Some(base_codec::Json::Str(s)) => s

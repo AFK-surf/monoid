@@ -444,7 +444,7 @@ pub fn StationEvents::apply_snapshot(
   }
   // (the station's rows read for the first time: where its notices start from, `account.ts` `#markListed`)
   let first : Array[Bool] = [false]
-  self.rows_told.clear()
+  self.rows_told_clear()
   let burst = sql::Burst::new(self.db)
   let res = burst.in_tx(fn(b : sql::Burst) -> sql::SqlResult[Int] {
     let mut count = 0
@@ -586,7 +586,7 @@ pub fn StationEvents::apply_snapshot(
   })
   match res {
     sql::SqlResult::Err(e) => {
-      self.rows_told.clear()
+      self.rows_told_clear()
       sql::SqlResult::Err(e)
     }
     sql::SqlResult::Ok(count) => {

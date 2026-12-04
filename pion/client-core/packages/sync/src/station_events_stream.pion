@@ -292,7 +292,7 @@ pub fn StationEvents::apply_sse_batch(self : StationEvents, events : Array[wire:
   let cursor_was = self.cursor.copy()
   // (rows told before a station's are listed are where it starts from, as none is told then: `chats.ts` `putChat`)
   let unlisted : Array[Bool] = [false]
-  self.rows_told.clear()
+  self.rows_told_clear()
   let burst = sql::Burst::new(self.db)
   let res = burst.in_tx(fn(b : sql::Burst) -> sql::SqlResult[Int] {
     let mut applied = 0
@@ -396,7 +396,7 @@ pub fn StationEvents::apply_sse_batch(self : StationEvents, events : Array[wire:
   match res {
     sql::SqlResult::Err(e) => {
       self.cursor.put_back(cursor_was)
-      self.rows_told.clear()
+      self.rows_told_clear()
       sql::SqlResult::Err(e)
     }
     sql::SqlResult::Ok(applied) => {

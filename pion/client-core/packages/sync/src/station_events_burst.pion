@@ -347,13 +347,19 @@ struct ChatPut {
 
 /// `#tellChat`: a sidebar row changed, put with what this burst changed already (its first `before`, its last `after`).
 fn StationEvents::tell_row(self : StationEvents, id : String, before : Option[base_codec::Json], after : Option[base_codec::Json]) -> Unit {
-  for r in self.rows_told {
-    if r.id == id {
-      r.after = after
-      return
+  match self.rows_told_at.get(id) {
+    Some(i) => self.rows_told[i].after = after
+    None => {
+      self.rows_told_at.set(id, self.rows_told.length())
+      self.rows_told.push(RowTold::{ id, before, after })
     }
   }
-  self.rows_told.push(RowTold::{ id, before, after })
+}
+
+/// What a burst told of the rows let go of (a burst begun, rolled back or handed on).
+fn StationEvents::rows_told_clear(self : StationEvents) -> Unit {
+  self.rows_told.clear()
+  self.rows_told_at.clear()
 }
 
 /// A sidebar row as the account's database holds it (`chats.ts` `#chatRow`: its record with `unread` of its column).
@@ -391,7 +397,7 @@ fn StationEvents::take_rows_told(self : StationEvents, first : Bool) -> Unit {
     return
   }
   let rows = self.rows_told.copy()
-  self.rows_told.clear()
+  self.rows_told_clear()
   let cb = self.on_rows_changed
   cb(self.station, rows, first)
 }
@@ -573,7 +579,12 @@ fn upsert_chat_change_in_burst(b : sql::Burst, station : String, payload : base_
         Some(r) => chat_row_held(sql::col_text(r, 8), sql::col_opt_int64(r, 1))
         None => None
       }
-      sql::SqlResult::Ok(ChatPut::{ id: cid, archived: archived != 0, before, after: merged })
+      // (as the database holds it now, `before`'s way: its `unread` the column's, as written or kept)
+      let after = match unread {
+        Some(u) => j_set_field(merged, "unread", base_codec::json_bool(u == 1L))
+        None => j_without_keys(merged, ["unread"])
+      }
+      sql::SqlResult::Ok(ChatPut::{ id: cid, archived: archived != 0, before, after })
     }
   }
 }
