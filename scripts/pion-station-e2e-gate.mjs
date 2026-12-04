@@ -20,6 +20,7 @@ import { fileURLToPath } from "node:url";
 
 const ROOT = fileURLToPath(new URL("..", import.meta.url));
 const STATION_DIR = join(ROOT, "station");
+const CLEANUP_OPTIONS = { recursive: true, force: true, maxRetries: 10, retryDelay: 100 };
 
 /**
  * Blocking CI suites verified stable against `stillfail-station-pion`.
@@ -437,7 +438,7 @@ async function main() {
     activePids.clear();
     for (const dir of cleanupDirs) {
       try {
-        rmSync(dir, { recursive: true, force: true });
+        rmSync(dir, CLEANUP_OPTIONS);
       } catch {
         // Best-effort cleanup.
       }
@@ -559,7 +560,7 @@ async function main() {
             detail,
           });
         } finally {
-          rmSync(suiteWork, { recursive: true, force: true });
+          rmSync(suiteWork, CLEANUP_OPTIONS);
           cleanupDirs.delete(suiteWork);
         }
       } else {
