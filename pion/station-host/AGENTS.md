@@ -42,8 +42,9 @@ A member's reads (mesh/served.ts `SERVED_ROUTES`: chats, sessions, threads, jobs
 read snapshot, a read refused for an index still to be made asked again once its builder made it (`bring_on`); the
 indexes those reads go by are installed as the store opens, as store.ts installs them (station_store `read_indexes.pion`),
 or by the first read after where another writer held the store then.
-A session, thread or job of another workspace is none for the member before anything is read, written or answered from
-a kept key (`unseen`). `GET /status` says what of this host's own parts there is in the member's workspace (`edge`),
+A session, thread or job the member does not see (another workspace's, one handed away, another station's task of
+another workspace) is none for them before anything is read, written or answered from a kept key (`unseen`, seen.ts
+`elsewhere`); a write to a chat handed to a station of their workspace is told where it went (409 `moved`, `went`). `GET /status` says what of this host's own parts there is in the member's workspace (`edge`),
 never a part it does not have. Every member's write with an `idempotency-key` is answered once (host_mesh
 `member_once.pion`, api/admin.ts `once`), after what it asks was checked theirs (`member_refused`: `readOnly`,
 `elsewhere`): the door's own routes by the door, the sessions actor's by its `OnceBook`, settled by its own answer

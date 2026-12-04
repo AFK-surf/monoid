@@ -16,14 +16,6 @@ fn in_workspace(db : sql_db::Db, viewer : host_mesh::Viewer, key : String) -> Bo
   match db.first("SELECT 1 FROM sessions WHERE key=?1 AND COALESCE(ws,?2)=?3",[base_codec::json_str(key),base_codec::json_str(home),base_codec::json_str(viewer.workspace)]) { Ok(Some(_)) => true; _ => false }
 }
 
-// A thread of a chat of the viewer's workspace.
-fn thread_in_workspace(db : sql_db::Db, viewer : host_mesh::Viewer, id : String) -> Bool {
-  let n = match sql_db::parse_int64_strict(id) { Some(n) if n > 0L => n; _ => return false }
-  let home = if viewer.home { viewer.workspace } else { "" }
-  // (one handed from here is still the viewer's to be told where it went: 409 `moved`, not unknown)
-  match db.first("SELECT 1 FROM thread_sessions t JOIN sessions s ON s.key=t.session WHERE t.thread=?1 AND (COALESCE(s.ws,?2)=?3 OR s.ws='handed:'||?3) LIMIT 1",[sql_db::int64_to_json(n),base_codec::json_str(home),base_codec::json_str(viewer.workspace)]) { Ok(Some(_)) => true; _ => false }
-}
-
 fn said(status : Int, error : String) -> host_http::Reply {
   reply(status,base_codec::json_stringify(base_codec::json_obj([("error",base_codec::json_str(error))])))
 }
@@ -31,9 +23,9 @@ fn said(status : Int, error : String) -> host_http::Reply {
 // What a member may not ask at all, before any part serves it or a kept answer is looked for (admin.ts `handle`): a
 // read-only member changes nothing here, the vault included (`readOnlyMay`); a session, thread or job of another
 // workspace is none for them (`unseen`).
-fn member_refused(db : sql_db::Db, ask : host_mesh::MemberAsk) -> Option[host_http::Reply] {
+fn member_refused(w : World, data : String, db : sql_db::Db, ask : host_mesh::MemberAsk) -> Option[host_http::Reply] {
   if ask.method != "GET" && ask.method != "HEAD" && ask.viewer.read_only() { return Some(said(403,"read-only members cannot change this station")) }
-  unseen(db,ask.viewer,path_of(ask))
+  unseen(w,data,db,ask.viewer,ask.method,path_of(ask))
 }
 
 fn path_of(ask : host_mesh::MemberAsk) -> String {

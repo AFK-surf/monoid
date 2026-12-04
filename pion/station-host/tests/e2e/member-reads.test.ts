@@ -79,6 +79,19 @@ test("a member reads their own workspace's chats, jobs and status on a fresh sto
     }
     const written = await ask(joined, "POST", `/threads/${thread}/messages`, { "idempotency-key": "x1" }, { text: "not theirs" });
     assert.equal(written.status, 404, `another workspace's thread takes no message: ${written.text}`);
+    // Another station's task here for a chat of the joined workspace (no session of it here: rows.ts `seesMissing`):
+    // its job and log are the joined workspace's member's, none for the home's.
+    const logFile = join(a.data, "remote-task.log");
+    writeFileSync(logFile, "remote log line\n");
+    const jdb = new DatabaseSync(join(a.data, "stillfail.db"), { timeout: 5000 });
+    jdb.prepare("INSERT INTO jobs (id, session_key, name, command, cwd, token, state, started_at, log) VALUES ('job-remote', 'remote:w2:st-x:s1', 'task', 'true', '/tmp', 'tok-remote', 'exited', ?, ?)").run(Date.now(), logFile);
+    jdb.close();
+    const rj = await ask(joined, "GET", "/jobs/job-remote");
+    assert.equal(rj.status, 200, rj.text);
+    const rl = await ask(joined, "GET", "/jobs/job-remote/log");
+    assert.equal(rl.status, 200, rl.text);
+    assert.ok(rl.text.includes("remote log line"), rl.text);
+    for (const path of ["/jobs/job-remote", "/jobs/job-remote/log"]) assert.equal((await ask(home, "GET", path)).status, 404, `the joined workspace's task is none for the home's: ${path}`);
 
     // Each member's status: their workspace's name and connects alone.
     const sh = await ask(home, "GET", "/status");
@@ -131,7 +144,18 @@ test("a member reads their own workspace's chats, jobs and status on a fresh sto
     assert.equal(later.json.thread.id, next, later.text);
     const early = await ask(home, "POST", `/threads/${next}/messages`, { "idempotency-key": "k-404" }, { text: "early" });
     assert.equal(early.status, 200, early.text);
+    // That chat handed to another station of the workspace and shown there (Store.handOff): a write to it is told where
+    // it went (409, `moved`: client requests.ts), its kept answer not given again; a read of it is none.
     const moved = new DatabaseSync(join(a.data, "stillfail.db"), { timeout: 5000 });
+    moved.prepare("INSERT INTO handed_over (session, station, ws, thread, there, at) VALUES (?, 'st-there', 'w1', ?, 35, ?)").run(later.json.key, next, Date.now());
+    moved.prepare("UPDATE sessions SET ws = 'handed:w1' WHERE key = ?").run(later.json.key);
+    for (const [path, body, k] of [[`/threads/${next}/messages`, { text: "early" }, "k-404"], [`/sessions/${encodeURIComponent(later.json.key)}/settings`, { model: "claude-opus-5-5" }, "set"]] as const) {
+      const r = await ask(home, "POST", path, { "idempotency-key": k }, body);
+      assert.equal(r.status, 409, `${path}: ${r.text}`);
+      assert.deepEqual(r.json.moved, { session: later.json.key, station: "st-there", thread: next, there: 35 }, r.text);
+    }
+    assert.equal((await ask(home, "GET", `/threads/${next}/entries`)).status, 404, "a read of it is none");
+    // A chat no longer of their workspace at all: none for them, its kept answer not given again.
     moved.prepare("UPDATE sessions SET ws = 'w2' WHERE key = ?").run(key);
     moved.close();
     assert.equal((await ask(home, "POST", `/threads/${thread}/messages`, { "idempotency-key": "k1" }, { text: "once" })).status, 404, "no longer theirs: not given its kept answer");

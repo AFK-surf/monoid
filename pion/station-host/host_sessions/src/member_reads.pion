@@ -120,30 +120,64 @@ fn member_status(w : World, db : sql_db::Db, data : String, viewer : host_mesh::
   ])))
 }
 
-// What of a member's request names a session, a thread or a job of another workspace than theirs (api/seen.ts
-// `elsewhere`, reader serve.pion `unseen`): its refusal, before anything is read, written or answered from what a key
-// kept. A thread handed from here is still the viewer's, to be told where it went.
-fn unseen(db : sql_db::Db, viewer : host_mesh::Viewer, path : String) -> Option[host_http::Reply] {
+// What of a member's request names a session, a thread or a job they do not see (api/seen.ts `elsewhere`): its refusal,
+// before anything is read, written or answered from what a key kept. One not here at all is none for them too. A write
+// to a chat handed from here to another station of their workspace is told where it went (`went`: 409, `moved`).
+fn unseen(w : World, data : String, db : sql_db::Db, viewer : host_mesh::Viewer, method : String, path : String) -> Option[host_http::Reply] {
   let parts = path.split("/")
   if parts.length() < 3 { return None }
   let id = http::url_decode(parts[2].replace("+", "%2B"))
-  match parts[1] {
-    "sessions" if !in_workspace(db, viewer, id) => Some(said(404, "no such chat in this workspace"))
-    "threads" if !thread_in_workspace(db, viewer, parts[2]) => Some(said(404, "no such thread in this workspace"))
-    "jobs" if !job_in_workspace(db, viewer, id) => Some(said(404, "no job " + id))
-    _ => None
+  let (keys, why) = match parts[1] {
+    "sessions" => {
+      if session_seen(db, viewer, id, here=true) { return None }
+      ([id], "no such chat in this workspace")
+    }
+    "threads" => {
+      if thread_in_workspace(db, viewer, parts[2]) { return None }
+      let n = sql_db::parse_int64_strict(parts[2]).unwrap_or(0L)
+      let members = match db.all("SELECT session FROM thread_sessions WHERE thread=?1", [sql_db::int64_to_json(n)]) { Ok(rs) => rs; Err(_) => [] }
+      let keys : Array[String] = []
+      for m in members { keys.push(text_column(m, "session")) }
+      (keys, "no such thread in this workspace")
+    }
+    "jobs" => {
+      match db.first("SELECT session_key FROM jobs WHERE id=?1", [base_codec::json_str(id)]) {
+        Ok(Some(r)) if session_seen(db, viewer, text_column(r, "session_key")) => return None
+        _ => return Some(said(404, "no job " + id))
+      }
+    }
+    _ => return None
   }
+  if method == "GET" || method == "HEAD" { return Some(said(404, why)) }
+  for key in keys {
+    match db.first("SELECT h.station,h.ws,h.thread,h.there FROM handed_over h JOIN sessions s ON s.key=h.session WHERE h.session=?1 AND s.ws LIKE 'handed:%'", [base_codec::json_str(key)]) {
+      Ok(Some(h)) if sees_ws(viewer, sql_db::row_val(h, "ws")) => {
+        let moved = base_codec::json_obj([("session", base_codec::json_str(key)), ("station", sql_db::row_val(h, "station")), ("thread", sql_db::row_val(h, "thread")), ("there", sql_db::row_val(h, "there"))])
+        return Some(reply(409, base_codec::json_stringify(base_codec::json_obj([("error", base_codec::json_str(host_upkeep::config_lang(w, data).tr("station.move.movedThere", []))), ("moved", moved)]))))
+      }
+      _ => ()
+    }
+  }
+  Some(said(404, why))
 }
 
-// A job of a session of the viewer's workspace (one of a session not here: the home's); one not here at all is none.
-fn job_in_workspace(db : sql_db::Db, viewer : host_mesh::Viewer, id : String) -> Bool {
-  let session = match db.first("SELECT session_key FROM jobs WHERE id=?1", [base_codec::json_str(id)]) {
-    Ok(Some(r)) => sql_db::row_val(r, "session_key")
-    Ok(None) => return false
-    Err(_) => return false
+// seen.ts `threadSeen`, of a thread here: one of its sessions is the viewer's (one with none: the home workspace's).
+fn thread_in_workspace(db : sql_db::Db, viewer : host_mesh::Viewer, id : String) -> Bool {
+  let n = match sql_db::parse_int64_strict(id) { Some(n) if n > 0L => n; _ => return false }
+  let members = match db.all("SELECT session FROM thread_sessions WHERE thread=?1", [sql_db::int64_to_json(n)]) { Ok(rs) => rs; Err(_) => return false }
+  if members.length() == 0 { return viewer.home && (match db.first("SELECT 1 FROM threads WHERE id=?1", [sql_db::int64_to_json(n)]) { Ok(Some(_)) => true; _ => false }) }
+  for m in members { if session_seen(db, viewer, text_column(m, "session")) { return true } }
+  false
+}
+
+// seen.ts `sessionSeen`: one here by its workspace; one not here (`here`: none then) by `seesMissing` (another
+// station's task its workspace's, anything else the home one's: readops_views `sees_missing`).
+fn session_seen(db : sql_db::Db, viewer : host_mesh::Viewer, key : String, here : Bool = false) -> Bool {
+  match db.first("SELECT ws FROM sessions WHERE key=?1", [base_codec::json_str(key)]) {
+    Ok(Some(r)) => sees_ws(viewer, sql_db::row_val(r, "ws"))
+    Ok(None) => !here && readops_views::sees_missing(viewer_json(viewer), key)
+    Err(_) => false
   }
-  let ws = match db.first("SELECT ws FROM sessions WHERE key=?1", [session]) { Ok(Some(r)) => sql_db::row_val(r, "ws"); Ok(None) => base_codec::json_null(); Err(_) => return false }
-  match ws { Str(w) => w == viewer.workspace; _ => viewer.home }
 }
 
 // The browser tabs open for chats of the viewer's workspace (sessions of none are the home's).
