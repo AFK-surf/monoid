@@ -17,7 +17,8 @@ import { HEDGE } from "../src/host.ts";
 import { loadAddon, nodeIroh } from "../src/hosts/node-iroh.ts";
 import { holdLanguage, t } from "../src/i18n.ts";
 import type { BindOptions, Iroh, IrohConnection } from "../src/iroh.ts";
-import { onARelay, ONTO_MAX_MS, ADDRESSES_KEY, BULK_SLOW_BPS, clearlyBetter, CONNECT_TIMEOUT_MS, cost, DEVICE_KEY, DIRECT, DIRECT_HOLD_MAX_MS, EXPLORE_MS, FALLBACK_ONTO_GRACE_MS, fencedOf, HANDSHAKE_RESCUE_COOLDOWN_MS, HEDGE_DIAL_MS, HEDGE_FLOOR_MS, HEDGE_MAX_MS, HOT_RELAYS, HOT_SETTLE_MS, IDLE_HOT_RELAYS, IDLE_TICK_MS, KEEP_WAYS, LAN, lossPenaltyMs, MAIN_RECOVER_MS, Mesh, MIN_STAY_MS, PING_TIMEOUT_MS, PROBE_MS, RACE_GRACE_MS, REBIND_MS, REDIAL_MAIN_MS, RELAY_QUALITY_KEY, RELAY_TOKEN_KEY, RENEW_MS, RETIRE_MS, SPEED_CRAWL_MIN_BYTES, SPEED_FRESH_MS, SPEED_KEPT_MS, SPEED_MIN_BYTES, SPEED_SAID_MS, SPEED_SLOW_KEPT_MS, SPEED_SLOW_MIN_BYTES, SPEED_SLOW_MIN_MS, TAILNET, TALLY_EVERY_MS, TICK_MS, WAKE_HEDGE_DIAL_MS, WOKEN_ANSWER_MIN_MS, type CredentialSource, type Link } from "../src/mesh.ts";
+import { onARelay, ONTO_MAX_MS, ADDRESSES_KEY, BULK_SLOW_BPS, clearlyBetter, CONNECT_TIMEOUT_MS, cost, DEVICE_KEY, DIRECT, DIRECT_HOLD_MAX_MS, EXPLORE_MS, FALLBACK_ONTO_GRACE_MS, fencedOf, HANDSHAKE_RESCUE_COOLDOWN_MS, HEDGE_DIAL_MS, HEDGE_FLOOR_MS, HEDGE_MAX_MS, HOT_RELAYS, HOT_SETTLE_MS, IDLE_HOT_RELAYS, IDLE_TICK_MS, KEEP_WAYS, LAN, lossPenaltyMs, MAIN_RECOVER_MS, Mesh, MIN_STAY_MS, PING_TIMEOUT_MS, PROBE_MS, RACE_GRACE_MS, REBIND_MS,
+  LONG_SLEEP_RECONNECT_RELAYS_MS, REDIAL_MAIN_MS, RELAY_QUALITY_KEY, RELAY_TOKEN_KEY, RENEW_MS, RETIRE_MS, SPEED_CRAWL_MIN_BYTES, SPEED_FRESH_MS, SPEED_KEPT_MS, SPEED_MIN_BYTES, SPEED_SAID_MS, SPEED_SLOW_KEPT_MS, SPEED_SLOW_MIN_BYTES, SPEED_SLOW_MIN_MS, TAILNET, TALLY_EVERY_MS, TICK_MS, WAKE_HEDGE_DIAL_MS, WOKEN_ANSWER_MIN_MS, type CredentialSource, type Link } from "../src/mesh.ts";
 import { claimBy, lockClaim } from "../src/lock.ts";
 import { TRACES } from "../src/route.ts";
 import { keptFirst } from "../src/station/calls.ts";
@@ -7032,7 +7033,7 @@ sim("long_wake_marks_wedged_main_stuck_after_dead_races_drop_and_rebinds", async
   // First check: a 60s wake with open main links uses reconnectRelays=false (preserves healthy relays).
   s.wakes.wake(new Wake(s.time.now(), 60_000, false, false));
   await s.time.pass(500);
-  assert.equal(netChangeArgs.at(-1), false, "60s wake with open links should pass reconnectRelays=false");
+  assert.equal(Boolean(netChangeArgs.at(-1)), false, "60s wake with open links should not force reconnectRelays");
 
   // Now simulate long deep sleep (>= 10 min) where both pre-sleep links are dead AND main endpoint #1 is wedged.
   wedgeFirstMain = true;
@@ -7097,6 +7098,16 @@ sim("suspect_wake_with_zero_open_links_preserves_stuck_and_requests_relay_reconn
   };
 
   const mesh = await s.run(Mesh.make(env(s), [r1]));
+  // Before any failure (#stuck is null), a short 60s same-network wake with 0 open links must NOT
+  // tear down healthy pre-connected relays (reconnectRelays=false avoids unnecessary TLS churn),
+  // while a >=10min sleep wake MUST request relay reconnect (reconnectRelays=true).
+  s.wakes.wake(new Wake(s.time.now(), 60_000, false, false));
+  await s.time.pass(50);
+  assert.equal(Boolean(netChangeArgs.at(-1)), false, "non-stuck 60s same-network wake must not force reconnectRelays");
+  s.wakes.wake(new Wake(s.time.now(), LONG_SLEEP_RECONNECT_RELAYS_MS, false, false));
+  await s.time.pass(50);
+  assert.equal(netChangeArgs.at(-1), true, ">=10min same-network wake must pass reconnectRelays=true");
+
   // Initial dial fails with OpeningTimeout while 0 links are open -> marks main endpoint #1 `#stuck`.
   const firstFail = s.run(Effect.result(mesh.link(st1.id(), grants("ok", { n: 0 }))));
   await s.time.pass(15_000);
@@ -7104,12 +7115,12 @@ sim("suspect_wake_with_zero_open_links_preserves_stuck_and_requests_relay_reconn
   assert.equal(res._tag, "Failure");
   assert.equal(mainBindCount, 1);
 
-  // Now a same-network long wake arrives while still 0 links are open:
-  // 1) must call `networkChange(true)` because `!#anyOpen()`,
+  // Now a 60s same-network wake arrives while already `#stuck` with 0 links open:
+  // 1) must call `networkChange(true)` because `#stuck !== null && !#anyOpen()`,
   // 2) must preserve `#stuck` across `#wakeGen++` so the very next `mesh.link()` immediately rebinds!
   s.wakes.wake(new Wake(s.time.now(), 60_000, false, false));
   await s.time.pass(50);
-  assert.equal(netChangeArgs.at(-1), true, "suspect wake with 0 open main links must pass reconnectRelays=true");
+  assert.equal(netChangeArgs.at(-1), true, "suspect wake while #stuck with 0 open links must pass reconnectRelays=true");
 
   const recovered = await s.run(mesh.link(st1.id(), grants("ok", { n: 0 })));
   await s.run(recovered.admitted());

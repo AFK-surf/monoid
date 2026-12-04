@@ -61,8 +61,8 @@ export const WOKEN_ANSWER_MIN_MS = 300;
 export const WOKEN_ANSWER_MAX_MS = 1_000;
 export const RETIRE_MS = 10_000;
 export const REBIND_MS = 5_000;
-/// Away duration at or above which pre-sleep QUIC links exceed `max_idle_timeout` (10 min) and relay
-/// sockets are proactively broken-and-reconnected on wake instead of waiting for a ping check.
+/// Away duration at or above which mobile carrier CGNAT / Android Doze TCP mappings have likely expired,
+/// so relay TCP sockets are proactively broken-and-reconnected on wake instead of waiting on a ping check.
 export const LONG_SLEEP_RECONNECT_RELAYS_MS = 10 * 60_000;
 /// How often each way to a station is pinged (its credential presented again on it, answered by the station itself).
 export const TICK_MS = 5_000;
@@ -1164,7 +1164,10 @@ export class Mesh {
   readonly #checking = new Set<string>();
   #serials = 0;
   readonly #pinned = new Map<string, Deferred.Deferred<IrohEndpoint | null>>();
-  readonly #pinnedNotifying = new WeakMap<Deferred.Deferred<IrohEndpoint | null>, { reconnectRelays: boolean }>();
+  readonly #pinnedNotifying = new WeakMap<
+    Deferred.Deferred<IrohEndpoint | null>,
+    { reconnectRelays: boolean; started: boolean; followUp: boolean }
+  >();
   /// Monotonic wake generation bumped on UI-back / network wakes (immune to same-ms wakes and wall-clock jumps).
   #wakeGen = 0;
   /// Last wake timestamp (`checksConnections()` or `suspectsConnections()`), for `WAKE_HEDGE_WINDOW_MS`.
@@ -4953,18 +4956,28 @@ export class Mesh {
     for (const [relay, d] of pinnedEntries) {
       const existing = this.#pinnedNotifying.get(d);
       if (existing !== undefined) {
-        if (reconnectRelays) existing.reconnectRelays = true;
+        if (reconnectRelays) {
+          if (!existing.started) existing.reconnectRelays = true;
+          else if (!existing.reconnectRelays) existing.followUp = true;
+        }
         continue;
       }
-      const pending = { reconnectRelays };
+      const pending = { reconnectRelays, started: false, followUp: false };
       this.#pinnedNotifying.set(d, pending);
       pinnedTold++;
       this.#env.runner.fork(
         Effect.ensuring(
           Effect.ignore(
-            Effect.flatMap(Deferred.await(d), (ep) =>
-              ep !== null && !this.#closed && this.#pinned.get(relay) === d ? ep.networkChange(pending.reconnectRelays) : Effect.void,
-            ),
+            Effect.flatMap(Deferred.await(d), (ep) => {
+              if (ep === null || this.#closed || this.#pinned.get(relay) !== d) return Effect.void;
+              pending.started = true;
+              const firstReconnect = pending.reconnectRelays;
+              return Effect.flatMap(ep.networkChange(firstReconnect), () =>
+                pending.followUp && !this.#closed && this.#pinned.get(relay) === d
+                  ? ep.networkChange(true)
+                  : Effect.void,
+              );
+            }),
             { log: "Unhandled", message: "pinned networkChange" },
           ),
           Effect.sync(() => {
@@ -4983,6 +4996,9 @@ export class Mesh {
       for (;;) {
         const wake = yield* this.#env.wakes.next;
         if (wake.checksConnections() || wake.suspectsConnections()) {
+          // Keep an existing #stuck mark across suspect wakes while zero links are open on the same
+          // endpoint: wake(true) attempts relay/socket recovery first, and if the endpoint still fails
+          // to dial, preserving #stuck guarantees the very next dial rebinds instead of resetting forever.
           const preserveStuck =
             wake.suspectsConnections() &&
             this.#stuck !== null &&
@@ -5004,8 +5020,14 @@ export class Mesh {
         this.#relaxAllState();
         for (const addr of [...this.#steerWakes.keys()]) this.#wakeSteer(addr);
         this.#notifiedWakeGen = this.#wakeGen;
+        // Proactively drop & reconnect relay TCP only on explicit network change/retry, long sleep (>=10 min),
+        // or when the endpoint is already marked #stuck with zero open links. Shorter same-network wakes use
+        // wake(false)'s <=1.5s bounded relay ping so healthy pre-connected relays avoid an extra TLS handshake.
         const reconnectRelays =
-          wake.network || wake.retry || !this.#anyOpen() || wake.away >= LONG_SLEEP_RECONNECT_RELAYS_MS;
+          wake.network ||
+          wake.retry ||
+          wake.away >= LONG_SLEEP_RECONNECT_RELAYS_MS ||
+          (this.#stuck !== null && !this.#anyOpen());
         const pinnedTold = this.#notifyNetworkChange(reconnectRelays);
         recordDht(this.#env.host, this.#endpoint);
         record(this.#env.host, "conn network-change", () => `told the main endpoint (${wake.network ? "the network changed" : wake.retry ? "retry" : `the UI back after ${Math.round(wake.away / 1000)}s`}${reconnectRelays ? ", reconnect relays" : ""}), ${this.#openMainLinks().length}/${this.#openLinks().length} main/total link(s) open, ${pinnedTold} relay endpoint(s) told`);
