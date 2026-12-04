@@ -247,10 +247,10 @@ fn ClientCore::call_screen_view(self : ClientCore, id : Int64, params : base_cod
   let sound_on : Array[Bool] = [p.sound]
   let mic_on : Array[Bool] = [false]
   let w = DuplexWriter::new()
-  // (opening the stream again with what is asked now; none between streams)
-  let reopen : Array[Option[() -> Unit]] = [None]
-  // (done as the station's list changes, while the view waits for a tab this device is opening to be listed)
-  let relisted : Array[Option[() -> Unit]] = [None]
+  // (the stream opened again with what is asked now, `screen_reopen`; none between streams)
+  let reopen : Array[Option[ScreenStream]] = [None]
+  // (the view waits for a tab this device is opening to be listed: looked at again as the station's list changes)
+  let relisted : Array[Bool] = [false]
   let denied : Array[Bool] = [false]
   let c = self.open_call_begin(id, st)
   // (what holds it now; `turn` moves as all is let go of, so nothing late of it is taken)
@@ -406,18 +406,6 @@ fn ClientCore::call_screen_view(self : ClientCore, id : Int64, params : base_cod
     }
     true
   }
-  // Given way as it opened, and nobody else drives it now: driving, the stream opened again so.
-  let resume = fn() -> Unit {
-    if !auto[0] || wanted[0] || !may || access_lacks_control() {
-      return
-    }
-    let names = match driving[0] { Some(n) => n; None => screen_names(base_codec::json_get(listed_item(), "controlledBy")) }
-    if screen_others_of(names, mine).length() > 0 {
-      return
-    }
-    wanted[0] = true
-    match reopen[0] { Some(f) => f(); None => () }
-  }
   let write = fn(bytes : Bytes) -> Unit { w.write(bytes) }
   // The part of the screen the page shows as it last said, and the part the station was asked for (none: the whole;
   // each stream starts with the whole): asked once it stayed `SCREEN_LOOK_MS`.
@@ -455,6 +443,43 @@ fn ClientCore::call_screen_view(self : ClientCore, id : Int64, params : base_cod
     }
     denied[0] = true
     finish("denied", i18n::tr(lang, "core-views.screen.denied"))
+  }
+  let r = ScreenRun::{
+    c,
+    p,
+    st,
+    may,
+    device,
+    lang,
+    state,
+    bounds,
+    wanted,
+    auto,
+    sound_on,
+    mic_on,
+    w,
+    reopen,
+    relisted,
+    holding,
+    turn,
+    asked,
+    whole,
+    on_it,
+    driving,
+    on_views,
+    display_scale,
+    display_size,
+    can_open_url,
+    tell,
+    ask,
+    finish,
+    mark_denied,
+    view_denied,
+    controlled_by_mine,
+    let_go,
+    mine,
+    misses: 0,
+    ready: None,
   }
   self.open_calls.screens.set(vkey, ScreenOpen::{
     call: c,
@@ -511,7 +536,7 @@ fn ClientCore::call_screen_view(self : ClientCore, id : Int64, params : base_cod
         return
       }
       wanted[0] = next
-      match reopen[0] { Some(f) => f(); None => () }
+      self.screen_reopen(r)
     },
     bounds: fn(mw : Int, mh : Int, quality : Option[String], bitrate : Option[Int64], fps : Option[Int], chroma444 : Bool) -> Unit {
       let next = bounds[0].copy()
@@ -526,7 +551,7 @@ fn ClientCore::call_screen_view(self : ClientCore, id : Int64, params : base_cod
         return
       }
       bounds[0] = next
-      match reopen[0] { Some(f) => f(); None => () }
+      self.screen_reopen(r)
     },
     // Shown as large as the page shows it, no larger than the view asked for the whole screen.
     look: fn(region : Option[Region], width : Int, height : Int) -> Unit {
@@ -565,9 +590,9 @@ fn ClientCore::call_screen_view(self : ClientCore, id : Int64, params : base_cod
         mark_denied()
         return
       }
-      resume()
+      self.screen_resume(r)
       let _ = tell()
-      match relisted[0] { Some(f) => f(); None => () }
+      self.screen_relisted(r)
     },
   })
   // Already refused its screens in this authorization: done at once.
@@ -575,41 +600,19 @@ fn ClientCore::call_screen_view(self : ClientCore, id : Int64, params : base_cod
     mark_denied()
     return None
   }
-  self.screen_view_run(c, p, st, may, device, ScreenRun::{
-    state,
-    bounds,
-    wanted,
-    auto,
-    sound_on,
-    mic_on,
-    w,
-    reopen,
-    relisted,
-    holding,
-    turn,
-    asked,
-    whole,
-    on_it,
-    driving,
-    on_views,
-    display_scale,
-    display_size,
-    can_open_url,
-    tell,
-    ask,
-    resume,
-    finish,
-    mark_denied,
-    view_denied,
-    controlled_by_mine,
-    let_go,
-    mine,
-  })
+  self.screen_view_run(r)
   None
 }
 
-/// What a view holds as it runs (the state of `view` the TypeScript core keeps in its closure).
+/// What a view holds as it runs (the state of `view` the TypeScript core keeps in its closure). None of its closures
+/// holds it: what runs over it is a call of its own (`cc_screen_view_run.pion`).
 struct ScreenRun {
+  c : OpenCall
+  p : ScreenViewParams
+  st : String
+  may : Bool
+  device : String
+  lang : String
   state : Array[(String, base_codec::Json)]
   bounds : Array[ScreenAsk]
   wanted : Array[Bool]
@@ -617,8 +620,8 @@ struct ScreenRun {
   sound_on : Array[Bool]
   mic_on : Array[Bool]
   w : DuplexWriter
-  reopen : Array[Option[() -> Unit]]
-  relisted : Array[Option[() -> Unit]]
+  reopen : Array[Option[ScreenStream]]
+  relisted : Array[Bool]
   holding : Array[() -> Unit]
   turn : Array[Int]
   asked : Array[String]
@@ -631,13 +634,16 @@ struct ScreenRun {
   can_open_url : Array[Option[Bool]]
   tell : () -> Bool
   ask : () -> Unit
-  resume : () -> Unit
   finish : (String, String) -> Unit
   mark_denied : () -> Unit
   view_denied : () -> Bool
   controlled_by_mine : () -> Bool
   let_go : () -> Unit
   mine : Array[String]
+  /// Streams dropped or not opened in a row (`REOPEN_MS`'s step).
+  mut misses : Int
+  /// The next stream, opened before the one it takes the place of was let go of: its stream and what it asked.
+  mut ready : Option[(StationDuplex, ScreenAsk)]
 }
 
 /// `screen.ack`, `screen.keyframe`, `screen.sound`, `screen.micOn`, `screen.mic`, `screen.input`, `screen.control`,

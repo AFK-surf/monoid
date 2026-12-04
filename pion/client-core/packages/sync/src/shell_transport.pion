@@ -791,122 +791,131 @@ pub fn MeshStationTransport::ensure_admitted_for_epoch(
   }
   self.admission_drive_gen += 1L
   let drive_gen = self.admission_drive_gen
-  let mut step : (Int, (effect::Exit[Unit]) -> Unit) -> Unit = fn(_d : Int, _fk : (effect::Exit[Unit]) -> Unit) -> Unit {}
-  step = fn(delay_ms : Int, fk : (effect::Exit[Unit]) -> Unit) -> Unit {
-    if self.closed || self.admission_blocked_by_lock || effect::is_interrupted() || self.admission_drive_gen != drive_gen || !can_continue() {
-      if self.admission_drive_gen == drive_gen {
-        self.admission_drive_fiber = None
-        self.admission_drive_sleeping = false
-      }
-      fk(effect::Exit::Succeeded(()))
-      return
-    }
-    let target = self.admission_drive_target
-    if target <= 0L || self.live_admitted_cred_epoch() >= target {
-      if self.admission_drive_gen == drive_gen {
-        self.admission_drive_fiber = None
-        self.admission_drive_sleeping = false
-      }
-      fk(effect::Exit::Succeeded(()))
-      return
-    }
-    if self.active_link.is_some() && self.live_admitted_cred_epoch() < target {
-      self.drop_link(reason="admission_stale")
-    }
-    let dial_lock_gen = self.lock_gen
-    self.connect_k(fn(cex : effect::Exit[mesh::Link]) -> Unit {
-      if self.closed || effect::is_interrupted() || self.admission_drive_gen != drive_gen || !can_continue() {
-        if self.admission_drive_gen == drive_gen {
-          self.admission_drive_fiber = None
-          self.admission_drive_sleeping = false
-        }
-        fk(effect::Exit::Succeeded(()))
-        return
-      }
-      let cur_target = self.admission_drive_target
-      if cur_target <= 0L || self.live_admitted_cred_epoch() >= cur_target {
-        if self.admission_drive_gen == drive_gen {
-          self.admission_drive_fiber = None
-          self.admission_drive_sleeping = false
-        }
-        fk(effect::Exit::Succeeded(()))
-        return
-      }
-      if self.lock_gen != dial_lock_gen {
-        // Lock advanced while dial was in-flight (or via `on_admission` signed evidence):
-        // NEVER block — immediately redial with the updated lock state!
-        self.lock_catchup_tries = 0
-        self.admission_blocked_by_lock = false
-        step(500, fk)
-        return
-      }
-      if self.is_lock_refusal() {
-        if self.lock_catchup_tries < LOCK_BEHIND_TRIES {
-          self.lock_catchup_tries += 1
-          let catchup_ms = 1500 * self.lock_catchup_tries
-          self.admission_drive_sleeping = true
-          // timer: retry after a failure (lock refusal), bounded at most 4 tries
-          effect::sleep_k(catchup_ms, fn(sex : effect::Exit[Unit]) -> Unit {
-            if self.admission_drive_gen == drive_gen {
-              self.admission_drive_sleeping = false
-            }
-            match sex {
-              effect::Exit::Interrupted => {
-                if self.admission_drive_gen == drive_gen {
-                  self.admission_drive_fiber = None
-                }
-                fk(effect::Exit::Interrupted)
-              }
-              _ => step(500, fk)
-            }
-          })
-          return
-        }
-        // Exhausted 4 bounded catchup retries under the same `lock_gen`: stop until lock changes.
-        self.admission_blocked_by_lock = true
-        if self.admission_drive_gen == drive_gen {
-          self.admission_drive_fiber = None
-          self.admission_drive_sleeping = false
-        }
-        fk(effect::Exit::Succeeded(()))
-        return
-      }
-      match cex {
-        effect::Exit::Interrupted => {
-          if self.admission_drive_gen == drive_gen {
-            self.admission_drive_fiber = None
-            self.admission_drive_sleeping = false
-          }
-          fk(effect::Exit::Interrupted)
-        }
-        _ => {
-          let next_delay = if delay_ms * 2 > 15000 { 15000 } else { delay_ms * 2 }
-          self.admission_drive_sleeping = true
-          // timer: retry after a failure, with a backoff
-          effect::sleep_k(delay_ms, fn(sex : effect::Exit[Unit]) -> Unit {
-            if self.admission_drive_gen == drive_gen {
-              self.admission_drive_sleeping = false
-            }
-            match sex {
-              effect::Exit::Interrupted => {
-                if self.admission_drive_gen == drive_gen {
-                  self.admission_drive_fiber = None
-                }
-                fk(effect::Exit::Interrupted)
-              }
-              _ => step(next_delay, fk)
-            }
-          })
-        }
-      }
-    })
-  }
   let f = rt.fork_quiet_named("mesh-admit-drive:" + self.config.peer_id, fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
-    step(500, fk)
+    self.admission_step(drive_gen, can_continue, 500, fk)
   })
   if self.admission_drive_gen == drive_gen && !self.closed && !self.admission_blocked_by_lock && self.live_admitted_cred_epoch() < self.admission_drive_target {
     self.admission_drive_fiber = Some(f)
   }
+}
+
+/// One dial of `ensure_admitted_for_epoch`'s driver (`drive_gen`: the drive it is of), then its next after its wait, a
+/// call of its own each (never a closure kept where it reads itself back, which would keep the transport and what it
+/// captured for good).
+fn MeshStationTransport::admission_step(
+  self : MeshStationTransport,
+  drive_gen : Int64,
+  can_continue : () -> Bool,
+  delay_ms : Int,
+  fk : (effect::Exit[Unit]) -> Unit,
+) -> Unit {
+  if self.closed || self.admission_blocked_by_lock || effect::is_interrupted() || self.admission_drive_gen != drive_gen || !can_continue() {
+    if self.admission_drive_gen == drive_gen {
+      self.admission_drive_fiber = None
+      self.admission_drive_sleeping = false
+    }
+    fk(effect::Exit::Succeeded(()))
+    return
+  }
+  let target = self.admission_drive_target
+  if target <= 0L || self.live_admitted_cred_epoch() >= target {
+    if self.admission_drive_gen == drive_gen {
+      self.admission_drive_fiber = None
+      self.admission_drive_sleeping = false
+    }
+    fk(effect::Exit::Succeeded(()))
+    return
+  }
+  if self.active_link.is_some() && self.live_admitted_cred_epoch() < target {
+    self.drop_link(reason="admission_stale")
+  }
+  let dial_lock_gen = self.lock_gen
+  self.connect_k(fn(cex : effect::Exit[mesh::Link]) -> Unit {
+    if self.closed || effect::is_interrupted() || self.admission_drive_gen != drive_gen || !can_continue() {
+      if self.admission_drive_gen == drive_gen {
+        self.admission_drive_fiber = None
+        self.admission_drive_sleeping = false
+      }
+      fk(effect::Exit::Succeeded(()))
+      return
+    }
+    let cur_target = self.admission_drive_target
+    if cur_target <= 0L || self.live_admitted_cred_epoch() >= cur_target {
+      if self.admission_drive_gen == drive_gen {
+        self.admission_drive_fiber = None
+        self.admission_drive_sleeping = false
+      }
+      fk(effect::Exit::Succeeded(()))
+      return
+    }
+    if self.lock_gen != dial_lock_gen {
+      // Lock advanced while dial was in-flight (or via `on_admission` signed evidence):
+      // NEVER block — immediately redial with the updated lock state!
+      self.lock_catchup_tries = 0
+      self.admission_blocked_by_lock = false
+      self.admission_step(drive_gen, can_continue, 500, fk)
+      return
+    }
+    if self.is_lock_refusal() {
+      if self.lock_catchup_tries < LOCK_BEHIND_TRIES {
+        self.lock_catchup_tries += 1
+        let catchup_ms = 1500 * self.lock_catchup_tries
+        self.admission_drive_sleeping = true
+        // timer: retry after a failure (lock refusal), bounded at most 4 tries
+        effect::sleep_k(catchup_ms, fn(sex : effect::Exit[Unit]) -> Unit {
+          if self.admission_drive_gen == drive_gen {
+            self.admission_drive_sleeping = false
+          }
+          match sex {
+            effect::Exit::Interrupted => {
+              if self.admission_drive_gen == drive_gen {
+                self.admission_drive_fiber = None
+              }
+              fk(effect::Exit::Interrupted)
+            }
+            _ => self.admission_step(drive_gen, can_continue, 500, fk)
+          }
+        })
+        return
+      }
+      // Exhausted 4 bounded catchup retries under the same `lock_gen`: stop until lock changes.
+      self.admission_blocked_by_lock = true
+      if self.admission_drive_gen == drive_gen {
+        self.admission_drive_fiber = None
+        self.admission_drive_sleeping = false
+      }
+      fk(effect::Exit::Succeeded(()))
+      return
+    }
+    match cex {
+      effect::Exit::Interrupted => {
+        if self.admission_drive_gen == drive_gen {
+          self.admission_drive_fiber = None
+          self.admission_drive_sleeping = false
+        }
+        fk(effect::Exit::Interrupted)
+      }
+      _ => {
+        let next_delay = if delay_ms * 2 > 15000 { 15000 } else { delay_ms * 2 }
+        self.admission_drive_sleeping = true
+        // timer: retry after a failure, with a backoff
+        effect::sleep_k(delay_ms, fn(sex : effect::Exit[Unit]) -> Unit {
+          if self.admission_drive_gen == drive_gen {
+            self.admission_drive_sleeping = false
+          }
+          match sex {
+            effect::Exit::Interrupted => {
+              if self.admission_drive_gen == drive_gen {
+                self.admission_drive_fiber = None
+              }
+              fk(effect::Exit::Interrupted)
+            }
+            _ => self.admission_step(drive_gen, can_continue, next_delay, fk)
+          }
+        })
+      }
+    }
+  })
 }
 
 pub fn MeshStationTransport::admission(self : MeshStationTransport) -> Option[MeshAdmission] {
