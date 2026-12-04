@@ -58,6 +58,30 @@ fn ClientCore::board_take_files(self : ClientCore, key : String) -> Unit {
   }
 }
 
+/// What is held of `stations`' drafts let go of (their workspace gone): the files to stage there and their pictures.
+fn ClientCore::board_drop_stations(self : ClientCore, stations : Array[String]) -> Unit {
+  for k in self.board_staged.keys() {
+    match self.board_staged.get(k) {
+      Some((_, st, _)) => if stations.contains(st) { self.board_staged.remove(k) }
+      None => ()
+    }
+  }
+  let rest : Array[(String, (String, Bytes))] = []
+  for p in self.board_pictures {
+    let mut of = false
+    for st in stations {
+      of = of || p.0.starts_with(st + "\n")
+    }
+    if !of {
+      rest.push(p)
+    }
+  }
+  self.board_pictures.clear()
+  for p in rest {
+    self.board_pictures.push(p)
+  }
+}
+
 /// `stage`: file `id` of a board draft as its station keeps it, copied among its uploads for a message: what
 /// `POST /uploads` answers, else the file said missing.
 fn ClientCore::board_stage_k(self : ClientCore, st : String, id : String, k : (Result[base_codec::Json, protocol::CoreError]) -> Unit) -> Bool {
@@ -118,7 +142,7 @@ fn ClientCore::board_picture_k(self : ClientCore, key : String, file : String, k
   if !of_it || !self.station_read_open(st) {
     return k(None)
   }
-  let at = d.id + "\n" + file
+  let at = st + "\n" + d.id + "\n" + file
   for p in self.board_pictures {
     if p.0 == at {
       return k(Some(p.1))

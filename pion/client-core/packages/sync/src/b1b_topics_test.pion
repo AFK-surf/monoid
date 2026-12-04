@@ -287,12 +287,19 @@ test "B1b resources: followed while shown and a page is in view, its stream's us
   let core = bt_resources_core(rt, st1, streams)
   let t = "{\"topic\":\"resources\",\"scope\":\"" + CH_WS + "\"}"
   let v0 = bc_s(ch_topic(core, 1, t))
-  ch_must(streams.opened.length() == 0, "no page in view: nothing followed")
   ch_must(v0.contains("\"reading\":true") && v0.contains("正在从 2 台 station 读取"), "waiting on both: " + v0)
+  let _ = rt.run_ready()
+  // (no page said yet whether it is in view: taken as looking, `attend.ts` `shown`)
+  ch_must(streams.opened.length() == 1 && streams.opened[0].0 == "/resources", "followed, Maple's alone mounted: " + streams.opened.length().to_string())
   let _ = ch_call(core, 2, "client.focus", "{\"visible\":true}")
   let _ = rt.run_ready()
-  ch_must(streams.opened.length() == 1 && streams.opened[0].0 == "/resources", "followed, Maple's alone mounted: " + streams.opened.length().to_string())
+  ch_must(streams.opened.length() == 1, "in view: the same stream")
   (streams.opened[0].1)(("event: resources\ndata: " + bt_use(50) + "\n\n").to_bytes())
+  (streams.opened[0].1)(": ping\n\n".to_bytes())
+  match core.station_resources.watches.get(ch_st("st1")) {
+    Some(w) => ch_must(w.once_bytes == 0, "an event came: nothing of the stream kept, " + w.once_bytes.to_string())
+    None => ch_must(false, "followed")
+  }
   let told = bt_told(core, 1)
   ch_must(told.contains("\"value\":\"50.0%\"") && told.contains("\"sub\":\"占 4 核的 13%\"") && told.contains("\"title\":\"Fix it\"") && told.contains("\"points\":[10,50]"), "its use: " + told)
   ch_must(told.contains("\"key\":\"net\"") && told.contains("↓ 2.0 KB/s") && told.contains("\"empty\":false"), "its net: " + told)
@@ -450,4 +457,68 @@ test "B1b board.drafts stage: starting a draft, a file this device has none of g
   core.composer_uploaded_k(OPS_WS + "/st2", [("f9", "shot.png")], false, fn(_r : Result[Array[base_codec::Json], protocol::CoreError]) -> Unit { () })
   let _ = rt.run_ready()
   bp_must(!st2.seen.contains("POST /board/stage"), "not staged at another station: " + st2.seen.join(" | "))
+}
+
+test "B1b R2 resources: a station's stream kept only before its first event; done is done in its authorization alone; a link down lets it go, up follows again" {
+  let rt = effect::Runtime::new()
+  let st1 = ChStation::new()
+  let streams = BtStreams::{ opened: [] }
+  let core = bt_resources_core(rt, st1, streams)
+  let _ = ch_topic(core, 1, "{\"topic\":\"resources\",\"scope\":\"" + CH_WS + "\",\"station\":\"" + ch_st("st1") + "\"}")
+  let _ = rt.run_ready()
+  ch_must(streams.opened.length() == 1, "followed")
+  // (bytes before any event kept for a station from before's answer whole; let go of as an event comes)
+  (streams.opened[0].1)("{\"partial".to_bytes())
+  let w = match core.station_resources.watches.get(ch_st("st1")) {
+    Some(w) => w
+    None => panic("followed")
+  }
+  ch_must(w.once_bytes == 9, "kept before an event: " + w.once_bytes.to_string())
+  (streams.opened[0].1)("\n\nevent: resources\ndata: {}\n\n".to_bytes())
+  ch_must(w.once_bytes == 0, "let go of as an event came")
+  // a 404: done in this authorization
+  (streams.opened[0].2)(effect::Exit::Failed(effect::EffectError::Custom("events stream status 404")))
+  let _ = rt.run_ready()
+  core.resources_tune()
+  ch_must(streams.opened.length() == 1, "done")
+  // its authorization moved: asked again
+  let _ = core.auth.bump_workspace(CH_WS)
+  core.resources_tune()
+  let _ = rt.run_ready()
+  ch_must(streams.opened.length() == 2, "asked again in the authorization after: " + streams.opened.length().to_string())
+  // its link down: let go of; up: followed again
+  core.note_station_link(ch_st("st1"), ConnectionState::Disconnected("gone"))
+  ch_must(core.station_resources.watches.get(ch_st("st1")).is_none(), "down: let go of")
+  core.note_station_link(ch_st("st1"), ConnectionState::Connected)
+  let _ = rt.run_ready()
+  ch_must(streams.opened.length() == 3, "up: followed again " + streams.opened.length().to_string())
+}
+
+test "B1b R2 stationMove: one refused while its station was away read again as its stream opens" {
+  let rt = effect::Runtime::new()
+  let st1 = ChStation::new()
+  let core = ch_core(rt, st1)
+  let _ = ch_topic(core, 1, bt_move("st2", ""))
+  let _ = rt.run_ready()
+  st1.answer("GET", "/move?to=st2", 503, "{\"error\":\"away\"}")
+  let _ = rt.run_ready()
+  ch_must(bt_told(core, 1).contains("\"error\""), "refused")
+  core.station_stream_opened(ch_st("st1"))
+  let _ = rt.run_ready()
+  ch_must(st1.count("GET", "/move?to=st2") == 2, "read again as its stream opens")
+}
+
+test "B1b R2 board.drafts: its files to stage and pictures held by their station, let go of with their workspace" {
+  let rt = effect::Runtime::new()
+  let st = CarryStation::new()
+  let core = bt_board_core(rt, st)
+  let key = "new:" + OPS_WS + ":board:d1"
+  let _ = core.handle_wire("{\"id\":3,\"call\":\"composer.picture\",\"params\":{\"key\":\"" + key + "\",\"id\":\"f9\"}}")
+  let _ = rt.run_ready()
+  bt_answer_with(st, "GET /board/files?draft=d1&file=f9", 200, [("content-type", "image/png")], "PNG!")
+  let _ = rt.run_ready()
+  let _ = bp_call(core, 2, "composer.take", "{\"key\":\"" + key + "\",\"station\":\"" + OPS_WS + "/st1\"}")
+  bp_must(core.board_staged.length() == 1 && core.board_pictures.length() == 1 && core.board_pictures[0].0 == OPS_WS + "/st1\nd1\nf9", "held by station: " + core.board_pictures.length().to_string())
+  core.purge_workspace_memory(OPS_WS, [OPS_WS + "/st1"])
+  bp_must(core.board_staged.length() == 0 && core.board_pictures.length() == 0, "let go of with its workspace")
 }

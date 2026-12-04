@@ -255,6 +255,8 @@ pub struct ClientCore {
   pub mut notify_in_front : Bool
   /// Whether the page said it is in view (`client.focus`'s `visible`, `attend.ts` `seen`; `cc_calls_notice.pion`).
   pub mut attend_visible : Bool
+  /// Whether a page ever said whether it is in view (`attend.ts` `#focus`: one that never says is taken as looking).
+  pub mut attend_focus_seen : Bool
   /// The person's Git commit identity carried to each workspace's stations (`cc_git_identity.pion`).
   git_identity : GitIdentityRun
   pub notify_muted : Array[String]
@@ -476,6 +478,7 @@ pub fn ClientCore::new(
     notify_permission: "unknown",
     notify_in_front: false,
     attend_visible: false,
+    attend_focus_seen: false,
     git_identity: GitIdentityRun::new(),
     notify_muted: [],
     notify_kinds: default_notify_kinds(),

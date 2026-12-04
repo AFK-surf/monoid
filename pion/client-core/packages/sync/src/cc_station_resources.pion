@@ -16,6 +16,8 @@ import "wire"
 /// `RESOURCES_EVERY_MS`, `RESOURCES_SILENT_MS`.
 let RESOURCES_EVERY_MS : Int = 5000
 let RESOURCES_SILENT_MS : Int = 20000
+/// The most of a station from before's whole answer kept.
+let RESOURCES_ONCE_MOST : Int = 1048576
 
 /// One station's stream followed: its task, its turn (a task of an earlier turn does nothing more), when it last said
 /// anything, and whether it is done (a refusal or a station from before: not asked again while shown).
@@ -25,6 +27,10 @@ struct ResourcesWatch {
   mut turn : Int
   mut heard : Int64
   mut done : Bool
+  /// The `authGen` of its station's workspace it was done in: done no more once that moved.
+  mut done_gen : Int
+  /// How much of its stream is kept for a station from before's whole answer (none once an event came).
+  mut once_bytes : Int
 }
 
 fn ResourcesWatch::stop(self : ResourcesWatch) -> Unit {
@@ -76,7 +82,7 @@ fn StationResources::drop_stations(self : StationResources, stations : Array[Str
 /// The stations the `resources` topics shown want followed now: none while no page of the app is in view.
 fn ClientCore::resources_wanted(self : ClientCore) -> Array[String] {
   let out : Array[String] = []
-  if !self.attend_visible {
+  if !self.attend_shown() {
     return out
   }
   for t in self.all_active_topics() {
@@ -116,9 +122,17 @@ pub fn ClientCore::resources_tune(self : ClientCore) -> Unit {
   }
   for st in wanted {
     match self.station_resources.watches.get(st) {
-      Some(w) => if w.fiber.is_none() && !w.done { self.resources_open(w) }
+      Some(w) => {
+        // (done in an authorization before this one: asked again)
+        if w.done && w.done_gen != self.station_gen(st) {
+          w.done = false
+        }
+        if w.fiber.is_none() && !w.done {
+          self.resources_open(w)
+        }
+      }
       None => {
-        let w = ResourcesWatch::{ st, fiber: None, turn: 0, heard: 0L, done: false }
+        let w = ResourcesWatch::{ st, fiber: None, turn: 0, heard: 0L, done: false, done_gen: 0, once_bytes: 0 }
         self.station_resources.watches.set(st, w)
         self.resources_open(w)
       }
@@ -156,6 +170,7 @@ fn ClientCore::resources_open(self : ClientCore, w : ResourcesWatch) -> Unit {
   let stands = fn() -> Bool { current() && self.account_epoch == epoch && self.station_gen(st) == gen && self.station_read_open(st) }
   let parser = wire::Sse::new()
   let body : Array[Bytes] = []
+  w.once_bytes = 0
   let events : Array[Int] = [0]
   w.heard = self.rt.now()
   let f = self.rt.fork_quiet_named("resources:" + st, fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
@@ -173,10 +188,18 @@ fn ClientCore::resources_open(self : ClientCore, w : ResourcesWatch) -> Unit {
         return
       }
       w.heard = self.rt.now()
-      body.push(chunk)
+      // (kept only while no event came, for a station from before's answer whole, `RESOURCES_ONCE_MOST` at most)
+      if events[0] == 0 && w.once_bytes + chunk.length() <= RESOURCES_ONCE_MOST {
+        body.push(chunk)
+        w.once_bytes += chunk.length()
+      }
       match parser.feed(chunk) {
         wire::FeedResult::Ok(evs) => {
           for e in evs {
+            if events[0] == 0 {
+              body.clear()
+              w.once_bytes = 0
+            }
             events[0] += 1
             if e.name == "resources" {
               match base_codec::json_parse(e.data) {
@@ -202,6 +225,7 @@ fn ClientCore::resources_open(self : ClientCore, w : ResourcesWatch) -> Unit {
           match resources_status(why) {
             Some(status) => if status < 500 && stands() {
               w.done = true
+              w.done_gen = gen
               self.station_resources.said.remove(st)
               self.station_resources.refused.set(st, (Some(status), station_http_error(self.lang, status, why.to_bytes()).message, gen))
               self.push_subs_where(fn(t : protocol::Topic) -> Bool { t.name == "resources" })
@@ -220,6 +244,7 @@ fn ClientCore::resources_open(self : ClientCore, w : ResourcesWatch) -> Unit {
           match base_codec::json_parse(whole.to_string()) {
             base_codec::JsonParseResult::Ok(v) => {
               w.done = true
+              w.done_gen = gen
               self.resources_told(st, v)
               return
             }

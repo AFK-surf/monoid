@@ -254,13 +254,10 @@ fn drain_and_emit(sess : RuntimeSession) -> Option[Int64] {
       // `data.ts` `beginModels` tells `$overview-profiles`)
       emit_topic_refresh(sess, "profiles")
       emit_topic_refresh(sess, "profilesOverview")
-      // (an account's page, a connect's and its choice of a session, the stations to add and those a station's things
-      // may move to: each of the stations' overviews, `views.ts` `#profileOf`, `#connectOf`, `memberships.ts`
-      // `joinable`, `topics.ts` `#moveShown`)
-      emit_topic_refresh(sess, "profile")
+      // (a connect's page and its choice of a session, the stations a station's things may move to and their use: each
+      // of the stations' overviews, `views.ts` `#connectOf`, `topics.ts` `#moveShown`)
       emit_topic_refresh(sess, "connect")
       emit_topic_refresh(sess, "connectCandidates")
-      emit_topic_refresh(sess, "joinable")
       emit_topic_refresh(sess, "stationMove")
       emit_topic_refresh(sess, "resources")
     }
@@ -268,6 +265,9 @@ fn drain_and_emit(sess : RuntimeSession) -> Option[Int64] {
     if refresh_stations || refresh_lock {
       emit_topic_refresh(sess, "station")
       emit_topic_refresh(sess, "stationPart")
+      // (an account's page and the stations to add say what safe mode does to each: `unprotected`, `needsLock`)
+      emit_topic_refresh(sess, "profile")
+      emit_topic_refresh(sess, "joinable")
     }
     // (a new chat's page and a model control read the stations, their overviews and the lock: `choose.ts`)
     if refresh_stations || refresh_lock || all_chats_dirty {

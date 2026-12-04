@@ -276,8 +276,9 @@ fn ClientCore::station_stream_opened(
   self.station_choices_opened(st)
   // (each Slack connect's app, behind everything else: `#slackConnects`)
   self.slack_apps_again(st)
-  // (its use followed again where shown: `#linkChange`)
+  // (its use followed again where shown, and what moves to another read again where shown: `#linkChange`)
   self.resources_tune()
+  self.moves_again(st)
   // (the person's progress choice and drafts of 待派发 carried to it; a stream come back resumed is told again what it
   // missed, so only what it is owed: `progress.ts` / `board-drafts.ts` `install`'s `read` and `resumed`)
   if !resumed || self.progress_owed_to(st) {

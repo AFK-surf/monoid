@@ -62,3 +62,24 @@ test "runtime: 4H-16a driveBrowse and connects answered, told through the drain 
   rbc_must(!gone.contains("\"id\":84,\"value\"") && !gone.contains("c1"), "no connects of it: " + gone)
   rbc_must(gone.contains("\"id\":85,\"value\":{\"arrangement\"") && !gone.contains("b.txt"), "no entries of it: " + gone)
 }
+
+test "runtime: B1b R2 an account's page told again as the lock moves, as safe mode says what it does to each of its stations" {
+  let h = Harness::new()
+  let sess = signed_in_session(h)
+  read_me(h, sess)
+  answer_me(h, [IT_WS1])
+  answer_workspace(h, IT_WS1, [IT_ST1])
+  sess.core.set_viewer("alice@example.com", sub="u-a", role="owner")
+  let station = IT_WS1 + "/" + IT_ST1
+  sess.station_online.set(station, true)
+  sess.core.note_station_link(station, sync::ConnectionState::Connected)
+  h.overviews.set(station, "{\"profiles\":[{\"id\":\"p1\",\"name\":\"First\",\"runtime\":\"claude\",\"access\":{\"kind\":\"subscription\"},\"usedBy\":[]}]}")
+  pion_rt_test_emitted_clear()
+  send(h, sess, "{\"id\":90,\"subscribe\":{\"topic\":\"profile\",\"scope\":\"" + IT_WS1 + "\",\"station\":\"" + station + "\",\"id\":\"p1\"}}")
+  rbc_must(emitted_text().contains("\"id\":90,\"value\":{") && emitted_text().contains("\"title\":\"First\""), "its page: " + emitted_text())
+  h.overviews.set(station, "{\"profiles\":[{\"id\":\"p1\",\"name\":\"Second\",\"runtime\":\"claude\",\"access\":{\"kind\":\"subscription\"},\"usedBy\":[]}]}")
+  pion_rt_test_emitted_clear()
+  sess.core.outbox.tell(sync::CoreEvent::LockUpdated(IT_WS1, "", 0.0, 0))
+  let _ = drain_and_emit(sess)
+  rbc_must(emitted_text().contains("\"id\":90,") && emitted_text().contains("Second"), "told again as the lock moved: " + emitted_text())
+}
