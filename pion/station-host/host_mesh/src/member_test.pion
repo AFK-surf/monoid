@@ -331,3 +331,33 @@ test "member 413 early rejection frees frame, drains inbound bytes until EOF, an
   plane.finish_discard_if_ready(door, sid2, ds2)
   debug_assert(!plane.members.discarding.contains(sid2), "aborted over-cap stream reclaimed")
 }
+
+test "member_path_allowed: allows .. in query values and encoded slashes, rejects pathname traversal segments" {
+  for ok in [
+    "/admin/api/uploads/parts?id=valid_id_01&name=a..b.txt&size=4&offset=0",
+    "/admin/api/uploads?name=Report....pdf",
+    "/admin/api/uploads?name=../../etc/x",
+    "/admin/api/sessions/s1/files?name=a..b.txt",
+    "/admin/api/sessions/slack%2FC123%2F456/files?name=x.txt",
+    "/admin/api/a..b",
+  ] {
+    debug_assert(member_path_allowed(ok), "must allow: " + ok)
+  }
+  for bad in [
+    "",
+    "relative/path",
+    "/../overview",
+    "/admin/api/../overview",
+    "/a/../b",
+    "/admin/api/..",
+    "/%2e%2e/overview",
+    "/admin/api/%2E%2E/x",
+    "/admin/api/.%2e/x",
+    "/admin/api/a%2f..%2fb",
+    "/admin/api/a\\b",
+    "/admin/api/a%5cb",
+    "/admin/api/a%00b",
+  ] {
+    debug_assert(!member_path_allowed(bad), "must reject: " + bad)
+  }
+}

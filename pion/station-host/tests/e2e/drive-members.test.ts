@@ -291,11 +291,42 @@ test("members' drive over the member door: upload, list, read whole with its hea
     assert.equal(archPart.headers["stillfail-total"], String(archContent.length));
     assert.deepEqual(archPart.body, Buffer.from("payload"));
 
-    // Segmented upload (`POST /uploads/parts`): read-only member gets 403; traversal id (URL-encoded `../`) gets 400.
+    // Segmented upload (`POST /uploads/parts`): read-only member gets 403; traversal id (`../`) gets 400.
     const roPart = await adminRaw(looker.conn, "POST", "/uploads/parts" + q({ id: "ro_upload_parts_1", name: "no.bin", size: "4", offset: "0" }), { "content-type": "application/octet-stream" }, Buffer.from("nope"));
     assert.equal(roPart.status, 403, roPart.body.toString());
-    const badPartId = await adminRaw(home.conn, "POST", "/uploads/parts?id=%2e%2e%2fescape_01&name=x.bin&size=4&offset=0", { "content-type": "application/octet-stream" }, Buffer.from("nope"));
+    const badPartId = await adminRaw(home.conn, "POST", "/uploads/parts" + q({ id: "../escape_01", name: "x.bin", size: "4", offset: "0" }), { "content-type": "application/octet-stream" }, Buffer.from("nope"));
     assert.equal(badPartId.status, 400, badPartId.body.toString());
+
+    // Filenames containing `..` in query params (`a..b.txt`, `../../etc/x`) succeed on both `/uploads` and `/uploads/parts`
+    // and land strictly inside `<data>/uploads` under their sanitized basename, while pathname `..` segments still 404.
+    const dotPayload = Buffer.from("hello-dots-payload");
+    const upDotsWhole = await adminRaw(home.conn, "POST", "/uploads" + q({ name: "a..b.txt" }), { "content-type": "application/octet-stream" }, dotPayload);
+    assert.equal(upDotsWhole.status, 200, upDotsWhole.body.toString());
+    const upDotsWholeJ = json(upDotsWhole.body);
+    assert.equal(upDotsWholeJ.name, "a..b.txt");
+    assert.equal(dirname(upDotsWholeJ.path), join(a.data, "uploads"));
+    assert.deepEqual(readFileSync(upDotsWholeJ.path), dotPayload);
+
+    const upDotsParts = await adminRaw(home.conn, "POST", "/uploads/parts" + q({ id: "e2e_dots_name_01", name: "a..b.txt", size: String(dotPayload.length), offset: "0" }), { "content-type": "application/octet-stream" }, dotPayload);
+    assert.equal(upDotsParts.status, 200, upDotsParts.body.toString());
+    const upDotsPartsJ = json(upDotsParts.body);
+    assert.equal(upDotsPartsJ.file.name, "a..b.txt");
+    assert.equal(dirname(upDotsPartsJ.file.path), join(a.data, "uploads"));
+    assert.deepEqual(readFileSync(upDotsPartsJ.file.path), dotPayload);
+
+    const travPayload = Buffer.from("safe-basename-only");
+    const upTravParts = await adminRaw(home.conn, "POST", "/uploads/parts" + q({ id: "e2e_trav_name_01", name: "../../etc/x", size: String(travPayload.length), offset: "0" }), { "content-type": "application/octet-stream" }, travPayload);
+    assert.equal(upTravParts.status, 200, upTravParts.body.toString());
+    const upTravPartsJ = json(upTravParts.body);
+    assert.equal(upTravPartsJ.file.name, "x");
+    assert.equal(dirname(upTravPartsJ.file.path), join(a.data, "uploads"));
+    assert.ok(basename(upTravPartsJ.file.path).endsWith("-x"), upTravPartsJ.file.path);
+    assert.deepEqual(readFileSync(upTravPartsJ.file.path), travPayload);
+
+    for (const badPath of ["/../overview", "/a/../b", "/%2e%2e/overview"]) {
+      const r = await adminRaw(home.conn, "GET", badPath);
+      assert.equal(r.status, 404, `pathname traversal ${badPath} must 404: ${r.body.toString()}`);
+    }
 
     // 20 MiB random binary (> 16 MiB MEMBER_BODY) uploaded in 3 parts + 1 duplicate retry, attached to chat,
     // and read back on the second read-only device via GET /sessions/:key/parts with byte-for-byte SHA-256 match.

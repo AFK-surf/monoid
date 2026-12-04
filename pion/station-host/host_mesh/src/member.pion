@@ -1,6 +1,7 @@
 import "base_codec"
 import "crypto"
 import "host_shim"
+import "http"
 import "lock"
 import "form"
 import "mesh_door"
@@ -603,12 +604,30 @@ fn Plane::finish_discard_if_ready(self : Plane, door : Door, sid : Int64, ds : D
   door.state.finish_request_stream(sid)
 }
 
+// Checks that a member request path starts with `/` and has no `..` (raw or percent-decoded), `\`, or NUL
+// traversal segment in its pathname (before `?`), while allowing `..` inside query values (e.g. `name=a..b.txt`).
+fn member_path_allowed(path : String) -> Bool {
+  if !path.starts_with("/") { return false }
+  let q = path.index_of("?")
+  let pathname = if q >= 0 { path.slice(0, q) } else { path }
+  if pathname.contains("\\") || pathname.contains("\u{0}") { return false }
+  for seg in pathname.split("/") {
+    if seg == ".." { return false }
+    let dec = http::url_decode(seg)
+    if dec == ".." || dec.contains("\\") || dec.contains("\u{0}") { return false }
+    if dec.contains("/") {
+      for sub in dec.split("/") { if sub == ".." { return false } }
+    }
+  }
+  true
+}
+
 fn Plane::member_ask(self : Plane, door : Door, sid : Int64, frame : Frame, now : Int64) -> Unit {
   self.drop_frame(sid)
   let head = match frame.head { Some(h) => h; None => { self.member_reply(door,sid,400,"application/json","{\"error\":\"no request head\"}"); return } }
   let method = station_common::json_str_field(head,"method").unwrap_or("GET")
   let path = station_common::json_str_field(head,"path").unwrap_or("")
-  if !path.starts_with("/") || path.contains("..") { self.member_reply(door,sid,404,"application/json","{\"error\":\"not found\"}"); return }
+  if !member_path_allowed(path) { self.member_reply(door,sid,404,"application/json","{\"error\":\"not found\"}"); return }
   // (who asks as they are now: revoked, expired, taken off the lock or their role lowered since the stream opened)
   match self.member_gone(door,clock_now_ms_host()/1000L) {
     mesh_door::StreamGuardVerdict::Close(code,reason) => { self.member_reply(door,sid,403,"application/json","{\"error\":\"" + reason + "\"}"); self.member_close(door,code,reason); return }
