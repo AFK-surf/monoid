@@ -2,7 +2,7 @@
 // source: file_links_wbtest.mbt
 // target: native
 // mbt2pion_commit: fec22e3e48e3077962e8613abb1db89de37c5acf
-// toolchain_lock: e326f72671daf5c7064c3b42fbb3caad768fcf3b8bd6a3fe197ec95713603657
+// toolchain_lock: 11b5cc63a05cfa8598f433beca8668d9be9e8e18b845811568c30c40ee447060
 // source_commit: f76cc3ed7f9c65321b85d57be777a3cfddb9205f
 // api_map_sha256: 5353ca3b09bc2d76765310b5aa04e253d1d8a1c44dfc9e7dcc0cf6f2b2b5599c
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
@@ -20,47 +20,47 @@ import "ui"
 ///|
 test "file links: the tree's words are the message's" {
   let t = sffixture::file_links_answer
-  { let __mbt_aa_13414 = mbt_compat::str_exact_view(t, start=4, end=8); let __mbt_aa_13415 = "发布节奏"; if !(__mbt_aa_13414 == __mbt_aa_13415) { panic("assert_eq failed at file_links_wbtest.mbt:8") } }
-  { let __mbt_aa_13416 = mbt_compat::str_exact_view(t, start=25, end=29); let __mbt_aa_13417 = "，草图在"; if !(__mbt_aa_13416 == __mbt_aa_13417) { panic("assert_eq failed at file_links_wbtest.mbt:9") } }
-  { let __mbt_aa_13418 = mbt_compat::str_exact_view(t, start=30, end=34); let __mbt_aa_13419 = "界面草图"; if !(__mbt_aa_13418 == __mbt_aa_13419) { panic("assert_eq failed at file_links_wbtest.mbt:10") } }
-  { let __mbt_aa_13420 = mbt_compat::str_exact_view(t, start=77); let __mbt_aa_13421 = "。"; if !(__mbt_aa_13420 == __mbt_aa_13421) { panic("assert_eq failed at file_links_wbtest.mbt:11") } }
+  { let __mbt_aa_13418 = mbt_compat::str_exact_view(t, start=4, end=8); let __mbt_aa_13419 = "发布节奏"; if !(__mbt_aa_13418 == __mbt_aa_13419) { panic("assert_eq failed at file_links_wbtest.mbt:8") } }
+  { let __mbt_aa_13420 = mbt_compat::str_exact_view(t, start=25, end=29); let __mbt_aa_13421 = "，草图在"; if !(__mbt_aa_13420 == __mbt_aa_13421) { panic("assert_eq failed at file_links_wbtest.mbt:9") } }
+  { let __mbt_aa_13422 = mbt_compat::str_exact_view(t, start=30, end=34); let __mbt_aa_13423 = "界面草图"; if !(__mbt_aa_13422 == __mbt_aa_13423) { panic("assert_eq failed at file_links_wbtest.mbt:10") } }
+  { let __mbt_aa_13424 = mbt_compat::str_exact_view(t, start=77); let __mbt_aa_13425 = "。"; if !(__mbt_aa_13424 == __mbt_aa_13425) { panic("assert_eq failed at file_links_wbtest.mbt:11") } }
 }
 
 ///|
 test "file links: an escaped link to the visualization opens it over the whole screen" {
   let t = chat_tester("chat-file-links")
   t.frame()
-  { let __mbt_aa_13422 = t.find("release.html") is Option::None; if !(__mbt_aa_13422) { panic("assertion failed at file_links_wbtest.mbt:18: expected true") } }
+  { let __mbt_aa_13426 = t.find("release.html") is Option::None; if !(__mbt_aa_13426) { panic("assertion failed at file_links_wbtest.mbt:18: expected true") } }
   t.tap_run("发布节奏")
   t.frame()
-  { let __mbt_aa_13423 = t.find("release.html") is Some(_); if !(__mbt_aa_13423) { panic("assertion failed at file_links_wbtest.mbt:21: expected true") } }
+  { let __mbt_aa_13427 = t.find("release.html") is Some(_); if !(__mbt_aa_13427) { panic("assertion failed at file_links_wbtest.mbt:21: expected true") } }
   t.back()
   t.frame()
-  { let __mbt_aa_13424 = t.find("release.html") is Option::None; if !(__mbt_aa_13424) { panic("assertion failed at file_links_wbtest.mbt:24: expected true") } }
+  { let __mbt_aa_13428 = t.find("release.html") is Option::None; if !(__mbt_aa_13428) { panic("assertion failed at file_links_wbtest.mbt:24: expected true") } }
 }
 
 ///|
 test "file links: an escaped link to a picture opens it in the preview" {
   let t = chat_tester("chat-file-links")
   t.frame()
-  { let __mbt_aa_13425 = t.find("界面草图.png") is Option::None; if !(__mbt_aa_13425) { panic("assertion failed at file_links_wbtest.mbt:31: expected true") } }
+  { let __mbt_aa_13429 = t.find("界面草图.png") is Option::None; if !(__mbt_aa_13429) { panic("assertion failed at file_links_wbtest.mbt:31: expected true") } }
   t.tap_run("界面草图")
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_13426 = t.find("界面草图.png") is Some(_); if !(__mbt_aa_13426) { panic("assertion failed at file_links_wbtest.mbt:34: expected true") } }
+  { let __mbt_aa_13430 = t.find("界面草图.png") is Some(_); if !(__mbt_aa_13430) { panic("assertion failed at file_links_wbtest.mbt:34: expected true") } }
 }
 
 ///|
 test "a table's cells of the message's pictures (MBUI_FIXTURE=chat-table-images): the pictures, not their names" {
   let t = chat_tester("chat-table-images")
   t.frame()
-  { let __mbt_aa_13427 = mbt_compat::str_exact_view(sffixture::table_images_answer, start=7, end=11); let __mbt_aa_13428 = "手机网页"; if !(__mbt_aa_13427 == __mbt_aa_13428) { panic("assert_eq failed at file_links_wbtest.mbt:41") } }
-  { let __mbt_aa_13429 = t.find("手机网页") is Some(_); if !(__mbt_aa_13429) { panic("assertion failed at file_links_wbtest.mbt:42: expected true") } }
-  { let __mbt_aa_13430 = t.find("phone.png") is Option::None; if !(__mbt_aa_13430) { panic("assertion failed at file_links_wbtest.mbt:43: expected true") } }
+  { let __mbt_aa_13431 = mbt_compat::str_exact_view(sffixture::table_images_answer, start=7, end=11); let __mbt_aa_13432 = "手机网页"; if !(__mbt_aa_13431 == __mbt_aa_13432) { panic("assert_eq failed at file_links_wbtest.mbt:41") } }
+  { let __mbt_aa_13433 = t.find("手机网页") is Some(_); if !(__mbt_aa_13433) { panic("assertion failed at file_links_wbtest.mbt:42: expected true") } }
+  { let __mbt_aa_13434 = t.find("phone.png") is Option::None; if !(__mbt_aa_13434) { panic("assertion failed at file_links_wbtest.mbt:43: expected true") } }
   // the picture itself, opening in the preview
   t.click(.Button, label=sf::t("web-main.file.view", args=[("name", "phone.png")]))
   // (on its way in)
   t.run_for(ui::move_most_ms / 2.0)
-  { let __mbt_aa_13431 = t.find("phone.png") is Some(_); if !(__mbt_aa_13431) { panic("assertion failed at file_links_wbtest.mbt:48: expected true") } }
+  { let __mbt_aa_13435 = t.find("phone.png") is Some(_); if !(__mbt_aa_13435) { panic("assertion failed at file_links_wbtest.mbt:48: expected true") } }
 }
 
 ///|
@@ -72,8 +72,8 @@ test "file links: a link to the message's page held with a finger: the file's me
   t.run_for(long_press_ms)
   t.release(x + w / 2.0, y + h / 2.0)
   t.run_for(sf::presented_rest() - t.time())
-  { let __mbt_aa_13432 = t.find("release.html") is Option::None; let __mbt_aa_13433 : String = "the page opened"; if !(__mbt_aa_13432) { panic("assertion failed at file_links_wbtest.mbt:60: " + __mbt_aa_13433) } }
-  { let __mbt_aa_13434 = t.find(sf::t("web-main.preview.download")) is Some(_); if !(__mbt_aa_13434) { panic("assertion failed at file_links_wbtest.mbt:61: expected true") } }
-  { let __mbt_aa_13435 = t.find(sf::t("web-main.preview.copyPath")) is Some(_); if !(__mbt_aa_13435) { panic("assertion failed at file_links_wbtest.mbt:62: expected true") } }
-  { let __mbt_aa_13436 = t.find(sf::t("web-main.preview.openInBrowser")) is Option::None; if !(__mbt_aa_13436) { panic("assertion failed at file_links_wbtest.mbt:63: expected true") } }
+  { let __mbt_aa_13436 = t.find("release.html") is Option::None; let __mbt_aa_13437 : String = "the page opened"; if !(__mbt_aa_13436) { panic("assertion failed at file_links_wbtest.mbt:60: " + __mbt_aa_13437) } }
+  { let __mbt_aa_13438 = t.find(sf::t("web-main.preview.download")) is Some(_); if !(__mbt_aa_13438) { panic("assertion failed at file_links_wbtest.mbt:61: expected true") } }
+  { let __mbt_aa_13439 = t.find(sf::t("web-main.preview.copyPath")) is Some(_); if !(__mbt_aa_13439) { panic("assertion failed at file_links_wbtest.mbt:62: expected true") } }
+  { let __mbt_aa_13440 = t.find(sf::t("web-main.preview.openInBrowser")) is Option::None; if !(__mbt_aa_13440) { panic("assertion failed at file_links_wbtest.mbt:63: expected true") } }
 }

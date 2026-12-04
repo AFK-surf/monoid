@@ -2,7 +2,7 @@
 // source: hover_moment_wbtest.mbt
 // target: native
 // mbt2pion_commit: fec22e3e48e3077962e8613abb1db89de37c5acf
-// toolchain_lock: e326f72671daf5c7064c3b42fbb3caad768fcf3b8bd6a3fe197ec95713603657
+// toolchain_lock: 11b5cc63a05cfa8598f433beca8668d9be9e8e18b845811568c30c40ee447060
 // source_commit: f76cc3ed7f9c65321b85d57be777a3cfddb9205f
 // api_map_sha256: 5353ca3b09bc2d76765310b5aa04e253d1d8a1c44dfc9e7dcc0cf6f2b2b5599c
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
@@ -24,7 +24,7 @@ fn hover_tag_tester() -> (ui::Tester, Double, Double) {
   if tag.length() > 0 {
 
     (t, tag[0].0, tag[0].1)
-  } else { { let __mbt_aa_15082 = "no station's tag"; panic("abort: fail at hover_moment_wbtest.mbt:9: " + __mbt_aa_15082) } }
+  } else { { let __mbt_aa_15086 = "no station's tag"; panic("abort: fail at hover_moment_wbtest.mbt:9: " + __mbt_aa_15086) } }
 }
 
 ///|
@@ -46,7 +46,7 @@ test "a hover card opens hover_open_ms after the pointer came to its trigger, as
     t.run_for(2.0 * hover_around_ms)
     seen.push((t.time() - came, t.find("机器详情") is Some(_)))
   }
-  { let __mbt_aa_15083 = mbt_compat::arr_map(seen, fn(s) { s.1 }); let __mbt_aa_15084 = [false, true, false, true]; let __mbt_aa_15085 : String = "(ms after it came, open): \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = seen; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push({ let __mbt_dbg_t_1 = __mbt_dbg_a_0[__mbt_dbg_i_0]; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.0)), mbt_compat::mbt_debug_leaf((__mbt_dbg_t_1.1).to_string())]) }); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_15083 == __mbt_aa_15084) { panic("assert_eq failed at hover_moment_wbtest.mbt:32" + ": " + __mbt_aa_15085) } }
+  { let __mbt_aa_15087 = mbt_compat::arr_map(seen, fn(s) { s.1 }); let __mbt_aa_15088 = [false, true, false, true]; let __mbt_aa_15089 : String = "(ms after it came, open): \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = seen; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push({ let __mbt_dbg_t_1 = __mbt_dbg_a_0[__mbt_dbg_i_0]; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.0)), mbt_compat::mbt_debug_leaf((__mbt_dbg_t_1.1).to_string())]) }); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_15087 == __mbt_aa_15088) { panic("assert_eq failed at hover_moment_wbtest.mbt:32" + ": " + __mbt_aa_15089) } }
 }
 
 ///|
@@ -56,7 +56,7 @@ test "a hover card closes hover_close_ms after the pointer left its trigger, as 
     let (t, x, y) = hover_tag_tester()
     t.move_to(x, y)
     t.run_for(sfpages::hover_open_ms * 2.0)
-    { let __mbt_aa_15086 = t.find("机器详情") is Some(_); let __mbt_aa_15087 : String = "opened"; if !(__mbt_aa_15086) { panic("assertion failed at hover_moment_wbtest.mbt:42: " + __mbt_aa_15087) } }
+    { let __mbt_aa_15090 = t.find("机器详情") is Some(_); let __mbt_aa_15091 : String = "opened"; if !(__mbt_aa_15090) { panic("assertion failed at hover_moment_wbtest.mbt:42: " + __mbt_aa_15091) } }
     let left = t.time()
     t.touch_at(1, 900.0, 400.0, left)
     t.advance(late)
@@ -66,7 +66,7 @@ test "a hover card closes hover_close_ms after the pointer left its trigger, as 
     t.run_for(hover_around_ms + motion::presence_out_ms)
     seen.push((t.time() - left, t.find("机器详情") is Some(_)))
   }
-  { let __mbt_aa_15088 = mbt_compat::arr_map(seen, fn(s) { s.1 }); let __mbt_aa_15089 = [true, false, true, false]; let __mbt_aa_15090 : String = "(ms after it left, open): \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = seen; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push({ let __mbt_dbg_t_1 = __mbt_dbg_a_0[__mbt_dbg_i_0]; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.0)), mbt_compat::mbt_debug_leaf((__mbt_dbg_t_1.1).to_string())]) }); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_15088 == __mbt_aa_15089) { panic("assert_eq failed at hover_moment_wbtest.mbt:52" + ": " + __mbt_aa_15090) } }
+  { let __mbt_aa_15092 = mbt_compat::arr_map(seen, fn(s) { s.1 }); let __mbt_aa_15093 = [true, false, true, false]; let __mbt_aa_15094 : String = "(ms after it left, open): \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = seen; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push({ let __mbt_dbg_t_1 = __mbt_dbg_a_0[__mbt_dbg_i_0]; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.0)), mbt_compat::mbt_debug_leaf((__mbt_dbg_t_1.1).to_string())]) }); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_15092 == __mbt_aa_15093) { panic("assert_eq failed at hover_moment_wbtest.mbt:52" + ": " + __mbt_aa_15094) } }
 }
 
 ///|
@@ -75,7 +75,7 @@ test "a hover card opens hover_open_ms after the pointer first came to its trigg
   let (t, x, y) = hover_tag_tester()
   t.move_to(x + 2.0, y)
   t.run_for(sfpages::hover_open_ms * 2.0)
-  { let __mbt_aa_15091 = t.find("机器详情") is Some(_); let __mbt_aa_15092 : String = "2 on is the tag's"; if !(__mbt_aa_15091) { panic("assertion failed at hover_moment_wbtest.mbt:61: " + __mbt_aa_15092) } }
+  { let __mbt_aa_15095 = t.find("机器详情") is Some(_); let __mbt_aa_15096 : String = "2 on is the tag's"; if !(__mbt_aa_15095) { panic("assertion failed at hover_moment_wbtest.mbt:61: " + __mbt_aa_15096) } }
   let (t, x, y) = hover_tag_tester()
   let came = t.time()
   let seen : Array[(Double, Bool)] = []
@@ -89,7 +89,7 @@ test "a hover card opens hover_open_ms after the pointer first came to its trigg
   seen.push((t.time() - came, t.find("机器详情") is Some(_)))
   t.run_for(2.0 * hover_around_ms)
   seen.push((t.time() - came, t.find("机器详情") is Some(_)))
-  { let __mbt_aa_15093 = mbt_compat::arr_map(seen, fn(s) { s.1 }); let __mbt_aa_15094 = [false, true]; let __mbt_aa_15095 : String = "(ms after it came, open): \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = seen; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push({ let __mbt_dbg_t_1 = __mbt_dbg_a_0[__mbt_dbg_i_0]; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.0)), mbt_compat::mbt_debug_leaf((__mbt_dbg_t_1.1).to_string())]) }); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_15093 == __mbt_aa_15094) { panic("assert_eq failed at hover_moment_wbtest.mbt:75" + ": " + __mbt_aa_15095) } }
+  { let __mbt_aa_15097 = mbt_compat::arr_map(seen, fn(s) { s.1 }); let __mbt_aa_15098 = [false, true]; let __mbt_aa_15099 : String = "(ms after it came, open): \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = seen; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push({ let __mbt_dbg_t_1 = __mbt_dbg_a_0[__mbt_dbg_i_0]; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.0)), mbt_compat::mbt_debug_leaf((__mbt_dbg_t_1.1).to_string())]) }); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_15097 == __mbt_aa_15098) { panic("assert_eq failed at hover_moment_wbtest.mbt:75" + ": " + __mbt_aa_15099) } }
 }
 
 ///|
@@ -113,7 +113,7 @@ test "a hover card waited for, the pointer off its trigger and back between fram
     t.run_for(2.0 * hover_around_ms)
     seen.push((t.time() - back, t.find("机器详情") is Some(_)))
   }
-  { let __mbt_aa_15096 = mbt_compat::arr_map(seen, fn(s) { s.1 }); let __mbt_aa_15097 = [false, true, false, true]; let __mbt_aa_15098 : String = "(ms after it came back, open): \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = seen; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push({ let __mbt_dbg_t_1 = __mbt_dbg_a_0[__mbt_dbg_i_0]; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.0)), mbt_compat::mbt_debug_leaf((__mbt_dbg_t_1.1).to_string())]) }); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_15096 == __mbt_aa_15097) { panic("assert_eq failed at hover_moment_wbtest.mbt:99" + ": " + __mbt_aa_15098) } }
+  { let __mbt_aa_15100 = mbt_compat::arr_map(seen, fn(s) { s.1 }); let __mbt_aa_15101 = [false, true, false, true]; let __mbt_aa_15102 : String = "(ms after it came back, open): \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = seen; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push({ let __mbt_dbg_t_1 = __mbt_dbg_a_0[__mbt_dbg_i_0]; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.0)), mbt_compat::mbt_debug_leaf((__mbt_dbg_t_1.1).to_string())]) }); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_15100 == __mbt_aa_15101) { panic("assert_eq failed at hover_moment_wbtest.mbt:99" + ": " + __mbt_aa_15102) } }
 }
 
 ///|
@@ -121,7 +121,7 @@ test "a hover card closes hover_close_ms after the pointer left the window, as t
   let (t, x, y) = hover_tag_tester()
   t.move_to(x, y)
   t.run_for(sfpages::hover_open_ms * 2.0)
-  { let __mbt_aa_15099 = t.find("机器详情") is Some(_); let __mbt_aa_15100 : String = "opened"; if !(__mbt_aa_15099) { panic("assertion failed at hover_moment_wbtest.mbt:107: " + __mbt_aa_15100) } }
+  { let __mbt_aa_15103 = t.find("机器详情") is Some(_); let __mbt_aa_15104 : String = "opened"; if !(__mbt_aa_15103) { panic("assertion failed at hover_moment_wbtest.mbt:107: " + __mbt_aa_15104) } }
   let left = t.time()
   // (out of the window: kind 7)
   t.touch_at(7, -1.0, -1.0, left)
@@ -132,7 +132,7 @@ test "a hover card closes hover_close_ms after the pointer left the window, as t
   seen.push((t.time() - left, t.find("机器详情") is Some(_)))
   t.run_for(hover_around_ms + motion::presence_out_ms)
   seen.push((t.time() - left, t.find("机器详情") is Some(_)))
-  { let __mbt_aa_15101 = mbt_compat::arr_map(seen, fn(s) { s.1 }); let __mbt_aa_15102 = [true, false]; let __mbt_aa_15103 : String = "(ms after it left, open): \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = seen; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push({ let __mbt_dbg_t_1 = __mbt_dbg_a_0[__mbt_dbg_i_0]; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.0)), mbt_compat::mbt_debug_leaf((__mbt_dbg_t_1.1).to_string())]) }); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_15101 == __mbt_aa_15102) { panic("assert_eq failed at hover_moment_wbtest.mbt:118" + ": " + __mbt_aa_15103) } }
+  { let __mbt_aa_15105 = mbt_compat::arr_map(seen, fn(s) { s.1 }); let __mbt_aa_15106 = [true, false]; let __mbt_aa_15107 : String = "(ms after it left, open): \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = seen; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push({ let __mbt_dbg_t_1 = __mbt_dbg_a_0[__mbt_dbg_i_0]; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.0)), mbt_compat::mbt_debug_leaf((__mbt_dbg_t_1.1).to_string())]) }); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_15105 == __mbt_aa_15106) { panic("assert_eq failed at hover_moment_wbtest.mbt:118" + ": " + __mbt_aa_15107) } }
 }
 
 ///|
@@ -156,5 +156,5 @@ test "a hover card opens hover_open_ms after a press carried onto its trigger is
     t.run_for(2.0 * hover_around_ms)
     seen.push((t.time() - up, t.find("机器详情") is Some(_)))
   }
-  { let __mbt_aa_15104 = mbt_compat::arr_map(seen, fn(s) { s.1 }); let __mbt_aa_15105 = [false, true, false, true]; let __mbt_aa_15106 : String = "(ms after it was let go, open): \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = seen; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push({ let __mbt_dbg_t_1 = __mbt_dbg_a_0[__mbt_dbg_i_0]; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.0)), mbt_compat::mbt_debug_leaf((__mbt_dbg_t_1.1).to_string())]) }); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_15104 == __mbt_aa_15105) { panic("assert_eq failed at hover_moment_wbtest.mbt:142" + ": " + __mbt_aa_15106) } }
+  { let __mbt_aa_15108 = mbt_compat::arr_map(seen, fn(s) { s.1 }); let __mbt_aa_15109 = [false, true, false, true]; let __mbt_aa_15110 : String = "(ms after it was let go, open): \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = seen; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push({ let __mbt_dbg_t_1 = __mbt_dbg_a_0[__mbt_dbg_i_0]; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.0)), mbt_compat::mbt_debug_leaf((__mbt_dbg_t_1.1).to_string())]) }); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_15108 == __mbt_aa_15109) { panic("assert_eq failed at hover_moment_wbtest.mbt:142" + ": " + __mbt_aa_15110) } }
 }

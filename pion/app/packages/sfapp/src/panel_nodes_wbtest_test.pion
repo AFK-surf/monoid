@@ -2,7 +2,7 @@
 // source: panel_nodes_wbtest.mbt
 // target: native
 // mbt2pion_commit: fec22e3e48e3077962e8613abb1db89de37c5acf
-// toolchain_lock: e326f72671daf5c7064c3b42fbb3caad768fcf3b8bd6a3fe197ec95713603657
+// toolchain_lock: 11b5cc63a05cfa8598f433beca8668d9be9e8e18b845811568c30c40ee447060
 // source_commit: f76cc3ed7f9c65321b85d57be777a3cfddb9205f
 // api_map_sha256: 5353ca3b09bc2d76765310b5aa04e253d1d8a1c44dfc9e7dcc0cf6f2b2b5599c
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
@@ -22,7 +22,7 @@ import "view"
 /// Where a box of `color` is drawn (its rect: x, y, width, height), the one there is.
 fn painted_at(t : ui::Tester, color : Int64) -> (Double, Double, Double, Double) {
   let found = mbt_compat::arr_filter(t.drawn_rects(), fn(r) { r.4 >> 8 == color >> 8 })
-  { let __mbt_aa_20426 = found.length(); let __mbt_aa_20427 = 1; let __mbt_aa_20428 : String = "one box of \{color}"; if !(__mbt_aa_20426 == __mbt_aa_20427) { panic("assert_eq failed at panel_nodes_wbtest.mbt:9" + ": " + __mbt_aa_20428) } }
+  { let __mbt_aa_20430 = found.length(); let __mbt_aa_20431 = 1; let __mbt_aa_20432 : String = "one box of \{color}"; if !(__mbt_aa_20430 == __mbt_aa_20431) { panic("assert_eq failed at panel_nodes_wbtest.mbt:9" + ": " + __mbt_aa_20432) } }
   // (to a thousandth of a point: what one layout sums another way, never seen)
   let near = fn(v : Double) { mbt_compat::double_round((v * 1000.0)) / 1000.0 }
   (near(found[0].0), near(found[0].1), near(found[0].2), near(found[0].3))
@@ -66,7 +66,7 @@ fn body_and_foot(t : ui::Tester, close? : Bool) -> ((Double, Double, Double, Dou
   let at = (painted_at(t, body_ink), painted_at(t, foot_ink), words, "\{ui::some_text(mbt_compat::opt_map(close, ui::rect_text))}")
   t.key(ui::key_escape)
   t.run_for(motion::pop_out_ms)
-  { let __mbt_aa_20429 = sf::presenter_visible(); let __mbt_aa_20430 : String = "gone"; if __mbt_aa_20429 { panic("assertion failed at panel_nodes_wbtest.mbt:54: " + __mbt_aa_20430) } }
+  { let __mbt_aa_20433 = sf::presenter_visible(); let __mbt_aa_20434 : String = "gone"; if __mbt_aa_20433 { panic("assertion failed at panel_nodes_wbtest.mbt:54: " + __mbt_aa_20434) } }
   at
 }
 
@@ -76,7 +76,7 @@ test "大屏: a panel beside what opened it whose body and foot are nodes: each 
   sf::panel_nodes("面板", from=sf::Anchor::At(600.0, 300.0, 0.0, 0.0), foot=fn(v, _) { foot_ink_node(v, 60.0, foot_ink) }, fn(v, _) {
     ink_node(v, 40.0, 36.0, body_ink)
   })
-  { let __mbt_aa_20431 = body_and_foot(t); let __mbt_aa_20432 : String = (
+  { let __mbt_aa_20435 = body_and_foot(t); let __mbt_aa_20436 : String = (
     #|(
     #|  (606, 342, 40, 36),
     #|  (828, 386, 60, 32),
@@ -143,7 +143,7 @@ test "大屏: a panel beside what opened it whose body and foot are nodes: each 
     #|  "None",
     #|)
 
-  ); mbt_compat::inspect_eq(mbt_compat::mbt_debug_render_unpruned({ let __mbt_dbg_t_0 = __mbt_aa_20431; mbt_compat::mbt_debug_tuple([{ let __mbt_dbg_t_1 = __mbt_dbg_t_0.0; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.3))]) }, { let __mbt_dbg_t_2 = __mbt_dbg_t_0.1; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_2.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_2.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_2.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_2.3))]) }, { let __mbt_dbg_a_3 = __mbt_dbg_t_0.2; let __mbt_dbg_r_3 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_3 = 0; while __mbt_dbg_i_3 < __mbt_dbg_a_3.length() { __mbt_dbg_r_3.push(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_a_3[__mbt_dbg_i_3]))); __mbt_dbg_i_3 = __mbt_dbg_i_3 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_3) }, mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_t_0.3))]) }), __mbt_aa_20432, "panel_nodes_wbtest.mbt:64") }
+  ); mbt_compat::inspect_eq(mbt_compat::mbt_debug_render_unpruned({ let __mbt_dbg_t_0 = __mbt_aa_20435; mbt_compat::mbt_debug_tuple([{ let __mbt_dbg_t_1 = __mbt_dbg_t_0.0; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.3))]) }, { let __mbt_dbg_t_2 = __mbt_dbg_t_0.1; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_2.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_2.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_2.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_2.3))]) }, { let __mbt_dbg_a_3 = __mbt_dbg_t_0.2; let __mbt_dbg_r_3 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_3 = 0; while __mbt_dbg_i_3 < __mbt_dbg_a_3.length() { __mbt_dbg_r_3.push(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_a_3[__mbt_dbg_i_3]))); __mbt_dbg_i_3 = __mbt_dbg_i_3 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_3) }, mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_t_0.3))]) }), __mbt_aa_20436, "panel_nodes_wbtest.mbt:64") }
 }
 
 ///|
@@ -152,7 +152,7 @@ test "大屏: an untitled panel beside what opened it whose body is nodes, ruled
   sf::panel_nodes("", from=sf::Anchor::At(600.0, 300.0, 0.0, 0.0), ruled=true, foot=fn(v, _) { foot_ink_node(v, 60.0, foot_ink) }, fn(v, _) {
     ink_node(v, 40.0, 36.0, body_ink)
   })
-  { let __mbt_aa_20433 = body_and_foot(t); let __mbt_aa_20434 : String = (
+  { let __mbt_aa_20437 = body_and_foot(t); let __mbt_aa_20438 : String = (
     #|(
     #|  (606, 312, 40, 36),
     #|  (828, 362.5, 60, 32),
@@ -218,7 +218,7 @@ test "大屏: an untitled panel beside what opened it whose body is nodes, ruled
     #|  "None",
     #|)
 
-  ); mbt_compat::inspect_eq(mbt_compat::mbt_debug_render_unpruned({ let __mbt_dbg_t_0 = __mbt_aa_20433; mbt_compat::mbt_debug_tuple([{ let __mbt_dbg_t_1 = __mbt_dbg_t_0.0; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.3))]) }, { let __mbt_dbg_t_2 = __mbt_dbg_t_0.1; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_2.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_2.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_2.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_2.3))]) }, { let __mbt_dbg_a_3 = __mbt_dbg_t_0.2; let __mbt_dbg_r_3 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_3 = 0; while __mbt_dbg_i_3 < __mbt_dbg_a_3.length() { __mbt_dbg_r_3.push(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_a_3[__mbt_dbg_i_3]))); __mbt_dbg_i_3 = __mbt_dbg_i_3 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_3) }, mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_t_0.3))]) }), __mbt_aa_20434, "panel_nodes_wbtest.mbt:143") }
+  ); mbt_compat::inspect_eq(mbt_compat::mbt_debug_render_unpruned({ let __mbt_dbg_t_0 = __mbt_aa_20437; mbt_compat::mbt_debug_tuple([{ let __mbt_dbg_t_1 = __mbt_dbg_t_0.0; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.3))]) }, { let __mbt_dbg_t_2 = __mbt_dbg_t_0.1; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_2.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_2.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_2.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_2.3))]) }, { let __mbt_dbg_a_3 = __mbt_dbg_t_0.2; let __mbt_dbg_r_3 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_3 = 0; while __mbt_dbg_i_3 < __mbt_dbg_a_3.length() { __mbt_dbg_r_3.push(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_a_3[__mbt_dbg_i_3]))); __mbt_dbg_i_3 = __mbt_dbg_i_3 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_3) }, mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_t_0.3))]) }), __mbt_aa_20438, "panel_nodes_wbtest.mbt:143") }
 }
 
 ///|
@@ -227,7 +227,7 @@ test "大屏: a panel in the middle of the window whose body and foot are nodes,
   sf::panel_nodes("对话框", description="它说的话", from=.Unanchored, foot=fn(v, _) { foot_ink_node(v, 60.0, foot_ink) }, fn(v, _) {
     ink_node(v, 40.0, 36.0, body_ink)
   })
-  { let __mbt_aa_20435 = body_and_foot(t, close=true); let __mbt_aa_20436 : String = (
+  { let __mbt_aa_20439 = body_and_foot(t, close=true); let __mbt_aa_20440 : String = (
     #|(
     #|  (404, 395, 40, 36),
     #|  (818, 455, 60, 32),
@@ -295,7 +295,7 @@ test "大屏: a panel in the middle of the window whose body and foot are nodes,
     #|  "Some((844, 311, 36, 36))",
     #|)
 
-  ); mbt_compat::inspect_eq(mbt_compat::mbt_debug_render_unpruned({ let __mbt_dbg_t_0 = __mbt_aa_20435; mbt_compat::mbt_debug_tuple([{ let __mbt_dbg_t_1 = __mbt_dbg_t_0.0; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.3))]) }, { let __mbt_dbg_t_2 = __mbt_dbg_t_0.1; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_2.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_2.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_2.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_2.3))]) }, { let __mbt_dbg_a_3 = __mbt_dbg_t_0.2; let __mbt_dbg_r_3 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_3 = 0; while __mbt_dbg_i_3 < __mbt_dbg_a_3.length() { __mbt_dbg_r_3.push(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_a_3[__mbt_dbg_i_3]))); __mbt_dbg_i_3 = __mbt_dbg_i_3 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_3) }, mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_t_0.3))]) }), __mbt_aa_20436, "panel_nodes_wbtest.mbt:221") }
+  ); mbt_compat::inspect_eq(mbt_compat::mbt_debug_render_unpruned({ let __mbt_dbg_t_0 = __mbt_aa_20439; mbt_compat::mbt_debug_tuple([{ let __mbt_dbg_t_1 = __mbt_dbg_t_0.0; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.3))]) }, { let __mbt_dbg_t_2 = __mbt_dbg_t_0.1; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_2.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_2.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_2.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_2.3))]) }, { let __mbt_dbg_a_3 = __mbt_dbg_t_0.2; let __mbt_dbg_r_3 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_3 = 0; while __mbt_dbg_i_3 < __mbt_dbg_a_3.length() { __mbt_dbg_r_3.push(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_a_3[__mbt_dbg_i_3]))); __mbt_dbg_i_3 = __mbt_dbg_i_3 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_3) }, mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_t_0.3))]) }), __mbt_aa_20440, "panel_nodes_wbtest.mbt:221") }
 }
 
 ///|
@@ -304,7 +304,7 @@ test "大屏: an untitled form whose body and foot are nodes: each where it was 
   sf::panel_nodes("", from=sf::Anchor::At(600.0, 300.0, 0.0, 0.0), form=true, foot=fn(v, _) { foot_ink_node(v, 60.0, foot_ink) }, fn(v, _) {
     ink_node(v, 40.0, 36.0, body_ink)
   })
-  { let __mbt_aa_20437 = body_and_foot(t); let __mbt_aa_20438 : String = (
+  { let __mbt_aa_20441 = body_and_foot(t); let __mbt_aa_20442 : String = (
     #|(
     #|  (404, 371, 40, 36),
     #|  (818, 431, 60, 32),
@@ -370,7 +370,7 @@ test "大屏: an untitled form whose body and foot are nodes: each where it was 
     #|  "None",
     #|)
 
-  ); mbt_compat::inspect_eq(mbt_compat::mbt_debug_render_unpruned({ let __mbt_dbg_t_0 = __mbt_aa_20437; mbt_compat::mbt_debug_tuple([{ let __mbt_dbg_t_1 = __mbt_dbg_t_0.0; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.3))]) }, { let __mbt_dbg_t_2 = __mbt_dbg_t_0.1; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_2.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_2.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_2.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_2.3))]) }, { let __mbt_dbg_a_3 = __mbt_dbg_t_0.2; let __mbt_dbg_r_3 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_3 = 0; while __mbt_dbg_i_3 < __mbt_dbg_a_3.length() { __mbt_dbg_r_3.push(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_a_3[__mbt_dbg_i_3]))); __mbt_dbg_i_3 = __mbt_dbg_i_3 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_3) }, mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_t_0.3))]) }), __mbt_aa_20438, "panel_nodes_wbtest.mbt:302") }
+  ); mbt_compat::inspect_eq(mbt_compat::mbt_debug_render_unpruned({ let __mbt_dbg_t_0 = __mbt_aa_20441; mbt_compat::mbt_debug_tuple([{ let __mbt_dbg_t_1 = __mbt_dbg_t_0.0; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.3))]) }, { let __mbt_dbg_t_2 = __mbt_dbg_t_0.1; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_2.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_2.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_2.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_2.3))]) }, { let __mbt_dbg_a_3 = __mbt_dbg_t_0.2; let __mbt_dbg_r_3 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_3 = 0; while __mbt_dbg_i_3 < __mbt_dbg_a_3.length() { __mbt_dbg_r_3.push(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_a_3[__mbt_dbg_i_3]))); __mbt_dbg_i_3 = __mbt_dbg_i_3 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_3) }, mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_t_0.3))]) }), __mbt_aa_20442, "panel_nodes_wbtest.mbt:302") }
 }
 
 ///|
@@ -383,17 +383,17 @@ test "大屏: a panel whose body is nodes: drawn by the window's tree, read out 
     ink_node(v, 40.0, 36.0, body_ink)
   })
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_20439 = tree_said(.Dialog, "节点面板") is Some(_); let __mbt_aa_20440 : String = "the tree's"; if !(__mbt_aa_20439) { panic("assertion failed at panel_nodes_wbtest.mbt:384: " + __mbt_aa_20440) } }
-  { let __mbt_aa_20441 = sf::presenting(); if !(__mbt_aa_20441) { panic("assertion failed at panel_nodes_wbtest.mbt:385: expected true") } }
+  { let __mbt_aa_20443 = tree_said(.Dialog, "节点面板") is Some(_); let __mbt_aa_20444 : String = "the tree's"; if !(__mbt_aa_20443) { panic("assertion failed at panel_nodes_wbtest.mbt:384: " + __mbt_aa_20444) } }
+  { let __mbt_aa_20445 = sf::presenting(); if !(__mbt_aa_20445) { panic("assertion failed at panel_nodes_wbtest.mbt:385: expected true") } }
   (close_it.v)()
   t.run_for(motion::pop_out_ms)
-  { let __mbt_aa_20442 = (sf::presenting(), sf::presenter_visible(), gone.v); let __mbt_aa_20443 = (false, false, 0); if !(__mbt_aa_20442 == __mbt_aa_20443) { panic("assert_eq failed at panel_nodes_wbtest.mbt:388") } }
+  { let __mbt_aa_20446 = (sf::presenting(), sf::presenter_visible(), gone.v); let __mbt_aa_20447 = (false, false, 0); if !(__mbt_aa_20446 == __mbt_aa_20447) { panic("assert_eq failed at panel_nodes_wbtest.mbt:388") } }
   sf::panel_nodes("节点面板", from=.Unanchored, gone=fn() { gone.v += 1 }, fn(v, _) { ink_node(v, 40.0, 36.0, body_ink) })
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_20444 = tree_said(.Dialog, "节点面板") is Some(_); let __mbt_aa_20445 : String = "the tree's, in the middle"; if !(__mbt_aa_20444) { panic("assertion failed at panel_nodes_wbtest.mbt:391: " + __mbt_aa_20445) } }
+  { let __mbt_aa_20448 = tree_said(.Dialog, "节点面板") is Some(_); let __mbt_aa_20449 : String = "the tree's, in the middle"; if !(__mbt_aa_20448) { panic("assertion failed at panel_nodes_wbtest.mbt:391: " + __mbt_aa_20449) } }
   t.key(ui::key_escape)
   t.run_for(motion::pop_out_ms)
-  { let __mbt_aa_20446 = (sf::presenting(), sf::presenter_visible(), gone.v); let __mbt_aa_20447 = (false, false, 1); if !(__mbt_aa_20446 == __mbt_aa_20447) { panic("assert_eq failed at panel_nodes_wbtest.mbt:394") } }
+  { let __mbt_aa_20450 = (sf::presenting(), sf::presenter_visible(), gone.v); let __mbt_aa_20451 = (false, false, 1); if !(__mbt_aa_20450 == __mbt_aa_20451) { panic("assert_eq failed at panel_nodes_wbtest.mbt:394") } }
 }
 
 ///|
@@ -402,7 +402,7 @@ test "大屏: an untitled panel in the middle of the window whose body and foot 
   sf::panel_nodes("", from=.Unanchored, foot=fn(v, _) { foot_ink_node(v, 60.0, foot_ink) }, fn(v, _) {
     ink_node(v, 40.0, 36.0, body_ink)
   })
-  { let __mbt_aa_20448 = body_and_foot(t, close=true); let __mbt_aa_20449 : String = (
+  { let __mbt_aa_20452 = body_and_foot(t, close=true); let __mbt_aa_20453 : String = (
     #|(
     #|  (404, 371, 40, 36),
     #|  (818, 431, 60, 32),
@@ -468,7 +468,7 @@ test "大屏: an untitled panel in the middle of the window whose body and foot 
     #|  "Some((844, 335, 36, 36))",
     #|)
 
-  ); mbt_compat::inspect_eq(mbt_compat::mbt_debug_render_unpruned({ let __mbt_dbg_t_0 = __mbt_aa_20448; mbt_compat::mbt_debug_tuple([{ let __mbt_dbg_t_1 = __mbt_dbg_t_0.0; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.3))]) }, { let __mbt_dbg_t_2 = __mbt_dbg_t_0.1; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_2.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_2.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_2.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_2.3))]) }, { let __mbt_dbg_a_3 = __mbt_dbg_t_0.2; let __mbt_dbg_r_3 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_3 = 0; while __mbt_dbg_i_3 < __mbt_dbg_a_3.length() { __mbt_dbg_r_3.push(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_a_3[__mbt_dbg_i_3]))); __mbt_dbg_i_3 = __mbt_dbg_i_3 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_3) }, mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_t_0.3))]) }), __mbt_aa_20449, "panel_nodes_wbtest.mbt:403") }
+  ); mbt_compat::inspect_eq(mbt_compat::mbt_debug_render_unpruned({ let __mbt_dbg_t_0 = __mbt_aa_20452; mbt_compat::mbt_debug_tuple([{ let __mbt_dbg_t_1 = __mbt_dbg_t_0.0; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.3))]) }, { let __mbt_dbg_t_2 = __mbt_dbg_t_0.1; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_2.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_2.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_2.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_2.3))]) }, { let __mbt_dbg_a_3 = __mbt_dbg_t_0.2; let __mbt_dbg_r_3 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_3 = 0; while __mbt_dbg_i_3 < __mbt_dbg_a_3.length() { __mbt_dbg_r_3.push(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_a_3[__mbt_dbg_i_3]))); __mbt_dbg_i_3 = __mbt_dbg_i_3 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_3) }, mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_t_0.3))]) }), __mbt_aa_20453, "panel_nodes_wbtest.mbt:403") }
 }
 
 ///|
@@ -481,7 +481,7 @@ fn hugging(t : ui::Tester) -> ((Double, Double, Double, Double), (Double, Double
     let boxes = (painted_at(t, body_ink), painted_at(t, foot_ink))
     t.key(ui::key_escape)
     t.run_for(ui::move_most_ms)
-    { let __mbt_aa_20450 = sf::presenter_visible(); let __mbt_aa_20451 : String = "gone"; if __mbt_aa_20450 { panic("assertion failed at panel_nodes_wbtest.mbt:485: " + __mbt_aa_20451) } }
+    { let __mbt_aa_20454 = sf::presenter_visible(); let __mbt_aa_20455 : String = "gone"; if __mbt_aa_20454 { panic("assertion failed at panel_nodes_wbtest.mbt:485: " + __mbt_aa_20455) } }
     boxes
   }
   sf::panel_nodes("列表", from=.Unanchored, tall=0.78, hugs=true, foot=fn(v, _) { foot_ink_node(v, 60.0, foot_ink) }, fn(v, _) {
@@ -494,13 +494,13 @@ fn hugging(t : ui::Tester) -> ((Double, Double, Double, Double), (Double, Double
 test "a panel a share of the window caps whose body is nodes, as tall as what it holds (hugs): its list's row and its foot where they were beside the old frame's, as a sheet and in the middle of the window" {
   let sheet = hugging(menu_tester(390.0, 844.0, 2))
   let dialog = hugging(menu_tester(1280.0, 800.0, 0))
-  { let __mbt_aa_20452 = (sheet, dialog); let __mbt_aa_20453 : String = (
+  { let __mbt_aa_20456 = (sheet, dialog); let __mbt_aa_20457 : String = (
     #|(
     #|  ((6, 700, 40, 36), (302, 784, 60, 32)),
     #|  ((396, 382, 40, 36), (818, 442, 60, 32)),
     #|)
 
-  ); mbt_compat::inspect_eq(mbt_compat::mbt_debug_render_unpruned({ let __mbt_dbg_t_0 = __mbt_aa_20452; mbt_compat::mbt_debug_tuple([{ let __mbt_dbg_t_1 = __mbt_dbg_t_0.0; mbt_compat::mbt_debug_tuple([{ let __mbt_dbg_t_11 = __mbt_dbg_t_1.0; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_11.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_11.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_11.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_11.3))]) }, { let __mbt_dbg_t_12 = __mbt_dbg_t_1.1; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_12.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_12.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_12.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_12.3))]) }]) }, { let __mbt_dbg_t_2 = __mbt_dbg_t_0.1; mbt_compat::mbt_debug_tuple([{ let __mbt_dbg_t_21 = __mbt_dbg_t_2.0; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_21.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_21.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_21.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_21.3))]) }, { let __mbt_dbg_t_22 = __mbt_dbg_t_2.1; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_22.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_22.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_22.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_22.3))]) }]) }]) }), __mbt_aa_20453, "panel_nodes_wbtest.mbt:498") }
+  ); mbt_compat::inspect_eq(mbt_compat::mbt_debug_render_unpruned({ let __mbt_dbg_t_0 = __mbt_aa_20456; mbt_compat::mbt_debug_tuple([{ let __mbt_dbg_t_1 = __mbt_dbg_t_0.0; mbt_compat::mbt_debug_tuple([{ let __mbt_dbg_t_11 = __mbt_dbg_t_1.0; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_11.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_11.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_11.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_11.3))]) }, { let __mbt_dbg_t_12 = __mbt_dbg_t_1.1; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_12.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_12.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_12.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_12.3))]) }]) }, { let __mbt_dbg_t_2 = __mbt_dbg_t_0.1; mbt_compat::mbt_debug_tuple([{ let __mbt_dbg_t_21 = __mbt_dbg_t_2.0; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_21.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_21.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_21.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_21.3))]) }, { let __mbt_dbg_t_22 = __mbt_dbg_t_2.1; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_22.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_22.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_22.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_22.3))]) }]) }]) }), __mbt_aa_20457, "panel_nodes_wbtest.mbt:498") }
 }
 
 ///|
@@ -521,14 +521,14 @@ test "a panel whose body says its field is typed in as it opens: that field has 
       sf::words_node(v, fn() { "说明" }, fn() { sf::meta }, loc="src/sfapp/panel_nodes_wbtest.mbt:528:7-528:58@stillfail") |> ignore
     })
     t.run_for(ui::move_most_ms)
-    { let __mbt_aa_20454 = t.focus_said().starts_with("TextField \"名字\""); let __mbt_aa_20455 : String = "\{at}: \{t.focus_said()}"; if !(__mbt_aa_20454) { panic("assertion failed at panel_nodes_wbtest.mbt:531: " + __mbt_aa_20455) } }
+    { let __mbt_aa_20458 = t.focus_said().starts_with("TextField \"名字\""); let __mbt_aa_20459 : String = "\{at}: \{t.focus_said()}"; if !(__mbt_aa_20458) { panic("assertion failed at panel_nodes_wbtest.mbt:531: " + __mbt_aa_20459) } }
     if platform == 2 {
-      { let __mbt_aa_20456 = t.ime().0; let __mbt_aa_20457 : String = "\{at}: the input method"; if !(__mbt_aa_20456) { panic("assertion failed at panel_nodes_wbtest.mbt:533: " + __mbt_aa_20457) } }
+      { let __mbt_aa_20460 = t.ime().0; let __mbt_aa_20461 : String = "\{at}: the input method"; if !(__mbt_aa_20460) { panic("assertion failed at panel_nodes_wbtest.mbt:533: " + __mbt_aa_20461) } }
     }
     t.key(ui::key_escape)
     t.run_for(ui::move_most_ms)
-    { let __mbt_aa_20458 = sf::presenter_visible(); let __mbt_aa_20459 : String = "\{at}: gone"; if __mbt_aa_20458 { panic("assertion failed at panel_nodes_wbtest.mbt:537: " + __mbt_aa_20459) } }
-    { let __mbt_aa_20460 = t.focus_said(); let __mbt_aa_20461 = was; let __mbt_aa_20462 : String = "\{at}: given back"; if !(__mbt_aa_20460 == __mbt_aa_20461) { panic("assert_eq failed at panel_nodes_wbtest.mbt:538" + ": " + __mbt_aa_20462) } }
+    { let __mbt_aa_20462 = sf::presenter_visible(); let __mbt_aa_20463 : String = "\{at}: gone"; if __mbt_aa_20462 { panic("assertion failed at panel_nodes_wbtest.mbt:537: " + __mbt_aa_20463) } }
+    { let __mbt_aa_20464 = t.focus_said(); let __mbt_aa_20465 = was; let __mbt_aa_20466 : String = "\{at}: given back"; if !(__mbt_aa_20464 == __mbt_aa_20465) { panic("assert_eq failed at panel_nodes_wbtest.mbt:538" + ": " + __mbt_aa_20466) } }
   }
 }
 
@@ -545,17 +545,17 @@ test "a panel whose body says its search is at hand: that search has the keys as
       sf::words_node(v, fn() { "说明" }, fn() { sf::meta }, loc="src/sfapp/panel_nodes_wbtest.mbt:552:7-552:58@stillfail") |> ignore
     })
     t.run_for(ui::move_most_ms)
-    { let __mbt_aa_20463 = sf::presenter_visible(); let __mbt_aa_20464 : String = "\{at}: up"; if !(__mbt_aa_20463) { panic("assertion failed at panel_nodes_wbtest.mbt:555: " + __mbt_aa_20464) } }
+    { let __mbt_aa_20467 = sf::presenter_visible(); let __mbt_aa_20468 : String = "\{at}: up"; if !(__mbt_aa_20467) { panic("assertion failed at panel_nodes_wbtest.mbt:555: " + __mbt_aa_20468) } }
     if w < 600.0 || platform == 2 {
-      { let __mbt_aa_20465 = t.focus_said().starts_with("TextField \"搜索\""); let __mbt_aa_20466 : String = "\{at}: \{t.focus_said()}"; if __mbt_aa_20465 { panic("assertion failed at panel_nodes_wbtest.mbt:557: " + __mbt_aa_20466) } }
-      { let __mbt_aa_20467 = t.ime().0; let __mbt_aa_20468 : String = "\{at}: the input method"; if __mbt_aa_20467 { panic("assertion failed at panel_nodes_wbtest.mbt:558: " + __mbt_aa_20468) } }
+      { let __mbt_aa_20469 = t.focus_said().starts_with("TextField \"搜索\""); let __mbt_aa_20470 : String = "\{at}: \{t.focus_said()}"; if __mbt_aa_20469 { panic("assertion failed at panel_nodes_wbtest.mbt:557: " + __mbt_aa_20470) } }
+      { let __mbt_aa_20471 = t.ime().0; let __mbt_aa_20472 : String = "\{at}: the input method"; if __mbt_aa_20471 { panic("assertion failed at panel_nodes_wbtest.mbt:558: " + __mbt_aa_20472) } }
     } else {
-      { let __mbt_aa_20469 = t.focus_said().starts_with("TextField \"搜索\""); let __mbt_aa_20470 : String = "\{at}: \{t.focus_said()}"; if !(__mbt_aa_20469) { panic("assertion failed at panel_nodes_wbtest.mbt:560: " + __mbt_aa_20470) } }
+      { let __mbt_aa_20473 = t.focus_said().starts_with("TextField \"搜索\""); let __mbt_aa_20474 : String = "\{at}: \{t.focus_said()}"; if !(__mbt_aa_20473) { panic("assertion failed at panel_nodes_wbtest.mbt:560: " + __mbt_aa_20474) } }
     }
     t.key(ui::key_escape)
     t.run_for(ui::move_most_ms)
-    { let __mbt_aa_20471 = sf::presenter_visible(); let __mbt_aa_20472 : String = "\{at}: gone"; if __mbt_aa_20471 { panic("assertion failed at panel_nodes_wbtest.mbt:564: " + __mbt_aa_20472) } }
-    { let __mbt_aa_20473 = t.focus_said(); let __mbt_aa_20474 = was; let __mbt_aa_20475 : String = "\{at}: given back"; if !(__mbt_aa_20473 == __mbt_aa_20474) { panic("assert_eq failed at panel_nodes_wbtest.mbt:565" + ": " + __mbt_aa_20475) } }
+    { let __mbt_aa_20475 = sf::presenter_visible(); let __mbt_aa_20476 : String = "\{at}: gone"; if __mbt_aa_20475 { panic("assertion failed at panel_nodes_wbtest.mbt:564: " + __mbt_aa_20476) } }
+    { let __mbt_aa_20477 = t.focus_said(); let __mbt_aa_20478 = was; let __mbt_aa_20479 : String = "\{at}: given back"; if !(__mbt_aa_20477 == __mbt_aa_20478) { panic("assert_eq failed at panel_nodes_wbtest.mbt:565" + ": " + __mbt_aa_20479) } }
   }
 }
 
@@ -580,24 +580,24 @@ test "大屏: a panel of nodes in steps: a step in slides in within the same dia
   steps_of_nodes(left)
   t.run_for(ui::move_most_ms)
   let dialog = t.get(.Dialog).id
-  { let __mbt_aa_20476 = t.query(.Button, label="返回") is Option::None; let __mbt_aa_20477 : String = "no back key on the first step"; if !(__mbt_aa_20476) { panic("assertion failed at panel_nodes_wbtest.mbt:590: " + __mbt_aa_20477) } }
+  { let __mbt_aa_20480 = t.query(.Button, label="返回") is Option::None; let __mbt_aa_20481 : String = "no back key on the first step"; if !(__mbt_aa_20480) { panic("assertion failed at panel_nodes_wbtest.mbt:590: " + __mbt_aa_20481) } }
   t.tap_text("下一步")
   t.run_for(ui::move_most_ms / 2.0)
-  { let __mbt_aa_20478 = mbt_compat::arr_filter(t.semantics(), fn(n) { n.role == .Dialog }).length(); let __mbt_aa_20479 = 1; let __mbt_aa_20480 : String = "one dialog, half way"; if !(__mbt_aa_20478 == __mbt_aa_20479) { panic("assert_eq failed at panel_nodes_wbtest.mbt:593" + ": " + __mbt_aa_20480) } }
+  { let __mbt_aa_20482 = mbt_compat::arr_filter(t.semantics(), fn(n) { n.role == .Dialog }).length(); let __mbt_aa_20483 = 1; let __mbt_aa_20484 : String = "one dialog, half way"; if !(__mbt_aa_20482 == __mbt_aa_20483) { panic("assert_eq failed at panel_nodes_wbtest.mbt:593" + ": " + __mbt_aa_20484) } }
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_20481 = t.get(.Dialog).id; let __mbt_aa_20482 = dialog; if !(__mbt_aa_20481 == __mbt_aa_20482) { panic("assert_eq failed at panel_nodes_wbtest.mbt:595") } }
-  { let __mbt_aa_20483 = t.find("节点的第二步") is Some(_) && t.find("下一步") is Option::None; if !(__mbt_aa_20483) { panic("assertion failed at panel_nodes_wbtest.mbt:596: expected true") } }
+  { let __mbt_aa_20485 = t.get(.Dialog).id; let __mbt_aa_20486 = dialog; if !(__mbt_aa_20485 == __mbt_aa_20486) { panic("assert_eq failed at panel_nodes_wbtest.mbt:595") } }
+  { let __mbt_aa_20487 = t.find("节点的第二步") is Some(_) && t.find("下一步") is Option::None; if !(__mbt_aa_20487) { panic("assertion failed at panel_nodes_wbtest.mbt:596: expected true") } }
   t.click(.Button, label="返回")
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_20484 = (t.get(.Dialog).id, t.find("下一步") is Some(_), t.find("节点的第二步") is Option::None, left.v); let __mbt_aa_20485 = (dialog, true, true, 1); if !(__mbt_aa_20484 == __mbt_aa_20485) { panic("assert_eq failed at panel_nodes_wbtest.mbt:599") } }
+  { let __mbt_aa_20488 = (t.get(.Dialog).id, t.find("下一步") is Some(_), t.find("节点的第二步") is Option::None, left.v); let __mbt_aa_20489 = (dialog, true, true, 1); if !(__mbt_aa_20488 == __mbt_aa_20489) { panic("assert_eq failed at panel_nodes_wbtest.mbt:599") } }
   t.tap_text("下一步")
   t.run_for(ui::move_most_ms)
   t.key(ui::key_escape)
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_20486 = (t.find("下一步") is Some(_), left.v, sf::presenting()); let __mbt_aa_20487 = (true, 2, true); if !(__mbt_aa_20486 == __mbt_aa_20487) { panic("assert_eq failed at panel_nodes_wbtest.mbt:604") } }
+  { let __mbt_aa_20490 = (t.find("下一步") is Some(_), left.v, sf::presenting()); let __mbt_aa_20491 = (true, 2, true); if !(__mbt_aa_20490 == __mbt_aa_20491) { panic("assert_eq failed at panel_nodes_wbtest.mbt:604") } }
   t.key(ui::key_escape)
   t.run_for(motion::pop_out_ms)
-  { let __mbt_aa_20488 = sf::presenting(); if __mbt_aa_20488 { panic("assertion failed at panel_nodes_wbtest.mbt:607: expected false") } }
+  { let __mbt_aa_20492 = sf::presenting(); if __mbt_aa_20492 { panic("assertion failed at panel_nodes_wbtest.mbt:607: expected false") } }
 }
 
 ///|
@@ -608,8 +608,8 @@ test "小屏: a panel of nodes in steps: a step in is a page of the same sheet, 
   t.run_for(sheet_way_ms(t))
   t.tap_text("下一步")
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_20489 = t.find("节点的第二步") is Some(_) && t.query(.Button, label="返回") is Some(_); let __mbt_aa_20490 : String = t.semantics_dump(); if !(__mbt_aa_20489) { panic("assertion failed at panel_nodes_wbtest.mbt:618: " + __mbt_aa_20490) } }
+  { let __mbt_aa_20493 = t.find("节点的第二步") is Some(_) && t.query(.Button, label="返回") is Some(_); let __mbt_aa_20494 : String = t.semantics_dump(); if !(__mbt_aa_20493) { panic("assertion failed at panel_nodes_wbtest.mbt:618: " + __mbt_aa_20494) } }
   t.back()
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_20491 = (t.find("下一步") is Some(_), left.v, sf::presenting()); let __mbt_aa_20492 = (true, 1, true); if !(__mbt_aa_20491 == __mbt_aa_20492) { panic("assert_eq failed at panel_nodes_wbtest.mbt:621") } }
+  { let __mbt_aa_20495 = (t.find("下一步") is Some(_), left.v, sf::presenting()); let __mbt_aa_20496 = (true, 1, true); if !(__mbt_aa_20495 == __mbt_aa_20496) { panic("assert_eq failed at panel_nodes_wbtest.mbt:621") } }
 }

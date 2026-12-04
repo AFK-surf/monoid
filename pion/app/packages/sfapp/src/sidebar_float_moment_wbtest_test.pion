@@ -2,7 +2,7 @@
 // source: sidebar_float_moment_wbtest.mbt
 // target: native
 // mbt2pion_commit: fec22e3e48e3077962e8613abb1db89de37c5acf
-// toolchain_lock: e326f72671daf5c7064c3b42fbb3caad768fcf3b8bd6a3fe197ec95713603657
+// toolchain_lock: 11b5cc63a05cfa8598f433beca8668d9be9e8e18b845811568c30c40ee447060
 // source_commit: f76cc3ed7f9c65321b85d57be777a3cfddb9205f
 // api_map_sha256: 5353ca3b09bc2d76765310b5aa04e253d1d8a1c44dfc9e7dcc0cf6f2b2b5599c
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
@@ -28,15 +28,15 @@ test "大屏 on a Mac: pinning and floating the sidebar keep the list at its pos
   // The press starts the move at this same moment; its first frame must still have the list where it was.
   let open = list_y()
   press_lit()
-  { let __mbt_aa_27827 = sfdesk::wide.folded.get() && sfdesk::wide.peeking.get(); if !(__mbt_aa_27827) { panic("assertion failed at sidebar_float_moment_wbtest.mbt:15: expected true") } }
+  { let __mbt_aa_27831 = sfdesk::wide.folded.get() && sfdesk::wide.peeking.get(); if !(__mbt_aa_27831) { panic("assertion failed at sidebar_float_moment_wbtest.mbt:15: expected true") } }
   let floating_start = list_y()
-  { let __mbt_aa_27828 = (floating_start - open).abs() < 0.5; let __mbt_aa_27829 : String = "open \{mbt_compat::double_to_string(open)}, floating starts \{mbt_compat::double_to_string(floating_start)}"; if !(__mbt_aa_27828) { panic("assertion failed at sidebar_float_moment_wbtest.mbt:17: " + __mbt_aa_27829) } }
+  { let __mbt_aa_27832 = (floating_start - open).abs() < 0.5; let __mbt_aa_27833 : String = "open \{mbt_compat::double_to_string(open)}, floating starts \{mbt_compat::double_to_string(floating_start)}"; if !(__mbt_aa_27832) { panic("assertion failed at sidebar_float_moment_wbtest.mbt:17: " + __mbt_aa_27833) } }
   t.run_for(ui::move_most_ms)
   let floating = list_y()
   press_lit()
-  { let __mbt_aa_27830 = sfdesk::wide.folded.get(); if __mbt_aa_27830 { panic("assertion failed at sidebar_float_moment_wbtest.mbt:21: expected false") } }
+  { let __mbt_aa_27834 = sfdesk::wide.folded.get(); if __mbt_aa_27834 { panic("assertion failed at sidebar_float_moment_wbtest.mbt:21: expected false") } }
   let open_start = list_y()
-  { let __mbt_aa_27831 = (open_start - floating).abs() < 0.5; let __mbt_aa_27832 : String = "floating \{mbt_compat::double_to_string(floating)}, open starts \{mbt_compat::double_to_string(open_start)}"; if !(__mbt_aa_27831) { panic("assertion failed at sidebar_float_moment_wbtest.mbt:23: " + __mbt_aa_27832) } }
+  { let __mbt_aa_27835 = (open_start - floating).abs() < 0.5; let __mbt_aa_27836 : String = "floating \{mbt_compat::double_to_string(floating)}, open starts \{mbt_compat::double_to_string(open_start)}"; if !(__mbt_aa_27835) { panic("assertion failed at sidebar_float_moment_wbtest.mbt:23: " + __mbt_aa_27836) } }
 }
 
 ///|
@@ -69,8 +69,8 @@ fn floating_rail_stays_between(seen : Array[Array[(Double, Double)]]) -> Unit {
     for i, p in places {
       let a = first[i]
       let b = last[i]
-      { let __mbt_aa_27833 = p.0 >= sf::dmin(a.0, b.0) - 0.75 && p.0 <= sf::dmax(a.0, b.0) + 0.75 &&
-        p.1 >= sf::dmin(a.1, b.1) - 0.75 && p.1 <= sf::dmax(a.1, b.1) + 0.75; let __mbt_aa_27834 : String = "icon \{i}, frame \{frame}: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = p; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1))]) })}, endpoints \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = a; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1))]) })} and \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = b; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1))]) })}"; if !(__mbt_aa_27833) { panic("assertion failed at sidebar_float_moment_wbtest.mbt:56: " + __mbt_aa_27834) } }
+      { let __mbt_aa_27837 = p.0 >= sf::dmin(a.0, b.0) - 0.75 && p.0 <= sf::dmax(a.0, b.0) + 0.75 &&
+        p.1 >= sf::dmin(a.1, b.1) - 0.75 && p.1 <= sf::dmax(a.1, b.1) + 0.75; let __mbt_aa_27838 : String = "icon \{i}, frame \{frame}: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = p; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1))]) })}, endpoints \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = a; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1))]) })} and \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = b; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1))]) })}"; if !(__mbt_aa_27837) { panic("assertion failed at sidebar_float_moment_wbtest.mbt:56: " + __mbt_aa_27838) } }
     }
   }
 }
@@ -83,24 +83,24 @@ test "大屏 on a Mac: the bell and rail icons move continuously between open an
     t.tap(x + w / 2.0, y + h / 2.0)
   }
   press_lit()
-  { let __mbt_aa_27835 = sfdesk::wide.folded.get() && sfdesk::wide.peeking.get(); if !(__mbt_aa_27835) { panic("assertion failed at sidebar_float_moment_wbtest.mbt:73: expected true") } }
+  { let __mbt_aa_27839 = sfdesk::wide.folded.get() && sfdesk::wide.peeking.get(); if !(__mbt_aa_27839) { panic("assertion failed at sidebar_float_moment_wbtest.mbt:73: expected true") } }
   floating_rail_stays_between(floating_rail_trace(t))
   press_lit()
-  { let __mbt_aa_27836 = sfdesk::wide.folded.get(); if __mbt_aa_27836 { panic("assertion failed at sidebar_float_moment_wbtest.mbt:76: expected false") } }
+  { let __mbt_aa_27840 = sfdesk::wide.folded.get(); if __mbt_aa_27840 { panic("assertion failed at sidebar_float_moment_wbtest.mbt:76: expected false") } }
   floating_rail_stays_between(floating_rail_trace(t))
 }
 
 ///|
 fn with_glass_solid(solid : Bool, body : () -> Unit) -> Unit {
   ui::set_glass_solid(Some(solid))
-  let __mbt_defer_fn_27837 = fn() -> Unit {
+  let __mbt_defer_fn_27841 = fn() -> Unit {
     ui::set_glass_solid(Option::None)
     ()
   }
 
-  let __mbt_defer_res_27838 = body()
-  __mbt_defer_fn_27837()
-  __mbt_defer_res_27838
+  let __mbt_defer_res_27842 = body()
+  __mbt_defer_fn_27841()
+  __mbt_defer_res_27842
 }
 
 ///|
@@ -125,22 +125,22 @@ test "大屏: peeking liquid-glass sidebar drops tinted scrim, fades list edges,
     })
   }
   // 1. Docked open sidebar: opaque ground keeps top scroll-edge scrim, zero drawer glass, zero list fade.
-  { let __mbt_aa_27839 = side_scrims().length() >= 1; let __mbt_aa_27840 : String = "docked open sidebar should keep its top scroll-edge scrim"; if !(__mbt_aa_27839) { panic("assertion failed at sidebar_float_moment_wbtest.mbt:109: " + __mbt_aa_27840) } }
-  { let __mbt_aa_27841 = drawer_glass().length(); let __mbt_aa_27842 = 0; let __mbt_aa_27843 : String = "docked open sidebar must not emit liquid drawer glass"; if !(__mbt_aa_27841 == __mbt_aa_27842) { panic("assert_eq failed at sidebar_float_moment_wbtest.mbt:110" + ": " + __mbt_aa_27843) } }
-  { let __mbt_aa_27844 = side_lists_nodes().length(); let __mbt_aa_27845 = 0; let __mbt_aa_27846 : String = "docked open sidebar list must not apply glass edge fade"; if !(__mbt_aa_27844 == __mbt_aa_27845) { panic("assert_eq failed at sidebar_float_moment_wbtest.mbt:111" + ": " + __mbt_aa_27846) } }
+  { let __mbt_aa_27843 = side_scrims().length() >= 1; let __mbt_aa_27844 : String = "docked open sidebar should keep its top scroll-edge scrim"; if !(__mbt_aa_27843) { panic("assertion failed at sidebar_float_moment_wbtest.mbt:109: " + __mbt_aa_27844) } }
+  { let __mbt_aa_27845 = drawer_glass().length(); let __mbt_aa_27846 = 0; let __mbt_aa_27847 : String = "docked open sidebar must not emit liquid drawer glass"; if !(__mbt_aa_27845 == __mbt_aa_27846) { panic("assert_eq failed at sidebar_float_moment_wbtest.mbt:110" + ": " + __mbt_aa_27847) } }
+  { let __mbt_aa_27848 = side_lists_nodes().length(); let __mbt_aa_27849 = 0; let __mbt_aa_27850 : String = "docked open sidebar list must not apply glass edge fade"; if !(__mbt_aa_27848 == __mbt_aa_27849) { panic("assert_eq failed at sidebar_float_moment_wbtest.mbt:111" + ": " + __mbt_aa_27850) } }
   // Docked open rail hung rings (red dot on 对话 / workspace blue dot) paint opaque ground (alpha == 0xFF).
   let open_rings = mbt_compat::arr_filter(sidebar_drawn_in("sfdesk/rail_node.mbt"), fn(d) {
     d.w >= 10.0 && d.w <= 16.0 && d.h >= 10.0 && d.h <= 16.0 && d.ground != 0L
   })
-  { let __mbt_aa_27847 = open_rings.length() >= 1; let __mbt_aa_27848 : String = "docked open rail must have at least one opaque badge ring"; if !(__mbt_aa_27847) { panic("assertion failed at sidebar_float_moment_wbtest.mbt:116: " + __mbt_aa_27848) } }
+  { let __mbt_aa_27851 = open_rings.length() >= 1; let __mbt_aa_27852 : String = "docked open rail must have at least one opaque badge ring"; if !(__mbt_aa_27851) { panic("assertion failed at sidebar_float_moment_wbtest.mbt:116: " + __mbt_aa_27852) } }
   for r in open_rings {
-    { let __mbt_aa_27849 = r.ground & 0xFFL; let __mbt_aa_27850 = 0xFFL; let __mbt_aa_27851 : String = "docked open rail badge ring must be opaque"; if !(__mbt_aa_27849 == __mbt_aa_27850) { panic("assert_eq failed at sidebar_float_moment_wbtest.mbt:118" + ": " + __mbt_aa_27851) } }
+    { let __mbt_aa_27853 = r.ground & 0xFFL; let __mbt_aa_27854 = 0xFFL; let __mbt_aa_27855 : String = "docked open rail badge ring must be opaque"; if !(__mbt_aa_27853 == __mbt_aa_27854) { panic("assert_eq failed at sidebar_float_moment_wbtest.mbt:118" + ": " + __mbt_aa_27855) } }
   }
 
   // 2. Step frame-by-frame across open -> floating transition: verify visual clip edge tracks band without double drawn_off shift.
   let (bx, by, bw, bh) = mbt_compat::opt_unwrap(t.query(.Button, label="对话")).rect
   t.tap(bx + bw / 2.0, by + bh / 2.0)
-  { let __mbt_aa_27852 = sfdesk::wide.folded.get() && sfdesk::wide.peeking.get(); if !(__mbt_aa_27852) { panic("assertion failed at sidebar_float_moment_wbtest.mbt:124: expected true") } }
+  { let __mbt_aa_27856 = sfdesk::wide.folded.get() && sfdesk::wide.peeking.get(); if !(__mbt_aa_27856) { panic("assertion failed at sidebar_float_moment_wbtest.mbt:124: expected true") } }
   let mut checked_frames = 0
   let fold_start = t.time()
   for i in 1..=24 {
@@ -152,41 +152,41 @@ test "大屏: peeking liquid-glass sidebar drops tinted scrim, fades list edges,
       let new_r = mbt_compat::opt_unwrap(t.rect_of("新建对话"))
       // Clip top (`d.y`) must stay at or below the bottom of the 新建对话 button text (zero overlap during fold)
       // and must never drift far below the band due to double-applied `drawn_off`.
-      { let __mbt_aa_27853 = d.y >= new_r.1 + new_r.3 - 1.5 && d.y <= new_r.1 + new_r.3 + 16.0; let __mbt_aa_27854 : String = "lists clip top (\{mbt_compat::double_to_string(d.y)}) drifted from 新建对话 bottom (\{mbt_compat::double_to_string(new_r.1 + new_r.3)}) during fold"; if !(__mbt_aa_27853) { panic("assertion failed at sidebar_float_moment_wbtest.mbt:136: " + __mbt_aa_27854) } }
+      { let __mbt_aa_27857 = d.y >= new_r.1 + new_r.3 - 1.5 && d.y <= new_r.1 + new_r.3 + 16.0; let __mbt_aa_27858 : String = "lists clip top (\{mbt_compat::double_to_string(d.y)}) drifted from 新建对话 bottom (\{mbt_compat::double_to_string(new_r.1 + new_r.3)}) during fold"; if !(__mbt_aa_27857) { panic("assertion failed at sidebar_float_moment_wbtest.mbt:136: " + __mbt_aa_27858) } }
     }
   }
-  { let __mbt_aa_27855 = checked_frames >= 12; let __mbt_aa_27856 : String = "expected >= 12 animated glass frames checked during fold, got \{checked_frames}"; if !(__mbt_aa_27855) { panic("assertion failed at sidebar_float_moment_wbtest.mbt:142: " + __mbt_aa_27856) } }
+  { let __mbt_aa_27859 = checked_frames >= 12; let __mbt_aa_27860 : String = "expected >= 12 animated glass frames checked during fold, got \{checked_frames}"; if !(__mbt_aa_27859) { panic("assertion failed at sidebar_float_moment_wbtest.mbt:142: " + __mbt_aa_27860) } }
   t.run_for(ui::move_most_ms)
 
   // 3. Settled peeking liquid-glass drawer: single-layer drawer glass, zero tinted scrim, 10pt top fade, transparent rail badge rings.
-  { let __mbt_aa_27857 = drawer_glass().length(); let __mbt_aa_27858 = 1; let __mbt_aa_27859 : String = "peeking sidebar must emit its single-layer liquid drawer glass"; if !(__mbt_aa_27857 == __mbt_aa_27858) { panic("assert_eq failed at sidebar_float_moment_wbtest.mbt:146" + ": " + __mbt_aa_27859) } }
-  { let __mbt_aa_27860 = side_scrims().length(); let __mbt_aa_27861 = 0; let __mbt_aa_27862 : String = "peeking liquid-glass sidebar must not paint a tinted scroll-edge scrim"; if !(__mbt_aa_27860 == __mbt_aa_27861) { panic("assert_eq failed at sidebar_float_moment_wbtest.mbt:147" + ": " + __mbt_aa_27862) } }
+  { let __mbt_aa_27861 = drawer_glass().length(); let __mbt_aa_27862 = 1; let __mbt_aa_27863 : String = "peeking sidebar must emit its single-layer liquid drawer glass"; if !(__mbt_aa_27861 == __mbt_aa_27862) { panic("assert_eq failed at sidebar_float_moment_wbtest.mbt:146" + ": " + __mbt_aa_27863) } }
+  { let __mbt_aa_27864 = side_scrims().length(); let __mbt_aa_27865 = 0; let __mbt_aa_27866 : String = "peeking liquid-glass sidebar must not paint a tinted scroll-edge scrim"; if !(__mbt_aa_27864 == __mbt_aa_27865) { panic("assert_eq failed at sidebar_float_moment_wbtest.mbt:147" + ": " + __mbt_aa_27866) } }
   let tree = mbt_compat::opt_unwrap(ui::view_tree())
   let faded = side_lists_nodes()
-  { let __mbt_aa_27863 = faded.length(); let __mbt_aa_27864 = 1; let __mbt_aa_27865 : String = "expected exactly 1 faded sidebar lists node"; if !(__mbt_aa_27863 == __mbt_aa_27864) { panic("assert_eq failed at sidebar_float_moment_wbtest.mbt:150" + ": " + __mbt_aa_27865) } }
+  { let __mbt_aa_27867 = faded.length(); let __mbt_aa_27868 = 1; let __mbt_aa_27869 : String = "expected exactly 1 faded sidebar lists node"; if !(__mbt_aa_27867 == __mbt_aa_27868) { panic("assert_eq failed at sidebar_float_moment_wbtest.mbt:150" + ": " + __mbt_aa_27869) } }
   let f = tree.fades_of(faded[0].id)
-  { let __mbt_aa_27866 = (f.1 - 10.0).abs() < 0.01; let __mbt_aa_27867 : String = "expected 10pt mouse top fade, got \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = f; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.3))]) })}"; if !(__mbt_aa_27866) { panic("assertion failed at sidebar_float_moment_wbtest.mbt:152: " + __mbt_aa_27867) } }
+  { let __mbt_aa_27870 = (f.1 - 10.0).abs() < 0.01; let __mbt_aa_27871 : String = "expected 10pt mouse top fade, got \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = f; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.3))]) })}"; if !(__mbt_aa_27870) { panic("assertion failed at sidebar_float_moment_wbtest.mbt:152: " + __mbt_aa_27871) } }
   let peek_opaque_rings = mbt_compat::arr_filter(sidebar_drawn_in("sfdesk/rail_node.mbt"), fn(d) {
     d.w >= 10.0 && d.w <= 16.0 && d.h >= 10.0 && d.h <= 16.0 && d.ground != 0L
   })
-  { let __mbt_aa_27868 = peek_opaque_rings.length(); let __mbt_aa_27869 = 0; let __mbt_aa_27870 : String = "peeking liquid-glass rail badge rings must fade to transparent (0L)"; if !(__mbt_aa_27868 == __mbt_aa_27869) { panic("assert_eq failed at sidebar_float_moment_wbtest.mbt:156" + ": " + __mbt_aa_27870) } }
+  { let __mbt_aa_27872 = peek_opaque_rings.length(); let __mbt_aa_27873 = 0; let __mbt_aa_27874 : String = "peeking liquid-glass rail badge rings must fade to transparent (0L)"; if !(__mbt_aa_27872 == __mbt_aa_27873) { panic("assert_eq failed at sidebar_float_moment_wbtest.mbt:156" + ": " + __mbt_aa_27874) } }
   let new_y = mbt_compat::opt_unwrap(t.rect_of("新建对话"))
   let today_y = mbt_compat::opt_unwrap(t.rect_of("今天"))
-  { let __mbt_aa_27871 = today_y.1 > new_y.1 + new_y.3; let __mbt_aa_27872 : String = "今天 (\{mbt_compat::double_to_string(today_y.1)}) must stay below 新建对话 (\{mbt_compat::double_to_string(new_y.1 + new_y.3)})"; if !(__mbt_aa_27871) { panic("assertion failed at sidebar_float_moment_wbtest.mbt:159: " + __mbt_aa_27872) } }
+  { let __mbt_aa_27875 = today_y.1 > new_y.1 + new_y.3; let __mbt_aa_27876 : String = "今天 (\{mbt_compat::double_to_string(today_y.1)}) must stay below 新建对话 (\{mbt_compat::double_to_string(new_y.1 + new_y.3)})"; if !(__mbt_aa_27875) { panic("assertion failed at sidebar_float_moment_wbtest.mbt:159: " + __mbt_aa_27876) } }
   let audit = mbt_compat::arr_filter(t.audit(), fn(f) { !f.starts_with("apart:") })
-  { let __mbt_aa_27873 = audit; let __mbt_aa_27874 : String = "peeking glass sidebar audit: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = audit; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_27873 == []) { panic("assert_eq failed at sidebar_float_moment_wbtest.mbt:161" + ": " + __mbt_aa_27874) } }
+  { let __mbt_aa_27877 = audit; let __mbt_aa_27878 : String = "peeking glass sidebar audit: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = audit; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_27877 == []) { panic("assert_eq failed at sidebar_float_moment_wbtest.mbt:161" + ": " + __mbt_aa_27878) } }
 
   // 4. Scroll the peeking sidebar down: clip top stays pinned below 新建对话 and scrolled rows stay clipped below it.
   let clip_y_before = faded[0].y
   t.wheel(180.0, 260.0, 280.0)
   t.run_for(ui::move_most_ms)
   let faded_after = side_lists_nodes()
-  { let __mbt_aa_27875 = faded_after.length(); let __mbt_aa_27876 = 1; if !(__mbt_aa_27875 == __mbt_aa_27876) { panic("assert_eq failed at sidebar_float_moment_wbtest.mbt:168") } }
-  { let __mbt_aa_27877 = (faded_after[0].y - clip_y_before).abs() < 0.5; let __mbt_aa_27878 : String = "lists clip top must not move on scroll"; if !(__mbt_aa_27877) { panic("assertion failed at sidebar_float_moment_wbtest.mbt:169: " + __mbt_aa_27878) } }
+  { let __mbt_aa_27879 = faded_after.length(); let __mbt_aa_27880 = 1; if !(__mbt_aa_27879 == __mbt_aa_27880) { panic("assert_eq failed at sidebar_float_moment_wbtest.mbt:168") } }
+  { let __mbt_aa_27881 = (faded_after[0].y - clip_y_before).abs() < 0.5; let __mbt_aa_27882 : String = "lists clip top must not move on scroll"; if !(__mbt_aa_27881) { panic("assertion failed at sidebar_float_moment_wbtest.mbt:169: " + __mbt_aa_27882) } }
   let new_after = mbt_compat::opt_unwrap(t.rect_of("新建对话"))
-  { let __mbt_aa_27879 = faded_after[0].y >= new_after.1 + new_after.3 - 1.5; let __mbt_aa_27880 : String = "scrolled clip top (\{mbt_compat::double_to_string(faded_after[0].y)}) must not intrude into 新建对话 (\{mbt_compat::double_to_string(new_after.1 + new_after.3)})"; if !(__mbt_aa_27879) { panic("assertion failed at sidebar_float_moment_wbtest.mbt:171: " + __mbt_aa_27880) } }
+  { let __mbt_aa_27883 = faded_after[0].y >= new_after.1 + new_after.3 - 1.5; let __mbt_aa_27884 : String = "scrolled clip top (\{mbt_compat::double_to_string(faded_after[0].y)}) must not intrude into 新建对话 (\{mbt_compat::double_to_string(new_after.1 + new_after.3)})"; if !(__mbt_aa_27883) { panic("assertion failed at sidebar_float_moment_wbtest.mbt:171: " + __mbt_aa_27884) } }
   let audit_scrolled = mbt_compat::arr_filter(t.audit(), fn(f) { !f.starts_with("apart:") })
-  { let __mbt_aa_27881 = audit_scrolled; let __mbt_aa_27882 : String = "scrolled peeking glass sidebar audit: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = audit_scrolled; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_27881 == []) { panic("assert_eq failed at sidebar_float_moment_wbtest.mbt:176" + ": " + __mbt_aa_27882) } }
+  { let __mbt_aa_27885 = audit_scrolled; let __mbt_aa_27886 : String = "scrolled peeking glass sidebar audit: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = audit_scrolled; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_27885 == []) { panic("assert_eq failed at sidebar_float_moment_wbtest.mbt:176" + ": " + __mbt_aa_27886) } }
 
   // 5. Under MBUI_GLASS=solid, peeking drawer degrades cleanly: zero glass, zero list fade, opaque rail badge rings.
   let ts = wide_tester([], mode="chat", window_inset=true)
@@ -195,13 +195,13 @@ test "大屏: peeking liquid-glass sidebar drops tinted scrim, fades list edges,
     let (sbx, sby, sbw, sbh) = mbt_compat::opt_unwrap(ts.query(.Button, label="对话")).rect
     ts.tap(sbx + sbw / 2.0, sby + sbh / 2.0)
     ts.run_for(ui::move_most_ms)
-    { let __mbt_aa_27883 = sfdesk::wide.folded.get() && sfdesk::wide.peeking.get(); if !(__mbt_aa_27883) { panic("assertion failed at sidebar_float_moment_wbtest.mbt:185: expected true") } }
-    { let __mbt_aa_27884 = ts.drawn_glass(); let __mbt_aa_27885 : String = "solid glass mode must emit zero glass"; if !(__mbt_aa_27884 == []) { panic("assert_eq failed at sidebar_float_moment_wbtest.mbt:186" + ": " + __mbt_aa_27885) } }
-    { let __mbt_aa_27886 = side_lists_nodes().length(); let __mbt_aa_27887 = 0; let __mbt_aa_27888 : String = "solid glass mode must disable glass list fade"; if !(__mbt_aa_27886 == __mbt_aa_27887) { panic("assert_eq failed at sidebar_float_moment_wbtest.mbt:187" + ": " + __mbt_aa_27888) } }
+    { let __mbt_aa_27887 = sfdesk::wide.folded.get() && sfdesk::wide.peeking.get(); if !(__mbt_aa_27887) { panic("assertion failed at sidebar_float_moment_wbtest.mbt:185: expected true") } }
+    { let __mbt_aa_27888 = ts.drawn_glass(); let __mbt_aa_27889 : String = "solid glass mode must emit zero glass"; if !(__mbt_aa_27888 == []) { panic("assert_eq failed at sidebar_float_moment_wbtest.mbt:186" + ": " + __mbt_aa_27889) } }
+    { let __mbt_aa_27890 = side_lists_nodes().length(); let __mbt_aa_27891 = 0; let __mbt_aa_27892 : String = "solid glass mode must disable glass list fade"; if !(__mbt_aa_27890 == __mbt_aa_27891) { panic("assert_eq failed at sidebar_float_moment_wbtest.mbt:187" + ": " + __mbt_aa_27892) } }
     let solid_rings = mbt_compat::arr_filter(sidebar_drawn_in("sfdesk/rail_node.mbt"), fn(d) {
       d.w >= 10.0 && d.w <= 16.0 && d.h >= 10.0 && d.h <= 16.0 && d.ground != 0L
     })
-    { let __mbt_aa_27889 = solid_rings.length() >= 1; let __mbt_aa_27890 : String = "solid glass mode must restore opaque rail badge rings"; if !(__mbt_aa_27889) { panic("assertion failed at sidebar_float_moment_wbtest.mbt:191: " + __mbt_aa_27890) } }
+    { let __mbt_aa_27893 = solid_rings.length() >= 1; let __mbt_aa_27894 : String = "solid glass mode must restore opaque rail badge rings"; if !(__mbt_aa_27893) { panic("assertion failed at sidebar_float_moment_wbtest.mbt:191: " + __mbt_aa_27894) } }
   })
 }
 
@@ -212,7 +212,7 @@ test "大屏: project-grouped peeking glass sidebar uses glass surface ground fo
   let (bx, by, bw, bh) = mbt_compat::opt_unwrap(t.query(.Button, label="对话")).rect
   t.tap(bx + bw / 2.0, by + bh / 2.0)
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_27891 = sfdesk::wide.folded.get() && sfdesk::wide.peeking.get(); if !(__mbt_aa_27891) { panic("assertion failed at sidebar_float_moment_wbtest.mbt:202: expected true") } }
+  { let __mbt_aa_27895 = sfdesk::wide.folded.get() && sfdesk::wide.peeking.get(); if !(__mbt_aa_27895) { panic("assertion failed at sidebar_float_moment_wbtest.mbt:202: expected true") } }
   sticky_scroll_by(t, 180.0, 400.0, 620.0)
   let tree = mbt_compat::opt_unwrap(ui::view_tree())
   let bg = sf::theme().p.bg
@@ -220,12 +220,12 @@ test "大屏: project-grouped peeking glass sidebar uses glass surface ground fo
   let beige_sidebar_chrome = mbt_compat::arr_filter(sidebar_drawn_in("sfpages/sidebar_node.mbt"), fn(d) {
     d.w > 120.0 && d.ground == bg
   })
-  { let __mbt_aa_27892 = beige_sidebar_chrome.length(); let __mbt_aa_27893 = 0; let __mbt_aa_27894 : String = "grouped peeking glass sidebar must not paint opaque p.bg (\{bg}) on sticky headers or cap"; if !(__mbt_aa_27892 == __mbt_aa_27893) { panic("assert_eq failed at sidebar_float_moment_wbtest.mbt:210" + ": " + __mbt_aa_27894) } }
+  { let __mbt_aa_27896 = beige_sidebar_chrome.length(); let __mbt_aa_27897 = 0; let __mbt_aa_27898 : String = "grouped peeking glass sidebar must not paint opaque p.bg (\{bg}) on sticky headers or cap"; if !(__mbt_aa_27896 == __mbt_aa_27897) { panic("assert_eq failed at sidebar_float_moment_wbtest.mbt:210" + ": " + __mbt_aa_27898) } }
   // While top sticky header is docked, `lists` suppresses its top fade so `cap` seals [top_inset, top_edge] at 100% opacity.
   let faded_top = mbt_compat::arr_filter(sidebar_drawn_in("sfdesk/side_node.mbt"), fn(d) {
     d.h > 400.0 && tree.fades_of(d.id).1 > 0.0
   })
-  { let __mbt_aa_27895 = faded_top.length(); let __mbt_aa_27896 = 0; let __mbt_aa_27897 : String = "top fade must drop to 0 while a grouped sticky header is docked"; if !(__mbt_aa_27895 == __mbt_aa_27896) { panic("assert_eq failed at sidebar_float_moment_wbtest.mbt:219" + ": " + __mbt_aa_27897) } }
+  { let __mbt_aa_27899 = faded_top.length(); let __mbt_aa_27900 = 0; let __mbt_aa_27901 : String = "top fade must drop to 0 while a grouped sticky header is docked"; if !(__mbt_aa_27899 == __mbt_aa_27900) { panic("assert_eq failed at sidebar_float_moment_wbtest.mbt:219" + ": " + __mbt_aa_27901) } }
   let audit = mbt_compat::arr_filter(t.audit(), fn(f) { !f.starts_with("apart:") })
-  { let __mbt_aa_27898 = audit; let __mbt_aa_27899 : String = "grouped peeking glass sidebar audit: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = audit; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_27898 == []) { panic("assert_eq failed at sidebar_float_moment_wbtest.mbt:221" + ": " + __mbt_aa_27899) } }
+  { let __mbt_aa_27902 = audit; let __mbt_aa_27903 : String = "grouped peeking glass sidebar audit: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = audit; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_27902 == []) { panic("assert_eq failed at sidebar_float_moment_wbtest.mbt:221" + ": " + __mbt_aa_27903) } }
 }

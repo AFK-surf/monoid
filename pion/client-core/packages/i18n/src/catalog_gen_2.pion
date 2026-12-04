@@ -3,6 +3,8 @@
 
 pub fn catalog_entries_2(key : String) -> Option[LangEntries] {
   match key {
+    "core-views.spent.back" => Some(LangEntries::{ zh: CatalogEntry::Plain("{when}恢复"), zh_tw: CatalogEntry::Plain("{when}恢復"), en: CatalogEntry::Plain("Back {when}"), ja: CatalogEntry::Plain("{when}に回復"), ko: CatalogEntry::Plain("{when} 복구") })
+    "core-views.spent.text" => Some(LangEntries::{ zh: CatalogEntry::Plain("额度已用完"), zh_tw: CatalogEntry::Plain("額度已用完"), en: CatalogEntry::Plain("Out of quota"), ja: CatalogEntry::Plain("利用枠の上限"), ko: CatalogEntry::Plain("한도 소진") })
     "core-views.spent.until" => Some(LangEntries::{ zh: CatalogEntry::Plain("额度已用完 · {back}"), zh_tw: CatalogEntry::Plain("額度已用完 · {back}"), en: CatalogEntry::Plain("Out of quota · {back}"), ja: CatalogEntry::Plain("利用枠の上限 · {back}"), ko: CatalogEntry::Plain("한도 소진 · {back}") })
     "core-views.station.away" => Some(LangEntries::{ zh: CatalogEntry::Plain("离线：在该机器上打开 {name} 即可重新连接"), zh_tw: CatalogEntry::Plain("離線：在該機器上開啟 {name} 即可重新連線"), en: CatalogEntry::Plain("Offline: open {name} on that machine to reconnect"), ja: CatalogEntry::Plain("オフライン: そのマシンで {name} を開くと再接続できます"), ko: CatalogEntry::Plain("오프라인: 해당 기기에서 {name} 실행 시 다시 연결됩니다") })
     "core-views.station.away_network" => Some(LangEntries::{ zh: CatalogEntry::Plain("本机无法连接 {name} cloud，请检查当前设备网络"), zh_tw: CatalogEntry::Plain("本機無法連線至 {name} cloud，請檢查目前裝置網路"), en: CatalogEntry::Plain("Can't reach {name} cloud. Check this device's network."), ja: CatalogEntry::Plain("{name} cloud に接続できません。このデバイスのネットワークを確認してください。"), ko: CatalogEntry::Plain("{name} cloud에 연결할 수 없습니다. 현재 기기의 네트워크를 확인하세요.") })

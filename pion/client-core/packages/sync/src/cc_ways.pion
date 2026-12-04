@@ -293,50 +293,70 @@ fn ClientCore::call_ways_set(self : ClientCore, id : Int64, call_name : String, 
     }
   }
   let lost : Array[protocol::CoreError] = []
-  let ask : Array[(Int) -> Unit] = []
-  ask.push(fn(i : Int) -> Unit {
-    if i >= reached.length() {
-      if lost.length() > 0 {
-        self.reply_later(protocol::CoreEvent::Err(id, lost[0]))
-        return
-      }
-      // (none keeps them: on still.fail cloud, as before)
-      match self.call_station_op(id, call_name, params) {
-        Some(Some(ev)) => self.reply_later(ev)
-        _ => ()
-      }
+  self.ways_set_step(WaysSet::{ id, call_name, params, ws, body, reached, lost }, 0)
+  None
+}
+
+/// The `i`-th station reached asked to make the change; past the last, the last refusal said, or none keeping them,
+/// on still.fail cloud.
+fn ClientCore::ways_set_step(self : ClientCore, a : WaysSet, i : Int) -> Unit {
+  let id = a.id
+  let call_name = a.call_name
+  let params = a.params
+  let ws = a.ws
+  let body = a.body
+  let reached = a.reached
+  let lost = a.lost
+  if i >= reached.length() {
+    if lost.length() > 0 {
+      self.reply_later(protocol::CoreEvent::Err(id, lost[0]))
       return
     }
-    let address = reached[i]
-    let sent = self.station_send_k(address, "POST", "/ways", body, "ways-set", fn(got : StationGot) -> Unit {
-      match got {
-        StationGot::Answered(status, said) =>
-        if status >= 200 && status < 300 {
-          match views::kept_ways_of(said) {
-            Some(kept) => self.ways_keep(ws, kept)
-            None => ()
-          }
-          self.reply_later(protocol::CoreEvent::Ok(id, said, None))
-        } else if status >= 400 && status < 500 && status != 404 {
-          self.reply_later(protocol::CoreEvent::Err(id, self.station_refusal(status, said)))
-        } else {
-          if status != 404 {
-            lost.clear()
-            lost.push(self.station_refusal(status, said))
-          }
-          (ask[0])(i + 1)
+    // (none keeps them: on still.fail cloud, as before)
+    match self.call_station_op(id, call_name, params) {
+      Some(Some(ev)) => self.reply_later(ev)
+      _ => ()
+    }
+    return
+  }
+  let address = reached[i]
+  let sent = self.station_send_k(address, "POST", "/ways", body, "ways-set", fn(got : StationGot) -> Unit {
+    match got {
+      StationGot::Answered(status, said) =>
+      if status >= 200 && status < 300 {
+        match views::kept_ways_of(said) {
+          Some(kept) => self.ways_keep(ws, kept)
+          None => ()
         }
-        StationGot::NotAnswered(why) => {
+        self.reply_later(protocol::CoreEvent::Ok(id, said, None))
+      } else if status >= 400 && status < 500 && status != 404 {
+        self.reply_later(protocol::CoreEvent::Err(id, self.station_refusal(status, said)))
+      } else {
+        if status != 404 {
           lost.clear()
-          lost.push(protocol::CoreError::{ code: "mesh", message: why })
-          (ask[0])(i + 1)
+          lost.push(self.station_refusal(status, said))
         }
+        self.ways_set_step(a, i + 1)
       }
-    })
-    if !sent {
-      (ask[0])(i + 1)
+      StationGot::NotAnswered(why) => {
+        lost.clear()
+        lost.push(protocol::CoreError::{ code: "mesh", message: why })
+        self.ways_set_step(a, i + 1)
+      }
     }
   })
-  (ask[0])(0)
-  None
+  if !sent {
+    self.ways_set_step(a, i + 1)
+  }
+}
+
+/// What `workspace.setRelays` / `workspace.setWay` carry station to station.
+struct WaysSet {
+  id : Int64
+  call_name : String
+  params : base_codec::Json
+  ws : String
+  body : base_codec::Json
+  reached : Array[String]
+  lost : Array[protocol::CoreError]
 }

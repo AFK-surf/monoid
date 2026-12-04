@@ -249,7 +249,7 @@ export type HubOptions = {
   siteInstructions?: string;
   /// Whether moving to another station is on here (every station's; a test's may say not); on where none is said.
   moveOn?: () => boolean;
-  /// Whether workspace project classification (`FEATURES.projects`) is on here; off by default in tests unless enabled.
+  /// Whether workspace project classification is on here (on on every station since 2026-12-04; tests may override to false).
   projectsOn?: () => boolean;
   /// Home workspace id from `cloud.home()` (falls back to `workspaces()[0]`).
   homeWorkspace?: () => string | null;
@@ -921,7 +921,7 @@ export class Hub {
 
   /// Whether workspace project classification is enabled on this station.
   projectsOn(): boolean {
-    return this.options.projectsOn?.() ?? false;
+    return this.options.projectsOn?.() ?? true;
   }
 
   /// Whether this station is a rig-only node in workspace `ws`.
@@ -3000,7 +3000,7 @@ export class Hub {
       createdAt: now,
       lastActiveAt: now,
       ws: connect.workspace ?? null,
-      toldNotes: latestNote({ projectsOn: this.deps.projectsOn?.() ?? false }),
+      toldNotes: latestNote({ projectsOn: this.deps.projectsOn?.() ?? true }),
     });
     log.info("hub", "session created", { session: key, connect: connect.id, scope, runtime, model: model ?? "", profile: profile.id });
     const pool = boundFits.length > 0 ? boundFits : fits;

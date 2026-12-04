@@ -2,7 +2,7 @@
 // source: linger_wbtest.mbt
 // target: native
 // mbt2pion_commit: fec22e3e48e3077962e8613abb1db89de37c5acf
-// toolchain_lock: e326f72671daf5c7064c3b42fbb3caad768fcf3b8bd6a3fe197ec95713603657
+// toolchain_lock: 11b5cc63a05cfa8598f433beca8668d9be9e8e18b845811568c30c40ee447060
 // source_commit: f76cc3ed7f9c65321b85d57be777a3cfddb9205f
 // api_map_sha256: 5353ca3b09bc2d76765310b5aa04e253d1d8a1c44dfc9e7dcc0cf6f2b2b5599c
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
@@ -45,7 +45,7 @@ test "its turn over while another page covers its chat: gone meanwhile, not ther
   t.run_for(sffixture::fix_deliver_ms)
   t.wheel(195.0, 400.0, -600.0)
   t.run_for(sffixture::fix_answer_ms)
-  { let __mbt_aa_15668 = lingering(); let __mbt_aa_15669 = 0; if !(__mbt_aa_15668 == __mbt_aa_15669) { panic("assert_eq failed at linger_wbtest.mbt:33") } }
+  { let __mbt_aa_15672 = lingering(); let __mbt_aa_15673 = 0; if !(__mbt_aa_15672 == __mbt_aa_15673) { panic("assert_eq failed at linger_wbtest.mbt:33") } }
   // another page over the chat; its agent's turn over under it, a second gone by
   sfbase::app.nav.push(sfbase::Page::Settings)
   t.run_for(ui::move_most_ms)
@@ -53,8 +53,8 @@ test "its turn over while another page covers its chat: gone meanwhile, not ther
   t.back()
   t.draw()
   // the chat shown again: its activity went under the page
-  { let __mbt_aa_15670 = lingering(); let __mbt_aa_15671 = 0; if !(__mbt_aa_15670 == __mbt_aa_15671) { panic("assert_eq failed at linger_wbtest.mbt:41") } }
+  { let __mbt_aa_15674 = lingering(); let __mbt_aa_15675 = 0; if !(__mbt_aa_15674 == __mbt_aa_15675) { panic("assert_eq failed at linger_wbtest.mbt:41") } }
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_15672 = lingering(); let __mbt_aa_15673 = 0; if !(__mbt_aa_15672 == __mbt_aa_15673) { panic("assert_eq failed at linger_wbtest.mbt:43") } }
+  { let __mbt_aa_15676 = lingering(); let __mbt_aa_15677 = 0; if !(__mbt_aa_15676 == __mbt_aa_15677) { panic("assert_eq failed at linger_wbtest.mbt:43") } }
   t.assert_idle()
 }

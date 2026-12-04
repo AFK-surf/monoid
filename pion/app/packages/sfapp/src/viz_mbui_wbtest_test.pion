@@ -2,7 +2,7 @@
 // source: viz_mbui_wbtest.mbt
 // target: native
 // mbt2pion_commit: fec22e3e48e3077962e8613abb1db89de37c5acf
-// toolchain_lock: e326f72671daf5c7064c3b42fbb3caad768fcf3b8bd6a3fe197ec95713603657
+// toolchain_lock: 11b5cc63a05cfa8598f433beca8668d9be9e8e18b845811568c30c40ee447060
 // source_commit: f76cc3ed7f9c65321b85d57be777a3cfddb9205f
 // api_map_sha256: 5353ca3b09bc2d76765310b5aa04e253d1d8a1c44dfc9e7dcc0cf6f2b2b5599c
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
@@ -30,14 +30,14 @@ fn mbui_viz_faults(t : ui::Tester) -> Array[String] {
 test "a placed .mbui file with embedded Wasm renders natively in its message on frame 1 with zero WebViews" {
   let t = chat_tester("chat-mbui")
   t.frame()
-  { let __mbt_aa_32465 = opened_views(t, 2).length(); let __mbt_aa_32466 = 0; let __mbt_aa_32467 : String = "no WebView opened for .mbui widget"; if !(__mbt_aa_32465 == __mbt_aa_32466) { panic("assert_eq failed at viz_mbui_wbtest.mbt:15" + ": " + __mbt_aa_32467) } }
-  { let __mbt_aa_32468 = sfbase::viz_frames.length(); let __mbt_aa_32469 = 0; let __mbt_aa_32470 : String = "no viz_frame state allocated for .mbui widget"; if !(__mbt_aa_32468 == __mbt_aa_32469) { panic("assert_eq failed at viz_mbui_wbtest.mbt:16" + ": " + __mbt_aa_32470) } }
-  { let __mbt_aa_32471 = t.find("0.25.0 发布与性能看板") is Some(_); let __mbt_aa_32472 : String = "widget title rendered on frame 1"; if !(__mbt_aa_32471) { panic("assertion failed at viz_mbui_wbtest.mbt:17: " + __mbt_aa_32472) } }
-  { let __mbt_aa_32473 = t.find("首帧布局耗时") is Some(_); let __mbt_aa_32474 : String = "stat card rendered"; if !(__mbt_aa_32473) { panic("assertion failed at viz_mbui_wbtest.mbt:18: " + __mbt_aa_32474) } }
-  { let __mbt_aa_32475 = t.find("各端每日构建通过次数") is Some(_); let __mbt_aa_32476 : String = "bar chart rendered"; if !(__mbt_aa_32475) { panic("assertion failed at viz_mbui_wbtest.mbt:19: " + __mbt_aa_32476) } }
-  { let __mbt_aa_32477 = t.find("灰度 100%") is Some(_); let __mbt_aa_32478 : String = "initial Wasm mbui_update computed rollout_pct=100"; if !(__mbt_aa_32477) { panic("assertion failed at viz_mbui_wbtest.mbt:20: " + __mbt_aa_32478) } }
-  { let __mbt_aa_32479 = t.find("mbui 节点树") is Some(_); let __mbt_aa_32480 : String = "flow diagram rendered"; if !(__mbt_aa_32479) { panic("assertion failed at viz_mbui_wbtest.mbt:21: " + __mbt_aa_32480) } }
-  { let __mbt_aa_32481 = mbui_viz_faults(t); if !(__mbt_aa_32481 == []) { panic("assert_eq failed at viz_mbui_wbtest.mbt:22") } }
+  { let __mbt_aa_32469 = opened_views(t, 2).length(); let __mbt_aa_32470 = 0; let __mbt_aa_32471 : String = "no WebView opened for .mbui widget"; if !(__mbt_aa_32469 == __mbt_aa_32470) { panic("assert_eq failed at viz_mbui_wbtest.mbt:15" + ": " + __mbt_aa_32471) } }
+  { let __mbt_aa_32472 = sfbase::viz_frames.length(); let __mbt_aa_32473 = 0; let __mbt_aa_32474 : String = "no viz_frame state allocated for .mbui widget"; if !(__mbt_aa_32472 == __mbt_aa_32473) { panic("assert_eq failed at viz_mbui_wbtest.mbt:16" + ": " + __mbt_aa_32474) } }
+  { let __mbt_aa_32475 = t.find("0.25.0 发布与性能看板") is Some(_); let __mbt_aa_32476 : String = "widget title rendered on frame 1"; if !(__mbt_aa_32475) { panic("assertion failed at viz_mbui_wbtest.mbt:17: " + __mbt_aa_32476) } }
+  { let __mbt_aa_32477 = t.find("首帧布局耗时") is Some(_); let __mbt_aa_32478 : String = "stat card rendered"; if !(__mbt_aa_32477) { panic("assertion failed at viz_mbui_wbtest.mbt:18: " + __mbt_aa_32478) } }
+  { let __mbt_aa_32479 = t.find("各端每日构建通过次数") is Some(_); let __mbt_aa_32480 : String = "bar chart rendered"; if !(__mbt_aa_32479) { panic("assertion failed at viz_mbui_wbtest.mbt:19: " + __mbt_aa_32480) } }
+  { let __mbt_aa_32481 = t.find("灰度 100%") is Some(_); let __mbt_aa_32482 : String = "initial Wasm mbui_update computed rollout_pct=100"; if !(__mbt_aa_32481) { panic("assertion failed at viz_mbui_wbtest.mbt:20: " + __mbt_aa_32482) } }
+  { let __mbt_aa_32483 = t.find("mbui 节点树") is Some(_); let __mbt_aa_32484 : String = "flow diagram rendered"; if !(__mbt_aa_32483) { panic("assertion failed at viz_mbui_wbtest.mbt:21: " + __mbt_aa_32484) } }
+  { let __mbt_aa_32485 = mbui_viz_faults(t); if !(__mbt_aa_32485 == []) { panic("assert_eq failed at viz_mbui_wbtest.mbt:22") } }
 }
 
 ///|
@@ -47,36 +47,36 @@ test "interactive tabs, Wasm controller state computation, persistence and follo
   // Trigger Wasm `bench_step` via the "Wasm 复核" button: increments `runs` (1 -> 2) and updates `gate_pass` (94 -> 96)
   t.tap_text("Wasm 复核")
   t.frame()
-  { let __mbt_aa_32482 = t.find("第 2 轮") is Some(_); let __mbt_aa_32483 : String = "Wasm bench_step updated runs=2 in flow node"; if !(__mbt_aa_32482) { panic("assertion failed at viz_mbui_wbtest.mbt:32: " + __mbt_aa_32483) } }
-  { let __mbt_aa_32484 = t.find("门禁 96%") is Some(_); let __mbt_aa_32485 : String = "Wasm bench_step updated gate_pass=96"; if !(__mbt_aa_32484) { panic("assertion failed at viz_mbui_wbtest.mbt:33: " + __mbt_aa_32485) } }
+  { let __mbt_aa_32486 = t.find("第 2 轮") is Some(_); let __mbt_aa_32487 : String = "Wasm bench_step updated runs=2 in flow node"; if !(__mbt_aa_32486) { panic("assertion failed at viz_mbui_wbtest.mbt:32: " + __mbt_aa_32487) } }
+  { let __mbt_aa_32488 = t.find("门禁 96%") is Some(_); let __mbt_aa_32489 : String = "Wasm bench_step updated gate_pass=96"; if !(__mbt_aa_32488) { panic("assertion failed at viz_mbui_wbtest.mbt:33: " + __mbt_aa_32489) } }
   // Switch to the second tab ("发版检查单")
   t.tap_text("发版检查单")
   t.frame()
-  { let __mbt_aa_32486 = t.find("发版前门禁检查") is Some(_); let __mbt_aa_32487 : String = "progress inside second tab rendered"; if !(__mbt_aa_32486) { panic("assertion failed at viz_mbui_wbtest.mbt:37: " + __mbt_aa_32487) } }
-  { let __mbt_aa_32488 = t.find("96 / 100") is Some(_); let __mbt_aa_32489 : String = "progress bar reflects Wasm-computed gate_pass=96"; if !(__mbt_aa_32488) { panic("assertion failed at viz_mbui_wbtest.mbt:38: " + __mbt_aa_32489) } }
-  { let __mbt_aa_32490 = t.find("列表首帧高度同步") is Some(_); let __mbt_aa_32491 : String = "table inside second tab rendered"; if !(__mbt_aa_32490) { panic("assertion failed at viz_mbui_wbtest.mbt:39: " + __mbt_aa_32491) } }
-  { let __mbt_aa_32492 = mbui_viz_faults(t); if !(__mbt_aa_32492 == []) { panic("assert_eq failed at viz_mbui_wbtest.mbt:40") } }
+  { let __mbt_aa_32490 = t.find("发版前门禁检查") is Some(_); let __mbt_aa_32491 : String = "progress inside second tab rendered"; if !(__mbt_aa_32490) { panic("assertion failed at viz_mbui_wbtest.mbt:37: " + __mbt_aa_32491) } }
+  { let __mbt_aa_32492 = t.find("96 / 100") is Some(_); let __mbt_aa_32493 : String = "progress bar reflects Wasm-computed gate_pass=96"; if !(__mbt_aa_32492) { panic("assertion failed at viz_mbui_wbtest.mbt:38: " + __mbt_aa_32493) } }
+  { let __mbt_aa_32494 = t.find("列表首帧高度同步") is Some(_); let __mbt_aa_32495 : String = "table inside second tab rendered"; if !(__mbt_aa_32494) { panic("assertion failed at viz_mbui_wbtest.mbt:39: " + __mbt_aa_32495) } }
+  { let __mbt_aa_32496 = mbui_viz_faults(t); if !(__mbt_aa_32496 == []) { panic("assert_eq failed at viz_mbui_wbtest.mbt:40") } }
   // Toggle the switch ("仅向 Canary 渠道灰度推送"): triggers Wasm `mbui_update` which sets `rollout_pct` = 10
   t.click(.Switch, label="仅向 Canary 渠道灰度推送")
   t.frame()
-  { let __mbt_aa_32493 = t.find("灰度 10%") is Some(_); let __mbt_aa_32494 : String = "Wasm mbui_update recomputed rollout_pct=10 on switch toggle"; if !(__mbt_aa_32493) { panic("assertion failed at viz_mbui_wbtest.mbt:44: " + __mbt_aa_32494) } }
+  { let __mbt_aa_32497 = t.find("灰度 10%") is Some(_); let __mbt_aa_32498 : String = "Wasm mbui_update recomputed rollout_pct=10 on switch toggle"; if !(__mbt_aa_32497) { panic("assertion failed at viz_mbui_wbtest.mbt:44: " + __mbt_aa_32498) } }
   let l = mbt_compat::opt_unwrap(mbt_compat::ordered_map_get_mapkey(sfbase::viz_loads, sfbase::viz_id("ws1/st1", "s-c1", "work/s-c1/release.mbui")))
   match l.state.get() {
     Some(mbt_compat::MbtJson::Object(m)) => {
-      { let __mbt_aa_32495 = mbt_compat::ordered_map_get_mapkey(m, "canary_only"); let __mbt_aa_32496 = Some(mbt_compat::MbtJson::True); if !(__mbt_aa_32495 == __mbt_aa_32496) { panic("assert_eq failed at viz_mbui_wbtest.mbt:48") } }
-      { let __mbt_aa_32497 = mbt_compat::ordered_map_get_mapkey(m, "rollout_pct"); let __mbt_aa_32498 = Some(mbt_compat::MbtJson::Number(10.0, Option::None)); if !(__mbt_aa_32497 == __mbt_aa_32498) { panic("assert_eq failed at viz_mbui_wbtest.mbt:49") } }
-      { let __mbt_aa_32499 = mbt_compat::ordered_map_get_mapkey(m, "gate_pass"); let __mbt_aa_32500 = Some(mbt_compat::MbtJson::Number(96.0, Option::None)); if !(__mbt_aa_32499 == __mbt_aa_32500) { panic("assert_eq failed at viz_mbui_wbtest.mbt:50") } }
+      { let __mbt_aa_32499 = mbt_compat::ordered_map_get_mapkey(m, "canary_only"); let __mbt_aa_32500 = Some(mbt_compat::MbtJson::True); if !(__mbt_aa_32499 == __mbt_aa_32500) { panic("assert_eq failed at viz_mbui_wbtest.mbt:48") } }
+      { let __mbt_aa_32501 = mbt_compat::ordered_map_get_mapkey(m, "rollout_pct"); let __mbt_aa_32502 = Some(mbt_compat::MbtJson::Number(10.0, Option::None)); if !(__mbt_aa_32501 == __mbt_aa_32502) { panic("assert_eq failed at viz_mbui_wbtest.mbt:49") } }
+      { let __mbt_aa_32503 = mbt_compat::ordered_map_get_mapkey(m, "gate_pass"); let __mbt_aa_32504 = Some(mbt_compat::MbtJson::Number(96.0, Option::None)); if !(__mbt_aa_32503 == __mbt_aa_32504) { panic("assert_eq failed at viz_mbui_wbtest.mbt:50") } }
     }
-    other => { let __mbt_aa_32501 = "expected persisted state object, got \{mbt_compat::mbt_debug_render(match (other) { Some(__mbt_dbg_o_0) => mbt_compat::mbt_debug_some(mbt_compat::mbt_debug_repr_from_json(__mbt_dbg_o_0)), None => mbt_compat::mbt_debug_none() })}"; panic("abort: fail at viz_mbui_wbtest.mbt:52: " + __mbt_aa_32501) }
+    other => { let __mbt_aa_32505 = "expected persisted state object, got \{mbt_compat::mbt_debug_render(match (other) { Some(__mbt_dbg_o_0) => mbt_compat::mbt_debug_some(mbt_compat::mbt_debug_repr_from_json(__mbt_dbg_o_0)), None => mbt_compat::mbt_debug_none() })}"; panic("abort: fail at viz_mbui_wbtest.mbt:52: " + __mbt_aa_32505) }
   }
   // Tap the follow-up button ("填入跟进结论") and verify state interpolation into the chat composer
   t.tap_text("填入跟进结论")
   t.frame()
   t.frame()
   let d = mbt_compat::opt_unwrap(mbt_compat::ordered_map_get_mapkey(sfbase::writings, "ws1/st1:s-c1"))
-  { let __mbt_aa_32502 = d.field.text(); let __mbt_aa_32503 = "0.25.0 看板已确认（视图：checklist），开始发版"; if !(__mbt_aa_32502 == __mbt_aa_32503) { panic("assert_eq failed at viz_mbui_wbtest.mbt:59") } }
+  { let __mbt_aa_32506 = d.field.text(); let __mbt_aa_32507 = "0.25.0 看板已确认（视图：checklist），开始发版"; if !(__mbt_aa_32506 == __mbt_aa_32507) { panic("assert_eq failed at viz_mbui_wbtest.mbt:59") } }
   t.frame()
-  { let __mbt_aa_32504 = t.find("已添加到输入框，确认后发送") is Some(_); if !(__mbt_aa_32504) { panic("assertion failed at viz_mbui_wbtest.mbt:61: expected true") } }
+  { let __mbt_aa_32508 = t.find("已添加到输入框，确认后发送") is Some(_); if !(__mbt_aa_32508) { panic("assertion failed at viz_mbui_wbtest.mbt:61: expected true") } }
 }
 
 ///|
@@ -98,31 +98,31 @@ test "standalone .wasm mini-program builds its native UI tree in mbui_init and d
     })
   }, w=420.0, h=600.0, loc="src/sfapp/viz_mbui_wbtest.mbt:72:11-92:4@stillfail")
   t.frame()
-  { let __mbt_aa_32505 = t.find("Wasm 实时压测器") is Some(_); let __mbt_aa_32506 : String = "standalone .wasm emitted root tree via mbui.set_tree"; if !(__mbt_aa_32505) { panic("assertion failed at viz_mbui_wbtest.mbt:94: " + __mbt_aa_32506) } }
-  { let __mbt_aa_32507 = t.find("轮次 1") is Some(_); let __mbt_aa_32508 : String = "initial rounds=1"; if !(__mbt_aa_32507) { panic("assertion failed at viz_mbui_wbtest.mbt:95: " + __mbt_aa_32508) } }
-  { let __mbt_aa_32509 = t.find("1120") is Some(_); let __mbt_aa_32510 : String = "initial qps=1120"; if !(__mbt_aa_32509) { panic("assertion failed at viz_mbui_wbtest.mbt:96: " + __mbt_aa_32510) } }
-  { let __mbt_aa_32511 = mbui_viz_faults(t); if !(__mbt_aa_32511 == []) { panic("assert_eq failed at viz_mbui_wbtest.mbt:97") } }
+  { let __mbt_aa_32509 = t.find("Wasm 实时压测器") is Some(_); let __mbt_aa_32510 : String = "standalone .wasm emitted root tree via mbui.set_tree"; if !(__mbt_aa_32509) { panic("assertion failed at viz_mbui_wbtest.mbt:94: " + __mbt_aa_32510) } }
+  { let __mbt_aa_32511 = t.find("轮次 1") is Some(_); let __mbt_aa_32512 : String = "initial rounds=1"; if !(__mbt_aa_32511) { panic("assertion failed at viz_mbui_wbtest.mbt:95: " + __mbt_aa_32512) } }
+  { let __mbt_aa_32513 = t.find("1120") is Some(_); let __mbt_aa_32514 : String = "initial qps=1120"; if !(__mbt_aa_32513) { panic("assertion failed at viz_mbui_wbtest.mbt:96: " + __mbt_aa_32514) } }
+  { let __mbt_aa_32515 = mbui_viz_faults(t); if !(__mbt_aa_32515 == []) { panic("assert_eq failed at viz_mbui_wbtest.mbt:97") } }
   // Click "执行一轮压测" 3 times (rounds: 1 -> 2 -> 3 -> 4; at round 4 Wasm calls mbui.follow_up)
   t.tap_text("执行一轮压测")
   t.frame()
-  { let __mbt_aa_32512 = t.find("轮次 2") is Some(_); if !(__mbt_aa_32512) { panic("assertion failed at viz_mbui_wbtest.mbt:101: expected true") } }
-  { let __mbt_aa_32513 = t.find("1240") is Some(_); if !(__mbt_aa_32513) { panic("assertion failed at viz_mbui_wbtest.mbt:102: expected true") } }
+  { let __mbt_aa_32516 = t.find("轮次 2") is Some(_); if !(__mbt_aa_32516) { panic("assertion failed at viz_mbui_wbtest.mbt:101: expected true") } }
+  { let __mbt_aa_32517 = t.find("1240") is Some(_); if !(__mbt_aa_32517) { panic("assertion failed at viz_mbui_wbtest.mbt:102: expected true") } }
   t.tap_text("执行一轮压测")
   t.frame()
-  { let __mbt_aa_32514 = t.find("轮次 3") is Some(_); if !(__mbt_aa_32514) { panic("assertion failed at viz_mbui_wbtest.mbt:105: expected true") } }
-  { let __mbt_aa_32515 = t.find("1360") is Some(_); if !(__mbt_aa_32515) { panic("assertion failed at viz_mbui_wbtest.mbt:106: expected true") } }
-  { let __mbt_aa_32516 = drafted.v; let __mbt_aa_32517 = ""; if !(__mbt_aa_32516 == __mbt_aa_32517) { panic("assert_eq failed at viz_mbui_wbtest.mbt:107") } }
+  { let __mbt_aa_32518 = t.find("轮次 3") is Some(_); if !(__mbt_aa_32518) { panic("assertion failed at viz_mbui_wbtest.mbt:105: expected true") } }
+  { let __mbt_aa_32519 = t.find("1360") is Some(_); if !(__mbt_aa_32519) { panic("assertion failed at viz_mbui_wbtest.mbt:106: expected true") } }
+  { let __mbt_aa_32520 = drafted.v; let __mbt_aa_32521 = ""; if !(__mbt_aa_32520 == __mbt_aa_32521) { panic("assert_eq failed at viz_mbui_wbtest.mbt:107") } }
   t.tap_text("执行一轮压测")
   t.frame()
-  { let __mbt_aa_32518 = t.find("轮次 4") is Some(_); if !(__mbt_aa_32518) { panic("assertion failed at viz_mbui_wbtest.mbt:110: expected true") } }
-  { let __mbt_aa_32519 = t.find("1480") is Some(_); if !(__mbt_aa_32519) { panic("assertion failed at viz_mbui_wbtest.mbt:111: expected true") } }
-  { let __mbt_aa_32520 = drafted.v; let __mbt_aa_32521 = "Wasm 压测完成：吞吐已达 1480 req/s"; if !(__mbt_aa_32520 == __mbt_aa_32521) { panic("assert_eq failed at viz_mbui_wbtest.mbt:112") } }
+  { let __mbt_aa_32522 = t.find("轮次 4") is Some(_); if !(__mbt_aa_32522) { panic("assertion failed at viz_mbui_wbtest.mbt:110: expected true") } }
+  { let __mbt_aa_32523 = t.find("1480") is Some(_); if !(__mbt_aa_32523) { panic("assertion failed at viz_mbui_wbtest.mbt:111: expected true") } }
+  { let __mbt_aa_32524 = drafted.v; let __mbt_aa_32525 = "Wasm 压测完成：吞吐已达 1480 req/s"; if !(__mbt_aa_32524 == __mbt_aa_32525) { panic("assert_eq failed at viz_mbui_wbtest.mbt:112") } }
   match kept_state.v {
     mbt_compat::MbtJson::Object(m) => {
-      { let __mbt_aa_32522 = mbt_compat::ordered_map_get_mapkey(m, "rounds"); let __mbt_aa_32523 = Some(mbt_compat::MbtJson::Number(4.0, Option::None)); if !(__mbt_aa_32522 == __mbt_aa_32523) { panic("assert_eq failed at viz_mbui_wbtest.mbt:115") } }
-      { let __mbt_aa_32524 = mbt_compat::ordered_map_get_mapkey(m, "qps"); let __mbt_aa_32525 = Some(mbt_compat::MbtJson::Number(1480.0, Option::None)); if !(__mbt_aa_32524 == __mbt_aa_32525) { panic("assert_eq failed at viz_mbui_wbtest.mbt:116") } }
+      { let __mbt_aa_32526 = mbt_compat::ordered_map_get_mapkey(m, "rounds"); let __mbt_aa_32527 = Some(mbt_compat::MbtJson::Number(4.0, Option::None)); if !(__mbt_aa_32526 == __mbt_aa_32527) { panic("assert_eq failed at viz_mbui_wbtest.mbt:115") } }
+      { let __mbt_aa_32528 = mbt_compat::ordered_map_get_mapkey(m, "qps"); let __mbt_aa_32529 = Some(mbt_compat::MbtJson::Number(1480.0, Option::None)); if !(__mbt_aa_32528 == __mbt_aa_32529) { panic("assert_eq failed at viz_mbui_wbtest.mbt:116") } }
     }
-    other => { let __mbt_aa_32526 = "expected persisted state from standalone .wasm, got \{mbt_compat::mbt_json_debug(other)}"; panic("abort: fail at viz_mbui_wbtest.mbt:118: " + __mbt_aa_32526) }
+    other => { let __mbt_aa_32530 = "expected persisted state from standalone .wasm, got \{mbt_compat::mbt_json_debug(other)}"; panic("abort: fail at viz_mbui_wbtest.mbt:118: " + __mbt_aa_32530) }
   }
 }
 
@@ -131,8 +131,8 @@ test "wasm sandbox traps infinite loops deterministically by gas_limit and rejec
   // 1. Disallowed host import (`wasi_snapshot_preview1.fd_write`) is rejected at instantiation time
   let bad_imp_bytes = mbt_compat::opt_unwrap(sfbase::viz_base64_decode("AGFzbQEAAAABBAFgAAACIwEWd2FzaV9zbmFwc2hvdF9wcmV2aWV3MQhmZF93cml0ZQAA"))
   match sfbase::viz_wasm_instantiate(bad_imp_bytes, mbt_compat::ordered_map_new()) {
-    Ok(_) => { let __mbt_aa_32527 = "expected disallowed import to be rejected"; panic("abort: fail at viz_mbui_wbtest.mbt:129: " + __mbt_aa_32527) }
-    Err(e) => { let __mbt_aa_32528 = e.contains("disallowed wasm import module"); let __mbt_aa_32529 : String = e; if !(__mbt_aa_32528) { panic("assertion failed at viz_mbui_wbtest.mbt:130: " + __mbt_aa_32529) } }
+    Ok(_) => { let __mbt_aa_32531 = "expected disallowed import to be rejected"; panic("abort: fail at viz_mbui_wbtest.mbt:129: " + __mbt_aa_32531) }
+    Err(e) => { let __mbt_aa_32532 = e.contains("disallowed wasm import module"); let __mbt_aa_32533 : String = e; if !(__mbt_aa_32532) { panic("assertion failed at viz_mbui_wbtest.mbt:130: " + __mbt_aa_32533) } }
   }
   // 2. Infinite loop `loop { br 0 }` is terminated deterministically by instruction gas metering
   let loop_b64 = "AGFzbQEAAAABBAFgAAADAgEABw4BCm1idWlfZXZlbnQAAAoJAQcAA0AMAAsL"
@@ -160,86 +160,86 @@ test "wasm sandbox traps infinite loops deterministically by gas_limit and rejec
     })
   }, w=420.0, h=400.0, loc="src/sfapp/viz_mbui_wbtest.mbt:141:11-167:4@stillfail")
   t.frame()
-  { let __mbt_aa_32530 = t.find("Wasm 沙箱拦截") is Option::None; if !(__mbt_aa_32530) { panic("assertion failed at viz_mbui_wbtest.mbt:169: expected true") } }
+  { let __mbt_aa_32534 = t.find("Wasm 沙箱拦截") is Option::None; if !(__mbt_aa_32534) { panic("assertion failed at viz_mbui_wbtest.mbt:169: expected true") } }
   t.tap_text("触发死循环")
   t.frame()
-  { let __mbt_aa_32531 = t.find("Wasm 沙箱拦截: wasm gas limit exceeded") is Some(_); if !(__mbt_aa_32531) { panic("assertion failed at viz_mbui_wbtest.mbt:172: expected true") } }
-  { let __mbt_aa_32532 = kept_err.v; let __mbt_aa_32533 = "wasm gas limit exceeded"; let __mbt_aa_32534 : String = "Wasm trap persisted to widget.state.__error for agent"; if !(__mbt_aa_32532 == __mbt_aa_32533) { panic("assert_eq failed at viz_mbui_wbtest.mbt:173" + ": " + __mbt_aa_32534) } }
-  { let __mbt_aa_32535 = mbui_viz_faults(t); if !(__mbt_aa_32535 == []) { panic("assert_eq failed at viz_mbui_wbtest.mbt:174") } }
+  { let __mbt_aa_32535 = t.find("Wasm 沙箱拦截: wasm gas limit exceeded") is Some(_); if !(__mbt_aa_32535) { panic("assertion failed at viz_mbui_wbtest.mbt:172: expected true") } }
+  { let __mbt_aa_32536 = kept_err.v; let __mbt_aa_32537 = "wasm gas limit exceeded"; let __mbt_aa_32538 : String = "Wasm trap persisted to widget.state.__error for agent"; if !(__mbt_aa_32536 == __mbt_aa_32537) { panic("assert_eq failed at viz_mbui_wbtest.mbt:173" + ": " + __mbt_aa_32538) } }
+  { let __mbt_aa_32539 = mbui_viz_faults(t); if !(__mbt_aa_32539 == []) { panic("assert_eq failed at viz_mbui_wbtest.mbt:174") } }
 }
 
 ///|
 test "opening a .mbui widget beside the chat or full screen uses the mini-program container without human source chrome" {
   let t = beside_tester(mode="chat-mbui")
   t.frame()
-  { let __mbt_aa_32536 = opened_views(t, 2).length(); let __mbt_aa_32537 = 0; let __mbt_aa_32538 : String = ".mbui uses no WebView"; if !(__mbt_aa_32536 == __mbt_aa_32537) { panic("assert_eq failed at viz_mbui_wbtest.mbt:181" + ": " + __mbt_aa_32538) } }
+  { let __mbt_aa_32540 = opened_views(t, 2).length(); let __mbt_aa_32541 = 0; let __mbt_aa_32542 : String = ".mbui uses no WebView"; if !(__mbt_aa_32540 == __mbt_aa_32541) { panic("assert_eq failed at viz_mbui_wbtest.mbt:181" + ": " + __mbt_aa_32542) } }
   match t.find("展开其余 17 条规则") {
     Some((dx, dy)) => {
       t.move_to(dx, dy)
       t.frame()
-      { let __mbt_aa_32539 = mbui_viz_faults(t); let __mbt_aa_32540 : String = "hovering details header has rounded background with zero corner faults"; if !(__mbt_aa_32539 == []) { panic("assert_eq failed at viz_mbui_wbtest.mbt:186" + ": " + __mbt_aa_32540) } }
+      { let __mbt_aa_32543 = mbui_viz_faults(t); let __mbt_aa_32544 : String = "hovering details header has rounded background with zero corner faults"; if !(__mbt_aa_32543 == []) { panic("assert_eq failed at viz_mbui_wbtest.mbt:186" + ": " + __mbt_aa_32544) } }
       t.tap(dx, dy)
       t.run_for(ui::move_most_ms)
-      { let __mbt_aa_32541 = t.find("语言跟随用户最新消息；Slack 时间用 UTC+8；发图发全窗口截图") is Some(_); if !(__mbt_aa_32541) { panic("assertion failed at viz_mbui_wbtest.mbt:189: expected true") } }
-      { let __mbt_aa_32542 = mbui_viz_faults(t); let __mbt_aa_32543 : String = "expanded details rows align cleanly with zero faults"; if !(__mbt_aa_32542 == []) { panic("assert_eq failed at viz_mbui_wbtest.mbt:190" + ": " + __mbt_aa_32543) } }
+      { let __mbt_aa_32545 = t.find("语言跟随用户最新消息；Slack 时间用 UTC+8；发图发全窗口截图") is Some(_); if !(__mbt_aa_32545) { panic("assertion failed at viz_mbui_wbtest.mbt:189: expected true") } }
+      { let __mbt_aa_32546 = mbui_viz_faults(t); let __mbt_aa_32547 : String = "expanded details rows align cleanly with zero faults"; if !(__mbt_aa_32546 == []) { panic("assert_eq failed at viz_mbui_wbtest.mbt:190" + ": " + __mbt_aa_32547) } }
       t.tap_text("展开其余 17 条规则")
       t.run_for(ui::move_most_ms)
-      { let __mbt_aa_32544 = mbui_viz_faults(t); let __mbt_aa_32545 : String = "collapsing details closes smoothly with zero rows_steady jolts"; if !(__mbt_aa_32544 == []) { panic("assert_eq failed at viz_mbui_wbtest.mbt:193" + ": " + __mbt_aa_32545) } }
+      { let __mbt_aa_32548 = mbui_viz_faults(t); let __mbt_aa_32549 : String = "collapsing details closes smoothly with zero rows_steady jolts"; if !(__mbt_aa_32548 == []) { panic("assert_eq failed at viz_mbui_wbtest.mbt:193" + ": " + __mbt_aa_32549) } }
     }
-    Option::None => { let __mbt_aa_32546 = "details header not found"; panic("abort: fail at viz_mbui_wbtest.mbt:195: " + __mbt_aa_32546) }
+    Option::None => { let __mbt_aa_32550 = "details header not found"; panic("abort: fail at viz_mbui_wbtest.mbt:195: " + __mbt_aa_32550) }
   }
   sfbase::open_preview("ws1/st1", "s-c1", made_file("release.mbui"), beside=true)
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_32547 = sfbase::viewer.get() is Option::None; let __mbt_aa_32548 : String = "beside=true opens in side panel, not full window"; if !(__mbt_aa_32547) { panic("assertion failed at viz_mbui_wbtest.mbt:199: " + __mbt_aa_32548) } }
-  { let __mbt_aa_32549 = view_tabs(t).length(); let __mbt_aa_32550 = 1; if !(__mbt_aa_32549 == __mbt_aa_32550) { panic("assert_eq failed at viz_mbui_wbtest.mbt:200") } }
-  { let __mbt_aa_32551 = t.all(.Tab, label="0.25.0 发布与性能看板", selected=true).length(); let __mbt_aa_32552 = 1; let __mbt_aa_32553 : String = "side tab shows mini-program title"; if !(__mbt_aa_32551 == __mbt_aa_32552) { panic("assert_eq failed at viz_mbui_wbtest.mbt:201" + ": " + __mbt_aa_32553) } }
-  { let __mbt_aa_32554 = t.all(.Toolbar, label="0.25.0 发布与性能看板").length(); let __mbt_aa_32555 = 0; let __mbt_aa_32556 : String = "no second toolbar row under side bar"; if !(__mbt_aa_32554 == __mbt_aa_32555) { panic("assert_eq failed at viz_mbui_wbtest.mbt:202" + ": " + __mbt_aa_32556) } }
+  { let __mbt_aa_32551 = sfbase::viewer.get() is Option::None; let __mbt_aa_32552 : String = "beside=true opens in side panel, not full window"; if !(__mbt_aa_32551) { panic("assertion failed at viz_mbui_wbtest.mbt:199: " + __mbt_aa_32552) } }
+  { let __mbt_aa_32553 = view_tabs(t).length(); let __mbt_aa_32554 = 1; if !(__mbt_aa_32553 == __mbt_aa_32554) { panic("assert_eq failed at viz_mbui_wbtest.mbt:200") } }
+  { let __mbt_aa_32555 = t.all(.Tab, label="0.25.0 发布与性能看板", selected=true).length(); let __mbt_aa_32556 = 1; let __mbt_aa_32557 : String = "side tab shows mini-program title"; if !(__mbt_aa_32555 == __mbt_aa_32556) { panic("assert_eq failed at viz_mbui_wbtest.mbt:201" + ": " + __mbt_aa_32557) } }
+  { let __mbt_aa_32558 = t.all(.Toolbar, label="0.25.0 发布与性能看板").length(); let __mbt_aa_32559 = 0; let __mbt_aa_32560 : String = "no second toolbar row under side bar"; if !(__mbt_aa_32558 == __mbt_aa_32559) { panic("assert_eq failed at viz_mbui_wbtest.mbt:202" + ": " + __mbt_aa_32560) } }
   let side_x = t.get(.Tab, label="0.25.0 发布与性能看板").rect.0 - 20.0
-  { let __mbt_aa_32557 = mbt_compat::arr_iter(t.locate("0.25.0 发布与性能看板")).any(fn(p) { p.0 >= side_x }); let __mbt_aa_32558 : String = "side container renders native .mbui mini-program"; if !(__mbt_aa_32557) { panic("assertion failed at viz_mbui_wbtest.mbt:204: " + __mbt_aa_32558) } }
-  { let __mbt_aa_32559 = t.find(sf::t("web-main.preview.source")) is Option::None; let __mbt_aa_32560 : String = "no human-facing 预览 / 源码 toggle"; if !(__mbt_aa_32559) { panic("assertion failed at viz_mbui_wbtest.mbt:208: " + __mbt_aa_32560) } }
-  { let __mbt_aa_32561 = t.all(.Button, label=sf::t("web-main.preview.download")).is_empty(); let __mbt_aa_32562 : String = "no file download chrome"; if !(__mbt_aa_32561) { panic("assertion failed at viz_mbui_wbtest.mbt:209: " + __mbt_aa_32562) } }
-  { let __mbt_aa_32563 = t.all(.Button, label=sf::t("web-main.preview.fullWindow")).length(); let __mbt_aa_32564 = 1; let __mbt_aa_32565 : String = "single-bar 全屏 button in side bar"; if !(__mbt_aa_32563 == __mbt_aa_32564) { panic("assert_eq failed at viz_mbui_wbtest.mbt:210" + ": " + __mbt_aa_32565) } }
-  { let __mbt_aa_32566 = mbui_viz_faults(t); if !(__mbt_aa_32566 == []) { panic("assert_eq failed at viz_mbui_wbtest.mbt:211") } }
+  { let __mbt_aa_32561 = mbt_compat::arr_iter(t.locate("0.25.0 发布与性能看板")).any(fn(p) { p.0 >= side_x }); let __mbt_aa_32562 : String = "side container renders native .mbui mini-program"; if !(__mbt_aa_32561) { panic("assertion failed at viz_mbui_wbtest.mbt:204: " + __mbt_aa_32562) } }
+  { let __mbt_aa_32563 = t.find(sf::t("web-main.preview.source")) is Option::None; let __mbt_aa_32564 : String = "no human-facing 预览 / 源码 toggle"; if !(__mbt_aa_32563) { panic("assertion failed at viz_mbui_wbtest.mbt:208: " + __mbt_aa_32564) } }
+  { let __mbt_aa_32565 = t.all(.Button, label=sf::t("web-main.preview.download")).is_empty(); let __mbt_aa_32566 : String = "no file download chrome"; if !(__mbt_aa_32565) { panic("assertion failed at viz_mbui_wbtest.mbt:209: " + __mbt_aa_32566) } }
+  { let __mbt_aa_32567 = t.all(.Button, label=sf::t("web-main.preview.fullWindow")).length(); let __mbt_aa_32568 = 1; let __mbt_aa_32569 : String = "single-bar 全屏 button in side bar"; if !(__mbt_aa_32567 == __mbt_aa_32568) { panic("assert_eq failed at viz_mbui_wbtest.mbt:210" + ": " + __mbt_aa_32569) } }
+  { let __mbt_aa_32570 = mbui_viz_faults(t); if !(__mbt_aa_32570 == []) { panic("assert_eq failed at viz_mbui_wbtest.mbt:211") } }
   t.click(.Button, label=sf::t("web-main.preview.fullWindow"))
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_32567 = sfbase::tab_full.get() is Option::Some(_); let __mbt_aa_32568 : String = "side bar 全屏 puts the mini-program's tab over the whole window"; if !(__mbt_aa_32567) { panic("assertion failed at viz_mbui_wbtest.mbt:214: " + __mbt_aa_32568) } }
-  { let __mbt_aa_32569 = sfbase::viewer.get() is Option::None; let __mbt_aa_32570 : String = "not the whole window's viewer"; if !(__mbt_aa_32569) { panic("assertion failed at viz_mbui_wbtest.mbt:215: " + __mbt_aa_32570) } }
-  { let __mbt_aa_32571 = opened_views(t, 2).length(); let __mbt_aa_32572 = 0; let __mbt_aa_32573 : String = "full screen .mbui uses no WebView"; if !(__mbt_aa_32571 == __mbt_aa_32572) { panic("assert_eq failed at viz_mbui_wbtest.mbt:216" + ": " + __mbt_aa_32573) } }
-  { let __mbt_aa_32574 = t.find("0.25.0 发布与性能看板") is Some(_); if !(__mbt_aa_32574) { panic("assertion failed at viz_mbui_wbtest.mbt:217: expected true") } }
-  { let __mbt_aa_32575 = t.find("release.mbui") is Option::None; let __mbt_aa_32576 : String = "full window shows mini-program title instead of raw filename"; if !(__mbt_aa_32575) { panic("assertion failed at viz_mbui_wbtest.mbt:218: " + __mbt_aa_32576) } }
-  { let __mbt_aa_32577 = t.find(sf::t("web-main.preview.source")) is Option::None; let __mbt_aa_32578 : String = "full window has no source toggle"; if !(__mbt_aa_32577) { panic("assertion failed at viz_mbui_wbtest.mbt:219: " + __mbt_aa_32578) } }
-  { let __mbt_aa_32579 = t.all(.Button, label=sf::t("web-main.preview.download")).is_empty(); let __mbt_aa_32580 : String = "full window has no download button"; if !(__mbt_aa_32579) { panic("assertion failed at viz_mbui_wbtest.mbt:220: " + __mbt_aa_32580) } }
-  { let __mbt_aa_32581 = t.all(.Button, label=sf::t("web-main.preview.moveBeside")).length(); let __mbt_aa_32582 = 1; let __mbt_aa_32583 : String = "full window offers 移到侧边"; if !(__mbt_aa_32581 == __mbt_aa_32582) { panic("assert_eq failed at viz_mbui_wbtest.mbt:221" + ": " + __mbt_aa_32583) } }
-  { let __mbt_aa_32584 = mbui_viz_faults(t); if !(__mbt_aa_32584 == []) { panic("assert_eq failed at viz_mbui_wbtest.mbt:222") } }
+  { let __mbt_aa_32571 = sfbase::tab_full.get() is Option::Some(_); let __mbt_aa_32572 : String = "side bar 全屏 puts the mini-program's tab over the whole window"; if !(__mbt_aa_32571) { panic("assertion failed at viz_mbui_wbtest.mbt:214: " + __mbt_aa_32572) } }
+  { let __mbt_aa_32573 = sfbase::viewer.get() is Option::None; let __mbt_aa_32574 : String = "not the whole window's viewer"; if !(__mbt_aa_32573) { panic("assertion failed at viz_mbui_wbtest.mbt:215: " + __mbt_aa_32574) } }
+  { let __mbt_aa_32575 = opened_views(t, 2).length(); let __mbt_aa_32576 = 0; let __mbt_aa_32577 : String = "full screen .mbui uses no WebView"; if !(__mbt_aa_32575 == __mbt_aa_32576) { panic("assert_eq failed at viz_mbui_wbtest.mbt:216" + ": " + __mbt_aa_32577) } }
+  { let __mbt_aa_32578 = t.find("0.25.0 发布与性能看板") is Some(_); if !(__mbt_aa_32578) { panic("assertion failed at viz_mbui_wbtest.mbt:217: expected true") } }
+  { let __mbt_aa_32579 = t.find("release.mbui") is Option::None; let __mbt_aa_32580 : String = "full window shows mini-program title instead of raw filename"; if !(__mbt_aa_32579) { panic("assertion failed at viz_mbui_wbtest.mbt:218: " + __mbt_aa_32580) } }
+  { let __mbt_aa_32581 = t.find(sf::t("web-main.preview.source")) is Option::None; let __mbt_aa_32582 : String = "full window has no source toggle"; if !(__mbt_aa_32581) { panic("assertion failed at viz_mbui_wbtest.mbt:219: " + __mbt_aa_32582) } }
+  { let __mbt_aa_32583 = t.all(.Button, label=sf::t("web-main.preview.download")).is_empty(); let __mbt_aa_32584 : String = "full window has no download button"; if !(__mbt_aa_32583) { panic("assertion failed at viz_mbui_wbtest.mbt:220: " + __mbt_aa_32584) } }
+  { let __mbt_aa_32585 = t.all(.Button, label=sf::t("web-main.preview.moveBeside")).length(); let __mbt_aa_32586 = 1; let __mbt_aa_32587 : String = "full window offers 移到侧边"; if !(__mbt_aa_32585 == __mbt_aa_32586) { panic("assert_eq failed at viz_mbui_wbtest.mbt:221" + ": " + __mbt_aa_32587) } }
+  { let __mbt_aa_32588 = mbui_viz_faults(t); if !(__mbt_aa_32588 == []) { panic("assert_eq failed at viz_mbui_wbtest.mbt:222") } }
   t.back()
   t.run_for(ui::move_most_ms)
   t.run_for(sfpages::reveal_ms)
   t.frame()
-  { let __mbt_aa_32585 = sfbase::tab_full.get() is Option::None; let __mbt_aa_32586 : String = "back in the panel"; if !(__mbt_aa_32585) { panic("assertion failed at viz_mbui_wbtest.mbt:227: " + __mbt_aa_32586) } }
-  { let __mbt_aa_32587 = sfbase::viewer.get() is Option::None && sfbase::pv_leaving.get() is Option::None; if !(__mbt_aa_32587) { panic("assertion failed at viz_mbui_wbtest.mbt:228: expected true") } }
+  { let __mbt_aa_32589 = sfbase::tab_full.get() is Option::None; let __mbt_aa_32590 : String = "back in the panel"; if !(__mbt_aa_32589) { panic("assertion failed at viz_mbui_wbtest.mbt:227: " + __mbt_aa_32590) } }
+  { let __mbt_aa_32591 = sfbase::viewer.get() is Option::None && sfbase::pv_leaving.get() is Option::None; if !(__mbt_aa_32591) { panic("assertion failed at viz_mbui_wbtest.mbt:228: expected true") } }
 }
 
 ///|
 test "fixture side-panel and full-window .mbui preview modes open cleanly with zero audit faults" {
   let t1 = beside_tester(mode="chat-view-side-memory-mbui")
   t1.frame()
-  { let __mbt_aa_32588 = t1.all(.Tab, label="设置 › 记忆", selected=true).length(); let __mbt_aa_32589 = 1; if !(__mbt_aa_32588 == __mbt_aa_32589) { panic("assert_eq failed at viz_mbui_wbtest.mbt:235") } }
-  { let __mbt_aa_32590 = t1.all(.Toolbar, label="设置 › 记忆").length(); let __mbt_aa_32591 = 0; if !(__mbt_aa_32590 == __mbt_aa_32591) { panic("assert_eq failed at viz_mbui_wbtest.mbt:236") } }
+  { let __mbt_aa_32592 = t1.all(.Tab, label="设置 › 记忆", selected=true).length(); let __mbt_aa_32593 = 1; if !(__mbt_aa_32592 == __mbt_aa_32593) { panic("assert_eq failed at viz_mbui_wbtest.mbt:235") } }
+  { let __mbt_aa_32594 = t1.all(.Toolbar, label="设置 › 记忆").length(); let __mbt_aa_32595 = 0; if !(__mbt_aa_32594 == __mbt_aa_32595) { panic("assert_eq failed at viz_mbui_wbtest.mbt:236") } }
   let side_x = t1.get(.Tab, label="设置 › 记忆").rect.0 - 20.0
-  { let __mbt_aa_32592 = mbt_compat::arr_iter(t1.locate("全局记忆")).any(fn(p) { p.0 >= side_x }); if !(__mbt_aa_32592) { panic("assertion failed at viz_mbui_wbtest.mbt:238: expected true") } }
-  { let __mbt_aa_32593 = mbt_compat::arr_filter(t1.locate("设置 › 记忆"), fn(p) { p.0 >= side_x }).length(); let __mbt_aa_32594 = 1; let __mbt_aa_32595 : String = "title not duplicated below side bar"; if !(__mbt_aa_32593 == __mbt_aa_32594) { panic("assert_eq failed at viz_mbui_wbtest.mbt:239" + ": " + __mbt_aa_32595) } }
-  { let __mbt_aa_32596 = mbui_viz_faults(t1); if !(__mbt_aa_32596 == []) { panic("assert_eq failed at viz_mbui_wbtest.mbt:240") } }
+  { let __mbt_aa_32596 = mbt_compat::arr_iter(t1.locate("全局记忆")).any(fn(p) { p.0 >= side_x }); if !(__mbt_aa_32596) { panic("assertion failed at viz_mbui_wbtest.mbt:238: expected true") } }
+  { let __mbt_aa_32597 = mbt_compat::arr_filter(t1.locate("设置 › 记忆"), fn(p) { p.0 >= side_x }).length(); let __mbt_aa_32598 = 1; let __mbt_aa_32599 : String = "title not duplicated below side bar"; if !(__mbt_aa_32597 == __mbt_aa_32598) { panic("assert_eq failed at viz_mbui_wbtest.mbt:239" + ": " + __mbt_aa_32599) } }
+  { let __mbt_aa_32600 = mbui_viz_faults(t1); if !(__mbt_aa_32600 == []) { panic("assert_eq failed at viz_mbui_wbtest.mbt:240") } }
   let t2 = beside_tester(mode="chat-view-side-mbui")
   t2.frame()
-  { let __mbt_aa_32597 = t2.all(.Tab, label="0.25.0 发布与性能看板", selected=true).length(); let __mbt_aa_32598 = 1; if !(__mbt_aa_32597 == __mbt_aa_32598) { panic("assert_eq failed at viz_mbui_wbtest.mbt:243") } }
-  { let __mbt_aa_32599 = mbui_viz_faults(t2); if !(__mbt_aa_32599 == []) { panic("assert_eq failed at viz_mbui_wbtest.mbt:244") } }
+  { let __mbt_aa_32601 = t2.all(.Tab, label="0.25.0 发布与性能看板", selected=true).length(); let __mbt_aa_32602 = 1; if !(__mbt_aa_32601 == __mbt_aa_32602) { panic("assert_eq failed at viz_mbui_wbtest.mbt:243") } }
+  { let __mbt_aa_32603 = mbui_viz_faults(t2); if !(__mbt_aa_32603 == []) { panic("assert_eq failed at viz_mbui_wbtest.mbt:244") } }
   let t3 = beside_tester(mode="chat-preview-memory-mbui")
   t3.frame()
-  { let __mbt_aa_32600 = sfbase::viewer.get() is Option::Some(_); if !(__mbt_aa_32600) { panic("assertion failed at viz_mbui_wbtest.mbt:247: expected true") } }
-  { let __mbt_aa_32601 = t3.find("设置 › 记忆") is Some(_); if !(__mbt_aa_32601) { panic("assertion failed at viz_mbui_wbtest.mbt:248: expected true") } }
-  { let __mbt_aa_32602 = t3.find("memory-schemes.mbui") is Option::None; if !(__mbt_aa_32602) { panic("assertion failed at viz_mbui_wbtest.mbt:249: expected true") } }
-  { let __mbt_aa_32603 = t3.find("全局记忆") is Some(_); if !(__mbt_aa_32603) { panic("assertion failed at viz_mbui_wbtest.mbt:250: expected true") } }
-  { let __mbt_aa_32604 = mbui_viz_faults(t3); if !(__mbt_aa_32604 == []) { panic("assert_eq failed at viz_mbui_wbtest.mbt:251") } }
+  { let __mbt_aa_32604 = sfbase::viewer.get() is Option::Some(_); if !(__mbt_aa_32604) { panic("assertion failed at viz_mbui_wbtest.mbt:247: expected true") } }
+  { let __mbt_aa_32605 = t3.find("设置 › 记忆") is Some(_); if !(__mbt_aa_32605) { panic("assertion failed at viz_mbui_wbtest.mbt:248: expected true") } }
+  { let __mbt_aa_32606 = t3.find("memory-schemes.mbui") is Option::None; if !(__mbt_aa_32606) { panic("assertion failed at viz_mbui_wbtest.mbt:249: expected true") } }
+  { let __mbt_aa_32607 = t3.find("全局记忆") is Some(_); if !(__mbt_aa_32607) { panic("assertion failed at viz_mbui_wbtest.mbt:250: expected true") } }
+  { let __mbt_aa_32608 = mbui_viz_faults(t3); if !(__mbt_aa_32608 == []) { panic("assert_eq failed at viz_mbui_wbtest.mbt:251") } }
 }
 
 ///|
@@ -254,14 +254,14 @@ test "sharing a chat with a placed .mbui widget draws it synchronously in the ex
   t.frame()
   t.run_for(sf::presented_rest() - t.time())
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_32605 = !mbt_compat::ordered_map_keys_iter(sfbase::viz_frames).any(fn(k) { k.starts_with("publish/") }); let __mbt_aa_32606 : String = "no publish WebView opened for .mbui"; if !(__mbt_aa_32605) { panic("assertion failed at viz_mbui_wbtest.mbt:280: " + __mbt_aa_32606) } }
-  { let __mbt_aa_32607 = t.find("0.25.0 发布与性能看板") is Some(_); let __mbt_aa_32608 : String = "mbui widget drawn on publish preview"; if !(__mbt_aa_32607) { panic("assertion failed at viz_mbui_wbtest.mbt:281: " + __mbt_aa_32608) } }
+  { let __mbt_aa_32609 = !mbt_compat::ordered_map_keys_iter(sfbase::viz_frames).any(fn(k) { k.starts_with("publish/") }); let __mbt_aa_32610 : String = "no publish WebView opened for .mbui"; if !(__mbt_aa_32609) { panic("assertion failed at viz_mbui_wbtest.mbt:280: " + __mbt_aa_32610) } }
+  { let __mbt_aa_32611 = t.find("0.25.0 发布与性能看板") is Some(_); let __mbt_aa_32612 : String = "mbui widget drawn on publish preview"; if !(__mbt_aa_32611) { panic("assertion failed at viz_mbui_wbtest.mbt:281: " + __mbt_aa_32612) } }
   t.click(.Button, label="保存到相册")
   t.run_for(motion::presence_in_ms)
-  { let __mbt_aa_32609 = t.shots().length(); let __mbt_aa_32610 = 1; let __mbt_aa_32611 : String = "picture taken immediately without waiting for WebView still"; if !(__mbt_aa_32609 == __mbt_aa_32610) { panic("assert_eq failed at viz_mbui_wbtest.mbt:284" + ": " + __mbt_aa_32611) } }
+  { let __mbt_aa_32613 = t.shots().length(); let __mbt_aa_32614 = 1; let __mbt_aa_32615 : String = "picture taken immediately without waiting for WebView still"; if !(__mbt_aa_32613 == __mbt_aa_32614) { panic("assert_eq failed at viz_mbui_wbtest.mbt:284" + ": " + __mbt_aa_32615) } }
   let words = t.shots()[0].join("|")
-  { let __mbt_aa_32612 = words.contains("0.25.0 发布与性能看板"); let __mbt_aa_32613 : String = words; if !(__mbt_aa_32612) { panic("assertion failed at viz_mbui_wbtest.mbt:286: " + __mbt_aa_32613) } }
-  { let __mbt_aa_32614 = t.kept().length(); let __mbt_aa_32615 = 1; if !(__mbt_aa_32614 == __mbt_aa_32615) { panic("assert_eq failed at viz_mbui_wbtest.mbt:287") } }
+  { let __mbt_aa_32616 = words.contains("0.25.0 发布与性能看板"); let __mbt_aa_32617 : String = words; if !(__mbt_aa_32616) { panic("assertion failed at viz_mbui_wbtest.mbt:286: " + __mbt_aa_32617) } }
+  { let __mbt_aa_32618 = t.kept().length(); let __mbt_aa_32619 = 1; if !(__mbt_aa_32618 == __mbt_aa_32619) { panic("assert_eq failed at viz_mbui_wbtest.mbt:287") } }
 }
 
 ///|
@@ -278,7 +278,7 @@ test "a .mbui widget's words are picked with the mouse in its message, a table's
   }
   // a title, a stat's words, a pill's, a chart's
   for words in ["原生 mbui + Wasm 沙箱渲染", "单组件内存", "同步直出", "灰度 100%", "各端每日构建通过次数"] {
-    { let __mbt_aa_32616 = pick(words, words); let __mbt_aa_32617 = words; if !(__mbt_aa_32616 == __mbt_aa_32617) { panic("assert_eq failed at viz_mbui_wbtest.mbt:304") } }
+    { let __mbt_aa_32620 = pick(words, words); let __mbt_aa_32621 = words; if !(__mbt_aa_32620 == __mbt_aa_32621) { panic("assert_eq failed at viz_mbui_wbtest.mbt:304") } }
   }
   // pressed: nothing picked, and a drag's press on a tab, a button or a details' head begins none
   for words in ["发版检查单", "Wasm 复核", "展开其余 17 条规则"] {
@@ -289,20 +289,20 @@ test "a .mbui widget's words are picked with the mouse in its message, a table's
         let made = t.ctx().selection_made()
         t.press_at(x, y)
         t.move_to(x + 20.0, y)
-        { let __mbt_aa_32619 = t.ctx().selection_made(); let __mbt_aa_32620 = made; let __mbt_aa_32621 : String = "\{words} began a selection"; if !(__mbt_aa_32619 == __mbt_aa_32620) { panic("assert_eq failed at viz_mbui_wbtest.mbt:313" + ": " + __mbt_aa_32621) } }
-        { let __mbt_aa_32622 = t.ctx().selected_text(); let __mbt_aa_32623 = ""; let __mbt_aa_32624 : String = words; if !(__mbt_aa_32622 == __mbt_aa_32623) { panic("assert_eq failed at viz_mbui_wbtest.mbt:314" + ": " + __mbt_aa_32624) } }
+        { let __mbt_aa_32623 = t.ctx().selection_made(); let __mbt_aa_32624 = made; let __mbt_aa_32625 : String = "\{words} began a selection"; if !(__mbt_aa_32623 == __mbt_aa_32624) { panic("assert_eq failed at viz_mbui_wbtest.mbt:313" + ": " + __mbt_aa_32625) } }
+        { let __mbt_aa_32626 = t.ctx().selected_text(); let __mbt_aa_32627 = ""; let __mbt_aa_32628 : String = words; if !(__mbt_aa_32626 == __mbt_aa_32627) { panic("assert_eq failed at viz_mbui_wbtest.mbt:314" + ": " + __mbt_aa_32628) } }
         t.move_to(x, y - 300.0)
         t.release(x, y - 300.0)
         t.frame()
       }
-      _ => { { let __mbt_aa_32618 = "\{words} not drawn"; panic("abort: fail at viz_mbui_wbtest.mbt:309: " + __mbt_aa_32618) } }
+      _ => { { let __mbt_aa_32622 = "\{words} not drawn"; panic("abort: fail at viz_mbui_wbtest.mbt:309: " + __mbt_aa_32622) } }
     }
   }
   t.tap_text("发版检查单")
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_32625 = pick("发版前门禁检查", "发版前门禁检查"); let __mbt_aa_32626 = "发版前门禁检查"; if !(__mbt_aa_32625 == __mbt_aa_32626) { panic("assert_eq failed at viz_mbui_wbtest.mbt:321") } }
-  { let __mbt_aa_32627 = pick("列表首帧高度同步", "宽排法 / 窄排法"); let __mbt_aa_32628 = "列表首帧高度同步\t宽排法 / 窄排法"; if !(__mbt_aa_32627 == __mbt_aa_32628) { panic("assert_eq failed at viz_mbui_wbtest.mbt:322") } }
-  { let __mbt_aa_32629 = mbui_viz_faults(t); if !(__mbt_aa_32629 == []) { panic("assert_eq failed at viz_mbui_wbtest.mbt:323") } }
+  { let __mbt_aa_32629 = pick("发版前门禁检查", "发版前门禁检查"); let __mbt_aa_32630 = "发版前门禁检查"; if !(__mbt_aa_32629 == __mbt_aa_32630) { panic("assert_eq failed at viz_mbui_wbtest.mbt:321") } }
+  { let __mbt_aa_32631 = pick("列表首帧高度同步", "宽排法 / 窄排法"); let __mbt_aa_32632 = "列表首帧高度同步\t宽排法 / 窄排法"; if !(__mbt_aa_32631 == __mbt_aa_32632) { panic("assert_eq failed at viz_mbui_wbtest.mbt:322") } }
+  { let __mbt_aa_32633 = mbui_viz_faults(t); if !(__mbt_aa_32633 == []) { panic("assert_eq failed at viz_mbui_wbtest.mbt:323") } }
   t.ctx().selection_clear()
   sfbase::open_preview("ws1/st1", "s-c1", made_file("release.mbui"), beside=true)
   t.run_for(ui::move_most_ms)
@@ -312,10 +312,10 @@ test "a .mbui widget's words are picked with the mouse in its message, a table's
 
       t.drag(w.1 + 0.5, w.2 + w.4 / 2.0, w.1 + w.3 - 0.5, w.2 + w.4 / 2.0)
       t.frame()
-      { let __mbt_aa_32631 = t.ctx().selected_text(); let __mbt_aa_32632 = "单组件内存"; if !(__mbt_aa_32631 == __mbt_aa_32632) { panic("assert_eq failed at viz_mbui_wbtest.mbt:333") } }
+      { let __mbt_aa_32635 = t.ctx().selected_text(); let __mbt_aa_32636 = "单组件内存"; if !(__mbt_aa_32635 == __mbt_aa_32636) { panic("assert_eq failed at viz_mbui_wbtest.mbt:333") } }
     }
     _ => {
-      { let __mbt_aa_32630 = "the widget beside the chat not drawn"; panic("abort: fail at viz_mbui_wbtest.mbt:329: " + __mbt_aa_32630) }
+      { let __mbt_aa_32634 = "the widget beside the chat not drawn"; panic("abort: fail at viz_mbui_wbtest.mbt:329: " + __mbt_aa_32634) }
     }
   }
 }

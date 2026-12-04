@@ -185,6 +185,12 @@ pub extern "C" fn pion_core_runtime_send(
         let _ = drain_and_emit(sess)
         return
       }
+      if call_name == "auth.password" {
+        // (as `auth.complete`: the cloud's tokens alone sign in, never what the caller says)
+        handle_auth_password_call(sess, id, params)
+        let _ = drain_and_emit(sess)
+        return
+      }
       if call_name == "auth.refresh" {
         handle_auth_refresh_call(sess, id, params)
         return

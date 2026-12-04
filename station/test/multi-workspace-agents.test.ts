@@ -51,6 +51,7 @@ async function twoWorkspaces() {
     const ws = member(cloud, target, workspace);
     asked.push([target, ws, request]);
     if (request?.method === "describe") return { protocol: 1, tasks: true };
+    if (request?.method === "projects.names") return { projects: [] };
     if (request?.method === "session.message") return { thread: "CHAT/1.1" };
     if (request?.method === "task.list") return { tasks: [] };
     throw new Error(`unexpected ${request?.method}`);
@@ -77,6 +78,8 @@ async function twoWorkspaces() {
   await settle();
   const one = sessionKey("cl", "C1", m.threadTs);
   const [two] = await newSession(rig.hub, { runtime: "claude", createdBy: "b@x", ws: W2, title: "plan of two" });
+  await settle();
+  asked.length = 0;
   const close = async () => {
     await remote.close();
     await jobs.shutdown();

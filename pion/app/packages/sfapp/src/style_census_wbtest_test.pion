@@ -2,7 +2,7 @@
 // source: style_census_wbtest.mbt
 // target: native
 // mbt2pion_commit: fec22e3e48e3077962e8613abb1db89de37c5acf
-// toolchain_lock: e326f72671daf5c7064c3b42fbb3caad768fcf3b8bd6a3fe197ec95713603657
+// toolchain_lock: 11b5cc63a05cfa8598f433beca8668d9be9e8e18b845811568c30c40ee447060
 // source_commit: f76cc3ed7f9c65321b85d57be777a3cfddb9205f
 // api_map_sha256: 5353ca3b09bc2d76765310b5aa04e253d1d8a1c44dfc9e7dcc0cf6f2b2b5599c
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
@@ -118,7 +118,7 @@ test "styles: how many values of each kind the app's screens use" {
   // color 87 to 86.
   // One more text style (10pt medium tab bar labels) and three more colors (muted More-slot chevron + blended tab label
   // ink) once the self-drawn bottom bar aligns with iOS native UITabBar: text 29 to 30, color 86 to 89.
-  { let __mbt_aa_28794 = counts.to_string(); let __mbt_aa_28795 : String = (
+  { let __mbt_aa_28798 = counts.to_string(); let __mbt_aa_28799 : String = (
     #|text 30
     #|weight 4
     #|space 21
@@ -126,5 +126,5 @@ test "styles: how many values of each kind the app's screens use" {
     #|color 89
     #|
 
-  ); mbt_compat::inspect_eq((__mbt_aa_28794).to_string(), __mbt_aa_28795, "style_census_wbtest.mbt:118") }
+  ); mbt_compat::inspect_eq((__mbt_aa_28798).to_string(), __mbt_aa_28799, "style_census_wbtest.mbt:118") }
 }

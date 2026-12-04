@@ -59,7 +59,7 @@ Narrower rules:
 
 - Member terminals (`station/src/terminals/`) run under `native/runner --pty` (`term-…`, metadata in `<data>/run/terminals/`), adopted across restarts apart from agent runners (`isTerminalRunner`).
 - Members not read-only type (exclusive with 接管); read-only ones watch; each workspace sees its own. A new viewer gets the libghostty-vt screen (`native/runner` `screen`), then live output.
-- Terminals are `beta` (`station/src/features.ts`): new ones only on test-channel stations (overview `features`); old ones stay viewable and stoppable; none on rigs yet.
+- Terminals are offered on every station (stable and beta, graduated 2026-12-04; overview `features` includes `terminal`); none on rigs yet.
 
 ## Devices (设备)
 

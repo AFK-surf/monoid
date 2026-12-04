@@ -3041,14 +3041,6 @@ pub fn check_peer_classify_guards(
   Ok(())
 }
 
-fn pw_projects_on(ctx : DaemonCtx, st : WholeRuntimeState) -> Bool {
-  let installed_ch : Option[String] = match ctx.args.app {
-    Some(app_dir) if app_dir.length() > 0 => station_ops::station_channel(ctx.ops_fs, app_dir, ctx.sep)
-    _ => None
-  }
-  station_whole::resolve_feedback_channel(live_config_raw(st.core, ctx.cfg_raw), installed_ch) == "beta"
-}
-
 /// Core single-chat classification logic shared by production SQLite transactions and unit tests.
 /// Enforces `assertKnownProject` (when `project` is non-empty), workspace-scoped thread resolution,
 /// and delegates the state transition directly to `apply_peer_classify_transition`.
@@ -3243,7 +3235,7 @@ pub fn handle_peer_thread_classify(
 ) -> Result[base_codec::Json, String] {
   let home = pw_home_ws(ctx, st)
   let eff_ws = if ws.length() > 0 { ws } else { home }
-  let projects_on = pw_projects_on(ctx, st)
+  let projects_on = true
   let is_rig = ctx.cloud.rig_in(eff_ws).is_some()
   let is_quiet = false // station retirement is disabled in Pion station (`station_replica`: retiring disabled)
   match check_peer_classify_guards(projects_on, is_rig, is_quiet, st.core.api.read_only_handover) {

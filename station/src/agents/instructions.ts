@@ -15,7 +15,7 @@ import { STATION_AUTHOR } from "../store/rows.ts";
 /// What points an agent at moving a station's things, said only where moving is on (move/station.ts `on`).
 export const MOVE_LINE = " To move chats, or a whole station, to another station, skill stillfail-move.";
 
-/// Concise always-on project & tag classification rules, included only when `FEATURES.projects` is active on this station.
+/// Concise always-on project & tag classification rules, included on every station (graduated 2026-12-04; tests may opt out).
 export const PROJECTS_BLOCK = `\n- A project is any conceptual ongoing workstream or area of work (e.g. office CI, ops, a client, a product, research — not limited to GitHub repos or folders). Once the chat's topic is clear, silently classify it with chat_configure into an existing project (or "" to leave unclassified); wait if the opening is vague. Tags (0–3) are optional: prefer existing workspace tags, and when unsure leave tags empty instead of inventing ad-hoc tags.\n- To create a new project (even if a person asks), call project_manage with action="propose" to post a silent confirmation bar — creating a project does not auto-assign the current chat, and a proposal is not a blocking question (never end need_human for it).\n- Before managing projects or tags (listing all, editing notes/refs, renaming, merging, bulk reclassifying, cleaning tags), read skill stillfail-projects.`;
 
 /// Comma-managed memory for a Comma Task session (`task.invite` `start.memory`).
@@ -25,10 +25,10 @@ export type CommaMemory = { mode: "comma"; content: string };
 /// `memory`: the workspace's memory as it is now (`readMemory`). `site`: what the deployment adds (`readSiteInstructions`).
 /// `station`: this station's name ("" where it has none). `move`: whether moving to another station is on here (every
 /// station's since 2026-11-21; a test's may say not): where it is not, its skill is not named. `projects`: whether
-/// workspace project classification (`FEATURES.projects`) is on here. `person`: the email of who the session is for
+/// workspace project classification is on here. `person`: the email of who the session is for
 /// (actor.ts `personOf`; "" where none is known), whose `skills/people/` file is named. `commaMemory`: when non-null,
 /// layers Comma's intent/business memory (`<comma-memory>`) after the station's read-only host `<memory>`.
-export function sessionInstructions(workspace: string, project: string | null, repos_dir: string, memory_path: string, memory: string, site = "", station = "", move = true, projects = false, person = "", commaMemory: CommaMemory | null = null): string {
+export function sessionInstructions(workspace: string, project: string | null, repos_dir: string, memory_path: string, memory: string, site = "", station = "", move = true, projects = true, person = "", commaMemory: CommaMemory | null = null): string {
   const projectLine = project === null ? "" : `- Project directory: ${project}. This session began outside still.fail (in a terminal on this machine) and goes on here: you run in that directory and keep working on it as before. The session workspace below is for scratch files only.\n`;
   const told = instructions(projectLine, workspace, repos_dir, memory_path, station, commaMemory === null ? projects : false, personTag(person), commaMemory !== null);
   const base = (move ? told : told.replace(MOVE_LINE, "")) + (site === "" ? "" : `\n\n${site}`);

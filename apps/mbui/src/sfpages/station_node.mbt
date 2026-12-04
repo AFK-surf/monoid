@@ -319,7 +319,7 @@ fn station_view_node(
   }
   // (what its blocks are worked out of: the station as their keys read it, so a change of what no key reads runs none
   // of what reads them; and the blocks worked out once, told only as one comes, goes or moves)
-  // (and the `beta` features it runs: its terminals' rows are keys of its overview's parts)
+  // (and the capabilities it advertises: its terminals' rows are keys of its overview's parts)
   let keyed = station_narrowed(s, ["copies", "drive", "permissions", "agentEnv", "search", "diagnostics", "elevation", "screenService", "autoChats", "features"])
   let blocks_now = @signals.computed(fn(_) {
     let s = keyed
@@ -355,7 +355,7 @@ fn station_view_node(
     out
   })
   let blocks = fn() { blocks_now.get() }
-  // (what most parts read of it: all it says of itself, of its overview only the `beta` features it runs (its terminals),
+  // (what most parts read of it: all it says of itself, of its overview only the capabilities it advertises (its terminals),
   // whether it has a machine)
   let top = station_narrowed(s, ["features"])
   let block = fn(b : @view.View, key : String) {
