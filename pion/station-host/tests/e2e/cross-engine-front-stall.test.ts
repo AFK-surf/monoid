@@ -45,11 +45,16 @@ test("a Pion host's sessions actor that stalls keeps neither the mesh nor the ha
     Twins.layOut(s.app, "pion");
     s.child.kill("SIGUSR2");
     const pion = await until(`${at}: the Pion host took over`, () => s.takenOver()[1], s.tail, 60_000, s.exited);
+    const tookOver = Date.now();
     await until(`${at}: Node gone`, () => !alive(node), s.tail, 30_000, s.exited);
     assert.ok(commandOf(pion).includes("stillfail-station-pion"), `${at}: ${commandOf(pion)}`);
     // on the mesh at the front's endpoint while its sessions actor stands still, and said so before it goes on
     const now = await until(`${at}: mesh listening`, () => s.meshPorts()[seenMesh], s.tail, 30_000, s.exited);
     assert.equal(now, port, `${at}: the front's endpoint taken up as bound: ${s.tail()}`);
+    // (its sessions actor stands still STALL_MS from its first round, before it is said to have taken over: listening
+    // in half that is listening while the actor stood still, not after)
+    const listenedIn = Date.now() - tookOver;
+    assert.ok(listenedIn < STALL_MS / 2, `${at}: on the mesh ${listenedIn} ms after it took over, its sessions actor standing still: ${s.tail()}`);
     const went = await until(`${at}: the sessions actor went on`, () => (s.said.slice(from).includes("sessions actor: went on after a stall") ? s.said.slice(from) : ""), s.tail, 60_000, s.exited);
     const listening = went.indexOf("mesh listening");
     const stalled = went.indexOf("sessions actor: no round for");
