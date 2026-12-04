@@ -269,4 +269,14 @@ rm -f "$APK_FILE"
 "$D/platform/apk" build "$OUT/apk.json" --variant "$VARIANT" --version-code "$n" --version-name "0.1.$n" \
   --abi arm64-v8a --out "$APK_FILE"
 ls -la "$APK_FILE"
+if [ "$STILLFAIL_CORE" = pion ]; then
+  # Gate: the APK whole (what platform/apk packed, its dependencies' too) carries nothing of Hermes: its entries read
+  # back, a listing that cannot be read failing as one that names them would.
+  entries=$(unzip -Z1 "$APK_FILE") || { echo "android-pion.sh: $APK_FILE cannot be listed" >&2; exit 1; }
+  [ -n "$entries" ] || { echo "android-pion.sh: $APK_FILE lists nothing" >&2; exit 1; }
+  if printf '%s\n' "$entries" | grep -Ei '(^|/)(lib(hermes|stillfail_hermes|jsi|fbjni|c\+\+_shared)[^/]*\.so|core\.hbc)$|com/facebook/'; then
+    echo "android-pion.sh: STILLFAIL_CORE=pion's $APK_FILE carries the above of Hermes" >&2
+    exit 1
+  fi
+fi
 echo "android-pion.sh: STILLFAIL_UI=pion STILLFAIL_CORE=$STILLFAIL_CORE APK in $(secs $T0 $(now)) s (libinvar_android.so $(size "$jni/libinvar_android.so") B:$(secs $T0 $T1) s, packed $(secs $T2 $(now)) s)"

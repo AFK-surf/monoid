@@ -27,7 +27,8 @@
 # sign-in and sealed keys it takes: client/hermes-host/win_core.c), its links (stillfail, stillfail-beta), MBUI_OWN; the
 # beta's core a beta's.
 # STILLFAIL_CORE=pion (opt-in; ts, the Hermes core above, is what ships): the app on pion/client-core's core instead
-# (packages/stillfail_host's library, link-stillfail.sh windows, with the shell alone: stillfail_shell.lib) into
+# (packages/stillfail_host's library, link-stillfail.sh windows, with the shell alone: its import library
+# stillfail_shell.dll.lib, scripts/native.ts's name, as win_core.c's #pragma links it) into
 # out/pion-ui/windows-pion (windows-arm64-pion), the shell's DLL alone beside it and packed by setup: no win_core.c, no
 # engine, no core.hbc, held to that by check-zero-hermes.sh. Its files where win_core.c keeps the Hermes core's
 # (stillfail_host_glue.c, stillfail_host_win_dir.h). `core` has nothing to make for it.
@@ -237,7 +238,7 @@ put() {
   dir=$(built_dir)
   if [ "$STILLFAIL_CORE" = pion ]; then
     cp "$shell/stillfail_shell.dll" "$dir/" || return 1
-    sh "$AD/check-zero-hermes.sh" windows "$dir" "$dir/stillfail.exe" || return 1
+    sh "$AD/check-zero-hermes.sh" windows "$dir" "$dir/stillfail.exe" "$dir/stillfail_shell.dll" || return 1
     ls -la "$dir"
     return 0
   fi
@@ -485,7 +486,8 @@ RC
   cp "$built/stillfail.exe" "$out/files/$exe.exe"
   cp "${dlls[@]}" "$out/files/"
   if [ "$STILLFAIL_CORE" = pion ]; then
-    sh "$AD/check-zero-hermes.sh" windows "$out/files" "$out/files/$exe.exe" "${dlls[@]}" || return 1
+    # (every program and library it packs: the app, its launcher, its updater, the shell)
+    sh "$AD/check-zero-hermes.sh" windows "$out/files" "$out/files/"*.exe "$out/files/"*.dll || return 1
   else
     cp "$built/core.hbc" "$out/files/"
   fi
@@ -527,7 +529,7 @@ case ${1:-build} in
       # (made anew: nothing of a build before left beside it; linked with no LIB, as below)
       rm -rf "$dir" && mkdir -p "$dir"
       env -u LIB -u LIBPATH STILLFAIL_CORE=pion sh "$AD/link-stillfail.sh" windows "$dir/stillfail.exe" "$MBUI_WIN_RES" \
-        -L"$(cygpath -m "$shell")" -lstillfail_shell || exit 1
+        "$(cygpath -m "$shell/stillfail_shell.dll.lib")" || exit 1
       cp "$shell/stillfail_shell.dll" "$dir/" || exit 1
       sh "$AD/check-zero-hermes.sh" windows "$dir" "$dir/stillfail.exe" "$dir/stillfail_shell.dll" || exit 1
       ls -la "$dir"

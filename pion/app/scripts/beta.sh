@@ -281,9 +281,15 @@ win() {
 linux() {
   local t0=$(now) n dir arch name tgz stage icon
   n=$(build_number)
-  # (linux.sh's program, out/pion-ui/linux/stillfail, with what is beside it)
-  local exe
-  dir=$A/out/pion-ui/linux exe=$A/out/pion-ui/linux/stillfail
+  # (linux.sh's program, out/pion-ui/linux/stillfail, with what is beside it; STILLFAIL_CORE=pion's in linux-pion, with
+  # no core.hbc, held by check-zero-hermes.sh, its CORE saying so to install.sh)
+  local exe core=${STILLFAIL_CORE:-ts}
+  case $core in
+    ts) dir=$A/out/pion-ui/linux ;;
+    pion) dir=$A/out/pion-ui/linux-pion ;;
+    *) echo "beta: STILLFAIL_CORE is ts or pion, not $core" >&2; exit 1 ;;
+  esac
+  exe=$dir/stillfail
   [ -f "$exe" ] || { echo "beta: no $exe (linux.sh build, put)" >&2; exit 1; }
   icon=$A/linux/AppIcon-$(sha256sum "$A/scripts/mac-icon.swift" | cut -c1-12).png
   [ -f "$icon" ] || { echo "beta: no $icon (scripts/mac-icon.swift changed: swift scripts/mac-icon.swift --png $icon, on a Mac)" >&2; exit 1; }
@@ -294,7 +300,12 @@ linux() {
   stage=$C/linux-stage/still.fail-mbui
   rm -rf "$C/linux-stage" && mkdir -p "$stage"
   cp "$exe" "$stage/stillfail"
-  cp "$dir"/lib*.so* "$dir/core.hbc" "$A/linux/install.sh" "$stage/"
+  if [ "$core" = pion ]; then
+    cp "$dir"/lib*.so* "$A/linux/install.sh" "$stage/"
+  else
+    cp "$dir"/lib*.so* "$dir/core.hbc" "$A/linux/install.sh" "$stage/"
+  fi
+  echo "$core" > "$stage/CORE"
   # Bundle `stillfail-updater` (linux-x64 / linux-arm64): prefer CI-prebuilt `MBUI_UPDATER_BIN`, else build via Pion.
   local updater_bin="${MBUI_UPDATER_BIN:-}"
   if [ -z "$updater_bin" ] || [ ! -x "$updater_bin" ]; then
@@ -307,6 +318,7 @@ linux() {
   chmod +x "$stage/stillfail-updater"
   cp "$icon" "$stage/icon.png"
   echo "0.1.$n" > "$stage/VERSION"
+  [ "$core" = ts ] || sh "$A/scripts/check-zero-hermes.sh" linux "$stage" "$stage/stillfail" "$stage/stillfail-updater" "$stage"/lib*.so* || exit 1
   rm -rf "$RELEASE_DIR/$part" && mkdir -p "$RELEASE_DIR/$part/linux"
   name=linux/stillfail-mbui-$n-$arch-linux.tar.gz
   tgz=$RELEASE_DIR/$part/$name

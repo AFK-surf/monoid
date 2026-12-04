@@ -22,7 +22,8 @@
 # STILLFAIL_CORE    ts (the default, what ships: the Hermes core above) or pion: the app on pion/client-core's core
 #                   (packages/stillfail_host's library, link-stillfail.sh, with the shell's .a alone: core.sh
 #                   shell-apple), carrying no Hermes framework and no core.hbc, held to that by check-zero-hermes.sh;
-#                   its files where apple_core.mm keeps the Hermes core's (Application Support/<its id>/core)
+#                   its files where apple_core.mm keeps the Hermes core's (Application Support/<its id>/core); in
+#                   out/ios-pion (out/ios-device-pion), apart from the Hermes core's app
 set -eE
 trap 'echo "ios.sh: line $LINENO: \`$BASH_COMMAND\` failed ($?)" >&2' ERR
 D="$(cd "$(dirname "$0")" && pwd)"
@@ -42,6 +43,8 @@ case $IOS_SDK in
     HERMES_SLICE=out/core/hermes/Library/Frameworks/universal/hermes.xcframework/ios-arm64 ;;
   *) echo "ios.sh: MBUI_IOS_SDK $IOS_SDK: iphonesimulator or iphoneos" >&2; exit 1 ;;
 esac
+# (the Pion core's app apart from the Hermes core's, so `run` never takes the other's left there)
+[ "$STILLFAIL_CORE" = ts ] || OUT=$OUT-pion
 APPDIR=$OUT/MBUI.app
 BID=${MBUI_IOS_ID:-fail.still.mbui.debug}
 if [ -z "${MBUI_IOS_BUILD:-}" ] && n=$(git -C "$A" rev-list --count HEAD 2>/dev/null); then MBUI_IOS_BUILD=$n; fi

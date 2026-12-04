@@ -35,7 +35,7 @@ if [ "$STILLFAIL_CORE" = pion ]; then
     core) echo "linux.sh: the Pion core has no bytecode to make (STILLFAIL_CORE=pion)" ;;
     put)
       cp "$shell/libstillfail_shell.so" "$dir/" || exit 1
-      sh "$AD/check-zero-hermes.sh" linux "$dir" "$dir/stillfail" || exit 1
+      sh "$AD/check-zero-hermes.sh" linux "$dir" "$dir/stillfail" "$dir/libstillfail_shell.so" || exit 1
       ls -la "$dir" ;;
     *) echo "linux.sh: build, run, core or put, not $1" >&2; exit 1 ;;
   esac

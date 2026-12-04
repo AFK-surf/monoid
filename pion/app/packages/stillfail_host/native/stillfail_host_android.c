@@ -295,23 +295,29 @@ static void host_android_init_shell(JNIEnv *env, JavaVM *vm, jclass core_cls, jm
     return;
   }
 
-  /* Guard against two threads racing into sf_shell_init_android. */
-  pthread_mutex_lock(&g_host_lock);
-  if (g_host_shell_inited) {
-    pthread_mutex_unlock(&g_host_lock);
-    (*env)->DeleteGlobalRef(env, global_ctx);
-    if (dl_handle) dlclose(dl_handle);
-    return;
-  }
-  g_host_shell_inited = 1;
-  pthread_mutex_unlock(&g_host_lock);
-
-  /* libstillfail_shell.so retains the global Context reference for the process lifetime. */
+  /* libstillfail_shell.so retains the global Context reference for the process lifetime. Said done only once it is
+   * (under g_host_init_lock, which every caller of stillfail_host_android_init holds: none goes on to start a core
+   * before the shell has its Context). */
   init_fn((void *)vm, (void *)global_ctx);
   if (dl_handle) dlclose(dl_handle);
+  pthread_mutex_lock(&g_host_lock);
+  g_host_shell_inited = 1;
+  pthread_mutex_unlock(&g_host_lock);
 }
 
+/* One init at a time, whole: the drawing thread's attach and a push's startAlone may come together, and the second must
+ * not start the core before the first bound Keystore and gave the shell its Context. */
+static pthread_mutex_t g_host_init_lock = PTHREAD_MUTEX_INITIALIZER;
+
+static void host_android_init_locked(void);
+
 void stillfail_host_android_init(void) {
+  pthread_mutex_lock(&g_host_init_lock);
+  host_android_init_locked();
+  pthread_mutex_unlock(&g_host_init_lock);
+}
+
+static void host_android_init_locked(void) {
   JavaVM *vm = NULL;
   JNIEnv *env = host_android_env(&vm);
   if (!env || !vm) return;
@@ -555,7 +561,10 @@ static void host_android_core_said(const char *json, size_t len, const uint8_t *
   (void)ctx;
   static const char fatal[] = "{\"fatal\"";
   if (json && len >= sizeof fatal - 1 && memcmp(json, fatal, sizeof fatal - 1) == 0) {
+    /* (dead as it said so: no one takes it as running, AdbCore sends it nothing, and it is stopped, its thread
+     * joined, before another is started; never stopped here, on its own thread) */
     atomic_store_explicit(&g_host_core_dead, 1, memory_order_release);
+    host_android_adb_bound(JNI_FALSE);
   }
   if (host_android_java_said(json, len)) {
     host_android_to_java(json, len, bytes, blen);
@@ -576,8 +585,10 @@ static void host_android_core_start_locked(const char *dir, const char *origin, 
   if (!kept) return;
   atomic_store_explicit(&g_host_core_dead, 0, memory_order_release);
   mb_core_start(dir, origin, beta, host_android_core_said, NULL);
-  /* (core_pion.c says a core it could not start as `fatal` to on_message before it returns) */
+  /* (one that could not start, or said `fatal` as it started, before mb_core_start returned: stopped at once, its
+   * thread joined where it has one, so core_pion.c starts the next for real) */
   if (atomic_load_explicit(&g_host_core_dead, memory_order_acquire)) {
+    mb_core_stop();
     atomic_store_explicit(&g_host_core_dead, 0, memory_order_release);
     free(kept);
     return;
@@ -587,6 +598,11 @@ static void host_android_core_start_locked(const char *dir, const char *origin, 
   g_host_core_beta = beta;
   g_host_core_running = 1;
   host_android_adb_bound(JNI_TRUE);
+}
+
+/* (under g_host_core_lock) Whether a core runs that may be taken: none that said `fatal`. */
+static int host_android_core_live_locked(void) {
+  return g_host_core_running && !atomic_load_explicit(&g_host_core_dead, memory_order_acquire);
 }
 
 /* (under g_host_core_lock) Nothing reaches the app after: core_pion.c's stop joins the core's thread. */
@@ -647,6 +663,8 @@ JNIEXPORT jboolean JNICALL Java_dev_mbui_CoreHost_startAlone(JNIEnv *env, jclass
   stillfail_host_android_init();
   host_android_bind_adb(env);
   pthread_mutex_lock(&g_host_core_lock);
+  /* (one that died, whoever started it, stopped and its thread joined before another is started) */
+  if (g_host_core_running && !host_android_core_live_locked()) host_android_core_stop_locked();
   if (!g_host_core_running) {
     const char *dir = stillfail_host_android_data_dir();
     char *origin = host_android_utf8(env, cloud);
@@ -656,7 +674,7 @@ JNIEXPORT jboolean JNICALL Java_dev_mbui_CoreHost_startAlone(JNIEnv *env, jclass
     }
     free(origin);
   }
-  jboolean running = g_host_core_running ? JNI_TRUE : JNI_FALSE;
+  jboolean running = host_android_core_live_locked() ? JNI_TRUE : JNI_FALSE;
   pthread_mutex_unlock(&g_host_core_lock);
   return running;
 }
@@ -671,12 +689,12 @@ JNIEXPORT void JNICALL Java_dev_mbui_CoreHost_stopAlone(JNIEnv *env, jclass cls)
   pthread_mutex_unlock(&g_host_core_lock);
 }
 
-/* Whether a core runs in this process (the app's, or one a push started). */
+/* Whether a core runs in this process (the app's, or one a push started), one that said `fatal` none. */
 JNIEXPORT jboolean JNICALL Java_dev_mbui_CoreHost_running(JNIEnv *env, jclass cls) {
   (void)env;
   (void)cls;
   pthread_mutex_lock(&g_host_core_lock);
-  jboolean running = g_host_core_running ? JNI_TRUE : JNI_FALSE;
+  jboolean running = host_android_core_live_locked() ? JNI_TRUE : JNI_FALSE;
   pthread_mutex_unlock(&g_host_core_lock);
   return running;
 }
@@ -686,12 +704,12 @@ JNIEXPORT jboolean JNICALL Java_dev_mbui_CoreHost_running(JNIEnv *env, jclass cl
 JNIEXPORT void JNICALL Java_dev_mbui_AdbCore_send(JNIEnv *env, jclass cls, jstring json) {
   (void)cls;
   if (!json) return;
-  pthread_mutex_lock(&g_host_core_lock);
-  int running = g_host_core_running;
-  pthread_mutex_unlock(&g_host_core_lock);
-  if (!running) return;
   char *s = host_android_utf8(env, json);
-  if (s) mb_core_send(s, strlen(s), NULL, 0);
+  if (!s) return;
+  /* (queued under the lock a stop and a start take: to the core that runs as it is looked at, never to the next) */
+  pthread_mutex_lock(&g_host_core_lock);
+  if (host_android_core_live_locked()) mb_core_send(s, strlen(s), NULL, 0);
+  pthread_mutex_unlock(&g_host_core_lock);
   free(s);
 }
 

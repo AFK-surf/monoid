@@ -137,7 +137,13 @@ int32_t pion_core_secure_android_use(JNIEnv *env, jclass core_host) {
   return g_secure_use_return;
 }
 
+static int g_shell_init_bad = 0; /* given its Context while said done already, or outside the init lock */
 static void fake_shell_init_android(void *jvm, void *context) {
+  if (g_host_shell_inited) g_shell_init_bad = 1;
+  if (pthread_mutex_trylock(&g_host_init_lock) == 0) {
+    pthread_mutex_unlock(&g_host_init_lock);
+    g_shell_init_bad = 1;
+  }
   g_shell_init_calls++;
   g_shell_init_vm = jvm;
   g_shell_init_ctx = (jobject)context;
@@ -192,6 +198,9 @@ int stillfail_pion_main(int argc, char **argv) {
 static atomic_int g_core_starts = 0;
 static int g_core_stops = 0;
 static int g_core_fail = 0;
+static int g_core_fatal_inline = 0; /* its thread up, then `fatal` said before mb_core_start returns */
+static int g_shell_at_start = -1;   /* how many times the shell was given its Context as the last core started */
+static int g_send_unlocked = 0;     /* mb_core_send called outside g_host_core_lock */
 static int g_core_up = 0;
 static char g_core_dir[512];
 static char g_core_origin[256];
@@ -212,17 +221,26 @@ void mb_core_start(const char *data_dir, const char *cloud_origin, int beta, hos
   }
   assert(!g_core_up);
   g_core_up = 1;
+  g_shell_at_start = g_shell_init_calls;
   snprintf(g_core_dir, sizeof g_core_dir, "%s", data_dir);
   snprintf(g_core_origin, sizeof g_core_origin, "%s", cloud_origin);
   g_core_beta = beta;
   g_core_fn = on_message;
   g_core_ctx = ctx;
+  if (g_core_fatal_inline) {
+    static const char err[] = "{\"fatal\":\"the engine did not start\"}";
+    on_message(err, sizeof err - 1, NULL, 0, ctx);
+  }
 }
 
 void mb_core_send(const char *json, size_t len, const uint8_t *bytes, size_t blen) {
   (void)bytes;
   (void)blen;
   g_send_tries++;
+  if (pthread_mutex_trylock(&g_host_core_lock) == 0) {
+    pthread_mutex_unlock(&g_host_core_lock);
+    g_send_unlocked++;
+  }
   if (!g_core_up) return;
   g_sent_calls++;
   assert(len < sizeof g_sent);
@@ -563,6 +581,10 @@ static void reset_all(void) {
   atomic_store(&g_core_starts, 0);
   g_core_stops = 0;
   g_core_fail = 0;
+  g_core_fatal_inline = 0;
+  g_shell_at_start = -1;
+  g_send_unlocked = 0;
+  g_shell_init_bad = 0;
   g_core_up = 0;
   g_core_dir[0] = '\0';
   g_core_origin[0] = '\0';
@@ -595,6 +617,12 @@ static void *race_entry(void *arg) {
   (void)arg;
   char *argv[] = {"stillfail", NULL};
   assert(invar_main(1, argv) == 42);
+  return NULL;
+}
+
+static void *race_init(void *arg) {
+  (void)arg;
+  stillfail_host_android_init();
   return NULL;
 }
 
@@ -890,6 +918,7 @@ int main(void) {
   stillfail_host_android_core_start(dir12, "https://app.still.fail", 0, app_on_message, NULL);
   Java_dev_mbui_AdbCore_send(&g_fake_env, NULL, ask);
   assert(g_sent_calls == 1 && strcmp(g_sent, "{\"id\":1000000005,\"call\":\"adb.state\",\"params\":{\"名\":\"调试\"}}") == 0);
+  assert(g_send_unlocked == 0);
   fk_delete_local_ref(&g_fake_env, ask);
   stillfail_host_android_core_stop();
   assert(g_live_locals == 0);
@@ -901,10 +930,10 @@ int main(void) {
   g_core_fail = 1;
   jstring cloud16 = fk_string("https://app.still.fail");
   assert(Java_dev_mbui_CoreHost_startAlone(&g_fake_env, NULL, cloud16, JNI_FALSE) == JNI_FALSE);
-  assert(Java_dev_mbui_CoreHost_running(&g_fake_env, NULL) == JNI_FALSE && g_adb_bound_sets == 0);
+  assert(Java_dev_mbui_CoreHost_running(&g_fake_env, NULL) == JNI_FALSE && g_adb_bound_val == JNI_FALSE);
   stillfail_host_android_core_start(dir12, "https://app.still.fail", 0, app_on_message, NULL);
   assert(g_app_calls == 1 && strstr(g_app_last, "fatal") != NULL);
-  assert(Java_dev_mbui_CoreHost_running(&g_fake_env, NULL) == JNI_FALSE && g_adb_bound_sets == 0);
+  assert(Java_dev_mbui_CoreHost_running(&g_fake_env, NULL) == JNI_FALSE && g_adb_bound_val == JNI_FALSE);
   g_core_fail = 0;
   assert(Java_dev_mbui_CoreHost_startAlone(&g_fake_env, NULL, cloud16, JNI_FALSE) == JNI_TRUE);
   /* (a push's core after it: the app that failed to start takes nothing of it, and stopAlone stops it) */
@@ -964,12 +993,70 @@ int main(void) {
     assert(g_core_stops == 1);
   }
 
+  /* 19. Its thread up, then `fatal` before mb_core_start returned: stopped at once (its thread joined), not running,
+   *     nothing bound; one started after is a real start (the stand-in core refuses a start over one still up). */
+  reset_all();
+  g_data_dir_val = dir12;
+  g_core_fatal_inline = 1;
+  jstring cloud19 = fk_string("https://app.still.fail");
+  assert(Java_dev_mbui_CoreHost_startAlone(&g_fake_env, NULL, cloud19, JNI_FALSE) == JNI_FALSE);
+  assert(g_core_up == 0 && g_core_stops == 1 && Java_dev_mbui_CoreHost_running(&g_fake_env, NULL) == JNI_FALSE);
+  assert(g_adb_bound_val == JNI_FALSE);
+  stillfail_host_android_core_start(dir12, "https://app.still.fail", 0, app_on_message, NULL);
+  assert(g_core_up == 0 && g_core_stops == 2 && g_app_calls == 1 && strstr(g_app_last, "fatal") != NULL);
+  g_core_fatal_inline = 0;
+  assert(Java_dev_mbui_CoreHost_startAlone(&g_fake_env, NULL, cloud19, JNI_FALSE) == JNI_TRUE);
+  assert(g_core_up == 1 && g_core_starts == 3 && g_adb_bound_val == JNI_TRUE);
+  Java_dev_mbui_CoreHost_stopAlone(&g_fake_env, NULL);
+  fk_delete_local_ref(&g_fake_env, cloud19);
+
+  /* 20. `fatal` after it started: not running for anyone, AdbCore unbound and sent nothing; the next startAlone stops
+   *     it (its thread joined) and starts another; the app's start the same where it died before the app took it. */
+  reset_all();
+  g_data_dir_val = dir12;
+  jstring cloud20 = fk_string("https://app.still.fail");
+  assert(Java_dev_mbui_CoreHost_startAlone(&g_fake_env, NULL, cloud20, JNI_FALSE) == JNI_TRUE);
+  core_says("{\"fatal\":\"the engine died\"}", NULL, 0);
+  assert(Java_dev_mbui_CoreHost_running(&g_fake_env, NULL) == JNI_FALSE && g_adb_bound_val == JNI_FALSE);
+  jstring ask20 = fk_string("{\"id\":1000000009,\"call\":\"adb.state\"}");
+  Java_dev_mbui_AdbCore_send(&g_fake_env, NULL, ask20);
+  assert(g_send_tries == 0);
+  assert(Java_dev_mbui_CoreHost_startAlone(&g_fake_env, NULL, cloud20, JNI_FALSE) == JNI_TRUE);
+  assert(g_core_stops == 1 && g_core_starts == 2 && g_core_up == 1 && g_adb_bound_val == JNI_TRUE);
+  assert(Java_dev_mbui_CoreHost_running(&g_fake_env, NULL) == JNI_TRUE);
+  Java_dev_mbui_AdbCore_send(&g_fake_env, NULL, ask20);
+  assert(g_sent_calls == 1 && g_send_unlocked == 0);
+  core_says("{\"fatal\":\"the engine died again\"}", NULL, 0);
+  stillfail_host_android_core_start(dir12, "https://app.still.fail", 0, app_on_message, NULL);
+  assert(g_core_stops == 2 && g_core_starts == 3 && g_core_up == 1);
+  assert(Java_dev_mbui_CoreHost_running(&g_fake_env, NULL) == JNI_TRUE);
+  stillfail_host_android_core_stop();
+  fk_delete_local_ref(&g_fake_env, ask20);
+  fk_delete_local_ref(&g_fake_env, cloud20);
+  assert(g_live_locals == 0);
+
+  /* 21. Cold, nothing set up before: two startAlone and the drawing thread's init at once. CoreHost bound, Keystore
+   *     handed over and the shell given its Context once, under the init lock and said done only after, and the core
+   *     started once, after the shell had it. */
+  for (int round = 0; round < 50; round++) {
+    reset_all();
+    g_data_dir_val = dir12;
+    pthread_t racers[3];
+    assert(pthread_create(&racers[0], NULL, race_alone, NULL) == 0);
+    assert(pthread_create(&racers[1], NULL, race_alone, NULL) == 0);
+    assert(pthread_create(&racers[2], NULL, race_init, NULL) == 0);
+    for (int i = 0; i < 3; i++) assert(pthread_join(racers[i], NULL) == 0);
+    assert(g_shell_init_calls == 1 && g_secure_use_calls == 1 && g_shell_init_bad == 0);
+    assert(g_core_starts == 1 && g_shell_at_start == 1);
+    Java_dev_mbui_CoreHost_stopAlone(&g_fake_env, NULL);
+  }
+
   reset_all();
   /* Clean up temporary directories. */
   char rm_cmd[600];
   snprintf(rm_cmd, sizeof(rm_cmd), "rm -rf '%s'", base);
   (void)system(rm_cmd);
 
-  printf("stillfail_host_android_test: all 18 cases passed\n");
+  printf("stillfail_host_android_test: all 21 cases passed\n");
   return 0;
 }

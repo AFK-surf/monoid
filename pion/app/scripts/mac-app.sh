@@ -40,8 +40,8 @@ VARIANT=${MBUI_VARIANT:-preview}
 case ${STILLFAIL_UI:-pion} in pion) ;; *) echo "mac-app.sh: the UI is pion's alone, not $STILLFAIL_UI" >&2; exit 1 ;; esac
 # STILLFAIL_CORE=pion (opt-in; ts, the Hermes core above, is what ships): the app on pion/client-core's core instead
 # (packages/stillfail_host's library, link-stillfail.sh macos, with the shell's .a alone: core.sh shell-apple), into
-# out/pion-ui/macos-pion/stillfail, its bundle carrying no Hermes framework and no core.hbc, held to that by
-# check-zero-hermes.sh. Its files where stillfail_host_apple.m says: the app's id's own (Application Support/<id>/core),
+# out/pion-ui/macos-pion/stillfail, its bundle (out/mac-pion, apart from the Hermes core's) carrying no Hermes framework
+# and no core.hbc, every program of it held to that by check-zero-hermes.sh, at its build, `sign` and MBUI_MAC_FROM. Its files where stillfail_host_apple.m says: the app's id's own (Application Support/<id>/core),
 # still.fail's desktop app's ids too, kept apart from that app's (still.fail, youdid.wtf) until the Pion core's taking
 # of its data and sealed keys is checked whole.
 STILLFAIL_CORE=${STILLFAIL_CORE:-ts}
@@ -105,7 +105,9 @@ PY
 # (sourced with MBUI_IN_MAC_APP_SH=1, test/app-nomoon-fallbacks.test.ts: load_variant alone, nothing built)
 if [ "${MBUI_IN_MAC_APP_SH:-}" = 1 ]; then return 0 2>/dev/null || exit 0; fi
 load_variant
+# (the Pion core's app beside it, never in its place: `sign` and MBUI_MAC_FROM take one core's app alone)
 OUT=$A/out/mac
+[ "$STILLFAIL_CORE" = ts ] || OUT=$A/out/mac-pion
 APPDIR="$OUT/$NAME.app"
 ZIP=$OUT/$ZIP_NAME-$N-arm64-mac.zip
 mkdir -p "$OUT"
@@ -114,18 +116,33 @@ export MACOSX_DEPLOYMENT_TARGET=${MACOSX_DEPLOYMENT_TARGET:-$MAC_MIN_VERSION}
 # what was built for another one goes (the core's objects, the shell's .a: their keys do not hold it), and the Rust
 # shell builds in a target of its own for it
 if [ "$(cat out/.macos-min 2>/dev/null)" != "$MACOSX_DEPLOYMENT_TARGET" ]; then
-  rm -rf out/core/aarch64-apple-darwin out/pion-ui/macos
+  rm -rf out/core/aarch64-apple-darwin out/pion-ui/macos out/pion-ui/macos-pion
   mkdir -p out && echo "$MACOSX_DEPLOYMENT_TARGET" > out/.macos-min
 fi
 export CARGO_TARGET_DIR=${CARGO_TARGET_DIR:-$A/out/core-target}-macos$MACOSX_DEPLOYMENT_TARGET
 
+# the app's core, as its bundle has it: the Hermes core's carries Hermes's framework (a ts app without it, or a
+# Pion core's app with it, is not the app asked for), the Pion core's nothing of Hermes in any of its programs
+core_of_bundle() {
+  local app=$1 f progs=()
+  if [ "$STILLFAIL_CORE" = ts ]; then
+    [ -d "$app/Contents/Frameworks/hermes.framework" ] ||
+      { echo "mac-app.sh: $app has no Frameworks/hermes.framework: no app on the Hermes core (STILLFAIL_CORE=ts)" >&2; return 1; }
+  else
+    # (every program it carries, its name whole: the bundle's own has a space in it)
+    while IFS= read -r f; do progs+=("$f"); done < <(find "$app/Contents/MacOS" "$app/Contents/Helpers" "$app/Contents/Frameworks" -type f -perm -u+x 2>/dev/null)
+    [ "${#progs[@]}" -gt 0 ] || { echo "mac-app.sh: $app carries no program" >&2; return 1; }
+    sh "$D/check-zero-hermes.sh" macos "$app" "${progs[@]}" || return 1
+  fi
+}
 sign() {
   local t=$(now)
+  core_of_bundle "$APPDIR" || exit 1
   # signed: still.fail's identity, else ad hoc; what it carries (Hermes's framework) first. A Developer ID's signature
   # is what notarization takes: the hardened runtime and Apple's timestamp.
   local how=(--timestamp=none)
   case "${MAC_SIGN_IDENTITY:-}" in "Developer ID Application:"*) how=(--options runtime --timestamp) ;; esac
-  [ ! -d "$APPDIR/Contents/Frameworks/hermes.framework" ] ||
+  [ "$STILLFAIL_CORE" = pion ] ||
     codesign --force --sign "${MAC_SIGN_IDENTITY:--}" "${how[@]}" "$APPDIR/Contents/Frameworks/hermes.framework"
   [ ! -d "$APPDIR/Contents/Frameworks/Squirrel.framework" ] ||
     codesign --force --sign "${MAC_SIGN_IDENTITY:--}" "${how[@]}" "$APPDIR/Contents/Frameworks/Squirrel.framework"
@@ -169,6 +186,7 @@ if [ -n "${MBUI_MAC_FROM:-}" ]; then
     from=$(find "$OUT/from" -maxdepth 1 -name '*.app' | head -1)
   fi
   [ -d "$from/Contents" ] || { echo "mac-app.sh: no app in $MBUI_MAC_FROM" >&2; exit 1; }
+  core_of_bundle "$from" || { echo "mac-app.sh: $MBUI_MAC_FROM is not an app on STILLFAIL_CORE=$STILLFAIL_CORE's core" >&2; exit 1; }
   their_id=$(plutil -extract CFBundleIdentifier raw "$from/Contents/Info.plist")
   their_build=$(plutil -extract CFBundleVersion raw "$from/Contents/Info.plist")
   [ "$their_build" = "$N" ] || { echo "mac-app.sh: $MBUI_MAC_FROM is build $their_build, not $N" >&2; exit 1; }
@@ -404,12 +422,12 @@ with open(sys.argv[1], "wb") as f:
 PY
 plutil -lint "$PLIST" > /dev/null
 # the Pion core's app: nothing of Hermes in the bundle, its program loading and naming none
-[ "$STILLFAIL_CORE" = ts ] || sh "$D/check-zero-hermes.sh" macos "$APPDIR" "$APPDIR/Contents/MacOS/$EXE"
+core_of_bundle "$APPDIR" || exit 1
 
 # A standalone build can be opened ad hoc. beta.sh immediately runs `sign` on its release bundle: do not first
 # sign the same frameworks and app ad hoc only to replace those signatures there.
 if [ "${MBUI_SIGN_AFTER_BUILD:-}" != 1 ]; then
-  [ ! -d "$APPDIR/Contents/Frameworks/hermes.framework" ] ||
+  [ "$STILLFAIL_CORE" = pion ] ||
     codesign --force --sign - --timestamp=none "$APPDIR/Contents/Frameworks/hermes.framework"
   [ -z "$OWN" ] || codesign --force --sign - --timestamp=none "$SQUIRREL"
   [ ! -x "$APPDIR/Contents/Helpers/stillfail-updater" ] ||
