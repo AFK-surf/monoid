@@ -2234,7 +2234,79 @@ test("W16B.10a: Per-workspace Drive isolation (joined workspace own root 200, un
 });
 
 test("W16B.10b: Drive upload atomic protection rejects over-length/under-length uploads with 400", { skip: "blocked: host_connects Drive PUT /drive/upload accepts body.length > total with 200 and overwrites existing file" }, async () => {
-  // Tracked separately for host_connects Drive upload length enforcement.
+  const addon = resolveMeshAddon();
+  const { grantKeys, signMemberJwt } = makeGrantKeysAndSigner();
+  const data = freshDir("drive-up-data");
+  const homeDrive = freshDir("drive-up-home");
+  const stSeed = randomBytes(32);
+  const probe = await addon.bind({ secretKey: stSeed, alpns: [], relayUrls: [], discovery: false, dht: false, bindAddr: "127.0.0.1:0" });
+  const stationId = probe.id();
+  await probe.close();
+
+  const epHome = await addon.bind({ secretKey: randomBytes(32), alpns: [ADMIN_ALPN], relayUrls: [], discovery: false, dht: false, bindAddr: "127.0.0.1:0" });
+  endpoints.push(epHome);
+
+  const wsHome = "ws-home-drive-up";
+  mkdirSync(homeDrive, { recursive: true });
+  writeFileSync(join(homeDrive, "existing.bin"), "ORIGINAL-DATA-MUST-STAY");
+  seedWholeDataDir(data, stSeed, stationId, epHome.id(), homeDrive, wsHome, grantKeys);
+
+  const wd = startWholeDaemon(bin, data);
+  await until("ready", () => wd.messages.find((m) => m.ready === true));
+  const meshAddr = await until("mesh bound", () => wd.meshAddr());
+  await until("DB open", () => existsSync(join(data, "stillfail.db")), 10_000);
+
+  const jwtHome = signMemberJwt({ ws: wsHome, device: epHome.id(), sub: "u-alice", email: "alice@example.com", name: "Alice", role: "owner" });
+  const hConn = await openAdminConn(epHome, stationId, meshAddr, jwtHome);
+  assert.equal(hConn.helloReply?.ok, true, JSON.stringify(hConn.helloReply));
+
+  // Over-length body (Content-Length: 10, sends 12 bytes) -> 400, existing.bin untouched!
+  const upOver = await adminCall(
+    hConn.conn,
+    "PUT",
+    `/drive/upload?root=${encodeURIComponent(homeDrive)}&path=existing.bin&id=up-over&offset=0&total=10&replace=1`,
+    { "content-type": "application/octet-stream", "content-length": "10" },
+    Buffer.from("0123456789XX"),
+  );
+  assert.equal(upOver.status, 400, `over-length upload must return 400, got ${upOver.status}: ${upOver.body.toString("utf8")}`);
+  assert.equal(readFileSync(join(homeDrive, "existing.bin"), "utf8"), "ORIGINAL-DATA-MUST-STAY");
+
+  // Under-length body (Content-Length: 10, sends 8 bytes) -> 400, existing.bin untouched!
+  const upUnder = await adminCall(
+    hConn.conn,
+    "PUT",
+    `/drive/upload?root=${encodeURIComponent(homeDrive)}&path=existing.bin&id=up-under&offset=0&total=10&replace=1`,
+    { "content-type": "application/octet-stream", "content-length": "10" },
+    Buffer.from("01234567"),
+  );
+  assert.equal(upUnder.status, 400, `under-length upload must return 400, got ${upUnder.status}: ${upUnder.body.toString("utf8")}`);
+  assert.equal(readFileSync(join(homeDrive, "existing.bin"), "utf8"), "ORIGINAL-DATA-MUST-STAY");
+
+  // Out-of-bounds offset + Content-Length > total (6 + 8 > 10) -> 400, existing.bin untouched!
+  const upOob = await adminCall(
+    hConn.conn,
+    "PUT",
+    `/drive/upload?root=${encodeURIComponent(homeDrive)}&path=existing.bin&id=up-oob&offset=6&total=10&replace=1`,
+    { "content-type": "application/octet-stream", "content-length": "8" },
+    Buffer.from("01234567"),
+  );
+  assert.equal(upOob.status, 400, `offset+content-length>total must return 400, got ${upOob.status}`);
+  assert.equal(readFileSync(join(homeDrive, "existing.bin"), "utf8"), "ORIGINAL-DATA-MUST-STAY");
+
+  // R4 Item 8: NO `Content-Length` upload sending `total + 2` (12 bytes for total=10) -> 400, existing.bin untouched!
+  const upNoClOver = await adminCall(
+    hConn.conn,
+    "PUT",
+    `/drive/upload?root=${encodeURIComponent(homeDrive)}&path=existing.bin&id=up-nocl-over&offset=0&total=10&replace=1`,
+    { "content-type": "application/octet-stream" },
+    Buffer.from("0123456789XX"),
+  );
+  assert.equal(upNoClOver.status, 400, `no-CL upload sending total+2 bytes must return 400, got ${upNoClOver.status}`);
+  assert.equal(readFileSync(join(homeDrive, "existing.bin"), "utf8"), "ORIGINAL-DATA-MUST-STAY");
+
+  await hConn.conn.close(0, "done");
+  wd.sendCtrl({ op: "stop" });
+  assert.equal(await wd.waitExit(), 0, wd.stderr());
 });
 
 test("W16B.11: Corrupt snapshot fails takeover while preserved on disk + real launcher snapshot write failure produces handoff-failed", { skip: "obsolete pion/station-main corrupt-handover refusal (station-host sets aside corrupt handover.json and takes over, matching Node)" }, async () => {
