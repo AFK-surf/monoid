@@ -179,6 +179,9 @@ export type LinkDiag = {
 export type OwedRead = "screens" | "terminals" | "machineLogins";
 
 /// One station's link and what is held of it beyond the records.
+/// The streams opened of all links, each numbered by it (`Link.stream`).
+let streamsOpened = 0;
+
 export class Link {
   readonly address: string;
   readonly addr: StationAddr;
@@ -198,6 +201,10 @@ export class Link {
   down: number | null = null;
   /// When the station last answered a request (2xx); null until one is.
   answered: number | null = null;
+  /// Its latest stream, handed over from one still heard or not, numbered as it opened (`streamsOpened`, of every link:
+  /// a link made anew never takes a number another had): what it tells again was told before it, and a read sent
+  /// while it is the latest hears it (views/lock.ts `personReadSince`). 0 until one opens.
+  stream = 0;
   /// Where it is in the station's log of events: what its next stream goes on from (cursor.ts).
   cursor = new Cursor();
   /// The app's last return, while it is followed (back.ts).
@@ -341,12 +348,22 @@ export type Told = {
   /// Whether the stations of `workspace`, linked, wait `OTHER_WORKSPACE_DELAY_MS` before they are dialed: another
   /// workspace is in view (or was last open), so its stations have the device's network first.
   later(workspace: string): boolean;
+  /// Until the workspace in view had its first round: no page waits on the store, and each of its stations linked is
+  /// reached and knows what it is behind on (or is found down). Told by the links changing, never polled; its callers
+  /// bound it (`OTHER_WORKSPACE_MOST_MS`).
+  inViewFirst(): Effect.Effect<void>;
 };
 
 /// How long the stations of a workspace not in view wait to be dialed while those of the one in view are: a device
 /// following every workspace dialed some 16 stations at once as it started, those not shown taking the relay's
 /// bandwidth from the ones shown. Switched to, a workspace's wait ends at once (`Links.reconcile`).
 export const OTHER_WORKSPACE_DELAY_MS = 3_000;
+/// The longest the stations of a workspace not in view wait behind the one in view (`Told.inViewFirst`): past it they
+/// are dialed whatever the one in view is doing (a station of it that neither answers nor is found down for long). On an
+/// Android phone they were dialed 3 s after the 7 stations in view while those were still reading their lists, 8 more
+/// links and their reads taking the phone's one JS thread: requests to a station in view sat 7.6-9.1 s before going out
+/// (2026-12-04).
+export const OTHER_WORKSPACE_MOST_MS = 20_000;
 
 const str = (v: unknown): string | null => (typeof v === "string" ? v : null);
 
@@ -416,10 +433,11 @@ export class Links {
   /// The station answered a request: it is reached, and its stream waiting to be tried again (for as long as
   /// OFFLINE_RETRY_MS) is tried now. A person's message went through and what it brought was read, while what the
   /// agent said after it stayed unsaid until the wait was over.
-  answered(address: string): void {
+  answered(address: string, requests = 1, bytes = 0): void {
     const link = this.#links.get(address);
     if (!link) return;
     link.answered = this.#core.host.nowMs();
+    link.back?.reply(requests, bytes);
     this.#noteContact(link, link.answered);
     if (link.heard === null) this.cameOnline(address);
   }
@@ -524,9 +542,11 @@ export class Links {
         if (owned.has(ws) && !this.#told.links(ws)) mesh.dropLink(address);
       }
     }
+    let changed = false;
     for (const [address, fiber] of [...this.#waiting]) {
       if (wanted.has(address) && this.#told.later(ofAddress(address))) continue;
       this.#waiting.delete(address);
+      changed = true;
       core.runner.interrupt(fiber);
     }
     for (const address of wanted) {
@@ -537,24 +557,86 @@ export class Links {
       }
       const fiber = core.runner.fork(
         Effect.andThen(
-          // (what it waits for is shown, the other workspaces' unread and marks: Effect.sleep, not laterSleep)
-          Effect.sleep(OTHER_WORKSPACE_DELAY_MS), // timer: a bounded wait behind the workspace in view as the device starts
+          // (what it waits for is shown, the other workspaces' unread and marks: Effect.sleep, not laterSleep) Then, as
+          // long as the workspace in view is still having its first round, until it has had it: never past
+          // OTHER_WORKSPACE_MOST_MS in all.
+          Effect.andThen(
+            Effect.sleep(OTHER_WORKSPACE_DELAY_MS), // timer: a bounded wait behind the workspace in view as the device starts
+            this.#behindInView(OTHER_WORKSPACE_MOST_MS - OTHER_WORKSPACE_DELAY_MS),
+          ),
           Effect.sync(() => {
             if (this.#waiting.get(address) !== fiber) return;
             this.#waiting.delete(address);
             if (!this.#links.has(address)) this.#start(address);
             this.recause();
+            this.#dialedChanged();
           }),
         ),
       );
       this.#waiting.set(address, fiber);
     }
+    if (changed) this.#dialedChanged();
     this.recause();
   }
 
   /// Whether any station waits to be dialed behind the workspace in view.
   waiting(): boolean {
     return this.#waiting.size > 0;
+  }
+
+  /// Whether a station of `workspace` waits to be dialed behind the workspace in view (`reconcile`).
+  waitsIn(workspace: string): boolean {
+    for (const address of this.#waiting.keys()) if (ofAddress(address) === workspace) return true;
+    return false;
+  }
+
+  /// Done as `#waiting` changes (a station dialed, or no longer waiting).
+  #dialedNow: Deferred.Deferred<void> | null = null;
+
+  #dialedChanged(): void {
+    const d = this.#dialedNow;
+    this.#dialedNow = null;
+    if (d !== null) Deferred.doneUnsafe(d, Effect.void);
+  }
+
+  /// Until no station of `workspace` (of any, where none is named) waits to be dialed behind the workspace in view:
+  /// what would ask them in the background asks them as they are dialed, not dialing them first itself. Bounded by the
+  /// waits themselves (`OTHER_WORKSPACE_MOST_MS`): each ends with its station dialed or let go.
+  dialed(workspace?: string): Effect.Effect<void> {
+    return Effect.suspend(() => {
+      const waits = [...this.#waiting.keys()].some((address) => workspace === undefined || ofAddress(address) === workspace);
+      if (!waits) return Effect.void;
+      if (this.#dialedNow === null) this.#dialedNow = Deferred.makeUnsafe<void>();
+      return Effect.andThen(Deferred.await(this.#dialedNow), this.dialed(workspace));
+    });
+  }
+
+  /// Behind the workspace in view having its first round (`Told.inViewFirst`), at most `most` ms: past it, on as if it
+  /// had (never waiting on it for good). `workspace`: the one that waits, whose wait ends at once as it is switched to
+  /// (`focusChanged`), not counted then among those it waits for.
+  #behindInView(most: number, workspace?: string): Effect.Effect<void> {
+    const first = this.#told.inViewFirst();
+    const wait = workspace === undefined ? first : Effect.raceFirst(first, this.#untilInView(workspace));
+    return Effect.asVoid(Effect.timeoutOption(wait, most)); // timer: a deadline, behind the workspace in view
+  }
+
+  /// Done as the workspaces in view change (`focusChanged`).
+  #focusNow: Deferred.Deferred<void> | null = null;
+
+  /// The workspaces in view changed (sync.ts `focusMoved`): a link waiting behind them looks again whether it still does.
+  focusChanged(): void {
+    const d = this.#focusNow;
+    this.#focusNow = null;
+    if (d !== null) Deferred.doneUnsafe(d, Effect.void);
+  }
+
+  /// Until `workspace`'s stations no longer wait behind another workspace (`Told.later`): it is switched to.
+  #untilInView(workspace: string): Effect.Effect<void> {
+    return Effect.suspend(() => {
+      if (!this.#told.later(workspace)) return Effect.void;
+      if (this.#focusNow === null) this.#focusNow = Deferred.makeUnsafe<void>();
+      return Effect.andThen(Deferred.await(this.#focusNow), this.#untilInView(workspace));
+    });
   }
 
   /// Discard the in-memory event position and row projections of a failed transaction. The new link starts from
@@ -940,9 +1022,10 @@ export class Links {
             // says none, and what it tells is taken as it comes).
             const head = resumed ? (replyHeader(opened.success, HEAD) ?? null) : null;
             span.set("stillfail.resumed", resumed);
-            link.back?.opened(resumed);
+            link.back?.opened(resumed, opened.success.via, opened.success.relay);
             if (link.cursor.restored) span.set("stillfail.restored", true);
             span.end();
+            link.stream = ++streamsOpened;
             let snapshotted = !handing && !resumed;
             const sinceBefore = link.cursor.since;
             if (snapshotted) self.#told.afresh(address, span.context);
@@ -1110,7 +1193,12 @@ export class Links {
           previous = "lasted" in ended
             ? { why: ended.why ?? "", lasted: ended.lasted ?? 0, bytes: ended.bytes ?? 0, read: ended.read ?? 0, events: ended.events ?? 0 }
             : { why: ended.why ?? "", lasted: 0, bytes: 0, read: 0, events: 0 };
-          if (ended.again) continue;
+          if (ended.again) {
+            // Dropped by a wake (the app back, the network changed): one of a workspace not in view opens again behind
+            // those of the one in view, as it was first dialed (`reconcile`), not with them all at once.
+            if ((ended.why === GONE || ended.why === NETWORK) && self.#told.later(ofAddress(address))) yield* self.#behindInView(OTHER_WORKSPACE_MOST_MS, ofAddress(address));
+            continue;
+          }
           if ("hurry" in ended && ended.hurry && mayHurry) {
             mayHurry = false;
             record(core.host, "link wait", () => `${stationTag(address)} 0s (ended for the lock) why=${said(ended.why ?? "")}`);
@@ -1152,6 +1240,8 @@ export class Links {
         self.#setDiag(link, { retryAt: null, retryWaitMs: null, cloudDown: core.status.cloudDown() }, woken === null);
         if (byWake) brief = costly = 0;
         if (woken !== null) self.#retrying(address);
+        // (woken with the others: of a workspace not in view, behind those of the one in view, as above)
+        if (byWake && self.#told.later(ofAddress(address))) yield* self.#behindInView(OTHER_WORKSPACE_MOST_MS, ofAddress(address));
       }
     });
   }

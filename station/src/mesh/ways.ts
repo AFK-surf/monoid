@@ -315,7 +315,7 @@ const before = (e: unknown) => /unknown (ways )?method|no such method|not found/
 /// Whenever a workspace's ways change here, or a roster comes, each of its stations is brought level with this one; one
 /// that could not be (offline, the line between them down) is tried again, sooner at first, until it is.
 /// `rigsOnly`: the workspaces' stations are brought level through the hub (mesh/hub-sync.ts), its rigs alone here.
-export function followWays(ways: Ways, call: PeerCall, after: (ms: number, f: () => void) => () => void = wall.after, rigsOnly = false): () => void {
+export function followWays(ways: Ways, call: PeerCall, after: (ms: number, f: () => void) => () => void = wall.after, rigsOnly: boolean | ((workspace: string) => boolean) = false, watchHub?: (f: () => void) => () => void): () => void {
   const cloud = ways.cloud;
   // Each workspace's peer: the record this station had when last brought level with it; one being brought level now;
   // one that failed, how long it waits and whether that wait is over.
@@ -360,7 +360,8 @@ export function followWays(ways: Ways, call: PeerCall, after: (ms: number, f: ()
     const st = cloud.state;
     if (stopped || !st || !cloud.peersCurrent) return;
     for (const m of cloud.memberships()) {
-      if (!rigsOnly) for (const p of m.peers) if (typeof p?.id === "string" && p.id !== st.station) bring(p.id, m.workspace, m.home);
+      const skipFull = typeof rigsOnly === "function" ? rigsOnly(m.workspace) : rigsOnly;
+      if (!skipFull) for (const p of m.peers) if (typeof p?.id === "string" && p.id !== st.station) bring(p.id, m.workspace, m.home);
       // Its rigs too (stations that only run tasks, rig/): kept on the relays the workspace keeps on, as a station is
       // (relays.ts), they answer `ways.*` as a station does (peer.ts servePeer).
       for (const r of cloud.rigs(m.workspace)) if (r.id !== st.station && !m.peers.some((p) => p?.id === r.id)) bring(r.id, m.workspace, m.home);
@@ -369,10 +370,15 @@ export function followWays(ways: Ways, call: PeerCall, after: (ms: number, f: ()
   look();
   const unlistenCloud = cloud.listen(look);
   const unlistenWays = ways.listen(look);
+  const unlistenHub = watchHub?.(() => {
+    levelAt.clear();
+    look();
+  });
   return () => {
     stopped = true;
     unlistenCloud();
     unlistenWays();
+    unlistenHub?.();
     for (const r of retries.values()) r.cancel();
     retries.clear();
   };

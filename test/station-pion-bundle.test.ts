@@ -187,10 +187,13 @@ test("existing targets' cache keys remain byte-for-byte identical to origin/main
   // targets beside them, and the keys of those before stay theirs)
   const station = ["darwin-arm64", "linux-x64", "linux-arm64", "win32-x64"];
   const checks: [string, string][] = [
-    ...["launcher", "mesh", "runner", "rescue", "pion-reader", "station-pion"].flatMap((p) => station.map((t): [string, string] => [p, t])),
+    ...["launcher", "mesh", "runner", "rescue", "pion-reader"].flatMap((p) => station.map((t): [string, string] => [p, t])),
+    // (station-pion is the station host on Linux and macOS, its own inputs and recipe; Windows' stays the full station's)
+    ["station-pion", "win32-x64"],
     ["screen", "win32-x64"], ["agent-desktop", "win32-x64"], ["agent-desktop", "darwin-arm64"],
     ["shell-station", "linux-x64"], ["shell-station", "linux-arm64"], ["shell-station", "win32-x64"],
-    ["shell", "win32-x64"], ["shell", "win32-arm64"], ["engine", "win32-x64"], ["engine", "win32-arm64"],
+    // (not the engine's: its sources moved to client/hermes-host/engine with apps/mbui, so its key changed once there)
+    ["shell", "win32-x64"], ["shell", "win32-arm64"],
     ["ghostty-vt", "win32-x64"], ["ghostty-vt", "win32-arm64"],
     ["shell-apple", "darwin-arm64"],
     ["shell-apple", "ios-arm64"],

@@ -114,6 +114,25 @@ export class Cloud {
       return typeof c === "string" ? Effect.fail(new CoreError("bad_response", t("core-misc.cloud.bad_response", { brand: brand.name(), error: c }))) : Effect.succeed(c);
     });
   }
+
+  /// POST /v1/hub/token: obtains a Cloud-signed post-quantum ML-DSA-87 `monoid-hub+jwt` bound to `pkSha256`.
+  hubToken(sub: string, pkSha256: string, workspace?: string): Effect.Effect<{ hub_url: string; token: string; expires_at: number; workspaces: string[]; read_only: boolean }, CoreError> {
+    return Effect.flatMap(
+      this.request(sub, "POST", "/v1/hub/token", { pk_sha256: pkSha256, ...(workspace ? { workspace } : {}) }),
+      (answer) => {
+        if (!isObject(answer) || typeof answer.token !== "string" || typeof answer.hub_url !== "string" || typeof answer.expires_at !== "number") {
+          return Effect.fail(new CoreError("bad_response", t("core-misc.cloud.bad_response", { brand: brand.name(), error: "malformed hub token response" })));
+        }
+        return Effect.succeed({
+          hub_url: answer.hub_url,
+          token: answer.token,
+          expires_at: answer.expires_at,
+          workspaces: Array.isArray(answer.workspaces) ? answer.workspaces.filter((w): w is string => typeof w === "string") : [],
+          read_only: answer.read_only === true,
+        });
+      },
+    );
+  }
 }
 
 /// A Credential as serde reads it, or serde's words for why not.

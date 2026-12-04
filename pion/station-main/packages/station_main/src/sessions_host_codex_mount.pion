@@ -1180,6 +1180,7 @@ pub fn WholeSessionsHostBridge::profile_login_changed(
   self : WholeSessionsHostBridge,
   st : WholeRuntimeState,
   profile_id : String,
+  runtime_filter~ : Option[String] = None,
 ) -> Int {
   let b = match self.bundle {
     Some(bundle) => bundle
@@ -1203,6 +1204,10 @@ pub fn WholeSessionsHostBridge::profile_login_changed(
     }
     if row.profile != profile_id {
       continue
+    }
+    match runtime_filter {
+      Some(rt) if row.runtime != rt => continue
+      _ => ()
     }
     match station_store::get_handed_over(sdb.db, key) {
       Ok(Some(_)) => continue

@@ -351,6 +351,18 @@ export class BridgeHost implements Host {
     });
   }
 
+  websocketDuplex(url: string, protocols: string[]): Effect.Effect<import("../host-of.ts").TextSocket, HostError, Scope.Scope> {
+    const bridge = this.#bridge;
+    return Effect.gen(function* () {
+      const opened = yield* Effect.acquireRelease(bridge.call("ws.open", { url, protocols }), (a) => Effect.ignore(bridge.call("ws.close", { id: (a.json as J).id }), { log: "Unhandled", message: "socket closed" }));
+      const id = (opened.json as J).id as number;
+      return {
+        take: Effect.map(bridge.call("ws.next", { id }), (a) => ((a.json as J)?.end === true ? null : String((a.json as J).text))),
+        send: (text: string) => Effect.asVoid(bridge.call("ws.send", { id, text })),
+      };
+    });
+  }
+
   resetConnections(): void {
     Effect.runFork(Effect.ignore(this.#bridge.call("reset", {})));
   }
@@ -722,11 +734,14 @@ export function bridgeIroh(bridge: Bridge, now?: () => number): Iroh {
         if (endpointClosed) return;
         void bridge.sync("iroh.addAddr", { id, addr });
       },
-      networkChange: () =>
+      networkChange: (reconnectRelays?: boolean) =>
         Effect.suspend(() =>
           endpointClosed
             ? Effect.void
-            : Effect.ensuring(Effect.ignore(bridge.call("iroh.networkChange", { id }), { log: "Unhandled", message: "network change told" }), Effect.sync(access.clear)),
+            : Effect.ensuring(
+                Effect.ignore(bridge.call("iroh.networkChange", reconnectRelays ? { id, reconnectRelays: true } : { id }), { log: "Unhandled", message: "network change told" }),
+                Effect.sync(access.clear),
+              ),
         ),
       relayStatus: () => (endpointClosed ? [] : access.readStatus()),
       dhtSaid: (keep) => (bridge.sync("dht.said", { keep }) as ReturnType<NonNullable<IrohEndpoint["dhtSaid"]>> | null) ?? { lines: [], dropped: 0 },

@@ -1,0 +1,83 @@
+import "station_drivers"
+import "station_ops"
+
+test "sweep_runners_dir_with invokes short-socket cleanup only for derived dead runners and ignores untrusted info.socket" {
+  let data = "/tmp/a_very_long_data_dir_segment_exceeding_macos_sun_len_104_bytes_0123456789"
+  let other_data = "/tmp/b_other_long_data_dir_segment_exceeding_macos_sun_len_104_bytes_9876543210"
+  let rdir = station_drivers::runners_dir(data, "/")
+  let other_rdir = station_drivers::runners_dir(other_data, "/")
+  let euid = 501
+  let dead_id = "claude-dead-0123456789abcdef0123456789abcdef"
+  let live_id = "claude-live-0123456789abcdef0123456789abcdef"
+  let spoof_file_id = "claude-spoof-file-0123456789abcdef01234567"
+  let spoof_other_id = "claude-spoof-other-0123456789abcdef0123456"
+
+  let (_, own_dead_sock) = match station_drivers::derive_short_runner_socket(rdir, rdir, dead_id, euid, "/") {
+    Some(p) => p
+    None => panic("expected derived short socket for dead_id")
+  }
+  let (_, other_sock) = match station_drivers::derive_short_runner_socket(other_rdir, other_rdir, "claude-foreign-0123456789abcdef0123456789", euid, "/") {
+    Some(p) => p
+    None => panic("expected derived short socket for other_rdir")
+  }
+
+  let removed_files : Array[String] = []
+  let short_unlinked : Array[String] = []
+  let ops_fs = station_ops::OpsFs::{
+    ..empty_ops_fs(),
+    readdir: fn(_p : String) -> Result[Array[String], station_ops::FsErr] {
+      Ok([dead_id + ".json", live_id + ".json", spoof_file_id + ".json", spoof_other_id + ".json"])
+    },
+    remove: fn(p : String) -> Result[Unit, station_ops::FsErr] {
+      removed_files.push(p)
+      Ok(())
+    },
+  }
+  let gone = sweep_runners_dir_with(
+    ops_fs,
+    data,
+    "/",
+    1000000L,
+    fn(fpath : String, _id : Option[String]) -> RunnerFileProbe {
+      if fpath.ends_with(live_id + ".json") {
+        RunnerFileProbe::Live(station_drivers::RunnerInfo::{
+          id: live_id,
+          runner_pid: 42,
+          pid: 43,
+          pgid: 43,
+          started_at: 999000L,
+          program: "claude",
+          args: [],
+          socket: "/tmp/sf-r-501/live.sock",
+          keeps: true,
+          pty: false,
+          cwd: None,
+        })
+      } else {
+        RunnerFileProbe::ConfirmedDead
+      }
+    },
+    fn(_id : String) -> Bool { false },
+    fn(_info : station_drivers::RunnerInfo) -> Bool { false },
+    unlink_short_sock_fn=fn(r : String, id : String) -> Unit {
+      match station_drivers::derive_short_runner_socket(r, r, id, euid, "/") {
+        Some((_, s)) => short_unlinked.push(s)
+        None => ()
+      }
+    },
+  )
+  if gone.length() != 3 { panic("expected 3 swept dead runners") }
+  let mut saw_own_dead = false
+  let mut saw_other_sock = false
+  for s in short_unlinked {
+    if s == own_dead_sock { saw_own_dead = true }
+    if s == other_sock { saw_other_sock = true }
+  }
+  if !saw_own_dead { panic("derived short socket for dead_id must be passed to unlink") }
+  if saw_other_sock { panic("other data dir's short socket must never be targeted") }
+  for p in removed_files {
+    if p == other_sock || p == "/tmp/outside-regular.txt" {
+      panic("untrusted path must never be removed: " + p)
+    }
+  }
+}

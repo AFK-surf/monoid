@@ -44,3 +44,7 @@ libs = ["pthread", "util"]
 [link.macos]
 c_sources = ["native/lifecycle.c", "native/identity.c", "native/admin_http.c"]
 libs = ["pthread"]
+
+[link.windows]
+c_sources = ["native/lifecycle.c", "native/identity.c", "native/admin_http.c"]
+libs = ["ws2_32", "bcrypt", "advapi32", "kernel32"]

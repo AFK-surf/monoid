@@ -8,7 +8,7 @@ import { join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
 import { test } from "node:test";
 import { portableComponent, portableName } from "../src/ops/paths.ts";
-import { elasticMemory, isMonoidStationVm } from "../src/platform/text.ts";
+import { cmdlineUsesProfile, elasticMemory, isMonoidStationVm } from "../src/platform/text.ts";
 import { elasticMemoryReader, unix } from "../src/platform/unix.ts";
 import { cmdPath, drives, gitShell, gitShellSoon, posixShells, readShim, savedPathOf, unshim, unshimSoon, windows, windowsPosixPath, windowsSshCommandSetup } from "../src/platform/windows.ts";
 import { syncCalls } from "./main-thread-sync.ts";
@@ -414,4 +414,77 @@ test("Windows' findCommand finds commands that already carry a PATHEXT extension
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test("cmdlineUsesProfile matches exact --user-data-dir tokens across platforms and ignores inspection tools", () => {
+  const macProfile = "/Users/lin/.stillfail/browser/profile";
+  assert.equal(
+    cmdlineUsesProfile(
+      `/Applications/Google Chrome.app/Contents/MacOS/Google Chrome --user-data-dir=${macProfile} --remote-debugging-port=0`,
+      [macProfile],
+      true,
+    ),
+    true,
+  );
+  assert.equal(
+    cmdlineUsesProfile(
+      `/Applications/Google Chrome.app/Contents/MacOS/Google Chrome --user-data-dir=${macProfile}/ --headless=new`,
+      [macProfile],
+      true,
+    ),
+    true,
+  );
+  assert.equal(
+    cmdlineUsesProfile(
+      `/Applications/Google Chrome.app/Contents/MacOS/Google Chrome --user-data-dir=/users/lin/.stillfail/browser/profile`,
+      [macProfile],
+      true,
+    ),
+    true,
+  );
+  assert.equal(
+    cmdlineUsesProfile(
+      `/Applications/Google Chrome.app/Contents/MacOS/Google Chrome --user-data-dir=/users/lin/.stillfail/browser/profile`,
+      [macProfile],
+      false,
+    ),
+    false,
+  );
+  // Prefix collisions and personal Chrome profiles never match.
+  assert.equal(
+    cmdlineUsesProfile(`/usr/bin/chromium --user-data-dir=${macProfile}-other --headless=new`, [macProfile], false),
+    false,
+  );
+  assert.equal(
+    cmdlineUsesProfile(`/usr/bin/chromium --user-data-dir=${macProfile}/sub --headless=new`, [macProfile], false),
+    false,
+  );
+  assert.equal(
+    cmdlineUsesProfile(`/Applications/Google Chrome.app/Contents/MacOS/Google Chrome`, [macProfile], true),
+    false,
+  );
+  // Quoted paths (Windows and spaces in paths).
+  const winProfile = "C:\\Users\\lin\\.stillfail\\browser\\profile";
+  assert.equal(
+    cmdlineUsesProfile(`"C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe" "--user-data-dir=${winProfile}" --headless=new`, [winProfile], true),
+    true,
+  );
+  assert.equal(
+    cmdlineUsesProfile(`chrome.exe --user-data-dir="${winProfile}" --headless=new`, [winProfile], true),
+    true,
+  );
+  const spaced = "/Users/lin smith/.stillfail/browser/profile";
+  assert.equal(
+    cmdlineUsesProfile(`/usr/bin/chromium --user-data-dir=${spaced} --remote-debugging-port=0`, [spaced], false),
+    true,
+  );
+  const utf8Profile = "/Users/café/.stillfail/browser/profile";
+  assert.equal(
+    cmdlineUsesProfile(`/usr/bin/chromium --user-data-dir=${utf8Profile} --headless=new`, [utf8Profile], false),
+    true,
+  );
+  // Process inspection tools never match.
+  assert.equal(cmdlineUsesProfile(`grep --user-data-dir=${macProfile}`, [macProfile], true), false);
+  assert.equal(cmdlineUsesProfile(`/usr/bin/pkill -f --user-data-dir=${macProfile}`, [macProfile], true), false);
+  assert.equal(cmdlineUsesProfile(`"C:\\Windows\\System32\\rg.exe" --user-data-dir=${winProfile}`, [winProfile], true), false);
 });

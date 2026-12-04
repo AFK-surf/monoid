@@ -94,7 +94,7 @@ fn cv_is_mine(me_email : Option[String], creator_id : base_codec::Json) -> Bool 
 
 /// `#connectShown`: a connect as it is shown, its owner said as the viewer knows them; None where only the viewer's are
 /// asked (`mine`) and it is another's.
-fn cv_connect_shown(c : base_codec::Json, me_email : Option[String], members : Array[base_codec::Json], mine : Bool, lang : String) -> Option[base_codec::Json] {
+pub fn cv_connect_shown(c : base_codec::Json, me_email : Option[String], members : Array[base_codec::Json], mine : Bool, lang : String) -> Option[base_codec::Json] {
   if mine {
     let id = match cj_get(cj_at(c, "createdBy"), "id") { Some(x) => x; None => base_codec::Json::Null }
     if !cv_is_mine(me_email, id) {
@@ -110,7 +110,7 @@ fn cv_connect_shown(c : base_codec::Json, me_email : Option[String], members : A
 
 /// `waitNote`: what a list still waits on (the stations not read yet), those that could not be read, and whether it is
 /// empty.
-fn cv_wait_note(waiting : Array[String], failing : Array[(String, String, String)], empty : Bool, lang : String) -> base_codec::Json {
+pub fn cv_wait_note(waiting : Array[String], failing : Array[(String, String, String)], empty : Bool, lang : String) -> base_codec::Json {
   let text = if waiting.length() == 0 {
     base_codec::Json::Null
   } else if waiting.length() == 1 {

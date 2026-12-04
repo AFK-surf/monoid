@@ -158,9 +158,12 @@ export function execute(inner: Inner, call: Call, progress: Progress, at: [Clien
           span.end();
           return Effect.succeed(null);
         }
-        // (the app's first page shown, how long from its splash: app.first_page, beside core.start)
-        if (call.metricKind === "first_page") {
-          const span = inner.tracer.always("app.first_page", Kind.Internal);
+        // (the app's first page shown, how long from its splash: app.first_page, beside core.start; where it was let in
+        // before what it shows was there, `expired`, that came later: app.first_page_ready; a chat opened, from its
+        // page entered till its words show or it is left: ui.chat_open)
+        if (call.metricKind === "first_page" || call.metricKind === "first_page_ready" || call.metricKind === "chat_open") {
+          const name = call.metricKind === "first_page" ? "app.first_page" : call.metricKind === "first_page_ready" ? "app.first_page_ready" : "ui.chat_open";
+          const span = inner.tracer.always(name, Kind.Internal);
           span.set("stillfail.duration_ms", Math.round(call.durationMs));
           for (const [k, v] of Object.entries(call.attrs)) span.set(`stillfail.${k}`, v);
           // (from the core's own first step to now, the page shown just before, this told behind whatever the core was

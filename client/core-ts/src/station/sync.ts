@@ -169,6 +169,10 @@ export function mergePace(prev: unknown, said: unknown, prevRev: string | null):
 /// A burst of `thread` events becomes one read of each thread's summary, and a burst of events naming the viewer's
 /// marks one read of them.
 export const EVENTS_COALESCE_MS = 400;
+/// A burst of events naming the viewer's marks on a station of a workspace not in view (`#workspaceInView`) becomes one
+/// read of them over this long, asked in the background: nothing shows them, and every said of every chat of every
+/// station of every workspace asked again in the foreground took a phone's link and core thread from what it showed.
+export const MARKS_AWAY_COALESCE_MS = 2_000;
 export { PAGE, TRANSCRIPT_PAGE };
 export const RECHECK_MS = 5 * 60 * 1000;
 /// A read that failed in passing (a 5xx, the link dropping) is tried again after this, doubling, this many times.
@@ -328,6 +332,9 @@ export class StationsSync {
       const waiting = this.#linkWaits.get(address);
       this.#linkWaits.delete(address);
       if (waiting) Deferred.doneUnsafe(waiting, Effect.void);
+      const any = this.#anyLinkChange;
+      this.#anyLinkChange = null;
+      if (any !== null) Deferred.doneUnsafe(any, Effect.void);
     }
   }
 
@@ -351,7 +358,7 @@ export class StationsSync {
   /// (the vault's: views/vault.ts); and hear of its events they know.
   /// `resume`: read whole again as its stream comes back resumed; `resumed`: what it asks then, where it says (a part
   /// that owes the station something: views/presets.ts), instead.
-  readonly also: { read(address: string): Effect.Effect<void, CoreError>; event(address: string, name: string, data: unknown, readGen?: number): void; resume?: boolean; resumed?(address: string): Effect.Effect<void, CoreError> }[] = [];
+  readonly also: { read(address: string): Effect.Effect<void, CoreError>; event(address: string, name: string, data: unknown, readGen?: number, again?: boolean): void; resume?: boolean; resumed?(address: string): Effect.Effect<void, CoreError> }[] = [];
 
   constructor(core: Inner, wire: StationWire) {
     this.#core = core;
@@ -380,6 +387,7 @@ export class StationsSync {
       },
       links: (workspace) => this.linksWorkspace(workspace),
       later: (workspace) => this.#later(workspace),
+      inViewFirst: () => this.#inViewFirst(),
     });
     // A thread caught up on brought its latest: one less to catch up on.
     core.data.onLogChange((table, station, id) => {
@@ -407,7 +415,7 @@ export class StationsSync {
     core.scheduler.onIdle = (lane) => this.#lull(lane);
     // A job's card shown: what is held of it stays, and what its station tells of it is written though it is over.
     core.data.jobShown = (station, id) => core.store.inUse({ topic: "job", station, id });
-    this.requests.onAnswered = (station) => this.#links.answered(station.toString());
+    this.requests.onAnswered = (station, requests, bytes) => this.#links.answered(station.toString(), requests, bytes);
     this.relays = new Relays(core);
     this.relays.onChange = (station) => this.onChange(station, "logins");
     this.channels = new Channels(heldIn(core.data, (station, key) => this.#transcriptSpared(station, key), (station, key) => this.#transcriptWhole(station, key)), {
@@ -530,6 +538,46 @@ export class StationsSync {
     return last === workspace;
   }
 
+  /// Until the workspace in view had its first round (link.ts `Told.inViewFirst`): each of its stations linked reached
+  /// and knowing what it is behind on (`catching` tallied or done), or found down, and then no page waiting on the store
+  /// (`store.answered`). Told by its links changing (`onChange` `link`).
+  #inViewFirst(): Effect.Effect<void> {
+    return Effect.suspend(() => {
+      if (this.#inViewHadFirst()) return this.#core.store.answered();
+      if (this.#anyLinkChange === null) this.#anyLinkChange = Deferred.makeUnsafe<void>();
+      return Effect.andThen(Deferred.await(this.#anyLinkChange), this.#inViewFirst());
+    });
+  }
+
+  #inViewHadFirst(): boolean {
+    for (const link of this.#links.values()) {
+      if (!this.#workspaceInView(ofAddress(link.address))) continue;
+      const state = link.state.state;
+      if (state === "connecting" || state === "reconnecting") return false;
+      if (state === "online" && link.catching !== null && !link.catching.tallied) return false;
+    }
+    return true;
+  }
+
+  /// Done as any station's link changes (`#inViewFirst`).
+  #anyLinkChange: Deferred.Deferred<void> | null = null;
+
+  /// The number of the station's latest stream, handed over or not (link.ts `Link.stream`); 0 while none opened.
+  streamOf(address: string): number {
+    return this.#links.get(address)?.stream ?? 0;
+  }
+
+  /// Whether a station of `workspace` waits to be dialed behind the workspace in view (link.ts `reconcile`).
+  dialsLaterIn(workspace: string): boolean {
+    return this.#links.waitsIn(workspace);
+  }
+
+  /// Until no station of `workspace` (of any, none named) waits to be dialed behind the workspace in view (link.ts
+  /// `dialed`): background reads that would dial them ask them as they are dialed instead.
+  dialed(workspace?: string): Effect.Effect<void> {
+    return this.#links.dialed(workspace);
+  }
+
   /// The workspaces in view as links were last kept for them (`focusMoved`).
   #linkedFor = "";
 
@@ -537,7 +585,14 @@ export class StationsSync {
   /// switched to are linked and those of one left let go.
   focusMoved(): void {
     this.#core.meshNow()?.refreshIdle?.();
+    // (a link of a workspace switched to, waiting behind the one in view after a wake: no longer)
+    this.#links.focusChanged();
     this.#idleFollowsFocus();
+    // (the viewer's marks of a workspace switched to, waiting in the background: behind what it shows now)
+    for (const link of this.#links.values()) {
+      const address = link.addr.toString();
+      if (link.own && this.#core.scheduler.queued(address, `${address} marks`) && this.#workspaceInView(ofAddress(address))) this.#marksAsk(address);
+    }
     if (prefs.otherWorkspacesOn(this.#core.data)) {
       this.#linkedFor = "";
       // (a workspace switched to whose stations wait behind the one in view: dialed now)
@@ -2870,7 +2925,7 @@ export class StationsSync {
         return;
       }
       default:
-        for (const part of this.also) part.event(address, name, data, effectiveReadGen);
+        for (const part of this.also) part.event(address, name, data, effectiveReadGen, again);
     }
   }
 
@@ -3382,9 +3437,10 @@ export class StationsSync {
     if (of.whole) link.marksWanted.whole = true;
     if (link.marksFlushing) return;
     link.marksFlushing = true;
+    const wait = this.#workspaceInView(ofAddress(address)) ? EVENTS_COALESCE_MS : MARKS_AWAY_COALESCE_MS;
     // (the link's scope ends with it: a link made again gathers afresh, and reads all its marks as its stream opens)
     this.#core.runner.fork(
-      Effect.sleep(EVENTS_COALESCE_MS).pipe( // timer: debounce a burst of events naming the viewer's marks
+      Effect.sleep(wait).pipe( // timer: debounce a burst of events naming the viewer's marks
         Effect.andThen(
           Effect.sync(() => {
             link.marksFlushing = false;
@@ -3396,8 +3452,11 @@ export class StationsSync {
     );
   }
 
+  /// The viewer's marks gathered (`#marksRead`) read: behind what a UI shows of a workspace in view, in the background
+  /// of one not (asked again as it comes into view, `focusMoved`).
   #marksAsk(address: string): void {
-    this.#enqueue(address, "marks", Priority.shown, this.#asked((asked) => Effect.gen({ self: this }, function* () {
+    const priority = this.#workspaceInView(ofAddress(address)) ? Priority.shown : Priority.background;
+    this.#enqueue(address, "marks", priority, this.#asked((asked) => Effect.gen({ self: this }, function* () {
       const link = this.#links.get(address);
       if (!link?.own || !this.reachable(address)) return;
       const epoch = link.cursor.epoch;

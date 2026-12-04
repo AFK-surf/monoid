@@ -10,7 +10,7 @@
 # Examples:
 #   MBUI_PICTURE=out.png MBUI_WIN=390x844 sh pion/app/scripts/film.sh
 #   MBUI_PICTURE=out-dark.png MBUI_WIN=390x844 MBUI_DARK=1 sh pion/app/scripts/film.sh
-#   MBUI_FILM=out.mp4 MBUI_FILM_DRIVE=apps/mbui/e2e/bar.drive MBUI_WIN=390x844 sh pion/app/scripts/film.sh
+#   MBUI_FILM=out.mp4 MBUI_FILM_DRIVE=<a .drive> MBUI_WIN=390x844 sh pion/app/scripts/film.sh
 set -eu
 
 SCRIPT_DIR="$(CDPATH= cd -- "$(dirname "$0")" && pwd)"

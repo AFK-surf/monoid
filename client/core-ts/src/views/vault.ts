@@ -1542,6 +1542,14 @@ function asksForVaultDevice(h: Held, vaultId: string, device: string): KeyAsk[] 
   return [...byKey.values()];
 }
 
+/// Whether any device's ask for vault `vaultId` is kept (`h.asks` or `h.extraAsks`, verified or not): none, no device
+/// asks for it (`asksForVaultDevice` finds none for any device).
+function askedFor(h: Held, vaultId: string): boolean {
+  const some = (byVault: Record<string, Record<string, unknown>> | undefined) =>
+    isObject(byVault) && Object.prototype.hasOwnProperty.call(byVault, vaultId) && isObject(byVault[vaultId]) && Object.keys(byVault[vaultId]!).length > 0;
+  return some(h.asks) || some(h.extraAsks);
+}
+
 /// Verified previous `at` of `(vaultId, device)` in `h.asks`/`h.extraAsks`, accepting both current and historical signing
 /// keys (`ever = true`) so signing-key rotation or clock rollback advances monotonically while ignoring unverified records.
 function verifiedAskAt(lock: Checked, h: Held, vaultId: string, device: string, sub?: string): number {
@@ -4314,22 +4322,25 @@ export function vaultAsks(inner: Inner): J[] {
   const nowSec = Math.floor(now.now / 1000);
   const skewMax = nowSec + ASK_FUTURE_SKEW_S;
   for (const ws of workspaceIds(inner.views?.ok({ topic: "workspaces" }))) {
+    // (a workspace where no device asked for any vault shows nothing: its lock, certificates and vaults are not walked)
+    const h = held(inner, ws);
+    if (!Object.keys(h.vaults).some((id) => askedFor(h, id))) continue;
     const lock = lockOf(inner, ws);
     if (lock instanceof CoreError) continue;
     const self = me(lock, signerOf(inner));
     if (self === null) continue;
-    const h = held(inner, ws);
     const vouched = certs(inner, ws, lock);
     const mine = vouched.find((c) => c.device === self.device && c.sub === self.sub);
     if (mine === undefined) continue;
     const safe = safeMode(inner, ws);
     const memberOf = memberInfoOf(inner, ws);
     for (const v of Object.values(h.vaults)) {
-      if (v.deleted || !trusted(lock, v) || !canManage(lock, v, self.sub)) continue;
+      if (v.deleted || !askedFor(h, v.id) || !trusted(lock, v) || !canManage(lock, v, self.sub)) continue;
       const hasWrappedKey = (device: string, box: string) => v.keys.some((k) => k.cert.device === device && k.cert.box === box);
       if (!hasWrappedKey(self.device, mine.box)) continue;
       const vaultScope = v.scope === "workspace" ? "workspace" : "personal";
-      const vaultItems = Object.values(items(inner, ws, v.id)).filter((i) => !i.deleted).length;
+      // (its items counted only for a row shown)
+      let vaultItems: number | undefined;
       for (const c of vouched) {
         // (only vaults explicitly requested via standalone signed KeyAsk: automatic BoxCert publishing prompts nobody,
         // and asking for vault A never triggers a prompt for vault B or a future vault; when `to` is signed on the ask,
@@ -4363,7 +4374,7 @@ export function vaultAsks(inner: Inner): J[] {
             ...(info.ownerEmail ? { ownerEmail: info.ownerEmail } : {}),
             isOwnDevice: c.sub === self.sub,
             vaultScope,
-            vaultItems,
+            vaultItems: (vaultItems ??= Object.values(items(inner, ws, v.id)).filter((i) => !i.deleted).length),
             safeMode: safe,
             at: askedAt, atText: str(stamp(shownAt * 1000, now).ago) ?? "",
           },

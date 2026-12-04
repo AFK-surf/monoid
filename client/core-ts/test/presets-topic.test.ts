@@ -388,12 +388,13 @@ test("a_preset_that_binds_a_model_starts_only_on_stations_that_run_it_never_on_a
   assert.equal(v(values, 1).pick.value.model, "claude-sonnet-5-5");
   // Made again, the page asks each station whether it runs the preset's model of the models it made of that station's
   // overview already, not each made anew (six times a page, a second and more on a phone before its model showed):
-  // its own station's alone, as with no preset.
+  // its own station's alone, as with no preset, and that one kept too while its overview and the minute are (a new
+  // object of the profiles serving the workspace each time made it again).
   const made = work.models;
   call(core, ui, 30, "newChat.pick", { scope: "ws", preset: "review", presetStation: S });
   await host.settle();
   apply(host, values);
-  assert.equal(work.models - made, 1, "only the station it is on, as the page shows it");
+  assert.equal(work.models - made, 0, "none made again: the overviews are as they were");
   // Mini is not offered, and asked for it is refused saying why, the page as it was.
   assert.deepEqual(v(values, 1).stations.map((s: { id: string }) => s.id), ["st"]);
   call(core, ui, 4, "newChat.pick", { scope: "ws", station: "st2" });

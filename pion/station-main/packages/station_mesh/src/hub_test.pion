@@ -236,3 +236,79 @@ test "work begun as the station asked keeps it awake, a later epoch" {
   check(after(s.answered(true, false)) == "awake again", "let, but busy now")
   check(s.takes_work(), "awake")
 }
+
+test "client gateway: frames, sign message, iroh-only paths, and live channel classification" {
+  check(
+    hub_client_hello_sign_message("n2", "cli-1", ["ws-b", "ws-a"]) == "monoid-hub:v1:n2:cli-1:0:ws-a,ws-b",
+    "client hello sign message uses epoch 0",
+  )
+  check(hub_client_iroh_only_path("/admin/api/events?running=1"), "events stays on hub sse mux / iroh")
+  check(hub_client_iroh_only_path("/admin/api/lock/person"), "lock stays on direct iroh")
+  check(hub_client_iroh_only_path("/admin/api/drive/read?path=a"), "drive read stays on iroh")
+  check(hub_client_iroh_only_path("/admin/api/preview/3000/"), "preview stays on iroh")
+  check(!hub_client_iroh_only_path("/admin/api/chats?shared=1"), "chats allowed via hub")
+  check(hub_is_private_or_control_event("stars"), "stars private")
+  check(hub_is_private_or_control_event("progress"), "progress private")
+  check(!hub_is_private_or_control_event("overview-patch"), "overview-patch workspace-wide")
+  check(hub_live_channel("live", parse("{\"key\":\"s1\"}"), ["s1"]) == Some("open:s1"), "live channel")
+  check(hub_live_channel("live", parse("{\"key\":\"s2\"}"), ["s1"]) == None, "running live workspace-wide")
+  check(hub_live_channel("host", parse("{}"), []) == Some("host"), "host channel")
+  check(hub_live_channel("job-log", parse("{\"id\":\"j9\"}"), []) == Some("job:j9"), "job channel")
+  check(hub_live_channel("thread", parse("{\"id\":1}"), []) == None, "thread workspace-wide")
+  check(
+    some_json(hub_decode_from_hub("{\"type\":\"client.req.in\",\"id\":\"r1\",\"workspace\":\"w\",\"account\":\"a@example.com\",\"method\":\"GET\",\"path\":\"/chats\"}")),
+    "client.req.in",
+  )
+  check(
+    some_json(hub_decode_from_hub("{\"type\":\"client.watch\",\"workspace\":\"w\",\"open\":[\"s1\"],\"host\":true}")),
+    "client.watch",
+  )
+  check(
+    some_json(hub_decode_from_hub("{\"type\":\"client.event\",\"workspace\":\"w\",\"station\":\"st1\",\"event\":\"thread\",\"data\":{}}")),
+    "client.event",
+  )
+  check(
+    some_json(hub_decode_from_hub("{\"type\":\"client.live\",\"workspace\":\"w\",\"station\":\"st1\",\"channel\":\"open:s1\",\"event\":\"live\",\"data\":{}}")),
+    "client.live",
+  )
+  check(ok_text(hub_encode(hub_client_res_out("r1", 200, Some("e30="), None, None))), "client.res.out")
+  check(ok_text(hub_encode(hub_station_event("w", "thread", parse("{\"id\":1}"), Some("1.2")))), "station.event")
+  check(ok_text(hub_encode(hub_station_live("w", "open:s1", "live", parse("{\"key\":\"s1\"}")))), "station.live")
+}
+
+test "cloud-announced hub settings, allowlist filtering, and JWT refresh check" {
+  let ch = match hub_cloud_of(parse("{\"url\":\"https://hub.monoid.build\",\"workspaces\":[\"ws-1\",\"ws-1\",\"ws-2\"]}")) {
+    Some(v) => v
+    None => {
+      check(false, "expected valid cloud hub")
+      return
+    }
+  }
+  check(ch.url == "wss://hub.monoid.build/v1/hub/ws", "normalized cloud hub url")
+  check(ch.workspaces == ["ws-1", "ws-2"], "deduped cloud hub workspaces")
+  check(match hub_cloud_of(parse("{\"url\":\"https://hub.monoid.build\",\"workspaces\":[]}")) { None => true, Some(_) => false }, "empty workspaces rejected")
+
+  match hub_effective_settings(parse("{}"), "", Some(ch)) {
+    Some((s, managed)) => {
+      check(managed, "cloud managed")
+      check(s.url == "wss://hub.monoid.build/v1/hub/ws", "cloud url")
+      check(s.mode == "resident" && s.fallback, "resident fallback")
+    }
+    None => check(false, "expected cloud effective settings")
+  }
+  match hub_effective_settings(parse("{\"hub\":{\"url\":\"wss://local.example/v1/hub/ws\",\"token\":\"t\"}}"), "", Some(ch)) {
+    Some((s, managed)) => {
+      check(!managed, "local overrides cloud")
+      check(s.url == "wss://local.example/v1/hub/ws", "local url")
+    }
+    None => check(false, "expected local override")
+  }
+
+  check(hub_filter_workspaces(["ws-1", "ws-2", "ws-3"], Some(["ws-2"])) == ["ws-2"], "allowlist intersection")
+  check(hub_filter_workspaces(["ws-1", "ws-2"], None) == ["ws-1", "ws-2"], "unfiltered when None")
+  check(hub_filter_workspaces(["ws-1", "ws-2", "ws-3"], Some(["ws-1", "ws-2"]), ["ws-2"]) == ["ws-1"], "locked workspaces excluded")
+  check(hub_filter_workspaces(["ws-1", "ws-2"], None, ["ws-1"]) == ["ws-2"], "locked excluded even without allowlist")
+  check(!hub_token_needs_refresh(2000L, 1000L, ["ws-1", "ws-2"], ["ws-1"]), "fresh token covers workspace")
+  check(hub_token_needs_refresh(1500L, 1000L, ["ws-1"], ["ws-1"]), "within 600s margin refreshes")
+  check(hub_token_needs_refresh(2000L, 1000L, ["ws-1"], ["ws-1", "ws-2"]), "missing workspace refreshes")
+}

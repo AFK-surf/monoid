@@ -42,6 +42,10 @@ export const USAGE_SHAPES: Record<string, Shape> = {
     ["summary", opt("UsageSummary"), { doc: "Everything since counting began, as Codex's usage summary (views/usage-summary.ts); absent where no station\nhas told its history (stations from before)." }],
     ["detailsPreparing", "bool", { default: true, doc: "A station is preparing its recent usage; the totals are still being read." }],
   ], { doc: "What the agents of a workspace spent over its last `days` (the `usage` view, client/core-ts/src/views/usage.ts): a few\ntotals (`tiles`), each day's cost split by the people who spent most (`series`, the rest as 其他), and lists of who,\nwhich chats, which accounts and which models spent the most, at the providers' API prices (`basis` says what that\nmeans). `notes`: what is missing or still being read, in lines; `loading` while a station has not answered. The days\nasked and the one picked (`days`, `day`), each subscription's allowance and spending (`accounts`: allowances are the\nprofiles' page's), the most a day cost and the scale's lines (`max`, `ticks`) are the core's (views/usage.ts).", keepNone: true }),
+  UsagePricesView: struct([
+    ["wait", "ListNote", { doc: "What it still waits on, as every list's first read is drawn (looks.ts waitNote)." }],
+    ["prices", opt(vec("UsagePriceTable")), { doc: "Each station's own calculation table." }],
+  ], { doc: "Model pricing tables for the `usage` topic when asked with `prices: true` (views/usage.ts usagePricesView).", keepNone: true }),
   FleetView: struct([
     ["at", "String", { doc: "When this is, in words: 10月26日 04:12." }],
     ["spent", vec("FleetSpent"), { doc: "What its chats used over the last 7 days, by kind of account, the most tokens first; nothing used:\nempty." }],
@@ -238,6 +242,7 @@ export const USAGE_SHAPES: Record<string, Shape> = {
     ["key", "String"],
     ["title", "String"],
     ["items", vec("UsageItem")],
+    ["total", opt("u32"), { skipNone: true, doc: "Total items in this breakdown before default truncation; absent with older cores." }],
     ["parts", vec("UsagePart"), { default: true, doc: "Its first three and the rest (其他), or its first four: what it is made of at a glance; none\nwith one item (one person, one model: nothing to tell apart)." }],
   ], { doc: "按人 / 按对话 / 按账号 / 按模型 (`key` people, chats, profiles, models), the most spent first.", keepNone: true }),
   UsageItem: struct([

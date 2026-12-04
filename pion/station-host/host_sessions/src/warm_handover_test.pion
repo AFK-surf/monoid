@@ -23,6 +23,7 @@ test "R13 P1-1/P1-2/P2-1: disk runners truth, hold_for_move/Moved detach, cancel
   let req_box = match req_r { Ok(m) => m; Err(e) => panic(e) }
   let jobs = station_jobs::JobManager::new(dir, station_jobs::sys_fs(), station_jobs::real_proc_backend(), "http://127.0.0.1:0/jobs/notify", fn(_ : String, _ : String) -> Unit {}, fn(_ : station_jobs::JobRecord) -> Unit {})
   let owner = TurnOwner::{
+    site_instructions: "",
     rooms: RoomUses::{ counts: Mutex::new(Map::new()) }, inbox_changed: false, assets: "",
     failed_input: Map::new(), quota_generation: Map::new(), warm: Map::new(), left: Map::new(),
     warm_count: 0, warm_grace: 0L, accounts: Map::new(), events: ev_box,

@@ -27,7 +27,7 @@ fn identity_vars(kind : station_drivers::RuntimeKind) -> Array[String] {
   match kind {
     Agy => ["ANTIGRAVITY_GEMINI_DIR","GEMINI_API_KEY","GOOGLE_API_KEY","STILLFAIL_MCP_TOKEN"]
     Dsh => ["DSH_HOME","DEEPSEEK_API_KEY","STILLFAIL_DSH_KEY","STILLFAIL_MCP_TOKEN","STILLFAIL_PEER_HTTP"]
-    _ => ["CLAUDE_CONFIG_DIR","CLAUDE_CODE_OAUTH_TOKEN","ANTHROPIC_API_KEY","ANTHROPIC_AUTH_TOKEN","ANTHROPIC_BASE_URL","STILLFAIL_MCP_TOKEN"]
+    _ => ["CLAUDE_CONFIG_DIR","CLAUDE_CODE_OAUTH_TOKEN","ANTHROPIC_API_KEY","ANTHROPIC_AUTH_TOKEN","ANTHROPIC_BASE_URL","STILLFAIL_MCP_TOKEN","CLAUDE_CODE_DISABLE_ARTIFACT"]
   }
 }
 
@@ -36,6 +36,9 @@ fn identity_digest(spec : station_drivers::DriverLaunchSpec, signature : String)
   let said = StringBuilder::new()
   said.write_string(signature + "\n")
   said.write_string(station_drivers::runtime_kind_to_str(spec.runtime) + "\n" + spec.cwd + "\n")
+  if spec.runtime is Claude {
+    match spec.opening_meta_json { Some(meta) => said.write_string(meta + "\n"); None => () }
+  }
   for k in identity_vars(spec.runtime) { said.write_string(k + "=" + station_drivers::env_get(spec.env,k).unwrap_or("") + "\n") }
   crypto::sha256_hex(said.to_string().to_bytes())
 }

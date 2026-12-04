@@ -9,7 +9,7 @@ import { ScopeSync } from "./scope-sync.ts";
 import { RelayEnrollment } from "./enrollment.ts";
 import { EnrollmentDoor, ENROLLMENT_ALPN, workspaceScope } from "./enrollment-door.ts";
 import { closePeerRelays } from "./peer-relays.ts";
-import { Cause, Clock, Effect, FiberSet, Layer, Option, Schedule, Scope, Stream } from "effect";
+import { Cause, Clock, Effect, Exit, FiberSet, Layer, Option, Schedule, Scope, Stream } from "effect";
 import { log } from "../ops/log.ts";
 import { stationLog } from "../ops/log-export.ts";
 import { AdminApi, ControlPlane, Events, Key, MeshNative, MeshSide, Own, Parts, Paths, Peers, Previous, RigSide, ScreenRegistry, StationConfig, Store, Up } from "../services.ts";
@@ -41,7 +41,7 @@ import { Superseded } from "./superseded.ts";
 import { Storms } from "./storms.ts";
 import { Fibers, wall } from "../ops/fibers.ts";
 import { hubSettingsOf } from "./hub-protocol.ts";
-import { startHub } from "./hub-sync.ts";
+import { effectiveHubSettings, startHub } from "./hub-sync.ts";
 import { RESCUE_ID_LOOK_MS, RescueRelayToken, RescueTrustSync } from "../rescue/trust.ts";
 import { dialRescueOnce } from "../rescue/client.ts";
 
@@ -142,17 +142,85 @@ export const MeshLive = Layer.effectDiscard(
       let meshDirectory: ScopeSync | undefined;
       const irohCall = peerCall(endpoint, cloud.state, undefined, { reaches: (target, workspace) => side.outside?.reaches(target, workspace) === true }, undefined, {},
         (target, workspace) => meshDirectory?.scopeFor(target, workspace));
-      // Through the workspace's hub where the station has one (`hub.url`, mesh/hub-*.ts): one connection out to it for
-      // every station of the workspace, what they keep level kept level through it. None: the mesh alone, as always.
-      const hub = hubSettingsOf(config.raw());
-      const viaHub = hub === null ? null : yield* startHub(hub, { cloud: cloud.state, station: endpoint.id(), data, iroh: irohCall, peers, side, answerDirectory: (peer, workspace, request) => meshDirectory === undefined ? Promise.reject(new Error("native mesh directory is not available")) : meshDirectory.answer(peer, workspace, request) });
-      const call = viaHub?.call ?? irohCall;
-      if (endpoint.meshConfigure && endpoint.meshRemove && endpoint.meshListen) {
-        meshDirectory = new ScopeSync(endpoint, store.db, cloud.state, key, call, (args) => admin.readers.read("internalMeshControl", args, "en"), undefined, restartFront, viaHub !== null);
-        if (viaHub !== null) {
-          const directory = meshDirectory;
-          yield* Effect.acquireRelease(Effect.sync(() => viaHub.bridge.mirror.listen((ws, kind) => { if (kind === "scope" || kind === "relays") directory.hubChanged(ws); })), (off) => Effect.sync(off));
+      // Through the workspace's hub where local config (`hub.url`) or still.fail cloud (`cloud.state.hub`, admin console)
+      // enables one: dynamically started/stopped on cloud `state` frames with zero restart.
+      // Single per-workspace predicate: true iff this hub is active and carries `ws` (unlocked, full, allowlisted).
+      let activeHub: {
+        key: string;
+        scope: Scope.Closeable;
+        client: import("./hub-client.ts").HubClient;
+        call: import("./bus.ts").PeerCall & { connected?: (k: string) => boolean; viaHub?: { asked: number; told: number; iroh: number } };
+        carries: (workspace: string) => boolean;
+        unsubDirectory?: () => void;
+      } | null = null;
+      const hubCarries = (ws: string): boolean => activeHub !== null && activeHub.carries(ws);
+      const watchHub = (f: () => void): () => void => {
+        const hub = side.hub;
+        if (hub === undefined) return () => {};
+        const listener = () => f();
+        hub.listeners.add(listener);
+        return () => {
+          hub.listeners.delete(listener);
+        };
+      };
+      const closeActiveHub = Effect.gen(function* () {
+        const cur = activeHub;
+        if (!cur) return;
+        activeHub = null;
+        cur.unsubDirectory?.();
+        yield* Scope.close(cur.scope, Exit.void);
+      });
+      const reconcileHub = Effect.gen(function* () {
+        const eff = effectiveHubSettings(config.raw(), cloud.state);
+        const nextKey = eff
+          ? `${eff.cloudManaged ? "cloud" : "local"}:${eff.settings.url}:${eff.settings.mode}:${eff.settings.fallback}:${eff.settings.token ?? ""}`
+          : "";
+        if (activeHub?.key === nextKey) {
+          if (activeHub?.client.workspacesChanged() && side.hub?.current) {
+            for (const f of [...side.hub.listeners]) f(side.hub.current);
+          }
+          return;
         }
+        yield* closeActiveHub;
+        if (!eff) return;
+        const hubScope = yield* Scope.make();
+        const started = yield* startHub(eff.settings, {
+          cloud: cloud.state, station: endpoint.id(), data, iroh: irohCall, peers, side,
+          admin, events, up: () => SubscriptionRef.getUnsafe(up), accepted: plane.credential,
+          cloudManaged: eff.cloudManaged,
+          ...(eff.cloudManaged
+            ? {
+                tokenProvider: (pkSha256: string) =>
+                  Effect.runPromise(plane.hubToken(pkSha256)).then((r) => ({
+                    token: r.token,
+                    expiresAt: r.expires_at,
+                    workspaces: r.workspaces,
+                  })),
+              }
+            : {}),
+          answerDirectory: (peer, workspace, request) => meshDirectory === undefined ? Promise.reject(new Error("native mesh directory is not available")) : meshDirectory.answer(peer, workspace, request),
+        }).pipe(Scope.provide(hubScope));
+        const unsubDirectory = started.bridge.mirror.listen((ws, kind) => {
+          if (kind === "scope" || kind === "relays") meshDirectory?.hubChanged(ws);
+        });
+        activeHub = { key: nextKey, scope: hubScope, client: started.client, call: started.call, carries: started.carries, unsubDirectory };
+      });
+      yield* Effect.addFinalizer(() => closeActiveHub);
+      yield* reconcileHub.pipe(Effect.catch((e) => Effect.sync(() => log.warn("hub", "initial hub reconcile failed (continuing on mesh)", { error: String(e) }))));
+      yield* Effect.forkScoped(
+        cloud.changes.pipe(Stream.runForEach(() => reconcileHub.pipe(Effect.catch((e) => Effect.sync(() => log.warn("hub", "hub reconcile failed", { error: String(e) })))))),
+      );
+      const call = Object.assign(
+        ((station: string, request: any, opts?: any) => (activeHub ? activeHub.call(station, request, opts) : irohCall(station, request, opts))) as typeof irohCall,
+        {
+          rtts: () => irohCall.rtts?.() ?? [],
+          connected: (k: string) => (activeHub?.call.connected?.(k) ?? false) || (irohCall.connected?.(k) ?? false),
+          close: () => irohCall.close?.(),
+          arrived: (conn: any) => irohCall.arrived?.(conn),
+        },
+      );
+      if (endpoint.meshConfigure && endpoint.meshRemove && endpoint.meshListen) {
+        meshDirectory = new ScopeSync(endpoint, store.db, cloud.state, key, call, (args) => admin.readers.read("internalMeshControl", args, "en"), undefined, restartFront, hubCarries, watchHub);
         const relayControl = { list: (workspace: string) => meshDirectory!.relays(workspace), revoke: (workspace: string, node: string) => meshDirectory!.revoke(workspace, node) };
         side.relayControl = relayControl;
         yield* Effect.addFinalizer(() => Effect.promise(async () => {
@@ -176,16 +244,16 @@ export const MeshLive = Layer.effectDiscard(
         }),
       );
       // The workspace lock, kept level with the other stations it names (lock-sync.ts).
-      // (through the hub, the stations' locks and the rest are kept level by it, hub-sync.ts: the rigs alone here)
-      const rigsOnly = viaHub !== null;
+      // (for workspaces carried by a hub, locks and the rest are kept level by it, hub-sync.ts: the rigs alone here;
+      // non-hub and locked workspaces keep full peer-to-peer sync)
       yield* Effect.acquireRelease(
-        Effect.sync(() => followLock(cloud.state, call, undefined, rigsOnly)),
+        Effect.sync(() => followLock(cloud.state, call, undefined, hubCarries, watchHub)),
         (stop) => Effect.sync(stop),
       );
       // Each person's own lock, kept level with the stations of the workspaces it was heard in (person-sync.ts), and
       // the locks' changes told to the devices (lock-events.ts).
       yield* Effect.acquireRelease(
-        Effect.sync(() => followPersons(cloud.state, personChainsOf(cloud.state), call, undefined, rigsOnly)),
+        Effect.sync(() => followPersons(cloud.state, personChainsOf(cloud.state), call, undefined, hubCarries, watchHub)),
         (stop) => Effect.sync(stop),
       );
       yield* Effect.acquireRelease(
@@ -194,7 +262,7 @@ export const MeshLive = Layer.effectDiscard(
       );
       // The workspaces' ways (mesh/ways.ts): kept level with their other stations, and their changes told to the devices.
       yield* Effect.acquireRelease(
-        Effect.sync(() => followWays(waysOf(cloud.state), call, undefined, rigsOnly)),
+        Effect.sync(() => followWays(waysOf(cloud.state), call, undefined, hubCarries, watchHub)),
         (stop) => Effect.sync(stop),
       );
       yield* Effect.acquireRelease(
@@ -202,13 +270,11 @@ export const MeshLive = Layer.effectDiscard(
         (stop) => Effect.sync(stop),
       );
       // The stations' names and marks (mesh/station-marks.ts): a copy kept by each station of a workspace, and their
-      // changes told to the devices.
-      if (viaHub === null) {
-        yield* Effect.acquireRelease(
-          Effect.sync(() => followMarks(stationMarksOf(cloud.state), call)),
-          (stop) => Effect.sync(stop),
-        );
-      }
+      // changes told to the devices. Hub-carried workspaces sync marks through HubSyncBridge instead.
+      yield* Effect.acquireRelease(
+        Effect.sync(() => followMarks(stationMarksOf(cloud.state), call, undefined, hubCarries, watchHub)),
+        (stop) => Effect.sync(stop),
+      );
       yield* Effect.acquireRelease(
         Effect.sync(() => tellMarks(stationMarksOf(cloud.state), (event, data, of, to) => events.tell(event, data, of, to))),
         (stop) => Effect.sync(stop),

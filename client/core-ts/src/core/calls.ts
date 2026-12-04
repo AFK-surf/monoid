@@ -39,7 +39,7 @@ export type Call =
   | { kind: "profileFlow"; topic: Topic; action: string; patch: unknown }
   | { kind: "slackTokens"; topic: Topic; action: string; patch: unknown }
   | { kind: "clientError"; source: string; message: string }
-  | { kind: "clientMetric"; metricKind: "bar_switch" | "ui_hang_summary" | "first_page"; durationMs: number; attrs: Record<string, string | number | boolean> }
+  | { kind: "clientMetric"; metricKind: MetricKind; durationMs: number; attrs: Record<string, string | number | boolean> }
   | { kind: "clientReports"; on: boolean }
   | { kind: "clientShown"; page: string }
   | { kind: "clientNetwork"; cellular: boolean }
@@ -373,6 +373,11 @@ export const LOCK_CALLS = ["state", "open", "toggle", "dismiss", "pendingDismiss
 /// The calls on a new device showing this one's code (views/pair.ts, `lockPrompts`).
 export const LOCK_PROMPT_CALLS = ["deny", "hide", "state"];
 
+/// What `client.metric` reports: a switch of the bar's place, the UI's hangs, the app's first page shown (and, where it
+/// was shown before what it shows was there, when that came: `first_page_ready`), a chat opened till its words show.
+const METRIC_KINDS = ["bar_switch", "ui_hang_summary", "first_page", "first_page_ready", "chat_open"] as const;
+export type MetricKind = (typeof METRIC_KINDS)[number];
+
 /// Strict allowlist of flat attributes accepted by `client.metric` (never user text, paths, or session IDs).
 const METRIC_ATTR_ALLOWLIST = new Set([
   "from",
@@ -387,9 +392,22 @@ const METRIC_ATTR_ALLOWLIST = new Set([
   "stalls",
   "shown_s",
   "max_ms",
+  "frames",
+  "late",
+  "blocking",
+  "moved_over_8",
+  "moved_laid_over_8",
+  "gpu_dropped",
+  "gpu_max_ms",
+  "worst_page",
   "in_view_ms",
   "waited",
   "expired",
+  "cold_start",
+  "wait_core_ms",
+  "wait_ws_ms",
+  "waiting_seen",
+  "cancelled",
 ]);
 
 function form(name: string, params: unknown, prefix: string, actions: string[]): { topic: Topic; action: string; patch: unknown } | null {
@@ -585,7 +603,7 @@ export function parseCall(name: string, params: unknown, bytes?: Uint8Array): Ca
         ["attrs", "value", "opt"],
       ]);
       const metricKind = p.kind as string;
-      if (metricKind !== "bar_switch" && metricKind !== "ui_hang_summary" && metricKind !== "first_page") {
+      if (!(METRIC_KINDS as readonly string[]).includes(metricKind)) {
         throw CoreError.invalid(t("core-misc.params.invalid", { error: `invalid metric kind: ${metricKind}` }));
       }
       const durationMs = Number.isFinite(p.duration_ms as number) && (p.duration_ms as number) >= 0 ? (p.duration_ms as number) : 0;
@@ -598,7 +616,7 @@ export function parseCall(name: string, params: unknown, bytes?: Uint8Array): Ca
           else if (typeof v === "string") attrs[k] = [...v].slice(0, 64).join("");
         }
       }
-      return { kind: "clientMetric", metricKind: metricKind as "bar_switch" | "ui_hang_summary" | "first_page", durationMs, attrs };
+      return { kind: "clientMetric", metricKind: metricKind as MetricKind, durationMs, attrs };
     }
     // whether what people use is counted and sent from this device (use-counts.ts), as the app's settings say
     case "client.reports":

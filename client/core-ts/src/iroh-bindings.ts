@@ -38,7 +38,7 @@ export type BoundEndpoint = {
   /// The addon's alone (iroh-wasm takes no connections): the next one coming, its handshake done, and the ALPN agreed.
   accept?(): Promise<(BoundConnection & { alpn(): Uint8Array }) | null>;
   addAddr(addr: IrohAddr): void;
-  networkChange(): Promise<void>;
+  networkChange(reconnectRelays?: boolean): Promise<void>;
   relayStatus(): { url: string; connected: boolean; access?: string }[];
   setRelayEntries?(entries: { entry: string; relay: string }[]): Promise<void>;
   setDisabledRelays?(id: string, relays: string[]): Promise<void>;
@@ -142,7 +142,7 @@ export function wrapIroh(bind: (o: BindOptions) => Promise<BoundEndpoint>, bytes
         accept: () => Effect.orElseSucceed(Effect.map(call(accept), (c) => (c === null ? null : { connection: connection(c, access.resolveAll), alpn: view(c.alpn()) })), () => null),
       }),
       addAddr: (addr) => e.addAddr(addr),
-      networkChange: () => Effect.ensuring(Effect.promise(() => e.networkChange()), Effect.sync(access.clear)),
+      networkChange: (reconnectRelays?: boolean) => Effect.ensuring(Effect.promise(() => (reconnectRelays ? e.networkChange(true) : e.networkChange())), Effect.sync(access.clear)),
       relayStatus: access.readStatus,
       ...(e.setRelayEntries && { setRelayEntries: (entries: { entry: string; relay: string }[]) => Effect.ensuring(call(() => e.setRelayEntries!(entries)), Effect.sync(access.clear)) }),
       ...(options.relayControls && e.setDisabledRelays && { setDisabledRelays: (id: string, relays: string[]) => call(() => e.setDisabledRelays!(id, relays)) }),

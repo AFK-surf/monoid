@@ -148,3 +148,95 @@ test "usage: one day's calls tile says no daily average; each day carries partsT
     }
   }
 }
+
+fn fui_list(u : base_codec::Json, key : String) -> base_codec::Json {
+  match base_codec::json_get(u, "lists") {
+    Some(base_codec::Json::Arr(ls)) => {
+      for l in ls {
+        match base_codec::json_get(l, "key") {
+          Some(base_codec::Json::Str(k)) => if k == key {
+            match base_codec::json_get(l, "items") {
+              Some(items) => return items
+              None => ()
+            }
+          }
+          _ => ()
+        }
+      }
+      panic("no list " + key)
+    }
+    _ => panic("no lists")
+  }
+}
+
+test "usage (#10191): turns no person started their own row, Comma for Teams' managed chats one row, unpriced calls said under the cost" {
+  let fake = Batch3FakeDb::new()
+  fake.stations.push((
+    "ws-1/st-1",
+    "usage",
+    "{\"rows\":[" +
+    "{\"day\":\"2026-11-23\",\"person\":\"alice\",\"session\":\"s1\",\"chat\":\"c1\",\"cost\":2.0,\"calls\":2}," +
+    "{\"day\":\"2026-11-23\",\"person\":\"system:auto\",\"session\":\"s1\",\"chat\":\"c1\",\"cost\":1.0,\"calls\":3}," +
+    "{\"day\":\"2026-11-23\",\"person\":\"system:auto\",\"session\":\"channel:abc\",\"cost\":1.0,\"calls\":1}," +
+    "{\"day\":\"2026-11-23\",\"session\":\"channel:def\",\"cost\":1.0,\"calls\":1}," +
+    "{\"day\":\"2026-11-23\",\"person\":\"bob\",\"session\":\"channel:ghi\",\"model\":\"x\",\"calls\":4}" +
+    "]}",
+  ))
+  let db = fui_db(fake)
+  let now_ms = 1800000000000.to_int64()
+  let zh = fui_unwrap(project_usage(db, "ws-1", [], now_ms, lang="zh"))
+  let people = base_codec::json_stringify(fui_list(zh, "people"))
+  fui_must(people.contains("\"key\":\"system:auto\",\"title\":\"自动任务 / 无人值守\",\"sub\":\"定时任务、监听唤醒、通知与 agent 来信触发的轮次\""), "the automated row: " + people)
+  fui_must(people.contains("\"key\":\"cmft/managed\",\"title\":\"Comma for Teams 托管任务\",\"sub\":\"由 Comma for Teams 驱动的对话\""), "the managed row, of no person or the automated: " + people)
+  fui_must(people.contains("\"key\":\"bob\"") && people.contains("\"key\":\"alice\"") && !people.contains("\"key\":\"unknown\""), "a managed chat's person known stays theirs: " + people)
+  let chats = base_codec::json_stringify(fui_list(zh, "chats"))
+  fui_must(chats.contains("\"key\":\"cmft/managed\",\"title\":\"Comma for Teams 托管任务\"") && chats.contains("\"key\":\"c1\"") && !chats.contains("channel:"), "the managed chats one row: " + chats)
+  fui_must(fui_has(zh, "按 API 公开单价估算，4 次调用无价目未计入"), "unpriced calls said under the cost: " + base_codec::json_stringify(zh))
+  let en = fui_unwrap(project_usage(db, "ws-1", [], now_ms, lang="en"))
+  fui_must(fui_has(en, "Estimated at API list prices; 4 unpriced calls left out"), "in English, many")
+  let fake2 = Batch3FakeDb::new()
+  fake2.stations.push(("ws-1/st-1", "usage", "{\"rows\":[{\"day\":\"2026-11-23\",\"person\":\"bob\",\"model\":\"x\",\"calls\":1},{\"day\":\"2026-11-23\",\"person\":\"bob\",\"cost\":1.0,\"calls\":1}]}"))
+  let one = fui_unwrap(project_usage(fui_db(fake2), "ws-1", [], now_ms, lang="en"))
+  fui_must(fui_has(one, "Estimated at API list prices; 1 unpriced call left out"), "one: " + base_codec::json_stringify(one))
+  let fake4 = Batch3FakeDb::new()
+  fake4.stations.push(("ws-1/st-1", "usage", "{\"rows\":[{\"day\":\"2026-11-23\",\"person\":\"system:auto\",\"session\":\"channel:abc\",\"cost\":1.0,\"calls\":1}]}"))
+  let auto_managed = base_codec::json_stringify(fui_list(fui_unwrap(project_usage(fui_db(fake4), "ws-1", [], now_ms, lang="en")), "people"))
+  fui_must(auto_managed.contains("\"key\":\"cmft/managed\"") && !auto_managed.contains("system:auto"), "a managed chat's automated turn is the managed row's: " + auto_managed)
+  let fake3 = Batch3FakeDb::new()
+  fake3.stations.push(("ws-1/st-1", "usage", "{\"rows\":[{\"day\":\"2026-11-23\",\"person\":\"bob\",\"cost\":1.0,\"calls\":1}]}"))
+  let priced = fui_unwrap(project_usage(fui_db(fake3), "ws-1", [], now_ms, lang="en"))
+  fui_must(fui_has(priced, "Estimated at API list prices; subscription accounts are not billed per call"), "all priced: " + base_codec::json_stringify(priced))
+}
+
+fn fui_must(ok : Bool, what : String) -> Unit {
+  if !ok {
+    panic(what)
+  }
+}
+
+test "usage: a sum's cost said as usage.ts Sum.costText says it: unpriced, at least, or what it cost" {
+  let now_ms = 1800000000000.to_int64()
+  let value_of = fn(rows : String, lang : String) -> base_codec::Json {
+    let fake = Batch3FakeDb::new()
+    fake.stations.push(("ws-1/st-1", "usage", "{\"rows\":[" + rows + "]}"))
+    fui_unwrap(project_usage(fui_db(fake), "ws-1", [], now_ms, lang=lang))
+  }
+  let cost_tile = fn(u : base_codec::Json) -> String {
+    match base_codec::json_get(u, "tiles") {
+      Some(base_codec::Json::Arr(ts)) => match base_codec::json_get(ts[0], "value") { Some(base_codec::Json::Str(s)) => s; _ => "" }
+      _ => ""
+    }
+  }
+  let none = value_of("{\"day\":\"2026-11-23\",\"person\":\"bob\",\"model\":\"x\",\"calls\":3}", "en")
+  fui_must(cost_tile(none) == "Unpriced", "none priced: " + cost_tile(none))
+  let people = base_codec::json_stringify(fui_list(none, "people"))
+  fui_must(people.contains("\"costText\":\"Unpriced\""), "an item none of whose calls is priced: " + people)
+  let some = value_of("{\"day\":\"2026-11-23\",\"person\":\"bob\",\"model\":\"x\",\"calls\":1},{\"day\":\"2026-11-23\",\"person\":\"bob\",\"cost\":2.5,\"calls\":1},{\"day\":\"2026-11-23\",\"person\":\"amy\",\"cost\":1.0,\"calls\":1},{\"day\":\"2026-11-23\",\"person\":\"amy\",\"model\":\"x\",\"calls\":1}", "zh")
+  let some_tile = cost_tile(some)
+  fui_must(some_tile.starts_with("≥") && some_tile.contains("3.50"), "some priced: at least what they cost: " + some_tile)
+  let some_people = base_codec::json_stringify(fui_list(some, "people"))
+  fui_must(some_people.contains("\"costText\":\"≥$2.50\"") && some_people.contains("\"costText\":\"≥$1.00\""), "each item by its own calls: " + some_people)
+  let all = value_of("{\"day\":\"2026-11-23\",\"person\":\"bob\",\"cost\":2.5,\"calls\":1}", "zh")
+  fui_must(!cost_tile(all).starts_with("≥") && cost_tile(all).contains("2.50"), "all priced: " + cost_tile(all))
+  fui_must(cost_tile(value_of("{\"day\":\"2026-11-23\",\"person\":\"bob\",\"model\":\"x\",\"calls\":1}", "zh")) == "未计价", "in Chinese")
+}

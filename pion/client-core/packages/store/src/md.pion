@@ -129,6 +129,14 @@ pub fn sql_md_many_head() -> String {
   "SELECT key, used, json FROM md_kept WHERE station = ? AND key IN ("
 }
 
+/// How many keys one statement of `MdStore::has_many` looks for (`kept-cache.ts` `MD_MANY`).
+pub let MD_MANY : Int = 200
+
+/// Which of a JSON list of keys are kept for a station, of the keys alone (`kept-cache.ts` `hasMdMany`).
+pub fn sql_md_has_many() -> String {
+  "SELECT m.key FROM json_each(?) AS k CROSS JOIN md_kept AS m WHERE m.station = ? AND m.key = k.value"
+}
+
 pub fn sql_opened() -> String {
   "SELECT opened FROM log_use WHERE kind = ? AND station = ? AND id = ?"
 }
@@ -365,6 +373,62 @@ pub fn MdStore::has(self : MdStore, key : String) -> Bool {
       found.is_some()
     }
   }
+}
+
+/// Which of `keys` are kept here (`data.ts` `mdStore`'s `hasMany`, `kept-cache.ts` `hasMdMany`): those put and not
+/// written yet, those read already as they were read, the rest in one statement for each `MD_MANY` of them, read-only,
+/// of their keys alone (no tree read, nothing remembered of them); a statement that fails says none of them, and
+/// none here again (`#mdKept = false`).
+pub fn MdStore::has_many(self : MdStore, keys : Array[String]) -> Map[String, Bool] {
+  let out : Map[String, Bool] = Map::new()
+  let rest : Array[String] = []
+  for k in keys {
+    if self.puts.get(k).is_some() {
+      out.set(k, true)
+    } else {
+      match self.read.get(k) {
+        Some(found) => if found.is_some() { out.set(k, true) }
+        None => rest.push(k)
+      }
+    }
+  }
+  if rest.length() == 0 || !self.kept_there {
+    return out
+  }
+  let seen : Map[String, Bool] = Map::new()
+  let unique : Array[String] = []
+  for k in rest {
+    if seen.get(k).is_none() {
+      seen.set(k, true)
+      unique.push(k)
+    }
+  }
+  let found : Array[String] = []
+  let mut i = 0
+  while i < unique.length() {
+    let end = if i + MD_MANY < unique.length() { i + MD_MANY } else { unique.length() }
+    let some : Array[base_codec::Json] = []
+    for j in i..<end {
+      some.push(base_codec::json_str(unique[j]))
+    }
+    let list = base_codec::json_stringify(base_codec::json_arr(some))
+    match self.db.all(sql_md_has_many(), params=[base_codec::json_str(list), base_codec::json_str(self.station)]) {
+      sql::SqlResult::Err(_) => {
+        self.kept_there = false
+        return out
+      }
+      sql::SqlResult::Ok(rows) => {
+        for r in rows {
+          found.push(sql::col_text(r, 0))
+        }
+      }
+    }
+    i = end
+  }
+  for k in found {
+    out.set(k, true)
+  }
+  out
 }
 
 pub fn MdStore::older_kept(self : MdStore, key : String) -> Option[String] {

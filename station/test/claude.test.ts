@@ -313,7 +313,42 @@ describe("the Claude Code driver", { concurrency: true }, () => {
     assert.deepEqual(Object.keys(settings), ["disableAllHooks", "hooks"]);
     assert.equal(settings.disableAllHooks, false);
     assert.deepEqual(settings.hooks, SILENT_SUBAGENTS);
+    assert.equal(settings.enableArtifact, undefined);
+    assert.equal(started.env.CLAUDE_CODE_DISABLE_ARTIFACT, undefined);
     await session.dispose();
+  });
+
+  test("profile.claudeArtifacts: false disables Claude Code Artifacts in settings and env, and retune refuses a flip", async () => {
+    const d = driver();
+    const baseOff = options();
+    const oOff = { ...baseOff, profile: { ...baseOff.profile, claudeArtifacts: false } };
+    const { push, until } = listen();
+    const sOff = await d.open(oOff, push);
+    await sOff.prompt("say:ok");
+    await until(ended(1));
+    const startedOff = JSON.parse(readFileSync(oOff.dump, "utf8").trim());
+    const argsOff = startedOff.argv as string[];
+    const settingsOff = JSON.parse(argsOff[argsOff.indexOf("--settings") + 1]!);
+    assert.equal(settingsOff.enableArtifact, false);
+    assert.equal(startedOff.env.CLAUDE_CODE_DISABLE_ARTIFACT, "1");
+    // Same profile setting allows retuning model in place; flipping claudeArtifacts back on refuses retune.
+    assert.equal(sOff.retune({ ...oOff, model: "claude-opus-5-5" }), true);
+    assert.equal(sOff.retune({ ...oOff, model: "claude-opus-5-5", profile: { ...oOff.profile, claudeArtifacts: true } }), false);
+    await sOff.dispose();
+
+    // Terminal-continued session (empty instructions) stays untouched even when profile.claudeArtifacts is false.
+    const baseTerm = options({ instructions: "" });
+    const oTerm = { ...baseTerm, profile: { ...baseTerm.profile, claudeArtifacts: false } };
+    const lTerm = listen();
+    const sTerm = await d.open(oTerm, lTerm.push);
+    await sTerm.prompt("say:ok");
+    await lTerm.until(ended(1));
+    const startedTerm = JSON.parse(readFileSync(oTerm.dump, "utf8").trim());
+    const argsTerm = startedTerm.argv as string[];
+    const settingsTerm = JSON.parse(argsTerm[argsTerm.indexOf("--settings") + 1]!);
+    assert.equal(settingsTerm.enableArtifact, undefined);
+    assert.equal(startedTerm.env.CLAUDE_CODE_DISABLE_ARTIFACT, undefined);
+    await sTerm.dispose();
   });
 
   test("multiline instructions go in a per-session file so argv never contains CR or LF", async () => {

@@ -105,4 +105,23 @@ fn children(w : World) -> Unit {
   tcp_close(w,reader)
 }
 
-pub fn main(w : World) -> Int { duplex(w); queued_writes(w); cancel_actor(w); children(w); http_contract(w,false); http_contract(w,true); no_authority(w); body_contract(w); 0 }
+fn exited_child(w : World) -> Unit {
+  // Fast-exiting child becomes a zombie before `use` returns: on macOS XNU,
+  // `kill(-pgid, SIGKILL)` on an exited leader's pgrp returns EPERM, which
+  // must not turn a clean exit into a failure.
+  let res = host_runtime::with_child(w, ["/bin/sh", "-c", "echo done"], proc::spawn_options(), fn(child : proc::Child) -> Result[Unit,String] {
+    let mut saw_done = false
+    let mut done = false
+    while !done {
+      match proc::child_read_stdout_timeout(w,child,64,5000)? {
+        proc::ReadChunk::Data(bytes) => if bytes.to_string().contains("done") { saw_done = true }
+        proc::ReadChunk::Eof => { done = true }
+        proc::ReadChunk::Timeout => return Err("timed out waiting for exited child eof")
+      }
+    }
+    if saw_done { Ok(()) } else { Err("missing exited child output") }
+  })
+  debug_assert(res.is_ok(),"exited child cleanup must succeed on macOS and Linux")
+}
+
+pub fn main(w : World) -> Int { duplex(w); queued_writes(w); cancel_actor(w); children(w); exited_child(w); http_contract(w,false); http_contract(w,true); no_authority(w); body_contract(w); 0 }

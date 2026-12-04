@@ -134,7 +134,7 @@ pub fn hold_button_node(parent : view::View, label : () -> String, confirm : () 
       |> ignore
     }, loc="src/controls/hold_button_node.mbt:114:5-134:7@ui")
     // (turned into its undo and back: its ground and its words together, in place)
-    let m = button_moves_for(v, words)
+    let m = button_moves_for(v, words, allow_across=moves is Option::None)
     m.reshapes(v)
     m.moves_with(said, centered=true)
     match moves {

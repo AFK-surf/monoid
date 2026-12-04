@@ -329,6 +329,46 @@ export class WebHost implements Host {
     });
   }
 
+  websocketDuplex(url: string, protocols: string[]): Effect.Effect<import("../host-of.ts").TextSocket, HostError, Scope.Scope> {
+    return Effect.gen(function* () {
+      const frames = yield* Queue.unbounded<string | null | HostError>();
+      const socket = yield* Effect.acquireRelease(
+        Effect.callback<WebSocket, HostError>((resume) => {
+          const socket = new WebSocket(url, protocols);
+          let open = false;
+          socket.onopen = () => {
+            open = true;
+            resume(Effect.succeed(socket));
+          };
+          socket.onmessage = (event) => {
+            if (typeof event.data === "string") Queue.offerUnsafe(frames, event.data);
+          };
+          socket.onclose = (event) => {
+            if (!open) resume(Effect.fail(new HostError(`websocket refused (${event.code})`)));
+            else Queue.offerUnsafe(frames, null);
+          };
+          return Effect.sync(() => socket.close());
+        }),
+        (socket) =>
+          Effect.sync(() => {
+            socket.onopen = socket.onmessage = socket.onclose = null;
+            socket.close();
+          }),
+      );
+      return {
+        take: Effect.flatMap(Queue.take(frames), (v) => (v instanceof HostError ? Effect.fail(v) : Effect.succeed(v))),
+        send: (text: string) =>
+          Effect.try({
+            try: () => {
+              if (socket.readyState !== WebSocket.OPEN) throw new Error("websocket not open");
+              socket.send(text);
+            },
+            catch: failed,
+          }),
+      };
+    });
+  }
+
   resetConnections(): void {}
 
   /// The database, opened once on first use; a failed open is tried again by the next use, and one the browser

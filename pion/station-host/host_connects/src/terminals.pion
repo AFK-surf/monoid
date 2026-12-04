@@ -3,7 +3,9 @@ import "net"
 import "screens_proto"
 import "terminals_proto"
 
+extern "C" fn hc_terminal_temp_win(out_len : Ptr) -> Ptr
 extern "C" fn hc_pty_spawn(cmd : Ptr, cwd : Ptr, cols : Int, rows : Int, out_pid : Ptr) -> Int
+extern "C" fn hc_terminal_close(fd : Int) -> Int
 extern "C" fn hc_pty_resize(master_fd : Int, cols : Int, rows : Int) -> Int
 extern "C" fn hc_pty_kill_reap(pid : Int) -> Int
 extern "C" fn hc_pty_poll_exit(pid : Int, out_code : Ptr) -> Int
@@ -165,6 +167,16 @@ pub struct LivePtySession {
   pub mut closed : Bool
 }
 
+fn terminal_temp_dir() -> String {
+  if hc_is_windows() == 0 { return "/tmp" }
+  let size = ptr_alloc(4L)
+  let path = hc_terminal_temp_win(size)
+  let dir = if ptr_is_null(path) { "." } else { bytes_from_ptr(path, ptr_read_i32(size, 0L)).to_string() }
+  if !ptr_is_null(path) { ptr_free(path) }
+  ptr_free(size)
+  dir
+}
+
 pub fn LivePtySession::open(
   id : String,
   viewer : TerminalViewer,
@@ -175,7 +187,7 @@ pub fn LivePtySession::open(
   let cols = head.terminal.cols
   let rows = head.terminal.rows
   if !valid_terminal_size(cols, rows) { return Err("invalid terminal size") }
-  let cwd = head.terminal.cwd.unwrap_or("/tmp")
+  let cwd = head.terminal.cwd.unwrap_or(terminal_temp_dir())
   let ask_control = head.terminal.control.unwrap_or(true)
   let types = ask_control && !viewer.read_only
   let pid_p = ptr_alloc(4L)
@@ -342,7 +354,7 @@ pub fn serve_terminal_duplex(
     return Err("invalid terminal size")
   }
   let types = head.terminal.control.unwrap_or(true) && !viewer.read_only
-  let cwd = head.terminal.cwd.unwrap_or("/tmp")
+  let cwd = head.terminal.cwd.unwrap_or(terminal_temp_dir())
   let pid_p = ptr_alloc(4L)
   let pty_fd = hc_pty_spawn(pty_cmd.as_cstr(), cwd.as_cstr(), cols, rows, pid_p)
   let pid = ptr_read_i32(pid_p, 0L)
@@ -354,7 +366,7 @@ pub fn serve_terminal_duplex(
   on_open(term_id, cwd, cols, rows)
   let pty = host_runtime::Stream::new(pty_fd)
   if !reactor.add(w, pty.fd, TermSide::Pty, net::EV_READ) {
-    let _ = hc_fs_close_root(pty_fd)
+    let _ = hc_terminal_close(pty_fd)
     let _ = hc_pty_kill_reap(pid)
     on_close(term_id)
     reactor.close(w)
@@ -581,7 +593,7 @@ pub fn serve_terminal_duplex(
   }
   ptr_free(rlen_p)
   ptr_free(code_p)
-  let _ = hc_fs_close_root(pty_fd)
+  let _ = hc_terminal_close(pty_fd)
   if !pty_reaped {
     let _ = hc_pty_kill_reap(pid)
   }

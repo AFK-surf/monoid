@@ -3231,8 +3231,9 @@ test("Sub-suite 20: words.ts (ref.*, skill.at, paste.info, drive.check) and chat
 // `parse_md_ast`): its formulas (`$$` fences, `\[ \]` and `$$…$$` blocks, `\( \)`, #10043's `$…$` where neither dollar
 // is money, a code span stopping one), a code block's `ink`, a table's `md` / `csv` and its bars within a formula or a
 // code span, bare addresses, code chips' paths, CJK emphasis and a line holding a link alone. The TypeScript tree's
-// runs are read as their words (`[start, end]` the text's slice, neighbouring words one), its formulas' `drawing`
-// (MathJax's, not this wave's) left out.
+// runs are read as their words (`[start, end]` the text's slice, neighbouring words one); its formulas' `drawing`
+// (MathJax's beside `texmath`'s, held to each other by `test/math-drawing.test.mjs`) left out of both trees, every
+// formula of the Pion one carrying one (`null` or a `tex-4.1.3` drawing).
 // ---------------------------------------------------------------------------
 test("Sub-suite 22: highlight.ts ink and markdown.ts parse TS vs Pion (fixed + fuzz)", async () => {
   const { ink } = await import("../../../client/core-ts/src/highlight.ts");
@@ -3296,7 +3297,16 @@ test("Sub-suite 22: highlight.ts ink and markdown.ts parse TS vs Pion (fixed + f
   };
   const askMd = async (text) => {
     const ts = markdownTs.parse(text).map((node) => words(node, text));
-    assertExact(ts, await rpc.call("md.ast", { text }), `parse ${JSON.stringify(text)}`);
+    const undrawn = (node) => {
+      if (Array.isArray(node)) return node.map(undrawn);
+      if (node === null || typeof node !== "object") return node;
+      if (node.math === true) {
+        const d = node.drawing;
+        assert.ok(d === null || d?.font === "tex-4.1.3", `parse ${JSON.stringify(text)}: a formula's drawing ${JSON.stringify(d)}`);
+      } else assert.equal(node.drawing, undefined, `parse ${JSON.stringify(text)}: a drawing beside no formula`);
+      return Object.fromEntries(Object.entries(node).filter(([k]) => k !== "drawing").map(([k, v]) => [k, undrawn(v)]));
+    };
+    assertExact(ts, undrawn(await rpc.call("md.ast", { text })), `parse ${JSON.stringify(text)}`);
     n.md++;
   };
   const FIXED = [

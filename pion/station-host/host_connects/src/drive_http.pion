@@ -3,6 +3,7 @@ import "crypto"
 import "drive_transfer_proto"
 import "host_http"
 import "host_runtime"
+import "http"
 import "station_common"
 
 // HTTP Drive dispatch, real grant registry, and transfer orchestration in `host_connects`.
@@ -205,6 +206,19 @@ fn json_ok_reply(j : base_codec::Json) -> host_http::Reply {
 
 fn reply_drive_err(e : DriveErr) -> host_http::Reply {
   host_http::Reply::{ status: e.status, body: base_codec::json_stringify(drive_err_json(e)) }
+}
+
+// A member stream ends at FIN. If it also gives a Content-Length, the two must agree.
+pub fn drive_upload_length_error(headers : String, length : Int64) -> Option[host_http::Reply] {
+  let fields = match base_codec::json_parse(headers) { Ok(Obj(fields)) => fields; _ => return None }
+  for field in fields {
+    if http::ascii_lower(field.0) != "content-length" { continue }
+    let declared = match field.1 { Str(text) => drive_upload_number(text.trim()); _ => -1L }
+    if declared != length {
+      return Some(reply_drive_err(d_err(400, "invalid_request", "content length does not match upload body")))
+    }
+  }
+  None
 }
 
 fn parse_conflict_map(body : base_codec::Json) -> Map[String, drive_transfer_proto::DriveConflict] {
@@ -426,11 +440,11 @@ pub fn execute_drive_http(
     "upload" => {
       let root = params.get("root").unwrap_or("")
       let rel = params.get("path").unwrap_or("")
-      let id = params.get("id").unwrap_or("up")
-      let off = match params.get("offset") { Some(s) => base_codec::parse_int64_str(s).unwrap_or(0L); None => 0L }
-      let tot = match params.get("total") { Some(s) => base_codec::parse_int64_str(s).unwrap_or(0L); None => body_raw.length().to_int64() }
-      let rep_flag = params.get("replace") == Some("1") || params.get("replace") == Some("true")
-      match drive_op_upload(w, data, viewer, root, rel, id, off, tot, body_raw.to_bytes(), rep_flag, eff_anywhere) {
+      let id = params.get("id").unwrap_or("")
+      let off = drive_upload_number(params.get("offset").unwrap_or("0"))
+      let tot = drive_upload_number(params.get("total").unwrap_or(""))
+      let replace = params.get("replace") == Some("1")
+      match drive_op_upload(w, data, viewer, root, rel, id, off, tot, body_raw.to_bytes(), replace, eff_anywhere) {
         Ok((have, entry_opt)) => json_ok_reply(base_codec::json_obj([
           ("have", base_codec::json_int64(have)),
           ("entry", entry_opt.unwrap_or(base_codec::json_null())),

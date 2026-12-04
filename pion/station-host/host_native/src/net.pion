@@ -2,6 +2,7 @@
 // -1 for none) and `ms` (0 for none) bound every one, and a read or accept given up closes its socket.
 
 extern "C" fn host_sock_listen_fd(fd : Int) -> Int64
+extern "C" fn host_sock_listen_local(port : Ptr) -> Int64
 extern "C" fn host_sock_accept(listener : Int64, wake : Int, ms : Int) -> Int64
 extern "C" fn host_sock_listen_close(listener : Int64) -> Unit
 extern "C" fn host_sock_dial(host : Ptr, port : Int, wake : Int, ms : Int) -> Int64
@@ -19,6 +20,17 @@ fn handle(id : Int64, what : String) -> Result[Int64, String] {
 
 /// A listening socket handed to the shell (a duplicate of `fd`, which stays the caller's to close).
 pub fn sock_listen_fd(fd : Int) -> Result[Int64, String] { handle(host_sock_listen_fd(fd), "cannot hand the listener to the shell") }
+
+/// A listener the shell binds on 127.0.0.1 at a free port, and that port (Windows, where the shell takes no descriptor).
+pub fn sock_listen_local() -> Result[(Int64, Int), String] {
+  let pp = ptr_alloc(4L)
+  ptr_write_i32(pp, 0L, -1)
+  let id = host_sock_listen_local(pp)
+  let port = ptr_read_i32(pp, 0L)
+  ptr_free(pp)
+  if id < 0L || port <= 0 { return Err("cannot open a listener in the shell") }
+  Ok((id, port))
+}
 
 pub fn sock_accept(listener : Int64, wake : Int, ms : Int) -> Result[Int64, String] { handle(host_sock_accept(listener, wake, ms), "accept stopped") }
 

@@ -143,6 +143,58 @@ pub fn maker_mark_node(parent : view::View, maker : String, runtime : String, si
 }
 
 ///|
+/// Reactive variant of `maker_mark_node` for recycled list rows: updates height/shapes/picture/tint
+/// in place through a single `sets_together` binding so recycled rows avoid node churn and extra bindings.
+
+pub fn maker_mark_node_now(parent : view::View, maker : () -> String, runtime : () -> String, size : Double, loc~ : String = "") -> view::View {
+  let made : mbt_compat::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
+  parent.box(made_for=loc, fn(v) {
+    made.v = Some(v)
+    v
+    .width(.Is(Some(size)), loc="src/controls/marks_node.mbt:114:9-114:29@ui")
+    .sets_together(fn() {
+      let id = maker_of(maker(), runtime())
+      if mono_makers.contains(id) {
+        (id, theme().p.text, v.pixel_scale())
+      } else {
+        (id, 0L, 0.0)
+      }
+    }, fn(w) {
+      let (id, ink, scale) = w
+      let mono = mono_makers.contains(id)
+      match mbt_compat::ordered_map_get_mapkey(drawables.v, "maker_" + id.replace("-", "_")) {
+        Some(d) => {
+          v.height(.Is(Some(size * d.h / d.w)), loc="src/controls/marks_node.mbt:114:9-114:61@ui") |> ignore
+          if mono {
+            v
+            .picture(.Is(Option::None), loc="src/controls/marks_node.mbt:128:11-128:33@ui")
+            .shapes(.Is(paint::vector_shapes(d, size, scale, tint=0x000000FFL)), loc="src/controls/marks_node.mbt:117:11-118:85@ui")
+            .tint(.Is(ink), loc="src/controls/marks_node.mbt:117:11-124:14@ui")
+            |> ignore
+          } else {
+            v
+            .shapes(.Is([]), loc="src/controls/marks_node.mbt:117:11-118:85@ui")
+            .tint(.Is(0L), loc="src/controls/marks_node.mbt:117:11-124:14@ui")
+            .picture(.Is(Some(d)), loc="src/controls/marks_node.mbt:128:11-128:33@ui")
+            |> ignore
+          }
+        }
+        Option::None =>
+        v
+        .height(.Is(Some(size)), loc="src/controls/marks_node.mbt:131:15-131:55@ui")
+        .shapes(.Is([]), loc="src/controls/marks_node.mbt:117:11-118:85@ui")
+        .tint(.Is(0L), loc="src/controls/marks_node.mbt:117:11-124:14@ui")
+        .picture(.Is(Option::None), loc="src/controls/marks_node.mbt:128:11-128:33@ui")
+        |> ignore
+      }
+    })
+    |> ignore
+  }, loc="src/controls/marks_node.mbt:106:3-133:5@ui")
+  |> ignore
+  mbt_compat::opt_unwrap(made.v)
+}
+
+///|
 /// Which maker's mark `maker` (the core's) and `runtime` (its maker's where there is none for it) come to (maker_mark's).
 fn maker_of(maker : String, runtime : String) -> String {
   if maker != "" && mbt_compat::ordered_map_contains_mapkey(drawables.v, "maker_" + maker.replace("-", "_")) {

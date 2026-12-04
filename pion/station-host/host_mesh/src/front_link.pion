@@ -2,6 +2,7 @@ import "base_codec"
 import "host_shim"
 import "mesh_door"
 import "station_common"
+import "station_sys"
 
 // The launcher's mesh front (`STILLFAIL_MESH_FRONT`, station/src/mesh/front.ts): it keeps the station's iroh
 // endpoint across the station's handovers, so this process asks it, a JSON line each way on its Unix socket, for
@@ -67,11 +68,16 @@ struct FrontLink {
   ready : Array[host_shim::ShellDone]
 }
 
-fn FrontLink::new(path : String, pid : Int) -> FrontLink {
+fn dir_of(path : String) -> String {
   let mut cut=-1
   for i in 0..<path.length() { if path.code_unit_at(i)==47 { cut=i } }
-  let dir=if cut>=0 { path.slice(0,cut) } else { "." }
-  FrontLink::{path:path,streams:dir+"/mesh-"+pid.to_string()+"-host.sock",control:-1L,listener:-1L,next:0L,line:Bytes::new(0),writing:false,opening:false,again_at:0L,wait:250L,queue:[],held:[],asks:Map::new(),calls:Map::new(),socks:Map::new(),incoming:Map::new(),takers:Map::new(),wanted:Map::new(),came:Map::new(),remotes:Map::new(),alpns:Map::new(),watched_conns:Map::new(),closed_asks:Map::new(),ready:[]}
+  if cut>=0 { path.slice(0,cut) } else { "." }
+}
+
+// Its streams' socket is named as Node names its own (front.ts `Front.open`, `mesh-<pid>-<n>.sock`, Node's `n` from 1),
+// so whichever engine comes next takes away the one a process that is gone left (`sweep_streams`, front.ts `sweepStreams`).
+fn FrontLink::new(path : String, pid : Int) -> FrontLink {
+  FrontLink::{path:path,streams:dir_of(path)+"/mesh-"+pid.to_string()+"-0.sock",control:-1L,listener:-1L,next:0L,line:Bytes::new(0),writing:false,opening:false,again_at:0L,wait:250L,queue:[],held:[],asks:Map::new(),calls:Map::new(),socks:Map::new(),incoming:Map::new(),takers:Map::new(),wanted:Map::new(),came:Map::new(),remotes:Map::new(),alpns:Map::new(),watched_conns:Map::new(),closed_asks:Map::new(),ready:[]}
 }
 
 fn rest(xs : Array[Int64]) -> Array[Int64] {
@@ -116,9 +122,35 @@ fn Plane::link_issue(self : Plane, call : LinkCall, op : String, fields : Array[
   match self.front { Some(f) => f.calls.set(self.serial,call); None => () }
 }
 
+// The pid a streams' socket's name gives (`mesh-<pid>-<n>.sock`, or `mesh-<pid>-host.sock` as this host named its own
+// before), where it is one.
+pub fn streams_socket_pid(name : String) -> Option[Int] {
+  if !name.starts_with("mesh-") || !name.ends_with(".sock") { return None }
+  let rest=name.slice(5,name.length()-5)
+  let mut dash=-1
+  for i in 0..<rest.length() { if rest.code_unit_at(i)==45 { dash=i; break } }
+  if dash<=0 || dash==rest.length()-1 { return None }
+  let last=if rest.slice(dash+1,rest.length())=="host" { dash } else { rest.length() }
+  for i in 0..<last { let c=rest.code_unit_at(i); if i!=dash && (c<48 || c>57) { return None } }
+  match base_codec::parse_int64_str(rest.slice(0,dash)) { Some(n) if n>0L && n<=2147483647L => Some(n.to_int()); _ => None }
+}
+
+// The streams' sockets of processes that are gone, taken away (front.ts `sweepStreams`): a process killed or crashed
+// left its own in run/; one still running (the one handing over to this) keeps it.
+fn sweep_streams(dir : String, own : Int) -> Unit {
+  for name in station_sys::read_dir(dir).unwrap_or([]) {
+    match streams_socket_pid(name) {
+      Some(pid) if pid!=own && station_sys::proc_kill_is_esrch(station_sys::proc_kill(pid,0,false)) => { let _=station_sys::unlink(dir+"/"+name) }
+      _ => ()
+    }
+  }
+}
+
 // Opens the link: the streams' listener first, then the control socket.
 fn Plane::front_start(self : Plane) -> Unit {
   let f=match self.front { Some(f) => f; None => return }
+  sweep_streams(dir_of(f.path),host_shim::pid())
+  f.opening=true
   self.link_issue(LinkListen,"unix.listen",[("path",base_codec::json_str(f.streams))],None)
 }
 
@@ -283,6 +315,7 @@ fn Plane::sock_close(self : Plane, sid : Int64) -> Unit {
 // closed, and it is opened anew a while later (front.ts `#watch`), the endpoint bound again on it.
 fn Plane::front_lost(self : Plane, why : String) -> Unit {
   let f=match self.front { Some(f) => f; None => return }
+  self.said.push("mesh front link lost: "+why+"; linking again in "+f.wait.to_string()+" ms")
   if f.control>=0L { self.link_issue(LinkIgnore,"tcp.close",[("id",base_codec::json_int64(f.control))],None) }
   f.control=-1L
   f.writing=false
@@ -310,8 +343,9 @@ fn Plane::front_lost(self : Plane, why : String) -> Unit {
 // The control socket opened again once its retry is due.
 fn Plane::front_tick(self : Plane, now : Int64) -> Unit {
   let f=match self.front { Some(f) => f; None => return }
-  if f.control>=0L || f.opening || f.listener<0L || now<f.again_at { return }
+  if f.control>=0L || f.opening || now<f.again_at { return }
   f.opening=true
+  if f.listener<0L { self.link_issue(LinkListen,"unix.listen",[("path",base_codec::json_str(f.streams))],None); return }
   self.link_issue(LinkOpen,"unix.open",[("path",base_codec::json_str(f.path))],None)
 }
 
@@ -461,15 +495,25 @@ fn Plane::front_completed(self : Plane, d : host_shim::ShellDone) -> Bool {
   let value=decoded(d.json)
   match call {
     LinkListen => {
-      if d.error!="" { f.listener=-1L; return true }
+      if d.error!="" {
+        // (never left there: a station whose streams cannot come is off the mesh, so it says why and tries again)
+        f.listener=-1L
+        f.opening=false
+        self.said.push("mesh front: the streams' socket "+f.streams+" is not listened on: "+d.error+"; trying again in "+f.wait.to_string()+" ms")
+        // timer: a retry after a failure, with a backoff
+        f.again_at=clock_monotonic_us()/1000L+f.wait
+        f.wait=if f.wait*2L>8000L { 8000L } else { f.wait*2L }
+        return true
+      }
       f.listener=id_of(value)
       self.link_issue(LinkAccept,"tcp.accept",[("id",base_codec::json_int64(f.listener))],None)
-      f.opening=true
       self.link_issue(LinkOpen,"unix.open",[("path",base_codec::json_str(f.path))],None)
     }
     LinkOpen => {
       f.opening=false
       if d.error!="" { self.front_lost("the mesh front is not reached: "+d.error); return true }
+      // (the streams' socket lost while it opened: a link with no streams is none; the next opens on one listened anew)
+      if f.listener<0L { self.link_issue(LinkIgnore,"tcp.close",[("id",base_codec::json_int64(id_of(value)))],None); return true }
       f.control=id_of(value)
       f.wait=250L
       for l in f.held { f.queue.push(l) }
@@ -493,7 +537,13 @@ fn Plane::front_completed(self : Plane, d : host_shim::ShellDone) -> Bool {
       }
     }
     LinkAccept => {
-      if d.error!="" { return true }
+      if d.error!="" {
+        // (no stream comes any more: the link made again on a socket listened on anew)
+        if f.listener>=0L { self.link_issue(LinkIgnore,"tcp.close",[("id",base_codec::json_int64(f.listener))],None) }
+        f.listener=-1L
+        self.front_lost("the streams' socket stopped taking streams: "+d.error)
+        return true
+      }
       let handle=id_of(value)
       self.link_issue(LinkHead(handle,Bytes::new(0)),"tcp.read",[("id",base_codec::json_int64(handle))],None)
       self.link_issue(LinkAccept,"tcp.accept",[("id",base_codec::json_int64(f.listener))],None)

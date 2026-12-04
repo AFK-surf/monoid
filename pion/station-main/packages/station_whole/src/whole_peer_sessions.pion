@@ -1575,6 +1575,7 @@ pub fn ps_parse_driver_profile(
     withheld: jstr_arr_field(prof, "withheld"),
     max_concurrent_sessions: max_conc,
     direct_quota: station_common::json_bool_field(prof, "directQuota").unwrap_or(false),
+    claude_artifacts: station_common::json_bool_field(prof, "claudeArtifacts").unwrap_or(true),
   }
 }
 

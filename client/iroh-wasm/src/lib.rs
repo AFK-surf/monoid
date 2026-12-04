@@ -323,12 +323,13 @@ impl Endpoint {
         })
     }
 
-    /// The network changed: its relay connection looked at anew.
+    /// The network changed or the UI woke: its relay connections looked at anew.
     #[wasm_bindgen(js_name = networkChange)]
-    pub fn network_change(&self) -> Promise {
+    pub fn network_change(&self, reconnect_relays: Option<bool>) -> Promise {
         let endpoint = self.inner.clone();
+        let reconnect_relays = reconnect_relays.unwrap_or(false);
         future_to_promise(async move {
-            endpoint.network_change().await;
+            endpoint.wake(reconnect_relays).await;
             Ok(JsValue::UNDEFINED)
         })
     }

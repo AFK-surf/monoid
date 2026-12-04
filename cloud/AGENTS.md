@@ -16,8 +16,7 @@
   request on to a station (the root AGENTS.md, No way into a station from outside).
 - Workers, each deployed on its own (`deploy.py` lists them, `wrangler*.jsonc` route them): the API
   (`src/index.ts`), the relay (`src/relay-worker.ts`: deploying it drops every relay connection, so it is deployed
-  only when it changed), the static web, admin, preview, status, site, the component library's page (kit), and the
-  ui.monoid.build site (ui). Their
+  only when it changed), the static web, admin, preview, status and site. Their
   names, Durable Objects, bucket and secrets keep their names from before the rename: a renamed one would be new and
   empty.
 - `src/directory.ts` (one SQLite Durable Object, `primary`) is who belongs where, every change one transaction: the
@@ -37,6 +36,12 @@
   offline with the key the presence socket's `state` frame gives, so a signed-in device works with the cloud down.
   A relay token (`src/grants.ts` `signRelayToken`, its own `typ`, bound to an endpoint id) rides with each credential
   and on each station's presence socket (`relay_token`): still.fail's relays check it offline (`docs/operations.md`).
+  Monoid Hub configuration (URL, `off` / `allowlist` / `all` rollout mode, per-workspace `hub_enabled`) and its
+  dynamically generated ML-DSA-87 signing seed (with 24 h overlap key rotation) live in `Directory` SQLite
+  (`src/directory/hub.ts`), never in Workers env vars; public verification keys are published at
+  `GET /.well-known/monoid-hub-keys`, changes push live to station presence sockets (`state.hub`) and admin/member
+  sockets, and stations/clients mint short-lived `monoid-hub+jwt` tokens via `POST /v1/stations/hub/token` and
+  `POST /v1/hub/token`.
   Personal locks (`src/personal-lock.ts`, `src/account.ts`, `/v1/me/personal-lock`) and workspace locks
   (`src/lock.ts`, `src/directory/locks.ts`, `/v1/workspaces/:id/lock`) are checked here by `rules/` (`shared/lock.ts`)
   without trusting the cloud: devices and stations verify signatures locally and pin monotonically. Once a personal

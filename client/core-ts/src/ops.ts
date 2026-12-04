@@ -292,6 +292,9 @@ export const PARAMS: Record<string, string> = {
   "admin.relayRemove": "url:string",
   "admin.createKey": "name:string days?:number",
   "admin.revokeKey": "id:string",
+  "admin.hubSet": "url?:string mode?:string",
+  "admin.hubRotateKey": "",
+  "admin.workspaceSetHub": "workspace:string enabled:boolean",
 };
 
 /// Writes that are not shown as under way (`doing`): quick and quiet.
@@ -1043,6 +1046,12 @@ function cloudOp(name: string, params: unknown): Request | null {
       return op("POST", () => "/v1/admin/keys", p.pick(["name", "days"]));
     case "admin.revokeKey":
       return op("POST", () => `/v1/admin/keys/${p.at("id")}/revoke`, null);
+    case "admin.hubSet":
+      return op("POST", () => "/v1/admin/hub", p.pick(["url", "mode"]));
+    case "admin.hubRotateKey":
+      return op("POST", () => "/v1/admin/hub/rotate-key", null);
+    case "admin.workspaceSetHub":
+      return op("POST", () => `/v1/admin/workspaces/${p.at("workspace")}/hub`, { enabled: p.bool("enabled") });
     default:
       return null;
   }

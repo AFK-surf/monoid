@@ -168,6 +168,10 @@ fn ClientCore::shown_again_on_confirm(self : ClientCore, topic : protocol::Topic
   if topic.name == "driveTransfers" || topic.name == "rigs" || topic.name == "devices" {
     return topic_text(topic, "workspace") == ws
   }
+  // (its stations' use followed again as the workspace or any of its stations is confirmed)
+  if topic.name == "resources" {
+    return topic_text(topic, "scope") == ws
+  }
   (is_station_read_topic(topic.name) || transcript_topic_names().contains(topic.name)) && resource_key == "chats:" + topic_text(topic, "station")
 }
 
@@ -200,9 +204,22 @@ fn ClientCore::topic_shown(self : ClientCore, topic : protocol::Topic) -> Unit {
     if st.length() > 0 {
       self.read_memory_doc(st)
     }
-  } else if topic.name == "linkPreview" || topic.name == "filePeek" {
-    // (read each time its card shows it: `linkPreviewShown`, `filePeekShown`)
+  } else if topic.name == "linkPreview" || topic.name == "filePeek" || topic.name == "messagePeek" {
+    // (read each time its card shows it: `linkPreviewShown`, `filePeekShown`, `messagePeekShown`)
     self.card_shown(topic)
+  } else if topic.name == "slackApp" {
+    // (none kept: read now, as after an authorization boundary)
+    let st = topic_text(topic, "station")
+    let connect = topic_text(topic, "connect")
+    if st.length() > 0 && self.slack_app_kept(st, connect).is_none() {
+      self.slack_app_read(st, connect)
+    }
+  } else if topic.name == "resources" {
+    // (its stations' use followed while it is shown: `resourcesWatch`, a fiber of the topic's)
+    self.resources_tune()
+  } else if topic.name == "stationMove" {
+    // (read as its page shows it: `moveShown`)
+    self.move_read(topic)
   } else if topic.name == "memberships" {
     self.memberships_shown(topic)
   } else if topic.name == "workspaceWays" {
@@ -257,6 +274,19 @@ fn ClientCore::station_stream_opened(
   self.machine_logins_stream_opened(st)
   self.rigs_devices_stream_opened(st)
   self.station_choices_opened(st)
+  // (each Slack connect's app, behind everything else: `#slackConnects`)
+  self.slack_apps_again(st)
+  // (its use followed again where shown, and what moves to another read again where shown: `#linkChange`)
+  self.resources_tune()
+  self.moves_again(st)
+  // (the person's progress choice and drafts of 待派发 carried to it; a stream come back resumed is told again what it
+  // missed, so only what it is owed: `progress.ts` / `board-drafts.ts` `install`'s `read` and `resumed`)
+  if !resumed || self.progress_owed_to(st) {
+    self.progress_carry(st)
+  }
+  if !resumed || self.board_owed_to(st) {
+    self.board_carry(st)
+  }
   // (what it holds of the vault read again: `vault.ts` `install`'s `read`)
   self.vault_station_opened(st)
   // (what it holds waiting of the password manager and has decided lately: `passwords.ts` `readStation`)
@@ -310,6 +340,9 @@ pub fn ClientCore::station_memory_told(self : ClientCore, st : String, name : St
   } else if name == "letters" {
     // (a thread's letters kept in their own log: `#event`'s `letters`)
     self.letters_told(st, data)
+  } else if name == "move" {
+    // (what moves to another station changed: read again where shown, `#event`'s `move`)
+    self.moves_again(st)
   } else if name == "presets" {
     // (the presets, or the folders offered for one, changed: read again where shown or held)
     self.station_presets_again(st)
@@ -343,6 +376,16 @@ pub fn ClientCore::station_memory_told(self : ClientCore, st : String, name : St
     if cj_string(data, "workspace") == Some(choose_scope_of(st)) {
       self.carry_stars(st)
     }
+  } else if name == "progress" {
+    // (its person's progress choice changed: `views/progress.ts` takes it only where it names the workspace)
+    if cj_string(data, "workspace") == Some(choose_scope_of(st)) {
+      self.progress_carry(st)
+    }
+  } else if name == "boardDrafts" {
+    // (its person's drafts of 待派发 changed: `views/board-drafts.ts` likewise)
+    if cj_string(data, "workspace") == Some(choose_scope_of(st)) {
+      self.board_carry(st)
+    }
   } else if name == "presetProjects" {
     // (its person's preset projects of this workspace changed: `views/presets.ts` as `stars`)
     if cj_string(data, "workspace") == Some(choose_scope_of(st)) {
@@ -368,6 +411,8 @@ pub fn ClientCore::topic_hidden(self : ClientCore, topic : protocol::Topic) -> U
     self.machine_logins_wants_again(topic_text(topic, "station"))
   } else if chat_page_topic_names().contains(topic.name) {
     self.page_topic_hidden(topic)
+  } else if topic.name == "resources" {
+    self.resources_tune()
   } else if topic.name == "jobLog" {
     // (its log no longer asked of the stream)
     self.job_logs_wanted(topic_text(topic, "station"))

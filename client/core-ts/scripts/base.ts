@@ -76,7 +76,7 @@ const CATALOG = "../i18n/catalog";
 /// went with the words, the host's messages and `dateClockSeconds` given their own place. It stays empty.
 const STILL: [file: string, imports: string, until: string][] = [];
 
-/// What an import begins with that the app's bundler resolves to a directory (apps/mbui/scripts/core.sh `--alias`):
+/// What an import begins with that the app's bundler resolves to a directory (pion/app/scripts/core.sh `--alias`):
 /// which file one names is not said where it is written, so a base file imports by none. `@core` is this package's
 /// src/ (ALIAS_SRC: an import by it is read as the file it names, for what is held of the files outside the base).
 /// `@stillfail` is the checkout (ALIAS_REPO), read so too.
@@ -92,8 +92,8 @@ const LANG = "src/lang.ts";
 const SAYS = "src/i18n.ts";
 
 /// Where the files are that are built into an app with the core's (from the package's root), each held to importing
-/// LANG through SAYS: the core's own, the mbui app's entry of it (apps/mbui/core), the web's sources.
-const CARRIED = ["src", "../../apps/mbui/core", "../../web/src"];
+/// LANG through SAYS: the core's own, the apps' entry of it (client/hermes-host/core), the web's sources.
+const CARRIED = ["src", "../hermes-host/core", "../../web/src"];
 
 /// The repository, from the package's root: every code file of it that git tracks, outside the base, that loads a
 /// base file which says a word is held to loading SAYS too (`unsaid`).
@@ -113,7 +113,7 @@ const ALONE: [file: string, why: string][] = [
 /// falls. (With its dot, still.fail, a comment says whose a thing given is: let be.)
 const NAMED: [file: string, text: string, times: number, until: string][] = [
   ["src/mesh.ts", '"stillfail/relay-endpoint/1\\0"', 1, "the label the key of a relay's own endpoint is made under (`pinnedKey`) given as a field of `MeshEnv` by src/station/mesh-wire.ts, the same bytes: another label is another key, and every id the stations saw of a device's endpoints on a relay changes"],
-  ["src/runtime.ts", "__stillfail_later", 2, "`laterSleep` telling a function its host's clock gives it, in place of a global the mbui app's clock reads (apps/mbui/core/clock.ts, which is run before the core's modules: what the app's bundle runs first changes with it)"],
+  ["src/runtime.ts", "__stillfail_later", 2, "`laterSleep` telling a function its host's clock gives it, in place of a global the apps' clock reads (client/hermes-host/core/clock.ts, which is run before the core's modules: what the app's bundle runs first changes with it)"],
   ["src/util.ts", "STILLFAIL_CHECK_SHARED", 2, "whether shared values are frozen (`sharedValue`) said by what starts the core (a test's setup, the web's development build), in place of a variable of the environment read here"],
 ];
 

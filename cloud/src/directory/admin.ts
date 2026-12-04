@@ -391,7 +391,7 @@ export class DirectoryAdmin {
     // As #plan has it, in the same read.
     const plan = (w: Row): Plan => w.sub === null ? "free" : isAdmin(this.#db.env, w.email as string, w.sub as string) ? "admin"
       : w.admitted === "code" || w.admitted === "granted" || (w.admitted === null && w.member) ? "standard" : "free";
-    return this.#db.rows(`SELECT w.id, w.name, w.created_at, w.max_members, w.max_stations, u.sub, u.email, u.name AS user_name, ${SHOWN_PICTURE} AS picture, u.admitted,
+    return this.#db.rows(`SELECT w.id, w.name, w.created_at, w.max_members, w.max_stations, w.hub_enabled, u.sub, u.email, u.name AS user_name, ${SHOWN_PICTURE} AS picture, u.admitted,
       EXISTS (SELECT 1 FROM members m WHERE m.sub = u.sub) AS member FROM workspaces w
       LEFT JOIN users u ON u.sub = w.created_by ORDER BY w.created_at DESC`).map((w) => ({
       id: w.id as string,
@@ -406,6 +406,7 @@ export class DirectoryAdmin {
       enrollable: w.max_members !== null && !(members.get(w.id as string) ?? []).some((m) => m.role === "owner"),
       // (none said with none, as before there were any)
       ...(rigs.has(w.id as string) ? { rigs: rigs.get(w.id as string)! } : {}),
+      hub_enabled: Boolean(w.hub_enabled),
       // As #memberCap has it: its own, or its creator's plan's. Full stations and rigs each use a shared cap for all workspaces.
       station_seats: STATIONS_PER_WORKSPACE,
       rig_seats: RIGS_PER_WORKSPACE,

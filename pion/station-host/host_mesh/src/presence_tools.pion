@@ -178,7 +178,7 @@ fn run_presence_stdin_writer(
       Some(s) => {
         let raw = s.to_bytes()
         let n = raw.length()
-        let ok = pt_write_all(fd, raw, stdin_stop)
+        let ok = if fd < 0 && station_sys::os_name() == "win32" { pt_write_all_proc(h, raw, stdin_stop) } else { pt_write_all(fd, raw, stdin_stop) }
         let box = stdin_mu.lock()
         let next_q = if box.queued_bytes > n { box.queued_bytes - n } else { 0 }
         if !ok {
@@ -193,6 +193,10 @@ fn run_presence_stdin_writer(
       }
       // (nothing to write: woken by the next write, its end, a stop or the child's exit, never on a clock)
       None => {
+        if stdin_stop.load() != 0 {
+          pt_proc_close_stdin(h)
+          break
+        }
         let _ = stdin_wake.wait()
       }
     }
@@ -224,7 +228,11 @@ fn run_presence_proc_worker(
   out_mu : Mutex[OutSnap],
   kill_mu : Mutex[Bool],
 ) -> Unit {
-  let h = match pt_spawn_sh(cmd, cwd, env_keys, env_vals) {
+  let spawned = match tool_shell(w, env_keys, env_vals) {
+    Ok(sh) => pt_spawn_sh(sh, cmd, cwd, env_keys, env_vals)
+    Err(e) => Err(e)
+  }
+  let h = match spawned {
     Ok(v) => v
     Err(e) => {
       let _ = started.send(Err(e))
@@ -235,9 +243,14 @@ fn run_presence_proc_worker(
   let stdin_fd = mesh_stdin_writer_of(pid)
   let _ = started.send(Ok(pid))
   let stdin_stop = AtomicInt::new(0)
+  // (the writer's thread, so a write under way can be called off on Windows, and whether it has left)
+  let writer_thread = AtomicInt::new(0)
+  let writer_done = AtomicInt::new(0)
   scope(w, fn(inner : Scope) -> Unit {
     spawn(inner, fn() -> Unit {
+      writer_thread.store(mesh_io_thread_self())
       run_presence_stdin_writer(h, stdin_fd, stdin_mu, stdin_wake, stdin_stop)
+      writer_done.store(1)
     })
     let mut stdout_eof = false
     let mut stderr_eof = false
@@ -332,8 +345,17 @@ fn run_presence_proc_worker(
       }
     }
     // (the stdin writer, told to stop, leaves within a full pipe's wait even where a grandchild of another session
-    // still holds the pipe: the scope's join waits for no reader)
+    // still holds the pipe: the scope's join waits for no reader. On Windows its write through std/proc's pipe
+    // blocks, and is called off until it has left; elsewhere that is a no-op and the wait its own bound.)
+    stdin_stop.store(1)
+    stdin_wake.notify()
+    while writer_done.load() == 0 {
+      mesh_io_cancel(writer_thread.load())
+      // timer: a cancelled write's leaving, looked at again (a writer that had not yet begun its write)
+      let _ = usleep(5000)
+    }
   })
+  mesh_io_thread_close(writer_thread.load())
   // Only close the proc handle AFTER `scope(inner)` has joined `run_presence_stdin_writer`.
   pt_proc_close(h)
 }

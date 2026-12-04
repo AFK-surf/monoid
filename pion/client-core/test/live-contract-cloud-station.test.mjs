@@ -150,7 +150,7 @@ before(() => {
   buildDir = fs.mkdtempSync(path.join(os.tmpdir(), "pion-live-contract-"));
   const { lib, extra } = findShellLib();
   shellLibDir = path.dirname(lib);
-  const host = `-I${path.join(repoRoot, "apps/mbui/src/host")}`;
+  const host = [`-I${path.join(repoRoot, "client/hermes-host")}`, `-I${path.join(repoRoot, "pion/app/native")}`];
   const staticLib = path.join(buildDir, "libpion_core_runtime.a");
   execFileSync(pioncBin, ["build", "--no-main", "--emit-staticlib", staticLib, "pion/client-core/packages/core_runtime"], { cwd: repoRoot, stdio: "pipe" });
   const objs = [];
@@ -160,13 +160,13 @@ before(() => {
     objs.push(out);
   };
   const strict = ["-Wall", "-Wextra", "-Werror"];
-  cc("pion/client-core/packages/core_runtime/native/core_runtime_stdio.c", [...strict, host]);
-  cc("pion/client-core/packages/core_runtime/native/core_runtime_bridge.c", [...strict, host]);
-  cc("pion/client-core/packages/core_abi/native/core_pion.c", [...strict, host, `-I${pionRtDir}`]);
+  cc("pion/client-core/packages/core_runtime/native/core_runtime_stdio.c", [...strict, ...host]);
+  cc("pion/client-core/packages/core_runtime/native/core_runtime_bridge.c", [...strict, ...host]);
+  cc("pion/client-core/packages/core_abi/native/core_pion.c", [...strict, ...host, `-I${pionRtDir}`]);
   cc("pion/base/packages/shell/native/shell_pion.c", strict);
   let secureLibs = [];
   if (process.platform === "darwin") {
-    cc("pion/client-core/packages/core_runtime/native/core_secure_apple.m", [...strict, "-fobjc-arc", host]);
+    cc("pion/client-core/packages/core_runtime/native/core_secure_apple.m", [...strict, "-fobjc-arc", ...host]);
     secureLibs = ["-framework", "Foundation", "-framework", "Security", "-framework", "LocalAuthentication"];
   } else {
     cc("pion/client-core/packages/core_runtime/native/core_secure_posix.c", strict);

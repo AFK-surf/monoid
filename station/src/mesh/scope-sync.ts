@@ -45,12 +45,13 @@ export class ScopeSync {
   #closed = false;
   #active = 0;
   /// Brought level through the hub (mesh/hub-sync.ts): one exchange a scope with HUB_PEER, none with each station.
-  readonly #viaHub: boolean;
-  constructor(endpoint: Endpoint, db: DatabaseSync, cloud: Cloud, signer: { id: string; sign(text: string): string }, call: PeerCall, read: (args: unknown) => Promise<string>, fibers: Pick<Fibers, "after" | "close"> = new Fibers("mesh-directory"), restartFront?: () => void, viaHub = false) {
+  readonly #viaHub: boolean | ((workspace: string) => boolean);
+  constructor(endpoint: Endpoint, db: DatabaseSync, cloud: Cloud, signer: { id: string; sign(text: string): string }, call: PeerCall, read: (args: unknown) => Promise<string>, fibers: Pick<Fibers, "after" | "close"> = new Fibers("mesh-directory"), restartFront?: () => void, viaHub: boolean | ((workspace: string) => boolean) = false, watchHub?: (f: () => void) => () => void) {
     this.#fibers = fibers; this.#restartFront = restartFront; this.#viaHub = viaHub;
     this.#cloud = cloud; this.#call = call; this.#read = read; this.#relayStore = new RelayRecords(db);
     this.directory = new ScopeDirectory(endpoint, new Announcements(db, async (scope, nodes) => JSON.parse(await read({ kind: "announcements", scope, nodes }))), signer, (scope) => this.#changed(scope), (error) => this.#failed(error));
     this.#off.push(cloud.listen(() => this.#roster()), waysOf(cloud).listen(() => this.#roster()));
+    if (watchHub) this.#off.push(watchHub(() => this.#roster()));
     this.#roster();
   }
   #failed(error: unknown) {
@@ -85,7 +86,8 @@ export class ScopeSync {
       rosters.push({ scope, nodes, relayUrls: workspaceRelays(ways, m.workspace), transit: true,
         globalRelays: off.has("ours") ? [] : globals.filter(g => !off.has(`mesh:${g.node}`)) });
       workspaces.set(m.workspace, scope);
-      if (this.#viaHub) jobs.set(`${scope}:${HUB_PEER}`, { scope, workspace: m.workspace, peer: HUB_PEER });
+      const viaHub = typeof this.#viaHub === "function" ? this.#viaHub(m.workspace) : this.#viaHub;
+      if (viaHub) jobs.set(`${scope}:${HUB_PEER}`, { scope, workspace: m.workspace, peer: HUB_PEER });
       else for (const peer of nodes) if (peer !== this.directory.signer.id) {
         jobs.set(`${scope}:${peer}`, { scope, workspace: m.workspace, peer });
       }

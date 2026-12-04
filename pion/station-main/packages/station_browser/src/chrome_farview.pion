@@ -13,6 +13,167 @@ import "nodepath"
 // ============================================================================
 
 pub let BROWSER_IDLE_MS : Int64 = 3600000L
+pub let CHROME_EXIT_PROFILE_IN_USE : Int = 21
+
+pub struct SingletonLockInfo {
+  pub host : String
+  pub pid : Int64
+}
+
+pub fn singleton_lock_files() -> Array[String] {
+  ["SingletonLock", "SingletonSocket", "SingletonCookie"]
+}
+
+/// Parses Chrome's `SingletonLock` symlink target (`<hostname>-<pid>`), splitting on the last `-`.
+pub fn parse_singleton_lock(target : String) -> Option[SingletonLockInfo] {
+  let raw = target.to_bytes()
+  let mut dash = -1
+  for i in 0..<raw.length() {
+    if (raw[i].to_int() & 0xFF) == 45 {
+      dash = i
+    }
+  }
+  if dash <= 0 || dash + 1 >= raw.length() {
+    return None
+  }
+  let host = target.slice(0, dash)
+  let pid_str = target.slice(dash + 1, target.length())
+  let praw = pid_str.to_bytes()
+  if praw.length() == 0 || (praw[0].to_int() & 0xFF) == 48 {
+    return None
+  }
+  for i in 0..<praw.length() {
+    if !station_common::is_ascii_digit(praw[i].to_int() & 0xFF) {
+      return None
+    }
+  }
+  match base_codec::parse_int64_str(pid_str) {
+    Some(pid) if pid > 0L => Some(SingletonLockInfo::{ host: host, pid: pid })
+    _ => None
+  }
+}
+
+fn is_inspect_tool_name(name : String) -> Bool {
+  name == "ps"
+  || name == "pgrep"
+  || name == "pkill"
+  || name == "grep"
+  || name == "egrep"
+  || name == "fgrep"
+  || name == "rg"
+}
+
+/// Whether `cmdline` carries `--user-data-dir=<profile>` with token boundaries and optional quotes,
+/// excluding process-inspection tools (`ps`, `pgrep`, `pkill`, `grep`, `rg`).
+pub fn chrome_cmdline_uses_profile(
+  cmdline : String,
+  profile : String,
+  ignore_case : Bool,
+) -> Bool {
+  let trimmed = station_common::trim_ascii(cmdline)
+  if trimmed.length() == 0 || profile.length() == 0 {
+    return false
+  }
+  let traw = trimmed.to_bytes()
+  let first_b = traw[0].to_int() & 0xFF
+  let mut first_end = 0
+  if first_b == 34 || first_b == 39 {
+    first_end = traw.length()
+    for i in 1..<traw.length() {
+      if (traw[i].to_int() & 0xFF) == first_b {
+        first_end = i
+        break
+      }
+    }
+  } else {
+    while first_end < traw.length() && !station_common::is_ascii_space(traw[first_end].to_int() & 0xFF) {
+      first_end = first_end + 1
+    }
+  }
+  let raw_first = if first_b == 34 || first_b == 39 {
+    trimmed.slice(1, first_end)
+  } else {
+    trimmed.slice(0, first_end)
+  }
+  let low_first = station_common::ascii_lower(raw_first)
+  let fraw = low_first.to_bytes()
+  let mut slash = -1
+  for i in 0..<fraw.length() {
+    let b = fraw[i].to_int() & 0xFF
+    if b == 47 || b == 92 {
+      slash = i
+    }
+  }
+  let mut base = low_first.slice(slash + 1, low_first.length())
+  if base.ends_with(".exe") {
+    base = base.slice(0, base.length() - 4)
+  }
+  if is_inspect_tool_name(base) {
+    return false
+  }
+
+  let hay = if ignore_case { station_common::ascii_lower(trimmed) } else { trimmed }
+  let mut needle = if ignore_case { station_common::ascii_lower(profile) } else { profile }
+  while needle.length() > 1 && (needle.ends_with("/") || needle.ends_with("\\")) {
+    needle = needle.slice(0, needle.length() - 1)
+  }
+  let hraw = hay.to_bytes()
+  let flag = "--user-data-dir="
+  let flen = flag.length()
+  let nlen = needle.length()
+  let mut from = 0
+  while from < hay.length() {
+    let sub = hay.slice(from, hay.length())
+    let rel = sub.index_of(flag)
+    if rel < 0 {
+      break
+    }
+    let idx = from + rel
+    from = idx + flen
+    let prev = if idx > 0 { hraw[idx - 1].to_int() & 0xFF } else { -1 }
+    if prev >= 0 && !station_common::is_ascii_space(prev) && prev != 34 && prev != 39 {
+      continue
+    }
+    let outer_q = if prev == 34 || prev == 39 { prev } else { 0 }
+    let val_start = idx + flen
+    let inner_q = if outer_q == 0 && val_start < hraw.length() {
+      let vb = hraw[val_start].to_int() & 0xFF
+      if vb == 34 || vb == 39 { vb } else { 0 }
+    } else {
+      0
+    }
+    let path_start = if inner_q != 0 { val_start + 1 } else { val_start }
+    if path_start + nlen > hay.length() {
+      continue
+    }
+    if hay.slice(path_start, path_start + nlen) != needle {
+      continue
+    }
+    let mut after = path_start + nlen
+    if !needle.ends_with("/") && !needle.ends_with("\\") {
+      while after < hraw.length() {
+        let ab = hraw[after].to_int() & 0xFF
+        if ab == 47 || ab == 92 {
+          after = after + 1
+        } else {
+          break
+        }
+      }
+    }
+    let q = if inner_q != 0 { inner_q } else { outer_q }
+    if q != 0 {
+      if after < hraw.length() && (hraw[after].to_int() & 0xFF) == q {
+        if after + 1 == hraw.length() || station_common::is_ascii_space(hraw[after + 1].to_int() & 0xFF) {
+          return true
+        }
+      }
+    } else if after == hraw.length() || station_common::is_ascii_space(hraw[after].to_int() & 0xFF) {
+      return true
+    }
+  }
+  false
+}
+
 pub struct ChromeArgsOptions {
   pub profile : String
   pub port : Int

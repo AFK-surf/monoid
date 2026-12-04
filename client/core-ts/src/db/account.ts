@@ -640,6 +640,7 @@ export class AccountDb {
   overviewProfiled(station: string): J { return this.#docs.overviewProfiled(station); }
   overviewConnects(station: string): J { return this.#docs.overviewConnects(station); }
   overviewSettings(station: string): J { return this.#docs.overviewSettings(station); }
+  overviewOrigin(station: string): J { return this.#docs.overviewOrigin(station); }
   overviewProfile(station: string, id: string): J { return this.#docs.overviewProfile(station, id); }
   overviewHeld(station: string): boolean { return this.#docs.overviewHeld(station); }
   boundStationDocs(station: string, prefix: string, most: number): void { this.#docs.boundStationDocs(station, prefix, most); }
@@ -830,7 +831,7 @@ export class AccountDb {
   dropChatsOf(station: string, session: string): void { this.#chats.dropChatsOf(station, session); }
   chatFound<P>(read: ChatRead<P>, p: P, wants: (cols: SqlRow) => boolean = () => true): ChatFound[] { return this.#chats.chatFound(read, p, wants); }
   chatRecords(found: ChatFound[]): void { this.#chats.chatRecords(found); }
-  chatCounted<P>(read: ChatRead<P>, p: P): SqlRow[] { return this.#chats.chatCounted(read, p); }
+  chatCounted<P>(read: ChatRead<P>, p: P, params?: readonly SqlValue[]): SqlRow[] { return this.#chats.chatCounted(read, p, params); }
   heldChat(station: string, id: string): J { return this.#chats.heldChat(station, id); }
   chat(station: string, id: string): J { return this.#chats.chat(station, id); }
   chatOfThread(station: string, thread: number): J { return this.#chats.chatOfThread(station, thread); }

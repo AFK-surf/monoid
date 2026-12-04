@@ -6,7 +6,7 @@
 // source_commit: 15051b8ee7240f4589d0692dd0edc599456b0bf2
 // api_map_sha256: 5353ca3b09bc2d76765310b5aa04e253d1d8a1c44dfc9e7dcc0cf6f2b2b5599c
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
-// abi-sha256: 1a18b7943b460acb63edbcd2f6e83bb3edd47d1685aeb08ecfb083d0286a679f
+// abi-sha256: 4bc6caaa080e61d3788d65a42784ba35b0dbbf6986558a41d2912c0fa210d2fc
 
 import "mbt_compat"
 import "settings"
@@ -899,4 +899,153 @@ test "usage: non-phone window warms usageWorkload before scroll while phone keep
   t_phone.draw()
   t_phone.run_for(ui::move_most_ms)
   { let __mbt_aa_314 = phone_asks.v; let __mbt_aa_315 = 0; let __mbt_aa_316 : String = "phone cold open must keep usageWorkload lazy"; if !(__mbt_aa_314 == __mbt_aa_315) { panic("assert_eq failed at usage_wbtest.mbt:1079" + ": " + __mbt_aa_316) } }
+}
+
+///|
+test "用量: expanding or folding all items and switching rank while expanded wait for core without flashing" {
+  usage_reset()
+  let make_chat_item = fn(i : Int) -> mbt_compat::MbtJson {
+    mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([
+      ("key", mbt_compat::MbtJson::String("ws/ash/c-\{i}")),
+      ("title", mbt_compat::MbtJson::String("ChatItem-\{i}")),
+      ("costText", mbt_compat::MbtJson::String("$\{20 - i}")),
+      ("share", mbt_compat::MbtJson::Number(0.05, Option::None)),
+      ("shareText", mbt_compat::MbtJson::String("5%")),
+      ("tokensText", mbt_compat::MbtJson::String("10 万")),
+    ]))
+  }
+  let full_chats : Array[mbt_compat::MbtJson] = []
+  let capped_chats : Array[mbt_compat::MbtJson] = []
+  for i in 0..<18 {
+    let it = make_chat_item(i)
+    full_chats.push(it)
+    if i < 16 {
+      capped_chats.push(it)
+    }
+  }
+  let make_usage = fn(all : Bool) -> mbt_compat::MbtJson {
+    let chats_fields : Array[(String, mbt_compat::MbtJson)] = [
+      ("key", mbt_compat::MbtJson::String("chats")),
+      ("title", mbt_compat::MbtJson::String("按对话")),
+      ("items", mbt_compat::MbtJson::Array(if all { full_chats } else { capped_chats })),
+      ("parts", mbt_compat::MbtJson::Array([])),
+    ]
+    if !all {
+      chats_fields.push(("total", mbt_compat::MbtJson::Number(18.0, Option::None)))
+    }
+    let people_list = mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([
+      ("key", mbt_compat::MbtJson::String("people")),
+      ("title", mbt_compat::MbtJson::String("按人")),
+      ("items", mbt_compat::MbtJson::Array([
+        mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([
+          ("key", mbt_compat::MbtJson::String("lin@example.com")),
+          ("title", mbt_compat::MbtJson::String("林")),
+          ("costText", mbt_compat::MbtJson::String("$100")),
+          ("share", mbt_compat::MbtJson::Number(1.0, Option::None)),
+          ("shareText", mbt_compat::MbtJson::String("100%")),
+          ("tokensText", mbt_compat::MbtJson::String("100 万")),
+        ])),
+      ])),
+      ("parts", mbt_compat::MbtJson::Array([])),
+    ]))
+    mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([
+      ("split", mbt_compat::MbtJson::String("people")),
+      ("wait", mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("reading", mbt_compat::MbtJson::False), ("failing", mbt_compat::MbtJson::Array([])), ("empty", mbt_compat::MbtJson::False)]))),
+      ("empty", mbt_compat::MbtJson::False),
+      ("tiles", mbt_compat::MbtJson::Array([
+        mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("label", mbt_compat::MbtJson::String("折合费用")), ("value", mbt_compat::MbtJson::String("$100")), ("change", mbt_compat::MbtJson::Null), ("sub", mbt_compat::MbtJson::String("按 API 标准单价估算"))])),
+      ])),
+      ("versus", mbt_compat::MbtJson::String("比前 7 天")),
+      ("period", mbt_compat::MbtJson::String("近 7 天")),
+      ("series", mbt_compat::MbtJson::Array([
+        mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("key", mbt_compat::MbtJson::String("lin@example.com")), ("name", mbt_compat::MbtJson::String("林")), ("costText", mbt_compat::MbtJson::String("$100"))])),
+      ])),
+      ("daily", mbt_compat::MbtJson::Array([
+        mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("day", mbt_compat::MbtJson::String("2026-10-02")), ("label", mbt_compat::MbtJson::String("今天")), ("cost", mbt_compat::MbtJson::Number(100.0, Option::None)), ("costText", mbt_compat::MbtJson::String("$100")), ("name", mbt_compat::MbtJson::String("今天")), ("tick", mbt_compat::MbtJson::String("今天")), ("shares", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Number(1.0, Option::None)])), ("partsText", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::String("$100")]))])),
+      ])),
+      ("many", mbt_compat::MbtJson::False),
+      ("top", mbt_compat::MbtJson::Number(100.0, Option::None)),
+      ("lists", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array(chats_fields)), people_list])),
+      ("notes", mbt_compat::MbtJson::Array([])),
+      ("basis", mbt_compat::MbtJson::String("按各服务商公开的 API 价格折算，不是实际账单。")),
+    ]))
+  }
+  let compact_json = make_usage(false)
+  let full_json = make_usage(true)
+  let pending_all = signals::signal(true, same=fn(a, b) { a == b })
+  let pending_30_all = signals::signal(true, same=fn(a, b) { a == b })
+  let pending_day_compact = signals::signal(false, same=fn(a, b) { a == b })
+  let t = setting_tester(.Usage, 1280.0, platform=0, h=3000.0, over=fn(base) {
+    { let __mbt_su_b_all : sfbase::Source = base; sfbase::Source::{ topic_read: fn(name, params) {
+      if name == "usage" {
+        let is_all = match mbt_compat::ordered_map_get_mapkey(params, "all") {
+          Some(mbt_compat::MbtJson::True) => true
+          _ => false
+        }
+        let is_30 = match mbt_compat::ordered_map_get_mapkey(params, "days") {
+          Some(mbt_compat::MbtJson::Number(d, _)) => d == 30.0
+          _ => false
+        }
+        let has_day = mbt_compat::ordered_map_get_mapkey(params, "day") is Some(mbt_compat::MbtJson::String(_))
+        if is_all && is_30 {
+          if pending_30_all.get() {
+            sfbase::Topic::{ value: Option::None, error: Option::None, version: 0 }
+          } else {
+            sfbase::Topic::{ value: Some(full_json), error: Option::None, version: 3 }
+          }
+        } else if is_all {
+          if pending_all.get() {
+            sfbase::Topic::{ value: Option::None, error: Option::None, version: 0 }
+          } else {
+            sfbase::Topic::{ value: Some(full_json), error: Option::None, version: 2 }
+          }
+        } else if has_day && pending_day_compact.get() {
+          sfbase::Topic::{ value: Option::None, error: Option::None, version: 0 }
+        } else {
+          sfbase::Topic::{ value: Some(compact_json), error: Option::None, version: 1 }
+        }
+      } else {
+        base.topic(name, params).get().snapshot()
+      }
+    }, topic_key: __mbt_su_b_all.topic_key, topic_keyed: __mbt_su_b_all.topic_keyed, topic_scope: __mbt_su_b_all.topic_scope, topic_alive: __mbt_su_b_all.topic_alive, topic_lease_own: __mbt_su_b_all.topic_lease_own, waits: __mbt_su_b_all.waits, generation: __mbt_su_b_all.generation, call: __mbt_su_b_all.call, call_bytes: __mbt_su_b_all.call_bytes, read_bytes: __mbt_su_b_all.read_bytes, read_going: __mbt_su_b_all.read_going, stream: __mbt_su_b_all.stream, cancel: __mbt_su_b_all.cancel, sign_in: __mbt_su_b_all.sign_in, signing_in: __mbt_su_b_all.signing_in, sign_in_step: __mbt_su_b_all.sign_in_step, picture: __mbt_su_b_all.picture, picture_waits: __mbt_su_b_all.picture_waits, fatal: __mbt_su_b_all.fatal, file: __mbt_su_b_all.file, poster: __mbt_su_b_all.poster, draft_picture: __mbt_su_b_all.draft_picture, images: __mbt_su_b_all.images, now: __mbt_su_b_all.now, leave: __mbt_su_b_all.leave, release: __mbt_su_b_all.release, refresh: __mbt_su_b_all.refresh, read_only: __mbt_su_b_all.read_only, reads_ahead: __mbt_su_b_all.reads_ahead, asks_devices: __mbt_su_b_all.asks_devices, asks_outline: __mbt_su_b_all.asks_outline, switches_ahead: __mbt_su_b_all.switches_ahead, asks_station_updates: __mbt_su_b_all.asks_station_updates, asks_station_move: __mbt_su_b_all.asks_station_move, asks_station_workspaces: __mbt_su_b_all.asks_station_workspaces, asks_terminals: __mbt_su_b_all.asks_terminals, asks_agent_rates: __mbt_su_b_all.asks_agent_rates, swr_views: __mbt_su_b_all.swr_views, gates_opens: __mbt_su_b_all.gates_opens } }
+  })
+  t.draw()
+  // 1. Initially truncated: shows total=18 in showAll button, row 0 present, row 17 absent.
+  let show_all_label = sf::t("web-main.usage.showAll", args=[("n", "18")])
+  let fold_label = sf::t("web-main.fold")
+  let row0_before = mbt_compat::opt_unwrap(t.rect_of("ChatItem-0"))
+  if t.find(show_all_label) is Option::None { panic("expected showAll button with total 18: " + show_all_label) }
+  if t.find("ChatItem-17") is Some(_) { panic("row 17 must not be shown before expanding") }
+  // Tap showAll while all:true is still pending: card must stay mounted (zero flash/unmount).
+  t.tap_text(show_all_label)
+  t.draw()
+  if usage_pick.all.get() != false { panic("usage_pick.all must stay false until all:true answers") }
+  if t.rect_of("ChatItem-0") != Some(row0_before) { panic("ChatItem-0 must stay mounted in place while all:true is pending") }
+  if t.find(sf::t("web-main.usage.breakdown")) is Option::None { panic("breakdown card must not unmount while all:true is pending") }
+  // Deliver all:true answer: commits atomically and shows row 17 + fold button.
+  pending_all.set(false)
+  t.draw()
+  if usage_pick.all.get() != true { panic("usage_pick.all must become true once all:true answers") }
+  if t.find("ChatItem-17") is Option::None { panic("row 17 must appear once all:true answers") }
+  if t.find(fold_label) is Option::None { panic("expected fold button once expanded") }
+  // 2. Switch days (7 -> 30) while all==true: usage_reads must wait for {days:30, all:true} without flashing.
+  t.click(.Radio, label=sf::t("web-main.usage.days", args=[("n", "30")]))
+  t.draw()
+  if usage_pick.days.get() != 7 { panic("days switch while expanded must wait for all:true 30d topic") }
+  if t.find("ChatItem-17") is Option::None { panic("expanded list must stay mounted while 30d all:true is pending") }
+  pending_30_all.set(false)
+  t.draw()
+  if usage_pick.days.get() != 30 || usage_pick.all.get() != true { panic("30d switch must commit with all==true intact") }
+  // 3. With a day filter active while all==true, switching rank waits for compact day topic without flashing.
+  usage_pick.day.set("2026-10-02")
+  t.draw()
+  pending_day_compact.set(true)
+  t.click(.Radio, label=sf::t("web-main.usage.rank.people"))
+  t.draw()
+  if usage_pick.all.get() != true { panic("switching rank while expanded must wait for compact day answer") }
+  if t.find("ChatItem-0") is Option::None { panic("breakdown card must stay mounted while rank switch waits for compact answer") }
+  pending_day_compact.set(false)
+  t.draw()
+  if usage_pick.all.get() != false || usage_pick.rank.get() != "people" { panic("rank switch must commit cleanly once compact answers") }
+  if t.find("林") is Option::None { panic("people list must appear after rank switch commits") }
 }

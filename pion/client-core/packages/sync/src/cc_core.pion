@@ -112,6 +112,12 @@ pub struct ClientCore {
   use_counts : UseCounts
   /// The books a reader asked of lately (`reader.*`), the account's.
   reader_books : ReaderBooks
+  /// The charts made lately and the refusals (`mermaid.chart`, `cc_calls_mermaid.pion`): the core's, of no account.
+  mermaid_kept : MermaidKept
+  /// Each station's cloud as its overview said it last, and whether one moved since the `lock` topic was told
+  /// (`cc_lock_brands.pion`: its `monoidHint` reads them).
+  station_origins : Map[String, String]
+  mut lock_brands_touched : Bool
   /// How many rows of each chat list go out (`chats.window`), by the list, and its turns of being let go of
   /// (`cc_chats_window.pion`): the account's.
   chats_windows : ChatsWindows
@@ -139,6 +145,12 @@ pub struct ClientCore {
   // what each station said of the links and files its messages name, for their cards (`linkPreview`, `filePeek`,
   // cc_link_cards.pion)
   link_cards : LinkCards
+  // what each station said of its machine while a `resources` topic shows it (cc_station_resources.pion)
+  station_resources : StationResources
+  // a board draft's files this device holds no bytes of, by id: its composer key, its station and its name; and the
+  // latest pictures of drafts read of their stations (cc_board_stage.pion)
+  board_staged : Map[String, (String, String, String)]
+  board_pictures : Array[(String, (String, Bytes))]
   // how each station's ways are measured again as a person asks (`station.measure`, cc_calls_station_asks.pion)
   station_measurers : Map[String, ((effect::Exit[Unit]) -> Unit) -> Unit]
   // each workspace's `PROJECTS.jsonl` info as its stations said it (`cc_projects_info.pion`)
@@ -178,6 +190,15 @@ pub struct ClientCore {
   pub other_presets_held : Array[views::PresetRecord]
   pub stars_held : Array[views::StarEntry]
   pub board_drafts_held : Array[views::BoardDraftRecord]
+  /// The publication of the person's progress choice in this run (`views/progress.ts` `#seq`), from 1.
+  mut progress_seq : Int64
+  /// The files of board drafts going up now, by id: one at a time (`views/board-drafts.ts` `#going`).
+  board_going : Map[String, Bool]
+  /// Whether this device's push registration was given to the cloud (`attend.ts` `#pushing`): a notice then shows on a
+  /// page only while one is in view, the push saying it otherwise.
+  mut push_pushing : Bool
+  /// How many times the push registration was let go of this run: a giving begun before writes nothing back after.
+  mut push_gen : Int64
   /// What a chat runs on, chosen: drafts, borrowings, pending chats' keys (`cc_choose.pion`).
   choose : ChooseState
   /// The forms a page fills in (`cc_forms.pion`).
@@ -240,6 +261,8 @@ pub struct ClientCore {
   pub mut notify_in_front : Bool
   /// Whether the page said it is in view (`client.focus`'s `visible`, `attend.ts` `seen`; `cc_calls_notice.pion`).
   pub mut attend_visible : Bool
+  /// Whether a page ever said whether it is in view (`attend.ts` `#focus`: one that never says is taken as looking).
+  pub mut attend_focus_seen : Bool
   /// The person's Git commit identity carried to each workspace's stations (`cc_git_identity.pion`).
   git_identity : GitIdentityRun
   pub notify_muted : Array[String]
@@ -370,6 +393,9 @@ pub fn ClientCore::new(
     client_reports: ClientReports::new(rt.now()),
     use_counts: UseCounts::new(),
     reader_books: ReaderBooks::new(),
+    mermaid_kept: MermaidKept::new(),
+    station_origins: Map::new(),
+    lock_brands_touched: false,
     chats_windows: ChatsWindows::new(),
     chat_cc: [],
     profile_models: ProfileModels::new(),
@@ -383,6 +409,9 @@ pub fn ClientCore::new(
     agy_texts: AgyTexts::new(),
     memory_docs: MemoryDocs::new(),
     link_cards: LinkCards::new(),
+    station_resources: StationResources::new(),
+    board_staged: Map::new(),
+    board_pictures: [],
     station_measurers: Map::new(),
     projects_info: Map::new(),
     drive_folders: DriveFolders::new(),
@@ -418,6 +447,10 @@ pub fn ClientCore::new(
     other_presets_held: [],
     stars_held: [],
     board_drafts_held: [],
+    progress_seq: 1L,
+    board_going: Map::new(),
+    push_pushing: false,
+    push_gen: 0L,
     choose: ChooseState::new(),
     forms: FormsState::new(),
     adb: AdbState::new(),
@@ -454,6 +487,7 @@ pub fn ClientCore::new(
     notify_permission: "unknown",
     notify_in_front: false,
     attend_visible: false,
+    attend_focus_seen: false,
     git_identity: GitIdentityRun::new(),
     notify_muted: [],
     notify_kinds: default_notify_kinds(),

@@ -427,7 +427,7 @@ export type MeshSideShape = {
 };
 /// The hub as the station's parts see it (mesh/mesh.ts sets `current`).
 export type HubSide = { current: HubNow | null; readonly listeners: Set<(hub: HubNow | null) => void> };
-export type HubNow = { mirror: HubMirror; client: HubClient };
+export type HubNow = { mirror: HubMirror; client: HubClient; carries: (workspace: string) => boolean };
 export class MeshSide extends Context.Service<MeshSide, MeshSideShape>()("stillfail/MeshSide") {
   static readonly layer = Layer.sync(MeshSide, (): MeshSideShape => ({ net: new Net(), peers: { route: null }, outside: null, forwarded: () => false, runtimes: () => [], device: null, traces: null, rescueDial: null, hub: { current: null, listeners: new Set() }, busy: new Set() }));
 }

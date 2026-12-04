@@ -156,6 +156,33 @@ pub struct RunnerPaths {
   pub json : String
 }
 
+/// Conservative cap below both macOS (`sizeof(sun_path) == 104`) and Linux (`108`) limits,
+/// matching `station/native/runner/src/sys/unix.rs` (`MAX_DIRECT_SOCK_LEN`).
+pub let MAX_DIRECT_RUNNER_SOCK_BYTES : Int = 96
+
+/// Derives the only allowed out-of-dir short socket path `(short_dir, sock_path)` for
+/// `(runners_dir, id)` when `<runners_dir>/<id>.sock` is at least `MAX_DIRECT_RUNNER_SOCK_BYTES`
+/// bytes. `canonical_dir` must be `realpath(runners_dir)` (falling back to `runners_dir`).
+/// Returns `None` on Windows (`sep != "/"`), negative `euid`, empty `id`, or short direct paths.
+pub fn derive_short_runner_socket(
+  runners_dir : String,
+  canonical_dir : String,
+  id : String,
+  euid : Int,
+  sep : String,
+) -> Option[(String, String)] {
+  if sep != "/" || euid < 0 || id.length() == 0 {
+    return None
+  }
+  let direct = nodepath::join(sep, [runners_dir, id + ".sock"])
+  if direct.to_bytes().length() < MAX_DIRECT_RUNNER_SOCK_BYTES {
+    return None
+  }
+  let short_dir = "/tmp/sf-r-" + euid.to_string()
+  let hex24 = crypto::sha256_hex((canonical_dir + "\u{0}" + id).to_bytes()).slice(0, 24)
+  Some((short_dir, short_dir + "/" + hex24 + ".sock"))
+}
+
 pub fn RunnerPaths::for_id(data : String, id : String, sep : String) -> RunnerPaths {
   let dir = runners_dir(data, sep)
   RunnerPaths::{

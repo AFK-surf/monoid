@@ -12,9 +12,9 @@ import { log } from "../ops/log.ts";
 import { wall } from "../ops/fibers.ts";
 import { PrivateFile } from "../ops/files.ts";
 import {
-  HUB_MLDSA87_PUBLIC_KEY_BYTES, HUB_MLDSA87_SIGNATURE_BYTES, HUB_PROTOCOL, type AskErrCode, type FanoutAnswer,
-  type FromHub, type InboxMsg, type AskIn, type KickReason, type Mode, type StateEvent, type StateItem,
-  type StateKind, type ToHub, decodeFromHub, encode, hubHelloSignMessage,
+  HUB_MLDSA87_PUBLIC_KEY_BYTES, HUB_MLDSA87_SIGNATURE_BYTES, HUB_PROTOCOL, type AskErrCode, type ClientReqIn,
+  type ClientWatch, type FanoutAnswer, type FromHub, type InboxMsg, type AskIn, type KickReason, type Mode,
+  type StateEvent, type StateItem, type StateKind, type ToHub, decodeFromHub, encode, hubHelloSignMessage,
 } from "./hub-protocol.ts";
 
 /// RFC 9881 SPKI DER prefix for FIPS 204 / CNSA 2.0 ML-DSA-87 (`id-ml-dsa-87`, 22 bytes + 2592 raw pubkey bytes).
@@ -146,6 +146,8 @@ export const SEEN_MOST = 1024;
 
 export type HubCursor = { epoch: number; lastInboxSeq: number; seen: string[] };
 
+export type HubTokenResult = { token: string; expiresAt: number; workspaces?: string[] };
+
 export type HubClientOptions = {
   url: string;
   station: string;
@@ -153,6 +155,8 @@ export type HubClientOptions = {
   workspaces: () => string[];
   mode?: Mode;
   token?: string;
+  /// Dynamic ML-DSA-87 JWT provider (e.g. Cloud `POST /v1/stations/hub/token`) used when no static `token` is set.
+  tokenProvider?: (pkSha256: string) => Promise<HubTokenResult | null>;
   /// Post-quantum ML-DSA-87 identity key used to sign the Hub's challenge nonce in `hello`.
   pqKey?: HubPqKey;
   /// Where the cursor is kept (null: in memory only, as in tests).
@@ -169,6 +173,11 @@ export type HubClientOptions = {
 type Pending = { resolve: (f: any) => void; reject: (e: Error) => void; cancel: () => void };
 type InboxHandler = (msg: InboxMsg) => Promise<void>;
 type AskHandler = (ask: AskIn) => Promise<any>;
+export type ClientReqReply =
+  | { status: number; headers?: [string, string][]; bodyB64?: string }
+  | { code: AskErrCode; error: string };
+type ClientReqHandler = (req: ClientReqIn) => Promise<ClientReqReply>;
+type ClientWatchHandler = (watch: ClientWatch) => void;
 
 /// The answer an inbound `ask.in` handler gives to say a refusal (its `{"error": …, refused: true}`).
 export class AskRefused extends Error {}
@@ -187,6 +196,7 @@ export class HubClient {
   readonly #seen: Set<string>;
   #socket: HubSocket | null = null;
   #helloSent = false;
+  #cachedToken: { token: string; expiresAt: number; workspaces: Set<string> | null } | null = null;
   #welcomed = false;
   #hubId = "";
   #stopped = true;
@@ -211,6 +221,8 @@ export class HubClient {
   #said = "";
   #inbox: InboxHandler | null = null;
   #ask: AskHandler | null = null;
+  #clientReq: ClientReqHandler | null = null;
+  #clientWatch: ClientWatchHandler | null = null;
   /// Counters (tests, metrics): frames sent and heard, connections opened.
   readonly counts = { sent: 0, heard: 0, dials: 0 };
 
@@ -277,6 +289,45 @@ export class HubClient {
   onAskIn(f: AskHandler): void {
     this.#ask = f;
   }
+  /// Who answers member client HTTP requests routed through the hub (`client.req.in`).
+  onClientReq(f: ClientReqHandler | null): void {
+    this.#clientReq = f;
+  }
+  /// Told when a workspace's connected clients change which live channels they are watching on this station.
+  onClientWatch(f: ClientWatchHandler | null): void {
+    this.#clientWatch = f;
+  }
+  /// Publishes a workspace-wide station event once to the hub for fan-out to connected clients.
+  sendStationEvent(workspace: string, event: string, data: any, eventId?: string, key?: string): boolean {
+    if (!this.connected()) return false;
+    try {
+      this.#write({
+        type: "station.event", workspace, event,
+        ...(eventId !== undefined ? { eventId } : {}),
+        ...(key !== undefined ? { key } : {}),
+        data,
+      });
+      return true;
+    } catch (e) {
+      if (e instanceof HubError && e.code === "too_large") return false;
+      throw e;
+    }
+  }
+  /// Publishes a focus-gated live event to the hub on `channel` (`open:<key>`, `host`, `job:<id>`).
+  sendStationLive(workspace: string, channel: string, event: string, data: any, eventId?: string): boolean {
+    if (!this.connected()) return false;
+    try {
+      this.#write({
+        type: "station.live", workspace, channel, event,
+        ...(eventId !== undefined ? { eventId } : {}),
+        data,
+      });
+      return true;
+    } catch (e) {
+      if (e instanceof HubError && e.code === "too_large") return false;
+      throw e;
+    }
+  }
   #on(k: "connected" | "disconnected" | "state" | "kicked", f: any): () => void {
     const set = (this.#listeners as any)[k] as Set<any>;
     set.add(f);
@@ -321,11 +372,14 @@ export class HubClient {
 
   /// The station's workspaces may have changed (joined, left, its roster come): where they are not those the last hello
   /// said, the hub is told by connecting again as a later epoch (a hello is the only frame that says them).
-  workspacesChanged(): void {
-    if (this.#stopped || this.#socket === null || wordOf(this.#opts.workspaces()) === this.#said) return;
+  /// Returns true when the carried workspace set actually changed.
+  workspacesChanged(): boolean {
+    if (this.#stopped || this.#socket === null || wordOf(this.#opts.workspaces()) === this.#said) return false;
     log.info("hub", "this station's workspaces changed; connecting again to say them", {});
+    this.#cachedToken = null;
     this.nextEpoch();
     this.reconnect();
+    return true;
   }
 
   /// A later session of this station (a serverless one woken): a new epoch, said at the next hello.
@@ -361,16 +415,50 @@ export class HubClient {
   #sendHello(nonce: string): void {
     if (this.#helloSent || this.#socket === null) return;
     this.#helloSent = true;
-    const workspaces = this.#opts.workspaces();
-    this.#said = wordOf(workspaces);
-    const msg = hubHelloSignMessage(nonce, this.station, this.#cursor.epoch, workspaces);
-    this.#write({
-      type: "hello", protocol: HUB_PROTOCOL, role: "station", station: this.station, workspaces, mode: this.mode,
-      epoch: this.#cursor.epoch, lastInboxSeq: this.#cursor.lastInboxSeq,
-      publicKey: this.#pqKey.publicKey,
-      signature: this.#pqKey.sign(msg),
-      ...(this.#opts.token ? { token: this.#opts.token } : {}),
-    });
+    const sock = this.#socket;
+    const finish = (token: string | undefined, tokenWorkspaces: ReadonlySet<string> | null) => {
+      if (this.#stopped || this.#socket !== sock) return;
+      const latest = this.#opts.workspaces();
+      const sendWs = tokenWorkspaces ? latest.filter((w) => tokenWorkspaces.has(w)) : latest;
+      this.#said = wordOf(sendWs);
+      const msg = hubHelloSignMessage(nonce, this.station, this.#cursor.epoch, sendWs);
+      this.#write({
+        type: "hello", protocol: HUB_PROTOCOL, role: "station", station: this.station, workspaces: sendWs, mode: this.mode,
+        epoch: this.#cursor.epoch, lastInboxSeq: this.#cursor.lastInboxSeq,
+        publicKey: this.#pqKey.publicKey,
+        signature: this.#pqKey.sign(msg),
+        ...(token ? { token } : {}),
+      });
+    };
+    if (this.#opts.token) return finish(this.#opts.token, null);
+    if (!this.#opts.tokenProvider) return finish(undefined, null);
+    const initialWorkspaces = this.#opts.workspaces();
+    const nowSec = Math.floor(this.#now() / 1000);
+    const cached = this.#cachedToken;
+    const coversAll = cached !== null && (cached.workspaces === null || initialWorkspaces.every((w) => cached.workspaces!.has(w)));
+    if (cached !== null && cached.expiresAt - nowSec > 600 && coversAll) return finish(cached.token, cached.workspaces);
+    void this.#opts.tokenProvider(this.#pqKey.pkSha256).then(
+      (res) => {
+        if (this.#stopped || this.#socket !== sock) return;
+        if (!res || !res.token) {
+          log.warn("hub", "station hub token provider returned no token; reconnecting with backoff", {});
+          this.#drop("no hub token");
+          return;
+        }
+        const tokenWs = Array.isArray(res.workspaces) ? new Set(res.workspaces) : null;
+        this.#cachedToken = {
+          token: res.token,
+          expiresAt: res.expiresAt,
+          workspaces: tokenWs,
+        };
+        finish(res.token, tokenWs);
+      },
+      (e: Error) => {
+        if (this.#stopped || this.#socket !== sock) return;
+        log.warn("hub", "failed to obtain station hub ML-DSA-87 JWT; reconnecting with backoff", { error: e?.message ?? String(e) });
+        this.#drop("hub token fetch failed");
+      },
+    );
   }
 
   /// The connection is gone: what waited on it fails, and it is opened again after a backoff.
@@ -462,6 +550,7 @@ export class HubClient {
         return;
       case "kicked":
         this.#kickedFor = f.reason;
+        this.#cachedToken = null;
         log.warn("hub", "the hub let this connection go", { reason: f.reason });
         this.#tell("kicked", f.reason);
         this.#drop(`kicked: ${f.reason}`);
@@ -475,9 +564,18 @@ export class HubClient {
       case "ask.in":
         this.#askIn(f);
         return;
+      case "client.req.in":
+        this.#clientReqIn(f);
+        return;
+      case "client.watch":
+        this.#clientWatch?.(f);
+        return;
       case "wake.task":
         return;
       case "error":
+        if (!this.#welcomed && (f.code === "unauthorized" || f.code === "invalid")) {
+          this.#cachedToken = null;
+        }
         if (f.id !== undefined) return this.#settle(f.id, null, new HubError(f.code, f.error ?? f.code));
         log.warn("hub", "the hub refused a frame", { code: f.code, error: f.error });
         return;
@@ -653,6 +751,32 @@ export class HubClient {
     };
     if (handler === null) return reply({ error: "station is starting" });
     handler(a).then((result) => reply({ result: result ?? null }), (e) => reply({ error: (e as Error).message, ...(e instanceof AskRefused || (e as any)?.refused === true ? { refused: true } : {}) }));
+  }
+
+  #clientReqIn(req: ClientReqIn): void {
+    const handler = this.#clientReq;
+    const reply = (r: ClientReqReply) => {
+      if (!this.connected()) return;
+      if ("code" in r) {
+        this.#write({ type: "client.res.out", id: req.id, status: r.code === "too_large" ? 413 : 502, code: r.code, error: r.error });
+        return;
+      }
+      try {
+        this.#write({
+          type: "client.res.out",
+          id: req.id,
+          status: r.status,
+          ...(r.headers !== undefined ? { headers: r.headers } : {}),
+          ...(r.bodyB64 !== undefined ? { bodyB64: r.bodyB64 } : {}),
+        });
+      } catch (e) {
+        if (e instanceof HubError && e.code === "too_large") {
+          this.#write({ type: "client.res.out", id: req.id, status: 413, code: "too_large", error: e.message });
+        }
+      }
+    };
+    if (handler === null) return reply({ code: "no_link", error: "station client gateway is not attached" });
+    handler(req).then(reply, (e) => reply({ code: "error", error: (e as Error).message }));
   }
 
   #save(): void {

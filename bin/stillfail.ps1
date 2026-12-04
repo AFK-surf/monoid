@@ -34,8 +34,8 @@ function Run([string[]] $more) {
   exit $LASTEXITCODE
 }
 
-# The station here taken away (the app's 卸载本机 Station does the same: apps/mbui/src/host/win_station.c, and the app's
-# own uninstaller: apps/mbui/windows/setup.c). Its tasks as install.ps1 named them (cloud/src/install-windows.ts,
+# The station here taken away (the app's 卸载本机 Station does the same: pion/app/packages/stillfail_host/native/stillfail_station_win.c, and the app's
+# own uninstaller: pion/app/windows/setup.c). Its tasks as install.ps1 named them (cloud/src/install-windows.ts,
 # windows.json for a station apart): for a data directory of its own ($env:STILLFAIL_DATA, a test's), only a task that
 # runs that directory, never the person's own station beside it.
 function Uninstall([bool] $purge) {

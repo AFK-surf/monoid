@@ -1059,13 +1059,21 @@ export class MemorySync {
   }
 
   /// Brought level through `mirror` (the hub's state, mesh/hub-sync.ts) in place of each station of a workspace, from
-  /// now on (null: with each station again, as the hub is let go). What the hub is told of another station's change
-  /// brings it level again at once, a retry waiting or not.
-  useHub(mirror: HubMirror | null): void {
-    if (this.#hub === mirror) return;
+  /// now on (null: with each station again, as the hub is let go). `carries` gates which workspaces use the hub (e.g.
+  /// allowlisted, unlocked workspaces); non-hub workspaces continue syncing over the mesh.
+  #hubCarries: ((workspace: string) => boolean) | null = null;
+
+  useHub(mirror: HubMirror | null, carries?: (workspace: string) => boolean): void {
+    const nextCarries = mirror !== null ? (carries ?? null) : null;
+    if (this.#hub === mirror && this.#hubCarries === nextCarries) {
+      this.#levelAt.clear();
+      this.#lookAll();
+      return;
+    }
     this.#unhub?.();
     this.#unhub = null;
     this.#hub = mirror;
+    this.#hubCarries = nextCarries;
     this.#levelAt.clear();
     if (mirror !== null) {
       this.#unhub = mirror.listen((ws, kind) => {
@@ -1088,7 +1096,8 @@ export class MemorySync {
     if (this.#stopped || this.#deps.still || !st || !cloud.peersCurrent || st.rig !== undefined) return;
     this.#follow();
     for (const m of cloud.fullMemberships()) {
-      const peers = this.#hub !== null ? [{ id: HUB_PEER }] : m.peers.filter((p: Json) => typeof p?.id === "string" && HEX64.test(p.id) && p.id !== st.station);
+      const viaHub = this.#hub !== null && (this.#hubCarries === null || this.#hubCarries(m.workspace));
+      const peers = viaHub ? [{ id: HUB_PEER }] : m.peers.filter((p: Json) => typeof p?.id === "string" && HEX64.test(p.id) && p.id !== st.station);
       if (peers.length === 0) continue;
       if (!this.#kept.has(m.workspace)) {
         this.#again(m.workspace);

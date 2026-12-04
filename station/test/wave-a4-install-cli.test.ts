@@ -86,16 +86,16 @@ describe("wave_a4_p1_2_and_p1_3_installers_and_cli_wrappers", () => {
     }
   });
 
-  it("apps/mbui/scripts/station_uninstall_test.c verifies bin/stillfail.ps1 Uninstall matches station_uninstall.h", async () => {
+  it("pion/app/native/station_uninstall_test.c verifies bin/stillfail.ps1 Uninstall matches station_uninstall.h", async () => {
     const dir = await mkdtemp(join(tmpdir(), "sf-wa4-uninst-c-"));
     const outBin = join(dir, "station_uninstall_test");
     try {
       await execFileAsync(
         "cc",
-        ["-Wall", "-Wextra", "-Werror", "-I", "src/host", "scripts/station_uninstall_test.c", "-o", outBin],
-        { cwd: join(REPO_ROOT, "apps/mbui") },
+        ["-Wall", "-Wextra", "-Werror", "-I", "native", "native/station_uninstall_test.c", "-o", outBin],
+        { cwd: join(REPO_ROOT, "pion/app") },
       );
-      const { stdout } = await execFileAsync(outBin, [], { cwd: join(REPO_ROOT, "apps/mbui") });
+      const { stdout } = await execFileAsync(outBin, [], { cwd: join(REPO_ROOT, "pion/app") });
       assert.ok(
         stdout.includes("station_uninstall: bin/stillfail.ps1's uninstall"),
         `unexpected station_uninstall_test output: ${stdout}`,

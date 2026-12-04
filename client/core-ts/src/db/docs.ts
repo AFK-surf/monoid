@@ -164,6 +164,12 @@ export class DocsStore {
     return this.#overviewColumn(station, "settings");
   }
 
+  /// A station's active cloud origin (`mesh.origin` when not `removed`, schema.ts overviewOriginOf): kept beside its
+  /// part (`station_part.origin`).
+  overviewOrigin(station: string): J {
+    return this.#overviewColumn(station, "origin");
+  }
+
   /// The profile `id` of a station's overview, whole, undefined where it has none such (schema.ts overviewProfilesOf):
   /// that one alone read out of the column of its profiles by SQLite, not the overview, nor its other profiles.
   overviewProfile(station: string, id: string): J {

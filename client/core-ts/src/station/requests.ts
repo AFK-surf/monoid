@@ -180,7 +180,7 @@ export class Requests {
   readonly #chatParts: FileRanges<{ type: string; total: number }>;
   readonly #driveParts: FileRanges<{ type: string; total: number; mtime: number | null }>;
   /// Told of a station that answered a request whole and well (2xx): it is reached, whatever its stream found.
-  onAnswered: (station: StationAddr) => void = () => {};
+  onAnswered: (station: StationAddr, requests?: number, bytes?: number) => void = () => {};
   /// Told of a station's answer that the chat asked of went to another station (`409 {error, moved}`: station/src/api/
   /// routes/hub.ts `Moved`), before the request fails (`chat_moved`), so what fails of it is aimed there (views/moved.ts).
   onMoved: (station: StationAddr, moved: unknown) => void = () => {};
@@ -298,7 +298,7 @@ export class Requests {
               return yield* Effect.fail(new CoreError("bad_response", t("station.core.invalidReply")));
             }
             // (unchanged, 304, is an answer too: the station is there)
-            if ((reply.status >= 200 && reply.status < 300) || reply.status === 304) this.onAnswered(station);
+            if ((reply.status >= 200 && reply.status < 300) || reply.status === 304) this.onAnswered(station, 1, came);
             return { status: reply.status, headers: reply.headers, body: bytes, ...(json ? { json: parsed } : {}) };
           }).pipe(
             Effect.onInterrupt(() =>
@@ -427,7 +427,7 @@ export class Requests {
             span.set("http.response.body.size", came);
             if (recording(this.#core.host)) recordInbound(this.#core.host, `${stationTag(station.toString())} req:/batch`, loaded || came, gets.length);
             if (index !== gets.length) return yield* Effect.fail(bad());
-            this.onAnswered(station);
+            this.onAnswered(station, gets.length, came);
             return out;
           }),
         );

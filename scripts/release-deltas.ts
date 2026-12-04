@@ -4,10 +4,10 @@
 // names in the bucket, and the feed amended to offer them, for scripts/release-put.sh to put (the files first, the
 // feeds last). What a delta turns into what (the delta's spec: scripts/delta.ts, its appliers):
 //   Mac       the .app's regular files in the zip (paths from the .app)          → the zip with every entry stored
-//   Linux     what apps/mbui/linux/install.sh copies into the app's folder        → the tar in the .tar.gz
+//   Linux     what pion/app/linux/install.sh copies into the app's folder        → the tar in the .tar.gz
 //             (LINUX_INSTALLED below: the two are one list, kept together)
 //   Windows   the installer's files (flat, by name) and `Uninstall <APP_NAME>.exe` → the raw installer (`--raw`:
-//             (its program alone: apps/mbui/windows/setup.c)                        <exe>.raw.zst beside it)
+//             (its program alone: pion/app/windows/setup.c)                        <exe>.raw.zst beside it)
 //   Android   the APK                                                             → the APK, checked by the app's own
 //                                                                                    applier (dev.mbui.Delta, Java)
 //   station   the regular files under the archive's stillfail/                    → the tar (Windows: the stored zip)
@@ -54,7 +54,7 @@ import { fileURLToPath } from "node:url";
 import { gunzipSync, inflateRawSync, zstdCompressSync, zstdDecompressSync } from "node:zlib";
 import { ensureNativeDelta, makeApk, makeTreeFromBuffer, rawOf, storedZip, type Range } from "./delta.ts";
 
-/** What apps/mbui/linux/install.sh copies into each immutable release slot (`stillfail`, `stillfail-updater`,
+/** What pion/app/linux/install.sh copies into each immutable release slot (`stillfail`, `stillfail-updater`,
  * `lib*.so*`, `core.hbc`, `VERSION`): the files an installed Linux slot has, which its deltas are made from. */
 export const LINUX_INSTALLED = /^(stillfail|stillfail-updater|lib[^/]*\.so[^/]*|core\.hbc|VERSION)$/;
 /** `file`, a feed's of `build`, as build `from`'s was named: the name a base is fetched by, and kept by
@@ -139,7 +139,7 @@ export function tarEntries(tar: Buffer): TarEntry[] {
   return out;
 }
 
-/** A raw installer's parts (apps/mbui/windows/setup.c: its program, then MAGIC_RAW, the files stored, its offset and
+/** A raw installer's parts (pion/app/windows/setup.c: its program, then MAGIC_RAW, the files stored, its offset and
  * MAGIC_RAW again). */
 export function rawInstaller(raw: Buffer): { stub: Buffer; files: { name: string; data: Buffer }[] } {
   const MAGIC = "MBSETUP0";
@@ -757,13 +757,13 @@ class Run {
   private javaClasses(): string | null {
     if (this.classes !== undefined) return this.classes;
     const root = fileURLToPath(new URL("..", import.meta.url));
-    const jz = join(root, "libs/ui/android/jzlib/src/com/jcraft/jzlib");
+    const jz = join(root, "pion/app/android/jzlib/src/com/jcraft/jzlib");
     const out = join(this.work, "classes");
     const batchSrc = join(this.work, "java-src/dev/mbui/DeltaBatch.java");
     try {
       mkdirSync(dirname(batchSrc), { recursive: true });
       writeFileSync(batchSrc, DELTA_BATCH_JAVA);
-      const srcs = [join(root, "libs/ui/android/app/src/main/java/dev/mbui/Delta.java"), batchSrc, ...readdirSync(jz).filter((f) => f.endsWith(".java")).map((f) => join(jz, f))];
+      const srcs = [join(root, "pion/app/android/delta/dev/mbui/Delta.java"), batchSrc, ...readdirSync(jz).filter((f) => f.endsWith(".java")).map((f) => join(jz, f))];
       const r = spawnSync("javac", ["-nowarn", "-encoding", "UTF-8", "-d", out, ...srcs], { encoding: "utf8" });
       if (r.status !== 0) throw new Error(r.error ? r.error.message : r.stderr.trim().split("\n").at(-1));
       return (this.classes = out);

@@ -6,7 +6,7 @@
 // source_commit: 15051b8ee7240f4589d0692dd0edc599456b0bf2
 // api_map_sha256: 5353ca3b09bc2d76765310b5aa04e253d1d8a1c44dfc9e7dcc0cf6f2b2b5599c
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
-// abi-sha256: 1a18b7943b460acb63edbcd2f6e83bb3edd47d1685aeb08ecfb083d0286a679f
+// abi-sha256: 4bc6caaa080e61d3788d65a42784ba35b0dbbf6986558a41d2912c0fa210d2fc
 
 import "mbt_compat"
 import "paint"
@@ -109,12 +109,19 @@ fn usage_ranks_node(parent : view::View, core : settings::Core, v : () -> Option
       sf::t("web-main.usage.rank.profiles"),
     ]
   }
-  let all_items = fn() {
+  let list_now = fn() -> Option[mbt_compat::MbtJson] {
     let rk = usage_pick.rank.get()
-    match mbt_compat::arr_search_by(settings::items(v(), "lists"), fn(l) { settings::text(Some(l), "key") == rk }) {
-      Some(i) => settings::items(Some(settings::items(v(), "lists")[i]), "items")
-      None => []
+    let ls = settings::items(v(), "lists")
+    match mbt_compat::arr_search_by(ls, fn(l) { settings::text(Some(l), "key") == rk }) {
+      Some(i) => Some(ls[i])
+      None => Option::None
     }
+  }
+  let all_items = fn() { settings::items(list_now(), "items") }
+  let total_items = fn() {
+    let n = all_items().length()
+    let t = settings::number(list_now(), "total").to_int()
+    if t > n { t } else { n }
   }
   parent.show(fn() { settings::items(v(), "lists").length() > 0 }, fn(at) {
     ug_card_node(at, rows=true, fn(k) {
@@ -125,10 +132,7 @@ fn usage_ranks_node(parent : view::View, core : settings::Core, v : () -> Option
           bar.row(.Is(true), loc="src/sfpages/usage_node.mbt:108:11-108:28@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfpages/usage_node.mbt:108:11-108:55@stillfail") |> ignore
           sf::segmented_node(bar, rank_labels, fn() { mbt_compat::arr_search(rank_keys, usage_pick.rank.get()).unwrap_or(0) }, fn(i) {
             match mbt_compat::arr_get(rank_keys, i) {
-              Some(rk) => {
-                usage_pick.rank.set(rk)
-                usage_pick.all.set(false)
-              }
+              Some(rk) => (press.rank)(rk)
               Option::None => ()
             }
           }, loc="src/sfpages/usage_node.mbt:109:11-122:12@stillfail")
@@ -146,15 +150,15 @@ fn usage_ranks_node(parent : view::View, core : settings::Core, v : () -> Option
           let all = all_items()
           if usage_pick.all.get() { all } else { mbt_compat::arr_iter(all).take(ug_first).collect() }
         }, fn(it) { rk + "/" + settings::text(Some(it), "key") }, fn(row, it) { usage_rank_row_node(row, core, fn() { rk }, fn() { Some(it.get()) }, press) }, loc="src/sfpages/usage_node.mbt:133:9-140:10@stillfail")
-        rows.show(fn() { all_items().length() > ug_first }, fn(m) {
+        rows.show(fn() { total_items() > ug_first }, fn(m) {
           let words = fn() {
             if usage_pick.all.get() {
               sf::t("web-main.fold")
             } else {
-              sf::t("web-main.usage.showAll", args=[("n", all_items().length().to_string())])
+              sf::t("web-main.usage.showAll", args=[("n", total_items().to_string())])
             }
           }
-          sf::action_box_node(m, words, fn(_) { usage_pick.all.set(!usage_pick.all.untracked()) }, fn(b) {
+          sf::action_box_node(m, words, fn(_) { (press.all)(!usage_pick.all.untracked()) }, fn(b) {
             b
             .padding(.Is((sf::card_pad - sf::corner_inset, 8.0, sf::card_pad - sf::corner_inset, 8.0)), loc="src/sfpages/usage_node.mbt:150:13-151:103@stillfail")
             .radius(.By(ug_row_corner), loc="src/sfpages/usage_node.mbt:150:13-152:39@stillfail")
@@ -1685,6 +1689,8 @@ struct UsagePress {
   pressed : signals::Signal[Option[(Int, String)]]
   press : (Int, String) -> Unit
   only : ((String, String)) -> Unit
+  all : (Bool) -> Unit
+  rank : (String) -> Unit
 }
 
 ///|
@@ -1721,7 +1727,7 @@ pub fn usage_node(v : view::View, core : settings::Core, src : sfbase::Source, h
     r
   }
   let read = fn() {
-    read_of(usage_ask(here(), usage_pick.days.get(), usage_pick.split.get(), only=usage_pick.only.get(), day=usage_pick.day.get()))
+    read_of(usage_ask(here(), usage_pick.days.get(), usage_pick.split.get(), only=usage_pick.only.get(), day=usage_pick.day.get(), all=usage_pick.all.get()))
   }
   let value = fn() { read().value }
   // Keep the chart's unfiltered view subscribed while the selected totals and chats are read.
@@ -1805,8 +1811,9 @@ pub fn usage_node(v : view::View, core : settings::Core, src : sfbase::Source, h
       let day = if days == shown_days { usage_pick.day.get() } else { "" }
       let only = if split == shown_split { usage_pick.only.get() } else { ("", "") }
       let station = usage_pick.station.get()
+      let all = usage_pick.all.get()
       pressed.set(Some((days, split)))
-      let w = sfbase::switch_answered(src, usage_reads(here(), days, split, only, day, station), usage_shown_at, fn() {
+      let w = sfbase::switch_answered(src, usage_reads(here(), days, split, only, day, station, all=all), usage_shown_at, fn() {
         usage_pick.days.set(days)
         usage_pick.split.set(split)
         usage_pick.only.set(only)
@@ -1836,18 +1843,69 @@ pub fn usage_node(v : view::View, core : settings::Core, src : sfbase::Source, h
       }
       let days = usage_pick.days.get()
       let split = usage_pick.split.get()
-      let asks = usage_reads(here(), days, split, only, usage_pick.day.get(), usage_pick.station.get())
+      let asks = usage_reads(here(), days, split, only, usage_pick.day.get(), usage_pick.station.get(), all=false)
       // (the bars' own where it is of another dimension than theirs: chart_shown's, the days whole)
       if only.0 != "" {
         asks.push(usage_ask(here(), days, split, only=only))
       }
-      let w = sfbase::switch_answered(src, asks, usage_shown_at, fn() { usage_pick.only.set(only) })
+      let w = sfbase::switch_answered(src, asks, usage_shown_at, fn() {
+        usage_pick.only.set(only)
+        usage_pick.all.set(false)
+      })
       if w.waiting() {
         waiting.v = Some(w)
       }
     })
   }
-  let choice : UsagePress = UsagePress::{ pressed: pressed, press: press, only: only_press }
+  let all_press = fn(next_all : Bool) {
+    signals::untracked(fn() {
+      guard usage_pick.all.get() != next_all else { return }
+      match waiting.v {
+        Some(w) => {
+          waiting.v = Option::None
+          w.give_up()
+        }
+        Option::None => ()
+      }
+      let w = sfbase::switch_answered(
+        src,
+        usage_reads(here(), usage_pick.days.get(), usage_pick.split.get(), usage_pick.only.get(), usage_pick.day.get(), usage_pick.station.get(), all=next_all),
+        usage_shown_at,
+        fn() { usage_pick.all.set(next_all) },
+      )
+      if w.waiting() {
+        waiting.v = Some(w)
+      }
+    })
+  }
+  let rank_press = fn(rk : String) {
+    signals::untracked(fn() {
+      if !usage_pick.all.get() {
+        usage_pick.rank.set(rk)
+        return
+      }
+      match waiting.v {
+        Some(w) => {
+          waiting.v = Option::None
+          w.give_up()
+        }
+        Option::None => ()
+      }
+      let w = sfbase::switch_answered(
+        src,
+        usage_reads(here(), usage_pick.days.get(), usage_pick.split.get(), usage_pick.only.get(), usage_pick.day.get(), usage_pick.station.get(), all=false),
+        usage_shown_at,
+        fn() {
+          usage_pick.rank.set(rk)
+          usage_pick.all.set(false)
+        },
+      )
+      if w.waiting() {
+        waiting.v = Some(w)
+      }
+    })
+  }
+  let choice : UsagePress = UsagePress::{ pressed: pressed, press: press, only: only_press, all: all_press, rank: rank_press }
   let range_labels = fn() {
     [
       sf::t("web-main.usage.days", args=[("n", "7")]),
@@ -1987,7 +2045,7 @@ fn ug_centered_words(parent : view::View, words : () -> String, style : ui::Text
 /// its bones (no core asked for it); the core's `usage` view at `days` read as it changes. What it says of itself told
 /// `said`.
 pub fn usage_prices_node(v : view::View, core : settings::Core, here : () -> settings::Here, days : Int, on_back~ : () -> Unit, frame~ : () -> sf::PageFrame, said? : (sf::PageSaid) -> Unit, width? : () -> Double) -> Unit {
-  let topic = fn() { (core.topic)("usage", ({ let __mbt_pairs_2202_44 : Array[(String, mbt_compat::MbtJson)] = [("scope", settings::str(here().workspace)), ("days", mbt_compat::MbtJson::Number(days.to_double(), Option::None))]; mbt_compat::ordered_map_from_array(__mbt_pairs_2202_44) })).get() }
+  let topic = fn() { (core.topic)("usage", ({ let __mbt_pairs_2202_44 : Array[(String, mbt_compat::MbtJson)] = [("scope", settings::str(here().workspace)), ("days", mbt_compat::MbtJson::Number(days.to_double(), Option::None)), ("prices", mbt_compat::MbtJson::True)]; mbt_compat::ordered_map_from_array(__mbt_pairs_2202_44) })).get() }
   let tables = fn() { settings::items(topic().value, "prices") }
   let merged_table = fn() -> Option[mbt_compat::MbtJson] {
     let ts = tables()

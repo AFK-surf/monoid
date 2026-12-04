@@ -555,11 +555,15 @@ test("bridgeIroh_caches_relay_access_map_across_conn_paths_and_invalidates_on_re
     assert.equal(conn.paths()[0]!.relay, "https://e2-new.test/");
     assert.equal(relayStatusCalls, 3);
 
-    // `networkChange` also invalidates the cached map.
+    // `networkChange` also invalidates the cached map (and forwards reconnectRelays only when true).
     statuses = [{ url: "https://r2.test/", connected: true, access: "https://e2-net.test/" }];
     await runner.run(ep.networkChange());
     assert.equal(conn.paths()[0]!.relay, "https://e2-net.test/");
     assert.equal(relayStatusCalls, 4);
+    statuses = [{ url: "https://r2.test/", connected: true, access: "https://e2-wake.test/" }];
+    await runner.run(ep.networkChange(true));
+    assert.equal(conn.paths()[0]!.relay, "https://e2-wake.test/");
+    assert.equal(relayStatusCalls, 5);
   } finally {
     runner.shutdown();
   }

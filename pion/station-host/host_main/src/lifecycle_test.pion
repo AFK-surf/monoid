@@ -16,7 +16,7 @@ fn run_test_has(dir : String, name : String) -> Bool { file_id(dir + "/" + name)
 
 // This process's run/ as supervise_with writes it (status.sock a file standing in for the socket).
 fn run_test_mine(dir : String, pid : Int64, fd : Int) -> (Launcher, Int64) {
-  let control = Launcher::{fd:fd, ready:false, pending:"", carried:Mutex::new(default_carried()), ports_id:-1L, mcp_id:-1L}
+  let control = Launcher::{fd:fd, ready:false, pending:"", carried:Mutex::new(default_carried()), ports_id:-1L, mcp_id:-1L, shown_mcp:-1, shown_admin:-1}
   run_test_put(dir, "ports.json", "{\"admin\":4760}")
   control.ports_id = file_id(dir + "/ports.json")
   run_test_put(dir, "hub.json", "{\"pid\":" + pid.to_string() + "}")
@@ -55,4 +55,19 @@ test "leave_run: what a station taking over wrote stays, the same words too" {
   leave_run(dir, 4242L, control, status)
   for f in ["ports.json", "mcp.json", "hub.json", "health.json", "status.sock"] { debug_assert(run_test_has(dir, f), f + " of the next station removed") }
   debug_assert(pid_in(dir + "/hub.json") == 5353L, "hub.json is the next station's")
+}
+
+test "launcher_ports: Windows' launcher's `<mcp>,<admin>`, else none" {
+  debug_assert(launcher_ports(Some("4761,4760")) == (4761, 4760), "both ports")
+  for bad in ["", "4761", "4761,", ",4760", "0,4760", "4761,0", "4761,4760,1", "-1,4760", "a,4760", "65536,4760", "4761, 4760"] {
+    debug_assert(launcher_ports(Some(bad)) == (-1, -1), "refused: " + bad)
+  }
+  debug_assert(launcher_ports(None) == (-1, -1), "none given")
+}
+
+test "behind Windows' launcher run/ and the agents have its ports, the launcher where this process listens" {
+  // (run_windows.rs: the launcher holds 4761 and 4760 and carries their connections to the ports said `serving`)
+  debug_assert(shown_port(53001, 4760) == 4760 && shown_port(53002, 4761) == 4761, "the launcher's ports shown")
+  debug_assert(shown_port(53001, -1) == 53001, "on its own, or under Unix's launcher, the port listened on")
+  debug_assert(serving_lines(53001, 53002) == "{\"serving\":\"admin\",\"port\":53001}\n{\"serving\":\"mcp\",\"port\":53002}\n", "serving lines")
 }

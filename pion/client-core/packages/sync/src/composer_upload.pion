@@ -517,6 +517,10 @@ fn ClientCore::composer_uploaded_at(
       }
     }
   }
+  // (a board draft's file this device has none of, kept by the station its message goes to: staged there, `#board`)
+  if held.is_none() && self.board_stage_k(st, id, got) {
+    return
+  }
   match held {
     Some(u) => if u.station != st {
       self.composer_from_kept_k(st, id, name, got)

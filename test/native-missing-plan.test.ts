@@ -57,6 +57,9 @@ test("one part's key asks git of its own paths alone, and is the one off a listi
 test("a listing with changed, new, deleted, staged and ignored files is what git lists of each pathspec", (t) => {
   const dir = mkdtempSync(join(tmpdir(), "native-inputs-"));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
+  // (a git hook running this, pre-push's check, hands it GIT_DIR and the like: kept, they took this repository's
+  // commands, native.ts's listings too, to the checkout's own: a commit on its branch, the user in its shared config)
+  for (const k of Object.keys(process.env)) if (k.startsWith("GIT_")) delete process.env[k];
   const g = (...args: string[]) => execFileSync("git", args, { cwd: dir, encoding: "utf8" });
   const put = (path: string, text: string) => { mkdirSync(dirname(join(dir, path)), { recursive: true }); writeFileSync(join(dir, path), text); };
   g("init", "-q");
@@ -110,8 +113,10 @@ test("plan splits one missing by what its lists name, as each list asked alone d
     "BRANCH_MAC_SHELL_STATION",
     "BRANCH_MAC_STATION_PION",
     "BRANCH_NATIVES",
+    "BRANCH_STATION_HARNESS",
     "BRANCH_WIN_READER",
   ]);
+  assert.deepEqual(BRANCH.BRANCH_STATION_HARNESS, ["station-test-harness:linux-x64"]);
   assert.deepEqual(BRANCH.BRANCH_MAC_READER, ["pion-reader:darwin-arm64"]);
   assert.deepEqual(BRANCH.BRANCH_MAC_SHELL_STATION, ["shell-apple-station:darwin-arm64"]);
   assert.deepEqual(BRANCH.BRANCH_MAC_STATION_PION, ["station-pion:darwin-arm64"]);
@@ -248,6 +253,10 @@ test("plan.sh triggers station on pion-reader and station-pion production inputs
     ["pion/station-main/pion.toml", true],
     ["pion/station-main/scripts/build.sh", true],
     ["pion/station-main/packages/station_main/src/main.pion", true],
+    ["pion/station-host/pion.lock", true],
+    ["pion/station-host/scripts/build.sh", true],
+    ["pion/station-host/host_main/src/main.pion", true],
+    ["pion/station-host/host_native/native/net.h", true],
     ["pion/rules/packages/lock/src/lock.pion", true],
     ["client/i18n/catalog/zh/station.json", true],
     ["client/i18n/brand.ts", true],
@@ -262,6 +271,10 @@ test("plan.sh triggers station on pion-reader and station-pion production inputs
     ["pion/station-main/AGENTS.md", false],
     ["pion/station-main/CLAUDE.md", false],
     ["pion/station-main/README.md", false],
+    ["pion/station-host/AGENTS.md", false],
+    ["pion/station-host/tests/e2e/comma-worker.test.ts", false],
+    ["pion/station-host/host_upkeep/tests/integration.mjs", false],
+    ["pion/station-host/host_mesh/integration/src/main.pion", false],
     ["pion/rules/packages/lock/src/lock_test.pion", false],
     ["pion/rules/packages/AGENTS.md", false],
     ["pion/rules/packages/README.md", false],

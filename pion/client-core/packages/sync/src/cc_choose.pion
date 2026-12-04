@@ -48,6 +48,8 @@ struct ChooseState {
   /// Whether `device/choice` is there but could not be read (`data.device.isUnloaded("choice")`): nothing is written
   /// over it until it is read again.
   mut device_unread : Bool
+  /// What this run changed of it while it was unread (`#dirty`): written, over what the disk holds, once it is read.
+  mut device_dirty : Bool
   mut on_device_saved : Option[(base_codec::Json) -> Result[Unit, String]]
   /// Whether the host's link to a station is up (`None`: the core knows no links).
   mut online : Option[(String) -> Bool]
@@ -73,6 +75,7 @@ fn ChooseState::new() -> ChooseState {
     touched: false,
     device: base_codec::json_obj([]),
     device_unread: false,
+    device_dirty: false,
     on_device_saved: None,
     online: None,
     wall_now: None,
@@ -160,11 +163,77 @@ fn choose_address(scope_ws : String, id : String) -> String {
 
 // ── the host's ──
 
-/// The device's `choice` record (`device/choice`, whole) as the host read it at start.
+/// The device's `choice` record (`device/choice`, whole) as the host read it, at start or again after it could not be
+/// (`data.ts` `#applyLoadedTable`): read again, what this run changed meanwhile goes over what the disk holds, its
+/// other fields kept (`pendingMe`, `pendingMeSessions`, `accountSessions` merged key by key, `pendingCredentialDeletes`
+/// and `credWorkspaces/…` together, this run's last), and written back where this run changed it.
 pub fn ClientCore::set_device_choice(self : ClientCore, doc : base_codec::Json) -> Unit {
-  self.choose.device = if present::cj_is_obj(doc) { doc } else { base_codec::json_obj([]) }
+  let disk = if present::cj_is_obj(doc) { doc } else { base_codec::json_obj([]) }
+  let was_unread = self.choose.device_unread
+  self.choose.device = if was_unread { choice_merged(disk, self.choose.device) } else { disk }
   self.choose.device_unread = false
   self.choose.touched = true
+  if was_unread && self.choose.device_dirty {
+    self.choose.device_dirty = false
+    match self.choose.on_device_saved {
+      Some(f) => {
+        let _ = f(self.choose.device)
+      }
+      None => ()
+    }
+  }
+  self.choose.device_dirty = false
+}
+
+/// `#applyLoadedTable` of `choice`: the disk's keys, each this run holds put over them.
+fn choice_merged(disk : base_codec::Json, mem : base_codec::Json) -> base_codec::Json {
+  let mut out = disk
+  match mem {
+    base_codec::Json::Obj(fs) => {
+      for f in fs {
+        let (k, v) = f
+        let was = base_codec::json_get(disk, k)
+        let put = match (was, v) {
+          (Some(base_codec::Json::Obj(a)), base_codec::Json::Obj(b)) =>
+          if k == "pendingMe" || k == "pendingMeSessions" || k == "accountSessions" {
+            let mut m = base_codec::Json::Obj(a)
+            for x in b {
+              m = present::cj_with(m, x.0, x.1)
+            }
+            m
+          } else {
+            v
+          }
+          (Some(base_codec::Json::Arr(a)), base_codec::Json::Arr(b)) =>
+          if k == "pendingCredentialDeletes" || k.starts_with("credWorkspaces/") {
+            let seen : Array[String] = []
+            let all : Array[base_codec::Json] = []
+            for x in a {
+              let t = base_codec::json_stringify(x)
+              if !seen.contains(t) {
+                seen.push(t)
+                all.push(x)
+              }
+            }
+            for x in b {
+              let t = base_codec::json_stringify(x)
+              if !seen.contains(t) {
+                seen.push(t)
+                all.push(x)
+              }
+            }
+            base_codec::json_arr(all)
+          } else {
+            v
+          }
+          _ => v
+        }
+        out = present::cj_with(out, k, put)
+      }
+    }
+    _ => ()
+  }
+  out
 }
 
 /// The host's `device/choice` is there but could not be read: held as unread, never written over, until
@@ -286,8 +355,10 @@ fn ClientCore::choose_put(self : ClientCore, key : String, value : Option[base_c
         return
       }
       self.choose.device = next
-      // (one on the disk that could not be read is never written over with what this run holds alone)
+      // (one on the disk that could not be read is never written over with what this run holds alone: written, over
+      // what it holds, once it is read, `#dirty`)
       if self.choose.device_unread {
+        self.choose.device_dirty = true
         return
       }
       match self.choose.on_device_saved {

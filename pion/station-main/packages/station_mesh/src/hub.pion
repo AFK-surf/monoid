@@ -11,10 +11,17 @@ pub let HUB_PROTOCOL : Int = 1
 /// The hub as the stations' sync sees it: one more station of each workspace, whose id is no station's (64 hex).
 pub let HUB_PEER : String = "hub"
 pub let HUB_PATH : String = "/v1/hub/ws"
+/// Cloud endpoint & signing tag for stations to fetch short-lived ML-DSA-87 `monoid-hub+jwt` credentials.
+pub let HUB_STATION_TOKEN_PATH : String = "/v1/stations/hub/token"
+pub let HUB_STATION_TOKEN_TAG : String = "stillfail-station-hub-token-v1"
+/// Refresh cached station Hub JWT when fewer than this many seconds remain.
+pub let HUB_TOKEN_REFRESH_MARGIN_SECS : Int64 = 600L
 /// One `state.*` item at most (MEMORY.md and a skill, 512 KiB, carried whole as base64).
 pub let HUB_STATE_MAX_BYTES : Int = 786432
 /// Any other frame at most.
 pub let HUB_MSG_MAX_BYTES : Int = 262144
+/// Maximum raw response body size carried through a `client.res.out` frame (base64 + JSON envelope stays under HUB_MSG_MAX_BYTES).
+pub let HUB_CLIENT_RES_MAX_BYTES : Int = 184320
 /// The messages of the mailbox remembered as taken (by msgId), most recent.
 pub let HUB_SEEN_MOST : Int = 1024
 /// Backoff between reconnects: 1 s doubling to 30 s; a ping every 25 s.
@@ -253,6 +260,116 @@ pub fn hub_settings_of(config : base_codec::Json, env_url : String) -> Option[Hu
   Some(HubSettings::{ url, mode, token, fallback: station_common::json_bool_field(hub, "fallback") != Some(false) })
 }
 
+/// Cloud-announced Hub routing from a station's presence `state` frame (`hub: { url, workspaces }`).
+pub struct CloudHub {
+  pub url : String
+  pub workspaces : Array[String]
+}
+
+/// Parses `body.hub` from a still.fail cloud `state` frame; None when absent or invalid.
+pub fn hub_cloud_of(raw : base_codec::Json) -> Option[CloudHub] {
+  match raw {
+    base_codec::Json::Obj(_) => ()
+    _ => return None
+  }
+  let raw_url = match station_common::json_str_field(raw, "url") {
+    Some(u) => station_common::trim_ascii(u)
+    None => return None
+  }
+  let url = match hub_url(raw_url) {
+    Some(u) => u
+    None => return None
+  }
+  let ws_arr = match base_codec::json_get(raw, "workspaces") {
+    Some(base_codec::Json::Arr(a)) => a
+    _ => return None
+  }
+  let workspaces : Array[String] = []
+  for i in 0..<ws_arr.length() {
+    match ws_arr[i] {
+      base_codec::Json::Str(s) => {
+        let trimmed = station_common::trim_ascii(s)
+        if trimmed != "" && !station_common::str_array_contains(workspaces, trimmed) {
+          workspaces.push(trimmed)
+        }
+      }
+      _ => ()
+    }
+  }
+  if workspaces.length() == 0 {
+    return None
+  }
+  Some(CloudHub::{ url, workspaces })
+}
+
+/// Resolves effective Hub settings: local config (`hub.url` / `STILLFAIL_HUB_URL`) overrides Cloud-announced `cloud_hub`.
+/// Returns `(HubSettings, cloud_managed)`.
+pub fn hub_effective_settings(
+  config_raw : base_codec::Json,
+  env_url : String,
+  cloud_hub : Option[CloudHub],
+) -> Option[(HubSettings, Bool)] {
+  match hub_settings_of(config_raw, env_url) {
+    Some(local) => Some((local, false))
+    None =>
+    match cloud_hub {
+      Some(ch) =>
+      match hub_url(ch.url) {
+        Some(url) =>
+        if ch.workspaces.length() > 0 {
+          Some((HubSettings::{ url, mode: "resident", token: None, fallback: true }, true))
+        } else {
+          None
+        }
+        None => None
+      }
+      None => None
+    }
+  }
+}
+
+/// Filters a station's full workspace memberships by an optional Cloud-announced allowlist
+/// and excludes locked (safe-mode) workspaces so Cloud never routes safe-mode traffic via Hub.
+pub fn hub_filter_workspaces(
+  full_workspaces : Array[String],
+  allowed : Option[Array[String]],
+  locked_workspaces : Array[String] = [],
+) -> Array[String] {
+  let out : Array[String] = []
+  for i in 0..<full_workspaces.length() {
+    let ws = full_workspaces[i]
+    if station_common::str_array_contains(locked_workspaces, ws) {
+      continue
+    }
+    match allowed {
+      None => out.push(ws)
+      Some(allow) =>
+      if station_common::str_array_contains(allow, ws) {
+        out.push(ws)
+      }
+    }
+  }
+  out
+}
+
+/// Whether a cached station ML-DSA-87 JWT must be refreshed before sending `hello`.
+pub fn hub_token_needs_refresh(
+  expires_at_secs : Int64,
+  now_secs : Int64,
+  token_workspaces : Array[String],
+  wanted_workspaces : Array[String],
+) -> Bool {
+  if expires_at_secs - now_secs <= HUB_TOKEN_REFRESH_MARGIN_SECS {
+    return true
+  }
+  for i in 0..<wanted_workspaces.length() {
+    if !station_common::str_array_contains(token_workspaces, wanted_workspaces[i]) {
+      return true
+    }
+  }
+  false
+}
+
 // ── frames ──
 
 /// The most a frame of `type` may carry.
@@ -355,6 +472,63 @@ pub fn hub_hello_sign_message(
   "monoid-hub:v1:" + nonce + ":" + station + ":" + epoch.to_string() + ":" + joined
 }
 
+/// Canonical UTF-8 string signed by a user client's ML-DSA-87 key over the Hub's challenge nonce (`epoch = 0`).
+pub fn hub_client_hello_sign_message(
+  nonce : String,
+  client_id : String,
+  workspaces : Array[String],
+) -> String {
+  hub_hello_sign_message(nonce, client_id, 0L, workspaces)
+}
+
+/// Paths that must stay on direct iroh (event streams, lock proofs, bulk drive transfers, previews).
+pub fn hub_client_iroh_only_path(path : String) -> Bool {
+  let pb = path.to_bytes()
+  let stripped = if path.starts_with("/admin/api/") {
+    station_common::slice_bytes_str(pb, 10, pb.length())
+  } else if path == "/admin/api" {
+    "/"
+  } else if path.starts_with("/") {
+    path
+  } else {
+    "/" + path
+  }
+  let q = index_of_byte(stripped, 63)
+  let route = if q >= 0 {
+    station_common::slice_bytes_str(stripped.to_bytes(), 0, q)
+  } else {
+    stripped
+  }
+  route == "/events" || route == "/lock" || route.starts_with("/lock/") ||
+  route == "/drive/read" || route == "/drive/upload" || route.starts_with("/preview/")
+}
+
+/// Events carrying viewer-private or stream-control state that must never be fanned out workspace-wide.
+pub fn hub_is_private_or_control_event(event : String) -> Bool {
+  event == "made" || event == "missed" || event == "stars" || event == "progress" || event == "login-screen"
+}
+
+/// Classifies an SSE event into a focus-gated live channel (`open:<key>`, `host`, `job:<id>`) or None (workspace-wide).
+/// A `live` delta is gated only for a session in `watched` (`client.watch` open). A running session's deltas go to every
+/// client: the stream follows running sessions, and a client names in `open` only shown sessions that are not running.
+pub fn hub_live_channel(event : String, data : base_codec::Json, watched : Array[String]) -> Option[String] {
+  if event == "live" {
+    match station_common::json_str_field(data, "key") {
+      Some(k) if k != "" && watched.contains(k) => Some("open:" + k)
+      _ => None
+    }
+  } else if event == "host" {
+    Some("host")
+  } else if event == "job-log" {
+    match station_common::json_str_field(data, "id") {
+      Some(id) if id != "" => Some("job:" + id)
+      _ => None
+    }
+  } else {
+    None
+  }
+}
+
 /// A frame the hub sent, checked for the fields the station reads; None when it is none (dropped, never thrown).
 pub fn hub_decode_from_hub(text : String) -> Option[base_codec::Json] {
   let f = match base_codec::json_parse(text) {
@@ -409,6 +583,28 @@ pub fn hub_decode_from_hub(text : String) -> Option[base_codec::Json] {
     str_field(f, "id") && any_str_field(f, "reason")
   } else if t == "wake.task" {
     str_field(f, "taskId") && str_field(f, "workspace") && str_field(f, "station") && nat_field(f, "attempt")
+  } else if t == "client.stations.ok" {
+    str_field(f, "id") && str_field(f, "workspace") &&
+    (match base_codec::json_get(f, "stations") {
+      Some(base_codec::Json::Arr(_)) => true
+      _ => false
+    })
+  } else if t == "client.req.in" {
+    str_field(f, "id") && str_field(f, "workspace") && any_str_field(f, "account") &&
+    str_field(f, "method") && str_field(f, "path")
+  } else if t == "client.res" {
+    str_field(f, "id") && nat_field(f, "status")
+  } else if t == "client.res.err" {
+    str_field(f, "id") && any_str_field(f, "code")
+  } else if t == "client.watch" {
+    str_field(f, "workspace")
+  } else if t == "client.event" {
+    str_field(f, "workspace") && str_field(f, "station") && str_field(f, "event") && has_field(f, "data")
+  } else if t == "client.live" {
+    str_field(f, "workspace") && str_field(f, "station") && str_field(f, "channel") &&
+    str_field(f, "event") && has_field(f, "data")
+  } else if t == "client.life" {
+    str_field(f, "workspace") && str_field(f, "station") && str_field(f, "status")
   } else if t == "error" {
     any_str_field(f, "code")
   } else {
@@ -546,6 +742,52 @@ pub fn hub_ping(id : String) -> base_codec::Json {
 
 pub fn hub_pong(id : String) -> base_codec::Json {
   obj([("type", s("pong")), ("id", s(id))])
+}
+
+pub fn hub_client_res_out(
+  id : String,
+  status : Int,
+  body_b64 : Option[String],
+  code : Option[String],
+  error : Option[String],
+) -> base_codec::Json {
+  let f = [("type", s("client.res.out")), ("id", s(id)), ("status", base_codec::json_int(status))]
+  match body_b64 {
+    Some(b) => f.push(("bodyB64", s(b)))
+    None => ()
+  }
+  match code {
+    Some(c) => f.push(("code", s(c)))
+    None => ()
+  }
+  match error {
+    Some(e) => f.push(("error", s(e)))
+    None => ()
+  }
+  obj(f)
+}
+
+pub fn hub_station_event(
+  ws : String,
+  event : String,
+  data : base_codec::Json,
+  event_id : Option[String],
+) -> base_codec::Json {
+  let f = [("type", s("station.event")), ("workspace", s(ws)), ("event", s(event)), ("data", data)]
+  match event_id {
+    Some(i) => f.push(("eventId", s(i)))
+    None => ()
+  }
+  obj(f)
+}
+
+pub fn hub_station_live(
+  ws : String,
+  channel : String,
+  event : String,
+  data : base_codec::Json,
+) -> base_codec::Json {
+  obj([("type", s("station.live")), ("workspace", s(ws)), ("channel", s(channel)), ("event", s(event)), ("data", data)])
 }
 
 // ── the cursor (`<data>/mesh/hub-cursor.json`) ──

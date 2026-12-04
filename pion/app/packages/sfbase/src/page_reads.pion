@@ -221,7 +221,7 @@ pub fn route_reads(src : Source, ws : String, r : settings::Route) -> OpenReads 
     // (as it opens with nothing chosen in it: sfpages usage_ask's seven days)
     // (as it opens with nothing chosen in it: sfpages usage_ask's seven days)
     .Usage => reads_of([("usage", ({ let __mbt_pairs_216_34 : Array[(String, mbt_compat::MbtJson)] = [("scope", of), ("days", mbt_compat::MbtJson::Number(7.0, Option::None))]; mbt_compat::ordered_map_from_array(__mbt_pairs_216_34) }))])
-    .UsagePrices(days) => reads_of([("usage", ({ let __mbt_pairs_217_46 : Array[(String, mbt_compat::MbtJson)] = [("scope", of), ("days", mbt_compat::MbtJson::Number(days.to_double(), Option::None))]; mbt_compat::ordered_map_from_array(__mbt_pairs_217_46) }))])
+    .UsagePrices(days) => reads_of([("usage", ({ let __mbt_pairs_217_46 : Array[(String, mbt_compat::MbtJson)] = [("scope", of), ("days", mbt_compat::MbtJson::Number(days.to_double(), Option::None)), ("prices", mbt_compat::MbtJson::True)]; mbt_compat::ordered_map_from_array(__mbt_pairs_217_46) }))])
     // (its first page: sfbase bars.mbt place_reads')
     // (its first page: sfbase bars.mbt place_reads')
     .Archive => reads_of([("archive", ({ let __mbt_pairs_219_38 : Array[(String, mbt_compat::MbtJson)] = [("scope", of), ("limit", mbt_compat::MbtJson::Number(60.0, Option::None))]; mbt_compat::ordered_map_from_array(__mbt_pairs_219_38) }))])

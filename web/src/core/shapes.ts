@@ -921,6 +921,11 @@ export interface Profile {
 	 * station older than the setting.
 	 */
 	backgroundOnMessage?: boolean;
+	/**
+	 * Whether Claude Code sessions on this profile may publish claude.ai Artifacts (on by default); absent on
+	 * non-Claude profiles or from a station older than the setting.
+	 */
+	claudeArtifacts?: boolean;
 	/** Optional active-session concurrency cap for this profile; None when unlimited or from an older station. */
 	maxConcurrentSessions?: number;
 	/** True while the default new-account protection cap is active; absent otherwise. */
@@ -2235,6 +2240,8 @@ export interface PrefsView {
 	traced?: boolean;
 	/** Whether this app build is older than 7 days (`STALE_BUILD_MS`). Absent when fresh or in dev. */
 	staleBuild?: boolean;
+	/** Dismissed the workspace-migrated monoid suggestion card on this still.fail device (does not suppress active cross-brand mixing warnings). */
+	monoidHintDismissed?: boolean;
 	/** The product's name on this app's channel: still.fail or youdid.wtf (monoid or monoid.zone on monoid's cloud). */
 	productName?: string;
 	/**

@@ -700,10 +700,40 @@ fn profile_share_place_borrowed(
   }
   let common_ws = pshare_common_workspaces_for_peer(ctx, host_peer, fallback_ws)
   let mut placed_home : Option[String] = None
+  let mut flipped_profile_id : Option[String] = None
   let upd_res = ctx.config_file.update(fn(raw : base_codec::Json) -> base_codec::Json {
+    let mut prev_id : Option[String] = None
+    let mut prev_art = true
+    match base_codec::json_get(raw, "profiles") {
+      Some(base_codec::Json::Arr(xs)) => {
+        for i in 0..<xs.length() {
+          match base_codec::json_get(xs[i], "share") {
+            Some(sh) if station_common::json_str_field(sh, "id") == Some(share_id) => {
+              prev_id = station_common::json_str_field(xs[i], "id")
+              prev_art = station_common::json_bool_field(xs[i], "claudeArtifacts") != Some(false)
+              break
+            }
+            _ => ()
+          }
+        }
+      }
+      _ => ()
+    }
     match pshare_apply_borrowed_config(raw, host_peer, share_id, got, common_ws) {
       Ok((next_raw, home_rel)) => {
         placed_home = Some(home_rel)
+        match prev_id {
+          Some(pid) => {
+            let next_art = match base_codec::json_get(got, "profile") {
+              Some(gp) => station_common::json_bool_field(gp, "claudeArtifacts") != Some(false)
+              None => true
+            }
+            if next_art != prev_art {
+              flipped_profile_id = Some(pid)
+            }
+          }
+          None => ()
+        }
         next_raw
       }
       Err(_) => raw
@@ -714,6 +744,12 @@ fn profile_share_place_borrowed(
       st.copilot.revoked_borrowed.remove(pshare_revoked_key(host_peer, share_id))
       let abs_home = nodepath::join(ctx.sep, [ctx.data, home_rel])
       let _ = station_sys::mkdir_p(abs_home)
+      match flipped_profile_id {
+        Some(pid) => {
+          let _ = st.sessions_host.profile_login_changed(st, pid, runtime_filter=Some("claude"))
+        }
+        None => ()
+      }
       st.core.api.events.overview_changed("profiles")
     }
     _ => ()

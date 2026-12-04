@@ -16,11 +16,21 @@ import "views"
 /// before).
 pub fn ClientCore::attend_focus(self : ClientCore, params : base_codec::Json) -> Unit {
   match base_codec::json_get(params, "visible") {
-    Some(base_codec::Json::Bool(b)) => self.attend_visible = b
+    Some(base_codec::Json::Bool(b)) => {
+      self.attend_visible = b
+      self.attend_focus_seen = true
+      // (the stations' use followed only while a page is in view: `untilShown` / `untilHidden`)
+      self.resources_tune()
+    }
     _ => ()
   }
   // (whether it is in front, and the chat it shows: a notice of it not shown there, `noticed`'s `looking`)
   self.notices_focus(params)
+}
+
+/// `attend.ts` `shown`: a page is in view, or none ever said (a UI that never says is taken as looking).
+pub fn ClientCore::attend_shown(self : ClientCore) -> Bool {
+  !self.attend_focus_seen || self.attend_visible
 }
 
 /// `notice.claim {id}`: `{show}`, whether this page took it (a notice no page took before, still to be shown).

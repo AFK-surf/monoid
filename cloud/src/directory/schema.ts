@@ -99,9 +99,23 @@ export function initSchema(db: DirectoryDb, runMigrations: { freePlan(): void; s
   }
   // Nor had workspaces limits of their own (people, stations; both or neither), before the admin could make one for
   // a company. max_stations stays for old clients and records; the current cap is shared by all workspaces.
-  for (const column of ["max_members INTEGER", "max_stations INTEGER", "lock_strict INTEGER"]) {
+  for (const column of ["max_members INTEGER", "max_stations INTEGER", "lock_strict INTEGER", "hub_enabled INTEGER"]) {
     if (!marked.has(column.split(" ")[0]!)) db.run(`ALTER TABLE workspaces ADD COLUMN ${column}`);
   }
+  db.ctx.storage.sql.exec(`
+    CREATE TABLE IF NOT EXISTS hub_config (
+      id INTEGER PRIMARY KEY CHECK (id = 1),
+      url TEXT NOT NULL DEFAULT '',
+      mode TEXT NOT NULL DEFAULT 'allowlist',
+      signing_seed TEXT NOT NULL,
+      key_id TEXT NOT NULL,
+      prev_public_key TEXT,
+      prev_key_id TEXT,
+      prev_expires_at INTEGER,
+      updated_at INTEGER NOT NULL,
+      updated_by TEXT NOT NULL DEFAULT ''
+    );
+  `);
   runMigrations.freePlan();
   runMigrations.stationMembers();
   // A rig (a station that only runs tasks, 2026-11-10): a machine that only runs what the workspace's stations send it, its person's (the one

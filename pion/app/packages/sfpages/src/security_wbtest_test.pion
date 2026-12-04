@@ -6,7 +6,7 @@
 // source_commit: 15051b8ee7240f4589d0692dd0edc599456b0bf2
 // api_map_sha256: 5353ca3b09bc2d76765310b5aa04e253d1d8a1c44dfc9e7dcc0cf6f2b2b5599c
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
-// abi-sha256: 1a18b7943b460acb63edbcd2f6e83bb3edd47d1685aeb08ecfb083d0286a679f
+// abi-sha256: 4bc6caaa080e61d3788d65a42784ba35b0dbbf6986558a41d2912c0fa210d2fc
 
 import "hostapi"
 import "mbt_compat"
@@ -1358,4 +1358,43 @@ test "安全 off, this device off its own lock, at 1.3x words on a narrow window
   { let __mbt_aa_521 = drawn_whole(t, "此设备尚未获批"); if !(__mbt_aa_521) { panic("assertion failed at security_wbtest.mbt:1439: expected true") } }
   let faults = t.audit()
   { let __mbt_aa_522 = faults.is_empty(); let __mbt_aa_523 : String = faults.join(" | "); if !(__mbt_aa_522) { panic("assertion failed at security_wbtest.mbt:1441: " + __mbt_aa_523) } }
+}
+
+///|
+test "安全: mixed-brand card shows on still.fail with guide button and on monoid without guide button, preserving still.fail brand name" {
+  for __mbt_for_548 in page_cases { let (w, platform) = __mbt_for_548;
+    let at = "\{mbt_compat::double_to_string(w)} platform \{platform}"
+    // still.fail client: warning card + migration guide button above 我的设备
+    let t = setting_tester(.Security, w, platform=platform, mode="settings-security-mixed")
+    t.run_for(ui::move_most_ms)
+    { let __mbt_aa_524 = drawn_whole(t, "检测到混用 still.fail 与 monoid"); let __mbt_aa_525 : String = at; if !(__mbt_aa_524) { panic("assertion failed at security_wbtest.mbt:1451: " + __mbt_aa_525) } }
+    { let __mbt_aa_526 = t.find("建议在下方移除旧的 still.fail 设备并停用当前客户端") is Some(_); let __mbt_aa_527 : String = at; if !(__mbt_aa_526) { panic("assertion failed at security_wbtest.mbt:1452: " + __mbt_aa_527) } }
+    { let __mbt_aa_528 = t.query(.Button, label="查看迁移指引") is Some(_); let __mbt_aa_529 : String = at; if !(__mbt_aa_528) { panic("assertion failed at security_wbtest.mbt:1453: " + __mbt_aa_529) } }
+    let faults = t.audit()
+    { let __mbt_aa_530 = faults.is_empty(); let __mbt_aa_531 : String = at + ": " + faults.join(" | "); if !(__mbt_aa_530) { panic("assertion failed at security_wbtest.mbt:1455: " + __mbt_aa_531) } }
+    t.click(.Button, label="查看迁移指引")
+    t.run_for(ui::move_most_ms)
+    { let __mbt_aa_532 = sf::presenting(); let __mbt_aa_533 : String = at; if !(__mbt_aa_532) { panic("assertion failed at security_wbtest.mbt:1458: " + __mbt_aa_533) } }
+    { let __mbt_aa_534 = t.find("迁移至 monoid") is Some(_); let __mbt_aa_535 : String = at; if !(__mbt_aa_534) { panic("assertion failed at security_wbtest.mbt:1459: " + __mbt_aa_535) } }
+    { let __mbt_aa_536 = t.find("无需迁移数据") is Some(_); let __mbt_aa_537 : String = at; if !(__mbt_aa_536) { panic("assertion failed at security_wbtest.mbt:1460: " + __mbt_aa_537) } }
+    sf::close_presented()
+    t.run_for(ui::move_most_ms)
+
+    // monoid client: warning card preserves literal "still.fail" (not replaced by branded()), no guide button
+    let m = setting_tester(.Security, w, platform=platform, mode="settings-security-mixed", env=[("MBUI_PRODUCT", "monoid")])
+    m.run_for(ui::move_most_ms)
+    { let __mbt_aa_538 = drawn_whole(m, "检测到混用 still.fail 与 monoid"); let __mbt_aa_539 : String = at + " monoid"; if !(__mbt_aa_538) { panic("assertion failed at security_wbtest.mbt:1467: " + __mbt_aa_539) } }
+    { let __mbt_aa_540 = m.find("建议在下方移除旧的 still.fail 设备。") is Some(_); let __mbt_aa_541 : String = at + " monoid"; if !(__mbt_aa_540) { panic("assertion failed at security_wbtest.mbt:1468: " + __mbt_aa_541) } }
+    { let __mbt_aa_542 = m.find("停用当前客户端") is Option::None; let __mbt_aa_543 : String = at + " monoid"; if !(__mbt_aa_542) { panic("assertion failed at security_wbtest.mbt:1469: " + __mbt_aa_543) } }
+    { let __mbt_aa_544 = m.query(.Button, label="查看迁移指引") is Option::None; let __mbt_aa_545 : String = at + " monoid"; if !(__mbt_aa_544) { panic("assertion failed at security_wbtest.mbt:1470: " + __mbt_aa_545) } }
+    let m_faults = m.audit()
+    { let __mbt_aa_546 = m_faults.is_empty(); let __mbt_aa_547 : String = at + " monoid: " + m_faults.join(" | "); if !(__mbt_aa_546) { panic("assertion failed at security_wbtest.mbt:1472: " + __mbt_aa_547) } }
+  }
+  // 1.3x font scale on narrow phone: zero clip or overlap
+  let big = setting_tester(.Security, 390.0, platform=2, mode="settings-security-mixed")
+  big.set_font_scale(1.3)
+  big.run_for(ui::move_most_ms)
+  { let __mbt_aa_549 = drawn_whole(big, "检测到混用 still.fail 与 monoid"); if !(__mbt_aa_549) { panic("assertion failed at security_wbtest.mbt:1478: expected true") } }
+  let big_faults = big.audit()
+  { let __mbt_aa_550 = big_faults.is_empty(); let __mbt_aa_551 : String = big_faults.join(" | "); if !(__mbt_aa_550) { panic("assertion failed at security_wbtest.mbt:1480: " + __mbt_aa_551) } }
 }

@@ -1116,6 +1116,34 @@ test("a new available profile wakes a failure even if another profile was alread
   await r.close();
 });
 
+test("flipping a profile's claudeArtifacts recycles only live Claude sessions on that profile", async () => {
+  const r = new Rig();
+  r.hub.profilesChanged();
+  const m = message({ text: "first turn" });
+  await r.accept(m);
+  await settle();
+  const key = sessionKey("cl", "C1", m.threadTs);
+  await r.call(key, "chat_state", { kind: "all_done", done: "first turn finished" });
+  r.claude.last().complete();
+  await settle();
+  const first = r.claude.last();
+  assert.equal(first.options.profile.claudeArtifacts, true);
+
+  // Flip claudeArtifacts to false on cc: actor recycles the idle process.
+  r.edit((raw) => { raw.profiles.find((p: any) => p.id === "cc").claudeArtifacts = false; });
+  r.hub.profilesChanged();
+  await settle();
+  assert.equal(first.disposed, true, "old Claude process recycled after claudeArtifacts flip");
+
+  // Next turn opens a fresh Claude process with claudeArtifacts: false.
+  await r.accept(reply(m, "1700000099.000000", "second turn"));
+  await settle();
+  const second = r.claude.last();
+  assert.notEqual(second, first);
+  assert.equal(second.options.profile.claudeArtifacts, false);
+  await r.close();
+});
+
 test("a turn that cannot start is said once until a person speaks, whatever the reason each time", async () => {
   const r = new Rig();
   r.claude.refuses = "the runner did not start: one";
