@@ -54,6 +54,8 @@ struct TurnOwner {
   box : host_runtime::Mailbox[Request]
   data : String
   port : Int
+  // The turns each session ended without a state since its last message (nudge.pion).
+  nudging : Map[String,Nudging]
   // Sessions archived since the station last let go of what was theirs (forwards).
   archived : Array[String]
   // The logins other stations lend for profiles of theirs (borrow.pion).
@@ -81,7 +83,8 @@ fn SessionEngine::store(self : SessionEngine, name : String, args : Array[base_c
   }
 }
 
-fn finish(w : World, e : SessionEngine, db : sql_db::Db, key : String, turn : String, error : Option[String], comma_bridge : Option[host_connects::CommaBridge] = None, group_bridge : Option[host_connects::GroupBridge] = None, data : String = "", s_opt : Option[Scope] = None) -> Result[Unit,String] {
+// `keep_running`: a nudge turn follows at once (nudge.pion), so the session does not show stopped between them.
+fn finish(w : World, e : SessionEngine, db : sql_db::Db, key : String, turn : String, error : Option[String], comma_bridge : Option[host_connects::CommaBridge] = None, group_bridge : Option[host_connects::GroupBridge] = None, data : String = "", s_opt : Option[Scope] = None, keep_running : Bool = false) -> Result[Unit,String] {
   e.app.gen().counters.now = clock_now_ms(w).to_double()
   let id = base_codec::json_str(turn)
   let row = match db.first("SELECT thread,declared,need,wait_seconds,about_thread FROM turns WHERE id=? AND session_key=? AND ended_at IS NULL",[id,base_codec::json_str(key)]) {
@@ -92,6 +95,7 @@ fn finish(w : World, e : SessionEngine, db : sql_db::Db, key : String, turn : St
   match error { Some(msg) => { let _ = turn_notice(w,db,key,turn,msg) }; None => () }
   let detail = match error { Some(msg) => base_codec::json_str(msg); None => base_codec::json_null() }
   e.store("endTurn",[id,base_codec::json_str(if error.is_none() { "completed" } else { "failed" }),detail,sql_db::row_val(row,"declared"),sql_db::row_val(row,"wait_seconds")])?
+  if keep_running { return Ok(()) }
   e.store("setRunning",[base_codec::json_str(key),base_codec::json_bool(false)])?
   let turn_tid = match sql_db::row_val(row, "thread") { Num(d, _) if d > 0.0 => d.to_int64(); _ => 0L }
   match group_bridge {
@@ -167,7 +171,10 @@ fn deliver_pending(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, own
     let by = base_codec::json_obj([("profile",sql_db::row_val(row,"profile")),("thread",thread)])
     e.app.gen().counters.now = clock_now_ms(w).to_double()
     let id = base_codec::json_str(turn)
-    if running.is_none() { e.store("startTurnFor",[id,keyarg,base_codec::json_str("message"),by])? }
+    if running.is_none() {
+      let _ = owner.nudging.remove(key)
+      e.store("startTurnFor",[id,keyarg,base_codec::json_str("message"),by])?
+    }
     let table = match sql_db::row_val(row,"letter") { Num(n,_) if n == 1.0 => "letter_deliveries"; _ => "deliveries" }
     let pending = PendingInput::{table:table,thread:thread,n:sql_db::row_val(row,"n"),choices:told,newest:newest}
     match running {
@@ -270,10 +277,11 @@ fn turn_notice(w : World, db : sql_db::Db, key : String, turn : String, text : S
   })
 }
 
-fn fallback_reply(w : World, db : sql_db::Db, key : String, turn : String, text : String) -> Result[Unit,sql_db::SqlError] {
+// `since`: when the first of the turns it ended without a state started; an agent's post since then is its reply.
+fn fallback_reply(w : World, db : sql_db::Db, key : String, turn : String, text : String, since : base_codec::Json) -> Result[Unit,sql_db::SqlError] {
   let k = base_codec::json_str(key)
   db.tx(fn(t : sql_db::Db) -> Result[Unit,sql_db::SqlError] {
-    let row = match t.first("SELECT u.thread FROM turns u JOIN sessions s ON s.key=u.session_key WHERE u.id=?1 AND u.session_key=?2 AND u.ended_at IS NULL AND u.declared IS NULL AND s.archived_at IS NULL AND NOT EXISTS(SELECT 1 FROM entries e WHERE e.thread=u.thread AND e.at>=u.started_at AND e.author_kind='agent' AND e.author=?2)",[base_codec::json_str(turn),k])? { Some(r) => r; None => return Ok(()) }
+    let row = match t.first("SELECT u.thread FROM turns u JOIN sessions s ON s.key=u.session_key WHERE u.id=?1 AND u.session_key=?2 AND u.ended_at IS NULL AND u.declared IS NULL AND s.archived_at IS NULL AND NOT EXISTS(SELECT 1 FROM entries e WHERE e.thread=u.thread AND e.at>=COALESCE(?3,u.started_at) AND e.author_kind='agent' AND e.author=?2)",[base_codec::json_str(turn),k,since])? { Some(r) => r; None => return Ok(()) }
     let clipped = if text.length()>16384 { text.slice(0,16384) } else { text }
     let msg = station_store::NewMessage::{thread:row_id(row,"thread")?,ts:None,author_kind:"agent",author:key,agent_identity:None,text:Some("> "+clipped.replace("\n","\n> ")),attachments:None,quotes:None,declared:None,client:None,card:None,options:None,proposal:None,at:clock_now_ms(w)}
     let _=station_store::insert_message_in_tx(t,msg)?

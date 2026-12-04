@@ -11,12 +11,14 @@ fn acp_call(w : World, child : proc::Child, id : Int, method : String, params : 
 
 fn acp_turn(w : World, child : proc::Child, spec : station_drivers::DriverLaunchSpec, prompt : String, input : RunnerInput, stop : host_runtime::CancelToken) -> Result[Unit,String] {
   let state = agy_state(spec,input)?
-  let result = acp_exchange(w,child,spec,prompt,input,stop,state)
+  let kept = KeptTranscript::new(input.profile_home,"agy")
+  let result = acp_exchange(w,child,spec,prompt,input,stop,state,kept)
+  match result { Err(e) => kept.cut_short(host_runtime::cancelled(stop),e); Ok(_) => () }
   state.close(w)
   result
 }
 
-fn acp_exchange(w : World, child : proc::Child, spec : station_drivers::DriverLaunchSpec, prompt : String, input : RunnerInput, stop : host_runtime::CancelToken, state : AgyState) -> Result[Unit,String] {
+fn acp_exchange(w : World, child : proc::Child, spec : station_drivers::DriverLaunchSpec, prompt : String, input : RunnerInput, stop : host_runtime::CancelToken, state : AgyState, kept : KeptTranscript) -> Result[Unit,String] {
   let content = UserInput::from_json(prompt)?
   let params = base_codec::json_obj([("protocolVersion",base_codec::json_int(1)),("clientCapabilities",base_codec::json_obj([]))])
   acp_call(w,child,1,"initialize",params)?
@@ -29,6 +31,11 @@ fn acp_exchange(w : World, child : proc::Child, spec : station_drivers::DriverLa
   let mut stage = 1
   let mut prompt_id = ""
   let mut retried = false
+  // (whether the session asked for is one loaded again: a new one's transcript is opened by its first line)
+  let mut loading = false
+  // (the model its turns run on and the context its last call had, as the turn's usage line says them: agy.ts)
+  let mut model = ""
+  let context : Array[Int] = [0,0]
   let cwd = base_codec::json_str(spec.cwd)
   let mcp = base_codec::json_arr([base_codec::json_obj([("type",base_codec::json_str("http")),("name",base_codec::json_str("stillfail")),("url",base_codec::json_str(input.mcp_url)),("headers",base_codec::json_arr([base_codec::json_obj([("name",base_codec::json_str("Authorization")),("value",base_codec::json_str("Bearer "+input.credential))])]))])])
   let requests = [("cwd",cwd),("mcpServers",mcp)]
@@ -45,6 +52,14 @@ fn acp_exchange(w : World, child : proc::Child, spec : station_drivers::DriverLa
       Data(bytes) => {
         for raw in parts.lines(bytes) {
           let frame = match base_codec::json_parse(raw.to_string()) { Ok(f) => f; _ => continue }
+          let update = prop(prop(frame,"params"),"update")
+          if field(frame,"method") == "session/update" && field(update,"sessionUpdate") == "usage_update" {
+            match prop(update,"used") { Num(n,_) if n > 0.0 => context[0] = n.to_int(); _ => () }
+            match prop(update,"size") { Num(n,_) if n > 0.0 => context[1] = n.to_int(); _ => () }
+          }
+          let pid = prompt_id
+          let ran = model
+          kept.heard(raw.to_string(),fn() -> Unit { kept.usage(pid,frame,ran,context[0],context[1]) })
           let now = clock_monotonic_us()/1000L
           let _ = stall.arm_stall(now)
           let method = field(frame,"method")
@@ -70,9 +85,11 @@ fn acp_exchange(w : World, child : proc::Child, spec : station_drivers::DriverLa
           // (the prompt goes by its own id, `prompt:` and a fresh UUID, as acp.ts names it)
           match prop(frame,"id") { Num(n,_) if n.to_int() == stage && stage < 4 => (); Str(id) if stage == 4 && id == prompt_id => (); _ => continue }
           if !matches_null(prop(frame,"error")) {
-            if stage == 2 && session != "" && !retried && field(prop(frame,"error"),"message").contains("conversation not found") {
+            // (a conversation it would not load goes on in a new one, as Node opens one afresh: agy.ts `starting`)
+            if stage == 2 && session != "" && !retried {
               retried = true
               session = ""
+              loading = false
               acp_call(w,child,stage,"session/new",base_codec::json_obj(requests))?
               continue
             }
@@ -80,10 +97,12 @@ fn acp_exchange(w : World, child : proc::Child, spec : station_drivers::DriverLa
           }
           let res = prop(frame,"result")
           if stage == 1 {
+            // (loaded where the station keeps its transcript or its CLI keeps the conversation: agy.ts `starting`)
             let dir = station_drivers::agy_gemini_dir(input.profile_home,"/")+"/antigravity-cli/conversations/"
-            if session.contains("/") || session.contains("\\") || !fs_exists(w,dir+session+".db") { session = "" }
+            if !kept_sid_valid(session) || !(kept_exists(input.profile_home,"agy",session) || fs_exists(w,dir+session+".db")) { session = "" }
             stage = 2
             if session == "" { acp_call(w,child,stage,"session/new",base_codec::json_obj(requests))? } else {
+              loading = true
               let load = [("cwd",cwd),("mcpServers",mcp),("sessionId",base_codec::json_str(session))]
               acp_call(w,child,stage,"session/load",base_codec::json_obj(load))?
             }
@@ -91,12 +110,18 @@ fn acp_exchange(w : World, child : proc::Child, spec : station_drivers::DriverLa
             if stage == 2 {
               session = optional(field(res,"sessionId")).unwrap_or(session)
               if !station_drivers::is_valid_agy_session_id(session) { return Err("invalid ACP session id") }
+              // (its backend not reached as it started: no model it would take, checked before the session is kept
+              // anywhere: agy.ts `ready` AgyNoCatalog)
+              if agy_offered(prop(res,"models")).length() == 0 { return Err("Antigravity CLI could not load its model catalog: connection failed") }
+              kept.named(session,spec.cwd,!loading)
               state.tracker.session_id = session
               state.sync(clock_now_ms(w))
               stall.background_count = state.tracker.background().length()
               if !input.report(Request::RuntimeId(input.key,input.turn,session)) { return Err("station stopped") }
               // (the model at the thinking level asked, among those the runtime offers: agy.ts `agyVariant`)
               let wanted = agy_model_id(input.model,input.effort,prop(res,"models"))
+              let (base, _) = station_drivers::agy_base_model(if wanted != "" { wanted } else { field(prop(res,"models"),"currentModelId") })
+              model = base
               if wanted != "" && field(prop(res,"models"),"currentModelId") != wanted {
                 stage = 3
                 acp_call(w,child,stage,"session/set_model",base_codec::json_obj([("modelId",base_codec::json_str(wanted)),("sessionId",base_codec::json_str(session))]))?
@@ -106,6 +131,7 @@ fn acp_exchange(w : World, child : proc::Child, spec : station_drivers::DriverLa
             stage = 4
             let blocks = base_codec::json_arr([base_codec::json_obj([("type",base_codec::json_str("text")),("text",base_codec::json_str(prompt_text(content.message)))])])
             prompt_id = "prompt:" + new_id(w)
+            kept.prompted(prompt_id,prompt_text(content.message))
             let asked = base_codec::json_obj([("jsonrpc",base_codec::json_str("2.0")),("id",base_codec::json_str(prompt_id)),("method",base_codec::json_str("session/prompt")),("params",base_codec::json_obj([("sessionId",base_codec::json_str(session)),("prompt",blocks)]))])
             write_line(w,child,base_codec::json_stringify(asked)+"\n")?
             if !input.report(Request::Written(input.key,input.turn)) { return Err("station stopped") }
@@ -141,9 +167,7 @@ fn acp_permit(id : base_codec::Json, options : base_codec::Json) -> base_codec::
 fn agy_model_id(model : String, effort : String, models : base_codec::Json) -> String {
   if model == "" { return "" }
   let current = field(models,"currentModelId")
-  let offered : Array[String] = []
-  if current.trim() != "" { offered.push(current) }
-  match prop(models,"availableModels") { Arr(xs) => { for x in xs { let id = field(x,"modelId"); if id.trim() != "" && !offered.contains(id) { offered.push(id) } } }; _ => () }
+  let offered = agy_offered(models)
   let (base, inline) = station_drivers::agy_base_model(model)
   let level = if station_drivers::agy_levels().contains(effort) { Some(effort) } else { inline }
   if level.is_none() && current.trim() != "" {
@@ -151,4 +175,13 @@ fn agy_model_id(model : String, effort : String, models : base_codec::Json) -> S
     if current_base == base { return current }
   }
   station_drivers::agy_variant(model,optional(effort),offered).unwrap_or(model)
+}
+
+// The models it offers, the current first (agy.ts `agyModels`).
+fn agy_offered(models : base_codec::Json) -> Array[String] {
+  let current = field(models,"currentModelId")
+  let offered : Array[String] = []
+  if current.trim() != "" { offered.push(current) }
+  match prop(models,"availableModels") { Arr(xs) => { for x in xs { let id = field(x,"modelId"); if id.trim() != "" && !offered.contains(id) { offered.push(id) } } }; _ => () }
+  offered
 }

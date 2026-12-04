@@ -609,9 +609,9 @@ function postMcp(name, args) {
     }, (res) => {
       let resp = "";
       res.on("data", (c) => resp += c);
-      res.on("end", () => { log("mcp " + name + " status=" + res.statusCode + " body=" + resp); resolve(); });
+      res.on("end", () => { log("mcp " + name + " status=" + res.statusCode + " body=" + resp); resolve(resp); });
     });
-    req.on("error", (e) => { log("mcp err=" + e.message); resolve(); });
+    req.on("error", (e) => { log("mcp err=" + e.message); resolve(""); });
     req.end(body);
   });
 }
@@ -623,7 +623,14 @@ rl.on("line", async (line) => {
     const text = String(msg?.message?.content?.[0]?.text || msg?.message?.content || "");
     if (waitingSteerTo) {
       log("received_steer=" + text);
-      await postMcp("chat_post", { to: waitingSteerTo, text: "steered-ok: " + text });
+      // As the real CLI does, its next request (the one that reads the steered message) is said before what it writes;
+      // a post the station held because it had not seen that yet is sent as written by its id (conversations.ts
+      // \`held\`), each send one round trip after the station read the status.
+      process.stdout.write(JSON.stringify({ type: "system", subtype: "status", status: "requesting" }) + "\\n");
+      let said = await postMcp("chat_post", { to: waitingSteerTo, text: "steered-ok: " + text });
+      for (let i = 0, held; i < 50 && (held = /Held as (held-\\d+)/.exec(String(said))); i++) {
+        said = await postMcp("chat_post", { to: waitingSteerTo, send: held[1], kind: "all_done", done: "handled steer" });
+      }
       await postMcp("chat_state", { kind: "all_done", done: "handled steer" });
       waitingSteerTo = "";
       process.stdout.write(JSON.stringify({ type: "assistant", message: { role: "assistant", content: [{ type: "text", text: "steered" }] } }) + "\\n");
@@ -806,7 +813,9 @@ rl.on("line", async (line) => {
       `warm runner must not be spuriously disposed between turns; stderr:\n${s1.stderr()}`,
     );
     const mockClaudeLog = readFileSync(join(data, "mock-claude.log"), "utf8");
-    const mockStarts = (mockClaudeLog.match(/start argv=/g) ?? []).length;
+    // (a turn's process is `claude -p`; the machine's own login asked as the station starts, `claude auth status`
+    // (accounts/machine.ts), is none)
+    const mockStarts = mockClaudeLog.split("\n").filter((ln) => ln.startsWith("start argv=") && ln.includes('"-p"')).length;
     assert.equal(mockStarts, 1, `expected single warm mock-claude process across all turns, got ${mockStarts}; log:\n${mockClaudeLog}`);
 
     // 3. `/mcp` real wiring: `chat_list`, `chat_state` (refuses when no active turn!), `#jobs` start/log/list/stop,
